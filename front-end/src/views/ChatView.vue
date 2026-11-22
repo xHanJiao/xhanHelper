@@ -495,6 +495,7 @@ function pinToBottom() {
 
 // 输入框自增高：高度直接写在 textarea 上（不靠隐藏 mirror），1 行起、手机上 4 行 / 桌面 6 行封顶。
 // 组合输入期间量高 = 盒子在拼音还没上屏时先长高，移动端输入法会丢 composition，所以直接跳过。
+// 只在目标高度真的变了才写 DOM：每按一键都 height='auto' 再写回，等于在输入会话中间强制重排。
 function autoGrow() {
   const el = composerRef.value
   if (!el || inputComposing.value) return
@@ -503,8 +504,29 @@ function autoGrow() {
   // 全站 border-box：maxHeight 里要含上下 padding，否则 4 行会被裁掉一行
   const maxHeight = lineHeight * (isMobile.value ? 4 : 6)
     + parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom)
-  el.style.height = 'auto'
-  el.style.height = `${Math.min(el.scrollHeight, maxHeight)}px`
+  // 内容变高时直接量 scrollHeight 就够；只有要变矮才得先塌成 auto，否则 scrollHeight 永远不小于当前高度
+  const current = parseFloat(el.style.height) || el.offsetHeight
+  let target = Math.min(el.scrollHeight, maxHeight)
+  if (target <= current) {
+    el.style.height = 'auto'
+    target = Math.min(el.scrollHeight, maxHeight)
+  }
+  const next = `${target}px`
+  if (el.style.height !== next) el.style.height = next
+}
+
+// 量高和贴底都推迟到「打字停顿之后」：在拼音刚上屏的那一刻改输入框高度 / 滚消息列表，
+// iOS 会把键盘输入会话打断——键盘还在、键却打不进去，只能切走再回来（见 docs/bugs/073 同族）。
+const LAYOUT_IDLE_MS = 120
+let layoutIdleTimer = null
+function scheduleLayout() {
+  clearTimeout(layoutIdleTimer)
+  layoutIdleTimer = setTimeout(() => {
+    layoutIdleTimer = null
+    autoGrow()
+    // 组合/停顿期间被 pinToBottom 挡掉的贴底，这里补一次（流式中打字很常见）
+    scrollToBottom()
+  }, LAYOUT_IDLE_MS)
 }
 
 // 组合输入结束（上屏 / 失焦 / 输入框被语音条卸掉）：复位标记 + 补一次量高和贴底。
@@ -512,9 +534,7 @@ function autoGrow() {
 function endComposing() {
   if (!inputComposing.value) return
   inputComposing.value = false
-  nextTick(autoGrow)
-  // 组合期间被 pinToBottom 挡掉的贴底，这里补一次（流式中打字很常见）
-  scrollToBottom()
+  scheduleLayout()
 }
 
 // Enter 发送、Shift+Enter 换行；组合输入中的 Enter 是「候选上屏」：
@@ -536,9 +556,9 @@ watch([inputVisible, voiceBarOpen], async ([visible, voiceOpen]) => {
   autoGrow()
 })
 
-// 草稿变化（打字 / 语音追加 / 换会话恢复草稿）都重新量高。
+// 草稿变化（打字 / 语音追加 / 换会话恢复草稿）都重新量高，同样等停顿。
 // 组合输入期间 v-model 不更新（Vue 的 vModelText 组合中不写 DOM、也不回调），量高由 compositionend 兜。
-watch(inputValue, () => { nextTick(autoGrow) })
+watch(inputValue, () => { scheduleLayout() })
 
 function toggleInput() {
   inputVisible.value = !inputVisible.value
@@ -1041,6 +1061,7 @@ onBeforeUnmount(() => {
   if (auth.sessionExpired) saveUnsentBeforeUnmount()
   clearTimeout(hideCooldownTimer)
   clearTimeout(pttHintTimer)
+  clearTimeout(layoutIdleTimer)
   composerObserver?.disconnect()
   contentObserver?.disconnect()
   window.removeEventListener('resize', onLayoutResize)

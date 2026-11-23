@@ -104,6 +104,14 @@ macOS 右栏有两套壳并存：
   影响：`Shared/Views/TabStripDropTarget.swift`(新) / `RightSidebarTabReorder.swift`(新) /
   `RightSidebarTabStrip.swift` / `RightSidebarView.swift` / `RightSidebarManager.swift` /
   `client/xHelper/Package.swift` + `Tests/RightSidebarTabReorderCoreTests`。
+- 2026-11-23 tab 条右键末条按被右键的 tab 分流：
+  原条件看的是「侧栏里有没有任意网页 tab」（`tabs.contains(where: { $0.kind == .web })`），
+  于是在账单/灵阅/文档这种 tab 上右键也会冒出「退出浏览器（关闭全部标签）」，且点了会把 Agent 工作区标签一起关掉。
+  现改为：网页 tab 保留「退出浏览器（关闭全部标签）」走 `exitBrowser`
+  （语义见 `html-artifact/design.md` 2026-10-31 那条：连灵阅/工具页一起关）；其余 tab 显示「关闭全部标签」走
+  `manager.closeAllTabs()`（与 tab 条左端 ✕ 同一入口，关掉文档/书/列表，保留 Agent 标签，有下载时走确认条）。
+  那条旧条件一并删掉 —— 末条不再依赖「有没有网页 tab」；菜单只能从非首页 chip 打开，所以不另补空集守卫。
+  影响：`Shared/Views/RightSidebarTabStrip.swift`。
 - 已知遗留：`manager → tabs → AnyView → 视图 → manager` 存在强引用环（manager 生命周期 = 登录会话，
   登出时少回收一次，量级几 MB）；删除文档时其详情 tab 不会自动关（再激活会拉到 404）。
 - 2026-11-18 面板挂载闸门：`PanelTabView` 加 210ms 稳定期（`isSettled`，比 200ms 的连点间隔多一帧余量），切到面板后 210ms 内被切走就

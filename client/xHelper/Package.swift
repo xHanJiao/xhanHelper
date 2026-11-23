@@ -210,6 +210,18 @@ let package = Package(
             dependencies: ["EpubCore"],
             path: "Tests/EpubParserTests"
         ),
+        // RightSidebarTabReorderCore — 右栏 tab 拖拽的落点→插槽换算（指针中线判定 + 移除后偏移）。
+        // 全条可投靠它，拖前/拖后差一位这类边界用 swift test 钉住。
+        .target(
+            name: "RightSidebarTabReorderCore",
+            path: "xHelper/Shared",
+            sources: ["Views/RightSidebarTabReorder.swift"]
+        ),
+        .testTarget(
+            name: "RightSidebarTabReorderCoreTests",
+            dependencies: ["RightSidebarTabReorderCore"],
+            path: "Tests/RightSidebarTabReorderCoreTests"
+        ),
         // DraftAutosaveCore — 聊天空白/按会话草稿的本地落盘（过期清理 / 超长拒存）。
         // 丢字是这个功能的唯一致命点，边界用 swift test 钉住。
         .target(

@@ -221,12 +221,24 @@ struct RightSidebarView: View {
                 HStack(spacing: 0) {
                     ForEach(tabs) { tab in
                         splitTabButton(tab, side: side)
+                            .tabReorderFrame(id: tab.id, space: splitDropSpace(side))
                     }
                 }
                 .frame(height: 32)
             }
+            .tabStripDropTarget(space: splitDropSpace(side), orderedIDs: tabs.map(\.id)) { id, slot in
+                if side == .right {
+                    manager.moveTabInRightPane(from: id, toSlot: slot)
+                } else {
+                    manager.moveTabInLeftPane(from: id, toSlot: slot)
+                }
+            }
         }
         .padding(.leading, 6)
+    }
+
+    private func splitDropSpace(_ side: SplitSide) -> String {
+        side == .left ? "rightSidebar.split.left" : "rightSidebar.split.right"
     }
 
     private func splitTabButton(_ tab: RightSidebarTab, side: SplitSide) -> some View {
@@ -277,15 +289,6 @@ struct RightSidebarView: View {
             }
         }
         .draggable(tab.id)
-        .dropDestination(for: String.self) { items, _ in
-            guard let dragged = items.first else { return false }
-            if side == .right {
-                manager.moveTabInRightPane(from: dragged, to: tab.id)
-            } else {
-                manager.moveTab(from: dragged, to: tab.id)
-            }
-            return true
-        }
     }
     #endif
 

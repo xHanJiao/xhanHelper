@@ -94,6 +94,16 @@ macOS 右栏有两套壳并存：
      有意不做两件事——不保留 ⌘⇧T 恢复栈（重置语义）；不碰 Agent 工作区标签
      （走 `BrowserToolProvider.closeAllUserTabs`，`performCloseAll(skipAgentTabs:)` 过滤 agent session）。
      有下载进行中时先弹一次确认条：确认后才关并回首页，取消则什么都不关（收尾都在 completion 里）。
+- 2026-11-23 tab 拖拽命中区改为整条 + 插入线（单栏与分屏两条窗格 tab 条一致）：
+  原先 `.dropDestination` 挂在每颗胶囊上，tab 之间的缝和末尾空白都是死区，系统高亮只在压中胶囊那一下出现，
+  看起来“时灵时不灵”。现改为整条 `ScrollView` 一个 drop 区，按指针 x 与每颗 chip 中线算插入槽（0 = 最前），
+  拖拽中画 2pt `appAccent` 插入线；首页 / 全部关闭两颗按钮不接 drop。重排改为插槽语义
+  （`moveTab(from:toSlot:)` / `moveTabInLeftPane` / `moveTabInRightPane`），同时修掉旧实现“向右拖多走一位”的偏移。
+  分屏两条窗格 tab 条共用同一套修饰器（`TabStripDropTarget.swift`），左窗格只重排左组、右窗格只重排 `splitTabIds`。
+  有意不做：跨窗格拖拽（仍走右键「移到右/左窗格」）、拖拽中自动横向滚动。
+  影响：`Shared/Views/TabStripDropTarget.swift`(新) / `RightSidebarTabReorder.swift`(新) /
+  `RightSidebarTabStrip.swift` / `RightSidebarView.swift` / `RightSidebarManager.swift` /
+  `client/xHelper/Package.swift` + `Tests/RightSidebarTabReorderCoreTests`。
 - 已知遗留：`manager → tabs → AnyView → 视图 → manager` 存在强引用环（manager 生命周期 = 登录会话，
   登出时少回收一次，量级几 MB）；删除文档时其详情 tab 不会自动关（再激活会拉到 404）。
 - 2026-11-18 面板挂载闸门：`PanelTabView` 加 210ms 稳定期（`isSettled`，比 200ms 的连点间隔多一帧余量），切到面板后 210ms 内被切走就

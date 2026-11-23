@@ -18,6 +18,10 @@ struct RightSidebarTabStrip: View {
     #endif
     @ObservedObject private var downloadStore = DownloadHistoryStore.shared
 
+    private var visibleTabs: [RightSidebarTab] {
+        manager.tabs.filter { $0.kind != .home }
+    }
+
     var body: some View {
         HStack(spacing: 6) {
             homeChip
@@ -28,12 +32,16 @@ struct RightSidebarTabStrip: View {
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
-                        ForEach(manager.tabs.filter { $0.kind != .home }) { tab in
+                        ForEach(visibleTabs) { tab in
                             chip(tab)
+                                .tabReorderFrame(id: tab.id, space: Self.dropSpace)
                                 .id(tab.id)
                         }
                     }
                     .padding(.vertical, 2)
+                }
+                .tabStripDropTarget(space: Self.dropSpace, orderedIDs: visibleTabs.map(\.id)) { id, slot in
+                    manager.moveTab(from: id, toSlot: slot)
                 }
                 // ⌃N / ⌘⇧[ ] 跳到屏幕外的 tab 时把它带进视野（已在视野内则不动）
                 .onChange(of: manager.activeTabId) { _, id in
@@ -49,6 +57,8 @@ struct RightSidebarTabStrip: View {
         .padding(.top, 2)
         .padding(.bottom, 8)
     }
+
+    private static let dropSpace = "rightSidebar.tabStrip"
 
     // MARK: - 首页
 
@@ -103,11 +113,6 @@ struct RightSidebarTabStrip: View {
             onClose: { close(tab) }
         )
         .draggable(tab.id)
-        .dropDestination(for: String.self) { items, _ in
-            guard let dragged = items.first else { return false }
-            manager.moveTab(from: dragged, to: tab.id)
-            return true
-        }
         .contextMenu { menu(tab) }
     }
 

@@ -449,12 +449,13 @@ final class RightSidebarManager: ObservableObject {
         activeTabId = id
     }
 
-    func moveTabInRightPane(from id: String, to targetID: String) {
-        guard id != targetID,
-              let fromIdx = splitTabIds.firstIndex(of: id),
-              let toIdx = splitTabIds.firstIndex(of: targetID) else { return }
+    /// 右窗格内重排（插槽语义：0 = 最前，count = 最后）
+    func moveTabInRightPane(from id: String, toSlot slot: Int) {
+        guard let fromIdx = splitTabIds.firstIndex(of: id) else { return }
         splitTabIds.remove(at: fromIdx)
-        splitTabIds.insert(id, at: toIdx)
+        let index = RightSidebarTabReorder.insertionIndex(
+            rawSlot: slot, removingIndex: fromIdx, remainingCount: splitTabIds.count)
+        splitTabIds.insert(id, at: index)
     }
 
     func clearSplit() {
@@ -464,14 +465,40 @@ final class RightSidebarManager: ObservableObject {
 
     // MARK: - 重排 / 切换 / 关闭
 
-    /// tab 条拖拽重排（首页不参与）
-    func moveTab(from id: String, to targetID: String) {
-        guard id != targetID else { return }
-        guard id != Self.homeTabID, targetID != Self.homeTabID else { return }
-        guard let fromIdx = tabs.firstIndex(where: { $0.id == id }),
-              let toIdx = tabs.firstIndex(where: { $0.id == targetID }) else { return }
-        let tab = tabs.remove(at: fromIdx)
-        tabs.insert(tab, at: toIdx)
+    /// 单栏拖拽重排（插槽语义：0 = 最前，count = 最后；首页固定首位不参与）
+    func moveTab(from id: String, toSlot slot: Int) {
+        guard id != Self.homeTabID else { return }
+        var visible = tabs.filter { $0.kind != .home }
+        guard let fromIdx = visible.firstIndex(where: { $0.id == id }) else { return }
+        let tab = visible.remove(at: fromIdx)
+        let index = RightSidebarTabReorder.insertionIndex(
+            rawSlot: slot, removingIndex: fromIdx, remainingCount: visible.count)
+        visible.insert(tab, at: index)
+        tabs = tabs.filter { $0.kind == .home } + visible
+    }
+
+    /// 分屏左窗格内重排：只调左组顺序，右窗格分组与其它 tab 的全局位置不动。
+    func moveTabInLeftPane(from id: String, toSlot slot: Int) {
+        guard id != Self.homeTabID, !splitTabIds.contains(id) else { return }
+        let leftIDs = leftGroupTabs.map(\.id)
+        guard let fromIdx = leftIDs.firstIndex(of: id),
+              let globalFrom = tabs.firstIndex(where: { $0.id == id }) else { return }
+        let remaining = leftIDs.filter { $0 != id }
+        let index = RightSidebarTabReorder.insertionIndex(
+            rawSlot: slot, removingIndex: fromIdx, remainingCount: remaining.count)
+        // 左组顺序没变就完全不动 tabs：右组与其它 tab 的穿插位置保持原样。
+        guard index != fromIdx else { return }
+        let tab = tabs.remove(at: globalFrom)
+        if remaining.isEmpty {
+            tabs.insert(tab, at: min(globalFrom, tabs.count))
+            return
+        }
+        let anchorID = index >= remaining.count ? remaining[remaining.count - 1] : remaining[index]
+        guard let anchor = tabs.firstIndex(where: { $0.id == anchorID }) else {
+            tabs.insert(tab, at: min(globalFrom, tabs.count))
+            return
+        }
+        tabs.insert(tab, at: index >= remaining.count ? anchor + 1 : anchor)
     }
 
     func switchTab(delta: Int) {

@@ -73,7 +73,8 @@ struct HistoryEntry: Identifiable, Codable {
 
 ## 六、tab 拖拽排序
 
-- 每个网页 tab 按钮 `.draggable(tab.id)` + `.dropDestination(for: String.self)` → `manager.moveTab(from:to:)`。
+- 每个网页 tab 按钮 `.draggable(tab.id)`；drop 区在整条 tab 条上（按落点 x 算插入槽，2026-11-23 起，
+  见 `docs/design/right-sidebar-unified-tabs/design.md` §6）→ `manager.moveTab(from:toSlot:)`。
 - `moveTab` 只允许在网页 tab 区域重排（特殊 tab id 被守卫拒绝）。
 - `RightSidebarManager.openTab` 改为在特殊 tab 块之前插入（保证特殊 tab 置右）。
 

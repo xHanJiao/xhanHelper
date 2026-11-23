@@ -162,10 +162,16 @@ struct RightSidebarTabStrip: View {
                 close(other)
             }
         }
-        if manager.tabs.contains(where: { $0.kind == .web }) {
-            Divider()
+        Divider()
+        // 在账单/灵阅/文档这类 tab 上叫「退出浏览器」语义错位（那里根本没浏览器），
+        // 且 exitBrowser 有意留着文档/书/列表 — 换 closeAllTabs 才配得上「全部」二字
+        if tab.kind == .web {
             Button("退出浏览器（关闭全部标签）") {
                 BrowserToolProvider.shared.exitBrowser()
+            }
+        } else {
+            Button("关闭全部标签") {
+                manager.closeAllTabs()
             }
         }
     }

@@ -351,7 +351,9 @@ final class RightSidebarManager: ObservableObject {
         if recentTabIds.count > 3 { recentTabIds.removeLast() }
     }
 
-    func openTab(id: String, title: String, icon: String, content: AnyView, activate: Bool = true, isAgentTab: Bool = false, agentOwner: String? = nil, intoRightPane: Bool = false, engine: BrowserEngine = .compat, kind: RightSidebarTabKind = .web, onClose: (() -> Void)? = nil) {
+    /// - Parameter after: 产生这个 tab 的源 tab id（网页里点击/弹窗）。给了就插在它右边，
+    ///   没给或源 tab 已不在条上就追加末尾（与 Chrome 一致：新开页紧跟源页）。
+    func openTab(id: String, title: String, icon: String, content: AnyView, activate: Bool = true, isAgentTab: Bool = false, agentOwner: String? = nil, intoRightPane: Bool = false, engine: BrowserEngine = .compat, kind: RightSidebarTabKind = .web, after: String? = nil, onClose: (() -> Void)? = nil) {
         if isAgentTab {
             if !agentTabs.contains(where: { $0.id == id }) {
                 agentTabs.append(RightSidebarTab(id: id, kind: .web, title: title, icon: icon,
@@ -365,7 +367,11 @@ final class RightSidebarManager: ObservableObject {
             let tab = RightSidebarTab(id: id, kind: kind, title: title, icon: icon, content: content,
                                       isAgentTab: isAgentTab, agentOwner: agentOwner, engine: engine,
                                       onClose: onClose)
-            tabs.append(tab)
+            if let after, let i = tabs.firstIndex(where: { $0.id == after }) {
+                tabs.insert(tab, at: i + 1)
+            } else {
+                tabs.append(tab)
+            }
             if activate { activateTab(id: id) }
         }
         if intoRightPane { moveTabToRight(id: id) }

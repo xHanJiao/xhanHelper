@@ -26,6 +26,7 @@ macOS 右栏有两套壳并存：
 | D6 | 切 tab 保活：当前 tab + 媒体保活网页 + **最近 3 个详情 tab** |
 | D7 | 分屏语义不变：仍只允许网页 tab 进右窗格 |
 | D8 | 不做跨启动持久化；iOS 不动 |
+| D9 | 从某网页 tab 产生的新网页 tab（页内链接 `target=_blank` / `window.open` / noopener 导航）排在源 tab 右边，源 tab 已关才退回追加末尾 |
 
 ## 3. 落地要点
 
@@ -69,6 +70,14 @@ macOS 右栏有两套壳并存：
 5. `swiftc -typecheck` 两个 target 通过；真机点一遍不崩。
 
 ## 6. 后续变更
+
+- 2026-11-23 从网页 tab 产生的新 tab 插在源 tab 右边（D9）：
+  原先网页里点 `target=_blank` / `window.open` / noopener 导航开出的新 tab 一律追加到 tab 条末尾，
+  源页与结果页离得很远。现三条弹窗路径都把源 tab id 传下去（`openURL` / `presentTab` / `openPopupTab` 的
+  `after:` → `RightSidebarManager.openTab(after:)`），命中就 `insert(at: i+1)`，源 tab 不在条上（或未传）
+  照旧追加。有意不动：⌘T 空白页、收藏夹/历史/首页卡片点开、换引擎重开（仍追加，与 Chrome 一致）、
+  agent 弹窗（走工作区 `agentTabs`，不参与 tab 条排序）。
+  影响：`Shared/Views/RightSidebarManager.swift` / `Shared/Tools/BrowserToolProvider.swift`。
 
 - 2026-11-18 实现落地，与定稿的五处偏离：
   1. **模式/搜索控件留在内容区**：列表/词云/回收站分段、读者层级、搜索图标与就地展开的输入框仍是内容区一条 40pt 细行

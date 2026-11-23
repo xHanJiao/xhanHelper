@@ -2263,7 +2263,8 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
     ///   （D17：引擎跟 opener 一致）。跨引擎会断 `window.opener` + cookie 域，登录弹窗必挂。
     /// - Parameter engine: 用户/agent **显式指定**引擎（地址栏切换按钮、视频站提示条、`open_url` 的
     ///   `engine`）。优先级最高（§9.2.2 第 2 条）。
-    func openURL(_ url: URL, openerEngine: BrowserEngine? = nil, engine: BrowserEngine? = nil) {
+    /// - Parameter after: 产生这次跳转的源 tab id（网页里点击/`noopener` 导航）——新 tab 插在它右边。
+    func openURL(_ url: URL, openerEngine: BrowserEngine? = nil, engine: BrowserEngine? = nil, after: String? = nil) {
         let tabId = "browser-\(tabCounter)"
         tabCounter += 1
         let session = TabSession(engine: BrowserEngineRouter.resolveEngine(
@@ -2273,7 +2274,7 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
         refreshBrowserGroup()
         bindSessionTitle(session: session, tabId: tabId)
         bindSessionUI(session: session)
-        presentTab(tabId: tabId, session: session, title: url.host ?? "新标签页")
+        presentTab(tabId: tabId, session: session, title: url.host ?? "新标签页", after: after)
         session.page.load(url)
     }
 
@@ -2297,10 +2298,10 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
 
     /// 把 session 挂进右侧栏的 tab 条（openURL 与 CEF 弹窗共用）
     private func presentTab(tabId: String, session: TabSession, title: String,
-                            isAgentTab: Bool = false, agentOwner: String? = nil) {
+                            isAgentTab: Bool = false, agentOwner: String? = nil, after: String? = nil) {
         rightSidebar?.openTab(id: tabId, title: title, icon: "globe",
                               content: tabContentView(for: session), isAgentTab: isAgentTab, agentOwner: agentOwner,
-                              engine: session.engine)
+                              engine: session.engine, after: after)
     }
 
     /// tab 内容视图（新建 tab 与「空白页换引擎」共用）。
@@ -2321,6 +2322,11 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
     /// 按页面反查 session（弹窗回调 / 页面自关窗只拿得到页面）
     private func sessionOwning(page: BrowserPage) -> TabSession? {
         tabs.first(where: { $0.value.page === page })?.value
+    }
+
+    /// 按 session 反查 tab id（弹窗 / 无目标导航要把"源 tab"交给侧栏决定插在哪）
+    private func tabIdOwning(_ session: TabSession) -> String? {
+        tabs.first(where: { $0.value === session })?.key
     }
 
     #if os(macOS)
@@ -2345,7 +2351,8 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
         bindSessionTitle(session: session, tabId: tabId)
         bindSessionUI(session: session)
         presentTab(tabId: tabId, session: session, title: page.url?.host ?? "新标签页",
-                   isAgentTab: session.isAgentTab, agentOwner: session.owner)
+                   isAgentTab: session.isAgentTab, agentOwner: session.owner,
+                   after: opener.flatMap { tabIdOwning($0) })
     }
     #endif
 
@@ -2701,18 +2708,19 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
 
             // 用户点击 <a target=_blank> → 直接放行（百度搜索结果等场景）
             if navigationAction.navigationType == .linkActivated {
-                return self.openPopupTab(configuration: configuration, targetURL: targetURL, isAgentTab: session.isAgentTab, owner: session.owner)
+                return self.openPopupTab(configuration: configuration, targetURL: targetURL, isAgentTab: session.isAgentTab, owner: session.owner, after: self.tabIdOwning(session))
             }
 
             // window.open / form target=_blank：http/https 直接放行开新 tab（对齐 Chrome，不再弹窗）；
             // 非 http 协议（javascript:/data:/file: 等）仍弹确认，防止被诱导执行本地/危险操作
             if let url = targetURL, url.scheme == "http" || url.scheme == "https" {
-                return self.openPopupTab(configuration: configuration, targetURL: targetURL, isAgentTab: session.isAgentTab, owner: session.owner)
+                return self.openPopupTab(configuration: configuration, targetURL: targetURL, isAgentTab: session.isAgentTab, owner: session.owner, after: self.tabIdOwning(session))
             }
 
             // window.open / form target=_blank → 弹确认
             let targetStr = targetURL?.absoluteString ?? "(未知)"
             let sourceHost = session.page.url?.host ?? "当前页面"
+            let openerTabId = tabIdOwning(session)
 
             #if os(macOS)
             Self.presentJSDialog(
@@ -2726,7 +2734,7 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
                     let agentTab = session?.isAgentTab ?? false
                     let agentOwner = session?.owner
                     Task { @MainActor in
-                        _ = self.openPopupTab(configuration: configuration, targetURL: targetURL, isAgentTab: agentTab, owner: agentOwner)
+                        _ = self.openPopupTab(configuration: configuration, targetURL: targetURL, isAgentTab: agentTab, owner: agentOwner, after: openerTabId)
                     }
                 }
             )
@@ -2742,7 +2750,8 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
                     _ = await self.handleOpen(["url": url.absoluteString, "background": true], owner: owner)
                 }
             } else {
-                self.openURL(url, openerEngine: session?.page.engine)
+                self.openURL(url, openerEngine: session?.page.engine,
+                             after: session.flatMap { self.tabIdOwning($0) })
             }
         }
         // JS 弹窗：用 beginSheetModal（非阻塞 sheet）而非 runModal——runModal 会在主线程开嵌套
@@ -2809,7 +2818,7 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
     #endif
 
     @MainActor
-    private func openPopupTab(configuration: WKWebViewConfiguration, targetURL: URL?, isAgentTab: Bool = false, owner: String? = nil) -> WKWebView? {
+    private func openPopupTab(configuration: WKWebViewConfiguration, targetURL: URL?, isAgentTab: Bool = false, owner: String? = nil, after: String? = nil) -> WKWebView? {
         let tabId = "browser-\(tabCounter)"
         tabCounter += 1
         // CEF 的 popup 走 CefLifeSpanHandler::OnBeforePopup（B4 接），这里只会从 WK 弹窗回调进来
@@ -2827,7 +2836,8 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
         // 否则该 tab 内再点 target=_blank / window.open 会静默失败（createWebViewWith 返回 nil）。
         bindSessionUI(session: newSession)
         rightSidebar?.openTab(id: tabId, title: "新标签页", icon: "globe",
-                              content: tabContentView(for: newSession), isAgentTab: isAgentTab, agentOwner: owner, engine: newSession.engine)
+                              content: tabContentView(for: newSession), isAgentTab: isAgentTab, agentOwner: owner,
+                              engine: newSession.engine, after: after)
         if let targetURL {
             newSession.page.load(targetURL)
         }

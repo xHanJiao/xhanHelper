@@ -151,3 +151,7 @@ macOS 右栏有两套壳并存：
   - 影响：`xHelperMac/App.swift` / `xHelperMac/ShortcutGuideView.swift` / `Shared/Views/RightSidebarManager.swift` /
     `Shared/Views/RightSidebarTabStrip.swift` / `Shared/Services/BrowserFocus.swift`（诊断加 `chatInput=`）/
     `Shared/Services/AppShortcutBridge.swift`（注释清单）。
+- 2026-11-24 tab chip 的关闭叉改为常驻：`TabChipView` 的 × 原来按 `hovering` 插入/移除，
+  按钮 14pt + 尾内边距 5↔9 一起变，chip 又靠 `fixedSize` 自适应 → 悬停时整颗 chip 变宽、右边所有 tab 跟着移。
+  现改为 `canClose` 时恒显示、尾内边距恒为 5，并删掉 `hovering` 状态与 `.onHover`（不再需要悬停态）。
+  `canClose == false`（下载中锁定的唯一 tab）仍不显示叉、不占位。影响：`Shared/Views/RightSidebarTabStrip.swift`。

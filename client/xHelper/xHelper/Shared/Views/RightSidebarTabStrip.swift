@@ -185,7 +185,7 @@ struct RightSidebarTabStrip: View {
     }
 }
 
-/// 单枚 tab chip：悬停出 ×，激活高亮。
+/// 单枚 tab chip：× 常驻，激活高亮。
 private struct TabChipView: View {
     let tab: RightSidebarTab
     let active: Bool
@@ -193,8 +193,6 @@ private struct TabChipView: View {
     let canClose: Bool
     let onSelect: () -> Void
     let onClose: () -> Void
-
-    @State private var hovering = false
 
     var body: some View {
         HStack(spacing: 5) {
@@ -211,7 +209,7 @@ private struct TabChipView: View {
                 .truncationMode(.tail)
                 .frame(maxWidth: 150, alignment: .leading)
                 .fixedSize(horizontal: true, vertical: false)
-            if hovering && canClose {
+            if canClose {
                 Button(action: onClose) {
                     Image(systemName: "xmark")
                         .font(.system(size: 8, weight: .bold))
@@ -224,7 +222,7 @@ private struct TabChipView: View {
             }
         }
         .padding(.leading, 9)
-        .padding(.trailing, hovering && canClose ? 5 : 9)
+        .padding(.trailing, canClose ? 5 : 9)
         .frame(height: 26)
         .background(
             RoundedRectangle(cornerRadius: 13, style: .continuous)
@@ -235,7 +233,6 @@ private struct TabChipView: View {
                 .stroke(Color.white.opacity(active ? 0.28 : 0.16), lineWidth: 0.5)
         )
         .contentShape(Capsule())
-        .onHover { hovering = $0 }
         .onTapGesture { onSelect() }
         .help(tab.kind == .home ? "首页" : tab.title)
     }

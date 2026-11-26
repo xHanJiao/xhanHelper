@@ -284,6 +284,8 @@ onBeforeUnmount(() => {
 .speech-done { opacity: 1; }
 
 .user-bubble {
+  /* flex item 按 fit-content 定宽，长 URL 的 min-content 会顶穿 85% 父列（overflow-wrap 不改善 min-content），必须自己封顶 */
+  max-width: 100%;
   background: var(--color-user-bubble);
   color: var(--color-user-text);
   border: 0.5px solid rgba(42, 127, 88, 0.12);

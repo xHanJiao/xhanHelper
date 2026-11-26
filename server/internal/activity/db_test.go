@@ -99,3 +99,21 @@ func TestDBPath(t *testing.T) {
 		t.Errorf("DBPath = %q, want %q", got, want)
 	}
 }
+
+// TestOpenSetsWALAutocheckpoint 钉住 DSN 里的 wal_autocheckpoint：
+// 默认 1000 页会在全量重算期间触发几十次 checkpoint，抬高后由 Recompute/Cleanup 末尾统一 TRUNCATE。
+func TestOpenSetsWALAutocheckpoint(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "events.db"), true)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer s.Close()
+
+	var n int
+	if err := s.db.Raw(`PRAGMA wal_autocheckpoint`).Scan(&n).Error; err != nil {
+		t.Fatalf("query wal_autocheckpoint: %v", err)
+	}
+	if n != 20000 {
+		t.Errorf("wal_autocheckpoint = %d, want 20000", n)
+	}
+}

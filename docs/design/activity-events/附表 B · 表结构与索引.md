@@ -198,6 +198,8 @@ CREATE TABLE meta (                 -- 版本与开关
 
 - 明细滚动保留 **90 天**，硬删除。清理按下方的 rowid 子查询写法批量删、避免长事务——**不要照抄 `llm_call_io` 的清理写法**。
 - 派生表与事实表同期清理；清掉某天事件时，同一天的派生结果一并删。`event_edges` 本次不实现但表先留，事件老化后会留下孤儿边，同样要按这个口径清掉。
+- **孤儿判定用 `LEFT JOIN ... IS NULL` / `NOT EXISTS`**（2026-11-26 改）：都走 `events.event_id` 主键探测；`NOT IN (SELECT event_id FROM events)` 每批都会把整张 events 物化成临时集合，属全表反连接，已废弃。`interval_closed.end_event_id` 可为 NULL（inferred/fallback/superseded 只填 end_at），NULL 不算孤儿。
+- **WAL 合并**：连接 DSN 设 `wal_autocheckpoint=20000`（约 78MB，默认 1000 页）；重算/清理结束后显式 `PRAGMA wal_checkpoint(TRUNCATE)` 并记一行日志（busy 时降级不阻塞）。避免全量重算期间几十次小 checkpoint 的 fsync 抖动。
 - 聚合视图与事实同期，不搞两套保留期。
 - **不与内容对象联动删除（2026-09-26 已定）**：删记忆或文档不连带清痕迹；要清就按 `resource_id` 走手动清的口子。
 - **提醒**：90 天是硬删除、不可逆，"去年同期在干什么"届时查不到；需要长期回顾时再加按天摘要表，加之前先确认口径够用。
@@ -205,15 +207,16 @@ CREATE TABLE meta (                 -- 版本与开关
 ```sql
 -- 清理示例。注意：**不要照抄主库 llm_call_io 的写法**（原因见下方警告），
 -- GORM 的 .Limit() 在 DELETE 上会被静默忽略；一律用 rowid 子查询限批。
-DELETE FROM events         WHERE rowid IN (SELECT rowid FROM events         WHERE occurred_at < :cutoff LIMIT :batch);
-DELETE FROM event_refs     WHERE rowid IN (SELECT rowid FROM event_refs     WHERE event_id NOT IN (SELECT event_id FROM events) LIMIT :batch);
-DELETE FROM event_resources WHERE rowid IN (SELECT rowid FROM event_resources WHERE event_id NOT IN (SELECT event_id FROM events) LIMIT :batch);
-DELETE FROM interval_closed WHERE rowid IN (SELECT rowid FROM interval_closed WHERE start_event_id NOT IN (SELECT event_id FROM events) LIMIT :batch);
-DELETE FROM sessions       WHERE rowid IN (SELECT rowid FROM sessions       WHERE started_at < :cutoff LIMIT :batch);
-DELETE FROM event_session  WHERE rowid IN (SELECT rowid FROM event_session  WHERE event_id NOT IN (SELECT event_id FROM events) LIMIT :batch);
-DELETE FROM event_edges     WHERE rowid IN (SELECT rowid FROM event_edges     WHERE from_event_id NOT IN (SELECT event_id FROM events) OR to_event_id NOT IN (SELECT event_id FROM events) LIMIT :batch);
-DELETE FROM day_stats      WHERE day < :cutoff_day;
-DELETE FROM day_health     WHERE day < :cutoff_day;
+-- 孤儿判定用 LEFT JOIN / NOT EXISTS 走 events.event_id 主键，不要用 NOT IN（会物化整张 events）。
+DELETE FROM events          WHERE rowid IN (SELECT rowid FROM events WHERE occurred_at < :cutoff LIMIT :batch);
+DELETE FROM event_refs      WHERE rowid IN (SELECT d.rowid FROM event_refs d LEFT JOIN events e ON e.event_id = d.event_id WHERE e.event_id IS NULL LIMIT :batch);
+DELETE FROM event_resources WHERE rowid IN (SELECT d.rowid FROM event_resources d LEFT JOIN events e ON e.event_id = d.event_id WHERE e.event_id IS NULL LIMIT :batch);
+DELETE FROM event_session   WHERE rowid IN (SELECT d.rowid FROM event_session d LEFT JOIN events e ON e.event_id = d.event_id WHERE e.event_id IS NULL LIMIT :batch);
+DELETE FROM interval_closed WHERE rowid IN (SELECT d.rowid FROM interval_closed d WHERE NOT EXISTS (SELECT 1 FROM events e WHERE e.event_id = d.start_event_id) OR (d.end_event_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM events e WHERE e.event_id = d.end_event_id)) LIMIT :batch);
+DELETE FROM event_edges     WHERE rowid IN (SELECT d.rowid FROM event_edges d WHERE NOT EXISTS (SELECT 1 FROM events e WHERE e.event_id = d.from_event_id) OR NOT EXISTS (SELECT 1 FROM events e WHERE e.event_id = d.to_event_id) LIMIT :batch);
+DELETE FROM sessions        WHERE rowid IN (SELECT rowid FROM sessions WHERE started_at < :cutoff LIMIT :batch);
+DELETE FROM day_stats       WHERE day < :cutoff_day;
+DELETE FROM day_health      WHERE day < :cutoff_day;
 ```
 
 **⚠️ 顺手查出的主库既有 bug（不在本方案范围，但要单独开一条待办）**：`llm_call_io` 的清理用了 GORM 的 `.Limit(limit)`，而 GORM v2 构建 DELETE 的子句是 `[]string{"DELETE","FROM","WHERE"}`、不输出 LIMIT，于是这个限批被静默忽略——真到清理时会一条语句删光全部过期行（现有测试只有一条旧行，测不出来）。本方案的清理一律用上面的 rowid 子查询写法；主库那条建议一并修，但那是另一件事，不进本方案。

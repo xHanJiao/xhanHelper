@@ -46,7 +46,10 @@ func Open(path string, enabled bool) (*Store, error) {
 	// pragma 写进 DSN，保证连接池里每条连接都是 WAL + NORMAL。
 	// 用纯 Go 驱动（glebarez/modernc）的 _pragma 语法：云端 Linux 交叉编译 CGO 默认关闭，
 	// mattn/go-sqlite3 在 !cgo 下打不开库，故 activity 全程走纯 Go 驱动。
-	dsn := path + "?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)"
+	// wal_autocheckpoint 默认 1000 页（约 4MB），全量重算时一天要 checkpoint 几十次；
+	// 抬到 20000 页（约 78MB）让 checkpoint 合并成少量大写入，重算后再显式 TRUNCATE 一次。
+	dsn := path + "?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)" +
+		"&_pragma=wal_autocheckpoint(20000)"
 	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
 	if err != nil {
 		return nil, fmt.Errorf("open events.db %s: %w", path, err)
@@ -149,6 +152,24 @@ func (s *Store) Close() error {
 		return err
 	}
 	return sqlDB.Close()
+}
+
+// checkpointWAL 把 WAL 合并回主库并截断 WAL 文件。
+// 只在大批量写（重算/清理）之后调用：checkpoint 是 IO 优化，失败或仍有读者占用
+// 都不影响派生数据正确性，因此只记日志、不向上抛。
+func (s *Store) checkpointWAL() {
+	var row struct {
+		Busy         int
+		Log          int
+		Checkpointed int
+	}
+	if err := s.db.Raw(`PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&row).Error; err != nil {
+		log.Printf("[activity] wal_checkpoint 失败: %v", err)
+		return
+	}
+	// 成功也打一行：真机只能靠这条日志确认 TRUNCATE 确实执行了（busy=1 表示有读者，本次未截断，
+	// 下次重算前还会再 checkpoint，不阻塞）。
+	log.Printf("[activity] wal_checkpoint busy=%d log=%d checkpointed=%d", row.Busy, row.Log, row.Checkpointed)
 }
 
 // Emit 投递一条事件（服务端唯一入口，见 emit.go）。

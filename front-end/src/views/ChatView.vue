@@ -118,6 +118,7 @@ const {
   refresh: refreshVoice,
   enter: enterVoice,
   switchMode: switchVoiceMode,
+  resetMicGraph,
   stop: stopVoice,
   cancel: cancelVoice,
   speechSentences: voiceSpeechSentences,
@@ -125,6 +126,7 @@ const {
   holding: voiceHolding,
   mode: voiceMode,
   holdRecording: voiceHoldRecording,
+  holdStalled: voiceHoldStalled,
   holdTranscribing: voiceHoldTranscribing,
   pttRecording,
   pttTranscribing,
@@ -768,6 +770,8 @@ function onVisibilityChange() {
     return
   }
   setSuspended(false)
+  // 切后台会被 iOS 收掉 AudioContext/麦克风：回来先丢图重建，别让下一次长按用死图（见 docs/bugs/076）
+  resetMicGraph()
   resumeOrSync()
 }
 
@@ -1866,9 +1870,11 @@ function handleContainerClick(e) {
         <div
           v-if="isMobile && inputVisible && (voiceHoldRecording || pttRecording)"
           class="hold-hint"
-          :class="{ armed: holdCancelArmed || pttCancelArmed }"
+          :class="{ armed: holdCancelArmed || pttCancelArmed, stalled: voiceHoldStalled }"
         >
-          {{ (holdCancelArmed || pttCancelArmed) ? '松开取消' : (pttRecording ? '松手发送 · 上滑取消' : '上滑取消') }}
+          {{ voiceHoldStalled ? '麦克风没工作，松手重按'
+            : (holdCancelArmed || pttCancelArmed) ? '松开取消'
+            : (pttRecording ? '松手发送 · 上滑取消' : '上滑取消') }}
         </div>
         <AttachmentTray
           v-if="draftImages.length"
@@ -2102,10 +2108,10 @@ function handleContainerClick(e) {
     </div><!-- /chat-card -->
     <div v-if="isMobile && !inputVisible && !selectionMode" class="composer-reopen">
       <!-- 收起态录音：胶囊浮在按钮上方，不展开输入卡、不跳布局 -->
-      <div v-if="pttRecording || pttTranscribing" class="ptt-capsule" :class="{ armed: pttCancelArmed }">
+      <div v-if="pttRecording || pttTranscribing" class="ptt-capsule" :class="{ armed: pttCancelArmed, stalled: voiceHoldStalled }">
         <VoiceWaveLine v-if="pttRecording" phase="listening" :level="voiceLevel" />
         <span v-else class="ptt-capsule-think">识别中…</span>
-        <span>{{ pttCancelArmed ? '松开取消' : '上滑取消' }}</span>
+        <span>{{ voiceHoldStalled ? '麦克风没工作' : (pttCancelArmed ? '松开取消' : '上滑取消') }}</span>
       </div>
       <!-- 收起态也要能停下生成：■ 只存在于输入卡里，收起后就够不着了 -->
       <button v-if="chat.isStreaming" class="reopen-btn reopen-stop" type="button" aria-label="停止生成" @click="handleStop">
@@ -2655,6 +2661,13 @@ function handleContainerClick(e) {
   z-index: 102;
 }
 .hold-hint.armed {
+  background: var(--color-danger);
+  border-color: var(--color-danger);
+  color: #fff;
+}
+/* 麦克风没出帧：就地变红，比顶部 toast 更容易被看见（见 docs/bugs/076） */
+.ptt-capsule.stalled,
+.hold-hint.stalled {
   background: var(--color-danger);
   border-color: var(--color-danger);
   color: #fff;

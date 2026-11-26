@@ -494,3 +494,20 @@
     没有心跳就提示重按；松手时一帧都没有则丢掉被 iOS 打断的采集图，下次在 `pointerdown`
     手势里重建。`AudioContext` 仍跨次复用，只在这几种失败路径上丢弃。
   - 影响文件：`front-end/src/composables/useVoiceChat.js`、`front-end/src/views/ChatView.vue`。
+
+- 2026-11-26（切后台回来长按空录 / 死麦没有明显反馈）：
+  - 根因：`holdCtx` 跨次缓存且不看 `state`，iOS 切后台/锁屏会把还挂着的 `AudioContext`
+    打成 `interrupted`（Safari 专有），`resume()` 救不回来 → worklet 一帧都不出。
+    回前台时只取消了在录的那一段、没丢图，于是回来后**第一下长按必废**，松手走
+    「capture stalled」才重建，表现为「偶现，松手后再按一次就好」（见 `docs/bugs/076`、`071`）。
+  - 处置：`ensureHoldGraph()` 按 `graphAction(state)` 处置（`interrupted/closed` → 在本次
+    `pointerdown` 手势里重建，`suspended` → 当场 resume）；回前台调 `resetMicGraph()` 丢图；
+    录音中 `ctx.onstatechange` / `track.onmute|onended` 立即判定死麦，不等心跳。
+  - 反馈升级：0.8 秒零帧 → 语音条提示条就地变红「麦克风没工作，松手重按」（不再只靠顶部
+    toast）；2.5 秒仍零帧 → 自动收掉本次录音并放开麦克风（error toast）；松手时一帧都没有
+    **一律**报「没录到音」，不再静默丢弃。连续档回前台若 `audioCtx` 已不在 `running`
+    （`interrupted`/`suspended`/`closed`），直接收口并提示重新点麦克风（没有手势可 resume、
+    也没有帧心跳）；5 秒空闲心跳里同样兜底检查，覆盖来电/Siri 这类不触发 `visibilitychange`
+    的打断。事件驱动的死麦判定只置红态，toast 交给 0.8 秒心跳确认后再发，避免起录瞬间误报。
+  - 影响文件：`front-end/src/composables/useVoiceChat.js`、`front-end/src/views/ChatView.vue`、
+    `front-end/src/utils/audioGraph.js`（新）。

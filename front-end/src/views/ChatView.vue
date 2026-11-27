@@ -449,6 +449,10 @@ provide('exitSelectionMode', exitSelectionMode)
 const { isBarVisible, showBar } = useScrollTopBar(messagesContainerRef)
 
 const inputVisible = ref(true)
+// 手机收起态：右下有「停止 / 麦克风 / ＋发消息」操作行，「↓」并进这一行排最左，不再单独浮一个圆钮。
+// 浮钮按输入卡高度定位，收起后卡片高 0 → 正好落进操作行同一条高度带，会互相盖住（见 docs/bugs/078）。
+// 桌面没有这一行（收起只发生在多选态），浮动钮保持居中不动。
+const showsReopenRow = computed(() => isMobile.value && !inputVisible.value && !selectionMode.value)
 // 「↓」按钮贴在输入卡上沿：输入卡高度会变（收起/加图），写死 bottom 会压在卡上。
 // 按钮绝对定位在 .chat-card 内，基准取卡片底边，键盘弹出缩壳时也不会错位。
 const scrollBtnBottom = ref(120)
@@ -1816,9 +1820,10 @@ function handleContainerClick(e) {
       </div>
     </div>
 
-    <!-- 查看历史消息时，滚动到底部按钮 -->
+    <!-- 查看历史消息时，滚动到底部按钮。手机收起态并进右下操作行（见 .composer-reopen）；
+         其余场景（含桌面收起 / 多选态）保持居中贴卡片底边 -->
     <div
-      v-if="isAwayFromBottom"
+      v-if="isAwayFromBottom && !showsReopenRow"
       @click="handleScrollToBottomBtn"
       class="scroll-bottom-btn"
       :style="{ bottom: scrollBtnBottom + 'px' }"
@@ -2107,6 +2112,14 @@ function handleContainerClick(e) {
     </div>
     </div><!-- /chat-card -->
     <div v-if="isMobile && !inputVisible && !selectionMode" class="composer-reopen">
+      <!-- 「↓」并进这一行、排最左：收起态它和动作键同底同高，彼此不再叠着抢点击 -->
+      <button
+        v-if="isAwayFromBottom"
+        class="reopen-btn reopen-scroll"
+        type="button"
+        aria-label="回到最新消息"
+        @click="handleScrollToBottomBtn"
+      >↓</button>
       <!-- 收起态录音：胶囊浮在按钮上方，不展开输入卡、不跳布局 -->
       <div v-if="pttRecording || pttTranscribing" class="ptt-capsule" :class="{ armed: pttCancelArmed, stalled: voiceHoldStalled }">
         <VoiceWaveLine v-if="pttRecording" phase="listening" :level="voiceLevel" />
@@ -2427,7 +2440,7 @@ function handleContainerClick(e) {
   z-index: 101;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
 }
 /* 收起态这一组是手机端唯一的输入入口：麦克风与「＋发消息」同为一级入口，
    所以共用一套软绿容器（同高 44、同填充、同描边），靠字号把胶囊的密度补到与圆钮相当 */
@@ -2449,6 +2462,16 @@ function handleContainerClick(e) {
   cursor: pointer;
 }
 .reopen-btn svg { width: 19px; height: 19px; }
+/* 「回到最新」只做导航、不产生副作用，底色用中性面，跟绿色动作键/红色停止键区分开 */
+.reopen-btn.reopen-scroll {
+  width: 44px;
+  padding: 0;
+  justify-content: center;
+  background: var(--color-surface-strong);
+  border-color: var(--color-border);
+  color: var(--color-text-secondary);
+  font-size: 18px;
+}
 .reopen-btn.reopen-stop {
   width: 44px;
   padding: 0;

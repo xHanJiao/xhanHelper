@@ -146,3 +146,13 @@
 - **正文例外**（显式恢复 `user-select: text` + `touch-callout: default`）：AI 消息正文（`.assistant-content`）、卡片正文（`.card-content`）、文档阅读页（`.paper`）、分享文档（`.doc-content`）、事件详情与摘要正文（`.event-summary` / `.event-memory` / `.summary-text`），以及 `input` / `textarea` / `select` / `[contenteditable]` / `.n-input`。
 - 用户气泡维持既有的禁选（`MessageBubble.vue` 的 `.user-bubble`），复制走长按菜单；以后新增正文容器需显式加进 `style.css` 的例外列表，否则默认不可选。
 - **已知限制**：iOS 长按非可选区域时会就近把选区锚点逃逸到最近的正文（例如浮标上方正好有 AI 消息正文），所以「长按浮标」仍可能弹出一段与浮标无关的选区。真机验收必须单独看这个场景；若实际可复现且碍事，再在浮标的 `pointerdown` 里 `preventDefault` 兜底，不在本轮扩范围。
+
+## 十一、收起态「↓ 回到最新」并进右下操作行（2026-11-26 实施）
+
+影响 `front-end/src/views/ChatView.vue`（bug 见 `docs/bugs/078-collapsed-composer-scroll-btn-overlap.md`）：
+
+- 收起态不再单独浮一个居中圆钮：手机端「↓」并进右下「停止 / 麦克风 / ＋发消息」这一行、**排最左**（44×44，与动作键同底同高，底色用中性 `--color-surface-strong` 区分于绿色动作键 / 红色停止键），行内间距 6 → **8**。
+- **桌面不受影响**：桌面收起只发生在进入多选时、那里没有操作行，「↓」保持原来的居中位置（贴在卡片底边）。
+- **展开态不变**：仍按输入卡实测高度贴在卡上沿居中（原「按输入卡实际高度定位」那条继续有效）。
+- 判定统一收在 `showsReopenRow`（手机 + 已收起 + 非多选，与 `.composer-reopen` 的 `v-if` 同条件）；行是右对齐的，加在左侧不会挤动右侧三颗键。
+- 本节「展开态仍贴在输入卡上沿居中」的结论**取代**第五节「输入框展开时隐藏『↓』按钮」的旧说法（那句自 2026-11-02 起就与代码不符）。

@@ -354,6 +354,18 @@ python3 scripts/dev-stats.py --selftest                      # 解析器自检
 - **划线是「文字底部波浪线」不是底色高亮**：`mark.hl` 用原生 `text-decoration: underline wavy` + 线色/线粗/`text-underline-offset`（引擎逐行片段画，跨段/列表/表格天然正确），并且**必须写 `background: transparent`** —— `mark` 的 UA 默认底色是黄的，去掉原来那行底色后会从波浪线下面透出来。线色是**主题绿**（浅 `#2F7D63` / hover `#245F4B`，深色薄荷 `#92C8B4`），线要实不要半透明（半透明的线在暖米底上看不见）。重叠两条线不错开（只靠 hover 的「重叠划线」标签提示）；`flash` 动画要动 `text-decoration-color`（不再是 `background`）
 - **选区不要自绘**（踩过两次，见 `docs/design/document-highlight-annotation/design.md` 的 P2 段）：用 `::selection { color: <写死的 token 值>; background-color: transparent }` 交给引擎画。自绘（`::highlight(sel)` + `selectionchange`）修不掉两件事 —— ①「自己带文本 + 后跟子列表」的容器 `li`，它的直接文本节点永远不着色（range 覆盖了、`getClientRects()` 有矩形，WebKit 就是不画）；② JS 查不到「选区此刻是否可见」，引擎标成不可见但 `getSelection()` 仍返回非折叠 range 时，色带会赖着不走。`var()` 在 `::selection` 里解析不出来，颜色只能写死
 
+### macOS 浏览器（CEF，2026-11-27 起）
+
+- 右栏浏览器默认 **CEF（Chromium 156）**；WK 只剩手动「兼容模式」+ 非 http(s)/PDF 兜底。视频站（B站/抖音/小红书）自 2026-11-27 起也默认 CEF（codec 构建补齐 H.264/AAC/HEVC）；`BrowserEngineRouter.videoWhitelistEnabled = false` 是唯一回滚开关，改回 true 恢复「视频站默认 WK」。已有 tab 引擎粘性，切引擎 = 销毁重建；站点偏好优先于默认引擎。
+- 代码分区：`client/xHelper/CEF/`（`helper_main.mm` 子进程入口 + `helper-Info.plist.in`）、`xHelperMac/CEF/`（`CefBridge.{h,mm}` 宿主、`CefDisguise.h` 四层伪装、`CefSmokeWindow.swift` 冒烟/探针）、`Shared/Services/BrowserPage.swift`（`WKPage`/`CefPage` 双实现）、`BrowserEngineRouter.swift`（唯一路由真相）。
+- 入口约束：`xHelperMac/App.swift` 的 `xhanHelperLauncher.main()` 必须在 NSApplication 起来前调 `XHCefRuntime.executeSubprocessIfNeeded()`；不要把 `@main` 挂回 `App`，否则 CEF 子进程分支失效。
+- **版本三件套必须同步**：`CEF_VERSION` / `CEF_VARIANT`（当前只支持 `codecs`）/ `CEF_CODECS_SHA256`。`scripts/fetch-cef.sh` 按 `$VERSION-$VARIANT` 隔离缓存，并把变体写进 framework 的 `Resources/CEF_VARIANT`；安装戳、`check-cef-version.sh --strict`、回归戳都会校验变体。同版本官方包 / codec 包版本号完全一样，只靠这个标记区分。`CEF_CACHE` 指向 `$(SRCROOT)/.cef/current`（每个 worktree 自己一份，`.cef/` 已 gitignore）；共享缓存在 `~/Library/Caches/xhanHelper-cef`，全局 `current` 只留给人看。
+- 升级：`scripts/update-cef.sh [版本]` → ⌘B → `scripts/cef-regression.sh`（17 项：四层伪装 + H.264/AAC/MSE）→ 人眼谷歌假邮箱 + 百度三站 → `scripts/check-cef-version.sh --strict`。`update-cef.sh` 会先确认新版本有 codec 发布，并从 GitHub API digest 回写 SHA；查不到/拿不到就在改版本文件前退出。
+- 改 `CEF/helper-Info.plist.in` 或 `helper_main.mm` / `CefDisguise.h` 后重新构建即可：`make_helpers` 的 `.version` 已包含模板 hash，Prepare CEF（alwaysOutOfDate）会按需重建。
+- `swiftc -typecheck` 覆盖不了 `.mm` / `helper_main.mm` / `App.swift` 的 `@main`；CEF 宿主或 Helper 改动只能用户 ⌘B 真机验。纯逻辑路由测试走 `swift test`（`Tests/BrowserEngineCoreTests`）。
+- 消息泵不变量：`external_message_pump` 必须配常驻心跳；`OnScheduleMessagePumpWork` 只做 `delay≤0` 的提前补拍，并合并成最多一个待执行 block。不要改回「只靠回调驱动」或无故停心跳——那就是 docs/bugs/078 的白屏。
+- 体积/许可：framework 约 327MB（Debug app 约 444MB）；CEF 仅 arm64；codec 构建只自用、不分发（专利，D13）。
+
 ## 后端错误处理规范
 
 - **严禁静默吞错误**：任何返回 `error` 的调用都必须处理，判定标准是「该 error 是否影响当前操作的契约（返回/产物是否正确）」
@@ -382,3 +394,4 @@ python3 scripts/dev-stats.py --selftest                      # 解析器自检
 - `docs/agents/*.md`、`docs/backend-reference.md` 是历史脚手架（引用的 `CONTEXT-MAP.md`、`docs/adr/`、`/api/devices/register` 都不存在）
 - **主题/状态子系统已于 2026-11-05 整体删除**（`agent/theme_*.go`、`agent/state_*.go`、`service/theme_state_repo.go`、`model/theme_state.go`、`reflection` 配置段）。历史设计文档（`docs/design/phase-6/`、`phase-13/`、`phase-15/`）只作考古，别再照着接线。存量库的 `theme_states` / theme 向量可用 `cmd/entity-gc --purge-legacy-themes --write` 清理
 - 根 `scripts/*.sh` 是 device-token 时代脚本，已不适用；服务端脚本在 `server/scripts/`。**例外**：根 `scripts/dev-stats.py` 是仓库级统计工具（见「常用命令」），不是遗留脚本
+- **CEF 官方包不再是默认**（不含 H.264/AAC/HEVC）；`scripts/fetch-cef.sh` 只认 `CEF_VARIANT=codecs`，升级前必须确认新版本有 codec 发布。视频白名单默认关闭（`videoWhitelistEnabled = false`），不要再按「视频站始终走 WK」排查

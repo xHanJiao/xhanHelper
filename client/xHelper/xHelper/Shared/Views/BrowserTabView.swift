@@ -264,7 +264,7 @@ struct BrowserTabView: View {
     }
 
     /// 换引擎提示条（§9.2.3）：
-    /// - CEF 标签落到视频白名单域名 → 「此站的视频需要兼容模式」+ 一键换（D16：留在原引擎、不自动切）；
+    /// - CEF 标签落到视频白名单域名（仅 videoWhitelistEnabled = true 的回滚场景）→ 「此站的视频需要兼容模式」+ 一键换（D16：留在原引擎、不自动切）；
     /// - 主引擎起不来（缺 framework / 初始化失败）→ 常驻「当前为兼容模式」横幅（§9.2.5 的启动降级）。
     ///
     /// 提示频率由 `EngineHintGate` 控（同站 24h 最多 2 次）；用户已经在偏好表里选过的站不再提示。
@@ -273,7 +273,7 @@ struct BrowserTabView: View {
         if videoHintHost != nil || mediaHintNote != nil {
             noticeBar(
                 icon: "play.slash",
-                text: mediaHintNote ?? "此站的视频需要兼容模式（主引擎不含 H.264）",
+                text: mediaHintNote ?? "此站的视频建议用兼容模式打开",
                 actionTitle: "用兼容模式打开",
                 action: {
                     guard let url = page.url else { return }

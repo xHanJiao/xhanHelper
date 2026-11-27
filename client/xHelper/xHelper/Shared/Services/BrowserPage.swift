@@ -61,7 +61,7 @@ protocol BrowserPage: AnyObject {
     func evaluateJS(_ script: String) async throws -> Any
 
     /// 本页视频"播不了"的迹象（`no-h264` / `media-src-unsupported`），nil = 正常。
-    /// 只有主引擎（CEF）会报：标准构建不含 H.264，非白名单站点会静默黑屏。
+    /// 只有主引擎（CEF）会报：codec 构建缺 H.264（回退官方包或异常站点）时会静默黑屏。
     var mediaIssueReason: String? { get }
     /// 最近一次主框架加载失败的详情（CEF 是 `net::ERR_*` 原文；WK 的 delegate 自带 error，不用这个）。
     var lastLoadErrorText: String? { get }

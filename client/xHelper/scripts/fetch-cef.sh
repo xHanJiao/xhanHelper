@@ -4,7 +4,7 @@
 # 两件事：
 #   1. prepare（默认）：按 CEF_VERSION 把 codec 版发行包下到版本化共享缓存里，编 libcef_dll_wrapper，
 #      编 Helper 可执行文件并造 5 个 Helper.app（主 / Alerts / GPU / Plugin / Renderer）。
-#      多 worktree 共用一份。
+#      缓存多 worktree 共用一份；每个 worktree 在自己的 .cef/current 软链上指向它。
 #   2. install：把 framework + 5 个 Helper 拷进 .app 的 Frameworks 目录并 ad-hoc 签名。
 #      Xcode 的两个 Run Script（"Prepare CEF" / "Bundle CEF"）就是这两件事。
 #
@@ -13,6 +13,9 @@
 # 从 CEF/Chromium 源码编的，版本号/git hash 与官方 156.0.26 完全一致，只多了
 # proprietary_codecs=true ffmpeg_branding=Chrome）。升级前先确认新版本有 codec 构建
 # （https://github.com/wink-browser/wink/releases），否则下载会 404。
+#
+# 版本三件套必须一起改：CEF_VERSION / CEF_VARIANT / CEF_CODECS_SHA256。
+# update-cef.sh 负责查 release、取 sha256、三个文件一起回写；手动升级时别只改版本号。
 #
 # 手动用：scripts/fetch-cef.sh                 # 只准备缓存
 #         scripts/fetch-cef.sh --install "$APP/Contents/Frameworks"
@@ -27,13 +30,35 @@ SRCROOT="${SRCROOT:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 VERSION="$(tr -d '[:space:]' < "$SRCROOT/CEF_VERSION")"
 [ -n "$VERSION" ] || { echo "error: [cef] CEF_VERSION 是空的" >&2; exit 1; }
 
-# codec 构建的缓存目录带 -codecs：同版本官方包（无 codecs）不会被误当成已就绪
+# 变体标记：同版本的官方包与 codec 包版本号完全一样，只有这个标签能区分。
+# 目前只支持 codecs；要回官方包是另一笔改动（下载源和校验都不同）。
+VARIANT=""
+if [ -f "$SRCROOT/CEF_VARIANT" ]; then
+  VARIANT="$(tr -d '[:space:]' < "$SRCROOT/CEF_VARIANT")"
+fi
+[ "$VARIANT" = "codecs" ] || {
+  echo "error: [cef] CEF_VARIANT 必须是 codecs（当前：${VARIANT:-缺失}）" >&2
+  echo "       切官方包需要改下载源，见脚本头注释" >&2
+  exit 1
+}
+
 CACHE_ROOT="${CEF_CACHE_DIR:-$HOME/Library/Caches/xhanHelper-cef}"
-CACHE="$CACHE_ROOT/$VERSION-codecs"
+# 缓存目录带变体后缀：同版本官方包（无 codecs）不会被误当成已就绪
+CACHE="$CACHE_ROOT/$VERSION-$VARIANT"
 DIST_NAME="cef_binary_${VERSION}_macosarm64_minimal"
 DIST="$CACHE/$DIST_NAME"
 ARCHIVE="$CACHE/$DIST_NAME.tar.bz2"
-CODECS_SHA256="07b59a4f81f1b3bab03648bee19468293b01ef103afa7e4cbca663c15c1e3176"
+# SHA 和版本分开放：update-cef.sh 升级时一起回写，避免"版本换了、SHA 还是旧的"
+CODECS_SHA256_FILE="$SRCROOT/CEF_CODECS_SHA256"
+CODECS_SHA256=""
+if [ -f "$CODECS_SHA256_FILE" ]; then
+  CODECS_SHA256="$(tr -d '[:space:]' < "$CODECS_SHA256_FILE")"
+fi
+if ! [[ "$CODECS_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+  echo "error: [cef] 读不到有效的 codec SHA-256（${CODECS_SHA256_FILE}）" >&2
+  echo "       先跑 scripts/update-cef.sh <version>，或手动写入 64 位 sha256" >&2
+  exit 1
+fi
 RELEASE_TAG="engine-${VERSION%%+*}-codecs"
 URL_NAME="${DIST_NAME//+/%2B}"
 URL="https://github.com/wink-browser/wink/releases/download/$RELEASE_TAG/$URL_NAME.tar.bz2"
@@ -53,8 +78,8 @@ verify_archive() {
   local actual
   actual="$(shasum -a 256 "$ARCHIVE" | cut -d' ' -f1)"
   if [ "$actual" != "$CODECS_SHA256" ]; then
-    echo "error: [cef] codec 包 SHA-256 不匹配（期望 $CODECS_SHA256，实际 $actual）" >&2
-    echo "       已删掉坏包，重跑会重新下载；若反复不匹配，先确认版本/URL 没写错" >&2
+    echo "error: [cef] codec 包 SHA-256 不匹配（期望 ${CODECS_SHA256}，实际 ${actual}）" >&2
+    echo "       已删掉坏包；确认 CEF_CODECS_SHA256 与 CEF_VERSION 是同一版本（update-cef.sh 会一起写）" >&2
     rm -f "$ARCHIVE"
     exit 1
   fi
@@ -123,11 +148,14 @@ build_stub() {
 }
 
 make_helpers() {
-  local shipped version plist_template i name id_suffix app
+  local shipped version plist_template plist_sha stamp i name id_suffix app
   shipped="$FRAMEWORK/Resources/Info.plist"
   version="$(/usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$shipped")"
   plist_template="$SRCROOT/CEF/helper-Info.plist.in"
   [ -f "$plist_template" ] || { echo "error: [cef] 找不到 helper plist 模板 $plist_template" >&2; exit 1; }
+  # 模板内容也要进戳：只写版本号时，改 plist 模板不会触发重建（"改了完全没生效"）
+  plist_sha="$(shasum -a 256 "$plist_template" | cut -d' ' -f1)"
+  stamp="$version:$plist_sha"
 
   local missing=0
   for name in "${HELPER_NAMES[@]}"; do
@@ -136,8 +164,8 @@ make_helpers() {
     # 用 `! -ot` 而不是 `-nt`：同一秒内编完 stub 再 cp，mtime 相等时 `-nt` 为假 → 每次构建都重造一遍
     [ "$HELPERS_DIR/$name.app/Contents/MacOS/$name" -ot "$STUB" ] && missing=1
   done
-  # CEF 升级换了版本号时 plist 也要跟着变 → 用版本文件当戳
-  [ -f "$HELPERS_DIR/.version" ] && [ "$(cat "$HELPERS_DIR/.version")" != "$version" ] && missing=1
+  # CEF 升级换了版本号、或模板内容变了，plist 都要跟着变
+  [ -f "$HELPERS_DIR/.version" ] && [ "$(cat "$HELPERS_DIR/.version")" != "$stamp" ] && missing=1
   [ "$missing" = "0" ] && return 0
 
   log "造 Helper.app ×${#HELPER_NAMES[@]}（版本 ${version}）"
@@ -160,7 +188,7 @@ make_helpers() {
         "$plist_template" > "$app/Contents/Info.plist"
     printf 'APPL????' > "$app/Contents/PkgInfo"
   done
-  echo "$version" > "$HELPERS_DIR/.version"
+  echo "$stamp" > "$HELPERS_DIR/.version"
 }
 
 prepare() {
@@ -168,11 +196,14 @@ prepare() {
   build_wrapper
   build_stub
   make_helpers
-  # 稳定入口：pbxproj 里的路径不写版本号，升级只用改 CEF_VERSION。
-  # current → 版本目录（人看）；dist → 发行包根（build setting 要的是它，里面才有 include/）
+  # 每个 worktree 一份 current：pbxproj 的 CEF_CACHE 指向 $(SRCROOT)/.cef/current。
+  # 共享缓存仍按 <版本>-<变体> 存一份；多 worktree 钉不同版本时各自的软链不会互相覆盖。
+  mkdir -p "$SRCROOT/.cef"
+  ln -sfn "$CACHE" "$SRCROOT/.cef/current"
+  # 全局 current 只留给人看/老工具，构建不再用它
   ln -sfn "$CACHE" "$CACHE_ROOT/current"
   ln -sfn "$DIST" "$CACHE/dist"
-  log "就绪：$CACHE"
+  log "就绪：${CACHE}（${VARIANT}）"
 }
 
 # framework 的 Info.plist 版本是"装进去的到底是哪个版本"的权威来源（与 10.2 的 A 档检查同源）
@@ -183,10 +214,20 @@ read_framework_version() {
   /usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$plist" 2>/dev/null || true
 }
 
+# 变体标记写在 framework 自己的 Resources 里（随 framework 一起签名），
+# 让"装进 app 的到底是官方包还是 codec 包"可核对。
+read_framework_variant() {
+  local marker="$1/Resources/CEF_VARIANT"
+  [ -f "$marker" ] || return 0
+  tr -d '[:space:]' < "$marker" 2>/dev/null || true
+}
+
 install() {
   local dest="$1"
   [ -n "$dest" ] || { echo "error: [cef] --install 需要目标目录（.app/Contents/Frameworks）" >&2; exit 1; }
   prepare
+
+  local fw="$dest/Chromium Embedded Framework.framework"
 
   # 增量：每次构建都重拷 300MB 太浪费，版本一致就跳过（Bundle CEF 是 alwaysOutOfDate）
   local version
@@ -197,33 +238,38 @@ install() {
   # 戳文件**必须放在 .app 外面**：`Contents/Frameworks/` 下的一切都被 Xcode 当成"必须已签名的代码
   # 对象"，放个普通文件进去会让 CodeSign 直接失败（`code object is not signed at all`，B0 踩过）。
   # 位置：Xcode 构建用 TARGET_TEMP_DIR，手动跑回落到缓存目录；文件名按目标路径区分。
-  local stamp_dir stamp helper_sha installed_sha layout_version
+  local stamp_dir stamp helper_sha installed_sha installed_variant layout_version helpers_stamp
   stamp_dir="${CEF_INSTALL_STAMP_DIR:-${TARGET_TEMP_DIR:-$CACHE/stamps}}"
   mkdir -p "$stamp_dir"
   stamp="$stamp_dir/$(printf '%s' "$dest" | shasum -a 256 | cut -c1-16).sha"
   # 布局版本跟着"装进 app 的结构"走：改了 framework 布局（如转版本化）就 +1，老产物会重装一次
   layout_version="2"
-  helper_sha="$layout_version:$(shasum -a 256 "$STUB" | cut -d' ' -f1)"
+  # 安装戳要覆盖"装进去的 Helper 内容"：stub + 模板 hash（.version）+ 变体。
+  # 只改模板时 make_helpers 会重建缓存里的 Helper.app，但只看 stub sha 会让 install 跳过，
+  # app 里仍是旧 Info.plist——把 helpers/.version 也并进来。
+  helpers_stamp="$(cat "$HELPERS_DIR/.version" 2>/dev/null || true)"
+  helper_sha="$layout_version:$VARIANT:$helpers_stamp:$(shasum -a 256 "$STUB" | cut -d' ' -f1)"
   # 首次安装没有戳文件，`cat` 返非零属预期
   installed_sha="$(cat "$stamp" 2>/dev/null || true)"
+  installed_variant="$(read_framework_variant "$fw")"
   if [ -n "$version" ] &&
-     [ "$(read_framework_version "$dest/Chromium Embedded Framework.framework")" = "$version" ] &&
+     [ "$(read_framework_version "$fw")" = "$version" ] &&
+     [ "$installed_variant" = "$VARIANT" ] &&
      [ "$installed_sha" = "$helper_sha" ]; then
-    log "已是 ${version}，跳过安装"
+    log "已是 ${version}（${VARIANT}），跳过安装"
     return 0
   fi
 
   mkdir -p "$dest"
   rm -f "$dest/.cef-helper-sha"   # 老版本误写进 bundle 的戳，留着会让 CodeSign 继续失败
   log "装进 $dest"
-  rm -rf "$dest/Chromium Embedded Framework.framework"
+  rm -rf "$fw"
   cp -R "$FRAMEWORK" "$dest/"
 
   # 转成**版本化布局**：CEF 发行包是扁平包（Resources/Info.plist），而 Xcode 在 macOS 上
   # 校验嵌入 framework 时只认 `Versions/Current/Resources/Info.plist`（非 shallow bundle，
   # 见 SWBTaskExecution 里的判定），不改就是：
   #   error: Framework ... did not contain an Info.plist
-  local fw="$dest/Chromium Embedded Framework.framework"
   if [ ! -d "$fw/Versions/A" ]; then
     mkdir -p "$fw/Versions/A"
     mv "$fw/Chromium Embedded Framework" "$fw/Resources" "$fw/Libraries" "$fw/Versions/A/"
@@ -233,6 +279,9 @@ install() {
     ln -sfn "Versions/Current/Resources" "$fw/Resources"
     ln -sfn "Versions/Current/Libraries" "$fw/Libraries"
   fi
+  # 变体标记写进 framework 的 Resources（会随 framework 一起签名）：
+  # 同版本官方包 / codec 包靠它区分，check-cef-version.sh 也读这里。
+  printf '%s\n' "$VARIANT" > "$fw/Resources/CEF_VARIANT"
   for name in "${HELPER_NAMES[@]}"; do
     rm -rf "$dest/$name.app"
     cp -R "$HELPERS_DIR/$name.app" "$dest/"

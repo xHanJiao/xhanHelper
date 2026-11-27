@@ -30,6 +30,8 @@ local-export-*/
 DerivedData/
 *.xcuserstate
 .env
+# CEF 每个 worktree 自己的 current 软链（大缓存在 ~/Library/Caches 共享）
+client/xHelper/.cef/
 
 # Xcode scheme files
 *.xcscheme

@@ -330,7 +330,7 @@ final class CalendarToolProvider: LocalToolProvider {
 
     // MARK: - 日期解析
 
-    /// 只认带时区的 ISO8601（服务端 `NormalizeDatesStep` 会把相对时间算成绝对时间）。
+    /// 只认带时区的 ISO8601。
     static func parseDate(_ raw: String?, name: String) throws -> Date {
         guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
             throw CalendarStore.Failure(message: "缺少 \(name) 参数（ISO8601，含时区）")

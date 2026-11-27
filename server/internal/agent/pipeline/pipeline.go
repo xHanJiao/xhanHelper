@@ -13,7 +13,6 @@ import (
 // PreContext — 管线中流转的所有预处理状态
 type PreContext struct {
 	RawMsg             string  // 原始用户消息
-	NormalizedMsg      string  // 日期标准化后的消息
 	SkipRetrieval      bool    // 是否跳过记忆检索
 	IsShort            bool    // 是否短输入
 	UserID             string  // 用户 ID

@@ -32,7 +32,7 @@ xhanHelper/
 │       ├── controller/  # Gin handler + 路由（router.go 为主，另有 admin_extra/eval/cost/llm_io/subagent 分组注册器）
 │       ├── middleware/   # Bearer 认证 + 请求日志
 │       ├── agent/       # 核心：orchestrator、两套 ReAct 循环、后台 worker、检索源、prompt 构建
-│       │   ├── pipeline/       # 预处理管线（短输入检测/日期规范化）
+│       │   ├── pipeline/       # 预处理管线（短输入检测）
 │       │   ├── promptbuilder/  # System Prompt 分层构建
 │       │   ├── ctxflow/        # 上下文检索 + XML 格式化
 │       │   ├── retrieval/      # ContextSource 实现（memory/note/history/summary/event…）
@@ -64,7 +64,7 @@ xhanHelper/
 POST /api/chat
  → middleware/auth.go              Bearer Token → user_id（注入 ctx）
  → controller/chat.go              解析参数、载入/新建会话、plan 模式提示、注册 chat stop channel
- → agent/pipeline                  ShortInputCheckStep（短输入跳检索）+ NormalizeDatesStep（相对日期→绝对）
+ → agent/pipeline                  ShortInputCheckStep（短输入跳检索）
  → agent/orchestrator.go::Run      embed「原始消息」→ promptbuilder.Build → ctxflow.Retrieve
  → agent/promptbuilder             分层拼 system prompt（行为准则 / 角色定义 / 工具目录+定义 / 稳定上下文）
  → agent/ctxflow                   各 ContextSource 并发检索 → 格式化为 XMLContext，注入「当前 user 消息」

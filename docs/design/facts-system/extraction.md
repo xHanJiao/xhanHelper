@@ -162,7 +162,7 @@ func (e *FactExtractor) Extract(ctx context.Context, msgs []model.Message) ([]fa
    ```
    - 内容用 `xml.EscapeText` 转义（用户消息里会有 `<`、`&`）。
    - **跳过 `Content` 为空的 turn**——只发了 tool call 的 assistant 消息 content 是空的，渲染成空 turn 只会添噪声。
-   - `at` 的来源问题：user 消息落库时已被管线写成「原词（日期）」（`今天（2026-09-21）`），assistant 消息**不经管线**、没有这个标注。喂**规范化后的 `Content`**（日期已确定性解出，不让模型自己算「昨天」）＋ `at` 兜底锚点，是二者的折中。
+   - `at` 的来源问题：user 消息落库的是原文（管线自 2026-11-27 起不再做「原词（日期）」替换），相对日期靠 `at` 锚点 + 模型自行换算。
 2. **组 user 消息**：`factExtractInstruction + "\n\n" + dialog`——**常量指令在最前、变化的对话在最后**，常量前缀命中 provider 的 prompt 缓存。
 3. **调用**：`ChatSync(ctx, &llm.ChatRequest{SystemPrompt: factExtractSystemPrompt, Messages: [...], Temperature: e.temperature})`，**不带 Tools**（抽取走纯 JSON，不走原生 FC）。
 4. **解析校验**：见 4.5。

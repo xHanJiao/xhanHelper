@@ -37,12 +37,12 @@ final class BrowserEngineRouterTests: XCTestCase {
         XCTAssertEqual(BrowserEngineRouter.resolveEngine(url: url), .compat)
     }
 
-    func testVideoHostGoesCompatByDefault() {
-        // B5 起白名单默认生效：视频站（含短链）不配置任何东西就落兼容引擎
-        XCTAssertTrue(BrowserEngineRouter.videoWhitelistEnabled)
-        XCTAssertEqual(BrowserEngineRouter.resolveEngine(url: URL(string: "https://www.bilibili.com/video/BV1")!), .compat)
-        XCTAssertEqual(BrowserEngineRouter.resolveEngine(url: URL(string: "https://b23.tv/abc")!), .compat)
-        XCTAssertEqual(BrowserEngineRouter.resolveEngine(url: URL(string: "https://www.xiaohongshu.com/x")!), .compat)
+    func testVideoHostGoesCefByDefault() {
+        // 2026-11-27 真机验收 codec 后白名单默认关闭：视频站不配置任何东西也走 CEF
+        XCTAssertFalse(BrowserEngineRouter.videoWhitelistEnabled)
+        XCTAssertEqual(BrowserEngineRouter.resolveEngine(url: URL(string: "https://www.bilibili.com/video/BV1")!), .cef)
+        XCTAssertEqual(BrowserEngineRouter.resolveEngine(url: URL(string: "https://b23.tv/abc")!), .cef)
+        XCTAssertEqual(BrowserEngineRouter.resolveEngine(url: URL(string: "https://www.xiaohongshu.com/x")!), .cef)
     }
 
     func testHintGateAllowsTwicePerDay() {

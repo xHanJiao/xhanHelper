@@ -676,13 +676,15 @@ struct BrowserTabView: View {
         EngineHintGate.record(host: host)
         mediaHintHost = host
         mediaHintNote = reason == "no-h264"
-            ? "此页视频需要 H.264 解码，主引擎不含（会黑屏/无声）"
-            : "此页视频的编码主引擎不支持（会黑屏/无声）"
+            ? "此页视频需要 H.264，但主引擎当前放不了（会黑屏/无声）"
+            : "此页视频的编码主引擎当前放不了（会黑屏/无声）"
     }
 
     /// 视频站落到主引擎上 → 挂提示条（不自动切，D16）。离开那个域就收起。
+    /// 2026-11-27 白名单默认关闭（codec 已补齐）：只有回滚开关打开时才提示。
     private func updateVideoHint(for url: URL?) {
-        guard page.engine == .cef,
+        guard BrowserEngineRouter.videoWhitelistEnabled,
+              page.engine == .cef,
               (url?.scheme == "http" || url?.scheme == "https"),
               let host = url?.host,
               BrowserEngineRouter.isVideoHost(host)

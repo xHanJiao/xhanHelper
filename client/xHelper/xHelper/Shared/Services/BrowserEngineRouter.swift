@@ -18,15 +18,16 @@ enum BrowserEngine: String, CaseIterable {
 /// 见 docs/design/mac-apps/browser-chromium-migration.md §9.2。
 enum BrowserEngineRouter {
 
-    /// 视频站必须走兼容引擎：CEF 官方二进制不含 H.264/AAC（D12）。
-    /// 短链也列进来，否则短链先落 CEF、302 之后才发现开错。
+    /// 视频站域名（含短链）。codec 构建补齐后白名单默认关闭，列在这里只作回滚开关用；
+    /// 需要让视频站重新默认落 WK 时，把 `videoWhitelistEnabled` 改回 true。
     static let videoHosts: [String] = [
         "bilibili.com", "douyin.com", "xiaohongshu.com",
         "b23.tv", "v.douyin.com", "xhslink.com",
     ]
 
-    /// 白名单是否生效。B2 先关（D-b：B2 期间视频站也走 CEF，靠隐藏开关手动回 WK），**B5 起打开**。
-    static var videoWhitelistEnabled = true
+    /// 白名单是否生效。2026-11-27 真机验收 codec 视频后关闭：视频站默认走 CEF；
+    /// 改回 true 是回滚到「视频站默认 WK」的逃生口（D12）。
+    static var videoWhitelistEnabled = false
 
     /// 本文件同时编进 SwiftPM 纯逻辑测试包（那边拿不到 `LocalPaths`），所以环境后缀在这里就地取。
     /// **必须与 `LocalPaths.scoped` 同形**（`<key>_<env>`）：dev / prod 分开存，避免串味。

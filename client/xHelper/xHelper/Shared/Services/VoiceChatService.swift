@@ -373,8 +373,14 @@ final class VoiceChatService: ObservableObject {
 
     /// 采集起不来时的用户提示：麦克风被另一路语音输入占着要说清楚，别报成设备故障（见 docs/bugs/063）
     private static func captureFailureMessage(_ error: Error) -> String {
-        if let engineError = error as? VoiceAudioEngineError, engineError == .busy {
-            return "正在语音输入，请先松手"
+        if let engineError = error as? VoiceAudioEngineError {
+            switch engineError {
+            case .busy:
+                return "正在语音输入，请先松手"
+            case .inputUnavailable:
+                // 设备不可用的提示本身已经是「怎么做」，别再套一层「麦克风采集失败」
+                return engineError.errorDescription ?? "麦克风不可用"
+            }
         }
         return "麦克风采集失败：\(error.localizedDescription)"
     }

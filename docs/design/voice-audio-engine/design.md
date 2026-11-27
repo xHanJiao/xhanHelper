@@ -140,3 +140,11 @@ owner 已在采 → .alreadyMine（幂等，沿用现有 "capture start ignored"
     `Services/VoiceChatService.swift`、`Services/VoiceHotKeyController.swift`、
     `Services/AppShortcutBridge.swift`、`Views/VoiceOrbView.swift`、`Views/VoiceHUD.swift`、
     `Views/ChatView.swift`、`scripts/voice-capture-probe.swift`。
+
+- 2026-11-27（真机：蓝牙耳机没电 → 「没有可用的麦克风输入」看不出原因）：
+  - 默认输入设备不可用（蓝牙耳机连上但没电/被占用，系统仍选着它）时，输入格式为 0，
+    以前只报「没有可用的麦克风输入」。现在 `VoiceAudioEngineError.inputUnavailable(device:)`
+    用 CoreAudio 点名当前默认输入设备，提示去「系统设置 → 声音 → 输入」切回内置麦克风；
+    `startEngineIfNeeded` 启动失败也会附上当前输入设备名。行为不变（仍由系统决定路由）。
+  - 影响文件：`client/xHelper/xHelper/Shared/Services/VoiceAudioEngine.swift`、
+    `Services/VoiceChatService.swift`、`docs/bugs/077-native-mic-stall-silent.md`。

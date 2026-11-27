@@ -1,5 +1,8 @@
 import AVFoundation
 import Foundation
+#if os(macOS)
+import CoreAudio
+#endif
 
 /// 采集与播放共用一个 AVAudioEngine（C3）。
 ///
@@ -165,8 +168,7 @@ final class VoiceAudioEngine: @unchecked Sendable {
         log("capture start: in=\(fmt(inputFormat)) tapFormat=\(fmt(input.outputFormat(forBus: 0))) " +
             "vpio=\(input.isVoiceProcessingEnabled) engineRunning=\(engine.isRunning)")
         guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
-            throw NSError(domain: "VoiceAudioEngine", code: -1,
-                userInfo: [NSLocalizedDescriptionKey: "没有可用的麦克风输入"])
+            throw VoiceAudioEngineError.inputUnavailable(device: Self.defaultInputDeviceName() ?? "未知设备")
         }
         try prepareConverter(inputFormat)
         lock.lock()
@@ -328,8 +330,7 @@ final class VoiceAudioEngine: @unchecked Sendable {
             try ensureGraph()
             let inputFormat = engine.inputNode.inputFormat(forBus: 0)
             guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
-                throw NSError(domain: "VoiceAudioEngine", code: -1,
-                    userInfo: [NSLocalizedDescriptionKey: "没有可用的麦克风输入"])
+                throw VoiceAudioEngineError.inputUnavailable(device: Self.defaultInputDeviceName() ?? "未知设备")
             }
             try prepareConverter(inputFormat)
             installTap(format: inputFormat)
@@ -524,7 +525,10 @@ final class VoiceAudioEngine: @unchecked Sendable {
         } catch {
             // 起不来也要把 VPIO 还回去，否则整机音量一直压着
             scheduleDeviceRelease()
-            throw error
+            let device = Self.defaultInputDeviceName() ?? "未知设备"
+            throw NSError(domain: "VoiceAudioEngine", code: -7, userInfo: [
+                NSLocalizedDescriptionKey: "音频引擎启动失败（当前输入：\(device)）：\(error.localizedDescription)"
+            ])
         }
         log("engine started: running=\(engine.isRunning) in=\(fmt(engine.inputNode.inputFormat(forBus: 0)))")
     }
@@ -760,6 +764,36 @@ final class VoiceAudioEngine: @unchecked Sendable {
         VoiceAudioEngine.logSink?(message)
     }
 
+    /// 当前默认输入设备名（macOS）：用户报「蓝牙耳机没电了但系统还把它当默认输入」，
+    /// 提示里点名才说得清该去切哪个设备。
+    private static func defaultInputDeviceName() -> String? {
+        #if os(macOS)
+        var deviceID = AudioDeviceID(0)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultInputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address,
+                                         0, nil, &size, &deviceID) == noErr,
+              deviceID != AudioDeviceID(kAudioObjectUnknown) else { return nil }
+        var name: CFString = "" as CFString
+        var nameSize = UInt32(MemoryLayout<CFString>.size)
+        var nameAddress = AudioObjectPropertyAddress(
+            mSelector: kAudioObjectPropertyName,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        guard AudioObjectGetPropertyData(deviceID, &nameAddress, 0, nil, &nameSize, &name) == noErr
+        else { return nil }
+        let text = name as String
+        return text.isEmpty ? nil : text
+        #else
+        return nil
+        #endif
+    }
+
     private func fmt(_ format: AVAudioFormat) -> String {
         "\(Int(format.sampleRate))Hz/\(format.channelCount)ch/\(format.isInterleaved ? "interleaved" : "planar")"
     }
@@ -803,12 +837,17 @@ final class VoiceAudioEngine: @unchecked Sendable {
 
 /// 采集被拒：另一路（双 ⌘ 按住说话 / 连续对话）正占着麦克风。
 /// 上层转成「正在语音输入，请先松手」，不要报成「麦克风采集失败」（见 docs/bugs/063）。
-enum VoiceAudioEngineError: LocalizedError {
+enum VoiceAudioEngineError: LocalizedError, Equatable {
     case busy
+    /// 默认输入设备不可用（蓝牙耳机没电/断开但系统仍选着它、或输入格式为 0）
+    case inputUnavailable(device: String)
 
     var errorDescription: String? {
         switch self {
         case .busy: return "麦克风正被另一路语音输入占用"
+        case .inputUnavailable(let device):
+            return "输入设备「\(device)」不可用（可能没电、被占用或已断开），" +
+                "请在系统设置 → 声音 → 输入里切回内置麦克风再试"
         }
     }
 }

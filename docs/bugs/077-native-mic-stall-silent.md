@@ -63,3 +63,16 @@
 - `client/xHelper/xHelper/Shared/Views/VoiceHUD.swift`
 - `client/xHelper/xHelper/Shared/Views/ChatView.swift`
 - `client/xHelper/scripts/voice-capture-probe.swift`（`onStalled` 打一行）
+
+## 补充（2026-11-27 真机反馈：蓝牙耳机没电）
+
+**现象**：蓝牙耳机连着但没电，系统仍把它当默认输入 →
+`capture start failed: … 错误-10875` / `capture failed: 没有可用的麦克风输入`，
+提示只报「没有可用的麦克风输入」，看不出是耳机的问题；摘下来也不会立刻恢复
+（「摘下」不等于断开，系统要等设备掉线/超时才切回内置麦）。
+
+**处置**：输入格式无效时不再抛裸错误，改为 `VoiceAudioEngineError.inputUnavailable(device:)`，
+用 CoreAudio 读当前默认输入设备名，提示「输入设备「AirPods」不可用（可能没电、被占用或已断开），
+请在系统设置 → 声音 → 输入里切回内置麦克风再试」；`startEngineIfNeeded` 起不来时也带上当前输入设备名。
+
+**继续测试的临时操作**：系统设置 → 声音 → 输入 → 选「MacBook Air 麦克风」（或先在蓝牙里断开耳机）。

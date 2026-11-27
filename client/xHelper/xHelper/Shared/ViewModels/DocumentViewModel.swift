@@ -221,6 +221,9 @@ class DocumentViewModel: ObservableObject {
         return Date().timeIntervalSince(loadedAt) < Self.cacheTTL
     }
 
+    /// 聊天可能刚写过文档：让下次进面板不吃 30s 缓存。正开着的面板不重拉（会重置分页/筛选）。
+    func invalidateCache() { loadedAt = nil }
+
     /// 按当前模式加载（进入面板 / 刷新时用）。`force = false` 时 30s 内重进吃上一次的结果；
     /// 页头刷新必须传 `true`（用户点刷新就是要求回源）。
     func loadCurrentMode(force: Bool = false) async {

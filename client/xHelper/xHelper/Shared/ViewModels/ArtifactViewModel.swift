@@ -70,6 +70,9 @@ final class ArtifactViewModel: ObservableObject {
         return Date().timeIntervalSince(loadedAt) < Self.cacheTTL
     }
 
+    /// 聊天可能刚写过灵阅：让下次进面板不吃 30s 缓存。正开着的面板不重拉（会重置分页/筛选）。
+    func invalidateCache() { loadedAt = nil }
+
     /// 面板入口用：30s 内重进直接吃上一次的结果。失败/被取消不写时间戳，下次进来立刻重试。
     /// 页头刷新、筛选、搜索都直走 `load()`，不受它影响。
     func loadIfStale() async {

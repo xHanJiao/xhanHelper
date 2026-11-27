@@ -46,6 +46,8 @@ final class AppShortcutBridge {
     var voiceBarActive: (() -> Bool)?
     /// 视图那套语音服务是否正在朗读（浮层「说」态要看它）
     var voiceIsSpeaking: (() -> Bool)?
+    /// 视图那套语音的麦是否被判死（浮层波形变红）
+    var voiceIsMicStalled: (() -> Bool)?
     /// 立刻停掉视图那套的朗读（全局热键开录前先停，否则录进去的是 TTS）
     var stopVoicePlayback: (() -> Void)?
     /// 当前会话的 VM：窗口关着时全局热键也要能把话发出去

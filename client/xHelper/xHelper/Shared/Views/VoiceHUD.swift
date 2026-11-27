@@ -13,6 +13,8 @@ import Combine
 struct VoiceHUDContent: View {
     let phase: VoiceWaveLine.Phase
     let level: () -> Double
+    /// 麦没出帧：波形变红（引擎重连中/真死了）
+    var stalled: Bool = false
     /// 胶囊宽（高度固定）。等于 `height` 时就是正圆
     var width: CGFloat = VoiceHUDContent.defaultWidth
     /// 玻璃透度（1 = 系统默认，越小越透）。定稿 0.7：能透出底下的桌面/网页，又不至于糊成一片
@@ -27,7 +29,7 @@ struct VoiceHUDContent: View {
     private var hPad: CGFloat { width <= 64 ? 12 : 18 }
 
     var body: some View {
-        VoiceWaveLine(phase: phase, level: level)
+        VoiceWaveLine(phase: phase, level: level, stalled: stalled)
             .frame(width: max(24, width - hPad * 2))
             .padding(.horizontal, hPad)
             .padding(.vertical, 10)
@@ -86,6 +88,7 @@ private struct HUDGlass: NSViewRepresentable {
 final class VoiceHUDPanel {
     final class PhaseState: ObservableObject {
         @Published var phase: VoiceWaveLine.Phase = .listening
+        @Published var stalled = false
     }
 
     /// 用户拖到的位置（窗口 origin，全局坐标）。没存过就用默认位置
@@ -109,6 +112,7 @@ final class VoiceHUDPanel {
 
     func show(phase: VoiceWaveLine.Phase) {
         state.phase = phase
+        state.stalled = false
         idleSince = nil
         if let panel {
             place(panel)
@@ -186,6 +190,10 @@ final class VoiceHUDPanel {
         if state.phase != phase { state.phase = phase }
     }
 
+    func setStalled(_ stalled: Bool) {
+        if state.stalled != stalled { state.stalled = stalled }
+    }
+
     /// 这一轮结束了：停留一会儿再收，别让浮层闪一下就消失
     func idle(now: Date) {
         if idleSince == nil { idleSince = now }
@@ -205,7 +213,7 @@ private struct HUDRoot: View {
     let level: () -> Double
 
     var body: some View {
-        VoiceHUDContent(phase: state.phase, level: level)
+        VoiceHUDContent(phase: state.phase, level: level, stalled: state.stalled)
     }
 }
 #endif

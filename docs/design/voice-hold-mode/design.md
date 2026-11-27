@@ -506,8 +506,9 @@
   - 反馈升级：0.8 秒零帧 → 语音条提示条就地变红「麦克风没工作，松手重按」（不再只靠顶部
     toast）；2.5 秒仍零帧 → 自动收掉本次录音并放开麦克风（error toast）；松手时一帧都没有
     **一律**报「没录到音」，不再静默丢弃。连续档回前台若 `audioCtx` 已不在 `running`
-    （`interrupted`/`suspended`/`closed`），直接收口并提示重新点麦克风（没有手势可 resume、
-    也没有帧心跳）；5 秒空闲心跳里同样兜底检查，覆盖来电/Siri 这类不触发 `visibilitychange`
-    的打断。事件驱动的死麦判定只置红态，toast 交给 0.8 秒心跳确认后再发，避免起录瞬间误报。
+    （`interrupted`/`suspended`/`closed`），直接收口并提示重新点麦克风（没有手势可 resume）；
+    空闲心跳改 1 秒一跳兜底查 `audioCtx` 状态，并新增「连续 5 秒没有采集包」的帧心跳，
+    覆盖来电/Siri 这类不触发 `visibilitychange` 的打断、以及状态仍 `running` 但不出帧的情况。
+    事件驱动的死麦判定只置红态，toast 交给 0.8 秒心跳确认后再发，避免起录瞬间误报。
   - 影响文件：`front-end/src/composables/useVoiceChat.js`、`front-end/src/views/ChatView.vue`、
     `front-end/src/utils/audioGraph.js`（新）。

@@ -74,6 +74,8 @@ final class VoiceChatService: ObservableObject {
     /// 波形用的瞬时音量 0...1（≈60Hz 更新）。
     /// **刻意不是 @Published**：Canvas 每帧自己读它，不必让整棵 ChatView 跟着刷新。
     private(set) var waveLevel: Double = 0
+    /// 采集被判死（引擎没出帧）：界面把波形变红，重连成功（下一帧电平）会自动复位
+    @Published private(set) var isMicStalled = false
     /// TTS 正在播放（「说」态）
     @Published private(set) var isSpeaking = false
     /// 回复已生成完、TTS 还在合成音频（还没开播）：界面据此停在「想」，
@@ -352,8 +354,21 @@ final class VoiceChatService: ObservableObject {
                 Task { @MainActor [weak self] in
                     self?.fail("麦克风采集失败：\(message)")
                 }
+            },
+            onStalled: { [weak self] message in
+                Task { @MainActor [weak self] in
+                    self?.handleMicStalled(message)
+                }
             }
         )
+    }
+
+    /// 采集没出帧：先把波形变红（可能是切耳机/休眠后的重连），重连成功由下一帧电平自动复位；
+    /// 重连失败引擎会再走 `onError`，由 `fail` 收口并提示。
+    private func handleMicStalled(_ reason: String) {
+        vlog("mic stalled: \(reason)")
+        guard state == .recording else { return }
+        isMicStalled = true
     }
 
     /// 采集起不来时的用户提示：麦克风被另一路语音输入占着要说清楚，别报成设备故障（见 docs/bugs/063）
@@ -367,6 +382,10 @@ final class VoiceChatService: ObservableObject {
     /// 音量为波纹供数，同时做 C3 的打断判定（只在播报期间有效）。
     private func handleLevel(_ value: Double) {
         guard state == .recording else { return }
+        if isMicStalled {
+            isMicStalled = false
+            vlog("mic recovered")
+        }
         // 波形直接用这一帧的原始值（不做 EMA）：抖动留给波形自己的 15ms 起 / 60ms 落，
         // 否则 4~5Hz 的音节会被平滑成一条慢慢鼓起来的线
         waveLevel = value
@@ -585,6 +604,7 @@ final class VoiceChatService: ObservableObject {
         vlog("cancel: state=\(state) active=\(continuousActive) sent=\(sentBytes)B")
         generation += 1
         continuousActive = false
+        isMicStalled = false
         resetNearFieldEvidence()
         holdModeActive = false
         isSwitchingMode = false
@@ -1055,6 +1075,7 @@ final class VoiceChatService: ObservableObject {
     /// 停止采集，返回不足 200ms 的尾巴（调用方负责在 end 之前发出）。
     private func detachCapture() -> Data? {
         micGated = false
+        isMicStalled = false
         audio.setGated(false, owner: owner)
         let tail = audio.stopCapture(owner: owner)
         waveLevel = 0
@@ -1522,6 +1543,7 @@ final class VoiceChatService: ObservableObject {
 
     private func fail(_ message: String) {
         vlog("fail: \(message) state=\(state) active=\(continuousActive)")
+        isMicStalled = false
         isSwitchingMode = false
         if continuousActive {
             endContinuous(reason: message)

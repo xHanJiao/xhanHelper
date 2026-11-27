@@ -317,6 +317,7 @@ final class VoiceHotKeyController {
             return
         }
         // 与语音条同一套优先级：说 > 想 > 听
+        hud.setStalled(ptt.isMicStalled || AppShortcutBridge.shared.voiceIsMicStalled?() == true)
         if ptt.isSpeaking || AppShortcutBridge.shared.voiceIsSpeaking?() == true {
             hud.setPhase(.speaking)
         } else if ptt.isHoldTranscribing || (lastViewModel?.isStreaming ?? false) {

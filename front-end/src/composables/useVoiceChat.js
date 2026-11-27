@@ -28,6 +28,8 @@ const HOLD_STALLED_ABORT_MS = 1700
 // 首次授权弹窗会吞掉 pointerup：只量 getUserMedia 这一段，超时就当手势已被打断
 // （与 ChatView 的 PTT 兜底同值）
 const HOLD_GRANT_GRACE_MS = 1500
+// 连续档只能靠采集包判断死活：静音时 worklet 也每 ~46ms 出包，5 秒没有一个 chunk = 采集图死了
+const CONTINUOUS_STALL_MS = 5000
 // 松手后整段灌入的兜底超时：底座覆盖建连 + 收尾，另按音频长度给上行留量
 // （120 秒音频在本地实测 ~7 秒出 final，但 2Mbps 上行光传 3.8MB 就要 15 秒）
 const HOLD_TRANSCRIBE_TIMEOUT_BASE_MS = 15_000
@@ -161,6 +163,8 @@ export function useVoiceChat({ onSentence, onHoldSentence, onPushToTalk, onError
   // 播报期间压住上行（改发静音保活）
   let gated = false
   let lastActivity = 0
+  // 连续档最近一次收到采集包的时刻（5 秒没有 = 采集图死了，见 docs/bugs/076）
+  let lastChunkAt = 0
   let sentChunks = 0
   let sentBytes = 0
   let lastUpLog = 0
@@ -338,6 +342,7 @@ export function useVoiceChat({ onSentence, onHoldSentence, onPushToTalk, onError
     // 和 macOS 一致 ×4：原始 RMS 只有 0.02~0.2，不放大浮层几乎看不出动静
     level.value = Math.min(1, Math.sqrt(sum / samples.length) * 4)
     const now = Date.now()
+    lastChunkAt = now
     levelFrames.push({ t: now, level: level.value, gated })
     const cutoff = now - (NEAR_FIELD_WINDOW_MS + 500)
     while (levelFrames.length && levelFrames[0].t < cutoff) levelFrames.shift()
@@ -591,6 +596,7 @@ export function useVoiceChat({ onSentence, onHoldSentence, onPushToTalk, onError
   function startCapture() {
     if (finished || !audioCtx || !worklet || !sourceNode) return
     sourceNode.connect(worklet)
+    lastChunkAt = Date.now()
     log('capture started')
   }
 
@@ -689,6 +695,15 @@ export function useVoiceChat({ onSentence, onHoldSentence, onPushToTalk, onError
         cancel()
         return
       }
+      // 设备可能仍报 running 但一帧都不出（切后台/被别的 app 抢麦）：
+      // 静音时 worklet 也有包，5 秒一个 chunk 都没有就是采集真死了
+      if (sourceNode && socket?.readyState === WebSocket.OPEN &&
+          Date.now() - lastChunkAt > CONTINUOUS_STALL_MS) {
+        log(`capture dead: no chunk for ${Date.now() - lastChunkAt}ms`)
+        onError?.('麦克风断开，语音会话已结束，请重新点麦克风')
+        cancel()
+        return
+      }
       // AI 正在回答/朗读、或用户按住说（可能正在想）也算会话仍在进行，顺延而不是收口
       if (speaking.value || isBusy?.() || holding.value) {
         lastActivity = Date.now()
@@ -698,7 +713,7 @@ export function useVoiceChat({ onSentence, onHoldSentence, onPushToTalk, onError
       log('idle limit reached, stopping')
       onNotice?.('30 秒没有听到说话，语音会话已结束')
       stop({ flush: false })
-    }, 5000)
+    }, 1000) // 1 秒一跳：采集心跳要在「5 秒没包」后就发现，5 秒一跳最迟要等 10 秒
   }
 
   // MARK: 按住说（hold 暂存）

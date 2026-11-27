@@ -38,7 +38,9 @@ iOS Safari / PWA 必现（只要切 app / 锁屏再回来），桌面不受影�
    `pointerdown` 手势里重建；`suspended` → 当场 `resume()`（仍在手势任务内）。
 2. 回前台调 `resetMicGraph()`：不在录音时丢掉长按图；连续档 `audioCtx` 已不在 `running`
    （`interrupted`/`suspended`/`closed`）就直接收口并提示「请重新点麦克风」（没有手势可 resume、
-   也没有帧心跳），5 秒空闲心跳里同样兜底，覆盖来电/Siri 这类不触发 `visibilitychange` 的打断。
+   也没有帧心跳），1 秒空闲心跳里同样兜底，覆盖来电/Siri 这类不触发 `visibilitychange` 的打断。
+   连续档另有帧心跳：`handleWorkletMessage` 记 `lastChunkAt`，1 秒一跳、连续 5 秒没有采集包
+   （设备仍报 `running` 但不出帧）也收口并明确提示。
 3. 更早发现：`holdCtx.onstatechange`（变 `interrupted/closed`）与 `track.onmute/onended`
    直接判定死麦，不等 0.8 秒心跳；但事件驱动只置红态，toast 交给 0.8 秒心跳确认后才发，
    避免起录瞬间的会话重配（几十毫秒后帧就到）误报。

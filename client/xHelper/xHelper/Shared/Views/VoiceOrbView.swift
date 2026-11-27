@@ -33,6 +33,8 @@ struct VoiceWaveLine: View {
     /// 麦克风瞬时电平（`onWaveLevel` 的刻度：RMS×4，0...1）。
     /// 传闭包是为了每帧取最新值，又不把 60Hz 的电平当成 @Published 去刷新整个聊天页。
     let level: () -> Double
+    /// 采集没出帧（引擎重连中/真死了）：波形变红，和 PWA 的死麦红态对齐
+    var stalled: Bool = false
     var onInterrupt: () -> Void = {}
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -50,7 +52,7 @@ struct VoiceWaveLine: View {
             if phase == .speaking { onInterrupt() }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(phase.accessibility)
+        .accessibilityLabel(stalled ? "语音：麦克风没有声音" : phase.accessibility)
         .accessibilityAddTraits(phase == .speaking ? .isButton : [])
         .accessibilityAction {
             if phase == .speaking { onInterrupt() }
@@ -102,12 +104,13 @@ struct VoiceWaveLine: View {
         }
         path.closeSubpath()
 
-        let base = phase == .speaking ? Color("accentSecondary") : Color("appAccent")
+        let base = stalled ? Color.red
+            : (phase == .speaking ? Color("accentSecondary") : Color("appAccent"))
         var layer = ctx
-        if phase == .speaking {
+        if phase == .speaking, !stalled {
             layer.addFilter(.shadow(color: Color("accentSecondary").opacity(0.4), radius: 5))
         }
-        layer.fill(path, with: .color(phase == .thinking ? base.opacity(0.55) : base))
+        layer.fill(path, with: .color(phase == .thinking && !stalled ? base.opacity(0.55) : base))
     }
 
     /// 单点的半高（中线到边缘），两端用 sin^0.55 收口。

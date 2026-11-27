@@ -21,12 +21,24 @@ final class VoiceAudioEngine: @unchecked Sendable {
     nonisolated(unsafe) static var logSink: (@Sendable (String) -> Void)?
 
     private init() {
-        // 只记日志：切耳机 / 系统唤醒会让引擎自停，真机遇到再决定要不要自动重连
+        // 切耳机 / 系统唤醒会让引擎自停：采集中就地重建，别让这一轮后面全丢（docs/bugs/063 的已知未修）
         _ = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
         ) { [weak self] _ in
             guard let self else { return }
             self.log("engine config changed: running=\(self.engine.isRunning) capturing=\(self.capturing)")
+            if self.capturing {
+                // 开录初期 ensureGraph 开 VPIO 自己也会发配置变更：本段还没出过帧就先不管，
+                // 交给 1 秒监控兜底（否则刚按下的开头会被多停/启一次，见 docs/bugs/057）
+                let producedFrames = self.withStats { $0.buffers } > 0
+                if producedFrames, Date().timeIntervalSince(self.lastRebuildAt) > 2 {
+                    self.rebuildCapture()
+                }
+            } else if !self.engine.isRunning {
+                // 空闲时设备换了：缓存的 VPIO 标记不可信，下次开图重开
+                self.inputVPIO = false
+                self.outputVPIO = false
+            }
         }
     }
 
@@ -45,6 +57,22 @@ final class VoiceAudioEngine: @unchecked Sendable {
     private var onChunk: (@Sendable (Data) -> Void)?
     private var onLevel: (@Sendable (Float) -> Void)?
     private var onError: (@Sendable (String) -> Void)?
+    /// 采集被判死（没出帧）：先给界面变红；上层据此提示/收口，不当作致命错误直接终止
+    private var onStalled: (@Sendable (String) -> Void)?
+
+    /// tap 是否装着：重建时先摘后装，避免 removeTap 打在没 tap 的 bus 上
+    private var tapInstalled = false
+    /// 采集健康监控：1 秒一跳看 tap 有没有新 buffer（静音也有帧）
+    private var stallTimer: Timer?
+    private var stallTicks = 0
+    private var lastBuffersSeen = 0
+    /// 本次「停顿」是否已经用过一次重建：掉线抖动的设备会挤进一帧再死，
+    /// 只看「有帧」就复位会变成无限重建；要连续健康 5 秒才重新给一次机会。
+    private var rebuiltThisStall = false
+    private var framesHealthySince: Date?
+    private var rebuilding = false
+    /// 上次重建时刻：抑制重建本身触发的 config change 回环
+    private var lastRebuildAt = Date.distantPast
 
     private var pending = Data()
     private var preroll = Data()
@@ -104,7 +132,8 @@ final class VoiceAudioEngine: @unchecked Sendable {
     func startCapture(owner: ObjectIdentifier,
                       onChunk: @escaping @Sendable (Data) -> Void,
                       onLevel: @escaping @Sendable (Float) -> Void,
-                      onError: @escaping @Sendable (String) -> Void) throws {
+                      onError: @escaping @Sendable (String) -> Void,
+                      onStalled: @escaping @Sendable (String) -> Void) throws {
         switch withLease({ $0.beginCapture(owner) }) {
         case .alreadyMine:
             log("capture start ignored: already capturing")
@@ -118,6 +147,7 @@ final class VoiceAudioEngine: @unchecked Sendable {
         self.onChunk = onChunk
         self.onLevel = onLevel
         self.onError = onError
+        self.onStalled = onStalled
         lock.unlock()
         do {
             try beginCaptureIO()
@@ -138,8 +168,27 @@ final class VoiceAudioEngine: @unchecked Sendable {
             throw NSError(domain: "VoiceAudioEngine", code: -1,
                 userInfo: [NSLocalizedDescriptionKey: "没有可用的麦克风输入"])
         }
-        // VPIO 打开后输入会变成多声道（实测 5ch）；AVAudioConverter 直接 5ch→mono 会静默产出
-        // 全零样本（识别永远为空），所以先按原始采样率混成 mono，再做 16k/16bit 转换。
+        try prepareConverter(inputFormat)
+        lock.lock()
+        pending = Data()
+        preroll = Data()
+        lock.unlock()
+        withStats { $0 = CaptureStats() }
+        installTap(format: inputFormat)
+        do {
+            try startEngineIfNeeded()
+        } catch {
+            removeTapIfInstalled()
+            log("capture start failed: \(error.localizedDescription)")
+            throw error
+        }
+        log("capture started: engineRunning=\(engine.isRunning) tapFormat=\(fmt(input.inputFormat(forBus: 0)))")
+        startStallMonitor()
+    }
+
+    /// VPIO 打开后输入会变成多声道（实测 5ch）；AVAudioConverter 直接 5ch→mono 会静默产出
+    /// 全零样本（识别永远为空），所以先按原始采样率混成 mono，再做 16k/16bit 转换。
+    private func prepareConverter(_ inputFormat: AVAudioFormat) throws {
         guard let monoFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32,
                                              sampleRate: inputFormat.sampleRate,
                                              channels: 1,
@@ -156,27 +205,21 @@ final class VoiceAudioEngine: @unchecked Sendable {
         self.converter = converter
         self.outFormat = outFormat
         self.monoFormat = monoFormat
-        pending = Data()
-        preroll = Data()
         lock.unlock()
-        withStats { $0 = CaptureStats() }
+    }
 
-        input.installTap(onBus: 0, bufferSize: 3200, format: inputFormat) { [weak self] buffer, _ in
+    private func installTap(format: AVAudioFormat) {
+        removeTapIfInstalled()
+        engine.inputNode.installTap(onBus: 0, bufferSize: 3200, format: format) { [weak self] buffer, _ in
             self?.handle(buffer)
         }
-        do {
-            try startEngineIfNeeded()
-        } catch {
-            input.removeTap(onBus: 0)
-            log("capture start failed: \(error.localizedDescription)")
-            throw error
-        }
-        log("capture started: engineRunning=\(engine.isRunning) tapFormat=\(fmt(input.inputFormat(forBus: 0)))")
-        // 看门狗：2 秒内 tap 一次都没回调 = 麦克风/引擎没出帧（VPIO 配置失败最常见）
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
-            guard let self, self.capturing, self.withStats({ $0.buffers }) == 0 else { return }
-            self.log("capture watchdog: 2s 内 tap 未回调任何 buffer（没有音频帧进来）")
-        }
+        tapInstalled = true
+    }
+
+    private func removeTapIfInstalled() {
+        guard tapInstalled else { return }
+        engine.inputNode.removeTap(onBus: 0)
+        tapInstalled = false
     }
 
     private func clearCaptureCallbacks() {
@@ -184,7 +227,120 @@ final class VoiceAudioEngine: @unchecked Sendable {
         onChunk = nil
         onLevel = nil
         onError = nil
+        onStalled = nil
         lock.unlock()
+    }
+
+    /// 采集健康：1 秒一跳看 tap 有没有新 buffer。静音也有帧，连续没帧就是引擎/设备死了：
+    /// 先就地重建一次（切耳机、休眠唤醒会让引擎自停），重建后还没帧才让上层收口。
+    private func startStallMonitor() {
+        stopStallMonitor()
+        lastBuffersSeen = withStats { $0.buffers }
+        stallTicks = 0
+        rebuiltThisStall = false
+        framesHealthySince = nil
+        let timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.tickStallMonitor()
+            }
+        }
+        stallTimer = timer
+    }
+
+    private func stopStallMonitor() {
+        stallTimer?.invalidate()
+        stallTimer = nil
+    }
+
+    private func tickStallMonitor() {
+        guard capturing else {
+            stopStallMonitor()
+            return
+        }
+        let buffers = withStats { $0.buffers }
+        if buffers > lastBuffersSeen {
+            lastBuffersSeen = buffers
+            stallTicks = 0
+            let now = Date()
+            if framesHealthySince == nil { framesHealthySince = now }
+            // 连续健康 5 秒才复位「本次停顿已重建」，同一次采集里还能再自愈下一次切设备；
+            // 只凭一帧就复位会被掉线抖动的设备骗成无限重建（每轮都打断 TTS）
+            if let since = framesHealthySince, now.timeIntervalSince(since) >= 5 {
+                rebuiltThisStall = false
+            }
+            return
+        }
+        framesHealthySince = nil
+        stallTicks += 1
+        log("capture health: \(stallTicks)s 没有新 buffer")
+        // 2 秒（两跳）一个 buffer 都没有才动：冷启动/唤醒后第一帧偶尔慢，别为 1 秒的抖动重建
+        if stallTicks >= 2 {
+            if !rebuiltThisStall {
+                rebuiltThisStall = true
+                stallTicks = 0
+                onStalled?("麦克风没有出帧，正在重连")
+                rebuildCapture()
+                return
+            }
+            // 这次停顿已经重建过一次，还是没有帧：真死了，让上层收口，别让人继续说给空气听
+            stopStallMonitor()
+            let message = "麦克风没有声音了，请重新点麦克风"
+            log("capture dead: giving up after rebuild")
+            onStalled?(message)
+            onError?(message)
+        }
+    }
+
+    /// 引擎停机前把正在播的 TTS 按「被抢占」收尾：`engine.stop()` 之后已调度的 buffer
+    /// 和完成回调都可能不再回来，不主动收尾会让上层 `isSpeaking` 挂死、麦克风门永远关着。
+    private func interruptPlaybackForRebuild() {
+        guard playbackActive else { return }
+        if let owner = withLease({ $0.playbackOwner }) {
+            _ = withLease { $0.endPlayback(owner) }
+        }
+        // 与 play() 的抢占同一套：作废旧代次，迟到的完成回调会被丢掉
+        player.stop()
+        playGeneration += 1
+        let prior = playCompletion
+        playCompletion = nil
+        log("play interrupted by capture rebuild")
+        prior?(true)
+    }
+
+    /// 重建采集图（设备/引擎被系统换掉后）。保留已累积的 pending / preroll / 统计，
+    /// 只重开 VPIO、换 converter（采样率可能变了）、重装 tap、重启引擎。
+    /// shortcut: TTS 播放被 engine.stop 打断的那一轮不会从头补，只按「被抢占」收尾。
+    private func rebuildCapture() {
+        guard capturing, !rebuilding else { return }
+        rebuilding = true
+        lastRebuildAt = Date()
+        defer { rebuilding = false }
+        log("capture rebuild: restart engine + VPIO")
+        interruptPlaybackForRebuild()
+        removeTapIfInstalled()
+        engine.stop()
+        // 设备级状态被系统换掉了：缓存标记不可信，清掉让 ensureGraph 重开两端
+        inputVPIO = false
+        outputVPIO = false
+        releaseTask?.cancel()
+        releaseTask = nil
+        do {
+            try ensureGraph()
+            let inputFormat = engine.inputNode.inputFormat(forBus: 0)
+            guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
+                throw NSError(domain: "VoiceAudioEngine", code: -1,
+                    userInfo: [NSLocalizedDescriptionKey: "没有可用的麦克风输入"])
+            }
+            try prepareConverter(inputFormat)
+            installTap(format: inputFormat)
+            try startEngineIfNeeded()
+            lastBuffersSeen = withStats { $0.buffers }
+            log("capture rebuilt: running=\(engine.isRunning) in=\(fmt(engine.inputNode.inputFormat(forBus: 0)))")
+        } catch {
+            log("capture rebuild failed: \(error.localizedDescription)")
+            stopStallMonitor()
+            onError?("麦克风重连失败：\(error.localizedDescription)")
+        }
     }
 
     /// 停止采集，返回不足 200ms 的尾巴；调用方负责在发 end 之前把它发出去。
@@ -199,11 +355,13 @@ final class VoiceAudioEngine: @unchecked Sendable {
             return nil
         }
         // 先摘 tap（此后音频线程不会再进来），再清回调，避免释放正在执行的闭包
-        engine.inputNode.removeTap(onBus: 0)
+        removeTapIfInstalled()
+        stopStallMonitor()
         lock.lock()
         onChunk = nil
         onLevel = nil
         onError = nil
+        onStalled = nil
         let tail = pending
         pending = Data()
         preroll = Data()
@@ -459,6 +617,10 @@ final class VoiceAudioEngine: @unchecked Sendable {
         let chunkSink = onChunk
         let levelSink = onLevel
         let errorSink = onError
+        // converter / 格式在重建时会换掉：和回调一起在锁内取快照，别和主线程抢
+        let converter = self.converter
+        let outFormat = self.outFormat
+        let monoFormat = self.monoFormat
         lock.unlock()
         guard let converter, let outFormat, let monoFormat else { return }
         let bufferIndex = withStats { s -> Int in

@@ -142,7 +142,8 @@ struct VoiceCaptureProbe {
                 owner: owner,
                 onChunk: { stats.addChunk($0.count) },
                 onLevel: { stats.observe($0) },
-                onError: { print("[engine error] \($0)") }
+                onError: { print("[engine error] \($0)") },
+                onStalled: { print("[engine stalled] \($0)") }
             )
         } catch {
             print("vpio startCapture failed: \(error.localizedDescription)")

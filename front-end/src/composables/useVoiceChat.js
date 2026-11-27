@@ -6,6 +6,7 @@ import {
   NEAR_FIELD_WINDOW_MS, nearFieldThreshold, shouldAccept, shouldKeepAlive, judgeHoldSpan,
   containsNearSpeech
 } from '@/utils/nearFieldGate'
+import { graphAction } from '@/utils/audioGraph'
 
 // 首次点击麦克风时用它解锁 <audio>（浏览器自动播放策略）
 const SILENT_WAV = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA='
@@ -22,9 +23,13 @@ const HOLD_TALK_MAX_SECONDS = 120
 const HOLD_TALK_MIN_MS = 300
 // 采集心跳：没人说话时 worklet 也每 ~46ms 上报一包，「一帧都没有」= 引擎没跑起来
 const HOLD_READY_MS = 800
+// 心跳第一档只变红提醒；再过这么久仍零帧就是真死了，自动收掉（合计 2.5 秒）
+const HOLD_STALLED_ABORT_MS = 1700
 // 首次授权弹窗会吞掉 pointerup：只量 getUserMedia 这一段，超时就当手势已被打断
 // （与 ChatView 的 PTT 兜底同值）
 const HOLD_GRANT_GRACE_MS = 1500
+// 连续档只能靠采集包判断死活：静音时 worklet 也每 ~46ms 出包，5 秒没有一个 chunk = 采集图死了
+const CONTINUOUS_STALL_MS = 5000
 // 松手后整段灌入的兜底超时：底座覆盖建连 + 收尾，另按音频长度给上行留量
 // （120 秒音频在本地实测 ~7 秒出 final，但 2Mbps 上行光传 3.8MB 就要 15 秒）
 const HOLD_TRANSCRIBE_TIMEOUT_BASE_MS = 15_000
@@ -158,6 +163,8 @@ export function useVoiceChat({ onSentence, onHoldSentence, onPushToTalk, onError
   // 播报期间压住上行（改发静音保活）
   let gated = false
   let lastActivity = 0
+  // 连续档最近一次收到采集包的时刻（5 秒没有 = 采集图死了，见 docs/bugs/076）
+  let lastChunkAt = 0
   let sentChunks = 0
   let sentBytes = 0
   let lastUpLog = 0
@@ -189,8 +196,8 @@ export function useVoiceChat({ onSentence, onHoldSentence, onPushToTalk, onError
   let holdStartedAt = 0
   // 采集心跳看门狗：接上 source 后 HOLD_READY_MS 内一帧都没有 = 引擎没跑
   let holdWatchTimer = null
-  // 看门狗是否已经就「没心跳」提过醒（松手时别再重复弹一次）
-  let holdStalled = false
+  // 看门狗已判定「引擎没出帧」：界面变红、松手时照实报「没录到音」
+  const holdStalled = ref(false)
   // getUserMedia 上一次的耗时：只有它变长才说明撞上了授权弹窗（建 worklet 的耗时不算）
   let holdGrantMs = 0
   // 采集代次：弹窗期松手后立刻重按时，让前一次在飞的授权/建图作废
@@ -335,6 +342,7 @@ export function useVoiceChat({ onSentence, onHoldSentence, onPushToTalk, onError
     // 和 macOS 一致 ×4：原始 RMS 只有 0.02~0.2，不放大浮层几乎看不出动静
     level.value = Math.min(1, Math.sqrt(sum / samples.length) * 4)
     const now = Date.now()
+    lastChunkAt = now
     levelFrames.push({ t: now, level: level.value, gated })
     const cutoff = now - (NEAR_FIELD_WINDOW_MS + 500)
     while (levelFrames.length && levelFrames[0].t < cutoff) levelFrames.shift()
@@ -588,6 +596,7 @@ export function useVoiceChat({ onSentence, onHoldSentence, onPushToTalk, onError
   function startCapture() {
     if (finished || !audioCtx || !worklet || !sourceNode) return
     sourceNode.connect(worklet)
+    lastChunkAt = Date.now()
     log('capture started')
   }
 
@@ -678,6 +687,23 @@ export function useVoiceChat({ onSentence, onHoldSentence, onPushToTalk, onError
     if (idleTimer) clearInterval(idleTimer)
     idleTimer = setInterval(() => {
       if (!active.value) return
+      // 系统打断（来电 / Siri）不一定经过 visibilitychange，连续档又没有帧心跳：
+      // 图不在 running 就是已经收不到音了，直接收口，别让它假「听」（见 docs/bugs/076）
+      if (audioCtx && graphAction(audioCtx.state) !== 'ok') {
+        log(`continuous ctx ${audioCtx.state}, stopping`)
+        onError?.('麦克风被系统收回，请重新点麦克风')
+        cancel()
+        return
+      }
+      // 设备可能仍报 running 但一帧都不出（切后台/被别的 app 抢麦）：
+      // 静音时 worklet 也有包，5 秒一个 chunk 都没有就是采集真死了
+      if (sourceNode && socket?.readyState === WebSocket.OPEN &&
+          Date.now() - lastChunkAt > CONTINUOUS_STALL_MS) {
+        log(`capture dead: no chunk for ${Date.now() - lastChunkAt}ms`)
+        onError?.('麦克风断开，语音会话已结束，请重新点麦克风')
+        cancel()
+        return
+      }
       // AI 正在回答/朗读、或用户按住说（可能正在想）也算会话仍在进行，顺延而不是收口
       if (speaking.value || isBusy?.() || holding.value) {
         lastActivity = Date.now()
@@ -687,7 +713,7 @@ export function useVoiceChat({ onSentence, onHoldSentence, onPushToTalk, onError
       log('idle limit reached, stopping')
       onNotice?.('30 秒没有听到说话，语音会话已结束')
       stop({ flush: false })
-    }, 5000)
+    }, 1000) // 1 秒一跳：采集心跳要在「5 秒没包」后就发现，5 秒一跳最迟要等 10 秒
   }
 
   // MARK: 按住说（hold 暂存）
@@ -806,10 +832,25 @@ export function useVoiceChat({ onSentence, onHoldSentence, onPushToTalk, onError
   }
 
   function ensureHoldGraph() {
+    // iOS 切后台 / 被系统打断后会把 ctx 打成 interrupted（Safari 专有），resume 救不回来，
+    // 只能丢掉；重建必须发生在这一次 pointerdown 的手势任务里（见 docs/bugs/076）。
+    if (holdCtx) {
+      const action = graphAction(holdCtx.state)
+      if (action === 'rebuild') {
+        log(`hold ctx ${holdCtx.state}, rebuilding`)
+        resetHoldGraph()
+      } else if (action === 'resume') {
+        holdCtx.resume().catch((err) => console.warn('[voice] hold ctx resume failed', err))
+      }
+    }
     if (holdCtx) return holdCtx
-    // iOS Safari：AudioContext 必须在用户手势的同一个任务里创建/恢复（见 start()）
     holdCtx = new (window.AudioContext || window.webkitAudioContext)()
     holdCtx.resume().catch((err) => console.warn('[voice] hold ctx resume failed', err))
+    const ctx = holdCtx
+    ctx.onstatechange = () => {
+      // 录音中被打断：采集一定没帧了，立刻变红，不等 0.8 秒心跳
+      if (graphAction(ctx.state) === 'rebuild') markMicStalled(`ctx ${ctx.state}`)
+    }
     return holdCtx
   }
 
@@ -849,22 +890,55 @@ export function useVoiceChat({ onSentence, onHoldSentence, onPushToTalk, onError
     }
     if (holdSink) { holdSink.disconnect(); holdSink = null }
     if (holdCtx) {
+      // 先摘监听：close() 会触发 onstatechange('closed')，别把它当「录音中被打断」
+      holdCtx.onstatechange = null
       holdCtx.close().catch(() => {})
       holdCtx = null
     }
   }
 
-  /** 接上采集后看心跳：静音也有帧，所以一帧没有就是引擎没跑。只提示，不打断录音。 */
+  /** 判定没出帧：只把界面变红 + 记日志；`notify` 交给心跳档确认后再发提示，
+   *  免得 iOS 起录瞬间的会话重配（几十毫秒后帧就到）误报一次收不回的 toast。 */
+  function markMicStalled(reason, { notify = false } = {}) {
+    if (!holdRecording.value && !pttRecording.value) return
+    if (!holdStalled.value) {
+      holdStalled.value = true
+      log(`capture stalled: ${reason}`)
+    }
+    if (notify) onNotice?.('麦克风好像没工作，松手后再按一次')
+  }
+
+  /** 切回前台：iOS 会把挂着的 AudioContext 打成 interrupted，不在录音时丢掉重建。
+   *  连续档没有手势可 resume，也没有帧心跳：图不在 running 就已经收不到音，直接收口
+   *  （见 docs/bugs/076）。 */
+  function resetMicGraph() {
+    if (holdRecording.value || pttRecording.value) return
+    resetHoldGraph()
+    if (!active.value || !audioCtx || graphAction(audioCtx.state) === 'ok') return
+    log(`continuous ctx ${audioCtx.state} after foreground, stopping`)
+    onError?.('切到后台后麦克风被系统收回，请重新点麦克风')
+    cancel()
+  }
+
+  /** 接上采集后看心跳：静音也有帧，所以一帧没有就是引擎没跑。 */
   function armHoldWatchdog() {
     if (holdWatchTimer) clearTimeout(holdWatchTimer)
-    holdStalled = false
     holdWatchTimer = setTimeout(() => {
-      holdWatchTimer = null
-      if (!holdRecording.value && !pttRecording.value) return
-      if (holdFrames.length) return
-      holdStalled = true
-      log('capture stalled: no frames yet')
-      onNotice?.('麦克风好像没工作，松手后再按一次')
+      if (!holdRecording.value && !pttRecording.value) { holdWatchTimer = null; return }
+      if (holdFrames.length) { holdWatchTimer = null; return }
+      markMicStalled('no frames in 800ms', { notify: true })
+      // 还不打断：冷启动/重建图可能只差几十毫秒；持续没帧再收掉，别让人对着空气说
+      holdWatchTimer = setTimeout(() => {
+        holdWatchTimer = null
+        if (!holdRecording.value && !pttRecording.value) return
+        if (holdFrames.length) return
+        log('capture dead: aborting hold')
+        const stalledOwner = holdOwner
+        if (stalledOwner === 'ptt') cancelPushToTalk()
+        else stopHoldTalk({ cancelled: true })
+        resetHoldGraph()
+        onError?.('麦克风没工作，请再按一次')
+      }, HOLD_STALLED_ABORT_MS)
     }, HOLD_READY_MS)
   }
 
@@ -873,6 +947,7 @@ export function useVoiceChat({ onSentence, onHoldSentence, onPushToTalk, onError
     holdChunks = []
     holdSamples = 0
     holdFrames = []
+    holdStalled.value = false
     holdStartedAt = Date.now()
     level.value = 0
     const ctx = ensureHoldGraph()
@@ -886,6 +961,11 @@ export function useVoiceChat({ onSentence, onHoldSentence, onPushToTalk, onError
       return false
     }
     holdStream = stream
+    // 被别的 app 抢麦 / 系统收回时 track 会 mute/ended：比等心跳更快
+    stream.getAudioTracks().forEach((track) => {
+      track.onmute = () => markMicStalled('track muted')
+      track.onended = () => markMicStalled('track ended')
+    })
     holdSource = ctx.createMediaStreamSource(stream)
     holdSource.connect(holdWorklet)
     // 计时从真正开始采集算起：权限弹窗/建图耗时不算「按住时长」
@@ -935,6 +1015,12 @@ export function useVoiceChat({ onSentence, onHoldSentence, onPushToTalk, onError
 
   function handleHoldSamples(samples, sampleRate) {
     if ((!holdRecording.value && !pttRecording.value) || !samples || !samples.length) return
+    if (holdStalled.value) {
+      // 心跳后来才起来（重建图慢了几百毫秒）：撤销死麦判定，别让红态和「请重按」骗人
+      holdStalled.value = false
+      if (holdWatchTimer) { clearTimeout(holdWatchTimer); holdWatchTimer = null }
+      log('capture frames arrived, stalled cleared')
+    }
     let sum = 0
     for (let i = 0; i < samples.length; i++) sum += samples[i] * samples[i]
     level.value = Math.min(1, Math.sqrt(sum / samples.length) * 4)
@@ -973,12 +1059,11 @@ export function useVoiceChat({ onSentence, onHoldSentence, onPushToTalk, onError
       return
     }
     if (!frames.length && durationMs >= HOLD_TALK_MIN_MS) {
-      // 看门狗已经提示过了：引擎死了，边说边录都是空，扔掉别让它继续坏。
+      // 引擎死了，边说边录都是空：扔掉坏图，并照实报「没录到音」——不能静默吞掉这一轮
       // （按一下就松的短按不算：那时还不足一帧，交给下面按「太短」处理）
       log('hold talk dropped: capture stalled')
-      const told = holdStalled
       resetHoldGraph()
-      if (!told) onNotice?.('麦克风没就绪，请再按住说一次')
+      onError?.('没录到音（麦克风被系统打断），请再按一次')
       return
     }
     if (!acceptHoldSpan(frames, durationMs)) return
@@ -1094,9 +1179,15 @@ export function useVoiceChat({ onSentence, onHoldSentence, onPushToTalk, onError
     if (holdWatchTimer) { clearTimeout(holdWatchTimer); holdWatchTimer = null }
     if (holdSource) { holdSource.disconnect(); holdSource = null }
     if (holdStream) {
-      holdStream.getTracks().forEach(t => t.stop())
+      // 先摘监听：stop() 会触发 ended，别把正常收尾报成「麦克风被打断」
+      holdStream.getTracks().forEach((t) => {
+        t.onmute = null
+        t.onended = null
+        t.stop()
+      })
       holdStream = null
     }
+    holdStalled.value = false
     level.value = 0
   }
 
@@ -1175,11 +1266,10 @@ export function useVoiceChat({ onSentence, onHoldSentence, onPushToTalk, onError
     // 采集还没真正开始（首次授权弹窗期间就松手）：静默收掉，不报「太短」
     if (!live) return
     if (!frames.length && durationMs >= HOLD_TALK_MIN_MS) {
-      // 引擎被 iOS 打断：一帧都没采到，扔掉坏图，别让它继续坏（短按交给下面的「太短」）
+      // 引擎被 iOS 打断：一帧都没采到，扔掉坏图，照实报「没录到音」（短按交给「太短」）
       log('ptt dropped: capture stalled')
-      const told = holdStalled
       resetHoldGraph()
-      if (!told) onNotice?.('麦克风没就绪，请再按住说一次')
+      onError?.('没录到音（麦克风被系统打断），请再按住说话')
       return
     }
     if (!acceptHoldSpan(frames, durationMs)) return
@@ -1422,6 +1512,7 @@ export function useVoiceChat({ onSentence, onHoldSentence, onPushToTalk, onError
     holding,
     mode,
     holdRecording,
+    holdStalled,
     holdTranscribing,
     pttRecording,
     pttTranscribing,
@@ -1430,6 +1521,7 @@ export function useVoiceChat({ onSentence, onHoldSentence, onPushToTalk, onError
     refresh,
     enter,
     switchMode,
+    resetMicGraph,
     start,
     startHold,
     endHold,

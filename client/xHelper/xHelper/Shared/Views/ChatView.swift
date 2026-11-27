@@ -153,6 +153,7 @@ struct ChatView: View {
     private var voiceStripSlot: AnyView? {
         guard voice.voiceBarActive else { return nil }
         return AnyView(VoiceWaveLine(phase: voiceWavePhase, level: { voice.waveLevel },
+                                     stalled: voice.isMicStalled,
                                      onInterrupt: { voice.stopSpeaking() }))
     }
 #else
@@ -430,6 +431,7 @@ struct ChatView: View {
         }
         AppShortcutBridge.shared.voiceBarActive = { [weak voice] in voice?.voiceBarActive ?? false }
         AppShortcutBridge.shared.voiceIsSpeaking = { [weak voice] in voice?.isSpeaking ?? false }
+        AppShortcutBridge.shared.voiceIsMicStalled = { [weak voice] in voice?.isMicStalled ?? false }
         AppShortcutBridge.shared.stopVoicePlayback = { [weak voice] in voice?.stopSpeaking() }
         AppShortcutBridge.shared.voiceHotKeyOwner = ObjectIdentifier(voice)
     }
@@ -447,6 +449,7 @@ struct ChatView: View {
             AppShortcutBridge.shared.onVoiceRelease = nil
             AppShortcutBridge.shared.voiceBarActive = nil
             AppShortcutBridge.shared.voiceIsSpeaking = nil
+            AppShortcutBridge.shared.voiceIsMicStalled = nil
             AppShortcutBridge.shared.stopVoicePlayback = nil
             AppShortcutBridge.shared.voiceHotKeyOwner = nil
         }

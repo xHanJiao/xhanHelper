@@ -110,11 +110,41 @@ owner 已在采 → .alreadyMine（幂等，沿用现有 "capture start ignored"
 ## 八、明确不做
 
 - 不合并「语音服务按 tab 一份」：那是每个 tab 的 UI 状态（朗读进度、草稿、门控证据），应当分开。
-- 不做 `AVAudioEngineConfigurationChange` 自动重连（切耳机 / 系统唤醒）：本次只在引擎里留一行
-  配置变更日志，真机遇到再补。它属于「引擎自停」的另一条成因，与本 bug 的设备争用不同源。
+- ~~不做 `AVAudioEngineConfigurationChange` 自动重连（切耳机 / 系统唤醒）：本次只在引擎里留一行
+  配置变更日志，真机遇到再补。~~ **2026-11-26 已补**：采集中就地重建采集图，零帧监控兜底
+  （见 `docs/bugs/077`，下方「后续变更」）。
 - 不改语音采集 / ASR / TTS 的语义（VAD、句级合成、打断判定全不动）。
 
 ## 九、验收
 
 见 `docs/bugs/063` 的「验收」：`audio≈held`、无采集中途 `vpio released`、四种交叠情形、
 切 tab / PiP / 关窗回归。
+
+## 后续变更
+
+- 2026-11-26（零帧判死 + 配置变更自动重建）：
+  - 背景：063 只修了「双引擎互相拆 VPIO」，单引擎下仍有「录到一半被系统打断」的静默失聪——
+    `AVAudioEngineConfigurationChange` 只打日志、采集看门狗只在开录后 2 秒看一次且只 log、
+    `inputVPIO/outputVPIO` 是只增不减的缓存标记（见 `docs/bugs/077`）。
+  - 引擎：1 秒一跳的健康监控（连续 2 秒 `buffers` 不涨）→ `onStalled`（界面变红）+ 就地重建
+    （重开 VPIO、按新采样率重建 converter、重装 tap、重启引擎）；重建后 2 秒仍无帧 → `onError`
+    由上层收口；要连续健康出帧 5 秒才复位「本次停顿已重建」，掉线抖动的设备不会被单帧骗成
+    无限重建，同一次采集里再切设备也还能再自愈一次。
+    `AVAudioEngineConfigurationChange` 在采集中、本段已出过帧、且距上次重建 > 2 秒时直接重建
+    （开录初期开 VPIO 自己发的通知不重建，免吞开头）；空闲且引擎已停则清 VPIO 标记。
+    新增 `tapInstalled` / `rebuilding` / 2 秒冷却防 removeTap 打空与重建回环；重建前先把正在播的
+    TTS 按「被抢占」收尾（否则 `isSpeaking` 挂死、麦克风门关着，等于再次静默失聪）。
+  - 服务层：新增 `onStalled` 回调与 `@Published isMicStalled`（收到下一帧电平自动复位）；
+    `VoiceWaveLine` / `VoiceHUDContent` 增加 `stalled` 红态（语音条与全局热键浮层同步）。
+  - 影响文件：`client/xHelper/xHelper/Shared/Services/VoiceAudioEngine.swift`、
+    `Services/VoiceChatService.swift`、`Services/VoiceHotKeyController.swift`、
+    `Services/AppShortcutBridge.swift`、`Views/VoiceOrbView.swift`、`Views/VoiceHUD.swift`、
+    `Views/ChatView.swift`、`scripts/voice-capture-probe.swift`。
+
+- 2026-11-27（真机：蓝牙耳机没电 → 「没有可用的麦克风输入」看不出原因）：
+  - 默认输入设备不可用（蓝牙耳机连上但没电/被占用，系统仍选着它）时，输入格式为 0，
+    以前只报「没有可用的麦克风输入」。现在 `VoiceAudioEngineError.inputUnavailable(device:)`
+    用 CoreAudio 点名当前默认输入设备，提示去「系统设置 → 声音 → 输入」切回内置麦克风；
+    `startEngineIfNeeded` 启动失败也会附上当前输入设备名。行为不变（仍由系统决定路由）。
+  - 影响文件：`client/xHelper/xHelper/Shared/Services/VoiceAudioEngine.swift`、
+    `Services/VoiceChatService.swift`、`docs/bugs/077-native-mic-stall-silent.md`。

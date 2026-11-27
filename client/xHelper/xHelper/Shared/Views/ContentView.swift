@@ -652,6 +652,25 @@ struct ContentView: View {
                           window === (NSApp.mainWindow ?? NSApp.keyWindow) else { return }
                     clampRightSidebarWidth()
                 }
+                // 一轮对话下来 agent 可能刚写过账单 / 灵阅 / 文档 / 事件 / 备忘：
+                // 右栏开着就把首页六路数据回源；关着只失效，等下次打开再拉（省掉每轮 6 个空请求）。
+                // shortcut: 若此刻正好有一轮 refresh 在飞，这次强制刷新会被单飞挡掉，等下一轮结束才更新。
+                .onReceive(NotificationCenter.default.publisher(for: .chatTurnEnded)) { _ in
+                    if rightSidebar.isOpen, homeVM.hasLoaded {
+                        Task {
+                            await homeVM.refresh(
+                                baseURL: deviceManager.baseURL,
+                                token: deviceManager.token ?? "",
+                                force: true
+                            )
+                        }
+                    } else {
+                        homeVM.invalidate()
+                    }
+                    billVM.invalidateCache()
+                    artifactVM.invalidateCache()
+                    documentVM.invalidateCache()
+                }
 #endif
             }
             .onAppear {

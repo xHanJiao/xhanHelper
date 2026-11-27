@@ -39,6 +39,12 @@ final class SidebarHomeViewModel: ObservableObject {
     private var loadedAt: Date?
     private static let cacheTTL: TimeInterval = 60
 
+    /// 成功拉过一次：聊天结束时据此决定要不要回源（右栏从没开过就不白发 6 个请求）。
+    var hasLoaded: Bool { loadedAt != nil }
+
+    /// 只失效不刷新：右栏关着时用，下次打开自然回源，也不把已显示的数字清成「—」。
+    func invalidate() { loadedAt = nil }
+
     /// 六路并发拉取。`force` 用于用户显式刷新（面板页头的刷新按钮、重试都走它）。
     func refresh(baseURL: String, token: String, force: Bool = false) async {
         guard !baseURL.isEmpty, !token.isEmpty else { return }
@@ -75,6 +81,12 @@ final class SidebarHomeViewModel: ObservableObject {
         let (r, e, b, bl, d, a) = await (reminderPage, events, bills, billList, documents, artifacts)
         // 视图被摘除（切去面板/关右栏）会取消本次 .task：保留上一次的数字，别用 nil 把它刷成一片「—」。
         guard !Task.isCancelled else { return }
+        // 六路全挂（断网 / 401 / 服务端全错）：此前成功过就保留旧数字，别让聊天结束后的自动回源
+        // 把首页刷成一片「—」；首次加载全挂仍走下面的降级（显示「— / 加载失败」）。
+        if loadedAt != nil, r == nil, e == nil, b == nil, bl == nil, d == nil, a == nil {
+            remindersFailed = true
+            return
+        }
 
         var next = Stats()
         next.pendingReminders = r?.total

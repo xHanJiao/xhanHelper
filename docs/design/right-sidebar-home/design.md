@@ -254,3 +254,17 @@
 - **代价**：顶栏不再有监控 / 记忆入口（设置「内容与工具」仍在）；导航组多一颗，宽度账与窗口底线见
   `../mac-topbar-degrade/design.md` 同日条目。
 - **影响文件**：`Shared/Views/{BrowsePanelView,SidebarHomeView,TopBarView}.swift`、`xHelperMac/ShortcutGuideView.swift`。
+
+### 2026-11-26 · 聊天结束后首页回源、面板缓存失效
+
+- **决定**：`.chatTurnEnded`（每轮流式收尾，含停止/报错）时——右栏开着且首页曾成功加载过 →
+  `homeVM.refresh(force: true)` 六路回源；右栏关着 → 只 `homeVM.invalidate()`（清 60s 戳，下次打开再拉），
+  不把已显示的数字清成「—」。同一处对 `BillViewModel` / `ArtifactViewModel` / `DocumentViewModel`
+  也做 `invalidateCache()`，下次进面板不吃 30s 缓存。
+- **为什么不能只靠「切面板回来」**：首页 tab 不保活（`RightSidebarManager.renderableTabIds` 只挂激活 tab），
+  挂着首页聊天时视图永不重挂，`.task` 不会再跑；聊天写入没有任何信号，之前只能等下次切换 + 60s 过期。
+- **不覆盖**：正开着的那三个面板不主动重拉（会重置分页/筛选滚动），要等切走再回来；书架/浏览器不受影响
+  （前者本地进度，后者 tab 是 `@Published` 实时反映）。
+- **已知死角**：后台产生的变更（事件自动归并、定时/反思投递的提醒）没有 SSE 信号，仍要等下次挂载或 60s 过期；
+  彻底解决要服务端按域推事件，本次不做。
+- **影响文件**：`Shared/Views/ContentView.swift`、`Shared/ViewModels/{SidebarHome,Bill,Artifact,Document}ViewModel.swift`。

@@ -314,6 +314,21 @@ python3 scripts/dev-stats.py --selftest                      # 解析器自检
 - **正文换 WKWebView 时必须全透明**（`isOpaque=false` + `backgroundColor=.clear` + HTML body 不铺不透明底色），否则糊掉卡片材质
 - CSS 坑：带 `var()` 的派生变量在**声明它的元素**上求值 → 主题 class 必须挂 `html`（`:root`）；挂 `body` 会让 `:root { --bg: var(--chat-bg) }` 永远停在浅色
 
+### 讨论产物用 HTML（本地阅读层，不进 git）
+
+聊天里超过一屏的结论，写成单文件 HTML 再给人看，比大段消息好读。**产物不进 git**，放 `.opencode/html/<feature>/`（`.opencode` 已在 `.gitignore`）。
+
+| 时点 | 文件 | 内容 |
+|---|---|---|
+| 方案定稿 | `summary.html` | 要解决什么 / 改了什么 / 影响面 / 待拍的决定（结论在前，证据在后） |
+| 开始测试 | `test-checklist.html` | 可勾选清单 + 进度 + 已验证据 / 未验原因 |
+
+- **不出 HTML**：一句话结论、≤5 条风险清单、代码评审结论（评审走 `docs/code-review/<feature>/<日期>.md`，要能 `rg` 检索）
+- 单文件自包含、不引 CDN、离线可开；配色只用上面的设计 token（appAccent `#2F7D63`/`#92C8B4`、正文 `assistantText`），不造新色相；底部 `.ui` 控制条（深浅色 + 字号）
+- 骨架直接复制 `.opencode/html/remove-date-normalization/test-checklist.html`（含勾选、localStorage 进度、深浅色切换），不另建模板
+- 自查：用 OpenCode 内置浏览器打开 + 截图；没连上就退回上文的 headless 截图，至少 `--dump-dom` 核 `checked` 数量与进度文本
+- 进 git 的仍是 `docs/design/<feature>/design.md`、`docs/bugs/*.md`、`docs/code-review/*.md`——HTML 只是阅读层
+
 ## 客户端（client/）约定
 
 - **agent 不执行 `xcodebuild`**（避免与 Xcode 并发构建争 build database 锁），编译与运行验证由用户在 Xcode 完成

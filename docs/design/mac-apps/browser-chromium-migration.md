@@ -11,13 +11,13 @@
 ## 一、目标与非目标
 
 **目标**：把右侧栏「浏览器」面板的内核从 WKWebView 换成 CEF（Chromium 156+），做到
-① 谷歌账号可正常登录；② 百度系（搜索/百科/地图）验证码不再常态化；③ agent 的 26 个浏览器工具与「验证码/登录墙手递手」体验不回退；④ B站 / 抖音 / 小红书的视频照旧能看（走 WK 兼容 tab，D12）。
+① 谷歌账号可正常登录；② 百度系（搜索/百科/地图）验证码不再常态化；③ agent 的 26 个浏览器工具与「验证码/登录墙手递手」体验不回退；④ B站 / 抖音 / 小红书的视频照旧能看（2026-11-27 起 CEF 换 codec 构建，WK 保留手动兜底，D12 修订）。
 
 **UI 一行不改**：现有 `BrowsePanelView` / `BrowserTabView` 的地址栏、收藏栏、标签栏全部保留，只换宿主视图与状态来源。问题定性是**引擎身份**（站点把 WebView 当非正规浏览器），不是 UI。
 
 **非目标**：
 - 不改**灵阅**（`DocumentReaderView`，1893 行）与 HTML 产物（`HTMLArtifactView`）——它们继续用 WKWebView，二者是"文档渲染"不是"浏览网页"，没有风控问题。
-- **不自建 codec 版 CEF**（D12）：官方 CEF 二进制不含 H.264/AAC，自建门槛是 32GB RAM + 150GB 磁盘（本机 8GB / 50GB），不采用。视频站改用 **WK 兼容 tab** 兜底（见 9.1）。
+- **不自建 codec 版 CEF**（D12）：官方 CEF 二进制不含 H.264/AAC/HEVC，自建门槛是 32GB RAM + 150GB 磁盘（本机 8GB / 50GB），不采用。**2026-11-27 修订**：改用 Wink 镜像的 CEF 156.0.26 codec 构建（OpenArch 公开 workflow 编的，版本/hash 与官方一致，SHA-256 固定），不再因缺 codec 强制视频站走 WK；WK 兼容 tab 保留为手动兜底（DRM/异常站点）。
 - **不做 Chrome 扩展**（D9）：CEF 156 的 `include/` 里连扩展 API 都没有（无 `cef_extension*.h`、无 `LoadExtension`，2017 年已移除）；用户无扩展需求。商店扩展在 CEF/Electron 上都不可能，只有自建 Chromium 才有。
 - **不做广告拦截**（D2）：WK 的 `WKContentRuleList` 在 CEF 无等价物；用户判断不重要，P2 直接砍，`ContentBlocker` 与设置开关一并下掉。CDP 的 `Network.setBlockedURLs` / `Fetch.requestPaused` 口子留着，以后想补随时能加（约 1~2 天）。
 - **iOS 不提供浏览器面板**（D5）：`Shared/` 同时编进两个 target，CEF 只能 macOS。iOS 端不注册浏览器工具组、不显示面板，保持 WK 实现只服务于灵阅/产物这类文档渲染（不是浏览器）。
@@ -32,19 +32,19 @@ SwiftUI (BrowsePanelView / BrowserTabView)
         ▼
   BrowserEngine (protocol, Swift)
         ├── CEFEngine        主引擎（macOS，ObjC++ 包 CefClient/CefBrowser）
-        └── CompatWebView    兼容引擎（WKWebView，仅服务视频域名 + 手动兜底）
+        └── CompatWebView    兼容引擎（WKWebView，手动兜底 + DRM/异常站点）
               │
               ▼
    Chromium Embedded Framework  ←→  Helper.app ×4（Renderer/GPU/Plugin/主）
 ```
 
-**双引擎是长期的，不是过渡**（D11 改）：CEF 官方二进制不含 H.264/AAC（D12），视频站（B站/抖音/小红书）继续走 WK 兼容 tab；其余站点、以及 agent 的**写操作**，都在 CEF 主 tab 上（兼容 tab 只开放只读工具，D18）。P1 期间现有 WK 面板原样留着当兜底开关，P2 再把它收成"只服务 3 个视频域名"的兼容 tab。
+**双引擎仍保留（D11 改）**：2026-11-27 起 CEF 改用 codec 构建，补齐 H.264/AAC/HEVC，视频站不再因缺 codec 强制走 WK；WK 兼容 tab 保留为**手动兜底**（DRM / 异常站点）。2026-11-27 真机验收视频后 `videoWhitelistEnabled = false`：视频站默认走 CEF，WK 仍可从地址栏「兼容模式」进入；把开关改回 `true` 是回滚到「视频站默认 WK」的逃生口。P1 期间现有 WK 面板原样留着当兜底开关。
 
 `BrowserToolProvider.swift`（4288 行）**不做一次性重写**：先抽薄协议、只换宿主调用点，把冲突面压到最小。
 
 几条硬约束（来自 CEF 的模型，和 WKWebView 完全不同）：
 
-1. **消息循环**：`CefSettings.external_message_pump = true`，在 macOS 主线程用 `NSRunLoop` 驱动 `CefDoMessageLoopWork`（或按 CEF 官方 `cefclient` 的 `CefRunMessageLoop` + 独立线程方案，二者择一，P1 定）。
+1. **消息循环**：`CefSettings.external_message_pump = true`，macOS 主线程用 `NSRunLoop` 上的常驻 33ms `NSTimer` 心跳驱动 `CefDoMessageLoopWork`；`OnScheduleMessagePumpWork(delay<=0)` 只做「提前一拍」降低输入延迟。**不能只靠回调**：`MessagePumpExternal` 时间片 break 后不再 `ScheduleWork`，纯回调会永久停摆（`docs/bugs/078`）。
 2. **多进程**：CEF 初始化必须走 `CefExecuteProcess` 的子进程分支（在 `main` 最前面判断 `--type=`），这条会动到 `xHelperMac/App.swift` 入口。
 3. **线程**：所有 `CefBrowserHost` 调用必须在 CEF UI 线程（macOS 上即主线程）；CEF 的回调也在该线程。Swift 侧沿用 `@MainActor`，但 ObjC++ 回调要显式 dispatch。
 4. **视图**：`CefBrowserHost::CreateBrowser` 传 `NSView` 作为父视图，CEF 自己管理子视图层级与输入；SwiftUI 用 `NSViewRepresentable` 承载。
@@ -102,7 +102,7 @@ Phase 0 已实测：**"真 Chromium 就自动过谷歌"不成立**，需要四�
 | `BrowserToolProvider.swift` 26 个 agent 工具 | 4288 行 | 上表逐项换宿主 API；`snapshot/click/fill/press/select` 这类靠 JS 注入的**逻辑可整体搬**，只换 `evaluateJavaScript` 的壳 |
 | `BrowsePanelView` / `BrowserTabView` | 1484 + 721 | 地址栏/收藏栏/查找栏 UI 不动，只换宿主视图与状态来源；tab 增加"引擎类型"字段 |
 | `AppBrowserWebView` | 67 | 保留给兼容 tab（右键菜单"用 X 搜索"那套逻辑只在 WK 侧有效） |
-| **兼容 tab（WK）** | 复用现有 WK 实现 | 永久保留：3 个视频域名默认走它 + 任意页面播放失败时手动兜底；不接 agent 写操作 |
+| **兼容 tab（WK）** | 复用现有 WK 实现 | 保留：手动兜底 + DRM/异常站点；2026-11-27 视频验收后白名单已关（见文末后续变更） |
 | **CEF 桥（ObjC++）** | 新文件 | **放 `xHelperMac/` 或新建 `SharedMac/`，绝不能放 `Shared/`**——iOS target 用同步组递归收 `Shared`，一个 `.mm` 或 `#import <Cef…>` 就让 iOS 构建立刻炸；CEF 的 header search path 也只能配在 mac target |
 | 收藏 / 历史 / favicon / 下载历史 | 231+120+153+238 | 存储层不动，只换触发点 |
 | `ContentBlocker` | 87 | **砍掉**（D2：不迁移，`ContentBlocker` 与设置开关一起删） |
@@ -134,12 +134,12 @@ Phase 0 已实测：**"真 Chromium 就自动过谷歌"不成立**，需要四�
 
 | 事 | 结论 |
 |---|---|
-| 发行包 | `https://cef-builds.spotifycdn.com/cef_binary_<CEF_VERSION>_macosarm64.tar.bz2`（**standard** 版，要 headers + wrapper 源码）。`CEF_VERSION` 存**完整串** `156.0.7+g47dbc1d+chromium-156.0.8078.17`（URL/文件名要带 `+chromium-` 段） |
-| 实际占用 | 解包 ~850MB（不是 1.2~1.5GB），下载 300MB（解完即删，不留 tar） |
+| 发行包 | **codec 构建（2026-11-27 起）**：`https://github.com/wink-browser/wink/releases/download/engine-<x.y.z>-codecs/cef_binary_<CEF_VERSION>_macosarm64_minimal.tar.bz2`。来源是 [OpenArch 的公开 workflow `cef-codecs.yml`](https://github.com/dpfaffenbauer/OpenArch)（MIT），从 CEF/Chromium 源码编，版本号/git hash 与官方完全一致，只多了 `proprietary_codecs=true ffmpeg_branding=Chrome`；`fetch-cef.sh` 里固定 SHA-256 `07b59a…3176`。官方 CDN 的 standard 包不含 H.264/AAC/HEVC，不能再作为默认。`CEF_VERSION` 存**完整串** `156.0.26+g8ea0c73+chromium-156.0.8078.88` |
+| 实际占用 | 解包后的 codec 版 ~850MB 量级（minimal 包，下载 130MB，解完即删）；缓存目录带 `-codecs` 后缀，避免把同版本官方包误当已就绪 |
 | `libcef_dll_wrapper` | 用 CEF 自带 CMake 编（`-G Ninja -DPROJECT_ARCH=arm64 -DUSE_SANDBOX=OFF`），产物放 `<缓存>/lib/` |
-| **Helper.app 要自己造** | **官方包不含预编译 Helper.app**（`Release/` 下只有 framework；cefclient 的那几个是它自己 CMake 造的）。脚本用 `tests/cefsimple/mac/helper-Info.plist.in` 当模板造 5 个（主 / Alerts / GPU / Plugin / Renderer），可执行文件同一份 stub |
+| **Helper.app 要自己造** | **官方包不含预编译 Helper.app**（`Release/` 下只有 framework；cefclient 的那几个是它自己 CMake 造的）。脚本用仓库里的 `client/xHelper/CEF/helper-Info.plist.in` 当模板造 5 个（主 / Alerts / GPU / Plugin / Renderer），可执行文件同一份 stub。**minimal 包不含 `tests/`**，模板必须留在仓库，不能再去发行包里找 |
 | Helper stub | 源码 `client/xHelper/CEF/helper_main.mm`（**不能放 `xHelperMac/`**：它自带 `main()`，会和 App.swift 的入口撞符号）。由脚本用 `clang++` 单独编，不进 Xcode |
-| 稳定入口 | 缓存里两个软链：`current → <版本目录>`、`dist → <发行包根>`；pbxproj 只写 `$(HOME)/Library/Caches/xhanHelper-cef/current`，升级只改 `CEF_VERSION` |
+| 稳定入口 | 缓存里两个软链：`current → <版本目录>-codecs`、`dist → <发行包根>`；pbxproj 只写 `$(HOME)/Library/Caches/xhanHelper-cef/current`，升级只改 `CEF_VERSION`（并确认新版本有 codec 构建，否则 `fetch-cef.sh` 会 404） |
 | 装载方式 | **不能直接链 framework**：CEF 156 的 wrapper 是「运行时加载」形态（C API 符号由 wrapper 内部函数指针表转发），framework 必须 `CefScopedLibraryLoader::LoadInMain()` dlopen；链上它会变 `@executable_path/../Frameworks/...` 相对依赖，Helper 嵌在 `Contents/Frameworks/<Helper>.app` 里必然找错路径（B0 踩过）。pbxproj 因此只需要 `HEADER_SEARCH_PATHS=$(CEF_CACHE)/dist` + `-lcef_dll_wrapper` + `LIBRARY_SEARCH_PATHS` |
 | 签名 | Helper×5 → framework（含内部 `Libraries/*.dylib`）→ App，全部 **ad-hoc `codesign -s -`**（`ENABLE_HARDENED_RUNTIME=NO`，D13 只自用）。Xcode 自己那一步签 App 本体，不覆盖嵌套 |
 
@@ -203,14 +203,14 @@ P1 只在**开发环境**看，不动主线（D4）。**默认引擎 = CEF**（D
 
 | # | 发现 | 影响 | 处置 |
 |---|---|---|---|
-| R1 | **官方 CEF 二进制不含 H.264 / AAC**（实测 `canPlayType('video/mp4; codecs="avc1…")` 为空、`MediaSource.isTypeSupported` 为 false；AV1/VP9/VP8/Opus/MP3 正常） | 视频站（B站/抖音/小红书）在 CEF tab 里**放不了**；YouTube（VP9/AV1）不受影响 | **已定 → D12 混合方案**：3 个视频域名走 WK 兼容 tab，其余走 CEF。自建 codec 版 CEF 已排除（需 32GB RAM + 150GB 磁盘，本机 8GB / 50GB） |
+| R1 | **官方 CEF 二进制不含 H.264 / AAC / HEVC**（2026-11-12 实测 `canPlayType('video/mp4; codecs="avc1…")` 为空、`MediaSource.isTypeSupported` 为 false；AV1/VP9/VP8/Opus/MP3 正常） | 视频站（B站/抖音/小红书）在官方 CEF tab 里**放不了**；YouTube（VP9/AV1）不受影响 | **2026-11-27 已解 → D12 修订**：改用 Wink 镜像的 CEF 156.0.26 codec 构建（H.264/AAC/HEVC 齐，版本/hash 与官方一致），视频站可在 CEF 主引擎播放；WK 兼容 tab 保留手动兜底。自建 codec 版 CEF 仍不采用（需 32GB RAM + 150GB 磁盘，本机 8GB / 50GB） |
 | R2 | **本机只有 `Apple Development` 证书，没有 `Developer ID Application`** | 无法公证；分发给他人会被 Gatekeeper 拦 | **已定 → D13 只自用**，不公证，`--options runtime` 本地签名即可 |
 | R3 | **Release 默认是 universal（arm64 + x86_64），CEF 官方包是单架构** | 链接/嵌入会失败 | **已定 → D14 `ARCHS=arm64`**（Debug 的 `ONLY_ACTIVE_ARCH=YES` 本来就不受影响） |
 
 其余盘点结论（已确认可用，P3 风险下降）：
 
 - CDP 域全部可用：`Page.captureScreenshot`（116KB）、`Page.printToPDF`（209KB）、`Accessibility.getFullAXTree`（38 节点）、`Target.getTargets`、`Fetch.enable`、`Emulation.setDeviceMetricsOverride`、`Network.setBlockedURLs`、`Input.insertText`。
-- 编解码：AV1 / VP9 / VP8 / Opus / MP3 支持；H.264 / AAC 不支持。
+- 编解码：官方构建 AV1 / VP9 / VP8 / Opus / MP3 支持，H.264 / AAC / HEVC 不支持；**2026-11-27 起改用 codec 构建，H.264 / AAC / HEVC 也支持**（HEVC 走 macOS 硬件解码）。
 
 ## 九、决定记录与关键规则（2026-11-12 已拍板）
 
@@ -226,8 +226,8 @@ P1 只在**开发环境**看，不动主线（D4）。**默认引擎 = CEF**（D
 | D8 | 登录态迁移 | **不迁移**，切换时提示一次"需重新登录" | P2 |
 | D9 | Chrome 扩展 | **不做**（CEF 无扩展体系，用户无需求） | 无 |
 | D10 | P1 期间 dev 的默认引擎 | **默认 CEF**，隐藏开关可切回 WK | P1 第 2 步 |
-| D11 | 是否保留 WK 实现 | **永久保留**，改名 `CompatWebView`，只服务 3 个视频域名 + 手动兜底（不是过渡） | 全程 |
-| D12 | H.264 / AAC 缺失 | **混合方案**：CEF 主引擎 + WK 兼容 tab；不自建 codec 版 CEF | P1 定协议、P2 落地 |
+| D11 | 是否保留 WK 实现 | **保留**，改名 `CompatWebView`，作为手动兜底（DRM / 异常站点）；2026-11-27 修订：codec 补齐后不再只服务 3 个视频域名 | 全程 |
+| D12 | H.264 / AAC 缺失 | **2026-11-27 修订：换 codec 构建**（Wink 镜像的 CEF 156.0.26，H.264/AAC/HEVC），WK 保留手动兜底；不自建 codec 版 CEF | P1 定协议、P2 落地；2026-11-27 执行 |
 | D13 | 是否分发给别人 | **不分发，只自用** → 不公证，`Apple Development` 签名 + `--options runtime` | P4 |
 | D14 | 构建架构 | **`ARCHS=arm64`**（CEF 官方包单架构；universal 需 lipo，体积翻倍） | P1 改 pbxproj |
 | D15 | 跨引擎切换方式 | **引擎粘性**：tab 创建时定引擎，之后不可变；换引擎 = 新开 tab（不做同 tab 切换） | P2，见 9.2.1 |
@@ -262,13 +262,13 @@ CEF 升级分三层，只有中间那层是"必须重编"：
 
 | 场景 | 行为 |
 |---|---|
-| `bilibili.com` / `douyin.com` / `xiaohongshu.com` | 默认开 **WK 兼容 tab**（记住用户手动改过的选择） |
+| `bilibili.com` / `douyin.com` / `xiaohongshu.com` | **默认走 CEF**（2026-11-27 视频验收后已关白名单）；把 `videoWhitelistEnabled` 改回 `true` 才恢复「默认开 WK 兼容 tab」的回滚行为。站点偏好仍优先于域名规则。 |
 | 其它任意域名 | 默认开 **CEF 主 tab** |
 | 分享短链 `b23.tv` / `v.douyin.com` / `xhslink.com` | 同白名单：先判域名再决定引擎，别等 302 落到视频站才发现开错 |
 | **主框架导航每一步都重判**（不只是初始 URL、也不只新建 tab） | 从百度点进 bilibili、从短链 302 到 douyin、`target="_blank"` 开新 tab —— 都按**目标 URL** 判；命中白名单就在 CEF tab 顶部提示「此站在兼容模式更合适」并给一键切换 |
 | 任意页面 `<video>` 报 `MEDIA_ERR_SRC_NOT_SUPPORTED` | 顶部提示条「此页面需要兼容模式」→ 点一下同 URL 在当前面板重开为 WK 兼容 tab（**不做自动切换**，否则用户不知道自己在哪个引擎里，agent 也会莫名失效） |
 | agent 工具 | 两个引擎都可用（读写皆可，D18 修订）；`list_tabs` 标 `engine`；用户标签写入仍需用户授权（既有闸门） |
-| 兼容 tab 的功能边界 | 按现有 WK 实现照搬（收藏/历史/下载/查找/分屏能留就留）；不接 agent 写操作 |
+| 兼容 tab 的功能边界 | 按现有 WK 实现照搬（收藏/历史/下载/查找/分屏能留就留）；读写都可用（D18）；用户标签写入仍需授权 |
 | **隐藏开关（回滚路径）** | 能让**任意 URL** 走 WK，不限于白名单 —— P2 并回 main 后 CEF 出大问题时的唯一退路，别把 WK 收窄到只会开 3 个站 |
 
 **收藏/历史不存引擎**：引擎由打开时的 URL 现算，否则白名单以后调整会让老收藏打开在错的引擎里。
@@ -311,9 +311,11 @@ resolveEngine(url, opts) -> .cef | .compat
 
 只在**会造成功能缺失**时提示，不做"每次跨引擎都弹"：
 
+> 2026-11-27 白名单默认关闭后，下表第 1 条「视频站落 CEF 的兼容提示」只在把 `videoWhitelistEnabled` 改回 `true` 的回滚场景出现；默认不再提示。
+
 | 触发 | 提示 |
 |---|---|
-| CEF tab 导航到白名单域名 | 「此站的视频需要兼容模式 › 用兼容模式打开」 |
+| CEF tab 导航到白名单域名（仅白名单开关打开时） | 「此站的视频需要兼容模式 › 用兼容模式打开」 |
 | CEF tab 检测到 H.264 不可用且页面在放视频 | 同上（见 9.2.4） |
 | 兼容 tab 导航到白名单外的站 | 「用主引擎打开更稳 ›」（低优先级，可只留图标） |
 | 偏好表里已有该 host 的选择 | **不再提示** |
@@ -321,6 +323,8 @@ resolveEngine(url, opts) -> .cef | .compat
 形态：**28pt 细条，5 秒后收成地址栏右侧的常驻图标**（点开还是同一个动作）。同域名 24h 内最多提示 2 次。
 
 #### 9.2.4 视频"静默坏"（最阴的 case）
+
+> 2026-11-27：CEF 已换 codec 构建（H.264/AAC/HEVC），下面的三层检测保留为**兜底**——覆盖 DRM / 异常站点 / 将来回退官方包的情况。
 
 H.264 缺失**不一定报 `MEDIA_ERR_SRC_NOT_SUPPORTED`**：大量播放器先 `MediaSource.isTypeSupported()` 探测，探测失败就直接黑屏/转圈/"加载失败"，**不触发 media error**，我们检测不到。所以三层叠加：
 
@@ -340,7 +344,7 @@ H.264 缺失**不一定报 `MEDIA_ERR_SRC_NOT_SUPPORTED`**：大量播放器先 
 | 聊天 / 文档 / 消息里的链接 | 判定 | 与地址栏同一入口 |
 | 收藏 / 历史点开 | 判定（现算） | 不存引擎 |
 | 右键"用 X 搜索"选中文字 | 判定 | `AppBrowserWebView` 那套只在 WK 侧有效，要补 CEF 版 |
-| agent `open_url` / `navigate` | 判定 + `engine` 覆盖 | 视频站默认 compat，agent 可在 compat tab 上继续操作；要 Chrome 身份/登录态时显式传 `engine: cef`（D19） |
+| agent `open_url` / `navigate` | 判定 + `engine` 覆盖 | 视频站当前默认 compat；codec 验收后默认 CEF，仍可显式传 `engine: compat` 兜底（D19） |
 | 拖入本地文件 | compat | 本地文件不需要 Chrome 身份；**CEF 能否显示 PDF 待实测**，不支持就写死 compat |
 
 **popup / 新窗口**
@@ -421,7 +425,7 @@ struct EnginePreference {                                 // 按 eTLD+1 记忆
 | # | 决定 | 落地 |
 |---|---|---|
 | **D-a** | 回 WK 的隐藏开关 = **`UserDefaults` key + 设置页 dev 区块的 Picker**，不做连点彩蛋 | key `xhan_browser_engine_<env>`（值 `compat` / `cef`，与 `LocalPaths.scoped` 同形）；设置页仅 `#if DEBUG && LocalPaths.isDev` 露出 |
-| **D-b** | B2 期间**视频白名单不生效**：`resolveEngine` 全写完但 `videoWhitelistEnabled = false`，白名单 B5 才打开 | `BrowserEngineRouter.videoWhitelistEnabled`；B2 里视频站要回 WK 就靠 D-a 的开关 |
+| **D-b** | B2 期间**视频白名单不生效**：`resolveEngine` 全写完但 `videoWhitelistEnabled = false`，白名单 B5 才打开（2026-11-27 视频验收后默认再次关闭，见后续变更） | `BrowserEngineRouter.videoWhitelistEnabled`；B2 里视频站要回 WK 就靠 D-a 的开关 |
 
 **B2 实现口径（代码即事实，便于 B3 接着改）**
 
@@ -443,7 +447,7 @@ struct EnginePreference {                                 // 按 eTLD+1 记忆
 
 #### 9.2.10 B5 实现口径（兼容 tab + 跨引擎）
 
-- **白名单已生效**：`BrowserEngineRouter.videoWhitelistEnabled = true`（D-b 的临时关闭结束）。视频站含短链（`b23.tv` / `v.douyin.com` / `xhslink.com`）**新建 tab 时**就落兼容引擎，不走"先开 CEF、302 之后才发现"。
+- **白名单默认关闭（2026-11-27 视频验收后）**：`BrowserEngineRouter.videoWhitelistEnabled = false`。视频站含短链（`b23.tv` / `v.douyin.com` / `xhslink.com`）**新建 tab 时**默认落 CEF；改回 `true` 是回滚开关，白名单会在新建 tab 时判引擎，不走"先开 CEF、302 之后才发现"。
 - **提示条（D16）**：CEF tab 落到白名单域 → 页面顶部 28pt 细条「此站的视频需要兼容模式」+「用兼容模式打开」（开新 compatible tab，原 tab 停在原地）；离开该域自动收起；同一 tab 会话内同域只弹一次；同 host 24h 最多 2 次（`EngineHintGate`，按 eTLD+1 计数）；偏好表里已有该 host 的选择 → 不弹。
 - **地址栏换引擎图标**：主引擎页显示 safari 图标（换兼容打开）、兼容页显示 globe 图标（换主引擎打开）。这是 §9.2.4 的兜底出口——检测永远有漏网，任何页都得能一键换内核。点一次同时写进偏好表（D15 第 4 条「别再问同一站」）。
 - **降级横幅**：`CefInitialize` 失败过（`cefInitFailed`）→ 兼容 tab 顶部常驻「主引擎未启动，当前为兼容模式」；地址栏的"换主引擎"按钮同时置灰，不给"点了必然降级回来"的按钮（原来只有一次 Toast）。
@@ -489,6 +493,8 @@ struct EnginePreference {                                 // 按 eTLD+1 记忆
 #### 9.2.13 B9 实现口径（三层媒体检测第 2/3 层）
 
 白名单（第 1 层）只覆盖已知视频站；**非白名单站点**（微博 / Twitter / 各种 embedding）的 H.264 视频在主引擎上会**静默播不了**（黑屏/无声，不抛错）。B9 补后两层：
+
+> 2026-11-27：CEF 已换 codec 构建，非白名单站点的 H.264/AAC/HEVC 也能播；下面三层保留为兜底（DRM / 异常站点 / 回退官方包）。
 
 - **探针注入**：`xhdisguise::MediaProbeJavaScript()` 在渲染进程 `OnContextCreated` 里紧跟伪装脚本同步 Eval（document-start、页面脚本之前）：
   - 第 2 层：`<video>` 触发 `loadstart` 时判能力（`MediaSource.isTypeSupported('video/mp4; codecs="avc1.42E01E"')` 或 `canPlayType`），不支持就报 `no-h264`。**只对看着像 H.264 的源报**（`.mp4/.m4v/.mov`，含 `<source>` 子元素）——否则 VP9/WebM 页面明明能播也会被劝去兼容引擎；`blob:` / 无 src / MSE 判不出来的不报，交给第 3 层；
@@ -655,7 +661,7 @@ main                       ← 继续每天发版（WK，现状不变）
 - 百度搜索 / 百科：各 10 次，验证码 ≤1 次。
 - 百度地图（高频工具，单列）：路线搜索 10 次成功 ≥9；拖动/缩放 30 秒不卡死、瓦片正常加载；全景/3D 能开；0 次验证码。
 - `docs/design/mac-apps/browser-agent-workspace.md` 的手递手用例全通过。
-- 视频：B站 / 抖音 / 小红书在**兼容 tab** 里能正常播放（拖动进度、全屏、弹幕），且启动页默认就落在兼容 tab。
+- 视频：B站 / 抖音 / 小红书在 **CEF codec 构建**里能正常播放（拖动进度、全屏、弹幕）；2026-11-27 视频验收后视频站默认落 CEF，WK 兼容 tab 保留手动兜底（见后续变更）。
 - 兼容 tab 的 agent 能力符合 D18（修订后）：读写工具都可用，`list_tabs` 标注 `engine`。
 - 任意 CEF tab 内 `<video>` 播放失败时能出现「兼容模式」提示条，点一下同 URL 在 WK 里重开。
 - **跨引擎导航**（9.2.5 各表逐条走一遍）：
@@ -693,7 +699,7 @@ main                       ← 继续每天发版（WK，现状不变）
 | **不能直接链 framework**（B0 实测） | wrapper 是运行时加载形态；直接链会被装成 `@executable_path/../Frameworks/...`，Helper 在 `Contents/Frameworks/<Helper>.app` 里必然找不到 | 只链 `libcef_dll_wrapper`，framework 由 `CefScopedLibraryLoader::LoadInMain()` dlopen |
 | **`NSApplication` 必须实现 `CefAppProtocol`**（B0 实测崩过） | 不实现就抛 `-[NSApplication isHandlingSendEvent]: unrecognized selector`（页面已经加载完才炸，很容易误判成别的问题） | SwiftUI 不能给 NSApplication 建子类 → ObjC category 补 `isHandlingSendEvent/setHandlingSendEvent:` + 换掉 `sendEvent:` 的实现（`CefBridge.mm` 里 `InstallSendEventSwizzleIfNeeded`） |
 | **首次运行弹「Chromium Safe Storage」钥匙串授权** | 第一次起 CEF 会问"允许使用你储存在钥匙串的 Chromium Safe Storage 中的机密信息"（Chromium 用它加密 cookie/密码）。**没人点的话 profile / 网络初始化就停在那儿**：renderer 进程起得来、页面永不 commit、History 表空、连 network service 都不启动 —— 极容易被误判成"CEF 嵌不进来" | 首次点「允许」（或「始终允许」）。系统按"允许过的 App"记，**换签名身份 / 每次重签都可能重新弹**（ad-hoc 与 Developer 混签、反复重建换 cdhash 时最明显）。排查"页面不加载"先确认没有这条弹窗在等 |
-| **页面永不 commit（最费时间的坑）** | renderer/GPU 进程都起得来、浏览器创建成功，但页面永远不 commit：`Default/History` 的 `urls` 表 0 条、network service 不启动、`chrome_debug.log` 干净。看着像"CEF 嵌不进来"，实际是消息泵饿死 | **根因：`CefDoMessageLoopWork` 单次处理的工作量有限**，`external_message_pump` 下一次调度只调 1 次不够推进导航。修法：每次调度里循环调（实测 100 次，稳定 5/5；1 次 3/3 失败、16ms 定时器 1/3 成功）。对照实验：同环境官方 `cefclient` 正常，别怀疑网络/签名 |
+| **页面永不 commit / 整页白屏（最费时间的坑）** | renderer/GPU 进程都起得来、浏览器创建成功，但页面永远不 commit：`Default/History` 的 `urls` 表 0 条、network service 不启动、`chrome_debug.log` 干净；长命进程还会在某次睡眠唤醒后彻底停摆。看着像"CEF 嵌不进来"，实际是消息泵饿死 | **根因不是「单次泵的工作量不够」，而是 `external_message_pump` 纯回调驱动的死锁**：`MessagePumpExternal::Run()` 10ms 时间片用完直接 break 且不再 `ScheduleWork`，之后又没有新的跨线程任务来触发调度，UI 线程队列再也没人 drain。修法：常驻 33ms 心跳无条件泵 + `OnScheduleMessagePumpWork(delay<=0)` 立即补一拍 + `g_pumping` 防重入；旧的「一次调度循环 100 次」收成「每拍最多 4 拍 + 5ms 预算」。详见 `docs/bugs/078` |
 | **`process_requirement.cc` 报错**（只在命令行真空壳里出现过；真机没复现，疑与上一条同源） | 自建 `.app` 里 CEF 初始化、Helper 起、browser 创建都正常（`--no-sandbox` 确实传给了子进程），但重跑时出现 `Unable to derive validation category for current process` + `ProcessIsSignedAndFulfillsRequirement`，renderer 活着、导航不提交。同环境下官方 `cefclient.app` 正常 | 真机构建第一件事就复验这条。若复现：优先试 ① Helper 里补 `CefScopedSandboxContext`（改用 CEF sandbox，去掉 `no_sandbox`）② 换 `cache_path`/`root_cache_path` 到非临时目录 ③ 对照 `cefclient.app` 的 Info.plist 逐项对齐 |
 | **CEF 156 删了一批老 API**（B3 实测） | `CefRegisterExtension`（`CEF_API_REMOVED(15400)`）、`CefRequestHandler::OnBeforeResourceLoad` 都已不在头文件里，照旧教程写会编译失败 | 注入走渲染进程 `OnContextCreated`；改请求头走 `GetResourceRequestHandler` → `CefResourceRequestHandler::OnBeforeResourceLoad` |
 | **渲染进程钩子要有 CefApp**（B3） | `CefExecuteProcess(main_args, nullptr, nullptr)` 时 `OnContextCreated` 永远不触发（症状：页面正常、伪装全无） | `helper_main.mm` 里传 `CefRefPtr<CefApp>`（带 `GetRenderProcessHandler`）；只改浏览器进程的 `XHCefApp` 没用 |
@@ -787,6 +793,9 @@ main                       ← 继续每天发版（WK，现状不变）
 
 | 日期 | 决定 / 变更 | 影响文件 |
 |---|---|---|
+| 2026-11-27 | **视频白名单关闭**：真机验收 B站 / 抖音 / 小红书在 CEF codec 构建里能正常播放后，`BrowserEngineRouter.videoWhitelistEnabled` 改为 `false`，视频站默认走 CEF；WK 兼容 tab 保留为手动兜底，改回 `true` 是回滚开关。同批把「视频站落 CEF」的兼容提示改为只在开关打开时出现；media hint 文案不再写死「主引擎不含 H.264」。单测同步为默认 `false`。 | `Shared/Services/BrowserEngineRouter.swift`、`Shared/Views/BrowserTabView.swift`、`Tests/BrowserEngineCoreTests/BrowserEngineRouterTests.swift`、本文档 §9.1 / §9.2.3 / D12 |
+| 2026-11-27 | **CEF 消息泵改「33ms 心跳 + 立即触发」**：`external_message_pump` 纯回调驱动会在 `MessagePumpExternal` 10ms 时间片 break 后永久停摆（break 后不再 `ScheduleWork`，之后又没有新的跨线程任务触发调度），表现为长命 app 睡眠唤醒后 CEF 全白屏、连 `CreateBrowser` 都建不出来。心跳无条件泵 + `g_pumping` 防重入，旧的「每拍 100 次」收成「最多 4 拍 + 5ms 预算」；同批补 `OnRenderProcessTerminated`、`OnLoadError` 详情、`reload()` 在 browser 未创建时的回退。详见 `docs/bugs/078` | `xHelperMac/CEF/CefBridge.{h,mm}`、`Shared/Services/BrowserPage.swift`、`Shared/Tools/BrowserToolProvider.swift`、本文档 §二 / §13.1 |
+| 2026-11-27 | **D12 修订：CEF 换 codec 构建**（官方包不含 H.264/AAC/HEVC，视频站一直被强制走 WK）。改用 Wink 镜像的 CEF 156.0.26 codec 构建（OpenArch 公开 workflow，版本/hash 与官方一致，SHA-256 固定）；`fetch-cef.sh` 换下载源 + 校验 + `-codecs` 缓存隔离；minimal 包不含 `tests/`，helper plist 模板收进仓库。WK 兼容 tab 保留为手动兜底；`videoWhitelistEnabled` 当时暂不关，真机验收后已关闭（见上一条）。升级 CEF 前必须先确认新版本有 codec 构建；H.264/AAC/HEVC 有专利许可问题，本项目只自用不分发（D13），分发前需重新评估 | `client/xHelper/CEF_VERSION`、`client/xHelper/CEF_VERSION_AT`、`client/xHelper/scripts/fetch-cef.sh`、`client/xHelper/CEF/helper-Info.plist.in`、本文档 §6.1 / §8.1 / D11 / D12 / §9.1 / §9.2.4 |
 | 2026-11-20 | **空白 tab 首次导航复算内核，且在同一 tab 内换引擎**（bug：新标签页推荐磁贴 / 地址栏输入 / 点书签进小红书落进 CEF，站点记忆失效）。空白 tab 的第一个 http(s) 导航视为「创建 URL」，按 §9.2.2 复算；不一致就换掉这个 tab 的页面（不新开 tab、不动 tabId / 分屏窗格 / 激活态），之后的站内导航仍按 tab 粘性。CEF 起不来时不往 cef 换（防来回换）。同批把「空白页点书签」也改成就地打开（其余页面仍开新 tab） | `Shared/Services/BrowserEngineRouter.swift`、`Shared/Tools/BrowserToolProvider.swift`、`Shared/Views/BookmarksBarView.swift`、`Shared/Views/BrowserTabView.swift`、`Tests/BrowserEngineCoreTests/BrowserEngineRouterTests.swift`、本文档 §9.2.2 |
 | 2026-11-21 | **新标签页磁贴图标改用本地 favicon 缓存内联**（bug：Google / GitHub 磁贴全空、点击也没反应 —— 直连不可达时远端 favicon 请求会挂住，既不 load 也不 error，连字母兜底都不出现）。改为把 `favicons/v<版本>/<host>.png` 原样内联成 `data:` URI，图标不再依赖实时网络；**缓存文件后缀是 `.png` 但存的是原始响应**（GitHub 那份其实是 SVG），按字节嗅探 MIME。没缓存的 host 仍走远端 `<img>` + 首字母兜底。注：磁贴点击能否打开仍取决于该站网络可达性，与图标无关 | `Shared/Services/FaviconStore.swift`、`Shared/Tools/BrowserToolProvider.swift` |
 | 2026-11-13 | **D20**：CEF 的 `window.open` / `target=_blank` 不再拦成兄弟 tab，改成让 CEF 自己建 popup browser 再嵌进我们的 tab（真 `window.opener`）；页面 `window.close()` 自动收 tab。用户拍板「B9 一起解决」 | `xHelperMac/CEF/CefBridge.{h,mm}`、`Shared/Services/BrowserPage.swift`、`Shared/Tools/BrowserToolProvider.swift`、本文档 §9.2.14 / §13.1 |

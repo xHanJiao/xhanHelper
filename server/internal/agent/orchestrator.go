@@ -2098,13 +2098,13 @@ func truncateToolResult(content string, maxLen int) string {
 
 // SimpleUserContent 生成历史 user 消息的简化内容：原文 + 时间戳（资源区方案）。
 // 优先 OriginalContent（历史消息里的原始输入），否则用 Content。
-// 时间戳按北京时间，格式 `[01-02 15:04] `。
+// 时间戳按北京时间，格式 `[2006-01-02 15:04] `（带年份，跨年回放时相对日期才不算错年）。
 func SimpleUserContent(m *model.Message) string {
 	text := m.Content
 	if m.OriginalContent != nil && *m.OriginalContent != "" {
 		text = *m.OriginalContent
 	}
-	return fmt.Sprintf("[%s] %s", m.CreatedAt.In(config.BJ).Format("01-02 15:04"), text)
+	return fmt.Sprintf("[%s] %s", m.CreatedAt.In(config.BJ).Format("2006-01-02 15:04"), text)
 }
 
 // ReduceRecentRounds 将新窗口加载的最近几轮压缩为「user + 非 tool call 的 assistant 最终回复」

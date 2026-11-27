@@ -14,6 +14,18 @@ func makeTime(y, m, d int) time.Time {
 	return time.Date(y, time.Month(m), d, 0, 0, 0, 0, time.UTC)
 }
 
+// TestBuildMemoryBlockDateConvertsToBeijing 钉住「UTC 输入按北京日期输出」：
+// 库里读回来的 CreatedAt 是 UTC，20:00 UTC 已经是次日北京。
+func TestBuildMemoryBlockDateConvertsToBeijing(t *testing.T) {
+	items := []retrieval.ContextPacket{
+		{Type: "memory", Meta: retrieval.EntityMeta{Content: "x", CreatedAt: time.Date(2026, 6, 15, 20, 0, 0, 0, time.UTC)}},
+	}
+	got := marshalBlock(t, buildBlock("memory", items))
+	if !strings.Contains(got, `date="2026年06月16日"`) {
+		t.Errorf("date should be Beijing day: %s", got)
+	}
+}
+
 func marshalBlock(t *testing.T, block any) string {
 	b, err := xml.MarshalIndent(block, "", "  ")
 	if err != nil {

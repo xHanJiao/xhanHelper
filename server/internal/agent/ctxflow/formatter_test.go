@@ -4,11 +4,13 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"xhan-helper/internal/config"
 )
 
 func TestDateTimeText(t *testing.T) {
-	// 2026-01-07 is a Wednesday, 14:30 UTC
-	tm := time.Date(2026, 1, 7, 14, 30, 0, 0, time.UTC)
+	// 2026-01-07 is a Wednesday, 14:30 北京时间
+	tm := time.Date(2026, 1, 7, 14, 30, 0, 0, config.BJ)
 
 	content := DateTimeText(tm)
 
@@ -24,11 +26,11 @@ func TestDateTimeText(t *testing.T) {
 	if !strings.Contains(content, "02:30") {
 		t.Errorf("Content missing time: %q", content)
 	}
-	if !strings.Contains(content, "UTC") {
+	if !strings.Contains(content, "北京时间") {
 		t.Errorf("Content missing timezone: %q", content)
 	}
 
-	expected := "2026年1月7日 星期三 下午02:30 UTC"
+	expected := "2026年1月7日 星期三 下午02:30 北京时间"
 	if content != expected {
 		t.Errorf("Content = %q, want %q", content, expected)
 	}
@@ -41,13 +43,13 @@ func TestDateTimeText_AllWeekdays(t *testing.T) {
 		date    time.Time
 		weekday string
 	}{
-		{time.Date(2026, 1, 4, 8, 0, 0, 0, time.UTC), "星期日"},
-		{time.Date(2026, 1, 5, 8, 0, 0, 0, time.UTC), "星期一"},
-		{time.Date(2026, 1, 6, 8, 0, 0, 0, time.UTC), "星期二"},
-		{time.Date(2026, 1, 7, 8, 0, 0, 0, time.UTC), "星期三"},
-		{time.Date(2026, 1, 1, 8, 0, 0, 0, time.UTC), "星期四"},
-		{time.Date(2026, 1, 2, 8, 0, 0, 0, time.UTC), "星期五"},
-		{time.Date(2026, 1, 3, 8, 0, 0, 0, time.UTC), "星期六"},
+		{time.Date(2026, 1, 4, 8, 0, 0, 0, config.BJ), "星期日"},
+		{time.Date(2026, 1, 5, 8, 0, 0, 0, config.BJ), "星期一"},
+		{time.Date(2026, 1, 6, 8, 0, 0, 0, config.BJ), "星期二"},
+		{time.Date(2026, 1, 7, 8, 0, 0, 0, config.BJ), "星期三"},
+		{time.Date(2026, 1, 1, 8, 0, 0, 0, config.BJ), "星期四"},
+		{time.Date(2026, 1, 2, 8, 0, 0, 0, config.BJ), "星期五"},
+		{time.Date(2026, 1, 3, 8, 0, 0, 0, config.BJ), "星期六"},
 	}
 
 	for _, tt := range tests {
@@ -88,7 +90,7 @@ func TestDateTimeText_WeekdayIndexMapping(t *testing.T) {
 
 func TestDateTimeText_EdgeCases(t *testing.T) {
 	// Midnight — 12-hour format should show "上午12:00"
-	tm := time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC) // Thursday
+	tm := time.Date(2026, 12, 31, 0, 0, 0, 0, config.BJ) // Thursday
 	content := DateTimeText(tm)
 	if !strings.Contains(content, "上午12:00") {
 		t.Errorf("midnight should show 上午12:00: %q", content)
@@ -98,13 +100,13 @@ func TestDateTimeText_EdgeCases(t *testing.T) {
 	}
 
 	// Noon — should show "下午12:00"
-	content2 := DateTimeText(time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC))
+	content2 := DateTimeText(time.Date(2026, 6, 15, 12, 0, 0, 0, config.BJ))
 	if !strings.Contains(content2, "下午12:00") {
 		t.Errorf("noon should show 下午12:00: %q", content2)
 	}
 
 	// Leap year day — 2028-02-29 is a Tuesday, noon
-	content3 := DateTimeText(time.Date(2028, 2, 29, 12, 1, 0, 0, time.UTC))
+	content3 := DateTimeText(time.Date(2028, 2, 29, 12, 1, 0, 0, config.BJ))
 	if !strings.Contains(content3, "星期二") {
 		t.Errorf("2028-02-29 should be 星期二: %q", content3)
 	}
@@ -113,14 +115,14 @@ func TestDateTimeText_EdgeCases(t *testing.T) {
 	}
 
 	// Single-digit month/day should NOT have leading zeros
-	content4 := DateTimeText(time.Date(2026, 3, 5, 9, 5, 0, 0, time.UTC))
+	content4 := DateTimeText(time.Date(2026, 3, 5, 9, 5, 0, 0, config.BJ))
 	if strings.Contains(content4, "03月") {
 		t.Errorf("month should not have leading zero: %q", content4)
 	}
 	if strings.Contains(content4, "05日") {
 		t.Errorf("day should not have leading zero: %q", content4)
 	}
-	expected := "2026年3月5日 星期四 上午09:05 UTC"
+	expected := "2026年3月5日 星期四 上午09:05 北京时间"
 	if content4 != expected {
 		t.Errorf("Content = %q, want %q", content4, expected)
 	}
@@ -146,11 +148,23 @@ func TestDateTimeText_Meridiem(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			tm := time.Date(2026, 7, 10, tt.hour, 5, 0, 0, time.UTC)
+			tm := time.Date(2026, 7, 10, tt.hour, 5, 0, 0, config.BJ)
 			content := DateTimeText(tm)
 			if !strings.Contains(content, tt.meridiem) {
 				t.Errorf("hour=%d: got %q, want it to contain %q", tt.hour, content, tt.meridiem)
 			}
 		})
+	}
+}
+
+// TestDateTimeText_ConvertsToBeijing 钉住「UTC 输入按北京时间输出」：
+// 库里读回来的 CreatedAt 是 UTC，直接 Format 会差一天。
+func TestDateTimeText_ConvertsToBeijing(t *testing.T) {
+	// UTC 23:30 = 北京次日 07:30
+	utc := time.Date(2026, 1, 7, 23, 30, 0, 0, time.UTC)
+	got := DateTimeText(utc)
+	want := "2026年1月8日 星期四 上午07:30 北京时间"
+	if got != want {
+		t.Errorf("DateTimeText(%s) = %q, want %q", utc, got, want)
 	}
 }

@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>日期时间这块，我们改了什么</title>
+<style>
+  :root {
+    --bg: #F7EEDD;
+    --bg-deep: #EFE2C8;
+    --card: #FFFDF8;
+    --text: #3B2E1F;
+    --muted: #7A6B58;
+    --accent: #2F7D63;
+    --accent-soft: #E3F0EA;
+    --warn: #B4671E;
+    --warn-soft: #FBEFDF;
+    --bad: #A63D3D;
+    --bad-soft: #F8E6E4;
+    --line: rgba(59, 46, 31, 0.14);
+    --code-bg: rgba(59, 46, 31, 0.055);
+    --radius: 14px;
+    --fs: 17px;
+  }
+  html[data-theme="dark"] {
+    --bg: #1C1C1E;
+    --bg-deep: #141416;
+    --card: #232326;
+    --text: #FFFFFF;
+    --muted: #A9A9AE;
+    --accent: #92C8B4;
+    --accent-soft: rgba(146, 200, 180, 0.14);
+    --warn: #E0A458;
+    --warn-soft: rgba(224, 164, 88, 0.14);
+    --bad: #E4877F;
+    --bad-soft: rgba(228, 135, 127, 0.13);
+    --line: rgba(255, 255, 255, 0.13);
+    --code-bg: rgba(255, 255, 255, 0.06);
+  }
+  * { box-sizing: border-box; }
+  html { background: var(--bg); }
+  body {
+    margin: 0;
+    padding: 48px 20px 120px;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, "PingFang SC", "Helvetica Neue", sans-serif;
+    font-size: var(--fs);
+    line-height: 1.78;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 860px; margin: 0 auto; }
+  header.top { margin-bottom: 40px; }
+  .kicker {
+    display: inline-block;
+    font-size: 0.78em;
+    letter-spacing: 0.08em;
+    color: var(--accent);
+    background: var(--accent-soft);
+    border-radius: 999px;
+    padding: 3px 12px;
+    margin-bottom: 14px;
+  }
+  h1 { font-size: 1.85em; line-height: 1.35; margin: 0 0 10px; font-weight: 700; }
+  .sub { color: var(--muted); font-size: 0.92em; margin: 0; }
+  h2 {
+    font-size: 1.22em;
+    margin: 52px 0 16px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--line);
+  }
+  h3 { font-size: 1em; margin: 26px 0 8px; }
+  p { margin: 10px 0; }
+  code {
+    font-family: "SF Mono", Menlo, monospace;
+    font-size: 0.86em;
+    background: var(--code-bg);
+    border-radius: 5px;
+    padding: 1.5px 5px;
+    word-break: break-word;
+  }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 22px 24px;
+    margin: 18px 0;
+  }
+  .anchor-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 12px;
+    margin: 22px 0 8px;
+  }
+  .anchor {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 16px 16px 14px;
+  }
+  .anchor b { display: block; font-size: 0.8em; color: var(--accent); letter-spacing: 0.04em; margin-bottom: 6px; }
+  .anchor span { font-size: 0.9em; line-height: 1.65; }
+  @media (max-width: 720px) {
+    .anchor-grid { grid-template-columns: 1fr; }
+  }
+  .ba { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin: 16px 0; }
+  @media (max-width: 720px) { .ba { grid-template-columns: 1fr; } }
+  .ba > div { border-radius: var(--radius); padding: 16px 18px; font-size: 0.92em; line-height: 1.7; }
+  .before { background: var(--bad-soft); border: 1px solid color-mix(in srgb, var(--bad) 22%, transparent); }
+  .after { background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 24%, transparent); }
+  .ba b { display: block; font-size: 0.78em; letter-spacing: 0.06em; margin-bottom: 8px; }
+  .before b { color: var(--bad); }
+  .after b { color: var(--accent); }
+  .quote { font-style: italic; }
+  table { width: 100%; border-collapse: collapse; margin: 14px 0; font-size: 0.9em; }
+  th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-size: 0.8em; color: var(--muted); font-weight: 600; letter-spacing: 0.03em; }
+  td code { font-size: 0.82em; }
+  ul { margin: 10px 0; padding-left: 1.3em; }
+  li { margin: 6px 0; }
+  .tag {
+    display: inline-block;
+    font-size: 0.75em;
+    padding: 1px 8px;
+    border-radius: 999px;
+    background: var(--code-bg);
+    color: var(--muted);
+    margin-right: 6px;
+    vertical-align: 1px;
+  }
+  .tag.done { background: var(--accent-soft); color: var(--accent); }
+  .tag.todo { background: var(--warn-soft); color: var(--warn); }
+  .cmd {
+    display: block;
+    background: var(--code-bg);
+    border-radius: 10px;
+    padding: 12px 14px;
+    font-family: "SF Mono", Menlo, monospace;
+    font-size: 0.82em;
+    white-space: pre-wrap;
+    line-height: 1.6;
+    margin: 10px 0;
+  }
+  .ui {
+    position: fixed;
+    left: 50%;
+    transform: translateX(-50%);
+    bottom: 18px;
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    padding: 8px 12px;
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.12);
+    font-size: 13px;
+    z-index: 50;
+  }
+  .ui button {
+    font: inherit;
+    color: var(--text);
+    background: var(--code-bg);
+    border: none;
+    border-radius: 999px;
+    padding: 5px 13px;
+    cursor: pointer;
+  }
+  .ui button.on { background: var(--accent); color: var(--bg); }
+  .ui .sep { width: 1px; height: 18px; background: var(--line); }
+  .ui .label { color: var(--muted); padding: 0 2px; }
+  footer.end { margin-top: 60px; color: var(--muted); font-size: 0.82em; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header class="top">
+  <div class="kicker">给人看的版本 · 不是代码 diff</div>
+  <h1>日期时间这块，我们到底改了什么</h1>
+  <p class="sub">分支 <code>feat/remove-date-normalization</code> · 2026-11-27 · 两笔改动：一笔已提交，一笔在等你点头</p>
+</header>
+
+<div class="anchor-grid">
+  <div class="anchor">
+    <b>做了什么</b>
+    <span>删掉「相对日期自动标注」，并把模型能看到的时间统一成北京时间。</span>
+  </div>
+  <div class="anchor">
+    <b>没做什么</b>
+    <span>没动历史数据、没改工具接口、没往 system prompt 里塞当前时间。</span>
+  </div>
+  <div class="anchor">
+    <b>怎么算完</b>
+    <span>全量 build + test 绿；模型看到的时间在跨日窗口不再差一天。</span>
+  </div>
+</div>
+
+<h2>一、起因：括号里的日期和正文打架</h2>
+
+<p>以前每条用户消息在落库前，都会被一个预处理步骤把「今天 / 昨天 / 上周三 / N 天前」替换成「原词（绝对日期）」。当时的想法是帮模型省点换算。</p>
+
+<p>问题在于这个标注会被<b>写进库里</b>，之后又被读出来：</p>
+
+<div class="card">
+  <div class="quote">「你这段写的是『今天（2026-11-27）』『昨天（2026-11-26）』，但内容对得上的是 11-25 签约那天……这两天括号里的日期应该是笔误。」</div>
+</div>
+
+<p>模型没有错。它看到的就是一段自相矛盾的文本：正文说的是 11-25 的事，括号说这是 11-27。标注本来只对「写这句话的那一刻」成立，一旦被复制进文档、笔记、记忆，就变成了永久性的错误事实。</p>
+
+<h2>二、改动一：把这个步骤整个删掉 <span class="tag done">已提交 255d9537</span></h2>
+
+<p>没有它，模型看原话；需要绝对日期时，要么用对话里的时间锚点，要么调 <code>datetime</code> 工具。</p>
+
+<div class="ba">
+  <div class="before">
+    <b>以前模型看到的</b>
+    帮我记一下，明天（2026-11-28）下午三点开会
+  </div>
+  <div class="after">
+    <b>现在模型看到的</b>
+    帮我记一下，明天下午三点开会
+  </div>
+</div>
+
+<p>顺带删掉的：管线的 <code>NormalizedMsg</code> 字段、<code>chat.go</code> 里的兜底逻辑、298 行专门测它的单测，以及 5 处引用它的注释/文档。净效果 <b>−409 行</b>。</p>
+
+<div class="card">
+  <b>为什么不干脆保留标注、只是不落库？</b>
+  <p style="margin-bottom:0">那样代码要分「给模型看的文本」和「落库的文本」两份，历史回放、记忆抽取、摘要、文档引用全都要判断用哪份。删掉比拆开便宜，而且标注本身带来的收益（省一次日期换算）远小于它造成的错配。</p>
+</div>
+
+<h2>三、改动二：时间统一按北京时间 <span class="tag todo">未提交</span></h2>
+
+<p>做上一件事时顺手查了一遍「模型能看到的时间从哪来」，发现了一个更隐蔽的问题：</p>
+
+<div class="card">
+  <p style="margin-top:0">数据库连接串没指定时区，MySQL 读回来的是 <b>UTC</b>。代码里绝大多数地方都写了 <code>.In(北京时区)</code> 再格式化，但漏了一批。<b>北京时间 00:00–08:00 这 8 小时里，那些漏掉的地方会把「今天」显示成「昨天」。</b></p>
+  <p style="margin-bottom:0">这不是显示问题，是模型据此算日期时会直接算错一天。</p>
+</div>
+
+<h3>具体改了 12 处</h3>
+
+<table>
+  <thead><tr><th style="width:38%">位置</th><th>模型会因此看到</th></tr></thead>
+  <tbody>
+    <tr><td>当前时间块 <code>&lt;current_datetime&gt;</code></td><td>统一转北京时间；输出从 <code>…下午02:30 CST</code> 改成 <code>…下午02:30 北京时间</code>（CST 会被误认成美国中部时间）</td></tr>
+    <tr><td>记忆 / 笔记 / 历史检索块</td><td>每条资源的日期不再差一天（同文件其它块本来就转了，就这三块漏了）</td></tr>
+    <tr><td>网页搜索</td><td>返回里的 <code>today</code>、<code>recent=week</code> 换算出的 <code>after:</code> 日期</td></tr>
+    <tr><td>联网额度</td><td>改成真按北京 0 点重置——以前实际是北京 8 点重置，文案却写「明日 00:00」</td></tr>
+    <tr><td>文档 / 图片 / 网页附件</td><td>工具返回的 <code>created_at</code> 是北京时间</td></tr>
+    <tr><td>子 agent 的 prompt</td><td>「当前时间」是北京时间（主聊天和子任务以前口径不一致）</td></tr>
+    <tr><td>事件归组 prompt</td><td>记忆的 <code>date</code> 不再把深夜的记忆归到前一天</td></tr>
+    <tr><td>记账月度统计</td><td>默认年份按北京跨年，不再在元旦凌晨算成上一年</td></tr>
+    <tr><td>历史 / 摘要 / 画像时间戳</td><td>补上年份（以前只有月日，跨年回放会把「上周三」算到错年）</td></tr>
+  </tbody>
+</table>
+
+<div class="ba">
+  <div class="before">
+    <b>以前（UTC 服务器，北京 11-28 07:00）</b>
+    现在是 2026年11月27日 星期四 晚上11:00 UTC
+  </div>
+  <div class="after">
+    <b>现在</b>
+    现在是 2026年11月28日 星期五 上午07:00 北京时间
+  </div>
+</div>
+
+<h2>四、你会感觉到什么变化</h2>
+
+<ul>
+  <li>消息里不再出现「明天（2026-11-28）」这种括号，看到的都是你自己打的原话。</li>
+  <li>问「现在几点」「上周三几号」时，日期靠谱了，不会再差一天、差一年。</li>
+  <li>新建的文档、笔记、记忆里不会再有系统塞进去的日期标注。</li>
+  <li><b>旧的</b>消息和文档里的括号日期不会被清洗，翻老记录时它们还在。</li>
+</ul>
+
+<h2>五、没改的和要你知道的</h2>
+
+<table>
+  <thead><tr><th style="width:34%">项</th><th>原因</th></tr></thead>
+  <tbody>
+    <tr><td>存量括号日期</td><td>改用户正文风险大于收益；要清的话得单独设计一次迁移</td></tr>
+    <tr><td>模型相对日期算错的可能</td><td>现在有「当前时间」块兜底，它知道今天几号；但「上周三」这类仍要它自己推</td></tr>
+    <tr><td>日历客户端工具</td><td>仍要求带时区的 ISO8601，模型负责把「明天下午三点」换算成绝对时间</td></tr>
+    <tr><td>document 工具部分接口</td><td>仍返回带 <code>Z</code> 的 RFC3339（显式可换算），与同文件其它字段口径不一致，记进待办</td></tr>
+    <tr><td>上网额度上线当天</td><td>日界从 UTC 0 点挪到北京 0 点，那一天会有一次不到 24 小时的额度周期</td></tr>
+  </tbody>
+</table>
+
+<h2>六、怎么自己验一遍</h2>
+
+<span class="cmd">cd server
+make local-dev        # 沙箱库 + :18924，不要用 make local（那是真实数据）</span>
+
+<ol>
+  <li>发「现在几点」→ 回复的时间应是北京时间、日期正确。</li>
+  <li>发「帮我记一下，明天下午三点开会」→ 看库里这条消息的 <code>content</code> 是原话，没有括号日期。</li>
+  <li>看服务日志：管线链路里只剩 <code>shortInputCheck</code>，不再有 <code>normalizeDates</code>。</li>
+  <li>让模型搜一次网 → 结果里的 <code>today</code> 是今天。</li>
+  <li>让模型列一下文档 → <code>created_at</code> 是北京时间。</li>
+</ol>
+
+<p class="card" style="margin-top:22px">
+  <b>验证状态：</b><code>go build ./...</code>、<code>go test ./...</code>、<code>go vet</code> 全绿；新增两个单测钉住「UTC 输入 → 北京日期」。还没在真机上跑聊天。
+</p>
+
+<footer class="end">
+  生成时间 2026-11-27 · 分支 feat/remove-date-normalization（基于 main）· 改动未合并
+</footer>
+
+</div>
+
+<div class="ui">
+  <span class="label">主题</span>
+  <button id="btn-light" class="on" type="button">浅色</button>
+  <button id="btn-dark" type="button">深色</button>
+  <span class="sep"></span>
+  <span class="label">字号</span>
+  <button id="btn-fs-s" type="button">小</button>
+  <button id="btn-fs-m" class="on" type="button">中</button>
+  <button id="btn-fs-l" type="button">大</button>
+</div>
+
+<script>
+(function () {
+  var root = document.documentElement;
+  var themeButtons = {
+    light: document.getElementById('btn-light'),
+    dark: document.getElementById('btn-dark')
+  };
+  var sizeButtons = {
+    s: document.getElementById('btn-fs-s'),
+    m: document.getElementById('btn-fs-m'),
+    l: document.getElementById('btn-fs-l')
+  };
+  var sizes = { s: '15px', m: '17px', l: '19px' };
+
+  function setTheme(name) {
+    root.setAttribute('data-theme', name);
+    themeButtons.light.classList.toggle('on', name === 'light');
+    themeButtons.dark.classList.toggle('on', name === 'dark');
+  }
+
+  function setSize(key) {
+    root.style.setProperty('--fs', sizes[key]);
+    Object.keys(sizeButtons).forEach(function (k) {
+      sizeButtons[k].classList.toggle('on', k === key);
+    });
+  }
+
+  themeButtons.light.addEventListener('click', function () { setTheme('light'); });
+  themeButtons.dark.addEventListener('click', function () { setTheme('dark'); });
+  sizeButtons.s.addEventListener('click', function () { setSize('s'); });
+  sizeButtons.m.addEventListener('click', function () { setSize('m'); });
+  sizeButtons.l.addEventListener('click', function () { setSize('l'); });
+})();
+</script>
+</body>
+</html>

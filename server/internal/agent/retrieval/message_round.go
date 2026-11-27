@@ -45,13 +45,13 @@ func FilterMessageRound(msgs []model.Message, matchedID string) []model.Message 
 // FormatMessageRound 将一轮对话格式化为系统提示词文本，包含相关度分数和日期。
 // 用于 PromptBuilder 的 history provider 注入。
 //
-//	### [相关度 0.87] 05月28日 15:32
+//	### [相关度 0.87] 2026年05月28日 15:32
 //	**用户**：帮我记账...
 //	**助手**：已记录...
 func FormatMessageRound(msgs []model.Message, score float64) string {
 	var sb strings.Builder
 	if len(msgs) > 0 {
-		timeStr := msgs[0].CreatedAt.In(config.BJ).Format("01月02日 15:04")
+		timeStr := msgs[0].CreatedAt.In(config.BJ).Format("2006年01月02日 15:04")
 		sb.WriteString(fmt.Sprintf("### [相关度 %.2f] %s\n", score, timeStr))
 	}
 	for _, m := range msgs {

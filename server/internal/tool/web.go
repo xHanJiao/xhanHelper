@@ -240,7 +240,7 @@ func (t *WebTool) search(ctx context.Context, args json.RawMessage) *Result {
 		Results        []webSearchItem `json:"results"`
 		Truncated      bool            `json:"truncated,omitempty"`
 		Note           string          `json:"note,omitempty"`
-	}{Today: time.Now().Format("2006-01-02"), RequestedCount: requested}
+	}{Today: time.Now().In(config.BJ).Format("2006-01-02"), RequestedCount: requested}
 	if len(items) == 0 {
 		out.Results = []webSearchItem{}
 		out.Note = "没有匹配结果（或结果质量过低被过滤）。可换个关键词，或去掉 site:/after: 等限定后重试"
@@ -346,7 +346,7 @@ func appendWebAfter(query string, days int) string {
 	if strings.Contains(query, "after:") {
 		return query
 	}
-	return strings.TrimSpace(query) + " after:" + time.Now().AddDate(0, 0, -days).Format("2006-01-02")
+	return strings.TrimSpace(query) + " after:" + time.Now().In(config.BJ).AddDate(0, 0, -days).Format("2006-01-02")
 }
 
 // webTrackingParams 需要从结果 URL 里剥掉的跟踪/联盟参数（只保留确实无害的常见集合）。
@@ -587,7 +587,7 @@ func (t *WebTool) useQuota(ctx context.Context) string {
 	if t.quota == nil || t.dailyLimit < 0 {
 		return ""
 	}
-	now := time.Now()
+	now := time.Now().In(config.BJ)
 	expiresAt := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).AddDate(0, 0, 1)
 	used, err := t.quota.TryUse(ctx, webQuotaProvider, t.dailyLimit, expiresAt, 0)
 	if err != nil {

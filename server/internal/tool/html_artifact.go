@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
+	"xhan-helper/internal/config"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 	"xhan-helper/internal/util/htmlpatch"
@@ -841,7 +842,7 @@ func (t *HTMLArtifactTool) list(ec *ExecuteContext, args json.RawMessage) *Resul
 			"title":       a.Title,
 			"summary":     a.Summary,
 			"tags":        a.Tags,
-			"created_at":  a.CreatedAt.Format("2006-01-02 15:04"),
+			"created_at":  a.CreatedAt.In(config.BJ).Format("2006-01-02 15:04"),
 		})
 	}
 	out := map[string]any{"items": items, "total": total}

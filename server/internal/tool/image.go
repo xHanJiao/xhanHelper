@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"xhan-helper/internal/app"
+	"xhan-helper/internal/config"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 )
@@ -288,7 +289,7 @@ func (t *ImageTool) listResult(list []model.ImageAsset, total int64, hint string
 			Bytes:       a.Bytes,
 			Source:      a.Source,
 			Available:   ok,
-			CreatedAt:   a.CreatedAt.Format("2006-01-02 15:04"),
+			CreatedAt:   a.CreatedAt.In(config.BJ).Format("2006-01-02 15:04"),
 			Score:       scores[a.ID],
 		})
 	}

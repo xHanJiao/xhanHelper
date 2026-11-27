@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"xhan-helper/internal/activity"
+	"xhan-helper/internal/config"
 	"xhan-helper/internal/llm"
 	"xhan-helper/internal/llmcost"
 	"xhan-helper/internal/model"
@@ -328,7 +329,7 @@ const subAgentFinalRoundPrompt = `[系统] 本轮已达任务的最大步数限�
 func buildSubAgentSystemPrompt(spec subagentSpec, maxIter, timeoutSecs int) string {
 	var buf strings.Builder
 	buf.WriteString("你是 xhanHelper 的子 agent。\n")
-	buf.WriteString(fmt.Sprintf("当前时间: %s\n\n", time.Now().Format("2006-01-02 15:04:05")))
+	buf.WriteString(fmt.Sprintf("当前时间: %s\n\n", time.Now().In(config.BJ).Format("2006-01-02 15:04:05")))
 	buf.WriteString(spec.prompt)
 	buf.WriteString("\n\n")
 	buf.WriteString("任务预算（重要）：\n")

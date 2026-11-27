@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"xhan-helper/internal/config"
 	"xhan-helper/internal/idgen"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
@@ -727,21 +728,21 @@ func (t *DocumentTool) listAnnotations(ec *ExecuteContext, args json.RawMessage)
 			replyItems = append(replyItems, replyItem{
 				Role:    rep.Role,
 				Content: rep.Content,
-				Created: rep.CreatedAt.Format("2006-01-02 15:04"),
+				Created: rep.CreatedAt.In(config.BJ).Format("2006-01-02 15:04"),
 			})
 		}
 		// recent 按时间正序，末条即最新回复；无回复时留空
 		lastRole, lastAt := "", ""
 		if n := len(reps); n > 0 {
 			lastRole = reps[n-1].Role
-			lastAt = reps[n-1].CreatedAt.Format("2006-01-02 15:04:05")
+			lastAt = reps[n-1].CreatedAt.In(config.BJ).Format("2006-01-02 15:04:05")
 		}
 		items = append(items, item{
 			ID:               a.ID,
 			Quote:            a.Quote,
 			Note:             a.Note,
 			Orphaned:         a.Orphaned,
-			Created:          a.CreatedAt.Format("2006-01-02 15:04"),
+			Created:          a.CreatedAt.In(config.BJ).Format("2006-01-02 15:04"),
 			ReplyCount:       counts[a.ID],
 			LastReplyRole:    lastRole,
 			LastReplyAt:      lastAt,
@@ -865,7 +866,7 @@ func (t *DocumentTool) replyAnnotation(ec *ExecuteContext, args json.RawMessage)
 	data, _ := json.Marshal(map[string]interface{}{
 		"id":            rep.ID,
 		"annotation_id": rep.AnnotationID,
-		"created_at":    rep.CreatedAt.Format("2006-01-02 15:04:05"),
+		"created_at":    rep.CreatedAt.In(config.BJ).Format("2006-01-02 15:04:05"),
 	})
 	return &Result{Success: true, Data: data}
 }

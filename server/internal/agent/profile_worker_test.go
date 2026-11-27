@@ -803,7 +803,7 @@ func TestProfileWorker_TimeInMsg(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildExtractionXML: %v", err)
 	}
-	if !strings.Contains(xmlStr, `<msg time="08-08 15:30">我老家是河南焦作的</msg>`) {
+	if !strings.Contains(xmlStr, `<msg time="2026-08-08 15:30">我老家是河南焦作的</msg>`) {
 		t.Errorf("msg element should carry BJ time and content\n%s", xmlStr)
 	}
 }

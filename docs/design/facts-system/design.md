@@ -120,7 +120,7 @@ session_end（会话空闲 15min）
 ## 输入
 
 <对话>：用户与助手的一段对话，按时间顺序排列，每个 turn 带发生时间。
-用户消息里的「今天（2026-09-21）」是系统补的日期标注：原词是相对说法，括号里是它的绝对日期。
+用户消息是原话，可能含「今天」「昨天」这类相对说法；对照该 turn 的 at 自行换算成绝对日期。
 
 ## 铁律
 
@@ -213,9 +213,9 @@ JSON，一个键 facts：
 - 「到期／期限」→ `fields.due_at`（ISO），content 不重复它；
 - 其余时间（某件事发生在哪天）→ 用 `YYYY-MM-DD` 写在 content 的句子里；
 - **禁相对时间词**（今天／昨天／下周）：它锚在说话时刻，事实库活几个月就失去意义；更危险的是归一化判重会因此**静默合并两条不同时间的事**；
-- **禁把机器标注的括号抄进 content**：user 消息落库时被管线写成「原词（日期）」（`今天（2026-09-21）`）。
+- 不要把任何机器生成的日期标注抄进 content（管线已于 2026-11-27 不再做「原词（日期）」替换）。
 
-**输入渲染**：每个 turn 带 `at="YYYY-MM-DD HH:MM"`（北京时间，取自 `CreatedAt`）。user 消息喂**规范化后的 `Content`**——日期已被 `NormalizeDatesStep` 确定性解出，不让模型自己算相对日期；assistant 消息不经管线，靠 `at` 提供时间锚点。`Content` 为空的 turn（只发 tool call 的 assistant）跳过。
+**输入渲染**：每个 turn 带 `at="YYYY-MM-DD HH:MM"`（北京时间，取自 `CreatedAt`）。user 消息喂落库原文（新消息不含日期标注；存量消息仍带旧的「原词（日期）」标注，不清洗），assistant 消息同样靠 `at` 提供时间锚点；相对日期由模型结合 `at` 或 `datetime` 工具自行解出。`Content` 为空的 turn（只发 tool call 的 assistant）跳过。
 
 ### 5.2 三条口径
 
@@ -549,3 +549,8 @@ sessionEndGroup := agent.NewPostChatWorkerGroup([]agent.PostChatWorker{
 ## 17. 待拍决定
 
 无（四个关键分歧已定：抽取段不接收候选、决策段用原生 FC、`fields` 加可空 JSON 列、向量循环内同步）。
+
+## 18. 后续变更
+
+- **2026-11-27 移除日期规范化**：`NormalizeDatesStep` 把「今天/昨天/上周三/N天前」替换成「原词（日期）」并落库，标注隔天被读回来时与正文内容冲突（模型据此报「日期矛盾」），且会污染文档/记忆。已整体删除该步骤，`/api/chat` 直接以用户原文作 `UserMessageContent`；`PreContext.NormalizedMsg` 一并移除。存量消息/文档里已写入的括号日期不清洗。影响文件：`internal/agent/pipeline/step_normalize_dates.go`（删）、`internal/controller/chat.go`、`internal/agent/pipeline/pipeline.go`、`internal/agent/dialog.go`、`internal/agent/orchestrator.go`。
+

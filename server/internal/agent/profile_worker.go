@@ -669,7 +669,7 @@ func buildProfileMsgs(msgs []model.Message) []profileMsgXML {
 	out := make([]profileMsgXML, 0, len(msgs))
 	for _, m := range msgs {
 		out = append(out, profileMsgXML{
-			Time: m.CreatedAt.In(config.BJ).Format("01-02 15:04"),
+			Time: m.CreatedAt.In(config.BJ).Format("2006-01-02 15:04"),
 			Text: m.Content,
 		})
 	}

@@ -240,7 +240,7 @@ func buildMemoriesBlock(items []retrieval.ContextPacket) Block {
 				it.Topic = meta.Topic
 			}
 			if !meta.CreatedAt.IsZero() {
-				it.Date = meta.CreatedAt.Format("2006年01月02日")
+				it.Date = meta.CreatedAt.In(config.BJ).Format("2006年01月02日")
 			}
 		}
 		b.Items = append(b.Items, it)
@@ -260,7 +260,7 @@ func buildNotesBlock(items []retrieval.ContextPacket) Block {
 				it.Topic = meta.Topic
 			}
 			if !meta.CreatedAt.IsZero() {
-				it.Date = meta.CreatedAt.Format("2006年01月02日")
+				it.Date = meta.CreatedAt.In(config.BJ).Format("2006年01月02日")
 			}
 		}
 		b.Items = append(b.Items, it)
@@ -277,14 +277,14 @@ func buildHistoryBlock(items []retrieval.ContextPacket) Block {
 		var dateStr string
 		if meta, ok := pkt.Meta.(retrieval.HistoryMeta); ok {
 			if meta.HitDate != nil {
-				dateStr = meta.HitDate.Format("2006年01月02日")
+				dateStr = meta.HitDate.In(config.BJ).Format("2006年01月02日")
 			}
 			for _, m := range meta.Messages {
 				if m == nil {
 					continue
 				}
 				if dateStr == "" {
-					dateStr = m.CreatedAt.Format("2006年01月02日")
+					dateStr = m.CreatedAt.In(config.BJ).Format("2006年01月02日")
 				}
 				msgs = append(msgs, historyMsg{Role: m.Role, Content: m.Content})
 			}
@@ -457,13 +457,14 @@ func eventModeRank(mode string) int {
 
 var weekdaysCN = [...]string{"星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"}
 
-// DateTimeText 返回当前时间的格式化中文字符串。
+// DateTimeText 返回当前时间的格式化中文字符串（统一按北京时间输出）。
 func DateTimeText(t time.Time) string {
+	t = t.In(config.BJ)
 	ampm := "上午"
 	if t.Hour() >= 12 {
 		ampm = "下午"
 	}
-	return t.Format("2006年1月2日 ") + weekdaysCN[t.Weekday()] + " " + ampm + t.Format("03:04 MST")
+	return t.Format("2006年1月2日 ") + weekdaysCN[t.Weekday()] + " " + ampm + t.Format("03:04") + " 北京时间"
 }
 
 // DateTimePacket 生成 current_datetime 类型的 ContextPacket。

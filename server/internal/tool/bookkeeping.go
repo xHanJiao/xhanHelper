@@ -602,7 +602,7 @@ func (t *BookkeepingTool) getMonthlyStats(ec *ExecuteContext, args json.RawMessa
 		log.Printf("[bookkeeping] parse args error: %v", err)
 	}
 	if a.Year == 0 {
-		a.Year = time.Now().Year()
+		a.Year = time.Now().In(config.BJ).Year()
 	}
 
 	startDate := fmt.Sprintf("%d-01-01", a.Year)

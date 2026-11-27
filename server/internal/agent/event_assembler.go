@@ -14,6 +14,7 @@ import (
 
 	"xhan-helper/internal/agent/retrieval"
 	"xhan-helper/internal/app"
+	"xhan-helper/internal/config"
 	"xhan-helper/internal/llm"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
@@ -673,7 +674,7 @@ func buildAssemblyUserMessage(batch []model.UserMemory, candidates []assemblyCan
 	for _, c := range candidates {
 		last := ""
 		if c.Event.LastMemoryAt != nil {
-			last = c.Event.LastMemoryAt.Format("2006-01-02")
+			last = c.Event.LastMemoryAt.In(config.BJ).Format("2006-01-02")
 		}
 		fmt.Fprintf(&b, `<event id="%s" name="%s" memory_count="%d" last_memory_at="%s" sim="%.2f"%s>`+"\n",
 			html.EscapeString(c.Event.ID), html.EscapeString(c.Event.Name), c.MemoryCount, last, c.Sim,
@@ -688,7 +689,7 @@ func buildAssemblyUserMessage(batch []model.UserMemory, candidates []assemblyCan
 			cur = *m.EventID
 		}
 		fmt.Fprintf(&b, `<memory id="%s" date="%s" topic="%s" tags="%s" current_event_id="%s">%s`,
-			html.EscapeString(m.ID), m.CreatedAt.Format("2006-01-02"), html.EscapeString(m.Topic),
+			html.EscapeString(m.ID), m.CreatedAt.In(config.BJ).Format("2006-01-02"), html.EscapeString(m.Topic),
 			html.EscapeString(m.Tags), html.EscapeString(cur), html.EscapeString(m.MemoryValue))
 		if m.Facts != nil && strings.TrimSpace(*m.Facts) != "" {
 			fmt.Fprintf(&b, "\n<facts>%s</facts>", html.EscapeString(truncateRunes(*m.Facts, 300)))

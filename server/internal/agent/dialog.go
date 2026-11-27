@@ -24,8 +24,8 @@ type dialogXML struct {
 
 // renderDialog 把消息渲染成 <对话> XML 块。role 取实际值（user / assistant）——
 // 助手的话必须明确标注为 assistant，不能被当成用户的话。
-// 每个 turn 带发生时间（北京时间）：用户消息里的相对日期由管线补成「原词（日期）」，
-// assistant 消息不经管线，靠这个属性提供时间锚点。
+// 每个 turn 带发生时间（北京时间）：user 消息落库的是原文，不含任何日期标注；
+// assistant 消息同样靠这个属性提供时间锚点。
 // Content 为空的 turn 跳过（只发 tool call 的 assistant 消息 content 为空）。
 // 无内容返回 ""（调用方据此不追加对话块）。渲染失败向上抛。
 func renderDialog(msgs []model.Message) (string, error) {

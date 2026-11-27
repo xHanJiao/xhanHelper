@@ -18,7 +18,7 @@ func TestSimpleUserContent_PrefersOriginalContent(t *testing.T) {
 		CreatedAt:       time.Date(2026, 8, 12, 14, 30, 0, 0, config.BJ),
 	}
 	out := SimpleUserContent(m)
-	if !strings.HasPrefix(out, "[08-12 14:30] ") {
+	if !strings.HasPrefix(out, "[2026-08-12 14:30] ") {
 		t.Errorf("expected time prefix, got %q", out)
 	}
 	if !strings.Contains(out, orig) {
@@ -44,7 +44,7 @@ func TestSimpleUserContent_NoXMLContext(t *testing.T) {
 	// 无 XMLContext 的消息也正常输出（原逻辑直接走 Content）
 	m := &model.Message{Content: "普通消息", CreatedAt: time.Date(2026, 8, 12, 0, 0, 0, 0, config.BJ)}
 	out := SimpleUserContent(m)
-	if !strings.HasPrefix(out, "[08-12 00:00] ") {
+	if !strings.HasPrefix(out, "[2026-08-12 00:00] ") {
 		t.Errorf("expected prefix, got %q", out)
 	}
 }

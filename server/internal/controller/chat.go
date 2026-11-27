@@ -207,7 +207,6 @@ func chat(orch *agent.Orchestrator, cfg *config.Config, convRepo *service.Conver
 		// 加载智能体 system prompt（新会话和续聊都支持）
 		var agentSystemPrompt string
 		var agentID string
-		var originMsg = req.Message
 		if conv.AgentID != nil && *conv.AgentID != "" && agentRepo != nil {
 			a, err := agentRepo.FindByID(c.Request.Context(), *conv.AgentID, userID)
 			if err != nil {
@@ -244,7 +243,6 @@ func chat(orch *agent.Orchestrator, cfg *config.Config, convRepo *service.Conver
 
 		pl, err := pipeline.NewPipeline(
 			pipeline.NewShortInputCheckStep(),
-			pipeline.NewNormalizeDatesStep(),
 		)
 		if err != nil {
 			log.Printf("[chat] pipeline init error: %v", err)
@@ -257,11 +255,6 @@ func chat(orch *agent.Orchestrator, cfg *config.Config, convRepo *service.Conver
 		if pc.ForceDeepMode {
 			req.DeepMode = true
 		}
-		normalizedMsg := pc.NormalizedMsg
-		if normalizedMsg == "" {
-			normalizedMsg = req.Message
-		}
-
 		// 加载历史消息：按轮次分组，每轮保留 user + 最终 assistant 回复
 		var history []model.Message
 		// 计算扩张窗口和 session 状态
@@ -360,8 +353,8 @@ func chat(orch *agent.Orchestrator, cfg *config.Config, convRepo *service.Conver
 			ConversationID:     conv.ID,
 			Messages:           messages,
 			DeepMode:           req.DeepMode,
-			UserMessageContent: normalizedMsg,
-			RawUserMessage:     originMsg,
+			UserMessageContent: req.Message,
+			RawUserMessage:     req.Message,
 			AgentSystemPrompt:  agentSystemPrompt,
 			AgentID:            agentID,
 			Memory:             req.Memory,

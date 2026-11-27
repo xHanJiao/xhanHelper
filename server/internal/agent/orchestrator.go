@@ -59,8 +59,8 @@ type RunRequest struct {
 	ConversationID     string
 	Messages           []llm.Message
 	DeepMode           bool
-	UserMessageContent string   // 管线处理后的内容，供内部使用（嵌入、检索等）
-	RawUserMessage     string   // 用户原始输入，展示用
+	UserMessageContent string   // 本轮用户原文（嵌入 / 检索 / prompt 共用）
+	RawUserMessage     string   // 本轮用户原文（embedding 与事件注入优先用它）
 	AgentSystemPrompt  string   // 为空则用默认
 	AgentID            string   // 关联的智能体 ID
 	SkipRetrieval      bool     // 跳过记忆检索（短输入等场景）
@@ -369,9 +369,7 @@ func (o *Orchestrator) Run(ctx context.Context, req *RunRequest) (<-chan *llm.St
 
 	var queryVec []float64
 	if o.embedder != nil && !req.SkipRetrieval {
-		// 使用原始消息（RawUserMessage）做 embedding 检索，而非归一化后的消息
-		// 原因：日期归一化会把 "今天" → "2026-06-11"，绝对日期在 embedding 空间里
-		// 会因年份/格式相似产生虚假匹配（如 "2026-06-11 买菜" 误匹配 "2026-05-29 睡觉"）
+		// 用用户原话做 embedding 检索
 		rawMsg := req.RawUserMessage
 		if rawMsg == "" {
 			rawMsg = req.UserMessageContent
@@ -2099,14 +2097,14 @@ func truncateToolResult(content string, maxLen int) string {
 }
 
 // SimpleUserContent 生成历史 user 消息的简化内容：原文 + 时间戳（资源区方案）。
-// 优先 OriginalContent（管线改动前的原始输入），否则用 Content（处理后的内容）。
-// 时间戳按北京时间，格式 `[01-02 15:04] `。
+// 优先 OriginalContent（历史消息里的原始输入），否则用 Content。
+// 时间戳按北京时间，格式 `[2006-01-02 15:04] `（带年份，跨年回放时相对日期才不算错年）。
 func SimpleUserContent(m *model.Message) string {
 	text := m.Content
 	if m.OriginalContent != nil && *m.OriginalContent != "" {
 		text = *m.OriginalContent
 	}
-	return fmt.Sprintf("[%s] %s", m.CreatedAt.In(config.BJ).Format("01-02 15:04"), text)
+	return fmt.Sprintf("[%s] %s", m.CreatedAt.In(config.BJ).Format("2006-01-02 15:04"), text)
 }
 
 // ReduceRecentRounds 将新窗口加载的最近几轮压缩为「user + 非 tool call 的 assistant 最终回复」

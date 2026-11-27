@@ -155,7 +155,7 @@ func (w *SummaryWorker) callFlash(ctx context.Context, prevSummary string, msgs 
 func buildMsgBlock(msgs []model.Message) string {
 	var lines []string
 	for _, m := range msgs {
-		timeStr := m.CreatedAt.In(config.BJ).Format("01-02 15:04")
+		timeStr := m.CreatedAt.In(config.BJ).Format("2006-01-02 15:04")
 		lines = append(lines, fmt.Sprintf("[%s] %s", timeStr, m.Content))
 	}
 	return strings.Join(lines, "\n")

@@ -70,7 +70,7 @@ CEF 的约定是：**即使没有任何回调，宿主也要定期泵**（`cefcl
 
 - 真机冷启动：CEF 标签打开百度 / 维基，`Default/History` 有记录。
 - 合盖 > 1 分钟再唤醒：已有 CEF 标签 `reload` 正常，新开 CEF 标签也能加载。
-- `client/xHelper/scripts/cef-regression.sh` 通过（探针 14/14）。
+- `client/xHelper/scripts/cef-regression.sh` 通过（探针 17/17：14 项伪装 + H.264/AAC/MSE）。
 - 空闲 5 分钟 Activity Monitor 看 CPU：不应持续高于个位数百分比；超标就把心跳降到 100ms。
 - 断网 / 访问不存在的域名：错误页显示具体的 `net::ERR_*`，不再是笼统的「加载失败」。
 - `kill -9` 一个 CEF renderer：tab 出现「渲染进程崩溃」错误页，点「重试」能重新加载。

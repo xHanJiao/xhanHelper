@@ -1,7 +1,7 @@
 # 浏览器内核迁移：WKWebView → CEF（Chromium）
 
 > 日期：2026-11-12
-> 状态：设计定稿（19 条决定已拍板），待进 P1
+> 状态：已进入 P1 并完成 B1–B10；2026-11-27 起 codec 构建 / 消息泵 / 视频站默认 CEF 已收口（见文末后续变更）
 > 前置：`browser-chromium-embedding-evaluation.md`（选型 + Phase 0 尖刺已通过）
 > 关联代码：`client/xHelper/xHelper/Shared/Tools/BrowserToolProvider.swift`（4288 行）、`Views/{BrowsePanelView,BrowserTabView,AppBrowserWebView}.swift`（1484 + 721 + 67）、`Services/` 下 13 个浏览器相关 store
 
@@ -17,7 +17,7 @@
 
 **非目标**：
 - 不改**灵阅**（`DocumentReaderView`，1893 行）与 HTML 产物（`HTMLArtifactView`）——它们继续用 WKWebView，二者是"文档渲染"不是"浏览网页"，没有风控问题。
-- **不自建 codec 版 CEF**（D12）：官方 CEF 二进制不含 H.264/AAC/HEVC，自建门槛是 32GB RAM + 150GB 磁盘（本机 8GB / 50GB），不采用。**2026-11-27 修订**：改用 Wink 镜像的 CEF 156.0.26 codec 构建（OpenArch 公开 workflow 编的，版本/hash 与官方一致，SHA-256 固定），不再因缺 codec 强制视频站走 WK；WK 兼容 tab 保留为手动兜底（DRM/异常站点）。
+- **不自建 codec 版 CEF**（D12）：官方 CEF 二进制不含 H.264/AAC/HEVC，自建门槛是 32GB RAM + 150GB 磁盘（本机 8GB / 50GB），不采用。**2026-11-27 修订**：改用 Wink 镜像的 CEF 156.0.26 codec 构建（OpenArch 公开 workflow 编的，版本/hash 与官方一致，SHA-256 存 `CEF_CODECS_SHA256`、升级脚本自动回写），不再因缺 codec 强制视频站走 WK；WK 兼容 tab 保留为手动兜底（DRM/异常站点）。
 - **不做 Chrome 扩展**（D9）：CEF 156 的 `include/` 里连扩展 API 都没有（无 `cef_extension*.h`、无 `LoadExtension`，2017 年已移除）；用户无扩展需求。商店扩展在 CEF/Electron 上都不可能，只有自建 Chromium 才有。
 - **不做广告拦截**（D2）：WK 的 `WKContentRuleList` 在 CEF 无等价物；用户判断不重要，P2 直接砍，`ContentBlocker` 与设置开关一并下掉。CDP 的 `Network.setBlockedURLs` / `Fetch.requestPaused` 口子留着，以后想补随时能加（约 1~2 天）。
 - **iOS 不提供浏览器面板**（D5）：`Shared/` 同时编进两个 target，CEF 只能 macOS。iOS 端不注册浏览器工具组、不显示面板，保持 WK 实现只服务于灵阅/产物这类文档渲染（不是浏览器）。
@@ -126,7 +126,7 @@ Phase 0 已实测：**"真 Chromium 就自动过谷歌"不成立**，需要四�
 ### 6.1 CEF 二进制放哪（不入 git）
 
 - **不进仓库**：解包 1.2~1.5GB，进 git 会毁掉仓库历史。
-- **放版本化共享缓存**：`~/Library/Caches/xhanHelper-cef/<CEF_VERSION>/`。多 worktree 共用一份（本机只剩 ~47GB 可用；每个 worktree 各存一份 + 各自 DerivedData 再 +1.5GB，两个 worktree 就吃掉 6GB）。
+- **放版本化共享缓存**：`~/Library/Caches/xhanHelper-cef/<CEF_VERSION>-<CEF_VARIANT>/`。缓存多 worktree 共用一份（本机只剩 ~47GB 可用；每个 worktree 各存一份 + 各自 DerivedData 再 +1.5GB，两个 worktree 就吃掉 6GB）；每个 worktree 只多一个 `.cef/current` 软链。
 - 构建时按 `client/xHelper/CEF_VERSION` 里的版本号去找；缺失就由 Run Script 下载（mac target 的 `ENABLE_USER_SCRIPT_SANDBOXING=NO` 已确认允许联网）。
 - 下载的 zip 要 `xattr -dr com.apple.quarantine`，否则签名直接失败——第一次构建必踩。
 
@@ -134,12 +134,12 @@ Phase 0 已实测：**"真 Chromium 就自动过谷歌"不成立**，需要四�
 
 | 事 | 结论 |
 |---|---|
-| 发行包 | **codec 构建（2026-11-27 起）**：`https://github.com/wink-browser/wink/releases/download/engine-<x.y.z>-codecs/cef_binary_<CEF_VERSION>_macosarm64_minimal.tar.bz2`。来源是 [OpenArch 的公开 workflow `cef-codecs.yml`](https://github.com/dpfaffenbauer/OpenArch)（MIT），从 CEF/Chromium 源码编，版本号/git hash 与官方完全一致，只多了 `proprietary_codecs=true ffmpeg_branding=Chrome`；`fetch-cef.sh` 里固定 SHA-256 `07b59a…3176`。官方 CDN 的 standard 包不含 H.264/AAC/HEVC，不能再作为默认。`CEF_VERSION` 存**完整串** `156.0.26+g8ea0c73+chromium-156.0.8078.88` |
-| 实际占用 | 解包后的 codec 版 ~850MB 量级（minimal 包，下载 130MB，解完即删）；缓存目录带 `-codecs` 后缀，避免把同版本官方包误当已就绪 |
+| 发行包 | **codec 构建（2026-11-27 起）**：`https://github.com/wink-browser/wink/releases/download/engine-<x.y.z>-codecs/cef_binary_<CEF_VERSION>_macosarm64_minimal.tar.bz2`。来源是 [OpenArch 的公开 workflow `cef-codecs.yml`](https://github.com/dpfaffenbauer/OpenArch)（MIT），从 CEF/Chromium 源码编，版本号/git hash 与官方完全一致，只多了 `proprietary_codecs=true ffmpeg_branding=Chrome`；SHA-256 存在 `CEF_CODECS_SHA256`，`update-cef.sh` 从 GitHub API digest 自动回写。官方 CDN 的 standard 包不含 H.264/AAC/HEVC，不能再作为默认。`CEF_VERSION` 存**完整串** `156.0.26+g8ea0c73+chromium-156.0.8078.88`，`CEF_VARIANT=codecs` |
+| 实际占用 | 缓存约 360MB（minimal 包下载 ~130MB，tarball 解完即删）；装进 app 的 framework 约 327MB。缓存目录带 `<版本>-<变体>` 后缀，同版本官方包不会被误当已就绪 |
 | `libcef_dll_wrapper` | 用 CEF 自带 CMake 编（`-G Ninja -DPROJECT_ARCH=arm64 -DUSE_SANDBOX=OFF`），产物放 `<缓存>/lib/` |
 | **Helper.app 要自己造** | **官方包不含预编译 Helper.app**（`Release/` 下只有 framework；cefclient 的那几个是它自己 CMake 造的）。脚本用仓库里的 `client/xHelper/CEF/helper-Info.plist.in` 当模板造 5 个（主 / Alerts / GPU / Plugin / Renderer），可执行文件同一份 stub。**minimal 包不含 `tests/`**，模板必须留在仓库，不能再去发行包里找 |
 | Helper stub | 源码 `client/xHelper/CEF/helper_main.mm`（**不能放 `xHelperMac/`**：它自带 `main()`，会和 App.swift 的入口撞符号）。由脚本用 `clang++` 单独编，不进 Xcode |
-| 稳定入口 | 缓存里两个软链：`current → <版本目录>-codecs`、`dist → <发行包根>`；pbxproj 只写 `$(HOME)/Library/Caches/xhanHelper-cef/current`，升级只改 `CEF_VERSION`（并确认新版本有 codec 构建，否则 `fetch-cef.sh` 会 404） |
+| 稳定入口 | 每个 worktree 一个 `.cef/current` 软链（pbxproj 写 `$(SRCROOT)/.cef/current`）→ 共享缓存里的 `<版本目录>-<变体>`，另有 `dist → <发行包根>`。全局 `~/Library/Caches/xhanHelper-cef/current` 只留给人看，构建不用；多 worktree 钉不同版本不会互相覆盖。升级由 `update-cef.sh` 一起回写 `CEF_VERSION` / `CEF_VARIANT` / `CEF_CODECS_SHA256`（并确认新版本有 codec 发布，否则在改文件前报错） |
 | 装载方式 | **不能直接链 framework**：CEF 156 的 wrapper 是「运行时加载」形态（C API 符号由 wrapper 内部函数指针表转发），framework 必须 `CefScopedLibraryLoader::LoadInMain()` dlopen；链上它会变 `@executable_path/../Frameworks/...` 相对依赖，Helper 嵌在 `Contents/Frameworks/<Helper>.app` 里必然找错路径（B0 踩过）。pbxproj 因此只需要 `HEADER_SEARCH_PATHS=$(CEF_CACHE)/dist` + `-lcef_dll_wrapper` + `LIBRARY_SEARCH_PATHS` |
 | 签名 | Helper×5 → framework（含内部 `Libraries/*.dylib`）→ App，全部 **ad-hoc `codesign -s -`**（`ENABLE_HARDENED_RUNTIME=NO`，D13 只自用）。Xcode 自己那一步签 App 本体，不覆盖嵌套 |
 
@@ -583,26 +583,28 @@ PINNED_AT=$(cat "$SRCROOT/CEF_VERSION_AT")  # 2026-11-12
 ### 10.4 产物清单（P1 第 3 步一起交付）
 
 ```
-client/xHelper/CEF_VERSION            # 156.0.7+g47dbc1d
-client/xHelper/CEF_VERSION_AT         # 2026-11-12
-client/xHelper/scripts/check-cef-version.sh   # Xcode Run Script 与发版前 --strict 共用
+client/xHelper/CEF_VERSION            # 156.0.26+g8ea0c73+chromium-156.0.8078.88
+client/xHelper/CEF_VERSION_AT         # 2026-11-27
+client/xHelper/CEF_VARIANT            # codecs（同版本官方包 / codec 包的区分标签）
+client/xHelper/CEF_CODECS_SHA256      # codec 包 sha256（update-cef.sh 自动回写）
+client/xHelper/scripts/check-cef-version.sh   # Xcode Run Script 与发版前 --strict 共用（版本 + 变体 + 回归戳）
 client/xHelper/scripts/cef-regression.sh      # 自动：UA/sec-ch-ua/userAgentData/window.chrome（探针）；人工清单：谷歌假邮箱、百度三站
-client/xHelper/scripts/update-cef.sh          # 升级一条龙：解析版本 → 回写两个版本文件 → fetch-cef.sh（下载/编 wrapper/编 Helper/切 current）
+client/xHelper/scripts/update-cef.sh          # 升级一条龙：解析版本 → 查 codec release/SHA → 回写三个版本文件 → fetch-cef.sh
 ```
 
 四条都已在仓库里（B10 交付）。`update-cef.sh` **不碰 .app**：framework 由 ⌘B 的 Bundle CEF 按版本号增量重装；手动往正在跑的 app 里塞新 framework 只会让它下次启动崩。
 
 ```bash
-client/xHelper/scripts/update-cef.sh                  # 升到最新 stable
-client/xHelper/scripts/update-cef.sh 159.0.3          # 指定版本（+hash+chromium- 自动补全；离线时写全整串可跳过联网）
+client/xHelper/scripts/update-cef.sh                  # 升到最新 stable（新版本必须有 codec 发布）
+client/xHelper/scripts/update-cef.sh 159.0.3          # 指定版本（+hash+chromium- 自动补全；仍需联网查 codec SHA）
 ```
 
 ### 10.5 体积与安装核对（B10 实测，2026-11-13）
 
 | 项 | 实测 | 判据 |
 |---|---|---|
-| `.app` 总大小（Debug） | **435 MB** | 主要是 framework 的 325 MB；D14 只出 arm64，不再翻倍 |
-| `Chromium Embedded Framework.framework` | **325 MB** | 含 3 个 dylib（`libcef_sandbox` / `libvk_swiftshader` / `libvulkan`） |
+| `.app` 总大小（Debug） | **444 MB** | 主要是 framework 的 327 MB；D14 只出 arm64，不再翻倍 |
+| `Chromium Embedded Framework.framework` | **327 MB** | 含 3 个 dylib（`libcef_sandbox` / `libvk_swiftshader` / `libvulkan`） |
 | `Contents/Frameworks/` 内容 | framework + **5 个 Helper.app** | 主 / Alerts / GPU / Plugin / Renderer，缺一个就起不来 |
 | `codesign --verify --strict` | **valid on disk / satisfies its Designated Requirement** | 由里到外（dylib → framework → Helper）都签过 |
 | 签名身份 | `Apple Development: … (H966W53XG4)` | 与 app 本体一致；手动跑脚本时退回 ad-hoc（D13 不公证） |
@@ -711,7 +713,7 @@ main                       ← 继续每天发版（WK，现状不变）
 ### 13.2 资源预算（8GB 内存 / ~47GB 空闲）
 
 - CEF 常驻（GPU + renderer）**再加**兼容 tab 的 WK 内存，而 WK 有"每页 240MB 泄漏"先例 → 兼容 tab 要限数量、关 tab 必须强制释放。
-- DerivedData 每份 +1.5GB；CEF 二进制本身放 `~/Library/Caches/xhanHelper-cef/<version>/` 多 worktree 共用（见 6.1），别每个 worktree 存一份。
+- DerivedData 每份 +1.5GB；CEF 二进制本身放 `~/Library/Caches/xhanHelper-cef/<version>-<variant>/` 多 worktree 共用（见 6.1），别每个 worktree 存一份；每个 worktree 只多一个 `.cef/current` 软链。
 
 ### 13.3 行为回退（P3 前想清楚）
 
@@ -793,6 +795,8 @@ main                       ← 继续每天发版（WK，现状不变）
 
 | 日期 | 决定 / 变更 | 影响文件 |
 |---|---|---|
+| 2026-11-27 | **CEF `current` 改为 per-worktree**：pbxproj 的 `CEF_CACHE` 从全局 `~/Library/Caches/xhanHelper-cef/current` 改为 `$(SRCROOT)/.cef/current`；`fetch-cef.sh` 在每个 worktree 创建自己的软链，全局 `current` 只留给人看。缓存仍按 `<版本>-<变体>` 共享；`.cef/` 已 gitignore。多 worktree 钉不同 CEF 版本并发构建不再互相覆盖。 | `client/xHelper/xHelper.xcodeproj/project.pbxproj`、`client/xHelper/scripts/fetch-cef.sh`、`.gitignore`、本文档 §6.1 / §10.1 / §十三 |
+| 2026-11-27 | **升级链路收口**：`CEF_CODECS_SHA256` 独立成文件，`update-cef.sh` 先查 codec release、从 GitHub API digest 取 SHA，再一起回写版本三件套（查不到/拿不到就在改文件前退出；fetch 失败三个文件一起回滚）。`CEF_VARIANT`（当前 `codecs`）进入缓存后缀、安装戳、framework 的 `Resources/CEF_VARIANT`、`check-cef-version.sh --strict` 与回归戳，修掉「同版本官方包 / codec 包分不出」的盲区。`make_helpers` 的 `.version` 加入 plist 模板 hash；`OnScheduleMessagePumpWork(delay≤0)` 合并成最多一个待执行 block；设置页文案与旧注释同步为「视频站默认 CEF」。 | `client/xHelper/CEF_VARIANT`、`client/xHelper/CEF_CODECS_SHA256`、`client/xHelper/scripts/{fetch-cef,update-cef,check-cef-version,cef-regression}.sh`、`xHelperMac/CEF/CefBridge.mm`、`xHelperMac/App.swift`、`Shared/Services/BrowserPage.swift`、`Shared/Views/BrowserTabView.swift`、`AGENTS.md` |
 | 2026-11-27 | **视频白名单关闭**：真机验收 B站 / 抖音 / 小红书在 CEF codec 构建里能正常播放后，`BrowserEngineRouter.videoWhitelistEnabled` 改为 `false`，视频站默认走 CEF；WK 兼容 tab 保留为手动兜底，改回 `true` 是回滚开关。同批把「视频站落 CEF」的兼容提示改为只在开关打开时出现；media hint 文案不再写死「主引擎不含 H.264」。单测同步为默认 `false`。 | `Shared/Services/BrowserEngineRouter.swift`、`Shared/Views/BrowserTabView.swift`、`Tests/BrowserEngineCoreTests/BrowserEngineRouterTests.swift`、本文档 §9.1 / §9.2.3 / D12 |
 | 2026-11-27 | **CEF 消息泵改「33ms 心跳 + 立即触发」**：`external_message_pump` 纯回调驱动会在 `MessagePumpExternal` 10ms 时间片 break 后永久停摆（break 后不再 `ScheduleWork`，之后又没有新的跨线程任务触发调度），表现为长命 app 睡眠唤醒后 CEF 全白屏、连 `CreateBrowser` 都建不出来。心跳无条件泵 + `g_pumping` 防重入，旧的「每拍 100 次」收成「最多 4 拍 + 5ms 预算」；同批补 `OnRenderProcessTerminated`、`OnLoadError` 详情、`reload()` 在 browser 未创建时的回退。详见 `docs/bugs/078` | `xHelperMac/CEF/CefBridge.{h,mm}`、`Shared/Services/BrowserPage.swift`、`Shared/Tools/BrowserToolProvider.swift`、本文档 §二 / §13.1 |
 | 2026-11-27 | **D12 修订：CEF 换 codec 构建**（官方包不含 H.264/AAC/HEVC，视频站一直被强制走 WK）。改用 Wink 镜像的 CEF 156.0.26 codec 构建（OpenArch 公开 workflow，版本/hash 与官方一致，SHA-256 固定）；`fetch-cef.sh` 换下载源 + 校验 + `-codecs` 缓存隔离；minimal 包不含 `tests/`，helper plist 模板收进仓库。WK 兼容 tab 保留为手动兜底；`videoWhitelistEnabled` 当时暂不关，真机验收后已关闭（见上一条）。升级 CEF 前必须先确认新版本有 codec 构建；H.264/AAC/HEVC 有专利许可问题，本项目只自用不分发（D13），分发前需重新评估 | `client/xHelper/CEF_VERSION`、`client/xHelper/CEF_VERSION_AT`、`client/xHelper/scripts/fetch-cef.sh`、`client/xHelper/CEF/helper-Info.plist.in`、本文档 §6.1 / §8.1 / D11 / D12 / §9.1 / §9.2.4 |

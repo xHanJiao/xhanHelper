@@ -145,16 +145,28 @@ then :; else
 fi
 
 # 通过才写戳：check-cef-version.sh 用它判断"装进 app 的这个版本已做过伪装回归"。
-# 版本取 app 里 framework 的实际版本（权威来源），读不到就退回 pin —— 但要说清，别假装验过。
+# 版本与变体都取 app 里 framework 的实际值（权威来源），读不到就退回 pin / unknown —— 但要说清，别假装验过。
 STAMP="${XH_CEF_REGRESSION_STAMP:-${CEF_CACHE_DIR:-$HOME/Library/Caches/xhanHelper-cef}/regression-stamp.json}"
 SHIPPED="$(/usr/bin/plutil -extract CFBundleShortVersionString raw -o - \
   "$APP/Contents/Frameworks/Chromium Embedded Framework.framework/Versions/Current/Resources/Info.plist" \
   2>/dev/null || true)"
+APP_VARIANT=""
+for p in "$APP/Contents/Frameworks/Chromium Embedded Framework.framework/Versions/Current/Resources/CEF_VARIANT" \
+         "$APP/Contents/Frameworks/Chromium Embedded Framework.framework/Resources/CEF_VARIANT"; do
+  if [ -f "$p" ]; then
+    APP_VARIANT="$(tr -d '[:space:]' < "$p")"
+    break
+  fi
+done
 if [ -z "$SHIPPED" ]; then
   SHIPPED="$(cut -d+ -f1 "$(cat CEF_VERSION)")"
   echo "note：读不到 app 里 framework 的版本，戳里记 pin 的 $SHIPPED" >&2
 fi
+if [ -z "$APP_VARIANT" ]; then
+  APP_VARIANT="unknown"
+  echo "note：读不到 app 的变体标记（旧安装），戳里记 unknown；重装后再跑一次" >&2
+fi
 mkdir -p "$(dirname "$STAMP")"
-printf '{"version":"%s","pinned":"%s","at":"%s"}\n' \
-  "$SHIPPED" "$(cat CEF_VERSION)" "$(date +%Y-%m-%d)" > "$STAMP"
-echo "戳已写：${STAMP}（${SHIPPED}）"
+printf '{"version":"%s","variant":"%s","pinned":"%s","at":"%s"}\n' \
+  "$SHIPPED" "$APP_VARIANT" "$(cat CEF_VERSION)" "$(date +%Y-%m-%d)" > "$STAMP"
+echo "戳已写：${STAMP}（${SHIPPED} / ${APP_VARIANT}）"

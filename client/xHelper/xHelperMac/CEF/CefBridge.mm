@@ -4,6 +4,7 @@
 
 #include <objc/runtime.h>
 
+#include <atomic>
 #include <cmath>
 #include <map>
 #include <memory>
@@ -33,6 +34,8 @@
 
 static bool g_cef_ready = false;
 static bool g_pumping = false;
+// 立即补拍的合并标志：同一个待执行 block 只排一次，避免高负载下主队列堆满重复泵。
+static std::atomic<bool> g_pump_pending{false};
 static NSTimer *g_heartbeat = nil;
 
 // libcef_dll_wrapper 是「运行时加载」形态（C API 符号由 wrapper 里的一张函数指针表转发），
@@ -129,8 +132,11 @@ class XHCefBrowserProcessHandler : public CefBrowserProcessHandler {
     // 不变量：33ms 心跳必须一直活着，正延迟才敢直接丢掉；任何「空闲降频 / 停表」改动
     // 都要先恢复这里的一次性排程，否则又会回到纯回调驱动的死锁（docs/bugs/078）。
     if (delay_ms > 0) return;
-    // 这个回调可能在任意 CEF 线程，泵必须在主线程跑
+    // 这个回调可能在任意 CEF 线程，泵必须在主线程跑。合并成一个待执行 block：
+    // 高负载时 CEF 会连续要拍，逐个 dispatch 会把主队列堆满（心跳仍是常驻触发源）。
+    if (g_pump_pending.exchange(true)) return;
     dispatch_async(dispatch_get_main_queue(), ^{
+      g_pump_pending = false;
       [XHCefRuntime pumpOnce];
     });
   }

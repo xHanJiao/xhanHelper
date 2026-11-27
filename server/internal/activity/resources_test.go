@@ -161,7 +161,8 @@ func TestNoOrphanEdgesWhenEventSkippedByBizKey(t *testing.T) {
 	if n := count(t, s, `SELECT count(*) FROM event_resources`); n != 1 {
 		t.Errorf("orphan edge: event_resources = %d, want 1", n)
 	}
-	if n := count(t, s, `SELECT count(*) FROM event_resources WHERE event_id NOT IN (SELECT event_id FROM events)`); n != 0 {
+	if n := count(t, s, `SELECT count(*) FROM event_resources d
+		WHERE NOT EXISTS (SELECT 1 FROM events e WHERE e.event_id = d.event_id)`); n != 0 {
 		t.Errorf("found %d orphan edges", n)
 	}
 }

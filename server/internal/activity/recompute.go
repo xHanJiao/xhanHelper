@@ -85,6 +85,7 @@ func (s *Store) Recompute() error {
 	if err := s.SetMeta("last_recompute_at", now); err != nil {
 		return fmt.Errorf("write last_recompute_at: %w", err)
 	}
+	s.checkpointWAL()
 	log.Printf("[activity] 重算完成：stamp=%s 耗时=%s", stamp, time.Since(start).Round(time.Millisecond))
 	return nil
 }

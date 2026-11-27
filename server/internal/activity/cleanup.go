@@ -52,19 +52,30 @@ func (s *Store) CleanupBefore(cutoff time.Time) (int64, error) {
 	}
 	deleted = n
 	// 2. 纯派生边：event_id 已不在 events（含本次删掉的）。event_edges 未实现，但表先留、口径一致。
+	// 用 LEFT JOIN ... IS NULL 而不是 NOT IN：后者的子查询会把整张 events 物化成临时集合，
+	// 每批都要重扫一遍；这里按 event_id 走主键探测，孤儿为 0 时也只扫一遍派生表。
+	// interval_closed.end_event_id 可为 NULL（inferred/fallback/superseded），NULL 不等于孤儿。
 	for _, sql := range []string{
 		`DELETE FROM event_refs WHERE rowid IN
-			(SELECT rowid FROM event_refs WHERE event_id NOT IN (SELECT event_id FROM events) LIMIT ?)`,
+			(SELECT d.rowid FROM event_refs d LEFT JOIN events e ON e.event_id = d.event_id
+				WHERE e.event_id IS NULL LIMIT ?)`,
 		`DELETE FROM event_resources WHERE rowid IN
-			(SELECT rowid FROM event_resources WHERE event_id NOT IN (SELECT event_id FROM events) LIMIT ?)`,
+			(SELECT d.rowid FROM event_resources d LEFT JOIN events e ON e.event_id = d.event_id
+				WHERE e.event_id IS NULL LIMIT ?)`,
 		`DELETE FROM event_session WHERE rowid IN
-			(SELECT rowid FROM event_session WHERE event_id NOT IN (SELECT event_id FROM events) LIMIT ?)`,
+			(SELECT d.rowid FROM event_session d LEFT JOIN events e ON e.event_id = d.event_id
+				WHERE e.event_id IS NULL LIMIT ?)`,
 		`DELETE FROM interval_closed WHERE rowid IN
-			(SELECT rowid FROM interval_closed WHERE start_event_id NOT IN (SELECT event_id FROM events)
-				OR end_event_id NOT IN (SELECT event_id FROM events) LIMIT ?)`,
+			(SELECT d.rowid FROM interval_closed d
+				WHERE NOT EXISTS (SELECT 1 FROM events e WHERE e.event_id = d.start_event_id)
+					OR (d.end_event_id IS NOT NULL
+						AND NOT EXISTS (SELECT 1 FROM events e WHERE e.event_id = d.end_event_id))
+				LIMIT ?)`,
 		`DELETE FROM event_edges WHERE rowid IN
-			(SELECT rowid FROM event_edges WHERE from_event_id NOT IN (SELECT event_id FROM events)
-				OR to_event_id NOT IN (SELECT event_id FROM events) LIMIT ?)`,
+			(SELECT d.rowid FROM event_edges d
+				WHERE NOT EXISTS (SELECT 1 FROM events e WHERE e.event_id = d.from_event_id)
+					OR NOT EXISTS (SELECT 1 FROM events e WHERE e.event_id = d.to_event_id)
+				LIMIT ?)`,
 	} {
 		if _, err := deleteBatchedNoArg(s.db, sql); err != nil {
 			return deleted, err
@@ -81,6 +92,7 @@ func (s *Store) CleanupBefore(cutoff time.Time) (int64, error) {
 	if err := s.db.Exec(`DELETE FROM day_health WHERE day < ?`, cutoffDay).Error; err != nil {
 		return deleted, fmt.Errorf("清理 day_health: %w", err)
 	}
+	s.checkpointWAL()
 	return deleted, nil
 }
 

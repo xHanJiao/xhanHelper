@@ -2,11 +2,17 @@
 # CEF 二进制落地脚本（见 docs/design/mac-apps/browser-chromium-migration.md 6.1）
 #
 # 两件事：
-#   1. prepare（默认）：按 CEF_VERSION 把发行包下到版本化共享缓存里，编 libcef_dll_wrapper，
+#   1. prepare（默认）：按 CEF_VERSION 把 codec 版发行包下到版本化共享缓存里，编 libcef_dll_wrapper，
 #      编 Helper 可执行文件并造 5 个 Helper.app（主 / Alerts / GPU / Plugin / Renderer）。
 #      多 worktree 共用一份。
 #   2. install：把 framework + 5 个 Helper 拷进 .app 的 Frameworks 目录并 ad-hoc 签名。
 #      Xcode 的两个 Run Script（"Prepare CEF" / "Bundle CEF"）就是这两件事。
+#
+# 为什么用 codec 版：官方 CEF 二进制不含 H.264/AAC/HEVC（专利原因），视频站在主引擎里放不了。
+# 这里固定用 Wink 镜像的 CEF 156.0.26 codec 构建（OpenArch 的公开 workflow cef-codecs.yml
+# 从 CEF/Chromium 源码编的，版本号/git hash 与官方 156.0.26 完全一致，只多了
+# proprietary_codecs=true ffmpeg_branding=Chrome）。升级前先确认新版本有 codec 构建
+# （https://github.com/wink-browser/wink/releases），否则下载会 404。
 #
 # 手动用：scripts/fetch-cef.sh                 # 只准备缓存
 #         scripts/fetch-cef.sh --install "$APP/Contents/Frameworks"
@@ -21,12 +27,16 @@ SRCROOT="${SRCROOT:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 VERSION="$(tr -d '[:space:]' < "$SRCROOT/CEF_VERSION")"
 [ -n "$VERSION" ] || { echo "error: [cef] CEF_VERSION 是空的" >&2; exit 1; }
 
+# codec 构建的缓存目录带 -codecs：同版本官方包（无 codecs）不会被误当成已就绪
 CACHE_ROOT="${CEF_CACHE_DIR:-$HOME/Library/Caches/xhanHelper-cef}"
-CACHE="$CACHE_ROOT/$VERSION"
-DIST_NAME="cef_binary_${VERSION}_macosarm64"
+CACHE="$CACHE_ROOT/$VERSION-codecs"
+DIST_NAME="cef_binary_${VERSION}_macosarm64_minimal"
 DIST="$CACHE/$DIST_NAME"
-ARCHIVE="$CACHE_ROOT/$DIST_NAME.tar.bz2"
-URL="https://cef-builds.spotifycdn.com/$DIST_NAME.tar.bz2"
+ARCHIVE="$CACHE/$DIST_NAME.tar.bz2"
+CODECS_SHA256="07b59a4f81f1b3bab03648bee19468293b01ef103afa7e4cbca663c15c1e3176"
+RELEASE_TAG="engine-${VERSION%%+*}-codecs"
+URL_NAME="${DIST_NAME//+/%2B}"
+URL="https://github.com/wink-browser/wink/releases/download/$RELEASE_TAG/$URL_NAME.tar.bz2"
 FRAMEWORK="$DIST/Release/Chromium Embedded Framework.framework"
 WRAPPER_LIB="$CACHE/lib/libcef_dll_wrapper.a"
 STUB="$CACHE/bin/cef-helper-stub"
@@ -39,9 +49,20 @@ HELPER_ID_SUFFIX=("" ".alerts" ".gpu" ".plugin" ".renderer")
 
 log() { echo "[cef] $*"; }
 
+verify_archive() {
+  local actual
+  actual="$(shasum -a 256 "$ARCHIVE" | cut -d' ' -f1)"
+  if [ "$actual" != "$CODECS_SHA256" ]; then
+    echo "error: [cef] codec 包 SHA-256 不匹配（期望 $CODECS_SHA256，实际 $actual）" >&2
+    echo "       已删掉坏包，重跑会重新下载；若反复不匹配，先确认版本/URL 没写错" >&2
+    rm -f "$ARCHIVE"
+    exit 1
+  fi
+}
+
 download() {
-  mkdir -p "$CACHE_ROOT"
-  log "下载 ${DIST_NAME}（~300MB，只发生一次）"
+  mkdir -p "$CACHE"
+  log "下载 codec 版 CEF（~130MB，只发生一次）"
   # -C - 断点续传；.part 先落临时文件，下完再改名，避免半截包被当成完整包
   curl -fL --retry 3 --retry-delay 2 -C - -o "$ARCHIVE.part" "$URL"
   mv -f "$ARCHIVE.part" "$ARCHIVE"
@@ -54,7 +75,7 @@ extract() {
   # 不清 quarantine 的话签名必挂（第一次构建必踩）。
   # 本机自己打的包往往没有 quarantine 属性，xattr 返非零属正常，故忽略。
   xattr -dr com.apple.quarantine "$DIST" || true
-  # 解完就删：一份 300MB 的 tar 留着没用（解出来的 ~2GB 才是要用的）
+  # 解完就删：一份 130MB 的 tar 留着没用（解出来的才是要用的）
   rm -f "$ARCHIVE"
 }
 
@@ -62,6 +83,7 @@ fetch_dist() {
   # 完整性判据同时看头文件和 framework 的 Info.plist：解包中断留下的半截目录不能当成"已就绪"
   if [ -f "$DIST/include/cef_app.h" ] && [ -f "$FRAMEWORK/Resources/Info.plist" ]; then return 0; fi
   [ -f "$ARCHIVE" ] || download
+  verify_archive
   extract
   if [ ! -f "$DIST/include/cef_app.h" ] || [ ! -f "$FRAMEWORK/Resources/Info.plist" ]; then
     echo "error: [cef] 解包不完整（缺 include/ 或 framework），删掉 $CACHE 重跑本脚本" >&2
@@ -104,7 +126,7 @@ make_helpers() {
   local shipped version plist_template i name id_suffix app
   shipped="$FRAMEWORK/Resources/Info.plist"
   version="$(/usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$shipped")"
-  plist_template="$DIST/tests/cefsimple/mac/helper-Info.plist.in"
+  plist_template="$SRCROOT/CEF/helper-Info.plist.in"
   [ -f "$plist_template" ] || { echo "error: [cef] 找不到 helper plist 模板 $plist_template" >&2; exit 1; }
 
   local missing=0

@@ -84,6 +84,7 @@ printf '%s\n' "$NEW" > "$SRCROOT/CEF_VERSION.tmp" && mv -f "$SRCROOT/CEF_VERSION
 date +%Y-%m-%d > "$SRCROOT/CEF_VERSION_AT.tmp" && mv -f "$SRCROOT/CEF_VERSION_AT.tmp" "$SRCROOT/CEF_VERSION_AT"
 
 # 下载 / 编 wrapper / 编 Helper / 造 5 个 Helper.app / 切 current 软链，全在这里
+log "注意：CEF 用 codec 构建（D12）；新版本必须有对应 codec 包，否则 fetch 会失败并回滚"
 if ! "$SRCROOT/scripts/fetch-cef.sh"; then
   printf '%s\n' "$CURRENT" > "$SRCROOT/CEF_VERSION"
   [ -n "$CURRENT_AT" ] && printf '%s\n' "$CURRENT_AT" > "$SRCROOT/CEF_VERSION_AT"

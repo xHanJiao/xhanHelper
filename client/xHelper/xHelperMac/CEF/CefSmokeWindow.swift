@@ -145,11 +145,18 @@ final class CefSmokeWindowController: NSObject, NSWindowDelegate {
     private static let probeScript = """
     (function () {
       var u = navigator.userAgentData || {};
+      var v = document.createElement('video');
       var data = {
         ua: navigator.userAgent,
         uad: u.brands ? { brands: u.brands, mobile: u.mobile, platform: u.platform,
                           tag: Object.prototype.toString.call(u) } : null,
         chrome: window.chrome ? Object.keys(window.chrome) : null,
+        media: {
+          h264: v.canPlayType('video/mp4; codecs="avc1.42E01E"'),
+          aac: v.canPlayType('video/mp4; codecs="mp4a.40.2"'),
+          hevc: v.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"'),
+          mseH264: window.MediaSource ? MediaSource.isTypeSupported('video/mp4; codecs="avc1.42E01E"') : false
+        },
         body: (document.body && document.body.innerText || "").slice(0, 4000)
       };
       console.log("XHPROBE:" + JSON.stringify(data));

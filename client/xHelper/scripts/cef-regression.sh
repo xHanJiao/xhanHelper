@@ -1,5 +1,5 @@
 #!/bin/bash
-# CEF 四层伪装回归（主文档第三章 + 10.2）。**每次升级 CEF 之后、以及改伪装层之后先跑这个。**
+# CEF 四层伪装 + 编解码回归（主文档第三章 + 10.2）。**每次升级 CEF 之后、以及改伪装层之后先跑这个。**
 #
 # 为什么必须跑：伪装是"服务端/页面看到了什么"的事，本地看代码永远是自洽的。
 # 用法：
@@ -124,10 +124,20 @@ cef_only = [k for k in ("setSyncEncryptionKeys", "setClientEncryptionKeys",
 check("window.chrome 没有 CEF 专属加密函数", not cef_only, keys)
 check("window.chrome 有 app/csi/loadTimes", {"app", "csi", "loadTimes"} <= set(keys), keys)
 
+# ── 编解码：官方 CEF 包这几项为空；codec 构建（D12 修订）必须能过
+media = report.get("media") or {}
+h264 = media.get("h264")
+aac = media.get("aac")
+check("H.264 可播放（codec 构建生效）", h264 in ("probably", "maybe"), h264)
+check("AAC 可播放（codec 构建生效）", aac in ("probably", "maybe"), aac)
+check("MSE H.264 可用", media.get("mseH264") is True, media.get("mseH264"))
+if (media.get("hevc") or "") not in ("probably", "maybe"):
+    print("note：HEVC canPlayType 为空（不硬失败；macOS 可能只走硬件解码）")
+
 if fails:
     print("\n%d 项未过：%s" % (len(fails), "、".join(fails)))
     sys.exit(1)
-print("\n四层伪装自洽。还差人眼两项：谷歌登录假邮箱、百度三站无验证码。")
+print("\n四层伪装 + 编解码自洽。还差人眼两项：谷歌登录假邮箱、百度三站无验证码。")
 PY
 then :; else
   echo "回归未过，不写戳（check-cef-version.sh 会继续提示先跑回归）" >&2

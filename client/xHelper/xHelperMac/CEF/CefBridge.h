@@ -32,6 +32,11 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy, nullable) void (^titleDidChange)(NSString *title);
 @property (nonatomic, copy, nullable) void (^urlDidChange)(NSString *url);
 @property (nonatomic, copy, nullable) void (^loadDidFinish)(BOOL ok);
+/// 主框架加载失败（`OnLoadError`）或渲染进程崩溃：errorCode 在加载失败时是 CEF 的
+/// net error（负数），renderer 崩溃时是 CEF 的 termination code；errorText 是
+/// `net::ERR_*` 或崩溃描述，failedUrl 是失败的主框架 URL（崩溃时为空）。
+/// 回调先于 `loadDidFinish(NO)` 到达，宿主可据此把具体原因拼进错误页。
+@property (nonatomic, copy, nullable) void (^loadDidFail)(NSInteger errorCode, NSString *errorText, NSString *failedUrl);
 /// 加载状态 / 前进后退可用性变化（任一变化时调一次，宿主据此刷新地址栏）
 @property (nonatomic, copy, nullable) void (^stateDidChange)(void);
 /// `target=_blank` / `window.open` 的真弹窗：CEF 自己创建 popup browser（**保留 `window.opener`**），

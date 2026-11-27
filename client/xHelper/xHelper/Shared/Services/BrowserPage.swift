@@ -63,6 +63,8 @@ protocol BrowserPage: AnyObject {
     /// 本页视频"播不了"的迹象（`no-h264` / `media-src-unsupported`），nil = 正常。
     /// 只有主引擎（CEF）会报：标准构建不含 H.264，非白名单站点会静默黑屏。
     var mediaIssueReason: String? { get }
+    /// 最近一次主框架加载失败的详情（CEF 是 `net::ERR_*` 原文；WK 的 delegate 自带 error，不用这个）。
+    var lastLoadErrorText: String? { get }
 }
 
 /// 页面状态的一对多广播（面板要刷新地址栏，TabSession 要更新标题/host，两边都得收）。
@@ -164,6 +166,7 @@ final class WKPage: NSObject, BrowserPage {
 
     /// 兼容引擎自带完整解码器，不存在"静默播不了"
     var mediaIssueReason: String? { nil }
+    var lastLoadErrorText: String? { nil }
 
     deinit {
         observations.forEach { $0.invalidate() }
@@ -198,6 +201,9 @@ final class CefPage: NSObject, BrowserPage {
     var onContextSearch: ((String) -> Void)?
     /// 媒体检测第 2/3 层 →
     private(set) var mediaIssueReason: String?
+    /// 最近一次主框架加载失败的详情（CEF 的 `net::ERR_*` 原文）。`OnLoadError` 先写这里、
+    /// 再报 `onLoadFinish(false)`，宿主据此把具体原因拼进错误页。
+    private(set) var lastLoadErrorText: String?
     let stateObservers = BrowserPageState()
 
     /// `url == nil` 表示从空白页起（新标签页随后用 loadHTMLString 填）。
@@ -239,7 +245,16 @@ final class CefPage: NSObject, BrowserPage {
             MainActor.assumeIsolated { self?.stateObservers.fire() }
         }
         browserView.loadDidFinish = { [weak self] ok in
-            MainActor.assumeIsolated { self?.onLoadFinish?(ok) }
+            MainActor.assumeIsolated {
+                if ok { self?.lastLoadErrorText = nil }
+                self?.onLoadFinish?(ok)
+            }
+        }
+        // 先于 loadDidFinish(NO) 到达；只记详情，失败收口仍走 loadDidFinish 那条既有链路
+        browserView.loadDidFail = { [weak self] code, text, _ in
+            MainActor.assumeIsolated {
+                self?.lastLoadErrorText = text.isEmpty ? "错误码 \(code)" : text
+            }
         }
         browserView.popupPageRequested = { [weak self] popupView, urlString in
             MainActor.assumeIsolated { self?.onPopupPageRequested?(popupView, urlString) }
@@ -291,9 +306,13 @@ final class CefPage: NSObject, BrowserPage {
 
     func load(_ url: URL) {
         currentURL = url
+        lastLoadErrorText = nil
         browserView.loadURLString(url.absoluteString)
     }
-    func loadHTMLString(_ html: String, baseURL: URL?) { browserView.loadHTMLString(html) }
+    func loadHTMLString(_ html: String, baseURL: URL?) {
+        lastLoadErrorText = nil
+        browserView.loadHTMLString(html)
+    }
     func reload() { browserView.reload() }
     func stopLoading() { browserView.stopLoading() }
     func goBack() { browserView.goBack() }

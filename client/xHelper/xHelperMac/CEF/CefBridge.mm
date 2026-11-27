@@ -32,7 +32,8 @@
 // MARK: - 进程级状态
 
 static bool g_cef_ready = false;
-static NSTimer *g_pump = nil;
+static bool g_pumping = false;
+static NSTimer *g_heartbeat = nil;
 
 // libcef_dll_wrapper 是「运行时加载」形态（C API 符号由 wrapper 里的一张函数指针表转发），
 // 所以 framework 必须先 dlopen 再碰任何 cef_* —— 也就是绝不能直接链 framework（会两份）。
@@ -111,19 +112,26 @@ static void LogInitFailure(NSInteger code, NSString *message) {
 }
 
 @interface XHCefRuntime ()
-+ (void)schedulePumpWorkAfterMs:(int64_t)delayMs;
++ (void)pumpOnce;
++ (void)startHeartbeat;
 @end
 
 namespace {
 
-// external_message_pump 的正确用法：CEF 通过 OnScheduleMessagePumpWork 告诉"delay 毫秒后需要跑一次
-// CefDoMessageLoopWork"。别用固定 60Hz 定时器空转（本 app 关窗驻留、常开，白烧电）。
+// external_message_pump 有两条触发源，缺一不可：
+// 1. 常驻的 33ms 心跳 —— CEF 的 MessagePumpExternal 在 10ms 时间片用完时直接 break、
+//    不再 ScheduleWork；只靠回调驱动会永久停摆（docs/bugs/078）。CEF 也明确要求
+//    即使没有回调，宿主仍要定期调 CefDoMessageLoopWork。
+// 2. OnScheduleMessagePumpWork(delay<=0) —— 只用来"提前一拍"降低输入延迟，不是唯一触发源。
 class XHCefBrowserProcessHandler : public CefBrowserProcessHandler {
  public:
   void OnScheduleMessagePumpWork(int64_t delay_ms) override {
-    // 这个回调可能在任意 CEF 线程，定时器必须在主线程装
+    // 不变量：33ms 心跳必须一直活着，正延迟才敢直接丢掉；任何「空闲降频 / 停表」改动
+    // 都要先恢复这里的一次性排程，否则又会回到纯回调驱动的死锁（docs/bugs/078）。
+    if (delay_ms > 0) return;
+    // 这个回调可能在任意 CEF 线程，泵必须在主线程跑
     dispatch_async(dispatch_get_main_queue(), ^{
-      [XHCefRuntime schedulePumpWorkAfterMs:delay_ms];
+      [XHCefRuntime pumpOnce];
     });
   }
 
@@ -179,6 +187,8 @@ class XHCefApp : public CefApp {
 - (void)cefLoadingStateChanged:(BOOL)isLoading
                      canGoBack:(BOOL)canGoBack
                   canGoForward:(BOOL)canGoForward;
+/// 渲染进程崩溃：收尾 loading 并把错误交给宿主（错误页 + 重试）
+- (void)cefRendererTerminated:(int)status code:(int)code text:(NSString *)text;
 @end
 
 namespace {
@@ -526,9 +536,26 @@ class XHCefClient : public CefClient,
     if (!frame->IsMain()) return;
     // ERR_ABORTED 是正常中断（重定向、用户点走），不当失败报
     if (errorCode == ERR_ABORTED) return;
+    NSString *text = CefStringToNSString(errorText);
+    NSString *url = CefStringToNSString(failedUrl);
+    NSLog(@"[cef] 主框架加载失败：%d %@ (%@)", errorCode, text, url);
     XHCefBrowserView *view = view_;
     RunOnMain(^{
+      // 先交详情再报失败：宿主在 loadDidFinish(NO) 里读 lastLoadErrorText 拼错误文案
+      if (view.loadDidFail) view.loadDidFail((NSInteger)errorCode, text, url);
       if (view.loadDidFinish) view.loadDidFinish(NO);
+    });
+  }
+
+  void OnRenderProcessTerminated(CefRefPtr<CefBrowser> browser,
+                                 TerminationStatus status,
+                                 int error_code,
+                                 const CefString &error_string) override {
+    NSString *text = CefStringToNSString(error_string);
+    NSLog(@"[cef] 渲染进程终止：status=%d code=%d %@", (int)status, error_code, text);
+    XHCefBrowserView *view = view_;
+    RunOnMain(^{
+      [view cefRendererTerminated:(int)status code:error_code text:text];
     });
   }
 
@@ -657,7 +684,7 @@ static bool EnsureLibraryLoaded() {
   CefMainArgs mainArgs = MakeMainArgs();
   CefSettings settings;
   settings.no_sandbox = true;              // 本机未开沙盒，用 CEF sandbox 还要 entitlement
-  settings.external_message_pump = true;   // 消息泵由 OnScheduleMessagePumpWork 指导调度，见 schedulePumpWorkAfterMs
+  settings.external_message_pump = true;   // 33ms 心跳 + OnScheduleMessagePumpWork 立即触发，见 startHeartbeat / docs/bugs/078
   settings.windowless_rendering_enabled = false;
   settings.persist_session_cookies = true;
   settings.background_color = 0xFFFFFFFF;  // 首帧前白底，避免黑闪
@@ -682,6 +709,7 @@ static bool EnsureLibraryLoaded() {
     return NO;
   }
   g_cef_ready = true;
+  [self startHeartbeat];
   return YES;
 }
 
@@ -692,29 +720,31 @@ static bool EnsureLibraryLoaded() {
   return g_cef_ready;
 }
 
-+ (void)schedulePumpWorkAfterMs:(int64_t)delayMs {
-  if (!g_cef_ready) return;
++ (void)pumpOnce {
+  if (!g_cef_ready || g_pumping) return;
+  // CEF 禁止在 CefDoMessageLoopWork 的调用栈里再泵一次（重入会破坏内部状态）
+  g_pumping = true;
+  // CefDoMessageLoopWork 内部是 RunUntilIdle（CEF main_runner.cc），但 MessagePumpExternal
+  // 每轮最多跑 10ms 就会 break，一次调用不一定能把这一波任务推完。补几拍，同时用 5ms
+  // 预算防止把主线程钉住：单拍就要 10ms 时只补 1 拍，快返回时才最多补到 4 拍。
+  const CFAbsoluteTime deadline = CFAbsoluteTimeGetCurrent() + 0.005;
+  for (int i = 0; i < 4; i++) {
+    if (i > 0 && CFAbsoluteTimeGetCurrent() >= deadline) break;
+    CefDoMessageLoopWork();
+  }
+  g_pumping = false;
+}
 
-  NSDate *target = [NSDate dateWithTimeIntervalSinceNow:delayMs <= 0 ? 0 : delayMs / 1000.0];
-  // 已经有更早的排程就别动（合并请求，只保留最早的一次）
-  if (g_pump && [g_pump.fireDate compare:target] != NSOrderedDescending) return;
-  [g_pump invalidate];
-
-  g_pump = [NSTimer timerWithTimeInterval:MAX(0, [target timeIntervalSinceNow])
-                                  repeats:NO
-                                    block:^(__unused NSTimer *timer) {
-                                      g_pump = nil;
-                                      if (!g_cef_ready) return;
-                                      // 单次 CefDoMessageLoopWork 只处理一小撮任务，一次不够把导航推下去：
-                                      // 实测只调 1 次时 renderer 活着、页面永不 commit（History 空、network
-                                      // service 不起），调 100 次稳定 5/5 通过。CEF 没有"是否还有活"的查询口，
-                                      // 只能给个上限。
-                                      // shortcut: 100 是实测够用的经验值，B2 做性能时再按真实负载收窄
-                                      for (int i = 0; i < 100; i++) {
-                                        CefDoMessageLoopWork();
-                                      }
-                                    }];
-  [NSRunLoop.mainRunLoop addTimer:g_pump forMode:NSRunLoopCommonModes];
++ (void)startHeartbeat {
+  if (g_heartbeat || !g_cef_ready) return;
+  // 33ms ≈ 30Hz：输入延迟够低，又比 60Hz 省一半唤醒；tolerance 让系统合并定时器唤醒。
+  g_heartbeat = [NSTimer timerWithTimeInterval:0.033
+                                       repeats:YES
+                                         block:^(__unused NSTimer *timer) {
+                                           [XHCefRuntime pumpOnce];
+                                         }];
+  g_heartbeat.tolerance = 0.005;
+  [NSRunLoop.mainRunLoop addTimer:g_heartbeat forMode:NSRunLoopCommonModes];
 }
 
 @end
@@ -1032,7 +1062,15 @@ static NSWindow *XHCefParkingWindow(void) {
 }
 
 - (void)reload {
-  if (_browser) _browser->Reload();
+  if (_browser) {
+    _browser->Reload();
+    return;
+  }
+  // browser 还没建出来（初始化失败 / CreateBrowser 被拒）：刷新等价于重发这次导航，
+  // 否则错误页上的「重试」是个空按钮。
+  if (_startURL.length > 0 && !_closeRequested) {
+    [self loadURLString:_startURL];
+  }
 }
 
 - (void)stopLoading {
@@ -1066,6 +1104,19 @@ static NSWindow *XHCefParkingWindow(void) {
   _canGoBack = canGoBack;
   _canGoForward = canGoForward;
   if (self.stateDidChange) self.stateDidChange();
+}
+
+/// renderer 崩了（OOM / 信号 / 启动失败）：不会再有人发 loading 收尾，这里补上，
+/// 再把错误交给宿主（tab 的错误页 + 重试按钮；agent 正在等的那次加载也会立即失败）。
+- (void)cefRendererTerminated:(int)status code:(int)code text:(NSString *)text {
+  if (_closeRequested) return;
+  _isLoading = NO;
+  if (self.stateDidChange) self.stateDidChange();
+  NSString *detail = text.length > 0
+      ? [NSString stringWithFormat:@"渲染进程崩溃（status=%d code=%d）：%@", status, code, text]
+      : [NSString stringWithFormat:@"渲染进程崩溃（status=%d code=%d）", status, code];
+  if (self.loadDidFail) self.loadDidFail((NSInteger)code, detail, @"");
+  if (self.loadDidFinish) self.loadDidFinish(NO);
 }
 
 - (void)closeBrowser {

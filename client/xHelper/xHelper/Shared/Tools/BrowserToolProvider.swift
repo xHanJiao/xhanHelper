@@ -3242,8 +3242,10 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
                         resumeLoad(nil, reason: "cef-didFinish")
                         if let url = self.page.url { self.onURLChanged?(url, .finished) }
                     } else {
-                        resumeLoad("加载失败", reason: "cef-didFail")
-                        self.onNavigationError?("加载失败")
+                        // CEF 的 OnLoadError 详情（先于本回调写入）；没有就退回通用文案
+                        let message = self.page.lastLoadErrorText.map { "加载失败：\($0)" } ?? "加载失败"
+                        resumeLoad(message, reason: "cef-didFail")
+                        self.onNavigationError?(message)
                     }
                 }
                 // window.open / target=_blank：CEF 自己建的 popup browser（保留 window.opener，D20），

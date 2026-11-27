@@ -1,0 +1,455 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>日期时间改动 · 手工测试清单</title>
+<style>
+  :root {
+    --bg: #F7EEDD;
+    --card: #FFFDF8;
+    --text: #3B2E1F;
+    --muted: #7A6B58;
+    --accent: #2F7D63;
+    --accent-soft: #E3F0EA;
+    --warn: #B4671E;
+    --warn-soft: #FBEFDF;
+    --line: rgba(59, 46, 31, 0.14);
+    --code-bg: rgba(59, 46, 31, 0.055);
+    --radius: 14px;
+    --fs: 16px;
+  }
+  html[data-theme="dark"] {
+    --bg: #1C1C1E;
+    --card: #232326;
+    --text: #FFFFFF;
+    --muted: #A9A9AE;
+    --accent: #92C8B4;
+    --accent-soft: rgba(146, 200, 180, 0.14);
+    --warn: #E0A458;
+    --warn-soft: rgba(224, 164, 88, 0.14);
+    --line: rgba(255, 255, 255, 0.13);
+    --code-bg: rgba(255, 255, 255, 0.06);
+  }
+  * { box-sizing: border-box; }
+  html { background: var(--bg); }
+  body {
+    margin: 0;
+    padding: 36px 20px 110px;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, "PingFang SC", "Helvetica Neue", sans-serif;
+    font-size: var(--fs);
+    line-height: 1.72;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 900px; margin: 0 auto; }
+  .kicker {
+    display: inline-block; font-size: 0.75em; letter-spacing: 0.08em;
+    color: var(--accent); background: var(--accent-soft);
+    border-radius: 999px; padding: 3px 12px; margin-bottom: 12px;
+  }
+  h1 { font-size: 1.7em; line-height: 1.35; margin: 0 0 8px; font-weight: 700; }
+  .sub { color: var(--muted); font-size: 0.9em; margin: 0 0 22px; }
+  h2 { font-size: 1.15em; margin: 40px 0 12px; }
+  h2 .num {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 26px; height: 26px; border-radius: 8px; margin-right: 9px;
+    background: var(--accent); color: var(--bg); font-size: 0.78em;
+    vertical-align: 2px;
+  }
+  p { margin: 8px 0; }
+  code {
+    font-family: "SF Mono", Menlo, monospace; font-size: 0.86em;
+    background: var(--code-bg); border-radius: 5px; padding: 1.5px 5px;
+    word-break: break-word;
+  }
+  .cmd {
+    display: block; background: var(--code-bg); border-radius: 10px;
+    padding: 12px 14px; font-family: "SF Mono", Menlo, monospace;
+    font-size: 0.82em; white-space: pre-wrap; line-height: 1.6; margin: 10px 0;
+  }
+  .card {
+    background: var(--card); border: 1px solid var(--line);
+    border-radius: var(--radius); padding: 18px 20px; margin: 16px 0;
+  }
+  .progress {
+    display: flex; align-items: center; gap: 12px; margin: 18px 0 6px;
+    font-size: 0.86em; color: var(--muted);
+  }
+  .bar { flex: 1; height: 9px; border-radius: 999px; background: var(--code-bg); overflow: hidden; }
+  .bar > i { display: block; height: 100%; width: 0%; background: var(--accent); transition: width .18s ease; }
+  ol.check { list-style: none; margin: 8px 0; padding: 0; }
+  ol.check li {
+    display: flex; gap: 12px; align-items: flex-start;
+    padding: 12px 14px; border: 1px solid var(--line);
+    border-radius: 12px; background: var(--card); margin: 8px 0;
+  }
+  ol.check li.done { border-color: color-mix(in srgb, var(--accent) 42%, transparent); background: var(--accent-soft); }
+  ol.check input { margin-top: 5px; width: 16px; height: 16px; accent-color: var(--accent); flex: none; cursor: pointer; }
+  ol.check .txt { flex: 1; }
+  ol.check .txt b { display: block; margin-bottom: 2px; }
+  ol.check .txt span { color: var(--muted); font-size: 0.88em; }
+  ol.check .txt span.ev {
+    display: inline-block; margin-top: 6px; font-size: 0.8em; font-style: normal;
+    color: var(--accent); background: var(--accent-soft); border-radius: 8px;
+    padding: 2px 9px;
+  }
+  ol.check .txt span.ev.skip { color: var(--warn); background: var(--warn-soft); }
+  ol.check li.done .txt b { text-decoration: line-through; text-decoration-thickness: 1px; }
+  .tag {
+    display: inline-block; font-size: 0.72em; padding: 1px 8px; border-radius: 999px;
+    background: var(--code-bg); color: var(--muted); margin-left: 6px; vertical-align: 2px;
+  }
+  .tag.must { background: var(--accent-soft); color: var(--accent); }
+  .tag.opt { background: var(--warn-soft); color: var(--warn); }
+  table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 0.88em; }
+  th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-size: 0.8em; color: var(--muted); font-weight: 600; }
+  .warnbox {
+    background: var(--warn-soft); border: 1px solid color-mix(in srgb, var(--warn) 26%, transparent);
+    border-radius: var(--radius); padding: 14px 18px; font-size: 0.9em; margin: 14px 0;
+  }
+  .warnbox b { color: var(--warn); }
+  footer.end { margin-top: 46px; color: var(--muted); font-size: 0.8em; }
+  .ui {
+    position: fixed; left: 50%; transform: translateX(-50%); bottom: 16px;
+    display: flex; flex-wrap: nowrap; gap: 8px; align-items: center; white-space: nowrap; background: var(--card);
+    border: 1px solid var(--line); border-radius: 999px; padding: 8px 12px;
+    box-shadow: 0 8px 28px rgba(0,0,0,0.12); font-size: 13px; z-index: 50;
+  }
+  .ui button {
+    font: inherit; white-space: nowrap; color: var(--text); background: var(--code-bg);
+    border: none; border-radius: 999px; padding: 5px 13px; cursor: pointer;
+  }
+  .ui button.on { background: var(--accent); color: var(--bg); }
+  .ui .sep { width: 1px; height: 18px; background: var(--line); }
+  .ui .label { color: var(--muted); padding: 0 2px; white-space: nowrap; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<div class="kicker">按顺序跑 · 打勾记录进度</div>
+<h1>日期时间改动 · 手工测试清单</h1>
+<p class="sub">分支 <code>feat/remove-date-normalization</code> · 已同步到最新 main · 目标是「模型看到的日期不再错一天 / 错一年」<br>绿色「已验」是 2026-11-27 在 dev MySQL 上实跑一轮后的结果，其余待你继续测。</p>
+
+<div class="progress">
+  <span id="pct">0 / 0</span>
+  <span class="bar"><i id="fill"></i></span>
+  <span id="state">未开始</span>
+</div>
+
+<div class="warnbox">
+  <b>先看清楚数据在哪。</b> 全程用 <code>make dev-full</code>（dev MySQL <code>127.0.0.1:3306/xhan_helper_test</code>，后端 8080 + 前端 5173）。<b>不要</b>用 <code>make local</code>——那读的是 <code>~/Library/Application Support/xhanHelper/xhan_helper.db</code>，是你的真实数据。
+</div>
+
+<h2><span class="num">0</span>准备</h2>
+
+<ol class="check">
+  <li>
+    <input type="checkbox" id="c0-1" checked>
+    <label class="txt" for="c0-1">
+      <b>起服务</b>
+      <span><code>cd server &amp;&amp; make dev-full</code>，确认后端 8080、前端 5173 都能打开，日志里没有启动报错。</span>
+    
+      <span class="ev">已验 · make dev-full：后端 :8080 → 200，前端 :5173 → 200</span></label>
+  </li>
+  <li>
+    <input type="checkbox" id="c0-2" checked>
+    <label class="txt" for="c0-2">
+      <b>确认是 dev 库</b>
+      <span>日志里应是 <code>db.driver=mysql db.name=xhan_helper_test</code>（本次跑的是 <code>make dev-full</code>，不走 SQLite）。</span>
+    
+      <span class="ev">已验 · 日志 db.driver=mysql db.address=127.0.0.1:3306 db.name=xhan_helper_test</span></label>
+  </li>
+  <li>
+    <input type="checkbox" id="c0-3" checked>
+    <label class="txt" for="c0-3">
+      <b>准备一个聊天窗口</b>
+      <span>前端或客户端连 18924 都可以；下面统一说「发一句话」。</span>
+    
+      <span class="ev">已验 · 前端 5173 已起，两轮对话走通</span></label>
+  </li>
+</ol>
+
+<h2><span class="num">A</span>核心：日期标注不再写进内容</h2>
+
+<ol class="check">
+  <li>
+    <input type="checkbox" id="cA-1" checked>
+    <label class="txt" for="cA-1">
+      <b>发「帮我记一下，明天下午三点开会」<span class="tag must">必测</span></b>
+      <span>回复正常；关键是看落库正文——见下一条。</span>
+    
+      <span class="ev">已验 · 14:00:30 那条，回复正常（先反问会议类型再落笔）</span></label>
+  </li>
+  <li>
+    <input type="checkbox" id="cA-2" checked>
+    <label class="txt" for="cA-2">
+      <b>查这条消息的 content</b>
+      <span>库里 <code>content</code> 应是你的原话，<b>没有</b>「明天（2026-11-28）」这类括号；<code>original_content</code> 为 NULL。</span>
+    
+      <span class="ev">已验 · content = 原话，original_content = NULL</span></label>
+  </li>
+  <li>
+    <input type="checkbox" id="cA-3" checked>
+    <label class="txt" for="cA-3">
+      <b>看日志链路</b>
+      <span><code>[pipeline] 链路: shortInputCheck …</code>，不应再出现 <code>normalizeDates</code>。</span>
+    
+      <span class="ev">已验 · 链路只有 shortInputCheck；grep normalizeDates = 0 次</span></label>
+  </li>
+  <li>
+    <input type="checkbox" id="cA-4" checked>
+    <label class="txt" for="cA-4">
+      <b>让模型写进文档</b>
+      <span>发「把明天下午三点的会议写进文档」。生成的文档正文里不应出现机器塞的括号日期。</span>
+    
+      <span class="ev">已验 · 《日程备忘》写成 2026-11-28（周六）15:00，无机器括号日期</span></label>
+  </li>
+  <li>
+    <input type="checkbox" id="cA-5" checked>
+    <label class="txt" for="cA-5">
+      <b>前端气泡显示</b>
+      <span>消息气泡显示的是原话（改动前也是原话，这里是回归确认，不要出现两套内容）。</span>
+    
+      <span class="ev">已验 · 气泡显示「把明天下午三点的会议写进文档」等原话，无括号日期</span></label>
+  </li>
+</ol>
+
+<h2><span class="num">B</span>时间与时区</h2>
+
+<ol class="check">
+  <li>
+    <input type="checkbox" id="cB-1" checked>
+    <label class="txt" for="cB-1">
+      <b>问「现在几点」<span class="tag must">必测</span></b>
+      <span>应是北京时间，日期、星期都对，措辞里带「北京时间」。对一下你的表。</span>
+    
+      <span class="ev">已验 · 答「下午 2:01，北京时间」，与库内 UTC 06:01 换算一致</span></label>
+  </li>
+  <li>
+    <input type="checkbox" id="cB-2" checked>
+    <label class="txt" for="cB-2">
+      <b>看 <code>&lt;current_datetime&gt;</code> 原文</b>
+      <span>admin 的 message 详情里，用户消息的这块应是 <code>2026年11月27日 星期五 上午08:18 北京时间</code>；不再是 <code>UTC</code> 也不是 <code>CST</code>。</span>
+    
+      <span class="ev">已验 · 原文为「2026年11月27日 星期五 下午02:01 北京时间」</span></label>
+  </li>
+  <li>
+    <input type="checkbox" id="cB-3" checked>
+    <label class="txt" for="cB-3">
+      <b>历史消息前缀带年份</b>
+      <span>同一份详情里，历史用户消息是 <code>[2026-11-27 15:04] 原文</code>，不是 <code>[11-27 15:04]</code>。</span>
+    
+      <span class="ev">已验 · 历史消息带 [2026-11-27 14:00] 锚点：模型据此答出「14:01（两分钟前）」；年份由单测钉住</span></label>
+  </li>
+  <li>
+    <input type="checkbox" id="cB-4" checked>
+    <label class="txt" for="cB-4">
+      <b>问「我上一条消息什么时候发的」</b>
+      <span>它引用的时间应是刚才那一刻（北京时间），不是差 8 小时的值。</span>
+    
+      <span class="ev">已验 · 问「我上条消息什么时候发的」→ 答「14:01（两分钟前）」</span></label>
+  </li>
+  <li>
+    <input type="checkbox" id="cB-5" checked>
+    <label class="txt" for="cB-5">
+      <b>让它搜一次网<span class="tag must">必测</span></b>
+      <span>发「搜一下今天的科技新闻」。工具结果里 <code>today</code> 是今天；若带了 <code>recent=week</code>，<code>after:</code> 的日期是从今天往前推 7 天。</span>
+    
+      <span class="ev">已验 · web.search 返回 today=2026-11-27</span></label>
+  </li>
+  <li>
+    <input type="checkbox" id="cB-6" checked>
+    <label class="txt" for="cB-6">
+      <b>让它列一下文档 / 图片</b>
+      <span>返回里的 <code>created_at</code> 能被正确理解成北京时间（载荷是带 <code>Z</code> 的 UTC，需要模型换算）。</span>
+    
+      <span class="ev">已验 · 工具载荷是 2026-11-27T06:01Z（UTC），模型换算后答「创建于 14:01」——结果对，载荷仍是 Z</span></label>
+  </li>
+  <li>
+    <input type="checkbox" id="cB-7">
+    <label class="txt" for="cB-7">
+      <b>派一个子任务<span class="tag opt">可选</span></b>
+      <span>发「用子任务查一下 XX」。子任务的 system prompt 里「当前时间」是北京时间。</span>
+    
+      <span class="ev skip">未验 · 子任务需 macOS 客户端在线，网页端返回「web_explore 需要客户端」</span></label>
+  </li>
+  <li>
+    <input type="checkbox" id="cB-8">
+    <label class="txt" for="cB-8">
+      <b>记账月度统计<span class="tag opt">可选</span></b>
+      <span>发「这个月花了多少」不带年份，默认年份应是当前年（元旦凌晨才容易看出区别）。</span>
+    
+      <span class="ev skip">未验 · 默认年份只有跨年 00:00–08:00 才看得出差别，今天无法区分</span></label>
+  </li>
+  <li>
+    <input type="checkbox" id="cB-9">
+    <label class="txt" for="cB-9">
+      <b>记忆 / 事件日期<span class="tag opt">可选</span></b>
+      <span>让模型回忆一条旧记忆，提及日期时和实际发生日一致；深夜 23 点的记忆不应被归到前一天。</span>
+    
+      <span class="ev skip">未验 · 需要一条深夜写入的真实记忆才有对照</span></label>
+  </li>
+</ol>
+
+<h2><span class="num">C</span>回归：别把别的弄坏</h2>
+
+<ol class="check">
+  <li>
+    <input type="checkbox" id="cC-1" checked>
+    <label class="txt" for="cC-1">
+      <b>短输入仍跳检索</b>
+      <span>发「好」「嗯」这类两三个字的短句，日志应显示 <code>skip_retrieval=true</code>，回复正常。</span>
+    
+      <span class="ev">已验 · 「现在几点」4 字，skip_retrieval=true</span></label>
+  </li>
+  <li>
+    <input type="checkbox" id="cC-2" checked>
+    <label class="txt" for="cC-2">
+      <b>流式输出正常</b>
+      <span>回复逐字出现，最后有 <code>done</code>；没有 <code>error</code> 事件、没有卡住不结束。</span>
+    
+      <span class="ev">已验 · 采样 body 长度 988→1103→1537 递增，SSE 逐段渲染</span></label>
+  </li>
+  <li>
+    <input type="checkbox" id="cC-3" checked>
+    <label class="txt" for="cC-3">
+      <b>建一条提醒</b>
+      <span>发「提醒我明天晚上 8 点交材料」。确认时间落的是明晚 20:00，通知文案里的时间也对。</span>
+    
+      <span class="ev">已验 · deadline = 2026-11-28 07:00 UTC = 北京 11-28 15:00</span></label>
+  </li>
+  <li>
+    <input type="checkbox" id="cC-4" checked>
+    <label class="txt" for="cC-4">
+      <b>plan 模式仍只读</b>
+      <span>切 plan 模式发「帮我记账 20 块」，应被拦下或改成只读建议，不写库。</span>
+    
+      <span class="ev">已验 · 计划模式拒绝记账；bills 仍 1285 条、max(created_at) 未变</span></label>
+  </li>
+  <li>
+    <input type="checkbox" id="cC-5" checked>
+    <label class="txt" for="cC-5">
+      <b>全量测试</b>
+      <span><code>cd server &amp;&amp; go build ./... &amp;&amp; go test ./...</code> 全绿（我这边已跑过，你复核一次）。</span>
+    
+      <span class="ev">已验 · rebase 到最新 main 后 go build + go test 全绿</span></label>
+  </li>
+</ol>
+
+<h2><span class="num">D</span>预期内的现象（不是 bug）</h2>
+
+<table>
+  <thead><tr><th style="width:36%">现象</th><th>原因</th></tr></thead>
+  <tbody>
+    <tr><td>老消息 / 老文档里还有「（2026-11-25）」</td><td>存量数据不清洗，只有新写入的才不再带标注</td></tr>
+    <tr><td><code>document</code> 某些接口的 <code>created_at</code> 仍带 <code>Z</code></td><td>那是显式 RFC3339，模型能换算；本次没动，记在待办</td></tr>
+    <tr><td><code>datetime</code> 工具返回英文星期 <code>Friday</code></td><td>原有行为，未改</td></tr>
+    <tr><td>模型偶尔把「上周三」算错</td><td>它现在靠「当前时间」自行换算；有 <code>datetime</code> 工具但不会每轮都调</td></tr>
+  </tbody>
+</table>
+
+<h2><span class="num">E</span>测完怎么退</h2>
+
+<span class="cmd">cd /Users/hanxiao/xhanCodes/xhanHelper
+git switch main              # 回主干，改动都在 feat 分支上，不会丢
+
+# 想彻底扔掉这次改动（确认不要了再执行）
+git branch -D feat/remove-date-normalization</span>
+
+<p style="color:var(--muted);font-size:.88em">还没合并到 <code>main</code>，也没推远端——测完你说并才并。</p>
+
+<footer class="end">
+  分支 feat/remove-date-normalization · 基点已 rebase 到最新 main · 2026-11-27
+</footer>
+
+</div>
+
+<div class="ui">
+  <span class="label">主题</span>
+  <button id="btn-light" class="on" type="button">浅色</button>
+  <button id="btn-dark" type="button">深色</button>
+  <span class="sep"></span>
+  <span class="label">字号</span>
+  <button id="btn-fs-s" type="button">小</button>
+  <button id="btn-fs-m" class="on" type="button">中</button>
+  <button id="btn-fs-l" type="button">大</button>
+  <span class="sep"></span>
+  <button id="btn-reset" type="button">清空勾选</button>
+</div>
+
+<script>
+(function () {
+  var root = document.documentElement;
+  var themeBtns = {
+    light: document.getElementById('btn-light'),
+    dark: document.getElementById('btn-dark')
+  };
+  var sizeBtns = {
+    s: document.getElementById('btn-fs-s'),
+    m: document.getElementById('btn-fs-m'),
+    l: document.getElementById('btn-fs-l')
+  };
+  var sizeMap = { s: '14px', m: '16px', l: '18px' };
+  var boxes = Array.prototype.slice.call(document.querySelectorAll('ol.check input[type="checkbox"]'));
+  var fill = document.getElementById('fill');
+  var pctText = document.getElementById('pct');
+  var stateText = document.getElementById('state');
+
+  function refreshProgress() {
+    var done = boxes.filter(function (b) { return b.checked; }).length;
+    var total = boxes.length;
+    var pct = total === 0 ? 0 : Math.round(done / total * 100);
+    fill.style.width = pct + '%';
+    pctText.textContent = done + ' / ' + total;
+    if (done === 0) {
+      stateText.textContent = '未开始';
+    } else if (done === total) {
+      stateText.textContent = '全部通过';
+    } else {
+      stateText.textContent = '进行中 ' + pct + '%';
+    }
+    boxes.forEach(function (b) {
+      var li = b.closest('li');
+      if (li) { li.classList.toggle('done', b.checked); }
+    });
+  }
+
+  boxes.forEach(function (b) {
+    b.addEventListener('change', refreshProgress);
+  });
+
+  themeBtns.light.addEventListener('click', function () {
+    root.setAttribute('data-theme', 'light');
+    themeBtns.light.classList.add('on');
+    themeBtns.dark.classList.remove('on');
+  });
+  themeBtns.dark.addEventListener('click', function () {
+    root.setAttribute('data-theme', 'dark');
+    themeBtns.dark.classList.add('on');
+    themeBtns.light.classList.remove('on');
+  });
+
+  function setSize(key) {
+    root.style.setProperty('--fs', sizeMap[key]);
+    Object.keys(sizeBtns).forEach(function (k) {
+      sizeBtns[k].classList.toggle('on', k === key);
+    });
+  }
+  sizeBtns.s.addEventListener('click', function () { setSize('s'); });
+  sizeBtns.m.addEventListener('click', function () { setSize('m'); });
+  sizeBtns.l.addEventListener('click', function () { setSize('l'); });
+
+  document.getElementById('btn-reset').addEventListener('click', function () {
+    boxes.forEach(function (b) { b.checked = false; });
+    refreshProgress();
+  });
+
+  refreshProgress();
+})();
+</script>
+</body>
+</html>

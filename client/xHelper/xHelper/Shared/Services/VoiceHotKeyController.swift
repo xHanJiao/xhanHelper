@@ -255,6 +255,15 @@ final class VoiceHotKeyController {
         }
         lastViewModel = vm
         // 新会话的 VM 刚建出来，没有在跑的轮次
+        if !wantsNew, vm.isPreparingTurn {
+            // 准备期：这一轮的图片还在补 id，语音文本排队，别开第二个 loop。
+            if AppShortcutBridge.shared.voiceHotKeyOwner == nil {
+                wireHeadlessSpeech(vm: vm, baseURL: creds.baseURL, token: creds.token)
+            }
+            vm.enqueueWhilePreparing(text: text, baseURL: creds.baseURL, token: creds.token,
+                                     agentId: nil, speakReply: speakReply, voiceMode: true)
+            return
+        }
         if !wantsNew, vm.isStreaming {
             // 不发 /api/chat/stop：服务端 Register 会取消旧 loop，迟到的 stop 会误杀新轮
             // 这是「立刻接一轮语音」，不是用户停止：保留排队消息

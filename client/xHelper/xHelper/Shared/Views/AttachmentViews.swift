@@ -219,6 +219,27 @@ struct AttachmentTray: View {
             .buttonStyle(.plain)
             // 收在格子内，不能跨在角上：跨角会向上溢出，展开态的 ScrollView 会把徽标上缘裁掉
             .offset(x: -2, y: 2)
+
+            // 选图即传的状态角标：上传中转圈，失败给可见提示（发送时会再补传一次）
+            switch item.uploadState {
+            case .uploading, .pending:
+                ProgressView()
+                    .controlSize(.small)
+                    .padding(4)
+                    .background(.ultraThinMaterial, in: Circle())
+                    .offset(x: 2, y: -2)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                    .allowsHitTesting(false)
+            case .failed:
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white, .orange)
+                    .offset(x: 2, y: -2)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                    .allowsHitTesting(false)
+            case .uploaded:
+                EmptyView()
+            }
         }
     }
 

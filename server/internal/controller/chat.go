@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -48,23 +49,54 @@ func resolveAttachments(c *gin.Context, store *service.ImageStore, userID string
 	for i := range assets {
 		byID[assets[i].ID] = &assets[i]
 	}
-
-	refs := make([]llm.ImageRef, 0, len(ids))
-	ordered := make([]string, 0, len(ids))
+	// 先校验全部归属，避免前面几张图已经上传后才撞到缺失 id 返回 400。
+	unique := make([]string, 0, len(ids))
+	indexByID := make(map[string]int, len(ids))
 	for _, id := range ids {
-		a := byID[id]
-		if a == nil {
+		if _, ok := indexByID[id]; ok {
+			continue
+		}
+		if byID[id] == nil {
 			log.Printf("[chat] attachment not found or not owned (user=%s, id=%s)", userID, id)
 			view.JSONError(c, 400, "附件不存在")
 			return nil, nil, false
 		}
-		fileID, err := store.EnsureFileID(c.Request.Context(), a)
-		if err != nil {
-			// 单张图送不出去不该阻断整轮对话：跳过并继续
-			log.Printf("[chat] ensure file_id for %s failed: %v", id, err)
+		indexByID[id] = len(unique)
+		unique = append(unique, id)
+	}
+
+	// file_id 解析有界并行：首次发送时每张图要打一次 Files API，串行会把首个 token 拖到几十秒后。
+	ctx := c.Request.Context()
+	fileIDs := make([]string, len(unique))
+	ok := make([]bool, len(unique))
+	sem := make(chan struct{}, service.ImageFileIDConcurrency)
+	var wg sync.WaitGroup
+	for i, id := range unique {
+		wg.Add(1)
+		go func(i int, id string, a *model.ImageAsset) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			fileID, err := store.EnsureFileID(ctx, a)
+			if err != nil {
+				// 单张图送不出去不该阻断整轮对话：跳过并继续
+				log.Printf("[chat] ensure file_id for %s failed: %v", id, err)
+				return
+			}
+			fileIDs[i] = fileID
+			ok[i] = true
+		}(i, id, byID[id])
+	}
+	wg.Wait()
+
+	refs := make([]llm.ImageRef, 0, len(ids))
+	ordered := make([]string, 0, len(ids))
+	for _, id := range ids {
+		i := indexByID[id]
+		if !ok[i] {
 			continue
 		}
-		refs = append(refs, llm.ImageRef{FileID: fileID})
+		refs = append(refs, llm.ImageRef{FileID: fileIDs[i]})
 		ordered = append(ordered, id)
 	}
 	return refs, ordered, true

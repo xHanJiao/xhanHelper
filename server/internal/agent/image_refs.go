@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"sync"
 
 	"xhan-helper/internal/llm"
 	"xhan-helper/internal/model"
@@ -81,16 +82,37 @@ func AttachReplayImages(ctx context.Context, store *service.ImageStore, msgs []l
 	}
 
 	attached := 0
+	fileIDs := make(map[string]string, len(ids))
+	var mu sync.Mutex
+	sem := make(chan struct{}, service.ImageFileIDConcurrency)
+	var wg sync.WaitGroup
+	for _, id := range ids {
+		a := byID[id]
+		if a == nil {
+			continue // 记录已被清理：客户端显示占位，模型只看到文字
+		}
+		wg.Add(1)
+		go func(id string, a *model.ImageAsset) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			fileID, err := store.EnsureFileID(ctx, a)
+			if err != nil {
+				log.Printf("[image] replay: ensure file_id for %s failed: %v", shortID(id), err)
+				return
+			}
+			mu.Lock()
+			fileIDs[id] = fileID
+			mu.Unlock()
+		}(id, a)
+	}
+	wg.Wait()
+
 	for _, i := range targets {
 		refs := make([]llm.ImageRef, 0, len(msgs[i].ImageIDs))
 		for _, id := range msgs[i].ImageIDs {
-			a := byID[id]
-			if a == nil {
-				continue // 记录已被清理：客户端显示占位，模型只看到文字
-			}
-			fileID, err := store.EnsureFileID(ctx, a)
-			if err != nil {
-				log.Printf("[image] replay: ensure file_id for %s failed: %v", id[:8], err)
+			fileID, ok := fileIDs[id]
+			if !ok {
 				continue
 			}
 			refs = append(refs, llm.ImageRef{FileID: fileID})

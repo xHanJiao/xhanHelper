@@ -234,5 +234,16 @@ let package = Package(
             dependencies: ["DraftAutosaveCore"],
             path: "Tests/DraftAutosaveStoreTests"
         ),
+        // ImageUploadCore — 选图即传的并发闸（上限内直接放行，超出按先来后到唤醒）。
+        .target(
+            name: "ImageUploadCore",
+            path: "xHelper/Shared",
+            sources: ["Services/ImageUploadLimiter.swift"]
+        ),
+        .testTarget(
+            name: "ImageUploadCoreTests",
+            dependencies: ["ImageUploadCore"],
+            path: "Tests/ImageUploadCoreTests"
+        ),
     ]
 )

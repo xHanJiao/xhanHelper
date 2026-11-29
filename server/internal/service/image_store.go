@@ -58,6 +58,21 @@ type ImageIndexer interface {
 // imageDescribeConcurrency 同时进行的识图外呼上限（单次最长 90s，批量上传时避免打爆）。
 const imageDescribeConcurrency = 3
 
+// ImageFileIDConcurrency 解析图片 file_id 时的并发上限（发送路径与历史重放共用）。
+// 与服务端识图并发、DeepSeek Files API 的承受度对齐；再高收益递减。
+const ImageFileIDConcurrency = 4
+
+// imageFileIDUploadTimeout 单次 Files API 上传的超时。
+// 上传与调用方的请求生命周期解耦：用户关流不应该把同一张图的其他等待者一起打掉。
+const imageFileIDUploadTimeout = 90 * time.Second
+
+// ensureCall 同一张图的在途 file_id 上传；done 关闭后 fileID/err 可读。
+type ensureCall struct {
+	done   chan struct{}
+	fileID string
+	err    error
+}
+
 // ImageStore — 图床：磁盘文件 + ImageAsset 记录的唯一入口。
 // 文档配图与聊天图片输入共用；读取策略由 ImageAsset.Visibility 决定。
 type ImageStore struct {
@@ -71,6 +86,9 @@ type ImageStore struct {
 	descMu     sync.Mutex
 	describing map[string]bool // 在途去重：同一张图不并发识图
 	descSem    chan struct{}   // 识图并发信号量
+
+	ensureMu       sync.Mutex
+	ensureInflight map[string]*ensureCall // 同一张图的 file_id 上传单飞
 }
 
 // NewImageStore 创建图床。repo 为 nil 时 panic（接线 bug 炸在明处）。
@@ -82,12 +100,13 @@ func NewImageStore(dir string, maxBytes int64, repo *ImageAssetRepo, uploader Fi
 		panic("image_store: empty image_dir")
 	}
 	return &ImageStore{
-		dir:        dir,
-		maxBytes:   maxBytes,
-		repo:       repo,
-		uploader:   uploader,
-		describing: make(map[string]bool),
-		descSem:    make(chan struct{}, imageDescribeConcurrency),
+		dir:            dir,
+		maxBytes:       maxBytes,
+		repo:           repo,
+		uploader:       uploader,
+		describing:     make(map[string]bool),
+		descSem:        make(chan struct{}, imageDescribeConcurrency),
+		ensureInflight: make(map[string]*ensureCall),
 	}
 }
 
@@ -379,6 +398,7 @@ func shortID(id string) string {
 
 // EnsureFileID 确保图片在 LLM 侧有 file_id（缺失则懒上传并回填）。
 // 上传过或上传成功都返回可用的 file_id；不可用时返回 error，调用方应跳过该图而非整体失败。
+// 同一张图只会真正上传一次：并发的 later caller 等同一个结果（后台识图与发送路径共用）。
 func (s *ImageStore) EnsureFileID(ctx context.Context, a *model.ImageAsset) (string, error) {
 	if a.DeepSeekFileID != "" {
 		return a.DeepSeekFileID, nil
@@ -386,19 +406,48 @@ func (s *ImageStore) EnsureFileID(ctx context.Context, a *model.ImageAsset) (str
 	if s.uploader == nil {
 		return "", errors.New("未配置图片上传能力（LLM provider 不支持）")
 	}
+
+	s.ensureMu.Lock()
+	if call, ok := s.ensureInflight[a.ID]; ok {
+		s.ensureMu.Unlock()
+		select {
+		case <-call.done:
+			return call.fileID, call.err
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	call := &ensureCall{done: make(chan struct{})}
+	s.ensureInflight[a.ID] = call
+	s.ensureMu.Unlock()
+
+	fileID, err := s.uploadFileID(ctx, a)
+
+	s.ensureMu.Lock()
+	call.fileID, call.err = fileID, err
+	delete(s.ensureInflight, a.ID)
+	close(call.done)
+	s.ensureMu.Unlock()
+
+	return fileID, err
+}
+
+// uploadFileID 真正执行一次 Files API 上传（调用方已保证单飞）。
+func (s *ImageStore) uploadFileID(parent context.Context, a *model.ImageAsset) (string, error) {
 	data, err := os.ReadFile(s.FilePath(a))
 	if err != nil {
 		return "", fmt.Errorf("read image file: %w", err)
 	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), imageFileIDUploadTimeout)
+	defer cancel()
 	fileID, err := s.uploader.Upload(ctx, a.ID+"."+a.Ext, data)
 	if err != nil {
 		return "", fmt.Errorf("upload to llm: %w", err)
 	}
 	if err := s.repo.SetDeepSeekFileID(ctx, a.ID, fileID); err != nil {
 		// 回填失败不影响本次使用，只是下次会重复上传
-		log.Printf("[image] backfill file_id for %s failed: %v", a.ID[:8], err)
+		log.Printf("[image] backfill file_id for %s failed: %v", shortID(a.ID), err)
 	}
-	a.DeepSeekFileID = fileID
 	return fileID, nil
 }
 

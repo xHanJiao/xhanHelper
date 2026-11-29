@@ -10,6 +10,9 @@ final class SSEClient: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     /// 当前流的任务；delegate 只采纳它的回调（旧任务 cancel 后仍可能有已入队的回调）
     private var currentTask: URLSessionDataTask?
     private var httpStatusCode: Int?
+    /// 非 2xx 的响应体（服务端统一 JSON 错误）：只为把 err_msg 带出来，避免客户端只看到「HTTP 400」。
+    private var errorBody = Data()
+    private static let maxErrorBodyBytes = 8 * 1024
     private var eventAssembler = SSEEventAssembler()
     private let lock = NSLock()
 
@@ -103,6 +106,7 @@ final class SSEClient: NSObject, URLSessionDataDelegate, @unchecked Sendable {
             // resume() 在锁外、这之后，所以这里清一次就够，旧状态不会在中间回流。
             currentTask = newTask
             httpStatusCode = nil
+            errorBody.removeAll(keepingCapacity: true)
             lineDecoder.reset()
             warnedInvalidUTF8 = false
             eventAssembler.reset()
@@ -143,6 +147,10 @@ final class SSEClient: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         guard lock.withLock({ currentTask === dataTask }) else { return }
         // 非 2xx（如 404/500 的 JSON 错误体）不是 SSE 流，不喂给行解析器
         if let status = lock.withLock({ httpStatusCode }), !(200...299).contains(status) {
+            lock.withLock {
+                let room = Self.maxErrorBodyBytes - errorBody.count
+                if room > 0 { errorBody.append(contentsOf: data.prefix(room)) }
+            }
             return
         }
         var invalidUTF8 = false
@@ -176,10 +184,25 @@ final class SSEClient: NSObject, URLSessionDataDelegate, @unchecked Sendable {
             return
         }
         // 传输成功但 HTTP 非 2xx（无 error）：显式上报状态码，避免静默吞掉
-        if let status = lock.withLock({ httpStatusCode }), !(200...299).contains(status) {
-            let nsError = NSError(domain: "XHANHTTP", code: status, userInfo: [NSLocalizedDescriptionKey: "HTTP \(status)"])
+        let (status, body) = lock.withLock { (httpStatusCode, errorBody) }
+        if let status, !(200...299).contains(status) {
+            let msg = Self.errorMessage(from: body, status: status)
+            let nsError = NSError(domain: "XHANHTTP", code: status, userInfo: [
+                NSLocalizedDescriptionKey: msg,
+                // 业务判定用这个键（文案契约在服务端 view.JSONError；不要用 localizedDescription 做包含匹配）。
+                "XHANErrMsg": msg,
+            ])
             onError?(nsError)
         }
+    }
+
+    /// 优先用服务端的 err_msg（如「附件不存在」），解析不出再退回 HTTP 状态码。
+    private static func errorMessage(from body: Data, status: Int) -> String {
+        if let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+           let msg = obj["err_msg"] as? String, !msg.isEmpty {
+            return msg
+        }
+        return "HTTP \(status)"
     }
 
     // MARK: Line parsing

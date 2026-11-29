@@ -172,6 +172,7 @@ struct ChatView: View {
                 onDeletePending: { viewModel.removePendingSend(id: $0) },
                 onResumePending: { viewModel.resumePendingQueue() },
                 isStreaming: viewModel.isStreaming,
+                isTurnActive: viewModel.isTurnActive,
                 isInitialLoading: viewModel.isInitialLoading,
                 errorMessage: viewModel.errorMessage,
                 conversationId: viewModel.conversationId,
@@ -364,6 +365,13 @@ struct ChatView: View {
                                   "streaming=\(viewModel.isStreaming) cid=\(viewModel.conversationId ?? "-")")
             // 无条件停朗读：上一轮已流完但还在念时，门还关着，不停就会把这句一起吞掉
             voice.stopSpeaking()
+            if viewModel.isPreparingTurn {
+                // 准备期：这一轮的图片还在补 id，语音文本排队，不打断已出现的乐观气泡。
+                viewModel.enqueueWhilePreparing(text: text, baseURL: baseURL, token: token,
+                                                agentId: selectedAgentID ?? agentId,
+                                                speakReply: !exitingVoice)
+                return
+            }
             if viewModel.isStreaming {
                 // 不发 /api/chat/stop：服务端 Register 会取消旧 loop，迟到的 stop 会误杀新轮
                 viewModel.stopStreaming(notifyServer: false, clearPending: false)
@@ -379,6 +387,12 @@ struct ChatView: View {
                                   "streaming=\(viewModel.isStreaming)")
             // 切档瞬间上一轮连续档的朗读可能还在播：先停掉，别叠音
             voice.stopSpeaking()
+            if viewModel.isPreparingTurn {
+                viewModel.enqueueWhilePreparing(text: text, baseURL: baseURL, token: token,
+                                                agentId: selectedAgentID ?? agentId,
+                                                speakReply: speakReply, voiceMode: true)
+                return
+            }
             if viewModel.isStreaming {
                 viewModel.stopStreaming(notifyServer: false, clearPending: false)
             }
@@ -619,7 +633,7 @@ struct ChatView: View {
     /// 清空草稿（普通输入栏 ⌃C 与全屏输入共用）。
     private func clearDraft() {
         viewModel.draftText = ""
-        viewModel.draftAttachments.removeAll()
+        viewModel.clearDraftAttachments()
         // 语音标记跟着那句识别文本走：清空输入后手打的第一条不能还按语音轮处理
         viewModel.pendingVoiceReply = false
     }
@@ -947,6 +961,7 @@ struct ChatView: View {
             ModePill(context: ctx, mode: viewModel.chatMode) {
                 Task { await viewModel.cycleMode() }
             }
+            .disabled(viewModel.isPreparingTurn)
         case .agent:
             // 智能体选择器：cpu 图标与侧边栏一致。
             // 仅当已确认用户存在智能体时才展示（无智能体时隐藏，避免无意义按钮）。
@@ -967,6 +982,7 @@ struct ChatView: View {
                         Task { await loadAgentPickerPage(cursor: pickerCursor) }
                     }
                 )
+                .disabled(viewModel.isPreparingTurn)
             }
         case .trust:
             // 完全信任（全局持久化）：开→点即关；关→先二次确认再开。
@@ -996,7 +1012,7 @@ struct ChatView: View {
                 context: ctx,
                 isOn: viewModel.isEphemeral,
                 isBlank: (viewModel.conversationId ?? "").isEmpty,
-                isEnabled: !viewModel.isTogglingEphemeral
+                isEnabled: !viewModel.isTogglingEphemeral && !viewModel.isPreparingTurn
             ) {
                 viewModel.toggleEphemeral()
                 resetExtrasAutoCollapse()
@@ -1006,7 +1022,7 @@ struct ChatView: View {
             // 故计划档下置灰（tooltip 说明原因），非流式、非空会话才可用。
             HandoffPill(
                 context: ctx,
-                isEnabled: !viewModel.isStreaming
+                isEnabled: !viewModel.isTurnActive
                     && !(viewModel.conversationId ?? "").isEmpty
                     && !viewModel.chatMode.isPlanLike,
                 isPlanLike: viewModel.chatMode.isPlanLike
@@ -1020,7 +1036,7 @@ struct ChatView: View {
                 context: ctx,
                 symbol: "photo.badge.plus",
                 tint: Color("appAccent"),
-                isEnabled: !viewModel.isUploadingAttachments,
+                isEnabled: !viewModel.isPreparingTurn,
                 tooltip: "添加图片",
                 action: { showFileImporter = true }
             )
@@ -1128,10 +1144,10 @@ struct ChatView: View {
             AttachmentTray(
                 attachments: viewModel.draftAttachments,
                 onRemove: { item in
-                    viewModel.draftAttachments.removeAll { $0.id == item.id }
+                    viewModel.removeDraftAttachment(item)
                 },
                 onAdd: { showFileImporter = true },
-                onClearAll: { viewModel.draftAttachments.removeAll() },
+                onClearAll: { viewModel.clearDraftAttachments() },
                 onPreview: { index in
                     LightboxCenter.shared.present {
                         ImageGalleryPreviewView(
@@ -1251,6 +1267,10 @@ struct ChatView: View {
             viewModel.draftAttachments.append(
                 DraftAttachment(data: upload, image: image, filename: item.filename)
             )
+            // 选图即传：立刻开始上传，和用户打字/看图的时间重叠。
+            if let attachment = viewModel.draftAttachments.last {
+                viewModel.startDraftUpload(attachment)
+            }
         }
         // 跳过必须说出来：静默忽略会让人以为选图没生效，反复重选
         var reasons: [String] = []
@@ -1311,6 +1331,7 @@ struct ChatView: View {
     /// - 已有会话 → 立即 PATCH 绑定；
     /// - 空白 tab → 先创建会话并绑定智能体（空 tab 转正），后续首条消息直接携带 agent_id 防重复绑定。
     private func switchAgent(_ agent: InputBarAgent) async {
+        guard !viewModel.isPreparingTurn else { return } // 准备期切 agent 会 PATCH 到这一轮的会话上
         selectedAgentID = agent.id
         if let cid = viewModel.conversationId, !cid.isEmpty {
             do {

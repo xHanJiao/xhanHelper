@@ -15,6 +15,8 @@ struct MessageListView: View {
     let onDeletePending: (UUID) -> Void
     let onResumePending: () -> Void
     let isStreaming: Bool
+    /// 本轮忙碌（准备中/流式中）：分享/删除等按服务端消息 id 的操作要一起禁用。
+    let isTurnActive: Bool
     let isInitialLoading: Bool
     let errorMessage: String?
     let conversationId: String?
@@ -120,10 +122,10 @@ struct MessageListView: View {
             }
         }
         .onChange(of: messages.count) { _, _ in
-            if isShareSelectMode, !isStreaming {
+            if isShareSelectMode, !isTurnActive {
                 messagesSnapshot = messages
             }
-            if !isStreaming { dismissMenu() }
+            if !isTurnActive { dismissMenu() }
         }
         .overlay { menuOverlay }
         .overlay(alignment: .bottom) {
@@ -834,6 +836,8 @@ struct MessageListView: View {
     }
 
     private func enterShareSelectMode() {
+        // 准备期/流式期消息 id 还是本地 UUID 或仍在变化，分享服务端认不了。
+        guard !isTurnActive else { return }
         messagesSnapshot = messages
         let rounds = buildShareableRounds(from: messagesSnapshot)
         let totalShareable = rounds.reduce(0) { $0 + $1.count }

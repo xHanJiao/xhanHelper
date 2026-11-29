@@ -129,7 +129,46 @@ struct PendingSend: Identifiable, Equatable {
     let token: String
     let agentId: String?
     let speakReply: Bool
+    var voiceMode: Bool? = nil
 }
+
+/// 一轮发送的 UI 阶段：preparing = 乐观气泡已出现、正在补齐 image id；streaming = SSE 已启动。
+enum TurnPhase: Equatable {
+    case idle
+    case preparing
+    case streaming
+}
+
+/// 发送时锁定的开关快照：等待图片上传期间用户改 UI 不影响这一轮。
+private struct TurnSnapshot {
+    let mode: String
+    let ephemeralIntent: Bool
+    let verifyEnabled: Bool
+    let briefAnswer: Bool
+    let deepMode: Bool
+    let thinkingMode: Bool
+}
+
+/// 带图一轮的完整上下文：乐观消息、本地字节、目标会话与失败恢复方式。
+private struct ActiveTurn {
+    let messageID: String
+    let text: String
+    let attachments: [DraftAttachment]
+    let baseURL: String
+    let token: String
+    let agentId: String?
+    let speakReply: Bool
+    let voiceMode: Bool?
+    let hiddenRound: Bool
+    let targetConversationID: String?
+    let restoreOnFailure: Bool
+    let fromQueue: Bool
+    let snapshot: TurnSnapshot
+    let tempIDs: [UUID: String]
+    var staleRetryUsed = false
+}
+
+/// 选图即传的并发闸：定义在 Services/ImageUploadLimiter.swift（有 SwiftPM 单测）。
 
 @MainActor
 class ChatViewModel: ObservableObject {
@@ -164,9 +203,13 @@ class ChatViewModel: ObservableObject {
     /// 待发附件（草稿区缩略图）。必须放 VM 而不是 ChatView 的 @State：进出 PiP 时
     /// 中栏 ChatView 会被拆掉重建，视图私有状态跟着没，草稿图就丢了。
     @Published var draftAttachments: [DraftAttachment] = []
-    /// 待发图上传在途（发送闸门）。同样必须在 VM：上传 Task 不随视图销毁取消，
-    /// 标志留在视图里会被重建复位成 false，闸门失效并可能让还原路径覆盖新草稿。
-    @Published var isUploadingAttachments = false
+    /// 当前轮所处阶段。`isTurnActive` 是本轮所有清理/切换/刷新/发送闸门的唯一忙碌判定。
+    @Published private(set) var turnPhase: TurnPhase = .idle
+    /// 乐观 user 气泡（准备期）的消息 id：UI 可据此显示「发送中」。
+    @Published private(set) var preparingMessageID: String?
+
+    var isTurnActive: Bool { turnPhase != .idle }
+    var isPreparingTurn: Bool { turnPhase == .preparing }
 
     /// 流式中排队发送的消息（只用于渲染与出队，不写 messages）。
     @Published var pendingSends: [PendingSend] = []
@@ -444,6 +487,7 @@ class ChatViewModel: ObservableObject {
     /// 循环切换会话模式（关 → 计划 → 关）。仅用户可触发（胶囊条点击 / 输入框聚焦时 Tab）。
     /// 已有会话：PATCH 落库，失败回滚；空 tab（无会话）：只改本地，第一条消息经 init_mode 落库。
     func cycleMode() async {
+        guard !isPreparingTurn else { return } // 准备期禁用：服务端 PATCH 会打到这一轮的会话上
         let next = chatMode.next
         let toast: String
         switch next {
@@ -480,6 +524,7 @@ class ChatViewModel: ObservableObject {
     /// 切换当前会话模型：deep（pro 模型 + thinking）↔ flash（快速模型）。
     /// 仅客户端本地状态；deep 强制联动 thinking=true（thinking 不再作为独立开关）。
     func toggleDeepMode() {
+        guard !isPreparingTurn else { return }
         deepMode.toggle()
         if deepMode {
             thinkingMode = true // deep 联动：pro 模型 + 思考
@@ -498,6 +543,7 @@ class ChatViewModel: ObservableObject {
     /// 切换响应检验：开=强制开启（每轮多一次 LLM 检验调用），关=强制关闭。
     /// 仅客户端本地状态，随每次请求经 verify_enabled 传给服务端。
     func toggleVerify() {
+        guard !isPreparingTurn else { return }
         verifyEnabled.toggle()
         UserDefaults.standard.set(verifyEnabled, forKey: verifyEnabledDefaultsKey)
         ToastCenter.shared.show(verifyEnabled ? "已开启：回复校验（每轮多一次检查）" : "已关闭：回复校验")
@@ -511,6 +557,7 @@ class ChatViewModel: ObservableObject {
     /// 切换精炼回答：开=本轮回答控制在 500 字内（便于存成批注）。
     /// 仅客户端本地状态，随每次请求经 brief_answer 传给服务端。
     func toggleBriefAnswer() {
+        guard !isPreparingTurn else { return }
         briefAnswer.toggle()
         UserDefaults.standard.set(briefAnswer, forKey: briefAnswerDefaultsKey)
         ToastCenter.shared.show(briefAnswer ? "已开启：精炼回答（≤500 字）" : "已关闭：精炼回答")
@@ -527,6 +574,7 @@ class ChatViewModel: ObservableObject {
 
     /// 切换无痕：空白 tab 只改本地意图（不建会话）；已有会话经 PATCH 落库。
     func toggleEphemeral() {
+        guard !isPreparingTurn else { return }
         guard let cid = conversationId, !cid.isEmpty else {
             ephemeralIntent.toggle()
             onEphemeralChanged?(isEphemeral)
@@ -840,6 +888,15 @@ class ChatViewModel: ObservableObject {
     private var isDispatchingPending = false
     /// 排队代次：停止 / 切会话时前进，让在途上传作废。
     private var pendingEpoch = 0
+    /// 选图即传：每张图一个上传 Task（发送时直接 await 结果）。
+    private var draftUploadTasks: [UUID: Task<String?, Never>] = [:]
+    private var draftResolvedIDs: [UUID: String] = [:]
+    private let imageUploadLimiter = ImageUploadLimiter(limit: 4)
+    /// 带图一轮的上下文：准备期/流式期都在，旧 id 400 时靠它重传。
+    private var activeTurn: ActiveTurn?
+    private var activeTurnTask: Task<Void, Never>?
+    /// 会话加载代次：在途加载晚于发送返回时丢弃结果，不能覆盖乐观气泡。
+    private var loadGeneration = 0
     private var throttleTimer: Timer?
     /// 本轮用户消息发出的时刻（用于「久等后回复完成」提示音；done/停止时清空）
     private var streamStartedAt: Date?
@@ -902,6 +959,14 @@ class ChatViewModel: ObservableObject {
     /// 加载会话。mode 从会话数据带入（服务端权威）；思考态/子任务面板等临时 UI 状态仅"切换会话"时重置，
     /// 同一会话刷新（scene 激活/重试/手动刷新）传 preserveTransientState=true 保持。
     func loadConversation(id: String, title: String, mode: String? = nil, preserveTransientState: Bool = false) async {
+        // 准备期/流式期不接受重载：晚回来的历史会把乐观气泡冲掉。
+        guard !isTurnActive else {
+            LogBuffer.shared.warning("ChatViewModel.loadConversation skipped: turn active (cid=\(id))")
+            return
+        }
+        // 在途加载代次：即使发送发生在请求之后，晚到的结果也必须丢弃。
+        loadGeneration &+= 1
+        let generation = loadGeneration
         sseClient.disconnect()
         isStreaming = false
         // 切会话 = 清排队（与网页端一致），避免把上一个会话的待发消息发进新会话；
@@ -952,6 +1017,10 @@ class ChatViewModel: ObservableObject {
         Task { await self.loadPlanTodo(previousFingerprint: previousPlanFingerprint, previousExpanded: previousPlanExpanded) }
         do {
             let result = try await apiClient.getMessagesCursor(conversationId: id)
+            guard generation == loadGeneration, conversationId == id else {
+                LogBuffer.shared.info("ChatViewModel.loadConversation: discard stale result (cid=\(id))")
+                return
+            }
             messages = result.messages.flatMap { $0.withoutToolCalls() }
             if oldLastId != nil, oldLastId != messages.last?.id {
                 scrollToBottomRequested = true
@@ -1039,6 +1108,15 @@ class ChatViewModel: ObservableObject {
         stopStreaming()
         handoffActive = false
         capturedHandoffDoc = nil
+        // 新对话是全新上下文：在途上传/准备任务一律取消。
+        activeTurnTask?.cancel()
+        activeTurnTask = nil
+        activeTurn = nil
+        turnPhase = .idle
+        preparingMessageID = nil
+        for att in draftAttachments { draftUploadTasks[att.id]?.cancel() }
+        draftUploadTasks.removeAll()
+        draftResolvedIDs.removeAll()
         messages = []
         isStreaming = false
         thoughtMessage = nil
@@ -1095,8 +1173,7 @@ class ChatViewModel: ObservableObject {
 
     // MARK: Send
 
-    /// 发送草稿：流式中（或队列非空）先入队，空闲时直接发。
-    /// 文字与草稿图在同一刻一起清空；带图上传失败时还原（立即发）或留在队列里暂停（排队发）。
+    /// 发送草稿：有正在进行的轮次先入队；空闲时立刻出乐观气泡。
     func sendDraft(baseURL: String, token: String, agentId: String?) {
         let text = draftText
         let attachments = draftAttachments
@@ -1113,14 +1190,33 @@ class ChatViewModel: ObservableObject {
         let item = PendingSend(text: text, attachments: attachments, baseURL: baseURL, token: token,
                                agentId: agentId, speakReply: speakReply)
 
-        // 流式中、上传中、队列里已有消息、或暂停中：按先来后到追加，避免插队/丢消息
-        if isStreaming || isUploadingAttachments || !pendingSends.isEmpty || pendingPaused {
+        // 准备中/流式中/队列里已有消息/暂停中：按先来后到追加，避免插队/丢消息
+        if isTurnActive || !pendingSends.isEmpty || pendingPaused {
             pendingPaused = false
             pendingSends.append(item)
-            if !isStreaming, !isUploadingAttachments { dispatchNextPending() }
+            if !isTurnActive { dispatchNextPending() }
             return
         }
+        // 让在途的 loadConversation 结果作废：它晚回来不能覆盖乐观气泡。
+        loadGeneration &+= 1
         sendNow(item, restoreOnFailure: true)
+    }
+
+    /// 准备期从语音/热键进来的文本：排队等这一轮结束，不打断正在补齐的图片消息。
+    func enqueueWhilePreparing(text: String, baseURL: String, token: String, agentId: String?,
+                               speakReply: Bool, voiceMode: Bool? = nil) {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        pendingPaused = false
+        pendingSends.append(PendingSend(text: text, attachments: [], baseURL: baseURL, token: token,
+                                        agentId: agentId, speakReply: speakReply, voiceMode: voiceMode))
+    }
+
+    /// 准备期 401 时把这一轮（文字 + 已解析 image id）交给 UnsentDraftStore。
+    func unsentTurnSnapshot() -> (text: String, imageIds: [String])? {
+        guard turnPhase == .preparing, let turn = activeTurn else { return nil }
+        let ids = turn.attachments.compactMap { draftResolvedIDs[$0.id] ?? $0.imageId }
+        guard !turn.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !ids.isEmpty else { return nil }
+        return (turn.text, ids)
     }
 
     func removePendingSend(id: UUID) {
@@ -1135,7 +1231,7 @@ class ChatViewModel: ObservableObject {
     /// 出队首发送。只由「当前轮 done」或「空闲时手动发送」触发，
     /// 与后端「同会话只允许一个 ReAct 循环」的约束一致。
     func dispatchNextPending() {
-        guard !isStreaming, !isUploadingAttachments, !pendingPaused, !isDispatchingPending,
+        guard !isTurnActive, !pendingPaused, !isDispatchingPending,
               let item = pendingSends.first else { return }
         isDispatchingPending = true
         scrollToBottomRequested = true
@@ -1148,75 +1244,273 @@ class ChatViewModel: ObservableObject {
                          completion: @escaping () -> Void = {}) {
         let epoch = pendingEpoch
 
-        func deliver(attachmentIds: [String], localImages: [PlatformImage]) {
-            guard epoch == pendingEpoch else { return } // 排队已被清空/切换会话：这次上传作废
-            // 上传期间用户删掉了这条：不再发出去（completion 仍要跑，放开发送闸）
+        func requeueOrRestore() {
+            if restoreOnFailure, draftText.isEmpty, draftAttachments.isEmpty {
+                draftText = item.text
+                draftAttachments = item.attachments
+            } else {
+                if !pendingSends.contains(where: { $0.id == item.id }) {
+                    pendingSends.insert(item, at: 0)
+                }
+                pendingPaused = true
+            }
+            turnPhase = .idle
+            preparingMessageID = nil
+            activeTurn = nil
+            completion()
+        }
+
+        guard !item.attachments.isEmpty else {
+            guard epoch == pendingEpoch else { return }
             if fromQueue, !pendingSends.contains(where: { $0.id == item.id }) {
                 completion()
                 return
             }
             // 上传期间语音/接力已经开了新轮：不能再 connect 掐断它，放回队列等下一轮
-            if isStreaming {
-                if restoreOnFailure, draftText.isEmpty, draftAttachments.isEmpty {
-                    draftText = item.text
-                    draftAttachments = item.attachments
-                } else {
-                    if !pendingSends.contains(where: { $0.id == item.id }) {
-                        pendingSends.insert(item, at: 0)
-                    }
-                    pendingPaused = true
+            if isTurnActive {
+                if !pendingSends.contains(where: { $0.id == item.id }) {
+                    pendingSends.insert(item, at: 0)
                 }
+                pendingPaused = true
                 completion()
                 return
             }
             pendingSends.removeAll { $0.id == item.id }
             sendMessage(item.text, baseURL: item.baseURL, token: item.token, agentId: item.agentId,
-                        attachmentIds: attachmentIds, localImages: localImages, speakReply: item.speakReply)
+                        attachmentIds: [], localImages: [], speakReply: item.speakReply, voiceMode: item.voiceMode)
             completion()
-        }
-
-        guard !item.attachments.isEmpty else {
-            deliver(attachmentIds: [], localImages: [])
             return
         }
 
-        isUploadingAttachments = true
-        Task { @MainActor in
-            defer {
-                isUploadingAttachments = false
-                // 上传期间队列被清空又来了新消息：这次上传作废后，把新队首接上
-                if !isStreaming, !pendingPaused, !isDispatchingPending, !pendingSends.isEmpty {
-                    dispatchNextPending()
-                }
+        // 带图：先出乐观气泡（临时 id + 本地图），再补齐真实 image id。
+        let targetConversationID = sendConversationID
+        var tempIDs: [UUID: String] = [:]
+        var initialIDs: [String] = []
+        for att in item.attachments {
+            if let id = draftResolvedIDs[att.id] ?? att.imageId {
+                initialIDs.append(id)
+                AttachmentImageLoader.shared.seed(id: id, image: att.image)
+            } else {
+                let temp = "local-" + att.id.uuidString
+                tempIDs[att.id] = temp
+                initialIDs.append(temp)
+                AttachmentImageLoader.shared.seed(id: temp, image: att.image)
             }
-            var ids: [String] = []
-            for att in item.attachments {
-                do {
-                    let uploaded = try await apiClient.uploadImage(att.data, filename: att.filename)
-                    ids.append(uploaded.imageId)
-                    // 手上就有解码好的图，直接进共享缓存：消息重载后不用再拉一次
-                    AttachmentImageLoader.shared.seed(id: uploaded.imageId, image: att.image)
-                } catch {
-                    LogBuffer.shared.error("ChatViewModel.uploadImage failed: \(error)")
-                    ToastCenter.shared.show("图片上传失败：\((error as NSError).localizedDescription)")
-                }
-            }
-            guard epoch == pendingEpoch else { return }
-            guard !ids.isEmpty else {
-                // 全失败：立即发且草稿区还空着就还给用户；否则放回队列并暂停，别把字丢掉
-                if restoreOnFailure, draftText.isEmpty, draftAttachments.isEmpty {
-                    draftText = item.text
-                    draftAttachments = item.attachments
-                } else {
-                    if !pendingSends.contains(where: { $0.id == item.id }) {
-                        pendingSends.insert(item, at: 0)
-                    }
-                    pendingPaused = true
-                }
+        }
+        let userMsg = Message.localUser(text: item.text, conversationId: targetConversationID ?? "",
+                                        imageIds: initialIDs)
+        let messageID = userMsg.id
+        messages.append(userMsg)
+        preparingMessageID = messageID
+        turnPhase = .preparing
+        scrollToBottomRequested = true
+
+        let turn = ActiveTurn(
+            messageID: messageID,
+            text: item.text,
+            attachments: item.attachments,
+            baseURL: item.baseURL,
+            token: item.token,
+            agentId: item.agentId,
+            speakReply: item.speakReply,
+            voiceMode: item.voiceMode,
+            hiddenRound: false,
+            targetConversationID: targetConversationID,
+            restoreOnFailure: restoreOnFailure,
+            fromQueue: fromQueue,
+            snapshot: currentTurnSnapshot(),
+            tempIDs: tempIDs
+        )
+        activeTurn = turn
+        activeTurnTask = Task { @MainActor in
+            let ids = await self.resolveAttachmentIDs(for: turn)
+            guard epoch == self.pendingEpoch, self.activeTurn?.messageID == messageID else { return }
+            if fromQueue, !self.pendingSends.contains(where: { $0.id == item.id }) {
+                self.discardPreparedTurn(turn)
                 completion()
                 return
             }
-            deliver(attachmentIds: ids, localImages: item.attachments.map(\.image))
+            guard !ids.isEmpty else {
+                self.messages.removeAll { $0.id == messageID }
+                for temp in tempIDs.values { AttachmentImageLoader.shared.forget(id: temp) }
+                requeueOrRestore()
+                return
+            }
+            self.patchUserMessage(turn: turn, finalIDs: ids)
+            self.pendingSends.removeAll { $0.id == item.id }
+            self.beginStreamingTurn(appending: nil, text: item.text, baseURL: item.baseURL,
+                                    token: item.token, agentId: item.agentId,
+                                    attachmentIds: ids, agentSnapshot: turn.snapshot,
+                                    speakReply: item.speakReply, voiceMode: item.voiceMode,
+                                    conversationOverride: turn.targetConversationID)
+            completion()
+        }
+    }
+
+    /// 选图即传的调度：每张图一个 Task，并发由 ImageUploadLimiter 压到 4。
+    func startDraftUpload(_ attachment: DraftAttachment) {
+        guard attachment.imageId == nil, draftUploadTasks[attachment.id] == nil else { return }
+        updateDraftAttachment(attachment.id) { $0.uploadState = .uploading }
+        draftUploadTasks[attachment.id] = Task { [weak self] in
+            guard let self else { return nil }
+            await self.imageUploadLimiter.acquire()
+            defer { self.imageUploadLimiter.release() }
+            guard !Task.isCancelled else { return nil }
+            do {
+                let uploaded = try await self.apiClient.uploadImage(attachment.data, filename: attachment.filename)
+                guard !Task.isCancelled else { return nil }
+                self.draftResolvedIDs[attachment.id] = uploaded.imageId
+                self.updateDraftAttachment(attachment.id) {
+                    $0.imageId = uploaded.imageId
+                    $0.uploadState = .uploaded
+                }
+                return uploaded.imageId
+            } catch {
+                LogBuffer.shared.error("ChatViewModel.startDraftUpload failed: \(error)")
+                self.updateDraftAttachment(attachment.id) { $0.uploadState = .failed }
+                return nil
+            }
+        }
+    }
+
+    /// 删草稿图：只取消本地任务，不调服务端删除（SHA 去重可能删到已发图）。
+    func removeDraftAttachment(_ attachment: DraftAttachment) {
+        draftUploadTasks[attachment.id]?.cancel()
+        draftUploadTasks[attachment.id] = nil
+        draftResolvedIDs[attachment.id] = nil
+        draftAttachments.removeAll { $0.id == attachment.id }
+    }
+
+    func clearDraftAttachments() {
+        for att in draftAttachments {
+            draftUploadTasks[att.id]?.cancel()
+            draftUploadTasks[att.id] = nil
+            draftResolvedIDs[att.id] = nil
+        }
+        draftAttachments.removeAll()
+    }
+
+    private func updateDraftAttachment(_ id: UUID, _ change: (inout DraftAttachment) -> Void) {
+        guard let idx = draftAttachments.firstIndex(where: { $0.id == id }) else { return }
+        change(&draftAttachments[idx])
+    }
+
+    private func currentTurnSnapshot() -> TurnSnapshot {
+        TurnSnapshot(mode: mode, ephemeralIntent: ephemeralIntent, verifyEnabled: verifyEnabled,
+                     briefAnswer: briefAnswer, deepMode: deepMode, thinkingMode: thinkingMode)
+    }
+
+    /// 按附件顺序解析 image id：已有结果直接用；在途任务 await；失败用本地字节补传一次。
+    private func resolveAttachmentIDs(for turn: ActiveTurn) async -> [String] {
+        var ids: [String] = []
+        for att in turn.attachments {
+            if let cached = draftResolvedIDs[att.id] ?? att.imageId, !cached.isEmpty {
+                ids.append(cached)
+                continue
+            }
+            var resolved: String?
+            if let task = draftUploadTasks[att.id] {
+                resolved = await task.value
+            }
+            if resolved == nil {
+                do {
+                    let uploaded = try await apiClient.uploadImage(att.data, filename: att.filename)
+                    resolved = uploaded.imageId
+                    draftResolvedIDs[att.id] = uploaded.imageId
+                } catch {
+                    LogBuffer.shared.error("ChatViewModel.resolveAttachmentIDs failed: \(error)")
+                    ToastCenter.shared.show("图片上传失败：\((error as NSError).localizedDescription)")
+                }
+            }
+            if let resolved { ids.append(resolved) }
+        }
+        return ids
+    }
+
+    /// id 齐了：原地改 imageIds，不重建消息（保留其它字段），并换掉临时缓存。
+    private func patchUserMessage(turn: ActiveTurn, finalIDs: [String]) {
+        guard let idx = messages.firstIndex(where: { $0.id == turn.messageID }) else { return }
+        messages[idx].imageIdsJSON = (try? JSONEncoder().encode(finalIDs))
+            .flatMap { String(data: $0, encoding: .utf8) }
+        messages[idx].localImages = []
+        for temp in turn.tempIDs.values { AttachmentImageLoader.shared.forget(id: temp) }
+        for att in turn.attachments {
+            guard let id = draftResolvedIDs[att.id] ?? att.imageId else { continue }
+            AttachmentImageLoader.shared.seed(id: id, image: att.image)
+        }
+        for att in turn.attachments {
+            draftUploadTasks[att.id] = nil
+            draftResolvedIDs[att.id] = nil
+        }
+    }
+
+    private func discardPreparedTurn(_ turn: ActiveTurn) {
+        messages.removeAll { $0.id == turn.messageID }
+        for temp in turn.tempIDs.values { AttachmentImageLoader.shared.forget(id: temp) }
+        activeTurn = nil
+        activeTurnTask = nil
+        turnPhase = .idle
+        preparingMessageID = nil
+    }
+
+    /// 旧 image id 重传仍失败：移除气泡，按原路径还原草稿或放回队列。
+    private func finishPreparedFailure(_ turn: ActiveTurn) {
+        discardPreparedTurn(turn)
+        // 旧 id 已失效：清掉，下一次发送用本地字节重新上传，别反复拿旧 id 撞 400。
+        var attachments = turn.attachments
+        for i in attachments.indices {
+            attachments[i].imageId = nil
+            attachments[i].uploadState = .pending
+            draftResolvedIDs[attachments[i].id] = nil
+            draftUploadTasks[attachments[i].id] = nil
+        }
+        if turn.restoreOnFailure, draftText.isEmpty, draftAttachments.isEmpty {
+            draftText = turn.text
+            draftAttachments = attachments
+        } else {
+            pendingSends.insert(PendingSend(
+                text: turn.text, attachments: attachments, baseURL: turn.baseURL,
+                token: turn.token, agentId: turn.agentId, speakReply: turn.speakReply,
+                voiceMode: turn.voiceMode), at: 0)
+            pendingPaused = true
+        }
+        ToastCenter.shared.show("图片已失效，已还原草稿")
+    }
+
+    /// 服务端 400「附件不存在」：用这一轮保留的本地字节重传一次。
+    private func retryPreparedTurnAfterStaleID(_ turn: ActiveTurn) {
+        guard !turn.staleRetryUsed else {
+            finishPreparedFailure(turn)
+            return
+        }
+        var updated = turn
+        updated.staleRetryUsed = true
+        activeTurn = updated
+        turnPhase = .preparing
+        preparingMessageID = updated.messageID
+        activeTurnTask?.cancel()
+        activeTurnTask = Task { @MainActor in
+            var newIDs: [String] = []
+            for att in updated.attachments {
+                do {
+                    let uploaded = try await self.apiClient.uploadImage(att.data, filename: att.filename)
+                    self.draftResolvedIDs[att.id] = uploaded.imageId
+                    newIDs.append(uploaded.imageId)
+                } catch {
+                    LogBuffer.shared.error("ChatViewModel.stale retry upload failed: \(error)")
+                }
+            }
+            guard self.activeTurn?.messageID == updated.messageID else { return }
+            guard !newIDs.isEmpty else {
+                self.finishPreparedFailure(updated)
+                return
+            }
+            self.patchUserMessage(turn: updated, finalIDs: newIDs)
+            self.beginStreamingTurn(appending: nil, text: updated.text, baseURL: updated.baseURL,
+                                    token: updated.token, agentId: updated.agentId,
+                                    attachmentIds: newIDs, agentSnapshot: updated.snapshot,
+                                    speakReply: updated.speakReply, voiceMode: updated.voiceMode,
+                                    conversationOverride: updated.targetConversationID)
         }
     }
 
@@ -1229,14 +1523,36 @@ class ChatViewModel: ObservableObject {
     }
 
     func sendMessage(_ text: String, baseURL: String, token: String, agentId: String? = nil, hiddenRound: Bool = false, attachmentIds: [String] = [], localImages: [PlatformImage] = [], speakReply: Bool = false, voiceMode: Bool? = nil) {
-        speakReplyForCurrentTurn = speakReply
+        // 统一发送闸门：未来任何新入口在准备期直接调到这里也只会排队，不会开第二个 loop。
+        if isPreparingTurn {
+            enqueueWhilePreparing(text: text, baseURL: baseURL, token: token, agentId: agentId,
+                                  speakReply: speakReply, voiceMode: voiceMode)
+            return
+        }
         // 新会话第一轮还没 done 时插话：meta 帧已经给了 id，这一轮必须落回同一会话，
         // 否则会另起一个会话、第一轮还在后台继续跑（连续对话最常见的路径）。
         let turnConversationID = sendConversationID
         let userMsg = Message.localUser(text: text, conversationId: turnConversationID ?? "", imageIds: attachmentIds, localImages: localImages)
-        messages.append(userMsg)
+        beginStreamingTurn(appending: userMsg, text: text, baseURL: baseURL, token: token,
+                           agentId: agentId, attachmentIds: attachmentIds, agentSnapshot: nil,
+                           speakReply: speakReply, voiceMode: voiceMode,
+                           hiddenRound: hiddenRound, conversationOverride: turnConversationID)
+    }
+
+    /// 真正的「开始一轮」：追加（或复用）user 气泡、重置流态、追加 assistant 占位、启动 SSE。
+    /// 带图轮在 id 齐了之后才走到这里，所以 assistant 占位不会提前假装思考。
+    private func beginStreamingTurn(appending userMessage: Message?, text: String, baseURL: String,
+                                    token: String, agentId: String?, attachmentIds: [String],
+                                    agentSnapshot: TurnSnapshot?, speakReply: Bool, voiceMode: Bool?,
+                                    hiddenRound: Bool = false, conversationOverride: String?) {
+        if let userMessage { messages.append(userMessage) }
+        let snapshot = agentSnapshot ?? currentTurnSnapshot()
+        let turnConversationID = conversationOverride ?? sendConversationID
+        speakReplyForCurrentTurn = speakReply
 
         isStreaming = true
+        turnPhase = .streaming
+        preparingMessageID = nil
         streamingContent = ""
         streamStartedAt = Date()
         lastEventSeq = 0
@@ -1265,7 +1581,10 @@ class ChatViewModel: ObservableObject {
 
         Task { @MainActor in
             let clientTools = await Self.collectClientTools()
-            setupSSE(baseURL: baseURL, token: token, text: text, agentId: agentId, clientTools: clientTools, hiddenRound: hiddenRound, attachmentIds: attachmentIds, conversationOverride: turnConversationID, voiceMode: voiceMode)
+            setupSSE(baseURL: baseURL, token: token, text: text, agentId: agentId, clientTools: clientTools,
+                     hiddenRound: hiddenRound, attachmentIds: attachmentIds,
+                     conversationOverride: turnConversationID, voiceMode: voiceMode,
+                     snapshot: snapshot)
         }
         #if os(iOS)
         beginBackgroundTask()
@@ -1276,7 +1595,7 @@ class ChatViewModel: ObservableObject {
 
     /// 触发接力：把本会话整理成一篇带「接力」tag 的文档，完成后由 onHandoffReady 开新会话续接。
     func beginHandoff(baseURL: String, token: String, agentId: String? = nil) {
-        guard !isStreaming, !chatMode.isPlanLike, let cid = conversationId, !cid.isEmpty else { return }
+        guard !isTurnActive, !chatMode.isPlanLike, let cid = conversationId, !cid.isEmpty else { return }
         handoffActive = true
         capturedHandoffDoc = nil
         handoffBaseURL = baseURL
@@ -1331,7 +1650,7 @@ class ChatViewModel: ObservableObject {
         """
     }
 
-    private func setupSSE(baseURL: String, token: String, text: String, agentId: String? = nil, clientTools: [[String: Any]]? = nil, hiddenRound: Bool = false, attachmentIds: [String] = [], conversationOverride: String? = nil, voiceMode: Bool? = nil) {
+    private func setupSSE(baseURL: String, token: String, text: String, agentId: String? = nil, clientTools: [[String: Any]]? = nil, hiddenRound: Bool = false, attachmentIds: [String] = [], conversationOverride: String? = nil, voiceMode: Bool? = nil, snapshot: TurnSnapshot? = nil) {
         sseClient.disconnect()
         sseClient.onEvent = { [weak self] event in
             Task { @MainActor in
@@ -1351,6 +1670,22 @@ class ChatViewModel: ObservableObject {
                                                     userInfo: ["token": token])
                     self?.finishStreaming()
                     self?.detachStreamingMessage()
+                    return
+                }
+                // 旧 image id（图库删除 / 孤儿清理）：服务端在写消息前就 400，整轮没发出去。
+                // 用这一轮保留的本地字节重传一次；失败再还原草稿。
+                if nsError.domain == "XHANHTTP", nsError.code == 400,
+                   (nsError.userInfo["XHANErrMsg"] as? String ?? nsError.localizedDescription) == "附件不存在",
+                   let turn = self?.activeTurn {
+                    LogBuffer.shared.warning("ChatViewModel.sse: stale attachment ids, retry once")
+                    self?.finishStreaming()
+                    self?.detachStreamingMessage()
+                    if turn.staleRetryUsed {
+                        self?.finishPreparedFailure(turn)
+                        self?.pendingPaused = !(self?.pendingSends.isEmpty ?? true)
+                    } else {
+                        self?.retryPreparedTurnAfterStaleID(turn)
+                    }
                     return
                 }
                 // 续传窗口里的 404/501 = 后端没有 /api/chat/stream（老后端），
@@ -1393,8 +1728,9 @@ class ChatViewModel: ObservableObject {
         // 已有 pending id 说明会话正在创建/已创建，不能再下发 init_mode。
         let targetConversationID = conversationOverride ?? sendConversationID
         // 空串也是「空 tab」：会话要新建，init_mode 必须带上
-        let initMode: String? = (targetConversationID ?? "").isEmpty ? mode : nil
-        sseClient.connect(baseURL: baseURL, token: token, message: text, conversationId: targetConversationID, deepMode: deepMode, agentId: agentId, thinking: thinkingMode, temperature: temperature, maxTokens: maxTokens, clientTools: clientTools, initMode: initMode, verifyEnabled: verifyEnabled, briefAnswer: briefAnswer, voiceMode: voiceMode ?? speakReplyForCurrentTurn, hiddenRound: hiddenRound, attachments: attachmentIds, ephemeral: ephemeralIntent)
+        let turnMode = snapshot?.mode ?? mode
+        let initMode: String? = (targetConversationID ?? "").isEmpty ? turnMode : nil
+        sseClient.connect(baseURL: baseURL, token: token, message: text, conversationId: targetConversationID, deepMode: snapshot?.deepMode ?? deepMode, agentId: agentId, thinking: snapshot?.thinkingMode ?? thinkingMode, temperature: temperature, maxTokens: maxTokens, clientTools: clientTools, initMode: initMode, verifyEnabled: snapshot?.verifyEnabled ?? verifyEnabled, briefAnswer: snapshot?.briefAnswer ?? briefAnswer, voiceMode: voiceMode ?? speakReplyForCurrentTurn, hiddenRound: hiddenRound, attachments: attachmentIds, ephemeral: snapshot?.ephemeralIntent ?? ephemeralIntent)
     }
 
     /// `notifyServer=false` 用于「同一会话立刻发下一句」：服务端 Register 本来就会取消旧 loop，
@@ -1403,6 +1739,12 @@ class ChatViewModel: ObservableObject {
         // 用户点停止 = 全部停下：先清排队，避免 done/断流后继续发下一轮。
         // 语音/立刻接下一轮的内部停止传 clearPending=false：排队消息保留到下一轮 done 后继续。
         if clearPending { clearPendingQueue() }
+        // 准备期停止：乐观气泡还没被服务端确认，按本地 id 移除并取消 id 解析。
+        activeTurnTask?.cancel()
+        activeTurnTask = nil
+        if turnPhase == .preparing, let turn = activeTurn {
+            discardPreparedTurn(turn)
+        }
         // 先立即断开 SSE + UI 收尾（思考框消失），再后台通知服务端显式终止 ReAct。
         // 顺序保证：UI 即时响应，stopChat 失败/慢速不影响停止体验。
         handoffActive = false
@@ -1783,6 +2125,10 @@ class ChatViewModel: ObservableObject {
     }
 
     private func finishStreaming() {
+        turnPhase = .idle
+        preparingMessageID = nil
+        activeTurn = nil
+        activeTurnTask = nil
         throttleTimer?.invalidate()
         throttleTimer = nil
         applyStreamingContent()
@@ -1832,6 +2178,9 @@ class ChatViewModel: ObservableObject {
             self?.endBackgroundTask()
             Task { @MainActor in
                 self?.isStreaming = false
+                self?.turnPhase = .idle
+                self?.activeTurn = nil
+                self?.preparingMessageID = nil
                 self?.streamStartedAt = nil
             }
         }

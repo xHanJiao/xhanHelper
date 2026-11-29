@@ -27,8 +27,8 @@ final class ChatTab: Identifiable, ObservableObject {
     let viewModel: ChatViewModel
     var lastAccessedAt: Date
 
-    /// 未产生任何对话的空 tab（conversationId 为空）
-    var isBlank: Bool { conversationId == nil }
+    /// 未产生任何对话的空 tab（conversationId 为空且没有在途轮次）
+    var isBlank: Bool { conversationId == nil && !viewModel.isTurnActive }
 
     init(id: String, conversationId: String?, title: String, viewModel: ChatViewModel, isEphemeral: Bool = false) {
         self.id = id
@@ -81,6 +81,12 @@ final class ChatTabManager: ObservableObject {
         currentTab?.conversationId
     }
 
+    /// 会话失效兜底：优先找准备期（乐观气泡 + 已解析 image id）的 tab，
+    /// 否则切过 tab 后 `currentTab` 不是那一轮，未发内容会丢。
+    func firstPreparingViewModel() -> ChatViewModel? {
+        tabs.first(where: { $0.viewModel.isPreparingTurn })?.viewModel
+    }
+
     var canGoBack: Bool { historyIndex > 0 }
     var canGoForward: Bool { historyIndex >= 0 && historyIndex < history.count - 1 }
 
@@ -99,8 +105,8 @@ final class ChatTabManager: ObservableObject {
         let vm = makeViewModel()
         let tab = ChatTab(id: UUID().uuidString, conversationId: nil, title: "新对话", viewModel: vm)
         vm.onEphemeralChanged = { [weak tab] in tab?.isEphemeral = $0 }
-        vm.onConversationCreated = { [weak self] cid, title in
-            self?.handleConversationCreated(cid: cid, title: title)
+        vm.onConversationCreated = { [weak self, weak tab] cid, title in
+            self?.handleConversationCreated(cid: cid, title: title, on: tab)
         }
         vm.onConversationGone = { [weak self] cid in
             self?.handleConversationGone(cid)
@@ -140,8 +146,9 @@ final class ChatTabManager: ObservableObject {
         }
         closeBlankTab()
         let vm = makeViewModel()
-        vm.onConversationCreated = { [weak self] cid, title in
-            self?.handleConversationCreated(cid: cid, title: title)
+        let tab = ChatTab(id: id, conversationId: id, title: title, viewModel: vm, isEphemeral: ephemeral ?? false)
+        vm.onConversationCreated = { [weak self, weak tab] cid, title in
+            self?.handleConversationCreated(cid: cid, title: title, on: tab)
         }
         vm.onConversationGone = { [weak self] cid in
             self?.handleConversationGone(cid)
@@ -155,7 +162,6 @@ final class ChatTabManager: ObservableObject {
         vm.onOpenArtifact = { id, title in
             ArtifactOpenCoordinator.shared.open(id: id, title: title)
         }
-        let tab = ChatTab(id: id, conversationId: id, title: title, viewModel: vm, isEphemeral: ephemeral ?? false)
         vm.onEphemeralChanged = { [weak tab] in tab?.isEphemeral = $0 }
         tabs.append(tab)
         activate(tab)
@@ -244,8 +250,10 @@ final class ChatTabManager: ObservableObject {
         tabs.remove(at: idx)
     }
 
-    private func handleConversationCreated(cid: String, title: String?) {
-        guard let tab = currentTab, tab.isBlank else { return }
+    private func handleConversationCreated(cid: String, title: String?, on tab: ChatTab?) {
+        // 按 VM 找回自己的 tab：切 tab 后 currentTab 已不是新建会话的那个，
+        // 按 currentTab 会把新 id 挂到别的空 tab 上。
+        guard let tab, tab.conversationId == nil else { return }
         tab.conversationId = cid
         if let t = title, !t.isEmpty {
             tab.title = t
@@ -275,7 +283,7 @@ final class ChatTabManager: ObservableObject {
 
     private func enforceCacheLimit() {
         while tabs.count > maxCachedTabs {
-            guard let victim = tabs.filter({ !$0.isBlank })
+            guard let victim = tabs.filter({ !$0.isBlank && !$0.viewModel.isTurnActive })
                 .min(by: { $0.lastAccessedAt < $1.lastAccessedAt }),
                 let idx = tabs.firstIndex(where: { $0.id == victim.id }),
                 victim.id != currentTabID

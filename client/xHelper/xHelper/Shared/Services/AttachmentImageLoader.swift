@@ -81,12 +81,32 @@ final class AttachmentImageLoader: ObservableObject {
 
 // MARK: - 待发送附件（选图后、上传前）
 
-/// DraftAttachment — 草稿区里的一张待发图（上传成功后由 ChatView 收集 image_id）。
+/// 草稿图的上传状态：选图即传后，托盘要能显示进度/失败。
+enum AttachmentUploadState: Equatable {
+    case pending
+    case uploading
+    case uploaded
+    case failed
+}
+
+/// DraftAttachment — 草稿区里的一张待发图。
+/// 选图后立刻上传；`imageId` 是发送时交给服务端的唯一凭据，`data` 留给旧 id 失效时补传。
 struct DraftAttachment: Identifiable, Equatable {
     let id = UUID()
     let data: Data
     let image: PlatformImage
     let filename: String
+    var imageId: String?
+    var uploadState: AttachmentUploadState
+
+    init(data: Data, image: PlatformImage, filename: String,
+         imageId: String? = nil, uploadState: AttachmentUploadState = .pending) {
+        self.data = data
+        self.image = image
+        self.filename = filename
+        self.imageId = imageId
+        self.uploadState = uploadState
+    }
 
     static func == (lhs: DraftAttachment, rhs: DraftAttachment) -> Bool { lhs.id == rhs.id }
 }

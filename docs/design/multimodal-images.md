@@ -446,7 +446,7 @@ DB 记录、DeepSeek Files API 上传、消息引用关系、两级自动清理�
 | # | 风险 | 验证方式 | 兜底 |
 |---|------|---------|------|
 | 1 | 切到 `deepseek-flash` 后真实链路是否正常（推理、工具调用、成本记录） | P0 后发一轮真实对话 | 回退模型名；成本报表按第十节补价格行 |
-| 2 | Files API 上传增加发送延迟（截图约 1–2 秒） | 真机体感 | **已落地**：文字与待发图一起瞬时清空，上传后台化后再发（见文末「后续变更」）。不为上传延迟做乐观气泡（YAGNI） |
+| 2 | Files API 上传增加发送延迟（截图约 1–2 秒） | 真机体感 | **已更新（2026-11-29）**：改为选图即传 + 乐观气泡（见 `docs/design/chat-image-pick-upload/design.md` 与文末「后续变更」）；原「发送时上传 + 不做乐观气泡（YAGNI）」结论已废弃 |
 | 3 | 私有图的鉴权加载在列表里滚动时的性能 | 真机滚动多图会话 | 缩略图缓存 + 并发上限 |
 | 4 | 长会话图片 token 累积 | 观察成本报表 | 调小 `image_replay_rounds`；审批门收紧 |
 | 5 | 15 天清理会吃掉历史图 | 观察清理日志 | 调大 `image_ttl_days` |
@@ -496,4 +496,11 @@ chat:
   - 新决定：文字与待发图同一帧一起清空，上传期间输入栏整体变空（等同已发出），上传成功后用户气泡带本地图出现；上传全失败则文字与图一起还原并 toast。失败不再只还原文字。发送期间用 `isUploadingAttachments` 拦住重复触发。
   - 顺带清理：`AttachmentTray` 的 `isUploading` 参数在真实路径里不再为 true，已删除（`AttachmentViews.swift`）。
   - 影响文件：`client/xHelper/xHelper/Shared/Views/ChatView.swift`（`sendDraft`、`inputBarAttachmentTray`）、`client/xHelper/xHelper/Shared/Views/AttachmentViews.swift`（`AttachmentTray`）。
+
+- **2026-11-29 · 选图即传 + 乐观发送（取代「发送时才上传」与「不做乐观气泡」）**
+  - 旧结论：选图时只压缩不传，点发送才上传；为避免生命周期风险，不做乐观气泡（YAGNI）。
+  - 新决定：云带宽有限，发送时并行上传省不了总字节；改为选完图立刻上传（并发 4，`ImageUploadLimiter`），发送只交 `image_id`。点发送立刻出乐观 user 气泡（临时 id + 本地图），id 齐后原地 patch 并启动 SSE。`isUploadingAttachments` 删除，忙碌判定统一为 `isTurnActive`。
+  - 生命周期：空 tab/淘汰/分享/语音/接力/模式与无痕开关按 `isTurnActive` 收口；`loadConversation` 加 generation 防在途结果覆盖；`SSEClient` 保留非 2xx 响应体，400「附件不存在」用本地字节自动重传一次。
+  - 服务端：`EnsureFileID` 单飞 + `resolveAttachments` / `AttachReplayImages` 有界并行（详见 `docs/design/chat-image-pick-upload/design.md`）。
+  - 影响文件：`client/xHelper/xHelper/Shared/{Services,ViewModels,Views}` 若干、`client/xHelper/Package.swift`、`server/internal/{service/image_store.go,controller/chat.go,agent/image_refs.go}`。
 

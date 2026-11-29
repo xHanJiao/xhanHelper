@@ -256,7 +256,7 @@ struct ContentView: View {
         #endif
 
         let now = Date()
-        if !(activeChatViewModel?.isStreaming ?? false), now.timeIntervalSince(lastSyncAt) >= 3 {
+        if !(activeChatViewModel?.isTurnActive ?? false), now.timeIntervalSince(lastSyncAt) >= 3 {
             lastSyncAt = now
             Task { await syncActiveChat() }
         }
@@ -294,7 +294,8 @@ struct ContentView: View {
                 guard let data = try? await client.fetchImageData(id: imageID),
                       let image = PlatformImage(data: data) else { continue }
                 vm.draftAttachments.append(
-                    DraftAttachment(data: data, image: image, filename: "\(imageID).png"))
+                    DraftAttachment(data: data, image: image, filename: "\(imageID).png",
+                                    imageId: imageID, uploadState: .uploaded))
             }
         }
         // 队列里剩余的消息：文本入队并暂停，等用户点「继续」，避免一登录就连发。
@@ -316,11 +317,14 @@ struct ContentView: View {
     private func captureUnsentBeforeLogout() {
         guard !UnsentDraftStore.hasDraft else { return }
         #if os(macOS)
-        guard let vm = chatTabManager.currentTab?.viewModel else { return }
+        guard let vm = chatTabManager.firstPreparingViewModel() ?? chatTabManager.currentTab?.viewModel else { return }
         #else
         let vm = chatViewModel
         #endif
         var items: [UnsentDraftItem] = []
+        if let turn = vm.unsentTurnSnapshot() {
+            items.append(UnsentDraftItem(text: turn.text, imageIds: turn.imageIds))
+        }
         if !vm.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             items.append(UnsentDraftItem(text: vm.draftText, imageIds: []))
         }
@@ -336,6 +340,7 @@ struct ContentView: View {
         // 激活时刷新当前所在对话（而非默认会话），避免劫持其他会话 tab
         guard let tab = chatTabManager.currentTab,
               !tab.isBlank,
+              !tab.viewModel.isTurnActive,
               let cid = tab.conversationId, !cid.isEmpty else { return }
         LogBuffer.shared.debug("sync conversation \(cid) after scene active (macOS)")
         await tab.viewModel.loadConversation(id: cid, title: tab.title, mode: tab.viewModel.mode, preserveTransientState: true) // scene 激活刷新：保持当前模式/临时态

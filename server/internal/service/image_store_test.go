@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -149,6 +150,132 @@ func TestImageStoreEnsureFileID(t *testing.T) {
 	}
 	if reloaded.DeepSeekFileID != "file-api-xyz" {
 		t.Errorf("file id not persisted: %q", reloaded.DeepSeekFileID)
+	}
+}
+
+// blockingUploader 卡住第一次上传，供单飞测试观察并发调用次数。
+type blockingUploader struct {
+	started chan string
+	release chan struct{}
+	mu      sync.Mutex
+	calls   int
+	err     error
+}
+
+func (u *blockingUploader) Upload(ctx context.Context, filename string, data []byte) (string, error) {
+	u.mu.Lock()
+	u.calls++
+	first := u.calls == 1
+	u.mu.Unlock()
+	if first {
+		u.started <- filename
+		<-u.release
+	}
+	return "fid-single", u.err
+}
+
+// 同一张图并发 EnsureFileID：只真正上传一次，其余等同一个结果并完成 DB 回填。
+func TestImageStoreEnsureFileIDSingleFlight(t *testing.T) {
+	store, _, cleanup := setupImageStore(t, 1<<20)
+	defer cleanup()
+	ctx := context.Background()
+
+	asset, err := store.Upload(ctx, "u1", model.ImageSourceChat, model.ImageVisibilityPrivate, fakePNG)
+	if err != nil {
+		t.Fatalf("upload: %v", err)
+	}
+
+	up := &blockingUploader{started: make(chan string, 1), release: make(chan struct{})}
+	store.uploader = up
+
+	const n = 8
+	results := make([]string, n)
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			copied := *asset // 每个调用方持有自己的副本，模拟真实调用路径
+			results[i], errs[i] = store.EnsureFileID(ctx, &copied)
+		}(i)
+	}
+
+	select {
+	case <-up.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("upload did not start")
+	}
+	// 给其余调用方一点时间登记成 waiter：否则领导上传已完成后它们会各自再传一次（测试抖动）。
+	time.Sleep(50 * time.Millisecond)
+	close(up.release)
+	wg.Wait()
+
+	up.mu.Lock()
+	calls := up.calls
+	up.mu.Unlock()
+	if calls != 1 {
+		t.Errorf("concurrent EnsureFileID should upload once, got %d calls", calls)
+	}
+	for i := 0; i < n; i++ {
+		if errs[i] != nil || results[i] != "fid-single" {
+			t.Errorf("call %d: got (%q, %v), want (fid-single, nil)", i, results[i], errs[i])
+		}
+	}
+	reloaded, err := store.Repo().GetByID(ctx, asset.ID)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if reloaded.DeepSeekFileID != "fid-single" {
+		t.Errorf("file_id should be backfilled, got %q", reloaded.DeepSeekFileID)
+	}
+}
+
+// 同一张图并发 EnsureFileID 失败：只上传一次，所有等待者拿到同一个错误。
+func TestImageStoreEnsureFileIDSingleFlightSharesError(t *testing.T) {
+	store, _, cleanup := setupImageStore(t, 1<<20)
+	defer cleanup()
+	ctx := context.Background()
+
+	asset, err := store.Upload(ctx, "u1", model.ImageSourceChat, model.ImageVisibilityPrivate, fakePNG)
+	if err != nil {
+		t.Fatalf("upload: %v", err)
+	}
+
+	up := &blockingUploader{started: make(chan string, 1), release: make(chan struct{}), err: errors.New("files api boom")}
+	store.uploader = up
+
+	const n = 5
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			copied := *asset
+			_, errs[i] = store.EnsureFileID(ctx, &copied)
+		}(i)
+	}
+
+	select {
+	case <-up.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("upload did not start")
+	}
+	time.Sleep(50 * time.Millisecond)
+	close(up.release)
+	wg.Wait()
+
+	up.mu.Lock()
+	calls := up.calls
+	up.mu.Unlock()
+	if calls != 1 {
+		t.Errorf("concurrent EnsureFileID should upload once, got %d calls", calls)
+	}
+	for i, err := range errs {
+		if err == nil || !strings.Contains(err.Error(), "files api boom") {
+			t.Errorf("call %d: expected shared upload error, got %v", i, err)
+		}
 	}
 }
 

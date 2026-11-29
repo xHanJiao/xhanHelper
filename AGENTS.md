@@ -2,17 +2,17 @@
 
 以聊天为主要交互方式的个人 AI Agent：Go 单体后端 + Vue 3 前端 + Swift 客户端（macOS/iOS）。
 用户用自然语言对话，Agent 自主判断意图、调用工具（记账/笔记/文档/检索/提醒/子任务等）完成任务。
-具备向量记忆检索、渐进式工具暴露、自定义智能体、后台后处理流水线（记忆/摘要/画像/状态页）与反思投递系统。
+具备向量记忆检索、渐进式工具暴露、自定义智能体、后台后处理流水线（记忆/摘要/画像/事件拼装/无痕销毁），以及活动埋点、HTML 产物、文档批注、语音等能力。
 
 ## 技术栈
 
 | 层 | 技术 |
 |----|------|
-| 后端 | Go **1.26**、Gin、GORM、MySQL（dev/prod）、SQLite（**仅 test**） |
+| 后端 | Go **1.26**、Gin、GORM、MySQL（dev/prod 云端）、SQLite（**local 本地版 + test**） |
 | AI | provider: `deepseek` / `ark` / `doubao`（`claude` 为 stub）；DeepSeek 原生 function calling；Ark Embedding |
 | 前端 | Vue 3 + Naive UI + Pinia + Vue Router + Chart.js + markdown-it + Vite（`front-end/`）。无 Tailwind，样式用 CSS 变量 + Naive token |
 | 客户端 | Swift + SwiftUI，macOS 26.3 / iOS 26.0；`Shared/` 同时编进两个 target |
-| 通信 | SSE（流式对话）+ HTTP REST。生产前端由 **nginx 独立托管**，Go 不 serve `dist/` |
+| 通信 | SSE（流式对话）+ HTTP REST。云端前端由 **nginx 独立托管**；本地版 `make local-build` 把前端内嵌进 Go（`internal/web`） |
 | 向量 | Ark Embedding API + 内存向量存储（余弦相似度 + 时间衰减） |
 
 ## 目录结构
@@ -22,7 +22,7 @@ xhanHelper/
 ├── AGENTS.md
 ├── server/                             # Go 后端
 │   ├── cmd/                            # xhan-helper（主服务）+ 维护/一次性脚本（entity-gc、topic-clean、event-bootstrap 等，见各自 -h）
-│   ├── conf/                           # config.yaml（base）+ config.{dev,prod,test}.yaml
+│   ├── conf/                           # config.yaml（base）+ config.{dev,local,local.dev,prod,test}.yaml
 │   ├── scripts/                        # api-test.sh、client-tool-e2e.sh、control/dump 脚本
 │   ├── Makefile
 │   └── internal/
@@ -45,16 +45,24 @@ xhanHelper/
 │       ├── eval/        # 检索评测框架（数据集/标注/指标）
 │       ├── profilefield/# 用户画像白名单字段定义（字段即代码，人工放行）
 │       ├── monitor/     # 监控看板 + Admin 中间件 + WrapLLMClient
+│       ├── activity/    # events.db 活动埋点：Emit / 读取 / 派生 / 90 天清理
+│       ├── backup/      # 本地数据备份（仅 local）
+│       ├── voice/       # 豆包 ASR / TTS
+│       ├── web/         # 内嵌 front-end/dist（本地版）
+│       ├── entitygc/ topicclean/ topicmerge/  # 维护工具库
 │       ├── async/ idgen/ util/ view/
 ├── front-end/                          # Vue 3
-│   └── src/{views,components,composables,stores,api,router,utils}
+│   └── src/{views,components,layouts,composables,stores,api,router,utils,assets}
 ├── client/xHelper/
-│   ├── Shared/{Views,Services,ViewModels,Tools,Models,MCP,Extensions}/   # 两 target 共用
-│   ├── xHelper/App.swift               # iOS @main
-│   ├── xHelperMac/{App.swift,SettingsStyle.swift,ShortcutGuideView.swift} # macOS @main + 风格
+│   ├── xHelper/                        # iOS target
+│   │   ├── App.swift                   # iOS @main
+│   │   └── Shared/{Views,Services,ViewModels,Tools,Models,MCP,Extensions}/  # 两 target 共用
+│   ├── xHelperMac/{App.swift,SettingsStyle.swift,ShortcutGuideView.swift,CEF/} # macOS @main + 风格
+│   ├── CEF/                            # CEF helper 模板/入口
+│   ├── CEF_VERSION / CEF_VARIANT / CEF_CODECS_SHA256  # 版本三件套
 │   ├── Package.swift + Tests/          # 纯逻辑文件的 SwiftPM 单测入口（swift test）
 │   └── ../packages/                    # vendored ELK / Mermaid 包（勿改）
-├── docs/                               # design/ agents/ bugs/ front-end/ learning/ research/ security/ todo/
+├── docs/                               # design/ agents/ bugs/ code-review/ front-end/ learning/ research/ security/ stats/ todo/
 └── .opencode/ .claude/                 # 本地 agent 工作区（已 gitignore，非项目代码）
 ```
 
@@ -86,12 +94,12 @@ POST /api/chat
 ## 数据模型（`server/internal/model/`，按域分组）
 
 - 认证：`User`、`UserToken`
-- 对话：`Conversation`（含 parent_id 子会话、mode `work|plan`）、`Message`（reasoning_content / tool_calls_json / request_json / response_json / Embedding / Status）、`ConversationSummary`、`ConversationPlan` + `PlanStep`、`ContentVersion`
-- 内容：`Bill`、`Note`、`Document`、`DocumentShare`、`MessageShare`、`Reminder`、`Agent`
-- 用户层：`UserMemory`、`UserProfile`、`UserProfileFact`、`UserPrompt`、`ImageAsset`
-- 反思：`ThemeState`、`Mission`、`PendingFinding`、`MailboxItem`、`DelayedTask`、`ScheduledTask`
+- 对话：`Conversation`（含 parent_id 子会话、mode `work|plan`）、`Message`（reasoning_content / tool_calls_json / request_json / response_json / Embedding / Status）、`ConversationSummary`、`ConversationPlan` + `PlanStep`、`ContentVersion`、`Artifact`、`MessageShare`、`DocumentShare`
+- 内容：`Bill`、`Note`（写路径已退役）、`Document`、`DocumentAnnotation` + `DocumentAnnotationReply`、`Reminder`、`Agent`
+- 用户层：`UserMemory`、`UserProfile`、`UserProfileFact`、`ProfileRewriteState`、`UserPrompt`、`ImageAsset`
+- 事件：`Event`（event-threads；与活动埋点 `events.db` 是两套）
 - 向量：`Embedding`、`EmbeddingChunk`、`ConceptEmbedding`
-- 基建：`ToolRegistry`、`SearchUsage`、`LlmCostDetail`、`LlmModelPrice`、`LLMCallIO`
+- 基建：`ToolRegistry`、`SearchUsage`、`LlmCostDetail`、`LlmModelPrice`、`LLMCallIO`、`DelayedTask`、`ScheduledTask`（P4 占位，无消费者）
 
 ## LLM 调用
 
@@ -132,18 +140,22 @@ type Tool interface {
 | `expose_tools` | 唯一常驻的元工具：按函数粒度渐进暴露其他工具 |
 | `bookkeeping` | 记账增改删查 + 分类/月度统计 + 分类/owner 选项 |
 | `datetime` / `calculator` | 当前时间 / 安全表达式求值 |
-| `note` | 笔记 CRUD + 语义检索 + 版本快照/回滚 |
-| `document` | Markdown 文档 CRUD + 标签 + 窗口读（`char_offset`/`char_limit`，大文档回 outline，标题/正文有长度上限；无版本/回滚） |
+| `record_memory` | 记录长期记忆（决定/结论/洞察/偏好/状态/关系），一条一个 topic；日常流水走 `document` |
+| `note` | **旧笔记检索（只读）+ 作废**；写路径已退役，新记录走 `record_memory` |
+| `document` | Markdown 文档 CRUD + 标签 + 窗口读（`char_offset`/`char_limit`，大文档回 outline，标题/正文有长度上限）+ 查看/回复用户划线批注；无版本/回滚 |
+| `image` | 浏览/搜索用户上传的图片（含描述），给文档或 HTML 页面配图 |
+| `html` | 灵阅：生成/改/读/删右栏可打开的 HTML 页面，每页 1–5 个标签 |
+| `event` | 事件管理：查事件全文、关注、改名、删除、合并重复事件 |
 | `agent` | 自定义智能体管理 + 会话绑定 |
 | `unified_search` | **统一检索入口**：语义/关键词搜索，覆盖 memory / note / summary / event / history 五域 |
 | `message_search` | 历史消息按时间范围 / ID / 数量精确查（语义检索走 `unified_search`） |
 | `get_summary` | 对话摘要按时间 / ID 查 |
 | `reminder` | 待办提醒创建/查询/取消/提及标记 |
 | `plan` | 会话执行计划（todo）管理 |
-| `task` | 子任务/子 agent：`web_explore` / `file_explore` / `user_context`，白名单双保险 |
+| `task` | 子任务/子 agent：`web_explore` / `file_explore` / `file_edit` / `user_context`，白名单双保险 |
 | `web` | 联网：`search`（搜索网页，支持 site:/after:/lang: 等语法）+ `fetch`（抓取网页正文，Markdown）。主循环可见（渐进暴露），`web_tools.enabled` 控制，每日额度 `web_tools.daily_limit` |
+| `user_action_log` | 用户行为日志只读（某天总览 / 区间 / 事件 / 资源 / 记忆关联 / 明细）；activity 开启时注册 |
 | `profile` | 画像稳定层只读查询。**HideTool，仅 subAgent 可见**（画像已每轮注入主循环） |
-| `mailbox` | 向信箱投递消息。只注册进**反思注册表**；主循环经 `chat.tool_excludes` 隐藏 |
 
 ## 后台处理流水线
 
@@ -151,25 +163,26 @@ type Tool interface {
 
 | worker | 产物 |
 |--------|------|
-| `memory_worker.go` / `extractor.go` | `UserMemory` 提取 + 向量去重（阈值 `server.memory_dupe_threshold`，默认 0.85）；`server.memory_auto_extract: false` 时跳过，只留主循环 inline `record_memory`（事件拼装照常消费 inline 记忆） |
 | `summary_worker.go` | `ConversationSummary` 增量合并 + embedding + chunk |
+| `memory_worker.go` / `extractor.go` | 记忆抽取 + 向量去重（`server.memory_dupe_threshold`，默认 0.85）；`server.memory_auto_extract: false` 时整个 worker 跳过，只留主循环 inline `record_memory`（复用同一 `record_loop`） |
+| `event_worker.go` / `event_assembler.go` | 等记忆写完，把本 session 新增/变更的记忆归到 `Event` |
 | `profile_worker.go` | `UserProfileFact`（冷启动 / 增量 / 迁移，配额校验重试） |
-| `mission_*.go` | Mission 发现与定期检查，报告投递信箱 |
-| `secretary.go` | 把分析发现转成人性化提醒文案 |
-| `ephemeral_destroyer.go` | 无痕会话销毁（同步软删 + 后台分批物理清理） |
+| `ephemeral_destroyer.go` | 无痕会话销毁（Stage A + cron Stage B） |
+
+另外：`profile_consolidate.go` 每周整合画像；`image_indexer.go` / `image_describer.go` 处理上传图片；`annotation_reply.go` 用 MiniReAct 回批注。`CronRunner` 还负责归档、图片清理、向量逐出、活动埋点 90 天清理和回收站清理。
 
 向量侧：`vector_store.go`（内存 + 余弦）、`warmup.go`（启动时把 embedding 表加载进内存）、`chunk_builder.go`（句级 chunk 双路检索）。
 
 ## 配置
 
 - 加载顺序（`internal/config`）：`conf/config.yaml` → `conf/config.<APP_ENV>.yaml`（非零值覆盖）→ `${VAR}` 展开 → 校验
-- 环境 ↔ DB：**dev = MySQL**、**prod = MySQL**、**仅 test = SQLite**（`server/data/xhan_helper.db`）。`db` 配置在 base `config.yaml`，`APP_ENV` 只切换覆盖文件
+- 环境 ↔ DB：**dev / prod = MySQL**、**local / test = SQLite**（local 在 Application Support，test 在 `server/data/xhan_helper.db`）。`db` 配置在 base `config.yaml`，`APP_ENV` 只切换覆盖文件
 - **本地版 SQLite 数据根（危险区，务必分清）**：
   - `~/Library/Application Support/xhanHelper/xhan_helper.db` = **prod 库**（`make local` / `APP_ENV=local`）。**这是真实数据，绝对禁止在里面测试、写脏数据、跑清洗/迁移等破坏性操作。**
-  - `~/Library/Application Support/xhanHelper-dev/xhan_helper.db` = **dev 沙盒库**（`make local-dev` / `APP_ENV=local.dev`，端口 18924）。测试、试验、清洗演练用这个。
+  - `~/Library/Application Support/xhanHelper-dev/xhan_helper.db` = **dev 沙盒库**（`APP_ENV=local.dev`，端口 18924）。**`make local-dev` 已于 2026-11-27 暂停维护**；测试/清洗统一走 `make dev-full` 的 dev MySQL。
   - 判据：**路径里带 `-dev` 的才是 dev**。不确定时先 `sqlite3 -readonly <db> "SELECT count(*) FROM user_memories"` 只读确认，绝不写 prod。
-- 敏感变量：`LLM_API_KEY`、`EMBEDDING_API_KEY`、`XHAN_HELPER_DB_PASSWORD`、`ALLOWED_USER`、`XHAN_HELPER_ADMIN`。本地放 `server/.env`（已 gitignore，`make dev` 会加载）
-- 顶层 key：`server`（端口/注册开关/后台任务总开关/admin_users）、`db`、`llm`（含 `verification`/`debug_json`）、`llm_bg`、`embedding`、`reflection`、`retrieval`（含 `resource_zone` 预算与配额）、`chat`（窗口/摘要/tool_excludes/image_replay）、`subagent`、`web_tools`、`storage`、`share`、`archive`、`snowflake`、`global_default_role`
+- 敏感变量：`LLM_API_KEY`、`EMBEDDING_API_KEY`、`XHAN_HELPER_DB_PASSWORD`、`ALLOWED_USER`、`XHAN_HELPER_ADMIN`、`DOUBAO_VOICE_API_KEY`、`LLM_BG_API_KEY`、`XHAN_LOCAL_TOKEN`。本地放 `server/.env`（已 gitignore，`make dev` 会加载）
+- 顶层 key：`server`（端口/注册开关/后台任务总开关/admin_users/本地单用户 `local_*`）、`db`、`llm`（含 `verification`/`debug_json`）、`llm_bg`、`embedding`、`snowflake`、`chat`（窗口/摘要/tool_excludes/image_replay）、`archive`、`vector`、`activity`、`storage`、`backup`、`web_tools`、`subagent`、`retrieval`（含 `resource_zone` 预算与配额）、`event_assembly`、`voice`、`global_default_role`
 - 后台任务总开关 `server.disable_background_tasks`，关闭后不启 `CronRunner`、不跑 profile 迁移、`onChatEnd` 短路
 
 ## 常用命令
@@ -178,6 +191,8 @@ type Tool interface {
 cd server
 make dev            # 启动开发服务器（dev → MySQL）
 make dev-full       # 后端 + 前端 dev server（:8080 / :5173）
+make local          # 本地版（local → SQLite @ Application Support；跑真实数据，勿测试）
+make local-build    # 编译本地版 app 二进制（内嵌 front-end/dist）
 make build          # 当前系统编译
 make build-linux    # 交叉编译 Linux amd64
 make build-frontend # 构建前端静态文件
@@ -194,7 +209,7 @@ python3 scripts/dev-stats.py --selftest                      # 解析器自检
 **`make test` 已停用**（`Makefile` 里整段注释，help 文本是旧的）。改动验收按影响面选：
 
 - 影响主链路（聊天 / 工具调用 / SSE / DB 写入）：`go build ./... && go test ./...` 全绿 + 新增针对性单测 + 真机跑一次聊天
-- 只影响后台低危任务（记忆 / 摘要 / 反思等）：`go build ./... && go test ./...` + 改前端则 `vite build` + 真机跑一次聊天并检查日志无 `[post_chat_group]` 等报错
+- 只影响后台低危任务（记忆 / 摘要 / 事件拼装 / 画像整合等）：`go build ./... && go test ./...` + 改前端则 `vite build` + 真机跑一次聊天并检查日志无 `[post_chat_group]` 等报错
 - 所有改动：若触及 `docs/design/<feature>/` 描述的行为，同步该文档（含在文档尾部追加「后续变更」）
 
 ## API（按模块，实现见对应文件）
@@ -202,20 +217,20 @@ python3 scripts/dev-stats.py --selftest                      # 解析器自检
 | 模块 | 实现文件 | 内容 |
 |------|----------|------|
 | 认证 | `controller/router.go` | `/api/auth/*`（register/login/refresh/logout/change-password） |
-| 对话 | `controller/chat.go` `conversations.go` `chat_stop.go` | `/api/chat`（SSE）、`/api/chat/stop`、`/api/chat/tool-result`、会话 CRUD / messages / messages-v2 / mode / plans / usage / restore / share-messages |
-| 账单 / 笔记 / 记忆 / 摘要 | `bills.go` `notes.go` `memory.go` `summary.go` | 列表/统计/导出导入、批量增删、摘要按 id 取消息 |
-| 事件（只读） | `event.go` | `/api/event-threads` 列表与详情（写操作走聊天里的 `event` 工具） |
-| 智能体 / 工具 / Prompt | `agents.go` `tools.go` `prompts.go` | CRUD + `agents-for-input-bar` + prompt 版本回滚 |
-| 文档 / 图片 / 提醒 | `documents.go` `images.go` `reminders.go` | 文档 CRUD + tags + 分享；图片上传/读取；提醒 ack/cancel |
-| 信箱 / Mission | `admin_extra_routes.go` | mailbox 读/归档/发起对话、missions |
-| 公开（无认证） | `router.go` | `/api/share/:token`、`/api/share/messages/:token`、`/images/:file`（仅 public） |
+| 对话 | `controller/chat.go` `conversations.go` `chat_stop.go` `chat_stream.go` | `/api/chat`（SSE）、`/api/chat/stream`（SSE 续传）、`/api/chat/stop`、`/api/chat/tool-result`、会话 CRUD / messages / messages-v2 / mode / plans / usage / restore / share-messages |
+| 账单 / 笔记 / 记忆 / 摘要 | `bills.go` `note.go` `memory.go` `summary.go` | 列表/统计/导出导入、批量增删、摘要按 id 取消息；笔记写路径已退役，记忆评分在 `memory.go` |
+| 事件 / 活动埋点 | `event.go` `events.go` | `/api/event-threads` 列表与详情（写操作走聊天里的 `event` 工具）；`/api/events/batch` 客户端活动埋点上传 |
+| 智能体 / 工具 / Prompt | `agent.go` `tool_controller.go` `prompt.go` | CRUD + `agents-for-input-bar` + prompt 版本回滚 |
+| 文档 / 批注 / 图片 / 提醒 | `document.go` `annotation.go` `image.go` `reminders.go` | 文档 CRUD/tags/trash/share；划线批注/回复/重定位；图片上传/读取；提醒 ack/cancel |
+| 产物 / 语音 / 本地备份 | `artifact.go` `voice.go` `local_backup.go` | HTML 产物（灵阅）列表/读取/分享；语音 config/asr/tts；`/api/local/backup`（仅 local） |
+| 公开（无认证） | `router.go` | `/api/share/:token`、`/api/share/messages/:token`、`/api/share/artifacts/:token`、`/images/:file`（仅 public） |
 | Admin | `admin_extra_routes.go` `eval_routes.go` `cost.go` `llm_io_admin.go` `subagent_admin.go` | health、users、message debug、resource-lookup、replay、message-traces、`eval/*`、`cost/*`、`llm-io`、`subagents` |
 
 ## 分支约定
 
 **唯一长期主干 `main`**，本地版与云端同处一条主干：
 
-- 本地版（Mac + SQLite，双击 app 启动）与云端（阿里云 + MySQL，前端由 nginx 独立托管）由 `APP_ENV` + `conf/` 区分，**同一条 `main` 同时服务两种形态**；云端靠 `config.prod.yaml` 显式关掉本机专属能力（如 `activity.enabled: false`）。本地部署见 `docs/design/local-sqlite/`。
+- 本地版（Mac + SQLite，双击 app 启动）与云端（阿里云 + MySQL，前端由 nginx 独立托管）由 `APP_ENV` + `conf/` 区分，**同一条 `main` 同时服务两种形态**；云端靠 `config.prod.yaml` 覆盖（如 `registration_enabled: false`、`memory_auto_extract: false`；`activity` / `voice` 在云端是开启的），本地版由 Go 内嵌托管前端。本地部署见 `docs/design/local-sqlite/`。
 - **`local-main` 已取消**（历史分支归档为 tag `archive/local-main`）。
 - 功能分支从 `main` 切，命名 `feat/*` / `fix/*` / `refactor/*`（不再用 `local/` 前缀）；完成后并回 `main`。
 
@@ -308,7 +323,7 @@ python3 scripts/dev-stats.py --selftest                      # 解析器自检
 | userText | `#2A7F58` | `#90D4A8` | | bubbleTool | `#E8E4EF` | `#2E2B36` |
 
 - **不要自造色相**：淡色/描边一律 `color-mix(in srgb, assistantText N%, transparent)`，能落 token 就别写新 hex
-- **表面语言**：窗口底是**固定照片底图**（`AppBackdrop`，照片重度模糊成色块 + 40% 遮罩 + 中性白霜 `frost`，本身即不透明玻璃观感），与桌面/其他 app 无关（`GlassWindowModifier.swift` + `AppBackdrop.swift` + `BackgroundPhotoStore.swift`，见 `docs/design/mac-apps/window-background-photos.md`）。**整窗不再压 `.regularMaterial`**——非不透明窗 + 右侧 `WKWebView` 共存时，逐键重合成会让 material 偶发画成灰色兜底、在中栏透明区形成灰闪（`docs/bugs/030`）；原材质兼有的"提亮"改用 `AppBackdrop.frost` 补偿。**底图只能挂在 WindowGroup 根这一处**，绝不许任何列/列表再自铺底层色（曾把色块挂中间列 → 标题栏只盖一半）。内容区=中栏一张**描边 + 白霜提亮底**（`Color.white` 6%，别用 `assistantText` 压暗）+ **只在卡片外的投影**（`CardElevationShadow`，浅色黑 / 深色白）的完整卡片（上边停在窗口内 6pt、向上溢出包住顶栏，见 `docs/design/mac-card-top-wrap/design.md`）、右栏**无描边**直接坐底图；`CardBackground.swift` 的 material 卡片现仅用于部分面板，深色卡片靠**白阴影 + 白 0.5pt 描边**浮起，不是黑阴影
+- **表面语言**：窗口底是**固定照片底图**（`AppBackdrop`，照片重度模糊成色块 + 40% 遮罩 + 中性白霜 `frost`，本身即不透明玻璃观感），与桌面/其他 app 无关（`GlassWindowModifier.swift` + `AppBackdrop.swift` + `BackgroundPhotoStore.swift`，见 `docs/design/mac-apps/window-background-photos.md`）。**整窗不再压 `.regularMaterial`**——非不透明窗 + 右侧 WebView（CEF 浏览器 / WK 文档）共存时，逐键重合成会让 material 偶发画成灰色兜底、在中栏透明区形成灰闪（`docs/bugs/030`）；原材质兼有的"提亮"改用 `AppBackdrop.frost` 补偿。**底图只能挂在 WindowGroup 根这一处**，绝不许任何列/列表再自铺底层色（曾把色块挂中间列 → 标题栏只盖一半）。内容区=中栏一张**描边 + 白霜提亮底**（`Color.white` 6%，别用 `assistantText` 压暗）+ **只在卡片外的投影**（`CardElevationShadow`，浅色黑 / 深色白）的完整卡片（上边停在窗口内 6pt、向上溢出包住顶栏，见 `docs/design/mac-card-top-wrap/design.md`）、右栏**无描边**直接坐底图；`CardBackground.swift` 的 material 卡片现仅用于部分面板，深色卡片靠**白阴影 + 白 0.5pt 描边**浮起，不是黑阴影
 - 暖色渐变 + 光晕（`GlassBackground.swift`）**只有 iOS 用**；macOS 的 `GlassBackground` 已改为复用 `AppBackdrop`（照片底图）。文档正文页（`DocumentFullView`）在 macOS 上铺一层 `.regularMaterial` 当"纸"底（正文 WKWebView 全透明，不铺会直接压在照片上、影响可读性）；底图只透到页面四周
 - 正文基线：`FontSizeManager.baseSize=17`，正文 `scaledSize × 1.18`；字体栈 `-apple-system, "PingFang SC"`；列宽 728px
 - **正文换 WKWebView 时必须全透明**（`isOpaque=false` + `backgroundColor=.clear` + HTML body 不铺不透明底色），否则糊掉卡片材质
@@ -390,8 +405,9 @@ python3 scripts/dev-stats.py --selftest                      # 解析器自检
 ## 已知过时/废弃（不要照着做）
 
 - `server/Makefile` 的 `build-topic-fix` / `build-backfill` / `build-rebuild` 指向的 `cmd/` 子目录已不存在
-- `tool.DynamicToolLoader` 接口是死代码（无实现无调用）；"每 30s 从 DB 加载动态工具 + sidecar 转发"不成立。**服务端 MCP 已于 2026-11-15 整体移除**（`server/internal/mcp/`、`config.mcp`、`MCPServerRecord`、`ToolData`）；MCP 只存在于 Mac 客户端（`client/xHelper/Shared/MCP/`，见 `docs/design/mac-apps/client-side-mcp.md`）
+- `tool.DynamicToolLoader` 接口是死代码（无实现无调用）；"每 30s 从 DB 加载动态工具 + sidecar 转发"不成立。**服务端 MCP 已于 2026-11-15 整体移除**（`server/internal/mcp/`、`config.mcp`、`MCPServerRecord`、`ToolData`）；MCP 只存在于 Mac 客户端（`client/xHelper/xHelper/Shared/MCP/`，见 `docs/design/mac-apps/client-side-mcp.md`）。`server.sidecar_url` 是残留配置，无消费者。
 - `docs/agents/*.md`、`docs/backend-reference.md` 是历史脚手架（引用的 `CONTEXT-MAP.md`、`docs/adr/`、`/api/devices/register` 都不存在）
 - **主题/状态子系统已于 2026-11-05 整体删除**（`agent/theme_*.go`、`agent/state_*.go`、`service/theme_state_repo.go`、`model/theme_state.go`、`reflection` 配置段）。历史设计文档（`docs/design/phase-6/`、`phase-13/`、`phase-15/`）只作考古，别再照着接线。存量库的 `theme_states` / theme 向量可用 `cmd/entity-gc --purge-legacy-themes --write` 清理
+- **信箱 / Mission / 死投递管道已于 2026-09-22 下线**（`agent/mission_*.go`、`agent/secretary.go`、`tool/mailbox`、`MailboxItem` / `Mission` / `PendingFinding` 模型与 `missions` 路由）；历史设计文档只作考古。
 - 根 `scripts/*.sh` 是 device-token 时代脚本，已不适用；服务端脚本在 `server/scripts/`。**例外**：根 `scripts/dev-stats.py` 是仓库级统计工具（见「常用命令」），不是遗留脚本
 - **CEF 官方包不再是默认**（不含 H.264/AAC/HEVC）；`scripts/fetch-cef.sh` 只认 `CEF_VARIANT=codecs`，升级前必须确认新版本有 codec 发布。视频白名单默认关闭（`videoWhitelistEnabled = false`），不要再按「视频站始终走 WK」排查

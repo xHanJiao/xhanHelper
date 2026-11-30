@@ -51,7 +51,7 @@ const (
 	cspContent = "default-src 'none'; img-src data: blob: image:; font-src data:; style-src 'unsafe-inline'"
 )
 
-// ProcessKeepingImageRefs — 校验 + 清洗 + 注入 CSP，保留 `image:<id>` 引用，返回去重后的 id（按出现顺序）。
+// ProcessKeepingImageRefs — 校验 + 清洗 + 注入 charset/CSP，保留 `image:<id>` 引用，返回去重后的 id（按出现顺序）。
 //
 // 顺序有意固定：先把 CSS 背景图引用挡掉（cleanCSS 会静默换成 none），再清洗，
 // **清洗完才采集**——被 dropTags 删掉的节点、被剥掉 src 的 img 不计入引用，
@@ -75,13 +75,22 @@ func ProcessKeepingImageRefs(raw string) (string, []string, error) {
 	}
 
 	head := ensureHead(doc)
-	// CSP 注入到 head 最前面（版本是服务端契约，和渲染期基线互不影响）。
-	head.InsertBefore(textNode("\n"), head.FirstChild)
-	head.InsertBefore(&html.Node{Type: html.ElementNode, Data: "meta", Attr: []html.Attribute{
-		{Key: "http-equiv", Val: "Content-Security-Policy"},
-		{Key: "content", Val: cspContent},
-	}}, head.FirstChild)
-	head.InsertBefore(textNode("\n"), head.FirstChild)
+	// 注入到 head 最前面（版本是服务端契约，和渲染期基线互不影响）。
+	// charset 必须打头：页面被下载成文件后没有 HTTP 头，浏览器只能靠它定编码，
+	// 缺了就会把 UTF-8 中文按西文猜成乱码。
+	anchor := head.FirstChild
+	for _, n := range []*html.Node{
+		textNode("\n"),
+		{Type: html.ElementNode, Data: "meta", Attr: []html.Attribute{{Key: "charset", Val: "utf-8"}}},
+		textNode("\n"),
+		{Type: html.ElementNode, Data: "meta", Attr: []html.Attribute{
+			{Key: "http-equiv", Val: "Content-Security-Policy"},
+			{Key: "content", Val: cspContent},
+		}},
+		textNode("\n"),
+	} {
+		head.InsertBefore(n, anchor)
+	}
 
 	out, err := renderPage(doc)
 	if err != nil {

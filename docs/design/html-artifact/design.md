@@ -764,3 +764,8 @@ Vue 侧也会收到 `artifacts` 字段，v1 最低要求是**不炸 + 能看**�
   - 老页面零迁移：没有 `source_html` 的仍是内联副本；有原文的用 `cmd/artifact-image-refs` 回填引用（默认 dry-run）。
   - 发布顺序：**先发客户端 / 前端，再发服务端**（旧 App 没有 scheme handler、旧 Web 不换 objectURL，新页面会裂图）。
   - 影响文件：`server/internal/{model/image_ref.go,service/image_ref_repo.go,service/image_asset_repo.go,controller/artifact.go,controller/image.go,tool/html_artifact.go,util/htmlsanitize/sanitize.go,agent/cron_runner.go,cmd/artifact-image-refs/main.go}`、`client/.../Services/{ArtifactImageService.swift,APIClient.swift,ArtifactOpenCoordinator.swift}`、`client/.../Views/HTMLArtifactView.swift`、`front-end/src/views/ArtifactDetailView.vue`；详见 `docs/design/image-refs/design.md`。
+- **2026-11-30 · 下载的 HTML 补 charset（中文乱码）**
+  - 起因：下载的 `.html` 在 Quick Look 里中文全是 `å...æŠŠ`——清洗器删掉了所有 `<meta>`（只回填 CSP），落盘虽是 UTF-8 字节但没有编码声明，Quick Look 按 MacRoman 解。App 右栏正常是因为走 `loadHTMLString`，编码来自 HTTP 头。
+  - 决定：`ProcessKeepingImageRefs` 在 head 最前注入 `<meta charset="utf-8">`（排在 CSP 之前、前 1024 字节内）；客户端 `injectingBaseline` 同步注入同一 meta（覆盖老页面、下载与 PDF）；Web blob 显式声明 `text/html;charset=utf-8`。
+  - 已下载的旧文件不会自动修好，重新下载即可；老页面在客户端重编后下载也正常。
+  - 影响文件：`server/internal/util/htmlsanitize/sanitize.go`（+单测断言 position）、`client/.../Views/HTMLArtifactView.swift`、`front-end/src/views/ArtifactDetailView.vue`。

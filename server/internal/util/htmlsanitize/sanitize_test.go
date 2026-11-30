@@ -18,6 +18,19 @@ func TestProcessInjectsCSPWithoutBaseline(t *testing.T) {
 	if !strings.Contains(out, "Content-Security-Policy") {
 		t.Fatal("缺 CSP meta")
 	}
+	// 页面会被下载成文件，没有 HTTP 头时只能靠这个 meta 定编码；且必须在 prescan 的
+	// 前 1024 字节内、排在 CSP 之前。
+	charsetAt := strings.Index(out, `charset="utf-8"`)
+	cspAt := strings.Index(out, "Content-Security-Policy")
+	if charsetAt < 0 {
+		t.Fatal("缺 charset meta（下载后中文会乱码）")
+	}
+	if charsetAt >= 1024 {
+		t.Fatalf("charset meta 不在前 1024 字节内：%d", charsetAt)
+	}
+	if charsetAt > cspAt {
+		t.Fatal("charset meta 应在 CSP 之前")
+	}
 	// 基线是渲染期的事（客户端注入），存进库就没法随版本更新了
 	if strings.Contains(out, "-webkit-font-smoothing") || strings.Contains(out, "min(760px,100%)") {
 		t.Fatal("版式基线不应写进存储的 HTML")
@@ -183,6 +196,10 @@ func TestRenderImageRefs(t *testing.T) {
 		if !strings.Contains(out, src) {
 			t.Fatalf("CSP 应包含 %s: %s", src, out)
 		}
+	}
+	// 分享页是重新解析 + 序列化的，charset 必须活着到浏览器（否则下载/预览又乱码）
+	if !strings.Contains(out, `charset="utf-8"`) {
+		t.Fatal("分享页丢了 charset meta")
 	}
 }
 

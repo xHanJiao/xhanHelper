@@ -122,7 +122,7 @@ type ImageRef struct {
 1. 新页面的 `html` 列无 `data:image/`，正文含 `image:<id>`；`image_refs` 有对应行。
 2. App 首次打开文字先出、图并行补；Web 先并行拉图再渲染（blob 文档限制），总耗时优于整页 base64。
 3. 匿名窗口打开分享链接有图；撤销分享后 404。
-4. 下载 HTML / 导出 PDF 有图（离线打开也有）。
+4. 下载 HTML / 导出 PDF 有图（离线打开也有），且中文不乱码（2026-11-30 补 charset，见 `../html-artifact/design.md` 后续变更）。
 5. 被页面引用的图手动删除 → 409；删页面后再删 → 成功。
 6. 老页面照旧能开（慢，但内容与图都在）。
 

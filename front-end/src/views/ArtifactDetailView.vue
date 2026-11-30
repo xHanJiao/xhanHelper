@@ -31,7 +31,8 @@ function setFrame(markup, imageURLs = []) {
   clearFrame()
   imageObjectURLs.push(...imageURLs)
   if (!markup) return
-  frameUrl = URL.createObjectURL(new Blob([markup], { type: 'text/html' }))
+  // 老页面入库时没有 <meta charset>，blob 头显式声明编码，别让浏览器按西文猜
+  frameUrl = URL.createObjectURL(new Blob([markup], { type: 'text/html;charset=utf-8' }))
   frameSrc.value = frameUrl
 }
 

@@ -3,6 +3,7 @@ package service
 import (
 	"fmt"
 	"log"
+	"time"
 
 	"gorm.io/driver/mysql"
 	"gorm.io/driver/sqlite"
@@ -24,6 +25,17 @@ func NewDB(cfg config.DBConfig) *gorm.DB {
 	db, err := gorm.Open(dialector, &gorm.Config{})
 	if err != nil {
 		log.Fatal("failed to connect database:", err)
+	}
+	// 单实例 + 后台 worker：限制连接数，避免占满 MySQL 的 max_connections。
+	// SQLite 是本地单文件，不设池上限。
+	if cfg.Driver != "sqlite" {
+		sqlDB, err := db.DB()
+		if err != nil {
+			log.Fatal("failed to get sql db:", err)
+		}
+		sqlDB.SetMaxOpenConns(20)
+		sqlDB.SetMaxIdleConns(10)
+		sqlDB.SetConnMaxLifetime(30 * time.Minute)
 	}
 	return db
 }

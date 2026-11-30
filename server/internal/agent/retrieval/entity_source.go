@@ -296,7 +296,11 @@ func (s *EntitySource[T]) Warmup(ctx context.Context, embedder *llm.Embedder) {
 			ids[i] = e.GetID()
 		}
 
-		existingChunks, _ := s.chunkRepo.BatchGetByParentIDs(ctx, s.entityType, ids)
+		existingChunks, chunkErr := s.chunkRepo.BatchGetByParentIDs(ctx, s.entityType, ids)
+		if chunkErr != nil {
+			// 查询失败不能当成「没有 chunk」，否则会给已有 chunk 的实体重复建一份。
+			log.Printf("[vector] %s warmup: batch get chunks error (skip chunk backfill for this page): %v", s.name, chunkErr)
+		}
 		hasChunks := make(map[string]bool)
 		for _, c := range existingChunks {
 			hasChunks[c.ParentID] = true
@@ -322,7 +326,7 @@ func (s *EntitySource[T]) Warmup(ctx context.Context, embedder *llm.Embedder) {
 				embedded++
 			}
 
-			if !hasChunks[e.GetID()] && s.chunkBuilder != nil {
+			if chunkErr == nil && !hasChunks[e.GetID()] && s.chunkBuilder != nil {
 				if cnt, err := s.chunkBuilder.BuildChunks(ctx, e.GetUserID(), s.entityType, e.GetID(), e.GetContent(), map[string]string{"topic": e.GetTopic()}); err != nil {
 					log.Printf("[vector] %s warmup: chunk build %.8s error: %v", s.name, e.GetID()[:8], err)
 				} else if cnt > 0 {

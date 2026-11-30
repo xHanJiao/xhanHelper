@@ -163,6 +163,11 @@ func TestAckReminder_RepeatTapIsIdempotent(t *testing.T) {
 	first := ackReminder(t, h, "r1")
 	second := ackReminder(t, h, "r1")
 
+	var firstAcked model.Reminder
+	if err := db.Where("id = ?", "r1").First(&firstAcked).Error; err != nil {
+		t.Fatalf("query reminder after first ack: %v", err)
+	}
+
 	if second["conversation_id"] != "c-src" {
 		t.Errorf("重复点也要能跳回来源会话，got %v", second["conversation_id"])
 	}
@@ -181,7 +186,8 @@ func TestAckReminder_RepeatTapIsIdempotent(t *testing.T) {
 	if err := db.Where("id = ?", "r1").First(&rem).Error; err != nil {
 		t.Fatalf("query reminder: %v", err)
 	}
-	if rem.AcknowledgedAt.Unix() != ackedAtUnix(t, first) {
+	// 比库里的值：首次响应取的是 handler 的 now，可能比落库时间晚几微秒，跨秒时会误判。
+	if rem.AcknowledgedAt.Unix() != firstAcked.AcknowledgedAt.Unix() {
 		t.Errorf("重复点不该刷新 acknowledged_at")
 	}
 }

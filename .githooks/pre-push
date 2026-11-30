@@ -1,0 +1,6 @@
+#!/bin/sh
+# pre-push：本地硬门禁。GitHub Actions 只是信号，这里挂了就推不出去。
+set -eu
+ROOT=$(git rev-parse --show-toplevel)
+make -C "$ROOT/server" ci
+make -C "$ROOT/server" ci-frontend

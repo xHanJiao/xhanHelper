@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -69,6 +70,44 @@ func TestRequestLoggerKeepsTextBody(t *testing.T) {
 	}
 	if handlerBody != payload {
 		t.Fatalf("handler 读到的请求体被破坏: %q", handlerBody)
+	}
+}
+
+// 聊天正文可能含隐私，日志只记长度；handler 仍能读到完整内容
+func TestRequestLoggerChatBodyOnlyLength(t *testing.T) {
+	const payload = `{"message":"这是用户的私密对话"}`
+	for _, path := range []string{"/api/chat", "/api/chat/tool-result"} {
+		got, handlerBody := runLoggerAt(t, path, "application/json", payload)
+		if strings.Contains(got, "私密对话") {
+			t.Fatalf("%s 对话内容泄漏进日志: %q", path, got)
+		}
+		if !strings.Contains(got, fmt.Sprintf("<body %d bytes>", len(payload))) {
+			t.Fatalf("%s 未按长度记录请求体: %q", path, got)
+		}
+		if handlerBody != payload {
+			t.Fatalf("%s handler 读到的请求体被破坏: %q", path, handlerBody)
+		}
+	}
+}
+
+// 每个请求都要有 X-Request-ID，并出现在访问日志里
+func TestRequestLoggerSetsRequestID(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	var buf bytes.Buffer
+	r := gin.New()
+	r.Use(RequestLogger(log.New(&buf, "", 0)))
+	r.GET("/ok", func(c *gin.Context) { c.Status(http.StatusOK) })
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/ok", nil))
+
+	rid := w.Header().Get("X-Request-ID")
+	if rid == "" {
+		t.Fatal("响应缺少 X-Request-ID")
+	}
+	if !strings.Contains(buf.String(), "rid="+rid) {
+		t.Fatalf("日志缺少 X-Request-ID: %q", buf.String())
 	}
 }
 

@@ -50,7 +50,9 @@ func (s *HistorySource) Warmup(ctx context.Context, embedder *llm.Embedder) {
 			embeddings, err = s.embeddingRepo.ListByTypeSince(ctx, model.EntityTypeMessage, since, pageSize, offset)
 		}
 		if err != nil {
-			log.Fatalf("[vector] history warmup: list embeddings error: %v", err)
+			// 历史向量是增强项，不是启动依赖；查询失败只降级为空，不能拖垮整个服务。
+			log.Printf("[vector] history warmup: list embeddings error (skip history vectors): %v", err)
+			break
 		}
 		if len(embeddings) == 0 {
 			break

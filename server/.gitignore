@@ -7,6 +7,12 @@ data/*.db
 *.swp
 logs/
 
+# systemd 生产环境变量（含密钥）
+.env.prod
+
+# 数据库 dump（含真实数据）
+mysqldumps/
+
 
 .claude/worktrees
 data/

@@ -1,7 +1,7 @@
 # 图片引用（image_refs）· 灵阅先行的图片寿命与读路
 
 > 状态：**已实现，待验收**（2026-11-29）
-> 范围：灵阅（HTML 产物）+ 图床清理/删图；**文档接入不在本轮**（`source=doc` 永久豁免保持不动）。
+> 范围：灵阅（HTML 产物）+ 图床清理/删图；文档接入已由 `../document-image-refs/design.md` 补齐（2026-11-30）。
 > 关联：`../html-artifact/design.md`（正文/分享/导出契约）、`../multimodal-images.md`（图床与图片寿命）、
 > `../document-images.md`、`../document-user-images/design.md`（以后接 `image_refs` 的落点）。
 >
@@ -137,7 +137,7 @@ type ImageRef struct {
 
 ## 十、非目标
 
-- 文档接入 `image_refs`、文档回填、删除 `source=doc` 豁免。
+- ~~文档接入 `image_refs`、文档回填、删除 `source=doc` 豁免~~ → 2026-11-30 已补，见 `../document-image-refs/design.md`。
 - 消息分享里的图片鉴权（既有缺口）。
 - 公开图片链接 / 图片反向引用 UI。
 - 灵阅 JS 相关改动。
@@ -151,3 +151,9 @@ type ImageRef struct {
 | Web 的 blob iframe 里 `blob:` 图 | `blob:` 是标准 img-src 源；前端构建通过，真浏览器验收时确认 |
 | 回填把错误 id 写进 refs | 只从 `source_html` 提取；`Prune` 会删掉图片不存在的 ref |
 | 回滚后新页面图片不显示 | 发布前记录受影响页面数；必要时重新生成 |
+
+---
+
+## 后续变更
+
+- **2026-11-30**：文档接入 `image_refs`（`ImageOwnerDocument`），文档保存时 `Sync`、硬删事务内解绑、`Prune` 补文档 owner 子句（回收站不算 owner 缺失）；删除清理里的 `source=doc` 豁免；新增 `cmd/document-image-refs` 回填（含回收站）。发布顺序 A → 回填 → B 见 `../document-image-refs/design.md`。影响文件：`server/internal/model/image_ref.go`、`server/internal/tool/document*.go`、`server/internal/service/{document,image_asset,image_ref}_repo.go`、`server/cmd/document-image-refs/main.go`。

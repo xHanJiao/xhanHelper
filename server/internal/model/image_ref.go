@@ -2,8 +2,12 @@ package model
 
 import "time"
 
-// ImageOwnerArtifact — 灵阅页面（HTML 产物）。文档以后接进来时加 ImageOwnerDocument。
-const ImageOwnerArtifact = "artifact"
+// ImageOwnerArtifact — 灵阅页面（HTML 产物）。
+// ImageOwnerDocument — 文档（含回收站；硬删才解绑）。
+const (
+	ImageOwnerArtifact = "artifact"
+	ImageOwnerDocument = "document"
+)
 
 // ImageRef — 图片被哪个作品引用（pin）。存在一行 = 该图在 owner 存活期间不参与 TTL 清理。
 //

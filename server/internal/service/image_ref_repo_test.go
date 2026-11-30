@@ -17,7 +17,7 @@ func setupImageRefRepo(t *testing.T) (*ImageRefRepo, *gorm.DB, func()) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	if err := db.AutoMigrate(&model.Artifact{}, &model.ImageAsset{}, &model.ImageRef{}); err != nil {
+	if err := db.AutoMigrate(&model.Artifact{}, &model.Document{}, &model.ImageAsset{}, &model.ImageRef{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	cleanup := func() {
@@ -154,6 +154,56 @@ func TestImageRefPrune(t *testing.T) {
 	}
 	if has, _ := repo.HasRef(ctx, "i2"); has {
 		t.Fatal("已删页面的引用应清掉")
+	}
+}
+
+func TestImageRefPruneKeepsTrashDocuments(t *testing.T) {
+	repo, db, cleanup := setupImageRefRepo(t)
+	defer cleanup()
+	ctx := context.Background()
+
+	for _, id := range []string{"i1", "i2", "i3"} {
+		seedAsset(t, db, id)
+	}
+	docs := []model.Document{
+		{ID: "d1", UserID: "u1", Title: "t", Content: "c"},
+		{ID: "d2", UserID: "u1", Title: "t", Content: "c", Status: model.DocumentStatusDeleted},
+	}
+	if err := db.Create(&docs).Error; err != nil {
+		t.Fatalf("seed documents: %v", err)
+	}
+	for owner, image := range map[string]string{"d1": "i1", "d2": "i2", "gone": "i3"} {
+		if err := repo.Sync(ctx, model.ImageOwnerDocument, owner, []string{image}); err != nil {
+			t.Fatalf("sync %s: %v", owner, err)
+		}
+	}
+
+	stats, err := repo.Prune(ctx)
+	if err != nil {
+		t.Fatalf("prune: %v", err)
+	}
+	if stats.MissingOwners != 1 {
+		t.Fatalf("只应清掉 owner 不存在的 1 条，实际 %+v", stats)
+	}
+	if has, _ := repo.HasRef(ctx, "i1"); !has {
+		t.Fatal("存活文档的引用应保留")
+	}
+	if has, _ := repo.HasRef(ctx, "i2"); !has {
+		t.Fatal("回收站文档的引用应保留（还能恢复）")
+	}
+	if has, _ := repo.HasRef(ctx, "i3"); has {
+		t.Fatal("文档已不存在的引用应清掉")
+	}
+
+	// 硬删回收站文档后，下一轮对账才解绑
+	if err := db.Delete(&model.Document{ID: "d2"}).Error; err != nil {
+		t.Fatalf("hard delete: %v", err)
+	}
+	if _, err := repo.Prune(ctx); err != nil {
+		t.Fatalf("prune again: %v", err)
+	}
+	if has, _ := repo.HasRef(ctx, "i2"); has {
+		t.Fatal("硬删文档后引用应清掉")
 	}
 }
 

@@ -100,14 +100,23 @@ func (r *ImageRefRepo) Prune(ctx context.Context) (ImageRefPruneStats, error) {
 	}
 	stats.MissingImages = res.RowsAffected
 
-	// 目前只有 artifact 一种 owner；加文档时在这里补一条。
+	// 灵阅软删即终态，引用随之清掉。
 	res = r.db.WithContext(ctx).
 		Where("owner_type = ? AND owner_id NOT IN (SELECT id FROM artifacts WHERE deleted_at IS NULL)", model.ImageOwnerArtifact).
 		Delete(&model.ImageRef{})
 	if res.Error != nil {
 		return stats, fmt.Errorf("prune refs with missing owner: %w", res.Error)
 	}
-	stats.MissingOwners = res.RowsAffected
+	stats.MissingOwners += res.RowsAffected
+
+	// 文档有回收站：软删（status=1）仍是 owner，图必须留着等恢复，所以这里不筛 status。
+	res = r.db.WithContext(ctx).
+		Where("owner_type = ? AND owner_id NOT IN (SELECT id FROM documents)", model.ImageOwnerDocument).
+		Delete(&model.ImageRef{})
+	if res.Error != nil {
+		return stats, fmt.Errorf("prune refs with missing document: %w", res.Error)
+	}
+	stats.MissingOwners += res.RowsAffected
 	return stats, nil
 }
 

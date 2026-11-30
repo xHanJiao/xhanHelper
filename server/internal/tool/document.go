@@ -193,12 +193,14 @@ type DocumentTool struct {
 	annoRepo  *service.DocumentAnnotationRepo
 	replyRepo *service.DocumentAnnotationReplyRepo
 	imageRepo *service.ImageAssetRepo
+	// refs 记录文档对图片的引用（image_refs），决定图片在文档存活期间不被清理。
+	refs *service.ImageRefRepo
 	// mu 按文档 ID 串行化「读快照→局部替换→整列写回」，避免并发 update 互相覆盖。
 	mu keyedMutex
 }
 
-func NewDocumentTool(docRepo *service.DocumentRepo, annoRepo *service.DocumentAnnotationRepo, replyRepo *service.DocumentAnnotationReplyRepo, imageRepo *service.ImageAssetRepo) *DocumentTool {
-	return &DocumentTool{docRepo: docRepo, annoRepo: annoRepo, replyRepo: replyRepo, imageRepo: imageRepo}
+func NewDocumentTool(docRepo *service.DocumentRepo, annoRepo *service.DocumentAnnotationRepo, replyRepo *service.DocumentAnnotationReplyRepo, imageRepo *service.ImageAssetRepo, refs *service.ImageRefRepo) *DocumentTool {
+	return &DocumentTool{docRepo: docRepo, annoRepo: annoRepo, replyRepo: replyRepo, imageRepo: imageRepo, refs: refs}
 }
 
 func (t *DocumentTool) Name() string { return "document" }
@@ -416,7 +418,7 @@ func (t *DocumentTool) createDocument(ec *ExecuteContext, args json.RawMessage) 
 	if err := t.docRepo.Create(ec.Ctx, doc); err != nil {
 		return &Result{Success: false, Error: "create document: " + err.Error()}
 	}
-	t.promoteDocImages(ec.Ctx, ec.UserID, req.Content)
+	t.syncDocumentImages(ec.Ctx, ec.UserID, doc.ID, req.Content)
 
 	data, _ := json.Marshal(map[string]interface{}{
 		"id":       doc.ID,
@@ -635,7 +637,7 @@ func (t *DocumentTool) updateDocument(ec *ExecuteContext, args json.RawMessage) 
 	}
 	// 正文变了就重算用户划线批注的锚点，把失活情况如实报回去
 	if newContent, ok := updates["content"].(string); ok {
-		t.promoteDocImages(ec.Ctx, ec.UserID, newContent)
+		t.syncDocumentImages(ec.Ctx, ec.UserID, req.ID, newContent)
 		affected, orphaned, err := t.annoRepo.RelocateAll(ec.Ctx, req.ID, ec.UserID, newContent)
 		if err != nil {
 			// 不影响正文已更新的结果，就地记日志

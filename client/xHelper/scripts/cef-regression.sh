@@ -54,7 +54,7 @@ if [ ! -s "$REPORT" ]; then
 fi
 
 if python3 - "$REPORT" "$(cat CEF_VERSION)" <<'PY'
-import json, sys
+import json, re, subprocess, sys
 
 report_path, cef_version = sys.argv[1], sys.argv[2]
 report = json.load(open(report_path))
@@ -71,14 +71,31 @@ if "error" in report:
     sys.exit(1)
 
 # 内核版本是唯一事实来源（cef_version.h 编进 UA/brands，这里再对一次）
-core = cef_version.split("+chromium-")[-1]      # 156.0.8078.17
+core = cef_version.split("+chromium-")[-1]      # 156.0.8078.88
 major = core.split(".")[0]
 
+# GREASE 的期望值必须从 major 算（Chromium user_agent_utils.cc）：
+# 品牌字符/版本取模，品牌表按 major 洗牌。硬编码常量会在升级内核后漂。
+_grease_chars = [" ", "(", ":", "-", ".", "/", ")", ";", "=", "?", "_"]
+_grease_versions = ["8", "99", "24"]
+_brand_orders = [(0, 1, 2), (0, 2, 1), (1, 0, 2), (1, 2, 0), (2, 0, 1), (2, 1, 0)]
+_seed = int(major)
+_grease_brand = "Not" + _grease_chars[_seed % 11] + "A" + _grease_chars[(_seed + 1) % 11] + "Brand"
+_grease_version = _grease_versions[_seed % 3]
+_base_brands = [(_grease_brand, _grease_version), ("Chromium", major), ("Google Chrome", major)]
+_expected_brands = [None] * 3
+_expected_full = [None] * 3
+for _i, _pos in enumerate(_brand_orders[_seed % 6]):
+    _brand, _ver = _base_brands[_i]
+    _expected_brands[_pos] = {"brand": _brand, "version": _ver}
+    _expected_full[_pos] = {"brand": _brand,
+                            "version": (_grease_version + ".0.0.0") if _brand == _grease_brand else core}
+
 # ── 第 1 层：UA
-# 注意：CEF 默认 UA 与本机伪装**同形**（也是 Chrome/<内核版本> Safari/537.36），所以这几条只能证明
-# "没更糟"，删掉 settings.user_agent 也照样 PASS。真正被服务端拿去做判定的是第 2 层的头。
+# Chrome 101 起 UA 里只报 major.0.0.0（UA reduction），完整版本只出现在 UA-CH high-entropy 里。
+# 这条能抓到「UA 写成完整内核版本」的回退：真 Chrome 不会发那种形态（docs/bugs/079）。
 ua = report.get("ua") or ""
-check("UA 是同代 Chrome（%s）" % core, ("Chrome/" + core) in ua, ua)
+check("UA 是 Chrome 精简形态（Chrome/%s.0.0.0）" % major, ("Chrome/" + major + ".0.0.0") in ua, ua)
 check("UA 不是 Headless/CEF 形态", "Headless" not in ua and "Cef" not in ua, ua)
 check("UA 是 macOS 冻结形态（Intel Mac OS X 10_15_7）", "Macintosh; Intel Mac OS X 10_15_7" in ua, ua)
 
@@ -100,10 +117,71 @@ def header(name):
 ch_ua = header("Sec-Ch-Ua")
 check("服务端收到 sec-ch-ua 且报 Google Chrome 同代",
       bool(ch_ua) and "Google Chrome" in ch_ua and ('v="%s"' % major) in ch_ua, ch_ua)
+_expected_ch_ua = ", ".join('"%s";v="%s"' % (b["brand"], b["version"]) for b in _expected_brands)
+check("服务端 sec-ch-ua 的 GREASE/顺序与 Chromium 算法一致",
+      ch_ua == _expected_ch_ua, "expected=%s actual=%s" % (_expected_ch_ua, ch_ua))
 check("sec-ch-ua-platform = macOS", (header("Sec-Ch-Ua-Platform") or "").strip('"') == "macOS",
       header("Sec-Ch-Ua-Platform"))
 check("sec-ch-ua-mobile = ?0", header("Sec-Ch-Ua-Mobile") == "?0", header("Sec-Ch-Ua-Mobile"))
 check("请求头 UA 与 navigator.userAgent 一致", header("User-Agent") == ua, header("User-Agent"))
+
+# ── 语言：跟随系统首选语言，且请求头与 JS 一致（CEF 默认是 en-US，不跟系统）
+langs = report.get("langs") or []
+lang = report.get("lang") or ""
+accept = header("Accept-Language") or ""
+accept_tokens = [t.split(";")[0].strip() for t in accept.split(",") if t.strip()]
+check("Accept-Language 已设置", bool(accept_tokens), accept)
+check("Accept-Language 与 navigator.languages 一致", accept_tokens == langs,
+      "header=%s js=%s" % (accept, langs))
+check("navigator.language = navigator.languages[0]", bool(langs) and lang == langs[0],
+      "lang=%s langs=%s" % (lang, langs))
+
+# 期望值照 CefDisguise.h::AcceptLanguageList 的规则算：去掉 script 子标签，补基础语言。
+sys_langs = []
+try:
+    proc = subprocess.run(["defaults", "read", "-g", "AppleLanguages"],
+                          capture_output=True, text=True, timeout=5)
+    if proc.returncode == 0:
+        sys_langs = re.findall(r'"([^"]+)"', proc.stdout)
+        if not sys_langs:
+            print("note：defaults 输出无法解析，跳过跟随系统检查：%r" % proc.stdout[:120])
+    else:
+        print("note：defaults 读取系统语言失败（exit %d），跳过跟随系统检查：%s"
+              % (proc.returncode, (proc.stderr or "").strip()[:120]))
+except Exception as exc:
+    print("note：取不到系统首选语言（%s），跳过跟随系统检查" % exc)
+if sys_langs:
+    def expected_langs(ident):
+        parts = ident.split("-")
+        region = next((p for p in parts[1:] if len(p) == 2 or (len(p) == 3 and p.isdigit())), None)
+        if not region:
+            return [parts[0]]
+        return [parts[0] + "-" + region, parts[0]]
+    expected = expected_langs(sys_langs[0])
+    check("Accept-Language 跟随系统首选语言（%s）" % sys_langs[0], accept_tokens == expected,
+          "expected=%s header=%s" % (expected, accept))
+    expected_locale = expected[0]
+    check("Intl 默认 locale 跟随系统（%s）" % expected_locale,
+          report.get("intl") == expected_locale, report.get("intl"))
+    worker = report.get("worker")
+    if isinstance(worker, dict):
+        check("worker Intl 跟随系统（%s）" % expected_locale,
+              worker.get("intl") == expected_locale, worker.get("intl"))
+        check("worker navigator.languages 与主上下文一致", worker.get("langs") == langs,
+              worker.get("langs"))
+    elif isinstance(worker, str) and worker.startswith("ERR:"):
+        print("note：worker 语言探针不可用（%s），跳过 worker 检查" % worker[:120])
+
+# platformVersion 是 high-entropy，和 Intl 一样只能真机验；系统版本用 sw_vers 取。
+sys_ver = ""
+try:
+    proc = subprocess.run(["sw_vers", "-productVersion"], capture_output=True, text=True, timeout=5)
+    if proc.returncode == 0:
+        sys_ver = proc.stdout.strip()
+    else:
+        print("note：sw_vers 读系统版本失败（exit %d），跳过 platformVersion 检查" % proc.returncode)
+except Exception as exc:
+    print("note：取不到系统版本（%s），跳过 platformVersion 检查" % exc)
 
 # ── 第 3 层：navigator.userAgentData
 uad = report.get("uad") or {}
@@ -111,9 +189,54 @@ brands = uad.get("brands") or []
 gc = [b for b in brands if b.get("brand") == "Google Chrome"]
 check("userAgentData.brands 含 Google Chrome 同代",
       bool(gc) and gc[0].get("version") == major, brands)
+check("userAgentData.brands 的 GREASE/顺序与 Chromium 算法一致",
+      brands == _expected_brands, "expected=%s actual=%s" % (_expected_brands, brands))
 check("userAgentData.platform = macOS", uad.get("platform") == "macOS", uad.get("platform"))
 check("userAgentData.mobile = false", uad.get("mobile") is False, uad.get("mobile"))
 check("userAgentData 伪装成 NavigatorUAData", uad.get("tag") == "[object NavigatorUAData]", uad.get("tag"))
+check("userAgentData 是原生 NavigatorUAData 实例", uad.get("instanceof") is True, uad.get("instanceof"))
+check("userAgentData.brands 是冻结数组", uad.get("brandsFrozen") is True, uad.get("brandsFrozen"))
+check("userAgentData.brands 每次访问是新数组", uad.get("brandsSame") is False, uad.get("brandsSame"))
+check("userAgentData.brands 元素每次访问是新对象",
+      uad.get("brandsElementSame") is False, uad.get("brandsElementSame"))
+check("userAgentData 自身没有属性", uad.get("own") == [], uad.get("own"))
+check("userAgentData.constructor = NavigatorUAData",
+      uad.get("ctor") == "NavigatorUAData", uad.get("ctor"))
+
+uad_json = report.get("uadJSON")
+try:
+    uad_json = json.loads(uad_json) if isinstance(uad_json, str) else {}
+except Exception:
+    uad_json = {}
+check("JSON.stringify(userAgentData) 的 brands 正确",
+      uad_json.get("brands") == _expected_brands and uad_json.get("mobile") is False and
+      uad_json.get("platform") == "macOS", uad_json)
+
+he = report.get("he")
+if not isinstance(he, dict):
+    he = {}
+check("getHighEntropyValues 返回低熵三项",
+      he.get("brands") == _expected_brands and he.get("mobile") is False and
+      he.get("platform") == "macOS", he)
+check("getHighEntropyValues.fullVersionList 的版本/顺序正确",
+      he.get("fullVersionList") == _expected_full,
+      "expected=%s actual=%s" % (_expected_full, he.get("fullVersionList")))
+check("getHighEntropyValues.brands 每次访问是新数组",
+      report.get("heBrandsSame") is False, report.get("heBrandsSame"))
+check("getHighEntropyValues.brands 不冻结",
+      report.get("heBrandsFrozen") is False, report.get("heBrandsFrozen"))
+check("getHighEntropyValues.fullVersionList 不冻结",
+      report.get("heFullFrozen") is False, report.get("heFullFrozen"))
+check("getHighEntropyValues.uaFullVersion = %s" % core, he.get("uaFullVersion") == core,
+      he.get("uaFullVersion"))
+if sys_ver:
+    check("platformVersion 跟随系统（%s）" % sys_ver, he.get("platformVersion") == sys_ver,
+          he.get("platformVersion"))
+check("UA-CH architecture = arm", he.get("architecture") == "arm", he.get("architecture"))
+check("UA-CH bitness = 64", he.get("bitness") == "64", he.get("bitness"))
+check("UA-CH model 为空", he.get("model") == "", he.get("model"))
+check("UA-CH wow64 = false", he.get("wow64") is False, he.get("wow64"))
+check("UA-CH formFactors = [Desktop]", he.get("formFactors") == ["Desktop"], he.get("formFactors"))
 
 # ── 第 4 层：window.chrome
 keys = report.get("chrome")
@@ -122,7 +245,40 @@ keys = keys if isinstance(keys, list) else []
 cef_only = [k for k in ("setSyncEncryptionKeys", "setClientEncryptionKeys",
                         "addTrustedSyncEncryptionRecoveryMethod") if k in keys]
 check("window.chrome 没有 CEF 专属加密函数", not cef_only, keys)
-check("window.chrome 有 app/csi/loadTimes", {"app", "csi", "loadTimes"} <= set(keys), keys)
+check("window.chrome 键序与真 Chrome 一致", keys == ["loadTimes", "csi", "app"], keys)
+check("window.chrome 没有 runtime", "runtime" not in keys, keys)
+check("window.chrome.runtime 已删除", report.get("chromeRuntime") is False,
+      report.get("chromeRuntime"))
+
+# 窗口尺寸：CEF 嵌入视图会报 outerWidth/outerHeight = 0（典型 webview / 无头信号）。
+dims = report.get("dims") or {}
+inner = dims.get("inner") or [0, 0]
+outer = dims.get("outer") or [0, 0]
+screen_size = dims.get("screen") or [0, 0]
+avail_left = dims.get("availLeft", 0)
+avail_top = dims.get("availTop", 0)
+check("outerWidth/Height 不是 0（webview 信号）", outer[0] > 0 and outer[1] > 0, dims)
+check("outer 尺寸不超过屏幕",
+      outer[0] <= screen_size[0] and outer[1] <= screen_size[1], dims)
+check("outer 与 inner 的差像真 Chrome（87 或屏幕 clamp）",
+      outer[0] == inner[0] and
+      (outer[1] == inner[1] + 87 or outer[1] == screen_size[1]), dims)
+min_y = avail_top if outer[1] <= dims.get("availHeight", 0) else 0
+check("screenX/Y 在可用区域内且不同时为原点",
+      dims.get("screenX", -1) >= avail_left and dims.get("screenY", -1) >= min_y and
+      not (dims.get("screenX") == 0 and dims.get("screenY") == 0), dims)
+max_right = avail_left + dims.get("availWidth", 0)
+max_bottom = avail_top + dims.get("availHeight", 0)
+if outer[0] > dims.get("availWidth", 0):
+    max_right = screen_size[0]
+if outer[1] > dims.get("availHeight", 0):
+    max_bottom = screen_size[1]
+check("screenX/Y 窗口不越出可用区域",
+      dims.get("screenX", -1) + outer[0] <= max_right and
+      dims.get("screenY", -1) + outer[1] <= max_bottom, dims)
+check("screenLeft/Top 与 screenX/Y 一致",
+      dims.get("screenLeft") == dims.get("screenX") and
+      dims.get("screenTop") == dims.get("screenY"), dims)
 
 # ── 编解码：官方 CEF 包这几项为空；codec 构建（D12 修订）必须能过
 media = report.get("media") or {}

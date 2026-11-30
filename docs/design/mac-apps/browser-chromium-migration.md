@@ -55,24 +55,27 @@ Phase 0 已实测：**"真 Chromium 就自动过谷歌"不成立**，需要四�
 
 | # | 层 | 落点 | 说明 |
 |---|---|---|---|
-| 1 | UA 字符串 | `CefSettings.user_agent` | 版本要与内核一致 |
+| 1 | UA 字符串 | `CefSettings.user_agent` | **主版本**要与内核一致（`major.0.0.0`）；完整版本只在 UA-CH high-entropy |
 | 2 | `sec-ch-ua*` 请求头 | `CefResourceRequestHandler::OnBeforeResourceLoad`（CEF 156 已从 `CefRequestHandler` 删掉同名钩子） | 服务端可见；CEF 默认不发/只报 Chromium。**必须实测抓包确认**（`cef-regression.sh` 的探针就是这条的取证） |
-| 3 | `navigator.userAgentData.brands` | `CefRenderProcessHandler::OnContextCreated` 里 `CefV8Context::Eval`（同步，不是 `ExecuteJavaScript`） | document-start |
-| 4 | **`window.chrome`** | 同上 | CEF 会注入 `setSyncEncryptionKeys` / `setClientEncryptionKeys` / `addTrustedSyncEncryptionRecoveryMethod` 三个真 Chrome 没有的函数；**带着它们 UA-CH 再正确也被拦**。整体替换成 `{app, csi, loadTimes, runtime}` |
+| 3 | `navigator.userAgentData` | `CefRenderProcessHandler::OnContextCreated` 里 `CefV8Context::Eval`（同步，不是 `ExecuteJavaScript`） | document-start。**保留原生 `navigator.userAgentData` 实例**，只补 `NavigatorUAData.prototype` 的 brands/mobile/platform + `getHighEntropyValues` |
+| 4 | **`window.chrome`** | 同上 | 原生 chrome 已与 Chrome 同形（`app/csi/loadTimes`）；**只删 CEF 多出来的 `runtime` 和旧版本专属加密函数，并重排键序**。不要整体替换成 JS 对象（会丢原生函数/`installState`，实测替换也不生效） |
 
 策略保持"越少越好"：这四层是**名义层**（内核本来就是 Chromium），不要再退回 WKWebView 那种伪造 `plugins`/`mediaDevices`/WebGL 的深层指纹路线。
 
 **B3 落地口径（代码即事实）**
 
-- 版本号唯一来源是 `include/cef_version.h`（`CHROME_VERSION_MAJOR/MINOR/BUILD/PATCH`）；UA 与 brands 都从它拼，**升级内核不会出现"UA 忘改"**（10.2 的 A 档检查因此不必再 grep UA 常量）。伪装常量集中在 `xHelperMac/CEF/CefDisguise.h`，浏览器进程（`CefBridge.mm`）与渲染进程（`CEF/helper_main.mm`，`fetch-cef.sh` 单独编译）共用同一份。
-- 第 1 层：`CefSettings.user_agent`（这条串同时管 `User-Agent` 请求头与 `navigator.userAgent`）。
+- 版本号唯一来源是 `include/cef_version.h`（`CHROME_VERSION_MAJOR/MINOR/BUILD/PATCH`）；UA 与 brands 都从它拼，**升级内核不会出现"UA 忘改"**（10.2 的 A 档检查因此不必再 grep UA 常量）。UA 里只取 `major.0.0.0`（Chrome 101 起 UA reduction），完整版本只给 UA-CH 的 high-entropy（`sec-ch-ua-full-version-list` / `getHighEntropyValues`）用 —— 把 `156.0.8078.88` 写进 UA 是任何真 Chrome 都不会发出的形态（见 `docs/bugs/079`）。伪装常量集中在 `xHelperMac/CEF/CefDisguise.h`，浏览器进程（`CefBridge.mm`）与渲染进程（`CEF/helper_main.mm`，`fetch-cef.sh` 单独编译）共用同一份。
+- 第 1 层：`CefSettings.user_agent`（这条串同时管 `User-Agent` 请求头与 `navigator.userAgent`）；语言同层：`CefSettings.accept_language_list` 从系统首选语言生成（CEF 默认是 `en-US`，不跟系统），同时管 `Accept-Language` 与 `navigator.language(s)`。**Intl 是另一套**：`CefSettings.locale` 默认也是 `en-US`，必须一起设成 `PreferredLocale()`，否则中文系统的 `Intl.DateTimeFormat()` 仍报 `en-US`（见 `docs/bugs/080`）。
 - 第 2 层：**CEF 156 的 `CefRequestHandler` 已没有 `OnBeforeResourceLoad`**，改由 `GetResourceRequestHandler` 返回 `CefResourceRequestHandler`，在它的 `OnBeforeResourceLoad` 里 `SetHeaderByName(..., overwrite=true)`。只对 `https` / localhost 设（真 Chrome 在 http 上不发低熵提示，发了反而是异常信号）。
-- 第 3/4 层：`XHCefRenderProcessHandler::OnContextCreated` 里 `context->Enter()` → `CefV8Context::Eval(...)` → `Exit()`（**不用 `frame->ExecuteJavaScript`**：那是投任务，"页面脚本 vs 注入脚本谁先跑"是赌博，赌输了等于没做）。**必须让 `CefExecuteProcess` 拿到带 render handler 的 `CefApp`**（`helper_main.mm`）；传 `nullptr` 就没有渲染进程钩子（CEF 154 起 `CefRegisterExtension` 已移除，不能再走那条路）。注入失败按层 `console.error("[cef-disguise] …")`，不静默降级。
-- `GREASE` 陪跑品牌（`Not:A-Brand` / `99`）是跟着内核代次手写的常量；升级内核后抓包发现形态变了要同步改（见 10.1）。
+- 第 3 层：`XHCefRenderProcessHandler::OnContextCreated` 里 `context->Enter()` → `CefV8Context::Eval(...)` → `Exit()`（**不用 `frame->ExecuteJavaScript`**：那是投任务，"页面脚本 vs 注入脚本谁先跑"是赌博，赌输了等于没做）。**必须让 `CefExecuteProcess` 拿到带 render handler 的 `CefApp`**（`helper_main.mm`）；传 `nullptr` 就没有渲染进程钩子（CEF 154 起 `CefRegisterExtension` 已移除，不能再走那条路）。注入失败按层 `console.error("[cef-disguise] …")`，不静默降级。
+- 第 3 层落地：**不替换 `Navigator.prototype.userAgentData` 的 accessor**（原生实例的 `instanceof`/own 属性/constructor 才正确），只覆盖 `NavigatorUAData.prototype` 的 `brands`/`mobile`/`platform` getter 和 `getHighEntropyValues`；`brands` 必须 `Object.freeze`，`getHighEntropyValues` 无论请求哪些 hint 都要返回 `brands/mobile/platform` 三项 low-entropy（真 Chrome 的契约），并补 `formFactors: ["Desktop"]`。`toJSON` 也必须一起覆盖（Blink 原生实现走 C++ 的 `brand_set_`，不读 JS getter）。
+- 第 4 层落地：先看原生 `window.chrome`（CEF 156 已经是 `app/csi/loadTimes`，且没有旧版那三个加密函数），只删多出来的空 `runtime`、把键序重排成 `loadTimes/csi/app`。**不要整体替换**：实测替换会被原生对象覆盖，而且会用 JS 函数丢掉原生 `[native code]` 和 `installState`。清理先同步跑一次，再 `queueMicrotask` + `setTimeout(0)` 兜底（原生安装时机只能真机验）。
+- 窗口尺寸补丁：CEF 嵌入视图的 `window.outerWidth/outerHeight/screenX/screenY` 都是 `0`，是典型的 webview / 无头信号。document-start 覆盖为 `outerWidth = innerWidth`、`outerHeight = min(innerHeight + 87, screen.height)`（macOS Chrome 实测差值；全屏/贴边不能超屏幕），`screenX/Y` / `screenLeft/Top` 给屏幕内合理值并夹进可用区域；回归断言 `dims`（见 `docs/bugs/080`）。
+- `GREASE` 陪跑品牌/版本/顺序全部按 Chromium `user_agent_utils.cc` 的算法从 `CHROME_VERSION_MAJOR` 生成（品牌字符 `%11`、版本 `%3`、顺序 `%6`）；升级内核自动跟上，不再手写常量。156 的期望值是 `Not:A-Brand`/`8`，顺序 `[GREASE, Chromium, Google Chrome]`；158 按同算法得到 `Not.A/Brand`/`24`、顺序 `[Chromium, GREASE, Google Chrome]`。
 - 取证：`--cef-probe[=回显地址]`（加载回显请求头的页面 → 页内 `console.log("XHPROBE:…")` 回传 → 落盘 `cef-probe.json` 后自动退出），由 `scripts/cef-regression.sh` 判读四层是否**互相自洽**；谷歌登录假邮箱、百度三站有没有验证码仍需人眼。
 - 退路（探针若显示网络层把我们设的头又盖回去了）：开 `remote_debugging_port` 用 CDP `Network.setUserAgentOverride`（带 `userAgentMetadata`），一次把 UA / UA-CH 头 / `navigator.userAgentData` 三层都接管 —— 比自己拼头可靠，代价是引入 CDP 通道。
 
-**回归**：脚本落在 `scripts/cef-regression.sh`（P1 第 3 步交付），查四件事：谷歌假邮箱探针、百度三站、httpbin 请求头、`window.chrome` 成员与真 Chrome 的差异。每次升级 CEF 后必须先跑（见第十节 10.2 的 stamp 检查）。
+**回归**：脚本落在 `scripts/cef-regression.sh`（P1 第 3 步交付），查四件事：谷歌假邮箱探针、百度三站、httpbin 请求头（含 UA 精简形态、`Accept-Language` 与 `navigator.languages` 一致且跟随系统、`Sec-Ch-Ua` 的 GREASE/顺序按算法生成）、页面侧 `Intl` 跟随系统、`navigator.userAgentData` 的原生实例/冻结 brands/high-entropy 契约、`platformVersion` 跟随系统、`window.chrome` 键精确为 `loadTimes/csi/app`（无 `runtime`）。每次升级 CEF 后必须先跑（见第十节 10.2 的 stamp 检查）。
 
 ## 四、能力映射（WK → CEF）
 
@@ -256,7 +259,7 @@ CEF 升级分三层，只有中间那层是"必须重编"：
 
 - **要用户重新构建**：本项目约定 agent 不跑 `xcodebuild`（避免抢 build DB 锁），所以每次升级需要用户点一次构建（增量，几分钟）。只自用不分发（D13），无需重新公证和重新下载。
 - **不需要 4 周一次**：那只是 Chromium 发版节奏。实际策略见第十节。
-- **UA 必须跟内核版本对齐**（不是跟本机 Chrome）：尖刺已证伪"版本对不齐也没事"。
+- **UA 必须跟内核版本对齐**（不是跟本机 Chrome）：尖刺已证伪"版本对不齐也没事"。对齐的是**主版本**——UA 里报 `Chrome/major.0.0.0`（Chrome 101 起 UA reduction），完整版本只放 UA-CH high-entropy。语言同一原则：`Accept-Language` / `navigator.languages` / `Intl` locale 都跟随系统首选语言，不跟内核版本。
 
 ### 9.1 兼容 tab 规则（D11/D12 落地口径）
 
@@ -570,7 +573,7 @@ PINNED_AT=$(cat "$SRCROOT/CEF_VERSION_AT")  # 2026-11-12
 
 **两个附加检查（更值钱）**
 
-1. **伪装与内核版本一致性**：B3 起 UA / brands / `sec-ch-ua` 全部从 `cef_version.h` 拼（见第三章），**编译期就不可能对不上**，这条检查从"grep UA 常量"降级为"不用做"。真正会漂的是 GREASE 陪跑品牌（手写常量）——它只能靠 `cef-regression.sh` 的探针发现，所以第 2 条比第 1 条更值钱。
+1. **伪装与内核版本一致性**：B3 起 UA / brands / `sec-ch-ua` 全部从 `cef_version.h` 拼（见第三章），**编译期就不可能对不上**（UA 报精简形态 `major.0.0.0`，完整版本只在 UA-CH high-entropy；GREASE 也按 major 算法生成，不再手写）。真正会漂的是语言/`Intl` locale 和系统版本（跟随系统，无法编译期校验）——它们只能靠 `cef-regression.sh` 的探针发现，所以第 2 条比第 1 条更值钱。
 2. **升级未回归**：`scripts/cef-regression.sh` 全绿后写戳 `~/Library/Caches/xhanHelper-cef/regression-stamp.json`（`{"version":"<app 里 framework 的 CFBundleShortVersionString>","pinned":"<CEF_VERSION>","at":"<日期>"}`，可用 `XH_CEF_REGRESSION_STAMP` 改位置）；`check-cef-version.sh` 比对 `shipped != stamp.version` → `warning: … 是升级后首次构建，先跑 scripts/cef-regression.sh`（`--strict` 下算失败）。戳没写 = 从未跑过回归，同样提示。
 
 ### 10.3 工程细节（已核实）
@@ -588,7 +591,7 @@ client/xHelper/CEF_VERSION_AT         # 2026-11-27
 client/xHelper/CEF_VARIANT            # codecs（同版本官方包 / codec 包的区分标签）
 client/xHelper/CEF_CODECS_SHA256      # codec 包 sha256（update-cef.sh 自动回写）
 client/xHelper/scripts/check-cef-version.sh   # Xcode Run Script 与发版前 --strict 共用（版本 + 变体 + 回归戳）
-client/xHelper/scripts/cef-regression.sh      # 自动：UA/sec-ch-ua/userAgentData/window.chrome（探针）；人工清单：谷歌假邮箱、百度三站
+client/xHelper/scripts/cef-regression.sh      # 自动：UA 精简形态/语言/Intl/sec-ch-ua GREASE/userAgentData 原生性/platformVersion/window.chrome/window.outer*（探针）；人工清单：谷歌假邮箱、百度三站
 client/xHelper/scripts/update-cef.sh          # 升级一条龙：解析版本 → 查 codec release/SHA → 回写三个版本文件 → fetch-cef.sh
 ```
 
@@ -795,6 +798,9 @@ main                       ← 继续每天发版（WK，现状不变）
 
 | 日期 | 决定 / 变更 | 影响文件 |
 |---|---|---|
+| 2026-11-30 | **CEF 伪装补 fidelity**：UA 里 Chrome 版本改成精简形态 `major.0.0.0`（Chrome 101 起 UA reduction；完整版本只留 UA-CH high-entropy）；新增 `CefSettings.accept_language_list` 跟随系统首选语言（CEF 默认 en-US，不跟系统），同时修 `Accept-Language` 与 `navigator.language(s)`。回归脚本加「UA 精简形态 / 语言跟随系统」检查。见 `docs/bugs/079` | `client/xHelper/xHelperMac/CEF/CefDisguise.h`、`CefBridge.mm`、`CefSmokeWindow.swift`、`client/xHelper/scripts/cef-regression.sh` |
+| 2026-11-30 | **UA-CH / Intl 第二批**：`CefSettings.locale` 跟随系统（修 `Intl` 默认 locale 仍是 en-US）；GREASE 品牌/版本/顺序按 Chromium 算法从 major 生成（156 为 `Not:A-Brand`/8）；`platformVersion` 改用完整 patch 版本；UA-CH 保留原生 `Navigator.userAgentData` 实例，只补 `NavigatorUAData.prototype` + `getHighEntropyValues`（含 low-entropy 三项、冻结 brands）；`window.chrome` 只删 `runtime`/旧 CEF 键并重排键序，不再整体替换。回归脚本同步加断言。见 `docs/bugs/080` | `client/xHelper/xHelperMac/CEF/CefDisguise.h`、`CefBridge.mm`、`CefSmokeWindow.swift`、`client/xHelper/scripts/cef-regression.sh` |
+| 2026-11-30 | **窗口尺寸补丁（抖音验证码排查）**：CEF 嵌入视图报 `outerWidth/outerHeight/screenX/screenY = 0`，是典型 webview 信号；document-start 覆盖为 `outerWidth = innerWidth`、`outerHeight = innerHeight + 87`、`screenX/Y`/`screenLeft/Top` 给屏幕内合理值。探针/回归加 `dims` 断言。TLS/JA4 已实测与 Chrome 158 一致，排除 TLS 层。见 `docs/bugs/080` 追加段 | `client/xHelper/xHelperMac/CEF/CefDisguise.h`、`CefSmokeWindow.swift`、`client/xHelper/scripts/cef-regression.sh` |
 | 2026-11-27 | **CEF `current` 改为 per-worktree**：pbxproj 的 `CEF_CACHE` 从全局 `~/Library/Caches/xhanHelper-cef/current` 改为 `$(SRCROOT)/.cef/current`；`fetch-cef.sh` 在每个 worktree 创建自己的软链，全局 `current` 只留给人看。缓存仍按 `<版本>-<变体>` 共享；`.cef/` 已 gitignore。多 worktree 钉不同 CEF 版本并发构建不再互相覆盖。 | `client/xHelper/xHelper.xcodeproj/project.pbxproj`、`client/xHelper/scripts/fetch-cef.sh`、`.gitignore`、本文档 §6.1 / §10.1 / §十三 |
 | 2026-11-27 | **升级链路收口**：`CEF_CODECS_SHA256` 独立成文件，`update-cef.sh` 先查 codec release、从 GitHub API digest 取 SHA，再一起回写版本三件套（查不到/拿不到就在改文件前退出；fetch 失败三个文件一起回滚）。`CEF_VARIANT`（当前 `codecs`）进入缓存后缀、安装戳、framework 的 `Resources/CEF_VARIANT`、`check-cef-version.sh --strict` 与回归戳，修掉「同版本官方包 / codec 包分不出」的盲区。`make_helpers` 的 `.version` 加入 plist 模板 hash；`OnScheduleMessagePumpWork(delay≤0)` 合并成最多一个待执行 block；设置页文案与旧注释同步为「视频站默认 CEF」。 | `client/xHelper/CEF_VARIANT`、`client/xHelper/CEF_CODECS_SHA256`、`client/xHelper/scripts/{fetch-cef,update-cef,check-cef-version,cef-regression}.sh`、`xHelperMac/CEF/CefBridge.mm`、`xHelperMac/App.swift`、`Shared/Services/BrowserPage.swift`、`Shared/Views/BrowserTabView.swift`、`AGENTS.md` |
 | 2026-11-27 | **视频白名单关闭**：真机验收 B站 / 抖音 / 小红书在 CEF codec 构建里能正常播放后，`BrowserEngineRouter.videoWhitelistEnabled` 改为 `false`，视频站默认走 CEF；WK 兼容 tab 保留为手动兜底，改回 `true` 是回滚开关。同批把「视频站落 CEF」的兼容提示改为只在开关打开时出现；media hint 文案不再写死「主引擎不含 H.264」。单测同步为默认 `false`。 | `Shared/Services/BrowserEngineRouter.swift`、`Shared/Views/BrowserTabView.swift`、`Tests/BrowserEngineCoreTests/BrowserEngineRouterTests.swift`、本文档 §9.1 / §9.2.3 / D12 |

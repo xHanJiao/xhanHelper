@@ -84,7 +84,8 @@ fi
 
 # 启动新进程
 echo "启动 $APP_NAME (环境: $ENV)..."
-nohup ./$APP_NAME >> "$LOG_FILE" 2>&1 &
+# 9>&-：部署脚本用 fd 9 持 flock；不关掉会被常驻进程继承，锁永远不释放。
+nohup ./$APP_NAME >> "$LOG_FILE" 2>&1 9>&- &
 
 sleep 2
 NEW_PID=$(ps -ef | grep -v grep | grep -E "[.]/$APP_NAME$" | awk '{print $2}')

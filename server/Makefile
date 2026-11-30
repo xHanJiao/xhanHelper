@@ -184,11 +184,16 @@ ci-frontend:
 	cd $(FRONTEND_DIR) && npm test
 	cd $(FRONTEND_DIR) && npm run build
 
-# 把 git hook 指到仓库内的 .githooks（不依赖每人手动拷贝）
+# 把仓库内的 pre-push 装到 Git hooks 目录（保留本机已有的 pre-commit）
 hooks:
-	git config core.hooksPath .githooks
-	chmod +x ../.githooks/pre-push
-	@echo "✅ pre-push 已启用（.githooks）"
+	@if [ "$$(git config --get core.hooksPath || true)" = ".githooks" ]; then \
+		git config --unset core.hooksPath; \
+	fi
+	@HOOKS=$$(git rev-parse --path-format=absolute --git-path hooks); \
+	mkdir -p "$$HOOKS"; \
+	cp ../.githooks/pre-push "$$HOOKS/pre-push"; \
+	chmod +x "$$HOOKS/pre-push"; \
+	echo "✅ pre-push 已启用（$$HOOKS/pre-push，已有 pre-commit 保留）"
 
 # 导出线上数据库并拉到本地
 db-pull:

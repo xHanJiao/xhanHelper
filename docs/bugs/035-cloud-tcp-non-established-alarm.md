@@ -135,3 +135,68 @@ ss -tan state time-wait | awk '{print $4}' | sed 's/:[0-9]*$//' | sort | uniq -c
 
 两者都与"**只**在客户端工具密集时明显"对不上（服务端工具的 DB / LLM 调用量相当），
 故本次不动；若分对端统计显示它们占比显著，再补（MySQL 侧 3 行 `SetMaxIdleConns` / `SetConnMaxLifetime` 即可）。
+
+## 后续变更（2026-11-30）：第二次触发，这次是外部扫描
+
+### 问题表现
+
+11/29 22:00–23:40 反复报 `NON_ESTABLISHED`，三档全响。与 2026-10-12 那次不同：
+这次不是 loopback，是**公网入站的 TIME_WAIT**。
+
+### 根因（两条叠加）
+
+1. **默认 vhost 对任何 Host/SNI 都回 200**：`sites-enabled/default` 的 80 默认块
+   `try_files` 回落到 nginx 欢迎页（612B）；443 没有 catch-all，`xhanx.cn` 那个块被当成默认站，
+   于是**任意 SNI** 也回 200。扫描器一探一个「活站点」，越扫越起劲。
+2. **有人在按天扫**：`149.129.193.153`（阿里云新加坡段）11/29 23:26–23:37 打了 2433 次，
+   11/30 00:xx 再打 2453 次；轮换假 UA（Googlebot / python-requests / 多种浏览器），
+   探 `/.env`、`/.ssh/id_rsa.*`、`/wp-admin/install.php`、PHP 后门文件。全部 404/403，无落地文件。
+
+量级参考：主站 11/29 共 5855 请求（平时 1.6k–4k），11/16 更狠（9506 请求、单秒 241）；
+11/29 当天独立 IP 430 个。这是常态背景噪音，不是针对个人的攻击。
+
+### 方案（用户拍板）
+
+1. **nginx catch-all 444**：80 默认块插 `return 444;`；新增
+   `/etc/nginx/conf.d/00-default-444.conf`（`listen 443 ssl default_server` + 现有证书 + `return 444`）。
+   未知 Host/SNI 直接断连，不返回任何指纹。
+2. **内核限速**（治连接数的那层，nginx 层做不到）：
+   ```bash
+   iptables -I INPUT 1 -p tcp --syn -m multiport --dports 80,443 \
+     -m connlimit --connlimit-above 30 --connlimit-mask 32 -j DROP
+   iptables -I INPUT 1 -p tcp --syn -m multiport --dports 80,443 \
+     -m hashlimit --hashlimit-name www --hashlimit-mode srcip \
+     --hashlimit-above 20/sec --hashlimit-burst 40 -j DROP
+   netfilter-persistent save   # apt install iptables-persistent
+   ```
+   只丢 SYN，不影响已建连接；`444` 本身仍会产 TIME_WAIT，所以 nginx 那层只降噪，内核这层才压曲线。
+3. **下线不用的站点**：`blog.xhanx.cn`（Hugo，内容停在 2025-05-01）与
+   `buildings.xhanx.cn`（8082 静态 + 8080 `sales-backend`）。做法：把
+   `sites-enabled/xhanblog.conf` 软链移出（`sites-available` 原文件保留，`ln -s` 即可恢复）；
+   `sales-backend` 是 8/27 手工 `./sales-backend` 起的，无 systemd / @reboot cron，`kill` 后不会自启。
+4. **云监控阈值**：`NON_ESTABLISHED` 原为 Info≥40 / Warn≥80 / Critical≥100（连续 3 周期平均），
+   而正常基线就是 20–30 → 改为 **120 / 200 / 300**，与 `ESTABLISHED` 的 Critical 300 对齐。
+5. 顺手：`xhanblog.conf` 的 `error_log ... debug` 改回 `warn`（一天 2MB 噪音）。
+
+### 验证
+
+- 本机与公网：乱 Host（80）= `000`、乱 SNI（443）= `000`、IP 直连 = `000`；
+  helper 80 = 301、443 = 200，blog/buildings = `000`。
+- 限速实测：单 IP 同时挂 100 个连接 → 67 连上 / 33 被丢（客户端 timeout）。
+- 现状基线：`TCP_TOTAL` 37–43、`NON_ESTABLISHED` 20–27、负载 0.02。
+- 8080/8082 无监听，公网扫 8080/8082/8088/3306 全部不可达（安全组只放 22/80/443）。
+
+### 影响文件（线上，不在本仓库）
+
+`/etc/nginx/sites-available/default`、`/etc/nginx/conf.d/00-default-444.conf`（新增）、
+`/etc/nginx/sites-enabled/xhanblog.conf`（移出）、`/etc/nginx/sites-available/xhanblog.conf`、
+`/etc/iptables/rules.v4`；改动前备份在 `/root/netfix-20261130/`。
+`server/nginx-helper.conf` 未受影响（本次没动 helper 的 vhost）。
+
+### 遗留
+
+- `blog.xhanx.cn` / `buildings.xhanx.cn` 的 A 记录**故意没删**（用户留着以后可能恢复），
+  现在命中 catch-all，浏览器看到的是连接重置。
+- 没加 SSH 限速：实测 22 端口 TIME_WAIT 只有 1（约 1 次/分钟），密钥登录下价值很低。
+- 仍读不到 `auth.log`（`work` 不在 `adm` 组），SSH 爆破量靠间接指标判断。
+- 服务端文件全部保留（`/home/work/sales-backend`、`/home/work/xhanBlog`、`/var/www/html/dist`），确认一周无人使用后再清。

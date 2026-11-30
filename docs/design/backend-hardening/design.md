@@ -25,7 +25,7 @@
 
 - `make ci`：`go build ./... && go vet ./... && go test ./... -count=1`。
 - `make ci-frontend`：`cd ../front-end && npm test && npm run build`。
-- `.githooks/pre-push`：依次跑上面两个目标；`make hooks` 把 `core.hooksPath` 指到 `.githooks`。
+- `.githooks/pre-push`：依次跑上面两个目标；`make hooks` 把它复制到当前 Git hooks 目录（不覆盖本机已有的 `pre-commit`，例如 gitleaks/gofmt）。
 - `.github/workflows/ci.yml`：两个 Linux job（Go / 前端），push 与 PR 触发，不部署、不接 macOS。Free 私有库不能把 check 设为 required，所以 pre-push 是硬门禁，Actions 负责自动跑和留记录。**新 clone 首次必须跑 `make hooks`**，否则 hook 不生效。
 
 ### 错误路径
@@ -101,6 +101,7 @@
 
 ```bash
 # 1. 准备环境变量文件（权限 600，属主为部署用户；值从现有 shell profile 迁移）
+#    逐行写成 KEY=VALUE，不要写 export（systemd 不认 export 前缀）
 cd "$DEPLOY_PATH"
 cp deploy/systemd.env.example .env.prod
 $EDITOR .env.prod
@@ -117,9 +118,14 @@ journalctl -u xhan-helper -n 50 --no-pager
 
 # 4. 回滚到 nohup（仅 systemd 出问题时）
 sudo systemctl disable --now xhan-helper xhan-helper-health.timer
-sudo rm -f /etc/systemd/system/xhan-helper.service /etc/systemd/system/xhan-helper-health.* /etc/sudoers.d/xhan-helper
+sudo rm -f /etc/systemd/system/xhan-helper.service /etc/systemd/system/xhan-helper-health.* \
+  /etc/sudoers.d/xhan-helper /usr/local/bin/xhan-helper-health-check
+sudo systemctl daemon-reload
 cd "$DEPLOY_PATH" && bash scripts/control-xhan-helper.sh
 ```
+
+> 与 image-refs 同批上线时：`main` 已包含其 Release B，部署前必须先跑 `document-image-refs`
+> 回填（见 `docs/design/document-image-refs/design.md` §六）；no-op 部署可在回填前做。
 
 ## 统一验收
 
@@ -140,3 +146,4 @@ cd "$DEPLOY_PATH" && bash scripts/control-xhan-helper.sh
 ## 后续变更
 
 - 2026-11-30：方案定稿，批次 1–3 实施；守护选 systemd（B），AutoMigrate 不换框架。
+- 2026-11-30：合入 `main` 后发现其已含 image-refs Release B，上线顺序补充为「回填 → 部署 → 再回填」；`make hooks` 改为复制到默认 hooks 目录，保留本机已有 `pre-commit`。

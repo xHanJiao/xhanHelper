@@ -1,0 +1,24 @@
+[Unit]
+Description=xhanHelper backend
+After=network-online.target mysql.service
+Wants=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=__SERVICE_USER__
+Group=__SERVICE_GROUP__
+WorkingDirectory=__PROJECT_DIR__
+Environment=APP_ENV=prod
+EnvironmentFile=__PROJECT_DIR__/.env.prod
+ExecStartPre=__PROJECT_DIR__/xhan-helper -check-config
+ExecStart=__PROJECT_DIR__/xhan-helper
+Restart=always
+RestartSec=2
+KillSignal=SIGTERM
+TimeoutStopSec=20
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

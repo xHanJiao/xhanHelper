@@ -1,4 +1,4 @@
-.PHONY: dev dev-full local local-build embed-frontend check-env build clean test build-linux build-frontend deploy deploy-backend deploy-frontend deploy-only help logs db-pull db-import entity-gc entity-gc-local build-entity-gc topic-merge-plan topic-merge-apply memory-reset-confirm restart backfill-audience-local
+.PHONY: dev dev-full local local-build embed-frontend check-env build clean test ci ci-frontend hooks build-linux build-frontend deploy deploy-backend deploy-frontend deploy-only help logs db-pull db-import entity-gc entity-gc-local build-entity-gc topic-merge-plan topic-merge-apply memory-reset-confirm restart backfill-audience-local
 
 # 远端 ssh 执行时 source 用户环境变量（非交互 ssh 不会自动 source）
 REMOTE_ENV = for f in ~/.zshrc ~/.zprofile ~/.bashrc ~/.bash_profile; do source "$$f" 2>/dev/null || true; done;
@@ -32,7 +32,10 @@ help:
 	@echo "  make build-rebuild  - 编译+上传记忆重建工具（全量重建）"
 	@echo "  make build-linux    - 交叉编译 Linux amd64 版本（用于阿里云服务器）"
 	@echo "  make build-frontend - 构建前端静态文件"
-	@echo "  make deploy         - 一键部署：编译前后端 + 上传 + 重启"
+	@echo "  make ci             - 后端 build/vet/test（pre-push 硬门禁）"
+	@echo "  make ci-frontend    - 前端 test/build"
+	@echo "  make hooks          - 启用 .githooks/pre-push"
+	@echo "  make deploy         - 一键部署：编译前后端 + 上传 + 健康检查/自动回滚"
 	@echo "  make deploy-backend - 仅部署后端（编译 + 上传 + 重启）"
 	@echo "  make deploy-frontend- 仅部署前端（构建 + 上传）"
 	@echo "  make deploy-only    - 仅上传已编译的二进制和conf（不重新编译）"
@@ -170,6 +173,22 @@ check-env:
 # 		echo "   ✓ 已清理测试数据库"; \
 # 	fi
 # 	@exit $$EXIT
+
+# 硬门禁：本地和 pre-push 共用；替代已停用的 make test
+ci:
+	go build ./...
+	go vet ./...
+	go test ./... -count=1
+
+ci-frontend:
+	cd $(FRONTEND_DIR) && npm test
+	cd $(FRONTEND_DIR) && npm run build
+
+# 把 git hook 指到仓库内的 .githooks（不依赖每人手动拷贝）
+hooks:
+	git config core.hooksPath .githooks
+	chmod +x ../.githooks/pre-push
+	@echo "✅ pre-push 已启用（.githooks）"
 
 # 导出线上数据库并拉到本地
 db-pull:
@@ -368,71 +387,11 @@ build-frontend:
 
 # 一键部署：前端 + 后端
 deploy: build-frontend build-linux
-	@if [ -f .env ]; then . ./.env; fi; \
-	if [ -z "$$DEPLOY_USER" ] || [ -z "$$DEPLOY_HOST" ]; then \
-		echo "❌ 请先设置 .env 文件: DEPLOY_USER=xxx DEPLOY_HOST=xxx"; \
-		echo "   参考 .env.example"; \
-		exit 1; \
-	fi; \
-	U=$$DEPLOY_USER; H=$$DEPLOY_HOST; P=$(SERVER_PATH); B=$(OUTPUT_DIR)/$(BINARY); F=$(FRONTEND_DIR)/dist; \
-	echo ""; \
-	echo "========================================"; \
-	echo "       部署到阿里云服务器 (全量)"; \
-	echo "========================================"; \
-	echo "1/5 上传前端..."; \
-	scp -r $$F $$U@$$H:$$P/front-end/; \
-	echo "2/5 上传二进制..."; \
-	scp $$B $$U@$$H:$$P/$(BINARY).tmp; \
-	echo "3/5 上传配置文件 + 控制脚本..."; \
-	scp conf/config.yaml conf/config.prod.yaml $$U@$$H:$$P/conf/; \
-	scp scripts/control-xhan-helper.sh $$U@$$H:$$P/scripts/; \
-	if [ -f $(NGINX_CONF) ]; then scp $(NGINX_CONF) $$U@$$H:$$P/; else echo "⚠️  本地无 $(NGINX_CONF)，跳过 nginx 配置归档"; fi; \
-	echo "4/5 上传 SQL 迁移文件..."; \
-	scp -r migrations/ $$U@$$H:$$P/; \
-	echo "5/5 替换二进制并重启..."; \
-	ssh $$U@$$H "$(REMOTE_ENV_DQ) cd $$P && chmod +x $(BINARY).tmp && APP_ENV=prod ./$(BINARY).tmp -check-config && mv $(BINARY).tmp $(BINARY) && chmod +x $(BINARY) scripts/control-xhan-helper.sh && bash scripts/control-xhan-helper.sh" || { \
-		echo ""; \
-		echo "❌ 启动失败，日志如下："; \
-		echo "========================================"; \
-		ssh $$U@$$H "tail -50 \$$(ls -t $$P/logs/xhan-helper-*.log 2>/dev/null | head -1) </dev/null"; \
-		echo "========================================"; \
-		exit 1; }; \
-	echo ""; \
-	echo "提示：若本次更新过 nginx 配置，需手动覆盖到 /etc/nginx/sites-enabled/ 后执行 sudo nginx -t && sudo systemctl reload nginx"; \
-	echo "✅ 部署完成！"
+	@bash scripts/deploy-remote.sh full
 
 # 仅部署后端
 deploy-backend: build-linux
-	@if [ -f .env ]; then . ./.env; fi; \
-	if [ -z "$$DEPLOY_USER" ] || [ -z "$$DEPLOY_HOST" ]; then \
-		echo "❌ 请先设置 .env 文件: DEPLOY_USER=xxx DEPLOY_HOST=xxx"; \
-		echo "   参考 .env.example"; \
-		exit 1; \
-	fi; \
-	U=$$DEPLOY_USER; H=$$DEPLOY_HOST; P=$(SERVER_PATH); B=$(OUTPUT_DIR)/$(BINARY); \
-	echo ""; \
-	echo "========================================"; \
-	echo "       部署后端到阿里云服务器"; \
-	echo "========================================"; \
-	echo "1/4 上传二进制..."; \
-	scp $$B $$U@$$H:$$P/$(BINARY).tmp; \
-	echo "2/4 上传配置文件 + 控制脚本..."; \
-	scp conf/config.yaml conf/config.prod.yaml $$U@$$H:$$P/conf/; \
-	scp scripts/control-xhan-helper.sh $$U@$$H:$$P/scripts/; \
-	if [ -f $(NGINX_CONF) ]; then scp $(NGINX_CONF) $$U@$$H:$$P/; else echo "⚠️  本地无 $(NGINX_CONF)，跳过 nginx 配置归档"; fi; \
-	echo "3/4 上传 SQL 迁移文件..."; \
-	scp -r migrations/ $$U@$$H:$$P/; \
-	echo "4/4 替换二进制并重启..."; \
-	ssh $$U@$$H "$(REMOTE_ENV_DQ) cd $$P && chmod +x $(BINARY).tmp && APP_ENV=prod ./$(BINARY).tmp -check-config && mv $(BINARY).tmp $(BINARY) && chmod +x $(BINARY) scripts/control-xhan-helper.sh && bash scripts/control-xhan-helper.sh" || { \
-		echo ""; \
-		echo "❌ 启动失败，日志如下："; \
-		echo "========================================"; \
-		ssh $$U@$$H "tail -50 \$$(ls -t $$P/logs/xhan-helper-*.log 2>/dev/null | head -1) </dev/null"; \
-		echo "========================================"; \
-		exit 1; }; \
-	echo ""; \
-	echo "提示：若本次更新过 nginx 配置，需手动覆盖到 /etc/nginx/sites-enabled/ 后执行 sudo nginx -t && sudo systemctl reload nginx"; \
-	echo "✅ 部署完成！"
+	@bash scripts/deploy-remote.sh backend
 
 # 仅部署前端
 deploy-frontend: build-frontend
@@ -452,42 +411,13 @@ deploy-frontend: build-frontend
 
 # 仅上传 + 重启（不重新编译）
 deploy-only:
-	@if [ -f .env ]; then . ./.env; fi; \
-	if [ -z "$$DEPLOY_USER" ] || [ -z "$$DEPLOY_HOST" ]; then \
-		echo "❌ 请先设置 .env 文件: DEPLOY_USER=xxx DEPLOY_HOST=xxx"; \
-		echo "   参考 .env.example"; \
-		exit 1; \
-	fi; \
-	U=$$DEPLOY_USER; H=$$DEPLOY_HOST; P=$(SERVER_PATH); B=$(OUTPUT_DIR)/$(BINARY); \
-	test -f $$B || { echo "❌ 未找到编译产物，请先执行 make build-linux"; exit 1; }; \
-	echo "========================================"; \
-	echo "       上传到阿里云服务器 (仅上传)"; \
-	echo "========================================"; \
-	echo "1/4 上传二进制..."; \
-	scp $$B $$U@$$H:$$P/$(BINARY).tmp; \
-	echo "2/4 上传配置文件 + 控制脚本..."; \
-	scp conf/config.yaml conf/config.prod.yaml $$U@$$H:$$P/conf/; \
-	scp scripts/control-xhan-helper.sh $$U@$$H:$$P/scripts/; \
-	if [ -f $(NGINX_CONF) ]; then scp $(NGINX_CONF) $$U@$$H:$$P/; else echo "⚠️  本地无 $(NGINX_CONF)，跳过 nginx 配置归档"; fi; \
-	echo "3/4 上传 SQL 迁移文件..."; \
-	scp -r migrations/ $$U@$$H:$$P/; \
-	echo "4/4 替换二进制并重启..."; \
-	ssh $$U@$$H "$(REMOTE_ENV_DQ) cd $$P && chmod +x $(BINARY).tmp && APP_ENV=prod ./$(BINARY).tmp -check-config && mv $(BINARY).tmp $(BINARY) && chmod +x $(BINARY) scripts/control-xhan-helper.sh && bash scripts/control-xhan-helper.sh" || { \
-		echo ""; \
-		echo "❌ 启动失败，日志如下："; \
-		echo "========================================"; \
-		ssh $$U@$$H "tail -50 \$$(ls -t $$P/logs/xhan-helper-*.log 2>/dev/null | head -1) </dev/null"; \
-		echo "========================================"; \
-		exit 1; }; \
-	echo ""; \
-	echo "提示：若本次更新过 nginx 配置，需手动覆盖到 /etc/nginx/sites-enabled/ 后执行 sudo nginx -t && sudo systemctl reload nginx"; \
-	echo "✅ 部署完成！"
+	@bash scripts/deploy-remote.sh only
 
-# 实时查看远程日志
+# 实时查看远程日志（systemd 下走 journald，否则 tail 现有文件）
 logs:
 	@if [ -f .env ]; then . ./.env; fi; \
 	U=$$DEPLOY_USER; H=$$DEPLOY_HOST; \
-	ssh $$U@$$H "tail -f $(SERVER_PATH)/logs/xhan-helper-\$$(date +%Y-%m-%d).log"
+	ssh $$U@$$H "if systemctl cat xhan-helper.service >/dev/null 2>&1; then journalctl -u xhan-helper -f -n 200; else tail -f $(SERVER_PATH)/logs/xhan-helper-\$$(date +%Y-%m-%d).log; fi"
 
 # 清理
 clean:

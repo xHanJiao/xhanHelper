@@ -15,8 +15,8 @@ var startPPID = os.Getppid()
 // WatchParent 起一个看门狗：本地模式下父进程退出就发 SIGTERM 优雅退出，
 // 避免 app 崩溃后 Go 变成孤儿进程赖在端口上。
 //
-// 只在 local_single_user 时启用——云端由 systemd/nginx 托管，父进程语义不同，
-// 贸然退出会误伤。启动时若本就没有真实父进程（ppid<=1，如直接由 launchd 拉起）也无从判断，跳过。
+// 只在 local_single_user 时启用——云端由 systemd 托管（deploy/systemd），nginx 只做反代，
+// 父进程语义不同，贸然退出会误伤。启动时若本就没有真实父进程（ppid<=1，如直接由 launchd 拉起）也无从判断，跳过。
 func WatchParent(localMode bool, interval time.Duration) {
 	if !localMode {
 		return

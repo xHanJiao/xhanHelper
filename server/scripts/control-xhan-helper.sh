@@ -15,6 +15,33 @@ ENV="prod"
 cd "$APP_PATH" || { echo "无法进入目录 $APP_PATH"; exit 1; }
 export APP_ENV=$ENV
 
+# systemd 迁移后生产变量在 .env.prod（600）；nohup 回退路径也用它。
+if [ -f "$APP_PATH/.env.prod" ]; then
+    set -a
+    # shellcheck disable=SC1091
+    . "$APP_PATH/.env.prod"
+    set +a
+fi
+
+# systemd 托管时走 systemctl；配置预检由 unit 的 ExecStartPre 负责（变量来自 EnvironmentFile）。
+if systemctl cat xhan-helper.service >/dev/null 2>&1; then
+    echo "检测到 systemd 托管，执行 systemctl restart xhan-helper..."
+    if ! sudo -n systemctl restart xhan-helper; then
+        echo "❌ systemctl restart 失败：检查 /etc/sudoers.d/xhan-helper 是否给当前用户 NOPASSWD"
+        exit 1
+    fi
+    for i in {1..10}; do
+        systemctl is-active --quiet xhan-helper && break
+        sleep 1
+    done
+    if systemctl is-active --quiet xhan-helper; then
+        echo "✅ xhan-helper 已由 systemd 重启"
+        exit 0
+    fi
+    echo "❌ xhan-helper 未进入 active，查看：journalctl -u xhan-helper -n 50"
+    exit 1
+fi
+
 # 启动前预检：用新二进制自己的配置加载器校验（Key 缺失、YAML 写错都能拦住），
 # 别把还在服务的旧进程杀掉。base config 里永远有 DOUBAO_VOICE_API_KEY 占位符，
 # 所以不能靠 grep 变量名判断——enabled:false 的环境不需要 Key。
@@ -39,7 +66,7 @@ PID=$(ps -ef | grep -v grep | grep -E "[.]/$APP_NAME$" | awk '{print $2}')
 
 # 停止旧进程
 if [ -n "$PID" ]; then
-    echo "发现正在运行的进程，PID: $PID，准备终止..."
+    echo "发现正在运行的进程，PID: ${PID}，准备终止..."
     kill $PID
     for i in {1..5}; do
         if ! ps -p $PID > /dev/null; then

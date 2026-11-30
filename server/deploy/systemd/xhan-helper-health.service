@@ -1,0 +1,7 @@
+[Unit]
+Description=xhanHelper health check
+After=xhan-helper.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/xhan-helper-health-check

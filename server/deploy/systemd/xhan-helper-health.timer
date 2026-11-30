@@ -1,0 +1,11 @@
+[Unit]
+Description=Run xhanHelper health check every minute
+
+[Timer]
+OnBootSec=120
+OnUnitActiveSec=60
+AccuracySec=5s
+Unit=xhan-helper-health.service
+
+[Install]
+WantedBy=timers.target

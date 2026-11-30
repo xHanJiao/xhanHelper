@@ -2,12 +2,14 @@ package middleware
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"log"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 )
 
 // logBodyLimit — 请求体记入日志的字节上限
@@ -17,6 +19,8 @@ const logBodyLimit = 2000
 func RequestLogger(toolLogger *log.Logger) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		start := time.Now()
+		requestID := uuid.NewString()
+		c.Header("X-Request-ID", requestID)
 
 		reqBody := peekBody(c)
 
@@ -26,11 +30,11 @@ func RequestLogger(toolLogger *log.Logger) gin.HandlerFunc {
 		status := c.Writer.Status()
 
 		if strings.Contains(c.Writer.Header().Get("Content-Type"), "text/event-stream") {
-			toolLogger.Printf("[sse] %s %s status=%d duration=%dms body=%s",
-				c.Request.Method, c.Request.URL.Path, status, duration, reqBody)
+			toolLogger.Printf("[sse] %s %s rid=%s status=%d duration=%dms body=%s",
+				c.Request.Method, c.Request.URL.Path, requestID, status, duration, reqBody)
 		} else {
-			toolLogger.Printf("[http] %s %s status=%d duration=%dms query=%q body=%s",
-				c.Request.Method, c.Request.URL.Path, status, duration, c.Request.URL.RawQuery, reqBody)
+			toolLogger.Printf("[http] %s %s rid=%s status=%d duration=%dms query=%q body=%s",
+				c.Request.Method, c.Request.URL.Path, requestID, status, duration, c.Request.URL.RawQuery, reqBody)
 		}
 	}
 }
@@ -42,12 +46,25 @@ var redactedBodyPaths = map[string]bool{
 	"/api/auth/change-password": true,
 }
 
+// lengthOnlyBodyPaths — 对话正文可能包含隐私内容，只记长度，不记内容。
+var lengthOnlyBodyPaths = map[string]bool{
+	"/api/chat":             true,
+	"/api/chat/tool-result": true,
+}
+
 // peekBody 取请求体开头用于日志，并把已读部分放回请求体（handler 照常读到完整内容）。
 // 只有文本请求才记内容：图片上传这类二进制体会把整行日志刷成几 KB 乱码，
 // 把紧随其后的真实错误日志顶出视野（曾经因此误判"没有日志"）。
 func peekBody(c *gin.Context) string {
-	if redactedBodyPaths[c.Request.URL.Path] {
+	path := c.Request.URL.Path
+	if redactedBodyPaths[path] {
 		return "<redacted:auth>" // 不读 body，handler 仍收到完整内容
+	}
+	if lengthOnlyBodyPaths[path] {
+		if c.Request.ContentLength >= 0 {
+			return fmt.Sprintf("<body %d bytes>", c.Request.ContentLength)
+		}
+		return "<body length unknown>"
 	}
 	ct := c.Request.Header.Get("Content-Type")
 	if ct == "" {

@@ -490,8 +490,23 @@ func (o *Orchestrator) RunSubAgent(ctx context.Context, opts *tool.SubAgentRunOp
 	var subConv *model.Conversation
 	reused := false
 	if opts.TaskID != "" {
-		if sub, err := o.subConvRepo.FindByID(ctx, opts.TaskID); err == nil && sub != nil {
-			extra, _ := o.subConvRepo.GetExtra(ctx, sub.ID)
+		sub, err := o.subConvRepo.FindByID(ctx, opts.TaskID)
+		if err != nil {
+			log.Printf("[subagent] task_id=%q 查询子会话失败: %v", opts.TaskID, err)
+			return &tool.SubAgentRunResult{
+				Success: false,
+				Error:   fmt.Sprintf("查询子会话 %q 失败: %v", opts.TaskID, err),
+			}
+		}
+		if sub != nil {
+			extra, err := o.subConvRepo.GetExtra(ctx, sub.ID)
+			if err != nil {
+				log.Printf("[subagent] task_id=%q 读取子会话扩展失败: %v", opts.TaskID, err)
+				return &tool.SubAgentRunResult{
+					Success: false,
+					Error:   fmt.Sprintf("读取子会话 %q 的扩展信息失败: %v", opts.TaskID, err),
+				}
+			}
 			if sub.UserID == userID && sub.ParentID != nil && *sub.ParentID == opts.ParentConvID &&
 				extra != nil && extra.SubAgentType == opts.SubAgentType {
 				subConv = sub

@@ -208,9 +208,9 @@ class XHCefResourceRequestHandler : public CefResourceRequestHandler {
                                    CefRefPtr<CefRequest> request,
                                    CefRefPtr<CefCallback> callback) override {
     if (IsSecureForClientHints(request->GetURL())) {
-      request->SetHeaderByName("sec-ch-ua", xhdisguise::SecChUa(), true);
-      request->SetHeaderByName("sec-ch-ua-mobile", "?0", true);
-      request->SetHeaderByName("sec-ch-ua-platform", "\"macOS\"", true);
+      request->SetHeaderByName("Sec-Ch-Ua", xhdisguise::SecChUa(), true);
+      request->SetHeaderByName("Sec-Ch-Ua-Mobile", "?0", true);
+      request->SetHeaderByName("Sec-Ch-Ua-Platform", "\"macOS\"", true);
     }
     return RV_CONTINUE;
   }
@@ -709,6 +709,11 @@ static bool EnsureLibraryLoaded() {
 
   // 第 1 层伪装：同一条串同时管 User-Agent 请求头和 navigator.userAgent
   CefString(&settings.user_agent) = xhdisguise::UserAgent();
+  // 语言：CEF 默认 en-US，不跟系统；这条同时管 Accept-Language 和 navigator.language(s)
+  CefString(&settings.accept_language_list) = xhdisguise::AcceptLanguageList();
+  // CEF 的 WebKit/Intl 默认 locale 也是 en-US，和 accept_language_list 是两套东西；
+  // 不设它，中文系统的 Intl.DateTimeFormat() 仍会报 en-US（见 docs/bugs/080）。
+  CefString(&settings.locale) = xhdisguise::PreferredLocale();
 
   if (!CefInitialize(mainArgs, settings, new XHCefApp(), nullptr)) {
     LogInitFailure(4, @"CefInitialize 失败（CEF 自己的日志见 Console）");

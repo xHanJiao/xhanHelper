@@ -143,14 +143,58 @@ final class CefSmokeWindowController: NSObject, NSWindowDelegate {
     }
 
     private static let probeScript = """
-    (function () {
+    (async function () {
       var u = navigator.userAgentData || {};
       var v = document.createElement('video');
+      var he = null;
+      try {
+        he = await u.getHighEntropyValues(['architecture', 'bitness', 'model', 'platformVersion',
+                                           'uaFullVersion', 'fullVersionList', 'wow64', 'formFactors']);
+      } catch (e) { he = 'ERR:' + e; }
+      var worker = null;
+      try {
+        var src = "postMessage({lang:navigator.language,langs:navigator.languages,intl:Intl.DateTimeFormat().resolvedOptions().locale})";
+        var w = new Worker(URL.createObjectURL(new Blob([src], {type: 'text/javascript'})));
+        worker = await new Promise(function (resolve, reject) {
+          w.onmessage = function (e) { resolve(e.data); };
+          w.onerror = function (e) { reject('ERR:' + (e.message || e)); };
+          setTimeout(function () { reject('timeout'); }, 3000);
+        });
+        w.terminate();
+      } catch (e) { worker = 'ERR:' + e; }
       var data = {
         ua: navigator.userAgent,
-        uad: u.brands ? { brands: u.brands, mobile: u.mobile, platform: u.platform,
-                          tag: Object.prototype.toString.call(u) } : null,
+        langs: navigator.languages,
+        lang: navigator.language,
+        intl: Intl.DateTimeFormat().resolvedOptions().locale,
+        uad: u.brands ? {
+          brands: u.brands, mobile: u.mobile, platform: u.platform,
+          tag: Object.prototype.toString.call(u),
+          instanceof: typeof NavigatorUAData === 'function' ? (u instanceof NavigatorUAData) : null,
+          brandsFrozen: Object.isFrozen(u.brands),
+          brandsSame: u.brands === u.brands,
+          brandsElementSame: u.brands[0] === u.brands[0],
+          own: Object.getOwnPropertyNames(u),
+          ctor: u.constructor && u.constructor.name
+        } : null,
+        he: he,
+        heBrandsSame: he && he.brands ? he.brands === u.brands : null,
+        heBrandsFrozen: he && he.brands ? Object.isFrozen(he.brands) : null,
+        heFullFrozen: he && he.fullVersionList ? Object.isFrozen(he.fullVersionList) : null,
+        uadJSON: u.brands ? JSON.stringify(u) : null,
+        dims: {
+          inner: [innerWidth, innerHeight],
+          outer: [outerWidth, outerHeight],
+          delta: [outerWidth - innerWidth, outerHeight - innerHeight],
+          screenX: screenX, screenY: screenY,
+          screenLeft: screenLeft, screenTop: screenTop,
+          availLeft: screen.availLeft, availTop: screen.availTop,
+          availWidth: screen.availWidth, availHeight: screen.availHeight,
+          screen: [screen.width, screen.height]
+        },
         chrome: window.chrome ? Object.keys(window.chrome) : null,
+        chromeRuntime: !!(window.chrome && window.chrome.runtime),
+        worker: worker,
         media: {
           h264: v.canPlayType('video/mp4; codecs="avc1.42E01E"'),
           aac: v.canPlayType('video/mp4; codecs="mp4a.40.2"'),

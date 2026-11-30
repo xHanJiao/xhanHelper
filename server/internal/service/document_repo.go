@@ -148,7 +148,19 @@ func (r *DocumentRepo) PurgeAll(ctx context.Context, userID string) (int64, erro
 	return r.purge(ctx, "user_id = ? AND status = ?", userID, model.DocumentStatusDeleted)
 }
 
-// purge 物理删除满足条件的软删文档及其批注回复/批注、分享链接。批量 IN，无循环查库；返回物理删除的文档数。
+// ListContentAfter — 键集分页取文档正文（回填 image_refs 用，不碰其它列）。
+// 有意不过滤 status：回收站里的文档仍是图片 owner，回填必须覆盖。
+func (r *DocumentRepo) ListContentAfter(ctx context.Context, afterID string, limit int) ([]model.Document, error) {
+	var list []model.Document
+	err := r.db.WithContext(ctx).
+		Select("id", "user_id", "content").
+		Where("id > ?", afterID).
+		Order("id ASC").Limit(limit).Find(&list).Error
+	return list, err
+}
+
+// purge 物理删除满足条件的软删文档及其批注回复/批注、分享链接、图片引用。
+// 批量 IN，无循环查库；返回物理删除的文档数。
 func (r *DocumentRepo) purge(ctx context.Context, where string, args ...any) (int64, error) {
 	var ids []string
 	if err := r.db.WithContext(ctx).Model(&model.Document{}).
@@ -167,6 +179,11 @@ func (r *DocumentRepo) purge(ctx context.Context, where string, args ...any) (in
 			return err
 		}
 		if err := tx.Where("document_id IN ?", ids).Delete(&model.DocumentShare{}).Error; err != nil {
+			return err
+		}
+		// 硬删才解绑；回收站期间引用仍在（图不能被 TTL 清掉）。
+		if err := tx.Where("owner_type = ? AND owner_id IN ?", model.ImageOwnerDocument, ids).
+			Delete(&model.ImageRef{}).Error; err != nil {
 			return err
 		}
 		return tx.Where("id IN ?", ids).Delete(&model.Document{}).Error

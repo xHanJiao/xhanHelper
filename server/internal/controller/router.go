@@ -98,6 +98,7 @@ func NewRouter(rc *RouterConfig) *gin.Engine {
 	// 公开分享
 	r.GET("/api/share/messages/:token", rc.MessageShareHandler.ViewSharedMessages)
 	r.GET("/api/share/artifacts/:token", rc.ArtifactHandler.ViewSharedArtifact)
+	r.GET("/api/share/artifacts/:token/images/:id", rc.ArtifactHandler.ServeShareImage)
 	r.GET("/api/share/:token", rc.DocumentShareHandler.ViewSharedDocument)
 	// 图床公开读：仅服务 Visibility=public 的图（文档配图/分享页/PDF 导出；<img> 带不了请求头）
 	r.GET("/images/:file", rc.ImageHandler.ServePublic)

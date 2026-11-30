@@ -342,26 +342,36 @@ func dataURI(mime string, data []byte) string {
 	return "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data)
 }
 
-// DataURI — 把用户的图片读成 data: URI，供 HTML 产物内联。
+// FitBytes — 读「适合屏幕」的压缩副本（最长边 1600 / q85），给灵阅读路与导出内联共用。
 //
-// 必须带 owner：产物页只允许嵌自己的图。文件缺失（被清理）按错误返回，
+// 必须带 owner：作品页只允许取自己的图。文件缺失（被清理）按错误返回，
 // 让调用方整页失败，而不是静默少一张用户点名要的图。
 //
-// 内联前**先压一遍**（imgshrink）：原图直接 base64 会让整页秒顶上限，且解码渲染都慢。
-// 压缩结果按 id 落盘缓存，同一张图第二次内联直接读。
-func (s *ImageStore) DataURI(ctx context.Context, userID, id string) (string, error) {
+// 压缩结果按 id 落盘缓存（images/inline/），同一张图第二次直接读。
+// GIF/WebP 原样返回：缓存只有 jpg/png 两种扩展，重编码还会丢动画。
+func (s *ImageStore) FitBytes(ctx context.Context, userID, id string) ([]byte, string, error) {
 	a, err := s.repo.GetByIDAndUser(ctx, id, userID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return "", errors.New("图片不存在或已被清理")
+			return nil, "", errors.New("图片不存在或已被清理")
 		}
-		return "", fmt.Errorf("查图片记录: %w", err)
+		return nil, "", fmt.Errorf("查图片记录: %w", err)
+	}
+	if a.Mime == "image/gif" || a.Mime == "image/webp" {
+		data, err := os.ReadFile(s.FilePath(a))
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil, "", errors.New("图片文件已丢失（可能被清理）")
+			}
+			return nil, "", fmt.Errorf("读图片文件: %w", err)
+		}
+		return data, a.Mime, nil
 	}
 
 	if p, mime, ok := s.inlineCache(a.ID); ok {
 		data, err := os.ReadFile(p)
 		if err == nil {
-			return dataURI(mime, data), nil
+			return data, mime, nil
 		}
 		// 缓存坏了不影响正确性：记一笔，往下重新压
 		log.Printf("[image] read inline cache %s failed: %v", shortID(a.ID), err)
@@ -370,22 +380,31 @@ func (s *ImageStore) DataURI(ctx context.Context, userID, id string) (string, er
 	src, err := os.ReadFile(s.FilePath(a))
 	if err != nil {
 		if os.IsNotExist(err) {
-			return "", errors.New("图片文件已丢失（可能被清理）")
+			return nil, "", errors.New("图片文件已丢失（可能被清理）")
 		}
-		return "", fmt.Errorf("读图片文件: %w", err)
+		return nil, "", fmt.Errorf("读图片文件: %w", err)
 	}
 	out, mime, err := imgshrink.Shrink(src, InlineMaxEdge, InlineJPEGQuality)
 	if err != nil {
 		if errors.Is(err, imgshrink.ErrTooLarge) {
-			return "", fmt.Errorf("%w，换一张小一点的图", err)
+			return nil, "", fmt.Errorf("%w，换一张小一点的图", err)
 		}
-		return "", err
+		return nil, "", err
 	}
 	if err := s.writeInlineCache(a.ID, mime, out); err != nil {
 		// 写不进缓存不影响本次结果，下次再压一遍而已
 		log.Printf("[image] write inline cache %s failed: %v", shortID(a.ID), err)
 	}
-	return dataURI(mime, out), nil
+	return out, mime, nil
+}
+
+// DataURI — 把用户的图片读成 data: URI，供下载/PDF 内联。
+func (s *ImageStore) DataURI(ctx context.Context, userID, id string) (string, error) {
+	data, mime, err := s.FitBytes(ctx, userID, id)
+	if err != nil {
+		return "", err
+	}
+	return dataURI(mime, data), nil
 }
 
 // shortID — 日志里只打 id 前缀（id 是 uuid，取 8 位够定位）。
@@ -487,7 +506,8 @@ type ImageCleanupStats struct {
 //   - 从未被引用的孤儿：created_at 早于 orphanDays 天
 //   - 记录在、磁盘文件已丢失的：无条件删记录（脏数据自愈）
 //
-// source=doc 的文档配图一律豁免（文档是"作品"，配图不能被 TTL 删；文档删除后也不回收，见设计文档）。
+// source=doc 只是来源标记，不再豁免：寿命由 image_refs 的 pin 决定（灵阅页面 / 文档）。
+// 未被 pin 的文档图与其他图一样按上面的 TTL 回收。见 docs/design/document-image-refs/。
 // ttlDays/orphanDays < 0 表示该类过期清理关闭（自愈恒开）。分批处理，失败只记日志不中断。
 func (s *ImageStore) Cleanup(ctx context.Context, ttlDays, orphanDays int) (ImageCleanupStats, error) {
 	var stats ImageCleanupStats

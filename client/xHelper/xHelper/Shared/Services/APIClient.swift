@@ -250,8 +250,29 @@ class APIClient {
 	}
 
 	/// HTML 产物正文（唯一的正文出口；消息列表只带 id/title/summary）。
-	func getArtifact(id: String) async throws -> ArtifactPayload {
-		return try await get("/api/artifacts/\(id)")
+	/// inline=true 时服务端把 `image:<id>` 现算成 data:（下载 / PDF 用，离线也要有图）。
+	func getArtifact(id: String, inline: Bool = false) async throws -> ArtifactPayload {
+		var path = "/api/artifacts/\(id)"
+		if inline { path += "?inline=1" }
+		return try await get(path)
+	}
+
+	/// 私有图字节（灵阅 `image:` scheme 用）。返回原始字节 + MIME，不解码。
+	/// `fit=1` 走服务端 1600/q85 压缩副本（灵阅页只需要屏幕尺寸）；灯箱走原图。
+	func imageBytes(id: String) async throws -> (Data, String) {
+		var req = URLRequest(url: try requestURL("/api/images/\(id)/file?fit=1"))
+		req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+		let (data, resp) = try await URLSession.shared.data(for: req)
+		let http = resp as? HTTPURLResponse
+		switch http?.statusCode ?? 500 {
+		case 200:
+			return (data, resp.mimeType ?? "application/octet-stream")
+		case 401:
+			throw unauthorizedError()
+		default:
+			throw NSError(domain: "APIClient", code: http?.statusCode ?? 500,
+				userInfo: [NSLocalizedDescriptionKey: "读取图片失败"])
+		}
 	}
 
 	/// 裸 HTML 正文（灵阅本地缓存用）。带 etag 时走 `If-None-Match`：
@@ -591,9 +612,16 @@ class APIClient {
         return try await get("/api/images?limit=\(limit)&offset=\(offset)")
     }
 
-    /// 删除一张图（服务端删记录 + 文件；已被消息引用的图删后对话里会显示占位）
+    /// 删除一张图（服务端删记录 + 文件；已被消息引用的图删后对话里会显示占位）。
+    /// 被灵阅页面/文档 pin 住的图服务端会回 409：翻成一句人话，别把 JSON 直接弹给用户。
     func deleteImage(id: String) async throws {
-        try await delete("/api/images/\(id)")
+        do {
+            try await delete("/api/images/\(id)")
+        } catch let error as NSError where error.code == 409 {
+            throw NSError(domain: "APIClient", code: 409, userInfo: [
+                NSLocalizedDescriptionKey: "这张图正被灵阅页面或文档使用，先删页面/文档或换图再删",
+            ])
+        }
     }
 
     // MARK: Local Backup（本地模式）

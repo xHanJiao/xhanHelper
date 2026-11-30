@@ -28,9 +28,9 @@ const (
 	// maxArtifactTags / maxArtifactTagsLen — 标签必填且最多 5 个（防标签泛滥把词云冲垮）。
 	maxArtifactTags    = 5
 	maxArtifactTagsLen = 100
-	// maxInlineImages — 单页最多内联几张图。真正兜体积的是 MaxInlineBytes，
-	// 这个只管"别为一张页读几十个文件"（一页手账放 12 张已经是极限）。
-	maxInlineImages = 12
+	// maxPageImages — 单页最多几张不同图片（同一张重复引用只算一张）。
+	// 不再按字节卡：写入只存引用，字节上限挪到导出/分享内联时（DataURI 已把单图压到 1600）。
+	maxPageImages = 12
 	// turnCounterTTL — 计数表清理阈值（同一 turn 的实际生命周期是秒级）。
 	turnCounterTTL = 10 * time.Minute
 	// maxReadBytes — `get` 一次能返回的 HTML 上限。再大模型也读不动（还挤掉对话窗口），
@@ -54,9 +54,11 @@ const (
 type HTMLArtifactTool struct {
 	repo   *service.ArtifactRepo
 	images *service.ImageStore
+	refs   *service.ImageRefRepo
 
 	mu        sync.Mutex
 	turnCount map[string]turnCounter
+	writeMu   keyedLock
 }
 
 type turnCounter struct {
@@ -64,14 +66,39 @@ type turnCounter struct {
 	at time.Time
 }
 
-func NewHTMLArtifactTool(repo *service.ArtifactRepo, images *service.ImageStore) *HTMLArtifactTool {
+// keyedLock — 按页面 id 串行化「写正文 + 同步引用」，避免两个请求交错后 refs 停在旧正文。
+// shortcut: 只在进程内有效；多实例部署要换成 DB 行锁。map 每个编辑过的页面留一个 mutex，个人规模可忽略。
+type keyedLock struct {
+	mu    sync.Mutex
+	locks map[string]*sync.Mutex
+}
+
+func (k *keyedLock) lock(key string) func() {
+	k.mu.Lock()
+	if k.locks == nil {
+		k.locks = make(map[string]*sync.Mutex)
+	}
+	l, ok := k.locks[key]
+	if !ok {
+		l = &sync.Mutex{}
+		k.locks[key] = l
+	}
+	k.mu.Unlock()
+	l.Lock()
+	return l.Unlock
+}
+
+func NewHTMLArtifactTool(repo *service.ArtifactRepo, images *service.ImageStore, refs *service.ImageRefRepo) *HTMLArtifactTool {
 	if repo == nil {
 		panic("html_artifact: nil repo (wiring bug)")
 	}
 	if images == nil {
 		panic("html_artifact: nil image store (wiring bug)")
 	}
-	return &HTMLArtifactTool{repo: repo, images: images, turnCount: make(map[string]turnCounter)}
+	if refs == nil {
+		panic("html_artifact: nil image ref repo (wiring bug)")
+	}
+	return &HTMLArtifactTool{repo: repo, images: images, refs: refs, turnCount: make(map[string]turnCounter)}
 }
 
 func (t *HTMLArtifactTool) Name() string { return "html" }
@@ -100,10 +127,10 @@ func (t *HTMLArtifactTool) Functions() []FuncSchema {
 			"拿不准就不要用。一次只生成一张，需要多张先问用户。",
 			"调用之后，正文只写结论/推荐/下一步，不要再用 markdown 复述页面里的内容。",
 			"用户说「再改改 / 换版式 / 调一下样式」时，**不要新建**。改版按改动大小选动作：① 改文字/数字/换图 → html.get(view=\"outline\") 找 nid → html.patch；② 加/删段落与图片 → html.patch(insert / remove)；③ 改颜色/字体/间距 → html.get(view=\"style\") → html.patch(style=…)；④ 只有重排版式、整页换结构才 html.get(view=\"full\") 后带 artifact_id 调 create 整页覆盖。**不要为改一句话重传整页。**不知道是哪一页就先 html.list 找 id（换了窗口、上下文里没有都算）。只有在没有旧页、确实要做新的一页时才不传 artifact_id。",
-			"get 读回的 HTML 里图片是 `image:<id>` 引用，改完原样留着即可，服务端会重新内联。",
+			"get 读回的 HTML 里图片是 `image:<id>` 引用，改完原样留着即可，服务端会保留引用、打开时再取图。",
 			"**改版时不要顺手传 title / summary**：它们描述的是「这一页是什么」，不是「这次改了什么」。不传会自动沿用旧页的标题和摘要。只想改标题或摘要？用 html.patch(title=… / summary=…)，不用整页重传。只有整页主题真的变了（比如三页变四页）才在 create 里传，传了也必须是一句话的整页摘要，别写「本次修改/其余沿用上一版」这类修改记录。",
 			"页面要求：按 760px 宽设计、不要横向滚动。body 只放底色，内容放进自己的容器（如 .page{width:100%;max-width:760px;margin:0 auto;padding:...}）；不要给 body 写 width/max-width/margin——渲染器会在外层保留桌面底色，并把容器限制在 760px 内。可以内联 <style>，但不要写 script、iframe，也不要用外链图片或字体（会被删除）。",
-			fmt.Sprintf("放用户图片：先用 image.list_images 拿 id（scope=turn 看用户本轮发的图），或 image.search_images 按描述搜，再在 HTML 里写 <img src=\"image:<id>\" alt=\"...\">。服务端会把图片压到适合屏幕的尺寸（最长边 %d）再内联进页面，别自己写 base64、也不用担心原图多大。图片只能放 <img> 里，不能做 CSS 背景图（url(image:...) 会被拒绝）。单页最多 %d 张不同图片（同一张重复引用只算一张）且内联后的图片总量 ≤%dMB。", service.InlineMaxEdge, maxInlineImages, htmlsanitize.MaxInlineBytes>>20),
+			fmt.Sprintf("放用户图片：先用 image.list_images 拿 id（scope=turn 看用户本轮发的图），或 image.search_images 按描述搜，再在 HTML 里写 <img src=\"image:<id>\" alt=\"...\">。服务端只保留引用，打开页面时再按端取图（会压到适合屏幕的尺寸，最长边 %d），别自己写 base64、也不用担心原图多大。图片只能放 <img> 里，不能做 CSS 背景图（url(image:...) 会被拒绝）。单页最多 %d 张不同图片（同一张重复引用只算一张）。", service.InlineMaxEdge, maxPageImages),
 			"观感参考（手账只是其中一种，别套模板、别固定风格）：手账风＝米色纸底 + 胶带/时间轴 + 手写感标题；对比页＝两栏并排 + 色块区分优劣；时间线＝左侧时间列 + 竖向连线；一页纸总结＝大标题 + 三块要点。留白充足、统一配色，别做满屏边框。",
 			"summary 必须一句话说清这页讲了什么（用户据此决定点不点），不要写「以下是对比」「详见下图」，也不要在里面记修改历史。",
 			"每页必须带 1–5 个标签（tags，半角逗号分隔）。打之前先 html.list_tags 看已有哪些标签能复用，别造同义词（手账/手帐）；灵阅标签独立于文档标签，别拿 document.list_tags 的结果套用。改版不传 tags＝沿用旧页；旧页还没有标签时，这次必须补上。",
@@ -194,7 +221,7 @@ func (t *HTMLArtifactTool) Functions() []FuncSchema {
 			"流程：html.get(view=\"outline\") 拿 nid + hash → patch。改样式：get(view=\"style\") 拿 css + hash → patch(style=…)；这页还没有 <style> 时 hash 为空，style_hash 留空即可新建。",
 			"改标题/摘要：直接传 title / summary（不传＝沿用旧页，传空串会被拒绝）；不用读整页。可以和 ops / style / tags 放在同一次调用里。",
 			"ops 每项：{nid, hash, text} 改文字；{nid, hash, image, alt} 换图。hash 必须原样带上（页面版本凭证）。",
-			"加一段 / 加一张图：insert [{after, hash, html}]，after 是锚点块 nid，html 给块级片段（图片写 <img src=\"image:<id>\">，并复用页面已有的 class），服务端会清洗并内联。",
+			"加一段 / 加一张图：insert [{after, hash, html}]，after 是锚点块 nid，html 给块级片段（图片写 <img src=\"image:<id>\">，并复用页面已有的 class），服务端会清洗并保留引用。",
 			"删一段 / 删一张图：remove [{nid, hash}]。删完会顺手收掉因此变空的容器（figure / div 相框、空表格骨架），不用自己再删壳；反过来，删掉某格/某卡里唯一的内容，那一格/那张卡也会一起消失。",
 			"ops / insert / remove / style / title / summary / tags 至少给一个；单次最多 50 op / 10 段插入 / 20 块删除。",
 			"报「页面已变」说明另一处改过（或你拿的是旧 hash）：重新 get 拿新 nid/hash，别拿旧值硬试。",
@@ -333,8 +360,9 @@ func (t *HTMLArtifactTool) Execute(ec *ExecuteContext, funcName string, args jso
 
 // get — 按 view 返回页面内容：outline（默认）/ block / style / full。
 //
-// 读的是 `source_html`（图片仍是 `image:<id>`）：`HTML` 列里图片已内联成几 MB 的 data: URI，
-// 整页塞回模型上下文不现实。定位规则见 docs/design/html-artifact/fine-grained-edit.md。
+// 读的是 `source_html`（图片仍是 `image:<id>`）：`HTML` 列是成品页
+// （老页面内联成几 MB 的 data: URI，新页面保留引用），整页塞回模型上下文不现实。
+// 定位规则见 docs/design/html-artifact/fine-grained-edit.md。
 func (t *HTMLArtifactTool) get(ec *ExecuteContext, args json.RawMessage) *Result {
 	var req struct {
 		ArtifactID string `json:"artifact_id"`
@@ -714,14 +742,19 @@ func (t *HTMLArtifactTool) patch(ec *ExecuteContext, args json.RawMessage) *Resu
 		return patchResult(tagsOut, len(src), false, tip)
 	}
 
-	// 重新清洗 + 内联：patch 改的是原文，成品也要跟着重算
-	clean, inlined, err := t.inlineImages(ec, newSrc)
+	// 重新清洗（保留 image:<id> 引用）：patch 改的是原文，成品也要跟着重算
+	clean, imageIDs, err := t.preparePage(ec, newSrc)
 	if err != nil {
 		if errors.Is(err, htmlsanitize.ErrTooShort) {
 			return &Result{Success: false, Error: "删完这页就空了（不足 200 字节）：至少留一块，或用 create 重建整页"}
 		}
 		return &Result{Success: false, Error: err.Error()}
 	}
+
+	// 同一页面的「写正文 + 同步引用」串行化（与 create 共用 keyed lock）
+	// shortcut: 进程内锁，单实例部署够用；多实例要换成 DB 行锁（按 artifact id）。
+	unlock := t.writeMu.lock(id)
+	defer unlock()
 
 	// 只有显式传了才把元数据并进这次 UPDATE；不传就完全不碰那一列，
 	// 避免把并发「只改元数据」的结果静默写回旧值。
@@ -733,11 +766,8 @@ func (t *HTMLArtifactTool) patch(ec *ExecuteContext, args json.RawMessage) *Resu
 	if !ok {
 		return &Result{Success: false, Error: "页面已变（另一处改过或已删除），请重新 html.get 拿新 nid/hash"}
 	}
-	if len(inlined) > 0 {
-		if err := t.images.Repo().MarkReferenced(ec.Ctx, inlined, ec.UserID); err != nil {
-			log.Printf("[html] patch mark referenced failed: %v", err)
-		}
-	}
+	// 内容变了，引用集合要跟着换（删掉的图解绑、新加的图 pin 住）
+	t.syncImageRefs(ec, id, imageIDs)
 	tip := "已只改这一块；下次改文字继续用 patch，不要重传整页"
 	if len(req.Insert) > 0 || len(req.Remove) > 0 {
 		// 增删块之后 nid 会顺移（content hash 没变，变的是「第几块」），旧 nid/hash 配对失效
@@ -915,6 +945,10 @@ func (t *HTMLArtifactTool) delete(ec *ExecuteContext, args json.RawMessage) *Res
 		log.Printf("[html] delete user=%s: %v", ec.UserID, err)
 		return &Result{Success: false, Error: fmt.Sprintf("删除页面失败: %v", err)}
 	}
+	// 灵阅无回收站：软删即终态，引用直接解绑（漏掉的由下一轮图片清理的 Prune 对账）
+	if err := t.refs.Unpin(ec.Ctx, model.ImageOwnerArtifact, existing); err != nil {
+		log.Printf("[html] unpin image refs user=%s: %v", ec.UserID, err)
+	}
 	out := map[string]any{"deleted": n}
 	if len(missing) > 0 {
 		out["missing"] = missing
@@ -997,18 +1031,26 @@ func (t *HTMLArtifactTool) create(ec *ExecuteContext, args json.RawMessage) *Res
 
 	// 先校验、清洗，再扣配额：截断是最常见的失败（全链路没有 finish_reason 处理），
 	// 失败也扣次数会让模型连撞三次后整轮报废。
-	clean, inlined, err := t.inlineImages(ec, req.HTML)
+	clean, imageIDs, err := t.preparePage(ec, req.HTML)
 	if err != nil {
 		return &Result{Success: false, Error: err.Error()}
 	}
-	// 配额在这里判（内联之后）：最坏情况是本轮第 4 次 create 先读了几张图才被拒，
+	// 配额在这里判（清洗之后）：最坏情况是本轮第 4 次 create 先读了几张图才被拒，
 	// 这是拿到"失败不扣配额"的代价，换的是截断重试不会把一轮额度耗光。
 	if !t.allowOne(ec.TurnID) {
 		return &Result{Success: false, Error: fmt.Sprintf("本轮已生成 %d 张页面，够了；如需更多请先问用户", maxArtifactsPerTurn)}
 	}
 
 	id := req.ArtifactID
-	if id != "" {
+	if id == "" {
+		id = uuid.NewString()
+	}
+	// 同一页面的「写正文 + 同步引用」串行化：否则两个请求交错时，refs 可能停在旧正文上。
+	// shortcut: 进程内锁，单实例部署够用；多实例要换成 DB 行锁（按 artifact id）。
+	unlock := t.writeMu.lock(id)
+	defer unlock()
+
+	if revising {
 		// 「改这一版」：原地覆盖，不新建行（见 design §4.2）。
 		// 找不到就报错而不是偷偷新建：静默新建正是「改一次多一张」的来源。
 		ok, err := t.repo.Update(ec.Ctx, ec.UserID, id, req.Title, req.Summary, tags, clean, req.HTML)
@@ -1019,7 +1061,6 @@ func (t *HTMLArtifactTool) create(ec *ExecuteContext, args json.RawMessage) *Res
 			return &Result{Success: false, Error: fmt.Sprintf("要改的页面 %s 不存在（可能已被删除）；如果要做新的一页，就别传 artifact_id", id)}
 		}
 	} else {
-		id = uuid.NewString()
 		a := &model.Artifact{
 			ID:             id,
 			UserID:         ec.UserID,
@@ -1035,14 +1076,10 @@ func (t *HTMLArtifactTool) create(ec *ExecuteContext, args json.RawMessage) *Res
 		}
 	}
 
-	// 被页面用到的图续一次保留期（15 天），方便同一会话隔几天再修订；不改全局 TTL。
-	// 本轮附件已由 orchestrator 在开头标过，这里真正起作用的是 scope=all 取来的老图。
-	// 失败只影响"以后还能不能用同一张图"，页面本身已内联，不影响本次结果。
-	if len(inlined) > 0 {
-		if err := t.images.Repo().MarkReferenced(ec.Ctx, inlined, ec.UserID); err != nil {
-			log.Printf("[html] mark inlined images referenced failed: %v", err)
-		}
-	}
+	// 页面入库后 pin 住用到的图：存在 image_refs 里就不参与 TTL 清理；
+	// MarkReferenced 继续刷新 last_used_at，作为解绑后的 15 天缓冲。
+	// 失败只影响"以后还能不能用同一张图"，页面正文是引用，本次结果不受影响。
+	t.syncImageRefs(ec, id, imageIDs)
 
 	out := map[string]any{
 		"artifact_id": id,
@@ -1058,41 +1095,52 @@ func (t *HTMLArtifactTool) create(ec *ExecuteContext, args json.RawMessage) *Res
 	return resultJSON(out)
 }
 
-// inlineImages — 把 <img src="image:<id>"> 换成 data: URI，返回清洗后的 HTML 与被内联的图片 id。
+// preparePage — 清洗（保留 image:<id> 引用）+ 张数闸 + 批量校验（存在、属于本人、文件在）。
 //
-// 图片在这里内联：模型只写引用，服务端换成 data:，生成后页面与源文件解耦，
-// 源图之后被 TTL 清掉也不影响（设计文档 §4.3）。任何一张图失败 → 整页失败，不静默少图。
-//
-// 张数/字节在闭包里就地挡：整页 8MB 的闸在 Render 之后才判，
-// 只靠它会让几十张大图先被读完、base64 一遍再报错（内存和 IO 都白花）。
-func (t *HTMLArtifactTool) inlineImages(ec *ExecuteContext, raw string) (string, []string, error) {
-	resolved := make(map[string]string)
-	var inlined []string
-	var inlinedBytes int64
-	clean, err := htmlsanitize.ProcessWithImages(raw, func(id string) (string, error) {
-		if uri, ok := resolved[id]; ok {
-			return uri, nil
-		}
-		if len(resolved) >= maxInlineImages {
-			return "", fmt.Errorf("页面引用的图片超过 %d 张，少放几张", maxInlineImages)
-		}
-		uri, err := t.images.DataURI(ec.Ctx, ec.UserID, id)
-		if err != nil {
-			// 点名是哪张 + 给下一步：改旧页时源图可能已过 15 天保留期，这是唯一能自愈的路径
-			return "", fmt.Errorf("图片 %s 内联失败（可能已过期或已删）：从页面里去掉这张 <img> 或换一张再交：%w", id, err)
-		}
-		inlinedBytes += int64(len(uri))
-		if inlinedBytes > htmlsanitize.MaxInlineBytes {
-			return "", fmt.Errorf("页面内联图片总量超过 %d 字节，少放几张或换小图", htmlsanitize.MaxInlineBytes)
-		}
-		resolved[id] = uri
-		inlined = append(inlined, id)
-		return uri, nil
-	})
+// 不再在写入时读图/内联：页面正文只存引用，打开时按端取图（见 docs/design/image-refs/design.md）。
+// 任何一张图不可用 → 整页失败并点名 id，不静默少图。
+func (t *HTMLArtifactTool) preparePage(ec *ExecuteContext, raw string) (string, []string, error) {
+	clean, ids, err := htmlsanitize.ProcessKeepingImageRefs(raw)
 	if err != nil {
 		return "", nil, err
 	}
-	return clean, inlined, nil
+	if len(ids) > maxPageImages {
+		return "", nil, fmt.Errorf("页面引用的图片超过 %d 张，少放几张", maxPageImages)
+	}
+	if len(ids) == 0 {
+		return clean, nil, nil
+	}
+	assets, err := t.images.Repo().GetByIDsAndUser(ec.Ctx, ids, ec.UserID)
+	if err != nil {
+		return "", nil, fmt.Errorf("查图片记录: %w", err)
+	}
+	byID := make(map[string]model.ImageAsset, len(assets))
+	for i := range assets {
+		byID[assets[i].ID] = assets[i]
+	}
+	for _, id := range ids {
+		a, ok := byID[id]
+		if !ok {
+			return "", nil, fmt.Errorf("图片 %s 不可用（不存在或不属于你）：从页面里去掉这张 <img> 或换一张再交", id)
+		}
+		if !t.images.HasFile(&a) {
+			return "", nil, fmt.Errorf("图片 %s 的文件已丢失（可能被清理）：从页面里去掉这张 <img> 或换一张再交", id)
+		}
+	}
+	return clean, ids, nil
+}
+
+// syncImageRefs — 把页面的引用集合对齐到 imageIDs（0 张 = 全部解绑）。
+// 失败只降级记日志：页面已可用，图片还有 MarkReferenced 的 15 天 TTL 兜底。
+func (t *HTMLArtifactTool) syncImageRefs(ec *ExecuteContext, artifactID string, ids []string) {
+	if err := t.refs.Sync(ec.Ctx, model.ImageOwnerArtifact, artifactID, ids); err != nil {
+		log.Printf("[html] sync image refs id=%s: %v", artifactID, err)
+	}
+	if len(ids) > 0 {
+		if err := t.images.Repo().MarkReferenced(ec.Ctx, ids, ec.UserID); err != nil {
+			log.Printf("[html] mark referenced id=%s: %v", artifactID, err)
+		}
+	}
 }
 
 // allowOne — 单轮配额。turnCount 只增不减会脏，按 TTL 顺手清一遍。

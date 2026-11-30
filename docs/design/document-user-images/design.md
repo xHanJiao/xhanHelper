@@ -100,9 +100,11 @@ document 工具保存时扫描引用：
   - 有效且属于本人 → 升级 `public + source=doc + referenced=true + last_used_at=now`；
   - 无效 id → **只记日志，不硬失败**（不打断文档保存）。
 
-**清理豁免**
-- `image_store.go::Cleanup` 跳过 `source=doc`。文档图会被 15 天 TTL 误删，必须豁免。
-  - `ponytail:` 文档删除后不回收其图片（孤儿检测不做）。个人图床，磁盘增长可接受；真要回收再加"扫全库引用"。
+**清理豁免（2026-11-30 起改为引用驱动）**
+- 以前 `image_store.go::Cleanup` 跳过 `source=doc`，文档图永久保留（删文档也不回收）。
+- 现在改为 `image_refs`：文档保存时 `Sync(document, docID, ids)` pin 住图，硬删文档才解绑；
+  `source=doc` 仍作来源标记，但不再参与清理豁免。丢弃的孤儿图按 3 天、解绑后的图按 15 天 TTL 回收。
+  详见 `../document-image-refs/design.md`。
 
 ### 6.2 全端渲染（引用一律用 `/images/<id>.<ext>`）
 
@@ -168,3 +170,4 @@ document 工具保存时扫描引用：
 
 - **2026-10-04**：macOS 阅读器补「点图放大」。`DocumentReaderView` 的 JS 对 `#content` 里 `<img>` 点击回传 `{type:'image', src}`，原生 present `DocumentImageLightbox`（data URI / http URL 都接，复用 `AttachmentPreviewView`）。mermaid 图同样可点（按当前主题那张）。属旧 MarkdownUI 路径点击放大能力的回归补齐，详见 `docs/bugs/026-macos-doc-image-no-zoom.md`。影响文件：`client/xHelper/xHelper/Shared/Views/DocumentReaderView.swift`、`client/xHelper/scripts/check-reader-html.sh`。
 - **2026-11-07**：`image` 工具新增 `search_images`（关键词 / 描述语义），配图前可先搜再挑，不必翻页遍历。可见性口径不变：搜索不改变 private/public，仍只有写进文档才 `PromoteToDoc`。详见 `docs/design/image-search/design.md`。影响文件：`server/internal/tool/image.go`、`server/internal/tool/document.go`、`server/internal/tool/html_artifact.go`。
+- **2026-11-30**：文档接入 `image_refs`，删除 `source=doc` 永久豁免。文档保存时登记引用、硬删解绑；回收站期间仍 pin，图按 15 天 TTL 回收。详见 `../document-image-refs/design.md`。影响文件：`server/internal/tool/document*.go`、`server/internal/service/{document,image_asset,image_ref}_repo.go`、`server/cmd/document-image-refs/`。

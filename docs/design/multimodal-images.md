@@ -504,3 +504,13 @@ chat:
   - 服务端：`EnsureFileID` 单飞 + `resolveAttachments` / `AttachReplayImages` 有界并行（详见 `docs/design/chat-image-pick-upload/design.md`）。
   - 影响文件：`client/xHelper/xHelper/Shared/{Services,ViewModels,Views}` 若干、`client/xHelper/Package.swift`、`server/internal/{service/image_store.go,controller/chat.go,agent/image_refs.go}`。
 
+
+- **2026-11-29 · 灵阅图片引用（image_refs）+ 删图 409**
+  - 旧行为：灵阅把图内联成 data: 写进正文，图片寿命只靠 `MarkReferenced` 续 15 天；手动删图不查引用。
+  - 新决定：灵阅正文保留 `image:<id>`，`image_refs(image_id, owner_type, owner_id)` 把作品引用显式记录；清理任务的 TTL 候选排除 pinned 图，删图接口遇到被引用的图返回 409。文档（`source=doc` 永久豁免）本轮不动。
+  - 影响文件：`server/internal/{model/image_ref.go,service/image_ref_repo.go,service/image_asset_repo.go,controller/image.go,tool/html_artifact.go,agent/cron_runner.go}`；详见 `docs/design/image-refs/design.md`。
+
+- **2026-11-30 · 文档接入 image_refs，移除 `source=doc` 永久豁免**
+  - 旧行为：文档配图靠 `source=doc` 永久跳过清理，删文档也不回收；没有「谁在用这张图」的关系。
+  - 新决定：文档保存时把正文图片 id 登记进 `image_refs`（`ImageOwnerDocument`），硬删文档（清空回收站 / 7 天过期）时解绑；回收站期间保留 pin。清理不再看 `source=doc`，只认 refs；解绑后按 15 天 TTL 回收。手动删被文档引用的图同样 409。
+  - 影响文件：`server/internal/{model/image_ref.go,tool/document*.go,service/{document,image_asset,image_ref}_repo.go,cmd/document-image-refs/}`；详见 `docs/design/document-image-refs/design.md`。

@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"regexp"
 
 	"gorm.io/gorm"
 
@@ -12,6 +13,9 @@ import (
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 )
+
+// collationNameRe — information_schema 返回的 collation 只允许字母/数字/下划线（拼进 ALTER 前校验）。
+var collationNameRe = regexp.MustCompile(`^[a-zA-Z0-9_]+$`)
 
 // AllModels 返回需要建表/迁移的全部模型。
 // InitDB 与运维工具（cmd/mysql2sqlite）共用，避免两处清单各自漂移。
@@ -51,6 +55,7 @@ func AllModels() []any {
 		&model.LlmCostDetail{},
 		&model.LlmModelPrice{},
 		&model.ImageAsset{},
+		&model.ImageRef{},
 	}
 }
 
@@ -85,6 +90,9 @@ func InitDB(cfg *config.Config) *gorm.DB {
 		log.Fatalf("[db] AutoMigrate failed (refusing to start): %v", err)
 	}
 
+	// AutoMigrate 新建的表可能和历史表不是同一 collation，跨表 id 子查询会 Illegal mix（见函数注释）。
+	alignImageRefsCollation(db)
+
 	if n, err := purgeLegacyPlaintextTokens(db); err != nil {
 		log.Fatalf("[db] purge legacy plaintext tokens failed (refusing to start): %v", err)
 	} else if n > 0 {
@@ -114,4 +122,39 @@ func InitDB(cfg *config.Config) *gorm.DB {
 func purgeLegacyPlaintextTokens(db *gorm.DB) (int64, error) {
 	res := db.Where("LENGTH(token) = 36").Delete(&model.UserToken{})
 	return res.RowsAffected, res.Error
+}
+
+// alignImageRefsCollation — 把 image_refs 的 collation 对齐到 image_assets。
+//
+// 为什么需要：AutoMigrate 建的新表和库里历史表可能不是同一 collation（实测 dev MySQL：
+// image_assets/artifacts = utf8mb4_0900_ai_ci，image_refs = utf8mb4_unicode_ci），
+// 清理任务的 `id NOT IN (SELECT image_id FROM image_refs)` 和 Prune 的 owner 子查询
+// 会直接报 Illegal mix of collations，导致 pinned 排除与引用对账全部失效。
+//
+// 以 image_assets 为准（图片是引用关系的中心），SQLite 无此问题。失败只记日志：
+// 迁移失败时清理降级，但不阻塞服务启动。
+func alignImageRefsCollation(db *gorm.DB) {
+	if db.Dialector.Name() != "mysql" {
+		return
+	}
+	var want, got string
+	if err := db.Raw(`SELECT table_collation FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'image_assets'`).Scan(&want).Error; err != nil {
+		log.Printf("[db] read image_assets collation failed: %v", err)
+		return
+	}
+	if want == "" || !collationNameRe.MatchString(want) {
+		return
+	}
+	if err := db.Raw(`SELECT table_collation FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'image_refs'`).Scan(&got).Error; err != nil {
+		log.Printf("[db] read image_refs collation failed: %v", err)
+		return
+	}
+	if got == want {
+		return
+	}
+	if err := db.Exec("ALTER TABLE image_refs CONVERT TO CHARACTER SET utf8mb4 COLLATE " + want).Error; err != nil {
+		log.Printf("[db] align image_refs collation to %s failed: %v", want, err)
+		return
+	}
+	log.Printf("[db] image_refs collation aligned: %s -> %s", got, want)
 }

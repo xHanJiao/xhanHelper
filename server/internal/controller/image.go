@@ -25,14 +25,18 @@ import (
 //   - 私有 GET /api/images/:id/file —— 鉴权 + owner 校验（聊天图片输入）
 type ImageHandler struct {
 	store *service.ImageStore
+	refs  *service.ImageRefRepo
 }
 
 // NewImageHandler 创建 ImageHandler
-func NewImageHandler(store *service.ImageStore) *ImageHandler {
+func NewImageHandler(store *service.ImageStore, refs *service.ImageRefRepo) *ImageHandler {
 	if store == nil {
 		panic("image handler: nil store (wiring bug)")
 	}
-	return &ImageHandler{store: store}
+	if refs == nil {
+		panic("image handler: nil image ref repo (wiring bug)")
+	}
+	return &ImageHandler{store: store, refs: refs}
 }
 
 // Store 暴露图床（chat 控制器解析附件时复用同一实例）
@@ -83,9 +87,23 @@ func (h *ImageHandler) Upload(c *gin.Context) {
 }
 
 // ServePrivate GET /api/images/:id/file（鉴权 + owner）
+// `?fit=1` 返回最长边 1600/q85 的压缩副本（灵阅读路用）；不带则原图（灯箱/管理页）。
 func (h *ImageHandler) ServePrivate(c *gin.Context) {
 	userID := c.GetString("user_id")
 	id := c.Param("id")
+
+	if c.Query("fit") == "1" {
+		data, mime, err := h.store.FitBytes(c.Request.Context(), userID, id)
+		if err != nil {
+			log.Printf("[image] fit %s failed (user=%s): %v", id, userID, err)
+			view.JSONError(c, 404, "图片不存在")
+			return
+		}
+		c.Header("Cache-Control", "private, max-age=86400")
+		c.Header("X-Content-Type-Options", "nosniff")
+		c.Data(http.StatusOK, mime, data)
+		return
+	}
 
 	asset, err := h.store.Repo().GetByIDAndUser(c.Request.Context(), id, userID)
 	if err != nil {
@@ -170,6 +188,17 @@ func (h *ImageHandler) Delete(c *gin.Context) {
 	asset, err := h.store.Repo().GetByIDAndUser(c.Request.Context(), id, userID)
 	if err != nil {
 		view.JSONError(c, 404, "图片不存在")
+		return
+	}
+	// 被灵阅页面/文档引用的图不能直接删：删了页面就是裂图。先删页面/文档（或换图）再回来。
+	has, err := h.refs.HasRef(c.Request.Context(), id)
+	if err != nil {
+		log.Printf("[image] delete ref check %s failed: %v", id, err)
+		view.JSONError(c, 500, "检查图片引用失败")
+		return
+	}
+	if has {
+		view.JSONError(c, http.StatusConflict, "这张图正被灵阅页面或文档使用，先删页面/文档或换图再删")
 		return
 	}
 	if err := h.store.Delete(c.Request.Context(), asset); err != nil {

@@ -41,6 +41,7 @@ final class ArtifactOpenCoordinator: ObservableObject {
     func configure(baseURL: String, token: String) {
         self.baseURL = baseURL
         self.token = token
+        ArtifactImageService.shared.configure(baseURL: baseURL, token: token)
     }
 
     private var api: APIClient { APIClient(baseURL: baseURL, token: token) }
@@ -305,7 +306,7 @@ final class ArtifactOpenCoordinator: ObservableObject {
     func downloadHTML(id: String, title: String) async {
         guard let url = saveURL(title: title, ext: "html", contentType: .html) else { return }
         do {
-            let html = try await api.getArtifact(id: id).html
+            let html = try await api.getArtifact(id: id, inline: true).html
             try injectingBaseline(html).write(to: url, atomically: true, encoding: .utf8)
             ToastCenter.shared.show("已下载 \(url.lastPathComponent)")
         } catch {
@@ -319,7 +320,7 @@ final class ArtifactOpenCoordinator: ObservableObject {
     func exportPDF(id: String, title: String) async {
         guard let url = saveURL(title: title, ext: "pdf", contentType: .pdf) else { return }
         do {
-            let html = try await api.getArtifact(id: id).html
+            let html = try await api.getArtifact(id: id, inline: true).html
             // 与屏幕同一份版式基线，否则 PDF 和右栏观感不一致
             try await DocumentPDFExporter.exportHTML(injectingBaseline(html), to: url)
             ToastCenter.shared.show("已导出 \(url.lastPathComponent)")

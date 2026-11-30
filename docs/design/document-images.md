@@ -1,6 +1,6 @@
 # 文档"有图"能力（v1）— 图床 + 图表入档 + 搬运图
 
-> 状态：**设计已定稿，待实现**（2026-08-07 访谈 + 决策完成）
+> 状态：**v1 已实现**（2026-08-07 访谈 + 决策完成；图片寿命 2026-11-30 改为 `image_refs` 引用驱动）
 > 范围：server（Go）+ macOS/iOS 客户端（SwiftUI）+ Web 前端（Vue）+ nginx
 
 ---
@@ -217,6 +217,12 @@ client_max_body_size 40M;
 
 - ❌ AI 生图（用户明确排除）
 - ❌ 封面图 / 卡片式 / 帖子感排版（v2）
-- ❌ 图片 DB 记录与孤儿清理（v1 纯文件；删文档清理孤儿图后补）
+- ~~❌ 图片 DB 记录与孤儿清理（v1 纯文件；删文档清理孤儿图后补）~~ → 已补（2026-11-30）：`ImageAsset` + 通用 `image_refs`，文档硬删后解绑、按 TTL 回收，见 `document-image-refs/design.md`
 - ❌ mermaid 在 Web/PDF 的渲染（独立旧缺口，另立任务）
 - ❌ Web 聊天生成图表（依赖 macOS 客户端工具，后议）
+
+---
+
+## 后续变更
+
+- **2026-11-30**：文档配图接入通用 `image_refs`，删除 `source=doc` 永久豁免。保存时登记引用、硬删解绑（回收站保留），图按 TTL 回收。详见 `document-image-refs/design.md`。影响文件：`server/internal/tool/document*.go`、`server/internal/service/{document,image_asset,image_ref}_repo.go`、`server/cmd/document-image-refs/`。

@@ -23,7 +23,7 @@ func setupDocumentTool(t *testing.T) (*DocumentTool, func()) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	if err := db.AutoMigrate(&model.Document{}, &model.ContentVersion{}, &model.DocumentAnnotation{}, &model.DocumentAnnotationReply{}, &model.ImageAsset{}); err != nil {
+	if err := db.AutoMigrate(&model.Document{}, &model.ContentVersion{}, &model.DocumentAnnotation{}, &model.DocumentAnnotationReply{}, &model.ImageAsset{}, &model.ImageRef{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	// :memory: 每个连接一个独立库，限制单连接让并发测试共用同一内存库
@@ -33,7 +33,7 @@ func setupDocumentTool(t *testing.T) (*DocumentTool, func()) {
 	docRepo := service.NewDocumentRepo(db)
 	annoRepo := service.NewDocumentAnnotationRepo(db)
 	replyRepo := service.NewDocumentAnnotationReplyRepo(db)
-	return NewDocumentTool(docRepo, annoRepo, replyRepo, service.NewImageAssetRepo(db)), func() {}
+	return NewDocumentTool(docRepo, annoRepo, replyRepo, service.NewImageAssetRepo(db), service.NewImageRefRepo(db)), func() {}
 }
 
 func TestDocumentGetAndUpdate(t *testing.T) {
@@ -1391,7 +1391,7 @@ func setupDocumentToolWithRepos(t *testing.T) (*DocumentTool, *service.DocumentA
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	if err := db.AutoMigrate(&model.Document{}, &model.DocumentAnnotation{}, &model.DocumentAnnotationReply{}, &model.ImageAsset{}); err != nil {
+	if err := db.AutoMigrate(&model.Document{}, &model.DocumentAnnotation{}, &model.DocumentAnnotationReply{}, &model.ImageAsset{}, &model.ImageRef{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	if sqlDB, err := db.DB(); err == nil {
@@ -1400,7 +1400,7 @@ func setupDocumentToolWithRepos(t *testing.T) (*DocumentTool, *service.DocumentA
 	docRepo := service.NewDocumentRepo(db)
 	annoRepo := service.NewDocumentAnnotationRepo(db)
 	replyRepo := service.NewDocumentAnnotationReplyRepo(db)
-	return NewDocumentTool(docRepo, annoRepo, replyRepo, service.NewImageAssetRepo(db)), annoRepo, func() {}
+	return NewDocumentTool(docRepo, annoRepo, replyRepo, service.NewImageAssetRepo(db), service.NewImageRefRepo(db)), annoRepo, func() {}
 }
 
 func TestDocumentAnnotationReplyAndList(t *testing.T) {
@@ -1552,11 +1552,11 @@ func TestDocumentPromotesReferencedImages(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	if err := db.AutoMigrate(&model.Document{}, &model.ImageAsset{}); err != nil {
+	if err := db.AutoMigrate(&model.Document{}, &model.DocumentAnnotation{}, &model.DocumentAnnotationReply{}, &model.ImageAsset{}, &model.ImageRef{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	imageRepo := service.NewImageAssetRepo(db)
-	tool := NewDocumentTool(service.NewDocumentRepo(db), nil, nil, imageRepo)
+	tool := NewDocumentTool(service.NewDocumentRepo(db), service.NewDocumentAnnotationRepo(db), service.NewDocumentAnnotationReplyRepo(db), imageRepo, service.NewImageRefRepo(db))
 	ctx := context.Background()
 	ec := &ExecuteContext{Ctx: ctx, UserID: "u1"}
 
@@ -1588,6 +1588,65 @@ func TestDocumentPromotesReferencedImages(t *testing.T) {
 	}
 	if gotForeign.Visibility != model.ImageVisibilityPrivate || gotForeign.Source != model.ImageSourceChat {
 		t.Fatalf("foreign image should be untouched: %+v", gotForeign)
+	}
+
+	// 创建时登记引用：只记本人的图
+	var created map[string]interface{}
+	if err := json.Unmarshal(res.Data, &created); err != nil {
+		t.Fatalf("unmarshal create result: %v", err)
+	}
+	docID, _ := created["id"].(string)
+	if docID == "" {
+		t.Fatal("create result 缺 id")
+	}
+	docRefs := func() []string {
+		var ids []string
+		if err := db.Model(&model.ImageRef{}).
+			Where("owner_type = ? AND owner_id = ?", model.ImageOwnerDocument, docID).
+			Pluck("image_id", &ids).Error; err != nil {
+			t.Fatalf("query refs: %v", err)
+		}
+		return ids
+	}
+	if refs := docRefs(); len(refs) != 1 || refs[0] != own.ID {
+		t.Fatalf("创建后引用应对齐到本人图片，实际 %v", refs)
+	}
+
+	// 正文删图：下一次保存把引用清空
+	res = tool.Execute(ec, "update_document", mustMarshal(t, map[string]interface{}{
+		"id": docID, "content": "只剩文字，没有图了",
+	}))
+	if !res.Success {
+		t.Fatalf("update: %s", res.Error)
+	}
+	if refs := docRefs(); len(refs) != 0 {
+		t.Fatalf("删图后引用应清空，实际 %v", refs)
+	}
+
+	// 再放回去：新引用要重新出现（不是只在首次创建时登记）
+	res = tool.Execute(ec, "update_document", mustMarshal(t, map[string]interface{}{
+		"id": docID, "content": "又把图放回来 ![图](/images/" + own.ID + ".png)",
+	}))
+	if !res.Success {
+		t.Fatalf("update add image: %s", res.Error)
+	}
+	if refs := docRefs(); len(refs) != 1 || refs[0] != own.ID {
+		t.Fatalf("重新加图后引用应恢复，实际 %v", refs)
+	}
+}
+
+func TestDocumentImageIDs(t *testing.T) {
+	own := "11111111-1111-1111-1111-111111111111"
+	other := "22222222-2222-2222-2222-222222222222"
+	content := "![](/images/" + own + ".png) ![x](/images/" + own + ".jpg) " +
+		"![外链](https://example.com/a.png) ![非图床](/images/not-a-uuid.png) " +
+		"![webp](/images/" + other + ".webp)"
+	ids := DocumentImageIDs(content)
+	if len(ids) != 2 || ids[0] != own || ids[1] != other {
+		t.Fatalf("解析结果不对: %v", ids)
+	}
+	if got := DocumentImageIDs("没有图"); got != nil {
+		t.Fatalf("无图应返回 nil，实际 %v", got)
 	}
 }
 

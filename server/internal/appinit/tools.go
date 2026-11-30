@@ -35,7 +35,7 @@ func InitTools(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClient
 	// 画像已由 resource zone 每轮注入主循环，暴露查询给主循环是冗余且膨胀 catalog。
 	reg.Register(tool.NewLoggingWrapper(tool.NewProfileTool(repos.UserProfileFact), log.Default()))
 	reg.HideTool("profile")
-	reg.Register(tool.NewLoggingWrapper(tool.NewDocumentTool(repos.Document, repos.DocumentAnnotation, repos.DocumentAnnotationReply, infra.ImageStore.Repo()), log.Default()))
+	reg.Register(tool.NewLoggingWrapper(tool.NewDocumentTool(repos.Document, repos.DocumentAnnotation, repos.DocumentAnnotationReply, infra.ImageStore.Repo(), repos.ImageRef), log.Default()))
 	reg.Register(tool.NewLoggingWrapper(tool.NewImageTool(infra.ImageStore.Repo(), infra.ImageStore, infra.Embedder, infra.VectorStore), log.Default()))
 
 	// 种子内置工具到 tool_registries 表（幂等）
@@ -87,7 +87,7 @@ func InitTools(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClient
 		tool.NewReminderTool(repos.Reminder, llmClients.BgFlash), log.Default()))
 	// HTML 产物：生成可在右栏打开的页面（见 docs/design/html-artifact）
 	reg.Register(tool.NewLoggingWrapper(
-		tool.NewHTMLArtifactTool(repos.Artifact, infra.ImageStore), log.Default()))
+		tool.NewHTMLArtifactTool(repos.Artifact, infra.ImageStore, repos.ImageRef), log.Default()))
 	reg.Register(tool.NewLoggingWrapper(
 		tool.NewPlanTool(repos.ConversationPlan), log.Default()))
 

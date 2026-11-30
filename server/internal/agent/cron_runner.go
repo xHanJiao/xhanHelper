@@ -52,6 +52,7 @@ type CronRunner struct {
 	archiveAfterDays  int                       // 无活动天数超过则自动归档；<=0 关闭
 	archiveInterval   time.Duration             // 归档扫描间隔
 	imageStore        *service.ImageStore       // 图床（按保留期清理过期图片 + 文件缺失自愈）
+	imageRefRepo      *service.ImageRefRepo     // 作品引用（pin）对账
 	imageTTLDays      int                       // 被引用过的图保留天数；<0 关闭该类过期清理
 	imageOrphanDays   int                       // 孤儿图保留天数；<0 关闭该类过期清理
 	imageCleanupEvery time.Duration             // 图片清理扫描间隔
@@ -100,9 +101,10 @@ type CronRunnerConfig struct {
 	ArchiveAfterDays  int           // 无活动天数超过则自动归档；<=0 关闭
 	ArchiveInterval   time.Duration // 归档扫描间隔；<=0 默认 24h
 	ImageStore        *service.ImageStore
-	ImageTTLDays      int           // 被引用过的图保留天数；<0 关闭该类过期清理（自愈恒开）
-	ImageOrphanDays   int           // 孤儿图保留天数；<0 关闭该类过期清理（自愈恒开）
-	ImageCleanupEvery time.Duration // 图片清理扫描间隔；<=0 默认 12h
+	ImageRefRepo      *service.ImageRefRepo // 作品引用（pin）；nil = 不做引用对账
+	ImageTTLDays      int                   // 被引用过的图保留天数；<0 关闭该类过期清理（自愈恒开）
+	ImageOrphanDays   int                   // 孤儿图保留天数；<0 关闭该类过期清理（自愈恒开）
+	ImageCleanupEvery time.Duration         // 图片清理扫描间隔；<=0 默认 12h
 	EmbeddingRepo     *service.EmbeddingRepo
 	VectorStore       *VectorStore
 	MsgRetentionDays  int                   // message 向量保留天数；<=0 关闭
@@ -136,6 +138,7 @@ func NewCronRunner(cfg *CronRunnerConfig) *CronRunner {
 		archiveAfterDays:  cfg.ArchiveAfterDays,
 		archiveInterval:   cfg.ArchiveInterval,
 		imageStore:        cfg.ImageStore,
+		imageRefRepo:      cfg.ImageRefRepo,
 		imageTTLDays:      cfg.ImageTTLDays,
 		imageOrphanDays:   cfg.ImageOrphanDays,
 		imageCleanupEvery: cfg.ImageCleanupEvery,
@@ -574,6 +577,15 @@ func (cr *CronRunner) runProfileRewrite(ctx context.Context) {
 func (cr *CronRunner) cleanupImages(ctx context.Context) {
 	if cr.imageStore == nil {
 		return
+	}
+	// 先对账：图片/页面已不存在的引用行清掉，否则过期图会一直被"幽灵引用"豁免。
+	if cr.imageRefRepo != nil {
+		st, err := cr.imageRefRepo.Prune(ctx)
+		if err != nil {
+			log.Printf("[cron] cleanupImages prune refs error: %v", err)
+		} else if st.MissingImages > 0 || st.MissingOwners > 0 {
+			log.Printf("[cron] cleanupImages pruned refs: missing_images=%d missing_owners=%d", st.MissingImages, st.MissingOwners)
+		}
 	}
 	stats, err := cr.imageStore.Cleanup(ctx, cr.imageTTLDays, cr.imageOrphanDays)
 	if err != nil {

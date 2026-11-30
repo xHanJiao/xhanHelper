@@ -26,13 +26,15 @@ pre,code{white-space:pre-wrap;word-break:break-word}
 /// 非 private：灵阅卡片「⋯」导出 PDF 时要用同一份基线（`ArtifactOpenCoordinator.exportPDF`），
 /// 否则 PDF 和右栏的列宽/留白对不上。
 func injectingBaseline(_ html: String) -> String {
-    let style = "<style>\(baselineCSS)</style>"
+    // charset 先于一切：导出成 .html 文件后没有 HTTP 头，缺它浏览器按西文猜 → 中文乱码。
+    // 新页面服务端已自带同一个 meta，重复出现无害（先出现的生效）。
+    let prefix = "<meta charset=\"utf-8\"><style>\(baselineCSS)</style>"
     guard let headStart = html.range(of: "<head", options: .caseInsensitive),
           let tagEnd = html[headStart.lowerBound...].firstIndex(of: ">") else {
-        return style + html
+        return prefix + html
     }
     var out = html
-    out.insert(contentsOf: style, at: html.index(after: tagEnd))
+    out.insert(contentsOf: prefix, at: html.index(after: tagEnd))
     return out
 }
 
@@ -162,6 +164,9 @@ private func makeWebView(html: String, delegate: WKNavigationDelegate) -> WKWebV
     prefs.allowsContentJavaScript = false
     config.defaultWebpagePreferences = prefs
     config.preferences.javaScriptCanOpenWindowsAutomatically = false
+    // 正文里的 <img src="image:<id>">：带 Bearer 取图（必须在创建 WKWebView 之前注册）
+    config.setURLSchemeHandler(ArtifactImageService.shared.makeHandler(),
+                               forURLScheme: ArtifactImageSchemeHandler.scheme)
     let webView = WKWebView(frame: .zero, configuration: config)
     #if os(macOS)
     webView.setValue(false, forKey: "drawsBackground")

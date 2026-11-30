@@ -1,11 +1,16 @@
 package controller
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -19,6 +24,28 @@ import (
 	"xhan-helper/internal/service"
 )
 
+// newArtifactHandlerForTest — 灵阅 handler 的测试装配（图片表 + refs 表 + 临时图床目录）。
+func newArtifactHandlerForTest(t *testing.T, db *gorm.DB) *ArtifactHandler {
+	t.Helper()
+	if err := db.AutoMigrate(&model.ImageAsset{}, &model.ImageRef{}); err != nil {
+		t.Fatalf("migrate images: %v", err)
+	}
+	images := service.NewImageStore(filepath.Join(t.TempDir(), "images"), 1<<20, service.NewImageAssetRepo(db), nil)
+	return NewArtifactHandler(service.NewArtifactRepo(db), images, service.NewImageRefRepo(db))
+}
+
+// tinyPNG — 真能解码的最小 PNG（导出 inline 会走 imgshrink，假图会被拒）。
+func tinyPNG(t *testing.T) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 8, 8))
+	img.Set(1, 1, color.RGBA{R: 200, G: 100, B: 50, A: 255})
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("encode png: %v", err)
+	}
+	return buf.Bytes()
+}
+
 // 裸 HTML 出口的缓存契约：ETag 跟着正文变；304 不带正文；别人的页面 404。
 func TestServeArtifactHTML_ETag(t *testing.T) {
 	gin.SetMode(gin.TestMode)
@@ -29,8 +56,7 @@ func TestServeArtifactHTML_ETag(t *testing.T) {
 	if err := db.AutoMigrate(&model.Artifact{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	repo := service.NewArtifactRepo(db)
-	h := NewArtifactHandler(repo)
+	h := newArtifactHandlerForTest(t, db)
 	if err := db.Create(&model.Artifact{
 		ID: "a1", UserID: "u1", ConversationID: "c1", Title: "一", Summary: "s", HTML: "<html>一</html>",
 	}).Error; err != nil {
@@ -124,7 +150,7 @@ func TestBatchDeleteArtifacts_Handler(t *testing.T) {
 		t.Fatalf("migrate: %v", err)
 	}
 	repo := service.NewArtifactRepo(db)
-	h := NewArtifactHandler(repo)
+	h := newArtifactHandlerForTest(t, db)
 	ctx := t.Context()
 
 	seed := []model.Artifact{
@@ -136,6 +162,17 @@ func TestBatchDeleteArtifacts_Handler(t *testing.T) {
 		if err := db.Create(&seed[i]).Error; err != nil {
 			t.Fatalf("seed %s: %v", seed[i].ID, err)
 		}
+	}
+	// a1 引用一张图：删除后引用要解绑
+	img, err := h.images.Upload(t.Context(), "u1", model.ImageSourceChat, model.ImageVisibilityPrivate, tinyPNG(t))
+	if err != nil {
+		t.Fatalf("upload: %v", err)
+	}
+	if err := db.Model(&model.Artifact{ID: "a1"}).Update("html", `<html><body><img src="image:`+img.ID+`"></body></html>`).Error; err != nil {
+		t.Fatalf("update a1: %v", err)
+	}
+	if err := h.refs.Sync(t.Context(), model.ImageOwnerArtifact, "a1", []string{img.ID}); err != nil {
+		t.Fatalf("sync refs: %v", err)
 	}
 
 	do := func(userID, body string) *httptest.ResponseRecorder {
@@ -178,6 +215,9 @@ func TestBatchDeleteArtifacts_Handler(t *testing.T) {
 	if _, err := repo.GetByID(ctx, "u2", "a3"); err != nil {
 		t.Fatalf("别人的页面不该被删: %v", err)
 	}
+	if has, err := h.refs.HasRef(ctx, img.ID); err != nil || has {
+		t.Fatalf("删除页面应解绑图片引用: has=%v err=%v", has, err)
+	}
 }
 
 // 灵阅列表的标签筛选 / 关键词 / limit=0 与 /artifacts/tags 词云契约。
@@ -190,8 +230,7 @@ func TestListArtifacts_TagsFilterAndGraph(t *testing.T) {
 	if err := db.AutoMigrate(&model.Artifact{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	repo := service.NewArtifactRepo(db)
-	h := NewArtifactHandler(repo)
+	h := newArtifactHandlerForTest(t, db)
 	seed := []model.Artifact{
 		{ID: "a1", UserID: "u1", ConversationID: "c1", Title: "东京手账", Summary: "地铁", Tags: "手账,旅行", HTML: "<html>1</html>"},
 		{ID: "a2", UserID: "u1", ConversationID: "c1", Title: "月度理财", Summary: "账单", Tags: "手账,理财", HTML: "<html>2</html>"},
@@ -299,5 +338,206 @@ func TestListArtifacts_TagsFilterAndGraph(t *testing.T) {
 	}
 	if len(tagResp.Data.Edges) != 2 {
 		t.Fatalf("应有 2 条共现边，实际 %+v", tagResp.Data.Edges)
+	}
+}
+
+// ?inline=1：下载/PDF 出口把 image:<id> 现算成 data:，正文自包含。
+func TestServeArtifactHTML_Inline(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "t.db")), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	if err := db.AutoMigrate(&model.Artifact{}); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	h := newArtifactHandlerForTest(t, db)
+	asset, err := h.images.Upload(t.Context(), "u1", model.ImageSourceChat, model.ImageVisibilityPrivate, tinyPNG(t))
+	if err != nil {
+		t.Fatalf("upload: %v", err)
+	}
+	page := `<html><body><img src="image:` + asset.ID + `"></body></html>`
+	if err := db.Create(&model.Artifact{
+		ID: "a1", UserID: "u1", ConversationID: "c1", Title: "一", Summary: "s", HTML: page,
+	}).Error; err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	r := gin.New()
+	r.GET("/api/artifacts/:id/html", func(c *gin.Context) {
+		c.Set("user_id", "u1")
+		h.ServeArtifactHTML(c)
+	})
+	get := func(path string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		return w
+	}
+
+	w := get("/api/artifacts/a1/html")
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "image:"+asset.ID) {
+		t.Fatalf("非 inline 应保留引用: %d %s", w.Code, w.Body.String())
+	}
+	w = get("/api/artifacts/a1/html?inline=1")
+	if w.Code != http.StatusOK {
+		t.Fatalf("inline: %d %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "data:image/") || strings.Contains(w.Body.String(), "image:"+asset.ID) {
+		t.Fatalf("inline 应换成 data: URI: %s", w.Body.String())
+	}
+
+	// 源图丢了：inline 必须失败（下载/PDF 不能静默少图）
+	if err := os.Remove(h.images.FilePath(asset)); err != nil {
+		t.Fatalf("remove file: %v", err)
+	}
+	if err := os.RemoveAll(filepath.Join(h.images.Dir(), "inline")); err != nil {
+		t.Fatalf("remove inline cache: %v", err)
+	}
+	if w := get("/api/artifacts/a1/html?inline=1"); w.Code != http.StatusInternalServerError {
+		t.Fatalf("图丢了 inline 应 500，实际 %d", w.Code)
+	}
+}
+
+// 分享页：引用换成 token 图 URL；响应头与 meta 都放行请求 origin。
+func TestViewSharedArtifact_RewritesImages(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "t.db")), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	if err := db.AutoMigrate(&model.Artifact{}); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	h := newArtifactHandlerForTest(t, db)
+	asset, err := h.images.Upload(t.Context(), "u1", model.ImageSourceChat, model.ImageVisibilityPrivate, tinyPNG(t))
+	if err != nil {
+		t.Fatalf("upload: %v", err)
+	}
+	page := `<html><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob: image:"></head><body><img src="image:` + asset.ID + `"></body></html>`
+	if err := db.Create(&model.Artifact{
+		ID: "a1", UserID: "u1", ConversationID: "c1", Title: "一", Summary: "s",
+		HTML: page, ShareToken: "tok",
+	}).Error; err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	r := gin.New()
+	r.GET("/api/share/artifacts/:token", h.ViewSharedArtifact)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/share/artifacts/tok", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("share: %d %s", w.Code, w.Body.String())
+	}
+	want := "/api/share/artifacts/tok/images/" + asset.ID
+	if !strings.Contains(w.Body.String(), want) || strings.Contains(w.Body.String(), "image:"+asset.ID) {
+		t.Fatalf("正文应换成 token 图 URL: %s", w.Body.String())
+	}
+	if csp := w.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "http://example.com") {
+		t.Fatalf("响应头 CSP 应放行请求 origin: %q", csp)
+	}
+	if !strings.Contains(w.Body.String(), "http://example.com") {
+		t.Fatalf("meta CSP 也应放行请求 origin: %s", w.Body.String())
+	}
+
+	// 老页面（已是 data:）保持原样
+	if err := db.Model(&model.Artifact{ID: "a1"}).Update("html", `<html><body><img src="data:image/png;base64,AA"></body></html>`).Error; err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/share/artifacts/tok", nil))
+	if !strings.Contains(w.Body.String(), "data:image/png;base64,AA") {
+		t.Fatalf("老页面应原样输出: %s", w.Body.String())
+	}
+}
+
+// 分享图：token 只能取本页引用过的图（否则会变成该用户全部私有图的读取器）。
+func TestServeShareImage_OnlyOwnRefs(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "t.db")), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	if err := db.AutoMigrate(&model.Artifact{}); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	h := newArtifactHandlerForTest(t, db)
+	owned, err := h.images.Upload(t.Context(), "u1", model.ImageSourceChat, model.ImageVisibilityPrivate, tinyPNG(t))
+	if err != nil {
+		t.Fatalf("upload owned: %v", err)
+	}
+	other, err := h.images.Upload(t.Context(), "u1", model.ImageSourceChat, model.ImageVisibilityPrivate, append(tinyPNG(t), 0))
+	if err != nil {
+		t.Fatalf("upload other: %v", err)
+	}
+	if err := db.Create(&model.Artifact{
+		ID: "a1", UserID: "u1", ConversationID: "c1", Title: "一", Summary: "s",
+		HTML: `<html><body><img src="image:` + owned.ID + `"></body></html>`, ShareToken: "tok",
+	}).Error; err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	if err := h.refs.Sync(t.Context(), model.ImageOwnerArtifact, "a1", []string{owned.ID}); err != nil {
+		t.Fatalf("sync: %v", err)
+	}
+
+	r := gin.New()
+	r.GET("/api/share/artifacts/:token/images/:id", h.ServeShareImage)
+	get := func(path string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		return w
+	}
+
+	w := get("/api/share/artifacts/tok/images/" + owned.ID)
+	if w.Code != http.StatusOK || w.Body.Len() == 0 {
+		t.Fatalf("本页引用的图应 200，实际 %d/%d", w.Code, w.Body.Len())
+	}
+	if ct := w.Header().Get("Content-Type"); !strings.HasPrefix(ct, "image/") {
+		t.Fatalf("Content-Type 不对: %q", ct)
+	}
+	if w := get("/api/share/artifacts/tok/images/" + other.ID); w.Code != http.StatusNotFound {
+		t.Fatalf("未引用的图应 404，实际 %d", w.Code)
+	}
+	if w := get("/api/share/artifacts/nope/images/" + owned.ID); w.Code != http.StatusNotFound {
+		t.Fatalf("错 token 应 404，实际 %d", w.Code)
+	}
+}
+
+// 单条删除也要解绑图片引用（批量删除已有覆盖）。
+func TestDeleteArtifact_UnpinsImages(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "t.db")), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	if err := db.AutoMigrate(&model.Artifact{}); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	h := newArtifactHandlerForTest(t, db)
+	img, err := h.images.Upload(t.Context(), "u1", model.ImageSourceChat, model.ImageVisibilityPrivate, tinyPNG(t))
+	if err != nil {
+		t.Fatalf("upload: %v", err)
+	}
+	if err := db.Create(&model.Artifact{
+		ID: "a1", UserID: "u1", ConversationID: "c1", Title: "一", Summary: "s",
+		HTML: `<html><body><img src="image:` + img.ID + `"></body></html>`,
+	}).Error; err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	if err := h.refs.Sync(t.Context(), model.ImageOwnerArtifact, "a1", []string{img.ID}); err != nil {
+		t.Fatalf("sync: %v", err)
+	}
+
+	r := gin.New()
+	r.DELETE("/api/artifacts/:id", func(c *gin.Context) {
+		c.Set("user_id", "u1")
+		h.DeleteArtifact(c)
+	})
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodDelete, "/api/artifacts/a1", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("delete: %d %s", w.Code, w.Body.String())
+	}
+	if has, err := h.refs.HasRef(t.Context(), img.ID); err != nil || has {
+		t.Fatalf("单条删除应解绑图片引用: has=%v err=%v", has, err)
 	}
 }

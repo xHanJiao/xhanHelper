@@ -35,7 +35,7 @@ func setupImageStore(t *testing.T, maxBytes int64) (*ImageStore, *gorm.DB, func(
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	if err := db.AutoMigrate(&model.ImageAsset{}); err != nil {
+	if err := db.AutoMigrate(&model.ImageAsset{}, &model.ImageRef{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	dir := t.TempDir()
@@ -338,39 +338,90 @@ func TestImageStoreCleanupTwoTier(t *testing.T) {
 	}
 }
 
-// source=doc 的文档配图即使过期也不能被 TTL 清理（文档是"作品"，配图不能被删）。
-func TestImageStoreCleanupExemptsDocImages(t *testing.T) {
+// 被作品 pin 的图（image_refs 有一行）即使过期也不能被 TTL 清理；解绑后才回到 TTL。
+func TestImageStoreCleanupSkipsPinnedImage(t *testing.T) {
 	store, db, cleanup := setupImageStore(t, 1<<20)
 	defer cleanup()
 	ctx := context.Background()
 
-	docImg, err := store.Upload(ctx, "u1", model.ImageSourceDoc, model.ImageVisibilityPublic, fakePNG)
+	pinned, err := store.Upload(ctx, "u1", model.ImageSourceChat, model.ImageVisibilityPrivate, fakePNG)
 	if err != nil {
-		t.Fatalf("upload doc image: %v", err)
+		t.Fatalf("upload pinned: %v", err)
 	}
-	// 同时制造一个同样过期的聊天图作对照，确认清理确实在跑
-	chatImg, err := store.Upload(ctx, "u1", model.ImageSourceChat, model.ImageVisibilityPrivate, append(fakePNG, "chat"...))
+	stale, err := store.Upload(ctx, "u1", model.ImageSourceChat, model.ImageVisibilityPrivate, append(fakePNG, "stale"...))
 	if err != nil {
-		t.Fatalf("upload chat image: %v", err)
+		t.Fatalf("upload stale: %v", err)
 	}
 	old := time.Now().AddDate(0, 0, -30)
-	db.Model(&model.ImageAsset{}).Where("id = ?", docImg.ID).
+	db.Model(&model.ImageAsset{}).Where("id IN ?", []string{pinned.ID, stale.ID}).
 		Updates(map[string]interface{}{"referenced": true, "last_used_at": old})
-	db.Model(&model.ImageAsset{}).Where("id = ?", chatImg.ID).
-		Updates(map[string]interface{}{"referenced": true, "last_used_at": old})
+
+	refs := NewImageRefRepo(db)
+	if err := refs.Sync(ctx, model.ImageOwnerArtifact, "a1", []string{pinned.ID}); err != nil {
+		t.Fatalf("sync refs: %v", err)
+	}
 
 	stats, err := store.Cleanup(ctx, 15, 3)
 	if err != nil {
 		t.Fatalf("cleanup: %v", err)
 	}
 	if stats.Referenced != 1 {
-		t.Errorf("expected only the chat image cleaned, stats=%+v", stats)
+		t.Fatalf("只应清掉未 pin 的那张，stats=%+v", stats)
 	}
-	if _, err := os.Stat(store.FilePath(docImg)); err != nil {
-		t.Errorf("doc image should survive cleanup: %v", err)
+	if _, err := os.Stat(store.FilePath(pinned)); err != nil {
+		t.Errorf("pinned image should survive: %v", err)
 	}
-	if _, err := os.Stat(store.FilePath(chatImg)); !os.IsNotExist(err) {
-		t.Error("stale chat image should be deleted")
+	if _, err := os.Stat(store.FilePath(stale)); !os.IsNotExist(err) {
+		t.Error("stale unpinned image should be deleted")
+	}
+
+	// 解绑后回到 TTL：下一次清理就该删它
+	if err := refs.Unpin(ctx, model.ImageOwnerArtifact, []string{"a1"}); err != nil {
+		t.Fatalf("unpin: %v", err)
+	}
+	if stats, err := store.Cleanup(ctx, 15, 3); err != nil || stats.Referenced != 1 {
+		t.Fatalf("解绑后应被清理: stats=%+v err=%v", stats, err)
+	}
+	if _, err := os.Stat(store.FilePath(pinned)); !os.IsNotExist(err) {
+		t.Error("unpinned stale image should be deleted")
+	}
+}
+
+// source=doc 不再是清理豁免；文档图靠 image_refs 活着，没被引用的同样按 TTL 回收。
+func TestImageStoreCleanupDocImageRequiresRef(t *testing.T) {
+	store, db, cleanup := setupImageStore(t, 1<<20)
+	defer cleanup()
+	ctx := context.Background()
+
+	pinned, err := store.Upload(ctx, "u1", model.ImageSourceDoc, model.ImageVisibilityPublic, fakePNG)
+	if err != nil {
+		t.Fatalf("upload pinned doc image: %v", err)
+	}
+	unpinned, err := store.Upload(ctx, "u1", model.ImageSourceDoc, model.ImageVisibilityPublic, append(fakePNG, "unpinned"...))
+	if err != nil {
+		t.Fatalf("upload unpinned doc image: %v", err)
+	}
+	old := time.Now().AddDate(0, 0, -30)
+	db.Model(&model.ImageAsset{}).Where("id IN ?", []string{pinned.ID, unpinned.ID}).
+		Updates(map[string]interface{}{"referenced": true, "last_used_at": old})
+
+	refs := NewImageRefRepo(db)
+	if err := refs.Sync(ctx, model.ImageOwnerDocument, "d1", []string{pinned.ID}); err != nil {
+		t.Fatalf("sync refs: %v", err)
+	}
+
+	stats, err := store.Cleanup(ctx, 15, 3)
+	if err != nil {
+		t.Fatalf("cleanup: %v", err)
+	}
+	if stats.Referenced != 1 {
+		t.Errorf("expected only the unpinned doc image cleaned, stats=%+v", stats)
+	}
+	if _, err := os.Stat(store.FilePath(pinned)); err != nil {
+		t.Errorf("pinned doc image should survive: %v", err)
+	}
+	if _, err := os.Stat(store.FilePath(unpinned)); !os.IsNotExist(err) {
+		t.Error("unpinned stale doc image should be deleted")
 	}
 }
 
@@ -702,5 +753,71 @@ func TestImageStoreDataURIShrinksAndCaches(t *testing.T) {
 	}
 	if _, err := os.Stat(cache); !os.IsNotExist(err) {
 		t.Fatalf("删除后内联缓存应被清掉，err=%v", err)
+	}
+}
+
+// 灵阅读路：FitBytes 走 1600/q85 缓存；GIF/WebP 原样返回；DataURI 复用同一份。
+func TestImageStoreFitBytes(t *testing.T) {
+	store, _, cleanup := setupImageStore(t, 8<<20)
+	defer cleanup()
+	ctx := context.Background()
+
+	// 2000×100 的 PNG：应缩到最长边 1600，且无透明通道 → JPEG
+	img := image.NewRGBA(image.Rect(0, 0, 2000, 100))
+	// 先全部涂成不透明，否则未赋值的像素 alpha=0，会被判成带透明通道（输出 PNG）
+	for i := 3; i < len(img.Pix); i += 4 {
+		img.Pix[i] = 255
+	}
+	for x := 0; x < 2000; x++ {
+		img.Set(x, 50, color.RGBA{R: uint8(x), G: 100, B: 50, A: 255})
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("encode png: %v", err)
+	}
+	asset, err := store.Upload(ctx, "u1", model.ImageSourceChat, model.ImageVisibilityPrivate, buf.Bytes())
+	if err != nil {
+		t.Fatalf("upload: %v", err)
+	}
+
+	data, mime, err := store.FitBytes(ctx, "u1", asset.ID)
+	if err != nil {
+		t.Fatalf("fit: %v", err)
+	}
+	if mime != "image/jpeg" {
+		t.Fatalf("不透照片应编码成 jpeg，实际 %s", mime)
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || cfg.Width != InlineMaxEdge {
+		t.Fatalf("应缩到最长边 %d，实际 %+v err=%v", InlineMaxEdge, cfg, err)
+	}
+	if _, err := os.Stat(filepath.Join(store.Dir(), "inline", asset.ID+".jpg")); err != nil {
+		t.Fatalf("压缩副本应落盘缓存: %v", err)
+	}
+
+	// 第二次命中缓存
+	data2, mime2, err := store.FitBytes(ctx, "u1", asset.ID)
+	if err != nil || mime2 != mime || !bytes.Equal(data, data2) {
+		t.Fatalf("第二次应命中同一份缓存: mime=%s err=%v equal=%v", mime2, err, bytes.Equal(data, data2))
+	}
+	// 越权取不到
+	if _, _, err := store.FitBytes(ctx, "u2", asset.ID); err == nil {
+		t.Fatal("别人的图应取不到")
+	}
+	// DataURI 复用同一份压缩结果
+	uri, err := store.DataURI(ctx, "u1", asset.ID)
+	if err != nil || !strings.HasPrefix(uri, "data:image/jpeg;base64,") {
+		t.Fatalf("DataURI 应复用压缩结果: %q err=%v", uri[:min(len(uri), 30)], err)
+	}
+
+	// GIF 原样返回（不重编码、不丢动画）
+	gif := []byte("GIF89a" + strings.Repeat("\x00", 32))
+	gifAsset, err := store.Upload(ctx, "u1", model.ImageSourceChat, model.ImageVisibilityPrivate, gif)
+	if err != nil {
+		t.Fatalf("upload gif: %v", err)
+	}
+	gifData, gifMime, err := store.FitBytes(ctx, "u1", gifAsset.ID)
+	if err != nil || gifMime != "image/gif" || !bytes.Equal(gifData, gif) {
+		t.Fatalf("GIF 应原样返回: mime=%s equal=%v err=%v", gifMime, bytes.Equal(gifData, gif), err)
 	}
 }

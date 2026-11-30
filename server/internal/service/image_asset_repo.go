@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -85,21 +86,43 @@ func (r *ImageAssetRepo) MarkDescriptionAttempted(ctx context.Context, id string
 		Update("description_at", time.Now()).Error
 }
 
+// OwnedIDs 返回 ids 中属于该用户的图片 id（不存在 / 他人的忽略）。回填与保存路径共用。
+func (r *ImageAssetRepo) OwnedIDs(ctx context.Context, ids []string, userID string) ([]string, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	var owned []string
+	if err := r.db.WithContext(ctx).Model(&model.ImageAsset{}).
+		Where("id IN ? AND user_id = ?", ids, userID).
+		Pluck("id", &owned).Error; err != nil {
+		return nil, fmt.Errorf("find owned images: %w", err)
+	}
+	return owned, nil
+}
+
 // PromoteToDoc 把被文档引用的图片升级为可公开分享的文档配图：
 // visibility=public + source=doc + referenced=true + 刷新 last_used_at。
-// 只影响属于该用户的记录（不存在的 id 静默忽略，由调用方决定是否提示）。
-func (r *ImageAssetRepo) PromoteToDoc(ctx context.Context, ids []string, userID string) error {
-	if len(ids) == 0 {
-		return nil
+// 只影响属于该用户的记录（不存在的 id / 别人的图静默忽略），返回实际升级的 id。
+// 返回 owned 而不是让调用方再查一次：文档只登记本人的图，避免把别人的图 pin 死。
+func (r *ImageAssetRepo) PromoteToDoc(ctx context.Context, ids []string, userID string) ([]string, error) {
+	owned, err := r.OwnedIDs(ctx, ids, userID)
+	if err != nil {
+		return nil, err
 	}
-	return r.db.WithContext(ctx).Model(&model.ImageAsset{}).
-		Where("id IN ? AND user_id = ?", ids, userID).
+	if len(owned) == 0 {
+		return nil, nil
+	}
+	if err := r.db.WithContext(ctx).Model(&model.ImageAsset{}).
+		Where("id IN ? AND user_id = ?", owned, userID).
 		Updates(map[string]interface{}{
 			"visibility":   model.ImageVisibilityPublic,
 			"source":       model.ImageSourceDoc,
 			"referenced":   true,
 			"last_used_at": time.Now(),
-		}).Error
+		}).Error; err != nil {
+		return nil, err
+	}
+	return owned, nil
 }
 
 // MarkReferenced 批量标记为"已被消息引用"，刷新 last_used_at（清理任务的保留期基准）
@@ -190,21 +213,23 @@ func (r *ImageAssetRepo) ListBatchAfter(ctx context.Context, afterID string, lim
 }
 
 // ListStaleReferenced 列出被引用过、且最后使用时间早于 cutoff 的图（分批）。
-// source=doc 的文档配图豁免（见 Cleanup 注释）。
+// 被作品 pin 的（image_refs）不参与 TTL 清理；source=doc 只是来源标记，不再豁免。
 func (r *ImageAssetRepo) ListStaleReferenced(ctx context.Context, cutoff time.Time, limit int) ([]model.ImageAsset, error) {
 	var list []model.ImageAsset
 	err := r.db.WithContext(ctx).
-		Where("referenced = ? AND last_used_at < ? AND source <> ?", true, cutoff, model.ImageSourceDoc).
+		Where("referenced = ? AND last_used_at < ?", true, cutoff).
+		Where("id NOT IN (SELECT image_id FROM image_refs)").
 		Limit(limit).Find(&list).Error
 	return list, err
 }
 
 // ListStaleOrphans 列出从未被引用、且上传时间早于 cutoff 的图（分批）。
-// source=doc 的文档配图豁免。
+// 被作品 pin 的同样不参与清理；source=doc 不再豁免。
 func (r *ImageAssetRepo) ListStaleOrphans(ctx context.Context, cutoff time.Time, limit int) ([]model.ImageAsset, error) {
 	var list []model.ImageAsset
 	err := r.db.WithContext(ctx).
-		Where("referenced = ? AND created_at < ? AND source <> ?", false, cutoff, model.ImageSourceDoc).
+		Where("referenced = ? AND created_at < ?", false, cutoff).
+		Where("id NOT IN (SELECT image_id FROM image_refs)").
 		Limit(limit).Find(&list).Error
 	return list, err
 }

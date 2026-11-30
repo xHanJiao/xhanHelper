@@ -159,8 +159,8 @@ func InitRouter(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 	messageTraceHandler := controller.NewMessageTraceHandler(repos.Message)
 	messageDebugHandler := controller.NewMessageDebugHandler(repos.Message, repos.Mem, repos.Note)
 	replayHandler := controller.NewReplayHandler(repos.Message, agents.ReplayRunner, infra.Embedder)
-	imageHandler := controller.NewImageHandler(infra.ImageStore)
-	artifactHandler := controller.NewArtifactHandler(repos.Artifact)
+	imageHandler := controller.NewImageHandler(infra.ImageStore, repos.ImageRef)
+	artifactHandler := controller.NewArtifactHandler(repos.Artifact, infra.ImageStore, repos.ImageRef)
 	voiceHandler := controller.NewVoiceHandler(&cfg.Voice)
 
 	router := controller.NewRouter(&controller.RouterConfig{

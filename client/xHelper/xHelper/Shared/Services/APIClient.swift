@@ -613,13 +613,13 @@ class APIClient {
     }
 
     /// 删除一张图（服务端删记录 + 文件；已被消息引用的图删后对话里会显示占位）。
-    /// 被灵阅页面 pin 住的图服务端会回 409：翻成一句人话，别把 JSON 直接弹给用户。
+    /// 被灵阅页面/文档 pin 住的图服务端会回 409：翻成一句人话，别把 JSON 直接弹给用户。
     func deleteImage(id: String) async throws {
         do {
             try await delete("/api/images/\(id)")
         } catch let error as NSError where error.code == 409 {
             throw NSError(domain: "APIClient", code: 409, userInfo: [
-                NSLocalizedDescriptionKey: "这张图正被灵阅页面使用，先删页面或换图再删",
+                NSLocalizedDescriptionKey: "这张图正被灵阅页面或文档使用，先删页面/文档或换图再删",
             ])
         }
     }

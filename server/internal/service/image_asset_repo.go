@@ -213,22 +213,22 @@ func (r *ImageAssetRepo) ListBatchAfter(ctx context.Context, afterID string, lim
 }
 
 // ListStaleReferenced 列出被引用过、且最后使用时间早于 cutoff 的图（分批）。
-// source=doc 的文档配图豁免；被作品 pin 的（image_refs）也不参与 TTL 清理。
+// 被作品 pin 的（image_refs）不参与 TTL 清理；source=doc 只是来源标记，不再豁免。
 func (r *ImageAssetRepo) ListStaleReferenced(ctx context.Context, cutoff time.Time, limit int) ([]model.ImageAsset, error) {
 	var list []model.ImageAsset
 	err := r.db.WithContext(ctx).
-		Where("referenced = ? AND last_used_at < ? AND source <> ?", true, cutoff, model.ImageSourceDoc).
+		Where("referenced = ? AND last_used_at < ?", true, cutoff).
 		Where("id NOT IN (SELECT image_id FROM image_refs)").
 		Limit(limit).Find(&list).Error
 	return list, err
 }
 
 // ListStaleOrphans 列出从未被引用、且上传时间早于 cutoff 的图（分批）。
-// source=doc 的文档配图豁免；被作品 pin 的同样不参与清理。
+// 被作品 pin 的同样不参与清理；source=doc 不再豁免。
 func (r *ImageAssetRepo) ListStaleOrphans(ctx context.Context, cutoff time.Time, limit int) ([]model.ImageAsset, error) {
 	var list []model.ImageAsset
 	err := r.db.WithContext(ctx).
-		Where("referenced = ? AND created_at < ? AND source <> ?", false, cutoff, model.ImageSourceDoc).
+		Where("referenced = ? AND created_at < ?", false, cutoff).
 		Where("id NOT IN (SELECT image_id FROM image_refs)").
 		Limit(limit).Find(&list).Error
 	return list, err

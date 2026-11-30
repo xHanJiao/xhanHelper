@@ -634,6 +634,56 @@ func TestDocumentRepo_TagGraphAudienceFilter(t *testing.T) {
 	}
 }
 
+// 软删（回收站）不解绑图片引用；硬删（清空回收站 / 过期）才解绑。
+func TestDocumentPurgeUnpinsImageRefs(t *testing.T) {
+	repo, db, cleanup := setupDocumentRepo(t)
+	defer cleanup()
+	ctx := context.Background()
+	refs := NewImageRefRepo(db)
+
+	seedDoc(t, repo, "d1", "u1", "")
+	if err := db.Create(&model.Document{
+		ID: "d2", UserID: "u1", Title: "d2", Content: "c", Status: model.DocumentStatusDeleted,
+	}).Error; err != nil {
+		t.Fatalf("seed trashed doc: %v", err)
+	}
+	if err := refs.Sync(ctx, model.ImageOwnerDocument, "d1", []string{"i1"}); err != nil {
+		t.Fatalf("sync d1: %v", err)
+	}
+	if err := refs.Sync(ctx, model.ImageOwnerDocument, "d2", []string{"i2"}); err != nil {
+		t.Fatalf("sync d2: %v", err)
+	}
+
+	// 软删 d1：进回收站，引用必须留着
+	if _, err := repo.Delete(ctx, "d1", "u1"); err != nil {
+		t.Fatalf("soft delete: %v", err)
+	}
+	if has, _ := refs.HasRef(ctx, "i1"); !has {
+		t.Fatal("回收站文档的图不能被解绑")
+	}
+
+	// 恢复后引用仍在；再软删一次，交给下面的清空回收站
+	if _, err := repo.Restore(ctx, "d1", "u1"); err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	if has, _ := refs.HasRef(ctx, "i1"); !has {
+		t.Fatal("恢复后引用不能丢")
+	}
+	if _, err := repo.Delete(ctx, "d1", "u1"); err != nil {
+		t.Fatalf("soft delete again: %v", err)
+	}
+
+	// 清空回收站：两篇都硬删，引用都解绑
+	if n, err := repo.PurgeAll(ctx, "u1"); err != nil || n != 2 {
+		t.Fatalf("purge all: n=%d err=%v", n, err)
+	}
+	for _, img := range []string{"i1", "i2"} {
+		if has, _ := refs.HasRef(ctx, img); has {
+			t.Fatalf("硬删后 %s 的引用应解绑", img)
+		}
+	}
+}
+
 // 回填分页必须包含回收站里的文档（它们仍可能被恢复）。
 func TestDocumentListContentAfterIncludesTrash(t *testing.T) {
 	repo, db, cleanup := setupDocumentRepo(t)

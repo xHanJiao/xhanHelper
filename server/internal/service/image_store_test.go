@@ -387,39 +387,41 @@ func TestImageStoreCleanupSkipsPinnedImage(t *testing.T) {
 	}
 }
 
-// source=doc 的文档配图即使过期也不能被 TTL 清理（文档是"作品"，配图不能被删）。
-func TestImageStoreCleanupExemptsDocImages(t *testing.T) {
+// source=doc 不再是清理豁免；文档图靠 image_refs 活着，没被引用的同样按 TTL 回收。
+func TestImageStoreCleanupDocImageRequiresRef(t *testing.T) {
 	store, db, cleanup := setupImageStore(t, 1<<20)
 	defer cleanup()
 	ctx := context.Background()
 
-	docImg, err := store.Upload(ctx, "u1", model.ImageSourceDoc, model.ImageVisibilityPublic, fakePNG)
+	pinned, err := store.Upload(ctx, "u1", model.ImageSourceDoc, model.ImageVisibilityPublic, fakePNG)
 	if err != nil {
-		t.Fatalf("upload doc image: %v", err)
+		t.Fatalf("upload pinned doc image: %v", err)
 	}
-	// 同时制造一个同样过期的聊天图作对照，确认清理确实在跑
-	chatImg, err := store.Upload(ctx, "u1", model.ImageSourceChat, model.ImageVisibilityPrivate, append(fakePNG, "chat"...))
+	unpinned, err := store.Upload(ctx, "u1", model.ImageSourceDoc, model.ImageVisibilityPublic, append(fakePNG, "unpinned"...))
 	if err != nil {
-		t.Fatalf("upload chat image: %v", err)
+		t.Fatalf("upload unpinned doc image: %v", err)
 	}
 	old := time.Now().AddDate(0, 0, -30)
-	db.Model(&model.ImageAsset{}).Where("id = ?", docImg.ID).
+	db.Model(&model.ImageAsset{}).Where("id IN ?", []string{pinned.ID, unpinned.ID}).
 		Updates(map[string]interface{}{"referenced": true, "last_used_at": old})
-	db.Model(&model.ImageAsset{}).Where("id = ?", chatImg.ID).
-		Updates(map[string]interface{}{"referenced": true, "last_used_at": old})
+
+	refs := NewImageRefRepo(db)
+	if err := refs.Sync(ctx, model.ImageOwnerDocument, "d1", []string{pinned.ID}); err != nil {
+		t.Fatalf("sync refs: %v", err)
+	}
 
 	stats, err := store.Cleanup(ctx, 15, 3)
 	if err != nil {
 		t.Fatalf("cleanup: %v", err)
 	}
 	if stats.Referenced != 1 {
-		t.Errorf("expected only the chat image cleaned, stats=%+v", stats)
+		t.Errorf("expected only the unpinned doc image cleaned, stats=%+v", stats)
 	}
-	if _, err := os.Stat(store.FilePath(docImg)); err != nil {
-		t.Errorf("doc image should survive cleanup: %v", err)
+	if _, err := os.Stat(store.FilePath(pinned)); err != nil {
+		t.Errorf("pinned doc image should survive: %v", err)
 	}
-	if _, err := os.Stat(store.FilePath(chatImg)); !os.IsNotExist(err) {
-		t.Error("stale chat image should be deleted")
+	if _, err := os.Stat(store.FilePath(unpinned)); !os.IsNotExist(err) {
+		t.Error("unpinned stale doc image should be deleted")
 	}
 }
 

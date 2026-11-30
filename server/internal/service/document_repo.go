@@ -181,6 +181,11 @@ func (r *DocumentRepo) purge(ctx context.Context, where string, args ...any) (in
 		if err := tx.Where("document_id IN ?", ids).Delete(&model.DocumentShare{}).Error; err != nil {
 			return err
 		}
+		// 硬删才解绑；回收站期间引用仍在（图不能被 TTL 清掉）。
+		if err := tx.Where("owner_type = ? AND owner_id IN ?", model.ImageOwnerDocument, ids).
+			Delete(&model.ImageRef{}).Error; err != nil {
+			return err
+		}
 		return tx.Where("id IN ?", ids).Delete(&model.Document{}).Error
 	})
 	if err != nil {

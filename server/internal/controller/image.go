@@ -190,7 +190,7 @@ func (h *ImageHandler) Delete(c *gin.Context) {
 		view.JSONError(c, 404, "图片不存在")
 		return
 	}
-	// 被灵阅页面引用的图不能直接删：删了页面就是裂图。先删页面（或换图）再回来。
+	// 被灵阅页面/文档引用的图不能直接删：删了页面就是裂图。先删页面/文档（或换图）再回来。
 	has, err := h.refs.HasRef(c.Request.Context(), id)
 	if err != nil {
 		log.Printf("[image] delete ref check %s failed: %v", id, err)
@@ -198,7 +198,7 @@ func (h *ImageHandler) Delete(c *gin.Context) {
 		return
 	}
 	if has {
-		view.JSONError(c, http.StatusConflict, "这张图正被灵阅页面使用，先删页面或换图再删")
+		view.JSONError(c, http.StatusConflict, "这张图正被灵阅页面或文档使用，先删页面/文档或换图再删")
 		return
 	}
 	if err := h.store.Delete(c.Request.Context(), asset); err != nil {

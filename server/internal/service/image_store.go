@@ -506,7 +506,8 @@ type ImageCleanupStats struct {
 //   - 从未被引用的孤儿：created_at 早于 orphanDays 天
 //   - 记录在、磁盘文件已丢失的：无条件删记录（脏数据自愈）
 //
-// source=doc 的文档配图一律豁免（文档是"作品"，配图不能被 TTL 删；文档删除后也不回收，见设计文档）。
+// source=doc 只是来源标记，不再豁免：寿命由 image_refs 的 pin 决定（灵阅页面 / 文档）。
+// 未被 pin 的文档图与其他图一样按上面的 TTL 回收。见 docs/design/document-image-refs/。
 // ttlDays/orphanDays < 0 表示该类过期清理关闭（自愈恒开）。分批处理，失败只记日志不中断。
 func (s *ImageStore) Cleanup(ctx context.Context, ttlDays, orphanDays int) (ImageCleanupStats, error) {
 	var stats ImageCleanupStats

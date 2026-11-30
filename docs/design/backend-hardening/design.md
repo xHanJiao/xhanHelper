@@ -124,8 +124,9 @@ sudo systemctl daemon-reload
 cd "$DEPLOY_PATH" && bash scripts/control-xhan-helper.sh
 ```
 
-> 与 image-refs 同批上线时：`main` 已包含其 Release B，部署前必须先跑 `document-image-refs`
-> 回填（见 `docs/design/document-image-refs/design.md` §六）；no-op 部署可在回填前做。
+> `main` 已包含 image-refs Release B。若线上还没上过 Release B，部署前必须先跑
+> `document-image-refs` 回填（见 `docs/design/document-image-refs/design.md` §六）；
+> 已上线则跳过——回填应已在 Release B 之前完成。no-op 部署不受影响。
 
 ## 统一验收
 

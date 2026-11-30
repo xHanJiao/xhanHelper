@@ -504,3 +504,8 @@ chat:
   - 服务端：`EnsureFileID` 单飞 + `resolveAttachments` / `AttachReplayImages` 有界并行（详见 `docs/design/chat-image-pick-upload/design.md`）。
   - 影响文件：`client/xHelper/xHelper/Shared/{Services,ViewModels,Views}` 若干、`client/xHelper/Package.swift`、`server/internal/{service/image_store.go,controller/chat.go,agent/image_refs.go}`。
 
+
+- **2026-11-29 · 灵阅图片引用（image_refs）+ 删图 409**
+  - 旧行为：灵阅把图内联成 data: 写进正文，图片寿命只靠 `MarkReferenced` 续 15 天；手动删图不查引用。
+  - 新决定：灵阅正文保留 `image:<id>`，`image_refs(image_id, owner_type, owner_id)` 把作品引用显式记录；清理任务的 TTL 候选排除 pinned 图，删图接口遇到被引用的图返回 409。文档（`source=doc` 永久豁免）本轮不动。
+  - 影响文件：`server/internal/{model/image_ref.go,service/image_ref_repo.go,service/image_asset_repo.go,controller/image.go,tool/html_artifact.go,agent/cron_runner.go}`；详见 `docs/design/image-refs/design.md`。

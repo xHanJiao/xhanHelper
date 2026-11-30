@@ -44,7 +44,7 @@ func setupArtifactTool(t *testing.T) (*HTMLArtifactTool, *gorm.DB, *service.Imag
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	if err := db.AutoMigrate(&model.Artifact{}, &model.ImageAsset{}); err != nil {
+	if err := db.AutoMigrate(&model.Artifact{}, &model.ImageAsset{}, &model.ImageRef{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	images := service.NewImageStore(filepath.Join(tmpDir, "images"), 32<<20, service.NewImageAssetRepo(db), nil)
@@ -54,7 +54,19 @@ func setupArtifactTool(t *testing.T) (*HTMLArtifactTool, *gorm.DB, *service.Imag
 		}
 		os.RemoveAll(tmpDir)
 	}
-	return NewHTMLArtifactTool(service.NewArtifactRepo(db), images), db, images, cleanup
+	return NewHTMLArtifactTool(service.NewArtifactRepo(db), images, service.NewImageRefRepo(db)), db, images, cleanup
+}
+
+// refExists — 测试用：某个页面是否 pin 了某张图。
+func refExists(t *testing.T, db *gorm.DB, artifactID, imageID string) bool {
+	t.Helper()
+	var n int64
+	if err := db.Model(&model.ImageRef{}).
+		Where("owner_type = ? AND owner_id = ? AND image_id = ?", model.ImageOwnerArtifact, artifactID, imageID).
+		Count(&n).Error; err != nil {
+		t.Fatalf("count refs: %v", err)
+	}
+	return n > 0
 }
 
 const samplePage = `<html><head><style>h1{color:#333}</style></head><body>
@@ -534,12 +546,12 @@ func TestHTMLArtifactFailedDoesNotConsumeQuota(t *testing.T) {
 	}
 }
 
-// 图片在生成时内联：入库的是 data: URI，源图之后被删也不影响页面。
-func TestHTMLArtifactInlinesImage(t *testing.T) {
+// 图片在生成时只存引用（image:<id>）并 pin 到 image_refs；正文不再产 base64。
+func TestHTMLArtifactStoresImageRefs(t *testing.T) {
 	tl, db, images, cleanup := setupArtifactTool(t)
 	defer cleanup()
 	ctx := context.Background()
-	// 必须是**真能解码**的图：内联前会压缩（imgshrink），只对魔数做手脚的假图会报「无法识别」
+	// 必须是**真能解码**的图：文件存在性会被校验（HasFile），只对魔数做手脚的假图会报「文件已丢失」
 	png := tinyPNG(t)
 	asset, err := images.Upload(ctx, "u1", model.ImageSourceChat, model.ImageVisibilityPrivate, png)
 	if err != nil {
@@ -557,31 +569,22 @@ func TestHTMLArtifactInlinesImage(t *testing.T) {
 	if err := db.Order("created_at DESC").First(&got).Error; err != nil {
 		t.Fatalf("load artifact: %v", err)
 	}
-	if !strings.Contains(got.HTML, "data:image/png;base64,") {
-		t.Fatal("图片应内联成 data: URI")
+	if strings.Contains(got.HTML, "data:image") {
+		t.Fatal("成品不应再内联 base64")
 	}
-	if strings.Contains(got.HTML, "image:"+asset.ID) {
-		t.Fatal("入库后不应残留 image: 引用")
+	if !strings.Contains(got.HTML, "image:"+asset.ID) {
+		t.Fatal("成品应保留 image: 引用")
+	}
+	if !refExists(t, db, got.ID, asset.ID) {
+		t.Fatal("页面用到的图应写入 image_refs（pin 住）")
 	}
 
-	// 源图被清理也不影响已生成的页面
 	var a model.ImageAsset
 	if err := db.First(&a, "id = ?", asset.ID).Error; err != nil {
 		t.Fatalf("load asset: %v", err)
 	}
 	if !a.Referenced {
-		t.Error("内联后应标记 referenced（续期）")
-	}
-	if err := images.Delete(ctx, &a); err != nil {
-		t.Fatalf("delete asset: %v", err)
-	}
-	// 从库里重新取（不是复用删除前的快照），才真的证明页面不依赖源文件
-	var after model.Artifact
-	if err := db.First(&after, "id = ?", got.ID).Error; err != nil {
-		t.Fatalf("reload artifact: %v", err)
-	}
-	if !strings.Contains(after.HTML, "data:image/png;base64,") {
-		t.Fatal("源图删除后页面里的图不应受影响")
+		t.Error("引用后应标记 referenced（解绑后的 TTL 基准）")
 	}
 }
 
@@ -620,8 +623,8 @@ func TestHTMLArtifactRejectsTooManyImages(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	ids := make([]string, 0, maxInlineImages+1)
-	for i := 0; i < maxInlineImages; i++ {
+	ids := make([]string, 0, maxPageImages+1)
+	for i := 0; i < maxPageImages; i++ {
 		// 每张内容不同：Upload 按 sha256 去重，同一份字节只会拿到一个 id
 		png := tinyPNG(t) // 每次内容不同才有独立 asset（Upload 按 sha256 去重无所谓，张数才是被测对象）
 		a, err := images.Upload(ctx, "u1", model.ImageSourceChat, model.ImageVisibilityPrivate, png)
@@ -1127,7 +1130,7 @@ func TestHTMLArtifactPatchMetaOnLegacyPage(t *testing.T) {
 	}
 }
 
-// 换图：patch 图片块后，原文保留 image: 引用、成品重新内联成 data:。
+// 换图：原文/成品都保留 image: 引用，image_refs 换成新图。
 func TestHTMLArtifactPatchImage(t *testing.T) {
 	tl, db, images, cleanup := setupArtifactTool(t)
 	defer cleanup()
@@ -1169,8 +1172,14 @@ func TestHTMLArtifactPatchImage(t *testing.T) {
 	if strings.Contains(got.SourceHTML, "data:image") {
 		t.Fatal("原文不该出现 base64")
 	}
-	if !strings.Contains(got.HTML, "data:image") {
-		t.Fatal("成品应重新内联成 data:")
+	if !strings.Contains(got.HTML, "image:"+second.ID) || strings.Contains(got.HTML, "data:image") {
+		t.Fatal("成品也应保留新的 image: 引用（不再内联）")
+	}
+	if refExists(t, db, id, first.ID) {
+		t.Fatal("旧图的引用应解绑")
+	}
+	if !refExists(t, db, id, second.ID) {
+		t.Fatal("新图应写入 image_refs")
 	}
 }
 
@@ -1332,8 +1341,11 @@ func TestHTMLArtifactPatchInsertImage(t *testing.T) {
 	if !strings.Contains(got.SourceHTML, "image:"+asset.ID) {
 		t.Fatal("原文里应插入 image: 引用")
 	}
-	if !strings.Contains(got.HTML, "data:image") {
-		t.Fatal("成品应已内联")
+	if !strings.Contains(got.HTML, "image:"+asset.ID) || strings.Contains(got.HTML, "data:image") {
+		t.Fatal("成品应保留 image: 引用")
+	}
+	if !refExists(t, db, id, asset.ID) {
+		t.Fatal("新插入的图应写入 image_refs")
 	}
 	// h1 之后应该多出图片块
 	after := getOutlineResult(t, tl, id)
@@ -1374,6 +1386,9 @@ func TestHTMLArtifactPatchRemoveImage(t *testing.T) {
 	}
 	if !strings.Contains(got.SourceHTML, "三方案对比") {
 		t.Fatal("其余内容不该动")
+	}
+	if refExists(t, db, id, asset.ID) {
+		t.Fatal("删掉的图应解绑")
 	}
 }
 
@@ -1910,21 +1925,30 @@ func TestHTMLArtifactListFilterAndListTags(t *testing.T) {
 	}
 }
 
-// delete：自己的删掉、越权/不存在进 missing、重复去重、空入参报错。
+// delete：自己的删掉、越权/不存在进 missing、重复去重、空入参报错；删页同时解绑图片引用。
 func TestHTMLArtifactDelete(t *testing.T) {
-	tl, db, _, cleanup := setupArtifactTool(t)
+	tl, db, images, cleanup := setupArtifactTool(t)
 	defer cleanup()
+	ctx := context.Background()
 
-	res := tl.Execute(&ExecuteContext{Ctx: context.Background(), UserID: "u1", ConvID: "c1", TurnID: "t1"}, "create", artArgs("a", "s", samplePage))
+	asset, err := images.Upload(ctx, "u1", model.ImageSourceChat, model.ImageVisibilityPrivate, tinyPNG(t))
+	if err != nil {
+		t.Fatalf("upload: %v", err)
+	}
+	pageA := strings.Replace(samplePage, "</body>", `<img src="image:`+asset.ID+`"></body>`, 1)
+	res := tl.Execute(&ExecuteContext{Ctx: ctx, UserID: "u1", ConvID: "c1", TurnID: "t1"}, "create", artArgs("a", "s", pageA))
 	if !res.Success {
 		t.Fatalf("create a: %s", res.Error)
 	}
 	idA := artifactIDFrom(t, res)
-	res = tl.Execute(&ExecuteContext{Ctx: context.Background(), UserID: "u1", ConvID: "c1", TurnID: "t2"}, "create", artArgs("b", "s", samplePage))
+	res = tl.Execute(&ExecuteContext{Ctx: ctx, UserID: "u1", ConvID: "c1", TurnID: "t2"}, "create", artArgs("b", "s", samplePage))
 	if !res.Success {
 		t.Fatalf("create b: %s", res.Error)
 	}
 	idB := artifactIDFrom(t, res)
+	if !refExists(t, db, idA, asset.ID) {
+		t.Fatal("删除前应已 pin 住图片")
+	}
 
 	if err := db.Create(&model.Artifact{
 		ID: "other", UserID: "u2", ConversationID: "c2", Title: "别人的", Summary: "s", Tags: "x", HTML: samplePage,
@@ -1956,6 +1980,9 @@ func TestHTMLArtifactDelete(t *testing.T) {
 	}
 	if n != 0 {
 		t.Fatalf("u1 的页应全删，剩 %d", n)
+	}
+	if refExists(t, db, idA, asset.ID) {
+		t.Fatal("删除页面应解绑图片引用")
 	}
 
 	if res := tl.Execute(&ExecuteContext{Ctx: context.Background(), UserID: "u1"}, "delete", json.RawMessage(`{"artifact_ids":[]}`)); res.Success {

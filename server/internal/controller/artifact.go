@@ -1,9 +1,11 @@
 package controller
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"strconv"
@@ -13,7 +15,9 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
+	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
+	"xhan-helper/internal/util/htmlsanitize"
 	"xhan-helper/internal/view"
 )
 
@@ -22,11 +26,22 @@ const maxBatchDelete = 100
 
 // ArtifactHandler — HTML 产物的唯一正文出口。
 type ArtifactHandler struct {
-	repo *service.ArtifactRepo
+	repo   *service.ArtifactRepo
+	images *service.ImageStore
+	refs   *service.ImageRefRepo
 }
 
-func NewArtifactHandler(repo *service.ArtifactRepo) *ArtifactHandler {
-	return &ArtifactHandler{repo: repo}
+func NewArtifactHandler(repo *service.ArtifactRepo, images *service.ImageStore, refs *service.ImageRefRepo) *ArtifactHandler {
+	if repo == nil {
+		panic("artifact handler: nil repo (wiring bug)")
+	}
+	if images == nil {
+		panic("artifact handler: nil image store (wiring bug)")
+	}
+	if refs == nil {
+		panic("artifact handler: nil image ref repo (wiring bug)")
+	}
+	return &ArtifactHandler{repo: repo, images: images, refs: refs}
 }
 
 // GetArtifact GET /api/artifacts/:id — 返回单条（含正文，JSON）。
@@ -43,19 +58,68 @@ func (h *ArtifactHandler) GetArtifact(c *gin.Context) {
 		view.JSONError(c, http.StatusInternalServerError, "query artifact failed")
 		return
 	}
+	htmlOut := a.HTML
+	if c.Query("inline") == "1" {
+		htmlOut, err = h.renderInline(c.Request.Context(), userID, a.HTML)
+		if err != nil {
+			log.Printf("[artifact] GetArtifact inline id=%s user=%s: %v", c.Param("id"), userID, err)
+			view.JSONError(c, http.StatusInternalServerError, "页面图片读取失败")
+			return
+		}
+	}
 	view.JSONOK(c, gin.H{
 		"id":         a.ID,
 		"title":      a.Title,
 		"summary":    a.Summary,
 		"tags":       a.Tags,
-		"html":       a.HTML,
+		"html":       htmlOut,
 		"created_at": a.CreatedAt,
 	})
 }
 
-// artifactCSP — 产物页的兜底 CSP（公开分享与裸 HTML 出口共用）。
-// sandbox 把页面放进不透明源；图片只允许 data:（产物已内联）、样式只允许内联。
-const artifactCSP = "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:"
+// artifactCSP — 产物页的兜底 CSP（裸 HTML 出口用）。
+// sandbox 把页面放进不透明源；图片放行 data:/blob:/image:（导出内联、Web、App 三条读路），
+// 分享页的 origin 由 shareCSP 按请求另算。
+const artifactCSP = "sandbox; default-src 'none'; img-src data: blob: image:; style-src 'unsafe-inline'; font-src data:"
+
+// shareCSP — 分享页响应头。sandbox 下页面是不透明源，'self' 匹配不到，显式放行请求 origin。
+func shareCSP(origins []string) string {
+	img := "data:"
+	if len(origins) > 0 {
+		img += " " + strings.Join(origins, " ")
+	}
+	return "sandbox; default-src 'none'; img-src " + img + "; style-src 'unsafe-inline'; font-src data:"
+}
+
+// requestOrigins — 分享图允许的来源。反代可能不带 X-Forwarded-Proto，http/https 都给。
+// Host 优先取 X-Forwarded-Host（nginx 常见配置会把外部 Host 放在这里）；都没有才用 Request.Host。
+func requestOrigins(c *gin.Context) []string {
+	host := strings.TrimSpace(c.Request.Header.Get("X-Forwarded-Host"))
+	if i := strings.IndexByte(host, ','); i >= 0 {
+		host = strings.TrimSpace(host[:i])
+	}
+	if host == "" {
+		host = strings.TrimSpace(c.Request.Host)
+	}
+	if host == "" {
+		return nil
+	}
+	return []string{"http://" + host, "https://" + host}
+}
+
+// renderInline — 下载 / PDF 用：把 image:<id> 现算成 data: URI（沿用 1600/q85 压缩缓存）。
+func (h *ArtifactHandler) renderInline(ctx context.Context, userID, page string) (string, error) {
+	out, err := htmlsanitize.RenderImageRefs(page, func(id string) (string, error) {
+		return h.images.DataURI(ctx, userID, id)
+	})
+	if err != nil {
+		return "", err
+	}
+	if len(out) > htmlsanitize.MaxInlineBytes {
+		return "", fmt.Errorf("页面内联图片后太大（%d 字节，上限 %d）", len(out), htmlsanitize.MaxInlineBytes)
+	}
+	return out, nil
+}
 
 // writeHTML — 直接写字符串，避免 c.Data 把整页再复制一份（8MB 级）。
 // 写失败（客户端断开）只记日志：响应已经发出去了，没有能补救的动作。
@@ -87,7 +151,17 @@ func (h *ArtifactHandler) ServeArtifactHTML(c *gin.Context) {
 		return
 	}
 
-	etag := artifactETag(a.HTML)
+	htmlOut := a.HTML
+	if c.Query("inline") == "1" {
+		htmlOut, err = h.renderInline(c.Request.Context(), userID, a.HTML)
+		if err != nil {
+			log.Printf("[artifact] ServeHTML inline id=%s user=%s: %v", id, userID, err)
+			view.JSONError(c, http.StatusInternalServerError, "页面图片读取失败")
+			return
+		}
+	}
+
+	etag := artifactETag(htmlOut)
 	c.Header("ETag", etag)
 	c.Header("Cache-Control", "private, no-store")
 	c.Header("X-Content-Type-Options", "nosniff")
@@ -96,7 +170,7 @@ func (h *ArtifactHandler) ServeArtifactHTML(c *gin.Context) {
 		c.Status(http.StatusNotModified)
 		return
 	}
-	writeHTML(c, a.HTML)
+	writeHTML(c, htmlOut)
 }
 
 // artifactETag — 正文哈希。artifacts 会原地覆盖（改版不换 id），所以不能用 id 当版本。
@@ -209,6 +283,10 @@ func (h *ArtifactHandler) DeleteArtifact(c *gin.Context) {
 		view.JSONError(c, http.StatusNotFound, "artifact not found")
 		return
 	}
+	// 软删即终态：图片引用直接解绑（漏掉的由下一轮图片清理的 Prune 对账）
+	if err := h.refs.Unpin(c.Request.Context(), model.ImageOwnerArtifact, []string{id}); err != nil {
+		log.Printf("[artifact] DeleteArtifact unpin id=%s: %v", id, err)
+	}
 	view.JSONOK(c, gin.H{"deleted": true})
 }
 
@@ -245,11 +323,21 @@ func (h *ArtifactHandler) BatchDeleteArtifacts(c *gin.Context) {
 		view.JSONError(c, http.StatusBadRequest, "too many ids")
 		return
 	}
-	rows, err := h.repo.DeleteMany(c.Request.Context(), userID, ids)
+	// 只解绑真正属于该用户、且确实删掉的那些（越权 id 不能拿来清别人的引用）
+	owned, err := h.repo.ExistingIDs(c.Request.Context(), userID, ids)
+	if err != nil {
+		log.Printf("[artifact] BatchDelete existing user=%s: %v", userID, err)
+		view.JSONError(c, http.StatusInternalServerError, "delete artifacts failed")
+		return
+	}
+	rows, err := h.repo.DeleteMany(c.Request.Context(), userID, owned)
 	if err != nil {
 		log.Printf("[artifact] BatchDelete user=%s n=%d: %v", userID, len(ids), err)
 		view.JSONError(c, http.StatusInternalServerError, "delete artifacts failed")
 		return
+	}
+	if err := h.refs.Unpin(c.Request.Context(), model.ImageOwnerArtifact, owned); err != nil {
+		log.Printf("[artifact] BatchDelete unpin user=%s n=%d: %v", userID, len(owned), err)
 	}
 	view.JSONOK(c, gin.H{"deleted": rows})
 }
@@ -332,9 +420,71 @@ func (h *ArtifactHandler) ViewSharedArtifact(c *gin.Context) {
 		view.JSONError(c, http.StatusInternalServerError, "query artifact failed")
 		return
 	}
-	c.Header("Content-Security-Policy", artifactCSP)
+	origins := requestOrigins(c)
+	page, err := htmlsanitize.RenderImageRefs(a.HTML, func(id string) (string, error) {
+		// id 来自入库的正文；非法 id 留给 broken image，不拼进 URL
+		if _, err := uuid.Parse(id); err != nil {
+			return "", nil
+		}
+		return "/api/share/artifacts/" + token + "/images/" + id, nil
+	}, origins...)
+	if err != nil {
+		log.Printf("[artifact] ViewShared render token=%s: %v", token, err)
+		view.JSONError(c, http.StatusInternalServerError, "分享页渲染失败")
+		return
+	}
+	c.Header("Content-Security-Policy", shareCSP(origins))
 	c.Header("X-Content-Type-Options", "nosniff")
 	c.Header("Referrer-Policy", "no-referrer")
 	c.Header("Cache-Control", "no-store")
-	writeHTML(c, a.HTML)
+	writeHTML(c, page)
+}
+
+// ServeShareImage GET /api/share/artifacts/:token/images/:id — 分享页的图片。
+//
+// token 即能力，但只能取「这一页自己引用过」的图（HasOwnerRef）：否则一个分享 token
+// 会变成该用户全部私有图的读取器。撤销分享 = token 失效，图片一起失效。
+func (h *ArtifactHandler) ServeShareImage(c *gin.Context) {
+	token := c.Param("token")
+	id := c.Param("id")
+	a, err := h.repo.GetByShareToken(c.Request.Context(), token)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			c.Status(http.StatusNotFound)
+			return
+		}
+		log.Printf("[artifact] ServeShareImage token=%s: %v", token, err)
+		c.Status(http.StatusInternalServerError)
+		return
+	}
+	ok, err := h.refs.HasOwnerRef(c.Request.Context(), model.ImageOwnerArtifact, a.ID, id)
+	if err != nil {
+		log.Printf("[artifact] ServeShareImage ref token=%s id=%s: %v", token, id, err)
+		c.Status(http.StatusInternalServerError)
+		return
+	}
+	if !ok {
+		c.Status(http.StatusNotFound)
+		return
+	}
+	asset, err := h.images.Repo().GetByIDAndUser(c.Request.Context(), id, a.UserID)
+	if err != nil {
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			log.Printf("[artifact] ServeShareImage asset token=%s id=%s: %v", token, id, err)
+			c.Status(http.StatusInternalServerError)
+			return
+		}
+		c.Status(http.StatusNotFound)
+		return
+	}
+	data, mime, err := h.images.FitBytes(c.Request.Context(), a.UserID, asset.ID)
+	if err != nil {
+		log.Printf("[artifact] ServeShareImage fit token=%s id=%s: %v", token, id, err)
+		c.Status(http.StatusNotFound)
+		return
+	}
+
+	c.Header("Cache-Control", "private, max-age=3600")
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Data(http.StatusOK, mime, data)
 }

@@ -129,6 +129,8 @@ type Artifact struct {
 
 **为什么必须内联而不是"引用 id + 渲染时取"**：图片有保留期（被消息引用过 15 天、孤儿 3 天，`storage.image_ttl_days` / `image_orphan_ttl_days`）。内联发生在生成那一刻，页面从此是字节副本，**源图之后被清掉也不影响已生成的页面**。引用型方案则要额外给图片做 pin（新列 + 清理豁免 + 解除时机），页面也不再自包含。
 
+> **2026-11-29 已推翻这条**：pin 机制（`image_refs`）落地后，新页面改成引用 + 按端取图，起始打开不再等整页 base64；老页面保持内联。见文末「后续变更」与 `docs/design/image-refs/design.md`。
+
 规则：
 
 | 项 | 值 | 说明 |
@@ -756,3 +758,9 @@ Vue 侧也会收到 `artifacts` 字段，v1 最低要求是**不炸 + 能看**�
   - 决定：`patch` 加可选 `title` / `summary`（不传＝不动，空串/超 80·200 字拒绝）；纯元数据走单条 `UPDATE`，老页面也能改，与块编辑可合并成同一条 `UPDATE`。
   - 决定：`Catalog().ShortDesc` 与 `Description` 写明「灵阅就是它」；`create` 描述补「只想改标题/摘要用 patch」。
   - 影响文件：`tool/html_artifact.go`（patch 参数/校验/结果、`Catalog`/`Description`/`create` 描述）+测试、`service/artifact_repo.go`（`SetTags` → `SetMeta`、`UpdateIfSourceUnchanged` 加 title/summary）+测试、`fine-grained-edit.md`、本文件。
+- **2026-11-29 · 图片从内联改成 `image:<id>` 引用 + pin**
+  - 旧行为：生成时把每张 `image:<id>` 压成 data: URI 写进 `html` 列，页面几 MB，首次打开要等整页下载完才出字；源图 15 天后被清也不影响（页面是字节副本）。
+  - 新决定：写入只清洗、保留 `image:<id>`，`html` 列不再产 base64；页面用到的图写进 `image_refs`（pin 住，不参与 TTL），删页面时解绑。四个读路：App 自定义 scheme（带 Bearer 拉 `?fit=1` 压缩副本）、Web 换 objectURL（同样 `?fit=1`）、分享页换 token 图 URL（`/api/share/artifacts/<token>/images/<id>`，只认本页引用）、下载/PDF 走 `?inline=1` 现算 data:。三条读路都复用 `images/inline/` 的 1600/q85 压缩缓存（GIF/WebP 原样返回）。
+  - 老页面零迁移：没有 `source_html` 的仍是内联副本；有原文的用 `cmd/artifact-image-refs` 回填引用（默认 dry-run）。
+  - 发布顺序：**先发客户端 / 前端，再发服务端**（旧 App 没有 scheme handler、旧 Web 不换 objectURL，新页面会裂图）。
+  - 影响文件：`server/internal/{model/image_ref.go,service/image_ref_repo.go,service/image_asset_repo.go,controller/artifact.go,controller/image.go,tool/html_artifact.go,util/htmlsanitize/sanitize.go,agent/cron_runner.go,cmd/artifact-image-refs/main.go}`、`client/.../Services/{ArtifactImageService.swift,APIClient.swift,ArtifactOpenCoordinator.swift}`、`client/.../Views/HTMLArtifactView.swift`、`front-end/src/views/ArtifactDetailView.vue`；详见 `docs/design/image-refs/design.md`。

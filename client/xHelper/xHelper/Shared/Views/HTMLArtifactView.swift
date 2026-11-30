@@ -162,6 +162,9 @@ private func makeWebView(html: String, delegate: WKNavigationDelegate) -> WKWebV
     prefs.allowsContentJavaScript = false
     config.defaultWebpagePreferences = prefs
     config.preferences.javaScriptCanOpenWindowsAutomatically = false
+    // 正文里的 <img src="image:<id>">：带 Bearer 取图（必须在创建 WKWebView 之前注册）
+    config.setURLSchemeHandler(ArtifactImageService.shared.makeHandler(),
+                               forURLScheme: ArtifactImageSchemeHandler.scheme)
     let webView = WKWebView(frame: .zero, configuration: config)
     #if os(macOS)
     webView.setValue(false, forKey: "drawsBackground")

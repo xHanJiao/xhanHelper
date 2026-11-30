@@ -486,3 +486,43 @@ func TestArtifactRepoUpdateIfSourceUnchangedKeepsTagsWhenNil(t *testing.T) {
 		t.Fatalf("正文应更新: %q", got.SourceHTML)
 	}
 }
+
+// 回填命令的分页：只取有原文的、未软删的页面，键集游标不漏不重。
+func TestListSourceHTMLAfter(t *testing.T) {
+	repo, db, cleanup := setupArtifactRepo(t)
+	defer cleanup()
+	ctx := context.Background()
+	seed := []model.Artifact{
+		{ID: "a1", UserID: "u1", ConversationID: "c1", Title: "一", Summary: "s", HTML: "<html>1</html>", SourceHTML: "<html><img src=\"image:i1\"></html>"},
+		{ID: "a2", UserID: "u1", ConversationID: "c1", Title: "二", Summary: "s", HTML: "<html>2</html>"},
+		{ID: "a3", UserID: "u1", ConversationID: "c1", Title: "三", Summary: "s", HTML: "<html>3</html>", SourceHTML: "<html><img src=\"image:i3\"></html>"},
+		{ID: "a4", UserID: "u1", ConversationID: "c1", Title: "四", Summary: "s", HTML: "<html>4</html>", SourceHTML: "<html><img src=\"image:i4\"></html>"},
+	}
+	for i := range seed {
+		if err := db.Create(&seed[i]).Error; err != nil {
+			t.Fatalf("seed %s: %v", seed[i].ID, err)
+		}
+	}
+	if err := db.Delete(&model.Artifact{ID: "a4"}).Error; err != nil {
+		t.Fatalf("soft delete: %v", err)
+	}
+
+	var got []string
+	cursor := ""
+	for {
+		rows, err := repo.ListSourceHTMLAfter(ctx, cursor, 1)
+		if err != nil {
+			t.Fatalf("list: %v", err)
+		}
+		if len(rows) == 0 {
+			break
+		}
+		for _, a := range rows {
+			got = append(got, a.ID)
+			cursor = a.ID
+		}
+	}
+	if len(got) != 2 || got[0] != "a1" || got[1] != "a3" {
+		t.Fatalf("应只回填有原文且未删的两页，实际 %v", got)
+	}
+}

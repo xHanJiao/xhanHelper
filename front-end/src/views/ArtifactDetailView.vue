@@ -22,11 +22,14 @@ const frameSrc = ref('')
 const loading = ref(false)
 const failed = ref('')
 let frameUrl = ''
+// 灵阅正文里的 image:<id> 换成 objectURL 后要记得撤销（换篇/卸载时）
+const imageObjectURLs = []
 
 const title = computed(() => artifact.value?.title || '灵阅')
 
-function setFrame(markup) {
+function setFrame(markup, imageURLs = []) {
   clearFrame()
+  imageObjectURLs.push(...imageURLs)
   if (!markup) return
   frameUrl = URL.createObjectURL(new Blob([markup], { type: 'text/html' }))
   frameSrc.value = frameUrl
@@ -36,20 +39,57 @@ function clearFrame() {
   if (frameUrl) URL.revokeObjectURL(frameUrl)
   frameUrl = ''
   frameSrc.value = ''
+  for (const url of imageObjectURLs) URL.revokeObjectURL(url)
+  imageObjectURLs.length = 0
+}
+
+// 私有图要带 Bearer：blob 文档里既没有相对 URL 解析（实测 Invalid），也带不了头，
+// 所以先逐张 fetch 成 objectURL，再替换 src 塞进 iframe。
+// 属性名大小写不敏感、单双引号都认（模型手写 HTML 不保证小写）。
+const IMG_REF_RE = /\bsrc\s*=\s*["']image:([^"']+)["']/gi
+let loadSeq = 0
+
+async function materializeImages(markup) {
+  const ids = [...new Set([...markup.matchAll(IMG_REF_RE)].map((m) => m[1]))]
+  if (!ids.length) return { markup, urls: [] }
+  const urls = new Map()
+  await Promise.all(ids.map(async (id) => {
+    try {
+      const blob = await api.blob(`/api/images/${id}/file?fit=1`)
+      // api.blob 只对 401 抛错；404/500 拿回来的是 JSON，别把它当图片塞进 src
+      if (!blob.type.startsWith('image/')) throw new Error(`unexpected content-type: ${blob.type}`)
+      urls.set(id, URL.createObjectURL(blob))
+    } catch (e) {
+      // 单张失败只留裂图，不拖垮整页（服务端已按引用 pin 住，正常不会走到这里）
+      console.warn('灵阅图片加载失败', id, e)
+    }
+  }))
+  return {
+    markup: markup.replace(IMG_REF_RE, (m, id) => (urls.has(id) ? `src="${urls.get(id)}"` : m)),
+    urls: [...urls.values()],
+  }
 }
 
 async function load() {
+  const seq = ++loadSeq
   loading.value = true
   failed.value = ''
   try {
     const res = await api.get(`/api/artifacts/${route.params.id}`)
     artifact.value = res
-    setFrame(res.html || '')
+    const page = await materializeImages(res.html || '')
+    // 快速切换：旧请求晚到就丢弃，别覆盖新页（顺手把这次建好的 objectURL 撤掉）
+    if (seq !== loadSeq) {
+      for (const url of page.urls) URL.revokeObjectURL(url)
+      return
+    }
+    setFrame(page.markup, page.urls)
   } catch (e) {
+    if (seq !== loadSeq) return
     console.error('Failed to load artifact', e)
     failed.value = e?.message || '加载失败'
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
@@ -79,7 +119,11 @@ async function remove() {
 
 onMounted(load)
 watch(() => route.params.id, (id) => { if (id) load() })
-onBeforeUnmount(clearFrame)
+onBeforeUnmount(() => {
+  // 卸载后晚到的 load 不能再 setFrame（否则新建的 blob/objectURL 再也没人撤销）
+  loadSeq++
+  clearFrame()
+})
 </script>
 
 <template>

@@ -191,6 +191,7 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 		ArchiveAfterDays:  cfg.Archive.AfterDays,
 		ArchiveInterval:   time.Duration(cfg.Archive.IntervalMinutes) * time.Minute,
 		ImageStore:        infra.ImageStore,
+		ImageRefRepo:      repos.ImageRef,
 		ImageTTLDays:      cfg.Storage.ImageTTLDays,
 		ImageOrphanDays:   cfg.Storage.ImageOrphanTTLDays,
 		ImageCleanupEvery: time.Duration(cfg.Storage.ImageCleanupIntervalMin) * time.Minute,

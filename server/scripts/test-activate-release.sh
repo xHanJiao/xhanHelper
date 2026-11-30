@@ -174,6 +174,50 @@ else
     cat "$CASE6/output.log"
 fi
 
+echo "=== case 7: activity 正在重建，拒绝重启 ==="
+CASE7="$WORK/activity-running"
+setup_case "$CASE7" "new"
+cat >"$CASE7/xhan-helper" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = "-activity-status" ]; then
+    echo '{"enabled":true,"running":true,"due":true}'
+    exit 0
+fi
+echo "old" > running
+EOF
+chmod +x "$CASE7/xhan-helper"
+echo "old" >"$CASE7/running"
+if run_activate "$CASE7"; then
+    check "退出码非 0" "false"
+else
+    check "退出码非 0" "true"
+fi
+check "没有替换二进制" "[ -f \"$CASE7/xhan-helper.tmp\" ] && grep -q 'echo \"old\"' \"$CASE7/xhan-helper\""
+check "没有生成 .prev" "[ ! -f \"$CASE7/xhan-helper.prev\" ]"
+check "旧进程没被重启" "[ \"\$(cat \"$CASE7/running\")\" = old ]"
+check "日志说明了拒绝原因" "grep -q '正在全量重建' \"$CASE7/logs/deploy.log\""
+
+echo "=== case 8: FORCE_DEPLOY=1 可越过 activity 门禁 ==="
+CASE8="$WORK/activity-force"
+setup_case "$CASE8" "new"
+cat >"$CASE8/xhan-helper" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = "-activity-status" ]; then
+    echo '{"enabled":true,"running":true,"due":true}'
+    exit 0
+fi
+echo "old" > running
+EOF
+chmod +x "$CASE8/xhan-helper"
+if FORCE_DEPLOY=1 run_activate "$CASE8"; then
+    check "退出码 0" "true"
+else
+    check "退出码 0" "false"
+    cat "$CASE8/output.log"
+fi
+check "强制继续时部署新版本" "[ \"\$(cat \"$CASE8/running\")\" = new ]"
+check "日志记录了强制越过" "grep -q 'FORCE_DEPLOY=1 强制继续' \"$CASE8/logs/deploy.log\""
+
 echo ""
 echo "通过 ${pass}，失败 $fail"
 [ "$fail" -eq 0 ]

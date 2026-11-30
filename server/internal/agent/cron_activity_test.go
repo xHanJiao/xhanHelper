@@ -28,8 +28,7 @@ func (f *fakeActivity) CleanupExpired(days int) (int64, error) {
 	return 0, nil
 }
 
-// TestRecomputeActivity_RecomputesAndCleans 回归：每个节拍都无条件全量重算 + 清理。
-// （旧实现按「版本变了才重算」闸门，版本稳定后派生层永不产出。）
+// TestRecomputeActivity_RecomputesAndCleans 回归：每个墙钟节拍都无条件全量重算 + 清理。
 func TestRecomputeActivity_RecomputesAndCleans(t *testing.T) {
 	f := &fakeActivity{}
 	cr := &CronRunner{activity: f}
@@ -52,65 +51,48 @@ func TestRecomputeActivity_Disabled(t *testing.T) {
 	cr.recomputeActivity(context.Background())
 }
 
-// TestStartActivityCatchUp_SkipsFresh 派生数据没过期时不在启动时重建
-// （回归：每次部署重启都全量重建 events.db，制造一次读 IO 尖峰）。
-func TestStartActivityCatchUp_SkipsFresh(t *testing.T) {
+// TestActivityStartCheck_Fresh 派生数据新鲜时只清理，不重建。
+func TestActivityStartCheck_Fresh(t *testing.T) {
 	f := &fakeActivity{due: false}
 	cr := &CronRunner{activity: f}
-	cr.startActivityCatchUp(context.Background())
-	cr.waitActivity(t)
+	cr.checkActivityOnStart()
 
 	if f.dueCalls != 1 {
 		t.Errorf("RecomputeDue 调用 %d 次，want 1", f.dueCalls)
 	}
 	if f.recompute != 0 {
-		t.Errorf("未过期却重算了 %d 次", f.recompute)
+		t.Errorf("启动不该重建，实际 %d 次", f.recompute)
 	}
-	// 清理不受重算新鲜度闸门约束：重启节奏 < 24h 时 ticker 永远等不到。
 	if f.cleanup != 1 {
-		t.Errorf("未过期也应清理 1 次，实际 %d", f.cleanup)
+		t.Errorf("启动必须清理 1 次，实际 %d", f.cleanup)
 	}
 }
 
-// TestStartActivityCatchUp_RunsWhenStale 过期时补算一次。
-func TestStartActivityCatchUp_RunsWhenStale(t *testing.T) {
+// TestActivityStartCheck_StaleDoesNotRecompute 过期时也不在启动时重建：
+// 重建只走墙钟夜间窗口（回归：频繁重启把重建反复打断、IO 打满）。
+func TestActivityStartCheck_StaleDoesNotRecompute(t *testing.T) {
 	f := &fakeActivity{due: true}
 	cr := &CronRunner{activity: f}
-	cr.startActivityCatchUp(context.Background())
-	cr.waitActivity(t)
+	cr.checkActivityOnStart()
 
-	if f.recompute != 1 {
-		t.Errorf("过期应补算 1 次，实际 %d", f.recompute)
+	if f.recompute != 0 {
+		t.Errorf("启动不该重建（等墙钟窗口），实际 %d 次", f.recompute)
 	}
 	if f.cleanup != 1 {
-		t.Errorf("补算应连带清理 1 次，实际 %d", f.cleanup)
+		t.Errorf("过期时启动仍需清理 1 次，实际 %d", f.cleanup)
 	}
 }
 
-// TestStartActivityCatchUp_ErrorsSkip 判不出过期与否时不重建，只记日志。
-func TestStartActivityCatchUp_ErrorsSkip(t *testing.T) {
+// TestActivityStartCheck_ErrorsSkip 判不出过期与否时不重建，但清理照跑。
+func TestActivityStartCheck_ErrorsSkip(t *testing.T) {
 	f := &fakeActivity{dueErr: errors.New("db broken")}
 	cr := &CronRunner{activity: f}
-	cr.startActivityCatchUp(context.Background())
-	cr.waitActivity(t)
+	cr.checkActivityOnStart()
 
 	if f.recompute != 0 {
 		t.Errorf("RecomputeDue 出错时不该重建，实际 %d 次", f.recompute)
 	}
-}
-
-// waitActivity 等启动补算的 goroutine 跑完（它结束时会把 activityRunning 置回 false）；
-// 超时直接失败，别让「goroutine 没跑完」伪装成业务断言失败。
-func (cr *CronRunner) waitActivity(t *testing.T) {
-	t.Helper()
-	for i := 0; i < 200; i++ {
-		cr.mu.Lock()
-		running := cr.activityRunning
-		cr.mu.Unlock()
-		if !running {
-			return
-		}
-		time.Sleep(5 * time.Millisecond)
+	if f.cleanup != 1 {
+		t.Errorf("状态读不到也要清理，实际 %d 次", f.cleanup)
 	}
-	t.Fatal("启动补算 goroutine 1s 内未结束")
 }

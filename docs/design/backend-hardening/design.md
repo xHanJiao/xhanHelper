@@ -62,10 +62,11 @@
 2. 远端 `flock` 部署锁，避免两个部署同时替换二进制。
 3. 部署前 `dump-db.sh --schema-only`（保留 10 份）。
 4. 新二进制 `-check-config`；失败则还原旧配置、不动旧进程。
-5. 备份当前 `xhan-helper` 为 `xhan-helper.prev`、旧配置为 `conf/*.yaml.prev`，替换并重启。
-6. 健康检查：`http://127.0.0.1:<port>/api/health`，端口从 `conf/config.prod.yaml` 解析；默认 600 秒内连续两次 200（可用 `HEALTH_TIMEOUT` 覆盖），接受 `starting` / `ready`，避免 AutoMigrate 期间误杀。
-7. 成功：记录时间 + git SHA，部署后再做一次 schema 快照；`.prev` 保留供手动回滚。前端先上传到 `front-end/dist.new`，后端成功后才切换。
-8. 失败：还原旧配置、恢复 `.prev`、重启、再验健康；仍失败则明确报错，交人工处理。
+5. activity 门禁：`xhan-helper -activity-status` 报 `running=true` 时拒绝重启、保留旧进程；确认要打断重建时用 `FORCE_DEPLOY=1` 越过。
+6. 备份当前 `xhan-helper` 为 `xhan-helper.prev`、旧配置为 `conf/*.yaml.prev`，替换并重启。
+7. 健康检查：`http://127.0.0.1:<port>/api/health`，端口从 `conf/config.prod.yaml` 解析；默认 600 秒内连续两次 200（可用 `HEALTH_TIMEOUT` 覆盖），接受 `starting` / `ready`，避免 AutoMigrate 期间误杀。
+8. 成功：记录时间 + git SHA，部署后再做一次 schema 快照；`.prev` 保留供手动回滚。前端先上传到 `front-end/dist.new`，后端成功后才切换。
+9. 失败：还原旧配置、恢复 `.prev`、重启、再验健康；仍失败则明确报错，交人工处理。
 
 ### schema 快照
 
@@ -73,7 +74,7 @@
 
 ### 验收
 
-- 本地自测：成功路径 `.prev` 存在、退出 0；失败路径恢复旧二进制、退出 1。
+- 本地自测：成功路径 `.prev` 存在、退出 0；失败路径恢复旧二进制、退出 1；activity 重建中拒绝重启、`FORCE_DEPLOY=1` 可越过。
 - 真机：先做一次 no-op 部署（同版本二进制），确认 `.prev`、健康门禁、部署日志；再发布批次 1。
 
 ## 批次 3 · systemd 守护（重启 1 次）
@@ -148,3 +149,4 @@ cd "$DEPLOY_PATH" && bash scripts/control-xhan-helper.sh
 
 - 2026-11-30：方案定稿，批次 1–3 实施；守护选 systemd（B），AutoMigrate 不换框架。
 - 2026-11-30：合入 `main` 后发现其已含 image-refs Release B，上线顺序补充为「回填 → 部署 → 再回填」；`make hooks` 改为复制到默认 hooks 目录，保留本机已有 `pre-commit`。
+- 2026-11-30：`activate-release.sh` 增加 activity 重建门禁（`-activity-status`）；activity 重算改为墙钟夜间窗口，见 `docs/bugs/079-activity-recompute-restart-storm.md`。

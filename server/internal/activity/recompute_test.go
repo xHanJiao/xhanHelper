@@ -1,6 +1,9 @@
 package activity
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -15,6 +18,126 @@ func TestRecomputeWritesObservabilityMeta(t *testing.T) {
 	}
 	if v, ok, err := s.GetMeta("last_recompute_at"); err != nil || !ok || v == "" {
 		t.Errorf("last_recompute_at = %q ok=%v err=%v", v, ok, err)
+	}
+	// 重建结束必须清掉「正在重建」标记，否则部署门禁会一直以为在跑。
+	if v, ok, err := s.GetMeta(recomputeStartedKey); err != nil || ok {
+		t.Errorf("recompute_started_at = %q ok=%v err=%v，want 已清除", v, ok, err)
+	}
+}
+
+// TestNextRecomputeAt 墙钟节拍：每天 03:00，窗口过了就等次日。
+func TestNextRecomputeAt(t *testing.T) {
+	save := sessionDayLoc
+	defer func() { sessionDayLoc = save }()
+	sessionDayLoc = time.UTC
+
+	cases := []struct {
+		now  time.Time
+		want time.Time
+	}{
+		{time.Date(2026, 11, 30, 1, 0, 0, 0, time.UTC), time.Date(2026, 11, 30, 3, 0, 0, 0, time.UTC)},
+		{time.Date(2026, 11, 30, 3, 0, 0, 0, time.UTC), time.Date(2026, 12, 1, 3, 0, 0, 0, time.UTC)},
+		{time.Date(2026, 11, 30, 4, 0, 0, 0, time.UTC), time.Date(2026, 12, 1, 3, 0, 0, 0, time.UTC)},
+	}
+	for _, c := range cases {
+		if got := NextRecomputeAt(c.now); !got.Equal(c.want) {
+			t.Errorf("NextRecomputeAt(%s) = %s, want %s", c.now, got, c.want)
+		}
+	}
+}
+
+// TestRecomputeStatus running 只认活着的进程，崩溃残留的标记不能永久挡住部署。
+func TestRecomputeStatus(t *testing.T) {
+	s := openTest(t)
+
+	st, err := s.RecomputeStatus(RecomputeMaxAge)
+	if err != nil {
+		t.Fatalf("status before recompute: %v", err)
+	}
+	if !st.Due || st.Running {
+		t.Errorf("首次 status = due:%v running:%v, want due:true running:false", st.Due, st.Running)
+	}
+
+	if err := s.Recompute(); err != nil {
+		t.Fatalf("recompute: %v", err)
+	}
+	st, err = s.RecomputeStatus(RecomputeMaxAge)
+	if err != nil {
+		t.Fatalf("status after recompute: %v", err)
+	}
+	if st.Due || st.Running {
+		t.Errorf("刚算完 status = due:%v running:%v, want false/false", st.Due, st.Running)
+	}
+	if st.Stamp != recomputeStamp() || st.LastRecomputeAt == "" {
+		t.Errorf("status stamp=%q last=%q", st.Stamp, st.LastRecomputeAt)
+	}
+
+	// 活着的进程写入的标记 → running。
+	live := fmt.Sprintf("%d:%s", os.Getpid(), time.Now().UTC().Format(time.RFC3339))
+	if err := s.SetMeta(recomputeStartedKey, live); err != nil {
+		t.Fatalf("SetMeta: %v", err)
+	}
+	if st, err = s.RecomputeStatus(RecomputeMaxAge); err != nil || !st.Running {
+		t.Errorf("活进程标记 running = %v err=%v, want true", st.Running, err)
+	}
+
+	// 活 pid 但标记超龄 → 按崩溃残留处理（防 pid 复用把门禁永久卡住）。
+	oldLive := fmt.Sprintf("%d:%s", os.Getpid(), time.Now().Add(-recomputeRunningMax-time.Hour).UTC().Format(time.RFC3339))
+	if err := s.SetMeta(recomputeStartedKey, oldLive); err != nil {
+		t.Fatalf("SetMeta: %v", err)
+	}
+	if st, err = s.RecomputeStatus(RecomputeMaxAge); err != nil || st.Running {
+		t.Errorf("超龄标记 running = %v err=%v, want false", st.Running, err)
+	}
+
+	// 崩溃残留（进程不存在）→ 不算 running；due 仍按 last_recompute_at 判定。
+	if err := s.SetMeta(recomputeStartedKey, "99999999:2026-01-01T00:00:00Z"); err != nil {
+		t.Fatalf("SetMeta: %v", err)
+	}
+	if st, err = s.RecomputeStatus(RecomputeMaxAge); err != nil || st.Running {
+		t.Errorf("死进程标记 running = %v err=%v, want false", st.Running, err)
+	}
+
+	// 坏标记不 panic、不算 running。
+	if err := s.SetMeta(recomputeStartedKey, "not-a-marker"); err != nil {
+		t.Fatalf("SetMeta: %v", err)
+	}
+	if st, err = s.RecomputeStatus(RecomputeMaxAge); err != nil || st.Running {
+		t.Errorf("坏标记 running = %v err=%v, want false", st.Running, err)
+	}
+}
+
+// TestOpenReadOnly 状态查询用只读连接：主进程持库时能读，写入必须被挡住。
+func TestOpenReadOnly(t *testing.T) {
+	// 带空格：本地路径（Application Support）真实存在，URI 编码必须能打开。
+	dir := filepath.Join(t.TempDir(), "with space")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	path := filepath.Join(dir, "events.db")
+	s, err := Open(path, true)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer s.Close()
+	if err := s.Recompute(); err != nil {
+		t.Fatalf("recompute: %v", err)
+	}
+
+	ro, err := OpenReadOnly(path)
+	if err != nil {
+		t.Fatalf("open read-only: %v", err)
+	}
+	defer ro.Close()
+	st, err := ro.RecomputeStatus(RecomputeMaxAge)
+	if err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	if st.Due || st.Running || st.Stamp != recomputeStamp() {
+		t.Errorf("status = %+v", st)
+	}
+	if err := ro.SetMeta("probe", "x"); err == nil {
+		t.Errorf("只读连接不应允许写入")
 	}
 }
 

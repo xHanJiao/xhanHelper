@@ -35,9 +35,6 @@ const (
 	documentCleanupEvery       = 24 * time.Hour
 )
 
-// activityRecomputeEvery — 活动埋点派生重算间隔（每晚一次）。
-const activityRecomputeEvery = 24 * time.Hour
-
 // profileRewriteEvery — 画像每周重写的检查节拍（每天看一次是否到期）。
 const profileRewriteEvery = 24 * time.Hour
 
@@ -76,7 +73,6 @@ type CronRunner struct {
 	activityNext          time.Time
 	profileRewriteNext    time.Time
 	sessionEndRunning     bool
-	activityRunning       bool
 	imageRunning          bool
 	profileRewriteRunning bool
 }
@@ -197,44 +193,31 @@ func (cr *CronRunner) setProfileRewriteNext(t time.Time) {
 	cr.mu.Unlock()
 }
 
-// startActivityCatchUp 启动时只在派生数据过期时补算一次。
-// 全量重建要读整个 events.db（云端已 200MB+），每次进程启动都无条件跑会在部署后制造一次读 IO 尖峰；
-// 而重算 ticker 从进程启动起算 24h，重启频繁时永远等不到——所以保留启动补算，但改成按需。
-func (cr *CronRunner) startActivityCatchUp(ctx context.Context) {
+// checkActivityOnStart 启动时只报告派生层状态并做保留期清理，不跑全量重建。
+// 重建改由墙钟夜间窗口触发：重启不再打断/重跑重建，部署也不会制造读 IO 尖峰
+// （2026-11-30 连续重启把重建反复打断，见 docs/bugs/079）。
+func (cr *CronRunner) checkActivityOnStart() {
 	if cr.activity == nil {
 		return
 	}
-	cr.mu.Lock()
-	cr.activityRunning = true
-	cr.mu.Unlock()
-	go func() {
-		defer func() {
-			cr.mu.Lock()
-			cr.activityRunning = false
-			cr.mu.Unlock()
-		}()
-		due, err := cr.activity.RecomputeDue(activityRecomputeEvery)
-		if err != nil {
-			// 判不出来就不重建：宁可派生数据晚一轮，也不在库可能异常时再压一次全表重建。
-			log.Printf("[cron] activity 跳过启动补算（RecomputeDue 失败: %v）", err)
-			return
-		}
-		if !due {
-			// 重算有新鲜度闸门，保留期清理没有：清理必须每次启动都跑，否则重启节奏 < 24h 时
-			// ticker 永远等不到，90 天硬删会一直不执行。
-			log.Printf("[cron] activity 派生数据未过期，跳过启动补算")
-			cr.cleanupActivity()
-			return
-		}
-		cr.recomputeActivity(ctx)
-	}()
+	due, err := cr.activity.RecomputeDue(activity.RecomputeMaxAge)
+	if err != nil {
+		// 判不出来不重建也不阻断启动：派生数据晚一轮，比在库可能异常时再压一次全表安全。
+		log.Printf("[cron] activity 状态读取失败（不影响服务）: %v", err)
+	} else if due {
+		log.Printf("[cron] activity 派生数据已过期，等 %s 墙钟窗口重算",
+			activity.NextRecomputeAt(time.Now()).Format("2006-01-02 15:04"))
+	} else {
+		log.Printf("[cron] activity 派生数据新鲜，下次重算 %s",
+			activity.NextRecomputeAt(time.Now()).Format("2006-01-02 15:04"))
+	}
+	// 清理不受新鲜度闸门约束：重启节奏 < 24h 时 ticker 永远等不到，90 天硬删必须每次启动都跑。
+	cr.cleanupActivity()
 }
 
-// recomputeActivity 触发活动埋点派生重算与保留期清理。
-// 每晚节拍无条件全量重算，启动时只在派生数据过期时补算（见 startActivityCatchUp）。
+// recomputeActivity 执行一次墙钟夜间全量重算，随后跑保留期清理。
 // 全量重建：派生层「清空 + 重建」，幂等、有界（events 90 天保留）。
-// 旧实现用「规则版本变了才跑」的闸门，导致版本稳定后派生层永远不产出（详见施工进度「补 · 重算触发修正」）。
-// 失败仅记日志不打断调度。
+// 失败仅记日志不打断调度；下一个墙钟窗口再试。
 func (cr *CronRunner) recomputeActivity(ctx context.Context) {
 	if cr.activity == nil {
 		return
@@ -448,14 +431,18 @@ func (cr *CronRunner) Start(ctx context.Context) {
 		cr.setDocCleanupNext(time.Time{})
 	}
 
-	// 活动埋点重算：每晚一次；启动时按需补算（仅当派生数据已过期）。
+	// 活动埋点重算：墙钟每天 03:00，不从进程启动起算。全量重建是分钟级 IO 任务，
+	// 挂在启动路径上会被部署/重启反复打断并从零重来（2026-11-30 事故），
+	// 所以启动只查状态 + 跑保留期清理，重建等墙钟窗口。
+	var activityTimer *time.Timer
 	var activityChan <-chan time.Time
 	if cr.activity != nil {
-		activityTicker := time.NewTicker(activityRecomputeEvery)
-		defer activityTicker.Stop()
-		activityChan = activityTicker.C
-		cr.setActivityNext(time.Now().Add(activityRecomputeEvery))
-		cr.startActivityCatchUp(ctx)
+		next := activity.NextRecomputeAt(time.Now())
+		activityTimer = time.NewTimer(time.Until(next))
+		defer activityTimer.Stop()
+		activityChan = activityTimer.C
+		cr.setActivityNext(next)
+		go cr.checkActivityOnStart()
 	} else {
 		cr.setActivityNext(time.Time{})
 	}
@@ -532,20 +519,11 @@ func (cr *CronRunner) Start(ctx context.Context) {
 
 		case <-activityChan:
 			// 重算是全表级、可能数分钟；放后台跑，别堵住 sessionEndTicker(30s) 等其它钩子。
-			cr.mu.Lock()
-			if cr.activityRunning {
-				cr.mu.Unlock()
-				continue
-			}
-			cr.activityRunning = true
-			cr.mu.Unlock()
-			go func() {
-				cr.recomputeActivity(ctx)
-				cr.mu.Lock()
-				cr.activityRunning = false
-				cr.mu.Unlock()
-			}()
-			cr.setActivityNext(time.Now().Add(activityRecomputeEvery))
+			go cr.recomputeActivity(ctx)
+			// 重算跑多久都不影响下一次墙钟节拍：按「现在之后最近的 03:00」重排。
+			next := activity.NextRecomputeAt(time.Now())
+			activityTimer.Reset(time.Until(next))
+			cr.setActivityNext(next)
 
 		case <-profileChan:
 			cr.mu.Lock()

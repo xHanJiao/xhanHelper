@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"log"
@@ -31,6 +32,8 @@ func main() {
 	// 部署/重启前预检：只加载并校验配置，不碰 DB、不启动服务。
 	// 控制脚本靠它在 kill 旧进程之前拦住「新配置起不来」的情况。
 	checkOnly := flag.Bool("check-config", false, "只校验配置后退出（成功 0，失败 1）")
+	activityStatus := flag.Bool("activity-status", false, "打印活动埋点派生层状态（JSON）后退出；供部署门禁")
+	activityRecompute := flag.Bool("activity-recompute", false, "立即全量重算活动埋点派生层后退出；维护窗口手动用")
 	flag.Parse()
 
 	cfg, err := config.Load()
@@ -39,6 +42,10 @@ func main() {
 	}
 	if *checkOnly {
 		fmt.Println("config ok")
+		return
+	}
+	if *activityStatus || *activityRecompute {
+		runActivityMaintenance(cfg, *activityStatus)
 		return
 	}
 
@@ -60,13 +67,7 @@ func main() {
 
 	// --- 活动埋点 events.db（仅本机 sqlite 且开关打开）---
 	activityStore := setupActivity(cfg)
-	if activityStore != nil {
-		defer func() {
-			if err := activityStore.Close(); err != nil {
-				log.Printf("[activity] close events.db: %v", err)
-			}
-		}()
-	}
+	defer closeActivity(activityStore)
 	// 系统变更事件（doc.* / memory.* / bill.created / reminder.*）：GORM 写回调统一收口。
 	activity.RegisterChangeCallbacks(db, activityStore)
 
@@ -145,17 +146,9 @@ func setupActivity(cfg *config.Config) *activity.Store {
 		log.Printf("[activity] 未启用（activity.enabled=false）")
 		return nil
 	}
-	path := cfg.Activity.DBPath
-	if path == "" {
-		if cfg.DB.Driver != "sqlite" {
-			log.Fatalf("[activity] 已启用但未配置 activity.db_path，且主库非 sqlite（driver=%s）：请显式指定 events.db 路径", cfg.DB.Driver)
-		}
-		path = activity.DBPath(cfg.DB.Database)
-	}
-	// 相对路径解析成绝对路径并打印，避免跑在不同 CWD（如改 systemd）时 events.db 静默落到别处。
-	absPath, err := filepath.Abs(path)
+	absPath, err := activityDBPath(cfg)
 	if err != nil {
-		log.Fatalf("[activity] 解析 events.db 路径 %q: %v", path, err)
+		log.Fatal(err)
 	}
 	st, err := activity.Open(absPath, true)
 	if err != nil {
@@ -172,6 +165,96 @@ func setupActivity(cfg *config.Config) *activity.Store {
 	log.Printf("[activity] events.db=%s enabled=true watermark_mode=%s day_timezone=%s",
 		absPath, st.WatermarkMode(), dayTimezoneLabel(cfg.Activity.DayTimezone))
 	return st
+}
+
+// activityDBPath 解析 events.db 的绝对路径（服务启动与运维命令共用同一口径）。
+func activityDBPath(cfg *config.Config) (string, error) {
+	path := cfg.Activity.DBPath
+	if path == "" {
+		if cfg.DB.Driver != "sqlite" {
+			return "", fmt.Errorf("[activity] 已启用但未配置 activity.db_path，且主库非 sqlite（driver=%s）：请显式指定 events.db 路径", cfg.DB.Driver)
+		}
+		path = activity.DBPath(cfg.DB.Database)
+	}
+	// 相对路径解析成绝对路径，避免跑在不同 CWD（如改 systemd）时 events.db 静默落到别处。
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return "", fmt.Errorf("[activity] 解析 events.db 路径 %q: %w", path, err)
+	}
+	return absPath, nil
+}
+
+// runActivityMaintenance 处理 events.db 的一次性运维命令：状态查询或立即全量重算。
+// 不碰主库、不启动服务；状态查询用只读连接，重算中也能读。
+func runActivityMaintenance(cfg *config.Config, status bool) {
+	if !cfg.Activity.IsEnabled() {
+		if status {
+			fmt.Println(`{"enabled":false,"running":false,"due":false}`)
+			return
+		}
+		log.Fatal("[activity] 未启用（activity.enabled=false），无法重算")
+	}
+	path, err := activityDBPath(cfg)
+	if err != nil {
+		log.Fatal(err)
+	}
+	// 重建/日期边界与「一天」的时区一致；状态里的 next_recompute_at 也用它。
+	if loc, err := cfg.Activity.DayLocation(); err != nil {
+		log.Printf("[activity] day_timezone 解析失败，沿用主机 Local：%v", err)
+	} else {
+		activity.SetDayLocation(loc)
+	}
+	if status {
+		st, err := activity.OpenReadOnly(path)
+		if err != nil {
+			// 读不到状态不装健康：输出 unknown，由调用方（部署门禁）决定是否放行。
+			printActivityStatusError(err.Error())
+			return
+		}
+		defer closeActivity(st)
+		state, err := st.RecomputeStatus(activity.RecomputeMaxAge)
+		if err != nil {
+			printActivityStatusError(err.Error())
+			return
+		}
+		state.Enabled = true
+		out, err := json.Marshal(state)
+		if err != nil {
+			log.Fatalf("[activity] 状态序列化失败: %v", err)
+		}
+		fmt.Println(string(out))
+		return
+	}
+	st, err := activity.Open(path, true)
+	if err != nil {
+		log.Fatalf("[activity] 打开 events.db 失败: %v", err)
+	}
+	defer closeActivity(st)
+	if err := st.Recompute(); err != nil {
+		log.Fatalf("[activity] 重算失败: %v", err)
+	}
+}
+
+// printActivityStatusError 用 json.Marshal 拼错误状态，保证调用方拿到合法 JSON。
+func printActivityStatusError(msg string) {
+	out, err := json.Marshal(map[string]any{
+		"enabled": true, "running": false, "due": true, "error": msg,
+	})
+	if err != nil {
+		log.Printf("[activity] 状态输出失败: %v", err)
+		return
+	}
+	fmt.Println(string(out))
+}
+
+// closeActivity 关闭 events.db；nil 安全（未启用时也走这条 defer）。
+func closeActivity(st *activity.Store) {
+	if st == nil {
+		return
+	}
+	if err := st.Close(); err != nil {
+		log.Printf("[activity] close events.db: %v", err)
+	}
 }
 
 // dayTimezoneLabel 返回日志用的时区标签（空 = 主机 Local）。

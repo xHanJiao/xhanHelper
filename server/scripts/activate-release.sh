@@ -13,6 +13,7 @@
 #   SKIP_LOCK=1      跳过 flock（本地自测用）
 #   RESTART_CMD      覆盖重启命令（本地自测用；默认 systemd 或 control 脚本）
 #   CHECK_CONFIG=0   跳过 -check-config（本地自测用）
+#   FORCE_DEPLOY=1   跳过 activity 重建门禁（确认要打断重建时用）
 
 set -euo pipefail
 
@@ -180,6 +181,37 @@ if [ "${CHECK_CONFIG:-1}" = "1" ]; then
             exit 1
         fi
     }
+fi
+
+# 活动埋点全量重建是分钟级 IO 任务；中途重启会让它下次从头再来（2026-11-30 事故）。
+# 只拦「正在重建」，不拦「待重建」：后者等墙钟夜间窗口即可，重启不会触发重建。
+# 用当前运行的二进制查状态；旧版本没有该 flag 时跳过，不阻断发布。
+activity_gate() {
+    local out
+    out=$(APP_ENV=prod "./$BINARY" -activity-status 2>&1) || {
+        if printf '%s' "$out" | grep -q 'flag provided but not defined'; then
+            log "当前二进制不支持 -activity-status，跳过 activity 门禁"
+        else
+            log "activity 状态不可读，跳过门禁：$out"
+        fi
+        return 0
+    }
+    if printf '%s' "$out" | grep -q '"running":true'; then
+        if [ "${FORCE_DEPLOY:-0}" = "1" ]; then
+            log "activity 正在全量重建，FORCE_DEPLOY=1 强制继续：$out"
+            return 0
+        fi
+        log "activity 正在全量重建，拒绝重启（等重建完成，或 FORCE_DEPLOY=1）：$out"
+        return 1
+    fi
+    log "activity 状态：$out"
+    return 0
+}
+
+if ! activity_gate; then
+    restore_config
+    log "activity 重建中，保留旧进程"
+    exit 1
 fi
 
 if [ -f "$BINARY" ]; then

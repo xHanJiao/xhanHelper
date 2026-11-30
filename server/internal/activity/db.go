@@ -3,6 +3,7 @@ package activity
 import (
 	"fmt"
 	"log"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -67,6 +68,21 @@ func Open(path string, enabled bool) (*Store, error) {
 	}
 	s.em = startEmitter(s)
 	return s, nil
+}
+
+// OpenReadOnly 以只读方式打开已存在的 events.db：不建表、不 seed、不起 emitter。
+// 供 -activity-status 使用——状态检查必须能和正在运行的重建并存，不能抢写锁。
+func OpenReadOnly(path string) (*Store, error) {
+	if _, err := os.Stat(path); err != nil {
+		return nil, fmt.Errorf("events.db 不存在: %w", err)
+	}
+	// mode=ro 让 SQLite 在文件层也走只读打开；路径走 URI 形式以处理空格等字符。
+	dsn := (&url.URL{Scheme: "file", Path: path}).String() + "?mode=ro&_pragma=busy_timeout(5000)"
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
+	if err != nil {
+		return nil, fmt.Errorf("open events.db %s (read-only): %w", path, err)
+	}
+	return &Store{db: db, watermarkMode: WatermarkTime}, nil
 }
 
 // SetWatermarkMode 设置上传接口水位口径（仅接受 WatermarkTime / WatermarkSegment）。

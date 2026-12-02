@@ -226,19 +226,6 @@ func collectImageRefs(root *html.Node) ([]string, error) {
 	return ids, walk(root)
 }
 
-// CollectImageRefs — 只读地从一段已入库 HTML 里提取图片 id（回填命令用）。
-// CSS 背景图/空 id 这类坏引用让调用方跳过整页（与写入时的判定一致）。
-func CollectImageRefs(page string) ([]string, error) {
-	doc, err := html.Parse(strings.NewReader(page))
-	if err != nil {
-		return nil, fmt.Errorf("HTML 解析失败：%w", err)
-	}
-	if err := rejectBadImageRefs(doc); err != nil {
-		return nil, err
-	}
-	return collectImageRefs(doc)
-}
-
 // RenderImageRefs — 读时渲染：把 img[src=image:<id>] 换成 resolve 返回的地址。
 // extraSources 非空时同时把页面 meta CSP 的 img-src 扩到这些来源（分享页需要请求 origin）。
 //

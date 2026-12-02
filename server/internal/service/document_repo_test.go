@@ -683,31 +683,3 @@ func TestDocumentPurgeUnpinsImageRefs(t *testing.T) {
 		}
 	}
 }
-
-// 回填分页必须包含回收站里的文档（它们仍可能被恢复）。
-func TestDocumentListContentAfterIncludesTrash(t *testing.T) {
-	repo, db, cleanup := setupDocumentRepo(t)
-	defer cleanup()
-	ctx := context.Background()
-
-	seedDoc(t, repo, "d1", "u1", "")
-	if err := db.Create(&model.Document{
-		ID: "d2", UserID: "u1", Title: "d2", Content: "c2", Status: model.DocumentStatusDeleted,
-	}).Error; err != nil {
-		t.Fatalf("seed trashed doc: %v", err)
-	}
-
-	rows, err := repo.ListContentAfter(ctx, "", 10)
-	if err != nil {
-		t.Fatalf("list: %v", err)
-	}
-	if len(rows) != 2 {
-		t.Fatalf("应包含回收站文档，实际 %d 篇", len(rows))
-	}
-	if rows[0].ID != "d1" || rows[1].ID != "d2" {
-		t.Fatalf("应按 id 升序: %+v", rows)
-	}
-	if rows[1].Content != "c2" {
-		t.Fatalf("正文没取到: %+v", rows[1])
-	}
-}

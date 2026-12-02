@@ -21,7 +21,7 @@
 xhanHelper/
 ├── AGENTS.md
 ├── server/                             # Go 后端
-│   ├── cmd/                            # xhan-helper（主服务）+ 维护/一次性脚本（entity-gc、topic-clean、event-bootstrap 等，见各自 -h）
+│   ├── cmd/                            # xhan-helper（主服务）+ 维护/一次性脚本（entity-gc、profile-rebuild、event-bootstrap 等，见各自 -h）
 │   ├── conf/                           # config.yaml（base）+ config.{dev,local,local.dev,prod,test}.yaml
 │   ├── scripts/                        # api-test.sh、client-tool-e2e.sh、control/dump 脚本
 │   ├── Makefile
@@ -49,7 +49,7 @@ xhanHelper/
 │       ├── backup/      # 本地数据备份（仅 local）
 │       ├── voice/       # 豆包 ASR / TTS
 │       ├── web/         # 内嵌 front-end/dist（本地版）
-│       ├── entitygc/ topicclean/ topicmerge/  # 维护工具库
+│       ├── entitygc/            # 维护工具库
 │       ├── async/ idgen/ util/ view/
 ├── front-end/                          # Vue 3
 │   └── src/{views,components,layouts,composables,stores,api,router,utils,assets}
@@ -404,7 +404,7 @@ python3 scripts/dev-stats.py --selftest                      # 解析器自检
 
 ## 已知过时/废弃（不要照着做）
 
-- `server/Makefile` 的 `build-topic-fix` / `build-backfill` / `build-rebuild` 指向的 `cmd/` 子目录已不存在
+- `server/Makefile` 的旧编译目标（`build-*`）与 `docs/agents/*.md` 等历史脚手架已清理/过时不适用；以 `make help` 为准
 - `tool.DynamicToolLoader` 接口是死代码（无实现无调用）；"每 30s 从 DB 加载动态工具 + sidecar 转发"不成立。**服务端 MCP 已于 2026-11-15 整体移除**（`server/internal/mcp/`、`config.mcp`、`MCPServerRecord`、`ToolData`）；MCP 只存在于 Mac 客户端（`client/xHelper/xHelper/Shared/MCP/`，见 `docs/design/mac-apps/client-side-mcp.md`）。`server.sidecar_url` 是残留配置，无消费者。
 - `docs/agents/*.md`、`docs/backend-reference.md` 是历史脚手架（引用的 `CONTEXT-MAP.md`、`docs/adr/`、`/api/devices/register` 都不存在）
 - **主题/状态子系统已于 2026-11-05 整体删除**（`agent/theme_*.go`、`agent/state_*.go`、`service/theme_state_repo.go`、`model/theme_state.go`、`reflection` 配置段）。历史设计文档（`docs/design/phase-6/`、`phase-13/`、`phase-15/`）只作考古，别再照着接线。存量库的 `theme_states` / theme 向量可用 `cmd/entity-gc --purge-legacy-themes --write` 清理

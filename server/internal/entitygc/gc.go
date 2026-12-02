@@ -8,7 +8,7 @@
 //
 // PurgeLegacyThemes：旧主题系统停用后一次性清理残留（状态页 / 向量 / chunk / concept）。
 //
-// 只覆盖 note / memory：concept 孤儿由 topic-merge 的 GC 处理，message 孤儿另属子系统。
+// 只覆盖 note / memory；message 孤儿另属子系统。
 package entitygc
 
 import (

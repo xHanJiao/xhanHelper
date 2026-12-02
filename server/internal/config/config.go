@@ -198,7 +198,7 @@ type ServerConfig struct {
 	MemoryNeighborTopK        int     `yaml:"memory_neighbor_top_k"`        // 预检索近邻条数（每域），默认 5
 	MemoryNeighborThreshold   float64 `yaml:"memory_neighbor_threshold"`    // 预检索近邻相似度下限，默认 0.5
 	MemoryConfirmThreshold    float64 `yaml:"memory_confirm_threshold"`     // NONE 时「再次确认」的近邻相似度下限，默认 0.80
-	MemoryTopicReuseThreshold float64 `yaml:"memory_topic_reuse_threshold"` // topic 复用阈值，默认 0.80（与 topic-merge 一致）
+	MemoryTopicReuseThreshold float64 `yaml:"memory_topic_reuse_threshold"` // topic 复用阈值，默认 0.80
 	// MemoryExtractTemperature — 抽取段的采样温度。抽取要的是「逐字抄录用户原话」，
 	// 温度越低越少改写；nil = 不干预，走厂商默认（见 docs/design/memory-facts-verbatim）。
 	// 指针类型：0 是合法取值（贪心），不能用零值表示「未配置」。

@@ -118,16 +118,16 @@ func TestCallbackMemoryFlow(t *testing.T) {
 	if err := repo.Update(ctx, "m1", "new", "v2", nil); err != nil {
 		t.Fatalf("update: %v", err)
 	}
-	if _, err := repo.SetTopicByID(ctx, "u1", "m1", "t2"); err != nil {
-		t.Fatalf("retopic: %v", err)
+	if res := db.WithContext(ctx).Model(&model.UserMemory{ID: "m1"}).Where("user_id = ?", "u1").Update("topic", "t2"); res.Error != nil {
+		t.Fatalf("retopic: %v", res.Error)
 	}
 	// confirm 计数：不该发
 	if err := repo.BatchUpdateConfirm(ctx, []string{"m1"}); err != nil {
 		t.Fatalf("confirm: %v", err)
 	}
 	// 后台批量改名 → topic.cleaned
-	if n, err := repo.RenameTopic(context.Background(), "u1", []string{"t2"}, "merged"); err != nil || n != 1 {
-		t.Fatalf("rename = %d, %v", n, err)
+	if res := db.WithContext(context.Background()).Model(&model.UserMemory{}).Where("user_id = ? AND topic IN ?", "u1", []string{"t2"}).Update("topic", "merged"); res.Error != nil || res.RowsAffected != 1 {
+		t.Fatalf("rename = %d, %v", res.RowsAffected, res.Error)
 	}
 	// 批量删除 → 逐条 delete，且不因回调重复
 	if err := repo.BatchDelete(ctx, []string{"m1"}, "u1"); err != nil {
@@ -252,8 +252,8 @@ func TestCallbackZeroRowsNoEvent(t *testing.T) {
 	if err := service.NewUserMemoryRepo(db).Create(ctx, &model.UserMemory{ID: "m1", UserID: "u1", MemoryValue: "v"}); err != nil {
 		t.Fatalf("mem create: %v", err)
 	}
-	if n, err := service.NewUserMemoryRepo(db).SetTopicByID(ctx, "u1", "missing", "t"); err != nil || n != 0 {
-		t.Fatalf("retopic missing = %d, %v", n, err)
+	if res := db.WithContext(ctx).Model(&model.UserMemory{ID: "missing"}).Where("user_id = ?", "u1").Update("topic", "t"); res.Error != nil || res.RowsAffected != 0 {
+		t.Fatalf("retopic missing = %d, %v", res.RowsAffected, res.Error)
 	}
 	store.Flush()
 

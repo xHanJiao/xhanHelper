@@ -42,4 +42,4 @@
 
 - 长文档（document / theme 状态页）的检索若依赖句子级召回，下掉后可能变慢变粗 ——
   先做**检索质量对比**（离线重放或标注集），确认 full 向量足够再全删。
-- 存量 chunk 数据清理需幂等，参考 `cmd/topic-merge` 的孤儿 GC 做法。
+- 存量 chunk 数据清理需幂等，参考已删除的 topic-merge 孤儿 GC 实现（`git show 210cae5b:server/internal/topicmerge/run.go`，看 `gcUser`/`gcTx`；也可用 `git log --all -- server/internal/topicmerge` 找回）。

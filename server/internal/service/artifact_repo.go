@@ -306,16 +306,6 @@ func (r *ArtifactRepo) ClearShareToken(ctx context.Context, userID, id string) (
 	return res.RowsAffected, res.Error
 }
 
-// ListSourceHTMLAfter — 键集分页取「有原文」的页面（回填 image_refs 用，不碰最大 8MB 的 html 列）。
-func (r *ArtifactRepo) ListSourceHTMLAfter(ctx context.Context, afterID string, limit int) ([]model.Artifact, error) {
-	var list []model.Artifact
-	err := r.db.WithContext(ctx).
-		Select("id", "source_html").
-		Where("source_html <> '' AND id > ?", afterID).
-		Order("id ASC").Limit(limit).Find(&list).Error
-	return list, err
-}
-
 // GetByShareToken 按 token 取一条（含正文，公开路由要用）。
 // 软删的行取不到（GORM 默认过滤）→ 删除后旧链接自动 404。
 func (r *ArtifactRepo) GetByShareToken(ctx context.Context, token string) (*model.Artifact, error) {

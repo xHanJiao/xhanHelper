@@ -18,7 +18,7 @@ import (
 var collationNameRe = regexp.MustCompile(`^[a-zA-Z0-9_]+$`)
 
 // AllModels 返回需要建表/迁移的全部模型。
-// InitDB 与运维工具（cmd/mysql2sqlite）共用，避免两处清单各自漂移。
+// InitDB 及同进程内的运维工具共用这一份模型清单。
 func AllModels() []any {
 	return []any{
 		&model.User{},

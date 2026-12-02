@@ -52,7 +52,7 @@ func isTopicChar(r rune) bool {
 }
 
 // IsValidTopicChars 判定 topic 字符是否合规：非空，且只含中文/英文/数字（不许标点、空格、符号）。
-// agent（校验/兜底）与 topicclean（存量清洗）共用同一口径，避免两处分叉。
+// agent（校验/兜底）共用同一口径，避免多处实现分叉。
 func IsValidTopicChars(s string) bool {
 	hasContent := false
 	for _, r := range s {

@@ -220,20 +220,6 @@ func TestRenderImageRefsKeepsOnEmptyAndFailsOnError(t *testing.T) {
 	}
 }
 
-func TestCollectImageRefs(t *testing.T) {
-	page := `<html><body><img src="image:a"><img src="image:b"><img src="image:a"><img src="data:image/png;base64,AA"></body></html>`
-	ids, err := CollectImageRefs(page)
-	if err != nil {
-		t.Fatalf("CollectImageRefs: %v", err)
-	}
-	if len(ids) != 2 || ids[0] != "a" || ids[1] != "b" {
-		t.Fatalf("实际 %v", ids)
-	}
-	if _, err := CollectImageRefs(`<html><body><style>.a{background:url(image:x)}</style></body></html>`); err == nil {
-		t.Fatal("CSS 背景图引用应报错")
-	}
-}
-
 // 大小写不同的 src/标签名也要能识别（模型手写 HTML 不保证小写）。
 func TestProcessKeepingCaseInsensitive(t *testing.T) {
 	page := strings.Replace(sample, "</body>", `<IMG SRC="image:Upper"></body>`, 1)

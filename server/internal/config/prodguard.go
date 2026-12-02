@@ -11,7 +11,7 @@ import (
 //
 // 本地 prod 库 = ~/Library/Application Support/xhanHelper/xhan_helper.db；
 // dev 沙盒 = .../xhanHelper-dev/...（判据：路径带 "-dev"）；MySQL dev 库名带 "_test"。
-// 供 entity-gc / topic-clean 等本地维护工具统一调用，避免各写一份、口径漂移。
+// 供运维工具（entity-gc / profile-rebuild / event-bootstrap）统一调用，避免各写一份、口径漂移。
 func GuardProdWrite(dbPath string) {
 	log.Printf("[prodguard] --write 目标 DB：%s", dbPath)
 	if strings.Contains(dbPath, "-dev") || strings.Contains(dbPath, "_test") {

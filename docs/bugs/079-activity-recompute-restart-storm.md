@@ -13,7 +13,7 @@
 - 日志每 1–2 分钟出现几十条 `SLOW SQL >= 200ms`，全是 `INSERT INTO event_session` / `event_resources` / `sessions` / `interval_closed`，500 行一批、单批 300–500ms；
 - `data/events.db` 340MB，`events.db-wal` 210MB。
 
-服务本身没有崩：`systemctl is-active xhan-helper` 为 `active`，健康检查一直是 `{"status":"ready"}`。叠加因素：`snapd` 同期占 35–53% CPU，但不是主因。
+服务本身没有崩：`systemctl is-active xhan-helper` 为 `active`，健康检查一直是 `{"status":"ready"}`。叠加因素：`snapd` 同期占 35–53% CPU，但不是主因（snapd 自身的 watchdog/启动超时循环见 [081](081-prod-freeze-snapd-restart-loop.md)）。
 
 ## 根因
 

@@ -125,11 +125,11 @@ struct ChatView: View {
             .confirmationDialog("开启「完全信任」？", isPresented: $showTrustEnableConfirm) {
                 Button("开启完全信任", role: .destructive) {
                     trustStore.fullTrust = true
-                    ToastCenter.shared.show("已进入完全信任：fs 写 / shell 写等高危工具也不再确认")
+                    ToastCenter.shared.show("已进入完全信任：任意目录可读写，工具不再确认（硬拦截仍在）")
                 }
                 Button("取消", role: .cancel) {}
             } message: {
-                Text("本地工具不再弹确认：fs 写文件、shell 写/执行命令（含高危）都直接执行。\n只对已授权目录生效——范围外目录不会自动授权，会直接报错让你去「设置 → 文件访问授权」添加。\n硬拦截（白名单外命令、高危路径、敏感文件名）与防注入确认仍然生效。\n开关对本机该 macOS 用户下的所有 app 账号生效。")
+                Text("本地工具不再弹任何确认：fs 写/读、shell 写/执行、浏览器交互（含敏感站点和你自己的标签）、日历写入都直接执行。\n任意目录都可读写，不再要求先在「设置 → 文件访问授权」添加。\n仍保留硬拦截：shell 命令白名单/不支持语法、敏感文件与高危路径、灾难目录（如 ~/Documents、/System）。\nmacOS 自己的文件夹/麦克风/辅助功能权限弹窗不受此开关影响。\n开关对本机该 macOS 用户下的所有 app 账号生效。")
             }
 #endif
     }

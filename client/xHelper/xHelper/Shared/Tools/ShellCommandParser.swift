@@ -130,15 +130,26 @@ nonisolated enum ShellCommandParser {
         }
 
         var risk: ShellRisk = .allow
+        var hasGitWrite = false
         for stage in stages {
             switch classify(stage.argv, workdir: workdir, scope: scope) {
             case .deny(let reason):
                 return ShellEvaluation(stages: stages, risk: .deny(reason))
             case .l4:
                 risk = .l4
+                if ((stage.argv.first ?? "") as NSString).lastPathComponent == "git" {
+                    hasGitWrite = true
+                }
             case .allow:
                 break
             }
+        }
+        // git 写命令只按 workdir 操作，不经过逐参数路径检查；全信任下灾难目录里的
+        // `git clean -fdx` 会绕过敏感文件硬拦（删掉未跟踪的 .env 等），直接拒。
+        // 只按「该 stage 自己是 git 写」判，避免 `git status && mkdir x` 被聚合 risk 误杀。
+        if hasGitWrite, ToolTrustFlags.isFullTrust,
+           let reason = catastrophicGitWorkdirReason(workdir) {
+            return ShellEvaluation(stages: stages, risk: .deny(reason))
         }
         return ShellEvaluation(stages: stages, risk: risk)
     }
@@ -586,6 +597,10 @@ nonisolated enum ShellCommandParser {
         if sub == "diff", rest.contains("--no-index") {
             return .deny("git diff --no-index 可读取任意文件，已拒绝")
         }
+        // 全信任下 git clean 不再确认；-x/-X 会删掉被忽略的 .env / 凭证，绕过敏感文件硬拦。
+        if sub == "clean", ToolTrustFlags.isFullTrust, gitCleanRemovesIgnored(rest) {
+            return .deny("git clean -x/-X 会删除被忽略的敏感文件（.env / 凭证等），已拒绝")
+        }
         if gitReadOnly.contains(sub) {
             return .allow
         }
@@ -596,6 +611,19 @@ nonisolated enum ShellCommandParser {
             return classifyGitArgLevel(sub, rest)
         }
         return .deny("git 仅支持只读或明确写子命令：\(sub)")
+    }
+
+    /// `git clean -x` / `-X` / 组合短选项（`-fdx`、`-fX`）是否会删除被忽略的文件。
+    /// `--` 之后的参数是路径，不再当 flag。
+    private static func gitCleanRemovesIgnored(_ args: [String]) -> Bool {
+        for arg in args {
+            if arg == "--" { break }
+            if arg == "-x" || arg == "-X" { return true }
+            if arg.hasPrefix("-"), !arg.hasPrefix("--"), arg.contains("x") || arg.contains("X") {
+                return true
+            }
+        }
+        return false
     }
 
     private static func classifyGitArgLevel(_ sub: String, _ args: [String]) -> ShellRisk {
@@ -684,6 +712,41 @@ nonisolated enum ShellCommandParser {
 
     // MARK: - 路径拦截（敏感文件 + 授权目录）
 
+    /// workdir 本身落在**不可豁免**的硬拦路径（如 `~/.ssh`）时直接拒绝。
+    /// 完全信任下 `isAuthorized` 恒 true，不能只靠授权目录兜住这一层。
+    /// 只过 `isHardBlocked`，不用完整的 `check`：后者含文件名启发式，
+    /// 会把 `~/code/credentials-service` 这种正常目录也误杀，且非全信任下同样生效。
+    static func sensitiveWorkdirReason(_ workdir: String) -> String? {
+        let resolved = FsPath.resolve(workdir)
+        guard SensitiveFileBlocker.isHardBlocked(resolved) else { return nil }
+        return "工作目录位于高危路径，已拒绝：\(resolved)"
+    }
+
+    /// `cp` / `mv` / `ln` 的目标参数下标（**按语法**，不看路径是否存在）。
+    /// `-t` / `--target-directory` 优先；否则最后一个不以 `-` 开头的操作数。
+    /// 不能用 `pathCandidate` 找目标：`cp -R ~ newhome` 这种尚不存在的相对目标会被漏掉，
+    /// 源（`~`）反被当成目标，祖先守卫就被跳过。
+    private static func destinationPathIndex(base: String, argv: [String]) -> Int? {
+        guard ["cp", "mv", "ln"].contains(base) else { return nil }
+        var i = 1
+        while i < argv.count {
+            let a = argv[i]
+            if a == "-t" || a == "--target-directory" {
+                return i + 1 < argv.count ? i + 1 : nil
+            }
+            if a.hasPrefix("--target-directory=") {
+                return i
+            }
+            i += 1
+        }
+        for i in stride(from: argv.count - 1, through: 1, by: -1) {
+            let a = argv[i]
+            if a == "--" { continue }
+            if !a.hasPrefix("-"), !a.isEmpty { return i }
+        }
+        return nil
+    }
+
     /// 命令参数里凡是"像路径"的值：
     /// 1) realpath 后过 `SensitiveFileBlocker`（挡 `head ~/.ssh/id_rsa` 这类私钥泄露）；
     /// 2) 确实存在的路径必须 `isAuthorized`（已授权目录 + Agent 工作区隐式读写根），否则拒绝。
@@ -691,12 +754,15 @@ nonisolated enum ShellCommandParser {
     ///    只对 fs 工具开只读例外（fs 读回时会脱敏），shell 不得读取。
     /// 3) `forWrite=true`（写/删除类命令）：目标不存在时校验**父目录** `isAuthorized`（覆盖
     ///    `mkdir` / `touch` / `cp`/`mv` 目标等尚未存在的路径）。
+    /// 4) `forWrite=true` 还要过灾难目标守卫：高危路径祖先、系统保护目录、用户灾难目录。
     /// 只对"存在"的路径做授权目录校验，避免把含 `/` 的正则（如 `grep '/api/v1' .`）当路径误杀。
     static func pathBlockedReason(argv: [String], workdir: String, forWrite: Bool = false) -> String? {
         let recursive = !forWrite && isRecursiveInvocation(argv)
+        let base = ((argv.first ?? "") as NSString).lastPathComponent.lowercased()
+        let lastPathIndex = forWrite ? destinationPathIndex(base: base, argv: argv) : nil
         var sawPathArg = false
-        for arg in argv.dropFirst() {
-            guard let path = pathCandidate(arg, workdir: workdir) else { continue }
+        for idx in argv.indices.dropFirst() {
+            guard let path = pathCandidate(argv[idx], workdir: workdir) else { continue }
             sawPathArg = true
             let resolved = FsPath.resolve(path)
             if let reason = SensitiveFileBlocker.check(resolved) {
@@ -705,6 +771,12 @@ nonisolated enum ShellCommandParser {
             // 递归命令的根目录若是高危路径的祖先（如 `grep -r x ~`），逐参数 check 拦不住被递归读到的子文件
             if recursive, SensitiveFileBlocker.isAncestorOfHardPath(resolved) {
                 return "递归命令的根目录包含高危路径，已拒绝：\(resolved)"
+            }
+            // 完全信任下目录授权放开：写/删类命令仍要防整目录操作绕过敏感文件/灾难目录硬拦。
+            if forWrite, ToolTrustFlags.isFullTrust,
+               let reason = catastrophicWriteReason(
+                   base: base, resolved: resolved, isDestination: idx == lastPathIndex) {
+                return reason
             }
             if FileManager.default.fileExists(atPath: resolved) {
                 if !DirectoryAuthorizationManager.shared.isAuthorized(resolved) {
@@ -723,6 +795,53 @@ nonisolated enum ShellCommandParser {
             if SensitiveFileBlocker.isAncestorOfHardPath(root) {
                 return "递归命令的根目录包含高危路径，已拒绝：\(root)"
             }
+        }
+        return nil
+    }
+
+    /// 写/删类命令的灾难目标守卫（全信任下目录授权放开后的必要兜底）。
+    ///
+    /// - 高危硬拦路径的祖先（`~`、`/Users`、`~/Library`）：`cp -R ~ /tmp` / `rm -rf ~` 会整目录
+    ///   绕过逐文件敏感检查，直接拒。`cp/mv/ln` 的最后一个路径参数是目标，不查祖先。
+    /// - 系统保护目录：任何写/删都拒（`cp file /etc/hosts`、`mkdir /usr/local/x`）。
+    /// - 用户灾难目录：只有 `rm/rmdir/chmod/chown/truncate` 任意路径、`mv` 的源路径才拒；
+    ///   `cp file ~/Documents` 这种单文件写入放行，`rm -rf ~/Documents/project` 也放行。
+    private static func catastrophicWriteReason(base: String, resolved: String, isDestination: Bool) -> String? {
+        if !isDestination, SensitiveFileBlocker.isAncestorOfHardPath(resolved) {
+            return "目标是高危路径的祖先，整目录操作已拒绝：\(resolved)"
+        }
+        // 系统子树：任何写/删都拒（`cp file /etc/hosts`、`fs` 之外的 shell 写 /usr 等）。
+        if SensitiveFileBlocker.isCatastrophicSystemPath(resolved) {
+            return "目标位于系统保护目录，已拒绝：\(resolved)"
+        }
+        let destructiveAnyPath: Set<String> = ["rm", "rmdir", "chmod", "chown", "truncate"]
+        let destructiveSourceOnly: Set<String> = ["mv"]
+        let destructive = destructiveAnyPath.contains(base)
+            || (destructiveSourceOnly.contains(base) && !isDestination)
+        // exact 类目录（/tmp、/var、/Volumes 等）只保护根本身：`cp file /tmp` 放行，
+        // `rm -rf /tmp` 拒。
+        if destructive, SensitiveFileBlocker.isCatastrophicExactPath(resolved) {
+            return "目标位于系统保护目录，已拒绝：\(resolved)"
+        }
+        if destructive, SensitiveFileBlocker.isCatastrophicVolumeRoot(resolved) {
+            return "目标是外置卷根，整卷删除/移动已拒绝：\(resolved)"
+        }
+        if destructive, SensitiveFileBlocker.isCatastrophicUserPath(resolved) {
+            return "目标是灾难目录，整目录操作已拒绝：\(resolved)"
+        }
+        return nil
+    }
+
+    /// git 写命令在灾难 workdir 里的兜底（全信任下目录授权恒 true，git 不走逐参数路径检查）。
+    private static func catastrophicGitWorkdirReason(_ workdir: String) -> String? {
+        let resolved = FsPath.resolve(workdir)
+        if SensitiveFileBlocker.isCatastrophicUserPath(resolved)
+            || SensitiveFileBlocker.isCatastrophicSystemPath(resolved)
+            || SensitiveFileBlocker.isCatastrophicExactPath(resolved) {
+            return "工作目录是灾难目录，git 写操作已拒绝：\(resolved)"
+        }
+        if SensitiveFileBlocker.isAncestorOfHardPath(resolved) {
+            return "工作目录包含高危路径，git 写操作已拒绝：\(resolved)"
         }
         return nil
     }

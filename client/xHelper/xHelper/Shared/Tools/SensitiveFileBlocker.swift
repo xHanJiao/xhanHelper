@@ -92,6 +92,80 @@ nonisolated enum SensitiveFileBlocker {
         return false
     }
 
+    // MARK: - 灾难目录（全信任下防止整目录删除/移动/改权限）
+
+    /// 用户数据根：只保护目录本身及其祖先（子目录放行，项目目录可正常删）。
+    private static let catastrophicUserDirs: [String] = {
+        let home = NSHomeDirectory()
+        return [
+            "\(home)/Desktop", "\(home)/Documents", "\(home)/Downloads",
+            "\(home)/Library", "\(home)/Movies", "\(home)/Music",
+            "\(home)/Pictures", "\(home)/Public", "\(home)/Applications",
+        ]
+    }()
+
+    /// 系统根：落在目录内一律保护（子目录也不许写/删）。
+    /// `/var` / `/private/var` 只保护根本身（下面 exact），否则 `/var/folders` 里的临时目录也会被误杀。
+    private static let catastrophicSystemRoots: [String] = [
+        "/System", "/Library", "/Applications", "/usr", "/bin", "/sbin",
+        "/opt", "/etc", "/private/etc",
+        "/private/var/db", "/private/var/log", "/private/var/root",
+    ]
+
+    /// 只保护根本身的临时/特殊目录（`/tmp` 是 `/private/tmp` 的 symlink）。
+    private static let catastrophicExactDirs: [String] = [
+        "/", "/private", "/tmp", "/private/tmp", "/var", "/private/var", "/Volumes",
+    ]
+
+    /// 用户灾难目录：目标是目录本身或它的祖先。子目录（项目）不拦。
+    static func isCatastrophicUserPath(_ path: String) -> Bool {
+        let resolved = normalized(path)
+        for dir in catastrophicUserDirs {
+            let d = normalized(dir)
+            if resolved == d || isWithin(d, resolved) { return true }
+        }
+        return false
+    }
+
+    /// 系统保护目录：目标是目录本身或目录内子路径。
+    /// **不**把「系统目录的祖先」算进来：`/private/var` 是 `/private/var/db` 的祖先，
+    /// 但它本身由 exact 清单保护，`cp file /var` 这种日常操作不能被子树判定误杀。
+    static func isCatastrophicSystemPath(_ path: String) -> Bool {
+        let resolved = normalized(path)
+        for dir in catastrophicSystemRoots where isWithin(resolved, normalized(dir)) {
+            return true
+        }
+        return false
+    }
+
+    /// 只保护根本身的目录。
+    static func isCatastrophicExactPath(_ path: String) -> Bool {
+        let resolved = normalized(path)
+        return catastrophicExactDirs.contains { resolved == normalized($0) }
+    }
+
+    /// 外置卷根（`/Volumes/<卷名>`）：只对破坏性命令生效。
+    /// `/Volumes` 本身走 exact；卷内具体文件/子目录放行，避免把整块外置盘误判成系统目录。
+    static func isCatastrophicVolumeRoot(_ path: String) -> Bool {
+        let resolved = normalized(path) // 已 lowercased
+        let prefix = "/volumes/"
+        guard resolved.hasPrefix(prefix) else { return false }
+        let rest = resolved.dropFirst(prefix.count)
+        return !rest.isEmpty && !rest.contains("/")
+    }
+
+    /// 以上三类并集（文档/单测用；shell 守卫需要区分时才分别调用）。
+    static func isCatastrophicTarget(_ path: String) -> Bool {
+        isCatastrophicUserPath(path) || isCatastrophicSystemPath(path) || isCatastrophicExactPath(path)
+    }
+
+    /// fs 写/编辑目标是否落在系统保护目录。
+    /// 全信任下 `isAuthorized` 恒 true，若不拦，`fs__write` 可往 `/usr/local/bin`、
+    /// `/opt/homebrew/bin` 写同名可执行文件，后续 shell 的固定 PATH 会优先执行它。
+    static func isProtectedWriteTarget(_ path: String) -> Bool {
+        isCatastrophicSystemPath(path) || isCatastrophicExactPath(path)
+    }
+
     // MARK: - 豁免列表（独立于授权目录：只解除敏感锁，不动授权锁）
 
     static let exemptionsKey = "fs_sensitive_exempt_paths"

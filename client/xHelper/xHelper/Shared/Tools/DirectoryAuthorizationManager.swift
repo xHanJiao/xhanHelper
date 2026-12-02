@@ -37,7 +37,9 @@ nonisolated final class DirectoryAuthorizationManager: @unchecked Sendable {
     /// 供 LLM 的可访问目录摘要（工作区 + 已授权目录 + 只读溢出目录）。
     func accessSummary() -> String {
         var lines: [String] = ["- Agent 工作区（可读写）：\(AgentWorkspace.rootPath)"]
-        if permanentDirs.isEmpty {
+        if ToolTrustFlags.isFullTrust {
+            lines.append("- 完全信任已开启：任意目录可读写（敏感文件 / 高危路径 / 系统保护目录硬拦截仍生效；灾难目录仅限制 shell 整目录操作）")
+        } else if permanentDirs.isEmpty {
             lines.append("- 已授权目录（可读写）：无（用户尚未添加；需要其它目录时用户会在「设置 → 文件访问授权」添加）")
         } else {
             lines.append("- 已授权目录（可读写）：\(permanentDirs.joined(separator: "、"))")
@@ -60,6 +62,10 @@ nonisolated final class DirectoryAuthorizationManager: @unchecked Sendable {
     }
 
     func isAuthorized(_ path: String) -> Bool {
+        // 完全信任：任意目录都算已授权；敏感文件/灾难目录仍由执行层硬拦。
+        if ToolTrustFlags.isFullTrust {
+            return true
+        }
         let resolved = resolvePath(path)
         // 隐式读写根（Agent 默认工作区）：App 自有，无需手动授权。
         if isWithinAgentWorkspace(resolved) {

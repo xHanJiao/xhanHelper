@@ -108,11 +108,14 @@ extension ChatViewModel {
                     }
                 }
 
+                // 完全信任快照：后面的用户标签授权、目录判定与确认判定共用同一份。
+                let fullTrust = ToolTrustStore.shared.fullTrust
+
                 // 工具分级：要不要弹确认条由等级决定，规则集中在 `ToolConfirmPolicy`（别在这里加判据）——
                 // L4 高危必弹红色（shell 写/执行、browser 写盘与注入系统事件）、fs 的 L3（写文件 / 读未授权路径）必弹，
                 // 其余 L3（如 browser open）与 L2 免确认直接执行。
                 // S2/G6：交互工具在高敏域或 http 明文页上动态升 L3（防注入诱导自动操作账户）。
-                // forcedL3 标记"敏感上下文升的级"，防注入最后一道，任何情况下都必须确认（完全信任也不跳过）。
+                // forcedL3 标记"敏感上下文升的级"，防注入最后一道；完全信任下由 ToolConfirmPolicy 统一跳过。
                 var level = LocalToolRegistry.shared.riskLevel(for: toolName, arguments: args)
                 var forcedL3 = false
                 if level < 3, isBrowser, BrowserToolProvider.shared.shouldElevateToL3(flatName: toolName, arguments: args) {
@@ -123,12 +126,19 @@ extension ChatViewModel {
 
                 // 用户标签写入授权：agent 写工具命中用户自己的标签且该任务未授权 → 升 L3 弹确认，
                 // 允许后记入该任务（owner）的授权集合（任务级缓存），后续免重复确认。
-                let needsUserTabGrant = isBrowser
+                // 完全信任下直接自动授权（没有确认条，但执行层的兜底仍需要这个 grant）。
+                var needsUserTabGrant = isBrowser
                     && BrowserToolProvider.shared.needsUserTabGrant(tool: toolName, arguments: args, owner: owner)
                 if needsUserTabGrant {
-                    level = max(level, 3) // 只升不降：L4 工具不因标签授权被降成普通确认
-                    forcedL3 = true
-                    LogBuffer.shared.warning("clientToolCall: \(toolName) needs user-tab grant (owner=\(owner ?? "nil"))")
+                    if fullTrust {
+                        if let owner { BrowserToolProvider.shared.grantUserTabOps(owner: owner) }
+                        needsUserTabGrant = false
+                        LogBuffer.shared.info("clientToolCall: \(toolName) full trust auto-granted user-tab ops (owner=\(owner ?? "nil"))")
+                    } else {
+                        level = max(level, 3) // 只升不降：L4 工具不因标签授权被降成普通确认
+                        forcedL3 = true
+                        LogBuffer.shared.warning("clientToolCall: \(toolName) needs user-tab grant (owner=\(owner ?? "nil"))")
+                    }
                 }
 
                 // S6：跨域下载在确认信息里标注来源，防下载来源伪装
@@ -143,26 +153,11 @@ extension ChatViewModel {
                 }
 
                 let isFsWrite = toolName == "fs__write" || toolName == "fs__edit"    // 改用户文件：确认条出 diff
-                // 开关状态与未授权路径各读一次：后面的确认判定与 fs 闸门必须用同一份快照，
-                // 否则将来 fs 挂上 forcedL3 时会出现「用户点了允许、然后又被拒」。
-                let fullTrust = ToolTrustStore.shared.fullTrust
+                // 完全信任下 isAuthorized 恒 true → 列表为空；非全信任时保留「确认后临时授权 1h」。
                 let fsUnauthorizedPaths: [String] = (isFS && level == 3)
                     ? FileSystemToolProvider.extractPaths(flatName: toolName, arguments: args)
                         .filter { !DirectoryAuthorizationManager.shared.isAuthorized($0) }
                     : []
-
-                // fs 的 level==3 = 写文件 / 读未授权路径：确认条同时兼作「临时授权该路径 1h」的入口。
-                // 闸门放在确认**之前**：它只与目录是否已授权有关，与用户点不点允许无关，
-                // 也避免「点了允许又被拒」。
-                if ToolConfirmPolicy.fsUnauthorizedAction(unauthorized: fsUnauthorizedPaths, fullTrust: fullTrust) == .block {
-                    let list = fsUnauthorizedPaths.joined(separator: "、")
-                    LogBuffer.shared.warning("clientToolCall: \(toolName) blocked (full trust, unauthorized dir): \(list)")
-                    execOutcome = "failed"; execErrorType = "blocked"
-                    try await api.submitToolResult(
-                        callId: callID, resultJSON: nil,
-                        error: "路径不在已授权目录内：\(list)（如需访问请先在「设置 → 文件访问授权」添加该目录）")
-                    return
-                }
 
                 let need = ToolConfirmPolicy.requirement(
                     level: level,

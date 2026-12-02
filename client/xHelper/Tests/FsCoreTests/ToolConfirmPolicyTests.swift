@@ -106,39 +106,26 @@ final class ToolConfirmPolicyTests: XCTestCase {
             ToolConfirmPolicy.requirement(level: 5, isFileSystemTool: true, fullTrust: true), .none)
     }
 
-    /// 防注入升级（forcedL3）任何档位都不跳过：全信任下仍是常规确认，L4 仍是红色确认。
-    func testForcedL3AlwaysConfirmsEvenUnderFullTrust() {
+    /// 完全信任优先于 forcedL3：敏感上下文/用户标签也不再确认。
+    func testFullTrustSkipsForcedL3Too() {
         XCTAssertEqual(
             ToolConfirmPolicy.requirement(level: 3, isFileSystemTool: false, forcedL3: true, fullTrust: true),
-            .confirm)
+            .none)
         XCTAssertEqual(
             ToolConfirmPolicy.requirement(level: 4, isFileSystemTool: false, forcedL3: true, fullTrust: true),
-            .hardened)
+            .none)
         XCTAssertEqual(
-            ToolConfirmPolicy.requirement(level: 3, isFileSystemTool: true, forcedL3: true),
+            ToolConfirmPolicy.requirement(level: 3, isFileSystemTool: true, forcedL3: true, fullTrust: true),
+            .none)
+    }
+
+    /// 没有完全信任时，forcedL3 仍按原规则必弹。
+    func testForcedL3StillConfirmsWithoutFullTrust() {
+        XCTAssertEqual(
+            ToolConfirmPolicy.requirement(level: 3, isFileSystemTool: false, forcedL3: true),
             .confirm)
-    }
-
-    // MARK: fs 未授权目录（免确认 ≠ 替你授权）
-
-    /// 全信任下碰到未授权目录 → 拒绝，不自动授权。
-    func testFullTrustBlocksUnauthorizedFsPaths() {
         XCTAssertEqual(
-            ToolConfirmPolicy.fsUnauthorizedAction(unauthorized: ["/Users/me/Documents"], fullTrust: true),
-            .block)
-    }
-
-    /// 没有未授权路径时无事可拒（常驻为空 → 交给后面的临时授权循环，空转）。
-    func testAuthorizedFsPathsNeverBlock() {
-        XCTAssertEqual(
-            ToolConfirmPolicy.fsUnauthorizedAction(unauthorized: [], fullTrust: true),
-            .authorizeTemporarily)
-    }
-
-    /// 非全信任：用户已在确认条上点了允许 → 照旧临时授权。
-    func testConfirmingUserStillGrantsTemporaryAccess() {
-        XCTAssertEqual(
-            ToolConfirmPolicy.fsUnauthorizedAction(unauthorized: ["/Users/me/Documents"], fullTrust: false),
-            .authorizeTemporarily)
+            ToolConfirmPolicy.requirement(level: 4, isFileSystemTool: false, forcedL3: true),
+            .hardened)
     }
 }

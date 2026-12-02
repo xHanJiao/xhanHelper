@@ -3,6 +3,7 @@ import Components from 'unplugin-vue-components/vite'
 import { NaiveUiResolver } from 'unplugin-vue-components/resolvers'
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
+import { VitePWA } from 'vite-plugin-pwa'
 import path from 'path'
 import { execSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
@@ -83,6 +84,24 @@ export default defineConfig({
     }),
     Components({
       resolvers: [NaiveUiResolver()]
+    }),
+    // Service worker：只预缓存构建产物（壳 + JS/CSS/图标），不缓存 API。
+    // 更新走 prompt（C 方案）：新版本在后台装好，等用户点「刷新」才接管，
+    // 不自动刷新打断正在输入的内容。注册代码在 src/pwa.js（injectRegister: null）。
+    VitePWA({
+      registerType: 'prompt',
+      injectRegister: null,
+      // 已有 public/manifest.webmanifest，别让插件再生成一份
+      manifest: false,
+      workbox: {
+        globPatterns: ['**/*.{js,css,html,svg,png,ico,webmanifest}'],
+        navigateFallback: '/index.html',
+        // /api/ 与 /images/ 绝不回退到 index.html（否则接口 404 会拿到一坨 HTML）
+        navigateFallbackDenylist: [/^\/api\//, /^\/images\//],
+        cleanupOutdatedCaches: true
+      },
+      // dev 不注册：避免开发时缓存脏数据、和 HMR 打架
+      devOptions: { enabled: false }
     })
   ],
   resolve: {

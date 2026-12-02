@@ -13,6 +13,39 @@
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="apple-touch-icon" href="/icons/icon-180.png" />
     <title>xhanHelper</title>
+    <style>
+      /* 静态启动壳：JS/CSS 还没到时先给画面，避免断网/弱网白屏。
+         底色与 style.css 的 --bottom-chrome 一致，切换到应用背景时不会闪。 */
+      html, body { margin: 0; }
+      html { background: #F9F5EC; }
+      html[data-theme="dark"] { background: #1E1F21; }
+      .boot {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .boot i {
+        display: block;
+        width: 26px;
+        height: 26px;
+        border-radius: 50%;
+        border: 3px solid rgba(47, 125, 99, 0.18);
+        border-top-color: #2F7D63;
+        animation: boot-spin 0.8s linear infinite;
+      }
+      html[data-theme="dark"] .boot i {
+        border-color: rgba(146, 200, 180, 0.18);
+        border-top-color: #92C8B4;
+      }
+      @keyframes boot-spin {
+        to { transform: rotate(1turn); }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .boot i { animation: none; }
+      }
+    </style>
     <script>
       (function() {
         var embedded = false;
@@ -38,7 +71,9 @@
     </script>
   </head>
   <body>
-    <div id="app"></div>
+    <div id="app">
+      <div class="boot" aria-hidden="true"><i></i></div>
+    </div>
     <script type="module" src="/src/main.js"></script>
   </body>
 </html>

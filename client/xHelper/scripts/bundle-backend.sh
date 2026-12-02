@@ -61,8 +61,8 @@ if [ ! -d "$FRONTEND_DIR/node_modules" ]; then
 fi
 
 echo "==> [bundle-backend] 构建前端 + 本地版后端（内嵌前端）"
-make -C "$SERVER_DIR" build-frontend
-make -C "$SERVER_DIR" local-build
+make -C "$SERVER_DIR" build-frontend embed-frontend
+(cd "$SERVER_DIR" && mkdir -p dist && go build -o dist/xhan-helper ./cmd/xhan-helper/)
 
 # 按构建配置选本地 conf（第 4 期）：Debug → dev（18924 + xhanHelper-dev），其余 → prod
 case "${CONFIGURATION:-Release}" in

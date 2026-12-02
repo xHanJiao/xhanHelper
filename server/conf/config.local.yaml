@@ -1,5 +1,5 @@
 # 本地部署（Mac + SQLite + 双击 app 启动）
-# 用法：APP_ENV=local（见 Makefile 的 `make local`）
+# 用法：APP_ENV=local（由 app 启动；手工调试直接 go run）
 # app 打包后会通过 XHAN_CONF_DIR 指向 Contents/Resources/conf，密钥由 Swift 侧注入
 
 server:
@@ -8,7 +8,7 @@ server:
   mode: debug
   local_env: prod # 本环境标签：与 APP_ENV / 数据根 / token 前缀交叉断言（第 4 期）
   local_single_user: true # 免账号密码：凭 local_token 直接进
-  local_token: "${XHAN_LOCAL_TOKEN}" # app 生成随机值经 env 注入；make local 缺省 local-dev-token
+  local_token: "${XHAN_LOCAL_TOKEN}" # app 生成随机值经 env 注入；手工启动需自行 export
   # 身份锚点是「库里的用户」（迁移进来的 xhan 原样认领），不靠配置里的名字。
   # local_username 可选，仅用于空库新建时的默认名（缺省 "me"）。
   memory_auto_extract: false # 第五轮：停掉 post_chat 抽取，只留 inline record_memory；事件拼装不按 source 过滤，仍会处理 inline 记忆

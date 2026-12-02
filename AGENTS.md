@@ -12,7 +12,7 @@
 | AI | provider: `deepseek` / `ark` / `doubao`（`claude` 为 stub）；DeepSeek 原生 function calling；Ark Embedding |
 | 前端 | Vue 3 + Naive UI + Pinia + Vue Router + Chart.js + markdown-it + Vite（`front-end/`）。无 Tailwind，样式用 CSS 变量 + Naive token |
 | 客户端 | Swift + SwiftUI，macOS 26.3 / iOS 26.0；`Shared/` 同时编进两个 target |
-| 通信 | SSE（流式对话）+ HTTP REST。云端前端由 **nginx 独立托管**；本地版 `make local-build` 把前端内嵌进 Go（`internal/web`） |
+| 通信 | SSE（流式对话）+ HTTP REST。云端前端由 **nginx 独立托管**；本地版由 `client/xHelper/scripts/bundle-backend.sh` 把前端内嵌进 Go（`internal/web`） |
 | 向量 | Ark Embedding API + 内存向量存储（余弦相似度 + 时间衰减） |
 
 ## 目录结构
@@ -178,8 +178,8 @@ type Tool interface {
 - 加载顺序（`internal/config`）：`conf/config.yaml` → `conf/config.<APP_ENV>.yaml`（非零值覆盖）→ `${VAR}` 展开 → 校验
 - 环境 ↔ DB：**dev / prod = MySQL**、**local / test = SQLite**（local 在 Application Support，test 在 `server/data/xhan_helper.db`）。`db` 配置在 base `config.yaml`，`APP_ENV` 只切换覆盖文件
 - **本地版 SQLite 数据根（危险区，务必分清）**：
-  - `~/Library/Application Support/xhanHelper/xhan_helper.db` = **prod 库**（`make local` / `APP_ENV=local`）。**这是真实数据，绝对禁止在里面测试、写脏数据、跑清洗/迁移等破坏性操作。**
-  - `~/Library/Application Support/xhanHelper-dev/xhan_helper.db` = **dev 沙盒库**（`APP_ENV=local.dev`，端口 18924）。**`make local-dev` 已于 2026-11-27 暂停维护**；测试/清洗统一走 `make dev-full` 的 dev MySQL。
+  - `~/Library/Application Support/xhanHelper/xhan_helper.db` = **prod 库**（`APP_ENV=local`，由 app 启动）。**这是真实数据，绝对禁止在里面测试、写脏数据、跑清洗/迁移等破坏性操作。**
+  - `~/Library/Application Support/xhanHelper-dev/xhan_helper.db` = **dev 沙盒库**（`APP_ENV=local.dev`，端口 18924）。**local.dev 沙盒已于 2026-11-27 停维护**；测试统一走 `make dev` 的 dev MySQL。
   - 判据：**路径里带 `-dev` 的才是 dev**。不确定时先 `sqlite3 -readonly <db> "SELECT count(*) FROM user_memories"` 只读确认，绝不写 prod。
 - 敏感变量：`LLM_API_KEY`、`EMBEDDING_API_KEY`、`XHAN_HELPER_DB_PASSWORD`、`ALLOWED_USER`、`XHAN_HELPER_ADMIN`、`DOUBAO_VOICE_API_KEY`、`LLM_BG_API_KEY`、`XHAN_LOCAL_TOKEN`。本地放 `server/.env`（已 gitignore，`make dev` 会加载）
 - 顶层 key：`server`（端口/注册开关/后台任务总开关/admin_users/本地单用户 `local_*`）、`db`、`llm`（含 `verification`/`debug_json`）、`llm_bg`、`embedding`、`snowflake`、`chat`（窗口/摘要/tool_excludes/image_replay）、`archive`、`vector`、`activity`、`storage`、`backup`、`web_tools`、`subagent`、`retrieval`（含 `resource_zone` 预算与配额）、`event_assembly`、`voice`、`global_default_role`
@@ -189,14 +189,11 @@ type Tool interface {
 
 ```bash
 cd server
-make dev            # 启动开发服务器（dev → MySQL）
-make dev-full       # 后端 + 前端 dev server（:8080 / :5173）
-make local          # 本地版（local → SQLite @ Application Support；跑真实数据，勿测试）
-make local-build    # 编译本地版 app 二进制（内嵌 front-end/dist）
+make dev            # 后端 :8080 + 前端 :5173（dev → MySQL）
 make build          # 当前系统编译
 make build-linux    # 交叉编译 Linux amd64
 make build-frontend # 构建前端静态文件
-make deploy[-backend|-frontend|-only]   # 部署（需要 .env 里的 DEPLOY_USER/DEPLOY_HOST）
+make deploy[-backend|-frontend]   # 部署（需要 .env 里的 DEPLOY_USER/DEPLOY_HOST）
 make db-pull / db-import / logs / clean
 ```
 
@@ -206,7 +203,7 @@ python3 scripts/dev-stats.py --out docs/stats/dev-stats.md   # 全历史；--mon
 python3 scripts/dev-stats.py --selftest                      # 解析器自检
 ```
 
-**`make test` 已停用**（`Makefile` 里整段注释，help 文本是旧的）。改动验收按影响面选：
+**`make test` 已移除**（`scripts/api-test.sh` 与测试库长期不可用）。改动验收按影响面选：
 
 - 影响主链路（聊天 / 工具调用 / SSE / DB 写入）：`go build ./... && go test ./...` 全绿 + 新增针对性单测 + 真机跑一次聊天
 - 只影响后台低危任务（记忆 / 摘要 / 事件拼装 / 画像整合等）：`go build ./... && go test ./...` + 改前端则 `vite build` + 真机跑一次聊天并检查日志无 `[post_chat_group]` 等报错
@@ -404,7 +401,7 @@ python3 scripts/dev-stats.py --selftest                      # 解析器自检
 
 ## 已知过时/废弃（不要照着做）
 
-- `server/Makefile` 的旧编译目标（`build-*`）与 `docs/agents/*.md` 等历史脚手架已清理/过时不适用；以 `make help` 为准
+- 历史文档里的 `make entity-gc` / `make profile-rebuild` 已无对应目标，要跑这两个一次性工具请在 `server/` 下先 `set -a; . ./.env; set +a`，再 `go run ./cmd/entity-gc/`（或 `./cmd/profile-rebuild/`）；默认 `APP_ENV=dev`。`docs/agents/*.md` 等历史脚手架已过时
 - `tool.DynamicToolLoader` 接口是死代码（无实现无调用）；"每 30s 从 DB 加载动态工具 + sidecar 转发"不成立。**服务端 MCP 已于 2026-11-15 整体移除**（`server/internal/mcp/`、`config.mcp`、`MCPServerRecord`、`ToolData`）；MCP 只存在于 Mac 客户端（`client/xHelper/xHelper/Shared/MCP/`，见 `docs/design/mac-apps/client-side-mcp.md`）。`server.sidecar_url` 是残留配置，无消费者。
 - `docs/agents/*.md`、`docs/backend-reference.md` 是历史脚手架（引用的 `CONTEXT-MAP.md`、`docs/adr/`、`/api/devices/register` 都不存在）
 - **主题/状态子系统已于 2026-11-05 整体删除**（`agent/theme_*.go`、`agent/state_*.go`、`service/theme_state_repo.go`、`model/theme_state.go`、`reflection` 配置段）。历史设计文档（`docs/design/phase-6/`、`phase-13/`、`phase-15/`）只作考古，别再照着接线。存量库的 `theme_states` / theme 向量可用 `cmd/entity-gc --purge-legacy-themes --write` 清理

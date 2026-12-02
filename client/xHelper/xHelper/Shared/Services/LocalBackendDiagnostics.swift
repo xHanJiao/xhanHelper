@@ -48,7 +48,7 @@ enum LocalBackendDiagnostics {
     static func hint(logTail: String) -> String? {
         let lower = logTail.lowercased()
         if lower.contains("address already in use") {
-            return "端口已被占用（是不是已经开着 `make local`，或另一个 app 实例？）"
+            return "端口已被占用（是不是另一个 app 实例已经开着本地后端？）"
         }
         if lower.contains("llm_api_key") || lower.contains("embedding_api_key")
             || lower.contains("missing required") || lower.contains("invalid config") {

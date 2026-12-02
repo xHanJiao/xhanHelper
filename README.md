@@ -18,8 +18,8 @@ A chat-driven personal AI agent with tools, memory, and native macOS/iOS clients
 
 ```bash
 cp server/.env.example server/.env    # 填 LLM_API_KEY / EMBEDDING_API_KEY / XHAN_HELPER_DB_PASSWORD
-cd server && make dev                 # 后端 :8080
-cd front-end && npm i && npm run dev  # 前端 :5173
+(cd front-end && npm i)
+cd server && make dev                 # 后端 :8080 + 前端 :5173
 ```
 
 `APP_ENV` 决定形态：`dev`/`prod`（MySQL）、`test`（SQLite）、`local`（SQLite，Mac app 用）。

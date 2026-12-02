@@ -3,7 +3,7 @@
 import Combine
 import Darwin
 
-/// 本地后端启动器：像 `make local` 一样把 app 内嵌的 Go 二进制拉起来，退出 app 时停掉。
+/// 本地后端启动器：把 app 内嵌的 Go 二进制拉起来（APP_ENV=local），退出 app 时停掉。
 /// 只在 macOS 生效（iOS 仍连云端）。「内嵌」= 打包进 app，不是把 Go 编进 Swift。
 ///
 /// 安全底线：Go 侧只监听 127.0.0.1（`conf/config.local.yaml` 的 `host`），本地 HTTP 绝不出网。

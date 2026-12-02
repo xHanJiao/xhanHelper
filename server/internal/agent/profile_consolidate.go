@@ -174,7 +174,7 @@ func (c *ProfileConsolidator) Rewrite(ctx context.Context, userID string, opts R
 			LastStatus:    model.ProfileRewriteStatusOK,
 		})
 		res.FactCount = countActiveFacts(all)
-		res.Skipped = "首次运行：只记录基线，未重写（先手工 make profile-rebuild --write 确认）"
+		res.Skipped = "首次运行：只记录基线，未重写（先 source server/.env 再手工跑 go run ./cmd/profile-rebuild/ --write 确认）"
 		return res, nil
 	}
 

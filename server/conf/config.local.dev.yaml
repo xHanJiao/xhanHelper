@@ -1,5 +1,5 @@
 # 本地 dev 沙盒（Debug 构建；与 prod 完全隔离）
-# 用法：APP_ENV=local.dev（见 Makefile 的 `make local-dev`）
+# 用法：APP_ENV=local.dev（沙盒已停维护；手工调试直接 go run）
 # 数据根是 xhanHelper-dev/、端口 18924 —— 与 prod（xhanHelper/、18923）互不干扰。
 # 启动断言会校验 local_env / APP_ENV / 数据根 / token 前缀四者配套（见 design.md 第八节）。
 #
@@ -12,7 +12,7 @@ server:
   mode: debug
   local_env: dev # 本环境标签：与 APP_ENV / 数据根 / token 前缀交叉断言（第 4 期）
   local_single_user: true # 免账号密码：凭 local_token 直接进
-  local_token: "${XHAN_LOCAL_TOKEN}" # app 生成随机值经 env 注入；make local-dev 缺省 local-dev-token
+  local_token: "${XHAN_LOCAL_TOKEN}" # app 生成随机值经 env 注入；手工启动需自行 export
   memory_auto_extract: false # 第五轮：沙盒与 prod/local 一致，停掉 post_chat 抽取
 
 db:

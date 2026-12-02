@@ -80,3 +80,9 @@ browser 的 `download / cgclick / drag` 是 review 后从 L3 提到 L4 的（写
 
 两个工具已删除（用户从未使用；CEF 引擎上本来也不可用），L4 表里只剩 browser 的 `download`。
 `Shared/Tools/CGEventInput.swift` 只保留键盘注入（`press`）。见 `../browser-chromium-migration.md` §15。
+
+### 2026-12-02 · 完全信任 = 真正总闸（用户拍板）
+
+「完全信任」不再只免静态等级：`ToolConfirmPolicy.requirement` 先判 `fullTrust → .none`，`forcedL3`（高敏域 / http 明文页 / 用户标签写入授权）也不再弹；用户标签写操作自动 `grantUserTabOps(owner:)`；`DirectoryAuthorizationManager.isAuthorized` 全信任下恒 `true`，fs/shell 任意目录可读写，`fsUnauthorizedAction` 的 block 分支删除。
+
+硬拦保留：命令白名单 / 不支持语法 / 敏感文件 / 高危路径；新增灾难目录守卫（`SensitiveFileBlocker.isCatastrophic*` + `ShellCommandParser.catastrophicWriteReason`）、shell workdir 硬拦检查，以及 fs 写/编辑系统保护目录拦截（防写 `/usr/local/bin` 等 trusted PATH 绕过命令白名单）。详见 `../../chat-stop-and-tool-risk-levels.md` 的 2026-12-02 条。

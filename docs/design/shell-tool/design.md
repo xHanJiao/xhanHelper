@@ -232,6 +232,15 @@ allow 档命令（`head` / `tail` / `grep` / `rg` / `wc` / `diff` …）的参�
 
 **递归命令的根目录**：`grep -r/-R/--recursive` 与 `rg`（默认递归）的根目录若是任一硬性拦截路径的祖先（如 `grep -r x ~`、`rg x /`），逐参数 `check` 拦不住被递归读到的子文件，因此在 `pathBlockedReason` 里用 `SensitiveFileBlocker.isAncestorOfHardPath` 直接拒绝（`grep -r x <项目目录>` 不受影响）。
 
+**灾难目录 / 高危祖先（2026-12-02，全信任）**：完全信任下 `DirectoryAuthorizationManager.isAuthorized` 恒 true，目录授权不再兜底。写/删类命令（`forWrite`）在 `pathBlockedReason` 里再过 `catastrophicWriteReason`：
+
+- 目标是高危硬拦路径的祖先（`~`、`/Users`、`~/Library`）→ 拒（`cp -R ~ /tmp`、`rm -rf ~`）；`cp/mv/ln` 的最后一个路径参数视为目标，不查祖先（`cp file ~` 可正常落盘）。
+- 目标落在系统保护目录（`/System`、`/usr`、`/etc`、`/private/etc`、`/opt`、`/private/var/db` 等）→ 拒（子树保护）。
+- `exact` 类目录只保护根本身：`/`、`/private`、`/tmp`、`/private/tmp`、`/var`、`/private/var`、`/Volumes`——`rm -rf /tmp` / `rm -rf /Volumes` 拒，`cp file /tmp` / `cp file /var` 放行。
+- 外置卷根 `/Volumes/<卷名>` 对破坏性命令额外保护：`rm -rf /Volumes/Disk` 拒；`rm -rf /Volumes/Disk/foo`、`cp file /Volumes/Disk/foo` 放行，不把整个外置盘当系统目录。
+- 用户灾难目录（`~/Desktop`、`~/Documents`、`~/Downloads`、`~/Library`、`~/Movies`、`~/Music`、`~/Pictures`、`~/Public`、`~/Applications`）：只有 `rm/rmdir/chmod/chown/truncate` 任意路径、`mv` 源路径才拒；`cp file ~/Documents`、`rm -rf ~/Documents/project` 放行。
+- `shell__run` 的 workdir 也先过硬拦层（`SensitiveFileBlocker.isHardBlocked`，`~/.ssh` 等直接拒；`credentials-service` / `.git` 这种名字不误杀）。
+
 只对"存在"的路径做授权目录校验，避免把含 `/` 的正则（如 `grep '/api/v1' .`）当路径误杀（不存在的参数交给命令自己报错，读不到东西）。
 
 ### 可访问目录下发给 LLM（2026-09-16）
@@ -242,7 +251,7 @@ allow 档命令（`head` / `tail` / `grep` / `rg` / `wc` / `diff` …）的参�
 - `SensitiveFileBlocker.hardBlockedDisplayPaths`：硬性拦截的高危路径（`~` 缩写），一并告知"不要尝试"。
 - 二者由 `DirectoryAuthorizationManager.accessDescriptionBlock()` 拼成一块，追加到 `fs__glob/grep/read/write/edit` 与 `shell__run` 的 description 末尾。
 - **动态**：description 在 `provider.toolSchemas()` 里拼，`clientToolsPayload()` **每条消息重建**（`ChatViewModel.swift:817`），服务端 `buildClientToolDefs` 原样透传、无缓存 → 用户改授权后下一条消息生效。
-- **只进子任务（work 模式）**：fs/shell 属 `subagent_only_client_tools`，work 模式主循环看不到这些 def，prompt 不膨胀。plan 模式例外：只下发 fs 的 `glob/grep/read` 三个只读 def（2026-10-31）。
+- **归属**：fs/shell 默认也在主循环（`subagent_only_client_tools` 默认空，2026-12-02 起）；如需收窄可配置。plan 模式例外：只下发 fs 的 `glob/grep/read` 三个只读 def（2026-10-31）。
 - **隐私**：目录绝对路径随 `client_tools` 发往 LLM provider（工具调用的 `path` 参数本来也会带）；临时授权目录（1h TTL）刻意不列，保 tool defs 字节稳定。
 
 ### 聚合规则
@@ -324,6 +333,7 @@ shell 的结果要进上下文，进程又跑在用户 Mac 上，边界处理是
 | PATH 被用户可写目录劫持 | **固定 PATH**；绝对路径 argv[0] 必须落在受信目录 |
 | 敏感文件泄露（`head ~/.ssh/id_rsa`） | 路径 realpath 后过 `SensitiveFileBlocker`（含**不可豁免**的硬层）；输出过 `OutputSanitizer` |
 | **递归读进高危路径（`grep -r x ~` 打到 `.ssh`）** | `pathBlockedReason` 用 `isAncestorOfHardPath` 拒绝根目录为高危路径祖先的递归命令 |
+| **全信任下整目录删除/复制绕过敏感文件（`rm -rf ~`、`cp -R ~ /tmp`）** | `catastrophicWriteReason` 拒绝目标是高危路径祖先的写/删；系统保护目录与用户灾难目录另有清单 |
 | **`git diff --no-index` 读任意文件** | `classifyGit` 硬拒该参数，绕过仓库路径约束的读被堵 |
 | **读授权目录外的文件（`head /etc/hosts`）** | 路径参数解析后必须 `isAuthorized`（已授权目录 + Agent 工作区）；只对存在的路径校验，避免误杀含 `/` 的正则 |
 | **读 `tool_output/` 溢出原文（绕过脱敏）** | shell 用严格 `isAuthorized`（不含该只读例外）；例外只留给 fs，读回时再过 `OutputSanitizer` |
@@ -366,6 +376,8 @@ shell 的结果要进上下文，进程又跑在用户 Mac 上，边界处理是
 不改类型名、不改 XML 根标签（`<file_explore_result>`）、不动 DB 里的 `subagent_type`——零兼容风险；只是把 `fileExplorePrompt` 与 `task.go` / `static.go` 的描述从「文件检索」扩到「文件 + 只读命令」。
 
 配置默认值：`server/conf/config.yaml:chat.subagent_only_client_tools` 与 `server/internal/config/config.go` 兜底均为 `[fs, shell]`（当时为 `[browser, fs, shell]`；browser 已于 2026-10-15 放回主循环）。
+
+**后续变更（2026-12-02）：默认值改为 `[]`，fs / shell 也回主循环。** 少量读写和单条命令不再强制派子任务（原「output_path 读不回来」的动机已随 fs 回主循环消失，上下文膨胀改由输出预算 + `output_path` + `fs__read` 窗口读兜底）；`task(file_explore)` 保留给多文件深挖/长输出场景。见 `docs/design/client-tool-exposure.md` 的 2026-12-02 条。
 
 ### 工作区内降 L3（同一批）
 

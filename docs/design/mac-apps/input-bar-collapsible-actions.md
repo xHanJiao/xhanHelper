@@ -72,3 +72,4 @@ macOS 聊天输入框按钮过密。除**计划模式**与**智能体**常驻外
 - **开着时强制常驻**：`ChatView` 用 `isPinnedInStatusRow(_:)` 让它在常驻行显示、并从展开行排除。具体是：**常驻行的过滤是内联条件**（`!isCollapsed($0) || isPinnedInStatusRow($0)`），**展开行与 chevron 的判定走 `collapsedInExtras`**（`isCollapsed && !isPinned`）。被钉住时按钮也不挂右键菜单（「收起」对它无效）。
 - `InputBarLayoutState.init` 的「缺失即补入」补上 `.trust`，老用户的持久化布局不会让它意外常驻。
 - 语义见 `docs/design/chat-stop-and-tool-risk-levels.md` 的 2026-10-29 条：只跳过静态风险确认，`forcedL3`（防注入）与硬拦截不变。
+- **2026-12-02 变更**：完全信任升级为总闸——`forcedL3` 也不再弹，任意目录可读写，用户标签自动授权；硬拦截（命令白名单/敏感文件/灾难目录）仍在。详见同文档 2026-12-02 条。

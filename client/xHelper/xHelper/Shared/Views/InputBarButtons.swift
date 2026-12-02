@@ -43,7 +43,7 @@ struct TrustPill: View {
             symbol: isOn ? "shield.slash.fill" : "shield.lefthalf.filled",
             tint: isOn ? .red : .secondary,
             tooltip: isOn
-                ? "完全信任：本地工具免确认（含 fs 写、shell 写/执行，仅限已授权目录），点击关闭"
+                ? "完全信任：本地工具全部免确认、任意目录可读写（命令白名单/敏感文件/灾难目录硬拦仍在），点击关闭"
                 : "完全信任已关闭（fs 写 / shell 写仍会确认），点击开启",
             action: action
         )

@@ -115,6 +115,9 @@ func riskLevel(for flatName: String) -> Int { riskLevels[flatName] ?? 2 }   // �
 > 未授权目录）不受影响。**免确认 ≠ 替你授权**：fs 的「临时授权该路径 1h」只在用户点了确认条时发生；
 > 全信任下范围外目录直接报错（提示去「设置 → 文件访问授权」添加），与 shell 的 workdir 规则一致。
 > 判决仍是同一个 `ToolConfirmPolicy.requirement(level:isFileSystemTool:forcedL3:fullTrust:)`。
+>
+> **已被 2026-12-02 条取代**：全信任下 `forcedL3` 也不再弹、任意目录可读写、用户标签自动授权；
+> 硬拦截与灾难目录守卫除外。上面的「未授权目录直接报错」不再成立。
 
 ```swift
 // 历史写法（已不适用）：
@@ -171,3 +174,4 @@ if level >= 3 {
 - **2026-10-04**：确认从单槽改队列，只显示队首；排队的并发审批不再互相覆盖。超时由 60s 调为 180s（只给队首计时），服务端 `llm.client_tool_timeout_secs` 120→240 配套。详见 `docs/bugs/027-macos-tool-confirmation-single-slot-overwrite.md`。影响 `ChatViewModel.swift`（`pendingToolConfirmations` 队列 + `resolveToolConfirmation(id:allow:)`）、`ChatView.swift`、`DiffPreviewView.swift`、`ContentView.swift`、`xHelperMac/App.swift`、`server/conf/config.yaml`。
 - **2026-10-29**：撤掉三档信任模式后补回**一档**「完全信任」全局开关（持久化 `xhan_full_trust`，默认关；输入栏红盾牌；开启前二次确认）。只跳过静态等级确认；`forcedL3`（防注入）与硬拦截不变。**免确认不等于替你授权**：全信任下 fs 的范围外目录不再自动「临时授权 1h」（那原本是确认条附带的动作），直接报错要求去设置里添加（`ChatViewModel+ClientTools` 的 fs 分支）。影响 `Shared/Tools/ToolConfirmPolicy.swift`（`requirement` 收进 `forcedL3`/`fullTrust`）、`Shared/Services/ToolTrustStore.swift`（新）、`Shared/ViewModels/ChatViewModel+ClientTools.swift`、`Shared/Views/{InputBarTypes,InputBarButtons,ChatView}.swift`、`Shared/Services/InputBarLayoutState.swift`、`Tests/FsCoreTests/ToolConfirmPolicyTests.swift`。
 - **2026-11-13**：`cgclick` / `drag` 已删除（用户从未使用；CEF 上本来不可用），等级表与确认条示例中的相关条目不再适用。L4 只剩 `download`。影响 `Shared/Tools/ToolConfirmPolicy.swift`、`LocalToolRegistry.swift`、`Tests/FsCoreTests/ToolConfirmPolicyTests.swift`。
+- **2026-12-02**：完全信任升级为真正的总闸（用户拍板）：`ToolConfirmPolicy.requirement` 先判 `fullTrust → .none`，**连 `forcedL3`（高敏域 / http 明文页 / 用户标签写入授权）也不再弹**；用户标签写操作在全信任下自动 `grantUserTabOps(owner:)`；`DirectoryAuthorizationManager.isAuthorized` 全信任下恒 `true`（任意目录可读写），删掉 `fsUnauthorizedAction` 的 block 分支。硬拦不变：命令白名单 / 不支持语法 / 敏感文件 / 高危路径。新增三条兜底：① `SensitiveFileBlocker.isCatastrophic*` + `ShellCommandParser.catastrophicWriteReason`，`rm -rf ~` / `cp -R ~ /tmp` / `rm -rf ~/Documents` / `cp file /etc/hosts` 直接拒，`rm -rf ~/xhanCodes/x` / `cp file ~/Documents` / `rm -rf ~/Documents/project` 放行；② shell `workdir` 只对**硬拦层**（`~/.ssh` 等）直接拒，`credentials-service` / `.git` 这种正常目录不误杀；③ `fs__write` / `fs__edit` 目标落在系统保护目录（`/usr`、`/opt`、`/Library`、`/etc`、trusted PATH）直接拒，防止写同名可执行文件绕过 shell 白名单。影响 `Shared/Tools/ToolConfirmPolicy.swift`、`Shared/Services/ToolTrustStore.swift`、`Shared/Tools/DirectoryAuthorizationManager.swift`、`Shared/Tools/SensitiveFileBlocker.swift`、`Shared/Tools/ShellCommandParser.swift`、`Shared/Tools/ShellToolProvider.swift`、`Shared/ViewModels/ChatViewModel+ClientTools.swift`、`Shared/Views/{ChatView,InputBarButtons}.swift`、`Tests/FsCoreTests/{ToolConfirmPolicyTests,FullTrustAccessTests}.swift`。

@@ -69,6 +69,10 @@ final class ShellToolProvider: @unchecked Sendable {
         guard FileManager.default.fileExists(atPath: workdir, isDirectory: &isDir), isDir.boolValue else {
             return "工作目录不存在或不是目录：\(workdir)"
         }
+        // 完全信任下 isAuthorized 恒 true；workdir 本身落在硬拦路径（如 ~/.ssh）时仍要拒。
+        if let blocked = ShellCommandParser.sensitiveWorkdirReason(workdir) {
+            return blocked
+        }
         guard DirectoryAuthorizationManager.shared.isAuthorized(workdir) else {
             let dirs = DirectoryAuthorizationManager.shared.permanentDirs
             let hint = dirs.isEmpty
@@ -524,7 +528,10 @@ extension ShellToolProvider: LocalToolProvider {
     }
 
     private func fullSchemas() -> [LocalToolSchema] {
-        [
+        let workdirRule = ToolTrustFlags.isFullTrust
+            ? "- 工作目录（workdir）默认是 Agent 工作区；完全信任已开启：任意目录可读写（敏感文件 / 灾难目录硬拦仍在）。"
+            : "- 工作目录（workdir）默认是 Agent 工作区；命令里引用的文件路径同样必须在可访问目录内，否则会被拒绝。"
+        return [
             LocalToolSchema(
                 name: "run",
                 description: """
@@ -541,7 +548,7 @@ extension ShellToolProvider: LocalToolProvider {
                 - 支持管道与串联：|  &&  ||  ;
                 - 不支持：变量展开（$VAR）、通配符（* ? ~）、重定向（> <）、cd、后台（&）。
                   需要切换目录用 workdir 参数；需要找文件可以用 fs__glob。
-                - 工作目录（workdir）默认是 Agent 工作区；命令里引用的文件路径同样必须在可访问目录内，否则会被拒绝。
+                \(workdirRule)
 
                 \(DirectoryAuthorizationManager.accessDescriptionBlock())
                 - 输出**硬上限 2MB**：命令产生超过 2MB 输出时，超出的字节会被**丢弃且无法恢复**。

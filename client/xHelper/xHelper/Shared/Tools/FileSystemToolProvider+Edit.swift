@@ -20,6 +20,8 @@ extension FileSystemToolProvider {
         let path = resolvePath(rawPath)
         let replaceAll = (arguments["replace_all"] as? Bool) ?? false
 
+        if SensitiveFileBlocker.isProtectedWriteTarget(path) { return nil }
+
         let fm = FileManager.default
         guard fm.fileExists(atPath: path), SensitiveFileBlocker.check(path) == nil else {
             return nil
@@ -57,6 +59,9 @@ extension FileSystemToolProvider {
 
         if let blocked = SensitiveFileBlocker.check(path) {
             return LocalToolResult(serverResult: nil, serverError: blocked, clientAction: nil)
+        }
+        if SensitiveFileBlocker.isProtectedWriteTarget(path) {
+            return LocalToolResult(serverResult: nil, serverError: "目标位于系统保护目录，已拒绝: \(path)", clientAction: nil)
         }
         if !DirectoryAuthorizationManager.shared.isAuthorized(path) {
             return LocalToolResult(serverResult: nil, serverError: "路径不在已授权目录内（或 symlink 指向授权目录外）: \(path)", clientAction: nil)

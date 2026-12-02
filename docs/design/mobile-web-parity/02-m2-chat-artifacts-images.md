@@ -207,8 +207,8 @@ new MarkdownIt({
 - **选完立刻上传**（并发 2），发送时不用等；失败的单张在托盘里可重试。
   - 好处：发送瞬间不卡、失败可单张重试；没被引用的图由服务端 `image_orphan_ttl_days`（3 天）自动清。
 - 压缩（`front-end/src/utils/image.js`），参数对齐 macOS `ImageCompressor`：
-  - 长边 2048，JPEG 0.85，PNG 保留 PNG（alpha），GIF 原样不重编码（重编码只剩第一帧）。
-  - 已经 ≤2048 且 ≤4 MiB 的 jpeg/png/webp 直接原样上传，省一次代损。
+  - 长边 1600（2026-12-02 起；此前 2048。与服务端 `InlineMaxEdge` 对齐，≤1600 且 ≤600KB 的图服务端直接原样返回），JPEG 0.85，PNG 保留 PNG（alpha），GIF 原样不重编码（重编码只剩第一帧）。
+  - 已经 ≤1600 且 ≤4 MiB 的 jpeg/png/webp 直接原样上传，省一次代损。
   - HEIC：Safari 能 `createImageBitmap` 解码 → 自动转 JPEG；桌面 Chrome 解不了时按原字节上传，由服务端按魔数拒绝并回中文原因（不做 WASM 解码）。
   - 压完反而更大时保留原图（除非原格式服务端不收）。
 - 去重：压缩后字节的 SHA-256 前 16 字节；**LAN http 下 `crypto.subtle` 不可用**，退回 `name|size|lastModified`。

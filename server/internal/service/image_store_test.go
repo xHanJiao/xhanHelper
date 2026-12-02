@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -13,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -819,5 +821,298 @@ func TestImageStoreFitBytes(t *testing.T) {
 	gifData, gifMime, err := store.FitBytes(ctx, "u1", gifAsset.ID)
 	if err != nil || gifMime != "image/gif" || !bytes.Equal(gifData, gif) {
 		t.Fatalf("GIF 应原样返回: mime=%s equal=%v err=%v", gifMime, bytes.Equal(gifData, gif), err)
+	}
+}
+
+// 删除图片时一起清掉 inline 缓存，避免磁盘残留。
+func TestImageStoreDeleteRemovesInlineCache(t *testing.T) {
+	store, db, cleanup := setupImageStore(t, 8<<20)
+	defer cleanup()
+	ctx := context.Background()
+	store.shrink = (&fakeShrink{}).shrink
+
+	a := &model.ImageAsset{
+		ID: "delete-cache", UserID: "u1", Ext: "jpg", Mime: "image/jpeg",
+		Bytes: int64(len(fakeJPEG)), Visibility: model.ImageVisibilityPrivate, Source: model.ImageSourceChat,
+	}
+	if err := db.Create(a).Error; err != nil {
+		t.Fatalf("create record: %v", err)
+	}
+	if err := os.WriteFile(store.FilePath(a), fakeJPEG, 0o644); err != nil {
+		t.Fatalf("write file: %v", err)
+	}
+	if _, _, err := store.FitBytes(ctx, "u1", a.ID); err != nil {
+		t.Fatalf("fit: %v", err)
+	}
+	if _, _, ok := store.inlineCache(a.ID); !ok {
+		t.Fatal("fit 后应有 inline 缓存")
+	}
+	if err := store.Delete(ctx, a); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	if _, _, ok := store.inlineCache(a.ID); ok {
+		t.Fatal("删除后 inline 缓存应消失")
+	}
+}
+
+// fakeShrink — 可控的缩放实现：单飞/并发上限测试用（不真的解码）。
+// started/release 非 nil 时阻塞第一次调用；sleep > 0 时统计同时进行的最大调用数。
+type fakeShrink struct {
+	started chan struct{}
+	release chan struct{}
+	sleep   time.Duration
+
+	mu    sync.Mutex
+	calls int
+
+	active    int32
+	maxActive int32
+}
+
+func (f *fakeShrink) shrink(data []byte, maxEdge, quality int) ([]byte, string, error) {
+	f.mu.Lock()
+	f.calls++
+	n := f.calls
+	f.mu.Unlock()
+	if n == 1 && f.started != nil {
+		close(f.started)
+		<-f.release
+	}
+	if f.sleep > 0 {
+		cur := atomic.AddInt32(&f.active, 1)
+		for {
+			m := atomic.LoadInt32(&f.maxActive)
+			if cur <= m || atomic.CompareAndSwapInt32(&f.maxActive, m, cur) {
+				break
+			}
+		}
+		time.Sleep(f.sleep)
+		atomic.AddInt32(&f.active, -1)
+	}
+	return []byte("fit-bytes"), "image/jpeg", nil
+}
+
+// 同一张图并发 FitBytes：只解码一次，所有调用方拿到同一份结果（页面首屏与后台预热共用）。
+func TestImageStoreFitSingleFlight(t *testing.T) {
+	store, _, cleanup := setupImageStore(t, 1<<20)
+	defer cleanup()
+	ctx := context.Background()
+
+	asset, err := store.Upload(ctx, "u1", model.ImageSourceChat, model.ImageVisibilityPrivate, fakeJPEG)
+	if err != nil {
+		t.Fatalf("upload: %v", err)
+	}
+
+	fs := &fakeShrink{started: make(chan struct{}), release: make(chan struct{})}
+	store.shrink = fs.shrink
+
+	const n = 8
+	results := make([][]byte, n)
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			results[i], _, errs[i] = store.FitBytes(ctx, "u1", asset.ID)
+		}(i)
+	}
+
+	select {
+	case <-fs.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("fit did not start")
+	}
+	// 给其余调用方一点时间登记成等待者（同 EnsureFileID 单飞测试）。
+	time.Sleep(50 * time.Millisecond)
+	close(fs.release)
+	wg.Wait()
+
+	fs.mu.Lock()
+	calls := fs.calls
+	fs.mu.Unlock()
+	if calls != 1 {
+		t.Errorf("并发 FitBytes 应只解码一次，实际 %d 次", calls)
+	}
+	for i := range results {
+		if errs[i] != nil || !bytes.Equal(results[i], []byte("fit-bytes")) {
+			t.Errorf("call %d: got (%q, %v)", i, results[i], errs[i])
+		}
+	}
+	if _, _, ok := store.inlineCache(asset.ID); !ok {
+		t.Error("解码结果应落盘缓存")
+	}
+}
+
+// 多张图并发 fit：全局解码并发不超过 imageFitConcurrency（2 vCPU 上 2 个就够）。
+func TestImageStoreFitConcurrencyCap(t *testing.T) {
+	store, db, cleanup := setupImageStore(t, 8<<20)
+	defer cleanup()
+	ctx := context.Background()
+
+	fs := &fakeShrink{sleep: 30 * time.Millisecond}
+	store.shrink = fs.shrink
+
+	const n = 6
+	ids := make([]string, n)
+	for i := 0; i < n; i++ {
+		a := &model.ImageAsset{
+			ID: fmt.Sprintf("fit-cap-%d", i), UserID: "u1", Ext: "jpg", Mime: "image/jpeg",
+			Bytes: int64(len(fakeJPEG)), Visibility: model.ImageVisibilityPrivate, Source: model.ImageSourceChat,
+		}
+		if err := db.Create(a).Error; err != nil {
+			t.Fatalf("create record: %v", err)
+		}
+		if err := os.MkdirAll(store.Dir(), 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		if err := os.WriteFile(store.FilePath(a), fakeJPEG, 0o644); err != nil {
+			t.Fatalf("write file: %v", err)
+		}
+		ids[i] = a.ID
+	}
+
+	var wg sync.WaitGroup
+	for _, id := range ids {
+		wg.Add(1)
+		go func(id string) {
+			defer wg.Done()
+			if _, _, err := store.FitBytes(ctx, "u1", id); err != nil {
+				t.Errorf("fit %s: %v", id, err)
+			}
+		}(id)
+	}
+	wg.Wait()
+
+	if got := atomic.LoadInt32(&fs.maxActive); got > imageFitConcurrency {
+		t.Fatalf("fit 解码并发应 ≤%d，实际 %d", imageFitConcurrency, got)
+	}
+}
+
+// 解码 panic 不能让 inflight 永久悬挂：第一次返回错误，第二次能重新解码成功。
+func TestImageStoreFitPanicRecoversInflight(t *testing.T) {
+	store, _, cleanup := setupImageStore(t, 1<<20)
+	defer cleanup()
+	ctx := context.Background()
+
+	asset, err := store.Upload(ctx, "u1", model.ImageSourceChat, model.ImageVisibilityPrivate, fakeJPEG)
+	if err != nil {
+		t.Fatalf("upload: %v", err)
+	}
+
+	calls := 0
+	store.shrink = func(data []byte, maxEdge, quality int) ([]byte, string, error) {
+		calls++
+		if calls == 1 {
+			panic("boom")
+		}
+		return []byte("fit-bytes"), "image/jpeg", nil
+	}
+
+	if _, _, err := store.FitBytes(ctx, "u1", asset.ID); err == nil {
+		t.Fatal("解码 panic 应转成错误返回")
+	}
+	data, mime, err := store.FitBytes(ctx, "u1", asset.ID)
+	if err != nil || mime != "image/jpeg" || !bytes.Equal(data, []byte("fit-bytes")) {
+		t.Fatalf("panic 后应能重新解码: mime=%s err=%v", mime, err)
+	}
+	store.fitMu.Lock()
+	n := len(store.fitInflight)
+	store.fitMu.Unlock()
+	if n != 0 {
+		t.Fatalf("inflight 应清空，实际 %d", n)
+	}
+}
+
+// 上传成功后预热 worker 会补出 fit 缓存，打开灵阅/分享时直接命中。
+func TestImageStoreUploadWarmsFitCache(t *testing.T) {
+	store, _, cleanup := setupImageStore(t, 1<<20)
+	defer cleanup()
+	ctx := context.Background()
+
+	fs := &fakeShrink{}
+	store.shrink = fs.shrink
+	store.StartFitWarm()
+
+	asset, err := store.Upload(ctx, "u1", model.ImageSourceChat, model.ImageVisibilityPrivate, fakePNG)
+	if err != nil {
+		t.Fatalf("upload: %v", err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if _, _, ok := store.inlineCache(asset.ID); ok {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("上传后应在后台预热出 fit 缓存")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// 真实解码（不注入 fake shrink）：上传大图后预热出可用的 1600 缓存，二次读取不再重写。
+func TestImageStoreUploadWarmsRealFitCache(t *testing.T) {
+	store, _, cleanup := setupImageStore(t, 32<<20)
+	defer cleanup()
+	ctx := context.Background()
+	store.StartFitWarm()
+
+	// 3000×2000 真 JPEG：必须走完整解码 + CatmullRom + 重编码，不能 passthrough
+	src := image.NewRGBA(image.Rect(0, 0, 3000, 2000))
+	for y := 0; y < 2000; y += 7 {
+		for x := 0; x < 3000; x += 7 {
+			src.Set(x, y, color.RGBA{R: uint8(x % 256), G: uint8(y % 256), B: 90, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, src, &jpeg.Options{Quality: 95}); err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	asset, err := store.Upload(ctx, "u1", model.ImageSourceChat, model.ImageVisibilityPrivate, buf.Bytes())
+	if err != nil {
+		t.Fatalf("upload: %v", err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	var cachePath string
+	for {
+		if p, _, ok := store.inlineCache(asset.ID); ok {
+			cachePath = p
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("上传后应预热出 fit 缓存")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	cached, err := os.ReadFile(cachePath)
+	if err != nil {
+		t.Fatalf("read cache: %v", err)
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(cached))
+	if err != nil {
+		t.Fatalf("decode cached: %v", err)
+	}
+	if cfg.Width != InlineMaxEdge || cfg.Height > InlineMaxEdge {
+		t.Fatalf("缓存最长边应 ≤%d，实际 %d×%d", InlineMaxEdge, cfg.Width, cfg.Height)
+	}
+
+	before, err := os.Stat(cachePath)
+	if err != nil {
+		t.Fatalf("stat cache: %v", err)
+	}
+	time.Sleep(10 * time.Millisecond)
+	data, mime, err := store.FitBytes(ctx, "u1", asset.ID)
+	if err != nil || mime != "image/jpeg" || !bytes.Equal(data, cached) {
+		t.Fatalf("二次读取应命中缓存: mime=%s equal=%v err=%v", mime, bytes.Equal(data, cached), err)
+	}
+	after, err := os.Stat(cachePath)
+	if err != nil {
+		t.Fatalf("stat cache: %v", err)
+	}
+	if !after.ModTime().Equal(before.ModTime()) {
+		t.Fatal("命中缓存不应重新解码写盘")
 	}
 }

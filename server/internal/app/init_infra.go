@@ -40,5 +40,7 @@ func initImageStore(cfg *config.Config, db *gorm.DB) *service.ImageStore {
 	log.Printf("[image] store dir=%s max_bytes=%d ttl=%dd orphan_ttl=%dd uploader=%v",
 		cfg.Storage.ImageDir, cfg.Storage.MaxImageBytes,
 		cfg.Storage.ImageTTLDays, cfg.Storage.ImageOrphanTTLDays, uploader != nil)
-	return service.NewImageStore(cfg.Storage.ImageDir, cfg.Storage.MaxImageBytes, service.NewImageAssetRepo(db), uploader)
+	store := service.NewImageStore(cfg.Storage.ImageDir, cfg.Storage.MaxImageBytes, service.NewImageAssetRepo(db), uploader)
+	store.StartFitWarm()
+	return store
 }

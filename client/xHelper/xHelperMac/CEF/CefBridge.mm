@@ -23,8 +23,10 @@
 #include "include/cef_find_handler.h"
 #include "include/cef_jsdialog_handler.h"
 #include "include/cef_life_span_handler.h"
+#include "include/cef_permission_handler.h"
 #include "include/cef_request.h"
 #include "include/cef_parser.h"
+#include "include/cef_request_context.h"
 #include "include/cef_resource_request_handler.h"
 #include "include/cef_values.h"
 #include "include/cef_load_handler.h"
@@ -239,7 +241,8 @@ class XHCefClient : public CefClient,
                     public CefJSDialogHandler,
                     public CefDownloadHandler,
                     public CefContextMenuHandler,
-                    public CefRequestHandler {
+                    public CefRequestHandler,
+                    public CefPermissionHandler {
  public:
   explicit XHCefClient(XHCefBrowserView *view) : view_(view) {}
 
@@ -251,6 +254,25 @@ class XHCefClient : public CefClient,
   CefRefPtr<CefDownloadHandler> GetDownloadHandler() override { return this; }
   CefRefPtr<CefContextMenuHandler> GetContextMenuHandler() override { return this; }
   CefRefPtr<CefRequestHandler> GetRequestHandler() override { return this; }
+  CefRefPtr<CefPermissionHandler> GetPermissionHandler() override { return this; }
+
+  // 权限：Alloy 默认媒体 deny、其他提示 IGNORE（promise 一直挂着）。第一刀统一显式拒绝，
+  // 让页面立即拿到失败；按站点允许 / 设备选择器留到后续。
+  bool OnRequestMediaAccessPermission(
+      CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame,
+      const CefString &requesting_origin, uint32_t requested_permissions,
+      CefRefPtr<CefMediaAccessCallback> callback) override {
+    callback->Cancel();
+    return true;
+  }
+
+  bool OnShowPermissionPrompt(
+      CefRefPtr<CefBrowser> browser, uint64_t prompt_id,
+      const CefString &requesting_origin, uint32_t requested_permissions,
+      CefRefPtr<CefPermissionPromptCallback> callback) override {
+    callback->Continue(CEF_PERMISSION_RESULT_DENY);
+    return true;
+  }
 
   // JS 求值回包（渲染进程的 XHCefRenderProcessHandler 跑完脚本后回传）
   bool OnProcessMessageReceived(CefRefPtr<CefBrowser> browser,
@@ -624,6 +646,38 @@ class XHCefClient : public CefClient,
 
 }  // namespace
 
+/// 「清除浏览数据」的两个异步回调桥（CEF 的回调在 IO 线程，统一挪回主线程再碰宿主）。
+class XHCefDeleteCookiesBridge : public CefDeleteCookiesCallback {
+ public:
+  explicit XHCefDeleteCookiesBridge(void (^done)(void)) : done_(done) {}
+  void OnComplete(int num_deleted) override {
+    NSLog(@"[cef] 已清除 %d 个 cookie", num_deleted);
+    void (^done)(void) = done_;
+    RunOnMain(^{
+      if (done) done();
+    });
+  }
+
+ private:
+  void (^done_)(void);
+  IMPLEMENT_REFCOUNTING(XHCefDeleteCookiesBridge);
+};
+
+class XHCefCacheClearBridge : public CefCompletionCallback {
+ public:
+  explicit XHCefCacheClearBridge(void (^done)(void)) : done_(done) {}
+  void OnComplete() override {
+    void (^done)(void) = done_;
+    RunOnMain(^{
+      if (done) done();
+    });
+  }
+
+ private:
+  void (^done_)(void);
+  IMPLEMENT_REFCOUNTING(XHCefCacheClearBridge);
+};
+
 // MARK: - XHCefRuntime
 
 @implementation XHCefRuntime
@@ -729,6 +783,58 @@ static bool EnsureLibraryLoaded() {
 
 + (BOOL)isReady {
   return g_cef_ready;
+}
+
++ (void)clearBrowsingDataWithCompletion:(void (^)(void))completion {
+  if (!g_cef_ready) {
+    if (completion) completion();
+    return;
+  }
+  dispatch_group_t group = dispatch_group_create();
+
+  // 只回调一次：CEF 的 DeleteCookies / ClearHttpCache 任一回调丢失都不能让宿主永远等
+  __block bool finished = false;
+  void (^finish)(void) = ^{
+    if (finished) return;
+    finished = true;
+    if (completion) completion();
+  };
+
+  dispatch_group_enter(group);
+  CefRefPtr<CefCookieManager> manager = CefCookieManager::GetGlobalManager(nullptr);
+  if (manager) {
+    // url 传空 = 删全部 cookie（含 HttpOnly）；删完站点需要重新登录
+    bool started = manager->DeleteCookies("", "", new XHCefDeleteCookiesBridge(^{
+      dispatch_group_leave(group);
+    }));
+    if (!started) {
+      NSLog(@"[cef] 清 cookie 启动失败（DeleteCookies 返回 false），继续清缓存");
+      dispatch_group_leave(group);
+    }
+  } else {
+    NSLog(@"[cef] 清 cookie 跳过：cookie manager 不可用");
+    dispatch_group_leave(group);
+  }
+
+  dispatch_group_enter(group);
+  CefRefPtr<CefRequestContext> context = CefRequestContext::GetGlobalContext();
+  if (context) {
+    context->ClearHttpCache(new XHCefCacheClearBridge(^{
+      dispatch_group_leave(group);
+    }));
+  } else {
+    NSLog(@"[cef] 清缓存跳过：request context 不可用");
+    dispatch_group_leave(group);
+  }
+
+  dispatch_group_notify(group, dispatch_get_main_queue(), finish);
+  // shortcut: 回调缺失时 5s 兜底放行；只是提示早到，清理仍在后台继续。
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC)),
+                 dispatch_get_main_queue(), ^{
+                   if (finished) return;
+                   NSLog(@"[cef] 清数据等待超时（5s），先回调宿主");
+                   finish();
+                 });
 }
 
 + (void)pumpOnce {

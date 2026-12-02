@@ -8,6 +8,21 @@ final class BrowserEngineRouterTests: XCTestCase {
         XCTAssertEqual(BrowserEngineRouter.resolveEngine(url: URL(string: "about:blank")), .compat)
     }
 
+    func testLocalFileLoadGateMatchesOnlyArmedPath() {
+        var gate = LocalFileLoadGate()
+        let a = URL(fileURLWithPath: "/tmp/a.pdf")
+        let b = URL(fileURLWithPath: "/tmp/b.pdf")
+        XCTAssertFalse(gate.take(for: a))
+        gate.arm(a)
+        XCTAssertTrue(gate.take(for: a))
+        // 一次打开只放行一次：后续网页里的 file:// 链接不能复用这次授权
+        XCTAssertFalse(gate.take(for: a))
+        // 首个主框架导航不匹配也会清空旧授权，避免一直挂着
+        gate.arm(a)
+        XCTAssertFalse(gate.take(for: b))
+        XCTAssertFalse(gate.take(for: a))
+    }
+
     func testExplicitOverrideWinsOverWhitelist() {
         // agent 显式要 cef 的 bilibili 页（D19）
         let url = URL(string: "https://www.bilibili.com/video/av1")!

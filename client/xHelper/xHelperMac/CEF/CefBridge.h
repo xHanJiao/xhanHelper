@@ -17,6 +17,10 @@ NS_ASSUME_NONNULL_BEGIN
 
 + (BOOL)isReady;
 
+/// 清 CEF 自己的 Cookie 与 HTTP 缓存（「清除浏览数据」用）。
+/// localStorage / IndexedDB 没有公开清除 API，不在本方法覆盖范围内；未初始化时直接回调。
++ (void)clearBrowsingDataWithCompletion:(void (^)(void))completion;
+
 @end
 
 /// 一个 CEF 页面视图。父视图只是容器，真正的 Chromium 子视图由 CEF 自己挂进来。

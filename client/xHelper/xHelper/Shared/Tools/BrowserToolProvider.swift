@@ -2151,42 +2151,50 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
         // 左槽位（priority 10）：浏览器专属操作。visible：右栏正显示浏览器 tab（activeTabId 非空）
         // 而非"有残余 tab"——返回浏览面板（activeTabId=nil）即隐藏，切回/新开 tab 即显示。
         // 无 < > 切换tab（用 Cmd+Shift+[/]）
+        // pip（画中画）按钮已由通用「最大化侧栏」按钮（TopBarView default-right 组）覆盖
+        var buttons: [TopBarButton] = [
+            TopBarButton(id: "clear-data", icon: { "trash" },
+                         enabled: { true },
+                         action: { BrowserToolProvider.clearBrowsingData() },
+                         help: { "清除浏览数据" }),
+            TopBarButton(id: "new-tab", icon: { "plus" },
+                         enabled: { true },
+                         action: { [weak self] in self?.openBlankTab() },
+                         help: { "新空白页" }),
+            TopBarButton(id: "downloads", icon: { "arrow.down.circle" },
+                         enabled: { true },
+                         action: { [weak self] in self?.rightSidebar?.openDownloadTab() },
+                         help: { "下载记录" }),
+            TopBarButton(id: "browser-config", icon: { "shield" },
+                         enabled: { true },
+                         action: { [weak self] in self?.rightSidebar?.openConfigTab() },
+                         help: { "浏览器配置" }),
+            TopBarButton(id: "bookmarks-bar",
+                         icon: { "menubar.rectangle" },
+                         enabled: { true },
+                         action: { BookmarksBarState.shared.toggle() },
+                         help: { BookmarksBarState.shared.isVisible ? "隐藏收藏夹栏" : "显示收藏夹栏" }),
+            TopBarButton(id: "bookmark-panel", icon: { "bookmark" },
+                         enabled: { true },
+                         action: { [weak self] in self?.rightSidebar?.openBookmarkTab() },
+                         help: { "收藏夹" }),
+            TopBarButton(id: "history", icon: { "clock" },
+                         enabled: { true },
+                         action: { [weak self] in self?.rightSidebar?.openHistoryTab() },
+                         help: { "浏览历史" }),
+        ]
+        #if os(macOS)
+        buttons.insert(TopBarButton(id: "open-file", icon: { "folder" },
+                                    enabled: { true },
+                                    action: { BrowserToolProvider.openLocalFilePanel() },
+                                    help: { "打开本地 HTML / PDF 文件" }),
+                       at: 0)
+        #endif
         TopBarRegistry.shared.register(TopBarGroup(
             id: "browser-actions",
             slot: .center,
             priority: 10,
-            buttons: [
-                // pip（画中画）按钮已由通用「最大化侧栏」按钮（TopBarView default-right 组）覆盖
-                TopBarButton(id: "clear-data", icon: { "trash" },
-                             enabled: { true },
-                             action: { BrowserToolProvider.clearBrowsingData() },
-                             help: { "清除浏览数据" }),
-                TopBarButton(id: "new-tab", icon: { "plus" },
-                             enabled: { true },
-                             action: { [weak self] in self?.openBlankTab() },
-                             help: { "新空白页" }),
-                TopBarButton(id: "downloads", icon: { "arrow.down.circle" },
-                             enabled: { true },
-                             action: { [weak self] in self?.rightSidebar?.openDownloadTab() },
-                             help: { "下载记录" }),
-                TopBarButton(id: "browser-config", icon: { "shield" },
-                             enabled: { true },
-                             action: { [weak self] in self?.rightSidebar?.openConfigTab() },
-                             help: { "浏览器配置" }),
-                TopBarButton(id: "bookmarks-bar",
-                             icon: { "menubar.rectangle" },
-                             enabled: { true },
-                             action: { BookmarksBarState.shared.toggle() },
-                             help: { BookmarksBarState.shared.isVisible ? "隐藏收藏夹栏" : "显示收藏夹栏" }),
-                TopBarButton(id: "bookmark-panel", icon: { "bookmark" },
-                             enabled: { true },
-                             action: { [weak self] in self?.rightSidebar?.openBookmarkTab() },
-                             help: { "收藏夹" }),
-                TopBarButton(id: "history", icon: { "clock" },
-                             enabled: { true },
-                             action: { [weak self] in self?.rightSidebar?.openHistoryTab() },
-                             help: { "浏览历史" }),
-            ],
+            buttons: buttons,
             visible: { [weak self] in
                 guard let rs = self?.rightSidebar else { return false }
                 // 灵阅 tab 也占 activeTabId，但它不是网页：浏览器工具组不该出现在产物页上，
@@ -2230,19 +2238,42 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
         closeNow()
     }
 
+    /// 打开本地 HTML / PDF：「打开文件…」入口（顶栏浏览器操作组）。
+    /// 文件按现有路由固定走兼容引擎（WK 原生渲染 PDF），agent 侧仍禁止 `file:`。
+    #if os(macOS)
+    static func openLocalFilePanel() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.message = "选择本地 HTML 或 PDF 文件"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        shared.openURL(url)
+    }
+    #endif
+
     /// 清除浏览数据（顶栏/浏览器清数据按钮共用；sheet 确认，非阻塞）
     static func clearBrowsingData() {
         #if os(macOS)
         let alert = NSAlert()
         alert.messageText = "清除浏览数据"
-        alert.informativeText = "将删除所有网站的 Cookie、本地存储与缓存，退出所有登录态。此操作不可撤销。"
+        alert.informativeText = "将删除两个内核中所有网站的 Cookie 与网页缓存，退出登录态。此操作不可撤销。"
         alert.addButton(withTitle: "清除")
         alert.addButton(withTitle: "取消")
         let clearData: () -> Void = {
+            let group = DispatchGroup()
+            group.enter()
             WKWebsiteDataStore.default().removeData(
                 ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
                 modifiedSince: .distantPast
-            ) { ToastCenter.shared.show("浏览数据已清除") }
+            ) { group.leave() }
+            group.enter()
+            // shortcut: CEF 的 localStorage / IndexedDB 没有公开清除 API；先清 cookie + HTTP 缓存，
+            // 需要彻底清站点存储时再走「停 CEF 删 profile」或 CDP。
+            XHCefRuntime.clearBrowsingData {
+                group.leave()
+            }
+            group.notify(queue: .main) { ToastCenter.shared.show("浏览数据已清除") }
         }
         guard let window = NSApp.keyWindow ?? NSApp.windows.first else {
             DispatchQueue.main.async {
@@ -2274,7 +2305,8 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
         refreshBrowserGroup()
         bindSessionTitle(session: session, tabId: tabId)
         bindSessionUI(session: session)
-        presentTab(tabId: tabId, session: session, title: url.host ?? "新标签页", after: after)
+        presentTab(tabId: tabId, session: session,
+                   title: url.host ?? (url.isFileURL ? url.lastPathComponent : "新标签页"), after: after)
         session.page.load(url)
     }
 
@@ -3593,6 +3625,8 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
                     let scheme = url.scheme?.lowercased() ?? ""
                     let targetIsMain = navigationAction.targetFrame?.isMainFrame ?? false
                     let hasNoTarget = navigationAction.targetFrame == nil
+                    // 授权必须被消费：即便随后判定去 http(s)，也不能让旧 file 授权长期挂着。
+                    let hostInitiatedFile = targetIsMain && (page as? WKPage)?.takeLocalFileLoad(url) == true
 
                     // R2：noopener target=_blank 等无目标 frame 的 http(s) 导航 → 宿主开新 tab（对齐 Chrome），
                     // 本次导航 .cancel，避免"点击没反应"（此前 .allow 后无目标 frame，导航被静默丢弃）。
@@ -3611,6 +3645,17 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
                         }
                         decisionHandler(.allow)
                         return
+                    }
+                    // 本地文件：只放行宿主主动打开（一次性闸）和「当前页已经是本地文件」的后续导航
+                    // （链接 / 刷新 / 前进后退）。http 页里的 file: 链接 / 302 / 脚本导航继续拦，
+                    // 防网页探测本地文件。
+                    if scheme == "file", targetIsMain {
+                        let fromLocalPage = webView.url?.isFileURL == true
+                        if hostInitiatedFile || fromLocalPage {
+                            logNavDecision(action: navigationAction, url: url, decision: "allow", reason: "local-file")
+                            decisionHandler(.allow)
+                            return
+                        }
                     }
                     if targetIsMain || hasNoTarget {
                         logNavDecision(action: navigationAction, url: url, decision: "cancel", reason: "blocked-scheme-\(scheme)")

@@ -94,6 +94,8 @@ final class WKPage: NSObject, BrowserPage {
     var onLoadFinish: ((Bool) -> Void)?
     let stateObservers = BrowserPageState()
     private var observations: [NSKeyValueObservation] = []
+    /// 宿主刚发起的本地文件 load（每个 WK 页一个，见 LocalFileLoadGate）
+    private var fileGate = LocalFileLoadGate()
 
     init(webView: WKWebView) {
         self.webView = webView
@@ -121,7 +123,22 @@ final class WKPage: NSObject, BrowserPage {
     var canGoBack: Bool { webView.canGoBack }
     var canGoForward: Bool { webView.canGoForward }
 
-    func load(_ url: URL) { webView.load(URLRequest(url: url, timeoutInterval: 15)) }
+    func load(_ url: URL) {
+        if url.isFileURL {
+            // 本地文件必须走 loadFileURL 才有读权限（URLRequest 会报 "not allowed to read"）；
+            // 只授权文件所在目录，本地 HTML 的同目录资源够用，不放大到父目录。
+            fileGate.arm(url)
+            webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+        } else {
+            webView.load(URLRequest(url: url, timeoutInterval: 15))
+        }
+    }
+
+    /// 一次性放行：导航 delegate 用它判断这次 file: 是不是宿主刚发起的 load。
+    /// 每页一个闸，别的 tab 同步打开文件不会覆盖。
+    func takeLocalFileLoad(_ url: URL) -> Bool {
+        fileGate.take(for: url)
+    }
     func loadHTMLString(_ html: String, baseURL: URL?) { webView.loadHTMLString(html, baseURL: baseURL) }
     func reload() { webView.reload() }
     func stopLoading() { webView.stopLoading() }

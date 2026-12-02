@@ -98,6 +98,25 @@ enum BrowserEngineRouter {
     }
 }
 
+/// 本地文件导航的一次性闸（每个 WK 页一个实例）。
+///
+/// 只放行宿主主动发起的 `file://`（地址栏 / 打开文件）。网页里的 `file://` 链接和
+/// 302 重定向不能借这个口子探测本地文件；它们继续被 `WKNavigationDelegate` 拦掉。
+/// 首个主框架导航判定后无论是否命中都清空，避免指向错误目标的旧授权一直挂着。
+struct LocalFileLoadGate {
+    private var pendingPath: String?
+
+    mutating func arm(_ url: URL) {
+        pendingPath = url.isFileURL ? url.standardizedFileURL.path : nil
+    }
+
+    mutating func take(for url: URL) -> Bool {
+        defer { pendingPath = nil }
+        guard let pending = pendingPath, url.isFileURL else { return false }
+        return url.standardizedFileURL.path == pending
+    }
+}
+
 /// 按 eTLD+1 记住用户手动选过的引擎（D15 第 4 条：别烦用户）。
 ///
 /// shortcut: 域名归并取"最后两段"，`a.co.uk` / `a.com.cn` 这类会被切开——B5 接偏好 UI 时

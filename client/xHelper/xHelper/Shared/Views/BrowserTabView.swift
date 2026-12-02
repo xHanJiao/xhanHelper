@@ -480,19 +480,31 @@ struct BrowserTabView: View {
     private func navigateToURL() {
         let raw = urlText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty else { return }
-        // 非 URL → 默认搜索引擎兜底（含空格/无域名/无协议等）
-        let looksLikeURL = raw.contains("://") || (raw.contains(".") && !raw.contains(" "))
         let target: URL
-        if looksLikeURL {
-            let s = raw.hasPrefix("http") ? raw : "https://\(raw)"
-            guard let u = URL(string: s) else { return }
-            target = u
+        // 本地文件按原样打开；交给引擎路由判给兼容引擎（WK 原生渲染 PDF）。
+        if let parsed = URL(string: raw), parsed.scheme?.lowercased() == "file" {
+            target = parsed
         } else {
-            let q = raw.urlQueryEscaped
-            guard let u = URL(string: "https://cn.bing.com/search?q=\(q)") else { return }
-            target = u
+            // 非 URL → 默认搜索引擎兜底（含空格/无域名/无协议等）
+            let looksLikeURL = raw.contains("://") || (raw.contains(".") && !raw.contains(" "))
+            if looksLikeURL {
+                let s = raw.hasPrefix("http") ? raw : "https://\(raw)"
+                guard let u = URL(string: s) else { return }
+                target = u
+            } else {
+                let q = raw.urlQueryEscaped
+                guard let u = URL(string: "https://cn.bing.com/search?q=\(q)") else { return }
+                target = u
+            }
         }
-        page.load(target)
+        if target.isFileURL, page.engine != .compat {
+            // file: 不交给 CEF（PDF 能力未验）；开一个新 compat tab，别把本地文件塞进当前 CEF 页
+            BrowserToolProvider.shared.openURL(target)
+            // 当前页没变，地址栏别留着刚输入的文件路径（状态订阅不会触发）
+            urlText = Self.isLocalPlaceholder(page.url) ? "" : (page.url?.absoluteString ?? "")
+        } else {
+            page.load(target)
+        }
         loadError = nil
     }
     /// 地址栏安全指示：https=锁 / http=警示 / 其他（空白页等）=globe
@@ -632,10 +644,11 @@ struct BrowserTabView: View {
         .background(.ultraThinMaterial)
     }
 
-    /// 本地占位页（新标签页的 data: URL / about:blank）不该显示在地址栏里
+    /// 本地占位页（新标签页的 data: URL / about:blank）不该显示在地址栏里；
+    /// `file:` 是用户主动打开的本地文件，要显示真实路径。
     private static func isLocalPlaceholder(_ url: URL?) -> Bool {
         guard let scheme = url?.scheme?.lowercased() else { return true }
-        return scheme == "about" || scheme == "data" || scheme == "file"
+        return scheme == "about" || scheme == "data"
     }
 
     /// 从内核读一次全量状态（URL/标题/加载/前进后退），面板不再各自 KVO。

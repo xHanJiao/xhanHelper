@@ -1,9 +1,10 @@
 // 选图 → 压缩 → 上传前的准备。
 //
-// 参数对齐 macOS 端 ImageCompressor：长边 2048、JPEG 0.85、GIF 不碰（重编码只剩第一帧）。
+// 参数对齐 macOS 端 ImageCompressor：长边 1600、JPEG 0.85、GIF 不碰（重编码只剩第一帧）。
+// 1600 与服务端 InlineMaxEdge 对齐：≤1600 且 ≤600KB 的图服务端原样返回，不再解码缩放。
 // 服务端只认 png/jpeg/webp/gif，所以 HEIC（iPhone 原图）必须在这里换成 JPEG —— Safari 能解，
 // 桌面 Chrome 解不了，那种情况按原字节传，由服务端按魔数拒绝并给出中文原因。
-const MAX_PIXEL = 2048
+const MAX_PIXEL = 1600
 const SKIP_BYTES = 4 << 20
 const KEEP_TYPES = ['image/jpeg', 'image/png', 'image/webp']
 

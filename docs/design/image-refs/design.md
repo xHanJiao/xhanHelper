@@ -157,3 +157,4 @@ type ImageRef struct {
 ## 后续变更
 
 - **2026-11-30**：文档接入 `image_refs`（`ImageOwnerDocument`），文档保存时 `Sync`、硬删事务内解绑、`Prune` 补文档 owner 子句（回收站不算 owner 缺失）；删除清理里的 `source=doc` 豁免；新增 `cmd/document-image-refs` 回填（含回收站）。发布顺序 A → 回填 → B 见 `../document-image-refs/design.md`。影响文件：`server/internal/model/image_ref.go`、`server/internal/tool/document*.go`、`server/internal/service/{document,image_asset,image_ref}_repo.go`、`server/cmd/document-image-refs/main.go`。
+- **2026-12-02**：`FitBytes` 加单飞（同一张图并发只解码一次）与全局解码并发上限 2；上传成功后异步预热 fit 缓存（`StartFitWarm`：1 worker + 有界队列，幂等、失败只记日志），打开灵阅/分享时直接命中。客户端（Mac/Web）上传前压缩长边 2048 → 1600，与服务端 `InlineMaxEdge` 对齐。影响文件：`server/internal/service/image_store.go`、`server/internal/app/init_infra.go`、`client/xHelper/xHelper/Shared/Services/ImageCompressor.swift`、`front-end/src/utils/image.js`。

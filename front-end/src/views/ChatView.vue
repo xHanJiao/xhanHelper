@@ -1512,7 +1512,7 @@ watch(
 )
 
 // --- 待发图片 ---
-// 参数对齐 macOS 端：上限 20 张、长边 2048（压缩在 utils/image.js）、上传并发 2。
+// 参数对齐 macOS 端：上限 20 张、长边 1600（压缩在 utils/image.js）、上传并发 2。
 // 选完即传：发送时不用等，失败的单张可重试；没被引用的图由服务端 orphan TTL 自动清。
 const MAX_DRAFTS = 20
 const draftImages = ref([])

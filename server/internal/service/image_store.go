@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -66,11 +67,29 @@ const ImageFileIDConcurrency = 4
 // 上传与调用方的请求生命周期解耦：用户关流不应该把同一张图的其他等待者一起打掉。
 const imageFileIDUploadTimeout = 90 * time.Second
 
+// imageFitConcurrency fit 解码的并发上限。解码的是原图（MaxPixels=50MP，RGBA 峰值可到约 200MB），
+// 2 个并发是 2 vCPU 的合适上限；也保证一页 4–12 张图不会同时解码把内存顶满。
+const imageFitConcurrency = 2
+
+// imageFitWarmQueue 上传后 fit 预热队列长度。满了直接丢弃：打开页面时会重新触发，不阻塞上传。
+const imageFitWarmQueue = 64
+
+// imageFitTimeout 单张图共享解码的超时（与 leader 的请求生命周期解耦）。
+const imageFitTimeout = 2 * time.Minute
+
 // ensureCall 同一张图的在途 file_id 上传；done 关闭后 fileID/err 可读。
 type ensureCall struct {
 	done   chan struct{}
 	fileID string
 	err    error
+}
+
+// fitCall 同一张图的在途 fit 解码；done 关闭后 data/mime/err 可读。
+type fitCall struct {
+	done chan struct{}
+	data []byte
+	mime string
+	err  error
 }
 
 // ImageStore — 图床：磁盘文件 + ImageAsset 记录的唯一入口。
@@ -89,6 +108,13 @@ type ImageStore struct {
 
 	ensureMu       sync.Mutex
 	ensureInflight map[string]*ensureCall // 同一张图的 file_id 上传单飞
+
+	fitMu       sync.Mutex
+	fitInflight map[string]*fitCall // 同一张图的 fit 解码单飞
+	fitSem      chan struct{}       // fit 解码并发信号量
+	warmCh      chan model.ImageAsset
+	// shrink 默认 imgshrink.Shrink；抽成字段只为测试注入可控实现（阻塞/计数/延迟）。
+	shrink func(data []byte, maxEdge, quality int) ([]byte, string, error)
 }
 
 // NewImageStore 创建图床。repo 为 nil 时 panic（接线 bug 炸在明处）。
@@ -107,6 +133,10 @@ func NewImageStore(dir string, maxBytes int64, repo *ImageAssetRepo, uploader Fi
 		describing:     make(map[string]bool),
 		descSem:        make(chan struct{}, imageDescribeConcurrency),
 		ensureInflight: make(map[string]*ensureCall),
+		fitInflight:    make(map[string]*fitCall),
+		fitSem:         make(chan struct{}, imageFitConcurrency),
+		warmCh:         make(chan model.ImageAsset, imageFitWarmQueue),
+		shrink:         imgshrink.Shrink,
 	}
 }
 
@@ -171,6 +201,7 @@ func (s *ImageStore) Upload(ctx context.Context, userID, source, visibility stri
 		if existing.DescriptionAt == nil {
 			s.describeAsync(*existing)
 		}
+		s.warmFitAsync(*existing)
 		return existing, nil
 	}
 
@@ -198,6 +229,7 @@ func (s *ImageStore) Upload(ctx context.Context, userID, source, visibility stri
 		return nil, fmt.Errorf("create image record: %w", err)
 	}
 	s.describeAsync(*asset) // 传值拷贝：后台不要读/写调用方持有的同一指针
+	s.warmFitAsync(*asset)
 	return asset, nil
 }
 
@@ -230,6 +262,47 @@ func (s *ImageStore) describeAsync(asset model.ImageAsset) {
 			log.Printf("[image] describe %s failed: %v", asset.ID[:8], err)
 		}
 	}()
+}
+
+// StartFitWarm 启动上传后的 fit 预热 worker（装配层调用一次）。
+// 不放进构造函数：测试需要完全可控的同步语义，预热只在生产装配后开启。
+func (s *ImageStore) StartFitWarm() {
+	go s.warmLoop()
+}
+
+// warmFitAsync 上传成功后投递异步预热。有界队列满了就丢弃：打开页面时会重新触发，不阻塞上传。
+func (s *ImageStore) warmFitAsync(a model.ImageAsset) {
+	select {
+	case s.warmCh <- a:
+	default:
+		log.Printf("[image] fit warm queue full, skip %s", shortID(a.ID))
+	}
+}
+
+// warmLoop 串行消费预热队列：预热是后台补缓存，只开 1 个 worker，不和前台请求抢 CPU。
+func (s *ImageStore) warmLoop() {
+	for a := range s.warmCh {
+		s.warmFit(a)
+	}
+}
+
+// warmFit 生成一张图的 fit 缓存（幂等：已有缓存直接跳过）。失败只记日志，不重试。
+func (s *ImageStore) warmFit(a model.ImageAsset) {
+	if a.Mime == "image/gif" || a.Mime == "image/webp" {
+		return // 这两种 FitBytes 本来就原样返回，没有可预热的产物
+	}
+	if _, _, ok := s.inlineCache(a.ID); ok {
+		return
+	}
+	// follower 等待也要有上限：leader 若卡在不响应 ctx 的 IO 上，worker 不能被永久阻塞。
+	ctx, cancel := context.WithTimeout(context.Background(), imageFitTimeout)
+	defer cancel()
+	start := time.Now()
+	if _, _, err := s.fitOnce(ctx, &a); err != nil {
+		log.Printf("[image] warm fit %s failed: %v", shortID(a.ID), err)
+		return
+	}
+	log.Printf("[image] warm fit %s in %s", shortID(a.ID), time.Since(start).Round(time.Millisecond))
 }
 
 // describe 生成并回写描述；失败时记录一次尝试时间，避免无限重试。
@@ -348,6 +421,7 @@ func dataURI(mime string, data []byte) string {
 // 让调用方整页失败，而不是静默少一张用户点名要的图。
 //
 // 压缩结果按 id 落盘缓存（images/inline/），同一张图第二次直接读。
+// 同一张图并发时只解码一次（fitOnce），全局解码并发上限 2（fitAndCache）。
 // GIF/WebP 原样返回：缓存只有 jpg/png 两种扩展，重编码还会丢动画。
 func (s *ImageStore) FitBytes(ctx context.Context, userID, id string) ([]byte, string, error) {
 	a, err := s.repo.GetByIDAndUser(ctx, id, userID)
@@ -373,10 +447,57 @@ func (s *ImageStore) FitBytes(ctx context.Context, userID, id string) ([]byte, s
 		if err == nil {
 			return data, mime, nil
 		}
-		// 缓存坏了不影响正确性：记一笔，往下重新压
-		log.Printf("[image] read inline cache %s failed: %v", shortID(a.ID), err)
+		// 缓存坏了不影响正确性：往下重新压。这里不记日志，持久错误由 fitAndCache 记一次，避免同一错误打两条
 	}
 
+	return s.fitOnce(ctx, a)
+}
+
+// fitOnce 同一张图的解码单飞：并发的页面请求与后台预热共用一次结果。
+func (s *ImageStore) fitOnce(ctx context.Context, a *model.ImageAsset) (data []byte, mime string, err error) {
+	s.fitMu.Lock()
+	if call, ok := s.fitInflight[a.ID]; ok {
+		s.fitMu.Unlock()
+		select {
+		case <-call.done:
+			return call.data, call.mime, call.err
+		case <-ctx.Done():
+			return nil, "", ctx.Err()
+		}
+	}
+	call := &fitCall{done: make(chan struct{})}
+	s.fitInflight[a.ID] = call
+	s.fitMu.Unlock()
+
+	// 收尾放在 defer：解码 panic 也要唤醒等待者并删 inflight，否则这张图之后每次请求都卡到 ctx 超时。
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("fit 解码异常: %v", r)
+			log.Printf("[image] fit %s panic: %v\n%s", shortID(a.ID), r, debug.Stack())
+		}
+		s.fitMu.Lock()
+		call.data, call.mime, call.err = data, mime, err
+		delete(s.fitInflight, a.ID)
+		close(call.done)
+		s.fitMu.Unlock()
+	}()
+
+	// 共享解码脱离 leader 的请求 ctx：leader 被取消不该让其他等待者/预热一起失败。
+	workCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), imageFitTimeout)
+	defer cancel()
+	return s.fitAndCache(workCtx, a)
+}
+
+// fitAndCache 真正解码 + 缩放 + 落缓存（调用方已保证单飞）。
+func (s *ImageStore) fitAndCache(ctx context.Context, a *model.ImageAsset) ([]byte, string, error) {
+	// 拿到单飞领导权前，上一个领导可能刚写完缓存：再查一次，避免重复解码。
+	if p, mime, ok := s.inlineCache(a.ID); ok {
+		if data, err := os.ReadFile(p); err == nil {
+			return data, mime, nil
+		} else {
+			log.Printf("[image] read inline cache %s failed: %v", shortID(a.ID), err)
+		}
+	}
 	src, err := os.ReadFile(s.FilePath(a))
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -384,7 +505,14 @@ func (s *ImageStore) FitBytes(ctx context.Context, userID, id string) ([]byte, s
 		}
 		return nil, "", fmt.Errorf("读图片文件: %w", err)
 	}
-	out, mime, err := imgshrink.Shrink(src, InlineMaxEdge, InlineJPEGQuality)
+	// 解码并发上限：超出就排队。原图上限 50MP（RGBA 峰值可到约 200MB），2 个并发是 2 vCPU 的合适上限。
+	select {
+	case s.fitSem <- struct{}{}:
+		defer func() { <-s.fitSem }()
+	case <-ctx.Done():
+		return nil, "", ctx.Err()
+	}
+	out, mime, err := s.shrink(src, InlineMaxEdge, InlineJPEGQuality)
 	if err != nil {
 		if errors.Is(err, imgshrink.ErrTooLarge) {
 			return nil, "", fmt.Errorf("%w，换一张小一点的图", err)

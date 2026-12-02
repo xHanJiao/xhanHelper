@@ -54,7 +54,7 @@
 - **暖色渐变的归属**：`GlassBackground.swift`（LinearGradient + 光晕）**当前无 macOS 分支**，仅被 iOS
   `ChatView`、`SettingsView` 及 **macOS `LocalSettingsViews.swift:131`（解锁页）/`:176`（首次配置页）** 使用。
   macOS 主聊天窗走 `AppBackdrop`（固定照片底图；原先整窗 `.regularMaterial` 已于 2026-10-07 移除，见 §八）。
-- **图片压缩现成件**：`ImageCompressor`（`Shared/Services/ImageCompressor.swift`）——`shrink`（长边 2048 / >2MB）、
+- **图片压缩现成件**：`ImageCompressor`（`Shared/Services/ImageCompressor.swift`）——`shrink`（长边 1600 / >2MB）、
   `thumbnail(_:maxPixel:)`（`:82`，ImageIO 降采样、含 EXIF 转正）、`encode`（private）。
 - **数据根**：`LocalPaths.dataRoot`（`LocalPaths.swift:56`），dev/prod 隔离；`LocalPaths.allDataRoots`（`:61`）护栏用。
 - **目录选择现成件**：`OpenDirectoryPanel`（`App.swift:1357`，已 `canChooseDirectories`）。

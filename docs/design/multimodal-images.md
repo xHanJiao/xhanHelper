@@ -391,24 +391,24 @@ DB 记录、DeepSeek Files API 上传、消息引用关系、两级自动清理�
 
 ### 附：选图后压缩 / 重编码（P1 补充）
 
-上传前在客户端缩到长边 2048 再重编码：`Shared/Services/ImageCompressor.swift`，
+上传前在客户端缩到长边 1600 再重编码：`Shared/Services/ImageCompressor.swift`，
 唯一接入点 `ChatView.handlePickedFiles`。
 
 - **不是为了省 token**：模型侧单图上限 1024 token、自动缩到约 1300×1300（见 3.1），
-  2048 已把模型能看到的都留下。省的是磁盘、上传/下载耗时、列表解码占的内存 ——
+  1600 也把模型能看到的都留下。省的是磁盘、上传/下载耗时、列表解码占的内存 ——
   十几兆照片解码后约 48MB/张，十张就几百兆，`NSCache` 会被压到回收
-- 实测（现有测试图）：11207KB 6240×4160 → **393KB / 2048×1365**（124ms）；
+- 实测（2048 上限时期，现有测试图）：11207KB 6240×4160 → **393KB / 2048×1365**（124ms）；
   15338KB → 957KB；733KB PNG(带 alpha) 2805×3041 → 431KB 保 PNG；200×200 15KB → 跳过
 - 规则：JPEG q0.85；**有 alpha 保 PNG**（判据以源属性 `kCGImagePropertyHasAlpha` 为准，缺失时
   只对 PNG 保守保留 —— HEIC 解码出来是 premultipliedLast，按像素格式判会误走 PNG、压完更大、
-  再被"更大就留原图"兜住，等于没换格式）；长边 ≤2048 且 ≤2MB 的 JPEG/PNG 直接跳过（不叠代损）；
+  再被"更大就留原图"兜住，等于没换格式）；长边 ≤1600 且 ≤2MB 的 JPEG/PNG 直接跳过（不叠代损）；
   **GIF 不碰**（重编码只剩第一帧）；压完更大就保留原图，**除非必须换格式**
 - **顺带修好 HEIC**：服务端只认 png/jpg/gif/webp，iPhone 照片原本会被 400 拒。实测
   HEIC 1259KB → JPEG 341KB
 - 压缩放后台（`Task.detached`，只跨 `Data`，图片回主线程再解码）：十几兆照片在主线程
   解码 + 编码要几百毫秒，一次选二十张会卡十几秒
 - 边界：只覆盖"聊天里选图"。文档配图走另一条上传路径未接；已上传的历史图不会变小；
-  没有缩略图接口，列表拉到的仍是 2048 的图（十张约 3-4MB、解码几十兆），真出现
+  没有缩略图接口，列表拉到的仍是 1600 的图（十张约 3-4MB、解码几十兆），真出现
   "几十张大图挤一屏"再加 `/api/images/:id/thumb`
 
 ### 附：缩略图的加载状态归共享存储（P1 补充）
@@ -514,3 +514,8 @@ chat:
   - 旧行为：文档配图靠 `source=doc` 永久跳过清理，删文档也不回收；没有「谁在用这张图」的关系。
   - 新决定：文档保存时把正文图片 id 登记进 `image_refs`（`ImageOwnerDocument`），硬删文档（清空回收站 / 7 天过期）时解绑；回收站期间保留 pin。清理不再看 `source=doc`，只认 refs；解绑后按 15 天 TTL 回收。手动删被文档引用的图同样 409。
   - 影响文件：`server/internal/{model/image_ref.go,tool/document*.go,service/{document,image_asset,image_ref}_repo.go,cmd/document-image-refs/}`；详见 `docs/design/document-image-refs/design.md`。
+
+- **2026-12-02 · 客户端压缩长边 2048 → 1600（对齐服务端 InlineMaxEdge）**
+  - 旧取值：客户端压到 2048、服务端 inline 上限 1600，每张新图第一次显示都要完整解码 + CatmullRom 缩放（一页 4–12 张并发时是 2 vCPU 机器上的 CPU 峰值）。
+  - 新决定：Mac/Web 都压到 1600；≤1600 且 ≤600KB 的图服务端 `imgshrink.Shrink` 直接原样返回。服务端同时给 `FitBytes` 加单飞 + 解码并发上限 2、上传后异步预热 fit 缓存，打开灵阅/分享直接命中缓存。
+  - 影响文件：`client/xHelper/xHelper/Shared/Services/ImageCompressor.swift`、`front-end/src/utils/image.js`、`server/internal/service/image_store.go`、`server/internal/app/init_infra.go`。

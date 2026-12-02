@@ -3,16 +3,16 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
-/// 选图后、上传前把图缩到长边 2048 再重编码。
+/// 选图后、上传前把图缩到长边 1600 再重编码。
 ///
-/// 为什么不省 token：模型侧单图上限 1024 token、会自动缩到约 1300×1300，所以 2048 已经把
+/// 为什么不省 token：模型侧单图上限 1024 token、会自动缩到约 1300×1300，所以 1600 也把
 /// 模型能看到的都留下了（再大是纯浪费）。省下的是磁盘、上传/下载耗时、以及列表解码占的内存
 /// —— 十几兆的照片解码后约 48MB 一张，列表里十张就是几百兆，NSCache 会被压到回收。
 ///
 /// 顺带把 HEIC 转成 JPEG：服务端只认 png/jpg/gif/webp，iPhone 照片原本会被拒。
 enum ImageCompressor {
-    /// 长边上限。留一点余量给"想放大看细节"，同时远小于常见相机原图
-    static let maxPixel = 2048
+    /// 长边上限。与服务端 InlineMaxEdge=1600 对齐：≤1600 且 ≤600KB 的图服务端可原样返回。
+    static let maxPixel = 1600
 
     private static let jpegQuality: CGFloat = 0.85
     /// 已经够小的 JPEG/PNG 不重复压：省一次代损，也省 CPU

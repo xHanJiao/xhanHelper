@@ -163,7 +163,7 @@ func clientToolIndex(clientTools []ClientTool, registry *tool.Registry) map[stri
 // filterSubAgentOnlyClientTools 剔除仅 subAgent 可用的客户端工具组（work 模式主循环视角）。
 // work 模式对 LLM 隐藏这些组（目录/defs/分发索引/expose 校验均剔除）；plan 模式不调用本函数，
 // 改为走 planAllowedClientTools 的 fs 只读白名单。
-// 子循环经 task 工具透传的 ec.ClientTools 保持完整，不受影响。groups 为空 = 不限制。
+// 子循环经 task 工具透传的 ec.ClientTools 保持完整，不受影响。groups 为空 = 不限制（默认）。
 func filterSubAgentOnlyClientTools(cs []ClientTool, groups []string) []ClientTool {
 	if len(cs) == 0 || len(groups) == 0 {
 		return cs
@@ -223,7 +223,7 @@ func planAllowsClientTool(serverName, funcName string) bool {
 }
 
 // mainLoopClientTools — 主循环可见的客户端工具集合。
-// work：剔除 subAgent-only 组（fs/shell 默认在列），维持原有渐进暴露；
+// work：剔除 subAgent-only 组（默认名单为空，即全部可见，包括 fs/shell），维持渐进暴露；
 // plan：只放行 fs 只读三函数，其余（含 shell/browser）一律不可见。
 func mainLoopClientTools(cs []ClientTool, subAgentOnlyGroups []string, mode string) []ClientTool {
 	if model.ModeRestrictsTools(mode) {

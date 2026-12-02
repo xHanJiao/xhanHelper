@@ -154,3 +154,9 @@
 3. `shell_peek` 白名单如上（含 `du -sh`、`git log -n N`；不含 `ls -R`）。
 4. 组名 `shell_peek`，显示名"查看命令"。
 5. LLM 提示放两处（peek 拒绝信息 + peek 组级描述），组级描述经服务端小改透传。
+
+---
+
+## 八、后续变更
+
+- **2026-12-02**：`chat.subagent_only_client_tools` 默认改为 `[]`，完整 `shell` 组也回主循环；`shell_peek` 继续作为「输出天然有界」的轻量入口（模型可自行选择）。本文 §二「只放只读探查、完整 shell 仍只在子任务」的描述自此不再成立，保留作历史。见 `../client-tool-exposure.md` 的 2026-12-02 条。

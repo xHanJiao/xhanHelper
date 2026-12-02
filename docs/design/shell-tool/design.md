@@ -251,7 +251,7 @@ allow 档命令（`head` / `tail` / `grep` / `rg` / `wc` / `diff` …）的参�
 - `SensitiveFileBlocker.hardBlockedDisplayPaths`：硬性拦截的高危路径（`~` 缩写），一并告知"不要尝试"。
 - 二者由 `DirectoryAuthorizationManager.accessDescriptionBlock()` 拼成一块，追加到 `fs__glob/grep/read/write/edit` 与 `shell__run` 的 description 末尾。
 - **动态**：description 在 `provider.toolSchemas()` 里拼，`clientToolsPayload()` **每条消息重建**（`ChatViewModel.swift:817`），服务端 `buildClientToolDefs` 原样透传、无缓存 → 用户改授权后下一条消息生效。
-- **只进子任务（work 模式）**：fs/shell 属 `subagent_only_client_tools`，work 模式主循环看不到这些 def，prompt 不膨胀。plan 模式例外：只下发 fs 的 `glob/grep/read` 三个只读 def（2026-10-31）。
+- **归属**：fs/shell 默认也在主循环（`subagent_only_client_tools` 默认空，2026-12-02 起）；如需收窄可配置。plan 模式例外：只下发 fs 的 `glob/grep/read` 三个只读 def（2026-10-31）。
 - **隐私**：目录绝对路径随 `client_tools` 发往 LLM provider（工具调用的 `path` 参数本来也会带）；临时授权目录（1h TTL）刻意不列，保 tool defs 字节稳定。
 
 ### 聚合规则
@@ -376,6 +376,8 @@ shell 的结果要进上下文，进程又跑在用户 Mac 上，边界处理是
 不改类型名、不改 XML 根标签（`<file_explore_result>`）、不动 DB 里的 `subagent_type`——零兼容风险；只是把 `fileExplorePrompt` 与 `task.go` / `static.go` 的描述从「文件检索」扩到「文件 + 只读命令」。
 
 配置默认值：`server/conf/config.yaml:chat.subagent_only_client_tools` 与 `server/internal/config/config.go` 兜底均为 `[fs, shell]`（当时为 `[browser, fs, shell]`；browser 已于 2026-10-15 放回主循环）。
+
+**后续变更（2026-12-02）：默认值改为 `[]`，fs / shell 也回主循环。** 少量读写和单条命令不再强制派子任务（原「output_path 读不回来」的动机已随 fs 回主循环消失，上下文膨胀改由输出预算 + `output_path` + `fs__read` 窗口读兜底）；`task(file_explore)` 保留给多文件深挖/长输出场景。见 `docs/design/client-tool-exposure.md` 的 2026-12-02 条。
 
 ### 工作区内降 L3（同一批）
 

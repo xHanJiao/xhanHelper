@@ -252,3 +252,5 @@ Batch 4 的「服务端零改动」当时只到「工具就绪」，但编排层
 
 补齐方式：新增 `file_edit` 子 agent 类型，唯一开放 fs 写函数，经 task 工具派发。
 详见 `docs/design/mac-apps/fs-write-subagent.md`。客户端零改动。
+
+**后续变更（2026-12-02）**：`chat.subagent_only_client_tools` 默认改为 `[]`，fs 组（含 `write` / `edit`）回主循环，写操作仍按风险等级弹确认（全信任开启时免确认）。上面「fs 组对主循环隐藏」的描述自此不再成立；`file_edit` 子 agent 保留为可选项。见 `../client-tool-exposure.md` 的 2026-12-02 条。

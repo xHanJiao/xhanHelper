@@ -101,3 +101,7 @@
 - 并行 `file_edit` 改同一文件会冲突：靠 task 派发纪律「文件不交叠」+ 客户端 provider 原子写兜底。
 - fs 写一律弹确认（2026-10-16 起无免确认档），与 shell 白名单目录（brew）叠加的「写→执行」提权路径需用户点允许才走得通，
   属 `../shell-tool/design.md` 已记录的既有风险，本票不额外处理。
+
+## 九、后续变更
+
+- **2026-12-02**：`chat.subagent_only_client_tools` 默认改为 `[]`，`fs` / `shell` 组回主循环（work 模式，按需 `expose_tools` 启用）。`file_edit` 子 agent 保留为「多文件/独立上下文」选项，不再因为主循环看不到 fs 而被迫走它。plan 模式不变（仍只放 fs 的 glob/grep/read）。见 `../client-tool-exposure.md` 的 2026-12-02 条。

@@ -92,6 +92,7 @@ import { readPttHintSeen, setPttHintSeen } from '@/utils/voicePref'
 import { shouldDrainQueue } from '@/utils/promptQueue'
 import { peekUnsentDraft, saveUnsentDraft, takeUnsentDraft } from '@/utils/unsentDraft'
 import { useAuthStore } from '@/stores/auth'
+import { bootReady } from '@/boot'
 
 import PageTopBar from '@/components/PageTopBar.vue'
 import { useMobile } from '@/composables/useMobile'
@@ -956,7 +957,11 @@ watch(() => route.params.id, async (newId) => {
     stickToBottom = true
     lastScrollTop = 0
     await nextTick()
-    requestAnimationFrame(() => pinToBottom())
+    requestAnimationFrame(() => {
+      pinToBottom()
+      // 首屏消息已渲染并贴底，启动壳可以撤了
+      bootReady()
+    })
     // 恢复输入框 CSS 过渡
     await nextTick()
     skipInputTransition.value = false
@@ -993,7 +998,10 @@ watch(() => route.params.id, async (newId) => {
     stickToBottom = true
     lastScrollTop = 0
     await nextTick()
-    requestAnimationFrame(() => pinToBottom())
+    requestAnimationFrame(() => {
+      pinToBottom()
+      bootReady()
+    })
     await nextTick()
     skipInputTransition.value = false
 
@@ -1042,6 +1050,7 @@ watch(() => route.params.id, async (newId) => {
     lastScrollTop = 0
     // 新对话没有在途的历史请求，旧请求的 spinner 不该继续顶着（它的 finally 还要等网络）
     isLoadingHistory.value = false
+    bootReady()
   }
 
   restoreUnsentDraft(newId)

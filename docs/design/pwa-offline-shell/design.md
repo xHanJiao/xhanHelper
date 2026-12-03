@@ -46,7 +46,11 @@ iPhone 主屏 PWA 两个痛点：
 
 ### L2 静态启动壳（`front-end/index.html`）
 
-`#app` 里内联主题底色 + 居中 spinner（浅色 `#F9F5EC` / 深色 `#1E1F21`，与 `--bottom-chrome` 一致），不依赖任何 JS/CSS 文件；Vue 挂载时自动替换。
+`#boot`（在 `#app` 外）内联主题底色 + 图标 + 波浪线 + 字标（浅色 `#F9F5EC` / 深色 `#1E1F21`，与 `--bottom-chrome` 一致），不依赖任何 JS/CSS 文件。图标中心对准屏幕中心，和 iOS 启动图里的布局完全一致，接上时不跳、不闪。启动壳本身是静态的，只有加载超过 1s 时波浪线才开始轻微呼吸；主屏 PWA 要等首屏会话消息渲染并贴底、且至少展示 1s（4s 兜底）才加 `.is-done` 淡出 220ms 移除，普通浏览器挂载后即撤、不等首屏数据。
+
+#### iOS 启动图（`front-end/public/splash/`）
+
+`apple-touch-startup-image` 共 22 张（11 种 iPhone 竖屏尺寸 × 浅/深色），用和启动壳同一套布局（图标 + 波浪 + 字标）合成到启动壳底色，静态图。浅色链接兜底，深色带 `prefers-color-scheme` 覆盖（不支持时退回浅色）。图片不进 SW 预缓存（`globIgnores: ['**/splash/**']`），由 iOS 在启动时自己取。生成时必须按「逻辑尺寸 × DPR」用 CDP 设视口截图（如 393×852 @3x）；不要用无头 Chrome 的 `--window-size`——macOS 下有 500px 最小窗口宽度，会把品牌块横向带偏约 50pt。
 
 ### L3 Service Worker
 
@@ -65,8 +69,9 @@ iPhone 主屏 PWA 两个痛点：
 ## 五、验收
 
 - `cd front-end && npm test`（含 `pwaGuard.test.js`）、`npm run build` 通过；`dist/sw.js` 存在，预缓存清单含 `index.html`、manifest、图标与全部 assets。
-- 本机 `vite preview`：首次打开 SW 安装并填充缓存；二次打开由 SW 控制；停掉静态服务后刷新仍能渲染壳与登录页；`registration.update()` 能弹出「新版本已就绪」，点「刷新」后新 SW 接管。
-- 线上（需用户 root 安装 nginx + 部署前端后真机验收）：
+- 本机 `vite preview`：首次打开 SW 安装并填充缓存；二次打开由 SW 控制；停掉静态服务后刷新仍能渲染壳与登录页；`registration.update()` 能弹出「新版本已就绪」，点「刷新」后新 SW 接管。启动壳在浅/深色下都按设计渲染；主屏 PWA 至少展示 1s 再淡出，普通浏览器标签页挂载即撤。
+- 本机 LAN（`vite preview --host` + mkcert 证书，手机同 Wi-Fi）：主屏 PWA 冷启动先看到系统启动图，接上启动壳时颜色与图标位置连续，品牌画面停留 ≥1s 后淡出到上次会话、停在最新消息；浅色/深色各一次。注：iOS 会缓存启动图，换图后要删掉主屏图标重加才一定生效；重加会清掉登录态，需先登录一次。
+- 线上（nginx 与前端已于 2026-12-02 部署；iPhone 真机待验）：
   - 第二次打开明显更快；飞行模式从主屏打开不白屏，出现「离线中」。
   - 部署新版本后打开出现更新横幅；点「刷新」进入新版；点「稍后」不打断输入。
   - 登录过期仍走 401 → 登录页；分享页 `/s/...`、文档、图片正常。
@@ -81,3 +86,25 @@ iPhone 主屏 PWA 两个痛点：
 - **回滚 nginx**：恢复备份 → `nginx -t && systemctl reload nginx`，前端不依赖新指令。
 - **回滚 SW**：`selfDestroying: true` 构建一次并部署（注销 SW + 清缓存），再移除注册代码与插件；或直接部署上一版 dist。
 - 本方案不改后端、不改 schema，无数据回滚。
+
+## 七、上线记录（2026-12-02）
+
+- **nginx**：线上 `/etc/nginx/sites-available/helper.xhanx.cn` 由 `server/nginx-helper.conf` 替换（备份 `helper.xhanx.cn.bak-2026-12-02-*`）；`nginx -t` + `systemctl reload nginx` 通过。验证：`ALPN protocol: h2`、入口 JS `content-encoding: gzip`、`/assets/` `max-age=31536000`、`/index.html` `no-cache` + 三条安全头。
+- **前端**：`make deploy-frontend` 部署 commit `7e1aebc3`；线上 `/sw.js` 返回 HTTP/2 200 + `no-cache` + `application/javascript`；生产 Chrome 中 SW `activated`、预缓存 107 条。
+- **待验**：iPhone 主屏 PWA 的二次打开、飞行模式、弱网、登录过期、分享页/文档/图片；更新横幅需等下一次部署（首次从「无 SW」到「有 SW」不会弹横幅）。
+- **遗留 P3**（未修，记在 `docs/code-review/pwa-offline-shell/2026-12-02.md`）：无底部 Tab 时通知条缺安全区 padding；`.composer-reopen` / 文档页 `.mobile-bar` 与通知条重叠。
+
+## 八、启动画面与开机动画（2026-12-03）
+
+- **冷启动探针**：iPhone 深色模式下点主屏图标，第一帧是系统默认黑屏（没有转圈），确认 iOS 不会自动生成图标启动图，需要自己做 `apple-touch-startup-image`。
+- **L2 启动壳**：spinner 换成「图标 + 波浪线 + 字标」静态品牌页；和 iOS 启动图同一套布局、图标中心都在屏幕中心，接上不跳不闪；加载超过 1s 时波浪线才开始轻微呼吸（快开时看不到这层动画）；首屏就绪后淡出 220ms。`prefers-reduced-motion` 下波浪不动。
+- **撤场时机**：`main.js` 不再挂载即淡出。主屏 PWA（`display-mode: standalone`）由聊天页在首屏消息渲染并贴底后通过 `boot.js` 发一次就绪信号；信号与 1s 最短展示同时满足才开始淡出，4s 兜底防接口挂住。普通浏览器挂载后下一帧即撤，不等首屏数据。登录页/其它路由在 `router.afterEach` 落地即放行。
+- **启动图标**：启动壳图标由 512px（293KB）换成 336px（29KB，3x 屏正好等于启动图里的 336px），避免慢网首帧图标还没到、画面上空一块。
+- **启动图重生成**：第一版启动图用无头 Chrome 的 `--window-size` 生成，macOS 下受 500px 最小窗口宽度影响，品牌块偏右约 50pt；改为 CDP 按逻辑视口（393×852 等）+ DPR 重生成 22 张，与启动壳同心。
+- **iOS 启动图**：`public/splash/` 22 张（11 种竖屏尺寸 × 浅/深），与启动壳同布局（图标 + 波浪 + 字标）；浅色兜底、深色用 `prefers-color-scheme` 覆盖；不进 SW 预缓存。
+- **真机第一轮**：深色/浅色启动图都生效；但启动图（只有图标）和启动壳（图标+浪+字标、有入场动画）不一致，整个开机画面一闪而过时显得打扰，于是统一成两边同布局、启动壳去掉入场动画。
+- **真机第二轮**：统一布局后图标仍是一闪而过（页面几百毫秒就能画完），决定给启动壳加「首屏就绪才撤 + 主屏 PWA 至少 1s」，让图标看清、撤场时对话已经贴底。注：删掉主屏图标重加会清掉该 origin 的登录态，重加后要先登录一次再测冷启动。
+- **颜色对齐**：`manifest.webmanifest` 的 `background_color` 由 `#F7EEDD` 改为 `#F9F5EC`，和启动壳/启动图一致，消掉 Android 启动屏到页面的色阶。
+- **验证**：`npm test` 85 通过、`npm run build` 通过（precache 108 条 / 2069.04 KiB，含 `icon-336`；splash 不在清单里）；Chromium 截图浅/深两版启动壳。
+- **待真机**：主屏 PWA 冷启动品牌画面是否清楚可见 ≥1s、淡出后是否直接落在上次会话且贴底、启动图与启动壳的接缝、普通浏览器标签页不出现额外延迟。
+- **影响文件**：`front-end/index.html`、`front-end/src/main.js`、`front-end/src/boot.js`、`front-end/src/views/ChatView.vue`、`front-end/public/icons/icon-336.png`、`front-end/public/splash/*`、`front-end/public/manifest.webmanifest`、`front-end/vite.config.js`。

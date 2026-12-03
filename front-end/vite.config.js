@@ -95,6 +95,8 @@ export default defineConfig({
       manifest: false,
       workbox: {
         globPatterns: ['**/*.{js,css,html,svg,png,ico,webmanifest}'],
+        // iOS 启动图由系统在启动时自己取，不进 SW 预缓存（否则白占 ~1MB）
+        globIgnores: ['**/splash/**'],
         navigateFallback: '/index.html',
         // /api/ 与 /images/ 绝不回退到 index.html（否则接口 404 会拿到一坨 HTML）
         navigateFallbackDenylist: [/^\/api\//, /^\/images\//],

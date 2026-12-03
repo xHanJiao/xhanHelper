@@ -31,6 +31,8 @@ DerivedData/
 .env
 # CEF 每个 worktree 自己的 current 软链（大缓存在 ~/Library/Caches 共享）
 client/xHelper/.cef/
+# 每 worktree 的测试实例后缀（本机文件；模板见 client/xHelper/Local.xcconfig）
+client/xHelper/Local.override.xcconfig
 
 # Xcode scheme files
 *.xcscheme

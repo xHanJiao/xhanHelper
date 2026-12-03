@@ -73,7 +73,7 @@ let package = Package(
         .target(
             name: "LocalBackendCore",
             path: "xHelper/Shared",
-            sources: ["Services/LocalBackendDiagnostics.swift", "Services/LocalSecrets.swift", "Services/LocalConnectionProbe.swift", "Services/LocalPaths.swift", "Services/LocalBackup.swift"]
+            sources: ["Services/LocalBackendDiagnostics.swift", "Services/LocalSecrets.swift", "Services/LocalConnectionProbe.swift", "Services/LocalPaths.swift", "Services/LocalBackup.swift", "Services/TestInstance.swift"]
         ),
         .testTarget(
             name: "LocalBackendCoreTests",

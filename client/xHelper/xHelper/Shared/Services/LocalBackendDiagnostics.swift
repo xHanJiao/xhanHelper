@@ -31,6 +31,9 @@ enum LocalBackendDiagnostics {
         env["APP_ENV"] = appEnv
         env["XHAN_CONF_DIR"] = confDir
         env["XHAN_LOCAL_TOKEN"] = token
+        // 多实例（UI 测试）：数据根/端口由 app 侧派生后显式传入，Go 非空才覆盖。
+        env["XHAN_LOCAL_DATA_ROOT"] = LocalPaths.dataRoot.path
+        env["XHAN_LOCAL_PORT"] = "\(LocalPaths.backendPort)"
         env["LLM_API_KEY"] = s.llmKey
         env["EMBEDDING_API_KEY"] = s.embeddingKey
         if !s.llmModel.isEmpty { env["XHAN_LLM_MODEL"] = s.llmModel }

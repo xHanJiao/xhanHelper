@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -59,12 +60,17 @@ func AssertLocalEnv(cfg *config.Config) error {
 	if cfg.DB.Driver != "sqlite" {
 		return fmt.Errorf("本地模式要求 db.driver=sqlite（当前 %q）", cfg.DB.Driver)
 	}
-	// 数据根：库与图床必须都在 <HOME>/Library/Application Support/<rootName>/ 下
-	wantSuffix := "/" + rootName + "/xhan_helper.db"
-	if !strings.HasSuffix(cfg.DB.Database, wantSuffix) {
-		return fmt.Errorf("local_env=%s 要求库路径以 %s 结尾（当前 %s）", env, wantSuffix, cfg.DB.Database)
+	// 数据根：库与图床必须都在 <HOME>/Library/Application Support/<rootName>/ 下。
+	// dev 额外允许实例根 `xhanHelper-dev-<slug>`（多 worktree 并行测试，见
+	// docs/design/mac-apps/browser-uitest-harness/design.md 第 4 节）。
+	if !strings.HasSuffix(cfg.DB.Database, "/xhan_helper.db") {
+		return fmt.Errorf("local_env=%s 要求库文件名为 xhan_helper.db（当前 %s）", env, cfg.DB.Database)
 	}
 	rootDir := strings.TrimSuffix(cfg.DB.Database, "/xhan_helper.db")
+	base := filepath.Base(rootDir)
+	if base != rootName && !(env == "dev" && isDevInstanceRoot(base)) {
+		return fmt.Errorf("local_env=%s 要求数据根为 %s（或 dev 实例根 %s-<slug>），当前 %s", env, rootName, rootName, base)
+	}
 	if !strings.HasPrefix(cfg.Storage.ImageDir, rootDir+"/") {
 		return fmt.Errorf("local_env=%s 要求 image_dir 在 %s/ 下（当前 %s）", env, rootDir, cfg.Storage.ImageDir)
 	}
@@ -75,6 +81,27 @@ func AssertLocalEnv(cfg *config.Config) error {
 	}
 	log.Printf("[local] env=%s app_env=%s db=%s", env, wantAppEnv, cfg.DB.Database)
 	return nil
+}
+
+// isDevInstanceRoot 判断 dev 实例数据根：`xhanHelper-dev-<slug>`，slug 只允许小写字母/数字/连字符。
+// 仍要求根目录名带 `xhanHelper-dev` 前缀，避免把 prod 或任意目录当成 dev 沙盒。
+func isDevInstanceRoot(base string) bool {
+	slug, ok := strings.CutPrefix(base, "xhanHelper-dev-")
+	if !ok || slug == "" || len(slug) > 32 {
+		return false
+	}
+	for i, r := range slug {
+		if r == '-' {
+			if i == 0 || i == len(slug)-1 {
+				return false
+			}
+			continue
+		}
+		if (r < 'a' || r > 'z') && (r < '0' || r > '9') {
+			return false
+		}
+	}
+	return true
 }
 
 // EnsureLocalUser 本地单用户模式：以「库里的用户」为身份锚点——

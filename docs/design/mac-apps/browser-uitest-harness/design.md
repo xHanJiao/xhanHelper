@@ -1,0 +1,252 @@
+# 浏览器后台 UI 测试底座（P0a 探针 + P0b 方案）
+
+- 日期：2026-12-02
+- 状态：P0a 已实测；P0a.5（构建 / 多实例 / 锁）已验证；P0b 未开工
+- 估算（P0a 探针）：3 面 / 2 缝 / 1–2 次真机往返 / 1 个待拍决定 / 2–3 小时
+- 估算（开工·多实例）：4 面 / 5 缝（2 需探针）/ 3 次真机往返 / 3 个待拍决定 · ~2.5–3.5 天
+- 估算（定稿·多实例）：6 面 / 4 缝（1 需探针：构建缓存命中）/ 2 次真机往返 / 0 个待拍决定 · ~5–8h（P0b 另 ~1 天）
+- 关联：`docs/design/mac-apps/browser-host-parity/design.md`（浏览器宿主能力第一刀）
+
+## 1. 要解决什么
+
+给 xhanHelper 的 macOS 客户端做一套**不占用用户电脑**的 UI 测试：
+
+- 测试在后台跑，用户同时刷视频/用别的 App；
+- 不抢前台、不动鼠标键盘；
+- 原生 SwiftUI 控件能点、能断言；CEF 网页走 CDP；
+- 领域动作（开浏览器、切引擎、清数据）用一个小桥，不靠猜菜单；
+- 测试清单/报告沿用离线 HTML；
+- 3–4 个需求并行时，每个 worktree 一个实例，排队跑（不加硬件/云成本）。
+
+## 2. P0a：双工具实测（2026-12-02）
+
+### 环境
+
+- M1 MacBook Air，8GB，macOS 27.2.1；测试对象是 Xcode 构建的 **Debug 实例**（PID 74136，窗口 1379×870），
+  右栏浏览器打开知乎页；本机同时有一个 release 实例，探针用 `--pid` 精确选择 Debug。
+- agent-desktop 1.4.0；Peekaboo 4.9.10（npm 安装；brew 因本机 GitHub 443 不通失败）。
+- 宿主进程已有辅助功能/屏幕录制权限；屏幕保持唤醒，前台一直是 OpenCode。
+
+### 探针
+
+`client/xHelper/scripts/uitest/probe_background.py`（可复跑）。每个工具各点一次引擎切换
+（新开一个目标引擎的 tab），验证状态后按坐标+标题只关掉这颗新 tab，记录前台 App、鼠标位置、
+tab 数、截图、App 进程资源。原 tab 不动。
+
+### 结果
+
+| 项 | agent-desktop | Peekaboo |
+|---|---|---|
+| 读 AX 树 | ✅ 0.8s | ✅ 2.5–4.0s |
+| 后台点引擎按钮 | ✅ `delivered_verified`，compat→cef | ✅ AXPress，compat→cef |
+| 不抢前台 | ✅ OpenCode → OpenCode | ✅ OpenCode → OpenCode（元素点击和菜单都是） |
+| 鼠标 | ✅ 完全没动 | ✅ 完全没动 |
+| 关探针新建的 tab | ✅ 正常窗口内自己关；窄窗/边缘裁切时 Peekaboo 兜底（复测这次自己关成功） | ✅ 自己关掉 |
+| 窗口截图 | ✅ 2972×1832 | ✅（`see --path`，不含 popup） |
+| 打开 `⋯` 菜单 | ❌ `POLICY_DENIED`（headless 安全策略） | ✅ 后台打开（`screencapture -l` 截图里能看到菜单）；前台不变 |
+| 后台键盘（Cmd+W / Escape） | ❌ 需要 `--headed` | ⚠️ 受快照/焦点前置条件限制，不作为主路径 |
+
+App 侧资源（Debug 实例）：约 4–7 个进程，RSS 约 200–350 MB；单轮脚本约 15–25s。
+Peekaboo 的 AX 遍历明显更慢（单次 2.5–4s），在 8GB 机器上不适合高频断言；
+agent-desktop 的 snapshot 0.8s、click 0.6s。
+
+### 结论（P0a）
+
+1. **原生后台点击主用 agent-desktop**：更快、更轻、语义点击 `delivered_verified`，前台/鼠标不动。
+2. **Peekaboo 是兜底，不是主链路**：它能按 AXPress 点中 agent 点不到的“被窗口裁掉的关闭按钮”，
+   也能后台打开 `⋯` 菜单且不抢前台；但遍历慢、截图不含 popup，适合低频兜底。
+3. **菜单能用 Peekaboo 测，但不作为断言主路径**：本轮 `screencapture -l` 证明菜单确实打开、
+   前台仍是 OpenCode；agent 的 `menu/popover` surface 读不到这个 popup（info）。
+   P0b 仍建议用 bridge 的 `state` 做菜单/面板断言，截图只作证据。
+4. **CEF 仍走 CDP + Playwright**：探针不碰网页层；`remote_debugging_port` 留在 P0b。
+5. **WK 不做 DOM 自动化**：未来会移除 WK。
+
+## 3. P0b：落地范围
+
+### 3.1 Debug-only bridge（唯一新增产品代码）
+
+`XHTestBridge`，仅 `#if DEBUG` + 显式 `--test-bridge` 启动时开启：
+
+- 只绑 `127.0.0.1`，token 文件 `0600`，空闲自动退出；
+- 命令：`state` / `open_url` / `open_file` / `clear_data` / `set_engine` / `select_tab` / `resize_window` / `logs` / `quit`；
+- **不做任意 JS eval**，WK 不接；
+- 菜单/对话框的状态用 `state` 读，不用原生工具去点。
+
+### 3.2 CEF 调试端口
+
+`CefBridge.mm` 在 `--test-cdp` 时设置 `remote_debugging_port`，只绑回环。
+Playwright 用 `connect_over_cdp` 附着，必须用 `browser.contexts[0].pages[0]`，
+不能 `new_page()`（会丢登录态/profile）。
+
+### 3.3 原生层
+
+- agent-desktop 作为主原生驱动；Peekaboo 仅在控件被窗口裁切/菜单实验时兜底。
+  不写 AX 层、不做点击合成、不做截图管线。
+- 关键控件补 `.accessibilityIdentifier`（引擎切换、overflow、首页、tab 关闭等），
+  避免依赖「按位置找第二个地球仪」。
+- 登录冷启动、TCC 弹窗留 L4 人工；文件面板（NSOpenPanel）在 focus 锁下自动跑。
+
+### 3.4 断言与报告
+
+- `client/xHelper/scripts/uitest/`：agent-desktop helper + bridge client + Playwright + pytest；
+- 先写 5–8 条：后台开浏览器/切引擎、CEF 导航/点击/清 cookie、`open_file` 打开本地 PDF/HTML、`file:` 拦截、跑测试时前台不变；
+- 报告沿用 `.opencode/html/...` 的离线 HTML（浅/深色、字号、勾选进度）。
+
+## 4. 多实例与并行测试（2026-12-03 定稿）
+
+目标：同一台 8GB M1 上，3–4 个 worktree 的 UI 测试排队跑，用户照常用电脑；不增加硬件/云成本。
+已拍：允许 agent 跑 `xcodebuild`；3–4 个重测试接受排队；菜单/对话框在 focus 锁下自动跑。
+
+### 4.1 构建：每个 worktree 一份可复用构建
+
+问题（实测）：agent 用临时 DerivedData → 每次重跑 Vite/Go、重拷 327MB CEF；SwiftPM 每次解析依赖
+（本机 GitHub 443 不通，`xcodebuild -list` 直接因 `networkimage` 解析失败而退出）。
+
+约定：
+
+1. **DerivedData 不另起**：agent 不传 `-derivedDataPath`、不 `clean`，用 Xcode 默认按工程路径
+   分出来的那份；与用户 ⌘B 共用缓存和 app 路径。首次冷构建躲不掉，之后增量接近 Xcode。
+2. **SwiftPM 共享缓存**：`~/Library/Caches/xhanHelper-uitest/SourcePackages`（从已有 DerivedData
+   复制一次，约 673MB）；构建加 `-disableAutomaticPackageResolution -clonedSourcePackagesDirPath <该目录>`，
+   完全离线。构建串行，不并发写这份缓存。
+3. **后端产物缓存**：`server/dist/xhan-helper`（49MB，内嵌前端）+ `conf/` 按 `server/` + `front-end/`
+   的内容哈希缓存。命中时 `SKIP_BUNDLE_BACKEND=1` 构建，再把缓存的二进制/配置拷进 app 并 ad-hoc 签名；
+   未命中才跑 Vite + Go（需要 `front-end/node_modules`，用主工作区的软链或 `npm ci`）。
+4. **CEF**：共享 `~/Library/Caches/xhanHelper-cef`（已有），装进新 app 只是本地拷贝；wrapper 只编译一次。
+5. **构建锁**：`build` 全局锁串行；agent 构建期间用户不要在同一 worktree ⌘B（同一份 build database 会争锁）。
+
+完成后 `instance.json` 记录：slug、worktree、commit、app 路径、bundle id、端口、数据根、CDP 端口。
+源码/commit 未变直接复用 app。
+
+**实测（本机 8GB M1，2026-12-03）**：新增 worktree 冷 DerivedData **89s**（含 CEF 本地安装）；
+no-op **7s**；改 1 个 Swift 文件 **21–26s**；改 `.mm` **12s**；后端打包 + 重签 **10s**。
+后端二进制拷进 app 会破坏签名，必须重签整个 app（`build_instance.sh` 已做）。
+
+### 4.2 实例隔离：一个 worktree = 一个实例
+
+- **bundle id**：Debug 改为 `xhanx.cn.xHelperMac.dev$(XHAN_BUNDLE_SUFFIX)`，后缀来自 gitignored
+  `Local.xcconfig`（`#include?` 可选 override）；Release 不变。偏好/窗口 frame/LaunchServices 天然隔离。
+- **运行期 slug**：`#if DEBUG` 下从 bundle id 后缀取，`--test-instance <slug>` 可覆盖；Release 忽略。
+- **数据根**：`xhanHelper-dev-<slug>`，端口 `18924 + hash(slug) % 50`（占用则 +1 重试），
+  CEF cache 在 `<dataRoot>/CEF`，CDP 端口同法派生。
+- **Go 后端**：沿用现有「非空才覆盖」风格加 `XHAN_LOCAL_DATA_ROOT`（派生 `xhan_helper.db` + `images/`）/ `XHAN_LOCAL_PORT`；
+  `AssertLocalEnv` 放宽为 `xhanHelper-dev` 或 `xhanHelper-dev-<slug>`（仍要求 image_dir 同根、
+  token 前缀 `dev:`），prod 路径照旧拒绝。
+- **Keychain 不隔离**（service 固定）：测试实例不读用户密钥；浏览器用例不需要后端。
+  需要后端的用例走测试专用 env 注入（P0b 再定）。
+- **App 自己的 Keychain**：测试实例 token / 密钥不读 Keychain（固定测试值 / env 注入），
+  避免换 bundle id 后的 ACL 授权弹窗；正常 dev/prod 路径不变。
+- **CEF 的 Keychain**：CEF OSCrypt 会读用户 Keychain 的「Chromium Safe Storage」，换 bundle id
+  （签名变）后每次弹系统授权框并抢前台。测试实例在 `CefBridge.mm` 的 `MakeMainArgs` 里追加
+  `--use-mock-keychain`（按 `XHAN_UITEST_SLUG` 注入），不再弹。
+- **强制本地后端**：测试实例 `LocalBackendManager.isActive` 恒为 true，绝不连 dev `:8080` / prod。
+- **TCC 不是缝**：辅助功能/屏幕录制权限属于**驱动工具**（agent-desktop/Peekaboo），与目标 App 的
+  bundle id 无关；实例改 bundle id 不需要重新授权。
+- 所有实例都在 Application Support 下、名字带 `-dev`；prod 库（`xhanHelper/`）不在派生范围内。
+
+### 4.3 队列与锁
+
+跨 worktree 的锁放 `~/Library/Caches/xhanHelper-uitest/locks/`，用 Python `filelock`；不写自研调度器。
+
+| 锁 | 粒度 | 规则 |
+|---|---|---|
+| `build` | 全局 | xcodebuild 串行 |
+| `instance:<slug>` | 实例 | 一个 App 同时只跑一套用例 |
+| `focus` | 全局 | 菜单/对话框/文件面板/`--foreground` 串行；进入前记前台 App，退出后还回去 |
+| `mouse` | 全局 | 只给拖拽/hover；Peekaboo 与 agent-desktop 混用时必须持有 |
+
+- 并发上限 `max_parallel=2`（8GB 实测值），用 N 个锁文件实现计数信号量；内存低于阈值时不再取任务。
+- agent-desktop 自带跨进程 interaction lock，原生点击本身会串行；并行收益主要在 CDP/等待/断言。
+  Peekaboo 不共享该锁，只能兜底。
+- 3–4 个重测试全部排队；顺序：后台用例先跑，focus 用例集中串行跑。
+- 启动：`open -n -a <worktree 的 .app> --args --test-instance <slug>`；探针用 `--pid`，
+  agent 用 `--session <slug>`，Playwright 按 CDP 端口附着。
+- 实现：`client/xHelper/scripts/uitest/locks.py`（stdlib `fcntl`，无第三方依赖；
+  `run <name> -- cmd` / `sem <n> -- cmd` / `self-test`）。
+
+### 4.4 测试代码库形态与 adapter 协议
+
+先放仓库内（`client/xHelper/scripts/uitest/` 驱动 + `tests/` 用例）；第二个 App 出现前不抽独立包。
+
+```
+uitest/
+├── protocol/          # 版本化 JSON 契约 + capabilities
+├── drivers/           # native（agent-desktop 主/Peekaboo 兜底）、web_cdp、bridge
+├── locks.py           # build/instance/focus/mouse + 计数信号量
+├── assertions.py
+└── report.py          # 离线 HTML 报告
+tests/xhan_helper/     # 本 App 的用例
+```
+
+App 只需要遵守很小的 adapter 契约，不需要实现点击/截图/AX 遍历：
+
+1. **Debug-only bridge**：`state` / `open_url` / `open_file` / `clear_data` / `set_engine` /
+   `select_tab` / `logs` / `quit`；`/capabilities` 返回协议版本与命令列表；
+2. **稳定标识**：关键控件有 `.accessibilityIdentifier`，tab/面板有稳定 id；
+3. **测试模式开关**：CEF 开 `remote_debugging_port`；bridge 只绑 `127.0.0.1` + token。
+
+原则：
+
+- 协议只表达**领域意图 + 状态**（`set_engine("compat")`、`select_tab(id)`），不表达坐标；
+- 能力分级：零适配 App 仍可用原生 AX + CDP 测；接了 adapter 才有领域命令与可靠 tab 身份；
+- 传输用现成的：CDP 走 Playwright，原生走 agent-desktop JSON，adapter 走 HTTP/JSON（或 MCP）；
+- 安全：Debug-only、回环、token 0600、无任意 JS eval、无 shell、不写 prod 库；
+- 出现第二个 App 再抽独立包/仓库，并对齐 W3C WebDriver / MCP 的形态，不另造标准。
+
+## 5. 安全边界
+
+- bridge 默认关闭；只在本机回环；token 不进日志/报告；
+- 测试只碰 dev 沙盒数据（`xhanHelper-dev*` 实例根）；不写 prod 库；
+- 不改用户站点偏好（P0a 探针已做快照/恢复；P0b 的 `set_engine` 由 bridge 自己管）；
+- 不启动/杀死用户的 App；不弹系统权限对话框。
+
+## 6. 未验 / 风险
+
+- Peekaboo 首轮「click 成功但没执行」已定位到脚本自身的状态解析 bug（兼容 help 含「主引擎」），
+  修复后需复跑确认；在复跑前不采用它做主链路。
+- Peekaboo 菜单是否必然抢前台，仍待一次「用户完全不动电脑」的复核；即使不抢，
+  它的速度也不适合高频断言。
+- agent-desktop 是 computer-use 工具而非测试框架，行为可能随版本变；锁版本并保留
+  headed 兜底。
+- 8GB 机器上不要同时开 Xcode + 多条重负载测试线；`max_parallel=2` 是实测上限，不是保守值。
+- 构建缓存依赖内容哈希：`bundle-backend.sh` 不声明输入依赖（`alwaysOutOfDate`），
+  缓存 key 必须覆盖 `server/` + `front-end/`（排除 `node_modules`/`dist`/`data`/`logs`），
+  否则会复用过期后端。
+- 多 worktree 的 `Local.xcconfig` 是 gitignored 的本机文件：新 worktree 首次构建前必须生成，
+  否则 bundle id 退回默认值（多个实例会共享偏好）。
+- Keychain ACL 与 bundle id 绑定：测试实例若读用户密钥可能弹授权；浏览器用例不触发，
+  需要后端的用例 P0b 再定注入方式。
+- `open -g` 启动的 SwiftUI App 不建窗口；测试必须正常 `open` 再还原前台（`build_instance.sh`
+  已做，用户会看到一次前台闪烁）。
+- CEF 面板刚打开后 agent-desktop 的全局窗口清单可能短暂 `TIMEOUT`
+  （`global_window_inventory_unstable`），等 2–3s 重试一次。
+- 实例端口是「hash 槽位 + 首次空闲」：上一个实例没退净时会顺延，`instance.json` 的 port
+  以启动后从后端进程回填的值为准。
+
+## 7. 后续变更
+
+- 2026-12-02：P0a 完成，原生驱动从「Peekaboo 主」改为「agent-desktop 主」；Peekaboo 仅保留
+  菜单实验入口（`--include-menu`）。影响文件：`client/xHelper/scripts/uitest/probe_background.py`、
+  本文件。
+- 2026-12-02：探针修掉状态解析 bug（兼容模式 help 也含「主引擎（Chromium）」，必须按
+  「当前：」后的前缀判断），并把「点一次 + 关掉新 tab」作为单轮生命周期。
+- 2026-12-03：在 Debug 实例（1379×870）复跑，两个工具都 PASS；agent 在窗口边缘点不到被裁的
+  关闭按钮，改用 Peekaboo 兜底收尾；Peekaboo 后台打开 `⋯` 菜单且前台不变（`screencapture -l`
+  截图证据）。最终结论：agent 主、Peekaboo 兜底；菜单断言仍留给 P0b bridge。
+- 2026-12-03（无人干扰复测）：Peekaboo 与 agent-desktop 均 **PASS 无警告**——前台 OpenCode
+  与鼠标坐标完全不变、tab 1→1、偏好恢复；菜单 PASS（agent `POLICY_DENIED`，Peekaboo 后台
+  打开，前台不变）。agent 这次自己关掉了新 tab，说明上次是窄窗/边缘裁切导致，兜底仍保留。
+  最终报告：`.opencode/html/uitest-probe/20261203-075716/report.html`。
+- 2026-12-03（多实例定稿）：允许 agent 跑 xcodebuild；每 worktree 一份固定 DerivedData +
+  共享 SwiftPM 缓存 + 后端产物缓存；每 worktree 唯一 bundle id 后缀 + `--test-instance`
+  派生数据根/端口/CEF/CDP；`max_parallel=2` + build/instance/focus/mouse 锁；菜单/对话框在
+  focus 锁下自动跑。P0a.5 实施中，P0b 未开工。
+- 2026-12-03（P0a.5 验证）：`build_instance.sh` + `locks.py` 落地。实测冷 DerivedData 89s、
+  no-op 7s、改 Swift 21–26s、改 `.mm` 12s、后端打包 10s。实例验证通过：bundle id
+  `xhanx.cn.xHelperMac.dev.uitest-probe`、数据根 `xhanHelper-dev-uitest-probe`、后端端口
+  18946、偏好域独立、前台/鼠标在后台点击时不变。新增 `--use-mock-keychain` 解决 CEF
+  「Chromium Safe Storage」授权弹窗；测试实例 token/密钥不走 Keychain、强制本地后端。
+  影响文件：`build_instance.sh`、`locks.py`、`Local.xcconfig`、`TestInstance.swift`、
+  `LocalPaths.swift`、`CefBridge.mm`、`App.swift`、`LocalBackend*`、`LocalSecretsStore.swift`、
+  `LocalAuthService.swift`、`ToolsDataRoot.swift`、`LocalToolResultStore.swift`、
+  `server/internal/config/config.go`、`server/internal/appinit/router.go`。

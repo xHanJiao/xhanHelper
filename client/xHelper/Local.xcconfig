@@ -1,0 +1,8 @@
+// 每 worktree 的本机 UI 测试实例后缀（只有 target 的 Debug 配置挂本文件，Release 不受影响）。
+// 留空 = 默认 Debug bundle id；Local.override.xcconfig（gitignored）里设 `.<slug>` 后，
+// Debug 构建 = xhanx.cn.xHelperMac.dev.<slug>，偏好/窗口 frame 天然隔离。
+// 见 docs/design/mac-apps/browser-uitest-harness/design.md 第 4.2 节。
+XHAN_BUNDLE_SUFFIX =
+
+// 本机覆盖（可选；仓库里不存在）
+#include? "Local.override.xcconfig"

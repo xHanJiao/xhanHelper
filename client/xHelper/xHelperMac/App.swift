@@ -674,6 +674,7 @@ enum xhanHelperLauncher {
     /// 不能用 `@main` 直接挂在 App 上：CEF 的子进程分支必须赶在 NSApplication 起来之前跑。
     /// （macOS 上子进程由 Helper.app 承担，这条是兜底；`swiftc -typecheck` 覆盖不到本文件，只能真机验）
     static func main() {
+        TestInstance.bootstrapIfNeeded()
         _ = XHCefRuntime.executeSubprocessIfNeeded()
         xhanHelperMacApp.main()
     }

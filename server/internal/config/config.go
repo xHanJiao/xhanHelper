@@ -761,6 +761,28 @@ func resolveEnvVars(cfg *Config) {
 	cfg.Voice.APIKey = os.ExpandEnv(cfg.Voice.APIKey)
 	applyLLMEnvOverrides(cfg)
 	applyBackupEnvOverrides(cfg)
+	applyLocalInstanceOverrides(cfg)
+}
+
+// applyLocalInstanceOverrides 把一个本地实例指到独立数据根/端口（多 worktree 并行 UI 测试）。
+// 只对 sqlite 本地库生效；非空才覆盖，prod/MySQL 与手工启动不受影响。
+// 数据根落到 <root>/xhan_helper.db + <root>/images，与 config.local.dev.yaml 同构。
+func applyLocalInstanceOverrides(cfg *Config) {
+	if cfg.DB.Driver != "sqlite" {
+		return
+	}
+	if root := os.Getenv("XHAN_LOCAL_DATA_ROOT"); root != "" {
+		cfg.DB.Database = filepath.Join(root, "xhan_helper.db")
+		cfg.Storage.ImageDir = filepath.Join(root, "images")
+	}
+	if v := os.Getenv("XHAN_LOCAL_PORT"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 || n > 65535 {
+			log.Printf("[config] XHAN_LOCAL_PORT 非法（%q），沿用默认端口 %d", v, cfg.Server.Port)
+			return
+		}
+		cfg.Server.Port = n
+	}
 }
 
 // applyBackupEnvOverrides 应用 Swift 设置页传入的备份配置。

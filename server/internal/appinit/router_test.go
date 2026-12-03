@@ -153,6 +153,13 @@ func TestAssertLocalEnv(t *testing.T) {
 	if err := AssertLocalEnv(prodCfg(t)); err != nil {
 		t.Fatalf("prod 配套配置应通过：%v", err)
 	}
+	// dev 实例根（多 worktree 并行测试）：xhanHelper-dev-<slug>
+	instCfg := localCfg(t)
+	instCfg.DB.Database = "/tmp/xhanHelper-dev-uitest-probe/xhan_helper.db"
+	instCfg.Storage.ImageDir = "/tmp/xhanHelper-dev-uitest-probe/images"
+	if err := AssertLocalEnv(instCfg); err != nil {
+		t.Fatalf("dev 实例根应通过：%v", err)
+	}
 	// 非本地模式：完全不检查（也不要求 APP_ENV）
 	if err := AssertLocalEnv(&config.Config{}); err != nil {
 		t.Fatalf("非本地模式不该检查：%v", err)

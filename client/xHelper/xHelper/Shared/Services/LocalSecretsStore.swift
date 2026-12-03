@@ -16,6 +16,18 @@ enum LocalSecretsStore {
     private static var envSuffix: String { LocalPaths.isDev ? "_dev" : "_prod" }
 
     static func load() -> LocalSecrets {
+        #if DEBUG
+        // 测试实例不走 Keychain（换 bundle id 会弹 ACL 授权）：用测试专用 env，缺省占位值。
+        if LocalPaths.instanceSlug != nil {
+            let env = ProcessInfo.processInfo.environment
+            return LocalSecrets(
+                llmKey: env["XHAN_UITEST_LLM_KEY"] ?? "test-llm-key",
+                embeddingKey: env["XHAN_UITEST_EMBEDDING_KEY"] ?? "test-embedding-key",
+                llmModel: "",
+                llmBaseURL: ""
+            )
+        }
+        #endif
         let defaults = UserDefaults.standard
         return LocalSecrets(
             llmKey: loadKey(LocalKeychain.llmKeyAccount, legacy: .legacyLLMKey),

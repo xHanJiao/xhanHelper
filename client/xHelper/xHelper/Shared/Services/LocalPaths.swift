@@ -29,20 +29,49 @@ enum LocalPaths {
     static var confFileName: String { isDev ? "config.local.dev.yaml" : "config.local.yaml" }
 
     /// 本地后端端口。
-    static var backendPort: Int { isDev ? 18924 : 18923 }
+    static var backendPort: Int { instanceInt("XHAN_UITEST_BACKEND_PORT") ?? (isDev ? 18924 : 18923) }
+
+    /// CEF CDP 端口（P0b 用；仅实例模式）。
+    static var cdpPort: Int? { instanceInt("XHAN_UITEST_CDP_PORT") }
+
+    /// UI 测试实例（仅 Debug；入口 `TestInstance.bootstrapIfNeeded()` 写进环境）。
+    static var instanceSlug: String? {
+        guard isDev,
+              let v = ProcessInfo.processInfo.environment["XHAN_UITEST_SLUG"],
+              !v.isEmpty else { return nil }
+        return v
+    }
+
+    private static var instanceDataRootName: String? {
+        guard isDev,
+              let v = ProcessInfo.processInfo.environment["XHAN_UITEST_DATA_ROOT_NAME"],
+              !v.isEmpty else { return nil }
+        return v
+    }
+
+    private static func instanceInt(_ key: String) -> Int? {
+        guard isDev,
+              let raw = ProcessInfo.processInfo.environment[key],
+              let n = Int(raw), n > 0 else { return nil }
+        return n
+    }
 
     /// 两个环境的数据根目录名（单一来源；「禁止再写字面量 `xhanHelper`」）。
     static let devDataRootName = "xhanHelper-dev"
     static let prodDataRootName = "xhanHelper"
 
     /// 数据根目录名（`~/Library/Application Support/<name>/`）。
-    static var dataRootName: String { isDev ? devDataRootName : prodDataRootName }
+    static var dataRootName: String {
+        instanceDataRootName ?? (isDev ? devDataRootName : prodDataRootName)
+    }
 
     /// 所有环境的数据根名（护栏用：如「备份位置不得选进任一环境数据根」）。
-    static var allDataRootNames: [String] { [devDataRootName, prodDataRootName] }
+    static var allDataRootNames: [String] {
+        [devDataRootName, prodDataRootName] + (instanceDataRootName.map { [$0] } ?? [])
+    }
 
     /// 日志目录名（`~/Library/Logs/<name>/`）。
-    static var logRootName: String { isDev ? "xhanHelper-dev" : "xhanHelper" }
+    static var logRootName: String { instanceDataRootName ?? (isDev ? "xhanHelper-dev" : "xhanHelper") }
 
     private static var appSupportDir: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -77,14 +106,16 @@ enum LocalPaths {
         return caches.appendingPathComponent("com.xhan.xhanHelper", isDirectory: true)
     }
 
-    /// Swift 侧 app 日志目录（Caches 下；dev/prod 分开，免得两个 app 的日志混在一起）。
+    /// Swift 侧 app 日志目录（Caches 下；dev/prod/实例分开，免得多个 app 的日志混在一起）。
     static var appLogDir: URL {
-        appCachesRoot.appendingPathComponent("logs\(isDev ? "-dev" : "")")
+        let suffix = instanceSlug.map { "-\($0)" } ?? (isDev ? "-dev" : "")
+        return appCachesRoot.appendingPathComponent("logs\(suffix)")
     }
 
-    /// 灵阅正文缓存目录（`ArtifactHTMLCache`；Caches 下，dev/prod 分开）。
+    /// 灵阅正文缓存目录（`ArtifactHTMLCache`；Caches 下，dev/prod/实例分开）。
     static var artifactsCacheDir: URL {
-        appCachesRoot.appendingPathComponent(isDev ? "artifacts-dev" : "artifacts", isDirectory: true)
+        let suffix = instanceSlug.map { "-\($0)" } ?? (isDev ? "-dev" : "")
+        return appCachesRoot.appendingPathComponent("artifacts\(suffix)", isDirectory: true)
     }
 
     /// 给 app 级配置 key 加环境后缀：dev/prod 共用同一 bundle id 的 UserDefaults 域，

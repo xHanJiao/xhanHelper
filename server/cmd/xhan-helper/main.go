@@ -44,6 +44,11 @@ func main() {
 		fmt.Println("config ok")
 		return
 	}
+	// 本地环境四者配套（local_env / APP_ENV / 数据根 / token 前缀）必须在碰 DB 之前校验：
+	// XHAN_LOCAL_DATA_ROOT 可把库指到任意根，配错时不能先建库/AutoMigrate 再报错。
+	if err := appinit.AssertLocalEnv(cfg); err != nil {
+		log.Fatalf("[local] %v", err)
+	}
 	if *activityStatus || *activityRecompute {
 		runActivityMaintenance(cfg, *activityStatus)
 		return

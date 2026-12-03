@@ -10,9 +10,12 @@ import Foundation
 nonisolated enum ToolsDataRoot {
     static var name: String {
         #if DEBUG
-        "xhanHelper-dev"
+        if let v = ProcessInfo.processInfo.environment["XHAN_UITEST_DATA_ROOT_NAME"], !v.isEmpty {
+            return v
+        }
+        return "xhanHelper-dev"
         #else
-        "xhanHelper"
+        return "xhanHelper"
         #endif
     }
 }

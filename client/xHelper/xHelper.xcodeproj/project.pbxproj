@@ -19,6 +19,7 @@
 /* Begin PBXFileReference section */
 		BB0A7E612FA4138E007BD7D6 /* xHelper-test.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "xHelper-test.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		BB0A7E982FA41490007BD7D6 /* xhanHelper.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = xhanHelper.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		BB0A7EC12FA41493007BD7D6 /* Local.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Local.xcconfig; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -70,6 +71,7 @@
 				BB0A7E632FA4138E007BD7D6 /* xHelper */,
 				BB0A7E992FA41490007BD7D6 /* xHelperMac */,
 				89958FB3148D44E69FA2AC09 /* xHelper/Shared */,
+				BB0A7EC12FA41493007BD7D6 /* Local.xcconfig */,
 				BB79377B2FA5ECE90062C582 /* Frameworks */,
 				BB0A7E622FA4138E007BD7D6 /* Products */,
 			);
@@ -494,6 +496,7 @@
 		};
 		BB0A7EA12FA41493007BD7D6 /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = BB0A7EC12FA41493007BD7D6 /* Local.xcconfig */;
 			buildSettings = {
 				ARCHS = arm64;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
@@ -535,7 +538,7 @@
 					"$(inherited)",
 					"-lcef_dll_wrapper",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = xhanx.cn.xHelperMac.dev;
+				PRODUCT_BUNDLE_IDENTIFIER = "xhanx.cn.xHelperMac.dev$(XHAN_BUNDLE_SUFFIX)";
 				PRODUCT_NAME = xhanHelper;
 				REGISTER_APP_GROUPS = YES;
 				SDKROOT = macosx;

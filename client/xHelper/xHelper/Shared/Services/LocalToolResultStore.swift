@@ -25,9 +25,12 @@ actor LocalToolResultStore {
     /// app 启动时 `LocalBackendManager` 会校验三者一致（不符 `fatalError`）。
     static var dataRootName: String {
         #if DEBUG
-        "xhanHelper-dev"
+        if let v = ProcessInfo.processInfo.environment["XHAN_UITEST_DATA_ROOT_NAME"], !v.isEmpty {
+            return v
+        }
+        return "xhanHelper-dev"
         #else
-        "xhanHelper"
+        return "xhanHelper"
         #endif
     }
 

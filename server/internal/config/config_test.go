@@ -247,6 +247,45 @@ func TestActivityWatermarkMode(t *testing.T) {
 	}
 }
 
+// 本地实例覆盖：只对 sqlite 生效，且非空才覆盖（多 worktree 并行 UI 测试）。
+func TestApplyLocalInstanceOverrides(t *testing.T) {
+	t.Setenv("XHAN_LOCAL_DATA_ROOT", "/tmp/xhanHelper-dev-uitest-probe")
+	t.Setenv("XHAN_LOCAL_PORT", "18977")
+
+	cfg := Config{}
+	cfg.DB.Driver = "sqlite"
+	cfg.Server.Port = 18924
+	applyLocalInstanceOverrides(&cfg)
+	if cfg.DB.Database != "/tmp/xhanHelper-dev-uitest-probe/xhan_helper.db" {
+		t.Errorf("db path = %q", cfg.DB.Database)
+	}
+	if cfg.Storage.ImageDir != "/tmp/xhanHelper-dev-uitest-probe/images" {
+		t.Errorf("image dir = %q", cfg.Storage.ImageDir)
+	}
+	if cfg.Server.Port != 18977 {
+		t.Errorf("port = %d", cfg.Server.Port)
+	}
+
+	// MySQL 的 db.host 不能被本地数据根改写
+	my := Config{}
+	my.DB.Driver = "mysql"
+	my.Server.Port = 3306
+	applyLocalInstanceOverrides(&my)
+	if my.DB.Database != "" || my.Storage.ImageDir != "" || my.Server.Port != 3306 {
+		t.Errorf("mysql 不应被本地实例覆盖：%+v", my)
+	}
+
+	// 非法端口只记日志，沿用默认
+	t.Setenv("XHAN_LOCAL_PORT", "not-a-port")
+	bad := Config{}
+	bad.DB.Driver = "sqlite"
+	bad.Server.Port = 18924
+	applyLocalInstanceOverrides(&bad)
+	if bad.Server.Port != 18924 {
+		t.Errorf("非法端口应沿用默认，got %d", bad.Server.Port)
+	}
+}
+
 // 抽取段温度用 != nil 判据覆盖：0（贪心）是合法取值，不能被当成「没写」。
 func TestMerge_MemoryExtractTemperature(t *testing.T) {
 	zero, hot := 0.0, 0.7

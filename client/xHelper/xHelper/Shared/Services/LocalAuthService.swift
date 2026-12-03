@@ -53,6 +53,12 @@ final class LocalAuthService {
     /// - 没有 / 前缀不对（旧格式或串了环境）→ 生成新的并写入；写失败必须报出，
     ///   否则后端拿不到 token、UI 又毫无反应。
     func loadOrCreateToken() -> TokenOutcome {
+        #if DEBUG
+        // 测试实例不碰钥匙串：换 bundle id 会触发 ACL 授权弹窗，且 token 只需 dev: 前缀。
+        if let slug = LocalPaths.instanceSlug {
+            return .ok("dev:uitest-\(slug)")
+        }
+        #endif
         let wantPrefix = LocalPaths.env + ":"
         switch LocalKeychain.read(LocalKeychain.tokenAccount) {
         case .found(let t) where t.hasPrefix(wantPrefix):

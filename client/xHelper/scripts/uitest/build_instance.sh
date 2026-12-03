@@ -1,0 +1,214 @@
+#!/bin/bash
+# 构建 / 启动一个测试实例（一个 worktree = 一个实例）。
+#
+#   scripts/uitest/build_instance.sh <slug> [--launch] [--force-backend]
+#
+# 做的事（见 docs/design/mac-apps/browser-uitest-harness/design.md 第 4 节）：
+#   1. 写 client/xHelper/Local.override.xcconfig（bundle id 后缀 .<slug>，gitignored）
+#   2. 共享 SwiftPM 缓存（首次从已有 DerivedData 复制）
+#   3. xcodebuild（固定 DerivedData、不 clean、SKIP_BUNDLE_BACKEND）
+#   4. 后端产物缺失/过期时才跑 bundle-backend.sh，然后重签 app
+#   5. 写 .opencode/uitest/instances/<slug>.json
+#   6. --launch：后台启动（不抢前台），恢复原前台 App
+set -euo pipefail
+
+SLUG=""
+LAUNCH=0
+FORCE_BACKEND=0
+for arg in "$@"; do
+  case "$arg" in
+    --launch) LAUNCH=1 ;;
+    --force-backend) FORCE_BACKEND=1 ;;
+    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+    -*) echo "error: 未知参数 $arg" >&2; exit 2 ;;
+    *)
+      [ -z "$SLUG" ] || { echo "error: 只能给一个 slug" >&2; exit 2; }
+      SLUG="$arg"
+      ;;
+  esac
+done
+[ -n "$SLUG" ] || { echo "usage: $0 <slug> [--launch] [--force-backend]" >&2; exit 2; }
+[[ "$SLUG" =~ ^[a-z0-9][a-z0-9-]{0,19}$ ]] || {
+  echo "error: slug 只允许小写字母/数字/连字符，最长 20：$SLUG" >&2
+  exit 2
+}
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
+CACHE="${XHAN_UITEST_CACHE:-$HOME/Library/Caches/xhanHelper-uitest}"
+SPM="$CACHE/SourcePackages"
+LOCKS="$SCRIPT_DIR/locks.py"
+mkdir -p "$CACHE"
+
+# 全局构建锁（xcodebuild 串行；同一份 build database 不支持并发写）
+if [ "${XHAN_BUILD_LOCKED:-0}" != "1" ]; then
+  exec python3 "$LOCKS" run build -- env XHAN_BUILD_LOCKED=1 "$0" "$@"
+fi
+
+# 1. 实例 xcconfig（本机文件；整个文件由脚本管理）
+OVERRIDE="$ROOT/client/xHelper/Local.override.xcconfig"
+printf '// 本机文件（gitignored）：这个 worktree 的测试实例。\nXHAN_BUNDLE_SUFFIX = .%s\n' "$SLUG" > "$OVERRIDE"
+
+# 2. SwiftPM 共享缓存
+if [ ! -d "$SPM/checkouts" ]; then
+  SRC=""
+  for d in "$HOME"/Library/Developer/Xcode/DerivedData/xHelper-*/SourcePackages; do
+    if [ -d "$d/checkouts" ]; then SRC="$d"; break; fi
+  done
+  [ -n "$SRC" ] || {
+    echo "error: 找不到可复用的 SourcePackages；先用 Xcode 构建一次，或手工准备 $SPM" >&2
+    exit 3
+  }
+  echo "==> 首次复制 SwiftPM 缓存：$SRC → $SPM"
+  cp -R "$SRC" "$SPM"
+fi
+
+XCODE=(xcodebuild -project "$ROOT/client/xHelper/xHelper.xcodeproj" -scheme xHelperMac
+  -configuration Debug -destination 'platform=macOS,arch=arm64'
+  -disableAutomaticPackageResolution -clonedSourcePackagesDirPath "$SPM")
+
+# 3. 构建
+START=$(date +%s)
+"${XCODE[@]}" -quiet SKIP_BUNDLE_BACKEND=1 build
+echo "==> 构建完成：$(( $(date +%s) - START ))s"
+
+SETTINGS=$("${XCODE[@]}" -showBuildSettings 2>/dev/null)
+APP_DIR=$(printf '%s\n' "$SETTINGS" | sed -n 's/^ *TARGET_BUILD_DIR = //p' | head -1)
+APP_NAME=$(printf '%s\n' "$SETTINGS" | sed -n 's/^ *WRAPPER_NAME = //p' | head -1)
+APP="$APP_DIR/$APP_NAME"
+[ -x "$APP/Contents/MacOS/xhanHelper" ] || { echo "error: 找不到构建产物：$APP" >&2; exit 4; }
+EXPECTED_ID="xhanx.cn.xHelperMac.dev.$SLUG"
+GOT_ID=$(plutil -extract CFBundleIdentifier raw "$APP/Contents/Info.plist" 2>/dev/null || true)
+[ "$GOT_ID" = "$EXPECTED_ID" ] || {
+  echo "error: 产物 bundle id 是 $GOT_ID，期望 $EXPECTED_ID（xcconfig 未生效或产物陈旧）" >&2
+  exit 6
+}
+BIN="$APP/Contents/Resources/xhan-helper"
+
+# 4. 后端：缺失或过期才重打（bundle-backend.sh 自己的 stamp 也可能跳过）
+STALE=1
+if [ -f "$BIN" ] && [ "$FORCE_BACKEND" != "1" ]; then
+  CHANGED=$(find "$ROOT/server" "$ROOT/front-end" \
+    \( -type d \( -name node_modules -o -name dist -o -name logs -o -name data \) -prune \) -o \
+    -type f -newer "$BIN" -print -quit 2>/dev/null || true)
+  [ -z "$CHANGED" ] && STALE=0
+fi
+if [ "$STALE" = "1" ]; then
+  [ -d "$ROOT/front-end/node_modules" ] || {
+    echo "error: 后端产物缺失/过期，但没有 $ROOT/front-end/node_modules" >&2
+    echo "       先：ln -s <主工作区>/front-end/node_modules $ROOT/front-end/node_modules" >&2
+    echo "       或：cd $ROOT/front-end && npm ci" >&2
+    exit 5
+  }
+  IDENTITY=$(security find-identity -v -p codesigning | awk -F'"' '/Apple Development/ {print $2; exit}')
+  STAMP_DIR="$CACHE/stamps/$(basename "$ROOT")"
+  START=$(date +%s)
+  SRCROOT="$ROOT/client/xHelper" CONFIGURATION=Debug \
+    TARGET_BUILD_DIR="$(dirname "$APP")" \
+    UNLOCALIZED_RESOURCES_FOLDER_PATH="$(basename "$APP")/Contents/Resources" \
+    EXPANDED_CODE_SIGN_IDENTITY="$IDENTITY" \
+    DERIVED_FILE_DIR="$STAMP_DIR" \
+    FORCE_BUNDLE_BACKEND=1 \
+    "$ROOT/client/xHelper/scripts/bundle-backend.sh"
+  codesign --force --sign "${IDENTITY:--}" "$APP"
+  echo "==> 后端打包 + 重签：$(( $(date +%s) - START ))s"
+fi
+
+# 5. 实例清单
+python3 - "$ROOT" "$SLUG" "$APP" "$CACHE" <<'PY'
+import json, os, subprocess, sys, time
+from pathlib import Path
+
+root, slug, app, cache = sys.argv[1:5]
+def fnv(s):
+    h = 2166136261
+    for b in s.encode():
+        h ^= b
+        h = (h * 16777619) & 0xFFFFFFFF
+    return h
+commit = subprocess.run(["git", "-C", root, "rev-parse", "--short", "HEAD"],
+                        capture_output=True, text=True).stdout.strip()
+meta = {
+    "slug": slug,
+    "worktree": root,
+    "commit": commit,
+    "app": app,
+    "bundle_id": f"xhanx.cn.xHelperMac.dev.{slug}",
+    "data_root": os.path.expanduser(f"~/Library/Application Support/xhanHelper-dev-{slug}"),
+    "port": 18924 + fnv(slug) % 50,
+    "cdp_port": 19024 + fnv(slug) % 50,
+    "built_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+}
+out = Path(root) / ".opencode/uitest/instances" / f"{slug}.json"
+out.parent.mkdir(parents=True, exist_ok=True)
+out.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n")
+print(f"==> 实例清单：{out}")
+print(f"    {meta['bundle_id']}  port={meta['port']}  cdp={meta['cdp_port']}")
+PY
+
+# 6. 启动（open 会抢一次前台，随后恢复）
+if [ "$LAUNCH" = "1" ]; then
+  # 同一 slug 只允许一个实例：先停掉旧的（连同它的后端子进程），避免双开抢端口/DB。
+  OLD_PIDS=$(pgrep -f "$APP/Contents/MacOS/xhanHelper --test-instance $SLUG" || true)
+  for p in $OLD_PIDS; do
+    for c in $(pgrep -P "$p" -f "$APP/Contents/Resources/xhan-helper" || true); do
+      kill "$c" 2>/dev/null || true
+    done
+    kill "$p" 2>/dev/null || true
+  done
+  [ -n "$OLD_PIDS" ] && { echo "==> 停掉同 slug 旧实例：$OLD_PIDS"; sleep 2; }
+  # 父进程已死的后端会占着端口/DB：只清孤儿（ppid=1），不碰正在运行的普通 dev app。
+  for bp in $(pgrep -f "$APP/Contents/Resources/xhan-helper" || true); do
+    ppid=$(ps -o ppid= -p "$bp" 2>/dev/null | tr -d ' ')
+    [ "$ppid" = "1" ] && kill "$bp" 2>/dev/null || true
+  done
+
+  FRONT_BID=$(lsappinfo info -only bundleID "$(lsappinfo front)" 2>/dev/null | awk -F'"' '/bundleID=/{print $2; exit}')
+  open -n -a "$APP" --args --test-instance "$SLUG"
+  sleep 4
+  # 新实例窗口创建后还会再 activate 一次：多试几轮，直到前台回到原 App。
+  for _ in 1 2 3 4; do
+    [ -n "${FRONT_BID:-}" ] && open -b "$FRONT_BID" 2>/dev/null || true
+    sleep 1
+    CUR_BID=$(lsappinfo info -only bundleID "$(lsappinfo front)" 2>/dev/null | awk -F'"' '/bundleID=/{print $2; exit}')
+    [ "$CUR_BID" = "${FRONT_BID:-}" ] && break
+  done
+  # 重签后的首次启动可能 >8s 才出现进程；等它出现再抓 pid
+  PID=""
+  for _ in $(seq 1 20); do
+    PID=$(pgrep -n -f "$APP/Contents/MacOS/xhanHelper --test-instance $SLUG" || true)
+    [ -n "$PID" ] && break
+    sleep 1
+  done
+  BPID=""
+  PORT=""
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    # 只认这个 App 实例的直接子进程，避免同路径旧实例/用户 ⌘B 起的普通 dev app 串味
+    if [ -n "${PID:-}" ]; then
+      BPID=$(pgrep -n -P "$PID" -f "$APP/Contents/Resources/xhan-helper" || true)
+    fi
+    if [ -n "$BPID" ]; then
+      PORT=$(lsof -nP -a -p "$BPID" -iTCP -sTCP:LISTEN 2>/dev/null \
+        | sed -n 's/.*127\.0\.0\.1:\([0-9][0-9]*\).*/\1/p' | head -1)
+      [ -n "$PORT" ] && break
+    fi
+    sleep 1
+  done
+  echo "==> 已启动：pid=${PID:-?} backend=${BPID:-?} port=${PORT:-?}"
+  if [ -n "${PID:-}" ]; then
+    agent-desktop list-windows --app xhanHelper 2>/dev/null \
+      | jq -c --argjson pid "$PID" '.data[] | select(.pid==$pid) | {id,bounds}' || true
+  fi
+  # 端口可能因上一个实例未退净而顺延，回填实际值
+  python3 - "$ROOT" "$SLUG" "${PID:-}" "${BPID:-}" "${PORT:-}" <<'PY'
+import json, sys
+from pathlib import Path
+root, slug, pid, bpid, port = sys.argv[1:6]
+p = Path(root) / ".opencode/uitest/instances" / f"{slug}.json"
+meta = json.loads(p.read_text())
+if pid: meta["pid"] = int(pid)
+if bpid: meta["backend_pid"] = int(bpid)
+if port: meta["port"] = int(port)
+p.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n")
+PY
+fi

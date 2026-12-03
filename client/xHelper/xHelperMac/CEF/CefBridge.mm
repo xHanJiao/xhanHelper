@@ -49,7 +49,14 @@ static std::vector<std::string> g_arg_store;
 static std::vector<char *> g_arg_ptrs;
 
 static CefMainArgs MakeMainArgs() {
-  NSArray<NSString *> *args = NSProcessInfo.processInfo.arguments;
+  NSMutableArray<NSString *> *args = [NSProcessInfo.processInfo.arguments mutableCopy];
+#if DEBUG
+  // 测试实例（多 worktree）：CEF 的 OSCrypt 会读用户 Keychain 的 Chromium Safe Storage；
+  // 换 bundle id 后签名变了，每次都弹系统授权框（安全代理抢前台）。测试实例用 mock keychain。
+  if (getenv("XHAN_UITEST_SLUG") != nullptr) {
+    [args addObject:@"--use-mock-keychain"];
+  }
+#endif
   g_arg_store.clear();
   g_arg_ptrs.clear();
   g_arg_store.reserve(args.count);

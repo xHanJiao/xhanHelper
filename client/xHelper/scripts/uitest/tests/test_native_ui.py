@@ -1,0 +1,201 @@
+"""macOS 原生 UI 用例（agent-desktop 主、Peekaboo 兜底）。
+
+后台点击用例断言前台 App / 鼠标不变；菜单、确认框、文件面板在 focus 锁下串行，
+结束后把前台还给原 App。只在测试实例上跑（bundle id / 数据根都带 slug）。
+"""
+
+import json
+import os
+import shutil
+from pathlib import Path
+
+import pytest
+
+from bridge_client import wait_for, wait_tab_loaded
+from native import NativeDriver, tools_available
+
+SLUG = os.environ.get("XHAN_UITEST_SLUG", "uitest-probe")
+ROOT = Path(__file__).resolve().parents[5]
+INSTANCE = ROOT / ".opencode/uitest/instances" / f"{SLUG}.json"
+
+
+@pytest.fixture(scope="module")
+def native(bridge):
+    if not tools_available():
+        pytest.fail("缺 agent-desktop / peekaboo；原生用例不能静默跳过")
+    if not INSTANCE.is_file():
+        pytest.fail(f"缺实例清单：{INSTANCE}")
+    instance = json.loads(INSTANCE.read_text())
+    if not instance.get("pid"):
+        pytest.fail("实例清单没有 pid（build_instance.sh --launch 后才会回填）")
+    return NativeDriver(instance, bridge)
+
+
+@pytest.fixture(autouse=True)
+def clean_tabs(bridge):
+    yield
+    try:
+        bridge.call("close_all_tabs")
+        bridge.call("reset_engine_preferences")
+    except Exception:
+        pass
+
+
+def _open_tab(bridge, web, case: str, engine: str = "cef") -> dict:
+    url = web["url"](f"index.html?native={case}")
+    bridge.open_url(url, engine=engine)
+    return wait_tab_loaded(bridge, url)
+
+
+def _assert_unchanged(before: dict, after: dict) -> None:
+    assert after["frontmost"] == before["frontmost"], (
+        f"前台被抢：{before['frontmost']} -> {after['frontmost']}"
+    )
+    assert abs(after["mouse"]["x"] - before["mouse"]["x"]) <= 1, "鼠标被移动"
+    assert abs(after["mouse"]["y"] - before["mouse"]["y"]) <= 1, "鼠标被移动"
+
+
+def _assert_front_restored(before: dict, after: dict) -> None:
+    # focus 用例允许短暂抢前台（键盘/AX 交互），只要求把前台还给原 App。
+    assert after["frontmost"] == before["frontmost"], (
+        f"前台未恢复：{before['frontmost']} -> {after['frontmost']}"
+    )
+
+
+def _require_background(native: NativeDriver) -> dict:
+    state = native.ensure_user_front()
+    if state.get("frontmost") == native.bundle_id:
+        pytest.fail("测试实例在前台且没有可恢复的原始前台 App，无法验证后台行为")
+    return state
+
+
+def test_native_00_topbar_identifiers(native, bridge, web):
+    """关键顶栏控件必须通过 accessibilityIdentifier 找到（不靠坐标/位置）。"""
+    native.resize(1379, 870)
+    _open_tab(bridge, web, "00")
+    for identifier in (
+        "topbar.open-browser",
+        "topbar.open-文档",
+        "topbar.sidebar",
+        "topbar.settings",
+        "browser.engineSwitch",
+    ):
+        native.find_native(identifier)
+
+    # 浏览器操作组在窄窗会整体收进「更多」；它必须也有稳定标识。
+    native.resize(900, 800)
+    native.find_native("topbar.overflow")
+
+
+def test_native_01_engine_switch_in_background(native, bridge, web):
+    native.resize(1379, 870)
+    tab = _open_tab(bridge, web, "01")
+    bridge.select_tab(tab["id"])
+
+    before = _require_background(native)
+    native.click_native("browser.engineSwitch")
+
+    compat = wait_for(
+        lambda: next(
+            (t for t in bridge.state()["browser"]["tabs"]
+             if t["url"] == tab["url"] and t["engine"] == "compat" and not t["loading"]),
+            None,
+        ),
+        timeout=30,
+        message="引擎切换没有打开兼容引擎的新 tab",
+    )
+    assert compat["id"] != tab["id"]
+    _assert_unchanged(before, native.state())
+
+
+def test_native_02_close_tab_in_background(native, bridge, web):
+    native.resize(1379, 870)
+    tab = _open_tab(bridge, web, "02")
+
+    before = _require_background(native)
+    native.click_native(f"browser.tab.close.{tab['id']}")
+
+    wait_for(
+        lambda: not any(t["id"] == tab["id"] for t in bridge.state()["browser"]["tabs"]),
+        timeout=10,
+        message="tab 没有关闭",
+    )
+    _assert_unchanged(before, native.state())
+
+
+def test_native_03_overflow_menu(native, bridge, web):
+    native.resize(900, 800)
+    _open_tab(bridge, web, "03")
+
+    before = _require_background(native)
+    # 菜单用 Peekaboo 后台打开，不需要 focus 锁；这样前台断言才不是空断言。
+    native.open_overflow_menu()
+    labels = native.menu_labels()
+    assert "打开本地 HTML / PDF 文件" in labels, labels
+    assert "清除浏览数据" in labels, labels
+
+    native.close_menu()
+    wait_for(
+        lambda: "清除浏览数据" not in native.menu_labels(),
+        timeout=10,
+        message="菜单没有关闭",
+    )
+    _assert_unchanged(before, native.state())
+
+
+def test_native_04_clear_data_alert(native, bridge, web):
+    native.resize(900, 800)
+    _open_tab(bridge, web, "04")
+
+    before = _require_background(native)
+    with native.focus():
+        try:
+            native.open_overflow_menu()
+            native.activate_menu_item(2)  # 第 2 项：清除浏览数据
+            wait_for(
+                lambda: native.peek_has_button("取消"),
+                timeout=15,
+                message="清数据确认框没有出现",
+            )
+            assert "清除浏览数据" in native.menu_labels(), "确认框文案不对"
+
+            assert native.peek_click_button("取消")
+            wait_for(
+                lambda: not native.peek_has_button("取消"),
+                timeout=10,
+                message="确认框没有关闭",
+            )
+            assert "清除浏览数据" not in native.menu_labels()
+        finally:
+            native.close_panels()
+    _assert_front_restored(before, native.state())
+
+
+def test_native_05_open_file_panel(native, bridge, web):
+    native.resize(900, 800)
+    _open_tab(bridge, web, "05")
+    open_dir = Path(native.instance["data_root"]) / "uitest-open"
+    open_dir.mkdir(parents=True, exist_ok=True)
+    target = open_dir / "local.html"
+    shutil.copy(web["root"] / "local.html", target)
+
+    before = _require_background(native)
+    with native.focus():
+        try:
+            native.open_file_panel()
+            native.choose_file_in_panel(target.name)
+            tab = wait_for(
+                lambda: next(
+                    (t for t in bridge.state()["browser"]["tabs"]
+                     if t["url"].startswith("file://")
+                     and t["url"].endswith(target.name)
+                     and not t["loading"]),
+                    None,
+                ),
+                timeout=30,
+                message="文件面板没有打开本地文件",
+            )
+            assert tab["engine"] == "compat"
+        finally:
+            native.close_panels()
+    _assert_front_restored(before, native.state())

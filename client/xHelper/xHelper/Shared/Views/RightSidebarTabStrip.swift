@@ -211,6 +211,8 @@ private struct TabChipView: View {
                 .truncationMode(.tail)
                 .frame(maxWidth: 150, alignment: .leading)
                 .fixedSize(horizontal: true, vertical: false)
+                // 挂在这里而不是整颗 chip 上：chip 的 identifier 会盖掉子按钮（关闭）自己的 identifier。
+                .accessibilityIdentifier("browser.tab.\(tab.id)")
             if canClose {
                 Button(action: onClose) {
                     Image(systemName: "xmark")
@@ -236,7 +238,6 @@ private struct TabChipView: View {
                 .stroke(Color.white.opacity(active ? 0.28 : 0.16), lineWidth: 0.5)
         )
         .contentShape(Capsule())
-        .accessibilityIdentifier("browser.tab.\(tab.id)")
         .onTapGesture { onSelect() }
         .help(tab.kind == .home ? "首页" : tab.title)
     }

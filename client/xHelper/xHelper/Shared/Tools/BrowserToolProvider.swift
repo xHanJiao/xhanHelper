@@ -2251,6 +2251,14 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
         panel.message = "选择本地 HTML 或 PDF 文件"
+        if let dir = LocalPaths.testOpenDirectory {
+            do {
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                panel.directoryURL = dir
+            } catch {
+                LogBuffer.shared.warning("[Browser] 测试打开目录创建失败：\(error)")
+            }
+        }
         guard panel.runModal() == .OK, let url = panel.url else { return }
         shared.openURL(url)
     }

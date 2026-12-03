@@ -211,7 +211,7 @@ final class XHTestBridge {
     private static let commandNames = [
         "state", "open_url", "open_file", "clear_data", "set_engine",
         "select_tab", "reset_engine_preferences", "close_all_tabs",
-        "resize_window", "logs", "quit",
+        "open_file_panel", "resize_window", "logs", "quit",
     ]
 
     private func execute(_ command: String, args: [String: Any]) async -> (Int, [String: Any]) {
@@ -254,6 +254,17 @@ final class XHTestBridge {
                 BrowserToolProvider.clearBrowsingDataNow { done.resume() }
             }
             return (200, ["ok": true, "result": ["cleared": true]])
+
+        case "open_file_panel":
+            // 文件面板是 app-modal（runModal），不能在桥的队列里同步等。延迟一点再上主线程，
+            // 让 200 响应先写回客户端；否则 runModal 可能先阻塞主线程，调用方白等 60s。
+            guard provider.rightSidebar != nil else {
+                return (409, ["ok": false, "error": "UI 未就绪（等待后端/登录）"])
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                BrowserToolProvider.openLocalFilePanel()
+            }
+            return (200, ["ok": true, "result": ["opened": true]])
 
         case "set_engine":
             guard let engine = Self.engine(from: args["engine"]) else {

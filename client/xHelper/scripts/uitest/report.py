@@ -134,7 +134,7 @@ details summary {{ cursor:pointer; color:var(--bad); }}
   border-radius:8px; padding:4px 10px; cursor:pointer; }}
 </style></head><body>
 <div class="wrap">
-  <h1>P0b · Debug 测试桥 + CEF 网页层</h1>
+  <h1>P0b/P0c · Debug 测试桥 + CEF + 原生 UI</h1>
   <div class="sub">生成于 {generated} · 实例 <code>{html.escape(args.slug)}</code></div>
   <div class="cards">
     <div class="card"><div class="n ok">{passed}</div><div class="l">pytest 通过</div></div>
@@ -158,7 +158,8 @@ details summary {{ cursor:pointer; color:var(--bad); }}
 
   <section><h2>未覆盖 / 手工项</h2>
     <ul>
-      <li>菜单 / 对话框：仍按 design 在 focus 锁下跑，P0b 没纳入自动断言。</li>
+      <li>菜单 / 确认框 / 文件面板：P0c 已纳入（native_03/04/05）；focus 用例会短暂抢前台，
+        headed 点击会动鼠标，后台用例仍严格断言前台/鼠标不变。</li>
       <li>WK 的 <code>file:</code> 链接拦截：WK 未来会移除，本轮不做 DOM 自动化。</li>
       <li>3–4 实例的 8GB 压测：仍以 <code>max_parallel=2</code> 为经验上限。</li>
     </ul>

@@ -86,6 +86,13 @@ enum LocalPaths {
         appSupportDir.appendingPathComponent(dataRootName, isDirectory: true)
     }
 
+    /// UI 测试实例的「打开文件」默认目录；正常实例返回 nil（沿用系统默认）。
+    /// 只影响测试实例，避免文件面板用例去操作系统「前往文件夹」sheet。
+    static var testOpenDirectory: URL? {
+        guard instanceSlug != nil else { return nil }
+        return dataRoot.appendingPathComponent("uitest-open", isDirectory: true)
+    }
+
     /// 本机 EPUB 书架（`Books/<id>/{meta.json,source.epub,cover.jpg,content/,annotations.json}`）。
     /// 书和批注全在本机，不进服务端（见 `docs/design/epub-reader/design.md`）。
     static var booksDir: URL {

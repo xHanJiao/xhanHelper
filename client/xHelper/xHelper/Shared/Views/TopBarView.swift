@@ -634,12 +634,21 @@ struct TopBarView: View {
             // 但不挂 Button/快捷键/悬浮，避免重复注册快捷键与共享状态。
             CapsuleIcon(systemName: button.icon(), showBackground: false)
         } else if button.isRefresh {
-            CapsuleRefreshButton(disabled: !button.enabled(), disabledMessage: button.help()) {
+            CapsuleRefreshButton(
+                disabled: !button.enabled(),
+                disabledMessage: button.help(),
+                identifier: "topbar.\(button.id)"
+            ) {
                 button.action()
             }
             .keyboardShortcutIfNeeded(button)
         } else {
-            CapsuleButton(systemName: button.icon(), enabled: button.enabled(), tooltip: button.help()) {
+            CapsuleButton(
+                systemName: button.icon(),
+                enabled: button.enabled(),
+                tooltip: button.help(),
+                identifier: "topbar.\(button.id)"
+            ) {
                 button.action()
             }
             .keyboardShortcutIfNeeded(button)
@@ -673,6 +682,7 @@ private extension View {
 private struct CapsuleIcon: View {
     let systemName: String
     let showBackground: Bool
+    var identifier: String? = nil
 
     var body: some View {
         Image(systemName: systemName)
@@ -680,6 +690,7 @@ private struct CapsuleIcon: View {
             .foregroundColor(.primary.opacity(0.7))
             .frame(width: Layout.topBarIconSize, height: Layout.topBarIconSize)
             .modifier(CapsuleButtonBackground(show: showBackground))
+            .accessibilityIdentifier(identifier ?? systemName)
     }
 }
 
@@ -704,14 +715,16 @@ private struct CapsuleButton: View {
     let systemName: String
     let enabled: Bool
     let tooltip: String
+    let identifier: String
     let action: () -> Void
     @State private var isHovered = false
 
     var body: some View {
         Button(action: action) {
-            CapsuleIcon(systemName: systemName, showBackground: isHovered && enabled)
+            CapsuleIcon(systemName: systemName, showBackground: isHovered && enabled, identifier: identifier)
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier(identifier)
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.25)
         .onHover { isHovered = $0 }
@@ -729,10 +742,11 @@ private struct CapsuleOverflowMenu<MenuContent: View>: View {
             menuContent()
         } label: {
             // 与 CapsuleButton 同尺寸同悬浮反馈（单图标组）
-            CapsuleIcon(systemName: "ellipsis", showBackground: isHovered)
+            CapsuleIcon(systemName: "ellipsis", showBackground: isHovered, identifier: "topbar.overflow")
                 .contentShape(Circle())
         }
         .menuStyle(.borderlessButton)
+        .accessibilityIdentifier("topbar.overflow")
         .menuIndicator(.hidden)
         .fixedSize()
         .onHover { isHovered = $0 }
@@ -743,6 +757,7 @@ private struct CapsuleOverflowMenu<MenuContent: View>: View {
 private struct CapsuleRefreshButton: View {
     let disabled: Bool
     let disabledMessage: String?
+    let identifier: String
     let action: () -> Void
     @State private var isAnimating = false
     @State private var isHovered = false
@@ -762,11 +777,16 @@ private struct CapsuleRefreshButton: View {
                 }
             }
         } label: {
-            CapsuleIcon(systemName: "arrow.clockwise", showBackground: isHovered && !isDisabled)
-                .rotationEffect(.degrees(isAnimating ? 360 : 0))
-                .scaleEffect(isAnimating ? 0.85 : 1.0)
+            CapsuleIcon(
+                systemName: "arrow.clockwise",
+                showBackground: isHovered && !isDisabled,
+                identifier: identifier
+            )
+            .rotationEffect(.degrees(isAnimating ? 360 : 0))
+            .scaleEffect(isAnimating ? 0.85 : 1.0)
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier(identifier)
         .disabled(isDisabled)
         .opacity(isDisabled ? 0.25 : 1)
         .hoverTooltip(disabledMessage ?? "", direction: .down, delay: 0.25)

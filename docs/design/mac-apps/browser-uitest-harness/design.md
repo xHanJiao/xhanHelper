@@ -1,7 +1,8 @@
 # 浏览器后台 UI 测试底座（P0a 探针 + P0b 方案）
 
 - 日期：2026-12-02
-- 状态：P0a 已实测；P0a.5（构建 / 多实例 / 锁）已验证；P0b（bridge + CEF CDP + 用例）已落地
+- 状态：P0a 已实测；P0a.5（构建 / 多实例 / 锁）已验证；P0b（bridge + CEF CDP + 用例）已落地；
+  P0c（macOS 原生 UI）已落地
 - 估算（P0a 探针）：3 面 / 2 缝 / 1–2 次真机往返 / 1 个待拍决定 / 2–3 小时
 - 估算（开工·多实例）：4 面 / 5 缝（2 需探针）/ 3 次真机往返 / 3 个待拍决定 · ~2.5–3.5 天
 - 估算（定稿·多实例）：6 面 / 4 缝（1 需探针：构建缓存命中）/ 2 次真机往返 / 0 个待拍决定 · ~5–8h（P0b 另 ~1 天）
@@ -68,7 +69,8 @@ agent-desktop 的 snapshot 0.8s、click 0.6s。
 `XHTestBridge`，仅 `#if DEBUG` + 显式 `--test-bridge` 启动时开启：
 
 - 只绑 `127.0.0.1`，token 文件 `0600`，空闲自动退出；
-- 命令：`state` / `open_url` / `open_file` / `clear_data` / `set_engine` / `select_tab` / `resize_window` / `logs` / `quit`；
+- 命令：`state` / `open_url` / `open_file` / `open_file_panel`（测试专用，打开原生文件面板）/
+  `clear_data` / `set_engine` / `select_tab` / `resize_window` / `logs` / `quit`；
 - **不做任意 JS eval**，WK 不接；
 - 菜单/对话框的状态用 `state` 读，不用原生工具去点。
 
@@ -122,6 +124,27 @@ Playwright 用 `connect_over_cdp` 附着，必须用 `browser.contexts[0].pages[
   产物 `.opencode/html/uitest-p0b/<时间戳>/`（不进 git）。
 - **已知未纳入**：原生菜单仍用 P0a 的 Peekaboo 截图证据；WK `file:` 链接拦截不做 DOM 自动化；
   3–4 实例的 8GB 压测未做（`max_parallel=2` 仍是经验值）。
+
+### 3.6 P0c 实施记录（2026-12-03）
+
+- **原生驱动**：`native.py`（agent-desktop 主、Peekaboo 兜底）：按 instance.json 的 pid 选窗口，
+  `list-windows` / `find --native-id` / `find --window-id` / `click` / `press`；Peekaboo 负责
+  后台打开 SwiftUI Menu 和读菜单项。
+- **稳定标识**：顶栏按钮 `topbar.<id>`（含 `topbar.overflow`）、tab 关闭 `browser.tab.close.<id>`；
+  tab 标题 `browser.tab.<id>` 挂在 Text 上（挂整颗 chip 会盖掉子按钮的 identifier）。
+- **focus 锁**：菜单/确认框/文件面板在 `locks.acquire("focus")` 下串行，进入前记前台，退出后
+  `open -b` 还原；交互只走 AX/键盘，不动鼠标。
+- **文件面板**：测试实例 `LocalPaths.testOpenDirectory = <dataRoot>/uitest-open`，面板默认打开
+  这里；面板由 bridge 的 `open_file_panel` 打开（SwiftUI `⋯` Menu popup 对键盘/坐标都不稳定）。
+  面板是 app-modal：打开期间 bridge 会被 `runModal` 阻塞，所以先激活实例再开面板，面板期间
+  只用 agent-desktop 按窗口 id 找 `local.html` 并 AXOpen，面板关闭后才回桥断言；不碰系统
+  「前往文件夹」sheet。
+- **用例**：`tests/test_native_ui.py` 6 条（标识、后台切引擎、后台关 tab、`⋯` 菜单、清数据
+  确认框、打开文件面板）。
+- **实测**：`run_uitest.sh uitest-probe` 18 passed（约 50s）+ CDP PASS；后台用例前台/鼠标不变，
+  focus 用例结束后前台恢复；实例/后端/CEF Helper/桥清单全部清理。
+- **已知**：focus 用例会短暂抢前台（键盘/AX 交互，不动鼠标）；菜单项断言依赖 Peekaboo
+  （agent-desktop 读不到该 popup）；tab 选择仍走 bridge（原生只补了关闭按钮的稳定标识）。
 
 ## 4. 多实例与并行测试（2026-12-03 定稿）
 
@@ -211,9 +234,9 @@ tests/xhan_helper/     # 本 App 的用例
 
 App 只需要遵守很小的 adapter 契约，不需要实现点击/截图/AX 遍历：
 
-1. **Debug-only bridge**：`state` / `open_url` / `open_file` / `clear_data` / `set_engine` /
-   `select_tab` / `reset_engine_preferences` / `close_all_tabs` / `resize_window` / `logs` /
-   `quit`；`/capabilities` 返回协议版本与命令列表；
+1. **Debug-only bridge**：`state` / `open_url` / `open_file` / `open_file_panel` / `clear_data` /
+   `set_engine` / `select_tab` / `reset_engine_preferences` / `close_all_tabs` / `resize_window` /
+   `logs` / `quit`；`/capabilities` 返回协议版本与命令列表；
 2. **稳定标识**：关键控件有 `.accessibilityIdentifier`，tab/面板有稳定 id；
 3. **测试模式开关**：CEF 开 `remote_debugging_port`；bridge 只绑 `127.0.0.1` + token。
 
@@ -254,6 +277,9 @@ App 只需要遵守很小的 adapter 契约，不需要实现点击/截图/AX �
   （`global_window_inventory_unstable`），等 2–3s 重试一次。
 - 实例端口是「hash 槽位 + 首次空闲」：上一个实例没退净时会顺延，`instance.json` 的 port
   以启动后从后端进程回填的值为准。
+- P0c 的 focus 用例（清数据确认框 / 文件面板）会短暂抢前台（键盘/AX 交互，不动鼠标）；
+  后台用例（引擎切换 / 关 tab / `⋯` 菜单）仍不抢前台、不动鼠标。tab 选择仍走 bridge，
+  原生只补了关闭按钮的稳定标识。
 
 ## 7. 后续变更
 
@@ -289,3 +315,12 @@ App 只需要遵守很小的 adapter 契约，不需要实现点击/截图/AX �
   `App.swift`、`BrowserTabView.swift`、`RightSidebarTabStrip.swift`、
   `build_instance.sh`、`bridge_client.py`、`tests/`、`cef_check.cjs`、`run_uitest.sh`、
   `report.py`、`README.md`。
+- 2026-12-03（P0c 落地）：macOS 原生 UI 用例接入 `run_uitest.sh`。`native.py` + 6 条
+  `test_native_ui.py`；顶栏/tab 关闭补 accessibilityIdentifier；focus 锁下菜单/确认框/文件面板；
+  测试实例文件面板默认目录 `<dataRoot>/uitest-open`。文件面板是 app-modal，桥会被 `runModal`
+  阻塞，故新增 Debug bridge 命令 `open_file_panel`（先激活实例再开），面板内只用 agent-desktop
+  按窗口 id 的 AX 交互，关闭后才回桥断言。实测 18 passed + CDP PASS。
+  影响文件：`native.py`、`tests/test_native_ui.py`、`TopBarView.swift`、
+  `RightSidebarTabStrip.swift`、`LocalPaths.swift`、`BrowserToolProvider.swift`、
+  `XHTestBridge.swift`、`build_instance.sh`、`cef_check.cjs`、`bridge_client.py`、
+  `run_uitest.sh`、`README.md`。

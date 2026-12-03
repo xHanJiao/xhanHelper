@@ -25,6 +25,24 @@ python3 -c "import pytest" 2>/dev/null || {
 }
 command -v node >/dev/null || { echo "error: 缺 node" >&2; exit 2; }
 
+# 锁屏时 SwiftUI 窗口/ AX 都起不来，别让 pytest 白等 90s。
+python3 - <<'PY' || exit 3
+import plistlib
+import subprocess
+import sys
+
+try:
+    data = subprocess.check_output(["ioreg", "-n", "Root", "-d1", "-a"])
+    users = plistlib.loads(data).get("IOConsoleUsers") or []
+    locked = any(u.get("CGSSessionScreenIsLocked") for u in users)
+except Exception as exc:
+    print(f"warning: 无法判断屏幕锁定状态：{exc}", file=sys.stderr)
+    sys.exit(0)
+if locked:
+    print("error: 屏幕已锁定；先解锁并保持常亮（caffeinate -dims）再跑 UI 测试", file=sys.stderr)
+    sys.exit(1)
+PY
+
 "$SCRIPT_DIR/build_instance.sh" "$SLUG" --launch --bridge
 mkdir -p "$OUT"
 

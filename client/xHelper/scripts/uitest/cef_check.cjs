@@ -49,6 +49,8 @@ function bridgeCall(info, command, args = {}) {
       });
     });
     req.on('error', reject);
+    // 面板/弹窗把主线程阻塞时，桥会一直不回；别让脚本挂 15 分钟。
+    req.setTimeout(15000, () => req.destroy(new Error('bridge timeout')));
     req.end(body);
   });
 }
@@ -99,7 +101,8 @@ async function main() {
   const { server, base } = await startServer();
   const url = `${base}/index.html?case=cdp`;
   try {
-    await bridgeCall(info, 'open_url', { url });
+    // 显式走 CEF：前面的原生用例可能把 127.0.0.1 的站点偏好改成 compat。
+    await bridgeCall(info, 'open_url', { url, engine: 'cef' });
     await waitFor(async () => {
       const next = await bridgeCall(info, 'state');
       const tab = next.browser.tabs.find(t => t.url === url);

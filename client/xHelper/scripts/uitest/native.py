@@ -1,0 +1,381 @@
+"""macOS 原生 UI 驱动：agent-desktop 主、Peekaboo 兜底。
+
+只驱动测试实例（按 instance.json 的 pid 找窗口），不按坐标点击。
+菜单/文件面板会短暂抢前台，调用方用 `focus()` 串行并恢复原前台 App。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from contextlib import contextmanager
+
+import locks
+
+APP_NAME = "xhanHelper"
+
+
+class NativeError(RuntimeError):
+    pass
+
+
+def tools_available() -> bool:
+    return all(shutil.which(name) for name in ("agent-desktop", "peekaboo"))
+
+
+def _run_json(cmd: list[str], timeout: float = 60) -> dict:
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        raise NativeError(f"{cmd[0]} 超时（{timeout}s）") from exc
+    text = proc.stdout.strip()
+    if not text:
+        raise NativeError(f"{cmd[0]} 没有输出：{proc.stderr[-400:]}")
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise NativeError(f"{cmd[0]} 输出不是 JSON：{text[-400:]}") from exc
+
+
+class NativeDriver:
+    def __init__(self, instance: dict, bridge):
+        self.instance = instance
+        self.bridge = bridge
+        self.pid = int(instance["pid"])
+        self.bundle_id = instance["bundle_id"]
+        self.front_bundle = instance.get("front_bundle") or ""
+        self._main_window: str | None = None
+        self._peek_window: int | None = None
+
+    # ---------- agent-desktop ----------
+
+    def agent(self, *args: str, timeout: float = 60) -> dict:
+        return _run_json(["agent-desktop", *args], timeout=timeout)
+
+    def windows(self) -> list[dict]:
+        payload = self.agent("list-windows", "--app", APP_NAME)
+        if not payload.get("ok"):
+            raise NativeError(f"list-windows 失败：{payload.get('error')}")
+        data = payload.get("data") or []
+        return [w for w in data if w.get("pid") == self.pid]
+
+    def main_window_id(self) -> str:
+        if self._main_window:
+            return self._main_window
+        wins = [w for w in self.windows()
+                if (w.get("bounds") or {}).get("width", 0) > 500]
+        if not wins:
+            raise NativeError(f"找不到测试实例窗口（pid={self.pid}）")
+        wins.sort(key=lambda w: (w.get("bounds") or {}).get("width", 0), reverse=True)
+        self._main_window = wins[0]["id"]
+        return self._main_window
+
+    def peek_window_id(self) -> int:
+        if self._peek_window:
+            return self._peek_window
+        payload = self.peek("window", "list", "--pid", str(self.pid), "--json")
+        wins = (payload.get("data") or {}).get("windows") or []
+        wins = [w for w in wins if (w.get("bounds") or {}).get("width", 0) > 500]
+        wins.sort(key=lambda w: (w.get("bounds") or {}).get("width", 0), reverse=True)
+        if not wins:
+            raise NativeError("Peekaboo 找不到主窗口")
+        self._peek_window = int(wins[0]["window_id"])
+        return self._peek_window
+
+    def find_native(self, native_id: str, surface: str | None = None) -> dict:
+        args = ["find", "--app", APP_NAME, "--native-id", native_id]
+        if surface:
+            args += ["--surface", surface]
+        else:
+            args += ["--window-id", self.main_window_id()]
+        payload = self.agent(*args)
+        matches = (payload.get("data") or {}).get("matches") or []
+        if not payload.get("ok") or not matches:
+            raise NativeError(f"找不到 {native_id}：{payload.get('error')}")
+        return matches[0]
+
+    def click_native(self, native_id: str, surface: str | None = None) -> dict:
+        element = self.find_native(native_id, surface)
+        payload = self.agent("click", element["ref_id"])
+        if not payload.get("ok"):
+            raise NativeError(f"点击 {native_id} 失败：{payload.get('error')}")
+        return payload
+
+    def click_ref(self, ref: str) -> dict:
+        payload = self.agent("click", ref)
+        if not payload.get("ok"):
+            raise NativeError(f"点击 {ref} 失败：{payload.get('error')}")
+        return payload
+
+    def press(self, combo: str, window_id: str) -> dict:
+        # 必须带 window-id：同机可能还有用户自己的 xhanHelper，按 app 名字会 AMBIGUOUS_TARGET。
+        payload = self.agent("press", combo, "--app", APP_NAME, "--window-id", window_id)
+        if not payload.get("ok"):
+            raise NativeError(f"按键 {combo} 失败：{payload.get('error')}")
+        return payload
+
+    def _peek_press(self, key: str) -> None:
+        self.peek("press", key, "--pid", str(self.pid), "--foreground", "--json")
+
+    def close_menu(self) -> None:
+        try:
+            self.press("escape", window_id=self.main_window_id())
+        except NativeError:
+            # 不能退回 --app 按名字发送（会撞用户 App）；用 pid 定向。
+            self._peek_press("escape")
+
+    # ---------- Peekaboo ----------
+
+    def peek(self, *args: str, timeout: float = 120) -> dict:
+        payload = _run_json(["peekaboo", *args], timeout=timeout)
+        if payload.get("success") is False:
+            error = payload.get("error") or {}
+            raise NativeError(f"Peekaboo {args[0] if args else ''} 失败：{error.get('message') or error}")
+        return payload
+
+    def peek_see_window(self) -> dict:
+        return self.peek(
+            "see", "--pid", str(self.pid), "--window-id", str(self.peek_window_id()), "--json"
+        )
+
+    def peek_see_app(self) -> dict:
+        return self.peek("see", "--pid", str(self.pid), "--json")
+
+    def peek_click(self, snapshot_id: str, element_id: str, window_id: int | None = None) -> dict:
+        args = [
+            "click", "--on", element_id, "--snapshot", snapshot_id, "--pid", str(self.pid),
+        ]
+        if window_id is not None:
+            args += ["--window-id", str(window_id)]
+        payload = self.peek(*args, "--json")
+        if not payload.get("success"):
+            raise NativeError(f"Peekaboo 点击 {element_id} 失败：{payload.get('error')}")
+        return payload
+
+    def _menu_match(self, label: str) -> tuple[dict | None, str]:
+        payload = self.peek_see_app()
+        data = payload.get("data") or {}
+        match = next(
+            (e for e in data.get("ui_elements") or []
+             if e.get("label") == label or e.get("title") == label),
+            None,
+        )
+        return match, data.get("snapshot_id", "")
+
+    def wait_menu_item(self, label: str, timeout: float = 6) -> tuple[dict, str]:
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            match, snapshot_id = self._menu_match(label)
+            if match:
+                return match, snapshot_id
+            time.sleep(0.3)
+        raise NativeError(f"菜单里找不到 {label}")
+
+    def open_overflow_menu(self) -> dict:
+        payload = self.peek_see_window()
+        data = payload.get("data") or {}
+        match = next(
+            (e for e in data.get("ui_elements") or []
+             if e.get("label") == "更多" or e.get("identifier") == "topbar.overflow"),
+            None,
+        )
+        if not match:
+            raise NativeError("找不到顶栏「更多」按钮")
+        result = self.peek_click(data["snapshot_id"], match["id"], self.peek_window_id())
+        self.wait_menu_item("清除浏览数据")
+        return result
+
+    def activate_menu_item(self, index: int) -> None:
+        """菜单已打开时，用 Down×index + Return 选中第 index 项（1-based）。
+
+        不按菜单项坐标点：SwiftUI Menu popup 的坐标点击偶发 “No pressable element”。
+        """
+        for _ in range(index):
+            self._peek_press("down")
+            time.sleep(0.2)
+        self._peek_press("return")
+
+    def peek_button(self, label: str) -> dict | None:
+        payload = self.peek_see_app()
+        data = payload.get("data") or {}
+        match = next(
+            (e for e in data.get("ui_elements") or []
+             if e.get("role") == "button"
+             and (e.get("label") == label or e.get("title") == label)),
+            None,
+        )
+        if not match:
+            return None
+        return {"snapshot_id": data.get("snapshot_id", ""), "element": match}
+
+    def peek_has_button(self, label: str) -> bool:
+        return self.peek_button(label) is not None
+
+    def peek_click_button(self, label: str) -> bool:
+        found = self.peek_button(label)
+        if not found:
+            return False
+        self.peek_click(found["snapshot_id"], found["element"]["id"])
+        return True
+
+    def menu_labels(self) -> set[str]:
+        payload = self.peek_see_app()
+        return {
+            str(e.get("label") or e.get("title"))
+            for e in (payload.get("data") or {}).get("ui_elements") or []
+            if e.get("role") == "other" and (e.get("label") or e.get("title"))
+        }
+
+    # ---------- 状态 / 前台 ----------
+
+    def state(self, timeout: float = 60) -> dict:
+        return self.bridge.state(timeout=timeout)
+
+    def wait_front(self, bundle_id: str, timeout: float = 8) -> bool:
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if self.state().get("frontmost", "") == bundle_id:
+                return True
+            time.sleep(0.2)
+        return False
+
+    def _bundle_running(self, bundle_id: str) -> bool:
+        try:
+            out = subprocess.run(
+                ["lsappinfo", "list"], capture_output=True, text=True, timeout=5
+            ).stdout
+        except Exception as exc:
+            print(f"warning: lsappinfo 失败：{exc}", file=sys.stderr)
+            return False
+        return f'bundleID="{bundle_id}"' in out
+
+    def ensure_user_front(self) -> dict:
+        front = self.state().get("frontmost", "")
+        # 只在原前台 App 还活着时切回去；别为了测试把用户已退出的 App 拉起来。
+        if front == self.bundle_id and self.front_bundle and self._bundle_running(self.front_bundle):
+            subprocess.run(["open", "-b", self.front_bundle], check=False)
+            self.wait_front(self.front_bundle)
+        return self.state()
+
+    @contextmanager
+    def focus(self):
+        fd = locks.acquire("focus")
+        before = ""
+        try:
+            before = self.state().get("frontmost", "")
+            yield before
+        finally:
+            try:
+                try:
+                    # 面板没关时桥会被 app-modal 阻塞；失败路径别等满 60s。
+                    current = self.state(timeout=5).get("frontmost", "")
+                except Exception as exc:
+                    print(f"warning: 读前台失败：{exc}", file=sys.stderr)
+                    current = None  # 读不到也必须尝试还原，别把用户卡在测试实例前台
+                if before and current != before and self._bundle_running(before):
+                    subprocess.run(["open", "-b", before], check=False)
+                    if current is None:
+                        print(f"warning: 读不到前台，已尝试恢复：{before}", file=sys.stderr)
+                    elif not self.wait_front(before):
+                        print(f"warning: 前台未恢复：{before}", file=sys.stderr)
+            finally:
+                os.close(fd)
+
+    # ---------- 窗口 / 文件面板 ----------
+
+    def resize(self, width: int, height: int) -> None:
+        self.bridge.resize_window(width, height)
+        time.sleep(0.4)
+        self._main_window = None
+        self._peek_window = None
+
+    def panel_window(self) -> dict | None:
+        """文件面板是 app-modal 的独立窗口（标题「打开」，宽度 > 500）。"""
+        for window in self.windows():
+            bounds = window.get("bounds") or {}
+            if bounds.get("width", 0) > 500 and window.get("title") not in (APP_NAME, ""):
+                return window
+        return None
+
+    def wait_panel(self, timeout: float = 15) -> dict:
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            panel = self.panel_window()
+            if panel:
+                return panel
+            time.sleep(0.3)
+        raise NativeError("文件面板没有出现")
+
+    def _wait_panel_gone(self, timeout: float) -> bool:
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if not self.panel_window():
+                return True
+            time.sleep(0.3)
+        return False
+
+    def _find_in_window(self, window_id: str, *args: str) -> dict | None:
+        payload = self.agent("find", "--app", APP_NAME, "--window-id", window_id, *args)
+        if not payload.get("ok"):
+            raise NativeError(f"窗口内查找失败：{payload.get('error')}")
+        matches = (payload.get("data") or {}).get("matches") or []
+        return matches[0] if matches else None
+
+    def close_panels(self) -> None:
+        """失败兜底：关掉菜单/面板，别把用户卡在模态框里（面板期间不能调桥）。"""
+        try:
+            self.close_menu()
+        except NativeError:
+            pass
+        for _ in range(3):
+            panel = self.panel_window()
+            if panel:
+                button = self._find_in_window(panel["id"], "--role", "button", "--name", "取消")
+                try:
+                    if button:
+                        self.click_ref(button["ref_id"])
+                    else:
+                        self._peek_press("escape")
+                except NativeError as exc:
+                    print(f"warning: 关闭文件面板失败：{exc}", file=sys.stderr)
+                time.sleep(0.5)
+                continue
+            # app-modal NSAlert 不是常规窗口；用 Peekaboo 按 pid 关。
+            if self.peek_click_button("取消"):
+                time.sleep(0.5)
+                continue
+            return
+        if self.panel_window():
+            raise NativeError("文件面板没有关闭（bridge 会被 app-modal 阻塞）")
+
+    def open_file_panel(self) -> None:
+        """打开「打开文件…」面板；测试实例的默认目录由 LocalPaths.testOpenDirectory 指定。
+
+        面板是 app-modal：打开期间 bridge 会被阻塞，直到面板关闭。后台打开会让窗口
+        被系统收走、runModal 不返回，所以先激活实例；面板期间只用 AX 交互。
+        """
+        subprocess.run(["open", "-b", self.bundle_id], check=False)
+        if not self.wait_front(self.bundle_id):
+            raise NativeError("无法把测试实例拉到前台（文件面板需要前台）")
+        self.bridge.call("open_file_panel")
+        self.wait_panel()
+
+    def choose_file_in_panel(self, name: str) -> None:
+        """选中文件；AXOpen 会直接打开并关闭面板（不关就点「打开」）。"""
+        panel = self.wait_panel()
+        match = self._find_in_window(panel["id"], "--role", "textfield", "--value", name)
+        if not match:
+            raise NativeError(f"文件面板里找不到 {name}")
+        self.click_ref(match["ref_id"])
+        if self._wait_panel_gone(3):
+            return
+        button = self._find_in_window(panel["id"], "--role", "button", "--name", "打开")
+        if not button:
+            raise NativeError("文件面板里找不到「打开」按钮")
+        self.click_ref(button["ref_id"])
+        if not self._wait_panel_gone(10):
+            raise NativeError("文件面板没有关闭（bridge 会被 app-modal 阻塞）")

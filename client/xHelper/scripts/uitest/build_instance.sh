@@ -222,15 +222,16 @@ if [ "$LAUNCH" = "1" ]; then
   # 端口可能因上一个实例未退净而顺延，回填实际值；没开 --bridge 时不带旧清单
   BACKFILL_BRIDGE=""
   if [ "$BRIDGE" = "1" ]; then BACKFILL_BRIDGE="$BRIDGE_FILE"; fi
-  python3 - "$ROOT" "$SLUG" "${PID:-}" "${BPID:-}" "${PORT:-}" "$BACKFILL_BRIDGE" <<'PY'
+  python3 - "$ROOT" "$SLUG" "${PID:-}" "${BPID:-}" "${PORT:-}" "$BACKFILL_BRIDGE" "${FRONT_BID:-}" <<'PY'
 import json, sys
 from pathlib import Path
-root, slug, pid, bpid, port, bridge_file = sys.argv[1:7]
+root, slug, pid, bpid, port, bridge_file, front_bid = sys.argv[1:8]
 p = Path(root) / ".opencode/uitest/instances" / f"{slug}.json"
 meta = json.loads(p.read_text())
 if pid: meta["pid"] = int(pid)
 if bpid: meta["backend_pid"] = int(bpid)
 if port: meta["port"] = int(port)
+if front_bid: meta["front_bundle"] = front_bid
 if bridge_file and Path(bridge_file).is_file():
     try:
         meta["bridge_info"] = bridge_file

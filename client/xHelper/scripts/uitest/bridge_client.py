@@ -55,7 +55,7 @@ class Bridge:
             time.sleep(0.5)
         raise BridgeError(f"等待测试桥超时（{timeout}s）：{last_error}")
 
-    def _request(self, path: str, payload: dict | None = None) -> dict:
+    def _request(self, path: str, payload: dict | None = None, timeout: float = 60) -> dict:
         data = None
         headers = {"Authorization": f"Bearer {self.token}"}
         if payload is not None:
@@ -63,7 +63,7 @@ class Bridge:
             headers["Content-Type"] = "application/json"
         request = urllib.request.Request(self.base + path, data=data, headers=headers)
         try:
-            with urllib.request.urlopen(request, timeout=60) as response:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
                 return json.loads(response.read())
         except urllib.error.HTTPError as exc:
             body = exc.read().decode(errors="replace")
@@ -82,13 +82,16 @@ class Bridge:
         return self._request("/capabilities")
 
     def call(self, command: str, **args) -> dict:
-        response = self._request("/command", {"command": command, "args": args})
+        return self._call(command, args)
+
+    def _call(self, command: str, args: dict, timeout: float = 60) -> dict:
+        response = self._request("/command", {"command": command, "args": args}, timeout=timeout)
         if not response.get("ok"):
             raise BridgeError(response.get("error", f"{command} 失败"))
         return response.get("result", {})
 
-    def state(self) -> dict:
-        return self.call("state")
+    def state(self, timeout: float = 60) -> dict:
+        return self._call("state", {}, timeout=timeout)
 
     def open_url(self, url: str, engine: str | None = None) -> dict:
         args = {"url": url}
@@ -116,6 +119,9 @@ class Bridge:
 
     def clear_data(self) -> dict:
         return self.call("clear_data")
+
+    def open_file_panel(self) -> dict:
+        return self.call("open_file_panel")
 
     def quit(self) -> dict:
         return self.call("quit")

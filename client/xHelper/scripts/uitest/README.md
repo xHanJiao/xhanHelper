@@ -1,4 +1,4 @@
-# 后台 UI 测试（P0a 探针 / P0a.5 多实例 / P0b bridge + CDP）
+# 后台 UI 测试（P0a 探针 / P0a.5 多实例 / P0b bridge + CDP / P0c 原生 UI）
 
 不抢前台、不动鼠标地在 Debug 实例上驱动 xhanHelper：原生控件用 agent-desktop，
 CEF 网页走 CDP + Playwright，领域动作走 Debug-only 测试桥。协议与安全边界见
@@ -27,13 +27,35 @@ node cef_check.cjs uitest-probe
 测试桥只绑 `127.0.0.1`，端口由内核分配；端口/token 写在
 `~/Library/Application Support/xhanHelper-dev-<slug>/test-bridge.json`（0600），
 `--test-bridge` + 测试实例才启动，空闲 30 分钟自动停止。命令：
-`state / open_url / open_file / clear_data / set_engine / select_tab /
+`state / open_url / open_file / open_file_panel / clear_data / set_engine / select_tab /
 reset_engine_preferences / close_all_tabs / resize_window / logs / quit`；
-不做任意 JS eval，WK 不接。
+`open_file_panel` 只给测试用（打开原生文件面板，面板内仍走原生交互）；不做任意 JS eval，WK 不接。
 
 CEF 的 CDP 端口由 `TestInstance` 派生（`XHAN_UITEST_CDP_PORT`），`--test-cdp` 时才开；
 Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能 `new_page()`
 （会丢 profile/登录态）。
+
+## P0c：macOS 原生 UI 用例
+
+`tests/test_native_ui.py` 共 6 条，`run_uitest.sh` 默认一起跑（12 条浏览器 + 6 条原生 = 18 条，约 50s）：
+
+| 用例 | 验证 |
+|---|---|
+| `native_00` | `topbar.*` / `browser.*` 的 accessibilityIdentifier 能从 AX 找到 |
+| `native_01` | 后台点引擎切换；前台 App / 鼠标坐标不变 |
+| `native_02` | 后台点 tab 关闭；前台 App / 鼠标坐标不变 |
+| `native_03` | 窄窗 `⋯` 菜单：Peekaboo 后台打开，断言菜单项，Escape 关闭；前台/鼠标不变 |
+| `native_04` | 清数据确认框：focus 锁下打开、点「取消」、前台恢复 |
+| `native_05` | 打开文件面板：先激活实例，bridge 领域命令开面板；agent-desktop 按窗口 id 找 `local.html` 并 AXOpen，面板关闭后才回桥断言 `file://` + compat tab |
+
+- 原生驱动在 `native.py`：agent-desktop 主、Peekaboo 兜底；窗口按实例 `pid` 选，不按坐标猜。
+- 菜单/确认框/文件面板走 `focus` 锁；交互走 AX/键盘，结束后把前台还给原 App。
+  后台用例（01/02/03）不抢前台、不动鼠标；`native_03` 会断言鼠标坐标不变，跑的时候
+  别动鼠标（动了会假红，重跑即可）。
+- 文件面板是 app-modal：打开期间 bridge 会被 `runModal` 阻塞，所以面板打开前先激活实例，
+  面板期间只用 agent-desktop 按窗口 id 交互，面板关闭后才回桥断言。默认目录固定为
+  `<dataRoot>/uitest-open`（`LocalPaths.testOpenDirectory`），测试把 `local.html` 放进去，
+  不碰用户文件；正常实例仍用系统默认目录。
 
 ## 前置
 
@@ -151,5 +173,7 @@ python3 client/xHelper/scripts/uitest/locks.py self-test
 - 菜单是否真的打开，以 `screencapture -l` 的 `menu-open.png` 为主证据（能拍到 popup）；
   脚本另外对比 `agent-desktop snapshot --surface menu|popover` 的前后差异（`menu_surfaces`），
   但 popup 不一定出现在这两个 surface 里，所以该对比是 info，不作为门槛。
-- P0b 的 `state` 能读侧栏/tab/窗口/modal 窗口；原生菜单仍靠 P0a 的 Peekaboo 截图证据，
-  没有自动断言。WK 的 `file:` 链接拦截也没纳入（WK 未来会移除）。
+- P0b 的 `state` 能读侧栏/tab/窗口/modal 窗口；P0c 的菜单项断言走 Peekaboo `see`
+  （agent-desktop 读不到这个 SwiftUI Menu popup）。WK 的 `file:` 链接拦截也没纳入（WK 未来会移除）。
+- `native_04` / `native_05` 是 focus 用例：会短暂抢前台（键盘/AX 交互，不动鼠标）；只断言
+  前台恢复。后台用例（01/02/03）仍严格断言前台 + 鼠标都不变。

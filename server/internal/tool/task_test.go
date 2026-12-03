@@ -57,6 +57,17 @@ func TestTaskTool_WrapCompleted(t *testing.T) {
 	}
 }
 
+func TestTaskTool_PropagatesTainted(t *testing.T) {
+	r := &mockSubAgentRunner{result: &SubAgentRunResult{Success: true, State: "completed", Text: "ok", ConvID: "sub-1"}}
+	tool := newTaskTestTool(r)
+	runTask(t, tool, &ExecuteContext{ConvID: "main-1", Tainted: true}, map[string]interface{}{
+		"description": "改文件", "subagent_type": "file_edit", "prompt": "改一下",
+	})
+	if r.gotOpts == nil || !r.gotOpts.Tainted {
+		t.Fatalf("task 应把父 Run 的 taint 透传给子 agent: %+v", r.gotOpts)
+	}
+}
+
 func TestTaskTool_PartialResultOnTimeout(t *testing.T) {
 	r := &mockSubAgentRunner{result: &SubAgentRunResult{
 		Success: false, State: "timeout", Error: "子任务超时",

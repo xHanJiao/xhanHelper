@@ -65,6 +65,34 @@ nonisolated enum ToolRiskLevels {
     static func level(for flatName: String) -> Int {
         byTool[flatName] ?? defaultLevel
     }
+
+    /// tainted（本轮读过网页内容）时强制确认的浏览器写/交互函数。
+    /// 这些函数大多落在默认 L2，不靠 `level >= 4` 兜底，必须显式列出。
+    static let taintSinkBrowserFuncs: Set<String> = [
+        "agent_browser_click", "agent_browser_click_text",
+        "agent_browser_fill", "agent_browser_type",
+        "agent_browser_press", "agent_browser_select",
+        "agent_browser_check", "agent_browser_uncheck",
+        "agent_browser_go_back", "agent_browser_go_forward",
+    ]
+
+    /// 判断客户端工具在 tainted 时是否属于需要强制确认的高风险 sink。
+    /// - L4 一律算（download / calendar 写 / shell 写执行 / 第三方高危工具）。
+    /// - 浏览器写/交互按白名单；`open` 只在跨域导航时算（防把数据带到别的站点）。
+    /// - fs 写/编辑算；fs 读与只读 shell 不算（外带数据仍需浏览器写或 open，已门控）。
+    static func isTaintSink(
+        flatName: String,
+        level: Int,
+        crossHostNavigation: Bool = false
+    ) -> Bool {
+        if level >= 4 { return true }
+        if flatName == "browser__agent_browser_open" { return crossHostNavigation }
+        if flatName.hasPrefix("browser__") {
+            let function = String(flatName.dropFirst("browser__".count))
+            return taintSinkBrowserFuncs.contains(function)
+        }
+        return flatName == "fs__write" || flatName == "fs__edit"
+    }
 }
 
 /// 「等级 → 要不要弹确认条」的唯一映射。
@@ -80,7 +108,9 @@ nonisolated enum ToolRiskLevels {
 /// 灾难目录 / 未授权 workdir）：
 /// - `forcedL3`：敏感上下文动态升级（高敏域 / http 明文页 / 用户标签写入授权），**默认任何情况都必须确认**
 ///   （防注入最后一道）。
-/// - `fullTrust`：全局「完全信任」，**优先于 forcedL3**：所有确认都不弹，任意目录可读写，用户标签自动授权。
+/// - `fullTrust`：全局「完全信任」，**优先于 forcedL3**：常规确认都不弹，任意目录可读写。
+///   例外是 `mandatory`：浏览器操作用户自己的标签、以及 tainted 后的高风险 sink（每 turn 首次），
+///   全信任下仍确认。
 ///   硬拦截不变（见 `SensitiveFileBlocker` 与 shell 解析器）。
 nonisolated enum ToolConfirmPolicy {
 
@@ -97,13 +127,38 @@ nonisolated enum ToolConfirmPolicy {
         level: Int,
         isFileSystemTool: Bool,
         forcedL3: Bool = false,
-        fullTrust: Bool = false
+        fullTrust: Bool = false,
+        mandatory: Bool = false
     ) -> Requirement {
+        // mandatory 优先于 fullTrust：用户标签写 / tainted sink 的确认不能被全信任吃掉。
+        if mandatory { return level >= 4 ? .hardened : .confirm }
         // fullTrust 优先：连 forcedL3（防注入）也不弹；硬拦截在各自执行层兜底。
         if fullTrust { return .none }
         if forcedL3 { return level >= 4 ? .hardened : .confirm }
         if level >= 4 { return .hardened }
         if level == 3, isFileSystemTool { return .confirm }
         return .none
+    }
+}
+
+/// tainted sink 的「每轮确认一次」记录。
+///
+/// key 用服务端下发的 `turn_id`：用户每发一条消息，服务端 taint 重置、turn 变化，
+/// 新 turn 必须重新确认；同一 turn 内用户允许一次后，后续 sink 不再重复弹。
+/// 缺 turn 上下文（异常 payload / 旧客户端）时维持逐次确认。
+nonisolated struct TaintConfirmationStore {
+    private var confirmedTurns: Set<String> = []
+    private let capacity = 32
+
+    func needsConfirm(turnID: String?) -> Bool {
+        guard let turnID, !turnID.isEmpty else { return true }
+        return !confirmedTurns.contains(turnID)
+    }
+
+    mutating func markConfirmed(turnID: String?) {
+        guard let turnID, !turnID.isEmpty else { return }
+        // 只保留最近一小段窗口；超限清空比逐个淘汰简单，代价是最多多弹一次。
+        if confirmedTurns.count >= capacity { confirmedTurns.removeAll(keepingCapacity: true) }
+        confirmedTurns.insert(turnID)
     }
 }

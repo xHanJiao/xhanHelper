@@ -406,6 +406,7 @@ func (cc *clientToolCaller) Call(
 	owner string, // 标签归属：mainOwner(convID)（主循环，形如 "main:<convID>"）或 "subagent:<convID>"。客户端据此做标签隔离（list_tabs 标注 / close_tab 保护）与用户标签写入授权的任务级缓存
 	convID string, // 会话 id（客户端子事件归组用，见设计篇 4.8）
 	turnID string, // 本轮 turn id；后台任务为空
+	tainted bool, // 本次 Run 是否已读过网页/浏览器等不可信内容；客户端据此强制高风险 sink 确认（全信任也不豁免）
 ) (*tool.Result, bool) {
 	if cc.bridge == nil {
 		// 接线 bug：请求携带了 client_tools 却没有注入桥，炸在明处
@@ -439,6 +440,7 @@ func (cc *clientToolCaller) Call(
 		"owner":               owner,
 		"conversation_id":     convID,
 		"turn_id":             turnID,
+		"tainted":             tainted,
 	}
 	if bridgeEventID != "" {
 		payloadMap["bridge_event_id"] = bridgeEventID

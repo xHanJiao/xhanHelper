@@ -92,6 +92,10 @@ type ExecuteContext struct {
 	// Orchestrator 注入，把指定的工具函数加入本会话窗口的暴露集。nil 表示当前上下文不支持暴露。
 	// 可选依赖（回调），nil 时 expose_tools 返回不可用错误。
 	Expose func(specs []ExposeSpec) *ExposeResult
+
+	// Tainted — 本轮上下文已读过网页/浏览器等不可信内容。
+	// task 工具据此把 taint 传给子 agent，防止 tainted 父任务借 file_edit 子任务绕过写确认。
+	Tainted bool
 }
 
 // Tool — 所有工具必须实现的接口

@@ -4,6 +4,7 @@ import { useRoute } from 'vue-router'
 import { useMobile } from '@/composables/useMobile'
 import { useKeyboardInset } from '@/composables/useKeyboardInset'
 import { isMacEmbedded } from '@/utils/embed'
+import PwaNotice from '@/components/PwaNotice.vue'
 import BottomTabs from '@/components/BottomTabs.vue'
 
 const route = useRoute()
@@ -31,6 +32,8 @@ const keyboardOpen = computed(() => keyboardInset.value > 0)
     <div v-else class="app-main">
       <router-view />
     </div>
+    <!-- 更新/离线提示占一行，压在底部 Tab 上方，不覆盖聊天输入卡 -->
+    <PwaNotice />
     <BottomTabs v-if="isMobile && !keyboardOpen && !route.meta.hideTabs && !route.meta.adminOnly" />
   </div>
 </template>

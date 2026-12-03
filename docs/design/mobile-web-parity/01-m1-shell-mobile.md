@@ -129,7 +129,7 @@ html, body, #app { height: 100%; }
   - `<link rel="manifest" href="/manifest.webmanifest">`
   - `<link rel="apple-touch-icon" href="/icons/icon-180.png">`
 - 图标：`public/icons/icon-{180,192,512}.png` 来自海豚源图（2048×2048）：去掉水印、四角补成全出血正方形蓝底，圆角交给系统裁；标签页 `favicon-32/64.png` 用同一张图裁到海豚主体（原图缩到 16px 看不清）。
-- **不加 service worker**，避免缓存旧版本和 iOS 的怪问题。
+- **Service Worker（2026-12-02 起）**：原来「不加 SW」的决策已由 `docs/design/pwa-offline-shell/design.md` 取代。现在用 `vite-plugin-pwa`（Workbox）预缓存全部构建产物：断网/弱网能显示缓存壳与「离线中」提示、重复打开走 Cache Storage；更新走 **C 方案**（新版本后台装好 → 底部横幅「新版本已就绪 / 刷新 / 稍后」→ 用户点刷新才接管，不自动刷新打断输入）。不缓存 API/用户数据；开发环境与 macOS 内嵌 WebView 不注册；首次访问 SW 管不到，仍靠 nginx gzip/HTTP2 + 静态启动壳。
 
 ## 九、路由改造
 
@@ -196,4 +196,5 @@ html, body, #app { height: 100%; }
 - 2026-11-06（用户要求）：手机顶栏去掉深浅色切换按钮（主题改在「设置」页切）；会话胶囊 `max-width: min(340px, 100%)` + 标题 `flex: 0 1 auto`，`TopBarBtn` 的 pill 变体 `max-width: 170px` 且文字单行省略 —— 修掉窄屏下会话胶囊溢出、盖住旁边 `＋` 的错位。影响 `front-end/src/components/{TopBarActions,ConversationSwitcher,TopBarBtn}.vue`。
 - 2026-11-06（用户反馈）：修手机端「使劲往上拖，底栏和屏幕底之间出现白缝」。根因是 iOS 橡皮筋回弹露出画布实底（渐变图片铺不进去），实底 `--color-bg` 与底栏脚下的实际色差一档。新增 `--bottom-chrome`（浅 `#F9F5EC` / 深 `#1E1F21`），`html`/`body` 实底与 `.bottom-tabs` 背景统一用它（底栏改为不透明，去掉无实际效果的 `backdrop-filter`），并加 `overscroll-behavior-y: none`。影响 `front-end/src/style.css`、`front-end/src/components/BottomTabs.vue`。
 - 2026-11-06（用户要求）：`＋` 收进会话胶囊左端（桌面 + 手机同形），不再是胶囊旁边的独立按钮。`ConversationSwitcher` 的外框从 `<button>` 改为 `<div>`，内部分「＋ 新建」与「标题 + ▾ 展开」两个按钮；新建逻辑只剩 `createConversation()` 一处，`PageTopBar` 删掉 `newChat()` / `creating` / 两个无用 import。`＋` 是主题色淡底（12%）+ 主题色描边/图标的圆圈，悬停加深到 22%；胶囊悬停背景改用 `--color-surface`（否则和圆圈同色，圆会消失）。两个胶囊统一 `calc(50vw - 20px)` 封顶 —— 谁都不许越过顶栏中线，超长一律省略号。影响 `front-end/src/components/{ConversationSwitcher,PageTopBar,TopBarBtn}.vue`。
+- 2026-12-02（用户拍板）：PWA 加 Service Worker（C 方案）+ 静态启动壳 + nginx gzip/长缓存/HTTP2，解决断网白屏与重复打开慢。原「不加 service worker」决策作废，详见 `docs/design/pwa-offline-shell/design.md`。影响 `front-end/{vite.config.js,index.html,src/{main.js,App.vue,pwa.js,components/PwaNotice.vue,layouts/AppShell.vue}}`、`front-end/src/utils/pwaGuard.js`、`server/nginx-helper.conf.example`。
 

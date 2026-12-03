@@ -18,7 +18,8 @@ upstream xhan_helper_backend {
 }
 
 server {
-    listen 443 ssl;
+    # nginx 1.18 的写法；1.25.1+ 会提示改用 `listen 443 ssl;` + `http2 on;`
+    listen 443 ssl http2;
     server_name helper.example.com;
 
     # SSL 证书（Certbot 管理）
@@ -36,6 +37,16 @@ server {
     add_header X-Frame-Options "SAMEORIGIN" always;
     add_header X-XSS-Protection "1; mode=block" always;
     add_header X-Content-Type-Options "nosniff" always;
+
+    # 传输压缩：手机弱网下 JS/CSS 直接降到约 1/3。
+    # SSE 是 text/event-stream，不在 gzip_types 里，不会被缓冲/压缩影响。
+    gzip on;
+    gzip_vary on;
+    gzip_comp_level 5;
+    gzip_min_length 1024;
+    gzip_proxied any;
+    gzip_types text/plain text/css text/javascript application/javascript application/x-javascript application/json
+               application/manifest+json image/svg+xml;
 
     root /srv/xhan-helper/front-end/dist;
     index index.html;
@@ -85,11 +96,22 @@ server {
         try_files $uri $uri/ /index.html;
     }
 
+    # 构建产物文件名带内容 hash：可以长缓存，部署后自动换新文件。
+    # 用 expires 而不是 add_header：location 里出现 add_header 会顶掉 server 级三条安全头。
+    location /assets/ {
+        expires 1y;
+    }
+
     # 入口页必须每次回源校验：iOS 主屏 PWA 会长期缓存 index.html，
     # 部署后不刷新就一直是旧包（前端资源带 hash，长缓存不受影响）。
     # 用 expires -1（等价 Cache-Control: no-cache）而不是 add_header：
     # location 里只要出现 add_header，server 级的三条安全头就不再继承。
     location = /index.html {
+        expires -1;
+    }
+
+    # Service Worker 脚本必须每次校验；被缓存住就永远发现不了新版本。
+    location = /sw.js {
         expires -1;
     }
 

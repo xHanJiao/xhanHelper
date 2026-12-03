@@ -4,6 +4,7 @@ import { useRouter, useRoute } from 'vue-router'
 import { NConfigProvider, NMessageProvider } from 'naive-ui'
 import { useThemeStore } from '@/stores/theme'
 import { useAuthStore } from '@/stores/auth'
+import PwaNotice from '@/components/PwaNotice.vue'
 import AppShell from '@/layouts/AppShell.vue'
 
 const theme = useThemeStore()
@@ -84,4 +85,7 @@ const themeOverrides = computed(() => {
       <AppShell v-else />
     </NMessageProvider>
   </NConfigProvider>
+
+  <!-- 登录/分享这类裸路由没有 AppShell；普通页面由 AppShell 在底部 Tab 上方渲染通知条 -->
+  <PwaNotice v-if="route.meta.bare" fixed />
 </template>

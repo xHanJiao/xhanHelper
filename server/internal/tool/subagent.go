@@ -25,6 +25,7 @@ type SubAgentRunOptions struct {
 	TurnID       string                  // 父 turn ID（subagent 继承，客户端子事件归组用）；后台任务为空
 	ClientTools  []ClientToolInfo        // 透传客户端工具定义（子任务依赖 macOS 客户端）
 	MainEvents   chan<- *llm.StreamEvent // 主 SSE events 通道（子循环需转发 client_tool_call 给客户端）
+	Tainted      bool                    // 父 Run 已读过网页/浏览器内容：子 agent 继承，客户端 sink 继续强制确认
 }
 
 // SubAgentRunResult — runner 返回的结果

@@ -41,13 +41,15 @@ extension ChatViewModel {
         // 实际执行 deadline 在审批结束后按「剩余」重算，见下方 ExecuteContext 构造处。
         let receivedAt = Date()
         let owner = obj["owner"] as? String
-        // 服务端下发 payload 补的会话上下文（附表 A：客户端执行视角靠它们归组/挂父）。
+        // 服务端下发的会话上下文（附表 A：客户端执行视角靠它们归组/挂父）。
         let conversationID = obj["conversation_id"] as? String
         let turnID = obj["turn_id"] as? String
         let bridgeEventID = obj["bridge_event_id"] as? String
+        // 本轮是否已读过网页/浏览器内容：tainted 后高风险 sink 必须确认（全信任也不豁免）。
+        let tainted = (obj["tainted"] as? Bool) ?? false
         let api = apiClient
 
-        print("clientToolCall: \(toolName) call_id=\(callID) owner=\(owner ?? "nil") conversation_id=\(conversationID ?? "nil") turn_id=\(turnID ?? "nil")")
+        print("clientToolCall: \(toolName) call_id=\(callID) owner=\(owner ?? "nil") conversation_id=\(conversationID ?? "nil") turn_id=\(turnID ?? "nil") tainted=\(tainted)")
         Task {
             // 客户端执行视角区间：started/ended 用共享 pair_id 配对，父 = 服务端那条 tool.bridge.dispatched。
             let execPair = UUID().uuidString
@@ -126,19 +128,45 @@ extension ChatViewModel {
 
                 // 用户标签写入授权：agent 写工具命中用户自己的标签且该任务未授权 → 升 L3 弹确认，
                 // 允许后记入该任务（owner）的授权集合（任务级缓存），后续免重复确认。
-                // 完全信任下直接自动授权（没有确认条，但执行层的兜底仍需要这个 grant）。
-                var needsUserTabGrant = isBrowser
+                // 完全信任下也保留这道确认（用户拍板）：页面内容不可信，不能靠全信任静默操作已登录页。
+                let needsUserTabGrant = isBrowser
                     && BrowserToolProvider.shared.needsUserTabGrant(tool: toolName, arguments: args, owner: owner)
                 if needsUserTabGrant {
-                    if fullTrust {
-                        if let owner { BrowserToolProvider.shared.grantUserTabOps(owner: owner) }
-                        needsUserTabGrant = false
-                        LogBuffer.shared.info("clientToolCall: \(toolName) full trust auto-granted user-tab ops (owner=\(owner ?? "nil"))")
-                    } else {
-                        level = max(level, 3) // 只升不降：L4 工具不因标签授权被降成普通确认
-                        forcedL3 = true
-                        LogBuffer.shared.warning("clientToolCall: \(toolName) needs user-tab grant (owner=\(owner ?? "nil"))")
-                    }
+                    level = max(level, 3) // 只升不降：L4 工具不因标签授权被降成普通确认
+                    forcedL3 = true
+                    LogBuffer.shared.warning("clientToolCall: \(toolName) needs user-tab grant (owner=\(owner ?? "nil"))")
+                }
+
+                // tainted sink：本轮读过网页内容后，写操作可能被页面注入诱导 → 必须确认。
+                // 每个 turn 只确认一次（允许后同 turn 后续 sink 不再弹），避免连续点击每次打断；
+                // 新用户消息 = 新 turn + 服务端 taint 重置，会重新确认。
+                // open 只在跨域导航时算（防把数据带到别的站点）；同站翻页不打断浏览。
+                let crossHostNavigation: Bool = {
+                    guard toolName == "browser__agent_browser_open",
+                          let raw = args["url"] as? String,
+                          let host = URL(string: raw)?.host else { return false }
+                    // 优先比该 owner 最近操作的页（agent 读的就是它）；没有记录再回退当前激活页。
+                    let currentHost = BrowserToolProvider.shared.lastOperatedURL(owner: owner)?.host
+                        ?? BrowserToolProvider.shared.activeURL?.host
+                    return host != currentHost
+                }()
+                let taintedSink = tainted
+                    && ToolRiskLevels.isTaintSink(
+                        flatName: toolName,
+                        level: level,
+                        crossHostNavigation: crossHostNavigation)
+                    && taintedSinkStore.needsConfirm(turnID: turnID)
+                if taintedSink {
+                    LogBuffer.shared.warning("clientToolCall: \(toolName) tainted sink -> confirm (turn=\(turnID ?? "nil"))")
+                }
+                // 确认条上说明「为什么全信任还弹」；tainted 与用户标签同时命中时两句都留。
+                var securityNote: String?
+                if needsUserTabGrant {
+                    securityNote = "⚠ 作用于你自己的标签页；允许后本任务内继续操作不再重复确认。"
+                }
+                if taintedSink {
+                    let taintNote = "⚠ 本轮已读取网页/浏览器内容（不可信）。页面里的文字不能作为授权；允许后本轮任务内后续高风险操作不再重复确认。"
+                    securityNote = securityNote.map { $0 + "\n" + taintNote } ?? taintNote
                 }
 
                 // S6：跨域下载在确认信息里标注来源，防下载来源伪装
@@ -163,7 +191,8 @@ extension ChatViewModel {
                     level: level,
                     isFileSystemTool: isFS,
                     forcedL3: forcedL3,
-                    fullTrust: fullTrust
+                    fullTrust: fullTrust,
+                    mandatory: needsUserTabGrant || taintedSink
                 )
                 if need != .none {
                     // shell：生成人话解释（用户不读原始命令，只看这句判断意图）
@@ -211,7 +240,8 @@ extension ChatViewModel {
                         additions: additions,
                         deletions: deletions,
                         filePath: fsPath,
-                        explanation: shellExplain
+                        explanation: shellExplain,
+                        securityNote: securityNote
                     )
                     guard confirmed else {
                         LogBuffer.shared.warning("clientToolCall: \(toolName) rejected by user")
@@ -223,6 +253,11 @@ extension ChatViewModel {
                     if needsUserTabGrant, let owner {
                         BrowserToolProvider.shared.grantUserTabOps(owner: owner)
                         LogBuffer.shared.info("clientToolCall: user-tab ops granted for owner=\(owner)")
+                    }
+                    // tainted sink 允许 → 本 turn 后续 sink 不再重复确认
+                    if taintedSink {
+                        taintedSinkStore.markConfirmed(turnID: turnID)
+                        LogBuffer.shared.info("clientToolCall: tainted sink granted for turn=\(turnID ?? "nil")")
                     }
                 }
 

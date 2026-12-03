@@ -125,11 +125,11 @@ struct ChatView: View {
             .confirmationDialog("开启「完全信任」？", isPresented: $showTrustEnableConfirm) {
                 Button("开启完全信任", role: .destructive) {
                     trustStore.fullTrust = true
-                    ToastCenter.shared.show("已进入完全信任：任意目录可读写，工具不再确认（硬拦截仍在）")
+                    ToastCenter.shared.show("已进入完全信任：常规确认不再弹出（浏览器操作用户标签、网页内容后的高风险写仍确认；硬拦截仍在）")
                 }
                 Button("取消", role: .cancel) {}
             } message: {
-                Text("本地工具不再弹任何确认：fs 写/读、shell 写/执行、浏览器交互（含敏感站点和你自己的标签）、日历写入都直接执行。\n任意目录都可读写，不再要求先在「设置 → 文件访问授权」添加。\n仍保留硬拦截：shell 命令白名单/不支持语法、敏感文件与高危路径、灾难目录（如 ~/Documents、/System）。\nmacOS 自己的文件夹/麦克风/辅助功能权限弹窗不受此开关影响。\n开关对本机该 macOS 用户下的所有 app 账号生效。")
+                Text("本地工具的常规确认不再弹出：fs 写/读、shell 写/执行、日历写入等直接执行。\n仍保留两类确认：浏览器操作用户自己的标签（首次），以及本轮读过网页/浏览器内容后的高风险写（防页面注入）。\n任意目录都可读写，不再要求先在「设置 → 文件访问授权」添加。\n仍保留硬拦截：shell 命令白名单/不支持语法、敏感文件与高危路径、灾难目录（如 ~/Documents、/System）。\nmacOS 自己的文件夹/麦克风/辅助功能权限弹窗不受此开关影响。\n开关对本机该 macOS 用户下的所有 app 账号生效。")
             }
 #endif
     }
@@ -1381,6 +1381,12 @@ struct ChatView: View {
         if let diff = conf.diffText {
             // fs 写工具：diff 预览卡片 + 操作按钮
             VStack(alignment: .leading, spacing: 8) {
+                if let note = conf.securityNote {
+                    Text(note)
+                        .font(.caption2)
+                        .foregroundColor(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 DiffPreviewView(
                     diffText: diff,
                     additions: conf.additions,
@@ -1430,6 +1436,12 @@ struct ChatView: View {
                          : "请求执行工具：「\(conf.displayName)」")
                         .font(.caption)
                         .foregroundColor(.secondary)
+                    if let note = conf.securityNote {
+                        Text(note)
+                            .font(.caption2)
+                            .foregroundColor(accent)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     if let explain = conf.explain {
                         // shell：人话解释为主（用户不读原始命令）；原始命令以等宽小字附在下方
                         Text(explain)

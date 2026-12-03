@@ -49,6 +49,7 @@ type MiniReAct struct {
 	clientIdx              map[string]bool // 运行时构建：server_name → 客户端工具分发索引（Run 内初始化）
 	clientToolsUnavailable bool            // 运行时状态：客户端断连/超时后置位，后续客户端工具快速失败
 	clientUnavailableAt    time.Time       // 运行时状态：上次置位时间（衰减窗口用，见 clientUnavailableRecoverAfter）
+	tainted                bool            // 本次子任务已读过网页/浏览器等不可信内容；后续客户端 sink 强制确认
 }
 
 // SubAgentExt — MiniReAct 的 subAgent 场景扩展配置（含客户端工具、白名单、持久化回调）。
@@ -68,6 +69,8 @@ type SubAgentExt struct {
 	//   - key 不存在：拒绝（map 非 nil 时）
 	AllowedTools map[string][]string
 	MsgSink      MsgSink // 可选持久化回调，nil=纯内存
+	// Tainted — 父 Run 已读过网页/浏览器内容；子 agent 继承后，其客户端 sink 也强制确认。
+	Tainted bool
 }
 
 // MsgSink — MiniReAct 的可选持久化回调。nil = 纯内存运行（profile_worker 现状）。
@@ -156,6 +159,7 @@ func NewMiniReAct(cfg *MiniReActConfig) *MiniReAct {
 		onEvent:          cfg.OnEvent,
 		thinking:         cfg.Thinking,
 		subAgent:         subAgent,
+		tainted:          cfg.SubAgent.Tainted,
 	}
 }
 
@@ -355,6 +359,9 @@ func (m *MiniReAct) executeToolCalls(ctx context.Context, msgs []llm.Message, na
 			// 白名单 guard 已拒绝，跳过执行
 		} else if m.clientIdx[tc.Tool] {
 			result, _ = m.execClientTool(ctx, tc)
+		} else if m.tainted && isTaintedServerWrite(tc) {
+			log.Printf("mini_react[%s] tainted write blocked: %s.%s", m.caller, tc.Tool, tc.Function)
+			result = &tool.Result{Success: false, Error: taintedWriteBlockedError(tc)}
 		} else {
 			func() {
 				defer func() {
@@ -375,6 +382,10 @@ func (m *MiniReAct) executeToolCalls(ctx context.Context, msgs []llm.Message, na
 			Result:   result,
 		})
 
+		if toolResultIsUntrusted(tc, result) {
+			m.tainted = true
+		}
+
 		resJSON, err := json.Marshal(result)
 		if err != nil {
 			resJSON = []byte(fmt.Sprintf(`{"success":false,"error":"marshal failed: %s"}`, result.Error))
@@ -383,12 +394,14 @@ func (m *MiniReAct) executeToolCalls(ctx context.Context, msgs []llm.Message, na
 			// 保结构截断：不裸切 JSON（断结构/劈 UTF-8/丢尾），见 truncateToolResultJSON
 			resJSON = truncateToolResultJSON(resJSON, m.maxToolResult)
 		}
+		// 客户端展示/子事件用原始结果；LLM 上下文与落库用带来源信封的版本。
+		llmJSON := wrapUntrustedToolResult(tc, result, resJSON)
 		if m.subAgent.MsgSink != nil {
-			m.subAgent.MsgSink.SaveToolMsg(nativeTCs[i].ID, string(resJSON))
+			m.subAgent.MsgSink.SaveToolMsg(nativeTCs[i].ID, string(llmJSON))
 		}
 		log.Printf("mini_react[%s]   exec %s.%s success=%v result_bytes=%d", m.caller, tc.Tool, tc.Function, result.Success, len(resJSON))
 		m.emit(&llm.StreamEvent{Type: MiniReactEventToolResult, Content: string(resJSON)})
-		msgs = append(msgs, llm.Message{Role: "tool", Content: string(resJSON), ToolCallID: nativeTCs[i].ID})
+		msgs = append(msgs, llm.Message{Role: "tool", Content: string(llmJSON), ToolCallID: nativeTCs[i].ID})
 	}
 	return msgs
 }
@@ -614,7 +627,7 @@ func (m *MiniReAct) execClientTool(ctx context.Context, tc tool.ToolCall) (*tool
 			return m.emit(evt)
 		},
 		func(evt *llm.StreamEvent) { m.emit(evt) },
-		m.userID, tc, model.ConvModeWork, "subagent:"+m.convID, m.subAgent.TurnConvID, m.subAgent.TurnID)
+		m.userID, tc, model.ConvModeWork, "subagent:"+m.convID, m.subAgent.TurnConvID, m.subAgent.TurnID, m.tainted)
 	if unavailable {
 		m.clientToolsUnavailable = true
 		m.clientUnavailableAt = time.Now()

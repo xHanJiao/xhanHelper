@@ -128,4 +128,84 @@ final class ToolConfirmPolicyTests: XCTestCase {
             ToolConfirmPolicy.requirement(level: 4, isFileSystemTool: false, forcedL3: true),
             .hardened)
     }
+
+    // MARK: tainted / 用户标签写的强制确认
+
+    /// mandatory 必须压过 fullTrust：这是「全信任下浏览器用户标签写仍确认」与
+    /// 「tainted 后高风险 sink 仍确认」共用的闸门。
+    func testMandatoryOverridesFullTrust() {
+        XCTAssertEqual(
+            ToolConfirmPolicy.requirement(
+                level: 2, isFileSystemTool: false, fullTrust: true, mandatory: true),
+            .confirm)
+        XCTAssertEqual(
+            ToolConfirmPolicy.requirement(
+                level: 3, isFileSystemTool: true, forcedL3: true, fullTrust: true, mandatory: true),
+            .confirm)
+        XCTAssertEqual(
+            ToolConfirmPolicy.requirement(
+                level: 4, isFileSystemTool: false, fullTrust: true, mandatory: true),
+            .hardened)
+    }
+
+    /// tainted 的 sink 分类：浏览器写/交互、fs 写、L4（shell 写/下载/日历/第三方高危）。
+    /// open 只在跨域时算；scroll/read 与只读 shell 不算。
+    func testTaintSinkClassification() {
+        let browserWrites = [
+            "agent_browser_click", "agent_browser_click_text",
+            "agent_browser_fill", "agent_browser_type",
+            "agent_browser_press", "agent_browser_select",
+            "agent_browser_check", "agent_browser_uncheck",
+            "agent_browser_go_back", "agent_browser_go_forward",
+        ]
+        for fn in browserWrites {
+            XCTAssertTrue(
+                ToolRiskLevels.isTaintSink(flatName: "browser__\(fn)", level: 2),
+                "\(fn) 应算 tainted sink")
+        }
+
+        XCTAssertTrue(ToolRiskLevels.isTaintSink(flatName: "browser__agent_browser_download", level: 4))
+        XCTAssertTrue(ToolRiskLevels.isTaintSink(
+            flatName: "browser__agent_browser_open", level: 3, crossHostNavigation: true))
+        XCTAssertFalse(ToolRiskLevels.isTaintSink(
+            flatName: "browser__agent_browser_open", level: 3, crossHostNavigation: false))
+        XCTAssertFalse(ToolRiskLevels.isTaintSink(flatName: "browser__agent_browser_scroll", level: 3))
+        XCTAssertFalse(ToolRiskLevels.isTaintSink(flatName: "browser__agent_browser_read", level: 1))
+
+        XCTAssertTrue(ToolRiskLevels.isTaintSink(flatName: "fs__write", level: 3))
+        XCTAssertTrue(ToolRiskLevels.isTaintSink(flatName: "fs__edit", level: 3))
+        XCTAssertFalse(ToolRiskLevels.isTaintSink(flatName: "fs__read", level: 2))
+
+        XCTAssertTrue(ToolRiskLevels.isTaintSink(flatName: "shell__run", level: 4))
+        XCTAssertFalse(ToolRiskLevels.isTaintSink(flatName: "shell__run", level: 2))
+        XCTAssertTrue(ToolRiskLevels.isTaintSink(flatName: "calendar__create_event", level: 4))
+        XCTAssertTrue(ToolRiskLevels.isTaintSink(flatName: "mcp__whatever", level: 4))
+        XCTAssertFalse(ToolRiskLevels.isTaintSink(flatName: "mcp__whatever", level: 2))
+    }
+}
+
+/// tainted sink 的「每轮确认一次」：同 turn 允许后不再弹，新用户消息（新 turn）重新弹。
+final class TaintConfirmationStoreTests: XCTestCase {
+
+    func testSameTurnConfirmsOnce() {
+        var store = TaintConfirmationStore()
+        XCTAssertTrue(store.needsConfirm(turnID: "turn-1"))
+        store.markConfirmed(turnID: "turn-1")
+        XCTAssertFalse(store.needsConfirm(turnID: "turn-1"))
+    }
+
+    func testNewTurnConfirmsAgain() {
+        var store = TaintConfirmationStore()
+        store.markConfirmed(turnID: "turn-1")
+        XCTAssertTrue(store.needsConfirm(turnID: "turn-2"))
+    }
+
+    /// 缺 turn 上下文时退回逐次确认，不能被当成「已确认」放行。
+    func testMissingTurnAlwaysConfirms() {
+        var store = TaintConfirmationStore()
+        XCTAssertTrue(store.needsConfirm(turnID: nil))
+        XCTAssertTrue(store.needsConfirm(turnID: ""))
+        store.markConfirmed(turnID: nil)
+        XCTAssertTrue(store.needsConfirm(turnID: nil))
+    }
 }

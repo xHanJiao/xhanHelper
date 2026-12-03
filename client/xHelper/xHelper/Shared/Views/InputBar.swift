@@ -248,6 +248,7 @@ struct InputBar<StatusRow: View, StatusRowExtras: View, TrailingActions: View, B
         let editorHeight = min(max(contentHeight, lineHeight), lineHeight * 4)
         return TextEditor(text: $text)
             .focused($isFocused)
+            .accessibilityIdentifier("chat.input")
             // 外部（全屏输入收起/发送后）请求回焦
             .onChange(of: focusToken) { _, _ in
                 guard voiceStrip == nil else { return }

@@ -324,3 +324,40 @@ App 只需要遵守很小的 adapter 契约，不需要实现点击/截图/AX �
   `RightSidebarTabStrip.swift`、`LocalPaths.swift`、`BrowserToolProvider.swift`、
   `XHTestBridge.swift`、`build_instance.sh`、`cef_check.cjs`、`bridge_client.py`、
   `run_uitest.sh`、`README.md`。
+- 2026-12-03（P1 定稿）：验收门改用 `make dev` 真实后端 + 每次独立测试用户 + 两条真实旅程
+  （聊天 / 文档），dev 未起 exit 3；见第 8 节。影响文件：见第 8 节末尾。
+
+## 8. P1：验收门 + 真实功能旅程（2026-12-03）
+
+底座用例只证明「控件能点、桥能开页面」，不证明「用户点一下真的能用」。P1 把
+`run_uitest.sh --ship` 变成交付前的最后一道门：先跑既有 CI，再在真实 dev 后端上跑
+UI 底座 + 两条真实旅程，全绿才算 UI 验过。
+
+**定稿决定**
+
+- 真实后端用 **`make dev`**（dev MySQL + 后端 :8080 + Vite），不做 mock、不复用 local.dev
+  沙盒；线上 prod 不碰。dev 没起 = UI 未验（exit 3），不假绿。
+- 测试实例新增 `--test-remote-server`（仅 Debug 测试实例）：`LocalBackendManager.isActive`
+  返回 false，`DeviceManager` 直接连 `http://localhost:8080`，不再拉起自带 SQLite 后端。
+- 每次运行注册独立测试用户 `uitest-<slug>-<时间戳>`，token/user/device_id 只注入测试实例
+  自己的偏好域 `xhanx.cn.xHelperMac.dev.<slug>`；不碰正常 dev/prod 账号。跑完清登录键，
+  dev 库里的测试数据先保留（后续再加清理）。
+- 入口保持一个：`run_uitest.sh --ship`（全门）/ `--dev-server`（只跑 UI + 旅程，调试）/
+  `--keep` / `--` pytest 透传。普通 `run_uitest.sh` 仍是本地隔离 + 假 key，真实旅程 skip。
+- 旅程：`journey_01` 聊天（输入 → SSE → 气泡 → API 落库）；`journey_02` 文档（聊天触发
+  `document` 工具 → MySQL → 右栏列表 `document.row.<id>` → 阅读器 tab + 正文 AX 文本）。
+- 失败现场：pytest 钩子落 `artifacts/<用例>/`（截图 / AX / bridge / 测试实例日志 /
+  `make dev` 日志 / 测试用户名），报告渲染验收门表与现场链接；只截测试实例窗口。
+- dev 服务器 cwd 与当前 worktree 不一致时打 warning（后端改动验不到）；来自进程的
+  `lsof -d cwd` + `logs/dev-*.log`。
+
+**新增 UI 标识**：`chat.input`（InputBar TextEditor）、`chat.send`（SendStopButton）、
+`document.row.<id>`（文档卡片，补 `accessibilityAction` 让 AX 能 press）。
+
+**风险**：真实 LLM 有不确定性（提示词按「只回复标记 / 明确要求建文档」收敛）；
+测试用户数据留 dev 库；`make dev` 跨 worktree 时测的是旧后端（warning 兜底）。
+
+影响文件：`run_uitest.sh`、`build_instance.sh`、`dev_auth.py`、`artifacts.py`、`report.py`、
+`native.py`、`tests/conftest.py`、`tests/test_journeys.py`、`TestInstance.swift`、
+`LocalPaths.swift`、`LocalBackendManager.swift`、`InputBar.swift`、`InputBarButtons.swift`、
+`DocumentListView.swift`、`README.md`、本文件。

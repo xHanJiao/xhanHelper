@@ -39,12 +39,36 @@ def parse_junit(path: Path):
     return cases
 
 
+def parse_gates(path: Path):
+    if not path.is_file():
+        return []
+    try:
+        data = json.loads(path.read_text())
+    except Exception:
+        return []
+    return data if isinstance(data, list) else []
+
+
+def parse_artifacts(root: Path):
+    if not root.is_dir():
+        return []
+    items = []
+    for entry in sorted(root.iterdir()):
+        if not entry.is_dir():
+            continue
+        files = sorted(p.name for p in entry.iterdir() if p.is_file())
+        items.append({"name": entry.name, "files": files})
+    return items
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--slug", default="uitest-probe")
     parser.add_argument("--junit", required=True)
     parser.add_argument("--cef-log", required=True)
     parser.add_argument("--instance", required=True)
+    parser.add_argument("--gate-json", default="")
+    parser.add_argument("--artifacts", default="")
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
 
@@ -52,9 +76,13 @@ def main():
     cef_log = Path(args.cef_log).read_text() if Path(args.cef_log).is_file() else "(没有运行)"
     cef_pass = "PASS cef_check" in cef_log
     instance = json.loads(Path(args.instance).read_text())
+    gates = parse_gates(Path(args.gate_json)) if args.gate_json else []
+    artifacts = parse_artifacts(Path(args.artifacts)) if args.artifacts else []
     passed = sum(1 for c in cases if c["status"] == "passed")
     failed = sum(1 for c in cases if c["status"] == "failed")
     total_time = sum(c["time"] for c in cases)
+    gate_failed = sum(1 for g in gates if int(g.get("rc") or 0) != 0)
+    gate_ok = bool(gates) and gate_failed == 0
 
     rows = []
     for case in cases:
@@ -81,12 +109,41 @@ def main():
             ("commit", instance.get("commit", "")),
             ("app", instance.get("app", "")),
             ("bundle id", instance.get("bundle_id", "")),
+            ("模式", "远程（make dev）" if instance.get("remote_server") else "本地隔离"),
             ("backend port", instance.get("port", "")),
             ("CDP port", instance.get("cdp_port", "")),
             ("bridge port", instance.get("bridge_port", "")),
             ("data root", instance.get("data_root", "")),
         ]
     )
+
+    gate_rows = []
+    for gate in gates:
+        ok = int(gate.get("rc") or 0) == 0
+        log = str(gate.get("log") or "")
+        link = f"<a href='{html.escape(log)}'><code>{html.escape(log)}</code></a>" if log else ""
+        gate_rows.append(
+            f"<tr class='{'passed' if ok else 'failed'}'><td class='mark'>{'✓' if ok else '✕'}</td>"
+            f"<td>{html.escape(str(gate.get('label') or gate.get('key') or ''))}</td>"
+            f"<td class='num'>{int(gate.get('seconds') or 0)}s</td><td>{link}</td></tr>"
+        )
+
+    artifact_rows = []
+    for item in artifacts:
+        name = item["name"]
+        links = " ".join(
+            f"<a href='artifacts/{html.escape(name)}/{html.escape(f)}'>{html.escape(f)}</a>"
+            for f in item["files"]
+        )
+        shot = Path(args.artifacts) / name / "window-1.png"
+        img = (
+            f"<div><img src='artifacts/{html.escape(name)}/window-1.png' "
+            f"style='max-width:640px;border-radius:10px;border:1px solid var(--line)'></div>"
+            if shot.is_file() else ""
+        )
+        artifact_rows.append(
+            f"<tr><td><code>{html.escape(name)}</code></td><td>{links}{img}</td></tr>"
+        )
 
     page = f"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
@@ -134,21 +191,32 @@ details summary {{ cursor:pointer; color:var(--bad); }}
   border-radius:8px; padding:4px 10px; cursor:pointer; }}
 </style></head><body>
 <div class="wrap">
-  <h1>P0b/P0c · Debug 测试桥 + CEF + 原生 UI</h1>
+  <h1>UI 测试报告 · Debug 测试实例</h1>
   <div class="sub">生成于 {generated} · 实例 <code>{html.escape(args.slug)}</code></div>
   <div class="cards">
     <div class="card"><div class="n ok">{passed}</div><div class="l">pytest 通过</div></div>
     <div class="card"><div class="n {'bad' if failed else ''}">{failed}</div><div class="l">pytest 失败</div></div>
     <div class="card"><div class="n {'ok' if cef_pass else 'bad'}">{'PASS' if cef_pass else 'FAIL'}</div><div class="l">CEF / Playwright</div></div>
+    {f'<div class="card"><div class="n {"ok" if gate_ok else "bad"}">{"PASS" if gate_ok else "FAIL"}</div><div class="l">验收门（{len(gates)} 项）</div></div>' if gates else ''}
     <div class="card"><div class="n">{total_time:.2f}s</div><div class="l">pytest 用时</div></div>
   </div>
 
+  {f'''<section><h2>验收门</h2>
+    <table><thead><tr><th></th><th>阶段</th><th>用时</th><th>日志</th></tr></thead>
+    <tbody>{''.join(gate_rows)}</tbody></table>
+  </section>''' if gates else ''}
+
   <section><h2>实例</h2><table>{instance_rows}</table></section>
 
-  <section><h2>pytest（bridge / 原生域）</h2>
+  <section><h2>pytest（bridge / 原生 / 旅程）</h2>
     <table><thead><tr><th></th><th>用例</th><th>用时</th><th>备注</th></tr></thead>
     <tbody>{''.join(rows) or '<tr><td colspan="4">没有结果</td></tr>'}</tbody></table>
   </section>
+
+  {f'''<section><h2>失败现场</h2>
+    <table><thead><tr><th>用例</th><th>文件</th></tr></thead>
+    <tbody>{''.join(artifact_rows)}</tbody></table>
+  </section>''' if artifacts else ''}
 
   <section><h2>CEF / Playwright（CDP）</h2>
     <p class="{'ok' if cef_pass else 'bad'}"><b>{'PASS' if cef_pass else 'FAIL'}</b> ·
@@ -158,6 +226,10 @@ details summary {{ cursor:pointer; color:var(--bad); }}
 
   <section><h2>未覆盖 / 手工项</h2>
     <ul>
+      <li>真实旅程只覆盖聊天（SSE + 落库）与文档（document 工具 → MySQL → 列表 → 阅读器）；
+        批注、记忆/检索、语音、图片不在这轮门里。</li>
+      <li>普通 <code>run_uitest.sh</code>（本地隔离 + 假 key）会跳过真实旅程，报告里显示 skipped，
+        不算验收；验收看 <code>--ship</code>。</li>
       <li>菜单 / 确认框 / 文件面板：P0c 已纳入（native_03/04/05）；focus 用例会短暂抢前台，
         headed 点击会动鼠标，后台用例仍严格断言前台/鼠标不变。</li>
       <li>WK 的 <code>file:</code> 链接拦截：WK 未来会移除，本轮不做 DOM 自动化。</li>

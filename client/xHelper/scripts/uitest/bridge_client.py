@@ -114,8 +114,8 @@ class Bridge:
     def resize_window(self, width: int, height: int) -> dict:
         return self.call("resize_window", width=width, height=height)
 
-    def logs(self, limit: int = 100) -> dict:
-        return self.call("logs", limit=limit)
+    def logs(self, limit: int = 100, timeout: float = 60) -> dict:
+        return self._call("logs", {"limit": limit}, timeout=timeout)
 
     def clear_data(self) -> dict:
         return self.call("clear_data")

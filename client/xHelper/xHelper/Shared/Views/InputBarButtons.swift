@@ -248,6 +248,7 @@ struct SendStopButton: View {
                         tooltip: queueTooltip,
                         action: onSend
                     )
+                    .accessibilityIdentifier("chat.send")
                 }
             }
         } else {
@@ -260,6 +261,7 @@ struct SendStopButton: View {
                 tooltip: sendTooltip,
                 action: onSend
             )
+            .accessibilityIdentifier("chat.send")
         }
     }
 }

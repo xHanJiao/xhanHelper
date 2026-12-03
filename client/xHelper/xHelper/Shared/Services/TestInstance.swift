@@ -22,6 +22,10 @@ nonisolated enum TestInstance {
         let root = dataRootPrefix + slug
         setenv("XHAN_UITEST_SLUG", slug, 1)
         setenv("XHAN_UITEST_DATA_ROOT_NAME", root, 1)
+        // 远程测试模式：连外部 dev 服务器（`make dev` 的 :8080），不起内嵌后端。
+        if ProcessInfo.processInfo.arguments.contains("--test-remote-server") {
+            setenv("XHAN_UITEST_REMOTE_SERVER", "1", 1)
+        }
         // 18924 起 50 个槽位；同机多个实例撞槽时顺延。
         setenv("XHAN_UITEST_BACKEND_PORT", String(pickPort(from: 18924 + Int(stableHash(slug) % 50))), 1)
         // CEF CDP（P0b 用）：19024 起 50 个槽位。

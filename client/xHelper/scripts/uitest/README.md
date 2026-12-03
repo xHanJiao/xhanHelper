@@ -1,8 +1,32 @@
-# 后台 UI 测试（P0a 探针 / P0a.5 多实例 / P0b bridge + CDP / P0c 原生 UI）
+# 后台 UI 测试（P0a 探针 / P0a.5 多实例 / P0b bridge + CDP / P0c 原生 UI / P1 验收门）
 
 不抢前台、不动鼠标地在 Debug 实例上驱动 xhanHelper：原生控件用 agent-desktop，
 CEF 网页走 CDP + Playwright，领域动作走 Debug-only 测试桥。协议与安全边界见
 `docs/design/mac-apps/browser-uitest-harness/design.md`。
+
+## P1：验收门 + 真实功能旅程
+
+```bash
+# 前置：make dev 已在跑（dev MySQL + 后端 :8080）
+client/xHelper/scripts/uitest/run_uitest.sh --ship        # 全门：CI + Swift + UI + 真实旅程
+client/xHelper/scripts/uitest/run_uitest.sh --dev-server  # 只跑 UI/旅程（调试用，可配 --keep）
+```
+
+- `--ship` 顺序：dev 服务器预检/注册测试用户 → `make -C server ci` → `ci-frontend` →
+  `swift test` → 构建测试实例（`--test-remote-server`，连 :8080，不起自带后端）→ pytest →
+  CDP 自检 → 报告。任何一项失败 exit 1；`make dev` 没起 exit 3（UI 未验，不算失败）。
+- 每次运行注册 **独立测试用户** `uitest-<slug>-<时间戳>`（dev 已开注册），token 只写进
+  测试实例自己的偏好域 `xhanx.cn.xHelperMac.dev.<slug>`；不碰正常 dev/prod App 的登录态。
+  跑完（非 `--keep`）清掉这些键；dev 库里的测试数据先保留。
+- 真实旅程在 `tests/test_journeys.py`（只有远程模式才跑，普通 `run_uitest.sh` 会 skip）：
+  - `journey_01`：输入框 → 发送键 → 真实 SSE/LLM → 气泡出现回复 → API 里消息已落 MySQL。
+  - `journey_02`：聊天触发 `document` 工具 → 文档写入 MySQL → 右栏「文档」列表出现卡片 →
+    点开阅读器 tab → 正文文本出现在 AX 树。
+- 失败现场：pytest 钩子自动落 `artifacts/<用例>/`（窗口截图、AX 树、bridge 状态/日志、
+  测试实例日志、`make dev` 日志、测试用户名）。报告 `report.html` 里有验收门表和失败现场。
+- `--keep -- -k journey_01` 可单跑一条并留着实例手工点；其他 pytest 参数同理放 `--` 后面。
+- dev 服务器不是当前 worktree 起的时候会打 warning（后端改动验不到），实测 cwd 来自进程的
+  `lsof -d cwd` + `logs/dev-*.log`。
 
 ## P0b：一条命令跑自动用例
 
@@ -37,7 +61,8 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 
 ## P0c：macOS 原生 UI 用例
 
-`tests/test_native_ui.py` 共 6 条，`run_uitest.sh` 默认一起跑（12 条浏览器 + 6 条原生 = 18 条，约 50s）：
+`tests/test_native_ui.py` 共 6 条，`run_uitest.sh` 默认一起跑（12 条浏览器 + 6 条原生 = 18 条，约 50s）；
+再加 2 条真实旅程（仅 `--ship`/`--dev-server` 执行，本地隔离模式 skip）。
 
 | 用例 | 验证 |
 |---|---|
@@ -106,9 +131,11 @@ client/xHelper/scripts/uitest/build_instance.sh uitest-probe --launch --bridge
 - 实例清单：`.opencode/uitest/instances/<slug>.json`（commit、app、bundle id、实际 pid/端口）。
 - 数据：`~/Library/Application Support/xhanHelper-dev-<slug>`（DB/CEF/图片/埋点）；
   日志：`~/Library/Logs/xhanHelper-dev-<slug>`；偏好：`xhanx.cn.xHelperMac.dev.<slug>`。
-- 测试实例强制走自己的本地后端；不读 Keychain（token/密钥用测试值），CEF 加
+- 测试实例默认强制走自己的本地后端；`--remote-server`（验收门/`--dev-server`）例外：
+  连 `make dev` 的 :8080，不起内嵌后端。不读 Keychain（token/密钥用测试值），CEF 加
   `--use-mock-keychain` —— 不会弹「Chromium Safe Storage」系统授权框。
-- `open -g` 不会创建窗口：脚本正常启动，4–8s 内把前台还原成原 App。启动瞬间会闪一次前台。
+- 后台 `open -n` 可能先只起进程、不建窗（SwiftUI Window 场景延后创建）：脚本会再按
+  bundle id 激活一次并等窗口出现，随后把前台还原成原 App。启动瞬间会闪一次前台。
 
 跨 worktree 锁（stdlib `fcntl`，无第三方依赖）：
 
@@ -169,7 +196,8 @@ python3 client/xHelper/scripts/uitest/locks.py self-test
 - 偏好是走 `defaults` 改文件 + 回读校验；运行中的 App 走 cfprefsd，理论上仍可能晚一步
   覆盖。真发现恢复失败，用 App 设置页的「清除站点内核偏好」兜底，再重启 App。
 - 屏幕锁定 / 显示器休眠时，AX 与窗口截图都会失效（`CGSSessionScreenIsLocked=true`）。
-  跑探针前先唤醒并保持屏幕常亮（`caffeinate -dims`）。
+  `run_uitest.sh` 开跑前检查锁屏（锁着直接 exit 3），并在运行期间自动起 `caffeinate -dims`
+  防空闲睡眠；**手动锁屏**它挡不住，跑之前别锁。
 - 菜单是否真的打开，以 `screencapture -l` 的 `menu-open.png` 为主证据（能拍到 popup）；
   脚本另外对比 `agent-desktop snapshot --surface menu|popover` 的前后差异（`menu_surfaces`），
   但 popup 不一定出现在这两个 surface 里，所以该对比是 info，不作为门槛。

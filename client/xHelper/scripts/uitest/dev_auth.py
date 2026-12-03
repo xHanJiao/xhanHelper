@@ -1,0 +1,256 @@
+"""dev 服务器测试账号：预检 / 注册独立测试用户 / 注入测试实例 UserDefaults。
+
+远程测试模式（`run_uitest.sh --ship|--dev-server`）用：测试实例连 `make dev` 的
+dev 服务器，每次运行注册独立的 `uitest-<slug>-<时间戳>` 用户，token 只写进测试
+实例自己的 bundle id 域，不碰本机正常 dev/prod App 的登录态。
+
+退出码：0 成功；3 dev 服务器不可用（不是测试失败，是「未验」）。
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+import uuid
+
+DEFAULT_SERVER = os.environ.get("XHAN_UITEST_DEV_SERVER", "http://localhost:8080")
+PASSWORD_PREFIX = "uitest-pass-"
+
+
+class DevServerDown(RuntimeError):
+    """连不上 dev 服务器：调用方可重试（wait_ready）或按「UI 未验」退出 3。"""
+# 测试实例与 DeviceManager 的键；`xhan_server_url` 是 LocalPaths.scoped 的 dev 后缀。
+AUTH_KEYS = (
+    "xhan_user_token",
+    "xhan_user_id",
+    "xhan_username",
+    "xhan_device_id",
+    "xhan_known_usernames",
+    "xhan_default_conversation_id",
+    "xhan_server_url_dev",
+)
+
+
+def bundle_id(slug: str) -> str:
+    return f"xhanx.cn.xHelperMac.dev.{slug}"
+
+
+def _request(method: str, url: str, body: dict | None = None, timeout: float = 20):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url, data=data, method=method)
+    if data is not None:
+        req.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, json.loads(resp.read().decode() or "{}")
+    except urllib.error.HTTPError as exc:
+        raw = exc.read().decode(errors="replace")
+        try:
+            return exc.code, json.loads(raw or "{}")
+        except json.JSONDecodeError:
+            return exc.code, {"raw": raw}
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise DevServerDown(f"dev 服务器不可用（{url}）：{exc}") from exc
+
+
+def health(server: str) -> str:
+    """返回 /api/health 的 status；连不上抛 DevServerDown，非 200 当作未 ready。"""
+    status, payload = _request("GET", f"{server}/api/health")
+    if status != 200:
+        return f"http-{status}"
+    return str((payload.get("data") or payload).get("status") or "ready")
+
+
+def wait_ready(server: str, timeout: float = 60) -> str:
+    """等 dev 服务器 ready：刚 `make dev`（go run 编译中）也给它最多 timeout 秒。"""
+    deadline = time.time() + timeout
+    last = "unreachable"
+    while time.time() < deadline:
+        try:
+            last = health(server)
+        except DevServerDown as exc:
+            last = str(exc)
+        if last == "ready":
+            return last
+        time.sleep(1)
+    print(f"error: dev 服务器 {timeout:.0f}s 内未 ready（最后状态 {last}）", file=sys.stderr)
+    raise SystemExit(3)
+
+
+def _defaults(*args: str) -> None:
+    proc = subprocess.run(["defaults", *args], capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise SystemExit(f"error: defaults {' '.join(args)} 失败：{proc.stderr.strip()}")
+
+
+def inject(slug: str, server: str, auth: dict) -> None:
+    domain = bundle_id(slug)
+    pairs = {
+        "xhan_user_token": auth["token"],
+        "xhan_user_id": auth["user_id"],
+        "xhan_username": auth["username"],
+        "xhan_device_id": auth["device_id"],
+        "xhan_server_url_dev": server.rstrip("/"),
+    }
+    for key, value in pairs.items():
+        _defaults("write", domain, key, value)
+    # 测试实例域是一次性的：known_usernames 直接覆盖，不合并（别把测试用户混进正常账号列表）。
+    _defaults("write", domain, "xhan_known_usernames", "-array", auth["username"])
+    # 新用户没有默认会话：清掉上一轮残留，免得启动时去加载别人的会话。
+    subprocess.run(
+        ["defaults", "delete", domain, "xhan_default_conversation_id"],
+        capture_output=True, text=True,
+    )
+
+
+def clear(slug: str) -> None:
+    domain = bundle_id(slug)
+    for key in AUTH_KEYS:
+        subprocess.run(["defaults", "delete", domain, key], capture_output=True, text=True)
+
+
+def register(server: str, slug: str) -> dict:
+    stamp = time.strftime("%Y%m%d%H%M%S")
+    device_id = str(uuid.uuid4())
+    last_error = ""
+    for attempt in range(3):
+        base = f"uitest-{slug}-{stamp}"
+        username = base if attempt == 0 else f"{base}-{attempt}"
+        password = PASSWORD_PREFIX + secrets.token_urlsafe(12)
+        status, payload = _request(
+            "POST",
+            f"{server}/api/auth/register",
+            {"username": username, "password": password, "device_id": device_id},
+        )
+        if status == 200:
+            data = payload.get("data") or {}
+            if not data.get("token") or not data.get("user_id"):
+                raise SystemExit(f"error: 注册响应缺 token/user_id：{payload}")
+            print(f"==> 测试用户：{username}", file=sys.stderr)
+            return {
+                "username": username,
+                "token": data["token"],
+                "user_id": data["user_id"],
+                "device_id": device_id,
+                "server": server.rstrip("/"),
+                "created_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+            }
+        last_error = f"{status} {payload.get('error') or payload.get('msg') or payload}"
+        print(f"warning: 注册 {username} 失败（{last_error}），重试", file=sys.stderr)
+        time.sleep(1)
+    raise SystemExit(f"error: 注册测试用户失败：{last_error}")
+
+
+def write_auth_file(path: str, auth: dict) -> None:
+    target = os.path.abspath(path)
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    with open(target, "w", encoding="utf-8") as fh:
+        json.dump(auth, fh, ensure_ascii=False, indent=2)
+    os.chmod(target, 0o600)
+
+
+def server_log(server: str) -> str | None:
+    """best-effort 找 `make dev` 的日志：8080 监听进程的 cwd + logs/dev-*.log。
+
+    返回日志路径（供 artifacts 复制），找不到返回 None。
+    """
+    from urllib.parse import urlparse
+
+    parsed = urlparse(server)
+    host = parsed.hostname or "localhost"
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    if host not in ("localhost", "127.0.0.1", "::1"):
+        return None
+    try:
+        proc = subprocess.run(
+            ["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-t"],
+            capture_output=True, text=True, timeout=10,
+        )
+        pids = [p for p in proc.stdout.split() if p.isdigit()]
+    except Exception:
+        return None
+    for pid in pids:
+        try:
+            cwd_run = subprocess.run(
+                ["lsof", "-a", "-p", pid, "-d", "cwd", "-Fn"],
+                capture_output=True, text=True, timeout=10,
+            )
+        except Exception:
+            continue
+        cwd = next(
+            (line[1:] for line in cwd_run.stdout.splitlines() if line.startswith("n")),
+            "",
+        )
+        if not cwd:
+            continue
+        log_dir = os.path.join(cwd, "logs")
+        if not os.path.isdir(log_dir):
+            continue
+        logs = [
+            os.path.join(log_dir, name)
+            for name in os.listdir(log_dir)
+            if re.fullmatch(r"dev-\d{4}-\d{2}-\d{2}\.log", name)
+        ]
+        if logs:
+            return max(logs, key=os.path.getmtime)
+    return None
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_health = sub.add_parser("preflight")
+    p_health.add_argument("--server", default=DEFAULT_SERVER)
+
+    p_prepare = sub.add_parser("prepare")
+    p_prepare.add_argument("--slug", required=True)
+    p_prepare.add_argument("--server", default=DEFAULT_SERVER)
+    p_prepare.add_argument("--out", help="auth.json 路径（0600）")
+
+    p_clear = sub.add_parser("clear")
+    p_clear.add_argument("--slug", required=True)
+
+    p_log = sub.add_parser("server-log")
+    p_log.add_argument("--server", default=DEFAULT_SERVER)
+
+    args = parser.parse_args()
+
+    if args.command == "preflight":
+        wait_ready(args.server)
+        print(args.server)
+        return 0
+    if args.command == "prepare":
+        try:
+            wait_ready(args.server)
+            auth = register(args.server, args.slug)
+        except DevServerDown as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 3
+        inject(args.slug, args.server, auth)
+        if args.out:
+            write_auth_file(args.out, auth)
+        print(auth["username"])
+        return 0
+    if args.command == "clear":
+        clear(args.slug)
+        return 0
+    if args.command == "server-log":
+        path = server_log(args.server)
+        if path:
+            print(path)
+            return 0
+        return 1
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

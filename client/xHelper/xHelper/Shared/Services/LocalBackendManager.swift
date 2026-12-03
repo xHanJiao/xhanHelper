@@ -54,8 +54,9 @@ final class LocalBackendManager: ObservableObject {
     ///   仅当「使用本地后端」开关打开才接管。
     static var isActive: Bool {
         #if DEBUG
-        // 测试实例固定走自己的本地后端（独立数据根/端口），绝不连 dev/prod 服务。
-        if LocalPaths.instanceSlug != nil { return true }
+        // 测试实例默认固定走自己的本地后端（独立数据根/端口），绝不连 dev/prod 服务；
+        // 远程测试模式（--test-remote-server）例外：连 `make dev` 的 dev 服务器，不起后端。
+        if LocalPaths.instanceSlug != nil { return !LocalPaths.testRemoteServer }
         #endif
         // 判空口径统一在 `LocalPaths.serverURLOverride`（带 trim），别在别处再判一次。
         guard LocalPaths.serverURLOverride == nil else { return false }

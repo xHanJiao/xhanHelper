@@ -1,7 +1,7 @@
 #!/bin/bash
 # 构建 / 启动一个测试实例（一个 worktree = 一个实例）。
 #
-#   scripts/uitest/build_instance.sh <slug> [--launch] [--bridge] [--force-backend]
+#   scripts/uitest/build_instance.sh <slug> [--launch] [--bridge] [--force-backend] [--remote-server]
 #
 # 做的事（见 docs/design/mac-apps/browser-uitest-harness/design.md 第 4 节）：
 #   1. 写 client/xHelper/Local.override.xcconfig（bundle id 后缀 .<slug>，gitignored）
@@ -10,18 +10,22 @@
 #   4. 后端产物缺失/过期时才跑 bundle-backend.sh，然后重签 app
 #   5. 写 .opencode/uitest/instances/<slug>.json
 #   6. --launch：后台启动（不抢前台），恢复原前台 App
+#
+#   --remote-server  启动时加 --test-remote-server：连外部 dev 服务器，不起内嵌后端。
 set -euo pipefail
 
 SLUG=""
 LAUNCH=0
 BRIDGE=0
 FORCE_BACKEND=0
+REMOTE=0
 for arg in "$@"; do
   case "$arg" in
     --launch) LAUNCH=1 ;;
     --bridge) BRIDGE=1 ;;
     --force-backend) FORCE_BACKEND=1 ;;
-    -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
+    --remote-server) REMOTE=1 ;;
+    -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
     -*) echo "error: 未知参数 $arg" >&2; exit 2 ;;
     *)
       [ -z "$SLUG" ] || { echo "error: 只能给一个 slug" >&2; exit 2; }
@@ -29,7 +33,7 @@ for arg in "$@"; do
       ;;
   esac
 done
-[ -n "$SLUG" ] || { echo "usage: $0 <slug> [--launch] [--bridge] [--force-backend]" >&2; exit 2; }
+[ -n "$SLUG" ] || { echo "usage: $0 <slug> [--launch] [--bridge] [--force-backend] [--remote-server]" >&2; exit 2; }
 [[ "$SLUG" =~ ^[a-z0-9][a-z0-9-]{0,19}$ ]] || {
   echo "error: slug 只允许小写字母/数字/连字符，最长 20：$SLUG" >&2
   exit 2
@@ -82,14 +86,17 @@ APP="$APP_DIR/$APP_NAME"
 EXPECTED_ID="xhanx.cn.xHelperMac.dev.$SLUG"
 GOT_ID=$(plutil -extract CFBundleIdentifier raw "$APP/Contents/Info.plist" 2>/dev/null || true)
 [ "$GOT_ID" = "$EXPECTED_ID" ] || {
-  echo "error: 产物 bundle id 是 $GOT_ID，期望 $EXPECTED_ID（xcconfig 未生效或产物陈旧）" >&2
+  echo "error: 产物 bundle id 是 ${GOT_ID}，期望 ${EXPECTED_ID}（xcconfig 未生效或产物陈旧）" >&2
   exit 6
 }
 BIN="$APP/Contents/Resources/xhan-helper"
 
-# 4. 后端：缺失或过期才重打（bundle-backend.sh 自己的 stamp 也可能跳过）
+# 4. 后端：缺失或过期才重打（bundle-backend.sh 自己的 stamp 也可能跳过）；
+#    远程测试模式不起内嵌后端，跳过打包省时间。
 STALE=1
-if [ -f "$BIN" ] && [ "$FORCE_BACKEND" != "1" ]; then
+if [ "$REMOTE" = "1" ]; then
+  STALE=0
+elif [ -f "$BIN" ] && [ "$FORCE_BACKEND" != "1" ]; then
   CHANGED=$(find "$ROOT/server" "$ROOT/front-end" \
     \( -type d \( -name node_modules -o -name dist -o -name logs -o -name data \) -prune \) -o \
     -type f -newer "$BIN" -print -quit 2>/dev/null || true)
@@ -117,11 +124,11 @@ if [ "$STALE" = "1" ]; then
 fi
 
 # 5. 实例清单
-python3 - "$ROOT" "$SLUG" "$APP" "$CACHE" "$BRIDGE" <<'PY'
+python3 - "$ROOT" "$SLUG" "$APP" "$CACHE" "$BRIDGE" "$REMOTE" <<'PY'
 import json, os, subprocess, sys, time
 from pathlib import Path
 
-root, slug, app, cache, bridge = sys.argv[1:6]
+root, slug, app, cache, bridge, remote = sys.argv[1:7]
 def fnv(s):
     h = 2166136261
     for b in s.encode():
@@ -140,6 +147,7 @@ meta = {
     "port": 18924 + fnv(slug) % 50,
     "cdp_port": 19024 + fnv(slug) % 50,
     "bridge": bridge == "1",
+    "remote_server": remote == "1",
     "built_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
 }
 out = Path(root) / ".opencode/uitest/instances" / f"{slug}.json"
@@ -168,6 +176,7 @@ if [ "$LAUNCH" = "1" ]; then
 
   FRONT_BID=$(lsappinfo info -only bundleID "$(lsappinfo front)" 2>/dev/null | awk -F'"' '/bundleID=/{print $2; exit}')
   ARGS=(--test-instance "$SLUG")
+  if [ "$REMOTE" = "1" ]; then ARGS+=(--test-remote-server); fi
   BRIDGE_FILE="$HOME/Library/Application Support/xhanHelper-dev-$SLUG/test-bridge.json"
   if [ "$BRIDGE" = "1" ]; then
     ARGS+=(--test-bridge --test-cdp)
@@ -190,20 +199,40 @@ if [ "$LAUNCH" = "1" ]; then
     if [ -n "$PID" ]; then break; fi
     sleep 1
   done
+  # 后台 `open -n` 可能先只起进程、不建窗（SwiftUI Window 场景延后创建）：
+  # 再按 bundle id 激活一次，等窗口真的出现，然后把前台还给原 App。
+  if [ -n "${PID:-}" ]; then
+    open -b "$EXPECTED_ID" 2>/dev/null || true
+    for _ in $(seq 1 20); do
+      if agent-desktop list-windows --app xhanHelper 2>/dev/null \
+        | jq -e --argjson pid "$PID" '.data[] | select(.pid==$pid and .bounds.width > 500)' >/dev/null; then
+        break
+      fi
+      sleep 0.5
+    done
+    for _ in 1 2 3; do
+      if [ -n "${FRONT_BID:-}" ]; then open -b "$FRONT_BID" 2>/dev/null || true; fi
+      sleep 1
+      CUR_BID=$(lsappinfo info -only bundleID "$(lsappinfo front)" 2>/dev/null | awk -F'"' '/bundleID=/{print $2; exit}')
+      if [ "$CUR_BID" = "${FRONT_BID:-}" ]; then break; fi
+    done
+  fi
   BPID=""
   PORT=""
-  for _ in 1 2 3 4 5 6 7 8 9 10; do
-    # 只认这个 App 实例的直接子进程，避免同路径旧实例/用户 ⌘B 起的普通 dev app 串味
-    if [ -n "${PID:-}" ]; then
-      BPID=$(pgrep -n -P "$PID" -f "$APP/Contents/Resources/xhan-helper" || true)
-    fi
-    if [ -n "$BPID" ]; then
-      PORT=$(lsof -nP -a -p "$BPID" -iTCP -sTCP:LISTEN 2>/dev/null \
-        | sed -n 's/.*127\.0\.0\.1:\([0-9][0-9]*\).*/\1/p' | head -1)
-      if [ -n "$PORT" ]; then break; fi
-    fi
-    sleep 1
-  done
+  if [ "$REMOTE" != "1" ]; then
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+      # 只认这个 App 实例的直接子进程，避免同路径旧实例/用户 ⌘B 起的普通 dev app 串味
+      if [ -n "${PID:-}" ]; then
+        BPID=$(pgrep -n -P "$PID" -f "$APP/Contents/Resources/xhan-helper" || true)
+      fi
+      if [ -n "$BPID" ]; then
+        PORT=$(lsof -nP -a -p "$BPID" -iTCP -sTCP:LISTEN 2>/dev/null \
+          | sed -n 's/.*127\.0\.0\.1:\([0-9][0-9]*\).*/\1/p' | head -1)
+        if [ -n "$PORT" ]; then break; fi
+      fi
+      sleep 1
+    done
+  fi
   echo "==> 已启动：pid=${PID:-?} backend=${BPID:-?} port=${PORT:-?}"
   if [ -n "${PID:-}" ]; then
     agent-desktop list-windows --app xhanHelper 2>/dev/null \

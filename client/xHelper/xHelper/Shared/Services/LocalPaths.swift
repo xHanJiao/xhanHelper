@@ -49,6 +49,14 @@ enum LocalPaths {
         return v
     }
 
+    /// 远程测试模式（`--test-remote-server`）：测试实例连外部 dev 服务器，不拉起内嵌后端。
+    /// 数据根仍是实例自己的（缓存/日志隔离），只是没有后端进程和本地 DB。
+    static var testRemoteServer: Bool {
+        guard instanceSlug != nil,
+              let v = ProcessInfo.processInfo.environment["XHAN_UITEST_REMOTE_SERVER"] else { return false }
+        return v == "1"
+    }
+
     private static func instanceInt(_ key: String) -> Int? {
         guard isDev,
               let raw = ProcessInfo.processInfo.environment[key],

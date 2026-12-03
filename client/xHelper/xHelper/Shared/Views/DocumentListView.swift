@@ -130,6 +130,15 @@ struct DocumentListView: View {
     private func documentCard(_ doc: Document) -> some View {
         let selecting = viewModel.isSelectingDocuments
         let selected = viewModel.selectedDocumentIDs.contains(doc.id)
+        let open = {
+            if selecting {
+                viewModel.toggleDocumentSelection(doc.id)
+            } else if let onOpen {
+                onOpen(doc)
+            } else {
+                viewModel.openDocument = doc
+            }
+        }
         return CardView(config: CardConfig(
             title: doc.title,
             subtitle: doc.content,
@@ -139,16 +148,11 @@ struct DocumentListView: View {
             style: .document,
             // 选择态让位给勾选圈（两者都占右上角）
             menuActions: selecting ? [] : documentMenuActions(doc),
-            onTap: {
-                if selecting {
-                    viewModel.toggleDocumentSelection(doc.id)
-                } else if let onOpen {
-                    onOpen(doc)
-                } else {
-                    viewModel.openDocument = doc
-                }
-            }
+            onTap: open
         ))
+        .accessibilityIdentifier("document.row.\(doc.id)")
+        // 卡片本体是 onTapGesture，AX 默认没有 press；补一个默认动作，读屏/测试都能点开。
+        .accessibilityAction { open() }
         .cardSelection(isSelecting: selecting, isSelected: selected)
         #if os(macOS)
         .contextMenu {

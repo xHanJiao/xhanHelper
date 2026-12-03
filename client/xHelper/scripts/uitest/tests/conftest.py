@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from bridge_client import Bridge  # noqa: E402
 
 SLUG = os.environ.get("XHAN_UITEST_SLUG", "uitest-probe")
+OUT = os.environ.get("XHAN_UITEST_OUT", "")
 
 MINIMAL_PDF = b"""%PDF-1.4
 1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj
@@ -49,6 +50,21 @@ COOKIE_HTML = """<!doctype html>
 <html><head><meta charset="utf-8"><title>Cookie</title></head>
 <body><h1 id="h">cookie set</h1><script>document.cookie="uitest=1; path=/"</script></body></html>
 """
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    """用例失败时落现场：截图 / AX / bridge / 日志，best-effort，不改变断言结果。"""
+    outcome = yield
+    report = outcome.get_result()
+    if not OUT or not report.failed or report.when not in ("setup", "call"):
+        return
+    try:
+        from artifacts import capture
+
+        capture(SLUG, item.nodeid, OUT)
+    except Exception as exc:  # noqa: BLE001 — 现场落盘绝不能掩盖原失败
+        print(f"warning: 失败现场落盘失败（{item.nodeid}）：{exc}", file=sys.stderr)
 
 
 class _Handler(http.server.SimpleHTTPRequestHandler):

@@ -98,6 +98,54 @@ class NativeDriver:
             raise NativeError(f"找不到 {native_id}：{payload.get('error')}")
         return matches[0]
 
+    def wait_native(self, native_id: str, timeout: float = 30, surface: str | None = None) -> dict:
+        deadline = time.time() + timeout
+        last = ""
+        while time.time() < deadline:
+            try:
+                return self.find_native(native_id, surface)
+            except NativeError as exc:
+                last = str(exc)
+                time.sleep(0.4)
+        raise NativeError(f"等不到 {native_id}（{timeout}s）：{last}")
+
+    def wait_text(self, text: str, timeout: float = 30, role: str = "statictext") -> dict:
+        """按可见文本等元素，且要求 name/value 与 text 完全相等。
+
+        为什么不用 `find --text` 直接认：它按包含匹配，用户自己那条消息里也有同样的
+        字（比如提示词里写了测试标记），会把「输入框/用户气泡」当成助手回复。
+        """
+        deadline = time.time() + timeout
+        last = ""
+        while time.time() < deadline:
+            try:
+                payload = self.agent(
+                    "find", "--app", APP_NAME, "--window-id", self.main_window_id(),
+                    "--role", role, "--text", text, "--limit", "0",
+                )
+                matches = (payload.get("data") or {}).get("matches") or []
+                for match in matches:
+                    if text in (match.get("name"), match.get("value")):
+                        return match
+            except NativeError as exc:
+                last = str(exc)
+            time.sleep(0.5)
+        raise NativeError(f"等不到文本 {text!r}（{timeout}s）{('：' + last) if last else ''}")
+
+    def type_native(self, native_id: str, text: str, timeout: float = 30) -> dict:
+        element = self.wait_native(native_id, timeout=timeout)
+        payload = self.agent("type", element["ref_id"], text)
+        if not payload.get("ok"):
+            raise NativeError(f"输入到 {native_id} 失败：{payload.get('error')}")
+        return payload
+
+    def clear_native(self, native_id: str, timeout: float = 30) -> dict:
+        element = self.wait_native(native_id, timeout=timeout)
+        payload = self.agent("clear", element["ref_id"])
+        if not payload.get("ok"):
+            raise NativeError(f"清空 {native_id} 失败：{payload.get('error')}")
+        return payload
+
     def click_native(self, native_id: str, surface: str | None = None) -> dict:
         element = self.find_native(native_id, surface)
         payload = self.agent("click", element["ref_id"])

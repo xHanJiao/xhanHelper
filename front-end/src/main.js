@@ -28,7 +28,8 @@ router.afterEach((to) => {
 
 const boot = document.getElementById('boot')
 if (boot) {
-  const standalone = window.matchMedia('(display-mode: standalone)').matches
+  // head 里的内联脚本已判定主屏 PWA（含 iOS navigator.standalone 兜底）并打上 class
+  const standalone = document.documentElement.classList.contains('boot-standalone')
   const start = performance.now()
   let released = false
   const release = () => {

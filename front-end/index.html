@@ -55,23 +55,28 @@
         --boot-text: rgba(255, 255, 255, 0.55);
         --boot-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
       }
+      /* 只给主屏 PWA 用：系统启动图只在 standalone 出现，桌面/浏览器里没有可衔接的画面。 */
       .boot {
+        display: none;
         position: fixed;
         inset: 0;
         z-index: 9999;
         background: var(--boot-bg);
         transition: opacity 0.22s ease;
       }
+      /* 手机上由 head 脚本打 class（兼容 iOS 的 standalone/fullscreen 误报与桌面安装版误判） */
+      html.boot-standalone .boot { display: block; }
       .boot.is-done {
         opacity: 0;
         pointer-events: none;
       }
-      /* 图标中心对准屏幕中心：系统启动图画的就是居中图标，接上来不跳。 */
+      /* 品牌块整组略高于屏幕中心：图标中心约在 45.5%，和系统启动图同一位置。
+         --boot-lift 由 head 脚本在 iOS 主屏 PWA 里设为状态栏高度的一半，把视口坐标抬回屏幕坐标。 */
       .boot-inner {
         position: absolute;
         left: 50%;
         top: 50%;
-        transform: translate(-50%, -56px);
+        transform: translate(-50%, -50%) translateY(calc(-10px - var(--boot-lift, 0px)));
         display: flex;
         flex-direction: column;
         align-items: center;
@@ -125,6 +130,27 @@
           }
         }
         document.documentElement.setAttribute('data-theme', theme);
+
+        // 启动壳只在主屏 PWA 显示。iOS 个别版本把 standalone 误报成 fullscreen，
+        // navigator.standalone 也认；桌面/普通浏览器不显示。
+        var mm = window.matchMedia;
+        // macOS Safari 17+ 的「添加到程序坞」也会让 navigator.standalone = true；
+        // Mac 的 maxTouchPoints 为 0，用它排除桌面安装版（iPad 仍是 5）。
+        var iOSApp = navigator.standalone === true && navigator.maxTouchPoints > 0;
+        // 启动壳只给手机主屏 PWA；桌面安装型 PWA 也命中 display-mode: standalone，不要误伤
+        var mobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
+        if (iOSApp || (mobile && mm('(display-mode: standalone)').matches)) {
+          document.documentElement.classList.add('boot-standalone');
+        }
+        if (iOSApp && /iPhone|iPod/.test(navigator.userAgent)) {
+          // iPhone 主屏 PWA 的视口不含顶部状态栏，启动壳在视口居中会比系统启动图低
+          // (screen.height - innerHeight) / 2；抬回屏幕坐标后与启动图同心。
+          // iPad 没有对应的启动图，不做像素对齐；横屏/窗口化时差值不可信。
+          var lift = (window.screen.height - window.innerHeight) / 2;
+          if (window.innerHeight > window.innerWidth && lift > 0 && lift < 80) {
+            document.documentElement.style.setProperty('--boot-lift', lift + 'px');
+          }
+        }
       })()
     </script>
   </head>

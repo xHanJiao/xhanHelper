@@ -14,7 +14,11 @@ export function usePWA() {
   return {
     needRefresh,
     offline,
-    applyUpdate: () => applyUpdate(),
+    applyUpdate: () => {
+      // 先收起横幅：iOS 可能等不到 controllerchange，不能看起来像没反应
+      needRefresh.value = false
+      applyUpdate()
+    },
     dismissUpdate: () => { needRefresh.value = false }
   }
 }
@@ -55,5 +59,32 @@ export function initPWA() {
       })
     }
   })
-  applyUpdate = () => updateSW(true)
+  applyUpdate = () => {
+    try {
+      const pending = updateSW(true)
+      if (pending && typeof pending.catch === 'function') {
+        pending.catch((error) => {
+          console.warn('[pwa] 应用更新失败，直接刷新', error)
+        })
+      }
+    } catch (error) {
+      console.warn('[pwa] 应用更新失败，直接刷新', error)
+    }
+    // workbox-window 依赖 controllerchange 才 reload；iOS 主屏 PWA 可能不派发。
+    // 等新 SW 真正 activate（registration.waiting 清空）再 reload，最多 2s，
+    // 避免固定延时撞上慢激活、被旧 SW 响应。
+    const reloadAfterActivate = async () => {
+      const deadline = Date.now() + 2000
+      try {
+        const registration = await navigator.serviceWorker.getRegistration()
+        while (registration?.waiting && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 100))
+        }
+      } catch (error) {
+        console.warn('[pwa] 等待新 SW 激活失败，直接刷新', error)
+      }
+      window.location.reload()
+    }
+    reloadAfterActivate()
+  }
 }

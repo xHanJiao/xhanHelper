@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <cmath>
+#include <cstdlib>
 #include <map>
 #include <memory>
 #include <string>
@@ -756,6 +757,16 @@ static bool EnsureLibraryLoaded() {
   settings.persist_session_cookies = true;
   settings.background_color = 0xFFFFFFFF;  // 首帧前白底，避免黑闪
   settings.log_severity = LOGSEVERITY_WARNING;
+#if DEBUG
+  // P0b：测试实例显式 --test-cdp 时开 CDP（只绑回环，端口由 TestInstance 派生）。
+  // Release 不认这些开关；P0a 探针仍不需要 CDP。
+  if (getenv("XHAN_UITEST_SLUG") != nullptr &&
+      [NSProcessInfo.processInfo.arguments containsObject:@"--test-cdp"]) {
+    const char *cdpPort = getenv("XHAN_UITEST_CDP_PORT");
+    int port = cdpPort ? atoi(cdpPort) : 0;
+    if (port > 0 && port <= 65535) settings.remote_debugging_port = port;
+  }
+#endif
 
   CefString(&settings.framework_dir_path) = framework.UTF8String;
   CefString(&settings.browser_subprocess_path) = helper.UTF8String;

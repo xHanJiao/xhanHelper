@@ -1,0 +1,114 @@
+import functools
+import http.server
+import os
+import sys
+import threading
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from bridge_client import Bridge  # noqa: E402
+
+SLUG = os.environ.get("XHAN_UITEST_SLUG", "uitest-probe")
+
+MINIMAL_PDF = b"""%PDF-1.4
+1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj
+2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj
+3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj
+xref
+0 4
+0000000000 65535 f 
+0000000009 00000 n 
+0000000052 00000 n 
+0000000101 00000 n 
+trailer<</Size 4/Root 1 0 R>>
+startxref
+164
+%%EOF
+"""
+
+INDEX_HTML = """<!doctype html>
+<html><head><meta charset="utf-8"><title>UI Test Home</title></head>
+<body>
+  <h1 id="h">hello bridge</h1>
+  <input id="q" value="">
+  <button id="go" onclick="document.getElementById('out').textContent=document.getElementById('q').value">Set</button>
+  <p id="out"></p>
+  <a id="next" href="/page2.html">next</a>
+</body></html>
+"""
+
+PAGE2_HTML = """<!doctype html>
+<html><head><meta charset="utf-8"><title>UI Test Page 2</title></head>
+<body><h1 id="h">page two</h1></body></html>
+"""
+
+COOKIE_HTML = """<!doctype html>
+<html><head><meta charset="utf-8"><title>Cookie</title></head>
+<body><h1 id="h">cookie set</h1><script>document.cookie="uitest=1; path=/"</script></body></html>
+"""
+
+
+class _Handler(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        path = self.path.split("?")[0]
+        if path == "/app.pdf":
+            body = MINIMAL_PDF
+            self.send_response(200)
+            self.send_header("Content-Type", "application/pdf")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        super().do_GET()
+
+
+@pytest.fixture(scope="session")
+def slug():
+    return SLUG
+
+
+@pytest.fixture(scope="session")
+def bridge(slug):
+    instance = Bridge.wait(slug, timeout=90)
+    # 后端 + 登录 + ContentView 就绪后 bridge 才能操作侧栏
+    import time
+
+    deadline = time.time() + 90
+    while time.time() < deadline:
+        if instance.state().get("ui_ready"):
+            # 站点内核偏好与上一轮 tab 都会残留，每轮先清掉（测试实例的数据是一次性的）。
+            instance.call("reset_engine_preferences")
+            instance.call("close_all_tabs")
+            return instance
+        time.sleep(0.5)
+    pytest.fail("UI 未就绪（后端/登录/主窗口没起来），查应用日志")
+
+
+@pytest.fixture(scope="session")
+def web(tmp_path_factory):
+    root = tmp_path_factory.mktemp("uitest-web")
+    (root / "index.html").write_text(INDEX_HTML)
+    (root / "page2.html").write_text(PAGE2_HTML)
+    (root / "cookie.html").write_text(COOKIE_HTML)
+    (root / "local.html").write_text(
+        "<!doctype html><html><head><meta charset='utf-8'><title>Local File</title></head>"
+        "<body><h1 id='h'>local file</h1></body></html>"
+    )
+    (root / "sample.pdf").write_bytes(MINIMAL_PDF)
+
+    handler = functools.partial(_Handler, directory=str(root))
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        yield {"base": base, "root": root, "url": lambda name: f"{base}/{name}"}
+    finally:
+        server.shutdown()
+        server.server_close()

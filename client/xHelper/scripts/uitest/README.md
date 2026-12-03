@@ -1,10 +1,39 @@
-# 后台 UI 驱动探针（P0a）
+# 后台 UI 测试（P0a 探针 / P0a.5 多实例 / P0b bridge + CDP）
 
-对比 **Peekaboo** 与 **agent-desktop** 在 macOS 上后台驱动 xhanHelper 的能力：
-不抢前台、不动鼠标、能点 SwiftUI 按钮、能截窗口图。结论用于决定后续测试底座用哪个。
+不抢前台、不动鼠标地在 Debug 实例上驱动 xhanHelper：原生控件用 agent-desktop，
+CEF 网页走 CDP + Playwright，领域动作走 Debug-only 测试桥。协议与安全边界见
+`docs/design/mac-apps/browser-uitest-harness/design.md`。
 
-> 这是 P0a 探针，不是最终测试框架。最终框架的协议与安全边界见
-> `docs/design/mac-apps/browser-uitest-harness/design.md`。
+## P0b：一条命令跑自动用例
+
+```bash
+# 前置：python3 -m pip install --user pytest；node + 全局 playwright
+client/xHelper/scripts/uitest/run_uitest.sh uitest-probe
+```
+
+它会构建/启动实例（带 `--test-bridge --test-cdp`）、跑 pytest、跑 Playwright CDP 自检，
+生成 `.opencode/html/uitest-p0b/<时间戳>/report.html`（离线、浅/深色、字号切换），
+结束时停掉实例与后端。要留着手工点：`XHAN_KEEP_INSTANCE=1 run_uitest.sh ...`。
+
+分开跑（多 worktree 并行时自己套 `locks.py run instance:<slug> -- ...`）：
+
+```bash
+client/xHelper/scripts/uitest/build_instance.sh uitest-probe --launch --bridge
+cd client/xHelper/scripts/uitest
+XHAN_UITEST_SLUG=uitest-probe python3 -m pytest tests -q
+node cef_check.cjs uitest-probe
+```
+
+测试桥只绑 `127.0.0.1`，端口由内核分配；端口/token 写在
+`~/Library/Application Support/xhanHelper-dev-<slug>/test-bridge.json`（0600），
+`--test-bridge` + 测试实例才启动，空闲 30 分钟自动停止。命令：
+`state / open_url / open_file / clear_data / set_engine / select_tab /
+reset_engine_preferences / close_all_tabs / resize_window / logs / quit`；
+不做任意 JS eval，WK 不接。
+
+CEF 的 CDP 端口由 `TestInstance` 派生（`XHAN_UITEST_CDP_PORT`），`--test-cdp` 时才开；
+Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能 `new_page()`
+（会丢 profile/登录态）。
 
 ## 前置
 
@@ -44,6 +73,8 @@ python3 client/xHelper/scripts/uitest/probe_background.py --self-test     # 纯�
 ```bash
 # 构建 + 后台启动；首次会复制共享 SwiftPM 缓存
 client/xHelper/scripts/uitest/build_instance.sh uitest-probe --launch
+# 需要 bridge + CDP 时再加 --bridge
+client/xHelper/scripts/uitest/build_instance.sh uitest-probe --launch --bridge
 ```
 
 - 实测（本机 8GB M1）：冷 DerivedData 89s、no-op 7s、改 Swift 21–26s、改 `.mm` 12s、
@@ -119,5 +150,6 @@ python3 client/xHelper/scripts/uitest/locks.py self-test
   跑探针前先唤醒并保持屏幕常亮（`caffeinate -dims`）。
 - 菜单是否真的打开，以 `screencapture -l` 的 `menu-open.png` 为主证据（能拍到 popup）；
   脚本另外对比 `agent-desktop snapshot --surface menu|popover` 的前后差异（`menu_surfaces`），
-  但 popup 不一定出现在这两个 surface 里，所以该对比是 info，不作为门槛。P0b 用 bridge 的
-  `state` 直接读菜单/面板状态，不靠截图猜。
+  但 popup 不一定出现在这两个 surface 里，所以该对比是 info，不作为门槛。
+- P0b 的 `state` 能读侧栏/tab/窗口/modal 窗口；原生菜单仍靠 P0a 的 Peekaboo 截图证据，
+  没有自动断言。WK 的 `file:` 链接拦截也没纳入（WK 未来会移除）。

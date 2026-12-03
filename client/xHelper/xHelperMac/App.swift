@@ -21,6 +21,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         applyDevIconBadgeIfNeeded()
 
         #if DEBUG
+        // P0b：Debug 测试实例的本地命令桥（只认 --test-bridge + 测试实例；默认不启动）。
+        XHTestBridge.shared.startIfRequested()
         // CEF 合成冒烟（隐藏入口、无菜单项）：⌃⌥⌘B。
         // 见 docs/design/mac-apps/browser-chromium-migration.md 第十三章
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
@@ -514,6 +516,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        #if DEBUG
+        XHTestBridge.shared.shutdown()
+        #endif
         // 同步停内嵌后端（最多等 2 秒，超时 SIGKILL），保证不留孤儿进程占端口。
         LocalBackendManager.shared.stopBlocking()
     }

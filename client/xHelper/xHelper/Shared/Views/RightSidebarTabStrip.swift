@@ -75,6 +75,7 @@ struct RightSidebarTabStrip: View {
                 .overlay(Capsule().stroke(chipStroke(active: active), lineWidth: 0.5))
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("browser.home")
         .help("首页")
     }
 
@@ -95,6 +96,7 @@ struct RightSidebarTabStrip: View {
                 .overlay(Capsule().stroke(chipStroke(active: false), lineWidth: 0.5))
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("browser.closeAll")
         .help("全部关闭，回到首页")
     }
 
@@ -218,6 +220,7 @@ private struct TabChipView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("browser.tab.close.\(tab.id)")
                 .help("关闭")
             }
         }
@@ -233,6 +236,7 @@ private struct TabChipView: View {
                 .stroke(Color.white.opacity(active ? 0.28 : 0.16), lineWidth: 0.5)
         )
         .contentShape(Capsule())
+        .accessibilityIdentifier("browser.tab.\(tab.id)")
         .onTapGesture { onSelect() }
         .help(tab.kind == .home ? "首页" : tab.title)
     }

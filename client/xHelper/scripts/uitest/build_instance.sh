@@ -1,7 +1,7 @@
 #!/bin/bash
 # 构建 / 启动一个测试实例（一个 worktree = 一个实例）。
 #
-#   scripts/uitest/build_instance.sh <slug> [--launch] [--force-backend]
+#   scripts/uitest/build_instance.sh <slug> [--launch] [--bridge] [--force-backend]
 #
 # 做的事（见 docs/design/mac-apps/browser-uitest-harness/design.md 第 4 节）：
 #   1. 写 client/xHelper/Local.override.xcconfig（bundle id 后缀 .<slug>，gitignored）
@@ -14,12 +14,14 @@ set -euo pipefail
 
 SLUG=""
 LAUNCH=0
+BRIDGE=0
 FORCE_BACKEND=0
 for arg in "$@"; do
   case "$arg" in
     --launch) LAUNCH=1 ;;
+    --bridge) BRIDGE=1 ;;
     --force-backend) FORCE_BACKEND=1 ;;
-    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
     -*) echo "error: 未知参数 $arg" >&2; exit 2 ;;
     *)
       [ -z "$SLUG" ] || { echo "error: 只能给一个 slug" >&2; exit 2; }
@@ -27,7 +29,7 @@ for arg in "$@"; do
       ;;
   esac
 done
-[ -n "$SLUG" ] || { echo "usage: $0 <slug> [--launch] [--force-backend]" >&2; exit 2; }
+[ -n "$SLUG" ] || { echo "usage: $0 <slug> [--launch] [--bridge] [--force-backend]" >&2; exit 2; }
 [[ "$SLUG" =~ ^[a-z0-9][a-z0-9-]{0,19}$ ]] || {
   echo "error: slug 只允许小写字母/数字/连字符，最长 20：$SLUG" >&2
   exit 2
@@ -91,7 +93,7 @@ if [ -f "$BIN" ] && [ "$FORCE_BACKEND" != "1" ]; then
   CHANGED=$(find "$ROOT/server" "$ROOT/front-end" \
     \( -type d \( -name node_modules -o -name dist -o -name logs -o -name data \) -prune \) -o \
     -type f -newer "$BIN" -print -quit 2>/dev/null || true)
-  [ -z "$CHANGED" ] && STALE=0
+  if [ -z "$CHANGED" ]; then STALE=0; fi
 fi
 if [ "$STALE" = "1" ]; then
   [ -d "$ROOT/front-end/node_modules" ] || {
@@ -115,11 +117,11 @@ if [ "$STALE" = "1" ]; then
 fi
 
 # 5. 实例清单
-python3 - "$ROOT" "$SLUG" "$APP" "$CACHE" <<'PY'
+python3 - "$ROOT" "$SLUG" "$APP" "$CACHE" "$BRIDGE" <<'PY'
 import json, os, subprocess, sys, time
 from pathlib import Path
 
-root, slug, app, cache = sys.argv[1:5]
+root, slug, app, cache, bridge = sys.argv[1:6]
 def fnv(s):
     h = 2166136261
     for b in s.encode():
@@ -137,6 +139,7 @@ meta = {
     "data_root": os.path.expanduser(f"~/Library/Application Support/xhanHelper-dev-{slug}"),
     "port": 18924 + fnv(slug) % 50,
     "cdp_port": 19024 + fnv(slug) % 50,
+    "bridge": bridge == "1",
     "built_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
 }
 out = Path(root) / ".opencode/uitest/instances" / f"{slug}.json"
@@ -156,7 +159,7 @@ if [ "$LAUNCH" = "1" ]; then
     done
     kill "$p" 2>/dev/null || true
   done
-  [ -n "$OLD_PIDS" ] && { echo "==> 停掉同 slug 旧实例：$OLD_PIDS"; sleep 2; }
+  if [ -n "$OLD_PIDS" ]; then echo "==> 停掉同 slug 旧实例：$OLD_PIDS"; sleep 2; fi
   # 父进程已死的后端会占着端口/DB：只清孤儿（ppid=1），不碰正在运行的普通 dev app。
   for bp in $(pgrep -f "$APP/Contents/Resources/xhan-helper" || true); do
     ppid=$(ps -o ppid= -p "$bp" 2>/dev/null | tr -d ' ')
@@ -164,20 +167,27 @@ if [ "$LAUNCH" = "1" ]; then
   done
 
   FRONT_BID=$(lsappinfo info -only bundleID "$(lsappinfo front)" 2>/dev/null | awk -F'"' '/bundleID=/{print $2; exit}')
-  open -n -a "$APP" --args --test-instance "$SLUG"
+  ARGS=(--test-instance "$SLUG")
+  BRIDGE_FILE="$HOME/Library/Application Support/xhanHelper-dev-$SLUG/test-bridge.json"
+  if [ "$BRIDGE" = "1" ]; then
+    ARGS+=(--test-bridge --test-cdp)
+    # 上一轮被 SIGKILL 时清单会残留；先删掉，后面只认这轮新写的。
+    rm -f "$BRIDGE_FILE"
+  fi
+  open -n -a "$APP" --args "${ARGS[@]}"
   sleep 4
   # 新实例窗口创建后还会再 activate 一次：多试几轮，直到前台回到原 App。
   for _ in 1 2 3 4; do
-    [ -n "${FRONT_BID:-}" ] && open -b "$FRONT_BID" 2>/dev/null || true
+    if [ -n "${FRONT_BID:-}" ]; then open -b "$FRONT_BID" 2>/dev/null || true; fi
     sleep 1
     CUR_BID=$(lsappinfo info -only bundleID "$(lsappinfo front)" 2>/dev/null | awk -F'"' '/bundleID=/{print $2; exit}')
-    [ "$CUR_BID" = "${FRONT_BID:-}" ] && break
+    if [ "$CUR_BID" = "${FRONT_BID:-}" ]; then break; fi
   done
   # 重签后的首次启动可能 >8s 才出现进程；等它出现再抓 pid
   PID=""
   for _ in $(seq 1 20); do
     PID=$(pgrep -n -f "$APP/Contents/MacOS/xhanHelper --test-instance $SLUG" || true)
-    [ -n "$PID" ] && break
+    if [ -n "$PID" ]; then break; fi
     sleep 1
   done
   BPID=""
@@ -190,7 +200,7 @@ if [ "$LAUNCH" = "1" ]; then
     if [ -n "$BPID" ]; then
       PORT=$(lsof -nP -a -p "$BPID" -iTCP -sTCP:LISTEN 2>/dev/null \
         | sed -n 's/.*127\.0\.0\.1:\([0-9][0-9]*\).*/\1/p' | head -1)
-      [ -n "$PORT" ] && break
+      if [ -n "$PORT" ]; then break; fi
     fi
     sleep 1
   done
@@ -199,16 +209,34 @@ if [ "$LAUNCH" = "1" ]; then
     agent-desktop list-windows --app xhanHelper 2>/dev/null \
       | jq -c --argjson pid "$PID" '.data[] | select(.pid==$pid) | {id,bounds}' || true
   fi
-  # 端口可能因上一个实例未退净而顺延，回填实际值
-  python3 - "$ROOT" "$SLUG" "${PID:-}" "${BPID:-}" "${PORT:-}" <<'PY'
+  # 测试桥端口由内核分配：等清单文件出现，且必须属于这轮 PID（最长 15s）
+  if [ "$BRIDGE" = "1" ]; then
+    for _ in $(seq 1 15); do
+      if [ -f "$BRIDGE_FILE" ] && [ "$(jq -r '.pid // 0' "$BRIDGE_FILE" 2>/dev/null)" = "${PID:-0}" ]; then
+        break
+      fi
+      sleep 1
+    done
+    [ -f "$BRIDGE_FILE" ] || echo "warning: 测试桥清单未出现：$BRIDGE_FILE" >&2
+  fi
+  # 端口可能因上一个实例未退净而顺延，回填实际值；没开 --bridge 时不带旧清单
+  BACKFILL_BRIDGE=""
+  if [ "$BRIDGE" = "1" ]; then BACKFILL_BRIDGE="$BRIDGE_FILE"; fi
+  python3 - "$ROOT" "$SLUG" "${PID:-}" "${BPID:-}" "${PORT:-}" "$BACKFILL_BRIDGE" <<'PY'
 import json, sys
 from pathlib import Path
-root, slug, pid, bpid, port = sys.argv[1:6]
+root, slug, pid, bpid, port, bridge_file = sys.argv[1:7]
 p = Path(root) / ".opencode/uitest/instances" / f"{slug}.json"
 meta = json.loads(p.read_text())
 if pid: meta["pid"] = int(pid)
 if bpid: meta["backend_pid"] = int(bpid)
 if port: meta["port"] = int(port)
+if bridge_file and Path(bridge_file).is_file():
+    try:
+        meta["bridge_info"] = bridge_file
+        meta["bridge_port"] = json.loads(Path(bridge_file).read_text())["port"]
+    except Exception as exc:
+        print(f"warning: 测试桥清单读取失败，跳过回填：{exc}", file=sys.stderr)
 p.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n")
 PY
 fi

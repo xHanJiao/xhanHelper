@@ -1,7 +1,7 @@
 # 浏览器后台 UI 测试底座（P0a 探针 + P0b 方案）
 
 - 日期：2026-12-02
-- 状态：P0a 已实测；P0a.5（构建 / 多实例 / 锁）已验证；P0b 未开工
+- 状态：P0a 已实测；P0a.5（构建 / 多实例 / 锁）已验证；P0b（bridge + CEF CDP + 用例）已落地
 - 估算（P0a 探针）：3 面 / 2 缝 / 1–2 次真机往返 / 1 个待拍决定 / 2–3 小时
 - 估算（开工·多实例）：4 面 / 5 缝（2 需探针）/ 3 次真机往返 / 3 个待拍决定 · ~2.5–3.5 天
 - 估算（定稿·多实例）：6 面 / 4 缝（1 需探针：构建缓存命中）/ 2 次真机往返 / 0 个待拍决定 · ~5–8h（P0b 另 ~1 天）
@@ -92,6 +92,37 @@ Playwright 用 `connect_over_cdp` 附着，必须用 `browser.contexts[0].pages[
 - 先写 5–8 条：后台开浏览器/切引擎、CEF 导航/点击/清 cookie、`open_file` 打开本地 PDF/HTML、`file:` 拦截、跑测试时前台不变；
 - 报告沿用 `.opencode/html/...` 的离线 HTML（浅/深色、字号、勾选进度）。
 
+### 3.5 实施记录（2026-12-03）
+
+- **桥**：`Shared/Services/XHTestBridge.swift`（`#if DEBUG && os(macOS)`）。`--test-bridge` +
+  测试实例才启动；`NWListener` 绑内核分配端口，端口/token 写
+  `<dataRoot>/test-bridge.json`（创建即 0600，退出/空闲 30 分钟删除）。HTTP：
+  `GET /health`、`GET /capabilities`、`POST /command`（Bearer token）。
+- **命令**：`state`（含 `ui_ready` / `frontmost` / `mouse` / 窗口 / 侧栏 tabs / browser tabs /
+  `default_engine` / `modal`）、`open_url`、`open_file`、`clear_data`（等两个内核清完才回）、
+  `set_engine`（写站点偏好 + 新 tab 重开，与 UI 按钮同语义）、`select_tab`、
+  `reset_engine_preferences` / `close_all_tabs`（测试隔离；有活动下载时 close_all_tabs
+  返回 409，不会弹无人处理的确认 sheet）、`resize_window`、`logs`、`quit`。
+  **不提供 JS eval、shell**；`open_file` 是测试专用例外（只读、只接受存在的本地文件，
+  仍可能经 CDP 读回内容；token + 回环 + 测试实例三重限制）。
+- **领域接口**：`BrowserToolProvider` 文件尾的 DEBUG extension（tabs 快照 / openURL 返回 id /
+  `clearBrowsingDataNow`），HTTP 层不碰 UI 内部状态。
+- **CDP**：`CefBridge.mm` 在 `--test-cdp` + 测试实例时设 `settings.remote_debugging_port`
+  （CEF 只绑回环）；`CefSettings` 是唯一开关，不依赖子进程继承 argv。
+- **稳定标识**：地址栏 `browser.addressBar`、引擎切换 `browser.engineSwitch`、媒体面板
+  `browser.mediaPanel`、收藏 `browser.bookmark`、首页/全部关闭/tab/tab 关闭
+  `browser.home` / `browser.closeAll` / `browser.tab.<id>` / `browser.tab.close.<id>`。
+- **用例**：`tests/test_browser_bridge.py` 12 条（bridge 契约、CEF 开页、`open_file` HTML/PDF、
+  切引擎、select_tab、窗口缩放、clear_data、错误路径、401、token 文件权限、前台/鼠标不变）；
+  `cef_check.cjs`（Playwright `connectOverCDP`：现存页面、标题、输入/点击、链接导航、
+  bridge 同页、清 cookie）。
+- **实测**（本机 8GB M1）：实例构建 8–19s；pytest **12 passed / 3.5s**；CDP 自检
+  `PASS`（含 cookie 清理）。跑测试时前台是用户的 Chrome，鼠标坐标不变。
+- **入口**：`run_uitest.sh <slug>` 一键 build+launch（`--bridge`）+ pytest + CDP + 离线报告，
+  产物 `.opencode/html/uitest-p0b/<时间戳>/`（不进 git）。
+- **已知未纳入**：原生菜单仍用 P0a 的 Peekaboo 截图证据；WK `file:` 链接拦截不做 DOM 自动化；
+  3–4 实例的 8GB 压测未做（`max_parallel=2` 仍是经验值）。
+
 ## 4. 多实例与并行测试（2026-12-03 定稿）
 
 目标：同一台 8GB M1 上，3–4 个 worktree 的 UI 测试排队跑，用户照常用电脑；不增加硬件/云成本。
@@ -181,7 +212,8 @@ tests/xhan_helper/     # 本 App 的用例
 App 只需要遵守很小的 adapter 契约，不需要实现点击/截图/AX 遍历：
 
 1. **Debug-only bridge**：`state` / `open_url` / `open_file` / `clear_data` / `set_engine` /
-   `select_tab` / `logs` / `quit`；`/capabilities` 返回协议版本与命令列表；
+   `select_tab` / `reset_engine_preferences` / `close_all_tabs` / `resize_window` / `logs` /
+   `quit`；`/capabilities` 返回协议版本与命令列表；
 2. **稳定标识**：关键控件有 `.accessibilityIdentifier`，tab/面板有稳定 id；
 3. **测试模式开关**：CEF 开 `remote_debugging_port`；bridge 只绑 `127.0.0.1` + token。
 
@@ -250,3 +282,10 @@ App 只需要遵守很小的 adapter 契约，不需要实现点击/截图/AX �
   `LocalPaths.swift`、`CefBridge.mm`、`App.swift`、`LocalBackend*`、`LocalSecretsStore.swift`、
   `LocalAuthService.swift`、`ToolsDataRoot.swift`、`LocalToolResultStore.swift`、
   `server/internal/config/config.go`、`server/internal/appinit/router.go`。
+- 2026-12-03（P0b 落地）：Debug-only `XHTestBridge`（HTTP + token 0600 + 空闲退出）、
+  `BrowserToolProvider` 领域接口、CEF `remote_debugging_port`、12 条 pytest + Playwright CDP
+  自检 + `run_uitest.sh` 离线报告；关键控件补 accessibilityIdentifier。P2-4（端口 TOCTOU）
+  仍延后。影响文件：`XHTestBridge.swift`、`BrowserToolProvider.swift`、`CefBridge.mm`、
+  `App.swift`、`BrowserTabView.swift`、`RightSidebarTabStrip.swift`、
+  `build_instance.sh`、`bridge_client.py`、`tests/`、`cef_check.cjs`、`run_uitest.sh`、
+  `report.py`、`README.md`。

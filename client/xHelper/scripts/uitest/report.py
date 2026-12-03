@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""把 pytest JUnit + cef_check 输出汇总成离线 HTML（P0b 报告）。"""
+
+from __future__ import annotations
+
+import argparse
+import html
+import json
+import time
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+
+def parse_junit(path: Path):
+    if not path.is_file():
+        return []
+    root = ET.parse(path).getroot()
+    cases = []
+    for case in root.iter("testcase"):
+        failure = case.find("failure")
+        error = case.find("error")
+        skipped = case.find("skipped")
+        status = "passed"
+        detail = ""
+        if failure is not None or error is not None:
+            node = failure if failure is not None else error
+            status = "failed"
+            detail = (node.get("message") or "") + "\n" + (node.text or "")
+        elif skipped is not None:
+            status = "skipped"
+            detail = skipped.get("message") or ""
+        cases.append({
+            "name": case.get("name", ""),
+            "classname": case.get("classname", ""),
+            "time": float(case.get("time") or 0),
+            "status": status,
+            "detail": detail.strip(),
+        })
+    return cases
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--slug", default="uitest-probe")
+    parser.add_argument("--junit", required=True)
+    parser.add_argument("--cef-log", required=True)
+    parser.add_argument("--instance", required=True)
+    parser.add_argument("--out", required=True)
+    args = parser.parse_args()
+
+    cases = parse_junit(Path(args.junit))
+    cef_log = Path(args.cef_log).read_text() if Path(args.cef_log).is_file() else "(没有运行)"
+    cef_pass = "PASS cef_check" in cef_log
+    instance = json.loads(Path(args.instance).read_text())
+    passed = sum(1 for c in cases if c["status"] == "passed")
+    failed = sum(1 for c in cases if c["status"] == "failed")
+    total_time = sum(c["time"] for c in cases)
+
+    rows = []
+    for case in cases:
+        mark = {"passed": "✓", "failed": "✕", "skipped": "–"}[case["status"]]
+        detail = ""
+        if case["detail"]:
+            detail = f"<details><summary>失败详情</summary><pre>{html.escape(case['detail'])}</pre></details>"
+        rows.append(
+            f"<tr class='{case['status']}'><td class='mark'>{mark}</td>"
+            f"<td>{html.escape(case['name'])}</td>"
+            f"<td class='num'>{case['time']:.2f}s</td><td>{detail}</td></tr>"
+        )
+
+    generated = time.strftime("%Y-%m-%d %H:%M:%S")
+    home = str(Path.home())
+
+    def pretty(value):
+        return str(value).replace(home, "~")
+
+    instance_rows = "".join(
+        f"<tr><th>{html.escape(k)}</th><td><code>{html.escape(pretty(v))}</code></td></tr>"
+        for k, v in [
+            ("slug", args.slug),
+            ("commit", instance.get("commit", "")),
+            ("app", instance.get("app", "")),
+            ("bundle id", instance.get("bundle_id", "")),
+            ("backend port", instance.get("port", "")),
+            ("CDP port", instance.get("cdp_port", "")),
+            ("bridge port", instance.get("bridge_port", "")),
+            ("data root", instance.get("data_root", "")),
+        ]
+    )
+
+    page = f"""<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>P0b 测试报告 · {html.escape(args.slug)}</title>
+<style>
+:root {{
+  --bg:#F7EEDD; --bg-deep:#EFE2C8; --text:#3B2E1F; --accent:#2F7D63;
+  --ok:#2F7D63; --bad:#B4453A; --line:color-mix(in srgb, #3B2E1F 16%, transparent);
+  --card:#FFFDF8; --muted:color-mix(in srgb, #3B2E1F 55%, transparent);
+}}
+html.dark {{
+  --bg:#1C1C1E; --bg-deep:#141416; --text:#FFFFFF; --accent:#92C8B4;
+  --ok:#92C8B4; --bad:#FF8A80; --line:color-mix(in srgb, #FFFFFF 18%, transparent);
+  --card:#232325; --muted:color-mix(in srgb, #FFFFFF 55%, transparent);
+}}
+* {{ box-sizing:border-box; }}
+body {{ margin:0; background:var(--bg); color:var(--text);
+  font-family:-apple-system,"PingFang SC",sans-serif; font-size:var(--fs,15px); }}
+.wrap {{ max-width:980px; margin:0 auto; padding:48px 28px 90px; }}
+h1 {{ font-size:1.7em; margin:0 0 6px; }}
+.sub {{ color:var(--muted); margin-bottom:28px; }}
+.cards {{ display:flex; gap:14px; flex-wrap:wrap; margin-bottom:26px; }}
+.card {{ background:var(--card); border:1px solid var(--line); border-radius:14px;
+  padding:16px 20px; min-width:150px; }}
+.card .n {{ font-size:1.7em; font-weight:700; }}
+.card .l {{ color:var(--muted); font-size:.85em; margin-top:4px; }}
+.ok {{ color:var(--ok); }} .bad {{ color:var(--bad); }}
+section {{ background:var(--card); border:1px solid var(--line); border-radius:16px;
+  padding:18px 20px; margin-bottom:20px; }}
+h2 {{ font-size:1.05em; margin:0 0 12px; }}
+table {{ width:100%; border-collapse:collapse; }}
+td, th {{ text-align:left; padding:8px 10px; border-bottom:1px solid var(--line); vertical-align:top; }}
+tr:last-child td, tr:last-child th {{ border-bottom:0; }}
+th {{ color:var(--muted); font-weight:500; width:170px; }}
+.mark {{ width:26px; font-weight:700; }}
+tr.passed .mark {{ color:var(--ok); }} tr.failed .mark {{ color:var(--bad); }}
+.num {{ width:64px; color:var(--muted); }}
+code, pre {{ font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:.86em; }}
+pre {{ white-space:pre-wrap; background:var(--bg-deep); padding:12px; border-radius:10px; }}
+details summary {{ cursor:pointer; color:var(--bad); }}
+.ui {{ position:fixed; left:0; right:0; bottom:0; display:flex; gap:10px; align-items:center;
+  padding:10px 18px; background:var(--bg-deep); border-top:1px solid var(--line); }}
+.ui button {{ border:1px solid var(--line); background:var(--card); color:var(--text);
+  border-radius:8px; padding:4px 10px; cursor:pointer; }}
+</style></head><body>
+<div class="wrap">
+  <h1>P0b · Debug 测试桥 + CEF 网页层</h1>
+  <div class="sub">生成于 {generated} · 实例 <code>{html.escape(args.slug)}</code></div>
+  <div class="cards">
+    <div class="card"><div class="n ok">{passed}</div><div class="l">pytest 通过</div></div>
+    <div class="card"><div class="n {'bad' if failed else ''}">{failed}</div><div class="l">pytest 失败</div></div>
+    <div class="card"><div class="n {'ok' if cef_pass else 'bad'}">{'PASS' if cef_pass else 'FAIL'}</div><div class="l">CEF / Playwright</div></div>
+    <div class="card"><div class="n">{total_time:.2f}s</div><div class="l">pytest 用时</div></div>
+  </div>
+
+  <section><h2>实例</h2><table>{instance_rows}</table></section>
+
+  <section><h2>pytest（bridge / 原生域）</h2>
+    <table><thead><tr><th></th><th>用例</th><th>用时</th><th>备注</th></tr></thead>
+    <tbody>{''.join(rows) or '<tr><td colspan="4">没有结果</td></tr>'}</tbody></table>
+  </section>
+
+  <section><h2>CEF / Playwright（CDP）</h2>
+    <p class="{'ok' if cef_pass else 'bad'}"><b>{'PASS' if cef_pass else 'FAIL'}</b> ·
+    附着 contexts()[0].pages() / 标题 / 点击 / 导航 / bridge 同页 / 清 cookie</p>
+    <pre>{html.escape(cef_log.strip()[-4000:])}</pre>
+  </section>
+
+  <section><h2>未覆盖 / 手工项</h2>
+    <ul>
+      <li>菜单 / 对话框：仍按 design 在 focus 锁下跑，P0b 没纳入自动断言。</li>
+      <li>WK 的 <code>file:</code> 链接拦截：WK 未来会移除，本轮不做 DOM 自动化。</li>
+      <li>3–4 实例的 8GB 压测：仍以 <code>max_parallel=2</code> 为经验上限。</li>
+    </ul>
+  </section>
+</div>
+<div class="ui">
+  <button onclick="document.documentElement.classList.toggle('dark');localStorage.uiTheme=document.documentElement.classList.contains('dark')?'dark':'light'">深浅色</button>
+  <button onclick="var fs=Math.max(13,parseFloat(getComputedStyle(document.body).getPropertyValue('--fs')||'15')-1);document.body.style.setProperty('--fs',fs+'px');localStorage.uiFs=fs">A−</button>
+  <button onclick="var fs=Math.min(22,parseFloat(getComputedStyle(document.body).getPropertyValue('--fs')||'15')+1);document.body.style.setProperty('--fs',fs+'px');localStorage.uiFs=fs">A+</button>
+</div>
+<script>
+if (localStorage.uiTheme === 'dark') document.documentElement.classList.add('dark');
+if (localStorage.uiFs) document.body.style.setProperty('--fs', localStorage.uiFs + 'px');
+</script>
+</body></html>"""
+
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(page)
+    print(out)
+
+
+if __name__ == "__main__":
+    main()

@@ -75,6 +75,10 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
     private var tabs: [String: TabSession] = [:]
     private var activeTabId: String?
     private var tabCounter = 0
+    #if DEBUG
+    /// 测试桥：最近一次 openURL 建出的 tab id（openURL 本身不返回 id）。
+    private(set) var lastTestOpenedTabId: String?
+    #endif
     /// 每个 agent owner 最近触摸的标签（无 tabId 读工具的隐式目标；与 UI 激活页解耦，用户视图不受影响）
     private var lastAgentTabByOwner: [String: String] = [:]
     /// 用户授权 agent 操作其用户标签的 owner 集合。owner 带会话维度（"main:<convID>" /
@@ -2261,19 +2265,7 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
         alert.addButton(withTitle: "清除")
         alert.addButton(withTitle: "取消")
         let clearData: () -> Void = {
-            let group = DispatchGroup()
-            group.enter()
-            WKWebsiteDataStore.default().removeData(
-                ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
-                modifiedSince: .distantPast
-            ) { group.leave() }
-            group.enter()
-            // shortcut: CEF 的 localStorage / IndexedDB 没有公开清除 API；先清 cookie + HTTP 缓存，
-            // 需要彻底清站点存储时再走「停 CEF 删 profile」或 CDP。
-            XHCefRuntime.clearBrowsingData {
-                group.leave()
-            }
-            group.notify(queue: .main) { ToastCenter.shared.show("浏览数据已清除") }
+            clearBrowsingDataNow { ToastCenter.shared.show("浏览数据已清除") }
         }
         guard let window = NSApp.keyWindow ?? NSApp.windows.first else {
             DispatchQueue.main.async {
@@ -2286,6 +2278,25 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
             guard response == .alertFirstButtonReturn else { return }
             clearData()
         }
+        #endif
+    }
+
+    /// 清 Cookie + HTTP 缓存（不含确认 UI；测试桥也走这里）。
+    /// shortcut: CEF 的 localStorage / IndexedDB 没有公开清除 API；需要彻底清站点存储时
+    /// 再走「停 CEF 删 profile」或 CDP。
+    static func clearBrowsingDataNow(completion: @escaping () -> Void) {
+        #if os(macOS)
+        let group = DispatchGroup()
+        group.enter()
+        WKWebsiteDataStore.default().removeData(
+            ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
+            modifiedSince: .distantPast
+        ) { group.leave() }
+        group.enter()
+        XHCefRuntime.clearBrowsingData { group.leave() }
+        group.notify(queue: .main) { completion() }
+        #else
+        completion()
         #endif
     }
 
@@ -2308,6 +2319,9 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
         presentTab(tabId: tabId, session: session,
                    title: url.host ?? (url.isFileURL ? url.lastPathComponent : "新标签页"), after: after)
         session.page.load(url)
+        #if DEBUG
+        lastTestOpenedTabId = tabId
+        #endif
     }
 
     /// 点书签（收藏夹栏）：在当前这页里打开。
@@ -4667,3 +4681,48 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
     private func numProp(_ desc: String) -> [String: Any] { ["type": "number", "description": desc] }
     private func objProps(_ props: [String: [String: Any]]) -> [String: Any] { ["type": "object", "properties": props] }
 }
+
+#if DEBUG && os(macOS)
+/// UI 测试桥（P0b）的领域接口：只暴露标签状态与「开页 / 切页」这类意图，不做 JS eval。
+extension BrowserToolProvider {
+    var testBridgeActiveTabId: String? { activeTabId }
+
+    func testBridgeTabs() -> [[String: Any]] {
+        tabs.map { id, session in
+            [
+                "id": id,
+                "engine": session.engine.rawValue,
+                "url": session.page.url?.absoluteString ?? "",
+                "title": session.page.title ?? "",
+                "loading": session.page.isLoading,
+                "canGoBack": session.page.canGoBack,
+                "canGoForward": session.page.canGoForward,
+                "agent": session.isAgentTab,
+                "owner": session.owner ?? "",
+            ]
+        }
+    }
+
+    /// 开新 tab 并返回 id（`openURL` 不返回值，这里读 DEBUG 指针）。
+    func testBridgeOpenURL(_ url: URL, engine: BrowserEngine?) -> String? {
+        openURL(url, engine: engine)
+        return lastTestOpenedTabId
+    }
+
+    func testBridgeURL(ofTab id: String?) -> URL? {
+        guard let id, let session = tabs[id] else { return nil }
+        return session.page.url
+    }
+
+    /// 实际引擎（CEF 不可用时会降级 compat，不能回报请求值）。
+    func testBridgeEngine(ofTab id: String?) -> BrowserEngine? {
+        guard let id, let session = tabs[id] else { return nil }
+        return session.engine
+    }
+
+    /// 有活动下载时 `closeAllUserTabs` 会弹确认 sheet，测试桥没人点就永远不回调。
+    var testBridgeHasActiveDownloads: Bool {
+        tabs.values.contains { $0.hasActiveDownloads }
+    }
+}
+#endif

@@ -1,0 +1,151 @@
+"""xhanHelper Debug 测试桥客户端（P0b）。
+
+桥只在测试实例 + `--test-bridge` 时启动，端口/token 写在
+`~/Library/Application Support/xhanHelper-dev-<slug>/test-bridge.json`（0600）。
+这里只用标准库，方便 pytest / 临时脚本共用。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+DEFAULT_SLUG = "uitest-probe"
+
+
+class BridgeError(RuntimeError):
+    pass
+
+
+def info_path(slug: str) -> Path:
+    root = Path.home() / "Library/Application Support" / f"xhanHelper-dev-{slug}"
+    return root / "test-bridge.json"
+
+
+class Bridge:
+    def __init__(self, info: dict):
+        self.info = info
+        self.slug = info.get("slug", "")
+        self.port = int(info["port"])
+        self.token = info["token"]
+        self.base = f"http://127.0.0.1:{self.port}"
+
+    @classmethod
+    def for_slug(cls, slug: str = DEFAULT_SLUG) -> "Bridge":
+        path = info_path(slug)
+        if not path.is_file():
+            raise BridgeError(f"测试桥未启动：{path}（用 build_instance.sh <slug> --launch --bridge）")
+        return cls(json.loads(path.read_text()))
+
+    @classmethod
+    def wait(cls, slug: str = DEFAULT_SLUG, timeout: float = 60.0) -> "Bridge":
+        deadline = time.time() + timeout
+        last_error = ""
+        while time.time() < deadline:
+            try:
+                bridge = cls.for_slug(slug)
+                if bridge.health().get("ok"):
+                    return bridge
+            except Exception as exc:  # 启动期文件/端口尚未就绪
+                last_error = str(exc)
+            time.sleep(0.5)
+        raise BridgeError(f"等待测试桥超时（{timeout}s）：{last_error}")
+
+    def _request(self, path: str, payload: dict | None = None) -> dict:
+        data = None
+        headers = {"Authorization": f"Bearer {self.token}"}
+        if payload is not None:
+            data = json.dumps(payload).encode()
+            headers["Content-Type"] = "application/json"
+        request = urllib.request.Request(self.base + path, data=data, headers=headers)
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                return json.loads(response.read())
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode(errors="replace")
+            try:
+                parsed = json.loads(body)
+            except json.JSONDecodeError:
+                parsed = {"error": body}
+            raise BridgeError(f"{path} HTTP {exc.code}: {parsed.get('error', body)}") from exc
+        except urllib.error.URLError as exc:
+            raise BridgeError(f"{path} 连接失败：{exc.reason}") from exc
+
+    def health(self) -> dict:
+        return self._request("/health")
+
+    def capabilities(self) -> dict:
+        return self._request("/capabilities")
+
+    def call(self, command: str, **args) -> dict:
+        response = self._request("/command", {"command": command, "args": args})
+        if not response.get("ok"):
+            raise BridgeError(response.get("error", f"{command} 失败"))
+        return response.get("result", {})
+
+    def state(self) -> dict:
+        return self.call("state")
+
+    def open_url(self, url: str, engine: str | None = None) -> dict:
+        args = {"url": url}
+        if engine:
+            args["engine"] = engine
+        return self.call("open_url", **args)
+
+    def open_file(self, path: str | os.PathLike) -> dict:
+        return self.call("open_file", path=str(path))
+
+    def set_engine(self, engine: str, tab_id: str | None = None) -> dict:
+        args = {"engine": engine}
+        if tab_id:
+            args["tab_id"] = tab_id
+        return self.call("set_engine", **args)
+
+    def select_tab(self, tab_id: str) -> dict:
+        return self.call("select_tab", tab_id=tab_id)
+
+    def resize_window(self, width: int, height: int) -> dict:
+        return self.call("resize_window", width=width, height=height)
+
+    def logs(self, limit: int = 100) -> dict:
+        return self.call("logs", limit=limit)
+
+    def clear_data(self) -> dict:
+        return self.call("clear_data")
+
+    def quit(self) -> dict:
+        return self.call("quit")
+
+
+def wait_for(predicate, timeout: float = 20.0, interval: float = 0.25, message: str = ""):
+    """轮询直到 predicate 返回真值；超时抛 AssertionError。"""
+    deadline = time.time() + timeout
+    last = None
+    while time.time() < deadline:
+        last = predicate()
+        if last:
+            return last
+        time.sleep(interval)
+    raise AssertionError(message or f"等待超时（{timeout}s），最后结果：{last!r}")
+
+
+def browser_tab_by_url(state: dict, url: str) -> dict | None:
+    for tab in state.get("browser", {}).get("tabs", []):
+        if tab.get("url") == url:
+            return tab
+    return None
+
+
+def wait_tab_loaded(bridge: Bridge, url: str, timeout: float = 30.0) -> dict:
+    def check():
+        state = bridge.state()
+        tab = browser_tab_by_url(state, url)
+        if tab and not tab.get("loading"):
+            return tab
+        return None
+
+    return wait_for(check, timeout=timeout, message=f"页面未加载完成：{url}")

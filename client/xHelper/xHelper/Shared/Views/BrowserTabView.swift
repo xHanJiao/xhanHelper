@@ -188,6 +188,7 @@ struct BrowserTabView: View {
 
             TextField("输入网址或搜索", text: $urlText)
                 .textFieldStyle(.plain)
+                .accessibilityIdentifier("browser.addressBar")
                 .font(.system(size: 12))
                 .focused($urlFocused)
                 .onSubmit { navigateToURL() }
@@ -236,6 +237,7 @@ struct BrowserTabView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("browser.engineSwitch")
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.3)
         .help(page.engine == .cef
@@ -257,6 +259,7 @@ struct BrowserTabView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("browser.mediaPanel")
         // 媒体面板只认 WK 会话（Cookie/媒体嗅探都走 WK），CEF 标签暂不提供
         .disabled(currentPageURL() == nil || page.wkWebView == nil)
         .opacity(currentPageURL() == nil || page.wkWebView == nil ? 0.3 : 1)
@@ -460,6 +463,7 @@ struct BrowserTabView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("browser.bookmark")
         .disabled(currentPageURL() == nil)
         .opacity(currentPageURL() == nil ? 0.3 : 1)
         .help(isBookmarked ? "取消收藏当前页" : "收藏当前页")

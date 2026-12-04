@@ -205,9 +205,9 @@ python3 scripts/dev-stats.py --out docs/stats/dev-stats.md   # 全历史；--mon
 python3 scripts/dev-stats.py --selftest                      # 解析器自检
 ```
 
-**`make test` 已移除**（`scripts/api-test.sh` 与测试库长期不可用）。改动验收按影响面选：
+**`make test` 已移除**（`scripts/api-test.sh` 与测试库长期不可用）。先满足「开发约定 · 测试」的测试要求，再按影响面选验收：
 
-- 影响主链路（聊天 / 工具调用 / SSE / DB 写入）：`make ci` 全绿 + 新增针对性单测 + 真机跑一次聊天
+- 影响主链路（聊天 / 工具调用 / SSE / DB 写入）：`make ci` 全绿 + 针对性单测 + 真机跑一次聊天
 - 只影响后台低危任务（记忆 / 摘要 / 事件拼装 / 画像整合等）：`make ci` + 改前端则 `vite build` + 真机跑一次聊天并检查日志无 `[post_chat_group]` 等报错
 - 所有改动：若触及 `docs/design/<feature>/` 描述的行为，同步该文档（含在文档尾部追加「后续变更」）
 
@@ -246,6 +246,16 @@ python3 scripts/dev-stats.py --selftest                      # 解析器自检
 - 修改代码前必须先说明方案，征得用户同意；提交代码前必须征得用户同意
 - 遇到相似功能，抽取公共组件
 - **禁止对必要依赖做 nil 检查后静默返回**：通过依赖注入传入的必需组件（repo、client、worker 等）为 nil 意味着接线 bug，让它 panic，炸在明处。可选依赖（如回调）才用 nil 检查
+
+### 测试
+
+**后端新增/修改逻辑默认必须带测试**，同一次改动里补齐：
+
+- **必须**：service/repo 的查询与写入分支、tool 的参数校验与 `Execute`、agent 的纯逻辑、controller 的参数校验与错误码。
+- **可豁免**：纯接线（路由注册、DI 装配）、常量/文案/配置、一次性 `cmd/` 脚本；豁免在交付里写一句原因。
+- **断言口径**：钉返回值 / 落库结果 / 错误分支；禁止「调用一下不报错」和只验 200（参考 `docs/design/coverage-80/design.md`）。
+- **验收**：`make ci` 绿，且改动不让总覆盖率跌到 `COVER_MIN` 以下。
+- Swift 纯逻辑（`swift test`）与前端 `node --test` 同样「有纯逻辑就写」，但不设硬卡。
 
 ## 密钥与敏感信息（硬规则）
 

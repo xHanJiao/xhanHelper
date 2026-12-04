@@ -84,3 +84,6 @@
 ## 后续变更
 
 - 2026-12-04：首版。S0–S3 一次落地；appinit 装配测试与覆盖率阈值列为后续可选。
+- 2026-12-04：D4「覆盖率只打印不设阈值」被 `docs/design/coverage-80/` 取代——
+  `make ci` 现含 `make cover`（ratchet 阈值，当前 `COVER_MIN=61`）。影响
+  `server/Makefile`、`server/scripts/cover-report.py`、`.github/workflows/ci.yml`、`AGENTS.md`。

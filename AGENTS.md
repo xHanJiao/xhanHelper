@@ -193,8 +193,8 @@ make dev            # 后端 :8080 + 前端 :5173（dev → MySQL）
 make build          # 当前系统编译
 make build-linux    # 交叉编译 Linux amd64
 make build-frontend # 构建前端静态文件
-make ci             # 后端 build/vet/test（测试固定 TZ=UTC，与 GitHub Actions 对齐）
-make cover          # 后端覆盖率（internal，输出 data/coverage.out）
+make ci             # 后端 build/vet/覆盖率（固定 TZ=UTC，pre-push 与 CI 同一条命令）
+make cover          # 后端覆盖率（排除 internal/eval，低于 COVER_MIN 失败）
 make deploy[-backend|-frontend]   # 部署（需要 .env 里的 DEPLOY_USER/DEPLOY_HOST）
 make db-pull / db-import / logs / clean
 ```

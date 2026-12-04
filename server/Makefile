@@ -1,4 +1,4 @@
-.PHONY: dev embed-frontend check-env build clean ci ci-frontend hooks build-linux build-frontend deploy deploy-backend deploy-frontend help logs db-pull db-import restart
+.PHONY: dev embed-frontend check-env build clean ci ci-frontend cover hooks build-linux build-frontend deploy deploy-backend deploy-frontend help logs db-pull db-import restart
 
 # 部署路径写在 .env（DEPLOY_PATH），不入库。未设置时任何用到它的目标直接报错，
 # 避免路径为空导致 scp 传到服务器根目录。
@@ -7,6 +7,8 @@ SERVER_PATH = $(if $(DEPLOY_PATH),$(DEPLOY_PATH),$(error 请在 server/.env 设�
 BINARY=xhan-helper
 OUTPUT_DIR=dist
 FRONTEND_DIR=../front-end
+# 覆盖率 ratchet 阈值：只升不降，最终 80。口径见 docs/design/coverage-80/design.md。
+COVER_MIN ?= 61
 
 # 默认：显示帮助
 help:
@@ -15,8 +17,8 @@ help:
 	@echo "  make build          - 本地编译（当前系统）"
 	@echo "  make build-linux    - 交叉编译 Linux amd64 版本（用于阿里云服务器）"
 	@echo "  make build-frontend - 构建前端静态文件"
-	@echo "  make ci             - 后端 build/vet/test（pre-push 硬门禁，测试固定 TZ=UTC）"
-	@echo "  make cover          - 后端覆盖率（internal，输出 data/coverage.out）"
+	@echo "  make ci             - 后端 build/vet/覆盖率（pre-push 硬门禁，固定 TZ=UTC）"
+	@echo "  make cover          - 后端覆盖率（排除 eval，低于 COVER_MIN 则失败）"
 	@echo "  make ci-frontend    - 前端 test/build"
 	@echo "  make hooks          - 启用 .githooks/pre-push"
 	@echo "  make deploy         - 一键部署：编译前后端 + 上传 + 健康检查/自动回滚"
@@ -89,14 +91,14 @@ check-env:
 ci:
 	go build ./...
 	go vet ./...
-	TZ=UTC go test ./... -count=1
+	$(MAKE) cover
 
-# 覆盖率：只统计 internal（cmd 一次性工具不计入产品覆盖）。
+# 覆盖率：只统计 internal（cmd 一次性工具不计入产品覆盖），排除 internal/eval。
 # PATH 前置 GOROOT/bin 规避 Homebrew go 1.25.5 与项目 1.26 在 -cover 子进程里混用。
 cover:
 	@mkdir -p data
-	@PATH="$$(go env GOROOT)/bin:$$PATH" go test ./internal/... -count=1 -coverprofile=data/coverage.out
-	@go tool cover -func=data/coverage.out | tail -1
+	@TZ=UTC PATH="$$(go env GOROOT)/bin:$$PATH" go test ./... -count=1 -coverprofile=data/coverage.out
+	@python3 scripts/cover-report.py data/coverage.out --min $(COVER_MIN)
 
 ci-frontend:
 	cd $(FRONTEND_DIR) && npm test

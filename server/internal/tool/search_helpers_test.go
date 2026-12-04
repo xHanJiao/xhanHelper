@@ -103,6 +103,9 @@ func TestParseTimeString(t *testing.T) {
 			t.Errorf("parseTimeString(%q) error: %v", tt.input, err)
 			continue
 		}
+		if parsed.Location() != time.Local {
+			t.Errorf("parseTimeString(%q).Location() = %v, want time.Local（SQLite 查询边界必须与写入侧一致）", tt.input, parsed.Location())
+		}
 		// Convert to BJ time zone for comparison
 		bj := parsed.In(time.FixedZone("CST", 8*3600))
 		if bj.Year() != tt.year || bj.Month() != tt.month || bj.Day() != tt.day {

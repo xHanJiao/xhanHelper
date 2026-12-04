@@ -74,7 +74,9 @@ func parseTimeString(s string) (time.Time, error) {
 	for _, layout := range acceptedTimeFormats {
 		t, err := time.ParseInLocation(layout, s, config.BJ)
 		if err == nil {
-			return t, nil
+			// SQLite 按带偏移的字符串比较 created_at；查询边界必须和写入侧
+			// time.Now() 的本地时区一致，否则非东八区（如 CI 的 UTC）窗口整体偏移。
+			return t.In(time.Local), nil
 		}
 	}
 	return time.Time{}, fmt.Errorf("无法解析时间 %q，支持格式: 2026-06-15T14:30:00+08:00 / 2026-06-15 14:30:00 / 2026-06-15", s)

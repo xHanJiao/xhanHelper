@@ -15,7 +15,7 @@ help:
 	@echo "  make build          - 本地编译（当前系统）"
 	@echo "  make build-linux    - 交叉编译 Linux amd64 版本（用于阿里云服务器）"
 	@echo "  make build-frontend - 构建前端静态文件"
-	@echo "  make ci             - 后端 build/vet/test（pre-push 硬门禁）"
+	@echo "  make ci             - 后端 build/vet/test（pre-push 硬门禁，测试固定 TZ=UTC）"
 	@echo "  make ci-frontend    - 前端 test/build"
 	@echo "  make hooks          - 启用 .githooks/pre-push"
 	@echo "  make deploy         - 一键部署：编译前后端 + 上传 + 健康检查/自动回滚"
@@ -88,7 +88,7 @@ check-env:
 ci:
 	go build ./...
 	go vet ./...
-	go test ./... -count=1
+	TZ=UTC go test ./... -count=1
 
 ci-frontend:
 	cd $(FRONTEND_DIR) && npm test

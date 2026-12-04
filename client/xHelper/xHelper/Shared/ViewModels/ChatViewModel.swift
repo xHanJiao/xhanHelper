@@ -1923,9 +1923,13 @@ class ChatViewModel: ObservableObject {
                     : tc.display
                 pendingToolCalls.append(PendingToolCall(
                     id: tc.id, display: display, tool: tc.tool, function: tc.function, args: tc.args))
+                if tc.tool == "image_gen", tc.function == "generate_image" {
+                    appendPendingImageCard(toolCallID: tc.id, args: tc.args)
+                }
             }
 
         case .toolResult:
+            applyImageCardsFromToolResult(event.data)
             if let tr = parseToolResult(event.data), !pendingToolCalls.isEmpty {
                 // 只在成功/失败时展示 pill（不展示 running）
                 // 按 tool_call_id 精确配对：服务端 tool_call 的到达顺序 ≠ 结果顺序（客户端工具后发），
@@ -2003,6 +2007,9 @@ class ChatViewModel: ObservableObject {
         case .subagent:
             handleSubagentEvent(event.data)
 
+        case .imageCard:
+            applyImageCardEvent(event.data)
+
         case .done:
             isResumeInFlight = false
             let doneError = parseDoneError(event.data)
@@ -2015,6 +2022,8 @@ class ChatViewModel: ObservableObject {
             LogBuffer.shared.diag("[voice] done: speakReply=\(voiceTurn) " +
                                   "hasContent=\(hasReplyContent) error=\(doneError ?? "-") shouldSpeak=\(shouldSpeak)")
             speakReplyForCurrentTurn = false
+            // 先补 done 的权威卡片，再收尾：否则纯图片轮（无正文）会被当成空占位删掉。
+            applyDoneImageCards(event.data)
             finishStreaming()
             if shouldSpeak {
                 onAssistantReplyDone?(replyText)
@@ -2139,10 +2148,16 @@ class ChatViewModel: ObservableObject {
         throttleTimer?.invalidate()
         throttleTimer = nil
         applyStreamingContent()
-        // 停止/出错时若 __streaming__ 占位无内容，直接移除（防三个点动画残留）；
+        // 停止/出错时把还在转的生图卡标失败，避免 spinner 永久残留。
+        if let idx = messages.lastIndex(where: { $0.id == "__streaming__" }),
+           let cards = messages[idx].imageCards, !cards.isEmpty {
+            messages[idx].imageCards = ImageCard.markGeneratingAsError(cards, message: "生成未完成")
+        }
+        // 停止/出错时若 __streaming__ 占位无内容且无卡片，直接移除（防三个点动画残留）；
         // 思考内容保留供折叠查看——但占位消息被移除时思考块无处挂，一并清空
         if let idx = messages.lastIndex(where: { $0.id == "__streaming__" }),
-           messages[idx].content.isEmpty {
+           messages[idx].content.isEmpty,
+           (messages[idx].imageCards ?? []).isEmpty {
             messages.remove(at: idx)
             thoughtMessage = nil
         }
@@ -2322,6 +2337,88 @@ class ChatViewModel: ObservableObject {
     }
 
     // MARK: Tool call / result / verify 解析
+
+    // MARK: 生图卡片
+
+    private struct ParsedImageCardEvent: Decodable {
+        let tool_call_id: String?
+        let image_card: ImageCard
+    }
+
+    private struct ParsedImageToolResult: Decodable {
+        struct Payload: Decodable {
+            let image_cards: [ImageCard]?
+        }
+        let tool_call_id: String?
+        let success: Bool?
+        let error: String?
+        let data: Payload?
+    }
+
+    private struct ParsedDoneImageCards: Decodable {
+        let image_cards: [ImageCard]?
+    }
+
+    private func decodeJSON<T: Decodable>(_ type: T.Type, from data: String) -> T? {
+        guard let raw = data.data(using: .utf8) else { return nil }
+        do {
+            return try JSONDecoder().decode(type, from: raw)
+        } catch {
+            LogBuffer.shared.warning("decode \(type) failed: \(error)")
+            return nil
+        }
+    }
+
+    private func appendPendingImageCard(toolCallID: String?, args: [String: Any]) {
+        guard let idx = messages.lastIndex(where: { $0.id == "__streaming__" }) else { return }
+        let pendingID = "pending:\(toolCallID ?? "image_gen")"
+        var cards = messages[idx].imageCards ?? []
+        guard !cards.contains(where: { $0.id == pendingID }) else { return }
+        cards.append(ImageCard(
+            id: pendingID,
+            ratio: args["ratio"] as? String,
+            resolution: ((args["resolution"] as? String) ?? "1K").uppercased(),
+            localStatus: .generating
+        ))
+        messages[idx].imageCards = cards
+    }
+
+    private func updateStreamingImageCards(_ transform: (inout [ImageCard]) -> Void) {
+        guard let idx = messages.lastIndex(where: { $0.id == "__streaming__" }) else { return }
+        var cards = messages[idx].imageCards ?? []
+        transform(&cards)
+        messages[idx].imageCards = cards
+    }
+
+    private func applyImageCardEvent(_ data: String) {
+        guard let payload = decodeJSON(ParsedImageCardEvent.self, from: data) else { return }
+        updateStreamingImageCards {
+            $0 = ImageCard.replacingPending($0, toolCallID: payload.tool_call_id, card: payload.image_card)
+        }
+    }
+
+    private func applyImageCardsFromToolResult(_ data: String) {
+        // 没有生图占位卡的轮次不解析：无关工具的 data 可能不是对象，别每轮打一条 warning。
+        guard let streaming = messages.last(where: { $0.id == "__streaming__" }),
+              let cards = streaming.imageCards, !cards.isEmpty else { return }
+        guard let payload = decodeJSON(ParsedImageToolResult.self, from: data) else { return }
+        updateStreamingImageCards {
+            $0 = ImageCard.applyingToolResult(
+                $0,
+                toolCallID: payload.tool_call_id,
+                success: payload.success ?? false,
+                cards: payload.data?.image_cards,
+                error: payload.error
+            )
+        }
+    }
+
+    private func applyDoneImageCards(_ data: String) {
+        guard let payload = decodeJSON(ParsedDoneImageCards.self, from: data) else { return }
+        updateStreamingImageCards {
+            $0 = ImageCard.forDone($0, server: payload.image_cards ?? [])
+        }
+    }
 
     private struct ParsedToolCall {
         let id: String?

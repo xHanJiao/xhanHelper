@@ -25,9 +25,13 @@ struct Message: Identifiable, Codable {
     /// 必须 Optional：服务端 `omitempty` 会把空数组整个省掉，而合成的 `Decodable`
     /// **不会**用属性默认值兜缺 key（会抛 keyNotFound，整条消息列表解码失败）。
     var artifacts: [ArtifactRef]?
+    /// 本条消息产出的生成图片（服务端 `image_cards` 字段）。
+    /// 同样必须 Optional：服务端 `omitempty` 会省掉空数组，合成解码不会兜缺 key。
+    var imageCards: [ImageCard]?
 
     /// 读用这个（nil 归一成空数组）。
     var artifactRefs: [ArtifactRef] { artifacts ?? [] }
+    var imageCardRefs: [ImageCard] { imageCards ?? [] }
     /// 刚发出、还没从服务端拉回时的内存缩略图（仅本地展示，不入库）
     var localImages: [PlatformImage] = []
 
@@ -48,6 +52,7 @@ struct Message: Identifiable, Codable {
         case imageIdsJSON = "image_ids"
         case toolCallId = "tool_call_id"
         case artifacts
+        case imageCards = "image_cards"
         case createdAt = "created_at"
     }
 

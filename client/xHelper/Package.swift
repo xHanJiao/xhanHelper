@@ -245,5 +245,17 @@ let package = Package(
             dependencies: ["ImageUploadCore"],
             path: "Tests/ImageUploadCoreTests"
         ),
+        // ImageCardsCore — 生图卡片的解码与合并（逐张事件 / tool_result / done / 停止标失败）。
+        // 卡片状态机是纯逻辑，用 swift test 钉住；视图与网络仍由真机验。
+        .target(
+            name: "ImageCardsCore",
+            path: "xHelper/Shared",
+            sources: ["Models/ImageCard.swift"]
+        ),
+        .testTarget(
+            name: "ImageCardsCoreTests",
+            dependencies: ["ImageCardsCore"],
+            path: "Tests/ImageCardsCoreTests"
+        ),
     ]
 )

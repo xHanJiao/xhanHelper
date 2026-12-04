@@ -183,6 +183,7 @@ struct ChatView: View {
                 verifyStatus: viewModel.verifyStatus,
                 onOpenDocument: { viewModel.onOpenDocument?($0) },
                 onOpenArtifact: { id, title in viewModel.onOpenArtifact?(id, title) },
+                onStopImageGeneration: { viewModel.stopStreaming() },
                 hasMoreBefore: viewModel.hasMoreBefore,
                 isLoadingMore: viewModel.isLoadingMore,
                 loadMoreError: viewModel.loadMoreError,

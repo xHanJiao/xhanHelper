@@ -131,6 +131,7 @@ type reactState struct {
 	finalRound             bool     // 达到 max_iterations 后的收尾轮：禁用工具，强制输出总结
 	maxPromptTokens        int      // 本次 Run 内主循环各轮 prompt_tokens 最大值（即当前上下文大小）
 	outcome                string   // 本轮 turn 的 outcome（activity.Outcome*），供 chat.turn.ended
+	tainted                bool     // 本次 Run 内读过网页/浏览器等不可信内容；用于客户端 sink 与服务端写门控
 
 	// 渐进式工具暴露：本会话窗口内已启用的函数（仅 native FC 主循环使用）。
 	// key = "组名.函数名"（如 "note.search"）。
@@ -1452,6 +1453,14 @@ func (o *Orchestrator) handleOneRoundResponse(
 		state.allToolCalls = append(state.allToolCalls, internalTCs...)
 		mainClients := mainLoopClientTools(req.ClientTools, o.subAgentOnlyClientTools, req.Mode)
 		toolCallResults := o.executeConcurrently(ctx, events, req.UserID, req.ConversationID, req.TurnID, o.registry, internalTCs, clientToolIndex(mainClients, o.registry), state, req.Mode, toToolClientInfos(req.ClientTools))
+		for i := range toolCallResults {
+			if toolResultIsUntrusted(internalTCs[i], toolCallResults[i].result) {
+				if !state.tainted {
+					log.Printf("[provenance] run tainted by %s.%s", internalTCs[i].Tool, internalTCs[i].Function)
+				}
+				state.tainted = true
+			}
+		}
 		state.artifactRefs = mergeArtifactRefs(state.artifactRefs, artifactRefsFromResults(toolCallResults))
 		state.msgs = o.collectToolResultsNative(ctx, internalTCs, msg.ToolCalls, toolCallResults, events, req.ConversationID, req.UserID, state.msgs, req.HiddenRound)
 		return false
@@ -1822,12 +1831,14 @@ func (o *Orchestrator) collectToolResultsNative(ctx context.Context, internalTCs
 			eventJSON = b
 		}
 		// 事件层带上 LLM tool_call id：客户端按 id 配对（tool_call 的到达顺序 ≠ 结果顺序）。
-		// 落库/回灌 LLM 的仍是纯 tool.Result（resJSON），不能把展示字段写进上下文。
+		// 落库/回灌 LLM 用 resJSON（不可信来源再包来源信封），不能把展示字段写进上下文。
+		// 客户端展示用原始结果；LLM 上下文与落库用带来源信封的版本（不可信内容必须可追溯）。
+		llmJSON := wrapUntrustedToolResult(internalTCs[i], res, resJSON)
 		o.sendEvent(events, &llm.StreamEvent{Type: "tool_result", Content: string(eventJSON)})
-		o.saveToolMsg(ctx, convID, userID, nativeTCs[i].ID, string(resJSON), hidden)
+		o.saveToolMsg(ctx, convID, userID, nativeTCs[i].ID, string(llmJSON), hidden)
 		msgs = append(msgs, llm.Message{
 			Role:       "tool",
-			Content:    string(resJSON),
+			Content:    string(llmJSON),
 			ToolCallID: nativeTCs[i].ID,
 		})
 	}
@@ -1973,6 +1984,16 @@ func (o *Orchestrator) executeConcurrently(ctx context.Context, events chan<- *l
 
 	clientGroups := clientToolGroupMap(filterSubAgentOnlyClientToolInfos(clientTools, o.subAgentOnlyClientTools))
 
+	// 本批只要含不可信内容来源，就按 tainted 门控整批写操作：
+	// 同轮并行时结果还没返回，但写调用已经生成——不能等结果回来才置位。
+	batchTainted := state.tainted
+	for i := range toolCalls {
+		if untrustedContentSource(toolCalls[i]) {
+			batchTainted = true
+			break
+		}
+	}
+
 	for i, tc := range toolCalls {
 		if clientIdx[tc.Tool] {
 			clientCallIdxs = append(clientCallIdxs, i)
@@ -1983,6 +2004,13 @@ func (o *Orchestrator) executeConcurrently(ctx context.Context, events chan<- *l
 		select {
 		case events <- &llm.StreamEvent{Type: "tool_call", Content: string(tcJSON)}:
 		default:
+		}
+
+		// tainted 时服务端持久化写先拦断，让模型先问用户（客户端工具另由确认条门控）。
+		if batchTainted && isTaintedServerWrite(tc) {
+			log.Printf("[orch] tainted write blocked: %s.%s", tc.Tool, tc.Function)
+			results[i] = toolExecResult{tc: tc, result: &tool.Result{Success: false, Error: taintedWriteBlockedError(tc)}}
+			continue
 		}
 
 		wg.Add(1)
@@ -1999,7 +2027,7 @@ func (o *Orchestrator) executeConcurrently(ctx context.Context, events chan<- *l
 						r = &tool.Result{Success: false, Error: fmt.Sprintf("工具执行异常: %v", p)}
 					}
 				}()
-				ec := &tool.ExecuteContext{Ctx: ctx, UserID: userID, ConvID: convID, TurnID: turnID, ToolCallID: call.ID, Mode: mode, Events: events, ClientTools: clientTools, Expose: o.makeExposeFn(state, clientGroups), UserImageIDs: state.userImageIDs}
+				ec := &tool.ExecuteContext{Ctx: ctx, UserID: userID, ConvID: convID, TurnID: turnID, ToolCallID: call.ID, Mode: mode, Events: events, ClientTools: clientTools, Expose: o.makeExposeFn(state, clientGroups), UserImageIDs: state.userImageIDs, Tainted: batchTainted}
 				r = registry.ExecuteByName(ec, call.Tool, call.Function, call.Args)
 			}()
 
@@ -2023,7 +2051,7 @@ func (o *Orchestrator) executeConcurrently(ctx context.Context, events chan<- *l
 				Error: fmt.Sprintf("当前处于计划模式，本模式仅允许只读操作，禁止执行 %s.%s。请仅进行方案讨论；如需执行操作，请让用户退出计划模式。", tc.Tool, tc.Function)}}
 			continue
 		}
-		r, unavailable := o.executeClientTool(ctx, events, userID, convID, turnID, tc, mode, mainOwner(convID))
+		r, unavailable := o.executeClientTool(ctx, events, userID, convID, turnID, tc, mode, mainOwner(convID), batchTainted)
 		if unavailable {
 			state.clientToolsUnavailable = true
 		}
@@ -2037,7 +2065,7 @@ func (o *Orchestrator) executeConcurrently(ctx context.Context, events chan<- *l
 // executeClientTool 将工具调用经桥中转到客户端执行，阻塞等待 HTTP 回传。
 // 第二个返回值表示客户端不可用（断连/超时），调用方据此对本次 Run 内后续客户端工具快速失败。
 // 实现委托共享的 clientToolCaller（orchestrator / MiniReAct 共用，见 client_tools.go）。
-func (o *Orchestrator) executeClientTool(ctx context.Context, events chan<- *llm.StreamEvent, userID, convID, turnID string, call tool.ToolCall, mode string, owner string) (*tool.Result, bool) {
+func (o *Orchestrator) executeClientTool(ctx context.Context, events chan<- *llm.StreamEvent, userID, convID, turnID string, call tool.ToolCall, mode string, owner string, tainted bool) (*tool.Result, bool) {
 	if o.clientBridge == nil {
 		// 接线 bug：请求携带了 client_tools 却没有注入桥，炸在明处
 		panic("[orch] clientBridge is nil but client tool call dispatched")
@@ -2058,7 +2086,7 @@ func (o *Orchestrator) executeClientTool(ctx context.Context, events chan<- *llm
 			}
 		},
 		func(evt *llm.StreamEvent) { o.sendEvent(events, evt) },
-		userID, call, mode, owner, convID, turnID) // 标签归属：主循环 mainOwner(convID)，子任务 "subagent:<convID>"
+		userID, call, mode, owner, convID, turnID, tainted) // 标签归属：主循环 mainOwner(convID)，子任务 "subagent:<convID>"
 }
 
 // —— DB 保存 ——

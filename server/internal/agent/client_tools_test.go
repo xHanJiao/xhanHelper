@@ -252,7 +252,7 @@ func TestExecuteClientTool_TimeoutNotUnavailable(t *testing.T) {
 	o := &Orchestrator{clientBridge: NewClientToolBridge(), clientToolTimeout: 50 * time.Millisecond}
 	events := make(chan *llm.StreamEvent, 16)
 
-	r, unavailable := o.executeClientTool(context.Background(), events, "u1", "c1", "t1", tool.ToolCall{Tool: "browser", Function: "navigate"}, "", "main")
+	r, unavailable := o.executeClientTool(context.Background(), events, "u1", "c1", "t1", tool.ToolCall{Tool: "browser", Function: "navigate"}, "", "main", false)
 	if r.Success {
 		t.Error("expected failure on timeout")
 	}
@@ -287,7 +287,7 @@ func TestExecuteClientTool_ResultDelivered(t *testing.T) {
 		}
 	}()
 
-	r, unavailable := o.executeClientTool(context.Background(), events, "u1", "c1", "t1", tool.ToolCall{Tool: "browser", Function: "navigate"}, "", "main")
+	r, unavailable := o.executeClientTool(context.Background(), events, "u1", "c1", "t1", tool.ToolCall{Tool: "browser", Function: "navigate"}, "", "main", false)
 	if !r.Success || unavailable {
 		t.Fatalf("expected success, got %+v unavailable=%v", r, unavailable)
 	}
@@ -324,7 +324,7 @@ func TestExecuteClientTool_ForwardsOwner(t *testing.T) {
 	}()
 
 	r, unavailable := o.executeClientTool(context.Background(), events, "u1", "c1", "",
-		tool.ToolCall{Tool: "browser", Function: "agent_browser_close"}, "", "subagent:sub-9")
+		tool.ToolCall{Tool: "browser", Function: "agent_browser_close"}, "", "subagent:sub-9", false)
 	if !r.Success || unavailable {
 		t.Fatalf("expected success, got %+v unavailable=%v", r, unavailable)
 	}

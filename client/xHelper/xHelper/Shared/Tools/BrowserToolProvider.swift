@@ -381,7 +381,7 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
                 }
                 let title = session.page.title ?? ""
                 if isBlockedPageTitle(title) {
-                    return .init(serverResult: nil, serverError: "页面被拦截（标题：\(title)）：该站存在人机验证/反爬墙，无法读取内容，请换源", clientAction: nil)
+                    return .init(serverResult: nil, serverError: "页面被拦截（标题命中反爬规则）：该站存在人机验证/反爬墙，无法读取内容，请换源", clientAction: nil)
                 }
                 return .init(serverResult: Self.jsonDict(["title": title]), serverError: nil, clientAction: nil)
             case "agent_browser_read":
@@ -437,7 +437,8 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
                     if let ok = dict["ok"] as? Bool, ok {
                         try? await Task.sleep(for: .milliseconds(Int.random(in: 50...150)))
                         _ = await session.jsBool(refClickUpJS())
-                        return .init(serverResult: Self.jsonDict(["clicked": true, "text": dict["text"] ?? ""]), serverError: nil, clientAction: nil)
+                        // 不回显 dict["text"]：匹配到的元素文本由页面控制，进主模型上下文会成注入入口。
+                        return .init(serverResult: Self.jsonDict(["clicked": true]), serverError: nil, clientAction: nil)
                     }
                     return .init(serverResult: nil, serverError: dict["err"] as? String ?? "点击失败", clientAction: nil)
                 }
@@ -1407,8 +1408,8 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
             }
             // 导航判定：URL 对比（SPA 路由/pushState）+ didStart 事件兜底
             let navStarted = url != beforeURL || (session.lastNavStartAt ?? .distantPast) >= beforeTime
-            dict["url"] = url
-            dict["title"] = session.page.title ?? ""
+            // 只回导航状态，不回页面 title/url：这些是页面可控文本，控制类工具结果进主模型会成注入入口。
+            // 需要看新页内容时用 get_url / get_title / read / snapshot（那些结果会打不可信来源信封）。
             dict["nav"] = navStarted
             if navStarted {
                 // 导航发生：内容必然变化，重置 hash 基准（新页面加载中 hash 不稳定）；
@@ -1519,6 +1520,13 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
 
     var activeURL: URL? { activeSession?.page.url }
 
+    /// 该 owner 最近操作的标签 URL；无 tabId 的 open 用它判断是否跨域导航（防数据外带）。
+    /// 没有记录时返回 nil，调用方回退 activeURL。
+    func lastOperatedURL(owner: String?) -> URL? {
+        guard let owner, let tabId = lastAgentTabByOwner[owner] else { return nil }
+        return tabs[tabId]?.page.url
+    }
+
     /// 激活 tab 的页面（快捷键/焦点路由用，WK 与 CEF 都覆盖）
     var activePage: BrowserPage? { activeSession?.page }
 
@@ -1622,10 +1630,9 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
         let quotaLeft = Self.agentTabQuotaLimit - agentTabs.count
         if quotaLeft <= 0 {
             let openList = agentTabs.map { id, session in
-                let title = session.page.title?.prefix(40) ?? ""
-                return "\(id) \(session.page.url?.host ?? "?") \(title)"
+                "\(id) \(session.page.url?.host ?? "?")"
             }.joined(separator: "；")
-            let errorMsg = "agent 标签页配额已满（上限 \(Self.agentTabQuotaLimit)，当前已用 \(agentTabs.count)）。请先调用 agent_browser_close_tab（close_tab）关闭不需要的页面腾出配额再打开，已有 agent 标签(tabId host 标题): \(openList)"
+            let errorMsg = "agent 标签页配额已满（上限 \(Self.agentTabQuotaLimit)，当前已用 \(agentTabs.count)）。请先调用 agent_browser_close_tab（close_tab）关闭不需要的页面腾出配额再打开，已有 agent 标签(tabId host): \(openList)"
             return .init(serverResult: nil, serverError: errorMsg, clientAction: nil)
         }
 
@@ -1679,7 +1686,8 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
         let title = session.page.title ?? url.host ?? urlStr
         // P0-2 拦截页识别：bot 墙（Cloudflare/403 等反爬墙）→ 硬失败止损，人解也无用，防止反复打断/重试
         if isBlockedPageTitle(title) {
-            return .init(serverResult: nil, serverError: "页面被拦截（标题：\(title)）：该站存在人机验证/反爬墙，无法读取内容，请换源，不要再重试此站", clientAction: nil)
+            // 不回显页面 title：它是页面可控文本，错误结果不会被来源信封包裹。
+            return .init(serverResult: nil, serverError: "页面被拦截（标题命中反爬规则）：该站存在人机验证/反爬墙，无法读取内容，请换源，不要再重试此站", clientAction: nil)
         }
         let content: AnyView = AnyView(BrowserTabView(page: session.page,
                                                       onSetupErrorBinding: { [weak session] onError in

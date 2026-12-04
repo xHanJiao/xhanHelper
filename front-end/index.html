@@ -12,7 +12,103 @@
     <meta name="apple-mobile-web-app-title" content="xhanHelper" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="apple-touch-icon" href="/icons/icon-180.png" />
+    <!-- iOS 启动图：主屏 PWA 冷启动时，点图标到第一帧 HTML 之间的系统画面。
+         静态图、不能动画；浅色在前兜底，深色用 prefers-color-scheme 覆盖（不支持时退回浅色）。 -->
+    <link rel="apple-touch-startup-image" href="/splash/light-1320x2868.png" media="(device-width: 440px) and (device-height: 956px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)" />
+    <link rel="apple-touch-startup-image" href="/splash/light-1206x2622.png" media="(device-width: 402px) and (device-height: 874px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)" />
+    <link rel="apple-touch-startup-image" href="/splash/light-1179x2556.png" media="(device-width: 393px) and (device-height: 852px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)" />
+    <link rel="apple-touch-startup-image" href="/splash/light-1290x2796.png" media="(device-width: 430px) and (device-height: 932px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)" />
+    <link rel="apple-touch-startup-image" href="/splash/light-1284x2778.png" media="(device-width: 428px) and (device-height: 926px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)" />
+    <link rel="apple-touch-startup-image" href="/splash/light-1170x2532.png" media="(device-width: 390px) and (device-height: 844px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)" />
+    <link rel="apple-touch-startup-image" href="/splash/light-1125x2436.png" media="(device-width: 375px) and (device-height: 812px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)" />
+    <link rel="apple-touch-startup-image" href="/splash/light-1242x2688.png" media="(device-width: 414px) and (device-height: 896px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)" />
+    <link rel="apple-touch-startup-image" href="/splash/light-828x1792.png" media="(device-width: 414px) and (device-height: 896px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)" />
+    <link rel="apple-touch-startup-image" href="/splash/light-1080x2340.png" media="(device-width: 360px) and (device-height: 780px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)" />
+    <link rel="apple-touch-startup-image" href="/splash/light-750x1334.png" media="(device-width: 375px) and (device-height: 667px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)" />
+    <link rel="apple-touch-startup-image" href="/splash/dark-1320x2868.png" media="(device-width: 440px) and (device-height: 956px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait) and (prefers-color-scheme: dark)" />
+    <link rel="apple-touch-startup-image" href="/splash/dark-1206x2622.png" media="(device-width: 402px) and (device-height: 874px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait) and (prefers-color-scheme: dark)" />
+    <link rel="apple-touch-startup-image" href="/splash/dark-1179x2556.png" media="(device-width: 393px) and (device-height: 852px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait) and (prefers-color-scheme: dark)" />
+    <link rel="apple-touch-startup-image" href="/splash/dark-1290x2796.png" media="(device-width: 430px) and (device-height: 932px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait) and (prefers-color-scheme: dark)" />
+    <link rel="apple-touch-startup-image" href="/splash/dark-1284x2778.png" media="(device-width: 428px) and (device-height: 926px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait) and (prefers-color-scheme: dark)" />
+    <link rel="apple-touch-startup-image" href="/splash/dark-1170x2532.png" media="(device-width: 390px) and (device-height: 844px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait) and (prefers-color-scheme: dark)" />
+    <link rel="apple-touch-startup-image" href="/splash/dark-1125x2436.png" media="(device-width: 375px) and (device-height: 812px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait) and (prefers-color-scheme: dark)" />
+    <link rel="apple-touch-startup-image" href="/splash/dark-1242x2688.png" media="(device-width: 414px) and (device-height: 896px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait) and (prefers-color-scheme: dark)" />
+    <link rel="apple-touch-startup-image" href="/splash/dark-828x1792.png" media="(device-width: 414px) and (device-height: 896px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait) and (prefers-color-scheme: dark)" />
+    <link rel="apple-touch-startup-image" href="/splash/dark-1080x2340.png" media="(device-width: 360px) and (device-height: 780px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait) and (prefers-color-scheme: dark)" />
+    <link rel="apple-touch-startup-image" href="/splash/dark-750x1334.png" media="(device-width: 375px) and (device-height: 667px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait) and (prefers-color-scheme: dark)" />
     <title>xhanHelper</title>
+    <style>
+      /* 静态启动壳：JS/CSS 还没到时先给画面，避免断网/弱网白屏。
+         底色与 style.css 的 --bottom-chrome 一致，切换到应用背景时不会闪。 */
+      html, body { margin: 0; }
+      html {
+        background: #F9F5EC;
+        --boot-bg: #F9F5EC;
+        --boot-accent: #2F7D63;
+        --boot-text: rgba(59, 46, 31, 0.5);
+        --boot-shadow: 0 12px 32px rgba(47, 125, 99, 0.18);
+      }
+      html[data-theme="dark"] {
+        background: #1E1F21;
+        --boot-bg: #1E1F21;
+        --boot-accent: #92C8B4;
+        --boot-text: rgba(255, 255, 255, 0.55);
+        --boot-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+      }
+      /* 只给主屏 PWA 用：系统启动图只在 standalone 出现，桌面/浏览器里没有可衔接的画面。 */
+      .boot {
+        display: none;
+        position: fixed;
+        inset: 0;
+        z-index: 9999;
+        background: var(--boot-bg);
+        transition: opacity 0.22s ease;
+      }
+      /* 手机上由 head 脚本打 class（兼容 iOS 的 standalone/fullscreen 误报与桌面安装版误判） */
+      html.boot-standalone .boot { display: block; }
+      .boot.is-done {
+        opacity: 0;
+        pointer-events: none;
+      }
+      /* 品牌块整组略高于屏幕中心：图标中心约在 45.5%，和系统启动图同一位置。
+         --boot-lift 由 head 脚本在 iOS 主屏 PWA 里设为状态栏高度的一半，把视口坐标抬回屏幕坐标。 */
+      .boot-inner {
+        position: absolute;
+        left: 50%;
+        top: 50%;
+        transform: translate(-50%, -50%) translateY(calc(-10px - var(--boot-lift, 0px)));
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+      }
+      .boot-icon {
+        display: block;
+        width: 112px;
+        height: 112px;
+        border-radius: 25px;
+        box-shadow: var(--boot-shadow);
+      }
+      .boot-wave {
+        color: var(--boot-accent);
+        margin-top: 14px;
+      }
+      .boot-wave path {
+        animation: boot-shimmer 2.4s ease-in-out 1s infinite;
+      }
+      .boot-name {
+        margin-top: 12px;
+        font: 600 13px/1 -apple-system, "PingFang SC", sans-serif;
+        letter-spacing: 0.14em;
+        color: var(--boot-text);
+      }
+      @keyframes boot-shimmer {
+        0%, 100% { opacity: 1; }
+        50% { opacity: 0.45; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .boot-wave path { animation: none; }
+      }
+    </style>
     <script>
       (function() {
         var embedded = false;
@@ -34,10 +130,40 @@
           }
         }
         document.documentElement.setAttribute('data-theme', theme);
+
+        // 启动壳只在主屏 PWA 显示。iOS 个别版本把 standalone 误报成 fullscreen，
+        // navigator.standalone 也认；桌面/普通浏览器不显示。
+        var mm = window.matchMedia;
+        // macOS Safari 17+ 的「添加到程序坞」也会让 navigator.standalone = true；
+        // Mac 的 maxTouchPoints 为 0，用它排除桌面安装版（iPad 仍是 5）。
+        var iOSApp = navigator.standalone === true && navigator.maxTouchPoints > 0;
+        // 启动壳只给手机主屏 PWA；桌面安装型 PWA 也命中 display-mode: standalone，不要误伤
+        var mobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
+        if (iOSApp || (mobile && mm('(display-mode: standalone)').matches)) {
+          document.documentElement.classList.add('boot-standalone');
+        }
+        if (iOSApp && /iPhone|iPod/.test(navigator.userAgent)) {
+          // iPhone 主屏 PWA 的视口不含顶部状态栏，启动壳在视口居中会比系统启动图低
+          // (screen.height - innerHeight) / 2；抬回屏幕坐标后与启动图同心。
+          // iPad 没有对应的启动图，不做像素对齐；横屏/窗口化时差值不可信。
+          var lift = (window.screen.height - window.innerHeight) / 2;
+          if (window.innerHeight > window.innerWidth && lift > 0 && lift < 80) {
+            document.documentElement.style.setProperty('--boot-lift', lift + 'px');
+          }
+        }
       })()
     </script>
   </head>
   <body>
+    <div id="boot" class="boot" aria-hidden="true">
+      <div class="boot-inner">
+        <img class="boot-icon" src="/icons/icon-336.png" alt="" width="112" height="112" />
+        <svg class="boot-wave" width="132" height="18" viewBox="0 0 132 18" fill="none">
+          <path d="M2 10C12 0 22 0 32 10S52 20 62 10 82 0 92 10 112 20 122 10" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+        </svg>
+        <span class="boot-name">xhanHelper</span>
+      </div>
+    </div>
     <div id="app"></div>
     <script type="module" src="/src/main.js"></script>
   </body>

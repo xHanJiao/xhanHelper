@@ -149,8 +149,17 @@ upstream xhan_helper_backend {
 }
 
 server {
-    listen 443 ssl;
+    listen 443 ssl http2;   # nginx 1.18 写法；1.25.1+ 用 `listen 443 ssl;` + `http2 on;`
     server_name helper.xhanx.cn;
+
+    # 弱网下的传输体积：JS/CSS/JSON/SVG 走 gzip（SSE 是 text/event-stream，不受影响）
+    gzip on;
+    gzip_vary on;
+    gzip_comp_level 5;
+    gzip_min_length 1024;
+    gzip_proxied any;
+    gzip_types text/plain text/css text/javascript application/javascript application/x-javascript application/json
+               application/manifest+json image/svg+xml;
 
     root /path/to/xhan-helper/front-end/dist;
     index index.html;
@@ -185,9 +194,19 @@ server {
         try_files $uri $uri/ /index.html;  # SPA fallback
     }
 
+    # 构建产物文件名带 hash：长缓存，部署后自动换新文件
+    location /assets/ {
+        expires 1y;
+    }
+
     # 入口页每次回源校验：iOS 主屏 PWA 会长期缓存 index.html，部署后不刷新就一直是旧包
     # （用 expires -1，即 Cache-Control: no-cache；别用 add_header，它会顶掉 server 级安全头）
     location = /index.html {
+        expires -1;
+    }
+
+    # Service Worker 必须每次校验；被缓存住就永远发现不了新版本
+    location = /sw.js {
         expires -1;
     }
 
@@ -197,6 +216,8 @@ server {
 ```
 
 > 真实（含 HTTPS/证书/安全头/超时）以 `server/nginx-helper.conf` 为准，改后需手动装到线上并 reload。
+>
+> 前端 PWA：`vite build` 会额外产出 `dist/sw.js` + `dist/workbox-*.js`（Workbox 预缓存壳与全部静态资源，C 方案更新提示），随 `make deploy-frontend` 一起上传；首次访问仍靠上面的 gzip/HTTP2。
 
 ## 目录结构
 

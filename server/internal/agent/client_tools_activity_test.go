@@ -66,7 +66,7 @@ func TestBridgeDispatchedAndReturned(t *testing.T) {
 	ctx := activity.WithTurn(context.Background(), activity.TurnCtx{TurnID: "t1", StartEventID: "s1"})
 
 	if _, _ = cc.Call(ctx, send, func(*llm.StreamEvent) {}, "u1",
-		tool.ToolCall{Tool: "browser", Function: "navigate"}, "", "main", "c1", "t1"); callID() == "" {
+		tool.ToolCall{Tool: "browser", Function: "navigate"}, "", "main", "c1", "t1", false); callID() == "" {
 		t.Fatal("call_id not captured")
 	}
 	s.Flush()
@@ -114,7 +114,7 @@ func TestBridgeReturnedFailedNoTurn(t *testing.T) {
 	send, _ := bridgeSender(b, "u1", ClientToolResult{Error: "boom"})
 	// 无 turn 上下文：根事件、trigger=batch
 	cc.Call(context.Background(), send, func(*llm.StreamEvent) {}, "u1",
-		tool.ToolCall{Tool: "fs", Function: "read"}, "", "main", "c1", "")
+		tool.ToolCall{Tool: "fs", Function: "read"}, "", "main", "c1", "", false)
 	s.Flush()
 
 	d := readBridge(t, s, activity.TypeToolBridgeDispatched)
@@ -140,7 +140,7 @@ func TestBridgeNotSentNoEvents(t *testing.T) {
 
 	cc := &clientToolCaller{bridge: NewClientToolBridge(), timeout: time.Second, activity: s}
 	_, unavailable := cc.Call(context.Background(), func(*llm.StreamEvent) bool { return false },
-		func(*llm.StreamEvent) {}, "u1", tool.ToolCall{Tool: "browser", Function: "navigate"}, "", "main", "c1", "t1")
+		func(*llm.StreamEvent) {}, "u1", tool.ToolCall{Tool: "browser", Function: "navigate"}, "", "main", "c1", "t1", false)
 	if !unavailable {
 		t.Fatal("expected unavailable on send failure")
 	}

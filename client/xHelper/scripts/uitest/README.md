@@ -73,8 +73,9 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 
 ## P0c：macOS 原生 UI 用例
 
-`tests/test_native_ui.py` 共 6 条，`run_uitest.sh` 默认一起跑（12 条浏览器 + 6 条原生 = 18 条，约 50s）；
-再加 2 条真实旅程（仅 `--ship`/`--dev-server` 执行，本地隔离模式 skip）。
+`tests/test_native_ui.py` 共 6 条；`tests/test_deep_probe.py` 另加 4 条深度探针。
+`run_uitest.sh` 默认一起跑（12 条浏览器 + 6 条原生 + 4 条深度 = 22 条，约 60s）；
+再加 2 条真实旅程（仅 `--ship`/`--dev-server` 执行，本地隔离模式 skip，共 24 条）。
 
 | 用例 | 验证 |
 |---|---|
@@ -84,6 +85,15 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 | `native_03` | 窄窗 `⋯` 菜单：Peekaboo 后台打开，断言菜单项，Escape 关闭；前台/鼠标不变 |
 | `native_04` | 清数据确认框：focus 锁下打开、点「取消」、前台恢复 |
 | `native_05` | 打开文件面板：先激活实例，bridge 领域命令开面板；agent-desktop 按窗口 id 找 `local.html` 并 AXOpen，面板关闭后才回桥断言 `file://` + compat tab |
+
+深度探针（`tests/test_deep_probe.py`，同样只用测试实例）：
+
+| 用例 | 验证 |
+|---|---|
+| `deep_01` | 顶栏 5 个首页入口（账单/书架/灵阅/文档/事件）各开 tab；`browser.closeAll` 回首页 |
+| `deep_02` | 设置窗后台打开、加载出内容、关窗；前台不变 |
+| `deep_03` | 新会话 → 两轮真实对话 → Cmd+Shift+↑/↓ 切回旧会话再切回，消息不串台 |
+| `deep_04` | 地址栏导航 → 后退/前进 → 刷新（sessionStorage 计数证明真的重载） |
 
 - 原生驱动在 `native.py`：agent-desktop 主、Peekaboo 兜底；窗口按实例 `pid` 选，不按坐标猜。
 - 菜单/确认框/文件面板走 `focus` 锁；交互走 AX/键盘，结束后把前台还给原 App。

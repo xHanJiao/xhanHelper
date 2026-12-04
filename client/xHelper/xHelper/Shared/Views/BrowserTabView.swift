@@ -155,6 +155,7 @@ struct BrowserTabView: View {
             .disabled(!canGoBack)
             .opacity(canGoBack ? 1 : 0.3)
             .help("后退")
+            .accessibilityIdentifier("browser.back")
 
             Button {
                 page.goForward()
@@ -168,6 +169,7 @@ struct BrowserTabView: View {
             .disabled(!canGoForward)
             .opacity(canGoForward ? 1 : 0.3)
             .help("前进")
+            .accessibilityIdentifier("browser.forward")
 
             // 加载中显示停止，否则刷新（放在 < > 右边）
             Button {
@@ -183,6 +185,7 @@ struct BrowserTabView: View {
             }
             .buttonStyle(.plain)
             .help(isLoading ? "停止" : "重新加载")
+            .accessibilityIdentifier("browser.reload")
 
             securityIndicator
 

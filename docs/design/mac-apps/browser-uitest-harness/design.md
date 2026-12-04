@@ -333,6 +333,12 @@ App 只需要遵守很小的 adapter 契约，不需要实现点击/截图/AX �
 - 2026-12-04（P2.1 落地）：自起后端改用独立 SQLite（`APP_ENV=test` + `XHAN_LOCAL_DATA_ROOT`），
   不再写共享 dev MySQL；端口先试 8080–8089、全占才回退内核端口。影响文件：`run_uitest.sh`、
   `dev_auth.py`、`config.go`（注释）、`README.md`、`tests/test_journeys.py`、本文件、`AGENTS.md`。
+- 2026-12-04（P2.2 落地）：补浏览器后退/前进/刷新 `accessibilityIdentifier`（`browser.back` /
+  `browser.forward` / `browser.reload`）；新增 4 条深度探针（侧栏 5 入口 + 全部关闭、设置窗、
+  会话切换、浏览器历史/刷新）。会话切换走产品现成的 Cmd+Shift+↑/↓（popover 行点击会拿键盘焦点，
+  headless 策略拒绝）；地址栏导航走「粘贴 + 回车」，AX set-value 不会更新 SwiftUI 绑定。
+  实测 `--ship` 24 passed（12 浏览器 + 6 原生 + 4 深度 + 2 旅程）。影响文件：
+  `BrowserTabView.swift`、`tests/test_deep_probe.py`、`README.md`、本文件。
 
 ## 8. P1：验收门 + 真实功能旅程（2026-12-03）
 

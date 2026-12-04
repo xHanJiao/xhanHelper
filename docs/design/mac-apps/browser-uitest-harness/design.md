@@ -334,7 +334,9 @@ App 只需要遵守很小的 adapter 契约，不需要实现点击/截图/AX �
   不再写共享 dev MySQL；端口先试 8080–8089、全占才回退内核端口。影响文件：`run_uitest.sh`、
   `dev_auth.py`、`config.go`（注释）、`README.md`、`tests/test_journeys.py`、本文件、`AGENTS.md`。
 - 2026-12-04（基线 A 落地）：`seed.py` + 接口/AX 契约 + 5 个原生面板薄片 + 路由 golden；
-  `--ship` 53 条。影响文件见第 10 节。B（8 条 API 旅程 + `--regress`）随下一提交。
+  `--ship` 53 条。影响文件见第 10 节。
+- 2026-12-04（基线 B 落地）：8 条 API/SSE 工具旅程 + `--regress` + 用例清单完整性；
+  `--regress` 62 条。影响文件见第 10 节。
 - 2026-12-04（P2.2 落地）：补浏览器后退/前进/刷新 `accessibilityIdentifier`（`browser.back` /
   `browser.forward` / `browser.reload`）；新增 4 条深度探针（侧栏 5 入口 + 全部关闭、设置窗、
   会话切换、浏览器历史/刷新）。会话切换走产品现成的 Cmd+Shift+↑/↓（popover 行点击会拿键盘焦点，
@@ -430,13 +432,15 @@ worktree 的后端代码**；即使合并回 main 也不解决——门验的是
 | AX 契约 | `tests/test_contracts.py` + `baseline/ax.json` | 主窗稳定 identifier 一个不少（新增不拦） |
 | 面薄片 | `tests/test_surfaces.py` | 账单/书架/灵阅/文档/事件 5 个原生面板能打开、加载出真实数据或正确空态 |
 
-**B（同分支下一提交）**
+**B（本提交）**
 
 - `tests/test_agent_journeys.py`：8 条 API/SSE 旅程（记账/文档/提醒/记忆/灵阅/检索/子任务/
-  plan 安全），断言 `tool_calls_json` 含目标工具 + 对应 DB 行；不点原生 UI，避免鼠标/焦点假红。
-- `--regress`：在 `--ship` 基础上加上述旅程与用例清单完整性（`baseline/suite.json`），
-  约 10–15 分钟；`--ship` 保持 4–6 分钟的确定性门。
-- pytest marker `regress`：默认 `--ship`/`--dev-server` 排除，`--regress` 全跑。
+  plan 安全），断言 `tool_calls_json` 含目标工具 + 对应 DB 行/效果；不点原生 UI，避免鼠标/焦点假红。
+  子任务用纯服务端的 `user_context`（`file_explore`/`web_explore` 需要客户端工具回传，不在 API 层测）。
+- `--regress`：在 `--ship` 基础上加上述旅程与用例清单完整性（`baseline/suite.json` +
+  `tests/test_manifest.py`），约 10–15 分钟；`--ship` 保持 4–6 分钟的确定性门。
+- pytest marker `regress`：默认 `--ship`/`--dev-server` 用 `-m "not regress"` 排除，
+  `--regress` 全跑（62 条）。
 
 **边界**
 

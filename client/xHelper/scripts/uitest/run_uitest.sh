@@ -1,14 +1,15 @@
 #!/bin/bash
 # 一条命令跑 UI 用例：构建/启动测试实例（带 bridge + CDP）→ pytest → CEF/Playwright → 离线 HTML。
 #
-#   scripts/uitest/run_uitest.sh [--ship] [--dev-server] [--keep] [slug] [-- pytest 参数]
+#   scripts/uitest/run_uitest.sh [--ship] [--regress] [--dev-server] [--keep] [slug] [-- pytest 参数]
 #
 #   --ship        验收门：先跑 server ci / ci-frontend / swift test，再从当前 worktree
 #                 自起独立后端（SQLite 测试库）+ 独立测试用户，跑 UI 套件 + 真实旅程
+#   --regress     完整回归：--ship + 8 条 API 工具旅程 + 用例清单完整性（约 10–15 分钟）
 #   --dev-server  不走全门，只跑 UI 套件/旅程（优先复用本 worktree 的 :8080，否则自起）
 #   --allow-foreign-server  配合 XHAN_UITEST_DEV_SERVER：允许连不属于当前 worktree 的服务器
 #   --keep        保留实例与自起后端（等价 XHAN_KEEP_INSTANCE=1）
-#   --            后面的参数原样传给 pytest（如 -k native_05；配 --ship 时不是完整门）
+#   --            后面的参数原样传给 pytest（如 -k native_05；配 --ship/--regress 时不是完整门）
 #
 # 环境变量：XHAN_UITEST_DEV_SERVER 显式指定外部服务器（默认校验归属）。
 #
@@ -18,16 +19,18 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-用法：scripts/uitest/run_uitest.sh [--ship] [--dev-server] [--allow-foreign-server] [--keep] [slug] [-- pytest 参数]
+用法：scripts/uitest/run_uitest.sh [--ship] [--regress] [--dev-server] [--allow-foreign-server] [--keep] [slug] [-- pytest 参数]
   --ship        验收门：先跑 server ci / ci-frontend / swift test，再从当前 worktree 自起独立后端（SQLite）+ 真实旅程
+  --regress     完整回归：--ship + 8 条 API 工具旅程 + 用例清单完整性
   --dev-server  只跑 UI 套件/旅程（优先复用本 worktree 的 :8080，否则自起）
   --allow-foreign-server  允许连不属于当前 worktree 的服务器（只改客户端时用）
   --keep        保留实例与自起后端（等价 XHAN_KEEP_INSTANCE=1）
-  --            后面的参数原样传给 pytest（如 -k native_05；配 --ship 时不是完整门）
+  --            后面的参数原样传给 pytest（如 -k native_05；配 --ship/--regress 时不是完整门）
 EOF
 }
 
 SHIP=0
+REGRESS=0
 DEV_SERVER=0
 ALLOW_FOREIGN=0
 KEEP=0
@@ -37,6 +40,7 @@ ORIG_ARGS=("$@")
 while [ $# -gt 0 ]; do
   case "$1" in
     --ship) SHIP=1; shift ;;
+    --regress) REGRESS=1; SHIP=1; shift ;;
     --dev-server) DEV_SERVER=1; shift ;;
     --allow-foreign-server) ALLOW_FOREIGN=1; shift ;;
     --keep) KEEP=1; shift ;;
@@ -247,7 +251,7 @@ trap cleanup EXIT
 
 if [ "$SHIP" = "1" ]; then
   if [ ${#PYTEST_ARGS[@]} -gt 0 ]; then
-    echo "warning: --ship 配了 pytest 过滤参数，本次不是完整验收门" >&2
+    echo "warning: --ship/--regress 配了 pytest 过滤参数，本次不是完整门" >&2
   fi
   SHIP_OK=1
   run_stage backend "后端 build/vet/test（make ci）" make -C "$ROOT/server" ci || SHIP_OK=0
@@ -414,11 +418,16 @@ if [ "$REMOTE" = "1" ]; then
   export XHAN_UITEST_DEV_LOG="$SERVER_LOG"
   export XHAN_UITEST_AUTH_FILE="$OUT/dev-auth.json"
 fi
+if [ "$REGRESS" = "1" ]; then
+  export XHAN_UITEST_FULL=1
+fi
 set +e
 if [ ${#PYTEST_ARGS[@]} -gt 0 ]; then
   (cd "$SCRIPT_DIR" && python3 -m pytest tests -q "${PYTEST_ARGS[@]}" --junitxml="$OUT/pytest.xml") 2>&1 | tee "$OUT/pytest.log"
-else
+elif [ "$REGRESS" = "1" ]; then
   (cd "$SCRIPT_DIR" && python3 -m pytest tests -q --junitxml="$OUT/pytest.xml") 2>&1 | tee "$OUT/pytest.log"
+else
+  (cd "$SCRIPT_DIR" && python3 -m pytest tests -q -m "not regress" --junitxml="$OUT/pytest.xml") 2>&1 | tee "$OUT/pytest.log"
 fi
 PYTEST_RC=${PIPESTATUS[0]}
 (cd "$SCRIPT_DIR" && node cef_check.cjs "$SLUG") > "$OUT/cef.log" 2>&1

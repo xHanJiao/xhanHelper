@@ -93,6 +93,36 @@ class APIClient:
             time.sleep(0.5)
         raise APIError(f"等不到工具调用 {sorted(wanted)}（最后：{last}）")
 
+    def tool_results(self, conversation_id: str) -> list:
+        """取 cleanMessages 注入到 assistant.tool_calls_json 的 result（tool 消息不下发）。"""
+        results: list = []
+        for msg in self.messages(conversation_id):
+            raw = msg.get("tool_calls_json")
+            if not raw:
+                continue
+            try:
+                calls = json.loads(raw)
+            except json.JSONDecodeError as exc:
+                raise APIError(f"tool_calls_json 不是 JSON（msg={msg.get('id')}）：{exc}") from exc
+            for call in calls or []:
+                if "result" in call:
+                    results.append(call["result"])
+        return results
+
+    def wait_tool_result(self, conversation_id: str, needle: str,
+                         timeout: float = 30) -> object:
+        deadline = time.time() + timeout
+        last = 0
+        while time.time() < deadline:
+            results = self.tool_results(conversation_id)
+            last = len(results)
+            for result in results:
+                text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False)
+                if needle in text:
+                    return result
+            time.sleep(0.5)
+        raise APIError(f"等不到工具结果 {needle!r}（{timeout}s，结果数 {last}）")
+
     def wait_text(self, conversation_id: str, needle: str, role: str | None = None,
                   timeout: float = 30) -> dict:
         deadline = time.time() + timeout

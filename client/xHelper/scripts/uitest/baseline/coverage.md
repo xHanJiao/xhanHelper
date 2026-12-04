@@ -14,6 +14,9 @@
 | 8 类工具链路 | `test_agent_journeys.py`（8，`--regress`） | `tool_calls_json` 含目标工具 + 对应 DB 行/效果 |
 | 用例清单完整性 | `test_manifest.py`（`--regress`） | 收集到的 nodeid 集合与 `baseline/suite.json` 一致 |
 
+子任务旅程用纯服务端的 `user_context`；`file_explore` / `web_explore` 需要客户端工具回传
+（API 层请求没有 `client_tools`），仍走手工联调。
+
 ## 未覆盖（有意）
 
 | 面 | 原因 |

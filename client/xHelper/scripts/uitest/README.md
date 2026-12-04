@@ -1,4 +1,4 @@
-# 后台 UI 测试（P0a 探针 / P0a.5 多实例 / P0b bridge + CDP / P0c 原生 UI / P1 验收门 / P2 自起后端）
+# 后台 UI 测试（P0a 探针 / P0a.5 多实例 / P0b bridge + CDP / P0c 原生 UI / P1 验收门 / P2 自起后端 / P2.2 基线回归）
 
 不抢前台、不动鼠标地在 Debug 实例上驱动 xhanHelper：原生控件用 agent-desktop，
 CEF 网页走 CDP + Playwright，领域动作走 Debug-only 测试桥。协议与安全边界见
@@ -8,6 +8,7 @@ CEF 网页走 CDP + Playwright，领域动作走 Debug-only 测试桥。协议�
 
 ```bash
 client/xHelper/scripts/uitest/run_uitest.sh --ship        # 全门：CI + Swift + UI + 真实旅程
+client/xHelper/scripts/uitest/run_uitest.sh --regress     # 完整回归：--ship + 8 条 API 工具旅程 + 清单完整性
 client/xHelper/scripts/uitest/run_uitest.sh --dev-server  # 只跑 UI/旅程（调试用，可配 --keep）
 ```
 
@@ -54,6 +55,18 @@ client/xHelper/scripts/uitest/run_uitest.sh --dev-server  # 只跑 UI/旅程（�
 - 覆盖边界与未覆盖项见 `baseline/coverage.md`（后台流水线、Web 前端、admin/分享、语音/MCP
   不在本门内）。
 
+### 完整回归（B，`--regress`）
+
+- `tests/test_agent_journeys.py` 8 条 API/SSE 旅程：记账、文档、提醒、记忆、灵阅、检索、
+  子任务（`user_context`）、plan 只读安全。每条只断言 `tool_calls_json` 含目标工具 +
+  对应 DB 行/效果，不看模型措辞；不点原生 UI，避免鼠标/焦点假红。
+- `--regress` = `--ship` + 上述 9 条（含清单检查），约 10–15 分钟。
+  `--ship` / `--dev-server` 默认带 `-m "not regress"`，保持 4–6 分钟。
+- 用例清单：`baseline/suite.json` + `tests/test_manifest.py`；删/改名测试会让 `--regress`
+  红（过滤运行 `-k`/`-m` 时自动跳过）。
+- `file_explore` / `web_explore` 子任务需要客户端工具回传，API 层请求没有 `client_tools`，
+  仍走手工联调；`task.run` 的接线由 `user_context` 覆盖。
+
 ## P0b：一条命令跑自动用例
 
 ```bash
@@ -91,6 +104,7 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 `tests/test_contracts.py` 24 条契约（鉴权/字段/AX）；`tests/test_surfaces.py` 5 条面板薄片。
 `run_uitest.sh` 默认一起跑（12 浏览器 + 6 原生 + 4 深度 + 24 契约 + 5 面板 = 51 条）；
 再加 2 条真实旅程（仅 `--ship`/`--dev-server` 执行，本地隔离模式 skip，共 53 条，约 2 分钟）。
+`--regress` 再加 8 条 API 工具旅程 + 1 条用例清单完整性 = 62 条，约 10–15 分钟。
 
 | 用例 | 验证 |
 |---|---|

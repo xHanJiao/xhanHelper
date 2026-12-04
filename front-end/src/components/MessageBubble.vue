@@ -7,6 +7,7 @@ import WaitingAnimation from '@/components/WaitingAnimation.vue'
 import AuthImage from '@/components/media/AuthImage.vue'
 import ImageLightbox from '@/components/media/ImageLightbox.vue'
 import ArtifactCards from '@/components/chat/ArtifactCards.vue'
+import ImageCards from '@/components/chat/ImageCards.vue'
 import md from '@/utils/markdown'
 import { writeClipboard } from '@/utils/document'
 import { useAuthStore } from '@/stores/auth'
@@ -32,6 +33,7 @@ const selectionMode = inject('selectionMode', ref(false))
 const selectedUserMsgIds = inject('selectedUserMsgIds', ref(new Set()))
 const toggleRound = inject('toggleRound', () => {})
 const enterSelection = inject('enterSelectionMode', () => {})
+const stopChatStream = inject('stopChatStream', () => {})
 
 const isUser = computed(() => props.message.role === 'user')
 const isTool = computed(() => props.message.role === 'tool')
@@ -63,6 +65,12 @@ const imageIds = computed(() => {
 // 多图预览：值是被点的那张索引，-1 = 关闭
 const previewIndex = ref(-1)
 const imageSources = computed(() => imageIds.value.map((id) => `/api/images/${id}/file`))
+
+// 本轮生成的图片卡（历史消息读 image_cards，流式消息读 imageCards）
+const imageCards = computed(() => {
+  const raw = props.message.imageCards ?? props.message.image_cards
+  return Array.isArray(raw) ? raw : []
+})
 
 const timeText = computed(() => {
   if (!props.message.created_at) return ''
@@ -262,6 +270,12 @@ onBeforeUnmount(() => {
           <div v-else class="message-content" v-html="contentHtml" style="margin: 0; overflow-wrap: break-word;"></div>
         </div>
         <ArtifactCards :items="message.artifacts || []" />
+        <!-- 生成图是私有的，分享页不带（读取接口要求鉴权 + owner） -->
+        <ImageCards
+          v-if="imageCards.length && !isSharedView"
+          :items="imageCards"
+          @stop="stopChatStream"
+        />
         <WaitingAnimation v-if="showCat" class="bubble-cat" />
         <ThinkingBlock v-if="!isSharedView" :reasoning="message.reasoning" :done="message.reasoningDone" :is-history="isHistory" :has-content="!!(message.content)" />
         <div v-if="timeText" class="msg-time assistant-time">{{ timeText }}</div>

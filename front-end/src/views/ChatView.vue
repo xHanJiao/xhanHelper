@@ -91,6 +91,7 @@ import { waitForUploads } from '@/utils/voiceImages'
 import { readPttHintSeen, setPttHintSeen } from '@/utils/voicePref'
 import { shouldDrainQueue } from '@/utils/promptQueue'
 import { peekUnsentDraft, saveUnsentDraft, takeUnsentDraft } from '@/utils/unsentDraft'
+import { markGeneratingAsError } from '@/utils/imageCards'
 import { useAuthStore } from '@/stores/auth'
 import { bootReady } from '@/boot'
 
@@ -445,6 +446,8 @@ provide('selectedUserMsgIds', selectedUserMsgIds)
 provide('toggleRound', toggleRound)
 provide('enterSelectionMode', enterSelectionMode)
 provide('exitSelectionMode', exitSelectionMode)
+// 生图占位卡上的「停止」复用现有停止流程（断 SSE + 通知服务端终止 ReAct）
+provide('stopChatStream', handleStop)
 // --- End selection mode state ---
 
 const { isBarVisible, showBar } = useScrollTopBar(messagesContainerRef)
@@ -1281,8 +1284,12 @@ function onSwitchVoiceMode(next) {
 /// 不发 /api/chat/stop：下一轮 sendMessage 会顶掉服务端的旧 loop，迟到的 stop 会误杀新轮。
 function stopLocalStream() {
   const partial = chat.streamingMessage
+  // 停止时还在转的生图卡必须收尾：否则有正文的半截消息会永久带着 spinner。
+  if (partial?.imageCards?.length) {
+    partial.imageCards = markGeneratingAsError(partial.imageCards, '已停止生成')
+  }
   cancel()
-  if (partial && (partial.content || partial.reasoning)) {
+  if (partial && (partial.content || partial.reasoning || partial.imageCards?.length)) {
     chat.addMessage({ ...partial, id: `local-${Date.now()}`, toolCalls: [] })
   }
 }

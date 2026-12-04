@@ -98,6 +98,38 @@ class NativeDriver:
             raise NativeError(f"找不到 {native_id}：{payload.get('error')}")
         return matches[0]
 
+    def find_button(self, native_id: str, surface: str | None = None) -> dict:
+        """按 identifier 找按钮；顶栏有同 id 的隐藏宽度探针（Image），必须按 role 过滤。"""
+        args = ["find", "--app", APP_NAME, "--native-id", native_id, "--role", "button"]
+        if surface:
+            args += ["--surface", surface]
+        else:
+            args += ["--window-id", self.main_window_id()]
+        payload = self.agent(*args)
+        matches = (payload.get("data") or {}).get("matches") or []
+        if not payload.get("ok") or not matches:
+            raise NativeError(f"找不到按钮 {native_id}：{payload.get('error')}")
+        return matches[0]
+
+    def click_button(self, native_id: str, surface: str | None = None) -> dict:
+        element = self.find_button(native_id, surface)
+        payload = self.agent("click", element["ref_id"])
+        if not payload.get("ok"):
+            raise NativeError(f"点击按钮 {native_id} 失败：{payload.get('error')}")
+        return payload
+
+    def click_button_retry(self, native_id: str, retries: int = 3,
+                           surface: str | None = None) -> None:
+        """侧栏开合有动画，AXPress 偶尔在过渡帧失败；只对按钮重试。"""
+        for attempt in range(retries):
+            try:
+                self.click_button(native_id, surface)
+                return
+            except NativeError:
+                if attempt == retries - 1:
+                    raise
+                time.sleep(0.5)
+
     def wait_native(self, native_id: str, timeout: float = 30, surface: str | None = None) -> dict:
         deadline = time.time() + timeout
         last = ""

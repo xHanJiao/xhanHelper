@@ -16,11 +16,8 @@ from pathlib import Path
 import pytest
 
 from bridge_client import wait_for, wait_tab_loaded
-from native import NativeDriver, tools_available
+from native import NativeDriver
 
-SLUG = os.environ.get("XHAN_UITEST_SLUG", "uitest-probe")
-ROOT = Path(__file__).resolve().parents[5]
-INSTANCE = ROOT / ".opencode/uitest/instances" / f"{SLUG}.json"
 REMOTE = os.environ.get("XHAN_UITEST_REMOTE_SERVER") == "1"
 AUTH_FILE = os.environ.get("XHAN_UITEST_AUTH_FILE", "")
 
@@ -33,33 +30,6 @@ document.title = "Reload " + n;
 """
 
 
-@pytest.fixture(scope="module")
-def native(bridge) -> NativeDriver:
-    if not tools_available():
-        pytest.fail("缺 agent-desktop / peekaboo；深度探针不能静默跳过")
-    if not INSTANCE.is_file():
-        pytest.fail(f"缺实例清单：{INSTANCE}")
-    instance = json.loads(INSTANCE.read_text())
-    if not instance.get("pid"):
-        pytest.fail("实例清单没有 pid")
-    return NativeDriver(instance, bridge)
-
-
-def _find_button(native: NativeDriver, identifier: str) -> dict:
-    """顶栏有一份隐藏的宽度探针副本（同 identifier，但只是 Image）。
-
-    必须按 role=button 过滤，否则可能点到探针：AXPress 无效果或直接 kAXErrorFailure。
-    """
-    payload = native.agent(
-        "find", "--app", "xhanHelper", "--window-id", native.main_window_id(),
-        "--native-id", identifier, "--role", "button",
-    )
-    matches = (payload.get("data") or {}).get("matches") or []
-    if not payload.get("ok") or not matches:
-        raise AssertionError(f"找不到按钮 {identifier}")
-    return matches[0]
-
-
 def _find_button_named(native: NativeDriver, name: str) -> dict | None:
     payload = native.agent(
         "find", "--app", "xhanHelper", "--window-id", native.main_window_id(),
@@ -67,18 +37,6 @@ def _find_button_named(native: NativeDriver, name: str) -> dict | None:
     )
     matches = (payload.get("data") or {}).get("matches") or []
     return matches[0] if matches else None
-
-
-def _click(native: NativeDriver, identifier: str, retries: int = 2) -> None:
-    """侧栏开合有动画，AXPress 偶尔在过渡帧返回 kAXErrorFailure（结果不确定）。"""
-    for attempt in range(retries):
-        try:
-            native.click_ref(_find_button(native, identifier)["ref_id"])
-            return
-        except Exception:
-            if attempt == retries - 1:
-                raise
-            time.sleep(0.6)
 
 
 def _navigate(native: NativeDriver, url: str) -> None:
@@ -116,7 +74,7 @@ def _set_sidebar(native: NativeDriver, bridge, want_open: bool) -> None:
     for _ in range(4):
         if bridge.state()["sidebar"]["open"] == want_open:
             return
-        _click(native, "topbar.sidebar")
+        native.click_button_retry("topbar.sidebar")
         deadline = time.time() + 2.5
         while time.time() < deadline:
             if bridge.state()["sidebar"]["open"] == want_open:
@@ -134,7 +92,7 @@ def test_deep_01_sidebar_tabs_and_close_all(native, bridge):
     _set_sidebar(native, bridge, True)
 
     for panel in ("账单", "书架", "灵阅", "文档", "事件"):
-        _click(native, f"topbar.open-{panel}")
+        native.click_button_retry(f"topbar.open-{panel}")
         wait_for(
             lambda p=panel: any(t["id"] == f"panel:{p}" for t in bridge.state()["sidebar"]["tabs"]),
             timeout=10,
@@ -142,7 +100,7 @@ def test_deep_01_sidebar_tabs_and_close_all(native, bridge):
         )
 
     # 桥的 close_all_tabs 只关浏览器/工具页；列表面板要按 UI 上的「全部关闭」。
-    _click(native, "browser.closeAll")
+    native.click_button_retry("browser.closeAll")
     wait_for(
         lambda: [t["id"] for t in bridge.state()["sidebar"]["tabs"]] == ["home"]
         and bridge.state()["sidebar"]["active_tab_id"] == "home",
@@ -159,7 +117,7 @@ def test_deep_02_settings_window(native, bridge):
     assert before["frontmost"] != native.bundle_id, "测试实例在前台，无法验证后台打开设置"
     front_before = before["frontmost"]
 
-    _click(native, "topbar.settings")
+    native.click_button_retry("topbar.settings")
     # 设置场景的窗口标题是「<App 名>设置」。
     settings = wait_for(
         lambda: next(
@@ -260,14 +218,14 @@ def test_deep_04_browser_history_and_reload(native, bridge, web):
         message="地址栏导航没有加载 page2",
     )
 
-    _click(native, "browser.back")
+    native.click_button_retry("browser.back")
     wait_for(lambda: tab_now()["url"] == url_index, timeout=20, message="后退没回上一页")
 
-    _click(native, "browser.forward")
+    native.click_button_retry("browser.forward")
     wait_for(lambda: tab_now()["url"] == url_next, timeout=20, message="前进没回下一页")
 
     _navigate(native, url_reload)
     wait_for(lambda: tab_now()["title"] == "Reload 1", timeout=20, message="刷新页没有加载")
 
-    _click(native, "browser.reload")
+    native.click_button_retry("browser.reload")
     wait_for(lambda: tab_now()["title"] == "Reload 2", timeout=20, message="刷新没有重新加载页面")

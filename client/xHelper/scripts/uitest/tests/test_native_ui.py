@@ -4,31 +4,13 @@
 结束后把前台还给原 App。只在测试实例上跑（bundle id / 数据根都带 slug）。
 """
 
-import json
-import os
 import shutil
 from pathlib import Path
 
 import pytest
 
 from bridge_client import wait_for, wait_tab_loaded
-from native import NativeDriver, tools_available
-
-SLUG = os.environ.get("XHAN_UITEST_SLUG", "uitest-probe")
-ROOT = Path(__file__).resolve().parents[5]
-INSTANCE = ROOT / ".opencode/uitest/instances" / f"{SLUG}.json"
-
-
-@pytest.fixture(scope="module")
-def native(bridge):
-    if not tools_available():
-        pytest.fail("缺 agent-desktop / peekaboo；原生用例不能静默跳过")
-    if not INSTANCE.is_file():
-        pytest.fail(f"缺实例清单：{INSTANCE}")
-    instance = json.loads(INSTANCE.read_text())
-    if not instance.get("pid"):
-        pytest.fail("实例清单没有 pid（build_instance.sh --launch 后才会回填）")
-    return NativeDriver(instance, bridge)
+from native import NativeDriver
 
 
 @pytest.fixture(autouse=True)

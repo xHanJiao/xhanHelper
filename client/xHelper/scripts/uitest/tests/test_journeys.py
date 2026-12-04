@@ -14,18 +14,13 @@ import os
 import time
 import urllib.request
 import uuid
-from pathlib import Path
 
 import pytest
 
-from native import NativeDriver, tools_available
+from native import NativeDriver
 
 REMOTE = os.environ.get("XHAN_UITEST_REMOTE_SERVER") == "1"
 SERVER = os.environ.get("XHAN_UITEST_DEV_SERVER", "http://localhost:8080")
-AUTH_FILE = os.environ.get("XHAN_UITEST_AUTH_FILE", "")
-SLUG = os.environ.get("XHAN_UITEST_SLUG", "uitest-probe")
-ROOT = Path(__file__).resolve().parents[5]
-INSTANCE = ROOT / ".opencode/uitest/instances" / f"{SLUG}.json"
 
 pytestmark = pytest.mark.skipif(
     not REMOTE, reason="真实旅程需要 dev 后端（--ship 自起 / --dev-server 复用）；普通 run_uitest.sh 用本地假后端，不做假绿"
@@ -34,26 +29,10 @@ pytestmark = pytest.mark.skipif(
 TURN_TIMEOUT = 150
 
 
-@pytest.fixture(scope="module")
-def auth() -> dict:
-    path = Path(AUTH_FILE)
-    if not REMOTE or not path.is_file():
-        pytest.fail(f"缺测试用户凭据（{AUTH_FILE}）；应由 run_uitest.sh --ship/--dev-server 生成")
-    return json.loads(path.read_text())
-
-
-@pytest.fixture(scope="module")
-def native(bridge) -> NativeDriver:
-    if not tools_available():
-        pytest.fail("缺 agent-desktop / peekaboo；原生旅程不能静默跳过")
-    if not INSTANCE.is_file():
-        pytest.fail(f"缺实例清单：{INSTANCE}")
-    instance = json.loads(INSTANCE.read_text())
-    if not instance.get("remote_server"):
+@pytest.fixture(autouse=True)
+def _require_remote_instance(native):
+    if not native.instance.get("remote_server"):
         pytest.fail("实例不是远程测试模式（build_instance.sh 少了 --remote-server）")
-    if not instance.get("pid"):
-        pytest.fail("实例清单没有 pid")
-    return NativeDriver(instance, bridge)
 
 
 def _api(auth: dict, method: str, path: str, body: dict | None = None, timeout: float = 30):
@@ -120,19 +99,18 @@ def _wait_sidebar_active(bridge, tab_id: str, timeout: float = 20) -> None:
 def _send(native: NativeDriver, text: str) -> None:
     native.clear_native("chat.input")
     native.type_native("chat.input", text)
-    # 发送键要等 SwiftUI 把绑定刷新成非空才可用。
-    send = native.wait_native("chat.send", timeout=15)
+    # 发送键要等 SwiftUI 把绑定刷新成非空才可用；每次重取 ref，旧 ref 会在重渲染后失效。
     deadline = time.time() + 15
     while time.time() < deadline:
+        send = native.wait_native("chat.send", timeout=5)
         state = native.agent("is", "--property", "enabled", send["ref_id"])
         data = state.get("data")
         enabled = data.get("result", data.get("enabled")) if isinstance(data, dict) else data
         if enabled:
-            break
+            native.click_ref(send["ref_id"])
+            return
         time.sleep(0.3)
-    else:
-        pytest.fail("发送按钮一直不可用：文字没有进入输入框绑定")
-    native.click_native("chat.send")
+    pytest.fail("发送按钮一直不可用：文字没有进入输入框绑定")
 
 
 def test_journey_01_chat_stream_and_persist(native, bridge, auth):

@@ -1,0 +1,38 @@
+# UI 基线覆盖表
+
+目标：每次合入后回答「这次改动有没有碰坏别处」。判定只看**稳定的效果**（DB 行、接口字段、
+控件 identifier、面板加载结果），不看模型措辞、像素和耗时。
+
+| 产品面 | 用例 | 断言 |
+|---|---|---|
+| 浏览器机制 / 引擎 / tab / 焦点 | `test_browser_bridge.py`（12）、`test_native_ui.py`（6） | 桥协议、CEF/WK、关闭/切换、菜单/确认框/文件面板 |
+| 顶栏 5 入口 / 设置 / 会话切换 / 浏览器历史 | `test_deep_probe.py`（4） | tab 开合、设置窗、Cmd+Shift+↑/↓、后退/前进/刷新 |
+| 主窗 AX 契约 | `test_contracts.py::test_ax_inventory` | `baseline/ax.json` 里的 identifier 一个都不少 |
+| 后端热点接口字段 / 鉴权 | `test_contracts.py`（参数化） | 列表 key 仍在；无 token 401；未知路由 404 |
+| 原生 5 面板内容 | `test_surfaces.py`（5） | 账单有种子行；书架/灵阅/文档/事件有数据断言行、无数据断言空态 |
+| 聊天 SSE + 客户端渲染 | `test_journeys.py`（2） | 真实 LLM、消息落库、文档建好并能打开阅读器 |
+| 8 类工具链路 | `test_agent_journeys.py`（8，`--regress`） | `tool_calls_json` 含目标工具 + 对应 DB 行/效果 |
+| 用例清单完整性 | `test_manifest.py`（`--regress`） | 收集到的 nodeid 集合与 `baseline/suite.json` 一致 |
+
+## 未覆盖（有意）
+
+| 面 | 原因 |
+|---|---|
+| 后台流水线（摘要 / 记忆抽取 / 事件拼装 / 画像整合） | 测试环境 `XHAN_DISABLE_BACKGROUND_TASKS=1`；逻辑由 Go 单测覆盖，异步 e2e 另立 |
+| Web 前端（云端 Vue）、admin、分享页 | 本 harness 只测 macOS 客户端；Web 端另起 headless 路由冒烟 |
+| 语音 / MCP / `client_tool_call` | 需要系统权限或客户端工具，当前只做手工联调 |
+| 截图 / 像素 / 动效 / 性能 | 噪声大于收益；失败现场仍会落截图与 AX |
+| 模型回答质量 | 属于 eval，不属于回归门；这里只断言工具调用与落库效果 |
+
+## 基线怎么更新
+
+`baseline/ax.json`、`baseline/api-shapes.json`、`server/internal/controller/testdata/routes.golden`
+都是进 git 的文本快照。预期变更时手动更新，让 diff 出现在评审里：
+
+```bash
+# 后端路由
+cd server && go test ./internal/controller -run TestRouteInventory -update-routes
+# AX / 接口字段：按实际值改 JSON，再跑 --ship 验证
+```
+
+不要从一次失败的运行里直接抄新值：先确认失败是「预期变更」还是「真回归」。

@@ -333,6 +333,8 @@ App 只需要遵守很小的 adapter 契约，不需要实现点击/截图/AX �
 - 2026-12-04（P2.1 落地）：自起后端改用独立 SQLite（`APP_ENV=test` + `XHAN_LOCAL_DATA_ROOT`），
   不再写共享 dev MySQL；端口先试 8080–8089、全占才回退内核端口。影响文件：`run_uitest.sh`、
   `dev_auth.py`、`config.go`（注释）、`README.md`、`tests/test_journeys.py`、本文件、`AGENTS.md`。
+- 2026-12-04（基线 A 落地）：`seed.py` + 接口/AX 契约 + 5 个原生面板薄片 + 路由 golden；
+  `--ship` 53 条。影响文件见第 10 节。B（8 条 API 旅程 + `--regress`）随下一提交。
 - 2026-12-04（P2.2 落地）：补浏览器后退/前进/刷新 `accessibilityIdentifier`（`browser.back` /
   `browser.forward` / `browser.reload`）；新增 4 条深度探针（侧栏 5 入口 + 全部关闭、设置窗、
   会话切换、浏览器历史/刷新）。会话切换走产品现成的 Cmd+Shift+↑/↓（popover 行点击会拿键盘焦点，
@@ -412,3 +414,44 @@ worktree 的后端代码**；即使合并回 main 也不解决——门验的是
 
 影响文件：`run_uitest.sh`、`dev_auth.py`、`artifacts.py`、`server/internal/config/config.go`、
 `server/internal/config/config_test.go`、`README.md`、本文件。
+
+## 10. 基线回归（2026-12-04）
+
+目标：需求合入后回答「这次改动有没有碰坏别处」。只断言**稳定的效果**（DB 行、接口字段、
+控件 identifier、面板加载结果），不看模型措辞、像素和耗时。
+
+**A（本提交，进 `--ship`）**
+
+| 层 | 实现 | 断言 |
+|---|---|---|
+| 固定起点 | `seed.py` | 每轮独立用户导入 1 条固定账单（CSV 公开写路径）；文档/灵阅/事件无创建 API，面板按「有数据断言行、无数据断空态」 |
+| 后端契约 | `server/internal/controller/routes_test.go` + `testdata/routes.golden` | `r.Routes()` 108 条快照；删/改路由必须显式更新 golden |
+| 接口契约 | `tests/test_contracts.py` + `baseline/api-shapes.json` | 10 个热点 GET 的列表 key 仍在；无 token 401；未知路由 404 |
+| AX 契约 | `tests/test_contracts.py` + `baseline/ax.json` | 主窗稳定 identifier 一个不少（新增不拦） |
+| 面薄片 | `tests/test_surfaces.py` | 账单/书架/灵阅/文档/事件 5 个原生面板能打开、加载出真实数据或正确空态 |
+
+**B（同分支下一提交）**
+
+- `tests/test_agent_journeys.py`：8 条 API/SSE 旅程（记账/文档/提醒/记忆/灵阅/检索/子任务/
+  plan 安全），断言 `tool_calls_json` 含目标工具 + 对应 DB 行；不点原生 UI，避免鼠标/焦点假红。
+- `--regress`：在 `--ship` 基础上加上述旅程与用例清单完整性（`baseline/suite.json`），
+  约 10–15 分钟；`--ship` 保持 4–6 分钟的确定性门。
+- pytest marker `regress`：默认 `--ship`/`--dev-server` 排除，`--regress` 全跑。
+
+**边界**
+
+- 不做截图/像素基线、LLM 文本快照、109 路由全量 schema、自动更新基线（会把真回归洗绿）。
+- 后台流水线（摘要/记忆抽取/事件拼装/画像）仍不在门内：测试环境关后台任务，逻辑由 Go 单测覆盖。
+- Web 前端（云端 Vue）、admin、分享页、语音、MCP、`client_tool_call` 不在本 harness 内。
+- 路由 golden 钉的是测试配置（`LocalSingleUser=false`、无 backup/activity），本地专属路由不在快照里。
+
+**风险**
+
+- 原生点击仍要求跑的时候没人动鼠标/切前台；环境假红重跑即可，不自动重试。
+- API 旅程依赖真实 LLM 的工具选择；提示词用显式工具名，仍可能偶发选错，按「效果断言」收窄。
+- `seed.py` 走 CSV 导入；分类枚举改名会先让种子红，这是有意的信号。
+
+影响文件：`seed.py`、`api_client.py`、`baseline/*`、`tests/conftest.py`、`tests/test_contracts.py`、
+`tests/test_surfaces.py`、`native.py`、`tests/test_deep_probe.py`、`tests/test_native_ui.py`、
+`tests/test_journeys.py`、`server/internal/controller/routes_test.go`、
+`server/internal/controller/testdata/routes.golden`、`run_uitest.sh`、`README.md`、本文件。

@@ -40,6 +40,20 @@ client/xHelper/scripts/uitest/run_uitest.sh --dev-server  # 只跑 UI/旅程（�
 - 归属校验用 `lsof` 的监听进程 cwd；**合并回 main 不能替代校验**——门验的是正在跑的进程，
   不是 git HEAD。
 
+### 基线契约与面板薄片（A）
+
+- `seed.py`：每轮注册新测试用户后，用 `POST /api/bills/import` 写一条固定账单
+  （`UITEST基线午餐`）；文档/灵阅/事件没有创建 API，面板薄片按「有数据断言行、无数据断言空态」。
+  不直写测试库，避免 seeder 和 schema 绑死。种子失败 → exit 3（UI 未验）。
+- `tests/test_contracts.py`：10 个热点 GET 的顶层字段（`baseline/api-shapes.json`）、
+  无 token 401、未知路由 404、主窗稳定 identifier（`baseline/ax.json`，只拦缺失，新增不拦）。
+- `tests/test_surfaces.py`：账单/书架/灵阅/文档/事件 5 个原生面板各一条，断言真实数据或空态。
+- `server/internal/controller/routes_test.go`：把 `r.Routes()` 快照进
+  `testdata/routes.golden`（108 条）；改路由必须显式更新：
+  `cd server && go test ./internal/controller -run TestRouteInventory -update-routes`。
+- 覆盖边界与未覆盖项见 `baseline/coverage.md`（后台流水线、Web 前端、admin/分享、语音/MCP
+  不在本门内）。
+
 ## P0b：一条命令跑自动用例
 
 ```bash
@@ -74,8 +88,9 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 ## P0c：macOS 原生 UI 用例
 
 `tests/test_native_ui.py` 共 6 条；`tests/test_deep_probe.py` 另加 4 条深度探针。
-`run_uitest.sh` 默认一起跑（12 条浏览器 + 6 条原生 + 4 条深度 = 22 条，约 60s）；
-再加 2 条真实旅程（仅 `--ship`/`--dev-server` 执行，本地隔离模式 skip，共 24 条）。
+`tests/test_contracts.py` 24 条契约（鉴权/字段/AX）；`tests/test_surfaces.py` 5 条面板薄片。
+`run_uitest.sh` 默认一起跑（12 浏览器 + 6 原生 + 4 深度 + 24 契约 + 5 面板 = 51 条）；
+再加 2 条真实旅程（仅 `--ship`/`--dev-server` 执行，本地隔离模式 skip，共 53 条，约 2 分钟）。
 
 | 用例 | 验证 |
 |---|---|

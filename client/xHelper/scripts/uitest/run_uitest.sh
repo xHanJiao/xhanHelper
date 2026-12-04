@@ -386,10 +386,17 @@ if [ "$REMOTE" = "1" ]; then
     DEV_RC=${PIPESTATUS[0]}
     set -e
   fi
-  record_gate_result "dev" "后端 + 测试用户（${SERVER:-未启动}）" "$DEV_RC" \
+  if [ "$DEV_RC" = "0" ]; then
+    set +e
+    python3 "$SCRIPT_DIR/seed.py" --server "$SERVER" --auth "$OUT/dev-auth.json" \
+      2>&1 | tee -a "$OUT/gate-dev.log"
+    DEV_RC=${PIPESTATUS[0]}
+    set -e
+  fi
+  record_gate_result "dev" "后端 + 测试用户 + 基线种子（${SERVER:-未启动}）" "$DEV_RC" \
     "$(( $(date +%s) - DEV_START ))" "gate-dev.log"
   if [ "$DEV_RC" -ne 0 ]; then
-    echo "error: 后端不可用或测试用户注册失败 → UI 未验" >&2
+    echo "error: 后端不可用 / 测试用户注册失败 / 种子写入失败 → UI 未验" >&2
     exit 3
   fi
 fi

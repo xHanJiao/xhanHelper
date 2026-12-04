@@ -1,5 +1,6 @@
 import functools
 import http.server
+import json
 import os
 import sys
 import threading
@@ -9,10 +10,17 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from api_client import APIClient  # noqa: E402
 from bridge_client import Bridge  # noqa: E402
+from native import NativeDriver, tools_available  # noqa: E402
 
 SLUG = os.environ.get("XHAN_UITEST_SLUG", "uitest-probe")
 OUT = os.environ.get("XHAN_UITEST_OUT", "")
+REMOTE = os.environ.get("XHAN_UITEST_REMOTE_SERVER") == "1"
+SERVER = os.environ.get("XHAN_UITEST_DEV_SERVER", "http://localhost:8080")
+AUTH_FILE = os.environ.get("XHAN_UITEST_AUTH_FILE", "")
+ROOT = Path(__file__).resolve().parents[5]
+INSTANCE = ROOT / ".opencode/uitest/instances" / f"{SLUG}.json"
 
 MINIMAL_PDF = b"""%PDF-1.4
 1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj
@@ -104,6 +112,34 @@ def bridge(slug):
             return instance
         time.sleep(0.5)
     pytest.fail("UI 未就绪（后端/登录/主窗口没起来），查应用日志")
+
+
+@pytest.fixture(scope="module")
+def auth() -> dict:
+    """测试用户凭据；只在 --ship/--dev-server 的远程模式存在。"""
+    if not REMOTE:
+        pytest.skip("需要测试后端（--ship / --dev-server）")
+    path = Path(AUTH_FILE)
+    if not path.is_file():
+        pytest.fail(f"缺测试用户凭据（{AUTH_FILE}）；应由 run_uitest.sh 生成")
+    return json.loads(path.read_text())
+
+
+@pytest.fixture(scope="module")
+def api(auth) -> APIClient:
+    return APIClient(SERVER, auth["token"])
+
+
+@pytest.fixture(scope="module")
+def native(bridge) -> NativeDriver:
+    if not tools_available():
+        pytest.fail("缺 agent-desktop / peekaboo；原生用例不能静默跳过")
+    if not INSTANCE.is_file():
+        pytest.fail(f"缺实例清单：{INSTANCE}")
+    instance = json.loads(INSTANCE.read_text())
+    if not instance.get("pid"):
+        pytest.fail("实例清单没有 pid（build_instance.sh --launch 后才会回填）")
+    return NativeDriver(instance, bridge)
 
 
 @pytest.fixture(scope="session")

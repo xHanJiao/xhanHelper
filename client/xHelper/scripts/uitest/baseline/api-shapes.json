@@ -1,0 +1,12 @@
+{
+  "/api/conversations?limit=5": ["conversations", "total"],
+  "/api/bills?limit=5": ["bills", "total"],
+  "/api/documents?limit=5": ["documents", "total"],
+  "/api/artifacts?limit=5": ["items", "total"],
+  "/api/summaries?limit=5": ["summaries", "total"],
+  "/api/memories?limit=5": ["memories", "total"],
+  "/api/reminders?limit=5": ["items", "total"],
+  "/api/agents": ["agents", "total"],
+  "/api/prompts?limit=5": ["prompts", "total"],
+  "/api/event-threads?limit=5": ["items", "total"]
+}

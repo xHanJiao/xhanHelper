@@ -1,0 +1,26 @@
+{
+  "main": [
+    "topbar.sidebar",
+    "topbar.open-browser",
+    "topbar.open-账单",
+    "topbar.open-书架",
+    "topbar.open-灵阅",
+    "topbar.open-文档",
+    "topbar.open-事件",
+    "topbar.settings",
+    "topbar.color-scheme",
+    "chat.input",
+    "chat.send",
+    "browser.back",
+    "browser.forward",
+    "browser.reload",
+    "browser.addressBar",
+    "browser.engineSwitch",
+    "browser.bookmark",
+    "browser.home",
+    "browser.closeAll"
+  ],
+  "narrow": [
+    "topbar.overflow"
+  ]
+}

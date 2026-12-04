@@ -26,7 +26,8 @@ jobs:
           cache-dependency-path: server/go.sum
       - run: go build ./...
       - run: go vet ./...
-      - run: go test ./... -count=1
+      - run: go test ./... -count=1 -coverprofile=coverage.out
+      - run: go tool cover -func=coverage.out | tail -1
 
   frontend:
     runs-on: ubuntu-latest

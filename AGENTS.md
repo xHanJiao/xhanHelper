@@ -193,6 +193,8 @@ make dev            # 后端 :8080 + 前端 :5173（dev → MySQL）
 make build          # 当前系统编译
 make build-linux    # 交叉编译 Linux amd64
 make build-frontend # 构建前端静态文件
+make ci             # 后端 build/vet/test（测试固定 TZ=UTC，与 GitHub Actions 对齐）
+make cover          # 后端覆盖率（internal，输出 data/coverage.out）
 make deploy[-backend|-frontend]   # 部署（需要 .env 里的 DEPLOY_USER/DEPLOY_HOST）
 make db-pull / db-import / logs / clean
 ```
@@ -205,8 +207,8 @@ python3 scripts/dev-stats.py --selftest                      # 解析器自检
 
 **`make test` 已移除**（`scripts/api-test.sh` 与测试库长期不可用）。改动验收按影响面选：
 
-- 影响主链路（聊天 / 工具调用 / SSE / DB 写入）：`go build ./... && go test ./...` 全绿 + 新增针对性单测 + 真机跑一次聊天
-- 只影响后台低危任务（记忆 / 摘要 / 事件拼装 / 画像整合等）：`go build ./... && go test ./...` + 改前端则 `vite build` + 真机跑一次聊天并检查日志无 `[post_chat_group]` 等报错
+- 影响主链路（聊天 / 工具调用 / SSE / DB 写入）：`make ci` 全绿 + 新增针对性单测 + 真机跑一次聊天
+- 只影响后台低危任务（记忆 / 摘要 / 事件拼装 / 画像整合等）：`make ci` + 改前端则 `vite build` + 真机跑一次聊天并检查日志无 `[post_chat_group]` 等报错
 - 所有改动：若触及 `docs/design/<feature>/` 描述的行为，同步该文档（含在文档尾部追加「后续变更」）
 
 ## API（按模块，实现见对应文件）

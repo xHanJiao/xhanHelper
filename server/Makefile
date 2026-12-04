@@ -16,6 +16,7 @@ help:
 	@echo "  make build-linux    - 交叉编译 Linux amd64 版本（用于阿里云服务器）"
 	@echo "  make build-frontend - 构建前端静态文件"
 	@echo "  make ci             - 后端 build/vet/test（pre-push 硬门禁，测试固定 TZ=UTC）"
+	@echo "  make cover          - 后端覆盖率（internal，输出 data/coverage.out）"
 	@echo "  make ci-frontend    - 前端 test/build"
 	@echo "  make hooks          - 启用 .githooks/pre-push"
 	@echo "  make deploy         - 一键部署：编译前后端 + 上传 + 健康检查/自动回滚"
@@ -89,6 +90,13 @@ ci:
 	go build ./...
 	go vet ./...
 	TZ=UTC go test ./... -count=1
+
+# 覆盖率：只统计 internal（cmd 一次性工具不计入产品覆盖）。
+# PATH 前置 GOROOT/bin 规避 Homebrew go 1.25.5 与项目 1.26 在 -cover 子进程里混用。
+cover:
+	@mkdir -p data
+	@PATH="$$(go env GOROOT)/bin:$$PATH" go test ./internal/... -count=1 -coverprofile=data/coverage.out
+	@go tool cover -func=data/coverage.out | tail -1
 
 ci-frontend:
 	cd $(FRONTEND_DIR) && npm test

@@ -1,8 +1,9 @@
 """dev 服务器测试账号：预检 / 注册独立测试用户 / 注入测试实例 UserDefaults。
 
-远程测试模式（`run_uitest.sh --ship|--dev-server`）用：测试实例连 `make dev` 的
-dev 服务器，每次运行注册独立的 `uitest-<slug>-<时间戳>` 用户，token 只写进测试
-实例自己的 bundle id 域，不碰本机正常 dev/prod App 的登录态。
+远程测试模式（`run_uitest.sh --ship|--dev-server`）用：测试实例连 dev 服务器
+（`--ship` 从当前 worktree 自起；也可显式复用），每次运行注册独立的
+`uitest-<slug>-<时间戳>` 用户，token 只写进测试实例自己的 bundle id 域，
+不碰本机正常 dev/prod App 的登录态。
 
 退出码：0 成功；3 dev 服务器不可用（不是测试失败，是「未验」）。
 """
@@ -14,12 +15,14 @@ import json
 import os
 import re
 import secrets
+import socket
 import subprocess
 import sys
 import time
 import urllib.error
 import urllib.request
 import uuid
+from urllib.parse import urlparse
 
 DEFAULT_SERVER = os.environ.get("XHAN_UITEST_DEV_SERVER", "http://localhost:8080")
 PASSWORD_PREFIX = "uitest-pass-"
@@ -157,13 +160,8 @@ def write_auth_file(path: str, auth: dict) -> None:
     os.chmod(target, 0o600)
 
 
-def server_log(server: str) -> str | None:
-    """best-effort 找 `make dev` 的日志：8080 监听进程的 cwd + logs/dev-*.log。
-
-    返回日志路径（供 artifacts 复制），找不到返回 None。
-    """
-    from urllib.parse import urlparse
-
+def listener_cwd(server: str) -> str | None:
+    """返回本机端口监听进程的 cwd；远程地址/找不到返回 None。"""
     parsed = urlparse(server)
     host = parsed.hostname or "localhost"
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
@@ -189,19 +187,94 @@ def server_log(server: str) -> str | None:
             (line[1:] for line in cwd_run.stdout.splitlines() if line.startswith("n")),
             "",
         )
-        if not cwd:
-            continue
-        log_dir = os.path.join(cwd, "logs")
-        if not os.path.isdir(log_dir):
-            continue
-        logs = [
-            os.path.join(log_dir, name)
-            for name in os.listdir(log_dir)
-            if re.fullmatch(r"dev-\d{4}-\d{2}-\d{2}\.log", name)
-        ]
-        if logs:
-            return max(logs, key=os.path.getmtime)
+        if cwd:
+            return cwd
     return None
+
+
+def server_log(server: str) -> str | None:
+    """best-effort 找服务器日志：监听进程的 cwd + logs/dev-*.log。
+
+    返回日志路径（供 artifacts 复制），找不到返回 None。
+    """
+    cwd = listener_cwd(server)
+    if not cwd:
+        return None
+    log_dir = os.path.join(cwd, "logs")
+    if not os.path.isdir(log_dir):
+        return None
+    logs = [
+        os.path.join(log_dir, name)
+        for name in os.listdir(log_dir)
+        if re.fullmatch(r"dev-\d{4}-\d{2}-\d{2}\.log", name)
+    ]
+    return max(logs, key=os.path.getmtime) if logs else None
+
+
+def env_file(root: str) -> tuple[str, bool] | None:
+    """找启动后端用的 .env：当前 worktree 优先，否则只读借用主 worktree 的。
+
+    返回 (路径, 是否借用)；都没有返回 None。不复制、不新建文件。
+    """
+    local = os.path.join(root, "server", ".env")
+    if os.path.isfile(local):
+        return local, False
+    try:
+        proc = subprocess.run(
+            ["git", "-C", root, "worktree", "list", "--porcelain"],
+            capture_output=True, text=True, timeout=10,
+        )
+    except Exception:
+        return None
+    if proc.returncode != 0:
+        return None
+    main = next(
+        (line[len("worktree "):] for line in proc.stdout.splitlines() if line.startswith("worktree ")),
+        "",
+    )
+    borrowed = os.path.join(main, "server", ".env")
+    if main and os.path.isfile(borrowed):
+        return borrowed, True
+    return None
+
+
+def _port_in_use(port: int) -> bool:
+    """任意地址族上有监听就算占用：IPv4 bind 探测抓不到只监听 :: 的进程（实测）。"""
+    try:
+        proc = subprocess.run(
+            ["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-t"],
+            capture_output=True, text=True, timeout=10,
+        )
+        if proc.stdout.strip():
+            return True
+        if proc.returncode not in (0, 1):
+            print(f"warning: lsof 探测端口 {port} 失败（rc={proc.returncode}），退回 bind 探测",
+                  file=sys.stderr)
+    except Exception as exc:
+        print(f"warning: lsof 探测端口 {port} 失败（{exc}），退回 bind 探测", file=sys.stderr)
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind(("127.0.0.1", port))
+        return False
+    except OSError:
+        return True
+
+
+def free_port() -> int:
+    """优先 8080–8089（和 make dev 同段、好认），全占再让内核分配。
+
+    内核分配的端口仍避开测试实例的 backend/CDP 槽位（见 TestInstance.swift）。
+    """
+    for port in range(8080, 8090):
+        if not _port_in_use(port):
+            return port
+    reserved = ((18924, 18973), (19024, 19073))
+    while True:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = int(sock.getsockname()[1])
+        if not any(lo <= port <= hi for lo, hi in reserved):
+            return port
 
 
 def main() -> int:
@@ -221,6 +294,14 @@ def main() -> int:
 
     p_log = sub.add_parser("server-log")
     p_log.add_argument("--server", default=DEFAULT_SERVER)
+
+    p_cwd = sub.add_parser("server-cwd")
+    p_cwd.add_argument("--server", default=DEFAULT_SERVER)
+
+    p_env = sub.add_parser("env-file")
+    p_env.add_argument("--root", required=True)
+
+    sub.add_parser("free-port")
 
     args = parser.parse_args()
 
@@ -249,6 +330,22 @@ def main() -> int:
             print(path)
             return 0
         return 1
+    if args.command == "server-cwd":
+        cwd = listener_cwd(args.server)
+        if cwd:
+            print(cwd)
+            return 0
+        return 1
+    if args.command == "env-file":
+        found = env_file(args.root)
+        if not found:
+            return 1
+        path, borrowed = found
+        print(f"{path}\t{1 if borrowed else 0}")
+        return 0
+    if args.command == "free-port":
+        print(free_port())
+        return 0
     return 2
 
 

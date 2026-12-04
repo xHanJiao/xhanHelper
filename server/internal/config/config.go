@@ -762,10 +762,41 @@ func resolveEnvVars(cfg *Config) {
 	applyLLMEnvOverrides(cfg)
 	applyBackupEnvOverrides(cfg)
 	applyLocalInstanceOverrides(cfg)
+	applyTestInstanceEnvOverrides(cfg)
+}
+
+// applyTestInstanceEnvOverrides 让 UI 测试在任意 worktree 起独立后端：
+// 端口错开主 dev 服务器、关闭后台任务（门只验前台链路，别让 cron 抢资源/写状态）。
+// 只在非 prod 生效；prod 误设这两个变量时不允许改端口/关后台任务。
+func applyTestInstanceEnvOverrides(cfg *Config) {
+	env := os.Getenv("APP_ENV")
+	if env == "" {
+		env = "dev"
+	}
+	if env == "prod" {
+		return
+	}
+	if v := os.Getenv("XHAN_SERVER_PORT"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 || n > 65535 {
+			log.Printf("[config] XHAN_SERVER_PORT 非法（%q），沿用默认端口 %d", v, cfg.Server.Port)
+		} else {
+			cfg.Server.Port = n
+		}
+	}
+	if v := os.Getenv("XHAN_DISABLE_BACKGROUND_TASKS"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			log.Printf("[config] XHAN_DISABLE_BACKGROUND_TASKS 解析失败（%q），沿用默认：%v", v, cfg.Server.BackgroundTasksDisabled())
+		} else {
+			cfg.Server.DisableBackgroundTasks = &b
+		}
+	}
 }
 
 // applyLocalInstanceOverrides 把一个本地实例指到独立数据根/端口（多 worktree 并行 UI 测试）。
-// 只对 sqlite 本地库生效；非空才覆盖，prod/MySQL 与手工启动不受影响。
+// 只对 sqlite 库生效（app 的 local 实例、UI 测试自起的 APP_ENV=test 后端都用它）；
+// 非空才覆盖，prod/MySQL 与手工启动不受影响。
 // 数据根落到 <root>/xhan_helper.db + <root>/images，与 config.local.dev.yaml 同构。
 func applyLocalInstanceOverrides(cfg *Config) {
 	if cfg.DB.Driver != "sqlite" {

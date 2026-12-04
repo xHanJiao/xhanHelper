@@ -1,32 +1,44 @@
-# 后台 UI 测试（P0a 探针 / P0a.5 多实例 / P0b bridge + CDP / P0c 原生 UI / P1 验收门）
+# 后台 UI 测试（P0a 探针 / P0a.5 多实例 / P0b bridge + CDP / P0c 原生 UI / P1 验收门 / P2 自起后端）
 
 不抢前台、不动鼠标地在 Debug 实例上驱动 xhanHelper：原生控件用 agent-desktop，
 CEF 网页走 CDP + Playwright，领域动作走 Debug-only 测试桥。协议与安全边界见
 `docs/design/mac-apps/browser-uitest-harness/design.md`。
 
-## P1：验收门 + 真实功能旅程
+## P1/P2：验收门 + 真实功能旅程（自起 worktree 后端）
 
 ```bash
-# 前置：make dev 已在跑（dev MySQL + 后端 :8080）
 client/xHelper/scripts/uitest/run_uitest.sh --ship        # 全门：CI + Swift + UI + 真实旅程
 client/xHelper/scripts/uitest/run_uitest.sh --dev-server  # 只跑 UI/旅程（调试用，可配 --keep）
 ```
 
-- `--ship` 顺序：dev 服务器预检/注册测试用户 → `make -C server ci` → `ci-frontend` →
-  `swift test` → 构建测试实例（`--test-remote-server`，连 :8080，不起自带后端）→ pytest →
-  CDP 自检 → 报告。任何一项失败 exit 1；`make dev` 没起 exit 3（UI 未验，不算失败）。
-- 每次运行注册 **独立测试用户** `uitest-<slug>-<时间戳>`（dev 已开注册），token 只写进
+- `--ship` 从**当前 worktree** `go build` 并自起后端（独立 SQLite 测试库：`APP_ENV=test` +
+  `XHAN_LOCAL_DATA_ROOT=<报告目录>/backend-data`，`XHAN_DISABLE_BACKGROUND_TASKS=1`）；
+  主 worktree 的 `make dev` 可以同时跑，互不影响。端口优先 8080–8089 的空闲段，全占才用
+  内核端口；启动后核对监听 PID 是自己（抢不到就 exit 3，不静默验别人的后端）。后端日志在
+  报告目录的 `dev-server.log`，pid 在 `dev-server.pid`（跑完自动停）。
+- 启动用 `server/.env`：当前 worktree 优先；没有就只读借用主 worktree 的（`git worktree list`
+  第一项）。两处都没有 → exit 3。
+- `--dev-server` 优先复用**本 worktree** 的 :8080（按监听进程 cwd 判断），否则也自起
+  （同样用独立 SQLite）。复用 `make dev` 时写的是它自己的 dev MySQL——外部服务器不换库。
+- `--dev-server` 可用显式 `XHAN_UITEST_DEV_SERVER` 连外部服务器，默认校验归属；连别的
+  worktree / 远程服务器要加 `--allow-foreign-server`（只改客户端时用）。`--ship` 忽略该变量，
+  始终从当前 worktree 自起（防止环境里残留变量让门验到旧进程）。
+- `--ship` 顺序：`make -C server ci` → `ci-frontend` → `swift test` → 准备后端 + 注册测试用户 →
+  构建测试实例（`--test-remote-server`，连上述服务器，不起自带后端）→ pytest → CDP 自检 →
+  报告。任何一项失败 exit 1；后端/测试用户准备失败 exit 3（UI 未验，不算失败）。
+- 每次运行注册 **独立测试用户** `uitest-<slug>-<时间戳>`（dev/test 都开了注册），token 只写进
   测试实例自己的偏好域 `xhanx.cn.xHelperMac.dev.<slug>`；不碰正常 dev/prod App 的登录态。
-  跑完（非 `--keep`）清掉这些键；dev 库里的测试数据先保留。
+  跑完（非 `--keep`）清掉这些键；自起后端的数据跟报告一起留在 `backend-data/`（复用
+  `make dev` 时才进 dev 库）。
 - 真实旅程在 `tests/test_journeys.py`（只有远程模式才跑，普通 `run_uitest.sh` 会 skip）：
-  - `journey_01`：输入框 → 发送键 → 真实 SSE/LLM → 气泡出现回复 → API 里消息已落 MySQL。
-  - `journey_02`：聊天触发 `document` 工具 → 文档写入 MySQL → 右栏「文档」列表出现卡片 →
+  - `journey_01`：输入框 → 发送键 → 真实 SSE/LLM → 气泡出现回复 → API 里消息已落库。
+  - `journey_02`：聊天触发 `document` 工具 → 文档写入测试库 → 右栏「文档」列表出现卡片 →
     点开阅读器 tab → 正文文本出现在 AX 树。
 - 失败现场：pytest 钩子自动落 `artifacts/<用例>/`（窗口截图、AX 树、bridge 状态/日志、
-  测试实例日志、`make dev` 日志、测试用户名）。报告 `report.html` 里有验收门表和失败现场。
+  测试实例日志、后端日志、测试用户名）。报告 `report.html` 里有验收门表和失败现场。
 - `--keep -- -k journey_01` 可单跑一条并留着实例手工点；其他 pytest 参数同理放 `--` 后面。
-- dev 服务器不是当前 worktree 起的时候会打 warning（后端改动验不到），实测 cwd 来自进程的
-  `lsof -d cwd` + `logs/dev-*.log`。
+- 归属校验用 `lsof` 的监听进程 cwd；**合并回 main 不能替代校验**——门验的是正在跑的进程，
+  不是 git HEAD。
 
 ## P0b：一条命令跑自动用例
 
@@ -132,7 +144,7 @@ client/xHelper/scripts/uitest/build_instance.sh uitest-probe --launch --bridge
 - 数据：`~/Library/Application Support/xhanHelper-dev-<slug>`（DB/CEF/图片/埋点）；
   日志：`~/Library/Logs/xhanHelper-dev-<slug>`；偏好：`xhanx.cn.xHelperMac.dev.<slug>`。
 - 测试实例默认强制走自己的本地后端；`--remote-server`（验收门/`--dev-server`）例外：
-  连 `make dev` 的 :8080，不起内嵌后端。不读 Keychain（token/密钥用测试值），CEF 加
+  连自起后端（独立 SQLite）或显式外部 dev 服务器，不起内嵌后端。不读 Keychain（token/密钥用测试值），CEF 加
   `--use-mock-keychain` —— 不会弹「Chromium Safe Storage」系统授权框。
 - 后台 `open -n` 可能先只起进程、不建窗（SwiftUI Window 场景延后创建）：脚本会再按
   bundle id 激活一次并等窗口出现，随后把前台还原成原 App。启动瞬间会闪一次前台。

@@ -2,10 +2,11 @@
 
 - 日期：2026-12-02
 - 状态：P0a 已实测；P0a.5（构建 / 多实例 / 锁）已验证；P0b（bridge + CEF CDP + 用例）已落地；
-  P0c（macOS 原生 UI）已落地
+  P0c（macOS 原生 UI）已落地；P2（自起 worktree 后端）已落地
 - 估算（P0a 探针）：3 面 / 2 缝 / 1–2 次真机往返 / 1 个待拍决定 / 2–3 小时
 - 估算（开工·多实例）：4 面 / 5 缝（2 需探针）/ 3 次真机往返 / 3 个待拍决定 · ~2.5–3.5 天
 - 估算（定稿·多实例）：6 面 / 4 缝（1 需探针：构建缓存命中）/ 2 次真机往返 / 0 个待拍决定 · ~5–8h（P0b 另 ~1 天）
+- 估算（P2 自起后端）：5 面 / 4 缝（2 需探针：随机端口自起、归属校验）/ 2 次真机往返 / 1 个待拍决定 · ~4–6h
 - 关联：`docs/design/mac-apps/browser-host-parity/design.md`（浏览器宿主能力第一刀）
 
 ## 1. 要解决什么
@@ -326,6 +327,12 @@ App 只需要遵守很小的 adapter 契约，不需要实现点击/截图/AX �
   `run_uitest.sh`、`README.md`。
 - 2026-12-03（P1 定稿）：验收门改用 `make dev` 真实后端 + 每次独立测试用户 + 两条真实旅程
   （聊天 / 文档），dev 未起 exit 3；见第 8 节。影响文件：见第 8 节末尾。
+- 2026-12-03（P2 落地）：`--ship` 改为从当前 worktree 自起后端（随机端口 + dev MySQL +
+  关后台任务），不再依赖 `make dev`；外部服务器默认校验归属，`--allow-foreign-server`
+  放行；无 `server/.env` 时只读借用主 worktree 的。见第 9 节。
+- 2026-12-04（P2.1 落地）：自起后端改用独立 SQLite（`APP_ENV=test` + `XHAN_LOCAL_DATA_ROOT`），
+  不再写共享 dev MySQL；端口先试 8080–8089、全占才回退内核端口。影响文件：`run_uitest.sh`、
+  `dev_auth.py`、`config.go`（注释）、`README.md`、`tests/test_journeys.py`、本文件、`AGENTS.md`。
 
 ## 8. P1：验收门 + 真实功能旅程（2026-12-03）
 
@@ -355,9 +362,47 @@ UI 底座 + 两条真实旅程，全绿才算 UI 验过。
 `document.row.<id>`（文档卡片，补 `accessibilityAction` 让 AX 能 press）。
 
 **风险**：真实 LLM 有不确定性（提示词按「只回复标记 / 明确要求建文档」收敛）；
-测试用户数据留 dev 库；`make dev` 跨 worktree 时测的是旧后端（warning 兜底）。
+测试用户数据留 dev 库；`make dev` 跨 worktree 时测的是旧后端（P2 已改为自起，见第 9 节）。
 
 影响文件：`run_uitest.sh`、`build_instance.sh`、`dev_auth.py`、`artifacts.py`、`report.py`、
 `native.py`、`tests/conftest.py`、`tests/test_journeys.py`、`TestInstance.swift`、
 `LocalPaths.swift`、`LocalBackendManager.swift`、`InputBar.swift`、`InputBarButtons.swift`、
 `DocumentListView.swift`、`README.md`、本文件。
+
+## 9. P2：自起 worktree 后端（2026-12-03）
+
+P1 的门连的是「正在跑的 :8080」。在非主 worktree 里，那个进程属于主工作区，门验的是**别的
+worktree 的后端代码**；即使合并回 main 也不解决——门验的是进程，不是 git HEAD，先合并再验
+等于让红代码先进 main。P2 让门始终验当前 worktree。
+
+**定稿决定**
+
+- `--ship` 不再要求 `make dev`：从当前 worktree `go build ./cmd/xhan-helper/`，二进制在
+  `.opencode/uitest/bin/`（按 slug 覆盖），日志落在本次报告目录，跑完停掉；主 worktree 的
+  `make dev` 可以同时跑，互不影响。
+- 端口先试 8080–8089（空着就用，和 `make dev` 同段好认；被占则顺延），全占才回退内核分配的
+  空闲端口（`XHAN_SERVER_PORT` 覆盖，仅非 prod 生效）。启动后核对监听 PID 是自己，抢不到就
+  exit 3——不静默验别人的后端。
+- 自起后端用 `APP_ENV=test` + `XHAN_LOCAL_DATA_ROOT=<报告目录>/backend-data`：独立 SQLite
+  （库 / 图片 / events.db 都在报告目录），不写共享 dev 库；`XHAN_DISABLE_BACKGROUND_TASKS=1`
+  保证每次跑不吃后台任务。`--dev-server` 复用 `make dev` 时仍是那个进程自己的 dev MySQL。
+- 启动环境：当前 worktree 的 `server/.env` 优先；没有则通过 `git worktree list --porcelain`
+  找到主 worktree，只读借用它的 `server/.env`（不复制、不新建）。两处都没有 → exit 3。
+- `--dev-server` 优先复用**本 worktree** 的 :8080（按监听进程 cwd 判断）；不属于本 worktree
+  就自起，不误连。
+- 外部服务器入口只给 `--dev-server`：显式 `XHAN_UITEST_DEV_SERVER` 默认校验 cwd；跨
+  worktree / 远程服务器必须加 `--allow-foreign-server`（只改客户端时用）。`--ship` 忽略这个
+  变量，始终自起——环境里残留变量不能让门验到旧进程。
+- 失败现场：后端日志进 `dev-server.log`；`artifacts.py` 优先用 `XHAN_UITEST_DEV_LOG`，
+  不再从 `logs/dev-*.log` 猜。
+
+**风险**
+
+- 自起改用 SQLite 后不再覆盖 MySQL 方言；要冒烟 MySQL 用 `--dev-server` 接 `make dev`。
+- 8080–8089 的端口检查是 bind→close→再启动的 TOCTOU，极小概率被别的进程抢走；启动后会核对
+  监听 PID，抢不到走 exit 3。
+- 借用主 worktree 的 `.env`：主工作区删掉或改名后自起会 exit 3，需要在本 worktree 放一份。
+- `disable_background_tasks` 只影响自起进程，不影响你正在跑的 `make dev`。
+
+影响文件：`run_uitest.sh`、`dev_auth.py`、`artifacts.py`、`server/internal/config/config.go`、
+`server/internal/config/config_test.go`、`README.md`、本文件。

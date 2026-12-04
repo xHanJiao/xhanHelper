@@ -304,3 +304,38 @@ func TestMerge_MemoryExtractTemperature(t *testing.T) {
 		t.Errorf("explicit 0 must override base, got %v", base.Server.MemoryExtractTemperature)
 	}
 }
+
+// UI 测试自起后端：端口/后台任务走环境变量覆盖，prod 不生效。
+func TestApplyTestInstanceEnvOverrides(t *testing.T) {
+	t.Setenv("APP_ENV", "dev")
+	t.Setenv("XHAN_SERVER_PORT", "18080")
+	t.Setenv("XHAN_DISABLE_BACKGROUND_TASKS", "true")
+
+	cfg := Config{Server: ServerConfig{Port: 8080}}
+	applyTestInstanceEnvOverrides(&cfg)
+	if cfg.Server.Port != 18080 {
+		t.Errorf("port = %d, want 18080", cfg.Server.Port)
+	}
+	if !cfg.Server.BackgroundTasksDisabled() {
+		t.Error("disable_background_tasks env must win")
+	}
+
+	// 非法端口/布尔值只记日志，保留原值。
+	t.Setenv("XHAN_SERVER_PORT", "abc")
+	t.Setenv("XHAN_DISABLE_BACKGROUND_TASKS", "maybe")
+	cfg = Config{Server: ServerConfig{Port: 8080}}
+	applyTestInstanceEnvOverrides(&cfg)
+	if cfg.Server.Port != 8080 || cfg.Server.BackgroundTasksDisabled() {
+		t.Errorf("invalid env must keep defaults, got port=%d disabled=%v", cfg.Server.Port, cfg.Server.BackgroundTasksDisabled())
+	}
+
+	// prod 忽略测试开关，避免误设环境变量改线上端口/停后台任务。
+	t.Setenv("APP_ENV", "prod")
+	t.Setenv("XHAN_SERVER_PORT", "18080")
+	t.Setenv("XHAN_DISABLE_BACKGROUND_TASKS", "true")
+	cfg = Config{Server: ServerConfig{Port: 8080}}
+	applyTestInstanceEnvOverrides(&cfg)
+	if cfg.Server.Port != 8080 || cfg.Server.BackgroundTasksDisabled() {
+		t.Errorf("prod must ignore test env overrides, got port=%d disabled=%v", cfg.Server.Port, cfg.Server.BackgroundTasksDisabled())
+	}
+}

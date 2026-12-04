@@ -1,6 +1,6 @@
-"""真实功能旅程（仅远程模式：连 `make dev` 的 dev 服务器）。
+"""真实功能旅程（仅远程模式：连自起或显式外部 dev 后端）。
 
-与底座用例不同，这里走真实链路：输入栏 → SSE → LLM → 工具 → MySQL → UI 回显。
+与底座用例不同，这里走真实链路：输入栏 → SSE → LLM → 工具 → 测试库 → UI 回显。
 每次运行用独立测试用户（`dev_auth.py` 注册并注入），不碰正常 dev/prod 账号。
 
 普通 `run_uitest.sh` 是本地隔离后端 + 假 key，没有 dev 服务器，整套跳过并写明原因；
@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parents[5]
 INSTANCE = ROOT / ".opencode/uitest/instances" / f"{SLUG}.json"
 
 pytestmark = pytest.mark.skipif(
-    not REMOTE, reason="真实旅程需要 make dev（:8080）；普通 run_uitest.sh 用本地假后端，不做假绿"
+    not REMOTE, reason="真实旅程需要 dev 后端（--ship 自起 / --dev-server 复用）；普通 run_uitest.sh 用本地假后端，不做假绿"
 )
 
 TURN_TIMEOUT = 150
@@ -136,7 +136,7 @@ def _send(native: NativeDriver, text: str) -> None:
 
 
 def test_journey_01_chat_stream_and_persist(native, bridge, auth):
-    """聊天：输入 → 真实 SSE 流式 → 气泡回显 → 消息落 MySQL。"""
+    """聊天：输入 → 真实 SSE 流式 → 气泡回显 → 消息落库。"""
     needle = f"UI_TEST_OK_{uuid.uuid4().hex[:8]}"
     text = f"只回复 {needle} 这一串，不要加别的。"
 
@@ -145,14 +145,14 @@ def test_journey_01_chat_stream_and_persist(native, bridge, auth):
     # UI 首证：助手气泡出现标记（流式结束后仍是同一段文本）。
     native.wait_text(needle, timeout=TURN_TIMEOUT)
 
-    # 落库二证：同一标记出现在该测试用户的 MySQL 消息里。
+    # 落库二证：同一标记出现在该测试用户的消息里。
     conv, msg = _wait_message(auth, needle, role="assistant")
     assert conv["id"], "会话 id 为空"
     assert msg.get("status") == 1, f"消息状态不是正常：{msg.get('status')}"
 
 
 def test_journey_02_document_create_and_open(native, bridge, auth):
-    """文档：聊天触发 document 工具 → 真写 MySQL → 右栏列表 → 打开阅读器。"""
+    """文档：聊天触发 document 工具 → 真写库 → 右栏列表 → 打开阅读器。"""
     stamp = time.strftime("%H%M%S")
     title = f"UI 测试文档 {stamp}"
     body = f"UI_TEST_DOC_BODY_{stamp}"
@@ -164,7 +164,7 @@ def test_journey_02_document_create_and_open(native, bridge, auth):
     )
 
     doc = _wait_document(auth, title)
-    assert body in (doc.get("content") or ""), "文档正文没有写进 MySQL"
+    assert body in (doc.get("content") or ""), "文档正文没有写进库"
 
     # 右栏文档列表：真实渲染这条 DB 记录。
     native.click_native("topbar.open-文档")

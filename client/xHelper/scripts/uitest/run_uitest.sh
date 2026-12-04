@@ -3,11 +3,14 @@
 #
 #   scripts/uitest/run_uitest.sh [--ship] [--dev-server] [--keep] [slug] [-- pytest 参数]
 #
-#   --ship        验收门：先跑 server ci / ci-frontend / swift test，再跑 UI 套件 +
-#                 真实旅程（连 `make dev` 的 dev 服务器 + 独立测试用户）
-#   --dev-server  不走全门，只把 UI 套件/旅程连到 `make dev`（调试用，可配 --keep）
-#   --keep        保留实例（等价 XHAN_KEEP_INSTANCE=1）
+#   --ship        验收门：先跑 server ci / ci-frontend / swift test，再从当前 worktree
+#                 自起独立后端（SQLite 测试库）+ 独立测试用户，跑 UI 套件 + 真实旅程
+#   --dev-server  不走全门，只跑 UI 套件/旅程（优先复用本 worktree 的 :8080，否则自起）
+#   --allow-foreign-server  配合 XHAN_UITEST_DEV_SERVER：允许连不属于当前 worktree 的服务器
+#   --keep        保留实例与自起后端（等价 XHAN_KEEP_INSTANCE=1）
 #   --            后面的参数原样传给 pytest（如 -k native_05；配 --ship 时不是完整门）
+#
+# 环境变量：XHAN_UITEST_DEV_SERVER 显式指定外部服务器（默认校验归属）。
 #
 # 依赖：python3 + pytest、node + 全局 playwright、agent-desktop、peekaboo。
 # 结果落在 .opencode/html/uitest-p0b/<时间戳>/（不进 git）。
@@ -15,16 +18,18 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-用法：scripts/uitest/run_uitest.sh [--ship] [--dev-server] [--keep] [slug] [-- pytest 参数]
-  --ship        验收门：先跑 server ci / ci-frontend / swift test，再跑 UI 套件 + 真实旅程
-  --dev-server  只把 UI 套件/旅程连到 make dev（调试用，可配 --keep）
-  --keep        保留实例（等价 XHAN_KEEP_INSTANCE=1）
+用法：scripts/uitest/run_uitest.sh [--ship] [--dev-server] [--allow-foreign-server] [--keep] [slug] [-- pytest 参数]
+  --ship        验收门：先跑 server ci / ci-frontend / swift test，再从当前 worktree 自起独立后端（SQLite）+ 真实旅程
+  --dev-server  只跑 UI 套件/旅程（优先复用本 worktree 的 :8080，否则自起）
+  --allow-foreign-server  允许连不属于当前 worktree 的服务器（只改客户端时用）
+  --keep        保留实例与自起后端（等价 XHAN_KEEP_INSTANCE=1）
   --            后面的参数原样传给 pytest（如 -k native_05；配 --ship 时不是完整门）
 EOF
 }
 
 SHIP=0
 DEV_SERVER=0
+ALLOW_FOREIGN=0
 KEEP=0
 SLUG=""
 PYTEST_ARGS=()
@@ -33,6 +38,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --ship) SHIP=1; shift ;;
     --dev-server) DEV_SERVER=1; shift ;;
+    --allow-foreign-server) ALLOW_FOREIGN=1; shift ;;
     --keep) KEEP=1; shift ;;
     -h|--help) usage; exit 0 ;;
     --) shift; PYTEST_ARGS=("$@"); break ;;
@@ -46,7 +52,7 @@ SLUG="${SLUG:-uitest-probe}"
 if [ "$KEEP" = "1" ]; then export XHAN_KEEP_INSTANCE=1; fi
 REMOTE=0
 if [ "$SHIP" = "1" ] || [ "$DEV_SERVER" = "1" ]; then REMOTE=1; fi
-SERVER="${XHAN_UITEST_DEV_SERVER:-http://localhost:8080}"
+EXPLICIT_SERVER="${XHAN_UITEST_DEV_SERVER:-}"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # 一个实例同时只跑一套用例（跨 worktree 生效）
@@ -69,6 +75,9 @@ python3 -c "import pytest" 2>/dev/null || {
   exit 2
 }
 command -v node >/dev/null || { echo "error: 缺 node" >&2; exit 2; }
+if [ "$REMOTE" = "1" ]; then
+  command -v go >/dev/null || { echo "error: 缺 go（自起后端需要）" >&2; exit 2; }
+fi
 if [ "$SHIP" = "1" ]; then
   for tool in agent-desktop peekaboo; do
     command -v "$tool" >/dev/null || { echo "error: 缺 ${tool}；先按 README 安装" >&2; exit 2; }
@@ -172,7 +181,21 @@ write_gate_report() {
 
 # 无论成功/失败都停实例（8GB 机不养闲进程）；要留着手工点，--keep 或 XHAN_KEEP_INSTANCE=1。
 cleanup() {
-  if [ "${XHAN_KEEP_INSTANCE:-0}" = "1" ]; then return; fi
+  if [ "${XHAN_KEEP_INSTANCE:-0}" = "1" ]; then
+    if [ "${SERVER_OWNED:-0}" = "1" ] && [ -n "${SERVER_PID:-}" ]; then
+      echo "==> 保留自起后端：pid=${SERVER_PID} ${SERVER}（停止：kill ${SERVER_PID}）" >&2
+    fi
+    return
+  fi
+  if [ "${SERVER_OWNED:-0}" = "1" ] && [ -n "${SERVER_PID:-}" ]; then
+    if kill -0 "$SERVER_PID" 2>/dev/null; then
+      kill "$SERVER_PID" 2>/dev/null || true
+      for _ in $(seq 1 20); do kill -0 "$SERVER_PID" 2>/dev/null || break; sleep 0.2; done
+      kill -9 "$SERVER_PID" 2>/dev/null || true
+    fi
+    echo "==> 已停止自起后端（pid=${SERVER_PID}，日志 ${SERVER_LOG}）"
+    rm -f "$OUT/dev-server.pid"
+  fi
   (cd "$SCRIPT_DIR" && python3 - "$SLUG" <<'PYCLEAN'
 import sys
 from bridge_client import Bridge
@@ -222,31 +245,6 @@ PYCLEAN
 }
 trap cleanup EXIT
 
-# 远程测试模式：先确认 `make dev` 在跑并注册独立测试用户。失败 = UI 未验（exit 3），不假绿。
-if [ "$REMOTE" = "1" ]; then
-  DEV_START=$(date +%s)
-  set +e
-  python3 "$SCRIPT_DIR/dev_auth.py" prepare --slug "$SLUG" --server "$SERVER" --out "$OUT/dev-auth.json" \
-    2>&1 | tee "$OUT/gate-dev.log"
-  DEV_RC=${PIPESTATUS[0]}
-  set -e
-  record_gate_result "dev" "dev 服务器 + 测试用户（${SERVER}）" "$DEV_RC" \
-    "$(( $(date +%s) - DEV_START ))" "gate-dev.log"
-  if [ "$DEV_RC" -ne 0 ]; then
-    echo "error: dev 服务器不可用或测试用户注册失败 → UI 未验（先 make dev）" >&2
-    exit 3
-  fi
-  SERVER_LOG=$(python3 "$SCRIPT_DIR/dev_auth.py" server-log --server "$SERVER" 2>/dev/null || true)
-  if [ -n "$SERVER_LOG" ]; then
-    SERVER_CWD=$(dirname "$(dirname "$SERVER_LOG")")
-    if [ "$SERVER_CWD" != "$ROOT/server" ]; then
-      echo "warning: :8080 的 dev 服务器来自 ${SERVER_CWD}，不是当前 worktree（${ROOT}/server）；后端改动不会被验到" >&2
-    fi
-  else
-    echo "warning: 定位不到 :8080 的 dev 服务器日志，无法确认它来自哪个 worktree" >&2
-  fi
-fi
-
 if [ "$SHIP" = "1" ]; then
   if [ ${#PYTEST_ARGS[@]} -gt 0 ]; then
     echo "warning: --ship 配了 pytest 过滤参数，本次不是完整验收门" >&2
@@ -267,6 +265,135 @@ if [ "$SHIP" = "1" ]; then
   echo "==> [ship] 验收门通过"
 fi
 
+# —— 后端选择 ——
+# --ship 永远从当前 worktree 自起（避免验到旧进程/别的 worktree 的代码），后端用独立
+# SQLite 测试库（APP_ENV=test + 数据根在报告目录），不写共享 dev MySQL；--dev-server 优先
+# 复用本 worktree 的 :8080（用它自己的库）；显式 XHAN_UITEST_DEV_SERVER 则校验归属。
+SERVER=""
+SERVER_PID=""
+SERVER_LOG=""
+SERVER_OWNED=0
+
+same_dir() {
+  [ -d "$1" ] && [ -d "$2" ] || return 1
+  [ "$(cd "$1" && pwd -P)" = "$(cd "$2" && pwd -P)" ]
+}
+
+start_own_server() {
+  local env_out env_file borrowed port data_root
+  if ! env_out=$(python3 "$SCRIPT_DIR/dev_auth.py" env-file --root "$ROOT" 2>/dev/null); then
+    echo "error: 找不到启动后端用的 server/.env（当前 worktree 和主 worktree 都没有）" >&2
+    return 1
+  fi
+  IFS=$'\t' read -r env_file borrowed <<< "$env_out"
+  if [ "$borrowed" = "1" ]; then
+    echo "warning: 当前 worktree 没有 server/.env，借用主 worktree 的（只读）：$env_file" >&2
+  fi
+  port=$(python3 "$SCRIPT_DIR/dev_auth.py" free-port)
+  SERVER="http://localhost:$port"
+  SERVER_LOG="$OUT/dev-server.log"
+  data_root="$OUT/backend-data"
+  mkdir -p "$ROOT/.opencode/uitest/bin"
+  BIN="$ROOT/.opencode/uitest/bin/xhan-helper-$SLUG"
+  echo "==> [dev] 从当前 worktree 起后端：${SERVER}（独立 SQLite 测试库）"
+  if ! (cd "$ROOT/server" && go build -o "$BIN" ./cmd/xhan-helper/) >> "$OUT/gate-dev.log" 2>&1; then
+    echo "error: 后端编译失败（日志 $OUT/gate-dev.log）" >&2
+    return 1
+  fi
+  (
+    cd "$ROOT/server" || exit 1
+    set -a
+    . "$env_file"
+    set +a
+    export APP_ENV=test XHAN_SERVER_PORT="$port" XHAN_LOCAL_DATA_ROOT="$data_root" XHAN_DISABLE_BACKGROUND_TASKS=1
+    exec "$BIN" >> "$SERVER_LOG" 2>&1
+  ) &
+  SERVER_PID=$!
+  SERVER_OWNED=1
+  echo "$SERVER_PID" > "$OUT/dev-server.pid"
+  # 端口是 bind→close→再启动的 TOCTOU：核对监听 PID 必须是自己，绝不静默验别人的后端。
+  sleep 0.3
+  for _ in $(seq 1 50); do
+    owner=$(lsof -nP -iTCP:"$port" -sTCP:LISTEN -t 2>/dev/null | head -1 || true)
+    if [ -n "$owner" ]; then
+      if [ "$owner" != "$SERVER_PID" ]; then
+        echo "error: 端口 ${port} 被 pid ${owner} 抢走，不是自起的后端（${SERVER_PID}）" >&2
+        return 1
+      fi
+      return 0
+    fi
+    if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+      echo "error: 自起后端已退出（看 ${SERVER_LOG}）" >&2
+      return 1
+    fi
+    sleep 0.2
+  done
+  echo "error: 自起后端 10s 内没有监听端口 ${port}（看 ${SERVER_LOG}）" >&2
+  return 1
+}
+
+check_server_owner() {
+  local cwd
+  cwd=$(python3 "$SCRIPT_DIR/dev_auth.py" server-cwd --server "$SERVER" 2>/dev/null || true)
+  if [ -n "$cwd" ] && ! same_dir "$cwd" "$ROOT/server"; then
+    if [ "$ALLOW_FOREIGN" = "1" ]; then
+      echo "warning: 外部服务器属于 ${cwd}，不是当前 worktree（按 --allow-foreign-server 放行）" >&2
+      return 0
+    fi
+    echo "error: ${SERVER} 的后端属于 ${cwd}，不是当前 worktree（${ROOT}/server）" >&2
+    echo "       去掉 XHAN_UITEST_DEV_SERVER 让门自起，或加 --allow-foreign-server 显式接受" >&2
+    return 1
+  fi
+  if [ -z "$cwd" ]; then
+    if [ "$ALLOW_FOREIGN" = "1" ]; then
+      echo "warning: 定位不到 $SERVER 的监听进程（按 --allow-foreign-server 放行）" >&2
+      return 0
+    fi
+    echo "error: 定位不到 $SERVER 的监听进程；远程/容器服务器需加 --allow-foreign-server" >&2
+    return 1
+  fi
+}
+
+# 远程测试模式：准备后端并注册独立测试用户。失败 = UI 未验（exit 3），不假绿。
+if [ "$REMOTE" = "1" ]; then
+  DEV_START=$(date +%s)
+  DEV_RC=0
+  if [ "$SHIP" = "1" ]; then
+    # 门只认当前 worktree 的代码：环境里残留的显式服务器可能指向旧进程，忽略。
+    if [ -n "$EXPLICIT_SERVER" ]; then
+      echo "warning: --ship 忽略 XHAN_UITEST_DEV_SERVER（${EXPLICIT_SERVER}），始终从当前 worktree 自起" >&2
+    fi
+    start_own_server || DEV_RC=1
+  elif [ -n "$EXPLICIT_SERVER" ]; then
+    SERVER="$EXPLICIT_SERVER"
+    check_server_owner || DEV_RC=1
+    SERVER_LOG=$(python3 "$SCRIPT_DIR/dev_auth.py" server-log --server "$SERVER" 2>/dev/null || true)
+  else
+    CANDIDATE="http://localhost:8080"
+    CWD=$(python3 "$SCRIPT_DIR/dev_auth.py" server-cwd --server "$CANDIDATE" 2>/dev/null || true)
+    if [ -n "$CWD" ] && same_dir "$CWD" "$ROOT/server"; then
+      SERVER="$CANDIDATE"
+      SERVER_LOG=$(python3 "$SCRIPT_DIR/dev_auth.py" server-log --server "$SERVER" 2>/dev/null || true)
+      echo "==> [dev] 复用当前 worktree 的 :8080"
+    else
+      start_own_server || DEV_RC=1
+    fi
+  fi
+  if [ "$DEV_RC" = "0" ]; then
+    set +e
+    python3 "$SCRIPT_DIR/dev_auth.py" prepare --slug "$SLUG" --server "$SERVER" --out "$OUT/dev-auth.json" \
+      2>&1 | tee -a "$OUT/gate-dev.log"
+    DEV_RC=${PIPESTATUS[0]}
+    set -e
+  fi
+  record_gate_result "dev" "后端 + 测试用户（${SERVER:-未启动}）" "$DEV_RC" \
+    "$(( $(date +%s) - DEV_START ))" "gate-dev.log"
+  if [ "$DEV_RC" -ne 0 ]; then
+    echo "error: 后端不可用或测试用户注册失败 → UI 未验" >&2
+    exit 3
+  fi
+fi
+
 UI_START=$(date +%s)
 BUILD_ARGS=("$SLUG" --launch --bridge)
 if [ "$REMOTE" = "1" ]; then BUILD_ARGS+=(--remote-server); fi
@@ -277,6 +404,7 @@ export XHAN_UITEST_OUT="$OUT"
 if [ "$REMOTE" = "1" ]; then
   export XHAN_UITEST_REMOTE_SERVER=1
   export XHAN_UITEST_DEV_SERVER="$SERVER"
+  export XHAN_UITEST_DEV_LOG="$SERVER_LOG"
   export XHAN_UITEST_AUTH_FILE="$OUT/dev-auth.json"
 fi
 set +e

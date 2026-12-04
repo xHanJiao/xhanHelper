@@ -180,13 +180,15 @@ def capture(slug: str, name: str, out_dir: str | Path, bridge=None) -> Path:
     else:
         errors.append(f"缺后端日志：{log_path}")
 
-    # dev 服务器（make dev）日志：远程模式的现场主要靠它；找不到不致命。
+    # 后端日志（自起或 make dev）：远程模式的现场主要靠它；找不到不致命。
     server = os.environ.get("XHAN_UITEST_DEV_SERVER", "")
     if server:
         try:
             from dev_auth import server_log
 
-            dev_log = server_log(server)
+            # 自起后端显式给日志路径；复用外部服务器时才按监听进程 cwd 找 make dev 日志。
+            explicit = os.environ.get("XHAN_UITEST_DEV_LOG", "")
+            dev_log = explicit if explicit and Path(explicit).is_file() else server_log(server)
             if dev_log:
                 (out / "dev-server.log").write_bytes(Path(dev_log).read_bytes()[-LOG_TAIL:])
                 captured.append(f"dev-server.log（{dev_log}）")

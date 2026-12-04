@@ -44,6 +44,17 @@ func (r *MessageRepo) SetArtifactsJSON(ctx context.Context, msgID, artifactsJSON
 		Update("artifacts_json", artifactsJSON).Error
 }
 
+// SetImageCardsJSON — 把本轮生成的图片引用挂到 assistant 消息上。
+// 只在本轮结束时调一次（图片正文在图床，消息只存引用）。
+func (r *MessageRepo) SetImageCardsJSON(ctx context.Context, msgID, cardsJSON string) error {
+	if msgID == "" {
+		return nil
+	}
+	return r.db.WithContext(ctx).Model(&model.Message{}).
+		Where("id = ?", msgID).
+		Update("image_cards_json", cardsJSON).Error
+}
+
 // DebugJSONUpdate — 单条调试 JSON 落库更新（异步刷盘用）
 type DebugJSONUpdate struct {
 	MessageID   string

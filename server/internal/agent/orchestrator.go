@@ -123,6 +123,7 @@ type reactState struct {
 	allToolCalls           []tool.ToolCall
 	lastAssistantMsgID     string
 	artifactRefs           []model.ArtifactRef // 本轮产出的 HTML 页面引用，结束后挂到最后一条 assistant 消息
+	imageCards             []model.ImageCard   // 本轮生成的图片，结束后只存引用到 assistant 消息
 	userMsgID              string
 	userImageIDs           []string // 本轮附件图片 id：工具（image scope=turn）按它取图
 	verifyRetries          int      // 本轮对话已重检验次数
@@ -147,6 +148,7 @@ type reactState struct {
 type msgCreator interface {
 	Create(ctx context.Context, m *model.Message) error
 	SetArtifactsJSON(ctx context.Context, msgID, artifactsJSON string) error
+	SetImageCardsJSON(ctx context.Context, msgID, cardsJSON string) error
 }
 
 type profileFactGetter interface {
@@ -595,6 +597,21 @@ func (o *Orchestrator) runReActLoop(
 			log.Printf("[orch] save artifacts_json error: %v", err)
 		}
 	}()
+	// 生图卡片同样挂到最后一条 assistant 消息：只存引用，读时由 attachImageCards 展开。
+	// 用 WithoutCancel：用户点停止/断线不该让卡片丢失。
+	defer func() {
+		if len(state.imageCards) == 0 || state.lastAssistantMsgID == "" {
+			return
+		}
+		b, err := json.Marshal(compactImageCardRefs(state.imageCards))
+		if err != nil {
+			log.Printf("[orch] marshal image_cards error: %v", err)
+			return
+		}
+		if err := o.msgRepo.SetImageCardsJSON(context.WithoutCancel(ctx), state.lastAssistantMsgID, string(b)); err != nil {
+			log.Printf("[orch] save image_cards_json error: %v", err)
+		}
+	}()
 	o.loadExposure(ctx, req, userMsg, state)
 	defer o.persistExposure(ctx, req, userMsg, state)
 
@@ -634,7 +651,7 @@ func (o *Orchestrator) runFinalRound(
 		// 兜底：收尾轮仍未结束（如 prompt-eng 模式 LLM 仍返回工具调用），保留硬错误行为
 		o.sendEvent(events, &llm.StreamEvent{Type: "error", Error: UserErrorMessage(ErrMaxIterations)})
 		state.outcome = activity.OutcomeFailed
-		o.emitDone(events, req.ConversationID, state.lastAssistantMsgID, state.userMsgID, "max iterations reached", idsByTypeFromResult(retrieveResult), state.artifactRefs, state.maxPromptTokens, o.contextWindowFor(req.DeepMode && o.proClient != nil))
+		o.emitDone(events, req.ConversationID, state.lastAssistantMsgID, state.userMsgID, "max iterations reached", idsByTypeFromResult(retrieveResult), state.artifactRefs, state.imageCards, state.maxPromptTokens, o.contextWindowFor(req.DeepMode && o.proClient != nil))
 	}
 }
 
@@ -1410,7 +1427,7 @@ func (o *Orchestrator) finalizeRound(
 		if state.nativeFCTextDeferred && streamContent != "" {
 			o.streamTextChunks(ctx, events, streamContent)
 		}
-		o.emitDone(events, req.ConversationID, state.lastAssistantMsgID, state.userMsgID, "", idsByTypeFromResult(retrieveResult), state.artifactRefs, state.maxPromptTokens, o.contextWindowFor(req.DeepMode && o.proClient != nil))
+		o.emitDone(events, req.ConversationID, state.lastAssistantMsgID, state.userMsgID, "", idsByTypeFromResult(retrieveResult), state.artifactRefs, state.imageCards, state.maxPromptTokens, o.contextWindowFor(req.DeepMode && o.proClient != nil))
 	}
 	return done
 }
@@ -1462,6 +1479,7 @@ func (o *Orchestrator) handleOneRoundResponse(
 			}
 		}
 		state.artifactRefs = mergeArtifactRefs(state.artifactRefs, artifactRefsFromResults(toolCallResults))
+		state.imageCards = mergeImageCards(state.imageCards, imageCardsFromResults(toolCallResults))
 		state.msgs = o.collectToolResultsNative(ctx, internalTCs, msg.ToolCalls, toolCallResults, events, req.ConversationID, req.UserID, state.msgs, req.HiddenRound)
 		return false
 	}
@@ -1809,6 +1827,64 @@ func compactArtifactRefs(refs []model.ArtifactRef) []model.ArtifactRef {
 	out := make([]model.ArtifactRef, len(refs))
 	for i, r := range refs {
 		out[i] = model.ArtifactRef{ID: r.ID, Type: r.Type}
+	}
+	return out
+}
+
+// imageCardsFromResults — 从工具结果里挑出生图卡片（只认 image_gen.generate_image 的成功结果）。
+func imageCardsFromResults(results []toolExecResult) []model.ImageCard {
+	var cards []model.ImageCard
+	for _, r := range results {
+		if r.result == nil || !r.result.Success || len(r.result.Data) == 0 {
+			continue
+		}
+		if r.tc.Tool != "image_gen" || r.tc.Function != "generate_image" {
+			continue
+		}
+		var d struct {
+			ImageCards []model.ImageCard `json:"image_cards"`
+		}
+		if err := json.Unmarshal(r.result.Data, &d); err != nil {
+			log.Printf("[orch] parse image cards: %v", err)
+			continue
+		}
+		for _, c := range d.ImageCards {
+			if c.ID != "" {
+				cards = append(cards, c)
+			}
+		}
+	}
+	return cards
+}
+
+// mergeImageCards — 按图片 id 合并（后到的覆盖），保持首次出现顺序。
+func mergeImageCards(old, add []model.ImageCard) []model.ImageCard {
+	if len(add) == 0 {
+		return old
+	}
+	idx := make(map[string]int, len(old))
+	for i, c := range old {
+		idx[c.ID] = i
+	}
+	for _, c := range add {
+		if i, ok := idx[c.ID]; ok {
+			old[i] = c
+			continue
+		}
+		idx[c.ID] = len(old)
+		old = append(old, c)
+	}
+	return old
+}
+
+// compactImageCardRefs — 落库前裁剪：消息表只存 id/宽高/比例/分辨率，URL 读时展开。
+func compactImageCardRefs(cards []model.ImageCard) []model.ImageCardRef {
+	out := make([]model.ImageCardRef, len(cards))
+	for i, c := range cards {
+		out[i] = model.ImageCardRef{
+			ID: c.ID, Width: c.Width, Height: c.Height,
+			Ratio: c.Ratio, Resolution: c.Resolution,
+		}
 	}
 	return out
 }
@@ -2456,7 +2532,7 @@ func (o *Orchestrator) streamTextChunks(ctx context.Context, events chan<- *llm.
 	}
 }
 
-func (o *Orchestrator) emitDone(events chan<- *llm.StreamEvent, convID, assistantMsgID, userMsgID, errStr string, resourceIDs map[string][]string, artifacts []model.ArtifactRef, contextTokens, contextWindow int) {
+func (o *Orchestrator) emitDone(events chan<- *llm.StreamEvent, convID, assistantMsgID, userMsgID, errStr string, resourceIDs map[string][]string, artifacts []model.ArtifactRef, images []model.ImageCard, contextTokens, contextWindow int) {
 	parts := make([]string, 0)
 	if convID != "" {
 		parts = append(parts, fmt.Sprintf(`"conversation_id":"%s"`, convID))
@@ -2485,6 +2561,14 @@ func (o *Orchestrator) emitDone(events chan<- *llm.StreamEvent, convID, assistan
 			parts = append(parts, `"artifacts":`+string(b))
 		} else {
 			log.Printf("[orch] marshal done artifacts: %v", err)
+		}
+	}
+	// 本轮生成的图片卡（权威列表）：流一结束就能渲染，不用再拉一次消息列表。
+	if len(images) > 0 {
+		if b, err := json.Marshal(images); err == nil {
+			parts = append(parts, `"image_cards":`+string(b))
+		} else {
+			log.Printf("[orch] marshal done image_cards: %v", err)
 		}
 	}
 	if errStr != "" {

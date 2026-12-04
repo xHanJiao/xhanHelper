@@ -33,6 +33,7 @@ type Config struct {
 	Retrieval         RetrievalConfig         `yaml:"retrieval"`
 	EventAssembly     EventAssemblyConfig     `yaml:"event_assembly"`
 	WebTools          WebToolsConfig          `yaml:"web_tools"`
+	ImageGen          ImageGenConfig          `yaml:"image_gen"`
 	SubAgent          SubAgentConfig          `yaml:"subagent"`
 	Chat              ChatConfig              `yaml:"chat"`
 	Archive           ArchiveConfig           `yaml:"archive"`
@@ -143,6 +144,25 @@ type WebToolsConfig struct {
 	MaxContentChars int    `yaml:"max_content_chars"` // fetch 正文 / search 单条正文的字符上限，默认 8000
 	SearchMaxChars  int    `yaml:"search_max_chars"`  // search 结果总预算（字符），默认 16000；超出则截条并在 note 说明
 	DailyLimit      int    `yaml:"daily_limit"`       // 每日 search+fetch 合计上限，默认 1000；<0 不限制
+}
+
+// ImageGenConfig — 图片生成（方舟 Seedream）配置。设计见 docs/design/image-generation/design.md。
+// enabled 用指针：base 显式 false，local/dev 覆盖 true；merge 需要区分「未配置」。
+type ImageGenConfig struct {
+	Enabled           *bool  `yaml:"enabled"`  // nil = 关闭；显式 true 才注册工具
+	Provider          string `yaml:"provider"` // v1 只有 ark
+	APIKey            string `yaml:"api_key"`  // 空则回退 embedding.api_key（同一个 Ark 账号）
+	BaseURL           string `yaml:"base_url"` // 默认 https://ark.cn-beijing.volces.com/api/v3
+	Model             string `yaml:"model"`    // 默认 doubao-seedream-5-0-flash-260915
+	DefaultResolution string `yaml:"default_resolution"`
+	TimeoutSeconds    int    `yaml:"timeout_seconds"`
+	DailyLimit        int    `yaml:"daily_limit"` // <0 不限制
+	Watermark         bool   `yaml:"watermark"`
+}
+
+// IsEnabled 是否注册生图工具（nil=未显式配置 → 关）。
+func (c *ImageGenConfig) IsEnabled() bool {
+	return c.Enabled != nil && *c.Enabled
 }
 
 // SubAgentConfig — 子 agent（task 工具）配置
@@ -675,6 +695,34 @@ func merge(dst, src *Config) {
 	if src.Storage.ImageCleanupIntervalMin != 0 {
 		dst.Storage.ImageCleanupIntervalMin = src.Storage.ImageCleanupIntervalMin
 	}
+	if src.ImageGen.Enabled != nil {
+		dst.ImageGen.Enabled = src.ImageGen.Enabled
+	}
+	if src.ImageGen.Provider != "" {
+		dst.ImageGen.Provider = src.ImageGen.Provider
+	}
+	if src.ImageGen.APIKey != "" {
+		dst.ImageGen.APIKey = src.ImageGen.APIKey
+	}
+	if src.ImageGen.BaseURL != "" {
+		dst.ImageGen.BaseURL = src.ImageGen.BaseURL
+	}
+	if src.ImageGen.Model != "" {
+		dst.ImageGen.Model = src.ImageGen.Model
+	}
+	if src.ImageGen.DefaultResolution != "" {
+		dst.ImageGen.DefaultResolution = src.ImageGen.DefaultResolution
+	}
+	if src.ImageGen.TimeoutSeconds != 0 {
+		dst.ImageGen.TimeoutSeconds = src.ImageGen.TimeoutSeconds
+	}
+	if src.ImageGen.DailyLimit != 0 {
+		dst.ImageGen.DailyLimit = src.ImageGen.DailyLimit
+	}
+	// bool 零值分不清未配置：只允许覆盖文件把它打开（base 默认 false）。
+	if src.ImageGen.Watermark {
+		dst.ImageGen.Watermark = true
+	}
 	// backup：Enabled 只允许 env 覆盖文件「打开」（bool 零值分不清未配置）；开关真正来源是 env
 	if src.Backup.Enabled {
 		dst.Backup.Enabled = true
@@ -1106,6 +1154,29 @@ func validate(cfg *Config) error {
 	// key 回退：官方 Search/Fetch 与 DeepSeek 大模型同一个 key，非 deepseek provider 需单独配
 	if cfg.WebTools.APIKey == "" && cfg.LLM.Provider == "deepseek" {
 		cfg.WebTools.APIKey = cfg.LLM.APIKey
+	}
+	// 图片生成（方舟 Seedream）默认值
+	if cfg.ImageGen.Provider == "" {
+		cfg.ImageGen.Provider = "ark"
+	}
+	if cfg.ImageGen.BaseURL == "" {
+		cfg.ImageGen.BaseURL = "https://ark.cn-beijing.volces.com/api/v3"
+	}
+	if cfg.ImageGen.Model == "" {
+		cfg.ImageGen.Model = "doubao-seedream-5-0-flash-260915"
+	}
+	if cfg.ImageGen.DefaultResolution == "" {
+		cfg.ImageGen.DefaultResolution = "1K"
+	}
+	if cfg.ImageGen.TimeoutSeconds == 0 {
+		cfg.ImageGen.TimeoutSeconds = 180
+	}
+	if cfg.ImageGen.DailyLimit == 0 {
+		cfg.ImageGen.DailyLimit = 20
+	}
+	// 与 embedding 共用同一个方舟账号：没单独配 key 时直接回退，不强制再注入一份。
+	if cfg.ImageGen.APIKey == "" {
+		cfg.ImageGen.APIKey = cfg.Embedding.APIKey
 	}
 	// Debug JSON 默认值（配 debug_persist_json 开关使用）
 	d := &cfg.LLM.DebugJSON

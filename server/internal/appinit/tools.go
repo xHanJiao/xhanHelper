@@ -3,11 +3,13 @@ package appinit
 import (
 	"context"
 	"log"
+	"time"
 
 	"xhan-helper/internal/activity"
 	"xhan-helper/internal/agent"
 	"xhan-helper/internal/app"
 	"xhan-helper/internal/config"
+	"xhan-helper/internal/imagegen"
 	"xhan-helper/internal/llm"
 	"xhan-helper/internal/service"
 	"xhan-helper/internal/tool"
@@ -37,6 +39,21 @@ func InitTools(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClient
 	reg.HideTool("profile")
 	reg.Register(tool.NewLoggingWrapper(tool.NewDocumentTool(repos.Document, repos.DocumentAnnotation, repos.DocumentAnnotationReply, infra.ImageStore.Repo(), repos.ImageRef), log.Default()))
 	reg.Register(tool.NewLoggingWrapper(tool.NewImageTool(infra.ImageStore.Repo(), infra.ImageStore, infra.Embedder, infra.VectorStore), log.Default()))
+	// image_gen：仅配置开启且 key 可用时注册；缺 key 只告警，不让本地 app 起不来。
+	if cfg.ImageGen.IsEnabled() {
+		if cfg.ImageGen.APIKey == "" {
+			log.Printf("[init] image_gen.enabled=true 但没有可用 API Key（IMAGE_GEN_API_KEY / EMBEDDING_API_KEY 均空），跳过图片生成工具注册")
+		} else if provider, err := imagegen.NewProvider(cfg.ImageGen, cfg.Storage.MaxImageBytes); err != nil {
+			log.Printf("[init] image_gen provider 初始化失败，跳过注册: %v", err)
+		} else {
+			reg.Register(tool.NewLoggingWrapper(tool.NewImageGenTool(
+				provider, infra.ImageStore, repos.SearchUsage,
+				cfg.ImageGen.DailyLimit,
+				time.Duration(cfg.ImageGen.TimeoutSeconds)*time.Second,
+				cfg.ImageGen.DefaultResolution,
+			), log.Default()))
+		}
+	}
 
 	// 种子内置工具到 tool_registries 表（幂等）
 	if err := tool.SeedBuiltinTools(context.Background(), repos.Tool, infra.Embedder, repos.Embedding); err != nil {

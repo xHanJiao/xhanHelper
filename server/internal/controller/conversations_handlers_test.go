@@ -79,11 +79,12 @@ func TestConversationHandlers_DefaultAndCreate(t *testing.T) {
 
 func TestConversationHandlers_ListMessagesAndRename(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	db := newCtrlTestDB(t, &model.Conversation{}, &model.Agent{}, &model.Message{}, &model.Artifact{})
+	db := newCtrlTestDB(t, &model.Conversation{}, &model.Agent{}, &model.Message{}, &model.Artifact{}, &model.ImageAsset{})
 	convRepo := service.NewConversationRepo(db)
 	agentRepo := service.NewAgentRepo(db)
 	msgRepo := service.NewMessageRepo(db)
 	artifactRepo := service.NewArtifactRepo(db)
+	imageRepo := service.NewImageAssetRepo(db)
 	ctx := context.Background()
 	agent := &model.Agent{ID: "a1", UserID: "u1", Name: "助手", SystemPrompt: "p"}
 	if err := agentRepo.Create(ctx, agent); err != nil {
@@ -102,11 +103,16 @@ func TestConversationHandlers_ListMessagesAndRename(t *testing.T) {
 	if err := db.Create(&model.Artifact{ID: "art1", UserID: "u1", ConversationID: "c1", Title: "页面", Summary: "s", HTML: "<html></html>"}).Error; err != nil {
 		t.Fatal(err)
 	}
+	if err := db.Create(&model.ImageAsset{ID: "img1", UserID: "u1", Ext: "jpg", Mime: "image/jpeg", Bytes: 10,
+		Source: model.ImageSourceGenerated, Visibility: model.ImageVisibilityPrivate}).Error; err != nil {
+		t.Fatal(err)
+	}
 	base := time.Now().Add(-time.Hour)
 	artJSON := `[{"id":"art1","type":"html"}]`
+	cardJSON := `[{"id":"img1","width":1024,"height":1280,"ratio":"4:5","resolution":"1K"}]`
 	msgs := []model.Message{
 		{ID: "m1", UserID: "u1", ConversationID: "c1", Role: "user", Content: "问", Status: model.MsgStatusNormal, CreatedAt: base},
-		{ID: "m2", UserID: "u1", ConversationID: "c1", Role: "assistant", Content: "答", ArtifactsJSON: &artJSON, Status: model.MsgStatusNormal, CreatedAt: base.Add(time.Second)},
+		{ID: "m2", UserID: "u1", ConversationID: "c1", Role: "assistant", Content: "答", ArtifactsJSON: &artJSON, ImageCardsJSON: &cardJSON, Status: model.MsgStatusNormal, CreatedAt: base.Add(time.Second)},
 	}
 	for i := range msgs {
 		if err := msgRepo.Create(ctx, &msgs[i]); err != nil {
@@ -126,11 +132,14 @@ func TestConversationHandlers_ListMessagesAndRename(t *testing.T) {
 		t.Fatalf("归档列表 = %d %s", w.Code, w.Body.String())
 	}
 
-	getMsgs := getMessages(convRepo, msgRepo, artifactRepo)
+	getMsgs := getMessages(convRepo, msgRepo, artifactRepo, imageRepo)
 	c, w = newCtrlContext(http.MethodGet, "/api/conversations/c1/messages", "", gin.Params{{Key: "id", Value: "c1"}})
 	getMsgs(c)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "页面") {
 		t.Fatalf("getMessages = %d %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), `"image_cards"`) || !strings.Contains(w.Body.String(), "img1") {
+		t.Fatalf("getMessages 未展开生图卡片: %s", w.Body.String())
 	}
 	c, w = newCtrlContext(http.MethodGet, "/api/conversations/c3/messages", "", gin.Params{{Key: "id", Value: "c3"}})
 	getMsgs(c)
@@ -143,7 +152,7 @@ func TestConversationHandlers_ListMessagesAndRename(t *testing.T) {
 		t.Fatalf("不存在 messages = %d", w.Code)
 	}
 
-	cursor := getMessagesCursor(msgRepo, convRepo, artifactRepo)
+	cursor := getMessagesCursor(msgRepo, convRepo, artifactRepo, imageRepo)
 	c, w = newCtrlContext(http.MethodGet, "/api/conversations/c1/messages-v2?limit=10", "", gin.Params{{Key: "id", Value: "c1"}})
 	cursor(c)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"messages"`) || !strings.Contains(w.Body.String(), `"ephemeral":false`) {

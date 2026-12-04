@@ -79,6 +79,18 @@ embedding:
   base_url: https://ark.cn-beijing.volces.com
   model: doubao-embedding-vision-251215
 
+# 图片生成（方舟 Seedream 5.0 Flash）。默认关；local/dev 打开，prod 显式打开才生效。
+image_gen:
+  enabled: false
+  provider: ark
+  api_key: ${IMAGE_GEN_API_KEY} # 空则回退 embedding.api_key（同一个方舟账号）
+  base_url: https://ark.cn-beijing.volces.com/api/v3
+  model: doubao-seedream-5-0-flash-260915
+  default_resolution: "1K"
+  timeout_seconds: 180
+  daily_limit: 20
+  watermark: false
+
 snowflake:
   node_id: 1
   datacenter_id: 1

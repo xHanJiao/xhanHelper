@@ -22,6 +22,9 @@ db:
 storage:
   image_dir: "${HOME}/Library/Application Support/xhanHelper-dev/images"
 
+image_gen:
+  enabled: true # 沙盒打开；key 复用 embedding.api_key
+
 llm:
   debug_persist_json: true # 非本地化项，与 prod 对齐
 

@@ -236,6 +236,10 @@ func (s *ImageStore) Upload(ctx context.Context, userID, source, visibility stri
 // describeAsync 上传后异步生成描述。best-effort：失败只记日志，不阻塞上传。
 // 同一张图在途时跳过（去重路径可能对同一 id 重复调用）；外呼并发受信号量限制。
 func (s *ImageStore) describeAsync(asset model.ImageAsset) {
+	// 生成图的 prompt 已经在会话里，再识图一次只是白烧钱。
+	if asset.Source == model.ImageSourceGenerated {
+		return
+	}
 	if s.describer == nil {
 		return
 	}

@@ -198,6 +198,7 @@ func InitRouter(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 		PlanRepo:             repos.ConversationPlan,
 		MsgRepo:              repos.Message,
 		ArtifactRepo:         repos.Artifact,
+		ImageRepo:            infra.ImageStore.Repo(),
 		AgentRepo:            repos.Agent,
 		BillHandler:          billHandler,
 		NoteHandler:          noteHandler,

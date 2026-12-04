@@ -34,6 +34,10 @@ func (m *mockMsgRepo) SetArtifactsJSON(ctx context.Context, msgID, artifactsJSON
 	return nil
 }
 
+func (m *mockMsgRepo) SetImageCardsJSON(ctx context.Context, msgID, cardsJSON string) error {
+	return nil
+}
+
 func (m *mockMsgRepo) ListRecentUserMessages(ctx context.Context, convID string, limit int) ([]model.Message, error) {
 	return nil, nil
 }

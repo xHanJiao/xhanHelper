@@ -33,6 +33,7 @@ type RouterConfig struct {
 	PlanRepo             *service.ConversationPlanRepo
 	MsgRepo              *service.MessageRepo
 	ArtifactRepo         *service.ArtifactRepo
+	ImageRepo            *service.ImageAssetRepo
 	AgentRepo            *service.AgentRepo
 	BillHandler          *BillHandler
 	NoteHandler          *NoteHandler
@@ -132,8 +133,8 @@ func NewRouter(rc *RouterConfig) *gin.Engine {
 		auth.POST("/conversations", createConversation(rc.ConvRepo, rc.AgentRepo))
 		auth.GET("/conversations", listConversations(rc.ConvRepo, rc.AgentRepo))
 		auth.GET("/conversations/default", getDefaultConversation(rc.ConvRepo, rc.AgentRepo))
-		auth.GET("/conversations/:id/messages", getMessages(rc.ConvRepo, rc.MsgRepo, rc.ArtifactRepo))
-		auth.GET("/conversations/:id/messages-v2", getMessagesCursor(rc.MsgRepo, rc.ConvRepo, rc.ArtifactRepo))
+		auth.GET("/conversations/:id/messages", getMessages(rc.ConvRepo, rc.MsgRepo, rc.ArtifactRepo, rc.ImageRepo))
+		auth.GET("/conversations/:id/messages-v2", getMessagesCursor(rc.MsgRepo, rc.ConvRepo, rc.ArtifactRepo, rc.ImageRepo))
 		auth.DELETE("/conversations/:id/messages/:msgId", deleteMessage(rc.MsgRepo, rc.ConvRepo))
 		auth.PATCH("/conversations/:id", renameConversation(rc.ConvRepo, rc.AgentRepo))
 		auth.PATCH("/conversations/:id/mode", updateConversationMode(rc.ConvRepo))

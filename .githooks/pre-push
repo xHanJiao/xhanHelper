@@ -4,3 +4,4 @@ set -eu
 ROOT=$(git rev-parse --show-toplevel)
 make -C "$ROOT/server" ci
 make -C "$ROOT/server" ci-frontend
+(cd "$ROOT/client/xHelper" && swift test)

@@ -118,3 +118,7 @@ Response：
 - `runner.RunFromRequestJSON()` 方法
 - A 侧 ConfigA 相关前端 UI
 - SSE 事件流逻辑（`replay_done` / `done` 等事件）
+
+## 后续变更
+
+- 2026-12-05：对话重放对比功能整体删除（`agent/replay/`、`controller/replay_handler.go`、`ReplayCompareView.vue`、`/admin/replay-compare/:id`、消息调试页「对比重放」入口、`EnableReplay` 接线）。无产品消费者、无 DB 表；`image_replay_rounds` 等历史图片重放参数不受影响。

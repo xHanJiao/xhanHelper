@@ -294,51 +294,6 @@ assert "包含 thought_delta"      "event: thought_delta" "$SSE_OUT"
 assert "包含 done 事件"          "event: done"          "$SSE_OUT"
 
 # ═══════════════════════════════════════════
-# P6: record_note 测试
-# ═══════════════════════════════════════════
-
-# ── 19. record_note — 对话创建笔记 ──
-echo ""
-echo "【23/26】record_note — 对话创建笔记"
-SSE_OUT=$(curl -N -s --max-time 30 -X POST "$BASE_URL/api/chat" \
-    -H "Authorization: Bearer $TOKEN" \
-    -H "Content-Type: application/json" \
-    -d '{"message":"帮我记一条，昨晚12点半睡的，喝了咖啡，睡眠质量3分","conversation_id":"'$CONV_ID'"}' 2>&1)
-assert "包含 tool_call 事件"      "event: tool_call"       "$SSE_OUT"
-assert "function 为 record_note"  '"function":"record_note"' "$SSE_OUT"
-assert "包含 tool_result 事件"    "event: tool_result"     "$SSE_OUT"
-assert "tool_result success"      '"success":true'         "$SSE_OUT"
-
-# ── 20. REST API — 确认笔记入库 ──
-echo ""
-echo "【24/26】REST API — 确认笔记入库"
-NOTES=$(curl -s "$BASE_URL/api/notes?topic=睡眠" \
-    -H "Authorization: Bearer $TOKEN")
-assert "包含 topic 字段"     '"topic"'     "$NOTES"
-assert "包含 content 字段"   '"content"'   "$NOTES"
-assert "包含 variables 字段" '"variables"' "$NOTES"
-
-# ── 21. query_notes — 对话查询笔记 ──
-echo ""
-echo "【25/26】query_notes — 对话查询笔记"
-SSE_OUT=$(curl -N -s --max-time 30 -X POST "$BASE_URL/api/chat" \
-    -H "Authorization: Bearer $TOKEN" \
-    -H "Content-Type: application/json" \
-    -d '{"message":"帮我查一下睡眠相关的笔记","conversation_id":"'$CONV_ID'"}' 2>&1)
-assert "包含 tool_call 事件"       "event: tool_call"        "$SSE_OUT"
-assert "function 为 query_notes"   '"function":"query_notes"' "$SSE_OUT"
-assert "tool_result success"       '"success":true'           "$SSE_OUT"
-
-# ── 22. REST API — 删除笔记 ──
-echo ""
-echo "【26/26】REST API — 删除笔记"
-NOTE_ID=$(echo "$NOTES" | unwrap | python3 -c "import sys,json; d=json.load(sys.stdin); arr=d.get('notes',d); print(arr[0]['id'])" 2>/dev/null)
-DEL_RESP=$(curl -s -X DELETE "$BASE_URL/api/notes/$NOTE_ID" \
-    -H "Authorization: Bearer $TOKEN")
-assert "删除成功" '"deleted":true' "$DEL_RESP"
-
-# ═══════════════════════════════════════════
-# ═══════════════════════════════════════════
 # 用户记忆 API
 # ═══════════════════════════════════════════
 
@@ -402,12 +357,6 @@ assert "删除智能体成功" "true" "$AGENT_DEL"
 # ═══════════════════════════════════════════
 
 source "$SCRIPT_DIR/api-test-agent-tool.sh"
-
-# ═══════════════════════════════════════════
-# 动态工具 API 测试
-# ═══════════════════════════════════════════
-
-source "$SCRIPT_DIR/api-test-tools.sh"
 
 # 会话管理
 # ═══════════════════════════════════════════

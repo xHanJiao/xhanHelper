@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""覆盖率闸门：读 go cover profile，排除 internal/eval，卡 COVER_MIN。
+"""覆盖率闸门：读 go cover profile，卡 COVER_MIN。
 
 用法：
     python3 scripts/cover-report.py data/coverage.out --min 57
@@ -12,13 +12,11 @@ import sys
 import tempfile
 from collections import defaultdict
 
-# 离线检索评测工具，久未使用，拍定不计入产品覆盖率。实现仍参与 build/vet。
-EXCLUDE = ("internal/eval/",)
 SCOPE = "/internal/"
 
 
 def load(profile_path):
-    """返回 ({pkg: [stmts, covered]}, [stmts, covered])，只统计 internal/ 且排除 eval。"""
+    """返回 ({pkg: [stmts, covered]}, [stmts, covered])，只统计 internal/。"""
     pkgs = defaultdict(lambda: [0, 0])
     total = [0, 0]
     with open(profile_path, encoding="utf-8") as f:
@@ -28,7 +26,7 @@ def load(profile_path):
                 continue
             loc, num, cnt = line.rsplit(" ", 2)
             path = loc.split(":", 1)[0]
-            if SCOPE not in path or any(x in path for x in EXCLUDE):
+            if SCOPE not in path:
                 continue
             pkg = path.rsplit("/", 1)[0]
             stmts = int(num)
@@ -45,7 +43,7 @@ def report(pkgs, total, minimum, top=8):
         print("错误：profile 里没有 internal/ 语句", file=sys.stderr)
         return 1
     pct = 100.0 * total[1] / total[0]
-    print(f"覆盖率（不含 internal/eval）：{pct:.2f}%  ({total[1]}/{total[0]})")
+    print(f"覆盖率：{pct:.2f}%  ({total[1]}/{total[0]})")
     print("未覆盖最多的包：")
     rows = sorted(pkgs.items(), key=lambda kv: -(kv[1][0] - kv[1][1]))
     for pkg, (stmts, covered) in rows[:top]:
@@ -65,7 +63,6 @@ def selftest():
     profile = """mode: set
 xhan-helper/internal/service/a.go:1.1,2.1 3 1
 xhan-helper/internal/service/a.go:3.1,4.1 2 0
-xhan-helper/internal/eval/repo.go:1.1,2.1 10 0
 xhan-helper/cmd/tool/main.go:1.1,2.1 5 0
 """
     fd, path = tempfile.mkstemp(suffix=".out")

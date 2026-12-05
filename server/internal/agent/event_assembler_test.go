@@ -343,39 +343,6 @@ func TestBuildCandidates_RanksBySimilarity(t *testing.T) {
 	}
 }
 
-func TestMemoryWorker_SetsPhaseDoneWhenDisabled(t *testing.T) {
-	w := NewMemoryWorker(&MemoryWorkerConfig{MemoryAutoExtract: false})
-	sess := &SessionSnapshot{ConvID: "c1", UserID: "u1"}
-	if err := w.Process(context.Background(), sess); err != nil {
-		t.Fatalf("process: %v", err)
-	}
-	if !sess.MemoryPhaseDone {
-		t.Fatal("expected MemoryPhaseDone=true when extraction disabled")
-	}
-}
-
-func TestEventWorker_SkipsWhenMemoryPhaseNotDone(t *testing.T) {
-	// 未置 done 时不应触碰任何依赖（memRepo/assembler 都传 nil）。
-	w := &EventWorker{}
-	sess := &SessionSnapshot{ConvID: "c1", UserID: "u1", msgs: []model.Message{{CreatedAt: time.Now()}}}
-	if err := w.Process(context.Background(), sess); err != nil {
-		t.Fatalf("process: %v", err)
-	}
-}
-
-func TestMemoryWorker_ErrorDoesNotSetPhaseDone(t *testing.T) {
-	// 抽取失败 → 不置 done，EventWorker 会跳过（不用半成品记忆拼事件）。
-	extractor := NewMemoryExtractor(&MemoryExtractorConfig{LLMClient: &syncMockLLM{}})
-	w := NewMemoryWorker(&MemoryWorkerConfig{Extractor: extractor, MemoryAutoExtract: true})
-	sess := &SessionSnapshot{ConvID: "c1", UserID: "u1", msgs: []model.Message{{Role: "user", Content: "hi"}}}
-	if err := w.Process(context.Background(), sess); err == nil {
-		t.Fatal("expected extraction error")
-	}
-	if sess.MemoryPhaseDone {
-		t.Fatal("MemoryPhaseDone must stay false on error")
-	}
-}
-
 func TestAssemble_BatchesAndAccumulates(t *testing.T) {
 	mock := &syncMockLLM{responses: []llm.Message{
 		{Content: `{"assignments":[],"new_events":[],"event_updates":[],"merge":[]}`},
@@ -412,10 +379,9 @@ func TestEventWorker_SuccessPath(t *testing.T) {
 
 	w := NewEventWorker(&EventWorkerConfig{MemRepo: service.NewUserMemoryRepo(db), Assembler: a})
 	sess := &SessionSnapshot{
-		ConvID:          "c1",
-		UserID:          "u1",
-		msgs:            []model.Message{{CreatedAt: time.Now().Add(-time.Hour)}},
-		MemoryPhaseDone: true,
+		ConvID: "c1",
+		UserID: "u1",
+		msgs:   []model.Message{{CreatedAt: time.Now().Add(-time.Hour)}},
 	}
 	if err := w.Process(context.Background(), sess); err != nil {
 		t.Fatalf("process: %v", err)
@@ -425,13 +391,8 @@ func TestEventWorker_SuccessPath(t *testing.T) {
 	}
 }
 
-func TestEventWorker_ProcessesInlineMemoryWhenExtractDisabled(t *testing.T) {
-	// 关掉 post_chat 抽取后，事件拼装仍要处理 inline 写入的记忆：
-	// MemoryWorker 关闭时必须置 MemoryPhaseDone，EventWorker 的输入也不得按 source 过滤。
-	// extractor 传非 nil（生产一致），并断言它一次都没被调用——否则 flag 误写成 true 也会假绿。
-	extractLLM := &syncMockLLM{}
-	extractor := NewMemoryExtractor(&MemoryExtractorConfig{LLMClient: extractLLM})
-
+func TestEventWorker_ProcessesInlineMemory(t *testing.T) {
+	// 事件拼装要处理主循环 inline record_memory 写入的记忆，不按 source 过滤。
 	mock := &syncMockLLM{responses: []llm.Message{
 		{Content: `{"assignments":[{"memory_id":"m1","event_id":"EVENT_ID"}],"new_events":[],"event_updates":[],"merge":[]}`},
 	}}
@@ -446,16 +407,6 @@ func TestEventWorker_ProcessesInlineMemoryWhenExtractDisabled(t *testing.T) {
 		UserID: "u1",
 		msgs:   []model.Message{{Role: "user", CreatedAt: time.Now().Add(-time.Hour)}},
 	}
-	if err := NewMemoryWorker(&MemoryWorkerConfig{Extractor: extractor, MemoryAutoExtract: false}).Process(context.Background(), sess); err != nil {
-		t.Fatalf("memory worker: %v", err)
-	}
-	if extractLLM.callCount != 0 {
-		t.Fatalf("disabled extractor must not be called, got %d calls", extractLLM.callCount)
-	}
-	if !sess.MemoryPhaseDone {
-		t.Fatal("disabled memory worker must set MemoryPhaseDone")
-	}
-
 	w := NewEventWorker(&EventWorkerConfig{MemRepo: service.NewUserMemoryRepo(db), Assembler: a})
 	if err := w.Process(context.Background(), sess); err != nil {
 		t.Fatalf("event worker: %v", err)

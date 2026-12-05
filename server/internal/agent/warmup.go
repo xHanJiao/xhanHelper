@@ -10,11 +10,10 @@ import (
 	"xhan-helper/internal/service"
 )
 
-// WarmupAll 启动时将 chunk/tool 向量加载到内存 VectorStore；旧 theme 向量已停写、无检索方，不再预热。
+// WarmupAll 启动时将 chunk 向量加载到内存 VectorStore；旧 theme 向量已停写、无检索方，不再预热。
 // 图片描述向量另走 WarmupImageEmbeddings（有外呼回填，不绑就绪信号）。
 func WarmupAll(ctx context.Context, vs app.VectorStore, embeddingRepo *service.EmbeddingRepo, chunkDisabledParents []string) {
 	warmupChunkEmbeddings(ctx, embeddingRepo, vs, chunkDisabledParents)
-	warmupToolEmbeddings(ctx, embeddingRepo, vs)
 }
 
 func warmupChunkEmbeddings(ctx context.Context, embeddingRepo *service.EmbeddingRepo, vectorStore app.VectorStore, disabledParents []string) {
@@ -59,39 +58,6 @@ func warmupChunkEmbeddings(ctx context.Context, embeddingRepo *service.Embedding
 		}
 	}
 	log.Printf("[warmup] chunk embeddings: %d loaded into vector store (skipped %d disabled parents)", loaded, skipped)
-}
-
-func warmupToolEmbeddings(ctx context.Context, embeddingRepo *service.EmbeddingRepo, vectorStore app.VectorStore) {
-	const pageSize = 100
-	loaded := 0
-	for offset := 0; ; offset += pageSize {
-		embeddings, err := embeddingRepo.ListByType(ctx, model.EntityTypeTool, pageSize, offset)
-		if err != nil {
-			log.Printf("[warmup] tool embeddings ListByType error: %v", err)
-			break
-		}
-		if len(embeddings) == 0 {
-			break
-		}
-		for _, emb := range embeddings {
-			if emb.Embedding == nil {
-				continue
-			}
-			vec, err := llm.StringToEmbedding(*emb.Embedding)
-			if err != nil || len(vec) == 0 {
-				continue
-			}
-			vectorStore.Upsert(model.VectorPrefixTool+emb.EntityID, vec, map[string]string{
-				"type":    model.VectorTypeTool,
-				"user_id": emb.UserID,
-			})
-			loaded++
-		}
-		if len(embeddings) < pageSize {
-			break
-		}
-	}
-	log.Printf("[warmup] tool embeddings: %d loaded into vector store", loaded)
 }
 
 // WarmupImageEmbeddings 加载图片描述向量、清孤儿、回填「有描述但没向量」的老图。

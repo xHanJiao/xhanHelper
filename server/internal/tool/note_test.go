@@ -32,7 +32,7 @@ func setupNoteTool(t *testing.T) (*NoteTool, func()) {
 	embeddingRepo := service.NewEmbeddingRepo(db)
 	vs := &mockVS{}
 	purger := service.NewEntityPurger(embeddingRepo, chunkRepo, versionRepo, vs)
-	return NewNoteTool(noteRepo, versionRepo, vs, &mockNoteEmbedder{}, embeddingRepo, &mockChunkEmbedder{}, &mockConceptEmbedder{}, purger), func() {}
+	return NewNoteTool(noteRepo, versionRepo, vs, &mockNoteEmbedder{}, purger), func() {}
 }
 
 // 笔记写路径已退役（notes 停写，见 note-retirement.md 阶段 0）：
@@ -135,19 +135,19 @@ func TestNoteSoftDelete_ExcludedFromQueries(t *testing.T) {
 	note := &model.Note{ID: "n1", UserID: "user-1", Topic: "饮酒", Content: "啤酒50元"}
 	tool.noteRepo.Create(context.Background(), note)
 
-	// 删除前 List 有结果
-	notes, _, _ := tool.noteRepo.List(context.Background(), "user-1", "", "", 10, 0)
-	if len(notes) != 1 {
-		t.Fatalf("删除前应有 1 条，实际 %d", len(notes))
+	// 删除前搜索有结果
+	notes, _, err := tool.noteRepo.SearchNotesByCursor(context.Background(), "user-1", nil, "", nil, nil, nil, 10)
+	if err != nil || len(notes) != 1 {
+		t.Fatalf("删除前应有 1 条，实际 %d / %v", len(notes), err)
 	}
 
 	// 软删除
 	tool.Execute(ec, "delete_note", mustMarshal(t, map[string]string{"id": "n1"}))
 
-	// 删除后 List 无结果
-	notes, _, _ = tool.noteRepo.List(context.Background(), "user-1", "", "", 10, 0)
-	if len(notes) != 0 {
-		t.Errorf("删除后 List 应为空，实际 %d 条", len(notes))
+	// 删除后搜索结果为空
+	notes, _, err = tool.noteRepo.SearchNotesByCursor(context.Background(), "user-1", nil, "", nil, nil, nil, 10)
+	if err != nil || len(notes) != 0 {
+		t.Errorf("删除后搜索应为空，实际 %d 条 / %v", len(notes), err)
 	}
 
 	// DistinctTopics 也不包含
@@ -210,7 +210,7 @@ func TestNoteSoftDelete_PurgesDerivedData(t *testing.T) {
 	vs := &mockVS{}
 	purger := service.NewEntityPurger(embeddingRepo, chunkRepo, versionRepo, vs)
 
-	tool := NewNoteTool(noteRepo, versionRepo, vs, nil, embeddingRepo, nil, nil, purger)
+	tool := NewNoteTool(noteRepo, versionRepo, vs, nil, purger)
 	ctx := context.Background()
 	ec := &ExecuteContext{Ctx: ctx, UserID: "user-1"}
 

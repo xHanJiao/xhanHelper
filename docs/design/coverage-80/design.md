@@ -89,3 +89,7 @@
 - 覆盖率高 ≠ 测试有用：只补主链路、边界和错误分支，评审看断言不看百分比。
 - controller / llm 夹具重（R2/R5），估时已留缓冲。
 - R6 的 appinit / replay 边际收益低：只补到总盘 80，不追每包 80。
+
+## 后续变更
+
+- 2026-12-05：`internal/eval` 整体删除，`cover-report.py` 不再需要 `EXCLUDE = ("internal/eval/",)`，已移除该排除逻辑与相关注释；覆盖率口径恢复为「所有 `internal/`」。

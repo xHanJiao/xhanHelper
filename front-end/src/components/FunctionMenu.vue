@@ -26,8 +26,7 @@ const groups = computed(() => {
       title: '管理',
       items: [
         { label: '监控', sub: '看板', path: '/admin', icon: '▦' },
-        { label: '用户', sub: '账号', path: '/admin/users', icon: '♙' },
-        { label: '评测', sub: '检索', path: '/admin/eval', icon: '◫' }
+        { label: '用户', sub: '账号', path: '/admin/users', icon: '♙' }
       ]
     }
   ]

@@ -36,16 +36,13 @@ type RouterConfig struct {
 	ImageRepo            *service.ImageAssetRepo
 	AgentRepo            *service.AgentRepo
 	BillHandler          *BillHandler
-	NoteHandler          *NoteHandler
 	MemHandler           *MemoryHandler
 	AgentHandler         *AgentHandler
-	ToolHandler          *ToolHandler
 	PromptHandler        *PromptHandler
 	DocumentHandler      *DocumentHandler
 	AnnotationHandler    *AnnotationHandler
 	DocumentShareHandler *DocumentShareHandler
 	MessageShareHandler  *MessageShareHandler
-	SummaryHandler       *SummaryHandler
 	ProfileHandler       *ProfileHandler
 	ReminderHandler      *ReminderHandler
 	EventHandler         *EventHandler
@@ -150,11 +147,6 @@ func NewRouter(rc *RouterConfig) *gin.Engine {
 		auth.GET("/bills/categories", rc.BillHandler.CategoriesBills)
 		auth.GET("/bills/export", rc.BillHandler.ExportBills)
 		auth.POST("/bills/import", rc.BillHandler.ImportBills)
-		auth.GET("/summaries", rc.SummaryHandler.ListSummaries)
-		auth.GET("/summaries/:id/messages", rc.SummaryHandler.GetSummaryMessages)
-		auth.GET("/notes", rc.NoteHandler.ListNotes)
-		auth.POST("/notes/batch", rc.NoteHandler.BatchGetNotes)
-		auth.DELETE("/notes/:id", rc.NoteHandler.DeleteNote)
 		auth.GET("/profile", rc.ProfileHandler.GetProfile)
 		auth.POST("/profile/facts", rc.ProfileHandler.CreateFact)
 		auth.PATCH("/profile/facts/:id", rc.ProfileHandler.UpdateFact)
@@ -173,10 +165,6 @@ func NewRouter(rc *RouterConfig) *gin.Engine {
 		auth.PATCH("/agents/:id", rc.AgentHandler.UpdateAgent)
 		auth.DELETE("/agents/:id", rc.AgentHandler.DeleteAgent)
 		auth.GET("/agents-for-input-bar", rc.AgentHandler.ListAgentsForInputBar)
-		auth.GET("/tools", rc.ToolHandler.ListTools)
-		auth.POST("/tools", rc.ToolHandler.CreateTool)
-		auth.PATCH("/tools/:id", rc.ToolHandler.UpdateTool)
-		auth.DELETE("/tools/:id", rc.ToolHandler.DeleteTool)
 		auth.GET("/prompts", rc.PromptHandler.ListPrompts)
 		auth.POST("/prompts", rc.PromptHandler.CreatePrompt)
 		auth.POST("/prompts/:id/rollback", rc.PromptHandler.RollbackPrompt)

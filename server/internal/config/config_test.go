@@ -13,13 +13,9 @@ func TestMerge_BoolFieldsExplicitOnly(t *testing.T) {
 
 	// env 项缺失 → base 原样保留（尤其 base 的 false 不能被刷掉）
 	base := Config{}
-	base.Server.MemoryAutoExtract = &no
 	base.Server.DisableBackgroundTasks = &no
 	base.SubAgent.UserContextEnabled = &yes
 	merge(&base, &Config{})
-	if base.Server.AutoExtractMemory() {
-		t.Error("absent memory_auto_extract must keep base false")
-	}
 	if base.Server.BackgroundTasksDisabled() {
 		t.Error("absent disable_background_tasks must keep base false")
 	}
@@ -29,17 +25,12 @@ func TestMerge_BoolFieldsExplicitOnly(t *testing.T) {
 
 	// env 显式 false 必须能压过 base true（反向：显式 true 压过 base false）
 	base2 := Config{}
-	base2.Server.MemoryAutoExtract = &no
 	base2.Server.DisableBackgroundTasks = &no
 	base2.SubAgent.UserContextEnabled = &yes
 	env := Config{}
-	env.Server.MemoryAutoExtract = &yes
 	env.Server.DisableBackgroundTasks = &yes
 	env.SubAgent.UserContextEnabled = &no
 	merge(&base2, &env)
-	if !base2.Server.AutoExtractMemory() {
-		t.Error("explicit true must override base false")
-	}
 	if !base2.Server.BackgroundTasksDisabled() {
 		t.Error("explicit true must override base false")
 	}
@@ -283,25 +274,6 @@ func TestApplyLocalInstanceOverrides(t *testing.T) {
 	applyLocalInstanceOverrides(&bad)
 	if bad.Server.Port != 18924 {
 		t.Errorf("非法端口应沿用默认，got %d", bad.Server.Port)
-	}
-}
-
-// 抽取段温度用 != nil 判据覆盖：0（贪心）是合法取值，不能被当成「没写」。
-func TestMerge_MemoryExtractTemperature(t *testing.T) {
-	zero, hot := 0.0, 0.7
-
-	base := Config{}
-	base.Server.MemoryExtractTemperature = &hot
-	merge(&base, &Config{}) // env 没写 → 保留 base
-	if base.Server.MemoryExtractTemperature == nil || *base.Server.MemoryExtractTemperature != hot {
-		t.Errorf("absent key must keep base, got %v", base.Server.MemoryExtractTemperature)
-	}
-
-	env := Config{}
-	env.Server.MemoryExtractTemperature = &zero
-	merge(&base, &env)
-	if base.Server.MemoryExtractTemperature == nil || *base.Server.MemoryExtractTemperature != 0 {
-		t.Errorf("explicit 0 must override base, got %v", base.Server.MemoryExtractTemperature)
 	}
 }
 

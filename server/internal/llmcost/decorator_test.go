@@ -165,7 +165,7 @@ func TestChatSync_RecordsUsage(t *testing.T) {
 
 	ctx := WithScenario(context.Background(), Scenario{
 		Category:    CategoryPostChat,
-		SubCategory: SubMemoryExtract,
+		SubCategory: SubEventAssemble,
 	})
 	if _, err := tracker.ChatSync(ctx, &llm.ChatRequest{UserID: "user-9"}); err != nil {
 		t.Fatal(err)
@@ -175,7 +175,7 @@ func TestChatSync_RecordsUsage(t *testing.T) {
 	}
 
 	got := rec.records[0]
-	if got.Category != CategoryPostChat || got.SubCategory != SubMemoryExtract {
+	if got.Category != CategoryPostChat || got.SubCategory != SubEventAssemble {
 		t.Errorf("scenario mismatch: %+v", got)
 	}
 	// scenario.UserID 为空时 fallback 到 req.UserID

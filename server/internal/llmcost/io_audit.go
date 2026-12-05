@@ -34,7 +34,6 @@ type IOAudit struct {
 // reflection 不进入（该分类自 2026-11-15 起已无产出，仅存量成本数据），main_chat 不进入（已有 request_json）。
 var auditWhitelist = map[string]map[string]bool{
 	CategoryPostChat: {
-		SubMemoryExtract:    true,
 		SubEventAssemble:    true,
 		SubProfileExtract:   true,
 		SubProfileColdStart: true,

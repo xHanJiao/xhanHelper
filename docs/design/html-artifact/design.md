@@ -372,7 +372,7 @@ v1 不提供这个入口。省下的不只是几行代码：清洗标准只剩�
 
 聊天里的卡片只在消息流里，翻历史要一直往上滚。产物攒多之后需要一个**按时间倒序的内容库**——右栏浏览面板新增一项「灵阅」，替代原来的「笔记」。
 
-笔记的退场是**配置层收口**，不是使用习惯：`conf/config.yaml` 的 `chat.tool_excludes: [note]` 让 `note` 工具对 LLM 彻底不可见（`expose_tools` 的目录与函数定义两层都拦，见 `makeExposeFn`）。否则会出现「模型还能写、Mac 端却没地方看」。历史笔记数据保留，Web 前端 `NotesView.vue` 仍可查。
+笔记的退场是**配置层收口**，不是使用习惯：`conf/config.yaml` 的 `chat.tool_excludes: [note]` 让 `note` 工具对 LLM 彻底不可见（`expose_tools` 的目录与函数定义两层都拦，见 `makeExposeFn`）。否则会出现「模型还能写、Mac 端却没地方看」。历史笔记数据保留；Web 前端 `NotesView.vue` 已于 2026-12-05 删除，笔记数据改由 `note` 工具检索。
 
 数据源与消息表无关：
 
@@ -642,10 +642,10 @@ Vue 侧也会收到 `artifacts` 字段，v1 最低要求是**不炸 + 能看**�
   - 影响文件：`util/htmlsanitize/sanitize.go`（+测试）、`service/image_store.go`（+测试）、`tool/html_artifact.go`（+测试）。
 - **2026-10-29 · 右栏「灵阅」回看入口**（替代笔记面板）
   - 需求：产物只在消息流里，翻历史要一直往上滚；要一个按时间倒序的回看入口。笔记已不再写入，用户在两者之间选了「替代」。
-  - 决定：`BrowsePanel` 用 `artifacts`「灵阅」替换 `notes`；笔记浏览链（`NoteListView` / `NoteViewModel` / `NoteDetailOverlay` / `NotePage`）删除。后端 `/api/notes`、笔记数据、Web 端 `NotesView.vue` 不动。
+  - 决定：`BrowsePanel` 用 `artifacts`「灵阅」替换 `notes`；笔记浏览链（`NoteListView` / `NoteViewModel` / `NoteDetailOverlay` / `NotePage`）删除。后端 `/api/notes`、笔记数据、Web 端 `NotesView.vue` 当时不动（2026-12-05 已随孤儿页清理下线）。
   - 决定：列表走新接口 `GET /api/artifacts`（30/页，`Select` 五列不含正文）；点开复用 `ArtifactOpenCoordinator` 开右栏 tab，与聊天卡片同一条路径。
   - 决定：不做搜索、按会话分组、删除产物；iOS 与 Web 端暂无入口。
-  - 决定：`note` 工具在 `conf/config.yaml` 用 `chat.tool_excludes: [note]` 收口（配置层，不改代码）。理由：Mac 端已无笔记面板，留着工具会出现「写了看不见」；笔记历史数据与 Web 端 `NotesView.vue` 不受影响。
+  - 决定：`note` 工具在 `conf/config.yaml` 用 `chat.tool_excludes: [note]` 收口（配置层，不改代码）。理由：Mac 端已无笔记面板，留着工具会出现「写了看不见」；笔记历史数据不受影响（Web 端 `NotesView.vue` 已于 2026-12-05 删除）。
   - 生命周期确认：普通删除/归档会话不动 artifacts（作品比聊天记录长寿）；无痕会话由 `BeginPurge` + `FinishPurge` 连删，不漏进灵阅。
   - 影响文件：`server/.../service/artifact_repo.go`（+`ListByUser`）、`controller/artifact.go`（+`ListArtifacts`）、`controller/router.go`；`client/.../Views/{BrowsePanelView,PageHolders,ArtifactListView,ContentView,RightSidebarView}.swift`、`ViewModels/ArtifactViewModel.swift`（新）、`Models/ArtifactRef.swift`、`Services/APIClient.swift`；删除 `NoteListView.swift` / `NoteViewModel.swift` / `NoteDetailOverlay.swift`。
 - **2026-10-29 · 分享 + 删除 + 加载态 + 卡片槽**

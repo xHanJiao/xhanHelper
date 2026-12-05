@@ -883,3 +883,9 @@ scp -r dist/ user@server:/path/to/xhan-helper/web/
 ```
 
 `make deploy` 增加一行 `scp -r web/dist/`。
+
+---
+
+## 后续变更
+
+- 2026-12-05 孤儿页清理：`NotesView.vue`、`SummaryView.vue`、`SummaryMessagesView.vue`、`ToolView.vue`、`ReplayCompareView.vue`、`EvalAnnotatorView.vue` 及对应路由（`/notes`、`/summaries`、`/summaries/:id/messages`、`/tools`、`/admin/replay-compare/:id`、`/admin/eval`）删除；后端 `/api/notes`、`/api/summaries`、`/api/tools`、`/api/admin/message-traces` 与 replay/eval admin 路由下线。前述页面/接口不再属于当前前端架构；`note` 工具（检索/作废）、`get_summary`、事件页、监控/成本/审计等管理端不受影响。

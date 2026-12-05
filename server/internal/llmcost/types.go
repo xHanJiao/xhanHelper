@@ -26,7 +26,6 @@ const (
 	SubSubAgentRun = "sub_agent_run" // 子 agent（task 工具）内部循环
 
 	// post_chat
-	SubMemoryExtract    = "memory_extract"
 	SubEventAssemble    = "event_assemble"
 	SubProfileExtract   = "profile_extract"
 	SubProfileColdStart = "profile_cold_start"
@@ -47,7 +46,6 @@ const (
 
 	// admin
 	SubAgentSummary = "agent_summary"
-	SubReplay       = "replay"
 	SubEvalPreLabel = "eval_prelabel"
 )
 

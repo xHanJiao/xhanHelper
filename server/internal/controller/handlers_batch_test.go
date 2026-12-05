@@ -103,53 +103,6 @@ func TestCostHandler_All(t *testing.T) {
 	}
 }
 
-func TestSummaryHandler(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	db := newCtrlTestDB(t, &model.ConversationSummary{}, &model.Message{})
-	summaryRepo := service.NewConversationSummaryRepo(db)
-	msgRepo := service.NewMessageRepo(db)
-	h := NewSummaryHandler(summaryRepo, msgRepo)
-	base := time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)
-	for i, m := range []model.Message{
-		{ID: "m1", UserID: "u1", ConversationID: "c1", Role: "user", Content: "a", Status: model.MsgStatusNormal, CreatedAt: base},
-		{ID: "m2", UserID: "u1", ConversationID: "c1", Role: "tool", Content: "t", Status: model.MsgStatusNormal, CreatedAt: base.Add(time.Minute)},
-		{ID: "m3", UserID: "u1", ConversationID: "c1", Role: "assistant", Content: "b", Status: model.MsgStatusNormal, CreatedAt: base.Add(2 * time.Minute)},
-	} {
-		if err := db.Create(&m).Error; err != nil {
-			t.Fatalf("seed msg %d: %v", i, err)
-		}
-	}
-	for _, s := range []model.ConversationSummary{
-		{ID: "s1", ConversationID: "c1", UserID: "u1", SummaryText: "Go 摘要", Topics: "Go", CoverFromMsgID: "m1", CoverToMsgID: "m3", Status: "active", CreatedAt: base},
-		{ID: "s2", ConversationID: "c2", UserID: "u1", SummaryText: "无区间", Status: "active", CreatedAt: base.Add(time.Hour)},
-	} {
-		if err := db.Create(&s).Error; err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	c, w := newCtrlContext(http.MethodGet, "/api/summaries?keyword=Go", "", nil)
-	h.ListSummaries(c)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"total":1`) {
-		t.Fatalf("ListSummaries = %d %s", w.Code, w.Body.String())
-	}
-	c, w = newCtrlContext(http.MethodGet, "/api/summaries/s1/messages", "", gin.Params{{Key: "id", Value: "s1"}})
-	h.GetSummaryMessages(c)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "m3") || strings.Contains(w.Body.String(), `"m2"`) {
-		t.Fatalf("GetSummaryMessages = %d %s", w.Code, w.Body.String())
-	}
-	c, w = newCtrlContext(http.MethodGet, "/api/summaries/s2/messages", "", gin.Params{{Key: "id", Value: "s2"}})
-	h.GetSummaryMessages(c)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"messages":[]`) {
-		t.Fatalf("无区间摘要 = %d %s", w.Code, w.Body.String())
-	}
-	c, w = newCtrlContext(http.MethodGet, "/api/summaries/nope/messages", "", gin.Params{{Key: "id", Value: "nope"}})
-	h.GetSummaryMessages(c)
-	if w.Code != http.StatusNotFound {
-		t.Fatalf("摘要不存在 = %d", w.Code)
-	}
-}
-
 func TestMessageShareHandler(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	db := newCtrlTestDB(t, &model.Message{}, &model.MessageShare{}, &model.Conversation{})
@@ -270,44 +223,6 @@ func TestDocumentShareHandler(t *testing.T) {
 	}
 }
 
-func TestNoteHandler(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	db := newCtrlTestDB(t, &model.Note{}, &model.Embedding{}, &model.EmbeddingChunk{}, &model.ContentVersion{})
-	repo := service.NewNoteRepo(db)
-	purger := service.NewEntityPurger(service.NewEmbeddingRepo(db), service.NewEmbeddingChunkRepo(db), service.NewVersionRepo(db), noopVectorDeleter{})
-	h := NewNoteHandler(repo, purger)
-	ctx := context.Background()
-	for _, n := range []model.Note{
-		{ID: "n1", UserID: "u1", Topic: "Go", Content: "泛型", Status: model.NoteStatusNormal},
-		{ID: "n2", UserID: "u1", Topic: "Python", Content: "异步", Status: model.NoteStatusNormal},
-	} {
-		if err := repo.Create(ctx, &n); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	c, w := newCtrlContext(http.MethodGet, "/api/notes?topic=Go", "", nil)
-	h.ListNotes(c)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"total":1`) {
-		t.Fatalf("ListNotes = %d %s", w.Code, w.Body.String())
-	}
-	c, w = newCtrlContext(http.MethodPost, "/api/notes/batch", `{"ids":["n1","n2"]}`, nil)
-	h.BatchGetNotes(c)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "泛型") {
-		t.Fatalf("BatchGetNotes = %d %s", w.Code, w.Body.String())
-	}
-	c, w = newCtrlContext(http.MethodPost, "/api/notes/batch", `{}`, nil)
-	h.BatchGetNotes(c)
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("空 batch = %d", w.Code)
-	}
-	c, w = newCtrlContext(http.MethodDelete, "/api/notes/n1", "", gin.Params{{Key: "id", Value: "n1"}})
-	h.DeleteNote(c)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"deleted":true`) {
-		t.Fatalf("DeleteNote = %d %s", w.Code, w.Body.String())
-	}
-}
-
 func TestLLMIOAndTraceHandlers(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	db := newCtrlTestDB(t, &model.LLMCallIO{}, &model.Message{})
@@ -332,15 +247,4 @@ func TestLLMIOAndTraceHandlers(t *testing.T) {
 		t.Fatalf("LLMIO Get 不存在 = %d", w.Code)
 	}
 
-	msgRepo := service.NewMessageRepo(db)
-	extra := `{"providers":[{"name":"x"}]}`
-	if err := db.Create(&model.Message{ID: "m1", UserID: "u1", ConversationID: "c1", Role: "assistant", Content: "a", Extra: &extra, Status: model.MsgStatusNormal}).Error; err != nil {
-		t.Fatal(err)
-	}
-	trace := NewMessageTraceHandler(msgRepo)
-	c, w = newCtrlContext(http.MethodGet, "/api/admin/message-traces", "", nil)
-	trace.ListMessageTraces(c)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"total":1`) {
-		t.Fatalf("ListMessageTraces = %d %s", w.Code, w.Body.String())
-	}
 }

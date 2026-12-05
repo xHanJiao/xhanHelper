@@ -5,7 +5,6 @@ import (
 	"sync/atomic"
 
 	"xhan-helper/internal/agent"
-	"xhan-helper/internal/agent/replay"
 	"xhan-helper/internal/service"
 	"xhan-helper/internal/tool"
 )
@@ -13,7 +12,6 @@ import (
 // ToolsBundle 工具层初始化的产物
 type ToolsBundle struct {
 	Registry            *tool.Registry
-	MemExtractor        *agent.MemoryExtractor
 	ConceptEmbedService *agent.ConceptEmbedService
 	EntityPurger        *service.EntityPurger
 	RecordMemoryTool    *tool.RecordMemoryTool
@@ -23,7 +21,6 @@ type ToolsBundle struct {
 type AgentBundle struct {
 	Orch         *agent.Orchestrator
 	CronRunner   *agent.CronRunner
-	ReplayRunner *replay.Runner
 	ClientBridge *agent.ClientToolBridge
 	Destroyer    *agent.EphemeralDestroyer
 	BGCtx        context.Context

@@ -87,7 +87,6 @@ func TestInitRepos(t *testing.T) {
 		"NoteRepo":     repos.Note != nil,
 		"AgentRepo":    repos.Agent != nil,
 		"PromptRepo":   repos.Prompt != nil,
-		"ToolRepo":     repos.Tool != nil,
 		"Embedding":    repos.Embedding != nil,
 		"Chunk":        repos.Chunk != nil,
 		"ConceptEmbed": repos.ConceptEmbed != nil,

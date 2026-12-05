@@ -1,5 +1,7 @@
 # PostChatWorkerGroup — 对话后处理统一管线
 
+> 2026-12-05 更新：`MemoryWorker` / `MemoryExtractor` 已删除（全环境只留主循环 inline `record_memory`），`MemoryPhaseDone` 握手一并移除；当前注册的 worker 为 `SummaryWorker` → `EventWorker` → `ProfileWorker`。下方历史段落中的 MemoryWorker/StateWorker 仅作背景。
+
 ## 背景
 
 重构前，对话结束后有两套独立的定时任务驱动后处理：
@@ -105,7 +107,7 @@ type PostChatWorker interface {
 |------|------|
 | `agent/post_chat_group.go` | 新建：SessionSnapshot + PostChatWorker + PostChatWorkerGroup |
 | `agent/summary_worker.go` | 改：实现 PostChatWorker，去掉消息拉取/ProcessSessionEnd |
-| `agent/memory_worker.go` | 新建：包装 MemoryExtractor |
+| `agent/memory_worker.go` | 新建：包装 MemoryExtractor（2026-12-05 已删除） |
 | `agent/state_worker.go` | 新建：包装 StateUpdater |
 | `agent/extractor.go` | 改：删游标/手动API/ExtractFromPrompt |
 | `agent/cron_runner.go` | 改：统一 session_end 任务 |

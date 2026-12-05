@@ -160,10 +160,8 @@ func InitRouter(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 	}
 	authMW := middleware.Auth(repos.User, localAuth)
 	billHandler := controller.NewBillHandler(repos.Bill)
-	noteHandler := controller.NewNoteHandler(repos.Note, tools.EntityPurger)
 	memHandler := controller.NewMemoryHandler(repos.Mem, tools.EntityPurger)
 	agentHandler := controller.NewAgentHandler(repos.Agent, llmClients.BgFlash)
-	toolHandler := controller.NewToolHandler(repos.Tool)
 	promptHandler := controller.NewPromptHandler(repos.Prompt)
 	docHandler := controller.NewDocumentHandler(repos.Document)
 	annotationReplier := agent.NewAnnotationReplier(&agent.AnnotationReplierConfig{
@@ -179,13 +177,10 @@ func InitRouter(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 	annotationHandler := controller.NewAnnotationHandler(repos.DocumentAnnotation, repos.Document, repos.DocumentAnnotationReply, annotationReplier)
 	documentShareHandler := controller.NewDocumentShareHandler(repos.DocumentShare)
 	messageShareHandler := controller.NewMessageShareHandler(repos.MessageShare, repos.Conversation)
-	summaryHandler := controller.NewSummaryHandler(repos.ConversationSummary, repos.Message)
 	profileHandler := controller.NewProfileHandler(repos.UserProfileFact)
 	reminderHandler := controller.NewReminderHandler(repos.Reminder, repos.Conversation, repos.Message)
 	eventHandler := controller.NewEventHandler(repos.Event, repos.Mem)
-	messageTraceHandler := controller.NewMessageTraceHandler(repos.Message)
 	messageDebugHandler := controller.NewMessageDebugHandler(repos.Message, repos.Mem, repos.Note)
-	replayHandler := controller.NewReplayHandler(repos.Message, agents.ReplayRunner, infra.Embedder)
 	imageHandler := controller.NewImageHandler(infra.ImageStore, repos.ImageRef)
 	artifactHandler := controller.NewArtifactHandler(repos.Artifact, infra.ImageStore, repos.ImageRef)
 	voiceHandler := controller.NewVoiceHandler(&cfg.Voice)
@@ -201,16 +196,13 @@ func InitRouter(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 		ImageRepo:            infra.ImageStore.Repo(),
 		AgentRepo:            repos.Agent,
 		BillHandler:          billHandler,
-		NoteHandler:          noteHandler,
 		MemHandler:           memHandler,
 		AgentHandler:         agentHandler,
-		ToolHandler:          toolHandler,
 		PromptHandler:        promptHandler,
 		DocumentHandler:      docHandler,
 		AnnotationHandler:    annotationHandler,
 		DocumentShareHandler: documentShareHandler,
 		MessageShareHandler:  messageShareHandler,
-		SummaryHandler:       summaryHandler,
 		ProfileHandler:       profileHandler,
 		ReminderHandler:      reminderHandler,
 		EventHandler:         eventHandler,
@@ -237,23 +229,10 @@ func InitRouter(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 	controller.RegisterAdminExtraRoutes(&controller.AdminExtraRoutesConfig{
 		R:                   router,
 		UserRepo:            repos.User,
-		MessageTraceHandler: messageTraceHandler,
 		MessageDebugHandler: messageDebugHandler,
-		ReplayHandler:       replayHandler,
-		EnableReplay:        true, // admin 路由已有 AdminMiddleware 保护，生产环境开放
 		CronRunner:          agents.CronRunner,
 		AuthMiddleware:      authMW,
 		AdminMiddleware:     monitor.AdminOnly(cfg.Server.AdminUsers),
-	})
-
-	evalAdminHandler := controller.NewEvalAdminHandler("data/eval", llmClients.Flash, infra.Embedder)
-	evalRunHandler := controller.NewEvalRunHandler("data/eval")
-	controller.RegisterEvalRoutes(controller.EvalRoutesConfig{
-		R:               router,
-		AuthMiddleware:  authMW,
-		AdminMiddleware: monitor.AdminOnly(cfg.Server.AdminUsers),
-		Handler:         evalAdminHandler,
-		RunHandler:      evalRunHandler,
 	})
 
 	controller.RegisterCostRoutes(controller.CostRoutesConfig{

@@ -21,7 +21,7 @@
 xhanHelper/
 ├── AGENTS.md
 ├── server/                             # Go 后端
-│   ├── cmd/                            # xhan-helper（主服务）+ 维护/一次性脚本（entity-gc、profile-rebuild、event-bootstrap 等，见各自 -h）
+│   ├── cmd/                            # xhan-helper（主服务）+ 维护/一次性脚本（entity-gc、profile-rebuild 等，见各自 -h）
 │   ├── conf/                           # config.yaml（base）+ config.{dev,local,local.dev,prod,test}.yaml
 │   ├── scripts/                        # api-test.sh、client-tool-e2e.sh、control/dump 脚本
 │   ├── Makefile
@@ -29,14 +29,13 @@ xhanHelper/
 │       ├── config/      # YAML 加载 + APP_ENV 覆盖合并 + ${VAR} 展开 + 校验
 │       ├── model/       # GORM 结构体 + 常量（只放结构体，不写 DB 操作）
 │       ├── service/     # DB Repo 层（每个模型一个 *_repo.go）
-│       ├── controller/  # Gin handler + 路由（router.go 为主，另有 admin_extra/eval/cost/llm_io/subagent 分组注册器）
+│       ├── controller/  # Gin handler + 路由（router.go 为主，另有 admin_extra/cost/llm_io/subagent 分组注册器）
 │       ├── middleware/   # Bearer 认证 + 请求日志
 │       ├── agent/       # 核心：orchestrator、两套 ReAct 循环、后台 worker、检索源、prompt 构建
 │       │   ├── pipeline/       # 预处理管线（短输入检测）
 │       │   ├── promptbuilder/  # System Prompt 分层构建
 │       │   ├── ctxflow/        # 上下文检索 + XML 格式化
-│       │   ├── retrieval/      # ContextSource 实现（memory/note/history/summary/event…）
-│       │   └── replay/         # 对话重放对比（admin 调试）
+│       │   └── retrieval/      # ContextSource 实现（memory/note/history/summary/event…）
 │       ├── llm/         # LLM 抽象层（deepseek/ark/doubao/claude + embedding + files 图床）
 │       ├── llmcost/     # 成本中心：UsageRecorder + CostTracker 装饰器 + I/O 审计
 │       ├── tool/        # 工具接口 + Registry + 内置工具
@@ -99,7 +98,7 @@ POST /api/chat
 - 用户层：`UserMemory`、`UserProfile`、`UserProfileFact`、`ProfileRewriteState`、`UserPrompt`、`ImageAsset`
 - 事件：`Event`（event-threads；与活动埋点 `events.db` 是两套）
 - 向量：`Embedding`、`EmbeddingChunk`、`ConceptEmbedding`
-- 基建：`ToolRegistry`、`SearchUsage`、`LlmCostDetail`、`LlmModelPrice`、`LLMCallIO`、`DelayedTask`、`ScheduledTask`（P4 占位，无消费者）
+- 基建：`SearchUsage`、`LlmCostDetail`、`LlmModelPrice`、`LLMCallIO`、`DelayedTask`
 
 ## LLM 调用
 
@@ -164,10 +163,11 @@ type Tool interface {
 | worker | 产物 |
 |--------|------|
 | `summary_worker.go` | `ConversationSummary` 增量合并 + embedding + chunk |
-| `memory_worker.go` / `extractor.go` | 记忆抽取 + 向量去重（`server.memory_dupe_threshold`，默认 0.85）；`server.memory_auto_extract: false` 时整个 worker 跳过，只留主循环 inline `record_memory`（复用同一 `record_loop`） |
-| `event_worker.go` / `event_assembler.go` | 等记忆写完，把本 session 新增/变更的记忆归到 `Event` |
+| `event_worker.go` / `event_assembler.go` | 把本 session 新增/变更的记忆归到 `Event` |
 | `profile_worker.go` | `UserProfileFact`（冷启动 / 增量 / 迁移，配额校验重试） |
 | `ephemeral_destroyer.go` | 无痕会话销毁（Stage A + cron Stage B） |
+
+post_chat 记忆抽取已于 2026-12-05 删除；记忆只由主循环 inline `record_memory` 写入。
 
 另外：`profile_consolidate.go` 每周整合画像；`image_indexer.go` / `image_describer.go` 处理上传图片；`annotation_reply.go` 用 MiniReAct 回批注。`CronRunner` 还负责归档、图片清理、向量逐出、活动埋点 90 天清理和回收站清理。
 
@@ -223,13 +223,13 @@ python3 scripts/dev-stats.py --selftest                      # 解析器自检
 | 文档 / 批注 / 图片 / 提醒 | `document.go` `annotation.go` `image.go` `reminders.go` | 文档 CRUD/tags/trash/share；划线批注/回复/重定位；图片上传/读取；提醒 ack/cancel |
 | 产物 / 语音 / 本地备份 | `artifact.go` `voice.go` `local_backup.go` | HTML 产物（灵阅）列表/读取/分享；语音 config/asr/tts；`/api/local/backup`（仅 local） |
 | 公开（无认证） | `router.go` | `/api/share/:token`、`/api/share/messages/:token`、`/api/share/artifacts/:token`、`/images/:file`（仅 public） |
-| Admin | `admin_extra_routes.go` `eval_routes.go` `cost.go` `llm_io_admin.go` `subagent_admin.go` | health、users、message debug、resource-lookup、replay、message-traces、`eval/*`、`cost/*`、`llm-io`、`subagents` |
+| Admin | `admin_extra_routes.go` `cost.go` `llm_io_admin.go` `subagent_admin.go` | health、users、message debug、resource-lookup、`cost/*`、`llm-io`、`subagents` |
 
 ## 分支约定
 
 **唯一长期主干 `main`**，本地版与云端同处一条主干：
 
-- 本地版（Mac + SQLite，双击 app 启动）与云端（阿里云 + MySQL，前端由 nginx 独立托管）由 `APP_ENV` + `conf/` 区分，**同一条 `main` 同时服务两种形态**；云端靠 `config.prod.yaml` 覆盖（如 `registration_enabled: false`、`memory_auto_extract: false`；`activity` / `voice` 在云端是开启的），本地版由 Go 内嵌托管前端。本地部署见 `docs/design/local-sqlite/`。
+- 本地版（Mac + SQLite，双击 app 启动）与云端（阿里云 + MySQL，前端由 nginx 独立托管）由 `APP_ENV` + `conf/` 区分，**同一条 `main` 同时服务两种形态**；云端靠 `config.prod.yaml` 覆盖（如 `registration_enabled: false`；`activity` / `voice` 在云端是开启的），本地版由 Go 内嵌托管前端。本地部署见 `docs/design/local-sqlite/`。
 - **`local-main` 已取消**（历史分支归档为 tag `archive/local-main`）。
 - 功能分支从 `main` 切，命名 `feat/*` / `fix/*` / `refactor/*`（不再用 `local/` 前缀）；完成后并回 `main`。
 
@@ -356,7 +356,7 @@ python3 scripts/dev-stats.py --selftest                      # 解析器自检
 ## 客户端（client/）约定
 
 - **agent 不直接执行 `xcodebuild`**（避免与 Xcode 并发构建争 build database 锁），编译与运行验证由用户在 Xcode 完成。**例外**：UI 测试实例统一走 `client/xHelper/scripts/uitest/build_instance.sh`（自带 build 锁串行 + 独立 DerivedData/偏好域），不要手搓 xcodebuild 命令
-- **UI 改动验收**：`client/xHelper/scripts/uitest/run_uitest.sh --ship`（从当前 worktree 自起独立后端——SQLite 测试库，不写 dev MySQL；主 `make dev` 可同时跑；后端/测试用户准备失败 exit 3 = UI 未验，不算通过）。测试实例连自起后端 + 独立测试用户，跑 12 浏览器 + 6 原生 + 4 深度 + 24 契约 + 5 面板 + 聊天/文档 2 条真实旅程 = 53 条；需求收尾用 `--regress` 再加 8 条 API 工具旅程 + 1 条清单完整性 = 62 条。报告在 `.opencode/html/uitest-p0b/<时间戳>/report.html`，细节见 `client/xHelper/scripts/uitest/README.md`
+- **UI 改动验收**：`client/xHelper/scripts/uitest/run_uitest.sh --ship`（从当前 worktree 自起独立后端——SQLite 测试库，不写 dev MySQL；主 `make dev` 可同时跑；后端/测试用户准备失败 exit 3 = UI 未验，不算通过）。测试实例连自起后端 + 独立测试用户，跑 12 浏览器 + 6 原生 + 4 深度 + 22 契约 + 5 面板 + 3 条真实旅程 = 52 条；需求收尾用 `--regress` 再加 8 条 API 工具旅程 + 1 条清单完整性 = 61 条。报告在 `.opencode/html/uitest-p0b/<时间戳>/report.html`，细节见 `client/xHelper/scripts/uitest/README.md`
 - 可用 `xcrun swiftc -typecheck` 自检，一个目标一批，**必须带项目真实设置**（`-default-isolation MainActor`、macOS 26.3 / iOS 26.0），漏了会假绿：
   ```bash
   cd client/xHelper/xHelper/Shared

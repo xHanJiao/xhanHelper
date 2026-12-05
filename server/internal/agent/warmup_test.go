@@ -102,8 +102,8 @@ func TestWarmupImageEmbeddingsLoadsPrunesAndBackfills(t *testing.T) {
 	}
 }
 
-// WarmupAll：chunk 分页加载、disabled parent 跳过、坏向量跳过；tool 向量单独加载。
-func TestWarmupAll_ChunkAndToolVectors(t *testing.T) {
+// WarmupAll：chunk 分页加载、disabled parent 跳过、坏向量跳过。
+func TestWarmupAll_ChunkVectors(t *testing.T) {
 	ctx := context.Background()
 	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "warmup.db")), &gorm.Config{})
 	if err != nil {
@@ -130,8 +130,6 @@ func TestWarmupAll_ChunkAndToolVectors(t *testing.T) {
 			EntityID: model.ChunkVectorKey("memory", "m1", 0), UserID: "u1", Embedding: &vec},
 		model.Embedding{ID: "chunk:nil/0", EntityType: model.EntityTypeChunk, EntityID: "chunk:nil/0", UserID: "u1"},
 		model.Embedding{ID: "chunk:note:bad/0", EntityType: model.EntityTypeChunk, EntityID: "chunk:note:bad/0", UserID: "u1", Embedding: &bad},
-		model.Embedding{ID: "tool-valid", EntityType: model.EntityTypeTool, EntityID: "tool-valid", UserID: "u1", Embedding: &vec},
-		model.Embedding{ID: "tool-invalid", EntityType: model.EntityTypeTool, EntityID: "tool-invalid", UserID: "u1", Embedding: &bad},
 	)
 	if err := db.CreateInBatches(&rows, 100).Error; err != nil {
 		t.Fatalf("seed embeddings: %v", err)
@@ -140,7 +138,7 @@ func TestWarmupAll_ChunkAndToolVectors(t *testing.T) {
 	store := NewVectorStore()
 	WarmupAll(ctx, NewVectorSearchAdapter(store), service.NewEmbeddingRepo(db), []string{"memory"})
 
-	if store.Size() != 202 { // 201 chunk + 1 tool
+	if store.Size() != 201 { // 201 chunk
 		t.Fatalf("unexpected store size: %d", store.Size())
 	}
 	if _, ok := store.GetVector(model.ChunkVectorKey("memory", "m1", 0)); ok {
@@ -148,9 +146,6 @@ func TestWarmupAll_ChunkAndToolVectors(t *testing.T) {
 	}
 	if _, ok := store.GetVector("chunk:note:bad/0"); ok {
 		t.Fatal("bad embedding must be skipped")
-	}
-	if v, ok := store.GetVector(model.VectorPrefixTool + "tool-valid"); !ok || len(v) != 2 {
-		t.Fatalf("tool vector missing: %v %v", v, ok)
 	}
 }
 

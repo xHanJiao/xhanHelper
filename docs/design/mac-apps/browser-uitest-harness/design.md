@@ -180,7 +180,8 @@ no-op **7s**；改 1 个 Swift 文件 **21–26s**；改 `.mm` **12s**；后端�
 ### 4.2 实例隔离：一个 worktree = 一个实例
 
 - **bundle id**：Debug 改为 `xhanx.cn.xHelperMac.dev$(XHAN_BUNDLE_SUFFIX)`，后缀来自 gitignored
-  `Local.xcconfig`（`#include?` 可选 override）；Release 不变。偏好/窗口 frame/LaunchServices 天然隔离。
+  `Local.xcconfig`（`#include?` 可选 override）；`build_instance.sh` 临时写该 override，退出时还原
+  （含失败 / Ctrl-C），避免后续 Xcode Debug 构建误用测试实例；Release 不变。偏好/窗口 frame/LaunchServices 天然隔离。
 - **运行期 slug**：`#if DEBUG` 下从 bundle id 后缀取，`--test-instance <slug>` 可覆盖；Release 忽略。
 - **数据根**：`xhanHelper-dev-<slug>`，端口 `18924 + hash(slug) % 50`（占用则 +1 重试），
   CEF cache 在 `<dataRoot>/CEF`，CDP 端口同法派生。

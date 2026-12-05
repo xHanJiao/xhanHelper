@@ -344,6 +344,14 @@ App 只需要遵守很小的 adapter 契约，不需要实现点击/截图/AX �
   headless 策略拒绝）；地址栏导航走「粘贴 + 回车」，AX set-value 不会更新 SwiftUI 绑定。
   实测 `--ship` 24 passed（12 浏览器 + 6 原生 + 4 深度 + 2 旅程）。影响文件：
   `BrowserTabView.swift`、`tests/test_deep_probe.py`、`README.md`、本文件。
+- 2026-12-05（生图基线）：`--ship` 补第 3 条真实旅程 `test_journey_03_image_gen_card`；自起后端
+  同时拉本地假方舟（`fake_ark.py`，按请求尺寸返回 PNG），通过测试实例 env
+  `XHAN_IMAGE_GEN_ENABLED/BASE_URL/API_KEY` 注入，不调用真实 Ark。断言 Swift 卡片 identifier /
+  标题、消息 `image_cards`、`tool_calls_json` 含 `image_gen__generate_image`、私有原图
+  带 token 200 / 裸链 401。`--ship` 54 条、`--regress` 63 条；`--dev-server` 复用 `make dev`
+  时该用例 skip。影响文件：`fake_ark.py`、`run_uitest.sh`、`tests/test_journeys.py`、
+  `baseline/suite.json`、`baseline/coverage.md`、`ImageRefCard.swift`、
+  `server/internal/config/config.go` + `config_test.go`、`README.md`、本文件。
 
 ## 8. P1：验收门 + 真实功能旅程（2026-12-03）
 

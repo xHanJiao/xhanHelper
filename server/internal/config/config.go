@@ -815,7 +815,8 @@ func resolveEnvVars(cfg *Config) {
 
 // applyTestInstanceEnvOverrides 让 UI 测试在任意 worktree 起独立后端：
 // 端口错开主 dev 服务器、关闭后台任务（门只验前台链路，别让 cron 抢资源/写状态）。
-// 只在非 prod 生效；prod 误设这两个变量时不允许改端口/关后台任务。
+// 生图三项指向测试自起的本地假方舟，避免回归门打真实 Ark 产生费用。
+// 只在非 prod 生效；prod 误设这些变量时不允许改端口/关后台任务/换生图后端。
 func applyTestInstanceEnvOverrides(cfg *Config) {
 	env := os.Getenv("APP_ENV")
 	if env == "" {
@@ -839,6 +840,20 @@ func applyTestInstanceEnvOverrides(cfg *Config) {
 		} else {
 			cfg.Server.DisableBackgroundTasks = &b
 		}
+	}
+	if v := os.Getenv("XHAN_IMAGE_GEN_ENABLED"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			log.Printf("[config] XHAN_IMAGE_GEN_ENABLED 解析失败（%q），沿用默认：%v", v, cfg.ImageGen.IsEnabled())
+		} else {
+			cfg.ImageGen.Enabled = &b
+		}
+	}
+	if v := os.Getenv("XHAN_IMAGE_GEN_BASE_URL"); v != "" {
+		cfg.ImageGen.BaseURL = v
+	}
+	if v := os.Getenv("XHAN_IMAGE_GEN_API_KEY"); v != "" {
+		cfg.ImageGen.APIKey = v
 	}
 }
 

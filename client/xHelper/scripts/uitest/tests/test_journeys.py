@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import time
+import urllib.error
 import urllib.request
 import uuid
 
@@ -27,6 +28,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 TURN_TIMEOUT = 150
+FAKE_IMAGE_GEN = os.environ.get("XHAN_UITEST_FAKE_IMAGE_GEN") == "1"
 
 
 @pytest.fixture(autouse=True)
@@ -67,6 +69,23 @@ def _wait_message(auth: dict, needle: str, role: str, timeout: float = TURN_TIME
                     return conv, msg
         time.sleep(1)
     pytest.fail(f"{role} 消息里等不到 {needle!r}（{timeout}s，最后：{last}）")
+
+
+def _wait_image_card(auth: dict, timeout: float = TURN_TIMEOUT):
+    """轮询会话消息，等第一条带 image_cards 的 assistant 消息；返回 (conv, msg, cards)。"""
+    deadline = time.time() + timeout
+    last = "还没有会话"
+    while time.time() < deadline:
+        convs = _conversations(auth)
+        last = f"会话数 {len(convs)}"
+        for conv in convs:
+            msgs = _api(auth, "GET", f"/api/conversations/{conv['id']}/messages") or []
+            for msg in reversed(msgs):
+                cards = msg.get("image_cards") or []
+                if msg.get("role") == "assistant" and cards:
+                    return conv, msg, cards
+        time.sleep(1)
+    pytest.fail(f"等不到 image_cards（{timeout}s，最后：{last}）")
 
 
 def _wait_document(auth: dict, title: str, timeout: float = TURN_TIMEOUT) -> dict:
@@ -153,3 +172,43 @@ def test_journey_02_document_create_and_open(native, bridge, auth):
     native.wait_native(f"browser.tab.document:{doc['id']}", timeout=30)
     _wait_sidebar_active(bridge, f"document:{doc['id']}")
     native.wait_text(body, timeout=30)
+
+
+@pytest.mark.skipif(
+    not FAKE_IMAGE_GEN,
+    reason="生图旅程只在自起后端（假方舟）时跑；--dev-server 复用 make dev 会打真实 Ark，跳过",
+)
+def test_journey_03_image_gen_card(native, bridge, auth):
+    """生图：UI → image_gen 工具 → 假方舟出图 → 卡片渲染 + 消息落库 + 私有原图鉴权。"""
+    _send(
+        native,
+        "用 image_gen 工具生成一张图：一只橘猫坐在窗台上看夕阳，"
+        "比例 4:3，分辨率 1K；直接生成，不要再问我。",
+    )
+
+    # 卡片先以「正在生成图片…」占位出现；identifier 证明 Swift 卡片真的渲染了。
+    native.wait_native("chat.image-card", timeout=TURN_TIMEOUT)
+
+    conv, msg, cards = _wait_image_card(auth)
+    card = cards[0]
+    assert card.get("available") is True, f"图片未标记可用：{card}"
+    assert card.get("ratio") == "4:3", f"比例不对：{card}"
+    assert card.get("resolution") == "1K", f"分辨率不对：{card}"
+    assert (card.get("width"), card.get("height")) == (1152, 864), f"尺寸不对：{card}"
+
+    raw = msg.get("tool_calls_json") or ""
+    assert "image_gen__generate_image" in raw, f"没有调用生图工具：{raw[:400]}"
+    assert conv["id"], "会话 id 为空"
+
+    # 私有原图：带 token 能下，裸链 401（与公开图床分开）。
+    url = SERVER + card["url"]
+    request = urllib.request.Request(url, headers={"Authorization": f"Bearer {auth['token']}"})
+    with urllib.request.urlopen(request, timeout=30) as response:
+        assert response.status == 200
+        assert (response.headers.get("Content-Type") or "").startswith("image/")
+    with pytest.raises(urllib.error.HTTPError) as exc:
+        urllib.request.urlopen(url, timeout=30)
+    assert exc.value.code == 401, f"私有原图未鉴权，HTTP {exc.value.code}"
+
+    # UI 最终态：卡片标题（SwiftUI 把它并进卡片按钮）从生成中翻到已生成。
+    native.wait_text("图片已生成", timeout=60, role="button")

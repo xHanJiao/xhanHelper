@@ -339,3 +339,38 @@ func TestApplyTestInstanceEnvOverrides(t *testing.T) {
 		t.Errorf("prod must ignore test env overrides, got port=%d disabled=%v", cfg.Server.Port, cfg.Server.BackgroundTasksDisabled())
 	}
 }
+
+// UI 生图旅程：测试实例把 image_gen 指向本地假方舟；非法布尔值保留原值，prod 不生效。
+func TestApplyTestInstanceEnvOverridesImageGen(t *testing.T) {
+	t.Setenv("APP_ENV", "test")
+	t.Setenv("XHAN_IMAGE_GEN_ENABLED", "true")
+	t.Setenv("XHAN_IMAGE_GEN_BASE_URL", "http://127.0.0.1:19001")
+	t.Setenv("XHAN_IMAGE_GEN_API_KEY", "uitest-fake-key")
+
+	cfg := Config{}
+	applyTestInstanceEnvOverrides(&cfg)
+	if !cfg.ImageGen.IsEnabled() {
+		t.Error("image_gen enabled env must win")
+	}
+	if cfg.ImageGen.BaseURL != "http://127.0.0.1:19001" || cfg.ImageGen.APIKey != "uitest-fake-key" {
+		t.Errorf("image_gen env override = %+v", cfg.ImageGen)
+	}
+
+	// 非法布尔值只记日志，保留原值（显式 false）。
+	t.Setenv("XHAN_IMAGE_GEN_ENABLED", "maybe")
+	off := false
+	cfg = Config{ImageGen: ImageGenConfig{Enabled: &off}}
+	applyTestInstanceEnvOverrides(&cfg)
+	if cfg.ImageGen.IsEnabled() {
+		t.Error("invalid bool must keep explicit false")
+	}
+
+	// prod 不改生图后端，避免误设环境变量让线上打测试地址。
+	t.Setenv("APP_ENV", "prod")
+	t.Setenv("XHAN_IMAGE_GEN_ENABLED", "true")
+	cfg = Config{}
+	applyTestInstanceEnvOverrides(&cfg)
+	if cfg.ImageGen.IsEnabled() || cfg.ImageGen.BaseURL != "" || cfg.ImageGen.APIKey != "" {
+		t.Errorf("prod must ignore image_gen env, got %+v", cfg.ImageGen)
+	}
+}

@@ -399,3 +399,4 @@ Swift（新增 / 修改）：
 ## 十四、后续变更
 
 - 2026-12-05：比例收口为方舟官方 5 种（`1:1` / `4:3` / `3:4` / `16:9` / `9:16`），移除不在官方推荐表里的 `4:5`；默认从 `4:5` 改为 `4:3`（横图）。依据方舟《图片生成 API》推荐尺寸表；`3:2` / `2:3` / `21:9` 本期不暴露。影响 `server/internal/imagegen/{provider,ark}.go`、`server/internal/tool/image_gen.go`、对应测试、本设计与 mockup。
+- 2026-12-05：UI 回归基线补 `test_journey_03_image_gen_card`（`--ship` 默认跑）。测试后端用本地假方舟（`client/xHelper/scripts/uitest/fake_ark.py`）按请求尺寸返回 PNG，不产生真实费用；断言 Swift 卡片、消息 `image_cards`、私有原图 200/401。影响 `ImageRefCard.swift`、`server/internal/config/config.go` + 测试、uitest harness、本设计。

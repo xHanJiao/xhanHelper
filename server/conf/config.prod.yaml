@@ -15,6 +15,8 @@ db:
 llm:
   debug_persist_json: true        # 持久化完整 LLM 请求 JSON 到 DB（异步限频写入，retention_days 走 config.yaml 默认 3 天）
 
+image_gen:
+  enabled: true                   # 云端显式打开；key 为空时回退 embedding.api_key
 
 activity:
   enabled: true

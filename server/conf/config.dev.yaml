@@ -33,6 +33,9 @@ embedding:
   base_url: https://ark.cn-beijing.volces.com
   model: doubao-embedding-vision-251215
 
+image_gen:
+  enabled: true # dev 打开；key 复用 embedding.api_key
+
 chat:
   session_gap_minutes: 30      # session 间隔阈值（分钟）
 

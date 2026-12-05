@@ -26,6 +26,10 @@ func (m *recordingMsgRepo) SetArtifactsJSON(ctx context.Context, msgID, artifact
 	return nil
 }
 
+func (m *recordingMsgRepo) SetImageCardsJSON(ctx context.Context, msgID, cardsJSON string) error {
+	return nil
+}
+
 // nativeToolCallResponse 生成原生 function calling 的工具调用响应（done 事件携带 ToolCalls）。
 // 工具名指向不存在的工具，执行后返回错误结果但不会 panic，保证循环持续不收敛。
 func nativeToolCallResponse() mockLLMResponse {

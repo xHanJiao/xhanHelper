@@ -218,7 +218,8 @@ func requireConversationOwner(c *gin.Context, convRepo *service.ConversationRepo
 }
 
 func getMessages(convRepo *service.ConversationRepo,
-	msgRepo *service.MessageRepo, artifactRepo *service.ArtifactRepo) gin.HandlerFunc {
+	msgRepo *service.MessageRepo, artifactRepo *service.ArtifactRepo,
+	imageRepo *service.ImageAssetRepo) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		convID := c.Param("id")
 		if _, ok := requireConversationOwner(c, convRepo, convID); !ok {
@@ -232,6 +233,7 @@ func getMessages(convRepo *service.ConversationRepo,
 		}
 		msgs = cleanMessages(msgs)
 		attachArtifacts(c.Request.Context(), artifactRepo, msgs)
+		attachImageCards(c.Request.Context(), imageRepo, msgs)
 		view.JSONOK(c, msgs)
 	}
 }
@@ -277,8 +279,68 @@ func attachArtifacts(ctx context.Context, repo *service.ArtifactRepo, msgs []mod
 	}
 }
 
+// attachImageCards — 把消息里的生图引用批量展开成完整卡片（一次 IN 查询，禁止 N+1）。
+// 记录/文件已被清理的 → available=false，前端显示「图片已清理」占位；失败只降级（记日志、卡片不显示）。
+func attachImageCards(ctx context.Context, repo *service.ImageAssetRepo, msgs []model.Message) {
+	if len(msgs) == 0 {
+		return
+	}
+	ids := make([]string, 0, len(msgs))
+	parsed := make([][]model.ImageCardRef, len(msgs))
+	userID := ""
+	for i := range msgs {
+		if userID == "" {
+			userID = msgs[i].UserID
+		}
+		if msgs[i].ImageCardsJSON == nil || *msgs[i].ImageCardsJSON == "" {
+			continue
+		}
+		var refs []model.ImageCardRef
+		if err := json.Unmarshal([]byte(*msgs[i].ImageCardsJSON), &refs); err != nil {
+			log.Printf("[conv] parse image_cards_json msg=%s: %v", msgs[i].ID, err)
+			continue
+		}
+		parsed[i] = refs
+		for _, r := range refs {
+			ids = append(ids, r.ID)
+		}
+	}
+	if len(ids) == 0 || userID == "" {
+		return
+	}
+	assets, err := repo.GetByIDsAndUser(ctx, ids, userID)
+	if err != nil {
+		log.Printf("[conv] expand image_cards: %v", err)
+		return
+	}
+	byID := make(map[string]model.ImageAsset, len(assets))
+	for _, a := range assets {
+		byID[a.ID] = a
+	}
+	for i, refs := range parsed {
+		if len(refs) == 0 {
+			continue
+		}
+		cards := make([]model.ImageCard, 0, len(refs))
+		for _, r := range refs {
+			card := model.ImageCard{
+				ID: r.ID, URL: "/api/images/" + r.ID + "/file",
+				Width: r.Width, Height: r.Height,
+				Ratio: r.Ratio, Resolution: r.Resolution,
+			}
+			if a, ok := byID[r.ID]; ok {
+				card.Mime = a.Mime
+				card.Bytes = a.Bytes
+				card.Available = true
+			}
+			cards = append(cards, card)
+		}
+		msgs[i].ImageCards = cards
+	}
+}
+
 func getMessagesCursor(msgRepo *service.MessageRepo, convRepo *service.ConversationRepo,
-	artifactRepo *service.ArtifactRepo) gin.HandlerFunc {
+	artifactRepo *service.ArtifactRepo, imageRepo *service.ImageAssetRepo) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		convID := c.Param("id")
 		conv, ok := requireConversationOwner(c, convRepo, convID)
@@ -297,6 +359,7 @@ func getMessagesCursor(msgRepo *service.MessageRepo, convRepo *service.Conversat
 		}
 		result.Messages = cleanMessages(result.Messages)
 		attachArtifacts(c.Request.Context(), artifactRepo, result.Messages)
+		attachImageCards(c.Request.Context(), imageRepo, result.Messages)
 		// 带上无痕标记：客户端各加载路径（openConversation / iOS 直连 / 历史回退）统一从此灌入 VM，
 		// 避免只在 openConversation 注入导致 pill 状态与服务端不一致。
 		view.JSONOK(c, gin.H{
@@ -441,10 +504,12 @@ func cleanMessages(msgs []model.Message) []model.Message {
 	}
 	merged := mergeConsecutiveAssistant(out)
 
-	// 过滤掉 content 为空的 assistant 消息（纯工具调用包装，无可见内容）
+	// 过滤掉 content 为空的 assistant 消息（纯工具调用包装，无可见内容）。
+	// 例外：挂了生图卡片的消息必须保留，否则纯工具轮会把卡片一起丢掉。
 	filtered := make([]model.Message, 0, len(merged))
 	for _, m := range merged {
-		if m.Role == "assistant" && m.Content == "" {
+		if m.Role == "assistant" && m.Content == "" &&
+			(m.ImageCardsJSON == nil || *m.ImageCardsJSON == "") {
 			continue
 		}
 		filtered = append(filtered, m)
@@ -553,6 +618,12 @@ func mergeConsecutiveAssistant(msgs []model.Message) []model.Message {
 			merged.ReasoningContent = &s
 		} else {
 			merged.ReasoningContent = nil
+		}
+		// 生图卡片可能挂在被合并的前一条 assistant 上（工具轮）；残留一份，别让合并吞掉。
+		for _, gm := range group {
+			if gm.ImageCardsJSON != nil && *gm.ImageCardsJSON != "" {
+				merged.ImageCardsJSON = gm.ImageCardsJSON
+			}
 		}
 		out = append(out, merged)
 	}

@@ -4,7 +4,7 @@
 #   scripts/uitest/build_instance.sh <slug> [--launch] [--bridge] [--force-backend] [--remote-server]
 #
 # 做的事（见 docs/design/mac-apps/browser-uitest-harness/design.md 第 4 节）：
-#   1. 写 client/xHelper/Local.override.xcconfig（bundle id 后缀 .<slug>，gitignored）
+#   1. 临时写 client/xHelper/Local.override.xcconfig（bundle id 后缀 .<slug>，gitignored），退出时还原
 #   2. 共享 SwiftPM 缓存（首次从已有 DerivedData 复制）
 #   3. xcodebuild（固定 DerivedData、不 clean、SKIP_BUNDLE_BACKEND）
 #   4. 后端产物缺失/过期时才跑 bundle-backend.sh，然后重签 app
@@ -52,7 +52,22 @@ if [ "${XHAN_BUILD_LOCKED:-0}" != "1" ]; then
 fi
 
 # 1. 实例 xcconfig（本机文件；整个文件由脚本管理）
+#    必须还原：否则之后 Xcode 的 Debug 构建会一直沿用测试实例的 bundle id。
 OVERRIDE="$ROOT/client/xHelper/Local.override.xcconfig"
+PREV_OVERRIDE=""
+if [ -f "$OVERRIDE" ]; then
+  PREV_OVERRIDE=$(mktemp "${TMPDIR:-/tmp}/xhan-override.XXXXXX")
+  cp "$OVERRIDE" "$PREV_OVERRIDE"
+fi
+restore_override() {
+  if [ -n "$PREV_OVERRIDE" ]; then
+    cp "$PREV_OVERRIDE" "$OVERRIDE"
+    rm -f "$PREV_OVERRIDE"
+  else
+    rm -f "$OVERRIDE"
+  fi
+}
+trap restore_override EXIT
 printf '// 本机文件（gitignored）：这个 worktree 的测试实例。\nXHAN_BUNDLE_SUFFIX = .%s\n' "$SLUG" > "$OVERRIDE"
 
 # 2. SwiftPM 共享缓存

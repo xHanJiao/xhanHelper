@@ -197,7 +197,7 @@ func TestWebSearch_RecentWindow(t *testing.T) {
 
 	res := execWeb(t, tool, "search", `{"query":"重庆 二手房","recent":"month"}`)
 	q, _ := got["query"].(string)
-	want := "after:" + time.Now().AddDate(0, 0, -30).Format("2006-01-02")
+	want := "after:" + time.Now().In(config.BJ).AddDate(0, 0, -30).Format("2006-01-02")
 	if !strings.Contains(q, want) {
 		t.Errorf("recent=month 应追加 %q，got query=%q", want, q)
 	}
@@ -209,7 +209,7 @@ func TestWebSearch_RecentWindow(t *testing.T) {
 		Today string `json:"today"`
 	}
 	decodeWebData(t, res, &out)
-	if out.Today != time.Now().Format("2006-01-02") {
+	if out.Today != time.Now().In(config.BJ).Format("2006-01-02") {
 		t.Errorf("结果应回显 today，got %q", out.Today)
 	}
 

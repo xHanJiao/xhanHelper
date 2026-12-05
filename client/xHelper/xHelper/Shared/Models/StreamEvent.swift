@@ -14,6 +14,7 @@ enum StreamEventType: String {
     case message     // text_delta
     case toolCall    // tool_call
     case toolResult  // tool_result
+    case imageCard   // image_card — 生图逐张进度
     case clientToolCall // client_tool_call — 服务端要求客户端执行本地工具
     case subagent    // 子任务活动面板事件（start/end/status/tool_call/tool_result，JSON 含 conv_id）
     case remindersChanged // reminders_changed — 服务端通知有新提醒需同步
@@ -54,6 +55,7 @@ extension StreamEventType {
         case "text_delta", "message": return .message
         case "tool_call":         return .toolCall
         case "tool_result":       return .toolResult
+        case "image_card":        return .imageCard
         case "client_tool_call":  return .clientToolCall
         case "subagent":          return .subagent
         case "reminders_changed": return .remindersChanged

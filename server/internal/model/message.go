@@ -30,7 +30,12 @@ type Message struct {
 	ArtifactsJSON *string `gorm:"type:mediumtext;column:artifacts_json" json:"artifacts_json,omitempty"`
 	// Artifacts — 供接口返回的展开结果，不落库。
 	Artifacts []ArtifactRef `gorm:"-" json:"artifacts,omitempty"`
-	MemoryIDs *string       `gorm:"type:mediumtext;column:memory_ids" json:"memory_ids,omitempty"`
+	// ImageCardsJSON — 本轮生成的图片引用（JSON 数组，只存 {id,width,height,ratio,resolution}）。
+	// 只写 assistant 消息；读取时由控制器批量展开成 ImageCards（见 attachImageCards）。
+	ImageCardsJSON *string `gorm:"type:mediumtext;column:image_cards_json" json:"image_cards_json,omitempty"`
+	// ImageCards — 供接口返回的展开结果，不落库。
+	ImageCards []ImageCard `gorm:"-" json:"image_cards,omitempty"`
+	MemoryIDs  *string     `gorm:"type:mediumtext;column:memory_ids" json:"memory_ids,omitempty"`
 	// ImageIDs — 本条消息附带的图片 id 列表（JSON 数组字符串，存 ImageAsset.ID）。
 	// 只写 user 消息；图片本身不入 content（TEXT 存不下），走引用。
 	ImageIDs     *string   `gorm:"type:mediumtext;column:image_ids" json:"image_ids,omitempty"`

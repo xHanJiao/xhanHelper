@@ -5,6 +5,12 @@ import { useAuthStore } from '@/stores/auth'
 import { api } from '@/api/client'
 import { saveUnsentDraft } from '@/utils/unsentDraft'
 import { createIdleWatchdog, createSSEParser } from '@/utils/sse'
+import {
+  applyImageCardEvent,
+  applyImageToolResult,
+  markGeneratingAsError,
+  mergeImageCardsForDone
+} from '@/utils/imageCards'
 
 // 流式空闲上限：服务端每 15s 发一次 `: ping`，60s 没收到任何字节就按半死连接处理。
 // （挂起期间看门狗会被 pause，回前台重连时给 STREAM_RESUME_GRACE_MS 的宽限。）
@@ -27,6 +33,15 @@ function buildToolSummary(tc, result) {
     return `${display} ${result.success ? '✅' : `❌ ${result.error || '失败'}`}`
   }
   return display
+}
+
+function safeJSON(raw) {
+  try {
+    return JSON.parse(raw)
+  } catch (e) {
+    console.warn('parse tool args failed', e)
+    return {}
+  }
 }
 
 // 网络层失败的判定：fetch 被掐（iOS 挂起/断网）在 WebKit 是 TypeError + "Load failed"，
@@ -105,7 +120,11 @@ export function useChatSSE() {
     failedLocalId = null
     lastErrorKind = kind || 'server'
     abortVoiceReply()
-    if (partial?.content || partial?.reasoning) {
+    // 断流/服务端错误时别让占位卡停在 spinner 上：本地标失败，并跟着半截消息一起留下。
+    if (partial?.imageCards?.length) {
+      partial.imageCards = markGeneratingAsError(partial.imageCards, message)
+    }
+    if (partial?.content || partial?.reasoning || partial?.imageCards?.length) {
       failedLocalId = `local-${Date.now()}`
       chat.addMessage({ ...partial, id: failedLocalId, toolCalls: [] })
     }
@@ -184,6 +203,7 @@ export function useChatSSE() {
       reasoning: '',
       reasoningDone: false,
       toolCalls: [],
+      imageCards: [],
       verifyStatus: null,  // { status: 'checking'|'done'|'retry', retry: 0, reason: '' }
       created_at: new Date().toISOString()
     }
@@ -369,6 +389,22 @@ export function useChatSSE() {
       case 'tool_call': {
         const tc = JSON.parse(rawData)
         chat.streamingMessage.toolCalls.push({ ...tc, status: 'running', result: null })
+        // 生图：工具一开始就插一张占位卡，后续 image_card / tool_result 原地替换。
+        if (tc.tool === 'image_gen' && tc.function === 'generate_image') {
+          const args = typeof tc.args === 'string' ? safeJSON(tc.args) : (tc.args || {})
+          // 正常原生 FC 一定有 id；缺 id 时用序号兜底，避免并发两次只留一个占位。
+          const pendingID = tc.id
+            ? `pending:${tc.id}`
+            : `pending:generate_image:${chat.streamingMessage.imageCards.length}`
+          if (!chat.streamingMessage.imageCards.some((c) => c.id === pendingID)) {
+            chat.streamingMessage.imageCards.push({
+              id: pendingID,
+              status: 'generating',
+              ratio: args.ratio || '',
+              resolution: String(args.resolution || '1K').toUpperCase()
+            })
+          }
+        }
         break
       }
       case 'tool_result': {
@@ -383,6 +419,23 @@ export function useChatSSE() {
           last.status = tr.success ? 'done' : 'failed'
           last.result = tr
         }
+        // 生图卡的占位替换/失败标记（非生图工具没有 pending 卡，天然 no-op）。
+        chat.streamingMessage.imageCards = applyImageToolResult(
+          chat.streamingMessage.imageCards,
+          tr.tool_call_id,
+          tr.success,
+          tr.data?.image_cards,
+          tr.error
+        )
+        break
+      }
+      case 'image_card': {
+        const payload = JSON.parse(rawData)
+        chat.streamingMessage.imageCards = applyImageCardEvent(
+          chat.streamingMessage.imageCards,
+          payload.tool_call_id,
+          payload.image_card
+        )
         break
       }
       case 'plan_node_start': {
@@ -435,6 +488,11 @@ export function useChatSSE() {
         const replyText = chat.streamingMessage?.content || ''
         // 服务端可能「先 error 再 done」（收尾轮未收敛 / 另一台设备停止），
         // failStream 已经把半截消息收尾了；这时只更新元数据，别再推一条空消息。
+        const serverCards = Array.isArray(d.image_cards) ? d.image_cards : []
+        const doneCards = mergeImageCardsForDone(
+          chat.streamingMessage?.imageCards || [],
+          serverCards
+        )
         if (chat.streamingMessage) {
           const finalMsg = {
             ...chat.streamingMessage,
@@ -445,14 +503,17 @@ export function useChatSSE() {
           if (Array.isArray(d.artifacts) && d.artifacts.length) {
             finalMsg.artifacts = d.artifacts
           }
+          if (doneCards.length) finalMsg.imageCards = doneCards
           chat.addMessage(finalMsg)
         } else {
           // failStream 已把半截消息收尾成普通消息：卡片和真实 id 补到它上面，
           // 否则本轮灵阅卡片要等重新拉消息列表才出来。
           const partial = failedLocalId ? chat.messages.find(m => m.id === failedLocalId) : null
           if (partial) {
+            const partialCards = mergeImageCardsForDone(partial.imageCards || [], serverCards)
             if (d.message_id) partial.id = d.message_id
             if (Array.isArray(d.artifacts) && d.artifacts.length) partial.artifacts = d.artifacts
+            if (partialCards.length) partial.imageCards = partialCards
           }
         }
         failedLocalId = null

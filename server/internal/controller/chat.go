@@ -460,7 +460,7 @@ func chat(orch *agent.Orchestrator, cfg *config.Config, convRepo *service.Conver
 				data = `{"delta":"` + view.EscapeJSON(evt.Content) + `"}`
 			case "plan", "plan_node_start", "plan_node_done", "plan_done",
 				"thought", "thought_delta", "thought_done", "status",
-				"reminders_changed", "tool_call", "subagent", "client_tool_call",
+				"reminders_changed", "tool_call", "image_card", "subagent", "client_tool_call",
 				"tool_result", "verify":
 				// 原样转发
 			case "done":

@@ -27,6 +27,8 @@ struct MessageListView: View {
     let verifyStatus: VerifyStatus?   // 响应检验状态（最新助手气泡下方 pill）
     let onOpenDocument: (String) -> Void
     let onOpenArtifact: (String, String) -> Void
+    /// 生图占位卡上的「停止」：走现有 stopStreaming 流程。
+    let onStopImageGeneration: () -> Void
     let hasMoreBefore: Bool
     let isLoadingMore: Bool
     let loadMoreError: String?
@@ -363,16 +365,19 @@ struct MessageListView: View {
     private enum ChatCard: Identifiable {
         case html(ArtifactRef)
         case document(DocumentRef)
+        case image(ImageCard)
 
         var id: String {
             switch self {
             case .html(let ref): return Self.htmlKey(ref.id)
             case .document(let ref): return "doc:\(ref.id)"
+            case .image(let card): return Self.imageKey(card.id)
             }
         }
 
         /// HTML 卡片的去重键（与 `id` 同源，供 `lastCardOwner` 构造键）。
         static func htmlKey(_ artifactID: String) -> String { "html:\(artifactID)" }
+        static func imageKey(_ imageID: String) -> String { "img:\(imageID)" }
 
         static func cards(from artifact: LocalArtifact) -> [ChatCard] {
             if case .docRefs(let refs) = artifact { return refs.map { .document($0) } }
@@ -398,6 +403,9 @@ struct MessageListView: View {
             } else if msg.role != "user" {
                 occurrences.append(contentsOf: msg.artifactRefs.map {
                     (cardID: ChatCard.htmlKey($0.id), messageID: msg.id)
+                })
+                occurrences.append(contentsOf: msg.imageCardRefs.map {
+                    (cardID: ChatCard.imageKey($0.id), messageID: msg.id)
                 })
             }
         }
@@ -446,6 +454,9 @@ struct MessageListView: View {
             cards.append(contentsOf: msg.artifactRefs
                 .filter { lastOwner[ChatCard.htmlKey($0.id)] == msg.id }
                 .map { .html($0) })
+            cards.append(contentsOf: msg.imageCardRefs
+                .filter { lastOwner[ChatCard.imageKey($0.id)] == msg.id }
+                .map { .image($0) })
         }
         flush()
         return rows
@@ -456,6 +467,7 @@ struct MessageListView: View {
             guard msg.role != "user" else { return DisplayRow.message(msg) }
             var filtered = msg
             filtered.artifacts = msg.artifactRefs.filter { lastOwner[ChatCard.htmlKey($0.id)] == msg.id }
+            filtered.imageCards = msg.imageCardRefs.filter { lastOwner[ChatCard.imageKey($0.id)] == msg.id }
             return .message(filtered)
         }
         #endif
@@ -584,6 +596,16 @@ struct MessageListView: View {
             DocumentRefCard(ref: ref) { onOpenDocument(ref.id) }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, Layout.chatHorizontalPadding + 14)
+        case .image(let card):
+            ImageRefCard(
+                card: card,
+                baseURL: baseURL,
+                token: token,
+                onOpen: { openImageCard(card) },
+                onStop: onStopImageGeneration
+            )
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, Layout.chatHorizontalPadding + 14)
         }
     }
 
@@ -608,6 +630,40 @@ struct MessageListView: View {
                 height: ArtifactCardMetrics.height
             ) {
                 onOpenDocument(ref.id)
+            }
+        case .image(let card):
+            ImageRefCard(
+                card: card,
+                baseURL: baseURL,
+                token: token,
+                width: ArtifactCardMetrics.width,
+                height: ArtifactCardMetrics.height,
+                onOpen: { openImageCard(card) },
+                onStop: onStopImageGeneration
+            )
+        }
+    }
+
+    /// 当前聊天里所有可看的生成图（按消息顺序），灯箱用它支持左右切。
+    private var readyImageCards: [ImageCard] {
+        let lastOwner = lastCardOwner
+        return messages.flatMap { msg in
+            msg.imageCardRefs.filter {
+                $0.status == .ready && lastOwner[ChatCard.imageKey($0.id)] == msg.id
+            }
+        }
+    }
+
+    private func openImageCard(_ card: ImageCard) {
+        let cards = readyImageCards
+        guard let start = cards.firstIndex(where: { $0.id == card.id }) else { return }
+        let ids = cards.map(\.id)
+        LightboxCenter.shared.present {
+            ImageGalleryPreviewView(
+                source: .remote(ids, baseURL: baseURL, token: token),
+                startIndex: start
+            ) {
+                LightboxCenter.shared.dismiss()
             }
         }
     }
@@ -672,6 +728,20 @@ struct MessageListView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 // 与正文左缘对齐（正文泡内还有 14 的缩进）
+                .padding(.horizontal, Layout.chatHorizontalPadding + 14)
+            }
+
+            if !msg.imageCardRefs.isEmpty, cardsRenderedInline {
+                ForEach(msg.imageCardRefs) { card in
+                    ImageRefCard(
+                        card: card,
+                        baseURL: baseURL,
+                        token: token,
+                        onOpen: { openImageCard(card) },
+                        onStop: onStopImageGeneration
+                    )
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, Layout.chatHorizontalPadding + 14)
             }
 

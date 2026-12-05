@@ -13,7 +13,7 @@ func TestEmitDoneEscapesError(t *testing.T) {
 	ch := make(chan *llm.StreamEvent, 1)
 	o := &Orchestrator{}
 	errStr := "he said \"x\"\nnext line"
-	o.emitDone(ch, "conv1", "msg1", "user1", errStr, nil, nil, 0, 0)
+	o.emitDone(ch, "conv1", "msg1", "user1", errStr, nil, nil, nil, 0, 0)
 
 	evt := <-ch
 	if evt.Type != "done" {

@@ -1,0 +1,1117 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>生图卡片 · 交互稿</title>
+<style>
+  :root {
+    --app-accent: #2F7D63;
+    --accent-secondary: #41C9E2;
+    --assistant-text: #3B2E1F;
+    --user-text: #2A7F58;
+    --chat-bg: #F7EEDD;
+    --chat-bg-deep: #EFE2C8;
+    --surface-input: #F2F7F3;
+    --bubble-tool: #E8E4EF;
+    --card: rgba(255, 255, 255, 0.74);
+    --line: rgba(59, 46, 31, 0.12);
+    --muted: rgba(59, 46, 31, 0.56);
+    --shadow: 0 18px 44px rgba(59, 46, 31, 0.12);
+    --chat-font-size: 15px;
+    --ui-h: 62px;
+  }
+  [data-theme="dark"] {
+    --app-accent: #92C8B4;
+    --assistant-text: #FFFFFF;
+    --user-text: #90D4A8;
+    --chat-bg: #1C1C1E;
+    --chat-bg-deep: #141416;
+    --surface-input: #2C2E2D;
+    --bubble-tool: #2E2B36;
+    --card: rgba(44, 46, 45, 0.78);
+    --line: rgba(255, 255, 255, 0.12);
+    --muted: rgba(255, 255, 255, 0.56);
+    --shadow: 0 18px 44px rgba(0, 0, 0, 0.38);
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    background: var(--chat-bg);
+    color: var(--assistant-text);
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", "Segoe UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  button { font: inherit; }
+  [hidden] { display: none !important; }
+
+  .app {
+    height: 100dvh;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    background:
+      radial-gradient(900px 420px at 78% -8%, color-mix(in srgb, var(--accent-secondary) 12%, transparent), transparent 60%),
+      var(--chat-bg);
+  }
+
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 58px;
+    padding: 10px 22px;
+    border-bottom: 1px solid var(--line);
+    background: color-mix(in srgb, var(--chat-bg) 84%, transparent);
+    backdrop-filter: blur(18px);
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+  .brand-mark {
+    width: 28px;
+    height: 28px;
+    border-radius: 9px;
+    background: var(--app-accent);
+    color: var(--chat-bg);
+    display: grid;
+    place-items: center;
+    font-size: 14px;
+    font-weight: 700;
+    flex: 0 0 auto;
+  }
+  .brand-title {
+    font-size: 14px;
+    font-weight: 650;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .brand-sub {
+    margin-left: 2px;
+    font-size: 11px;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .top-chip {
+    margin-left: auto;
+    padding: 5px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: var(--card);
+    color: var(--muted);
+    font-size: 11px;
+    white-space: nowrap;
+  }
+
+  .chat {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: auto;
+    padding: 26px 20px 220px;
+  }
+  .chat-col {
+    max-width: 760px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+  .day {
+    align-self: center;
+    font-size: 11px;
+    color: var(--muted);
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--assistant-text) 5%, transparent);
+  }
+  .msg { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
+  .gen-group { display: contents; }
+  .msg.user { align-items: flex-end; }
+  .msg.assistant { align-items: flex-start; }
+  .msg-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .msg-head .avatar {
+    width: 22px;
+    height: 22px;
+    border-radius: 7px;
+    display: grid;
+    place-items: center;
+    background: color-mix(in srgb, var(--app-accent) 14%, transparent);
+    color: var(--app-accent);
+    font-size: 11px;
+    font-weight: 700;
+  }
+  .bubble {
+    max-width: 100%;
+    font-size: var(--chat-font-size);
+    line-height: 1.75;
+    overflow-wrap: anywhere;
+  }
+  .msg.user .bubble {
+    max-width: 78%;
+    padding: 10px 14px;
+    border-radius: 16px 16px 4px 16px;
+    background: var(--surface-input);
+    border: 1px solid color-mix(in srgb, var(--user-text) 18%, transparent);
+    color: var(--user-text);
+  }
+  .msg.assistant .bubble {
+    padding: 1px 2px;
+  }
+  .prompt-block {
+    width: min(100%, 620px);
+    padding: 12px 14px;
+    border-radius: 14px;
+    border: 1px solid var(--line);
+    background: var(--bubble-tool);
+    font-size: calc(var(--chat-font-size) - 1px);
+    line-height: 1.7;
+    white-space: pre-wrap;
+  }
+  .prompt-block .label {
+    display: block;
+    margin-bottom: 5px;
+    font-size: 11px;
+    letter-spacing: .04em;
+    color: var(--muted);
+  }
+
+  /* ===== 产物卡片规格：Web 220×96 / Swift 240×92 ===== */
+  .result-card {
+    width: 220px;
+    height: 96px;
+    max-width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 12px;
+    border: 0.5px solid var(--line);
+    border-radius: 11px;
+    background: var(--surface-input);
+    text-align: left;
+    transition: background .15s ease, border-color .15s ease;
+  }
+  .result-card.clickable {
+    cursor: zoom-in;
+  }
+  .result-card.clickable:hover {
+    background: color-mix(in srgb, var(--app-accent) 6%, var(--surface-input));
+    border-color: color-mix(in srgb, var(--app-accent) 26%, var(--line));
+  }
+  .result-card.clickable:focus-visible {
+    outline: 2px solid var(--app-accent);
+    outline-offset: 2px;
+  }
+  .card-strip {
+    display: flex;
+    align-items: stretch;
+    gap: 8px;
+    max-width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding-bottom: 1px;
+  }
+  .card-strip::-webkit-scrollbar { display: none; }
+  .more-tile {
+    flex: 0 0 auto;
+    width: 46px;
+    height: 96px;
+    padding: 0;
+    border: 0.5px dashed color-mix(in srgb, var(--assistant-text) 22%, transparent);
+    border-radius: 11px;
+    background: transparent;
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 1.2;
+    cursor: pointer;
+    display: grid;
+    place-items: center;
+  }
+  .more-tile:hover {
+    background: color-mix(in srgb, var(--app-accent) 6%, transparent);
+    color: var(--app-accent);
+  }
+  .card-thumb {
+    position: relative;
+    width: 64px;
+    height: 64px;
+    border-radius: 8px;
+    overflow: hidden;
+    flex: 0 0 auto;
+    background: var(--chat-bg-deep);
+  }
+  .card-thumb img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  .thumb-skeleton {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background:
+      linear-gradient(100deg, transparent 16%, color-mix(in srgb, var(--assistant-text) 8%, transparent) 38%, transparent 60%),
+      radial-gradient(80% 80% at 70% 20%, color-mix(in srgb, var(--accent-secondary) 16%, transparent), transparent 70%);
+    background-size: 220% 100%, 100% 100%;
+    animation: shimmer 1.8s linear infinite;
+  }
+  .thumb-error {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    background: color-mix(in srgb, var(--assistant-text) 5%, transparent);
+    color: var(--muted);
+    font-size: 22px;
+    font-weight: 600;
+  }
+  .card-copy {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 76px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .card-title {
+    font-size: 13.5px;
+    font-weight: 600;
+    line-height: 1.25;
+    color: var(--assistant-text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .card-sub {
+    font-size: 11.5px;
+    line-height: 1.35;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .card-foot {
+    margin-top: auto;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 16px;
+    font-size: 10px;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .card-foot .foot-meta {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .card-foot .spacer { flex: 1 1 auto; }
+  .link-btn {
+    border: 0;
+    background: transparent;
+    color: var(--app-accent);
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 1;
+    padding: 2px 0;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .link-btn:hover { text-decoration: underline; }
+  .icon-btn {
+    width: 20px;
+    height: 20px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: transparent;
+    color: var(--app-accent);
+    display: grid;
+    place-items: center;
+    font-size: 12px;
+    line-height: 1;
+    cursor: pointer;
+    flex: 0 0 auto;
+  }
+  .icon-btn:hover { background: color-mix(in srgb, var(--app-accent) 10%, transparent); }
+  .spinner {
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    border: 2px solid color-mix(in srgb, var(--assistant-text) 16%, transparent);
+    border-top-color: var(--app-accent);
+    animation: spin .9s linear infinite;
+  }
+  .spinner.tiny { width: 14px; height: 14px; border-width: 1.5px; }
+  .msg-meta { font-size: 11px; color: var(--muted); padding-left: 2px; }
+
+  .composer {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: calc(var(--ui-h) + 12px);
+    z-index: 24;
+    pointer-events: none;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    padding: 0 20px;
+  }
+  .composer-inner {
+    pointer-events: auto;
+    width: min(720px, 100%);
+    min-height: 46px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 0 14px;
+    border-radius: 16px;
+    border: 1px solid var(--line);
+    background: color-mix(in srgb, var(--surface-input) 92%, transparent);
+    box-shadow: 0 10px 26px rgba(59, 46, 31, 0.08);
+    backdrop-filter: blur(18px);
+    color: var(--muted);
+    font-size: 13px;
+  }
+  .composer-plus {
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    border: 1px solid var(--line);
+    color: var(--muted);
+    font-size: 15px;
+    flex: 0 0 auto;
+  }
+  .composer-placeholder { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .composer-send {
+    width: 24px;
+    height: 24px;
+    border-radius: 8px;
+    display: grid;
+    place-items: center;
+    background: var(--app-accent);
+    color: var(--chat-bg);
+    font-size: 13px;
+    flex: 0 0 auto;
+  }
+  .queue-note {
+    display: none;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: var(--card);
+    border: 1px solid var(--line);
+    color: var(--muted);
+    font-size: 10px;
+    pointer-events: auto;
+  }
+  #app[data-state="generating"] .queue-note { display: inline-flex; }
+
+  .float-pill {
+    display: none;
+    position: fixed;
+    left: 50%;
+    bottom: calc(var(--ui-h) + 82px);
+    transform: translateX(-50%);
+    z-index: 26;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: color-mix(in srgb, var(--card) 92%, transparent);
+    box-shadow: var(--shadow);
+    backdrop-filter: blur(18px);
+    font-size: 11px;
+    color: var(--assistant-text);
+    white-space: nowrap;
+  }
+  #app[data-progress="pill"][data-state="generating"] .float-pill { display: flex; }
+  #app[data-progress="pill"][data-state="generating"] #cardStrip { display: none; }
+  .pill-stop {
+    border: 0;
+    background: transparent;
+    color: var(--app-accent);
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    padding: 2px 0 2px 4px;
+  }
+
+  .ui {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 30;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 9px 16px calc(9px + env(safe-area-inset-bottom));
+    border-top: 1px solid var(--line);
+    background: color-mix(in srgb, var(--chat-bg) 88%, transparent);
+    backdrop-filter: blur(20px);
+    min-height: var(--ui-h);
+  }
+  .ui-left {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+    margin-right: auto;
+  }
+  .ui-left strong { font-size: 12px; white-space: nowrap; }
+  .ui-left span { font-size: 10px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ui-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .seg {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px;
+    border-radius: 10px;
+    border: 1px solid var(--line);
+    background: color-mix(in srgb, var(--assistant-text) 3%, transparent);
+  }
+  .seg button {
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    border-radius: 8px;
+    padding: 5px 8px;
+    font-size: 10px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .seg button:hover { color: var(--assistant-text); }
+  .seg button.active {
+    background: var(--card);
+    color: var(--assistant-text);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, .08);
+    font-weight: 600;
+  }
+
+  .lightbox {
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 34px;
+    background: rgba(18, 18, 18, 0.72);
+    backdrop-filter: blur(12px);
+  }
+  .lightbox-frame {
+    position: relative;
+    max-width: min(88vw, 760px);
+    max-height: 88vh;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .lightbox-bar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    color: rgba(255, 255, 255, 0.72);
+    font-size: 11px;
+  }
+  .lightbox-bar .actions { margin-left: auto; display: flex; gap: 8px; }
+  .lightbox-bar .btn {
+    color: rgba(255, 255, 255, 0.86);
+    border-color: rgba(255, 255, 255, 0.24);
+  }
+  .lightbox-bar .btn:hover { background: rgba(255, 255, 255, 0.12); }
+  .lightbox-bar .btn.solid { background: var(--app-accent); border-color: var(--app-accent); color: #1C1C1E; }
+  .lightbox-frame > img {
+    display: block;
+    width: min(78vw, 560px);
+    height: auto;
+    max-width: 88vw;
+    max-height: 82vh;
+    object-fit: contain;
+    border-radius: 12px;
+    box-shadow: 0 30px 90px rgba(0, 0, 0, 0.5);
+  }
+
+  .toast {
+    position: fixed;
+    left: 50%;
+    bottom: calc(var(--ui-h) + 140px);
+    transform: translateX(-50%) translateY(8px);
+    z-index: 70;
+    padding: 8px 14px;
+    border-radius: 999px;
+    background: var(--assistant-text);
+    color: var(--chat-bg);
+    font-size: 11px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity .2s ease, transform .2s ease;
+  }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @keyframes shimmer { to { background-position: -220% 0, 0 0; } }
+
+  @media (max-width: 760px) {
+    .topbar { padding: 10px 14px; }
+    .brand-sub { display: none; }
+    .chat { padding: 20px 14px 250px; }
+    .msg.user .bubble { max-width: 88%; }
+    .ui { gap: 8px; padding: 8px 10px calc(8px + env(safe-area-inset-bottom)); }
+    .ui-left { width: 100%; }
+    .ui-controls { width: 100%; overflow-x: auto; flex-wrap: nowrap; padding-bottom: 2px; }
+    .composer { padding: 0 12px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+  }
+</style>
+</head>
+<body>
+<div class="app" id="app" data-state="generating" data-progress="inline">
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">x</div>
+      <div class="brand-title">广告图示意 · 咖啡夏新</div>
+      <div class="brand-sub">生图卡片交互稿</div>
+    </div>
+    <div class="top-chip">方舟 Seedream 5.0 Flash · 默认 1K / 可选 2K · 220×96 产物卡</div>
+  </header>
+
+  <main class="chat" id="chat">
+    <div class="chat-col">
+      <div class="day">今天 14:32</div>
+
+      <div class="msg user">
+        <div class="bubble">帮我出个咖啡店夏季新品海报的示意图，竖版 3:4，暖色调，右边留一块放文字的位置。不用太精细，能看个大概方向就行。</div>
+      </div>
+
+      <div class="msg assistant">
+        <div class="msg-head">
+          <span class="avatar">x</span>
+          <span>xhanHelper</span>
+          <span>14:32</span>
+        </div>
+        <div class="bubble">先按这个方向写一版 prompt，你看要不要调：</div>
+        <div class="prompt-block"><span class="label">PROMPT DRAFT · 约 120 字</span>一杯冰拿铁放在浅色木质桌面上，杯壁有冷凝水珠，背景是夏日午后的暖色阳光和柔和树影，画面右侧留出大面积干净留白用于后期排版文字。商业广告摄影风格，暖米色与焦糖色调，光线柔和，质感清爽。竖版 3:4，主体居中偏左，右侧留白，1K 示意稿。</div>
+        <div class="bubble" style="color: var(--muted); font-size: 12px;">也可以直接说「生成吧」，不用先确认 prompt；比例不说我就按 4:3。要高清就说一声，默认 1K。</div>
+      </div>
+
+      <div class="gen-group" id="genGroup">
+        <div class="msg user">
+          <div class="bubble">可以，就这个方向，3:4，生成吧。</div>
+        </div>
+
+        <div class="msg assistant">
+          <div class="msg-head">
+            <span class="avatar">x</span>
+            <span>xhanHelper</span>
+            <span>14:33</span>
+          </div>
+          <div class="bubble">好，按这版 prompt 出图。</div>
+
+          <div class="card-strip" id="cardStrip" aria-live="polite"></div>
+
+          <div class="msg-meta">14:33 · Seedream 5.0 Flash</div>
+        </div>
+
+        <div class="msg assistant" id="tailMsg">
+          <div class="msg-head">
+            <span class="avatar">x</span>
+            <span>xhanHelper</span>
+            <span>14:33</span>
+          </div>
+          <div class="bubble">图好了。要改背景、比例或色调，直接说；也可以先点开大图下载这一版。</div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <div class="composer">
+    <div class="queue-note"><span>⏳</span><span>已排队 1 条 · 本轮结束后发送</span></div>
+    <div class="composer-inner">
+      <span class="composer-plus">+</span>
+      <span class="composer-placeholder" id="composerPlaceholder">生成中可以继续描述要改的地方…</span>
+      <span class="composer-send">↑</span>
+    </div>
+  </div>
+
+  <div class="float-pill" id="floatPill" role="status">
+    <span class="spinner tiny"></span>
+    <span>正在生成图片…</span>
+    <button type="button" class="pill-stop" data-action="stop">停止</button>
+  </div>
+
+  <footer class="ui">
+    <div class="ui-left">
+      <strong>生图卡片 · 交互稿</strong>
+      <span>沿用产物卡片：Web 220×96 / Swift 240×92 · 多张走 ＋N 卡片条 · 不显示等待计时</span>
+    </div>
+    <div class="ui-controls">
+      <div class="seg" role="group" aria-label="状态">
+        <button type="button" data-set-state="discuss">讨论</button>
+        <button type="button" data-set-state="generating" class="active">生成中</button>
+        <button type="button" data-set-state="success">成功</button>
+        <button type="button" data-set-state="error">失败</button>
+      </div>
+      <div class="seg" role="group" aria-label="进度样式">
+        <button type="button" data-set-progress="inline" class="active">原地卡片</button>
+        <button type="button" data-set-progress="pill">顶部药丸</button>
+      </div>
+      <div class="seg" role="group" aria-label="数量">
+        <button type="button" data-set-count="1" class="active">单张</button>
+        <button type="button" data-set-count="3">三张</button>
+      </div>
+      <div class="seg" role="group" aria-label="主题">
+        <button type="button" data-set-theme="light" class="active">浅色</button>
+        <button type="button" data-set-theme="dark">深色</button>
+      </div>
+      <div class="seg" role="group" aria-label="字号">
+        <button type="button" data-set-font="s">小</button>
+        <button type="button" data-set-font="m" class="active">中</button>
+        <button type="button" data-set-font="l">大</button>
+      </div>
+    </div>
+  </footer>
+</div>
+
+<div class="lightbox" id="lightbox" hidden>
+  <div class="lightbox-frame">
+    <div class="lightbox-bar">
+      <span id="lightboxMeta">1K · 864×1152 · JPEG</span>
+      <div class="actions">
+        <button type="button" class="btn" data-action="download">下载原图</button>
+        <button type="button" class="btn" data-action="close">关闭</button>
+      </div>
+    </div>
+    <img id="lightboxImg" alt="生成的咖啡广告示意图">
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status"></div>
+
+<script>
+(() => {
+  const app = document.getElementById('app');
+  const cardStrip = document.getElementById('cardStrip');
+  const genGroup = document.getElementById('genGroup');
+  const lightbox = document.getElementById('lightbox');
+  const lightboxImg = document.getElementById('lightboxImg');
+  const lightboxMeta = document.getElementById('lightboxMeta');
+  const tailMsg = document.getElementById('tailMsg');
+  const composerPlaceholder = document.getElementById('composerPlaceholder');
+  const toastEl = document.getElementById('toast');
+
+  const POSTER_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 1000">
+    <defs>
+      <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stop-color="#F8E8C9"/>
+        <stop offset="0.55" stop-color="#F0D3A6"/>
+        <stop offset="1" stop-color="#E2B27E"/>
+      </linearGradient>
+      <linearGradient id="coffee" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="#B97A4B"/>
+        <stop offset="0.45" stop-color="#7A4226"/>
+        <stop offset="1" stop-color="#4A2716"/>
+      </linearGradient>
+      <linearGradient id="milk" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="#F8EBD6"/>
+        <stop offset="1" stop-color="#D9A877"/>
+      </linearGradient>
+      <filter id="blur"><feGaussianBlur stdDeviation="22"/></filter>
+      <filter id="shadow" x="-30%" y="-30%" width="160%" height="160%">
+        <feDropShadow dx="0" dy="20" stdDeviation="20" flood-color="#5A321D" flood-opacity="0.28"/>
+      </filter>
+    </defs>
+    <rect width="800" height="1000" fill="url(#bg)"/>
+    <circle cx="650" cy="160" r="170" fill="#F4B86A" opacity="0.55"/>
+    <circle cx="650" cy="160" r="120" fill="#F9D8A6" opacity="0.65"/>
+    <rect x="0" y="840" width="800" height="160" fill="#D8A06B" opacity="0.35"/>
+    <rect x="0" y="840" width="800" height="3" fill="#8C5B3A" opacity="0.25"/>
+    <g filter="url(#blur)" opacity="0.25" fill="#4A6B4F">
+      <ellipse cx="600" cy="860" rx="150" ry="28" transform="rotate(-18 600 860)"/>
+      <ellipse cx="660" cy="900" rx="90" ry="16" transform="rotate(22 660 900)"/>
+    </g>
+    <ellipse cx="400" cy="862" rx="190" ry="26" fill="#5A321D" opacity="0.16"/>
+    <g filter="url(#shadow)">
+      <rect x="230" y="380" width="340" height="470" rx="36" fill="#FFFFFF" opacity="0.16" stroke="#FFFFFF" stroke-opacity="0.55" stroke-width="3"/>
+      <rect x="252" y="500" width="296" height="326" rx="26" fill="url(#coffee)"/>
+      <rect x="252" y="500" width="296" height="80" rx="26" fill="url(#milk)" opacity="0.9"/>
+      <g fill="#FFFFFF" opacity="0.32" stroke="#FFFFFF" stroke-opacity="0.35" stroke-width="2">
+        <rect x="300" y="470" width="72" height="72" rx="12" transform="rotate(-14 336 506)"/>
+        <rect x="390" y="450" width="64" height="64" rx="10" transform="rotate(18 422 482)"/>
+        <rect x="446" y="530" width="70" height="70" rx="12" transform="rotate(-8 481 565)"/>
+        <rect x="320" y="590" width="58" height="58" rx="10" transform="rotate(24 349 619)"/>
+      </g>
+      <rect x="468" y="300" width="26" height="420" rx="13" fill="#2F7D63" transform="rotate(9 481 510)"/>
+      <rect x="468" y="300" width="8" height="420" rx="4" fill="#FFFFFF" opacity="0.18" transform="rotate(9 481 510)"/>
+      <rect x="230" y="380" width="340" height="46" rx="36" fill="#FFFFFF" opacity="0.12"/>
+      <g fill="#FFFFFF" opacity="0.5">
+        <circle cx="270" cy="620" r="4"/><circle cx="284" cy="660" r="3"/><circle cx="264" cy="700" r="2.5"/>
+        <circle cx="532" cy="600" r="3.5"/><circle cx="548" cy="650" r="2.5"/><circle cx="524" cy="710" r="3"/>
+      </g>
+    </g>
+    <text x="64" y="120" font-family="Georgia, 'Times New Roman', serif" font-size="40" letter-spacing="10" fill="#2F4A3C">SUMMER</text>
+    <text x="58" y="205" font-family="Georgia, 'Times New Roman', serif" font-size="90" font-weight="700" fill="#2F4A3C">COLD BREW</text>
+    <text x="64" y="252" font-family="'PingFang SC','Noto Sans SC',sans-serif" font-size="24" letter-spacing="6" fill="#6B4A34">夏日限定 · 冰拿铁</text>
+    <g transform="translate(640 60)">
+      <rect width="100" height="36" rx="18" fill="#2F7D63"/>
+      <text x="50" y="24" text-anchor="middle" font-family="'PingFang SC','Noto Sans SC',sans-serif" font-size="15" fill="#F7EEDD">NEW</text>
+    </g>
+    <text x="64" y="920" font-family="'PingFang SC','Noto Sans SC',sans-serif" font-size="22" letter-spacing="4" fill="#4A3527">冰拿铁 · 夏日限定</text>
+    <text x="64" y="955" font-family="Georgia, 'Times New Roman', serif" font-size="16" letter-spacing="6" fill="#7A5A42">SUMMER BLEND / 2026</text>
+  </svg>`;
+  const posterUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(POSTER_SVG);
+  lightboxImg.src = posterUrl;
+
+  let autoCollapseTimer = null;
+  let currentState = 'generating';
+  let currentError = '可能被拦截或超时';
+  let count = 1;
+  let expanded = false;
+  let lightboxIndex = 0;
+
+  function clearAutoCollapse() {
+    if (autoCollapseTimer) {
+      clearTimeout(autoCollapseTimer);
+      autoCollapseTimer = null;
+    }
+  }
+
+  function startAutoCollapse() {
+    clearAutoCollapse();
+    if (count <= 1 || !expanded) return;
+    autoCollapseTimer = setTimeout(() => {
+      expanded = false;
+      renderCards();
+      updateURL();
+    }, 8000);
+  }
+
+  function thumbHTML(state, index) {
+    if (state === 'success') {
+      return '<img class="thumb-img" src="' + posterUrl + '" alt="生成的咖啡广告示意图" style="filter:hue-rotate(' + (index * 14) + 'deg)">';
+    }
+    if (state === 'error') {
+      return '<div class="thumb-error">!</div>';
+    }
+    return '<div class="thumb-skeleton"><span class="spinner tiny"></span></div>';
+  }
+
+  function cardHTML(state, index) {
+    const title = state === 'generating' ? '正在生成图片…' : state === 'success' ? '图片已生成' : '这次没有生成成功';
+    const sub = state === 'generating'
+      ? '模型正在出图…'
+      : state === 'success'
+        ? '1K · 3:4 · 864×1152'
+        : (currentError || '可能被拦截或超时');
+    let foot;
+    if (state === 'generating') {
+      foot = '<span class="foot-meta">1K · 3:4</span><span class="spacer"></span><button type="button" class="link-btn" data-action="stop">停止</button>';
+    } else if (state === 'success') {
+      foot = '<span class="foot-meta">JPEG</span><span class="spacer"></span><button type="button" class="icon-btn" data-action="download" data-index="' + index + '" aria-label="下载原图" title="下载原图">↓</button>';
+    } else {
+      foot = '<span class="foot-meta">请求已结束</span>';
+    }
+    const clickable = state === 'success' ? ' clickable' : '';
+    const tab = state === 'success' ? '0' : '-1';
+    const aria = state === 'generating'
+      ? '正在生成图片'
+      : state === 'success'
+        ? '图片已生成，点击查看大图'
+        : '这次没有生成成功';
+    return '<div class="result-card' + clickable + '" data-index="' + index + '" role="button" tabindex="' + tab + '" aria-busy="' + (state === 'generating') + '" aria-label="' + aria + '">'
+      + '<div class="card-thumb">' + thumbHTML(state, index) + '</div>'
+      + '<div class="card-copy">'
+      + '<div class="card-title">' + title + '</div>'
+      + '<div class="card-sub">' + sub + '</div>'
+      + '<div class="card-foot">' + foot + '</div>'
+      + '</div>'
+      + '</div>';
+  }
+
+  function renderCards() {
+    if (currentState === 'discuss') {
+      cardStrip.innerHTML = '';
+      return;
+    }
+    const cards = [];
+    for (let i = 0; i < count; i++) cards.push(cardHTML(currentState, i));
+    if (count > 1 && !expanded) {
+      cardStrip.innerHTML = cards[0]
+        + '<button type="button" class="more-tile" data-action="expand" aria-label="展开另外 ' + (count - 1) + ' 张">＋' + (count - 1) + '</button>';
+    } else if (count > 1 && expanded) {
+      cardStrip.innerHTML = cards.join('')
+        + '<button type="button" class="more-tile" data-action="collapse" aria-label="收起">收起</button>';
+    } else {
+      cardStrip.innerHTML = cards[0] || '';
+    }
+  }
+
+  function setError(message) {
+    currentError = message || '可能被拦截或超时';
+    setState('error');
+  }
+
+  function setState(state) {
+    currentState = state;
+    app.dataset.state = state;
+    genGroup.hidden = state === 'discuss';
+    cardStrip.hidden = state === 'discuss';
+    clearAutoCollapse();
+
+    if (state === 'discuss') {
+      cardStrip.innerHTML = '';
+      composerPlaceholder.textContent = '继续描述你想改的地方…';
+      return;
+    }
+
+    renderCards();
+    tailMsg.hidden = state !== 'success';
+    composerPlaceholder.textContent = state === 'generating'
+      ? '生成中可以继续描述要改的地方…'
+      : '继续描述你想改的地方…';
+    if (state === 'success' && expanded) startAutoCollapse();
+  }
+
+  function setTheme(theme) {
+    document.documentElement.dataset.theme = theme;
+    document.querySelectorAll('[data-set-theme]').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.setTheme === theme);
+    });
+  }
+
+  function setProgress(progress) {
+    app.dataset.progress = progress;
+    document.querySelectorAll('[data-set-progress]').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.setProgress === progress);
+    });
+  }
+
+  function setFont(size) {
+    const px = size === 's' ? 14 : size === 'l' ? 16 : 15;
+    document.documentElement.style.setProperty('--chat-font-size', px + 'px');
+    document.querySelectorAll('[data-set-font]').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.setFont === size);
+    });
+  }
+
+  function syncStateButtons(state) {
+    document.querySelectorAll('[data-set-state]').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.setState === state);
+    });
+  }
+
+  function syncCountButtons() {
+    document.querySelectorAll('[data-set-count]').forEach(btn => {
+      btn.classList.toggle('active', Number(btn.dataset.setCount) === count);
+    });
+  }
+
+  function openLightbox(index) {
+    if (currentState !== 'success') return;
+    lightboxIndex = index;
+    lightboxImg.style.filter = 'hue-rotate(' + (index * 14) + 'deg)';
+    lightboxMeta.textContent = count > 1
+      ? '第 ' + (index + 1) + ' / ' + count + ' 张 · 1K · 864×1152 · JPEG'
+      : '1K · 864×1152 · JPEG';
+    lightbox.hidden = false;
+  }
+
+  function closeLightbox() {
+    lightbox.hidden = true;
+  }
+
+  function showToast(text) {
+    toastEl.textContent = text;
+    toastEl.classList.add('show');
+    clearTimeout(showToast._t);
+    showToast._t = setTimeout(() => toastEl.classList.remove('show'), 1600);
+  }
+
+  function downloadPoster(index) {
+    const blob = new Blob([POSTER_SVG], { type: 'image/svg+xml' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = count > 1 ? 'summer-cold-brew-mockup-' + (index + 1) + '.svg' : 'summer-cold-brew-mockup.svg';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast('已下载示意稿');
+  }
+
+  // 把卡片滚到可视区上部一点：留出上一句上下文，卡片不会被输入框压住。
+  function focusCard(instant) {
+    const chat = document.getElementById('chat');
+    if (currentState === 'discuss' || genGroup.hidden) {
+      chat.scrollTo({ top: 0, behavior: instant ? 'auto' : 'smooth' });
+      return;
+    }
+    if (app.dataset.progress === 'pill' && currentState === 'generating') {
+      chat.scrollTo({ top: chat.scrollHeight, behavior: instant ? 'auto' : 'smooth' });
+      return;
+    }
+    const chatRect = chat.getBoundingClientRect();
+    const cardRect = cardStrip.getBoundingClientRect();
+    const top = chat.scrollTop + (cardRect.top - chatRect.top) - 150;
+    chat.scrollTo({ top: Math.max(0, top), behavior: instant ? 'auto' : 'smooth' });
+  }
+
+  function applyURL() {
+    const q = new URLSearchParams(location.search);
+    const theme = q.get('theme') === 'dark' ? 'dark' : 'light';
+    const state = ['discuss', 'generating', 'success', 'error'].includes(q.get('state')) ? q.get('state') : 'generating';
+    const progress = q.get('progress') === 'pill' ? 'pill' : 'inline';
+    const font = ['s', 'm', 'l'].includes(q.get('font')) ? q.get('font') : 'm';
+    count = Number(q.get('count')) === 3 ? 3 : 1;
+    expanded = q.get('expanded') === '1';
+
+    setTheme(theme);
+    setProgress(progress);
+    setFont(font);
+    syncCountButtons();
+    setState(state);
+    syncStateButtons(state);
+    requestAnimationFrame(() => {
+      focusCard(true);
+      if (q.get('lightbox') === '1' && state === 'success') setTimeout(() => openLightbox(0), 60);
+    });
+  }
+
+  function updateURL() {
+    const q = new URLSearchParams();
+    q.set('state', currentState);
+    q.set('theme', document.documentElement.dataset.theme);
+    q.set('progress', app.dataset.progress);
+    q.set('count', String(count));
+    if (expanded) q.set('expanded', '1');
+    const font = document.querySelector('[data-set-font].active')?.dataset.setFont || 'm';
+    q.set('font', font);
+    history.replaceState(null, '', '?' + q.toString());
+  }
+
+  document.querySelectorAll('[data-set-state]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const state = btn.dataset.setState;
+      if (state === 'error') setError();
+      else setState(state);
+      syncStateButtons(state);
+      updateURL();
+      requestAnimationFrame(() => focusCard(false));
+    });
+  });
+
+  document.querySelectorAll('[data-set-progress]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      setProgress(btn.dataset.setProgress);
+      updateURL();
+      requestAnimationFrame(() => focusCard(false));
+    });
+  });
+
+  document.querySelectorAll('[data-set-count]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      count = Number(btn.dataset.setCount) === 3 ? 3 : 1;
+      expanded = false;
+      clearAutoCollapse();
+      syncCountButtons();
+      renderCards();
+      updateURL();
+      requestAnimationFrame(() => focusCard(false));
+    });
+  });
+
+  document.querySelectorAll('[data-set-theme]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      setTheme(btn.dataset.setTheme);
+      updateURL();
+    });
+  });
+
+  document.querySelectorAll('[data-set-font]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      setFont(btn.dataset.setFont);
+      updateURL();
+    });
+  });
+
+  document.addEventListener('click', (e) => {
+    const actionEl = e.target.closest('[data-action]');
+    if (!actionEl) return;
+    const action = actionEl.dataset.action;
+    if (action === 'stop') {
+      setError('已停止生成');
+      syncStateButtons('error');
+      updateURL();
+      requestAnimationFrame(() => focusCard(false));
+    } else if (action === 'retry') {
+      setState('generating');
+      syncStateButtons('generating');
+      updateURL();
+      requestAnimationFrame(() => focusCard(false));
+    } else if (action === 'download') {
+      downloadPoster(Number(actionEl.dataset.index) || 0);
+    } else if (action === 'close') {
+      closeLightbox();
+    } else if (action === 'expand') {
+      expanded = true;
+      renderCards();
+      updateURL();
+      startAutoCollapse();
+    } else if (action === 'collapse') {
+      expanded = false;
+      clearAutoCollapse();
+      renderCards();
+      updateURL();
+    }
+  });
+
+  cardStrip.addEventListener('click', (e) => {
+    if (e.target.closest('[data-action]')) return;
+    const card = e.target.closest('.result-card');
+    if (!card || currentState !== 'success') return;
+    openLightbox(Number(card.dataset.index) || 0);
+  });
+  cardStrip.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const card = e.target.closest('.result-card');
+    if (!card || currentState !== 'success') return;
+    e.preventDefault();
+    openLightbox(Number(card.dataset.index) || 0);
+  });
+  lightbox.addEventListener('click', (e) => {
+    if (e.target === lightbox) closeLightbox();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeLightbox();
+  });
+
+  applyURL();
+})();
+
+</script>
+</body>
+</html>

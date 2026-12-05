@@ -489,3 +489,60 @@ func TestSaveVerifyFeedback_StoresRequestJSON(t *testing.T) {
 func boolPtr(b bool) *bool {
 	return &b
 }
+
+func TestVerifyAndMaybeRetry_PassAndRetry(t *testing.T) {
+	cases := []struct {
+		name     string
+		response string
+		wantDone bool
+	}{
+		{"pass", `{"complete":true,"hallucinations":[],"missing_aspects":[],"suggestion":""}`, true},
+		{"retry", `{"complete":false,"hallucinations":["编造"],"missing_aspects":["账单"],"suggestion":"补充账单"}`, false},
+		{"bad json", `not-json`, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			orch, _, cleanup := setupOrchForVerify(t)
+			defer cleanup()
+			orch.verifyMaxRetries = 2
+			orch.flashClient = &syncMockLLM{responses: []llm.Message{{Content: tc.response}}}
+			state := &reactState{}
+			events := make(chan *llm.StreamEvent, 16)
+			msg := llm.Message{Content: `{"reply":"草稿"}`}
+			req := &RunRequest{ConversationID: "c1", UserID: "u1"}
+
+			done := orch.verifyAndMaybeRetry(context.Background(), events, msg, req, "sys", nil, state)
+			if done != tc.wantDone {
+				t.Fatalf("done=%v, want %v", done, tc.wantDone)
+			}
+			if done && state.lastAssistantMsgID == "" {
+				t.Error("accepted draft should be saved")
+			}
+			if !done {
+				if state.verifyRetries != 1 {
+					t.Errorf("retry count = %d", state.verifyRetries)
+				}
+				if len(state.msgs) == 0 {
+					t.Error("failed verification should inject feedback")
+				}
+			}
+		})
+	}
+}
+
+func TestVerifyAndMaybeRetry_LLMError(t *testing.T) {
+	orch, _, cleanup := setupOrchForVerify(t)
+	defer cleanup()
+	orch.verifyMaxRetries = 2
+	orch.flashClient = &syncMockLLM{} // no responses → error
+	state := &reactState{}
+	events := make(chan *llm.StreamEvent, 8)
+	done := orch.verifyAndMaybeRetry(context.Background(), events, llm.Message{Content: "草稿"},
+		&RunRequest{ConversationID: "c1", UserID: "u1"}, "sys", nil, state)
+	if !done {
+		t.Fatal("LLM error should accept the draft")
+	}
+	if state.lastAssistantMsgID == "" {
+		t.Fatal("draft should be saved on LLM error")
+	}
+}

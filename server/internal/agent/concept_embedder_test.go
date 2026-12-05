@@ -7,6 +7,7 @@ import (
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
+	"xhan-helper/internal/llm"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 )
@@ -109,3 +110,196 @@ type emptyEmbedder struct{}
 
 func (emptyEmbedder) Embed(context.Context, string) ([]float64, error) { return []float64{}, nil }
 func (emptyEmbedder) ModelName() string                                { return "empty" }
+
+func conceptFixture(t *testing.T) (*service.ConceptEmbeddingRepo, *service.EmbeddingRepo, *gorm.DB) {
+	t.Helper()
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	if err := db.AutoMigrate(&model.ConceptEmbedding{}, &model.Embedding{}); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	return service.NewConceptEmbeddingRepo(db), service.NewEmbeddingRepo(db), db
+}
+
+func TestGetOrEmbed_EmptyValueIsNoop(t *testing.T) {
+	conceptRepo, embeddingRepo, _ := conceptFixture(t)
+	svc := &ConceptEmbedService{conceptRepo: conceptRepo, embeddingRepo: embeddingRepo, embedder: &mockEmbedderForChunk{}}
+	vec, err := svc.GetOrEmbed(context.Background(), "topic", "", "u1")
+	if err != nil || vec != nil {
+		t.Fatalf("empty value should return nil,nil; got %v,%v", vec, err)
+	}
+}
+
+func TestGetOrEmbed_ExistingValidVectorSkipsEmbedder(t *testing.T) {
+	conceptRepo, embeddingRepo, _ := conceptFixture(t)
+	ctx := context.Background()
+	concept := &model.ConceptEmbedding{ID: "c1", Type: "topic", Value: "房产", UserID: "u1"}
+	if err := conceptRepo.Create(ctx, concept); err != nil {
+		t.Fatalf("create concept: %v", err)
+	}
+	raw := llm.EmbeddingToString([]float64{0.4, 0.5})
+	if err := embeddingRepo.Upsert(ctx, &model.Embedding{
+		ID: "c1", EntityType: model.EntityTypeConcept, EntityID: "c1", UserID: "u1", Embedding: &raw,
+	}); err != nil {
+		t.Fatalf("seed embedding: %v", err)
+	}
+	svc := &ConceptEmbedService{conceptRepo: conceptRepo, embeddingRepo: embeddingRepo, embedder: failingEmbedder{}}
+	vec, err := svc.GetOrEmbed(ctx, "topic", "房产", "u1")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(vec) != 2 || vec[0] != 0.4 || vec[1] != 0.5 {
+		t.Fatalf("cached vector mismatch: %v", vec)
+	}
+}
+
+func TestGetOrEmbed_CorruptVectorReembeds(t *testing.T) {
+	conceptRepo, embeddingRepo, _ := conceptFixture(t)
+	ctx := context.Background()
+	concept := &model.ConceptEmbedding{ID: "c1", Type: "topic", Value: "房产", UserID: "u1"}
+	if err := conceptRepo.Create(ctx, concept); err != nil {
+		t.Fatalf("create concept: %v", err)
+	}
+	bad := "not-an-embedding"
+	if err := embeddingRepo.Upsert(ctx, &model.Embedding{
+		ID: "c1", EntityType: model.EntityTypeConcept, EntityID: "c1", UserID: "u1", Embedding: &bad,
+	}); err != nil {
+		t.Fatalf("seed embedding: %v", err)
+	}
+	svc := &ConceptEmbedService{conceptRepo: conceptRepo, embeddingRepo: embeddingRepo, embedder: &mockEmbedderForChunk{}}
+	vec, err := svc.GetOrEmbed(ctx, "topic", "房产", "u1")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(vec) == 0 {
+		t.Fatal("corrupt vector should be re-embedded")
+	}
+	emb, err := embeddingRepo.GetByEntity(ctx, model.EntityTypeConcept, "c1")
+	if err != nil || emb == nil || emb.Embedding == nil {
+		t.Fatalf("re-embedded vector must be persisted: %+v %v", emb, err)
+	}
+	if *emb.Embedding == bad {
+		t.Fatal("corrupt vector was not overwritten")
+	}
+}
+
+func TestGetOrEmbed_RepoError(t *testing.T) {
+	conceptRepo, embeddingRepo, db := conceptFixture(t)
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatalf("underlying db: %v", err)
+	}
+	if err := sqlDB.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	svc := &ConceptEmbedService{conceptRepo: conceptRepo, embeddingRepo: embeddingRepo, embedder: &mockEmbedderForChunk{}}
+	if _, err := svc.GetOrEmbed(context.Background(), "topic", "房产", "u1"); err == nil {
+		t.Fatal("repo error must surface")
+	}
+}
+
+func TestGetOrEmbed_EmbedError(t *testing.T) {
+	conceptRepo, embeddingRepo, _ := conceptFixture(t)
+	svc := &ConceptEmbedService{conceptRepo: conceptRepo, embeddingRepo: embeddingRepo, embedder: failingEmbedder{}}
+	if _, err := svc.GetOrEmbed(context.Background(), "topic", "新主题", "u1"); err == nil {
+		t.Fatal("embed error must surface")
+	}
+}
+
+func TestEmbedAndSave_EmbeddingWriteFailureDoesNotBlock(t *testing.T) {
+	conceptRepo, _, _ := conceptFixture(t)
+	closedDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	if err := closedDB.AutoMigrate(&model.Embedding{}); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	sqlDB, err := closedDB.DB()
+	if err != nil {
+		t.Fatalf("underlying db: %v", err)
+	}
+	if err := sqlDB.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	svc := &ConceptEmbedService{
+		conceptRepo: conceptRepo, embeddingRepo: service.NewEmbeddingRepo(closedDB), embedder: &mockEmbedderForChunk{},
+	}
+	vec, err := svc.GetOrEmbed(context.Background(), "topic", "新主题", "u1")
+	if err != nil {
+		t.Fatalf("向量写回失败不应阻断调用方: %v", err)
+	}
+	if len(vec) == 0 {
+		t.Fatal("expected vector even when persistence fails")
+	}
+}
+
+func TestEnsureTopicEmbedded_CreatesOnce(t *testing.T) {
+	conceptRepo, embeddingRepo, _ := conceptFixture(t)
+	svc := &ConceptEmbedService{conceptRepo: conceptRepo, embeddingRepo: embeddingRepo, embedder: &mockEmbedderForChunk{}}
+	ctx := context.Background()
+	svc.EnsureTopicEmbedded(ctx, "u1", "旅行", model.EntityTypeMemory, "m1")
+	svc.EnsureTopicEmbedded(ctx, "u1", "旅行", model.EntityTypeMemory, "m2")
+
+	concept, err := conceptRepo.GetByValue(ctx, "topic", "旅行", "u1")
+	if err != nil || concept == nil {
+		t.Fatalf("concept not created: %+v %v", concept, err)
+	}
+	if concept.ParentType != model.EntityTypeMemory || concept.ParentID != "m1" {
+		t.Errorf("first parent should win, got %+v", concept)
+	}
+	emb, err := embeddingRepo.GetByEntity(ctx, model.EntityTypeConcept, concept.ID)
+	if err != nil || emb == nil || emb.Embedding == nil {
+		t.Fatalf("embedding not written: %+v %v", emb, err)
+	}
+}
+
+func TestEnsureTopicEmbedded_EmptyNoop(t *testing.T) {
+	conceptRepo, embeddingRepo, _ := conceptFixture(t)
+	svc := &ConceptEmbedService{conceptRepo: conceptRepo, embeddingRepo: embeddingRepo, embedder: &mockEmbedderForChunk{}}
+	svc.EnsureTopicEmbedded(context.Background(), "u1", "", model.EntityTypeMemory, "m1")
+	list, err := conceptRepo.ListByType(context.Background(), "topic", "u1")
+	if err != nil || len(list) != 0 {
+		t.Fatalf("empty topic must not create concept: %v %v", list, err)
+	}
+}
+
+func TestEnsureTopicEmbedded_EmbedErrorsLeaveConceptUnvectorized(t *testing.T) {
+	for name, emb := range map[string]appEmbedder{"error": failingEmbedder{}, "empty": emptyEmbedder{}} {
+		t.Run(name, func(t *testing.T) {
+			conceptRepo, embeddingRepo, _ := conceptFixture(t)
+			svc := &ConceptEmbedService{conceptRepo: conceptRepo, embeddingRepo: embeddingRepo, embedder: emb}
+			ctx := context.Background()
+			svc.EnsureTopicEmbedded(ctx, "u1", "旅行", model.EntityTypeMemory, "m1")
+			concept, err := conceptRepo.GetByValue(ctx, "topic", "旅行", "u1")
+			if err != nil || concept == nil {
+				t.Fatalf("concept should still be created: %+v %v", concept, err)
+			}
+			embRow, err := embeddingRepo.GetByEntity(ctx, model.EntityTypeConcept, concept.ID)
+			if err != nil {
+				t.Fatalf("get embedding: %v", err)
+			}
+			if embRow != nil && embRow.Embedding != nil {
+				t.Fatalf("failed/empty embed must not write a vector: %q", *embRow.Embedding)
+			}
+		})
+	}
+}
+
+// appEmbedder 是测试里可注入的 app.Embedder 别名，避免两个 map 分支类型不一致。
+type appEmbedder interface {
+	Embed(context.Context, string) ([]float64, error)
+	ModelName() string
+}
+
+func TestEnsureTagsEmbedded_Noop(t *testing.T) {
+	conceptRepo, embeddingRepo, _ := conceptFixture(t)
+	svc := &ConceptEmbedService{conceptRepo: conceptRepo, embeddingRepo: embeddingRepo, embedder: &mockEmbedderForChunk{}}
+	svc.EnsureTagsEmbedded(context.Background(), "u1", "a,b", model.EntityTypeMemory, "m1")
+	list, err := conceptRepo.ListByType(context.Background(), "tag", "u1")
+	if err != nil || len(list) != 0 {
+		t.Fatalf("tags path must stay retired: %v %v", list, err)
+	}
+}

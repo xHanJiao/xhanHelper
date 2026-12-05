@@ -159,12 +159,15 @@ func TestNoteSoftDelete_ExcludedFromQueries(t *testing.T) {
 	}
 }
 
-// mockVS 记录被删除的 ID 列表
+// mockVS 记录被写入/删除的 ID 列表
 type mockVS struct {
-	deleted []string
+	upserted []string
+	deleted  []string
 }
 
-func (m *mockVS) Upsert(id string, vec []float64, metadata map[string]string) {}
+func (m *mockVS) Upsert(id string, vec []float64, metadata map[string]string) {
+	m.upserted = append(m.upserted, id)
+}
 func (m *mockVS) Search(query []float64, topK int, filter app.VectorFilter) []app.VectorMatch {
 	return nil
 }

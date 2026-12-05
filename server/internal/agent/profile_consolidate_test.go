@@ -11,6 +11,7 @@ import (
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
+	"xhan-helper/internal/config"
 	"xhan-helper/internal/llm"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
@@ -31,7 +32,7 @@ func setupConsolidator(t *testing.T, llmClient llm.LLMClient) *consolidateTestEn
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	if err := db.AutoMigrate(&model.UserProfileFact{}, &model.Event{}, &model.Conversation{},
+	if err := db.AutoMigrate(&model.User{}, &model.UserProfileFact{}, &model.Event{}, &model.Conversation{},
 		&model.UserMemory{}, &model.ProfileRewriteState{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -365,5 +366,46 @@ func TestBuildRewriteDiff(t *testing.T) {
 	}
 	if strings.Contains(diff, "重要关系") {
 		t.Error("diff should not mention skipped field")
+	}
+}
+
+// Run 遍历用户：首次跑只记基线；列表失败只记日志。
+func TestRun_BaselinesUsers(t *testing.T) {
+	env := setupConsolidator(t, &syncMockLLM{})
+	ctx := context.Background()
+	if err := env.db.Create(&model.User{ID: "u1", Username: "u1", PasswordHash: "x"}).Error; err != nil {
+		t.Fatalf("seed user: %v", err)
+	}
+	if err := env.facts.ReplaceFieldFacts(ctx, "u1", "常驻地", []string{"北京"}, "b0"); err != nil {
+		t.Fatalf("seed fact: %v", err)
+	}
+	env.c.Run(ctx)
+	state, err := env.state.Get(ctx, "u1")
+	if err != nil {
+		t.Fatalf("get state: %v", err)
+	}
+	if state == nil || state.LastRunAt == nil {
+		t.Fatalf("first Run should record baseline: %+v", state)
+	}
+}
+
+func TestRun_DegradesOnListError(t *testing.T) {
+	env := setupConsolidator(t, &syncMockLLM{})
+	sqlDB, err := env.db.DB()
+	if err != nil {
+		t.Fatalf("underlying db: %v", err)
+	}
+	if err := sqlDB.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	env.c.Run(context.Background()) // 不应 panic
+}
+
+func TestProfileBackupDir(t *testing.T) {
+	if got := ProfileBackupDir(&config.Config{DB: config.DBConfig{Driver: "sqlite", Database: "/tmp/app/x.db"}}); got != "/tmp/app" {
+		t.Fatalf("sqlite backup dir = %q", got)
+	}
+	if got := ProfileBackupDir(&config.Config{DB: config.DBConfig{Driver: "mysql"}}); got != "data" {
+		t.Fatalf("mysql backup dir = %q", got)
 	}
 }

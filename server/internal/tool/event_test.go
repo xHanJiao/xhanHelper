@@ -14,6 +14,7 @@ import (
 )
 
 type eventTestEnv struct {
+	db       *gorm.DB
 	tool     *EventTool
 	event    *service.EventRepo
 	mem      *service.UserMemoryRepo
@@ -33,6 +34,7 @@ func setupEventToolDB(t *testing.T) *eventTestEnv {
 		t.Fatalf("auto-migrate: %v", err)
 	}
 	env := &eventTestEnv{
+		db:     db,
 		event:  service.NewEventRepo(db),
 		mem:    service.NewUserMemoryRepo(db),
 		conv:   service.NewConversationRepo(db),

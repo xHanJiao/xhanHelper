@@ -1,6 +1,8 @@
 package entitygc
 
 import (
+	"context"
+	"path/filepath"
 	"reflect"
 	"testing"
 
@@ -224,5 +226,79 @@ func TestPurgeLegacyThemesWithoutTable(t *testing.T) {
 	}
 	if *sum != (ThemePurgeSummary{}) {
 		t.Fatalf("空库统计应全 0, got %+v", *sum)
+	}
+}
+
+// ---- 补充：Run 的 dry-run/write 与空集合 helper ----
+
+func setupGCRun(t *testing.T) *gorm.DB {
+	t.Helper()
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "gc-run.db")), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	if err := db.AutoMigrate(&model.Note{}, &model.UserMemory{}, &model.Embedding{},
+		&model.EmbeddingChunk{}, &model.ContentVersion{}, &model.ConceptEmbedding{}); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	if err := db.Create(&[]model.Note{
+		{ID: "note-keep", UserID: "u1", Content: "keep", Status: model.NoteStatusNormal},
+		{ID: "note-cancel", UserID: "u1", Content: "cancel", Status: model.NoteStatusCancelled},
+	}).Error; err != nil {
+		t.Fatalf("seed notes: %v", err)
+	}
+	if err := db.Create(&model.UserMemory{ID: "mem-keep", UserID: "u1", MemoryKey: "k", ContentHash: "h",
+		MemoryValue: "v", Source: model.MemorySourcePostChat}).Error; err != nil {
+		t.Fatalf("seed memory: %v", err)
+	}
+	for _, e := range []model.Embedding{
+		{ID: "e-keep", EntityType: model.EntityTypeNote, EntityID: "note-keep", UserID: "u1"},
+		{ID: "e-orphan", EntityType: model.EntityTypeNote, EntityID: "note-gone", UserID: "u1"},
+		{ID: "e-cancel", EntityType: model.EntityTypeNote, EntityID: "note-cancel", UserID: "u1"},
+		{ID: "e-mem", EntityType: model.EntityTypeMemory, EntityID: "mem-gone", UserID: "u1"},
+	} {
+		if err := db.Create(&e).Error; err != nil {
+			t.Fatalf("seed embedding: %v", err)
+		}
+	}
+	return db
+}
+
+func TestRun_DryRunAndWrite(t *testing.T) {
+	db := setupGCRun(t)
+	dry, err := Run(db, Options{Write: false})
+	if err != nil {
+		t.Fatalf("Run dry: %v", err)
+	}
+	if dry.SoftDeletedNotes != 1 || dry.NoteEmbeddings != 2 || dry.MemoryEmbeddings != 1 {
+		t.Fatalf("dry summary = %+v", dry)
+	}
+	var count int64
+	db.Model(&model.Embedding{}).Count(&count)
+	if count != 4 {
+		t.Fatalf("dry run deleted rows: %d", count)
+	}
+
+	written, err := Run(db, Options{Write: true})
+	if err != nil {
+		t.Fatalf("Run write: %v", err)
+	}
+	if written.NoteEmbeddings != 2 || written.MemoryEmbeddings != 1 {
+		t.Fatalf("write summary = %+v", written)
+	}
+	if db.Model(&model.Embedding{}).Count(&count); count != 1 {
+		t.Fatalf("remaining embeddings = %d", count)
+	}
+}
+
+func TestGCHelpersEmptySets(t *testing.T) {
+	if !toSet([]string{"a", "b"})["a"] {
+		t.Fatal("toSet")
+	}
+	if n, err := countVersions(context.Background(), nil, nil); n != 0 || err != nil {
+		t.Fatalf("countVersions empty = %d %v", n, err)
+	}
+	if n, err := deleteVersions(context.Background(), nil, nil); n != 0 || err != nil {
+		t.Fatalf("deleteVersions empty = %d %v", n, err)
 	}
 }

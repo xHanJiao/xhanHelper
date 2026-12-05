@@ -3,6 +3,7 @@ package tool
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"sync"
 	"testing"
 
@@ -617,5 +618,37 @@ func TestUpdateBillConcurrentDistinctFieldsNoLostUpdate(t *testing.T) {
 	}
 	if b.Owner != "并发归属" || b.Remark != "并发备注" || b.Category2 != "并发分类" {
 		t.Fatalf("并发改不同字段互相覆盖：owner=%q remark=%q category2=%q", b.Owner, b.Remark, b.Category2)
+	}
+}
+
+func TestBookkeepingDeleteAndOwnerOptions(t *testing.T) {
+	tool, cleanup := setupBookkeepingTool(t)
+	defer cleanup()
+	seedBookkeepingBills(t, tool, "u1")
+	ec := &ExecuteContext{Ctx: context.Background(), UserID: "u1"}
+
+	if res := tool.Execute(ec, "cancel_bill", json.RawMessage(`{`)); res.Success {
+		t.Fatal("bad json must fail")
+	}
+	if res := tool.Execute(ec, "cancel_bill", mustMarshal(t, map[string]string{})); res.Success {
+		t.Fatal("missing id must fail")
+	}
+	if res := tool.Execute(ec, "cancel_bill", mustMarshal(t, map[string]string{"id": "missing"})); res.Success {
+		t.Fatal("missing bill must fail")
+	}
+	other := &ExecuteContext{Ctx: context.Background(), UserID: "u2"}
+	if res := tool.Execute(other, "cancel_bill", mustMarshal(t, map[string]string{"id": "b1"})); res.Success {
+		t.Fatal("cross-user delete must fail")
+	}
+	if res := tool.Execute(ec, "cancel_bill", mustMarshal(t, map[string]string{"id": "b1"})); !res.Success {
+		t.Fatalf("delete: %+v", res)
+	}
+	if b, err := tool.billRepo.FindByID(context.Background(), "b1"); err != nil || b != nil {
+		t.Fatalf("bill should be soft deleted: %+v %v", b, err)
+	}
+
+	res := tool.Execute(ec, "get_owner_options", nil)
+	if !res.Success || !strings.Contains(string(res.Data), "张三") {
+		t.Fatalf("owner options: %+v", res)
 	}
 }

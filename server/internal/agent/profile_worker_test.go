@@ -807,3 +807,19 @@ func TestProfileWorker_TimeInMsg(t *testing.T) {
 		t.Errorf("msg element should carry BJ time and content\n%s", xmlStr)
 	}
 }
+
+func TestNewUserProfileWorker_PanicsAndName(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Fatal("missing required dependency must panic")
+		}
+	}()
+	NewUserProfileWorker(&UserProfileWorkerConfig{})
+}
+
+func TestUserProfileWorker_Name(t *testing.T) {
+	w := &UserProfileWorker{}
+	if w.Name() != "profile" {
+		t.Fatalf("unexpected name: %q", w.Name())
+	}
+}

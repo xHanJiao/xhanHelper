@@ -526,10 +526,14 @@ func TestRunReActLoop_TextStreamsLive(t *testing.T) {
 
 type mockPromptBuilder struct {
 	buildErr error
+	result   *promptbuilder.BuildResult
 }
 
 func (m *mockPromptBuilder) Build(ctx context.Context, opts promptbuilder.BuildOptions) (*promptbuilder.BuildResult, error) {
-	return nil, m.buildErr
+	if m.buildErr != nil {
+		return nil, m.buildErr
+	}
+	return m.result, nil
 }
 
 func TestRun_PromptBuildError(t *testing.T) {

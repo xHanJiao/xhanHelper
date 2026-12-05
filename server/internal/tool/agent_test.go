@@ -3,6 +3,7 @@ package tool
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"gorm.io/driver/sqlite"
@@ -215,5 +216,72 @@ func TestListAgents_ReturnsSummary(t *testing.T) {
 	}
 	if list[0].ID != "agent-1" || list[0].Name != "记账助手" || list[0].Summary != "帮你管理账单" {
 		t.Fatalf("unexpected item: %+v", list[0])
+	}
+}
+
+func TestAgentTool_CreateFindUpdate(t *testing.T) {
+	at := setupAgentTool(t)
+	ctx := context.Background()
+	ec := &ExecuteContext{Ctx: ctx, UserID: "u1"}
+
+	if res := at.Execute(ec, "create_agent", json.RawMessage(`{`)); res.Success {
+		t.Fatal("bad json must fail")
+	}
+	if res := at.Execute(ec, "create_agent", mustMarshal(t, map[string]string{})); res.Success {
+		t.Fatal("missing fields must fail")
+	}
+	res := at.Execute(ec, "create_agent", mustMarshal(t, map[string]string{"name": "助手", "system_prompt": "你是助手"}))
+	if !res.Success {
+		t.Fatalf("create: %+v", res)
+	}
+	var created model.Agent
+	if err := json.Unmarshal(res.Data, &created); err != nil || created.ID == "" {
+		t.Fatalf("decode created: %v %s", err, res.Data)
+	}
+
+	if res := at.Execute(ec, "find_agent", json.RawMessage(`{`)); res.Success {
+		t.Fatal("find bad json must fail")
+	}
+	if res := at.Execute(ec, "find_agent", mustMarshal(t, map[string]string{})); res.Success {
+		t.Fatal("find missing name must fail")
+	}
+	if res := at.Execute(ec, "find_agent", mustMarshal(t, map[string]string{"name": "不存在"})); res.Success {
+		t.Fatal("find missing agent must fail")
+	}
+	res = at.Execute(ec, "find_agent", mustMarshal(t, map[string]string{"name": "助手"}))
+	if !res.Success || !strings.Contains(string(res.Data), "你是助手") {
+		t.Fatalf("find: %+v", res)
+	}
+	// 他人不可见。
+	other := &ExecuteContext{Ctx: ctx, UserID: "u2"}
+	if res := at.Execute(other, "find_agent", mustMarshal(t, map[string]string{"name": "助手"})); res.Success {
+		t.Fatal("cross-user find must fail")
+	}
+
+	if res := at.Execute(ec, "update_agent", json.RawMessage(`{`)); res.Success {
+		t.Fatal("update bad json must fail")
+	}
+	if res := at.Execute(ec, "update_agent", mustMarshal(t, map[string]string{})); res.Success {
+		t.Fatal("update missing id must fail")
+	}
+	if res := at.Execute(ec, "update_agent", mustMarshal(t, map[string]string{"id": "missing"})); res.Success {
+		t.Fatal("update missing agent must fail")
+	}
+	if res := at.Execute(ec, "update_agent", mustMarshal(t, map[string]string{"id": created.ID})); !res.Success ||
+		!strings.Contains(string(res.Data), "nothing to update") {
+		t.Fatalf("no-field update: %+v", res)
+	}
+	res = at.Execute(ec, "update_agent", mustMarshal(t, map[string]string{
+		"id": created.ID, "name": "新助手", "system_prompt": "新提示", "summary": "摘要", "model": "m", "params_json": "{}",
+	}))
+	if !res.Success {
+		t.Fatalf("update: %+v", res)
+	}
+	updated, err := at.agentRepo.FindByID(ctx, created.ID, "u1")
+	if err != nil || updated.Name != "新助手" || updated.SystemPrompt != "新提示" || updated.Model != "m" {
+		t.Fatalf("agent not updated: %+v %v", updated, err)
+	}
+	if res := at.Execute(ec, "unknown", nil); res.Success {
+		t.Fatal("unknown function must fail")
 	}
 }

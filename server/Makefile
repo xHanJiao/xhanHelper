@@ -8,7 +8,7 @@ BINARY=xhan-helper
 OUTPUT_DIR=dist
 FRONTEND_DIR=../front-end
 # 覆盖率 ratchet 阈值：只升不降，最终 80。口径见 docs/design/coverage-80/design.md。
-COVER_MIN ?= 67
+COVER_MIN ?= 80
 
 # 默认：显示帮助
 help:

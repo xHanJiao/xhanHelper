@@ -15,6 +15,7 @@ import (
 // mockVectorStore 用于注入可控的向量检索结果
 type mockVectorStore struct {
 	results []SearchResult
+	upserts []string
 }
 
 func (m *mockVectorStore) Search(query []float64, topK int, filter func(Entry) bool) []SearchResult {
@@ -34,8 +35,10 @@ func (m *mockVectorStore) Search(query []float64, topK int, filter func(Entry) b
 	return filtered
 }
 
-func (m *mockVectorStore) Upsert(id string, vec []float64, metadata map[string]string) {}
-func (m *mockVectorStore) Size() int                                                   { return 0 }
+func (m *mockVectorStore) Upsert(id string, vec []float64, metadata map[string]string) {
+	m.upserts = append(m.upserts, id)
+}
+func (m *mockVectorStore) Size() int { return len(m.upserts) }
 
 // stubChunkBuilder 存根，单测中不实际建 chunk
 type stubChunkBuilder struct{}

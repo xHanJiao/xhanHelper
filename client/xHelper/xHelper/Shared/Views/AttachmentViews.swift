@@ -241,6 +241,9 @@ struct AttachmentTray: View {
                 EmptyView()
             }
         }
+        // 状态角标用 maxWidth/maxHeight 撑满来贴角，格子本身必须钉死尺寸：否则 HStack 会把
+        // 剩余宽分给这格，图片被挤到 trailing、角标落到格子左侧的空档里（docs/bugs/085）。
+        .frame(width: thumbSize, height: thumbSize)
     }
 
     /// 「+」格子：再加一张图

@@ -111,7 +111,7 @@ Flags:
 	log.Printf("[rebuild] 已落库 %d 个字段，生效事实 %d 条；备份：%s", res.AppliedFields, res.FactCount, res.BackupPath)
 }
 
-// resolveUser 与 event-bootstrap 同口径：显式 --user → 本地单用户 → 库里唯一用户。
+// resolveUser 与运维工具同口径：显式 --user → 本地单用户 → 库里唯一用户。
 func resolveUser(ctx context.Context, cfg *config.Config, repos *app.Repos, flagID string) (string, error) {
 	if flagID != "" {
 		users, err := repos.User.ListAll(ctx)

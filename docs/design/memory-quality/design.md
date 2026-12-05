@@ -403,3 +403,4 @@ post_chat 更碎（👎 平均 68 字 < 👍 78 字），产量还比 inline 多
     只在销毁时清，切换瞬间不清（开关点回来还能反悔）。
   残留：存量行无出处（forward-only）；`action=update` 合并进旧会话的行不会被删；csv/replay 不写出处；
   已挂进事件的记忆，事件 `Summary` 仍会被注入（不重写事件摘要）。
+- **2026-12-05（抽取段退役）**：post_chat 记忆抽取（`MemoryWorker` / `MemoryExtractor` / `SubMemoryExtract`）整段删除。全环境自第五轮起已 `memory_auto_extract: false`，行为不变：记忆只由主循环 inline `record_memory` 写入，`EventWorker` 直接消费 `updated_at` 有变化的记忆（不再等 `MemoryPhaseDone`）。相关配置 `memory_auto_extract` / `memory_dupe_threshold` / `memory_max_per_session` / `memory_extract_temperature` 一并删除。`verifyVerbatimFacts` 与 `memory_facts.go` 保留（inline 写入口仍用）。影响文件：`server/internal/agent/memory_worker.go`、`extractor.go`、`appinit/tools.go`、`appinit/agents.go`、`config/config.go`。

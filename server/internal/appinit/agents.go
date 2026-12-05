@@ -10,7 +10,6 @@ import (
 	"xhan-helper/internal/agent"
 	"xhan-helper/internal/agent/ctxflow"
 	"xhan-helper/internal/agent/promptbuilder"
-	"xhan-helper/internal/agent/replay"
 	"xhan-helper/internal/agent/retrieval"
 	"xhan-helper/internal/app"
 	"xhan-helper/internal/config"
@@ -114,25 +113,8 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 		FactRepo:     repos.UserProfileFact,
 		UserRepo:     repos.User,
 	})
-	// 记录循环（记忆两段式的第二段）：逐候选决策循环。
+	// 记录循环：主循环 record_memory（inline）逐候选决策。
 	// 检索源复用上面已建的 memSource / noteSource（与统一检索同源）。
-	recordLoop := agent.NewRecordDecisionLoop(&agent.RecordDeps{
-		FlashLLM:      llmClients.Flash,
-		LLMBG:         llmClients.BgFlash,
-		MemRepo:       repos.Mem,
-		NoteRepo:      repos.Note,
-		MsgRepo:       repos.Message,
-		VectorStore:   vs,
-		Embedder:      infra.Embedder,
-		EmbeddingRepo: repos.Embedding,
-		ChunkRepo:     repos.Chunk,
-		ChunkBuilder:  chunkBuilder,
-		ConceptEmbed:  tools.ConceptEmbedService,
-		EntityPurger:  tools.EntityPurger,
-		MemSource:     memSource,
-		NoteSource:    noteSource,
-	}, agent.RecordLoopConfigFromServer(cfg), model.MemorySourcePostChat)
-	// inline 入口：把同一个决策循环回填给主循环的 record_memory 工具。
 	inlineLoop := agent.NewRecordDecisionLoop(&agent.RecordDeps{
 		FlashLLM:      llmClients.Flash,
 		LLMBG:         llmClients.BgFlash,
@@ -156,11 +138,6 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 	ephemeralDestroyer := agent.NewEphemeralDestroyer(repos.Conversation, repos.Mem, tools.EntityPurger, vs, repos.DelayedTask)
 	sessionEndGroup := agent.NewPostChatWorkerGroup([]agent.PostChatWorker{
 		summaryWorker,
-		agent.NewMemoryWorker(&agent.MemoryWorkerConfig{
-			Extractor:         tools.MemExtractor,
-			Loop:              recordLoop,
-			MemoryAutoExtract: cfg.Server.AutoExtractMemory(),
-		}),
 		agent.NewEventWorker(&agent.EventWorkerConfig{
 			MemRepo:   repos.Mem,
 			Assembler: eventAssembler,
@@ -318,23 +295,9 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 	tools.Registry.Register(tool.NewLoggingWrapper(
 		tool.NewTaskTool(orch, cfg.SubAgent.ExploreMaxIterations, cfg.SubAgent.ExploreTimeoutSeconds), log.Default()))
 
-	replayRunner := replay.NewRunner(&replay.RunnerConfig{
-		FlashClient:        llmClients.Flash,
-		ProClient:          llmClients.Strong,
-		Registry:           tools.Registry,
-		PromptBuilder:      pb,
-		Embedder:           infra.Embedder,
-		ContextRetriever:   retriever,
-		ContextFormatter:   formatter,
-		MaxIterations:      cfg.LLM.MaxIterations,
-		MaxTokens:          cfg.LLM.DefaultMaxTokens,
-		ToolMaxConcurrency: cfg.LLM.ToolMaxConcurrency,
-	})
-
 	return &AgentBundle{
 		Orch:         orch,
 		CronRunner:   cronRunner,
-		ReplayRunner: replayRunner,
 		ClientBridge: clientBridge,
 		Destroyer:    ephemeralDestroyer,
 		BGCtx:        bgCtx,

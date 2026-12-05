@@ -19,68 +19,6 @@ import (
 )
 
 // 抽取段：解析 {memories:[...]}、跳过空 summary、丢掉说不出 reason 的候选、按 MaxCandidates 截断。
-func TestExtractCandidates_MultiAndTruncate(t *testing.T) {
-	raw := `{"extracted":true,"memories":[
-		{"summary":"a","facts":["f1"],"reason":"r-a"},
-		{"summary":"","reason":"空 summary 跳过"},
-		{"summary":"无理由","reason":""},
-		{"summary":"b","reason":"r-b"},
-		{"summary":"c","reason":"r-c"},
-		{"summary":"d","reason":"r-d"},
-		{"summary":"e","reason":"r-e"},
-		{"summary":"f","reason":"r-f"}
-	]}`
-	result, err := parseExtractResult(raw)
-	if err != nil || result == nil || !result.Extracted {
-		t.Fatalf("should parse extracted=true: %v", err)
-	}
-	if len(result.Memories) != 8 {
-		t.Fatalf("raw parse should keep 8, got %d", len(result.Memories))
-	}
-
-	// 走真实抽取路径：MaxCandidates=3，空 summary 跳过、无 reason 丢弃，截断到 3 条。
-	mock := &syncMockLLM{responses: []llm.Message{{Content: raw}}}
-	e := NewMemoryExtractor(&MemoryExtractorConfig{LLMClient: mock, MaxCandidates: 3})
-	cands, err := e.ExtractCandidates(context.Background(), "u1", nil)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(cands) != 3 {
-		t.Fatalf("truncate to 3, got %d", len(cands))
-	}
-	// 本用例没有用户消息可作基准（msgs=nil），facts 会被逐字校验全部丢掉——
-	// facts 的保留行为由 TestExtractCandidates_DropsNonVerbatimFacts 覆盖。
-	if cands[0].Summary != "a" || cands[0].Reason != "r-a" {
-		t.Errorf("first candidate fields wrong: %+v", cands[0])
-	}
-	if len(cands[0].Facts) != 0 {
-		t.Errorf("no user messages to verify against, facts should be dropped: %+v", cands[0].Facts)
-	}
-	for _, c := range cands {
-		if c.Summary == "无理由" {
-			t.Errorf("candidate without reason must be dropped: %+v", cands)
-		}
-	}
-	// prompt 里的上限也应反映配置值，且必须要求 reason
-	if !strings.Contains(mock.reqs[0].Messages[0].Content, "最多 3 条") {
-		t.Errorf("prompt should state the configured cap, got: %.300s", mock.reqs[0].Messages[0].Content)
-	}
-	if !strings.Contains(mock.reqs[0].Messages[0].Content, "reason") {
-		t.Errorf("prompt should require reason, got: %.300s", mock.reqs[0].Messages[0].Content)
-	}
-}
-
-func TestParseExtractResult_NotExtracted(t *testing.T) {
-	r, err := parseExtractResult(`{"extracted":false}`)
-	if err != nil || r == nil || r.Extracted {
-		t.Fatalf("extracted=false should not be extracted: %v", err)
-	}
-	if _, err := parseExtractResult(`not json at all`); err == nil {
-		t.Fatal("garbage input must surface an error, not silently yield empty")
-	}
-}
-
-// 目标校验：id 必须在近邻集内，且类型匹配（否则会删错表）。
 func TestRecordLoopState_CheckTarget(t *testing.T) {
 	s := &recordLoopState{
 		idSet:  map[string]bool{"m1": true, "n1": true},

@@ -1,7 +1,6 @@
 package controller
 
 import (
-	"context"
 	"net/http"
 	"strings"
 	"testing"
@@ -10,8 +9,6 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"xhan-helper/internal/config"
-	"xhan-helper/internal/model"
-	"xhan-helper/internal/service"
 )
 
 func TestVoiceHandler_ConfigAndTickets(t *testing.T) {
@@ -85,62 +82,4 @@ func TestVoiceHandler_ConfigAndTickets(t *testing.T) {
 		}
 	}()
 	NewVoiceHandler(nil)
-}
-
-func TestReplayHandler_ValidationAndSideA(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	db := newCtrlTestDB(t, &model.Message{})
-	msgRepo := service.NewMessageRepo(db)
-	h := NewReplayHandler(msgRepo, nil, nil)
-	ctx := context.Background()
-	base := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
-	reqJSON := `{"model":"flash","temperature":0.7,"messages":[{"role":"system","content":"历史 SP"},{"role":"user","content":"问"}]}`
-	msgs := []model.Message{
-		{ID: "u1", UserID: "u1", ConversationID: "c1", Role: "user", Content: "问题", Status: model.MsgStatusNormal, CreatedAt: base},
-		{ID: "a1", UserID: "u1", ConversationID: "c1", Role: "assistant", Content: "回答", RequestJSON: &reqJSON, Status: model.MsgStatusNormal, CreatedAt: base.Add(time.Second)},
-		{ID: "t1", UserID: "u1", ConversationID: "c1", Role: "tool", Content: "工具", Status: model.MsgStatusNormal, CreatedAt: base.Add(2 * time.Second)},
-		{ID: "u2", UserID: "u1", ConversationID: "c1", Role: "user", Content: "下一轮", Status: model.MsgStatusNormal, CreatedAt: base.Add(3 * time.Second)},
-	}
-	for i := range msgs {
-		if err := msgRepo.Create(ctx, &msgs[i]); err != nil {
-			t.Fatalf("seed %d: %v", i, err)
-		}
-	}
-
-	ctx2, _ := newCtrlContext(http.MethodGet, "/", "", nil)
-	sideA := h.buildSideA(ctx2, &msgs[0])
-	if len(sideA.Messages) != 2 || sideA.Messages[0].Role != "assistant" || sideA.SystemPrompt != "历史 SP" || sideA.ModelName != "flash" || sideA.Temperature == nil {
-		t.Fatalf("buildSideA = %+v", sideA)
-	}
-	sp, modelName, temp := h.extractHistoricalPrompt(ctx2, &msgs[0])
-	if sp != "历史 SP" || modelName != "flash" || temp == nil || *temp != 0.7 {
-		t.Fatalf("extractHistoricalPrompt = %q %q %v", sp, modelName, temp)
-	}
-
-	// c.Request 为 nil 会阻止 msgRepo 查询；这里只需要校验早返回分支。
-	c, w := newCtrlContext(http.MethodPost, "/api/admin/replay/preview", `not-json`, nil)
-	h.PreviewReplay(c)
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("preview 非法 body = %d", w.Code)
-	}
-	c, w = newCtrlContext(http.MethodPost, "/api/admin/replay/compare", `not-json`, nil)
-	h.CompareReplay(c)
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("compare 非法 body = %d", w.Code)
-	}
-	c, w = newCtrlContext(http.MethodPost, "/api/admin/replay/preview", `{"anchor_message_id":"a1"}`, nil)
-	h.PreviewReplay(c)
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("preview 非 user 锚点 = %d %s", w.Code, w.Body.String())
-	}
-	c, w = newCtrlContext(http.MethodPost, "/api/admin/replay/preview", `{"anchor_message_id":"nope"}`, nil)
-	h.PreviewReplay(c)
-	if w.Code != http.StatusNotFound {
-		t.Fatalf("preview 锚点不存在 = %d", w.Code)
-	}
-	c, w = newCtrlContext(http.MethodPost, "/api/admin/replay/compare", `{"anchor_message_id":"nope"}`, nil)
-	h.CompareReplay(c)
-	if w.Code != http.StatusNotFound {
-		t.Fatalf("compare 锚点不存在 = %d", w.Code)
-	}
 }

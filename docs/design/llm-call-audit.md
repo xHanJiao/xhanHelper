@@ -269,3 +269,7 @@ AdminView 新增 tab **"LLM 审计"**。
 | 2026-08-16 | 失败调用也记录（请求 + ErrorMsg） |
 | 2026-08-16 | 未标注 scenario 的调用记 uncategorized 兜底 |
 | 2026-08-16 | 前端 AdminView 新 tab "LLM 审计"，列表不含大字段、详情单独取 |
+
+## 后续变更
+
+- 2026-12-05：`post_chat/memory_extract` 场景随 `MemoryWorker` / `MemoryExtractor` 删除；`auditWhitelist` 中的 `llmcost.SubMemoryExtract` 条目同步移除。存量审计行保留可查。

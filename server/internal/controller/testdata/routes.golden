@@ -8,10 +8,8 @@ DELETE /api/documents/:id
 DELETE /api/documents/trash
 DELETE /api/images/:id
 DELETE /api/memories/:id
-DELETE /api/notes/:id
 DELETE /api/profile/facts/:id
 DELETE /api/prompts/:id
-DELETE /api/tools/:id
 GET /api/admin/health
 GET /api/admin/users
 GET /api/agents
@@ -48,7 +46,6 @@ GET /api/images/:id/file
 GET /api/llm-config
 GET /api/memories
 GET /api/memories/topics
-GET /api/notes
 GET /api/profile
 GET /api/prompts
 GET /api/reminders
@@ -56,9 +53,6 @@ GET /api/share/:token
 GET /api/share/artifacts/:token
 GET /api/share/artifacts/:token/images/:id
 GET /api/share/messages/:token
-GET /api/summaries
-GET /api/summaries/:id/messages
-GET /api/tools
 GET /api/voice/asr
 GET /api/voice/config
 GET /images/:file
@@ -69,7 +63,6 @@ PATCH /api/conversations/:id/ephemeral
 PATCH /api/conversations/:id/mode
 PATCH /api/memories/:id/rating
 PATCH /api/profile/facts/:id
-PATCH /api/tools/:id
 POST /api/admin/users
 POST /api/admin/users/:id/reset-password
 POST /api/agents
@@ -97,12 +90,10 @@ POST /api/events/batch
 POST /api/images/upload
 POST /api/memories/batch
 POST /api/memories/batch-delete
-POST /api/notes/batch
 POST /api/profile/facts
 POST /api/prompts
 POST /api/prompts/:id/rollback
 POST /api/reminders/:id/ack
 POST /api/reminders/:id/cancel
-POST /api/tools
 POST /api/voice/asr-ticket
 POST /api/voice/tts

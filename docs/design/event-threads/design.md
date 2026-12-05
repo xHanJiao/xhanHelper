@@ -177,44 +177,30 @@ sequenceDiagram
     participant CR as CronRunner
     participant G as PostChatWorkerGroup
     participant S as SummaryWorker
-    participant M as MemoryWorker
     participant E as EventWorker
     participant L as LLM
     C->>CR: onChatEnd
     CR->>G: session_end 延迟任务
     G->>S: 摘要
-    G->>M: 记忆提取
-    M-->>G: MemoryPhaseDone
-    G->>E: 拼装（仅当 MemoryPhaseDone）
+    G->>E: 拼装（直接消费本 session 有变更的记忆）
     E->>L: 新记忆 + 候选事件（带相似度）
     L->>E: 必要时自己搜（event/memory 只读工具）
     L-->>E: assignments / new_events / event_updates / merge
     E->>E: 写 event_id + 更新 summary
 ```
 
-### 4.2 严格等记忆提取完
+### 4.2 直接消费本 session 的记忆
 
-`PostChatWorkerGroup` 是顺序执行，把 `EventWorker` 放在 `MemoryWorker` 后面，再加一个显式握手：
+2026-12-05 起 post_chat 记忆抽取（`MemoryWorker` / `MemoryExtractor`）已删除：记忆只由主循环 inline `record_memory` 写入，`PostChatWorkerGroup` 的顺序是 `SummaryWorker` → `EventWorker` → `ProfileWorker`，不存在 `MemoryPhaseDone` 握手。
 
-```go
-type SessionSnapshot struct {
-    ...
-    MemoryPhaseDone bool // MemoryWorker 跑完（含跳过）才置 true
-}
-```
-
-- MemoryWorker 结束时置 `MemoryPhaseDone = true`。
-- MemoryWorker 报错 → 不置 done，EventWorker 直接跳过并记日志。**不用半成品记忆拼事件。**
-- MemoryWorker 被配置关闭 → 也置 done；EventWorker 仍然处理本次 session 里 inline 写入的记忆。
 - EventWorker 输入 = `updated_at >= session_start` 的记忆，**不设 5 条上限**；超过 40 条才分批，但仍然全部处理。
+- inline 记忆在 session 内已经落库，session_end 时直接可见；不再有「抽取失败导致事件跳过」的分支。
 
 > 为什么时间戳够用：`updated_at` 有三个写入点，全部自动——创建（`autoCreateTime`）、`UserMemoryRepo.Update`（改写内容）、`BatchUpdateConfirm`（召回确认）。GORM 对 `Updates(map)` 也会补 `AutoUpdateTime`（`callbacks/update.go` 的 map 分支），所以老记忆被重新召回或改写时 `updated_at` 一定会变。实测：10 月以来被确认过的 129 条记忆，`updated_at` 100% 落在确认当天或之后。
 >
 > 所以「老记忆慢慢恢复」不需要任何额外机制：用户重新聊到某件事 → 相关记忆被召回确认 → `updated_at` 更新 → 下一次 session_end 自动进入拼装。
 >
-> `WrittenMemoryIDs` 不需要：`MemoryPhaseDone` 保证「等记忆写完」，时间戳保证「范围」。
-
-> 人话：记忆是拼装的原料，原料没备齐就不开工。记忆提取器的 `memory_max_per_session=5` 是另一个旋钮；事件拼装这边不设上限。
+> `WrittenMemoryIDs` 不需要：时间戳保证「范围」。
 
 ### 4.3 拼装：ReAct + 最终 JSON
 
@@ -288,7 +274,7 @@ prompt 规则靠模型自觉，再加一道代码闸：
 - 写法固定为「倒金字塔 + 电报体」：先一句结论/现状（含最关键数字或日期），再按重要性写关键事实，背景最后；短语 + 分号，去虚词与过渡句，每条保留明确主体。
 - 1000 字是硬上限：`EventRepo.UpdateSummary` 统一截断，拼装与 `event.update` 共用同一口径。上限只做兜底，正常写不到。
 - summary 是「当前状态」，不是完整历史；完整历史在记忆里。
-- 存量被旧 200 字上限切断的 summary 可用 `event-bootstrap --resummarize-truncated` 按记忆重写（先 `--dry-run` 看新旧对照；旧值备份到 `data/event-summary-backup-*.json`）。
+- 存量被旧 200 字上限切断的 summary 曾用 `event-bootstrap --resummarize-truncated` 按记忆重写（先 `--dry-run` 看新旧对照；旧值备份到 `data/event-summary-backup-*.json`）。该工具已于 2026-12-05 删除，恢复方式见文末「后续变更」。
 - **未定的事就写在 summary 里**（如「科三补考 11-14/11-17 待定」）。不设单独的 pending 字段：它只有拼装时能写、对话里的回答进不来，会过期变成反复追问；summary 每次有新记忆都会重写，已定的自然被覆盖。
 - 记忆被 record loop 更新（改 summary/facts）→ 事件的 summary 可能过期；EventWorker 看到 `updated_at` 变化的记忆时，把对应事件加入 `event_updates` 重算。
 - 记忆被删 → 事件少一条；下次该事件被触及时重算 summary。
@@ -628,6 +614,8 @@ flowchart LR
 
 ### 8.5 Bootstrap 冷启动
 
+> 2026-12-05：`cmd/event-bootstrap` 已删除。以下为历史执行记录与口径；需要再次冷重建时按文末「后续变更」从 git 恢复。
+
 **只跑重构后的记忆**：`source IN ('post_chat','inline')`。
 
 | 分组 | 条数 | 创建时间 | 平均长度 | topic 数 |
@@ -768,7 +756,7 @@ event_assembly:
 | 3 注入 | EventSource + 资源区 event 块 + 预算 | `agent/retrieval/event_source.go`、`agent/ctxflow/blocks.go`、`ctxflow/resource_zone.go`、`agent/orchestrator.go` |
 | 4 工具 | event 工具组 + enable/disable/merge/delete + 拼装只读注册表 + unified_search | `tool/event.go`、`tool/event_query.go`、`tool/unified_search.go`、`appinit/agents.go` |
 | 5 删除旧主题 | 停注入、摘主对话工具/API/UI；反思侧主题状态机暂留 | `appinit/agents.go`、`appinit/tools.go`、`appinit/router.go`、`config/config.go`、`ctxflow/`、`front-end/` |
-| 6 Bootstrap | 一次性冷启动 + 指标 | `cmd/event-bootstrap/main.go` |
+| 6 Bootstrap | 一次性冷启动 + 指标（工具已于 2026-12-05 删除） | `cmd/event-bootstrap/main.go` |
 | 7 前端/API | ThemeView → EventView、`/api/event-threads` | `controller/event.go`、`frontend/src/views/EventView.vue`、router、Swift `EventViewModel` / `EventListView` / `EventDetailOverlay` |
 | 8 验收 | 单测 + 冷启动 + 真机 | `*_test.go`、dump 回放 |
 
@@ -826,3 +814,4 @@ event_assembly:
 - 2026-11-09 注入重写（取代 §6.3–§6.5 的四形态/状态机/配额降级）：资源区改为**全量列出所有未删除事件**，检索只决定给谁附记忆——最近 14 天 `summary + 3 条`、更早 `index`、命中事件 `hit + 命中记忆 top 10`（最多 3 个事件，覆盖年龄规则）、pinned `full + 最近 20 条`。预算 `budget_event` 12000→18000、`budget_chars` 15000→24000、`budget_memory` 1000→3000；四形态配额字段删除。实测最坏 17.8k 字符 ≈ 7.7k tokens/轮（25 事件、12 recent）。详见 `docs/design/event-threads/injection-rewrite.md`。
 - 2026-11-05 summary 口径回退 + 上限调整：summary 口径定为「≤300 字 + 电报体 + 倒金字塔」：先结论/现状、按重要性降序、背景最后；`MaxEventSummaryRunes` 由 600 提到 **1000**（只兜底，不参与目标长度）。`event-bootstrap --resummarize-truncated` 不截断模型输出（`EventRepo.UpdateSummaryUncapped`）并设 `temperature=0.3`。本地测试库实测 11 条存量重写为 168–521 字、结尾完整，无一条触顶。影响文件：`server/internal/agent/event_assembler.go`、`server/internal/service/event_repo.go`、`server/internal/tool/event.go`、`server/internal/model/event.go`、`server/cmd/event-bootstrap/main.go`。
 - 2026-11-15：反思可观测性整条链删除（`ReactLoop` / `ReflectionTraceRepo` / `/api/admin/reflection/*` / `ParseLLMResponse`）。`ReflectionTrace` 自 2026-11-05 起已无写入方，本次连同三张表相关代码一并移除；事件注入与 `last_memory_at` 逻辑不受影响（该列仍由 `advanceLastMemoryAt` 推进）。
+- 2026-12-05 清理：`server/cmd/event-bootstrap/` 与 `EventRepo.UpdateSummaryUncapped` 删除（一次性冷启动已完成，全仓无其它消费者）。事件拼装主链路（`EventWorker` / `EventAssembler` / `BuildEventAssembler`）不受影响。需要再次冷重建或重写截断 summary 时，从删除前最后一个包含该工具的提交恢复：`git show 98cb5a7474d614cad162392af7608346839b5aba:server/cmd/event-bootstrap/main.go`（或 `git checkout 98cb5a7474d614cad162392af7608346839b5aba -- server/cmd/event-bootstrap`），再 `cd server && APP_ENV=dev go run ./cmd/event-bootstrap`。注意：该提交里的 `--resummarize-truncated` 会调用本次已删除的 `EventRepo.UpdateSummaryUncapped`，恢复工具后还需同时恢复该方法，或把拷贝件里的调用改成 `UpdateSummary`（会按 1000 字截断）；其它内部依赖也可能已变动，恢复后需先编译。生产库操作仍需 `CONFIRM_PROD=yes` 且先停服务。影响文件：`server/cmd/event-bootstrap/`、`server/internal/service/event_repo.go`、`server/internal/appinit/event_assembly.go`。

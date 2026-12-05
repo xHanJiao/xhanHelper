@@ -100,28 +100,11 @@ func TestNoteRepo_Update(t *testing.T) {
 	}
 }
 
-func TestNoteRepo_ListAndTopics(t *testing.T) {
+func TestNoteRepo_Topics(t *testing.T) {
 	db := newSvcTestDB(t, &model.Note{})
 	repo := NewNoteRepo(db)
 	ctx := context.Background()
 	seedNotes(t, repo, "u1")
-
-	list, total, err := repo.List(ctx, "u1", "", "", 0, 0)
-	if err != nil || total != 3 || len(list) != 3 {
-		t.Fatalf("List default = %d/%d, %v", len(list), total, err)
-	}
-	if list[0].CreatedAt.Before(list[len(list)-1].CreatedAt) {
-		t.Fatal("List 应按 created_at DESC")
-	}
-
-	list, total, err = repo.List(ctx, "u1", "Python", "", 10, 0)
-	if err != nil || total != 1 || list[0].Topic != "Python" {
-		t.Fatalf("topic 过滤 = %d/%d, %v", len(list), total, err)
-	}
-	list, total, err = repo.List(ctx, "u1", "", "goroutine", 10, 0)
-	if err != nil || total != 1 {
-		t.Fatalf("keyword 过滤 = %d/%d, %v", len(list), total, err)
-	}
 
 	topics, err := repo.DistinctTopics(ctx, "u1")
 	if err != nil || len(topics) != 2 {

@@ -19,7 +19,6 @@ type Repos struct {
 	Note                    *service.NoteRepo
 	Agent                   *service.AgentRepo
 	Prompt                  *service.UserPromptRepo
-	Tool                    *service.ToolRepo
 	Embedding               *service.EmbeddingRepo
 	Event                   *service.EventRepo
 	Chunk                   *service.EmbeddingChunkRepo
@@ -59,7 +58,6 @@ func InitRepos(cfg *config.Config, db *gorm.DB) *Repos {
 		Note:                    service.NewNoteRepo(db),
 		Agent:                   service.NewAgentRepo(db),
 		Prompt:                  service.NewUserPromptRepo(db),
-		Tool:                    service.NewToolRepo(db),
 		Embedding:               service.NewEmbeddingRepo(db),
 		Event:                   service.NewEventRepo(db),
 		Chunk:                   service.NewEmbeddingChunkRepo(db),

@@ -95,30 +95,6 @@ func (r *NoteRepo) Update(ctx context.Context, id, userID, topic, content, tags 
 	return r.db.WithContext(ctx).Model(&model.Note{}).Where("id = ? AND user_id = ?", id, userID).Updates(updates).Error
 }
 
-// List 按条件分页查询，limit<=0 时默认 50（仅正常状态）
-func (r *NoteRepo) List(ctx context.Context, userID, topic, keyword string, limit, offset int) ([]model.Note, int64, error) {
-	if limit <= 0 {
-		limit = 50
-	}
-	q := r.db.WithContext(ctx).Where("user_id = ? AND status = ?", userID, model.NoteStatusNormal)
-	if topic != "" {
-		q = q.Where("topic = ?", topic)
-	}
-	if keyword != "" {
-		like := "%" + keyword + "%"
-		q = q.Where("content LIKE ? OR tags LIKE ? OR topic LIKE ?", like, like, like)
-	}
-
-	var total int64
-	if err := q.Model(&model.Note{}).Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-
-	var list []model.Note
-	err := q.Order("created_at DESC").Limit(limit).Offset(offset).Find(&list).Error
-	return list, total, err
-}
-
 // DistinctTopics 获取用户所有不重复的笔记主题（仅正常状态）
 func (r *NoteRepo) DistinctTopics(ctx context.Context, userID string) ([]string, error) {
 	var topics []string

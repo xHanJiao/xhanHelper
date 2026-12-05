@@ -56,7 +56,7 @@ func TestVectorVocabInvariants(t *testing.T) {
 	prefixes := map[string]string{
 		"note": VectorPrefixNote, "memory": VectorPrefixMemory, "chunk": VectorPrefixChunk,
 		"message": VectorPrefixMessage, "summary": VectorPrefixSummary,
-		"theme": VectorPrefixTheme, "tool": VectorPrefixTool,
+		"theme": VectorPrefixTheme,
 	}
 	for name, p := range prefixes {
 		if !strings.HasSuffix(p, ":") {

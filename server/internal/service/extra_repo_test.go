@@ -61,10 +61,6 @@ func TestConversationSummaryRepo_Queries(t *testing.T) {
 	if err != nil || len(list) != 3 {
 		t.Fatalf("SearchByKeyword 无关键词 = %d, %v", len(list), err)
 	}
-	list, total, err := repo.ListByUser(ctx, "u1", "Go", 0, 0)
-	if err != nil || total != 2 || len(list) != 2 {
-		t.Fatalf("ListByUser = %d/%d, %v", len(list), total, err)
-	}
 	if err := repo.MarkSuperseded(ctx, "s1"); err != nil {
 		t.Fatal(err)
 	}
@@ -380,22 +376,6 @@ func TestUserMemoryRepo_Extra(t *testing.T) {
 		t.Fatalf("Update 后 = %+v", got)
 	}
 
-	after := base
-	list, err = repo.ListBySourcesAfter(ctx, "u1", []string{model.MemorySourcePostChat}, &after, "", 10)
-	if err != nil || len(list) != 2 {
-		t.Fatalf("ListBySourcesAfter = %d, %v", len(list), err)
-	}
-	if list, err := repo.ListBySourcesAfter(ctx, "u1", nil, nil, "", 10); err != nil || list != nil {
-		t.Fatalf("空 sources = %+v, %v", list, err)
-	}
-	n, err := repo.CountBySources(ctx, "u1", []string{model.MemorySourcePostChat})
-	if err != nil || n != 2 {
-		t.Fatalf("CountBySources = %d, %v", n, err)
-	}
-	if n, err := repo.CountBySources(ctx, "u1", nil); err != nil || n != 0 {
-		t.Fatalf("空 CountBySources = %d, %v", n, err)
-	}
-
 	got2, more, err := repo.SearchMemoriesByCursor(ctx, "u1", []string{" ", "Go"}, "Go", nil, nil, nil, 1)
 	if err != nil || len(got2) != 1 || more {
 		t.Fatalf("SearchMemoriesByCursor = %d more=%v, %v", len(got2), more, err)
@@ -405,6 +385,7 @@ func TestUserMemoryRepo_Extra(t *testing.T) {
 	if err != nil || len(got2) != 0 || more {
 		t.Fatalf("cursor 过滤 = %d more=%v, %v", len(got2), more, err)
 	}
+	after := base
 	before := base.Add(90 * time.Minute)
 	got2, _, err = repo.SearchMemoriesByCursor(ctx, "u1", nil, "", &after, &before, nil, 10)
 	if err != nil || len(got2) != 1 {

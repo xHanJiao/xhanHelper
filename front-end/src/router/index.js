@@ -31,12 +31,6 @@ const routes = [
     meta: { backToChat: true, hideTabs: true, contentHeader: true }
   },
   {
-    path: '/notes',
-    name: 'Notes',
-    component: () => import('@/views/NotesView.vue'),
-    meta: { backToChat: true, hideTabs: true, contentHeader: true }
-  },
-  {
     path: '/bills',
     name: 'Bills',
     component: () => import('@/views/BillsView.vue'),
@@ -53,24 +47,6 @@ const routes = [
     name: 'Prompts',
     component: () => import('@/views/PromptView.vue'),
     meta: { backToChat: true, hideTabs: true, contentHeader: true }
-  },
-  {
-    path: '/tools',
-    name: 'Tools',
-    component: () => import('@/views/ToolView.vue'),
-    meta: { backToChat: true, hideTabs: true, contentHeader: true }
-  },
-  {
-    path: '/summaries',
-    name: 'Summaries',
-    component: () => import('@/views/SummaryView.vue'),
-    meta: { backToChat: true, hideTabs: true, contentHeader: true }
-  },
-  {
-    path: '/summaries/:id/messages',
-    name: 'SummaryMessages',
-    component: () => import('@/views/SummaryMessagesView.vue'),
-    meta: { hideTabs: true }
   },
   {
     path: '/documents',
@@ -133,18 +109,6 @@ const routes = [
     // 不挂 adminOnly：数据由后端 AdminMiddleware 兜底。前端在这里拦会在 isAdmin 缓存过期时
     // 把管理员静默弹回 /chat（看着像"跳进新会话"），非管理员也只该看到 403 报错而不是被传送。
     meta: {}
-  },
-  {
-    path: '/admin/replay-compare/:id',
-    name: 'ReplayCompare',
-    component: () => import('@/views/ReplayCompareView.vue'),
-    meta: {}
-  },
-  {
-    path: '/admin/eval',
-    name: 'EvalAnnotator',
-    component: () => import('@/views/EvalAnnotatorView.vue'),
-    meta: { backToChat: true, adminOnly: true }
   },
   {
     path: '/s/messages/:token',

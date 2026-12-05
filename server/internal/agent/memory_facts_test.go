@@ -8,7 +8,6 @@ import (
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
-	"xhan-helper/internal/llm"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 )
@@ -104,29 +103,6 @@ func TestVerifyVerbatimFacts_NoSourcesDropsAll(t *testing.T) {
 }
 
 // 端到端：抽取段返回的 facts 里，非用户原话的片段被丢掉，原话留下。
-func TestExtractCandidates_DropsNonVerbatimFacts(t *testing.T) {
-	mock := &syncMockLLM{responses: []llm.Message{{Content: `{"extracted":true,"memories":[
-		{"summary":"用户计划提前离京","facts":["我本来的节奏是11.25离开北京","用户将于 11 月中旬回西安","建议先考完科目三"],"reason":"影响入职时间"}
-	]}`}}}
-	e := NewMemoryExtractor(&MemoryExtractorConfig{LLMClient: mock})
-
-	got, err := e.ExtractCandidates(context.Background(), "u1", []model.Message{
-		{ID: "m1", Role: "user", Content: "我本来的节奏是11.25离开北京，现在还没怎么做准备"},
-		{ID: "m2", Role: "assistant", Content: "建议先考完科目三，再回西安"},
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(got) != 1 {
-		t.Fatalf("expected 1 candidate, got %+v", got)
-	}
-	want := []string{"我本来的节奏是11.25离开北京"}
-	if len(got[0].Facts) != len(want) || got[0].Facts[0] != want[0] {
-		t.Errorf("only verbatim user quotes may survive: want %v, got %v", want, got[0].Facts)
-	}
-}
-
-// 写入侧收口：决策循环是第二次独立采样，落库的 facts 也必须只能是候选原话的一段。
 func TestFilterWrittenFacts(t *testing.T) {
 	s := &recordLoopState{source: "post_chat", candFacts: []string{
 		"我本来的节奏是11.25离开北京，现在还没怎么做准备",

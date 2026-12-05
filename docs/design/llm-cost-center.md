@@ -655,3 +655,7 @@ ctx = llmcost.WithScenario(ctx, llmcost.Scenario{
 - **DB Recorder channel 满丢弃**：极端情况（1024 条积压），丢弃并打 log。此规模下几乎不可能触发。
 - **user_id 为空的后台任务**：reflection 的部分场景（如全局主题发现）user_id 为空字符串，查询时作为 "system" 归类。
 - **gin context vs 标准 context**：Auth 中间件通过 `c.Set("user_id", ...)` 存入 gin context，不会自动进入 `c.Request.Context()`。HTTP Handler 中调用 LLM 时需显式将 `user_id` 填入 `Scenario.UserID` 或通过 `context.WithValue` 注入标准 ctx。
+
+## 后续变更
+
+- 2026-12-05：`memory_extract` 子类随 post_chat 记忆抽取删除，不再产生新成本行；存量行保留。

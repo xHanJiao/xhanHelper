@@ -218,57 +218,6 @@ func TestEmbeddingChunkRepo(t *testing.T) {
 	}
 }
 
-func TestToolRepo(t *testing.T) {
-	db := newSvcTestDB(t, &model.ToolRegistry{})
-	repo := NewToolRepo(db)
-	ctx := context.Background()
-	tools := []model.ToolRegistry{
-		{ID: "t1", UserID: "u1", Name: "weather", Description: "d", SchemaJSON: "{}", Status: "active"},
-		{ID: "t2", UserID: "u1", Name: "stock", Description: "d", SchemaJSON: "{}", Status: "draft"},
-		{ID: "t3", UserID: "u2", Name: "other", Description: "d", SchemaJSON: "{}", Status: "active"},
-	}
-	for i := range tools {
-		if err := repo.CreateTool(ctx, &tools[i]); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	active, err := repo.ListActiveTools(ctx)
-	if err != nil || len(active) != 2 {
-		t.Fatalf("ListActiveTools = %d, %v", len(active), err)
-	}
-	list, total, err := repo.ListTools(ctx, "u1", "active", 0, 0)
-	if err != nil || total != 1 || list[0].ID != "t1" {
-		t.Fatalf("ListTools = %+v/%d, %v", list, total, err)
-	}
-	all, total, err := repo.ListTools(ctx, "u1", "", 10, 0)
-	if err != nil || total != 2 || len(all) != 2 {
-		t.Fatalf("ListTools 全部 = %d/%d, %v", len(all), total, err)
-	}
-
-	if got, err := repo.FindToolByID(ctx, "t1", "u1"); err != nil || got.Name != "weather" {
-		t.Fatalf("FindToolByID = %+v, %v", got, err)
-	}
-	if got, err := repo.FindToolByID(ctx, "t1", "u2"); err != nil || got != nil {
-		t.Fatalf("他人工具应 nil: %+v, %v", got, err)
-	}
-
-	tools[1].Description = "updated"
-	if err := repo.UpdateTool(ctx, &tools[1]); err != nil {
-		t.Fatal(err)
-	}
-	got, _ := repo.FindToolByID(ctx, "t2", "u1")
-	if got.Description != "updated" {
-		t.Fatalf("UpdateTool 后 = %+v", got)
-	}
-	if err := repo.DeleteTool(ctx, "t2", "u1"); err != nil {
-		t.Fatal(err)
-	}
-	if got, _ := repo.FindToolByID(ctx, "t2", "u1"); got != nil {
-		t.Fatal("DeleteTool 后应查不到")
-	}
-}
-
 func TestConversationPlanRepo(t *testing.T) {
 	db := newSvcTestDB(t, &model.ConversationPlan{})
 	repo := NewConversationPlanRepo(db)

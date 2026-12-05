@@ -408,36 +408,6 @@ func (r *MessageRepo) listRoundsWithCursor(ctx context.Context, convID string, c
 	return result, nil
 }
 
-// ListMessagesBetweenMsgIDs 根据两条消息 ID 拉取范围内的全部正常消息（含 user/assistant/tool）。
-// limit <= 0 时不限制条数。
-func (r *MessageRepo) ListMessagesBetweenMsgIDs(ctx context.Context, convID, fromMsgID, toMsgID string, limit int) ([]model.Message, error) {
-	from, err := r.GetByIDCols(ctx, fromMsgID, "id", "created_at")
-	if err != nil || from == nil {
-		return nil, err
-	}
-	to, err := r.GetByIDCols(ctx, toMsgID, "id", "created_at")
-	if err != nil || to == nil {
-		return nil, err
-	}
-
-	start, end := from.CreatedAt, to.CreatedAt
-	if start.After(end) {
-		start, end = end, start
-	}
-
-	q := r.db.WithContext(ctx).
-		Where("conversation_id = ? AND status = ?", convID, model.MsgStatusNormal).
-		Where("created_at >= ? AND created_at <= ?", start, end)
-
-	var msgs []model.Message
-	if limit > 0 {
-		err = q.Order("created_at ASC").Limit(limit).Find(&msgs).Error
-	} else {
-		err = q.Order("created_at ASC").Find(&msgs).Error
-	}
-	return msgs, err
-}
-
 // loadMessagesInRange 拉取指定时间范围内的全部正常消息。
 // loadMessagesInRange 拉取指定时间范围内的正常消息。
 // excludeTool=true 时排除 role='tool' 消息（前端分页用：tool 结果最终被 cleanMessages
@@ -784,21 +754,4 @@ func (r *MessageRepo) GetByIDs(ctx context.Context, ids []string, userID string)
 		return nil, err
 	}
 	return list, nil
-}
-
-// ListWithTrace 分页列出有 prompt trace 的 assistant 消息，按时间倒序
-func (r *MessageRepo) ListWithTrace(ctx context.Context, userID string, limit, offset int) ([]model.Message, int64, error) {
-	if limit <= 0 {
-		limit = 20
-	}
-	var total int64
-	q := r.db.WithContext(ctx).Model(&model.Message{}).
-		Where("user_id = ? AND role = 'assistant' AND extra LIKE ?", userID, `%"providers"%`)
-	q.Count(&total)
-
-	var list []model.Message
-	if err := q.Order("created_at DESC").Limit(limit).Offset(offset).Find(&list).Error; err != nil {
-		return nil, 0, err
-	}
-	return list, total, nil
 }

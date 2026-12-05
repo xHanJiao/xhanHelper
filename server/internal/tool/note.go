@@ -1,18 +1,13 @@
 package tool
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"log"
 	"strings"
 	"time"
-	"unicode/utf8"
-
-	"github.com/google/uuid"
 
 	"xhan-helper/internal/app"
-	"xhan-helper/internal/llm"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 )
@@ -40,21 +35,16 @@ type ToolNoteOutput struct {
 	MatchedKeywords []string        `json:"matched_keywords,omitempty"`
 }
 type NoteTool struct {
-	noteRepo      *service.NoteRepo
-	versionRepo   *service.VersionRepo
-	vectorStore   app.VectorStore
-	embedder      app.Embedder
-	embeddingRepo *service.EmbeddingRepo
-	chunkBuilder  app.ChunkEmbedder
-	conceptEmbed  app.ConceptEmbedder
-	purger        *service.EntityPurger
+	noteRepo    *service.NoteRepo
+	versionRepo *service.VersionRepo
+	vectorStore app.VectorStore
+	embedder    app.Embedder
+	purger      *service.EntityPurger
 }
 
 func NewNoteTool(noteRepo *service.NoteRepo, versionRepo *service.VersionRepo, vs app.VectorStore, emb app.Embedder,
-	embeddingRepo *service.EmbeddingRepo, chunkBuilder app.ChunkEmbedder, conceptEmbed app.ConceptEmbedder,
 	purger *service.EntityPurger) *NoteTool {
-	return &NoteTool{noteRepo: noteRepo, versionRepo: versionRepo, vectorStore: vs, embedder: emb,
-		embeddingRepo: embeddingRepo, chunkBuilder: chunkBuilder, conceptEmbed: conceptEmbed, purger: purger}
+	return &NoteTool{noteRepo: noteRepo, versionRepo: versionRepo, vectorStore: vs, embedder: emb, purger: purger}
 }
 
 func (t *NoteTool) Name() string { return "note" }
@@ -72,9 +62,6 @@ func (t *NoteTool) Catalog() (CatalogEntry, bool) {
 		Others:    "计数、主题列表、删除 等",
 	}, true
 }
-
-// maxNoteContentLen 单条笔记正文上限（字）。超出请先建文档，笔记只存摘要。
-const maxNoteContentLen = 150
 
 func (t *NoteTool) Functions() []FuncSchema {
 	return []FuncSchema{
@@ -111,7 +98,7 @@ func (t *NoteTool) Functions() []FuncSchema {
 		{
 			Name:        "get_note",
 			Display:     "获取笔记",
-			Description: "获取笔记完整内容（含版本列表）。修改笔记前必须先调用此函数读取当前内容。",
+			Description: "获取笔记完整内容（含历史版本列表）。",
 			Parameters: map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
@@ -163,7 +150,7 @@ func (t *NoteTool) Functions() []FuncSchema {
 	}
 }
 
-// ReadOnlyFuncs — 检索/查询/版本类函数只读，记录/修改/删除类为写（plan 模式拦截）
+// ReadOnlyFuncs — 检索/查询类函数只读，删除类为写（plan 模式拦截）
 func (t *NoteTool) ReadOnlyFuncs() map[string]bool {
 	return map[string]bool{
 		"semantic_search": true,
@@ -192,49 +179,6 @@ func (t *NoteTool) Execute(ec *ExecuteContext, funcName string, args json.RawMes
 		// TODO 这里可以增加上对于已有函数名的返回，另外这种Execute 是否可以用反射做分发？
 		return &Result{Success: false, Error: fmt.Sprintf("unknown function: %s", funcName)}
 	}
-}
-
-func (t *NoteTool) recordNote(ec *ExecuteContext, args json.RawMessage) *Result {
-	var params struct {
-		Topic     string                 `json:"topic"`
-		Content   string                 `json:"content"`
-		Tags      string                 `json:"tags"`
-		Variables map[string]interface{} `json:"variables"`
-	}
-	if err := json.Unmarshal(args, &params); err != nil {
-		return &Result{Success: false, Error: fmt.Sprintf("parse args: %v", err)}
-	}
-	if params.Topic == "" || params.Content == "" {
-		return &Result{Success: false, Error: "topic and content are required"}
-	}
-	if utf8.RuneCountInString(params.Content) > maxNoteContentLen {
-		return &Result{Success: false, Error: fmt.Sprintf("笔记正文超长（≤%d 字），请精简；长内容请先建文档，笔记只存摘要并记录 document_id", maxNoteContentLen)}
-	}
-
-	note := &model.Note{
-		ID:      uuid.New().String(),
-		UserID:  ec.UserID,
-		Topic:   params.Topic,
-		Content: params.Content,
-		Tags:    params.Tags,
-	}
-	if len(params.Variables) > 0 {
-		b, _ := json.Marshal(params.Variables)
-		s := string(b)
-		note.Variables = &s
-	}
-
-	if err := t.noteRepo.Create(ec.Ctx, note); err != nil {
-		return &Result{Success: false, Error: fmt.Sprintf("create note: %v", err)}
-	}
-
-	// 异步嵌入：full + concept + chunk
-	go func() {
-		t.embedAll(context.Background(), note)
-	}()
-
-	data, _ := json.Marshal(note)
-	return &Result{Success: true, Data: data}
 }
 
 func (t *NoteTool) getNote(ec *ExecuteContext, args json.RawMessage) *Result {
@@ -288,41 +232,6 @@ func (t *NoteTool) getNote(ec *ExecuteContext, args json.RawMessage) *Result {
 	return &Result{Success: true, Data: data}
 }
 
-func (t *NoteTool) getNoteVersions(ec *ExecuteContext, args json.RawMessage) *Result {
-	var params struct {
-		ID string `json:"id"`
-	}
-	if err := json.Unmarshal(args, &params); err != nil {
-		return &Result{Success: false, Error: fmt.Sprintf("parse args: %v", err)}
-	}
-	if params.ID == "" {
-		return &Result{Success: false, Error: "id is required"}
-	}
-
-	if _, err := t.noteRepo.GetByID(ec.Ctx, params.ID, ec.UserID); err != nil {
-		return &Result{Success: false, Error: fmt.Sprintf("note not found: %v", err)}
-	}
-
-	versions, err := t.versionRepo.GetVersions(ec.Ctx, model.EntityTypeNote, params.ID)
-	if err != nil {
-		return &Result{Success: false, Error: fmt.Sprintf("get versions: %v", err)}
-	}
-
-	vlist := make([]map[string]interface{}, 0, len(versions))
-	for _, v := range versions {
-		vlist = append(vlist, map[string]interface{}{
-			"version":    v.Version,
-			"snapshot":   v.Snapshot,
-			"created_at": v.CreatedAt,
-		})
-	}
-
-	data, _ := json.Marshal(map[string]interface{}{
-		"versions": vlist,
-	})
-	return &Result{Success: true, Data: data}
-}
-
 func (t *NoteTool) listTopics(ec *ExecuteContext, _ json.RawMessage) *Result {
 	topics, err := t.noteRepo.DistinctTopics(ec.Ctx, ec.UserID)
 	if err != nil {
@@ -365,176 +274,6 @@ func (t *NoteTool) deleteNote(ec *ExecuteContext, args json.RawMessage) *Result 
 
 	data, _ := json.Marshal(map[string]string{"deleted_id": params.ID})
 	return &Result{Success: true, Data: data}
-}
-
-func (t *NoteTool) updateNote(ec *ExecuteContext, args json.RawMessage) *Result {
-	var params struct {
-		ID        string                 `json:"id"`
-		Topic     string                 `json:"topic"`
-		Content   string                 `json:"content"`
-		Tags      string                 `json:"tags"`
-		Variables map[string]interface{} `json:"variables"`
-	}
-	if err := json.Unmarshal(args, &params); err != nil {
-		return &Result{Success: false, Error: fmt.Sprintf("parse args: %v", err)}
-	}
-	if params.ID == "" {
-		return &Result{Success: false, Error: "id is required"}
-	}
-	if utf8.RuneCountInString(params.Content) > maxNoteContentLen {
-		return &Result{Success: false, Error: fmt.Sprintf("笔记正文超长（≤%d 字），请精简；长内容请先建文档，笔记只存摘要并记录 document_id", maxNoteContentLen)}
-	}
-
-	// 更新前先创建版本快照
-	current, err := t.noteRepo.GetByID(ec.Ctx, params.ID, ec.UserID)
-	if err != nil {
-		return &Result{Success: false, Error: fmt.Sprintf("note not found: %v", err)}
-	}
-	snapData := map[string]interface{}{
-		"topic":   current.Topic,
-		"content": current.Content,
-		"tags":    current.Tags,
-	}
-	if current.Variables != nil {
-		snapData["variables"] = *current.Variables
-	}
-	if err := t.versionRepo.CreateSnapshot(ec.Ctx, model.EntityTypeNote, params.ID, snapData); err != nil {
-		log.Printf("[note] create snapshot before update %s: %v", params.ID, err)
-	}
-
-	var varsStr *string
-	if len(params.Variables) > 0 {
-		b, _ := json.Marshal(params.Variables)
-		s := string(b)
-		varsStr = &s
-	}
-
-	if err := t.noteRepo.Update(ec.Ctx, params.ID, ec.UserID, params.Topic, params.Content, params.Tags, varsStr); err != nil {
-		return &Result{Success: false, Error: fmt.Sprintf("update note: %v", err)}
-	}
-
-	// 更新了 content 则重新嵌入
-	if params.Content != "" {
-		topic := params.Topic
-		if topic == "" {
-			topic = current.Topic
-		}
-		tags := params.Tags
-		if tags == "" {
-			tags = current.Tags
-		}
-		noteForEmbed := &model.Note{
-			ID:      params.ID,
-			UserID:  ec.UserID,
-			Topic:   topic,
-			Content: params.Content,
-			Tags:    tags,
-		}
-		go func() {
-			if err := t.purger.PurgeChunks(context.Background(), model.EntityTypeNote, params.ID); err != nil {
-				log.Printf("[note] purge chunks for %s error: %v", params.ID, err)
-			}
-			t.embedAll(context.Background(), noteForEmbed)
-		}()
-	}
-
-	return &Result{Success: true}
-}
-
-func (t *NoteTool) rollbackNote(ec *ExecuteContext, args json.RawMessage) *Result {
-	var params struct {
-		ID      string `json:"id"`
-		Version int    `json:"version"`
-	}
-	if err := json.Unmarshal(args, &params); err != nil {
-		return &Result{Success: false, Error: fmt.Sprintf("parse args: %v", err)}
-	}
-	if params.ID == "" || params.Version <= 0 {
-		return &Result{Success: false, Error: "id and version are required"}
-	}
-
-	current, err := t.noteRepo.GetByID(ec.Ctx, params.ID, ec.UserID)
-	if err != nil {
-		return &Result{Success: false, Error: fmt.Sprintf("note not found: %v", err)}
-	}
-
-	snapData := map[string]interface{}{
-		"topic":   current.Topic,
-		"content": current.Content,
-		"tags":    current.Tags,
-	}
-	if current.Variables != nil {
-		snapData["variables"] = *current.Variables
-	}
-	if err := t.versionRepo.CreateSnapshot(ec.Ctx, model.EntityTypeNote, params.ID, snapData); err != nil {
-		log.Printf("[note] create snapshot before rollback %s: %v", params.ID, err)
-	}
-
-	snap, err := t.versionRepo.GetSnapshot(ec.Ctx, model.EntityTypeNote, params.ID, params.Version)
-	if err != nil {
-		return &Result{Success: false, Error: fmt.Sprintf("version not found: %v", err)}
-	}
-
-	var snapData2 struct {
-		Topic     string `json:"topic"`
-		Content   string `json:"content"`
-		Tags      string `json:"tags"`
-		Variables string `json:"variables"`
-	}
-	if err := json.Unmarshal([]byte(snap.Snapshot), &snapData2); err != nil {
-		return &Result{Success: false, Error: fmt.Sprintf("parse snapshot: %v", err)}
-	}
-
-	var varsPtr *string
-	if snapData2.Variables != "" {
-		varsPtr = &snapData2.Variables
-	}
-	if err := t.noteRepo.Update(ec.Ctx, params.ID, ec.UserID, snapData2.Topic, snapData2.Content, snapData2.Tags, varsPtr); err != nil {
-		return &Result{Success: false, Error: fmt.Sprintf("rollback note: %v", err)}
-	}
-
-	data, _ := json.Marshal(map[string]interface{}{
-		"id":      params.ID,
-		"version": params.Version,
-		"message": "笔记已回滚",
-	})
-	return &Result{Success: true, Data: data}
-}
-
-func (t *NoteTool) embedAll(ctx context.Context, note *model.Note) {
-	t.conceptEmbed.EnsureTopicEmbedded(ctx, note.UserID, note.Topic, model.EntityTypeNote, note.ID)
-	if note.Tags != "" {
-		t.conceptEmbed.EnsureTagsEmbedded(ctx, note.UserID, note.Tags, model.EntityTypeNote, note.ID)
-	}
-
-	vec, err := t.embedder.Embed(ctx, note.Content)
-	if err != nil {
-		log.Printf("[note] embed full note %.8s error: %v", note.ID, err)
-	} else {
-		t.vectorStore.Upsert(model.VectorPrefixNote+note.ID, vec, map[string]string{
-			"type":    model.VectorTypeNote,
-			"user_id": note.UserID,
-			"topic":   note.Topic,
-		})
-		embStr := llm.EmbeddingToString(vec)
-		if err := t.embeddingRepo.Upsert(ctx, &model.Embedding{
-			ID:         note.ID,
-			EntityType: model.EntityTypeNote,
-			EntityID:   note.ID,
-			UserID:     note.UserID,
-			Model:      t.embedder.ModelName(),
-			Embedding:  &embStr,
-		}); err != nil {
-			log.Printf("[note] upsert full embedding %.8s error: %v", note.ID, err)
-		}
-	}
-
-	n, err := t.chunkBuilder.BuildChunks(ctx, note.UserID, model.EntityTypeNote, note.ID, note.Content, map[string]string{"topic": note.Topic})
-	if err != nil {
-		log.Printf("[note] chunk build error: %v", err)
-	} else {
-		log.Printf("[note] chunked note %.8s: %d sentences", note.ID, n)
-	}
 }
 
 func (t *NoteTool) queryNotes(ec *ExecuteContext, args json.RawMessage) *Result {

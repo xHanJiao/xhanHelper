@@ -104,7 +104,7 @@ MsgStatusHidden  = 3 // 隐藏：接力等控制轮
 
 - 隐藏轮的存在不影响下一轮窗口：`computeWindowSize` 读的是上一条**可见** user 消息。
 - 会话删除级联仍会清理隐藏消息（`conversation_repo` 按 `conversation_id` 批量置删除，不按 status 过滤）。
-- 调试页 / `message-traces` 也看不到隐藏轮（同 `status` 过滤）。
+- 调试页看不到隐藏轮（同 `status` 过滤）；`/api/admin/message-traces` 列表接口已于 2026-12-05 删除，单条消息调试保留。
 - 客户端在流式期间照常展示这一轮，直到下次重载会话时自然消失（服务端已过滤）。
 
 ## 4. 改动清单

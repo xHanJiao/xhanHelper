@@ -105,3 +105,7 @@
 **阶段 1**：真机上让模型遇到一条与旧笔记重复的新信息 → 应调 `delete_note` 删掉旧笔记，且删除后 `embeddings` / `embedding_chunks` 无残留（重启后检索不再命中）。
 
 **阶段 3**（另票）：`notes` 表清空、`/api/notes` 下线、前端与 Swift 笔记视图移除、注入预算合并。
+
+## 后续变更
+
+- 2026-12-05：阶段 3 完成（清理范围）：`/api/notes`（列表/批量/删除）、`/api/summaries`、`/api/summaries/:id/messages`、前端 `NotesView` / `SummaryView` / `SummaryMessagesView` 与路由删除；`NoteTool` 写路径遗留（`recordNote` / `updateNote` / `rollbackNote` / `getNoteVersions` / `embedAll`）删除。底层 `note` 工具（检索/作废）、`get_summary`、notes/summaries 数据表与检索链路保留。UITest 契约基线同步去掉 `/api/summaries`。

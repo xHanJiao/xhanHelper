@@ -11,9 +11,9 @@ import (
 
 // BuildEventAssembler 构建事件拼装器及其只读工具集。
 //
-// 生产（session_end 的 EventWorker）与 cmd/event-bootstrap 共用这里，保证冷启动和
-// 真实对话走同一套 prompt、阈值与只读边界（设计 §8.5）。
-// unifiedSearch / eventTool 由调用方提供：两边各自持有已预热的数据源。
+// 生产（session_end 的 EventWorker）通过这里构建拼装器；冷重建工具已删除，
+// 恢复方式见 docs/design/event-threads/design.md 文末「后续变更」。
+// unifiedSearch / eventTool 由调用方提供。
 func BuildEventAssembler(
 	cfg *config.Config,
 	repos *app.Repos,

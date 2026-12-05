@@ -71,3 +71,5 @@
 ### 测试脚本 (api-test.sh)
 - **影响**: 所有 `json.load(sys.stdin)` 断言失效（期望顶层字段，实际嵌套在 data 下）
 - **修复**: 每个 python 解析前加 `json.load(sys.stdin).get('data', json.load(sys.stdin))` 兼容新旧格式，或批量替换
+
+> 2026-12-05：`GET /api/notes`、`GET /api/tools`、`GET /api/summaries` 及其写接口已随孤儿页清理下线，本表相关行作废。

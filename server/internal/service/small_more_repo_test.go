@@ -93,25 +93,6 @@ func TestDocumentShareRepo_Extra(t *testing.T) {
 	}
 }
 
-func TestEventRepo_UpdateSummaryUncapped(t *testing.T) {
-	db := newSvcTestDB(t, &model.Event{})
-	repo := NewEventRepo(db)
-	ctx := context.Background()
-	if err := db.Create(&model.Event{ID: "e1", UserID: "u1", Name: "旧名", Summary: "旧摘要"}).Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := repo.UpdateSummaryUncapped(ctx, "u1", "e1", "新名", "新摘要"); err != nil {
-		t.Fatal(err)
-	}
-	var got model.Event
-	if err := db.First(&got, "id = ?", "e1").Error; err != nil {
-		t.Fatal(err)
-	}
-	if got.Name != "新名" || got.Summary != "新摘要" {
-		t.Fatalf("UpdateSummaryUncapped 后 = %+v", got)
-	}
-}
-
 func TestSearchUsageRepo_Snapshot(t *testing.T) {
 	db := newSvcTestDB(t, &model.SearchUsage{})
 	repo := NewSearchUsageRepo(db)

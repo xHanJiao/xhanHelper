@@ -165,16 +165,10 @@ func (r *EventRepo) ListUpdatedSince(ctx context.Context, userID string, since t
 // （即无法用空串清空 summary）。事件不存在或已删时返回包装后的 gorm.ErrRecordNotFound，
 // 避免拼装拿到过期 event_id 时静默丢更新。
 func (r *EventRepo) UpdateSummary(ctx context.Context, userID, id, name, summary string) error {
-	return r.updateSummary(ctx, userID, id, name, summary, MaxEventSummaryRunes)
+	return r.updateSummary(ctx, userID, id, name, summary)
 }
 
-// UpdateSummaryUncapped 原样写入 summary，不做长度截断。仅供 event-bootstrap 存量重写
-// 保留模型全文；生产增量重写仍走 UpdateSummary 的硬上限。
-func (r *EventRepo) UpdateSummaryUncapped(ctx context.Context, userID, id, name, summary string) error {
-	return r.updateSummary(ctx, userID, id, name, summary, 0)
-}
-
-func (r *EventRepo) updateSummary(ctx context.Context, userID, id, name, summary string, maxRunes int) error {
+func (r *EventRepo) updateSummary(ctx context.Context, userID, id, name, summary string) error {
 	updates := map[string]any{}
 	if strings.TrimSpace(name) != "" {
 		n, err := validateEventName(name)
@@ -184,10 +178,7 @@ func (r *EventRepo) updateSummary(ctx context.Context, userID, id, name, summary
 		updates["name"] = n
 	}
 	if summary = strings.TrimSpace(summary); summary != "" {
-		if maxRunes > 0 {
-			summary = truncateEventSummary(summary)
-		}
-		updates["summary"] = summary
+		updates["summary"] = truncateEventSummary(summary)
 	}
 	if len(updates) == 0 {
 		return nil

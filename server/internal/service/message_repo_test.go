@@ -1423,36 +1423,6 @@ func TestClearExtraDebugRange_NoMatch(t *testing.T) {
 	}
 }
 
-// TestListWithTrace_OnlyProvidersRows — 只列出仍带 providers 的 assistant 消息（清空后不再出现）
-func TestListWithTrace_OnlyProvidersRows(t *testing.T) {
-	repo, cleanup := setupMessageRepo(t)
-	defer cleanup()
-	ctx := context.Background()
-	now := time.Now()
-	withTrace := `{"providers":[{"name":"memory"}]}`
-	usageOnly := `{"usage":{"prompt_tokens":1}}`
-	sp := func(s string) *string { return &s }
-	for _, m := range []*model.Message{
-		{ID: "t1", ConversationID: "c1", UserID: "u1", Role: "assistant", Content: "a", Extra: sp(withTrace), CreatedAt: now},
-		{ID: "t2", ConversationID: "c1", UserID: "u1", Role: "assistant", Content: "b", Extra: sp(usageOnly), CreatedAt: now},
-	} {
-		if err := repo.Create(ctx, m); err != nil {
-			t.Fatal(err)
-		}
-	}
-	list, total, err := repo.ListWithTrace(ctx, "u1", 20, 0)
-	if err != nil {
-		t.Fatalf("ListWithTrace error: %v", err)
-	}
-	if total != 1 || len(list) != 1 || list[0].ID != "t1" {
-		t.Errorf("应只返回 t1, got total=%d list=%v", total, list)
-	}
-	// limit<=0 走默认分页；确认按时间倒序且分页不报错
-	if _, _, err := repo.ListWithTrace(ctx, "u1", 0, 0); err != nil {
-		t.Errorf("limit<=0 应走默认值, err=%v", err)
-	}
-}
-
 // 隐藏消息不参与游标 hasMore 边界判断（隐藏轮不进对话记录）。
 func TestExistsBeforeAfter_IgnoresHidden(t *testing.T) {
 	repo, cleanup := setupMessageRepo(t)

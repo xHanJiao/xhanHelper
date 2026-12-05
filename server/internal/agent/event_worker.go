@@ -11,7 +11,7 @@ import (
 
 // EventWorker — 事件拼装子任务（PostChatWorker）。
 //
-// 严格等记忆提取完（MemoryPhaseDone）才开工；输入是 session 起点之后 updated_at 有变化的记忆，
+// 输入是 session 起点之后 updated_at 有变化的记忆（含主循环 inline record_memory 写入的），
 // 不设条数上限（EventAssembler 内部按 batch_size 分批，仍然全部处理）。
 // 失败只记日志：记忆照旧留在普通池注入，事件只是增强层。
 type EventWorker struct {
@@ -38,10 +38,6 @@ func (w *EventWorker) Name() string { return "event" }
 
 // Process 拼装本 session 新增/变更的记忆。
 func (w *EventWorker) Process(ctx context.Context, sess *SessionSnapshot) error {
-	if !sess.MemoryPhaseDone {
-		log.Printf("[event] skip: memory phase not done, conv=%s", shortConvID(sess.ConvID))
-		return nil
-	}
 	if len(sess.msgs) == 0 {
 		return nil
 	}

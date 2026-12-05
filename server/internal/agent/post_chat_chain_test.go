@@ -105,7 +105,6 @@ func TestPostChatChain_SummaryThenEvent(t *testing.T) {
 		EmbeddingRepo: embRepo,
 		VectorStore:   chainVectorStore{},
 	})
-	memoryWorker := NewMemoryWorker(&MemoryWorkerConfig{MemoryAutoExtract: false})
 	assembler := NewEventAssembler(&EventAssemblerConfig{
 		FlashClient:   llmMock,
 		Registry:      noopRegistry(),
@@ -116,7 +115,6 @@ func TestPostChatChain_SummaryThenEvent(t *testing.T) {
 	})
 	group := NewPostChatWorkerGroup([]PostChatWorker{
 		summaryWorker,
-		memoryWorker,
 		NewEventWorker(&EventWorkerConfig{MemRepo: memRepo, Assembler: assembler}),
 	}, msgRepo, &fakeEphemeralPurge{})
 

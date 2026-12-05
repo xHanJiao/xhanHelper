@@ -2,7 +2,6 @@ package tool
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -93,11 +92,6 @@ type ToolInfo struct {
 	Name        string
 	Description string
 	Functions   []ToolFunctionInfo
-}
-
-// DynamicToolLoader — 动态工具加载器接口（由 service.ToolRepo 实现）
-type DynamicToolLoader interface {
-	ListActiveTools(ctx context.Context) ([]model.ToolRegistry, error)
 }
 
 // Register 注册一个工具

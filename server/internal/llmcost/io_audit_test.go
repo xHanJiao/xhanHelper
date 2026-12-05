@@ -94,7 +94,7 @@ func TestShouldAudit(t *testing.T) {
 		want     bool
 	}{
 		{CategoryPostChat, SubProfileExtract, true},
-		{CategoryPostChat, SubMemoryExtract, true},
+		{CategoryPostChat, SubEventAssemble, true},
 		{CategoryPostChat, SubSummary, true},
 		{CategoryPostChat, SubProfileColdStart, true},
 		{CategoryPostChat, SubProfileRewrite, true},

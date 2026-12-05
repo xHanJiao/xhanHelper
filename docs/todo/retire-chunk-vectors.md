@@ -43,3 +43,7 @@
 - 长文档（document / theme 状态页）的检索若依赖句子级召回，下掉后可能变慢变粗 ——
   先做**检索质量对比**（离线重放或标注集），确认 full 向量足够再全删。
 - 存量 chunk 数据清理需幂等，参考已删除的 topic-merge 孤儿 GC 实现（`git show 210cae5b:server/internal/topicmerge/run.go`，看 `gcUser`/`gcTx`；也可用 `git log --all -- server/internal/topicmerge` 找回）。
+
+## 状态（2026-12-05）
+
+已拍板**暂缓退役、原样保留**：chunk 代码、`embedding_chunks` 表与存量数据都不删。当前 `chunk_disabled_parents` 仍禁用 memory/note/summary，启动清理会删这些类型的 chunk、warmup 跳过，属于休眠状态。以后真要启用，先改 `chunk_disabled_parents` 并停掉启动清理，再补建 chunk；本文件其余内容保留作未来参考。

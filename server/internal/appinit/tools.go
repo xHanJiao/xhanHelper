@@ -1,7 +1,6 @@
 package appinit
 
 import (
-	"context"
 	"log"
 	"time"
 
@@ -10,7 +9,6 @@ import (
 	"xhan-helper/internal/app"
 	"xhan-helper/internal/config"
 	"xhan-helper/internal/imagegen"
-	"xhan-helper/internal/llm"
 	"xhan-helper/internal/service"
 	"xhan-helper/internal/tool"
 )
@@ -55,44 +53,19 @@ func InitTools(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClient
 		}
 	}
 
-	// 种子内置工具到 tool_registries 表（幂等）
-	if err := tool.SeedBuiltinTools(context.Background(), repos.Tool, infra.Embedder, repos.Embedding); err != nil {
-		log.Printf("[seed] SeedBuiltinTools error: %v", err)
-	}
-
 	reg.Register(tool.NewLoggingWrapper(tool.NewAgentTool(repos.Agent, repos.Version, repos.Conversation), log.Default()))
 
 	// --- Phase 6: 检索工具 ---
 	conceptEmbedService := agent.NewConceptEmbedService(infra, repos.ConceptEmbed, repos.Embedding)
-	chunkBuilder := agent.NewChunkBuilder(infra, repos.Chunk, repos.Embedding, cfg.Vector.ChunkDisabledParents)
 	// 实体派生数据清理器：笔记/记忆删除时统一清向量行 + chunk + 版本快照（见 docs/bugs/017）
 	entityPurger := service.NewEntityPurger(repos.Embedding, repos.Chunk, repos.Version, infra.VectorStore)
 
-	reg.Register(tool.NewLoggingWrapper(tool.NewNoteTool(repos.Note, repos.Version, infra.VectorStore, infra.Embedder, repos.Embedding, chunkBuilder, conceptEmbedService, entityPurger), log.Default()))
+	reg.Register(tool.NewLoggingWrapper(tool.NewNoteTool(repos.Note, repos.Version, infra.VectorStore, infra.Embedder, entityPurger), log.Default()))
 
 	// 主循环写入工具 record_memory。runner（决策循环）在 InitAgents 建好后回填；
 	// ephemeralCheck 必须在这里给（无痕会话不写记忆，见 docs/design/ephemeral-conversation.md）。
 	recordMemoryTool := tool.NewRecordMemoryTool(nil, repos.Conversation.IsEphemeral)
 	reg.Register(tool.NewLoggingWrapper(recordMemoryTool, log.Default()))
-
-	// --- 内存提取器 ---
-	// 抽取段的采样温度单独设：抽取的产物是「用户原话」，越贪心越少改写（见
-	// docs/design/memory-facts-verbatim）。只套在这一处，BgFlash 的其他消费者不受影响。
-	extractLLM := llmClients.BgFlash
-	if t := cfg.Server.MemoryExtractTemperature; t != nil {
-		extractLLM = llm.WrapTemperature(extractLLM, *t)
-	}
-	memExtractor := agent.NewMemoryExtractor(&agent.MemoryExtractorConfig{
-		LLMClient:     extractLLM,
-		MemRepo:       repos.Mem,
-		VectorStore:   infra.VectorStore,
-		Embedder:      infra.Embedder,
-		EmbeddingRepo: repos.Embedding,
-		DupeThreshold: cfg.Server.MemoryDupeThreshold,
-		MaxCandidates: cfg.Server.MemoryMaxPerSession,
-		ChunkBuilder:  chunkBuilder,
-		ConceptEmbed:  conceptEmbedService,
-	})
 
 	// --- 搜索工具注册到主 Registry ---
 	reg.Register(tool.NewLoggingWrapper(
@@ -122,7 +95,6 @@ func InitTools(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClient
 
 	return &ToolsBundle{
 		Registry:            reg,
-		MemExtractor:        memExtractor,
 		ConceptEmbedService: conceptEmbedService,
 		EntityPurger:        entityPurger,
 		RecordMemoryTool:    recordMemoryTool,

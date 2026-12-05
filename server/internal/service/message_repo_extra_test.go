@@ -65,21 +65,6 @@ func TestMessageRepo_Extra(t *testing.T) {
 		t.Fatalf("ListByConversationRecent = %+v, %v", recent, err)
 	}
 
-	between, err := repo.ListMessagesBetweenMsgIDs(ctx, "c1", "m2", "m1", 0)
-	if err != nil || len(between) != 2 || between[0].ID != "m1" {
-		t.Fatalf("ListMessagesBetweenMsgIDs = %+v, %v", between, err)
-	}
-	between, err = repo.ListMessagesBetweenMsgIDs(ctx, "c1", "m1", "m2", 1)
-	if err != nil || len(between) != 1 {
-		t.Fatalf("ListMessagesBetweenMsgIDs limit = %+v, %v", between, err)
-	}
-	if got, err := repo.ListMessagesBetweenMsgIDs(ctx, "c1", "nope", "m1", 0); err != nil || got != nil {
-		t.Fatalf("缺 from = %+v, %v", got, err)
-	}
-	if got, err := repo.ListMessagesBetweenMsgIDs(ctx, "c1", "m1", "nope", 0); err != nil || got != nil {
-		t.Fatalf("缺 to = %+v, %v", got, err)
-	}
-
 	since, err := repo.GetMessagesSince(ctx, "c1", base.Add(time.Minute), 0)
 	if err != nil || len(since) != 2 || since[0].ID != "m2" {
 		t.Fatalf("GetMessagesSince = %+v, %v", since, err)

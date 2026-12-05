@@ -11,7 +11,6 @@ const (
 	EntityTypeMessage = "message"
 	EntityTypeNote    = "note"
 	EntityTypeMemory  = "memory"
-	EntityTypeTool    = "tool"
 	EntityTypeTheme   = "theme"
 	EntityTypeConcept = "concept"
 	EntityTypeSummary = "summary"
@@ -29,7 +28,6 @@ const (
 	VectorTypeMessage = "msg"
 	VectorTypeSummary = "summary"
 	VectorTypeTheme   = "theme"
-	VectorTypeTool    = "tool"
 	VectorTypeImage   = "img"
 )
 
@@ -42,7 +40,6 @@ const (
 	VectorPrefixMessage = VectorTypeMessage + ":"
 	VectorPrefixSummary = VectorTypeSummary + ":"
 	VectorPrefixTheme   = VectorTypeTheme + ":"
-	VectorPrefixTool    = VectorTypeTool + ":"
 	VectorPrefixImage   = VectorTypeImage + ":"
 )
 

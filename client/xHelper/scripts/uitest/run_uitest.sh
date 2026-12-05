@@ -189,6 +189,9 @@ cleanup() {
     if [ "${SERVER_OWNED:-0}" = "1" ] && [ -n "${SERVER_PID:-}" ]; then
       echo "==> 保留自起后端：pid=${SERVER_PID} ${SERVER}（停止：kill ${SERVER_PID}）" >&2
     fi
+    if [ "${FAKE_ARK_OWNED:-0}" = "1" ] && [ -n "${FAKE_ARK_PID:-}" ]; then
+      echo "==> 保留假方舟：pid=${FAKE_ARK_PID}（停止：kill ${FAKE_ARK_PID}）" >&2
+    fi
     return
   fi
   if [ "${SERVER_OWNED:-0}" = "1" ] && [ -n "${SERVER_PID:-}" ]; then
@@ -199,6 +202,14 @@ cleanup() {
     fi
     echo "==> 已停止自起后端（pid=${SERVER_PID}，日志 ${SERVER_LOG}）"
     rm -f "$OUT/dev-server.pid"
+  fi
+  if [ "${FAKE_ARK_OWNED:-0}" = "1" ] && [ -n "${FAKE_ARK_PID:-}" ]; then
+    if kill -0 "$FAKE_ARK_PID" 2>/dev/null; then
+      kill "$FAKE_ARK_PID" 2>/dev/null || true
+      for _ in $(seq 1 10); do kill -0 "$FAKE_ARK_PID" 2>/dev/null || break; sleep 0.1; done
+      kill -9 "$FAKE_ARK_PID" 2>/dev/null || true
+    fi
+    echo "==> 已停止假方舟（pid=${FAKE_ARK_PID}）"
   fi
   (cd "$SCRIPT_DIR" && python3 - "$SLUG" <<'PYCLEAN'
 import sys
@@ -277,6 +288,8 @@ SERVER=""
 SERVER_PID=""
 SERVER_LOG=""
 SERVER_OWNED=0
+FAKE_ARK_PID=""
+FAKE_ARK_OWNED=0
 
 same_dir() {
   [ -d "$1" ] && [ -d "$2" ] || return 1
@@ -284,7 +297,7 @@ same_dir() {
 }
 
 start_own_server() {
-  local env_out env_file borrowed port data_root
+  local env_out env_file borrowed port data_root fake_port_file fake_port
   if ! env_out=$(python3 "$SCRIPT_DIR/dev_auth.py" env-file --root "$ROOT" 2>/dev/null); then
     echo "error: 找不到启动后端用的 server/.env（当前 worktree 和主 worktree 都没有）" >&2
     return 1
@@ -304,6 +317,29 @@ start_own_server() {
     echo "error: 后端编译失败（日志 $OUT/gate-dev.log）" >&2
     return 1
   fi
+  # 生图旅程只碰本地假方舟：不花钱、不依赖 Ark 账号权限。端口由内核分配后回写。
+  fake_port_file="$OUT/fake-ark.port"
+  rm -f "$fake_port_file"
+  python3 "$SCRIPT_DIR/fake_ark.py" --port-file "$fake_port_file" >> "$OUT/fake-ark.log" 2>&1 &
+  FAKE_ARK_PID=$!
+  FAKE_ARK_OWNED=1
+  for _ in $(seq 1 50); do
+    [ -s "$fake_port_file" ] && break
+    if ! kill -0 "$FAKE_ARK_PID" 2>/dev/null; then
+      echo "error: 假方舟启动失败（看 $OUT/fake-ark.log）" >&2
+      return 1
+    fi
+    sleep 0.1
+  done
+  fake_port=$(cat "$fake_port_file" 2>/dev/null || true)
+  if [ -z "$fake_port" ]; then
+    echo "error: 假方舟 5s 内没有写出端口（看 $OUT/fake-ark.log）" >&2
+    return 1
+  fi
+  export XHAN_IMAGE_GEN_ENABLED=1
+  export XHAN_IMAGE_GEN_BASE_URL="http://127.0.0.1:$fake_port"
+  export XHAN_IMAGE_GEN_API_KEY="uitest-fake-key"
+  export XHAN_UITEST_FAKE_IMAGE_GEN=1
   (
     cd "$ROOT/server" || exit 1
     set -a

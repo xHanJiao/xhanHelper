@@ -112,6 +112,8 @@ struct ImageRefCard: View {
                 .foregroundColor(Color("assistantText"))
                 .lineLimit(1)
                 .truncationMode(.tail)
+                // UI 回归基线按 identifier 等卡片出现/收尾，避免模型回复里的同名字样造成假阳性。
+                .accessibilityIdentifier("chat.image-card")
             Text(status == .ready && loadFailed ? "图片已清理" : card.subtitle)
                 .font(.system(size: 11.5))
                 .foregroundColor(Color("assistantText").opacity(0.6))

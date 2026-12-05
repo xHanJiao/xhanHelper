@@ -49,6 +49,7 @@
   "tests/test_deep_probe.py::test_deep_04_browser_history_and_reload",
   "tests/test_journeys.py::test_journey_01_chat_stream_and_persist",
   "tests/test_journeys.py::test_journey_02_document_create_and_open",
+  "tests/test_journeys.py::test_journey_03_image_gen_card",
   "tests/test_manifest.py::test_suite_inventory",
   "tests/test_native_ui.py::test_native_00_topbar_identifiers",
   "tests/test_native_ui.py::test_native_01_engine_switch_in_background",

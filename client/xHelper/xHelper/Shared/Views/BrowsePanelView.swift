@@ -287,24 +287,44 @@ struct PanelTabView: View {
         }
     }
 
+    /// 当前面板的模式行是否有内容。图片/备忘/事件/智能体/监控看板/书架没有模式行控件，
+    /// 空行 + 分隔线会和 tab 条下的分隔线叠成两道横线（2026-12-06）。
+    private var showsModeRow: Bool {
+        #if os(macOS)
+        if isArtifactSelectionActive || isDocSelectionActive || isImageSelectionActive { return true }
+        #endif
+        switch panel {
+        case .bills, .documents:
+            return true
+        #if os(macOS)
+        case .artifacts, .memories:
+            return true
+        #endif
+        default:
+            return false
+        }
+    }
+
     private var panelBody: some View {
         VStack(spacing: 0) {
-            if isArtifactSelectionActive {
-                artifactSelectionHeader
-            } else {
-                #if os(macOS)
-                if isDocSelectionActive {
-                    docSelectionHeader
-                } else if isImageSelectionActive {
-                    imageSelectionHeader
+            if showsModeRow {
+                if isArtifactSelectionActive {
+                    artifactSelectionHeader
                 } else {
+                    #if os(macOS)
+                    if isDocSelectionActive {
+                        docSelectionHeader
+                    } else if isImageSelectionActive {
+                        imageSelectionHeader
+                    } else {
+                        contentRow
+                    }
+                    #else
                     contentRow
+                    #endif
                 }
-                #else
-                contentRow
-                #endif
+                Divider()
             }
-            Divider()
             transientSearchPanel
             panelContent
         }

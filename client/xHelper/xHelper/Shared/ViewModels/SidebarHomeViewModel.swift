@@ -11,8 +11,8 @@ final class SidebarHomeViewModel: ObservableObject {
 
     struct Stats: Equatable {
         var pendingReminders: Int?
-        var events: Int?
-        var eventsUpdatedText: String?
+        var images: Int?
+        var imagesCreatedText: String?
         var monthSpend: Double?
         var monthBillCount: Int?
         var documents: Int?
@@ -30,7 +30,9 @@ final class SidebarHomeViewModel: ObservableObject {
     @Published private(set) var recentBills: [Bill] = []
     @Published private(set) var recentDocuments: [Document] = []
     @Published private(set) var recentArtifacts: [ArtifactSummary] = []
-    @Published private(set) var recentEvents: [AppEventThread] = []
+    @Published private(set) var recentImages: [ImageAssetSummary] = []
+    /// 每成功刷新一次 +1：首页据此重试缩略图（网络抖动失败时 id 不变也能补拉）。
+    @Published private(set) var refreshGeneration = 0
     /// 提醒这一路是否失败：面板据此显示「加载失败」而不是假装「没有待办」。
     @Published private(set) var remindersFailed = false
     @Published private(set) var isLoading = false
@@ -62,8 +64,8 @@ final class SidebarHomeViewModel: ObservableObject {
         async let reminderPage = attempt("reminders") {
             try await api.listReminders(status: "pending", limit: 50, offset: 0)
         }
-        async let events = attempt("events") {
-            try await api.listEventThreads(limit: 3, offset: 0)
+        async let images = attempt("images") {
+            try await api.listImages(limit: 3, offset: 0)
         }
         async let bills = attempt("bills") {
             try await api.fetchBillStats(startDate: start, endDate: end)
@@ -78,21 +80,21 @@ final class SidebarHomeViewModel: ObservableObject {
             try await api.listArtifacts(limit: 3, offset: 0)
         }
 
-        let (r, e, b, bl, d, a) = await (reminderPage, events, bills, billList, documents, artifacts)
+        let (r, i, b, bl, d, a) = await (reminderPage, images, bills, billList, documents, artifacts)
         // 视图被摘除（切去面板/关右栏）会取消本次 .task：保留上一次的数字，别用 nil 把它刷成一片「—」。
         guard !Task.isCancelled else { return }
         // 六路全挂（断网 / 401 / 服务端全错）：此前成功过就保留旧数字，别让聊天结束后的自动回源
         // 把首页刷成一片「—」；首次加载全挂仍走下面的降级（显示「— / 加载失败」）。
-        if loadedAt != nil, r == nil, e == nil, b == nil, bl == nil, d == nil, a == nil {
+        if loadedAt != nil, r == nil, i == nil, b == nil, bl == nil, d == nil, a == nil {
             remindersFailed = true
             return
         }
 
         var next = Stats()
         next.pendingReminders = r?.total
-        next.events = e?.total
-        next.eventsUpdatedText = e?.items.first.map {
-            SidebarHomeFormat.relativeTime(LocalArtifactTime.parse($0.updatedAt) ?? now)
+        next.images = i?.total
+        next.imagesCreatedText = i?.items.first.flatMap {
+            LocalArtifactTime.parse($0.createdAt).map { SidebarHomeFormat.relativeTime($0) }
         }
         next.monthSpend = b?.sum
         next.monthBillCount = b?.count
@@ -109,7 +111,7 @@ final class SidebarHomeViewModel: ObservableObject {
         recentBills = bl?.bills ?? []
         recentDocuments = d?.documents ?? []
         recentArtifacts = a?.items ?? []
-        recentEvents = e?.items ?? []
+        recentImages = i?.items ?? []
         // 按到期时间升序（服务端是 created_at 倒序）；deadline 解析不出来的排最后。
         // 解析只做一遍：排序比较里现解析会对每条建两个 ISO8601 formatter，刷新时卡主线程。
         reminders = (r?.items ?? [])
@@ -117,9 +119,10 @@ final class SidebarHomeViewModel: ObservableObject {
             .sorted { $0.due < $1.due }
             .map(\.item)
         // 全挂（多半是没登录/断网）不写入缓存，下次进来立刻重试。
-        if r != nil || e != nil || b != nil || bl != nil || d != nil || a != nil {
+        if r != nil || i != nil || b != nil || bl != nil || d != nil || a != nil {
             loadedAt = Date()
         }
+        refreshGeneration &+= 1
     }
 
     /// 单路请求失败只影响对应数字（显示 `—` / 面板显示加载失败），记一条诊断日志，不打扰用户。

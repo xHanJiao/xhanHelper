@@ -52,11 +52,11 @@ client/xHelper/scripts/uitest/run_uitest.sh --dev-server  # 只跑 UI/旅程（�
 ### 基线契约与面板薄片（A）
 
 - `seed.py`：每轮注册新测试用户后，用 `POST /api/bills/import` 写一条固定账单
-  （`UITEST基线午餐`）；文档/灵阅/事件没有创建 API，面板薄片按「有数据断言行、无数据断言空态」。
+  （`UITEST基线午餐`）；文档/灵阅/图片没有创建 API（图片有上传接口但测试不额外造图），面板薄片按「有数据断言行、无数据断言空态」。
   不直写测试库，避免 seeder 和 schema 绑死。种子失败 → exit 3（UI 未验）。
 - `tests/test_contracts.py`：9 个热点 GET 的顶层字段（`baseline/api-shapes.json`）、
   无 token 401、未知路由 404、主窗稳定 identifier（`baseline/ax.json`，只拦缺失，新增不拦）。
-- `tests/test_surfaces.py`：账单/书架/灵阅/文档/事件 5 个原生面板各一条，断言真实数据或空态。
+- `tests/test_surfaces.py`：账单/书架/灵阅/文档/图片 5 个原生面板各一条，断言真实数据或空态。
 - `server/internal/controller/routes_test.go`：把 `r.Routes()` 快照进
   `testdata/routes.golden`（99 条）；改路由必须显式更新：
   `cd server && go test ./internal/controller -run TestRouteInventory -update-routes`。
@@ -127,7 +127,7 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 
 | 用例 | 验证 |
 |---|---|
-| `deep_01` | 顶栏 5 个首页入口（账单/书架/灵阅/文档/事件）各开 tab；`browser.closeAll` 回首页 |
+| `deep_01` | 顶栏 5 个首页入口（账单/书架/灵阅/文档/图片）各开 tab；`browser.closeAll` 回首页 |
 | `deep_02` | 设置窗后台打开、加载出内容、关窗；前台不变 |
 | `deep_03` | 新会话 → 两轮真实对话 → Cmd+Shift+↑/↓ 切回旧会话再切回，消息不串台 |
 | `deep_04` | 地址栏导航 → 后退/前进 → 刷新（sessionStorage 计数证明真的重载） |

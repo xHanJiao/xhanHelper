@@ -254,6 +254,35 @@ enum SidebarHomeFormat {
         guard let first = trimmed.first else { return "·" }
         return String(first).uppercased()
     }
+
+    // MARK: - 图片
+
+    /// 图片来源 → 短标签。图片库卡片与首页信息行共用，避免两处口径漂。
+    static func imageSourceLabel(_ source: String) -> String {
+        switch source {
+        case "chat":      return "聊天"
+        case "doc":       return "文档"
+        case "local":     return "本地"
+        case "web":       return "网页"
+        case "generated": return "生成"
+        default:          return source.isEmpty ? "图片" : source
+        }
+    }
+
+    /// 首页图片行标题：优先用异步生成的描述（LLM 选图也读它），
+    /// 描述为空（生成图按设计跳过描述）时按来源给一句兜底文案。
+    static func imageTitle(description: String?, source: String) -> String {
+        let trimmed = description?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !trimmed.isEmpty { return trimmed }
+        switch source {
+        case "chat":      return "聊天图片"
+        case "doc":       return "文档配图"
+        case "local":     return "本地图片"
+        case "web":       return "网页图片"
+        case "generated": return "生成图片"
+        default:          return "图片"
+        }
+    }
 }
 
 /// 入口卡四档：信息（插画 + 3 条可点行 + 文字）/ 紧凑信息（头部一行 + 3 条可点行）/

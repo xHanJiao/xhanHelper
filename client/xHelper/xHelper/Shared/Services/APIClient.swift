@@ -591,9 +591,12 @@ class APIClient {
         return try await doRequest(req)
     }
 
-    /// 拉取私有图字节（需 Bearer 鉴权；私有图不能走 AsyncImage）
-    func fetchImageData(id: String) async throws -> Data {
-        var req = URLRequest(url: try requestURL("/api/images/\(id)/file"))
+    /// 拉取私有图字节（需 Bearer 鉴权；私有图不能走 AsyncImage）。
+    /// `fit=true` 走服务端 1600/q85 压缩副本（缩略图够用，别为一张 20pt 小图拉原图）。
+    func fetchImageData(id: String, fit: Bool = false) async throws -> Data {
+        var path = "/api/images/\(id)/file"
+        if fit { path += "?fit=1" }
+        var req = URLRequest(url: try requestURL(path))
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         let (data, resp) = try await URLSession.shared.data(for: req)
         let statusCode = (resp as? HTTPURLResponse)?.statusCode ?? 500

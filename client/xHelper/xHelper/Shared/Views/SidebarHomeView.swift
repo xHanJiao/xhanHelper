@@ -10,6 +10,8 @@ import AppKit
 struct SidebarHomeView: View {
     @ObservedObject var manager: RightSidebarManager
     @ObservedObject var homeVM: SidebarHomeViewModel
+    /// 图片卡复用图片库的 256px 缩略图缓存，不另建一套加载器
+    @ObservedObject var imageVM: ImageViewModel
     /// tab 内容只建一次，token/baseURL 实时取（本地后端重启会换 token）
     @ObservedObject var deviceManager: DeviceManager
 
@@ -61,6 +63,13 @@ struct SidebarHomeView: View {
             await bookVM.load()
             #endif
         }
+        // 图片卡只要最近 3 张的缩略图；复用图片库的缓存。按刷新代次触发：
+        // 聊完天回源后补拉新图，网络抖动失败的图也能在下次回源时重试（loadThumb 自己去重）。
+        .task(id: homeVM.refreshGeneration) {
+            for item in homeVM.recentImages.prefix(3) {
+                imageVM.loadThumb(item.id)
+            }
+        }
     }
 
     private var greeting: some View {
@@ -68,7 +77,7 @@ struct SidebarHomeView: View {
             HomeGreetingView(
                 now: context.date,
                 pendingReminders: homeVM.stats.pendingReminders,
-                events: homeVM.stats.events,
+                images: homeVM.stats.images,
                 monthSpend: homeVM.stats.monthSpend
             ) {
                 manager.openPanel(.reminders)
@@ -173,11 +182,14 @@ struct SidebarHomeView: View {
                 return ("sidebar_document",
                         s.documents.map { "\($0) 篇" } ?? "—",
                         s.documentsUpdatedText.map { "最近编辑 \($0)" })
+            case .images:
+                return ("sidebar_images",
+                        s.images.map { "\($0) 张" } ?? "—",
+                        s.imagesCreatedText.map { "最近添加 \($0)" })
             case .events:
-                return ("sidebar_events",
-                        s.events.map { "\($0) 个事件" } ?? "—",
-                        s.eventsUpdatedText.map { "最近更新 \($0)" })
-            case .memories, .images, .agents, .dashboard:
+                // 首页不再展示事件（2026-12-05）；保留兜底，避免以后误加回 homePanels 时静默空白
+                return ("sidebar_events", "—", nil)
+            case .memories, .agents, .dashboard:
                 return ("sidebar_document", "", nil)
             }
         }()
@@ -267,18 +279,35 @@ struct SidebarHomeView: View {
                     action: { DocumentSelectionCoordinator.shared.openDocument(id: doc.id) }
                 )
             }
-        case .events:
-            return homeVM.recentEvents.prefix(3).map { event in
+        case .images:
+            return homeVM.recentImages.prefix(3).map { item in
                 HomeEntryCard.InfoRow(
-                    id: "event:" + event.id,
-                    title: event.name,
-                    detail: LocalArtifactTime.parse(event.updatedAt).map { SidebarHomeFormat.relativeTime($0) },
-                    icon: .monogram(SidebarHomeFormat.monogram(event.name)),
-                    action: openPanel
+                    id: "image:" + item.id,
+                    title: SidebarHomeFormat.imageTitle(description: item.description, source: item.source),
+                    detail: LocalArtifactTime.parse(item.createdAt).map { SidebarHomeFormat.relativeTime($0) },
+                    icon: thumbnailIcon(for: item),
+                    action: { previewImage(item) }
                 )
             }
-        case .memories, .images, .agents, .dashboard:
+        case .events, .memories, .agents, .dashboard:
             return []
+        }
+    }
+
+    private func thumbnailIcon(for item: ImageAssetSummary) -> HomeEntryCard.InfoIcon {
+        if let thumb = imageVM.thumbs[item.id] {
+            return .thumbnail(Image(platformImage: thumb))
+        }
+        return .symbol("photo")
+    }
+
+    /// 点图片行直接看大图；点插画带/文字区才进图片面板。
+    private func previewImage(_ item: ImageAssetSummary) {
+        AttachmentImageLoader.shared.load(id: item.id, baseURL: baseURL, token: token)
+        LightboxCenter.shared.present {
+            ImagePreviewOverlay(item: item, baseURL: baseURL, token: token) {
+                LightboxCenter.shared.dismiss()
+            }
         }
     }
 

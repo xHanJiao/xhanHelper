@@ -91,7 +91,7 @@ def test_deep_01_sidebar_tabs_and_close_all(native, bridge):
 
     _set_sidebar(native, bridge, True)
 
-    for panel in ("账单", "书架", "灵阅", "文档", "事件"):
+    for panel in ("账单", "书架", "灵阅", "文档", "图片"):
         native.click_button_retry(f"topbar.open-{panel}")
         wait_for(
             lambda p=panel: any(t["id"] == f"panel:{p}" for t in bridge.state()["sidebar"]["tabs"]),

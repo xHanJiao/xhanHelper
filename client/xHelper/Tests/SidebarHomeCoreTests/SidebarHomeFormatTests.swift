@@ -250,4 +250,27 @@ final class SidebarHomeFormatTests: XCTestCase {
         XCTAssertEqual(SidebarHomeFormat.monogram(""), "·")
         XCTAssertEqual(SidebarHomeFormat.monogram("   "), "·")
     }
+
+    // MARK: - 图片
+
+    func testImageSourceLabel() {
+        XCTAssertEqual(SidebarHomeFormat.imageSourceLabel("chat"), "聊天")
+        XCTAssertEqual(SidebarHomeFormat.imageSourceLabel("doc"), "文档")
+        XCTAssertEqual(SidebarHomeFormat.imageSourceLabel("local"), "本地")
+        XCTAssertEqual(SidebarHomeFormat.imageSourceLabel("web"), "网页")
+        XCTAssertEqual(SidebarHomeFormat.imageSourceLabel("generated"), "生成")
+        XCTAssertEqual(SidebarHomeFormat.imageSourceLabel(""), "图片")
+        XCTAssertEqual(SidebarHomeFormat.imageSourceLabel("other"), "other")
+    }
+
+    func testImageTitlePrefersDescription() {
+        XCTAssertEqual(SidebarHomeFormat.imageTitle(description: "  一张书架照片  ", source: "chat"),
+                       "一张书架照片")
+        XCTAssertEqual(SidebarHomeFormat.imageTitle(description: "", source: "chat"), "聊天图片")
+        XCTAssertEqual(SidebarHomeFormat.imageTitle(description: "   ", source: "doc"), "文档配图")
+        XCTAssertEqual(SidebarHomeFormat.imageTitle(description: nil, source: "local"), "本地图片")
+        XCTAssertEqual(SidebarHomeFormat.imageTitle(description: nil, source: "web"), "网页图片")
+        XCTAssertEqual(SidebarHomeFormat.imageTitle(description: nil, source: "generated"), "生成图片")
+        XCTAssertEqual(SidebarHomeFormat.imageTitle(description: nil, source: ""), "图片")
+    }
 }

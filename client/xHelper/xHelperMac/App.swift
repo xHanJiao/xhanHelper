@@ -1487,7 +1487,7 @@ struct MacSettingsView: View {
 
             Section("内容与工具") {
                 panelButton("记忆", detail: "长期记忆、主题词云与反馈", icon: "brain.head.profile", panel: .memories)
-                panelButton("图片库", detail: "预览与清理已上传的图", icon: "photo.on.rectangle.angled", panel: .images)
+                panelButton("事件", detail: "记忆聚合出的事件", icon: "square.stack.3d.up", panel: .events)
                 panelButton("智能体", detail: "管理自定义智能体", icon: "cpu", panel: .agents)
                 panelButton("监控看板", detail: "成本与调用统计", icon: "chart.bar.xaxis", panel: .dashboard)
             }

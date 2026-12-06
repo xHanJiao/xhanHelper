@@ -1,0 +1,83 @@
+# 聊天内联卡片 · 左右分栏（chat-card-split）
+
+> 状态：已定稿（2026-12-06）。方案主稿见 `mockup.html`（浅/深两色可切）。
+>
+> 估算（开工）：5 面 / 1 缝 / 1–2 次真机往返 / 1 个待拍决定 · ~2–4h
+>
+> 估算（定稿）：5 面 / 1 缝 / 1 次真机往返 / 0 个待拍决定 · ~2–3h
+
+## 一、要解决什么
+
+聊天里的三类内联卡片（灵阅 HTML 产物 / 文档 / 生成图片）各自一套长相：文档与灵阅是纯文字卡，图片卡左侧铺 64×64 实际缩略图。信息层级和视觉语言都不统一。
+
+用户拍板：统一成**左右分栏卡**——左栏承担「这是什么」，严格复用右侧栏首页那套 `sidebar_*` 插画；右栏承担「标题 + 正文」。左栏与右栏之间**不画分隔线**，接缝用「淡染带渐隐」处理。
+
+## 二、最终口径
+
+### 2.1 尺寸
+
+| | 单张 | 卡片条内 |
+|---|---|---|
+| 整卡 | 360 × 180 | 240 × 120 |
+| 左栏 | 116 | 80 |
+| 圆角 | 22 | 16 |
+| 左栏插画留白 | 6 | 4 |
+
+单张宽度用 `maxWidth: 360` 实现：宽窗口下正好 360，窄窗口（iOS）可缩到可用宽，不横向溢出。
+
+### 2.2 左栏
+
+- 插画固定用右侧栏首页同一套 asset：
+  - 文档 → `sidebar_document`
+  - 灵阅 HTML → `sidebar_artifact`
+  - 生成图片 → `sidebar_images`
+- 插画 `scaledToFit`、垂直居中；不裁切、不换成 SF Symbol。
+- 底色：`appAccent` 淡染（浅色 14% → 4%，深色 20% → 6%），从 70% 处开始向右渐隐，100% 处完全落到内容底色 `surfaceInput`。**没有描边、没有分隔线。**
+- iOS 没有这套 asset（且 iOS 已基本弃用）：左栏只画淡染空底，保证 iOS target 能编译；图片/文档卡在 iOS 上仍可正常点击。
+
+### 2.3 右栏
+
+单张：左右/上下内边距 16/14/14/14；标题 14pt semibold、最多 2 行；正文 11.5pt、`assistantText` 60%、最多 3 行；标题与正文间距 6。文字块垂直居中，右侧留 18pt 给 chevron。
+
+条内：内边距 12/10/10/10；标题 13pt semibold、最多 2 行；正文 11pt、最多 2 行；间距 4；右侧留 14pt 给 chevron。
+
+文档卡 / 灵阅卡右缘居中放一个 9pt（条内 8pt）的 `chevron.right`，`assistantText` 32%，提示整卡可点。
+
+### 2.4 图片卡
+
+- 左栏同样用 `sidebar_images` 插画，**不铺实际缩略图**（铺了就破坏插画语言）。
+- 右栏标题＝状态（生成中 / 已生成 / 失败 / 已清理），正文＝尺寸与比例（最多 1 行）。
+- 底部固定行：`JPEG` 等格式标签 + 下载按钮；生成中时下载按钮换成「停止」。
+- 插画上叠状态：生成中显示 `ProgressView`；失败叠红色感叹号；已清理压一层半透明底色（压暗插画）。
+- 卡内不再加载缩略图；点卡打开灯箱看大图。下载仍走原接口。
+
+### 2.5 卡内交互
+
+- 文档卡 / 灵阅卡：整卡是 `Button`，点击行为不变。
+- 图片卡：仍是整卡点击（`onTapGesture` + `.isButton` 无障碍 traits），只有 ready 态可打开；下载/停止按钮各自独立响应。
+- `chat.image-card` 无障碍标识保留在图片卡的标题文本上（UI 回归依赖）。
+
+## 三、不做什么
+
+- 不改卡片条的分组、按宽度折叠、「＋N」、展开后自动收起。
+- 不改右栏列表 `CardView`、`ChartBubble`。
+- 不改后端接口与数据字段。
+- 不为 iOS 补插画 asset（只保证编译）。
+- 不剥摘要预览里的 `**` 标记（建议未获批准）。
+- 不改 Web 前端的 `220×96` 卡片（本次只动 macOS Swift 客户端）。
+
+## 四、影响文件
+
+- 新增 `client/xHelper/xHelper/Shared/Views/ChatRefCard.swift`：共用分栏外壳 + 文本块。
+- 新增 `client/xHelper/xHelper/Shared/Views/ImageRefCardView.swift`：图片卡的纯展示层（无网络依赖，快照靶直接复用）。
+- 改造 `HTMLArtifactCard.swift` / `DocumentRefCard.swift` / `ImageRefCard.swift`（后者保留下载与 iOS 分享逻辑）。
+- `ArtifactCardStrip.swift`：单张尺寸、条内尺寸、左栏宽、圆角全部收进 `ArtifactCardMetrics`；条高 92 → 120。
+- `client/xHelper/scripts/snapshot-cardstrip.swift` / `.sh`：快照靶加入 HTML 卡、图片卡，更新尺寸。
+- `docs/design/html-artifact/design.md`、`docs/design/local-artifacts/design.md`、`docs/design/image-generation/design.md`：同步卡片规格。
+
+## 五、验收
+
+- macOS / iOS `swiftc -typecheck` 通过。
+- `snapshot-cardstrip.sh` 浅/深渲染出三张单卡与混合卡片条，形态与 `mockup.html` 一致。
+- `run_uitest.sh --ship` exit 0；图片旅程仍能等到 `chat.image-card` 与「图片已生成」。
+- 真机点卡：文档/灵阅开右栏，图片开灯箱；图片下载按钮可用。

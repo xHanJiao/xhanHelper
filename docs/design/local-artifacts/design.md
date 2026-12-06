@@ -158,7 +158,7 @@ case .chart(let cd):   ChartBubble(chartData: cd)
 case .docRefs(let refs): DocumentRefCard（仅 macOS，iOS 无右栏文档面板）
 ```
 
-`DocumentRefCard`（按 `card-mockup.html` 定稿）：**整卡可点**（`Button` 包住内容，`buttonStyle(.plain)`），只展示**标题 13.5 semibold + 摘要 11.5 muted（最多 3 行）**，`spacing 6`；`surfaceInput` 底、r11、无外框、maxWidth 240、内边距 12×10。图标/标签/「打开」按钮已按观感迭代裁掉（点整卡即可打开文档面板定位）。
+`DocumentRefCard`（2026-12-06 起按 `docs/design/chat-card-split/design.md` 定稿）：**整卡可点**（`Button` 包住内容，`buttonStyle(.plain)`），左右分栏——左栏用右侧栏首页的 `sidebar_document` 插画（116 宽，淡染带在接缝前渐隐，无分隔线），右栏**标题 14 semibold（最多 2 行）+ 摘要 11.5 muted（最多 3 行）**，间距 6，右缘 chevron。单张 360×180、r22；进卡片条时 240×120、左栏 80、r16。左栏插画是「这是什么」的唯一视觉锚点，不用 SF Symbol、不铺实际内容。
 
 **多张卡片类产物进横向卡片条**（2026-10-16 起；2026-10-29 起改为**按轮次**归组，见文末「后续变更」）：同一轮的卡片类产物（文档卡 + HTML 产物卡）由 `MessageListView.displayRows` 并成一行（槽落在这轮末尾），交给 `ArtifactCardStrip` 排布——收起态按宽度自适应露完整卡（**至少露一张**）+ 尾部窄「＋N」格，点它展开成横向可滑的一排（**没有「收起」控件**，展开后一段时间自动收起）；**单张仍走上面这条原路**。`LocalArtifact.isCardArtifact` 区分卡片类（`.docRefs`）与非卡片类（`.chart` 全宽图表，不进条子）。
 
@@ -282,3 +282,4 @@ loadConversation   → messages 全量替换
   - 槽内按 id 去重（防 SwiftUI `ID occurs multiple times`）。
   - **分享选择模式仍逐条**（不进槽）：那个态要求每张卡都能各自选中。**iOS 仍逐条**（无右栏、无文档卡）。
   - 影响文件：`Views/MessageListView.swift` · `Views/HTMLArtifactCard.swift`。
+- **2026-12-06 · 文档卡统一成左右分栏**：`DocumentRefCard` 不再用纯文字卡，改为与灵阅/图片卡共用 `ChatRefCard` 分栏外壳——左栏用右侧栏首页的 `sidebar_document` 插画（单张 116 / 条内 80），淡染带在接缝前渐隐、无分隔线；右栏标题 14/13 semibold（最多 2 行）+ 摘要 11.5/11（单张 3 行、条内 2 行）+ 右缘 chevron。单张 360×180 / r22，条内 240×120 / r16。方案与 mockup 见 `docs/design/chat-card-split/`。影响 `Shared/Views/ChatRefCard.swift`（新增）、`DocumentRefCard.swift`、`ArtifactCardStrip.swift`、`scripts/snapshot-cardstrip.{swift,sh}`、本文件。

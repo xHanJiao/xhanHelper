@@ -6,8 +6,8 @@ import UniformTypeIdentifiers
 import UIKit
 #endif
 
-/// 聊天里的生成图片卡：左缩略图 + 标题/参数/操作。
-/// 单张按内容宽 240 渲染；卡片条里吃满条子的固定宽高（`ArtifactCardMetrics`）。
+/// 聊天里的生成图片卡：行为和下载逻辑在这里，展示交给 `ImageRefCardView`。
+/// 卡内不再加载缩略图——左栏是 `sidebar_images` 插画，点卡看大图。
 struct ImageRefCard: View {
     let card: ImageCard
     let baseURL: String
@@ -17,169 +17,26 @@ struct ImageRefCard: View {
     let onOpen: () -> Void
     var onStop: (() -> Void)? = nil
 
-    @ObservedObject private var loader = AttachmentImageLoader.shared
     @State private var downloading = false
     #if os(iOS)
     @State private var shareFile: ShareFile?
     #endif
 
-    private var status: ImageCard.Status { card.status }
-    private var loadFailed: Bool { status == .ready && loader.failed.contains(card.id) }
-
     var body: some View {
-        HStack(spacing: 10) {
-            thumbnail
-            copy
-        }
-        .padding(9)
-        .frame(maxWidth: width == nil ? ArtifactCardMetrics.width : .infinity, alignment: .leading)
-        .frame(width: width, height: height, alignment: .leading)
-        .background(Color("surfaceInput"), in: RoundedRectangle(cornerRadius: 11))
-        .contentShape(Rectangle())
-        .onTapGesture {
-            if status == .ready { onOpen() }
-        }
-        .onAppear(perform: loadIfNeeded)
-        .help(helpText)
-        .accessibilityAddTraits(status == .ready ? .isButton : [])
-        .accessibilityAction(named: Text("查看大图")) {
-            if status == .ready { onOpen() }
-        }
+        ImageRefCardView(
+            card: card,
+            width: width,
+            height: height,
+            downloading: downloading,
+            onOpen: onOpen,
+            onStop: onStop,
+            onDownload: download
+        )
         #if os(iOS)
         .sheet(item: $shareFile, onDismiss: { downloading = false }) { file in
             ImageCardShareSheet(items: [file.url])
         }
         #endif
-    }
-
-    private var helpText: String {
-        switch status {
-        case .ready: return "查看大图（可下载原图）"
-        case .generating: return "模型正在出图"
-        case .error: return card.localError ?? "生成失败"
-        case .unavailable: return "图片已超过保留期，无法再查看"
-        }
-    }
-
-    @ViewBuilder
-    private var thumbnail: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 8).fill(Color("bubbleTool"))
-            switch status {
-            case .ready:
-                if loadFailed {
-                    clearedMark
-                } else if let image = loader.cached(card.id) {
-                    platformImage(image)
-                } else {
-                    ProgressView().controlSize(.small)
-                }
-            case .generating:
-                ProgressView().controlSize(.small)
-            case .error:
-                Image(systemName: "exclamationmark")
-                    .font(.system(size: 18, weight: .bold))
-                    .foregroundColor(.red.opacity(0.75))
-            case .unavailable:
-                clearedMark
-            }
-        }
-        .frame(width: 64, height: 64)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-    }
-
-    private var clearedMark: some View {
-        Text("图片已清理")
-            .font(.system(size: 9))
-            .foregroundColor(Color("assistantText").opacity(0.45))
-            .multilineTextAlignment(.center)
-            .padding(4)
-    }
-
-    @ViewBuilder
-    private func platformImage(_ image: PlatformImage) -> some View {
-        #if os(macOS)
-        Image(nsImage: image).resizable().scaledToFill()
-        #else
-        Image(uiImage: image).resizable().scaledToFill()
-        #endif
-    }
-
-    private var copy: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title)
-                .font(.system(size: 13.5, weight: .semibold))
-                .foregroundColor(Color("assistantText"))
-                .lineLimit(1)
-                .truncationMode(.tail)
-                // UI 回归基线按 identifier 等卡片出现/收尾，避免模型回复里的同名字样造成假阳性。
-                .accessibilityIdentifier("chat.image-card")
-            Text(status == .ready && loadFailed ? "图片已清理" : card.subtitle)
-                .font(.system(size: 11.5))
-                .foregroundColor(Color("assistantText").opacity(0.6))
-                .lineLimit(1)
-                .truncationMode(.tail)
-            Spacer(minLength: 0)
-            HStack(spacing: 6) {
-                Text(footText)
-                    .font(.system(size: 10))
-                    .foregroundColor(Color("assistantText").opacity(0.45))
-                Spacer(minLength: 0)
-                if status == .generating, let onStop {
-                    Button("停止", action: onStop)
-                        .buttonStyle(.plain)
-                        .font(.system(size: 10))
-                        .foregroundColor(Color("appAccent"))
-                } else if status == .ready {
-                    Button(action: download) {
-                        Image(systemName: downloading ? "hourglass" : "arrow.down")
-                            .font(.system(size: 10, weight: .medium))
-                            .frame(width: 18, height: 18)
-                            .background(
-                                RoundedRectangle(cornerRadius: 6)
-                                    .strokeBorder(Color("assistantText").opacity(0.16), lineWidth: 0.5)
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundColor(Color("assistantText").opacity(0.55))
-                    .help("下载原图")
-                    .disabled(downloading)
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    }
-
-    private var title: String {
-        switch status {
-        case .generating: return "正在生成图片…"
-        case .error: return "这次没有生成成功"
-        case .unavailable: return "图片已清理"
-        case .ready: return "图片已生成"
-        }
-    }
-
-    private var footText: String {
-        switch status {
-        case .generating:
-            return [card.resolution ?? "1K", card.ratio].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-        case .ready:
-            return mimeLabel
-        case .error:
-            return "请求已结束"
-        case .unavailable:
-            return ""
-        }
-    }
-
-    private func loadIfNeeded() {
-        guard status == .ready, loader.cached(card.id) == nil else { return }
-        loader.load(id: card.id, baseURL: baseURL, token: token)
-    }
-
-    private var mimeLabel: String {
-        guard let sub = card.mime.split(separator: "/").last, !sub.isEmpty else { return "JPEG" }
-        return String(sub).uppercased()
     }
 
     private var fileExtension: String {

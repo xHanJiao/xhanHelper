@@ -158,7 +158,7 @@ type Artifact struct {
 - 消息列表接口返回时，按本页消息里的 artifact id **一次 `IN` 查询**批量展开成 `{id, title, summary}`（不要逐条查）。
 - 客户端只按消息字段渲染卡片，位置天然就在这条回复里，不需要 `LocalArtifactMerge.reposition` 那套"按位置找最近的 assistant"的判定。
 
-**渲染照抄现成观感**：`DocumentRefCard` 就是目标形态（标题 13.5 semibold + 摘要 11.5 muted 最多 3 行 + 整卡可点、无外框、240×92），宽度/高度/内边距取 `ArtifactCardMetrics`，别另写一套常量。新写一个 `HTMLArtifactCard`，行为从"打开文档面板"换成"右栏开 tab"。
+**渲染与文档卡共用分栏外壳**：左栏用右侧栏首页的 `sidebar_artifact` 插画（116 宽，淡染带在接缝前渐隐，无分隔线），右栏标题 14 semibold 最多 2 行 + 摘要 11.5 muted 最多 3 行，整卡可点、右缘 chevron。单张 360×180；进卡片条时 240×120（左栏 80）。尺寸与圆角取 `ArtifactCardMetrics`，别另写一套常量。新写 `HTMLArtifactCard`，行为从"打开文档面板"换成"右栏开 tab"。详见 `docs/design/chat-card-split/design.md`。
 
 竖向叠、不进横向卡片条。一条回复产出多张就先叠着，等真出现"一次五张"再谈分组。
 
@@ -472,7 +472,7 @@ v1 不提供这个入口。省下的不只是几行代码：清洗标准只剩�
 
 - `DisplayRow` 增加 `.cardSlot([ChatCard])`；`ChatCard` 是枚举（`docRef` / `htmlRef`），`ArtifactCardStrip` 本来就是泛型容器，直接吃。
 - 归组时按消息顺序走：遇到 user 消息先收上一轮的槽、并把它插到上一轮 user 消息之后；卡片消息不单独成行；普通助手消息自己成一行且把它 `artifacts` 里的卡塞进本轮槽；列表末尾收尾。
-- **单张卡保持原样**（渲染整卡，不缩成 240×92）；≥2 张才用横排条。`HTMLArtifactCard` 因此要支持 `width`/`height` 参数，与 `DocumentRefCard` 一致。
+- **单张卡走单张尺寸**（360×180 整卡，不缩成条内的 240×120）；≥2 张才用横排条。`HTMLArtifactCard` 因此要支持 `width`/`height` 参数，与 `DocumentRefCard` 一致。
 - 流式期间卡片到达时槽在原地增长、正文往下让，不会"等整轮结束才蹦出来"。
 - 分享多选态**保持逐条**（每张卡各自一行 + 选择圈），不进槽——那个态要求逐卡可点。
 - **同一页只留最新那张卡**（2026-10-29）：改版是原地覆盖、id 不变，但卡会挂到新一轮的消息上，历史轮的消息也还挂着同一个 id —— 不去重就会「改一版多一张」。按 `ChatCard.id` 找**最后一次**出现的消息（`ChatCardDedupe.lastOwner`），只在那一条里渲染；旧位置的卡自动不显示，页面本体不受影响。流式期间新卡挂在当前轮，天然就是最新那张。
@@ -769,3 +769,4 @@ Vue 侧也会收到 `artifacts` 字段，v1 最低要求是**不炸 + 能看**�
   - 决定：`ProcessKeepingImageRefs` 在 head 最前注入 `<meta charset="utf-8">`（排在 CSP 之前、前 1024 字节内）；客户端 `injectingBaseline` 同步注入同一 meta（覆盖老页面、下载与 PDF）；Web blob 显式声明 `text/html;charset=utf-8`。
   - 已下载的旧文件不会自动修好，重新下载即可；老页面在客户端重编后下载也正常。
   - 影响文件：`server/internal/util/htmlsanitize/sanitize.go`（+单测断言 position）、`client/.../Views/HTMLArtifactView.swift`、`front-end/src/views/ArtifactDetailView.vue`。
+- **2026-12-06 · 聊天卡片统一成左右分栏**：灵阅卡不再用纯文字卡，改为与文档/图片卡共用 `ChatRefCard` 分栏外壳——左栏严格复用右侧栏首页的 `sidebar_artifact` 插画（单张 116 / 条内 80），底色是同款 appAccent 淡染但在接缝前渐隐到 `surfaceInput`，**无分隔线**；右栏标题 14/13 semibold（最多 2 行）+ 摘要 11.5/11（单张 3 行、条内 2 行）+ 右缘 chevron。单张 360×180 / r22，条内 240×120 / r16。方案与 mockup 见 `docs/design/chat-card-split/`。影响 `Shared/Views/ChatRefCard.swift`（新增）、`HTMLArtifactCard.swift`、`ArtifactCardStrip.swift`、`scripts/snapshot-cardstrip.{swift,sh}`、本文件。

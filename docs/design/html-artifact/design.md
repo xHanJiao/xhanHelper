@@ -97,10 +97,10 @@ type Artifact struct {
 - `html.list` — 最近 10 页（`artifact_id` / 标题 / 摘要 / 标签 / 创建时间，**用户级、不按会话过滤**，换了窗口也查得到）。支持 `keyword`（搜标题/摘要）、`tag`（单标签过滤）、`offset`（翻页）；返回里带 `untagged`（还没标签的老页数）。
 - `html.list_tags` — 灵阅用过的标签（按频次降序），只为让模型复用已有标签、别造同义词。
 - `html.delete` — 软删 1–100 条（去重后）。越权/已删的 id 静默跳过，在 `missing` 里点名；灵阅无回收站，删了不可恢复。
-- `html.get` — 按 `view` 读取（默认 `outline`）：块清单（nid / 首 60 字 / hash）、单块全文、`<style>`、整页原文。读的是 `artifacts.source_html`（模型给的原文，图片仍是 `image:<id>` 引用），**不是** `html` 列——那列里图片已内联成几 MB 的 `data:`，整页塞回上下文不现实。整页读回上限 128KB。
-- `html.patch` — 按 nid / style / 元数据做局部修改，不重传整页（改文字、换图、改 CSS、改标题/摘要走它，见 `fine-grained-edit.md`）。
+- `html.get` — 按 `view` 读取（默认 `outline`）：块清单（nid / 首 60 字 / hash）、容器清单（`tree`：eN / 标签 / class / 深度 / 预览 / hash）、单块全文 + `inner/outer`、`<style>`、整页原文。读的是 `artifacts.source_html`（模型给的原文，图片仍是 `image:<id>` 引用），**不是** `html` 列——那列里图片已内联成几 MB 的 `data:`，整页塞回上下文不现实。整页读回上限 128KB，单块 `inner+outer` 上限 64KB。
+- `html.patch` — 按 nid / style / 元数据做局部修改，不重传整页（改纯文字、换图、换内层 HTML、换整个元素、改 CSS、改标题/摘要走它，见 `fine-grained-edit.md`）。
 
-工具描述写死改版动作：改文字/换图用 `get(view="outline")` + `patch(ops)`；加/删段落与图片用 `patch(insert / remove)`；改样式用 `get(view="style")` + `patch(style=…)`；只有重排版式、整页换结构才 `get(view="full")` + `create(artifact_id)`。`list` 找 id 这条是 2026-10-29 真机撞出来的：工具原先只有 `create` 一个写入口，换个窗口说「改一下刚才的灵阅」，模型既不知道是哪一页、也读不到旧 HTML，只能新建或反问。
+工具描述写死改版动作：改纯文字/换图用 `get(view="outline")` + `patch(ops.text / image)`；改带格式的行、KPI、卡片、表格行用 `get(view="tree")` 找 eN + `get(view="block")` 拿 `inner/outer` + `patch(ops.html / outer)`；加/删段落、图片、表格行用 `patch(insert / remove)`；改样式用 `get(view="style")` + `patch(style=…)`；只有重排版式、整页换结构才 `get(view="full")` + `create(artifact_id)`。`list` 找 id 这条是 2026-10-29 真机撞出来的：工具原先只有 `create` 一个写入口，换个窗口说「改一下刚才的灵阅」，模型既不知道是哪一页、也读不到旧 HTML，只能新建或反问。
 
 代价（明确接受）：旧版本不再可回溯，翻回三天前的消息看到的是今天的版式；同理已分享的链接会跟着变成新版。能接受的前提是产物定位为**可再生成的成品**而非快照记录。真需要版本历史时再引 `supersedes_id` 链（只显示链条末端那种）。
 
@@ -216,7 +216,7 @@ type Artifact struct {
 
 ## 八、工具 v1
 
-名字：`html`（用户侧叫「灵阅」，工具目录与 `Description` 都写死这层对应关系）。四个函数：`create`（写：`title` / `summary` / `html`，外加可选的 `artifact_id`）、`list`（读：最近 10 页的 id/标题/时间）、`get`（按 view 读：outline / block / style / full）、`patch`（局部改：nid / 图片 / CSS / 标题 / 摘要 / 标签，见 `fine-grained-edit.md`）。
+名字：`html`（用户侧叫「灵阅」，工具目录与 `Description` 都写死这层对应关系）。四个函数：`create`（写：`title` / `summary` / `html`，外加可选的 `artifact_id`）、`list`（读：最近 10 页的 id/标题/时间）、`get`（按 view 读：outline / tree / block / style / full）、`patch`（局部改：文字 / 图片 / 内层 HTML / 整个元素 / CSS / 标题 / 摘要 / 标签，见 `fine-grained-edit.md`）。
 
 ### 8.1 什么时候该用（工具描述里必须写死）
 
@@ -273,7 +273,7 @@ type Artifact struct {
 
 `get` 走 `source_html`（新增列，建页时把模型给的原文存一份）。这样「改版」才是真的改：模型读到的就是它当初写的 `<style>` 和结构，图片保持 `image:<id>` 引用，改完重交一遍由服务端重新内联。
 
-**2026-10-30 起，改版优先走细粒度 `patch`**：`get(view="outline")` 拿 nid/hash → `patch` 改文字 / 换图 / 插入片段 / 删除块；改样式只读写 `<style>`。整页 `get` + `create` 只留给重排版式。契约、校验清单与选型依据见 `fine-grained-edit.md`。
+**2026-10-30 起，改版优先走细粒度 `patch`**：`get(view="outline")` 拿 nid/hash → `patch` 改文字 / 换图 / 插入片段 / 删除块；改带格式的整行或卡片用 `get(view="tree")` 找容器 → `patch(ops.html / outer)`；改样式只读写 `<style>`。整页 `get` + `create` 只留给重排版式。契约、校验清单与选型依据见 `fine-grained-edit.md`。
 
 | 项 | 值 |
 |---|---|

@@ -680,6 +680,49 @@ type outlineResult struct {
 	Tip        string         `json:"tip"`
 }
 
+type treeNode struct {
+	NID       string `json:"nid"`
+	Tag       string `json:"tag"`
+	Class     string `json:"class"`
+	Depth     int    `json:"depth"`
+	Text      string `json:"text"`
+	Chars     int    `json:"chars"`
+	Hash      string `json:"hash"`
+	Truncated bool   `json:"truncated"`
+}
+
+type treeResult struct {
+	ArtifactID string     `json:"artifact_id"`
+	Nodes      []treeNode `json:"nodes"`
+	PageBytes  int        `json:"page_bytes"`
+	Tip        string     `json:"tip"`
+}
+
+func getTreeResult(t *testing.T, tl *HTMLArtifactTool, id string) treeResult {
+	t.Helper()
+	args, _ := json.Marshal(map[string]string{"artifact_id": id, "view": "tree"})
+	res := tl.Execute(&ExecuteContext{Ctx: context.Background(), UserID: "u1"}, "get", args)
+	if !res.Success {
+		t.Fatalf("get tree failed: %s", res.Error)
+	}
+	var out treeResult
+	if err := json.Unmarshal(res.Data, &out); err != nil {
+		t.Fatalf("decode tree: %v", err)
+	}
+	return out
+}
+
+func treeByNID(t *testing.T, out treeResult, nid string) treeNode {
+	t.Helper()
+	for _, n := range out.Nodes {
+		if n.NID == nid {
+			return n
+		}
+	}
+	t.Fatalf("tree 里没有 %s: %+v", nid, out.Nodes)
+	return treeNode{}
+}
+
 func getOutlineResult(t *testing.T, tl *HTMLArtifactTool, id string) outlineResult {
 	t.Helper()
 	args, _ := json.Marshal(map[string]string{"artifact_id": id})
@@ -763,6 +806,174 @@ func TestHTMLArtifactGetOutlineBlockStyle(t *testing.T) {
 	}
 	if !strings.Contains(style.CSS, "color:#333") || style.Hash == "" {
 		t.Fatalf("style 内容不对: %+v", style)
+	}
+}
+
+// get(tree) 给 eN；get(block) 同时给 inner/outer，供 ops.html / outer 直接用。
+func TestHTMLArtifactGetTreeAndBlockInnerOuter(t *testing.T) {
+	tl, _, _, cleanup := setupArtifactTool(t)
+	defer cleanup()
+	ec := &ExecuteContext{Ctx: context.Background(), UserID: "u1", ConvID: "c1", TurnID: "turn-tree"}
+
+	page := `<html><head><style>.kpi{display:flex} .kval{font-size:28px} td{padding:4px}</style></head><body>` +
+		`<div class="page"><div class="kpi"><div class="kval">42</div></div>` +
+		`<table><tr><td>甲</td></tr></table>` +
+		`<p>正文段落，长度要够一个完整页面（内联校验要求至少 200 字节，这里只是凑长度用，没有别的含义）。</p></div></body></html>`
+	res := tl.Execute(ec, "create", artArgs("KPI", "结构树", page))
+	if !res.Success {
+		t.Fatalf("create failed: %s", res.Error)
+	}
+	id := artifactIDFrom(t, res)
+
+	tree := getTreeResult(t, tl, id)
+	if tree.Tip == "" || len(tree.Nodes) == 0 {
+		t.Fatalf("tree 应有节点和 tip: %+v", tree)
+	}
+	var kpi, tr treeNode
+	for _, n := range tree.Nodes {
+		if n.Class == "kpi" {
+			kpi = n
+		}
+		if n.Tag == "tr" {
+			tr = n
+		}
+	}
+	if kpi.NID == "" || kpi.Tag != "div" || kpi.Depth != 2 || kpi.Text != "42" {
+		t.Fatalf(".kpi 容器不对: %+v", tree.Nodes)
+	}
+	if tr.NID == "" || tr.Depth != 4 || tr.Text != "甲" {
+		t.Fatalf("tr 容器不对: %+v", tree.Nodes)
+	}
+
+	// 容器 block：inner 是子节点 HTML，outer 是整个元素（带 class）
+	args, _ := json.Marshal(map[string]string{"artifact_id": id, "view": "block", "nid": kpi.NID})
+	bres := tl.Execute(ec, "get", args)
+	if !bres.Success {
+		t.Fatalf("get container block failed: %s", bres.Error)
+	}
+	var block struct {
+		NID   string `json:"nid"`
+		Inner string `json:"inner"`
+		Outer string `json:"outer"`
+	}
+	if err := json.Unmarshal(bres.Data, &block); err != nil {
+		t.Fatalf("decode block: %v", err)
+	}
+	if block.NID != kpi.NID || !strings.Contains(block.Inner, `class="kval"`) || !strings.Contains(block.Outer, `class="kpi"`) {
+		t.Fatalf("容器 inner/outer 不对: %+v", block)
+	}
+
+	// div 叶子文字是 tN，block 也给 inner/outer
+	out := getOutlineResult(t, tl, id)
+	kval := outlineByNID(t, out, "t1")
+	if kval.Tag != "div" || kval.Text != "42" {
+		t.Fatalf("div 叶子应是 tN: %+v", kval)
+	}
+	args, _ = json.Marshal(map[string]string{"artifact_id": id, "view": "block", "nid": kval.NID})
+	bres = tl.Execute(ec, "get", args)
+	if err := json.Unmarshal(bres.Data, &block); err != nil {
+		t.Fatalf("decode block: %v", err)
+	}
+	if block.Inner != "42" || block.Outer != `<div class="kval">42</div>` {
+		t.Fatalf("文字块 inner/outer 不对: %+v", block)
+	}
+}
+
+// ops.html 换富文本内层；ops.outer 换整行。
+func TestHTMLArtifactPatchHTMLAndOuter(t *testing.T) {
+	tl, db, _, cleanup := setupArtifactTool(t)
+	defer cleanup()
+	ec := &ExecuteContext{Ctx: context.Background(), UserID: "u1", ConvID: "c1", TurnID: "turn-html-outer"}
+
+	page := `<html><head><style>.row{color:#333} .dot{color:green}</style></head><body>` +
+		`<div class="row"><span class="dot"></span><b>50</b></div>` +
+		`<table><tr><td>甲</td></tr></table>` +
+		`<p>正文段落，长度要够一个完整页面（内联校验要求至少 200 字节，这里只是凑长度用，没有别的含义）。</p></body></html>`
+	res := tl.Execute(ec, "create", artArgs("表格", "局部改", page))
+	if !res.Success {
+		t.Fatalf("create failed: %s", res.Error)
+	}
+	id := artifactIDFrom(t, res)
+	row := outlineByNID(t, getOutlineResult(t, tl, id), "t1")
+	if !row.Rich {
+		t.Fatalf("t1 应是 rich 行: %+v", row)
+	}
+	tr := func() treeNode {
+		for _, n := range getTreeResult(t, tl, id).Nodes {
+			if n.Tag == "tr" {
+				return n
+			}
+		}
+		t.Fatalf("tree 里没有 tr")
+		return treeNode{}
+	}()
+
+	args, _ := json.Marshal(map[string]any{
+		"artifact_id": id,
+		"ops": []map[string]string{
+			{"nid": row.NID, "hash": row.Hash, "html": `<span class="dot s2"></span>已回款 <b>50</b>`},
+			{"nid": tr.NID, "hash": tr.Hash, "outer": `<tr class="night"><td>乙</td></tr>`},
+		},
+	})
+	pres := tl.Execute(ec, "patch", args)
+	if !pres.Success {
+		t.Fatalf("patch html/outer failed: %s", pres.Error)
+	}
+	var got model.Artifact
+	if err := db.First(&got, "id = ?", id).Error; err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if !strings.Contains(got.SourceHTML, `<div class="row"><span class="dot s2"></span>已回款 <b>50</b></div>`) {
+		t.Fatalf("html 内层替换不对: %s", got.SourceHTML)
+	}
+	if !strings.Contains(got.SourceHTML, `<tr class="night"><td>乙</td></tr>`) || strings.Contains(got.SourceHTML, "<td>甲</td>") {
+		t.Fatalf("outer 整行替换不对: %s", got.SourceHTML)
+	}
+	var pr struct {
+		Updated []string `json:"updated"`
+		Tip     string   `json:"tip"`
+	}
+	if err := json.Unmarshal(pres.Data, &pr); err != nil {
+		t.Fatalf("decode patch: %v", err)
+	}
+	if len(pr.Updated) != 2 {
+		t.Fatalf("updated 应列两个 nid: %+v", pr)
+	}
+	if !strings.Contains(pr.Tip, "重新 get") {
+		t.Fatalf("ops.html/outer 后应提示编号重排: %+v", pr)
+	}
+}
+
+// get(block) 是「一块」不是「一页」：inner+outer 超过 64KB 就拒绝，别绕开 full 的 128KB 闸。
+func TestHTMLArtifactBlockSizeLimit(t *testing.T) {
+	tl, _, _, cleanup := setupArtifactTool(t)
+	defer cleanup()
+	ec := &ExecuteContext{Ctx: context.Background(), UserID: "u1", ConvID: "c1", TurnID: "turn-block-big"}
+
+	page := `<html><head><style>.big{line-height:1.8}</style></head><body><div class="big"><p>` +
+		strings.Repeat("字", 30000) + `</p></div></body></html>`
+	res := tl.Execute(ec, "create", artArgs("大块", "超限", page))
+	if !res.Success {
+		t.Fatalf("create failed: %s", res.Error)
+	}
+	id := artifactIDFrom(t, res)
+	tree := getTreeResult(t, tl, id)
+	var big treeNode
+	for _, n := range tree.Nodes {
+		if n.Class == "big" {
+			big = n
+		}
+	}
+	if big.NID == "" {
+		t.Fatalf("tree 里应有 .big: %+v", tree.Nodes)
+	}
+	args, _ := json.Marshal(map[string]string{"artifact_id": id, "view": "block", "nid": big.NID})
+	bres := tl.Execute(ec, "get", args)
+	if bres.Success {
+		t.Fatal("超大块应拒绝")
+	}
+	if !strings.Contains(bres.Error, "这一块太大") || !strings.Contains(bres.Error, "view=\"tree\"") {
+		t.Fatalf("错误应指明上限与下一层读法: %s", bres.Error)
 	}
 }
 
@@ -919,8 +1130,29 @@ func TestHTMLArtifactPatchRejectsRichBlock(t *testing.T) {
 	if pres.Success {
 		t.Fatal("rich 块写文字应拒绝")
 	}
-	if !strings.Contains(pres.Error, "内联格式") {
-		t.Fatalf("错误应说明内联格式，实际 %q", pres.Error)
+	if !strings.Contains(pres.Error, "内联格式") || !strings.Contains(pres.Error, "ops.html") {
+		t.Fatalf("错误应说明内联格式并指向 ops.html，实际 %q", pres.Error)
+	}
+
+	// 同一个块用 ops.html 换内层：保留格式能力，而不是逼模型整页重写。
+	patchArgs, _ = json.Marshal(map[string]any{
+		"artifact_id": id,
+		"ops":         []map[string]string{{"nid": rich.NID, "hash": rich.Hash, "html": `含<em>强调</em>的新段落，长度要够一个完整页面（内联校验要求至少 200 字节，这里纯粹是为了过闸）。`}},
+	})
+	pres = tl.Execute(ec, "patch", patchArgs)
+	if !pres.Success {
+		t.Fatalf("rich 块用 html 应成功: %s", pres.Error)
+	}
+	args, _ := json.Marshal(map[string]string{"artifact_id": id, "view": "block", "nid": rich.NID})
+	bres := tl.Execute(ec, "get", args)
+	var block struct {
+		Inner string `json:"inner"`
+	}
+	if err := json.Unmarshal(bres.Data, &block); err != nil {
+		t.Fatalf("decode block: %v", err)
+	}
+	if !strings.Contains(block.Inner, "<em>强调</em>") {
+		t.Fatalf("html 内层没写进去: %q", block.Inner)
 	}
 }
 
@@ -1277,7 +1509,7 @@ func TestHTMLArtifactOutlineNeverLeaksBase64(t *testing.T) {
 	ec := &ExecuteContext{Ctx: context.Background(), UserID: "u1", ConvID: "c1", TurnID: "turn-b64"}
 
 	page := strings.Replace(samplePage, "</body>",
-		`<img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==" alt="直写"></body>`, 1)
+		`<div class="legacy"><img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==" alt="直写"></div></body>`, 1)
 	res := tl.Execute(ec, "create", artArgs("直写图", "base64 图", page))
 	if !res.Success {
 		t.Fatalf("create failed: %s", res.Error)
@@ -1305,6 +1537,33 @@ func TestHTMLArtifactOutlineNeverLeaksBase64(t *testing.T) {
 	}
 	if strings.Contains(string(got.Data), "iVBORw0KGgo") {
 		t.Fatal("block 不该回传 base64")
+	}
+
+	// 容器 block 同样不能把子树里的 base64 带出来
+	tree := getTreeResult(t, tl, id)
+	var legacy treeNode
+	for _, n := range tree.Nodes {
+		if n.Class == "legacy" {
+			legacy = n
+		}
+	}
+	if legacy.NID == "" {
+		t.Fatalf("tree 里应有 .legacy 容器: %+v", tree.Nodes)
+	}
+	args, _ = json.Marshal(map[string]string{"artifact_id": id, "view": "block", "nid": legacy.NID})
+	got = tl.Execute(&ExecuteContext{Ctx: context.Background(), UserID: "u1"}, "get", args)
+	if !got.Success {
+		t.Fatalf("container block failed: %s", got.Error)
+	}
+	raw = string(got.Data)
+	if strings.Contains(raw, "iVBORw0KGgo") {
+		t.Fatal("容器 block 不该回传 base64")
+	}
+	if !strings.Contains(raw, "contains_legacy_image") {
+		t.Fatalf("容器 block 应标记 legacy: %s", raw)
+	}
+	if !strings.Contains(raw, "ops.outer") {
+		t.Fatalf("legacy tip 应指向 ops.outer: %s", raw)
 	}
 }
 
@@ -1519,9 +1778,9 @@ func TestHTMLArtifactOutlineMarksTruncatedClass(t *testing.T) {
 	}
 }
 
-// 锚点在表格单元格里：必须拒（不然源码写成 <tr><p>，浏览器把内容挤出表格），
-// 且文案要指出两条出路；页面本身不能被改。
-func TestHTMLArtifactPatchRejectsTableAnchor(t *testing.T) {
+// 表格上下文：锚在 td 上可以插格，但插段落仍要拒（浏览器会把内容挤出表格）。
+// 失败不能动页面；同样两个 nid/hash 换成合法片段就能成功。
+func TestHTMLArtifactPatchInsertCellIntoTable(t *testing.T) {
 	tl, _, _, cleanup := setupArtifactTool(t)
 	defer cleanup()
 	ec := &ExecuteContext{Ctx: context.Background(), UserID: "u1", ConvID: "c1", TurnID: "turn-td-anchor"}
@@ -1547,9 +1806,9 @@ func TestHTMLArtifactPatchRejectsTableAnchor(t *testing.T) {
 	if pres.Success {
 		t.Fatal("锚在 td 上插段落应被拒绝")
 	}
-	for _, want := range []string{"<table>", `view="full"`} {
+	for _, want := range []string{"<td>", "<tr>"} {
 		if !strings.Contains(pres.Error, want) {
-			t.Fatalf("文案应给出路（缺 %q）：%s", want, pres.Error)
+			t.Fatalf("文案应说明上下文能插什么（缺 %q）：%s", want, pres.Error)
 		}
 	}
 
@@ -1563,6 +1822,22 @@ func TestHTMLArtifactPatchRejectsTableAnchor(t *testing.T) {
 	}
 	if strings.Contains(full.HTML, "新段落") || full.HTML != page {
 		t.Fatalf("失败不能改动页面:\n%s", full.HTML)
+	}
+
+	args, _ = json.Marshal(map[string]any{
+		"artifact_id": id,
+		"insert":      []map[string]string{{"after": "t2", "hash": td.Hash, "html": `<td>丙</td>`}},
+	})
+	pres = tl.Execute(ec, "patch", args)
+	if !pres.Success {
+		t.Fatalf("锚在 td 上插格应成功: %s", pres.Error)
+	}
+	fres = tl.Execute(ec, "get", fullArgs)
+	if err := json.Unmarshal(fres.Data, &full); err != nil {
+		t.Fatalf("decode full: %v", err)
+	}
+	if !strings.Contains(full.HTML, `<td>甲</td><td>丙</td><td>乙</td>`) {
+		t.Fatalf("新格应插在锚点之后: %s", full.HTML)
 	}
 }
 

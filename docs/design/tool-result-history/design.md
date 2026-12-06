@@ -79,6 +79,8 @@ Native FC 要求每个 `tool_call` 都有对应的 `role=tool` 回复。真删�
 ```
 if tool == "html__get" && 结果 JSON 的 data 里有 "html" 字段:
         → html stub                    // 不看大小：副本会过期
+else if tool == "html__get" && data 里有 "inner"/"outer" 且 inner+outer > 2KB:
+        → block stub                   // 大块 inner/outer 同样会过期，且体积≈2×页面
 else if runeLen(content) > budget:
         → 通用 stub                    // 不再头尾拼接
 else:
@@ -92,6 +94,8 @@ else:
 ```
 if tool == "html__get" && 结果 JSON 的 data 里有 "html" 字段:
         → html stub                    // 整页 HTML 几十上百 KB，客户端也用不上
+else if tool == "html__get" && data 里有 "inner"/"outer" 且 inner+outer > 2KB:
+        → block stub                   // 大块 inner/outer 对客户端同样没用
 else:
         → 原样
 ```

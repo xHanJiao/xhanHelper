@@ -25,6 +25,8 @@ func TestStubToolResultForHistory(t *testing.T) {
 	fullPage := htmlResultPage(strings.Repeat("<p>正文</p>", 500)) // ~5KB
 	outline := `{"success":true,"data":{"artifact_id":"a1","blocks":[{"nid":"t1"}]}}`
 	bigSearch := `{"success":true,"data":{"items":["` + strings.Repeat("结", 20000) + `"]}}`
+	bigBlock := `{"success":true,"data":{"nid":"e5","hash":"abc","inner":"` + strings.Repeat("块", 1500) + `","outer":"<div>` + strings.Repeat("块", 1500) + `</div>"}}`
+	smallBlock := `{"success":true,"data":{"nid":"e1","hash":"abc","inner":"42","outer":"<div class=\"kval\">42</div>"}}`
 
 	cases := []struct {
 		name     string
@@ -60,6 +62,30 @@ func TestStubToolResultForHistory(t *testing.T) {
 		},
 		{
 			name: "html_outline_原样", content: outline, tool: "html__get", maxChars: 20000, wantSame: true,
+		},
+		{
+			name: "html_block_大块换stub", content: bigBlock, tool: "html__get", maxChars: 20000,
+			check: func(t *testing.T, out string) {
+				var v map[string]any
+				if err := json.Unmarshal([]byte(out), &v); err != nil {
+					t.Fatalf("stub 应是合法 JSON: %v", err)
+				}
+				if v["block_omitted"] != true || v["nid"] != "e5" {
+					t.Fatalf("应带 block_omitted + nid: %s", out)
+				}
+				if _, ok := v["inner"]; ok {
+					t.Fatal("stub 不该带 inner")
+				}
+				if _, ok := v["outer"]; ok {
+					t.Fatal("stub 不该带 outer")
+				}
+				if !strings.Contains(v["hint"].(string), "view=\"block\"") {
+					t.Fatalf("hint 要告诉模型重新 get block: %s", out)
+				}
+			},
+		},
+		{
+			name: "html_block_小块原样", content: smallBlock, tool: "html__get", maxChars: 20000, wantSame: true,
 		},
 		{
 			name: "超预算_通用stub", content: bigSearch, tool: "message_search__search_by_range", maxChars: 20000,

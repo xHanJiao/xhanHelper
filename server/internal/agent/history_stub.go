@@ -9,7 +9,14 @@ import (
 // htmlGetToolName 是 html 工具 get 函数的扁平名（原生 FC 用 tool__func 拼接）。
 const htmlGetToolName = "html__get"
 
-const htmlOmittedHint = `整页正文未带入历史（只是历史里不带，重新读就有）。改文字/换图/加删块先 html.get(view="outline") 拿 nid/hash 再 html.patch（ops / insert / remove）；只有重排版式才用 view="full"`
+const htmlOmittedHint = `整页正文未带入历史（只是历史里不带，重新读就有）。改文字/换图/加删块先 html.get(view="outline") 或 view="tree" 拿 nid/hash 再 html.patch（ops / insert / remove）；只有重排版式才用 view="full"`
+
+const (
+	// htmlBlockStubBytes — block 结果（inner+outer）超过这个体积才换 stub；
+	// 小块的 outer 留着无妨，大块留在历史里会跨轮复用过期副本。
+	htmlBlockStubBytes   = 2 << 10
+	htmlBlockOmittedHint = `块内容未带入历史（只是历史里不带，重新读就有）。继续改先 html.get(view="block", nid=…) 或 view="tree" 拿最新 inner/outer/nid`
+)
 
 // StubToolResultForHistory 把「不该原样进历史」的工具结果换成 stub。
 // 返回 (内容, 是否替换)。toolName 形如 "html__get"；未知时传 ""。
@@ -28,8 +35,9 @@ func StubToolResultForHistory(content, toolName string, maxChars int) (string, b
 	return content, false
 }
 
-// htmlOmittedStub — html.get(full) 的整页正文不看大小一律换掉：patch 依赖新鲜 hash，
-// 历史里那份副本在第一次 patch 之后就过期，模型拿它整页重写会静默回滚。
+// htmlOmittedStub — html.get(full) 的整页正文、以及大块 get(block) 的 inner/outer
+// 不看大小一律换掉：patch 依赖新鲜 hash，历史里那份副本在第一次 patch 之后就过期，
+// 模型拿它整页重写或复用 inner/outer 会静默回滚。
 func htmlOmittedStub(content string) (string, bool) {
 	var envelope map[string]any
 	if err := json.Unmarshal([]byte(content), &envelope); err != nil {
@@ -39,15 +47,29 @@ func htmlOmittedStub(content string) (string, bool) {
 	if data, ok := envelope["data"].(map[string]any); ok { // tool.Result 是 {success,data} 信封
 		doc = data
 	}
-	page, ok := doc["html"].(string) // 值不是字符串（null / 对象）不算 html 结果，按大小兜底
-	if !ok {
-		return "", false
+	var stub map[string]any
+	if page, ok := doc["html"].(string); ok {
+		stub = map[string]any{
+			"html_omitted": true,
+			"page_bytes":   len(page),
+			"hint":         htmlOmittedHint,
+		}
+	} else {
+		inner, _ := doc["inner"].(string)
+		outer, _ := doc["outer"].(string)
+		if len(inner)+len(outer) > htmlBlockStubBytes {
+			stub = map[string]any{
+				"block_omitted": true,
+				"block_bytes":   len(inner) + len(outer),
+				"hint":          htmlBlockOmittedHint,
+			}
+			if nid, ok := doc["nid"].(string); ok && nid != "" {
+				stub["nid"] = nid
+			}
+		}
 	}
-
-	stub := map[string]any{
-		"html_omitted": true,
-		"page_bytes":   len(page),
-		"hint":         htmlOmittedHint,
+	if stub == nil {
+		return "", false
 	}
 	for _, k := range []string{"artifact_id", "title", "summary"} {
 		if v, ok := doc[k].(string); ok && v != "" {

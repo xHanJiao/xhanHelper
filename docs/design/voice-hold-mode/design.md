@@ -141,7 +141,7 @@
   ```js
   await sendMessage(text, {
     ...,
-    voiceMode: true,              // 仍走语音轮的短回答约束
+    // 不带 voiceMode：长按档不朗读，也不注入语音短回答约束
     // 不传 onAssistantReplyDelta / onAssistantReply
   })
   ```
@@ -173,7 +173,7 @@
 
 - 复用 `VoiceAudioEngine` 的 tap：点麦克风启动引擎采集、累积 Int16，再点一下停采集（两态按钮）
 - 停采集后同样走 ticket + WS 灌入；`transcribeHold(pcm:)` 负责整段上传
-- 提交用现成开关：`viewModel.sendMessage(..., speakReply: false, voiceMode: true)`
+- 提交用现成开关：`viewModel.sendMessage(..., speakReply: false)`（不传 `voiceMode`，由 `speakReply` 回落为 false）
 - 录音档**不建立**常驻 ASR 会话（`continuousActive` 为 false），会话计时器、空闲收口、续命闸都不参与
 
 ## 交互规格
@@ -512,3 +512,12 @@
     事件驱动的死麦判定只置红态，toast 交给 0.8 秒心跳确认后再发，避免起录瞬间误报。
   - 影响文件：`front-end/src/composables/useVoiceChat.js`、`front-end/src/views/ChatView.vue`、
     `front-end/src/utils/audioGraph.js`（新）。
+
+- 2026-12-06（长按档不再带 `voiceMode`）：原先「短回答约束 + 不朗读」复用了语义为
+  「回答会被朗读」的 `voice_mode`，导致服务端给不朗读的长按档注入口语化/短回答约束。
+  现改为长按档提交不带 `voice_mode`，回复按普通消息处理；连续档与全局热键仍带。
+  输入卡 PTT 空输入直发复用同一函数，也一并按新语义不再带（用户拍板）。
+  服务端逻辑不变，`voice_mode` 语义固定为「会被朗读」。取代 2026-11-10 条目里
+  「Swift 侧新增 `voiceMode` 用于短回答约束 + 不朗读」的用法。
+  影响文件：`front-end/src/views/ChatView.vue`、`client/xHelper/xHelper/Shared/Views/ChatView.swift`、
+  `docs/design/voice-ptt-composer/design.md`。

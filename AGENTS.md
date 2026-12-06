@@ -55,7 +55,7 @@ xhanHelper/
 ├── client/xHelper/
 │   ├── xHelper/                        # iOS target
 │   │   ├── App.swift                   # iOS @main
-│   │   └── Shared/{Views,Services,ViewModels,Tools,Models,MCP,Extensions,LocalArtifacts}/  # 两 target 共用
+│   │   └── Shared/{Views,Services,ViewModels,Tools,Models,MCP,Extensions,LocalArtifacts,Utils}/  # 两 target 共用
 │   ├── xHelperMac/{App.swift,SettingsStyle.swift,ShortcutGuideView.swift,CEF/} # macOS @main + 风格
 │   ├── CEF/                            # CEF helper 模板/入口
 │   ├── CEF_VERSION / CEF_VARIANT / CEF_CODECS_SHA256  # 版本三件套

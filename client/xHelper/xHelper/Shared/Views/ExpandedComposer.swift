@@ -110,8 +110,9 @@ struct ExpandedComposer: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(
+            // 与普通输入胶囊同一套底：不用 .regularMaterial（光标重绘时材质会按节奏变亮，docs/bugs/086）。
             RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(.regularMaterial)
+                .fill(Color("surfaceInput"))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 20, style: .continuous)

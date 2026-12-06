@@ -43,7 +43,7 @@ xhanHelper/
 │       ├── appinit/     # 初始化编排 + Serve（HTTP 启动/优雅关闭）
 │       ├── eval/        # 检索评测框架（数据集/标注/指标）
 │       ├── profilefield/# 用户画像白名单字段定义（字段即代码，人工放行）
-│       ├── monitor/     # 监控看板 + Admin 中间件 + WrapLLMClient
+│       ├── monitor/     # 监控看板 + Admin 中间件 + 快照注册
 │       ├── activity/    # events.db 活动埋点：Emit / 读取 / 派生 / 90 天清理
 │       ├── backup/      # 本地数据备份（仅 local）
 │       ├── voice/       # 豆包 ASR / TTS

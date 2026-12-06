@@ -20,10 +20,11 @@ const (
 
 const (
 	// main_chat
-	SubReActLoop   = "re_act_loop"
-	SubVerify      = "verify"
-	SubTitle       = "title"
-	SubSubAgentRun = "sub_agent_run" // 子 agent（task 工具）内部循环
+	SubReActLoop       = "re_act_loop"
+	SubVerify          = "verify"
+	SubTitle           = "title"
+	SubSubAgentRun     = "sub_agent_run"    // 子 agent（task 工具）内部循环
+	SubAnnotationReply = "annotation_reply" // 文档批注 AI 回复（MiniReAct）
 
 	// post_chat
 	SubEventAssemble    = "event_assemble"

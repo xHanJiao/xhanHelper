@@ -108,6 +108,8 @@ type LlmCostDetail struct {
     PromptCacheMissTokens int64    `gorm:"not null;default:0"`
     CompletionTokens     int64     `gorm:"not null;default:0"`
     TotalTokens          int64     `gorm:"not null;default:0"`
+    LatencyMs            int64     `gorm:"not null;default:0"`
+    Status               string    `gorm:"type:varchar(10);not null;default:'ok'"`
     MetaJSON             string    `gorm:"type:text"`
     CreatedAt            time.Time `gorm:"autoCreateTime;index"`
 }
@@ -130,6 +132,8 @@ type LlmCostDetail struct {
 | PromptCacheMissTokens | 未命中缓存 token | DeepSeek 返回的 prompt_cache_miss_tokens |
 | CompletionTokens | 生成 token | completion_tokens |
 | TotalTokens | 总 token | prompt + completion |
+| LatencyMs | 单次调用耗时（ms） | 旧行为 0；平均耗时聚合用 `AVG(NULLIF(latency_ms,0))` 排除 |
+| Status | 调用结果 | `ok` / `error` / `cancel`；失败调用也落零 token 行 |
 | MetaJSON | 扩展信息 | 其余场景相关元数据（JSON 格式） |
 
 > 注：缓存字段为 Phase 4a 新增。当前已落库数据（Phase 2/3 期间）无缓存拆分，查询时按 0 处理。
@@ -141,11 +145,13 @@ type LlmCostDetail struct {
 | main_chat | re_act_loop | ✓ | — | — |
 | main_chat | verify | ✓ | — | — |
 | main_chat | title | ✓ | — | — |
-| post_chat | memory_extract | ✓ | — | — |
+| main_chat | annotation_reply | ✓ | — | — |
+| post_chat | memory_extract（历史） | ✓ | — | — |
 | post_chat | profile_extract | ✓ | — | — |
 | post_chat | profile_cold_start | ✓ | — | — |
 | post_chat | profile_rewrite | — | — | — |
 | post_chat | summary | ✓ | — | — |
+| post_chat | image_describe | — | — | — |
 | reflection | finding_score | — | finding | finding_id |
 | reflection | finding_humanize | — | finding | finding_id |
 | reflection | theme_discover_conv | — | theme | theme_id |
@@ -158,7 +164,7 @@ type LlmCostDetail struct {
 | reflection | mission_run | — | mission | mission_id |
 | tool | reminder_gen | — | reminder | reminder_id |
 | admin | agent_summary | — | agent | agent_id |
-| admin | replay | ✓ | — | — |
+| admin | replay（历史） | ✓ | — | — |
 | admin | eval_prelabel | — | — | — |
 
 ### 索引策略
@@ -348,19 +354,17 @@ func InitLLM(cfg *config.Config,
 ) *LLMClients {
 
     llmClient, _ := newClient(cfg.LLM)
-    llmClient = monitor.WrapLLMClient(llmClient, "orchestrator/flash")
     llmClient = llmcost.WrapLLMClient(llmClient, costRecorder) // 新增
 
     strongClient, _ := newStrongClient(cfg.LLM)
     if strongClient != nil {
-        strongClient = monitor.WrapLLMClient(strongClient, "orchestrator/pro")
         strongClient = llmcost.WrapLLMClient(strongClient, costRecorder) // 新增
     }
     return &LLMClients{Flash: llmClient, Strong: strongClient}
 }
 ```
 
-包装顺序：`ProClient → Monitor → CostTracker`。CostTracker 在最外层，确保最先拦截 Usage。
+包装顺序：`真实客户端 → CostTracker`。CostTracker 在最外层，确保最先拦截 Usage。
 
 ### 调用点标注模式
 
@@ -659,3 +663,4 @@ ctx = llmcost.WithScenario(ctx, llmcost.Scenario{
 ## 后续变更
 
 - 2026-12-05：`memory_extract` 子类随 post_chat 记忆抽取删除，不再产生新成本行；存量行保留。
+- 2026-12-05：`llm_cost_details` 增加 `latency_ms` / `status`，`CostTracker` 对成功 / 失败 / 取消都记录；`TokenTotal` 增加 `avg_latency_ms` / `error_count` / `error_rate`，`ExpenseResult` 增加 `sub_categories`。新增 `main_chat/annotation_reply` 场景。monitor 不再统计 LLM 调用 / token / 延迟，页面统一读成本中心。影响文件：`internal/model/llm_cost.go`、`internal/llmcost/*`、`internal/service/llm_cost_repo.go`、`internal/agent/annotation_reply.go`、`front-end/src/components/CostCenterTab.vue`。

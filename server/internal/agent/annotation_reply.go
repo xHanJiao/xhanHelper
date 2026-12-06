@@ -11,6 +11,7 @@ import (
 
 	"xhan-helper/internal/idgen"
 	"xhan-helper/internal/llm"
+	"xhan-helper/internal/llmcost"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 	"xhan-helper/internal/tool"
@@ -148,6 +149,16 @@ func (r *AnnotationReplier) Generate(ctx context.Context, userID, annotationID, 
 	}
 	runCtx, cancel := context.WithTimeout(ctx, annotationReplyTimeout)
 	defer cancel()
+	convID := ""
+	if doc.ConversationID != nil {
+		convID = *doc.ConversationID
+	}
+	runCtx = llmcost.WithScenario(runCtx, llmcost.Scenario{
+		Category:    llmcost.CategoryMainChat,
+		SubCategory: llmcost.SubAnnotationReply,
+		UserID:      userID,
+		ConvID:      convID,
+	})
 	react := NewMiniReAct(&MiniReActConfig{
 		Client:        r.client,
 		Tools:         tools,

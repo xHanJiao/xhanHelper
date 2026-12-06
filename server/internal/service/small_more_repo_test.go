@@ -92,22 +92,3 @@ func TestDocumentShareRepo_Extra(t *testing.T) {
 		t.Fatalf("IncrementVisitCount = %+v, %v", refreshed, err)
 	}
 }
-
-func TestSearchUsageRepo_Snapshot(t *testing.T) {
-	db := newSvcTestDB(t, &model.SearchUsage{})
-	repo := NewSearchUsageRepo(db)
-	ctx := context.Background()
-
-	empty := repo.Snapshot(ctx, "tavily")
-	if empty["used"] != 0 || empty["provider"] != "tavily" {
-		t.Fatalf("空快照 = %+v", empty)
-	}
-	usage := &model.SearchUsage{ID: "s1", Provider: "tavily", TotalQuota: 100, UsedCount: 3, ExpiresAt: time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC)}
-	if err := db.Create(usage).Error; err != nil {
-		t.Fatal(err)
-	}
-	got := repo.Snapshot(ctx, "tavily")
-	if got["used"] != 3 || got["total_quota"] != 100 || got["expires_at"] != "2026-12-31" {
-		t.Fatalf("快照 = %+v", got)
-	}
-}

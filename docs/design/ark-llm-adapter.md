@@ -46,7 +46,7 @@
 
 - `doubao.go` 先例：完全独立的 client 文件，同包内复用 `StatusError`、
   `sendStreamEvent`、共享类型。
-- 装饰器栈（`monitor.WrapLLMClient` / `llmcost.WrapLLMClient` / `llm.WrapRetry`）
+- 装饰器栈（`llmcost.WrapLLMClient` / `llm.WrapRetry`）
   已确认 provider 无关（`internal/app/init_llm.go`），无需改动。
 - 双模型：`NewClient`（flash，日常对话）与 `NewStrongClient`（pro，深思考）
   由 `factory.go` 按 `provider: ark` 分发。

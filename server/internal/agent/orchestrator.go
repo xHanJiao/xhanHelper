@@ -1163,7 +1163,6 @@ func (o *Orchestrator) runOneRound(
 	}
 
 	state.nativeFCTextDeferred = o.shouldVerify(req, state)
-	llmStart := time.Now()
 	if _, ok := llmcost.ScenarioFromContext(ctx); !ok {
 		ctx = llmcost.WithScenario(ctx, llmcost.Scenario{
 			Category:    llmcost.CategoryMainChat,
@@ -1198,8 +1197,6 @@ func (o *Orchestrator) runOneRound(
 			streamReasoning.WriteString(se.Content)
 			o.sendEvent(events, se)
 		case "done":
-			elapsedMs := time.Since(llmStart).Milliseconds()
-			recordLLMCall(req.DeepMode && o.proClient != nil, elapsedMs, se.Usage)
 			if se.Usage != nil && se.Usage.PromptTokens > state.maxPromptTokens {
 				state.maxPromptTokens = se.Usage.PromptTokens
 			}
@@ -1388,20 +1385,6 @@ func (o *Orchestrator) sendEvent(events chan<- *llm.StreamEvent, evt *llm.Stream
 	case events <- evt:
 	default:
 	}
-}
-
-// recordLLMCall 记录 LLM 调用指标。
-func recordLLMCall(isProMode bool, elapsedMs int64, usage *llm.Usage) {
-	caller := "orchestrator"
-	if isProMode {
-		caller = "orchestrator-pro"
-	}
-	pt, ct := 0, 0
-	if usage != nil {
-		pt = usage.PromptTokens
-		ct = usage.CompletionTokens
-	}
-	monitor.RecordLLMCall(caller, elapsedMs, pt, ct)
 }
 
 // finalizeRound 处理一轮 ReAct 的 done 事件，返回 true 表示本轮对话结束。

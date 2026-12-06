@@ -3,6 +3,7 @@ package llmcost
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -77,6 +78,7 @@ func TestChat_RecordsUsageFromDoneEvent(t *testing.T) {
 	inner := &mockClient{
 		modelName: "deepseek-v4-flash",
 		chatFn: func(ctx context.Context, req *llm.ChatRequest) (<-chan *llm.StreamEvent, error) {
+			time.Sleep(3 * time.Millisecond) // 让耗时断言不依赖调度速度
 			ch := make(chan *llm.StreamEvent, 2)
 			ch <- &llm.StreamEvent{Type: "text_delta", Content: "hi"}
 			ch <- &llm.StreamEvent{Type: "done", Usage: &llm.Usage{PromptTokens: 100, PromptCacheHitTokens: 60, PromptCacheMissTokens: 40, CompletionTokens: 50, TotalTokens: 150}}
@@ -122,6 +124,12 @@ func TestChat_RecordsUsageFromDoneEvent(t *testing.T) {
 	}
 	if got.PromptCacheHitTokens != 60 || got.PromptCacheMissTokens != 40 {
 		t.Errorf("cache token mismatch: %+v", got)
+	}
+	if got.Status != StatusOK {
+		t.Errorf("status = %q, want ok", got.Status)
+	}
+	if got.LatencyMs < 3 {
+		t.Errorf("latency should cover the call duration: %d", got.LatencyMs)
 	}
 	if got.Date.IsZero() {
 		t.Error("Date should be set")
@@ -185,23 +193,179 @@ func TestChatSync_RecordsUsage(t *testing.T) {
 	if got.TotalTokens != 30 {
 		t.Errorf("token mismatch: %+v", got)
 	}
+	if got.Status != StatusOK {
+		t.Errorf("status = %q, want ok", got.Status)
+	}
 }
 
-func TestChatSync_ErrorOrNilUsage_Skips(t *testing.T) {
+func TestChat_ImmediateError_RecordsError(t *testing.T) {
+	rec := &mockRecorder{}
+	inner := &mockClient{
+		modelName: "flash",
+		chatFn: func(ctx context.Context, req *llm.ChatRequest) (<-chan *llm.StreamEvent, error) {
+			return nil, errors.New("upstream down")
+		},
+	}
+	tracker := WrapLLMClient(inner, rec).(*CostTracker)
+	if _, err := tracker.Chat(context.Background(), &llm.ChatRequest{UserID: "u1"}); err == nil {
+		t.Fatal("expected error")
+	}
+	if !waitRecords(rec, 1) {
+		t.Fatal("error record not reported")
+	}
+	got := rec.records[0]
+	if got.Status != StatusError || got.UserID != "u1" || got.Model != "flash" {
+		t.Errorf("error record mismatch: %+v", got)
+	}
+	if got.TotalTokens != 0 {
+		t.Errorf("error record should have zero tokens: %+v", got)
+	}
+}
+
+func TestChat_StreamErrorEvent_RecordsOnlyOnce(t *testing.T) {
+	rec := &mockRecorder{}
+	inner := &mockClient{
+		modelName: "flash",
+		chatFn: func(ctx context.Context, req *llm.ChatRequest) (<-chan *llm.StreamEvent, error) {
+			ch := make(chan *llm.StreamEvent, 2)
+			ch <- &llm.StreamEvent{Type: "error", Error: "boom"}
+			ch <- &llm.StreamEvent{Type: "error", Error: "boom again"}
+			close(ch)
+			return ch, nil
+		},
+	}
+	tracker := WrapLLMClient(inner, rec).(*CostTracker)
+	ch, err := tracker.Chat(context.Background(), &llm.ChatRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range ch {
+	}
+	if !waitRecords(rec, 1) {
+		t.Fatal("error record not reported")
+	}
+	time.Sleep(50 * time.Millisecond)
+	if rec.count() != 1 {
+		t.Fatalf("expected exactly one record, got %d", rec.count())
+	}
+	if rec.records[0].Status != StatusError {
+		t.Errorf("status = %q, want error", rec.records[0].Status)
+	}
+}
+
+func TestChat_CancelOnContextCancel_RecordsCancel(t *testing.T) {
+	rec := &mockRecorder{}
+	inner := &mockClient{
+		modelName: "flash",
+		chatFn: func(ctx context.Context, req *llm.ChatRequest) (<-chan *llm.StreamEvent, error) {
+			ch := make(chan *llm.StreamEvent)
+			close(ch)
+			return ch, nil
+		},
+	}
+	tracker := WrapLLMClient(inner, rec).(*CostTracker)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	ch, err := tracker.Chat(ctx, &llm.ChatRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range ch {
+	}
+	if !waitRecords(rec, 1) {
+		t.Fatal("cancel record not reported")
+	}
+	if rec.records[0].Status != StatusCancel {
+		t.Errorf("status = %q, want cancel", rec.records[0].Status)
+	}
+}
+
+func TestChat_SyncErrorWithCanceledContext_RecordsCancel(t *testing.T) {
+	rec := &mockRecorder{}
+	inner := &mockClient{
+		chatFn: func(ctx context.Context, req *llm.ChatRequest) (<-chan *llm.StreamEvent, error) {
+			return nil, context.Canceled
+		},
+	}
+	tracker := WrapLLMClient(inner, rec).(*CostTracker)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := tracker.Chat(ctx, &llm.ChatRequest{}); err == nil {
+		t.Fatal("expected error")
+	}
+	if !waitRecords(rec, 1) {
+		t.Fatal("cancel record not reported")
+	}
+	if rec.records[0].Status != StatusCancel {
+		t.Errorf("status = %q, want cancel", rec.records[0].Status)
+	}
+}
+
+func TestChatSync_CanceledContext_RecordsCancel(t *testing.T) {
+	rec := &mockRecorder{}
+	inner := &mockClient{
+		chatSyncFn: func(ctx context.Context, req *llm.ChatRequest) (llm.Message, error) {
+			return llm.Message{}, context.Canceled
+		},
+	}
+	tracker := WrapLLMClient(inner, rec).(*CostTracker)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := tracker.ChatSync(ctx, &llm.ChatRequest{}); err == nil {
+		t.Fatal("expected error")
+	}
+	if !waitRecords(rec, 1) {
+		t.Fatal("cancel record not reported")
+	}
+	if rec.records[0].Status != StatusCancel {
+		t.Errorf("status = %q, want cancel", rec.records[0].Status)
+	}
+}
+
+func TestChat_DeadlineWithoutEvents_RecordsError(t *testing.T) {
+	rec := &mockRecorder{}
+	inner := &mockClient{
+		chatFn: func(ctx context.Context, req *llm.ChatRequest) (<-chan *llm.StreamEvent, error) {
+			ch := make(chan *llm.StreamEvent)
+			close(ch)
+			return ch, nil
+		},
+	}
+	tracker := WrapLLMClient(inner, rec).(*CostTracker)
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	ch, err := tracker.Chat(ctx, &llm.ChatRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range ch {
+	}
+	if !waitRecords(rec, 1) {
+		t.Fatal("deadline record not reported")
+	}
+	if rec.records[0].Status != StatusError {
+		t.Errorf("status = %q, want error", rec.records[0].Status)
+	}
+}
+
+func TestChatSync_ErrorRecordsErrorAndNilUsageSkips(t *testing.T) {
 	t.Run("error", func(t *testing.T) {
 		rec := &mockRecorder{}
 		inner := &mockClient{
+			modelName: "flash",
 			chatSyncFn: func(ctx context.Context, req *llm.ChatRequest) (llm.Message, error) {
 				return llm.Message{}, context.DeadlineExceeded
 			},
 		}
 		tracker := WrapLLMClient(inner, rec).(*CostTracker)
-		if _, err := tracker.ChatSync(context.Background(), &llm.ChatRequest{}); err == nil {
+		if _, err := tracker.ChatSync(context.Background(), &llm.ChatRequest{UserID: "u2"}); err == nil {
 			t.Fatal("expected error")
 		}
-		time.Sleep(50 * time.Millisecond)
-		if rec.count() != 0 {
-			t.Fatal("should not record on error")
+		if !waitRecords(rec, 1) {
+			t.Fatal("error record not reported")
+		}
+		if rec.records[0].Status != StatusError || rec.records[0].TotalTokens != 0 || rec.records[0].UserID != "u2" {
+			t.Fatalf("error record mismatch: %+v", rec.records[0])
 		}
 	})
 

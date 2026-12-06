@@ -3087,9 +3087,11 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
         var cefDownloadRecords: [Int64: UUID] = [:]
 
         /// CEF 侧取消下载（store 的取消按钮/关标签时调）
+        #if os(macOS)
         func cancelCefDownload(_ downloadId: Int64) {
             (page as? CefPage)?.cancelDownload(downloadId)
         }
+        #endif
 
         /// agent 打开的标签（用于空闲超时自动关闭，用户自开的标签不受影响）
         var isAgentTab = false

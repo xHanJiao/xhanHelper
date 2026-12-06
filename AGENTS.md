@@ -358,16 +358,20 @@ python3 scripts/dev-stats.py --selftest                      # 解析器自检
 
 - **agent 不直接执行 `xcodebuild`**（避免与 Xcode 并发构建争 build database 锁），编译与运行验证由用户在 Xcode 完成。**例外**：UI 测试实例统一走 `client/xHelper/scripts/uitest/build_instance.sh`（自带 build 锁串行 + 独立 DerivedData/偏好域），不要手搓 xcodebuild 命令
 - **UI 改动验收**：`client/xHelper/scripts/uitest/run_uitest.sh --ship`（从当前 worktree 自起独立后端——SQLite 测试库，不写 dev MySQL；主 `make dev` 可同时跑；后端/测试用户准备失败 exit 3 = UI 未验，不算通过）。测试实例连自起后端 + 独立测试用户，跑 12 浏览器 + 6 原生 + 4 深度 + 22 契约 + 5 面板 + 4 条真实旅程 = 53 条；需求收尾用 `--regress` 再加 8 条 API 工具旅程 + 1 条清单完整性 = 62 条。报告在 `.opencode/html/uitest-p0b/<时间戳>/report.html`，细节见 `client/xHelper/scripts/uitest/README.md`
-- 可用 `xcrun swiftc -typecheck` 自检，一个目标一批，**必须带项目真实设置**（`-default-isolation MainActor`、macOS 26.3 / iOS 26.0），漏了会假绿：
+- 可用 `xcrun swiftc -typecheck` 自检，一个目标一批，**必须带项目真实设置**（`-default-isolation MainActor`、`-D DEBUG`、macOS 26.3 / iOS 26.0），漏了会假绿：
   ```bash
   cd client/xHelper/xHelper/Shared
   xcrun swiftc -typecheck -sdk "$(xcrun --show-sdk-path --sdk macosx)" \
-    -target arm64-apple-macos26.3 -default-isolation MainActor \
-    -I <DerivedData>/Build/Products/Debug $(cat /tmp/shared.txt) ../../xHelperMac/*.swift
+    -target arm64-apple-macos26.3 -default-isolation MainActor -D DEBUG \
+    -import-objc-header ../../xHelperMac/xHelperMac-Bridging-Header.h \
+    -I <DerivedData>/Build/Products/Debug \
+    $(cat /tmp/shared.txt) ../../xHelperMac/*.swift ../../xHelperMac/CEF/*.swift
   # iOS：sdk 换 iphonesimulator，target 换 arm64-apple-ios26.0-simulator，
-  #      -I 用 <DerivedData>/Index.noindex/Build/Products/Debug-iphonesimulator
+  #      -I 用 <DerivedData>/Index.noindex/Build/Products/Debug-iphonesimulator，
+  #      源集换 $(cat /tmp/shared.txt) ../App.swift；**不传 -import-objc-header**
+  #      （桥接头里的 Cocoa 只属于 macOS target）
   ```
-  `/tmp/shared.txt` 是 `Shared/` 的文件清单（新增文件补一行）；Mac 源集 = `Shared/**` + `xHelperMac/*.swift`
+  `/tmp/shared.txt` 是 `Shared/` 的文件清单（新增文件补一行）；Mac 源集 = `Shared/**` + `xHelperMac/*.swift` + `xHelperMac/CEF/*.swift`，iOS 源集 = `Shared/**` + `xHelper/App.swift`。CEF 类型（`XHCefBrowserView` / `XHCefRuntime`）只从桥接头进 Swift，漏 `-import-objc-header` 会在 `BrowserPage.swift` 报一串「cannot find type」假红；`CefSmokeWindow.swift` 整块在 `#if DEBUG` 里，漏 `-D DEBUG` 会连文件带错误一起跳过
 - **两个 `@main` 入口各写各的**：`xHelper/App.swift`（iOS）、`xHelperMac/App.swift`（macOS，实际在用）。`swiftc` 一批最多含一个 `@main` → **入口文件天生在 typecheck 盲区**。在入口挂的全局 modifier（`.toast()` / `.lightbox()` 等）**两个入口都要挂**，改完用 grep 确认，否则症状是"改了但完全没生效"
 - **声明 `ObservableObject` / `@Published` 的文件必须显式 `import Combine`**（只 `import SwiftUI` 在 Xcode 里不够，且会让引用它的其它文件连带报 `Cannot find 'X' in scope`，极易误判成 target 成员问题）。`swiftc -typecheck` **复现不了这条**，必须真机重编才算验过
 - `Message` / `Conversation` 等模型：可变字段用 `var`（`let` 带默认值不会被合成的 `Codable` 解码）；**不要用 memberwise init 重建已有消息**（静默丢新字段）

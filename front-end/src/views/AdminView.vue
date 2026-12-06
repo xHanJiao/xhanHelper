@@ -23,6 +23,7 @@ const costSummary = ref(null)
 const costExpense = ref(null)
 const costExpenseToday = ref(null)
 const costStats = ref(null)
+const costError = ref('')
 const lastUpdated = ref('')
 
 const refreshOptions = [
@@ -85,8 +86,10 @@ async function fetchOverviewCost() {
     costExpense.value = expense
     costExpenseToday.value = expenseToday
     costStats.value = stats
+    costError.value = ''
   } catch (e) {
     console.error('[admin] overview cost:', e)
+    costError.value = e.message || '获取失败'
   }
 }
 
@@ -258,6 +261,7 @@ onUnmounted(() => {
       <template v-if="activeTab === 'overview'">
         <NSpin v-if="!health && !error" />
         <div v-if="error" class="error-banner">{{ error }}</div>
+        <div v-if="costError" class="error-banner">成本数据获取失败：{{ costError }}</div>
 
         <template v-if="health">
           <div class="health-bar">

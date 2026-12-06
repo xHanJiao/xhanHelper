@@ -17,7 +17,7 @@ final class TopBarLayoutTests: XCTestCase {
     }
 
     /// 右栏开着浏览器（中心槽 7 键）+ 导航组 6 键 + 工具组 4 键（侧栏已开，最大化按钮可见）。
-    /// 导航组 6 键 = 与右栏首页入口一一对应（浏览器/账单/书架/灵阅/文档/事件，⌘1–6）。
+    /// 导航组 6 键 = 与右栏首页入口一一对应（浏览器/账单/书架/灵阅/文档/图片，⌘1–6）。
     private var browserModel: TopBarWidthModel {
         TopBarWidthModel(centerGroups: [center(7)], navGroupButtons: 6, utilityButtons: 4)
     }

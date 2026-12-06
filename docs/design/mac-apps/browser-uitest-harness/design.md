@@ -348,7 +348,7 @@ App 只需要遵守很小的 adapter 契约，不需要实现点击/截图/AX �
   同时拉本地假方舟（`fake_ark.py`，按请求尺寸返回 PNG），通过测试实例 env
   `XHAN_IMAGE_GEN_ENABLED/BASE_URL/API_KEY` 注入，不调用真实 Ark。断言 Swift 卡片 identifier /
   标题、消息 `image_cards`、`tool_calls_json` 含 `image_gen__generate_image`、私有原图
-  带 token 200 / 裸链 401。`--ship` 54 条、`--regress` 63 条；`--dev-server` 复用 `make dev`
+  带 token 200 / 裸链 401。`--ship` 52 条、`--regress` 61 条；`--dev-server` 复用 `make dev`
   时该用例 skip。影响文件：`fake_ark.py`、`run_uitest.sh`、`tests/test_journeys.py`、
   `baseline/suite.json`、`baseline/coverage.md`、`ImageRefCard.swift`、
   `server/internal/config/config.go` + `config_test.go`、`README.md`、本文件。
@@ -442,11 +442,11 @@ worktree 的后端代码**；即使合并回 main 也不解决——门验的是
 
 | 层 | 实现 | 断言 |
 |---|---|---|
-| 固定起点 | `seed.py` | 每轮独立用户导入 1 条固定账单（CSV 公开写路径）；文档/灵阅/事件无创建 API，面板按「有数据断言行、无数据断空态」 |
-| 后端契约 | `server/internal/controller/routes_test.go` + `testdata/routes.golden` | `r.Routes()` 108 条快照；删/改路由必须显式更新 golden |
-| 接口契约 | `tests/test_contracts.py` + `baseline/api-shapes.json` | 10 个热点 GET 的列表 key 仍在；无 token 401；未知路由 404 |
+| 固定起点 | `seed.py` | 每轮独立用户导入 1 条固定账单（CSV 公开写路径）；文档/灵阅/图片无创建 API（图片有上传接口但测试不额外造图），面板按「有数据断言行、无数据断空态」 |
+| 后端契约 | `server/internal/controller/routes_test.go` + `testdata/routes.golden` | `r.Routes()` 99 条快照；删/改路由必须显式更新 golden |
+| 接口契约 | `tests/test_contracts.py` + `baseline/api-shapes.json` | 9 个热点 GET 的列表 key 仍在；无 token 401；未知路由 404 |
 | AX 契约 | `tests/test_contracts.py` + `baseline/ax.json` | 主窗稳定 identifier 一个不少（新增不拦） |
-| 面薄片 | `tests/test_surfaces.py` | 账单/书架/灵阅/文档/事件 5 个原生面板能打开、加载出真实数据或正确空态 |
+| 面薄片 | `tests/test_surfaces.py` | 账单/书架/灵阅/文档/图片 5 个原生面板能打开、加载出真实数据或正确空态 |
 
 **B（本提交）**
 

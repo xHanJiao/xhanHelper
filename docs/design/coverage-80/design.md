@@ -15,8 +15,8 @@
   `cmd/eval-export`），不在用户聊天链路，久未使用。2026-12-04 拍定不补测试。
   - 排除仅指不计入覆盖率和分母；`go build ./...` / `go vet ./...` 仍覆盖它。
   - 以后重启评测：先补测试，再纳入口径，避免「排除后永远不测」。
-- `internal/monitor` **保留**：`WrapLLMClient` 套在真实 LLM client 上（聊天主链路），
-  Counter / LatencyTimer 是运行时产品逻辑。
+- `internal/monitor` **保留**：AdminOnly 中间件 + 运行时快照（health / hooks）是产品逻辑；
+  LLM 客户端的成本 / 活动装饰器在 `llmcost` / `activity`。
 - 覆盖率数字由 `server/scripts/cover-report.py` 统一计算，make / CI 只用这一份口径。
 
 ## 基线（2026-12-04 实测）

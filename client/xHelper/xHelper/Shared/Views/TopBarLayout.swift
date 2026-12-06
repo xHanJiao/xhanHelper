@@ -12,7 +12,7 @@ enum TopBarLevel: Int, CaseIterable, Comparable {
     case foldCenter = 1
     /// 下拉标签收窄（240 → 160）。
     ///
-    /// 为什么最后才动标签而不是收导航组：导航组（浏览器/账单/书架/灵阅/文档/事件）的 ⌘1–6
+    /// 为什么最后才动标签而不是收导航组：导航组（浏览器/账单/书架/灵阅/文档/图片）的 ⌘1–6
     /// 挂在**被渲染的按钮**上（`TopBarButton.keyEquivalent` → `keyboardShortcut`），
     /// 整组收进 `⋯` 会把快捷键一起丢掉；收标题只是截断文字。
     case compactSwitcher = 2

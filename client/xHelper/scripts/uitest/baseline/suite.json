@@ -60,5 +60,5 @@
   "tests/test_surfaces.py::test_surface_books",
   "tests/test_surfaces.py::test_surface_artifacts",
   "tests/test_surfaces.py::test_surface_documents",
-  "tests/test_surfaces.py::test_surface_events"
+  "tests/test_surfaces.py::test_surface_images"
 ]

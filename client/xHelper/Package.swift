@@ -257,5 +257,17 @@ let package = Package(
             dependencies: ["ImageCardsCore"],
             path: "Tests/ImageCardsCoreTests"
         ),
+        // FreshItemsMergeCore — 右栏轮末「按 id 增量合并」的纯逻辑。
+        // 合并顺序 / 去重 / 空列表是图片面板不跳页、不重复的关键，用 swift test 钉住。
+        .target(
+            name: "FreshItemsMergeCore",
+            path: "xHelper/Shared",
+            sources: ["Utils/FreshItemsMerge.swift"]
+        ),
+        .testTarget(
+            name: "FreshItemsMergeCoreTests",
+            dependencies: ["FreshItemsMergeCore"],
+            path: "Tests/FreshItemsMergeCoreTests"
+        ),
     ]
 )

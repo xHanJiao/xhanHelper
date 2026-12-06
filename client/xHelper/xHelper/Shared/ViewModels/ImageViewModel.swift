@@ -32,15 +32,27 @@ final class ImageViewModel: ObservableObject {
     /// 批量删除进行中（防重入 + 禁用工具条按钮）
     @Published private(set) var isDeleting = false
 
+    /// 轮末拉到、但用户不在顶部时暂存的新图；点 pill 才合入（绝不整表替换）
+    @Published private(set) var pendingNewest: [ImageAssetSummary] = []
+    /// 点 pill 合并后 +1；列表据此滚回顶部（重复点击也能再次触发）
+    @Published private(set) var scrollToTopToken = 0
+
+    /// 列表当前是否在顶部（由 `ImageListView` 的滚动几何维护）。
+    /// 刷新时读它决定「直接合并」还是「只出 pill」。
+    var isAtTop = true
+
     private static let pageSize = 50
     private static let thumbMaxPixel = 256
     /// ponytail: 超上限按插入序丢最旧的。真要精细内存回收再上 NSCache/LRU
     private static let thumbCap = 300
 
     private let apiClient: APIClient
-    private var currentOffset = 0
+    /// 服务端分页游标：按**回包条数**单调推进，不跟 `items.count` 走
+    /// （轮末插到顶部会让 offset 平移，靠 id 去重吸重叠，游标不能因此不动）
+    private var nextOffset = 0
     private var hasMore = true
     private var loadingThumbs: Set<String> = []
+    private var isRefreshingNewest = false
 
     init(apiClient: APIClient) {
         self.apiClient = apiClient
@@ -48,14 +60,16 @@ final class ImageViewModel: ObservableObject {
 
     func load() async {
         isLoading = true
-        currentOffset = 0
         hasMore = true
         // 重进页面时给上次失败的图再来一次（服务端可能已把脏记录清掉，列表里就不再有它们）
         failed.removeAll()
         do {
             let resp = try await apiClient.listImages(limit: Self.pageSize)
             items = resp.items
-            hasMore = items.count < resp.total
+            nextOffset = resp.items.count
+            // 全量重拉已包含最新一页，暂存的新图没有意义了
+            pendingNewest = []
+            hasMore = nextOffset < resp.total
             errorMessage = nil
         } catch {
             LogBuffer.shared.error("ImageViewModel.load: \(error)")
@@ -67,16 +81,51 @@ final class ImageViewModel: ObservableObject {
     func loadMore() async {
         guard hasMore, !isLoading else { return }
         isLoading = true
-        currentOffset += Self.pageSize
+        let offset = nextOffset
         do {
-            let resp = try await apiClient.listImages(limit: Self.pageSize, offset: currentOffset)
-            items.append(contentsOf: resp.items)
-            hasMore = items.count < resp.total
+            let resp = try await apiClient.listImages(limit: Self.pageSize, offset: offset)
+            // 按 id 去重：顶部增量合并会平移服务端 offset，翻页可能重取到已显示的图
+            let known = Set(items.map(\.id))
+            items.append(contentsOf: resp.items.filter { !known.contains($0.id) })
+            nextOffset = offset + resp.items.count
+            hasMore = !resp.items.isEmpty && nextOffset < resp.total
         } catch {
             LogBuffer.shared.error("ImageViewModel.loadMore: \(error)")
             errorMessage = error.localizedDescription
         }
         isLoading = false
+    }
+
+    /// 轮末增量：只拉第一页，按 id 找出新图。
+    /// 顶部/空列表 → 直接合到最前；否则暂存并等用户点 pill（列表和滚动都不动）。
+    /// 失败只记日志：下一轮结束或用户手动刷新再试。
+    func refreshNewest() async {
+        guard !isRefreshingNewest else { return }
+        isRefreshingNewest = true
+        defer { isRefreshingNewest = false }
+        do {
+            let resp = try await apiClient.listImages(limit: Self.pageSize)
+            let fresh = FreshItemsMerge.unseen(resp.items, existing: items)
+            // 空列表即使 isAtTop 还是 false（滚动视图已被空态拆掉）也直接合入
+            if isAtTop || items.isEmpty {
+                if !fresh.isEmpty {
+                    items = FreshItemsMerge.merged(new: fresh, into: items)
+                }
+                pendingNewest = []
+            } else {
+                pendingNewest = fresh
+            }
+        } catch {
+            LogBuffer.shared.error("ImageViewModel.refreshNewest: \(error)")
+        }
+    }
+
+    /// 点「N 张新图片」：把暂存的新图合到最前，并请求列表滚回顶部。
+    func applyPendingNewest() {
+        guard !pendingNewest.isEmpty else { return }
+        items = FreshItemsMerge.merged(new: pendingNewest, into: items)
+        pendingNewest = []
+        scrollToTopToken += 1
     }
 
     /// 拉一张缩略图（幂等，格子进入视野时调）。404 / 解码失败记为终局，显示破图占位；
@@ -163,6 +212,8 @@ final class ImageViewModel: ObservableObject {
         forgetCaches([id])
         do {
             try await apiClient.deleteImage(id: id)
+            // 服务端后续行整体前移，游标跟着退一格，否则下一次翻页会跳过一张
+            nextOffset = FreshItemsMerge.rewind(offset: nextOffset, deletedCount: 1)
             NotificationCenter.default.post(name: .imagesChanged, object: nil)
         } catch {
             LogBuffer.shared.error("ImageViewModel.delete: \(error)")
@@ -230,6 +281,8 @@ final class ImageViewModel: ObservableObject {
         withAnimation { items.removeAll { deleted.contains($0.id) } }
         forgetCaches(deleted)
         if !deleted.isEmpty {
+            // 404 也计入 deleted：服务端行已不在，后续 offset 同样前移
+            nextOffset = FreshItemsMerge.rewind(offset: nextOffset, deletedCount: deleted.count)
             NotificationCenter.default.post(name: .imagesChanged, object: nil)
         }
         selectedIDs.removeAll()

@@ -213,7 +213,15 @@ def test_journey_02_document_create_and_open(native, bridge, auth):
     reason="生图旅程只在自起后端（假方舟）时跑；--dev-server 复用 make dev 会打真实 Ark，跳过",
 )
 def test_journey_03_image_gen_card(native, bridge, auth):
-    """生图：UI → image_gen 工具 → 假方舟出图 → 卡片渲染 + 消息落库 + 私有原图鉴权。"""
+    """生图：UI → image_gen 工具 → 假方舟出图 → 卡片渲染 + 消息落库 + 私有原图鉴权。
+
+    顺带回归「图片面板停在顶部时，轮末自动合并新图」——不点刷新，也不重开面板。
+    """
+    # 先打开图片面板并停在顶部：这正是旧 bug 的场景（面板常驻，聊天写入后不重挂）
+    native.resize(1379, 870)
+    native.click_button_retry("topbar.open-图片")
+    _wait_sidebar_active(bridge, "panel:图片")
+
     _send(
         native,
         "用 image_gen 工具生成一张图：一只橘猫坐在窗台上看夕阳，"
@@ -246,6 +254,9 @@ def test_journey_03_image_gen_card(native, bridge, auth):
 
     # UI 最终态：卡片标题（SwiftUI 把它并进卡片按钮）从生成中翻到已生成。
     native.wait_text("图片已生成", timeout=60, role="button")
+
+    # 不点刷新、不重开面板：轮末（.chatTurnEnded）应让可见的图片面板自己把新图合到顶部。
+    native.wait_native(f"image.tile.{card['id']}", timeout=60)
 
 
 @pytest.mark.skipif(

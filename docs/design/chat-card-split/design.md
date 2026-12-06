@@ -18,7 +18,7 @@
 
 | | 单张 | 卡片条内 |
 |---|---|---|
-| 整卡 | 360 × 180 | 240 × 120 |
+| 整卡 | 360 × 180 | 240 × 96 |
 | 左栏 | 116 | 80 |
 | 圆角 | 22 | 16 |
 | 左栏插画留白 | 6 | 4 |
@@ -71,7 +71,7 @@
 - 新增 `client/xHelper/xHelper/Shared/Views/ChatRefCard.swift`：共用分栏外壳 + 文本块。
 - 新增 `client/xHelper/xHelper/Shared/Views/ImageRefCardView.swift`：图片卡的纯展示层（无网络依赖，快照靶直接复用）。
 - 改造 `HTMLArtifactCard.swift` / `DocumentRefCard.swift` / `ImageRefCard.swift`（后者保留下载与 iOS 分享逻辑）。
-- `ArtifactCardStrip.swift`：单张尺寸、条内尺寸、左栏宽、圆角全部收进 `ArtifactCardMetrics`；条高 92 → 120。
+- `ArtifactCardStrip.swift`：单张尺寸、条内尺寸、左栏宽、圆角全部收进 `ArtifactCardMetrics`；条高 92 → 96。
 - `client/xHelper/scripts/snapshot-cardstrip.swift` / `.sh`：快照靶加入 HTML 卡、图片卡，更新尺寸。
 - `docs/design/html-artifact/design.md`、`docs/design/local-artifacts/design.md`、`docs/design/image-generation/design.md`：同步卡片规格。
 
@@ -81,3 +81,10 @@
 - `snapshot-cardstrip.sh` 浅/深渲染出三张单卡与混合卡片条，形态与 `mockup.html` 一致。
 - `run_uitest.sh --ship` exit 0；图片旅程仍能等到 `chat.image-card` 与「图片已生成」。
 - 真机点卡：文档/灵阅开右栏，图片开灯箱；图片下载按钮可用。
+
+## 六、后续变更
+
+### 2026-12-06 · 卡片条高度收紧
+
+- 用户真机反馈条内卡片偏高：条内整卡 240×120 → 240×96（单张 360×180 不变）。
+- 影响：`ArtifactCardStrip.swift`、`mockup.html`；`snapshot-cardstrip.sh` 复渲确认文档/灵阅/图片三类卡仍完整。

@@ -5,7 +5,7 @@ import SwiftUI
 enum ArtifactCardMetrics {
     // 卡片条里的卡（ArtifactCardStrip 按它算排布）
     static let width: CGFloat = 240
-    static let height: CGFloat = 120
+    static let height: CGFloat = 96
 
     // 单张卡（不进条子）：360×180，左栏 116 与右侧栏首页图带同宽
     static let singleWidth: CGFloat = 360

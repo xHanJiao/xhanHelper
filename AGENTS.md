@@ -189,7 +189,7 @@ post_chat 记忆抽取已于 2026-12-05 删除；记忆只由主循环 inline `r
 ## 常用命令
 
 ```bash
-cd server
+# 根目录直接跑（根 Makefile 转发到 server/）；也可以 cd server 再 make，两者等价
 make dev            # 后端 :8080 + 前端 :5173（dev → MySQL）
 make build          # 当前系统编译
 make build-linux    # 交叉编译 Linux amd64

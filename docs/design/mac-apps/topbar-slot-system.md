@@ -57,7 +57,7 @@ struct ButtonDef {
 | 槽位 | 按钮 | priority |
 |------|------|----------|
 | 中 | 空 | — |
-| 右 | `default-right`：右侧栏首页入口（浏览器/账单/书架/灵阅/文档/事件，`⌘1–6`，与首页网格同源 `SidebarQuickEntry.all`）；`default-utility`（仅 macOS）：`[⤢最大化][侧栏][🌓][⚙]` | 5（两组同优先共存） |
+| 右 | `default-right`：右侧栏首页入口（浏览器/账单/书架/灵阅/文档/图片，`⌘1–6`，与首页网格同源 `SidebarQuickEntry.all`）；`default-utility`（仅 macOS）：`[⤢最大化][侧栏][🌓][⚙]` | 5（两组同优先共存） |
 
 ⚠️ 右槽**不含刷新**（用户确认默认 `< >` 刷新无意义，去掉）。
 

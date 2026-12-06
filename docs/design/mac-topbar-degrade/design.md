@@ -90,7 +90,7 @@
 
 四条设计要点：
 
-1. **不收导航组**（右侧栏首页入口：浏览器/账单/书架/灵阅/文档/事件）。`TopBarButton.keyEquivalent`（⌘1–6）是挂在
+1. **不收导航组**（右侧栏首页入口：浏览器/账单/书架/灵阅/文档/图片）。`TopBarButton.keyEquivalent`（⌘1–6）是挂在
    **被渲染的按钮**上的（`keyboardShortcut`），整组收进 `⋯` 会连快捷键一起丢掉；收标题只是截断文字。
    故最末杠杆是标签而不是导航组 —— 与最初设想的「DEV → 中心槽 → 导航组」不同，理由在实现时才发现。
    （DEV 徽标自 2026-10-14 起不再参与降级，顺序只剩「中心槽组 → 标签收窄」，见 §7。）
@@ -278,3 +278,10 @@
 - **影响文件**：`Shared/Views/LayoutConstants.swift`、`Shared/Views/{TopBarLayout,ContentView}.swift`（注释）、
   `Tests/TopBarLayoutCoreTests/TopBarLayoutTests.swift`（`twoColumnFloor` 随常量变 822、+1 条验收断言）、
   `docs/design/{mac-topbar-degrade,mac-two-column-layout,overflow-collapse}`、本文件。
+
+### 2026-12-05 · 首页第 6 个入口「事件」换「图片」
+
+- **决定**：右栏首页第 6 位 `.events` → `.images`（用户拍板，事件偏内部概念）。
+  `SidebarQuickEntry.all` 同源，顶栏 `⌘6` 自动变为图片；导航组仍 6 颗，宽度账不变。
+  事件面板保留，改从设置「内容与工具」进入。
+- **影响文件**：`Shared/Views/{BrowsePanelView,SidebarHomeView}.swift`、`xHelperMac/App.swift`、本文件。

@@ -55,10 +55,15 @@ def test_surface_documents(native, bridge, api):
         native.wait_text("还没有文档", timeout=15)
 
 
-def test_surface_events(native, bridge, api):
-    _open_panel(native, bridge, "事件")
-    items = (api.get("/api/event-threads?limit=1") or {}).get("items") or []
+def test_surface_images(native, bridge, api):
+    _open_panel(native, bridge, "图片")
+    items = (api.get("/api/images?limit=1") or {}).get("items") or []
     if items:
-        native.wait_text(items[0]["name"], timeout=15)
+        item = items[0]
+        label = {
+            "chat": "聊天", "doc": "文档", "local": "本地",
+            "web": "网页", "generated": "生成",
+        }.get(item.get("source"), "图片")
+        native.wait_text(label, timeout=15)
     else:
-        native.wait_text("还没有事件", timeout=15)
+        native.wait_text("还没有图片，点右上角上传，或在聊天里发一张", timeout=15)

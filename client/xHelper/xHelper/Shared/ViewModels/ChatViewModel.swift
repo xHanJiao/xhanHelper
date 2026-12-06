@@ -1923,7 +1923,7 @@ class ChatViewModel: ObservableObject {
                     : tc.display
                 pendingToolCalls.append(PendingToolCall(
                     id: tc.id, display: display, tool: tc.tool, function: tc.function, args: tc.args))
-                if tc.tool == "image_gen", tc.function == "generate_image" {
+                if tc.tool == "image_gen", tc.function == "generate_image" || tc.function == "edit_image" {
                     appendPendingImageCard(toolCallID: tc.id, args: tc.args)
                 }
             }

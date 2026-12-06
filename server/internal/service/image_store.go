@@ -435,6 +435,12 @@ func (s *ImageStore) FitBytes(ctx context.Context, userID, id string) ([]byte, s
 		}
 		return nil, "", fmt.Errorf("查图片记录: %w", err)
 	}
+	return s.FitBytesForAsset(ctx, a)
+}
+
+// FitBytesForAsset — 同 FitBytes，但调用方已经拿到并校验过 owner 的记录。
+// 批量取图时先用一次 IN 查询拿 assets，再逐张调这里，避免循环内逐条查库。
+func (s *ImageStore) FitBytesForAsset(ctx context.Context, a *model.ImageAsset) ([]byte, string, error) {
 	if a.Mime == "image/gif" || a.Mime == "image/webp" {
 		data, err := os.ReadFile(s.FilePath(a))
 		if err != nil {

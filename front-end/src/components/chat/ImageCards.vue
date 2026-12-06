@@ -83,7 +83,7 @@ async function download(card) {
           <div class="card-foot">
             <span v-if="statusOf(item) === 'ready'">JPEG</span>
             <span v-else-if="statusOf(item) === 'error'">请求已结束</span>
-            <span v-else-if="statusOf(item) === 'generating'">{{ item.resolution || '1K' }} · {{ item.ratio }}</span>
+            <span v-else-if="statusOf(item) === 'generating'">{{ [item.resolution || '1K', item.ratio].filter(Boolean).join(' · ') }}</span>
             <span class="spacer"></span>
             <button
               v-if="statusOf(item) === 'generating'"

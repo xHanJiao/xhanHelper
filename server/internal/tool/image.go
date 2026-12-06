@@ -48,6 +48,7 @@ func (t *ImageTool) Description() string {
 		"search_images 按描述搜索：关键词（精确词）或语义（「海边那张」这类描述性查询）。" +
 		"每条带一句内容描述，按描述挑图，不必让模型逐张识图。" +
 		"选中后：文档正文用返回的 markdown 字段原样嵌入；HTML 页面用返回的 html 字段原样嵌入。" +
+		"要改图、做参考图或多图融合时，把选中的 id 传给 image_gen.edit_image 的 image_ids（只传 id，不传 markdown/URL）。" +
 		"图片一旦被文档引用，会自动变为可公开分享。描述可能暂时为空（尚未生成）。"
 }
 

@@ -10,8 +10,9 @@
 | 主窗 AX 契约 | `test_contracts.py::test_ax_inventory` | `baseline/ax.json` 里的 identifier 一个都不少 |
 | 后端热点接口字段 / 鉴权 | `test_contracts.py`（参数化） | 列表 key 仍在；无 token 401；未知路由 404 |
 | 原生 5 面板内容 | `test_surfaces.py`（5） | 账单有种子行；书架/灵阅/文档/事件有数据断言行、无数据断言空态 |
-| 聊天 SSE + 客户端渲染 | `test_journeys.py`（3） | 真实 LLM、消息落库、文档建好并能打开阅读器、生图卡片与私有原图鉴权 |
+| 聊天 SSE + 客户端渲染 | `test_journeys.py`（4） | 真实 LLM、消息落库、文档建好并能打开阅读器、生图/图生图卡片与私有原图鉴权 |
 | 生图（聊天卡片） | `test_journeys.py::test_journey_03_image_gen_card`（`--ship`） | 假方舟出图；卡片 identifier/标题、消息 `image_cards`、私有原图 200/401 |
+| 图生图（聊天卡片） | `test_journeys.py::test_journey_04_image_edit_card`（`--ship`） | 生成→`edit_image` 两张卡、`tool_calls_json` 带参考图 id、假方舟日志第二次请求带 `image` |
 | 8 类工具链路 | `test_agent_journeys.py`（8，`--regress`） | `tool_calls_json` 含目标工具 + 对应 DB 行/效果 |
 | 用例清单完整性 | `test_manifest.py`（`--regress`） | 收集到的 nodeid 集合与 `baseline/suite.json` 一致 |
 

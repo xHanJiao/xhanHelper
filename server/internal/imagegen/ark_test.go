@@ -105,6 +105,100 @@ func TestArkProviderGenerate(t *testing.T) {
 	}
 }
 
+func TestArkProviderGenerateWithImages(t *testing.T) {
+	jpg := tinyJPEG(t, 4, 5)
+	cases := []struct {
+		name       string
+		images     []string
+		ratio      string
+		resolution string
+		wantSize   string
+	}{
+		{
+			name:       "single keeps input ratio via tier",
+			images:     []string{"data:image/png;base64,AAA"},
+			resolution: "1K",
+			wantSize:   "1K",
+		},
+		{
+			name:       "multiple 2K tier",
+			images:     []string{"data:image/png;base64,AAA", "data:image/jpeg;base64,BBB"},
+			resolution: "2K",
+			wantSize:   "2K",
+		},
+		{
+			name:       "explicit ratio overrides tier",
+			images:     []string{"data:image/png;base64,AAA"},
+			ratio:      "4:3",
+			resolution: "1K",
+			wantSize:   "1152x864",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var gotBody map[string]interface{}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodPost && r.URL.Path == "/images/generations":
+					body, _ := io.ReadAll(r.Body)
+					if err := json.Unmarshal(body, &gotBody); err != nil {
+						t.Errorf("request body is not JSON: %v", err)
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(map[string]interface{}{
+						"data": []map[string]string{{"url": "http://" + r.Host + "/img.jpg"}},
+					})
+				case r.Method == http.MethodGet && r.URL.Path == "/img.jpg":
+					w.Header().Set("Content-Type", "image/jpeg")
+					_, _ = w.Write(jpg)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+
+			p := NewArkProvider("key", srv.URL, "m", false, 5*time.Second, 1<<20)
+			if _, err := p.Generate(context.Background(), Request{
+				Prompt: "把这张图改成水墨风", Ratio: c.ratio, Resolution: c.resolution, Images: c.images,
+			}); err != nil {
+				t.Fatalf("generate: %v", err)
+			}
+			if gotBody["size"] != c.wantSize {
+				t.Errorf("size = %v, want %q", gotBody["size"], c.wantSize)
+			}
+			if len(c.images) == 1 {
+				if gotBody["image"] != c.images[0] {
+					t.Errorf("image = %v, want string %q", gotBody["image"], c.images[0])
+				}
+				return
+			}
+			got, ok := gotBody["image"].([]interface{})
+			if !ok || len(got) != len(c.images) {
+				t.Fatalf("image = %#v, want %d-item array", gotBody["image"], len(c.images))
+			}
+			for i, want := range c.images {
+				if got[i] != want {
+					t.Errorf("image[%d] = %v, want %q", i, got[i], want)
+				}
+			}
+		})
+	}
+}
+
+func TestArkProviderGenerateRejectsBadRequests(t *testing.T) {
+	p := NewArkProvider("key", "http://127.0.0.1:0", "m", false, time.Second, 1<<20)
+	if _, err := p.Generate(context.Background(), Request{Prompt: "x", Ratio: "", Resolution: "1K"}); err == nil || !strings.Contains(err.Error(), "ratio 为空只允许图生图") {
+		t.Errorf("empty ratio without images err = %v", err)
+	}
+	images := make([]string, MaxReferenceImages+1)
+	for i := range images {
+		images[i] = "data:image/png;base64,AAA"
+	}
+	if _, err := p.Generate(context.Background(), Request{Prompt: "x", Resolution: "1K", Images: images}); err == nil || !strings.Contains(err.Error(), "参考图最多") {
+		t.Errorf("too many images err = %v", err)
+	}
+}
+
 func TestArkProviderDownloadTooLarge(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -128,28 +222,55 @@ func TestArkProviderDownloadTooLarge(t *testing.T) {
 
 func TestMapArkStatus(t *testing.T) {
 	cases := []struct {
-		status int
-		body   string
-		want   error
+		status    int
+		body      string
+		hasImages bool
+		want      error
 	}{
-		{401, "unauthorized", ErrAuth},
-		{403, "model not activated", ErrAuth},
-		{429, "too many", ErrRateLimit},
-		{400, "sensitive content detected", ErrBlocked},
-		{403, "blocked by content policy", ErrBlocked},
-		{404, `{"error":{"code":"ModelNotOpen"}}`, ErrAuth},
-		{500, "server error", nil},
+		{401, "unauthorized", false, ErrAuth},
+		{403, "model not activated", false, ErrAuth},
+		{429, "too many", false, ErrRateLimit},
+		{400, "sensitive content detected", false, ErrBlocked},
+		{403, "blocked by content policy", false, ErrBlocked},
+		{404, `{"error":{"code":"ModelNotOpen"}}`, false, ErrAuth},
+		{400, `{"error":{"message":"invalid image format"}}`, true, ErrBadImage},
+		{400, `{"error":{"message":"invalid image format"}}`, false, nil},
+		{500, "server error", false, nil},
 	}
 	for _, c := range cases {
-		err := mapArkStatus(c.status, []byte(c.body))
+		err := mapArkStatus(c.status, []byte(c.body), c.hasImages)
 		if c.want == nil {
-			if err == nil || errors.Is(err, ErrAuth) || errors.Is(err, ErrRateLimit) || errors.Is(err, ErrBlocked) {
+			if err == nil || errors.Is(err, ErrAuth) || errors.Is(err, ErrRateLimit) || errors.Is(err, ErrBlocked) || errors.Is(err, ErrBadImage) {
 				t.Errorf("status %d err = %v, want generic", c.status, err)
 			}
 			continue
 		}
 		if !errors.Is(err, c.want) {
 			t.Errorf("status %d err = %v, want %v", c.status, err, c.want)
+		}
+	}
+}
+
+func TestLooksBadImage(t *testing.T) {
+	for _, body := range []string{
+		`{"error":{"message":"invalid image format"}}`,
+		`{"error":{"message":"reference image format is not supported"}}`,
+		`{"error":{"message":"reference image size exceeds the limit"}}`,
+		`{"error":{"message":"input image too large"}}`,
+		`参考图尺寸不合规`,
+		`图片格式不支持`,
+	} {
+		if !looksBadImage([]byte(body)) {
+			t.Errorf("looksBadImage(%q) = false, want true", body)
+		}
+	}
+	for _, body := range []string{
+		`{"error":{"message":"invalid image size"}}`, // 请求 size 参数，不是参考图
+		`{"error":{"message":"image generation failed"}}`,
+		`{"error":{"message":"prompt too long"}}`,
+	} {
+		if looksBadImage([]byte(body)) {
+			t.Errorf("looksBadImage(%q) = true, want false", body)
 		}
 	}
 }

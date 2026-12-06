@@ -1814,14 +1814,14 @@ func compactArtifactRefs(refs []model.ArtifactRef) []model.ArtifactRef {
 	return out
 }
 
-// imageCardsFromResults — 从工具结果里挑出生图卡片（只认 image_gen.generate_image 的成功结果）。
+// imageCardsFromResults — 从工具结果里挑出生图卡片（只认 image_gen 的 generate_image / edit_image 成功结果）。
 func imageCardsFromResults(results []toolExecResult) []model.ImageCard {
 	var cards []model.ImageCard
 	for _, r := range results {
 		if r.result == nil || !r.result.Success || len(r.result.Data) == 0 {
 			continue
 		}
-		if r.tc.Tool != "image_gen" || r.tc.Function != "generate_image" {
+		if r.tc.Tool != "image_gen" || (r.tc.Function != "generate_image" && r.tc.Function != "edit_image") {
 			continue
 		}
 		var d struct {

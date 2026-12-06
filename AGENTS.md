@@ -143,6 +143,7 @@ type Tool interface {
 | `note` | **旧笔记检索（只读）+ 作废**；写路径已退役，新记录走 `record_memory` |
 | `document` | Markdown 文档 CRUD + 标签 + 窗口读（`char_offset`/`char_limit`，大文档回 outline，标题/正文有长度上限）+ 查看/回复用户划线批注；无版本/回滚 |
 | `image` | 浏览/搜索用户上传的图片（含描述），给文档或 HTML 页面配图 |
+| `image_gen` | 生图/图生图：`generate_image` 文生图；`edit_image` 基于用户已有图片改图/多图融合（先调 `image` 拿 id）；默认 1K |
 | `html` | 灵阅：生成/改/读/删右栏可打开的 HTML 页面，每页 1–5 个标签 |
 | `event` | 事件管理：查事件全文、关注、改名、删除、合并重复事件 |
 | `agent` | 自定义智能体管理 + 会话绑定 |
@@ -356,7 +357,7 @@ python3 scripts/dev-stats.py --selftest                      # 解析器自检
 ## 客户端（client/）约定
 
 - **agent 不直接执行 `xcodebuild`**（避免与 Xcode 并发构建争 build database 锁），编译与运行验证由用户在 Xcode 完成。**例外**：UI 测试实例统一走 `client/xHelper/scripts/uitest/build_instance.sh`（自带 build 锁串行 + 独立 DerivedData/偏好域），不要手搓 xcodebuild 命令
-- **UI 改动验收**：`client/xHelper/scripts/uitest/run_uitest.sh --ship`（从当前 worktree 自起独立后端——SQLite 测试库，不写 dev MySQL；主 `make dev` 可同时跑；后端/测试用户准备失败 exit 3 = UI 未验，不算通过）。测试实例连自起后端 + 独立测试用户，跑 12 浏览器 + 6 原生 + 4 深度 + 22 契约 + 5 面板 + 3 条真实旅程 = 52 条；需求收尾用 `--regress` 再加 8 条 API 工具旅程 + 1 条清单完整性 = 61 条。报告在 `.opencode/html/uitest-p0b/<时间戳>/report.html`，细节见 `client/xHelper/scripts/uitest/README.md`
+- **UI 改动验收**：`client/xHelper/scripts/uitest/run_uitest.sh --ship`（从当前 worktree 自起独立后端——SQLite 测试库，不写 dev MySQL；主 `make dev` 可同时跑；后端/测试用户准备失败 exit 3 = UI 未验，不算通过）。测试实例连自起后端 + 独立测试用户，跑 12 浏览器 + 6 原生 + 4 深度 + 22 契约 + 5 面板 + 4 条真实旅程 = 53 条；需求收尾用 `--regress` 再加 8 条 API 工具旅程 + 1 条清单完整性 = 62 条。报告在 `.opencode/html/uitest-p0b/<时间戳>/report.html`，细节见 `client/xHelper/scripts/uitest/README.md`
 - 可用 `xcrun swiftc -typecheck` 自检，一个目标一批，**必须带项目真实设置**（`-default-isolation MainActor`、macOS 26.3 / iOS 26.0），漏了会假绿：
   ```bash
   cd client/xHelper/xHelper/Shared

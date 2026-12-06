@@ -17,7 +17,8 @@ client/xHelper/scripts/uitest/run_uitest.sh --dev-server  # 只跑 UI/旅程（�
   主 worktree 的 `make dev` 可以同时跑，互不影响。端口优先 8080–8089 的空闲段，全占才用
   内核端口；启动后核对监听 PID 是自己（抢不到就 exit 3，不静默验别人的后端）。后端日志在
   报告目录的 `dev-server.log`，pid 在 `dev-server.pid`（跑完自动停）。自起同时拉一个本地
-  假方舟（`fake_ark.py`，端口写 `fake-ark.port`、日志 `fake-ark.log`），生图旅程用。
+  假方舟（`fake_ark.py`，端口写 `fake-ark.port`、日志 `fake-ark.log`、请求形状写
+  `fake-ark.requests.jsonl`），生图/图生图旅程用。
 - 启动用 `server/.env`：当前 worktree 优先；没有就只读借用主 worktree 的（`git worktree list`
   第一项）。两处都没有 → exit 3。
 - `--dev-server` 优先复用**本 worktree** 的 :8080（按监听进程 cwd 判断），否则也自起
@@ -36,9 +37,12 @@ client/xHelper/scripts/uitest/run_uitest.sh --dev-server  # 只跑 UI/旅程（�
   - `journey_01`：输入框 → 发送键 → 真实 SSE/LLM → 气泡出现回复 → API 里消息已落库。
   - `journey_02`：聊天触发 `document` 工具 → 文档写入测试库 → 右栏「文档」列表出现卡片 →
     点开阅读器 tab → 正文文本出现在 AX 树。
-  - `journey_03`：聊天触发 `image_gen` 工具 → 本地假方舟返回 PNG → Swift 卡片渲染 →
+  - `journey_03`：聊天触发 `image_gen.generate_image` → 本地假方舟返回 PNG → Swift 卡片渲染 →
     消息 `image_cards` 落库 → 私有原图带 token 200、裸链 401。只在自起后端时跑
     （`--ship` 或 `--dev-server` 自起；复用 `make dev` 会打真实 Ark，自动 skip）。
+  - `journey_04`：同一轮先生成、再用 `image_gen.edit_image` 改刚生成的图 →
+    两张卡与落库、`tool_calls_json` 带参考图 id、假方舟请求日志里第二次请求带 `image`。
+    同样只在自起后端时跑。
 - 失败现场：pytest 钩子自动落 `artifacts/<用例>/`（窗口截图、AX 树、bridge 状态/日志、
   测试实例日志、后端日志、测试用户名）。报告 `report.html` 里有验收门表和失败现场。
 - `--keep -- -k journey_01` 可单跑一条并留着实例手工点；其他 pytest 参数同理放 `--` 后面。
@@ -107,8 +111,8 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 `tests/test_native_ui.py` 共 6 条；`tests/test_deep_probe.py` 另加 4 条深度探针。
 `tests/test_contracts.py` 22 条契约（鉴权/字段/AX）；`tests/test_surfaces.py` 5 条面板薄片。
 `run_uitest.sh` 默认一起跑（12 浏览器 + 6 原生 + 4 深度 + 22 契约 + 5 面板 = 49 条）；
-再加 3 条真实旅程（仅 `--ship`/`--dev-server` 执行，本地隔离模式 skip，共 52 条，约 2–3 分钟）。
-`--regress` 再加 8 条 API 工具旅程 + 1 条用例清单完整性 = 61 条，约 10–15 分钟。
+再加 4 条真实旅程（仅 `--ship`/`--dev-server` 执行，本地隔离模式 skip，共 53 条，约 2–3 分钟）。
+`--regress` 再加 8 条 API 工具旅程 + 1 条用例清单完整性 = 62 条，约 10–15 分钟。
 
 | 用例 | 验证 |
 |---|---|

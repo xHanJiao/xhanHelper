@@ -25,9 +25,10 @@ func TestImageCardsFromResults(t *testing.T) {
 	b := model.ImageCard{ID: "b", Ratio: "1:1", Resolution: "2K"}
 	results := []toolExecResult{
 		{result: imageGenResult(t, a), tc: tool.ToolCall{Tool: "image_gen", Function: "generate_image"}},
-		{result: imageGenResult(t, b), tc: tool.ToolCall{Tool: "image_gen", Function: "generate_image"}},
-		// 非生图工具、失败结果、空 id：都不该收集
+		{result: imageGenResult(t, b), tc: tool.ToolCall{Tool: "image_gen", Function: "edit_image"}},
+		// 非生图工具、其它函数、失败结果、空 id：都不该收集
 		{result: imageGenResult(t, model.ImageCard{ID: "c"}), tc: tool.ToolCall{Tool: "html", Function: "create"}},
+		{result: imageGenResult(t, model.ImageCard{ID: "d"}), tc: tool.ToolCall{Tool: "image_gen", Function: "other"}},
 		{result: &tool.Result{Success: false, Error: "x"}, tc: tool.ToolCall{Tool: "image_gen", Function: "generate_image"}},
 		{result: imageGenResult(t, model.ImageCard{ID: ""}), tc: tool.ToolCall{Tool: "image_gen", Function: "generate_image"}},
 	}

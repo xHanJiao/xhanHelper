@@ -22,15 +22,16 @@ DEFAULT_SIZE = (1152, 864)
 MAX_SIDE = 2816
 IMAGES: dict[str, bytes] = {}
 LOCK = threading.Lock()
+SEQ = 0
 
 
 def chunk(tag: bytes, data: bytes) -> bytes:
     return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
 
 
-def make_png(width: int, height: int) -> bytes:
+def make_png(width: int, height: int, color: tuple[int, int, int] = (0x2F, 0x7D, 0x63)) -> bytes:
     """纯色 PNG；宽高与请求一致，卡片副标题能读到真实尺寸。"""
-    row = b"\x00" + bytes((0x2F, 0x7D, 0x63)) * width  # appAccent 绿
+    row = b"\x00" + bytes(color) * width
     return (
         b"\x89PNG\r\n\x1a\n"
         + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
@@ -49,6 +50,13 @@ def parse_size(raw: object) -> tuple[int, int]:
         except ValueError:
             pass
     return DEFAULT_SIZE
+
+
+def request_summary(payload: dict) -> dict:
+    """只记请求形状，不落 prompt / base64 参考图内容。"""
+    image = payload.get("image")
+    count = len(image) if isinstance(image, list) else (1 if image else 0)
+    return {"size": payload.get("size"), "has_image": count > 0, "image_count": count}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -75,10 +83,21 @@ class Handler(BaseHTTPRequestHandler):
         except json.JSONDecodeError:
             self._json(400, {"error": {"message": "bad json"}})
             return
+        summary = request_summary(payload)
+        log_path = getattr(self.server, "log_path", None)
+        if log_path:
+            with LOCK:
+                with log_path.open("a", encoding="utf-8") as log:
+                    log.write(json.dumps(summary, ensure_ascii=False) + "\n")
         width, height = parse_size(payload.get("size"))
         key = uuid.uuid4().hex
         with LOCK:
-            IMAGES[key] = make_png(width, height)
+            # 每次请求换色：同用户 SHA 去重会把两张逐字节相同的假图合成一个 asset，
+            # 生成→编辑的回归就只剩一张卡。真实模型输出本来也不会逐字节相同。
+            global SEQ
+            SEQ += 1
+            color = ((0x2F + SEQ * 53) % 256, (0x7D + SEQ * 29) % 256, (0x63 + SEQ * 17) % 256)
+            IMAGES[key] = make_png(width, height, color)
         port = self.server.server_address[1]
         self._json(200, {"data": [{"url": f"http://127.0.0.1:{port}/img/{key}.png"}]})
 
@@ -108,6 +127,7 @@ class Handler(BaseHTTPRequestHandler):
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--port-file", help="启动后把监听端口写进该文件")
+    parser.add_argument("--log-file", help="把每次请求的形状追加写入该文件（不含 prompt/base64）")
     parser.add_argument("--selftest", action="store_true")
     args = parser.parse_args()
 
@@ -117,11 +137,24 @@ def main() -> int:
         assert (width, height) == DEFAULT_SIZE, (width, height)
         assert parse_size("2816x1584") == (2816, 1584)
         assert parse_size("bad") == DEFAULT_SIZE
+        assert request_summary({"size": "1K", "image": ["data:image/png;base64,AAA"]}) == {
+            "size": "1K", "has_image": True, "image_count": 1,
+        }
+        assert request_summary({"size": "1152x864"}) == {
+            "size": "1152x864", "has_image": False, "image_count": 0,
+        }
+        assert request_summary({"image": "data:image/png;base64,AAA"})["image_count"] == 1
+        assert make_png(4, 4, (1, 2, 3)) != make_png(4, 4, (4, 5, 6))
         print("fake_ark selftest ok")
         return 0
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     port = server.server_address[1]
+    if args.log_file:
+        log_path = Path(args.log_file)
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_path.touch()
+        server.log_path = log_path
     if args.port_file:
         path = Path(args.port_file)
         path.parent.mkdir(parents=True, exist_ok=True)

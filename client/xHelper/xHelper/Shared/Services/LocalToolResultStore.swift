@@ -87,13 +87,6 @@ actor LocalToolResultStore {
         try persist(convID: conversationId, entries: entries)
     }
 
-    func clearAll() throws {
-        cache.removeAll()
-        try FileManager.default.removeItem(at: baseURL)
-        try FileManager.default.createDirectory(at: baseURL, withIntermediateDirectories: true)
-    }
-
-    /// 删除某会话的本地产物（内存 + 磁盘）。用于清理历史遗留的空会话键文件等。
     func removeConversation(_ convID: String) throws {
         cache[convID] = nil
         let url = fileURL(for: convID)

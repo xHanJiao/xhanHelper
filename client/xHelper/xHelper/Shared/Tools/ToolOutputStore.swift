@@ -112,7 +112,12 @@ nonisolated final class ToolOutputStore: @unchecked Sendable {
     func clearAll() {
         lock.lock()
         defer { lock.unlock() }
-        try? FileManager.default.removeItem(at: baseURL)
+        guard FileManager.default.fileExists(atPath: baseURL.path) else { return }
+        do {
+            try FileManager.default.removeItem(at: baseURL)
+        } catch {
+            log.error("clearAll failed: \(error.localizedDescription, privacy: .public)")
+        }
     }
 
     /// 启动 + 每小时 housekeeping（首次调用去重）。

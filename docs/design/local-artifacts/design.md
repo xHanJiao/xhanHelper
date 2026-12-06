@@ -158,7 +158,7 @@ case .chart(let cd):   ChartBubble(chartData: cd)
 case .docRefs(let refs): DocumentRefCard（仅 macOS，iOS 无右栏文档面板）
 ```
 
-`DocumentRefCard`（2026-12-06 起按 `docs/design/chat-card-split/design.md` 定稿）：**整卡可点**（`Button` 包住内容，`buttonStyle(.plain)`），左右分栏——左栏用右侧栏首页的 `sidebar_document` 插画（116 宽，淡染带在接缝前渐隐，无分隔线），右栏**标题 14 semibold（最多 2 行）+ 摘要 11.5 muted（最多 3 行）**，间距 6，右缘 chevron。单张 360×180、r22；进卡片条时 240×120、左栏 80、r16。左栏插画是「这是什么」的唯一视觉锚点，不用 SF Symbol、不铺实际内容。
+`DocumentRefCard`（2026-12-06 起按 `docs/design/chat-card-split/design.md` 定稿）：**整卡可点**（`Button` 包住内容，`buttonStyle(.plain)`），左右分栏——左栏用右侧栏首页的 `sidebar_document` 插画（116 宽，淡染带在接缝前渐隐，无分隔线），右栏**标题 14 semibold（最多 2 行）+ 摘要 11.5 muted（最多 3 行）**，间距 6，右缘 chevron。单张 360×180、r22；进卡片条时 240×96、左栏 80、r16。左栏插画是「这是什么」的唯一视觉锚点，不用 SF Symbol、不铺实际内容。
 
 **多张卡片类产物进横向卡片条**（2026-10-16 起；2026-10-29 起改为**按轮次**归组，见文末「后续变更」）：同一轮的卡片类产物（文档卡 + HTML 产物卡）由 `MessageListView.displayRows` 并成一行（槽落在这轮末尾），交给 `ArtifactCardStrip` 排布——收起态按宽度自适应露完整卡（**至少露一张**）+ 尾部窄「＋N」格，点它展开成横向可滑的一排（**没有「收起」控件**，展开后一段时间自动收起）；**单张仍走上面这条原路**。`LocalArtifact.isCardArtifact` 区分卡片类（`.docRefs`）与非卡片类（`.chart` 全宽图表，不进条子）。
 
@@ -196,7 +196,7 @@ loadConversation   → messages 全量替换
 | `LocalArtifactTests` | chart/docRefs 编解码往返；空 docRefs；Unicode/emoji/换行；坏 payload → nil；类型不符 → nil |
 | `DocumentArtifactTests` | 只认 create/update（get/query/list/delete → nil）；create 无 tags = `[]`；update 无 tags = `nil`、空串 = `[]`；update **data 优先于 args**（title/tags/preview）、data 有 title 而 args 无、data 回填空 tags = `[]`；`new_text` 不作 preview；title 来源；缺 id/空 id → nil；parseTags 半/全角 + 去重 + 去空；preview 折叠 + 安全上限截断补 `...` + 空 → nil |
 | `DocumentRefMergeTests` | `make` 兜底 title「文档」/tags `[]`；`merged` nil 保留、非 nil 覆盖；`create[a,b,c]→update[a]`= `[a]`；update 无 tags 保留；update `tags=""` 清空；片段更新不冲掉旧摘要 |
-| `LocalToolResultStoreTests` | upsert→allEntries 往返；锚点往返 + `reattachAnchor` 只改匹配项；旧 JSON 无锚点键仍能解码；读取不被服务端时钟上界过滤；多会话文件隔离；同 id 覆盖不重复；换新实例仍从盘读回；clearAll 清盘与内存 |
+| `LocalToolResultStoreTests` | upsert→allEntries 往返；锚点往返 + `reattachAnchor` 只改匹配项；旧 JSON 无锚点键仍能解码；读取不被服务端时钟上界过滤；多会话文件隔离；同 id 覆盖不重复；换新实例仍从盘读回 |
 | `LocalArtifactMergeTests` | local 移到最近 assistant **之前**；tie 排在 assistant 前/后都稳定；多条 local 注入同一 assistant 前且保序；距下一轮更近则归下一轮；不被下一轮抢走；等距取靠前者；无 assistant 保持；空/单元素 noop |
 
 ## 七、涉及文件
@@ -283,3 +283,4 @@ loadConversation   → messages 全量替换
   - **分享选择模式仍逐条**（不进槽）：那个态要求每张卡都能各自选中。**iOS 仍逐条**（无右栏、无文档卡）。
   - 影响文件：`Views/MessageListView.swift` · `Views/HTMLArtifactCard.swift`。
 - **2026-12-06 · 文档卡统一成左右分栏**：`DocumentRefCard` 不再用纯文字卡，改为与灵阅/图片卡共用 `ChatRefCard` 分栏外壳——左栏用右侧栏首页的 `sidebar_document` 插画（单张 116 / 条内 80），淡染带在接缝前渐隐、无分隔线；右栏标题 14/13 semibold（最多 2 行）+ 摘要 11.5/11（单张 3 行、条内 2 行）+ 右缘 chevron。单张 360×180 / r22，条内 240×120 / r16。方案与 mockup 见 `docs/design/chat-card-split/`。影响 `Shared/Views/ChatRefCard.swift`（新增）、`DocumentRefCard.swift`、`ArtifactCardStrip.swift`、`scripts/snapshot-cardstrip.{swift,sh}`、本文件。
+- **2026-12-06 · 设置页「清除本地缓存」不再清卡片历史**：原实现会调 `LocalToolResultStore.clearAll()` 把图表卡/文档卡的落盘记录一起删掉——那是会话历史不是缓存，已移除；改为清 `ArtifactHTMLCache`（灵阅正文）+ `ToolOutputStore`（工具临时文件）。影响 `xHelperMac/App.swift`、`Services/ArtifactHTMLCache.swift`、`Tools/ToolOutputStore.swift`。

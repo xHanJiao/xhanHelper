@@ -68,6 +68,16 @@ final class ArtifactHTMLCache {
         }
     }
 
+    /// 手动清空整个缓存目录（设置页「清除本地缓存」用）；下次打开灵阅重新下载。
+    func clearAll() {
+        guard FileManager.default.fileExists(atPath: dir.path) else { return }
+        do {
+            try FileManager.default.removeItem(at: dir)
+        } catch {
+            log("ArtifactHTMLCache.clearAll: \(error)")
+        }
+    }
+
     /// 产物删除 / 404 时清掉，别让已删的页面还能从缓存里被翻出来。
     func remove(ids: [String]) {
         for id in ids {

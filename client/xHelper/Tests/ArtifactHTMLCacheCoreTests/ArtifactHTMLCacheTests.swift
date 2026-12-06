@@ -62,6 +62,20 @@ final class ArtifactHTMLCacheTests: XCTestCase {
         XCTAssertGreaterThan(mtime ?? .distantPast, Date(timeIntervalSince1970: 1))
     }
 
+    func testClearAllRemovesCacheAndStaysUsable() throws {
+        let cache = ArtifactHTMLCache(dir: dir)
+        try cache.store(id: "a1", html: "<html>一</html>", etag: "\"v1\"")
+
+        cache.clearAll()
+        XCTAssertNil(cache.load(id: "a1"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.path))
+
+        cache.clearAll() // 目录不存在时幂等
+
+        try cache.store(id: "a2", html: "<html>二</html>", etag: nil)
+        XCTAssertEqual(cache.load(id: "a2")?.html, "<html>二</html>")
+    }
+
     func testRejectsUnsafeID() throws {
         let cache = ArtifactHTMLCache(dir: dir)
 

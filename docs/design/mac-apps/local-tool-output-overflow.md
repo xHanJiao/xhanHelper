@@ -87,7 +87,7 @@ file_explore 子 agent 调 fs__read 大文件
 清理：
   启动 + 每小时 housekeeping → 删 mtime > 7 天的文件
   总容量 > 200MB → 按 mtime 最旧 LRU 删
-  设置页「清除本地缓存」→ 删整个 tool_output/
+  设置页「清除本地缓存」→ 删整个 tool_output/（同一次还清灵阅正文缓存）
 ```
 
 ## 五、详细改动
@@ -265,3 +265,7 @@ actor ToolOutputStore {
 1. A 批（服务端提示词，最小改动）✅
 2. C'（客户端 `ToolOutputStore` + fs 接入 + 授权 + 清理）✅
 3. D（服务端单测绿 / 客户端 `swift test` 绿 / FS 真机待用户在 Xcode 验证）
+
+## 后续变更
+
+- 2026-12-06 · 「清除本地缓存」改为清真缓存：清 `ArtifactHTMLCache`（灵阅正文，prod ~125MB）+ `tool_output/`，**不再清 `LocalToolResultStore`**（聊天图表/文档卡是会话历史，不是缓存）。确认文案同步改为「已下载的灵阅页面与工具临时文件」。影响 `xHelperMac/App.swift`、`xHelper/Shared/Services/ArtifactHTMLCache.swift`、`xHelper/Shared/Tools/ToolOutputStore.swift`。

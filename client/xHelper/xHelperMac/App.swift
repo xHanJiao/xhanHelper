@@ -1447,17 +1447,11 @@ struct MacSettingsView: View {
             .alert("确认清除", isPresented: $showClearCacheAlert) {
                 Button("取消", role: .cancel) {}
                 Button("清除", role: .destructive) {
-                    Task {
-                        do {
-                            try await LocalToolResultStore.shared.clearAll()
-                        } catch {
-                            LogBuffer.shared.error("clearAll local tool results: \(error)")
-                        }
-                    }
+                    ArtifactHTMLCache.shared.clearAll()
                     ToolOutputStore.shared.clearAll()
                 }
             } message: {
-                Text("将清除所有本地缓存数据（图表等）及子任务中间结果文件，下次打开会话时需重新生成。")
+                Text("将清除已下载的灵阅页面与工具临时文件，下次打开会重新下载。聊天记录、图表卡和文档不受影响。")
             }
         }
         .formStyle(.grouped)

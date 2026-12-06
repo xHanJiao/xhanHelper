@@ -30,17 +30,6 @@ func (c *Counter) SuccessRate() float64 {
 	return float64(calls-atomic.LoadInt64(&c.Errors)) / float64(calls)
 }
 
-// TokenTracker — 累计 token 统计
-type TokenTracker struct {
-	PromptTokens     int64 `json:"prompt_tokens"`
-	CompletionTokens int64 `json:"completion_tokens"`
-}
-
-func (t *TokenTracker) Add(prompt, completion int) {
-	atomic.AddInt64(&t.PromptTokens, int64(prompt))
-	atomic.AddInt64(&t.CompletionTokens, int64(completion))
-}
-
 // ===== LatencyTimer =====
 
 type LatencySample struct {
@@ -137,16 +126,10 @@ type Monitor struct {
 	sampleMaxAge time.Duration
 
 	// counters
-	llmCalls   map[string]*Counter
-	llmCallsMu sync.RWMutex
-
 	toolCalls   map[string]map[string]*Counter
 	toolCallsMu sync.RWMutex
 
 	// latency
-	llmLats   map[string]*LatencyTimer
-	llmLatsMu sync.RWMutex
-
 	toolLats   map[string]map[string]*LatencyTimer
 	toolLatsMu sync.RWMutex
 
@@ -158,10 +141,6 @@ type Monitor struct {
 
 	requestLat   *LatencyTimer
 	requestLatMu sync.RWMutex // needed for lazily init
-
-	// tokens
-	llmTokens   map[string]*TokenTracker
-	llmTokensMu sync.RWMutex
 
 	// gauge
 	sseConns atomic.Int64
@@ -183,37 +162,12 @@ func NewWithAge(maxAge time.Duration) *Monitor {
 	return &Monitor{
 		startedAt:    time.Now(),
 		sampleMaxAge: maxAge,
-		llmCalls:     make(map[string]*Counter),
 		toolCalls:    make(map[string]map[string]*Counter),
-		llmLats:      make(map[string]*LatencyTimer),
 		toolLats:     make(map[string]map[string]*LatencyTimer),
 		pipelineLats: make(map[string]*LatencyTimer),
-		llmTokens:    make(map[string]*TokenTracker),
 		snapshots:    make(map[string]SnapshotFunc),
 		panicCounts:  make(map[string]*Counter),
 	}
-}
-
-// ===== LLM Counter =====
-
-func (m *Monitor) IncLLMCall(caller string, err bool) {
-	m.llmCallsMu.RLock()
-	c, ok := m.llmCalls[caller]
-	m.llmCallsMu.RUnlock()
-	if ok {
-		c.Inc(err)
-		return
-	}
-	m.llmCallsMu.Lock()
-	if c, ok = m.llmCalls[caller]; ok {
-		m.llmCallsMu.Unlock()
-		c.Inc(err)
-		return
-	}
-	c = &Counter{}
-	c.Inc(err)
-	m.llmCalls[caller] = c
-	m.llmCallsMu.Unlock()
 }
 
 // ===== Tool Counter =====
@@ -274,46 +228,6 @@ func (m *Monitor) RecordPipelineStep(stepName string, elapsedMs int64) {
 	t.Record(elapsedMs)
 	m.pipelineLats[stepName] = t
 	m.pipelineLatsMu.Unlock()
-}
-
-// ===== LLM Latency + Tokens =====
-
-func (m *Monitor) RecordLLMCall(caller string, elapsedMs int64, promptTokens, completionTokens int) {
-	m.llmLatsMu.RLock()
-	t, ok := m.llmLats[caller]
-	m.llmLatsMu.RUnlock()
-	if ok {
-		t.Record(elapsedMs)
-	} else {
-		m.llmLatsMu.Lock()
-		if t, ok = m.llmLats[caller]; ok {
-			m.llmLatsMu.Unlock()
-			t.Record(elapsedMs)
-		} else {
-			t = NewLatencyTimer(m.sampleMaxAge)
-			t.Record(elapsedMs)
-			m.llmLats[caller] = t
-			m.llmLatsMu.Unlock()
-		}
-	}
-
-	m.llmTokensMu.RLock()
-	tk, ok := m.llmTokens[caller]
-	m.llmTokensMu.RUnlock()
-	if ok {
-		tk.Add(promptTokens, completionTokens)
-		return
-	}
-	m.llmTokensMu.Lock()
-	if tk, ok = m.llmTokens[caller]; ok {
-		m.llmTokensMu.Unlock()
-		tk.Add(promptTokens, completionTokens)
-		return
-	}
-	tk = &TokenTracker{}
-	tk.Add(promptTokens, completionTokens)
-	m.llmTokens[caller] = tk
-	m.llmTokensMu.Unlock()
 }
 
 // ===== Tool Latency =====
@@ -418,18 +332,6 @@ func (m *Monitor) Snapshot() map[string]interface{} {
 func (m *Monitor) countersSnapshot() map[string]interface{} {
 	c := map[string]interface{}{}
 
-	m.llmCallsMu.RLock()
-	llm := map[string]interface{}{}
-	for caller, cnt := range m.llmCalls {
-		llm[caller] = map[string]interface{}{
-			"calls":        atomic.LoadInt64(&cnt.Calls),
-			"errors":       atomic.LoadInt64(&cnt.Errors),
-			"success_rate": round(cnt.SuccessRate()),
-		}
-	}
-	m.llmCallsMu.RUnlock()
-	c["llm_calls"] = llm
-
 	m.toolCallsMu.RLock()
 	tools := map[string]interface{}{}
 	for tool, fm := range m.toolCalls {
@@ -445,17 +347,6 @@ func (m *Monitor) countersSnapshot() map[string]interface{} {
 	m.toolCallsMu.RUnlock()
 	c["tool_calls"] = tools
 	c["sse_connections"] = m.sseConns.Load()
-
-	m.llmTokensMu.RLock()
-	tokens := map[string]interface{}{}
-	for caller, tk := range m.llmTokens {
-		tokens[caller] = map[string]interface{}{
-			"prompt_tokens":     atomic.LoadInt64(&tk.PromptTokens),
-			"completion_tokens": atomic.LoadInt64(&tk.CompletionTokens),
-		}
-	}
-	m.llmTokensMu.RUnlock()
-	c["llm_tokens"] = tokens
 
 	m.panicCountsMu.RLock()
 	panics := map[string]interface{}{}
@@ -473,14 +364,6 @@ func (m *Monitor) countersSnapshot() map[string]interface{} {
 
 func (m *Monitor) latencySnapshot() map[string]interface{} {
 	l := map[string]interface{}{}
-
-	m.llmLatsMu.RLock()
-	llm := map[string]interface{}{}
-	for caller, t := range m.llmLats {
-		llm[caller] = t.Stats()
-	}
-	m.llmLatsMu.RUnlock()
-	l["llm"] = llm
 
 	m.pipelineLatsMu.RLock()
 	pipe := map[string]interface{}{}
@@ -547,14 +430,10 @@ func roundMB(bytes uint64) float64 {
 
 var global = New()
 
-func IncLLMCall(caller string, err bool)              { global.IncLLMCall(caller, err) }
 func IncToolCall(tool, function string, err bool)     { global.IncToolCall(tool, function, err) }
 func IncSSE()                                         { global.IncSSE() }
 func DecSSE()                                         { global.DecSSE() }
 func RecordPipelineStep(step string, elapsedMs int64) { global.RecordPipelineStep(step, elapsedMs) }
-func RecordLLMCall(caller string, elapsedMs int64, pt, ct int) {
-	global.RecordLLMCall(caller, elapsedMs, pt, ct)
-}
 func IncToolCallWithLatency(tool, fn string, err bool, ms int64) {
 	global.IncToolCallWithLatency(tool, fn, err, ms)
 }

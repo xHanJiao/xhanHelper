@@ -87,6 +87,7 @@ func main() {
 		log.Fatalf("[local] %v", err)
 	}
 	costRecorder := llmcost.NewDBRecorder(repos.LlmCost)
+	monitor.Register("llm_cost_queue", func() any { return costRecorder.Stats() })
 
 	llmClients := app.InitLLM(cfg, llm.NewClient, llm.NewStrongClient, costRecorder)
 	llmClients.Flash = llmcost.WrapIOAudit(llmClients.Flash, repos.LLMCallIO)

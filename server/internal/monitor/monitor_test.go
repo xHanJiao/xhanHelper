@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-func TestCounterAndTokenTracker(t *testing.T) {
+func TestCounter(t *testing.T) {
 	var c Counter
 	if c.SuccessRate() != 0 {
 		t.Fatalf("empty counter success rate = %v", c.SuccessRate())
@@ -15,13 +15,6 @@ func TestCounterAndTokenTracker(t *testing.T) {
 	c.Inc(true)
 	if c.Calls != 2 || c.Errors != 1 || c.SuccessRate() != 0.5 {
 		t.Fatalf("counter = %+v rate=%v", c, c.SuccessRate())
-	}
-
-	var tk TokenTracker
-	tk.Add(10, 5)
-	tk.Add(2, 3)
-	if tk.PromptTokens != 12 || tk.CompletionTokens != 8 {
-		t.Fatalf("token tracker = %+v", tk)
 	}
 }
 
@@ -56,9 +49,6 @@ func TestLatencyTimer(t *testing.T) {
 
 func TestMonitorCountersAndLatency(t *testing.T) {
 	m := NewWithAge(time.Hour)
-	m.IncLLMCall("orch", false)
-	m.IncLLMCall("orch", true)
-	m.IncLLMCall("orch", false)
 	m.IncToolCall("search", "query", false)
 	m.IncToolCall("search", "query", true)
 	m.IncToolCall("search", "list", false)
@@ -67,8 +57,6 @@ func TestMonitorCountersAndLatency(t *testing.T) {
 	m.DecSSE()
 	m.RecordPipelineStep("short", 10)
 	m.RecordPipelineStep("short", 20)
-	m.RecordLLMCall("orch", 100, 10, 5)
-	m.RecordLLMCall("orch", 200, 1, 2)
 	m.IncToolCallWithLatency("search", "query", false, 12)
 	m.IncToolCallWithLatency("search", "query", true, 13)
 	m.RecordEmbedding(5)
@@ -82,10 +70,6 @@ func TestMonitorCountersAndLatency(t *testing.T) {
 		t.Fatalf("snapshot missing basics: %+v", snap)
 	}
 	counters := snap["counters"].(map[string]interface{})
-	llm := counters["llm_calls"].(map[string]interface{})["orch"].(map[string]interface{})
-	if llm["calls"] != int64(3) || llm["errors"] != int64(1) || llm["success_rate"] != 0.666 {
-		t.Fatalf("llm counter = %+v", llm)
-	}
 	tools := counters["tool_calls"].(map[string]interface{})["search"].(map[string]interface{})
 	if tools["query"].(map[string]interface{})["calls"] != int64(4) {
 		t.Fatalf("tool counter = %+v", tools)
@@ -93,19 +77,12 @@ func TestMonitorCountersAndLatency(t *testing.T) {
 	if counters["sse_connections"] != int64(1) {
 		t.Fatalf("sse gauge = %v", counters["sse_connections"])
 	}
-	tokens := counters["llm_tokens"].(map[string]interface{})["orch"].(map[string]interface{})
-	if tokens["prompt_tokens"] != int64(11) || tokens["completion_tokens"] != int64(7) {
-		t.Fatalf("tokens = %+v", tokens)
-	}
 	panics := counters["panic_counts"].(map[string]interface{})["worker"].(map[string]interface{})
 	if panics["calls"] != int64(1) {
 		t.Fatalf("panic count = %+v", panics)
 	}
 
 	lat := snap["latency"].(map[string]interface{})
-	if lat["llm"].(map[string]interface{})["orch"].(map[string]interface{})["count"] != 2 {
-		t.Fatalf("llm latency = %+v", lat["llm"])
-	}
 	if lat["pipeline"].(map[string]interface{})["short"].(map[string]interface{})["count"] != 2 {
 		t.Fatalf("pipeline latency = %+v", lat["pipeline"])
 	}
@@ -128,17 +105,15 @@ func TestMonitorConcurrentCounters(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			for j := 0; j < 100; j++ {
-				m.IncLLMCall("c", i%2 == 0)
 				m.IncToolCall("t", "f", false)
-				m.RecordLLMCall("c", int64(j), 1, 1)
 			}
 		}(i)
 	}
 	wg.Wait()
 	snap := m.Snapshot()
-	llm := snap["counters"].(map[string]interface{})["llm_calls"].(map[string]interface{})["c"].(map[string]interface{})
-	if llm["calls"] != int64(1000) {
-		t.Fatalf("concurrent calls = %v", llm["calls"])
+	tools := snap["counters"].(map[string]interface{})["tool_calls"].(map[string]interface{})["t"].(map[string]interface{})
+	if tools["f"].(map[string]interface{})["calls"] != int64(1000) {
+		t.Fatalf("concurrent calls = %v", tools["f"])
 	}
 }
 
@@ -155,12 +130,10 @@ func TestMonitorDefaultsAndHelpers(t *testing.T) {
 	if Global() == nil {
 		t.Fatal("global monitor nil")
 	}
-	IncLLMCall("g", false)
 	IncToolCall("g", "f", false)
 	IncSSE()
 	DecSSE()
 	RecordPipelineStep("g", 1)
-	RecordLLMCall("g", 1, 1, 1)
 	IncToolCallWithLatency("g", "f", false, 1)
 	RecordEmbedding(1)
 	RecordRequestLatency(1)

@@ -33,13 +33,17 @@ func seedCostRows(t *testing.T, db *gorm.DB) {
 	t.Helper()
 	rows := []model.LlmCostDetail{
 		{Date: "2026-08-10", UserID: "u1", Category: "main_chat", SubCategory: "re_act_loop", Model: "flash",
-			PromptTokens: 100, PromptCacheHitTokens: 60, PromptCacheMissTokens: 40, CompletionTokens: 20, TotalTokens: 120},
+			PromptTokens: 100, PromptCacheHitTokens: 60, PromptCacheMissTokens: 40, CompletionTokens: 20, TotalTokens: 120,
+			LatencyMs: 100, Status: "ok"},
 		{Date: "2026-08-10", UserID: "u1", Category: "post_chat", SubCategory: "summary", Model: "flash",
-			PromptTokens: 200, PromptCacheHitTokens: 0, PromptCacheMissTokens: 200, CompletionTokens: 30, TotalTokens: 230},
+			PromptTokens: 200, PromptCacheHitTokens: 0, PromptCacheMissTokens: 200, CompletionTokens: 30, TotalTokens: 230,
+			LatencyMs: 200, Status: "error"},
 		{Date: "2026-08-11", UserID: "u2", Category: "main_chat", SubCategory: "re_act_loop", Model: "pro",
-			PromptTokens: 300, PromptCacheHitTokens: 150, PromptCacheMissTokens: 150, CompletionTokens: 40, TotalTokens: 340},
+			PromptTokens: 300, PromptCacheHitTokens: 150, PromptCacheMissTokens: 150, CompletionTokens: 40, TotalTokens: 340,
+			LatencyMs: 0, Status: "ok"},
 		{Date: "2026-08-11", UserID: "u2", Category: "reflection", SubCategory: "mission_run", Model: "flash",
-			PromptTokens: 400, PromptCacheHitTokens: 400, PromptCacheMissTokens: 0, CompletionTokens: 50, TotalTokens: 450},
+			PromptTokens: 400, PromptCacheHitTokens: 400, PromptCacheMissTokens: 0, CompletionTokens: 50, TotalTokens: 450,
+			LatencyMs: 50, Status: "ok"},
 	}
 	for _, r := range rows {
 		if err := db.Create(&r).Error; err != nil {
@@ -109,6 +113,13 @@ func TestQuery_GroupByDate_CacheSplit(t *testing.T) {
 	// hit_rate = 610 / (610+390) = 0.61
 	if res.Total.CacheHitRate < 0.609 || res.Total.CacheHitRate > 0.611 {
 		t.Errorf("cache hit rate mismatch: %f", res.Total.CacheHitRate)
+	}
+	// 平均耗时忽略 0：100 + 200 + 50 = 350 / 3
+	if res.Total.AvgLatencyMs < 116.6 || res.Total.AvgLatencyMs > 116.7 {
+		t.Errorf("avg latency mismatch: %f", res.Total.AvgLatencyMs)
+	}
+	if res.Total.ErrorCount != 1 || res.Total.ErrorRate < 0.249 || res.Total.ErrorRate > 0.251 {
+		t.Errorf("error stats mismatch: %+v", res.Total)
 	}
 
 	// 分组（按 total_tokens DESC：08-11=790 > 08-10=350）
@@ -270,15 +281,17 @@ func TestExpenseQuery_PriceSegments(t *testing.T) {
 	}
 	// 百万级 token，让 元/1M 单价折算后数字干净。时间为北京时间时刻。
 	rows := []model.LlmCostDetail{
-		{Date: "2026-08-10", UserID: "u1", Category: "main_chat", Model: "flash",
+		{Date: "2026-08-10", UserID: "u1", Category: "main_chat", SubCategory: "re_act_loop", Model: "flash",
 			CreatedAt:            time.Date(2026, 8, 10, 10, 0, 0, 0, config.BJ), // 峰段内
 			PromptCacheHitTokens: 1_000_000, PromptCacheMissTokens: 500_000, CompletionTokens: 250_000},
-		{Date: "2026-08-11", UserID: "u2", Category: "reflection", Model: "flash",
+		{Date: "2026-08-11", UserID: "u2", Category: "reflection", SubCategory: "mission_run", Model: "flash",
 			CreatedAt:            time.Date(2026, 8, 11, 2, 0, 0, 0, config.BJ), // 峰段外
 			PromptCacheHitTokens: 800_000, PromptCacheMissTokens: 0, CompletionTokens: 100_000},
-		{Date: "2026-08-11", UserID: "u2", Category: "main_chat", Model: "pro",
+		{Date: "2026-08-11", UserID: "u2", Category: "main_chat", SubCategory: "sub_agent_run", Model: "pro",
 			CreatedAt:            time.Date(2026, 8, 11, 10, 0, 0, 0, config.BJ), // 峰段内
 			PromptCacheHitTokens: 300_000, PromptCacheMissTokens: 200_000, CompletionTokens: 50_000},
+		{Date: "2026-08-11", UserID: "u2", Category: "main_chat", SubCategory: "annotation_reply", Model: "flash",
+			CreatedAt: time.Date(2026, 8, 11, 10, 30, 0, 0, config.BJ), Status: "error"}, // 零 token 失败行不参与花销
 	}
 	for _, r := range rows {
 		if err := db.Create(&r).Error; err != nil {
@@ -331,6 +344,14 @@ func TestExpenseQuery_PriceSegments(t *testing.T) {
 	}
 	if res.Categories[0].Key != "main_chat" || absFloat(res.Categories[0].Cost-2.92) > 1e-9 {
 		t.Errorf("top category mismatch: %+v", res.Categories[0])
+	}
+
+	// 子类聚合：re_act_loop 2.75 > mission_run 0.55 > sub_agent_run 0.17
+	if len(res.SubCategories) != 3 {
+		t.Fatalf("expected 3 sub categories, got %d: %+v", len(res.SubCategories), res.SubCategories)
+	}
+	if res.SubCategories[0].Key != "re_act_loop" || absFloat(res.SubCategories[0].Cost-2.75) > 1e-9 {
+		t.Errorf("top sub category mismatch: %+v", res.SubCategories[0])
 	}
 
 	// 模型聚合：flash = 3.3 > pro = 0.17

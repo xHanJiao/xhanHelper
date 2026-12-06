@@ -2,6 +2,13 @@ package llmcost
 
 import "time"
 
+// 调用结果状态。旧数据没有该列时由 DB 默认值补 "ok"。
+const (
+	StatusOK     = "ok"
+	StatusError  = "error"
+	StatusCancel = "cancel"
+)
+
 // UsageRecord 代表一次 LLM 调用的完整记录。
 // 字段含义见设计文档 llm-cost-center.md。
 type UsageRecord struct {
@@ -18,6 +25,8 @@ type UsageRecord struct {
 	PromptCacheMissTokens int
 	CompletionTokens      int
 	TotalTokens           int
+	LatencyMs             int64
+	Status                string // ok | error | cancel
 	Meta                  map[string]interface{}
 }
 

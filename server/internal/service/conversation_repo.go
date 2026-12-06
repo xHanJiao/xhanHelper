@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -128,13 +129,15 @@ func (r *ConversationRepo) SetMode(ctx context.Context, convID, mode string) err
 }
 
 // CountActive 统计指定时间段内有活动的会话数
-func (r *ConversationRepo) CountActive(ctx context.Context, since time.Duration) int {
+func (r *ConversationRepo) CountActive(ctx context.Context, since time.Duration) (int, error) {
 	var count int64
 	cutoff := time.Now().Add(-since)
-	r.db.WithContext(ctx).Model(&model.Conversation{}).
+	if err := r.db.WithContext(ctx).Model(&model.Conversation{}).
 		Where("updated_at >= ? AND is_deleted = ?", cutoff, false).
-		Count(&count)
-	return int(count)
+		Count(&count).Error; err != nil {
+		return 0, fmt.Errorf("count active conversations: %w", err)
+	}
+	return int(count), nil
 }
 
 // CountTouchedSince 统计该用户在 since 之后有活动的会话数（画像重写的活跃度门槛用）。

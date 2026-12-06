@@ -311,7 +311,12 @@ func (p *snapshotProvider) VectorStore() any {
 
 func (p *snapshotProvider) ActiveConversations() any {
 	if p.convRepo == nil {
-		return 0
+		return nil
 	}
-	return p.convRepo.CountActive(context.Background(), time.Hour)
+	n, err := p.convRepo.CountActive(context.Background(), time.Hour)
+	if err != nil {
+		log.Printf("[monitor] active conversations: %v", err)
+		return nil
+	}
+	return n
 }

@@ -45,6 +45,8 @@ func TestDBRecorder_InsertsDetail(t *testing.T) {
 		PromptCacheMissTokens: 40,
 		CompletionTokens:      50,
 		TotalTokens:           150,
+		LatencyMs:             1234,
+		Status:                StatusError,
 		Meta:                  map[string]interface{}{"round": 2},
 	})
 
@@ -76,11 +78,33 @@ func TestDBRecorder_InsertsDetail(t *testing.T) {
 	if detail.CompletionTokens != 50 || detail.TotalTokens != 150 {
 		t.Errorf("tokens mismatch: %+v", detail)
 	}
+	if detail.LatencyMs != 1234 || detail.Status != StatusError {
+		t.Errorf("latency/status mismatch: %+v", detail)
+	}
 	if detail.MetaJSON != `{"round":2}` {
 		t.Errorf("meta mismatch: %s", detail.MetaJSON)
 	}
 	if detail.RefType != "" || detail.RefID != "" {
 		t.Errorf("ref should be empty: %+v", detail)
+	}
+	stats := rec.Stats()
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && stats["written"] != int64(1) {
+		time.Sleep(10 * time.Millisecond)
+		stats = rec.Stats()
+	}
+	if stats["written"] != int64(1) || stats["failed"] != int64(0) {
+		t.Errorf("stats mismatch: %+v", stats)
+	}
+}
+
+func TestDBRecorder_StatsTracksDrop(t *testing.T) {
+	rec := &DBRecorder{ch: make(chan UsageRecord, 1)}
+	rec.Record(UsageRecord{Category: "main_chat"})
+	rec.Record(UsageRecord{Category: "main_chat"}) // channel full -> dropped
+	stats := rec.Stats()
+	if stats["queued"] != 1 || stats["dropped"] != int64(1) || stats["written"] != int64(0) {
+		t.Fatalf("stats = %+v", stats)
 	}
 }
 

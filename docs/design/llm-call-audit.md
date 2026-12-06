@@ -27,12 +27,15 @@
 
 | 类别 | 子场景 | 说明 |
 |------|--------|------|
-| post_chat | memory_extract | 记忆提取（MemoryExtractor） |
+| post_chat | event_assemble | 事件拼装 |
 | | profile_extract | 画像增量提取（含延迟迁移） |
 | | profile_cold_start | 画像冷启动 ReAct（多轮） |
+| | profile_rewrite | 画像周整合 |
 | | summary | 会话摘要 |
+| | image_describe | 图片描述 |
 | admin | agent_summary | 智能体摘要生成 |
 | tool | reminder_gen | 提醒事项生成 |
+| | record_memory | 主循环记忆决策循环 |
 | （兜底） | uncategorized | 未打 Scenario 标注的调用 |
 
 **明确不覆盖**：
@@ -49,14 +52,17 @@
 | 场景 | 调用方式 | 位置 |
 |------|---------|------|
 | profile_extract / profile_cold_start | ChatSync | `profile_worker.go`、`mini_react.go` |
-| memory_extract | ChatSync | `extractor.go:125` |
+| profile_rewrite | ChatSync | `profile_consolidate.go` |
+| event_assemble | ChatSync | `event_worker.go` |
+| image_describe | ChatSync | `image_describer.go` |
 | summary | ChatSync | `summary_worker.go:140` |
 | agent_summary | ChatSync | `controller/agent.go` |
 | reminder_gen | ChatSync | `tool/reminder.go:340` |
+| record_memory | ChatSync | `record_loop.go` |
 
 全库唯一流式调用是主聊天 ReAct（`orchestrator.go:839`）——不在审计范围。**装饰器只实现 ChatSync 捕获，流式 Chat 零实现**。
 
-**实现位置**：扩 `llmcost` 装饰器（`CostTracker`）——包装链 `CostTracker → MonitoredLLMClient → 真实客户端` 是全局唯一 LLM 出口，一处插桩覆盖所有调用方，各 worker 零改动。捕获逻辑：
+**实现位置**：扩 `llmcost` 装饰器（`CostTracker`）——包装链 `CostTracker → 真实客户端` 是全局唯一 LLM 出口，一处插桩覆盖所有调用方，各 worker 零改动。捕获逻辑：
 
 ```
 ChatSync(ctx, req):
@@ -273,3 +279,4 @@ AdminView 新增 tab **"LLM 审计"**。
 ## 后续变更
 
 - 2026-12-05：`post_chat/memory_extract` 场景随 `MemoryWorker` / `MemoryExtractor` 删除；`auditWhitelist` 中的 `llmcost.SubMemoryExtract` 条目同步移除。存量审计行保留可查。
+- 2026-12-05：`post_chat/image_describe` 加入 `auditWhitelist`（图片描述是后处理黑盒，排障需要）；`main_chat/annotation_reply` 只补成本 `Scenario`，主聊天分类仍不进入 I/O 审计。

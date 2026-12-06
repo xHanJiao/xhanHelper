@@ -100,26 +100,6 @@ func (r *SearchUsageRepo) atomicIncrement(ctx context.Context, su *model.SearchU
 	return cur.UsedCount, nil
 }
 
-// Snapshot 返回当前用量快照，供监控看板使用
-func (r *SearchUsageRepo) Snapshot(ctx context.Context, provider string) map[string]interface{} {
-	var su model.SearchUsage
-	err := r.db.WithContext(ctx).Where("provider = ?", provider).First(&su).Error
-	if err != nil {
-		return map[string]interface{}{
-			"used":        0,
-			"total_quota": 0,
-			"provider":    provider,
-			"expires_at":  "",
-		}
-	}
-	return map[string]interface{}{
-		"used":        su.UsedCount,
-		"total_quota": su.TotalQuota,
-		"provider":    su.Provider,
-		"expires_at":  su.ExpiresAt.Format("2006-01-02"),
-	}
-}
-
 // newUUID 简单 UUID 生成（无需引入外部依赖）
 func newUUID() string {
 	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x",

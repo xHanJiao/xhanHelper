@@ -98,6 +98,7 @@ func TestShouldAudit(t *testing.T) {
 		{CategoryPostChat, SubSummary, true},
 		{CategoryPostChat, SubProfileColdStart, true},
 		{CategoryPostChat, SubProfileRewrite, true},
+		{CategoryPostChat, SubImageDescribe, true},
 		{CategoryAdmin, SubAgentSummary, true},
 		{CategoryTool, SubReminderGen, true},
 		{CategoryReflection, SubThemeAnalyze, false}, // 反思已有追溯，跳过

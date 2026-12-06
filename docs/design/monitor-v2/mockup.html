@@ -1,0 +1,1317 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light" data-density="comfortable">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>系统监控 · Monitor v2</title>
+<style>
+  :root {
+    --fs: 15px;
+    --bg: #F7EEDD;
+    --bg-deep: #EFE2C8;
+    --card: #FBF6EC;
+    --card-strong: #FFFDF8;
+    --text: #3B2E1F;
+    --text-2: rgba(59, 46, 31, 0.64);
+    --text-3: rgba(59, 46, 31, 0.42);
+    --line: rgba(59, 46, 31, 0.12);
+    --line-strong: rgba(59, 46, 31, 0.18);
+    --code-bg: rgba(59, 46, 31, 0.055);
+    --accent: #2F7D63;
+    --accent-soft: rgba(47, 125, 99, 0.10);
+    --accent-2: #41C9E2;
+    --warn: #B7791F;
+    --warn-soft: rgba(183, 121, 31, 0.12);
+    --danger: #C0504D;
+    --danger-soft: rgba(192, 80, 77, 0.12);
+    --neutral: #8A7A63;
+    --chart-hit: #2F7D63;
+    --chart-miss: #B7791F;
+    --chart-out: #41C9E2;
+    --chart-other: #8A7A63;
+    --chart-soft: #7FAF9E;
+    --radius: 14px;
+    --shadow: 0 1px 2px rgba(59, 46, 31, 0.04), 0 12px 32px rgba(59, 46, 31, 0.06);
+    --card-pad-x: 18px;
+    --card-pad-y: 16px;
+    --row-pad: 9px;
+  }
+  html[data-theme="dark"] {
+    --bg: #141416;
+    --bg-deep: #1C1C1E;
+    --card: #242426;
+    --card-strong: #2A2A2D;
+    --text: #FFFFFF;
+    --text-2: rgba(255, 255, 255, 0.66);
+    --text-3: rgba(255, 255, 255, 0.40);
+    --line: rgba(255, 255, 255, 0.12);
+    --line-strong: rgba(255, 255, 255, 0.18);
+    --code-bg: rgba(255, 255, 255, 0.06);
+    --accent: #92C8B4;
+    --accent-soft: rgba(146, 200, 180, 0.14);
+    --accent-2: #41C9E2;
+    --warn: #E0B25C;
+    --warn-soft: rgba(224, 178, 92, 0.12);
+    --danger: #E07A76;
+    --danger-soft: rgba(224, 122, 118, 0.12);
+    --neutral: #A99A85;
+    --chart-hit: #92C8B4;
+    --chart-miss: #E0B25C;
+    --chart-out: #41C9E2;
+    --chart-other: #A99A85;
+    --chart-soft: #B4E0CF;
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 12px 32px rgba(0, 0, 0, 0.25);
+  }
+  html[data-density="compact"] {
+    --card-pad-x: 14px;
+    --card-pad-y: 12px;
+    --row-pad: 7px;
+  }
+  * { box-sizing: border-box; }
+  html { font-size: var(--fs); background: var(--bg); }
+  body {
+    margin: 0;
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
+    font-size: 1rem;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+    background:
+      radial-gradient(900px 620px at 8% 4%, rgba(146, 200, 180, 0.30), transparent 62%),
+      radial-gradient(820px 620px at 92% 10%, rgba(255, 213, 166, 0.34), transparent 62%),
+      radial-gradient(900px 720px at 50% 112%, rgba(47, 125, 99, 0.18), transparent 60%),
+      linear-gradient(158deg, var(--bg) 0%, var(--bg-deep) 100%);
+    background-attachment: fixed;
+    min-height: 100vh;
+  }
+  html[data-theme="dark"] body {
+    background:
+      radial-gradient(900px 620px at 8% 4%, rgba(146, 200, 180, 0.08), transparent 62%),
+      radial-gradient(820px 620px at 92% 10%, rgba(224, 178, 92, 0.06), transparent 62%),
+      radial-gradient(900px 720px at 50% 112%, rgba(47, 125, 99, 0.10), transparent 60%),
+      linear-gradient(158deg, var(--bg) 0%, var(--bg-deep) 100%);
+  }
+  button { font-family: inherit; }
+  a { color: var(--accent); }
+  [hidden] { display: none !important; }
+
+  .topbar {
+    position: sticky; top: 0; z-index: 20;
+    height: 56px; padding: 0 max(20px, calc((100vw - 1200px) / 2));
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    background: color-mix(in srgb, var(--bg) 78%, transparent);
+    border-bottom: 1px solid var(--line);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+  }
+  .topbar-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .back-btn {
+    width: 28px; height: 28px; border: none; border-radius: 8px;
+    background: transparent; color: var(--text-3); cursor: pointer;
+    font-size: 1.2rem; line-height: 1; display: inline-flex; align-items: center; justify-content: center;
+  }
+  .back-btn:hover { background: var(--code-bg); color: var(--text); }
+  .page-title { font-size: 1rem; font-weight: 700; letter-spacing: -0.01em; }
+  .topbar-right { display: flex; align-items: center; gap: 8px; }
+  .live {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 0.68rem; color: var(--accent); background: var(--accent-soft);
+    border-radius: 999px; padding: 3px 9px; white-space: nowrap;
+  }
+  .live i { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+  .select {
+    display: inline-flex; align-items: center; justify-content: space-between; gap: 10px;
+    min-width: 78px; padding: 5px 9px;
+    background: var(--card); border: 1px solid var(--line); border-radius: 8px;
+    color: var(--text-2); font-size: 0.7rem; white-space: nowrap;
+  }
+  .select .chev { color: var(--text-3); font-size: 0.62rem; }
+  .icon-btn {
+    width: 29px; height: 29px; border-radius: 8px;
+    border: 1px solid var(--line); background: var(--card); color: var(--text-2);
+    display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+  }
+  .icon-btn:hover { border-color: var(--accent); color: var(--accent); }
+  .icon-btn svg { width: 14px; height: 14px; }
+  .icon-btn.spin svg { animation: spin 0.7s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .tabs {
+    position: sticky; top: 56px; z-index: 19;
+    display: flex; gap: 26px; align-items: center;
+    padding: 0 max(20px, calc((100vw - 1200px) / 2));
+    background: color-mix(in srgb, var(--card) 55%, transparent);
+    border-bottom: 1px solid var(--line);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    overflow-x: auto;
+  }
+  .tab {
+    position: relative; flex: none;
+    border: none; background: transparent; color: var(--text-3);
+    font-size: 0.78rem; padding: 12px 2px; cursor: pointer;
+  }
+  .tab:hover { color: var(--text-2); }
+  .tab.active { color: var(--accent); font-weight: 650; }
+  .tab.active::after {
+    content: ""; position: absolute; left: 0; right: 0; bottom: -1px;
+    height: 2px; border-radius: 2px; background: var(--accent);
+  }
+
+  .content { max-width: 1200px; margin: 0 auto; padding: 18px 20px 96px; }
+  .card {
+    background: var(--card); border: 1px solid var(--line);
+    border-radius: var(--radius); box-shadow: var(--shadow);
+    min-width: 0;
+  }
+  .card-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: var(--card-pad-y) var(--card-pad-x);
+    border-bottom: 1px solid var(--line);
+  }
+  .card-head.no-line { border-bottom: none; }
+  .card-title { font-size: 0.88rem; font-weight: 650; letter-spacing: -0.01em; }
+  .card-sub { font-size: 0.66rem; color: var(--text-3); font-weight: 400; }
+  .card-body { padding: var(--card-pad-y) var(--card-pad-x); }
+  .link {
+    color: var(--accent); font-size: 0.68rem; text-decoration: none;
+    background: none; border: none; cursor: pointer; padding: 0; white-space: nowrap;
+  }
+  .link:hover { text-decoration: underline; }
+  .muted { color: var(--text-3); }
+  .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .warn-text { color: var(--warn); }
+  .danger-text { color: var(--danger); }
+  .ok-text { color: var(--accent); }
+
+  /* 健康条 */
+  .health {
+    display: grid; grid-template-columns: 1.15fr repeat(6, 1fr);
+    overflow: hidden; padding: 0;
+  }
+  .health-status, .health-item { border-right: 1px solid var(--line); }
+  .health-status { display: flex; align-items: center; gap: 10px; padding: 14px var(--card-pad-x); }
+  .health-item { padding: 13px 15px; }
+  .health-status:last-child, .health-item:last-child { border-right: none; }
+  .status-dot {
+    width: 8px; height: 8px; border-radius: 50%; background: var(--accent);
+    box-shadow: 0 0 0 4px var(--accent-soft); flex: none;
+  }
+  .health-label { font-size: 0.64rem; color: var(--text-3); }
+  .health-value { font-size: 1.08rem; font-weight: 650; margin-top: 1px; font-variant-numeric: tabular-nums; }
+  .health-value.small { font-size: 0.86rem; }
+  .health-sub { font-size: 0.62rem; color: var(--text-3); margin-top: 1px; }
+  .health-item.panic .health-value { color: var(--accent); }
+
+  /* KPI */
+  .kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-top: 14px; }
+  .kpi { position: relative; padding: 15px var(--card-pad-x); overflow: hidden; }
+  .kpi-label { font-size: 0.67rem; color: var(--text-3); display: flex; align-items: center; gap: 6px; }
+  .kpi-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
+  .kpi-value {
+    font-size: 1.62rem; font-weight: 720; letter-spacing: -0.025em;
+    line-height: 1.25; margin-top: 3px; font-variant-numeric: tabular-nums;
+  }
+  .kpi-sub { font-size: 0.66rem; color: var(--text-2); margin-top: 3px; }
+  .kpi-spark { position: absolute; right: 13px; top: 14px; width: 54px; height: 24px; opacity: 0.8; }
+  .delta-down { color: var(--accent); font-weight: 650; }
+  .delta-up { color: var(--danger); font-weight: 650; }
+
+  /* 主网格 */
+  .main-grid {
+    display: grid; grid-template-columns: minmax(0, 1.8fr) minmax(300px, 1fr);
+    gap: 14px; margin-top: 14px; align-items: stretch;
+  }
+  .main-grid .card { display: flex; flex-direction: column; }
+  .main-grid .card-body { flex: 1; min-height: 0; }
+
+  /* 表格 */
+  .table-scroll { overflow-x: auto; }
+  .data-table { width: 100%; border-collapse: collapse; font-size: 0.73rem; }
+  .data-table th {
+    text-align: left; font-size: 0.62rem; color: var(--text-3); font-weight: 500;
+    padding: 8px 9px; border-bottom: 1px solid var(--line); white-space: nowrap;
+  }
+  .data-table td {
+    padding: var(--row-pad) 9px; border-bottom: 1px solid var(--line);
+    vertical-align: middle;
+  }
+  .data-table tr:last-child td { border-bottom: none; }
+  .data-table tbody tr:hover { background: color-mix(in srgb, var(--accent) 4%, transparent); }
+  .data-table .num { text-align: right; }
+  .scenario-table th:nth-child(1) { width: 33%; }
+  .scenario-table th:nth-child(2) { width: 10%; }
+  .scenario-table th:nth-child(3) { width: 13%; }
+  .scenario-table th:nth-child(4) { width: 12%; }
+  .scenario-table th:nth-child(5) { width: 20%; }
+  .scenario-table th:nth-child(6) { width: 12%; }
+  .scenario-name { font-weight: 600; }
+  .scenario-cat {
+    display: inline-block; margin-left: 6px; font-size: 0.56rem; color: var(--text-3);
+    background: var(--code-bg); border-radius: 999px; padding: 1px 6px;
+    vertical-align: 1px; white-space: nowrap;
+  }
+  .lat-cell { display: flex; align-items: center; gap: 7px; justify-content: flex-end; white-space: nowrap; }
+  .lat-bar { width: 52px; height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; flex: none; }
+  .lat-bar i { display: block; height: 100%; border-radius: 2px; background: var(--accent); }
+  .lat-bar.slow i { background: var(--warn); }
+  .err { color: var(--danger); font-weight: 650; }
+  .foot-note { font-size: 0.61rem; color: var(--text-3); margin-top: 10px; }
+
+  /* 后台任务 */
+  .chip {
+    display: inline-flex; align-items: center; gap: 4px; white-space: nowrap;
+    font-size: 0.6rem; color: var(--text-2); background: var(--code-bg);
+    border: 1px solid transparent; border-radius: 999px; padding: 2px 8px;
+  }
+  .chip.warn { color: var(--warn); background: var(--warn-soft); }
+  .chip.ok { color: var(--accent); background: var(--accent-soft); }
+  .task-queue { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+  .task-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px; }
+  .task-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 7px 0; border-bottom: 1px dashed var(--line); font-size: 0.7rem;
+  }
+  .task-item:nth-last-child(-n+2) { border-bottom: none; }
+  .task-name { color: var(--text-2); display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .task-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--accent); flex: none; }
+  .task-dot.off { background: var(--text-3); opacity: 0.55; }
+  .task-time { font-variant-numeric: tabular-nums; font-weight: 600; color: var(--text); white-space: nowrap; }
+  .task-time.off { color: var(--text-3); font-weight: 400; }
+  .queue-bars { margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--line); }
+  .queue-head { font-size: 0.61rem; color: var(--text-3); margin-bottom: 6px; }
+  .queue-row { display: grid; grid-template-columns: 78px 1fr 24px; gap: 8px; align-items: center; font-size: 0.64rem; color: var(--text-2); margin: 5px 0; }
+  .queue-row b { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+  .queue-foot { font-size: 0.58rem; color: var(--text-3); margin-top: 6px; }
+
+  /* 三列卡 */
+  .tri-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-top: 14px; align-items: stretch; }
+  .tri-grid .card { display: flex; flex-direction: column; }
+  .tri-grid .card-body { flex: 1; }
+  .big-line { display: flex; align-items: baseline; gap: 7px; margin-bottom: 12px; }
+  .big-num { font-size: 1.45rem; font-weight: 720; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+  .mini-bars { display: flex; flex-direction: column; gap: 8px; }
+  .mini-bar-row { display: grid; grid-template-columns: 42px 1fr 54px; gap: 8px; align-items: center; font-size: 0.66rem; color: var(--text-2); }
+  .mini-bar { display: block; height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
+  .mini-bar i { display: block; height: 100%; border-radius: 2px; background: var(--accent); }
+  .mini-bar i.soft { background: var(--chart-soft); }
+  .mini-bar i.warn { background: var(--warn); }
+  .mini-bar-row b { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .vector-foot { margin-top: 12px; }
+
+  .ops-list { display: flex; flex-direction: column; }
+  .ops-row {
+    display: flex; align-items: baseline; justify-content: space-between; gap: 10px;
+    padding: 6px 0; border-bottom: 1px dashed var(--line); font-size: 0.68rem;
+  }
+  .ops-row:last-child { border-bottom: none; }
+  .ops-row > span:first-child { color: var(--text-3); white-space: nowrap; }
+  .ops-row > span:last-child { text-align: right; color: var(--text-2); }
+  .ops-row b { color: var(--text); font-variant-numeric: tabular-nums; }
+
+  .tool-list { display: flex; flex-direction: column; gap: 8px; }
+  .tool-row { display: grid; grid-template-columns: 82px 1fr 38px 46px; gap: 8px; align-items: center; font-size: 0.67rem; }
+  .tool-name { color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tool-bar { height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
+  .tool-bar i { display: block; height: 100%; border-radius: 2px; background: var(--accent); }
+  .tool-num { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .tool-rate { text-align: right; color: var(--text-3); font-size: 0.62rem; font-variant-numeric: tabular-nums; }
+
+  /* 延迟趋势 */
+  .latency-card { margin-top: 14px; }
+  .spark-wrap { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+  .spark-title { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; font-size: 0.66rem; color: var(--text-3); margin-bottom: 4px; }
+  .spark-title b { color: var(--text-2); font-weight: 500; font-variant-numeric: tabular-nums; }
+  .spark-svg { display: block; width: 100%; height: 92px; }
+  .spark-svg .grid { stroke: var(--line); stroke-dasharray: 3 5; }
+  .spark-svg .line { fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+  .spark-svg .area { opacity: 0.16; }
+
+  /* 成本页 */
+  .filters { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; padding: 12px var(--card-pad-x); }
+  .filter-label { font-size: 0.64rem; color: var(--text-3); margin-right: 1px; }
+  .filters .select { min-width: 96px; }
+  .filters .select.wide { min-width: 132px; }
+  .filters .spacer { flex: 1; }
+  .input {
+    min-width: 200px; padding: 5px 10px;
+    background: var(--card-strong); border: 1px solid var(--line); border-radius: 8px;
+    color: var(--text); font: inherit; font-size: 0.7rem; outline: none;
+  }
+  .input::placeholder { color: var(--text-3); }
+  .input:focus { border-color: var(--accent); }
+  .btn {
+    font: inherit; font-size: 0.68rem; border-radius: 8px;
+    border: 1px solid var(--line); background: var(--card); color: var(--text-2);
+    padding: 5px 11px; cursor: pointer; white-space: nowrap;
+  }
+  .btn:hover { border-color: var(--accent); color: var(--accent); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #FFFDF8; }
+  .btn.primary:hover { filter: brightness(1.04); color: #FFFDF8; }
+  html[data-theme="dark"] .btn.primary { color: #1C1C1E; }
+
+  .cost-kpi-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 14px; margin-top: 14px; }
+  .cost-kpi { padding: 14px var(--card-pad-x); }
+  .cost-kpi .kpi-value { font-size: 1.35rem; }
+
+  .chart-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 14px; }
+  .chart-card .card-body { padding-top: 12px; }
+  .legend-inline { display: flex; align-items: center; gap: 11px; font-size: 0.62rem; color: var(--text-3); flex-wrap: wrap; }
+  .legend-dot { display: inline-block; width: 7px; height: 7px; border-radius: 2px; margin-right: 4px; vertical-align: 1px; }
+  .bar-chart { display: flex; align-items: flex-end; gap: 10px; height: 176px; padding: 6px 2px 0; border-bottom: 1px solid var(--line); }
+  .bar-col { position: relative; flex: 1; height: 100%; display: flex; align-items: flex-end; padding-bottom: 20px; min-width: 0; }
+  .bar-stack { width: 100%; display: flex; flex-direction: column-reverse; border-radius: 5px 5px 0 0; overflow: hidden; }
+  .seg { display: block; width: 100%; }
+  .seg.hit { background: var(--chart-hit); }
+  .seg.miss { background: var(--chart-miss); }
+  .seg.out { background: var(--chart-out); }
+  .bar-x { position: absolute; left: 0; right: 0; bottom: 0; text-align: center; font-size: 0.58rem; color: var(--text-3); white-space: nowrap; }
+  .chart-foot { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 10px; font-size: 0.6rem; color: var(--text-3); }
+
+  .two-grid { display: grid; grid-template-columns: 1.05fr 1fr; gap: 14px; margin-top: 14px; align-items: stretch; }
+  .two-grid .card { display: flex; flex-direction: column; }
+  .two-grid .card-body { flex: 1; }
+  .seg-control { display: inline-flex; gap: 2px; padding: 2px; background: var(--code-bg); border-radius: 8px; }
+  .seg-control button {
+    border: none; background: transparent; color: var(--text-3);
+    font-size: 0.62rem; padding: 3px 8px; border-radius: 6px; cursor: pointer;
+  }
+  .seg-control button.on { background: var(--card-strong); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,0.06); }
+  .breakdown-grid { display: grid; grid-template-columns: 172px 1fr; gap: 20px; align-items: center; }
+  .donut-wrap { position: relative; width: 168px; height: 168px; margin: 0 auto; }
+  .donut { width: 100%; height: 100%; border-radius: 50%; }
+  .donut-hole {
+    position: absolute; inset: 27px; border-radius: 50%; background: var(--card);
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    box-shadow: inset 0 0 0 1px var(--line);
+  }
+  .donut-hole b { font-size: 1.02rem; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+  .donut-hole span { font-size: 0.58rem; color: var(--text-3); }
+  .legend { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
+  .legend-row { display: grid; grid-template-columns: 9px minmax(0, 1fr) auto 42px; gap: 7px; align-items: center; font-size: 0.67rem; }
+  .legend-row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
+  .legend-cost { font-variant-numeric: tabular-nums; text-align: right; }
+  .legend-pct { color: var(--text-3); text-align: right; font-variant-numeric: tabular-nums; }
+
+  .eff-top { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; padding-bottom: 14px; border-bottom: 1px dashed var(--line); }
+  .eff-num { font-size: 2rem; font-weight: 720; letter-spacing: -0.03em; line-height: 1.1; color: var(--accent); font-variant-numeric: tabular-nums; }
+  .eff-bars { flex: 1; max-width: 190px; display: flex; flex-direction: column; gap: 6px; }
+  .eff-bar-label { display: flex; justify-content: space-between; font-size: 0.6rem; color: var(--text-3); }
+  .eff-bar { height: 5px; border-radius: 3px; background: var(--line); overflow: hidden; }
+  .eff-bar i { display: block; height: 100%; background: var(--accent); }
+  .eff-bar i.miss { background: var(--chart-miss); }
+  .slow-list { padding-top: 12px; }
+  .slow-title { font-size: 0.62rem; color: var(--text-3); margin-bottom: 7px; }
+  .slow-row { display: grid; grid-template-columns: 68px 1fr 42px; gap: 8px; align-items: center; font-size: 0.65rem; color: var(--text-2); margin: 5px 0; }
+  .slow-row b { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+  .slow-row .mini-bar i { background: var(--warn); }
+  .price-note { margin-top: 11px; padding: 6px 9px; border-radius: 8px; font-size: 0.62rem; background: var(--accent-soft); color: var(--accent); }
+
+  .details-card { margin-top: 14px; }
+  .details-card .card-body { padding-top: 0; }
+  .details-table th:nth-child(1) { width: 10%; }
+  .details-table th:nth-child(2) { width: 22%; }
+  .details-table th:nth-child(3) { width: 14%; }
+  .details-table th:nth-child(7) { width: 10%; }
+  .details-table th:nth-child(8) { width: 9%; }
+  .status {
+    display: inline-flex; align-items: center; gap: 4px;
+    font-size: 0.57rem; border-radius: 999px; padding: 2px 7px; white-space: nowrap;
+  }
+  .status::before { content: ""; width: 4px; height: 4px; border-radius: 50%; background: currentColor; }
+  .status.ok { color: var(--accent); background: var(--accent-soft); }
+  .status.err { color: var(--danger); background: var(--danger-soft); }
+  .status.cancel { color: var(--text-3); background: var(--code-bg); }
+  .pager {
+    display: flex; align-items: center; justify-content: flex-end; gap: 9px;
+    padding: 11px var(--card-pad-x); border-top: 1px solid var(--line);
+    font-size: 0.64rem; color: var(--text-3);
+  }
+  .page-btn {
+    font: inherit; font-size: 0.64rem; color: var(--text-2);
+    background: var(--card); border: 1px solid var(--line); border-radius: 7px;
+    padding: 3px 9px; cursor: pointer;
+  }
+  .page-btn:hover { border-color: var(--accent); color: var(--accent); }
+  .page-btn:disabled { opacity: 0.4; cursor: default; }
+
+  .price-card { margin-top: 14px; }
+  .price-card summary {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: var(--card-pad-y) var(--card-pad-x); cursor: pointer;
+    list-style: none;
+  }
+  .price-card summary::-webkit-details-marker { display: none; }
+  .price-card[open] summary { border-bottom: 1px solid var(--line); }
+  .price-table { margin-top: 2px; }
+  .price-table th:nth-child(1) { width: 22%; }
+  .price-actions { display: flex; align-items: center; gap: 10px; margin-top: 12px; }
+
+  /* 审计 / 子任务 */
+  .audit-card, .subagent-card { margin-top: 0; }
+  .audit-note { font-size: 0.62rem; color: var(--text-3); padding: 11px var(--card-pad-x); border-top: 1px solid var(--line); }
+  .subagent-list { display: flex; flex-direction: column; }
+  .subagent-row {
+    display: grid; grid-template-columns: minmax(0, 1.6fr) auto auto;
+    gap: 14px; align-items: center; padding: 12px var(--card-pad-x);
+    border-bottom: 1px solid var(--line);
+  }
+  .subagent-row:last-child { border-bottom: none; }
+  .sa-main { min-width: 0; }
+  .sa-title { font-size: 0.74rem; color: var(--text); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sa-type { display: inline-block; font-size: 0.58rem; color: var(--text-3); background: var(--code-bg); border-radius: 999px; padding: 1px 7px; margin-right: 6px; }
+  .sa-meta { display: flex; align-items: center; gap: 12px; font-size: 0.64rem; color: var(--text-3); white-space: nowrap; }
+  .sa-meta b { color: var(--text-2); font-weight: 500; font-variant-numeric: tabular-nums; }
+
+  /* 控制条 */
+  .ui {
+    position: fixed; left: 50%; transform: translateX(-50%); bottom: 15px; z-index: 50;
+    display: flex; align-items: center; gap: 8px; white-space: nowrap;
+    background: var(--card); border: 1px solid var(--line); border-radius: 999px;
+    padding: 7px 11px; box-shadow: 0 8px 28px rgba(0, 0, 0, 0.12);
+    font-size: 12px;
+  }
+  .ui .label { color: var(--text-3); padding: 0 2px; }
+  .ui button {
+    font: inherit; color: var(--text); background: var(--code-bg);
+    border: none; border-radius: 999px; padding: 4px 11px; cursor: pointer;
+  }
+  .ui button.on { background: var(--accent); color: var(--bg); }
+  .ui .sep { width: 1px; height: 17px; background: var(--line); }
+  .ui .tag { color: var(--text-3); font-size: 11px; padding: 0 3px; }
+
+  @media (max-width: 980px) {
+    .health { grid-template-columns: 1.1fr repeat(3, 1fr); }
+    .health-item:nth-child(4) { border-right: none; }
+    .health-item:nth-child(n+5) { border-top: 1px solid var(--line); }
+    .main-grid { grid-template-columns: 1fr; }
+    .tri-grid { grid-template-columns: 1fr 1fr; }
+    .tri-grid .card:last-child { grid-column: 1 / -1; }
+    .cost-kpi-grid { grid-template-columns: repeat(3, 1fr); }
+    .chart-grid { grid-template-columns: 1fr; }
+    .two-grid { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 760px) {
+    .topbar { padding: 0 12px; }
+    .live { display: none; }
+    .tabs { padding: 0 12px; gap: 18px; }
+    .content { padding: 14px 12px 92px; }
+    .health { grid-template-columns: 1fr 1fr; }
+    .health-status { grid-column: 1 / -1; border-right: none; border-bottom: 1px solid var(--line); }
+    .health-item { border-right: none; border-bottom: 1px solid var(--line); }
+    .health-item:nth-child(odd) { border-right: 1px solid var(--line); }
+    .kpi-grid, .cost-kpi-grid { grid-template-columns: 1fr 1fr; }
+    .tri-grid { grid-template-columns: 1fr; }
+    .tri-grid .card:last-child { grid-column: auto; }
+    .spark-wrap { grid-template-columns: 1fr; gap: 12px; }
+    .breakdown-grid { grid-template-columns: 1fr; }
+    .subagent-row { grid-template-columns: 1fr; gap: 7px; }
+    .subagent-row .page-btn { justify-self: start; }
+    .scenario-table { min-width: 660px; }
+    .ui { max-width: calc(100vw - 20px); overflow-x: auto; }
+  }
+  @media print {
+    .topbar, .tabs, .ui { display: none !important; }
+    body { background: #FFF; }
+    .card { box-shadow: none; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+
+  <header class="topbar">
+    <div class="topbar-left">
+      <button class="back-btn" type="button" aria-label="返回">‹</button>
+      <div class="page-title">系统监控</div>
+    </div>
+    <div class="topbar-right">
+      <span class="live"><i></i>服务正常</span>
+      <div class="select">30 秒<span class="chev">⌄</span></div>
+      <button class="icon-btn" id="refresh-btn" type="button" title="刷新" aria-label="刷新">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.34 5.66"/><path d="M20 4v7h-7"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist" aria-label="系统监控分区">
+    <button class="tab active" type="button" data-tab="overview" role="tab" aria-selected="true">概览</button>
+    <button class="tab" type="button" data-tab="cost" role="tab" aria-selected="false">成本中心</button>
+    <button class="tab" type="button" data-tab="audit" role="tab" aria-selected="false">后处理审计</button>
+    <button class="tab" type="button" data-tab="subagent" role="tab" aria-selected="false">子任务</button>
+  </nav>
+
+  <main class="content">
+
+    <!-- ==================== 概览 ==================== -->
+    <section class="pane" data-pane="overview">
+      <div class="card health">
+        <div class="health-status">
+          <span class="status-dot"></span>
+          <div>
+            <div class="health-label">服务状态</div>
+            <div class="health-value small">正常</div>
+            <div class="health-sub" id="last-updated">最后更新 11:02:14</div>
+          </div>
+        </div>
+        <div class="health-item">
+          <div class="health-label">运行时间</div>
+          <div class="health-value">6d 4h</div>
+          <div class="health-sub">自 11-29 06:42</div>
+        </div>
+        <div class="health-item">
+          <div class="health-label">goroutines</div>
+          <div class="health-value">142</div>
+          <div class="health-sub">稳定</div>
+        </div>
+        <div class="health-item">
+          <div class="health-label">堆内存</div>
+          <div class="health-value">86.4 MB</div>
+          <div class="health-sub">RSS: N/A</div>
+        </div>
+        <div class="health-item">
+          <div class="health-label">活跃会话</div>
+          <div class="health-value">12</div>
+          <div class="health-sub">最近 1h</div>
+        </div>
+        <div class="health-item">
+          <div class="health-label">SSE 连接</div>
+          <div class="health-value">3</div>
+          <div class="health-sub">当前</div>
+        </div>
+        <div class="health-item panic">
+          <div class="health-label">Panic</div>
+          <div class="health-value">0</div>
+          <div class="health-sub">无</div>
+        </div>
+      </div>
+
+      <div class="kpi-grid">
+        <div class="card kpi">
+          <div class="kpi-label"><span class="kpi-dot"></span>今日调用</div>
+          <div class="kpi-value">1,284</div>
+          <div class="kpi-sub">失败 <span class="warn-text">4</span> · 失败率 0.3%</div>
+          <svg class="kpi-spark" viewBox="0 0 54 24" aria-hidden="true">
+            <polyline points="1,18 8,16 15,17 22,12 29,14 36,9 43,11 50,6" fill="none" stroke="var(--accent)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+        <div class="card kpi">
+          <div class="kpi-label"><span class="kpi-dot" style="background:var(--accent-2)"></span>今日 Token</div>
+          <div class="kpi-value">8.42M</div>
+          <div class="kpi-sub">缓存命中 71.2% · 生成 1.10M</div>
+          <svg class="kpi-spark" viewBox="0 0 54 24" aria-hidden="true">
+            <polyline points="1,20 8,17 15,18 22,13 29,15 36,10 43,12 50,7" fill="none" stroke="var(--accent-2)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+        <div class="card kpi">
+          <div class="kpi-label"><span class="kpi-dot" style="background:var(--warn)"></span>今日花费</div>
+          <div class="kpi-value">¥18.60</div>
+          <div class="kpi-sub">较昨日 <span class="delta-down">↓ 4.2%</span></div>
+          <svg class="kpi-spark" viewBox="0 0 54 24" aria-hidden="true">
+            <polyline points="1,8 8,10 15,9 22,14 29,12 36,17 43,15 50,19" fill="none" stroke="var(--warn)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+        <div class="card kpi">
+          <div class="kpi-label"><span class="kpi-dot" style="background:var(--neutral)"></span>平均耗时</div>
+          <div class="kpi-value">3.2s</div>
+          <div class="kpi-sub">最慢：子代理 8.4s</div>
+          <svg class="kpi-spark" viewBox="0 0 54 24" aria-hidden="true">
+            <polyline points="1,15 8,13 15,16 22,11 29,14 36,8 43,10 50,7" fill="none" stroke="var(--neutral)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+      </div>
+
+      <div class="main-grid">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <div class="card-title">LLM 按场景</div>
+              <div class="card-sub">今日 · 按花费排序 · 共 9 个场景</div>
+            </div>
+            <button class="link" type="button" data-go-tab="cost">查看成本明细 →</button>
+          </div>
+          <div class="card-body" style="padding-top:0; padding-bottom:0;">
+            <div class="table-scroll">
+              <table class="data-table scenario-table">
+                <thead>
+                  <tr>
+                    <th>场景</th>
+                    <th class="num">调用</th>
+                    <th class="num">Token</th>
+                    <th class="num">花费</th>
+                    <th class="num">平均耗时</th>
+                    <th class="num">失败率</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><span class="scenario-name">主聊天 ReAct</span><span class="scenario-cat">主聊天</span></td>
+                    <td class="num">842</td><td class="num">5.12M</td><td class="num">¥11.20</td>
+                    <td><div class="lat-cell"><span>3.8s</span><span class="lat-bar"><i style="width:45%"></i></span></div></td>
+                    <td class="num warn-text">0.4%</td>
+                  </tr>
+                  <tr>
+                    <td><span class="scenario-name">子代理</span><span class="scenario-cat">主聊天</span></td>
+                    <td class="num">96</td><td class="num">1.24M</td><td class="num">¥3.10</td>
+                    <td><div class="lat-cell"><span>8.4s</span><span class="lat-bar slow"><i style="width:100%"></i></span></div></td>
+                    <td class="num err">1.0%</td>
+                  </tr>
+                  <tr>
+                    <td><span class="scenario-name">标题生成</span><span class="scenario-cat">主聊天</span></td>
+                    <td class="num">173</td><td class="num">624K</td><td class="num">¥1.44</td>
+                    <td><div class="lat-cell"><span>0.6s</span><span class="lat-bar"><i style="width:7%"></i></span></div></td>
+                    <td class="num muted">0%</td>
+                  </tr>
+                  <tr>
+                    <td><span class="scenario-name">画像提取</span><span class="scenario-cat">后处理</span></td>
+                    <td class="num">64</td><td class="num">610K</td><td class="num">¥1.22</td>
+                    <td><div class="lat-cell"><span>2.1s</span><span class="lat-bar"><i style="width:25%"></i></span></div></td>
+                    <td class="num muted">0%</td>
+                  </tr>
+                  <tr>
+                    <td><span class="scenario-name">会话摘要</span><span class="scenario-cat">后处理</span></td>
+                    <td class="num">48</td><td class="num">420K</td><td class="num">¥0.84</td>
+                    <td><div class="lat-cell"><span>1.2s</span><span class="lat-bar"><i style="width:14%"></i></span></div></td>
+                    <td class="num muted">0%</td>
+                  </tr>
+                  <tr>
+                    <td><span class="scenario-name">事件拼装</span><span class="scenario-cat">后处理</span></td>
+                    <td class="num">22</td><td class="num">180K</td><td class="num">¥0.36</td>
+                    <td><div class="lat-cell"><span>1.8s</span><span class="lat-bar"><i style="width:21%"></i></span></div></td>
+                    <td class="num muted">0%</td>
+                  </tr>
+                  <tr>
+                    <td><span class="scenario-name">图片描述</span><span class="scenario-cat">后处理</span></td>
+                    <td class="num">18</td><td class="num">96K</td><td class="num">¥0.19</td>
+                    <td><div class="lat-cell"><span>2.4s</span><span class="lat-bar"><i style="width:29%"></i></span></div></td>
+                    <td class="num muted">0%</td>
+                  </tr>
+                  <tr>
+                    <td><span class="scenario-name">批注回复</span><span class="scenario-cat">主聊天</span></td>
+                    <td class="num">12</td><td class="num">84K</td><td class="num">¥0.17</td>
+                    <td><div class="lat-cell"><span>4.6s</span><span class="lat-bar"><i style="width:55%"></i></span></div></td>
+                    <td class="num muted">0%</td>
+                  </tr>
+                  <tr>
+                    <td><span class="scenario-name">提醒生成</span><span class="scenario-cat">工具</span></td>
+                    <td class="num">9</td><td class="num">42K</td><td class="num">¥0.08</td>
+                    <td><div class="lat-cell"><span>1.4s</span><span class="lat-bar"><i style="width:17%"></i></span></div></td>
+                    <td class="num muted">0%</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="foot-note">统计口径：按场景 · 今日 00:00 起 · 共 1,284 次调用</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <div class="card-title">后台任务</div>
+              <div class="card-sub">定时任务 · 最近到期 14:20:00</div>
+            </div>
+            <span class="chip warn">待处理 3</span>
+          </div>
+          <div class="card-body">
+            <div class="task-queue">
+              <span class="chip">session_end ×2</span>
+              <span class="chip">archive ×1</span>
+              <span class="chip ok">成本写入 0 排队</span>
+            </div>
+            <div class="task-grid">
+              <div class="task-item"><span class="task-name"><i class="task-dot"></i>会话归档</span><span class="task-time">2h 12m</span></div>
+              <div class="task-item"><span class="task-name"><i class="task-dot"></i>图片清理</span><span class="task-time">6h 04m</span></div>
+              <div class="task-item"><span class="task-name"><i class="task-dot"></i>向量逐出</span><span class="task-time">12h 00m</span></div>
+              <div class="task-item"><span class="task-name"><i class="task-dot"></i>回收站清理</span><span class="task-time">18h 00m</span></div>
+              <div class="task-item"><span class="task-name"><i class="task-dot"></i>活动重算</span><span class="task-time">4h 30m</span></div>
+              <div class="task-item"><span class="task-name"><i class="task-dot"></i>画像重写</span><span class="task-time">1d 08h</span></div>
+              <div class="task-item"><span class="task-name"><i class="task-dot off"></i>本地备份</span><span class="task-time">2h 前</span></div>
+              <div class="task-item"><span class="task-name"><i class="task-dot"></i>调试队列</span><span class="task-time">空闲</span></div>
+            </div>
+            <div class="queue-bars">
+              <div class="queue-head">延迟任务队列</div>
+              <div class="queue-row"><span>session_end</span><span class="mini-bar"><i style="width:67%"></i></span><b>2</b></div>
+              <div class="queue-row"><span>archive</span><span class="mini-bar"><i style="width:33%"></i></span><b>1</b></div>
+              <div class="queue-foot">最近到期 14:20:00 · 自动刷新 30s</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="tri-grid">
+        <div class="card">
+          <div class="card-head">
+            <div class="card-title">向量存储</div>
+            <span class="chip">12,480 条目</span>
+          </div>
+          <div class="card-body">
+            <div class="big-line"><span class="big-num">12,480</span><span class="muted">条目 · ≈ 86 MB</span></div>
+            <div class="mini-bars">
+              <div class="mini-bar-row"><span>记忆</span><span class="mini-bar"><i style="width:100%"></i></span><b>6,200</b></div>
+              <div class="mini-bar-row"><span>摘要</span><span class="mini-bar"><i class="soft" style="width:50%"></i></span><b>3,100</b></div>
+              <div class="mini-bar-row"><span>Chunk</span><span class="mini-bar"><i class="soft" style="width:39%"></i></span><b>2,400</b></div>
+              <div class="mini-bar-row"><span>事件</span><span class="mini-bar"><i class="soft" style="width:13%"></i></span><b>780</b></div>
+            </div>
+            <div class="foot-note vector-foot">内存索引 · 启动时从 embedding 表重建</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div class="card-title">调试与写入</div>
+            <span class="card-sub">实时</span>
+          </div>
+          <div class="card-body ops-list">
+            <div class="ops-row"><span>Debug JSON 队列</span><span><b>0</b> 排队 · 已刷 12,480 · <span class="warn-text">丢弃 2</span></span></div>
+            <div class="ops-row"><span>成本写入队列</span><span><b>0</b> 排队 · 丢弃 <b>0</b> · 失败 <b>0</b></span></div>
+            <div class="ops-row"><span>本地备份</span><span><b>12</b> 次 · 最近 2h 前 · 无错误</span></div>
+            <div class="ops-row"><span>Panic</span><span class="ok-text"><b>0</b> 次</span></div>
+            <div class="ops-row"><span>调试 JSON 失败批次</span><span><b>0</b></span></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div class="card-title">工具调用 Top 5</div>
+            <span class="card-sub">今日</span>
+          </div>
+          <div class="card-body">
+            <div class="tool-list">
+              <div class="tool-row"><span class="tool-name">document</span><span class="tool-bar"><i style="width:100%"></i></span><span class="tool-num">342</span><span class="tool-rate">98.8%</span></div>
+              <div class="tool-row"><span class="tool-name">web</span><span class="tool-bar"><i style="width:61%"></i></span><span class="tool-num">210</span><span class="tool-rate">97.1%</span></div>
+              <div class="tool-row"><span class="tool-name">bookkeeping</span><span class="tool-bar"><i style="width:26%"></i></span><span class="tool-num">88</span><span class="tool-rate">100%</span></div>
+              <div class="tool-row"><span class="tool-name">unified_search</span><span class="tool-bar"><i style="width:18%"></i></span><span class="tool-num">61</span><span class="tool-rate">98.4%</span></div>
+              <div class="tool-row"><span class="tool-name">task</span><span class="tool-bar"><i style="width:7%"></i></span><span class="tool-num">24</span><span class="tool-rate">95.8%</span></div>
+            </div>
+            <div class="foot-note">仅服务端工具；客户端工具见 activity 埋点。</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card latency-card">
+        <div class="card-head">
+          <div>
+            <div class="card-title">延迟趋势</div>
+            <div class="card-sub">最近 100 次 · 请求端到端 / Embedding</div>
+          </div>
+          <button class="link" type="button" data-go-tab="cost">LLM 延迟见成本中心 →</button>
+        </div>
+        <div class="card-body">
+          <div class="spark-wrap">
+            <div class="spark-box">
+              <div class="spark-title"><span>主聊天端到端</span><b>avg 3.2s · P99 8.4s</b></div>
+              <svg class="spark-svg" viewBox="0 0 560 100" preserveAspectRatio="none" aria-hidden="true">
+                <line class="grid" x1="0" y1="20" x2="560" y2="20"/>
+                <line class="grid" x1="0" y1="50" x2="560" y2="50"/>
+                <line class="grid" x1="0" y1="80" x2="560" y2="80"/>
+                <path class="area" fill="var(--accent)" d="M0,72 L28,68 L56,74 L84,60 L112,64 L140,55 L168,58 L196,48 L224,52 L252,44 L280,50 L308,38 L336,42 L364,34 L392,40 L420,30 L448,36 L476,26 L504,32 L532,24 L560,28 L560,100 L0,100 Z"/>
+                <polyline class="line" stroke="var(--accent)" points="0,72 28,68 56,74 84,60 112,64 140,55 168,58 196,48 224,52 252,44 280,50 308,38 336,42 364,34 392,40 420,30 448,36 476,26 504,32 532,24 560,28"/>
+              </svg>
+            </div>
+            <div class="spark-box">
+              <div class="spark-title"><span>Embedding</span><b>avg 186ms · P99 420ms</b></div>
+              <svg class="spark-svg" viewBox="0 0 560 100" preserveAspectRatio="none" aria-hidden="true">
+                <line class="grid" x1="0" y1="20" x2="560" y2="20"/>
+                <line class="grid" x1="0" y1="50" x2="560" y2="50"/>
+                <line class="grid" x1="0" y1="80" x2="560" y2="80"/>
+                <path class="area" fill="var(--accent-2)" d="M0,60 L28,64 L56,58 L84,62 L112,55 L140,58 L168,50 L196,54 L224,48 L252,52 L280,46 L308,50 L336,44 L364,48 L392,42 L420,46 L448,40 L476,44 L504,38 L532,42 L560,36 L560,100 L0,100 Z"/>
+                <polyline class="line" stroke="var(--accent-2)" points="0,60 28,64 56,58 84,62 112,55 140,58 168,50 196,54 224,48 252,52 280,46 308,50 336,44 364,48 392,42 420,46 448,40 476,44 504,38 532,42 560,36"/>
+              </svg>
+            </div>
+          </div>
+          <div class="foot-note">此处只保留请求端到端与 Embedding；LLM 按场景的延迟见成本中心。</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== 成本中心 ==================== -->
+    <section class="pane" data-pane="cost" hidden>
+      <div class="card">
+        <div class="filters">
+          <span class="filter-label">范围</span>
+          <div class="select">近 7 天<span class="chev">⌄</span></div>
+          <span class="filter-label">用户</span>
+          <div class="select wide">全部用户<span class="chev">⌄</span></div>
+          <span class="filter-label">分类（含历史）</span>
+          <div class="select">全部分类<span class="chev">⌄</span></div>
+          <span class="filter-label">模型</span>
+          <div class="select wide">全部模型<span class="chev">⌄</span></div>
+          <span class="spacer"></span>
+          <button class="btn" type="button" id="cost-refresh">刷新</button>
+        </div>
+      </div>
+
+      <div class="cost-kpi-grid">
+        <div class="card cost-kpi">
+          <div class="kpi-label">今日 Token</div>
+          <div class="kpi-value">8.42M</div>
+          <div class="kpi-sub">1,284 次调用 · 命中 71.2%</div>
+        </div>
+        <div class="card cost-kpi">
+          <div class="kpi-label">今日花费</div>
+          <div class="kpi-value">¥18.60</div>
+          <div class="kpi-sub">峰 ¥12.40 / 谷 ¥6.20</div>
+        </div>
+        <div class="card cost-kpi">
+          <div class="kpi-label">本月 Token</div>
+          <div class="kpi-value">142.8M</div>
+          <div class="kpi-sub">18,420 次调用</div>
+        </div>
+        <div class="card cost-kpi">
+          <div class="kpi-label">近 7 日花费</div>
+          <div class="kpi-value">¥112.40</div>
+          <div class="kpi-sub">日均 ¥16.06</div>
+        </div>
+        <div class="card cost-kpi">
+          <div class="kpi-label">缓存命中</div>
+          <div class="kpi-value">71.2%</div>
+          <div class="kpi-sub">命中 5.99M · 未命中 2.43M</div>
+        </div>
+      </div>
+
+      <div class="chart-grid">
+        <div class="card chart-card">
+          <div class="card-head">
+            <div>
+              <div class="card-title">每日 Token</div>
+              <div class="card-sub">近 7 天 · 点击柱子查看分时</div>
+            </div>
+            <div class="legend-inline">
+              <span><i class="legend-dot" style="background:var(--chart-hit)"></i>命中</span>
+              <span><i class="legend-dot" style="background:var(--chart-miss)"></i>未命中</span>
+              <span><i class="legend-dot" style="background:var(--chart-out)"></i>生成</span>
+            </div>
+          </div>
+          <div class="card-body">
+            <div class="bar-chart">
+              <div class="bar-col"><div class="bar-stack" style="height:68%"><i class="seg hit" style="height:71%"></i><i class="seg miss" style="height:18%"></i><i class="seg out" style="height:11%"></i></div><div class="bar-x">11-29</div></div>
+              <div class="bar-col"><div class="bar-stack" style="height:78%"><i class="seg hit" style="height:71%"></i><i class="seg miss" style="height:18%"></i><i class="seg out" style="height:11%"></i></div><div class="bar-x">11-30</div></div>
+              <div class="bar-col"><div class="bar-stack" style="height:64%"><i class="seg hit" style="height:71%"></i><i class="seg miss" style="height:18%"></i><i class="seg out" style="height:11%"></i></div><div class="bar-x">12-01</div></div>
+              <div class="bar-col"><div class="bar-stack" style="height:88%"><i class="seg hit" style="height:71%"></i><i class="seg miss" style="height:18%"></i><i class="seg out" style="height:11%"></i></div><div class="bar-x">12-02</div></div>
+              <div class="bar-col"><div class="bar-stack" style="height:84%"><i class="seg hit" style="height:71%"></i><i class="seg miss" style="height:18%"></i><i class="seg out" style="height:11%"></i></div><div class="bar-x">12-03</div></div>
+              <div class="bar-col"><div class="bar-stack" style="height:100%"><i class="seg hit" style="height:71%"></i><i class="seg miss" style="height:18%"></i><i class="seg out" style="height:11%"></i></div><div class="bar-x">12-04</div></div>
+              <div class="bar-col"><div class="bar-stack" style="height:92%"><i class="seg hit" style="height:71%"></i><i class="seg miss" style="height:18%"></i><i class="seg out" style="height:11%"></i></div><div class="bar-x">12-05</div></div>
+            </div>
+            <div class="chart-foot"><span>今日 8.42M · 较昨日 +9.6%</span><span>堆叠维度可勾选</span></div>
+          </div>
+        </div>
+
+        <div class="card chart-card">
+          <div class="card-head">
+            <div>
+              <div class="card-title">每日花费</div>
+              <div class="card-sub">近 7 天 · 合计 ¥112.40</div>
+            </div>
+            <div class="legend-inline">
+              <span><i class="legend-dot" style="background:var(--chart-hit)"></i>命中</span>
+              <span><i class="legend-dot" style="background:var(--chart-miss)"></i>未命中</span>
+              <span><i class="legend-dot" style="background:var(--chart-out)"></i>生成</span>
+            </div>
+          </div>
+          <div class="card-body">
+            <div class="bar-chart">
+              <div class="bar-col"><div class="bar-stack" style="height:68%"><i class="seg hit" style="height:62%"></i><i class="seg miss" style="height:26%"></i><i class="seg out" style="height:12%"></i></div><div class="bar-x">11-29</div></div>
+              <div class="bar-col"><div class="bar-stack" style="height:80%"><i class="seg hit" style="height:62%"></i><i class="seg miss" style="height:26%"></i><i class="seg out" style="height:12%"></i></div><div class="bar-x">11-30</div></div>
+              <div class="bar-col"><div class="bar-stack" style="height:64%"><i class="seg hit" style="height:62%"></i><i class="seg miss" style="height:26%"></i><i class="seg out" style="height:12%"></i></div><div class="bar-x">12-01</div></div>
+              <div class="bar-col"><div class="bar-stack" style="height:86%"><i class="seg hit" style="height:62%"></i><i class="seg miss" style="height:26%"></i><i class="seg out" style="height:12%"></i></div><div class="bar-x">12-02</div></div>
+              <div class="bar-col"><div class="bar-stack" style="height:92%"><i class="seg hit" style="height:62%"></i><i class="seg miss" style="height:26%"></i><i class="seg out" style="height:12%"></i></div><div class="bar-x">12-03</div></div>
+              <div class="bar-col"><div class="bar-stack" style="height:100%"><i class="seg hit" style="height:62%"></i><i class="seg miss" style="height:26%"></i><i class="seg out" style="height:12%"></i></div><div class="bar-x">12-04</div></div>
+              <div class="bar-col"><div class="bar-stack" style="height:89%"><i class="seg hit" style="height:62%"></i><i class="seg miss" style="height:26%"></i><i class="seg out" style="height:12%"></i></div><div class="bar-x">12-05</div></div>
+            </div>
+            <div class="chart-foot"><span>今日 ¥18.60 · 峰 ¥12.40 / 谷 ¥6.20</span><span>点击柱子查看分时</span></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="two-grid">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <div class="card-title">成本构成</div>
+              <div class="card-sub">近 7 天 · ¥112.40</div>
+            </div>
+            <div class="seg-control" id="breakdown-seg">
+              <button class="on" type="button" data-view="category">分类</button>
+              <button type="button" data-view="subcategory">子类</button>
+              <button type="button" data-view="model">模型</button>
+            </div>
+          </div>
+          <div class="card-body">
+            <div class="breakdown-view" data-view-pane="category">
+              <div class="breakdown-grid">
+                <div class="donut-wrap">
+                  <div class="donut" style="background: conic-gradient(var(--chart-hit) 0 62%, var(--chart-miss) 62% 86%, var(--chart-out) 86% 95%, var(--chart-other) 95% 100%)"></div>
+                  <div class="donut-hole"><b>¥112.40</b><span>总花费</span></div>
+                </div>
+                <div class="legend">
+                  <div class="legend-row"><i class="legend-dot" style="background:var(--chart-hit)"></i><span class="name">主聊天</span><span class="legend-cost">¥69.70</span><span class="legend-pct">62%</span></div>
+                  <div class="legend-row"><i class="legend-dot" style="background:var(--chart-miss)"></i><span class="name">后处理</span><span class="legend-cost">¥27.00</span><span class="legend-pct">24%</span></div>
+                  <div class="legend-row"><i class="legend-dot" style="background:var(--chart-out)"></i><span class="name">工具</span><span class="legend-cost">¥10.10</span><span class="legend-pct">9%</span></div>
+                  <div class="legend-row"><i class="legend-dot" style="background:var(--chart-other)"></i><span class="name">管理</span><span class="legend-cost">¥5.60</span><span class="legend-pct">5%</span></div>
+                </div>
+              </div>
+            </div>
+            <div class="breakdown-view" data-view-pane="subcategory" hidden>
+              <div class="breakdown-grid">
+                <div class="donut-wrap">
+                  <div class="donut" style="background: conic-gradient(var(--chart-hit) 0 51.8%, var(--chart-miss) 51.8% 62%, var(--chart-out) 62% 73%, var(--chart-other) 73% 80.4%, var(--chart-soft) 80.4% 86.8%, var(--line-strong) 86.8% 100%)"></div>
+                  <div class="donut-hole"><b>¥112.40</b><span>总花费</span></div>
+                </div>
+                <div class="legend">
+                  <div class="legend-row"><i class="legend-dot" style="background:var(--chart-hit)"></i><span class="name">主聊天 ReAct</span><span class="legend-cost">¥58.20</span><span class="legend-pct">51.8%</span></div>
+                  <div class="legend-row"><i class="legend-dot" style="background:var(--chart-miss)"></i><span class="name">子代理</span><span class="legend-cost">¥11.50</span><span class="legend-pct">10.2%</span></div>
+                  <div class="legend-row"><i class="legend-dot" style="background:var(--chart-out)"></i><span class="name">画像提取</span><span class="legend-cost">¥12.40</span><span class="legend-pct">11.0%</span></div>
+                  <div class="legend-row"><i class="legend-dot" style="background:var(--chart-other)"></i><span class="name">会话摘要</span><span class="legend-cost">¥8.30</span><span class="legend-pct">7.4%</span></div>
+                  <div class="legend-row"><i class="legend-dot" style="background:var(--chart-soft)"></i><span class="name">标题生成</span><span class="legend-cost">¥7.20</span><span class="legend-pct">6.4%</span></div>
+                  <div class="legend-row"><i class="legend-dot" style="background:var(--line-strong)"></i><span class="name">其他 4 个场景</span><span class="legend-cost">¥14.80</span><span class="legend-pct">13.2%</span></div>
+                </div>
+              </div>
+            </div>
+            <div class="breakdown-view" data-view-pane="model" hidden>
+              <div class="breakdown-grid">
+                <div class="donut-wrap">
+                  <div class="donut" style="background: conic-gradient(var(--chart-hit) 0 69.9%, var(--chart-miss) 69.9% 95%, var(--chart-out) 95% 100%)"></div>
+                  <div class="donut-hole"><b>¥112.40</b><span>总花费</span></div>
+                </div>
+                <div class="legend">
+                  <div class="legend-row"><i class="legend-dot" style="background:var(--chart-hit)"></i><span class="name">deepseek-v4-flash</span><span class="legend-cost">¥78.60</span><span class="legend-pct">69.9%</span></div>
+                  <div class="legend-row"><i class="legend-dot" style="background:var(--chart-miss)"></i><span class="name">deepseek-v4-pro</span><span class="legend-cost">¥28.20</span><span class="legend-pct">25.1%</span></div>
+                  <div class="legend-row"><i class="legend-dot" style="background:var(--chart-out)"></i><span class="name">doubao-seedream</span><span class="legend-cost">¥5.60</span><span class="legend-pct">5.0%</span></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div class="card-title">缓存与效率</div>
+            <span class="card-sub">近 7 天</span>
+          </div>
+          <div class="card-body">
+            <div class="eff-top">
+              <div>
+                <div class="eff-num">71.2%</div>
+                <div class="kpi-sub">缓存命中率</div>
+              </div>
+              <div class="eff-bars">
+                <div class="eff-bar-label"><span>命中 5.99M</span><span>71.2%</span></div>
+                <div class="eff-bar"><i style="width:71.2%"></i></div>
+                <div class="eff-bar-label"><span>未命中 2.43M</span><span>28.8%</span></div>
+                <div class="eff-bar"><i class="miss" style="width:28.8%"></i></div>
+              </div>
+            </div>
+            <div class="slow-list">
+              <div class="slow-title">最慢场景（平均耗时）</div>
+              <div class="slow-row"><span>子代理</span><span class="mini-bar"><i style="width:100%"></i></span><b>8.4s</b></div>
+              <div class="slow-row"><span>批注回复</span><span class="mini-bar"><i style="width:55%"></i></span><b>4.6s</b></div>
+              <div class="slow-row"><span>主聊天 ReAct</span><span class="mini-bar"><i style="width:45%"></i></span><b>3.8s</b></div>
+              <div class="slow-row"><span>图片描述</span><span class="mini-bar"><i style="width:29%"></i></span><b>2.4s</b></div>
+            </div>
+            <div class="price-note">全部模型已定价 · 无未计价调用</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card details-card">
+        <div class="card-head">
+          <div>
+            <div class="card-title">调用明细</div>
+            <div class="card-sub">最近 1,284 条 · 20 条 / 页</div>
+          </div>
+          <span class="card-sub">1–20 / 1,284</span>
+        </div>
+        <div class="card-body">
+          <div class="table-scroll">
+            <table class="data-table details-table">
+              <thead>
+                <tr>
+                  <th>时间</th><th>场景</th><th>模型</th>
+                  <th class="num">命中</th><th class="num">未命中</th><th class="num">生成</th>
+                  <th class="num">耗时</th><th>状态</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr><td class="muted">11:02:14</td><td>画像提取</td><td class="muted">flash</td><td class="num">9,860</td><td class="num">2,620</td><td class="num">1,120</td><td class="num">2.1s</td><td><span class="status ok">成功</span></td></tr>
+                <tr><td class="muted">11:01:58</td><td>会话摘要</td><td class="muted">flash</td><td class="num">3,120</td><td class="num">820</td><td class="num">480</td><td class="num">1.2s</td><td><span class="status ok">成功</span></td></tr>
+                <tr><td class="muted">11:01:42</td><td>主聊天 ReAct</td><td class="muted">flash</td><td class="num">18,400</td><td class="num">4,200</td><td class="num">1,860</td><td class="num">3.8s</td><td><span class="status ok">成功</span></td></tr>
+                <tr><td class="muted">11:00:57</td><td>子代理</td><td class="muted">pro</td><td class="num">12,600</td><td class="num">3,100</td><td class="num">2,400</td><td class="num">8.4s</td><td><span class="status ok">成功</span></td></tr>
+                <tr><td class="muted">11:00:31</td><td>图片描述</td><td class="muted">flash</td><td class="num">1,240</td><td class="num">420</td><td class="num">160</td><td class="num">2.4s</td><td><span class="status ok">成功</span></td></tr>
+                <tr><td class="muted">10:59:48</td><td>事件拼装</td><td class="muted">flash</td><td class="num">1,680</td><td class="num">380</td><td class="num">240</td><td class="num">1.8s</td><td><span class="status ok">成功</span></td></tr>
+                <tr><td class="muted">10:58:22</td><td>批注回复</td><td class="muted">flash</td><td class="num">2,240</td><td class="num">620</td><td class="num">310</td><td class="num">4.6s</td><td><span class="status ok">成功</span></td></tr>
+                <tr><td class="muted">10:57:03</td><td>主聊天 ReAct</td><td class="muted">flash</td><td class="num">16,800</td><td class="num">3,900</td><td class="num">1,420</td><td class="num">3.6s</td><td><span class="status err">失败</span></td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div class="pager">
+          <button class="page-btn" type="button" disabled>上一页</button>
+          <span>1 / 65</span>
+          <button class="page-btn" type="button">下一页</button>
+        </div>
+      </div>
+
+      <details class="card price-card">
+        <summary>
+          <div>
+            <div class="card-title">模型定价</div>
+            <div class="card-sub">元 / 1M tokens · 北京时间峰谷 · 编辑走弹窗</div>
+          </div>
+          <span class="link">展开管理</span>
+        </summary>
+        <div class="card-body">
+          <div class="table-scroll">
+            <table class="data-table price-table">
+              <thead>
+                <tr><th>模型</th><th>生效日期</th><th>峰 · 命中 / 未命中 / 生成</th><th>谷 · 命中 / 未命中 / 生成</th><th>峰时段</th><th></th></tr>
+              </thead>
+              <tbody>
+                <tr><td><b>deepseek-v4-flash</b></td><td class="muted">2026-11-01</td><td>0.50 / 2.00 / 8.00</td><td>0.25 / 1.00 / 4.00</td><td class="muted">08:30-12:00, 14:00-17:00</td><td class="num"><button class="page-btn" type="button">编辑</button></td></tr>
+                <tr><td><b>deepseek-v4-pro</b></td><td class="muted">2026-11-01</td><td>2.00 / 8.00 / 32.00</td><td>1.00 / 4.00 / 16.00</td><td class="muted">同上</td><td class="num"><button class="page-btn" type="button">编辑</button></td></tr>
+                <tr><td><b>doubao-seedream</b></td><td class="muted">2026-10-15</td><td>—</td><td>0.20 / 0.20 / 0</td><td class="muted">全天谷</td><td class="num"><button class="page-btn" type="button">编辑</button></td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="price-actions">
+            <button class="btn primary" type="button">新增定价</button>
+            <span class="muted">同模型 + 日期覆盖原记录</span>
+          </div>
+        </div>
+      </details>
+    </section>
+
+    <!-- ==================== 后处理审计 ==================== -->
+    <section class="pane" data-pane="audit" hidden>
+      <div class="card audit-card">
+        <div class="filters">
+          <span class="filter-label">分类</span>
+          <div class="select">全部<span class="chev">⌄</span></div>
+          <span class="filter-label">会话 ID</span>
+          <input class="input" type="text" placeholder="输入会话 ID 过滤">
+          <span class="spacer"></span>
+          <button class="btn" type="button">刷新</button>
+        </div>
+        <div class="card-body" style="padding-top:0; padding-bottom:0;">
+          <div class="table-scroll">
+            <table class="data-table">
+              <thead>
+                <tr><th>时间</th><th>分类</th><th>子类</th><th>模型</th><th class="num">Token</th><th class="num">耗时</th><th>状态</th></tr>
+              </thead>
+              <tbody>
+                <tr><td class="muted">11:02:14</td><td>后处理</td><td>画像提取</td><td class="muted">flash</td><td class="num">10,980</td><td class="num">2.1s</td><td><span class="status ok">成功</span></td></tr>
+                <tr><td class="muted">11:01:58</td><td>后处理</td><td>会话摘要</td><td class="muted">flash</td><td class="num">3,940</td><td class="num">1.2s</td><td><span class="status ok">成功</span></td></tr>
+                <tr><td class="muted">11:00:31</td><td>后处理</td><td>图片描述</td><td class="muted">flash</td><td class="num">1,660</td><td class="num">2.4s</td><td><span class="status ok">成功</span></td></tr>
+                <tr><td class="muted">10:59:48</td><td>后处理</td><td>事件拼装</td><td class="muted">flash</td><td class="num">1,920</td><td class="num">1.8s</td><td><span class="status ok">成功</span></td></tr>
+                <tr><td class="muted">10:57:12</td><td>工具</td><td>提醒生成</td><td class="muted">flash</td><td class="num">840</td><td class="num">1.4s</td><td><span class="status ok">成功</span></td></tr>
+                <tr><td class="muted">10:56:40</td><td>管理</td><td>智能体摘要</td><td class="muted">flash</td><td class="num">2,100</td><td class="num">2.0s</td><td><span class="status err">失败</span></td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div class="audit-note">仅 ChatSync · 保留 7 天 · 白名单场景（记忆 / 摘要 / 事件 / 画像 / 图片描述 / 提醒 / 记录记忆 / 智能体摘要）。</div>
+      </div>
+    </section>
+
+    <!-- ==================== 子任务 ==================== -->
+    <section class="pane" data-pane="subagent" hidden>
+      <div class="card subagent-card">
+        <div class="card-head">
+          <div>
+            <div class="card-title">子任务</div>
+            <div class="card-sub">最近 20 条 · 子会话与 token / 成本</div>
+          </div>
+          <button class="btn" type="button">刷新</button>
+        </div>
+        <div class="subagent-list">
+          <div class="subagent-row">
+            <div class="sa-main">
+              <div class="sa-title"><span class="sa-type">联网调研</span>对比三个开源监控方案</div>
+              <div class="card-sub" style="margin-top:3px;">web_explore · 2 轮工具 · 3 条消息</div>
+            </div>
+            <div class="sa-meta"><span class="status ok">已完成</span><span><b>42.1K</b> tokens</span><span>¥0.12</span><span>2m 14s</span></div>
+            <button class="page-btn" type="button">查看消息</button>
+          </div>
+          <div class="subagent-row">
+            <div class="sa-main">
+              <div class="sa-title"><span class="sa-type">本地探索</span>定位 AdminView 的成本卡片实现</div>
+              <div class="card-sub" style="margin-top:3px;">file_explore · 1 轮工具 · 2 条消息</div>
+            </div>
+            <div class="sa-meta"><span class="status ok">已完成</span><span><b>18.4K</b> tokens</span><span>¥0.05</span><span>48s</span></div>
+            <button class="page-btn" type="button">查看消息</button>
+          </div>
+          <div class="subagent-row">
+            <div class="sa-main">
+              <div class="sa-title"><span class="sa-type">用户信息</span>汇总近 30 天画像变化</div>
+              <div class="card-sub" style="margin-top:3px;">user_context · 无工具 · 1 条消息</div>
+            </div>
+            <div class="sa-meta"><span class="status ok">已完成</span><span><b>9.2K</b> tokens</span><span>¥0.03</span><span>21s</span></div>
+            <button class="page-btn" type="button">查看消息</button>
+          </div>
+          <div class="subagent-row">
+            <div class="sa-main">
+              <div class="sa-title"><span class="sa-type">联网调研</span>查 DeepSeek 缓存计费规则</div>
+              <div class="card-sub" style="margin-top:3px;">web_explore · 2 轮工具 · 3 条消息</div>
+            </div>
+            <div class="sa-meta"><span class="status err">失败</span><span><b>6.8K</b> tokens</span><span>¥0.02</span><span>1m 02s</span></div>
+            <button class="page-btn" type="button">查看消息</button>
+          </div>
+        </div>
+        <div class="audit-note">子任务成本来自 llm_cost_details 的 conv_id 聚合；失败任务仍有 token 消耗。</div>
+      </div>
+    </section>
+
+  </main>
+</div>
+
+<div class="ui" role="group" aria-label="预览控制">
+  <span class="tag">UI v2</span>
+  <span class="sep"></span>
+  <span class="label">主题</span>
+  <button class="on" type="button" data-theme-btn="light">浅色</button>
+  <button type="button" data-theme-btn="dark">深色</button>
+  <span class="sep"></span>
+  <span class="label">字号</span>
+  <button type="button" data-fs="14">小</button>
+  <button class="on" type="button" data-fs="15">中</button>
+  <button type="button" data-fs="17">大</button>
+  <span class="sep"></span>
+  <span class="label">密度</span>
+  <button class="on" type="button" data-density-btn="comfortable">舒适</button>
+  <button type="button" data-density-btn="compact">紧凑</button>
+</div>
+
+<script>
+(function () {
+  var root = document.documentElement;
+  var storeKey = "monitor-v2-preview";
+  var saved = {};
+  try { saved = JSON.parse(localStorage.getItem(storeKey) || "{}"); } catch (e) { console.error("[monitor-v2] read preview settings failed", e); }
+  var params = new URLSearchParams(window.location.search);
+
+  function save() {
+    try {
+      localStorage.setItem(storeKey, JSON.stringify({
+        theme: root.getAttribute("data-theme"),
+        fs: root.style.getPropertyValue("--fs").trim() || "15px",
+        density: root.getAttribute("data-density")
+      }));
+    } catch (e) { console.error("[monitor-v2] save preview settings failed", e); }
+  }
+
+  function setTheme(theme) {
+    root.setAttribute("data-theme", theme);
+    document.querySelectorAll("[data-theme-btn]").forEach(function (btn) {
+      btn.classList.toggle("on", btn.getAttribute("data-theme-btn") === theme);
+    });
+  }
+
+  function setFont(px) {
+    root.style.setProperty("--fs", px + "px");
+    document.querySelectorAll("[data-fs]").forEach(function (btn) {
+      btn.classList.toggle("on", btn.getAttribute("data-fs") === String(px));
+    });
+  }
+
+  function setDensity(density) {
+    root.setAttribute("data-density", density);
+    document.querySelectorAll("[data-density-btn]").forEach(function (btn) {
+      btn.classList.toggle("on", btn.getAttribute("data-density-btn") === density);
+    });
+  }
+
+  function activateTab(name) {
+    var panes = document.querySelectorAll("[data-pane]");
+    var ok = false;
+    panes.forEach(function (pane) {
+      var match = pane.getAttribute("data-pane") === name;
+      pane.hidden = !match;
+      if (match) ok = true;
+    });
+    if (!ok) return;
+    document.querySelectorAll(".tab").forEach(function (tab) {
+      var active = tab.getAttribute("data-tab") === name;
+      tab.classList.toggle("active", active);
+      tab.setAttribute("aria-selected", active ? "true" : "false");
+    });
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  var initialTheme = params.get("theme");
+  if (initialTheme !== "light" && initialTheme !== "dark") initialTheme = saved.theme;
+  setTheme(initialTheme === "dark" ? "dark" : "light");
+
+  var initialFs = params.get("fs");
+  if (["14", "15", "17"].indexOf(initialFs) === -1) initialFs = (saved.fs || "15px").replace("px", "");
+  if (["14", "15", "17"].indexOf(initialFs) === -1) initialFs = "15";
+  setFont(initialFs);
+
+  var initialDensity = params.get("density");
+  if (initialDensity !== "comfortable" && initialDensity !== "compact") initialDensity = saved.density;
+  setDensity(initialDensity === "compact" ? "compact" : "comfortable");
+
+  var initialTab = params.get("tab") || (window.location.hash || "").replace("#", "") || "overview";
+  activateTab(initialTab);
+
+  document.querySelectorAll(".tab").forEach(function (tab) {
+    tab.addEventListener("click", function () { activateTab(tab.getAttribute("data-tab")); });
+  });
+  document.querySelectorAll("[data-go-tab]").forEach(function (btn) {
+    btn.addEventListener("click", function () { activateTab(btn.getAttribute("data-go-tab")); });
+  });
+  document.querySelectorAll("[data-theme-btn]").forEach(function (btn) {
+    btn.addEventListener("click", function () { setTheme(btn.getAttribute("data-theme-btn")); save(); });
+  });
+  document.querySelectorAll("[data-fs]").forEach(function (btn) {
+    btn.addEventListener("click", function () { setFont(btn.getAttribute("data-fs")); save(); });
+  });
+  document.querySelectorAll("[data-density-btn]").forEach(function (btn) {
+    btn.addEventListener("click", function () { setDensity(btn.getAttribute("data-density-btn")); save(); });
+  });
+
+  var refreshBtn = document.getElementById("refresh-btn");
+  var lastUpdated = document.getElementById("last-updated");
+  if (refreshBtn) {
+    refreshBtn.addEventListener("click", function () {
+      refreshBtn.classList.add("spin");
+      window.setTimeout(function () {
+        refreshBtn.classList.remove("spin");
+        if (lastUpdated) {
+          var d = new Date();
+          var p = function (n) { return String(n).padStart(2, "0"); };
+          lastUpdated.textContent = "最后更新 " + p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
+        }
+      }, 650);
+    });
+  }
+
+  var costRefresh = document.getElementById("cost-refresh");
+  if (costRefresh) {
+    costRefresh.addEventListener("click", function () {
+      costRefresh.textContent = "刷新中…";
+      costRefresh.disabled = true;
+      window.setTimeout(function () {
+        costRefresh.textContent = "刷新";
+        costRefresh.disabled = false;
+      }, 600);
+    });
+  }
+
+  var seg = document.getElementById("breakdown-seg");
+  if (seg) {
+    seg.querySelectorAll("button[data-view]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var view = btn.getAttribute("data-view");
+        seg.querySelectorAll("button[data-view]").forEach(function (b) {
+          b.classList.toggle("on", b === btn);
+        });
+        document.querySelectorAll("[data-view-pane]").forEach(function (pane) {
+          pane.hidden = pane.getAttribute("data-view-pane") !== view;
+        });
+      });
+    });
+  }
+})();
+</script>
+</body>
+</html>

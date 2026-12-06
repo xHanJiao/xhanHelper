@@ -46,7 +46,7 @@ type QueryParams struct {
 	GroupBy  string   // 分组字段：date / category / model / user_id / sub_category
 }
 
-// TokenTotal 一段数据的 token 汇总（含缓存拆分）
+// TokenTotal 一段数据的 token 汇总（含缓存拆分与调用结果）
 type TokenTotal struct {
 	PromptCacheHit  int64   `json:"prompt_cache_hit"`
 	PromptCacheMiss int64   `json:"prompt_cache_miss"`
@@ -54,6 +54,9 @@ type TokenTotal struct {
 	TotalTokens     int64   `json:"total_tokens"`
 	CallCount       int64   `json:"call_count"`
 	CacheHitRate    float64 `json:"cache_hit_rate"`
+	AvgLatencyMs    float64 `json:"avg_latency_ms"`
+	ErrorCount      int64   `json:"error_count"`
+	ErrorRate       float64 `json:"error_rate"`
 }
 
 // GroupRow 单个分组行
@@ -112,7 +115,9 @@ const tokenSelectCols = "COALESCE(SUM(prompt_cache_hit_tokens),0) as prompt_cach
 	"COALESCE(SUM(prompt_cache_miss_tokens),0) as prompt_cache_miss," +
 	"COALESCE(SUM(completion_tokens),0) as completion," +
 	"COALESCE(SUM(total_tokens),0) as total_tokens," +
-	"COUNT(*) as call_count"
+	"COUNT(*) as call_count," +
+	"COALESCE(AVG(NULLIF(latency_ms,0)),0) as avg_latency_ms," +
+	"COALESCE(SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END),0) as error_count"
 
 // Query 执行聚合查询。
 func (r *LlmCostRepo) Query(ctx context.Context, params QueryParams) (*QueryResult, error) {
@@ -143,6 +148,9 @@ func (r *LlmCostRepo) Query(ctx context.Context, params QueryParams) (*QueryResu
 		return nil, fmt.Errorf("query totals: %w", err)
 	}
 	total.CacheHitRate = cacheHitRate(total.PromptCacheHit, total.PromptCacheMiss)
+	if total.CallCount > 0 {
+		total.ErrorRate = float64(total.ErrorCount) / float64(total.CallCount)
+	}
 
 	// --- 分组 ---
 	groupCol := dimToColumn(params.GroupBy)
@@ -156,6 +164,9 @@ func (r *LlmCostRepo) Query(ctx context.Context, params QueryParams) (*QueryResu
 	for i := range groups {
 		groups[i].Key = normalizeDateKey(groups[i].Key)
 		groups[i].CacheHitRate = cacheHitRate(groups[i].PromptCacheHit, groups[i].PromptCacheMiss)
+		if groups[i].CallCount > 0 {
+			groups[i].ErrorRate = float64(groups[i].ErrorCount) / float64(groups[i].CallCount)
+		}
 	}
 	if groups == nil {
 		groups = []GroupRow{}
@@ -183,6 +194,9 @@ func (r *LlmCostRepo) TotalsByConversations(ctx context.Context, convIDs []strin
 	}
 	for i := range rows {
 		rows[i].CacheHitRate = cacheHitRate(rows[i].PromptCacheHit, rows[i].PromptCacheMiss)
+		if rows[i].CallCount > 0 {
+			rows[i].ErrorRate = float64(rows[i].ErrorCount) / float64(rows[i].CallCount)
+		}
 		out[rows[i].Key] = rows[i].TokenTotal
 	}
 	return out, nil
@@ -361,13 +375,14 @@ func (r *LlmCostRepo) ListDetails(ctx context.Context, params ListParams, page, 
 // ponytail: 个人量级（30 天数万行）内存扫描毫秒级；若数据量级到百万行/月，
 // 升级为写时落 time_of_day 列（db_recorder 计算，存 "HH:MM" 北京时间字符串）+ SQL GROUP BY。
 type ExpenseRow struct {
-	Date      string
-	Model     string
-	Category  string
-	CreatedAt time.Time
-	Hit       int64
-	Miss      int64
-	Output    int64
+	Date        string
+	Model       string
+	Category    string
+	SubCategory string
+	CreatedAt   time.Time
+	Hit         int64
+	Miss        int64
+	Output      int64
 }
 
 // ExpenseDay 单日花销（含命中/未命中/生成与峰谷拆分）
@@ -397,6 +412,7 @@ type ExpenseResult struct {
 	TotalOff       float64        `json:"total_off"`
 	Days           []ExpenseDay   `json:"days"`
 	Categories     []ExpenseGroup `json:"categories"`
+	SubCategories  []ExpenseGroup `json:"sub_categories"`
 	Models         []ExpenseGroup `json:"models"`
 	UnpricedModels []string       `json:"unpriced_models"`
 }
@@ -478,7 +494,7 @@ func (r *LlmCostRepo) ExpenseQuery(ctx context.Context, params QueryParams, pric
 	}
 
 	var rows []ExpenseRow
-	if err := q.Select("date, model, category, created_at," +
+	if err := q.Select("date, model, category, sub_category, created_at," +
 		"prompt_cache_hit_tokens as hit," +
 		"prompt_cache_miss_tokens as miss," +
 		"completion_tokens as output").
@@ -486,13 +502,13 @@ func (r *LlmCostRepo) ExpenseQuery(ctx context.Context, params QueryParams, pric
 		return nil, fmt.Errorf("query expense rows: %w", err)
 	}
 
-	// 内存聚合：key = date + model + category + 北京时分
-	type aggKey struct{ date, model, category, hm string }
+	// 内存聚合：key = date + model + category + sub_category + 北京时分
+	type aggKey struct{ date, model, category, subCategory, hm string }
 	type agg struct{ hit, miss, output int64 }
 	buckets := make(map[aggKey]*agg)
 	for _, row := range rows {
 		hm := row.CreatedAt.In(config.BJ).Format("15:04")
-		key := aggKey{normalizeDateKey(row.Date), row.Model, row.Category, hm}
+		key := aggKey{normalizeDateKey(row.Date), row.Model, row.Category, row.SubCategory, hm}
 		b := buckets[key]
 		if b == nil {
 			b = &agg{}
@@ -503,13 +519,17 @@ func (r *LlmCostRepo) ExpenseQuery(ctx context.Context, params QueryParams, pric
 		b.output += row.Output
 	}
 
-	res := &ExpenseResult{Days: []ExpenseDay{}, Categories: []ExpenseGroup{}, Models: []ExpenseGroup{}, UnpricedModels: []string{}}
+	res := &ExpenseResult{Days: []ExpenseDay{}, Categories: []ExpenseGroup{}, SubCategories: []ExpenseGroup{}, Models: []ExpenseGroup{}, UnpricedModels: []string{}}
 	dayIdx := make(map[string]int)
 	catCost := make(map[string]float64)
+	subCatCost := make(map[string]float64)
 	modelCost := make(map[string]float64)
 	unpriced := make(map[string]bool)
 
 	for key, b := range buckets {
+		if b.hit+b.miss+b.output == 0 {
+			continue // 失败调用的零 token 行只服务失败率，不参与花销聚合
+		}
 		ps, peak, ok := priceAt(byModel[key.model], key.date, key.hm)
 		if !ok {
 			unpriced[key.model] = true
@@ -544,6 +564,7 @@ func (r *LlmCostRepo) ExpenseQuery(ctx context.Context, params QueryParams, pric
 		}
 
 		catCost[key.category] += cost
+		subCatCost[key.subCategory] += cost
 		modelCost[key.model] += cost
 	}
 
@@ -555,10 +576,14 @@ func (r *LlmCostRepo) ExpenseQuery(ctx context.Context, params QueryParams, pric
 	for key, cost := range catCost {
 		res.Categories = append(res.Categories, ExpenseGroup{Key: key, Cost: cost})
 	}
+	for key, cost := range subCatCost {
+		res.SubCategories = append(res.SubCategories, ExpenseGroup{Key: key, Cost: cost})
+	}
 	for key, cost := range modelCost {
 		res.Models = append(res.Models, ExpenseGroup{Key: key, Cost: cost})
 	}
 	sort.Slice(res.Categories, func(i, j int) bool { return res.Categories[i].Cost > res.Categories[j].Cost })
+	sort.Slice(res.SubCategories, func(i, j int) bool { return res.SubCategories[i].Cost > res.SubCategories[j].Cost })
 	sort.Slice(res.Models, func(i, j int) bool { return res.Models[i].Cost > res.Models[j].Cost })
 
 	sort.Slice(res.Days, func(i, j int) bool { return res.Days[i].Date < res.Days[j].Date })
@@ -755,5 +780,8 @@ func (r *LlmCostRepo) Summary(ctx context.Context, start, end string, userIDs, m
 		return nil, fmt.Errorf("query summary: %w", err)
 	}
 	total.CacheHitRate = cacheHitRate(total.PromptCacheHit, total.PromptCacheMiss)
+	if total.CallCount > 0 {
+		total.ErrorRate = float64(total.ErrorCount) / float64(total.CallCount)
+	}
 	return &total, nil
 }

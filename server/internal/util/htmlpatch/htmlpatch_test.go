@@ -48,6 +48,26 @@ func mustScan(t *testing.T, source string) []Block {
 	return blocks
 }
 
+func mustTree(t *testing.T, source string) []Node {
+	t.Helper()
+	nodes, err := ScanTree(source)
+	if err != nil {
+		t.Fatalf("scan tree: %v", err)
+	}
+	return nodes
+}
+
+func findTree(t *testing.T, nodes []Node, match func(Node) bool) Node {
+	t.Helper()
+	for _, n := range nodes {
+		if match(n) {
+			return n
+		}
+	}
+	t.Fatalf("tree 里没有匹配的容器: %+v", nodes)
+	return Node{}
+}
+
 func TestScanBlocksInDocumentOrder(t *testing.T) {
 	blocks := mustScan(t, samplePage)
 	want := []string{"t1", "t2", "t3", "img1", "t4", "t5", "t6", "t7"}
@@ -395,28 +415,330 @@ func TestInsertRejectsStaleAnchor(t *testing.T) {
 	}
 }
 
-func TestInsertRejectsTableAnchor(t *testing.T) {
+// 表格上下文：锚在 tr 上可以插行，锚在 td 上可以插格；插错内容才拒绝。
+func TestInsertTableContext(t *testing.T) {
 	page := `<html><body><p>正文</p><table><caption>表题</caption>` +
-		`<thead><tr><th>项目</th></tr></thead><tbody><tr><td>甲</td><td>乙</td></tr></tbody></table></body></html>`
+		`<thead><tr><th>项目</th></tr></thead><tbody><tr><td>甲</td><td>乙</td></tr></tbody></table><p>尾</p></body></html>`
 	blocks := mustScan(t, page)
-	// caption 的父是 table，th/td 的父是 tr —— 在它们后面插块级片段都会写成 <tr><p>
-	for _, nid := range []string{"t2", "t3", "t4"} {
-		out, _, err := ApplyEdit(page, Edit{
-			Inserts: []InsertOp{{After: nid, Hash: findBlock(t, blocks, nid).Hash, HTML: `<p class="lead">插入</p>`}},
-		})
-		if !errors.Is(err, ErrBadAnchor) {
-			t.Fatalf("锚 %s 在表格里应拒绝，实际 %v", nid, err)
-		}
-		if out != "" {
-			t.Fatalf("校验失败不能有部分写入: %q", out)
+	trees := mustTree(t, page)
+	lastRow := findTree(t, trees, func(n Node) bool { return n.Tag == "tr" && strings.Contains(n.Text, "甲乙") })
+	out, _, err := ApplyEdit(page, Edit{
+		Inserts: []InsertOp{{After: lastRow.NID, Hash: lastRow.Hash, HTML: `<tr><td>丙</td><td>丁</td></tr>`}},
+	})
+	if err != nil {
+		t.Fatalf("插行: %v", err)
+	}
+	if !strings.Contains(out, `<td>乙</td></tr><tr><td>丙</td><td>丁</td></tr></tbody>`) {
+		t.Fatalf("新行应落在表格末尾: %s", out)
+	}
+
+	var td Block
+	for _, b := range blocks {
+		if b.Tag == "td" && b.Text == "乙" {
+			td = b
 		}
 	}
-	// 整张 table 仍能插在表格外的块旁边（推荐路径不受影响）
-	out, _, err := ApplyEdit(page, Edit{
-		Inserts: []InsertOp{{After: "t1", Hash: findBlock(t, blocks, "t1").Hash, HTML: `<table><tr><td>新格</td></tr></table>`}},
+	if td.NID == "" {
+		t.Fatalf("没找到「乙」单元格: %+v", blocks)
+	}
+	out, _, err = ApplyEdit(page, Edit{
+		Inserts: []InsertOp{{After: td.NID, Hash: td.Hash, HTML: `<td>丙</td>`}},
 	})
-	if err != nil || strings.Count(out, "<table") != 2 {
-		t.Fatalf("锚在表格外应能插整张 table: err=%v out=%s", err, out)
+	if err != nil {
+		t.Fatalf("插格: %v", err)
+	}
+	if !strings.Contains(out, `<td>乙</td><td>丙</td></tr>`) {
+		t.Fatalf("新格应落在单元格之后: %s", out)
+	}
+
+	// 在 tr 里插段落仍要拒绝：浏览器会把内容挤出表格，位置静默错位。
+	if _, _, err := ApplyEdit(page, Edit{
+		Inserts: []InsertOp{{After: td.NID, Hash: td.Hash, HTML: `<p class="lead">插入</p>`}},
+	}); !errors.Is(err, ErrBadFragment) || !strings.Contains(err.Error(), "只能") {
+		t.Fatalf("tr 里插段落应明确拒绝，实际 %v", err)
+	}
+	// 源码顶层是 tr、落点是 tr 的子节点：不能靠 HTML5 包一层混过去，必须拒绝。
+	if _, _, err := ApplyEdit(page, Edit{
+		Inserts: []InsertOp{{After: td.NID, Hash: td.Hash, HTML: `<tr><td>错</td></tr>`}},
+	}); !errors.Is(err, ErrBadFragment) {
+		t.Fatalf("td 后插 tr 应拒绝，实际 %v", err)
+	}
+	// tbody 里只能插 tr；整张 table 也不行。
+	if _, _, err := ApplyEdit(page, Edit{
+		Inserts: []InsertOp{{After: lastRow.NID, Hash: lastRow.Hash, HTML: `<table><tr><td>错</td></tr></table>`}},
+	}); !errors.Is(err, ErrBadFragment) {
+		t.Fatalf("tr 后插整张表应拒绝，实际 %v", err)
+	}
+
+	// 表格本身有 eN，可以当锚点往后加块（以前「表格是最后一个块」只能整页重写）。
+	table := findTree(t, trees, func(n Node) bool { return n.Tag == "table" })
+	out, _, err = ApplyEdit(page, Edit{
+		Inserts: []InsertOp{{After: table.NID, Hash: table.Hash, HTML: `<p class="lead">表后新增</p>`}},
+	})
+	if err != nil {
+		t.Fatalf("表格后插块: %v", err)
+	}
+	if !strings.Contains(out, `</table><p class="lead">表后新增</p><p>尾</p>`) {
+		t.Fatalf("新块应落在表格之后: %s", out)
+	}
+}
+
+// div 叶子文字并入 tN：空布局 div 仍是容器；带块级子元素的 div 也是容器。
+func TestScanTextDivAndContainers(t *testing.T) {
+	page := `<html><body><div class="kpi"><div class="kval">42</div><div class="dot"></div></div>` +
+		`<div class="cell">乙</div></body></html>`
+	blocks := mustScan(t, page)
+	if len(blocks) != 2 {
+		t.Fatalf("应只有两个文字块（.kval / .cell），实际 %+v", blocks)
+	}
+	if blocks[0].Tag != "div" || blocks[0].Text != "42" || blocks[0].Class != "kval" {
+		t.Fatalf("div 文字块不对: %+v", blocks[0])
+	}
+	if blocks[1].Text != "乙" {
+		t.Fatalf("div.cell 不对: %+v", blocks[1])
+	}
+	trees := mustTree(t, page)
+	kpi := findTree(t, trees, func(n Node) bool { return n.Class == "kpi" })
+	if kpi.Tag != "div" || kpi.Depth != 1 || kpi.Text != "42" {
+		t.Fatalf("外层 .kpi 应是容器: %+v", kpi)
+	}
+	findTree(t, trees, func(n Node) bool { return n.Class == "dot" }) // 空 div 也必须可定位
+
+	d, err := Lookup(page, blocks[0].NID)
+	if err != nil {
+		t.Fatalf("lookup: %v", err)
+	}
+	if d.Inner != "42" || d.Outer != `<div class="kval">42</div>` {
+		t.Fatalf("block inner/outer 不对: inner=%q outer=%q", d.Inner, d.Outer)
+	}
+}
+
+// 富文本/整行/整格用 html / outer 局部替换。
+func TestApplyHTMLAndOuter(t *testing.T) {
+	page := `<html><body><p>前</p><div class="row"><span class="dot"></span><b>50</b></div>` +
+		`<table><tr><td>甲</td></tr></table></body></html>`
+	blocks := mustScan(t, page)
+	row := findBlock(t, blocks, "t2")
+	inner := `<span class="dot s2"></span>已回款 <b>50</b>`
+	out, changed, err := ApplyEdit(page, Edit{Ops: []Op{{NID: row.NID, Hash: row.Hash, HTML: &inner}}})
+	if err != nil {
+		t.Fatalf("html: %v", err)
+	}
+	if !strings.Contains(out, `<div class="row"><span class="dot s2"></span>已回款 <b>50</b></div>`) {
+		t.Fatalf("内层替换丢了外层 class 或内容: %s", out)
+	}
+	if len(changed) != 1 || changed[0] != row.NID {
+		t.Fatalf("changed: %v", changed)
+	}
+
+	trees := mustTree(t, out)
+	tr := findTree(t, trees, func(n Node) bool { return n.Tag == "tr" })
+	outer := `<tr class="night"><td>乙</td></tr>`
+	out2, _, err := ApplyEdit(out, Edit{Ops: []Op{{NID: tr.NID, Hash: tr.Hash, Outer: &outer}}})
+	if err != nil {
+		t.Fatalf("outer: %v", err)
+	}
+	if !strings.Contains(out2, `<tr class="night"><td>乙</td></tr>`) || strings.Contains(out2, "<td>甲</td>") {
+		t.Fatalf("整行替换不对: %s", out2)
+	}
+
+	// outer 也必须符合父容器的子节点规则：tr 里不能换成 <p>。
+	var td Block
+	for _, b := range blocks {
+		if b.Tag == "td" {
+			td = b
+		}
+	}
+	badOuter := `<p>不是单元格</p>`
+	if _, _, err := ApplyEdit(page, Edit{Ops: []Op{{NID: td.NID, Hash: td.Hash, Outer: &badOuter}}}); !errors.Is(err, ErrBadFragment) {
+		t.Fatalf("tr 里 outer 换成 p 应拒绝，实际 %v", err)
+	}
+}
+
+// p 是 phrasing content：html 里塞 div 会让浏览器重解析时把 p 截断，必须拒绝；
+// 嵌套在内联标签里的块同样要拒绝（只看顶层会漏）。
+func TestApplyHTMLRejectsBlockInPhrasing(t *testing.T) {
+	page := `<html><body><p>正文</p></body></html>`
+	blocks := mustScan(t, page)
+	h := findBlock(t, blocks, "t1").Hash
+	for _, frag := range []string{`<div>块</div>`, `<span><div>块</div></span>`, `<a><span><p>块</p></span></a>`} {
+		if _, _, err := ApplyEdit(page, Edit{Ops: []Op{{NID: "t1", Hash: h, HTML: &frag}}}); !errors.Is(err, ErrBadFragment) {
+			t.Fatalf("p 里放 %q 应拒绝，实际 %v", frag, err)
+		}
+	}
+	ok := `<span><b>内联</b>内容</span>`
+	if _, _, err := ApplyEdit(page, Edit{Ops: []Op{{NID: "t1", Hash: h, HTML: &ok}}}); err != nil {
+		t.Fatalf("纯内联内容应允许: %v", err)
+	}
+}
+
+// 表格/列表容器的 html 按内容模型走；源码顶层标签错就拒绝，不让 HTML5 包一层混过去。
+func TestApplyHTMLRestrictedContexts(t *testing.T) {
+	page := `<html><body><table><tbody><tr><td>甲</td></tr></tbody></table><ul><li>一</li></ul></body></html>`
+	trees := mustTree(t, page)
+	tr := findTree(t, trees, func(n Node) bool { return n.Tag == "tr" })
+	tbody := findTree(t, trees, func(n Node) bool { return n.Tag == "tbody" })
+	ul := findTree(t, trees, func(n Node) bool { return n.Tag == "ul" })
+	table := findTree(t, trees, func(n Node) bool { return n.Tag == "table" })
+
+	cells := `<td>新甲</td><td>新乙</td>`
+	out, _, err := ApplyEdit(page, Edit{Ops: []Op{{NID: tr.NID, Hash: tr.Hash, HTML: &cells}}})
+	if err != nil {
+		t.Fatalf("tr 换单元格: %v", err)
+	}
+	if !strings.Contains(out, `<tr><td>新甲</td><td>新乙</td></tr>`) {
+		t.Fatalf("tr 内层替换不对: %s", out)
+	}
+	badRow := `<tr><td>错</td></tr>`
+	if _, _, err := ApplyEdit(page, Edit{Ops: []Op{{NID: tr.NID, Hash: tr.Hash, HTML: &badRow}}}); !errors.Is(err, ErrBadFragment) {
+		t.Fatalf("tr 里放 tr 应拒绝，实际 %v", err)
+	}
+	row := `<tr><td>丙</td></tr>`
+	out, _, err = ApplyEdit(page, Edit{Ops: []Op{{NID: tbody.NID, Hash: tbody.Hash, HTML: &row}}})
+	if err != nil {
+		t.Fatalf("tbody 换行: %v", err)
+	}
+	if !strings.Contains(out, `<tbody><tr><td>丙</td></tr></tbody>`) {
+		t.Fatalf("新行应落进 tbody: %s", out)
+	}
+	badCell := `<td>错</td>`
+	if _, _, err := ApplyEdit(page, Edit{Ops: []Op{{NID: tbody.NID, Hash: tbody.Hash, HTML: &badCell}}}); !errors.Is(err, ErrBadFragment) {
+		t.Fatalf("tbody 里放 td 应拒绝，实际 %v", err)
+	}
+	item := `<li>新项</li>`
+	out, _, err = ApplyEdit(page, Edit{Ops: []Op{{NID: ul.NID, Hash: ul.Hash, HTML: &item}}})
+	if err != nil {
+		t.Fatalf("ul 换列表项: %v", err)
+	}
+	if !strings.Contains(out, `<ul><li>新项</li></ul>`) {
+		t.Fatalf("新项应落进 ul: %s", out)
+	}
+	badItem := `<p>不是列表项</p>`
+	if _, _, err := ApplyEdit(page, Edit{Ops: []Op{{NID: ul.NID, Hash: ul.Hash, HTML: &badItem}}}); !errors.Is(err, ErrBadFragment) {
+		t.Fatalf("ul 里放 p 应拒绝，实际 %v", err)
+	}
+	tableBody := `<tbody><tr><td>丁</td></tr></tbody>`
+	out, _, err = ApplyEdit(page, Edit{Ops: []Op{{NID: table.NID, Hash: table.Hash, HTML: &tableBody}}})
+	if err != nil {
+		t.Fatalf("table 换 tbody: %v", err)
+	}
+	if !strings.Contains(out, `<table><tbody><tr><td>丁</td></tr></tbody></table>`) {
+		t.Fatalf("新 tbody 应落进 table: %s", out)
+	}
+	badTable := `<div>错</div>`
+	if _, _, err := ApplyEdit(page, Edit{Ops: []Op{{NID: table.NID, Hash: table.Hash, HTML: &badTable}}}); !errors.Is(err, ErrBadFragment) {
+		t.Fatalf("table 里放 div 应拒绝，实际 %v", err)
+	}
+}
+
+// 容器 hash 必须覆盖子树：只有图片不同的两个 .cell 不能同 hash，换子图后 hash 必须变。
+func TestContainerHashCoversSubtree(t *testing.T) {
+	page := `<html><body><div class="cell"><img src="image:a"></div><div class="cell"><img src="image:b"></div></body></html>`
+	trees := mustTree(t, page)
+	var cells []Node
+	for _, n := range trees {
+		if n.Class == "cell" {
+			cells = append(cells, n)
+		}
+	}
+	if len(cells) != 2 || cells[0].Hash == cells[1].Hash {
+		t.Fatalf("不同子图的容器 hash 必须不同: %+v", cells)
+	}
+	blocks := mustScan(t, page)
+	img := findBlock(t, blocks, "img1")
+	next := "image:c"
+	out, _, err := ApplyEdit(page, Edit{Ops: []Op{{NID: img.NID, Hash: img.Hash, Image: &next}}})
+	if err != nil {
+		t.Fatalf("换图: %v", err)
+	}
+	newCells := mustTree(t, out)
+	var newFirst Node
+	for _, n := range newCells {
+		if n.Class == "cell" {
+			newFirst = n
+			break
+		}
+	}
+	if newFirst.Hash == cells[0].Hash {
+		t.Fatalf("换子图后容器 hash 应变化: before=%s after=%s", cells[0].Hash, newFirst.Hash)
+	}
+}
+
+// 文本块 hash 同样要覆盖格式：rich 块走 ops.html，只看 tag+text 会放过「格式变了」的旧副本。
+func TestTextBlockHashCoversFormatting(t *testing.T) {
+	page := `<html><body><p>同一句<span class="dot"></span></p><p>同一句<span class="dot s2"></span></p></body></html>`
+	blocks := mustScan(t, page)
+	if len(blocks) != 2 || blocks[0].Text != blocks[1].Text {
+		t.Fatalf("两段文字应相同: %+v", blocks)
+	}
+	if blocks[0].Hash == blocks[1].Hash {
+		t.Fatalf("格式不同的同文字块 hash 必须不同: %s", blocks[0].Hash)
+	}
+	first := blocks[0]
+	next := `<span class="dot s2"></span>`
+	out, _, err := ApplyEdit(page, Edit{Ops: []Op{{NID: first.NID, Hash: first.Hash, HTML: &next}}})
+	if err != nil {
+		t.Fatalf("改格式: %v", err)
+	}
+	after := mustScan(t, out)
+	if after[0].Hash == first.Hash {
+		t.Fatalf("只改格式后 hash 应变化: before=%s after=%s", first.Hash, after[0].Hash)
+	}
+}
+
+// 删容器（eN）也要走通，不能只支持文本块/图片。
+func TestRemoveContainer(t *testing.T) {
+	page := `<html><body><div class="card"><p>甲</p></div><p>乙</p></body></html>`
+	trees := mustTree(t, page)
+	card := findTree(t, trees, func(n Node) bool { return n.Class == "card" })
+	out, _, err := ApplyEdit(page, Edit{Removes: []RemoveOp{{NID: card.NID, Hash: card.Hash}}})
+	if err != nil {
+		t.Fatalf("remove 容器: %v", err)
+	}
+	if strings.Contains(out, `class="card"`) || strings.Contains(out, "甲") {
+		t.Fatalf("整张卡应删掉: %s", out)
+	}
+	if !strings.Contains(out, "乙") {
+		t.Fatal("兄弟内容不该受影响")
+	}
+}
+
+// 同一批里外层替换/删除与内层修改冲突：内层会落到脱离文档的节点上。
+func TestEditConflictAncestorDescendant(t *testing.T) {
+	page := `<html><body><div class="card"><p>甲</p><p>乙</p></div></body></html>`
+	blocks := mustScan(t, page)
+	trees := mustTree(t, page)
+	card := findTree(t, trees, func(n Node) bool { return n.Class == "card" })
+	p1 := findBlock(t, blocks, "t1")
+	text := "改"
+	outer := `<div class="card"><p>整卡换掉</p></div>`
+
+	if _, _, err := ApplyEdit(page, Edit{
+		Ops: []Op{{NID: card.NID, Hash: card.Hash, Outer: &outer}, {NID: p1.NID, Hash: p1.Hash, Text: &text}},
+	}); !errors.Is(err, ErrEditConflict) {
+		t.Fatalf("outer 外层 + 内层改动应拒绝，实际 %v", err)
+	}
+	inner := `<p>新</p>`
+	if _, _, err := ApplyEdit(page, Edit{
+		Ops:     []Op{{NID: card.NID, Hash: card.Hash, HTML: &inner}},
+		Removes: []RemoveOp{{NID: p1.NID, Hash: p1.Hash}},
+	}); !errors.Is(err, ErrEditConflict) {
+		t.Fatalf("html 外层 + 删除内层应拒绝，实际 %v", err)
+	}
+	if _, _, err := ApplyEdit(page, Edit{
+		Ops:     []Op{{NID: card.NID, Hash: card.Hash, HTML: &inner}},
+		Inserts: []InsertOp{{After: p1.NID, Hash: p1.Hash, HTML: `<p>x</p>`}},
+	}); !errors.Is(err, ErrEditConflict) {
+		t.Fatalf("html 外层 + 内层锚点插入应拒绝，实际 %v", err)
+	}
+
+	// 插在外层元素自己后面是安全的（内层替换不影响元素本身）。
+	okInner := `<p>新</p>`
+	if _, _, err := ApplyEdit(page, Edit{
+		Ops:     []Op{{NID: card.NID, Hash: card.Hash, HTML: &okInner}},
+		Inserts: []InsertOp{{After: card.NID, Hash: card.Hash, HTML: `<p>后面</p>`}},
+	}); err != nil {
+		t.Fatalf("内层替换 + 插在自己后面应允许: %v", err)
 	}
 }
 
@@ -851,6 +1173,19 @@ func TestInsertAfterListItemLandsAfterList(t *testing.T) {
 	}
 	if !strings.Contains(out, "</ul><p>新增</p>") {
 		t.Fatalf("段落应在列表之后: %s", out)
+	}
+}
+
+// 列表项本身不能当「插列表项」的上下文：liftAlways 会把落点抬到整个列表之后，
+// 再插 <li> 就是列表外的孤儿。现在顶层 li 不在 insertTags 里，直接拒绝。
+func TestInsertRejectsOrphanListItem(t *testing.T) {
+	page := `<html><body><ul><li>一</li><li>二</li></ul></body></html>`
+	blocks := mustScan(t, page)
+	last := findBlock(t, blocks, "t2")
+	if _, _, err := ApplyEdit(page, Edit{
+		Inserts: []InsertOp{{After: last.NID, Hash: last.Hash, HTML: `<li>三</li>`}},
+	}); !errors.Is(err, ErrBadFragment) {
+		t.Fatalf("列表项应拒绝（会落到列表外）: %v", err)
 	}
 }
 

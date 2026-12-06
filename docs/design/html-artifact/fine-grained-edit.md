@@ -152,12 +152,17 @@ columns(n, [blocks]) / tag / divider / footer
 
 | 类型 | 编号 | 判定 |
 |---|---|---|
-| 文本块 | `t1, t2, …` | `h1–h6 / p / li / td / th / figcaption / blockquote / pre / dt / dd / caption`，且直接子节点只有文本与内联元素（`span/a/b/i/em/strong/code/br`） |
+| 文本块 | `t1, t2, …` | `h1–h6 / p / li / td / th / figcaption / blockquote / dt / dd / caption`，且直接子节点只有文本与内联元素（`span/a/b/i/em/strong/code/br`）；**`div` 也收**，但只有文字非空、子节点只有文字/内联时才算（空布局 `div` 留给容器）。刻意不收 `pre` |
 | 图片 | `img1, img2, …` | `<img>` |
+| 容器 | `e1, e2, …` | `div / section / article / header / footer / main / aside / nav / figure / picture / table / thead / tbody / tfoot / tr / colgroup / ul / ol / dl`，以及「带块级子元素」的 `li / td / th / blockquote / figcaption / caption / p / h1–h6 / dt / dd` |
+
+- 文本块 / 图片进 `get(outline)`（日常改文字用）；容器只进 `get(view="tree")`（改结构时用），不混进 outline，避免大页把日常上下文撑大；
+- 每个容器也带 `hash`：`sha1(渲染后的 outer HTML)` 前 8 位（覆盖子树，换子图/子 class 后必须变）；
+- `div.cap` 这类图注虽然是 `tN`，但收缩判据仍按 class 认图注（`captionLike` 只把**语义文字块**视为「模型自己删」，`div` 不算），删图时继续跟着走。
 
 每个 nid 附带：
 
-- `hash`：`sha1(tag + "\x00" + 文本)` 前 8 位（图片用 `src` 参与哈希），**防错位**；
+- `hash`：文本块用 `sha1(渲染后的 outer HTML)`、图片用 `sha1(src + alt)` 前 8 位，**防错位**（格式/属性/子结构变了 hash 也变）；
 - `rich`：块内是否含内联元素（`true` 表示有高亮/链接/code）。
 
 `get` 与 `patch` 必须共用同一个遍历函数，保证编号一致。
@@ -170,7 +175,8 @@ columns(n, [blocks]) / tag / divider / footer
 
 ```json
 { "artifact_id": "…", "view": "outline" }           // 默认
-{ "artifact_id": "…", "view": "block", "nid": "t3" } // 单块全文
+{ "artifact_id": "…", "view": "tree" }              // 容器清单（改结构用）
+{ "artifact_id": "…", "view": "block", "nid": "t3" } // 单块全文 + inner/outer
 { "artifact_id": "…", "view": "style" }              // <style> 内容
 { "artifact_id": "…", "view": "full" }               // 整页原文（逃生口）
 ```
@@ -191,8 +197,27 @@ columns(n, [blocks]) / tag / divider / footer
 ```
 
 - 文本块只给首 60 字（`text` 超长时加 `"truncated": true`），拿全文走 `view=block`；
+- `view=block` 的 `text + inner + outer` 上限 64KB：超过就说明这已经不是「一块」，先用 `tree` 找更小的容器，或 `view=full`（上限 128KB）；
 - 图片块给 `image:<id>`；`data:` 直写的图**只给** `"legacy": true` + `"image_bytes"`，**绝不回传 base64**（一张 3–5MB 的图会把 outline 变成几 MB）。
 - 每块原样带 `class`（没有就不给，超 80 字截断并附 `"class_truncated": true`——截断了别整段照抄，抄到半截类名对不上）：间距、配色都写在 class 上，模型 `insert` 时要照抄相邻块的它，否则插进来的是裸标签、紧贴上一段。
+
+`tree` 返回示例（大页约 5–10KB，只在改结构时读）：
+
+```json
+{
+  "nodes": [
+    {"nid": "e1", "tag": "div", "class": "page", "depth": 1, "chars": 412, "hash": "a1b2c3d4"},
+    {"nid": "e7", "tag": "div", "class": "night", "depth": 2, "text": "11-15 22:40 → 09:20", "chars": 19, "hash": "9f8e7d6c"},
+    {"nid": "e12", "tag": "table", "depth": 2, "text": "夜 入睡 起床 净时长", "chars": 9, "hash": "77aa88bb"},
+    {"nid": "e14", "tag": "tr", "depth": 4, "text": "11-15 | 22:40 | 09:20 | 10.0h", "chars": 25, "hash": "11223344"}
+  ],
+  "tip": "改整行/卡片/表格行：先 get(block) 拿 inner/outer，再 patch(ops.html / outer)…"
+}
+```
+
+- 容器只有 `eN`，不列文本块/图片（那些在 outline）；
+- `depth` 从 body 的直接子元素算 1，隐式 `<tbody>` 也占一层；
+- `text` 只给首 40 字（超长时 `"truncated": true`），定位用，改内容走 `view=block`。
 
 #### patch
 
@@ -201,11 +226,13 @@ columns(n, [blocks]) / tag / divider / footer
   "artifact_id": "…",
   "ops": [
     {"nid": "t3", "hash": "a1b2c3d4", "text": "新的一段文字"},
-    {"nid": "img2", "hash": "9f8e7d6c", "image": "<新 image id>", "alt": "新的说明"}
+    {"nid": "img2", "hash": "9f8e7d6c", "image": "<新 image id>", "alt": "新的说明"},
+    {"nid": "e57", "hash": "11223344", "html": "<span class=\"dot s2\"></span>已回款 <b>50</b>"},
+    {"nid": "e61", "hash": "55667788", "outer": "<tr class=\"night\"><td>11-16</td><td>23:10</td></tr>"}
   ],
   "insert": [
-    {"after": "t3", "hash": "a1b2c3d4",
-     "html": "<figure><img src=\"image:abc\" alt=\"菜单\"><figcaption>今晚的菜单</figcaption></figure>"}
+    {"after": "e61", "hash": "55667788",
+     "html": "<tr><td>11-17</td><td>00:20</td></tr>"}
   ],
   "remove": [
     {"nid": "img2", "hash": "77aa88bb"}
@@ -219,14 +246,19 @@ columns(n, [blocks]) / tag / divider / footer
 ```
 
 - `ops` / `insert` / `remove` / `style` / `title` / `summary` / `tags` 至少给一个；
+- `ops` 四选一：`text`（纯文字）/ `image`（换图）/ `html`（换内层 HTML，保留外层标签与 class）/ `outer`（换整个元素）。`alt` 只能跟图片一起；
+- `text` 只给纯文字块；`rich: true` 走 `html`；
+- `html` 按目标元素的内容模型校验：`tr` 里只能放 `td/th`，`table` 里只能放表格族，`ul/ol` 里只能放 `li`，`p/h1–h6` 只能放文字/内联；`div/td/卡片`可以放文字与块级内容；
+- `outer` 必须正好一个元素，且符合父容器的子节点规则（`tr` 的父是 `tbody` 就还放 `tr`，`td` 的父是 `tr` 就还放 `td/th`）；
 - `title` / `summary`（可选，2026-11-07）：只改元数据，不传＝沿用旧值；trim 后不允许空串或超过 80 / 200 字。可以和块编辑放在同一次请求里（同一条 UPDATE 落库，仍带 `source_html` 乐观锁）；只改元数据时不重写正文（仍会读一次页面行做归属校验、取旧值），**老页面（没有 `source_html`）也能改**；
 - `tags`（可选，2026-10-31）：整套替换标签，1–5 个，空串拒绝；不参与块编辑的 hash 校验，也不触发正文重新清洗（只改 `tags` 列）；
-- `insert`：插到 `after` 块的后面；`html` 是**块级片段**（figure/div/p/img…），图片写 `image:<id>`，服务端统一清洗 + 内联；单次 ≤10 段；
-- `remove`：删掉整块；单次 ≤20 块。删完从该块的父节点向上**收缩变空的容器**（判据见 §4.5「空容器」）：删图不留空相框 + 孤立图注，删光单元格不留 `<table>` 骨架；同一 figure 里还有别的图就不动；
+- `insert`：插到 `after` 块的后面；**片段按「将要落进去的父容器」解析**——锚在 `tr` 上可插 `<tr>`，锚在 `td` 上可插 `<td>`，锚在 `.night` 这类 div 上可插同类横条；其它位置仍是块级片段（figure/div/p/img…），图片写 `image:<id>`，服务端统一清洗 + 内联；单次 ≤10 段；
+- `remove`：删掉整块/容器/表格行；单次 ≤20 块。删完从该块的父节点向上**收缩变空的容器**（判据见 §4.5「空容器」）：删图不留空相框 + 孤立图注，删光单元格不留 `<table>` 骨架；同一 figure 里还有别的图就不动；
 - 同一块不能既在 `ops` 又在 `remove`；`insert.after` 也不能是被删的块；
+- **同一批里，外层替换/删除与它子树里的任何 op/insert/remove 互斥**：内层会落到已脱离文档的节点上，直接 `ErrEditConflict`，分成两次 patch；
 - 全部校验通过才写入（**事务性**），任何一个失败整次拒绝、不动库；
 - 写完重新走 `htmlsanitize` + `inlineImages`，同时更新 `html` 与 `source_html`；
-- 返回只回摘要：`{"artifact_id", "title", "summary", "tags", "updated": ["t3", "img2"], "inserted": 1, "removed": 1, "style_updated": true, "page_bytes": 3620}`。`updated` 只列**内容被替换**的块（`ops` 的 nid）；删除块有自己的计数（`removed`），不再混进 `updated`——删掉的块连 nid 都不存在了，混进去只会让调用方误判「哪块只是改了字」。
+- 返回只回摘要：`{"artifact_id", "title", "summary", "tags", "updated": ["t3", "img2"], "inserted": 1, "removed": 1, "style_updated": true, "page_bytes": 3620}`。`updated` 只列**内容被替换**的块（`ops` 的 nid，含 `html/outer`）；删除块有自己的计数（`removed`），不再混进 `updated`——删掉的块连 nid 都不存在了，混进去只会让调用方误判「哪块只是改了字」。
   带 `title`/`summary`/`tags` 是给客户端的：patch 后同 id 的卡要按「只留最新」收敛到本轮，摘要与标签得跟着更新。
 
 #### create
@@ -254,21 +286,27 @@ patch
 
 **nid / hash**
 
-- `nid` 必须匹配 `^(t|img)\d+$` 且存在于本次编号表；
+- `nid` 必须匹配 `^(t|e|img)\d+$` 且存在于本次编号表；
 - `hash` 必须与实际内容一致（页面被另一端改过 → 不一致 → 拒绝，提示重新 `get`）；
-- `rich: true` 的文本块**拒绝** `text` patch（会压平内联高亮/链接），错误里提示「整页重写或先去掉内联格式」；
+- `rich: true` 的文本块**拒绝** `text` patch（会压平内联高亮/链接），错误里提示「用 `ops.html` 传完整内联 HTML」；
 - 同一请求里重复 nid → 拒绝（避免后写覆盖前写）；
 - `insert.after` 必须存在、hash 匹配、且不在 `remove` 里；`remove.nid` 必须存在且 hash 匹配；
 - 同一 nid 不能同时出现在 `ops` 和 `remove`（删和改一次做不了，提示分两次）；
-- 插入片段：非空、≤64KB、顶层只允许块级标签（`script/style/iframe/meta/link/form` 直接拒绝；散文本也拒绝）；
-- 片段**子树里**出现会被安全清洗删掉的标签（`script/iframe/object/embed/form/input/…`，与 `htmlsanitize.dropTags` 同一组）→ 直接拒，文案说明「会被安全清洗删掉」。否则「插入成功」其实是内容被清洗没了，模型会以为插进去了；
-- 插入片段顶层的 `tr/td/th/thead/tbody/tfoot/col/colgroup/caption` → 明确报「表格行列不能单独插入，请整张 `<table>` 一起插」（这些标签在 `<div>` 上下文里会被 HTML5 静默丢弃，不单独拦会报成「散文本」误导模型）；
+- **外层替换/删除与子树里的修改互斥**：同一批里，`ops.outer` / `remove` 的目标节点，以及 `ops.html` 目标的子树里，不能再出现任何 op/insert/remove（`ErrEditConflict`）。否则内层 op 会落到已脱离文档的节点上，静默不生效或改错位置；
+- 插入片段：非空、≤64KB；`insert` 顶层只允许块级标签（散文本拒绝），`html` 允许文字/内联内容，`outer` 必须正好一个元素；
+- 片段**子树里**出现会被安全清洗删掉的标签（`script/iframe/object/embed/form/input/…`，与 `htmlsanitize.dropTags` 同一组）→ 直接拒，文案说明「会被安全清洗删掉」。否则「插入成功」其实是内容被清洗没了，模型会以为插进去了；`style/title/head/body/html` 也拒绝（不属于局部片段）；
+- **按落点父容器解析片段**（不再固定 `<div>` 上下文）：
+  - `insert` 的父容器是 `table` → 只能 `caption/colgroup/thead/tbody/tfoot/tr`；`thead/tbody/tfoot` → `tr`；`tr` → `td/th`；`ul/ol` → `li`；`dl` → `dt/dd/div`；`picture` → `source/img`；`colgroup` → `col`；其它 → 通用块级标签；
+  - `ops.html` 按目标元素的内容模型校验：`tr` 里只能放 `td/th`，`table` 里只能放表格族，`ul/ol` 里只能放 `li`，`p/h1–h6` 只能放文字/内联；`div/td/卡片`可以放文字与块级内容；
+  - `ops.outer` 按**父容器**的子节点规则校验（`tr` 的父是 `tbody` 就还放 `tr`；`td` 的父是 `tr` 就还放 `td/th`）；
+  - 通用上下文里的 `tr/td/th/…` 仍拒绝（`rejectTableParts`）：它们在 `<div>` 上下文里会被 HTML5 静默丢弃或 foster-parent；
+  - 注意 `insert` 的落点会被 `liftAlways` 抬到 `ul/ol/dl/picture` **之后**，所以 `ul/ol→li`、`dl→dt/dd`、`picture→source/img` 这些映射只对 `ops.html`/`outer` 生效；**给列表加项没有 insert 原语**，用 `ops.html` 换整个列表的内层。顶层 `li/dt/dd` 不在通用 `insertTags` 里，直接拒绝；
 - **锚点落在容器之后**：锚点是 `ul/ol/dl/picture` 的**直接子块**时，落点一律抬到容器**之后**（容器兄弟层级）——锚在列表项上插段落，落在整个列表之后，不会产出 `<ul><p>`。`figure` 只在**锚点是 `figcaption`/`caption`** 时抬（插在图注之后会变成「图注后面还有内容」，非法）；锚在照片上照旧插在 `figure` 内，方便「照片下面加一句说明」并沿用 figure 的内部样式。布局用的 `div` 不抬（卡片里加段落就该留在卡片里）。
-- **锚点在表格结构里**：`insert.after` 的父节点是 `table/thead/tbody/tfoot/tr` → 拒绝（`ErrBadAnchor`）。锚在 `td/th/caption` 上插块级片段会写成 `<tr><td>x</td><p>…</p></tr>`，浏览器 foster-parent 把内容挤出表格、位置和样式静默跳走（而 `outline` 看起来一切正常）。文案指出两条出路：加段落锚在**整张 `<table>` 之后的块**上，加行/加格只能整页重写；
+- **表格锚点按上下文走**：锚在 `tr` 上可插 `<tr>`（落进 tbody），锚在 `td` 上可插 `<td>`（落进 tr）；锚在 `td` 上插 `<p>` 会写出 `<tr><td>x</td><p>…</p></tr>`，浏览器 foster-parent 把内容挤出表格，所以按 `tr` 上下文拒绝。表格本身有 `eN`，可以在整张表之后加块；
 - **空容器收缩**（`remove` 之后）：从父节点向上，逐层删掉「已经只剩残渣」的容器，**停在 `<body>`（body/html 永不删）**。两档判据：
   - 删节点时顺手清掉相邻的纯空白文本节点，源码不留空白行（`get(full)` 读回来仍是原缩进）；
   - 通用：子树里没有 `img/picture/svg/video/audio/canvas/iframe/embed/object/hr`，也没有 `figcaption`/`caption` 之外的非空文本；
-  - **图注按语义标记认，不按「有没有 nid」放宽**：`figcaption` / `caption` 标签，以及 **class 带 `cap` 词根**（`.cap` / `.caption` / `.cap-note`）且本身不是语义块的元素，里面的**文字**不算内容（跟着图一起收）；但子树里的**图片/视频仍算内容**——图注里放一张小图时，删主图不能把它一起带走。其余文字一律算内容——模型写在 `<div>` 里的正文不会因为删图被带走（见 §五）；
+  - **图注按语义标记认，不按「有没有 nid」放宽**：`figcaption` / `caption` 标签，以及 **class 带 `cap` 词根**（`.cap` / `.caption` / `.cap-note`）且本身不是语义块的元素，里面的**文字**不算内容（跟着图一起收）；但子树里的**图片/视频仍算内容**——图注里放一张小图时，删主图不能把它一起带走。其余文字一律算内容——模型写在 `<div>` 里的正文不会因为删图被带走（见 §五）；`div.cap` 现在是 `tN`，但收缩判据仍按 class 认图注，不按「有没有 nid」放宽；
 - 数量上限：`ops ≤50`、`insert ≤10`、`remove ≤20`。
 
 **内容**
@@ -306,7 +344,9 @@ patch
 |---|---|
 | 页面已变 | `页面已变（另一处改过），请重新 html.get 拿新 nid` |
 | nid 不存在 | `没有这个块 t9；先用 html.get(view="outline") 看现有块` |
-| rich 块 | `t2 含高亮/链接等内联格式，patch 会丢格式；要改它请 view="full" 后整页重写` |
+| rich 块 | `t2 含高亮/链接等内联格式，text 会压平格式；改用 ops.html 传完整内联 HTML` |
+| 片段与父容器不匹配 | `在 <tr> 里只能插 <td> / <th>，不能是 <p>`（按落点上下文列出可插标签） |
+| 外层与内层同批修改 | `t3 在 e5 的子树里，外层替换/删除会让它失效；把外层和里面的修改分成两次 patch` |
 | 图片失效 | `图片 <id> 内联失败（可能已过期或已删）：换一张或整页去掉这张图` |
 | 老页面 | `这页是早期格式（没有原文），只能重新生成` |
 
@@ -315,8 +355,10 @@ patch
 **第一层：系统提示（常驻，不依赖渐进暴露）**
 
 > 修改 HTML 页面时按改动大小选动作，不要默认重传整页：
-> - 改文字、数字、换图 → `html.get(view="outline")` 找 nid → `html.patch(ops)`
-> - 加一段/加一张图 → `html.patch(insert)`；删一段/删一张图 → `html.patch(remove)`
+> - 改纯文字、数字、换图 → `html.get(view="outline")` 找 `tN/imgN` → `html.patch(ops.text / image)`
+> - 改带格式的纯文字行、KPI（只含文字/内联）→ `get(view="outline")` 的 rich `tN` → `get(view="block")` 拿 `inner/outer` → `html.patch(ops.html)`
+> - 改整行、卡片、表格行（含块级子元素）→ `html.get(view="tree")` 找 `eN` → `html.get(view="block")` 拿 `inner/outer` → `html.patch(ops.html / outer)`
+> - 加一段/一张图/一行/一格 → `html.patch(insert)`；删一段/一张图/一整行 → `html.patch(remove)`
 > - 改颜色、字体、间距 → `html.get(view="style")` → `html.patch(style=…)`
 > - 只有重排版式、整页换结构才 `html.get(view="full")` + `create(artifact_id)`
 >
@@ -329,35 +371,39 @@ patch
 
 **第三层：工具返回**
 
-- `get(outline)` 结果带 `tip`，并写死「div 里的文字没有 nid（只认标题/段落/列表/表格单元格等语义块），改它请 `view="full"` 整页重写」——模型每次看 outline 都会看到；
-- `patch` 的描述里同样写一句（防止模型不读 tip）：只有语义块有 nid，别拿不存在的 nid 反复试；
-- `patch` 带了 `insert` / `remove` 时回一句「块编号已重排，继续改请重新 `get(view="outline")`」——hash 是按内容算的、没变，变的是「第几块」；
-- 锚点规则写进描述 + tip：**加在页面末尾就锚在页脚之前那块**（锚在 `<footer>` 内部的块上会插进页脚里，样式跟着页脚走）；**别锚在 `td/th` 上**（会插出 `<tr><td>x</td><p>…</p></tr>` 这种非法结构，浏览器重解析后位置会跳）——这条服务端也硬拒（§4.5 `ErrBadAnchor`），提示词只负责让模型少撞一次；
-- 插入片段的 `class` **照抄相邻块**（`get(outline)` 每块都带 `class`）——间距/配色都在 class 上，不抄就是紧贴上一段的裸标签；
+- `get(outline)` 结果带 `tip`：改文字/换图用这里的 `tN/imgN`；带格式的纯文字行（rich `tN`）先 `get(block)` 拿 `inner/outer` 用 `ops.html`；带块级子元素的整行、卡片、div 拼的表格用 `get(view="tree")` 的 `eN`——模型每次看 outline 都会看到；
+- `get(tree)` 结果带 `tip`：加表格行锚在最后一个 `tr` 上、加格子锚在最后一个 `td` 上；加卡片/横条锚在同类 `eN`（只含文字/内联的在 outline 的 `tN`，直接拿它当 insert 锚点）；结构改完重新 `get`；
+- `patch` 的描述里同样写动作表（防止模型不读 tip）：可定位的是 outline 的 `tN/imgN` 与 tree 的 `eN`，别拿不存在的 nid 反复试；
+- `patch` 带了 `insert` / `remove`，或 `ops` 里用了 `html` / `outer` 时回一句「块编号已重排，继续改请重新 `get(view="outline")` / `get(view="tree")`」——hash 是按内容算的、没变，变的是「第几块」；
+- 锚点规则写进描述 + tip：**加在页面末尾就锚在页脚之前那块**（锚在 `<footer>` 内部的块上会插进页脚里，样式跟着页脚走）；**表格加行锚 `tr`、加格锚 `td`**，片段按落点父容器解析，插错类型服务端会报「在 `<tr>` 里只能插 `<td>/<th>`」；**同一批不要外层替换/删除 + 内层修改**（服务端硬拒，§4.5）；
+- 插入片段的 `class` **照抄相邻块**（outline/tree 每块都带 `class`）——间距/配色都在 class 上，不抄就是紧贴上一段的裸标签；
 - `create` 改版成功且整页 > 10 KB 时附 `tip: 下次改文字用 html.patch`；
+- `get(full)` 整页正文、以及超过 2KB 的 `get(block)` 的 `inner/outer`，历史回放一律换 stub（hash 过期后复用旧副本会静默回滚），重新读就有；
 - `patch` 结果只回摘要，不回整页。
 
 ---
 
 ## 五、边界与已知限制
 
-- **只有「重排版式」走整页**：增删段落/图片用 `insert` / `remove`；换版式、整页重构才用 `get(full)` + `create(artifact_id)`；
-- 表格只能改单元格文字，不能增删行列（行列属于结构重排；整张 `<table>` 可以插）；
-- **rich 块不能 patch 文本**：含内联高亮/链接的段落要整页改（以后的扩展点是「按内联片段编辑」）；
+- **只有「重排版式」走整页**：增删段落/图片/表格行用 `insert` / `remove`，改整行/卡片/KPI 用 `ops.html/outer`；换版式、整页重构才用 `get(full)` + `create(artifact_id)`；
+- 表格支持加行（锚 `tr` 插 `<tr>`）、加格（锚 `td` 插 `<td>`）、换整行（`ops.outer`）；**增删列没有原语**，属于整页重排；
+- **rich 块不能用 `text`**：含内联高亮/链接的段落，`text` 会压平格式被拒；改用 `ops.html` 传完整内联 HTML（保留 `span/a/b` 等）；
 - `style` 是整段替换，不能只改一条 CSS 规则；页面原本没有 `<style>` 时，`get(style)` 回空 hash，带 `style_hash=""` 的 `patch(style=…)` 会**新建**一段（不必整页重写）；
 - nid 不跨版本：`get` 之后页面被改过，旧 nid/hash 失效；
-- 图片只能是 `image:<id>` 引用，早期页面里的 `data:` 图片不支持 patch（outline/block 只给 `legacy + image_bytes`，**不回传 base64**）；
-- **`div` 段落 / 单元格不参与 patch**：`textTags` 只收语义块级元素（h1–h6/p/li/td/th/figcaption/blockquote/dt/dd/caption）。现有页面里用 `<div>` 拼的表格、时间线标签只能整页改——刻意不做，`div` 多为布局容器，放开会误伤结构。**已在 `get(outline)` 的 tip 与 `patch` 描述里写死**，模型不会拿着不存在的 nid 反复试；
+- 图片只能是 `image:<id>` 引用，早期页面里的 `data:` 图片不能用 `ops.image` 换（outline/block 只给 `legacy + image_bytes`，**不回传 base64**；legacy 图标了 `contains_legacy_image` 时也不给 `inner/outer`）；要把老图换成新引用，用 `ops.outer` 换掉整个 `<img>`；
+- **`div` 叶子文字参与 patch**：只含文字/内联、文字非空的 `div` 是 `tN`（KPI、div 表格单元格、时间线标签直接 `ops.text`）。空布局 `div`（`.dot/.tape`）和带块级子元素的 `div` 是容器 `eN`，改结构用 `get(tree)`；
 - **`pre` 不参与 patch**：缩进是内容，归一化会压平；
 - **多段 `<style>` 只认第一段**（`get(style)` 与 `patch(style)` 都是）：模型正常只写一段，多段属异常；
-- **图注跟着图走**：写成 `<figcaption>` / `<caption>` 或 class 带 `cap`（`.cap` / `.caption` / `.cap-note`）的说明文字，删图时会跟整个相框一起收掉（它们没有 nid，模型删不掉）；但图注里的**图片/视频**算内容，会保住相框。其余文字（哪怕写在 `<div>` 里、没有 nid）都算内容，删图不会带走它；想保住图注就写成 `<p>` / `<h3>`（有 nid），相框会保留、模型自己再 `remove`；
-- **`remove` 允许删单个 `td/th/caption`**：会得到列数不齐的表（HTML 仍合法、位置不跳），和 `insert` 侧「表格里不许插」不对称。清空单元格建议把 `text` 改成空串；删行/删列属于结构重排，请整页重写。暂不放宽成硬拒（删表头多余的列是真实需求）；
+- **图注跟着图走**：写成 `<figcaption>` / `<caption>` 或 class 带 `cap`（`.cap` / `.caption` / `.cap-note`）的说明文字，删图时会跟整个相框一起收掉；`div.cap` 现在有 `tN`，但收缩判据仍按 class 认图注（不按「有没有 nid」放宽）。图注里的**图片/视频**算内容，会保住相框；语义块（如 `<p class="cap">`）仍算内容，相框会保留、模型自己再 `remove`；
+- **`remove` 允许删单个 `td/th/caption` / 表格行 / 整个容器**：删 `td` 会得到列数不齐的表（HTML 仍合法、位置不跳）；删行用 `remove(tr)`，删列只能整页；
 - **删掉某格/某卡里唯一的内容，那一格/那张卡会一起消失**：`<td><p>甲</p></td>` 删掉 `甲` 就是整格没了（表格会少一列），`<div class="cell"><p>甲</p></div>` 同理。卡片网格上这是想要的（删卡即整张卡消失）；要只清空文字而不删格，得整页改；
 - **删到整页不足 200 字节会被拦**：`patch` 会回「删完这页就空了：至少留一块，或用 create 重建整页」；
 - **`insert` 不幂等**：同一次 insert 重复提交会插两份（响应丢了 + 模型重试才会踩到）；
-- **表格是最后一个块时没法往后追加**：`table` 没有 nid、不能当锚点，而 `insert` 只支持「锚在某块之后」；这种页面只能整页重写（描述里已写明）；
+- **同一批不能既换/删外层又改内层**：会报 `ErrEditConflict`，拆成两次 patch；
+- **`html/outer` 有内容模型校验**：`tr` 里只能放 `td/th`、`table` 里只能放表格族、`ul/ol` 只能放 `li`、`p/h1–h6` 只能放文字/内联；`outer` 必须正好一个元素且符合父容器的子节点规则。放错会明确拒绝，不会静默被浏览器挪位置；
+- **tree 在大页约 5–10KB**：只在改结构时读；日常改文字仍用 1–3KB 的 outline。容器只列到块级外壳，不含内联元素；
 - **把块删光后没有锚点可用了**：只能 `get(full)` + `create` 重建；
-- **结构改动后 nid 会顺移**：删掉一块，后面所有块的编号前移（hash 是按内容算的、不变，变的是 nid→hash 的配对），所以 `insert`/`remove` 之后必须重新 `get(outline)`；
+- **结构改动后 nid 会顺移**：删掉一块，后面所有块的编号前移（hash 是按内容算的、不变，变的是 nid→hash 的配对），所以 `insert`/`remove` 之后必须重新 `get(outline)` / `get(tree)`；
 - **patch 会把整页图片重新内联**：源图超过 15 天保留期且期间没续期的，改一句话也会因为「图片已过期」整页失败（错误点名 id）。这是沿用现有内联管线的结果，暂不做「从成品 data: 复用」的优化——真频繁触发再做。
 
 ---
@@ -383,6 +429,12 @@ patch
 9. **老页面**：对无 `source_html` 的页 `get` → 明确报「早期格式，只能重做」。
 10. **删空表格**：把一张表的单元格全删 → `<table>` 骨架一起消失，不留空行。
 11. **加到末尾**：说「最后加一节总结」→ 锚在页脚之前那块，新内容落在正文末尾、页脚**之前**（锚在页脚内部的块上会插进页脚里）。
+12. **改 KPI 数字**：说「把总睡眠那个数改成 8.2」→ `get(outline)` 里 `.kval` 已是 `tN` → `patch(ops.text)`；不出现 `get(full)` / `create`。
+13. **改带格式的收入行**：说「鞋柜那行加上已回款」→ `get(outline)` 里 `.lg` 是 rich `tN`（只含 span/文字）→ `get(block)` 拿 `inner` → `patch(ops.html)`；`span.dot` 保留，其他行不动。只有该行含块级子元素时才改走 `get(tree)` 的 `eN`。
+14. **表格加一行**：说「11-16 也加进睡眠表」→ `get(tree)` 找最后一个 `tr` → `patch(insert)` 插 `<tr>…</tr>`；新行落在 tbody 末尾，列数对齐。
+15. **表格改整行**：说「11-15 那行日期写错了」→ `get(tree)` 找该 `tr` → `get(block)` 拿 `outer` → `patch(ops.outer)`；只换这一行。
+16. **加夜间横条**：说「昨晚也加一条」→ 只含文字/内联的 `.night` 是 outline 的 `tN`，直接拿它的 nid 当 `patch(insert)` 锚点插同类 `<div class="night">…</div>`；含块级子元素时才用 `get(tree)` 的 `eN`。样式跟着同类容器走。
+17. **外层和内层一起改**：试图 `outer` 换整张表、同时改表里的 `td` → 报 `ErrEditConflict`，拆成两次 patch；页面不动。
 
 ---
 
@@ -390,7 +442,9 @@ patch
 
 - **模型不守规矩**：仍然整页读+整页写。影响只是「没省到」，功能不坏；靠三层提示词 + 验收剧本 1 观察，必要时把 `create(artifact_id)` 的整页重写加一条「改动很小请用 patch」的提示（不做硬拒，避免卡死正常改版）。
 - **nid 错位**：由 hash + 乐观锁兜住；最坏情况是多一次 `get`。
-- **rich 块被拒**：含内联标记的段落只能整页改，可能多花一次 token；这是「不静默丢格式」的代价。
+- **rich 块不能用 text**：含内联标记的段落改用 `ops.html`（局部换内层），不再是「只能整页」；模型若仍用 `text` 会被拒，可能多花一次 token。这是「不静默丢格式」的代价。
+- **tree 只覆盖块级容器**：包在 `<a>`/`<span>` 里的卡片外壳没有 `eN`，只能改里面的容器；这种结构少见，真遇到再做内联容器 nid。
+- **html/outer 的内容模型校验**：`tr`/`table`/`ul`/`p` 等有硬规则，模型放错会拒绝；好处是不会静默被浏览器挪位置。
 - **CSS 整段替换**：改一个小颜色也要传 5 KB 左右；等真嫌大再做「按规则改」。
 - **样式清洗**：模型写的 CSS 经过 `htmlsanitize` 的 CSS 清洗，可能和预期有出入（现有行为，不是新增风险）。
 - **跨轮拿旧副本整页重写**：乐观锁只覆盖单次请求的读→写；历史里那份 `get(full)` 在第一次 `patch` 后就过期。由 `docs/design/tool-result-history/design.md` 的「回放时把 `get(full)` 换成 stub（当轮仍是全文）」兜住，模型下一轮只能重新 `get(outline)`。
@@ -501,3 +555,13 @@ patch
   - 起因：这段是「改页面选哪个动作」的工具规则，却和 `行为准则 / 回复形态` 排在一起；内容还与 `create` 的函数描述重复。它常驻的唯一理由是 `html` 工具走渐进暴露，规则必须在 `expose_tools.enable` 之前可见（§4.7 第一层）。
   - 决定：内容不变，位置从 Layer 1 挪到工具目录之后（`PromptBuilder.toolRules`，Layer 3.5），与「子任务优先 / 事件全貌 / 用户信息深挖」同区；plan 模式不渲染（`html.patch` 是写操作）。行为准则同时收窄为 1–7（纯人格），原 8/9/10 一并移入该区。
   - 影响文件：`server/internal/agent/promptbuilder/{static.go,builder.go,builder_test.go}`。
+- **2026-12-05 · 通用容器编辑（div 叶子 / eN / ops.html / outer / 上下文插入）**
+  - 起因：dev 库 169 次 `html__create` 里 72 次带 `artifact_id` 整页覆盖；模型原话「收入那块是 div 手写的表，patch 改不了 div 里的字，只能整页重写一次」。根因是 nid 只发给语义文字叶子 + 图片，`insert` 固定按 `<div>` 解析，富文本没有安全通道。
+  - 决定：`div` 叶子文字（只含文字/内联、文字非空）并入 `tN`；空布局 `div` 与带块级子元素的 `div` 是容器。`captionLike` 改用 `semanticTextTags`，`div.cap` 仍是图注、删图跟着收。
+  - 决定：新增容器 `eN` 与 `get(view="tree")`（nid/tag/class/depth/文本预览/hash）；`eN` 与 `tN/imgN` 同一次遍历编号，不做持久化 `data-nid`。
+  - 决定：`ops` 增加 `html`（换内层，保留外层 class/样式）与 `outer`（换整个元素）；`get(view="block")` 同时返回 `inner/outer`，legacy `data:` 图不回传 `outer`。rich 块的 `text` 仍拒绝，但错误文案改为指向 `ops.html`。
+  - 决定：`insert` 按落点父容器解析片段（table/tbody/tr/ul/dl/picture…），加行锚 `tr`、加格锚 `td` 成为合法路径；通用上下文的表格族仍拒。同一批里外层替换/删除与内层 op/insert/remove 冲突 → `ErrEditConflict`。
+  - 决定：表格本身有 `eN`，可以在整张表之后加块；「表格是最后一个块只能整页重写」的限制移除。增删列仍无原语。
+  - 决定：容器与文本块的 `hash` 都用渲染后的 `outer HTML`（覆盖子结构/属性/格式），`img` 仍用 `src+alt`；`get(block)` 上限 64KB，超过先用 `tree` 找更小容器；`inner/outer` 超过 2KB 时历史回放换 stub，避免跨轮复用过期副本。
+  - 决定：提示词区分「只含文字/内联的 rich 行」仍是 outline 的 `tN`（用 `ops.html`），`tree` 只负责带块级子元素的容器；`div.cap` 虽然是 `tN`，收缩判据仍按 class 认图注。
+  - 影响文件：`server/internal/util/htmlpatch/htmlpatch.go` + 测试、`server/internal/tool/html_artifact.go` + 测试、`server/internal/tool/tool_edges_test.go`、`server/internal/agent/promptbuilder/static.go`、`server/internal/agent/history_stub.go` + 测试、本文件。客户端与表结构零改动。

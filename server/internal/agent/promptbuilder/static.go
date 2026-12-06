@@ -101,8 +101,10 @@ const replyFormRule = `默认第一档；仅当用户明确说"多说点 / 展�
 // artifactEditRule — HTML 页面改版的动作选择。常驻注入：html 工具是渐进暴露的，
 // 这条规则必须在模型 enable 它之前就生效（见 docs/design/html-artifact/fine-grained-edit.md §4.7）。
 const artifactEditRule = `改 HTML 页面（html 工具）时按改动大小选动作，不要默认重传整页：
-- 改文字、数字、换图 → html.get(view="outline") 找 nid → html.patch(ops)
-- 加一段/加一张图 → html.patch(insert)；删一段/删一张图 → html.patch(remove)
+- 改纯文字、数字、换图 → html.get(view="outline") 找 tN/imgN → html.patch(ops.text / image)
+- 改带格式的纯文字行、KPI（只含文字/内联）→ html.get(view="outline") 的 rich tN → html.get(view="block") 拿 inner/outer → html.patch(ops.html)
+- 改整行、卡片、表格行（含块级子元素）→ html.get(view="tree") 找 eN → html.get(view="block") 拿 inner/outer → html.patch(ops.html / outer)
+- 加一段/一张图/一行/一格 → html.patch(insert)；删一段/一张图/一整行 → html.patch(remove)
 - 改颜色、字体、间距 → html.get(view="style") → html.patch(style=…)
 - 只有重排版式、整页换结构才 html.get(view="full") + create(artifact_id)
 

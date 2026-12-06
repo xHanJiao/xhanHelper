@@ -97,4 +97,9 @@
 
 ### UI 门
 
-（待 `--regress` 结果）
+- `client/xHelper/scripts/uitest/run_uitest.sh --regress release-1206c`：**62 passed / 62**，
+  报告 `.opencode/html/uitest-p0b/20261206-092744/report.html`。
+- 前一次 `release-1206b` 也是 62/62（`20261206-092245`）；更早一次 `release-four-features` 因 slug 超 20 字符
+  在门通过后 exit 2（不是代码失败），随后换短 slug 重跑。
+- 最终门包含：server ci / frontend ci / swift test，12 浏览器 + 6 原生 + 4 深度 + 22 契约 + 5 面板
+  + 4 条真实旅程 + 8 条 API 工具旅程 + 清单完整性。

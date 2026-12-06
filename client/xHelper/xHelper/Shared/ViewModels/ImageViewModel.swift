@@ -150,6 +150,7 @@ final class ImageViewModel: ObservableObject {
                 ? "已上传 \(uploaded) 张"
                 : "已上传 \(uploaded)/\(total) 张，其余失败")
             await load()
+            NotificationCenter.default.post(name: .imagesChanged, object: nil)
         } else {
             ToastCenter.shared.show("图片上传失败")
         }
@@ -162,6 +163,7 @@ final class ImageViewModel: ObservableObject {
         forgetCaches([id])
         do {
             try await apiClient.deleteImage(id: id)
+            NotificationCenter.default.post(name: .imagesChanged, object: nil)
         } catch {
             LogBuffer.shared.error("ImageViewModel.delete: \(error)")
             withAnimation { items.append(removed) }
@@ -227,6 +229,9 @@ final class ImageViewModel: ObservableObject {
         }
         withAnimation { items.removeAll { deleted.contains($0.id) } }
         forgetCaches(deleted)
+        if !deleted.isEmpty {
+            NotificationCenter.default.post(name: .imagesChanged, object: nil)
+        }
         selectedIDs.removeAll()
         isSelecting = false
         ToastCenter.shared.show(deleted.count == ids.count

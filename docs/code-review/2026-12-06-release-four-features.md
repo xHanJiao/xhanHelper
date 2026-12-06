@@ -4,7 +4,7 @@
 - 范围：`release/2026-12-06` 相对 `main`（`bcb46b0a`）的全部改动：93 个文件，+6539 / −1783
 - 方式：两个 `reviewer` 子代理（后端/Web、客户端/harness）第 1 轮 + 复评；合并前四个分支各自的评审记录仍在
   `docs/code-review/monitor-v2/2026-12-05.md`、`docs/code-review/right-sidebar-home/2026-12-05.md`
-- 结论：**无 P0/P1**；P2 已修（Admin 成本取数失败可见）；P3 记录见文末
+- 结论：**无 P0/P1**；P2 已修（Admin 成本取数失败可见、图片库与首页同步、suite 清单、测试断言）；两条 P2 延后（需动接口 / 扩测试面）；P3 记录见文末
 
 ## 合并内容
 
@@ -35,7 +35,22 @@
 
 ### 客户端 / harness
 
-（见第 2 轮复评）
+| 级别 | 位置 | 问题 | 处理 |
+|---|---|---|---|
+| P2 | `scripts/uitest/tests/test_journeys.py` | journey_04 的尺寸断言不能证明「edit 不传 ratio → 分辨率档位」 | **已修**：假方舟请求日志断言带参考图的请求 `size == "1K"`，并断言所有卡 `available` |
+| P2 | `scripts/uitest/tests/test_surfaces.py` | 未知 source 回退成「图片」，与面板标题同名，行没渲染也可能假绿 | **已修**：未知 source 改为断言 description，空描述直接失败 |
+| P2 | `Shared/ViewModels/ImageViewModel.swift` | `fit=1` 404 → 回退原图的新分支没有回归测试 | **延后**：要测需给 `ImageViewModel` 注入 fetcher / 改初始化（动公共接口与测试靶），按规则记入交付 |
+| P2 | `Shared/Views/SidebarHomeView.swift` | 点图片行进灯箱 / 点卡片进面板的分流没有自动断言 | **延后**：需加 accessibility identifier 并扩 UI 用例（扩测试面），保留手工验收项 |
+| P2 | `xHelperMac/App.swift` | 设置里「事件」入口没有 native 用例 | **延后**：同上，记入手工清单 |
+| P2 | `docs/design/mac-apps/browser-uitest-harness/design.md` | 生图里程碑 54/63、路由 108、热点 10、事件面板等旧口径 | **已修**：52/61、99/9、图片（`65059958`） |
+| P2 | `Shared/ViewModels/ImageViewModel.swift` | 图片库删除/上传后首页卡 60s 内仍显示旧行，点已删行只得到「图片已清理」 | **已修**：上传/删除成功 post `.imagesChanged`，`ContentView` 收到后 `homeVM.invalidate()`；图片面板激活时首页视图必然被摘除，回首页会重拉 |
+| P2 | iOS 事件入口 | 曾怀疑 iOS 上事件面板从此不可达 | **撤回（不成立）**：iOS body 是 TabView，右栏/TopBarView/SidebarHomeView 只在 macOS 布局接线；`homePanels` 的 iOS 分支无消费者，改动前也不可达，不是回归 |
+| P3 | `scripts/uitest/tests/test_journeys.py` | `size=="1K"` 依赖模型遵守「不要传 ratio」，模型偶尔传合法 ratio 会让用例失败 | 记录（失败信息会指出模型行为，可接受） |
+| P3 | `scripts/uitest/tests/test_journeys.py` | `wait_text("图片已生成")` 只证明至少一张卡渲染 | 记录：DB / tool_calls / 假方舟日志已钉住两张卡，第二张卡的 UI 数量断言后续补 |
+| P3 | `Shared/ViewModels/SidebarHomeViewModel.swift` | `refresh` 在飞时 `invalidate()`，in-flight 响应仍会回写 `loadedAt` | 记录：亚秒级窗口，≤60s 自愈 |
+| P3 | `docs/design/right-sidebar-home/design-cards-v2.md` | §7 改动清单仍写 `recentEvents` / 事件 limit=3 | **已修**：`recentImages` / images |
+
+客户端两名 reviewer 第 2 轮均 **PASS**，并确认两条延后 P2 的理由成立（不扩接口、不扩测试面）。
 
 ## 第 2 轮
 
@@ -54,7 +69,9 @@
 
 - 后端/Web：只核 suite.json 修复，62 items / 62 unique，`test_surface_images` 与 `test_surfaces.py` 一致，
   全仓无 `test_surface_events` 残留。**VERDICT: PASS**。
-- 客户端/harness：（待重开评审结论）
+- `docs/design/monitor-v2/design.md` §7.1 定稿口径（无 usage 不落库）与代码一致；suite.json 的 62 条清单完整。
+- 客户端/harness：两名 reviewer 第 2 轮均 **PASS**；无 P0/P1，两条 P2 延后（测试注入 / a11y 断言），其余 P2 已修。
+- 残留 P3 见上节；不阻塞发布。
 
 ## 验证
 

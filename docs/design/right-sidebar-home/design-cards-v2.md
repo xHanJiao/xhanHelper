@@ -93,7 +93,7 @@
 |---|---|
 | `xHelper/Shared/Views/HomeEntryCard.swift` | 四档渲染（`infoCard` / `compactCard` / `textCard` / `iconTile`）、信息行视图；`InfoRow` / `InfoIcon` 与显式 `init`（`layout/infoRows`） |
 | `xHelper/Shared/Views/BrowsePanelView.swift` | 按内容宽取 `homeMetrics`、1320 封顶居中、`infoRows(for:)`、去掉信息档的整卡按钮；删除「最近」页脚 |
-| `xHelper/Shared/ViewModels/SidebarHomeViewModel.swift` | `recentBills/recentDocuments/recentArtifacts/recentEvents`；账单 list 与事件 limit=3；删除 `RecentItem` / `Stats.recent` / `mergeRecent` |
+| `xHelper/Shared/ViewModels/SidebarHomeViewModel.swift` | `recentBills/recentDocuments/recentArtifacts/recentImages`；账单 list 与图片 limit=3；删除 `RecentItem` / `Stats.recent` / `mergeRecent` |
 | `xHelper/Shared/Views/SidebarHomeFormat.swift` | `homeMetrics` / `HomeCardLayout` / `HomeCardMetrics`、`dueRelative`、分类 → SF Symbol 映射、标题首字（纯函数，进 SwiftPM 纯逻辑靶） |
 | `xHelper/Package.swift` + `Tests/SidebarHomeCoreTests/` | 档位四档 + 692 门槛 + 1320 封顶 + 映射表 12 项全覆盖 + 未知分类兜底 + 首字截取的单测 |
 | `docs/design/right-sidebar-home/design.md` | §4 指向本文；§11 追加变更记录 |

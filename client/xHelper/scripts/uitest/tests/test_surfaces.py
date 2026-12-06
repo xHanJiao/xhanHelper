@@ -63,7 +63,13 @@ def test_surface_images(native, bridge, api):
         label = {
             "chat": "聊天", "doc": "文档", "local": "本地",
             "web": "网页", "generated": "生成",
-        }.get(item.get("source"), "图片")
-        native.wait_text(label, timeout=15)
+        }.get(item.get("source"))
+        if label is None:
+            # 未知来源不能用「图片」兜底：它和面板标题同名，会在行没渲染时假绿。
+            desc = (item.get("description") or "").strip()
+            assert desc, f"未知来源且没有描述，无法稳定断言图片行：{item}"
+            native.wait_text(desc, timeout=15)
+        else:
+            native.wait_text(label, timeout=15)
     else:
         native.wait_text("还没有图片，点右上角上传，或在聊天里发一张", timeout=15)

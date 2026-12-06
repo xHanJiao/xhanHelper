@@ -279,7 +279,13 @@ def test_journey_04_image_edit_card(native, bridge, auth):
     added = _fake_ark_requests()[before:]
     assert any(r.get("has_image") for r in added), f"本次没有带参考图的请求：{added}"
     assert any(not r.get("has_image") for r in added), f"本次第一次生成不该带参考图：{added}"
+    edit_requests = [r for r in added if r.get("has_image")]
+    assert edit_requests, f"本次没有图生图请求：{added}"
+    assert all(r.get("size") == "1K" for r in edit_requests), (
+        f"edit 不传 ratio 时应按分辨率档位传 1K：{edit_requests}"
+    )
 
+    assert all(c.get("available") is True for c in cards), f"有卡片未标记可用：{cards}"
     edit_card = cards[-1]
     assert edit_card.get("available") is True, f"编辑图未标记可用：{edit_card}"
     assert edit_card["id"] not in generated_ids, "编辑图复用了原图 asset id（夹具/去重问题）"

@@ -677,6 +677,11 @@ struct ContentView: View {
                     artifactVM.invalidateCache()
                     documentVM.invalidateCache()
                 }
+                // 图片库上传/删除只改了 ImageViewModel 自己的列表；首页图片卡有 60s 缓存，
+                // 不失效的话删掉的图还会在首页行里留一阵，点进去只得到「图片已清理」。
+                .onReceive(NotificationCenter.default.publisher(for: .imagesChanged)) { _ in
+                    homeVM.invalidate()
+                }
 #endif
             }
             .onAppear {

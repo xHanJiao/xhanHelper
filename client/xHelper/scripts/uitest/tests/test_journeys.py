@@ -252,8 +252,8 @@ def test_journey_03_image_gen_card(native, bridge, auth):
         urllib.request.urlopen(url, timeout=30)
     assert exc.value.code == 401, f"私有原图未鉴权，HTTP {exc.value.code}"
 
-    # UI 最终态：卡片标题（SwiftUI 把它并进卡片按钮）从生成中翻到已生成。
-    native.wait_text("图片已生成", timeout=60, role="button")
+    # UI 最终态：下载按钮只在 ready 出现（生成中那一格是「停止」），用它证明卡面已翻到已生成。
+    native.wait_native("chat.image-card.download", timeout=60)
 
     # 不点刷新、不重开面板：轮末（.chatTurnEnded）应让可见的图片面板自己把新图合到顶部。
     native.wait_native(f"image.tile.{card['id']}", timeout=60)
@@ -302,4 +302,4 @@ def test_journey_04_image_edit_card(native, bridge, auth):
     assert edit_card["id"] not in generated_ids, "编辑图复用了原图 asset id（夹具/去重问题）"
     assert (edit_card.get("width"), edit_card.get("height")) == (1152, 864), f"尺寸不对：{edit_card}"
 
-    native.wait_text("图片已生成", timeout=60, role="button")
+    native.wait_native("chat.image-card.download", timeout=60)

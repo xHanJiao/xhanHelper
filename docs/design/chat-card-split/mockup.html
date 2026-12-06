@@ -188,7 +188,7 @@
   .strip-row .body { font-size: 11px; margin-top: 4px; -webkit-line-clamp: 2; }
   .strip-row .chev { right: 8px; }
   .strip-row .more {
-    flex: none; width: 72px; height: 120px; border-radius: 16px;
+    flex: none; width: 72px; height: 96px; border-radius: 16px;
     display: grid; place-items: center;
     font-size: 14px; color: var(--muted);
     background: color-mix(in srgb, var(--ink) 4%, transparent);
@@ -232,7 +232,7 @@
 
   <div class="notes">
     <div class="note"><b>单张尺寸（起点）</b><p>360 × 180，左栏 116 —— 和右侧栏首页卡片的 116 宽图带一致。淡染带在接缝前约 32pt 渐隐到内容底色；插画垂直居中，右栏文字块垂直居中。</p></div>
-    <div class="note"><b>卡片条里的版本</b><p>240 × 120，左栏 80。结构和单张完全一样，只是等比缩小；折叠与「＋N」不动。</p></div>
+    <div class="note"><b>卡片条里的版本</b><p>240 × 96，左栏 80。结构和单张完全一样，只是等比缩小；折叠与「＋N」不动。</p></div>
     <div class="note"><b>插画来源</b><p>三张卡左栏都严格使用右侧栏首页同一套插画：文档 <code>sidebar_document</code>、灵阅 <code>sidebar_artifact</code>、图片 <code>sidebar_images</code>。尺寸、底色、留白跟着右侧栏卡片走。iOS 已弃用，插画只在 macOS asset 里，iOS target 只保证编译。</p></div>
     <div class="note"><b>图片兼容</b><p>左栏统一 <code>sidebar_images</code>，<strong>不铺实际缩略图</strong>（铺了就破坏插画语言）。实际图点卡看大图；下载/停止在右栏；生成中/失败/已清理只叠进度或压暗插画。</p></div>
   </div>
@@ -244,7 +244,7 @@
       <tbody>
         <tr><td>文档</td><td><small>sidebar_document 插画</small></td><td>文档标题，最多 2 行</td><td>摘要最多 3 行</td></tr>
         <tr><td>灵阅 HTML</td><td><small>sidebar_artifact 插画</small></td><td>页面标题，最多 2 行</td><td>摘要最多 3 行</td></tr>
-        <tr><td>生成图片</td><td><small>sidebar_images 插画</small></td><td>状态（已生成 / 生成中 / 失败）</td><td>尺寸 · 比例；底部 JPEG + 下载</td></tr>
+        <tr><td>生成图片</td><td><small>sidebar_images 插画</small></td><td>提示词（ready，2 行）；老图/生成中显示状态</td><td>尺寸 · 比例；底部 JPEG + 下载</td></tr>
       </tbody>
     </table>
   </div>
@@ -266,7 +266,7 @@
       <div class="badge">D</div>
       <div>
         <h2>左右分栏卡</h2>
-        <p>左栏严格复用右侧栏首页的插画，承担「这是什么」；淡染带在接缝前渐隐，右栏承担「具体内容」，中间没有硬分隔线。图片卡左栏也用 sidebar_images，实际生成图点开看大图。</p>
+        <p>左栏严格复用右侧栏首页的插画，承担「这是什么」；淡染带在接缝前渐隐，右栏承担「具体内容」，中间没有硬分隔线。图片卡左栏也用 sidebar_images，右栏标题用生成时的提示词（同批多张靠它区分），实际生成图点开看大图。</p>
       </div>
     </div>
     <div class="variant-body">
@@ -276,9 +276,9 @@
         <div class="assistant-line">写好了：《リオグランデ西新宿 · 入住与落地指南》，七节按落地动线排，9 张图都嵌进去了。</div>
       </div>
       <div class="strip-panel">
-        <div class="panel-label">卡片条 · 240 × 120 格子 · 展开态</div>
+        <div class="panel-label">卡片条 · 240 × 96 格子 · 展开态</div>
         <div class="strip-row" id="strip-d"></div>
-        <p class="hint">条内左栏 80；图片卡左栏同样是 sidebar_images 插画。实际生成图不进卡，点开看大图。条子的折叠/「＋N」逻辑不变。</p>
+        <p class="hint">条内左栏 80；图片卡左栏同样是 sidebar_images 插画，标题用提示词。实际生成图不进卡，点开看大图。条子的折叠/「＋N」逻辑不变。</p>
       </div>
     </div>
   </section>
@@ -322,8 +322,8 @@
       body: '按成本、维护性、迁移难度横向对比，结论偏 B。'
     },
     image: {
-      title: '图片已生成',
-      body: '1024 × 1280 · 4:5'
+      title: '雪夜山谷里的小木屋，暖黄灯光倾在窗台',
+      body: '1K · 4:3 · 1152×864'
     }
   };
 

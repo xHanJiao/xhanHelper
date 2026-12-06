@@ -220,6 +220,15 @@ func (t *ImageGenTool) editImage(ec *ExecuteContext, args json.RawMessage) *Resu
 	return t.run(ec, imagegen.Request{Prompt: prompt, Ratio: ratio, Resolution: resolution, Images: refs})
 }
 
+// truncatePrompt — 卡面提示词与落库描述同口径截断（按字），别把整段 prompt 塞进每条卡片。
+func truncatePrompt(s string) string {
+	s = strings.TrimSpace(s)
+	if utf8.RuneCountInString(s) <= model.ImageDescriptionMaxRunes {
+		return s
+	}
+	return string([]rune(s)[:model.ImageDescriptionMaxRunes])
+}
+
 // preparePrompt — 两个函数共用的 prompt / resolution 校验。
 func (t *ImageGenTool) preparePrompt(rawPrompt, rawResolution string) (prompt, resolution, errMsg string) {
 	prompt = strings.TrimSpace(rawPrompt)
@@ -318,7 +327,9 @@ func (t *ImageGenTool) run(ec *ExecuteContext, req imagegen.Request) *Result {
 		Height:     out.Height,
 		Ratio:      req.Ratio,
 		Resolution: req.Resolution,
-		Available:  true,
+		// 卡面标题用它区分同批多张图；和落库的描述同口径截断。
+		Prompt:    truncatePrompt(req.Prompt),
+		Available: true,
 	}
 	t.emitCard(ec, card)
 	data, err := json.Marshal(struct {

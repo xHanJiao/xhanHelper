@@ -332,6 +332,8 @@ func attachImageCards(ctx context.Context, repo *service.ImageAssetRepo, msgs []
 				card.Mime = a.Mime
 				card.Bytes = a.Bytes
 				card.Available = true
+				// 生成图的描述就是当时的 prompt（UploadGenerated 写入）；12-06 之前的老图为空。
+				card.Prompt = a.Description
 			}
 			cards = append(cards, card)
 		}

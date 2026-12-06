@@ -144,6 +144,9 @@ func TestImageGenSuccess(t *testing.T) {
 	if card.Resolution != "1K" || card.Ratio != "4:3" || card.Width != 1152 || card.Height != 864 {
 		t.Errorf("card metadata: %+v", card)
 	}
+	if card.Prompt != "一杯冷萃咖啡，夏日广告" {
+		t.Errorf("card prompt = %q", card.Prompt)
+	}
 
 	var asset model.ImageAsset
 	if err := db.First(&asset, "id = ?", card.ID).Error; err != nil {

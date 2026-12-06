@@ -45,17 +45,17 @@
 
 ### 2.4 图片卡
 
-- 左栏同样用 `sidebar_images` 插画，**不铺实际缩略图**（铺了就破坏插画语言）。
-- 右栏标题＝状态（生成中 / 已生成 / 失败 / 已清理），正文＝尺寸与比例（最多 1 行）。
-- 底部固定行：`JPEG` 等格式标签 + 下载按钮；生成中时下载按钮换成「停止」。
+- 左栏同样用 `sidebar_images` 插画，**不铺实际缩略图**（2026-12-06 试过满铺与画框两种，均破坏插画语言，已撤销）。
+- 右栏标题：ready 用**生成时的提示词**（2 行截断，同批多张图靠它区分）；老图没有提示词时退回「图片已生成」。生成中 / 失败 / 已清理仍显示状态文案。正文＝尺寸与比例（最多 1 行）。
+- 底部固定行：`JPEG` 等格式标签 + 下载按钮（无障碍标识 `chat.image-card.download`）；生成中时下载按钮换成「停止」。
 - 插画上叠状态：生成中显示 `ProgressView`；失败叠红色感叹号；已清理压一层半透明底色（压暗插画）。
-- 卡内不再加载缩略图；点卡打开灯箱看大图。下载仍走原接口。
+- 卡内不加载缩略图；点卡打开灯箱看大图。下载仍走原接口。
 
 ### 2.5 卡内交互
 
 - 文档卡 / 灵阅卡：整卡是 `Button`，点击行为不变。
 - 图片卡：仍是整卡点击（`onTapGesture` + `.isButton` 无障碍 traits），只有 ready 态可打开；下载/停止按钮各自独立响应。
-- `chat.image-card` 无障碍标识保留在图片卡的标题文本上（UI 回归依赖）。
+- `chat.image-card` 无障碍标识保留在图片卡的标题文本上（UI 回归依赖）；ready 的下载按钮带 `chat.image-card.download`。
 
 ## 三、不做什么
 
@@ -79,10 +79,18 @@
 
 - macOS / iOS `swiftc -typecheck` 通过。
 - `snapshot-cardstrip.sh` 浅/深渲染出三张单卡与混合卡片条，形态与 `mockup.html` 一致。
-- `run_uitest.sh --ship` exit 0；图片旅程仍能等到 `chat.image-card` 与「图片已生成」。
+- `run_uitest.sh --ship` exit 0；图片旅程仍能等到 `chat.image-card` 与 ready 下载按钮 `chat.image-card.download`。
 - 真机点卡：文档/灵阅开右栏，图片开灯箱；图片下载按钮可用。
 
 ## 六、后续变更
+
+### 2026-12-06 · 图片卡标题改用提示词
+
+- 用户否掉「左栏铺实际缩略图」（满铺与缩进画框都试过）：破坏插画语言。但「图片已生成 + 尺寸比例」同批多张完全一样，分不清哪张是哪张。
+- 定稿：左栏固定 `sidebar_images` 插画；右栏标题 ready 时用生成时的提示词（2 行截断），老图没有 prompt 退回「图片已生成」；尺寸比例留在正文。
+- 数据：服务端 `model.ImageCard` 加 `prompt`（生成时取 `req.Prompt`，截到描述列宽 500 字；回载时用 `ImageAsset.Description` 兜底，12-06 前的生成图可能为空）。SSE `image_card` / `tool_result` / `image_cards` 三处同构。
+- UI 回归契约：ready 判定从「标题文本＝图片已生成」改为等 `chat.image-card.download`。
+- 影响：`server/internal/{model/image_card.go,tool/image_gen.go,controller/conversations.go}` 及测试、`Shared/Models/ImageCard.swift`（`cardTitle`）、`Shared/Views/ImageRefCardView.swift`、`scripts/uitest/tests/test_journeys.py`、`mockup.html`、`docs/design/image-generation/design.md`。
 
 ### 2026-12-06 · 卡片条高度收紧
 

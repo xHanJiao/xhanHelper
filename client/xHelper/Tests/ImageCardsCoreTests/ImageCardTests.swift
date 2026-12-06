@@ -29,6 +29,25 @@ final class ImageCardTests: XCTestCase {
         XCTAssertEqual(decoded.subtitle, "2K · 9:16")
     }
 
+    func testCardTitleUsesPrompt() throws {
+        let json = """
+        {"id":"a","url":"/api/images/a/file","mime":"image/png","bytes":1,
+         "ratio":"4:3","resolution":"1K","prompt":"雪夜山谷里的小木屋，暖黄灯光","available":true}
+        """
+        let decoded = try JSONDecoder().decode(ImageCard.self, from: Data(json.utf8))
+        XCTAssertEqual(decoded.prompt, "雪夜山谷里的小木屋，暖黄灯光")
+        XCTAssertEqual(decoded.cardTitle, "雪夜山谷里的小木屋，暖黄灯光")
+    }
+
+    func testCardTitleFallsBackWithoutPrompt() {
+        let ready = card("a")
+        XCTAssertEqual(ready.cardTitle, "图片已生成", "老图没有 prompt，退回状态文案")
+        XCTAssertEqual(card("b", status: .generating).cardTitle, "正在生成图片…")
+        XCTAssertEqual(card("c", status: .error).cardTitle, "这次没有生成成功")
+        let blank = ImageCard(id: "d", prompt: "  \n", available: true)
+        XCTAssertEqual(blank.cardTitle, "图片已生成", "空白 prompt 也不当标题")
+    }
+
     func testMergeKeepsOrderAndLatest() {
         let merged = ImageCard.merge(
             [card("a", width: 1), card("b", width: 2)],

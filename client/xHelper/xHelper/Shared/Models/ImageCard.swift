@@ -11,6 +11,8 @@ struct ImageCard: Codable, Identifiable, Equatable {
     var height: Int?
     var ratio: String?
     var resolution: String?
+    /// 生成时的提示词（服务端截到描述列宽）；老图可能没有。
+    var prompt: String?
     var available: Bool
 
     var localStatus: Status?
@@ -45,9 +47,24 @@ struct ImageCard: Codable, Identifiable, Equatable {
         }
     }
 
+    /// 卡面标题：ready 用提示词区分同批多张图（老图没有 prompt 时退回状态文案）。
+    var cardTitle: String {
+        switch status {
+        case .ready:
+            let prompt = (self.prompt ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return prompt.isEmpty ? "图片已生成" : prompt
+        case .generating:
+            return "正在生成图片…"
+        case .error:
+            return "这次没有生成成功"
+        case .unavailable:
+            return "图片已清理"
+        }
+    }
+
     init(id: String, url: String = "", mime: String = "", bytes: Int64 = 0,
          width: Int? = nil, height: Int? = nil, ratio: String? = nil, resolution: String? = nil,
-         available: Bool = false, localStatus: Status? = nil, localError: String? = nil) {
+         prompt: String? = nil, available: Bool = false, localStatus: Status? = nil, localError: String? = nil) {
         self.id = id
         self.url = url
         self.mime = mime
@@ -56,13 +73,14 @@ struct ImageCard: Codable, Identifiable, Equatable {
         self.height = height
         self.ratio = ratio
         self.resolution = resolution
+        self.prompt = prompt
         self.available = available
         self.localStatus = localStatus
         self.localError = localError
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, url, mime, bytes, width, height, ratio, resolution, available
+        case id, url, mime, bytes, width, height, ratio, resolution, prompt, available
     }
 
     /// 按 id 合并：后到的覆盖，保持首次出现顺序。

@@ -23,7 +23,7 @@ struct ImageRefCardView: View {
             VStack(alignment: .leading, spacing: 0) {
                 Spacer(minLength: 0)
                 ChatCardText(
-                    title: title,
+                    title: card.cardTitle,
                     subtitle: card.subtitle,
                     compact: compact,
                     subtitleLineLimit: 1,
@@ -96,16 +96,8 @@ struct ImageRefCardView: View {
                 .foregroundColor(Color("assistantText").opacity(0.55))
                 .help("下载原图")
                 .disabled(downloading)
+                .accessibilityIdentifier("chat.image-card.download")
             }
-        }
-    }
-
-    private var title: String {
-        switch status {
-        case .generating: return "正在生成图片…"
-        case .error: return "这次没有生成成功"
-        case .unavailable: return "图片已清理"
-        case .ready: return "图片已生成"
         }
     }
 

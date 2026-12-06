@@ -51,7 +51,7 @@
 4. **图内文字不主动问**。只有用户主动要求图里带文字时，才请他给准确文案，并尽量少字。
 5. 用户说「大图 / 高清」但没给档位 → 确认一次「2K？」；否则默认 1K，不问。
 6. 客户端先出现一张骨架卡：`正在生成图片… / 模型正在出图… / 1K · 4:3 / 停止`。
-7. 生成成功后卡片标题翻到 `图片已生成`，正文 `1K · 4:3 · 1152×864`，底部 `JPEG` + 下载；卡内不预览实际图，点卡看大图。
+7. 生成成功后卡片标题翻到生成时的提示词（如「雪夜山谷里的小木屋，暖黄灯光」；老图没有 prompt 时退回 `图片已生成`），正文 `1K · 4:3 · 1152×864`，底部 `JPEG` + 下载；卡内不预览实际图，点卡看大图。
 8. 用户点卡开灯箱；点下载保存原图。想重画一张就说，Agent 直接按新描述再调 `generate_image`；想基于这张改（换风格 / 换背景 / 加删元素）就调 `edit_image`，默认沿用原图比例。
 9. 用户发一张图说「改成水墨风」→ Agent 先调 `image.list_images(scope=turn)` 拿本轮附件 id，再调 `image_gen.edit_image`；多张图按 id 顺序对应 prompt 里的图1/图2。改刚生成的图同理，id 从上一轮工具结果的 `image_cards` 里取。
 
@@ -291,7 +291,7 @@ ImageCards     []ImageCard `gorm:"-" json:"image_cards,omitempty"`
 - 新增 `ImageCard`（Shared/Models）：字段与后端一致；`Message` 加 `var imageCards: [ImageCard]?`，CodingKeys `image_cards`。必须 Optional，服务端 `omitempty` 会省掉空数组。
 - 展示态另包一层（`status: generating/ready/error/unavailable`），不把 UI 状态写进服务端模型。
 - `ChatCard` 枚举加 `.image(ImageCard)`，去重键 `img:<id>`；`lastCardOwner` / `displayRows` 收集 `msg.imageCards`，沿用「同一张只留最新」。
-- 卡片：`ImageRefCard` 拆成「下载/分享壳 + 纯展示 `ImageRefCardView`」。纯展示层与文档/灵阅卡共用 `ChatRefCard` 分栏外壳：左栏 `sidebar_images` 插画（单张 116 / 条内 80，淡染带渐隐、无分隔线），**不铺实际缩略图**；右栏标题（状态）14/13 + 正文（尺寸比例）11.5/11 + 底部格式/下载。单张 360×180、条内 240×120。点卡开灯箱看大图。
+- 卡片：`ImageRefCard` 拆成「下载/分享壳 + 纯展示 `ImageRefCardView`」。纯展示层与文档/灵阅卡共用 `ChatRefCard` 分栏外壳：左栏 `sidebar_images` 插画（单张 116 / 条内 80，淡染带渐隐、无分隔线），**不铺实际缩略图**；右栏标题 ready 时用生成时的提示词（2 行截断，老图无 prompt 退回「图片已生成」，生成中 / 失败 / 已清理显示状态）14/13 + 正文（尺寸比例）11.5/11 + 底部格式/下载。单张 360×180、条内 240×96。点卡开灯箱看大图。
 - 单张与多张都进 `cardSlotRow`：单张直接渲染 `ImageRefCard`；多张走 `ArtifactCardStrip`（已有折叠 / 8 秒自动收起）。
 - 点卡复用 `LightboxCenter` + `ImageGalleryPreviewView(source: .remote(ids, baseURL, token))`。
 - 下载：`APIClient.fetchImageData(id:)` 取原图；macOS 用 `NSSavePanel`，iOS 用 `UIActivityViewController`（沿用 Mermaid 保存的写法）。
@@ -453,3 +453,4 @@ Swift（新增 / 修改）：
 - 2026-12-05（图生图）：`image_gen` 新增 `edit_image` 函数，参数与 `generate_image` 完全独立（image_ids 必填、ratio 可选）；底层 `imagegen.Request.Images`、方舟 `image` 字段、不传 ratio 用 `1K`/`2K` 档位。参考图用 `ImageStore.FitBytesForAsset`（1600/q85）转 base64，私有图不产生公网 URL。只有用户明确要求改图/参考/融合时才调用。UI 回归补 `test_journey_04_image_edit_card`（假方舟请求日志证明第二次带 `image`），`--ship` 53 条 / `--regress` 62 条。影响 `server/internal/imagegen/{provider,ark}.go`、`server/internal/service/image_store.go`、`server/internal/tool/{image_gen,image}.go`、`front-end/src/composables/useChatSSE.js`、`front-end/src/components/chat/ImageCards.vue`、`client/xHelper/xHelper/Shared/ViewModels/ChatViewModel.swift`、uitest harness、本设计。
 - 2026-12-06：生成图摘要改用 prompt。新增 `ImageStore.UploadGenerated`，把 prompt（截 500 字）写进 `ImageAsset.Description` 并建向量索引；识图仍跳过，图片库与 `image` 工具不再对生成图显示空描述。去重命中非生成图时保留原描述；存量生成图没有 prompt 可回填，保持为空。影响 `server/internal/{model/image_asset.go,service/image_store.go,tool/image_gen.go,agent/image_describer.go}` 与对应测试。
 - 2026-12-06：聊天图片卡统一成左右分栏（与文档/灵阅卡同构）：左栏固定用 `sidebar_images` 插画，卡内不再铺实际缩略图；单张 360×180（左栏 116）、条内 240×120（左栏 80），接缝用淡染带渐隐、无分隔线；右栏保留状态 / 尺寸比例 / `JPEG` / 下载，点卡看大图。`ImageRefCard` 拆成下载壳与纯展示 `ImageRefCardView`，快照靶可直接渲染。方案见 `docs/design/chat-card-split/`；影响 `client/xHelper/xHelper/Shared/Views/{ChatRefCard,ImageRefCardView,ImageRefCard,ArtifactCardStrip}.swift`、`scripts/snapshot-cardstrip.{swift,sh}`、本设计。
+- 2026-12-06（卡片标题改用提示词）：左栏恢复纯插画（「铺实际缩略图」试过满铺与缩进画框，两次都因破坏插画语言被否）；但同批多张卡只看「图片已生成 + 尺寸比例」分不清，改成 ready 时标题＝生成时的提示词（2 行截断），老图无 prompt 退回「图片已生成」。服务端 `model.ImageCard` 加 `prompt`（生成时 `req.Prompt` 截 500 字；回载兜底 `ImageAsset.Description`），客户端新增 `ImageCard.cardTitle` 统一标题口径。条内高度同步 240×96。UI 回归的 ready 判定改为等下载按钮 `chat.image-card.download`。影响 `server/internal/{model/image_card.go,tool/image_gen.go,controller/conversations.go}` 及测试、`Shared/Models/ImageCard.swift`、`Shared/Views/ImageRefCardView.swift`、`scripts/uitest/tests/test_journeys.py`、`docs/design/chat-card-split/`、`mockup.html`。

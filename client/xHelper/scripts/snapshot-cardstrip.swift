@@ -66,7 +66,7 @@ private let mockHTML = SnapCard.html(
 
 private let mockImage = SnapCard.image(
     ImageCard(id: "img-1", mime: "image/jpeg", bytes: 180_000, width: 1152, height: 864,
-              ratio: "4:3", resolution: "1K", available: true)
+              ratio: "4:3", resolution: "1K", prompt: "雪夜山谷里的小木屋，暖黄灯光倾在窗台", available: true)
 )
 
 private let mockGenerating = SnapCard.image(

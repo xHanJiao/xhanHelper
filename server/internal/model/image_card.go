@@ -20,5 +20,7 @@ type ImageCard struct {
 	Height     int    `json:"height,omitempty"`
 	Ratio      string `json:"ratio,omitempty"`
 	Resolution string `json:"resolution,omitempty"`
-	Available  bool   `json:"available"` // false = 记录/文件已被清理
+	// Prompt — 生成时的提示词（截到描述列宽）。卡面用它区分同批多张图；老图可能为空。
+	Prompt    string `json:"prompt,omitempty"`
+	Available bool   `json:"available"` // false = 记录/文件已被清理
 }

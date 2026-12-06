@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from bridge_client import wait_for, wait_tab_loaded
-from native import NativeDriver
+from native import NativeDriver, NativeError
 
 
 @pytest.fixture(autouse=True)
@@ -60,7 +60,6 @@ def test_native_00_topbar_identifiers(native, bridge, web):
         "topbar.open-文档",
         "topbar.sidebar",
         "topbar.settings",
-        "browser.engineSwitch",
     ):
         native.find_native(identifier)
 
@@ -69,25 +68,16 @@ def test_native_00_topbar_identifiers(native, bridge, web):
     native.find_native("topbar.overflow")
 
 
-def test_native_01_engine_switch_in_background(native, bridge, web):
+def test_native_01_engine_is_cef_only(native, bridge, web):
+    """2026-12-06 起不再给用户切内核：不传 engine 也默认 CEF，地址栏没有 engineSwitch。"""
     native.resize(1379, 870)
-    tab = _open_tab(bridge, web, "01")
-    bridge.select_tab(tab["id"])
+    url = web["url"]("index.html?native=01")
+    bridge.open_url(url)  # 不指定 engine，走默认解析（不是测试显式传 cef）
+    tab = wait_tab_loaded(bridge, url)
+    assert tab.get("engine") == "cef", tab
 
-    before = _require_background(native)
-    native.click_native("browser.engineSwitch")
-
-    compat = wait_for(
-        lambda: next(
-            (t for t in bridge.state()["browser"]["tabs"]
-             if t["url"] == tab["url"] and t["engine"] == "compat" and not t["loading"]),
-            None,
-        ),
-        timeout=30,
-        message="引擎切换没有打开兼容引擎的新 tab",
-    )
-    assert compat["id"] != tab["id"]
-    _assert_unchanged(before, native.state())
+    with pytest.raises(NativeError):
+        native.find_native("browser.engineSwitch")
 
 
 def test_native_02_close_tab_in_background(native, bridge, web):

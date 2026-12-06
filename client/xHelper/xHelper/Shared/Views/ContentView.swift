@@ -600,6 +600,10 @@ struct ContentView: View {
                     return .handled // 本 scheme 的未知路径：吞掉，不交给系统
                 })
                 .onAppear {
+                    // 2026-12-06：一次性清掉旧「默认内核 / 站点偏好 / 换引擎提示」，之后 CEF only。
+                    #if os(macOS)
+                    BrowserEngineRouter.migrateToCEFOnlyIfNeeded()
+                    #endif
                     // 启动即按当前状态确立窗口最小宽（此前只在状态变化时才更新，冷启动停在默认值）。
                     updateWindowMinWidth()
                     BrowserToolProvider.shared.rightSidebar = rightSidebar

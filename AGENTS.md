@@ -233,6 +233,7 @@ python3 scripts/dev-stats.py --selftest                      # 解析器自检
 **唯一长期主干 `main`**，本地版与云端同处一条主干：
 
 - 本地版（Mac + SQLite，双击 app 启动）与云端（阿里云 + MySQL，前端由 nginx 独立托管）由 `APP_ENV` + `conf/` 区分，**同一条 `main` 同时服务两种形态**；云端靠 `config.prod.yaml` 覆盖（如 `registration_enabled: false`；`activity` / `voice` 在云端是开启的），本地版由 Go 内嵌托管前端。本地部署见 `docs/design/local-sqlite/`。
+- **2026-12-06 起正常构建禁用本地版**：`LocalBackendManager.isActive == false`，双击 app 走云模式登录；只有 DEBUG UI 测试实例保留本地 SQLite 后端。设置页不再有本地入口，正常 macOS 不再读 `xhan_server_url`；本地版代码 / onboarding / Touch ID / 备份 / `APP_ENV=local` 的清理另开一轮，见 `docs/design/settings-cloud-only/design.md`。
 - **`local-main` 已取消**（历史分支归档为 tag `archive/local-main`）。
 - 功能分支从 `main` 切，命名 `feat/*` / `fix/*` / `refactor/*`（不再用 `local/` 前缀）；完成后并回 `main`。
 
@@ -352,8 +353,14 @@ python3 scripts/dev-stats.py --selftest                      # 解析器自检
 
 - **不出 HTML**：一句话结论、≤5 条风险清单、代码评审结论（评审走 `docs/code-review/<feature>/<日期>.md`，要能 `rg` 检索）
 - 单文件自包含、不引 CDN、离线可开；配色只用上面的设计 token（appAccent `#2F7D63`/`#92C8B4`、正文 `assistantText`），不造新色相；底部 `.ui` 控制条（深浅色 + 字号）
-- 骨架直接复制 `.opencode/html/remove-date-normalization/test-checklist.html`（含勾选、localStorage 进度、深浅色切换），不另建模板
+- 骨架直接复制 `.opencode/html/remove-date-normalization/test-checklist.html`（含勾选、localStorage 进度、深浅色切换、批注层），不另建模板
+- **批注层默认带上**：所有单文件 HTML（`summary.html` / `test-checklist.html` / `mockup.html`）默认带一层「批注」：
+  - 默认关；开启后选中文字出现 `＋`，或点分区标题旁的 `＋` 写批注；批注存 `localStorage`，刷新不丢。
+  - 提供「导出 JSON」「复制成 Markdown」。导出 JSON 至少包含：`page`、`exportedAt`、`checklist`（当页勾选项 `{id,label,action}`）、`annotations`（`{sectionTitle,quote,text,createdAt}`）。
+  - 文件名 `<feature>-annotations.json`；用户说「批注好了」后，agent 读 `~/Downloads/<feature>-annotations*.json` 的最新一份（浏览器重名会加 `(1)`）。
+  - 批注层内联在同一文件里，不引 CDN；主题/字号切换下可读；不覆盖浏览器原生的选择/复制（默认关）。
 - 自查：用 OpenCode 内置浏览器打开 + 截图；没连上就退回上文的 headless 截图，至少 `--dump-dom` 核 `checked` 数量与进度文本
+- **HTML 自查（批注）**：除 headless 截图 / `--dump-dom` 外，至少模拟一次「开批注 → 选中或点分区 ＋ → 保存 → 导出 JSON」，核 `annotations` 数量与文案。
 - 进 git 的仍是 `docs/design/<feature>/design.md`、`docs/bugs/*.md`、`docs/code-review/*.md`——HTML 只是阅读层
 
 ## 客户端（client/）约定
@@ -388,7 +395,7 @@ python3 scripts/dev-stats.py --selftest                      # 解析器自检
 
 ### macOS 浏览器（CEF，2026-11-27 起）
 
-- 右栏浏览器默认 **CEF（Chromium 156）**；WK 只剩手动「兼容模式」+ 非 http(s)/PDF 兜底。视频站（B站/抖音/小红书）自 2026-11-27 起也默认 CEF（codec 构建补齐 H.264/AAC/HEVC）；`BrowserEngineRouter.videoWhitelistEnabled = false` 是唯一回滚开关，改回 true 恢复「视频站默认 WK」。已有 tab 引擎粘性，切引擎 = 销毁重建；站点偏好优先于默认引擎。
+- 右栏浏览器默认 **CEF（Chromium 156）**；WK 只保留自动兜底（非 http(s)/PDF/CEF 起不来）。**2026-12-06 起没有手动「兼容模式」开关**：设置页内核 Picker、清除站点偏好、地址栏 `browser.engineSwitch` 都已删除；旧默认内核/站点偏好由 `migrateToCEFOnlyIfNeeded()` 一次性清空。视频站（B站/抖音/小红书）自 2026-11-27 起也默认 CEF（codec 构建补齐 H.264/AAC/HEVC）；`BrowserEngineRouter.videoWhitelistEnabled = false` 仍是回滚开关，改回 true 恢复「视频站默认 WK」。已有 tab 引擎粘性，切引擎 = 销毁重建。
 - 代码分区：`client/xHelper/CEF/`（`helper_main.mm` 子进程入口 + `helper-Info.plist.in`）、`xHelperMac/CEF/`（`CefBridge.{h,mm}` 宿主、`CefDisguise.h` 四层伪装、`CefSmokeWindow.swift` 冒烟/探针）、`Shared/Services/BrowserPage.swift`（`WKPage`/`CefPage` 双实现）、`BrowserEngineRouter.swift`（唯一路由真相）。
 - 入口约束：`xHelperMac/App.swift` 的 `xhanHelperLauncher.main()` 必须在 NSApplication 起来前调 `XHCefRuntime.executeSubprocessIfNeeded()`；不要把 `@main` 挂回 `App`，否则 CEF 子进程分支失效。
 - **版本三件套必须同步**：`CEF_VERSION` / `CEF_VARIANT`（当前只支持 `codecs`）/ `CEF_CODECS_SHA256`。`scripts/fetch-cef.sh` 按 `$VERSION-$VARIANT` 隔离缓存，并把变体写进 framework 的 `Resources/CEF_VARIANT`；安装戳、`check-cef-version.sh --strict`、回归戳都会校验变体。同版本官方包 / codec 包版本号完全一样，只靠这个标记区分。`CEF_CACHE` 指向 `$(SRCROOT)/.cef/current`（每个 worktree 自己一份，`.cef/` 已 gitignore）；共享缓存在 `~/Library/Caches/xhanHelper-cef`，全局 `current` 只留给人看。

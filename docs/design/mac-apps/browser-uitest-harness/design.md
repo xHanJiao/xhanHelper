@@ -112,11 +112,12 @@ Playwright 用 `connect_over_cdp` 附着，必须用 `browser.contexts[0].pages[
   `clearBrowsingDataNow`），HTTP 层不碰 UI 内部状态。
 - **CDP**：`CefBridge.mm` 在 `--test-cdp` + 测试实例时设 `settings.remote_debugging_port`
   （CEF 只绑回环）；`CefSettings` 是唯一开关，不依赖子进程继承 argv。
-- **稳定标识**：地址栏 `browser.addressBar`、引擎切换 `browser.engineSwitch`、媒体面板
+- **稳定标识**：地址栏 `browser.addressBar`、媒体面板
   `browser.mediaPanel`、收藏 `browser.bookmark`、首页/全部关闭/tab/tab 关闭
   `browser.home` / `browser.closeAll` / `browser.tab.<id>` / `browser.tab.close.<id>`。
+  地址栏不再有换引擎按钮（2026-12-06 CEF only；引擎切换只走测试桥）。
 - **用例**：`tests/test_browser_bridge.py` 12 条（bridge 契约、CEF 开页、`open_file` HTML/PDF、
-  切引擎、select_tab、窗口缩放、clear_data、错误路径、401、token 文件权限、前台/鼠标不变）；
+  `set_engine` 兼容兜底、select_tab、窗口缩放、clear_data、错误路径、401、token 文件权限、前台/鼠标不变）；
   `cef_check.cjs`（Playwright `connectOverCDP`：现存页面、标题、输入/点击、链接导航、
   bridge 同页、清 cookie）。
 - **实测**（本机 8GB M1）：实例构建 8–19s；pytest **12 passed / 3.5s**；CDP 自检

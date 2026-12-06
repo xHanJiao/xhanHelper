@@ -725,3 +725,9 @@ sequenceDiagram
 
 - 2026-11-05：`AutoMigrate` 失败策略统一为**所有环境 `log.Fatalf`**（不再只本地致命、云端只记日志继续）。schema 与代码不一致时拒绝启动，避免运行时才炸或写坏数据。影响文件：`server/internal/app/init_db.go`。
 - 2026-11-14：**`Debug` 构建改用独立 bundle id `xhanx.cn.xHelperMac.dev`**（Release 仍是 `xhanx.cn.xHelperMac`），推翻第 4 期「同一 app 身份」的决定。起因：同身份让两个 build 共用 UserDefaults 域、`WKWebsiteDataStore`（cookie/localStorage/缓存）、TCC 授权，dev 侧一次 `verifyToken` 失败清登录就能把 prod 的 token 一起删掉（见 `docs/bugs/068`）。改在 `project.pbxproj` 的 macOS Debug 配置一行；`LocalPaths.scoped` 那套 key 后缀保留（无害，iOS 仍同身份）。代价一次性：dev 重新登录、重给麦克风/通知权限、调试域里的永久文件授权目录与内置浏览器登录态要重建（密钥项本来按环境分项，跨 build 读取最多弹一次钥匙串授权）、Xcode 自动签名需注册新 App ID。影响文件：`client/xHelper/xHelper.xcodeproj/project.pbxproj`、`Services/BrowserEngineRouter.swift`、`Services/LocalAuthService.swift`、`xHelperMac/LocalSettingsViews.swift`（调试域名的 `defaults write` 说明改指 `.dev`）。
+
+### 2026-12-06 · 正常构建禁用本地版
+
+- 用户拍板「本地版完全删除」：`LocalBackendManager.isActive` 在正常构建（含 Debug 非测试实例）恒 `false`，双击 app 走云模式登录；仅 DEBUG UI 测试实例保留本地 SQLite 后端。
+- 设置页不再有本地入口；正常 macOS 不再读 `xhan_server_url`（iOS Debug / 测试实例保留）。服务地址的环境变量覆盖也不保留。
+- 本文档描述的本地后端 / onboarding / Touch ID / 备份 / `APP_ENV=local` 代码暂留，清理另开一轮。总方案见 `../settings-cloud-only/design.md`。

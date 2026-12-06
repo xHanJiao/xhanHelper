@@ -117,7 +117,7 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 | 用例 | 验证 |
 |---|---|
 | `native_00` | `topbar.*` / `browser.*` 的 accessibilityIdentifier 能从 AX 找到 |
-| `native_01` | 后台点引擎切换；前台 App / 鼠标坐标不变 |
+| `native_01` | 默认 CEF；地址栏没有 `browser.engineSwitch`（负向 AX） |
 | `native_02` | 后台点 tab 关闭；前台 App / 鼠标坐标不变 |
 | `native_03` | 窄窗 `⋯` 菜单：Peekaboo 后台打开，断言菜单项，Escape 关闭；前台/鼠标不变 |
 | `native_04` | 清数据确认框：focus 锁下打开、点「取消」、前台恢复 |
@@ -253,7 +253,8 @@ python3 client/xHelper/scripts/uitest/locks.py self-test
   失败时把原始载荷留在 `*-click.json` 里，方便对照。首轮曾把「兼容模式的 help 也含主引擎」
   误判成 CEF，已修（按 `当前：` 前缀判断）；Debug 复跑两个工具都 PASS。
 - 偏好是走 `defaults` 改文件 + 回读校验；运行中的 App 走 cfprefsd，理论上仍可能晚一步
-  覆盖。真发现恢复失败，用 App 设置页的「清除站点内核偏好」兜底，再重启 App。
+  覆盖。真发现恢复失败，用测试桥 `reset_engine_preferences`（或
+  `defaults delete <测试实例域> xhan_engine_preferences_<env>`）兜底，再重启 App。
 - 屏幕锁定 / 显示器休眠时，AX 与窗口截图都会失效（`CGSSessionScreenIsLocked=true`）。
   `run_uitest.sh` 开跑前检查锁屏（锁着直接 exit 3），并在运行期间自动起 `caffeinate -dims`
   防空闲睡眠；**手动锁屏**它挡不住，跑之前别锁。

@@ -52,9 +52,17 @@ struct SidebarHomeView: View {
 
                     Spacer(minLength: 0)
                 }
-                .padding(.vertical, 18)
+                .padding(.top, 18)
+                .padding(.bottom, 64)
                 .frame(width: contentWidth)
                 .frame(maxWidth: .infinity, minHeight: geo.size.height, alignment: .top)
+            }
+            .overlay(alignment: .bottomTrailing) {
+                #if os(macOS)
+                HomeMoreMenu(manager: manager, deviceManager: deviceManager)
+                    .padding(.trailing, 16)
+                    .padding(.bottom, 14)
+                #endif
             }
         }
         .task {
@@ -322,3 +330,116 @@ struct SidebarHomeView: View {
         }
     }
 }
+
+#if os(macOS)
+/// 首页右下角「更多」：设置页收敛后，记忆 / 事件 / 智能体 / 看板 / 备忘 /
+/// 归档 / 画像 / 诊断 / 快捷键仍要可达。面板走 `RightSidebarManager.openPanel`，
+/// 其余是主窗 sheet（沿用设置页原来的尺寸/关闭按钮约定）。
+struct HomeMoreMenu: View {
+    @ObservedObject var manager: RightSidebarManager
+    @ObservedObject var deviceManager: DeviceManager
+    @State private var activeSheet: MoreSheet?
+
+    private enum MoreSheet: String, Identifiable {
+        case archived, diagnostics, shortcuts, profile
+
+        var id: String { rawValue }
+
+        var size: CGSize {
+            switch self {
+            case .archived: return CGSize(width: 540, height: 560)
+            case .diagnostics: return CGSize(width: 560, height: 640)
+            case .shortcuts: return CGSize(width: 560, height: 640)
+            case .profile: return CGSize(width: 640, height: 640)
+            }
+        }
+    }
+
+    private var apiClient: APIClient {
+        APIClient(baseURL: deviceManager.baseURL, token: deviceManager.token ?? "")
+    }
+
+    var body: some View {
+        Menu {
+            Section("内容") {
+                Button { manager.openPanel(.memories) } label: {
+                    Label("记忆", systemImage: BrowsePanel.memories.icon)
+                }
+                Button { manager.openPanel(.events) } label: {
+                    Label("事件", systemImage: BrowsePanel.events.icon)
+                }
+                Button { manager.openPanel(.agents) } label: {
+                    Label("智能体", systemImage: BrowsePanel.agents.icon)
+                }
+                Button { manager.openPanel(.dashboard) } label: {
+                    Label("监控看板", systemImage: BrowsePanel.dashboard.icon)
+                }
+            }
+            Section("查看") {
+                Button { manager.openPanel(.reminders) } label: {
+                    Label("备忘", systemImage: BrowsePanel.reminders.icon)
+                }
+                Button { present(.archived) } label: {
+                    Label("已归档会话", systemImage: "archivebox")
+                }
+            }
+            Section("工具") {
+                Button { present(.profile) } label: {
+                    Label("我的画像", systemImage: "person.text.rectangle")
+                }
+                Button { present(.diagnostics) } label: {
+                    Label("诊断日志", systemImage: "exclamationmark.bubble")
+                }
+                Button { present(.shortcuts) } label: {
+                    Label("快捷键", systemImage: "keyboard")
+                }
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(.primary)
+                .frame(width: 30, height: 30)
+                .background(.regularMaterial, in: Circle())
+                .overlay(Circle().stroke(Color.primary.opacity(0.10), lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.12), radius: 5, y: 2)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("更多功能")
+        .sheet(item: $activeSheet) { item in
+            sheetView(item)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("关闭") { activeSheet = nil }
+                    }
+                }
+                .frame(
+                    minWidth: item.size.width,
+                    maxWidth: item.size.width,
+                    minHeight: item.size.height,
+                    maxHeight: item.size.height
+                )
+        }
+    }
+
+    private func present(_ sheet: MoreSheet) {
+        // 菜单项点完 Menu 会先收起来；等本轮事件结束再挂 sheet，避免被菜单的 dismissal 吃掉。
+        Task { @MainActor in activeSheet = sheet }
+    }
+
+    @ViewBuilder
+    private func sheetView(_ sheet: MoreSheet) -> some View {
+        switch sheet {
+        case .archived:
+            ArchivedConversationListView(apiClient: apiClient)
+        case .diagnostics:
+            LogDiagnosticView()
+        case .shortcuts:
+            ShortcutGuideView()
+        case .profile:
+            ProfileSettingsView(apiClient: apiClient)
+        }
+    }
+}
+#endif

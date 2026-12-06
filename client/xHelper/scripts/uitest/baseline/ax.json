@@ -15,7 +15,6 @@
     "browser.forward",
     "browser.reload",
     "browser.addressBar",
-    "browser.engineSwitch",
     "browser.bookmark",
     "browser.home",
     "browser.closeAll"

@@ -58,7 +58,7 @@ enum BrowsePanel: String, Identifiable, CaseIterable {
     }
 
     /// 首页展示的入口（浏览器单列在最前，不在此列）。
-    /// 记忆 / 智能体 / 监控看板 / 事件从首页移出，改从设置「内容与工具」进入；
+    /// 记忆 / 智能体 / 监控看板 / 事件从首页移出，改从右栏首页右下角「更多」菜单进入；
     /// 图片占第 6 位（2026-12-05，用户拍板）。见 docs/design/right-sidebar-home/design.md §7。
     static let homePanels: [BrowsePanel] = {
         #if os(macOS)

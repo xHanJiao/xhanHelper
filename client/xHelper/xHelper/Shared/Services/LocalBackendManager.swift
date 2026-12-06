@@ -49,19 +49,15 @@ final class LocalBackendManager: ObservableObject {
     var logFileURL: URL { logFile }
 
     /// 本地后端是否接管寻址。
-    /// - 显式填了 `xhan_server_url`：一律当远端（逃生口），本地不接管。
-    /// - 未填：默认不接管（dev/prod 一致，连 `DeviceManager.defaultBaseURL`），
-    ///   仅当「使用本地后端」开关打开才接管。
+    ///
+    /// 2026-12-06 起**正常构建不再启用本地版**：设置页已没有本地入口，双击 app 走云模式登录。
+    /// 只有 DEBUG 的 UI 测试实例保留本地 SQLite 后端（独立数据根/端口），否则整个 UI 验收门没有后端。
+    /// 本地版代码（onboarding / Touch ID / 备份 / `APP_ENV=local`）的清理另开一轮。
     static var isActive: Bool {
         #if DEBUG
-        // 测试实例默认固定走自己的本地后端（独立数据根/端口），绝不连 dev/prod 服务；
-        // 远程测试模式（--test-remote-server）例外：连 `make dev` 的 dev 服务器，不起后端。
         if LocalPaths.instanceSlug != nil { return !LocalPaths.testRemoteServer }
         #endif
-        // 判空口径统一在 `LocalPaths.serverURLOverride`（带 trim），别在别处再判一次。
-        guard LocalPaths.serverURLOverride == nil else { return false }
-        return UserDefaults.standard.object(forKey: LocalBackendPreference.useLocalKey) as? Bool
-            ?? LocalBackendPreference.useLocalDefault
+        return false
     }
 
     private init() {

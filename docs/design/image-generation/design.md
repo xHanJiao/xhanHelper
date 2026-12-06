@@ -191,7 +191,7 @@ type ImageGenTool struct {
 
 - 新增 `model.ImageSourceGenerated = "generated"`。
 - `ImageStore.Upload` 复用现有去重 / 魔数校验 / 落盘；生成的图同样支持 SHA 去重。
-- `describeAsync` 对 `source=generated` 直接跳过：prompt 已经在会话里，不再花一次识图；`image` 工具里这些图描述为空，属于预期。
+- 生成图不走识图：`describeAsync` 对 `source=generated` 直接跳过，改由 `UploadGenerated` 把 prompt 写进 `Description`（按 500 字截断）并建向量索引；图片库摘要与 `image` 工具的 `description` 都取这条。去重命中非生成图时保留原描述。
 - 15 天 TTL 沿用 `storage.image_ttl_days`；工具成功后立即 `MarkReferenced`，走「被引用」保留期。
 - 下载是唯一长期保留方式；卡片在 15 天后显示「图片已清理」占位。
 - 参考图不复制、不改 visibility：`edit_image` 用 `FitBytesForAsset` 读压缩副本（1600/q85），转 base64 放进请求体。私有图不会因为图生图变成公网可访问。
@@ -391,7 +391,7 @@ ImageCards     []ImageCard `gorm:"-" json:"image_cards,omitempty"`
 - `server/conf/config.yaml` / `config.dev.yaml` / `config.local.yaml` / `config.prod.yaml`
 - `server/internal/model/image_asset.go`（`ImageSourceGenerated`）
 - `server/internal/model/message.go`（`image_cards_json` / `image_cards`）
-- `server/internal/service/image_store.go`（生成图跳过描述；`FitBytesForAsset` 支持批量参考图不查 N+1）
+- `server/internal/service/image_store.go`（生成图用 prompt 当描述；`FitBytesForAsset` 支持批量参考图不查 N+1）
 - `server/internal/tool/image.go`（描述补「改图把 id 传给 edit_image」）
 - `server/internal/service/message_repo.go`（`SetImageCardsJSON`）
 - `server/internal/agent/orchestrator.go`（收集 / 落库 / done）
@@ -451,3 +451,4 @@ Swift（新增 / 修改）：
 - 2026-12-05：比例收口为方舟官方 5 种（`1:1` / `4:3` / `3:4` / `16:9` / `9:16`），移除不在官方推荐表里的 `4:5`；默认从 `4:5` 改为 `4:3`（横图）。依据方舟《图片生成 API》推荐尺寸表；`3:2` / `2:3` / `21:9` 本期不暴露。影响 `server/internal/imagegen/{provider,ark}.go`、`server/internal/tool/image_gen.go`、对应测试、本设计与 mockup。
 - 2026-12-05：UI 回归基线补 `test_journey_03_image_gen_card`（`--ship` 默认跑）。测试后端用本地假方舟（`client/xHelper/scripts/uitest/fake_ark.py`）按请求尺寸返回 PNG，不产生真实费用；断言 Swift 卡片、消息 `image_cards`、私有原图 200/401。影响 `ImageRefCard.swift`、`server/internal/config/config.go` + 测试、uitest harness、本设计。
 - 2026-12-05（图生图）：`image_gen` 新增 `edit_image` 函数，参数与 `generate_image` 完全独立（image_ids 必填、ratio 可选）；底层 `imagegen.Request.Images`、方舟 `image` 字段、不传 ratio 用 `1K`/`2K` 档位。参考图用 `ImageStore.FitBytesForAsset`（1600/q85）转 base64，私有图不产生公网 URL。只有用户明确要求改图/参考/融合时才调用。UI 回归补 `test_journey_04_image_edit_card`（假方舟请求日志证明第二次带 `image`），`--ship` 53 条 / `--regress` 62 条。影响 `server/internal/imagegen/{provider,ark}.go`、`server/internal/service/image_store.go`、`server/internal/tool/{image_gen,image}.go`、`front-end/src/composables/useChatSSE.js`、`front-end/src/components/chat/ImageCards.vue`、`client/xHelper/xHelper/Shared/ViewModels/ChatViewModel.swift`、uitest harness、本设计。
+- 2026-12-06：生成图摘要改用 prompt。新增 `ImageStore.UploadGenerated`，把 prompt（截 500 字）写进 `ImageAsset.Description` 并建向量索引；识图仍跳过，图片库与 `image` 工具不再对生成图显示空描述。去重命中非生成图时保留原描述；存量生成图没有 prompt 可回填，保持为空。影响 `server/internal/{model/image_asset.go,service/image_store.go,tool/image_gen.go,agent/image_describer.go}` 与对应测试。

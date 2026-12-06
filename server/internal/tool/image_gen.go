@@ -300,7 +300,7 @@ func (t *ImageGenTool) run(ec *ExecuteContext, req imagegen.Request) *Result {
 	if err != nil {
 		return t.fail(err)
 	}
-	asset, err := t.store.Upload(ec.Ctx, ec.UserID, model.ImageSourceGenerated, model.ImageVisibilityPrivate, out.Data)
+	asset, err := t.store.UploadGenerated(ec.Ctx, ec.UserID, model.ImageVisibilityPrivate, out.Data, req.Prompt)
 	if err != nil {
 		log.Printf("[image_gen] upload failed (user=%s, %d bytes): %v", ec.UserID, len(out.Data), err)
 		return &Result{Success: false, Error: "图片保存失败，请稍后重试"}

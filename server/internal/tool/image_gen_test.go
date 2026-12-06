@@ -152,6 +152,9 @@ func TestImageGenSuccess(t *testing.T) {
 	if asset.Source != model.ImageSourceGenerated || asset.Visibility != model.ImageVisibilityPrivate || !asset.Referenced {
 		t.Errorf("asset = %+v", asset)
 	}
+	if asset.Description != "一杯冷萃咖啡，夏日广告" {
+		t.Errorf("generated description = %q, want prompt", asset.Description)
+	}
 
 	select {
 	case evt := <-events:

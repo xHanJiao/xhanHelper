@@ -2,6 +2,19 @@
 # pre-push：本地硬门禁。GitHub Actions 只是信号，这里挂了就推不出去。
 set -eu
 ROOT=$(git rev-parse --show-toplevel)
+
+# 推 main 时先校验 AGENTS.md 结构事实（release 收口硬门）。
+# 功能分支不拦：worktree 并行改 AGENTS.md 会冲突，收口统一放在 release。
+PUSH_MAIN=0
+while read -r local_ref local_sha remote_ref remote_sha; do
+  if [ "$remote_ref" = "refs/heads/main" ]; then
+    PUSH_MAIN=1
+  fi
+done
+if [ "$PUSH_MAIN" = "1" ]; then
+  python3 "$ROOT/scripts/check-agents-md.py"
+fi
+
 make -C "$ROOT/server" ci
 make -C "$ROOT/server" ci-frontend
 (cd "$ROOT/client/xHelper" && swift test)

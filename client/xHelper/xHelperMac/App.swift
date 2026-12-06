@@ -1440,6 +1440,7 @@ struct MacSettingsView: View {
                 Button("退出登录", role: .destructive) {
                     Task { await deviceManager.logout() }
                 }
+                .tint(.red)
             } header: {
                 Text("维护")
             }

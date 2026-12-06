@@ -1466,6 +1466,7 @@ struct MacSettingsView: View {
         .scrollContentBackground(.hidden)
         .tint(Color("appAccent"))
         .fixedSize(horizontal: true, vertical: false)
+        .padding(.horizontal, 16)
         .frame(minWidth: 380)
         .sheet(isPresented: $showBackgroundSheet) {
             BackgroundPhotoSettingsView()

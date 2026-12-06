@@ -692,24 +692,25 @@ onUnmounted(() => {
 
 <style scoped>
 .cost-page { display: flex; flex-direction: column; gap: var(--space-lg); }
+.cost-charts { display: flex; flex-direction: column; gap: var(--space-lg); }
 .cost-toolbar { display: flex; gap: var(--space-md); align-items: center; flex-wrap: wrap; }
 .cost-toolbar-right { display: flex; gap: var(--space-sm); align-items: center; margin-left: auto; }
 .stack-label { font-size: 12px; color: var(--color-text-muted); }
 .filter-label { font-size: 11px; color: var(--color-text-muted); }
-.cost-kpis { display: grid; grid-template-columns: repeat(5, 1fr); gap: var(--space-md); }
+.cost-kpis { display: grid; grid-template-columns: repeat(5, 1fr); gap: var(--space-lg); }
 .cost-kpi .kpi-label { font-size: 12px; color: var(--color-text-muted); }
 .cost-kpi .kpi-value { font-size: 26px; font-weight: 650; margin-top: 4px; font-variant-numeric: tabular-nums; }
 .cost-kpi .kpi-sub { font-size: 12px; color: var(--color-text-muted); margin-top: 3px; }
 .delta-down { color: var(--color-primary); }
 .delta-up { color: var(--color-danger); }
 .date-back { display: flex; align-items: center; gap: var(--space-sm); font-size: 13px; font-weight: 600; }
-.chart-grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-md); }
+.chart-grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-lg); }
 .chart-box { height: 240px; }
 .chart-head { display: flex; gap: var(--space-sm); align-items: baseline; margin-bottom: 8px; }
 .chart-total { font-size: 20px; font-weight: 650; }
 .muted { color: var(--color-text-muted); font-size: 12px; }
 .err-text { color: var(--color-danger); }
-.breakdown-grid { display: grid; grid-template-columns: 1.35fr 1fr; gap: var(--space-md); }
+.breakdown-grid { display: grid; grid-template-columns: 1.35fr 1fr; gap: var(--space-lg); }
 .segmented { display: inline-flex; border: 1px solid var(--color-border); border-radius: 8px; overflow: hidden; }
 .segmented button { border: 0; background: transparent; color: var(--color-text-muted); font-size: 12px; padding: 5px 12px; cursor: pointer; }
 .segmented button.on { background: var(--color-primary-soft); color: var(--color-primary); font-weight: 600; }

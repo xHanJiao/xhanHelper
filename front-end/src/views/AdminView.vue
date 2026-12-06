@@ -520,7 +520,7 @@ onUnmounted(() => {
 .health-sub { font-size: 10px; color: var(--color-text-muted); margin-top: 1px; }
 .health-item.panic .health-value { color: var(--color-danger); }
 
-.kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
+.kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--space-lg); }
 .kpi-label { font-size: 11px; color: var(--color-text-muted); display: flex; align-items: center; gap: 6px; }
 .kpi-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--color-primary); }
 .kpi-dot.accent-2 { background: #41C9E2; }
@@ -532,7 +532,7 @@ onUnmounted(() => {
 .delta-up, .err-text { color: var(--color-danger); }
 .warn-text, .warn { color: var(--color-warning); }
 
-.main-grid { display: grid; grid-template-columns: 1.55fr 1fr; gap: var(--space-md); }
+.main-grid { display: grid; grid-template-columns: 1.55fr 1fr; gap: var(--space-lg); }
 .card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
 .card-title { font-size: 14px; font-weight: 650; }
 .card-sub { font-size: 11px; color: var(--color-text-muted); margin-top: 2px; }
@@ -570,7 +570,7 @@ onUnmounted(() => {
 .mini-bar { display: block; height: 4px; border-radius: 2px; background: var(--color-border); overflow: hidden; }
 .mini-bar i { display: block; height: 100%; background: var(--color-primary); }
 
-.tri-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: var(--space-md); }
+.tri-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: var(--space-lg); }
 .big-line { display: flex; align-items: baseline; gap: 8px; margin-bottom: 10px; }
 .big-num { font-size: 22px; font-weight: 650; }
 .muted { color: var(--color-text-muted); font-size: 12px; }

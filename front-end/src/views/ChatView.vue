@@ -1157,7 +1157,7 @@ async function dispatchOutgoing(outgoing) {
   stickToBottom = true
   scrollToBottom()
 
-  // 打字发送不朗读（语音轮才带 voice_mode + onAssistantReply）
+  // 打字发送不朗读；只有连续档朗读才带 voice_mode + onAssistantReply
   await sendMessage(outgoing.content, {
     conversationId: chat.conversationId,
     agentId: chat.agentId,
@@ -1383,8 +1383,7 @@ async function submitHoldSentence(text) {
       agentId: chat.agentId,
       // 仅新会话需要：已有会话的模式走 PATCH 单独落库
       initMode: chat.conversationId ? undefined : chat.mode,
-      // 仍走语音轮的短回答约束，但不出声
-      voiceMode: true,
+      // 长按档只转文字、不朗读：不带 voiceMode，不注入语音短回答约束
       ...(imageIds.length ? { attachments: imageIds } : {})
     })
   } finally {

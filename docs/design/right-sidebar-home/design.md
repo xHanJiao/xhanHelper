@@ -32,8 +32,8 @@
 ## 3. 信息结构
 
 ```
-下午好                                    11月11日 周二
-备忘 3 · 事件 6 · 本月支出 ¥1,284
+下午好
+备忘 3 · 图片 42 · 本月支出 ¥1,284
 ┌───────────────┬───────────────┐
 │ [插画] 浏览器     │ [插画] 账单      │
 │        3 个标签  │        本月 ¥1,284│
@@ -41,7 +41,7 @@
 ├───────────────┼───────────────┤
 │ [插画] 备忘      │ [插画] 灵阅      │
 ├───────────────┼───────────────┤
-│ [插画] 文档      │ [插画] 事件      │
+│ [插画] 文档      │ [插画] 图片      │
 └───────────────┴───────────────┘
 （中间留空，有意）
 ```
@@ -52,7 +52,7 @@
 
 | 段 | 内容 | 布局 |
 |---|---|---|
-| 问候行 | 时段问候；第二行三个数字（备忘 / 事件 / 本月支出），整行可点进备忘（右上日期已删，2026-11-13） | 贴顶 |
+| 问候行 | 时段问候；第二行三个数字（备忘 / 图片 / 本月支出），整行可点进备忘（右上日期已删，2026-11-13） | 贴顶 |
 | 六张卡 | 插画 + 标题 + 主数字 + 副文案（四档见 `design-cards-v2.md`；信息区有行时副文案不渲染） | 2 列 × 3 行，**顶对齐** |
 | ~~最近页脚~~ | 已删除（2026-11-12）：宽卡信息行已给出最近对象 | — |
 
@@ -81,7 +81,7 @@
 
 断点：**永远 2 列卡片**（2026-11-12 起，卡宽 =（内容宽 − 12）/ 2，窄了只降档位，不再退单列）；内容块封顶 1320 居中。档位见 `design-cards-v2.md` §3；整页可滚动（沿用现在的 `ScrollView` 兜底）。
 
-## 5. 六张插画
+## 5. 首页插画（2026-12-05：事件换图片）
 
 `mockup.html` 里就是最终矢量源（140×120 viewBox，同一套色：appAccent `#2F7D63` / 薄荷 `#92C8B4` / 天青 `#41C9E2` / 米白 `#F7EEDD`），落实现时逐张导出成 SVG 放进 `Assets.xcassets`（single scale + preserve vector），SwiftUI 用 `Image("sidebar_<key>")`。
 
@@ -93,7 +93,8 @@
 | 记忆 | 三张错位卡片 + 节点连线 + 闪光（已移出首页，资产保留待回） | `sidebar_memory` |
 | 灵阅 | 三页扇形叠放，首页是三根柱状图 + 闪光 | `sidebar_artifact` |
 | 文档 | 一页纸 + 折角书签 + 波浪下划线（呼应划线批注） | `sidebar_document` |
-| 事件 | 虚线时间轴三节点 + 三层叠加卡 + 绿勾徽章 | `sidebar_events` |
+| 图片 | 两张叠加照片 + 生成闪光（2026-12-05 替换「事件」卡） | `sidebar_images` |
+| ~~事件~~ | 虚线时间轴三节点 + 三层叠加卡 + 绿勾徽章（已移出首页，资产保留待回） | `sidebar_events` |
 
 注意：插画里纸张是白底，深色模式下会偏亮（样张里可见）。实现时先按同一份资产上深色，**真机截图确认**是否要单独出一版深色资产，不要凭空调色。
 
@@ -104,7 +105,7 @@
 | 用途 | 接口 | 取用字段 |
 |---|---|---|
 | 备忘 | `GET /api/reminders?status=pending&limit=50` | `total`、全部 items（`deadline` 客户端升序） |
-| 事件 | `GET /api/event-threads?limit=3` | `total`、首条 `updated_at`、前 3 条（信息行） |
+| 图片 | `GET /api/images?limit=3&offset=0` | `total`、首条 `created_at`、前 3 条（信息行） |
 | 本月支出 | `GET /api/bills/stats?start_date=<当月1日>&end_date=<今天>` | `sum`、`count` |
 | 最近账单 | `GET /api/bills?limit=3` | 前 3 条（`item/amount/category1/date`，信息行） |
 | 文档 | `GET /api/documents?limit=3&offset=0` | `total`、前 3 条（`updated_at` 倒序） |
@@ -115,7 +116,8 @@
 
 文案口径（**不许编造接口拿不到的字段**）：
 
-- 事件接口没有状态字段 → 写「N 个事件」，不写「进行中」；
+- 图片卡写「N 张 / 最近添加 X」；信息行标题优先用异步描述，描述为空按来源兜底
+  （生成图片 / 聊天图片 / 文档配图 / 网页图片 / 本地图片）；
 - 备忘卡写「N 条备忘 / 下一条 今天 18:00」；全都过期时副文案改「N 条已过期」；
 - 备忘面板只读：标题 = 提醒内容、页脚 = 到期时间（`今天 18:00` / `明天 09:00` / `11月20日 09:00` / `昨天 05:43`），
   已过期的卡在左下角加橙色「已过期」胶囊。不提供完成/取消（`ack` 会往来源对话插触发消息，仍只走通知）；
@@ -131,7 +133,8 @@
 
 ## 7. 面板搬进设置
 
-`BrowsePanel` 枚举**保留全部 case**（`DocumentSelectionCoordinator`、设置「内容与工具」、深链都依赖），只新增 `static let homePanels: [BrowsePanel]` 供首页渲染，记忆 / 图片 / 智能体 / 监控看板四项从首页移除。
+`BrowsePanel` 枚举**保留全部 case**（`DocumentSelectionCoordinator`、设置「内容与工具」、深链都依赖），只新增 `static let homePanels: [BrowsePanel]` 供首页渲染。
+2026-12-05 起首页第 6 位由事件换成图片；记忆 / 智能体 / 监控看板 / 事件四项从首页移除（事件改从设置进入）。
 
 2026-11-18 起 `homePanels` 同时决定**顶栏 ⌘1–N 导航组**（经 `SidebarQuickEntry.all`，浏览器在首），两处一键对齐；见本文末「后续变更」。
 
@@ -140,12 +143,12 @@
 ```
 内容与工具
   记忆        长期记忆、主题词云与反馈  打开 ›
-  图片库      预览与清理已上传的图      打开 ›
+  事件        记忆聚合出的事件          打开 ›
   智能体      管理自定义智能体          打开 ›
   监控看板    成本与调用统计            打开 ›
 ```
 
-动作：`BrowserToolProvider.shared.rightSidebar` 已是全局可取（`ContentView.onAppear` 注入，见 `Services/ArtifactOpenCoordinator.swift` 同款用法）→ `isOpen = true` + `showBrowsePanel()` + `browsePanelSelection = .memories/.images/.agents/.dashboard`，再 `AppDelegate.primaryWindow?.makeKeyAndOrderFront(nil)` 把主窗带到前面；设置窗不关。
+动作：`BrowserToolProvider.shared.rightSidebar` 已是全局可取（`ContentView.onAppear` 注入，见 `Services/ArtifactOpenCoordinator.swift` 同款用法）→ `isOpen = true` + `showBrowsePanel()` + `browsePanelSelection = .memories/.events/.agents/.dashboard`，再 `AppDelegate.primaryWindow?.makeKeyAndOrderFront(nil)` 把主窗带到前面；设置窗不关。
 
 ~~顶栏的 ⌘3 监控按钮**保留**（它是深链入口，不是首页入口）。~~ 2026-11-18 起顶栏导航组改为与首页入口 1:1，
 监控按钮已从顶栏移除（设置「内容与工具 → 监控看板」是它的唯一入口）。
@@ -181,8 +184,9 @@
 2. 拖到 560 / 424 宽（424 是右栏最小宽，内容宽 372）：降成 1 列，不横向溢出；
 3. 深色：卡片描边/阴影、插画白纸亮度是否可接受；
 4. 断网（关本地后端或改错 token）：各数字显示 `—`，页面不报错、不弹窗；备忘面板显示「加载失败，点刷新重试」而不是空列表；
-5. 点「设置 → 图片库」：主窗前置并展开右栏到图片面板；
-6. 从任意面板返回：首页数字刷新一次（60s 内不重复请求，看日志确认）。
+5. 点「设置 → 事件」：主窗前置并展开右栏到事件面板；
+6. 点首页「图片」卡：展开右栏到图片面板；点信息行：打开该图大图预览；
+7. 从任意面板返回：首页数字刷新一次（60s 内不重复请求，看日志确认）。
 
 ## 10. 不做的事
 
@@ -249,7 +253,7 @@
 ### 2026-11-18 · 顶栏导航组 = 首页入口（1:1）
 
 - **决定**：首页网格与顶栏 `⌘1–N` 导航组共用 `SidebarQuickEntry.all`（= 浏览器 + `homePanels`），
-  顺序/图标/文案只有一份；`⌘1` 浏览器 / `⌘2` 账单 / `⌘3` 书架 / `⌘4` 灵阅 / `⌘5` 文档 / `⌘6` 事件。
+  顺序/图标/文案只有一份；`⌘1` 浏览器 / `⌘2` 账单 / `⌘3` 书架 / `⌘4` 灵阅 / `⌘5` 文档 / `⌘6` 图片。
   快捷说明页同源生成。原先「顶栏保留 ⌘3 监控」的取舍作废（§7 已就地标注）。
 - **代价**：顶栏不再有监控 / 记忆入口（设置「内容与工具」仍在）；导航组多一颗，宽度账与窗口底线见
   `../mac-topbar-degrade/design.md` 同日条目。
@@ -268,3 +272,26 @@
 - **已知死角**：后台产生的变更（事件自动归并、定时/反思投递的提醒）没有 SSE 信号，仍要等下次挂载或 60s 过期；
   彻底解决要服务端按域推事件，本次不做。
 - **影响文件**：`Shared/Views/ContentView.swift`、`Shared/ViewModels/{SidebarHome,Bill,Artifact,Document}ViewModel.swift`。
+
+### 2026-12-05 · 首页「事件」卡换「图片」卡
+
+估算（开工）：5 面 / 1 缝 / 2 次真机往返 / 0 个待拍决定 → 4–5h
+估算（定稿）：5 面 / 1 缝 / 2 次真机往返 / 0 个待拍决定 → 4–5h
+
+- **决定**（用户拍板）：事件偏内部概念，首页第 6 张卡原位换成「图片」，展示图片库最近 3 张；
+  形态选 A「缩略图三行」（20pt 缩略图 + 描述/来源兜底 + 相对时间，点行看大图，点卡进图片面板）。
+  顶栏 `⌘6` 与问候行同步换成图片；事件面板保留，入口移到 设置 → 内容与工具。
+- **数据**：沿用 `GET /api/images?limit=3`，图片库/上传/生成链路零改动。
+- **实现**：
+  1. `SidebarHomeViewModel` 第 6 路 `listEventThreads` 换 `listImages`；`Stats.events` 换 `images`，
+     `recentEvents` 换 `recentImages`；60s 缓存 / 单路失败显示 `—` / 聊天结束回源全部沿用。
+  2. 缩略图复用 `ImageViewModel` 的 256px 缓存（首页注入同一个 `imageVM`），请求走 `?fit=1`；
+     `InfoIcon` 新增 `.thumbnail(Image)`，缩略图未到位时退 `photo` 符号。
+  3. 行标题 `SidebarHomeFormat.imageTitle`：描述优先，空描述按来源兜底；来源短标签统一到
+     `imageSourceLabel`，顺手修正图片面板里 `generated` 显示英文的问题。
+  4. 点图片行 → `LightboxCenter` + `ImagePreviewOverlay` 大图预览；点插画带/文字区 → 图片面板。
+  5. 问候行由「事件」改「图片」；首页第 6 位、顶栏 `⌘6`、快捷键说明同源切换；事件入口移入设置。
+- **影响文件**：`Shared/Views/{SidebarHomeView,HomeEntryCard,HomeGreetingView,BrowsePanelView,ContentView,ImageListView}.swift`、
+  `Shared/ViewModels/{SidebarHome,Image}ViewModel.swift`、`Shared/Services/APIClient.swift`、
+  `Shared/Views/SidebarHomeFormat.swift`、`xHelperMac/App.swift`、`Assets.xcassets/sidebar_images`、
+  `client/xHelper/Tests/SidebarHomeCoreTests`、`client/xHelper/scripts/{snapshot-homecards.swift,uitest/...}`。

@@ -1,0 +1,14 @@
+<svg viewBox="0 0 140 120" xmlns="http://www.w3.org/2000/svg">
+  <circle cx="70" cy="60" r="44" fill="#2F7D63" opacity=".1"/>
+  <g transform="rotate(-9 62 64)">
+    <rect x="30" y="40" width="58" height="46" rx="8" fill="#FFFFFF" opacity=".66"/>
+    <path d="M36 78l13-15 9 10 8-7 12 12z" fill="#92C8B4" opacity=".65"/>
+    <circle cx="74" cy="52" r="5" fill="#41C9E2" opacity=".7"/>
+  </g>
+  <g transform="rotate(4 76 58)">
+    <rect x="50" y="28" width="60" height="48" rx="8" fill="#FFFFFF" opacity=".96"/>
+    <path d="M57 70l15-18 10 12 8-8 13 14z" fill="#2F7D63" opacity=".55"/>
+    <circle cx="98" cy="40" r="5" fill="#41C9E2" opacity=".9"/>
+  </g>
+  <path d="M106 20l2.2 6 6 2.2-6 2.2-2.2 6-2.2-6-6-2.2 6-2.2z" fill="#41C9E2" opacity=".8"/>
+</svg>

@@ -16,8 +16,11 @@ const (
 	ImageSourceDoc       = "doc"       // 文档配图（图表渲染 / 搬运图）
 	ImageSourceLocal     = "local"     // agent 读本地文件发现
 	ImageSourceWeb       = "web"       // agent 浏览网页发现
-	ImageSourceGenerated = "generated" // image_gen 工具生成的图（跳过识图描述）
+	ImageSourceGenerated = "generated" // image_gen 工具生成的图（prompt 当描述，跳过识图）
 )
+
+// ImageDescriptionMaxRunes — 图片描述长度上限（字），与 ImageAsset.Description 列宽一致。
+const ImageDescriptionMaxRunes = 500
 
 // ImageAsset — 图片资源（图床记录）。
 // 文件落盘在 storage.image_dir/<id>.<ext>，id 即 UUID 主干，本表是它的唯一事实来源。

@@ -2,6 +2,7 @@ package tool
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +21,9 @@ import (
 const (
 	imageQuotaProvider = "image_gen"
 	maxImagePromptRune = 1200
+	// maxReferenceTotalBytes — 参考图总大小上限（压缩后）。单张上限用方舟的
+	// imagegen.MaxReferenceBytes；总量兜住 base64 请求体与内存峰值。
+	maxReferenceTotalBytes = 30 << 20
 )
 
 // ImageQuota — 每日生图额度（生产实现 = service.SearchUsageRepo）。
@@ -63,17 +67,18 @@ func NewImageGenTool(provider imagegen.Provider, store *service.ImageStore, quot
 func (t *ImageGenTool) Name() string { return "image_gen" }
 
 func (t *ImageGenTool) Description() string {
-	return "生成图片：把用户描述的画面写成完整 prompt，调用图片模型出图。用户明确要「画一张 / 生成图片」时直接调用，不要为了确认而停下；" +
-		"关键信息不足时只问宽高比（1:1 / 4:3 / 3:4 / 16:9 / 9:16），用户说「随便 / 你定」就用 4:3；横图默认 4:3，宽屏/电影感才 16:9。风格、配色、光线自己定，不追问。" +
+	return "生成或编辑图片：纯文字画新图用 generate_image；基于用户已有的图片改风格、换背景、增删元素或多图融合用 edit_image。" +
+		"用户明确要「画一张 / 生成图片」时直接调用，不要为了确认而停下；关键信息不足时只问宽高比（1:1 / 4:3 / 3:4 / 16:9 / 9:16），用户说「随便 / 你定」就用 4:3；横图默认 4:3，宽屏/电影感才 16:9。" +
+		"改图先调 image 工具拿参考图 id（本轮附件用 list_images scope=turn），只传 id；只有用户明确要求改图/参考/融合时才用 edit_image，不要主动拿用户的图做参考。" +
 		"不主动问图内文字，只有用户主动要求图里带文字时才请他给准确文案。" +
 		"默认 1K；只有用户明确说高清、打印、大图时才用 2K。一张图一次调用；要多张就并发多次。" +
-		"只用于「画出来」，不用于解释、搜索或找已有图片。"
+		"只用于「画出来/改图」，不用于解释、搜索或找已有图片。"
 }
 
 func (t *ImageGenTool) Catalog() (CatalogEntry, bool) {
 	return CatalogEntry{
-		ShortDesc: "生图。把文字描述生成图片（广告示意图/草图）；默认 1K，一张图一次调用。",
-		Funcs:     []string{"generate_image"},
+		ShortDesc: "生图/改图。文字画新图用 generate_image；基于已有图片改风格/换背景/融合用 edit_image；默认 1K。",
+		Funcs:     []string{"generate_image", "edit_image"},
 	}, true
 }
 
@@ -104,6 +109,38 @@ func (t *ImageGenTool) Functions() []FuncSchema {
 				"required": []interface{}{"prompt", "ratio"},
 			},
 		},
+		{
+			Name:        "edit_image",
+			Display:     "编辑图片",
+			Description: "基于用户已有的 1–10 张图片生成一张新图：改风格、换背景、增删元素、多图融合。必须传 image_ids；先调 image 工具拿参考图 id（本轮附件用 list_images scope=turn），只传 id，不传 markdown/URL；顺序对应 prompt 里的图1/图2。ratio 可选：不传保持参考图比例，要换画布形状才传。只有用户明确要求改图/参考/融合时才调用。",
+			Parameters: map[string]interface{}{
+				"type": "object",
+				"properties": map[string]interface{}{
+					"prompt": map[string]interface{}{
+						"type":        "string",
+						"description": fmt.Sprintf("完整改图 prompt（≤%d 字）：说明要改什么、哪些保持不变（如「只把衣服换成红色，保留人物姿势和背景」）。不要写「生成一张图片」这类空话。", maxImagePromptRune),
+					},
+					"image_ids": map[string]interface{}{
+						"type":        "array",
+						"items":       map[string]interface{}{"type": "string"},
+						"minItems":    1,
+						"maxItems":    imagegen.MaxReferenceImages,
+						"description": fmt.Sprintf("参考图 id 列表（1–%d 张，来自 image 工具返回的 id 字段）；按顺序对应 prompt 里的图1/图2。不要传 markdown、URL 或文件路径。", imagegen.MaxReferenceImages),
+					},
+					"ratio": map[string]interface{}{
+						"type":        "string",
+						"enum":        imagegen.Ratios,
+						"description": "可选。不传就保持参考图比例；只有用户要求换画幅（如改成 16:9）时才传：1:1 / 4:3 / 3:4 / 16:9 / 9:16。",
+					},
+					"resolution": map[string]interface{}{
+						"type":        "string",
+						"enum":        imagegen.Resolutions,
+						"description": "分辨率，默认 1K。只有用户明确说高清、打印、大图时才用 2K；2K 更贵更慢。",
+					},
+				},
+				"required": []interface{}{"prompt", "image_ids"},
+			},
+		},
 	}
 }
 
@@ -111,13 +148,18 @@ func (t *ImageGenTool) Functions() []FuncSchema {
 func (t *ImageGenTool) ReadOnlyFuncs() map[string]bool { return nil }
 
 func (t *ImageGenTool) Execute(ec *ExecuteContext, funcName string, args json.RawMessage) *Result {
-	if funcName != "generate_image" {
+	switch funcName {
+	case "generate_image":
+		return t.generateText(ec, args)
+	case "edit_image":
+		return t.editImage(ec, args)
+	default:
 		return &Result{Success: false, Error: "unknown function: " + funcName}
 	}
-	return t.generate(ec, args)
 }
 
-func (t *ImageGenTool) generate(ec *ExecuteContext, args json.RawMessage) *Result {
+// generateText — 纯文生图：参数里没有 image_ids，ratio 必填。
+func (t *ImageGenTool) generateText(ec *ExecuteContext, args json.RawMessage) *Result {
 	var req struct {
 		Prompt     string `json:"prompt"`
 		Ratio      string `json:"ratio"`
@@ -126,13 +168,9 @@ func (t *ImageGenTool) generate(ec *ExecuteContext, args json.RawMessage) *Resul
 	if err := decodeArgs(args, &req); err != nil {
 		return &Result{Success: false, Error: err.Error()}
 	}
-
-	prompt := strings.TrimSpace(req.Prompt)
-	if prompt == "" {
-		return &Result{Success: false, Error: "prompt 不能为空：请写清楚画面主体、场景和风格"}
-	}
-	if utf8.RuneCountInString(prompt) > maxImagePromptRune {
-		return &Result{Success: false, Error: fmt.Sprintf("prompt 过长（上限 %d 字），请精简后再试", maxImagePromptRune)}
+	prompt, resolution, errMsg := t.preparePrompt(req.Prompt, req.Resolution)
+	if errMsg != "" {
+		return &Result{Success: false, Error: errMsg}
 	}
 	ratio := strings.TrimSpace(req.Ratio)
 	if ratio == "" {
@@ -141,26 +179,128 @@ func (t *ImageGenTool) generate(ec *ExecuteContext, args json.RawMessage) *Resul
 	if !containsString(imagegen.Ratios, ratio) {
 		return &Result{Success: false, Error: "ratio 不支持：" + ratio + "（可选 1:1 / 4:3 / 3:4 / 16:9 / 9:16）"}
 	}
-	resolution := strings.ToUpper(strings.TrimSpace(req.Resolution))
+	return t.run(ec, imagegen.Request{Prompt: prompt, Ratio: ratio, Resolution: resolution})
+}
+
+// editImage — 图生图：image_ids 必填，ratio 可省略（保持参考图比例）。
+func (t *ImageGenTool) editImage(ec *ExecuteContext, args json.RawMessage) *Result {
+	var req struct {
+		Prompt     string   `json:"prompt"`
+		ImageIDs   []string `json:"image_ids"`
+		Ratio      string   `json:"ratio"`
+		Resolution string   `json:"resolution"`
+	}
+	if err := decodeArgs(args, &req); err != nil {
+		return &Result{Success: false, Error: err.Error()}
+	}
+	prompt, resolution, errMsg := t.preparePrompt(req.Prompt, req.Resolution)
+	if errMsg != "" {
+		return &Result{Success: false, Error: errMsg}
+	}
+	ids := make([]string, 0, len(req.ImageIDs))
+	for _, id := range req.ImageIDs {
+		if id = strings.TrimSpace(id); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return &Result{Success: false, Error: "image_ids 必填：先用 image 工具拿参考图 id（本轮附件用 list_images scope=turn）"}
+	}
+	if len(ids) > imagegen.MaxReferenceImages {
+		return &Result{Success: false, Error: fmt.Sprintf("参考图最多 %d 张", imagegen.MaxReferenceImages)}
+	}
+	ratio := strings.TrimSpace(req.Ratio)
+	if ratio != "" && !containsString(imagegen.Ratios, ratio) {
+		return &Result{Success: false, Error: "ratio 不支持：" + ratio + "（可选 1:1 / 4:3 / 3:4 / 16:9 / 9:16）"}
+	}
+	refs, errMsg := t.loadReferences(ec, ids)
+	if errMsg != "" {
+		return &Result{Success: false, Error: errMsg}
+	}
+	return t.run(ec, imagegen.Request{Prompt: prompt, Ratio: ratio, Resolution: resolution, Images: refs})
+}
+
+// preparePrompt — 两个函数共用的 prompt / resolution 校验。
+func (t *ImageGenTool) preparePrompt(rawPrompt, rawResolution string) (prompt, resolution, errMsg string) {
+	prompt = strings.TrimSpace(rawPrompt)
+	if prompt == "" {
+		return "", "", "prompt 不能为空：请写清楚画面主体、场景和风格"
+	}
+	if utf8.RuneCountInString(prompt) > maxImagePromptRune {
+		return "", "", fmt.Sprintf("prompt 过长（上限 %d 字），请精简后再试", maxImagePromptRune)
+	}
+	resolution = strings.ToUpper(strings.TrimSpace(rawResolution))
 	if resolution == "" {
 		resolution = t.defaultResolution
 	}
 	if !containsString(imagegen.Resolutions, resolution) {
-		return &Result{Success: false, Error: "resolution 不支持：" + resolution + "（可选 1K / 2K）"}
+		return "", "", "resolution 不支持：" + resolution + "（可选 1K / 2K）"
 	}
+	return prompt, resolution, ""
+}
 
+// loadReferences — 批量取图 + owner 校验 + 压缩 + data URI。
+// 先一次 IN 查询拿记录，再逐张 FitBytesForAsset：循环里不查 DB。
+func (t *ImageGenTool) loadReferences(ec *ExecuteContext, ids []string) ([]string, string) {
+	assets, err := t.store.Repo().GetByIDsAndUser(ec.Ctx, ids, ec.UserID)
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return nil, "已停止生成"
+		}
+		log.Printf("[image_gen] load references failed (user=%s, ids=%d): %v", ec.UserID, len(ids), err)
+		return nil, "读取参考图失败，请稍后重试"
+	}
+	byID := make(map[string]model.ImageAsset, len(assets))
+	for _, a := range assets {
+		byID[a.ID] = a
+	}
+	refs := make([]string, 0, len(ids))
+	total := 0
+	for _, id := range ids {
+		a, ok := byID[id]
+		if !ok {
+			return nil, "参考图不存在或已被清理，请重新选择或发送图片"
+		}
+		data, mime, err := t.store.FitBytesForAsset(ec.Ctx, &a)
+		if err != nil {
+			if errors.Is(err, context.Canceled) {
+				return nil, "已停止生成"
+			}
+			log.Printf("[image_gen] fit reference %s failed (user=%s): %v", id, ec.UserID, err)
+			return nil, "参考图读取失败（可能已清理），请重新发送图片"
+		}
+		total += len(data)
+		if msg := referenceLimitError(len(data), total); msg != "" {
+			return nil, msg
+		}
+		refs = append(refs, "data:"+mime+";base64,"+base64.StdEncoding.EncodeToString(data))
+	}
+	return refs, ""
+}
+
+// referenceLimitError — 参考图单张 / 总量上限的统一校验；空串表示通过。
+func referenceLimitError(size, total int) string {
+	if size > imagegen.MaxReferenceBytes {
+		return fmt.Sprintf("参考图太大（单张上限 %dMB），请换一张", imagegen.MaxReferenceBytes>>20)
+	}
+	if total > maxReferenceTotalBytes {
+		return "参考图总大小超限，请减少参考图数量或换更小的图"
+	}
+	return ""
+}
+
+// run — 两个函数共用的生成/落库/卡片路径；调用方已完成参数与参考图校验。
+func (t *ImageGenTool) run(ec *ExecuteContext, req imagegen.Request) *Result {
 	if msg := t.useQuota(ec.Ctx); msg != "" {
 		return &Result{Success: false, Error: msg}
 	}
-
 	ctx, cancel := context.WithTimeout(ec.Ctx, t.timeout)
 	defer cancel()
-	out, err := t.provider.Generate(ctx, imagegen.Request{Prompt: prompt, Ratio: ratio, Resolution: resolution})
+	out, err := t.provider.Generate(ctx, req)
 	if err != nil {
 		return t.fail(err)
 	}
-
-	asset, err := t.store.Upload(ec.Ctx, ec.UserID, model.ImageSourceGenerated, model.ImageVisibilityPrivate, out.Data)
+	asset, err := t.store.UploadGenerated(ec.Ctx, ec.UserID, model.ImageVisibilityPrivate, out.Data, req.Prompt)
 	if err != nil {
 		log.Printf("[image_gen] upload failed (user=%s, %d bytes): %v", ec.UserID, len(out.Data), err)
 		return &Result{Success: false, Error: "图片保存失败，请稍后重试"}
@@ -169,7 +309,6 @@ func (t *ImageGenTool) generate(ec *ExecuteContext, args json.RawMessage) *Resul
 	if err := t.store.Repo().MarkReferenced(ec.Ctx, []string{asset.ID}, ec.UserID); err != nil {
 		log.Printf("[image_gen] mark referenced %s failed: %v", asset.ID, err)
 	}
-
 	card := model.ImageCard{
 		ID:         asset.ID,
 		URL:        "/api/images/" + asset.ID + "/file",
@@ -177,12 +316,11 @@ func (t *ImageGenTool) generate(ec *ExecuteContext, args json.RawMessage) *Resul
 		Bytes:      asset.Bytes,
 		Width:      out.Width,
 		Height:     out.Height,
-		Ratio:      ratio,
-		Resolution: resolution,
+		Ratio:      req.Ratio,
+		Resolution: req.Resolution,
 		Available:  true,
 	}
 	t.emitCard(ec, card)
-
 	data, err := json.Marshal(struct {
 		ImageCards []model.ImageCard `json:"image_cards"`
 	}{ImageCards: []model.ImageCard{card}})
@@ -244,6 +382,9 @@ func (t *ImageGenTool) fail(err error) *Result {
 	case errors.Is(err, imagegen.ErrBlocked):
 		log.Printf("[image_gen] %v", err)
 		return &Result{Success: false, Error: "可能被平台拦截，换个描述再试"}
+	case errors.Is(err, imagegen.ErrBadImage):
+		log.Printf("[image_gen] %v", err)
+		return &Result{Success: false, Error: "参考图不符合要求（格式/尺寸/大小），换一张再试"}
 	case errors.Is(err, imagegen.ErrTimeout):
 		log.Printf("[image_gen] %v", err)
 		return &Result{Success: false, Error: "生成超时，稍后再试"}

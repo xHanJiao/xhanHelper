@@ -210,13 +210,7 @@ struct ImageListView: View {
     }
 
     private func sourceLabel(_ source: String) -> String {
-        switch source {
-        case "chat":  return "聊天"
-        case "doc":   return "文档"
-        case "local": return "本地"
-        case "web":   return "网页"
-        default:      return source
-        }
+        SidebarHomeFormat.imageSourceLabel(source)
     }
 
     private func byteText(_ bytes: Int64) -> String {
@@ -233,8 +227,9 @@ struct ImageListView: View {
     }
 }
 
-/// 预览浮层内容：等共享缓存里的大图到位（`load` 在打开时已经发起）
-private struct ImagePreviewOverlay: View {
+/// 预览浮层内容：等共享缓存里的大图到位（`load` 在打开时已经发起）。
+/// 非 private：首页图片卡点行也复用同一份预览。
+struct ImagePreviewOverlay: View {
     let item: ImageAssetSummary
     let baseURL: String
     let token: String

@@ -87,7 +87,7 @@ final class ImageViewModel: ObservableObject {
         Task {
             defer { loadingThumbs.remove(id) }
             do {
-                let data = try await apiClient.fetchImageData(id: id)
+                let data = try await fetchThumbData(id: id)
                 guard let cg = ImageCompressor.thumbnail(data, maxPixel: Self.thumbMaxPixel) else {
                     failed.insert(id)
                     return
@@ -97,6 +97,17 @@ final class ImageViewModel: ObservableObject {
                 LogBuffer.shared.error("ImageViewModel.loadThumb \(id.prefix(8)): \(error)")
                 if (error as NSError).code == 404 { failed.insert(id) }
             }
+        }
+    }
+
+    /// `fit=1` 的失败（超大图 / 解码失败）与记录不存在都会回 404；前者原图还在，
+    /// 回退原图再判一次终局，避免图片面板和首页缩略图永久破图。
+    private func fetchThumbData(id: String) async throws -> Data {
+        do {
+            return try await apiClient.fetchImageData(id: id, fit: true)
+        } catch let error as NSError where error.code == 404 {
+            LogBuffer.shared.diag("ImageViewModel.loadThumb \(id.prefix(8)): fit 404，回退原图")
+            return try await apiClient.fetchImageData(id: id)
         }
     }
 
@@ -139,6 +150,7 @@ final class ImageViewModel: ObservableObject {
                 ? "已上传 \(uploaded) 张"
                 : "已上传 \(uploaded)/\(total) 张，其余失败")
             await load()
+            NotificationCenter.default.post(name: .imagesChanged, object: nil)
         } else {
             ToastCenter.shared.show("图片上传失败")
         }
@@ -151,6 +163,7 @@ final class ImageViewModel: ObservableObject {
         forgetCaches([id])
         do {
             try await apiClient.deleteImage(id: id)
+            NotificationCenter.default.post(name: .imagesChanged, object: nil)
         } catch {
             LogBuffer.shared.error("ImageViewModel.delete: \(error)")
             withAnimation { items.append(removed) }
@@ -216,6 +229,9 @@ final class ImageViewModel: ObservableObject {
         }
         withAnimation { items.removeAll { deleted.contains($0.id) } }
         forgetCaches(deleted)
+        if !deleted.isEmpty {
+            NotificationCenter.default.post(name: .imagesChanged, object: nil)
+        }
         selectedIDs.removeAll()
         isSelecting = false
         ToastCenter.shared.show(deleted.count == ids.count

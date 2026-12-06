@@ -9,6 +9,7 @@ import (
 
 	"xhan-helper/internal/idgen"
 	"xhan-helper/internal/llm"
+	"xhan-helper/internal/llmcost"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 )
@@ -38,17 +39,25 @@ func TestAnnotationReplier_FollowupOrderStable(t *testing.T) {
 	}
 
 	replyRepo := service.NewDocumentAnnotationReplyRepo(db)
+	client := &syncMockLLM{responses: []llm.Message{{Content: "因为如此。"}}}
 	replier := NewAnnotationReplier(&AnnotationReplierConfig{
 		AnnoRepo:  service.NewDocumentAnnotationRepo(db),
 		DocRepo:   service.NewDocumentRepo(db),
 		ReplyRepo: replyRepo,
-		Client:    &syncMockLLM{responses: []llm.Message{{Content: "因为如此。"}}},
+		Client:    client,
 		Registry:  noopRegistry(),
 	})
 
 	out, err := replier.Generate(ctx, "u1", "anno-1", "为什么？")
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
+	}
+	if len(client.scenarios) != 1 {
+		t.Fatalf("expected one LLM scenario, got %+v", client.scenarios)
+	}
+	sc := client.scenarios[0]
+	if sc.Category != llmcost.CategoryMainChat || sc.SubCategory != llmcost.SubAnnotationReply || sc.UserID != "u1" {
+		t.Fatalf("annotation scenario mismatch: %+v", sc)
 	}
 	if len(out.Added) != 2 || out.Added[0].Role != "user" || out.Added[1].Role != "assistant" {
 		t.Fatalf("Added 应为 [user assistant]，得到 %+v", out.Added)

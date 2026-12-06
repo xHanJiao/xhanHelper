@@ -50,7 +50,7 @@ enum BrowsePanel: String, Identifiable, CaseIterable {
         case .memories:  return "长期记忆与语义搜索"
         case .artifacts: return "浏览对话中生成的页面、报告与对比图"
         case .documents: return "Markdown 文档与版本"
-        case .images:    return "图片库：预览与清理已上传的图"
+        case .images:    return "图片库：预览、上传与清理（含生成图）"
         case .events:    return "记忆聚合出的事件"
         case .dashboard: return "前端监控看板（成本统计等）"
         case .agents:    return "自定义智能体管理"
@@ -58,13 +58,13 @@ enum BrowsePanel: String, Identifiable, CaseIterable {
     }
 
     /// 首页展示的入口（浏览器单列在最前，不在此列）。
-    /// 记忆 / 图片 / 智能体 / 监控看板已移出首页，改从设置「内容与工具」进入。
-    /// 见 docs/design/right-sidebar-home/design.md §7。
+    /// 记忆 / 智能体 / 监控看板 / 事件从首页移出，改从设置「内容与工具」进入；
+    /// 图片占第 6 位（2026-12-05，用户拍板）。见 docs/design/right-sidebar-home/design.md §7。
     static let homePanels: [BrowsePanel] = {
         #if os(macOS)
-        return [.bills, .books, .artifacts, .documents, .events]
+        return [.bills, .books, .artifacts, .documents, .images]
         #else
-        return [.bills, .reminders, .artifacts, .documents, .events]
+        return [.bills, .reminders, .artifacts, .documents, .images]
         #endif
     }()
 }
@@ -287,24 +287,44 @@ struct PanelTabView: View {
         }
     }
 
+    /// 当前面板的模式行是否有内容。图片/备忘/事件/智能体/监控看板/书架没有模式行控件，
+    /// 空行 + 分隔线会和 tab 条下的分隔线叠成两道横线（2026-12-06）。
+    private var showsModeRow: Bool {
+        #if os(macOS)
+        if isArtifactSelectionActive || isDocSelectionActive || isImageSelectionActive { return true }
+        #endif
+        switch panel {
+        case .bills, .documents:
+            return true
+        #if os(macOS)
+        case .artifacts, .memories:
+            return true
+        #endif
+        default:
+            return false
+        }
+    }
+
     private var panelBody: some View {
         VStack(spacing: 0) {
-            if isArtifactSelectionActive {
-                artifactSelectionHeader
-            } else {
-                #if os(macOS)
-                if isDocSelectionActive {
-                    docSelectionHeader
-                } else if isImageSelectionActive {
-                    imageSelectionHeader
+            if showsModeRow {
+                if isArtifactSelectionActive {
+                    artifactSelectionHeader
                 } else {
+                    #if os(macOS)
+                    if isDocSelectionActive {
+                        docSelectionHeader
+                    } else if isImageSelectionActive {
+                        imageSelectionHeader
+                    } else {
+                        contentRow
+                    }
+                    #else
                     contentRow
+                    #endif
                 }
-                #else
-                contentRow
-                #endif
+                Divider()
             }
-            Divider()
             transientSearchPanel
             panelContent
         }

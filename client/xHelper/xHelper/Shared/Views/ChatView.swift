@@ -383,6 +383,7 @@ struct ChatView: View {
                                   speakReply: !exitingVoice)
         }
         // 长按说话：一次松手 = 一轮。语音条里按的不朗读；全局热键按的朗读回复
+        // 不传 voiceMode，由 speakReply 决定（setupSSE 会回落到 speakReplyForCurrentTurn）
         voice.onHoldSentence = { text, speakReply in
             LogBuffer.shared.diag("[voice] submit hold sentence: chars=\(text.count) " +
                                   "streaming=\(viewModel.isStreaming)")
@@ -391,7 +392,7 @@ struct ChatView: View {
             if viewModel.isPreparingTurn {
                 viewModel.enqueueWhilePreparing(text: text, baseURL: baseURL, token: token,
                                                 agentId: selectedAgentID ?? agentId,
-                                                speakReply: speakReply, voiceMode: true)
+                                                speakReply: speakReply)
                 return
             }
             if viewModel.isStreaming {
@@ -399,7 +400,7 @@ struct ChatView: View {
             }
             viewModel.sendMessage(text, baseURL: baseURL, token: token,
                                   agentId: selectedAgentID ?? agentId,
-                                  speakReply: speakReply, voiceMode: true)
+                                  speakReply: speakReply)
         }
         // 空闲/会话计时器要知道「正在回答」，否则会在 AI 说话时把会话收掉
         voice.isChatBusy = { [weak viewModel] in viewModel?.isStreaming ?? false }

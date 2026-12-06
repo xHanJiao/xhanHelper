@@ -76,11 +76,11 @@ private let specs: [CardSpec] = [
              rows: [("20261112 · 从早到晚大干一整天", "昨天", .monogram("2")),
                     ("20261111 · 最长的一个双十一", "2 天前", .monogram("2")),
                     ("装箱分堆 · 一页看懂", "2 天前", .monogram("装"))]),
-    CardSpec(asset: "sidebar_events", title: "事件", primary: "26 个事件", secondary: "最近更新 2 小时前",
+    CardSpec(asset: "sidebar_images", title: "图片", primary: "42 张", secondary: "最近添加 2 小时前",
              tint: "appAccent",
-             rows: [("驾照考取（科目三/科目四）", "1 小时前", .monogram("驾")),
-                    ("离京回西安…与定居规划", "2 小时前", .monogram("离")),
-                    ("小安泽来京…医院心脏手术", "2 天前", .monogram("小"))]),
+             rows: [("书架上的旧照片", "1 小时前", .thumbnail(Image(systemName: "photo"))),
+                    ("生成的图片", "2 小时前", .thumbnail(Image(systemName: "photo"))),
+                    ("文档配图", "2 天前", .thumbnail(Image(systemName: "photo")))]),
 ]
 
 // MARK: - 一张图 = 一次档位对比（两列，跟真实首页同构）
@@ -151,7 +151,7 @@ struct GreetingSheet: View {
             // 跟 home 同构：垂直 18 + 问候区 + 上间距 16 + 两列卡
             VStack(alignment: .leading, spacing: 0) {
                 HomeGreetingView(now: Date(timeIntervalSince1970: 1_763_000_000),
-                                 pendingReminders: 14, events: 26, monthSpend: 3619,
+                                 pendingReminders: 14, images: 42, monthSpend: 3619,
                                  titleSize: titleSize, statsSize: statsSize, spacing: spacing)
                     .padding(.horizontal, 4)
                 LazyVGrid(columns: [GridItem(.fixed(cardWidth), spacing: gap),

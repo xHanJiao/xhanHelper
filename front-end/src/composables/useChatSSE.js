@@ -390,7 +390,7 @@ export function useChatSSE() {
         const tc = JSON.parse(rawData)
         chat.streamingMessage.toolCalls.push({ ...tc, status: 'running', result: null })
         // 生图：工具一开始就插一张占位卡，后续 image_card / tool_result 原地替换。
-        if (tc.tool === 'image_gen' && tc.function === 'generate_image') {
+        if (tc.tool === 'image_gen' && (tc.function === 'generate_image' || tc.function === 'edit_image')) {
           const args = typeof tc.args === 'string' ? safeJSON(tc.args) : (tc.args || {})
           // 正常原生 FC 一定有 id；缺 id 时用序号兜底，避免并发两次只留一个占位。
           const pendingID = tc.id

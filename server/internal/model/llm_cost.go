@@ -19,6 +19,8 @@ type LlmCostDetail struct {
 	PromptCacheMissTokens int64     `gorm:"not null;default:0" json:"prompt_cache_miss"`
 	CompletionTokens      int64     `gorm:"not null;default:0" json:"completion"`
 	TotalTokens           int64     `gorm:"not null;default:0" json:"total_tokens"`
+	LatencyMs             int64     `gorm:"not null;default:0" json:"latency_ms"`
+	Status                string    `gorm:"type:varchar(10);not null;default:'ok'" json:"status"`
 	MetaJSON              string    `gorm:"type:text" json:"meta_json,omitempty"`
 	CreatedAt             time.Time `gorm:"autoCreateTime;index" json:"created_at"`
 }

@@ -40,11 +40,16 @@ const (
 	maxReadBytes = 128 << 10
 	// outlineTextChars — get(outline) 每块给多少字（够认出是哪一段；全文走 view=block）。
 	outlineTextChars = 60
+	// treeTextChars — get(tree) 每个容器的文本预览长度（结构编辑用，越短越好）。
+	treeTextChars = 40
 	// maxOutlineClassRunes — outline 里 class 的截断长度（工具类框架可能很长，但插入时照抄开头通常够）。
 	maxOutlineClassRunes = 80
-	// maxPatchOps / maxStyleBytes — patch 单次上限，挡住「把整页拆成几百块」这类误用。
+	// maxPatchOps / maxStyleBytes / maxBlockBytes — patch 单次上限 / get(block) 单次上限。
 	maxPatchOps   = 50
 	maxStyleBytes = 64 << 10
+	// maxBlockBytes — get(block) 的 inner+outer+text 上限：再大就不是「一块」，
+	// 会把整页导进上下文（inner+outer 约 2× 页面），也会绕开 view=full 的 128KB 闸。
+	maxBlockBytes = 64 << 10
 )
 
 // HTMLArtifactTool — 让 LLM 生成「更好看更好读」的独立页面（手账/对比表/时间线/一页纸总结…）。
@@ -126,7 +131,7 @@ func (t *HTMLArtifactTool) Functions() []FuncSchema {
 			"不要用：纯文字、代码、短列表、单张表、需要用户复制走的内容——这些直接用 markdown。内容少于 200 字不要用。",
 			"拿不准就不要用。一次只生成一张，需要多张先问用户。",
 			"调用之后，正文只写结论/推荐/下一步，不要再用 markdown 复述页面里的内容。",
-			"用户说「再改改 / 换版式 / 调一下样式」时，**不要新建**。改版按改动大小选动作：① 改文字/数字/换图 → html.get(view=\"outline\") 找 nid → html.patch；② 加/删段落与图片 → html.patch(insert / remove)；③ 改颜色/字体/间距 → html.get(view=\"style\") → html.patch(style=…)；④ 只有重排版式、整页换结构才 html.get(view=\"full\") 后带 artifact_id 调 create 整页覆盖。**不要为改一句话重传整页。**不知道是哪一页就先 html.list 找 id（换了窗口、上下文里没有都算）。只有在没有旧页、确实要做新的一页时才不传 artifact_id。",
+			"用户说「再改改 / 换版式 / 调一下样式」时，**不要新建**。改版按改动大小选动作：① 改纯文字/数字/换图 → html.get(view=\"outline\") 找 nid → html.patch(ops.text / image)；② 改带格式的纯文字行、KPI → html.get(view=\"outline\") 的 rich tN；改整行、卡片、表格行等容器 → html.get(view=\"tree\") 的 eN；两者都先 get(view=\"block\") 拿 inner/outer，再 html.patch(ops.html / outer)；③ 加/删段落、图片、表格行或格子 → html.patch(insert / remove)；④ 改颜色/字体/间距 → html.get(view=\"style\") → html.patch(style=…)；⑤ 只有重排版式、整页换结构才 html.get(view=\"full\") 后带 artifact_id 调 create 整页覆盖。**不要为改一句话重传整页。**不知道是哪一页就先 html.list 找 id（换了窗口、上下文里没有都算）。只有在没有旧页、确实要做新的一页时才不传 artifact_id。",
 			"get 读回的 HTML 里图片是 `image:<id>` 引用，改完原样留着即可，服务端会保留引用、打开时再取图。",
 			"**改版时不要顺手传 title / summary**：它们描述的是「这一页是什么」，不是「这次改了什么」。不传会自动沿用旧页的标题和摘要。只想改标题或摘要？用 html.patch(title=… / summary=…)，不用整页重传。只有整页主题真的变了（比如三页变四页）才在 create 里传，传了也必须是一句话的整页摘要，别写「本次修改/其余沿用上一版」这类修改记录。",
 			"页面要求：按 760px 宽设计、不要横向滚动。body 只放底色，内容放进自己的容器（如 .page{width:100%;max-width:760px;margin:0 auto;padding:...}）；不要给 body 写 width/max-width/margin——渲染器会在外层保留桌面底色，并把容器限制在 760px 内。可以内联 <style>，但不要写 script、iframe，也不要用外链图片或字体（会被删除）。",
@@ -186,10 +191,11 @@ func (t *HTMLArtifactTool) Functions() []FuncSchema {
 		Display: "读取页面",
 		Description: strings.Join([]string{
 			"读取一页，按 view 返回不同粒度。改版先读最小的那层，别默认读整页。",
-			"view=\"outline\"（默认）：块清单（nid / 标签 / 首 60 字 / hash / 是否含内联格式）。改文字、换图先看它。",
-			"view=\"block\" + nid：该块的全文。",
+			"view=\"outline\"（默认）：块清单（nid / 标签 / 首 60 字 / hash / 是否含内联格式）。改文字、改数字、换图先看它（div 里的纯文字也在里面）。",
+			"view=\"tree\"：容器清单（eN / 标签 / class / 深度 / 文本预览 / hash）。改含块级子元素的整行、卡片、表格行、div 拼的表格，或加行/加格子时先看它；只含文字/内联的行不在这里，用 outline 的 tN（rich 也能走 ops.html）。",
+			"view=\"block\" + nid：该块/容器的全文；容器和富文本块同时给 inner（内层 HTML）与 outer（整个元素），改富文本用 ops.html、换整块用 ops.outer。",
 			"view=\"style\"：<style> 里的 CSS 与 hash，改颜色/字体/间距用。",
-			"view=\"full\"：整页原文（含 <style>）。只有重排版式、整页换结构才用（增删块用 patch 的 insert/remove）；超过 128KB 读不回来。",
+			"view=\"full\"：整页原文（含 <style>）。只有重排版式、整页换结构才用；超过 128KB 读不回来。",
 			"图片是 `image:<id>` 引用（不是几 MB 的 base64），原样保留即可。",
 			"hash 是页面的版本凭证：传给 html.patch，页面被别处改过时会拒绝，防止改错段。",
 			"读回的内容只在当前这一轮算数（历史回放会截断超长工具结果）：下一轮要再改，重新 get。",
@@ -203,12 +209,12 @@ func (t *HTMLArtifactTool) Functions() []FuncSchema {
 				},
 				"view": map[string]interface{}{
 					"type":        "string",
-					"enum":        []string{"outline", "block", "style", "full"},
-					"description": "默认 outline；改文字/换图/加删段落用 outline（配 patch），改样式用 style，只有重排版式才 full",
+					"enum":        []string{"outline", "tree", "block", "style", "full"},
+					"description": "默认 outline；改纯文字/换图用 outline，改带块级子元素的整行/卡片/表格行用 tree，改样式用 style，只有重排版式才 full",
 				},
 				"nid": map[string]interface{}{
 					"type":        "string",
-					"description": "view=block 时必填：outline 里给的块编号（如 t3 / img1）",
+					"description": "view=block 时必填：outline / tree 里给的块编号（如 t3 / img1 / e5）",
 				},
 			},
 			"required": []string{"artifact_id"},
@@ -220,15 +226,15 @@ func (t *HTMLArtifactTool) Functions() []FuncSchema {
 			"按块、样式或元数据做局部修改，不重传整页。改文字、数字、换图、改 CSS、改标题/摘要都必须用它。",
 			"流程：html.get(view=\"outline\") 拿 nid + hash → patch。改样式：get(view=\"style\") 拿 css + hash → patch(style=…)；这页还没有 <style> 时 hash 为空，style_hash 留空即可新建。",
 			"改标题/摘要：直接传 title / summary（不传＝沿用旧页，传空串会被拒绝）；不用读整页。可以和 ops / style / tags 放在同一次调用里。",
-			"ops 每项：{nid, hash, text} 改文字；{nid, hash, image, alt} 换图。hash 必须原样带上（页面版本凭证）。",
-			"加一段 / 加一张图：insert [{after, hash, html}]，after 是锚点块 nid，html 给块级片段（图片写 <img src=\"image:<id>\">，并复用页面已有的 class），服务端会清洗并保留引用。",
-			"删一段 / 删一张图：remove [{nid, hash}]。删完会顺手收掉因此变空的容器（figure / div 相框、空表格骨架），不用自己再删壳；反过来，删掉某格/某卡里唯一的内容，那一格/那张卡也会一起消失。",
+			"ops 每项：{nid, hash, text} 改纯文字；{nid, hash, image, alt} 换图；{nid, hash, html} 换内层 HTML（保留外层 class/样式，适合富文本行、KPI、卡片内容）；{nid, hash, outer} 换整个元素（适合整行、整格、带 class 的卡片）。四选一，hash 必须原样带上。",
+			"加一段 / 加一张图 / 加表格行或格子：insert [{after, hash, html}]，片段按锚点所在的父容器解析——锚在 tr 上可插 <tr>，锚在 td 上可插 <td>，锚在 .night 这类容器上可插同类 div；其它位置插块级片段（图片写 <img src=\"image:<id>\">，并复用相邻块的 class）。给列表加项不走 insert（落点会抬到列表之后），用 ops.html 换整个 ul/ol；顶层 li/dt/dd 不能插。",
+			"删一段 / 删一张图 / 删一整行或卡片：remove [{nid, hash}]。删完会顺手收掉因此变空的容器（figure / div 相框、空表格骨架），不用自己再删壳；反过来，删掉某格/某卡里唯一的内容，那一格/那张卡也会一起消失。",
 			"ops / insert / remove / style / title / summary / tags 至少给一个；单次最多 50 op / 10 段插入 / 20 块删除。",
 			"报「页面已变」说明另一处改过（或你拿的是旧 hash）：重新 get 拿新 nid/hash，别拿旧值硬试。",
-			"rich=true 的块含高亮/链接等内联格式，patch 文字会压平格式，服务端会拒绝；这种块只能 get(view=\"full\") 后整页重写。",
-			"只有语义块（标题/段落/列表项/表格单元格/图注/引用）有 nid；div 里的文字不在清单里，改它请 get(view=\"full\") 整页重写，别拿不存在的 nid 反复试。",
-			"锚点位置：插块落在锚点之后——锚在图注/列表项上会落到整个 figure/列表之后（锚在照片上仍留在 figure 里）；要加在页面末尾就锚在页脚之前那块（锚在页脚内部的块上会插进页脚里）。别锚在表格单元格（td/th）上，那会插出非法结构。",
-			"整张 <table> 可以插；单独插 tr/td 不行，要增删行列请整页重写。表格若是页面最后一个块（后面没有块可当锚点），往后追加只能整页重写。",
+			"rich=true 的块含高亮/链接等内联格式，text 会压平格式，服务端会拒绝；改用 ops.html 传完整内联 HTML。",
+			"可定位的块：outline 的 tN（标题/段落/列表项/单元格/图注/div 叶子文字，rich 也在里面）和 imgN；带块级子元素的整行/卡片/表格/div 外壳用 get(view=\"tree\") 的 eN。不存在的 nid 别反复试。",
+			"锚点位置：插块落在锚点之后——锚在图注/列表项上会落到整个 figure/列表之后（锚在照片上仍留在 figure 里）；要加在页面末尾就锚在页脚之前那块（锚在页脚内部的块上会插进页脚里）。表格结构现在可以当锚点：加行锚在最后一个 tr 上，加格锚在最后一个 td 上；表格本身也有 eN，可以在表格后加块。",
+			"同一批里不要同时替换/删除外层元素和改它里面的块：服务端会拒绝（内层会落到已脱离文档的节点上），拆成两次 patch。",
 			"换图必须是 image:<id> 引用（先用 image.list_images / image.search_images 拿 id）。",
 			"改标签：tags=\"新,标签\"（整套替换，1–5 个）。传空串会被拒绝——每页至少一个标签；不传 tags 且这页还没有标签时，结果会提示你补上。",
 		}, "\n"),
@@ -245,15 +251,17 @@ func (t *HTMLArtifactTool) Functions() []FuncSchema {
 					"items": map[string]interface{}{
 						"type": "object",
 						"properties": map[string]interface{}{
-							"nid":   map[string]interface{}{"type": "string", "description": "块编号，如 t3 / img1"},
+							"nid":   map[string]interface{}{"type": "string", "description": "块编号，如 t3 / img1 / e5（eN 从 get(view=\"tree\") 拿）"},
 							"hash":  map[string]interface{}{"type": "string", "description": "get 结果里该块的 hash，原样带上"},
-							"text":  map[string]interface{}{"type": "string", "description": "新的块文字（可含换行；空字符串＝清空）"},
+							"text":  map[string]interface{}{"type": "string", "description": "新的纯文字（可含换行；空字符串＝清空）。rich 块用 html，不要用 text"},
 							"image": map[string]interface{}{"type": "string", "description": "新的图片引用，如 image:<id>"},
+							"html":  map[string]interface{}{"type": "string", "description": "新的内层 HTML（保留外层标签与 class）：富文本行、KPI、卡片内容用。tr 里只能放 td/th，p 里只能放内联内容"},
+							"outer": map[string]interface{}{"type": "string", "description": "替换整个元素（必须正好一个元素，且符合父容器的子节点规则）：整行、整格、带 class 的卡片用"},
 							"alt":   map[string]interface{}{"type": "string", "description": "图片说明"},
 						},
 						"required": []string{"nid", "hash"},
 					},
-					"description": "要替换的块；改文字给 text，换图给 image（/alt）",
+					"description": "要替换的块；改纯文字给 text，换图给 image（/alt），改内层 HTML 给 html，换整个元素给 outer",
 				},
 				"insert": map[string]interface{}{
 					"type":     "array",
@@ -261,13 +269,13 @@ func (t *HTMLArtifactTool) Functions() []FuncSchema {
 					"items": map[string]interface{}{
 						"type": "object",
 						"properties": map[string]interface{}{
-							"after": map[string]interface{}{"type": "string", "description": "插到哪个块之后（outline 里的 nid）"},
+							"after": map[string]interface{}{"type": "string", "description": "插到哪个块之后（outline 的 tN/imgN，或 tree 的 eN）"},
 							"hash":  map[string]interface{}{"type": "string", "description": "锚点块的 hash，原样带上"},
-							"html":  map[string]interface{}{"type": "string", "description": "块级 HTML 片段（figure/div/p/img…）；图片写 <img src=\"image:<id>\">，并复用页面已有 class"},
+							"html":  map[string]interface{}{"type": "string", "description": "按锚点父容器解析的片段（锚在 tr 上给 <tr>，锚在 td 上给 <td>，其它给块级片段）；图片写 <img src=\"image:<id>\">，并复用相邻块的 class"},
 						},
 						"required": []string{"after", "hash", "html"},
 					},
-					"description": "要插入的片段（加图、加段落）",
+					"description": "要插入的片段（加图、加段落、加表格行/格子）",
 				},
 				"remove": map[string]interface{}{
 					"type":     "array",
@@ -280,7 +288,7 @@ func (t *HTMLArtifactTool) Functions() []FuncSchema {
 						},
 						"required": []string{"nid", "hash"},
 					},
-					"description": "要删除的块（变空的容器会被一并收掉）",
+					"description": "要删除的块/容器（变空的容器会被一并收掉）",
 				},
 				"style": map[string]interface{}{
 					"type":        "string",
@@ -407,6 +415,8 @@ func (t *HTMLArtifactTool) get(ec *ExecuteContext, args json.RawMessage) *Result
 	switch view {
 	case "outline":
 		return t.getOutline(src, a)
+	case "tree":
+		return t.getTree(src, a)
 	case "block":
 		return t.getBlock(src, strings.TrimSpace(req.NID))
 	case "style":
@@ -423,7 +433,7 @@ func (t *HTMLArtifactTool) get(ec *ExecuteContext, args json.RawMessage) *Result
 			"html":        src,
 		})
 	default:
-		return &Result{Success: false, Error: fmt.Sprintf("未知 view: %s（可选 outline / block / style / full）", view)}
+		return &Result{Success: false, Error: fmt.Sprintf("未知 view: %s（可选 outline / tree / block / style / full）", view)}
 	}
 }
 
@@ -452,26 +462,77 @@ func (t *HTMLArtifactTool) getOutline(src string, a *model.Artifact) *Result {
 		"blocks":      items,
 		"style_bytes": styleBytes,
 		"page_bytes":  len(src),
-		"tip":         "改文字/换图/加图/删块都用 html.patch（ops / insert / remove），不要重传整页；改样式先 get(view=\"style\") 再 patch(style=…)。插入新块时把相邻块的 class 照抄到片段上（每块都带 class），否则没有间距/配色。div 里的文字没有 nid（只认标题/段落/列表/表格单元格等语义块），改它请 view=\"full\" 整页重写。加到末尾锚在页脚之前那块",
+		"tip":         "改文字/换图/加删块都用 html.patch（ops / insert / remove），不要重传整页；带格式的文字块（rich tN）先 get(view=\"block\") 拿 inner/outer 用 ops.html；整行/卡片/div 拼的表格等容器用 get(view=\"tree\") 的 eN，再 get(view=\"block\") 拿 inner/outer 用 ops.html / outer。插入新块时把相邻块的 class 照抄到片段上（每块都带 class），否则没有间距/配色。改样式先 get(view=\"style\") 再 patch(style=…)。只有重排版式才 view=\"full\" + create",
 	})
 }
 
-// getBlock — 某一块的全文（outline 里文本被截断时用）。
+// getTree — 容器清单（eN）：只给结构编辑用，比 outline 多一层「整行/卡片/表格行」的定位。
+func (t *HTMLArtifactTool) getTree(src string, a *model.Artifact) *Result {
+	nodes, err := htmlpatch.ScanTree(src)
+	if err != nil {
+		log.Printf("[html] get tree id=%s: %v", a.ID, err)
+		return &Result{Success: false, Error: fmt.Sprintf("解析页面失败: %v", err)}
+	}
+	items := make([]map[string]any, 0, len(nodes))
+	for _, n := range nodes {
+		out := map[string]any{"nid": n.NID, "tag": n.Tag, "depth": n.Depth, "hash": n.Hash, "chars": n.CharCount}
+		if n.Class != "" {
+			out["class"] = truncateRunes(n.Class, maxOutlineClassRunes)
+			if utf8.RuneCountInString(n.Class) > maxOutlineClassRunes {
+				out["class_truncated"] = true
+			}
+		}
+		if n.CharCount > treeTextChars {
+			out["text"] = truncateRunes(n.Text, treeTextChars)
+			out["truncated"] = true
+		} else if n.Text != "" {
+			out["text"] = n.Text
+		}
+		items = append(items, out)
+	}
+	return resultJSON(map[string]any{
+		"artifact_id": a.ID,
+		"title":       a.Title,
+		"summary":     a.Summary,
+		"tags":        a.Tags,
+		"nodes":       items,
+		"page_bytes":  len(src),
+		"tip":         "改带块级子元素的整行/卡片/表格行/div 外壳：用这里的 eN，先 get(view=\"block\", nid=eN) 拿 inner/outer，再 patch(ops.html / ops.outer)。只含文字/内联的行不在这里（在 outline 的 tN），直接用它做 ops.html / insert 锚点。加表格行锚在最后一个 tr 上、加格子锚在最后一个 td 上；加卡片/横条锚在同类 eN 上，片段按落点容器解析。结构改完重新 get 拿新 nid。",
+	})
+}
+
+// getBlock — 某一块的全文（outline 里文本被截断时用）；容器同时给 inner / outer。
 func (t *HTMLArtifactTool) getBlock(src, nid string) *Result {
 	if nid == "" {
-		return &Result{Success: false, Error: "view=\"block\" 需要 nid（先用 view=\"outline\" 看块清单）"}
+		return &Result{Success: false, Error: "view=\"block\" 需要 nid（先用 view=\"outline\" 或 view=\"tree\" 看清单）"}
 	}
-	blocks, err := htmlpatch.Scan(src)
+	d, err := htmlpatch.Lookup(src, nid)
 	if err != nil {
+		if errors.Is(err, htmlpatch.ErrNoSuchBlock) {
+			return &Result{Success: false, Error: fmt.Sprintf("没有这个块 %s；先用 html.get(view=\"outline\") 或 view=\"tree\" 看现有块", nid)}
+		}
 		log.Printf("[html] get block parse: %v", err)
 		return &Result{Success: false, Error: fmt.Sprintf("解析页面失败: %v", err)}
 	}
-	for _, b := range blocks {
-		if b.NID == nid {
-			return resultJSON(blockJSON(b, 0))
-		}
+	out := blockJSON(d.Block, 0)
+	// 容器里有 base64 直写的老图：inner/outer 会把几 MB 的 base64 带进上下文。
+	if d.Block.Tag != "img" && d.LegacyImage {
+		out["contains_legacy_image"] = true
+		out["tip"] = "这个容器里有 base64 直写的老图，未返回 inner/outer；先用 remove 删掉老图，或用 ops.outer 换成 image:<id> 新图，再改容器"
+		return resultJSON(out)
 	}
-	return &Result{Success: false, Error: fmt.Sprintf("没有这个块 %s；先用 html.get(view=\"outline\") 看现有块", nid)}
+	if size := len(d.Block.Text) + len(d.Inner) + len(d.Outer); size > maxBlockBytes {
+		return &Result{Success: false, Error: fmt.Sprintf("这一块太大（%d 字节，上限 %d）：先用 view=\"tree\" 找更小的容器，或 view=\"full\" 整页读（上限 %d）", size, maxBlockBytes, maxReadBytes)}
+	}
+	// inner / outer 给 ops.html / ops.outer 直接用：模型不用自己从全文里抠。
+	if d.Block.Tag != "img" {
+		out["inner"] = d.Inner
+	}
+	// data: 直写的老图绝不能回传 base64（一张 3–5MB 的图会把上下文撑爆）。
+	if !(d.Block.Tag == "img" && d.Block.Legacy) {
+		out["outer"] = d.Outer
+	}
+	return resultJSON(out)
 }
 
 // blockJSON — 块 → 上下文里的形态。两类硬约束都在这儿：
@@ -534,6 +595,8 @@ func (t *HTMLArtifactTool) patch(ec *ExecuteContext, args json.RawMessage) *Resu
 			Hash  string  `json:"hash"`
 			Text  *string `json:"text"`
 			Image *string `json:"image"`
+			HTML  *string `json:"html"`
+			Outer *string `json:"outer"`
 			Alt   *string `json:"alt"`
 		} `json:"ops"`
 		Insert []struct {
@@ -635,6 +698,8 @@ func (t *HTMLArtifactTool) patch(ec *ExecuteContext, args json.RawMessage) *Resu
 				Hash:  strings.TrimSpace(o.Hash),
 				Text:  o.Text,
 				Image: o.Image,
+				HTML:  o.HTML,
+				Outer: o.Outer,
 				Alt:   o.Alt,
 			})
 		}
@@ -769,9 +834,15 @@ func (t *HTMLArtifactTool) patch(ec *ExecuteContext, args json.RawMessage) *Resu
 	// 内容变了，引用集合要跟着换（删掉的图解绑、新加的图 pin 住）
 	t.syncImageRefs(ec, id, imageIDs)
 	tip := "已只改这一块；下次改文字继续用 patch，不要重传整页"
-	if len(req.Insert) > 0 || len(req.Remove) > 0 {
-		// 增删块之后 nid 会顺移（content hash 没变，变的是「第几块」），旧 nid/hash 配对失效
-		tip = "已改结构；块编号已重排，继续改请重新 get(view=\"outline\") 拿新 nid/hash，不要重传整页"
+	structureChanged := len(req.Insert) > 0 || len(req.Remove) > 0
+	for _, o := range req.Ops {
+		if o.HTML != nil || o.Outer != nil {
+			structureChanged = true
+		}
+	}
+	if structureChanged {
+		// 增删/替换子树之后 nid 会顺移（content hash 没变，变的是「第几块」），旧 nid/hash 配对失效
+		tip = "已改结构；块编号已重排，继续改请重新 get(view=\"outline\") 或 get(view=\"tree\") 拿新 nid/hash，不要重传整页"
 	}
 	if tagsOut == "" {
 		// 存量老页：内容照改，但提醒这一次或下一次把必填标签补上
@@ -788,22 +859,23 @@ func patchErrorMessage(err error) string {
 	case errors.Is(err, htmlpatch.ErrStyleHash):
 		return "样式已变（另一处改过），请重新 html.get(view=\"style\")"
 	case errors.Is(err, htmlpatch.ErrRichBlock):
-		return fmt.Sprintf("%v；要改它请 view=\"full\" 后整页重写", err)
+		return fmt.Sprintf("%v；用 ops.html 传完整内联 HTML（保留 span/a 等格式），不要用 text", err)
 	case errors.Is(err, htmlpatch.ErrNoSuchBlock):
 		return fmt.Sprintf("%v；先用 html.get(view=\"outline\") 看现有块", err)
 	case errors.Is(err, htmlpatch.ErrNoHead):
 		return err.Error() + "；只能 view=\"full\" 后整页改"
 	case errors.Is(err, htmlpatch.ErrEditConflict):
-		return fmt.Sprintf("%v；改和删分成两次 patch 做", err)
+		return fmt.Sprintf("%v；把外层替换/删除和里面的修改分成两次 patch", err)
 	case errors.Is(err, htmlpatch.ErrBadFragment):
 		return err.Error()
 	case errors.Is(err, htmlpatch.ErrBadAnchor):
-		return fmt.Sprintf("%v；加段落请锚在整张 <table> 之后的块上，加行/加格只能 view=\"full\" 后整页重写", err)
+		return fmt.Sprintf("%v；换个有父容器的块当锚点", err)
 	case errors.Is(err, htmlpatch.ErrTextTooLong),
 		errors.Is(err, htmlpatch.ErrDuplicateNID),
 		errors.Is(err, htmlpatch.ErrMixedOp),
 		errors.Is(err, htmlpatch.ErrNotTextBlock),
 		errors.Is(err, htmlpatch.ErrNotImageBlock),
+		errors.Is(err, htmlpatch.ErrNoInner),
 		errors.Is(err, htmlpatch.ErrBadImageRef):
 		return err.Error()
 	default:

@@ -348,10 +348,17 @@ App 只需要遵守很小的 adapter 契约，不需要实现点击/截图/AX �
   同时拉本地假方舟（`fake_ark.py`，按请求尺寸返回 PNG），通过测试实例 env
   `XHAN_IMAGE_GEN_ENABLED/BASE_URL/API_KEY` 注入，不调用真实 Ark。断言 Swift 卡片 identifier /
   标题、消息 `image_cards`、`tool_calls_json` 含 `image_gen__generate_image`、私有原图
-  带 token 200 / 裸链 401。`--ship` 54 条、`--regress` 63 条；`--dev-server` 复用 `make dev`
+  带 token 200 / 裸链 401。`--ship` 52 条、`--regress` 61 条；`--dev-server` 复用 `make dev`
   时该用例 skip。影响文件：`fake_ark.py`、`run_uitest.sh`、`tests/test_journeys.py`、
   `baseline/suite.json`、`baseline/coverage.md`、`ImageRefCard.swift`、
   `server/internal/config/config.go` + `config_test.go`、`README.md`、本文件。
+- 2026-12-05（图生图基线）：`--ship` 补第 4 条真实旅程 `test_journey_04_image_edit_card`；
+  同一轮先 `generate_image` 再 `edit_image`。假方舟把每次请求的形状（`size` / 是否带
+  `image`）追加到 `fake-ark.requests.jsonl`（不落 prompt/base64），断言两张卡、
+  `tool_calls_json` 含两个函数且 edit 的 `image_ids` 是第一张卡 id、第二次请求带 `image`。
+  同时把假方舟 env 移到 source `server/.env` 之后，避免 `.env` 同名变量把测试指向真实 Ark。
+  `--ship` 53 条、`--regress` 62 条。影响文件：`fake_ark.py`、`run_uitest.sh`、
+  `tests/test_journeys.py`、`baseline/suite.json`、`baseline/coverage.md`、`README.md`、本文件。
 
 ## 8. P1：验收门 + 真实功能旅程（2026-12-03）
 
@@ -435,11 +442,11 @@ worktree 的后端代码**；即使合并回 main 也不解决——门验的是
 
 | 层 | 实现 | 断言 |
 |---|---|---|
-| 固定起点 | `seed.py` | 每轮独立用户导入 1 条固定账单（CSV 公开写路径）；文档/灵阅/事件无创建 API，面板按「有数据断言行、无数据断空态」 |
-| 后端契约 | `server/internal/controller/routes_test.go` + `testdata/routes.golden` | `r.Routes()` 108 条快照；删/改路由必须显式更新 golden |
-| 接口契约 | `tests/test_contracts.py` + `baseline/api-shapes.json` | 10 个热点 GET 的列表 key 仍在；无 token 401；未知路由 404 |
+| 固定起点 | `seed.py` | 每轮独立用户导入 1 条固定账单（CSV 公开写路径）；文档/灵阅/图片无创建 API（图片有上传接口但测试不额外造图），面板按「有数据断言行、无数据断空态」 |
+| 后端契约 | `server/internal/controller/routes_test.go` + `testdata/routes.golden` | `r.Routes()` 99 条快照；删/改路由必须显式更新 golden |
+| 接口契约 | `tests/test_contracts.py` + `baseline/api-shapes.json` | 9 个热点 GET 的列表 key 仍在；无 token 401；未知路由 404 |
 | AX 契约 | `tests/test_contracts.py` + `baseline/ax.json` | 主窗稳定 identifier 一个不少（新增不拦） |
-| 面薄片 | `tests/test_surfaces.py` | 账单/书架/灵阅/文档/事件 5 个原生面板能打开、加载出真实数据或正确空态 |
+| 面薄片 | `tests/test_surfaces.py` | 账单/书架/灵阅/文档/图片 5 个原生面板能打开、加载出真实数据或正确空态 |
 
 **B（本提交）**
 
@@ -449,7 +456,7 @@ worktree 的后端代码**；即使合并回 main 也不解决——门验的是
 - `--regress`：在 `--ship` 基础上加上述旅程与用例清单完整性（`baseline/suite.json` +
   `tests/test_manifest.py`），约 10–15 分钟；`--ship` 保持 4–6 分钟的确定性门。
 - pytest marker `regress`：默认 `--ship`/`--dev-server` 用 `-m "not regress"` 排除，
-  `--regress` 全跑（61 条）。
+  `--regress` 全跑（62 条）。
 
 **边界**
 

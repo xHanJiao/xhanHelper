@@ -297,7 +297,7 @@ same_dir() {
 }
 
 start_own_server() {
-  local env_out env_file borrowed port data_root fake_port_file fake_port
+  local env_out env_file borrowed port data_root fake_port_file fake_port fake_log
   if ! env_out=$(python3 "$SCRIPT_DIR/dev_auth.py" env-file --root "$ROOT" 2>/dev/null); then
     echo "error: 找不到启动后端用的 server/.env（当前 worktree 和主 worktree 都没有）" >&2
     return 1
@@ -319,8 +319,9 @@ start_own_server() {
   fi
   # 生图旅程只碰本地假方舟：不花钱、不依赖 Ark 账号权限。端口由内核分配后回写。
   fake_port_file="$OUT/fake-ark.port"
-  rm -f "$fake_port_file"
-  python3 "$SCRIPT_DIR/fake_ark.py" --port-file "$fake_port_file" >> "$OUT/fake-ark.log" 2>&1 &
+  fake_log="$OUT/fake-ark.requests.jsonl"
+  rm -f "$fake_port_file" "$fake_log"
+  python3 "$SCRIPT_DIR/fake_ark.py" --port-file "$fake_port_file" --log-file "$fake_log" >> "$OUT/fake-ark.log" 2>&1 &
   FAKE_ARK_PID=$!
   FAKE_ARK_OWNED=1
   for _ in $(seq 1 50); do
@@ -336,15 +337,17 @@ start_own_server() {
     echo "error: 假方舟 5s 内没有写出端口（看 $OUT/fake-ark.log）" >&2
     return 1
   fi
-  export XHAN_IMAGE_GEN_ENABLED=1
-  export XHAN_IMAGE_GEN_BASE_URL="http://127.0.0.1:$fake_port"
-  export XHAN_IMAGE_GEN_API_KEY="uitest-fake-key"
   export XHAN_UITEST_FAKE_IMAGE_GEN=1
+  export XHAN_UITEST_FAKE_ARK_LOG="$fake_log"
   (
     cd "$ROOT/server" || exit 1
     set -a
     . "$env_file"
     set +a
+    # 假方舟环境放在 source 之后：.env 里即使有同名变量也不能把测试指向真实 Ark。
+    export XHAN_IMAGE_GEN_ENABLED=1
+    export XHAN_IMAGE_GEN_BASE_URL="http://127.0.0.1:$fake_port"
+    export XHAN_IMAGE_GEN_API_KEY="uitest-fake-key"
     export APP_ENV=test XHAN_SERVER_PORT="$port" XHAN_LOCAL_DATA_ROOT="$data_root" XHAN_DISABLE_BACKGROUND_TASKS=1
     exec "$BIN" >> "$SERVER_LOG" 2>&1
   ) &

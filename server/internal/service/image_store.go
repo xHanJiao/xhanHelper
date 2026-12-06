@@ -12,8 +12,10 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -233,10 +235,52 @@ func (s *ImageStore) Upload(ctx context.Context, userID, source, visibility stri
 	return asset, nil
 }
 
+// UploadGenerated 落盘生成图，并把 prompt 当描述（生成图不再识图）。
+// 去重命中别的来源（同一份字节先在聊天里上传过）时保留原描述，不覆盖。
+// 描述写库失败只降级记日志：图已经生成，不能因为摘要失败把结果丢掉。
+func (s *ImageStore) UploadGenerated(ctx context.Context, userID, visibility string, data []byte, prompt string) (*model.ImageAsset, error) {
+	asset, err := s.Upload(ctx, userID, model.ImageSourceGenerated, visibility, data)
+	if err != nil {
+		return nil, err
+	}
+	if asset.Source != model.ImageSourceGenerated {
+		return asset, nil
+	}
+	desc := truncateImageDescription(prompt)
+	if err := s.repo.SetDescription(ctx, asset.ID, desc); err != nil {
+		log.Printf("[image] set generated description %s failed: %v", shortID(asset.ID), err)
+		return asset, nil
+	}
+	s.indexDescription(ctx, asset.UserID, asset.ID, desc)
+	return asset, nil
+}
+
+// truncateImageDescription 截到描述列宽（按字，不是字节）。
+func truncateImageDescription(s string) string {
+	s = strings.TrimSpace(s)
+	if utf8.RuneCountInString(s) <= model.ImageDescriptionMaxRunes {
+		return s
+	}
+	return string([]rune(s)[:model.ImageDescriptionMaxRunes])
+}
+
+// indexDescription 描述落库后的向量索引；失败只影响语义搜索（下次启动 warmup 会补）。
+func (s *ImageStore) indexDescription(ctx context.Context, userID, imageID, desc string) {
+	if s.indexer == nil {
+		return
+	}
+	// 单独给短超时：别把调用方的预算耗在 embedding 上。
+	idxCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+	defer cancel()
+	if err := s.indexer.IndexImage(idxCtx, userID, imageID, desc); err != nil {
+		log.Printf("[image] index description %s failed: %v", shortID(imageID), err)
+	}
+}
+
 // describeAsync 上传后异步生成描述。best-effort：失败只记日志，不阻塞上传。
 // 同一张图在途时跳过（去重路径可能对同一 id 重复调用）；外呼并发受信号量限制。
 func (s *ImageStore) describeAsync(asset model.ImageAsset) {
-	// 生成图的 prompt 已经在会话里，再识图一次只是白烧钱。
+	// 生成图用 prompt 当描述（走 UploadGenerated），不再识图。
 	if asset.Source == model.ImageSourceGenerated {
 		return
 	}
@@ -326,15 +370,7 @@ func (s *ImageStore) describe(ctx context.Context, a *model.ImageAsset) error {
 		return fmt.Errorf("save description: %w", err)
 	}
 	// 描述已落库；向量索引失败只影响语义搜索（下次启动 warmup 会补），不打断描述生成。
-	// 单独给短超时：describe 的 90s 预算主要留给识图，识图慢时别把 embedding 饿死。
-	if s.indexer != nil {
-		idxCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
-		err := s.indexer.IndexImage(idxCtx, a.UserID, a.ID, desc)
-		cancel()
-		if err != nil {
-			log.Printf("[image] index description %s failed: %v", a.ID[:8], err)
-		}
-	}
+	s.indexDescription(ctx, a.UserID, a.ID, desc)
 	log.Printf("[image] described %s (user=%s)", a.ID[:8], a.UserID)
 	return nil
 }
@@ -435,6 +471,12 @@ func (s *ImageStore) FitBytes(ctx context.Context, userID, id string) ([]byte, s
 		}
 		return nil, "", fmt.Errorf("查图片记录: %w", err)
 	}
+	return s.FitBytesForAsset(ctx, a)
+}
+
+// FitBytesForAsset — 同 FitBytes，但调用方已经拿到并校验过 owner 的记录。
+// 批量取图时先用一次 IN 查询拿 assets，再逐张调这里，避免循环内逐条查库。
+func (s *ImageStore) FitBytesForAsset(ctx context.Context, a *model.ImageAsset) ([]byte, string, error) {
 	if a.Mime == "image/gif" || a.Mime == "image/webp" {
 		data, err := os.ReadFile(s.FilePath(a))
 		if err != nil {

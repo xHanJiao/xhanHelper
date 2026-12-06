@@ -43,7 +43,7 @@
 - 常态：无底色、无描边（2026-11-12 改）；hover：`appAccent 12%` 底（深色 18%）+ 0.5pt `appAccent 45%` 描边。
 - 最多 3 条，按各域「最近」顺序。
 - 行容器**常态无底色、无描边**（只剩图标 chip + 文字）：卡片本身已是一层浮起的白卡，行再套一层白底 + 白描边会并排三张小卡，压过标题。hover 才浮出淡绿底（`appAccent` 12%/18%）+ 0.5pt 绿描边，可点感交给 hover。
-- 右侧细节：备忘 = 相对到期（`今天 / 明天 / 后天 / N 天后 / 昨天 / N 天前`，过期的行首图标是橙色 `exclamationmark.circle`），文档/灵阅/事件/浏览器历史 = 相对时间，账单 = 金额；**浏览器标签行不显示 host**（2026-11-13：favicon 已经表达站点，标签也没有可比的时间字段）。
+- 右侧细节：备忘 = 相对到期（`今天 / 明天 / 后天 / N 天后 / 昨天 / N 天前`，过期的行首图标是橙色 `exclamationmark.circle`），文档/灵阅/图片/浏览器历史 = 相对时间，账单 = 金额；**浏览器标签行不显示 host**（2026-11-13：favicon 已经表达站点，标签也没有可比的时间字段）。
 - 卡头第三行（`secondary`：「41 笔」/「下一条 11月15日 20:00」/「最近编辑 3 天前」）**只在没有信息行时渲染**（`infoRows.isEmpty`）。有信息区时它和行内的数据重复，还会并排出现两套时间口径（卡头「下一条 11月15日」对行内「23 天前」），因此藏掉。数据侧照算不额外请求；断网把信息区拉空时它会回来兜底。
 - **图标来源（不猜、不新造字段）**：
 
@@ -52,7 +52,8 @@
 | 浏览器标签 / 历史 | 真 favicon（`faviconStore.image(forHost:)`），失败 → host 首字母色块 | `host` |
 | 账单 | `category1` 的 12 项固定枚举映射（餐饮 fork.knife / 服装 tshirt / 交通 tram / 居住 house / 旅游 airplane / 美容 scissors / 人情 gift / 日用 basket / 数码 laptopcomputer / 学习 book / 医疗 cross.case / 娱乐 gamecontroller）；未知 → 首字母色块 | `category1` |
 | 备忘 | 未过期 `checkmark.circle`（accent）／已过期 `exclamationmark.circle`（橙） | `status` + `deadline` |
-| 文档 / 灵阅 / 事件 | **标题首字色块**（无类型字段，靠首字区分行） | 标题 |
+| 文档 / 灵阅 | **标题首字色块**（无类型字段，靠首字区分行） | 标题 |
+| 图片 | 20pt 缩略图（复用图片库 256px 缓存）；未加载到 → `photo` 符号 | `id` |
 
 - 首字色块：`appAccent 14%` 底 + `appAccent` 文字，18pt 圆角 5（不用哈希色相，避免新造色）。
 - 映射与兜底写成纯函数（12 项全覆盖 + 兜底），配单测。
@@ -65,7 +66,9 @@
 | 浏览器历史行 | 新开标签打开该 URL（`BrowserToolProvider.openURL`），仅在浏览器未打开时出现 |
 | 文档行 | 直接打开该文档（`DocumentSelectionCoordinator.openDocument`） |
 | 灵阅行 | 直接打开该产物（`ArtifactOpenCoordinator.open`） |
-| 备忘 / 账单 / 事件行 | 进对应面板（只读，无法定位单条） |
+| 备忘 / 账单行 | 进对应面板（只读，无法定位单条） |
+| 图片行 | 直接打开该图大图预览（`LightboxCenter` + `ImagePreviewOverlay`） |
+| 图片卡插画带 / 文字区 | 进图片面板 |
 | 文字区 + 右箭头 | 打开对应面板 |
 
 - **信息档 / 紧凑信息档的卡片不再是整块按钮**（信息行本身就是按钮，按钮套按钮会丢点击），改为**信息行以外处处可点**（2026-11-18）：插画带、文字区 + 右箭头、行区里行以外的空处（行间 6pt 缝、行区左右内距、上下空余；紧凑档另有卡底空位）都进面板 —— 插画带各自包按钮，行区在信息行后面垫一层透明按钮（行按钮在前，点行仍走行自己的动作）。三行 / 图标档仍是整卡按钮。
@@ -73,7 +76,8 @@
 
 ## 6. 数据
 
-沿用 `design.md` §6 的六路请求，只调整两处：账单加 `GET /api/bills?limit=3`（现有 stats 只有 count/sum）、事件 `limit=1 → 3`。无新接口。
+沿用 `design.md` §6 的六路请求。2026-12-05 起第 6 路从事件换成图片：
+`GET /api/images?limit=3&offset=0`（`total` + 前 3 条，无新接口）；账单仍加 `GET /api/bills?limit=3`。
 
 | 行数据 | 来源（`SidebarHomeViewModel`） |
 |---|---|
@@ -81,7 +85,7 @@
 | 浏览器历史 | 没有网页标签时退化成 `HistoryStore.entries` 最新 3 条（本地持久化，零请求） |
 | 最近账单 | `recentBills`（3 笔） |
 | 最近备忘 | `reminders`（pending 50 条，取前 3） |
-| 最近灵阅 / 文档 / 事件 | `recentArtifacts` / `recentDocuments` / `recentEvents`（各 3 条） |
+| 最近灵阅 / 文档 / 图片 | `recentArtifacts` / `recentDocuments` / `recentImages`（各 3 条） |
 
 ## 7. 改动清单
 
@@ -89,7 +93,7 @@
 |---|---|
 | `xHelper/Shared/Views/HomeEntryCard.swift` | 四档渲染（`infoCard` / `compactCard` / `textCard` / `iconTile`）、信息行视图；`InfoRow` / `InfoIcon` 与显式 `init`（`layout/infoRows`） |
 | `xHelper/Shared/Views/BrowsePanelView.swift` | 按内容宽取 `homeMetrics`、1320 封顶居中、`infoRows(for:)`、去掉信息档的整卡按钮；删除「最近」页脚 |
-| `xHelper/Shared/ViewModels/SidebarHomeViewModel.swift` | `recentBills/recentDocuments/recentArtifacts/recentEvents`；账单 list 与事件 limit=3；删除 `RecentItem` / `Stats.recent` / `mergeRecent` |
+| `xHelper/Shared/ViewModels/SidebarHomeViewModel.swift` | `recentBills/recentDocuments/recentArtifacts/recentImages`；账单 list 与图片 limit=3；删除 `RecentItem` / `Stats.recent` / `mergeRecent` |
 | `xHelper/Shared/Views/SidebarHomeFormat.swift` | `homeMetrics` / `HomeCardLayout` / `HomeCardMetrics`、`dueRelative`、分类 → SF Symbol 映射、标题首字（纯函数，进 SwiftPM 纯逻辑靶） |
 | `xHelper/Package.swift` + `Tests/SidebarHomeCoreTests/` | 档位四档 + 692 门槛 + 1320 封顶 + 映射表 12 项全覆盖 + 未知分类兜底 + 首字截取的单测 |
 | `docs/design/right-sidebar-home/design.md` | §4 指向本文；§11 追加变更记录 |
@@ -127,3 +131,4 @@
 - **2026-11-13 · 问候区放大（19→23 / 12.5→13 / 间距 6→8）**：六张卡都是 164 高之后，19pt 的问候语读起来像页眉而不是首页标题，头部被卡片压住。问候区同时从 `BrowsePanelView` 抽成独立视图 `HomeGreetingView.swift`（字号/间距是带默认值的参数，默认值即线上取值），出图脚本直接渲真视图对比档位；日期固定 12pt，不跟着标题放大。影响 `HomeGreetingView.swift`（新）、`BrowsePanelView.swift`、`scripts/snapshot-homecards.swift`、`design.md` §4。
 - **2026-11-13 · 问候区右上日期删除**：`11月13日 周五` 与卡里每行的相对时间重复，且把问候语挤成一个「标题 + 右侧小字」的常规页眉；去掉后问候语独占一行。影响 `HomeGreetingView.swift`、`design.md` §4。
 - **2026-11-18 · 信息档 / 紧凑档热区补全**：此前信息档只有文字区可点（插画带、行区留白点了没反应），紧凑档只有插画带 / 头部行 / 卡底空位 / 箭头可点，内距与行间缝是死区 —— 用户反馈「热区太小」。改为：信息档插画带包按钮、行区在信息行后面垫一层透明按钮并撑满卡高；紧凑档整块文本区（含内距、行间缝、卡底空位）垫同款透明按钮，冗余的 `Spacer().onTapGesture` 删除。信息行按钮在前，点行仍走行自己的动作（整卡不套按钮，避免嵌套丢点击）。布局/配色零变化（离屏出图逐张比对），只有点击面变化。影响 `HomeEntryCard.swift`、本文档 §5。
+- **2026-12-05 · 事件卡换图片卡（用户拍板 A）**：第 6 张卡由「事件」换成「图片」，数据走 `GET /api/images?limit=3`；信息行 20pt 缩略图 + 描述（空则来源兜底）+ 相对时间，点行看大图、点卡进图片面板。`InfoIcon` 新增 `.thumbnail(Image)`；缩略图复用 `ImageViewModel` 缓存并走 `?fit=1`。事件面板移到设置「内容与工具」。影响 `SidebarHomeView.swift`、`SidebarHomeViewModel.swift`、`HomeEntryCard.swift`、`HomeGreetingView.swift`、`BrowsePanelView.swift`、`ContentView.swift`、`APIClient.swift`、`ImageViewModel.swift`、`ImageListView.swift`、`SidebarHomeFormat.swift`、`xHelperMac/App.swift`、`Assets.xcassets/sidebar_images`、UI 测试。

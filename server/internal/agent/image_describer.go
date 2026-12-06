@@ -8,10 +8,8 @@ import (
 
 	"xhan-helper/internal/llm"
 	"xhan-helper/internal/llmcost"
+	"xhan-helper/internal/model"
 )
-
-// maxImageDescriptionLen 图片描述长度上限（字），与 ImageAsset.Description 列宽一致。
-const maxImageDescriptionLen = 500
 
 const imageDescribeSystemPrompt = "你是图片描述助手。只输出对图片内容的简短客观描述，不要客套、不要解释、不要 Markdown 格式。"
 
@@ -56,8 +54,8 @@ func (d *ImageDescriber) Describe(ctx context.Context, fileID string) (string, e
 	if desc == "" {
 		return "", fmt.Errorf("describe image: empty response")
 	}
-	if utf8.RuneCountInString(desc) > maxImageDescriptionLen {
-		desc = string([]rune(desc)[:maxImageDescriptionLen])
+	if utf8.RuneCountInString(desc) > model.ImageDescriptionMaxRunes {
+		desc = string([]rune(desc)[:model.ImageDescriptionMaxRunes])
 	}
 	return desc, nil
 }

@@ -240,8 +240,8 @@ func TestConversationRepo_Extra(t *testing.T) {
 		t.Fatalf("清空 AgentID 后 = %+v", got)
 	}
 
-	if n := repo.CountActive(ctx, time.Hour); n != 3 {
-		t.Fatalf("CountActive = %d", n)
+	if n, err := repo.CountActive(ctx, time.Hour); err != nil || n != 3 {
+		t.Fatalf("CountActive = %d, %v", n, err)
 	}
 	if n, err := repo.CountTouchedSince(ctx, "u1", time.Now().Add(-time.Hour)); err != nil || n != 3 {
 		t.Fatalf("CountTouchedSince = %d, %v", n, err)
@@ -272,6 +272,21 @@ func TestConversationRepo_Extra(t *testing.T) {
 	}
 	if ids, err := repo.ListSubConversationIDs(ctx, ""); err != nil || ids != nil {
 		t.Fatalf("空 parent = %v, %v", ids, err)
+	}
+}
+
+func TestConversationRepo_CountActiveError(t *testing.T) {
+	db := newSvcTestDB(t, &model.Conversation{})
+	repo := NewConversationRepo(db)
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sqlDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.CountActive(context.Background(), time.Hour); err == nil {
+		t.Fatal("CountActive should return the underlying DB error")
 	}
 }
 

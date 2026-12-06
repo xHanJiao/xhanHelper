@@ -17,6 +17,8 @@ struct HomeEntryCard: View {
         case monogram(String)
         /// 真 favicon；取不到退回首字色块
         case favicon(host: String)
+        /// 图片缩略图（已解码好的图；取不到时调用方退回 `symbol`/色块）
+        case thumbnail(Image)
     }
 
     struct InfoRow: Identifiable {
@@ -422,6 +424,13 @@ private struct HomeInfoRowView: View {
                         .foregroundColor(accent)
                 }
             }
+        case .thumbnail(let image):
+            image
+                .resizable()
+                .interpolation(.medium)
+                .aspectRatio(contentMode: .fill)
+                .frame(width: 20, height: 20)
+                .clipShape(RoundedRectangle(cornerRadius: 5))
         }
     }
 

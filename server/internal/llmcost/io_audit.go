@@ -39,6 +39,7 @@ var auditWhitelist = map[string]map[string]bool{
 		SubProfileColdStart: true,
 		SubProfileRewrite:   true,
 		SubSummary:          true,
+		SubImageDescribe:    true,
 	},
 	CategoryAdmin: {SubAgentSummary: true},
 	CategoryTool:  {SubReminderGen: true, SubRecordMemory: true},

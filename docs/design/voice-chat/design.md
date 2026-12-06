@@ -329,6 +329,7 @@ C 模式说明：
   提方案最多 200 个汉字）；用户一口气说几件事时每件各回一句；用户文本来自 ASR，按上下文推断错别字。
   显式声明与「回复形态」的篇幅分档冲突时以本段为准、「调用了工具只讲结论和关键依据」。
 - 仅语音轮注入；接受前缀缓存分叉（低频动作）。
+- `voice_mode` 的语义是「本轮回复会被客户端朗读」，不是「输入来自语音」；语音条长按档与输入卡 PTT 直发不朗读，因此不带该参数（2026-12-06）。
 - 工具轮额外补救：最后一次工具返回后，`mkLlmChatReq` 在**本次请求的消息副本**尾部补一句
   「只回结论和关键依据，不复述工具返回细节」（`state.msgs` 与落库内容不动，见文末 2026-11-13 条目）。
 - 客户端只朗读最终回复；剥离 markdown/代码块；纯代码/表格回复改播一句提示。
@@ -669,3 +670,9 @@ location = /api/voice/asr {
 
 - 2026-11-18（长按上限 60 → 120 秒）：见 `docs/design/voice-hold-mode/design.md` 同名条目；
   上一轮「60 秒自动发送兜底保留」现在是 120 秒，兜底语义不变。
+
+- 2026-12-06（`voice_mode` 语义收紧为「会被朗读」）：PWA 语音条长按说话档、输入卡 PTT 直发、
+  macOS 语音条长按说话档都不朗读，提交时不再带 `voice_mode`，服务端不再注入语音短回答约束；
+  连续档、全局热键不变。PTT 有草稿时仍只入草稿，不自动发。
+  影响文件：`front-end/src/views/ChatView.vue`、`client/xHelper/xHelper/Shared/Views/ChatView.swift`、
+  `docs/design/voice-hold-mode/design.md`、`docs/design/voice-ptt-composer/design.md`。

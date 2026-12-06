@@ -555,6 +555,92 @@ func TestImageStoreIndexesDescriptionAndRemovesVectors(t *testing.T) {
 	}
 }
 
+// 生成图不再识图：prompt 直接当描述落库，并建向量索引。
+func TestImageStoreUploadGeneratedUsesPrompt(t *testing.T) {
+	store, _, cleanup := setupImageStore(t, 1<<20)
+	defer cleanup()
+	ctx := context.Background()
+
+	idx := &fakeIndexer{}
+	store.SetIndexer(idx)
+	store.SetDescriber(&fakeDescriber{desc: "不该被识图"})
+
+	asset, err := store.UploadGenerated(ctx, "u1", model.ImageVisibilityPrivate, fakePNG,
+		"  一只坐着的橘猫，窗边逆光  ")
+	if err != nil {
+		t.Fatalf("upload generated: %v", err)
+	}
+	if asset.Source != model.ImageSourceGenerated {
+		t.Errorf("source = %q, want generated", asset.Source)
+	}
+	got, err := store.Repo().GetByID(ctx, asset.ID)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if got.Description != "一只坐着的橘猫，窗边逆光" {
+		t.Errorf("description = %q", got.Description)
+	}
+	if got.DescriptionAt == nil {
+		t.Error("description_at should be set")
+	}
+	if len(idx.indexed) != 1 || idx.indexed[0] != asset.ID {
+		t.Errorf("indexed = %+v", idx.indexed)
+	}
+}
+
+// prompt 超过描述列宽时按字截断。
+func TestImageStoreUploadGeneratedTruncatesPrompt(t *testing.T) {
+	store, _, cleanup := setupImageStore(t, 1<<20)
+	defer cleanup()
+	ctx := context.Background()
+
+	long := strings.Repeat("猫", model.ImageDescriptionMaxRunes+20)
+	asset, err := store.UploadGenerated(ctx, "u1", model.ImageVisibilityPrivate, fakeJPEG, long)
+	if err != nil {
+		t.Fatalf("upload generated: %v", err)
+	}
+	got, err := store.Repo().GetByID(ctx, asset.ID)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if n := len([]rune(got.Description)); n != model.ImageDescriptionMaxRunes {
+		t.Errorf("description runes = %d, want %d", n, model.ImageDescriptionMaxRunes)
+	}
+}
+
+// 同一份字节先作为聊天图上传（已有识图描述）：生成图去重命中它时保留原描述。
+func TestImageStoreUploadGeneratedKeepsExistingDescription(t *testing.T) {
+	store, _, cleanup := setupImageStore(t, 1<<20)
+	defer cleanup()
+	ctx := context.Background()
+
+	chat, err := store.Upload(ctx, "u1", model.ImageSourceChat, model.ImageVisibilityPrivate, fakePNG)
+	if err != nil {
+		t.Fatalf("upload chat: %v", err)
+	}
+	if err := store.Repo().SetDescription(ctx, chat.ID, "聊天图的识图描述"); err != nil {
+		t.Fatalf("seed description: %v", err)
+	}
+
+	asset, err := store.UploadGenerated(ctx, "u1", model.ImageVisibilityPrivate, fakePNG, "生成 prompt")
+	if err != nil {
+		t.Fatalf("upload generated: %v", err)
+	}
+	if asset.ID != chat.ID {
+		t.Fatalf("expected dedup hit, got %s want %s", asset.ID, chat.ID)
+	}
+	got, err := store.Repo().GetByID(ctx, chat.ID)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if got.Source != model.ImageSourceChat {
+		t.Errorf("source = %q, want chat", got.Source)
+	}
+	if got.Description != "聊天图的识图描述" {
+		t.Errorf("description = %q, want 聊天图的识图描述", got.Description)
+	}
+}
+
 // 描述链路（EnsureFileID → 视觉模型 → 回写）成功：描述与 description_at 都落库。
 func TestImageStoreDescribeSuccess(t *testing.T) {
 	store, _, cleanup := setupImageStore(t, 1<<20)

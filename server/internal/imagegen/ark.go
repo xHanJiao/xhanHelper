@@ -62,9 +62,22 @@ func NewArkProvider(apiKey, baseURL, model string, watermark bool, timeout time.
 func (p *ArkProvider) Name() string { return "ark" }
 
 func (p *ArkProvider) Generate(ctx context.Context, req Request) (Output, error) {
-	size, ok := arkSize(req.Ratio, req.Resolution)
-	if !ok {
-		return Output{}, fmt.Errorf("ark image: 不支持的比例/分辨率 %s/%s", req.Ratio, req.Resolution)
+	if len(req.Images) > MaxReferenceImages {
+		return Output{}, fmt.Errorf("ark image: 参考图最多 %d 张", MaxReferenceImages)
+	}
+	var size string
+	if req.Ratio == "" {
+		if len(req.Images) == 0 {
+			return Output{}, fmt.Errorf("ark image: ratio 为空只允许图生图")
+		}
+		// 方舟官方图生图写法：size 用分辨率档位，由模型按参考图决定宽高。
+		size = req.Resolution
+	} else {
+		mapped, ok := arkSize(req.Ratio, req.Resolution)
+		if !ok {
+			return Output{}, fmt.Errorf("ark image: 不支持的比例/分辨率 %s/%s", req.Ratio, req.Resolution)
+		}
+		size = mapped
 	}
 
 	payload := map[string]interface{}{
@@ -74,6 +87,11 @@ func (p *ArkProvider) Generate(ctx context.Context, req Request) (Output, error)
 		"response_format": "url",
 		"output_format":   "jpeg",
 		"watermark":       p.watermark,
+	}
+	if len(req.Images) == 1 {
+		payload["image"] = req.Images[0]
+	} else if len(req.Images) > 1 {
+		payload["image"] = req.Images
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -98,7 +116,7 @@ func (p *ArkProvider) Generate(ctx context.Context, req Request) (Output, error)
 		return Output{}, fmt.Errorf("ark image: read response: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return Output{}, mapArkStatus(resp.StatusCode, respBody)
+		return Output{}, mapArkStatus(resp.StatusCode, respBody, len(req.Images) > 0)
 	}
 
 	var parsed struct {
@@ -177,7 +195,7 @@ func mapArkTransportError(err error) error {
 	return fmt.Errorf("ark image: request: %w", err)
 }
 
-func mapArkStatus(status int, body []byte) error {
+func mapArkStatus(status int, body []byte, hasImages bool) error {
 	detail := snippet(body)
 	switch {
 	// 内容审核有时回 403，先按 body 判拦截，避免把「被拦截」说成「未开通」。
@@ -189,6 +207,8 @@ func mapArkStatus(status int, body []byte) error {
 		return fmt.Errorf("%w: status %d: %s", ErrAuth, status, detail)
 	case status == http.StatusTooManyRequests:
 		return fmt.Errorf("%w: status %d: %s", ErrRateLimit, status, detail)
+	case status == http.StatusBadRequest && hasImages && looksBadImage(body):
+		return fmt.Errorf("%w: status %d: %s", ErrBadImage, status, detail)
 	default:
 		return fmt.Errorf("ark image: status %d: %s", status, detail)
 	}
@@ -197,6 +217,30 @@ func mapArkStatus(status int, body []byte) error {
 func looksBlocked(body []byte) bool {
 	lower := strings.ToLower(string(body))
 	for _, word := range []string{"sensitive", "policy", "content", "block", "审核", "违规"} {
+		if strings.Contains(lower, word) {
+			return true
+		}
+	}
+	return false
+}
+
+// looksBadImage — 图生图特有的 400（参考图格式/尺寸/大小不合规）。
+// 只在请求带参考图时调用，避免把文生图的普通 400 误判成参考图问题。
+func looksBadImage(body []byte) bool {
+	lower := strings.ToLower(string(body))
+	// 明确指向参考图的短语优先：即使 body 里带 size / prompt，也按参考图问题处理。
+	for _, word := range []string{
+		"reference image", "input image", "参考图", "图片格式", "图片尺寸", "图片过大",
+	} {
+		if strings.Contains(lower, word) {
+			return true
+		}
+	}
+	// 普通 size / prompt 是请求参数问题，不是参考图问题；排除 "invalid image size" 这类。
+	if strings.Contains(lower, "size") || strings.Contains(lower, "prompt") {
+		return false
+	}
+	for _, word := range []string{"image format", "image dimension", "image too large"} {
 		if strings.Contains(lower, word) {
 			return true
 		}

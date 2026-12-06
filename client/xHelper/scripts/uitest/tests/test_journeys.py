@@ -71,8 +71,8 @@ def _wait_message(auth: dict, needle: str, role: str, timeout: float = TURN_TIME
     pytest.fail(f"{role} 消息里等不到 {needle!r}（{timeout}s，最后：{last}）")
 
 
-def _wait_image_card(auth: dict, timeout: float = TURN_TIMEOUT):
-    """轮询会话消息，等第一条带 image_cards 的 assistant 消息；返回 (conv, msg, cards)。"""
+def _wait_image_card(auth: dict, timeout: float = TURN_TIMEOUT, min_cards: int = 1):
+    """轮询会话消息，等一条带至少 min_cards 张 image_cards 的 assistant 消息。"""
     deadline = time.time() + timeout
     last = "还没有会话"
     while time.time() < deadline:
@@ -82,10 +82,44 @@ def _wait_image_card(auth: dict, timeout: float = TURN_TIMEOUT):
             msgs = _api(auth, "GET", f"/api/conversations/{conv['id']}/messages") or []
             for msg in reversed(msgs):
                 cards = msg.get("image_cards") or []
-                if msg.get("role") == "assistant" and cards:
+                if msg.get("role") == "assistant" and len(cards) >= min_cards:
                     return conv, msg, cards
         time.sleep(1)
     pytest.fail(f"等不到 image_cards（{timeout}s，最后：{last}）")
+
+
+def _tool_calls(auth: dict, conv_id: str) -> list[tuple[str, dict]]:
+    """汇总会话里所有 assistant 消息的 tool_calls_json，返回 (函数名, 已解析参数)。"""
+    msgs = _api(auth, "GET", f"/api/conversations/{conv_id}/messages") or []
+    calls: list[tuple[str, dict]] = []
+    for msg in msgs:
+        raw = msg.get("tool_calls_json")
+        if not raw:
+            continue
+        try:
+            items = json.loads(raw)
+        except json.JSONDecodeError:
+            pytest.fail(f"tool_calls_json 不是合法 JSON：{raw[:300]}")
+        for item in items:
+            fn = item.get("function") or {}
+            args = fn.get("arguments") or "{}"
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except json.JSONDecodeError:
+                    pytest.fail(f"tool call arguments 不是合法 JSON：{args[:300]}")
+            calls.append((fn.get("name") or "", args if isinstance(args, dict) else {}))
+    return calls
+
+
+def _fake_ark_requests() -> list[dict]:
+    path = os.environ.get("XHAN_UITEST_FAKE_ARK_LOG", "")
+    if not path:
+        pytest.fail("XHAN_UITEST_FAKE_ARK_LOG 未设置（只有自起后端才启动假方舟）")
+    if not os.path.exists(path):
+        pytest.fail(f"假方舟请求日志不存在：{path}")
+    with open(path, encoding="utf-8") as f:
+        return [json.loads(line) for line in f if line.strip()]
 
 
 def _wait_document(auth: dict, title: str, timeout: float = TURN_TIMEOUT) -> dict:
@@ -211,4 +245,50 @@ def test_journey_03_image_gen_card(native, bridge, auth):
     assert exc.value.code == 401, f"私有原图未鉴权，HTTP {exc.value.code}"
 
     # UI 最终态：卡片标题（SwiftUI 把它并进卡片按钮）从生成中翻到已生成。
+    native.wait_text("图片已生成", timeout=60, role="button")
+
+
+@pytest.mark.skipif(
+    not FAKE_IMAGE_GEN,
+    reason="图生图旅程只在自起后端（假方舟）时跑；--dev-server 复用 make dev 会打真实 Ark，跳过",
+)
+def test_journey_04_image_edit_card(native, bridge, auth):
+    """图生图：先生成 → edit_image 基于刚生成的图改风格 → 第二张卡 + 参考图进请求。"""
+    # fake-ark 日志跨 journey 追加；只检查本次新增的请求，避免 journey_03 的旧行把断言洗绿。
+    before = len(_fake_ark_requests())
+    _send(
+        native,
+        "这是两个步骤，必须都做：1. 用 image_gen 的 generate_image 生成一张橘猫坐在窗台上的图，"
+        "比例 4:3，分辨率 1K；2. 用 image_gen 的 edit_image，image_ids 填第 1 步返回的图片 id，"
+        "prompt 写「把这只猫改成水墨风格，保持构图」，不要传 ratio。两步都完成后只回复 DONE。",
+    )
+
+    conv, _, cards = _wait_image_card(auth, min_cards=2)
+    assert len(cards) >= 2, f"只拿到 {len(cards)} 张：{cards}"
+
+    calls = _tool_calls(auth, conv["id"])
+    names = [name for name, _ in calls]
+    assert "image_gen__generate_image" in names, f"没有生成图：{names}"
+    edit = next((args for name, args in calls if name == "image_gen__edit_image"), None)
+    assert edit is not None, f"没有调用 edit_image：{names}"
+    image_ids = edit.get("image_ids") or []
+    assert image_ids, f"edit_image 没有传参考图 id：{edit}"
+    generated_ids = {c["id"] for c in cards[:-1]}
+    assert set(image_ids).issubset(generated_ids), f"edit_image 用了本会话之外的 id：{edit}"
+
+    added = _fake_ark_requests()[before:]
+    assert any(r.get("has_image") for r in added), f"本次没有带参考图的请求：{added}"
+    assert any(not r.get("has_image") for r in added), f"本次第一次生成不该带参考图：{added}"
+    edit_requests = [r for r in added if r.get("has_image")]
+    assert edit_requests, f"本次没有图生图请求：{added}"
+    assert all(r.get("size") == "1K" for r in edit_requests), (
+        f"edit 不传 ratio 时应按分辨率档位传 1K：{edit_requests}"
+    )
+
+    assert all(c.get("available") is True for c in cards), f"有卡片未标记可用：{cards}"
+    edit_card = cards[-1]
+    assert edit_card.get("available") is True, f"编辑图未标记可用：{edit_card}"
+    assert edit_card["id"] not in generated_ids, "编辑图复用了原图 asset id（夹具/去重问题）"
+    assert (edit_card.get("width"), edit_card.get("height")) == (1152, 864), f"尺寸不对：{edit_card}"
+
     native.wait_text("图片已生成", timeout=60, role="button")

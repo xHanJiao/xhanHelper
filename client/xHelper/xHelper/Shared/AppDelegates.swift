@@ -4,6 +4,8 @@ import UserNotifications
 extension Notification.Name {
     static let reminderTapped = Notification.Name("ReminderTapped")
     static let remindersSyncTriggered = Notification.Name("RemindersSyncTriggered")
+    /// 图片库上传/删除成功：首页图片卡据此失效 60s 缓存，别让已删的行还留在首页。
+    static let imagesChanged = Notification.Name("ImagesChanged")
 }
 
 /// 在 App.init() 中调用 register() 注册 UNUserNotificationCenter delegate。

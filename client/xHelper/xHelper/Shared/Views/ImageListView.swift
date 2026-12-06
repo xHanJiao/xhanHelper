@@ -13,6 +13,8 @@ struct ImageListView: View {
     @State private var isImporting = false
 
     private static let thumbMinWidth: CGFloat = 150
+    /// 「点 pill 回顶」的锚点
+    private static let gridTopID = "image.grid.top"
 
     var body: some View {
         VStack(spacing: 0) {
@@ -31,7 +33,11 @@ struct ImageListView: View {
                 grid
             }
         }
-        .task { await viewModel.load() }
+        .task {
+            // 面板重挂 = 从顶部开始：重置滚动判定，避免上次的 false 卡住自动合并
+            viewModel.isAtTop = true
+            await viewModel.load()
+        }
         .fileImporter(
             isPresented: $isImporting,
             allowedContentTypes: [.image],
@@ -78,20 +84,35 @@ struct ImageListView: View {
     }
 
     private var grid: some View {
-        ScrollView {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: Self.thumbMinWidth), spacing: 10)],
-                      spacing: 10) {
-                ForEach(viewModel.items) { item in
-                    tile(item)
-                        .onAppear {
-                            viewModel.loadThumb(item.id)
-                            if item.id == viewModel.items.last?.id {
-                                Task { await viewModel.loadMore() }
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: Self.thumbMinWidth), spacing: 10)],
+                          spacing: 10) {
+                    ForEach(viewModel.items) { item in
+                        tile(item)
+                            .onAppear {
+                                viewModel.loadThumb(item.id)
+                                if item.id == viewModel.items.last?.id {
+                                    Task { await viewModel.loadMore() }
+                                }
                             }
-                        }
+                    }
+                }
+                .id(Self.gridTopID)
+                .padding(10)
+            }
+            // 顶部判定给 ImageViewModel.refreshNewest 用：在顶 → 直接合并；不在顶 → 只出 pill
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                geometry.contentOffset.y <= 1
+            } action: { _, atTop in
+                viewModel.isAtTop = atTop
+            }
+            // 点「N 张新图片」合入后才回顶；用户手动滚动不会触发
+            .onChange(of: viewModel.scrollToTopToken) { _, _ in
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    proxy.scrollTo(Self.gridTopID, anchor: .top)
                 }
             }
-            .padding(10)
         }
     }
 
@@ -141,6 +162,8 @@ struct ImageListView: View {
                 Text(byteText(item.bytes))
                     .font(.system(size: 10))
                     .foregroundColor(.secondary)
+                    // UI 回归门按 identifier 等新图自动出现（文本还可能撞车，不能只靠 wait_text）
+                    .accessibilityIdentifier("image.tile.\(item.id)")
             }
             .padding(.horizontal, 6)
             .padding(.vertical, 4)

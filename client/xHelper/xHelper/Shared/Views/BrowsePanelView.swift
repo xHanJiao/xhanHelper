@@ -193,6 +193,10 @@ struct PanelTabView: View {
     @State private var isConfirmingImageBatchDelete = false
     @State private var isConfirmingArtifactBatchDelete = false
     @State private var trashBulkAction: TrashBulkAction?
+    /// 本轮聊天结束后本面板可能有新数据（统一 pill；图片在顶部时直接合并，不置它）
+    @State private var staleAfterChat = false
+    /// 轮末撞上多选/上传/删除：等操作结束再补一次图片增量
+    @State private var pendingImageRefresh = false
 
     /// 影响顶栏 `tab-actions` 状态的信号（列表长度 + 书架导入中）。
     /// 用数组而不是求和：两个列表此消彼长时和值不变，`onChange` 会漏掉。
@@ -251,7 +255,56 @@ struct PanelTabView: View {
         case .bills: return billVM.isFresh
         case .artifacts: return artifactVM.isFresh
         case .documents: return documentVM.isFresh
-        default: return false
+        case .reminders, .memories, .images, .events, .dashboard, .agents: return false
+        #if os(macOS)
+        case .books: return false
+        #endif
+        }
+    }
+
+    /// 轮末新数据策略：穷举、不留 default（新增 BrowsePanel 时编译器强制表态）。
+    private enum ChatFreshnessPolicy {
+        /// 图片：顶部/空列表直接增量合并，否则 pill
+        case mergeNewest
+        /// 有聊天写路径：只出「有更新 · 刷新」pill
+        case stalePill
+        /// 已有专用信号（提醒走 reminders_changed SSE）
+        case managedElsewhere
+        /// 聊天不会写（本地书架 / 监控看板）
+        case ignore
+    }
+
+    private var chatFreshnessPolicy: ChatFreshnessPolicy {
+        switch panel {
+        case .images: return .mergeNewest
+        case .bills, .memories, .artifacts, .documents, .events, .agents: return .stalePill
+        case .reminders: return .managedElsewhere
+        case .dashboard: return .ignore
+        #if os(macOS)
+        case .books: return .ignore
+        #endif
+        }
+    }
+
+    /// 多选/编辑/上传/删除中：先不弹 pill，等操作结束（stale 状态留着）。
+    private var isBusyForFreshness: Bool {
+        switch panel {
+        case .images:
+            return imageVM.isSelecting || imageVM.isUploading || imageVM.isDeleting
+        case .documents:
+            return documentVM.isSelectingDocuments
+        case .artifacts:
+            return artifactVM.isSelecting || artifactVM.isDeleting
+        case .memories:
+            return memoryVM.isEditMode
+        case .agents:
+            return agentVM.showCreateSheet || agentVM.editingAgent != nil
+        case .bills, .events, .reminders, .dashboard:
+            return false
+        #if os(macOS)
+        case .books:
+            return false
+        #endif
         }
     }
 
@@ -284,6 +337,16 @@ struct PanelTabView: View {
         .onReceive(NotificationCenter.default.publisher(for: .sidebarPanelAction)) { note in
             guard let event = note.object as? SidebarPanelActionEvent, event.panel == panel else { return }
             handle(event.action)
+        }
+        // 轮末统一新鲜度信号：本视图只挂当前可见面板，隐藏面板重进时靠 `.task` 拉
+        .onReceive(NotificationCenter.default.publisher(for: .chatTurnEnded)) { _ in
+            handleChatTurnEnded()
+        }
+        // 轮末正好在多选/上传/删除中：操作结束后补一次图片增量
+        .onChange(of: isBusyForFreshness) { _, busy in
+            guard !busy, pendingImageRefresh else { return }
+            pendingImageRefresh = false
+            Task { await imageVM.refreshNewest() }
         }
     }
 
@@ -326,7 +389,7 @@ struct PanelTabView: View {
                 Divider()
             }
             transientSearchPanel
-            panelContent
+            panelContentWithFreshness
         }
         .onChange(of: artifactVM.mode) { _, _ in
             artifactSearchOpen = false
@@ -961,25 +1024,79 @@ struct PanelTabView: View {
         }
     }
 
+    // MARK: - 轮末新鲜度（统一 pill）
+
+    /// 面板内容 + 统一 pill：浮在内容顶部，不占布局、不动滚动位置。
+    private var panelContentWithFreshness: some View {
+        panelContent
+            .overlay(alignment: .top) {
+                freshnessPill
+                    .padding(.top, 9)
+            }
+    }
+
+    @ViewBuilder
+    private var freshnessPill: some View {
+        switch chatFreshnessPolicy {
+        case .mergeNewest:
+            if imageVM.pendingNewest.count > 0, !isBusyForFreshness {
+                FreshnessPill(kind: .newImages(count: imageVM.pendingNewest.count)) {
+                    imageVM.applyPendingNewest()
+                }
+            }
+        case .stalePill:
+            if staleAfterChat, !isBusyForFreshness {
+                FreshnessPill(kind: .stalePanel) {
+                    refreshCurrentPanel()
+                }
+            }
+        case .managedElsewhere, .ignore:
+            EmptyView()
+        }
+    }
+
+    private func handleChatTurnEnded() {
+        switch chatFreshnessPolicy {
+        case .mergeNewest:
+            guard !isBusyForFreshness else {
+                pendingImageRefresh = true
+                return
+            }
+            Task { await imageVM.refreshNewest() }
+        case .stalePill:
+            // 多选/编辑中 pill 不渲染，退出后自动出现
+            staleAfterChat = true
+        case .managedElsewhere, .ignore:
+            break
+        }
+    }
+
     // MARK: - 顶栏动作
+
+    /// 顶栏刷新 / pill 点击共用的「显式刷新」：全部回源，允许重置分页/滚动。
+    private func refreshCurrentPanel() {
+        staleAfterChat = false
+        pendingImageRefresh = false
+        switch panel {
+        case .bills: Task { await billVM.load() }
+        #if os(macOS)
+        case .books: Task { await bookVM.load() }
+        #endif
+        case .reminders: Task { await homeVM.refresh(baseURL: baseURL, token: token, force: true) }
+        case .memories: Task { await memoryVM.load() }
+        case .artifacts: Task { await artifactVM.load() }
+        case .documents: Task { await documentVM.loadCurrentMode(force: true) }
+        case .images: Task { await imageVM.load() }
+        case .events: Task { await eventVM.load() }
+        case .agents: Task { await agentVM.load() }
+        case .dashboard: dashboardBust = Int(Date().timeIntervalSince1970)
+        }
+    }
 
     private func handle(_ action: SidebarPanelAction) {
         switch action {
         case .refresh:
-            switch panel {
-            case .bills: Task { await billVM.load() }
-            #if os(macOS)
-            case .books: Task { await bookVM.load() }
-            #endif
-            case .reminders: Task { await homeVM.refresh(baseURL: baseURL, token: token, force: true) }
-            case .memories: Task { await memoryVM.load() }
-            case .artifacts: Task { await artifactVM.load() }
-            case .documents: Task { await documentVM.loadCurrentMode(force: true) }
-            case .images: Task { await imageVM.load() }
-            case .events: Task { await eventVM.load() }
-            case .agents: Task { await agentVM.load() }
-            case .dashboard: dashboardBust = Int(Date().timeIntervalSince1970)
-            }
+            refreshCurrentPanel()
         case .multiselect:
             switch panel {
             case .documents: documentVM.enterDocumentSelection()

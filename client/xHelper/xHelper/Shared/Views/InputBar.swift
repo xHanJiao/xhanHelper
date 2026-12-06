@@ -173,8 +173,11 @@ struct InputBar<StatusRow: View, StatusRowExtras: View, TrailingActions: View, B
                 // 也会画出可见的板子），拿不到"只有模糊没有面"，所以语音档直接不铺底。
                 // 语音行是 safeAreaInset 浮层，滚到底时正文停在它上方，只有中途滚动会从控件后面穿过。
                 if voiceStrip == nil {
+                    // 不再用 .regularMaterial：非不透明窗上，窗口每次重绘（光标闪烁）都会让材质
+                    // 重新采样背景、整块偶发变亮 200ms（docs/bugs/086）。固定霜色虽没有实时模糊，
+                    // 但不会闪；颜色用输入面 token，浅/深色自动解析。
                     RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .fill(.regularMaterial)
+                        .fill(Color("surfaceInput"))
                 }
             }
             // 整颗胶囊（含 14/6 留白）都可点聚焦：留白区点击走此手势把焦点移入编辑器，

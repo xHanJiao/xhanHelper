@@ -53,7 +53,7 @@ macOS 客户端，右侧打开浏览器（右栏 `WKWebView`）时，在左/中�
   **注意**：它现在是唯一的不透明兜底，真动必须同时补上 `reduceTransparency` 之外的不透明路径，
   别只删 blur。
 - 消息区 `MessageListView` 的底部渐隐 `.mask`。
-- 其余盖在透明区上的 `.regularMaterial`：聊天底部浮层（`InputBar` 胶囊、`AskUserBar:99`、
+- 其余盖在透明区上的 `.regularMaterial`：聊天底部浮层（~~`InputBar` 胶囊~~、`AskUserBar:99`、
   `SubagentPanel`）、卡片（`CardBackground:22/37`）、右栏激活 tab（`RightSidebarView:173/443`）、
   文档纸底（`DocumentListView:609`）。
 - 注：`MessageListView:182/911` 的菜单/分享胶囊是**双平台编译**（非 iOS 专属），但属瞬时弹窗，
@@ -65,3 +65,13 @@ macOS 客户端，右侧打开浏览器（右栏 `WKWebView`）时，在左/中�
 
 偶现问题不要用"改一下 → 打字看有没有闪"当场判定：短期不复现 ≠ 修好。判据应是日常使用中是否复发；
 能顺手录屏/截图，可直接看矩形边界落在那层，省一轮往返。
+
+## 后续变更
+
+- 2026-12-06：输入胶囊自身也被证实会闪（`docs/bugs/086`）：触发源不是 WKWebView，而是窗口重绘
+  （输入光标闪烁）让材质重新采样背景，胶囊底按 1Hz 变亮约 200ms。上面「最终方案」第 2 条
+  （保留胶囊 `.regularMaterial`）随之作废：`InputBar` 胶囊与全屏输入 `ExpandedComposer` 都已改为
+  不透明固定霜色 `Color("surfaceInput")`；上面「已知上限」里的 `InputBar` 胶囊候选一并划掉
+  （`AskUserBar` 等其余候选仍未动）。
+  影响文件：`client/xHelper/xHelper/Shared/Views/InputBar.swift`、
+  `client/xHelper/xHelper/Shared/Views/ExpandedComposer.swift`。

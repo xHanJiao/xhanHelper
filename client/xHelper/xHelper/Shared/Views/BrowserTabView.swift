@@ -210,42 +210,10 @@ struct BrowserTabView: View {
                 .onKeyPress(.escape, phases: .down) { _ in handleEscapeKey() }
 
             mediaPanelButton
-            engineSwitchButton
             bookmarkButton
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
-    }
-
-    /// 换引擎打开：主引擎（Chromium）↔ 兼容（WebKit）。
-    ///
-    /// 这是 §9.2.4 的"兜底出口"——检测永远有漏网（H.264 缺失可能黑屏不报错），所以任何 tab 都要能
-    /// 一键换个内核重开，而不是让用户自己去猜。点一次同时记进偏好表（D15 第 4 条：别再问同一站）。
-    private var engineSwitchButton: some View {
-        let other: BrowserEngine = page.engine == .cef ? .compat : .cef
-        let url = currentPageURL().flatMap(URL.init(string:))
-        // 目标引擎是 CEF 但主引擎起不来时，别给一个点了必然降级回来的按钮
-        let enabled = url != nil && (other != .cef || !BrowserToolProvider.shared.isCefUnavailable)
-        return Button {
-            guard let url else { return }
-            EnginePreferenceStore.setEngine(other, for: url.host)
-            BrowserToolProvider.shared.openURL(url, engine: other)
-        } label: {
-            // 图标表示**当前**引擎（globe=主引擎 Chromium / safari=兼容 WebKit），动作由 tooltip 说明：
-            // 显示"目标引擎"会让人误读成"我现在在另一个引擎里"。
-            Image(systemName: page.engine == .cef ? "globe" : "safari")
-                .font(.system(size: 12))
-                .foregroundColor(.secondary)
-                .frame(width: 22, height: 22)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("browser.engineSwitch")
-        .disabled(!enabled)
-        .opacity(enabled ? 1 : 0.3)
-        .help(page.engine == .cef
-            ? "当前：主引擎（Chromium）· 点击用兼容模式（WebKit）打开本页"
-            : "当前：兼容模式（WebKit）· 点击用主引擎（Chromium）打开本页")
     }
 
     /// 本页资源（媒体下载面板）：捕获当前页 webView 打开侧栏「本页资源」tab。
@@ -283,7 +251,7 @@ struct BrowserTabView: View {
                 actionTitle: "用兼容模式打开",
                 action: {
                     guard let url = page.url else { return }
-                    EnginePreferenceStore.setEngine(.compat, for: url.host)
+                    // 一次性兜底：只在这次打开兼容引擎，不写站点偏好（设置/地址栏的常规划换入口已删）。
                     BrowserToolProvider.shared.openURL(url, engine: .compat)
                 },
                 onClose: {

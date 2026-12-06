@@ -1,6 +1,7 @@
 import Foundation
 
-/// 浏览器内核。`cef` = Chromium（主引擎）；`compat` = WKWebView（视频站 + 手动兜底，D11 永久保留）。
+/// 浏览器内核。`cef` = Chromium（主引擎，唯一默认）；`compat` = WKWebView（仅自动兜底：
+/// 非 http(s) / PDF / CEF 起不来；2026-12-06 起没有用户手动切换入口）。
 ///
 /// 引擎在 tab 创建时定死、之后不再变（D15 tab 粘性）——两个引擎的 cookie / 滚动 / 表单状态
 /// 无法移植，切一次等于销毁重建。
@@ -39,13 +40,22 @@ enum BrowserEngineRouter {
         #endif
     }
 
-    /// 设置页「浏览器内核」开关（2026-11-13 起对用户露出；此前是 dev 隐藏开关）。
-    /// 也可以命令行改：`defaults write xhanx.cn.xHelperMac.dev xhan_browser_engine_dev -string compat`
+    /// 旧设置页「浏览器内核」的 key。2026-12-06 起 UI 已删，只剩迁移时要清掉的旧值。
+    /// 正常构建默认恒为 CEF；WK 只保留自动兜底（PDF / 非 http(s) / CEF 起不来）。
     static var defaultEngineKey: String { "xhan_browser_engine_" + envSuffix }
 
-    /// 开关值 → 默认引擎。只有 `compat` 表示"回兼容引擎"，其余（含未设置）都走 CEF。
-    static var defaultEngine: BrowserEngine {
-        UserDefaults.standard.string(forKey: defaultEngineKey) == BrowserEngine.compat.rawValue ? .compat : .cef
+    /// 默认引擎恒为 CEF。旧 key 不再参与判定，由 `migrateToCEFOnlyIfNeeded()` 清掉。
+    static var defaultEngine: BrowserEngine { .cef }
+
+    /// 一次性迁移：清掉旧「默认内核 + 站点偏好 + 换引擎提示计数」，之后全部走 CEF。
+    /// 用按环境分开的 flag 保证只跑一次；在 `ContentView.onAppear`（macOS）调用。
+    static func migrateToCEFOnlyIfNeeded() {
+        let flag = "xhan_engine_cef_only_" + envSuffix
+        guard !UserDefaults.standard.bool(forKey: flag) else { return }
+        EnginePreferenceStore.reset()
+        EngineHintGate.reset()
+        UserDefaults.standard.removeObject(forKey: defaultEngineKey)
+        UserDefaults.standard.set(true, forKey: flag)
     }
 
     static func isVideoHost(_ host: String?) -> Bool {
@@ -71,7 +81,7 @@ enum BrowserEngineRouter {
         if let override { return override }
         // 3. popup / window.open 跟 opener（跨引擎会断 window.opener + cookie 域，登录弹窗必挂）
         if let openerEngine { return openerEngine }
-        // 4. 域名偏好（用户上次手动选过）
+        // 4. 域名偏好（仅测试桥 / 旧数据；正常用户已无写入入口）
         if let preferred = EnginePreferenceStore.engine(for: url?.host) { return preferred }
         // 5. 视频站白名单
         if videoWhitelistEnabled, isVideoHost(url?.host) { return .compat }
@@ -117,8 +127,10 @@ struct LocalFileLoadGate {
     }
 }
 
-/// 按 eTLD+1 记住用户手动选过的引擎（D15 第 4 条：别烦用户）。
+/// 按 eTLD+1 记住引擎偏好（D15 第 4 条：别烦用户）。
 ///
+/// 2026-12-06 起正常用户已无写入入口（设置页/地址栏开关都删了）；保留给 UI 测试桥
+/// (`set_engine`) 与旧数据迁移。`migrateToCEFOnlyIfNeeded()` 会一次性清空。
 /// shortcut: 域名归并取"最后两段"，`a.co.uk` / `a.com.cn` 这类会被切开——B5 接偏好 UI 时
 /// 若真碰到，再换成公共后缀表；现在没有写入入口（B5 才写），不影响行为。
 enum EnginePreferenceStore {
@@ -137,7 +149,7 @@ enum EnginePreferenceStore {
         return BrowserEngine(rawValue: raw)
     }
 
-    /// 清掉全部站点偏好（设置页「清除站点内核偏好」）：之后按域名规则 + 默认引擎走。
+    /// 清掉全部站点偏好（迁移 / 测试桥）：之后按域名规则 + 默认引擎走。
     static func reset() {
         UserDefaults.standard.removeObject(forKey: key)
     }

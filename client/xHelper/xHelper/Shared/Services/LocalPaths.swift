@@ -137,7 +137,10 @@ enum LocalPaths {
     /// 不加后缀时 dev 里设的值会串到 prod（数据根都分开了，配置同理）。
     static func scoped(_ key: String) -> String { "\(key)_\(env)" }
 
-    /// 用户填的「服务地址」`xhan_server_url`（已归一化；空白/未填 = nil）。判空口径的唯一来源。
+    /// 「服务地址」`xhan_server_url`（已归一化；空白/未填 = nil）。
+    ///
+    /// 2026-12-06 起 macOS 正常构建**不再读**它（设置页已删）；仅 iOS Debug
+    /// 与 DEBUG UI 测试实例（`instanceSlug != nil`）保留逃生口。
     static var serverURLOverride: String? {
         guard let raw = trimmedOverride("xhan_server_url") else { return nil }
         return normalizeServerURL(raw)
@@ -203,16 +206,6 @@ enum LocalPaths {
             || (a == 100 && (64...127).contains(b))   // CGNAT / Tailscale 100.64/10
             || (a == 198 && (18...19).contains(b))    // 基准测试网段 198.18/15（也常用于内网）
     }
-}
-
-/// 「使用本地后端」开关的 key 与默认值（唯一事实来源）。
-///
-/// 默认一律关（dev/prod 一致）：默认连 `DeviceManager.defaultBaseURL`
-/// （Debug=localhost:8080 / Release=云端），只有显式打开才用 app 自启动的内嵌后端。
-/// 仅在未填 `xhan_server_url` 时生效（填了地址一律当远端，见 `LocalBackendManager.isActive`）。
-enum LocalBackendPreference {
-    static var useLocalKey: String { LocalPaths.scoped("xhan_use_local_backend") }
-    static let useLocalDefault = false
 }
 
 /// 「久等回复完成」提示音的 key 与默认值（唯一事实来源，避免设置页与读取端各写一份漂移）。

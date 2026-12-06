@@ -8,6 +8,63 @@ final class BrowserEngineRouterTests: XCTestCase {
         XCTAssertEqual(BrowserEngineRouter.resolveEngine(url: URL(string: "about:blank")), .compat)
     }
 
+    func testDefaultEngineIsAlwaysCEF() {
+        let key = BrowserEngineRouter.defaultEngineKey
+        let old = UserDefaults.standard.string(forKey: key)
+        defer {
+            if let old {
+                UserDefaults.standard.set(old, forKey: key)
+            } else {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
+        }
+        // 旧设置页可以写 compat；2026-12-06 起这个 key 不再参与判定。
+        UserDefaults.standard.set(BrowserEngine.compat.rawValue, forKey: key)
+        XCTAssertEqual(BrowserEngineRouter.defaultEngine, .cef)
+        XCTAssertEqual(BrowserEngineRouter.resolveEngine(url: URL(string: "https://example.com")!), .cef)
+    }
+
+    func testCEFOnlyMigrationRunsOnce() {
+        let flagKey = "xhan_engine_cef_only_" + BrowserEngineRouter.envSuffix
+        let prefKey = "xhan_engine_preferences_" + BrowserEngineRouter.envSuffix
+        let oldKey = BrowserEngineRouter.defaultEngineKey
+        let oldFlag = UserDefaults.standard.object(forKey: flagKey)
+        let oldPref = UserDefaults.standard.dictionary(forKey: prefKey)
+        let oldEngine = UserDefaults.standard.string(forKey: oldKey)
+        defer {
+            if let oldFlag {
+                UserDefaults.standard.set(oldFlag, forKey: flagKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: flagKey)
+            }
+            if let oldPref {
+                UserDefaults.standard.set(oldPref, forKey: prefKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: prefKey)
+            }
+            if let oldEngine {
+                UserDefaults.standard.set(oldEngine, forKey: oldKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: oldKey)
+            }
+        }
+
+        UserDefaults.standard.removeObject(forKey: flagKey)
+        UserDefaults.standard.set(BrowserEngine.compat.rawValue, forKey: oldKey)
+        EnginePreferenceStore.reset()
+        EnginePreferenceStore.setEngine(.compat, for: "migration-test.example")
+
+        BrowserEngineRouter.migrateToCEFOnlyIfNeeded()
+        XCTAssertTrue(UserDefaults.standard.bool(forKey: flagKey))
+        XCTAssertNil(UserDefaults.standard.string(forKey: oldKey))
+        XCTAssertNil(EnginePreferenceStore.engine(for: "migration-test.example"))
+
+        // 第二次迁移不再清掉迁移后新写入的偏好。
+        EnginePreferenceStore.setEngine(.compat, for: "migration-test.example")
+        BrowserEngineRouter.migrateToCEFOnlyIfNeeded()
+        XCTAssertEqual(EnginePreferenceStore.engine(for: "migration-test.example"), .compat)
+    }
+
     func testLocalFileLoadGateMatchesOnlyArmedPath() {
         var gate = LocalFileLoadGate()
         let a = URL(fileURLWithPath: "/tmp/a.pdf")

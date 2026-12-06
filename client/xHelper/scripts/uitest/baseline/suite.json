@@ -51,7 +51,7 @@
   "tests/test_journeys.py::test_journey_04_image_edit_card",
   "tests/test_manifest.py::test_suite_inventory",
   "tests/test_native_ui.py::test_native_00_topbar_identifiers",
-  "tests/test_native_ui.py::test_native_01_engine_switch_in_background",
+  "tests/test_native_ui.py::test_native_01_engine_is_cef_only",
   "tests/test_native_ui.py::test_native_02_close_tab_in_background",
   "tests/test_native_ui.py::test_native_03_overflow_menu",
   "tests/test_native_ui.py::test_native_04_clear_data_alert",

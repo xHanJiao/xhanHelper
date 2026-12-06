@@ -2,7 +2,7 @@
 
 ## 概述
 
-macOS 设置页（`MacSettingsView`）中通过 `BrowseRow` 打开的子页面（sheet）统一使用「玻璃卡片分组」风格：每个场景一张卡，卡片头带 accent 图标、加粗标题与作用域说明，内容行简洁对齐。首个落地页面：快捷键速查（`ShortcutGuideView`）。
+macOS 客户端里从右栏首页「更多」菜单打开的子页面（sheet）统一使用「玻璃卡片分组」风格：每个场景一张卡，卡片头带 accent 图标、加粗标题与作用域说明，内容行简洁对齐。首个落地页面：快捷键速查（`ShortcutGuideView`）。
 
 ## 设计原则
 
@@ -66,23 +66,23 @@ macOS 设置页（`MacSettingsView`）中通过 `BrowseRow` 打开的子页面�
 | 键帽列宽 | `minWidth: 110, alignment: .trailing` |
 | 卡片间距 | 16 |
 | 页面内边距 | 16 |
-| 页面尺寸 | 由 `BrowseRow(sheetSize:)` 指定（快捷键页 560 × 640） |
+| 页面尺寸 | 由 `HomeMoreMenu.MoreSheet.size` 指定（快捷键页 560 × 640） |
 
 按键数据约定：连击拆成多个 keycap（`["⌘", "⇧", "N"]`）；`"/"` 表示「或」，渲染为分隔符而非键帽（如 `↑ / ↓`）。
 
 ## Sheet 容器约定
 
-子页面通过 `BrowseRow` 以 sheet 打开，`BrowseRow` 会挂一个 `.cancellationAction` 的「关闭」按钮。
+子页面通过右栏首页「更多」菜单（`HomeMoreMenu`，macOS-only）以 sheet 打开，统一挂 `.cancellationAction` 的「关闭」按钮。
 
-- **尺寸由 `BrowseRow(sheetSize:)` 决定**，默认 500×400。内容更大时必须显式传 `sheetSize:`，否则内容会被 500×400 的窗口裁掉（顶部「通用」和右侧键帽看不到）。
+- **尺寸由 `HomeMoreMenu` 的 `MoreSheet.size` 决定**；内容更大时必须显式改尺寸，否则内容会被窗口裁掉。
 - 页面内声明 `.navigationTitle(...)`（参考 `LogDiagnosticView`）给 sheet 一个标题。
 - 内容要**填满窗口并自行滚动**：只写 `ScrollView { ... }`，不要再加 `minWidth/minHeight` 或 `idealWidth/idealHeight` —— 那会让内容溢出窗口而非撑大它。
 
 ```swift
-// 设置页入口
-BrowseRow("快捷键", icon: "keyboard",
-          destination: ShortcutGuideView(),
-          sheetSize: CGSize(width: 560, height: 640))
+// 首页「更多」菜单
+Button { present(.shortcuts) } label: {
+    Label("快捷键", systemImage: "keyboard")
+}
 
 // 子页面：填满 + 滚动，不写 frame
 ScrollView { ... }
@@ -120,6 +120,6 @@ ScrollView {
 
 ## 采用范围
 
-- 已采用：快捷键速查 `ShortcutGuideView`
-- 未来：设置页 `BrowseRow` 打开的子页面（sheet）一律沿用
-- 暂不迁移：账单记录 / 已归档会话 / 诊断日志（保持现状，需要时再迁）
+- 已采用：快捷键速查 `ShortcutGuideView`、我的画像 `ProfileSettingsView`、已归档会话、诊断日志（均从右栏首页「更多」菜单以 sheet 打开）
+- 设置页不再承载子页面入口（2026-12-06 收敛；`BrowseRow` 已删）
+- 未来：客户端新增的设置子页面仍沿用本规范

@@ -53,7 +53,7 @@ macOS 右栏有两套壳并存：
 |---|---|
 | 首页卡片 / 问候行 | `openPanel(...)`（不存在则建，存在则激活） |
 | ⌘1–6（顶栏导航组，与右栏首页入口 1:1） | 同上 |
-| 设置「内容与工具」 | 同上 |
+| 首页「更多」菜单 | 同上；sheet 项（已归档会话 / 诊断日志 / 快捷键 / 我的画像）走主窗 sheet |
 | 聊天文档卡片 / `xhanhelper://document/<id>` | `openDocument(id:)` → 文档详情 tab |
 | 灵阅卡片 / 抽屉 | 已有 `artifact:<id>` tab，不变 |
 | 书架卡片 | 书详情 tab |
@@ -155,3 +155,6 @@ macOS 右栏有两套壳并存：
   按钮 14pt + 尾内边距 5↔9 一起变，chip 又靠 `fixedSize` 自适应 → 悬停时整颗 chip 变宽、右边所有 tab 跟着移。
   现改为 `canClose` 时恒显示、尾内边距恒为 5，并删掉 `hovering` 状态与 `.onHover`（不再需要悬停态）。
   `canClose == false`（下载中锁定的唯一 tab）仍不显示叉、不占位。影响：`Shared/Views/RightSidebarTabStrip.swift`。
+
+- 2026-12-06：设置页「内容与工具」删除，功能入口改为右栏首页右下角「更多」菜单；
+  `HomeMoreMenu` 统一处理面板（记忆/事件/智能体/看板/备忘）与 sheet（归档/诊断/快捷键/画像）。

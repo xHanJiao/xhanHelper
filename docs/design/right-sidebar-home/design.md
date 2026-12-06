@@ -133,8 +133,10 @@
 
 ## 7. 面板搬进设置
 
-`BrowsePanel` 枚举**保留全部 case**（`DocumentSelectionCoordinator`、设置「内容与工具」、深链都依赖），只新增 `static let homePanels: [BrowsePanel]` 供首页渲染。
-2026-12-05 起首页第 6 位由事件换成图片；记忆 / 智能体 / 监控看板 / 事件四项从首页移除（事件改从设置进入）。
+> 2026-12-06 已反向迁移：功能入口改到右栏首页右下角「更多」菜单，设置页只留真设置；见文末「后续变更」。
+
+`BrowsePanel` 枚举**保留全部 case**（`DocumentSelectionCoordinator`、右栏「更多」、深链都依赖），只新增 `static let homePanels: [BrowsePanel]` 供首页渲染。
+2026-12-05 起首页第 6 位由事件换成图片；记忆 / 智能体 / 监控看板 / 事件四项从首页移除（改从首页右下角「更多」进入）。
 
 2026-11-18 起 `homePanels` 同时决定**顶栏 ⌘1–N 导航组**（经 `SidebarQuickEntry.all`，浏览器在首），两处一键对齐；见本文末「后续变更」。
 
@@ -295,3 +297,16 @@
   `Shared/ViewModels/{SidebarHome,Image}ViewModel.swift`、`Shared/Services/APIClient.swift`、
   `Shared/Views/SidebarHomeFormat.swift`、`xHelperMac/App.swift`、`Assets.xcassets/sidebar_images`、
   `client/xHelper/Tests/SidebarHomeCoreTests`、`client/xHelper/scripts/{snapshot-homecards.swift,uitest/...}`。
+
+### 2026-12-06 · 设置页收敛，功能入口回右栏「更多」
+
+- **决定**（用户拍板）：设置页只留外观 / 语音 / 提醒（含日历）/ 文件与权限 / 维护；
+  连接、本地服务、服务地址、浏览器内核、内容与工具、关于我、浏览、帮助全部从设置移除。
+  原「内容与工具」四项（记忆 / 事件 / 智能体 / 监控看板）与「已归档会话 / 诊断日志 / 快捷键 /
+  我的画像」改由右栏首页右下角「更多」菜单进入；「账单记录」是首页卡/面板的重复入口，直接删。
+- **本地版**：正常构建禁用本地后端（`LocalBackendManager.isActive == false`），仅 DEBUG UI 测试实例
+  保留本地 SQLite 后端；本地版代码清理另开一轮。
+- **服务地址**：macOS 正常构建不再读 `xhan_server_url`；仅 iOS Debug 与 UI 测试实例保留逃生口。
+- **影响文件**：`xHelperMac/App.swift`、`Shared/Views/SidebarHomeView.swift`（`HomeMoreMenu`）、
+  `Shared/Services/LocalBackendManager.swift`、`Shared/Services/DeviceManager.swift`、
+  `Shared/Services/LocalPaths.swift`；设计正本见 `../settings-cloud-only/design.md`。

@@ -200,6 +200,11 @@ struct AttachmentTray: View {
                     .resizable()
                     .aspectRatio(contentMode: .fill)
                     .frame(width: thumbSize, height: thumbSize)
+                    .onGeometryChange(for: CGRect.self) { proxy in
+                        proxy.frame(in: .named(LayoutProbeSpace.name))
+                    } action: { rect in
+                        LayoutProbe.shared.set("attachment.image.\(index)", rect)
+                    }
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -228,6 +233,11 @@ struct AttachmentTray: View {
                     .padding(4)
                     .background(.ultraThinMaterial, in: Circle())
                     .offset(x: 2, y: -2)
+                    .onGeometryChange(for: CGRect.self) { proxy in
+                        proxy.frame(in: .named(LayoutProbeSpace.name))
+                    } action: { rect in
+                        LayoutProbe.shared.set("attachment.badge.\(index)", rect)
+                    }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
                     .allowsHitTesting(false)
             case .failed:
@@ -235,6 +245,11 @@ struct AttachmentTray: View {
                     .font(.system(size: 12))
                     .foregroundStyle(.white, .orange)
                     .offset(x: 2, y: -2)
+                    .onGeometryChange(for: CGRect.self) { proxy in
+                        proxy.frame(in: .named(LayoutProbeSpace.name))
+                    } action: { rect in
+                        LayoutProbe.shared.set("attachment.badge.\(index)", rect)
+                    }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
                     .allowsHitTesting(false)
             case .uploaded:
@@ -244,6 +259,16 @@ struct AttachmentTray: View {
         // 状态角标用 maxWidth/maxHeight 撑满来贴角，格子本身必须钉死尺寸：否则 HStack 会把
         // 剩余宽分给这格，图片被挤到 trailing、角标落到格子左侧的空档里（docs/bugs/085）。
         .frame(width: thumbSize, height: thumbSize)
+        .onGeometryChange(for: CGRect.self) { proxy in
+            proxy.frame(in: .named(LayoutProbeSpace.name))
+        } action: { rect in
+            LayoutProbe.shared.set("attachment.cell.\(index)", rect)
+        }
+        .onDisappear {
+            LayoutProbe.shared.clear("attachment.image.\(index)")
+            LayoutProbe.shared.clear("attachment.badge.\(index)")
+            LayoutProbe.shared.clear("attachment.cell.\(index)")
+        }
     }
 
     /// 「+」格子：再加一张图

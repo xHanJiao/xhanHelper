@@ -11,7 +11,8 @@ import Network
 ///
 /// 协议：`GET /health`、`GET /capabilities`、`POST /command`（Bearer token）。
 /// 命令：state / open_url / open_file / clear_data / set_engine / select_tab /
-///       resize_window / logs / quit。
+///       resize_window / set_sidebar_open / set_sidebar_width / set_pip / set_draft_attachments /
+///       set_composer_overlays / logs / quit。
 @MainActor
 final class XHTestBridge {
     static let shared = XHTestBridge()
@@ -211,7 +212,8 @@ final class XHTestBridge {
     private static let commandNames = [
         "state", "open_url", "open_file", "clear_data", "set_engine",
         "select_tab", "reset_engine_preferences", "close_all_tabs",
-        "open_file_panel", "resize_window", "logs", "quit",
+        "open_file_panel", "resize_window", "set_sidebar_open", "set_sidebar_width",
+        "set_pip", "set_draft_attachments", "set_composer_overlays", "logs", "quit",
     ]
 
     private func execute(_ command: String, args: [String: Any]) async -> (Int, [String: Any]) {
@@ -321,10 +323,105 @@ final class XHTestBridge {
             guard let window = Self.mainWindow() else {
                 return (409, ["ok": false, "error": "没有主窗口"])
             }
+            // 测试命令也守窗口底线：程序化 setContentSize 本身会绕过 contentMinSize，
+            // 让它造出用户交互到不了的状态（014 的 PiP 溢出就是这样假红的）。
+            let minSize = window.contentMinSize
+            let target = NSSize(
+                width: max(width, Double(minSize.width)),
+                height: max(height, Double(minSize.height))
+            )
             let top = window.frame.maxY
-            window.setContentSize(NSSize(width: width, height: height))
+            window.setContentSize(target)
             window.setFrameOrigin(NSPoint(x: window.frame.minX, y: top - window.frame.height))
             return (200, ["ok": true, "result": Self.frameJSON(window)])
+
+        case "set_sidebar_width":
+            guard let width = Self.number(args["width"]),
+                  (Double(Layout.rightSidebarMinWidth)...1200).contains(width) else {
+                return (400, ["ok": false, "error": "width 超出范围"])
+            }
+            guard let sidebar = provider.rightSidebar, sidebar.isOpen else {
+                return (409, ["ok": false, "error": "右栏未打开"])
+            }
+            sidebar.width = width
+            return (200, ["ok": true, "result": state()])
+
+        case "set_sidebar_open":
+            guard let open = args["open"] as? Bool else {
+                return (400, ["ok": false, "error": "open 必须是 Bool"])
+            }
+            guard let sidebar = provider.rightSidebar else {
+                return (409, ["ok": false, "error": "UI 未就绪"])
+            }
+            sidebar.isOpen = open
+            return (200, ["ok": true, "result": state()])
+
+        case "set_pip":
+            guard let enabled = args["enabled"] as? Bool else {
+                return (400, ["ok": false, "error": "enabled 必须是 Bool"])
+            }
+            guard let sidebar = provider.rightSidebar, sidebar.isOpen else {
+                return (409, ["ok": false, "error": "右栏未打开"])
+            }
+            sidebar.isPipChat = enabled
+            return (200, ["ok": true, "result": state()])
+
+        case "set_draft_attachments":
+            guard let enabled = args["enabled"] as? Bool else {
+                return (400, ["ok": false, "error": "enabled 必须是 Bool"])
+            }
+            guard let manager = ChatTabManager.current, let vm = manager.currentTab?.viewModel else {
+                return (409, ["ok": false, "error": "没有当前聊天 tab"])
+            }
+            if enabled {
+                let image = Self.testAttachmentImage()
+                vm.draftAttachments = [
+                    DraftAttachment(
+                        data: Data(), image: image, filename: "layout-uploaded.png",
+                        imageId: "layout-test", uploadState: .uploaded
+                    ),
+                    DraftAttachment(
+                        data: Data(), image: image, filename: "layout-uploading.png",
+                        uploadState: .uploading
+                    ),
+                ]
+            } else {
+                vm.draftAttachments = []
+            }
+            return (200, ["ok": true, "result": state()])
+
+        case "set_composer_overlays":
+            guard let enabled = args["enabled"] as? Bool else {
+                return (400, ["ok": false, "error": "enabled 必须是 Bool"])
+            }
+            let expanded = args["expanded"] as? Bool ?? false
+            guard let manager = ChatTabManager.current, let vm = manager.currentTab?.viewModel else {
+                return (409, ["ok": false, "error": "没有当前聊天 tab"])
+            }
+            if enabled {
+                vm.planGoal = "布局样例：底部浮层"
+                vm.planTodo = [PlanStep(content: "检查便签 / 子任务 / 输入栏顺序", status: "in_progress")]
+                vm.planState = .active
+                vm.planDismissed = false
+                vm.subagentSessions = [
+                    SubagentSession(
+                        convID: "layout-test",
+                        description: "布局样例子任务",
+                        state: "started",
+                        round: 1,
+                        latestAction: "检查底部浮层"
+                    )
+                ]
+                vm.subagentPanelExpanded = expanded
+            } else {
+                vm.planGoal = ""
+                vm.planTodo = []
+                vm.planState = .none
+                vm.planDismissed = false
+                vm.subagentSessions = []
+                vm.subagentPanelExpanded = false
+            }
+            return (200, ["ok": true, "result": state()])
 
         case "logs":
             let rawLimit = Self.number(args["limit"]) ?? 100
@@ -369,9 +466,20 @@ final class XHTestBridge {
             "ui_ready": provider.rightSidebar != nil,
             "default_engine": BrowserEngineRouter.defaultEngine.rawValue,
             "modal": NSApp.modalWindow.map { String(describing: type(of: $0)) } ?? "",
+            "screen_height": Double(NSScreen.main?.frame.height ?? 0),
             "browser": [
                 "active_tab_id": provider.testBridgeActiveTabId ?? "",
                 "tabs": provider.testBridgeTabs(),
+            ],
+            // 布局探针：子视图的 frame（根视图坐标，左上原点）。按键名见 LayoutProbe.Key。
+            "layout": LayoutProbe.shared.snapshot(),
+            // 测试侧不要抄常量；这里的值和 LayoutConstants.swift 同源。
+            "layout_constants": [
+                "middle_min_width": Double(Layout.middleMinWidth),
+                "right_sidebar_min_width": Double(Layout.rightSidebarMinWidth),
+                "single_column_floor": Double(Layout.minWindowContentWidth),
+                "two_column_floor": Double(Layout.rightSidebarOpenMinContentWidth),
+                "degrade_margin": Double(Layout.topBarDegradeMargin),
             ],
         ]
         if let window = Self.mainWindow() {
@@ -380,6 +488,8 @@ final class XHTestBridge {
         if let sidebar = provider.rightSidebar {
             out["sidebar"] = [
                 "open": sidebar.isOpen,
+                "pip": sidebar.isPipChat,
+                "width": Double(sidebar.width),
                 "active_tab_id": sidebar.activeTabId ?? "",
                 "tabs": sidebar.tabs.map { tab -> [String: Any] in
                     [
@@ -404,14 +514,33 @@ final class XHTestBridge {
     }
 
     private static func frameJSON(_ window: NSWindow) -> [String: Any] {
-        [
+        let content = window.contentRect(forFrameRect: window.frame)
+        return [
             "x": Double(window.frame.minX),
             "y": Double(window.frame.minY),
             "width": Double(window.frame.width),
             "height": Double(window.frame.height),
             "content_width": Double(window.contentView?.frame.width ?? 0),
             "content_height": Double(window.contentView?.frame.height ?? 0),
+            // SwiftUI 的根坐标空间（左上原点）与屏幕坐标换算用：content_rect 是屏幕坐标。
+            "content_rect": [
+                "x": Double(content.minX),
+                "y": Double(content.minY),
+                "width": Double(content.width),
+                "height": Double(content.height),
+            ],
+            // 032/033 的守卫：AppKit 实际 contentMinSize 与唯一来源 store 的值。
+            "content_min_width": Double(window.contentMinSize.width),
+            "min_width": Double(WindowMinWidthStore.shared.width),
         ]
+    }
+
+    private static func testAttachmentImage() -> NSImage {
+        NSImage(size: NSSize(width: 56, height: 56), flipped: false) { rect in
+            NSColor.systemGreen.withAlphaComponent(0.55).setFill()
+            rect.fill()
+            return true
+        }
     }
 
     private static func engine(from raw: Any?) -> BrowserEngine? {

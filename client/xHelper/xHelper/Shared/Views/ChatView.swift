@@ -520,6 +520,12 @@ struct ChatView: View {
                     .padding(.horizontal, Layout.chatHorizontalPadding)
                     .frame(maxWidth: .infinity, alignment: .center)
                     .padding(.bottom, 6)
+                    .onGeometryChange(for: CGRect.self) { proxy in
+                        proxy.frame(in: .named(LayoutProbeSpace.name))
+                    } action: { rect in
+                        LayoutProbe.shared.set("composer.subagent", rect)
+                    }
+                    .onDisappear { LayoutProbe.shared.clear("composer.subagent") }
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 } else {
                     SubagentStatusBar(
@@ -533,6 +539,12 @@ struct ChatView: View {
                     .padding(.horizontal, Layout.chatHorizontalPadding)
                     .frame(maxWidth: .infinity, alignment: .center)
                     .padding(.bottom, 6)
+                    .onGeometryChange(for: CGRect.self) { proxy in
+                        proxy.frame(in: .named(LayoutProbeSpace.name))
+                    } action: { rect in
+                        LayoutProbe.shared.set("composer.subagent", rect)
+                    }
+                    .onDisappear { LayoutProbe.shared.clear("composer.subagent") }
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
@@ -695,6 +707,12 @@ struct ChatView: View {
         .layoutPriority(1)
         .animation(.easeOut(duration: 0.2), value: viewModel.planExpanded)
         .animation(.easeOut(duration: 0.18), value: inputBarExtrasExpanded)
+        .onGeometryChange(for: CGRect.self) { proxy in
+            proxy.frame(in: .named(LayoutProbeSpace.name))
+        } action: { rect in
+            LayoutProbe.shared.set("composer.input", rect)
+        }
+        .onDisappear { LayoutProbe.shared.clear("composer.input") }
     }
 
     /// 空格：连续档按住/松开暂存，录音档按一下开始 / 再按一下发送；Esc 取消本次录音。
@@ -1118,6 +1136,12 @@ struct ChatView: View {
                 onDismiss: { viewModel.dismissPlanTodo() }
             )
             .frame(maxWidth: 300, alignment: .trailing)
+            .onGeometryChange(for: CGRect.self) { proxy in
+                proxy.frame(in: .named(LayoutProbeSpace.name))
+            } action: { rect in
+                LayoutProbe.shared.set("composer.plan", rect)
+            }
+            .onDisappear { LayoutProbe.shared.clear("composer.plan") }
             .transition(Self.planDismissTransition)
             .animation(.easeOut(duration: 0.25), value: viewModel.planState)
             .animation(.easeOut(duration: 0.25), value: viewModel.planDismissed)

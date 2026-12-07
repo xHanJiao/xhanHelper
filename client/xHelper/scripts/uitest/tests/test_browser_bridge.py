@@ -43,7 +43,8 @@ def test_01_health_capabilities_state(bridge):
     assert set(caps["commands"]) == {
         "state", "open_url", "open_file", "clear_data", "set_engine",
         "select_tab", "reset_engine_preferences", "close_all_tabs",
-        "open_file_panel", "resize_window", "logs", "quit",
+        "open_file_panel", "resize_window", "set_sidebar_open", "set_sidebar_width", "set_pip",
+        "set_draft_attachments", "set_composer_overlays", "logs", "quit",
     }
     state = bridge.state()
     assert state["ui_ready"] is True

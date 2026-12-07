@@ -48,6 +48,8 @@ final class ChatTab: Identifiable, ObservableObject {
 
 @MainActor
 final class ChatTabManager: ObservableObject {
+    /// Debug 测试桥的入口：单窗口 app 只保留一个 manager（weak，视图销毁后自动 nil）。
+    static weak var current: ChatTabManager?
     @Published private(set) var tabs: [ChatTab] = []
     @Published private(set) var currentTabID: String?
 
@@ -63,6 +65,7 @@ final class ChatTabManager: ObservableObject {
 
     init(makeViewModel: @escaping () -> ChatViewModel) {
         self.makeViewModel = makeViewModel
+        Self.current = self
         // 刷新发现无痕会话已在服务端销毁：关闭其 tab，让消息列表联动
         NotificationCenter.default.publisher(for: .conversationsGone)
             .receive(on: DispatchQueue.main)

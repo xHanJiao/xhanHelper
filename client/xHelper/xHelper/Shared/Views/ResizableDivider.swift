@@ -85,6 +85,27 @@ struct ResizableDivider: View {
                 onDragStart: onDragStart
             )
             .offset(x: seamX - 7.5)
+            .onGeometryChange(for: CGRect.self) { proxy in
+                proxy.frame(in: .named(LayoutProbeSpace.name))
+            } action: { rect in
+                // 当前只有右手柄；将来有左手柄时按 id 拆 key。
+                if id == "right" { LayoutProbe.shared.set(.rightHandle, rect) }
+            }
+            .onDisappear {
+                if id == "right" { LayoutProbe.shared.clear(.rightHandle) }
+            }
+            .accessibilityElement()
+            .accessibilityLabel("调整右侧栏宽度")
+            .accessibilityValue("\(Int(width)) 点")
+            .accessibilityAdjustableAction { direction in
+                let step = 16.0
+                switch direction {
+                case .increment: width = min(width + step, maxWidth)
+                case .decrement: width = max(width - step, minWidth)
+                @unknown default: break
+                }
+            }
+            .accessibilityIdentifier("layout.seam.\(id)")
 
             if let live = ghost.widths[id] {
                 let delta = reversed ? (width - live) : (live - width)

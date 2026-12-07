@@ -1,5 +1,8 @@
 # 右侧栏切换功能时宽度跳变（浏览器自动加宽）
 
+<!-- layout -->
+> 回归样例：`tests/test_layout.py::test_bug_025_tab_switch_keeps_sidebar_width`（自动化；原 middleMinimized 已删）
+
 ## 问题表现
 
 macOS 客户端，从浏览器切到「文档」（或账单/记忆等浏览面板）时，右侧栏宽度会变。

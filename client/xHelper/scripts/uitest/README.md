@@ -111,8 +111,21 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 `tests/test_native_ui.py` 共 6 条；`tests/test_deep_probe.py` 另加 4 条深度探针。
 `tests/test_contracts.py` 22 条契约（鉴权/字段/AX）；`tests/test_surfaces.py` 5 条面板薄片。
 `run_uitest.sh` 默认一起跑（12 浏览器 + 6 原生 + 4 深度 + 22 契约 + 5 面板 = 49 条）；
-再加 4 条真实旅程（仅 `--ship`/`--dev-server` 执行，本地隔离模式 skip，共 53 条，约 2–3 分钟）。
-`--regress` 再加 8 条 API 工具旅程 + 1 条用例清单完整性 = 62 条，约 10–15 分钟。
+布局几何 12 条里 11 条进默认门，默认共 60 条。
+再加 4 条真实旅程（仅 `--ship`/`--dev-server` 执行，本地隔离模式 skip，共 64 条，约 2–3 分钟）。
+`--regress` 再加 8 条 API 工具旅程 + 2 条清单完整性 + 1 条拖拽 = 75 条，约 10–15 分钟。
+
+### 布局几何（P0d）
+
+`tests/test_layout.py` 覆盖 `docs/bugs/033/014/034/025/032/085` 与右栏分隔线拖拽。rect 不存 golden：
+桥的 `state.layout` 给 frame（`LayoutProbe` 在根坐标空间量），`state.layout_constants` 给
+`LayoutConstants.swift` 的同一份常量；断言只做包含 / 不重叠 / 宽度跟随。
+
+- `set_sidebar_width`、`set_pip` 是 DEBUG 桥命令，用来把宽度/PiP 状态设到断点，不靠拖拽；
+  034 只看「功能按钮簇」的 rect，DEV 徽标是 debug chrome，不参与压卡片判定。
+- `test_bug_resize_seam_drag` 用 `native.drag_xy` 物理拖拽，标 `@pytest.mark.regress`。
+- `baseline/layout-bugs.json` + `test_layout_manifest.py`：每条带 `<!-- layout -->` 的 bug 文档
+  必须有样例（自动 / 脚本 / 手工原因），automated 样例必须真的被收集。
 
 | 用例 | 验证 |
 |---|---|

@@ -547,6 +547,54 @@ function annotationChecks() {
   put([]);
 }
 
+// 036：正文按视口重排时，阅读锚点要钉住「视口顶部那个字」。
+// 这里用 Chrome 改 .page 宽度 + 派发 resize 模拟「展开批注面板 / 拖分隔线」的重排；
+// 选区绘制才是 WebKit 专属，这个断言只测 JS 锚点逻辑，Chrome 足够。
+function anchorChecks(done) {
+  var page = document.querySelector('.page');
+  var ps = [].slice.call(c.querySelectorAll('p'));
+  var p = ps.filter(function (x) { return x.textContent.indexOf('记忆系统的第二处') >= 0; })[0] || ps[0];
+  if (!page || !p) {
+    ok('锚点样例找到 .page / 正文', false);
+    done();
+    return;
+  }
+  var r = document.createRange();
+  r.setStart(p.firstChild, 0);
+  r.setEnd(p.firstChild, Math.min(6, p.firstChild.length));
+  window.scrollTo(0, window.scrollY + r.getBoundingClientRect().top - 30);
+
+  setTimeout(function () {
+    var caret = document.caretRangeFromPoint(window.innerWidth / 2, 20);
+    var node = caret && caret.startContainer;
+    var off = caret && caret.startOffset;
+    if (!node || node.nodeType !== 3) {
+      ok('锚点样例拿到视口顶部的字符', false, String(node && node.nodeType));
+      done();
+      return;
+    }
+    var cr = document.createRange();
+    cr.setStart(node, off);
+    cr.setEnd(node, Math.min(off + 1, node.length));
+    var before = cr.getBoundingClientRect().top;
+
+    page.style.maxWidth = '500px';
+    page.style.width = '500px';
+    window.dispatchEvent(new Event('resize'));
+
+    setTimeout(function () {
+      var after = cr.getBoundingClientRect().top;
+      ok('缩窄正文后阅读锚点不漂', Math.abs(after - before) <= 6,
+         'before=' + before.toFixed(1) + ' after=' + after.toFixed(1));
+      page.style.maxWidth = '';
+      page.style.width = '';
+      window.dispatchEvent(new Event('resize'));
+      window.scrollTo(0, 0);
+      done();
+    }, 120);
+  }, 80);
+}
+
 setTimeout(function () {
   try {
     selectionChecks();
@@ -555,7 +603,12 @@ setTimeout(function () {
       try { toolbarChecks(); } catch (e) { fails.push('工具条断言异常: ' + (e && e.message ? e.message : e)); }
       setTimeout(function () {
         try { annotationChecks(); } catch (e) { fails.push('划线断言异常: ' + (e && e.message ? e.message : e)); }
-        writeResult();
+        setTimeout(function () {
+          try { anchorChecks(writeResult); } catch (e) {
+            fails.push('锚点断言异常: ' + (e && e.message ? e.message : e));
+            writeResult();
+          }
+        }, 0);
       }, 0);
     }, 0);
   } catch (e) {

@@ -114,6 +114,21 @@ class Bridge:
     def resize_window(self, width: int, height: int) -> dict:
         return self.call("resize_window", width=width, height=height)
 
+    def set_sidebar_width(self, width: int) -> dict:
+        return self.call("set_sidebar_width", width=width)
+
+    def set_sidebar_open(self, open: bool) -> dict:
+        return self.call("set_sidebar_open", open=open)
+
+    def set_pip(self, enabled: bool) -> dict:
+        return self.call("set_pip", enabled=enabled)
+
+    def set_draft_attachments(self, enabled: bool) -> dict:
+        return self.call("set_draft_attachments", enabled=enabled)
+
+    def set_composer_overlays(self, enabled: bool, expanded: bool = False) -> dict:
+        return self.call("set_composer_overlays", enabled=enabled, expanded=expanded)
+
     def logs(self, limit: int = 100, timeout: float = 60) -> dict:
         return self._call("logs", {"limit": limit}, timeout=timeout)
 

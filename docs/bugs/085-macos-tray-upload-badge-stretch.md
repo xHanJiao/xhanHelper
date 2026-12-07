@@ -1,5 +1,8 @@
 # 085 · macOS 草稿托盘：上传中的缩略图被撑宽、角标跑到图外
 
+<!-- layout -->
+> 回归样例：`tests/test_layout.py::test_bug_085_tray_cells`（自动化；DEBUG 桥注入两态）。
+
 ## 问题表现
 
 2026-12-05，macOS 聊天输入栏选两张图待发（选图即传）。截图里：

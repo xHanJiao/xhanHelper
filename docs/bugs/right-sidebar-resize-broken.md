@@ -1,5 +1,8 @@
 # 右侧栏分隔线拖拽调宽失效
 
+<!-- layout -->
+> 回归样例：`tests/test_layout.py::test_bug_resize_seam_drag`（自动化；regress）
+
 ## 问题表现
 
 macOS 客户端右侧栏打开浏览器后，分隔线（右 seam 上的拖拽手柄）无法调整右侧栏的宽度。右侧栏始终固定在 340px（最小宽），分隔线拖拽虽然写入了 `rightSidebar.width` 的 `@Published` 值，但视觉上卡片宽度不变。

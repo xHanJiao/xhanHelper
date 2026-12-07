@@ -506,11 +506,23 @@ struct ContentView: View {
                                 if !rightSidebar.isPipChat {
                                     HSpace(Layout.seamHalfGap)
                                     SeamMarker(x: $rightSeamX)
+                                        .onGeometryChange(for: CGRect.self) { proxy in
+                                            proxy.frame(in: .named(LayoutProbeSpace.name))
+                                        } action: { rect in
+                                            LayoutProbe.shared.set(.rightSeam, rect)
+                                        }
+                                        .onDisappear { LayoutProbe.shared.clear(.rightSeam) }
                                     HSpace(Layout.seamHalfGap)
                                 }
 
                                 RightSidebarView(manager: rightSidebar)
                                 .frame(width: rightSidebar.isPipChat ? nil : rightSidebar.width)
+                                .onGeometryChange(for: CGRect.self) { proxy in
+                                    proxy.frame(in: .named(LayoutProbeSpace.name))
+                                } action: { rect in
+                                    LayoutProbe.shared.set(.rightSidebar, rect)
+                                }
+                                .onDisappear { LayoutProbe.shared.clear(.rightSidebar) }
                                 .transition(.move(edge: .trailing))
                             }
 
@@ -762,6 +774,7 @@ struct ContentView: View {
                 .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
             }
         }
+        .coordinateSpace(name: LayoutProbeSpace.name)
         .alert("提醒通知", isPresented: $showAckError) {
             Button("好", role: .cancel) {}
         } message: {
@@ -810,6 +823,12 @@ struct ContentView: View {
                maxWidth: .infinity,
                alignment: .leading)
         .layoutPriority(1)
+        .onGeometryChange(for: CGRect.self) { proxy in
+            proxy.frame(in: .named(LayoutProbeSpace.name))
+        } action: { rect in
+            LayoutProbe.shared.set(.middleCard, rect)
+        }
+        .onDisappear { LayoutProbe.shared.clear(.middleCard) }
     }
 #endif
 

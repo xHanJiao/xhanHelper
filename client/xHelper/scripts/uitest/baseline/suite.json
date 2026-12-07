@@ -49,7 +49,19 @@
   "tests/test_journeys.py::test_journey_02_document_create_and_open",
   "tests/test_journeys.py::test_journey_03_image_gen_card",
   "tests/test_journeys.py::test_journey_04_image_edit_card",
-  "tests/test_manifest.py::test_suite_inventory",
+  "tests/test_layout.py::test_bug_033_window_min_width",
+  "tests/test_layout.py::test_bug_014_pip_floor",
+  "tests/test_layout.py::test_bug_034_topbar_clears_card[822-424]",
+  "tests/test_layout.py::test_bug_034_topbar_clears_card[995-424]",
+  "tests/test_layout.py::test_bug_034_topbar_clears_card[995-600]",
+  "tests/test_layout.py::test_bug_034_topbar_clears_card[1036-600]",
+  "tests/test_layout.py::test_bug_034_topbar_clears_card[1200-424]",
+  "tests/test_layout.py::test_bug_034_topbar_clears_card[1379-424]",
+  "tests/test_layout.py::test_bug_025_tab_switch_keeps_sidebar_width",
+  "tests/test_layout.py::test_bug_032_composer_stack",
+  "tests/test_layout.py::test_bug_085_tray_cells",
+  "tests/test_layout.py::test_bug_resize_seam_drag",
+  "tests/test_layout_manifest.py::test_layout_bug_samples",
   "tests/test_native_ui.py::test_native_00_topbar_identifiers",
   "tests/test_native_ui.py::test_native_01_engine_is_cef_only",
   "tests/test_native_ui.py::test_native_02_close_tab_in_background",
@@ -60,5 +72,6 @@
   "tests/test_surfaces.py::test_surface_books",
   "tests/test_surfaces.py::test_surface_artifacts",
   "tests/test_surfaces.py::test_surface_documents",
-  "tests/test_surfaces.py::test_surface_images"
+  "tests/test_surfaces.py::test_surface_images",
+  "tests/test_manifest.py:16: in <module>"
 ]

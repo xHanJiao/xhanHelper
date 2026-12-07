@@ -1,5 +1,8 @@
 # 左侧栏拖拽/缩窗溢出 —— 容器最大宽与分隔条最大宽不一致
 
+<!-- layout -->
+> 回归样例：已退役（左栏已删除）；通用不变量见 `tests/test_layout.py::test_bug_resize_seam_drag` 与 `test_bug_033_window_min_width`。
+
 ## 问题表现
 
 macOS 客户端窄窗口下，左侧栏分隔条可拖拽到 276px（`Layout.sidebarMaxWidth`），超过 HStack 实际容纳能力，导致中间栏被压缩到 340px 以下，「内容变宽但容器没变宽」。同时也可能通过缩窗触发 HStack 瞬时压缩侧栏，视觉上闪烁/空白条。

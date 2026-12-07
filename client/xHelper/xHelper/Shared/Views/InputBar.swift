@@ -25,6 +25,8 @@ struct InputBar<StatusRow: View, StatusRowExtras: View, TrailingActions: View, B
     var onFocusChange: ((Bool) -> Void)? = nil
     /// ⌃C（输入框聚焦时）：清空草稿（文字由 text 绑定自理，图片由外部一并清）。
     var onClearAll: (() -> Void)? = nil
+    /// 裸 ↑/↓：发送历史召回。返回 true 表示已接管，编辑器不再移动光标。
+    var onHistoryNavigate: ((_ up: Bool, _ atDocumentStart: Bool) -> Bool)? = nil
     let onSend: () -> Void
     let onStop: () -> Void
     /// Tab（仅输入框聚焦时）：循环计划模式（关/计划）。
@@ -94,6 +96,7 @@ struct InputBar<StatusRow: View, StatusRowExtras: View, TrailingActions: View, B
         hasAttachments: Bool = false,
         onFocusChange: ((Bool) -> Void)? = nil,
         onClearAll: (() -> Void)? = nil,
+        onHistoryNavigate: ((_ up: Bool, _ atDocumentStart: Bool) -> Bool)? = nil,
         onSend: @escaping () -> Void,
         onStop: @escaping () -> Void,
         onToggleMode: @escaping () -> Void = {},
@@ -114,6 +117,7 @@ struct InputBar<StatusRow: View, StatusRowExtras: View, TrailingActions: View, B
         self.hasAttachments = hasAttachments
         self.onFocusChange = onFocusChange
         self.onClearAll = onClearAll
+        self.onHistoryNavigate = onHistoryNavigate
         self.onSend = onSend
         self.onStop = onStop
         self.onToggleMode = onToggleMode
@@ -153,6 +157,13 @@ struct InputBar<StatusRow: View, StatusRowExtras: View, TrailingActions: View, B
 
 #if os(macOS)
     @State private var barWidth: CGFloat = 720
+    /// 历史回填后等 text 真正写进 NSTextView，再把光标落到末尾。
+    @State private var pendingHistoryCaret = false
+
+    /// 输入法组词中：方向键在候选里移动、Return 是确认拼音，都该放行。
+    private var isIMEComposing: Bool {
+        (NSApp.keyWindow?.firstResponder?.value(forKey: "hasMarkedText") as? Bool) == true
+    }
 
     private var macOSBody: some View {
         VStack(alignment: .trailing, spacing: 0) {
@@ -257,7 +268,11 @@ struct InputBar<StatusRow: View, StatusRowExtras: View, TrailingActions: View, B
                 guard voiceStrip == nil else { return }
                 isFocused = true
             }
-            .onChange(of: text) {
+            .onChange(of: text) { _, newText in
+                if pendingHistoryCaret {
+                    pendingHistoryCaret = false
+                    moveChatEditorCaretToEnd(matching: newText)
+                }
                 idleTask?.cancel()
                 if !isEditing {
                     isEditing = true
@@ -280,13 +295,29 @@ struct InputBar<StatusRow: View, StatusRowExtras: View, TrailingActions: View, B
                 // 输入框被移除（切页/收起）时焦点态不会自己变，留着会误判 ⌘V 该接管
                 onFocusChange?(false)
             }
+            // ↑/↓：发送历史召回。↑ 只在空草稿或光标在全文开头时接管；↓ 只在浏览历史时。
+            // 带修饰键的箭头（选区/按词跳）与输入法组词一律放行给编辑器。
+            .onKeyPress(.upArrow, phases: .down) { keyPress in
+                guard chatHistoryModifiersAllowed(keyPress.modifiers), !isIMEComposing else { return .ignored }
+                let before = text
+                guard onHistoryNavigate?(true, chatEditorIsAtDocumentStart()) == true else { return .ignored }
+                if text != before { pendingHistoryCaret = true }
+                return .handled
+            }
+            .onKeyPress(.downArrow, phases: .down) { keyPress in
+                guard chatHistoryModifiersAllowed(keyPress.modifiers), !isIMEComposing else { return .ignored }
+                let before = text
+                guard onHistoryNavigate?(false, false) == true else { return .ignored }
+                if text != before { pendingHistoryCaret = true }
+                return .handled
+            }
             // Return：单独按发送；Shift+Return / Option+Return 换行（放行给 TextEditor）。
             // 流式中也放行：由上层决定直接发还是排队（见 ChatViewModel.sendDraft）。
             .onKeyPress(.return, phases: .down) { keyPress in
                 let modifiers = keyPress.modifiers
                 guard !modifiers.contains(.shift), !modifiers.contains(.option) else { return .ignored }
                 // IME 组合态下交给输入法确认。
-                if (NSApp.keyWindow?.firstResponder?.value(forKey: "hasMarkedText") as? Bool) == true {
+                if isIMEComposing {
                     return .ignored
                 }
                 if text.trimmingCharacters(in: .whitespaces).isEmpty {
@@ -374,6 +405,35 @@ struct InputBar<StatusRow: View, StatusRowExtras: View, TrailingActions: View, B
 }
 
 #if os(macOS)
+/// 方向键历史只认裸箭头：⌘/⌥/⇧/⌃ 分别给快捷键、按词/选区，不能吞。
+func chatHistoryModifiersAllowed(_ modifiers: EventModifiers) -> Bool {
+    modifiers.intersection([.command, .option, .shift, .control]).isEmpty
+}
+
+/// 聊天输入框的光标是否在全文最开头（无选区）。调用点保证 TextEditor 正持有焦点。
+func chatEditorIsAtDocumentStart() -> Bool {
+    guard let textView = NSApp.keyWindow?.firstResponder as? NSTextView else { return false }
+    let range = textView.selectedRange()
+    return range.length == 0 && range.location == 0
+}
+
+/// 文本真正写进 NSTextView 后再把光标放到末尾，否则继续打字会插到开头。
+/// 没写进去就隔 10ms 重试（最多 5 次）；期间用户开始改字（string 对不上）就停手。
+func moveChatEditorCaretToEnd(matching expected: String) {
+    func attempt(_ remaining: Int) {
+        guard let textView = NSApp.keyWindow?.firstResponder as? NSTextView,
+              textView.string == expected else {
+            guard remaining > 0 else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) { attempt(remaining - 1) }
+            return
+        }
+        let end = (expected as NSString).length
+        textView.setSelectedRange(NSRange(location: end, length: 0))
+        textView.scrollRangeToVisible(NSRange(location: end, length: 0))
+    }
+    DispatchQueue.main.async { attempt(5) }
+}
+
 /// 调整 TextEditor 内部的 AppKit 视图：把 NSTextView 的 `lineFragmentPadding` /
 /// `textContainerInset` 归零，使真实文本可用宽 == `measuredHeight` 假设的宽（两者都用零内边距）。
 /// 否则 AppKit 默认 lineFragmentPadding=5 会让真实折行比测量早 10pt，

@@ -368,7 +368,8 @@ App 只需要遵守很小的 adapter 契约，不需要实现点击/截图/AX �
   `build_instance.sh` 按 slug 收旧实例（工程改过会换 DerivedData，按 app 路径会漏杀），
   桥清单只删自己 pid 的那份（双开时旧实例退出不再删新实例的清单）。014 用例不再要求
   一定缩到 430：顶栏安全网会把宽窗底线顶高，只验证落位后右栏不出窗。
-  `baseline/suite.json` 76 条；README / coverage 同步。
+  同轮并入输入框发送历史回归 `native_07`（真键盘 ↑/↓，侵入档，仅 `--regress`）——
+  `baseline/suite.json` 77 条；README / coverage 同步。
   影响文件：`cef_fullscreen.cjs`、`tests/test_native_ui.py`、`tests/test_browser_bridge.py`、
   `tests/conftest.py`、`tests/test_layout.py`、`native.py`、`build_instance.sh`、
   `XHTestBridge.swift`、`baseline/suite.json`、`baseline/coverage.md`、`README.md`、本文件。

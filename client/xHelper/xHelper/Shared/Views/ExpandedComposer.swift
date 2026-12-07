@@ -16,11 +16,15 @@ struct ExpandedComposer: View {
     let onClearAll: () -> Void
     /// Tab：循环计划模式（与普通输入栏一致；流式中不响应）。
     let onToggleMode: () -> Void
+    /// 裸 ↑/↓：发送历史召回（与普通输入栏一致）。
+    let onHistoryNavigate: (_ up: Bool, _ atDocumentStart: Bool) -> Bool
     /// 焦点变化要往上报：⌘V 贴图靠它认「哪个 ChatView 在输入」。
     let onFocusChange: (Bool) -> Void
 
     @EnvironmentObject private var fontSizeManager: FontSizeManager
     @FocusState private var isFocused: Bool
+    /// 历史回填后等 text 真正写进 NSTextView，再把光标落到末尾。
+    @State private var pendingHistoryCaret = false
 
     /// 输入法组词中：Enter 是确认拼音、Esc 是取消拼音，都该放行给输入法。
     private var isIMEComposing: Bool {
@@ -53,6 +57,27 @@ struct ExpandedComposer: View {
                 .scrollContentBackground(.hidden)
                 .padding(.horizontal, 12)
                 .padding(.top, 4)
+                // ↑/↓：发送历史召回（与普通输入栏一致）。
+                .onKeyPress(.upArrow, phases: .down) { keyPress in
+                    guard chatHistoryModifiersAllowed(keyPress.modifiers), !isIMEComposing else { return .ignored }
+                    let before = text
+                    guard onHistoryNavigate(true, chatEditorIsAtDocumentStart()) else { return .ignored }
+                    if text != before { pendingHistoryCaret = true }
+                    return .handled
+                }
+                .onKeyPress(.downArrow, phases: .down) { keyPress in
+                    guard chatHistoryModifiersAllowed(keyPress.modifiers), !isIMEComposing else { return .ignored }
+                    let before = text
+                    guard onHistoryNavigate(false, false) else { return .ignored }
+                    if text != before { pendingHistoryCaret = true }
+                    return .handled
+                }
+                .onChange(of: text) { _, newText in
+                    if pendingHistoryCaret {
+                        pendingHistoryCaret = false
+                        moveChatEditorCaretToEnd(matching: newText)
+                    }
+                }
                 // Return：单独按发送；Shift / Option+Return 换行（放行给 TextEditor）。
                 .onKeyPress(.return, phases: .down) { keyPress in
                     let modifiers = keyPress.modifiers

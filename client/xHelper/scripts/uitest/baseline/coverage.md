@@ -5,7 +5,7 @@
 
 | 产品面 | 用例 | 断言 |
 |---|---|---|
-| 浏览器机制 / 引擎 / tab / 焦点 | `test_browser_bridge.py`（12）、`test_native_ui.py`（7，含 1 条 regress 页面全屏） | 桥协议、CEF/WK、关闭/切换、菜单/确认框/文件面板、全屏进/退 |
+| 浏览器机制 / 引擎 / tab / 焦点 | `test_browser_bridge.py`（12）、`test_native_ui.py`（8，含 1 条 regress 页面全屏） | 桥协议、CEF/WK、关闭/切换、菜单/确认框/文件面板、全屏进/退、发送历史召回 |
 | 顶栏 5 入口 / 设置 / 会话切换 / 浏览器历史 | `test_deep_probe.py`（4） | tab 开合、设置窗、Cmd+Shift+↑/↓、后退/前进/刷新 |
 | 主窗 AX 契约 | `test_contracts.py::test_ax_inventory` | `baseline/ax.json` 里的 identifier 一个都不少 |
 | 后端热点接口字段 / 鉴权 | `test_contracts.py`（参数化） | 列表 key 仍在；无 token 401；未知路由 404 |
@@ -18,7 +18,7 @@
 | 布局 bug 样例清单 | `test_layout_manifest.py`（`--regress`） | `baseline/layout-bugs.json` 的 automated 样例都被收集；带 `<!-- layout -->` 的 bug 文档必须登记 |
 | 用例清单完整性 | `test_manifest.py`（`--regress`） | 收集到的 nodeid 集合与 `baseline/suite.json` 一致 |
 
-会碰物理鼠标/键盘/前台的 9 条标了 `intrusive`（native_02–06、deep_02–04、拖拽）：
+会碰物理鼠标/键盘/前台的 10 条标了 `intrusive`（native_02–07、deep_02–04、拖拽）：
 默认门不选；`--ship`/`--regress` 在电脑空闲时才跑，用户操作中会 skip（见 README）。
 
 子任务旅程用纯服务端的 `user_context`；`file_explore` / `web_explore` 需要客户端工具回传

@@ -631,6 +631,7 @@ struct ChatView: View {
                 onClose: closeExpandedComposer,
                 onClearAll: clearDraft,
                 onToggleMode: cycleMode,
+                onHistoryNavigate: navigatePromptHistory,
                 onFocusChange: setComposerFocused
             )
             .transition(.opacity)
@@ -648,8 +649,14 @@ struct ChatView: View {
     private func clearDraft() {
         viewModel.draftText = ""
         viewModel.clearDraftAttachments()
+        viewModel.resetPromptHistoryNavigation()
         // 语音标记跟着那句识别文本走：清空输入后手打的第一条不能还按语音轮处理
         viewModel.pendingVoiceReply = false
+    }
+
+    /// ↑/↓ 发送历史：普通输入栏与全屏输入共用同一份浏览状态（都在 viewModel 里）。
+    private func navigatePromptHistory(up: Bool, atDocumentStart: Bool) -> Bool {
+        viewModel.navigatePromptHistory(up: up, atDocumentStart: atDocumentStart)
     }
 
     /// 循环计划模式（普通输入栏 Tab 与全屏输入共用）。
@@ -691,6 +698,7 @@ struct ChatView: View {
             hasAttachments: !viewModel.draftAttachments.isEmpty,
             onFocusChange: setInputBarFocused,
             onClearAll: clearDraft,
+            onHistoryNavigate: navigatePromptHistory,
             onSend: sendDraft,
             onStop: {
                 voice.stopSpeaking()

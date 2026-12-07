@@ -111,6 +111,7 @@ def test_deep_01_sidebar_tabs_and_close_all(native, bridge):
     _set_sidebar(native, bridge, False)
 
 
+@pytest.mark.intrusive
 def test_deep_02_settings_window(native, bridge):
     """设置窗能打开、加载内容、关闭；全程不抢前台。"""
     before = native.ensure_user_front()
@@ -155,6 +156,7 @@ def test_deep_02_settings_window(native, bridge):
     assert native.state()["frontmost"] == front_before, "关闭设置抢了前台"
 
 
+@pytest.mark.intrusive
 def test_deep_03_conversation_switch(native, bridge):
     """新会话 → 两轮真实对话 → 切回旧会话 → 消息不串台。"""
     if not REMOTE or not AUTH_FILE:
@@ -193,6 +195,7 @@ def test_deep_03_conversation_switch(native, bridge):
     native.wait_text(marker_b, timeout=30)
 
 
+@pytest.mark.intrusive
 def test_deep_04_browser_history_and_reload(native, bridge, web):
     """地址栏导航 → 后退/前进 → 刷新；URL 与页面状态一起变。"""
     native.resize(1379, 870)

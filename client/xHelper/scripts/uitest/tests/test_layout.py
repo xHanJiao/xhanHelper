@@ -315,6 +315,7 @@ def test_bug_085_tray_cells(bridge):
             print(f"warning: 清理草稿托盘失败：{exc}")
 
 
+@pytest.mark.intrusive
 @pytest.mark.regress
 def test_bug_resize_seam_drag(native, bridge):
     """右栏分隔线：拖 120pt，卡片宽反向变化 ≈120，且两张卡片不重叠。"""

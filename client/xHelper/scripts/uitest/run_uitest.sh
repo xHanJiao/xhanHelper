@@ -11,6 +11,9 @@
 #   --keep        保留实例与自起后端（等价 XHAN_KEEP_INSTANCE=1）
 #   --            后面的参数原样传给 pytest（如 -k native_05；配 --ship/--regress 时不是完整门）
 #
+# 侵入用例（intrusive：物理拖拽/菜单/文件面板/键盘）默认不跑；--ship/--regress 才带上，
+# 且开跑前检查 HID 空闲（用户操作中会跳过）。安全档不碰鼠标/前台，可边用电脑边跑。
+#
 # 环境变量：XHAN_UITEST_DEV_SERVER 显式指定外部服务器（默认校验归属）。
 #
 # 依赖：python3 + pytest、node + 全局 playwright、agent-desktop、peekaboo。
@@ -26,6 +29,7 @@ usage() {
   --allow-foreign-server  允许连不属于当前 worktree 的服务器（只改客户端时用）
   --keep        保留实例与自起后端（等价 XHAN_KEEP_INSTANCE=1）
   --            后面的参数原样传给 pytest（如 -k native_05；配 --ship/--regress 时不是完整门）
+默认只跑安全档（不碰鼠标/前台）；--ship/--regress 才带侵入用例，且需要电脑空闲。
 EOF
 }
 
@@ -460,13 +464,18 @@ fi
 if [ "$REGRESS" = "1" ]; then
   export XHAN_UITEST_FULL=1
 fi
+if [ "$SHIP" = "1" ]; then
+  echo "==> [ui] 侵入用例开跑前会等电脑空闲 ${XHAN_UITEST_IDLE_MIN:-5}s；用户操作中会跳过（XHAN_UITEST_IDLE_GUARD=0 关闭）"
+fi
 set +e
 if [ ${#PYTEST_ARGS[@]} -gt 0 ]; then
   (cd "$SCRIPT_DIR" && python3 -m pytest tests -q "${PYTEST_ARGS[@]}" --junitxml="$OUT/pytest.xml") 2>&1 | tee "$OUT/pytest.log"
 elif [ "$REGRESS" = "1" ]; then
   (cd "$SCRIPT_DIR" && python3 -m pytest tests -q --junitxml="$OUT/pytest.xml") 2>&1 | tee "$OUT/pytest.log"
-else
+elif [ "$SHIP" = "1" ]; then
   (cd "$SCRIPT_DIR" && python3 -m pytest tests -q -m "not regress" --junitxml="$OUT/pytest.xml") 2>&1 | tee "$OUT/pytest.log"
+else
+  (cd "$SCRIPT_DIR" && python3 -m pytest tests -q -m "not regress and not intrusive" --junitxml="$OUT/pytest.xml") 2>&1 | tee "$OUT/pytest.log"
 fi
 PYTEST_RC=${PIPESTATUS[0]}
 (cd "$SCRIPT_DIR" && node cef_check.cjs "$SLUG") > "$OUT/cef.log" 2>&1

@@ -80,6 +80,7 @@ def test_native_01_engine_is_cef_only(native, bridge, web):
         native.find_native("browser.engineSwitch")
 
 
+@pytest.mark.intrusive
 def test_native_02_close_tab_in_background(native, bridge, web):
     native.resize(1379, 870)
     tab = _open_tab(bridge, web, "02")
@@ -95,6 +96,7 @@ def test_native_02_close_tab_in_background(native, bridge, web):
     _assert_unchanged(before, native.state())
 
 
+@pytest.mark.intrusive
 def test_native_03_overflow_menu(native, bridge, web):
     native.resize(900, 800)
     _open_tab(bridge, web, "03")
@@ -115,6 +117,7 @@ def test_native_03_overflow_menu(native, bridge, web):
     _assert_unchanged(before, native.state())
 
 
+@pytest.mark.intrusive
 def test_native_04_clear_data_alert(native, bridge, web):
     native.resize(900, 800)
     _open_tab(bridge, web, "04")
@@ -143,6 +146,7 @@ def test_native_04_clear_data_alert(native, bridge, web):
     _assert_front_restored(before, native.state())
 
 
+@pytest.mark.intrusive
 def test_native_05_open_file_panel(native, bridge, web):
     native.resize(900, 800)
     _open_tab(bridge, web, "05")

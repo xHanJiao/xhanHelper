@@ -14,9 +14,12 @@
 | 生图（聊天卡片） | `test_journeys.py::test_journey_03_image_gen_card`（`--ship`） | 假方舟出图；卡片 identifier/标题、消息 `image_cards`、私有原图 200/401 |
 | 图生图（聊天卡片） | `test_journeys.py::test_journey_04_image_edit_card`（`--ship`） | 生成→`edit_image` 两张卡、`tool_calls_json` 带参考图 id、假方舟日志第二次请求带 `image` |
 | 8 类工具链路 | `test_agent_journeys.py`（8，`--regress`） | `tool_calls_json` 含目标工具 + 对应 DB 行/效果 |
-| 布局几何（窗口底线 / 顶栏 / 右栏 / 分隔线） | `test_layout.py`（12，含 1 条 `regress` 拖拽） | 卡片/右栏/右簇 rect 关系；033/014/034/025/032/085；拖拽 Δcard ≈ −Δsidebar |
+| 布局几何（窗口底线 / 顶栏 / 右栏 / 分隔线） | `test_layout.py`（12，含 1 条 `regress`+`intrusive` 拖拽） | 卡片/右栏/右簇 rect 关系；033/014/034/025/032/085；拖拽 Δcard ≈ −Δsidebar |
 | 布局 bug 样例清单 | `test_layout_manifest.py`（`--regress`） | `baseline/layout-bugs.json` 的 automated 样例都被收集；带 `<!-- layout -->` 的 bug 文档必须登记 |
 | 用例清单完整性 | `test_manifest.py`（`--regress`） | 收集到的 nodeid 集合与 `baseline/suite.json` 一致 |
+
+会碰物理鼠标/键盘/前台的 8 条标了 `intrusive`（native_02–05、deep_02–04、拖拽）：
+默认门不选；`--ship`/`--regress` 在电脑空闲时才跑，用户操作中会 skip（见 README）。
 
 子任务旅程用纯服务端的 `user_context`；`file_explore` / `web_explore` 需要客户端工具回传
 （API 层请求没有 `client_tools`），仍走手工联调。
@@ -32,8 +35,8 @@
 - rect 来自 `bridge.state()["layout"]`（`LayoutProbe` 在根坐标空间量，见
   `Shared/Services/LayoutProbe.swift`）。中栏卡片是 `.background` 画的，硬塞 AX 元素会改
   VoiceOver 结构，所以这里走探针；分隔线手柄另有 `layout.seam.right` 供 AX 调试。
-- 拖拽用 `native.drag_xy` 物理拖拽，会移动真实鼠标，标 `@pytest.mark.regress`；默认门只跑
-  `set_sidebar_width` / `set_pip` 的状态注入。
+- 拖拽用 `native.drag_xy` 物理拖拽，会移动真实鼠标，标 `@pytest.mark.intrusive` +
+  `@pytest.mark.regress`；默认门只跑 `set_sidebar_width` / `set_pip` 的状态注入。
 - `baseline/layout-bugs.json` 是布局 bug 的样例账本，`test_layout_manifest.py` 在 `--regress`
   对账；新增布局 bug 时给文档打 `<!-- layout -->`，登记后补 `回归样例：` 行。
 

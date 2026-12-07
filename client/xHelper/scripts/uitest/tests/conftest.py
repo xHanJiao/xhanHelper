@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from api_client import APIClient  # noqa: E402
 from bridge_client import Bridge  # noqa: E402
 from native import NativeDriver, tools_available  # noqa: E402
+from user_idle import hid_idle_seconds, wait_until_idle  # noqa: E402
 
 SLUG = os.environ.get("XHAN_UITEST_SLUG", "uitest-probe")
 OUT = os.environ.get("XHAN_UITEST_OUT", "")
@@ -21,6 +22,12 @@ SERVER = os.environ.get("XHAN_UITEST_DEV_SERVER", "http://localhost:8080")
 AUTH_FILE = os.environ.get("XHAN_UITEST_AUTH_FILE", "")
 ROOT = Path(__file__).resolve().parents[5]
 INSTANCE = ROOT / ".opencode/uitest/instances" / f"{SLUG}.json"
+
+# 侵入用例（物理鼠标/键盘/前台）开跑前要求用户空闲；跳过后本轮剩下的直接跳过。
+IDLE_GUARD = os.environ.get("XHAN_UITEST_IDLE_GUARD", "1") != "0"
+IDLE_MIN = float(os.environ.get("XHAN_UITEST_IDLE_MIN", "5"))
+IDLE_WAIT = float(os.environ.get("XHAN_UITEST_IDLE_WAIT", "60"))
+_intrusive_allowed = None
 
 MINIMAL_PDF = b"""%PDF-1.4
 1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj
@@ -73,6 +80,35 @@ def pytest_runtest_makereport(item, call):
         capture(SLUG, item.nodeid, OUT)
     except Exception as exc:  # noqa: BLE001 — 现场落盘绝不能掩盖原失败
         print(f"warning: 失败现场落盘失败（{item.nodeid}）：{exc}", file=sys.stderr)
+
+
+@pytest.fixture(autouse=True)
+def intrusive_idle_guard(request):
+    """侵入用例开跑前确认用户没在操作电脑；有人在用就跳过本轮剩余侵入用例。"""
+    global _intrusive_allowed
+    if request.node.get_closest_marker("intrusive") is None:
+        return
+    if not IDLE_GUARD:
+        return
+    if _intrusive_allowed is False:
+        pytest.skip("用户正在使用电脑：本轮侵入用例已跳过")
+    idle = hid_idle_seconds()
+    if idle is None:
+        print("warning: 读不到 HIDIdleTime，跳过空闲守卫", file=sys.stderr)
+        _intrusive_allowed = True
+        return
+    wait = IDLE_WAIT if _intrusive_allowed is None else min(IDLE_WAIT, 10)
+    if idle < IDLE_MIN:
+        print(
+            f"==> 侵入用例需要电脑空闲 {IDLE_MIN:.0f}s（当前 {idle:.1f}s），"
+            f"最多等 {wait:.0f}s；请暂时别动鼠标键盘",
+            file=sys.stderr,
+        )
+        idle = wait_until_idle(IDLE_MIN, wait)
+        if idle is None:
+            _intrusive_allowed = False
+            pytest.skip(f"用户正在使用电脑（{wait:.0f}s 内没有 {IDLE_MIN:.0f}s 空闲）")
+    _intrusive_allowed = True
 
 
 class _Handler(http.server.SimpleHTTPRequestHandler):

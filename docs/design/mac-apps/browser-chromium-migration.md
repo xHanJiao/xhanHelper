@@ -397,7 +397,7 @@ H.264 缺失**不一定报 `MEDIA_ERR_SRC_NOT_SUPPORTED`**：大量播放器先 
 | 截图 / PDF | 按 engine 分支：CEF 走 CDP，WK 走 `takeSnapshot` / `createPDF` |
 | 查找 | CEF `CefFindHandler` / WK `find(_:)` |
 | 缩放 | CEF `SetZoomLevel` / WK `pageZoom`；**按域名共用一份** |
-| 全屏 | 兼容 tab 用 WK 原生（观感和现在一致）；CEF 侧要自己实现，观感会有差异 |
+| 全屏 | 兼容 tab 用 WK 原生（观感和现在一致）；CEF 侧 2026-12-07 已实现（主窗口原生全屏 Space，见 `docs/bugs/087`） |
 
 **崩溃 / 降级**
 
@@ -421,7 +421,7 @@ struct EnginePreference {                                 // 按 eTLD+1 记忆
 #### 9.2.7 待实测（会影响 case）
 
 - **CEF 能否显示 PDF**（PDFium 是否随官方二进制分发未确认）→ 不能则 PDF / 本地文件固定 compat（判定函数第 1 条已预留）。
-- **CEF 全屏观感**（`CefWindowHandler` 自己实现）与 WK 原生是否差太多。
+- **CEF 全屏观感**（Alloy 宿主自己实现）与 WK 原生是否差太多 → **2026-12-07 已解决**：接 `OnFullscreenModeChange` + `CefKeyboardHandler`，走主窗口原生全屏 Space；观感与 Chrome 一致，WK 兼容页仍走 WebKit 原生。详见 `docs/bugs/087`。
 
 #### 9.2.8 已拍板补充（2026-11-12，进开发前）
 
@@ -666,7 +666,7 @@ main                       ← 继续每天发版（WK，现状不变）
 - 百度搜索 / 百科：各 10 次，验证码 ≤1 次。
 - 百度地图（高频工具，单列）：路线搜索 10 次成功 ≥9；拖动/缩放 30 秒不卡死、瓦片正常加载；全景/3D 能开；0 次验证码。
 - `docs/design/mac-apps/browser-agent-workspace.md` 的手递手用例全通过。
-- 视频：B站 / 抖音 / 小红书在 **CEF codec 构建**里能正常播放（拖动进度、全屏、弹幕）；2026-11-27 视频验收后视频站默认落 CEF，WK 兼容 tab 保留手动兜底（见后续变更）。
+- 视频：B站 / 抖音 / 小红书在 **CEF codec 构建**里能正常播放（拖动进度、弹幕）；2026-11-27 视频验收后视频站默认落 CEF，WK 兼容 tab 保留手动兜底（见后续变更）。~~全屏~~ 当时未验，HTML5 全屏 2026-12-07 才实现（见后续变更 / `docs/bugs/087`）。
 - 兼容 tab 的 agent 能力符合 D18（修订后）：读写工具都可用，`list_tabs` 标注 `engine`。
 - 任意 CEF tab 内 `<video>` 播放失败时能出现「兼容模式」提示条，点一下同 URL 在 WK 里重开。
 - **跨引擎导航**（9.2.5 各表逐条走一遍）：
@@ -819,3 +819,4 @@ main                       ← 继续每天发版（WK，现状不变）
 | 2026-11-13 | CEF 标签补齐：滚动位置保存/恢复、后台媒体保活探测（JS `pause()`）、`download` 从 `CefCookieManager` 取 Cookie | `Shared/Tools/BrowserToolProvider.swift`、`Shared/Services/BrowserPage.swift`、`xHelperMac/CEF/CefBridge.{h,mm}` |
 | 2026-11-13 | 评审补丁（`docs/code-review/browser-chromium-migration/2026-11-13-b7plus.md`）：`download` 加 `tabId` 并自行解析来源页；滚动保存/恢复的竞态与错误分支收紧；媒体探测连续失败 3 次兜底；CEF 取 cookie 的"空结果/超时"留痕；`press` 补权限闸门；`BrowserCookieMatching` 加 path 匹配并进单测；设置页补「清除站点内核偏好」 | 同上 + `Shared/Services/BrowserEngineRouter.swift`、`xHelperMac/App.swift`、`Tests/BrowserEngineCoreTests/BrowserCookieMatchingTests.swift` |
 | 2026-12-06 | **CEF only / 删手动换内核**（用户拍板）：默认内核恒 CEF；设置页「新标签页内核 / 清除站点偏好」删除；地址栏 `browser.engineSwitch` 删除；`BrowserEngineRouter.migrateToCEFOnlyIfNeeded()` 一次性清旧默认 key / 站点偏好 / 换引擎提示计数。WK 只保留自动兜底（非 http(s)/PDF/CEF 起不来）；测试桥 `set_engine` / `reset_engine_preferences` 保留。设置页收敛见 `../settings-cloud-only/design.md` | `Shared/Services/BrowserEngineRouter.swift`、`Shared/Views/BrowserTabView.swift`、`Shared/Views/ContentView.swift`、`xHelperMac/App.swift`、`scripts/uitest/tests/test_native_ui.py`、`scripts/uitest/baseline/{ax,suite}.json` |
+| 2026-12-07 | **HTML5 全屏补齐**（用户拍板 B：原生全屏 Space）：Alloy 宿主接 `OnFullscreenModeChange`，把 CEF 视图临时搬到主窗口 `contentView` 覆盖层，必要时 `toggleFullScreen`；Esc 走 `CefKeyboardHandler::OnPreKeyEvent`，`⌘⌃F`/菜单退 Space 通过 `NSWindowDidExitFullScreenNotification` 同步退出 HTML 全屏；关 tab / 崩溃 / 加载失败先拆 overlay。CEF 的 `BrowserWebView` 改用普通 NSView 容器隔离 SwiftUI AutoLayout。WK 兼容页不动 | `xHelperMac/CEF/CefBridge.{h,mm}`、`Shared/Services/BrowserPage.swift`、`Shared/Views/BrowserTabView.swift`、`docs/bugs/087`、`browser-host-parity/design.md` |

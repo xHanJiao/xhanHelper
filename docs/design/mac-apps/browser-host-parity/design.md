@@ -134,7 +134,7 @@ Swift 侧 `clearBrowsingData()` 改成同时清 WK 与 CEF，两边都完成后 
 | 3 | 通知 / 定位 / 剪贴板 / pointer lock / 设备类 | 第一刀只拒绝 | 后续按类型逐个接；设备 chooser 基本不做 |
 | 4 | HTTP 认证 / 自签证书 | 待做 | `GetAuthCredentials` + `OnCertificateError` |
 | 5 | 清除浏览数据 | 第一刀 | localStorage / IndexedDB 待 CDP 或停 CEF 删 profile |
-| 6 | HTML5 全屏 | 待做 | `OnFullscreenModeChange` + Esc 退出 |
+| 6 | HTML5 全屏 | 已做（2026-12-07） | `OnFullscreenModeChange` + `CefKeyboardHandler` Esc + 主窗口原生全屏 Space；见 `docs/bugs/087` |
 | 7 | 打印 / 导出 PDF | 待做 | `PrintToPDF` 优先 |
 | 8 | 外部协议 mailto / zoommtg / slack | 待做 | `OnBeforeBrowse` + `NSWorkspace.open` |
 | 9 | 文件上传 / 拖拽 | 待做 | 先验 `<input type=file>` 默认弹框，再补 `CefDialogHandler` / 拖拽 |
@@ -147,4 +147,9 @@ Swift 侧 `clearBrowsingData()` 改成同时清 WK 与 CEF，两边都完成后 
 
 ## 八、后续变更
 
+- 2026-12-07：完成路线图第 6 项 HTML5 全屏。Alloy 下由宿主接 `OnFullscreenModeChange`：把 CEF 视图临时搬到主窗口 `contentView` 覆盖层，必要时 `toggleFullScreen` 进原生全屏 Space；Esc / `⌘⌃F` / 页面退出三条路径同步，关 tab / 崩溃 / 加载失败先拆全屏。CEF 视图在 SwiftUI 里改用普通 NSView 容器隔离 AutoLayout（SwiftUI 直接返回被搬的视图会被祖先约束压成 0 尺寸）。WK 兼容页仍走 WebKit 原生全屏。真机验收清单见 `docs/bugs/087`，验收结果待补。
 - 2026-12-02：完成真机验收（16/17，仅缓存重请求未验）；记录 overflow 入口与 WebKit 预拦行为（见第六节结果）。无代码变更。
+
+## AGENTS.md 影响
+
+- 「macOS 浏览器（CEF）」：HTML5 全屏从待做变为已实现（主窗口原生全屏 Space；Esc / ⌘⌃F / 页面退出三条路径同步；CEF 视图在 SwiftUI 里改用容器隔离）。release 收口时在行为描述里补一句。

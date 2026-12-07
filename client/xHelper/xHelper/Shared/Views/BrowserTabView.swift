@@ -30,6 +30,8 @@ struct BrowserTabView: View {
     @State private var showSuggestions = false
     @State private var suppressSuggestions = false
     @State private var didNavigateSelection = false
+    /// CEF 页面 HTML5 全屏期间视图被搬到主窗口覆盖层：容器不能把它抢回侧栏。
+    @State private var pageIsFullscreen = false
     @FocusState private var urlFocused: Bool
     @FocusState private var findFocused: Bool
     @ObservedObject private var findCoordinator = BrowserFindCoordinator.shared
@@ -84,7 +86,7 @@ struct BrowserTabView: View {
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                BrowserWebView(page: page)
+                BrowserWebView(page: page, isPageFullscreen: pageIsFullscreen)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .clipped()
             }
@@ -639,6 +641,9 @@ struct BrowserTabView: View {
         canGoForward = page.canGoForward
         // CEF 没有 estimatedProgress，进度条自然不显示（条件要求 progress > 0）
         progress = page.wkWebView?.estimatedProgress ?? 0
+        #if os(macOS)
+        pageIsFullscreen = (page as? CefPage)?.isPageFullscreen ?? false
+        #endif
         updateVideoHint(for: u)
         updateMediaHint(for: u)
     }
@@ -694,20 +699,47 @@ struct BrowserTabView: View {
 #if os(macOS)
 private struct BrowserWebView: NSViewRepresentable {
     let page: BrowserPage
+    /// 只用来触发 updateNSView；权威状态仍读 CefPage.isPageFullscreen。
+    let isPageFullscreen: Bool
 
-    func makeNSView(context: Context) -> XHPageView {
-        return page.hostingView
+    func makeNSView(context: Context) -> NSView {
+        // WK 兼容页保持原样。CEF 用普通 NSView 容器隔离 SwiftUI 的 AutoLayout：
+        // HTML5 全屏时 CEF 视图会被搬进 window.contentView，容器只留一个空壳，
+        // 直接返回 CEF 视图会被 SwiftUI 的祖先约束压成 0 尺寸。
+        guard page.engine == .cef else { return page.hostingView }
+        let container = NSView()
+        if isPageFullscreen || (page as? CefPage)?.isPageFullscreen == true {
+            return container
+        }
+        attach(page.hostingView, to: container)
+        return container
     }
 
-    func updateNSView(_ nsView: XHPageView, context: Context) {
-        if nsView !== page.hostingView {
-            pipLog("page hosting view UPDATE (stale!): attached=\(ObjectIdentifier(nsView)) want=\(ObjectIdentifier(page.hostingView))")
+    func updateNSView(_ nsView: NSView, context: Context) {
+        guard page.engine == .cef else {
+            if nsView !== page.hostingView {
+                pipLog("page hosting view UPDATE (stale!): attached=\(ObjectIdentifier(nsView)) want=\(ObjectIdentifier(page.hostingView))")
+            }
+            return
         }
+        // 全屏 overlay 正拿着视图（或正在搬回）：别从 contentView 抢回侧栏。
+        if isPageFullscreen || (page as? CefPage)?.isPageFullscreen == true { return }
+        if page.hostingView.superview !== nsView {
+            attach(page.hostingView, to: nsView)
+        }
+    }
+
+    private func attach(_ view: NSView, to container: NSView) {
+        view.translatesAutoresizingMaskIntoConstraints = true
+        view.autoresizingMask = [.width, .height]
+        view.frame = container.bounds
+        container.addSubview(view)
     }
 }
 #else
 private struct BrowserWebView: UIViewRepresentable {
     let page: BrowserPage
+    let isPageFullscreen: Bool
 
     func makeUIView(context: Context) -> XHPageView {
         return page.hostingView

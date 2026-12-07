@@ -385,9 +385,9 @@ JS 现有的 `create` / `update` / `delete` 消息原样用。`BookReaderControl
 ### 9.1 首页九宫格
 
 - `homePanels = [.bills, .books, .artifacts, .documents, .images]`（去掉 `.reminders`，加 `.books`；浏览器卡仍在最前。
-  2026-12-05 起第 6 位由 `.events` 换成 `.images`，事件改从设置「内容与工具」进入）。
+  2026-12-05 起第 6 位由 `.events` 换成 `.images`，事件改从右栏首页「更多」进入）。
 - 书架卡：主信息「N 本」；次信息「最近在读 · 书名」；左下三行最近三本（书名 + 章号）。
-- `.reminders` 仍可进：问候行整行点击 → 备忘面板（现有行为）；设置里的内容入口也保留。
+- `.reminders` 仍可进：问候行整行点击 → 备忘面板（现有行为）；右栏首页「更多」菜单也保留。
 - 卡片视觉沿用 `HomeEntryCard` + `sidebar_books` 图集资源（新增一个 imageset，风格对齐现有五张）。
 
 ### 9.2 书架页（`BrowsePanel.books`）

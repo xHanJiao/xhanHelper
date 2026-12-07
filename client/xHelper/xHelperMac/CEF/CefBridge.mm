@@ -23,6 +23,7 @@
 #include "include/cef_display_handler.h"
 #include "include/cef_find_handler.h"
 #include "include/cef_jsdialog_handler.h"
+#include "include/cef_keyboard_handler.h"
 #include "include/cef_life_span_handler.h"
 #include "include/cef_permission_handler.h"
 #include "include/cef_request.h"
@@ -119,6 +120,19 @@ static NSString *CefStringToNSString(const CefString &value) {
   return [NSString stringWithUTF8String:value.ToString().c_str()] ?: @"";
 }
 
+/// CEF 的渲染视图挂在 XHCefBrowserView 的子树里；搬 superview 后 SetFocus 不保证
+/// AppKit 的 firstResponder 跟着回来，Esc（CefKeyboardHandler）就收不到。逐层找可接受
+/// first responder 的子视图，找不到就只保留 SetFocus。
+static NSView *XHCefFirstResponderTarget(NSView *root) {
+  for (NSView *subview in root.subviews) {
+    if (subview.hidden) continue;
+    if (subview.acceptsFirstResponder) return subview;
+    NSView *nested = XHCefFirstResponderTarget(subview);
+    if (nested) return nested;
+  }
+  return nil;
+}
+
 // 初始化失败的原因只打一次日志（Swift 侧只看 BOOL，细节在 Console 里）
 static void LogInitFailure(NSInteger code, NSString *message) {
   NSLog(@"[cef] 初始化失败(%ld)：%@", (long)code, message);
@@ -205,7 +219,30 @@ class XHCefApp : public CefApp {
                   canGoForward:(BOOL)canGoForward;
 /// 渲染进程崩溃：收尾 loading 并把错误交给宿主（错误页 + 重试）
 - (void)cefRendererTerminated:(int)status code:(int)code text:(NSString *)text;
+/// 页面 requestFullscreen 进/出（Alloy 不走默认窗口过渡，宿主自己搬视图）。
+- (void)cefFullscreenChanged:(BOOL)fullscreen;
+- (void)enterPageFullscreen;
+- (void)exitPageFullscreenRestoringView:(BOOL)restoreView;
+/// 加载失败 / renderer 崩溃：页面已经不在全屏语义里了，先把全屏覆盖层收掉。
+- (void)cefExitPageFullscreenIfNeeded;
+/// 关 tab / 页面自关：收全屏但不把视图挂回（宿主马上要拆视图）。
+- (void)cefExitPageFullscreenForClose;
+/// NSWindowDidExitFullScreen：用户用 ⌘⌃F/菜单退出 Space 时同步退出 HTML 全屏。
+- (void)cefHandleWindowExitFullScreen;
+/// 窗口进全屏完成后补一次 CEF 焦点（视图搬过 superview，首响应者会掉）。
+- (void)cefHandleWindowEnterFullScreen;
+/// 窗口开始退 Space：页面若在过渡中重新请求全屏，DidExit 后要重新进。
+- (void)cefHandleWindowWillExitFullScreen;
+/// toggle 被系统拒绝 / 通知丢失：超时清掉过渡标记。
+- (void)armEnterWatchdogForWindow:(NSWindow *)window;
+- (void)armExitWatchdogForWindow:(NSWindow *)window;
+/// 把 CEF 的渲染子视图设成窗口 first responder；SetFocus 不保证 AppKit 首响应者。
+- (void)focusBrowserIfPossible;
+- (void)removeFullscreenObservers;
 @end
+
+/// 同一时间只允许一个页面全屏；后到的 requestFullscreen 直接拒绝。
+static __weak XHCefBrowserView *gPageFullscreenView = nil;
 
 namespace {
 
@@ -250,7 +287,8 @@ class XHCefClient : public CefClient,
                     public CefDownloadHandler,
                     public CefContextMenuHandler,
                     public CefRequestHandler,
-                    public CefPermissionHandler {
+                    public CefPermissionHandler,
+                    public CefKeyboardHandler {
  public:
   explicit XHCefClient(XHCefBrowserView *view) : view_(view) {}
 
@@ -263,6 +301,36 @@ class XHCefClient : public CefClient,
   CefRefPtr<CefContextMenuHandler> GetContextMenuHandler() override { return this; }
   CefRefPtr<CefRequestHandler> GetRequestHandler() override { return this; }
   CefRefPtr<CefPermissionHandler> GetPermissionHandler() override { return this; }
+  CefRefPtr<CefKeyboardHandler> GetKeyboardHandler() override { return this; }
+
+  /// Alloy 风格下 HTML5 requestFullscreen 只通知宿主；窗口过渡必须自己做。
+  void OnFullscreenModeChange(CefRefPtr<CefBrowser> browser,
+                              bool fullscreen) override {
+    XHCefBrowserView *view = view_;
+    RunOnMain(^{
+      [view cefFullscreenChanged:fullscreen];
+    });
+  }
+
+  /// 只拦全屏里的 Esc（CEF 文档给 Alloy 的退出入口）；其它键原样放行，
+  /// 不能把网页编辑键/⌘ 快捷键一起吞掉。
+  bool OnPreKeyEvent(CefRefPtr<CefBrowser> browser,
+                     const CefKeyEvent &event,
+                     CefEventHandle os_event,
+                     bool *is_keyboard_shortcut) override {
+    if (event.type == KEYEVENT_RAWKEYDOWN && event.windows_key_code == 27 &&
+        browser && browser->GetHost()->IsFullscreen()) {
+      // 只吃无修饰 Esc；⌘Esc / ⌥Esc / ⌃Esc 留给页面或系统。
+      NSEvent *nsEvent = (__bridge NSEvent *)os_event;
+      if (nsEvent && (nsEvent.modifierFlags &
+                      (NSEventModifierFlagCommand | NSEventModifierFlagOption | NSEventModifierFlagControl))) {
+        return false;
+      }
+      browser->GetHost()->ExitFullscreen(true);
+      return true;
+    }
+    return false;
+  }
 
   // 权限：Alloy 默认媒体 deny、其他提示 IGNORE（promise 一直挂着）。第一刀统一显式拒绝，
   // 让页面立即拿到失败；按站点允许 / 设备选择器留到后续。
@@ -577,6 +645,8 @@ class XHCefClient : public CefClient,
     NSLog(@"[cef] 主框架加载失败：%d %@ (%@)", errorCode, text, url);
     XHCefBrowserView *view = view_;
     RunOnMain(^{
+      // 全屏 overlay 盖着错误页，先收掉；否则错误页在侧栏里、用户只看到一张死视频
+      [view cefExitPageFullscreenIfNeeded];
       // 先交详情再报失败：宿主在 loadDidFinish(NO) 里读 lastLoadErrorText 拼错误文案
       if (view.loadDidFail) view.loadDidFail((NSInteger)errorCode, text, url);
       if (view.loadDidFinish) view.loadDidFinish(NO);
@@ -948,6 +1018,86 @@ static NSWindow *XHCefParkingWindow(void) {
   return window;
 }
 
+/// 页面在进入 Space 的过渡里就关掉了：视图可以死，但窗口的 DidEnter 还得有人接。
+/// 只用 window 起一次性观察者（不抓 XHCefBrowserView），DidEnter 后把 Space 退掉；
+/// DidExit / 关窗 / 超时都自清。主线程使用。
+@class XHCefPendingSpaceExit;
+static NSMutableSet<XHCefPendingSpaceExit *> *gPendingSpaceExits = nil;
+
+@interface XHCefPendingSpaceExit : NSObject
+- (instancetype)initWithWindow:(NSWindow *)window;
+- (void)start;
+@end
+
+@implementation XHCefPendingSpaceExit {
+  NSWindow *_window;
+  NSMutableArray<id> *_tokens;
+}
+
+- (instancetype)initWithWindow:(NSWindow *)window {
+  self = [super init];
+  if (self) {
+    _window = window;
+    _tokens = [NSMutableArray array];
+  }
+  return self;
+}
+
+- (void)start {
+  NSAssert(NSThread.isMainThread, @"等待退 Space 的观察者只能在主线程起");
+  if (!_window) return;
+  if (!gPendingSpaceExits) gPendingSpaceExits = [NSMutableSet set];
+  [gPendingSpaceExits addObject:self];
+
+  NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+  __weak XHCefPendingSpaceExit *weakSelf = self;
+  NSArray<NSNotificationName> *names = @[
+    NSWindowDidEnterFullScreenNotification,
+    NSWindowDidExitFullScreenNotification,
+    NSWindowWillCloseNotification,
+  ];
+  for (NSNotificationName name in names) {
+    id token = [center addObserverForName:name
+                                   object:_window
+                                    queue:[NSOperationQueue mainQueue]
+                               usingBlock:^(NSNotification *note) {
+                                 XHCefPendingSpaceExit *strongSelf = weakSelf;
+                                 if (!strongSelf) return;
+                                 NSWindow *window = strongSelf->_window;
+                                 BOOL entered = [note.name isEqualToString:NSWindowDidEnterFullScreenNotification];
+                                 [strongSelf finish];
+                                 if (entered && window && window.isVisible &&
+                                     (window.styleMask & NSWindowStyleMaskFullScreen)) {
+                                   [window toggleFullScreen:nil];
+                                 }
+                               }];
+    [_tokens addObject:token];
+  }
+  // 通知丢失/进入失败时别把 window 永远按住：3s 后按当前状态收尾。
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)),
+                 dispatch_get_main_queue(), ^{
+                   XHCefPendingSpaceExit *strongSelf = weakSelf;
+                   if (!strongSelf || !strongSelf->_window) return;
+                   NSWindow *window = strongSelf->_window;
+                   BOOL fullscreen = window.isVisible &&
+                       (window.styleMask & NSWindowStyleMaskFullScreen);
+                   [strongSelf finish];
+                   if (fullscreen) [window toggleFullScreen:nil];
+                 });
+}
+
+- (void)finish {
+  NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+  for (id token in _tokens) {
+    [center removeObserver:token];
+  }
+  [_tokens removeAllObjects];
+  [gPendingSpaceExits removeObject:self];
+  _window = nil;
+}
+
+@end
+
 @implementation XHCefBrowserView {
   CefRefPtr<CefBrowser> _browser;
   CefRefPtr<XHCefClient> _client;
@@ -970,6 +1120,28 @@ static NSWindow *XHCefParkingWindow(void) {
   NSMutableDictionary<NSNumber *, id> *_evalCompletions;
   /// 弹窗宿主：CEF 建 popup browser 时给的父视图（停在隐藏窗口，created 后把渲染视图搬进自己）
   NSView *_popupHostView;
+  /// 页面 HTML5 全屏：CEF 的 requestFullscreen 在 Alloy 下只回调，窗口过渡由宿主搬视图完成。
+  BOOL _isPageFullscreen;
+  NSView *_fullscreenReturnSuperview;
+  NSWindow *_fullscreenReturnWindow;
+  id _fullscreenExitObserver;
+  id _fullscreenEnterObserver;
+  id _fullscreenWillExitObserver;
+  BOOL _suppressFullscreenNotify;
+  BOOL _enteredWindowFullscreen;
+  /// 宿主窗口正在退出 Space（不管是我们发起还是用户按 ⌘⌃F）。
+  BOOL _windowExitingFullscreen;
+  /// 已经/将要请求宿主窗口进全屏 Space（用来判断“退出发生在进入过渡期”）。
+  BOOL _windowFullscreenRequested;
+  /// 我们自己发起了退 Space（页面退出），但过渡还没走完。
+  BOOL _windowExitRequested;
+  /// 页面在窗口进入过渡期结束前退出了：等 DidEnter 再退 Space。
+  BOOL _pendingExitWindowFullscreen;
+  NSWindow *_pendingExitWindow;
+  /// 窗口退出过渡中页面又请求全屏：等 DidExit 再重新进 Space。
+  BOOL _pendingEnterWindowFullscreen;
+  /// 过渡看门狗代次：任何 DidEnter/DidExit/关闭都让它失效。
+  NSUInteger _fullscreenWatchdogGen;
 }
 
 - (instancetype)initWithFrame:(NSRect)frame URLString:(NSString *)urlString {
@@ -1027,9 +1199,12 @@ static NSWindow *XHCefParkingWindow(void) {
 - (void)createBrowserIfNeeded {
   // 未就绪不置标记，等下次进窗口再试；已要求关闭就不再造（省一个白造的 renderer）
   if (_browserRequested || _closeRequested || !XHCefRuntime.isReady) return;
+  // 先占位再停车：parkInHiddenWindowIfNeeded 的 addSubview 会同步触发 viewDidMoveToWindow，
+  // 那里会重入本方法；标志晚设会建出两个 browser（双 renderer、双倍内存，键盘焦点还会留在
+  // 隐藏的那个，Esc / 空格到不了可见页面）。
+  _browserRequested = YES;
   // 后台标签没有窗口：先停进隐藏窗口，否则 CEF 建不出渲染宿主（页面永远不 commit）
   [self parkInHiddenWindowIfNeeded];
-  _browserRequested = YES;
 
   _client = new XHCefClient(self);
 
@@ -1075,6 +1250,333 @@ static NSWindow *XHCefParkingWindow(void) {
   for (NSView *subview in self.subviews) {
     subview.frame = bounds;
   }
+}
+
+// MARK: - 页面全屏（Alloy）
+
+- (BOOL)isPageFullscreen {
+  return _isPageFullscreen;
+}
+
+- (void)focusBrowserIfPossible {
+  if (!_browser) return;
+  _browser->GetHost()->SetFocus(true);
+  NSWindow *window = self.window;
+  if (!window) return;
+  NSView *target = XHCefFirstResponderTarget(self);
+  if (target && window.firstResponder != target) {
+    [window makeFirstResponder:target];
+  }
+}
+
+- (void)removeFullscreenObservers {
+  _fullscreenWatchdogGen++;
+  NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+  if (_fullscreenExitObserver) {
+    [center removeObserver:_fullscreenExitObserver];
+    _fullscreenExitObserver = nil;
+  }
+  if (_fullscreenEnterObserver) {
+    [center removeObserver:_fullscreenEnterObserver];
+    _fullscreenEnterObserver = nil;
+  }
+  if (_fullscreenWillExitObserver) {
+    [center removeObserver:_fullscreenWillExitObserver];
+    _fullscreenWillExitObserver = nil;
+  }
+}
+
+- (void)cefFullscreenChanged:(BOOL)fullscreen {
+  NSAssert(NSThread.isMainThread, @"全屏回调只能在主线程碰 AppKit");
+  if (fullscreen) {
+    [self enterPageFullscreen];
+  } else {
+    [self exitPageFullscreenRestoringView:YES];
+  }
+}
+
+/// Alloy 的 requestFullscreen 只把页面内容铺满 browser 视图；窗口过渡（进原生全屏 Space）
+/// 由宿主做：把本视图临时搬进主窗口 contentView 的最上层，必要时再 toggleFullScreen。
+- (void)enterPageFullscreen {
+  if (_isPageFullscreen) return;
+
+  NSWindow *window = self.window;
+  if (!window || window == XHCefParkingWindow() || !window.contentView) {
+    NSLog(@"[cef] 忽略后台/无窗口标签的全屏请求");
+    if (_browser) _browser->GetHost()->ExitFullscreen(true);
+    return;
+  }
+  if (gPageFullscreenView && gPageFullscreenView != self) {
+    NSLog(@"[cef] 已有页面在全屏，拒绝第二个全屏请求");
+    if (_browser) _browser->GetHost()->ExitFullscreen(true);
+    return;
+  }
+
+  // 上一次退 Space 可能已经走完：清掉残留标记；还在过渡里则由 DidExit 回调续进。
+  if (_windowExitRequested && !(window.styleMask & NSWindowStyleMaskFullScreen)) {
+    _windowExitRequested = NO;
+    _windowFullscreenRequested = NO;
+  }
+  // 页面在“进入过渡期”里退出又立刻重新进全屏：取消待退，继续等 DidEnter。
+  _pendingExitWindowFullscreen = NO;
+  _pendingExitWindow = nil;
+  _pendingEnterWindowFullscreen = NO;
+  [self removeFullscreenObservers];
+
+  _fullscreenReturnSuperview = self.superview;
+  _fullscreenReturnWindow = window;
+  BOOL windowExiting = _windowExitRequested || _windowExitingFullscreen;
+  // 已经在系统全屏里的窗口不再 toggle；退出时也只把视频退全屏、留着窗口全屏。
+  // 正在退 Space 的窗口例外：等它退完再重新进。
+  _enteredWindowFullscreen = windowExiting || !(window.styleMask & NSWindowStyleMaskFullScreen);
+  _isPageFullscreen = YES;
+  gPageFullscreenView = self;
+
+  [self removeFromSuperview];
+  // SwiftUI 窗口的 contentView 是 NSHostingView：全屏过渡后它自己的内容层会盖在子视图上，
+  // 把视图加进 contentView 会被整个 App 界面挡住。挂到 contentView 的 superview（NSThemeFrame）、
+  // 排在 contentView 之上，才始终是整个窗口的最上层。
+  NSView *contentView = window.contentView;
+  NSView *overlayHost = contentView.superview ?: contentView;
+  self.frame = [overlayHost convertRect:contentView.bounds fromView:contentView];
+  self.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+  [overlayHost addSubview:self positioned:NSWindowAbove relativeTo:nil];
+  [self syncBrowserFrame];
+  [self focusBrowserIfPossible];
+
+  __weak XHCefBrowserView *weakSelf = self;
+  NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+  _fullscreenExitObserver =
+      [center addObserverForName:NSWindowDidExitFullScreenNotification
+                          object:window
+                           queue:[NSOperationQueue mainQueue]
+                      usingBlock:^(NSNotification *note) {
+                        (void)note;
+                        [weakSelf cefHandleWindowExitFullScreen];
+                      }];
+  _fullscreenEnterObserver =
+      [center addObserverForName:NSWindowDidEnterFullScreenNotification
+                          object:window
+                           queue:[NSOperationQueue mainQueue]
+                      usingBlock:^(NSNotification *note) {
+                        (void)note;
+                        [weakSelf cefHandleWindowEnterFullScreen];
+                      }];
+  _fullscreenWillExitObserver =
+      [center addObserverForName:NSWindowWillExitFullScreenNotification
+                          object:window
+                           queue:[NSOperationQueue mainQueue]
+                      usingBlock:^(NSNotification *note) {
+                        (void)note;
+                        [weakSelf cefHandleWindowWillExitFullScreen];
+                      }];
+
+  if (windowExiting) {
+    // 退 Space 动画中：等 DidExit 再重新进（cefHandleWindowExitFullScreen）。
+    _pendingEnterWindowFullscreen = YES;
+  } else if (_enteredWindowFullscreen && !_windowFullscreenRequested) {
+    // 等这一拍把视图挂好再进 Space，免得过渡从侧栏那一帧开始。
+    dispatch_async(dispatch_get_main_queue(), ^{
+      XHCefBrowserView *strongSelf = weakSelf;
+      if (!strongSelf || !strongSelf->_isPageFullscreen) return;
+      NSWindow *target = strongSelf->_fullscreenReturnWindow;
+      if (target && !(target.styleMask & NSWindowStyleMaskFullScreen)) {
+        strongSelf->_windowFullscreenRequested = YES;
+        [target toggleFullScreen:nil];
+        [strongSelf armEnterWatchdogForWindow:target];
+      }
+    });
+  } else if (!_enteredWindowFullscreen) {
+    _windowFullscreenRequested = NO;
+  }
+
+  if (self.fullscreenDidChange) self.fullscreenDidChange(YES);
+}
+
+- (void)exitPageFullscreenRestoringView:(BOOL)restoreView {
+  if (!_isPageFullscreen) return;
+  _isPageFullscreen = NO;
+  _pendingEnterWindowFullscreen = NO;
+  if (gPageFullscreenView == self) gPageFullscreenView = nil;
+
+  NSView *returnSuperview = _fullscreenReturnSuperview;
+  NSWindow *window = _fullscreenReturnWindow;
+  BOOL enteredWindowFullscreen = _enteredWindowFullscreen;
+  _fullscreenReturnSuperview = nil;
+  _fullscreenReturnWindow = nil;
+  _enteredWindowFullscreen = NO;
+
+  // 进入 Space 的请求已经发出、但 DidEnter 还没来：等它进来再退，否则会漏掉这次 toggle。
+  // 不能只看 styleMask：进入过渡中 / 通知还没派发时 styleMask 可能已经带 fullscreen。
+  // 正在退 Space 时也不要再记“进来再退”，那会变成反向 toggle。
+  BOOL pendingSpaceExit = NO;
+  if (enteredWindowFullscreen && !_windowExitRequested && !_windowExitingFullscreen &&
+      _windowFullscreenRequested) {
+    _pendingExitWindowFullscreen = YES;
+    _pendingExitWindow = window;
+    pendingSpaceExit = YES;
+  }
+  if (!pendingSpaceExit) [self removeFullscreenObservers];
+
+  // 先退 Space 再挂回侧栏：toggleFullScreen 会先对当前窗口取过渡快照。先挂回侧栏会让快照
+  // 变成"整套 App 界面"，退出动画里叠出两层窗口；保持页面铺满时再 toggle，动画才是页面缩回侧栏。
+  // 已经完整进了 Space 才退；正在退（我们自己发起的/用户发起的）就不要重复 toggle。
+  if (!pendingSpaceExit && enteredWindowFullscreen && !_windowExitRequested &&
+      !_windowExitingFullscreen && window && window.isVisible &&
+      (window.styleMask & NSWindowStyleMaskFullScreen)) {
+    _windowFullscreenRequested = NO;
+    _windowExitRequested = YES;
+    [window toggleFullScreen:nil];
+    [self armExitWatchdogForWindow:window];
+  }
+
+  [self removeFromSuperview];
+  if (restoreView) {
+    if (returnSuperview && returnSuperview.window) {
+      self.frame = returnSuperview.bounds;
+      self.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+      [returnSuperview addSubview:self];
+    } else {
+      // 全屏期间 SwiftUI 把侧栏拆了：先停停车位，下次 makeNSView 再挂回去。
+      [self parkInHiddenWindowIfNeeded];
+    }
+  }
+  [self syncBrowserFrame];
+  [self focusBrowserIfPossible];
+  // 关 tab 路径不再通知 Swift：宿主正拆视图，updateNSView 把视图抢回侧栏会多留一个引用。
+  if (!_suppressFullscreenNotify && !_closeRequested && self.fullscreenDidChange) {
+    self.fullscreenDidChange(NO);
+  }
+}
+
+- (void)cefHandleWindowEnterFullScreen {
+  _fullscreenWatchdogGen++;
+  _windowFullscreenRequested = NO;
+  _windowExitingFullscreen = NO;
+  if (_pendingExitWindowFullscreen) {    // 页面在进入过渡期就退出了：现在 Space 已经进来，立刻退回去。
+    _pendingExitWindowFullscreen = NO;
+    NSWindow *window = _pendingExitWindow;
+    _pendingExitWindow = nil;
+    [self removeFullscreenObservers];
+    if (window && window.isVisible) {
+      _windowExitRequested = YES;
+      [window toggleFullScreen:nil];
+      [self armExitWatchdogForWindow:window];
+    }
+    return;
+  }
+  if (!_isPageFullscreen) {
+    [self removeFullscreenObservers];
+    return;
+  }
+  [self syncBrowserFrame];
+  [self focusBrowserIfPossible];
+}
+
+- (void)cefHandleWindowWillExitFullScreen {
+  _windowExitingFullscreen = YES;
+  _fullscreenWatchdogGen++;
+}
+
+- (void)armEnterWatchdogForWindow:(NSWindow *)window {
+  _fullscreenWatchdogGen++;
+  NSUInteger gen = _fullscreenWatchdogGen;
+  __weak XHCefBrowserView *weakSelf = self;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)),
+                 dispatch_get_main_queue(), ^{
+                   XHCefBrowserView *strongSelf = weakSelf;
+                   if (!strongSelf || gen != strongSelf->_fullscreenWatchdogGen) return;
+                   if (!strongSelf->_windowFullscreenRequested) return;
+                   // 3s 还没收到 DidEnter / DidFail 回调：按进入失败处理，别让 R/PE 永久挂着。
+                   BOOL hadPendingExit = strongSelf->_pendingExitWindowFullscreen;
+                   strongSelf->_windowFullscreenRequested = NO;
+                   strongSelf->_pendingExitWindowFullscreen = NO;
+                   strongSelf->_pendingExitWindow = nil;
+                   if (hadPendingExit) [strongSelf removeFullscreenObservers];
+                   if (hadPendingExit && window && window.isVisible &&
+                       (window.styleMask & NSWindowStyleMaskFullScreen)) {
+                     [window toggleFullScreen:nil];
+                   }
+                 });
+}
+
+- (void)armExitWatchdogForWindow:(NSWindow *)window {
+  _fullscreenWatchdogGen++;
+  NSUInteger gen = _fullscreenWatchdogGen;
+  __weak XHCefBrowserView *weakSelf = self;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)),
+                 dispatch_get_main_queue(), ^{
+                   XHCefBrowserView *strongSelf = weakSelf;
+                   if (!strongSelf || gen != strongSelf->_fullscreenWatchdogGen) return;
+                   if (!strongSelf->_windowExitRequested) return;
+                   strongSelf->_windowExitRequested = NO;
+                   strongSelf->_pendingEnterWindowFullscreen = NO;
+                   if (!strongSelf->_isPageFullscreen) [strongSelf removeFullscreenObservers];
+                 });
+}
+
+- (void)cefHandleWindowExitFullScreen {
+  _fullscreenWatchdogGen++;
+  _windowExitRequested = NO;
+  _windowFullscreenRequested = NO;
+  _windowExitingFullscreen = NO;
+  if (_pendingExitWindowFullscreen) {
+    _pendingExitWindowFullscreen = NO;
+    _pendingExitWindow = nil;
+    [self removeFullscreenObservers];
+    return;
+  }
+  if (_isPageFullscreen && _pendingEnterWindowFullscreen) {
+    // 退 Space 过渡中页面又进了全屏：等退完再重新进。
+    _pendingEnterWindowFullscreen = NO;
+    NSWindow *window = _fullscreenReturnWindow;
+    if (window && window.isVisible) {
+      _windowFullscreenRequested = YES;
+      [window toggleFullScreen:nil];
+      [self armEnterWatchdogForWindow:window];
+    }
+    return;
+  }
+  if (!_isPageFullscreen) {
+    [self removeFullscreenObservers];
+    return;
+  }
+  [self exitPageFullscreenRestoringView:YES];
+  // 用户自己退了 Space：页面也要退出 HTML 全屏，否则视频仍占着全屏语义。
+  if (_browser && _browser->GetHost()->IsFullscreen()) {
+    _browser->GetHost()->ExitFullscreen(true);
+  }
+}
+
+- (void)cefExitPageFullscreenIfNeeded {
+  if (!_isPageFullscreen) return;
+  [self exitPageFullscreenRestoringView:YES];
+  if (_browser && _browser->GetHost()->IsFullscreen()) {
+    _browser->GetHost()->ExitFullscreen(true);
+  }
+}
+
+- (void)cefExitPageFullscreenForClose {
+  BOOL previousSuppress = _suppressFullscreenNotify;
+  _suppressFullscreenNotify = YES;
+  if (_isPageFullscreen) {
+    [self exitPageFullscreenRestoringView:NO];
+  }
+  // 进 Space 的请求还在飞：交给一个只持有 window 的一次性观察者，
+  // 这样 tab 关掉 / 视图 dealloc 后 DidEnter 仍有人把 Space 退掉。
+  if (_pendingExitWindowFullscreen && _pendingExitWindow) {
+    XHCefPendingSpaceExit *pending = [[XHCefPendingSpaceExit alloc] initWithWindow:_pendingExitWindow];
+    [pending start];
+  }
+  [self removeFullscreenObservers];
+  _pendingExitWindowFullscreen = NO;
+  _pendingEnterWindowFullscreen = NO;
+  _pendingExitWindow = nil;
+  _windowFullscreenRequested = NO;
+  _windowExitRequested = NO;
+  _windowExitingFullscreen = NO;
+  _fullscreenWatchdogGen++;
+  _suppressFullscreenNotify = previousSuppress;
 }
 
 - (void)loadURLString:(NSString *)urlString {
@@ -1245,6 +1747,7 @@ static NSWindow *XHCefParkingWindow(void) {
 /// 再把错误交给宿主（tab 的错误页 + 重试按钮；agent 正在等的那次加载也会立即失败）。
 - (void)cefRendererTerminated:(int)status code:(int)code text:(NSString *)text {
   if (_closeRequested) return;
+  [self cefExitPageFullscreenIfNeeded];
   _isLoading = NO;
   if (self.stateDidChange) self.stateDidChange();
   NSString *detail = text.length > 0
@@ -1260,6 +1763,8 @@ static NSWindow *XHCefParkingWindow(void) {
   // 否则下面 _browser 的访问会落在已释放内存上。
   __attribute__((objc_precise_lifetime)) XHCefBrowserView *keepAlive = self;
   (void)keepAlive;
+  // 全屏 overlay 是 contentView 的最后一个强引用；先收掉，否则本视图永远不 dealloc。
+  [self cefExitPageFullscreenForClose];
   // 停进 parking window 的后台 tab 由那个窗口的 contentView 强持有（addSubview 会 retain），
   // 不主动摘掉就永远不会 dealloc → CEF 的内部宿主视图不放 → 浏览器/renderer 永不销毁。
   // 摘掉之后没人再持有本视图时立即 dealloc，销毁链（WindowDestroyed → OnBeforeClose）才走得通。
@@ -1306,6 +1811,8 @@ static NSWindow *XHCefParkingWindow(void) {
 
 - (void)cefBrowserShouldClose {
   _cefDoCloseSeen = YES;
+  // 页面自己关（window.close）：宿主马上收 tab，全屏 overlay 不拆会把主窗口留在全屏 Space。
+  [self cefExitPageFullscreenForClose];
   // 我们自己发起的关闭（⌘W / 关 tab / agent close → tearDownWebView → CloseBrowser）：
   // 宿主马上会拆视图，视图释放后 CEF 自己销毁浏览器 —— 这里不要重复通知宿主。
   if (_closeRequested) return;
@@ -1329,6 +1836,7 @@ static NSWindow *XHCefParkingWindow(void) {
 - (void)cefBrowserDidClose {
   // 只放 browser；client 留到本视图 dealloc。
   // 在 OnBeforeClose 栈里把 client 引用清零，CEF 那份引用一放就是"成员函数执行中 delete this"。
+  [self cefExitPageFullscreenForClose];
   _browser = nullptr;
   // 关页时把还等着的 JS 求值一律失败掉，别让 agent 工具等到超时
   NSArray<id> *pending = _evalCompletions.allValues;
@@ -1345,6 +1853,21 @@ static NSWindow *XHCefParkingWindow(void) {
 }
 
 - (void)dealloc {
+  // 兜底：正常 closeBrowser 已拆；真走到这里说明视图没经过关闭路径，别留下 contentView 的环。
+  if (_isPageFullscreen) {
+    if (gPageFullscreenView == self) gPageFullscreenView = nil;
+    [self removeFullscreenObservers];
+    _pendingExitWindowFullscreen = NO;
+    _pendingEnterWindowFullscreen = NO;
+    _pendingExitWindow = nil;
+    _windowFullscreenRequested = NO;
+    _windowExitRequested = NO;
+    _windowExitingFullscreen = NO;
+    _isPageFullscreen = NO;
+    [self removeFromSuperview];
+  }
+  [self removeFullscreenObservers];
+  _pendingExitWindow = nil;
   [_popupHostView removeFromSuperview];   // 弹窗浏览器没建起来就走了：别在停车位里留个空视图
   // 视图先走、OnBeforeClose 还没到：把还等着的 JS 求值失败掉（异步 resume，别在析构栈里跑 Swift）
   NSDictionary<NSNumber *, id> *pending = [_evalCompletions copy];

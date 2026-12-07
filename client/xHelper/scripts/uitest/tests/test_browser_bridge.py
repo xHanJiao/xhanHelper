@@ -28,6 +28,17 @@ def _tab_for(bridge, suffix: str, ready=None):
     return check
 
 
+def _cdp_pages(bridge) -> list[dict]:
+    """CDP 现存 target 列表；按 URL 过滤才能避开关 tab 后的短暂残留。"""
+    state = bridge.state()
+    port = state.get("cdp_port") or 0
+    assert state.get("cdp_enabled") and port, (
+        "实例没开 CEF CDP（build_instance.sh --bridge 应带 --test-cdp）"
+    )
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}/json", timeout=10) as response:
+        return json.load(response)
+
+
 def _assert_background_unchanged(bridge, action):
     before = bridge.state()
     action()
@@ -43,7 +54,8 @@ def test_01_health_capabilities_state(bridge):
     assert set(caps["commands"]) == {
         "state", "open_url", "open_file", "clear_data", "set_engine",
         "select_tab", "reset_engine_preferences", "close_all_tabs",
-        "open_file_panel", "resize_window", "logs", "quit",
+        "open_file_panel", "resize_window", "set_sidebar_open", "set_sidebar_width", "set_pip",
+        "set_draft_attachments", "set_composer_overlays", "logs", "quit",
     }
     state = bridge.state()
     assert state["ui_ready"] is True
@@ -61,6 +73,16 @@ def test_02_open_url_uses_cef_and_does_not_steal_foreground(bridge, web):
     assert bridge.state()["default_engine"] == "cef"
     assert tab["engine"] == "cef", tab
     assert tab["title"] == "UI Test Home"
+
+    # 088：一个 tab 只能建一个 browser。重复创建时同一 URL 会出现两个 CDP page，
+    # 键盘焦点留在隐藏那个 —— 全屏里 Esc / 空格到不了可见页。
+    pages = wait_for(
+        lambda: [p for p in _cdp_pages(bridge)
+                 if p.get("type") == "page" and p.get("url") == url],
+        timeout=10,
+        message=f"CDP 里等不到目标页：{url}",
+    )
+    assert len(pages) == 1, f"一个 tab 建了 {len(pages)} 个 browser：{pages}"
 
 
 def test_03_open_file_html_uses_compat(bridge, web):

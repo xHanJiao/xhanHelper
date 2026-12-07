@@ -1,4 +1,4 @@
-// 卡片条（ArtifactCardStrip）离屏渲染自检 —— 把**真视图**渲成 PNG，看排布/收放/配色。
+// 卡片条（ArtifactCardStrip）与三张分栏卡离屏渲染自检 —— 把**真视图**渲成 PNG，看排布/收放/配色。
 //
 // 为什么用独立 swiftc 靶而不是 SPM target：这些视图要引 SwiftUI 与 asset catalog 里的 token 色，
 // 而 SPM 的 target 之间文件不能重复归属（视图文件已被 app 用）。跟 `snapshot-reader.swift` 同款路子。
@@ -59,27 +59,62 @@ private let mockRefs: [DocumentRef] = [
     ),
 ]
 
-/// 一张图：卡片条 + 下面一行助手正文（给出聊天里的真实观感）
+private let mockHTML = SnapCard.html(
+    title: "三方案对比",
+    summary: "按成本、维护性、迁移难度横向对比，结论偏 B。"
+)
+
+private let mockImage = SnapCard.image(
+    ImageCard(id: "img-1", mime: "image/jpeg", bytes: 180_000, width: 1152, height: 864,
+              ratio: "4:3", resolution: "1K", prompt: "雪夜山谷里的小木屋，暖黄灯光倾在窗台", available: true)
+)
+
+private let mockGenerating = SnapCard.image(
+    ImageCard(id: "img-p", ratio: "4:3", resolution: "1K", localStatus: .generating)
+)
+
+private let mockError = SnapCard.image(
+    ImageCard(id: "img-e", ratio: "4:3", resolution: "1K", localStatus: .error, localError: "生成超时")
+)
+
+private let mockUnavailable = SnapCard.image(
+    ImageCard(id: "img-u", ratio: "4:3", resolution: "1K", available: false)
+)
+
+private enum SnapCard: Identifiable {
+    case doc(DocumentRef)
+    case html(title: String, summary: String)
+    case image(ImageCard)
+
+    var id: String {
+        switch self {
+        case .doc(let ref): return "doc:\(ref.id)"
+        case .html(let title, _): return "html:\(title)"
+        case .image(let card): return "img:\(card.id)"
+        }
+    }
+}
+
+/// 一张图：卡片 + 下面一行助手正文（给出聊天里的真实观感）
 private struct ChatShot: View {
-    let refs: [DocumentRef]
+    let cards: [SnapCard]
     let width: CGFloat
     @State private var expanded: Bool
 
-    init(refs: [DocumentRef], width: CGFloat, expanded: Bool) {
-        self.refs = refs
+    init(cards: [SnapCard], width: CGFloat, expanded: Bool = false) {
+        self.cards = cards
         self.width = width
         _expanded = State(initialValue: expanded)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            if refs.count == 1 {
-                // 单卡：走原来的样子（不经条子）
-                DocumentRefCard(ref: refs[0], onOpen: {})
+            if cards.count == 1, let card = cards.first {
+                cardView(card, compact: false)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else {
-                ArtifactCardStrip(items: refs, expanded: $expanded) { ref in
-                    DocumentRefCard(ref: ref, width: 240, height: 92, onOpen: {})
+                ArtifactCardStrip(items: cards, expanded: $expanded) { card in
+                    cardView(card, compact: true)
                 }
             }
             Text("写好了：《リオグランデ西新宿 · 入住与落地指南》，七节按落地动线排，9 张图都嵌进去了。")
@@ -92,13 +127,27 @@ private struct ChatShot: View {
         .frame(width: width, alignment: .leading)
         .background(Color("chatBackground"))
     }
+
+    @ViewBuilder
+    private func cardView(_ item: SnapCard, compact: Bool) -> some View {
+        let width: CGFloat? = compact ? ArtifactCardMetrics.width : nil
+        let height: CGFloat? = compact ? ArtifactCardMetrics.height : nil
+        switch item {
+        case .doc(let ref):
+            DocumentRefCard(ref: ref, width: width, height: height, onOpen: {})
+        case .html(let title, let summary):
+            HTMLArtifactCard(title: title, summary: summary, width: width, height: height, onOpen: {})
+        case .image(let card):
+            ImageRefCardView(card: card, width: width, height: height, onOpen: {}, onStop: {}, onDownload: {})
+        }
+    }
 }
 
 // MARK: - 出图
 
 private struct Shot {
     let name: String
-    let refs: [DocumentRef]
+    let cards: [SnapCard]
     let width: CGFloat
     let expanded: Bool
     let dark: Bool
@@ -106,7 +155,7 @@ private struct Shot {
 
 @MainActor
 private func render(_ shot: Shot, to dir: URL) -> Bool {
-    let content = ChatShot(refs: shot.refs, width: shot.width, expanded: shot.expanded)
+    let content = ChatShot(cards: shot.cards, width: shot.width, expanded: shot.expanded)
         .environment(\.colorScheme, shot.dark ? .dark : .light)
 
     let host = NSHostingView(rootView: content)
@@ -155,28 +204,32 @@ private func run(outDir: URL, mode: String) -> Bool {
         return false
     }
 
-    let three = Array(mockRefs.prefix(3))
-    let four = Array(mockRefs.prefix(4))
-    let eight = mockRefs
+    let three: [SnapCard] = [.doc(mockRefs[0]), mockHTML, mockImage]
+    let four: [SnapCard] = [.doc(mockRefs[0]), .doc(mockRefs[1]), mockHTML, mockImage]
+    let eight: [SnapCard] = mockRefs.prefix(6).map { SnapCard.doc($0) } + [mockHTML, mockImage]
 
     var shots: [Shot] = []
     if mode == "light" || mode == "both" {
         shots += [
-            Shot(name: "01-单张-620", refs: [mockRefs[0]], width: 620, expanded: false, dark: false),
-            Shot(name: "02-三张-收起-620", refs: three, width: 620, expanded: false, dark: false),
-            Shot(name: "03-三张-展开-620-横向可滑(无收起控件)", refs: three, width: 620, expanded: true, dark: false),
-            Shot(name: "04-四张-收起-420窄", refs: four, width: 420, expanded: false, dark: false),
+            Shot(name: "01-单张-文档-620", cards: [.doc(mockRefs[0])], width: 620, expanded: false, dark: false),
+            Shot(name: "02-单张-灵阅-620", cards: [mockHTML], width: 620, expanded: false, dark: false),
+            Shot(name: "03-单张-图片-已生成-620", cards: [mockImage], width: 620, expanded: false, dark: false),
+            Shot(name: "03a-单张-图片-生成中-620", cards: [mockGenerating], width: 620, expanded: false, dark: false),
+            Shot(name: "03b-单张-图片-失败-620", cards: [mockError], width: 620, expanded: false, dark: false),
+            Shot(name: "03c-单张-图片-已清理-620", cards: [mockUnavailable], width: 620, expanded: false, dark: false),
+            Shot(name: "04-三张-收起-620", cards: three, width: 620, expanded: false, dark: false),
+            Shot(name: "05-三张-展开-860-横向可滑(无收起控件)", cards: three, width: 860, expanded: true, dark: false),
+            Shot(name: "06-四张-收起-420窄", cards: four, width: 420, expanded: false, dark: false),
             // 复现「只剩一个 ＋N 格、一张卡都没有」那个宽度（可用宽 ≈ 280 = 356 - 2*38）
-            Shot(name: "05-四张-收起-356超窄-至少一张卡", refs: four, width: 356, expanded: false, dark: false),
-            Shot(name: "06-四张-收起-900", refs: four, width: 900, expanded: false, dark: false),
-            Shot(name: "07-八张-收起-900", refs: eight, width: 900, expanded: false, dark: false),
-            Shot(name: "08-八张-收起-620", refs: eight, width: 620, expanded: false, dark: false),
+            Shot(name: "07-四张-收起-356超窄-至少一张卡", cards: four, width: 356, expanded: false, dark: false),
+            Shot(name: "08-八张-收起-900", cards: eight, width: 900, expanded: false, dark: false),
         ]
     }
     if mode == "dark" || mode == "both" {
         shots += [
-            Shot(name: "09-三张-收起-620-深色", refs: three, width: 620, expanded: false, dark: true),
-            Shot(name: "10-三张-展开-620-深色", refs: three, width: 620, expanded: true, dark: true),
+            Shot(name: "09-三张-收起-620-深色", cards: three, width: 620, expanded: false, dark: true),
+            Shot(name: "10-三张-展开-860-深色", cards: three, width: 860, expanded: true, dark: true),
+            Shot(name: "11-单张-图片-620-深色", cards: [mockImage], width: 620, expanded: false, dark: true),
         ]
     }
 

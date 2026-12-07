@@ -1,5 +1,8 @@
 # 032 · macOS：计划便签与子任务条堆叠顺序错乱 + 子任务展开面板展示不全
 
+<!-- layout -->
+> 回归样例：`tests/test_layout.py::test_bug_032_composer_stack`（自动化；注入 plan + subagent）。
+
 ## 问题表现
 
 macOS 聊天，当「执行计划便签」与「子任务活动」同时出现时：

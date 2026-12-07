@@ -108,18 +108,6 @@ final class LocalToolResultStoreTests: XCTestCase {
         XCTAssertEqual(entries.first?.payload, data("D"))
     }
 
-    func testClearAllWipesDiskAndCache() async throws {
-        let store = LocalToolResultStore(baseURL: dir)
-        try await store.upsert(type: .chart, payload: data("A"), id: "m1", createdAt: "2026-09-19T10:00:00Z", conversationId: "c1")
-        try await store.clearAll()
-
-        let afterClear = try await store.allEntries(for: "c1")
-        XCTAssertEqual(afterClear.count, 0)
-        let reader = LocalToolResultStore(baseURL: dir)
-        let reloaded = try await reader.allEntries(for: "c1")
-        XCTAssertEqual(reloaded.count, 0, "磁盘也应清空")
-    }
-
     func testRemoveConversationWipesDiskAndCache() async throws {
         let store = LocalToolResultStore(baseURL: dir)
         try await store.upsert(type: .chart, payload: data("A"), id: "m1", createdAt: "2026-09-19T10:00:00Z", conversationId: "")

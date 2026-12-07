@@ -175,9 +175,14 @@ PY
 # 6. 启动（open 会抢一次前台，随后恢复）
 if [ "$LAUNCH" = "1" ]; then
   # 同一 slug 只允许一个实例：先停掉旧的（连同它的后端子进程），避免双开抢端口/DB。
-  OLD_PIDS=$(pgrep -f "$APP/Contents/MacOS/xhanHelper --test-instance $SLUG" || true)
+  # 按 slug 杀而不是按 app 路径：工程改过之后 DerivedData 会换目录，旧实例的 app 路径
+  # 和新构建不一致，按路径匹配会漏掉它（它还共享同一个数据根，退出时会删新实例的桥清单）。
+  OLD_PIDS=$(pgrep -f -- "--test-instance $SLUG" || true)
   for p in $OLD_PIDS; do
-    for c in $(pgrep -P "$p" -f "$APP/Contents/Resources/xhan-helper" || true); do
+    # 旧实例可能来自另一个 DerivedData：它的后端子进程路径不等于当前 $APP，按路径过滤
+    # 会漏掉，留下孤儿后端占端口/DB。这里直接收它所有子进程（测试实例的子进程只有
+    # 自带后端和 CEF helper）。
+    for c in $(pgrep -P "$p" || true); do
       kill "$c" 2>/dev/null || true
     done
     kill "$p" 2>/dev/null || true

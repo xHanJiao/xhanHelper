@@ -4,13 +4,18 @@
 结束后把前台还给原 App。只在测试实例上跑（bundle id / 数据根都带 slug）。
 """
 
+import json
 import shutil
+import subprocess
+import sys
+import time
+import uuid
 from pathlib import Path
 
 import pytest
 
-from bridge_client import wait_for, wait_tab_loaded
-from native import NativeDriver
+from bridge_client import browser_tab_by_url, wait_for, wait_tab_loaded
+from native import NativeDriver, NativeError
 
 
 @pytest.fixture(autouse=True)
@@ -60,7 +65,6 @@ def test_native_00_topbar_identifiers(native, bridge, web):
         "topbar.open-文档",
         "topbar.sidebar",
         "topbar.settings",
-        "browser.engineSwitch",
     ):
         native.find_native(identifier)
 
@@ -69,27 +73,19 @@ def test_native_00_topbar_identifiers(native, bridge, web):
     native.find_native("topbar.overflow")
 
 
-def test_native_01_engine_switch_in_background(native, bridge, web):
+def test_native_01_engine_is_cef_only(native, bridge, web):
+    """2026-12-06 起不再给用户切内核：不传 engine 也默认 CEF，地址栏没有 engineSwitch。"""
     native.resize(1379, 870)
-    tab = _open_tab(bridge, web, "01")
-    bridge.select_tab(tab["id"])
+    url = web["url"]("index.html?native=01")
+    bridge.open_url(url)  # 不指定 engine，走默认解析（不是测试显式传 cef）
+    tab = wait_tab_loaded(bridge, url)
+    assert tab.get("engine") == "cef", tab
 
-    before = _require_background(native)
-    native.click_native("browser.engineSwitch")
-
-    compat = wait_for(
-        lambda: next(
-            (t for t in bridge.state()["browser"]["tabs"]
-             if t["url"] == tab["url"] and t["engine"] == "compat" and not t["loading"]),
-            None,
-        ),
-        timeout=30,
-        message="引擎切换没有打开兼容引擎的新 tab",
-    )
-    assert compat["id"] != tab["id"]
-    _assert_unchanged(before, native.state())
+    with pytest.raises(NativeError):
+        native.find_native("browser.engineSwitch")
 
 
+@pytest.mark.intrusive
 def test_native_02_close_tab_in_background(native, bridge, web):
     native.resize(1379, 870)
     tab = _open_tab(bridge, web, "02")
@@ -105,6 +101,7 @@ def test_native_02_close_tab_in_background(native, bridge, web):
     _assert_unchanged(before, native.state())
 
 
+@pytest.mark.intrusive
 def test_native_03_overflow_menu(native, bridge, web):
     native.resize(900, 800)
     _open_tab(bridge, web, "03")
@@ -125,6 +122,7 @@ def test_native_03_overflow_menu(native, bridge, web):
     _assert_unchanged(before, native.state())
 
 
+@pytest.mark.intrusive
 def test_native_04_clear_data_alert(native, bridge, web):
     native.resize(900, 800)
     _open_tab(bridge, web, "04")
@@ -153,6 +151,7 @@ def test_native_04_clear_data_alert(native, bridge, web):
     _assert_front_restored(before, native.state())
 
 
+@pytest.mark.intrusive
 def test_native_05_open_file_panel(native, bridge, web):
     native.resize(900, 800)
     _open_tab(bridge, web, "05")
@@ -181,3 +180,107 @@ def test_native_05_open_file_panel(native, bridge, web):
         finally:
             native.close_panels()
     _assert_front_restored(before, native.state())
+
+
+@pytest.mark.intrusive
+@pytest.mark.regress
+def test_native_06_page_fullscreen(native, bridge, web):
+    """页面 HTML5 全屏：进原生全屏 Space，真实 Esc 退出并回原尺寸（087/088 回归）。
+
+    全屏触发走 CDP（Playwright 点击带 user gesture，不动真实鼠标）；退出必须用真实
+    Esc —— 键盘由 CEF 的 OnPreKeyEvent 消费，CDP 合成键进不到那一层。全屏后窗口在 AX
+    里不可见（窗口 id 还会变），agent-desktop / Peekaboo 的按窗口 press 都会被拒，只能
+    用 Peekaboo `--foreground` 给最前台 App 发全局按键。
+    """
+    native.resize(1379, 870)
+    url = web["url"]("fullscreen.html")
+    bridge.open_url(url, engine="cef")
+    tab = wait_tab_loaded(bridge, url, timeout=30)
+    assert tab["engine"] == "cef", tab
+    before = bridge.state()["window"]
+
+    script = Path(__file__).resolve().parents[1] / "cef_fullscreen.cjs"
+    trigger = subprocess.run(
+        ["node", str(script), bridge.slug, url],
+        capture_output=True, text=True, timeout=90,
+    )
+    assert trigger.returncode == 0, f"页面全屏触发失败：{trigger.stderr.strip()}"
+    result = json.loads(trigger.stdout.strip().splitlines()[-1])
+    assert result["fs"] is True, result
+    assert result["title"] == "FS ON", result
+
+    def fullscreen_window() -> bool:
+        state = bridge.state()
+        window = state.get("window") or {}
+        return (
+            abs(float(window.get("content_width", 0)) - float(state["screen_width"])) <= 2
+            and abs(float(window.get("content_height", 0)) - float(state["screen_height"])) <= 2
+        )
+
+    wait_for(fullscreen_window, timeout=20, message="窗口没有进入全屏 Space")
+    try:
+        wait_for(
+            lambda: bridge.state().get("frontmost") == native.bundle_id,
+            timeout=10,
+            message="全屏后测试实例不在前台，无法发全局 Esc",
+        )
+        native.press_foreground("escape")
+        wait_for(
+            lambda: (
+                abs(float(bridge.state()["window"]["content_width"])
+                    - float(before["content_width"])) <= 2
+                and abs(float(bridge.state()["window"]["content_height"])
+                        - float(before["content_height"])) <= 2
+            ),
+            timeout=20,
+            message="Esc 没有退出全屏 Space",
+        )
+        wait_for(
+            lambda: (browser_tab_by_url(bridge.state(), url) or {}).get("title") == "FS OFF",
+            timeout=10,
+            message="页面仍停在 fullscreenElement（Esc 没到可见页）",
+        )
+    finally:
+        # 失败也把实例带回普通 Space：关页路径会显式退出整页全屏。
+        if fullscreen_window():
+            try:
+                bridge.call("close_all_tabs")
+                wait_for(lambda: not fullscreen_window(), timeout=20,
+                         message="清理后仍在全屏 Space")
+            except Exception as exc:  # noqa: BLE001
+                print(f"warning: 全屏清理失败（实例可能留在全屏 Space）：{exc}", file=sys.stderr)
+
+
+def test_native_07_prompt_history(native, bridge):
+    """输入框 ↑ 召回刚发出的那条；↓ 回到空草稿（键盘投递需要前台）。"""
+    native.resize(1379, 870)
+    bridge.call("close_all_tabs")
+    time.sleep(0.6)
+
+    # 复用真实旅程的发送动作：草稿在 sendDraft 里同步落历史，不等后端回复。
+    from test_journeys import _send
+
+    marker = f"UITEST_HISTORY_{uuid.uuid4().hex[:8]}"
+    _send(native, marker)
+
+    def input_value() -> str:
+        return native.wait_native("chat.input").get("value") or ""
+
+    # 等 sendDraft 真的跑完（草稿清空 = 历史已落盘），再清一次兜住失败恢复。
+    wait_for(lambda: not input_value(), timeout=10, message="发送后草稿没有清空")
+    native.clear_native("chat.input")
+    element = native.wait_native("chat.input")
+    native.agent("focus", element["ref_id"])
+
+    with native.focus():
+        subprocess.run(["open", "-b", native.bundle_id], check=False)
+        assert native.wait_front(native.bundle_id), "无法把测试实例拉到前台（方向键需要键盘焦点）"
+
+        native._peek_press("up")
+        recalled = wait_for(input_value, timeout=10, message="↑ 没有召回发送历史")
+        assert recalled == marker, f"↑ 召回的不是刚发的文字：{recalled!r}"
+
+        native._peek_press("down")
+        wait_for(lambda: not input_value(), timeout=10, message="↓ 没有回到空草稿")
+
+    native.clear_native("chat.input")

@@ -93,23 +93,43 @@ struct TopBarView: View {
 
             if flexible { Spacer(minLength: 0) } else { Spacer().frame(width: 0) }
 
-            #if os(macOS)
-            // dev 视觉标识（UI-7）：Debug 构建在胶囊簇左侧挂一枚红底 DEV 徽标，
-            // 一眼认出沙盒窗口（Dock 图标另有 dev 角标）。**降级不收**（见 TopBarLayout）。
-            if plan.showsDevChip { devChip }
-            #endif
+            // 右簇整体（DEV / 中心槽 / 分隔线 / 右槽）包一层只给测试探针量 frame；
+            // 034 用内层「功能按钮簇」（不含 DEV 徽标）判定是否压卡片。
+            HStack(spacing: Layout.topBarGroupSpacing) {
+                #if os(macOS)
+                // dev 视觉标识（UI-7）：Debug 构建在胶囊簇左侧挂一枚红底 DEV 徽标，
+                // 一眼认出沙盒窗口（Dock 图标另有 dev 角标）。**降级不收**（见 TopBarLayout）。
+                if plan.showsDevChip { devChip }
+                #endif
 
-            if plan.showsCenter {
-                renderCenterSlot(plan: plan, interactive: interactive)
-            }
+                // 034 断言的对象是「功能按钮簇」，DEV 是 debug 徽标，不参与压卡片判定。
+                HStack(spacing: Layout.topBarGroupSpacing) {
+                    if plan.showsCenter {
+                        renderCenterSlot(plan: plan, interactive: interactive)
+                    }
 
-            // 中右两侧都有可见组时才显示分隔线
-            if plan.showsCenter
-                && !visibleGroups(for: .center).isEmpty
-                && !visibleGroups(for: .right).isEmpty {
-                UnresizableDivider()
+                    // 中右两侧都有可见组时才显示分隔线
+                    if plan.showsCenter
+                        && !visibleGroups(for: .center).isEmpty
+                        && !visibleGroups(for: .right).isEmpty {
+                        UnresizableDivider()
+                    }
+                    renderRightSlot(plan: plan, interactive: interactive)
+                }
+                .onGeometryChange(for: CGRect.self) { proxy in
+                    proxy.frame(in: .named(LayoutProbeSpace.name))
+                } action: { rect in
+                    guard flexible else { return }
+                    LayoutProbe.shared.set(.topbarTrailingButtons, rect)
+                }
             }
-            renderRightSlot(plan: plan, interactive: interactive)
+            .onGeometryChange(for: CGRect.self) { proxy in
+                proxy.frame(in: .named(LayoutProbeSpace.name))
+            } action: { rect in
+                // 隐藏的内在宽探针也走这段，别让它的 frame 覆盖真实栏。
+                guard flexible else { return }
+                LayoutProbe.shared.set(.topbarTrailing, rect)
+            }
         }
     }
 

@@ -506,11 +506,23 @@ struct ContentView: View {
                                 if !rightSidebar.isPipChat {
                                     HSpace(Layout.seamHalfGap)
                                     SeamMarker(x: $rightSeamX)
+                                        .onGeometryChange(for: CGRect.self) { proxy in
+                                            proxy.frame(in: .named(LayoutProbeSpace.name))
+                                        } action: { rect in
+                                            LayoutProbe.shared.set(.rightSeam, rect)
+                                        }
+                                        .onDisappear { LayoutProbe.shared.clear(.rightSeam) }
                                     HSpace(Layout.seamHalfGap)
                                 }
 
                                 RightSidebarView(manager: rightSidebar)
                                 .frame(width: rightSidebar.isPipChat ? nil : rightSidebar.width)
+                                .onGeometryChange(for: CGRect.self) { proxy in
+                                    proxy.frame(in: .named(LayoutProbeSpace.name))
+                                } action: { rect in
+                                    LayoutProbe.shared.set(.rightSidebar, rect)
+                                }
+                                .onDisappear { LayoutProbe.shared.clear(.rightSidebar) }
                                 .transition(.move(edge: .trailing))
                             }
 
@@ -600,6 +612,10 @@ struct ContentView: View {
                     return .handled // 本 scheme 的未知路径：吞掉，不交给系统
                 })
                 .onAppear {
+                    // 2026-12-06：一次性清掉旧「默认内核 / 站点偏好 / 换引擎提示」，之后 CEF only。
+                    #if os(macOS)
+                    BrowserEngineRouter.migrateToCEFOnlyIfNeeded()
+                    #endif
                     // 启动即按当前状态确立窗口最小宽（此前只在状态变化时才更新，冷启动停在默认值）。
                     updateWindowMinWidth()
                     BrowserToolProvider.shared.rightSidebar = rightSidebar
@@ -758,6 +774,7 @@ struct ContentView: View {
                 .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
             }
         }
+        .coordinateSpace(name: LayoutProbeSpace.name)
         .alert("提醒通知", isPresented: $showAckError) {
             Button("好", role: .cancel) {}
         } message: {
@@ -806,6 +823,12 @@ struct ContentView: View {
                maxWidth: .infinity,
                alignment: .leading)
         .layoutPriority(1)
+        .onGeometryChange(for: CGRect.self) { proxy in
+            proxy.frame(in: .named(LayoutProbeSpace.name))
+        } action: { rect in
+            LayoutProbe.shared.set(.middleCard, rect)
+        }
+        .onDisappear { LayoutProbe.shared.clear(.middleCard) }
     }
 #endif
 

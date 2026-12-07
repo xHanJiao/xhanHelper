@@ -234,6 +234,18 @@ let package = Package(
             dependencies: ["DraftAutosaveCore"],
             path: "Tests/DraftAutosaveStoreTests"
         ),
+        // PromptHistoryCore — 输入框发送历史（UserDefaults 环形 + ↑/↓ 召回状态机）。
+        // 去重/上限/回草稿这些边界容易被改坏，抽出来让 swift test 钉住。
+        .target(
+            name: "PromptHistoryCore",
+            path: "xHelper/Shared",
+            sources: ["Services/PromptHistory.swift"]
+        ),
+        .testTarget(
+            name: "PromptHistoryCoreTests",
+            dependencies: ["PromptHistoryCore"],
+            path: "Tests/PromptHistoryCoreTests"
+        ),
         // ImageUploadCore — 选图即传的并发闸（上限内直接放行，超出按先来后到唤醒）。
         .target(
             name: "ImageUploadCore",
@@ -256,6 +268,18 @@ let package = Package(
             name: "ImageCardsCoreTests",
             dependencies: ["ImageCardsCore"],
             path: "Tests/ImageCardsCoreTests"
+        ),
+        // FreshItemsMergeCore — 右栏轮末「按 id 增量合并」的纯逻辑。
+        // 合并顺序 / 去重 / 空列表是图片面板不跳页、不重复的关键，用 swift test 钉住。
+        .target(
+            name: "FreshItemsMergeCore",
+            path: "xHelper/Shared",
+            sources: ["Utils/FreshItemsMerge.swift"]
+        ),
+        .testTarget(
+            name: "FreshItemsMergeCoreTests",
+            dependencies: ["FreshItemsMergeCore"],
+            path: "Tests/FreshItemsMergeCoreTests"
         ),
     ]
 )

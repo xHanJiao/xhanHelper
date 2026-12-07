@@ -391,3 +391,10 @@ server/data/profile-backup-<user8>-<YYYYMMDD-HHMMSS.纳秒>.json   // BJ 时间
 | 调度 | `CronRunner` 加 24h ticker + 启动补跑一次（ticker 首触在 +24h，重启频繁会永远等不到），running 标志防重入；`GetHookStatus` 增加 `profile_rewrite_remaining`。 |
 | CLI | `make profile-rebuild` 行为不变（默认 dry-run）、`--write` 落库；去掉没人用过的 `--events/--memories` 两个旋钮。 |
 | 前端 | 新增 `source=rewrite`，面板显示"每周整合"。 |
+
+### 2026-12-06 · 画像入口从设置移到右栏「更多」
+
+- 设置页收敛（见 `../settings-cloud-only/design.md`）后不再有「关于我」段；
+  `ProfileSettingsView` 改由右栏首页右下角「更多 → 我的画像」打开，仍是主窗 sheet，
+  沿用 `SettingsCard` / `SettingsStyle`，不改画像数据与编辑逻辑。
+- 影响：`Shared/Views/SidebarHomeView.swift`（`HomeMoreMenu`）、`xHelperMac/App.swift`。

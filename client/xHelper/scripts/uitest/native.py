@@ -111,6 +111,52 @@ class NativeDriver:
             raise NativeError(f"找不到按钮 {native_id}：{payload.get('error')}")
         return matches[0]
 
+    def bounds(self, native_id: str, surface: str | None = None) -> dict:
+        """按 identifier 取 AX bounds（屏幕坐标，左上原点）。
+
+        `find` 对非交互元素（如分隔线手柄）会直接带 bounds 但 ref_id 为 null；
+        交互元素才走 `get --property bounds`。
+        """
+        match = self.find_native(native_id, surface=surface)
+        value = match.get("bounds")
+        if not isinstance(value, dict) or not value:
+            ref = match.get("ref_id")
+            if not ref:
+                raise NativeError(f"{native_id} 没有 bounds 也没有可用 ref：{match}")
+            payload = self.agent("get", ref, "--property", "bounds")
+            value = (payload.get("data") or {}).get("value") or {}
+        if not isinstance(value, dict) or not value:
+            raise NativeError(f"取 {native_id} bounds 失败：{value or match}")
+        try:
+            return {k: float(value[k]) for k in ("x", "y", "width", "height")}
+        except (KeyError, TypeError, ValueError) as exc:
+            raise NativeError(f"{native_id} bounds 字段不全：{value}") from exc
+
+    def drag_xy(
+        self,
+        x1: float,
+        y1: float,
+        x2: float,
+        y2: float,
+        duration_ms: int = 350,
+        drop_delay_ms: int = 250,
+    ) -> dict:
+        """屏幕坐标拖拽；只给 focus/regress 用例用（会移动真实鼠标）。"""
+        payload = self.agent(
+            "drag",
+            f"--from-xy={x1},{y1}",
+            f"--to-xy={x2},{y2}",
+            "--headed",
+            "--duration",
+            str(duration_ms),
+            "--drop-delay",
+            str(drop_delay_ms),
+            timeout=30,
+        )
+        if not payload.get("ok"):
+            raise NativeError(f"拖拽 ({x1},{y1})→({x2},{y2}) 失败：{payload.get('error')}")
+        return payload
+
     def click_button(self, native_id: str, surface: str | None = None) -> dict:
         element = self.find_button(native_id, surface)
         payload = self.agent("click", element["ref_id"])
@@ -197,6 +243,14 @@ class NativeDriver:
         if not payload.get("ok"):
             raise NativeError(f"按键 {combo} 失败：{payload.get('error')}")
         return payload
+
+    def press_foreground(self, key: str) -> dict:
+        """发全局按键给最前台 App（Peekaboo --foreground → CGEvent）。
+
+        CEF 页面全屏后窗口在 AX 里不可见（agent-desktop / Peekaboo 都找不到窗口的
+        focused element，`press` 被拒），只能走全局投递；调用方先确保目标 App 在最前。
+        """
+        return self.peek("press", key, "--foreground", "--json")
 
     def _peek_press(self, key: str) -> None:
         self.peek("press", key, "--pid", str(self.pid), "--foreground", "--json")
@@ -322,6 +376,20 @@ class NativeDriver:
                 return True
             time.sleep(0.2)
         return False
+
+    def activate(self, timeout: float = 8) -> None:
+        """把测试实例拉到前台（物理拖拽前用；focus() 只负责改完还回去）。"""
+        subprocess.run(["open", "-b", self.bundle_id], check=False)
+        if not self.wait_front(self.bundle_id, timeout=timeout):
+            raise NativeError(f"无法把测试实例拉到前台：{self.bundle_id}")
+        # 多实例/跨 Space 时 open -b 只激活 App，不保证测试窗成为 key window：物理拖拽
+        # 会落到别的窗口上。用 Peekaboo 把主窗带回当前 Space 并聚焦（window-id 要纯数字）。
+        window_id = self.main_window_id()
+        self.peek(
+            "window", "focus", "--pid", str(self.pid),
+            "--window-id", window_id.removeprefix("w-"),
+            "--bring-to-current-space", "--json",
+        )
 
     def _bundle_running(self, bundle_id: str) -> bool:
         try:

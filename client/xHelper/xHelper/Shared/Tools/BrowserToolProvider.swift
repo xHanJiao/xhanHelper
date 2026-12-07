@@ -234,7 +234,7 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
                                    "background": boolProp("是否后台打开（不切走当前标签页），默认 true"),
                                    "engine": ["type": "string",
                                               "enum": ["cef", "compat"],
-                                              "description": "指定内核（可选）：cef=主引擎 Chromium（默认，谷歌登录/风控正常），compat=兼容 WebKit（看视频、主引擎渲染异常时的兜底）。不填按域名规则自动选（视频站自动走 compat）"]]), isReadOnly: true),
+                                              "description": "指定内核（可选）：cef=主引擎 Chromium（默认）；compat=兼容 WebKit（仅 PDF/非 http/主引擎不可用时的兜底）。正常浏览不要指定，不填按域名规则自动选（默认 CEF）。"]]), isReadOnly: true),
             LocalToolSchema(name: "agent_browser_close",            description: "关闭本任务打开的全部标签页（只关 agent 标签，用户自己的标签不受影响）", inputSchema: objProps([:]), isReadOnly: true),
             LocalToolSchema(name: "agent_browser_close_tab",        description: "关闭指定的单个标签页，释放内存。tabId 从 list_tabs 获取；不用的页面请及时关闭。只能关闭本任务（owner 相同）的标签；用户自己的标签需用户授权", inputSchema: objProps(["tabId": strProp("tab的id，从list_tabs获取")]), isReadOnly: true),
             LocalToolSchema(name: "agent_browser_list_tabs",        description: "列出当前所有打开的标签页（id/url/title/owner）。每项带 owner 标注：user=用户自己的标签，main:<convID> / subagent:<convID>=agent 自己任务的标签。返回的 activeTabId 就是用户当前正在看的那页。用户要求操作他自己打开的页面时（如「帮我操作我打开的这个页」），用 owner=user 对应的 tabId：读取免费，写/交互首次会弹一次授权确认，允许后同一任务/会话内免再确认", inputSchema: objProps([:]), isReadOnly: true),
@@ -2319,7 +2319,7 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
     /// 立即开新 tab 并加载 URL（收藏夹/历史点击打开，不等加载完成就显示 tab）。
     /// - Parameter openerEngine: `target=_blank` / `window.open` / `noopener` 跳转时传 opener 的引擎
     ///   （D17：引擎跟 opener 一致）。跨引擎会断 `window.opener` + cookie 域，登录弹窗必挂。
-    /// - Parameter engine: 用户/agent **显式指定**引擎（地址栏切换按钮、视频站提示条、`open_url` 的
+    /// - Parameter engine: 用户/agent **显式指定**引擎（视频提示条、`open_url` 的
     ///   `engine`）。优先级最高（§9.2.2 第 2 条）。
     /// - Parameter after: 产生这次跳转的源 tab id（网页里点击/`noopener` 导航）——新 tab 插在它右边。
     func openURL(_ url: URL, openerEngine: BrowserEngine? = nil, engine: BrowserEngine? = nil, after: String? = nil) {

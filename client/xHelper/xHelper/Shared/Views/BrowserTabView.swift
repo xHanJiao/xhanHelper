@@ -30,6 +30,8 @@ struct BrowserTabView: View {
     @State private var showSuggestions = false
     @State private var suppressSuggestions = false
     @State private var didNavigateSelection = false
+    /// CEF 页面 HTML5 全屏期间视图被搬到主窗口覆盖层：容器不能把它抢回侧栏。
+    @State private var pageIsFullscreen = false
     @FocusState private var urlFocused: Bool
     @FocusState private var findFocused: Bool
     @ObservedObject private var findCoordinator = BrowserFindCoordinator.shared
@@ -84,7 +86,7 @@ struct BrowserTabView: View {
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                BrowserWebView(page: page)
+                BrowserWebView(page: page, isPageFullscreen: pageIsFullscreen)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .clipped()
             }
@@ -210,42 +212,10 @@ struct BrowserTabView: View {
                 .onKeyPress(.escape, phases: .down) { _ in handleEscapeKey() }
 
             mediaPanelButton
-            engineSwitchButton
             bookmarkButton
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
-    }
-
-    /// 换引擎打开：主引擎（Chromium）↔ 兼容（WebKit）。
-    ///
-    /// 这是 §9.2.4 的"兜底出口"——检测永远有漏网（H.264 缺失可能黑屏不报错），所以任何 tab 都要能
-    /// 一键换个内核重开，而不是让用户自己去猜。点一次同时记进偏好表（D15 第 4 条：别再问同一站）。
-    private var engineSwitchButton: some View {
-        let other: BrowserEngine = page.engine == .cef ? .compat : .cef
-        let url = currentPageURL().flatMap(URL.init(string:))
-        // 目标引擎是 CEF 但主引擎起不来时，别给一个点了必然降级回来的按钮
-        let enabled = url != nil && (other != .cef || !BrowserToolProvider.shared.isCefUnavailable)
-        return Button {
-            guard let url else { return }
-            EnginePreferenceStore.setEngine(other, for: url.host)
-            BrowserToolProvider.shared.openURL(url, engine: other)
-        } label: {
-            // 图标表示**当前**引擎（globe=主引擎 Chromium / safari=兼容 WebKit），动作由 tooltip 说明：
-            // 显示"目标引擎"会让人误读成"我现在在另一个引擎里"。
-            Image(systemName: page.engine == .cef ? "globe" : "safari")
-                .font(.system(size: 12))
-                .foregroundColor(.secondary)
-                .frame(width: 22, height: 22)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("browser.engineSwitch")
-        .disabled(!enabled)
-        .opacity(enabled ? 1 : 0.3)
-        .help(page.engine == .cef
-            ? "当前：主引擎（Chromium）· 点击用兼容模式（WebKit）打开本页"
-            : "当前：兼容模式（WebKit）· 点击用主引擎（Chromium）打开本页")
     }
 
     /// 本页资源（媒体下载面板）：捕获当前页 webView 打开侧栏「本页资源」tab。
@@ -283,7 +253,7 @@ struct BrowserTabView: View {
                 actionTitle: "用兼容模式打开",
                 action: {
                     guard let url = page.url else { return }
-                    EnginePreferenceStore.setEngine(.compat, for: url.host)
+                    // 一次性兜底：只在这次打开兼容引擎，不写站点偏好（设置/地址栏的常规划换入口已删）。
                     BrowserToolProvider.shared.openURL(url, engine: .compat)
                 },
                 onClose: {
@@ -671,6 +641,9 @@ struct BrowserTabView: View {
         canGoForward = page.canGoForward
         // CEF 没有 estimatedProgress，进度条自然不显示（条件要求 progress > 0）
         progress = page.wkWebView?.estimatedProgress ?? 0
+        #if os(macOS)
+        pageIsFullscreen = (page as? CefPage)?.isPageFullscreen ?? false
+        #endif
         updateVideoHint(for: u)
         updateMediaHint(for: u)
     }
@@ -726,20 +699,47 @@ struct BrowserTabView: View {
 #if os(macOS)
 private struct BrowserWebView: NSViewRepresentable {
     let page: BrowserPage
+    /// 只用来触发 updateNSView；权威状态仍读 CefPage.isPageFullscreen。
+    let isPageFullscreen: Bool
 
-    func makeNSView(context: Context) -> XHPageView {
-        return page.hostingView
+    func makeNSView(context: Context) -> NSView {
+        // WK 兼容页保持原样。CEF 用普通 NSView 容器隔离 SwiftUI 的 AutoLayout：
+        // HTML5 全屏时 CEF 视图会被搬进 window.contentView，容器只留一个空壳，
+        // 直接返回 CEF 视图会被 SwiftUI 的祖先约束压成 0 尺寸。
+        guard page.engine == .cef else { return page.hostingView }
+        let container = NSView()
+        if isPageFullscreen || (page as? CefPage)?.isPageFullscreen == true {
+            return container
+        }
+        attach(page.hostingView, to: container)
+        return container
     }
 
-    func updateNSView(_ nsView: XHPageView, context: Context) {
-        if nsView !== page.hostingView {
-            pipLog("page hosting view UPDATE (stale!): attached=\(ObjectIdentifier(nsView)) want=\(ObjectIdentifier(page.hostingView))")
+    func updateNSView(_ nsView: NSView, context: Context) {
+        guard page.engine == .cef else {
+            if nsView !== page.hostingView {
+                pipLog("page hosting view UPDATE (stale!): attached=\(ObjectIdentifier(nsView)) want=\(ObjectIdentifier(page.hostingView))")
+            }
+            return
         }
+        // 全屏 overlay 正拿着视图（或正在搬回）：别从 contentView 抢回侧栏。
+        if isPageFullscreen || (page as? CefPage)?.isPageFullscreen == true { return }
+        if page.hostingView.superview !== nsView {
+            attach(page.hostingView, to: nsView)
+        }
+    }
+
+    private func attach(_ view: NSView, to container: NSView) {
+        view.translatesAutoresizingMaskIntoConstraints = true
+        view.autoresizingMask = [.width, .height]
+        view.frame = container.bounds
+        container.addSubview(view)
     }
 }
 #else
 private struct BrowserWebView: UIViewRepresentable {
     let page: BrowserPage
+    let isPageFullscreen: Bool
 
     func makeUIView(context: Context) -> XHPageView {
         return page.hostingView

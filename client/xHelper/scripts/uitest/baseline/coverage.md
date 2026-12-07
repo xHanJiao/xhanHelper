@@ -5,7 +5,7 @@
 
 | 产品面 | 用例 | 断言 |
 |---|---|---|
-| 浏览器机制 / 引擎 / tab / 焦点 | `test_browser_bridge.py`（12）、`test_native_ui.py`（6） | 桥协议、CEF/WK、关闭/切换、菜单/确认框/文件面板 |
+| 浏览器机制 / 引擎 / tab / 焦点 | `test_browser_bridge.py`（12）、`test_native_ui.py`（8，含 1 条 regress 页面全屏） | 桥协议、CEF/WK、关闭/切换、菜单/确认框/文件面板、全屏进/退、发送历史召回 |
 | 顶栏 5 入口 / 设置 / 会话切换 / 浏览器历史 | `test_deep_probe.py`（4） | tab 开合、设置窗、Cmd+Shift+↑/↓、后退/前进/刷新 |
 | 主窗 AX 契约 | `test_contracts.py::test_ax_inventory` | `baseline/ax.json` 里的 identifier 一个都不少 |
 | 后端热点接口字段 / 鉴权 | `test_contracts.py`（参数化） | 列表 key 仍在；无 token 401；未知路由 404 |
@@ -14,12 +14,31 @@
 | 生图（聊天卡片） | `test_journeys.py::test_journey_03_image_gen_card`（`--ship`） | 假方舟出图；卡片 identifier/标题、消息 `image_cards`、私有原图 200/401 |
 | 图生图（聊天卡片） | `test_journeys.py::test_journey_04_image_edit_card`（`--ship`） | 生成→`edit_image` 两张卡、`tool_calls_json` 带参考图 id、假方舟日志第二次请求带 `image` |
 | 8 类工具链路 | `test_agent_journeys.py`（8，`--regress`） | `tool_calls_json` 含目标工具 + 对应 DB 行/效果 |
+| 布局几何（窗口底线 / 顶栏 / 右栏 / 分隔线） | `test_layout.py`（12，含 1 条 `regress`+`intrusive` 拖拽） | 卡片/右栏/右簇 rect 关系；033/014/034/025/032/085；拖拽 Δcard ≈ −Δsidebar |
+| 布局 bug 样例清单 | `test_layout_manifest.py`（`--regress`） | `baseline/layout-bugs.json` 的 automated 样例都被收集；带 `<!-- layout -->` 的 bug 文档必须登记 |
 | 用例清单完整性 | `test_manifest.py`（`--regress`） | 收集到的 nodeid 集合与 `baseline/suite.json` 一致 |
+
+会碰物理鼠标/键盘/前台的 10 条标了 `intrusive`（native_02–07、deep_02–04、拖拽）：
+默认门不选；`--ship`/`--regress` 在电脑空闲时才跑，用户操作中会 skip（见 README）。
 
 子任务旅程用纯服务端的 `user_context`；`file_explore` / `web_explore` 需要客户端工具回传
 （API 层请求没有 `client_tools`），仍走手工联调。
 生图旅程用本地假方舟（`fake_ark.py`，测试实例 env 只改非 prod），不调用真实 Ark；
 `--dev-server` 复用 `make dev` 时自动 skip。
+
+## 布局基线（不存 golden）
+
+`tests/test_layout.py` 只断几何关系，不存坐标快照：
+
+- 期望常量来自 `bridge.state()["layout_constants"]`（与 `LayoutConstants.swift` 同源），
+  不在 Python 里抄 380 / 424 / 822。
+- rect 来自 `bridge.state()["layout"]`（`LayoutProbe` 在根坐标空间量，见
+  `Shared/Services/LayoutProbe.swift`）。中栏卡片是 `.background` 画的，硬塞 AX 元素会改
+  VoiceOver 结构，所以这里走探针；分隔线手柄另有 `layout.seam.right` 供 AX 调试。
+- 拖拽用 `native.drag_xy` 物理拖拽，会移动真实鼠标，标 `@pytest.mark.intrusive` +
+  `@pytest.mark.regress`；默认门只跑 `set_sidebar_width` / `set_pip` 的状态注入。
+- `baseline/layout-bugs.json` 是布局 bug 的样例账本，`test_layout_manifest.py` 在 `--regress`
+  对账；新增布局 bug 时给文档打 `<!-- layout -->`，登记后补 `回归样例：` 行。
 
 ## 未覆盖（有意）
 
@@ -40,6 +59,12 @@
 # 后端路由
 cd server && go test ./internal/controller -run TestRouteInventory -update-routes
 # AX / 接口字段：按实际值改 JSON，再跑 --ship 验证
+# 用例清单：新增 / 改名测试后重生成
+cd client/xHelper/scripts/uitest
+python3 -m pytest tests --collect-only -q 2>/dev/null \
+  | grep '^tests/' \
+  | python3 -c 'import sys,json; print(json.dumps([l.strip() for l in sys.stdin if l.strip()], indent=2, ensure_ascii=False))' \
+  > baseline/suite.json
 ```
 
 不要从一次失败的运行里直接抄新值：先确认失败是「预期变更」还是「真回归」。

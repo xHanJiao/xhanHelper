@@ -64,6 +64,8 @@ struct ShortcutGuideView: View {
         ShortcutSection(icon: "text.bubble", title: "聊天输入", hint: "输入框聚焦时", items: [
             ShortcutItem(keys: ["⏎"], desc: "发送消息"),
             ShortcutItem(keys: ["⇧", "⏎"], desc: "换行"),
+            ShortcutItem(keys: ["↑"], desc: "上一条发送记录（空草稿或光标在开头）"),
+            ShortcutItem(keys: ["↓"], desc: "下一条发送记录 / 回到草稿"),
             ShortcutItem(keys: ["Tab"], desc: "切换计划模式（关/计划）"),
             ShortcutItem(keys: ["⌃", "C"], desc: "清空输入（文字与图片）"),
         ]),

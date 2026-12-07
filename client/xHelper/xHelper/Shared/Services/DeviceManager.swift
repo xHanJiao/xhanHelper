@@ -47,11 +47,13 @@ class DeviceManager: ObservableObject {
         if LocalBackendManager.isActive {
             return LocalBackendManager.shared.baseURL
         }
-        // 云端模式：显式设了 xhan_server_url 就改用它（逃生口），否则连默认云端地址。
-        // 注意：逃生口填错环境（dev 填 prod 端口）会被后端按 token 前缀 403 拒绝。
-        if let override = LocalPaths.serverURLOverride {
+        // 2026-12-06：正常构建不再读 xhan_server_url（服务地址已从设置删除）。
+        // 仅 DEBUG UI 测试实例保留逃生口，用于连外部 dev server（XHAN_UITEST_DEV_SERVER）。
+        #if DEBUG
+        if LocalPaths.instanceSlug != nil, let override = LocalPaths.serverURLOverride {
             return override
         }
+        #endif
         return Self.defaultBaseURL
         #elseif DEBUG
         return LocalPaths.serverURLOverride ?? Self.defaultBaseURL

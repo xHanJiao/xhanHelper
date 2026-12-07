@@ -133,8 +133,10 @@
 
 ## 7. 面板搬进设置
 
-`BrowsePanel` 枚举**保留全部 case**（`DocumentSelectionCoordinator`、设置「内容与工具」、深链都依赖），只新增 `static let homePanels: [BrowsePanel]` 供首页渲染。
-2026-12-05 起首页第 6 位由事件换成图片；记忆 / 智能体 / 监控看板 / 事件四项从首页移除（事件改从设置进入）。
+> 2026-12-06 已反向迁移：功能入口改到右栏首页右下角「更多」菜单，设置页只留真设置；见文末「后续变更」。
+
+`BrowsePanel` 枚举**保留全部 case**（`DocumentSelectionCoordinator`、右栏「更多」、深链都依赖），只新增 `static let homePanels: [BrowsePanel]` 供首页渲染。
+2026-12-05 起首页第 6 位由事件换成图片；记忆 / 智能体 / 监控看板 / 事件四项从首页移除（改从首页右下角「更多」进入）。
 
 2026-11-18 起 `homePanels` 同时决定**顶栏 ⌘1–N 导航组**（经 `SidebarQuickEntry.all`，浏览器在首），两处一键对齐；见本文末「后续变更」。
 
@@ -269,6 +271,7 @@
   挂着首页聊天时视图永不重挂，`.task` 不会再跑；聊天写入没有任何信号，之前只能等下次切换 + 60s 过期。
 - **不覆盖**：正开着的那三个面板不主动重拉（会重置分页/筛选滚动），要等切走再回来；书架/浏览器不受影响
   （前者本地进度，后者 tab 是 `@Published` 实时反映）。
+  （2026-12-06 补：可见面板改为轮末 stale + pill，图片在顶部时自动增量合并；见文末条目。）
 - **已知死角**：后台产生的变更（事件自动归并、定时/反思投递的提醒）没有 SSE 信号，仍要等下次挂载或 60s 过期；
   彻底解决要服务端按域推事件，本次不做。
 - **影响文件**：`Shared/Views/ContentView.swift`、`Shared/ViewModels/{SidebarHome,Bill,Artifact,Document}ViewModel.swift`。
@@ -295,3 +298,45 @@
   `Shared/ViewModels/{SidebarHome,Image}ViewModel.swift`、`Shared/Services/APIClient.swift`、
   `Shared/Views/SidebarHomeFormat.swift`、`xHelperMac/App.swift`、`Assets.xcassets/sidebar_images`、
   `client/xHelper/Tests/SidebarHomeCoreTests`、`client/xHelper/scripts/{snapshot-homecards.swift,uitest/...}`。
+
+### 2026-12-06 · 轮末右栏面板新鲜度（图片顶部自动合并 / 其它面板 pill）
+
+估算（开工）：5 面 / 2 缝（1 条需先建探针）/ 2 次真机往返 / 0 个待拍决定 → 3–6h
+
+- **问题**：右栏 tab 保活（`renderableTabIds` 只挂激活 tab），图片面板的 `.task` 只在挂载时跑；
+  聊天生成图片后没有任何信号让面板重拉，列表一直停在旧数据。2026-11-26 的条目明确写了
+  「正开着的那三个面板不主动重拉」，这次正好落在这个缝里。
+- **决定**（用户拍板 A′；pill 视觉选「浅底 + 描边」）：
+  1. `.chatTurnEnded` 只作用于**当前可见面板**（`PanelTabView` 只在激活 tab 挂载；隐藏面板重进时靠 `.task`）。
+  2. 图片面板：轮末只拉第一页，按 id 增量合并。**列表在顶部或空列表**时直接合入，新图自动出现在最前、不出 pill；
+     否则暂存并出「N 张新图片」pill，列表与滚动位置都不动；点 pill 才合并并滚回顶部。
+     **绝不整表替换**，所以任何面板都不会被轮末信号拉回第一页。
+  3. 其它有聊天写路径的面板（账单 / 记忆 / 灵阅 / 文档 / 事件 / 智能体）只置 stale、出「有更新 · 刷新」pill；
+     点 pill 才走原有刷新（显式动作，允许回第一页）。提醒继续走 `reminders_changed` SSE；
+     书架（本地 EPUB）/ 监控看板（WebView）聊天不会写，不接。
+  4. 多选 / 编辑 / 上传 / 删除中先不弹 pill，stale 留着，退出后自动出现；图片的轮末增量推迟到操作结束再跑。
+  5. 编译期强制：`chatFreshnessPolicy` / `isBusyForFreshness` / `hasFreshData` 对 `BrowsePanel` 穷举、不留 `default`。
+- **已知边界**：
+  - 其它面板仍是「提示后手动刷新」，不是全自动；要全自动且不跳页得把 offset 分页换 cursor / 服务端 delta。
+  - 图片合并只处理第一页的新增；第一页之外的删除要等一次全量加载（手动刷新 / 重进面板）。
+  - 顶部判定用 `onScrollGeometryChange`（内容偏移 ≤1pt）；只有判定为顶部才自动合并。
+  - 跨设备 / 后台 worker 的变更仍靠轮末统一提示，没有按域推送。
+  - 客户端拿不到「本轮到底写了哪个域」的信号，所以其它面板每个轮末都会提示一次（即使没改动）；
+    要精准得加服务端按域事件或轮末变更摘要。
+- **验证**：`FreshItemsMergeCore` 单测（去重 / 顺序 / 空列表）；UI 回归 `journey_03` 先打开图片面板再生成图，
+  不点刷新断言 `image.tile.<id>` 自动出现。
+- **影响文件**：`Shared/Views/{BrowsePanelView,ImageListView,FreshnessPill}.swift`（后者新）、
+  `Shared/ViewModels/ImageViewModel.swift`、`Shared/Utils/FreshItemsMerge.swift`（新）、
+  `client/xHelper/Package.swift`、`Tests/FreshItemsMergeCoreTests`、`scripts/uitest/tests/test_journeys.py`。
+### 2026-12-06 · 设置页收敛，功能入口回右栏「更多」
+
+- **决定**（用户拍板）：设置页只留外观 / 语音 / 提醒（含日历）/ 文件与权限 / 维护；
+  连接、本地服务、服务地址、浏览器内核、内容与工具、关于我、浏览、帮助全部从设置移除。
+  原「内容与工具」四项（记忆 / 事件 / 智能体 / 监控看板）与「已归档会话 / 诊断日志 / 快捷键 /
+  我的画像」改由右栏首页右下角「更多」菜单进入；「账单记录」是首页卡/面板的重复入口，直接删。
+- **本地版**：正常构建禁用本地后端（`LocalBackendManager.isActive == false`），仅 DEBUG UI 测试实例
+  保留本地 SQLite 后端；本地版代码清理另开一轮。
+- **服务地址**：macOS 正常构建不再读 `xhan_server_url`；仅 iOS Debug 与 UI 测试实例保留逃生口。
+- **影响文件**：`xHelperMac/App.swift`、`Shared/Views/SidebarHomeView.swift`（`HomeMoreMenu`）、
+  `Shared/Services/LocalBackendManager.swift`、`Shared/Services/DeviceManager.swift`、
+  `Shared/Services/LocalPaths.swift`；设计正本见 `../settings-cloud-only/design.md`。

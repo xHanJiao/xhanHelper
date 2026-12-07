@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>聊天卡片 · 左右分栏版（插画）</title>
+<style>
+  :root {
+    --chat-bg: #F7EEDD;
+    --chat-bg-deep: #EFE2C8;
+    --surface: #F2F7F3;
+    --ink: #3B2E1F;
+    --accent: #2F7D63;
+    --accent2: #41C9E2;
+    --tool: #E8E4EF;
+    --user: #2A7F58;
+    --muted: color-mix(in srgb, var(--ink) 60%, transparent);
+    --hairline: color-mix(in srgb, var(--ink) 13%, transparent);
+    --tile: color-mix(in srgb, var(--accent) 14%, transparent);
+    --panel: color-mix(in srgb, var(--surface) 55%, transparent);
+    --rail-top: color-mix(in srgb, var(--accent) 14%, var(--surface));
+    --rail-bottom: color-mix(in srgb, var(--accent) 4%, var(--surface));
+    --shadow: 0 8px 30px rgba(59, 46, 31, .10);
+    --zoom: 1;
+  }
+  html[data-theme="dark"] {
+    --chat-bg: #1C1C1E;
+    --chat-bg-deep: #141416;
+    --surface: #2C2E2D;
+    --ink: #FFFFFF;
+    --accent: #92C8B4;
+    --accent2: #41C9E2;
+    --tool: #2E2B36;
+    --user: #90D4A8;
+    --muted: color-mix(in srgb, var(--ink) 60%, transparent);
+    --hairline: color-mix(in srgb, var(--ink) 15%, transparent);
+    --tile: color-mix(in srgb, var(--accent) 24%, transparent);
+    --panel: color-mix(in srgb, var(--surface) 55%, transparent);
+    --rail-top: color-mix(in srgb, var(--accent) 20%, var(--surface));
+    --rail-bottom: color-mix(in srgb, var(--accent) 6%, var(--surface));
+    --shadow: 0 8px 30px rgba(0, 0, 0, .35);
+  }
+  html[data-zoom="s"] { --zoom: .92; }
+  html[data-zoom="m"] { --zoom: 1; }
+  html[data-zoom="l"] { --zoom: 1.08; }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--chat-bg-deep);
+    color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  #stage { zoom: var(--zoom); }
+  .page { max-width: 1040px; margin: 0 auto; padding: 44px 28px 120px; }
+
+  h1 { font-size: 27px; line-height: 1.2; letter-spacing: -.02em; margin: 0 0 8px; }
+  .sub { font-size: 13px; color: var(--muted); margin: 0 0 22px; }
+  .section-title { font-size: 13px; font-weight: 700; letter-spacing: .04em; color: var(--muted); margin: 26px 0 10px; }
+
+  .scheme {
+    display: flex; width: 360px; max-width: 100%; height: 112px;
+    border-radius: 20px; overflow: hidden;
+    background: var(--surface); border: .5px solid var(--hairline);
+    margin: 0 0 16px;
+  }
+  .scheme-rail {
+    width: 116px; flex: none; display: grid; place-items: center; text-align: center;
+    background: linear-gradient(90deg,
+      var(--rail-top) 0%,
+      var(--rail-bottom) 70%,
+      var(--surface) 100%);
+    font-size: 12px; font-weight: 600;
+  }
+  .scheme-rail small { display: block; font-weight: 400; color: var(--muted); margin-top: 3px; }
+  .scheme-copy { flex: 1; display: grid; place-items: center; text-align: center; font-size: 12px; font-weight: 600; }
+  .scheme-copy small { display: block; font-weight: 400; color: var(--muted); margin-top: 3px; }
+
+  .notes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 12px 0 20px; }
+  .note {
+    padding: 12px 14px; border-radius: 12px; background: var(--panel);
+    border: .5px solid var(--hairline);
+  }
+  .note b { display: block; font-size: 12px; margin-bottom: 3px; color: var(--ink); }
+  .note p { margin: 0; font-size: 11.5px; line-height: 1.55; color: var(--muted); }
+
+  .table-wrap { border-radius: 12px; background: var(--panel); border: .5px solid var(--hairline); overflow: hidden; margin-bottom: 18px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th, td { text-align: left; padding: 9px 12px; border-bottom: .5px solid var(--hairline); vertical-align: top; }
+  tr:last-child td { border-bottom: 0; }
+  th { font-size: 10.5px; font-weight: 600; color: var(--muted); letter-spacing: .03em; }
+  td { color: var(--ink); line-height: 1.45; }
+  td small { color: var(--muted); }
+
+  .hint { font-size: 10.5px; line-height: 1.55; color: var(--muted); margin: 8px 0 0; }
+
+  .variant-head { display: flex; gap: 14px; align-items: flex-start; margin: 42px 0 16px; padding-top: 26px; border-top: .5px solid var(--hairline); }
+  .badge {
+    flex: none; width: 36px; height: 36px; border-radius: 10px;
+    background: var(--accent); color: #FFFFFF;
+    display: grid; place-items: center; font-weight: 700; font-size: 15px;
+  }
+  html[data-theme="dark"] .badge { color: #1C1C1E; }
+  .variant-head h2 { font-size: 18px; margin: 0 0 3px; line-height: 1.3; }
+  .variant-head p { font-size: 12.5px; line-height: 1.5; color: var(--muted); margin: 0; max-width: 700px; }
+
+  .variant-body { display: flex; flex-direction: column; gap: 16px; }
+  .chat-panel {
+    width: 760px; max-width: 100%;
+    background: var(--chat-bg);
+    border: .5px solid var(--hairline);
+    border-radius: 16px;
+    padding: 22px 38px 26px;
+  }
+  .user-line { text-align: right; font-size: 14px; color: var(--user); margin: 0 0 18px; }
+  .cards-stack { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; margin-bottom: 18px; }
+  .assistant-line { font-size: 13.5px; line-height: 1.65; color: var(--ink); max-width: 560px; }
+
+  .strip-panel {
+    width: 860px; max-width: 100%;
+    background: var(--chat-bg);
+    border: .5px solid var(--hairline);
+    border-radius: 16px;
+    padding: 14px 18px 12px;
+    overflow-x: auto;
+  }
+  .panel-label { font-size: 10.5px; color: var(--muted); margin: 0 0 10px; }
+  .strip-row { display: flex; align-items: center; gap: 10px; width: max-content; }
+
+  /* ---- 左右分栏卡 ---- */
+  .card {
+    display: flex;
+    width: 360px; height: 180px;
+    overflow: hidden;
+    background: var(--surface);
+    border-radius: 22px;
+    position: relative;
+  }
+  .rail {
+    width: 116px; flex: none;
+    display: grid; place-items: center;
+    background: linear-gradient(90deg,
+      var(--rail-top) 0%,
+      var(--rail-bottom) 70%,
+      var(--surface) 100%);
+    overflow: hidden;
+  }
+  .rail .art { display: grid; place-items: center; width: 100%; height: 100%; }
+  .rail .art svg { display: block; width: 90%; height: auto; max-height: 70%; }
+
+  .copy {
+    flex: 1 1 auto; min-width: 0;
+    padding: 14px 14px 14px 16px;
+    display: flex; flex-direction: column;
+    position: relative;
+  }
+  .text { margin: auto 0; padding-right: 18px; }
+  .title {
+    font-size: 14px; font-weight: 600; line-height: 1.35;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .body {
+    font-size: 11.5px; line-height: 1.5; color: var(--muted);
+    display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;
+    overflow: hidden; margin-top: 6px;
+  }
+  .chev { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); }
+  .chev svg { display: block; width: 9px; height: 9px; color: var(--ink); opacity: .32; }
+  .footer { margin-top: auto; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .meta { font-size: 10px; color: var(--muted); }
+  .dl {
+    width: 20px; height: 20px; padding: 0; border-radius: 6px;
+    border: .5px solid color-mix(in srgb, var(--ink) 16%, transparent);
+    background: transparent; color: var(--muted);
+    display: grid; place-items: center;
+  }
+  .dl svg { display: block; width: 11px; height: 11px; }
+
+  /* 卡片条 */
+  .strip-row .card { width: 240px; height: 96px; border-radius: 16px; }
+  .strip-row .rail { width: 80px; }
+  .strip-row .rail .art svg { width: 90%; max-height: 64%; }
+  .strip-row .copy { padding: 10px 10px 10px 12px; }
+  .strip-row .text { padding-right: 14px; }
+  .strip-row .title { font-size: 13px; }
+  .strip-row .body { font-size: 11px; margin-top: 4px; -webkit-line-clamp: 2; }
+  .strip-row .chev { right: 8px; }
+  .strip-row .more {
+    flex: none; width: 72px; height: 96px; border-radius: 16px;
+    display: grid; place-items: center;
+    font-size: 14px; color: var(--muted);
+    background: color-mix(in srgb, var(--ink) 4%, transparent);
+    border: 1px dashed color-mix(in srgb, var(--ink) 35%, transparent);
+  }
+
+  /* ---- 底部控制条 ---- */
+  .ui {
+    position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%);
+    display: flex; gap: 14px; align-items: center; flex-wrap: wrap;
+    padding: 7px 11px; border-radius: 999px;
+    background: var(--surface); border: .5px solid var(--hairline);
+    box-shadow: var(--shadow); z-index: 9; font-size: 12px;
+  }
+  .ui-group { display: flex; gap: 3px; align-items: center; }
+  .ui-label { font-size: 10.5px; color: var(--muted); margin-right: 2px; }
+  .ui button {
+    border: 0; background: transparent; color: var(--muted);
+    font: inherit; padding: 5px 9px; border-radius: 999px; cursor: pointer;
+  }
+  .ui button.on { background: var(--tile); color: var(--accent); font-weight: 600; }
+
+  @media (max-width: 860px) {
+    .notes { grid-template-columns: 1fr; }
+    .chat-panel { padding: 18px 20px 22px; }
+    .card { width: 100%; max-width: 420px; }
+  }
+</style>
+</head>
+<body>
+<div id="stage">
+<div class="page">
+
+  <h1>聊天卡片 · 左右分栏版</h1>
+  <p class="sub">按你的草图：左插画栏 ｜ 右内容区（标题 + 正文）。左栏只用插画，不用 SF Symbol；接缝用淡染带渐隐，不画分隔线。</p>
+
+  <div class="scheme">
+    <div class="scheme-rail">插画区<small>约 33%</small></div>
+    <div class="scheme-copy">内容区<small>标题 + 正文</small></div>
+  </div>
+
+  <div class="notes">
+    <div class="note"><b>单张尺寸（起点）</b><p>360 × 180，左栏 116 —— 和右侧栏首页卡片的 116 宽图带一致。淡染带在接缝前约 32pt 渐隐到内容底色；插画垂直居中，右栏文字块垂直居中。</p></div>
+    <div class="note"><b>卡片条里的版本</b><p>240 × 96，左栏 80。结构和单张完全一样，只是等比缩小；折叠与「＋N」不动。</p></div>
+    <div class="note"><b>插画来源</b><p>三张卡左栏都严格使用右侧栏首页同一套插画：文档 <code>sidebar_document</code>、灵阅 <code>sidebar_artifact</code>、图片 <code>sidebar_images</code>。尺寸、底色、留白跟着右侧栏卡片走。iOS 已弃用，插画只在 macOS asset 里，iOS target 只保证编译。</p></div>
+    <div class="note"><b>图片兼容</b><p>左栏统一 <code>sidebar_images</code>，<strong>不铺实际缩略图</strong>（铺了就破坏插画语言）。实际图点卡看大图；下载/停止在右栏；生成中/失败/已清理只叠进度或压暗插画。</p></div>
+  </div>
+
+  <div class="section-title">内容区层级</div>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>卡</th><th>左栏</th><th>标题</th><th>正文 / 底部</th></tr></thead>
+      <tbody>
+        <tr><td>文档</td><td><small>sidebar_document 插画</small></td><td>文档标题，最多 2 行</td><td>摘要最多 3 行</td></tr>
+        <tr><td>灵阅 HTML</td><td><small>sidebar_artifact 插画</small></td><td>页面标题，最多 2 行</td><td>摘要最多 3 行</td></tr>
+        <tr><td>生成图片</td><td><small>sidebar_images 插画</small></td><td>提示词（ready，2 行）；老图/生成中显示状态</td><td>尺寸 · 比例；底部 JPEG + 下载</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p class="hint">左栏淡染带在 70% 后渐隐到内容底色，没有分隔线；这是最终选定的「淡染带渐隐」。示意文本已去掉预览里的 <code>**</code> 标记；当前实现会原样显示。</p>
+
+  <p class="hint">估算（开工）：5 面 / 1 缝 / 1–2 次真机往返 / 1 个待拍决定 · ~2–4h</p>
+
+  <div class="section-title">不做什么</div>
+  <div class="notes">
+    <div class="note"><b>卡片条逻辑</b><p>分组、按宽度折叠、「＋N」、展开后自动收起都不改，只改格子里的卡。</p></div>
+    <div class="note"><b>右栏列表 CardView</b><p>账单 / 记忆 / 文档列表那套卡片不动，避免一次改两个系统。</p></div>
+    <div class="note"><b>图表 ChartBubble</b><p>图表是全宽内容，不是引用卡，保持原样。</p></div>
+    <div class="note"><b>验证</b><p>离屏渲染看布局/截断；macOS typecheck；图片旅程跑 UI 测试；最终观感你看一次。</p></div>
+  </div>
+
+  <section class="variant-section" id="d">
+    <div class="variant-head">
+      <div class="badge">D</div>
+      <div>
+        <h2>左右分栏卡</h2>
+        <p>左栏严格复用右侧栏首页的插画，承担「这是什么」；淡染带在接缝前渐隐，右栏承担「具体内容」，中间没有硬分隔线。图片卡左栏也用 sidebar_images，右栏标题用生成时的提示词（同批多张靠它区分），实际生成图点开看大图。</p>
+      </div>
+    </div>
+    <div class="variant-body">
+      <div class="chat-panel">
+        <div class="user-line">帮我把东京行程整理成文档</div>
+        <div class="cards-stack" id="single-d"></div>
+        <div class="assistant-line">写好了：《リオグランデ西新宿 · 入住与落地指南》，七节按落地动线排，9 张图都嵌进去了。</div>
+      </div>
+      <div class="strip-panel">
+        <div class="panel-label">卡片条 · 240 × 96 格子 · 展开态</div>
+        <div class="strip-row" id="strip-d"></div>
+        <p class="hint">条内左栏 80；图片卡左栏同样是 sidebar_images 插画，标题用提示词。实际生成图不进卡，点开看大图。条子的折叠/「＋N」逻辑不变。</p>
+      </div>
+    </div>
+  </section>
+
+</div>
+</div>
+
+<div class="ui" id="ui">
+  <div class="ui-group">
+    <span class="ui-label">主题</span>
+    <button data-theme-value="light" class="on">浅色</button>
+    <button data-theme-value="dark">深色</button>
+  </div>
+  <div class="ui-group">
+    <span class="ui-label">字号</span>
+    <button data-zoom-value="s">小</button>
+    <button data-zoom-value="m" class="on">中</button>
+    <button data-zoom-value="l">大</button>
+  </div>
+</div>
+
+<script>
+(function () {
+  var root = document.documentElement;
+
+  var ILLUS = {
+    doc: '<svg viewBox="0 0 140 120" xmlns="http://www.w3.org/2000/svg"><circle cx="70" cy="60" r="44" fill="#92C8B4" opacity=".22"/><rect x="44" y="22" width="56" height="76" rx="9" fill="#FFFFFF" opacity=".96"/><rect x="56" y="42" width="32" height="4" rx="2" fill="#3B2E1F" opacity=".22"/><rect x="56" y="52" width="32" height="4" rx="2" fill="#3B2E1F" opacity=".15"/><rect x="56" y="62" width="22" height="4" rx="2" fill="#3B2E1F" opacity=".15"/><path d="M56 78q5-6 10 0t10 0 10 0" stroke="#2F7D63" stroke-width="2.6" fill="none" stroke-linecap="round"/><path d="M80 22h14v24l-7-6-7 6z" fill="#41C9E2" opacity=".9"/></svg>',
+    html: '<svg viewBox="0 0 140 120" xmlns="http://www.w3.org/2000/svg"><circle cx="70" cy="60" r="44" fill="#2F7D63" opacity=".1"/><g transform="rotate(-14 58 64)"><rect x="30" y="28" width="54" height="68" rx="8" fill="#2F7D63" opacity=".16"/></g><g transform="rotate(-6 64 62)"><rect x="36" y="26" width="54" height="68" rx="8" fill="#FFFFFF" opacity=".72"/></g><g transform="rotate(3 70 60)"><rect x="42" y="24" width="54" height="68" rx="8" fill="#FFFFFF" opacity=".96"/><rect x="51" y="60" width="9" height="20" rx="3" fill="#2F7D63" opacity=".4"/><rect x="64" y="50" width="9" height="30" rx="3" fill="#2F7D63" opacity=".72"/><rect x="77" y="56" width="9" height="24" rx="3" fill="#41C9E2" opacity=".8"/><rect x="51" y="36" width="30" height="4" rx="2" fill="#3B2E1F" opacity=".16"/><rect x="51" y="44" width="20" height="4" rx="2" fill="#3B2E1F" opacity=".1"/></g><path d="M104 26l2.2 6 6 2.2-6 2.2-2.2 6-2.2-6-6-2.2 6-2.2z" fill="#41C9E2" opacity=".8"/></svg>',
+    image: '<svg viewBox="0 0 140 120" xmlns="http://www.w3.org/2000/svg"><circle cx="70" cy="60" r="44" fill="#2F7D63" opacity=".1"/><g transform="rotate(-9 62 64)"><rect x="30" y="40" width="58" height="46" rx="8" fill="#FFFFFF" opacity=".66"/><path d="M36 78l13-15 9 10 8-7 12 12z" fill="#92C8B4" opacity=".65"/><circle cx="74" cy="52" r="5" fill="#41C9E2" opacity=".7"/></g><g transform="rotate(4 76 58)"><rect x="50" y="28" width="60" height="48" rx="8" fill="#FFFFFF" opacity=".96"/><path d="M57 70l15-18 10 12 8-8 13 14z" fill="#2F7D63" opacity=".55"/><circle cx="98" cy="40" r="5" fill="#41C9E2" opacity=".9"/></g><path d="M106 20l2.2 6 6 2.2-6 2.2-2.2 6-2.2-6-6-2.2 6-2.2z" fill="#41C9E2" opacity=".8"/></svg>',
+    download: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v9"/><path d="M8.5 9.5 12 13l3.5-3.5"/><path d="M5 18.5h14"/></svg>',
+    chevron: '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 2.5 8 6l-3.5 3.5"/></svg>'
+  };
+
+  var DATA = {
+    doc: {
+      title: 'リオグランデ西新宿 · 入住与落地指南',
+      body: '10/17 入住（15:00 后）— 10/21 退房，房间 102。现场照着做就行。'
+    },
+    html: {
+      title: '三方案对比',
+      body: '按成本、维护性、迁移难度横向对比，结论偏 B。'
+    },
+    image: {
+      title: '雪夜山谷里的小木屋，暖黄灯光倾在窗台',
+      body: '1K · 4:3 · 1152×864'
+    }
+  };
+
+  function cardMarkup(kind) {
+    var d = DATA[kind];
+    var rail = '<div class="rail"><span class="art">' + ILLUS[kind] + '</span></div>';
+    var text = '<div class="text"><div class="title">' + d.title + '</div><div class="body">' + d.body + '</div></div>';
+    var copy;
+    if (kind === 'image') {
+      copy = '<div class="copy">' + text +
+        '<div class="footer"><span class="meta">JPEG</span><button class="dl" aria-label="下载原图">' + ILLUS.download + '</button></div>' +
+      '</div>';
+    } else {
+      copy = '<div class="copy">' + text + '<span class="chev">' + ILLUS.chevron + '</span></div>';
+    }
+    return '<article class="card card--' + kind + '">' + rail + copy + '</article>';
+  }
+
+  var single = document.getElementById('single-d');
+  var strip = document.getElementById('strip-d');
+  if (single) single.innerHTML = cardMarkup('doc') + cardMarkup('html') + cardMarkup('image');
+  if (strip) strip.innerHTML = cardMarkup('doc') + cardMarkup('html') + cardMarkup('image') + '<div class="more">＋2</div>';
+
+  var params = new URLSearchParams(window.location.search);
+  if (params.get('theme') === 'dark') root.dataset.theme = 'dark';
+  if (params.get('zoom')) root.dataset.zoom = params.get('zoom');
+  if (params.get('ui') === '0') document.getElementById('ui').style.display = 'none';
+
+  function sync() {
+    document.querySelectorAll('[data-theme-value]').forEach(function (b) {
+      b.classList.toggle('on', b.dataset.themeValue === root.dataset.theme);
+    });
+    document.querySelectorAll('[data-zoom-value]').forEach(function (b) {
+      b.classList.toggle('on', b.dataset.zoomValue === (root.dataset.zoom || 'm'));
+    });
+  }
+
+  document.querySelectorAll('[data-theme-value]').forEach(function (b) {
+    b.addEventListener('click', function () { root.dataset.theme = b.dataset.themeValue; sync(); });
+  });
+  document.querySelectorAll('[data-zoom-value]').forEach(function (b) {
+    b.addEventListener('click', function () { root.dataset.zoom = b.dataset.zoomValue; sync(); });
+  });
+  sync();
+})();
+</script>
+</body>
+</html>

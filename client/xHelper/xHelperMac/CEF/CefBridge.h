@@ -82,6 +82,10 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, readonly) BOOL isLoading;
 @property (nonatomic, readonly) BOOL canGoBack;
 @property (nonatomic, readonly) BOOL canGoForward;
+/// HTML5 全屏（页面 requestFullscreen 进/出，Alloy 需要宿主自己搬视图）。
+/// Swift 侧用它判断容器要不要把视图抢回来；回调在主线程。
+@property (nonatomic, readonly) BOOL isPageFullscreen;
+@property (nonatomic, copy, nullable) void (^fullscreenDidChange)(BOOL fullscreen);
 
 - (void)loadURLString:(NSString *)urlString;
 /// CEF 没有 loadHTMLString，用 data: URL 顶（新标签页那种本地 HTML）

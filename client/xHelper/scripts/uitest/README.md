@@ -1,6 +1,7 @@
 # 后台 UI 测试（P0a 探针 / P0a.5 多实例 / P0b bridge + CDP / P0c 原生 UI / P1 验收门 / P2 自起后端 / P2.2 基线回归）
 
-不抢前台、不动鼠标地在 Debug 实例上驱动 xhanHelper：原生控件用 agent-desktop，
+不抢前台、不动鼠标地在 Debug 实例上驱动 xhanHelper（安全档；会碰物理鼠标/键盘/前台
+的侵入档见「用户在用电脑时」）：原生控件用 agent-desktop，
 CEF 网页走 CDP + Playwright，领域动作走 Debug-only 测试桥。协议与安全边界见
 `docs/design/mac-apps/browser-uitest-harness/design.md`。
 
@@ -9,7 +10,7 @@ CEF 网页走 CDP + Playwright，领域动作走 Debug-only 测试桥。协议�
 ```bash
 client/xHelper/scripts/uitest/run_uitest.sh --ship        # 全门：CI + Swift + UI + 真实旅程
 client/xHelper/scripts/uitest/run_uitest.sh --regress     # 完整回归：--ship + 8 条 API 工具旅程 + 清单完整性
-client/xHelper/scripts/uitest/run_uitest.sh --dev-server  # 只跑 UI/旅程（调试用，可配 --keep）
+client/xHelper/scripts/uitest/run_uitest.sh --dev-server  # 只跑安全档 UI/旅程（调试用，可配 --keep）
 ```
 
 - `--ship` 从**当前 worktree** `go build` 并自起后端（独立 SQLite 测试库：`APP_ENV=test` +
@@ -69,7 +70,8 @@ client/xHelper/scripts/uitest/run_uitest.sh --dev-server  # 只跑 UI/旅程（�
   子任务（`user_context`）、plan 只读安全。每条只断言 `tool_calls_json` 含目标工具 +
   对应 DB 行/效果，不看模型措辞；不点原生 UI，避免鼠标/焦点假红。
 - `--regress` = `--ship` + 上述 9 条（含清单检查），约 10–15 分钟。
-  `--ship` / `--dev-server` 默认带 `-m "not regress"`，保持 4–6 分钟。
+  `--ship` 带 `-m "not regress"`；`--dev-server` 只跑安全档（`not regress and not intrusive`），
+  不碰物理鼠标/键盘/前台。
 - 用例清单：`baseline/suite.json` + `tests/test_manifest.py`；删/改名测试会让 `--regress`
   红（过滤运行 `-k`/`-m` 时自动跳过）。
 - `file_explore` / `web_explore` 子任务需要客户端工具回传，API 层请求没有 `client_tools`，
@@ -108,20 +110,58 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 
 ## P0c：macOS 原生 UI 用例
 
-`tests/test_native_ui.py` 共 6 条；`tests/test_deep_probe.py` 另加 4 条深度探针。
+`tests/test_native_ui.py` 共 8 条（其中 1 条页面全屏只在 `--regress`）；`tests/test_deep_probe.py` 另加 4 条深度探针。
 `tests/test_contracts.py` 22 条契约（鉴权/字段/AX）；`tests/test_surfaces.py` 5 条面板薄片。
-`run_uitest.sh` 默认一起跑（12 浏览器 + 6 原生 + 4 深度 + 22 契约 + 5 面板 = 49 条）；
-再加 4 条真实旅程（仅 `--ship`/`--dev-server` 执行，本地隔离模式 skip，共 53 条，约 2–3 分钟）。
-`--regress` 再加 8 条 API 工具旅程 + 1 条用例清单完整性 = 62 条，约 10–15 分钟。
+`--ship` 一起跑（12 浏览器 + 7 原生 + 4 深度 + 22 契约 + 5 面板 = 50 条）；
+布局几何 12 条里 11 条进 `--ship`，再加 4 条真实旅程，共 65 条，约 2–3 分钟。
+默认（无 flag）和 `--dev-server` 只跑安全档：去掉 9 条侵入用例，共 56 条
+（本地隔离模式下其中 4 条旅程 skip，实际跑 52 条）。
+`--regress` 再加 8 条 API 工具旅程 + 2 条清单完整性 + 1 条拖拽 + 1 条页面全屏 = 77 条，约 10–15 分钟。
+
+### 用户在用电脑时：安全档 / 侵入档
+
+大部分用例走桥状态注入 + AX 语义点击，不移动光标、不抢前台（安全档），可以边用电脑边跑。
+真正会动鼠标/键盘/前台的有 10 条，标了 `@pytest.mark.intrusive`：
+
+- `native_02` / `native_03`：断言后台操作后前台与鼠标坐标不变
+- `native_04` / `native_05`：菜单、确认框、文件面板
+- `native_06`：页面 HTML5 全屏进入原生全屏 Space，再发真实 Esc 退出（只在 `--regress`）
+- `native_07`：真实键盘 ↑/↓ 召回发送历史（输入框需前台焦点）
+- `deep_02`：断言打开/关闭设置窗不抢前台
+- `deep_03` / `deep_04`：真实键盘输入（会话切换、地址栏导航）
+- `test_bug_resize_seam_drag`：物理拖拽
+
+- 默认（无 flag）和 `--dev-server` 用 `-m "not regress and not intrusive"`，完全不碰这些。
+- `--ship` / `--regress` 带侵入档，但每条开跑前读 `HIDIdleTime`：要求硬件空闲 ≥5s，
+  第一条最多等 60s，之后每条最多等 10s；仍有人操作就跳过，并跳过本轮剩余侵入用例，
+  原因写进 pytest 报告（显示为 skip，不改变退出码）。
+- 合成事件（AX / 桥注入 / CGEvent）不刷新 `HIDIdleTime`，不会把测试自己当成用户。
+- 无人值守（VM/CI）用 `XHAN_UITEST_IDLE_GUARD=0` 关闭守卫；阈值用
+  `XHAN_UITEST_IDLE_MIN` / `XHAN_UITEST_IDLE_WAIT` 调。要完整门请空闲时跑，或关守卫。
+
+### 布局几何（P0d）
+
+`tests/test_layout.py` 覆盖 `docs/bugs/033/014/034/025/032/085` 与右栏分隔线拖拽。rect 不存 golden：
+桥的 `state.layout` 给 frame（`LayoutProbe` 在根坐标空间量），`state.layout_constants` 给
+`LayoutConstants.swift` 的同一份常量；断言只做包含 / 不重叠 / 宽度跟随。
+
+- `set_sidebar_width`、`set_pip` 是 DEBUG 桥命令，用来把宽度/PiP 状态设到断点，不靠拖拽；
+  034 只看「功能按钮簇」的 rect，DEV 徽标是 debug chrome，不参与压卡片判定。
+- `test_bug_resize_seam_drag` 用 `native.drag_xy` 物理拖拽，标 `@pytest.mark.intrusive` +
+  `@pytest.mark.regress`；只有 `--ship`/`--regress` 且电脑空闲时才会跑。
+- `baseline/layout-bugs.json` + `test_layout_manifest.py`：每条带 `<!-- layout -->` 的 bug 文档
+  必须有样例（自动 / 脚本 / 手工原因），automated 样例必须真的被收集。
 
 | 用例 | 验证 |
 |---|---|
 | `native_00` | `topbar.*` / `browser.*` 的 accessibilityIdentifier 能从 AX 找到 |
-| `native_01` | 后台点引擎切换；前台 App / 鼠标坐标不变 |
+| `native_01` | 默认 CEF；地址栏没有 `browser.engineSwitch`（负向 AX） |
 | `native_02` | 后台点 tab 关闭；前台 App / 鼠标坐标不变 |
 | `native_03` | 窄窗 `⋯` 菜单：Peekaboo 后台打开，断言菜单项，Escape 关闭；前台/鼠标不变 |
 | `native_04` | 清数据确认框：focus 锁下打开、点「取消」、前台恢复 |
 | `native_05` | 打开文件面板：先激活实例，bridge 领域命令开面板；agent-desktop 按窗口 id 找 `local.html` 并 AXOpen，面板关闭后才回桥断言 `file://` + compat tab |
+| `native_06` | 页面全屏（只在 `--regress`）：CDP 点击触发 `requestFullscreen` → 窗口铺满屏幕 → 真实 Esc（Peekaboo `--foreground` 全局按键，全屏窗在 AX 里不可见）退出并回原尺寸、页面 `fullscreenElement` 清空（087/088） |
+| `native_07` | 发送一条唯一标记 → 清空 → 真键盘 ↑ 召回 → ↓ 回空草稿（发送历史） |
 
 深度探针（`tests/test_deep_probe.py`，同样只用测试实例）：
 
@@ -133,9 +173,11 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 | `deep_04` | 地址栏导航 → 后退/前进 → 刷新（sessionStorage 计数证明真的重载） |
 
 - 原生驱动在 `native.py`：agent-desktop 主、Peekaboo 兜底；窗口按实例 `pid` 选，不按坐标猜。
+  `activate()` 会把测试主窗带回当前 Space 并聚焦——多实例/跨 Space 时只 `open -b` 激活 App
+  不够，物理拖拽会落到别的窗口上。
 - 菜单/确认框/文件面板走 `focus` 锁；交互走 AX/键盘，结束后把前台还给原 App。
-  后台用例（01/02/03）不抢前台、不动鼠标；`native_03` 会断言鼠标坐标不变，跑的时候
-  别动鼠标（动了会假红，重跑即可）。
+  后台用例（01/02/03）不抢前台、不动鼠标；其中 `native_02`/`native_03` 会断言前台/鼠标
+  不变，和菜单/键盘类一样属于侵入档（见上），需要电脑空闲才跑。
 - 文件面板是 app-modal：打开期间 bridge 会被 `runModal` 阻塞，所以面板打开前先激活实例，
   面板期间只用 agent-desktop 按窗口 id 交互，面板关闭后才回桥断言。默认目录固定为
   `<dataRoot>/uitest-open`（`LocalPaths.testOpenDirectory`），测试把 `local.html` 放进去，
@@ -253,7 +295,8 @@ python3 client/xHelper/scripts/uitest/locks.py self-test
   失败时把原始载荷留在 `*-click.json` 里，方便对照。首轮曾把「兼容模式的 help 也含主引擎」
   误判成 CEF，已修（按 `当前：` 前缀判断）；Debug 复跑两个工具都 PASS。
 - 偏好是走 `defaults` 改文件 + 回读校验；运行中的 App 走 cfprefsd，理论上仍可能晚一步
-  覆盖。真发现恢复失败，用 App 设置页的「清除站点内核偏好」兜底，再重启 App。
+  覆盖。真发现恢复失败，用测试桥 `reset_engine_preferences`（或
+  `defaults delete <测试实例域> xhan_engine_preferences_<env>`）兜底，再重启 App。
 - 屏幕锁定 / 显示器休眠时，AX 与窗口截图都会失效（`CGSSessionScreenIsLocked=true`）。
   `run_uitest.sh` 开跑前检查锁屏（锁着直接 exit 3），并在运行期间自动起 `caffeinate -dims`
   防空闲睡眠；**手动锁屏**它挡不住，跑之前别锁。
@@ -262,5 +305,7 @@ python3 client/xHelper/scripts/uitest/locks.py self-test
   但 popup 不一定出现在这两个 surface 里，所以该对比是 info，不作为门槛。
 - P0b 的 `state` 能读侧栏/tab/窗口/modal 窗口；P0c 的菜单项断言走 Peekaboo `see`
   （agent-desktop 读不到这个 SwiftUI Menu popup）。WK 的 `file:` 链接拦截也没纳入（WK 未来会移除）。
-- `native_04` / `native_05` 是 focus 用例：会短暂抢前台（键盘/AX 交互，不动鼠标）；只断言
-  前台恢复。后台用例（01/02/03）仍严格断言前台 + 鼠标都不变。
+- `native_04` / `native_05` / `native_07` 是 focus 用例：会短暂抢前台（键盘/AX 交互，不动鼠标），属于
+  侵入档；只断言前台恢复。后台用例（01/02/03）里的 `02`/`03` 也要求电脑空闲。
+- `native_06` 会切到全屏 Space 并发真实 Esc（只在 `--regress`）；失败时用 `close_all_tabs`
+  兜底退全屏，实例是 disposable 的。

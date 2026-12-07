@@ -1005,15 +1005,8 @@ struct xhanHelperMacApp: App {
 
 struct MacSettingsView: View {
     @ObservedObject var deviceManager: DeviceManager
-    @ObservedObject private var localBackend = LocalBackendManager.shared
     @EnvironmentObject var colorSchemeManager: ColorSchemeManager
-    // 空 = 默认后端（Debug=localhost:8080 / Release=云端）；填了 = 逃生口（改连该地址，不启动本地后端）。
-    @AppStorage(LocalPaths.scoped("xhan_server_url")) private var serverURL = ""
-    // 「使用本地后端」开关：默认关（dev/prod 一致）。仅在 serverURL 为空时生效。
-    @AppStorage(LocalBackendPreference.useLocalKey) private var useLocalBackend = LocalBackendPreference.useLocalDefault
     @AppStorage(LocalPaths.scoped("xhan_l3_alert_sound")) private var l3AlertSound = true
-    // 浏览器内核开关（D-a / 2026-11-13 起对用户露出）：默认 CEF，可一键回兼容 WebKit。
-    @AppStorage(BrowserEngineRouter.defaultEngineKey) private var browserEngine = BrowserEngine.cef.rawValue
     // 提醒是否写成日历事件（默认开；Debug 构建默认关，见 ReminderCalendarMirror.defaultEnabled）
     @AppStorage(ReminderCalendarMirror.enabledKey) private var reminderSyncToCalendar = ReminderCalendarMirror.defaultEnabled
     @State private var calendarStatus = ""
@@ -1027,6 +1020,7 @@ struct MacSettingsView: View {
     @State private var showBackgroundSheet = false
     @State private var showAddDirSheet = false
     @State private var showAddExemptSheet = false
+    @State private var showFileAdvanced = false
     @State private var authorizedDirs: [String] = DirectoryAuthorizationManager.shared.permanentDirs
     @State private var exemptPaths: [String] = SensitiveFileBlocker.exemptPaths
     @State private var showHardBlockedAlert = false
@@ -1142,48 +1136,6 @@ struct MacSettingsView: View {
         APIClient(baseURL: deviceManager.baseURL, token: deviceManager.token ?? "")
     }
 
-    /// 设置里的面板入口：把主窗带到前面并展开右栏到对应面板。
-    /// 这几个原本在右栏首页（见 docs/design/right-sidebar-home/design.md §7），移出首页后仍要可达。
-    private func panelButton(_ title: String, detail: String, icon: String, panel: BrowsePanel) -> some View {
-        Button {
-            openRightPanel(panel)
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: icon)
-                    .font(.system(size: 13))
-                    .foregroundStyle(Color("appAccent"))
-                    .frame(width: 18)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title)
-                    Text(detail)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Text("打开")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(.tertiary)
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func openRightPanel(_ panel: BrowsePanel) {
-        guard let rs = BrowserToolProvider.shared.rightSidebar else {
-            // 接线 bug：右栏管理器没被 ContentView 注入。报出来 + 给用户一个可见反馈，别让按钮像没反应
-            LogBuffer.shared.error("settings: rightSidebar 未接线，无法打开 \(panel.rawValue)")
-            ToastCenter.shared.show("右栏暂不可用，请重开窗口再试")
-            return
-        }
-        rs.isOpen = true
-        rs.openPanel(panel)
-        AppDelegate.primaryWindow?.makeKeyAndOrderFront(nil)
-    }
-
     private func refreshCalendarStatus() {
         calendarStatus = CalendarStore.shared.statusText
         calendarAuthorized = CalendarStore.shared.isAuthorized
@@ -1263,7 +1215,7 @@ struct MacSettingsView: View {
                 }
             }
 
-            Section("提醒") {
+            Section {
                 Toggle("提示音", isOn: $l3AlertSound)
                 Toggle("久等回复完成提示音", isOn: $longReplyAlertSound)
                 Picker("久等阈值", selection: $longReplyAlertSeconds) {
@@ -1276,9 +1228,12 @@ struct MacSettingsView: View {
                     Text("5 分钟").tag(300)
                 }
                 .disabled(!longReplyAlertSound)
-            }
 
-            Section("提醒与日历") {
+                Text("提醒与日历")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 4)
+
                 Toggle("提醒同步到日历", isOn: $reminderSyncToCalendar)
                 Text("开启后新提醒会写成日历事件，到点由日历闹钟提醒，iCloud 会自动同步到手机；写不进日历时回退为系统通知。")
                     .font(.caption)
@@ -1321,9 +1276,11 @@ struct MacSettingsView: View {
                 } message: {
                     Text("会经 iCloud 同步删除到其他设备；你在日历里对这些事件做过的修改会一起丢失。这些提醒之后改为系统通知，不会再写回日历。")
                 }
+            } header: {
+                Text("提醒")
             }
 
-            Section("文件访问授权") {
+            Section {
                 ForEach(authorizedDirs, id: \.self) { dir in
                     HStack {
                         Text(dir)
@@ -1354,44 +1311,94 @@ struct MacSettingsView: View {
                 .buttonStyle(.borderless)
                 .padding(.top, 4)
 
-                Divider()
-
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Agent 工作区（隐式授权，可读写）")
-                            .font(.system(.body, design: .monospaced))
-                        Text(AgentWorkspace.rootPath)
-                            .font(.system(.caption, design: .monospaced))
+                Button {
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        showFileAdvanced.toggle()
+                    }
+                } label: {
+                    HStack {
+                        Text("高级")
+                        Spacer()
+                        Text("敏感豁免 · 内部目录")
+                            .font(.caption)
                             .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                            .rotationEffect(.degrees(showFileAdvanced ? 90 : 0))
                     }
-                    Spacer()
-                    Button("在访达中打开") {
-                        AgentWorkspace.ensureExists()
-                        NSWorkspace.shared.open(URL(fileURLWithPath: AgentWorkspace.rootPath))
-                    }
-                    .buttonStyle(.borderless)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
 
-                Divider()
-
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("工具输出溢出目录（只读，仅 fs 工具可读）")
-                            .font(.system(.body, design: .monospaced))
-                        Text(ToolOutputStore.shared.rootPath)
-                            .font(.system(.caption, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+                if showFileAdvanced {
+                    HStack {
+                        Text("敏感文件豁免")
+                        Spacer()
+                        if exemptPaths.isEmpty {
+                            Text("暂无")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Button("添加…") {
+                            showAddExemptSheet = true
+                        }
+                        .buttonStyle(.borderless)
                     }
-                    Spacer()
-                    Button("在访达中打开") {
-                        NSWorkspace.shared.open(URL(fileURLWithPath: ToolOutputStore.shared.rootPath))
+                    ForEach(exemptPaths, id: \.self) { path in
+                        HStack {
+                            Text(path)
+                                .font(.system(.body, design: .monospaced))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Spacer()
+                            Button {
+                                SensitiveFileBlocker.removeExemption(path)
+                                exemptPaths = SensitiveFileBlocker.exemptPaths
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
-                    .buttonStyle(.borderless)
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Agent 工作区（隐式授权，可读写）")
+                                .font(.system(.body, design: .monospaced))
+                            Text(AgentWorkspace.rootPath)
+                                .font(.system(.caption, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                        Spacer()
+                        Button("在访达中打开") {
+                            AgentWorkspace.ensureExists()
+                            NSWorkspace.shared.open(URL(fileURLWithPath: AgentWorkspace.rootPath))
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("工具输出溢出目录（只读，仅 fs 工具可读）")
+                                .font(.system(.body, design: .monospaced))
+                            Text(ToolOutputStore.shared.rootPath)
+                                .font(.system(.caption, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                        Spacer()
+                        Button("在访达中打开") {
+                            NSWorkspace.shared.open(URL(fileURLWithPath: ToolOutputStore.shared.rootPath))
+                        }
+                        .buttonStyle(.borderless)
+                    }
                 }
+            } header: {
+                Text("文件与权限")
             }
             .sheet(isPresented: $showAddDirSheet) {
                 AddDirView { dir in
@@ -1399,42 +1406,10 @@ struct MacSettingsView: View {
                     authorizedDirs = DirectoryAuthorizationManager.shared.permanentDirs
                 }
             }
-
-            Section("敏感文件豁免") {
-                ForEach(exemptPaths, id: \.self) { path in
-                    HStack {
-                        Text(path)
-                            .font(.system(.body, design: .monospaced))
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        Spacer()
-                        Button {
-                            SensitiveFileBlocker.removeExemption(path)
-                            exemptPaths = SensitiveFileBlocker.exemptPaths
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                if exemptPaths.isEmpty {
-                    Text("暂无豁免路径")
-                        .foregroundStyle(.secondary)
-                        .font(.subheadline)
-                }
-                Button {
-                    showAddExemptSheet = true
-                } label: {
-                    Label("添加豁免路径", systemImage: "plus")
-                }
-                .buttonStyle(.borderless)
-                .padding(.top, 4)
-            }
             .sheet(isPresented: $showAddExemptSheet) {
                 AddDirView(
                     title: "添加敏感文件豁免",
-                    message: "添加后，该路径将跳过敏感文件拦截（如 .env、.git 内部等）。\n豁免只解除敏感锁，仍受「文件访问授权」约束。",
+                    message: "添加后，该路径将跳过敏感文件拦截（如 .env、.git 内部等）。\n豁免只解除敏感锁，仍受「文件与权限」约束。",
                     allowFiles: true,
                     chooseMessage: "选择要豁免的文件或目录"
                 ) { path in
@@ -1453,83 +1428,7 @@ struct MacSettingsView: View {
                 Text("\(hardBlockedPath)\n\n属于高危路径（如 shell 启动文件、.ssh、系统凭证等），为防止任意代码执行与凭证泄露，agent 与用户都无法放行。")
             }
 
-#if DEBUG
-            Section("账号") {
-                LabeledContent("用户名", value: deviceManager.username ?? "-")
-                LabeledContent("用户 ID", value: deviceManager.userId ?? "-")
-                    .fontDesign(.monospaced)
-            }
-#endif
-
-            if LocalBackendManager.isActive {
-                // UI-5：模型与密钥（Release 也可见）。
-                LocalModelKeySection(onLock: { LocalLockController.shared.lock() })
-                // UI-6：本地服务状态 / 端口 / 数据目录 / 日志 / 重启。
-                LocalServiceSection(backend: localBackend)
-                // UI-11：本地数据备份与恢复。
-                LocalBackupSection()
-                // dev 专属：导入任意备份（含 prod）/ 清除 dev 数据。
-                if LocalPaths.isDev {
-                    LocalDevDataSection()
-                }
-            }
-
             Section {
-                Toggle("使用本地后端（离线 / 私有，重启生效）", isOn: $useLocalBackend)
-                TextField("服务地址（留空 = 用上面开关的默认后端）", text: $serverURL)
-                    .textFieldStyle(.roundedBorder)
-            } header: {
-                Text("服务器")
-            } footer: {
-                Text("服务地址留空、未开「使用本地后端」时连默认后端（Debug=localhost:8080 / Release=云端）；打开开关 = app 自启动内嵌后端（127.0.0.1:\(LocalPaths.backendPort)）。填写服务地址则一律改连该地址。三者改动均需重启 app 生效。")
-                    + (LocalPaths.isDev ? Text("\nDebug 构建连的是 dev 后端（连 prod 云端会被 403 拒绝）。") : Text(""))
-            }
-
-            Section("内容与工具") {
-                panelButton("记忆", detail: "长期记忆、主题词云与反馈", icon: "brain.head.profile", panel: .memories)
-                panelButton("事件", detail: "记忆聚合出的事件", icon: "square.stack.3d.up", panel: .events)
-                panelButton("智能体", detail: "管理自定义智能体", icon: "cpu", panel: .agents)
-                panelButton("监控看板", detail: "成本与调用统计", icon: "chart.bar.xaxis", panel: .dashboard)
-            }
-
-            Section("关于我") {
-                BrowseRow("我的画像", icon: "person.text.rectangle", destination: ProfileSettingsView(apiClient: apiClient),
-                          sheetSize: CGSize(width: 640, height: 640))
-            }
-
-            Section("浏览") {
-                BrowseRow("账单记录", icon: "list.bullet.rectangle", destination: BillListView(
-                    viewModel: BillViewModel(apiClient: apiClient),
-                    baseURL: deviceManager.baseURL,
-                    token: deviceManager.token ?? ""
-                ))
-                BrowseRow("已归档会话", icon: "archivebox", destination: ArchivedConversationListView(apiClient: apiClient))
-                BrowseRow("诊断日志", icon: "exclamationmark.bubble", destination: LogDiagnosticView())
-            }
-
-            Section {
-                Picker("新标签页内核", selection: $browserEngine) {
-                    Text("Chromium（CEF）").tag(BrowserEngine.cef.rawValue)
-                    Text("兼容（WebKit）").tag(BrowserEngine.compat.rawValue)
-                }
-                .pickerStyle(.segmented)
-                Text("只影响之后新开的标签；已打开的标签保持原内核（引擎粘性）。视频站（B站/抖音/小红书）默认走 Chromium（CEF），需要时可在地址栏切兼容模式；CEF 起不来会自动降级兼容引擎。单个站点在地址栏点过「换内核」的，以那次选择为准 —— 用下面的按钮清掉。")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Button("清除站点内核偏好") {
-                    EnginePreferenceStore.reset()
-                }
-                .font(.caption)
-            } header: {
-                Text("浏览器内核")
-            }
-
-            Section("帮助") {
-                BrowseRow("快捷键", icon: "keyboard", destination: ShortcutGuideView(), sheetSize: CGSize(width: 560, height: 640))
-            }
-
-            Section("缓存") {
                 Button {
                     showClearCacheAlert = true
                 } label: {
@@ -1537,31 +1436,22 @@ struct MacSettingsView: View {
                 }
                 .buttonStyle(.borderless)
                 .foregroundStyle(.secondary)
+
+                Button("退出登录", role: .destructive) {
+                    Task { await deviceManager.logout() }
+                }
+                .tint(.red)
+            } header: {
+                Text("维护")
             }
             .alert("确认清除", isPresented: $showClearCacheAlert) {
                 Button("取消", role: .cancel) {}
                 Button("清除", role: .destructive) {
-                    Task {
-                        do {
-                            try await LocalToolResultStore.shared.clearAll()
-                        } catch {
-                            LogBuffer.shared.error("clearAll local tool results: \(error)")
-                        }
-                    }
+                    ArtifactHTMLCache.shared.clearAll()
                     ToolOutputStore.shared.clearAll()
                 }
             } message: {
-                Text("将清除所有本地缓存数据（图表等）及子任务中间结果文件，下次打开会话时需重新生成。")
-            }
-
-            if !LocalBackendManager.isActive {
-                Section {
-                    Button("退出登录") {
-                        Task { await deviceManager.logout() }
-                    }
-                    .buttonStyle(.borderless)
-                    .foregroundStyle(.red)
-                }
+                Text("将清除已下载的灵阅页面与工具临时文件，下次打开会重新下载。聊天记录、图表卡和文档不受影响。")
             }
         }
         .formStyle(.grouped)
@@ -1571,50 +1461,10 @@ struct MacSettingsView: View {
         .scrollContentBackground(.hidden)
         .tint(Color("appAccent"))
         .fixedSize(horizontal: true, vertical: false)
+        .padding(.horizontal, 16)
         .frame(minWidth: 380)
         .sheet(isPresented: $showBackgroundSheet) {
             BackgroundPhotoSettingsView()
-        }
-    }
-}
-
-// MARK: - Browse Row
-
-struct BrowseRow<Destination: View>: View {
-    let title: String
-    let icon: String
-    let destination: Destination
-    let sheetSize: CGSize?
-    @State private var showDetail = false
-
-    init(_ title: String, icon: String, destination: Destination, sheetSize: CGSize? = nil) {
-        self.title = title
-        self.icon = icon
-        self.destination = destination
-        self.sheetSize = sheetSize
-    }
-
-    var body: some View {
-        Button {
-            showDetail = true
-        } label: {
-            Label(title, systemImage: icon)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .buttonStyle(.borderless)
-        .sheet(isPresented: $showDetail) {
-            destination
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("关闭") { showDetail = false }
-                    }
-                }
-                .frame(
-                    minWidth: sheetSize?.width ?? 500,
-                    maxWidth: sheetSize?.width,
-                    minHeight: sheetSize?.height ?? 400,
-                    maxHeight: sheetSize?.height
-                )
         }
     }
 }

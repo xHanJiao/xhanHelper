@@ -3,11 +3,20 @@ import SwiftUI
 /// 卡片条里卡片的统一尺寸。条子按**固定卡宽**算排布，卡片视图也得按同一尺寸画——
 /// 调用方（`MessageListView`）和条子的默认值都用它，免得两处各写一个 240。
 enum ArtifactCardMetrics {
+    // 卡片条里的卡（ArtifactCardStrip 按它算排布）
     static let width: CGFloat = 240
-    /// 条子里的定高。**卡片的正文最多是这个高度**：标题 1 行 + 摘要 ≤3 行 + 间距 6 + 上下内边距 20，
-    /// 定宽 240 实测 84pt（字号是 `.system(size:)` 固定值、不随 Dynamic Type 变，所以不会再长）。
-    /// 留 8pt 余量；真要调正文结构（比如摘要放大到 4 行）得同步改这里，否则会溢出圆角底。
-    static let height: CGFloat = 92
+    static let height: CGFloat = 96
+
+    // 单张卡（不进条子）：360×180，左栏 116 与右侧栏首页图带同宽
+    static let singleWidth: CGFloat = 360
+    static let singleHeight: CGFloat = 180
+    static let singleCornerRadius: CGFloat = 22
+
+    // 分栏卡左栏
+    static let stripCornerRadius: CGFloat = 16
+    static let railWidth: CGFloat = 116
+    static let stripRailWidth: CGFloat = 80
+
     /// 卡片条展开后过多久自动收起（点开扫一眼就够；条子里没有「收起」控件——展开内容一定比
     /// 可视宽更宽，尾部放什么都得滑到底才够得着）。放这里是因为泛型类型里不能有 static 存储属性。
     static let autoCollapseDelay: Duration = .seconds(8)
@@ -29,7 +38,7 @@ struct ArtifactCardStrip<Item: Identifiable, Card: View>: View {
     let items: [Item]
     var cardWidth: CGFloat = ArtifactCardMetrics.width
     var cardHeight: CGFloat = ArtifactCardMetrics.height
-    var cardCornerRadius: CGFloat = 11
+    var cardCornerRadius: CGFloat = ArtifactCardMetrics.stripCornerRadius
     var spacing: CGFloat = 10
     /// 「＋N」窄格宽度。窄窗口下会被压得更窄（见 `effectiveTileWidth`），不会为了放它而少露卡片。
     var tileWidth: CGFloat = 72

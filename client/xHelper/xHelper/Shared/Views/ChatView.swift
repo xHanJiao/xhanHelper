@@ -520,6 +520,12 @@ struct ChatView: View {
                     .padding(.horizontal, Layout.chatHorizontalPadding)
                     .frame(maxWidth: .infinity, alignment: .center)
                     .padding(.bottom, 6)
+                    .onGeometryChange(for: CGRect.self) { proxy in
+                        proxy.frame(in: .named(LayoutProbeSpace.name))
+                    } action: { rect in
+                        LayoutProbe.shared.set("composer.subagent", rect)
+                    }
+                    .onDisappear { LayoutProbe.shared.clear("composer.subagent") }
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 } else {
                     SubagentStatusBar(
@@ -533,6 +539,12 @@ struct ChatView: View {
                     .padding(.horizontal, Layout.chatHorizontalPadding)
                     .frame(maxWidth: .infinity, alignment: .center)
                     .padding(.bottom, 6)
+                    .onGeometryChange(for: CGRect.self) { proxy in
+                        proxy.frame(in: .named(LayoutProbeSpace.name))
+                    } action: { rect in
+                        LayoutProbe.shared.set("composer.subagent", rect)
+                    }
+                    .onDisappear { LayoutProbe.shared.clear("composer.subagent") }
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
@@ -619,6 +631,7 @@ struct ChatView: View {
                 onClose: closeExpandedComposer,
                 onClearAll: clearDraft,
                 onToggleMode: cycleMode,
+                onHistoryNavigate: navigatePromptHistory,
                 onFocusChange: setComposerFocused
             )
             .transition(.opacity)
@@ -636,8 +649,14 @@ struct ChatView: View {
     private func clearDraft() {
         viewModel.draftText = ""
         viewModel.clearDraftAttachments()
+        viewModel.resetPromptHistoryNavigation()
         // 语音标记跟着那句识别文本走：清空输入后手打的第一条不能还按语音轮处理
         viewModel.pendingVoiceReply = false
+    }
+
+    /// ↑/↓ 发送历史：普通输入栏与全屏输入共用同一份浏览状态（都在 viewModel 里）。
+    private func navigatePromptHistory(up: Bool, atDocumentStart: Bool) -> Bool {
+        viewModel.navigatePromptHistory(up: up, atDocumentStart: atDocumentStart)
     }
 
     /// 循环计划模式（普通输入栏 Tab 与全屏输入共用）。
@@ -679,6 +698,7 @@ struct ChatView: View {
             hasAttachments: !viewModel.draftAttachments.isEmpty,
             onFocusChange: setInputBarFocused,
             onClearAll: clearDraft,
+            onHistoryNavigate: navigatePromptHistory,
             onSend: sendDraft,
             onStop: {
                 voice.stopSpeaking()
@@ -695,6 +715,12 @@ struct ChatView: View {
         .layoutPriority(1)
         .animation(.easeOut(duration: 0.2), value: viewModel.planExpanded)
         .animation(.easeOut(duration: 0.18), value: inputBarExtrasExpanded)
+        .onGeometryChange(for: CGRect.self) { proxy in
+            proxy.frame(in: .named(LayoutProbeSpace.name))
+        } action: { rect in
+            LayoutProbe.shared.set("composer.input", rect)
+        }
+        .onDisappear { LayoutProbe.shared.clear("composer.input") }
     }
 
     /// 空格：连续档按住/松开暂存，录音档按一下开始 / 再按一下发送；Esc 取消本次录音。
@@ -1118,6 +1144,12 @@ struct ChatView: View {
                 onDismiss: { viewModel.dismissPlanTodo() }
             )
             .frame(maxWidth: 300, alignment: .trailing)
+            .onGeometryChange(for: CGRect.self) { proxy in
+                proxy.frame(in: .named(LayoutProbeSpace.name))
+            } action: { rect in
+                LayoutProbe.shared.set("composer.plan", rect)
+            }
+            .onDisappear { LayoutProbe.shared.clear("composer.plan") }
             .transition(Self.planDismissTransition)
             .animation(.easeOut(duration: 0.25), value: viewModel.planState)
             .animation(.easeOut(duration: 0.25), value: viewModel.planDismissed)

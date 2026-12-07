@@ -23,7 +23,7 @@ func TestAttachImageCards(t *testing.T) {
 	}
 	repo := service.NewImageAssetRepo(db)
 	assets := []model.ImageAsset{
-		{ID: "a", UserID: "u1", Ext: "jpg", Mime: "image/jpeg", Bytes: 10, Source: model.ImageSourceGenerated, Visibility: model.ImageVisibilityPrivate},
+		{ID: "a", UserID: "u1", Ext: "jpg", Mime: "image/jpeg", Bytes: 10, Source: model.ImageSourceGenerated, Visibility: model.ImageVisibilityPrivate, Description: "雪夜小屋，暖黄灯光"},
 		{ID: "b", UserID: "u1", Ext: "jpg", Mime: "image/jpeg", Bytes: 20, Source: model.ImageSourceGenerated, Visibility: model.ImageVisibilityPrivate},
 		// 同 id 属于别人：越权必须回 unavailable，不能展开
 		{ID: "other", UserID: "u2", Ext: "jpg", Mime: "image/jpeg", Bytes: 30, Source: model.ImageSourceGenerated, Visibility: model.ImageVisibilityPrivate},
@@ -58,6 +58,13 @@ func TestAttachImageCards(t *testing.T) {
 	}
 	if !msgs[0].ImageCards[0].Available || msgs[0].ImageCards[0].Mime != "image/jpeg" || msgs[0].ImageCards[0].Bytes != 20 {
 		t.Errorf("available card = %+v", msgs[0].ImageCards[0])
+	}
+	// 卡面提示词：生成图的描述就是当时的 prompt；缺失/越权的卡没有。
+	if msgs[0].ImageCards[2].Prompt != "雪夜小屋，暖黄灯光" {
+		t.Errorf("prompt = %q", msgs[0].ImageCards[2].Prompt)
+	}
+	if msgs[0].ImageCards[0].Prompt != "" || msgs[0].ImageCards[3].Prompt != "" {
+		t.Errorf("unexpected prompt: %+v / %+v", msgs[0].ImageCards[0], msgs[0].ImageCards[3])
 	}
 	missing := msgs[0].ImageCards[1]
 	if missing.Available {

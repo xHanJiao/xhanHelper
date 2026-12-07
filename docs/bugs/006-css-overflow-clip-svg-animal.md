@@ -1,5 +1,8 @@
 # Bug #006 — CSS overflow:hidden + fixed height 导致 SVG 像素动效不可见
 
+<!-- layout -->
+> 回归样例：Web track（另立 Playwright / 前端几何样例，不混进 macOS 套件）。
+
 > 日期: 2026-05-25 | 严重程度: P2 | 耗时: ~1h
 
 ---

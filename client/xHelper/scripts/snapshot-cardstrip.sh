@@ -42,9 +42,13 @@ echo "编译 snapshot-cardstrip.swift ..."
 cp "$HERE/snapshot-cardstrip.swift" "$TMP/main.swift"
 xcrun swiftc -O -o "$BIN" "$TMP/main.swift" \
   "$SHARED/Views/ArtifactCardStrip.swift" \
+  "$SHARED/Views/ChatRefCard.swift" \
   "$SHARED/Views/DocumentRefCard.swift" \
+  "$SHARED/Views/HTMLArtifactCard.swift" \
+  "$SHARED/Views/ImageRefCardView.swift" \
   "$SHARED/Views/ThumbRowLayout.swift" \
   "$SHARED/LocalArtifacts/DocumentRef.swift" \
+  "$SHARED/Models/ImageCard.swift" \
   -framework SwiftUI -framework AppKit
 
 "$BIN" "$OUT_DIR" "$MODE"

@@ -1199,9 +1199,12 @@ static NSMutableSet<XHCefPendingSpaceExit *> *gPendingSpaceExits = nil;
 - (void)createBrowserIfNeeded {
   // 未就绪不置标记，等下次进窗口再试；已要求关闭就不再造（省一个白造的 renderer）
   if (_browserRequested || _closeRequested || !XHCefRuntime.isReady) return;
+  // 先占位再停车：parkInHiddenWindowIfNeeded 的 addSubview 会同步触发 viewDidMoveToWindow，
+  // 那里会重入本方法；标志晚设会建出两个 browser（双 renderer、双倍内存，键盘焦点还会留在
+  // 隐藏的那个，Esc / 空格到不了可见页面）。
+  _browserRequested = YES;
   // 后台标签没有窗口：先停进隐藏窗口，否则 CEF 建不出渲染宿主（页面永远不 commit）
   [self parkInHiddenWindowIfNeeded];
-  _browserRequested = YES;
 
   _client = new XHCefClient(self);
 
@@ -1330,9 +1333,14 @@ static NSMutableSet<XHCefPendingSpaceExit *> *gPendingSpaceExits = nil;
   gPageFullscreenView = self;
 
   [self removeFromSuperview];
-  self.frame = window.contentView.bounds;
+  // SwiftUI 窗口的 contentView 是 NSHostingView：全屏过渡后它自己的内容层会盖在子视图上，
+  // 把视图加进 contentView 会被整个 App 界面挡住。挂到 contentView 的 superview（NSThemeFrame）、
+  // 排在 contentView 之上，才始终是整个窗口的最上层。
+  NSView *contentView = window.contentView;
+  NSView *overlayHost = contentView.superview ?: contentView;
+  self.frame = [overlayHost convertRect:contentView.bounds fromView:contentView];
   self.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-  [window.contentView addSubview:self positioned:NSWindowAbove relativeTo:nil];
+  [overlayHost addSubview:self positioned:NSWindowAbove relativeTo:nil];
   [self syncBrowserFrame];
   [self focusBrowserIfPossible];
 
@@ -1410,6 +1418,18 @@ static NSMutableSet<XHCefPendingSpaceExit *> *gPendingSpaceExits = nil;
   }
   if (!pendingSpaceExit) [self removeFullscreenObservers];
 
+  // 先退 Space 再挂回侧栏：toggleFullScreen 会先对当前窗口取过渡快照。先挂回侧栏会让快照
+  // 变成"整套 App 界面"，退出动画里叠出两层窗口；保持页面铺满时再 toggle，动画才是页面缩回侧栏。
+  // 已经完整进了 Space 才退；正在退（我们自己发起的/用户发起的）就不要重复 toggle。
+  if (!pendingSpaceExit && enteredWindowFullscreen && !_windowExitRequested &&
+      !_windowExitingFullscreen && window && window.isVisible &&
+      (window.styleMask & NSWindowStyleMaskFullScreen)) {
+    _windowFullscreenRequested = NO;
+    _windowExitRequested = YES;
+    [window toggleFullScreen:nil];
+    [self armExitWatchdogForWindow:window];
+  }
+
   [self removeFromSuperview];
   if (restoreView) {
     if (returnSuperview && returnSuperview.window) {
@@ -1426,16 +1446,6 @@ static NSMutableSet<XHCefPendingSpaceExit *> *gPendingSpaceExits = nil;
   // 关 tab 路径不再通知 Swift：宿主正拆视图，updateNSView 把视图抢回侧栏会多留一个引用。
   if (!_suppressFullscreenNotify && !_closeRequested && self.fullscreenDidChange) {
     self.fullscreenDidChange(NO);
-  }
-
-  // 已经完整进了 Space：退掉；正在退（我们自己发起的/用户发起的）就不要重复 toggle。
-  if (!pendingSpaceExit && enteredWindowFullscreen && !_windowExitRequested &&
-      !_windowExitingFullscreen && window && window.isVisible &&
-      (window.styleMask & NSWindowStyleMaskFullScreen)) {
-    _windowFullscreenRequested = NO;
-    _windowExitRequested = YES;
-    [window toggleFullScreen:nil];
-    [self armExitWatchdogForWindow:window];
   }
 }
 

@@ -86,4 +86,17 @@ Alloy 风格下，页面调 `requestFullscreen()` 时 CEF 只通过
   UI 门 53 passed；真机验收结果待补。
 - 取舍：关 tab / 页面自关路径不额外调 `ExitFullscreen`，靠浏览器销毁收尾（这条路径不要求页面
   继续存活）；加载失败 / renderer 崩溃走 `cefExitPageFullscreenIfNeeded`，会显式退出 HTML 全屏。
-</content>
+- 2026-12-07（真机反馈：全屏后只看到 App 外框、视频不可见）：SwiftUI 窗口的 `contentView`
+  是 `NSHostingView`，全屏过渡后它自己的内容层会盖在子视图上，CEF 视图加进 `contentView`
+  会被整个 App 界面挡住。修复：全屏 overlay 改挂 `contentView.superview`（NSThemeFrame）
+  并排在 `contentView` 之上（`-enterPageFullscreen`），退出路径不变。测试实例用 CDP 触发
+  `requestFullscreen` 复验：全屏后整屏是页面，`document.exitFullscreen()` 后正常挂回右栏；
+  Esc / `⌘⌃F` 路径待真机。
+- 2026-12-07（真机反馈：退出全屏"缩放回来很卡"）：探针实测宿主在退出回调里的工作只有 ~3ms，
+  `toggleFullScreen` 本身 ~60ms，其余时间都是 macOS 的 Space 过渡（系统对窗口拍快照后缩放，
+  窗口尺寸在动画结束才落位）。可改的是**快照内容**：原顺序先挂回侧栏再 `toggleFullScreen`，
+  系统拍到的快照是"整套 App 界面"，动画里叠出两层窗口重影；改为页面还铺满时先 `toggleFullScreen`、
+  再挂回侧栏，动画变成"全屏页面缩回右栏"。录屏抽帧对比已确认两种形态；Esc / `⌘⌃F` 路径待真机。
+- 2026-12-07（真机反馈：Esc 不能缩放回来、空格不能暂停）：根因不在全屏接线，而是 CEF 新 tab
+  在视图进窗口前 `load` 时重复创建了两个 browser，键盘焦点留在隐藏的那个（见 `docs/bugs/088`）。
+  修复后测试实例里全屏 Space 落在可见页、Esc 退出 Space 并回原尺寸；真机待复验。

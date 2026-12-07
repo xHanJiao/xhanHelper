@@ -68,10 +68,11 @@
   "tests/test_native_ui.py::test_native_03_overflow_menu",
   "tests/test_native_ui.py::test_native_04_clear_data_alert",
   "tests/test_native_ui.py::test_native_05_open_file_panel",
+  "tests/test_native_ui.py::test_native_06_page_fullscreen",
   "tests/test_surfaces.py::test_surface_bills",
   "tests/test_surfaces.py::test_surface_books",
   "tests/test_surfaces.py::test_surface_artifacts",
   "tests/test_surfaces.py::test_surface_documents",
   "tests/test_surfaces.py::test_surface_images",
-  "tests/test_manifest.py:16: in <module>"
+  "tests/test_manifest.py::test_suite_inventory"
 ]

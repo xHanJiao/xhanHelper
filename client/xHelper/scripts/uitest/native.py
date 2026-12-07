@@ -244,6 +244,14 @@ class NativeDriver:
             raise NativeError(f"按键 {combo} 失败：{payload.get('error')}")
         return payload
 
+    def press_foreground(self, key: str) -> dict:
+        """发全局按键给最前台 App（Peekaboo --foreground → CGEvent）。
+
+        CEF 页面全屏后窗口在 AX 里不可见（agent-desktop / Peekaboo 都找不到窗口的
+        focused element，`press` 被拒），只能走全局投递；调用方先确保目标 App 在最前。
+        """
+        return self.peek("press", key, "--foreground", "--json")
+
     def _peek_press(self, key: str) -> None:
         self.peek("press", key, "--pid", str(self.pid), "--foreground", "--json")
 
@@ -374,6 +382,14 @@ class NativeDriver:
         subprocess.run(["open", "-b", self.bundle_id], check=False)
         if not self.wait_front(self.bundle_id, timeout=timeout):
             raise NativeError(f"无法把测试实例拉到前台：{self.bundle_id}")
+        # 多实例/跨 Space 时 open -b 只激活 App，不保证测试窗成为 key window：物理拖拽
+        # 会落到别的窗口上。用 Peekaboo 把主窗带回当前 Space 并聚焦（window-id 要纯数字）。
+        window_id = self.main_window_id()
+        self.peek(
+            "window", "focus", "--pid", str(self.pid),
+            "--window-id", window_id.removeprefix("w-"),
+            "--bring-to-current-space", "--json",
+        )
 
     def _bundle_running(self, bundle_id: str) -> bool:
         try:

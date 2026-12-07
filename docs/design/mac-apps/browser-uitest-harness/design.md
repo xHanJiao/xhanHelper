@@ -141,8 +141,8 @@ Playwright 用 `connect_over_cdp` 附着，必须用 `browser.contexts[0].pages[
   面板是 app-modal：打开期间 bridge 会被 `runModal` 阻塞，所以先激活实例再开面板，面板期间
   只用 agent-desktop 按窗口 id 找 `local.html` 并 AXOpen，面板关闭后才回桥断言；不碰系统
   「前往文件夹」sheet。
-- **用例**：`tests/test_native_ui.py` 6 条（标识、后台切引擎、后台关 tab、`⋯` 菜单、清数据
-  确认框、打开文件面板）。
+- **用例**：`tests/test_native_ui.py` 7 条（标识、默认 CEF 且地址栏无换内核、后台关 tab、`⋯`
+  菜单、清数据确认框、打开文件面板、页面全屏进/退；最后一条只在 `--regress`）。
 - **实测**：`run_uitest.sh uitest-probe` 18 passed（约 50s）+ CDP PASS；后台用例前台/鼠标不变，
   focus 用例结束后前台恢复；实例/后端/CEF Helper/桥清单全部清理。
 - **已知**：focus 用例会短暂抢前台（键盘/AX 交互，不动鼠标）；菜单项断言依赖 Peekaboo
@@ -360,6 +360,18 @@ App 只需要遵守很小的 adapter 契约，不需要实现点击/截图/AX �
   同时把假方舟 env 移到 source `server/.env` 之后，避免 `.env` 同名变量把测试指向真实 Ark。
   `--ship` 53 条、`--regress` 62 条。影响文件：`fake_ark.py`、`run_uitest.sh`、
   `tests/test_journeys.py`、`baseline/suite.json`、`baseline/coverage.md`、`README.md`、本文件。
+- 2026-12-07（CEF 全屏回归）：`--regress` 新增 `native_06`——CDP 点击触发 `requestFullscreen`
+  → 窗口铺满屏幕 → 真实 Esc（Peekaboo `--foreground` 全局按键；全屏窗在 AX 里不可见，
+  agent-desktop 的按窗口 press 会被拒）退出并回原尺寸，钉 087/088；`test_02` 顺带断言一个
+  tab 只有一个 CDP page。`native.activate()` 改走 Peekaboo `window focus --bring-to-current-space`
+  ——多实例/跨 Space 时只 `open -b` 不保证测试窗成为 key window，物理拖拽会落到别的窗口。
+  `build_instance.sh` 按 slug 收旧实例（工程改过会换 DerivedData，按 app 路径会漏杀），
+  桥清单只删自己 pid 的那份（双开时旧实例退出不再删新实例的清单）。014 用例不再要求
+  一定缩到 430：顶栏安全网会把宽窗底线顶高，只验证落位后右栏不出窗。
+  `baseline/suite.json` 76 条；README / coverage 同步。
+  影响文件：`cef_fullscreen.cjs`、`tests/test_native_ui.py`、`tests/test_browser_bridge.py`、
+  `tests/conftest.py`、`tests/test_layout.py`、`native.py`、`build_instance.sh`、
+  `XHTestBridge.swift`、`baseline/suite.json`、`baseline/coverage.md`、`README.md`、本文件。
 
 ## 8. P1：验收门 + 真实功能旅程（2026-12-03）
 

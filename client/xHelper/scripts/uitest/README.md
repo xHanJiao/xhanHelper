@@ -110,21 +110,22 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 
 ## P0c：macOS 原生 UI 用例
 
-`tests/test_native_ui.py` 共 6 条；`tests/test_deep_probe.py` 另加 4 条深度探针。
+`tests/test_native_ui.py` 共 7 条（其中 1 条页面全屏只在 `--regress`）；`tests/test_deep_probe.py` 另加 4 条深度探针。
 `tests/test_contracts.py` 22 条契约（鉴权/字段/AX）；`tests/test_surfaces.py` 5 条面板薄片。
 `--ship` 一起跑（12 浏览器 + 6 原生 + 4 深度 + 22 契约 + 5 面板 = 49 条）；
 布局几何 12 条里 11 条进 `--ship`，再加 4 条真实旅程，共 64 条，约 2–3 分钟。
 默认（无 flag）和 `--dev-server` 只跑安全档：去掉 7 条侵入用例，共 57 条
 （本地隔离模式下其中 4 条旅程 skip，实际跑 53 条）。
-`--regress` 再加 8 条 API 工具旅程 + 2 条清单完整性 + 1 条拖拽 = 75 条，约 10–15 分钟。
+`--regress` 再加 8 条 API 工具旅程 + 2 条清单完整性 + 1 条拖拽 + 1 条页面全屏 = 76 条，约 10–15 分钟。
 
 ### 用户在用电脑时：安全档 / 侵入档
 
 大部分用例走桥状态注入 + AX 语义点击，不移动光标、不抢前台（安全档），可以边用电脑边跑。
-真正会动鼠标/键盘/前台的有 8 条，标了 `@pytest.mark.intrusive`：
+真正会动鼠标/键盘/前台的有 9 条，标了 `@pytest.mark.intrusive`：
 
 - `native_02` / `native_03`：断言后台操作后前台与鼠标坐标不变
 - `native_04` / `native_05`：菜单、确认框、文件面板
+- `native_06`：页面 HTML5 全屏进入原生全屏 Space，再发真实 Esc 退出（只在 `--regress`）
 - `deep_02`：断言打开/关闭设置窗不抢前台
 - `deep_03` / `deep_04`：真实键盘输入（会话切换、地址栏导航）
 - `test_bug_resize_seam_drag`：物理拖拽
@@ -158,6 +159,7 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 | `native_03` | 窄窗 `⋯` 菜单：Peekaboo 后台打开，断言菜单项，Escape 关闭；前台/鼠标不变 |
 | `native_04` | 清数据确认框：focus 锁下打开、点「取消」、前台恢复 |
 | `native_05` | 打开文件面板：先激活实例，bridge 领域命令开面板；agent-desktop 按窗口 id 找 `local.html` 并 AXOpen，面板关闭后才回桥断言 `file://` + compat tab |
+| `native_06` | 页面全屏（只在 `--regress`）：CDP 点击触发 `requestFullscreen` → 窗口铺满屏幕 → 真实 Esc（Peekaboo `--foreground` 全局按键，全屏窗在 AX 里不可见）退出并回原尺寸、页面 `fullscreenElement` 清空（087/088） |
 
 深度探针（`tests/test_deep_probe.py`，同样只用测试实例）：
 
@@ -169,6 +171,8 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 | `deep_04` | 地址栏导航 → 后退/前进 → 刷新（sessionStorage 计数证明真的重载） |
 
 - 原生驱动在 `native.py`：agent-desktop 主、Peekaboo 兜底；窗口按实例 `pid` 选，不按坐标猜。
+  `activate()` 会把测试主窗带回当前 Space 并聚焦——多实例/跨 Space 时只 `open -b` 激活 App
+  不够，物理拖拽会落到别的窗口上。
 - 菜单/确认框/文件面板走 `focus` 锁；交互走 AX/键盘，结束后把前台还给原 App。
   后台用例（01/02/03）不抢前台、不动鼠标；其中 `native_02`/`native_03` 会断言前台/鼠标
   不变，和菜单/键盘类一样属于侵入档（见上），需要电脑空闲才跑。
@@ -301,3 +305,5 @@ python3 client/xHelper/scripts/uitest/locks.py self-test
   （agent-desktop 读不到这个 SwiftUI Menu popup）。WK 的 `file:` 链接拦截也没纳入（WK 未来会移除）。
 - `native_04` / `native_05` 是 focus 用例：会短暂抢前台（键盘/AX 交互，不动鼠标），属于
   侵入档；只断言前台恢复。后台用例（01/02/03）里的 `02`/`03` 也要求电脑空闲。
+- `native_06` 会切到全屏 Space 并发真实 Esc（只在 `--regress`）；失败时用 `close_all_tabs`
+  兜底退全屏，实例是 disposable 的。

@@ -66,6 +66,27 @@ COOKIE_HTML = """<!doctype html>
 <body><h1 id="h">cookie set</h1><script>document.cookie="uitest=1; path=/"</script></body></html>
 """
 
+# 整页点击 = requestFullscreen（Playwright 的 CDP 点击算 user gesture）；标题跟着
+# fullscreenchange 变，pytest 通过 bridge 的 tab title 判断页面进/出了全屏。
+# 页面上写明显的测试标识：全屏会真的占满用户屏幕，别让它看起来像 App 白屏。
+FULLSCREEN_HTML = """<!doctype html>
+<html><head><meta charset="utf-8"><title>Fullscreen</title>
+<style>
+html,body{margin:0;height:100%}
+body{display:flex;align-items:center;justify-content:center;
+     background:linear-gradient(135deg,#2F7D63,#1c1c1e);color:#fff;
+     font:600 42px -apple-system,"PingFang SC"}
+</style></head>
+<body onclick="document.documentElement.requestFullscreen().catch(function(e){document.title='FS ERR'})">
+UI TEST · FULLSCREEN
+<script>
+document.addEventListener('fullscreenchange', function () {
+  document.title = document.fullscreenElement ? 'FS ON' : 'FS OFF';
+});
+</script>
+</body></html>
+"""
+
 
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item, call):
@@ -184,6 +205,7 @@ def web(tmp_path_factory):
     (root / "index.html").write_text(INDEX_HTML)
     (root / "page2.html").write_text(PAGE2_HTML)
     (root / "cookie.html").write_text(COOKIE_HTML)
+    (root / "fullscreen.html").write_text(FULLSCREEN_HTML)
     (root / "local.html").write_text(
         "<!doctype html><html><head><meta charset='utf-8'><title>Local File</title></head>"
         "<body><h1 id='h'>local file</h1></body></html>"

@@ -49,10 +49,11 @@ _browserRequested = YES;
 
 ## 回归 / 复发防线
 
-- 这段是 ObjC++ + AppKit + CEF 回调，没有可自动化的单测；防线是上面三条手工 / CDP 验证：
-  1. 新开 N 个 tab 时 CDP `/json` 的 page 数不应超过 N（多出来就是重复创建；关闭后的
-     短暂残留不算）；
+- 这段是 ObjC++ + AppKit + CEF 回调，没有可自动化的单测；防线是 UI 门 + 手工验证：
+  1. `tests/test_browser_bridge.py::test_02`（`--ship`）：打开唯一 URL 后 CDP `/json` 里该 URL 的
+     page 必须恰好 1 个（多出来就是重复创建；关闭后的短暂残留按 URL 过滤掉）；
   2. lldb 看 `XHCefBrowserView` 下只有一个 `CefBrowserHostView`；
-  3. 全屏后按普通键，keydown 必须落在可见页；Esc 能退出。
+  3. `tests/test_native_ui.py::test_native_06_page_fullscreen`（`--regress`）：全屏后真实 Esc 能退出；
+     手工补一条：按普通键时 keydown 必须落在可见页。
 - **约束**：`createBrowserIfNeeded` 里在 `parkInHiddenWindowIfNeeded` 之前不能再有会触发
   `viewDidMoveToWindow` 的调用；以后把停车/建浏览器顺序再改，必须保留"先置位"。

@@ -141,8 +141,13 @@ def test_bug_033_window_min_width(native, bridge):
         _restore(bridge, before)
 
 
-def test_bug_014_pip_floor(native, bridge):
-    """PiP 下窗口底线仍然成立，右栏卡片不能出窗。"""
+def test_bug_014_pip_floor(bridge):
+    """PiP 下窗口底线仍然成立，右栏卡片不能出窗。
+
+    底线取「PiP 底线 / 顶栏安全网」的较大者：顶栏内容宽时 min 会高于 PiP 下限，
+    所以不要求一定能缩到 430（014 历史修复就是把窗口停在顶栏驱动的底线），
+    只验证落位后右栏不出窗。
+    """
     before = _state(bridge)
     try:
         _ensure_sidebar_open(bridge)
@@ -159,12 +164,15 @@ def test_bug_014_pip_floor(native, bridge):
         assert st["sidebar"]["width"] >= st["layout_constants"]["right_sidebar_min_width"] - EPS
 
         bridge.resize_window(430, 800)
-        _wait_window_at_most(bridge, 800)
         st = _wait_geometry(bridge, ["right_sidebar"])
+        window = st["window"]
+        assert window["content_width"] >= window["min_width"] - 2, (
+            f"窗口被缩到 {window['content_width']}，低于底线 {window['min_width']}"
+        )
         sidebar = _layout(st, "right_sidebar")
         assert sidebar["x"] >= -EPS, f"PiP 右栏左缘出窗：{sidebar}"
-        assert _max_x(sidebar) <= st["window"]["content_width"] + 2, (
-            f"PiP 右栏右缘 {_max_x(sidebar)} 超出 {st['window']['content_width']}"
+        assert _max_x(sidebar) <= window["content_width"] + 2, (
+            f"PiP 右栏右缘 {_max_x(sidebar)} 超出 {window['content_width']}"
         )
     finally:
         _restore(bridge, before)

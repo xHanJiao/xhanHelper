@@ -4,12 +4,15 @@
 结束后把前台还给原 App。只在测试实例上跑（bundle id / 数据根都带 slug）。
 """
 
+import json
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
-from bridge_client import wait_for, wait_tab_loaded
+from bridge_client import browser_tab_by_url, wait_for, wait_tab_loaded
 from native import NativeDriver, NativeError
 
 
@@ -175,3 +178,72 @@ def test_native_05_open_file_panel(native, bridge, web):
         finally:
             native.close_panels()
     _assert_front_restored(before, native.state())
+
+
+@pytest.mark.intrusive
+@pytest.mark.regress
+def test_native_06_page_fullscreen(native, bridge, web):
+    """页面 HTML5 全屏：进原生全屏 Space，真实 Esc 退出并回原尺寸（087/088 回归）。
+
+    全屏触发走 CDP（Playwright 点击带 user gesture，不动真实鼠标）；退出必须用真实
+    Esc —— 键盘由 CEF 的 OnPreKeyEvent 消费，CDP 合成键进不到那一层。全屏后窗口在 AX
+    里不可见（窗口 id 还会变），agent-desktop / Peekaboo 的按窗口 press 都会被拒，只能
+    用 Peekaboo `--foreground` 给最前台 App 发全局按键。
+    """
+    native.resize(1379, 870)
+    url = web["url"]("fullscreen.html")
+    bridge.open_url(url, engine="cef")
+    tab = wait_tab_loaded(bridge, url, timeout=30)
+    assert tab["engine"] == "cef", tab
+    before = bridge.state()["window"]
+
+    script = Path(__file__).resolve().parents[1] / "cef_fullscreen.cjs"
+    trigger = subprocess.run(
+        ["node", str(script), bridge.slug, url],
+        capture_output=True, text=True, timeout=90,
+    )
+    assert trigger.returncode == 0, f"页面全屏触发失败：{trigger.stderr.strip()}"
+    result = json.loads(trigger.stdout.strip().splitlines()[-1])
+    assert result["fs"] is True, result
+    assert result["title"] == "FS ON", result
+
+    def fullscreen_window() -> bool:
+        state = bridge.state()
+        window = state.get("window") or {}
+        return (
+            abs(float(window.get("content_width", 0)) - float(state["screen_width"])) <= 2
+            and abs(float(window.get("content_height", 0)) - float(state["screen_height"])) <= 2
+        )
+
+    wait_for(fullscreen_window, timeout=20, message="窗口没有进入全屏 Space")
+    try:
+        wait_for(
+            lambda: bridge.state().get("frontmost") == native.bundle_id,
+            timeout=10,
+            message="全屏后测试实例不在前台，无法发全局 Esc",
+        )
+        native.press_foreground("escape")
+        wait_for(
+            lambda: (
+                abs(float(bridge.state()["window"]["content_width"])
+                    - float(before["content_width"])) <= 2
+                and abs(float(bridge.state()["window"]["content_height"])
+                        - float(before["content_height"])) <= 2
+            ),
+            timeout=20,
+            message="Esc 没有退出全屏 Space",
+        )
+        wait_for(
+            lambda: (browser_tab_by_url(bridge.state(), url) or {}).get("title") == "FS OFF",
+            timeout=10,
+            message="页面仍停在 fullscreenElement（Esc 没到可见页）",
+        )
+    finally:
+        # 失败也把实例带回普通 Space：关页路径会显式退出整页全屏。
+        if fullscreen_window():
+            try:
+                bridge.call("close_all_tabs")
+                wait_for(lambda: not fullscreen_window(), timeout=20,
+                         message="清理后仍在全屏 Space")
+            except Exception as exc:  # noqa: BLE001
+                print(f"warning: 全屏清理失败（实例可能留在全屏 Space）：{exc}", file=sys.stderr)

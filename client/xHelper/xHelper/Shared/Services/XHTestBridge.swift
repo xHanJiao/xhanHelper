@@ -85,7 +85,14 @@ final class XHTestBridge {
         idleTimer?.cancel()
         idleTimer = nil
         if let infoURL {
-            try? FileManager.default.removeItem(at: infoURL)
+            // 同 slug 双开时（旧实例还没退干净）别删别人的清单：只删属于本进程的那份。
+            var ours = false
+            if let data = try? Data(contentsOf: infoURL),
+               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let pid = object["pid"] as? Int {
+                ours = pid == Int(ProcessInfo.processInfo.processIdentifier)
+            }
+            if ours { try? FileManager.default.removeItem(at: infoURL) }
         }
         infoURL = nil
         LogBuffer.shared.info("[TestBridge] 已停止：\(reason)")
@@ -466,6 +473,7 @@ final class XHTestBridge {
             "ui_ready": provider.rightSidebar != nil,
             "default_engine": BrowserEngineRouter.defaultEngine.rawValue,
             "modal": NSApp.modalWindow.map { String(describing: type(of: $0)) } ?? "",
+            "screen_width": Double(NSScreen.main?.frame.width ?? 0),
             "screen_height": Double(NSScreen.main?.frame.height ?? 0),
             "browser": [
                 "active_tab_id": provider.testBridgeActiveTabId ?? "",

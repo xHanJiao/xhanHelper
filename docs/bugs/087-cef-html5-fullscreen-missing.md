@@ -100,3 +100,6 @@ Alloy 风格下，页面调 `requestFullscreen()` 时 CEF 只通过
 - 2026-12-07（真机反馈：Esc 不能缩放回来、空格不能暂停）：根因不在全屏接线，而是 CEF 新 tab
   在视图进窗口前 `load` 时重复创建了两个 browser，键盘焦点留在隐藏的那个（见 `docs/bugs/088`）。
   修复后测试实例里全屏 Space 落在可见页、Esc 退出 Space 并回原尺寸；真机待复验。
+- 2026-12-07（回归防线）：`test_native_06_page_fullscreen`（`--regress`，intrusive）覆盖
+  「CDP 触发全屏 → 窗口铺满屏幕 → 真实 Esc 退出并回原尺寸」；`test_02` 顺带钉住一个 tab
+  只有一个 CDP page（088）。真机 B站/抖音仍待复验。

@@ -41,7 +41,7 @@
 
 ## 4. 右栏「更多」菜单
 
-`SidebarHomeView` 右下角悬浮 `Menu`（`ellipsis`，material 圆底）：
+`SidebarHomeView` 右下角悬浮 `Menu`（60×60pt 白霜圆角方钮、连续圆角 16pt、三颗 6.5pt `appAccent` 点；2026-12-07 从 30pt material 圆 + `ellipsis` 改来）：
 
 | 组 | 项 | 动作 |
 |---|---|---|
@@ -50,7 +50,7 @@
 | 工具 | 我的画像 / 诊断日志 / 快捷键 | 对应 sheet |
 
 - 只出现在首页；不挂到网页/文档 tab，避免遮挡正文。
-- 首页内容底部预留 50pt，最后一张卡可滚到按钮上方。
+- 首页内容底部预留 96pt（60pt 按钮 + 16pt 底距 + 20pt 缓冲），最后一张卡可滚到按钮上方。
 - 画廊/设置里的「我的画像」归属：从设置移到「更多」菜单（sheet），沿用 `SettingsCard` 风格。
 - 「账单记录」设置里那条是首页卡/账单面板的重复入口，直接删。
 
@@ -124,4 +124,13 @@ UI 验收：
 - `BrowserEngineRouter.defaultEngine` 恒 `.cef`；`migrateToCEFOnlyIfNeeded()` 一次性清旧 key / 站点偏好 / 提示计数；设置页内核 Picker、清除站点偏好、地址栏 `browser.engineSwitch` 删除；WK 自动兜底保留。
 - 评审：第 1 轮 MINOR（2 P2 + 3 P3，已修 P2/P3）；第 2 轮 PASS（剩 3 个 P3 记录）。详见 `../../code-review/settings-cloud-only/2026-12-06.md`。
 - 验证：`swift test` 全绿；macOS typecheck 无 error；`run_uitest.sh --ship` **53 passed**（`.opencode/html/uitest-p0b/20261206-185234/report.html`）。iOS typecheck 未跑（无 DerivedData）。
+
+### 2026-12-07 · 首页「更多」按钮放大
+
+- **决定**（用户拍板）：右下角「更多」从 30pt material 圆 + SF `ellipsis`（远景下几乎看不见）改为 60×60pt 白霜圆角方钮（连续圆角 16pt、0.5pt 描边、外阴影）+ 三颗 6.5pt `appAccent` 圆点；浅色白提亮 42%→10%，深色 12%→4%，深色阴影用白 7% 浮起。
+- **位置**：悬浮 `trailing 16→18`、`bottom 14→16`；首页滚动内容底部留白 `64→96`。
+- **实现坑**：macOS 的 `Menu` 只把 label 当图标渲染，会剥掉材质/容器（自定义 label 直接不显示）。外观层因此放在 Menu 下的 `ZStack`，Menu 用透明 label + 60pt 外框只承担点击与弹出。
+- **热区坑**：Menu 的点击热区跟着 label 实际渲染出的像素走 —— label 若是 `Color.clear`（或只画了圆点），热区就只有那一小块。修复：label 用 1‰ 透明度的实心矩形占满 60×60（肉眼看不出，但有像素），配 `.menuStyle(.button)` + `.buttonStyle(.plain)`。
+- **影响文件**：`client/xHelper/xHelper/Shared/Views/SidebarHomeView.swift`（`HomeMoreMenu` + `HomeMoreButtonLabel`）。
+- **验证**：macOS / iOS `swiftc -typecheck` 0 error；`build_instance.sh` 测试实例确认按钮渲染、AX 命中区 60×60、菜单能弹出（浅色）；深色观感待真机。热区修复用同结构独立靶（`hitprobe`）以真实鼠标点击验证：四角均可弹出菜单；测试实例因用户 App 全屏占前台，无法做真实点击复验，最终以真机为准。
 

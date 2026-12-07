@@ -53,15 +53,15 @@ struct SidebarHomeView: View {
                     Spacer(minLength: 0)
                 }
                 .padding(.top, 18)
-                .padding(.bottom, 64)
+                .padding(.bottom, 96) // 60pt「更多」钮 + 16 底距 + 20 缓冲，最后一张卡能滚到按钮上方
                 .frame(width: contentWidth)
                 .frame(maxWidth: .infinity, minHeight: geo.size.height, alignment: .top)
             }
             .overlay(alignment: .bottomTrailing) {
                 #if os(macOS)
                 HomeMoreMenu(manager: manager, deviceManager: deviceManager)
-                    .padding(.trailing, 16)
-                    .padding(.bottom, 14)
+                    .padding(.trailing, 18)
+                    .padding(.bottom, 16)
                 #endif
             }
         }
@@ -360,53 +360,63 @@ struct HomeMoreMenu: View {
     }
 
     var body: some View {
-        Menu {
-            Section("内容") {
-                Button { manager.openPanel(.memories) } label: {
-                    Label("记忆", systemImage: BrowsePanel.memories.icon)
+        ZStack {
+            // macOS 的 Menu 只把 label 当图标渲染，会剥掉材质和容器；外观画在下面这层，
+            // Menu 用透明 label + 60pt 外框只负责点击与弹出。
+            HomeMoreButtonLabel()
+                .allowsHitTesting(false)
+
+            Menu {
+                Section("内容") {
+                    Button { manager.openPanel(.memories) } label: {
+                        Label("记忆", systemImage: BrowsePanel.memories.icon)
+                    }
+                    Button { manager.openPanel(.events) } label: {
+                        Label("事件", systemImage: BrowsePanel.events.icon)
+                    }
+                    Button { manager.openPanel(.agents) } label: {
+                        Label("智能体", systemImage: BrowsePanel.agents.icon)
+                    }
+                    Button { manager.openPanel(.dashboard) } label: {
+                        Label("监控看板", systemImage: BrowsePanel.dashboard.icon)
+                    }
                 }
-                Button { manager.openPanel(.events) } label: {
-                    Label("事件", systemImage: BrowsePanel.events.icon)
+                Section("查看") {
+                    Button { manager.openPanel(.reminders) } label: {
+                        Label("备忘", systemImage: BrowsePanel.reminders.icon)
+                    }
+                    Button { present(.archived) } label: {
+                        Label("已归档会话", systemImage: "archivebox")
+                    }
                 }
-                Button { manager.openPanel(.agents) } label: {
-                    Label("智能体", systemImage: BrowsePanel.agents.icon)
+                Section("工具") {
+                    Button { present(.profile) } label: {
+                        Label("我的画像", systemImage: "person.text.rectangle")
+                    }
+                    Button { present(.diagnostics) } label: {
+                        Label("诊断日志", systemImage: "exclamationmark.bubble")
+                    }
+                    Button { present(.shortcuts) } label: {
+                        Label("快捷键", systemImage: "keyboard")
+                    }
                 }
-                Button { manager.openPanel(.dashboard) } label: {
-                    Label("监控看板", systemImage: BrowsePanel.dashboard.icon)
-                }
+            } label: {
+                // Menu 的 label 会被当图标渲染，命中区跟着实际画出来的像素走；
+                // 用几乎透明的实心矩形占满 60×60，整块按钮才可点（Color.clear 没有命中区）。
+                Rectangle()
+                    .fill(Color.white.opacity(0.001))
+                    .frame(width: 60, height: 60)
+                    .contentShape(Rectangle())
             }
-            Section("查看") {
-                Button { manager.openPanel(.reminders) } label: {
-                    Label("备忘", systemImage: BrowsePanel.reminders.icon)
-                }
-                Button { present(.archived) } label: {
-                    Label("已归档会话", systemImage: "archivebox")
-                }
-            }
-            Section("工具") {
-                Button { present(.profile) } label: {
-                    Label("我的画像", systemImage: "person.text.rectangle")
-                }
-                Button { present(.diagnostics) } label: {
-                    Label("诊断日志", systemImage: "exclamationmark.bubble")
-                }
-                Button { present(.shortcuts) } label: {
-                    Label("快捷键", systemImage: "keyboard")
-                }
-            }
-        } label: {
-            Image(systemName: "ellipsis")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(.primary)
-                .frame(width: 30, height: 30)
-                .background(.regularMaterial, in: Circle())
-                .overlay(Circle().stroke(Color.primary.opacity(0.10), lineWidth: 0.5))
-                .shadow(color: .black.opacity(0.12), radius: 5, y: 2)
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .frame(width: 60, height: 60)
+            .contentShape(Rectangle())
+            .help("更多功能")
+            .accessibilityLabel("更多功能")
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help("更多功能")
         .sheet(item: $activeSheet) { item in
             sheetView(item)
                 .toolbar {
@@ -440,6 +450,41 @@ struct HomeMoreMenu: View {
         case .profile:
             ProfileSettingsView(apiClient: apiClient)
         }
+    }
+}
+
+/// 首页右下角「更多」的按钮面：60pt 白霜圆角方钮 + 三颗主题绿点。
+/// 浅色靠白提亮把 material 从底图里拉出来，深色只留很薄一层白霜（与卡片同一套面）。
+private struct HomeMoreButtonLabel: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        let frost = colorScheme == .dark
+            ? [Color.white.opacity(0.12), Color.white.opacity(0.04)]
+            : [Color.white.opacity(0.42), Color.white.opacity(0.10)]
+
+        ZStack {
+            shape
+                .fill(.regularMaterial)
+                .overlay { shape.fill(LinearGradient(colors: frost, startPoint: .top, endPoint: .bottom)) }
+                .overlay { shape.strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.5) }
+                .shadow(
+                    color: colorScheme == .dark ? .white.opacity(0.07) : .black.opacity(0.12),
+                    radius: 9,
+                    y: 3
+                )
+
+            HStack(spacing: 4.5) {
+                ForEach(0..<3, id: \.self) { _ in
+                    Circle()
+                        .fill(Color("appAccent"))
+                        .frame(width: 6.5, height: 6.5)
+                }
+            }
+        }
+        .frame(width: 60, height: 60)
+        .contentShape(shape)
     }
 }
 #endif

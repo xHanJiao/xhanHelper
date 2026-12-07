@@ -5,6 +5,9 @@
 """
 
 import shutil
+import subprocess
+import time
+import uuid
 from pathlib import Path
 
 import pytest
@@ -175,3 +178,39 @@ def test_native_05_open_file_panel(native, bridge, web):
         finally:
             native.close_panels()
     _assert_front_restored(before, native.state())
+
+
+@pytest.mark.intrusive
+def test_native_06_prompt_history(native, bridge):
+    """输入框 ↑ 召回刚发出的那条；↓ 回到空草稿（键盘投递需要前台）。"""
+    native.resize(1379, 870)
+    bridge.call("close_all_tabs")
+    time.sleep(0.6)
+
+    # 复用真实旅程的发送动作：草稿在 sendDraft 里同步落历史，不等后端回复。
+    from test_journeys import _send
+
+    marker = f"UITEST_HISTORY_{uuid.uuid4().hex[:8]}"
+    _send(native, marker)
+
+    def input_value() -> str:
+        return native.wait_native("chat.input").get("value") or ""
+
+    # 等 sendDraft 真的跑完（草稿清空 = 历史已落盘），再清一次兜住失败恢复。
+    wait_for(lambda: not input_value(), timeout=10, message="发送后草稿没有清空")
+    native.clear_native("chat.input")
+    element = native.wait_native("chat.input")
+    native.agent("focus", element["ref_id"])
+
+    with native.focus():
+        subprocess.run(["open", "-b", native.bundle_id], check=False)
+        assert native.wait_front(native.bundle_id), "无法把测试实例拉到前台（方向键需要键盘焦点）"
+
+        native._peek_press("up")
+        recalled = wait_for(input_value, timeout=10, message="↑ 没有召回发送历史")
+        assert recalled == marker, f"↑ 召回的不是刚发的文字：{recalled!r}"
+
+        native._peek_press("down")
+        wait_for(lambda: not input_value(), timeout=10, message="↓ 没有回到空草稿")
+
+    native.clear_native("chat.input")

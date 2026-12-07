@@ -207,6 +207,8 @@ class ChatViewModel: ObservableObject {
     /// 待发附件（草稿区缩略图）。必须放 VM 而不是 ChatView 的 @State：进出 PiP 时
     /// 中栏 ChatView 会被拆掉重建，视图私有状态跟着没，草稿图就丢了。
     @Published var draftAttachments: [DraftAttachment] = []
+    /// ↑/↓ 发送历史浏览状态（不参与 UI 渲染，不必 @Published）。
+    private var promptHistory = PromptHistoryNavigator()
     /// 当前轮所处阶段。`isTurnActive` 是本轮所有清理/切换/刷新/发送闸门的唯一忙碌判定。
     @Published private(set) var turnPhase: TurnPhase = .idle
     /// 乐观 user 气泡（准备期）的消息 id：UI 可据此显示「发送中」。
@@ -985,6 +987,7 @@ class ChatViewModel: ObservableObject {
         pendingConversationID = "" // 切会话后不能再用上一轮 meta 给的 id
         // 新 tab（或重开 App）回填上次没发的草稿；已有内容时不覆盖
         restoreDraftIfNeeded()
+        promptHistory.reset()
         conversationTitle = title
         self.mode = mode ?? "work" // 会话列表数据带 mode（服务端权威）；旧数据缺失时默认 work
         // 2026-10：模型切换按钮已从输入栏下架 → 恒为快速模型，不再从会话键恢复
@@ -1141,6 +1144,7 @@ class ChatViewModel: ObservableObject {
         conversationEphemeral = false
         onEphemeralChanged?(false)
         isEditing = false
+        promptHistory.reset()
         contextTokens = 0
         contextWindow = 0
         usage = nil
@@ -1188,6 +1192,11 @@ class ChatViewModel: ObservableObject {
         guard hasText || !attachments.isEmpty else { return }
         let speakReply = pendingVoiceReply
         pendingVoiceReply = false
+        #if os(macOS)
+        // 只记输入框发出的文字（含语音转写后按 Enter 确认的那条）；iOS 没有召回入口，不落。
+        PromptHistoryStore.record(text)
+        promptHistory.reset()
+        #endif
         // 立刻删掉落盘草稿：空白 tab 发完首条后 conversationId 很快变成新会话 id，
         // 等防抖任务（0.4s）再删就会删错 key，把已发内容留成下一条草稿。
         DraftAutosaveStore.remove(for: draftKey)
@@ -1207,6 +1216,34 @@ class ChatViewModel: ObservableObject {
         // 让在途的 loadConversation 结果作废：它晚回来不能覆盖乐观气泡。
         loadGeneration &+= 1
         sendNow(item, restoreOnFailure: true)
+    }
+
+    // MARK: - 输入历史
+
+    /// ↑/↓ 召回发送历史；返回 false = 不接管，方向键继续给编辑器。
+    func navigatePromptHistory(up: Bool, atDocumentStart: Bool) -> Bool {
+        // 有待发图片时整段不接管：旧文字 + 当前图片会拼成一条用户没打算发的消息。
+        guard draftAttachments.isEmpty else { return false }
+        if up {
+            if !promptHistory.isBrowsing {
+                guard let text = promptHistory.begin(
+                    draft: draftText,
+                    atDocumentStart: atDocumentStart,
+                    load: { PromptHistoryStore.load() }
+                ) else { return false }
+                draftText = text
+                return true
+            }
+            if let text = promptHistory.older() { draftText = text }
+            return true
+        }
+        guard promptHistory.isBrowsing, let text = promptHistory.newer() else { return false }
+        draftText = text
+        return true
+    }
+
+    func resetPromptHistoryNavigation() {
+        promptHistory.reset()
     }
 
     /// 准备期从语音/热键进来的文本：排队等这一轮结束，不打断正在补齐的图片消息。

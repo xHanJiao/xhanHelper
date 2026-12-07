@@ -221,6 +221,8 @@ final class CefPage: NSObject, BrowserPage {
     /// 最近一次主框架加载失败的详情（CEF 的 `net::ERR_*` 原文）。`OnLoadError` 先写这里、
     /// 再报 `onLoadFinish(false)`，宿主据此把具体原因拼进错误页。
     private(set) var lastLoadErrorText: String?
+    /// 页面正被 CEF 宿主搬到主窗口覆盖层做 HTML5 全屏；SwiftUI 容器此时别把视图抢回来。
+    private(set) var isPageFullscreen = false
     let stateObservers = BrowserPageState()
 
     /// `url == nil` 表示从空白页起（新标签页随后用 loadHTMLString 填）。
@@ -308,6 +310,13 @@ final class CefPage: NSObject, BrowserPage {
             MainActor.assumeIsolated {
                 guard let self, self.mediaIssueReason != reason else { return }
                 self.mediaIssueReason = reason
+                self.stateObservers.fire()
+            }
+        }
+        browserView.fullscreenDidChange = { [weak self] fullscreen in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.isPageFullscreen = fullscreen
                 self.stateObservers.fire()
             }
         }

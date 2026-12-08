@@ -53,6 +53,9 @@ final class ImageViewModel: ObservableObject {
     private var hasMore = true
     private var loadingThumbs: Set<String> = []
     private var isRefreshingNewest = false
+    /// 缩略图下载/解码并发上限：一屏 40 张不能同时打网络 + 解码。
+    /// 复用「选图即传」的并发闸（已经过 swift test），只是这里限的是下载。
+    private let thumbLimiter = ImageUploadLimiter(limit: 4)
 
     init(apiClient: APIClient) {
         self.apiClient = apiClient
@@ -134,6 +137,8 @@ final class ImageViewModel: ObservableObject {
         guard thumbs[id] == nil, !failed.contains(id), !loadingThumbs.contains(id) else { return }
         loadingThumbs.insert(id)
         Task {
+            await thumbLimiter.acquire()
+            defer { thumbLimiter.release() }
             defer { loadingThumbs.remove(id) }
             do {
                 let data = try await fetchThumbData(id: id)
@@ -149,13 +154,14 @@ final class ImageViewModel: ObservableObject {
         }
     }
 
-    /// `fit=1` 的失败（超大图 / 解码失败）与记录不存在都会回 404；前者原图还在，
+    /// `thumb=1` 的失败（超大图 / 解码失败）与记录不存在都会回 404；前者原图还在，
     /// 回退原图再判一次终局，避免图片面板和首页缩略图永久破图。
+    /// 同时带 fit=1：老后端不认识 thumb，会按 fit=1 返回 1600，不会退化成原图。
     private func fetchThumbData(id: String) async throws -> Data {
         do {
-            return try await apiClient.fetchImageData(id: id, fit: true)
+            return try await apiClient.fetchImageData(id: id, fit: true, thumb: true)
         } catch let error as NSError where error.code == 404 {
-            LogBuffer.shared.diag("ImageViewModel.loadThumb \(id.prefix(8)): fit 404，回退原图")
+            LogBuffer.shared.diag("ImageViewModel.loadThumb \(id.prefix(8)): thumb 404，回退原图")
             return try await apiClient.fetchImageData(id: id)
         }
     }

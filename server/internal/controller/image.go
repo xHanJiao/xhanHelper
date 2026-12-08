@@ -87,10 +87,24 @@ func (h *ImageHandler) Upload(c *gin.Context) {
 }
 
 // ServePrivate GET /api/images/:id/file（鉴权 + owner）
+// `?thumb=1` 返回最长边 320/q80 的缩略图（图片库网格用）；
 // `?fit=1` 返回最长边 1600/q85 的压缩副本（灵阅读路用）；不带则原图（灯箱/管理页）。
 func (h *ImageHandler) ServePrivate(c *gin.Context) {
 	userID := c.GetString("user_id")
 	id := c.Param("id")
+
+	if c.Query("thumb") == "1" {
+		data, mime, err := h.store.ThumbBytes(c.Request.Context(), userID, id)
+		if err != nil {
+			log.Printf("[image] thumb %s failed (user=%s): %v", id, userID, err)
+			view.JSONError(c, 404, "图片不存在")
+			return
+		}
+		c.Header("Cache-Control", "private, max-age=86400")
+		c.Header("X-Content-Type-Options", "nosniff")
+		c.Data(http.StatusOK, mime, data)
+		return
+	}
 
 	if c.Query("fit") == "1" {
 		data, mime, err := h.store.FitBytes(c.Request.Context(), userID, id)

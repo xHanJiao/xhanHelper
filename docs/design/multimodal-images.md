@@ -237,22 +237,29 @@ DB 记录、DeepSeek Files API 上传、消息引用关系、两级自动清理�
 **入口**：macOS 右侧浏览面板新增「图片」格子（与账单/记忆/笔记/文档/主题同级）。加了这一格后
 入口网格从 4×2 改成 **3×3**（`BrowsePanelView.adaptiveColumns` 宽态 3 列；窄态仍 2 列）。
 
-**列表**：缩略图网格 + 分页加载（50/页，滚到末位自动拉下一页），每项显示来源（聊天/文档/本地/网页）
-与体积，`referenced` 的额外挂「使用中」角标；时间/mime/是否已传 DeepSeek 放在悬停提示里。
+**列表**：缩略图网格 + 分页加载（50/页，滚到末位自动拉下一页），每项显示来源（聊天/文档/本地/网页）、
+体积与描述（2 行），`referenced` 的额外挂「使用中」角标；时间/mime/是否已传 DeepSeek 放在悬停提示里。
+
+**上传 / 多选**：上传在右栏顶栏胶囊的 `tab-upload`（2026-12-08 起，页内不再有上传条）；
+多选走同一胶囊的 `✓` → 点图勾选 → 顶部「全选 / 删除」，Esc 退出。
 
 **详情**：点缩略图开大图浮层（复用 `LightboxCenter` + `AttachmentPreviewView`，不做单独详情页）。
-大图走 `AttachmentImageLoader` 按需拉，只有点开过的图才进内存。
+大图走 `AttachmentImageLoader` 按需拉，只有点开过的图才进内存；浮层里 macOS 悬停 / iOS 点按
+显示摘要全文（2026-12-08 起）。
 
-**删除**：格子右上角「X」。**只有"删了会裂图"的才弹确认**（`referenced == true` 或 `source != chat`），
+**删除**：格子右上角「X」单个删；多选走顶栏 `✓` → 勾选 → 「全选 / 删除」。
+**只有"删了会裂图"的才弹确认**（`referenced == true` 或 `source != chat`），
 聊天里从没用过的孤儿图直接删。DeepSeek Files API **没有删除接口**，删不了，如实说明`has_file_id`。
 被删除的图仍出现在历史消息里时显示占位（不做"反向查找哪些消息用了它"，YAGNI）——为此
 删除成功后会调 `AttachmentImageLoader.forget(id:)` 清共享缓存，否则消息里还会拿内存里的旧图继续显示。
 
 **缩略图不复用 `AttachmentImageLoader`**：那边存全尺寸解码图、会话内不回收（它服务的是消息里几张图和
-点开的大图），一页 50 张 2048px 解码就是几百 MB。图片库单独按 id 拉字节 → `ImageCompressor.thumbnail(_:maxPixel:)`
-（复用 `shrink` 的同一套 ImageIO 参数，含 EXIF 转正）降到 256px 再存，条数上限 300 按插入序淘汰。
+点开的大图），一页 50 张 2048px 解码就是几百 MB。图片库缩略图走
+`GET /api/images/:id/file?fit=1&thumb=1`（2026-12-08 起）：服务端 `ThumbBytes` 返回最长边 320 / q80
+（`images/thumbs/` 落盘缓存，删图同清），客户端最多 4 并发下载 + 解码，再降到 256px 存，
+条数上限 300 按插入序淘汰。旧后端忽略 `thumb`、按 `fit=1` 返回 1600，客户端不退化。
 
-服务端零改动：`GET /api/images?limit=&offset=`（`image.go:126`）、`DELETE /api/images/:id`（`:160`）已够用。
+服务端：列表 / 删除已有；缩略图新增 `?thumb=1`（见上），`?fit=1` 的 1600 契约不变。
 
 ---
 
@@ -519,3 +526,11 @@ chat:
   - 旧取值：客户端压到 2048、服务端 inline 上限 1600，每张新图第一次显示都要完整解码 + CatmullRom 缩放（一页 4–12 张并发时是 2 vCPU 机器上的 CPU 峰值）。
   - 新决定：Mac/Web 都压到 1600；≤1600 且 ≤600KB 的图服务端 `imgshrink.Shrink` 直接原样返回。服务端同时给 `FitBytes` 加单飞 + 解码并发上限 2、上传后异步预热 fit 缓存，打开灵阅/分享直接命中缓存。
   - 影响文件：`client/xHelper/xHelper/Shared/Services/ImageCompressor.swift`、`front-end/src/utils/image.js`、`server/internal/service/image_store.go`、`server/internal/app/init_infra.go`。
+
+- **2026-12-08 · 图片库：宽图裁切 / 320 缩略图 / 顶栏上传 / 大图摘要**
+  - 旧行为：宽截图缩略图按 `.fill` 缩放后溢出格子、盖住左右邻居；每张缩略图请求 `fit=1` 的 1600（一屏约 40 张 10–20MB、40 并发）；上传在图片页自己的上传条；大图浮层只有图、没有摘要。
+  - 新决定：缩略图容器改 `Color.clear + overlay + clipped`；服务端新增 `?thumb=1`（320/q80 + `images/thumbs/` 缓存，删图同清），客户端 `fit=1&thumb=1` + 下载并发 4（复用 `ImageUploadLimiter`）；上传挪进顶栏胶囊 `tab-upload`（`PanelTabView` 接管文件选择）；大图 macOS 悬停 / iOS 点按显示摘要。宽图裁切根因见 `docs/bugs/089-image-grid-wide-thumbnail-overlap.md`。
+  - 影响文件：`server/internal/{service/image_store.go,controller/image.go}`、`client/xHelper/xHelper/Shared/{Services/APIClient.swift,ViewModels/ImageViewModel.swift,Views/ImageListView.swift,Views/AttachmentViews.swift,Views/BrowsePanelView.swift,Views/RightSidebarTabActions.swift}`、`client/xHelper/scripts/uitest/tests/test_surfaces.py`。
+
+## AGENTS.md 影响
+- 无：未新增 `server/internal/` 包或目录、`Shared/` 目录、顶层配置 key / 环境变量、make 目标、Tool / SSE / 数据模型；`?thumb=1` 是既有图片读取接口的查询参数，AGENTS.md 无需对账。

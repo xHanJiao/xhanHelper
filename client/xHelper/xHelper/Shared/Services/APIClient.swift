@@ -593,9 +593,14 @@ class APIClient {
 
     /// 拉取私有图字节（需 Bearer 鉴权；私有图不能走 AsyncImage）。
     /// `fit=true` 走服务端 1600/q85 压缩副本（缩略图够用，别为一张 20pt 小图拉原图）。
-    func fetchImageData(id: String, fit: Bool = false) async throws -> Data {
+    /// fit=1 → 1600px（灵阅/灯箱）；thumb=1 → 320px（图片库网格）。
+    /// 两者同时带时服务端 thumb 优先；老后端不认识 thumb，会按 fit=1 返回 1600。
+    func fetchImageData(id: String, fit: Bool = false, thumb: Bool = false) async throws -> Data {
         var path = "/api/images/\(id)/file"
-        if fit { path += "?fit=1" }
+        var query: [String] = []
+        if fit { query.append("fit=1") }
+        if thumb { query.append("thumb=1") }
+        if !query.isEmpty { path += "?" + query.joined(separator: "&") }
         var req = URLRequest(url: try requestURL(path))
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         let (data, resp) = try await URLSession.shared.data(for: req)

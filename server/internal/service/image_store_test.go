@@ -910,8 +910,136 @@ func TestImageStoreFitBytes(t *testing.T) {
 	}
 }
 
-// 删除图片时一起清掉 inline 缓存，避免磁盘残留。
-func TestImageStoreDeleteRemovesInlineCache(t *testing.T) {
+// noisePNG 生成一张 w×h 的不透明 PNG（压缩尺寸断言用）。
+func noisePNG(t *testing.T, w, h int) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for i := 3; i < len(img.Pix); i += 4 {
+		img.Pix[i] = 255
+	}
+	for x := 0; x < w; x++ {
+		img.Set(x, h/2, color.RGBA{R: uint8(x), G: 100, B: 50, A: 255})
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("encode png: %v", err)
+	}
+	return buf.Bytes()
+}
+
+// 图片库缩略图：320/q80 缓存；横/竖图都以最长边为准；GIF 原样；越权取不到。
+func TestImageStoreThumbBytes(t *testing.T) {
+	store, _, cleanup := setupImageStore(t, 8<<20)
+	defer cleanup()
+	ctx := context.Background()
+
+	wide, err := store.Upload(ctx, "u1", model.ImageSourceChat, model.ImageVisibilityPrivate, noisePNG(t, 2000, 100))
+	if err != nil {
+		t.Fatalf("upload wide: %v", err)
+	}
+	data, mime, err := store.ThumbBytes(ctx, "u1", wide.ID)
+	if err != nil {
+		t.Fatalf("thumb: %v", err)
+	}
+	if mime != "image/jpeg" {
+		t.Fatalf("缩略图应编码成 jpeg，实际 %s", mime)
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || cfg.Width != ThumbMaxEdge || cfg.Height != 16 {
+		t.Fatalf("横图应缩到 %d×16，实际 %+v err=%v", ThumbMaxEdge, cfg, err)
+	}
+	if _, err := os.Stat(filepath.Join(store.Dir(), "thumbs", wide.ID+".jpg")); err != nil {
+		t.Fatalf("缩略图应落盘缓存: %v", err)
+	}
+	// 第二次命中缓存
+	data2, mime2, err := store.ThumbBytes(ctx, "u1", wide.ID)
+	if err != nil || mime2 != mime || !bytes.Equal(data, data2) {
+		t.Fatalf("第二次应命中同一份缓存: mime=%s err=%v equal=%v", mime2, err, bytes.Equal(data, data2))
+	}
+	// 越权取不到
+	if _, _, err := store.ThumbBytes(ctx, "u2", wide.ID); err == nil {
+		t.Fatal("别人的图应取不到")
+	}
+
+	// 竖图以高为准
+	tall, err := store.Upload(ctx, "u1", model.ImageSourceChat, model.ImageVisibilityPrivate, noisePNG(t, 100, 2000))
+	if err != nil {
+		t.Fatalf("upload tall: %v", err)
+	}
+	tallData, _, err := store.ThumbBytes(ctx, "u1", tall.ID)
+	if err != nil {
+		t.Fatalf("thumb tall: %v", err)
+	}
+	cfg, _, err = image.DecodeConfig(bytes.NewReader(tallData))
+	if err != nil || cfg.Height != ThumbMaxEdge || cfg.Width != 16 {
+		t.Fatalf("竖图应缩到 16×%d，实际 %+v err=%v", ThumbMaxEdge, cfg, err)
+	}
+
+	// GIF 原样返回（不重编码、不丢动画）
+	gif := []byte("GIF89a" + strings.Repeat("\x00", 32))
+	gifAsset, err := store.Upload(ctx, "u1", model.ImageSourceChat, model.ImageVisibilityPrivate, gif)
+	if err != nil {
+		t.Fatalf("upload gif: %v", err)
+	}
+	gifData, gifMime, err := store.ThumbBytes(ctx, "u1", gifAsset.ID)
+	if err != nil || gifMime != "image/gif" || !bytes.Equal(gifData, gif) {
+		t.Fatalf("GIF 应原样返回: mime=%s equal=%v err=%v", gifMime, bytes.Equal(gifData, gif), err)
+	}
+}
+
+// 同一张图并发 ThumbBytes：只解码一次，所有调用方拿到同一份结果。
+func TestImageStoreThumbSingleFlight(t *testing.T) {
+	store, _, cleanup := setupImageStore(t, 1<<20)
+	defer cleanup()
+	ctx := context.Background()
+
+	asset, err := store.Upload(ctx, "u1", model.ImageSourceChat, model.ImageVisibilityPrivate, fakeJPEG)
+	if err != nil {
+		t.Fatalf("upload: %v", err)
+	}
+
+	fs := &fakeShrink{started: make(chan struct{}), release: make(chan struct{})}
+	store.shrink = fs.shrink
+
+	const n = 8
+	results := make([][]byte, n)
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			results[i], _, errs[i] = store.ThumbBytes(ctx, "u1", asset.ID)
+		}(i)
+	}
+
+	select {
+	case <-fs.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("thumb did not start")
+	}
+	time.Sleep(50 * time.Millisecond)
+	close(fs.release)
+	wg.Wait()
+
+	fs.mu.Lock()
+	calls := fs.calls
+	fs.mu.Unlock()
+	if calls != 1 {
+		t.Errorf("并发 ThumbBytes 应只解码一次，实际 %d 次", calls)
+	}
+	for i := range results {
+		if errs[i] != nil || !bytes.Equal(results[i], []byte("fit-bytes")) {
+			t.Errorf("call %d: got (%q, %v)", i, results[i], errs[i])
+		}
+	}
+	if _, _, ok := store.thumbCache(asset.ID); !ok {
+		t.Error("缩略图应落盘缓存")
+	}
+}
+
+// 删除图片时一起清掉 inline/thumb 缓存，避免磁盘残留。
+func TestImageStoreDeleteRemovesDerivedCaches(t *testing.T) {
 	store, db, cleanup := setupImageStore(t, 8<<20)
 	defer cleanup()
 	ctx := context.Background()
@@ -933,11 +1061,20 @@ func TestImageStoreDeleteRemovesInlineCache(t *testing.T) {
 	if _, _, ok := store.inlineCache(a.ID); !ok {
 		t.Fatal("fit 后应有 inline 缓存")
 	}
+	if _, _, err := store.ThumbBytes(ctx, "u1", a.ID); err != nil {
+		t.Fatalf("thumb: %v", err)
+	}
+	if _, _, ok := store.thumbCache(a.ID); !ok {
+		t.Fatal("thumb 后应有缩略图缓存")
+	}
 	if err := store.Delete(ctx, a); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
 	if _, _, ok := store.inlineCache(a.ID); ok {
 		t.Fatal("删除后 inline 缓存应消失")
+	}
+	if _, _, ok := store.thumbCache(a.ID); ok {
+		t.Fatal("删除后缩略图缓存应消失")
 	}
 }
 

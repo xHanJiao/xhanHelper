@@ -8,6 +8,7 @@ import Combine
 enum SidebarPanelAction: String {
     case refresh
     case multiselect
+    case upload
     case exportCSV
     case importBook
 }
@@ -60,6 +61,14 @@ enum RightSidebarTabActions {
                              }
                              return manager.activePanel == .images
                          }),
+            // 上传图片：原先在图片页自己的上传条里，挪进胶囊保持顶栏动作一致。
+            // 上传中换 hourglass + 禁用；完成后 ImageViewModel.upload 自己 toast + 刷新。
+            TopBarButton(id: "tab-upload",
+                         icon: { imageVM.isUploading ? "hourglass" : "square.and.arrow.down" },
+                         enabled: { !imageVM.isUploading },
+                         action: { post(.upload) },
+                         help: { imageVM.isUploading ? "正在上传…" : "上传图片" },
+                         visible: { manager.activePanel == .images }),
             TopBarButton(id: "tab-export-csv",
                          icon: { "tray.and.arrow.up" },
                          enabled: { true },

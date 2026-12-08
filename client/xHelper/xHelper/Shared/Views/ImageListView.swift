@@ -1,7 +1,7 @@
 import SwiftUI
-import UniformTypeIdentifiers
 
-/// 图片库网格（右侧栏「图片」页）：缩略图 + 来源/体积 + 描述 + 上传 + 删除 + 点击预览大图。
+/// 图片库网格（右侧栏「图片」页）：缩略图 + 来源/体积 + 描述 + 删除 + 点击预览大图。
+/// 上传在顶栏胶囊里的 `tab-upload`（由 `PanelTabView` 接管文件选择），页内不再有第二条工具条。
 struct ImageListView: View {
     @ObservedObject var viewModel: ImageViewModel
     let baseURL: String
@@ -9,46 +9,28 @@ struct ImageListView: View {
 
     /// 待确认删除的图（只有"删了会裂图"的才走确认）
     @State private var pendingDelete: ImageAssetSummary?
-    /// 文件选择器
-    @State private var isImporting = false
 
     private static let thumbMinWidth: CGFloat = 150
     /// 「点 pill 回顶」的锚点
     private static let gridTopID = "image.grid.top"
 
     var body: some View {
-        VStack(spacing: 0) {
-            uploadBar
-
-            PageContainer(
-                title: "图片",
-                icon: "photo.on.rectangle.angled",
-                // 只有首屏空列表才整页转圈：翻页别把已显示的图换成 spinner
-                isLoading: viewModel.isLoading && viewModel.items.isEmpty,
-                errorMessage: viewModel.errorMessage,
-                isEmpty: viewModel.items.isEmpty && !viewModel.isLoading,
-                emptyMessage: "还没有图片，点右上角上传，或在聊天里发一张",
-                onRetry: { Task { await viewModel.load() } }
-            ) {
-                grid
-            }
+        PageContainer(
+            title: "图片",
+            icon: "photo.on.rectangle.angled",
+            // 只有首屏空列表才整页转圈：翻页别把已显示的图换成 spinner
+            isLoading: viewModel.isLoading && viewModel.items.isEmpty,
+            errorMessage: viewModel.errorMessage,
+            isEmpty: viewModel.items.isEmpty && !viewModel.isLoading,
+            emptyMessage: "还没有图片，点顶栏上传，或在聊天里发一张",
+            onRetry: { Task { await viewModel.load() } }
+        ) {
+            grid
         }
         .task {
             // 面板重挂 = 从顶部开始：重置滚动判定，避免上次的 false 卡住自动合并
             viewModel.isAtTop = true
             await viewModel.load()
-        }
-        .fileImporter(
-            isPresented: $isImporting,
-            allowedContentTypes: [.image],
-            allowsMultipleSelection: true
-        ) { result in
-            switch result {
-            case .success(let urls):
-                Task { await viewModel.upload(urls: urls) }
-            case .failure(let error):
-                LogBuffer.shared.error("ImageListView.fileImporter: \(error)")
-            }
         }
         .alert("删除这张图片？", isPresented: isConfirming, presenting: pendingDelete) { item in
             Button("删除", role: .destructive) { Task { await viewModel.delete(id: item.id) } }
@@ -56,27 +38,6 @@ struct ImageListView: View {
         } message: { item in
             Text(confirmMessage(item))
         }
-    }
-
-    private var uploadBar: some View {
-        HStack {
-            Spacer()
-            Button {
-                isImporting = true
-            } label: {
-                if viewModel.isUploading {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Label("上传", systemImage: "square.and.arrow.down")
-                        .font(.system(size: 12))
-                }
-            }
-            .buttonStyle(.borderless)
-            .disabled(viewModel.isUploading)
-            .help("从本地选择图片上传到图床")
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
     }
 
     private var isConfirming: Binding<Bool> {
@@ -120,33 +81,35 @@ struct ImageListView: View {
         let selecting = viewModel.isSelecting
         let selected = viewModel.selectedIDs.contains(item.id)
         return VStack(spacing: 0) {
-            ZStack {
-                if let thumb = viewModel.thumbs[item.id] {
-                    Image(platformImage: thumb)
-                        .resizable()
-                        .aspectRatio(contentMode: .fill)
-                } else if viewModel.failed.contains(item.id) {
-                    // 记录在、文件已被清理：破图占位，别一直转圈
-                    Color.clear.overlay {
+            // 缩略图：Color.clear 定住格子尺寸，图片只作 overlay（不参与布局）。
+            // 宽图 .fill 按高度缩放后宽度会超出格子；直接放进 ZStack 时 clipped 裁不掉，
+            // 会盖住左右邻居（真机踩过）。overlay 里多出来的部分由 clipped 正常裁掉。
+            Color.clear
+                .overlay {
+                    if let thumb = viewModel.thumbs[item.id] {
+                        Image(platformImage: thumb)
+                            .resizable()
+                            .aspectRatio(contentMode: .fill)
+                    } else if viewModel.failed.contains(item.id) {
+                        // 记录在、文件已被清理：破图占位，别一直转圈
                         Image(systemName: "photo.badge.exclamationmark")
                             .font(.system(size: 22))
                             .foregroundStyle(.secondary)
+                    } else {
+                        ProgressView().controlSize(.small)
                     }
-                } else {
-                    Color.clear.overlay { ProgressView().controlSize(.small) }
                 }
-            }
-            .frame(height: 110)
-            .frame(maxWidth: .infinity)
-            .background(.quaternary.opacity(0.3))
-            .clipped()
-            .overlay(alignment: .topTrailing) {
-                if selecting {
-                    CardSelectionBadge(isSelected: selected)
-                } else {
-                    deleteButton(item)
+                .frame(height: 110)
+                .frame(maxWidth: .infinity)
+                .background(.quaternary.opacity(0.3))
+                .clipped()
+                .overlay(alignment: .topTrailing) {
+                    if selecting {
+                        CardSelectionBadge(isSelected: selected)
+                    } else {
+                        deleteButton(item)
+                    }
                 }
-            }
 
             HStack(spacing: 4) {
                 Text(sourceLabel(item.source))
@@ -263,7 +226,7 @@ struct ImagePreviewOverlay: View {
     var body: some View {
         Group {
             if let image = loader.cached(item.id) {
-                AttachmentPreviewView(image: image, onClose: onClose)
+                AttachmentPreviewView(image: image, summary: item.description, onClose: onClose)
             } else if loader.failed.contains(item.id) {
                 Text("图片已被清理")
                     .foregroundStyle(.secondary)

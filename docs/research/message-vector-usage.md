@@ -21,8 +21,8 @@
 3. **真正被 LLM 用的是 `SimpleHistorySource`**，注册在 `unified_search` 的 `history` 域
    （`agents.go:69`；实现 `retrieval/simple_history_source.go`）。语义/关键词两路，按需调用。
 4. **history 域默认不参与检索。** `unified_search` 语义与关键词的默认 `types` 均为
-   `memory/note/summary/theme`，history 只有调用方显式传 `types:["history"]` 才会召回
-   （`server/internal/tool/unified_search.go:212`、`:297`）。
+   `memory/note/summary/event`，history 只有调用方显式传 `types:["history"]` 才会召回
+   （`unified_search_semantic.go`、`unified_search_keyword.go` 的默认 types）。
 5. **只有用户消息有向量。** 写入仅一处 `Orchestrator.saveUserMsgEmbedding`（chat 时，仅 `role=user`，
    hidden round 跳过）——`server/internal/agent/orchestrator.go:504`、`:2177`。assistant 消息无向量。
 
@@ -52,7 +52,7 @@
 
 **档 A（小，零副作用）— 历史只走关键词。**
 从 `unified_search` 摘掉 `simple_history` 语义源，history 域仅保留关键词
-（`unified_search.go:526 searchHistoryByKeyword`）。消息向量照旧写，主题/摘要/主题匹配不受影响。
+（`unified_search_sources.go` 的 `searchHistoryByKeyword`）。消息向量照旧写，主题/摘要/主题匹配不受影响。
 
 **档 B（大，动主链路）— 彻底停消息向量。**
 停写（内存 + DB）、删 `HistorySource`/warmup、移除 history 语义路径。收益：启动内存 -743 条、DB 不再积压。

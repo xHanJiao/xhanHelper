@@ -616,8 +616,10 @@ class APIClient {
     }
 
     /// 图片库列表（管理页）：本人全部图，服务端按 created_at 倒序
-    func listImages(limit: Int = 50, offset: Int = 0) async throws -> ImageListResponse {
-        return try await get("/api/images?limit=\(limit)&offset=\(offset)")
+    func listImages(limit: Int = 50, offset: Int = 0, source: String? = nil) async throws -> ImageListResponse {
+        var path = "/api/images?limit=\(limit)&offset=\(offset)"
+        if let source { path += "&source=\(source)" }
+        return try await get(path)
     }
 
     /// 删除一张图（服务端删记录 + 文件；已被消息引用的图删后对话里会显示占位）。

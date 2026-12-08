@@ -167,8 +167,15 @@ func (h *ImageHandler) List(c *gin.Context) {
 	if offset < 0 {
 		offset = 0
 	}
+	source := c.Query("source")
+	switch source {
+	case "", model.ImageSourceGenerated, service.ImageSourceUploaded:
+	default:
+		view.JSONError(c, 400, "source 参数无效")
+		return
+	}
 
-	items, total, err := h.store.Repo().ListByUser(c.Request.Context(), userID, limit, offset)
+	items, total, err := h.store.Repo().ListByUser(c.Request.Context(), userID, source, limit, offset)
 	if err != nil {
 		log.Printf("[image] list error (user=%s): %v", userID, err)
 		view.JSONError(c, 500, "查询图片列表失败")

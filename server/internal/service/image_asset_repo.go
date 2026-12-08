@@ -135,15 +135,29 @@ func (r *ImageAssetRepo) MarkReferenced(ctx context.Context, ids []string, userI
 		Updates(map[string]interface{}{"referenced": true, "last_used_at": time.Now()}).Error
 }
 
-// ListByUser 分页列出用户的图片（新的在前）
-func (r *ImageAssetRepo) ListByUser(ctx context.Context, userID string, limit, offset int) ([]model.ImageAsset, int64, error) {
+// ImageSourceUploaded — 列表筛选用虚拟来源：除 generated 外的所有来源。
+const ImageSourceUploaded = "uploaded"
+
+// ListByUser 分页列出用户的图片（新的在前）。source 为空不过滤；
+// generated / uploaded 分别对应「只看生成图」「只看非生成图」。
+func (r *ImageAssetRepo) ListByUser(ctx context.Context, userID, source string, limit, offset int) ([]model.ImageAsset, int64, error) {
+	where := "user_id = ?"
+	args := []interface{}{userID}
+	switch source {
+	case model.ImageSourceGenerated:
+		where += " AND source = ?"
+		args = append(args, model.ImageSourceGenerated)
+	case ImageSourceUploaded:
+		where += " AND source <> ?"
+		args = append(args, model.ImageSourceGenerated)
+	}
 	var total int64
 	if err := r.db.WithContext(ctx).Model(&model.ImageAsset{}).
-		Where("user_id = ?", userID).Count(&total).Error; err != nil {
+		Where(where, args...).Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
 	var list []model.ImageAsset
-	err := r.db.WithContext(ctx).Where("user_id = ?", userID).
+	err := r.db.WithContext(ctx).Where(where, args...).
 		Order("created_at DESC").Limit(limit).Offset(offset).Find(&list).Error
 	return list, total, err
 }

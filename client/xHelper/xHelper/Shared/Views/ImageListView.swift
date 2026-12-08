@@ -15,17 +15,22 @@ struct ImageListView: View {
     private static let gridTopID = "image.grid.top"
 
     var body: some View {
-        PageContainer(
-            title: "图片",
-            icon: "photo.on.rectangle.angled",
-            // 只有首屏空列表才整页转圈：翻页别把已显示的图换成 spinner
-            isLoading: viewModel.isLoading && viewModel.items.isEmpty,
-            errorMessage: viewModel.errorMessage,
-            isEmpty: viewModel.items.isEmpty && !viewModel.isLoading,
-            emptyMessage: "暂无图片。上传的图片，以及在对话中发送的图片，都会显示在这里。",
-            onRetry: { Task { await viewModel.load() } }
-        ) {
-            grid
+        VStack(spacing: 0) {
+            filterBar
+            PageContainer(
+                title: "图片",
+                icon: "photo.on.rectangle.angled",
+                // 只有首屏空列表才整页转圈：翻页别把已显示的图换成 spinner
+                isLoading: viewModel.isLoading && viewModel.items.isEmpty,
+                errorMessage: viewModel.errorMessage,
+                isEmpty: viewModel.items.isEmpty && !viewModel.isLoading,
+                emptyMessage: viewModel.filter.emptyMessage,
+                emptyActionTitle: viewModel.filter == .all ? nil : "显示全部",
+                onEmptyAction: { Task { await viewModel.setFilter(.all) } },
+                onRetry: { Task { await viewModel.load() } }
+            ) {
+                grid
+            }
         }
         .task {
             // 面板重挂 = 从顶部开始：重置滚动判定，避免上次的 false 卡住自动合并
@@ -38,6 +43,42 @@ struct ImageListView: View {
         } message: { item in
             Text(confirmMessage(item))
         }
+    }
+
+    /// 来源筛选条：内容区常驻（空态也在），顶栏胶囊只放动作。
+    /// 选中态实心 accent：状态一眼可见，不依赖菜单展开。
+    private var filterBar: some View {
+        HStack(spacing: 6) {
+            ForEach(ImageSourceFilter.allCases) { filter in
+                filterChip(filter)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+    }
+
+    private func filterChip(_ filter: ImageSourceFilter) -> some View {
+        let selected = viewModel.filter == filter
+        return Button {
+            Task { await viewModel.setFilter(filter) }
+        } label: {
+            Text(filter.title)
+                .font(.system(size: 12, weight: selected ? .semibold : .regular))
+                .foregroundStyle(selected ? Color("chatBackground") : Color.secondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 3)
+                .background {
+                    if selected {
+                        Capsule().fill(Color("appAccent"))
+                    } else {
+                        Capsule().strokeBorder(Color.secondary.opacity(0.3))
+                    }
+                }
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("image.filter.\(filter.rawValue)")
     }
 
     private var isConfirming: Binding<Bool> {

@@ -9,6 +9,34 @@ import UIKit
 import AppKit
 #endif
 
+/// 图片库来源筛选：三桶单选，服务端过滤（客户端只筛已加载页会漏图）。
+enum ImageSourceFilter: String, CaseIterable, Identifiable {
+    case all
+    case generated
+    case uploaded
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .all:      return "全部"
+        case .generated: return "AI 生成"
+        case .uploaded:  return "上传"
+        }
+    }
+
+    /// 服务端 `source` 参数；「全部」不传。
+    var query: String? { self == .all ? nil : rawValue }
+
+    var emptyMessage: String {
+        switch self {
+        case .all:       return "暂无图片。上传的图片，以及在对话中发送的图片，都会显示在这里。"
+        case .generated: return "没有 AI 生成的图片。"
+        case .uploaded:  return "还没有上传的图片。"
+        }
+    }
+}
+
 /// 图片库（右侧栏「图片」页）：分页列表 + 缩略图缓存 + 删除。
 ///
 /// 缩略图**不复用 `AttachmentImageLoader`**：那边存的是全尺寸解码图、会话内不回收，
@@ -25,6 +53,8 @@ final class ImageViewModel: ObservableObject {
     @Published var errorMessage: String?
     /// 从图片库直接上传中（禁用上传按钮 + 显示进度）
     @Published private(set) var isUploading = false
+    /// 来源筛选（默认「全部」）；切换会清空列表重拉第一页
+    @Published private(set) var filter: ImageSourceFilter = .all
 
     /// 多选管理态（对齐文档列表：页头换成选择工具条）
     @Published var isSelecting = false
@@ -53,6 +83,8 @@ final class ImageViewModel: ObservableObject {
     private var hasMore = true
     private var loadingThumbs: Set<String> = []
     private var isRefreshingNewest = false
+    /// 筛选切换 +1：在途请求回包时对不上就丢弃，避免旧来源的图混进新列表
+    private var generation = 0
     /// 缩略图下载/解码并发上限：一屏 40 张不能同时打网络 + 解码。
     /// 复用「选图即传」的并发闸（已经过 swift test），只是这里限的是下载。
     private let thumbLimiter = ImageUploadLimiter(limit: 4)
@@ -61,13 +93,29 @@ final class ImageViewModel: ObservableObject {
         self.apiClient = apiClient
     }
 
+    /// 切换来源筛选：清空已加载列表、回顶、按新来源重拉第一页。
+    func setFilter(_ newFilter: ImageSourceFilter) async {
+        guard newFilter != filter else { return }
+        filter = newFilter
+        generation += 1
+        exitSelection()
+        items = []
+        pendingNewest = []
+        nextOffset = 0
+        hasMore = true
+        await load()
+    }
+
     func load() async {
+        let gen = generation
+        let source = filter.query
         isLoading = true
         hasMore = true
         // 重进页面时给上次失败的图再来一次（服务端可能已把脏记录清掉，列表里就不再有它们）
         failed.removeAll()
         do {
-            let resp = try await apiClient.listImages(limit: Self.pageSize)
+            let resp = try await apiClient.listImages(limit: Self.pageSize, source: source)
+            guard gen == generation else { return }
             items = resp.items
             nextOffset = resp.items.count
             // 全量重拉已包含最新一页，暂存的新图没有意义了
@@ -75,6 +123,7 @@ final class ImageViewModel: ObservableObject {
             hasMore = nextOffset < resp.total
             errorMessage = nil
         } catch {
+            guard gen == generation else { return }
             LogBuffer.shared.error("ImageViewModel.load: \(error)")
             errorMessage = error.localizedDescription
         }
@@ -83,16 +132,20 @@ final class ImageViewModel: ObservableObject {
 
     func loadMore() async {
         guard hasMore, !isLoading else { return }
+        let gen = generation
+        let source = filter.query
         isLoading = true
         let offset = nextOffset
         do {
-            let resp = try await apiClient.listImages(limit: Self.pageSize, offset: offset)
+            let resp = try await apiClient.listImages(limit: Self.pageSize, offset: offset, source: source)
+            guard gen == generation else { return }
             // 按 id 去重：顶部增量合并会平移服务端 offset，翻页可能重取到已显示的图
             let known = Set(items.map(\.id))
             items.append(contentsOf: resp.items.filter { !known.contains($0.id) })
             nextOffset = offset + resp.items.count
             hasMore = !resp.items.isEmpty && nextOffset < resp.total
         } catch {
+            guard gen == generation else { return }
             LogBuffer.shared.error("ImageViewModel.loadMore: \(error)")
             errorMessage = error.localizedDescription
         }
@@ -106,8 +159,11 @@ final class ImageViewModel: ObservableObject {
         guard !isRefreshingNewest else { return }
         isRefreshingNewest = true
         defer { isRefreshingNewest = false }
+        let gen = generation
+        let source = filter.query
         do {
-            let resp = try await apiClient.listImages(limit: Self.pageSize)
+            let resp = try await apiClient.listImages(limit: Self.pageSize, source: source)
+            guard gen == generation else { return }
             let fresh = FreshItemsMerge.unseen(resp.items, existing: items)
             // 空列表即使 isAtTop 还是 false（滚动视图已被空态拆掉）也直接合入
             if isAtTop || items.isEmpty {

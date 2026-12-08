@@ -53,11 +53,13 @@ client/xHelper/scripts/uitest/run_uitest.sh --dev-server  # 只跑安全档 UI/�
 ### 基线契约与面板薄片（A）
 
 - `seed.py`：每轮注册新测试用户后，用 `POST /api/bills/import` 写一条固定账单
-  （`UITEST基线午餐`）；文档/灵阅/图片没有创建 API（图片有上传接口但测试不额外造图），面板薄片按「有数据断言行、无数据断言空态」。
-  不直写测试库，避免 seeder 和 schema 绑死。种子失败 → exit 3（UI 未验）。
+  （`UITEST基线午餐`）；文档/灵阅没有创建 API，面板薄片按「有数据断言行、无数据断言空态」。
+  图片有上传接口，`tests/test_images.py` 用它造网格布局夹具。不直写测试库，唯一例外是
+  该夹具给测试库补 `description` 一列（只碰这一列）。种子失败 → exit 3（UI 未验）。
 - `tests/test_contracts.py`：9 个热点 GET 的顶层字段（`baseline/api-shapes.json`）、
   无 token 401、未知路由 404、主窗稳定 identifier（`baseline/ax.json`，只拦缺失，新增不拦）。
 - `tests/test_surfaces.py`：账单/书架/灵阅/文档/图片 5 个原生面板各一条，断言真实数据或空态。
+- `tests/test_images.py`：图片网格同一行的卡片顶边对齐（有描述 / 无描述混排，守护 docs/bugs/090）。
 - `server/internal/controller/routes_test.go`：把 `r.Routes()` 快照进
   `testdata/routes.golden`（99 条）；改路由必须显式更新：
   `cd server && go test ./internal/controller -run TestRouteInventory -update-routes`。
@@ -111,12 +113,13 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 ## P0c：macOS 原生 UI 用例
 
 `tests/test_native_ui.py` 共 8 条（其中 1 条页面全屏只在 `--regress`）；`tests/test_deep_probe.py` 另加 4 条深度探针。
-`tests/test_contracts.py` 22 条契约（鉴权/字段/AX）；`tests/test_surfaces.py` 5 条面板薄片。
-`--ship` 一起跑（12 浏览器 + 7 原生 + 4 深度 + 22 契约 + 5 面板 = 50 条）；
-布局几何 12 条里 11 条进 `--ship`，再加 4 条真实旅程，共 65 条，约 2–3 分钟。
-默认（无 flag）和 `--dev-server` 只跑安全档：去掉 9 条侵入用例，共 56 条
-（本地隔离模式下其中 4 条旅程 skip，实际跑 52 条）。
-`--regress` 再加 8 条 API 工具旅程 + 2 条清单完整性 + 1 条拖拽 + 1 条页面全屏 = 77 条，约 10–15 分钟。
+`tests/test_contracts.py` 22 条契约（鉴权/字段/AX）；`tests/test_surfaces.py` 5 条面板薄片；
+`tests/test_images.py` 1 条图片网格布局。
+`--ship` 一起跑（12 浏览器 + 7 原生 + 4 深度 + 22 契约 + 5 面板 + 1 图片网格 = 51 条）；
+布局几何 12 条里 11 条进 `--ship`，再加 4 条真实旅程，共 66 条，约 2–3 分钟。
+默认（无 flag）和 `--dev-server` 只跑安全档：去掉 9 条侵入用例，共 57 条
+（本地隔离模式下其中 4 条旅程 skip，实际跑 53 条）。
+`--regress` 再加 8 条 API 工具旅程 + 2 条清单完整性 + 1 条拖拽 + 1 条页面全屏 = 78 条，约 10–15 分钟。
 
 ### 用户在用电脑时：安全档 / 侵入档
 

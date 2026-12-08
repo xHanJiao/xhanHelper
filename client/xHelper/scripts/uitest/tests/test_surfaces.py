@@ -72,4 +72,4 @@ def test_surface_images(native, bridge, api):
         else:
             native.wait_text(label, timeout=15)
     else:
-        native.wait_text("还没有图片，点顶栏上传，或在聊天里发一张", timeout=15)
+        native.wait_text("暂无图片。上传的图片，以及在对话中发送的图片，都会显示在这里。", timeout=15)

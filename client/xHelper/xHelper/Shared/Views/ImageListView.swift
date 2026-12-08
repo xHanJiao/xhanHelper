@@ -22,7 +22,7 @@ struct ImageListView: View {
             isLoading: viewModel.isLoading && viewModel.items.isEmpty,
             errorMessage: viewModel.errorMessage,
             isEmpty: viewModel.items.isEmpty && !viewModel.isLoading,
-            emptyMessage: "还没有图片，点顶栏上传，或在聊天里发一张",
+            emptyMessage: "暂无图片。上传的图片，以及在对话中发送的图片，都会显示在这里。",
             onRetry: { Task { await viewModel.load() } }
         ) {
             grid
@@ -131,16 +131,17 @@ struct ImageListView: View {
             .padding(.horizontal, 6)
             .padding(.vertical, 4)
 
-            if let desc = item.description, !desc.isEmpty {
-                Text(desc)
-                    .font(.system(size: 10))
-                    .foregroundColor(.secondary)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 6)
-                    .padding(.bottom, 6)
-            }
+            // 固定两行描述位：没描述的图（生成图常见）若不留白，整格会矮 32pt，
+            // LazyVGrid 同行内垂直居中 → 整张卡片看起来下沉错位（docs/bugs/090）。
+            Text(item.description ?? "")
+                .font(.system(size: 10))
+                .foregroundColor(.secondary)
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(height: 26, alignment: .topLeading)   // 10pt 字号两行 = 26
+                .padding(.horizontal, 6)
+                .padding(.bottom, 6)
         }
         .background(.quaternary.opacity(0.18), in: RoundedRectangle(cornerRadius: 8))
         .contentShape(Rectangle())
@@ -190,9 +191,9 @@ struct ImageListView: View {
 
     private func confirmMessage(_ item: ImageAssetSummary) -> String {
         if item.referenced {
-            return "这张图已被消息引用，删除后对话里会显示占位。"
+            return "删除后，引用这张图片的消息会显示为空白。"
         }
-        return "这是\(sourceLabel(item.source))用的图，删除后对应页面会裂图。"
+        return "删除后，正在使用这张图片的内容会显示为空白。"
     }
 
     private func sourceLabel(_ source: String) -> String {

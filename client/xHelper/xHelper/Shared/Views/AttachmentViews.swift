@@ -403,9 +403,14 @@ struct MessageAttachmentThumb: View {
 }
 
 /// 大图预览（sheet 内容）：适应窗口，Esc/关闭按钮退出。
+/// `summary` 有值时：macOS 悬停 / iOS 点按在底部显示摘要（图片库用；文档阅读器不传）。
 struct AttachmentPreviewView: View {
     let image: PlatformImage
+    /// 可选摘要，默认 nil —— 已有调用方（文档阅读器）行为不变。
+    var summary: String? = nil
     let onClose: () -> Void
+
+    @State private var showsSummary = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -427,6 +432,34 @@ struct AttachmentPreviewView: View {
                 .resizable()
                 .aspectRatio(contentMode: .fit)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay(alignment: .bottom) {
+                    if showsSummary, let summary, !summary.isEmpty {
+                        Text(summary)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.primary)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .frame(maxWidth: 560, alignment: .leading)
+                            .background(.ultraThinMaterial,
+                                        in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .padding(.bottom, 20)
+                            .transition(.opacity)
+                    }
+                }
+                .contentShape(Rectangle())
+                .onHover { hovering in
+                    guard summary?.isEmpty == false else { return }
+                    withAnimation(.easeInOut(duration: 0.12)) { showsSummary = hovering }
+                }
+                .onTapGesture {
+                    #if os(iOS)
+                    // 手机没有 hover：点图切换摘要（点背景仍是关闭）。
+                    guard summary?.isEmpty == false else { return }
+                    withAnimation(.easeInOut(duration: 0.12)) { showsSummary.toggle() }
+                    #endif
+                }
                 .padding(.horizontal, 12)
                 .padding(.bottom, 12)
         }

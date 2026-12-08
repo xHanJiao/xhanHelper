@@ -113,8 +113,12 @@ type ImageStore struct {
 
 	fitMu       sync.Mutex
 	fitInflight map[string]*fitCall // 同一张图的 fit 解码单飞
-	fitSem      chan struct{}       // fit 解码并发信号量
-	warmCh      chan model.ImageAsset
+	fitSem      chan struct{}       // fit/thumb 解码并发信号量
+
+	thumbMu       sync.Mutex
+	thumbInflight map[string]*fitCall // 同一张图的 thumb 解码单飞
+
+	warmCh chan model.ImageAsset
 	// shrink 默认 imgshrink.Shrink；抽成字段只为测试注入可控实现（阻塞/计数/延迟）。
 	shrink func(data []byte, maxEdge, quality int) ([]byte, string, error)
 }
@@ -137,6 +141,7 @@ func NewImageStore(dir string, maxBytes int64, repo *ImageAssetRepo, uploader Fi
 		ensureInflight: make(map[string]*ensureCall),
 		fitInflight:    make(map[string]*fitCall),
 		fitSem:         make(chan struct{}, imageFitConcurrency),
+		thumbInflight:  make(map[string]*fitCall),
 		warmCh:         make(chan model.ImageAsset, imageFitWarmQueue),
 		shrink:         imgshrink.Shrink,
 	}
@@ -396,14 +401,23 @@ const (
 	InlineJPEGQuality = 85
 )
 
-// shortcut: 缓存只按 id 命名、没有版本键 —— 改 InlineMaxEdge / InlineJPEGQuality 之后
-// 老缓存仍会吐旧尺寸旧画质，必须手删 images/inline/ 才生效；要长期调参再加参数进文件名。
-func (s *ImageStore) inlineCacheDir() string { return filepath.Join(s.dir, "inline") }
+// 缩略图参数 — 图片库网格用（格子约 150–170pt）：320px 在 Retina 上够清晰，
+// q80 单张通常 15–40KB；一屏 40 张约 1MB，比 fit/1600 的 10MB+ 低一个数量级。
+const (
+	ThumbMaxEdge     = 320
+	ThumbJPEGQuality = 80
+)
 
-// inlineCache 找已压好的内联副本（jpg 优先，其次 png）。没有就返回 ok=false。
-func (s *ImageStore) inlineCache(id string) (path, mime string, ok bool) {
+// shortcut: 缓存只按 id 命名、没有版本键 —— 改 InlineMaxEdge / InlineJPEGQuality /
+// ThumbMaxEdge / ThumbJPEGQuality 之后老缓存仍会吐旧尺寸旧画质，必须手删
+// images/inline/ 或 images/thumbs/ 才生效；要长期调参再加参数进文件名。
+func (s *ImageStore) inlineCacheDir() string { return filepath.Join(s.dir, "inline") }
+func (s *ImageStore) thumbCacheDir() string  { return filepath.Join(s.dir, "thumbs") }
+
+// cacheFile 找已压好的副本（jpg 优先，其次 png）。没有就返回 ok=false。
+func (s *ImageStore) cacheFile(dir, id string) (path, mime string, ok bool) {
 	for _, c := range []struct{ ext, mime string }{{"jpg", "image/jpeg"}, {"png", "image/png"}} {
-		p := filepath.Join(s.inlineCacheDir(), id+"."+c.ext)
+		p := filepath.Join(dir, id+"."+c.ext)
 		if fi, err := os.Stat(p); err == nil && fi.Size() > 0 {
 			return p, c.mime, true
 		}
@@ -411,42 +425,52 @@ func (s *ImageStore) inlineCache(id string) (path, mime string, ok bool) {
 	return "", "", false
 }
 
-// removeInlineCache — 原图删除/清理时一并删掉压缩副本（否则 inline/ 会越攒越多）。
-func (s *ImageStore) removeInlineCache(id string) {
+func (s *ImageStore) inlineCache(id string) (path, mime string, ok bool) {
+	return s.cacheFile(s.inlineCacheDir(), id)
+}
+
+func (s *ImageStore) thumbCache(id string) (path, mime string, ok bool) {
+	return s.cacheFile(s.thumbCacheDir(), id)
+}
+
+// removeCache — 原图删除/清理时一并删掉派生副本（否则缓存目录会越攒越多）。
+func (s *ImageStore) removeCache(dir, id string) {
 	for _, ext := range []string{"jpg", "png"} {
-		if err := os.Remove(filepath.Join(s.inlineCacheDir(), id+"."+ext)); err != nil && !os.IsNotExist(err) {
-			log.Printf("[image] remove inline cache %s failed: %v", shortID(id), err)
+		if err := os.Remove(filepath.Join(dir, id+"."+ext)); err != nil && !os.IsNotExist(err) {
+			log.Printf("[image] remove cache %s/%s failed: %v", filepath.Base(dir), shortID(id), err)
 		}
 	}
 }
 
-// writeInlineCache — 原子落盘（临时文件 + rename）：读者要么看不到，要么看到完整文件。
-func (s *ImageStore) writeInlineCache(id, mime string, data []byte) error {
+func (s *ImageStore) removeInlineCache(id string) { s.removeCache(s.inlineCacheDir(), id) }
+func (s *ImageStore) removeThumbCache(id string)  { s.removeCache(s.thumbCacheDir(), id) }
+
+// writeCache — 原子落盘（临时文件 + rename）：读者要么看不到，要么看到完整文件。
+func (s *ImageStore) writeCache(dir, id, mime string, data []byte) error {
 	ext := "jpg"
 	if mime == "image/png" {
 		ext = "png"
 	}
-	dir := s.inlineCacheDir()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("create inline cache dir: %w", err)
+		return fmt.Errorf("create cache dir: %w", err)
 	}
 	tmp, err := os.CreateTemp(dir, id+".*.tmp")
 	if err != nil {
-		return fmt.Errorf("create inline temp: %w", err)
+		return fmt.Errorf("create cache temp: %w", err)
 	}
 	tmpName := tmp.Name()
 	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
 		os.Remove(tmpName)
-		return fmt.Errorf("write inline temp: %w", err)
+		return fmt.Errorf("write cache temp: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
 		os.Remove(tmpName)
-		return fmt.Errorf("close inline temp: %w", err)
+		return fmt.Errorf("close cache temp: %w", err)
 	}
 	if err := os.Rename(tmpName, filepath.Join(dir, id+"."+ext)); err != nil {
 		os.Remove(tmpName)
-		return fmt.Errorf("rename inline cache: %w", err)
+		return fmt.Errorf("rename cache: %w", err)
 	}
 	return nil
 }
@@ -497,6 +521,107 @@ func (s *ImageStore) FitBytesForAsset(ctx context.Context, a *model.ImageAsset) 
 	}
 
 	return s.fitOnce(ctx, a)
+}
+
+// ThumbBytes — 图片库缩略图（最长边 320 / q80）。必须带 owner。
+// 生成失败（超大图/解码失败）按错误返回，客户端回退原图；
+// GIF/WebP 与 fit 一样原样返回（缓存只有 jpg/png，重编码会丢动画）。
+func (s *ImageStore) ThumbBytes(ctx context.Context, userID, id string) ([]byte, string, error) {
+	a, err := s.repo.GetByIDAndUser(ctx, id, userID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, "", errors.New("图片不存在或已被清理")
+		}
+		return nil, "", fmt.Errorf("查图片记录: %w", err)
+	}
+	return s.ThumbBytesForAsset(ctx, a)
+}
+
+// ThumbBytesForAsset — 同 ThumbBytes，但调用方已拿到并校验过 owner 的记录。
+func (s *ImageStore) ThumbBytesForAsset(ctx context.Context, a *model.ImageAsset) ([]byte, string, error) {
+	if a.Mime == "image/gif" || a.Mime == "image/webp" {
+		return s.FitBytesForAsset(ctx, a)
+	}
+	if p, mime, ok := s.thumbCache(a.ID); ok {
+		data, err := os.ReadFile(p)
+		if err == nil {
+			return data, mime, nil
+		}
+		// 缓存坏了不影响正确性：往下重新压。这里不记日志，持久错误由 thumbAndCache 记一次。
+	}
+	return s.thumbOnce(ctx, a)
+}
+
+// thumbOnce 同一张图的缩略图解码单飞。
+func (s *ImageStore) thumbOnce(ctx context.Context, a *model.ImageAsset) (data []byte, mime string, err error) {
+	s.thumbMu.Lock()
+	if call, ok := s.thumbInflight[a.ID]; ok {
+		s.thumbMu.Unlock()
+		select {
+		case <-call.done:
+			return call.data, call.mime, call.err
+		case <-ctx.Done():
+			return nil, "", ctx.Err()
+		}
+	}
+	call := &fitCall{done: make(chan struct{})}
+	s.thumbInflight[a.ID] = call
+	s.thumbMu.Unlock()
+
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("thumb 解码异常: %v", r)
+			log.Printf("[image] thumb %s panic: %v\n%s", shortID(a.ID), r, debug.Stack())
+		}
+		s.thumbMu.Lock()
+		call.data, call.mime, call.err = data, mime, err
+		delete(s.thumbInflight, a.ID)
+		close(call.done)
+		s.thumbMu.Unlock()
+	}()
+
+	// 共享解码脱离 leader 的请求 ctx：leader 被取消不该让其他等待者一起失败。
+	workCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), imageFitTimeout)
+	defer cancel()
+	return s.thumbAndCache(workCtx, a)
+}
+
+// thumbAndCache 解码 + 缩略 + 落缓存（调用方已保证单飞，且不是 GIF/WebP）。
+func (s *ImageStore) thumbAndCache(ctx context.Context, a *model.ImageAsset) ([]byte, string, error) {
+	if p, mime, ok := s.thumbCache(a.ID); ok {
+		if data, err := os.ReadFile(p); err == nil {
+			return data, mime, nil
+		} else {
+			log.Printf("[image] read thumb cache %s failed: %v", shortID(a.ID), err)
+		}
+	}
+	src, err := os.ReadFile(s.FilePath(a))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, "", errors.New("图片文件已丢失（可能被清理）")
+		}
+		return nil, "", fmt.Errorf("读图片文件: %w", err)
+	}
+	// 复用 fit 的解码信号量：缩略图也要解原图，必须和 fit 一起受限，
+	// 否则一屏 40 张同时解码会把内存顶满。
+	select {
+	case s.fitSem <- struct{}{}:
+		defer func() { <-s.fitSem }()
+	case <-ctx.Done():
+		return nil, "", ctx.Err()
+	}
+	out, mime, err := s.shrink(src, ThumbMaxEdge, ThumbJPEGQuality)
+	if err != nil {
+		if errors.Is(err, imgshrink.ErrTooLarge) {
+			return nil, "", fmt.Errorf("%w，换一张小一点的图", err)
+		}
+		return nil, "", err
+	}
+	if err := s.writeCache(s.thumbCacheDir(), a.ID, mime, out); err != nil {
+		// 写不进缓存不影响本次结果，下次再压一遍而已
+		log.Printf("[image] write thumb cache %s failed: %v", shortID(a.ID), err)
+	}
+	return out, mime, nil
 }
 
 // fitOnce 同一张图的解码单飞：并发的页面请求与后台预热共用一次结果。
@@ -565,7 +690,7 @@ func (s *ImageStore) fitAndCache(ctx context.Context, a *model.ImageAsset) ([]by
 		}
 		return nil, "", err
 	}
-	if err := s.writeInlineCache(a.ID, mime, out); err != nil {
+	if err := s.writeCache(s.inlineCacheDir(), a.ID, mime, out); err != nil {
 		// 写不进缓存不影响本次结果，下次再压一遍而已
 		log.Printf("[image] write inline cache %s failed: %v", shortID(a.ID), err)
 	}
@@ -650,6 +775,7 @@ func (s *ImageStore) Delete(ctx context.Context, a *model.ImageAsset) error {
 		return fmt.Errorf("remove image file: %w", err)
 	}
 	s.removeInlineCache(a.ID)
+	s.removeThumbCache(a.ID)
 	if err := s.repo.Delete(ctx, a.ID, a.UserID); err != nil {
 		return fmt.Errorf("delete image record: %w", err)
 	}
@@ -800,6 +926,7 @@ func (s *ImageStore) purge(ctx context.Context, cutoff time.Time, list staleList
 				log.Printf("[image_cleanup] remove file %s failed: %v", shortID(a.ID), err)
 			}
 			s.removeInlineCache(a.ID)
+			s.removeThumbCache(a.ID)
 			ids = append(ids, a.ID)
 		}
 		n, err := s.repo.DeleteBatch(ctx, ids)

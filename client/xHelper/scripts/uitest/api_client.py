@@ -22,10 +22,14 @@ class APIClient:
         self.token = token or ""
 
     def _request(self, method: str, path: str, body: dict | None = None,
-                 timeout: float = 30) -> dict:
+                 timeout: float = 30, raw: bytes | None = None,
+                 content_type: str | None = None) -> dict:
         data = None
         headers: dict[str, str] = {}
-        if body is not None:
+        if raw is not None:
+            data = raw
+            headers["Content-Type"] = content_type or "application/octet-stream"
+        elif body is not None:
             data = json.dumps(body).encode()
             headers["Content-Type"] = "application/json"
         if self.token:
@@ -55,6 +59,13 @@ class APIClient:
 
     def patch(self, path: str, body: dict, timeout: float = 30):
         return self._request("PATCH", path, body, timeout=timeout)
+
+    def delete(self, path: str, timeout: float = 30):
+        return self._request("DELETE", path, timeout=timeout)
+
+    def upload_image(self, data: bytes, mime: str = "image/png") -> str:
+        payload = self._request("POST", "/api/images/upload", raw=data, content_type=mime)
+        return payload["image_id"]
 
     def create_conversation(self) -> str:
         data = self.post("/api/conversations", {})

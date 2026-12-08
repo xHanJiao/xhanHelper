@@ -51,12 +51,18 @@ func TestImageAssetRepo_Queries(t *testing.T) {
 		t.Fatalf("空 MarkReferenced 应 no-op: %v", err)
 	}
 
-	list, total, err := repo.ListByUser(ctx, "u1", 10, 0)
+	list, total, err := repo.ListByUser(ctx, "u1", "", 10, 0)
 	if err != nil || total != 2 || len(list) != 2 {
 		t.Fatalf("ListByUser = %d/%d, %v", len(list), total, err)
 	}
 	if list[0].ID != "i2" {
 		t.Fatalf("ListByUser 应按时间倒序, got %+v", list)
+	}
+	if list, total, err := repo.ListByUser(ctx, "u1", ImageSourceUploaded, 10, 0); err != nil || total != 2 || len(list) != 2 {
+		t.Fatalf("ListByUser uploaded = %d/%d, %v", len(list), total, err)
+	}
+	if list, total, err := repo.ListByUser(ctx, "u1", model.ImageSourceGenerated, 10, 0); err != nil || total != 0 || len(list) != 0 {
+		t.Fatalf("ListByUser generated = %d/%d, %v", len(list), total, err)
 	}
 
 	found, err := repo.SearchByDescription(ctx, "u1", []string{"日落"}, 10)

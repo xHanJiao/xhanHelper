@@ -1,8 +1,8 @@
 import SwiftUI
 import WebKit
+import UniformTypeIdentifiers
 #if os(macOS)
 import AppKit
-import UniformTypeIdentifiers
 #endif
 
 /// 右侧栏列表/工具面板类型（tab 化后每个 panel 是一个单例 tab）
@@ -191,6 +191,7 @@ struct PanelTabView: View {
 
     @State private var isConfirmingBatchDelete = false
     @State private var isConfirmingImageBatchDelete = false
+    @State private var isImportingImages = false
     @State private var isConfirmingArtifactBatchDelete = false
     @State private var trashBulkAction: TrashBulkAction?
     /// 本轮聊天结束后本面板可能有新数据（统一 pill；图片在顶部时直接合并，不置它）
@@ -201,7 +202,8 @@ struct PanelTabView: View {
     /// 影响顶栏 `tab-actions` 状态的信号（列表长度 + 书架导入中）。
     /// 用数组而不是求和：两个列表此消彼长时和值不变，`onChange` 会漏掉。
     private var tabActionTick: [Int] {
-        var tick = [documentVM.documents.count, artifactVM.items.count, imageVM.items.count]
+        var tick = [documentVM.documents.count, artifactVM.items.count, imageVM.items.count,
+                    imageVM.isUploading ? 1 : 0]
         #if os(macOS)
         tick.append(bookVM.isImporting ? 1 : 0)
         #endif
@@ -347,6 +349,19 @@ struct PanelTabView: View {
             guard !busy, pendingImageRefresh else { return }
             pendingImageRefresh = false
             Task { await imageVM.refreshNewest() }
+        }
+        // 图片上传：挂在 210ms 挂载闸门外，切面板瞬间点顶栏上传也不会丢。
+        .fileImporter(
+            isPresented: $isImportingImages,
+            allowedContentTypes: [.image],
+            allowsMultipleSelection: true
+        ) { result in
+            switch result {
+            case .success(let urls):
+                Task { await imageVM.upload(urls: urls) }
+            case .failure(let error):
+                LogBuffer.shared.error("PanelTabView.fileImporter: \(error)")
+            }
         }
     }
 
@@ -1104,6 +1119,8 @@ struct PanelTabView: View {
             case .images: imageVM.enterSelection()
             default: break
             }
+        case .upload:
+            isImportingImages = true
         case .exportCSV:
             exportCSV()
         case .importBook:

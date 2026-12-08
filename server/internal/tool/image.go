@@ -152,7 +152,7 @@ func (t *ImageTool) listImages(ec *ExecuteContext, args json.RawMessage) *Result
 			return &Result{Success: false, Error: errMsg}
 		}
 		var err error
-		list, total, err = t.repo.ListByUser(ec.Ctx, ec.UserID, limit, offset)
+		list, total, err = t.repo.ListByUser(ec.Ctx, ec.UserID, "", limit, offset)
 		if err != nil {
 			return &Result{Success: false, Error: "list images: " + err.Error()}
 		}

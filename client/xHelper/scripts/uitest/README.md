@@ -113,19 +113,19 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 
 ## P0c：macOS 原生 UI 用例
 
-`tests/test_native_ui.py` 共 8 条（其中 1 条页面全屏只在 `--regress`）；`tests/test_deep_probe.py` 另加 4 条深度探针。
+`tests/test_native_ui.py` 共 8 条（其中 1 条页面全屏只在 `--regress`）；`tests/test_deep_probe.py` 另加 5 条深度探针。
 `tests/test_contracts.py` 22 条契约（鉴权/字段/AX）；`tests/test_surfaces.py` 5 条面板薄片；
 `tests/test_images.py` 2 条图片网格（布局 + 来源筛选）。
-`--ship` 一起跑（12 浏览器 + 7 原生 + 4 深度 + 22 契约 + 5 面板 + 2 图片网格 = 52 条）；
-布局几何 12 条里 11 条进 `--ship`，再加 4 条真实旅程，共 67 条，约 2–3 分钟。
+`--ship` 一起跑（12 浏览器 + 7 原生 + 5 深度 + 22 契约 + 5 面板 + 2 图片网格 = 53 条）；
+布局几何 12 条里 11 条进 `--ship`，再加 4 条真实旅程，共 68 条，约 2–3 分钟。
 默认（无 flag）和 `--dev-server` 只跑安全档：去掉 9 条侵入用例，共 57 条
 （本地隔离模式下其中 4 条旅程 skip，实际跑 53 条）。
-`--regress` 再加 8 条 API 工具旅程 + 2 条清单完整性 + 1 条拖拽 + 1 条页面全屏 = 79 条，约 10–15 分钟。
+`--regress` 再加 8 条 API 工具旅程 + 2 条清单完整性 + 1 条拖拽 + 1 条页面全屏 = 80 条，约 10–15 分钟。
 
 ### 用户在用电脑时：安全档 / 侵入档
 
 大部分用例走桥状态注入 + AX 语义点击，不移动光标、不抢前台（安全档），可以边用电脑边跑。
-真正会动鼠标/键盘/前台的有 10 条，标了 `@pytest.mark.intrusive`：
+真正会动鼠标/键盘/前台的有 11 条，标了 `@pytest.mark.intrusive`：
 
 - `native_02` / `native_03`：断言后台操作后前台与鼠标坐标不变
 - `native_04` / `native_05`：菜单、确认框、文件面板
@@ -133,6 +133,7 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 - `native_07`：真实键盘 ↑/↓ 召回发送历史（输入框需前台焦点）
 - `deep_02`：断言打开/关闭设置窗不抢前台
 - `deep_03` / `deep_04`：真实键盘输入（会话切换、地址栏导航）
+- `deep_05`：⌘? 打开帮助、三区切换、重看引导；真实键盘 + 布局几何断言
 - `test_bug_resize_seam_drag`：物理拖拽
 
 - 默认（无 flag）和 `--dev-server` 用 `-m "not regress and not intrusive"`，完全不碰这些。
@@ -175,6 +176,7 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 | `deep_02` | 设置窗后台打开、加载出内容、关窗；前台不变 |
 | `deep_03` | 新会话 → 两轮真实对话 → Cmd+Shift+↑/↓ 切回旧会话再切回，消息不串台 |
 | `deep_04` | 地址栏导航 → 后退/前进 → 刷新（sessionStorage 计数证明真的重载） |
+| `deep_05` | ⌘? 打开帮助 → 快速上手/界面地图/快捷键三区切换 → 重看引导 → 两页前进/后退 → 卡片在 1379×870 / 1180×800 / 900×400 都不压输入栏、不盖右栏 |
 
 - 原生驱动在 `native.py`：agent-desktop 主、Peekaboo 兜底；窗口按实例 `pid` 选，不按坐标猜。
   `activate()` 会把测试主窗带回当前 Space 并聚焦——多实例/跨 Space 时只 `open -b` 激活 App

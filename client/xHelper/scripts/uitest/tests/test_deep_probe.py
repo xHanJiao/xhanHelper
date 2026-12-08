@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from bridge_client import wait_for, wait_tab_loaded
-from native import NativeDriver
+from native import NativeDriver, NativeError
 
 REMOTE = os.environ.get("XHAN_UITEST_REMOTE_SERVER") == "1"
 AUTH_FILE = os.environ.get("XHAN_UITEST_AUTH_FILE", "")
@@ -37,6 +37,60 @@ def _find_button_named(native: NativeDriver, name: str) -> dict | None:
     )
     matches = (payload.get("data") or {}).get("matches") or []
     return matches[0] if matches else None
+
+
+def _native_exists(native: NativeDriver, identifier: str) -> bool:
+    try:
+        native.find_native(identifier)
+        return True
+    except NativeError:
+        return False
+
+
+def _wait_sheet_text(native: NativeDriver, text: str, timeout: float = 10) -> None:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        payload = native.agent(
+            "find", "--app", "xhanHelper", "--surface", "sheet",
+            "--role", "statictext", "--text", text, "--limit", "0",
+        )
+        matches = (payload.get("data") or {}).get("matches") or []
+        if any(text in (m.get("name"), m.get("value")) for m in matches):
+            return
+        time.sleep(0.3)
+    raise AssertionError(f"帮助 sheet 里等不到文本 {text!r}")
+
+
+def _wait_coach_layout(bridge) -> dict:
+    def check():
+        layout = bridge.state().get("layout") or {}
+        keys = (
+            "coach_card", "middle_card", "composer.input", "right_sidebar",
+            "topbar_conversation", "topbar_trailing_buttons",
+        )
+        return layout if all(key in layout for key in keys) else None
+
+    return wait_for(check, timeout=10, message="引导布局探针没有上报")
+
+
+def _assert_coach_geometry(layout: dict) -> None:
+    card = layout["coach_card"]
+    middle = layout["middle_card"]
+    composer = layout["composer.input"]
+    sidebar = layout["right_sidebar"]
+    conversation = layout["topbar_conversation"]
+    topbar = layout["topbar_trailing_buttons"]
+    assert card["width"] > 0 and card["height"] > 0, card
+    assert conversation["width"] > 0 and conversation["height"] > 0, conversation
+    assert topbar["width"] > 0 and topbar["height"] > 0, topbar
+    assert conversation["y"] < middle["y"], (conversation, middle)
+    assert topbar["y"] < middle["y"], (topbar, middle)
+    assert sidebar["x"] >= middle["x"] + middle["width"] - 1, (sidebar, middle)
+    assert card["x"] >= middle["x"] - 1, (card, middle)
+    assert card["x"] + card["width"] <= middle["x"] + middle["width"] + 1, (card, middle)
+    assert card["y"] >= middle["y"] - 1, (card, middle)
+    assert card["y"] + card["height"] <= composer["y"] + 1, (card, composer)
+    assert card["x"] + card["width"] <= sidebar["x"] + 1, (card, sidebar)
 
 
 def _navigate(native: NativeDriver, url: str) -> None:
@@ -232,3 +286,57 @@ def test_deep_04_browser_history_and_reload(native, bridge, web):
 
     native.click_button_retry("browser.reload")
     wait_for(lambda: tab_now()["title"] == "Reload 2", timeout=20, message="刷新没有重新加载页面")
+
+
+@pytest.mark.intrusive
+def test_deep_05_help_and_replay(native, bridge):
+    """⌘? 打开帮助 → 三个分区可切换 → 重看新手引导 → 两页前进/后退 → 关闭后不再出现。"""
+    native.resize(1379, 870)
+    with native.focus():
+        subprocess.run(["open", "-b", native.bundle_id], check=False)
+        assert native.wait_front(native.bundle_id), "无法把测试实例拉到前台（⌘? 需要键盘焦点）"
+        native._peek_press("cmd+shift+/")
+
+    native.wait_native("help.tab.start", timeout=15, surface="sheet")
+    _wait_sheet_text(native, "内容在对话里产生")
+    native.click_button_retry("help.tab.map", surface="sheet")
+    _wait_sheet_text(native, "界面地图")
+    _wait_sheet_text(native, "没有版本 / 回滚")
+    native.click_button_retry("help.tab.keys", surface="sheet")
+    _wait_sheet_text(native, "通用")
+    native.click_button_retry("help.tab.start", surface="sheet")
+    _wait_sheet_text(native, "内容在对话里产生")
+    native.wait_native("help.replay", surface="sheet")
+    native.click_button_retry("help.replay", surface="sheet")
+
+    native.wait_native("onboarding.next", timeout=15)
+    native.wait_text("界面概览")
+    time.sleep(0.4)
+    _assert_coach_geometry(_wait_coach_layout(bridge))
+    native.resize(1180, 800)
+    time.sleep(0.6)
+    _assert_coach_geometry(_wait_coach_layout(bridge))
+    native.resize(900, 400)
+    time.sleep(0.6)
+    _assert_coach_geometry(_wait_coach_layout(bridge))
+    native.resize(1379, 870)
+    time.sleep(0.6)
+    native.click_button_retry("onboarding.next")
+    native.wait_text("右侧栏")
+    time.sleep(0.4)
+    _assert_coach_geometry(_wait_coach_layout(bridge))
+    native.wait_native("onboarding.finish")
+    native.click_button_retry("onboarding.back")
+    native.wait_text("界面概览")
+    native.wait_native("onboarding.next")
+    native.click_button_retry("onboarding.next")
+    native.wait_text("右侧栏")
+    native.wait_native("onboarding.finish")
+    native.click_button_retry("onboarding.finish")
+
+    wait_for(
+        lambda: not _native_exists(native, "onboarding.next")
+        and not _native_exists(native, "onboarding.finish"),
+        timeout=10,
+        message="引导没有关闭",
+    )

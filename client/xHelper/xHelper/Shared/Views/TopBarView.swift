@@ -90,6 +90,13 @@ struct TopBarView: View {
 
             // 左侧：当前会话下拉。**常驻**（PiP 也显示，不再有 isPipChat 守卫）。
             conversationSwitcher(interactive: interactive, labelCap: plan.switcherLabelCap)
+                .onGeometryChange(for: CGRect.self) { proxy in
+                    proxy.frame(in: .named(LayoutProbeSpace.name))
+                } action: { rect in
+                    // 隐藏的内在宽探针也走这段，别让它的 frame 覆盖真实栏。
+                    guard flexible else { return }
+                    LayoutProbe.shared.set(.topbarConversation, rect)
+                }
 
             if flexible { Spacer(minLength: 0) } else { Spacer().frame(width: 0) }
 

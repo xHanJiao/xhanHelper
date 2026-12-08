@@ -18,6 +18,7 @@ struct ShortcutGuideView: View {
         ShortcutSection(icon: "command", title: "通用", hint: "全局生效", items: [
             ShortcutItem(keys: ["⌘", "Q"], desc: "退出应用（长按约 0.5 秒）"),
             ShortcutItem(keys: ["⌘", ","], desc: "打开设置"),
+            ShortcutItem(keys: ["⌘", "?"], desc: "打开帮助"),
             ShortcutItem(keys: ["⌘", "N"], desc: "新建对话"),
             ShortcutItem(keys: ["⌘", "⇧", "B"], desc: "切换右侧栏"),
             ShortcutItem(keys: ["⌘", "⇧", "↑"], desc: "上一个会话"),
@@ -38,7 +39,7 @@ struct ShortcutGuideView: View {
             }
         ),
         ShortcutSection(icon: "globe", title: "浏览器", hint: "浏览器聚焦时", items: [
-            ShortcutItem(keys: ["⌘", "T"], desc: "新建标签页"),
+            ShortcutItem(keys: ["⌘", "T"], desc: "新建浏览器标签（右栏已有标签时生效）"),
             ShortcutItem(keys: ["⌘", "⇧", "T"], desc: "恢复最近关闭的标签页"),
             ShortcutItem(keys: ["⌃", "1–8"], desc: "跳到第 N 个标签页（第 1 个是首页；侧栏打开时）"),
             ShortcutItem(keys: ["⌃", "9"], desc: "跳到最后一个标签页（侧栏打开时）"),

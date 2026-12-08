@@ -52,6 +52,18 @@ let package = Package(
             dependencies: ["TopBarLayoutCore"],
             path: "Tests/TopBarLayoutCoreTests"
         ),
+        // OnboardingCore — 新手引导的纯逻辑：页序、首启判定、卡片宽度。
+        // 视图在 Shared/Views/OnboardingCoachView.swift，本 target 只编纯逻辑。
+        .target(
+            name: "OnboardingCore",
+            path: "xHelper/Shared",
+            sources: ["Views/OnboardingCoach.swift"]
+        ),
+        .testTarget(
+            name: "OnboardingCoreTests",
+            dependencies: ["OnboardingCore"],
+            path: "Tests/OnboardingCoreTests"
+        ),
         // LocalArtifactsCore — 本地产物管线（chart / 文档卡片…）的纯逻辑：
         // artifact 编解码 + producer + 重定位 + 按会话持久化。app 与测试共享同一份源文件。
         .target(

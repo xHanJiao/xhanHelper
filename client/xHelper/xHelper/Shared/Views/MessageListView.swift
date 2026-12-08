@@ -39,6 +39,8 @@ struct MessageListView: View {
     /// 句级朗读进度（只给最后一条 assistant 消息，其余传 nil）
     let speech: SpeechProgress?
     @ObservedObject private var fontSizeManager = FontSizeManager.shared
+    /// 首次引导浮层正在显示：空态先让位，避免两层引导同时出现。
+    @Environment(\.onboardingCoachVisible) private var coachVisible
     @State private var initialLoadDone = false
     @State private var activeTimeBubbleId: String? = nil
     @State private var autoDismissTask: Task<Void, Never>? = nil
@@ -90,10 +92,12 @@ struct MessageListView: View {
                     errorMessage: errorMessage,
                     onRetry: onRetry
                 ) {
-                    Text("暂无消息")
-                        .font(.callout)
-                        .foregroundColor(.secondary)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    if !coachVisible {
+                        Text("暂无消息")
+                            .font(.callout)
+                            .foregroundColor(.secondary)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
                 }
             }
         }

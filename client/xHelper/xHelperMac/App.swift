@@ -797,6 +797,14 @@ struct xhanHelperMacApp: App {
         .windowResizability(.contentMinSize)
         .defaultSize(Self.chatDefaultContentSize)
         .windowStyle(.hiddenTitleBar)
+        .commands {
+            CommandGroup(replacing: .help) {
+                Button("xhanHelper 帮助") {
+                    NotificationCenter.default.post(name: .xhanShowHelp, object: nil)
+                }
+                .keyboardShortcut("?", modifiers: .command)
+            }
+        }
 
         Settings {
             MacSettingsView(deviceManager: deviceManager)

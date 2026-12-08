@@ -50,6 +50,16 @@ struct ContentView: View {
     @StateObject private var chatTabManager: ChatTabManager
     @StateObject private var conversationListVM: ConversationListViewModel
 
+    /// 首次进入引导：nil = 不显示；1/2 = 当前页。
+    @State private var coachPage: Int?
+    /// 是否已经看过（跳过着也算），跨启动保存。
+    @AppStorage(LocalPaths.scoped("xhan_onboarding_coach_seen")) private var coachSeen = false
+    @State private var showHelp = false
+    /// 帮助里点「重看新手引导」：等 sheet 真正关掉再开浮层，避免两层转场打架。
+    @State private var pendingCoachReplay = false
+    /// 引导开始前的右栏状态；关闭/跳过时还回去，别把用户手动收起的右栏永久留下。
+    @State private var coachRestoreSidebar: (open: Bool, pip: Bool)?
+
     private var api: APIClient {
         APIClient(baseURL: deviceManager.baseURL, token: deviceManager.token ?? "")
     }
@@ -371,6 +381,51 @@ struct ContentView: View {
         }
 
         await chatTabManager.openConversation(id: target.id, title: target.title, pushHistory: true, mode: target.mode, ephemeral: target.ephemeral == true)
+    }
+
+    // MARK: - 新手引导
+
+    private func startCoach(force: Bool = false) {
+        guard force || !coachSeen else { return }
+        if coachRestoreSidebar == nil {
+            coachRestoreSidebar = (rightSidebar.isOpen, rightSidebar.isPipChat)
+        }
+        // 第二页要照亮整块右侧栏；重看时用户可能早把它收起来了，PiP 也会让中栏消失。
+        rightSidebar.isPipChat = false
+        rightSidebar.isOpen = true
+        // 等右栏展开、布局探针写完再取 frame（探针不发布变化，不能靠 onChange 等）。
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard force || !coachSeen else { return }
+            // 延迟期间用户可能已经跳过/开始使用；恢复状态已被清掉，别再把它打开。
+            guard coachRestoreSidebar != nil else { return }
+            withAnimation(.easeOut(duration: 0.18)) { coachPage = 1 }
+        }
+    }
+
+    private func finishCoach() {
+        coachSeen = true
+        if let restore = coachRestoreSidebar {
+            rightSidebar.isPipChat = restore.pip
+            rightSidebar.isOpen = restore.open
+            coachRestoreSidebar = nil
+        }
+        withAnimation(.easeOut(duration: 0.18)) { coachPage = nil }
+    }
+
+    private func advanceCoach() {
+        guard let page = coachPage else { return }
+        switch OnboardingCoach.advance(from: page) {
+        case .page(let next):
+            withAnimation(.easeOut(duration: 0.18)) { coachPage = next }
+        case .finish:
+            finishCoach()
+        }
+    }
+
+    private func backCoach() {
+        guard let page = coachPage, let previous = OnboardingCoach.back(from: page) else { return }
+        withAnimation(.easeOut(duration: 0.18)) { coachPage = previous }
     }
 
     /// 注册 App 级快捷键桥（macOS：Cmd+B / Tab·Esc L3 确认）。
@@ -723,6 +778,18 @@ struct ContentView: View {
             .task {
                 chatTabManager.newChat()
                 await restoreUnsentDraftIfAny()
+                // UI 测试实例不自动弹（会挡住既有用例）；「帮助 → 重看」仍可打开。
+                // 直接读实例环境变量，不依赖 LocalPaths.isDev（测试实例只认 Debug，但环境变量是唯一入口）。
+                guard OnboardingCoach.shouldAutoShow(
+                    seen: coachSeen,
+                    isUITestInstance: OnboardingCoach.isUITestInstance(
+                        environment: ProcessInfo.processInfo.environment
+                    )
+                ) else { return }
+                try? await Task.sleep(nanoseconds: 700_000_000)
+                if coachPage == nil, !coachSeen {
+                    startCoach()
+                }
             }
 #else
             .task(id: deviceManager.defaultConversation?.id) {
@@ -773,8 +840,37 @@ struct ContentView: View {
                 .frame(minWidth: 120, minHeight: 120)
                 .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
             }
+
+            #if os(macOS)
+            if let page = coachPage {
+                OnboardingCoachHost(
+                    page: page,
+                    onSkip: finishCoach,
+                    onBack: backCoach,
+                    onAdvance: advanceCoach
+                )
+                .zIndex(10)
+            }
+            #endif
         }
         .coordinateSpace(name: LayoutProbeSpace.name)
+        #if os(macOS)
+        .environment(\.onboardingCoachVisible, coachPage != nil)
+        .sheet(isPresented: $showHelp, onDismiss: {
+            if pendingCoachReplay {
+                pendingCoachReplay = false
+                startCoach(force: true)
+            }
+        }) {
+            HelpView {
+                pendingCoachReplay = true
+                showHelp = false
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .xhanShowHelp)) { _ in
+            showHelp = true
+        }
+        #endif
         .alert("提醒通知", isPresented: $showAckError) {
             Button("好", role: .cancel) {}
         } message: {

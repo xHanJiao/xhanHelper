@@ -45,6 +45,7 @@
   "tests/test_deep_probe.py::test_deep_02_settings_window",
   "tests/test_deep_probe.py::test_deep_03_conversation_switch",
   "tests/test_deep_probe.py::test_deep_04_browser_history_and_reload",
+  "tests/test_deep_probe.py::test_deep_05_help_and_replay",
   "tests/test_journeys.py::test_journey_01_chat_stream_and_persist",
   "tests/test_journeys.py::test_journey_02_document_create_and_open",
   "tests/test_images.py::test_images_row_top_aligned",

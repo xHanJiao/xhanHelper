@@ -60,6 +60,9 @@ class APIClient:
     def patch(self, path: str, body: dict, timeout: float = 30):
         return self._request("PATCH", path, body, timeout=timeout)
 
+    def delete(self, path: str, timeout: float = 30):
+        return self._request("DELETE", path, timeout=timeout)
+
     def upload_image(self, data: bytes, mime: str = "image/png") -> str:
         payload = self._request("POST", "/api/images/upload", raw=data, content_type=mime)
         return payload["image_id"]

@@ -64,7 +64,8 @@
   `TestImageList_SourceFilter` 覆盖默认 / generated / uploaded / 非法值 400；
 - UI 门：`tests/test_images.py::test_images_source_filter` 上传两张图，把其中一张的
   `source` 改成 `generated`（测试 SQLite 例外，与补 `description` 同源），断言切换三桶后
-  只剩对应来源的卡。两条图片用例绿跑：`20261208-170127`；
+  只剩对应来源的卡；删掉生成图后切「AI 生成」，断言空态文案 +「显示全部」回到全部。
+  图片用例绿跑：`20261208-173327`（含空态）；
   完整 `--ship`：`20261208-170308`（图片用例全绿；3 条焦点/前台类用例失败——`deep_03`、
   `native_05`、`native_07`，单独重跑同样失败，与本次改动无关）。
 

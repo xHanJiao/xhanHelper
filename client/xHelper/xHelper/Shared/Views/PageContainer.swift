@@ -59,6 +59,7 @@ struct PageContainer<Content: View>: View {
                         Button(title, action: action)
                             .buttonStyle(.bordered)
                             .controlSize(.small)
+                            .accessibilityIdentifier("page.emptyAction")
                     }
                 }
                 Spacer()

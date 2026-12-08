@@ -111,3 +111,11 @@ def test_images_source_filter(native, bridge, api):
     native.click_button_retry("image.filter.all")
     native.wait_native(f"image.tile.{uploaded}", timeout=20)
     native.wait_native(f"image.tile.{generated}", timeout=20)
+
+    # 空态 +「显示全部」：删掉唯一的生成图，切回 AI 生成应只剩空态
+    api.delete(f"/api/images/{generated}")
+    native.click_button_retry("image.filter.generated")
+    native.wait_text("没有 AI 生成的图片。", timeout=15)
+    native.click_button_retry("page.emptyAction")
+    native.wait_native(f"image.tile.{uploaded}", timeout=20)
+    _wait_gone(native, f"image.tile.{generated}")

@@ -60,7 +60,7 @@ client/xHelper/scripts/uitest/run_uitest.sh --dev-server  # 只跑安全档 UI/�
   无 token 401、未知路由 404、主窗稳定 identifier（`baseline/ax.json`，只拦缺失，新增不拦）。
 - `tests/test_surfaces.py`：账单/书架/灵阅/文档/图片 5 个原生面板各一条，断言真实数据或空态。
 - `tests/test_images.py`：图片网格同一行的卡片顶边对齐（有描述 / 无描述混排，守护 docs/bugs/090）；
-  来源筛选「全部 / AI 生成 / 上传」只显示对应来源（服务端过滤）。
+  来源筛选「全部 / AI 生成 / 上传」只显示对应来源（服务端过滤），并覆盖分桶空态 +「显示全部」。
 - `server/internal/controller/routes_test.go`：把 `r.Routes()` 快照进
   `testdata/routes.golden`（99 条）；改路由必须显式更新：
   `cd server && go test ./internal/controller -run TestRouteInventory -update-routes`。

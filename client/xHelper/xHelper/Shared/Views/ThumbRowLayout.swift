@@ -52,30 +52,31 @@ enum ThumbRowLayout {
         return (cap, true)
     }
 
-    /// 折叠态排布，**尾格可与格子不同宽**（卡片条的「＋N」窄格用它；缩略图行走上面那个同宽重载）。
+    /// 卡片条收起态：**最后一张可见卡背后垫「叠卡」**（卡片条专用）。
     ///
-    /// 关键约定：**至少露一张卡**。卡片（240pt）比缩略图大得多，按「塞不下就 0 张」算会在窄窗口
-    /// 退化成「只有一个＋N 格、一张卡都没有」（踩过）。所以放不下时先保一张卡，尾格吃剩下的宽度
-    /// （可以被压窄；连尾格都放不下就是 0 宽）。
+    /// 叠卡不另占尾格：它就是最后一张卡，只是向右多探出 `peek`，所以按 `visible` 张整卡算宽。
+    /// 点击叠卡展开全部。
     ///
-    /// **实际尾格宽度在返回值里给出**（`trailing`）——视图与测试都别再各算一遍那个钳制，
-    /// 否则两边一起错也能各自自洽。不溢出时 `trailing = 0`（没有尾格）。
+    /// 关键约定：**至少露一张卡**（卡片比缩略图大得多，按「塞不下就 0 张」算会退化成空行）。
+    ///
+    /// **实际 peek 在返回值里给出**——可用宽连一张卡都不够时会被压到 0，视图与测试都别再各算一遍
+    /// 那个钳制。不溢出时 `peek = 0`（没有叠卡）。
     ///
     /// 恒不溢出只在 `available ≥ cell + spacing` 时成立——比一张卡还窄就无从谈排布了。
-    static func collapsed(
+    static func collapsedWithDeck(
         available: CGFloat,
         cell: CGFloat,
         spacing: CGFloat,
-        trailingCell: CGFloat,
+        peek: CGFloat,
         count: Int
-    ) -> (visible: Int, overflow: Bool, trailing: CGFloat) {
+    ) -> (visible: Int, overflow: Bool, peek: CGFloat) {
         // 宽度还没测出来时先不折叠（同上面的重载）
         guard available > 0, count > 1 else { return (count, false, 0) }
-        // 全部塞得下（此时没有尾格）：count*cell + (count-1)*spacing ≤ available
+        // 全部塞得下（此时没有叠卡）：count*cell + (count-1)*spacing ≤ available
         if CGFloat(count) * (cell + spacing) - spacing <= available { return (count, false, 0) }
-        let tail = max(0, min(trailingCell, available - cell - spacing))
-        let k = Int((available - tail) / (cell + spacing))
-        return (min(max(k, 1), count - 1), true, tail)
+        let actual = max(0, min(peek, available - cell))
+        let k = Int((available - actual + spacing) / (cell + spacing))
+        return (min(max(k, 1), count - 1), true, actual)
     }
 
     /// 折叠态一行占多宽（测试用它断言"塞得进可用宽"，也就是界面不溢出）

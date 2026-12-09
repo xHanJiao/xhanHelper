@@ -15,8 +15,9 @@ enum ArtifactCardMetrics {
 
 /// 聊天里「卡片类本地产物」的横向容器。
 ///
-/// 多张卡不再竖向叠：按可用宽度**自适应收起**（塞得下几张露几张，剩下的收成一个窄的「＋N」格），
-/// 点它展开成**横向可滑**的一排完整卡。单张不走这里（不需要收放），但调用方直接用同一尺寸的卡渲染。
+/// 多张卡不再竖向叠：按可用宽度**自适应收起**（塞得下几张露几张，最后一张背后垫两层卡背，
+/// 右缘可点），点叠卡展开成**横向可滑**的一排完整卡。单张不走这里（不需要收放），
+/// 但调用方直接用同一尺寸的卡渲染。
 ///
 /// **没有「收起」控件**：展开态的内容必定比可视宽更宽（能展开就说明卡片放不下），尾部再放什么都
 /// 得滑到底才够得着，所以改为**展开一段时间后自动收起**（`ArtifactCardMetrics.autoCollapseDelay`）。
@@ -31,20 +32,21 @@ struct ArtifactCardStrip<Item: Identifiable, Card: View>: View {
     var cardHeight: CGFloat = ArtifactCardMetrics.height
     var cardCornerRadius: CGFloat = ArtifactCardMetrics.cornerRadius
     var spacing: CGFloat = 10
-    /// 「＋N」窄格宽度。窄窗口下会被压得更窄（见 `effectiveTileWidth`），不会为了放它而少露卡片。
-    var tileWidth: CGFloat = 72
+    /// 叠卡每层向右探出的宽度（收起态最后一张背后垫两层，共 `deckPeek * 2`）。
+    var deckPeek: CGFloat = 9
     @Binding var expanded: Bool
     @ViewBuilder let card: (Item) -> Card
 
     @State private var available: CGFloat = 0
     @State private var autoCollapseTask: Task<Void, Never>?
+    @Environment(\.colorScheme) private var colorScheme
 
-    /// 收起态露几张、要不要「＋N」、尾格多宽——算式在 `ThumbRowLayout.collapsed`（已有单测）。
-    /// 尾格宽度直接用它的返回值，视图不再自己算一遍那个钳制。
-    private var collapsedRow: (visible: Int, overflow: Bool, trailing: CGFloat) {
-        ThumbRowLayout.collapsed(
+    /// 收起态露几张、要不要叠卡、peek 实际多宽——算式在 `ThumbRowLayout.collapsedWithDeck`（已有单测）。
+    /// peek 用返回值，视图不再自己算一遍那个钳制。
+    private var collapsedRow: (visible: Int, overflow: Bool, peek: CGFloat) {
+        ThumbRowLayout.collapsedWithDeck(
             available: available, cell: cardWidth, spacing: spacing,
-            trailingCell: tileWidth, count: items.count
+            peek: deckPeek * 2, count: items.count
         )
     }
     private var overflows: Bool { collapsedRow.overflow }
@@ -90,10 +92,16 @@ struct ArtifactCardStrip<Item: Identifiable, Card: View>: View {
 
     private var collapsedRowView: some View {
         HStack(spacing: spacing) {
-            ForEach(Array(items.prefix(collapsedRow.visible))) { item in
-                card(item)
+            ForEach(
+                Array(items.prefix(collapsedRow.visible).enumerated()),
+                id: \.element.id
+            ) { index, item in
+                if overflows, index == collapsedRow.visible - 1 {
+                    deck(item)
+                } else {
+                    card(item)
+                }
             }
-            if overflows, collapsedRow.trailing > 0 { moreTile }
         }
     }
 
@@ -107,32 +115,82 @@ struct ArtifactCardStrip<Item: Identifiable, Card: View>: View {
         }
     }
 
-    /// 「＋N」：淡底 + 虚线描边（跟真卡片区分开）。只写数字不带单位——窄格里容不下
-    private var moreTile: some View {
+    /// 收起态的最后一张：背后垫两层卡背，右缘整卡高都可点展开。
+    ///
+    /// 卡面本身的交互保持原样（图片卡右下角的下载/停止不能被叠卡吞掉），展开入口只是右侧那条
+    /// （卡背露出的 peek + 8pt 卡面）。不再显示「＋N」——堆叠本身就是「还有」的提示；
+    /// 张数留在 tooltip / 无障碍文案里。
+    private func deck(_ item: Item) -> some View {
+        ZStack(alignment: .topLeading) {
+            ghostLayer(offset: collapsedRow.peek, yInset: 4)
+            ghostLayer(offset: collapsedRow.peek / 2, yInset: 2)
+            card(item)
+                // 前卡不投外阴影（会把整叠的视觉高度撑高）；只描右缘一道极淡的接缝。
+                .overlay {
+                    RoundedRectangle(cornerRadius: cardCornerRadius)
+                        .strokeBorder(
+                            LinearGradient(
+                                stops: [
+                                    .init(color: .clear, location: 0),
+                                    .init(color: .clear, location: 0.85),
+                                    .init(color: Color("assistantText").opacity(0.14), location: 1),
+                                ],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            ),
+                            lineWidth: 0.5
+                        )
+                        .allowsHitTesting(false)
+                }
+        }
+        .frame(width: cardWidth + collapsedRow.peek, height: cardHeight, alignment: .leading)
+        .overlay(alignment: .trailing) { deckTab }
+    }
+
+    /// 叠卡卡背：同宽、上下各缩一点（层越靠后缩得越多），向右错开。只露少量边，
+    /// 纯提示「后面还有」，不承载内容。描边用上亮下暗的渐变 + 层间投影，才有厚度。
+    private func ghostLayer(offset: CGFloat, yInset: CGFloat) -> some View {
+        RoundedRectangle(cornerRadius: cardCornerRadius)
+            .fill(Color("surfaceInput"))
+            .overlay {
+                RoundedRectangle(cornerRadius: cardCornerRadius)
+                    .fill(Color("assistantText").opacity(0.04))
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: cardCornerRadius)
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [
+                                Color("assistantText").opacity(0.22),
+                                Color("assistantText").opacity(0.08),
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 0.5
+                    )
+            }
+            .frame(width: cardWidth, height: cardHeight - yInset * 2)
+            .shadow(color: .black.opacity(colorScheme == .dark ? 0.35 : 0.06),
+                    radius: 1.5, x: 1, y: 1)
+            .offset(x: offset, y: yInset)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+
+    /// 右缘的展开入口：卡背露出的那条 + 8pt 卡面，整卡高；不显示数字，靠叠卡形态提示。
+    private var deckTab: some View {
         Button {
             withAnimation(.easeOut(duration: 0.2)) { expanded = true }
         } label: {
-            tile(width: collapsedRow.trailing) {
-                Text("＋\(items.count - collapsedRow.visible)")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundColor(Color("assistantText").opacity(0.7))
-            }
+            Color.clear
+                .frame(width: max(collapsedRow.peek + 8, 20), height: cardHeight)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help("展开全部 \(items.count) 张")
+        .accessibilityIdentifier("chat.card-strip.deck")
         .accessibilityLabel("展开全部 \(items.count) 张卡片")
-    }
-
-    private func tile<C: View>(width: CGFloat, @ViewBuilder _ content: () -> C) -> some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: cardCornerRadius)
-                .fill(Color.secondary.opacity(0.10))
-            RoundedRectangle(cornerRadius: cardCornerRadius)
-                .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-                .foregroundColor(Color.secondary.opacity(0.35))
-            content()
-        }
-        .frame(width: width, height: cardHeight)
+        .help("展开全部 \(items.count) 张")
     }
 }
 

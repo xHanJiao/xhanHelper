@@ -62,11 +62,6 @@ def _wait_sheet_text(native: NativeDriver, text: str, timeout: float = 10) -> No
     raise AssertionError(f"帮助 sheet 里等不到文本 {text!r}")
 
 
-def _wait_tip(native: NativeDriver, title: str, position: int, timeout: float = 10) -> None:
-    native.wait_text(title, timeout=timeout)
-    native.wait_text(f"{position} / 7", timeout=timeout)
-
-
 def _window_has_text(native: NativeDriver, text: str) -> bool:
     payload = native.agent(
         "find", "--app", "xhanHelper",
@@ -127,8 +122,8 @@ def _wait_coach_state(bridge) -> dict:
     return wait_for(check, timeout=10, message="引导布局探针没有上报")
 
 
-def _click_outside_coach(native: NativeDriver) -> None:
-    """点引导卡片外的压暗区（窗口左上角）退出浮层。
+def _click_outside_overlay(native: NativeDriver, identifier: str) -> None:
+    """点浮层外的压暗区 / 透明区（窗口左上角）退出。
 
     刚激活的窗口第一下点击可能只用来成为 key window，SwiftUI 收不到；
     点完确认浮层消失，没消失再补一下（确认过已消失就不再点，避免点到下面）。
@@ -143,9 +138,13 @@ def _click_outside_coach(native: NativeDriver) -> None:
         if not payload.get("ok"):
             raise NativeError(f"点击卡片外部失败：{payload.get('error')}")
         time.sleep(0.6)
-        if not _native_exists(native, "onboarding.coach"):
+        if not _native_exists(native, identifier):
             return
-    raise NativeError("点击卡片外部没有关闭引导浮层")
+    raise NativeError(f"点击卡片外部没有关闭 {identifier}")
+
+
+def _click_outside_coach(native: NativeDriver) -> None:
+    _click_outside_overlay(native, "onboarding.coach")
 
 
 def _assert_tour_geometry(state: dict) -> None:
@@ -503,77 +502,39 @@ def test_deep_05_help_and_replay(native, bridge):
         message="帮助 sheet 没有关闭",
     )
 
-    # 小贴士卡：测试实例不自动弹，用测试桥按需唤起，验证切条 / 圆点 / 关闭确认
+    # 小贴士卡：实例不自动弹，桥按需唤起；单条静态展示，无切条控件
     state = bridge.call("show_launch_tip", index=0, enabled=True)
     assert state["presented"] is True and state["index"] == 0
     native.wait_native("tips.card", timeout=10)
-    _wait_tip(native, "按住左右 Command 说话", 1)
+    native.wait_text("按住左右 Command 说话", timeout=10)
+    for identifier in ("tips.prev", "tips.next", "tips.dot.1"):
+        assert not _native_exists(native, identifier), f"小贴士卡不应再有 {identifier}"
+    assert not _window_has_text(native, "1 / 7"), "小贴士卡不应再显示 n / 7"
 
-    native.click_button_retry("tips.next")
-    _wait_tip(native, "开个新会话说话", 2)
-
-    native.click_button_retry("tips.prev")
-    _wait_tip(native, "按住左右 Command 说话", 1)
-    native.click_button_retry("tips.prev")
-    _wait_tip(native, "划线让 AI 回复", 7)  # 第一条往前回绕到最后一条
-
-    native.click_button_retry("tips.dot.2")
-    _wait_tip(native, "开个新会话说话", 2)
-
-    # ✕ → 取消：卡片保留
-    native.click_button_retry("tips.close")
-    wait_for(
-        lambda: native.peek_has_button("不再显示"),
-        timeout=10,
-        message="关闭小贴士没有弹确认框",
-    )
-    for label in ("不再显示", "只关这次", "取消"):
-        assert native.peek_has_button(label), f"关闭确认缺按钮：{label}"
-    assert native.peek_click_button("取消")
-    wait_for(
-        lambda: not native.peek_has_button("取消"),
-        timeout=10,
-        message="取消没有关闭确认框",
-    )
-    assert _native_exists(native, "tips.card"), "取消后小贴士卡应保留"
-
-    # ✕ → 只关这次：本轮收起，启动开关不动
-    native.click_button_retry("tips.close")
-    wait_for(
-        lambda: native.peek_has_button("只关这次"),
-        timeout=10,
-        message="关闭小贴士没有弹确认框",
-    )
-    assert native.peek_click_button("只关这次")
+    # 点卡片外：只关这次，启动开关不动
+    _click_outside_overlay(native, "tips.card")
     wait_for(
         lambda: not _native_exists(native, "tips.card"),
         timeout=10,
-        message="「只关这次」没有收起小贴士卡",
+        message="点击小贴士卡外部没有关闭卡片",
     )
     tips = bridge.state()["launch_tips"]
     assert tips["presented"] is False and tips["enabled"] is True, (
-        "「只关这次」不应改启动开关"
+        "点卡片外部只应关这次，不应改启动开关"
     )
 
-    # ✕ → 不再显示：开关落成 false
+    # ✕ 直接收起：不再弹确认框，启动开关不动
     bridge.call("show_launch_tip", index=0, enabled=True)
     native.wait_native("tips.card", timeout=10)
     native.click_button_retry("tips.close")
     wait_for(
-        lambda: native.peek_has_button("不再显示"),
-        timeout=10,
-        message="关闭小贴士没有弹确认框",
-    )
-    assert native.peek_click_button("不再显示")
-    wait_for(
         lambda: not _native_exists(native, "tips.card"),
         timeout=10,
-        message="「不再显示」没有收起小贴士卡",
+        message="「✕」没有收起小贴士卡",
     )
+    assert not native.peek_has_button("是"), "关闭小贴士不应再弹确认框"
     tips = bridge.state()["launch_tips"]
-    assert tips["presented"] is False and tips["enabled"] is False, (
-        "「不再显示」应同时关掉启动开关"
-    )
+    assert tips["presented"] is False and tips["enabled"] is True, "「✕」不应改启动开关"
 
     # 帮助里重新打开开关，收尾保持默认开启
     with native.focus():

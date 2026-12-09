@@ -75,6 +75,15 @@ struct MessageListView: View {
     /// 只作用于滚动正文，不波及本视图的 overlay（分享条/分享弹窗）。
     private let bottomFadeHeight: CGFloat = 24
 
+    /// 引导浮层或启动小贴士卡占着空态时，藏掉「暂无消息」（不塌高度）。
+    private var hideEmptyPlaceholder: Bool {
+        #if os(macOS)
+        coachVisible || launchTips.isPresented
+        #else
+        coachVisible
+        #endif
+    }
+
     var body: some View {
         Group {
             if !messages.isEmpty {
@@ -96,48 +105,14 @@ struct MessageListView: View {
                     errorMessage: errorMessage,
                     onRetry: onRetry
                 ) {
-                    #if os(macOS)
-                    if launchTips.isPresented, !coachVisible {
-                        GeometryReader { proxy in
-                            LaunchTipCard(
-                                initialIndex: launchTips.index,
-                                width: min(460, max(0, proxy.size.width - 48)),
-                                onClose: { disableStartup in
-                                    if disableStartup {
-                                        launchTips.dismissAndDisable()
-                                    } else {
-                                        launchTips.dismissForLaunch()
-                                    }
-                                },
-                                onOpenAll: {
-                                    NotificationCenter.default.post(
-                                        name: .xhanShowHelpTips,
-                                        object: nil
-                                    )
-                                }
-                            )
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-                        }
-                    } else {
-                        // 引导期间只藏字、不塌高度：空态塌成 0 会把输入栏拽到窗口顶，
-                        // 中栏和引导卡的定位探针也跟着缩（真机回归）。
-                        Text("暂无消息")
-                            .font(.callout)
-                            .foregroundColor(.secondary)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .opacity(coachVisible ? 0 : 1)
-                            .accessibilityHidden(coachVisible)
-                    }
-                    #else
-                    // 引导期间只藏字、不塌高度：空态塌成 0 会把输入栏拽到窗口顶，
+                    // 引导 / 小贴士期间只藏字、不塌高度：空态塌成 0 会把输入栏拽到窗口顶，
                     // 中栏和引导卡的定位探针也跟着缩（真机回归）。
                     Text("暂无消息")
                         .font(.callout)
                         .foregroundColor(.secondary)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .opacity(coachVisible ? 0 : 1)
-                        .accessibilityHidden(coachVisible)
-                    #endif
+                        .opacity(hideEmptyPlaceholder ? 0 : 1)
+                        .accessibilityHidden(hideEmptyPlaceholder)
                 }
             }
         }

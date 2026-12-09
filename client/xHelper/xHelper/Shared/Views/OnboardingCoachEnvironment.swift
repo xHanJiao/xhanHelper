@@ -15,6 +15,17 @@ extension EnvironmentValues {
 extension Notification.Name {
     /// 菜单栏「帮助」/ 首页「更多」→ 主窗打开帮助 sheet。
     static let xhanShowHelp = Notification.Name("xhan.showHelp")
-    /// 新对话空态「全部小贴士 →」→ 帮助 sheet 直接落在「小贴士」。
-    static let xhanShowHelpTips = Notification.Name("xhan.showHelpTips")
+}
+
+extension View {
+    /// 浮层通用的「Esc 关闭」：挂一个不可见的取消按钮，不依赖焦点。
+    func closeOnEscape(_ action: @escaping () -> Void) -> some View {
+        background {
+            Button("关闭", action: action)
+                .keyboardShortcut(.cancelAction)
+                .opacity(0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
 }

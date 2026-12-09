@@ -649,8 +649,6 @@ struct ImageGalleryPreviewView: View {
 /// 所以不会挡按钮点击。
 struct TrackpadSwipeMonitor: NSViewRepresentable {
     let onSwipe: (Int) -> Void
-    /// 默认整窗都响应（轮播 / 图片查看器）；传 true 时只处理指针落在本视图内的滚轮。
-    var onlyInsideView = false
 
     final class HostView: NSView {
         var onWindowChange: ((NSWindow?) -> Void)?
@@ -659,14 +657,10 @@ struct TrackpadSwipeMonitor: NSViewRepresentable {
             onWindowChange?(window)
         }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-        var frameInWindow: CGRect { convert(bounds, to: nil) }
     }
 
     final class Coordinator {
         var onSwipe: (Int) -> Void
-        var onlyInsideView: Bool
-        weak var hostView: HostView?
         private var monitor: Any?
         private var window: NSWindow?
         private var accX: CGFloat = 0
@@ -675,10 +669,7 @@ struct TrackpadSwipeMonitor: NSViewRepresentable {
         /// 没有 phase 的事件（普通鼠标滚轮）按单次手势算，带冷却
         private var lastDiscreteFire = Date.distantPast
 
-        init(onSwipe: @escaping (Int) -> Void, onlyInsideView: Bool) {
-            self.onSwipe = onSwipe
-            self.onlyInsideView = onlyInsideView
-        }
+        init(onSwipe: @escaping (Int) -> Void) { self.onSwipe = onSwipe }
 
         func attach(window newWindow: NSWindow?) {
             if monitor != nil, newWindow === window { return }
@@ -702,10 +693,6 @@ struct TrackpadSwipeMonitor: NSViewRepresentable {
         /// 返回 true = 已当作切图手势消费，别再让下层跟着滚
         private func handle(_ event: NSEvent) -> Bool {
             guard let window, event.window === window else { return false }
-            if onlyInsideView {
-                guard let hostView, hostView.window === window,
-                      hostView.frameInWindow.contains(event.locationInWindow) else { return false }
-            }
             // 惯性阶段是手指离开后的余速，再翻一张就成了「一划两张」
             guard event.momentumPhase.isEmpty else { return false }
             // 统一成和 web 的 wheel.deltaX 同向（正值 = 手指往左划 = 下一张）：
@@ -742,26 +729,20 @@ struct TrackpadSwipeMonitor: NSViewRepresentable {
         }
     }
 
-    func makeCoordinator() -> Coordinator {
-        Coordinator(onSwipe: onSwipe, onlyInsideView: onlyInsideView)
-    }
+    func makeCoordinator() -> Coordinator { Coordinator(onSwipe: onSwipe) }
 
     func makeNSView(context: Context) -> HostView {
         let view = HostView(frame: .zero)
         view.onWindowChange = { context.coordinator.attach(window: $0) }
-        context.coordinator.hostView = view
         return view
     }
 
     func updateNSView(_ nsView: HostView, context: Context) {
         context.coordinator.onSwipe = onSwipe
-        context.coordinator.onlyInsideView = onlyInsideView
-        context.coordinator.hostView = nsView
         context.coordinator.attach(window: nsView.window)
     }
 
     static func dismantleNSView(_ nsView: HostView, coordinator: Coordinator) {
-        coordinator.hostView = nil
         coordinator.detach()
     }
 }

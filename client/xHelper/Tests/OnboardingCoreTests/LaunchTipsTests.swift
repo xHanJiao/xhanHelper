@@ -23,8 +23,33 @@ final class LaunchTipsTests: XCTestCase {
         XCTAssertEqual(LaunchTips.tip(at: 7).id, 0)
         XCTAssertEqual(LaunchTips.tip(at: -1).id, 6)
         XCTAssertEqual(LaunchTips.normalized(-2), 5)
-        XCTAssertEqual(LaunchTips.nextIndex(after: 6), 0)
-        XCTAssertEqual(LaunchTips.nextIndex(after: -1), 0)
+    }
+
+    func testPickSkipsShownTips() {
+        let tip = LaunchTips.pick(shown: Set([0, 1, 2, 3, 4, 5]), randomIndex: { _ in 0 })
+        XCTAssertEqual(tip?.id, 6)
+    }
+
+    func testPickClampsInjectedOffset() {
+        let shown: Set<Int> = [0, 1]
+        for offset in [-3, 0, 4, 99] {
+            let tip = LaunchTips.pick(shown: shown, randomIndex: { _ in offset })
+            XCTAssertNotNil(tip)
+            XCTAssertFalse(shown.contains(tip!.id))
+        }
+    }
+
+    /// 一次性出完即止：连续抽 7 次各不相同，第 8 次返回 nil，不重置。
+    func testPickExhaustsAllTipsWithoutReset() {
+        var shown = Set<Int>()
+        var picked: [Int] = []
+        while let tip = LaunchTips.pick(shown: shown, randomIndex: { _ in 0 }) {
+            picked.append(tip.id)
+            shown.insert(tip.id)
+        }
+        XCTAssertEqual(picked.count, LaunchTips.count)
+        XCTAssertEqual(Set(picked), Set(LaunchTips.all.map(\.id)))
+        XCTAssertNil(LaunchTips.pick(shown: shown, randomIndex: { _ in 0 }))
     }
 
     func testAutoShowRespectsSwitchAndUITestInstance() {

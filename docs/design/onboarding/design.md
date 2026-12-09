@@ -9,7 +9,7 @@
 ## 一套轮播，两处承载
 
 - **首启**：进入主界面约 0.7 秒后弹整窗浮层（窗口压暗 + 居中卡片），从第 1 步开始。
-  不显示「跳过 / 开始使用」按钮：点击卡片以外的任意区域即退出，写 `seen` 并关闭；
+  不显示「跳过 / 开始使用」按钮：点击卡片以外的任意区域或按 `Esc` 即退出，写 `seen` 并关闭；
   退出后浮出一条提示，说明可随时在「帮助 → 快速上手」中重看。
 - **帮助 → 快速上手**：同一组件内嵌，无「跳过」，也不显示「再看一遍」按钮；重看走页面底部「重看新手引导」。
 - **重看新手引导**：帮助底部按钮 → 关帮助 → 重新打开首启浮层（从第 1 步）。
@@ -84,20 +84,18 @@
 
 启动时在新对话的空白页展示一条；帮助里是同内容的完整列表 + 「启动时显示小贴士」开关。
 
-- **展示时机**：首次启动等 7 步引导关闭后再出现；之后每次启动约 1 秒后出现；UI 测试实例
-  （`XHAN_UITEST_SLUG`）不自动出现，帮助里的列表仍可看。
-- **轮换**：7 条按顺序轮换，序号存 `LocalPaths.scoped("xhan_launch_tips_next_index")`，
-  每次实际展示后 +1；开关关闭期间不推进。
-- **收起**：点 `✕` 弹确认框「以后启动时还要显示小贴士吗？」：选「不再显示」关闭并停用启动显示
-  （等同帮助里关掉开关）；选「只关这次」只收起本轮，开关不变；「取消」留在卡上。
-  发第一条消息或切到已有会话也会收起，但不改开关。帮助里重新打开只影响下次启动。
-- **卡片**：宽 `min(460, 中栏可用宽 - 48)`，整体在中栏空白区水平 / 垂直居中；16pt 圆角、
-  玻璃底 + 0.5pt 描边 + 轻投影；顶部「小贴士 + n / 7 + ✕」，左侧图标块，键帽在标题上方，
-  底部 7 个圆点 +「全部小贴士 →」。
-- **切条**：卡片左右各一枚圆形箭头（`arrow.left/right`，圆心落在卡片边缘、只占卡片 20pt
-  内边距），双指横滑（指针在卡片内）同样切换；点底部圆点直接跳条。7 条循环。
-  点「全部小贴士」打开帮助并落在本分区。
-- **开关**：`LocalPaths.scoped("xhan_launch_tips_enabled")`，默认开。
+- **展示时机**：与新手引导严格互斥——本次启动弹了 7 步引导就不弹小贴士；之后每次启动约
+  1 秒后出现；只在启动新建的空白会话里出现（恢复草稿打开了旧会话则不弹、也不消耗这一条）；
+  UI 测试实例（`XHAN_UITEST_SLUG`）不自动出现，帮助里的列表仍可看。
+- **轮换**：7 条随机不重复，出过的 id 存 `LocalPaths.scoped("xhan_launch_tips_shown")`；
+  7 条全部出过后不再出现（不重置第二轮）。开关关闭期间不展示、不消耗。
+- **收起**：点卡片外任意区域、点 `✕` 或按 `Esc` 都只收起本轮，不改启动开关（没有确认弹窗）；
+  发第一条消息或切到已有会话也会收起。帮助里重新打开只影响下次启动。
+- **卡片**：宽 `min(460, 窗口宽 - 48)`，按整个主窗口水平 / 垂直居中（不在中栏内居中）；
+  16pt 圆角、玻璃底 + 0.5pt 描边 + 轻投影；顶部「小贴士 + ✕」，左侧图标块，键帽在标题上方。
+  无左右箭头、圆点、横滑切条，也没有底部「全部小贴士」入口。
+- **开关**：`LocalPaths.scoped("xhan_launch_tips_enabled")`，默认开；7 条出完后开关状态
+  不再影响展示。
 - **帮助布局**：开关卡 + 三张分组卡「01 语音（3）」「02 界面（2）」「03 内容（2）」；
   「内容」两条没有键帽，并排两列。
 
@@ -123,14 +121,15 @@
 - 首启（非 UI 测试实例、seen=false）约 0.7 秒后出现浮层，第 1 步为「01 · 首页 / 标签栏」；
   步骤标题在「快速上手」标题行内；顺序为首页 → 浏览器 → 文档 → 灵阅 → 记账 → 图片 → 书架。
 - 点实景图左右的圆形箭头、按左右方向键或双指横滑可逐页切换；点进度段可跳步；不提供暂停。
+- 首启浮层、小贴士卡、帮助 sheet 都可按 `Esc` 关闭。
 - 首启点卡片以外的任意区域关闭并写 seen，随后出现「帮助 → 快速上手」可重看的提示；再次启动不自动出现。
 - 帮助「重看新手引导」关闭帮助并从第 1 步重开浮层。
 - 帮助四个分区可切换；「更多」页 7 项文案与上表一致，无监控看板/诊断日志/页脚。
-- 首次启动在引导关闭后、之后每次启动约 1 秒后，新对话空态出现一条小贴士；发首条消息即收起。
-- 小贴士 `✕` 弹确认：选「不再显示」停用启动显示，选「只关这次」只收起本轮；帮助「小贴士」
-  开关可重新打开；UI 测试实例不自动出现。
-- 小贴士卡左右圆按钮、双指横滑、点底部圆点都能切换，并循环。
-- 小贴士 7 条按顺序轮换；帮助「小贴士」页显示开关与语音 / 界面 / 内容三组文案。
+- 与新手引导互斥：首启只弹引导，不出现小贴士；之后每次启动约 1 秒后，新对话空态出现一条；发首条消息即收起。
+- 小贴士每次启动随机一条、7 条不重复，出满 7 条后不再出现；帮助「小贴士」页显示开关与
+  语音 / 界面 / 内容三组文案；UI 测试实例不自动出现。
+- 点小贴士卡外任意区域或 `✕` 都只关这次，启动开关不动；帮助「小贴士」开关可随时关闭。
+- 小贴士卡单条静态展示，无左右箭头、圆点、横滑；按整个主窗口居中。
 - 帮助 sheet 随主窗口放大，实景图左右各有圆形箭头，窗口放大后图片同步变大。
 - 浮层在 1180×800 与 900×400 下完整可见或内部滚动；不横向溢出。
 - UI 测试实例不自动弹引导；既有 UI 用例不受影响。
@@ -138,24 +137,24 @@
 ## 测试
 
 - SwiftPM `OnboardingCoreTests`：7 页边界（1→2、6→7、7→结束、越界）、步骤数据 7 条且资产名唯一、
-  首启判定（看过/测试实例）；小贴士 7 条 / 分组、轮换序号回绕、`⌘N` 文案与首启开关判定。
-  `LaunchTipsStore` 的展示 / 收起语义由下面的 UI 用例端到端覆盖。
+  首启判定（看过/测试实例）；小贴士 7 条 / 分组、随机不重复与出满返回 `nil`、`⌘N` 文案与
+  首启开关判定。`LaunchTipsStore` 的展示 / 收起语义由下面的 UI 用例端到端覆盖。
 - UI：`test_deep_probe.py::test_deep_05_help_and_replay`（intrusive）——`⇧⌘/` 打开帮助 →
   快速上手轮播圆形箭头/左右方向键/点进度 →「重看新手引导」弹浮层 →
   点卡片外部关闭、写 seen 并出现重看提示；小贴士分区显示开关与三组文案；并用 `layout` 探针断
   中栏/输入栏铺满窗口、浮层卡片在窗口内。测试实例不自动弹小贴士，用例用测试桥
-  `show_launch_tip` 唤起卡片，断圆按钮前后切条（含首条向前回绕）、点圆点跳条、`✕` 的
-  取消 / 只关这次 / 不再显示三条分支，并从桥 `launch_tips` 状态核对开关；双指横滑仍由人工验证。
+  `show_launch_tip` 唤起卡片，断单条静态展示、无切条控件、点卡片外关闭、`✕` 直接收起
+  且不弹确认框，并从桥 `launch_tips` 状态核对开关。
 
 ## 影响文件
 
 - `client/xHelper/xHelper/Shared/Views/OnboardingCoach.swift`（7 步数据 + 页序 + 首启判定）
-- `client/xHelper/xHelper/Shared/Views/LaunchTips.swift`（7 条小贴士数据 + 轮换 / 首启判定）
-- `client/xHelper/xHelper/Shared/Services/LaunchTipsStore.swift`（启动展示状态 + 开关 + 轮换）
-- `client/xHelper/xHelper/Shared/Views/LaunchTipCard.swift`（新对话空态小贴士卡）
+- `client/xHelper/xHelper/Shared/Views/LaunchTips.swift`（7 条小贴士数据 + 不重复抽取 / 首启判定）
+- `client/xHelper/xHelper/Shared/Services/LaunchTipsStore.swift`（启动展示状态 + 开关 + 已展示集合）
+- `client/xHelper/xHelper/Shared/Views/LaunchTipCard.swift`（窗口级居中静态小贴士卡）
 - `client/xHelper/xHelper/Shared/Views/OnboardingCoachView.swift`（轮播 + 首启浮层）
-- `client/xHelper/xHelper/Shared/Views/ContentView.swift`（首启、重看、启动小贴士时序、帮助分区）
-- `client/xHelper/xHelper/Shared/Views/MessageListView.swift`（空态小贴士卡 / 让位）
+- `client/xHelper/xHelper/Shared/Views/ContentView.swift`（首启、重看、启动小贴士窗口级 overlay、帮助分区）
+- `client/xHelper/xHelper/Shared/Views/MessageListView.swift`（小贴士展示时空态文字让位）
 - `client/xHelper/xHelper/Shared/Views/OnboardingCoachEnvironment.swift`（打开帮助小贴士分区的通知）
 - `client/xHelper/xHelper/Shared/Views/AttachmentViews.swift`（`TrackpadSwipeMonitor` 复用）
 - `client/xHelper/xHelperMac/HelpView.swift`（快速上手 / 更多 / 快捷键 / 小贴士）
@@ -174,7 +173,7 @@
 
 - 客户端（client/xHelper）— 首次进入主界面会弹 7 步实拍轮播；帮助中心含快速上手、更多、快捷键、小贴士。
 - 客户端（client/xHelper）— 帮助与首启共用同一套轮播组件；新增 7 张 `help-tour-*` 截图资产（各含浅色 / 深色两张，按外观自动切换）。
-- 客户端（client/xHelper）— 新对话空态每轮启动展示一条小贴士（7 条轮换），`✕` 停用、帮助「小贴士」开关重开；UI 测试实例不自动展示。
+- 客户端（client/xHelper）— 新对话空态每次启动随机展示一条小贴士（7 条各一次，出满不再出现），点卡片外只关这次、`✕` 可永久关闭；UI 测试实例不自动展示。
 
 ## 后续变更
 
@@ -195,3 +194,6 @@
 - 2026-12-09：新增「启动小贴士」：新对话空态每轮启动展示一条（7 条轮换），首次启动等新手引导关闭后出现、之后约 1 秒；帮助新增第 4 个分区「小贴士」放开关与完整列表，`全部小贴士 →` 直达该分区。文案说明 `⌥ + 双 ⌘` 语音新会话与 `⌘N` 普通新建空会话；`双 ⌘ + N` 不是独立语音热键。影响 `LaunchTips.swift`、`LaunchTipsStore.swift`、`LaunchTipCard.swift`、`ContentView.swift`、`MessageListView.swift`、`HelpView.swift`、`OnboardingCoachEnvironment.swift`、`Package.swift`、`LaunchTipsTests.swift`、`test_deep_probe.py`、`docs/design/onboarding/design.md`。
 - 2026-12-09：小贴士卡改为水平 / 垂直居中；新增双指横滑、左右圆形箭头、点圆点切条（7 条循环，指针在卡内才响应横滑）；`✕` 改为确认框（「不再显示」/「只关这次」/「取消」）。影响 `LaunchTipCard.swift`、`MessageListView.swift`、`LaunchTipsStore.swift`、`AttachmentViews.swift`（`TrackpadSwipeMonitor` 增加 `onlyInsideView`）、`docs/design/onboarding/design.md`。
 - 2026-12-09：UI 门补小贴士卡：DEBUG 测试桥新增 `show_launch_tip` 并在 `state` 暴露 `launch_tips`（开关 / 是否展示 / 条目），`deep_05` 覆盖圆按钮回绕、圆点跳条、关闭确认三条分支与开关状态。影响 `XHTestBridge.swift`、`LaunchTipsStore.swift`、`test_deep_probe.py`、`docs/design/onboarding/design.md`。
+- 2026-12-09：小贴士改为「每次启动随机一条、7 条不重复、出满即止」，卡片静态展示（去掉左右箭头、圆点、横滑与 n/7），挂到窗口级整窗居中；点卡片外只关这次，`✕` 改「是 / 否」确认；与新手引导严格互斥（首启只弹引导）。影响 `LaunchTips.swift`、`LaunchTipsStore.swift`、`LaunchTipCard.swift`、`ContentView.swift`、`MessageListView.swift`、`AttachmentViews.swift`（回退 `onlyInsideView`）、`HelpView.swift`、`LaunchTipsTests.swift`、`test_deep_probe.py`、`README.md`、`coverage.md`、`docs/design/onboarding/design.md`。
+- 2026-12-09：小贴士卡去掉底部「全部小贴士 →」与分隔线，`✕` 不再弹「是 / 否」确认框（直接只关这次；7 条出完自然不再出现）；帮助「小贴士」页删掉标题说明行与开关副标题。影响 `LaunchTipCard.swift`、`ContentView.swift`、`OnboardingCoachEnvironment.swift`（删除 `xhanShowHelpTips`）、`LaunchTipsStore.swift`（删除 `dismissAndDisable`）、`HelpView.swift`、`test_deep_probe.py`、`README.md`、`coverage.md`、`docs/design/onboarding/design.md`。
+- 2026-12-09：首启浮层、小贴士卡、帮助 sheet 支持 `Esc` 关闭（不可见键盘等价物 `closeOnEscape`，不依赖焦点）。影响 `OnboardingCoachEnvironment.swift`、`OnboardingCoachView.swift`、`ContentView.swift`、`HelpView.swift`、`docs/design/onboarding/design.md`。

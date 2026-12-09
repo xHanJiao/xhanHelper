@@ -37,6 +37,7 @@ struct HelpView: View {
         }
         .frame(width: sheetSize.width, height: sheetSize.height)
         .background(AppBackdrop())
+        .closeOnEscape { dismiss() }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("help.sheet")
     }
@@ -177,11 +178,6 @@ struct HelpView: View {
                 .tracking(-0.3)
                 .foregroundStyle(Color("assistantText"))
 
-            Text("每次启动在新对话的空白页展示一条，轮换进行。")
-                .font(.system(size: 11.5))
-                .foregroundStyle(Color("assistantText").opacity(0.60))
-                .padding(.top, 5)
-
             tipsSwitchCard
                 .padding(.top, 18)
 
@@ -206,14 +202,9 @@ struct HelpView: View {
                         .foregroundStyle(Color("appAccent"))
                 }
 
-            VStack(alignment: .leading, spacing: 3) {
-                Text("启动时显示小贴士")
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(Color("assistantText"))
-                Text("下次启动时，在新对话的空白页展示一条。")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(Color("assistantText").opacity(0.60))
-            }
+            Text("启动时显示小贴士")
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(Color("assistantText"))
 
             Spacer(minLength: 12)
 

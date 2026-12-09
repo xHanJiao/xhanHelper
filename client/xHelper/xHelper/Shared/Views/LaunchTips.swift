@@ -1,6 +1,6 @@
 import Foundation
 
-/// 启动时在新对话空态展示的小贴士：7 条文案、分组、轮换与首启判定。
+/// 启动时在新对话空态展示的小贴士：7 条文案、分组、不重复抽取与首启判定。
 /// 文案与交互见 `docs/design/onboarding/design.md`。
 struct LaunchTip: Identifiable, Equatable {
     enum Group: String, CaseIterable {
@@ -75,15 +75,20 @@ enum LaunchTips {
         return ((index % n) + n) % n
     }
 
-    static func nextIndex(after index: Int) -> Int {
-        (normalized(index) + 1) % all.count
+    /// 从未出过的条目里随机挑一条；全部出过返回 nil（7 条一次性出完即止，不重置）。
+    /// `randomIndex` 接收候选数量、返回下标，抽出来便于单测注入。
+    static func pick(shown: Set<Int>, randomIndex: (Int) -> Int) -> LaunchTip? {
+        let remaining = all.filter { !shown.contains($0.id) }
+        guard !remaining.isEmpty else { return nil }
+        let offset = min(max(randomIndex(remaining.count), 0), remaining.count - 1)
+        return remaining[offset]
     }
 
     static func tips(in group: LaunchTip.Group) -> [LaunchTip] {
         all.filter { $0.group == group }
     }
 
-    /// 启动展示只看「开关」和「是否 UI 测试实例」；首次启动等引导关闭后再调用。
+    /// 启动展示只看「开关」和「是否 UI 测试实例」；首次启动只弹引导，不调用。
     static func shouldAutoShow(enabled: Bool, isUITestInstance: Bool) -> Bool {
         enabled && !isUITestInstance
     }

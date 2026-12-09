@@ -65,6 +65,7 @@ struct OnboardingTourOverlay: View {
             }
         }
         .ignoresSafeArea()
+        .closeOnEscape(onDismiss)
         .transition(.opacity)
     }
 }

@@ -59,10 +59,12 @@ struct ContentView: View {
     @State private var helpSheetSize = CGSize(width: 1180, height: 780)
     /// 帮助里点「重看新手引导」：等 sheet 真正关掉再开浮层，避免两层转场打架。
     @State private var pendingCoachReplay = false
-    /// 首次启动的引导关闭后，再展示本轮的小贴士（重看引导不触发）。
-    @State private var pendingLaunchTipAfterCoach = false
     /// 帮助打开时落在哪个分区（菜单/快捷键 → 快速上手；小贴士卡 → 小贴士）。
     @State private var helpInitialTopic: HelpTopic = .start
+    #if os(macOS)
+    /// 启动小贴士：挂在窗口级，按整窗居中展示。
+    @ObservedObject private var launchTips = LaunchTipsStore.shared
+    #endif
 
     private var api: APIClient {
         APIClient(baseURL: deviceManager.baseURL, token: deviceManager.token ?? "")
@@ -409,13 +411,8 @@ struct ContentView: View {
     private func finishCoach() {
         guard coachPage != nil else { return }
         coachSeen = true
-        let showLaunchTip = pendingLaunchTipAfterCoach
-        pendingLaunchTipAfterCoach = false
         withAnimation(.easeOut(duration: 0.18)) { coachPage = nil }
         ToastCenter.shared.show("新手引导已关闭，日后可随时在「帮助 → 快速上手」中重新查看。")
-        if showLaunchTip {
-            LaunchTipsStore.shared.presentForLaunch()
-        }
     }
 
     /// 打开帮助；`initialTopic` 决定落在哪个分区。
@@ -781,8 +778,7 @@ struct ContentView: View {
                     environment: ProcessInfo.processInfo.environment
                 )
                 if OnboardingCoach.shouldAutoShow(seen: coachSeen, isUITestInstance: isUITestInstance) {
-                    // 首次启动：引导关闭后再展示本轮小贴士。
-                    pendingLaunchTipAfterCoach = true
+                    // 与新手引导互斥：本次启动只弹引导，小贴士从下次启动开始。
                     try? await Task.sleep(nanoseconds: 700_000_000)
                     if coachPage == nil, !coachSeen {
                         startCoach()
@@ -792,6 +788,8 @@ struct ContentView: View {
                 guard !isUITestInstance else { return }
                 // 之后每次启动：约 1 秒后在新对话空白页展示一条。
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
+                // 恢复草稿可能已打开旧会话：不在有内容的会话上弹，也不消耗这一条。
+                guard chatTabManager.currentTab?.isBlank == true else { return }
                 LaunchTipsStore.shared.presentForLaunch()
             }
 #else
@@ -845,6 +843,28 @@ struct ContentView: View {
             }
 
             #if os(macOS)
+            // 启动小贴士：整窗居中；只在启动新建的空白会话里出现（恢复草稿/已有会话不盖正文）。
+            if launchTips.isPresented, coachPage == nil,
+               chatTabManager.currentTab?.isBlank == true {
+                GeometryReader { proxy in
+                    ZStack {
+                        Color.clear
+                            .contentShape(Rectangle())
+                            .onTapGesture { launchTips.dismissForLaunch() }
+
+                        LaunchTipCard(
+                            tip: launchTips.tip,
+                            width: min(460, max(0, proxy.size.width - 48)),
+                            onClose: { launchTips.dismissForLaunch() }
+                        )
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                    }
+                }
+                .closeOnEscape { launchTips.dismissForLaunch() }
+                .transition(.opacity)
+                .zIndex(5)
+            }
+
             if coachPage != nil {
                 OnboardingTourOverlay(
                     page: Binding(
@@ -877,9 +897,6 @@ struct ContentView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .xhanShowHelp)) { _ in
             openHelp(.start)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .xhanShowHelpTips)) { _ in
-            openHelp(.tips)
         }
         #endif
         .alert("提醒通知", isPresented: $showAckError) {

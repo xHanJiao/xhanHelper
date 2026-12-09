@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 共享的玻璃拟态背景。macOS 用固定照片底图（`AppBackdrop`，与桌面无关）；
+/// 共享的玻璃拟态背景。macOS 用程序化渐变底图（`AppBackdrop`，与桌面无关）；
 /// iOS 仍用暖调渐变 + 柔和蓝青光晕。
 struct GlassBackground: View {
     var body: some View {

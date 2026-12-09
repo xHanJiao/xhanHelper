@@ -482,8 +482,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             Self.configureWindow(window)
         }
         LocalLockController.shared.lockOnActivate()
-        // 「切屏随机」：切走再切回本 app 时换一张底图（非该模式时内部 no-op）。
-        BackgroundPhotoStore.shared.rotateOnActivate()
     }
 
     func applicationDidResignActive(_ notification: Notification) {
@@ -1034,7 +1032,6 @@ struct MacSettingsView: View {
     @AppStorage(LongReplyAlert.soundKey) private var longReplyAlertSound = LongReplyAlert.defaultSoundEnabled
     @AppStorage(LongReplyAlert.secondsKey) private var longReplyAlertSeconds = LongReplyAlert.defaultSeconds
     @State private var showClearCacheAlert = false
-    @State private var showBackgroundSheet = false
     @State private var showAddDirSheet = false
     @State private var showAddExemptSheet = false
     @State private var showFileAdvanced = false
@@ -1176,13 +1173,6 @@ struct MacSettingsView: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-
-                Button {
-                    showBackgroundSheet = true
-                } label: {
-                    Label("背景图片…", systemImage: "photo.on.rectangle.angled")
-                }
-                .buttonStyle(.borderless)
             }
 
             if voiceReady {
@@ -1480,9 +1470,6 @@ struct MacSettingsView: View {
         .fixedSize(horizontal: true, vertical: false)
         .padding(.horizontal, 16)
         .frame(minWidth: 380)
-        .sheet(isPresented: $showBackgroundSheet) {
-            BackgroundPhotoSettingsView()
-        }
     }
 }
 

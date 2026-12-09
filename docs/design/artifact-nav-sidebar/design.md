@@ -113,7 +113,7 @@
 - **改版（`html.create` 带 `artifact_id`）**：coordinator 的 `reloadIfOpen` 换掉 content 后，`ArtifactDetailView`
   在同一个 `.id(tab.id)` 下原地更新，侧栏状态（收起、hover）不丢；正文换了 `HTMLArtifactView` 自己重载。
 - **窄栏下页面可读性**：`injectingBaseline` 的正文列是 `min(760px, 100%)`，620 宽内正常收缩，无需另调。
-- **深色模式的并排观感**：侧栏是 `.regularMaterial`（深色下偏暗），紧邻固定纯白页面，比改前整幅白更"跳"；文字可读，真机看一眼即可。**不要为此改 `HTMLArtifactView` 的白底** —— 产物 HTML 按浅色排版，白底是既定取舍（`docs/bugs/030` 那条"别让页面压在照片底图上"）。若真觉得跳，最小改法是把侧栏也切成固定浅色（`Color.white` + `environment(\.colorScheme, .light)`），代价是深色下侧栏不再跟随系统。
+- **深色模式的并排观感**：侧栏是 `.regularMaterial`（深色下偏暗），紧邻固定纯白页面，比改前整幅白更"跳"；文字可读，真机看一眼即可。**不要为此改 `HTMLArtifactView` 的白底** —— 产物 HTML 按浅色排版，白底是既定取舍（`docs/bugs/030` 那条"别让页面压在底图上"）。若真觉得跳，最小改法是把侧栏也切成固定浅色（`Color.white` + `environment(\.colorScheme, .light)`），代价是深色下侧栏不再跟随系统。
 
 ---
 

@@ -179,7 +179,7 @@ struct TopBarView: View {
                 .buttonStyle(.plain)
                 .background(.ultraThinMaterial, in: Capsule())
                 .overlay(Capsule().stroke(.white.opacity(0.15), lineWidth: 0.5))
-                // 常驻阴影：顶栏胶囊靠投影才读得出"是个按钮"（材质在卡片/照片底上对比不足），
+                // 常驻阴影：顶栏胶囊靠投影才读得出"是个按钮"（材质在卡片/底图上对比不足），
                 // 参数与 CapsuleGroup 逐字一致 —— 三处胶囊必须同款，改一处记得改另两处。
                 .shadow(color: .black.opacity(0.12), radius: 4, y: 2)
                 .help("切换会话")

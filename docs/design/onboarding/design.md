@@ -44,7 +44,7 @@
   最后一张右箭头置灰（仍吞掉方向键，避免漏给下层滚动）；左右方向键与触控板双指横滑同样切页。
 - 底部：帮助与首启都不显示按钮；首启点卡片外部退出，帮助重看走页面底部「重看新手引导」。
 - 首启浮层：整窗压暗 0.50（浅）/ 0.42（深），卡片宽 `min(920, 窗口宽 - 64)`、18pt 圆角、外投影；
-  卡片底与帮助 sheet 同用 `AppBackdrop`（照片底图 + 白霜），不铺纯色；
+  卡片底与帮助 sheet 同用 `AppBackdrop`（渐变底图 + 白霜），不铺纯色；
   实景图高 532；窗口过矮时卡片内部滚动，不横向溢出。帮助里的轮播占内容区宽度，实景图高度为
   `sheet 高 - 192`（最小 360）。
 
@@ -202,3 +202,4 @@
 - 2026-12-09：补齐引导/小贴士自动化：`LaunchTipsStore` 抽出 `isBlank`/测试实例参数并加测试桥 `simulate_launch`（按真实启动时序重放，支持重置 seen），`deep_05` 增加 Esc 三处关闭、删除文案反向断言、小贴士整窗居中探针、引导互斥与 7 次模拟启动不重复/耗尽；`LaunchTipsStoreTests` 覆盖持久化、门禁与 consume。影响 `LaunchTipsStore.swift`、`LaunchTipsStoreApp.swift`（新增）、`Package.swift`、`ContentView.swift`、`OnboardingCoachEnvironment.swift`、`LayoutProbe.swift`、`XHTestBridge.swift`、`LaunchTipsStoreTests.swift`（新增）、`test_deep_probe.py`、`test_browser_bridge.py`、`README.md`、`coverage.md`、`docs/design/onboarding/design.md`。
 - 2026-12-09：聊天卡片统一 240×96、收起态改叠卡后重拍七张实景图（深浅两套）；截图时临时隐藏 DEV 角标（拍完即恢复，代码不留开关）。步骤顺序、文案与取景（1400×900 / 右栏 840）不变。影响 7 个 `help-tour-*` imageset。
 - 2026-12-09：UI 门的小贴士 7 连弹改为先清跨启动 `shown`（桥 `simulate_launch` 新增 `reset_shown`，store 增加测试用清空），全量回归重跑不再因上一轮出满而假失败；`deep_05` 首次模拟启动带 `reset_shown=True`。影响 `XHTestBridge.swift`、`LaunchTipsStore.swift`、`test_deep_probe.py`、`docs/design/onboarding/design.md`。
+- 2026-12-10：窗口底图从照片改为程序化渐变（方案 B「云影」，上蓝下米白 + 光晕）；帮助 sheet 与首启浮层跟着换，不再依赖照片池与内置默认图。影响 `AppBackdrop.swift`、`docs/design/onboarding/design.md`。

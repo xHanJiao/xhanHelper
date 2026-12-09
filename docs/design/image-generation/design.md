@@ -39,7 +39,7 @@
 | 尺寸 | 文生图 ratio × resolution 映射到显式像素；图生图不传 ratio 时传档位 `1K`/`2K`（见 6.2） |
 | 输出 | JPEG，`response_format=url`，服务端立即下载后落图床 |
 | 落库 | `ImageAsset`，`source=generated`、`visibility=private`、15 天 TTL |
-| 展示 | 复用聊天产物卡：Web `220×96`（不动）、Swift 单张 `360×180` / 条内 `240×120`，左栏 `sidebar_images` 插画；多张走现有 `＋N` 卡片条 |
+| 展示 | 复用聊天产物卡：Web `220×96`（不动）、Swift 固定 `240×96`（单张/多张一致），左栏 `sidebar_images` 插画；多张走现有 `＋N` 卡片条 |
 | 数据 | assistant 消息新增 `image_cards_json`，读取时批量展开成 `image_cards` |
 | 实时 | `tool_call` 占位 → `image_card` 逐张更新 → `tool_result` 确认 → `done` 权威收尾 |
 
@@ -291,7 +291,7 @@ ImageCards     []ImageCard `gorm:"-" json:"image_cards,omitempty"`
 - 新增 `ImageCard`（Shared/Models）：字段与后端一致；`Message` 加 `var imageCards: [ImageCard]?`，CodingKeys `image_cards`。必须 Optional，服务端 `omitempty` 会省掉空数组。
 - 展示态另包一层（`status: generating/ready/error/unavailable`），不把 UI 状态写进服务端模型。
 - `ChatCard` 枚举加 `.image(ImageCard)`，去重键 `img:<id>`；`lastCardOwner` / `displayRows` 收集 `msg.imageCards`，沿用「同一张只留最新」。
-- 卡片：`ImageRefCard` 拆成「下载/分享壳 + 纯展示 `ImageRefCardView`」。纯展示层与文档/灵阅卡共用 `ChatRefCard` 分栏外壳：左栏 `sidebar_images` 插画（单张 116 / 条内 80，淡染带渐隐、无分隔线），**不铺实际缩略图**；右栏标题 ready 时用生成时的提示词（2 行截断，老图无 prompt 退回「图片已生成」，生成中 / 失败 / 已清理显示状态）14/13 + 正文（尺寸比例）11.5/11 + 底部格式/下载。单张 360×180、条内 240×96。点卡开灯箱看大图。
+- 卡片：`ImageRefCard` 拆成「下载/分享壳 + 纯展示 `ImageRefCardView`」。纯展示层与文档/灵阅卡共用 `ChatRefCard` 分栏外壳：左栏 `sidebar_images` 插画（80 宽，淡染带渐隐、无分隔线），**不铺实际缩略图**；右栏标题 ready 时用生成时的提示词（2 行截断，老图无 prompt 退回「图片已生成」，生成中 / 失败 / 已清理显示状态）13 + 正文（尺寸比例）11 + 底部格式/下载。固定 240×96（单张与多张同尺寸，2026-12-09 起）。点卡开灯箱看大图。
 - 单张与多张都进 `cardSlotRow`：单张直接渲染 `ImageRefCard`；多张走 `ArtifactCardStrip`（已有折叠 / 8 秒自动收起）。
 - 点卡复用 `LightboxCenter` + `ImageGalleryPreviewView(source: .remote(ids, baseURL, token))`。
 - 下载：`APIClient.fetchImageData(id:)` 取原图；macOS 用 `NSSavePanel`，iOS 用 `UIActivityViewController`（沿用 Mermaid 保存的写法）。
@@ -437,7 +437,7 @@ Swift（新增 / 修改）：
 - **15 天 TTL**：生成图不下载就会过期；卡片保留「已清理」占位，不让历史看起来像丢了消息。
 - **成本不进军成本中心**：只能靠 `daily_limit`；月度总量需要用户自己看方舟账单。
 - **水印合规**：默认 `watermark: false` 只为内部示意图；对外发布要自行确认 AI 生成内容标识要求。
-- **Swift 真机**：卡片 360×180 / 240×120 下中文字宽 / 截断、灯箱、下载面板只能 Xcode 真机看；`swiftc -typecheck` 覆盖不了材质与交互。
+- **Swift 真机**：卡片 240×96 下中文字宽 / 截断、灯箱、下载面板只能 Xcode 真机看；`swiftc -typecheck` 覆盖不了材质与交互。
 - **空 assistant 消息**：`cleanMessages` 原本会丢 content 为空的 assistant；本次放行有 `image_cards` 的消息，回归时重点验一次纯工具轮。
 - **多图首张慢**：折叠态只露第一张，第一张没完成时看起来像「全都没好」；展开能看到已完成的。保持现有卡片条行为，不为图片特例改排序。
 - **图生图档位比例**：不传 ratio 时用 `size: "1K"` / `"2K"` 档位，方舟是否严格保持参考图比例需真机探针确认；不保持就退到「按参考图尺寸推导显式像素」的兜底（不改工具参数）。
@@ -454,3 +454,4 @@ Swift（新增 / 修改）：
 - 2026-12-06：生成图摘要改用 prompt。新增 `ImageStore.UploadGenerated`，把 prompt（截 500 字）写进 `ImageAsset.Description` 并建向量索引；识图仍跳过，图片库与 `image` 工具不再对生成图显示空描述。去重命中非生成图时保留原描述；存量生成图没有 prompt 可回填，保持为空。影响 `server/internal/{model/image_asset.go,service/image_store.go,tool/image_gen.go,agent/image_describer.go}` 与对应测试。
 - 2026-12-06：聊天图片卡统一成左右分栏（与文档/灵阅卡同构）：左栏固定用 `sidebar_images` 插画，卡内不再铺实际缩略图；单张 360×180（左栏 116）、条内 240×120（左栏 80），接缝用淡染带渐隐、无分隔线；右栏保留状态 / 尺寸比例 / `JPEG` / 下载，点卡看大图。`ImageRefCard` 拆成下载壳与纯展示 `ImageRefCardView`，快照靶可直接渲染。方案见 `docs/design/chat-card-split/`；影响 `client/xHelper/xHelper/Shared/Views/{ChatRefCard,ImageRefCardView,ImageRefCard,ArtifactCardStrip}.swift`、`scripts/snapshot-cardstrip.{swift,sh}`、本设计。
 - 2026-12-06（卡片标题改用提示词）：左栏恢复纯插画（「铺实际缩略图」试过满铺与缩进画框，两次都因破坏插画语言被否）；但同批多张卡只看「图片已生成 + 尺寸比例」分不清，改成 ready 时标题＝生成时的提示词（2 行截断），老图无 prompt 退回「图片已生成」。服务端 `model.ImageCard` 加 `prompt`（生成时 `req.Prompt` 截 500 字；回载兜底 `ImageAsset.Description`），客户端新增 `ImageCard.cardTitle` 统一标题口径。条内高度同步 240×96。UI 回归的 ready 判定改为等下载按钮 `chat.image-card.download`。影响 `server/internal/{model/image_card.go,tool/image_gen.go,controller/conversations.go}` 及测试、`Shared/Models/ImageCard.swift`、`Shared/Views/ImageRefCardView.swift`、`scripts/uitest/tests/test_journeys.py`、`docs/design/chat-card-split/`、`mockup.html`。
+- 2026-12-09：聊天图片卡与其他卡片统一尺寸，固定 240×96（单张不再 360×180，左栏 80 / r16 / 13·11 字号）。`ImageRefCard` / `ImageRefCardView` 删掉 `width`/`height` 与 `compact` 分支，改由 `ChatRefCard` 钉死。UI 约束 `test_journey_06_card_size_uniform` 用账单卡验证单张与多张 AX bounds 一致。影响 `client/xHelper/xHelper/Shared/Views/{ChatRefCard,ImageRefCard,ImageRefCardView,ArtifactCardStrip,MessageListView}.swift`、`scripts/snapshot-cardstrip.swift`、`scripts/uitest/{native.py,tests/test_journeys.py,baseline/*}`、本文件。

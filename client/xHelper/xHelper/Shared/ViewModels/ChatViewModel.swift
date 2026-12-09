@@ -279,6 +279,10 @@ class ChatViewModel: ObservableObject {
     var onOpenDocument: ((String) -> Void)?
     /// 点开 HTML 产物卡片（拉正文 + 右栏打开）
     var onOpenArtifact: ((String, String) -> Void)?
+    /// 点账单卡片：打开右栏账单列表。由 ChatTabManager 接线到 SidebarEntryCoordinator。
+    var onOpenBills: (() -> Void)?
+    /// 点记忆卡片：打开右栏记忆面板并弹出该条详情。
+    var onOpenMemory: ((String) -> Void)?
     /// 待展示工具调用：tool_call 暂存，tool_result 到后按 `tool_call_id` 取出构造完结 pill（不展示 running）
     private struct PendingToolCall {
         /// LLM 原生 FC 的调用 id（服务端 tool_result 回传同一 id；旧服务端可能没有）
@@ -2009,6 +2013,18 @@ class ChatViewModel: ObservableObject {
                                                               args: pending.args,
                                                               data: tr.data) {
                     upsertRoundDocumentRef(patch)
+                }
+                // 账单卡：只认 create/update；服务端返回完整 Bill JSON，data 优先。
+                if pending.tool == "bookkeeping", tr.success,
+                   let ref = BillArtifactProducer.ref(function: pending.function,
+                                                      args: pending.args,
+                                                      data: tr.data) {
+                    insertLocalArtifact(.bill(ref))
+                }
+                // 记忆卡：record_memory 只认 add/update；旧服务端没有 topic/memory_value 时回退入参。
+                if pending.tool == "record_memory", tr.success,
+                   let ref = MemoryArtifactProducer.ref(args: pending.args, data: tr.data) {
+                    insertLocalArtifact(.memory(ref))
                 }
                 let summary = tr.success ? "✅ \(display) 已完成" : "❌ \(display): \(tr.error ?? "失败")"
                 let tc = ToolCallDisplay(display: display, status: tr.success ? .done : .failed, summary: summary)

@@ -3,21 +3,16 @@ import SwiftUI
 /// 生成图片卡的纯展示层：不碰网络/下载，快照靶可以直接复用。
 struct ImageRefCardView: View {
     let card: ImageCard
-    var width: CGFloat? = nil
-    var height: CGFloat? = nil
     var downloading: Bool = false
     let onOpen: () -> Void
     var onStop: (() -> Void)? = nil
     var onDownload: (() -> Void)? = nil
 
     private var status: ImageCard.Status { card.status }
-    private var compact: Bool { width != nil }
 
     var body: some View {
         ChatRefCard(
             asset: "sidebar_images",
-            width: width,
-            height: height,
             railOverlay: railOverlay
         ) {
             VStack(alignment: .leading, spacing: 0) {
@@ -25,7 +20,6 @@ struct ImageRefCardView: View {
                 ChatCardText(
                     title: card.cardTitle,
                     subtitle: card.subtitle,
-                    compact: compact,
                     subtitleLineLimit: 1,
                     titleIdentifier: "chat.image-card"
                 )

@@ -109,26 +109,41 @@ class NativeDriver:
             raise NativeError(f"找不到按钮 {native_id}：{payload.get('error')}")
         return matches[0]
 
+    def find_all_native(self, native_id: str, surface: str | None = None) -> list[dict]:
+        """同一 identifier 的所有匹配（同 id 的多张卡片）。"""
+        args = ["find", "--app", APP_NAME, "--native-id", native_id, "--limit", "0"]
+        if surface:
+            args += ["--surface", surface]
+        else:
+            args += ["--window-id", self.main_window_id()]
+        payload = self.agent(*args)
+        matches = (payload.get("data") or {}).get("matches") or []
+        if not payload.get("ok") or not matches:
+            raise NativeError(f"找不到 {native_id}：{payload.get('error')}")
+        return matches
+
     def bounds(self, native_id: str, surface: str | None = None) -> dict:
         """按 identifier 取 AX bounds（屏幕坐标，左上原点）。
 
         `find` 对非交互元素（如分隔线手柄）会直接带 bounds 但 ref_id 为 null；
         交互元素才走 `get --property bounds`。
         """
-        match = self.find_native(native_id, surface=surface)
+        return self.bounds_of(self.find_native(native_id, surface=surface))
+
+    def bounds_of(self, match: dict) -> dict:
         value = match.get("bounds")
         if not isinstance(value, dict) or not value:
             ref = match.get("ref_id")
             if not ref:
-                raise NativeError(f"{native_id} 没有 bounds 也没有可用 ref：{match}")
+                raise NativeError(f"元素没有 bounds 也没有可用 ref：{match}")
             payload = self.agent("get", ref, "--property", "bounds")
             value = (payload.get("data") or {}).get("value") or {}
         if not isinstance(value, dict) or not value:
-            raise NativeError(f"取 {native_id} bounds 失败：{value or match}")
+            raise NativeError(f"取 bounds 失败：{value or match}")
         try:
             return {k: float(value[k]) for k in ("x", "y", "width", "height")}
         except (KeyError, TypeError, ValueError) as exc:
-            raise NativeError(f"{native_id} bounds 字段不全：{value}") from exc
+            raise NativeError(f"bounds 字段不全：{value}") from exc
 
     def drag_xy(
         self,

@@ -16,14 +16,14 @@
 
 ### 2.1 尺寸
 
-| | 单张 | 卡片条内 |
-|---|---|---|
-| 整卡 | 360 × 180 | 240 × 96 |
-| 左栏 | 116 | 80 |
-| 圆角 | 22 | 16 |
-| 左栏插画留白 | 6 | 4 |
+所有聊天卡片统一 **240 × 96**（一轮出 1 张还是多张都一样；2026-12-09 起单张不再放大）：
 
-单张宽度用 `maxWidth: 360` 实现：宽窗口下正好 360，窄窗口（iOS）可缩到可用宽，不横向溢出。
+| | 统一尺寸 |
+|---|---|
+| 整卡 | 240 × 96 |
+| 左栏 | 80 |
+| 圆角 | 16 |
+| 左栏插画留白 | 4 |
 
 ### 2.2 左栏
 
@@ -37,11 +37,9 @@
 
 ### 2.3 右栏
 
-单张：左右/上下内边距 16/14/14/14；标题 14pt semibold、最多 2 行；正文 11.5pt、`assistantText` 60%、最多 3 行；标题与正文间距 6。文字块垂直居中，右侧留 18pt 给 chevron。
+内边距 12/10/10/10；标题 13pt semibold、最多 2 行；正文 11pt、`assistantText` 60%、最多 2 行；标题与正文间距 4。文字块垂直居中，右侧留 14pt 给 chevron。
 
-条内：内边距 12/10/10/10；标题 13pt semibold、最多 2 行；正文 11pt、最多 2 行；间距 4；右侧留 14pt 给 chevron。
-
-文档卡 / 灵阅卡右缘居中放一个 9pt（条内 8pt）的 `chevron.right`，`assistantText` 32%，提示整卡可点。
+文档卡 / 灵阅卡右缘居中放一个 8pt 的 `chevron.right`，`assistantText` 32%，提示整卡可点。
 
 ### 2.4 图片卡
 
@@ -96,3 +94,24 @@
 
 - 用户真机反馈条内卡片偏高：条内整卡 240×120 → 240×96（单张 360×180 不变）。
 - 影响：`ArtifactCardStrip.swift`、`mockup.html`；`snapshot-cardstrip.sh` 复渲确认文档/灵阅/图片三类卡仍完整。
+
+### 2026-12-09 · 新增账单卡与记忆卡
+
+- 卡片类型从三类扩到五类：账单（`sidebar_bills`，title=一级/二级，正文=项目·金额）与记忆（`sidebar_memory`，title=topic，正文=memory_value），外观、尺寸、圆角、chevron 全部复用 `ChatRefCard` / `ArtifactCardMetrics`。
+- 出卡只认写操作：`bookkeeping.create_bill` / `update_bill`、`record_memory` 的 `add` / `update`；查询、作废、delete/confirm 不出卡。与文档卡同用「同 id 只留最新」去重。
+- 点击：账单开右栏账单列表；记忆按 id 拉最新记录后开记忆面板并弹 `MemoryDetailOverlay`，被合并/删除时 Toast。
+- 影响：`Shared/LocalArtifacts/{BillRef,MemoryRef,LocalArtifact}.swift`、`Models/LocalToolResultData.swift`、`Views/{BillRefCard,MemoryRefCard,MessageListView,ChatView,ContentView,MemoryListView}.swift`、`ViewModels/{ChatViewModel,ChatTabManager,MemoryViewModel}.swift`、`Services/{APIClient,SidebarEntryCoordinator}.swift`、`agent/record_loop.go`、`scripts/snapshot-cardstrip.{swift,sh}`、`docs/design/memory-note-rework/design.md`。
+
+### 2026-12-09 · 卡片条收起态改叠卡
+
+- 用户否掉虚线「＋N」格：不好看、没质感、不要数字；并要求叠卡不能显得比单卡高。
+- 定稿：收起态最后一张可见卡背后垫两层卡背（右错 4.5/9pt、上下内缩 2/4pt、层间向下微阴影 + 渐变描边），前卡不投外阴影、右缘只描接缝；展开热区＝右缘卡背条 + 8pt 卡面（整卡高），卡面原交互不变。张数只在 tooltip / AX 文案。
+- 尺寸不变：单张与条内仍是 240×96，条高不变；本次只改收起态形态与展开入口。
+- 详见 `docs/design/local-artifacts/design.md` 2026-12-09 条。影响：`Views/ArtifactCardStrip.swift`、`Views/ThumbRowLayout.swift`、`CardStripLayoutTests.swift`、`scripts/uitest/*`。
+
+### 2026-12-09 · 卡片统一尺寸
+
+- 用户反馈：一轮只出一张卡时明显比多张时的条内卡大。口径：**不论一轮出几张，聊天卡片统一 240×96**（左栏 80、圆角 16、紧凑字号/内边距），单张不再放大。
+- 实现：`ChatRefCard` 只保留一档尺寸并自己钉死 240×96；各卡片视图删掉 `width`/`height` 参数与 `compact` 分支；`MessageListView` 单张也走条内卡渲染；快照靶与预览同步。
+- UI 约束：`test_journeys.py::test_journey_06_card_size_uniform`（`--regress`）在真实会话里分别制造「单张一轮」与「同轮两张」，按 AX bounds 断言宽高完全一致。
+- 影响：`Views/{ArtifactCardStrip,ChatRefCard,HTMLArtifactCard,DocumentRefCard,ImageRefCard,ImageRefCardView,BillRefCard,MemoryRefCard,MessageListView}.swift`、`scripts/snapshot-cardstrip.swift`、`scripts/uitest/{native.py,tests/test_journeys.py,baseline/*}`、`docs/design/{html-artifact,local-artifacts,image-generation,chat-card-bills-memory}/design.md`。

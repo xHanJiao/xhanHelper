@@ -1,3 +1,4 @@
+import Combine
 import CoreGraphics
 import Foundation
 
@@ -12,9 +13,9 @@ enum LayoutProbeSpace {
 /// SwiftUI 不保证它们进 AX 树；给它们硬塞 accessibilityElement 反而会改 VoiceOver 结构。
 /// 这里只在视图树上量 frame，不改语义，也不碰命中/布局。
 ///
-/// 键位由测试侧约定，新增时同步 `tests/test_layout.py` 与 `baseline/layout-bugs.json`。
+/// 键位由测试侧约定，新增时同步消费它的用例（`tests/test_layout.py` / `tests/test_deep_probe.py`）。
 @MainActor
-final class LayoutProbe {
+final class LayoutProbe: ObservableObject {
     static let shared = LayoutProbe()
 
     enum Key: String, CaseIterable {
@@ -24,8 +25,14 @@ final class LayoutProbe {
         case rightHandle = "right_handle"
         case topbarTrailing = "topbar_trailing"
         case topbarTrailingButtons = "topbar_trailing_buttons"
+        case topbarConversation = "topbar_conversation"
+        case coachCard = "coach_card"
+        case launchTipCard = "launch_tip_card"
     }
 
+    /// 只用于触发观察者重绘：探针本身不保存业务状态，保留字典按 key 读。
+    @Published private(set) var revision = 0
+    private var revisionScheduled = false
     private var frames: [String: CGRect] = [:]
 
     private init() {}
@@ -36,7 +43,9 @@ final class LayoutProbe {
 
     /// 动态键（如 `attachment.cell.0`）：只给组件级样例用，别把临时状态写进 Key 枚举。
     func set(_ key: String, _ frame: CGRect) {
+        guard frames[key] != frame else { return }
         frames[key] = frame
+        bumpRevisionSoon()
     }
 
     func clear(_ key: Key) {
@@ -44,7 +53,29 @@ final class LayoutProbe {
     }
 
     func clear(_ key: String) {
-        frames.removeValue(forKey: key)
+        guard frames.removeValue(forKey: key) != nil else { return }
+        bumpRevisionSoon()
+    }
+
+    /// 探针在布局回调里写；延迟一拍再发布，避免在 view update 内触发观察者重绘。
+    private func bumpRevisionSoon() {
+        guard !revisionScheduled else { return }
+        revisionScheduled = true
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 16_000_000)
+            guard let self else { return }
+            self.revisionScheduled = false
+            self.revision &+= 1
+        }
+    }
+
+    /// 读单个 frame（新手引导等覆盖层按现有探针定位，不另建一套 anchor）。
+    func frame(_ key: Key) -> CGRect? {
+        frames[key.rawValue]
+    }
+
+    func frame(_ key: String) -> CGRect? {
+        frames[key]
     }
 
     /// 转成 bridge 的 JSON 形状：`{ "middle_card": {x,y,width,height}, ... }`。

@@ -644,9 +644,10 @@ struct ImageGalleryPreviewView: View {
 }
 
 #if os(macOS)
-/// 触控板双指横滑切图。SwiftUI 没有滚轮手势，挂窗口级本地监听（只认本视图所在窗口）。
-/// 这个视图只用来拿 window，不参与命中测试，所以不会挡按钮点击。
-private struct TrackpadSwipeMonitor: NSViewRepresentable {
+/// 触控板双指横滑切图（图片查看器与快速上手轮播共用）。SwiftUI 没有滚轮手势，
+/// 挂窗口级本地监听（只认本视图所在窗口）。这个视图只用来拿 window，不参与命中测试，
+/// 所以不会挡按钮点击。
+struct TrackpadSwipeMonitor: NSViewRepresentable {
     let onSwipe: (Int) -> Void
 
     final class HostView: NSView {

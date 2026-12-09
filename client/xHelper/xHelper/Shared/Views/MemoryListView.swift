@@ -27,6 +27,12 @@ struct MemoryListView: View {
             // 进词云拉 topic（聚合轻量），回列表按当前 topic 拉记忆；避免依赖调用方各自记得加载
             Task { show ? await viewModel.loadTopics() : await viewModel.load() }
         }
+        .onChange(of: viewModel.pendingOpenMemory, initial: true) { _, memory in
+            guard let memory else { return }
+            viewModel.pendingOpenMemory = nil
+            viewModel.showCloudMode = false
+            selectedMemory = memory
+        }
         .overlay {
             if let memory = selectedMemory {
                 MemoryDetailOverlay(memory: memory, onClose: { selectedMemory = nil })

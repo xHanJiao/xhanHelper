@@ -27,6 +27,10 @@ struct MessageListView: View {
     let verifyStatus: VerifyStatus?   // 响应检验状态（最新助手气泡下方 pill）
     let onOpenDocument: (String) -> Void
     let onOpenArtifact: (String, String) -> Void
+    /// 账单卡：打开右栏账单列表
+    let onOpenBills: () -> Void
+    /// 记忆卡：打开右栏记忆面板并定位该条
+    let onOpenMemory: (String) -> Void
     /// 生图占位卡上的「停止」：走现有 stopStreaming 流程。
     let onStopImageGeneration: () -> Void
     let hasMoreBefore: Bool
@@ -39,6 +43,12 @@ struct MessageListView: View {
     /// 句级朗读进度（只给最后一条 assistant 消息，其余传 nil）
     let speech: SpeechProgress?
     @ObservedObject private var fontSizeManager = FontSizeManager.shared
+    #if os(macOS)
+    /// 启动小贴士：新对话空态展示一条，发首条消息即收起。
+    @ObservedObject private var launchTips = LaunchTipsStore.shared
+    #endif
+    /// 首次引导浮层正在显示：空态先让位，避免两层引导同时出现。
+    @Environment(\.onboardingCoachVisible) private var coachVisible
     @State private var initialLoadDone = false
     @State private var activeTimeBubbleId: String? = nil
     @State private var autoDismissTask: Task<Void, Never>? = nil
@@ -69,6 +79,15 @@ struct MessageListView: View {
     /// 只作用于滚动正文，不波及本视图的 overlay（分享条/分享弹窗）。
     private let bottomFadeHeight: CGFloat = 24
 
+    /// 引导浮层或启动小贴士卡占着空态时，藏掉「暂无消息」（不塌高度）。
+    private var hideEmptyPlaceholder: Bool {
+        #if os(macOS)
+        coachVisible || launchTips.isPresented
+        #else
+        coachVisible
+        #endif
+    }
+
     var body: some View {
         Group {
             if !messages.isEmpty {
@@ -90,10 +109,14 @@ struct MessageListView: View {
                     errorMessage: errorMessage,
                     onRetry: onRetry
                 ) {
+                    // 引导 / 小贴士期间只藏字、不塌高度：空态塌成 0 会把输入栏拽到窗口顶，
+                    // 中栏和引导卡的定位探针也跟着缩（真机回归）。
                     Text("暂无消息")
                         .font(.callout)
                         .foregroundColor(.secondary)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .opacity(hideEmptyPlaceholder ? 0 : 1)
+                        .accessibilityHidden(hideEmptyPlaceholder)
                 }
             }
         }
@@ -124,6 +147,9 @@ struct MessageListView: View {
             }
         }
         .onChange(of: messages.count) { _, _ in
+            #if os(macOS)
+            if !messages.isEmpty { launchTips.consume() }
+            #endif
             if isShareSelectMode, !isTurnActive {
                 messagesSnapshot = messages
             }
@@ -366,12 +392,16 @@ struct MessageListView: View {
         case html(ArtifactRef)
         case document(DocumentRef)
         case image(ImageCard)
+        case bill(BillRef)
+        case memory(MemoryRef)
 
         var id: String {
             switch self {
             case .html(let ref): return Self.htmlKey(ref.id)
             case .document(let ref): return "doc:\(ref.id)"
             case .image(let card): return Self.imageKey(card.id)
+            case .bill(let ref): return "bill:\(ref.id)"
+            case .memory(let ref): return "mem:\(ref.id)"
             }
         }
 
@@ -380,8 +410,12 @@ struct MessageListView: View {
         static func imageKey(_ imageID: String) -> String { "img:\(imageID)" }
 
         static func cards(from artifact: LocalArtifact) -> [ChatCard] {
-            if case .docRefs(let refs) = artifact { return refs.map { .document($0) } }
-            return []
+            switch artifact {
+            case .docRefs(let refs): return refs.map { .document($0) }
+            case .bill(let ref): return [.bill(ref)]
+            case .memory(let ref): return [.memory(ref)]
+            case .chart: return []
+            }
         }
     }
 
@@ -567,11 +601,13 @@ struct MessageListView: View {
     }
 
     /// 一行的卡片槽：本轮所有卡片（文档卡 / HTML 卡混排）。
-    /// 单张不进条子——保持原样的整卡；≥2 张走 `ArtifactCardStrip` 的收起/展开那一套。
+    /// 单张不进条子（不需要收放），但用与条内**完全相同**的尺寸渲染；≥2 张走 `ArtifactCardStrip`。
     @ViewBuilder
     private func cardSlotRow(_ cards: [ChatCard]) -> some View {
         if cards.count == 1, let card = cards.first {
-            singleCard(card)
+            stripCard(card)
+                .padding(.horizontal, Layout.chatHorizontalPadding + 14)
+                .frame(maxWidth: .infinity, alignment: .leading)
         } else {
             ArtifactCardStrip(items: cards, expanded: cardSlotExpandedBinding(cards)) { card in
                 stripCard(card)
@@ -581,54 +617,17 @@ struct MessageListView: View {
         }
     }
 
-    /// 单张卡：与改造前的观感一致（文档卡和产物卡本来就各有一个整卡样式）。
-    @ViewBuilder
-    private func singleCard(_ card: ChatCard) -> some View {
-        switch card {
-        case .html(let ref):
-            HTMLArtifactCard(title: ref.title, summary: ref.summary) {
-                onOpenArtifact(ref.id, ref.title)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            // 与正文/文档卡同一条左缘（正文是 chatHorizontalPadding + 14 的气泡内边距）
-            .padding(.horizontal, Layout.chatHorizontalPadding + 14)
-        case .document(let ref):
-            DocumentRefCard(ref: ref) { onOpenDocument(ref.id) }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, Layout.chatHorizontalPadding + 14)
-        case .image(let card):
-            ImageRefCard(
-                card: card,
-                baseURL: baseURL,
-                token: token,
-                onOpen: { openImageCard(card) },
-                onStop: onStopImageGeneration
-            )
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, Layout.chatHorizontalPadding + 14)
-        }
-    }
-
-    /// 条子里的卡：尺寸必须与条子的 `cardWidth`/`cardHeight` 一致（条子按固定卡宽算排布）。
+    /// 卡片：单张 / 条内共用同一尺寸与样式（`ChatRefCard` 只保留一档）。
     /// 穷尽 switch —— 新增卡片类型时编译器会在这里提醒补渲染。
     @ViewBuilder
     private func stripCard(_ card: ChatCard) -> some View {
         switch card {
         case .html(let ref):
-            HTMLArtifactCard(
-                title: ref.title,
-                summary: ref.summary,
-                width: ArtifactCardMetrics.width,
-                height: ArtifactCardMetrics.height
-            ) {
+            HTMLArtifactCard(title: ref.title, summary: ref.summary) {
                 onOpenArtifact(ref.id, ref.title)
             }
         case .document(let ref):
-            DocumentRefCard(
-                ref: ref,
-                width: ArtifactCardMetrics.width,
-                height: ArtifactCardMetrics.height
-            ) {
+            DocumentRefCard(ref: ref) {
                 onOpenDocument(ref.id)
             }
         case .image(let card):
@@ -636,11 +635,21 @@ struct MessageListView: View {
                 card: card,
                 baseURL: baseURL,
                 token: token,
-                width: ArtifactCardMetrics.width,
-                height: ArtifactCardMetrics.height,
                 onOpen: { openImageCard(card) },
                 onStop: onStopImageGeneration
             )
+        case .bill(let ref):
+            #if os(macOS)
+            BillRefCard(ref: ref) {
+                onOpenBills()
+            }
+            #endif
+        case .memory(let ref):
+            #if os(macOS)
+            MemoryRefCard(ref: ref) {
+                onOpenMemory(ref.id)
+            }
+            #endif
         }
     }
 
@@ -802,6 +811,18 @@ struct MessageListView: View {
                 .padding(.horizontal, Layout.chatHorizontalPadding + 14)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            #endif
+        case .bill(let ref):
+            #if os(macOS)
+            BillRefCard(ref: ref) { onOpenBills() }
+                .padding(.horizontal, Layout.chatHorizontalPadding + 14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            #endif
+        case .memory(let ref):
+            #if os(macOS)
+            MemoryRefCard(ref: ref) { onOpenMemory(ref.id) }
+                .padding(.horizontal, Layout.chatHorizontalPadding + 14)
+                .frame(maxWidth: .infinity, alignment: .leading)
             #endif
         }
     }

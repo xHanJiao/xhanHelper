@@ -31,7 +31,7 @@
 | 中心槽空（右栏开非浏览器/文档面板） | 794 | — | 714 |
 | 文档详情组（3 键） | 923 | 841 | 761 |
 | 浏览器组（7 键） | **1063 ← 这就是 ~900 的来源** | 841 | 761 |
-| dev 浏览器（另加 DEV 徽标 + 簇内间距 = +52） | 1115 | 893 | 813 |
+| dev 浏览器（打开 DEV 徽标时 + 簇内间距 = +52） | 1115 | 893 | 813 |
 
 - 无右栏 / PiP 目标底线 750，右栏开目标底线 **822**（`Layout.rightSidebarOpenMinContentWidth` = 中栏 380 + 缝 6 + 右栏最小 424 + 外扩 12）。
 - 于是「窄窗必须收东西」是硬事实：中心槽组一显形（浏览器态 +269）就超底线。
@@ -77,7 +77,7 @@
 | 文档态 | ≥931 | 849–930 | 769–848 |
 | 无中心槽（右栏开别的面板） | ≥802 | — | 722–793 |
 
-**dev 构建各档再 +52**（DEV 徽标常驻，2026-10-14 起；见 §7）：浏览器态 ≥1123 / 901–1122 / 821–900；
+**打开 DEV 徽标时各档再 +52**（默认关闭，设置 → 调试可开；2026-12-09 起；见 §7）：浏览器态 ≥1123 / 901–1122 / 821–900；
 文档态 ≥983 / 901–982 / 821–900；无中心槽 ≥854 / — / 774–853。dev 在双栏底线 822 下基本都装得下
 （浏览器态末档 813 ≤ 814；无中心槽收标签后 766）—— 例外是无痕会话（🎭 前缀 +16）：dev 浏览器态 829 > 814，
 探针把窗口顶到 829。PiP 750 下无中心槽末档 766 > 742 → 探针把窗口顶到 766（dev 专属）。
@@ -279,9 +279,21 @@
   `Tests/TopBarLayoutCoreTests/TopBarLayoutTests.swift`（`twoColumnFloor` 随常量变 822、+1 条验收断言）、
   `docs/design/{mac-topbar-degrade,mac-two-column-layout,overflow-collapse}`、本文件。
 
+### 2026-12-09 · DEV 徽标默认隐藏 + 调试开关
+
+- **需求**（用户原话）：「dev 先给我去掉吧。我觉得我们可以做一个简单的小开关。」
+- **决定**：Debug 设置 → 调试新增「显示 DEV 角标」，默认**关**；`TopBarView.isDevBuild` 改为 `LocalPaths.isDev && showDevBadge`。关闭时按 release 宽度排；打开后行为与上面的 +52 宽度账一致。
+- **影响文件**：`Shared/Views/TopBarView.swift`、`xHelperMac/App.swift`、本文件。
+
 ### 2026-12-05 · 首页第 6 个入口「事件」换「图片」
 
 - **决定**：右栏首页第 6 位 `.events` → `.images`（用户拍板，事件偏内部概念）。
   `SidebarQuickEntry.all` 同源，顶栏 `⌘6` 自动变为图片；导航组仍 6 颗，宽度账不变。
   事件面板保留，改从右栏首页「更多」进入。
 - **影响文件**：`Shared/Views/{BrowsePanelView,SidebarHomeView}.swift`、`xHelperMac/App.swift`、本文件。
+
+### 2026-12-09 · DEV 徽标恢复常驻（撤回同日「默认隐藏 + 开关」）
+
+- **需求**（用户原话）：「红色的dev标签没有了，加回来」。
+- **决定**：撤回同日「DEV 徽标默认隐藏 + 调试开关」；`TopBarView.isDevBuild` 恢复为 `LocalPaths.isDev`，删除 `xhan_show_dev_badge` 开关与设置项。dev 构建顶栏 DEV 徽标常驻，与 `TopBarLayout`「降级不收」口径一致；帮助里的引导截图已是静态资产，不受影响。
+- **影响文件**：`Shared/Views/TopBarView.swift`、`xHelperMac/App.swift`、本文件。

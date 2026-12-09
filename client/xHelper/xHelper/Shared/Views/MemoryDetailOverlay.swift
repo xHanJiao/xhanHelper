@@ -15,6 +15,7 @@ struct MemoryDetailOverlay: View {
                 VStack(alignment: .leading, spacing: 14) {
                     Text(memory.topic ?? memory.source)
                         .font(.system(size: FontSizeManager.shared.scaledSize * 1.65, weight: .semibold))
+                        .accessibilityIdentifier("memory.detail")
 
                     Markdown(memory.memoryValue)
                         .markdownTheme(.chatBubble(fontSize: FontSizeManager.shared.scaledSize * 1.18))

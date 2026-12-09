@@ -50,6 +50,24 @@ struct ContentView: View {
     @StateObject private var chatTabManager: ChatTabManager
     @StateObject private var conversationListVM: ConversationListViewModel
 
+    /// 首次进入引导：nil = 不显示；1/2 = 当前页。
+    @State private var coachPage: Int?
+    /// 是否已经看过（跳过着也算），跨启动保存。
+    @AppStorage(LocalPaths.scoped("xhan_onboarding_coach_seen")) private var coachSeen = false
+    @State private var showHelp = false
+    /// 帮助 sheet 尺寸：打开时按主窗口算一次，尽量铺满（约窗口的 94% × 94%）。
+    @State private var helpSheetSize = CGSize(width: 1180, height: 780)
+    /// 帮助里点「重看新手引导」：等 sheet 真正关掉再开浮层，避免两层转场打架。
+    @State private var pendingCoachReplay = false
+    /// 帮助打开时落在哪个分区（菜单/快捷键 → 快速上手；小贴士卡 → 小贴士）。
+    @State private var helpInitialTopic: HelpTopic = .start
+    #if os(macOS)
+    /// 启动小贴士：挂在窗口级，按整窗居中展示。
+    @ObservedObject private var launchTips = LaunchTipsStore.shared
+    /// 启动时序（引导优先 / 否则贴士）：模拟启动时取消上一轮，避免叠两层弹层。
+    @State private var launchSequenceTask: Task<Void, Never>?
+    #endif
+
     private var api: APIClient {
         APIClient(baseURL: deviceManager.baseURL, token: deviceManager.token ?? "")
     }
@@ -74,6 +92,18 @@ struct ContentView: View {
 
     private static func contentWidth(of window: NSWindow) -> Double {
         Double(window.contentView?.frame.width ?? window.frame.width)
+    }
+
+    /// 帮助 sheet 尺寸：上限 1180×780，小窗口按「窗口 − 24」收缩（不再随大窗口铺满）。
+    private static func helpSheetSize() -> CGSize {
+        guard let window = NSApp.mainWindow ?? NSApp.keyWindow else {
+            return CGSize(width: 1180, height: 780)
+        }
+        let content = window.contentView?.frame.size ?? window.frame.size
+        return CGSize(
+            width: min(1180, content.width - 24),
+            height: min(780, content.height - 24)
+        )
     }
 
     /// 喂给顶栏降级的「可用宽」。用真实窗口内容宽而不是布局 `windowWidth`（geo）——
@@ -373,6 +403,52 @@ struct ContentView: View {
         await chatTabManager.openConversation(id: target.id, title: target.title, pushHistory: true, mode: target.mode, ephemeral: target.ephemeral == true)
     }
 
+    // MARK: - 新手引导
+
+    private func startCoach(force: Bool = false) {
+        guard force || !coachSeen else { return }
+        withAnimation(.easeOut(duration: 0.18)) { coachPage = 1 }
+    }
+
+    private func finishCoach() {
+        guard coachPage != nil else { return }
+        coachSeen = true
+        withAnimation(.easeOut(duration: 0.18)) { coachPage = nil }
+        ToastCenter.shared.show("新手引导已关闭，日后可随时在「帮助 → 快速上手」中重新查看。")
+    }
+
+    /// 启动时序：首启弹引导；否则约 1 秒后在新对话空白页展示一条小贴士。
+    /// 测试桥 `simulate_launch` 复用同一路径（模拟普通用户，不受测试实例抑制）。
+    private func runLaunchSequence(simulating: Bool = false) {
+        launchSequenceTask?.cancel()
+        // 直接读实例环境变量，不依赖 LocalPaths.isDev（测试实例只认 Debug，但环境变量是唯一入口）。
+        let isUITestInstance = simulating
+            ? false
+            : OnboardingCoach.isUITestInstance(environment: ProcessInfo.processInfo.environment)
+        launchSequenceTask = Task { @MainActor in
+            if OnboardingCoach.shouldAutoShow(seen: coachSeen, isUITestInstance: isUITestInstance) {
+                // 与新手引导互斥：本次启动只弹引导，小贴士从下次启动开始。
+                try? await Task.sleep(nanoseconds: 700_000_000)
+                guard !Task.isCancelled, coachPage == nil, !coachSeen else { return }
+                startCoach()
+                return
+            }
+            guard !isUITestInstance else { return }
+            // 之后每次启动：约 1 秒后在新对话空白页展示一条。
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            // 恢复草稿可能已打开旧会话：不在有内容的会话上弹，也不消耗这一条。
+            guard !Task.isCancelled, chatTabManager.currentTab?.isBlank == true else { return }
+            launchTips.presentForLaunch(isBlank: true, isUITestInstance: isUITestInstance)
+        }
+    }
+
+    /// 打开帮助；`initialTopic` 决定落在哪个分区。
+    private func openHelp(_ topic: HelpTopic) {
+        helpInitialTopic = topic
+        helpSheetSize = Self.helpSheetSize()
+        showHelp = true
+    }
+
     /// 注册 App 级快捷键桥（macOS：Cmd+B / Tab·Esc L3 确认）。
     private func registerAppShortcutBridge() {
         // ContentView 是 struct，闭包捕获的是值拷贝，无循环引用，不需 weak
@@ -623,6 +699,9 @@ struct ContentView: View {
                     DocumentSelectionCoordinator.shared.documentVM = documentVM
                     DocumentSelectionCoordinator.shared.configure(baseURL: deviceManager.baseURL, token: deviceManager.token ?? "")
                     DocumentSelectionCoordinator.shared.ensureRegisteredGroup()
+                    SidebarEntryCoordinator.shared.rightSidebar = rightSidebar
+                    SidebarEntryCoordinator.shared.memoryVM = memoryVM
+                    SidebarEntryCoordinator.shared.configure(baseURL: deviceManager.baseURL, token: deviceManager.token ?? "")
                     ArtifactOpenCoordinator.shared.rightSidebar = rightSidebar
                     ArtifactOpenCoordinator.shared.artifactVM = artifactVM
                     ArtifactOpenCoordinator.shared.configure(baseURL: deviceManager.baseURL, token: deviceManager.token ?? "")
@@ -723,6 +802,8 @@ struct ContentView: View {
             .task {
                 chatTabManager.newChat()
                 await restoreUnsentDraftIfAny()
+                // UI 测试实例不自动弹（会挡住既有用例）；「帮助 → 重看」仍可打开。
+                runLaunchSequence()
             }
 #else
             .task(id: deviceManager.defaultConversation?.id) {
@@ -773,8 +854,80 @@ struct ContentView: View {
                 .frame(minWidth: 120, minHeight: 120)
                 .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
             }
+
+            #if os(macOS)
+            // 启动小贴士：整窗居中；只在启动新建的空白会话里出现（恢复草稿/已有会话不盖正文）。
+            if launchTips.isPresented, coachPage == nil,
+               chatTabManager.currentTab?.isBlank == true {
+                GeometryReader { proxy in
+                    ZStack {
+                        Color.clear
+                            .contentShape(Rectangle())
+                            .onTapGesture { launchTips.dismissForLaunch() }
+
+                        LaunchTipCard(
+                            tip: launchTips.tip,
+                            width: min(460, max(0, proxy.size.width - 48)),
+                            onClose: { launchTips.dismissForLaunch() }
+                        )
+                        .onGeometryChange(for: CGRect.self) { proxy in
+                            proxy.frame(in: .named(LayoutProbeSpace.name))
+                        } action: { rect in
+                            LayoutProbe.shared.set(.launchTipCard, rect)
+                        }
+                        .onDisappear { LayoutProbe.shared.clear(.launchTipCard) }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                    }
+                }
+                .closeOnEscape { launchTips.dismissForLaunch() }
+                .transition(.opacity)
+                .zIndex(5)
+            }
+
+            if coachPage != nil {
+                OnboardingTourOverlay(
+                    page: Binding(
+                        get: { coachPage ?? 1 },
+                        set: { newValue in
+                            // 退出淡出期间计时可能还在走；别把已关闭的浮层重新拉起来。
+                            guard coachPage != nil else { return }
+                            coachPage = OnboardingCoach.clampPage(newValue)
+                        }
+                    ),
+                    onDismiss: finishCoach
+                )
+                .zIndex(10)
+            }
+            #endif
         }
         .coordinateSpace(name: LayoutProbeSpace.name)
+        #if os(macOS)
+        .environment(\.onboardingCoachVisible, coachPage != nil)
+        .sheet(isPresented: $showHelp, onDismiss: {
+            if pendingCoachReplay {
+                pendingCoachReplay = false
+                startCoach(force: true)
+            }
+        }) {
+            HelpView(sheetSize: helpSheetSize, initialTopic: helpInitialTopic) {
+                pendingCoachReplay = true
+                showHelp = false
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .xhanShowHelp)) { _ in
+            openHelp(.start)
+        }
+        #if DEBUG
+        .onReceive(NotificationCenter.default.publisher(for: .xhanSimulateLaunch)) { _ in
+            // 桥可能刚在进程内改过 seen（`simulate_launch(reset_coach_seen=True)`），先同步再重放。
+            coachSeen = UserDefaults.standard.bool(
+                forKey: LocalPaths.scoped("xhan_onboarding_coach_seen")
+            )
+            launchTips.resetPresentationForTesting()
+            runLaunchSequence(simulating: true)
+        }
+        #endif
+        #endif
         .alert("提醒通知", isPresented: $showAckError) {
             Button("好", role: .cancel) {}
         } message: {
@@ -799,6 +952,8 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        // 空态/错误态的子视图可能不撑高；中栏必须铺满，否则输入栏与引导卡会缩在窗口顶。
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .padding(.horizontal, 12)
         // 中栏卡片：上边停在窗口内 `cardGap` 处（与左/右/下对称），向上溢出 `cardTopRise`
         // 把红绿灯 + 会话下拉包进卡片 —— 四条边都看得见（完整卡片，不是压在窗顶）。

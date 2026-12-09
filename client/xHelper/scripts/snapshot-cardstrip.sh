@@ -46,8 +46,12 @@ xcrun swiftc -O -o "$BIN" "$TMP/main.swift" \
   "$SHARED/Views/DocumentRefCard.swift" \
   "$SHARED/Views/HTMLArtifactCard.swift" \
   "$SHARED/Views/ImageRefCardView.swift" \
+  "$SHARED/Views/BillRefCard.swift" \
+  "$SHARED/Views/MemoryRefCard.swift" \
   "$SHARED/Views/ThumbRowLayout.swift" \
   "$SHARED/LocalArtifacts/DocumentRef.swift" \
+  "$SHARED/LocalArtifacts/BillRef.swift" \
+  "$SHARED/LocalArtifacts/MemoryRef.swift" \
   "$SHARED/Models/ImageCard.swift" \
   -framework SwiftUI -framework AppKit
 

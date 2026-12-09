@@ -10,8 +10,9 @@ import (
 // RecordMemoryRunner — 主循环 record_memory 工具的执行接口，由 agent 层实现。
 // tool 包不反向依赖 agent：这里只定义窄接口，接线在 appinit 完成。
 type RecordMemoryRunner interface {
-	// RecordInline 对一条候选跑决策循环（entry=inline），返回 `{action,id,summary}` JSON。
-	// ctx 透传主聊天的场景（审计标注用），不能丢。
+	// RecordInline 对一条候选跑决策循环（entry=inline），返回
+	// `{action,id,summary,topic,memory_value}` JSON（topic/memory_value 是给聊天卡片的展示字段，
+	// 回查失败时省略）。ctx 透传主聊天的场景（审计标注用），不能丢。
 	// convID 用于校验 facts 是不是用户原话（回查本会话的 user 消息），不能空。
 	RecordInline(ctx context.Context, userID, convID, topic, summary string, facts []string) ([]byte, error)
 }

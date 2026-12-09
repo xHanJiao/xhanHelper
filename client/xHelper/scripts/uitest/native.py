@@ -87,11 +87,10 @@ class NativeDriver:
         return self._peek_window
 
     def find_native(self, native_id: str, surface: str | None = None) -> dict:
-        args = ["find", "--app", APP_NAME, "--native-id", native_id]
+        args = ["find", "--app", APP_NAME, "--native-id", native_id,
+                "--window-id", self.main_window_id()]
         if surface:
             args += ["--surface", surface]
-        else:
-            args += ["--window-id", self.main_window_id()]
         payload = self.agent(*args)
         matches = (payload.get("data") or {}).get("matches") or []
         if not payload.get("ok") or not matches:
@@ -100,7 +99,19 @@ class NativeDriver:
 
     def find_button(self, native_id: str, surface: str | None = None) -> dict:
         """按 identifier 找按钮；顶栏有同 id 的隐藏宽度探针（Image），必须按 role 过滤。"""
-        args = ["find", "--app", APP_NAME, "--native-id", native_id, "--role", "button"]
+        args = ["find", "--app", APP_NAME, "--native-id", native_id, "--role", "button",
+                "--window-id", self.main_window_id()]
+        if surface:
+            args += ["--surface", surface]
+        payload = self.agent(*args)
+        matches = (payload.get("data") or {}).get("matches") or []
+        if not payload.get("ok") or not matches:
+            raise NativeError(f"找不到按钮 {native_id}：{payload.get('error')}")
+        return matches[0]
+
+    def find_all_native(self, native_id: str, surface: str | None = None) -> list[dict]:
+        """同一 identifier 的所有匹配（同 id 的多张卡片）。"""
+        args = ["find", "--app", APP_NAME, "--native-id", native_id, "--limit", "0"]
         if surface:
             args += ["--surface", surface]
         else:
@@ -108,8 +119,8 @@ class NativeDriver:
         payload = self.agent(*args)
         matches = (payload.get("data") or {}).get("matches") or []
         if not payload.get("ok") or not matches:
-            raise NativeError(f"找不到按钮 {native_id}：{payload.get('error')}")
-        return matches[0]
+            raise NativeError(f"找不到 {native_id}：{payload.get('error')}")
+        return matches
 
     def bounds(self, native_id: str, surface: str | None = None) -> dict:
         """按 identifier 取 AX bounds（屏幕坐标，左上原点）。
@@ -117,20 +128,22 @@ class NativeDriver:
         `find` 对非交互元素（如分隔线手柄）会直接带 bounds 但 ref_id 为 null；
         交互元素才走 `get --property bounds`。
         """
-        match = self.find_native(native_id, surface=surface)
+        return self.bounds_of(self.find_native(native_id, surface=surface))
+
+    def bounds_of(self, match: dict) -> dict:
         value = match.get("bounds")
         if not isinstance(value, dict) or not value:
             ref = match.get("ref_id")
             if not ref:
-                raise NativeError(f"{native_id} 没有 bounds 也没有可用 ref：{match}")
+                raise NativeError(f"元素没有 bounds 也没有可用 ref：{match}")
             payload = self.agent("get", ref, "--property", "bounds")
             value = (payload.get("data") or {}).get("value") or {}
         if not isinstance(value, dict) or not value:
-            raise NativeError(f"取 {native_id} bounds 失败：{value or match}")
+            raise NativeError(f"取 bounds 失败：{value or match}")
         try:
             return {k: float(value[k]) for k in ("x", "y", "width", "height")}
         except (KeyError, TypeError, ValueError) as exc:
-            raise NativeError(f"{native_id} bounds 字段不全：{value}") from exc
+            raise NativeError(f"bounds 字段不全：{value}") from exc
 
     def drag_xy(
         self,
@@ -378,18 +391,19 @@ class NativeDriver:
         return False
 
     def activate(self, timeout: float = 8) -> None:
-        """把测试实例拉到前台（物理拖拽前用；focus() 只负责改完还回去）。"""
-        subprocess.run(["open", "-b", self.bundle_id], check=False)
-        if not self.wait_front(self.bundle_id, timeout=timeout):
-            raise NativeError(f"无法把测试实例拉到前台：{self.bundle_id}")
-        # 多实例/跨 Space 时 open -b 只激活 App，不保证测试窗成为 key window：物理拖拽
-        # 会落到别的窗口上。用 Peekaboo 把主窗带回当前 Space 并聚焦（window-id 要纯数字）。
+        """把测试实例拉到前台（物理拖拽 / 键盘用例用；focus() 只负责改完还回去）。
+
+        不能用 `open -b`：测试实例和普通 dev app 共用同一份 .app 路径，LaunchServices
+        会把激活请求落到已在运行的普通 app 上。按 PID + window-id 聚焦才能命中本实例。
+        """
         window_id = self.main_window_id()
         self.peek(
             "window", "focus", "--pid", str(self.pid),
             "--window-id", window_id.removeprefix("w-"),
             "--bring-to-current-space", "--json",
         )
+        if not self.wait_front(self.bundle_id, timeout=timeout):
+            raise NativeError(f"无法把测试实例拉到前台：{self.bundle_id}")
 
     def _bundle_running(self, bundle_id: str) -> bool:
         try:
@@ -506,9 +520,7 @@ class NativeDriver:
         面板是 app-modal：打开期间 bridge 会被阻塞，直到面板关闭。后台打开会让窗口
         被系统收走、runModal 不返回，所以先激活实例；面板期间只用 AX 交互。
         """
-        subprocess.run(["open", "-b", self.bundle_id], check=False)
-        if not self.wait_front(self.bundle_id):
-            raise NativeError("无法把测试实例拉到前台（文件面板需要前台）")
+        self.activate()
         self.bridge.call("open_file_panel")
         self.wait_panel()
 

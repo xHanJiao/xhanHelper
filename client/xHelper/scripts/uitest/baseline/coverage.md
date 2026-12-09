@@ -6,13 +6,15 @@
 | 产品面 | 用例 | 断言 |
 |---|---|---|
 | 浏览器机制 / 引擎 / tab / 焦点 | `test_browser_bridge.py`（12）、`test_native_ui.py`（8，含 1 条 regress 页面全屏） | 桥协议、CEF/WK、关闭/切换、菜单/确认框/文件面板、全屏进/退、发送历史召回 |
-| 顶栏 5 入口 / 设置 / 会话切换 / 浏览器历史 | `test_deep_probe.py`（4） | tab 开合、设置窗、Cmd+Shift+↑/↓、后退/前进/刷新 |
+| 顶栏 5 入口 / 设置 / 会话切换 / 浏览器历史 / 帮助与引导 | `test_deep_probe.py`（5） | tab 开合、设置窗、Cmd+Shift+↑/↓、后退/前进/刷新、帮助四区（含小贴士卡静态/居中/Esc 关闭、模拟启动互斥与 7 条耗尽）与重看引导；卡片几何不压输入栏 |
 | 主窗 AX 契约 | `test_contracts.py::test_ax_inventory` | `baseline/ax.json` 里的 identifier 一个都不少 |
 | 后端热点接口字段 / 鉴权 | `test_contracts.py`（参数化） | 列表 key 仍在；无 token 401；未知路由 404 |
 | 原生 5 面板内容 | `test_surfaces.py`（5） | 账单有种子行；书架/灵阅/文档/图片有数据断言行、无数据断言空态 |
-| 聊天 SSE + 客户端渲染 | `test_journeys.py`（4） | 真实 LLM、消息落库、文档建好并能打开阅读器、生图/图生图卡片与私有原图鉴权 |
+| 聊天 SSE + 客户端渲染 | `test_journeys.py`（6） | 真实 LLM、消息落库、文档建好并能打开阅读器、生图/图生图卡片与私有原图鉴权、账单/记忆卡片、卡片尺寸一致 |
 | 生图（聊天卡片） | `test_journeys.py::test_journey_03_image_gen_card`（`--ship`） | 假方舟出图；卡片 identifier/标题、消息 `image_cards`、私有原图 200/401 |
 | 图生图（聊天卡片） | `test_journeys.py::test_journey_04_image_edit_card`（`--ship`） | 生成→`edit_image` 两张卡、`tool_calls_json` 带参考图 id、假方舟日志第二次请求带 `image` |
+| 账单/记忆卡片 | `test_journeys.py::test_journey_05_bill_and_memory_cards`（`--regress`） | 真实写库；两张卡文案、点账单开列表、点记忆开详情 |
+| 卡片尺寸一致 / 叠卡展开 | `test_journeys.py::test_journey_06_card_size_uniform`（`--regress`） | 同一会话里「单张一轮」与「同轮三张」的卡片 AX 宽高完全一致；窄窗收起态出现叠卡，物理点最后一张可见卡的卡面（右缘内 4pt）→ 右栏切账单且叠卡不展开，再点右缘卡背展开后第三张才进入 AX 树 |
 | 8 类工具链路 | `test_agent_journeys.py`（8，`--regress`） | `tool_calls_json` 含目标工具 + 对应 DB 行/效果 |
 | 布局几何（窗口底线 / 顶栏 / 右栏 / 分隔线） | `test_layout.py`（12，含 1 条 `regress`+`intrusive` 拖拽） | 卡片/右栏/右簇 rect 关系；033/014/034/025/032/085；拖拽 Δcard ≈ −Δsidebar |
 | 布局 bug 样例清单 | `test_layout_manifest.py`（`--regress`） | `baseline/layout-bugs.json` 的 automated 样例都被收集；带 `<!-- layout -->` 的 bug 文档必须登记 |
@@ -60,11 +62,14 @@
 cd server && go test ./internal/controller -run TestRouteInventory -update-routes
 # AX / 接口字段：按实际值改 JSON，再跑 --ship 验证
 # 用例清单：新增 / 改名测试后重生成
+# 注意先写临时文件再 mv：直接 `> baseline/suite.json` 会在 pytest 收集前把基线截空，
+# test_manifest 导入失败，失败行会被写进新基线（踩过）。
 cd client/xHelper/scripts/uitest
 python3 -m pytest tests --collect-only -q 2>/dev/null \
   | grep '^tests/' \
   | python3 -c 'import sys,json; print(json.dumps([l.strip() for l in sys.stdin if l.strip()], indent=2, ensure_ascii=False))' \
-  > baseline/suite.json
+  > /tmp/suite.json.new
+mv /tmp/suite.json.new baseline/suite.json
 ```
 
 不要从一次失败的运行里直接抄新值：先确认失败是「预期变更」还是「真回归」。

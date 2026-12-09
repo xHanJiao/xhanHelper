@@ -22,6 +22,8 @@ class MemoryViewModel: ObservableObject {
     @Published var minTopicCount = 1
     /// 当前按 topic 筛选（nil = 不筛）。点词云里的 topic 后切回列表生效。
     @Published var activeTopic: String?
+    /// 聊天卡片点开某条记忆：外部写入，列表消费后清空并弹详情。
+    @Published var pendingOpenMemory: UserMemory?
 
     private let apiClient: APIClient
     private var currentOffset = 0

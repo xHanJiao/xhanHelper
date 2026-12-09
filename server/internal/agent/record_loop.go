@@ -37,7 +37,25 @@ func (d *RecordDecisionLoop) RecordInline(ctx context.Context, userID, convID, t
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(map[string]string{"action": res.Action, "id": res.ID, "summary": summary})
+	out := map[string]string{"action": res.Action, "id": res.ID, "summary": summary}
+	d.addCardFields(ctx, userID, res, out)
+	return json.Marshal(out)
+}
+
+// addCardFields 给聊天卡片补最终 topic / 正文。回查失败只降级（客户端回退入参），
+// 不能让写成功的记忆返回失败。
+func (d *RecordDecisionLoop) addCardFields(ctx context.Context, userID string, res *recordLoopResult, out map[string]string) {
+	if res.ID == "" || (res.Action != "add" && res.Action != "update") {
+		return
+	}
+	if m, err := d.deps.MemRepo.FindByID(ctx, userID, res.ID); err != nil {
+		log.Printf("[record_loop] inline 回查记忆失败（卡片字段降级）: id=%.8s err=%v", res.ID, err)
+	} else if m == nil {
+		log.Printf("[record_loop] inline 回查记忆不存在（卡片字段降级）: id=%.8s", res.ID)
+	} else {
+		out["topic"] = m.Topic
+		out["memory_value"] = m.MemoryValue
+	}
 }
 
 // verifyInlineFacts 拿本会话最近的 user 消息当基准，验证 inline facts 是不是原话。

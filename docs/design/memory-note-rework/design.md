@@ -181,7 +181,7 @@
 
 - 调用时，工具把这条候选（topic + summary + facts）交给**同一个决策循环**（`entry=inline`）——**主 LLM 完全不参与判断**。主 LLM 只负责表达「我要记这条」。
 - **全放**：允许自动 add / update / delete（你确认过，风险可接受）。
-- 代价是必须说清楚：工具 description 要写明「可能与已有记忆重复，会自动新增/更新/删除」；返回值带上 `{action, id, summary}`，让主 LLM 知道刚才到底发生了什么。
+- 代价是必须说清楚：工具 description 要写明「可能与已有记忆重复，会自动新增/更新/删除」；返回值带上 `{action, id, summary}`，让主 LLM 知道刚才到底发生了什么。写成功后还会按 id 回查一次记忆，追加 `topic` / `memory_value` 供客户端出卡片（回查失败只记日志降级，不影响写入结果；见 `docs/design/chat-card-bills-memory/design.md`）。
 - **同步跑**（Flash + 近邻不多，估计 2~4 秒）。真机测下来如果慢，再落到 `DelayedTask`（新增 `TaskType = memory_decide`，`model/delayed_task.go` 的 `TaskType` 字段和 CronRunner 分发都现成），异步时工具立即返回「已记录（整理中）」。
 - **与 `note` 工具的关系**：`record_note` 退役（`note-retirement.md` 阶段 0），`record_memory` 是它在主循环里的接替者。`note` 工具只保留读 + 删。
 

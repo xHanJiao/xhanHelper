@@ -133,6 +133,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                   !event.isARepeat
             else { return event }
 
+            // Cmd+Shift+/（⇧⌘/）：打开帮助。SwiftUI 的 keyboardShortcut 在 Help 菜单组上
+            // 不写菜单键等价（真机 AXMenuItemCmdChar 为空），这里按 keyCode 兜底（44 = "/"）。
+            if event.keyCode == 44,
+               event.modifierFlags.contains(.shift),
+               NSApp.modalWindow == nil {
+                NotificationCenter.default.post(name: .xhanShowHelp, object: nil)
+                return nil
+            }
+
             // Cmd+Shift+B：切换右侧栏（焦点无关，无模态时生效，对齐 VS Code）
             if event.keyCode == 11,
                event.modifierFlags.contains(.shift),
@@ -797,6 +806,14 @@ struct xhanHelperMacApp: App {
         .windowResizability(.contentMinSize)
         .defaultSize(Self.chatDefaultContentSize)
         .windowStyle(.hiddenTitleBar)
+        .commands {
+            CommandGroup(replacing: .help) {
+                Button("xhanHelper 帮助") {
+                    NotificationCenter.default.post(name: .xhanShowHelp, object: nil)
+                }
+                .keyboardShortcut("/", modifiers: [.command, .shift])
+            }
+        }
 
         Settings {
             MacSettingsView(deviceManager: deviceManager)

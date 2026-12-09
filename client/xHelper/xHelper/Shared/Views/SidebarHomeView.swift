@@ -390,6 +390,14 @@ struct HomeMoreMenu: View {
                     }
                 }
                 Section("工具") {
+                    Button {
+                        // 菜单项点完 Menu 会先收起来；等本轮事件结束再开 sheet，避免被 dismissal 吃掉。
+                        Task { @MainActor in
+                            NotificationCenter.default.post(name: .xhanShowHelp, object: nil)
+                        }
+                    } label: {
+                        Label("帮助", systemImage: "questionmark.circle")
+                    }
                     Button { present(.profile) } label: {
                         Label("我的画像", systemImage: "person.text.rectangle")
                     }

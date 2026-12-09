@@ -102,6 +102,13 @@
 - 点击：账单开右栏账单列表；记忆按 id 拉最新记录后开记忆面板并弹 `MemoryDetailOverlay`，被合并/删除时 Toast。
 - 影响：`Shared/LocalArtifacts/{BillRef,MemoryRef,LocalArtifact}.swift`、`Models/LocalToolResultData.swift`、`Views/{BillRefCard,MemoryRefCard,MessageListView,ChatView,ContentView,MemoryListView}.swift`、`ViewModels/{ChatViewModel,ChatTabManager,MemoryViewModel}.swift`、`Services/{APIClient,SidebarEntryCoordinator}.swift`、`agent/record_loop.go`、`scripts/snapshot-cardstrip.{swift,sh}`、`docs/design/memory-note-rework/design.md`。
 
+### 2026-12-09 · 卡片条收起态改叠卡
+
+- 用户否掉虚线「＋N」格：不好看、没质感、不要数字；并要求叠卡不能显得比单卡高。
+- 定稿：收起态最后一张可见卡背后垫两层卡背（右错 4.5/9pt、上下内缩 2/4pt、层间向下微阴影 + 渐变描边），前卡不投外阴影、右缘只描接缝；展开热区＝右缘卡背条 + 8pt 卡面（整卡高），卡面原交互不变。张数只在 tooltip / AX 文案。
+- 尺寸不变：单张与条内仍是 240×96，条高不变；本次只改收起态形态与展开入口。
+- 详见 `docs/design/local-artifacts/design.md` 2026-12-09 条。影响：`Views/ArtifactCardStrip.swift`、`Views/ThumbRowLayout.swift`、`CardStripLayoutTests.swift`、`scripts/uitest/*`。
+
 ### 2026-12-09 · 卡片统一尺寸
 
 - 用户反馈：一轮只出一张卡时明显比多张时的条内卡大。口径：**不论一轮出几张，聊天卡片统一 240×96**（左栏 80、圆角 16、紧凑字号/内边距），单张不再放大。

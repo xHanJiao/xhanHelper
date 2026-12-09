@@ -160,7 +160,7 @@ case .docRefs(let refs): DocumentRefCard（仅 macOS，iOS 无右栏文档面板
 
 `DocumentRefCard`（2026-12-06 起按 `docs/design/chat-card-split/design.md` 定稿）：**整卡可点**（`Button` 包住内容，`buttonStyle(.plain)`），左右分栏——左栏用右侧栏首页的 `sidebar_document` 插画（80 宽，淡染带在接缝前渐隐，无分隔线），右栏**标题 13 semibold（最多 2 行）+ 摘要 11 muted（最多 2 行）**，间距 4，右缘 chevron。固定 240×96、r16（单张与条内同尺寸，2026-12-09 起）。左栏插画是「这是什么」的唯一视觉锚点，不用 SF Symbol、不铺实际内容。
 
-**多张卡片类产物进横向卡片条**（2026-10-16 起；2026-10-29 起改为**按轮次**归组，见文末「后续变更」）：同一轮的卡片类产物（文档卡 + HTML 产物卡）由 `MessageListView.displayRows` 并成一行（槽落在这轮末尾），交给 `ArtifactCardStrip` 排布——收起态按宽度自适应露完整卡（**至少露一张**）+ 尾部窄「＋N」格，点它展开成横向可滑的一排（**没有「收起」控件**，展开后一段时间自动收起）；**单张仍走上面的卡渲染，只是不进条子（尺寸相同）**。`LocalArtifact.isCardArtifact` 区分卡片类（`.docRefs`）与非卡片类（`.chart` 全宽图表，不进条子）。
+**多张卡片类产物进横向卡片条**（2026-10-16 起；2026-10-29 起改为**按轮次**归组，见文末「后续变更」）：同一轮的卡片类产物（文档卡 + HTML 产物卡）由 `MessageListView.displayRows` 并成一行（槽落在这轮末尾），交给 `ArtifactCardStrip` 排布——收起态按宽度自适应露完整卡（**至少露一张**），**最后一张背后垫两层卡背（叠卡）**，点右缘展开成横向可滑的一排（**没有「收起」控件**，展开后一段时间自动收起）；张数只在 tooltip / 无障碍文案里，**不画「＋N」**。**单张仍走上面的卡渲染，只是不进条子（尺寸相同）**。`LocalArtifact.isCardArtifact` 区分卡片类（`.docRefs`）与非卡片类（`.chart` 全宽图表，不进条子）。
 
 > 标签展示曾用 `ViewThatFits(in: .horizontal)` 宽度自适应收起（`+N`），现标签整体不展示，相关代码已移除；若日后要恢复，参照 `card-mockup.html` 历史或 git 记录。
 
@@ -260,7 +260,7 @@ loadConversation   → messages 全量替换
   - **展开态按组记**：`MessageListView.expandedCardStrips: Set<messageID>`（键＝该组第一条消息 id），切会话时清空。
   - 影响文件：`Views/ArtifactCardStrip.swift`(新) · `Views/DocumentRefCard.swift`(新，从 `MessageListView` 抽出并加 `width`/`height`) · `Views/MessageListView.swift`（`DisplayRow` 分组 + `messageRowWithGestures`/`cardStripRow`/`artifactCard` + `expandedCardStrips`） · `Views/ThumbRowLayout.swift`（+ 尾格可不同宽的 `collapsed` 重载） · `LocalArtifacts/LocalArtifact.swift`（+`isCardArtifact`） · `LocalArtifacts/LocalArtifactGrouping.swift`(新) · `scripts/snapshot-cardstrip.swift` + `snapshot-cardstrip.sh`(新，离屏渲染自检靶)。
   - **iOS 不分组**：卡片类产物目前只有文档卡片，而它只在 macOS 出（iOS 无右栏文档面板，`DocumentSelectionCoordinator.openDocument` 见 `rightSidebar == nil` 直接 no-op）。iOS 上 `displayRows` 走「逐条」那条路，维持改造前行为——否则会出现「1 张不显示、≥2 张却显示一摞点不动的卡片」（两处平台判断不一致，review 抓到）。
-  - **一个产物 = 一张卡**（前提，写进了 `LocalArtifact.docRefs` 的文档注释与 `artifactCard`）：`upsertRoundDocumentRef` 每篇文档各落一条 `[merged]`，`docRefs` 恒为单元素，所以条子的「＋N」按 `items.count` 算就是卡片数。将来真要一条装多张，得先把条子改成按卡片数展平。
+  - **一个产物 = 一张卡**（前提，写进了 `LocalArtifact.docRefs` 的文档注释与 `artifactCard`）：`upsertRoundDocumentRef` 每篇文档各落一条 `[merged]`，`docRefs` 恒为单元素，所以条子的收起张数按 `items.count` 算就是卡片数。将来真要一条装多张，得先把条子改成按卡片数展平。
   - **卡片定高 92 的依据**：正文（标题 1 行 + 摘要 ≤3 行 + 间距 + 内边距）定宽 240 实测 **84pt**，字号是 `.system(size:)` 固定值不随 Dynamic Type 变，所以留 8pt 余量够用（review 提到「只剩 ~3pt」是按行高估算的，实测不成立）。改正文结构要同步 `ArtifactCardMetrics.height`。
   - **尾格宽度的算法只有一处**：`ThumbRowLayout.collapsed` 把实际尾格宽度作为返回值给出（`trailing`），视图与测试都用它——不让两边各复刻一遍那个钳制（review 指出那样「改了实现忘了改测试，两边一起错也能绿」）。
   - **自检靶必须能失败**：`snapshot-cardstrip` 的 mode 写错直接 exit 2，任一镜头渲不出来就 exit 1（渲不出图也返回 0 的话，自检就是假绿）。
@@ -285,3 +285,8 @@ loadConversation   → messages 全量替换
 - **2026-12-06 · 文档卡统一成左右分栏**：`DocumentRefCard` 不再用纯文字卡，改为与灵阅/图片卡共用 `ChatRefCard` 分栏外壳——左栏用右侧栏首页的 `sidebar_document` 插画（单张 116 / 条内 80），淡染带在接缝前渐隐、无分隔线；右栏标题 14/13 semibold（最多 2 行）+ 摘要 11.5/11（单张 3 行、条内 2 行）+ 右缘 chevron。单张 360×180 / r22，条内 240×120 / r16。方案与 mockup 见 `docs/design/chat-card-split/`。影响 `Shared/Views/ChatRefCard.swift`（新增）、`DocumentRefCard.swift`、`ArtifactCardStrip.swift`、`scripts/snapshot-cardstrip.{swift,sh}`、本文件。
 - **2026-12-09 · 聊天卡片统一 240×96**：单张不再用 360×180，与同轮多张时的条内卡同尺寸（左栏 80、r16、13/11 字号、正文最多 2 行）。`ChatRefCard` 只保留一档，`DocumentRefCard` 删掉 `width`/`height` 参数；单张仍不进条子，但走同一张卡渲染。UI 约束 `test_journey_06_card_size_uniform` 按 AX bounds 断言单张与多张卡宽高一致。影响 `Shared/Views/{ArtifactCardStrip,ChatRefCard,DocumentRefCard,MessageListView}.swift`、`scripts/uitest/{native.py,tests/test_journeys.py,baseline/*}`、本文件。
 - **2026-12-06 · 设置页「清除本地缓存」不再清卡片历史**：原实现会调 `LocalToolResultStore.clearAll()` 把图表卡/文档卡的落盘记录一起删掉——那是会话历史不是缓存，已移除；改为清 `ArtifactHTMLCache`（灵阅正文）+ `ToolOutputStore`（工具临时文件）。影响 `xHelperMac/App.swift`、`Services/ArtifactHTMLCache.swift`、`Tools/ToolOutputStore.swift`。
+- **2026-12-09 · 卡片条收起态改成「叠卡」，去掉「＋N」**：用户否掉虚线数字格（「很没有质感」「数字不要显示」），并要求叠卡不能比单卡高。
+  - **定稿**：收起态最后一张可见卡背后垫两层同尺寸卡背——各向右错 4.5 / 9pt、上下内缩 2 / 4pt，层间投向下偏的微阴影（卡背上下内缩留出余量，不在卡顶上方糊暗边），描边上亮下暗；前卡**不投外阴影**（会把整叠顶边糊高，实测过），右缘只描一道 14% 接缝。展开热区＝右缘卡背条 + 8pt 卡面（整卡高），卡面原交互不变（图片卡右下角的下载/停止仍可点）；张数只留在 tooltip / AX 文案。
+  - **排布**：`ThumbRowLayout.collapsedWithDeck` 把叠卡算作最后一张卡（不另占尾格），**至少露一张、不溢出**，可用宽不足时把 peek 钳到 0；视图与测试都用返回值里的实际 peek。
+  - **与 2026-10-16 那版「＋N 格里叠卡背」的区别**：那版 peek 只有 8pt 且藏在窄格里，露出的边看不出内容；本次是整张真卡 + 更宽的卡背（9pt）+ 阴影，形态才成立。历史「走过弯路」结论只适用于窄格版本。
+  - 影响：`Views/ArtifactCardStrip.swift`、`Views/ThumbRowLayout.swift`、`Tests/ThumbRowLayoutTests/CardStripLayoutTests.swift`、`scripts/uitest/tests/test_journeys.py`、`scripts/uitest/baseline/coverage.md`。

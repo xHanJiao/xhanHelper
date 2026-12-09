@@ -410,10 +410,10 @@ def _wait_card_rects(native: NativeDriver, identifier: str, needles: list[str],
 
 @pytest.mark.regress
 def test_journey_06_card_size_uniform(native, auth):
-    """卡片尺寸不随一轮出卡数量变化：单张与同一轮多张必须同一大小。"""
+    """卡片尺寸不随一轮出卡数量变化，且收起态叠卡能展开。"""
     stamp = time.strftime("%H%M%S")
     single = f"UI单卡{stamp}"
-    multi = [f"UI多卡{stamp}A", f"UI多卡{stamp}B"]
+    multi = [f"UI多卡{stamp}A", f"UI多卡{stamp}B", f"UI多卡{stamp}C"]
     native.resize(1379, 870)
 
     # 第一轮：只出一张账单卡。
@@ -426,16 +426,21 @@ def test_journey_06_card_size_uniform(native, auth):
     _wait_bill(auth, single)
     single_rect = _wait_card_rects(native, "chat.bill-card", [single])[single]
 
-    # 第二轮：同一轮出两张账单卡（进同一个卡片条）。
+    # 第二轮：同一轮出三张账单卡。缩窄到窗口底线，三张放不下 → 收起态只渲染到叠卡那张
+    # （后面的卡不渲染）。点右缘展开后三张才全部出现。
+    native.resize(822, 870)
     _send(
         native,
-        "请在同一轮里连续调用两次 bookkeeping 的 create_bill，不要分轮、不要问我："
-        f"第一笔 item「{multi[0]}」，第二笔 item「{multi[1]}」，两笔 amount 都用 2.02，"
+        "请在同一轮里连续调用三次 bookkeeping 的 create_bill，不要分轮、不要问我："
+        f"三笔 item 依次写「{multi[0]}」「{multi[1]}」「{multi[2]}」，amount 都用 2.02，"
         "category1「餐饮」，category2「堂食」，consume_type「一次性」，owner「测试」，date 用今天。"
-        "两笔都记完只回复 DONE。",
+        "三笔都记完只回复 DONE。",
     )
-    _wait_bill(auth, multi[0])
-    _wait_bill(auth, multi[1])
+    for item in multi:
+        _wait_bill(auth, item)
+    _wait_card_rects(native, "chat.bill-card", [multi[0]])
+    native.wait_native("chat.card-strip.deck", timeout=TURN_TIMEOUT)
+    native.click_native("chat.card-strip.deck")
     multi_rects = _wait_card_rects(native, "chat.bill-card", multi)
 
     rects = [(single, single_rect), *multi_rects.items()]

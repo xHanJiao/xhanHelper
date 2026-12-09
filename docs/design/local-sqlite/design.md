@@ -464,7 +464,7 @@ flowchart LR
 3. **dev 数据**：空库起步 + 自动建 `me`；**不做导出/导入 zip**（UI-8a/8b 砍掉）、不从线上 / prod 拷数据，磁盘增量≈0。
 4. **密钥与 token 都分家**：LLM / Embedding 密钥、`model` / `base_url` 覆盖项均按环境分家（钥匙串 account `llm_api_key_dev` / `_prod`、`embedding_api_key_dev` / `_prod`；UserDefaults key 加 `_dev` / `_prod` 后缀）——在 dev 里换供应商 / key / 模型不动到 prod；本地 token 同样分家（`local_token_dev` / `local_token_prod`）。旧版共享项保留为一次性迁移源。
 5. **env 校验（用户提议）**：本地 token 形如 `<env>:<random>`，后端校验前缀不匹配即 403 → 堵住「dev 经逃生口写 prod」这条唯一泄漏路径。
-6. **dev 视觉标识**（沿用 UI-7，落地形态见第八节）：Debug 构建 **Dock 图标右下角 `dev` 角标** + **顶栏胶囊簇左侧 `DEV` 徽标** + 显示名 `xhanHelper dev`。
+6. **dev 视觉标识**（沿用 UI-7，落地形态见第八节）：Debug 构建 **Dock 图标右下角 `dev` 角标** + **顶栏胶囊簇左侧 `DEV` 徽标**（默认关闭，设置 → 调试可打开）+ 显示名 `xhanHelper dev`。
 
 **机制三层**
 

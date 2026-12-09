@@ -3,8 +3,10 @@ import XCTest
 
 final class OnboardingCoachTests: XCTestCase {
     func testAdvanceStopsAtLastPage() {
+        XCTAssertEqual(OnboardingCoach.pageCount, 7)
         XCTAssertEqual(OnboardingCoach.advance(from: 1), .page(2))
-        XCTAssertEqual(OnboardingCoach.advance(from: 2), .finish)
+        XCTAssertEqual(OnboardingCoach.advance(from: 6), .page(7))
+        XCTAssertEqual(OnboardingCoach.advance(from: 7), .finish)
         // 越界页按最近的有效页处理，不跳过最后一页
         XCTAssertEqual(OnboardingCoach.advance(from: 9), .finish)
     }
@@ -12,7 +14,33 @@ final class OnboardingCoachTests: XCTestCase {
     func testBackStopsAtFirstPage() {
         XCTAssertNil(OnboardingCoach.back(from: 1))
         XCTAssertEqual(OnboardingCoach.back(from: 2), 1)
-        XCTAssertEqual(OnboardingCoach.back(from: 0), nil)
+        XCTAssertEqual(OnboardingCoach.back(from: 7), 6)
+        XCTAssertNil(OnboardingCoach.back(from: 0))
+    }
+
+    func testSevenStepsHaveUniqueScreenshotsAndTitles() {
+        XCTAssertEqual(OnboardingCoach.steps.count, 7)
+        XCTAssertEqual(OnboardingCoach.steps.map(\.index), Array(1...7))
+        XCTAssertEqual(Set(OnboardingCoach.steps.map(\.imageName)).count, 7)
+        XCTAssertEqual(OnboardingCoach.steps.first?.kicker, "01 · 首页 / 标签栏")
+        XCTAssertEqual(OnboardingCoach.steps.last?.kicker, "07 · 书架")
+        XCTAssertEqual(
+            OnboardingCoach.steps.map(\.kicker),
+            [
+                "01 · 首页 / 标签栏", "02 · 浏览器", "03 · 文档", "04 · 灵阅",
+                "05 · 记账", "06 · 图片", "07 · 书架",
+            ]
+        )
+        for step in OnboardingCoach.steps {
+            XCTAssertFalse(step.imageName.isEmpty, step.kicker)
+        }
+    }
+
+    func testStepLookupClampsOutOfRange() {
+        XCTAssertEqual(OnboardingCoach.step(at: 1).index, 1)
+        XCTAssertEqual(OnboardingCoach.step(at: 7).index, 7)
+        XCTAssertEqual(OnboardingCoach.step(at: 0).index, 1)
+        XCTAssertEqual(OnboardingCoach.step(at: 99).index, 7)
     }
 
     func testAutoShowOnlyOnFirstRunOutsideUITests() {
@@ -32,19 +60,7 @@ final class OnboardingCoachTests: XCTestCase {
         XCTAssertEqual(OnboardingCoach.clampPage(-1), 1)
         XCTAssertEqual(OnboardingCoach.clampPage(0), 1)
         XCTAssertEqual(OnboardingCoach.clampPage(1), 1)
-        XCTAssertEqual(OnboardingCoach.clampPage(2), 2)
-        XCTAssertEqual(OnboardingCoach.clampPage(3), 2)
+        XCTAssertEqual(OnboardingCoach.clampPage(7), 7)
+        XCTAssertEqual(OnboardingCoach.clampPage(8), 7)
     }
-
-    func testCardWidthFollowsMiddleColumnWithBounds() {
-        XCTAssertEqual(OnboardingCoach.cardWidth(middleWidth: 380), 340)
-        XCTAssertEqual(OnboardingCoach.cardWidth(middleWidth: 600), 392)
-        XCTAssertEqual(OnboardingCoach.cardWidth(middleWidth: 300), 260)
-        XCTAssertEqual(OnboardingCoach.cardWidth(middleWidth: 299), 260)
-        XCTAssertEqual(OnboardingCoach.cardWidth(middleWidth: 301), 261)
-        XCTAssertEqual(OnboardingCoach.cardWidth(middleWidth: 652), 392)
-        XCTAssertEqual(OnboardingCoach.cardWidth(middleWidth: 653), 392)
-        XCTAssertEqual(OnboardingCoach.cardWidth(middleWidth: 200), 260)
-    }
-
 }

@@ -92,12 +92,14 @@ struct MessageListView: View {
                     errorMessage: errorMessage,
                     onRetry: onRetry
                 ) {
-                    if !coachVisible {
-                        Text("暂无消息")
-                            .font(.callout)
-                            .foregroundColor(.secondary)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
+                    // 引导期间只藏字、不塌高度：空态塌成 0 会把输入栏拽到窗口顶，
+                    // 中栏和引导卡的定位探针也跟着缩（真机回归）。
+                    Text("暂无消息")
+                        .font(.callout)
+                        .foregroundColor(.secondary)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .opacity(coachVisible ? 0 : 1)
+                        .accessibilityHidden(coachVisible)
                 }
             }
         }

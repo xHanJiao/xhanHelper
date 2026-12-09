@@ -133,6 +133,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                   !event.isARepeat
             else { return event }
 
+            // Cmd+Shift+/（⇧⌘/）：打开帮助。SwiftUI 的 keyboardShortcut 在 Help 菜单组上
+            // 不写菜单键等价（真机 AXMenuItemCmdChar 为空），这里按 keyCode 兜底（44 = "/"）。
+            if event.keyCode == 44,
+               event.modifierFlags.contains(.shift),
+               NSApp.modalWindow == nil {
+                NotificationCenter.default.post(name: .xhanShowHelp, object: nil)
+                return nil
+            }
+
             // Cmd+Shift+B：切换右侧栏（焦点无关，无模态时生效，对齐 VS Code）
             if event.keyCode == 11,
                event.modifierFlags.contains(.shift),
@@ -802,7 +811,7 @@ struct xhanHelperMacApp: App {
                 Button("xhanHelper 帮助") {
                     NotificationCenter.default.post(name: .xhanShowHelp, object: nil)
                 }
-                .keyboardShortcut("?", modifiers: .command)
+                .keyboardShortcut("/", modifiers: [.command, .shift])
             }
         }
 
@@ -1015,6 +1024,8 @@ struct MacSettingsView: View {
     @ObservedObject var deviceManager: DeviceManager
     @EnvironmentObject var colorSchemeManager: ColorSchemeManager
     @AppStorage(LocalPaths.scoped("xhan_l3_alert_sound")) private var l3AlertSound = true
+    /// Debug 顶栏 DEV 徽标；默认关，需要辨认沙盒时再打开。
+    @AppStorage(LocalPaths.scoped("xhan_show_dev_badge")) private var showDevBadge = false
     // 提醒是否写成日历事件（默认开；Debug 构建默认关，见 ReminderCalendarMirror.defaultEnabled）
     @AppStorage(ReminderCalendarMirror.enabledKey) private var reminderSyncToCalendar = ReminderCalendarMirror.defaultEnabled
     @State private var calendarStatus = ""
@@ -1461,6 +1472,16 @@ struct MacSettingsView: View {
             } message: {
                 Text("将清除已下载的灵阅页面与工具临时文件，下次打开会重新下载。聊天记录、图表卡和文档不受影响。")
             }
+
+            #if DEBUG
+            Section {
+                Toggle("显示 DEV 角标", isOn: $showDevBadge)
+            } header: {
+                Text("调试")
+            } footer: {
+                Text("打开后顶栏显示红色 DEV 徽标；默认关闭，截图和日常使用都不挡眼。")
+            }
+            #endif
         }
         .formStyle(.grouped)
         .task { await loadVoiceConfig() }

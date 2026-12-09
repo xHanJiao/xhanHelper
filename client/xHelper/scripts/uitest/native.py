@@ -87,11 +87,10 @@ class NativeDriver:
         return self._peek_window
 
     def find_native(self, native_id: str, surface: str | None = None) -> dict:
-        args = ["find", "--app", APP_NAME, "--native-id", native_id]
+        args = ["find", "--app", APP_NAME, "--native-id", native_id,
+                "--window-id", self.main_window_id()]
         if surface:
             args += ["--surface", surface]
-        else:
-            args += ["--window-id", self.main_window_id()]
         payload = self.agent(*args)
         matches = (payload.get("data") or {}).get("matches") or []
         if not payload.get("ok") or not matches:
@@ -100,11 +99,10 @@ class NativeDriver:
 
     def find_button(self, native_id: str, surface: str | None = None) -> dict:
         """按 identifier 找按钮；顶栏有同 id 的隐藏宽度探针（Image），必须按 role 过滤。"""
-        args = ["find", "--app", APP_NAME, "--native-id", native_id, "--role", "button"]
+        args = ["find", "--app", APP_NAME, "--native-id", native_id, "--role", "button",
+                "--window-id", self.main_window_id()]
         if surface:
             args += ["--surface", surface]
-        else:
-            args += ["--window-id", self.main_window_id()]
         payload = self.agent(*args)
         matches = (payload.get("data") or {}).get("matches") or []
         if not payload.get("ok") or not matches:

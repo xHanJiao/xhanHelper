@@ -55,10 +55,10 @@ struct ContentView: View {
     /// 是否已经看过（跳过着也算），跨启动保存。
     @AppStorage(LocalPaths.scoped("xhan_onboarding_coach_seen")) private var coachSeen = false
     @State private var showHelp = false
+    /// 帮助 sheet 尺寸：打开时按主窗口算一次，尽量铺满（约窗口的 94% × 94%）。
+    @State private var helpSheetSize = CGSize(width: 1180, height: 780)
     /// 帮助里点「重看新手引导」：等 sheet 真正关掉再开浮层，避免两层转场打架。
     @State private var pendingCoachReplay = false
-    /// 引导开始前的右栏状态；关闭/跳过时还回去，别把用户手动收起的右栏永久留下。
-    @State private var coachRestoreSidebar: (open: Bool, pip: Bool)?
 
     private var api: APIClient {
         APIClient(baseURL: deviceManager.baseURL, token: deviceManager.token ?? "")
@@ -84,6 +84,18 @@ struct ContentView: View {
 
     private static func contentWidth(of window: NSWindow) -> Double {
         Double(window.contentView?.frame.width ?? window.frame.width)
+    }
+
+    /// 帮助 sheet 跟随主窗口大小，尽量铺满（宽高各留 24pt 边距）。
+    private static func helpSheetSize() -> CGSize {
+        guard let window = NSApp.mainWindow ?? NSApp.keyWindow else {
+            return CGSize(width: 1180, height: 780)
+        }
+        let content = window.contentView?.frame.size ?? window.frame.size
+        return CGSize(
+            width: min(content.width - 24, max(1180, content.width * 0.94)),
+            height: min(content.height - 24, max(760, content.height * 0.94))
+        )
     }
 
     /// 喂给顶栏降级的「可用宽」。用真实窗口内容宽而不是布局 `windowWidth`（geo）——
@@ -387,45 +399,14 @@ struct ContentView: View {
 
     private func startCoach(force: Bool = false) {
         guard force || !coachSeen else { return }
-        if coachRestoreSidebar == nil {
-            coachRestoreSidebar = (rightSidebar.isOpen, rightSidebar.isPipChat)
-        }
-        // 第二页要照亮整块右侧栏；重看时用户可能早把它收起来了，PiP 也会让中栏消失。
-        rightSidebar.isPipChat = false
-        rightSidebar.isOpen = true
-        // 等右栏展开、布局探针写完再取 frame（探针不发布变化，不能靠 onChange 等）。
-        Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 350_000_000)
-            guard force || !coachSeen else { return }
-            // 延迟期间用户可能已经跳过/开始使用；恢复状态已被清掉，别再把它打开。
-            guard coachRestoreSidebar != nil else { return }
-            withAnimation(.easeOut(duration: 0.18)) { coachPage = 1 }
-        }
+        withAnimation(.easeOut(duration: 0.18)) { coachPage = 1 }
     }
 
     private func finishCoach() {
+        guard coachPage != nil else { return }
         coachSeen = true
-        if let restore = coachRestoreSidebar {
-            rightSidebar.isPipChat = restore.pip
-            rightSidebar.isOpen = restore.open
-            coachRestoreSidebar = nil
-        }
         withAnimation(.easeOut(duration: 0.18)) { coachPage = nil }
-    }
-
-    private func advanceCoach() {
-        guard let page = coachPage else { return }
-        switch OnboardingCoach.advance(from: page) {
-        case .page(let next):
-            withAnimation(.easeOut(duration: 0.18)) { coachPage = next }
-        case .finish:
-            finishCoach()
-        }
-    }
-
-    private func backCoach() {
-        guard let page = coachPage, let previous = OnboardingCoach.back(from: page) else { return }
-        withAnimation(.easeOut(duration: 0.18)) { coachPage = previous }
+        ToastCenter.shared.show("新手引导已关闭，日后可随时在「帮助 → 快速上手」中重新查看。")
     }
 
     /// 注册 App 级快捷键桥（macOS：Cmd+B / Tab·Esc L3 确认）。
@@ -842,12 +823,17 @@ struct ContentView: View {
             }
 
             #if os(macOS)
-            if let page = coachPage {
-                OnboardingCoachHost(
-                    page: page,
-                    onSkip: finishCoach,
-                    onBack: backCoach,
-                    onAdvance: advanceCoach
+            if coachPage != nil {
+                OnboardingTourOverlay(
+                    page: Binding(
+                        get: { coachPage ?? 1 },
+                        set: { newValue in
+                            // 退出淡出期间计时可能还在走；别把已关闭的浮层重新拉起来。
+                            guard coachPage != nil else { return }
+                            coachPage = OnboardingCoach.clampPage(newValue)
+                        }
+                    ),
+                    onDismiss: finishCoach
                 )
                 .zIndex(10)
             }
@@ -862,12 +848,13 @@ struct ContentView: View {
                 startCoach(force: true)
             }
         }) {
-            HelpView {
+            HelpView(sheetSize: helpSheetSize) {
                 pendingCoachReplay = true
                 showHelp = false
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .xhanShowHelp)) { _ in
+            helpSheetSize = Self.helpSheetSize()
             showHelp = true
         }
         #endif
@@ -895,6 +882,8 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        // 空态/错误态的子视图可能不撑高；中栏必须铺满，否则输入栏与引导卡会缩在窗口顶。
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .padding(.horizontal, 12)
         // 中栏卡片：上边停在窗口内 `cardGap` 处（与左/右/下对称），向上溢出 `cardTopRise`
         // 把红绿灯 + 会话下拉包进卡片 —— 四条边都看得见（完整卡片，不是压在窗顶）。

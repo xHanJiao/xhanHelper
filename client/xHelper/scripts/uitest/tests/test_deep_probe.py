@@ -52,6 +52,7 @@ def _wait_sheet_text(native: NativeDriver, text: str, timeout: float = 10) -> No
     while time.time() < deadline:
         payload = native.agent(
             "find", "--app", "xhanHelper", "--surface", "sheet",
+            "--window-id", native.main_window_id(),
             "--role", "statictext", "--text", text, "--limit", "0",
         )
         matches = (payload.get("data") or {}).get("matches") or []
@@ -61,36 +62,103 @@ def _wait_sheet_text(native: NativeDriver, text: str, timeout: float = 10) -> No
     raise AssertionError(f"帮助 sheet 里等不到文本 {text!r}")
 
 
-def _wait_coach_layout(bridge) -> dict:
+def _window_has_text(native: NativeDriver, text: str) -> bool:
+    payload = native.agent(
+        "find", "--app", "xhanHelper",
+        "--window-id", native.main_window_id(),
+        "--role", "statictext", "--text", text, "--limit", "0",
+    )
+    matches = (payload.get("data") or {}).get("matches") or []
+    return any(text in (m.get("name"), m.get("value")) for m in matches)
+
+
+def _sheet_has_text(native: NativeDriver, text: str) -> bool:
+    payload = native.agent(
+        "find", "--app", "xhanHelper", "--surface", "sheet",
+        "--window-id", native.main_window_id(),
+        "--role", "statictext", "--text", text, "--limit", "0",
+    )
+    matches = (payload.get("data") or {}).get("matches") or []
+    return any(text in (m.get("name"), m.get("value")) for m in matches)
+
+
+COACH_SEEN_KEY = "xhan_onboarding_coach_seen_dev"
+
+
+def _coach_seen(native: NativeDriver) -> bool:
+    proc = subprocess.run(
+        ["defaults", "read", native.bundle_id, COACH_SEEN_KEY],
+        capture_output=True,
+        text=True,
+    )
+    return proc.returncode == 0 and proc.stdout.strip() in ("1", "true", "YES")
+
+
+def _reset_coach_seen(native: NativeDriver) -> None:
+    subprocess.run(
+        ["defaults", "write", native.bundle_id, COACH_SEEN_KEY, "-bool", "NO"],
+        check=True,
+    )
+    wait_for(
+        lambda: not _coach_seen(native),
+        timeout=5,
+        message="coachSeen 没重置成 false",
+    )
+
+
+def _wait_coach_state(bridge) -> dict:
     def check():
-        layout = bridge.state().get("layout") or {}
+        state = bridge.state()
+        layout = state.get("layout") or {}
+        window = state.get("window") or {}
         keys = (
-            "coach_card", "middle_card", "composer.input", "right_sidebar",
+            "coach_card", "middle_card", "composer.input",
             "topbar_conversation", "topbar_trailing_buttons",
         )
-        return layout if all(key in layout for key in keys) else None
+        if all(key in layout for key in keys) and window.get("content_height"):
+            return state
+        return None
 
     return wait_for(check, timeout=10, message="引导布局探针没有上报")
 
 
-def _assert_coach_geometry(layout: dict) -> None:
+def _click_outside_coach(native: NativeDriver) -> None:
+    """点引导卡片外的压暗区（窗口左上角）退出浮层。"""
+    native.activate()  # 物理点击要求测试窗在前台且是 key window
+    win = next(w for w in native.windows() if w.get("id") == native.main_window_id())
+    bounds = win["bounds"]
+    x = bounds["x"] + 40
+    y = bounds["y"] + 120
+    payload = native.agent("mouse-click", "--xy", f"{x},{y}", "--headed")
+    if not payload.get("ok"):
+        raise NativeError(f"点击卡片外部失败：{payload.get('error')}")
+
+
+def _assert_tour_geometry(state: dict) -> None:
+    layout = state["layout"]
+    window = state["window"]
     card = layout["coach_card"]
     middle = layout["middle_card"]
     composer = layout["composer.input"]
-    sidebar = layout["right_sidebar"]
     conversation = layout["topbar_conversation"]
     topbar = layout["topbar_trailing_buttons"]
+    content_w = float(window["content_width"])
+    content_h = float(window["content_height"])
     assert card["width"] > 0 and card["height"] > 0, card
     assert conversation["width"] > 0 and conversation["height"] > 0, conversation
     assert topbar["width"] > 0 and topbar["height"] > 0, topbar
     assert conversation["y"] < middle["y"], (conversation, middle)
     assert topbar["y"] < middle["y"], (topbar, middle)
-    assert sidebar["x"] >= middle["x"] + middle["width"] - 1, (sidebar, middle)
-    assert card["x"] >= middle["x"] - 1, (card, middle)
-    assert card["x"] + card["width"] <= middle["x"] + middle["width"] + 1, (card, middle)
-    assert card["y"] >= middle["y"] - 1, (card, middle)
-    assert card["y"] + card["height"] <= composer["y"] + 1, (card, composer)
-    assert card["x"] + card["width"] <= sidebar["x"] + 1, (card, sidebar)
+    # 中栏与输入栏必须铺满窗口：空态塌成一条会把两者都拽到窗口顶（本轮真机回归）。
+    # 窗口底部留 `Layout.cardBottomGap`（6pt），所以允许 12pt 余量。
+    assert middle["y"] + middle["height"] >= content_h - 12, (middle, content_h)
+    assert middle["height"] >= content_h - 70, (middle, content_h)
+    assert composer["y"] + composer["height"] >= content_h - 12, (composer, content_h)
+    assert composer["y"] + composer["height"] <= content_h + 1, (composer, content_h)
+    # 浮层卡片：横向不溢出；高度不能是塌掉的一条；竖直方向允许在短窗里被裁（内部滚动）。
+    assert card["width"] <= content_w - 32, (card, content_w)
+    assert card["x"] >= -1 and card["x"] + card["width"] <= content_w + 1, (card, content_w)
+    assert card["height"] >= 240, (card, content_h)
 
 
 def _navigate(native: NativeDriver, url: str) -> None:
@@ -290,53 +358,118 @@ def test_deep_04_browser_history_and_reload(native, bridge, web):
 
 @pytest.mark.intrusive
 def test_deep_05_help_and_replay(native, bridge):
-    """⌘? 打开帮助 → 三个分区可切换 → 重看新手引导 → 两页前进/后退 → 关闭后不再出现。"""
+    """⇧⌘/ 帮助：7 步轮播（箭头/方向键/跳步）→ 更多 7 项 → 重看浮层（自动前进/点外部退出/seen/提示）。"""
     native.resize(1379, 870)
+    _reset_coach_seen(native)
     with native.focus():
         subprocess.run(["open", "-b", native.bundle_id], check=False)
-        assert native.wait_front(native.bundle_id), "无法把测试实例拉到前台（⌘? 需要键盘焦点）"
+        assert native.wait_front(native.bundle_id), "无法把测试实例拉到前台（⇧⌘/ 需要键盘焦点）"
+        native._peek_press("cmd+n")
+        native.wait_text("暂无消息", timeout=10)
         native._peek_press("cmd+shift+/")
 
     native.wait_native("help.tab.start", timeout=15, surface="sheet")
-    _wait_sheet_text(native, "内容在对话里产生")
-    native.click_button_retry("help.tab.map", surface="sheet")
-    _wait_sheet_text(native, "界面地图")
-    _wait_sheet_text(native, "没有版本 / 回滚")
+    native.wait_native("help.tour", surface="sheet")
+    _wait_sheet_text(native, "01 · 首页 / 标签栏")
+    native.wait_native("tour.progress.7", surface="sheet")
+    assert not _sheet_has_text(native, "xhanHelper 使用指南"), "帮助标题旁不应再有使用指南副标题"
+    assert not _sheet_has_text(native, "⇧⌘/"), "帮助标题旁不应再有快捷键角标"
+    assert not _sheet_has_text(
+        native, "说「午饭 35，记餐饮」，账单自动记好；右栏能看到明细。"
+    ), "步骤说明应已删除"
+
+    native.click_button_retry("tour.next", surface="sheet")
+    _wait_sheet_text(native, "02 · 浏览器")
+    native.click_button_retry("tour.prev", surface="sheet")
+    _wait_sheet_text(native, "01 · 首页 / 标签栏")
+
+    # 左右方向键同样切图
+    native._peek_press("right")
+    _wait_sheet_text(native, "02 · 浏览器")
+    native._peek_press("left")
+    _wait_sheet_text(native, "01 · 首页 / 标签栏")
+
+    native.click_button_retry("tour.progress.5", surface="sheet")
+    _wait_sheet_text(native, "05 · 记账")
+
+    native.click_button_retry("tour.progress.7", surface="sheet")
+    _wait_sheet_text(native, "07 · 书架")
+    assert not _sheet_has_text(native, "最后一步"), "最后一步提示应已删除"
+    assert not _sheet_has_text(native, "秒后下一步"), "倒计时提示应已删除"
+
+    native.click_button_retry("help.tab.more", surface="sheet")
+    for text in (
+        "内容", "查看", "工具",
+        "记忆", "事件", "智能体", "备忘", "已归档会话", "我的画像",
+        "把相关记忆归到一起的事件线；agent 通过它了解一件事的来龙去脉。",
+        "agent 在聊天过程中形成的用户画像；可以在这里查看和修正。",
+        "打开快捷键表；同帮助里的快捷键。",
+    ):
+        _wait_sheet_text(native, text, timeout=5)
+    assert not _sheet_has_text(native, "监控看板"), "帮助的更多页不应出现监控看板"
+    assert not _sheet_has_text(native, "诊断日志"), "帮助的更多页不应出现诊断日志"
+
     native.click_button_retry("help.tab.keys", surface="sheet")
     _wait_sheet_text(native, "通用")
     native.click_button_retry("help.tab.start", surface="sheet")
-    _wait_sheet_text(native, "内容在对话里产生")
-    native.wait_native("help.replay", surface="sheet")
-    native.click_button_retry("help.replay", surface="sheet")
+    native.click_button_retry("tour.progress.1", surface="sheet")
+    _wait_sheet_text(native, "01 · 首页 / 标签栏")
 
-    native.wait_native("onboarding.next", timeout=15)
-    native.wait_text("界面概览")
+    # 重看浮层：点卡片外任意区域退出 → seen 落盘 + 提示；空态恢复
+    _reset_coach_seen(native)
+    native.click_button_retry("help.replay", surface="sheet")
+    native.wait_native("onboarding.coach", timeout=15)
+    native.wait_text("01 · 首页 / 标签栏")
+    assert not _window_has_text(native, "暂无消息"), "引导期间不应显示空态"
+    # 自动前进：20 秒后应进入第 2 步
+    native.wait_text("02 · 浏览器", timeout=25)
+    native.click_button_retry("tour.prev")
+    native.wait_text("01 · 首页 / 标签栏")
+
     time.sleep(0.4)
-    _assert_coach_geometry(_wait_coach_layout(bridge))
+    _assert_tour_geometry(_wait_coach_state(bridge))
     native.resize(1180, 800)
     time.sleep(0.6)
-    _assert_coach_geometry(_wait_coach_layout(bridge))
+    _assert_tour_geometry(_wait_coach_state(bridge))
     native.resize(900, 400)
     time.sleep(0.6)
-    _assert_coach_geometry(_wait_coach_layout(bridge))
+    _assert_tour_geometry(_wait_coach_state(bridge))
     native.resize(1379, 870)
     time.sleep(0.6)
-    native.click_button_retry("onboarding.next")
-    native.wait_text("右侧栏")
-    time.sleep(0.4)
-    _assert_coach_geometry(_wait_coach_layout(bridge))
-    native.wait_native("onboarding.finish")
-    native.click_button_retry("onboarding.back")
-    native.wait_text("界面概览")
-    native.wait_native("onboarding.next")
-    native.click_button_retry("onboarding.next")
-    native.wait_text("右侧栏")
-    native.wait_native("onboarding.finish")
-    native.click_button_retry("onboarding.finish")
+
+    native.click_button_retry("tour.progress.1")
+    native.wait_text("01 · 首页 / 标签栏")
+    native.click_button_retry("tour.next")
+    native.wait_text("02 · 浏览器")
+    native.click_button_retry("tour.prev")
+    native.wait_text("01 · 首页 / 标签栏")
+    native.click_button_retry("tour.progress.7")
+    native.wait_text("07 · 书架")
+    assert not _native_exists(native, "tour.finish"), "首启浮层不应再有「开始使用」"
+    assert not _native_exists(native, "tour.skip"), "首启浮层不应再有「跳过」"
+    _click_outside_coach(native)
+    native.wait_text("新手引导已关闭，日后可随时在「帮助 → 快速上手」中重新查看。", timeout=5)
 
     wait_for(
-        lambda: not _native_exists(native, "onboarding.next")
-        and not _native_exists(native, "onboarding.finish"),
+        lambda: not _native_exists(native, "onboarding.coach"),
         timeout=10,
-        message="引导没有关闭",
+        message="点击卡片外部没有关闭引导浮层",
     )
+    wait_for(lambda: _coach_seen(native), timeout=5, message="点外部退出没有写 seen")
+    native.wait_text("暂无消息", timeout=10)
+
+    # 再重看一次，点外部退出同样写 seen
+    _reset_coach_seen(native)
+    with native.focus():
+        native._peek_press("cmd+shift+/")
+    native.wait_native("help.tab.start", timeout=15, surface="sheet")
+    native.click_button_retry("help.replay", surface="sheet")
+    native.wait_native("onboarding.coach", timeout=15)
+    native.wait_text("01 · 首页 / 标签栏")
+    _click_outside_coach(native)
+    wait_for(
+        lambda: not _native_exists(native, "onboarding.coach"),
+        timeout=10,
+        message="点击卡片外部没有关闭引导浮层",
+    )
+    wait_for(lambda: _coach_seen(native), timeout=5, message="点外部退出没有写 seen")

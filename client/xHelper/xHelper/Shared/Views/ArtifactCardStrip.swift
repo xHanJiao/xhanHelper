@@ -32,13 +32,15 @@ struct ArtifactCardStrip<Item: Identifiable, Card: View>: View {
     var cardHeight: CGFloat = ArtifactCardMetrics.height
     var cardCornerRadius: CGFloat = ArtifactCardMetrics.cornerRadius
     var spacing: CGFloat = 10
-    /// 叠卡每层向右探出的宽度（收起态最后一张背后垫两层，共 `deckPeek * 2`）。
-    var deckPeek: CGFloat = 9
+    /// 叠卡每层向右探出的宽度（收起态最后一张背后垫两层，共 `deckPeek * 2`）；
+    /// 这段卡背也是展开热区（不压卡面）。
+    var deckPeek: CGFloat = 14
     @Binding var expanded: Bool
     @ViewBuilder let card: (Item) -> Card
 
     @State private var available: CGFloat = 0
     @State private var autoCollapseTask: Task<Void, Never>?
+    @State private var deckHovered = false
     @Environment(\.colorScheme) private var colorScheme
 
     /// 收起态露几张、要不要叠卡、peek 实际多宽——算式在 `ThumbRowLayout.collapsedWithDeck`（已有单测）。
@@ -115,11 +117,11 @@ struct ArtifactCardStrip<Item: Identifiable, Card: View>: View {
         }
     }
 
-    /// 收起态的最后一张：背后垫两层卡背，右缘整卡高都可点展开。
+    /// 收起态的最后一张：背后垫两层卡背，右缘卡背条（整卡高）可点展开。
     ///
-    /// 卡面本身的交互保持原样（图片卡右下角的下载/停止不能被叠卡吞掉），展开入口只是右侧那条
-    /// （卡背露出的 peek + 8pt 卡面）。不再显示「＋N」——堆叠本身就是「还有」的提示；
-    /// 张数留在 tooltip / 无障碍文案里。
+    /// 卡面本身的交互保持原样（图片卡右下角的下载/停止不能被叠卡吞掉），展开入口只覆盖卡背
+    /// 露出的那段、不压卡面——卡面 chevron 是「打开记录」，卡背才是「展开全部」，两个语义
+    /// 不叠在一起。不再显示「＋N」——堆叠本身就是「还有」的提示；张数留在 tooltip / 无障碍文案里。
     private func deck(_ item: Item) -> some View {
         ZStack(alignment: .topLeading) {
             ghostLayer(offset: collapsedRow.peek, yInset: 4)
@@ -157,6 +159,12 @@ struct ArtifactCardStrip<Item: Identifiable, Card: View>: View {
                     .fill(Color("assistantText").opacity(0.04))
             }
             .overlay {
+                if deckHovered {
+                    RoundedRectangle(cornerRadius: cardCornerRadius)
+                        .fill(Color("appAccent").opacity(0.18))
+                }
+            }
+            .overlay {
                 RoundedRectangle(cornerRadius: cardCornerRadius)
                     .strokeBorder(
                         LinearGradient(
@@ -178,16 +186,33 @@ struct ArtifactCardStrip<Item: Identifiable, Card: View>: View {
             .accessibilityHidden(true)
     }
 
-    /// 右缘的展开入口：卡背露出的那条 + 8pt 卡面，整卡高；不显示数字，靠叠卡形态提示。
+    /// 右缘的展开入口：只覆盖卡背露出的那条，整卡高；不显示数字，靠叠卡形态提示。
+    /// hover 时卡背染主题色 + 手型光标，让这条窄热区看得出来。
     private var deckTab: some View {
         Button {
             withAnimation(.easeOut(duration: 0.2)) { expanded = true }
         } label: {
             Color.clear
-                .frame(width: max(collapsedRow.peek + 8, 20), height: cardHeight)
+                .frame(width: max(collapsedRow.peek, 20), height: cardHeight)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onHover { inside in
+            withAnimation(.easeInOut(duration: 0.12)) { deckHovered = inside }
+            #if os(macOS)
+            if inside {
+                NSCursor.pointingHand.push()
+            } else {
+                NSCursor.pop()
+            }
+            #endif
+        }
+        .onDisappear {
+            #if os(macOS)
+            if deckHovered { NSCursor.pop() }
+            #endif
+            deckHovered = false
+        }
         .accessibilityIdentifier("chat.card-strip.deck")
         .accessibilityLabel("展开全部 \(items.count) 张卡片")
         .help("展开全部 \(items.count) 张")

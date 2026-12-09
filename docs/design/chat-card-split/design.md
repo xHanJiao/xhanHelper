@@ -115,3 +115,10 @@
 - 实现：`ChatRefCard` 只保留一档尺寸并自己钉死 240×96；各卡片视图删掉 `width`/`height` 参数与 `compact` 分支；`MessageListView` 单张也走条内卡渲染；快照靶与预览同步。
 - UI 约束：`test_journeys.py::test_journey_06_card_size_uniform`（`--regress`）在真实会话里分别制造「单张一轮」与「同轮两张」，按 AX bounds 断言宽高完全一致。
 - 影响：`Views/{ArtifactCardStrip,ChatRefCard,HTMLArtifactCard,DocumentRefCard,ImageRefCard,ImageRefCardView,BillRefCard,MemoryRefCard,MessageListView}.swift`、`scripts/snapshot-cardstrip.swift`、`scripts/uitest/{native.py,tests/test_journeys.py,baseline/*}`、`docs/design/{html-artifact,local-artifacts,image-generation,chat-card-bills-memory}/design.md`。
+
+### 2026-12-09 · 叠卡展开热区收紧到卡背条
+
+- 用户反馈：截图里红框圈住的 `>` 是**卡面自己的「打开」箭头**（`ChatRefCard.showsChevron`），和展开热区贴在一起，两个语义打架；问过「整卡当热区」「末卡不展示内容只表示折叠」两个替代方案。
+- 定稿（方案 A）：**卡片 = 打开记录，右缘卡背 = 展开**。`deckPeek` 9 → 14（两层合计 28pt），`deckTab` 只覆盖卡背露出段、不再压卡面 8pt；hover 时卡背染 `appAccent` 18% + 手型光标。
+- 不做整卡热区（会吞掉前卡的打开动作，同一张卡在队首/队尾行为不一致）；不做整张空白末卡（240×96 白占一格，少露一张真卡）。
+- 影响：`Views/ArtifactCardStrip.swift`、`docs/design/local-artifacts/design.md`。

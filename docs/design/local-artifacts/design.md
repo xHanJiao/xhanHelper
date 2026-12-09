@@ -290,3 +290,5 @@ loadConversation   → messages 全量替换
   - **排布**：`ThumbRowLayout.collapsedWithDeck` 把叠卡算作最后一张卡（不另占尾格），**至少露一张、不溢出**，可用宽不足时把 peek 钳到 0；视图与测试都用返回值里的实际 peek。
   - **与 2026-10-16 那版「＋N 格里叠卡背」的区别**：那版 peek 只有 8pt 且藏在窄格里，露出的边看不出内容；本次是整张真卡 + 更宽的卡背（9pt）+ 阴影，形态才成立。历史「走过弯路」结论只适用于窄格版本。
   - 影响：`Views/ArtifactCardStrip.swift`、`Views/ThumbRowLayout.swift`、`Tests/ThumbRowLayoutTests/CardStripLayoutTests.swift`、`scripts/uitest/tests/test_journeys.py`、`scripts/uitest/baseline/coverage.md`。
+
+- **2026-12-09 · 叠卡展开热区收紧到卡背条**：用户发现红框里的 `>` 其实是卡面「打开记录」箭头，与展开热区贴在一起容易误读。定稿**卡片=打开、右缘卡背=展开**：`deckPeek` 9 → 14（两层合计 28pt），`deckTab` 只覆盖卡背露出段、不压卡面；hover 时卡背染 `appAccent` 18% + 手型光标。不做整卡热区（吞掉卡片打开动作）、不做整张空白末卡（少露一张真卡）。影响 `Views/ArtifactCardStrip.swift`。

@@ -273,8 +273,7 @@ def test_native_07_prompt_history(native, bridge):
     native.agent("focus", element["ref_id"])
 
     with native.focus():
-        subprocess.run(["open", "-b", native.bundle_id], check=False)
-        assert native.wait_front(native.bundle_id), "无法把测试实例拉到前台（方向键需要键盘焦点）"
+        native.activate()
 
         native._peek_press("up")
         recalled = wait_for(input_value, timeout=10, message="↑ 没有召回发送历史")

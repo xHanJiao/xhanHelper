@@ -59,6 +59,10 @@ struct ContentView: View {
     @State private var helpSheetSize = CGSize(width: 1180, height: 780)
     /// 帮助里点「重看新手引导」：等 sheet 真正关掉再开浮层，避免两层转场打架。
     @State private var pendingCoachReplay = false
+    /// 首次启动的引导关闭后，再展示本轮的小贴士（重看引导不触发）。
+    @State private var pendingLaunchTipAfterCoach = false
+    /// 帮助打开时落在哪个分区（菜单/快捷键 → 快速上手；小贴士卡 → 小贴士）。
+    @State private var helpInitialTopic: HelpTopic = .start
 
     private var api: APIClient {
         APIClient(baseURL: deviceManager.baseURL, token: deviceManager.token ?? "")
@@ -405,8 +409,20 @@ struct ContentView: View {
     private func finishCoach() {
         guard coachPage != nil else { return }
         coachSeen = true
+        let showLaunchTip = pendingLaunchTipAfterCoach
+        pendingLaunchTipAfterCoach = false
         withAnimation(.easeOut(duration: 0.18)) { coachPage = nil }
         ToastCenter.shared.show("新手引导已关闭，日后可随时在「帮助 → 快速上手」中重新查看。")
+        if showLaunchTip {
+            LaunchTipsStore.shared.presentForLaunch()
+        }
+    }
+
+    /// 打开帮助；`initialTopic` 决定落在哪个分区。
+    private func openHelp(_ topic: HelpTopic) {
+        helpInitialTopic = topic
+        helpSheetSize = Self.helpSheetSize()
+        showHelp = true
     }
 
     /// 注册 App 级快捷键桥（macOS：Cmd+B / Tab·Esc L3 确认）。
@@ -761,16 +777,22 @@ struct ContentView: View {
                 await restoreUnsentDraftIfAny()
                 // UI 测试实例不自动弹（会挡住既有用例）；「帮助 → 重看」仍可打开。
                 // 直接读实例环境变量，不依赖 LocalPaths.isDev（测试实例只认 Debug，但环境变量是唯一入口）。
-                guard OnboardingCoach.shouldAutoShow(
-                    seen: coachSeen,
-                    isUITestInstance: OnboardingCoach.isUITestInstance(
-                        environment: ProcessInfo.processInfo.environment
-                    )
-                ) else { return }
-                try? await Task.sleep(nanoseconds: 700_000_000)
-                if coachPage == nil, !coachSeen {
-                    startCoach()
+                let isUITestInstance = OnboardingCoach.isUITestInstance(
+                    environment: ProcessInfo.processInfo.environment
+                )
+                if OnboardingCoach.shouldAutoShow(seen: coachSeen, isUITestInstance: isUITestInstance) {
+                    // 首次启动：引导关闭后再展示本轮小贴士。
+                    pendingLaunchTipAfterCoach = true
+                    try? await Task.sleep(nanoseconds: 700_000_000)
+                    if coachPage == nil, !coachSeen {
+                        startCoach()
+                    }
+                    return
                 }
+                guard !isUITestInstance else { return }
+                // 之后每次启动：约 1 秒后在新对话空白页展示一条。
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                LaunchTipsStore.shared.presentForLaunch()
             }
 #else
             .task(id: deviceManager.defaultConversation?.id) {
@@ -848,14 +870,16 @@ struct ContentView: View {
                 startCoach(force: true)
             }
         }) {
-            HelpView(sheetSize: helpSheetSize) {
+            HelpView(sheetSize: helpSheetSize, initialTopic: helpInitialTopic) {
                 pendingCoachReplay = true
                 showHelp = false
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .xhanShowHelp)) { _ in
-            helpSheetSize = Self.helpSheetSize()
-            showHelp = true
+            openHelp(.start)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .xhanShowHelpTips)) { _ in
+            openHelp(.tips)
         }
         #endif
         .alert("提醒通知", isPresented: $showAckError) {

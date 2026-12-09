@@ -220,7 +220,8 @@ final class XHTestBridge {
         "state", "open_url", "open_file", "clear_data", "set_engine",
         "select_tab", "reset_engine_preferences", "close_all_tabs",
         "open_file_panel", "resize_window", "set_sidebar_open", "set_sidebar_width",
-        "set_pip", "set_draft_attachments", "set_composer_overlays", "logs", "quit",
+        "set_pip", "set_draft_attachments", "set_composer_overlays", "show_launch_tip",
+        "logs", "quit",
     ]
 
     private func execute(_ command: String, args: [String: Any]) async -> (Int, [String: Any]) {
@@ -430,6 +431,15 @@ final class XHTestBridge {
             }
             return (200, ["ok": true, "result": state()])
 
+        case "show_launch_tip":
+            // 测试实例不自动弹小贴士；按需唤起一条，供 UI 门验证切条与关闭确认。
+            if let enabled = args["enabled"] as? Bool {
+                LaunchTipsStore.shared.isEnabled = enabled
+            }
+            let requested = Self.number(args["index"]).flatMap { $0.isFinite ? Int($0) : nil }
+            LaunchTipsStore.shared.presentForTesting(index: requested)
+            return (200, ["ok": true, "result": launchTipsState()])
+
         case "logs":
             let rawLimit = Self.number(args["limit"]) ?? 100
             let limit = rawLimit.isFinite ? Int(min(max(rawLimit, 1), 500)) : 100
@@ -473,6 +483,7 @@ final class XHTestBridge {
             "ui_ready": provider.rightSidebar != nil,
             "default_engine": BrowserEngineRouter.defaultEngine.rawValue,
             "modal": NSApp.modalWindow.map { String(describing: type(of: $0)) } ?? "",
+            "launch_tips": launchTipsState(),
             "screen_width": Double(NSScreen.main?.frame.width ?? 0),
             "screen_height": Double(NSScreen.main?.frame.height ?? 0),
             "browser": [
@@ -515,6 +526,15 @@ final class XHTestBridge {
     }
 
     // MARK: - Helpers
+
+    private func launchTipsState() -> [String: Any] {
+        let store = LaunchTipsStore.shared
+        return [
+            "enabled": store.isEnabled,
+            "presented": store.isPresented,
+            "index": store.index,
+        ]
+    }
 
     private static func mainWindow() -> NSWindow? {
         if let window = AppDelegate.primaryWindow { return window }

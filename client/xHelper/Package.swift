@@ -52,12 +52,12 @@ let package = Package(
             dependencies: ["TopBarLayoutCore"],
             path: "Tests/TopBarLayoutCoreTests"
         ),
-        // OnboardingCore — 新手引导的纯逻辑：7 步数据、页序、首启判定。
-        // 视图在 Shared/Views/OnboardingCoachView.swift，本 target 只编纯逻辑。
+        // OnboardingCore — 新手引导的纯逻辑：7 步数据、页序、首启判定；启动小贴士的数据与轮换。
+        // 视图在 Shared/Views/OnboardingCoachView.swift、LaunchTipCard.swift，本 target 只编纯逻辑。
         .target(
             name: "OnboardingCore",
             path: "xHelper/Shared",
-            sources: ["Views/OnboardingCoach.swift"]
+            sources: ["Views/OnboardingCoach.swift", "Views/LaunchTips.swift"]
         ),
         .testTarget(
             name: "OnboardingCoreTests",

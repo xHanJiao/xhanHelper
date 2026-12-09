@@ -376,18 +376,19 @@ class NativeDriver:
         return False
 
     def activate(self, timeout: float = 8) -> None:
-        """把测试实例拉到前台（物理拖拽前用；focus() 只负责改完还回去）。"""
-        subprocess.run(["open", "-b", self.bundle_id], check=False)
-        if not self.wait_front(self.bundle_id, timeout=timeout):
-            raise NativeError(f"无法把测试实例拉到前台：{self.bundle_id}")
-        # 多实例/跨 Space 时 open -b 只激活 App，不保证测试窗成为 key window：物理拖拽
-        # 会落到别的窗口上。用 Peekaboo 把主窗带回当前 Space 并聚焦（window-id 要纯数字）。
+        """把测试实例拉到前台（物理拖拽 / 键盘用例用；focus() 只负责改完还回去）。
+
+        不能用 `open -b`：测试实例和普通 dev app 共用同一份 .app 路径，LaunchServices
+        会把激活请求落到已在运行的普通 app 上。按 PID + window-id 聚焦才能命中本实例。
+        """
         window_id = self.main_window_id()
         self.peek(
             "window", "focus", "--pid", str(self.pid),
             "--window-id", window_id.removeprefix("w-"),
             "--bring-to-current-space", "--json",
         )
+        if not self.wait_front(self.bundle_id, timeout=timeout):
+            raise NativeError(f"无法把测试实例拉到前台：{self.bundle_id}")
 
     def _bundle_running(self, bundle_id: str) -> bool:
         try:
@@ -504,9 +505,7 @@ class NativeDriver:
         面板是 app-modal：打开期间 bridge 会被阻塞，直到面板关闭。后台打开会让窗口
         被系统收走、runModal 不返回，所以先激活实例；面板期间只用 AX 交互。
         """
-        subprocess.run(["open", "-b", self.bundle_id], check=False)
-        if not self.wait_front(self.bundle_id):
-            raise NativeError("无法把测试实例拉到前台（文件面板需要前台）")
+        self.activate()
         self.bridge.call("open_file_panel")
         self.wait_panel()
 

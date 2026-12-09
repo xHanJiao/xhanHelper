@@ -71,7 +71,8 @@ agent-desktop 的 snapshot 0.8s、click 0.6s。
 
 - 只绑 `127.0.0.1`，token 文件 `0600`，空闲自动退出；
 - 命令：`state` / `open_url` / `open_file` / `open_file_panel`（测试专用，打开原生文件面板）/
-  `clear_data` / `set_engine` / `select_tab` / `resize_window` / `logs` / `quit`；
+  `clear_data` / `set_engine` / `select_tab` / `resize_window` / `show_launch_tip`（测试专用，
+  按需唤起启动小贴士卡）/ `logs` / `quit`；
 - **不做任意 JS eval**，WK 不接；
 - 菜单/对话框的状态用 `state` 读，不用原生工具去点。
 
@@ -105,7 +106,8 @@ Playwright 用 `connect_over_cdp` 附着，必须用 `browser.contexts[0].pages[
   `default_engine` / `modal`）、`open_url`、`open_file`、`clear_data`（等两个内核清完才回）、
   `set_engine`（写站点偏好 + 新 tab 重开，与 UI 按钮同语义）、`select_tab`、
   `reset_engine_preferences` / `close_all_tabs`（测试隔离；有活动下载时 close_all_tabs
-  返回 409，不会弹无人处理的确认 sheet）、`resize_window`、`logs`、`quit`。
+  返回 409，不会弹无人处理的确认 sheet）、`resize_window`、`show_launch_tip`（测试实例不自动
+  弹启动小贴士，按需唤起指定条目）、`logs`、`quit`。
   **不提供 JS eval、shell**；`open_file` 是测试专用例外（只读、只接受存在的本地文件，
   仍可能经 CDP 读回内容；token + 回环 + 测试实例三重限制）。
 - **领域接口**：`BrowserToolProvider` 文件尾的 DEBUG extension（tabs 快照 / openURL 返回 id /
@@ -239,7 +241,7 @@ App 只需要遵守很小的 adapter 契约，不需要实现点击/截图/AX �
 
 1. **Debug-only bridge**：`state` / `open_url` / `open_file` / `open_file_panel` / `clear_data` /
    `set_engine` / `select_tab` / `reset_engine_preferences` / `close_all_tabs` / `resize_window` /
-   `logs` / `quit`；`/capabilities` 返回协议版本与命令列表；
+   `show_launch_tip` / `logs` / `quit`；`/capabilities` 返回协议版本与命令列表；
 2. **稳定标识**：关键控件有 `.accessibilityIdentifier`，tab/面板有稳定 id；
 3. **测试模式开关**：CEF 开 `remote_debugging_port`；bridge 只绑 `127.0.0.1` + token。
 

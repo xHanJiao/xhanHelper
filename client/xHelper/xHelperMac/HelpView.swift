@@ -1,16 +1,27 @@
 import SwiftUI
 
-/// 帮助中心：快速上手（7 步实拍轮播）、更多（右栏「更多」菜单说明）、快捷键。
+/// 帮助中心：快速上手（7 步实拍轮播）、更多（右栏「更多」菜单说明）、快捷键、小贴士。
 /// 内容模型见 `docs/design/onboarding/design.md`。
 struct HelpView: View {
     /// 上限 1180×780；主窗口比它小时按「窗口 − 24」收缩，让实景图仍有足够展示空间。
-    var sheetSize: CGSize = CGSize(width: 1180, height: 780)
+    let sheetSize: CGSize
     let onReplayCoach: () -> Void
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
-    @State private var topic: HelpTopic = .start
+    @ObservedObject private var launchTips = LaunchTipsStore.shared
+    @State private var topic: HelpTopic
     @State private var tourPage = 1
+
+    init(
+        sheetSize: CGSize = CGSize(width: 1180, height: 780),
+        initialTopic: HelpTopic = .start,
+        onReplayCoach: @escaping () -> Void
+    ) {
+        self.sheetSize = sheetSize
+        self.onReplayCoach = onReplayCoach
+        _topic = State(initialValue: initialTopic)
+    }
 
     private var isDark: Bool { colorScheme == .dark }
 
@@ -119,6 +130,11 @@ struct HelpView: View {
             }
         case .keys:
             ShortcutGuideView()
+        case .tips:
+            ScrollView(showsIndicators: false) {
+                tipsContent
+                    .padding(22)
+            }
         }
     }
 
@@ -150,6 +166,173 @@ struct HelpView: View {
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    // MARK: - 小贴士
+
+    private var tipsContent: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("小贴士")
+                .font(.system(size: 22, weight: .semibold))
+                .tracking(-0.3)
+                .foregroundStyle(Color("assistantText"))
+
+            Text("每次启动在新对话的空白页展示一条，轮换进行。")
+                .font(.system(size: 11.5))
+                .foregroundStyle(Color("assistantText").opacity(0.60))
+                .padding(.top, 5)
+
+            tipsSwitchCard
+                .padding(.top, 18)
+
+            ForEach(Array(LaunchTip.Group.allCases.enumerated()), id: \.offset) { index, group in
+                tipsGroupCard(group, number: "0\(index + 1)")
+                    .padding(.top, 12)
+            }
+
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var tipsSwitchCard: some View {
+        HStack(spacing: 12) {
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(Color("appAccent").opacity(0.12))
+                .frame(width: 30, height: 30)
+                .overlay {
+                    Image(systemName: "lightbulb")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Color("appAccent"))
+                }
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text("启动时显示小贴士")
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(Color("assistantText"))
+                Text("下次启动时，在新对话的空白页展示一条。")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(Color("assistantText").opacity(0.60))
+            }
+
+            Spacer(minLength: 12)
+
+            Toggle("", isOn: $launchTips.isEnabled)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .tint(Color("appAccent"))
+                .accessibilityIdentifier("help.tips.toggle")
+        }
+        .padding(14)
+        .background { moreCardFill }
+        .overlay { moreCardStroke }
+    }
+
+    private func tipsGroupCard(_ group: LaunchTip.Group, number: String) -> some View {
+        let items = LaunchTips.tips(in: group)
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                Text(number)
+                    .font(.system(size: 10, weight: .semibold))
+                    .tracking(0.8)
+                    .foregroundStyle(Color("appAccent"))
+                Text(group.rawValue)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(Color("assistantText"))
+                Spacer(minLength: 0)
+            }
+
+            Rectangle()
+                .fill(Color("assistantText").opacity(0.10))
+                .frame(height: 0.5)
+                .padding(.top, 10)
+
+            if group == .content {
+                // 内容两条没有键帽：并排两列，别在右侧留一大片空白。
+                HStack(alignment: .top, spacing: 0) {
+                    ForEach(Array(items.enumerated()), id: \.element.id) { index, tip in
+                        tipsContentCell(tip)
+                        if index < items.count - 1 {
+                            Divider().opacity(0.6)
+                        }
+                    }
+                }
+                .padding(.top, 4)
+            } else {
+                ForEach(Array(items.enumerated()), id: \.element.id) { index, tip in
+                    tipsRow(tip)
+                    if index < items.count - 1 {
+                        Rectangle()
+                            .fill(Color("assistantText").opacity(0.10))
+                            .frame(height: 0.5)
+                            .padding(.leading, 29)
+                    }
+                }
+                .padding(.top, 4)
+            }
+
+            Spacer(minLength: 8)
+        }
+        .padding(14)
+        .background { moreCardFill }
+        .overlay { moreCardStroke }
+    }
+
+    private func tipsRow(_ tip: LaunchTip) -> some View {
+        HStack(spacing: 11) {
+            Image(systemName: tip.icon)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(Color("appAccent"))
+                .frame(width: 18)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(tip.title)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(Color("assistantText"))
+                Text(tip.detail)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(Color("assistantText").opacity(0.60))
+                    .lineSpacing(1.5)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Spacer(minLength: 16)
+
+            if !tip.keys.isEmpty {
+                HStack(spacing: 4) {
+                    ForEach(tip.keys, id: \.self) { key in
+                        KeycapView(label: key)
+                    }
+                }
+            }
+        }
+        .padding(.vertical, 7)
+    }
+
+    private func tipsContentCell(_ tip: LaunchTip) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: tip.icon)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(Color("appAccent"))
+                .frame(width: 18)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(tip.title)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(Color("assistantText"))
+                Text(tip.detail)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(Color("assistantText").opacity(0.60))
+                    .lineSpacing(1.5)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 8)
     }
 
     // MARK: - 更多
@@ -314,6 +497,7 @@ enum HelpTopic: String, CaseIterable, Identifiable {
     case start = "快速上手"
     case more = "更多"
     case keys = "快捷键"
+    case tips = "小贴士"
 
     var id: String { rawValue }
 
@@ -324,6 +508,7 @@ enum HelpTopic: String, CaseIterable, Identifiable {
         case .start: return "sparkles"
         case .more: return "square.grid.2x2"
         case .keys: return "command"
+        case .tips: return "lightbulb"
         }
     }
 
@@ -332,6 +517,7 @@ enum HelpTopic: String, CaseIterable, Identifiable {
         case .start: return "help.tab.start"
         case .more: return "help.tab.more"
         case .keys: return "help.tab.keys"
+        case .tips: return "help.tab.tips"
         }
     }
 }

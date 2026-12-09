@@ -39,6 +39,10 @@ struct MessageListView: View {
     /// 句级朗读进度（只给最后一条 assistant 消息，其余传 nil）
     let speech: SpeechProgress?
     @ObservedObject private var fontSizeManager = FontSizeManager.shared
+    #if os(macOS)
+    /// 启动小贴士：新对话空态展示一条，发首条消息即收起。
+    @ObservedObject private var launchTips = LaunchTipsStore.shared
+    #endif
     /// 首次引导浮层正在显示：空态先让位，避免两层引导同时出现。
     @Environment(\.onboardingCoachVisible) private var coachVisible
     @State private var initialLoadDone = false
@@ -92,6 +96,39 @@ struct MessageListView: View {
                     errorMessage: errorMessage,
                     onRetry: onRetry
                 ) {
+                    #if os(macOS)
+                    if launchTips.isPresented, !coachVisible {
+                        GeometryReader { proxy in
+                            LaunchTipCard(
+                                initialIndex: launchTips.index,
+                                width: min(460, max(0, proxy.size.width - 48)),
+                                onClose: { disableStartup in
+                                    if disableStartup {
+                                        launchTips.dismissAndDisable()
+                                    } else {
+                                        launchTips.dismissForLaunch()
+                                    }
+                                },
+                                onOpenAll: {
+                                    NotificationCenter.default.post(
+                                        name: .xhanShowHelpTips,
+                                        object: nil
+                                    )
+                                }
+                            )
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                        }
+                    } else {
+                        // 引导期间只藏字、不塌高度：空态塌成 0 会把输入栏拽到窗口顶，
+                        // 中栏和引导卡的定位探针也跟着缩（真机回归）。
+                        Text("暂无消息")
+                            .font(.callout)
+                            .foregroundColor(.secondary)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .opacity(coachVisible ? 0 : 1)
+                            .accessibilityHidden(coachVisible)
+                    }
+                    #else
                     // 引导期间只藏字、不塌高度：空态塌成 0 会把输入栏拽到窗口顶，
                     // 中栏和引导卡的定位探针也跟着缩（真机回归）。
                     Text("暂无消息")
@@ -100,6 +137,7 @@ struct MessageListView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .opacity(coachVisible ? 0 : 1)
                         .accessibilityHidden(coachVisible)
+                    #endif
                 }
             }
         }
@@ -130,6 +168,9 @@ struct MessageListView: View {
             }
         }
         .onChange(of: messages.count) { _, _ in
+            #if os(macOS)
+            if !messages.isEmpty { launchTips.consume() }
+            #endif
             if isShareSelectMode, !isTurnActive {
                 messagesSnapshot = messages
             }

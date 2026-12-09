@@ -15,6 +15,10 @@ extension EnvironmentValues {
 extension Notification.Name {
     /// 菜单栏「帮助」/ 首页「更多」→ 主窗打开帮助 sheet。
     static let xhanShowHelp = Notification.Name("xhan.showHelp")
+#if DEBUG
+    /// UI 测试桥：按启动时序重放一次新手引导 / 小贴士（测试实例平时不自动弹）。
+    static let xhanSimulateLaunch = Notification.Name("xhan.simulateLaunch")
+#endif
 }
 
 extension View {

@@ -27,6 +27,7 @@ final class LayoutProbe: ObservableObject {
         case topbarTrailingButtons = "topbar_trailing_buttons"
         case topbarConversation = "topbar_conversation"
         case coachCard = "coach_card"
+        case launchTipCard = "launch_tip_card"
     }
 
     /// 只用于触发观察者重绘：探针本身不保存业务状态，保留字典按 key 读。

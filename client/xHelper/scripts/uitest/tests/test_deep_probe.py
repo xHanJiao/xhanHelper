@@ -122,6 +122,39 @@ def _wait_coach_state(bridge) -> dict:
     return wait_for(check, timeout=10, message="引导布局探针没有上报")
 
 
+def _wait_tip_state(bridge) -> dict:
+    def check():
+        state = bridge.state()
+        layout = state.get("layout") or {}
+        window = state.get("window") or {}
+        if "launch_tip_card" in layout and window.get("content_height"):
+            return state
+        return None
+
+    return wait_for(check, timeout=10, message="小贴士布局探针没有上报")
+
+
+def _assert_tip_centered(state: dict) -> None:
+    card = state["layout"]["launch_tip_card"]
+    window = state["window"]
+    content_w = float(window["content_width"])
+    content_h = float(window["content_height"])
+    center_x = float(card["x"]) + float(card["width"]) / 2
+    center_y = float(card["y"]) + float(card["height"]) / 2
+    assert card["width"] > 0 and card["height"] > 0, card
+    assert abs(center_x - content_w / 2) <= 2, (card, content_w)
+    assert abs(center_y - content_h / 2) <= 2, (card, content_h)
+
+
+def _press_escape(native: NativeDriver, activate: bool = True) -> None:
+    """按 Esc；帮助 sheet 开着时不要 activate（主窗被 sheet 压住，Peekaboo 聚焦会验不过）。"""
+    with native.focus():
+        if activate:
+            native.activate()
+        native._peek_press("escape")
+
+
+
 def _click_outside_overlay(native: NativeDriver, identifier: str) -> None:
     """点浮层外的压暗区 / 透明区（窗口左上角）退出。
 
@@ -484,7 +517,7 @@ def test_deep_05_help_and_replay(native, bridge):
     )
     wait_for(lambda: _coach_seen(native), timeout=5, message="点外部退出没有写 seen")
 
-    # 帮助 → 小贴士：启动开关 + 三组文案（UI 测试实例不自动展示卡片）
+    # 帮助 → 小贴士：启动开关 + 三组文案；本轮删掉的两行说明不应再出现
     with native.focus():
         native._peek_press("cmd+shift+/")
     native.wait_native("help.tab.tips", timeout=15, surface="sheet")
@@ -495,14 +528,18 @@ def test_deep_05_help_and_replay(native, bridge):
     _wait_sheet_text(native, "内容")
     for text in ("开个新会话说话", "放大右栏", "聊天悬浮球", "把书拖进书架", "划线让 AI 回复"):
         _wait_sheet_text(native, text, timeout=5)
-    native.click_button_retry("help.close", surface="sheet")
+    assert not _sheet_has_text(native, "每次启动在新对话的空白页展示一条"), "小贴士标题说明应已删除"
+    assert not _sheet_has_text(native, "下次启动时展示一条没出过的"), "小贴士开关副标题应已删除"
+
+    # Esc 关帮助（sheet 开着时不能去聚焦主窗）
+    _press_escape(native, activate=False)
     wait_for(
         lambda: not _sheet_has_text(native, "启动时显示小贴士"),
         timeout=10,
-        message="帮助 sheet 没有关闭",
+        message="Esc 没有关闭帮助 sheet",
     )
 
-    # 小贴士卡：实例不自动弹，桥按需唤起；单条静态展示，无切条控件
+    # 小贴士卡：实例不自动弹，桥按需唤起；单条静态展示，无切条控件、整窗居中
     state = bridge.call("show_launch_tip", index=0, enabled=True)
     assert state["presented"] is True and state["index"] == 0
     native.wait_native("tips.card", timeout=10)
@@ -510,8 +547,21 @@ def test_deep_05_help_and_replay(native, bridge):
     for identifier in ("tips.prev", "tips.next", "tips.dot.1"):
         assert not _native_exists(native, identifier), f"小贴士卡不应再有 {identifier}"
     assert not _window_has_text(native, "1 / 7"), "小贴士卡不应再显示 n / 7"
+    _assert_tip_centered(_wait_tip_state(bridge))
+
+    # Esc：只关这次，启动开关不动
+    _press_escape(native)
+    wait_for(
+        lambda: not _native_exists(native, "tips.card"),
+        timeout=10,
+        message="Esc 没有收起小贴士卡",
+    )
+    tips = bridge.state()["launch_tips"]
+    assert tips["presented"] is False and tips["enabled"] is True, "Esc 不应改启动开关"
 
     # 点卡片外：只关这次，启动开关不动
+    bridge.call("show_launch_tip", index=0, enabled=True)
+    native.wait_native("tips.card", timeout=10)
     _click_outside_overlay(native, "tips.card")
     wait_for(
         lambda: not _native_exists(native, "tips.card"),
@@ -536,6 +586,53 @@ def test_deep_05_help_and_replay(native, bridge):
     tips = bridge.state()["launch_tips"]
     assert tips["presented"] is False and tips["enabled"] is True, "「✕」不应改启动开关"
 
+    # 与新手引导互斥：本轮没看过引导时，模拟启动只弹引导，不弹小贴士
+    bridge.call("simulate_launch", reset_coach_seen=True)
+    native.wait_native("onboarding.coach", timeout=10)
+    time.sleep(0.3)
+    assert not _native_exists(native, "tips.card"), "引导期间不应再弹小贴士"
+    assert bridge.state()["launch_tips"]["presented"] is False
+
+    # Esc 关引导：写 seen + 提示
+    _press_escape(native)
+    wait_for(
+        lambda: not _native_exists(native, "onboarding.coach"),
+        timeout=10,
+        message="Esc 没有关闭引导浮层",
+    )
+    native.wait_text("新手引导已关闭，日后可随时在「帮助 → 快速上手」中重新查看。", timeout=5)
+    wait_for(lambda: _coach_seen(native), timeout=5, message="Esc 退出没有写 seen")
+
+    # 自动弹出：模拟启动（走真实时序，不用桥强行唤起），7 条不重复、出满即止
+    seen: set[int] = set()
+    for round_index in range(7):
+        bridge.call("simulate_launch")
+        wait_for(
+            lambda: bridge.state()["launch_tips"]["presented"] is True,
+            timeout=10,
+            message=f"第 {round_index + 1} 次模拟启动没有自动弹出小贴士",
+        )
+        native.wait_native("tips.card", timeout=10)
+        tips = bridge.state()["launch_tips"]
+        assert tips["index"] not in seen, f"重复出过第 {tips['index']} 条：{tips}"
+        seen.add(tips["index"])
+        assert set(tips["shown"]) == seen, f"shown 集合没有落盘：{tips}"
+        if round_index == 0:
+            _assert_tip_centered(_wait_tip_state(bridge))
+        _press_escape(native)
+        wait_for(
+            lambda: not _native_exists(native, "tips.card"),
+            timeout=10,
+            message=f"第 {round_index + 1} 次模拟启动的小贴士没有收起",
+        )
+    assert seen == set(range(7)), f"7 次启动没有出满 7 条：{seen}"
+
+    # 第 8 次：出满后不再出现
+    bridge.call("simulate_launch")
+    time.sleep(2.2)
+    assert not _native_exists(native, "tips.card"), "7 条出满后不应再弹小贴士"
+    assert bridge.state()["launch_tips"]["presented"] is False
+
     # 帮助里重新打开开关，收尾保持默认开启
     with native.focus():
         native._peek_press("cmd+shift+/")
@@ -545,6 +642,13 @@ def test_deep_05_help_and_replay(native, bridge):
     toggle = native.find_native("help.tips.toggle", surface="sheet")
     assert toggle.get("ref_id"), f"小贴士开关不可点击：{toggle}"
     assert native.agent("click", toggle["ref_id"]).get("ok"), "点小贴士开关失败"
+    wait_for(
+        lambda: bridge.state().get("launch_tips", {}).get("enabled") is False,
+        timeout=10,
+        message="帮助里没有关闭启动小贴士",
+    )
+    toggle = native.find_native("help.tips.toggle", surface="sheet")
+    assert native.agent("click", toggle["ref_id"]).get("ok"), "再次点小贴士开关失败"
     wait_for(
         lambda: bridge.state().get("launch_tips", {}).get("enabled") is True,
         timeout=10,

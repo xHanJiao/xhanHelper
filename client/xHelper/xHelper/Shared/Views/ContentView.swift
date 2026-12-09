@@ -64,6 +64,8 @@ struct ContentView: View {
     #if os(macOS)
     /// 启动小贴士：挂在窗口级，按整窗居中展示。
     @ObservedObject private var launchTips = LaunchTipsStore.shared
+    /// 启动时序（引导优先 / 否则贴士）：模拟启动时取消上一轮，避免叠两层弹层。
+    @State private var launchSequenceTask: Task<Void, Never>?
     #endif
 
     private var api: APIClient {
@@ -413,6 +415,31 @@ struct ContentView: View {
         coachSeen = true
         withAnimation(.easeOut(duration: 0.18)) { coachPage = nil }
         ToastCenter.shared.show("新手引导已关闭，日后可随时在「帮助 → 快速上手」中重新查看。")
+    }
+
+    /// 启动时序：首启弹引导；否则约 1 秒后在新对话空白页展示一条小贴士。
+    /// 测试桥 `simulate_launch` 复用同一路径（模拟普通用户，不受测试实例抑制）。
+    private func runLaunchSequence(simulating: Bool = false) {
+        launchSequenceTask?.cancel()
+        // 直接读实例环境变量，不依赖 LocalPaths.isDev（测试实例只认 Debug，但环境变量是唯一入口）。
+        let isUITestInstance = simulating
+            ? false
+            : OnboardingCoach.isUITestInstance(environment: ProcessInfo.processInfo.environment)
+        launchSequenceTask = Task { @MainActor in
+            if OnboardingCoach.shouldAutoShow(seen: coachSeen, isUITestInstance: isUITestInstance) {
+                // 与新手引导互斥：本次启动只弹引导，小贴士从下次启动开始。
+                try? await Task.sleep(nanoseconds: 700_000_000)
+                guard !Task.isCancelled, coachPage == nil, !coachSeen else { return }
+                startCoach()
+                return
+            }
+            guard !isUITestInstance else { return }
+            // 之后每次启动：约 1 秒后在新对话空白页展示一条。
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            // 恢复草稿可能已打开旧会话：不在有内容的会话上弹，也不消耗这一条。
+            guard !Task.isCancelled, chatTabManager.currentTab?.isBlank == true else { return }
+            launchTips.presentForLaunch(isBlank: true, isUITestInstance: isUITestInstance)
+        }
     }
 
     /// 打开帮助；`initialTopic` 决定落在哪个分区。
@@ -773,24 +800,7 @@ struct ContentView: View {
                 chatTabManager.newChat()
                 await restoreUnsentDraftIfAny()
                 // UI 测试实例不自动弹（会挡住既有用例）；「帮助 → 重看」仍可打开。
-                // 直接读实例环境变量，不依赖 LocalPaths.isDev（测试实例只认 Debug，但环境变量是唯一入口）。
-                let isUITestInstance = OnboardingCoach.isUITestInstance(
-                    environment: ProcessInfo.processInfo.environment
-                )
-                if OnboardingCoach.shouldAutoShow(seen: coachSeen, isUITestInstance: isUITestInstance) {
-                    // 与新手引导互斥：本次启动只弹引导，小贴士从下次启动开始。
-                    try? await Task.sleep(nanoseconds: 700_000_000)
-                    if coachPage == nil, !coachSeen {
-                        startCoach()
-                    }
-                    return
-                }
-                guard !isUITestInstance else { return }
-                // 之后每次启动：约 1 秒后在新对话空白页展示一条。
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
-                // 恢复草稿可能已打开旧会话：不在有内容的会话上弹，也不消耗这一条。
-                guard chatTabManager.currentTab?.isBlank == true else { return }
-                LaunchTipsStore.shared.presentForLaunch()
+                runLaunchSequence()
             }
 #else
             .task(id: deviceManager.defaultConversation?.id) {
@@ -857,6 +867,12 @@ struct ContentView: View {
                             width: min(460, max(0, proxy.size.width - 48)),
                             onClose: { launchTips.dismissForLaunch() }
                         )
+                        .onGeometryChange(for: CGRect.self) { proxy in
+                            proxy.frame(in: .named(LayoutProbeSpace.name))
+                        } action: { rect in
+                            LayoutProbe.shared.set(.launchTipCard, rect)
+                        }
+                        .onDisappear { LayoutProbe.shared.clear(.launchTipCard) }
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                     }
                 }
@@ -898,6 +914,16 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: .xhanShowHelp)) { _ in
             openHelp(.start)
         }
+        #if DEBUG
+        .onReceive(NotificationCenter.default.publisher(for: .xhanSimulateLaunch)) { _ in
+            // 桥可能刚在进程内改过 seen（`simulate_launch(reset_coach_seen=True)`），先同步再重放。
+            coachSeen = UserDefaults.standard.bool(
+                forKey: LocalPaths.scoped("xhan_onboarding_coach_seen")
+            )
+            launchTips.resetPresentationForTesting()
+            runLaunchSequence(simulating: true)
+        }
+        #endif
         #endif
         .alert("提醒通知", isPresented: $showAckError) {
             Button("好", role: .cancel) {}

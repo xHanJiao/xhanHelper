@@ -138,24 +138,26 @@
 
 - SwiftPM `OnboardingCoreTests`：7 页边界（1→2、6→7、7→结束、越界）、步骤数据 7 条且资产名唯一、
   首启判定（看过/测试实例）；小贴士 7 条 / 分组、随机不重复与出满返回 `nil`、`⌘N` 文案与
-  首启开关判定。`LaunchTipsStore` 的展示 / 收起语义由下面的 UI 用例端到端覆盖。
+  首启开关判定。`LaunchTipsStoreTests` 用临时 `UserDefaults` 覆盖：空白页/测试实例门槛、
+  开关关闭、7 次新 store（模拟 7 次启动）不重复且第 8 次不弹、`shown` 跨实例落盘、`consume` 同轮不再弹。
 - UI：`test_deep_probe.py::test_deep_05_help_and_replay`（intrusive）——`⇧⌘/` 打开帮助 →
   快速上手轮播圆形箭头/左右方向键/点进度 →「重看新手引导」弹浮层 →
-  点卡片外部关闭、写 seen 并出现重看提示；小贴士分区显示开关与三组文案；并用 `layout` 探针断
-  中栏/输入栏铺满窗口、浮层卡片在窗口内。测试实例不自动弹小贴士，用例用测试桥
-  `show_launch_tip` 唤起卡片，断单条静态展示、无切条控件、点卡片外关闭、`✕` 直接收起
-  且不弹确认框，并从桥 `launch_tips` 状态核对开关。
+  点卡片外部/Esc 关闭、写 seen 并出现重看提示；小贴士分区显示开关与三组文案且已删说明行不再出现；
+  并用 `layout` 探针断中栏/输入栏铺满窗口、浮层卡片在窗口内、小贴士卡按整窗居中。测试实例不自动弹，
+  用例用 `show_launch_tip` 召卡断 Esc/点外/✕ 都只关这次；再用 `simulate_launch` 走真实启动时序，
+  断「未看引导时只弹引导」、7 次模拟启动不重复出满 7 条、第 8 次不再出现。
 
 ## 影响文件
 
 - `client/xHelper/xHelper/Shared/Views/OnboardingCoach.swift`（7 步数据 + 页序 + 首启判定）
 - `client/xHelper/xHelper/Shared/Views/LaunchTips.swift`（7 条小贴士数据 + 不重复抽取 / 首启判定）
 - `client/xHelper/xHelper/Shared/Services/LaunchTipsStore.swift`（启动展示状态 + 开关 + 已展示集合）
+- `client/xHelper/xHelper/Shared/Services/LaunchTipsStoreApp.swift`（单例键按 dev/prod 分域）
 - `client/xHelper/xHelper/Shared/Views/LaunchTipCard.swift`（窗口级居中静态小贴士卡）
 - `client/xHelper/xHelper/Shared/Views/OnboardingCoachView.swift`（轮播 + 首启浮层）
 - `client/xHelper/xHelper/Shared/Views/ContentView.swift`（首启、重看、启动小贴士窗口级 overlay、帮助分区）
 - `client/xHelper/xHelper/Shared/Views/MessageListView.swift`（小贴士展示时空态文字让位）
-- `client/xHelper/xHelper/Shared/Views/OnboardingCoachEnvironment.swift`（打开帮助小贴士分区的通知）
+- `client/xHelper/xHelper/Shared/Views/OnboardingCoachEnvironment.swift`（Esc 关闭修饰器、模拟启动通知）
 - `client/xHelper/xHelper/Shared/Views/AttachmentViews.swift`（`TrackpadSwipeMonitor` 复用）
 - `client/xHelper/xHelperMac/HelpView.swift`（快速上手 / 更多 / 快捷键 / 小贴士）
 - `client/xHelper/xHelperMac/Assets.xcassets/help-tour-*`（7 张截图）
@@ -197,3 +199,4 @@
 - 2026-12-09：小贴士改为「每次启动随机一条、7 条不重复、出满即止」，卡片静态展示（去掉左右箭头、圆点、横滑与 n/7），挂到窗口级整窗居中；点卡片外只关这次，`✕` 改「是 / 否」确认；与新手引导严格互斥（首启只弹引导）。影响 `LaunchTips.swift`、`LaunchTipsStore.swift`、`LaunchTipCard.swift`、`ContentView.swift`、`MessageListView.swift`、`AttachmentViews.swift`（回退 `onlyInsideView`）、`HelpView.swift`、`LaunchTipsTests.swift`、`test_deep_probe.py`、`README.md`、`coverage.md`、`docs/design/onboarding/design.md`。
 - 2026-12-09：小贴士卡去掉底部「全部小贴士 →」与分隔线，`✕` 不再弹「是 / 否」确认框（直接只关这次；7 条出完自然不再出现）；帮助「小贴士」页删掉标题说明行与开关副标题。影响 `LaunchTipCard.swift`、`ContentView.swift`、`OnboardingCoachEnvironment.swift`（删除 `xhanShowHelpTips`）、`LaunchTipsStore.swift`（删除 `dismissAndDisable`）、`HelpView.swift`、`test_deep_probe.py`、`README.md`、`coverage.md`、`docs/design/onboarding/design.md`。
 - 2026-12-09：首启浮层、小贴士卡、帮助 sheet 支持 `Esc` 关闭（不可见键盘等价物 `closeOnEscape`，不依赖焦点）。影响 `OnboardingCoachEnvironment.swift`、`OnboardingCoachView.swift`、`ContentView.swift`、`HelpView.swift`、`docs/design/onboarding/design.md`。
+- 2026-12-09：补齐引导/小贴士自动化：`LaunchTipsStore` 抽出 `isBlank`/测试实例参数并加测试桥 `simulate_launch`（按真实启动时序重放，支持重置 seen），`deep_05` 增加 Esc 三处关闭、删除文案反向断言、小贴士整窗居中探针、引导互斥与 7 次模拟启动不重复/耗尽；`LaunchTipsStoreTests` 覆盖持久化、门禁与 consume。影响 `LaunchTipsStore.swift`、`LaunchTipsStoreApp.swift`（新增）、`Package.swift`、`ContentView.swift`、`OnboardingCoachEnvironment.swift`、`LayoutProbe.swift`、`XHTestBridge.swift`、`LaunchTipsStoreTests.swift`（新增）、`test_deep_probe.py`、`test_browser_bridge.py`、`README.md`、`coverage.md`、`docs/design/onboarding/design.md`。

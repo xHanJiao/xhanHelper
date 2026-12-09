@@ -57,7 +57,11 @@ let package = Package(
         .target(
             name: "OnboardingCore",
             path: "xHelper/Shared",
-            sources: ["Views/OnboardingCoach.swift", "Views/LaunchTips.swift"]
+            sources: [
+                "Views/OnboardingCoach.swift",
+                "Views/LaunchTips.swift",
+                "Services/LaunchTipsStore.swift",
+            ]
         ),
         .testTarget(
             name: "OnboardingCoreTests",

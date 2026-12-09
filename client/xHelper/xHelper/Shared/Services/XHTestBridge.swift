@@ -221,6 +221,7 @@ final class XHTestBridge {
         "select_tab", "reset_engine_preferences", "close_all_tabs",
         "open_file_panel", "resize_window", "set_sidebar_open", "set_sidebar_width",
         "set_pip", "set_draft_attachments", "set_composer_overlays", "show_launch_tip",
+        "simulate_launch",
         "logs", "quit",
     ]
 
@@ -432,12 +433,20 @@ final class XHTestBridge {
             return (200, ["ok": true, "result": state()])
 
         case "show_launch_tip":
-            // 测试实例不自动弹小贴士；按需唤起一条，供 UI 门验证切条与关闭确认。
+            // 测试实例不自动弹小贴士；按需唤起一条，供 UI 门验证静态展示与关闭。
             if let enabled = args["enabled"] as? Bool {
                 LaunchTipsStore.shared.isEnabled = enabled
             }
             let requested = Self.number(args["index"]).flatMap { $0.isFinite ? Int($0) : nil }
             LaunchTipsStore.shared.presentForTesting(index: requested)
+            return (200, ["ok": true, "result": launchTipsState()])
+
+        case "simulate_launch":
+            // 按真实启动时序重放（引导优先、否则约 1 秒后小贴士）；测试实例平时不自动弹。
+            if (args["reset_coach_seen"] as? Bool) == true {
+                UserDefaults.standard.set(false, forKey: LocalPaths.scoped("xhan_onboarding_coach_seen"))
+            }
+            NotificationCenter.default.post(name: .xhanSimulateLaunch, object: nil)
             return (200, ["ok": true, "result": launchTipsState()])
 
         case "logs":
@@ -533,6 +542,7 @@ final class XHTestBridge {
             "enabled": store.isEnabled,
             "presented": store.isPresented,
             "index": store.index,
+            "shown": store.shownIDsForTesting,
         ]
     }
 

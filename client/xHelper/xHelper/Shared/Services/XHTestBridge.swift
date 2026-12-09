@@ -446,6 +446,10 @@ final class XHTestBridge {
             if (args["reset_coach_seen"] as? Bool) == true {
                 UserDefaults.standard.set(false, forKey: LocalPaths.scoped("xhan_onboarding_coach_seen"))
             }
+            // 已展示条目跨启动持久化；全量回归重跑时要先清空才能再出满 7 条。
+            if (args["reset_shown"] as? Bool) == true {
+                LaunchTipsStore.shared.resetShownForTesting()
+            }
             NotificationCenter.default.post(name: .xhanSimulateLaunch, object: nil)
             return (200, ["ok": true, "result": launchTipsState()])
 

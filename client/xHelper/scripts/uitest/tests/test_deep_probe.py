@@ -606,7 +606,8 @@ def test_deep_05_help_and_replay(native, bridge):
     # 自动弹出：模拟启动（走真实时序，不用桥强行唤起），7 条不重复、出满即止
     seen: set[int] = set()
     for round_index in range(7):
-        bridge.call("simulate_launch")
+        # 已展示条目跨启动落盘；全量回归重跑时先清空，才能重新出满 7 条。
+        bridge.call("simulate_launch", reset_shown=round_index == 0)
         wait_for(
             lambda: bridge.state()["launch_tips"]["presented"] is True,
             timeout=10,

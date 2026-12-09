@@ -81,6 +81,11 @@ final class LaunchTipsStore: ObservableObject {
         isPresented = false
     }
 
+    /// 测试桥用：清掉跨启动的「已展示条目」，让一轮用例能重新出满 7 条。
+    func resetShownForTesting() {
+        shownIDs = []
+    }
+
     /// 测试桥用：已展示过的条目 id（跨启动）。
     var shownIDsForTesting: [Int] { shownIDs.sorted() }
 #endif

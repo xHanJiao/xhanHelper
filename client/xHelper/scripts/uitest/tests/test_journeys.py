@@ -152,17 +152,21 @@ def _wait_bill(auth: dict, item: str, timeout: float = TURN_TIMEOUT) -> dict:
     pytest.fail(f"账单列表里等不到「{item}」（{timeout}s，最后：{last}）")
 
 
-def _wait_memory(auth: dict, timeout: float = TURN_TIMEOUT) -> dict:
-    """等当前测试用户的第一条记忆。测试用户每轮新注册，当前只会写入本条记忆。"""
+def _wait_memory(auth: dict, needle: str = "", timeout: float = TURN_TIMEOUT) -> dict:
+    """等当前测试用户里正文含 needle 的记忆。
+
+    全量回归共用一个测试用户，别的旅程也会写记忆，所以不能只取列表第一条。
+    """
     deadline = time.time() + timeout
     last = ""
     while time.time() < deadline:
         memories = (_api(auth, "GET", "/api/memories?limit=50") or {}).get("memories") or []
         last = f"记忆数 {len(memories)}"
-        if memories:
-            return memories[0]
+        for memory in memories:
+            if needle in (memory.get("memory_value") or ""):
+                return memory
         time.sleep(1)
-    pytest.fail(f"记忆列表里等不到记录（{timeout}s，最后：{last}）")
+    pytest.fail(f"记忆列表里等不到含「{needle}」的记录（{timeout}s，最后：{last}）")
 
 
 def _wait_sidebar_active(bridge, tab_id: str, timeout: float = 20) -> None:
@@ -357,7 +361,7 @@ def test_journey_05_bill_and_memory_cards(native, bridge, auth):
     assert bill.get("amount") == 12.34, f"账单金额不对：{bill}"
     assert (bill.get("category1"), bill.get("category2")) == ("餐饮", "堂食"), f"账单分类不对：{bill}"
 
-    memory = _wait_memory(auth)
+    memory = _wait_memory(auth, "不吃香菜")
     value = memory.get("memory_value") or ""
     assert value, f"记忆正文为空：{memory}"
 
@@ -473,6 +477,14 @@ def test_journey_06_card_size_uniform(native, bridge, auth):
     collapsed_names = [m.get("name") or "" for m in native.find_all_native("chat.bill-card")]
     assert not any(item in name for item in multi[1:] for name in collapsed_names), (
         "点卡面不该展开卡片条"
+    )
+
+    # 右栏一开，822 窄窗里聊天区被挤到屏外，卡背点不到；先收起右栏再继续。
+    native.click_button_retry("topbar.sidebar")
+    wait_for(
+        lambda: not (bridge.state().get("sidebar") or {}).get("open"),
+        timeout=10,
+        message="右侧栏没有收起，窄窗里卡片条仍在屏外",
     )
 
     native.click_native("chat.card-strip.deck")

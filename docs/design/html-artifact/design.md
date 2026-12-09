@@ -158,7 +158,7 @@ type Artifact struct {
 - 消息列表接口返回时，按本页消息里的 artifact id **一次 `IN` 查询**批量展开成 `{id, title, summary}`（不要逐条查）。
 - 客户端只按消息字段渲染卡片，位置天然就在这条回复里，不需要 `LocalArtifactMerge.reposition` 那套"按位置找最近的 assistant"的判定。
 
-**渲染与文档卡共用分栏外壳**：左栏用右侧栏首页的 `sidebar_artifact` 插画（116 宽，淡染带在接缝前渐隐，无分隔线），右栏标题 14 semibold 最多 2 行 + 摘要 11.5 muted 最多 3 行，整卡可点、右缘 chevron。单张 360×180；进卡片条时 240×96（左栏 80）。尺寸与圆角取 `ArtifactCardMetrics`，别另写一套常量。新写 `HTMLArtifactCard`，行为从"打开文档面板"换成"右栏开 tab"。详见 `docs/design/chat-card-split/design.md`。
+**渲染与文档卡共用分栏外壳**：左栏用右侧栏首页的 `sidebar_artifact` 插画（80 宽，淡染带在接缝前渐隐，无分隔线），右栏标题 13 semibold 最多 2 行 + 摘要 11 muted 最多 2 行，整卡可点、右缘 chevron。固定 240×96（单张与条内同尺寸，2026-12-09 起）。尺寸与圆角取 `ArtifactCardMetrics`，别另写一套常量。新写 `HTMLArtifactCard`，行为从"打开文档面板"换成"右栏开 tab"。详见 `docs/design/chat-card-split/design.md`。
 
 竖向叠、不进横向卡片条。一条回复产出多张就先叠着，等真出现"一次五张"再谈分组。
 
@@ -472,7 +472,7 @@ v1 不提供这个入口。省下的不只是几行代码：清洗标准只剩�
 
 - `DisplayRow` 增加 `.cardSlot([ChatCard])`；`ChatCard` 是枚举（`docRef` / `htmlRef`），`ArtifactCardStrip` 本来就是泛型容器，直接吃。
 - 归组时按消息顺序走：遇到 user 消息先收上一轮的槽、并把它插到上一轮 user 消息之后；卡片消息不单独成行；普通助手消息自己成一行且把它 `artifacts` 里的卡塞进本轮槽；列表末尾收尾。
-- **单张卡走单张尺寸**（360×180 整卡，不缩成条内的 240×96）；≥2 张才用横排条。`HTMLArtifactCard` 因此要支持 `width`/`height` 参数，与 `DocumentRefCard` 一致。
+- **卡片统一尺寸**（2026-12-09）：所有聊天卡片固定 240×96，单张与同轮多张一致；单张不走条子的收放、但仍用同一张卡渲染。`HTMLArtifactCard` 不再需要 `width`/`height` 参数。
 - 流式期间卡片到达时槽在原地增长、正文往下让，不会"等整轮结束才蹦出来"。
 - 分享多选态**保持逐条**（每张卡各自一行 + 选择圈），不进槽——那个态要求逐卡可点。
 - **同一页只留最新那张卡**（2026-10-29）：改版是原地覆盖、id 不变，但卡会挂到新一轮的消息上，历史轮的消息也还挂着同一个 id —— 不去重就会「改一版多一张」。按 `ChatCard.id` 找**最后一次**出现的消息（`ChatCardDedupe.lastOwner`），只在那一条里渲染；旧位置的卡自动不显示，页面本体不受影响。流式期间新卡挂在当前轮，天然就是最新那张。
@@ -581,7 +581,7 @@ Vue 侧也会收到 `artifacts` 字段，v1 最低要求是**不炸 + 能看**�
 - **删除**：灵阅删一条 → 弹确认 → 卡片消失、`total` 减一、翻页不重复；若该页开着 tab，tab 一并关掉
 - **删除后旧卡片**：回到聊天里点那张旧卡 → 提示「该页面已被删除」，不是英文错误
 - **加载态**：用一张内联了多张大图的页面点开，确认**立刻**出现 spinner 骨架，随后换成真页面（不出现"点了没反应"）
-- **卡片槽**：一轮里同时生成文档和 HTML 页 → 两张卡在**同一条横排**、且在本轮**开头**（你的消息之后、正文之前）；再发一轮 → 新的一槽；单张卡仍是原样整卡；分享多选态仍能逐条选中
+- **卡片槽**：一轮里同时生成文档和 HTML 页 → 两张卡在**同一条横排**、且在本轮**开头**（你的消息之后、正文之前）；再发一轮 → 新的一槽；单张卡与条内同尺寸；分享多选态仍能逐条选中
 - **同一页只留最新卡**：连改同一页三次 → 聊天流里**只有一张**卡（在最新那轮**开头**），上面的旧卡自动不显示；页面对应的右栏 tab 仍自动变新版
 - **流式不跳**：让模型边生成边出卡（先 html.create 再写正文）→ 卡片出现在本轮开头后**不回跳、不闪**，正文在它下面往下长
 - **细粒度改版**：改一句话 → 日志里只有 `html.get(view="outline")` + `html.patch`，不出现整页 `create`；改样式只有 `get(view="style")` + `patch(style=…)`（完整剧本见 `fine-grained-edit.md` §七）
@@ -771,3 +771,4 @@ Vue 侧也会收到 `artifacts` 字段，v1 最低要求是**不炸 + 能看**�
   - 已下载的旧文件不会自动修好，重新下载即可；老页面在客户端重编后下载也正常。
   - 影响文件：`server/internal/util/htmlsanitize/sanitize.go`（+单测断言 position）、`client/.../Views/HTMLArtifactView.swift`、`front-end/src/views/ArtifactDetailView.vue`。
 - **2026-12-06 · 聊天卡片统一成左右分栏**：灵阅卡不再用纯文字卡，改为与文档/图片卡共用 `ChatRefCard` 分栏外壳——左栏严格复用右侧栏首页的 `sidebar_artifact` 插画（单张 116 / 条内 80），底色是同款 appAccent 淡染但在接缝前渐隐到 `surfaceInput`，**无分隔线**；右栏标题 14/13 semibold（最多 2 行）+ 摘要 11.5/11（单张 3 行、条内 2 行）+ 右缘 chevron。单张 360×180 / r22，条内 240×120 / r16。方案与 mockup 见 `docs/design/chat-card-split/`。影响 `Shared/Views/ChatRefCard.swift`（新增）、`HTMLArtifactCard.swift`、`ArtifactCardStrip.swift`、`scripts/snapshot-cardstrip.{swift,sh}`、本文件。
+- **2026-12-09 · 聊天卡片统一 240×96**：用户反馈单张卡明显大于同轮多张时的条内卡。口径：不论一轮出几张，卡片统一 240×96（左栏 80、r16、13/11 字号、正文最多 2 行），单张不再放大。`ChatRefCard` 只保留一档尺寸，卡片视图删掉 `width`/`height` 与 `compact`；`MessageListView` 单张也走条内卡渲染。UI 约束 `test_journey_06_card_size_uniform` 按 AX bounds 断言单张与多张卡宽高一致。影响 `Shared/Views/{ChatRefCard,HTMLArtifactCard,DocumentRefCard,ImageRefCard,ImageRefCardView,BillRefCard,MemoryRefCard,ArtifactCardStrip,MessageListView}.swift`、`scripts/snapshot-cardstrip.swift`、`scripts/uitest/{native.py,tests/test_journeys.py,baseline/*}`、本文件。

@@ -4,11 +4,10 @@ import SwiftUI
 ///
 /// 左栏严格复用右侧栏首页的 `sidebar_*` 插画；底色是同款 appAccent 淡染，但在接缝前
 /// 渐隐到内容底色，所以左右之间没有分隔线（docs/design/chat-card-split）。
+/// 所有聊天卡片共用同一尺寸，不随一轮出卡数量（单张 / 多张）变化。
 /// iOS 已弃用且没有这套 asset：左栏只留淡染空底，保证两个 target 都能编译。
 struct ChatRefCard<Content: View>: View {
     let asset: String
-    var width: CGFloat? = nil
-    var height: CGFloat? = nil
     var showsChevron: Bool = false
     var railOverlay: AnyView? = nil
     let content: Content
@@ -17,15 +16,11 @@ struct ChatRefCard<Content: View>: View {
 
     init(
         asset: String,
-        width: CGFloat? = nil,
-        height: CGFloat? = nil,
         showsChevron: Bool = false,
         railOverlay: AnyView? = nil,
         @ViewBuilder content: () -> Content
     ) {
         self.asset = asset
-        self.width = width
-        self.height = height
         self.showsChevron = showsChevron
         self.railOverlay = railOverlay
         self.content = content()
@@ -39,24 +34,14 @@ struct ChatRefCard<Content: View>: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             if showsChevron { chevron }
         }
-        .modifier(ChatRefCardSize(width: width, height: height))
+        .frame(width: ArtifactCardMetrics.width, height: ArtifactCardMetrics.height)
         .background(Color("surfaceInput"))
-        .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
-        .contentShape(RoundedRectangle(cornerRadius: cornerRadius))
+        .clipShape(RoundedRectangle(cornerRadius: ArtifactCardMetrics.cornerRadius))
+        .contentShape(RoundedRectangle(cornerRadius: ArtifactCardMetrics.cornerRadius))
     }
 
-    private var compact: Bool { width != nil }
-    private var cornerRadius: CGFloat {
-        compact ? ArtifactCardMetrics.stripCornerRadius : ArtifactCardMetrics.singleCornerRadius
-    }
-    private var railWidth: CGFloat {
-        compact ? ArtifactCardMetrics.stripRailWidth : ArtifactCardMetrics.railWidth
-    }
     private var insets: EdgeInsets {
-        if compact {
-            return EdgeInsets(top: 10, leading: 12, bottom: 10, trailing: showsChevron ? 6 : 10)
-        }
-        return EdgeInsets(top: 14, leading: 16, bottom: 14, trailing: showsChevron ? 8 : 14)
+        EdgeInsets(top: 10, leading: 12, bottom: 10, trailing: showsChevron ? 6 : 10)
     }
 
     private var rail: some View {
@@ -74,64 +59,46 @@ struct ChatRefCard<Content: View>: View {
             Image(asset)
                 .resizable()
                 .scaledToFit()
-                .padding(compact ? 4 : 6)
+                .padding(4)
                 .accessibilityHidden(true)
             #endif
             if let railOverlay {
                 railOverlay
             }
         }
-        .frame(width: railWidth)
+        .frame(width: ArtifactCardMetrics.railWidth)
         .frame(maxHeight: .infinity)
     }
 
     private var chevron: some View {
         Image(systemName: "chevron.right")
-            .font(.system(size: compact ? 8 : 9, weight: .semibold))
+            .font(.system(size: 8, weight: .semibold))
             .foregroundColor(Color("assistantText").opacity(0.32))
-            .padding(.trailing, compact ? 8 : 12)
+            .padding(.trailing, 8)
             .accessibilityHidden(true)
     }
 }
 
-/// 单张卡用 `maxWidth`：宽窗口下正好 360，窄窗口可缩到可用宽、不横向溢出。
-/// 条内卡由条子给死宽高。
-private struct ChatRefCardSize: ViewModifier {
-    let width: CGFloat?
-    let height: CGFloat?
-
-    func body(content: Content) -> some View {
-        if let width {
-            content.frame(width: width, height: height ?? ArtifactCardMetrics.height)
-        } else {
-            content
-                .frame(maxWidth: ArtifactCardMetrics.singleWidth)
-                .frame(height: height ?? ArtifactCardMetrics.singleHeight)
-        }
-    }
-}
-
-/// 三张卡共用的标题 + 正文排法（单张 / 条内两档字号与行数）。
+/// 各卡片共用的标题 + 正文排法。
 struct ChatCardText: View {
     let title: String
     let subtitle: String
-    let compact: Bool
     var subtitleLineLimit: Int? = nil
     var titleIdentifier: String? = nil
 
     var body: some View {
-        VStack(alignment: .leading, spacing: compact ? 4 : 6) {
+        VStack(alignment: .leading, spacing: 4) {
             titleText
-                .font(.system(size: compact ? 13 : 14, weight: .semibold))
+                .font(.system(size: 13, weight: .semibold))
                 .foregroundColor(Color("assistantText"))
                 .lineLimit(2)
                 .truncationMode(.tail)
 
             if !subtitle.isEmpty {
                 Text(subtitle)
-                    .font(.system(size: compact ? 11 : 11.5))
+                    .font(.system(size: 11))
                     .foregroundColor(Color("assistantText").opacity(0.6))
-                    .lineLimit(subtitleLineLimit ?? (compact ? 2 : 3))
+                    .lineLimit(subtitleLineLimit ?? 2)
                     .truncationMode(.tail)
             }
         }

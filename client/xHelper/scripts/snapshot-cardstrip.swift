@@ -122,11 +122,11 @@ private struct ChatShot: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             if cards.count == 1, let card = cards.first {
-                cardView(card, compact: false)
+                cardView(card)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else {
                 ArtifactCardStrip(items: cards, expanded: $expanded) { card in
-                    cardView(card, compact: true)
+                    cardView(card)
                 }
             }
             Text("写好了：《リオグランデ西新宿 · 入住与落地指南》，七节按落地动线排，9 张图都嵌进去了。")
@@ -141,20 +141,18 @@ private struct ChatShot: View {
     }
 
     @ViewBuilder
-    private func cardView(_ item: SnapCard, compact: Bool) -> some View {
-        let width: CGFloat? = compact ? ArtifactCardMetrics.width : nil
-        let height: CGFloat? = compact ? ArtifactCardMetrics.height : nil
+    private func cardView(_ item: SnapCard) -> some View {
         switch item {
         case .doc(let ref):
-            DocumentRefCard(ref: ref, width: width, height: height, onOpen: {})
+            DocumentRefCard(ref: ref, onOpen: {})
         case .html(let title, let summary):
-            HTMLArtifactCard(title: title, summary: summary, width: width, height: height, onOpen: {})
+            HTMLArtifactCard(title: title, summary: summary, onOpen: {})
         case .image(let card):
-            ImageRefCardView(card: card, width: width, height: height, onOpen: {}, onStop: {}, onDownload: {})
+            ImageRefCardView(card: card, onOpen: {}, onStop: {}, onDownload: {})
         case .bill(let ref):
-            BillRefCard(ref: ref, width: width, height: height, onOpen: {})
+            BillRefCard(ref: ref, onOpen: {})
         case .memory(let ref):
-            MemoryRefCard(ref: ref, width: width, height: height, onOpen: {})
+            MemoryRefCard(ref: ref, onOpen: {})
         }
     }
 }

@@ -158,9 +158,9 @@ case .chart(let cd):   ChartBubble(chartData: cd)
 case .docRefs(let refs): DocumentRefCard（仅 macOS，iOS 无右栏文档面板）
 ```
 
-`DocumentRefCard`（2026-12-06 起按 `docs/design/chat-card-split/design.md` 定稿）：**整卡可点**（`Button` 包住内容，`buttonStyle(.plain)`），左右分栏——左栏用右侧栏首页的 `sidebar_document` 插画（116 宽，淡染带在接缝前渐隐，无分隔线），右栏**标题 14 semibold（最多 2 行）+ 摘要 11.5 muted（最多 3 行）**，间距 6，右缘 chevron。单张 360×180、r22；进卡片条时 240×96、左栏 80、r16。左栏插画是「这是什么」的唯一视觉锚点，不用 SF Symbol、不铺实际内容。
+`DocumentRefCard`（2026-12-06 起按 `docs/design/chat-card-split/design.md` 定稿）：**整卡可点**（`Button` 包住内容，`buttonStyle(.plain)`），左右分栏——左栏用右侧栏首页的 `sidebar_document` 插画（80 宽，淡染带在接缝前渐隐，无分隔线），右栏**标题 13 semibold（最多 2 行）+ 摘要 11 muted（最多 2 行）**，间距 4，右缘 chevron。固定 240×96、r16（单张与条内同尺寸，2026-12-09 起）。左栏插画是「这是什么」的唯一视觉锚点，不用 SF Symbol、不铺实际内容。
 
-**多张卡片类产物进横向卡片条**（2026-10-16 起；2026-10-29 起改为**按轮次**归组，见文末「后续变更」）：同一轮的卡片类产物（文档卡 + HTML 产物卡）由 `MessageListView.displayRows` 并成一行（槽落在这轮末尾），交给 `ArtifactCardStrip` 排布——收起态按宽度自适应露完整卡（**至少露一张**）+ 尾部窄「＋N」格，点它展开成横向可滑的一排（**没有「收起」控件**，展开后一段时间自动收起）；**单张仍走上面这条原路**。`LocalArtifact.isCardArtifact` 区分卡片类（`.docRefs`）与非卡片类（`.chart` 全宽图表，不进条子）。
+**多张卡片类产物进横向卡片条**（2026-10-16 起；2026-10-29 起改为**按轮次**归组，见文末「后续变更」）：同一轮的卡片类产物（文档卡 + HTML 产物卡）由 `MessageListView.displayRows` 并成一行（槽落在这轮末尾），交给 `ArtifactCardStrip` 排布——收起态按宽度自适应露完整卡（**至少露一张**）+ 尾部窄「＋N」格，点它展开成横向可滑的一排（**没有「收起」控件**，展开后一段时间自动收起）；**单张仍走上面的卡渲染，只是不进条子（尺寸相同）**。`LocalArtifact.isCardArtifact` 区分卡片类（`.docRefs`）与非卡片类（`.chart` 全宽图表，不进条子）。
 
 > 标签展示曾用 `ViewThatFits(in: .horizontal)` 宽度自适应收起（`+N`），现标签整体不展示，相关代码已移除；若日后要恢复，参照 `card-mockup.html` 历史或 git 记录。
 
@@ -256,7 +256,7 @@ loadConversation   → messages 全量替换
   - **分组的唯一事实来源**：`LocalArtifactGrouping.rows`（纯函数，泛型 + 谓词）。按「相邻」而不是按轮次——`LocalArtifactMerge.reposition` 已把同一轮产物排到一起且与其它消息隔开，非卡片类产物（chart）会打断分组，所以相邻 ≡ 同一轮。
   - **分享选择模式不分组**（逐条渲染），否则每张卡要各配一个选择指示器，风险不值当。
   - **走过弯路（记下来免得回头重做）**：试过「＋N 格里叠 3 层空白卡背」和「＋N 格里叠**真卡**（阶梯，每张往右错 peek 露出左侧一截标题）」两版。结论：错位只有 8pt 时**露出来的那道边放真卡还是空白卡都一样看不见内容**（「没意义」的根因）；要让后卡读得出标题，peek 得大到 60–90pt，等于把横向宽度吃掉，反而更差。用户拍板回到**窄格 ＋N**。
-  - **两个渲染坑（已在代码里注释钉住）**：① 尾格宽度由 `ThumbRowLayout.collapsed` 的返回值给出（`trailing`），视图与测试都不自己再算一遍；② 卡片宽度常量集中在 `ArtifactCardMetrics`——条子默认值、`MessageListView.artifactCard`、`DocumentRefCard` 的单卡 `maxWidth` 三处共用，不再各写一个 240。
+  - **两个渲染坑（已在代码里注释钉住）**：① 尾格宽度由 `ThumbRowLayout.collapsed` 的返回值给出（`trailing`），视图与测试都不自己再算一遍；② 卡片宽度常量集中在 `ArtifactCardMetrics`——条子默认值与 `ChatRefCard` 共用，不再各写一个 240。
   - **展开态按组记**：`MessageListView.expandedCardStrips: Set<messageID>`（键＝该组第一条消息 id），切会话时清空。
   - 影响文件：`Views/ArtifactCardStrip.swift`(新) · `Views/DocumentRefCard.swift`(新，从 `MessageListView` 抽出并加 `width`/`height`) · `Views/MessageListView.swift`（`DisplayRow` 分组 + `messageRowWithGestures`/`cardStripRow`/`artifactCard` + `expandedCardStrips`） · `Views/ThumbRowLayout.swift`（+ 尾格可不同宽的 `collapsed` 重载） · `LocalArtifacts/LocalArtifact.swift`（+`isCardArtifact`） · `LocalArtifacts/LocalArtifactGrouping.swift`(新) · `scripts/snapshot-cardstrip.swift` + `snapshot-cardstrip.sh`(新，离屏渲染自检靶)。
   - **iOS 不分组**：卡片类产物目前只有文档卡片，而它只在 macOS 出（iOS 无右栏文档面板，`DocumentSelectionCoordinator.openDocument` 见 `rightSidebar == nil` 直接 no-op）。iOS 上 `displayRows` 走「逐条」那条路，维持改造前行为——否则会出现「1 张不显示、≥2 张却显示一摞点不动的卡片」（两处平台判断不一致，review 抓到）。
@@ -283,4 +283,5 @@ loadConversation   → messages 全量替换
   - **分享选择模式仍逐条**（不进槽）：那个态要求每张卡都能各自选中。**iOS 仍逐条**（无右栏、无文档卡）。
   - 影响文件：`Views/MessageListView.swift` · `Views/HTMLArtifactCard.swift`。
 - **2026-12-06 · 文档卡统一成左右分栏**：`DocumentRefCard` 不再用纯文字卡，改为与灵阅/图片卡共用 `ChatRefCard` 分栏外壳——左栏用右侧栏首页的 `sidebar_document` 插画（单张 116 / 条内 80），淡染带在接缝前渐隐、无分隔线；右栏标题 14/13 semibold（最多 2 行）+ 摘要 11.5/11（单张 3 行、条内 2 行）+ 右缘 chevron。单张 360×180 / r22，条内 240×120 / r16。方案与 mockup 见 `docs/design/chat-card-split/`。影响 `Shared/Views/ChatRefCard.swift`（新增）、`DocumentRefCard.swift`、`ArtifactCardStrip.swift`、`scripts/snapshot-cardstrip.{swift,sh}`、本文件。
+- **2026-12-09 · 聊天卡片统一 240×96**：单张不再用 360×180，与同轮多张时的条内卡同尺寸（左栏 80、r16、13/11 字号、正文最多 2 行）。`ChatRefCard` 只保留一档，`DocumentRefCard` 删掉 `width`/`height` 参数；单张仍不进条子，但走同一张卡渲染。UI 约束 `test_journey_06_card_size_uniform` 按 AX bounds 断言单张与多张卡宽高一致。影响 `Shared/Views/{ArtifactCardStrip,ChatRefCard,DocumentRefCard,MessageListView}.swift`、`scripts/uitest/{native.py,tests/test_journeys.py,baseline/*}`、本文件。
 - **2026-12-06 · 设置页「清除本地缓存」不再清卡片历史**：原实现会调 `LocalToolResultStore.clearAll()` 把图表卡/文档卡的落盘记录一起删掉——那是会话历史不是缓存，已移除；改为清 `ArtifactHTMLCache`（灵阅正文）+ `ToolOutputStore`（工具临时文件）。影响 `xHelperMac/App.swift`、`Services/ArtifactHTMLCache.swift`、`Tools/ToolOutputStore.swift`。

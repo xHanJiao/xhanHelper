@@ -12,8 +12,6 @@ struct ImageRefCard: View {
     let card: ImageCard
     let baseURL: String
     let token: String
-    var width: CGFloat? = nil
-    var height: CGFloat? = nil
     let onOpen: () -> Void
     var onStop: (() -> Void)? = nil
 
@@ -25,8 +23,6 @@ struct ImageRefCard: View {
     var body: some View {
         ImageRefCardView(
             card: card,
-            width: width,
-            height: height,
             downloading: downloading,
             onOpen: onOpen,
             onStop: onStop,

@@ -37,7 +37,7 @@
 | 尺寸/圆角/chevron | 与文档卡共用 `ChatRefCard` + `ArtifactCardMetrics` | 同左 |
 
 - 金额按原值显示：最多两位小数、去掉尾随 `.00`、千分位；不复用首页卡的整数舍入（`SidebarHomeFormat.money` 会把 ¥28.50 显示成 ¥29）。
-- 正文字数交给 `ChatCardText` 的 `lineLimit`（单张 3 行 / 条内 2 行），producer 不按字数硬截。
+- 正文字数交给 `ChatCardText` 的 `lineLimit`（统一 2 行），producer 不按字数硬截。
 
 ### 2.3 点击行为
 
@@ -68,7 +68,7 @@
 - 新增纯逻辑 producer（放 `LocalArtifacts/`，自动进 SwiftPM `LocalArtifactsCore`）：
   - `BillArtifactProducer.ref(function:args:data:)`：只认 create/update，data 优先、args 兜底，无 id 返回 nil。
   - `MemoryArtifactProducer.ref(action:args:data:)`：只认 add/update，data 优先、args 兜底，无 id 或无正文返回 nil。
-- `MessageListView.ChatCard` 加 `.bill` / `.memory`，补 `id` / `cards(from:)` / `lastCardOwner` / `singleCard` / `stripCard` / `localArtifactView`；macOS 卡片槽自动收进本轮。
+- `MessageListView.ChatCard` 加 `.bill` / `.memory`，补 `id` / `cards(from:)` / `lastCardOwner` / 卡片渲染 / `localArtifactView`；macOS 卡片槽自动收进本轮。
 - 导航：`ChatViewModel` 加 `onOpenBills` / `onOpenMemory` 可选回调，`ChatTabManager` 两处建 VM 时接到新增的 `SidebarEntryCoordinator`；`SidebarEntryCoordinator` 由 `ContentView.onAppear` 注入 rightSidebar / memoryVM / baseURL / token。
 - 卡片点击仅在 macOS 渲染；iOS 不显示这两类卡（与文档卡一致）。
 
@@ -76,7 +76,7 @@
 
 原生 SwiftUI 不做 HTML 预览。样例就是真视图：
 
-- `BillRefCard.swift` / `MemoryRefCard.swift` 各带 `#Preview("单张")` 与 `#Preview("条内")`。
+- `BillRefCard.swift` / `MemoryRefCard.swift` 各带 `#Preview("单张")`（2026-12-09 起单张与条内同尺寸，不再分两套预览）。
 - `client/xHelper/scripts/snapshot-cardstrip.swift` 增加账单卡与记忆卡假数据，`snapshot-cardstrip.sh` 编译后出浅/深两套 PNG；截图只信布局与 token，材质观感以真机为准。
 
 ## 五、验收
@@ -92,7 +92,7 @@
 - 不做 Web / iOS 卡片（Web 无左栏插画且路由体系不同；iOS 无记忆页）。
 - 不把卡片写进服务端消息字段（沿用本地产物，跨设备不同步）。
 - 不做查询结果逐条出卡、不做账单卡定位/筛选。
-- 不改现有三类卡片的尺寸、插画语言与卡片槽规则。
+- 不改现有三类卡片的插画语言与卡片槽规则；卡片尺寸另行统一成 240×96（见 §八）。
 
 ## 七、影响文件
 
@@ -129,6 +129,12 @@
 - 客户端 producer / 卡片视图 / 卡片槽 / 导航协调器按 §三 落地；金额格式化固定 `en_US_POSIX` 的千分位与小数点，避免系统 Region 影响。
 - UI 用例：`tests/test_journeys.py::test_journey_05_bill_and_memory_cards`（`regress`，真实 LLM）覆盖真实写库 → 两张卡 → 点账单开列表 → 点记忆弹详情；已在 worktree 单跑通过（`1 passed, 79 deselected`，14.44s），全量 `--regress` 仍留 release。
 - 验证：`make ci`（83.80%）、`make ci-frontend`、`swift test`、macOS/iOS `swiftc -typecheck`、`snapshot-cardstrip.sh` 浅/深、collect-only（80 条）均通过。
+
+### 2026-12-09 · 聊天卡片统一尺寸
+
+- 用户反馈单张卡明显大于同轮多张时的条内卡。口径：不论一轮出几张，聊天卡片统一 240×96（单张不再放大）。
+- `ChatRefCard` 收敛成一档尺寸并自己钉死宽高；卡片视图删掉 `width`/`height` 与 `compact` 分支；单张/条内共用同一条渲染路径。
+- UI 约束：`tests/test_journeys.py::test_journey_06_card_size_uniform`（`regress`，真实 LLM）分别造「单张一轮」与「同轮两张」，按 AX bounds 断言宽高完全一致。
 
 ## AGENTS.md 影响
 

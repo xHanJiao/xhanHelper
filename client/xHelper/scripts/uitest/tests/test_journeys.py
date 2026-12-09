@@ -381,3 +381,67 @@ def test_journey_05_bill_and_memory_cards(native, bridge, auth):
     native.click_native("chat.memory-card")
     _wait_sidebar_active(bridge, "panel:记忆")
     native.wait_native("memory.detail", timeout=30)
+
+
+def _wait_card_rects(native: NativeDriver, identifier: str, needles: list[str],
+                     timeout: float = TURN_TIMEOUT) -> dict[str, dict]:
+    """等指定卡片的 AX bounds；同名 identifier 可能命中多张卡，按卡面文字认。"""
+    deadline = time.time() + timeout
+    last = ""
+    while time.time() < deadline:
+        try:
+            matches = native.find_all_native(identifier)
+        except Exception as exc:  # noqa: BLE001 — 流式期卡片还没进 AX 树是正常态
+            last = str(exc)
+            time.sleep(0.5)
+            continue
+        found: dict[str, dict] = {}
+        for match in matches:
+            name = match.get("name") or ""
+            for needle in needles:
+                if needle in name and needle not in found:
+                    found[needle] = native.bounds_of(match)
+        last = f"命中 {len(found)}/{len(needles)}：{sorted(found)}"
+        if len(found) == len(needles):
+            return found
+        time.sleep(0.5)
+    pytest.fail(f"等不到卡片 {needles}（{timeout}s，最后：{last}）")
+
+
+@pytest.mark.regress
+def test_journey_06_card_size_uniform(native, auth):
+    """卡片尺寸不随一轮出卡数量变化：单张与同一轮多张必须同一大小。"""
+    stamp = time.strftime("%H%M%S")
+    single = f"UI单卡{stamp}"
+    multi = [f"UI多卡{stamp}A", f"UI多卡{stamp}B"]
+    native.resize(1379, 870)
+
+    # 第一轮：只出一张账单卡。
+    _send(
+        native,
+        f"调用 bookkeeping 的 create_bill 记一笔账：item「{single}」，amount 1.01，"
+        "category1「餐饮」，category2「堂食」，consume_type「一次性」，owner「测试」，date 用今天。"
+        "记完只回复 DONE。",
+    )
+    _wait_bill(auth, single)
+    single_rect = _wait_card_rects(native, "chat.bill-card", [single])[single]
+
+    # 第二轮：同一轮出两张账单卡（进同一个卡片条）。
+    _send(
+        native,
+        "请在同一轮里连续调用两次 bookkeeping 的 create_bill，不要分轮、不要问我："
+        f"第一笔 item「{multi[0]}」，第二笔 item「{multi[1]}」，两笔 amount 都用 2.02，"
+        "category1「餐饮」，category2「堂食」，consume_type「一次性」，owner「测试」，date 用今天。"
+        "两笔都记完只回复 DONE。",
+    )
+    _wait_bill(auth, multi[0])
+    _wait_bill(auth, multi[1])
+    multi_rects = _wait_card_rects(native, "chat.bill-card", multi)
+
+    rects = [(single, single_rect), *multi_rects.items()]
+    widths = {round(rect["width"], 1) for _, rect in rects}
+    heights = {round(rect["height"], 1) for _, rect in rects}
+    assert len(widths) == 1 and len(heights) == 1, (
+        "同一会话里 1 张与多张卡片的尺寸不一致："
+        + ", ".join(f"{name}={rect['width']}×{rect['height']}" for name, rect in rects)
+    )

@@ -1,21 +1,12 @@
 import SwiftUI
 
-/// 卡片条里卡片的统一尺寸。条子按**固定卡宽**算排布，卡片视图也得按同一尺寸画——
-/// 调用方（`MessageListView`）和条子的默认值都用它，免得两处各写一个 240。
+/// 聊天卡片的统一尺寸。单张和卡片条内是同一档——卡片不随一轮出卡数量变大变小。
+/// 条子按固定卡宽算排布，卡片视图也按同一尺寸画，两边都用这里，免得各写一个 240。
 enum ArtifactCardMetrics {
-    // 卡片条里的卡（ArtifactCardStrip 按它算排布）
     static let width: CGFloat = 240
     static let height: CGFloat = 96
-
-    // 单张卡（不进条子）：360×180，左栏 116 与右侧栏首页图带同宽
-    static let singleWidth: CGFloat = 360
-    static let singleHeight: CGFloat = 180
-    static let singleCornerRadius: CGFloat = 22
-
-    // 分栏卡左栏
-    static let stripCornerRadius: CGFloat = 16
-    static let railWidth: CGFloat = 116
-    static let stripRailWidth: CGFloat = 80
+    static let cornerRadius: CGFloat = 16
+    static let railWidth: CGFloat = 80
 
     /// 卡片条展开后过多久自动收起（点开扫一眼就够；条子里没有「收起」控件——展开内容一定比
     /// 可视宽更宽，尾部放什么都得滑到底才够得着）。放这里是因为泛型类型里不能有 static 存储属性。
@@ -25,7 +16,7 @@ enum ArtifactCardMetrics {
 /// 聊天里「卡片类本地产物」的横向容器。
 ///
 /// 多张卡不再竖向叠：按可用宽度**自适应收起**（塞得下几张露几张，剩下的收成一个窄的「＋N」格），
-/// 点它展开成**横向可滑**的一排完整卡。单张不走这里——调用方直接渲染那张卡，与现状一模一样。
+/// 点它展开成**横向可滑**的一排完整卡。单张不走这里（不需要收放），但调用方直接用同一尺寸的卡渲染。
 ///
 /// **没有「收起」控件**：展开态的内容必定比可视宽更宽（能展开就说明卡片放不下），尾部再放什么都
 /// 得滑到底才够得着，所以改为**展开一段时间后自动收起**（`ArtifactCardMetrics.autoCollapseDelay`）。
@@ -38,7 +29,7 @@ struct ArtifactCardStrip<Item: Identifiable, Card: View>: View {
     let items: [Item]
     var cardWidth: CGFloat = ArtifactCardMetrics.width
     var cardHeight: CGFloat = ArtifactCardMetrics.height
-    var cardCornerRadius: CGFloat = ArtifactCardMetrics.stripCornerRadius
+    var cardCornerRadius: CGFloat = ArtifactCardMetrics.cornerRadius
     var spacing: CGFloat = 10
     /// 「＋N」窄格宽度。窄窗口下会被压得更窄（见 `effectiveTileWidth`），不会为了放它而少露卡片。
     var tileWidth: CGFloat = 72
@@ -156,7 +147,7 @@ private struct ArtifactCardStripPreview: View {
 
     var body: some View {
         ArtifactCardStrip(items: refs, expanded: $expanded) { ref in
-            DocumentRefCard(ref: ref, width: ArtifactCardMetrics.width, height: ArtifactCardMetrics.height, onOpen: {})
+            DocumentRefCard(ref: ref, onOpen: {})
         }
         .padding(.horizontal, 24)
         .padding(.vertical, 20)

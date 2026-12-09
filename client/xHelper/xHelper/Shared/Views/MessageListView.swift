@@ -579,11 +579,13 @@ struct MessageListView: View {
     }
 
     /// 一行的卡片槽：本轮所有卡片（文档卡 / HTML 卡混排）。
-    /// 单张不进条子——保持原样的整卡；≥2 张走 `ArtifactCardStrip` 的收起/展开那一套。
+    /// 单张不进条子（不需要收放），但用与条内**完全相同**的尺寸渲染；≥2 张走 `ArtifactCardStrip`。
     @ViewBuilder
     private func cardSlotRow(_ cards: [ChatCard]) -> some View {
         if cards.count == 1, let card = cards.first {
-            singleCard(card)
+            stripCard(card)
+                .padding(.horizontal, Layout.chatHorizontalPadding + 14)
+                .frame(maxWidth: .infinity, alignment: .leading)
         } else {
             ArtifactCardStrip(items: cards, expanded: cardSlotExpandedBinding(cards)) { card in
                 stripCard(card)
@@ -593,66 +595,17 @@ struct MessageListView: View {
         }
     }
 
-    /// 单张卡：与改造前的观感一致（文档卡和产物卡本来就各有一个整卡样式）。
-    @ViewBuilder
-    private func singleCard(_ card: ChatCard) -> some View {
-        switch card {
-        case .html(let ref):
-            HTMLArtifactCard(title: ref.title, summary: ref.summary) {
-                onOpenArtifact(ref.id, ref.title)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            // 与正文/文档卡同一条左缘（正文是 chatHorizontalPadding + 14 的气泡内边距）
-            .padding(.horizontal, Layout.chatHorizontalPadding + 14)
-        case .document(let ref):
-            DocumentRefCard(ref: ref) { onOpenDocument(ref.id) }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, Layout.chatHorizontalPadding + 14)
-        case .image(let card):
-            ImageRefCard(
-                card: card,
-                baseURL: baseURL,
-                token: token,
-                onOpen: { openImageCard(card) },
-                onStop: onStopImageGeneration
-            )
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, Layout.chatHorizontalPadding + 14)
-        case .bill(let ref):
-            #if os(macOS)
-            BillRefCard(ref: ref) { onOpenBills() }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, Layout.chatHorizontalPadding + 14)
-            #endif
-        case .memory(let ref):
-            #if os(macOS)
-            MemoryRefCard(ref: ref) { onOpenMemory(ref.id) }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, Layout.chatHorizontalPadding + 14)
-            #endif
-        }
-    }
-
-    /// 条子里的卡：尺寸必须与条子的 `cardWidth`/`cardHeight` 一致（条子按固定卡宽算排布）。
+    /// 卡片：单张 / 条内共用同一尺寸与样式（`ChatRefCard` 只保留一档）。
     /// 穷尽 switch —— 新增卡片类型时编译器会在这里提醒补渲染。
     @ViewBuilder
     private func stripCard(_ card: ChatCard) -> some View {
         switch card {
         case .html(let ref):
-            HTMLArtifactCard(
-                title: ref.title,
-                summary: ref.summary,
-                width: ArtifactCardMetrics.width,
-                height: ArtifactCardMetrics.height
-            ) {
+            HTMLArtifactCard(title: ref.title, summary: ref.summary) {
                 onOpenArtifact(ref.id, ref.title)
             }
         case .document(let ref):
-            DocumentRefCard(
-                ref: ref,
-                width: ArtifactCardMetrics.width,
-                height: ArtifactCardMetrics.height
-            ) {
+            DocumentRefCard(ref: ref) {
                 onOpenDocument(ref.id)
             }
         case .image(let card):
@@ -660,28 +613,18 @@ struct MessageListView: View {
                 card: card,
                 baseURL: baseURL,
                 token: token,
-                width: ArtifactCardMetrics.width,
-                height: ArtifactCardMetrics.height,
                 onOpen: { openImageCard(card) },
                 onStop: onStopImageGeneration
             )
         case .bill(let ref):
             #if os(macOS)
-            BillRefCard(
-                ref: ref,
-                width: ArtifactCardMetrics.width,
-                height: ArtifactCardMetrics.height
-            ) {
+            BillRefCard(ref: ref) {
                 onOpenBills()
             }
             #endif
         case .memory(let ref):
             #if os(macOS)
-            MemoryRefCard(
-                ref: ref,
-                width: ArtifactCardMetrics.width,
-                height: ArtifactCardMetrics.height
-            ) {
+            MemoryRefCard(ref: ref) {
                 onOpenMemory(ref.id)
             }
             #endif

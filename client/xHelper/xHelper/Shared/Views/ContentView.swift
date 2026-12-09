@@ -86,15 +86,15 @@ struct ContentView: View {
         Double(window.contentView?.frame.width ?? window.frame.width)
     }
 
-    /// 帮助 sheet 跟随主窗口大小，尽量铺满（宽高各留 24pt 边距）。
+    /// 帮助 sheet 尺寸：上限 1180×780，小窗口按「窗口 − 24」收缩（不再随大窗口铺满）。
     private static func helpSheetSize() -> CGSize {
         guard let window = NSApp.mainWindow ?? NSApp.keyWindow else {
             return CGSize(width: 1180, height: 780)
         }
         let content = window.contentView?.frame.size ?? window.frame.size
         return CGSize(
-            width: min(content.width - 24, max(1180, content.width * 0.94)),
-            height: min(content.height - 24, max(760, content.height * 0.94))
+            width: min(1180, content.width - 24),
+            height: min(780, content.height - 24)
         )
     }
 

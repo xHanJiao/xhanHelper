@@ -3,7 +3,7 @@ import SwiftUI
 /// 帮助中心：快速上手（7 步实拍轮播）、更多（右栏「更多」菜单说明）、快捷键。
 /// 内容模型见 `docs/design/onboarding/design.md`。
 struct HelpView: View {
-    /// 跟随主窗口（约窗口的 94% × 94%），让实景图有足够展示空间。
+    /// 上限 1180×780；主窗口比它小时按「窗口 − 24」收缩，让实景图仍有足够展示空间。
     var sheetSize: CGSize = CGSize(width: 1180, height: 780)
     let onReplayCoach: () -> Void
 
@@ -155,25 +155,24 @@ struct HelpView: View {
     // MARK: - 更多
 
     private var moreContent: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let sections = MoreSection.all
+        return VStack(alignment: .leading, spacing: 0) {
             Text("更多")
                 .font(.system(size: 22, weight: .semibold))
                 .tracking(-0.3)
                 .foregroundStyle(Color("assistantText"))
 
-            HStack(alignment: .top, spacing: 24) {
-                ForEach(MoreSection.all) { section in
-                    moreColumn(section)
+            VStack(spacing: 12) {
+                // 01 内容：全宽，3 项横排。
+                moreWideCard(sections[0])
+
+                // 02 查看 / 03 工具：并排。
+                HStack(alignment: .top, spacing: 12) {
+                    moreColumnCard(sections[1])
+                    moreColumnCard(sections[2])
                 }
-            }
-            .padding(16)
-            .background {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color.white.opacity(isDark ? 0.05 : 0.42))
-            }
-            .overlay {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(Color("assistantText").opacity(0.08), lineWidth: 0.5)
+
+                entryHintCard
             }
             .padding(.top, 18)
             .accessibilityIdentifier("help.more")
@@ -183,7 +182,40 @@ struct HelpView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func moreColumn(_ section: MoreSection) -> some View {
+    private func moreWideCard(_ section: MoreSection) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            moreSectionHeader(section)
+            HStack(alignment: .top, spacing: 20) {
+                ForEach(section.items) { item in
+                    moreItemColumn(item)
+                }
+            }
+            .padding(.top, 14)
+        }
+        .padding(16)
+        .background { moreCardFill }
+        .overlay { moreCardStroke }
+    }
+
+    private func moreColumnCard(_ section: MoreSection) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            moreSectionHeader(section)
+            ForEach(Array(section.items.enumerated()), id: \.element.id) { index, item in
+                moreRow(item)
+                if index < section.items.count - 1 {
+                    Rectangle()
+                        .fill(Color("assistantText").opacity(0.10))
+                        .frame(height: 0.5)
+                }
+            }
+        }
+        .padding(16)
+        .background { moreCardFill }
+        .overlay { moreCardStroke }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+    }
+
+    private func moreSectionHeader(_ section: MoreSection) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 7) {
                 Text(section.number)
@@ -200,17 +232,57 @@ struct HelpView: View {
                 .fill(Color("assistantText").opacity(0.10))
                 .frame(height: 0.5)
                 .padding(.top, 10)
+        }
+    }
 
-            ForEach(Array(section.items.enumerated()), id: \.element.id) { index, item in
-                moreRow(item)
-                if index < section.items.count - 1 {
-                    Rectangle()
-                        .fill(Color("assistantText").opacity(0.10))
-                        .frame(height: 0.5)
-                }
+    /// 全宽卡里的一列：图标 + 名称一行，说明在下方。
+    private func moreItemColumn(_ item: MoreItem) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 7) {
+                Image(systemName: item.icon)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color("appAccent"))
+                    .frame(width: 16)
+                Text(item.name)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(Color("assistantText"))
             }
+            Text(item.detail)
+                .font(.system(size: 10.5))
+                .foregroundStyle(Color("assistantText").opacity(0.60))
+                .lineSpacing(2)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
+    }
+
+    /// 「更多」菜单入口提示（右栏首页右下角 ⋯）。
+    private var entryHintCard: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "ellipsis.circle")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(Color("appAccent"))
+
+            Text("这些入口都收在右栏首页右下角的「⋯」菜单里。")
+                .font(.system(size: 11.5))
+                .foregroundStyle(Color("assistantText").opacity(0.64))
+
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 13)
+        .background { moreCardFill }
+        .overlay { moreCardStroke }
+    }
+
+    private var moreCardFill: some View {
+        RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .fill(Color.white.opacity(isDark ? 0.05 : 0.42))
+    }
+
+    private var moreCardStroke: some View {
+        RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .strokeBorder(Color("assistantText").opacity(0.08), lineWidth: 0.5)
     }
 
     private func moreRow(_ item: MoreItem) -> some View {

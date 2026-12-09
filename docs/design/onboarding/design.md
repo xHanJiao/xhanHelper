@@ -50,8 +50,8 @@
 
 ## 帮助中心
 
-入口：`⇧⌘/`（AppDelegate keyCode 44 兜底）与右栏首页「更多 → 帮助」。sheet 跟随主窗口
-（约宽 94%、高 94%，四周留 24pt；打开时取一次），左侧三个分区：
+入口：`⇧⌘/`（AppDelegate keyCode 44 兜底）与右栏首页「更多 → 帮助」。sheet 上限 1180×780，
+四周留 24pt；主窗口更小时按「窗口 − 24」收缩（打开时取一次），左侧三个分区：
 
 ### 快速上手
 
@@ -59,7 +59,8 @@
 
 ### 更多
 
-右栏首页右下角「更多」菜单的说明，7 项，三栏 section（单卡片、01/02/03、无分组说明、无页脚）：
+右栏首页右下角「更多」菜单的说明，7 项，四张卡：「01 内容」全宽（3 项横排）、
+「02 查看」「03 工具」并排，底部一张入口提示卡（⋯ 在右栏首页右下角）：
 
 - **01 内容**
   - 记忆：agent 记住的长期事实、偏好与决定。
@@ -142,3 +143,5 @@
 - 2026-12-09：七张截图补深色变体：每个 `help-tour-*` imageset 增加 `*-dark.png`（asset catalog luminosity dark），帮助 sheet 与首启浮层跟随当前外观自动切换；深色截图由 `.opencode/tour-shots/capture.py light|dark` 分别采集。影响 7 个 `help-tour-*` imageset、`.opencode/tour-shots/capture.py`、`docs/design/onboarding/design.md`。
 - 2026-12-09：首启浮层卡片底从 `chatBackground` 纯色改为 `AppBackdrop`（照片底图 + 白霜，与帮助 sheet、主窗口同一面语言），浅色下不再出现米色底板。影响 `OnboardingCoachView.swift`、`docs/design/onboarding/design.md`。
 - 2026-12-09：七张示意图按右栏 840（1400 窗口下约 60%）重拍：旧图右栏是 424 最小宽，看起来太窄；`capture.py` 启动后 `set_sidebar_width 840`。影响 7 个 `help-tour-*` imageset、`.opencode/tour-shots/capture.py`、`docs/design/onboarding/design.md`。
+- 2026-12-09：轮播左右箭头圆心再外移 12pt（视觉 offset，不占布局），底从 `surfaceInput` 纯色改为 `.thinMaterial` 玻璃。影响 `OnboardingCoachView.swift`、`docs/design/onboarding/design.md`。
+- 2026-12-09：帮助 sheet 改为固定上限 1180×780（主窗口更小时按「窗口 − 24」收缩），不再按 94% 随大窗口铺满；「更多」页由单张三栏卡改为「01 内容全宽 3 项 + 02/03 并排 + 入口提示卡」四卡布局。影响 `ContentView.swift`、`HelpView.swift`、`docs/design/onboarding/design.md`。

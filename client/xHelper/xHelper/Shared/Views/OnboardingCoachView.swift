@@ -98,6 +98,8 @@ struct QuickTourView: View {
     private var hairline: Color { text.opacity(0.10) }
     private var isDark: Bool { colorScheme == .dark }
     private static let arrowSize: CGFloat = 44
+    /// 圆心相对实景图边缘再外移的量（只挪视觉，不占布局，实景图尺寸不变）。
+    private static let arrowOutset: CGFloat = 12
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -183,17 +185,19 @@ struct QuickTourView: View {
             .accessibilityHidden(true)
             .frame(maxWidth: .infinity)
             .frame(height: shotHeight)
-            // 给左右箭头留出整颗按钮的命中区，圆心正好落在实景图容器边缘。
+            // 给左右箭头留出整颗按钮的命中区，圆心落在实景图容器边缘外 12pt。
             .padding(.horizontal, Self.arrowSize / 2)
             .overlay(alignment: .leading) {
                 arrowButton("arrow.left", key: .leftArrow, label: "上一步", id: "tour.prev", disabled: safePage == 1) {
                     goTo(safePage - 1)
                 }
+                .offset(x: -Self.arrowOutset)
             }
             .overlay(alignment: .trailing) {
                 arrowButton("arrow.right", key: .rightArrow, label: "下一步", id: "tour.next", disabled: isLast) {
                     goTo(safePage + 1)
                 }
+                .offset(x: Self.arrowOutset)
             }
             .padding(.top, 14)
     }
@@ -213,7 +217,7 @@ struct QuickTourView: View {
                 .frame(width: Self.arrowSize, height: Self.arrowSize)
                 .background {
                     Circle()
-                        .fill(Color("surfaceInput"))
+                        .fill(.thinMaterial)
                         .shadow(
                             color: isDark ? .white.opacity(0.10) : .black.opacity(0.14),
                             radius: 6,

@@ -19,6 +19,7 @@ import uuid
 
 import pytest
 
+from bridge_client import wait_for
 from native import NativeDriver
 
 REMOTE = os.environ.get("XHAN_UITEST_REMOTE_SERVER") == "1"
@@ -409,8 +410,8 @@ def _wait_card_rects(native: NativeDriver, identifier: str, needles: list[str],
 
 
 @pytest.mark.regress
-def test_journey_06_card_size_uniform(native, auth):
-    """卡片尺寸不随一轮出卡数量变化，且收起态叠卡能展开。"""
+def test_journey_06_card_size_uniform(native, bridge, auth):
+    """卡片尺寸不随一轮出卡数量变化；收起态卡面打开记录、卡背展开全部。"""
     stamp = time.strftime("%H%M%S")
     single = f"UI单卡{stamp}"
     multi = [f"UI多卡{stamp}A", f"UI多卡{stamp}B", f"UI多卡{stamp}C"]
@@ -438,8 +439,42 @@ def test_journey_06_card_size_uniform(native, auth):
     )
     for item in multi:
         _wait_bill(auth, item)
-    _wait_card_rects(native, "chat.bill-card", [multi[0]])
+    collapsed_rects = _wait_card_rects(native, "chat.bill-card", [multi[0]])
     native.wait_native("chat.card-strip.deck", timeout=TURN_TIMEOUT)
+
+    # 收起态唯一可见的卡（就是叠卡那张）：点卡面 = 打开记录，不展开条子。
+    # 先钉几何：展开热区必须从卡面右缘之后开始（旧实现会压住卡面 8pt）。
+    face = collapsed_rects[multi[0]]
+    deck = native.bounds("chat.card-strip.deck")
+    assert deck["x"] >= face["x"] + face["width"] - 1, (
+        f"展开热区压到了卡面：卡面右缘 {face['x'] + face['width']:.1f}，"
+        f"热区起点 {deck['x']:.1f}"
+    )
+
+    # 再物理点卡面最右 4pt：必须打开记录，不能展开。
+    # 刚激活的窗口第一下点击可能只用来成为 key window，没切面板就补点（最多 3 次）。
+    native.activate()
+    point = f"{face['x'] + face['width'] - 4},{face['y'] + face['height'] / 2}"
+    for attempt in range(3):
+        payload = native.agent("mouse-click", "--xy", point, "--headed")
+        assert payload.get("ok"), f"点卡面失败：{payload.get('error')}"
+        try:
+            wait_for(
+                lambda: (bridge.state().get("sidebar") or {}).get("active_tab_id")
+                == "panel:账单",
+                timeout=4,
+            )
+            break
+        except AssertionError:
+            if attempt == 2:
+                raise
+            native.activate()
+    assert native.find_all_native("chat.card-strip.deck"), "点卡面不该收起叠卡"
+    collapsed_names = [m.get("name") or "" for m in native.find_all_native("chat.bill-card")]
+    assert not any(item in name for item in multi[1:] for name in collapsed_names), (
+        "点卡面不该展开卡片条"
+    )
+
     native.click_native("chat.card-strip.deck")
     multi_rects = _wait_card_rects(native, "chat.bill-card", multi)
 

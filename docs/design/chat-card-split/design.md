@@ -121,4 +121,4 @@
 - 用户反馈：截图里红框圈住的 `>` 是**卡面自己的「打开」箭头**（`ChatRefCard.showsChevron`），和展开热区贴在一起，两个语义打架；问过「整卡当热区」「末卡不展示内容只表示折叠」两个替代方案。
 - 定稿（方案 A）：**卡片 = 打开记录，右缘卡背 = 展开**。`deckPeek` 9 → 14（两层合计 28pt），`deckTab` 只覆盖卡背露出段、不再压卡面 8pt；hover 时卡背染 `appAccent` 18% + 手型光标。
 - 不做整卡热区（会吞掉前卡的打开动作，同一张卡在队首/队尾行为不一致）；不做整张空白末卡（240×96 白占一格，少露一张真卡）。
-- 影响：`Views/ArtifactCardStrip.swift`、`docs/design/local-artifacts/design.md`。
+- 影响：`Views/ArtifactCardStrip.swift`、`scripts/uitest/tests/test_journeys.py`、`scripts/uitest/baseline/coverage.md`、`docs/design/local-artifacts/design.md`。

@@ -16,10 +16,6 @@ struct TopBarView: View {
     @ObservedObject var rightSidebar: RightSidebarManager
     @ObservedObject var chatTabManager: ChatTabManager
     @ObservedObject var conversationListVM: ConversationListViewModel
-    #if os(macOS)
-    /// Debug 设置 → 调试「显示 DEV 角标」；默认关，截图干净，需要辨认沙盒时再打开。
-    @AppStorage(LocalPaths.scoped("xhan_show_dev_badge")) private var showDevBadge = false
-    #endif
     @State private var showConversationMenu = false
     @State private var hoveredConversationID: String?
 
@@ -77,7 +73,7 @@ struct TopBarView: View {
 
     private var isDevBuild: Bool {
         #if os(macOS)
-        return LocalPaths.isDev && showDevBadge
+        return LocalPaths.isDev
         #else
         return false
         #endif

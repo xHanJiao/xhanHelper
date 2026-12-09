@@ -291,3 +291,9 @@
   `SidebarQuickEntry.all` 同源，顶栏 `⌘6` 自动变为图片；导航组仍 6 颗，宽度账不变。
   事件面板保留，改从右栏首页「更多」进入。
 - **影响文件**：`Shared/Views/{BrowsePanelView,SidebarHomeView}.swift`、`xHelperMac/App.swift`、本文件。
+
+### 2026-12-09 · DEV 徽标恢复常驻（撤回同日「默认隐藏 + 开关」）
+
+- **需求**（用户原话）：「红色的dev标签没有了，加回来」。
+- **决定**：撤回同日「DEV 徽标默认隐藏 + 调试开关」；`TopBarView.isDevBuild` 恢复为 `LocalPaths.isDev`，删除 `xhan_show_dev_badge` 开关与设置项。dev 构建顶栏 DEV 徽标常驻，与 `TopBarLayout`「降级不收」口径一致；帮助里的引导截图已是静态资产，不受影响。
+- **影响文件**：`Shared/Views/TopBarView.swift`、`xHelperMac/App.swift`、本文件。

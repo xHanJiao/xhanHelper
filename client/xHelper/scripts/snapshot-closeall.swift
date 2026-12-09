@@ -12,14 +12,14 @@ import AppKit
 private struct Pal {
     let dark: Bool
 
-    /// 右栏这块坐在窗口底图上：浅色是偏蓝灰的模糊照片，深色近黑
+    /// 右栏这块坐在窗口底图上：浅色是偏蓝的渐变，深色近黑
     var backdrop: Color {
         dark ? Color(.sRGB, red: 0.11, green: 0.11, blue: 0.12, opacity: 1)
-             : Color(.sRGB, red: 0.78, green: 0.82, blue: 0.85, opacity: 1)
+             : Color(.sRGB, red: 0.55, green: 0.67, blue: 0.78, opacity: 1)
     }
     var backdropBottom: Color {
         dark ? Color(.sRGB, red: 0.09, green: 0.09, blue: 0.10, opacity: 1)
-             : Color(.sRGB, red: 0.84, green: 0.87, blue: 0.89, opacity: 1)
+             : Color(.sRGB, red: 0.93, green: 0.91, blue: 0.84, opacity: 1)
     }
     /// 浅色 primary = 黑，深色 primary = 白
     var primary: Color { dark ? .white : .black }

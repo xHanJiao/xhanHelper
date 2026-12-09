@@ -117,7 +117,7 @@ let package = Package(
             dependencies: ["ActivityCore"],
             path: "Tests/ActivityCoreTests"
         ),
-        // ImageCompressorCore — 图片压缩的纯逻辑（降采样 + JPEG 编码），窗口底图导入用。
+        // ImageCompressorCore — 图片压缩的纯逻辑（降采样 + JPEG 编码），上传前压缩用。
         .target(
             name: "ImageCompressorCore",
             path: "xHelper/Shared",

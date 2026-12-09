@@ -6,7 +6,7 @@
 //
 // 用法：client/xHelper/scripts/snapshot-homecards.sh [输出目录]
 //
-// 只信**布局 / token**：这是纯色 + 描边的卡，可信；窗口底图（照片 backdrop）不在这里复现，
+// 只信**布局 / token**：这是纯色 + 描边的卡，可信；窗口底图（渐变 backdrop）不在这里复现，
 // 用 chatBackground 近似，别拿它评透明度。
 
 import SwiftUI

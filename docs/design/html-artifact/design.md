@@ -343,7 +343,7 @@ webView.loadHTMLString(html, baseURL: nil)    // 页面自包含，不需要 bas
 
 其他：
 
-- 底下**垫一层不透明底**，别让页面直接压在照片底图上（见 `docs/bugs/030` 那类灰闪，文档读者已在右栏跑 WKWebView，照它的做法）。
+- 底下**垫一层不透明底**，别让页面直接压在底图上（见 `docs/bugs/030` 那类灰闪，文档读者已在右栏跑 WKWebView，照它的做法）。
 - 加载失败要有错误态（别白屏），走 `LogBuffer.error` + Toast。
 
 ### 9.3 版式基线 CSS（客户端加载时注入）
@@ -355,7 +355,7 @@ webView.loadHTMLString(html, baseURL: nil)    // 页面自包含，不需要 bas
 - `min(760px, 100%)`：侧栏窄于 760 时让写死 `width:720px` 的页面收缩，而不是被 `overflow-x:hidden` 裁掉。
 - `line-height: 1.6`、正文最小 15px（挡 12px 密密麻麻的表格）
 - 表格 `max-width: 100%` + `overflow-x: hidden`（挡横向滚动）
-- 页面自带不透明底色，**不跟随 app 主题**（不透明是为了不直接压在照片底图上；页内配色由模型决定）
+- 页面自带不透明底色，**不跟随 app 主题**（不透明是为了不直接压在底图上；页内配色由模型决定）
 - 系统字体栈 `-apple-system, "PingFang SC"`
 
 **注入位置在客户端（`HTMLArtifactView`），不写进库**：基线是表现层，写进库就没法回溯——改一次版式要把所有历史页面重新生成。存储的 HTML 只有清洗结果 + CSP（服务端契约），基线随 app 版本走。

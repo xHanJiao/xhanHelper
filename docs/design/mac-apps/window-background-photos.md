@@ -1,7 +1,7 @@
 # macOS 窗口底图：固定照片 + 玻璃
 
 > 日期：2026-10-04
-> 状态：**已实施**（客户端；真机验收待做）
+> 状态：**已下线**（2026-12-10 改为程序化渐变底图，见文末「后续变更」；本文正文保留为历史记录）
 > 关联：`docs/design/mac-two-column-layout/design.md`（顶栏/标题栏几何）、`AGENTS.md`「UI 预览与设计 token」
 
 估算（开工）：1 面 / 4 缝（1 条需先建探针）/ 2–3 次真机往返 / 1 个待拍决定 · ~3–5h
@@ -234,3 +234,21 @@ content
   `.frame(maxWidth:.infinity,maxHeight:.infinity)`，`.ignoresSafeArea()` 留在 body 最外层不再跟裁剪；
   ZStack 最底补一层不透明 `Color("chatBackground")` 兜底（照片掉帧/裁边也只露底色，不露桌面）。
   未做 B（`configureWindow` 窗口级不透明兜底）。影响文件：`Shared/Views/AppBackdrop.swift`。
+- 2026-12-10：**照片底图功能整体下线，改为程序化渐变底图（方案 B「云影」）**：上部蓝 → 米白
+  （浅色 `#6398BD → #AFC7D6 → #E5E7E2 → #F7EEDD`，深色 `#1E3140 → #293C48 → #242829 → #18181A`），
+  右上白光晕、左下淡米白暖光（半径按 `max(宽,高)` 归一化）；浅色 veil 0.40→0.03、frost 0.40→0.12，
+  深色 veil 0.06 / frost 0.03。删除用户照片池（`BackgroundPhotoStore`）、导入/轮换/设置子页
+  （`BackgroundPhotoSettingsView`）、内置默认图 `bgDefault`、调参壳 `WindowBasePreview`、
+  `ImageCompressor.downscaledJPEG` 及其测试。旧数据目录 `LocalPaths.dataRoot/backgrounds/` 不主动删除
+  （功能已不读）；`xhan_bg_rotation` 键留作无害残留。`AppBackdrop` 的「整窗唯一一层底、永远不透明」
+  不变量不变。影响文件：`Shared/Views/AppBackdrop.swift`、`Shared/Views/GlassWindowModifier.swift`、
+  `Shared/Views/GlassBackground.swift`、`xHelperMac/App.swift`、`Shared/Services/ImageCompressor.swift`、
+  `Tests/ImageCompressorCoreTests/`、`Package.swift`、`scripts/snapshot-*.swift`（注释/近似底色）、
+  `docs/design/onboarding/design.md`、`docs/design/html-artifact/design.md`、
+  `docs/design/mobile-web-parity/00-overview.md`。
+
+## AGENTS.md 影响
+
+release 收口时更新「UI 预览与设计 token · 表面语言」段：窗口底从「固定照片底图（照片重度模糊成色块 +
+40% 遮罩 + 中性白霜 frost）」改为「程序化渐变底图（上蓝下米白 + 光晕；veil/frost 只做微调）」，
+并删除 `BackgroundPhotoStore.swift` 引用。

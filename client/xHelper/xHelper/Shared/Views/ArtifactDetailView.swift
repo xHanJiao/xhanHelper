@@ -98,7 +98,7 @@ struct ArtifactDetailView: View {
             )
         }
         .frame(width: Layout.docTocExpandedWidth)
-        // 纸底与文档侧栏对齐（右栏本身没有卡片底，不铺就直接压在照片底图上）；
+        // 纸底与文档侧栏对齐（右栏本身没有卡片底，不铺就直接压在底图上）；
         // 材质而非 Color.white：深色模式下 .primary 文字才读得出来。
         .background(.regularMaterial)
     }

@@ -440,7 +440,7 @@ private struct WindowShot: View {
         }
     }
 
-    /// 底图：真机是照片重模糊 + 40% 遮罩 + 白霜；离屏只能近似成同色系渐变 + 几团色斑。
+    /// 底图：真机是程序化渐变 + 白霜；离屏只能近似成同色系渐变 + 几团色斑。
     private var backdrop: some View {
         ZStack {
             LinearGradient(colors: [p.bgTop, p.bgBottom], startPoint: .topLeading, endPoint: .bottomTrailing)

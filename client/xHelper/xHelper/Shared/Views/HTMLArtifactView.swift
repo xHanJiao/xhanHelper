@@ -56,7 +56,7 @@ struct HTMLArtifactView: View {
 
     var body: some View {
         ZStack {
-            // 不透明纸底：别让页面直接压在照片底图上（docs/bugs/030 那类灰闪）
+            // 不透明纸底：别让页面直接压在底图上（docs/bugs/030 那类灰闪）
             Color.white
             ArtifactWebView(html: html) { message in
                 loadFailed = true

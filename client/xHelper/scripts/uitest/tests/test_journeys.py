@@ -13,6 +13,7 @@ import json
 import os
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
@@ -134,6 +135,33 @@ def _wait_document(auth: dict, title: str, timeout: float = TURN_TIMEOUT) -> dic
                 return doc
         time.sleep(1)
     pytest.fail(f"文档列表里等不到「{title}」（{timeout}s，最后：{last}）")
+
+
+def _wait_bill(auth: dict, item: str, timeout: float = TURN_TIMEOUT) -> dict:
+    deadline = time.time() + timeout
+    last = ""
+    while time.time() < deadline:
+        path = "/api/bills?limit=50&keyword=" + urllib.parse.quote(item)
+        bills = (_api(auth, "GET", path) or {}).get("bills") or []
+        last = f"账单数 {len(bills)}"
+        for bill in bills:
+            if bill.get("item") == item:
+                return bill
+        time.sleep(1)
+    pytest.fail(f"账单列表里等不到「{item}」（{timeout}s，最后：{last}）")
+
+
+def _wait_memory(auth: dict, timeout: float = TURN_TIMEOUT) -> dict:
+    """等当前测试用户的第一条记忆。测试用户每轮新注册，当前只会写入本条记忆。"""
+    deadline = time.time() + timeout
+    last = ""
+    while time.time() < deadline:
+        memories = (_api(auth, "GET", "/api/memories?limit=50") or {}).get("memories") or []
+        last = f"记忆数 {len(memories)}"
+        if memories:
+            return memories[0]
+        time.sleep(1)
+    pytest.fail(f"记忆列表里等不到记录（{timeout}s，最后：{last}）")
 
 
 def _wait_sidebar_active(bridge, tab_id: str, timeout: float = 20) -> None:
@@ -303,3 +331,53 @@ def test_journey_04_image_edit_card(native, bridge, auth):
     assert (edit_card.get("width"), edit_card.get("height")) == (1152, 864), f"尺寸不对：{edit_card}"
 
     native.wait_native("chat.image-card.download", timeout=60)
+
+
+@pytest.mark.regress
+def test_journey_05_bill_and_memory_cards(native, bridge, auth):
+    """账单/记忆卡片：真实写库 → 两张分栏卡 → 点账单开列表、点记忆弹详情。"""
+    stamp = time.strftime("%H%M%S")
+    item = f"UI账单{stamp}"
+    memory_text = "我不吃香菜，点外卖时总会备注不要香菜"
+    amount_text = "¥12.34"
+
+    native.resize(1379, 870)
+    _send(
+        native,
+        "请连续完成两件事，不要问我、不要先解释："
+        f"1）调用 bookkeeping 的 create_bill 记一笔账：item 写「{item}」，amount 12.34，"
+        "category1「餐饮」，category2「堂食」，consume_type「一次性」，owner「测试」，date 用今天。"
+        "2）调用 record_memory 记一条长期偏好：topic 写「饮食」，"
+        f"summary 写「{memory_text}」，facts 照抄用户原话「我不吃香菜」。"
+        "两件都做完后只回复 DONE。",
+    )
+
+    bill = _wait_bill(auth, item)
+    assert bill.get("amount") == 12.34, f"账单金额不对：{bill}"
+    assert (bill.get("category1"), bill.get("category2")) == ("餐饮", "堂食"), f"账单分类不对：{bill}"
+
+    memory = _wait_memory(auth)
+    value = memory.get("memory_value") or ""
+    assert value, f"记忆正文为空：{memory}"
+
+    # UI 首证：两张卡都渲染了，且展示的是服务端权威内容。
+    # SwiftUI 把卡内标题/正文合并进 Button 的 AX name（中间以「、」拼接），
+    # 所以按 native_id 取卡再核对 name，不要等独立 statictext。
+    bill_card = native.wait_native("chat.bill-card", timeout=TURN_TIMEOUT)
+    bill_name = bill_card.get("name") or ""
+    assert item in bill_name, f"账单卡没显示项目：{bill_name!r}"
+    assert amount_text in bill_name, f"账单卡没显示金额：{bill_name!r}"
+
+    memory_card = native.wait_native("chat.memory-card", timeout=TURN_TIMEOUT)
+    memory_name = memory_card.get("name") or ""
+    assert value in memory_name, f"记忆卡没显示正文：{memory_name!r}"
+
+    # 点账单卡 → 右栏切到账单列表，行里能看到刚才那笔。
+    native.click_native("chat.bill-card")
+    _wait_sidebar_active(bridge, "panel:账单")
+    native.wait_text(item, timeout=30)
+
+    # 点记忆卡 → 右栏切到记忆列表，并弹出该条详情。
+    native.click_native("chat.memory-card")
+    _wait_sidebar_active(bridge, "panel:记忆")
+    native.wait_native("memory.detail", timeout=30)

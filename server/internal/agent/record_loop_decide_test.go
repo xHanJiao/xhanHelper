@@ -148,9 +148,121 @@ func TestRecordInline_DropsFactsWithoutConversation(t *testing.T) {
 	if out["action"] != "none" {
 		t.Fatalf("unexpected action: %s", raw)
 	}
+	if _, ok := out["topic"]; ok {
+		t.Fatalf("no write must not carry card fields: %s", raw)
+	}
+	if _, ok := out["memory_value"]; ok {
+		t.Fatalf("no write must not carry card fields: %s", raw)
+	}
 	// convID 为空 → facts 全部丢弃，决策循环不应把它们写进记忆。
 	if f.store.Size() != 0 {
 		t.Fatalf("no memory should be written, store size=%d", f.store.Size())
+	}
+}
+
+func TestRecordInline_CardFieldsForAddUseFinalTopic(t *testing.T) {
+	f := setupRecordLoopIO(t)
+	mock := &syncMockLLM{responses: []llm.Message{
+		{Content: "旅行"}, // nameTopic 定稿：入参 topic 被改写
+		{ToolCalls: []llm.ToolCall{
+			{ID: "call-1", Function: llm.ToolCallFunction{
+				Name: "memory__save_memory", Arguments: `{"topic":"入参主题","summary":"计划十月去杭州"}`,
+			}},
+		}},
+		{Content: "完成"},
+	}}
+	d := NewRecordDecisionLoop(f.deps, RecordLoopConfig{MaxIterations: 2, NeighborThresh: 0.5}, "inline")
+	d.deps.FlashLLM = mock
+	raw, err := d.RecordInline(context.Background(), "u1", "", "入参主题", "计划去杭州", nil)
+	if err != nil {
+		t.Fatalf("RecordInline: %v", err)
+	}
+	var out map[string]string
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("decode result: %v (%s)", err, raw)
+	}
+	if out["action"] != "add" || out["id"] == "" {
+		t.Fatalf("unexpected result: %s", raw)
+	}
+	if out["topic"] != "旅行" || out["memory_value"] != "计划十月去杭州" {
+		t.Fatalf("card fields must use persisted memory, got %+v", out)
+	}
+	m, err := f.memRepo.FindByID(context.Background(), "u1", out["id"])
+	if err != nil || m == nil {
+		t.Fatalf("memory not persisted: %+v %v", m, err)
+	}
+	if m.Topic != out["topic"] || m.MemoryValue != out["memory_value"] {
+		t.Fatalf("card fields differ from DB: card=%+v db=%+v", out, m)
+	}
+}
+
+func TestRecordInline_CardFieldsForUpdateUsePersistedValue(t *testing.T) {
+	f := setupRecordLoopIO(t)
+	f.seedMemory(t, "mem00001", "旅行", "旧计划")
+	f.store.Upsert(model.VectorPrefixMemory+"mem00001", []float64{1, 0}, map[string]string{
+		"type": model.VectorTypeMemory, "user_id": "u1", "topic": "旅行", "content": "旧计划",
+	})
+	mock := &syncMockLLM{responses: []llm.Message{
+		{Content: "旅行"},
+		{ToolCalls: []llm.ToolCall{
+			{ID: "call-1", Function: llm.ToolCallFunction{
+				Name: "memory__update_memory", Arguments: `{"target_id":"mem00001","summary":"改期到十一月"}`,
+			}},
+		}},
+		{Content: "完成"},
+	}}
+	d := NewRecordDecisionLoop(f.deps, RecordLoopConfig{MaxIterations: 2, NeighborThresh: 0.5}, "inline")
+	d.deps.FlashLLM = mock
+	raw, err := d.RecordInline(context.Background(), "u1", "", "旅行", "改期到十一月", nil)
+	if err != nil {
+		t.Fatalf("RecordInline: %v", err)
+	}
+	var out map[string]string
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("decode result: %v (%s)", err, raw)
+	}
+	if out["action"] != "update" || out["id"] != "mem00001" {
+		t.Fatalf("unexpected result: %s", raw)
+	}
+	if out["topic"] != "旅行" || out["memory_value"] != "改期到十一月" {
+		t.Fatalf("card fields must use persisted memory, got %+v", out)
+	}
+}
+
+func TestAddCardFields_DegradesOnLookupError(t *testing.T) {
+	f := setupRecordLoopIO(t)
+	sqlDB, err := f.db.DB()
+	if err != nil {
+		t.Fatalf("underlying db: %v", err)
+	}
+	if err := sqlDB.Close(); err != nil {
+		t.Fatalf("close db: %v", err)
+	}
+
+	d := &RecordDecisionLoop{deps: f.deps}
+	out := map[string]string{"action": "add", "id": "mem00001", "summary": "x"}
+	d.addCardFields(context.Background(), "u1", &recordLoopResult{Action: "add", ID: "mem00001"}, out)
+
+	if _, ok := out["topic"]; ok {
+		t.Fatalf("lookup error must not write topic: %+v", out)
+	}
+	if _, ok := out["memory_value"]; ok {
+		t.Fatalf("lookup error must not write memory_value: %+v", out)
+	}
+	if out["action"] != "add" || out["id"] != "mem00001" || out["summary"] != "x" {
+		t.Fatalf("lookup error must keep original fields: %+v", out)
+	}
+}
+
+func TestAddCardFields_SkipsNonWriteActions(t *testing.T) {
+	// MemRepo 故意置 nil：非 add/update 根本不该查库。
+	d := &RecordDecisionLoop{deps: &RecordDeps{}}
+	for _, action := range []string{"none", "confirm", "delete"} {
+		out := map[string]string{"action": action, "id": "m1"}
+		d.addCardFields(context.Background(), "u1", &recordLoopResult{Action: action, ID: "m1"}, out)
+		if len(out) != 2 {
+			t.Fatalf("%s must not touch card fields: %+v", action, out)
+		}
 	}
 }
 

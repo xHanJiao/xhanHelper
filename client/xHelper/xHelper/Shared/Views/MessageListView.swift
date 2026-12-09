@@ -27,6 +27,10 @@ struct MessageListView: View {
     let verifyStatus: VerifyStatus?   // 响应检验状态（最新助手气泡下方 pill）
     let onOpenDocument: (String) -> Void
     let onOpenArtifact: (String, String) -> Void
+    /// 账单卡：打开右栏账单列表
+    let onOpenBills: () -> Void
+    /// 记忆卡：打开右栏记忆面板并定位该条
+    let onOpenMemory: (String) -> Void
     /// 生图占位卡上的「停止」：走现有 stopStreaming 流程。
     let onStopImageGeneration: () -> Void
     let hasMoreBefore: Bool
@@ -366,12 +370,16 @@ struct MessageListView: View {
         case html(ArtifactRef)
         case document(DocumentRef)
         case image(ImageCard)
+        case bill(BillRef)
+        case memory(MemoryRef)
 
         var id: String {
             switch self {
             case .html(let ref): return Self.htmlKey(ref.id)
             case .document(let ref): return "doc:\(ref.id)"
             case .image(let card): return Self.imageKey(card.id)
+            case .bill(let ref): return "bill:\(ref.id)"
+            case .memory(let ref): return "mem:\(ref.id)"
             }
         }
 
@@ -380,8 +388,12 @@ struct MessageListView: View {
         static func imageKey(_ imageID: String) -> String { "img:\(imageID)" }
 
         static func cards(from artifact: LocalArtifact) -> [ChatCard] {
-            if case .docRefs(let refs) = artifact { return refs.map { .document($0) } }
-            return []
+            switch artifact {
+            case .docRefs(let refs): return refs.map { .document($0) }
+            case .bill(let ref): return [.bill(ref)]
+            case .memory(let ref): return [.memory(ref)]
+            case .chart: return []
+            }
         }
     }
 
@@ -606,6 +618,18 @@ struct MessageListView: View {
             )
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, Layout.chatHorizontalPadding + 14)
+        case .bill(let ref):
+            #if os(macOS)
+            BillRefCard(ref: ref) { onOpenBills() }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, Layout.chatHorizontalPadding + 14)
+            #endif
+        case .memory(let ref):
+            #if os(macOS)
+            MemoryRefCard(ref: ref) { onOpenMemory(ref.id) }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, Layout.chatHorizontalPadding + 14)
+            #endif
         }
     }
 
@@ -641,6 +665,26 @@ struct MessageListView: View {
                 onOpen: { openImageCard(card) },
                 onStop: onStopImageGeneration
             )
+        case .bill(let ref):
+            #if os(macOS)
+            BillRefCard(
+                ref: ref,
+                width: ArtifactCardMetrics.width,
+                height: ArtifactCardMetrics.height
+            ) {
+                onOpenBills()
+            }
+            #endif
+        case .memory(let ref):
+            #if os(macOS)
+            MemoryRefCard(
+                ref: ref,
+                width: ArtifactCardMetrics.width,
+                height: ArtifactCardMetrics.height
+            ) {
+                onOpenMemory(ref.id)
+            }
+            #endif
         }
     }
 
@@ -802,6 +846,18 @@ struct MessageListView: View {
                 .padding(.horizontal, Layout.chatHorizontalPadding + 14)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            #endif
+        case .bill(let ref):
+            #if os(macOS)
+            BillRefCard(ref: ref) { onOpenBills() }
+                .padding(.horizontal, Layout.chatHorizontalPadding + 14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            #endif
+        case .memory(let ref):
+            #if os(macOS)
+            MemoryRefCard(ref: ref) { onOpenMemory(ref.id) }
+                .padding(.horizontal, Layout.chatHorizontalPadding + 14)
+                .frame(maxWidth: .infinity, alignment: .leading)
             #endif
         }
     }

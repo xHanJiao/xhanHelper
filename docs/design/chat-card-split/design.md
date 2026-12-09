@@ -96,3 +96,10 @@
 
 - 用户真机反馈条内卡片偏高：条内整卡 240×120 → 240×96（单张 360×180 不变）。
 - 影响：`ArtifactCardStrip.swift`、`mockup.html`；`snapshot-cardstrip.sh` 复渲确认文档/灵阅/图片三类卡仍完整。
+
+### 2026-12-09 · 新增账单卡与记忆卡
+
+- 卡片类型从三类扩到五类：账单（`sidebar_bills`，title=一级/二级，正文=项目·金额）与记忆（`sidebar_memory`，title=topic，正文=memory_value），外观、尺寸、圆角、chevron 全部复用 `ChatRefCard` / `ArtifactCardMetrics`。
+- 出卡只认写操作：`bookkeeping.create_bill` / `update_bill`、`record_memory` 的 `add` / `update`；查询、作废、delete/confirm 不出卡。与文档卡同用「同 id 只留最新」去重。
+- 点击：账单开右栏账单列表；记忆按 id 拉最新记录后开记忆面板并弹 `MemoryDetailOverlay`，被合并/删除时 Toast。
+- 影响：`Shared/LocalArtifacts/{BillRef,MemoryRef,LocalArtifact}.swift`、`Models/LocalToolResultData.swift`、`Views/{BillRefCard,MemoryRefCard,MessageListView,ChatView,ContentView,MemoryListView}.swift`、`ViewModels/{ChatViewModel,ChatTabManager,MemoryViewModel}.swift`、`Services/{APIClient,SidebarEntryCoordinator}.swift`、`agent/record_loop.go`、`scripts/snapshot-cardstrip.{swift,sh}`、`docs/design/memory-note-rework/design.md`。

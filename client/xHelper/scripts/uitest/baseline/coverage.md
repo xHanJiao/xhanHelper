@@ -60,11 +60,14 @@
 cd server && go test ./internal/controller -run TestRouteInventory -update-routes
 # AX / 接口字段：按实际值改 JSON，再跑 --ship 验证
 # 用例清单：新增 / 改名测试后重生成
+# 注意先写临时文件再 mv：直接 `> baseline/suite.json` 会在 pytest 收集前把基线截空，
+# test_manifest 导入失败，失败行会被写进新基线（踩过）。
 cd client/xHelper/scripts/uitest
 python3 -m pytest tests --collect-only -q 2>/dev/null \
   | grep '^tests/' \
   | python3 -c 'import sys,json; print(json.dumps([l.strip() for l in sys.stdin if l.strip()], indent=2, ensure_ascii=False))' \
-  > baseline/suite.json
+  > /tmp/suite.json.new
+mv /tmp/suite.json.new baseline/suite.json
 ```
 
 不要从一次失败的运行里直接抄新值：先确认失败是「预期变更」还是「真回归」。

@@ -69,6 +69,14 @@ private let mockImage = SnapCard.image(
               ratio: "4:3", resolution: "1K", prompt: "雪夜山谷里的小木屋，暖黄灯光倾在窗台", available: true)
 )
 
+private let mockBill = SnapCard.bill(
+    BillRef(id: "bill-1", category: "餐饮/堂食", item: "午饭", amount: 28.5)
+)
+
+private let mockMemory = SnapCard.memory(
+    MemoryRef(id: "mem-1", topic: "旅行", content: "计划十月去杭州，住西湖附近，行程四天。")
+)
+
 private let mockGenerating = SnapCard.image(
     ImageCard(id: "img-p", ratio: "4:3", resolution: "1K", localStatus: .generating)
 )
@@ -85,12 +93,16 @@ private enum SnapCard: Identifiable {
     case doc(DocumentRef)
     case html(title: String, summary: String)
     case image(ImageCard)
+    case bill(BillRef)
+    case memory(MemoryRef)
 
     var id: String {
         switch self {
         case .doc(let ref): return "doc:\(ref.id)"
         case .html(let title, _): return "html:\(title)"
         case .image(let card): return "img:\(card.id)"
+        case .bill(let ref): return "bill:\(ref.id)"
+        case .memory(let ref): return "mem:\(ref.id)"
         }
     }
 }
@@ -139,6 +151,10 @@ private struct ChatShot: View {
             HTMLArtifactCard(title: title, summary: summary, width: width, height: height, onOpen: {})
         case .image(let card):
             ImageRefCardView(card: card, width: width, height: height, onOpen: {}, onStop: {}, onDownload: {})
+        case .bill(let ref):
+            BillRefCard(ref: ref, width: width, height: height, onOpen: {})
+        case .memory(let ref):
+            MemoryRefCard(ref: ref, width: width, height: height, onOpen: {})
         }
     }
 }
@@ -217,12 +233,16 @@ private func run(outDir: URL, mode: String) -> Bool {
             Shot(name: "03a-单张-图片-生成中-620", cards: [mockGenerating], width: 620, expanded: false, dark: false),
             Shot(name: "03b-单张-图片-失败-620", cards: [mockError], width: 620, expanded: false, dark: false),
             Shot(name: "03c-单张-图片-已清理-620", cards: [mockUnavailable], width: 620, expanded: false, dark: false),
+            Shot(name: "03d-单张-账单-620", cards: [mockBill], width: 620, expanded: false, dark: false),
+            Shot(name: "03e-单张-记忆-620", cards: [mockMemory], width: 620, expanded: false, dark: false),
             Shot(name: "04-三张-收起-620", cards: three, width: 620, expanded: false, dark: false),
             Shot(name: "05-三张-展开-860-横向可滑(无收起控件)", cards: three, width: 860, expanded: true, dark: false),
             Shot(name: "06-四张-收起-420窄", cards: four, width: 420, expanded: false, dark: false),
             // 复现「只剩一个 ＋N 格、一张卡都没有」那个宽度（可用宽 ≈ 280 = 356 - 2*38）
             Shot(name: "07-四张-收起-356超窄-至少一张卡", cards: four, width: 356, expanded: false, dark: false),
             Shot(name: "08-八张-收起-900", cards: eight, width: 900, expanded: false, dark: false),
+            Shot(name: "08a-五张-混排-账单记忆-900", cards: [.doc(mockRefs[0]), mockHTML, mockImage, mockBill, mockMemory], width: 900, expanded: false, dark: false),
+            Shot(name: "08b-两张-账单记忆-条内-620", cards: [mockBill, mockMemory], width: 620, expanded: false, dark: false),
         ]
     }
     if mode == "dark" || mode == "both" {
@@ -230,6 +250,8 @@ private func run(outDir: URL, mode: String) -> Bool {
             Shot(name: "09-三张-收起-620-深色", cards: three, width: 620, expanded: false, dark: true),
             Shot(name: "10-三张-展开-860-深色", cards: three, width: 860, expanded: true, dark: true),
             Shot(name: "11-单张-图片-620-深色", cards: [mockImage], width: 620, expanded: false, dark: true),
+            Shot(name: "11a-单张-账单-620-深色", cards: [mockBill], width: 620, expanded: false, dark: true),
+            Shot(name: "11b-单张-记忆-620-深色", cards: [mockMemory], width: 620, expanded: false, dark: true),
         ]
     }
 

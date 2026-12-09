@@ -959,7 +959,7 @@ struct ImportResult: Codable {
 
 // MARK: Memory model
 
-struct UserMemory: Identifiable, Codable {
+struct UserMemory: Identifiable, Codable, Equatable {
     let id: String
     let userId: String
     let memoryValue: String

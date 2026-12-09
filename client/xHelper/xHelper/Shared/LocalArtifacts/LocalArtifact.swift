@@ -10,6 +10,10 @@ enum LocalArtifact: Equatable {
     /// 文档引用。**当前恒为单元素**（`upsertRoundDocumentRef` 每篇文档各落一条 `[merged]`）——
     /// 条子与「＋N」都按「一个产物 = 一张卡」算；真要一条装多张，得先把条子改成按卡片数展平。
     case docRefs([DocumentRef])
+    /// 一笔账单（create/update 的出卡入口）。
+    case bill(BillRef)
+    /// 一条记忆（record_memory add/update 的出卡入口）。
+    case memory(MemoryRef)
 
     /// 从持久化的 (type, payload) 解码；载荷损坏返回 nil（调用方跳过该条）。
     init?(type: LocalToolResultType, payload: Data) {
@@ -20,6 +24,12 @@ enum LocalArtifact: Equatable {
         case .docRefs:
             guard let v = try? JSONDecoder().decode([DocumentRef].self, from: payload) else { return nil }
             self = .docRefs(v)
+        case .bill:
+            guard let v = try? JSONDecoder().decode(BillRef.self, from: payload) else { return nil }
+            self = .bill(v)
+        case .memory:
+            guard let v = try? JSONDecoder().decode(MemoryRef.self, from: payload) else { return nil }
+            self = .memory(v)
         }
     }
 
@@ -27,6 +37,8 @@ enum LocalArtifact: Equatable {
         switch self {
         case .chart: return .chart
         case .docRefs: return .docRefs
+        case .bill: return .bill
+        case .memory: return .memory
         }
     }
 
@@ -35,7 +47,7 @@ enum LocalArtifact: Equatable {
     /// 渲染侧对应 `MessageListView.stripCard` / `singleCard` 的穷尽 switch。
     var isCardArtifact: Bool {
         switch self {
-        case .docRefs: return true
+        case .docRefs, .bill, .memory: return true
         case .chart: return false
         }
     }
@@ -44,6 +56,8 @@ enum LocalArtifact: Equatable {
         switch self {
         case .chart(let v): return try JSONEncoder().encode(v)
         case .docRefs(let v): return try JSONEncoder().encode(v)
+        case .bill(let v): return try JSONEncoder().encode(v)
+        case .memory(let v): return try JSONEncoder().encode(v)
         }
     }
 }

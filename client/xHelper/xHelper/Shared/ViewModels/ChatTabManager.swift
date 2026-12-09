@@ -123,6 +123,12 @@ final class ChatTabManager: ObservableObject {
         vm.onOpenArtifact = { id, title in
             ArtifactOpenCoordinator.shared.open(id: id, title: title)
         }
+        vm.onOpenBills = {
+            SidebarEntryCoordinator.shared.openPanel(.bills)
+        }
+        vm.onOpenMemory = { id in
+            SidebarEntryCoordinator.shared.openMemory(id: id)
+        }
         tabs.append(tab)
         activate(tab)
         resetBlank(tab)
@@ -164,6 +170,12 @@ final class ChatTabManager: ObservableObject {
         }
         vm.onOpenArtifact = { id, title in
             ArtifactOpenCoordinator.shared.open(id: id, title: title)
+        }
+        vm.onOpenBills = {
+            SidebarEntryCoordinator.shared.openPanel(.bills)
+        }
+        vm.onOpenMemory = { id in
+            SidebarEntryCoordinator.shared.openMemory(id: id)
         }
         vm.onEphemeralChanged = { [weak tab] in tab?.isEphemeral = $0 }
         tabs.append(tab)

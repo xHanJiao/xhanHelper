@@ -12,9 +12,9 @@ from pathlib import Path
 
 import pytest
 
-from bridge_client import wait_tab_loaded
+from uitest.drivers.bridge_client import wait_tab_loaded
 
-BASELINE = Path(__file__).resolve().parents[1] / "baseline"
+BASELINE = Path(__file__).resolve().parents[2] / "targets/xhan_helper/baseline"
 SHAPES: dict[str, list[str]] = json.loads((BASELINE / "api-shapes.json").read_text())
 AX: dict[str, list[str]] = json.loads((BASELINE / "ax.json").read_text())
 
@@ -42,6 +42,7 @@ def _status(base: str, path: str) -> int:
 
 
 def test_health_without_auth(api):
+    """无 token 访问 /api/health 返回 200，状态 ready/starting。"""
     status, body = _raw_json(api.base, "/api/health")
     assert status == 200
     assert body.get("status") in ("ready", "starting")
@@ -49,15 +50,18 @@ def test_health_without_auth(api):
 
 @pytest.mark.parametrize("path", list(SHAPES) + ["/api/admin/users"])
 def test_api_requires_auth(api, path):
+    """业务接口不带 token 一律 401。"""
     assert _status(api.base, path) == 401, f"{path} 没带 token 也应该 401"
 
 
 def test_unknown_api_route_is_404(api):
+    """未知 /api 路由返回 404。"""
     assert _status(api.base, "/api/definitely-not-a-route") == 404
 
 
 @pytest.mark.parametrize(("path", "keys"), SHAPES.items())
 def test_api_shape(api, path, keys):
+    """列表接口的热点字段一个都不少（新增字段不拦）。"""
     data = api.get(path)
     assert isinstance(data, dict), f"{path} 的 data 不是对象"
     missing = set(keys) - set(data)

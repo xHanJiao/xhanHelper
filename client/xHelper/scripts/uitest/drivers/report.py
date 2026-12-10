@@ -10,6 +10,8 @@ import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+from .catalog import collect
+
 
 def parse_junit(path: Path):
     if not path.is_file():
@@ -69,10 +71,15 @@ def main():
     parser.add_argument("--instance", required=True)
     parser.add_argument("--gate-json", default="")
     parser.add_argument("--artifacts", default="")
+    parser.add_argument("--tests-dir", default="")
+    parser.add_argument("--title", default="UI 测试报告")
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
 
     cases = parse_junit(Path(args.junit))
+    titles: dict[str, str] = {}
+    if args.tests_dir:
+        titles = {case.name: case.title for case in collect(Path(args.tests_dir))}
     cef_log = Path(args.cef_log).read_text() if Path(args.cef_log).is_file() else "(没有运行)"
     cef_pass = "PASS cef_check" in cef_log
     instance = json.loads(Path(args.instance).read_text())
@@ -87,12 +94,17 @@ def main():
     rows = []
     for case in cases:
         mark = {"passed": "✓", "failed": "✕", "skipped": "–"}[case["status"]]
+        title = titles.get(case["name"].split("[", 1)[0])
+        label = (
+            f"<div>{html.escape(title)}</div><code>{html.escape(case['name'])}</code>"
+            if title else html.escape(case["name"])
+        )
         detail = ""
         if case["detail"]:
             detail = f"<details><summary>失败详情</summary><pre>{html.escape(case['detail'])}</pre></details>"
         rows.append(
             f"<tr class='{case['status']}'><td class='mark'>{mark}</td>"
-            f"<td>{html.escape(case['name'])}</td>"
+            f"<td>{label}</td>"
             f"<td class='num'>{case['time']:.2f}s</td><td>{detail}</td></tr>"
         )
 
@@ -148,7 +160,7 @@ def main():
     page = f"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>P0b 测试报告 · {html.escape(args.slug)}</title>
+<title>{html.escape(args.title)} · {html.escape(args.slug)}</title>
 <style>
 :root {{
   --bg:#F7EEDD; --bg-deep:#EFE2C8; --text:#3B2E1F; --accent:#2F7D63;
@@ -191,7 +203,7 @@ details summary {{ cursor:pointer; color:var(--bad); }}
   border-radius:8px; padding:4px 10px; cursor:pointer; }}
 </style></head><body>
 <div class="wrap">
-  <h1>UI 测试报告 · Debug 测试实例</h1>
+  <h1>{html.escape(args.title)} · Debug 测试实例</h1>
   <div class="sub">生成于 {generated} · 实例 <code>{html.escape(args.slug)}</code></div>
   <div class="cards">
     <div class="card"><div class="n ok">{passed}</div><div class="l">pytest 通过</div></div>

@@ -1,5 +1,21 @@
 # 后台 UI 测试（P0a 探针 / P0a.5 多实例 / P0b bridge + CDP / P0c 原生 UI / P1 验收门 / P2 自起后端 / P2.2 基线回归）
 
+> **先看 [`CASES.md`](CASES.md)**：70 条用例的中文说明、标记和单跑命令。
+> 本 README 讲运行方式、安全边界和实现细节。
+
+## 目录
+
+```
+uitest/
+├── run_uitest.sh            # 宿主仓库验收门（CI/构建/起后端），未来独立时留在这里
+├── protocol/                # 桥协议版本与信封校验
+├── drivers/                 # 通用驱动：native/bridge/api/locks/artifacts/report/catalog
+├── targets/xhan_helper/     # App 专有：常量、构建、测试用户、种子、假方舟、基线
+├── tests/xhan_helper/       # 用例
+├── CASES.md                 # 用例目录（自动生成）
+└── README.md
+```
+
 不抢前台、不动鼠标地在 Debug 实例上驱动 xhanHelper（安全档；会碰物理鼠标/键盘/前台
 的侵入档见「用户在用电脑时」）：原生控件用 agent-desktop，
 CEF 网页走 CDP + Playwright，领域动作走 Debug-only 测试桥。协议与安全边界见
@@ -18,7 +34,7 @@ client/xHelper/scripts/uitest/run_uitest.sh --dev-server  # 只跑安全档 UI/�
 默认不在每次改动后跑。先判断用户是否在电脑前：
 
 ```bash
-python3 client/xHelper/scripts/uitest/user_idle.py --now   # 0=离场 / 1=在场 / 2=读不到
+python3 client/xHelper/scripts/uitest/drivers/user_idle.py --now   # 0=离场 / 1=在场 / 2=读不到
 ```
 
 离场 → `--ship`（release 用 `--regress`）；在场 → 不跑，交手工清单。阈值 `--min`（默认 600 秒）或 `XHAN_UITEST_PRESENCE_IDLE`。
@@ -44,7 +60,7 @@ python3 client/xHelper/scripts/uitest/user_idle.py --now   # 0=离场 / 1=在场
   测试实例自己的偏好域 `xhanx.cn.xHelperMac.dev.<slug>`；不碰正常 dev/prod App 的登录态。
   跑完（非 `--keep`）清掉这些键；自起后端的数据跟报告一起留在 `backend-data/`（复用
   `make dev` 时才进 dev 库）。
-- 真实旅程在 `tests/test_journeys.py`（只有远程模式才跑，普通 `run_uitest.sh` 会 skip）：
+- 真实旅程在 `tests/xhan_helper/test_journeys.py`（只有远程模式才跑，普通 `run_uitest.sh` 会 skip）：
   - `journey_01`：输入框 → 发送键 → 真实 SSE/LLM → 气泡出现回复 → API 里消息已落库。
   - `journey_02`：聊天触发 `document` 工具 → 文档写入测试库 → 右栏「文档」列表出现卡片 →
     点开阅读器 tab → 正文文本出现在 AX 树。
@@ -64,28 +80,28 @@ python3 client/xHelper/scripts/uitest/user_idle.py --now   # 0=离场 / 1=在场
 
 - `seed.py`：每轮注册新测试用户后，用 `POST /api/bills/import` 写一条固定账单
   （`UITEST基线午餐`）；文档/灵阅没有创建 API，面板薄片按「有数据断言行、无数据断言空态」。
-  图片有上传接口，`tests/test_images.py` 用它造网格布局夹具。不直写测试库，唯一例外是
+  图片有上传接口，`tests/xhan_helper/test_images.py` 用它造网格布局夹具。不直写测试库，唯一例外是
   该夹具给测试库补 `description` / 改 `source` 两列（只碰这两列）。种子失败 → exit 3（UI 未验）。
-- `tests/test_contracts.py`：9 个热点 GET 的顶层字段（`baseline/api-shapes.json`）、
-  无 token 401、未知路由 404、主窗稳定 identifier（`baseline/ax.json`，只拦缺失，新增不拦）。
-- `tests/test_surfaces.py`：账单/书架/灵阅/文档/图片 5 个原生面板各一条，断言真实数据或空态。
-- `tests/test_images.py`：图片网格同一行的卡片顶边对齐（有描述 / 无描述混排，守护 docs/bugs/090）；
+- `tests/xhan_helper/test_contracts.py`：9 个热点 GET 的顶层字段（`targets/xhan_helper/baseline/api-shapes.json`）、
+  无 token 401、未知路由 404、主窗稳定 identifier（`targets/xhan_helper/baseline/ax.json`，只拦缺失，新增不拦）。
+- `tests/xhan_helper/test_surfaces.py`：账单/书架/灵阅/文档/图片 5 个原生面板各一条，断言真实数据或空态。
+- `tests/xhan_helper/test_images.py`：图片网格同一行的卡片顶边对齐（有描述 / 无描述混排，守护 docs/bugs/090）；
   来源筛选「全部 / AI 生成 / 上传」只显示对应来源（服务端过滤），并覆盖分桶空态 +「显示全部」。
 - `server/internal/controller/routes_test.go`：把 `r.Routes()` 快照进
   `testdata/routes.golden`（99 条）；改路由必须显式更新：
   `cd server && go test ./internal/controller -run TestRouteInventory -update-routes`。
-- 覆盖边界与未覆盖项见 `baseline/coverage.md`（后台流水线、Web 前端、admin/分享、语音/MCP
+- 覆盖边界与未覆盖项见 `targets/xhan_helper/baseline/coverage.md`（后台流水线、Web 前端、admin/分享、语音/MCP
   不在本门内）。
 
 ### 完整回归（B，`--regress`）
 
-- `tests/test_agent_journeys.py` 8 条 API/SSE 旅程：记账、文档、提醒、记忆、灵阅、检索、
+- `tests/xhan_helper/test_agent_journeys.py` 8 条 API/SSE 旅程：记账、文档、提醒、记忆、灵阅、检索、
   子任务（`user_context`）、plan 只读安全。每条只断言 `tool_calls_json` 含目标工具 +
   对应 DB 行/效果，不看模型措辞；不点原生 UI，避免鼠标/焦点假红。
 - `--regress` = `--ship` + 上述 9 条（含清单检查），约 10–15 分钟。
   `--ship` 带 `-m "not regress"`；`--dev-server` 只跑安全档（`not regress and not intrusive`），
   不碰物理鼠标/键盘/前台。
-- 用例清单：`baseline/suite.json` + `tests/test_manifest.py`；删/改名测试会让 `--regress`
+- 用例清单：`targets/xhan_helper/baseline/suite.json` + `tests/xhan_helper/test_manifest.py`；删/改名测试会让 `--regress`
   红（过滤运行 `-k`/`-m` 时自动跳过）。
 - `file_explore` / `web_explore` 子任务需要客户端工具回传，API 层请求没有 `client_tools`，
   仍走手工联调；`task.run` 的接线由 `user_context` 覆盖。
@@ -104,10 +120,11 @@ client/xHelper/scripts/uitest/run_uitest.sh uitest-probe
 分开跑（多 worktree 并行时自己套 `locks.py run instance:<slug> -- ...`）：
 
 ```bash
-client/xHelper/scripts/uitest/build_instance.sh uitest-probe --launch --bridge
+client/xHelper/scripts/uitest/targets/xhan_helper/build_instance.sh uitest-probe --launch --bridge
 cd client/xHelper/scripts/uitest
-XHAN_UITEST_SLUG=uitest-probe python3 -m pytest tests -q
-node cef_check.cjs uitest-probe
+export XHAN_UITEST_LOCK_DIR="$HOME/Library/Caches/xhanHelper-uitest/locks"   # 与 run_uitest 共用 focus 锁
+XHAN_UITEST_SLUG=uitest-probe python3 -m pytest tests/xhan_helper -q
+node targets/xhan_helper/cef_check.cjs uitest-probe
 ```
 
 测试桥只绑 `127.0.0.1`，端口由内核分配；端口/token 写在
@@ -124,9 +141,9 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 
 ## P0c：macOS 原生 UI 用例
 
-`tests/test_native_ui.py` 共 11 条（其中 2 条全屏只在 `--regress`：页面 HTML5 与原生绿钮）；`tests/test_deep_probe.py` 另加 5 条深度探针。
-`tests/test_contracts.py` 22 条契约（鉴权/字段/AX）；`tests/test_surfaces.py` 5 条面板薄片；
-`tests/test_images.py` 2 条图片网格（布局 + 来源筛选）。
+`tests/xhan_helper/test_native_ui.py` 共 11 条（其中 2 条全屏只在 `--regress`：页面 HTML5 与原生绿钮）；`tests/xhan_helper/test_deep_probe.py` 另加 5 条深度探针。
+`tests/xhan_helper/test_contracts.py` 22 条契约（鉴权/字段/AX）；`tests/xhan_helper/test_surfaces.py` 5 条面板薄片；
+`tests/xhan_helper/test_images.py` 2 条图片网格（布局 + 来源筛选）。
 `--ship` 一起跑（12 浏览器 + 9 原生 + 5 深度 + 22 契约 + 5 面板 + 2 图片网格 = 55 条）；
 布局几何 12 条里 11 条进 `--ship`，再加 4 条真实旅程，共 70 条，约 2–3 分钟。
 默认（无 flag）和 `--dev-server` 只跑安全档：去掉 14 条侵入用例，共 59 条
@@ -161,7 +178,7 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 
 ### 布局几何（P0d）
 
-`tests/test_layout.py` 覆盖 `docs/bugs/033/014/034/025/032/085` 与右栏分隔线拖拽。rect 不存 golden：
+`tests/xhan_helper/test_layout.py` 覆盖 `docs/bugs/033/014/034/025/032/085` 与右栏分隔线拖拽。rect 不存 golden：
 桥的 `state.layout` 给 frame（`LayoutProbe` 在根坐标空间量），`state.layout_constants` 给
 `LayoutConstants.swift` 的同一份常量；断言只做包含 / 不重叠 / 宽度跟随。
 
@@ -169,7 +186,7 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
   034 只看「功能按钮簇」的 rect，DEV 徽标是 debug chrome，不参与压卡片判定。
 - `test_bug_resize_seam_drag` 用 `native.drag_xy` 物理拖拽，标 `@pytest.mark.intrusive` +
   `@pytest.mark.regress`；只有 `--ship`/`--regress` 且电脑空闲时才会跑。
-- `baseline/layout-bugs.json` + `test_layout_manifest.py`：每条带 `<!-- layout -->` 的 bug 文档
+- `targets/xhan_helper/baseline/layout-bugs.json` + `test_layout_manifest.py`：每条带 `<!-- layout -->` 的 bug 文档
   必须有样例（自动 / 脚本 / 手工原因），automated 样例必须真的被收集。
 
 | 用例 | 验证 |
@@ -186,7 +203,7 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 | `native_09` | 有停车窗时黄灯最小化 → 点 Dock 恢复，且只有一个主窗（092） |
 | `native_10` | 绿钮原生全屏（只在 `--regress`）：窗口铺满屏幕 → 菜单「显示 > 退出全屏幕」→ 回原尺寸；Esc / Ctrl+Cmd+F 会被 CEF 吃掉；往返后停车窗仍在（092） |
 
-深度探针（`tests/test_deep_probe.py`，同样只用测试实例）：
+深度探针（`tests/xhan_helper/test_deep_probe.py`，同样只用测试实例）：
 
 | 用例 | 验证 |
 |---|---|
@@ -226,12 +243,12 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 
 ```bash
 # 仓库根目录
-python3 client/xHelper/scripts/uitest/probe_background.py --dry-run   # 只检查环境
-python3 client/xHelper/scripts/uitest/probe_background.py            # 双工具对比
-python3 client/xHelper/scripts/uitest/probe_background.py --pid 74136 # 指定 Debug 实例
-python3 client/xHelper/scripts/uitest/probe_background.py --tool peekaboo
-python3 client/xHelper/scripts/uitest/probe_background.py --include-menu  # 会抢前台
-python3 client/xHelper/scripts/uitest/probe_background.py --self-test     # 纯逻辑自检
+python3 client/xHelper/scripts/uitest/targets/xhan_helper/probe_background.py --dry-run   # 只检查环境
+python3 client/xHelper/scripts/uitest/targets/xhan_helper/probe_background.py            # 双工具对比
+python3 client/xHelper/scripts/uitest/targets/xhan_helper/probe_background.py --pid 74136 # 指定 Debug 实例
+python3 client/xHelper/scripts/uitest/targets/xhan_helper/probe_background.py --tool peekaboo
+python3 client/xHelper/scripts/uitest/targets/xhan_helper/probe_background.py --include-menu  # 会抢前台
+python3 client/xHelper/scripts/uitest/targets/xhan_helper/probe_background.py --self-test     # 纯逻辑自检
 ```
 
 输出默认在 `.opencode/html/uitest-probe/<时间戳>/`（已 gitignore）：
@@ -247,9 +264,9 @@ python3 client/xHelper/scripts/uitest/probe_background.py --self-test     # 纯�
 
 ```bash
 # 构建 + 后台启动；首次会复制共享 SwiftPM 缓存
-client/xHelper/scripts/uitest/build_instance.sh uitest-probe --launch
+client/xHelper/scripts/uitest/targets/xhan_helper/build_instance.sh uitest-probe --launch
 # 需要 bridge + CDP 时再加 --bridge
-client/xHelper/scripts/uitest/build_instance.sh uitest-probe --launch --bridge
+client/xHelper/scripts/uitest/targets/xhan_helper/build_instance.sh uitest-probe --launch --bridge
 ```
 
 - 实测（本机 8GB M1）：冷 DerivedData 89s、no-op 7s、改 Swift 21–26s、改 `.mm` 12s、
@@ -268,10 +285,12 @@ client/xHelper/scripts/uitest/build_instance.sh uitest-probe --launch --bridge
 跨 worktree 锁（stdlib `fcntl`，无第三方依赖）：
 
 ```bash
-python3 client/xHelper/scripts/uitest/locks.py run build -- xcodebuild ...
-python3 client/xHelper/scripts/uitest/locks.py run focus -- <菜单/对话框用例>
-python3 client/xHelper/scripts/uitest/locks.py sem 2 -- pytest -n 2
-python3 client/xHelper/scripts/uitest/locks.py self-test
+# 手工跑锁必须和 run_uitest/build_instance 共用同一目录，否则拦不住并发构建
+export XHAN_UITEST_LOCK_DIR="$HOME/Library/Caches/xhanHelper-uitest/locks"
+python3 client/xHelper/scripts/uitest/drivers/locks.py run build -- xcodebuild ...
+python3 client/xHelper/scripts/uitest/drivers/locks.py run focus -- <菜单/对话框用例>
+python3 client/xHelper/scripts/uitest/drivers/locks.py sem 2 -- pytest -n 2
+python3 client/xHelper/scripts/uitest/drivers/locks.py self-test
 ```
 
 锁目录 `~/Library/Caches/xhanHelper-uitest/locks`；命名约定 `build` / `instance:<slug>` /

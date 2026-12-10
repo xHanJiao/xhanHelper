@@ -15,8 +15,9 @@ from pathlib import Path
 
 import pytest
 
-from bridge_client import wait_for, wait_tab_loaded
-from native import NativeDriver, NativeError
+from uitest.drivers.bridge_client import wait_for, wait_tab_loaded
+from uitest.drivers.native import NativeDriver, NativeError
+from uitest.targets.xhan_helper.config import APP_NAME
 
 REMOTE = os.environ.get("XHAN_UITEST_REMOTE_SERVER") == "1"
 AUTH_FILE = os.environ.get("XHAN_UITEST_AUTH_FILE", "")
@@ -32,7 +33,7 @@ document.title = "Reload " + n;
 
 def _find_button_named(native: NativeDriver, name: str) -> dict | None:
     payload = native.agent(
-        "find", "--app", "xhanHelper", "--window-id", native.main_window_id(),
+        "find", "--app", APP_NAME, "--window-id", native.main_window_id(),
         "--role", "button", "--name", name, "--limit", "0",
     )
     matches = (payload.get("data") or {}).get("matches") or []
@@ -51,7 +52,7 @@ def _wait_sheet_text(native: NativeDriver, text: str, timeout: float = 10) -> No
     deadline = time.time() + timeout
     while time.time() < deadline:
         payload = native.agent(
-            "find", "--app", "xhanHelper", "--surface", "sheet",
+            "find", "--app", APP_NAME, "--surface", "sheet",
             "--window-id", native.main_window_id(),
             "--role", "statictext", "--text", text, "--limit", "0",
         )
@@ -64,7 +65,7 @@ def _wait_sheet_text(native: NativeDriver, text: str, timeout: float = 10) -> No
 
 def _window_has_text(native: NativeDriver, text: str) -> bool:
     payload = native.agent(
-        "find", "--app", "xhanHelper",
+        "find", "--app", APP_NAME,
         "--window-id", native.main_window_id(),
         "--role", "statictext", "--text", text, "--limit", "0",
     )
@@ -74,7 +75,7 @@ def _window_has_text(native: NativeDriver, text: str) -> bool:
 
 def _sheet_has_text(native: NativeDriver, text: str) -> bool:
     payload = native.agent(
-        "find", "--app", "xhanHelper", "--surface", "sheet",
+        "find", "--app", APP_NAME, "--surface", "sheet",
         "--window-id", native.main_window_id(),
         "--role", "statictext", "--text", text, "--limit", "0",
     )
@@ -220,7 +221,7 @@ def _navigate(native: NativeDriver, url: str) -> None:
         with native.focus():
             for combo in ("cmd+a", "cmd+v", "return"):
                 native.agent(
-                    "press", combo, "--app", "xhanHelper",
+                    "press", combo, "--app", APP_NAME,
                     "--window-id", native.main_window_id(), "--headed",
                 )
                 time.sleep(0.2)
@@ -299,7 +300,7 @@ def test_deep_02_settings_window(native, bridge):
 
     wait_for(
         lambda: native.agent(
-            "find", "--app", "xhanHelper", "--window-id", settings["id"],
+            "find", "--app", APP_NAME, "--window-id", settings["id"],
             "--role", "statictext", "--name", "提示音",
         )["ok"],
         timeout=15,
@@ -309,7 +310,7 @@ def test_deep_02_settings_window(native, bridge):
     assert native.state()["frontmost"] == front_before, "打开设置抢了前台"
 
     close = native.agent(
-        "find", "--app", "xhanHelper", "--window-id", settings["id"],
+        "find", "--app", APP_NAME, "--window-id", settings["id"],
         "--role", "button", "--name", "Close",
     )["data"]["matches"]
     assert close, "设置窗没有关闭按钮"
@@ -352,7 +353,7 @@ def test_deep_03_conversation_switch(native, bridge):
     _switch_conversation(native, "cmd+shift+down")
     native.wait_text(marker_a, timeout=30)
     stale = native.agent(
-        "find", "--app", "xhanHelper", "--window-id", native.main_window_id(),
+        "find", "--app", APP_NAME, "--window-id", native.main_window_id(),
         "--role", "statictext", "--text", marker_b,
     )
     assert not ((stale.get("data") or {}).get("matches") or []), "切回旧会话后仍显示新会话的消息"

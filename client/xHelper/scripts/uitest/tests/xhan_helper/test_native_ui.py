@@ -14,8 +14,9 @@ from pathlib import Path
 
 import pytest
 
-from bridge_client import browser_tab_by_url, wait_for, wait_tab_loaded
-from native import NativeDriver, NativeError
+from uitest.drivers.bridge_client import browser_tab_by_url, wait_for, wait_tab_loaded
+from uitest.drivers.native import NativeDriver, NativeError
+from uitest.targets.xhan_helper.config import CEF_FULLSCREEN_SCRIPT
 
 
 @pytest.fixture(autouse=True)
@@ -105,6 +106,7 @@ def test_native_01_engine_is_cef_only(native, bridge, web):
 
 @pytest.mark.intrusive
 def test_native_02_close_tab_in_background(native, bridge, web):
+    """后台点 tab 的 × 关闭标签页：不抢前台、不动鼠标。"""
     native.resize(1379, 870)
     tab = _open_tab(bridge, web, "02")
 
@@ -121,6 +123,7 @@ def test_native_02_close_tab_in_background(native, bridge, web):
 
 @pytest.mark.intrusive
 def test_native_03_overflow_menu(native, bridge, web):
+    """窄窗「更多」菜单能打开（含打开文件/清除数据），关闭后前台不变。"""
     native.resize(900, 800)
     _open_tab(bridge, web, "03")
 
@@ -142,6 +145,7 @@ def test_native_03_overflow_menu(native, bridge, web):
 
 @pytest.mark.intrusive
 def test_native_04_clear_data_alert(native, bridge, web):
+    """清除浏览数据确认框：文案正确，点取消关闭，前台复原。"""
     native.resize(900, 800)
     _open_tab(bridge, web, "04")
 
@@ -171,6 +175,7 @@ def test_native_04_clear_data_alert(native, bridge, web):
 
 @pytest.mark.intrusive
 def test_native_05_open_file_panel(native, bridge, web):
+    """文件面板选本地 HTML：打开为兼容引擎 tab，前台复原。"""
     native.resize(900, 800)
     _open_tab(bridge, web, "05")
     open_dir = Path(native.instance["data_root"]) / "uitest-open"
@@ -217,7 +222,7 @@ def test_native_06_page_fullscreen(native, bridge, web):
     assert tab["engine"] == "cef", tab
     before = bridge.state()["window"]
 
-    script = Path(__file__).resolve().parents[1] / "cef_fullscreen.cjs"
+    script = CEF_FULLSCREEN_SCRIPT
     trigger = subprocess.run(
         ["node", str(script), bridge.slug, url],
         capture_output=True, text=True, timeout=90,

@@ -19,8 +19,8 @@ import uuid
 
 import pytest
 
-from bridge_client import wait_for
-from native import NativeDriver
+from uitest.drivers.bridge_client import wait_for
+from uitest.drivers.native import NativeDriver
 
 REMOTE = os.environ.get("XHAN_UITEST_REMOTE_SERVER") == "1"
 SERVER = os.environ.get("XHAN_UITEST_DEV_SERVER", "http://localhost:8080")

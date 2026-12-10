@@ -7,7 +7,7 @@
 |---|---|---|
 | 浏览器机制 / 引擎 / tab / 焦点 | `test_browser_bridge.py`（12）、`test_native_ui.py`（11，含 2 条 regress 全屏） | 桥协议、CEF/WK、关闭/切换、菜单/确认框/文件面板、全屏进/退、发送历史召回、红/黄/绿窗控（关窗/最小化/原生全屏后 Dock 唤回） |
 | 顶栏 5 入口 / 设置 / 会话切换 / 浏览器历史 / 帮助与引导 | `test_deep_probe.py`（5） | tab 开合、设置窗、Cmd+Shift+↑/↓、后退/前进/刷新、帮助四区（含小贴士卡静态/居中/Esc 关闭、模拟启动互斥与目录条目耗尽）与重看引导；卡片几何不压输入栏 |
-| 主窗 AX 契约 | `test_contracts.py::test_ax_inventory` | `baseline/ax.json` 里的 identifier 一个都不少 |
+| 主窗 AX 契约 | `test_contracts.py::test_ax_inventory` | `targets/xhan_helper/baseline/ax.json` 里的 identifier 一个都不少 |
 | 后端热点接口字段 / 鉴权 | `test_contracts.py`（参数化） | 列表 key 仍在；无 token 401；未知路由 404 |
 | 原生 5 面板内容 | `test_surfaces.py`（5） | 账单有种子行；书架/灵阅/文档/图片有数据断言行、无数据断言空态 |
 | 聊天 SSE + 客户端渲染 | `test_journeys.py`（6） | 真实 LLM、消息落库、文档建好并能打开阅读器、生图/图生图卡片与私有原图鉴权、账单/记忆卡片、卡片尺寸一致 |
@@ -17,8 +17,8 @@
 | 卡片尺寸一致 / 叠卡层数 / 展开 | `test_journeys.py::test_journey_06_card_size_uniform`（`--regress`） | 同一会话里「单张一轮」与「同轮三张」的卡片 AX 宽高完全一致；窄窗 + 右栏开时，同轮 2 张收起态卡背热区宽 14pt（只垫 1 层，不看着像 3 张）、同轮 3 张 28pt（2 层），点卡背分别展开到 2/3 张；物理点最后一张可见卡的卡面（右缘内 4pt）→ 右栏切账单且叠卡不展开 |
 | 8 类工具链路 | `test_agent_journeys.py`（8，`--regress`） | `tool_calls_json` 含目标工具 + 对应 DB 行/效果 |
 | 布局几何（窗口底线 / 顶栏 / 右栏 / 分隔线） | `test_layout.py`（12，含 1 条 `regress`+`intrusive` 拖拽） | 卡片/右栏/右簇 rect 关系；033/014/034/025/032/085；拖拽 Δcard ≈ −Δsidebar |
-| 布局 bug 样例清单 | `test_layout_manifest.py`（`--regress`） | `baseline/layout-bugs.json` 的 automated 样例都被收集；带 `<!-- layout -->` 的 bug 文档必须登记 |
-| 用例清单完整性 | `test_manifest.py`（`--regress`） | 收集到的 nodeid 集合与 `baseline/suite.json` 一致 |
+| 布局 bug 样例清单 | `test_layout_manifest.py`（`--regress`） | `targets/xhan_helper/baseline/layout-bugs.json` 的 automated 样例都被收集；带 `<!-- layout -->` 的 bug 文档必须登记 |
+| 用例清单完整性 | `test_manifest.py`（`--regress`） | 收集到的 nodeid 集合与 `targets/xhan_helper/baseline/suite.json` 一致 |
 
 会碰物理鼠标/键盘/前台的 14 条标了 `intrusive`（native_02–10、deep_02–05、拖拽）：
 默认门不选；`--ship`/`--regress` 在电脑空闲时才跑，用户操作中会 skip（见 README）。
@@ -30,7 +30,7 @@
 
 ## 布局基线（不存 golden）
 
-`tests/test_layout.py` 只断几何关系，不存坐标快照：
+`tests/xhan_helper/test_layout.py` 只断几何关系，不存坐标快照：
 
 - 期望常量来自 `bridge.state()["layout_constants"]`（与 `LayoutConstants.swift` 同源），
   不在 Python 里抄 380 / 424 / 822。
@@ -39,7 +39,7 @@
   VoiceOver 结构，所以这里走探针；分隔线手柄另有 `layout.seam.right` 供 AX 调试。
 - 拖拽用 `native.drag_xy` 物理拖拽，会移动真实鼠标，标 `@pytest.mark.intrusive` +
   `@pytest.mark.regress`；默认门只跑 `set_sidebar_width` / `set_pip` 的状态注入。
-- `baseline/layout-bugs.json` 是布局 bug 的样例账本，`test_layout_manifest.py` 在 `--regress`
+- `targets/xhan_helper/baseline/layout-bugs.json` 是布局 bug 的样例账本，`test_layout_manifest.py` 在 `--regress`
   对账；新增布局 bug 时给文档打 `<!-- layout -->`，登记后补 `回归样例：` 行。
 
 ## 未覆盖（有意）
@@ -54,7 +54,7 @@
 
 ## 基线怎么更新
 
-`baseline/ax.json`、`baseline/api-shapes.json`、`server/internal/controller/testdata/routes.golden`
+`targets/xhan_helper/baseline/ax.json`、`targets/xhan_helper/baseline/api-shapes.json`、`server/internal/controller/testdata/routes.golden`
 都是进 git 的文本快照。预期变更时手动更新，让 diff 出现在评审里：
 
 ```bash
@@ -62,14 +62,16 @@
 cd server && go test ./internal/controller -run TestRouteInventory -update-routes
 # AX / 接口字段：按实际值改 JSON，再跑 --ship 验证
 # 用例清单：新增 / 改名测试后重生成
-# 注意先写临时文件再 mv：直接 `> baseline/suite.json` 会在 pytest 收集前把基线截空，
-# test_manifest 导入失败，失败行会被写进新基线（踩过）。
+# 注意先写临时文件再 mv：直接 `> targets/xhan_helper/baseline/suite.json` 会在 pytest
+# 收集前把基线截空，test_manifest 导入失败，失败行会被写进新基线（踩过）。
 cd client/xHelper/scripts/uitest
-python3 -m pytest tests --collect-only -q 2>/dev/null \
+python3 -m pytest tests/xhan_helper --collect-only -q 2>/dev/null \
   | grep '^tests/' \
   | python3 -c 'import sys,json; print(json.dumps([l.strip() for l in sys.stdin if l.strip()], indent=2, ensure_ascii=False))' \
   > /tmp/suite.json.new
-mv /tmp/suite.json.new baseline/suite.json
+mv /tmp/suite.json.new targets/xhan_helper/baseline/suite.json
+# 用例目录（docstring 改了也要重生成）
+PYTHONPATH=.. python3 -m uitest.drivers.catalog --write
 ```
 
 不要从一次失败的运行里直接抄新值：先确认失败是「预期变更」还是「真回归」。

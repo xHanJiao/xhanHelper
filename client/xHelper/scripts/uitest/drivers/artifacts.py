@@ -15,10 +15,8 @@ import sys
 import time
 from pathlib import Path
 
-from bridge_client import Bridge
+from .bridge_client import Bridge
 
-APP = "xhanHelper"
-ROOT = Path(__file__).resolve().parents[4]
 LOG_TAIL = 200_000
 
 
@@ -38,16 +36,17 @@ def _save_json(path: Path, payload) -> None:
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def _instance(slug: str) -> dict:
-    path = ROOT / ".opencode/uitest/instances" / f"{slug}.json"
+def _instance(path: Path) -> dict:
     try:
         return json.loads(path.read_text())
     except Exception:
         return {}
 
 
-def _agent_windows(pid: int) -> list[dict]:
-    proc = _run(["agent-desktop", "list-windows", "--app", APP], timeout=20)
+def _agent_windows(pid: int, app: str) -> list[dict]:
+    if not app:
+        raise RuntimeError("实例清单没有 app 名，无法列窗口")
+    proc = _run(["agent-desktop", "list-windows", "--app", app], timeout=20)
     if not proc or proc.returncode != 0:
         raise RuntimeError((proc.stderr if proc else "agent-desktop 不可用")[-400:])
     payload = json.loads(proc.stdout)
@@ -65,7 +64,7 @@ def _area(window: dict) -> float:
 
 
 def _screenshot(window_id, path: Path) -> bool:
-    # 不能带 --app：同机跑着用户自己的 xhanHelper（同 app 名）时会 AMBIGUOUS_TARGET；
+    # 不能带 --app：同机跑着用户自己的同名 App 时会 AMBIGUOUS_TARGET；
     # window-id 本身已经唯一定位到测试实例。
     proc = _run(
         ["agent-desktop", "screenshot", "--window-id", str(window_id), str(path)],
@@ -92,19 +91,21 @@ def _snapshot(window_id, path: Path) -> bool:
     return False
 
 
-def capture(slug: str, name: str, out_dir: str | Path, bridge=None) -> Path:
+def capture(slug: str, name: str, out_dir: str | Path, bridge=None, *,
+            instance_file: str | Path, app: str = "") -> Path:
     """抓一份现场；任何单项失败只记进 summary，不向外抛。"""
     out = Path(out_dir) / "artifacts" / safe_name(name)
     out.mkdir(parents=True, exist_ok=True)
     captured: list[str] = []
     errors: list[str] = []
 
-    instance = _instance(slug)
+    instance = _instance(Path(instance_file))
+    app = app or str(instance.get("app") or "")
     if instance:
         _save_json(out / "instance.json", instance)
         captured.append("instance.json")
     else:
-        errors.append(f"缺实例清单：{slug}.json")
+        errors.append(f"缺实例清单：{instance_file}")
     pid = int(instance.get("pid") or 0)
     if not pid:
         errors.append("实例清单没有 pid：现场不完整（截图/AX/peekaboo 都不会有）")
@@ -112,7 +113,7 @@ def capture(slug: str, name: str, out_dir: str | Path, bridge=None) -> Path:
     windows: list[dict] = []
     if pid:
         try:
-            windows = [w for w in _agent_windows(pid) if _area(w) > 10_000]
+            windows = [w for w in _agent_windows(pid, app) if _area(w) > 10_000]
             _save_json(out / "windows.json", windows)
             captured.append("windows.json")
         except Exception as exc:
@@ -149,9 +150,9 @@ def capture(slug: str, name: str, out_dir: str | Path, bridge=None) -> Path:
             errors.append("peekaboo see 失败")
 
     # bridge 可能被 app-modal 阻塞：3s 超时，抓不到就写错误，不拖住 teardown。
-    if bridge is None:
+    if bridge is None and instance.get("bridge_info"):
         try:
-            bridge = Bridge.for_slug(slug)
+            bridge = Bridge.from_info_file(instance["bridge_info"])
         except Exception as exc:
             errors.append(f"bridge 不可用：{exc}")
     if bridge is not None:
@@ -168,8 +169,9 @@ def capture(slug: str, name: str, out_dir: str | Path, bridge=None) -> Path:
             errors.append(f"bridge logs：{exc}")
 
     # 只读测试实例自己的日志；用户 dev/prod 的数据根不碰。
-    log_path = Path.home() / "Library/Logs" / f"xhanHelper-dev-{slug}" / "backend.log"
-    if log_path.is_file():
+    backend_log = instance.get("backend_log")
+    log_path = Path(str(backend_log)).expanduser() if backend_log else None
+    if log_path and log_path.is_file():
         try:
             (out / "backend.log").write_bytes(log_path.read_bytes()[-LOG_TAIL:])
             captured.append("backend.log")
@@ -178,20 +180,17 @@ def capture(slug: str, name: str, out_dir: str | Path, bridge=None) -> Path:
     elif os.environ.get("XHAN_UITEST_REMOTE_SERVER") == "1":
         captured.append("backend.log（远程模式：测试实例没有自己的后端，见 dev-server.log）")
     else:
-        errors.append(f"缺后端日志：{log_path}")
+        errors.append(f"缺后端日志：{log_path or '实例清单没有 backend_log'}")
 
     # 后端日志（自起或 make dev）：远程模式的现场主要靠它；找不到不致命。
     server = os.environ.get("XHAN_UITEST_DEV_SERVER", "")
     if server:
         try:
-            from dev_auth import server_log
-
-            # 自起后端显式给日志路径；复用外部服务器时才按监听进程 cwd 找 make dev 日志。
+            # 自起后端由 runner 显式给日志路径；复用外部服务器时同样走这个变量。
             explicit = os.environ.get("XHAN_UITEST_DEV_LOG", "")
-            dev_log = explicit if explicit and Path(explicit).is_file() else server_log(server)
-            if dev_log:
-                (out / "dev-server.log").write_bytes(Path(dev_log).read_bytes()[-LOG_TAIL:])
-                captured.append(f"dev-server.log（{dev_log}）")
+            if explicit and Path(explicit).is_file():
+                (out / "dev-server.log").write_bytes(Path(explicit).read_bytes()[-LOG_TAIL:])
+                captured.append(f"dev-server.log（{explicit}）")
             else:
                 errors.append(f"找不到 dev 服务器日志：{server}")
         except Exception as exc:
@@ -212,7 +211,7 @@ def capture(slug: str, name: str, out_dir: str | Path, bridge=None) -> Path:
         f"test: {name}",
         f"slug: {slug}",
         f"time: {time.strftime('%Y-%m-%d %H:%M:%S')}",
-        f"app: {instance.get('app', '')}",
+        f"app: {app}",
         f"pid: {pid or '?'}",
         "",
         "captured:",
@@ -229,11 +228,16 @@ def capture(slug: str, name: str, out_dir: str | Path, bridge=None) -> Path:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--slug", default="uitest-probe")
+    parser.add_argument("--instance", required=True)
+    parser.add_argument("--app", default="")
     parser.add_argument("--out", required=True)
     parser.add_argument("--name", required=True)
     args = parser.parse_args()
     try:
-        path = capture(args.slug, args.name, args.out)
+        path = capture(
+            args.slug, args.name, args.out,
+            instance_file=args.instance, app=args.app,
+        )
     except Exception as exc:
         print(f"error: 失败现场落盘失败：{exc}", file=sys.stderr)
         return 1

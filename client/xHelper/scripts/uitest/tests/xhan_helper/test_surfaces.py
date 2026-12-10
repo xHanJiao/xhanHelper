@@ -8,9 +8,9 @@ from __future__ import annotations
 
 import pytest
 
-from bridge_client import wait_for
-from native import NativeDriver
-from seed import BILL_ITEM
+from uitest.drivers.bridge_client import wait_for
+from uitest.drivers.native import NativeDriver
+from uitest.targets.xhan_helper.seed import BILL_ITEM
 
 
 @pytest.fixture(autouse=True)
@@ -28,16 +28,19 @@ def _open_panel(native: NativeDriver, bridge, panel: str) -> None:
 
 
 def test_surface_bills(native, bridge, api):
+    """账单面板打开，种子账单那一行能渲染。"""
     _open_panel(native, bridge, "账单")
     native.wait_text(BILL_ITEM, timeout=15)
 
 
 def test_surface_books(native, bridge, api):
+    """书架面板打开，空态文案正确。"""
     _open_panel(native, bridge, "书架")
     native.wait_text("还没有书", timeout=15)
 
 
 def test_surface_artifacts(native, bridge, api):
+    """灵阅面板打开：有产物断标题，无产物断空态。"""
     _open_panel(native, bridge, "灵阅")
     items = (api.get("/api/artifacts?limit=1") or {}).get("items") or []
     if items:
@@ -47,6 +50,7 @@ def test_surface_artifacts(native, bridge, api):
 
 
 def test_surface_documents(native, bridge, api):
+    """文档面板打开：有文档断行，无文档断空态。"""
     _open_panel(native, bridge, "文档")
     docs = (api.get("/api/documents?limit=1") or {}).get("documents") or []
     if docs:
@@ -56,6 +60,7 @@ def test_surface_documents(native, bridge, api):
 
 
 def test_surface_images(native, bridge, api):
+    """图片面板打开：有图断来源/描述，无图断空态。"""
     _open_panel(native, bridge, "图片")
     items = (api.get("/api/images?limit=1") or {}).get("items") or []
     if items:

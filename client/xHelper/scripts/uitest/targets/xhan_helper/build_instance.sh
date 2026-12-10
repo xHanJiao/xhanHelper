@@ -1,7 +1,7 @@
 #!/bin/bash
 # 构建 / 启动一个测试实例（一个 worktree = 一个实例）。
 #
-#   scripts/uitest/build_instance.sh <slug> [--launch] [--bridge] [--force-backend] [--remote-server]
+#   scripts/uitest/targets/xhan_helper/build_instance.sh <slug> [--launch] [--bridge] [--force-backend] [--remote-server]
 #
 # 做的事（见 docs/design/mac-apps/browser-uitest-harness/design.md 第 4 节）：
 #   1. 临时写 client/xHelper/Local.override.xcconfig（bundle id 后缀 .<slug>，gitignored），退出时还原
@@ -40,10 +40,11 @@ done
 }
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
+ROOT="$(cd "$SCRIPT_DIR/../../../../../.." && pwd)"
 CACHE="${XHAN_UITEST_CACHE:-$HOME/Library/Caches/xhanHelper-uitest}"
 SPM="$CACHE/SourcePackages"
-LOCKS="$SCRIPT_DIR/locks.py"
+LOCKS="$SCRIPT_DIR/../../drivers/locks.py"
+export XHAN_UITEST_LOCK_DIR="${XHAN_UITEST_LOCK_DIR:-$HOME/Library/Caches/xhanHelper-uitest/locks}"
 mkdir -p "$CACHE"
 
 # 全局构建锁（xcodebuild 串行；同一份 build database 不支持并发写）
@@ -98,6 +99,7 @@ APP_DIR=$(printf '%s\n' "$SETTINGS" | sed -n 's/^ *TARGET_BUILD_DIR = //p' | hea
 APP_NAME=$(printf '%s\n' "$SETTINGS" | sed -n 's/^ *WRAPPER_NAME = //p' | head -1)
 APP="$APP_DIR/$APP_NAME"
 [ -x "$APP/Contents/MacOS/xhanHelper" ] || { echo "error: 找不到构建产物：$APP" >&2; exit 4; }
+# 与 targets/xhan_helper/config.py 的 APP_NAME/BUNDLE_ID_PREFIX 保持一致（shell 侧无法 import）。
 EXPECTED_ID="xhanx.cn.xHelperMac.dev.$SLUG"
 GOT_ID=$(plutil -extract CFBundleIdentifier raw "$APP/Contents/Info.plist" 2>/dev/null || true)
 [ "$GOT_ID" = "$EXPECTED_ID" ] || {
@@ -159,6 +161,7 @@ meta = {
     "app": app,
     "bundle_id": f"xhanx.cn.xHelperMac.dev.{slug}",
     "data_root": os.path.expanduser(f"~/Library/Application Support/xhanHelper-dev-{slug}"),
+    "backend_log": os.path.expanduser(f"~/Library/Logs/xhanHelper-dev-{slug}/backend.log"),
     "port": 18924 + fnv(slug) % 50,
     "cdp_port": 19024 + fnv(slug) % 50,
     "bridge": bridge == "1",

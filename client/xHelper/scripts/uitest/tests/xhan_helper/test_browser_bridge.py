@@ -1,6 +1,6 @@
 """P0b：Debug 测试桥 + CEF 浏览器用例（pytest）。
 
-前置：`scripts/uitest/build_instance.sh uitest-probe --launch --bridge`
+前置：`scripts/uitest/targets/xhan_helper/build_instance.sh uitest-probe --launch --bridge`
 环境：`XHAN_UITEST_SLUG`（默认 uitest-probe）。
 """
 
@@ -13,7 +13,8 @@ import urllib.request
 
 import pytest
 
-from bridge_client import BridgeError, info_path, wait_for, wait_tab_loaded
+from uitest.drivers.bridge_client import BridgeError, wait_for, wait_tab_loaded
+from uitest.targets.xhan_helper.config import BUNDLE_ID_PREFIX, bridge_info_path
 
 
 def _tab_for(bridge, suffix: str, ready=None):
@@ -49,6 +50,7 @@ def _assert_background_unchanged(bridge, action):
 
 
 def test_01_health_capabilities_state(bridge):
+    """测试桥：/health 协议版本、/capabilities 命令集、state 就绪与回环绑定。"""
     assert bridge.health()["protocol"] == 1
     caps = bridge.capabilities()
     assert set(caps["commands"]) == {
@@ -60,13 +62,14 @@ def test_01_health_capabilities_state(bridge):
     state = bridge.state()
     assert state["ui_ready"] is True
     assert state["backend_port"] > 0
-    assert state["bundle_id"].startswith("xhanx.cn.xHelperMac.dev.")
+    assert state["bundle_id"].startswith(BUNDLE_ID_PREFIX + ".")
     assert state["test_instance"]
     # P1 回归：桥必须只绑回环
     assert state["bridge_bound"].startswith("127.0.0.1:"), state["bridge_bound"]
 
 
 def test_02_open_url_uses_cef_and_does_not_steal_foreground(bridge, web):
+    """打开 http URL 走 CEF、不抢前台，且一个 tab 只建一个 CDP page。"""
     url = web["url"]("index.html?case=02")
     _assert_background_unchanged(bridge, lambda: bridge.open_url(url))
     tab = wait_tab_loaded(bridge, url)
@@ -86,6 +89,7 @@ def test_02_open_url_uses_cef_and_does_not_steal_foreground(bridge, web):
 
 
 def test_03_open_file_html_uses_compat(bridge, web):
+    """本地 HTML 文件走兼容引擎，标题与加载状态就绪。"""
     path = web["root"] / "local.html"
     result = bridge.open_file(path)
     assert result["engine"] == "compat"
@@ -95,6 +99,7 @@ def test_03_open_file_html_uses_compat(bridge, web):
 
 
 def test_04_open_file_pdf_uses_compat(bridge, web):
+    """本地 PDF 文件走兼容引擎，不卡在 loading。"""
     path = web["root"] / "sample.pdf"
     bridge.open_file(path)
     tab = wait_for(_tab_for(bridge, "sample.pdf", lambda t: not t["loading"]),
@@ -103,6 +108,7 @@ def test_04_open_file_pdf_uses_compat(bridge, web):
 
 
 def test_05_set_engine_opens_same_url_in_compat(bridge, web):
+    """set_engine("compat") 用兼容引擎重开同一 URL；失败也复原站点偏好。"""
     url = web["url"]("index.html?case=05")
     bridge.open_url(url)
     wait_tab_loaded(bridge, url)
@@ -124,6 +130,7 @@ def test_05_set_engine_opens_same_url_in_compat(bridge, web):
 
 
 def test_06_select_tab(bridge, web):
+    """select_tab 切换活动 tab，浏览器与右栏状态同步。"""
     first = web["url"]("index.html?case=06a")
     second = web["url"]("index.html?case=06b")
     bridge.open_url(first)
@@ -137,6 +144,7 @@ def test_06_select_tab(bridge, web):
 
 
 def test_07_resize_window(bridge):
+    """resize_window 改窗口内容尺寸（误差 <4pt），结束后还原。"""
     before = bridge.state()["window"]
     try:
         frame = bridge.resize_window(1100, 760)
@@ -147,16 +155,19 @@ def test_07_resize_window(bridge):
 
 
 def test_08_clear_data_completes(bridge):
+    """clear_data 命令返回 cleared=true。"""
     assert bridge.clear_data()["cleared"] is True
 
 
 def test_09_logs_are_readable(bridge):
+    """logs 返回可读条目（time/level/message）。"""
     entries = bridge.logs(limit=20)["entries"]
     assert isinstance(entries, list) and entries
     assert {"time", "level", "message"} <= set(entries[-1])
 
 
 def test_10_rejects_non_http_and_unknown(bridge, web):
+    """非 http(s) URL、未知命令、不存在的文件都必须报错。"""
     with pytest.raises(BridgeError):
         bridge.open_url((web["root"] / "local.html").as_uri())
     with pytest.raises(BridgeError):
@@ -166,13 +177,15 @@ def test_10_rejects_non_http_and_unknown(bridge, web):
 
 
 def test_11_unauthorized_returns_401(bridge):
+    """无 token 直接请求 /command 必须 401。"""
     with pytest.raises(urllib.error.HTTPError) as exc:
         urllib.request.urlopen(bridge.base + "/command", timeout=10)
     assert exc.value.code == 401
 
 
 def test_12_token_file_is_private(slug):
-    path = info_path(slug)
+    """test-bridge.json 权限 0600，且带 pid/token。"""
+    path = bridge_info_path(slug)
     assert (os.stat(path).st_mode & 0o777) == 0o600, oct(os.stat(path).st_mode & 0o777)
     data = json.loads(path.read_text())
     assert data["pid"] > 0 and data["token"]

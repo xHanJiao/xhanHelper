@@ -15,9 +15,8 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-import locks
+from . import locks
 
-APP_NAME = "xhanHelper"
 DOCK_ITEMS_SCRIPT = Path(__file__).with_name("dock_items.swift")
 
 
@@ -44,9 +43,10 @@ def _run_json(cmd: list[str], timeout: float = 60) -> dict:
 
 
 class NativeDriver:
-    def __init__(self, instance: dict, bridge):
+    def __init__(self, instance: dict, bridge, app_name: str):
         self.instance = instance
         self.bridge = bridge
+        self.app_name = app_name
         self.pid = int(instance["pid"])
         self.bundle_id = instance["bundle_id"]
         self.front_bundle = instance.get("front_bundle") or ""
@@ -59,7 +59,7 @@ class NativeDriver:
         return _run_json(["agent-desktop", *args], timeout=timeout)
 
     def windows(self) -> list[dict]:
-        payload = self.agent("list-windows", "--app", APP_NAME)
+        payload = self.agent("list-windows", "--app", self.app_name)
         if not payload.get("ok"):
             raise NativeError(f"list-windows 失败：{payload.get('error')}")
         data = payload.get("data") or []
@@ -175,7 +175,7 @@ end tell
         if not candidates:
             raise NativeError(f"Dock 里没有运行中的同路径实例：{app}")
         # 最近启动的实例排在 Dock 后面：测试实例通常是最后一个，先点它（用户 dev 实例在
-        # 同一路径时不会被先激活，少了 2s 空等）；点错也只是激活另一个 xhanHelper。
+        # 同一路径时不会被先激活，少了 2s 空等）；点错也只是激活另一个同名实例。
         for item in reversed(candidates):
             script = (
                 'tell application "System Events" to tell process "Dock" '
@@ -208,7 +208,7 @@ end tell
         return self._peek_window
 
     def find_native(self, native_id: str, surface: str | None = None) -> dict:
-        args = ["find", "--app", APP_NAME, "--native-id", native_id,
+        args = ["find", "--app", self.app_name, "--native-id", native_id,
                 "--window-id", self.main_window_id()]
         if surface:
             args += ["--surface", surface]
@@ -220,7 +220,7 @@ end tell
 
     def find_button(self, native_id: str, surface: str | None = None) -> dict:
         """按 identifier 找按钮；顶栏有同 id 的隐藏宽度探针（Image），必须按 role 过滤。"""
-        args = ["find", "--app", APP_NAME, "--native-id", native_id, "--role", "button",
+        args = ["find", "--app", self.app_name, "--native-id", native_id, "--role", "button",
                 "--window-id", self.main_window_id()]
         if surface:
             args += ["--surface", surface]
@@ -232,7 +232,7 @@ end tell
 
     def find_all_native(self, native_id: str, surface: str | None = None) -> list[dict]:
         """同一 identifier 的所有匹配（同 id 的多张卡片）。"""
-        args = ["find", "--app", APP_NAME, "--native-id", native_id, "--limit", "0"]
+        args = ["find", "--app", self.app_name, "--native-id", native_id, "--limit", "0"]
         if surface:
             args += ["--surface", surface]
         else:
@@ -332,7 +332,7 @@ end tell
         while time.time() < deadline:
             try:
                 payload = self.agent(
-                    "find", "--app", APP_NAME, "--window-id", self.main_window_id(),
+                    "find", "--app", self.app_name, "--window-id", self.main_window_id(),
                     "--role", role, "--text", text, "--limit", "0",
                 )
                 matches = (payload.get("data") or {}).get("matches") or []
@@ -372,8 +372,8 @@ end tell
         return payload
 
     def press(self, combo: str, window_id: str) -> dict:
-        # 必须带 window-id：同机可能还有用户自己的 xhanHelper，按 app 名字会 AMBIGUOUS_TARGET。
-        payload = self.agent("press", combo, "--app", APP_NAME, "--window-id", window_id)
+        # 必须带 window-id：同机可能还有用户自己的同名 App，按 app 名字会 AMBIGUOUS_TARGET。
+        payload = self.agent("press", combo, "--app", self.app_name, "--window-id", window_id)
         if not payload.get("ok"):
             raise NativeError(f"按键 {combo} 失败：{payload.get('error')}")
         return payload
@@ -580,7 +580,7 @@ end tell
         """文件面板是 app-modal 的独立窗口（标题「打开」，宽度 > 500）。"""
         for window in self.windows():
             bounds = window.get("bounds") or {}
-            if bounds.get("width", 0) > 500 and window.get("title") not in (APP_NAME, ""):
+            if bounds.get("width", 0) > 500 and window.get("title") not in (self.app_name, ""):
                 return window
         return None
 
@@ -602,7 +602,7 @@ end tell
         return False
 
     def _find_in_window(self, window_id: str, *args: str) -> dict | None:
-        payload = self.agent("find", "--app", APP_NAME, "--window-id", window_id, *args)
+        payload = self.agent("find", "--app", self.app_name, "--window-id", window_id, *args)
         if not payload.get("ok"):
             raise NativeError(f"窗口内查找失败：{payload.get('error')}")
         matches = (payload.get("data") or {}).get("matches") or []

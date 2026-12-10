@@ -8,20 +8,26 @@ from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from api_client import APIClient  # noqa: E402
-from bridge_client import Bridge  # noqa: E402
-from native import NativeDriver, tools_available  # noqa: E402
-from user_idle import hid_idle_seconds, wait_until_idle  # noqa: E402
+from uitest.targets.xhan_helper import config as target  # noqa: E402
 
-SLUG = os.environ.get("XHAN_UITEST_SLUG", "uitest-probe")
+# native.py 导入时会读 locks.LOCK_DIR；先对齐宿主脚本的锁目录，手工 pytest 才和
+# run_uitest/build_instance 共用同一把 focus 锁。
+os.environ.setdefault("XHAN_UITEST_LOCK_DIR", str(target.LOCK_DIR))
+
+from uitest.drivers.api_client import APIClient  # noqa: E402
+from uitest.drivers.bridge_client import Bridge  # noqa: E402
+from uitest.drivers.native import NativeDriver, tools_available  # noqa: E402
+from uitest.drivers.user_idle import hid_idle_seconds, wait_until_idle  # noqa: E402
+
+SLUG = os.environ.get("XHAN_UITEST_SLUG", target.DEFAULT_SLUG)
 OUT = os.environ.get("XHAN_UITEST_OUT", "")
 REMOTE = os.environ.get("XHAN_UITEST_REMOTE_SERVER") == "1"
-SERVER = os.environ.get("XHAN_UITEST_DEV_SERVER", "http://localhost:8080")
+SERVER = os.environ.get("XHAN_UITEST_DEV_SERVER", target.DEFAULT_SERVER)
 AUTH_FILE = os.environ.get("XHAN_UITEST_AUTH_FILE", "")
-ROOT = Path(__file__).resolve().parents[5]
-INSTANCE = ROOT / ".opencode/uitest/instances" / f"{SLUG}.json"
+ROOT = Path(__file__).resolve().parents[6]
+INSTANCE = target.instance_path(ROOT, SLUG)
 
 # 侵入用例（物理鼠标/键盘/前台）开跑前要求用户空闲；跳过后本轮剩下的直接跳过。
 IDLE_GUARD = os.environ.get("XHAN_UITEST_IDLE_GUARD", "1") != "0"
@@ -96,9 +102,9 @@ def pytest_runtest_makereport(item, call):
     if not OUT or not report.failed or report.when not in ("setup", "call"):
         return
     try:
-        from artifacts import capture
+        from uitest.drivers.artifacts import capture
 
-        capture(SLUG, item.nodeid, OUT)
+        capture(SLUG, item.nodeid, OUT, instance_file=INSTANCE)
     except Exception as exc:  # noqa: BLE001 — 现场落盘绝不能掩盖原失败
         print(f"warning: 失败现场落盘失败（{item.nodeid}）：{exc}", file=sys.stderr)
 
@@ -156,7 +162,7 @@ def slug():
 
 @pytest.fixture(scope="session")
 def bridge(slug):
-    instance = Bridge.wait(slug, timeout=90)
+    instance = Bridge.wait_for_info_file(target.bridge_info_path(slug), timeout=90)
     # 后端 + 登录 + ContentView 就绪后 bridge 才能操作侧栏
     import time
 
@@ -196,7 +202,7 @@ def native(bridge) -> NativeDriver:
     instance = json.loads(INSTANCE.read_text())
     if not instance.get("pid"):
         pytest.fail("实例清单没有 pid（build_instance.sh --launch 后才会回填）")
-    return NativeDriver(instance, bridge)
+    return NativeDriver(instance, bridge, target.APP_NAME)
 
 
 @pytest.fixture(scope="session")

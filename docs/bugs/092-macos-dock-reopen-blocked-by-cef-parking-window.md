@@ -67,7 +67,7 @@ func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows fl
 注意：`open -a` / `open -b` / `NSRunningApplication.activate(options: .activateAllWindows)`
 都不会触发 `applicationShouldHandleReopen`（2026-12-10 实测），所以用例必须点 Dock 图标；
 同路径可能同时跑用户 dev 实例与测试实例，靠 Dock 项的 `AXURL` + 运行状态定位
-（`client/xHelper/scripts/uitest/dock_items.swift`）。
+（`client/xHelper/scripts/uitest/drivers/dock_items.swift`）。
 
 ## 复发自查
 

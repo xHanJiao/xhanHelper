@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """跨 worktree 的资源锁（stdlib fcntl，无第三方依赖）。
 
-锁目录：~/Library/Caches/xhanHelper-uitest/locks（可用 XHAN_UITEST_LOCK_DIR 覆盖）。
+锁目录：~/Library/Caches/uitest/locks（可用 XHAN_UITEST_LOCK_DIR 覆盖；target 会指向自己的兼容路径）。
 
     python3 locks.py run build -- xcodebuild ...
     python3 locks.py run focus -- python3 some_ui_test.py
@@ -28,7 +28,7 @@ from pathlib import Path
 LOCK_DIR = Path(
     os.environ.get(
         "XHAN_UITEST_LOCK_DIR",
-        str(Path.home() / "Library/Caches/xhanHelper-uitest/locks"),
+        str(Path.home() / "Library/Caches/uitest/locks"),
     )
 )
 

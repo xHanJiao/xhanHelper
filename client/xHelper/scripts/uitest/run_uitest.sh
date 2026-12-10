@@ -63,14 +63,17 @@ if [ "$SHIP" = "1" ] || [ "$DEV_SERVER" = "1" ]; then REMOTE=1; fi
 EXPLICIT_SERVER="${XHAN_UITEST_DEV_SERVER:-}"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+TARGET_DIR="$SCRIPT_DIR/targets/xhan_helper"
+export PYTHONPATH="$SCRIPT_DIR/..${PYTHONPATH:+:$PYTHONPATH}"
+export XHAN_UITEST_LOCK_DIR="${XHAN_UITEST_LOCK_DIR:-$HOME/Library/Caches/xhanHelper-uitest/locks}"
 # 一个实例同时只跑一套用例（跨 worktree 生效）
 if [ "${XHAN_INSTANCE_LOCKED:-0}" != "1" ]; then
   # bash 3.2 + `set -u` 下空数组展开会报 unbound，必须分两条写，别合并。
   if [ ${#ORIG_ARGS[@]} -gt 0 ]; then
-    exec python3 "$SCRIPT_DIR/locks.py" run "instance:$SLUG" -- \
+    exec python3 "$SCRIPT_DIR/drivers/locks.py" run "instance:$SLUG" -- \
       env XHAN_INSTANCE_LOCKED=1 "$0" "${ORIG_ARGS[@]}"
   fi
-  exec python3 "$SCRIPT_DIR/locks.py" run "instance:$SLUG" -- \
+  exec python3 "$SCRIPT_DIR/drivers/locks.py" run "instance:$SLUG" -- \
     env XHAN_INSTANCE_LOCKED=1 "$0"
 fi
 ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
@@ -178,8 +181,10 @@ INSTANCE="$ROOT/.opencode/uitest/instances/$SLUG.json"
 write_gate_report() {
   local fallback="$OUT/instance-gate.json"
   printf '{"slug":"%s","note":"验收门失败，UI 未启动"}\n' "$SLUG" > "$fallback"
-  python3 "$SCRIPT_DIR/report.py" \
+  python3 -m uitest.drivers.report \
     --slug "$SLUG" \
+    --title "xhanHelper UI 测试报告" \
+    --tests-dir "$SCRIPT_DIR/tests/xhan_helper" \
     --junit "$OUT/pytest-missing.xml" \
     --cef-log "$OUT/cef-missing.log" \
     --instance "$fallback" \
@@ -215,15 +220,15 @@ cleanup() {
     fi
     echo "==> 已停止假方舟（pid=${FAKE_ARK_PID}）"
   fi
-  (cd "$SCRIPT_DIR" && python3 - "$SLUG" <<'PYCLEAN'
+  python3 - "$SLUG" <<'PYCLEAN' || true
 import sys
-from bridge_client import Bridge
+from uitest.drivers.bridge_client import Bridge
+from uitest.targets.xhan_helper.config import bridge_info_path
 try:
-    Bridge.for_slug(sys.argv[1]).quit()
+    Bridge.from_info_file(bridge_info_path(sys.argv[1])).quit()
 except Exception:
     pass
 PYCLEAN
-  ) || true
   local APP=""
   APP=$(jq -r '.app // empty' "$INSTANCE" 2>/dev/null || true)
   local PID=""
@@ -254,7 +259,7 @@ PYCLEAN
     rm -f "$BRIDGE_FILE"
     if [ "$REMOTE" = "1" ]; then
       # 实例已停，清掉测试用户登录态（下一轮会重新注册）；--keep 在上面已提前返回。
-      python3 "$SCRIPT_DIR/dev_auth.py" clear --slug "$SLUG" \
+      python3 "$TARGET_DIR/dev_auth.py" clear --slug "$SLUG" \
         || echo "warning: 清理测试用户登录态失败" >&2
     fi
     echo "==> 已停止实例"
@@ -302,7 +307,7 @@ same_dir() {
 
 start_own_server() {
   local env_out env_file borrowed port data_root fake_port_file fake_port fake_log
-  if ! env_out=$(python3 "$SCRIPT_DIR/dev_auth.py" env-file --root "$ROOT" 2>/dev/null); then
+  if ! env_out=$(python3 "$TARGET_DIR/dev_auth.py" env-file --root "$ROOT" 2>/dev/null); then
     echo "error: 找不到启动后端用的 server/.env（当前 worktree 和主 worktree 都没有）" >&2
     return 1
   fi
@@ -310,7 +315,7 @@ start_own_server() {
   if [ "$borrowed" = "1" ]; then
     echo "warning: 当前 worktree 没有 server/.env，借用主 worktree 的（只读）：$env_file" >&2
   fi
-  port=$(python3 "$SCRIPT_DIR/dev_auth.py" free-port)
+  port=$(python3 "$TARGET_DIR/dev_auth.py" free-port)
   SERVER="http://localhost:$port"
   SERVER_LOG="$OUT/dev-server.log"
   data_root="$OUT/backend-data"
@@ -325,7 +330,7 @@ start_own_server() {
   fake_port_file="$OUT/fake-ark.port"
   fake_log="$OUT/fake-ark.requests.jsonl"
   rm -f "$fake_port_file" "$fake_log"
-  python3 "$SCRIPT_DIR/fake_ark.py" --port-file "$fake_port_file" --log-file "$fake_log" >> "$OUT/fake-ark.log" 2>&1 &
+  python3 "$TARGET_DIR/fake_ark.py" --port-file "$fake_port_file" --log-file "$fake_log" >> "$OUT/fake-ark.log" 2>&1 &
   FAKE_ARK_PID=$!
   FAKE_ARK_OWNED=1
   for _ in $(seq 1 50); do
@@ -381,7 +386,7 @@ start_own_server() {
 
 check_server_owner() {
   local cwd
-  cwd=$(python3 "$SCRIPT_DIR/dev_auth.py" server-cwd --server "$SERVER" 2>/dev/null || true)
+  cwd=$(python3 "$TARGET_DIR/dev_auth.py" server-cwd --server "$SERVER" 2>/dev/null || true)
   if [ -n "$cwd" ] && ! same_dir "$cwd" "$ROOT/server"; then
     if [ "$ALLOW_FOREIGN" = "1" ]; then
       echo "warning: 外部服务器属于 ${cwd}，不是当前 worktree（按 --allow-foreign-server 放行）" >&2
@@ -414,13 +419,13 @@ if [ "$REMOTE" = "1" ]; then
   elif [ -n "$EXPLICIT_SERVER" ]; then
     SERVER="$EXPLICIT_SERVER"
     check_server_owner || DEV_RC=1
-    SERVER_LOG=$(python3 "$SCRIPT_DIR/dev_auth.py" server-log --server "$SERVER" 2>/dev/null || true)
+    SERVER_LOG=$(python3 "$TARGET_DIR/dev_auth.py" server-log --server "$SERVER" 2>/dev/null || true)
   else
     CANDIDATE="http://localhost:8080"
-    CWD=$(python3 "$SCRIPT_DIR/dev_auth.py" server-cwd --server "$CANDIDATE" 2>/dev/null || true)
+    CWD=$(python3 "$TARGET_DIR/dev_auth.py" server-cwd --server "$CANDIDATE" 2>/dev/null || true)
     if [ -n "$CWD" ] && same_dir "$CWD" "$ROOT/server"; then
       SERVER="$CANDIDATE"
-      SERVER_LOG=$(python3 "$SCRIPT_DIR/dev_auth.py" server-log --server "$SERVER" 2>/dev/null || true)
+      SERVER_LOG=$(python3 "$TARGET_DIR/dev_auth.py" server-log --server "$SERVER" 2>/dev/null || true)
       echo "==> [dev] 复用当前 worktree 的 :8080"
     else
       start_own_server || DEV_RC=1
@@ -428,14 +433,14 @@ if [ "$REMOTE" = "1" ]; then
   fi
   if [ "$DEV_RC" = "0" ]; then
     set +e
-    python3 "$SCRIPT_DIR/dev_auth.py" prepare --slug "$SLUG" --server "$SERVER" --out "$OUT/dev-auth.json" \
+    python3 "$TARGET_DIR/dev_auth.py" prepare --slug "$SLUG" --server "$SERVER" --out "$OUT/dev-auth.json" \
       2>&1 | tee -a "$OUT/gate-dev.log"
     DEV_RC=${PIPESTATUS[0]}
     set -e
   fi
   if [ "$DEV_RC" = "0" ]; then
     set +e
-    python3 "$SCRIPT_DIR/seed.py" --server "$SERVER" --auth "$OUT/dev-auth.json" \
+    python3 "$TARGET_DIR/seed.py" --server "$SERVER" --auth "$OUT/dev-auth.json" \
       2>&1 | tee -a "$OUT/gate-dev.log"
     DEV_RC=${PIPESTATUS[0]}
     set -e
@@ -451,7 +456,7 @@ fi
 UI_START=$(date +%s)
 BUILD_ARGS=("$SLUG" --launch --bridge)
 if [ "$REMOTE" = "1" ]; then BUILD_ARGS+=(--remote-server); fi
-"$SCRIPT_DIR/build_instance.sh" "${BUILD_ARGS[@]}"
+"$TARGET_DIR/build_instance.sh" "${BUILD_ARGS[@]}"
 
 export XHAN_UITEST_SLUG="$SLUG"
 export XHAN_UITEST_OUT="$OUT"
@@ -469,20 +474,20 @@ if [ "$SHIP" = "1" ]; then
 fi
 set +e
 if [ ${#PYTEST_ARGS[@]} -gt 0 ]; then
-  (cd "$SCRIPT_DIR" && python3 -m pytest tests -q "${PYTEST_ARGS[@]}" --junitxml="$OUT/pytest.xml") 2>&1 | tee "$OUT/pytest.log"
+  (cd "$SCRIPT_DIR" && python3 -m pytest tests/xhan_helper -q "${PYTEST_ARGS[@]}" --junitxml="$OUT/pytest.xml") 2>&1 | tee "$OUT/pytest.log"
 elif [ "$REGRESS" = "1" ]; then
-  (cd "$SCRIPT_DIR" && python3 -m pytest tests -q --junitxml="$OUT/pytest.xml") 2>&1 | tee "$OUT/pytest.log"
+  (cd "$SCRIPT_DIR" && python3 -m pytest tests/xhan_helper -q --junitxml="$OUT/pytest.xml") 2>&1 | tee "$OUT/pytest.log"
 elif [ "$SHIP" = "1" ]; then
-  (cd "$SCRIPT_DIR" && python3 -m pytest tests -q -m "not regress" --junitxml="$OUT/pytest.xml") 2>&1 | tee "$OUT/pytest.log"
+  (cd "$SCRIPT_DIR" && python3 -m pytest tests/xhan_helper -q -m "not regress" --junitxml="$OUT/pytest.xml") 2>&1 | tee "$OUT/pytest.log"
 else
-  (cd "$SCRIPT_DIR" && python3 -m pytest tests -q -m "not regress and not intrusive" --junitxml="$OUT/pytest.xml") 2>&1 | tee "$OUT/pytest.log"
+  (cd "$SCRIPT_DIR" && python3 -m pytest tests/xhan_helper -q -m "not regress and not intrusive" --junitxml="$OUT/pytest.xml") 2>&1 | tee "$OUT/pytest.log"
 fi
 PYTEST_RC=${PIPESTATUS[0]}
-(cd "$SCRIPT_DIR" && node cef_check.cjs "$SLUG") > "$OUT/cef.log" 2>&1
+(cd "$SCRIPT_DIR" && node "$TARGET_DIR/cef_check.cjs" "$SLUG") > "$OUT/cef.log" 2>&1
 CEF_RC=$?
 set -e
 if [ "$CEF_RC" -ne 0 ]; then
-  if ! python3 "$SCRIPT_DIR/artifacts.py" --slug "$SLUG" --out "$OUT" --name cef_check; then
+  if ! python3 -m uitest.drivers.artifacts --slug "$SLUG" --instance "$INSTANCE" --out "$OUT" --name cef_check; then
     echo "warning: CEF 失败现场落盘失败" >&2
   fi
 fi
@@ -496,8 +501,10 @@ if [ "$SHIP" = "1" ]; then
 fi
 
 
-if ! python3 "$SCRIPT_DIR/report.py" \
+if ! python3 -m uitest.drivers.report \
   --slug "$SLUG" \
+  --title "xhanHelper UI 测试报告" \
+  --tests-dir "$SCRIPT_DIR/tests/xhan_helper" \
   --junit "$OUT/pytest.xml" \
   --cef-log "$OUT/cef.log" \
   --instance "$INSTANCE" \

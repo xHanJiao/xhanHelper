@@ -1,7 +1,7 @@
-"""xhanHelper Debug 测试桥客户端（P0b）。
+"""Debug 测试桥客户端。
 
-桥只在测试实例 + `--test-bridge` 时启动，端口/token 写在
-`~/Library/Application Support/xhanHelper-dev-<slug>/test-bridge.json`（0600）。
+桥只在测试实例 + `--test-bridge` 时启动，端口/token 写在实例数据根的
+`test-bridge.json`（0600）；路径由 target 决定，驱动只认文件。
 这里只用标准库，方便 pytest / 临时脚本共用。
 """
 
@@ -14,16 +14,11 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-DEFAULT_SLUG = "uitest-probe"
+from uitest.protocol import check_capabilities, check_health
 
 
 class BridgeError(RuntimeError):
     pass
-
-
-def info_path(slug: str) -> Path:
-    root = Path.home() / "Library/Application Support" / f"xhanHelper-dev-{slug}"
-    return root / "test-bridge.json"
 
 
 class Bridge:
@@ -35,19 +30,19 @@ class Bridge:
         self.base = f"http://127.0.0.1:{self.port}"
 
     @classmethod
-    def for_slug(cls, slug: str = DEFAULT_SLUG) -> "Bridge":
-        path = info_path(slug)
+    def from_info_file(cls, path: str | Path) -> "Bridge":
+        path = Path(path)
         if not path.is_file():
-            raise BridgeError(f"测试桥未启动：{path}（用 build_instance.sh <slug> --launch --bridge）")
+            raise BridgeError(f"测试桥未启动：{path}（先启动带 --test-bridge 的测试实例）")
         return cls(json.loads(path.read_text()))
 
     @classmethod
-    def wait(cls, slug: str = DEFAULT_SLUG, timeout: float = 60.0) -> "Bridge":
+    def wait_for_info_file(cls, path: str | Path, timeout: float = 60.0) -> "Bridge":
         deadline = time.time() + timeout
         last_error = ""
         while time.time() < deadline:
             try:
-                bridge = cls.for_slug(slug)
+                bridge = cls.from_info_file(path)
                 if bridge.health().get("ok"):
                     return bridge
             except Exception as exc:  # 启动期文件/端口尚未就绪
@@ -76,10 +71,10 @@ class Bridge:
             raise BridgeError(f"{path} 连接失败：{exc.reason}") from exc
 
     def health(self) -> dict:
-        return self._request("/health")
+        return check_health(self._request("/health"))
 
     def capabilities(self) -> dict:
-        return self._request("/capabilities")
+        return check_capabilities(self._request("/capabilities"))
 
     def call(self, command: str, **args) -> dict:
         return self._call(command, args)

@@ -3,7 +3,7 @@
 只在 `--regress` 检查（`XHAN_UITEST_FULL=1`）；过滤运行（-k/-m）跳过，
 否则清单和选中集天然不一致。
 
-清单 = `baseline/layout-bugs.json`；bug 文档里打 `<!-- layout -->` 标记的必须登记。
+清单 = `targets/xhan_helper/baseline/layout-bugs.json`；bug 文档里打 `<!-- layout -->` 标记的必须登记。
 """
 
 from __future__ import annotations
@@ -14,8 +14,9 @@ from pathlib import Path
 
 import pytest
 
-BASELINE = Path(__file__).resolve().parents[1] / "baseline"
-REPO = Path(__file__).resolve().parents[5]
+UITEST_DIR = Path(__file__).resolve().parents[2]
+BASELINE = UITEST_DIR / "targets/xhan_helper/baseline"
+REPO = UITEST_DIR.parents[3]
 REGISTRY = json.loads((BASELINE / "layout-bugs.json").read_text())
 TAG = "<!-- layout -->"
 
@@ -28,6 +29,7 @@ def _nodeid_matches(sample: str, nodeids: set[str]) -> bool:
 
 @pytest.mark.regress
 def test_layout_bug_samples(request):
+    """布局 bug 样例清单：automated 样例必须被收集，标记文档必须登记。"""
     if os.environ.get("XHAN_UITEST_FULL") != "1":
         pytest.skip("只在 --regress 检查")
     if request.config.option.keyword or request.config.option.markexpr:
@@ -71,7 +73,7 @@ def test_layout_bug_samples(request):
             errors.append(f"{doc}：打了 layout 标记但没写「回归样例：」行")
 
     for doc in sorted(tagged - set(REGISTRY)):
-        errors.append(f"{doc}：打了 layout 标记但没进 baseline/layout-bugs.json")
+        errors.append(f"{doc}：打了 layout 标记但没进 targets/xhan_helper/baseline/layout-bugs.json")
 
     planned = sorted(doc for doc, entry in REGISTRY.items() if entry.get("status") == "planned")
     if planned:

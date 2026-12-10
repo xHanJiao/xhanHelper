@@ -9,10 +9,10 @@
 POLICY_DENIED，所以默认关闭；开启后脚本会尝试把前台 App 还回去。
 
 用法（仓库根目录）：
-  python3 client/xHelper/scripts/uitest/probe_background.py --dry-run
-  python3 client/xHelper/scripts/uitest/probe_background.py
-  python3 client/xHelper/scripts/uitest/probe_background.py --include-menu
-  python3 client/xHelper/scripts/uitest/probe_background.py --self-test
+  python3 client/xHelper/scripts/uitest/targets/xhan_helper/probe_background.py --dry-run
+  python3 client/xHelper/scripts/uitest/targets/xhan_helper/probe_background.py
+  python3 client/xHelper/scripts/uitest/targets/xhan_helper/probe_background.py --include-menu
+  python3 client/xHelper/scripts/uitest/targets/xhan_helper/probe_background.py --self-test
 
 输出目录默认 .opencode/html/uitest-probe/<时间戳>/（已被 gitignore）。
 """
@@ -42,7 +42,7 @@ class ProbeError(RuntimeError):
 
 
 def repo_root() -> Path:
-    return Path(__file__).resolve().parents[4]
+    return Path(__file__).resolve().parents[6]
 
 
 def run(cmd, timeout=120):

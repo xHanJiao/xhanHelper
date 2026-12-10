@@ -15,9 +15,9 @@ from pathlib import Path
 
 import pytest
 
-from bridge_client import wait_for
-from fake_ark import make_png
-from native import NativeDriver, NativeError
+from uitest.drivers.bridge_client import wait_for
+from uitest.targets.xhan_helper.fake_ark import make_png
+from uitest.drivers.native import NativeDriver, NativeError
 
 OUT = Path(os.environ.get("XHAN_UITEST_OUT", ""))
 DB = OUT / "backend-data" / "xhan_helper.db"
@@ -61,6 +61,7 @@ def _open_images(native: NativeDriver, bridge) -> None:
 
 
 def test_images_row_top_aligned(native, bridge, api):
+    """图片网格同行卡片顶边对齐：有描述/无描述混排仍齐（090 回归）。"""
     if not DB.is_file():
         pytest.skip(f"复用外部后端时没有本地测试库（{DB}），这条只在 --ship 自起后端时跑")
 

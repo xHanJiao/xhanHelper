@@ -12,7 +12,7 @@ import time
 
 import pytest
 
-from bridge_client import wait_for
+from uitest.drivers.bridge_client import wait_for
 
 EPS = 1.0
 

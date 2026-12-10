@@ -1,0 +1,168 @@
+"""从测试源码生成人话目录（CASES.md）。
+
+说明取自测试函数 docstring 的第一行；用例按文件分组。生成结果由
+`tests/xhan_helper/test_manifest.py` 校验，改说明必须同步重新生成。
+"""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+GROUP_TITLES = {
+    "test_agent_journeys.py": "工具链路旅程",
+    "test_browser_bridge.py": "浏览器 / 测试桥",
+    "test_catalog.py": "用例目录自身",
+    "test_contracts.py": "契约基线",
+    "test_deep_probe.py": "深度探针",
+    "test_images.py": "图片库",
+    "test_journeys.py": "聊天旅程",
+    "test_layout.py": "布局几何",
+    "test_layout_manifest.py": "布局样例清单",
+    "test_manifest.py": "用例清单",
+    "test_native_ui.py": "原生 UI",
+    "test_protocol.py": "桥协议",
+    "test_surfaces.py": "原生面板",
+}
+
+PREAMBLE = """## 怎么跑
+
+- 单条：`run_uitest.sh --dev-server -- -k <函数名>`（自起 SQLite 测试后端）
+- 安全档（不碰鼠标/前台）：`run_uitest.sh`
+- 验收门：`run_uitest.sh --ship`
+- 完整回归（含侵入用例 / 工具旅程）：`run_uitest.sh --regress`
+- 标 `intrusive` 的用例要求电脑空闲；有人操作时会自动跳过。
+"""
+
+
+RUN_MARKERS = {"regress", "intrusive", "ship"}
+
+
+@dataclass(frozen=True)
+class Case:
+    file: str
+    name: str
+    title: str
+    markers: tuple[str, ...]
+
+
+def _markers_in(node: ast.AST) -> list[str]:
+    """从 `pytest.mark.X` / `pytest.mark.X(...)` / 列表里取运行标记名。"""
+    found: list[str] = []
+    if isinstance(node, ast.Call):
+        found += _markers_in(node.func)
+    elif isinstance(node, (ast.List, ast.Tuple)):
+        for item in node.elts:
+            found += _markers_in(item)
+    elif isinstance(node, ast.Attribute):
+        owner = node.value
+        if (
+            isinstance(owner, ast.Attribute)
+            and isinstance(owner.value, ast.Name)
+            and owner.value.id == "pytest"
+            and owner.attr == "mark"
+            and node.attr in RUN_MARKERS
+        ):
+            found.append(node.attr)
+    return found
+
+
+def _module_markers(tree: ast.Module) -> list[str]:
+    found: list[str] = []
+    for node in tree.body:
+        if (
+            isinstance(node, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == "pytestmark" for t in node.targets)
+        ):
+            found += _markers_in(node.value)
+    return found
+
+
+def _markers(node: ast.FunctionDef, module: list[str]) -> tuple[str, ...]:
+    found = list(module)
+    for decorator in node.decorator_list:
+        found += _markers_in(decorator)
+    return tuple(dict.fromkeys(found))
+
+
+def collect(tests_dir: str | Path) -> list[Case]:
+    tests_dir = Path(tests_dir)
+    cases: list[Case] = []
+    for path in sorted(tests_dir.rglob("test_*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        module_markers = _module_markers(tree)
+        for node in tree.body:
+            if not isinstance(node, ast.FunctionDef) or not node.name.startswith("test_"):
+                continue
+            doc = (ast.get_docstring(node) or "").strip().splitlines()
+            cases.append(
+                Case(
+                    file=path.relative_to(tests_dir).as_posix(),
+                    name=node.name,
+                    title=doc[0].strip() if doc else "",
+                    markers=_markers(node, module_markers),
+                )
+            )
+    return cases
+
+
+def _cell(text: str) -> str:
+    return text.replace("|", "\\|").replace("\n", " ").strip()
+
+
+def render(cases: list[Case], title: str = "UI 用例目录") -> str:
+    lines = [
+        f"# {title}",
+        "",
+        "> 本文件由 `python3 -m uitest.drivers.catalog --write` 从测试源码生成；",
+        "> 说明取自测试函数的 docstring 第一行。改说明请改 docstring 再重新生成，",
+        "> `test_manifest.py` 会校验本文件是否最新。",
+        "",
+        PREAMBLE,
+    ]
+    current = None
+    for case in cases:
+        if case.file != current:
+            current = case.file
+            heading = GROUP_TITLES.get(Path(case.file).name, Path(case.file).stem)
+            lines += [
+                "",
+                f"## {heading}（`{case.file}`）",
+                "",
+                "| 用例 | 验证什么 | 标记 |",
+                "|---|---|---|",
+            ]
+        markers = "、".join(f"`{m}`" for m in case.markers) or "—"
+        lines.append(f"| `{case.name}` | {_cell(case.title) or '（缺说明）'} | {markers} |")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--tests", default=str(Path(__file__).resolve().parents[1] / "tests/xhan_helper"))
+    parser.add_argument("--out", default=str(Path(__file__).resolve().parents[1] / "CASES.md"))
+    parser.add_argument("--title", default="UI 用例目录")
+    parser.add_argument("--write", action="store_true", help="写回文件（默认打印到 stdout）")
+    parser.add_argument("--check", action="store_true", help="写回前确认内容没变")
+    args = parser.parse_args()
+
+    text = render(collect(args.tests), args.title)
+    if not args.write:
+        if args.check:
+            current = Path(args.out).read_text(encoding="utf-8") if Path(args.out).is_file() else ""
+            if current != text:
+                print(f"error: {args.out} 不是最新，运行：python3 -m uitest.drivers.catalog --write", file=sys.stderr)
+                return 1
+            return 0
+        print(text, end="")
+        return 0
+    Path(args.out).write_text(text, encoding="utf-8")
+    print(f"已写入 {args.out}（{len(collect(args.tests))} 条用例）")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

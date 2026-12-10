@@ -31,7 +31,7 @@
 
 ### 探针
 
-`client/xHelper/scripts/uitest/probe_background.py`（可复跑）。每个工具各点一次引擎切换
+`client/xHelper/scripts/uitest/targets/xhan_helper/probe_background.py`（可复跑）。每个工具各点一次引擎切换
 （新开一个目标引擎的 tab），验证状态后按坐标+标题只关掉这颗新 tab，记录前台 App、鼠标位置、
 tab 数、截图、App 进程资源。原 tab 不动。
 
@@ -118,7 +118,7 @@ Playwright 用 `connect_over_cdp` 附着，必须用 `browser.contexts[0].pages[
   `browser.mediaPanel`、收藏 `browser.bookmark`、首页/全部关闭/tab/tab 关闭
   `browser.home` / `browser.closeAll` / `browser.tab.<id>` / `browser.tab.close.<id>`。
   地址栏不再有换引擎按钮（2026-12-06 CEF only；引擎切换只走测试桥）。
-- **用例**：`tests/test_browser_bridge.py` 12 条（bridge 契约、CEF 开页、`open_file` HTML/PDF、
+- **用例**：`tests/xhan_helper/test_browser_bridge.py` 12 条（bridge 契约、CEF 开页、`open_file` HTML/PDF、
   `set_engine` 兼容兜底、select_tab、窗口缩放、clear_data、错误路径、401、token 文件权限、前台/鼠标不变）；
   `cef_check.cjs`（Playwright `connectOverCDP`：现存页面、标题、输入/点击、链接导航、
   bridge 同页、清 cookie）。
@@ -143,7 +143,7 @@ Playwright 用 `connect_over_cdp` 附着，必须用 `browser.contexts[0].pages[
   面板是 app-modal：打开期间 bridge 会被 `runModal` 阻塞，所以先激活实例再开面板，面板期间
   只用 agent-desktop 按窗口 id 找 `local.html` 并 AXOpen，面板关闭后才回桥断言；不碰系统
   「前往文件夹」sheet。
-- **用例**：`tests/test_native_ui.py` 11 条（标识、默认 CEF 且地址栏无换内核、后台关 tab、`⋯`
+- **用例**：`tests/xhan_helper/test_native_ui.py` 11 条（标识、默认 CEF 且地址栏无换内核、后台关 tab、`⋯`
   菜单、清数据确认框、打开文件面板、页面全屏进/退、发送历史召回、红/黄/绿窗控；两条全屏
   只在 `--regress`）。
 - **实测**：`run_uitest.sh uitest-probe` 18 passed（约 50s）+ CDP PASS；后台用例前台/鼠标不变，
@@ -221,22 +221,35 @@ no-op **7s**；改 1 个 Swift 文件 **21–26s**；改 `.mm` **12s**；后端�
 - 3–4 个重测试全部排队；顺序：后台用例先跑，focus 用例集中串行跑。
 - 启动：`open -n -a <worktree 的 .app> --args --test-instance <slug>`；探针用 `--pid`，
   agent 用 `--session <slug>`，Playwright 按 CDP 端口附着。
-- 实现：`client/xHelper/scripts/uitest/locks.py`（stdlib `fcntl`，无第三方依赖；
+- 实现：`client/xHelper/scripts/uitest/drivers/locks.py`（stdlib `fcntl`，无第三方依赖；
   `run <name> -- cmd` / `sem <n> -- cmd` / `self-test`）。
 
 ### 4.4 测试代码库形态与 adapter 协议
 
-先放仓库内（`client/xHelper/scripts/uitest/` 驱动 + `tests/` 用例）；第二个 App 出现前不抽独立包。
+先放仓库内（`client/xHelper/scripts/uitest/`）；**未来整套套件搬独立仓库**，宿主仓库只留
+`run_uitest.sh` 验收门与后端准备。2026-12-10 已按这个边界整理：
 
 ```
 uitest/
-├── protocol/          # 版本化 JSON 契约 + capabilities
-├── drivers/           # native（agent-desktop 主/Peekaboo 兜底）、web_cdp、bridge
-├── locks.py           # build/instance/focus/mouse + 计数信号量
-├── assertions.py
-└── report.py          # 离线 HTML 报告
-tests/xhan_helper/     # 本 App 的用例
+├── run_uitest.sh          # 宿主侧验收门（CI/构建/起后端），不随套件搬走
+├── protocol/              # 协议版本 + 信封校验（无 App 特征）
+├── drivers/               # native / bridge / api / locks / artifacts / report / catalog
+├── targets/xhan_helper/   # App 特征唯一来源：常量、build_instance、dev_auth、seed、
+│                          #   fake_ark、probe_background、dock_items.swift、cef_*.cjs、baseline/
+├── tests/xhan_helper/     # 本 App 的用例
+└── CASES.md               # 从 docstring 生成的人话目录（manifest 校验新鲜度）
 ```
+
+边界规则：
+
+- `drivers/`、`protocol/` 不出现 App 名 / bundle id / 固定路径 / 端口，全部由 target 注入；
+- 用例只依赖 drivers/protocol + fixture，不直接碰 App 常量；
+- 基线（ax/suite/layout-bugs/api-shapes）跟 target 走；
+- 已知例外：`drivers/native.py` 保留平台级菜单/控件文案（「更多」「打开」「取消」等）与
+  AX identifier；`drivers/report.py` 保留本套件的「未覆盖/手工项」说明。App 名、bundle id、
+  数据根、端口仍只允许出现在 targets。
+- 未来搬出时整个 `uitest/`（除 `run_uitest.sh`）进新仓库，补
+  `uitest run --app <路径> --server <url>` 的无构建模式；届时再选 submodule 或 pip 分发。
 
 App 只需要遵守很小的 adapter 契约，不需要实现点击/截图/AX 遍历：
 
@@ -391,6 +404,16 @@ App 只需要遵守很小的 adapter 契约，不需要实现点击/截图/AX �
   `native_07` 补上 `intrusive` 标记（真键盘，等电脑空闲）。`baseline/suite.json` 85 条。
   影响文件：`native.py`、`dock_items.swift`、`tests/test_native_ui.py`、
   `baseline/suite.json`、`baseline/coverage.md`、`README.md`、本文件。
+- 2026-12-10（extraction-ready 整理）：按「未来整套套件搬独立仓库」切开边界：
+  `protocol/`（版本/信封）、`drivers/`（驱动与报告）、`targets/xhan_helper/`（App 常量、
+  构建、测试用户、种子、假方舟、基线）、`tests/xhan_helper/`（用例）；`run_uitest.sh`
+  作为宿主验收门留在原仓库。新增 `CASES.md`（docstring 生成，manifest 校验新鲜度）、
+  `drivers/catalog.py`、target 常量注入；`report.py` 显示中文标题。`drivers/`、`protocol/`
+  不含 App 名/bundle id/固定路径。`--regress` 92 条（85 + 7 条目录/协议/边界单测）。
+  影响文件：`client/xHelper/scripts/uitest/{protocol,drivers,targets,tests,CASES.md,README.md}`、
+  `run_uitest.sh`、本文件。
+
+
 
 ## 8. P1：验收门 + 真实功能旅程（2026-12-03）
 
@@ -476,17 +499,17 @@ worktree 的后端代码**；即使合并回 main 也不解决——门验的是
 |---|---|---|
 | 固定起点 | `seed.py` | 每轮独立用户导入 1 条固定账单（CSV 公开写路径）；文档/灵阅/图片无创建 API（图片有上传接口但测试不额外造图），面板按「有数据断言行、无数据断空态」 |
 | 后端契约 | `server/internal/controller/routes_test.go` + `testdata/routes.golden` | `r.Routes()` 99 条快照；删/改路由必须显式更新 golden |
-| 接口契约 | `tests/test_contracts.py` + `baseline/api-shapes.json` | 9 个热点 GET 的列表 key 仍在；无 token 401；未知路由 404 |
-| AX 契约 | `tests/test_contracts.py` + `baseline/ax.json` | 主窗稳定 identifier 一个不少（新增不拦） |
-| 面薄片 | `tests/test_surfaces.py` | 账单/书架/灵阅/文档/图片 5 个原生面板能打开、加载出真实数据或正确空态 |
+| 接口契约 | `tests/xhan_helper/test_contracts.py` + `targets/xhan_helper/baseline/api-shapes.json` | 9 个热点 GET 的列表 key 仍在；无 token 401；未知路由 404 |
+| AX 契约 | `tests/xhan_helper/test_contracts.py` + `targets/xhan_helper/baseline/ax.json` | 主窗稳定 identifier 一个不少（新增不拦） |
+| 面薄片 | `tests/xhan_helper/test_surfaces.py` | 账单/书架/灵阅/文档/图片 5 个原生面板能打开、加载出真实数据或正确空态 |
 
 **B（本提交）**
 
-- `tests/test_agent_journeys.py`：8 条 API/SSE 旅程（记账/文档/提醒/记忆/灵阅/检索/子任务/
+- `tests/xhan_helper/test_agent_journeys.py`：8 条 API/SSE 旅程（记账/文档/提醒/记忆/灵阅/检索/子任务/
   plan 安全），断言 `tool_calls_json` 含目标工具 + 对应 DB 行/效果；不点原生 UI，避免鼠标/焦点假红。
   子任务用纯服务端的 `user_context`（`file_explore`/`web_explore` 需要客户端工具回传，不在 API 层测）。
-- `--regress`：在 `--ship` 基础上加上述旅程与用例清单完整性（`baseline/suite.json` +
-  `tests/test_manifest.py`），约 10–15 分钟；`--ship` 保持 4–6 分钟的确定性门。
+- `--regress`：在 `--ship` 基础上加上述旅程与用例清单完整性（`targets/xhan_helper/baseline/suite.json` +
+  `tests/xhan_helper/test_manifest.py`），约 10–15 分钟；`--ship` 保持 4–6 分钟的确定性门。
 - pytest marker `regress`：默认 `--ship`/`--dev-server` 用 `-m "not regress"` 排除，
   `--regress` 全跑（62 条）。
 
@@ -503,7 +526,12 @@ worktree 的后端代码**；即使合并回 main 也不解决——门验的是
 - API 旅程依赖真实 LLM 的工具选择；提示词用显式工具名，仍可能偶发选错，按「效果断言」收窄。
 - `seed.py` 走 CSV 导入；分类枚举改名会先让种子红，这是有意的信号。
 
-影响文件：`seed.py`、`api_client.py`、`baseline/*`、`tests/conftest.py`、`tests/test_contracts.py`、
-`tests/test_surfaces.py`、`native.py`、`tests/test_deep_probe.py`、`tests/test_native_ui.py`、
+影响文件：`seed.py`、`api_client.py`、`baseline/*`、`tests/conftest.py`、`tests/xhan_helper/test_contracts.py`、
+`tests/xhan_helper/test_surfaces.py`、`native.py`、`tests/test_deep_probe.py`、`tests/xhan_helper/test_native_ui.py`、
 `tests/test_journeys.py`、`server/internal/controller/routes_test.go`、
 `server/internal/controller/testdata/routes.golden`、`run_uitest.sh`、`README.md`、本文件。
+
+## AGENTS.md 影响
+
+- 客户端约定（agent 不跑 xcodebuild / UI 验收触发）：`build_instance.sh`、`user_idle.py` 路径改为 `targets/xhan_helper/`、`drivers/`。
+- 文档地图 / 测试约定：UI 用例人话目录在 `client/xHelper/scripts/uitest/CASES.md`，新增/改名用例需同步生成。

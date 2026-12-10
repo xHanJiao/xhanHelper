@@ -428,7 +428,7 @@ flowchart LR
 > ④ **Touch ID 开关**：打开时先 `authenticate()` 过一遍指纹（`enableWithAuthentication`），失败/取消把开关弹回；设置页补 `#if DEBUG` 不弹指纹的提示（原来只有 onboarding 有）；
 > ⑤ **测试连接反馈**改「图标 + hover」：`ProbeFailure{message 人话, detail provider 原文}`，界面只出图标、hover 才展开——原来那行红字把 Form 撑高、还常跑到离按钮很远的地方（如 Touch ID 卡片下面），且原始 JSON 会被 `lineLimit` 切半截；
 > ⑥ **保存前强制测试**：设置页「保存并重启后端」与 onboarding「继续」都先测连接，通过才落盘（失败不存不重启，只亮红图标）；
-> ⑦ **删手写 `applicationShouldHandleReopen`**：SwiftUI 的 `WindowGroup` 本就会恢复窗口，那只「第二只手」会和它各拉一个 → 偶尔出现**两个主窗口**（旧 NSWindow 有时还活着、有时已释放，所以不必现）；顺带治好点 Dock 弹出设置页；
+> ⑦ **删手写 `applicationShouldHandleReopen`**：SwiftUI 的 `WindowGroup` 本就会恢复窗口，那只「第二只手」会和它各拉一个 → 偶尔出现**两个主窗口**（旧 NSWindow 有时还活着、有时已释放，所以不必现）；顺带治好点 Dock 弹出设置页；（**2026-12-10 后续变更**：主场景已改单窗口 `Window`；CEF 停车窗让 `hasVisibleWindows=true`、Dock 唤回失效，已按 `docs/bugs/092` 重加，单窗口下不会多开）
 > ⑧ **清除密钥 → 跳回首次配置**：`isConfigured` 变 false 时关掉设置等普通窗口 + 把主窗口叫到前面，否则清完 key 还杵在设置页里。
 
 ### 第 3 期 — 数据迁移（MySQL → 本地 prod）

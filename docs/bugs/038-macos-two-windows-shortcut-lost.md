@@ -95,3 +95,9 @@ Window("xhanHelper", id: "main") { … }
 - 若窗口被留在**已断开的外接屏**那块屏的空间里，`⌘1–5` 不会再失灵（只有一份注册），但**窗口本身**仍然
   在那块屏上、主屏看不到 —— 这是 macOS 的行为，退出重开 / 连回那块屏即可。修法见 `docs/bugs/033 §5`。
 - iOS 目标仍是 `WindowGroup`（iPadOS 多窗口是平台特性，与本条无关）。
+
+## 后续变更
+
+| 日期 | 变更 | 影响文件 |
+|---|---|---|
+| 2026-12-10 | CEF 的 1×1 透明 parking window 一直 `isVisible`，系统报 `hasVisibleWindows = true`，Dock 唤回失效；`AppDelegate` 补 `applicationShouldHandleReopen` 手动叫回主窗口（单窗口 `Window` 下不会多开），见 `docs/bugs/092` | `xHelperMac/App.swift` |

@@ -415,10 +415,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return true
     }
 
-    // 关窗后点 Dock 图标回来：交给 SwiftUI 自己处理（单窗口场景 `Window` 的默认行为，实测可唤回）。
-    // 别在这里手动 `makeKeyAndOrderFront`——那是多余的第二只手，会和 SwiftUI 各拉一个窗口
-    // （旧窗口有时已被释放、有时还活着 → 「偶尔出现两个主窗口」，快捷键落到看不见那个窗口上，见 docs/bugs/038）。
-    // 以前 front 所有窗口还有个副作用：连 Settings 窗口一起弹出来。
+    // 关窗后点 Dock 图标回来：必须手动唤回主窗口，别删。
+    // CEF 的 1×1 透明 parking window 一直 isVisible，系统因此报 hasVisibleWindows = true，
+    // SwiftUI 的 `Window` 场景会以为还有窗口、跳过恢复（docs/bugs/092）。
+    // 单窗口 `Window` 下手动 orderFront 不会像当年 `WindowGroup` 那样多开一个（docs/bugs/038）。
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard let window = Self.primaryWindow else { return false }
+        if window.isMiniaturized {
+            window.deminiaturize(nil)
+        } else if !window.isVisible {
+            window.makeKeyAndOrderFront(nil)
+        }
+        return true
+    }
 
     /// 驻留：关掉最后一个窗口也不退出（后台任务继续跑）。
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

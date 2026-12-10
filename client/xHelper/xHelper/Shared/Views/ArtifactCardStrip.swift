@@ -15,8 +15,8 @@ enum ArtifactCardMetrics {
 
 /// 聊天里「卡片类本地产物」的横向容器。
 ///
-/// 多张卡不再竖向叠：按可用宽度**自适应收起**（塞得下几张露几张，最后一张背后垫两层卡背，
-/// 右缘可点），点叠卡展开成**横向可滑**的一排完整卡。单张不走这里（不需要收放），
+/// 多张卡不再竖向叠：按可用宽度**自适应收起**（塞得下几张露几张，最后一张背后按实际藏卡数
+/// 垫 1~2 层卡背，右缘可点），点叠卡展开成**横向可滑**的一排完整卡。单张不走这里（不需要收放），
 /// 但调用方直接用同一尺寸的卡渲染。
 ///
 /// **没有「收起」控件**：展开态的内容必定比可视宽更宽（能展开就说明卡片放不下），尾部再放什么都
@@ -32,8 +32,8 @@ struct ArtifactCardStrip<Item: Identifiable, Card: View>: View {
     var cardHeight: CGFloat = ArtifactCardMetrics.height
     var cardCornerRadius: CGFloat = ArtifactCardMetrics.cornerRadius
     var spacing: CGFloat = 10
-    /// 叠卡每层向右探出的宽度（收起态最后一张背后垫两层，共 `deckPeek * 2`）；
-    /// 这段卡背也是展开热区（不压卡面）。
+    /// 叠卡每层向右探出的宽度（收起态最后一张背后按实际藏卡数垫 1~2 层；两层时共 `deckPeek * 2`）。
+    /// 这段卡背也是展开热区（正常情况下不压卡面，peek 被钳到 0 时才用 20pt 兜底）。
     var deckPeek: CGFloat = 14
     @Binding var expanded: Bool
     @ViewBuilder let card: (Item) -> Card
@@ -117,15 +117,33 @@ struct ArtifactCardStrip<Item: Identifiable, Card: View>: View {
         }
     }
 
-    /// 收起态的最后一张：背后垫两层卡背，右缘卡背条（整卡高）可点展开。
+    /// 收起态卡背的实际占宽（算式在 `ThumbRowLayout.deckWidth`，已有单测）。
+    private var deckWidth: CGFloat {
+        ThumbRowLayout.deckWidth(
+            peek: collapsedRow.peek, layerPeek: deckPeek,
+            hidden: items.count - collapsedRow.visible
+        )
+    }
+
+    /// 展开热区宽：正常情况下只盖卡背、不压卡面；peek 被钳到 0（卡背不可见）时保留 20pt
+    /// 兜底，否则这种极窄窗口里根本没法展开。
+    private var deckTabWidth: CGFloat { deckWidth > 0 ? deckWidth : 20 }
+
+    /// 收起态的最后一张：背后按实际藏卡数垫 1~2 层卡背，右缘卡背条（整卡高）可点展开。
     ///
     /// 卡面本身的交互保持原样（图片卡右下角的下载/停止不能被叠卡吞掉），展开入口只覆盖卡背
     /// 露出的那段、不压卡面——卡面 chevron 是「打开记录」，卡背才是「展开全部」，两个语义
     /// 不叠在一起。不再显示「＋N」——堆叠本身就是「还有」的提示；张数留在 tooltip / 无障碍文案里。
     private func deck(_ item: Item) -> some View {
-        ZStack(alignment: .topLeading) {
-            ghostLayer(offset: collapsedRow.peek, yInset: 4)
-            ghostLayer(offset: collapsedRow.peek / 2, yInset: 2)
+        let layers = ThumbRowLayout.deckLayerCount(hidden: items.count - collapsedRow.visible)
+        return ZStack(alignment: .topLeading) {
+            // 每层卡背代表后面还藏着一张卡；只有一张藏着时别垫两层，否则 2 张收起后看着像 3 张。
+            if layers > 1 {
+                ghostLayer(offset: collapsedRow.peek, yInset: 4)
+                ghostLayer(offset: collapsedRow.peek / 2, yInset: 2)
+            } else {
+                ghostLayer(offset: deckWidth, yInset: 2)
+            }
             card(item)
                 // 前卡不投外阴影（会把整叠的视觉高度撑高）；只描右缘一道极淡的接缝。
                 .overlay {
@@ -145,7 +163,7 @@ struct ArtifactCardStrip<Item: Identifiable, Card: View>: View {
                         .allowsHitTesting(false)
                 }
         }
-        .frame(width: cardWidth + collapsedRow.peek, height: cardHeight, alignment: .leading)
+        .frame(width: cardWidth + deckWidth, height: cardHeight, alignment: .leading)
         .overlay(alignment: .trailing) { deckTab }
     }
 
@@ -193,7 +211,7 @@ struct ArtifactCardStrip<Item: Identifiable, Card: View>: View {
             withAnimation(.easeOut(duration: 0.2)) { expanded = true }
         } label: {
             Color.clear
-                .frame(width: max(collapsedRow.peek, 20), height: cardHeight)
+                .frame(width: deckTabWidth, height: cardHeight)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -248,6 +266,7 @@ private let previewRefs: [DocumentRef] = [
 
 #Preview("3 张 · 收起") { ArtifactCardStripPreview(refs: Array(previewRefs.prefix(3)), expanded: false) }
 #Preview("3 张 · 展开") { ArtifactCardStripPreview(refs: Array(previewRefs.prefix(3)), expanded: true) }
+#Preview("2 张 · 窄窗（356）· 收起") { ArtifactCardStripPreview(refs: Array(previewRefs.prefix(2)), width: 356, expanded: false) }
 #Preview("二阶窄窗（280）· 收起") { ArtifactCardStripPreview(refs: previewRefs, width: 280, expanded: false) }
 #Preview("窄窗（420）· 收起") { ArtifactCardStripPreview(refs: previewRefs, width: 420, expanded: false) }
 #endif

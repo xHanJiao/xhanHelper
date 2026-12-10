@@ -8,7 +8,8 @@ import XCTest
 final class CardStripLayoutTests: XCTestCase {
     private let spacing: CGFloat = 10
     private let card: CGFloat = 240
-    private let peek: CGFloat = 18
+    /// 与生产一致：`ArtifactCardStrip.deckPeek * 2`（两层合计）
+    private let peek: CGFloat = 28
     /// 恒不溢出的下界：比「一张卡 + 间距」还窄就无从谈排布
     private let narrowest: CGFloat = 250
 
@@ -19,7 +20,7 @@ final class CardStripLayoutTests: XCTestCase {
     }
 
     private func layout(
-        _ available: CGFloat, _ count: Int, peek: CGFloat = 18
+        _ available: CGFloat, _ count: Int, peek: CGFloat = 28
     ) -> (visible: Int, overflow: Bool, peek: CGFloat) {
         ThumbRowLayout.collapsedWithDeck(
             available: available, cell: card, spacing: spacing,
@@ -83,6 +84,32 @@ final class CardStripLayoutTests: XCTestCase {
         XCTAssertEqual(r.visible, 2)
         XCTAssertFalse(r.overflow)
         XCTAssertEqual(r.peek, 0)
+    }
+
+    /// 回归：只有一张卡藏起来时只能垫一层卡背——固定两层会让 2 张卡收起后看着像 3 张。
+    func testDeckLayersFollowHiddenCardCount() {
+        XCTAssertEqual(ThumbRowLayout.deckLayerCount(hidden: 1), 1)
+        XCTAssertEqual(ThumbRowLayout.deckLayerCount(hidden: 2), 2)
+        XCTAssertEqual(ThumbRowLayout.deckLayerCount(hidden: 6), 2)
+        XCTAssertEqual(ThumbRowLayout.deckLayerCount(hidden: 0), 0)
+
+        // 真实窄窗（peek 与生产同为 28）：2 张卡只放得下 1 张（藏 1 张）→ 一层、探 14pt
+        let two = layout(280, 2)
+        XCTAssertEqual(two.visible, 1)
+        XCTAssertEqual(two.peek, 28)
+        let hidden = 2 - two.visible
+        XCTAssertEqual(ThumbRowLayout.deckLayerCount(hidden: hidden), 1)
+        XCTAssertEqual(ThumbRowLayout.deckWidth(peek: two.peek, layerPeek: 14, hidden: hidden), 14)
+
+        // 多张卡藏着 → 两层、探满 28pt（展开热区跟着它走，不压卡面）
+        let many = layout(280, 8)
+        let manyHidden = 8 - many.visible
+        XCTAssertEqual(ThumbRowLayout.deckLayerCount(hidden: manyHidden), 2)
+        XCTAssertEqual(ThumbRowLayout.deckWidth(peek: many.peek, layerPeek: 14, hidden: manyHidden), 28)
+
+        // peek 被钳小时单层跟着钳；没藏卡就不出卡背
+        XCTAssertEqual(ThumbRowLayout.deckWidth(peek: 4, layerPeek: 14, hidden: 1), 4)
+        XCTAssertEqual(ThumbRowLayout.deckWidth(peek: 28, layerPeek: 14, hidden: 0), 0)
     }
 
     /// 单张 / 宽度未测出：不折叠（交给调用方按原样渲染）

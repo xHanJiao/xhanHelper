@@ -160,7 +160,7 @@ case .docRefs(let refs): DocumentRefCard（仅 macOS，iOS 无右栏文档面板
 
 `DocumentRefCard`（2026-12-06 起按 `docs/design/chat-card-split/design.md` 定稿）：**整卡可点**（`Button` 包住内容，`buttonStyle(.plain)`），左右分栏——左栏用右侧栏首页的 `sidebar_document` 插画（80 宽，淡染带在接缝前渐隐，无分隔线），右栏**标题 13 semibold（最多 2 行）+ 摘要 11 muted（最多 2 行）**，间距 4，右缘 chevron。固定 240×96、r16（单张与条内同尺寸，2026-12-09 起）。左栏插画是「这是什么」的唯一视觉锚点，不用 SF Symbol、不铺实际内容。
 
-**多张卡片类产物进横向卡片条**（2026-10-16 起；2026-10-29 起改为**按轮次**归组，见文末「后续变更」）：同一轮的卡片类产物（文档卡 + HTML 产物卡）由 `MessageListView.displayRows` 并成一行（槽落在这轮末尾），交给 `ArtifactCardStrip` 排布——收起态按宽度自适应露完整卡（**至少露一张**），**最后一张背后垫两层卡背（叠卡）**，点右缘展开成横向可滑的一排（**没有「收起」控件**，展开后一段时间自动收起）；张数只在 tooltip / 无障碍文案里，**不画「＋N」**。**单张仍走上面的卡渲染，只是不进条子（尺寸相同）**。`LocalArtifact.isCardArtifact` 区分卡片类（`.docRefs`）与非卡片类（`.chart` 全宽图表，不进条子）。
+**多张卡片类产物进横向卡片条**（2026-10-16 起；2026-10-29 起改为**按轮次**归组，见文末「后续变更」）：同一轮的卡片类产物（文档卡 + HTML 产物卡）由 `MessageListView.displayRows` 并成一行（槽落在这轮末尾），交给 `ArtifactCardStrip` 排布——收起态按宽度自适应露完整卡（**至少露一张**），**最后一张背后按实际藏卡数垫 1~2 层卡背（叠卡）**，点右缘展开成横向可滑的一排（**没有「收起」控件**，展开后一段时间自动收起）；张数只在 tooltip / 无障碍文案里，**不画「＋N」**。**单张仍走上面的卡渲染，只是不进条子（尺寸相同）**。`LocalArtifact.isCardArtifact` 区分卡片类（`.docRefs`）与非卡片类（`.chart` 全宽图表，不进条子）。
 
 > 标签展示曾用 `ViewThatFits(in: .horizontal)` 宽度自适应收起（`+N`），现标签整体不展示，相关代码已移除；若日后要恢复，参照 `card-mockup.html` 历史或 git 记录。
 
@@ -292,3 +292,4 @@ loadConversation   → messages 全量替换
   - 影响：`Views/ArtifactCardStrip.swift`、`Views/ThumbRowLayout.swift`、`Tests/ThumbRowLayoutTests/CardStripLayoutTests.swift`、`scripts/uitest/tests/test_journeys.py`、`scripts/uitest/baseline/coverage.md`。
 
 - **2026-12-09 · 叠卡展开热区收紧到卡背条**：用户发现红框里的 `>` 其实是卡面「打开记录」箭头，与展开热区贴在一起容易误读。定稿**卡片=打开、右缘卡背=展开**：`deckPeek` 9 → 14（两层合计 28pt），`deckTab` 只覆盖卡背露出段、不压卡面；hover 时卡背染 `appAccent` 18% + 手型光标。不做整卡热区（吞掉卡片打开动作）、不做整张空白末卡（少露一张真卡）。UI 约束：`test_journey_06_card_size_uniform` 先物理点收起态最后一张可见卡的卡面（右缘内 4pt，旧热区压住的正是这 8pt）→ 右栏切账单且叠卡不展开，再点卡背展开全部。影响 `Views/ArtifactCardStrip.swift`、`scripts/uitest/tests/test_journeys.py`、`scripts/uitest/baseline/coverage.md`。
+- **2026-12-10 · 叠卡层数按实际藏卡数**：收起态固定画两层卡背，会让「2 张卡收起」看着像 3 张（点开才发现只有 2 张）。改为 `min(2, 实际藏卡数)`：只藏 1 张时只垫一层，单层探出宽取 `deckPeek`（14pt），`deck` 占宽与展开热区跟着实际卡背宽走（peek 钳到 0 时 20pt 兜底，正常不压卡面）；布局算式与「卡片=打开、卡背=展开」语义不变。3 张里露 2 张（藏 1 张）同样变单层，藏 ≥2 张的形态不变。层数/宽度规则抽到 `ThumbRowLayout.deckLayerCount(hidden:)` / `deckWidth(peek:layerPeek:hidden:)`，`CardStripLayoutTests` 钉住；快照靶新增「2 张 · 356 超窄 · 收起」镜头。影响 `Views/ArtifactCardStrip.swift`、`Views/ThumbRowLayout.swift`、`Tests/ThumbRowLayoutTests/CardStripLayoutTests.swift`、`scripts/snapshot-cardstrip.swift`。

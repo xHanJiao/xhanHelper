@@ -241,6 +241,8 @@ private func run(outDir: URL, mode: String) -> Bool {
             Shot(name: "08-八张-收起-900", cards: eight, width: 900, expanded: false, dark: false),
             Shot(name: "08a-五张-混排-账单记忆-900", cards: [.doc(mockRefs[0]), mockHTML, mockImage, mockBill, mockMemory], width: 900, expanded: false, dark: false),
             Shot(name: "08b-两张-账单记忆-条内-620", cards: [mockBill, mockMemory], width: 620, expanded: false, dark: false),
+            // 只藏一张时只垫一层卡背：两张卡收起后不能看着像三张（356 宽 → 可用宽 280，只放得下一张）
+            Shot(name: "08c-两张-收起-356超窄-只垫一层卡背", cards: [.doc(mockRefs[0]), .doc(mockRefs[1])], width: 356, expanded: false, dark: false),
         ]
     }
     if mode == "dark" || mode == "both" {

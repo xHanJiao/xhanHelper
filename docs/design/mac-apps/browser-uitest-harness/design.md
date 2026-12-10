@@ -143,8 +143,9 @@ Playwright 用 `connect_over_cdp` 附着，必须用 `browser.contexts[0].pages[
   面板是 app-modal：打开期间 bridge 会被 `runModal` 阻塞，所以先激活实例再开面板，面板期间
   只用 agent-desktop 按窗口 id 找 `local.html` 并 AXOpen，面板关闭后才回桥断言；不碰系统
   「前往文件夹」sheet。
-- **用例**：`tests/test_native_ui.py` 7 条（标识、默认 CEF 且地址栏无换内核、后台关 tab、`⋯`
-  菜单、清数据确认框、打开文件面板、页面全屏进/退；最后一条只在 `--regress`）。
+- **用例**：`tests/test_native_ui.py` 11 条（标识、默认 CEF 且地址栏无换内核、后台关 tab、`⋯`
+  菜单、清数据确认框、打开文件面板、页面全屏进/退、发送历史召回、红/黄/绿窗控；两条全屏
+  只在 `--regress`）。
 - **实测**：`run_uitest.sh uitest-probe` 18 passed（约 50s）+ CDP PASS；后台用例前台/鼠标不变，
   focus 用例结束后前台恢复；实例/后端/CEF Helper/桥清单全部清理。
 - **已知**：focus 用例会短暂抢前台（键盘/AX 交互，不动鼠标）；菜单项断言依赖 Peekaboo
@@ -375,12 +376,27 @@ App 只需要遵守很小的 adapter 契约，不需要实现点击/截图/AX �
   影响文件：`cef_fullscreen.cjs`、`tests/test_native_ui.py`、`tests/test_browser_bridge.py`、
   `tests/conftest.py`、`tests/test_layout.py`、`native.py`、`build_instance.sh`、
   `XHTestBridge.swift`、`baseline/suite.json`、`baseline/coverage.md`、`README.md`、本文件。
+- 2026-12-10：UI 全量门改为按在场/离场触发——用户在电脑前只交手工测试清单；离场（HID 空闲
+  ≥10 分钟）、release 或用户明确要求时才跑 `run_uitest.sh --ship` / `--regress`。判断入口
+  `client/xHelper/scripts/uitest/user_idle.py --now`。影响文件：`AGENTS.md`、
+  `client/xHelper/scripts/uitest/user_idle.py`、`client/xHelper/scripts/uitest/README.md`、
+  `~/.config/opencode/commands/fullship.md`、`~/.config/opencode/commands/release.md`。
+- 2026-12-10（092 回归）：红/黄/绿窗控接入 `native_08`–`native_10`。先断言 CEF 1×1 停车窗
+  存在；红/黄用**真实 Dock 点击**唤回（`open -a` / `open -b` /
+  `NSRunningApplication.activate(options: .activateAllWindows)` 都不触发
+  `applicationShouldHandleReopen`，2026-12-10 实测），绿钮走原生全屏、菜单
+  「显示 > 退出全屏幕」退出（Esc / Ctrl+Cmd+F 会被 CEF 的 OnPreKeyEvent 吃掉，全屏绿钮
+  AXPress 返回 kAXErrorFailure）。`main_windows()` 按 accessible + 宽 >500 排除停车窗与
+  全屏退场残留；同路径双开时用 Dock 项的 AXURL + 运行状态定位（`dock_items.swift`）。
+  `native_07` 补上 `intrusive` 标记（真键盘，等电脑空闲）。`baseline/suite.json` 85 条。
+  影响文件：`native.py`、`dock_items.swift`、`tests/test_native_ui.py`、
+  `baseline/suite.json`、`baseline/coverage.md`、`README.md`、本文件。
 
 ## 8. P1：验收门 + 真实功能旅程（2026-12-03）
 
 底座用例只证明「控件能点、桥能开页面」，不证明「用户点一下真的能用」。P1 把
 `run_uitest.sh --ship` 变成交付前的最后一道门：先跑既有 CI，再在真实 dev 后端上跑
-UI 底座 + 两条真实旅程，全绿才算 UI 验过。
+UI 底座 + 两条真实旅程，全绿才算 UI 验过。（2026-12-10 起改为按在场/离场触发，见第 7 节。）
 
 **定稿决定**
 

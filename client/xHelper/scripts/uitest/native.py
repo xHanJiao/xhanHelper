@@ -13,10 +13,12 @@ import subprocess
 import sys
 import time
 from contextlib import contextmanager
+from pathlib import Path
 
 import locks
 
 APP_NAME = "xhanHelper"
+DOCK_ITEMS_SCRIPT = Path(__file__).with_name("dock_items.swift")
 
 
 class NativeError(RuntimeError):
@@ -66,13 +68,132 @@ class NativeDriver:
     def main_window_id(self) -> str:
         if self._main_window:
             return self._main_window
-        wins = [w for w in self.windows()
-                if (w.get("bounds") or {}).get("width", 0) > 500]
+        wins = self.main_windows()
         if not wins:
             raise NativeError(f"找不到测试实例窗口（pid={self.pid}）")
         wins.sort(key=lambda w: (w.get("bounds") or {}).get("width", 0), reverse=True)
         self._main_window = wins[0]["id"]
         return self._main_window
+
+    def main_windows(self) -> list[dict]:
+        """主窗候选：宽度 > 500，排除 CEF 的 1×1 停车窗与全屏退场残留的不可读窗。"""
+        return [w for w in self.windows()
+                if (w.get("bounds") or {}).get("width", 0) > 500
+                and w.get("accessible", True)]
+
+    def main_window_state(self) -> dict | None:
+        """主窗当前状态；关闭后 `list-windows` 不再返回它（返回 None）。
+
+        `visible` / `minimized` 由 list-windows 提供，用于区分「关窗」与「最小化」。
+        """
+        wins = self.main_windows()
+        if not wins:
+            return None
+        wins.sort(key=lambda w: (w.get("bounds") or {}).get("width", 0), reverse=True)
+        window = wins[0]
+        return {
+            "id": window.get("id"),
+            "visible": bool(window.get("visible", True)),
+            "minimized": bool(window.get("minimized", False)),
+            "bounds": window.get("bounds") or {},
+        }
+
+    def parking_window_visible(self) -> bool:
+        """CEF 后台 tab 的 1×1 停车窗（docs/bugs/092 的复现前提）。"""
+        return any(
+            0 < (w.get("bounds") or {}).get("width", 0) <= 10
+            and 0 < (w.get("bounds") or {}).get("height", 0) <= 10
+            for w in self.windows()
+        )
+
+    def click_traffic_light(self, name: str) -> None:
+        """点主窗标准红绿灯（AX name: Close / Minimize / Full Screen），不按坐标。"""
+        window_id = self.main_window_id()
+        last_error: Exception | None = None
+        # AX 树偶尔读到一半超时（CEF 子树的 known flake），重找重试；别因此假红。
+        for _ in range(3):
+            try:
+                button = self._find_in_window(
+                    window_id, "--role", "button", "--name", name, "--exact"
+                )
+                if button:
+                    self.click_ref(button["ref_id"])
+                    return
+            except NativeError as exc:
+                last_error = exc
+            time.sleep(0.5)
+        detail = f"：{last_error}" if last_error else ""
+        raise NativeError(f"主窗口没有 {name} 按钮{detail}")
+
+    def exit_native_fullscreen(self) -> None:
+        """退出原生全屏：菜单「显示 > 退出全屏幕」。
+
+        Esc / ctrl+cmd+f 会被 CEF 的 OnPreKeyEvent 吃掉，全屏窗口的 AX 绿钮 AXPress
+        返回 kAXErrorFailure（2026-12-10 实测）；菜单项是唯一稳定入口。
+        """
+        script = f'''
+tell application "System Events"
+  tell (first process whose unix id is {self.pid})
+    click menu bar item "显示" of menu bar 1
+    delay 0.3
+    click menu item "退出全屏幕" of menu 1 of menu bar item "显示" of menu bar 1
+  end tell
+end tell
+'''
+        proc = subprocess.run(
+            ["osascript", "-e", script], capture_output=True, text=True, timeout=15
+        )
+        if proc.returncode != 0:
+            raise NativeError(f"退出原生全屏失败：{proc.stderr.strip()}")
+
+    def dock_items(self) -> list[dict]:
+        """Dock 每一顶的 AX 索引 / 标题 / URL / 是否运行。"""
+        proc = subprocess.run(
+            ["xcrun", "swift", str(DOCK_ITEMS_SCRIPT)],
+            capture_output=True, text=True, timeout=120,
+        )
+        if proc.returncode != 0:
+            raise NativeError(f"读取 Dock 失败：{proc.stderr.strip()[-400:]}")
+        try:
+            return json.loads(proc.stdout)
+        except json.JSONDecodeError as exc:
+            raise NativeError(f"Dock 输出不是 JSON：{proc.stdout[-400:]}") from exc
+
+    def click_dock_icon(self) -> None:
+        """点本实例的 Dock 图标（真实 reopen 路径）。
+
+        `open -a` / `open -b` / NSRunningApplication.activate 都不会触发
+        applicationShouldHandleReopen（2026-12-10 实测）；只有点 Dock 图标才会。
+        同一条 app 路径可能同时跑用户 dev 实例与测试实例，URL 区分不开，只能逐个
+        点「同路径且运行中」的项，直到本 pid 的主窗回来。
+        """
+        app = self.instance["app"]
+        candidates = [
+            item for item in self.dock_items()
+            if item.get("running") and item.get("url") == app
+        ]
+        if not candidates:
+            raise NativeError(f"Dock 里没有运行中的同路径实例：{app}")
+        # 最近启动的实例排在 Dock 后面：测试实例通常是最后一个，先点它（用户 dev 实例在
+        # 同一路径时不会被先激活，少了 2s 空等）；点错也只是激活另一个 xhanHelper。
+        for item in reversed(candidates):
+            script = (
+                'tell application "System Events" to tell process "Dock" '
+                f'to click UI element {int(item["index"]) + 1} of list 1'
+            )
+            proc = subprocess.run(
+                ["osascript", "-e", script], capture_output=True, text=True, timeout=15
+            )
+            if proc.returncode != 0:
+                raise NativeError(
+                    f"点击 Dock 第 {int(item['index']) + 1} 项失败：{proc.stderr.strip()}"
+                )
+            deadline = time.time() + 2
+            while time.time() < deadline:
+                if self.main_window_state() is not None:
+                    return
+                time.sleep(0.2)
+        raise NativeError(f"点击 Dock 后主窗口没有回来（候选：{candidates}）")
 
     def peek_window_id(self) -> int:
         if self._peek_window:

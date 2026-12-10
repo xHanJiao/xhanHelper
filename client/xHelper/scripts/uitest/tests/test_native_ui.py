@@ -34,6 +34,24 @@ def _open_tab(bridge, web, case: str, engine: str = "cef") -> dict:
     return wait_tab_loaded(bridge, url)
 
 
+def _prepare_parking_window(native: NativeDriver, bridge, web, case: str) -> None:
+    """开两个 CEF tab，让后台 tab 进 1×1 停车窗（docs/bugs/092 的复现前提）。"""
+    native.resize(1379, 870)
+    _open_tab(bridge, web, f"{case}a")
+    _open_tab(bridge, web, f"{case}b")
+    wait_for(
+        native.parking_window_visible,
+        timeout=15,
+        message="CEF 停车窗没有出现（复现 092 的前提不存在）",
+    )
+
+
+def _main_window_minimized(native: NativeDriver) -> bool:
+    """最小化窗口可能被 list-windows 直接略过（只列可见窗口），两种都算最小化。"""
+    state = native.main_window_state()
+    return state is None or state["minimized"]
+
+
 def _assert_unchanged(before: dict, after: dict) -> None:
     assert after["frontmost"] == before["frontmost"], (
         f"前台被抢：{before['frontmost']} -> {after['frontmost']}"
@@ -251,6 +269,7 @@ def test_native_06_page_fullscreen(native, bridge, web):
                 print(f"warning: 全屏清理失败（实例可能留在全屏 Space）：{exc}", file=sys.stderr)
 
 
+@pytest.mark.intrusive
 def test_native_07_prompt_history(native, bridge):
     """输入框 ↑ 召回刚发出的那条；↓ 回到空草稿（键盘投递需要前台）。"""
     native.resize(1379, 870)
@@ -283,3 +302,135 @@ def test_native_07_prompt_history(native, bridge):
         wait_for(lambda: not input_value(), timeout=10, message="↓ 没有回到空草稿")
 
     native.clear_native("chat.input")
+
+
+@pytest.mark.intrusive
+def test_native_08_close_reopen(native, bridge, web):
+    """红 X 关窗后点 Dock 唤回主窗口（092）：有 CEF 停车窗也不丢，且不双开。"""
+    _prepare_parking_window(native, bridge, web, "08")
+
+    with native.focus():
+        for round_index in range(2):
+            native.click_traffic_light("Close")
+            wait_for(
+                lambda: native.main_window_state() is None,
+                timeout=10,
+                message=f"第 {round_index + 1} 轮：红 X 没有关闭主窗口",
+            )
+            native.click_dock_icon()
+            state = wait_for(
+                native.main_window_state,
+                timeout=10,
+                message=f"第 {round_index + 1} 轮：reopen 没有唤回主窗口",
+            )
+            assert state["visible"] and not state["minimized"], state
+
+            # 窗口已可见时再发一次：SwiftUI 与 delegate 各拉一只手的旧病不能回来（038）
+            native.click_dock_icon()
+            time.sleep(0.8)
+            assert len(native.main_windows()) == 1, f"出现多个主窗口：{native.main_windows()}"
+
+        # 唤回后的窗口红绿灯仍然可用：黄灯能最小化、reopen 能恢复、红灯还能关
+        native.click_traffic_light("Minimize")
+        wait_for(
+            lambda: _main_window_minimized(native),
+            timeout=10,
+            message="唤回后黄灯不能最小化",
+        )
+        native.click_dock_icon()
+        state = wait_for(
+            native.main_window_state,
+            timeout=10,
+            message="唤回后最小化再 reopen 不恢复",
+        )
+        assert state["visible"] and not state["minimized"], state
+
+        native.click_traffic_light("Close")
+        wait_for(
+            lambda: native.main_window_state() is None,
+            timeout=10,
+            message="唤回后红灯不能关闭",
+        )
+        # 收尾把窗口叫回来，别把关闭状态留给下一条用例
+        native.click_dock_icon()
+        wait_for(native.main_window_state, timeout=10, message="收尾 reopen 没有唤回主窗口")
+
+
+@pytest.mark.intrusive
+def test_native_09_minimize_reopen(native, bridge, web):
+    """黄灯最小化后点 Dock 唤回（092）：1×1 停车窗不挡住 deminiaturize。"""
+    _prepare_parking_window(native, bridge, web, "09")
+
+    with native.focus():
+        native.click_traffic_light("Minimize")
+        wait_for(
+            lambda: _main_window_minimized(native),
+            timeout=10,
+            message="黄灯没有最小化主窗口",
+        )
+        native.click_dock_icon()
+        state = wait_for(
+            native.main_window_state,
+            timeout=10,
+            message="最小化后 reopen 没有唤回主窗口",
+        )
+        assert state["visible"] and not state["minimized"], state
+        assert len(native.main_windows()) == 1, f"出现多个主窗口：{native.main_windows()}"
+
+
+@pytest.mark.intrusive
+@pytest.mark.regress
+def test_native_10_native_fullscreen_roundtrip(native, bridge, web):
+    """绿钮进原生全屏，菜单退出回原尺寸；全程有 CEF 停车窗（092 现场）。"""
+    _prepare_parking_window(native, bridge, web, "10")
+
+    def fullscreen() -> bool:
+        state = bridge.state()
+        window = state.get("window") or {}
+        return (
+            abs(float(window.get("content_width", 0)) - float(state["screen_width"])) <= 2
+            and abs(float(window.get("content_height", 0)) - float(state["screen_height"])) <= 2
+        )
+
+    def restored(before: dict) -> bool:
+        window = bridge.state().get("window") or {}
+        return (
+            abs(float(window.get("content_width", 0)) - float(before["content_width"])) <= 2
+            and abs(float(window.get("content_height", 0)) - float(before["content_height"])) <= 2
+        )
+
+    with native.focus():
+        before = bridge.state()["window"]
+        native.click_traffic_light("Full Screen")
+        try:
+            wait_for(fullscreen, timeout=20, message="绿钮没有进入原生全屏")
+            # Esc / ctrl+cmd+f 会被 CEF 吃掉；退出全屏只能走菜单「显示 > 退出全屏幕」
+            wait_for(
+                lambda: bridge.state().get("frontmost") == native.bundle_id,
+                timeout=10,
+                message="全屏后测试实例不在前台，无法点菜单",
+            )
+            native.exit_native_fullscreen()
+            wait_for(lambda: restored(before), timeout=20, message="菜单没有退出原生全屏")
+        finally:
+            if fullscreen():
+                try:
+                    native.exit_native_fullscreen()
+                    wait_for(
+                        lambda: not fullscreen(),
+                        timeout=10,
+                        message="清理后仍在原生全屏",
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    print(
+                        f"warning: 原生全屏清理失败（实例可能留在全屏 Space）：{exc}",
+                        file=sys.stderr,
+                    )
+
+        assert len(native.main_windows()) == 1, f"出现多个主窗口：{native.main_windows()}"
+        wait_for(
+            lambda: len(native.main_windows()) == 1,
+            timeout=10,
+            message="原生全屏往返后主窗数量不对",
+        )
+        assert native.parking_window_visible(), "原生全屏往返后 CEF 停车窗不见了"

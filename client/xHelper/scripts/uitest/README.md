@@ -13,6 +13,16 @@ client/xHelper/scripts/uitest/run_uitest.sh --regress     # 完整回归：--shi
 client/xHelper/scripts/uitest/run_uitest.sh --dev-server  # 只跑安全档 UI/旅程（调试用，可配 --keep）
 ```
 
+### 什么时候跑全量
+
+默认不在每次改动后跑。先判断用户是否在电脑前：
+
+```bash
+python3 client/xHelper/scripts/uitest/user_idle.py --now   # 0=离场 / 1=在场 / 2=读不到
+```
+
+离场 → `--ship`（release 用 `--regress`）；在场 → 不跑，交手工清单。阈值 `--min`（默认 600 秒）或 `XHAN_UITEST_PRESENCE_IDLE`。
+
 - `--ship` 从**当前 worktree** `go build` 并自起后端（独立 SQLite 测试库：`APP_ENV=test` +
   `XHAN_LOCAL_DATA_ROOT=<报告目录>/backend-data`，`XHAN_DISABLE_BACKGROUND_TASKS=1`）；
   主 worktree 的 `make dev` 可以同时跑，互不影响。端口优先 8080–8089 的空闲段，全占才用
@@ -114,24 +124,28 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 
 ## P0c：macOS 原生 UI 用例
 
-`tests/test_native_ui.py` 共 8 条（其中 1 条页面全屏只在 `--regress`）；`tests/test_deep_probe.py` 另加 5 条深度探针。
+`tests/test_native_ui.py` 共 11 条（其中 2 条全屏只在 `--regress`：页面 HTML5 与原生绿钮）；`tests/test_deep_probe.py` 另加 5 条深度探针。
 `tests/test_contracts.py` 22 条契约（鉴权/字段/AX）；`tests/test_surfaces.py` 5 条面板薄片；
 `tests/test_images.py` 2 条图片网格（布局 + 来源筛选）。
-`--ship` 一起跑（12 浏览器 + 7 原生 + 5 深度 + 22 契约 + 5 面板 + 2 图片网格 = 53 条）；
-布局几何 12 条里 11 条进 `--ship`，再加 4 条真实旅程，共 68 条，约 2–3 分钟。
-默认（无 flag）和 `--dev-server` 只跑安全档：去掉 9 条侵入用例，共 57 条
-（本地隔离模式下其中 4 条旅程 skip，实际跑 53 条）。
-`--regress` 再加 8 条 API 工具旅程 + 2 条清单完整性 + 1 条拖拽 + 1 条页面全屏 = 80 条，约 10–15 分钟。
+`--ship` 一起跑（12 浏览器 + 9 原生 + 5 深度 + 22 契约 + 5 面板 + 2 图片网格 = 55 条）；
+布局几何 12 条里 11 条进 `--ship`，再加 4 条真实旅程，共 70 条，约 2–3 分钟。
+默认（无 flag）和 `--dev-server` 只跑安全档：去掉 14 条侵入用例，共 59 条
+（本地隔离模式下其中 4 条旅程 skip，实际跑 55 条）。
+`--regress` 在 `--ship` 基础上再跑 `regress` 标记的用例（API 工具旅程、清单完整性、拖拽、两条全屏等），
+共约 85 条，约 10–15 分钟。
 
 ### 用户在用电脑时：安全档 / 侵入档
 
 大部分用例走桥状态注入 + AX 语义点击，不移动光标、不抢前台（安全档），可以边用电脑边跑。
-真正会动鼠标/键盘/前台的有 11 条，标了 `@pytest.mark.intrusive`：
+标了 `@pytest.mark.intrusive` 的有 14 条：
 
 - `native_02` / `native_03`：断言后台操作后前台与鼠标坐标不变
 - `native_04` / `native_05`：菜单、确认框、文件面板
 - `native_06`：页面 HTML5 全屏进入原生全屏 Space，再发真实 Esc 退出（只在 `--regress`）
 - `native_07`：真实键盘 ↑/↓ 召回发送历史（输入框需前台焦点）
+- `native_08`：红 X 关窗 → 点 Dock 唤回（两轮 + 已可见再点一次守双开），再点黄/红验证唤回后红绿灯仍可用
+- `native_09`：黄灯最小化 → 点 Dock 恢复
+- `native_10`：绿钮原生全屏 → 菜单「退出全屏幕」→ 回原尺寸（只在 `--regress`）
 - `deep_02`：断言打开/关闭设置窗不抢前台
 - `deep_03` / `deep_04`：真实键盘输入（会话切换、地址栏导航）
 - `deep_05`：⇧⌘/ 打开帮助、7 步轮播（圆形箭头/左右方向键/跳步）、更多页 7 项、小贴士分区（开关 + 三组文案、删掉的说明行不再出现）、Esc 关帮助；测试桥唤起小贴士卡（单条静态、整窗居中、Esc/点卡片外/✕ 直接关闭）；模拟启动断自动弹出（引导优先互斥、逐条不重复出满即止）；重看引导浮层（自动前进/点卡片外退出/Esc 退出/退出提示）；真实键盘 + 布局几何断言
@@ -168,6 +182,9 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 | `native_05` | 打开文件面板：先激活实例，bridge 领域命令开面板；agent-desktop 按窗口 id 找 `local.html` 并 AXOpen，面板关闭后才回桥断言 `file://` + compat tab |
 | `native_06` | 页面全屏（只在 `--regress`）：CDP 点击触发 `requestFullscreen` → 窗口铺满屏幕 → 真实 Esc（Peekaboo `--foreground` 全局按键，全屏窗在 AX 里不可见）退出并回原尺寸、页面 `fullscreenElement` 清空（087/088） |
 | `native_07` | 发送一条唯一标记 → 清空 → 真键盘 ↑ 召回 → ↓ 回空草稿（发送历史） |
+| `native_08` | 有 CEF 停车窗时红 X 关窗 → **真实点 Dock 图标**唤回（`open -a` / `open -b` / `NSRunningApplication.activate` 都不触发 `applicationShouldHandleReopen`）；两轮 + 已可见再点一次守双开；唤回后黄/红仍可用（092） |
+| `native_09` | 有停车窗时黄灯最小化 → 点 Dock 恢复，且只有一个主窗（092） |
+| `native_10` | 绿钮原生全屏（只在 `--regress`）：窗口铺满屏幕 → 菜单「显示 > 退出全屏幕」→ 回原尺寸；Esc / Ctrl+Cmd+F 会被 CEF 吃掉；往返后停车窗仍在（092） |
 
 深度探针（`tests/test_deep_probe.py`，同样只用测试实例）：
 
@@ -182,6 +199,9 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 - 原生驱动在 `native.py`：agent-desktop 主、Peekaboo 兜底；窗口按实例 `pid` 选，不按坐标猜。
   `activate()` 会把测试主窗带回当前 Space 并聚焦——多实例/跨 Space 时只 `open -b` 激活 App
   不够，物理拖拽会落到别的窗口上。
+- Dock 唤回用例（`native_08` / `native_09`）用 System Events 点 Dock 图标；首次运行若弹
+  「自动化」权限，允许终端 / OpenCode 控制 System Events。Dock 项定位走
+  `dock_items.swift`（AXURL + 是否运行），同一 app 路径的 dev / 测试实例不会点错。
 - 菜单/确认框/文件面板走 `focus` 锁；交互走 AX/键盘，结束后把前台还给原 App。
   后台用例（01/02/03）不抢前台、不动鼠标；其中 `native_02`/`native_03` 会断言前台/鼠标
   不变，和菜单/键盘类一样属于侵入档（见上），需要电脑空闲才跑。
@@ -316,3 +336,6 @@ python3 client/xHelper/scripts/uitest/locks.py self-test
   侵入档；只断言前台恢复。后台用例（01/02/03）里的 `02`/`03` 也要求电脑空闲。
 - `native_06` 会切到全屏 Space 并发真实 Esc（只在 `--regress`）；失败时用 `close_all_tabs`
   兜底退全屏，实例是 disposable 的。
+- `native_08` / `native_09` 会关窗 / 最小化并点 Dock 唤回（真实系统窗口操作）；`native_10`
+  进原生全屏 Space 后走菜单退出（Esc / Ctrl+Cmd+F 会被 CEF 消费，不能用来收尾）；失败时
+  实例可能留在全屏 Space，重跑 `build_instance.sh` 即可。

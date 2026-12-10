@@ -54,6 +54,21 @@ func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows fl
 
 用户真机手动验证通过：新构建可正常打开；浏览过网页后关窗驻留 → 点 Dock，主窗口回来。
 
+## 自动化回归（2026-12-10）
+
+`tests/test_native_ui.py`：
+
+- `native_08_close_reopen`：有 CEF 停车窗 → 红 X 关窗 → **真实点 Dock 图标**唤回，两轮 +
+  已可见时再点一次（守 038 双开）；之后黄/红仍可用。
+- `native_09_minimize_reopen`：黄灯最小化 → 点 Dock 恢复。
+- `native_10_native_fullscreen_roundtrip`（`--regress`）：绿钮进原生全屏 → 菜单
+  「显示 > 退出全屏幕」→ 回原尺寸；往返后停车窗仍在。
+
+注意：`open -a` / `open -b` / `NSRunningApplication.activate(options: .activateAllWindows)`
+都不会触发 `applicationShouldHandleReopen`（2026-12-10 实测），所以用例必须点 Dock 图标；
+同路径可能同时跑用户 dev 实例与测试实例，靠 Dock 项的 `AXURL` + 运行状态定位
+（`client/xHelper/scripts/uitest/dock_items.swift`）。
+
 ## 复发自查
 
 `open -a /Applications/xhanHelper.app` 后窗口仍 `onscreen = 0`：查是否又有常驻 `isVisible = true` 的辅助 NSWindow（1×1 / alpha=0），以及 `applicationShouldHandleReopen` 是否还在。

@@ -428,28 +428,40 @@ def _ensure_sidebar(native: NativeDriver, bridge, open_: bool) -> None:
     )
 
 
-def _deck_match_near(native: NativeDriver, face: dict, timeout: float = 30) -> dict:
-    """取与某张卡面同一行的卡背热区 AX 匹配。
+def _deck_match_near(native: NativeDriver, needle: str,
+                     timeout: float = 30) -> tuple[dict, dict]:
+    """取与某张卡面同一行的卡背热区，并回传卡面的最新 bounds。
 
-    同一会话多轮各有自己的卡片条，都收起时 `chat.card-strip.deck` 会命中多个；
-    按纵向中位对齐认，不能用「第一个」。
+    同一会话多轮各有自己的卡片条（`chat.card-strip.deck` 会命中多个），按纵向中位认，
+    不能用「第一个」。卡面位置必须每轮重取：最后一条回复还在流式时聊天会自动滚动，
+    早先测到的 y 会过期（踩过：卡面 573、卡背实际 601，永远对不上）。
     """
     deadline = time.time() + timeout
     last = "还没有卡背"
     while time.time() < deadline:
         try:
+            card = next(
+                (
+                    m for m in native.find_all_native("chat.bill-card")
+                    if needle in (m.get("name") or "")
+                ),
+                None,
+            )
             matches = native.find_all_native("chat.card-strip.deck")
         except Exception as exc:  # noqa: BLE001 — 收起动画/重渲染期会短暂取不到
             last = str(exc)
             time.sleep(0.5)
             continue
+        if card is None:
+            last = f"找不到卡面「{needle}」"
+            time.sleep(0.5)
+            continue
+        face = native.bounds_of(card)
+        face_mid = face["y"] + face["height"] / 2
         for match in matches:
             bounds = native.bounds_of(match)
-            if abs(
-                (bounds["y"] + bounds["height"] / 2)
-                - (face["y"] + face["height"] / 2)
-            ) <= 12:
-                return match
+            if abs((bounds["y"] + bounds["height"] / 2) - face_mid) <= 12:
+                return match, face
         last = f"卡背 {len(matches)} 个，都不在卡面这一行"
         time.sleep(0.5)
     pytest.fail(f"等不到卡面对应的卡背热区（{timeout}s，{last}）")
@@ -492,9 +504,8 @@ def test_journey_06_card_size_uniform(native, bridge, auth):
     )
     for item in pair:
         _wait_bill(auth, item)
-    pair_rects = _wait_card_rects(native, "chat.bill-card", [pair[0]])
-    face = pair_rects[pair[0]]
-    pair_deck = _deck_match_near(native, face)
+    _wait_card_rects(native, "chat.bill-card", [pair[0]])
+    pair_deck, face = _deck_match_near(native, pair[0])
     pair_deck_bounds = native.bounds_of(pair_deck)
     # 展开热区必须从卡面右缘之后开始（旧实现会压住卡面 8pt）。
     assert pair_deck_bounds["x"] >= face["x"] + face["width"] - 1, (
@@ -522,9 +533,8 @@ def test_journey_06_card_size_uniform(native, bridge, auth):
     )
     for item in multi:
         _wait_bill(auth, item)
-    collapsed_rects = _wait_card_rects(native, "chat.bill-card", [multi[0]])
-    face = collapsed_rects[multi[0]]
-    deck = _deck_match_near(native, face, timeout=TURN_TIMEOUT)
+    _wait_card_rects(native, "chat.bill-card", [multi[0]])
+    deck, face = _deck_match_near(native, multi[0], timeout=TURN_TIMEOUT)
     deck_bounds = native.bounds_of(deck)
     assert deck_bounds["x"] >= face["x"] + face["width"] - 1, (
         f"展开热区压到了卡面：卡面右缘 {face['x'] + face['width']:.1f}，"
@@ -558,7 +568,7 @@ def test_journey_06_card_size_uniform(native, bridge, auth):
     )
 
     # 点右缘卡背 → 三张全部进入 AX 树。
-    deck = _deck_match_near(native, face)
+    deck, face = _deck_match_near(native, multi[0])
     native.click_ref(deck["ref_id"])
     multi_rects = _wait_card_rects(native, "chat.bill-card", multi)
 

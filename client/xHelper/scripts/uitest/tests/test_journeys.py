@@ -413,11 +413,58 @@ def _wait_card_rects(native: NativeDriver, identifier: str, needles: list[str],
     pytest.fail(f"等不到卡片 {needles}（{timeout}s，最后：{last}）")
 
 
+def _ensure_sidebar(native: NativeDriver, bridge, open_: bool) -> None:
+    """把右栏切到指定开合状态（卡片条的可视宽由它决定：窄窗 + 右栏开 = 聊天区最小）。"""
+    def is_open() -> bool:
+        return bool((bridge.state().get("sidebar") or {}).get("open"))
+
+    if is_open() == open_:
+        return
+    native.click_button_retry("topbar.sidebar")
+    wait_for(
+        lambda: is_open() == open_,
+        timeout=10,
+        message=f"右侧栏没有{'打开' if open_ else '收起'}",
+    )
+
+
+def _deck_match_near(native: NativeDriver, face: dict, timeout: float = 30) -> dict:
+    """取与某张卡面同一行的卡背热区 AX 匹配。
+
+    同一会话多轮各有自己的卡片条，都收起时 `chat.card-strip.deck` 会命中多个；
+    按纵向中位对齐认，不能用「第一个」。
+    """
+    deadline = time.time() + timeout
+    last = "还没有卡背"
+    while time.time() < deadline:
+        try:
+            matches = native.find_all_native("chat.card-strip.deck")
+        except Exception as exc:  # noqa: BLE001 — 收起动画/重渲染期会短暂取不到
+            last = str(exc)
+            time.sleep(0.5)
+            continue
+        for match in matches:
+            bounds = native.bounds_of(match)
+            if abs(
+                (bounds["y"] + bounds["height"] / 2)
+                - (face["y"] + face["height"] / 2)
+            ) <= 12:
+                return match
+        last = f"卡背 {len(matches)} 个，都不在卡面这一行"
+        time.sleep(0.5)
+    pytest.fail(f"等不到卡面对应的卡背热区（{timeout}s，{last}）")
+
+
 @pytest.mark.regress
 def test_journey_06_card_size_uniform(native, bridge, auth):
-    """卡片尺寸不随一轮出卡数量变化；收起态卡面打开记录、卡背展开全部。"""
+    """卡片尺寸不随一轮出卡数量变化；收起态卡面打开记录、卡背展开全部。
+
+    叠卡层数按实际藏卡数（单层探出 14pt，两层 28pt）——用右缘卡背热区的 AX 宽间接数层数：
+    同轮 2 张只藏 1 张 → 14pt；同轮 3 张藏 2 张 → 28pt。
+    """
     stamp = time.strftime("%H%M%S")
     single = f"UI单卡{stamp}"
+    pair = [f"UI双卡{stamp}A", f"UI双卡{stamp}B"]
     multi = [f"UI多卡{stamp}A", f"UI多卡{stamp}B", f"UI多卡{stamp}C"]
     native.resize(1379, 870)
 
@@ -431,9 +478,41 @@ def test_journey_06_card_size_uniform(native, bridge, auth):
     _wait_bill(auth, single)
     single_rect = _wait_card_rects(native, "chat.bill-card", [single])[single]
 
-    # 第二轮：同一轮出三张账单卡。缩窄到窗口底线，三张放不下 → 收起态只渲染到叠卡那张
-    # （后面的卡不渲染）。点右缘展开后三张才全部出现。
+    # 缩到窗口底线并打开右栏：聊天区压到最小（卡片条可用宽 ≈ 280），同轮两张也放不下。
     native.resize(822, 870)
+    _ensure_sidebar(native, bridge, True)
+
+    # 第二轮：同一轮出两张账单卡 → 收起态只藏 1 张，背后只能垫 1 层卡背（14pt）。
+    _send(
+        native,
+        "请在同一轮里连续调用两次 bookkeeping 的 create_bill，不要分轮、不要问我："
+        f"两笔 item 依次写「{pair[0]}」「{pair[1]}」，amount 都用 1.01，"
+        "category1「餐饮」，category2「堂食」，consume_type「一次性」，owner「测试」，date 用今天。"
+        "两笔都记完只回复 DONE。",
+    )
+    for item in pair:
+        _wait_bill(auth, item)
+    pair_rects = _wait_card_rects(native, "chat.bill-card", [pair[0]])
+    face = pair_rects[pair[0]]
+    pair_deck = _deck_match_near(native, face)
+    pair_deck_bounds = native.bounds_of(pair_deck)
+    # 展开热区必须从卡面右缘之后开始（旧实现会压住卡面 8pt）。
+    assert pair_deck_bounds["x"] >= face["x"] + face["width"] - 1, (
+        f"展开热区压到了卡面：卡面右缘 {face['x'] + face['width']:.1f}，"
+        f"热区起点 {pair_deck_bounds['x']:.1f}"
+    )
+    assert abs(pair_deck_bounds["width"] - 14) <= 1, (
+        f"同轮 2 张收起态卡背宽 {pair_deck_bounds['width']:.1f}pt，"
+        "应只垫 1 层（14pt）——固定两层会让两张卡看着像三张"
+    )
+    pair_names = [m.get("name") or "" for m in native.find_all_native("chat.bill-card")]
+    assert not any(pair[1] in name for name in pair_names), "同轮 2 张收起态不该渲染第二张卡面"
+
+    # 单层卡背仍是展开入口：点它 → 两张都进入 AX 树。
+    native.click_ref(pair_deck["ref_id"])
+    _wait_card_rects(native, "chat.bill-card", pair)
+
+    # 第三轮：同一轮出三张账单卡 → 藏 2 张，垫 2 层卡背（28pt）。
     _send(
         native,
         "请在同一轮里连续调用三次 bookkeeping 的 create_bill，不要分轮、不要问我："
@@ -444,18 +523,18 @@ def test_journey_06_card_size_uniform(native, bridge, auth):
     for item in multi:
         _wait_bill(auth, item)
     collapsed_rects = _wait_card_rects(native, "chat.bill-card", [multi[0]])
-    native.wait_native("chat.card-strip.deck", timeout=TURN_TIMEOUT)
-
-    # 收起态唯一可见的卡（就是叠卡那张）：点卡面 = 打开记录，不展开条子。
-    # 先钉几何：展开热区必须从卡面右缘之后开始（旧实现会压住卡面 8pt）。
     face = collapsed_rects[multi[0]]
-    deck = native.bounds("chat.card-strip.deck")
-    assert deck["x"] >= face["x"] + face["width"] - 1, (
+    deck = _deck_match_near(native, face, timeout=TURN_TIMEOUT)
+    deck_bounds = native.bounds_of(deck)
+    assert deck_bounds["x"] >= face["x"] + face["width"] - 1, (
         f"展开热区压到了卡面：卡面右缘 {face['x'] + face['width']:.1f}，"
-        f"热区起点 {deck['x']:.1f}"
+        f"热区起点 {deck_bounds['x']:.1f}"
+    )
+    assert abs(deck_bounds["width"] - 28) <= 1, (
+        f"同轮 3 张收起态卡背宽 {deck_bounds['width']:.1f}pt，应垫 2 层（28pt）"
     )
 
-    # 再物理点卡面最右 4pt：必须打开记录，不能展开。
+    # 点卡面最右 4pt：必须打开记录，不能展开。
     # 刚激活的窗口第一下点击可能只用来成为 key window，没切面板就补点（最多 3 次）。
     native.activate()
     point = f"{face['x'] + face['width'] - 4},{face['y'] + face['height'] / 2}"
@@ -473,21 +552,14 @@ def test_journey_06_card_size_uniform(native, bridge, auth):
             if attempt == 2:
                 raise
             native.activate()
-    assert native.find_all_native("chat.card-strip.deck"), "点卡面不该收起叠卡"
     collapsed_names = [m.get("name") or "" for m in native.find_all_native("chat.bill-card")]
     assert not any(item in name for item in multi[1:] for name in collapsed_names), (
         "点卡面不该展开卡片条"
     )
 
-    # 右栏一开，822 窄窗里聊天区被挤到屏外，卡背点不到；先收起右栏再继续。
-    native.click_button_retry("topbar.sidebar")
-    wait_for(
-        lambda: not (bridge.state().get("sidebar") or {}).get("open"),
-        timeout=10,
-        message="右侧栏没有收起，窄窗里卡片条仍在屏外",
-    )
-
-    native.click_native("chat.card-strip.deck")
+    # 点右缘卡背 → 三张全部进入 AX 树。
+    deck = _deck_match_near(native, face)
+    native.click_ref(deck["ref_id"])
     multi_rects = _wait_card_rects(native, "chat.bill-card", multi)
 
     rects = [(single, single_rect), *multi_rects.items()]
@@ -497,3 +569,6 @@ def test_journey_06_card_size_uniform(native, bridge, auth):
         "同一会话里 1 张与多张卡片的尺寸不一致："
         + ", ".join(f"{name}={rect['width']}×{rect['height']}" for name, rect in rects)
     )
+
+    # 恢复右栏收起，别把开合状态漏给后面的旅程。
+    _ensure_sidebar(native, bridge, False)

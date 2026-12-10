@@ -24,8 +24,8 @@
         "id": "voice.both-command",
         "group": "voice",
         "icon": "waveform",
-        "title": "按住左右 Command 说话",
-        "detail": "松手发送；关掉窗口也能用。",
+        "title": "Command 双键语音输入",
+        "detail": "按住左右 Command 键开始录音，松开后发送；主窗口关闭时仍可用。",
         "keys": ["⌘", "⌘"]
       }
     ]

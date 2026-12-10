@@ -101,13 +101,13 @@
 
 | # | 分组 | 标题 | 键位 | 说明 |
 |---|---|---|---|---|
-| 1 | 语音 | 按住左右 Command 说话 | `⌘` `⌘` | 松手发送；关掉窗口也能用。 |
-| 2 | 语音 | 开个新会话说话 | `⌥` `⌘` `⌘` | 说完直接进新会话；只想新开空会话，按 `⌘N`。 |
-| 3 | 语音 | 空格也能说话 | `空格` | 语音条打开时，按住空格暂存、松手发送；Esc 取消。 |
-| 4 | 界面 | 放大右栏 | `⇧` `⌘` `M` | 最大化 / 还原右栏内容，长网页和文档更好读。 |
-| 5 | 界面 | 聊天悬浮球 | `⇧` `⌘` `E` | 把聊天收成悬浮球，边看网页边聊。 |
-| 6 | 内容 | 把书拖进书架 | — | EPUB / PDF 拖到书架窗口，自动导入。 |
-| 7 | 内容 | 划线让 AI 回复 | — | 文档里选中文字划线写批注，点「让 AI 回复」继续追问。 |
+| 1 | 语音 | Command 双键语音输入 | `⌘` `⌘` | 按住左右 Command 键开始录音，松开后发送；主窗口关闭时仍可用。 |
+| 2 | 语音 | 语音新建会话 | `⌥` `⌘` `⌘` | 语音输入完成后直接进入新会话；如需新建空白会话，按 `⌘N`。 |
+| 3 | 语音 | 空格键暂存语音 | `空格` | 语音条开启时，按住空格键暂存录音，松开后发送；按 Esc 取消。 |
+| 4 | 界面 | 右侧栏最大化 | `⇧` `⌘` `M` | 最大化或还原右侧栏，便于阅读长网页和文档。 |
+| 5 | 界面 | 聊天悬浮球 | `⇧` `⌘` `E` | 将聊天窗口收为悬浮球，可在浏览网页时继续对话。 |
+| 6 | 内容 | 书籍导入 | — | 将 EPUB 或 PDF 文件拖入书架窗口，自动完成导入。 |
+| 7 | 内容 | 划线批注 | — | 在文档中选中文字并添加划线批注，选择「让 AI 回复」可继续追问。 |
 
 `⌘N` 是普通新建空会话；`⌥ + 双 ⌘` 才是「语音另开新会话」。`双 ⌘ + N` 没有单独绑定，
 按住双 ⌘ 时按 N 会触发 `⌘N` 并取消这次语音，不写成语音新会话快捷键。
@@ -204,3 +204,4 @@
 - 2026-12-09：UI 门的小贴士 7 连弹改为先清跨启动 `shown`（桥 `simulate_launch` 新增 `reset_shown`，store 增加测试用清空），全量回归重跑不再因上一轮出满而假失败；`deep_05` 首次模拟启动带 `reset_shown=True`。影响 `XHTestBridge.swift`、`LaunchTipsStore.swift`、`test_deep_probe.py`、`docs/design/onboarding/design.md`。
 - 2026-12-10：窗口底图从照片改为程序化渐变（方案 B「云影」，上蓝下米白 + 光晕）；帮助 sheet 与首启浮层跟着换，不再依赖照片池与内置默认图。影响 `AppBackdrop.swift`、`docs/design/onboarding/design.md`。
 - 2026-12-10：启动小贴士与帮助「小贴士」页改为服务端下发：目录内嵌在 `server/internal/tips/tips.json`，`GET /api/tips` 返回；客户端用稳定字符串 id（`domain.action`）、缓存优先 + 启动后台刷新、网络失败回退内置目录；帮助页分组/标题/顺序全部来自目录，两列布局改按「整组无键帽」判断。旧版 `[Int]` 已展示集合不兼容，升级后最多重看一轮。见 `docs/design/tips-remote/design.md`。影响 `LaunchTips.swift`、`LaunchTipsStore.swift`、`LaunchTipsStoreApp.swift`、`LaunchTipCard.swift`、`ContentView.swift`、`HelpView.swift`、`APIClient.swift`、`XHTestBridge.swift`、`LaunchTipsTests.swift`、`LaunchTipsStoreTests.swift`、`test_deep_probe.py`、`docs/design/onboarding/design.md`。
+- 2026-12-10：小贴士七条文案改为书面表述：标题名词化（如「Command 双键语音输入」「右侧栏最大化」「书籍导入」），说明去掉口语（「松手」「更能用」「边看边聊」），服务端 `tips.json` 与客户端内置目录同步；`deep_05` 文案断言跟改。影响 `server/internal/tips/tips.json`、`LaunchTips.swift`、`test_deep_probe.py`、`docs/design/onboarding/design.md`、`docs/design/tips-remote/design.md`。

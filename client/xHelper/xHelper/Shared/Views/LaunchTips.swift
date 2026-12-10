@@ -48,44 +48,44 @@ extension TipsCatalog {
         tips: [
             LaunchTip(
                 id: "voice.both-command", group: "voice", icon: "waveform",
-                title: "按住左右 Command 说话",
-                detail: "松手发送；关掉窗口也能用。",
+                title: "Command 双键语音输入",
+                detail: "按住左右 Command 键开始录音，松开后发送；主窗口关闭时仍可用。",
                 keys: ["⌘", "⌘"]
             ),
             LaunchTip(
                 id: "voice.new-chat", group: "voice", icon: "waveform",
-                title: "开个新会话说话",
-                detail: "说完直接进新会话；只想新开空会话，按 ⌘N。",
+                title: "语音新建会话",
+                detail: "语音输入完成后直接进入新会话；如需新建空白会话，按 ⌘N。",
                 keys: ["⌥", "⌘", "⌘"]
             ),
             LaunchTip(
                 id: "voice.space-hold", group: "voice", icon: "keyboard",
-                title: "空格也能说话",
-                detail: "语音条打开时，按住空格暂存、松手发送；Esc 取消。",
+                title: "空格键暂存语音",
+                detail: "语音条开启时，按住空格键暂存录音，松开后发送；按 Esc 取消。",
                 keys: ["空格"]
             ),
             LaunchTip(
                 id: "interface.expand-sidebar", group: "interface", icon: "rectangle.split.2x1",
-                title: "放大右栏",
-                detail: "最大化 / 还原右栏内容，长网页和文档更好读。",
+                title: "右侧栏最大化",
+                detail: "最大化或还原右侧栏，便于阅读长网页和文档。",
                 keys: ["⇧", "⌘", "M"]
             ),
             LaunchTip(
                 id: "interface.chat-pip", group: "interface", icon: "pip",
                 title: "聊天悬浮球",
-                detail: "把聊天收成悬浮球，边看网页边聊。",
+                detail: "将聊天窗口收为悬浮球，可在浏览网页时继续对话。",
                 keys: ["⇧", "⌘", "E"]
             ),
             LaunchTip(
                 id: "content.drag-book", group: "content", icon: "book.closed",
-                title: "把书拖进书架",
-                detail: "EPUB / PDF 拖到书架窗口，自动导入。",
+                title: "书籍导入",
+                detail: "将 EPUB 或 PDF 文件拖入书架窗口，自动完成导入。",
                 keys: []
             ),
             LaunchTip(
                 id: "content.annotate-reply", group: "content", icon: "text.bubble",
-                title: "划线让 AI 回复",
-                detail: "文档里选中文字划线写批注，点「让 AI 回复」继续追问。",
+                title: "划线批注",
+                detail: "在文档中选中文字并添加划线批注，选择「让 AI 回复」可继续追问。",
                 keys: []
             ),
         ]

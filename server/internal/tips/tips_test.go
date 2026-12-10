@@ -13,7 +13,7 @@ func validCatalog() Catalog {
 			ID:     "voice.both-command",
 			Group:  "voice",
 			Icon:   "waveform",
-			Title:  "按住左右 Command 说话",
+			Title:  "示例标题",
 			Detail: "松手发送。",
 			Keys:   []string{"⌘", "⌘"},
 		}},

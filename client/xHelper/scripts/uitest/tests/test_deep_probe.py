@@ -526,7 +526,7 @@ def test_deep_05_help_and_replay(native, bridge):
     _wait_sheet_text(native, "语音")
     _wait_sheet_text(native, "界面")
     _wait_sheet_text(native, "内容")
-    for text in ("开个新会话说话", "放大右栏", "聊天悬浮球", "把书拖进书架", "划线让 AI 回复"):
+    for text in ("语音新建会话", "右侧栏最大化", "聊天悬浮球", "书籍导入", "划线批注"):
         _wait_sheet_text(native, text, timeout=5)
     assert not _sheet_has_text(native, "每次启动在新对话的空白页展示一条"), "小贴士标题说明应已删除"
     assert not _sheet_has_text(native, "下次启动时展示一条没出过的"), "小贴士开关副标题应已删除"
@@ -543,7 +543,7 @@ def test_deep_05_help_and_replay(native, bridge):
     state = bridge.call("show_launch_tip", index=0, enabled=True)
     assert state["presented"] is True and state["index"] == 0
     native.wait_native("tips.card", timeout=10)
-    native.wait_text("按住左右 Command 说话", timeout=10)
+    native.wait_text("Command 双键语音输入", timeout=10)
     for identifier in ("tips.prev", "tips.next", "tips.dot.1"):
         assert not _native_exists(native, identifier), f"小贴士卡不应再有 {identifier}"
     assert not _window_has_text(native, "1 / 7"), "小贴士卡不应再显示 n / 7"

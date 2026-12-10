@@ -70,12 +70,31 @@
 | `test_deep_04_browser_history_and_reload` | 地址栏导航 → 后退/前进 → 刷新；URL 与页面状态一起变。 | `intrusive` |
 | `test_deep_05_help_and_replay` | ⇧⌘/ 帮助：7 步轮播（箭头/方向键/跳步）→ 更多 7 项 → 重看浮层（自动前进/点外部退出/seen/提示）。 | `intrusive` |
 
+## 实例诊断（`test_doctor.py`）
+
+| 用例 | 验证什么 | 标记 |
+|---|---|---|
+| `test_parse_processes_skips_helpers_and_keeps_paths_with_spaces` | ps 解析：跳过 CEF Helper，路径含空格也能认出 App。 | — |
+| `test_classify_bundles` | bundle id → prod / dev / uitest:<slug> / other。 | — |
+| `test_entry_problem_only_flags_mismatch` | slug 与 --test-instance 对不上才算归属问题。 | — |
+| `test_review_flags_duplicate_and_mismatch` | 同一 bundle 双开、slug 不一致都要报出来。 | — |
+| `test_review_flags_override_residue_only_without_live_slug` | override 残留只在没有同 slug 实例时报警。 | — |
+| `test_review_ignores_historical_instances_but_flags_wrong_owner` | 历史实例清单换 pid 不算问题，清单与 pid 身份不符才是。 | — |
+
 ## 图片库（`test_images.py`）
 
 | 用例 | 验证什么 | 标记 |
 |---|---|---|
 | `test_images_row_top_aligned` | 图片网格同行卡片顶边对齐：有描述/无描述混排仍齐（090 回归）。 | — |
 | `test_images_source_filter` | 来源筛选：上传桶 / AI 生成桶互斥，切换后只显示对应来源（服务端过滤）。 | — |
+
+## 输入栏（`test_input_bar.py`）
+
+| 用例 | 验证什么 | 标记 |
+|---|---|---|
+| `test_input_mode_toggle` | 计划模式胶囊：点一下切 plan、再点回 work，状态以桥为准。 | — |
+| `test_input_expanded_composer` | 全屏输入：打开、写草稿、收起后草稿留在普通输入框。 | — |
+| `test_input_stop_generation` | 流式中点停止键：后端还在生成时 UI 能立刻停下（流式状态转 false）。 | `regress` |
 
 ## 聊天旅程（`test_journeys.py`）
 
@@ -87,6 +106,7 @@
 | `test_journey_04_image_edit_card` | 图生图：先生成 → edit_image 基于刚生成的图改风格 → 第二张卡 + 参考图进请求。 | — |
 | `test_journey_05_bill_and_memory_cards` | 账单/记忆卡片：真实写库 → 两张分栏卡 → 点账单开列表、点记忆弹详情。 | `regress` |
 | `test_journey_06_card_size_uniform` | 卡片尺寸不随一轮出卡数量变化；收起态卡面打开记录、卡背展开全部。 | `regress` |
+| `test_journey_07_artifact_card` | 灵阅卡：聊天生成 HTML 页面 → 消息里的卡片渲染 → 点开右栏阅读器。 | `regress` |
 
 ## 布局几何（`test_layout.py`）
 
@@ -99,6 +119,9 @@
 | `test_bug_032_composer_stack` | 032：计划便签在子任务面板上方，展开面板不压输入栏、不超封顶。 | — |
 | `test_bug_085_tray_cells` | 085：上传态角标不能把格子撑宽，角标必须落在缩略图里。 | — |
 | `test_bug_resize_seam_drag` | 右栏分隔线：拖 120pt，卡片宽反向变化 ≈120，且两张卡片不重叠。 | `intrusive`、`regress` |
+| `test_layout_width_matrix` | 宽度矩阵：各档开右栏（最小宽 424）时中栏和右栏都在窗内、互不重叠。 | — |
+| `test_layout_pip_roundtrip` | PiP 进出：进 PiP 右栏占满、中栏让位；退出后宽度恢复且中栏回来。 | — |
+| `test_layout_sidebar_width_limits` | 分隔线上下限：424 以下 / 1200 以上由桥拒绝，边界值可用。 | — |
 
 ## 布局样例清单（`test_layout_manifest.py`）
 
@@ -130,6 +153,33 @@
 | `test_native_09_minimize_reopen` | 黄灯最小化后点 Dock 唤回（092）：1×1 停车窗不挡住 deminiaturize。 | `intrusive` |
 | `test_native_10_native_fullscreen_roundtrip` | 绿钮进原生全屏，菜单退出回原尺寸；全程有 CEF 停车窗（092 现场）。 | `intrusive`、`regress` |
 
+## 构建残留（`test_override_state.py`）
+
+| 用例 | 验证什么 | 标记 |
+|---|---|---|
+| `test_begin_end_restores_user_file` | 用户手写文件：begin 备份、end 原样还原。 | — |
+| `test_residue_from_killed_run_is_healed` | 被 SIGKILL 的上一轮（脚本文件 + 备份）→ 下一次运行仍还原用户文件。 | — |
+| `test_managed_without_backup_is_removed` | 没有用户原文件时，end 直接删掉脚本文件。 | — |
+| `test_stale_backup_restored_when_override_missing` | 备份在、override 不见了（被杀在还原中途）：下一次 end 仍还原用户文件。 | — |
+| `test_live_slug_not_reported_as_residue` | 同 slug 实例还在跑时只提示备份，不误报残留。 | — |
+
+## 实例归属（`test_ownership.py`）
+
+| 用例 | 验证什么 | 标记 |
+|---|---|---|
+| `test_matching_identity_has_no_errors` | pid / bundle / slug 全一致时不报错。 | — |
+| `test_pid_mismatch_is_reported` | 桥的 pid 与实例清单不一致要报错。 | — |
+| `test_bundle_and_slug_mismatch_are_reported` | bundle id / slug 与实例清单不一致要报错。 | — |
+| `test_missing_pid_or_bridge_fields_is_reported` | 清单缺 pid、桥缺身份字段都不能当通过。 | — |
+
+## 右栏面板（`test_panels.py`）
+
+| 用例 | 验证什么 | 标记 |
+|---|---|---|
+| `test_panel_document_row_opens_reader` | 文档面板：点一行真的进阅读器（正文 AX 文本 + active tab）。 | `regress` |
+| `test_panel_artifact_row_opens_reader` | 灵阅面板：点一条真的打开产物 tab（不是只渲染卡片）。 | `regress` |
+| `test_panel_bill_filter_opens_and_closes` | 账单面板：表头筛选按钮打开筛选层，再点一次收起（第二次点击真的生效）。 | `regress` |
+
 ## 桥协议（`test_protocol.py`）
 
 | 用例 | 验证什么 | 标记 |
@@ -147,3 +197,10 @@
 | `test_surface_artifacts` | 灵阅面板打开：有产物断标题，无产物断空态。 | — |
 | `test_surface_documents` | 文档面板打开：有文档断行，无文档断空态。 | — |
 | `test_surface_images` | 图片面板打开：有图断来源/描述，无图断空态。 | — |
+
+## 窗口 chrome（`test_window_chrome.py`）
+
+| 用例 | 验证什么 | 标记 |
+|---|---|---|
+| `test_chrome_sidebar_shortcut` | ⌘⇧B：真实键盘开合右侧栏，再按一次回原状态。 | `intrusive`、`regress` |
+| `test_chrome_close_tab_shortcut` | ⌘W：关闭右栏当前 tab（只关眼前这个，不影响别的）。 | `intrusive`、`regress` |

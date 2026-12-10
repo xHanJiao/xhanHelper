@@ -138,6 +138,19 @@ def _wait_document(auth: dict, title: str, timeout: float = TURN_TIMEOUT) -> dic
     pytest.fail(f"文档列表里等不到「{title}」（{timeout}s，最后：{last}）")
 
 
+def _wait_artifact(auth: dict, title: str, timeout: float = TURN_TIMEOUT) -> dict:
+    deadline = time.time() + timeout
+    last = ""
+    while time.time() < deadline:
+        items = (_api(auth, "GET", "/api/artifacts?limit=50") or {}).get("items") or []
+        last = f"灵阅页数 {len(items)}"
+        for item in items:
+            if item.get("title") == title:
+                return item
+        time.sleep(1)
+    pytest.fail(f"灵阅列表里等不到「{title}」（{timeout}s，最后：{last}）")
+
+
 def _wait_bill(auth: dict, item: str, timeout: float = TURN_TIMEOUT) -> dict:
     deadline = time.time() + timeout
     last = ""
@@ -230,12 +243,24 @@ def test_journey_02_document_create_and_open(native, bridge, auth):
     doc = _wait_document(auth, title)
     assert body in (doc.get("content") or ""), "文档正文没有写进库"
 
+    # 聊天里的文档卡：真实渲染这条消息（不是右栏列表）。
+    card = f"chat.document-card.{doc['id']}"
+    native.wait_native(card, timeout=30)
+
     # 右栏文档列表：真实渲染这条 DB 记录。
     native.click_native("topbar.open-文档")
     native.wait_native(f"document.row.{doc['id']}", timeout=30)
 
-    # 点开卡片 → 阅读器 tab；右栏 active tab 与正文 AX 文本一起证明阅读器真的加载了这篇文档。
+    # 点开列表行 → 阅读器 tab；右栏 active tab 与正文 AX 文本一起证明阅读器真的加载了这篇文档。
     native.click_native(f"document.row.{doc['id']}")
+    native.wait_native(f"browser.tab.document:{doc['id']}", timeout=30)
+    _wait_sidebar_active(bridge, f"document:{doc['id']}")
+    native.wait_text(body, timeout=30)
+
+    # 切到别的面板，再点聊天里的文档卡：卡片自己也能把阅读器叫回来。
+    native.click_native("topbar.open-账单")
+    _wait_sidebar_active(bridge, "panel:账单")
+    native.click_native(card)
     native.wait_native(f"browser.tab.document:{doc['id']}", timeout=30)
     _wait_sidebar_active(bridge, f"document:{doc['id']}")
     native.wait_text(body, timeout=30)
@@ -582,3 +607,24 @@ def test_journey_06_card_size_uniform(native, bridge, auth):
 
     # 恢复右栏收起，别把开合状态漏给后面的旅程。
     _ensure_sidebar(native, bridge, False)
+
+
+@pytest.mark.regress
+def test_journey_07_artifact_card(native, bridge, auth):
+    """灵阅卡：聊天生成 HTML 页面 → 消息里的卡片渲染 → 点开右栏阅读器。"""
+    stamp = time.strftime("%H%M%S")
+    title = f"UI 测试页面 {stamp}"
+    _send(
+        native,
+        f"用 html 工具创建一个单页，标题「{title}」：内容是一页三步旅行计划，"
+        "带 2 个标签。创建好后只回复 DONE。",
+    )
+
+    art = _wait_artifact(auth, title)
+    card = f"chat.artifact-card.{art['id']}"
+    native.wait_native(card, timeout=TURN_TIMEOUT)
+
+    native.click_native(card)
+    native.wait_native(f"browser.tab.artifact:{art['id']}", timeout=30)
+    _wait_sidebar_active(bridge, f"artifact:{art['id']}")
+    native.wait_text(title, timeout=30)

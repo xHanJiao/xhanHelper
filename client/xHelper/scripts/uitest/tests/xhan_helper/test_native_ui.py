@@ -84,6 +84,8 @@ def test_native_00_topbar_identifiers(native, bridge, web):
         "topbar.open-文档",
         "topbar.sidebar",
         "topbar.settings",
+        "chat.mode",
+        "chat.fullscreen",
     ):
         native.find_native(identifier)
 

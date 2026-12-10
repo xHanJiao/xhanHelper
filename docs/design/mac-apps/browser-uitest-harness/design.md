@@ -2,7 +2,8 @@
 
 - 日期：2026-12-02
 - 状态：P0a 已实测；P0a.5（构建 / 多实例 / 锁）已验证；P0b（bridge + CEF CDP + 用例）已落地；
-  P0c（macOS 原生 UI）已落地；P2（自起 worktree 后端）已落地
+  P0c（macOS 原生 UI）已落地；P2（自起 worktree 后端）已落地；
+  P3（覆盖补全 + 多实例自愈）已落地
 - 估算（P0a 探针）：3 面 / 2 缝 / 1–2 次真机往返 / 1 个待拍决定 / 2–3 小时
 - 估算（开工·多实例）：4 面 / 5 缝（2 需探针）/ 3 次真机往返 / 3 个待拍决定 · ~2.5–3.5 天
 - 估算（定稿·多实例）：6 面 / 4 缝（1 需探针：构建缓存命中）/ 2 次真机往返 / 0 个待拍决定 · ~5–8h（P0b 另 ~1 天）
@@ -412,6 +413,15 @@ App 只需要遵守很小的 adapter 契约，不需要实现点击/截图/AX �
   不含 App 名/bundle id/固定路径。`--regress` 92 条（85 + 7 条目录/协议/边界单测）。
   影响文件：`client/xHelper/scripts/uitest/{protocol,drivers,targets,tests,CASES.md,README.md}`、
   `run_uitest.sh`、本文件。
+- 2026-12-10（覆盖补全 + 多实例自愈）：`test_journeys` 补聊天文档卡/灵阅卡；新增 `test_input_bar`、
+  `test_panels`、`test_window_chrome`；`test_layout` 补宽度矩阵/PiP/分隔线上下限；`build_instance.sh`
+  接入 `override_state.py`（SIGKILL 残留自愈）；新增 `run_uitest.sh --doctor`；Dock 角标 `uitest`、
+  窗口标题带 slug；conftest 增加实例归属自检。用例 92 → 123；实测 `--regress` **123 passed / 8m31s**
+  （报告 `.opencode/html/uitest-p0b/20261210-224754/report.html`）。影响文件：
+  `targets/xhan_helper/{override_state.py,doctor.py,build_instance.sh}`、
+  `drivers/{native.py,catalog.py}`、`tests/xhan_helper/{conftest.py,test_override_state.py,test_doctor.py,test_ownership.py,test_input_bar.py,test_panels.py,test_window_chrome.py,test_journeys.py,test_layout.py,test_native_ui.py}`、
+  `xHelper/Shared/{Views/DocumentRefCard.swift,Views/HTMLArtifactCard.swift,Views/MessageListView.swift,Views/InputBarButtons.swift,Views/ExpandedComposer.swift,Views/ChatView.swift,Views/ArtifactListView.swift,Views/MemoryListView.swift,Views/BillListView.swift,Services/XHTestBridge.swift}`、
+  `xHelperMac/App.swift`、`run_uitest.sh`、`README.md`、`CASES.md`、`baseline/{suite.json,coverage.md}`、本文件。
 
 
 
@@ -531,7 +541,93 @@ worktree 的后端代码**；即使合并回 main 也不解决——门验的是
 `tests/test_journeys.py`、`server/internal/controller/routes_test.go`、
 `server/internal/controller/testdata/routes.golden`、`run_uitest.sh`、`README.md`、本文件。
 
+## 11. 用例覆盖缺口（2026-12-10，已落地）
+
+讲解整理用例时盘出的缺口，按性价比排；只新增用例与 id，不改现有断言口径。
+
+### 缺口
+
+1. **聊天卡片只覆盖 3 种**：账单（`journey_05/06`）、记忆（`journey_05`）、图片（`journey_03/04`）有；
+   文档卡、灵阅卡没有用例，且 `DocumentRefCard` / `HTMLArtifactCard` 没有 accessibilityIdentifier。
+2. **输入栏只覆盖输入框与发送**：计划模式、完全信任、无痕、停止、语音、附件、展开编辑均无用例；
+   输入栏除 `chat.input` / `chat.send` 外没有 id（模型/精炼两个 pill 已下架，排除）。
+3. **原生窗口 chrome 偏薄**：16 条里窗口只有 3 条（关窗/最小化/绿钮全屏）；双击标题栏缩放、
+   侧栏折叠、分隔线双击复位、⌘N/⌘W/⌘, 未覆盖。浏览器 12 条里 10 条是桥协议，不是 UI。
+4. **右侧面板只有「打得开」**：5 个面板各 1 条渲染/空态；点条目进详情、返回、删除、搜索、
+   空态→有数据刷新未覆盖。
+5. **布局用例全部来自 bug**：缺主动矩阵（宽度扫描、字号三档、分隔线上下限、PiP 进出、长标题截断）。
+
+### 批次
+
+| 批次 | 内容 | 预估 |
+|---|---|---|
+| A（P1） | 文档卡、灵阅卡：补 id + 「渲染 → 点击 → 打开」 | 2 条，约半天 |
+| B（P1） | 输入栏：计划模式、停止、展开编辑（补 id） | 3 条，约半天–1 天 |
+| C（P2） | 右侧面板第二次点击：文档 / 灵阅 / 账单筛选（记忆入口在聊天卡，已由 `journey_05` 覆盖） | 3 条，约半天 |
+| D（P2） | 布局矩阵 + 分隔线上下限 + PiP | 3 条参数化，约半天 |
+| E（P3） | 窗口 chrome：⌘⇧B / ⌘W（双击标题栏需产品补手势后再测） | 2 条，约半天，侵入用例 |
+
+前置：A/B 需要先给对应 SwiftUI 视图补 `accessibilityIdentifier`（文档卡、灵阅卡、输入栏各 pill/按钮），
+补完重新构建测试实例。
+
+### 落地（2026-12-10）
+
+- A：`chat.document-card.<id>` / `chat.artifact-card.<id>`；`journey_02` 增加「聊天卡 → 阅读器」，
+  新增 `journey_07` 灵阅卡渲染并打开。
+- B：`chat.mode` / `chat.stop` / `chat.fullscreen` / `chat.composer.expanded` / `chat.composer.close`；
+  桥 `state.chat` 增加 mode/conversation/streaming/turn_active/tab_count；`test_input_bar.py` 3 条。
+- C：`artifact.row.<id>` / `bill.filter.<field>` / `memory.card.<id>`（记忆面板入口在聊天卡，详情由 `journey_05` 覆盖）；`test_panels.py` 3 条
+  （文档 / 灵阅 / 账单筛选，`--regress`，数据用 API 旅程种）。
+- D：`test_layout.py` 增加宽度矩阵 5 档、PiP 往返、分隔线 424–1200 上下限。
+- E：`test_window_chrome.py` 2 条（⌘⇧B / ⌘W）；双击标题栏未能自动化——`hiddenTitleBar` 下 topbar 覆盖标题区，真实双击不触发系统缩放（2026-12-10 实测），要产品补手势后再测。
+- 用例总数 92 → 123；`--ship` 约 101、安全档 90、`--regress` 123。
+
+## 12. 多实例辨识与构建残留（2026-12-10，已落地）
+
+本机常驻 prod、偶尔有 dev，测试实例与它们同名，人和 agent 都可能认错，导致白跑。
+
+### 现在靠什么区分
+
+- bundle id 后缀：prod `xhanx.cn.xHelperMac`、dev `...dev`、测试 `...dev.<slug>`；
+- 进程 pid（`instance.json`）+ 窗口 id（AX find 都带 `--window-id`，按 pid 过滤）；
+- 独立数据根 `xhanHelper-dev-<slug>` 与测试桥 token。
+
+### 三个失效点
+
+1. **`Local.override.xcconfig` 会泄漏并永久化**：构建脚本用 `trap ... EXIT` 还原，但 SIGKILL /
+   超时杀进程时不会触发；更糟的是下一次运行会把残留文件当成「用户原文件」备份、退出时再还原，
+   于是一次中断之后，这个 worktree 的每次 Debug 构建都带测试 bundle id。
+   用户自己 ⌘B 出来的 dev 会因此变成同 slug 的「测试实例」：同一数据根、同一套端口，
+   脚本的 `--test-instance` 清理按 argv 匹配不到它，双开。
+2. **Dock/窗口没有可区分的标识**：测试实例和用户的 Debug 构建都打 `dev` 角标；窗口标题也没有 slug。
+3. **手工排查按 app 名操作**：`open -a xhanHelper` / `--app xhanHelper` 会命中 prod 或 dev；
+   自动化路径有 pid 过滤，手工/agent 临时命令没有。
+
+### 修法（按优先级）
+
+- **P1 override 自愈**：只备份非脚本管理的文件（按头注释识别）；补 `trap ... INT TERM HUP`；
+  启动时若 override 存在且没有同 slug 实例在跑，按残留清理并打印警告。
+- **P1 `uitest doctor`**：一条命令列出本机所有 xhanHelper 进程的 pid / bundle id / 数据根 /
+  桥端口 / 是否前台，并标出归属（prod / dev / uitest:<slug>）。
+- **P2 视觉标识**：测试实例 Dock 角标由 `dev` 改为 `uitest`（或 slug 缩写）；窗口标题追加
+  `[uitest:<slug>]`，人眼和 AX 都能分辨。
+- **P2 用例自检**：每条用例操作前核对 `instance.json.pid` 与桥 `pid` 一致、主窗属于该 pid；
+  不一致直接报「实例归属不明」，不要继续点。
+
+### 落地（2026-12-10）
+
+- `override_state.py`：只备份非脚本管理的用户文件；备份固定放 `.opencode/uitest/override-backup.xcconfig`，
+  SIGKILL 后下一次 `begin` 仍能还原；`build_instance.sh` 加 INT/TERM/HUP trap，启动时打印残留警告。
+- `uitest doctor`：`run_uitest.sh --doctor`（或直接跑 `targets/xhan_helper/doctor.py`）只读列出
+  prod/dev/uitest 的 pid、bundle id、数据根、桥端口、是否前台，并报告双开 / slug 不一致 / override 残留。
+- 视觉标识：测试实例 Dock 角标从 `dev` 改为 `uitest`；窗口标题追加 `[uitest:<slug>]`。
+- 归属自检：`drivers/native.py::ownership_errors`；conftest 的 `bridge` / `native` fixture 在每条用例前核对
+  桥 pid/bundle/slug 与 `instance.json`，主窗必须属于该 pid。
+- 单测：`test_override_state.py`（5）、`test_doctor.py`（6）、`test_ownership.py`（4）。
+
 ## AGENTS.md 影响
 
 - 客户端约定（agent 不跑 xcodebuild / UI 验收触发）：`build_instance.sh`、`user_idle.py` 路径改为 `targets/xhan_helper/`、`drivers/`。
 - 文档地图 / 测试约定：UI 用例人话目录在 `client/xHelper/scripts/uitest/CASES.md`，新增/改名用例需同步生成。
+- 多实例排查入口：`run_uitest.sh --doctor`（只读列出 prod/dev/uitest 归属、桥端口、双开/残留）。
+- release 收口时更新 `AGENTS.md` 里的 UI 套件条数（当前 `--ship` 101 / `--regress` 123）。

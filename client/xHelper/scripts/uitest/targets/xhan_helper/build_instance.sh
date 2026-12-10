@@ -54,22 +54,24 @@ fi
 
 # 1. 实例 xcconfig（本机文件；整个文件由脚本管理）
 #    必须还原：否则之后 Xcode 的 Debug 构建会一直沿用测试实例的 bundle id。
+#    SIGKILL 不会触发 trap；override_state.py 把「非脚本管理的原文件」备份到固定路径，
+#    下一次运行能自愈，不把残留当用户文件再备份一次（见 design.md §12）。
 OVERRIDE="$ROOT/client/xHelper/Local.override.xcconfig"
-PREV_OVERRIDE=""
-if [ -f "$OVERRIDE" ]; then
-  PREV_OVERRIDE=$(mktemp "${TMPDIR:-/tmp}/xhan-override.XXXXXX")
-  cp "$OVERRIDE" "$PREV_OVERRIDE"
-fi
+OVERRIDE_BACKUP="$ROOT/.opencode/uitest/override-backup.xcconfig"
+RESTORED=0
 restore_override() {
-  if [ -n "$PREV_OVERRIDE" ]; then
-    cp "$PREV_OVERRIDE" "$OVERRIDE"
-    rm -f "$PREV_OVERRIDE"
-  else
-    rm -f "$OVERRIDE"
-  fi
+  trap - EXIT INT TERM HUP
+  [ "$RESTORED" = "1" ] && return
+  RESTORED=1
+  python3 "$SCRIPT_DIR/override_state.py" end --override "$OVERRIDE" --backup "$OVERRIDE_BACKUP" \
+    || echo "warning: 还原 Local.override.xcconfig 失败：$OVERRIDE" >&2
 }
 trap restore_override EXIT
-printf '// 本机文件（gitignored）：这个 worktree 的测试实例。\nXHAN_BUNDLE_SUFFIX = .%s\n' "$SLUG" > "$OVERRIDE"
+trap 'restore_override; exit 130' INT
+trap 'restore_override; exit 143' TERM
+trap 'restore_override; exit 129' HUP
+python3 "$SCRIPT_DIR/override_state.py" begin \
+  --override "$OVERRIDE" --backup "$OVERRIDE_BACKUP" --slug "$SLUG"
 
 # 2. SwiftPM 共享缓存
 if [ ! -d "$SPM/checkouts" ]; then

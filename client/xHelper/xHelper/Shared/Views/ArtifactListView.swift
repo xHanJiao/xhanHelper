@@ -203,10 +203,21 @@ struct ArtifactListView: View {
 
     private func cardContent(for item: ArtifactSummary) -> some View {
         CardView(config: cardConfig(for: item))
+            .accessibilityIdentifier("artifact.row.\(item.id)")
+            // 卡片本体是 onTapGesture，AX 默认没有 press；读屏/UI 测试都要能点开。
+            .accessibilityAction { open(item) }
             .cardSelection(
                 isSelecting: viewModel.isSelecting,
                 isSelected: viewModel.selectedIDs.contains(item.id)
             )
+    }
+
+    private func open(_ item: ArtifactSummary) {
+        if viewModel.isSelecting {
+            viewModel.toggleSelection(item.id)
+        } else {
+            ArtifactOpenCoordinator.shared.open(id: item.id, title: item.title)
+        }
     }
 
     private func cardConfig(for item: ArtifactSummary) -> CardConfig {
@@ -218,13 +229,7 @@ struct ArtifactListView: View {
             style: .document,
             // 选择态让位给勾选圈（两者都占右上角）；删除也随菜单一起藏起来，避免误点
             menuActions: viewModel.isSelecting ? [] : menuActions(for: item),
-            onTap: {
-                if viewModel.isSelecting {
-                    viewModel.toggleSelection(item.id)
-                } else {
-                    ArtifactOpenCoordinator.shared.open(id: item.id, title: item.title)
-                }
-            }
+            onTap: { open(item) }
         )
     }
 

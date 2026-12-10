@@ -46,6 +46,7 @@ struct ExpandedComposer: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundColor(.secondary)
+                .accessibilityIdentifier("chat.composer.close")
                 .hoverTooltip("收起（Esc）", direction: .down, align: .trailing, delay: 0.3)
             }
             .padding(.horizontal, 16)
@@ -53,6 +54,7 @@ struct ExpandedComposer: View {
 
             TextEditor(text: $text)
                 .focused($isFocused)
+                .accessibilityIdentifier("chat.composer.expanded")
                 .font(.system(size: fontSizeManager.scaledSize))
                 .scrollContentBackground(.hidden)
                 .padding(.horizontal, 12)

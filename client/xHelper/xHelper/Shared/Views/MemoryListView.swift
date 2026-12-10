@@ -65,14 +65,17 @@ struct MemoryListView: View {
                 minCardWidth: 260,
                 onLoadMore: { await viewModel.loadMore() }
             ) { memory in
-                CardConfig(
+                CardView(config: CardConfig(
                     title: memory.topic ?? memory.source,
                     subtitle: memory.memoryValue,
                     tags: (viewModel.showSourceBadge ? [sourceBadge(memory.source)] : []) + parseTags(memory.tags),
                     style: .memory,
                     actions: feedbackActions(memory),
                     onTap: { selectedMemory = memory }
-                )
+                ))
+                .accessibilityIdentifier("memory.card.\(memory.id)")
+                // onTapGesture 在 AX 里没有默认动作，补一个给读屏/UI 测试。
+                .accessibilityAction { selectedMemory = memory }
             }
         }
     }

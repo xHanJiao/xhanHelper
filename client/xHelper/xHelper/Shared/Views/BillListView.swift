@@ -106,6 +106,7 @@ struct BillListView: View {
                                         .foregroundColor(viewModel.filterStartDate.isEmpty ? .secondary : Color("appAccent"))
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityIdentifier("bill.filter.date")
                                 .help("日期筛选")
                             )
                         }) { (b: Bill) in
@@ -124,6 +125,7 @@ struct BillListView: View {
                                         .foregroundColor(viewModel.filterCategoryList.isEmpty ? .secondary : Color("appAccent"))
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityIdentifier("bill.filter.category")
                                 .help("分类筛选")
                             )
                         }) { (b: Bill) in
@@ -140,6 +142,7 @@ struct BillListView: View {
                                         .foregroundColor(viewModel.filterOwner.isEmpty ? .secondary : Color("appAccent"))
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityIdentifier("bill.filter.owner")
                                 .help("归属人筛选")
                             )
                         }) { (b: Bill) in
@@ -163,6 +166,7 @@ struct BillListView: View {
                                         .foregroundColor(activeFilter == .stats ? Color("appAccent") : .secondary)
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityIdentifier("bill.filter.stats")
                                 .help("金额统计")
                             )
                         }) { (b: Bill) in

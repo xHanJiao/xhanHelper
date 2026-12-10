@@ -26,6 +26,7 @@ struct ModePill: View {
             tooltip: tooltip,
             action: action
         )
+        .accessibilityIdentifier("chat.mode")
     }
 }
 
@@ -47,6 +48,7 @@ struct TrustPill: View {
                 : "完全信任已关闭（fs 写 / shell 写仍会确认），点击开启",
             action: action
         )
+        .accessibilityIdentifier("chat.trust")
     }
 }
 
@@ -122,6 +124,7 @@ struct EphemeralPill: View {
             tooltip: tooltip,
             action: action
         )
+        .accessibilityIdentifier("chat.ephemeral")
     }
 
     private var tooltip: String {
@@ -172,6 +175,7 @@ struct ExpandPill: View {
             tooltip: isExpanded ? "收起更多操作" : "展开更多操作",
             action: action
         )
+        .accessibilityIdentifier("chat.expand")
     }
 }
 
@@ -239,6 +243,7 @@ struct SendStopButton: View {
                     pulsing: true,
                     action: onStop
                 )
+                .accessibilityIdentifier("chat.stop")
                 if canSend {
                     IconButton(
                         visibility: .always,

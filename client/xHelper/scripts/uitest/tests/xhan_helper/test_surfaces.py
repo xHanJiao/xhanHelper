@@ -44,7 +44,8 @@ def test_surface_artifacts(native, bridge, api):
     _open_panel(native, bridge, "灵阅")
     items = (api.get("/api/artifacts?limit=1") or {}).get("items") or []
     if items:
-        native.wait_text(items[0]["title"], timeout=15)
+        # 卡片标题在 Button 里，AX 不一定拆成独立 statictext；按稳定 identifier 认。
+        native.wait_native(f"artifact.row.{items[0]['id']}", timeout=15)
     else:
         native.wait_text("暂无内容。可在对话中生成页面后回到此处查看。", timeout=15)
 

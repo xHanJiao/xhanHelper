@@ -517,6 +517,16 @@ final class XHTestBridge {
         if let window = Self.mainWindow() {
             out["window"] = Self.frameJSON(window)
         }
+        if let manager = ChatTabManager.current {
+            let vm = manager.currentTab?.viewModel
+            out["chat"] = [
+                "mode": vm?.chatMode.rawValue ?? "",
+                "conversation_id": vm?.conversationId ?? "",
+                "streaming": vm?.isStreaming ?? false,
+                "turn_active": vm?.isTurnActive ?? false,
+                "tab_count": manager.tabs.count,
+            ]
+        }
         if let sidebar = provider.rightSidebar {
             out["sidebar"] = [
                 "open": sidebar.isOpen,

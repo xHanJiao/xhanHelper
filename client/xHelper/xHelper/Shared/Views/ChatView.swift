@@ -1070,6 +1070,7 @@ struct ChatView: View {
                 tooltip: "添加图片",
                 action: { showFileImporter = true }
             )
+            .accessibilityIdentifier("chat.attach")
         case .voice:
             // 连续对话 / 点击说话：原本是裸视图，现在走同一套常驻/收起
             voiceContinuousButton(ctx)
@@ -1084,6 +1085,7 @@ struct ChatView: View {
             ) {
                 openExpandedComposer()
             }
+            .accessibilityIdentifier("chat.fullscreen")
         }
     }
 

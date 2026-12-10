@@ -9,6 +9,7 @@
 #   --dev-server  不走全门，只跑 UI 套件/旅程（优先复用本 worktree 的 :8080，否则自起）
 #   --allow-foreign-server  配合 XHAN_UITEST_DEV_SERVER：允许连不属于当前 worktree 的服务器
 #   --keep        保留实例与自起后端（等价 XHAN_KEEP_INSTANCE=1）
+#   --doctor      只读列出本机 xhanHelper 进程的归属（prod / dev / uitest:<slug>）并退出
 #   --            后面的参数原样传给 pytest（如 -k native_05；配 --ship/--regress 时不是完整门）
 #
 # 侵入用例（intrusive：物理拖拽/菜单/文件面板/键盘）默认不跑；--ship/--regress 才带上，
@@ -28,6 +29,7 @@ usage() {
   --dev-server  只跑 UI 套件/旅程（优先复用本 worktree 的 :8080，否则自起）
   --allow-foreign-server  允许连不属于当前 worktree 的服务器（只改客户端时用）
   --keep        保留实例与自起后端（等价 XHAN_KEEP_INSTANCE=1）
+  --doctor      只读列出本机 xhanHelper 进程的归属（prod / dev / uitest:<slug>）并退出
   --            后面的参数原样传给 pytest（如 -k native_05；配 --ship/--regress 时不是完整门）
 默认只跑安全档（不碰鼠标/前台）；--ship/--regress 才带侵入用例，且需要电脑空闲。
 EOF
@@ -38,6 +40,7 @@ REGRESS=0
 DEV_SERVER=0
 ALLOW_FOREIGN=0
 KEEP=0
+DOCTOR=0
 SLUG=""
 PYTEST_ARGS=()
 ORIG_ARGS=("$@")
@@ -48,6 +51,7 @@ while [ $# -gt 0 ]; do
     --dev-server) DEV_SERVER=1; shift ;;
     --allow-foreign-server) ALLOW_FOREIGN=1; shift ;;
     --keep) KEEP=1; shift ;;
+    --doctor) DOCTOR=1; shift ;;
     -h|--help) usage; exit 0 ;;
     --) shift; PYTEST_ARGS=("$@"); break ;;
     -*) echo "error: 未知参数 $1" >&2; exit 2 ;;
@@ -58,12 +62,17 @@ while [ $# -gt 0 ]; do
 done
 SLUG="${SLUG:-uitest-probe}"
 if [ "$KEEP" = "1" ]; then export XHAN_KEEP_INSTANCE=1; fi
+
 REMOTE=0
 if [ "$SHIP" = "1" ] || [ "$DEV_SERVER" = "1" ]; then REMOTE=1; fi
 EXPLICIT_SERVER="${XHAN_UITEST_DEV_SERVER:-}"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 TARGET_DIR="$SCRIPT_DIR/targets/xhan_helper"
+
+if [ "$DOCTOR" = "1" ]; then
+  exec python3 "$TARGET_DIR/doctor.py"
+fi
 export PYTHONPATH="$SCRIPT_DIR/..${PYTHONPATH:+:$PYTHONPATH}"
 export XHAN_UITEST_LOCK_DIR="${XHAN_UITEST_LOCK_DIR:-$HOME/Library/Caches/xhanHelper-uitest/locks}"
 # 一个实例同时只跑一套用例（跨 worktree 生效）

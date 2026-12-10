@@ -18,14 +18,20 @@ GROUP_TITLES = {
     "test_catalog.py": "用例目录自身",
     "test_contracts.py": "契约基线",
     "test_deep_probe.py": "深度探针",
+    "test_doctor.py": "实例诊断",
     "test_images.py": "图片库",
+    "test_input_bar.py": "输入栏",
+    "test_override_state.py": "构建残留",
     "test_journeys.py": "聊天旅程",
     "test_layout.py": "布局几何",
     "test_layout_manifest.py": "布局样例清单",
     "test_manifest.py": "用例清单",
     "test_native_ui.py": "原生 UI",
+    "test_ownership.py": "实例归属",
+    "test_panels.py": "右栏面板",
     "test_protocol.py": "桥协议",
     "test_surfaces.py": "原生面板",
+    "test_window_chrome.py": "窗口 chrome",
 }
 
 PREAMBLE = """## 怎么跑

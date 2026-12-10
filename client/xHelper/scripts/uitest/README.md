@@ -1,6 +1,6 @@
 # 后台 UI 测试（P0a 探针 / P0a.5 多实例 / P0b bridge + CDP / P0c 原生 UI / P1 验收门 / P2 自起后端 / P2.2 基线回归）
 
-> **先看 [`CASES.md`](CASES.md)**：70 条用例的中文说明、标记和单跑命令。
+> **先看 [`CASES.md`](CASES.md)**：123 条用例的中文说明、标记和单跑命令。
 > 本 README 讲运行方式、安全边界和实现细节。
 
 ## 目录
@@ -25,8 +25,9 @@ CEF 网页走 CDP + Playwright，领域动作走 Debug-only 测试桥。协议�
 
 ```bash
 client/xHelper/scripts/uitest/run_uitest.sh --ship        # 全门：CI + Swift + UI + 真实旅程
-client/xHelper/scripts/uitest/run_uitest.sh --regress     # 完整回归：--ship + 8 条 API 工具旅程 + 清单完整性
+client/xHelper/scripts/uitest/run_uitest.sh --regress     # 完整回归：--ship + API 工具旅程 + 面板/快捷键 + 清单完整性
 client/xHelper/scripts/uitest/run_uitest.sh --dev-server  # 只跑安全档 UI/旅程（调试用，可配 --keep）
+client/xHelper/scripts/uitest/run_uitest.sh --doctor      # 只读列出本机 xhanHelper 进程归属（prod/dev/uitest）
 ```
 
 ### 什么时候跑全量
@@ -144,17 +145,17 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 `tests/xhan_helper/test_native_ui.py` 共 11 条（其中 2 条全屏只在 `--regress`：页面 HTML5 与原生绿钮）；`tests/xhan_helper/test_deep_probe.py` 另加 5 条深度探针。
 `tests/xhan_helper/test_contracts.py` 22 条契约（鉴权/字段/AX）；`tests/xhan_helper/test_surfaces.py` 5 条面板薄片；
 `tests/xhan_helper/test_images.py` 2 条图片网格（布局 + 来源筛选）。
-`--ship` 一起跑（12 浏览器 + 9 原生 + 5 深度 + 22 契约 + 5 面板 + 2 图片网格 = 55 条）；
-布局几何 12 条里 11 条进 `--ship`，再加 4 条真实旅程，共 70 条，约 2–3 分钟。
-默认（无 flag）和 `--dev-server` 只跑安全档：去掉 14 条侵入用例，共 59 条
-（本地隔离模式下其中 4 条旅程 skip，实际跑 55 条）。
-`--regress` 在 `--ship` 基础上再跑 `regress` 标记的用例（API 工具旅程、清单完整性、拖拽、两条全屏等），
-共约 85 条，约 10–15 分钟。
+`--ship` 一起跑（12 浏览器 + 9 原生 + 5 深度 + 22 契约 + 5 面板 + 2 图片网格 + 2 输入栏 +
+18 布局 + 22 条纯逻辑/清单 + 4 真实旅程 = 101 条），约 3–5 分钟。
+默认（无 flag）和 `--dev-server` 只跑安全档：去掉 17 条侵入用例与 24 条 regress，
+共 90 条（本地隔离模式下其中 4 条旅程 skip）。
+`--regress` 再跑 `regress` 标记的用例（API 工具旅程、右栏面板第二次点击、输入栏停止、
+两条全屏、窗口快捷键、拖拽等），共 123 条，约 10–15 分钟。
 
 ### 用户在用电脑时：安全档 / 侵入档
 
 大部分用例走桥状态注入 + AX 语义点击，不移动光标、不抢前台（安全档），可以边用电脑边跑。
-标了 `@pytest.mark.intrusive` 的有 14 条：
+标了 `@pytest.mark.intrusive` 的有 16 条：
 
 - `native_02` / `native_03`：断言后台操作后前台与鼠标坐标不变
 - `native_04` / `native_05`：菜单、确认框、文件面板
@@ -167,6 +168,8 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 - `deep_03` / `deep_04`：真实键盘输入（会话切换、地址栏导航）
 - `deep_05`：⇧⌘/ 打开帮助、7 步轮播（圆形箭头/左右方向键/跳步）、更多页 7 项、小贴士分区（开关 + 三组文案、删掉的说明行不再出现）、Esc 关帮助；测试桥唤起小贴士卡（单条静态、整窗居中、Esc/点卡片外/✕ 直接关闭）；模拟启动断自动弹出（引导优先互斥、逐条不重复出满即止）；重看引导浮层（自动前进/点卡片外退出/Esc 退出/退出提示）；真实键盘 + 布局几何断言
 - `test_bug_resize_seam_drag`：物理拖拽
+- `test_chrome_sidebar_shortcut`：真实 ⌘⇧B 开合右栏
+- `test_chrome_close_tab_shortcut`：真实 ⌘W 关右栏当前 tab
 
 - 默认（无 flag）和 `--dev-server` 用 `-m "not regress and not intrusive"`，完全不碰这些。
 - `--ship` / `--regress` 带侵入档，但每条开跑前读 `HIDIdleTime`：要求硬件空闲 ≥5s，
@@ -274,6 +277,10 @@ client/xHelper/scripts/uitest/targets/xhan_helper/build_instance.sh uitest-probe
   本机 GitHub 不通也能离线构建。
 - 后端产物缺失/过期才重打；缺 `front-end/node_modules` 会明确报错并给 symlink / `npm ci` 提示。
 - 实例清单：`.opencode/uitest/instances/<slug>.json`（commit、app、bundle id、实际 pid/端口）。
+- `Local.override.xcconfig` 由 `override_state.py` 管：只备份用户手写文件；SIGKILL 留下的脚本残留
+  不会被下一次运行当成用户文件，下一次运行会还原/清理（见 design.md §12）。
+- 归属自检：conftest 在每条用例前核对桥的 pid/bundle/slug 与 `instance.json`、主窗属于该 pid；
+  不一致直接失败，不继续点。`--doctor` 可随时人工核对整机进程。
 - 数据：`~/Library/Application Support/xhanHelper-dev-<slug>`（DB/CEF/图片/埋点）；
   日志：`~/Library/Logs/xhanHelper-dev-<slug>`；偏好：`xhanx.cn.xHelperMac.dev.<slug>`。
 - 测试实例默认强制走自己的本地后端；`--remote-server`（验收门/`--dev-server`）例外：
@@ -351,6 +358,7 @@ python3 client/xHelper/scripts/uitest/drivers/locks.py self-test
   但 popup 不一定出现在这两个 surface 里，所以该对比是 info，不作为门槛。
 - P0b 的 `state` 能读侧栏/tab/窗口/modal 窗口；P0c 的菜单项断言走 Peekaboo `see`
   （agent-desktop 读不到这个 SwiftUI Menu popup）。WK 的 `file:` 链接拦截也没纳入（WK 未来会移除）。
+- `test_window_chrome.py` 的 2 条用真实键盘（⌘⇧B / ⌘W），属于侵入档，只在 `--regress` 且电脑空闲时跑。
 - `native_04` / `native_05` / `native_07` 是 focus 用例：会短暂抢前台（键盘/AX 交互，不动鼠标），属于
   侵入档；只断言前台恢复。后台用例（01/02/03）里的 `02`/`03` 也要求电脑空闲。
 - `native_06` 会切到全屏 Space 并发真实 Esc（只在 `--regress`）；失败时用 `close_all_tabs`

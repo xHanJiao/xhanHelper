@@ -368,3 +368,93 @@ def test_bug_resize_seam_drag(native, bridge):
         )
     finally:
         _restore(bridge, before)
+
+
+@pytest.mark.parametrize("width", [822, 995, 1036, 1200, 1379])
+def test_layout_width_matrix(native, bridge, width):
+    """宽度矩阵：各档开右栏（最小宽 424）时中栏和右栏都在窗内、互不重叠。"""
+    before = _state(bridge)
+    try:
+        _ensure_sidebar_open(bridge)
+        bridge.resize_window(width, 870)
+        bridge.set_sidebar_width(424)
+        st = _wait_geometry(bridge, ["middle_card", "right_sidebar"])
+        window = st["window"]
+        card = _layout(st, "middle_card")
+        sidebar = _layout(st, "right_sidebar")
+
+        assert card["x"] >= -EPS, f"{width}px：中栏卡片左缘出窗 {card}"
+        assert _max_x(card) <= sidebar["x"] + EPS, (
+            f"{width}px：中栏卡片压到右栏（卡片右缘 {_max_x(card):.1f}，右栏起点 {sidebar['x']:.1f}）"
+        )
+        assert sidebar["x"] >= -EPS, f"{width}px：右栏左缘出窗 {sidebar}"
+        assert _max_x(sidebar) <= window["content_width"] + 2, (
+            f"{width}px：右栏右缘 {_max_x(sidebar):.1f} 超出 {window['content_width']}"
+        )
+    finally:
+        _restore(bridge, before)
+
+
+def test_layout_pip_roundtrip(bridge):
+    """PiP 进出：进 PiP 右栏占满、中栏让位；退出后宽度恢复且中栏回来。"""
+    before = _state(bridge)
+    try:
+        _ensure_sidebar_open(bridge)
+        bridge.resize_window(1379, 870)
+        bridge.set_sidebar_width(500)
+        wait_for(lambda: abs(float(_sidebar(bridge).get("width") or 0) - 500) <= EPS,
+                 timeout=10, message="右栏宽度没设到 500")
+
+        bridge.set_pip(True)
+        st = wait_for(
+            lambda: (_state(bridge)
+                     if _sidebar(bridge).get("pip") and (_state(bridge).get("layout") or {}).get("right_sidebar")
+                     else None),
+            timeout=10,
+            message="进入 PiP / 右栏探针超时",
+        )
+        sidebar = _layout(st, "right_sidebar")
+        window = st["window"]
+        assert _max_x(sidebar) <= window["content_width"] + 2, "PiP 右栏出窗"
+
+        bridge.set_pip(False)
+        st = wait_for(
+            lambda: (_state(bridge)
+                     if not _sidebar(bridge).get("pip")
+                     and all(key in (_state(bridge).get("layout") or {})
+                             for key in ("middle_card", "right_sidebar"))
+                     else None),
+            timeout=10,
+            message="退出 PiP 后中栏/右栏探针没回来",
+        )
+        assert abs(float(st["sidebar"]["width"]) - 500) <= 2, "退出 PiP 后右栏宽度没有恢复"
+        card = _layout(st, "middle_card")
+        assert _max_x(card) <= _layout(st, "right_sidebar")["x"] + EPS, "退出 PiP 后中栏压到右栏"
+    finally:
+        _restore(bridge, before)
+
+
+def test_layout_sidebar_width_limits(bridge):
+    """分隔线上下限：424 以下 / 1200 以上由桥拒绝，边界值可用。"""
+    from uitest.drivers.bridge_client import BridgeError
+
+    before = _state(bridge)
+    try:
+        _ensure_sidebar_open(bridge)
+        with pytest.raises(BridgeError):
+            bridge.set_sidebar_width(423)
+        with pytest.raises(BridgeError):
+            bridge.set_sidebar_width(1201)
+
+        bridge.set_sidebar_width(424)
+        wait_for(lambda: abs(float(_sidebar(bridge).get("width") or 0) - 424) <= EPS,
+                 timeout=10, message="右栏宽度没设到下限 424")
+        bridge.set_sidebar_width(1200)
+        wait_for(lambda: abs(float(_sidebar(bridge).get("width") or 0) - 1200) <= EPS,
+                 timeout=10, message="右栏宽度没设到上限 1200")
+    finally:
+        try:
+            bridge.set_sidebar_width(424)
+        except Exception as exc:  # noqa: BLE001
+            print(f"warning: 恢复右栏宽度失败：{exc}")
+        _restore(bridge, before)

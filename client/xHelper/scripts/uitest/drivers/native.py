@@ -24,6 +24,26 @@ class NativeError(RuntimeError):
     pass
 
 
+def ownership_errors(instance: dict, state: dict) -> list[str]:
+    """实例清单与桥自报身份必须一致；不一致时不要继续点（可能点错 App）。"""
+    errors: list[str] = []
+    expected_pid = int(instance.get("pid") or 0)
+    actual_pid = int(state.get("pid") or 0)
+    if not expected_pid:
+        errors.append("实例清单缺 pid")
+    elif actual_pid != expected_pid:
+        errors.append(f"pid 不一致：清单 {expected_pid} / 桥 {actual_pid or '缺失'}")
+    expected_bundle = str(instance.get("bundle_id") or "")
+    actual_bundle = str(state.get("bundle_id") or "")
+    if expected_bundle and actual_bundle != expected_bundle:
+        errors.append(f"bundle id 不一致：清单 {expected_bundle} / 桥 {actual_bundle or '缺失'}")
+    expected_slug = str(instance.get("slug") or "")
+    actual_slug = str(state.get("test_instance") or "")
+    if expected_slug and actual_slug != expected_slug:
+        errors.append(f"slug 不一致：清单 {expected_slug} / 桥 {actual_slug or '缺失'}")
+    return errors
+
+
 def tools_available() -> bool:
     return all(shutil.which(name) for name in ("agent-desktop", "peekaboo"))
 
@@ -52,6 +72,14 @@ class NativeDriver:
         self.front_bundle = instance.get("front_bundle") or ""
         self._main_window: str | None = None
         self._peek_window: int | None = None
+
+    def verify_ownership(self) -> None:
+        """开跑前核对桥与主窗都属于 instance.json 记录的 pid（design.md §12）。"""
+        errors = ownership_errors(self.instance, self.state(timeout=10))
+        if errors:
+            raise NativeError("实例归属不明：" + "；".join(errors))
+        if not self.main_windows():
+            raise NativeError(f"主窗口不属于测试实例 pid={self.pid}（窗口可能来自同名 dev/prod）")
 
     # ---------- agent-desktop ----------
 
@@ -577,10 +605,20 @@ end tell
         self._peek_window = None
 
     def panel_window(self) -> dict | None:
-        """文件面板是 app-modal 的独立窗口（标题「打开」，宽度 > 500）。"""
+        """文件面板是 app-modal 的独立窗口（宽度 > 500，且不是主窗）。
+
+        不能用窗口标题排除主窗：测试实例的标题带 `[uitest:<slug>]`（design.md §12），
+        按标题认会把主窗当成面板。
+        """
+        try:
+            main_id = self.main_window_id()
+        except NativeError:
+            main_id = None
         for window in self.windows():
             bounds = window.get("bounds") or {}
-            if bounds.get("width", 0) > 500 and window.get("title") not in (self.app_name, ""):
+            if window.get("id") == main_id:
+                continue
+            if bounds.get("width", 0) > 500:
                 return window
         return None
 

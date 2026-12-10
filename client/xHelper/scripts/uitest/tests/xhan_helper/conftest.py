@@ -18,7 +18,7 @@ os.environ.setdefault("XHAN_UITEST_LOCK_DIR", str(target.LOCK_DIR))
 
 from uitest.drivers.api_client import APIClient  # noqa: E402
 from uitest.drivers.bridge_client import Bridge  # noqa: E402
-from uitest.drivers.native import NativeDriver, tools_available  # noqa: E402
+from uitest.drivers.native import NativeDriver, ownership_errors, tools_available  # noqa: E402
 from uitest.drivers.user_idle import hid_idle_seconds, wait_until_idle  # noqa: E402
 
 SLUG = os.environ.get("XHAN_UITEST_SLUG", target.DEFAULT_SLUG)
@@ -168,7 +168,13 @@ def bridge(slug):
 
     deadline = time.time() + 90
     while time.time() < deadline:
-        if instance.state().get("ui_ready"):
+        state = instance.state()
+        if state.get("ui_ready"):
+            if not INSTANCE.is_file():
+                pytest.fail(f"缺实例清单：{INSTANCE}；不能确认桥属于哪个测试实例")
+            problems = ownership_errors(json.loads(INSTANCE.read_text()), state)
+            if problems:
+                pytest.fail("实例归属不明（别继续点）：" + "；".join(problems))
             # 站点内核偏好与上一轮 tab 都会残留，每轮先清掉（测试实例的数据是一次性的）。
             instance.call("reset_engine_preferences")
             instance.call("close_all_tabs")
@@ -202,7 +208,9 @@ def native(bridge) -> NativeDriver:
     instance = json.loads(INSTANCE.read_text())
     if not instance.get("pid"):
         pytest.fail("实例清单没有 pid（build_instance.sh --launch 后才会回填）")
-    return NativeDriver(instance, bridge, target.APP_NAME)
+    driver = NativeDriver(instance, bridge, target.APP_NAME)
+    driver.verify_ownership()
+    return driver
 
 
 @pytest.fixture(scope="session")

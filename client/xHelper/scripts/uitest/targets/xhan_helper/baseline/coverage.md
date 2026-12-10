@@ -6,21 +6,25 @@
 | 产品面 | 用例 | 断言 |
 |---|---|---|
 | 浏览器机制 / 引擎 / tab / 焦点 | `test_browser_bridge.py`（12）、`test_native_ui.py`（11，含 2 条 regress 全屏） | 桥协议、CEF/WK、关闭/切换、菜单/确认框/文件面板、全屏进/退、发送历史召回、红/黄/绿窗控（关窗/最小化/原生全屏后 Dock 唤回） |
+| 窗口 chrome / 全局快捷键 | `test_window_chrome.py`（2，`--regress` + `intrusive`） | ⌘⇧B 开合右栏、⌘W 关当前 tab；双击标题栏缩放未自动化（`hiddenTitleBar` 下 topbar 覆盖标题区，2026-12-10 实测不触发系统缩放） |
 | 顶栏 5 入口 / 设置 / 会话切换 / 浏览器历史 / 帮助与引导 | `test_deep_probe.py`（5） | tab 开合、设置窗、Cmd+Shift+↑/↓、后退/前进/刷新、帮助四区（含小贴士卡静态/居中/Esc 关闭、模拟启动互斥与目录条目耗尽）与重看引导；卡片几何不压输入栏 |
 | 主窗 AX 契约 | `test_contracts.py::test_ax_inventory` | `targets/xhan_helper/baseline/ax.json` 里的 identifier 一个都不少 |
 | 后端热点接口字段 / 鉴权 | `test_contracts.py`（参数化） | 列表 key 仍在；无 token 401；未知路由 404 |
 | 原生 5 面板内容 | `test_surfaces.py`（5） | 账单有种子行；书架/灵阅/文档/图片有数据断言行、无数据断言空态 |
-| 聊天 SSE + 客户端渲染 | `test_journeys.py`（6） | 真实 LLM、消息落库、文档建好并能打开阅读器、生图/图生图卡片与私有原图鉴权、账单/记忆卡片、卡片尺寸一致 |
+| 聊天 SSE + 客户端渲染 | `test_journeys.py`（7） | 真实 LLM、消息落库、文档建好并能从列表/聊天卡两处打开阅读器、灵阅卡渲染并打开、生图/图生图卡片与私有原图鉴权、账单/记忆卡片、卡片尺寸一致 |
 | 生图（聊天卡片） | `test_journeys.py::test_journey_03_image_gen_card`（`--ship`） | 假方舟出图；卡片 identifier/标题、消息 `image_cards`、私有原图 200/401 |
 | 图生图（聊天卡片） | `test_journeys.py::test_journey_04_image_edit_card`（`--ship`） | 生成→`edit_image` 两张卡、`tool_calls_json` 带参考图 id、假方舟日志第二次请求带 `image` |
 | 账单/记忆卡片 | `test_journeys.py::test_journey_05_bill_and_memory_cards`（`--regress`） | 真实写库；两张卡文案、点账单开列表、点记忆开详情 |
 | 卡片尺寸一致 / 叠卡层数 / 展开 | `test_journeys.py::test_journey_06_card_size_uniform`（`--regress`） | 同一会话里「单张一轮」与「同轮三张」的卡片 AX 宽高完全一致；窄窗 + 右栏开时，同轮 2 张收起态卡背热区宽 14pt（只垫 1 层，不看着像 3 张）、同轮 3 张 28pt（2 层），点卡背分别展开到 2/3 张；物理点最后一张可见卡的卡面（右缘内 4pt）→ 右栏切账单且叠卡不展开 |
 | 8 类工具链路 | `test_agent_journeys.py`（8，`--regress`） | `tool_calls_json` 含目标工具 + 对应 DB 行/效果 |
-| 布局几何（窗口底线 / 顶栏 / 右栏 / 分隔线） | `test_layout.py`（12，含 1 条 `regress`+`intrusive` 拖拽） | 卡片/右栏/右簇 rect 关系；033/014/034/025/032/085；拖拽 Δcard ≈ −Δsidebar |
+| 输入栏 | `test_input_bar.py`（3） | 计划模式胶囊状态切换、全屏输入草稿同步、流式中停止（`--regress`） |
+| 右栏面板第二次点击 | `test_panels.py`（3，`--regress`） | 文档行→阅读器、灵阅行→产物 tab、记忆卡→详情、账单表头筛选开/关 |
+| 布局几何（窗口底线 / 顶栏 / 右栏 / 分隔线） | `test_layout.py`（19，含 1 条 `regress`+`intrusive` 拖拽） | 卡片/右栏/右簇 rect 关系；033/014/034/025/032/085；宽度矩阵 5 档、PiP 进出、分隔线 424–1200 上下限；拖拽 Δcard ≈ −Δsidebar |
 | 布局 bug 样例清单 | `test_layout_manifest.py`（`--regress`） | `targets/xhan_helper/baseline/layout-bugs.json` 的 automated 样例都被收集；带 `<!-- layout -->` 的 bug 文档必须登记 |
 | 用例清单完整性 | `test_manifest.py`（`--regress`） | 收集到的 nodeid 集合与 `targets/xhan_helper/baseline/suite.json` 一致 |
+| 多实例归属 / 构建残留 | `test_doctor.py`（6）、`test_override_state.py`（5）、`test_ownership.py`（4） | `uitest doctor` 的进程/bundle 归属判定；override 被 SIGKILL 后仍还原用户文件；桥/主窗 pid、bundle、slug 与实例清单一致 |
 
-会碰物理鼠标/键盘/前台的 14 条标了 `intrusive`（native_02–10、deep_02–05、拖拽）：
+会碰物理鼠标/键盘/前台的 16 条标了 `intrusive`（native_02–10、deep_02–05、拖拽、窗口快捷键 2 条）：
 默认门不选；`--ship`/`--regress` 在电脑空闲时才跑，用户操作中会 skip（见 README）。
 
 子任务旅程用纯服务端的 `user_context`；`file_explore` / `web_explore` 需要客户端工具回传

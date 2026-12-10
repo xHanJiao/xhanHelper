@@ -22,12 +22,12 @@ final class LaunchTipsTests: XCTestCase {
         }
     }
 
-    func testNewConversationTipIsShortAndKeepsVoiceKeys() {
+    func testNewConversationTipDescribesEffect() {
         let tip = LaunchTips.tip(at: 1, in: catalog)
         XCTAssertEqual(tip?.id, "voice.new-chat")
         XCTAssertEqual(tip?.title, "语音时新建会话")
         XCTAssertEqual(tip?.keys, ["⌥", "⌘", "⌘"])
-        XCTAssertEqual(tip?.detail, "创建新会话并发送语音。")
+        XCTAssertEqual(tip?.detail, "语音内容会进入一个全新的对话，当前对话不受影响。")
     }
 
     func testTipLookupWrapsAndNormalizes() {

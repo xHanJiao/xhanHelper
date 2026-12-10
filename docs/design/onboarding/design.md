@@ -101,8 +101,8 @@
 
 | # | 分组 | 标题 | 键位 | 说明 |
 |---|---|---|---|---|
-| 1 | 语音 | 随时语音 | `⌘` `⌘` | 按住左右 Command 键，在悬浮条出现后说话，松开按键后发送；即使在后台也可以使用。 |
-| 2 | 语音 | 语音时新建会话 | `⌥` `⌘` `⌘` | 创建新会话并发送语音。 |
+| 1 | 语音 | 随时语音 | `⌘` `⌘` | 说话时会浮出语音条，说完自动发送；主窗口在后台时也可以使用。 |
+| 2 | 语音 | 语音时新建会话 | `⌥` `⌘` `⌘` | 语音内容会进入一个全新的对话，当前对话不受影响。 |
 | 3 | 界面 | 收起右侧栏 | `⇧` `⌘` `M` | 点击右上角的侧栏图标，收起或展开右侧栏。 |
 | 4 | 界面 | 聊天悬浮球 | `⇧` `⌘` `E` | 将聊天窗口收为悬浮球，可在浏览网页时继续对话。 |
 | 5 | 内容 | 书籍导入 | — | 将 EPUB 或 PDF 文件拖入书架窗口，自动完成导入。 |
@@ -205,3 +205,4 @@
 - 2026-12-10：启动小贴士与帮助「小贴士」页改为服务端下发：目录内嵌在 `server/internal/tips/tips.json`，`GET /api/tips` 返回；客户端用稳定字符串 id（`domain.action`）、缓存优先 + 启动后台刷新、网络失败回退内置目录；帮助页分组/标题/顺序全部来自目录，两列布局改按「整组无键帽」判断。旧版 `[Int]` 已展示集合不兼容，升级后最多重看一轮。见 `docs/design/tips-remote/design.md`。影响 `LaunchTips.swift`、`LaunchTipsStore.swift`、`LaunchTipsStoreApp.swift`、`LaunchTipCard.swift`、`ContentView.swift`、`HelpView.swift`、`APIClient.swift`、`XHTestBridge.swift`、`LaunchTipsTests.swift`、`LaunchTipsStoreTests.swift`、`test_deep_probe.py`、`docs/design/onboarding/design.md`。
 - 2026-12-10：小贴士七条文案改为书面表述：标题名词化（如「Command 双键语音输入」「右侧栏最大化」「书籍导入」），说明去掉口语（「松手」「更能用」「边看边聊」），服务端 `tips.json` 与客户端内置目录同步；`deep_05` 文案断言跟改。影响 `server/internal/tips/tips.json`、`LaunchTips.swift`、`test_deep_probe.py`、`docs/design/onboarding/design.md`、`docs/design/tips-remote/design.md`。
 - 2026-12-10：小贴士按反馈再调：标题改「随时语音」「语音时新建会话」「收起右侧栏」，删除「空格键暂存语音」一条（目录剩 6 条）；说明补上「悬浮条出现后说话」「右上角侧栏图标」。服务端 `tips.json` 与客户端内置目录同步，`deep_05` 改为按目录条数轮换（桥 `launch_tips` 增加 `total`）。影响 `server/internal/tips/tips.json`、`LaunchTips.swift`、`LaunchTipsStore.swift`、`XHTestBridge.swift`、`LaunchTipsTests.swift`、`LaunchTipsStoreTests.swift`、`test_deep_probe.py`、`README.md`、`coverage.md`、`docs/design/onboarding/design.md`、`docs/design/tips-remote/design.md`。
+- 2026-12-10：小贴士说明改为「只讲会发生什么、不提按键」：随时语音「说话时会浮出语音条，说完自动发送；主窗口在后台时也可以使用。」，语音时新建会话「语音内容会进入一个全新的对话，当前对话不受影响。」；键位交给键帽表达。影响 `server/internal/tips/tips.json`、`LaunchTips.swift`、`LaunchTipsTests.swift`、`docs/design/onboarding/design.md`、`docs/design/tips-remote/design.md`。

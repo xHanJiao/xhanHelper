@@ -546,6 +546,7 @@ final class XHTestBridge {
             "enabled": store.isEnabled,
             "presented": store.isPresented,
             "index": store.index,
+            "tip_id": store.tip.id,
             "shown": store.shownIDsForTesting,
         ]
     }

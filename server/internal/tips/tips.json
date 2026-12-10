@@ -1,0 +1,66 @@
+{
+  "version": 1,
+  "groups": [
+    { "id": "voice", "title": "语音" },
+    { "id": "interface", "title": "界面" },
+    { "id": "content", "title": "内容" }
+  ],
+  "tips": [
+    {
+      "id": "voice.both-command",
+      "group": "voice",
+      "icon": "waveform",
+      "title": "按住左右 Command 说话",
+      "detail": "松手发送；关掉窗口也能用。",
+      "keys": ["⌘", "⌘"]
+    },
+    {
+      "id": "voice.new-chat",
+      "group": "voice",
+      "icon": "waveform",
+      "title": "开个新会话说话",
+      "detail": "说完直接进新会话；只想新开空会话，按 ⌘N。",
+      "keys": ["⌥", "⌘", "⌘"]
+    },
+    {
+      "id": "voice.space-hold",
+      "group": "voice",
+      "icon": "keyboard",
+      "title": "空格也能说话",
+      "detail": "语音条打开时，按住空格暂存、松手发送；Esc 取消。",
+      "keys": ["空格"]
+    },
+    {
+      "id": "interface.expand-sidebar",
+      "group": "interface",
+      "icon": "rectangle.split.2x1",
+      "title": "放大右栏",
+      "detail": "最大化 / 还原右栏内容，长网页和文档更好读。",
+      "keys": ["⇧", "⌘", "M"]
+    },
+    {
+      "id": "interface.chat-pip",
+      "group": "interface",
+      "icon": "pip",
+      "title": "聊天悬浮球",
+      "detail": "把聊天收成悬浮球，边看网页边聊。",
+      "keys": ["⇧", "⌘", "E"]
+    },
+    {
+      "id": "content.drag-book",
+      "group": "content",
+      "icon": "book.closed",
+      "title": "把书拖进书架",
+      "detail": "EPUB / PDF 拖到书架窗口，自动导入。",
+      "keys": []
+    },
+    {
+      "id": "content.annotate-reply",
+      "group": "content",
+      "icon": "text.bubble",
+      "title": "划线让 AI 回复",
+      "detail": "文档里选中文字划线写批注，点「让 AI 回复」继续追问。",
+      "keys": []
+    }
+  ]
+}

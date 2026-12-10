@@ -16,6 +16,7 @@ import (
 	"xhan-helper/internal/config"
 	"xhan-helper/internal/monitor"
 	"xhan-helper/internal/service"
+	"xhan-helper/internal/tips"
 	"xhan-helper/internal/view"
 	"xhan-helper/internal/web"
 )
@@ -127,6 +128,8 @@ func NewRouter(rc *RouterConfig) *gin.Engine {
 		auth.POST("/chat/stop", stopChat(rc.ConvRepo))
 		auth.POST("/events/batch", eventsBatch(rc.Activity))
 		auth.GET("/llm-config", llmConfig(rc.Cfg, rc.AgentRepo))
+		// 小贴士目录：随二进制内嵌，客户端整份缓存（docs/design/tips-remote/design.md）
+		auth.GET("/tips", func(c *gin.Context) { view.JSONOK(c, tips.Bundled()) })
 		auth.POST("/conversations", createConversation(rc.ConvRepo, rc.AgentRepo))
 		auth.GET("/conversations", listConversations(rc.ConvRepo, rc.AgentRepo))
 		auth.GET("/conversations/default", getDefaultConversation(rc.ConvRepo, rc.AgentRepo))

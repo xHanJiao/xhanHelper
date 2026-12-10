@@ -604,7 +604,7 @@ def test_deep_05_help_and_replay(native, bridge):
     wait_for(lambda: _coach_seen(native), timeout=5, message="Esc 退出没有写 seen")
 
     # 自动弹出：模拟启动（走真实时序，不用桥强行唤起），7 条不重复、出满即止
-    seen: set[int] = set()
+    seen: set[str] = set()
     for round_index in range(7):
         # 已展示条目跨启动落盘；全量回归重跑时先清空，才能重新出满 7 条。
         bridge.call("simulate_launch", reset_shown=round_index == 0)
@@ -615,8 +615,8 @@ def test_deep_05_help_and_replay(native, bridge):
         )
         native.wait_native("tips.card", timeout=10)
         tips = bridge.state()["launch_tips"]
-        assert tips["index"] not in seen, f"重复出过第 {tips['index']} 条：{tips}"
-        seen.add(tips["index"])
+        assert tips["tip_id"] not in seen, f"重复出过 {tips['tip_id']}：{tips}"
+        seen.add(tips["tip_id"])
         assert set(tips["shown"]) == seen, f"shown 集合没有落盘：{tips}"
         if round_index == 0:
             _assert_tip_centered(_wait_tip_state(bridge))
@@ -626,7 +626,7 @@ def test_deep_05_help_and_replay(native, bridge):
             timeout=10,
             message=f"第 {round_index + 1} 次模拟启动的小贴士没有收起",
         )
-    assert seen == set(range(7)), f"7 次启动没有出满 7 条：{seen}"
+    assert len(seen) == 7, f"7 次启动没有出满 7 条：{seen}"
 
     # 第 8 次：出满后不再出现
     bridge.call("simulate_launch")

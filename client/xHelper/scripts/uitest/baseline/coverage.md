@@ -6,7 +6,7 @@
 | 产品面 | 用例 | 断言 |
 |---|---|---|
 | 浏览器机制 / 引擎 / tab / 焦点 | `test_browser_bridge.py`（12）、`test_native_ui.py`（8，含 1 条 regress 页面全屏） | 桥协议、CEF/WK、关闭/切换、菜单/确认框/文件面板、全屏进/退、发送历史召回 |
-| 顶栏 5 入口 / 设置 / 会话切换 / 浏览器历史 / 帮助与引导 | `test_deep_probe.py`（5） | tab 开合、设置窗、Cmd+Shift+↑/↓、后退/前进/刷新、帮助四区（含小贴士卡静态/居中/Esc 关闭、模拟启动互斥与 7 条耗尽）与重看引导；卡片几何不压输入栏 |
+| 顶栏 5 入口 / 设置 / 会话切换 / 浏览器历史 / 帮助与引导 | `test_deep_probe.py`（5） | tab 开合、设置窗、Cmd+Shift+↑/↓、后退/前进/刷新、帮助四区（含小贴士卡静态/居中/Esc 关闭、模拟启动互斥与目录条目耗尽）与重看引导；卡片几何不压输入栏 |
 | 主窗 AX 契约 | `test_contracts.py::test_ax_inventory` | `baseline/ax.json` 里的 identifier 一个都不少 |
 | 后端热点接口字段 / 鉴权 | `test_contracts.py`（参数化） | 列表 key 仍在；无 token 401；未知路由 404 |
 | 原生 5 面板内容 | `test_surfaces.py`（5） | 账单有种子行；书架/灵阅/文档/图片有数据断言行、无数据断言空态 |

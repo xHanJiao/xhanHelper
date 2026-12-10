@@ -181,7 +181,7 @@ struct HelpView: View {
             tipsSwitchCard
                 .padding(.top, 18)
 
-            ForEach(Array(LaunchTip.Group.allCases.enumerated()), id: \.offset) { index, group in
+            ForEach(Array(launchTips.catalog.groups.enumerated()), id: \.element.id) { index, group in
                 tipsGroupCard(group, number: "0\(index + 1)")
                     .padding(.top, 12)
             }
@@ -220,15 +220,17 @@ struct HelpView: View {
         .overlay { moreCardStroke }
     }
 
-    private func tipsGroupCard(_ group: LaunchTip.Group, number: String) -> some View {
-        let items = LaunchTips.tips(in: group)
+    private func tipsGroupCard(_ group: LaunchTipGroup, number: String) -> some View {
+        let items = LaunchTips.tips(in: group.id, catalog: launchTips.catalog)
+        // 整组都没有键帽时并排两列，别在右侧留一大片空白；判据看内容，不看分组名。
+        let twoColumns = !items.isEmpty && items.allSatisfy(\.keys.isEmpty)
         return VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 7) {
                 Text(number)
                     .font(.system(size: 10, weight: .semibold))
                     .tracking(0.8)
                     .foregroundStyle(Color("appAccent"))
-                Text(group.rawValue)
+                Text(group.title)
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(Color("assistantText"))
                 Spacer(minLength: 0)
@@ -239,8 +241,7 @@ struct HelpView: View {
                 .frame(height: 0.5)
                 .padding(.top, 10)
 
-            if group == .content {
-                // 内容两条没有键帽：并排两列，别在右侧留一大片空白。
+            if twoColumns {
                 HStack(alignment: .top, spacing: 0) {
                     ForEach(Array(items.enumerated()), id: \.element.id) { index, tip in
                         tipsContentCell(tip)
@@ -272,7 +273,7 @@ struct HelpView: View {
 
     private func tipsRow(_ tip: LaunchTip) -> some View {
         HStack(spacing: 11) {
-            Image(systemName: tip.icon)
+            Image(systemName: tip.resolvedIcon)
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(Color("appAccent"))
                 .frame(width: 18)
@@ -303,7 +304,7 @@ struct HelpView: View {
 
     private func tipsContentCell(_ tip: LaunchTip) -> some View {
         HStack(alignment: .top, spacing: 10) {
-            Image(systemName: tip.icon)
+            Image(systemName: tip.resolvedIcon)
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(Color("appAccent"))
                 .frame(width: 18)

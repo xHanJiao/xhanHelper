@@ -53,6 +53,7 @@ GET /api/share/:token
 GET /api/share/artifacts/:token
 GET /api/share/artifacts/:token/images/:id
 GET /api/share/messages/:token
+GET /api/tips
 GET /api/voice/asr
 GET /api/voice/config
 GET /images/:file

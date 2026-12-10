@@ -426,6 +426,8 @@ struct ContentView: View {
             ? false
             : OnboardingCoach.isUITestInstance(environment: ProcessInfo.processInfo.environment)
         launchSequenceTask = Task { @MainActor in
+            // 拉一次最新小贴士目录写缓存；本次仍用缓存/内置，网络慢也不挡弹卡。
+            Task { await refreshTipsCatalog() }
             if OnboardingCoach.shouldAutoShow(seen: coachSeen, isUITestInstance: isUITestInstance) {
                 // 与新手引导互斥：本次启动只弹引导，小贴士从下次启动开始。
                 try? await Task.sleep(nanoseconds: 700_000_000)
@@ -439,6 +441,19 @@ struct ContentView: View {
             // 恢复草稿可能已打开旧会话：不在有内容的会话上弹，也不消耗这一条。
             guard !Task.isCancelled, chatTabManager.currentTab?.isBlank == true else { return }
             launchTips.presentForLaunch(isBlank: true, isUITestInstance: isUITestInstance)
+        }
+    }
+
+    /// 后台刷新小贴士目录：失败只记日志，继续用缓存/内置目录。
+    private func refreshTipsCatalog() async {
+        do {
+            let catalog = try await api.getTips()
+            guard launchTips.applyRemote(catalog) else {
+                LogBuffer.shared.diag("[tips] 服务端目录不合法，本次忽略")
+                return
+            }
+        } catch {
+            LogBuffer.shared.diag("[tips] 拉取目录失败，继续用缓存：\(error)")
         }
     }
 

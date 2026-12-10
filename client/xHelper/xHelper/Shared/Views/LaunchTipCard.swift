@@ -1,4 +1,5 @@
 #if os(macOS)
+import AppKit
 import SwiftUI
 
 /// 新对话空态的小贴士卡：每次启动静态展示一条；✕ 只收起本轮。
@@ -94,10 +95,17 @@ struct LaunchTipCard: View {
             .fill(accent.opacity(0.12))
             .frame(width: 38, height: 38)
             .overlay {
-                Image(systemName: tip.icon)
+                Image(systemName: tip.resolvedIcon)
                     .font(.system(size: 16, weight: .medium))
                     .foregroundStyle(accent)
             }
+    }
+}
+
+extension LaunchTip {
+    /// icon 来自服务端：拼错或旧系统没有该符号时退回灯泡，别画一块空白。
+    var resolvedIcon: String {
+        NSImage(systemSymbolName: icon, accessibilityDescription: nil) != nil ? icon : "lightbulb"
     }
 }
 #endif

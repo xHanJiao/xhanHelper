@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "groups": [
+    { "id": "voice", "title": "语音" },
+    { "id": "interface", "title": "界面" },
+    { "id": "content", "title": "内容" }
+  ],
+  "tips": [
+    {
+      "id": "voice.both-command",
+      "group": "voice",
+      "icon": "waveform",
+      "title": "随时语音",
+      "detail": "说话时会浮出语音条，说完自动发送；主窗口在后台时也可以使用。",
+      "keys": ["⌘", "⌘"]
+    },
+    {
+      "id": "voice.new-chat",
+      "group": "voice",
+      "icon": "waveform",
+      "title": "语音时新建会话",
+      "detail": "语音内容会进入一个全新的对话，当前对话不受影响。",
+      "keys": ["⌥", "⌘", "⌘"]
+    },
+    {
+      "id": "interface.expand-sidebar",
+      "group": "interface",
+      "icon": "sidebar.trailing",
+      "title": "收起右侧栏",
+      "detail": "点击右上角的侧栏图标，收起或展开右侧栏。",
+      "keys": ["⇧", "⌘", "M"]
+    },
+    {
+      "id": "interface.chat-pip",
+      "group": "interface",
+      "icon": "pip",
+      "title": "聊天悬浮球",
+      "detail": "将聊天窗口收为悬浮球，可在浏览网页时继续对话。",
+      "keys": ["⇧", "⌘", "E"]
+    },
+    {
+      "id": "content.drag-book",
+      "group": "content",
+      "icon": "book.closed",
+      "title": "书籍导入",
+      "detail": "将 EPUB 或 PDF 文件拖入书架窗口，自动完成导入。",
+      "keys": []
+    },
+    {
+      "id": "content.annotate-reply",
+      "group": "content",
+      "icon": "text.bubble",
+      "title": "划线批注",
+      "detail": "在文档中选中文字并添加划线批注，选择「让 AI 回复」可继续追问。",
+      "keys": []
+    }
+  ]
+}

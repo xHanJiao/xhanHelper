@@ -110,6 +110,11 @@ class APIClient {
         try await get("/api/voice/config")
     }
 
+    /// 小贴士目录（服务端内嵌，客户端整份缓存；见 docs/design/tips-remote）。
+    func getTips() async throws -> TipsCatalog {
+        try await get("/api/tips")
+    }
+
     /// 浏览器 WebSocket 不能带 Authorization，先换一次性 ticket。
     func createVoiceASRTicket() async throws -> VoiceTicketInfo {
         try await post("/api/voice/asr-ticket", body: [:])

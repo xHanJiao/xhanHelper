@@ -446,7 +446,7 @@ final class XHTestBridge {
             if (args["reset_coach_seen"] as? Bool) == true {
                 UserDefaults.standard.set(false, forKey: LocalPaths.scoped("xhan_onboarding_coach_seen"))
             }
-            // 已展示条目跨启动持久化；全量回归重跑时要先清空才能再出满 7 条。
+            // 已展示条目跨启动持久化；全量回归重跑时要先清空才能再出满全部条目。
             if (args["reset_shown"] as? Bool) == true {
                 LaunchTipsStore.shared.resetShownForTesting()
             }
@@ -546,6 +546,8 @@ final class XHTestBridge {
             "enabled": store.isEnabled,
             "presented": store.isPresented,
             "index": store.index,
+            "tip_id": store.tip.id,
+            "total": store.catalog.tips.count,
             "shown": store.shownIDsForTesting,
         ]
     }

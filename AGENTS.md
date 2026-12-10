@@ -47,6 +47,7 @@ xhanHelper/
 │       ├── activity/    # events.db 活动埋点：Emit / 读取 / 派生 / 90 天清理
 │       ├── backup/      # 本地数据备份（仅 local）
 │       ├── voice/       # 豆包 ASR / TTS
+│       ├── tips/        # 客户端小贴士目录（内嵌 tips.json + 校验；GET /api/tips）
 │       ├── web/         # 内嵌 front-end/dist（本地版）
 │       ├── entitygc/            # 维护工具库
 │       ├── async/ idgen/ util/ view/
@@ -225,6 +226,7 @@ python3 scripts/dev-stats.py --selftest                      # 解析器自检
 | 智能体 / 工具 / Prompt | `agent.go` `tool_controller.go` `prompt.go` | CRUD + `agents-for-input-bar` + prompt 版本回滚 |
 | 文档 / 批注 / 图片 / 提醒 | `document.go` `annotation.go` `image.go` `reminders.go` | 文档 CRUD/tags/trash/share；划线批注/回复/重定位；图片上传/读取；提醒 ack/cancel |
 | 产物 / 语音 / 本地备份 | `artifact.go` `voice.go` `local_backup.go` | HTML 产物（灵阅）列表/读取/分享；语音 config/asr/tts；`/api/local/backup`（仅 local） |
+| 小贴士 | `router.go`（`internal/tips/`） | `GET /api/tips`：客户端小贴士目录（内嵌 `tips.json`，客户端缓存 + 内置兜底） |
 | 公开（无认证） | `router.go` | `/api/share/:token`、`/api/share/messages/:token`、`/api/share/artifacts/:token`、`/images/:file`（仅 public） |
 | Admin | `admin_extra_routes.go` `cost.go` `llm_io_admin.go` `subagent_admin.go` | health、users、message debug、resource-lookup、`cost/*`、`llm-io`、`subagents` |
 

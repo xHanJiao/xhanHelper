@@ -122,3 +122,15 @@
 - 定稿（方案 A）：**卡片 = 打开记录，右缘卡背 = 展开**。`deckPeek` 9 → 14（两层合计 28pt），`deckTab` 只覆盖卡背露出段、不再压卡面 8pt；hover 时卡背染 `appAccent` 18% + 手型光标。
 - 不做整卡热区（会吞掉前卡的打开动作，同一张卡在队首/队尾行为不一致）；不做整张空白末卡（240×96 白占一格，少露一张真卡）。
 - 影响：`Views/ArtifactCardStrip.swift`、`scripts/uitest/tests/test_journeys.py`、`scripts/uitest/baseline/coverage.md`、`docs/design/local-artifacts/design.md`。
+
+### 2026-12-10 · 叠卡层数按实际藏卡数
+
+- 用户反馈：一轮只有两张卡时，收起态也画两层卡背，看着像三张，点开才发现只有两张。
+- 定稿：卡背层数 = `min(2, 实际藏卡数)`——只藏 1 张时只垫一层；单层探出宽取 `deckPeek`（14pt），`deck` 的占宽与展开热区跟着实际卡背宽走（仅 peek 被钳到 0 时用 20pt 热区兜底，正常不压卡面）。布局算式与「卡片=打开、卡背=展开」语义不变。
+- 范围不止 2 张：3 张卡里露 2 张（只藏 1 张）同样由两层变一层，快照 `04-三张-收起-620` 会变；藏 ≥2 张的形态不变。
+- 实现：`ThumbRowLayout.deckLayerCount(hidden:)` / `deckWidth(peek:layerPeek:hidden:)` + `CardStripLayoutTests` 断言；快照靶新增「2 张 · 356 超窄 · 收起」镜头。
+- 影响：`Views/ArtifactCardStrip.swift`、`Views/ThumbRowLayout.swift`、`Tests/ThumbRowLayoutTests/CardStripLayoutTests.swift`、`scripts/snapshot-cardstrip.swift`、`docs/design/local-artifacts/design.md`。
+
+## AGENTS.md 影响
+
+- 无（本次仅调整叠卡渲染层数，不新增/删除包、Tool、配置、SSE 事件或验收门）。

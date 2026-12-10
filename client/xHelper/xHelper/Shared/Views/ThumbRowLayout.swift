@@ -79,6 +79,19 @@ enum ThumbRowLayout {
         return (min(max(k, 1), count - 1), true, actual)
     }
 
+    /// 收起态叠卡画几层卡背：一层代表「后面还藏着一张卡」，最多两层（再多也看不出差别）。
+    /// 只有一张藏着时必须只垫一层——固定画两层会让 2 张卡收起后看着像 3 张。
+    static func deckLayerCount(hidden: Int) -> Int {
+        min(2, max(0, hidden))
+    }
+
+    /// 叠卡卡背的实际占宽：藏 ≥2 张时用布局给的两层 peek；只藏 1 张时只垫一层，
+    /// 探出量封顶 `layerPeek`（与双层里那一层等宽）。展开热区也用它，保证不压卡面。
+    static func deckWidth(peek: CGFloat, layerPeek: CGFloat, hidden: Int) -> CGFloat {
+        guard hidden > 0 else { return 0 }
+        return deckLayerCount(hidden: hidden) > 1 ? peek : min(peek, layerPeek)
+    }
+
     /// 折叠态一行占多宽（测试用它断言"塞得进可用宽"，也就是界面不溢出）
     static func collapsedWidth(
         available: CGFloat,

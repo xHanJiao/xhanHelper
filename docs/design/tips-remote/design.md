@@ -2,7 +2,7 @@
 
 ## 要解决什么
 
-启动小贴士（7 条）与帮助 →「小贴士」页共用一份写死在客户端的文案（`Shared/Views/LaunchTips.swift`）。
+启动小贴士（当前 6 条）与帮助 →「小贴士」页共用一份写死在客户端的文案（`Shared/Views/LaunchTips.swift`）。
 改一个错别字、加一条提示都要发客户端版本、等审核/装包。改成服务端下发，客户端只负责渲染。
 
 轮播截图（`help-tour-*`）不在本次范围：那是图片资产，继续跟客户端走。
@@ -24,8 +24,8 @@
         "id": "voice.both-command",
         "group": "voice",
         "icon": "waveform",
-        "title": "Command 双键语音输入",
-        "detail": "按住左右 Command 键开始录音，松开后发送；主窗口关闭时仍可用。",
+        "title": "随时语音",
+        "detail": "按住左右 Command 键，在悬浮条出现后说话，松开按键后发送；即使在后台也可以使用。",
         "keys": ["⌘", "⌘"]
       }
     ]
@@ -57,7 +57,7 @@ title > 30 字、detail > 120 字、keys > 4 个或单个 > 6 字。校验在包
 
 - 模型：`TipsCatalog` / `LaunchTipGroup` / `LaunchTip`，稳定字符串 id。
 - `LaunchTipsStore.catalog`：启动时先读 UserDefaults 缓存（`LocalPaths.scoped("xhan_launch_tips_catalog")`），
-  没有/解析失败/不合法则用内置 `TipsCatalog.bundled`（当前 7 条，仅离线兜底，不要求跟服务端同步）。
+  没有/解析失败/不合法则用内置 `TipsCatalog.bundled`（当前 6 条，仅离线兜底，不要求跟服务端同步）。
 - 启动时序：`runLaunchSequence` 里先起一个后台请求拉 `/api/tips`，**不阻塞**本次弹卡；
   `applyRemote` 校验通过后替换 `catalog` 并写缓存，本次/下次启动生效；失败只记日志，继续用缓存。
 - `shown` 集合从 `Set<Int>` 改为 `Set<String>`（tip id）。

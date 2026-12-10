@@ -87,27 +87,26 @@
 - **展示时机**：与新手引导严格互斥——本次启动弹了 7 步引导就不弹小贴士；之后每次启动约
   1 秒后出现；只在启动新建的空白会话里出现（恢复草稿打开了旧会话则不弹、也不消耗这一条）；
   UI 测试实例（`XHAN_UITEST_SLUG`）不自动出现，帮助里的列表仍可看。
-- **轮换**：7 条随机不重复，出过的 id 存 `LocalPaths.scoped("xhan_launch_tips_shown")`；
-  7 条全部出过后不再出现（不重置第二轮）。开关关闭期间不展示、不消耗。
+- **轮换**：每次随机一条、不重复，出过的 id 存 `LocalPaths.scoped("xhan_launch_tips_shown")`；
+  目录里的条目全部出过后不再出现（不重置第二轮）。开关关闭期间不展示、不消耗。
 - **收起**：点卡片外任意区域、点 `✕` 或按 `Esc` 都只收起本轮，不改启动开关（没有确认弹窗）；
   发第一条消息或切到已有会话也会收起。帮助里重新打开只影响下次启动。
 - **卡片**：宽 `min(460, 窗口宽 - 48)`，按整个主窗口水平 / 垂直居中（不在中栏内居中）；
   16pt 圆角、玻璃底 + 0.5pt 描边 + 轻投影；顶部「小贴士 + ✕」，左侧图标块，键帽在标题上方。
   无左右箭头、圆点、横滑切条，也没有底部「全部小贴士」入口。
-- **开关**：`LocalPaths.scoped("xhan_launch_tips_enabled")`，默认开；7 条出完后开关状态
+- **开关**：`LocalPaths.scoped("xhan_launch_tips_enabled")`，默认开；条目全部出完后开关状态
   不再影响展示。
-- **帮助布局**：开关卡 + 三张分组卡「01 语音（3）」「02 界面（2）」「03 内容（2）」；
+- **帮助布局**：开关卡 + 三张分组卡「01 语音（2）」「02 界面（2）」「03 内容（2）」；
   「内容」两条没有键帽，并排两列。
 
 | # | 分组 | 标题 | 键位 | 说明 |
 |---|---|---|---|---|
-| 1 | 语音 | Command 双键语音输入 | `⌘` `⌘` | 按住左右 Command 键开始录音，松开后发送；主窗口关闭时仍可用。 |
-| 2 | 语音 | 语音新建会话 | `⌥` `⌘` `⌘` | 语音输入完成后直接进入新会话；如需新建空白会话，按 `⌘N`。 |
-| 3 | 语音 | 空格键暂存语音 | `空格` | 语音条开启时，按住空格键暂存录音，松开后发送；按 Esc 取消。 |
-| 4 | 界面 | 右侧栏最大化 | `⇧` `⌘` `M` | 最大化或还原右侧栏，便于阅读长网页和文档。 |
-| 5 | 界面 | 聊天悬浮球 | `⇧` `⌘` `E` | 将聊天窗口收为悬浮球，可在浏览网页时继续对话。 |
-| 6 | 内容 | 书籍导入 | — | 将 EPUB 或 PDF 文件拖入书架窗口，自动完成导入。 |
-| 7 | 内容 | 划线批注 | — | 在文档中选中文字并添加划线批注，选择「让 AI 回复」可继续追问。 |
+| 1 | 语音 | 随时语音 | `⌘` `⌘` | 按住左右 Command 键，在悬浮条出现后说话，松开按键后发送；即使在后台也可以使用。 |
+| 2 | 语音 | 语音时新建会话 | `⌥` `⌘` `⌘` | 创建新会话并发送语音。 |
+| 3 | 界面 | 收起右侧栏 | `⇧` `⌘` `M` | 点击右上角的侧栏图标，收起或展开右侧栏。 |
+| 4 | 界面 | 聊天悬浮球 | `⇧` `⌘` `E` | 将聊天窗口收为悬浮球，可在浏览网页时继续对话。 |
+| 5 | 内容 | 书籍导入 | — | 将 EPUB 或 PDF 文件拖入书架窗口，自动完成导入。 |
+| 6 | 内容 | 划线批注 | — | 在文档中选中文字并添加划线批注，选择「让 AI 回复」可继续追问。 |
 
 `⌘N` 是普通新建空会话；`⌥ + 双 ⌘` 才是「语音另开新会话」。`双 ⌘ + N` 没有单独绑定，
 按住双 ⌘ 时按 N 会触发 `⌘N` 并取消这次语音，不写成语音新会话快捷键。
@@ -126,7 +125,7 @@
 - 帮助「重看新手引导」关闭帮助并从第 1 步重开浮层。
 - 帮助四个分区可切换；「更多」页 7 项文案与上表一致，无监控看板/诊断日志/页脚。
 - 与新手引导互斥：首启只弹引导，不出现小贴士；之后每次启动约 1 秒后，新对话空态出现一条；发首条消息即收起。
-- 小贴士每次启动随机一条、7 条不重复，出满 7 条后不再出现；帮助「小贴士」页显示开关与
+- 小贴士每次启动随机一条、不重复，目录条目全部出过后不再出现；帮助「小贴士」页显示开关与
   语音 / 界面 / 内容三组文案；UI 测试实例不自动出现。
 - 点小贴士卡外任意区域或 `✕` 都只关这次，启动开关不动；帮助「小贴士」开关可随时关闭。
 - 小贴士卡单条静态展示，无左右箭头、圆点、横滑；按整个主窗口居中。
@@ -137,20 +136,20 @@
 ## 测试
 
 - SwiftPM `OnboardingCoreTests`：7 页边界（1→2、6→7、7→结束、越界）、步骤数据 7 条且资产名唯一、
-  首启判定（看过/测试实例）；小贴士 7 条 / 分组、随机不重复与出满返回 `nil`、`⌘N` 文案与
+  首启判定（看过/测试实例）；小贴士目录 / 分组、随机不重复与出满返回 `nil`、文案与
   首启开关判定。`LaunchTipsStoreTests` 用临时 `UserDefaults` 覆盖：空白页/测试实例门槛、
-  开关关闭、7 次新 store（模拟 7 次启动）不重复且第 8 次不弹、`shown` 跨实例落盘、`consume` 同轮不再弹。
+  开关关闭、按目录条数各启动一次不重复且出满后不弹、`shown` 跨实例落盘、`consume` 同轮不再弹。
 - UI：`test_deep_probe.py::test_deep_05_help_and_replay`（intrusive）——`⇧⌘/` 打开帮助 →
   快速上手轮播圆形箭头/左右方向键/点进度 →「重看新手引导」弹浮层 →
   点卡片外部/Esc 关闭、写 seen 并出现重看提示；小贴士分区显示开关与三组文案且已删说明行不再出现；
   并用 `layout` 探针断中栏/输入栏铺满窗口、浮层卡片在窗口内、小贴士卡按整窗居中。测试实例不自动弹，
   用例用 `show_launch_tip` 召卡断 Esc/点外/✕ 都只关这次；再用 `simulate_launch` 走真实启动时序，
-  断「未看引导时只弹引导」、7 次模拟启动不重复出满 7 条、第 8 次不再出现。
+  断「未看引导时只弹引导」、按目录条数模拟启动不重复且出满后不再出现。
 
 ## 影响文件
 
 - `client/xHelper/xHelper/Shared/Views/OnboardingCoach.swift`（7 步数据 + 页序 + 首启判定）
-- `client/xHelper/xHelper/Shared/Views/LaunchTips.swift`（7 条小贴士数据 + 不重复抽取 / 首启判定）
+- `client/xHelper/xHelper/Shared/Views/LaunchTips.swift`（内置兜底目录 + 不重复抽取 / 首启判定）
 - `client/xHelper/xHelper/Shared/Services/LaunchTipsStore.swift`（启动展示状态 + 开关 + 已展示集合）
 - `client/xHelper/xHelper/Shared/Services/LaunchTipsStoreApp.swift`（单例键按 dev/prod 分域）
 - `client/xHelper/xHelper/Shared/Views/LaunchTipCard.swift`（窗口级居中静态小贴士卡）
@@ -175,7 +174,7 @@
 
 - 客户端（client/xHelper）— 首次进入主界面会弹 7 步实拍轮播；帮助中心含快速上手、更多、快捷键、小贴士。
 - 客户端（client/xHelper）— 帮助与首启共用同一套轮播组件；新增 7 张 `help-tour-*` 截图资产（各含浅色 / 深色两张，按外观自动切换）。
-- 客户端（client/xHelper）— 新对话空态每次启动随机展示一条小贴士（7 条各一次，出满不再出现），点卡片外只关这次、`✕` 可永久关闭；UI 测试实例不自动展示。
+- 客户端（client/xHelper）— 新对话空态每次启动随机展示一条小贴士（每条各一次，出满不再出现），点卡片外只关这次、`✕` 可永久关闭；UI 测试实例不自动展示。
 
 ## 后续变更
 
@@ -205,3 +204,4 @@
 - 2026-12-10：窗口底图从照片改为程序化渐变（方案 B「云影」，上蓝下米白 + 光晕）；帮助 sheet 与首启浮层跟着换，不再依赖照片池与内置默认图。影响 `AppBackdrop.swift`、`docs/design/onboarding/design.md`。
 - 2026-12-10：启动小贴士与帮助「小贴士」页改为服务端下发：目录内嵌在 `server/internal/tips/tips.json`，`GET /api/tips` 返回；客户端用稳定字符串 id（`domain.action`）、缓存优先 + 启动后台刷新、网络失败回退内置目录；帮助页分组/标题/顺序全部来自目录，两列布局改按「整组无键帽」判断。旧版 `[Int]` 已展示集合不兼容，升级后最多重看一轮。见 `docs/design/tips-remote/design.md`。影响 `LaunchTips.swift`、`LaunchTipsStore.swift`、`LaunchTipsStoreApp.swift`、`LaunchTipCard.swift`、`ContentView.swift`、`HelpView.swift`、`APIClient.swift`、`XHTestBridge.swift`、`LaunchTipsTests.swift`、`LaunchTipsStoreTests.swift`、`test_deep_probe.py`、`docs/design/onboarding/design.md`。
 - 2026-12-10：小贴士七条文案改为书面表述：标题名词化（如「Command 双键语音输入」「右侧栏最大化」「书籍导入」），说明去掉口语（「松手」「更能用」「边看边聊」），服务端 `tips.json` 与客户端内置目录同步；`deep_05` 文案断言跟改。影响 `server/internal/tips/tips.json`、`LaunchTips.swift`、`test_deep_probe.py`、`docs/design/onboarding/design.md`、`docs/design/tips-remote/design.md`。
+- 2026-12-10：小贴士按反馈再调：标题改「随时语音」「语音时新建会话」「收起右侧栏」，删除「空格键暂存语音」一条（目录剩 6 条）；说明补上「悬浮条出现后说话」「右上角侧栏图标」。服务端 `tips.json` 与客户端内置目录同步，`deep_05` 改为按目录条数轮换（桥 `launch_tips` 增加 `total`）。影响 `server/internal/tips/tips.json`、`LaunchTips.swift`、`LaunchTipsStore.swift`、`XHTestBridge.swift`、`LaunchTipsTests.swift`、`LaunchTipsStoreTests.swift`、`test_deep_probe.py`、`README.md`、`coverage.md`、`docs/design/onboarding/design.md`、`docs/design/tips-remote/design.md`。

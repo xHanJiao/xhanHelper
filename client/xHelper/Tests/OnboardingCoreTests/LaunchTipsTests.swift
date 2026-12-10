@@ -6,10 +6,10 @@ final class LaunchTipsTests: XCTestCase {
 
     func testBundledCatalogShape() {
         XCTAssertTrue(catalog.isValid)
-        XCTAssertEqual(catalog.tips.count, 7)
+        XCTAssertEqual(catalog.tips.count, 6)
         XCTAssertEqual(catalog.groups.map(\.id), ["voice", "interface", "content"])
-        XCTAssertEqual(Set(catalog.tips.map(\.id)).count, 7)
-        XCTAssertEqual(LaunchTips.tips(in: "voice", catalog: catalog).count, 3)
+        XCTAssertEqual(Set(catalog.tips.map(\.id)).count, 6)
+        XCTAssertEqual(LaunchTips.tips(in: "voice", catalog: catalog).count, 2)
         XCTAssertEqual(LaunchTips.tips(in: "interface", catalog: catalog).count, 2)
         XCTAssertEqual(LaunchTips.tips(in: "content", catalog: catalog).count, 2)
     }
@@ -22,24 +22,25 @@ final class LaunchTipsTests: XCTestCase {
         }
     }
 
-    func testNewConversationTipMentionsVoiceAndPlainNewChat() {
+    func testNewConversationTipIsShortAndKeepsVoiceKeys() {
         let tip = LaunchTips.tip(at: 1, in: catalog)
         XCTAssertEqual(tip?.id, "voice.new-chat")
+        XCTAssertEqual(tip?.title, "语音时新建会话")
         XCTAssertEqual(tip?.keys, ["⌥", "⌘", "⌘"])
-        XCTAssertTrue(tip?.detail.contains("⌘N") == true, "小贴士要说明普通新建空会话的键")
+        XCTAssertEqual(tip?.detail, "创建新会话并发送语音。")
     }
 
     func testTipLookupWrapsAndNormalizes() {
         XCTAssertEqual(LaunchTips.tip(at: 0, in: catalog)?.id, "voice.both-command")
-        XCTAssertEqual(LaunchTips.tip(at: 7, in: catalog)?.id, "voice.both-command")
+        XCTAssertEqual(LaunchTips.tip(at: 6, in: catalog)?.id, "voice.both-command")
         XCTAssertEqual(LaunchTips.tip(at: -1, in: catalog)?.id, "content.annotate-reply")
-        XCTAssertEqual(LaunchTips.normalized(-2, count: 7), 5)
+        XCTAssertEqual(LaunchTips.normalized(-2, count: 6), 4)
         XCTAssertEqual(LaunchTips.normalized(0, count: 0), 0)
         XCTAssertNil(LaunchTips.tip(at: 0, in: TipsCatalog(version: 1, groups: [], tips: [])))
     }
 
     func testPickSkipsShownIDs() {
-        let shown = Set(catalog.tips.prefix(6).map(\.id))
+        let shown = Set(catalog.tips.prefix(5).map(\.id))
         let tip = LaunchTips.pick(from: catalog, shown: shown, randomIndex: { _ in 0 })
         XCTAssertEqual(tip?.id, "content.annotate-reply")
     }
@@ -53,7 +54,7 @@ final class LaunchTipsTests: XCTestCase {
         }
     }
 
-    /// 一次性出完即止：连续抽 7 次各不相同，第 8 次返回 nil，不重置。
+    /// 一次性出完即止：每条各抽一次，出完后返回 nil，不重置。
     func testPickExhaustsAllTipsWithoutReset() {
         var shown = Set<String>()
         var picked: [String] = []

@@ -51,8 +51,8 @@ final class LaunchTipsStoreTests: XCTestCase {
         XCTAssertTrue(on.isPresented)
     }
 
-    /// 连续 7 次启动各出一条且不重复；第 8 次返回不展示，shown 跨实例保留。
-    func testSevenLaunchesAreUniqueThenExhausted() {
+    /// 按目录条数逐次启动，各出一条且不重复；出满后下一次不展示，shown 跨实例保留。
+    func testLaunchesAreUniqueThenExhausted() {
         var ids: [String] = []
         for _ in 0..<TipsCatalog.bundled.tips.count {
             let store = makeStore()
@@ -62,12 +62,12 @@ final class LaunchTipsStoreTests: XCTestCase {
             store.dismissForLaunch()
         }
         XCTAssertEqual(ids.count, TipsCatalog.bundled.tips.count)
-        XCTAssertEqual(Set(ids).count, TipsCatalog.bundled.tips.count, "7 次不应重复")
+        XCTAssertEqual(Set(ids).count, TipsCatalog.bundled.tips.count, "每条只应出现一次")
 
-        let eighth = makeStore()
-        eighth.presentForLaunch(isBlank: true, isUITestInstance: false)
-        XCTAssertFalse(eighth.isPresented, "出满 7 条后不再展示")
-        XCTAssertEqual(eighth.shownIDsForTesting, bundledIDs.sorted())
+        let next = makeStore()
+        next.presentForLaunch(isBlank: true, isUITestInstance: false)
+        XCTAssertFalse(next.isPresented, "出满后不再展示")
+        XCTAssertEqual(next.shownIDsForTesting, bundledIDs.sorted())
     }
 
     func testDisableDuringLaunchHidesPresentedTip() {

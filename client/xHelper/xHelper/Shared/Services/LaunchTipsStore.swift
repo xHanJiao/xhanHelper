@@ -3,7 +3,7 @@ import Combine
 import Foundation
 
 /// 启动小贴士的运行时状态：本轮是否展示、展示哪一条、启动开关、服务端目录与缓存。
-/// 每次启动随机展示一条没出过的；7 条出完即止，不重置。✕ 仅收起本轮。
+/// 每次启动随机展示一条没出过的；全部出过即止，不重置。✕ 仅收起本轮。
 @MainActor
 final class LaunchTipsStore: ObservableObject {
     // `shared` 在 LaunchTipsStoreApp.swift（依赖 LocalPaths，纯逻辑包不编它）。
@@ -116,7 +116,7 @@ final class LaunchTipsStore: ObservableObject {
         isPresented = false
     }
 
-    /// 测试桥用：清掉跨启动的「已展示条目」，让一轮用例能重新出满 7 条。
+    /// 测试桥用：清掉跨启动的「已展示条目」，让一轮用例能重新出满全部条目。
     func resetShownForTesting() {
         shownIDs = []
     }

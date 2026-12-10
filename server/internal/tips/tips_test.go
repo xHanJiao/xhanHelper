@@ -28,8 +28,8 @@ func TestBundledCatalogIsValid(t *testing.T) {
 	if len(catalog.Groups) != 3 {
 		t.Fatalf("分组数 = %d, want 3", len(catalog.Groups))
 	}
-	if len(catalog.Tips) != 7 {
-		t.Fatalf("小贴士数 = %d, want 7", len(catalog.Tips))
+	if len(catalog.Tips) != 6 {
+		t.Fatalf("小贴士数 = %d, want 6", len(catalog.Tips))
 	}
 	groups := map[string]bool{}
 	for _, g := range catalog.Groups {

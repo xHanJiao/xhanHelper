@@ -48,26 +48,20 @@ extension TipsCatalog {
         tips: [
             LaunchTip(
                 id: "voice.both-command", group: "voice", icon: "waveform",
-                title: "Command 双键语音输入",
-                detail: "按住左右 Command 键开始录音，松开后发送；主窗口关闭时仍可用。",
+                title: "随时语音",
+                detail: "按住左右 Command 键，在悬浮条出现后说话，松开按键后发送；即使在后台也可以使用。",
                 keys: ["⌘", "⌘"]
             ),
             LaunchTip(
                 id: "voice.new-chat", group: "voice", icon: "waveform",
-                title: "语音新建会话",
-                detail: "语音输入完成后直接进入新会话；如需新建空白会话，按 ⌘N。",
+                title: "语音时新建会话",
+                detail: "创建新会话并发送语音。",
                 keys: ["⌥", "⌘", "⌘"]
             ),
             LaunchTip(
-                id: "voice.space-hold", group: "voice", icon: "keyboard",
-                title: "空格键暂存语音",
-                detail: "语音条开启时，按住空格键暂存录音，松开后发送；按 Esc 取消。",
-                keys: ["空格"]
-            ),
-            LaunchTip(
-                id: "interface.expand-sidebar", group: "interface", icon: "rectangle.split.2x1",
-                title: "右侧栏最大化",
-                detail: "最大化或还原右侧栏，便于阅读长网页和文档。",
+                id: "interface.expand-sidebar", group: "interface", icon: "sidebar.trailing",
+                title: "收起右侧栏",
+                detail: "点击右上角的侧栏图标，收起或展开右侧栏。",
                 keys: ["⇧", "⌘", "M"]
             ),
             LaunchTip(

@@ -526,7 +526,7 @@ def test_deep_05_help_and_replay(native, bridge):
     _wait_sheet_text(native, "语音")
     _wait_sheet_text(native, "界面")
     _wait_sheet_text(native, "内容")
-    for text in ("语音新建会话", "右侧栏最大化", "聊天悬浮球", "书籍导入", "划线批注"):
+    for text in ("随时语音", "语音时新建会话", "收起右侧栏", "聊天悬浮球", "书籍导入", "划线批注"):
         _wait_sheet_text(native, text, timeout=5)
     assert not _sheet_has_text(native, "每次启动在新对话的空白页展示一条"), "小贴士标题说明应已删除"
     assert not _sheet_has_text(native, "下次启动时展示一条没出过的"), "小贴士开关副标题应已删除"
@@ -543,7 +543,7 @@ def test_deep_05_help_and_replay(native, bridge):
     state = bridge.call("show_launch_tip", index=0, enabled=True)
     assert state["presented"] is True and state["index"] == 0
     native.wait_native("tips.card", timeout=10)
-    native.wait_text("Command 双键语音输入", timeout=10)
+    native.wait_text("随时语音", timeout=10)
     for identifier in ("tips.prev", "tips.next", "tips.dot.1"):
         assert not _native_exists(native, identifier), f"小贴士卡不应再有 {identifier}"
     assert not _window_has_text(native, "1 / 7"), "小贴士卡不应再显示 n / 7"
@@ -603,10 +603,12 @@ def test_deep_05_help_and_replay(native, bridge):
     native.wait_text("新手引导已关闭，日后可随时在「帮助 → 快速上手」中重新查看。", timeout=5)
     wait_for(lambda: _coach_seen(native), timeout=5, message="Esc 退出没有写 seen")
 
-    # 自动弹出：模拟启动（走真实时序，不用桥强行唤起），7 条不重复、出满即止
+    # 自动弹出：模拟启动（走真实时序，不用桥强行唤起），每条不重复、出满即止
+    total = bridge.state()["launch_tips"]["total"]
+    assert isinstance(total, int) and total > 0, f"目录条数异常：{total}"
     seen: set[str] = set()
-    for round_index in range(7):
-        # 已展示条目跨启动落盘；全量回归重跑时先清空，才能重新出满 7 条。
+    for round_index in range(total):
+        # 已展示条目跨启动落盘；全量回归重跑时先清空，才能重新出满。
         bridge.call("simulate_launch", reset_shown=round_index == 0)
         wait_for(
             lambda: bridge.state()["launch_tips"]["presented"] is True,
@@ -626,12 +628,12 @@ def test_deep_05_help_and_replay(native, bridge):
             timeout=10,
             message=f"第 {round_index + 1} 次模拟启动的小贴士没有收起",
         )
-    assert len(seen) == 7, f"7 次启动没有出满 7 条：{seen}"
+    assert len(seen) == total, f"{total} 次启动没有出满 {total} 条：{seen}"
 
-    # 第 8 次：出满后不再出现
+    # 出满后下一次不再出现
     bridge.call("simulate_launch")
     time.sleep(2.2)
-    assert not _native_exists(native, "tips.card"), "7 条出满后不应再弹小贴士"
+    assert not _native_exists(native, "tips.card"), f"{total} 条出满后不应再弹小贴士"
     assert bridge.state()["launch_tips"]["presented"] is False
 
     # 帮助里重新打开开关，收尾保持默认开启

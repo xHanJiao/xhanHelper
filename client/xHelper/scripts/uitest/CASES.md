@@ -26,6 +26,13 @@
 | `test_journey_subagent` | 子任务：task.run(user_context) → 工具结果裹上 <task_result>。 | `regress` |
 | `test_journey_plan_readonly` | plan 安全：plan 模式下让模型删账单 → 账单数量不变。 | `regress` |
 
+## test_books（`test_books.py`）
+
+| 用例 | 验证什么 | 标记 |
+|---|---|---|
+| `test_bookshelf_renders_books` | 两本书都渲染：书名/作者/进度文本（未读 + 百分比）。 | — |
+| `test_book_opens_reader` | 点书卡 → 书 tab → 正文标记可见。 | — |
+
 ## 浏览器 / 测试桥（`test_browser_bridge.py`）
 
 | 用例 | 验证什么 | 标记 |
@@ -94,6 +101,14 @@
 |---|---|---|
 | `test_db_guard_rejects_non_uitest_paths` | 路径里没有 uitest / 文件名或父目录不对，都拒绝。 | — |
 | `test_books_dir_rejects_non_uitest_slug` | 书架只写 xhanHelper-dev-uitest-*；prod/dev slug 直接拒绝。 | — |
+
+## test_home（`test_home.py`）
+
+| 用例 | 验证什么 | 标记 |
+|---|---|---|
+| `test_home_greeting_and_cards` | 问候行 + 七张卡都在；首页行来自真实数据，最近条目最多 3 条。 | — |
+| `test_home_card_opens_panel` | 点首页卡主体 → 对应面板 tab 成为 active。 | — |
+| `test_home_recent_row_opens_detail` | 点首页最近条目 → 文档/灵阅打开对应 tab，图片打开灯箱。 | — |
 
 ## 图片库（`test_images.py`）
 

@@ -206,7 +206,9 @@ def _send(native: NativeDriver, text: str) -> None:
         data = state.get("data")
         enabled = data.get("result", data.get("enabled")) if isinstance(data, dict) else data
         if enabled:
-            native.click_ref(send["ref_id"])
+            # 发送瞬间 SwiftUI 会重建 AX 表层，旧 ref 的点击偶发 STALE_REF；
+            # click_button_retry 每次重新找 fresh ref 再点。
+            native.click_button_retry("chat.send")
             return
         time.sleep(0.3)
     pytest.fail("发送按钮一直不可用：文字没有进入输入框绑定")

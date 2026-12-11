@@ -236,7 +236,7 @@ end tell
         return self._peek_window
 
     def _find_match(self, args: list[str], label: str) -> dict:
-        """find 的读树偶发 TIMEOUT（CEF/面板并存时树读不全）：只对这类错误重试一次。"""
+        """find 偶发读树不完整（CEF/大列表并存时返回空）：同一查询再试一次。"""
         last = None
         for attempt in range(2):
             payload = self.agent(*args)
@@ -244,10 +244,8 @@ end tell
             if payload.get("ok") and matches:
                 return matches[0]
             last = payload.get("error")
-            if attempt == 0 and isinstance(last, dict) and last.get("code") == "TIMEOUT":
+            if attempt == 0:
                 time.sleep(0.4)
-                continue
-            break
         raise NativeError(f"找不到{label}：{last}")
 
     def find_native(self, native_id: str, surface: str | None = None) -> dict:
@@ -460,6 +458,24 @@ end tell
 
     def peek_see_app(self) -> dict:
         return self.peek("see", "--pid", str(self.pid), "--json")
+
+    def peek_identifiers(self) -> set[str]:
+        """Peekaboo 窗口树里的 identifier 集合（agent-desktop 读树不全时的兜底）。"""
+        payload = self.peek_see_window()
+        data = payload.get("data") or {}
+        return {
+            str(element.get("identifier"))
+            for element in data.get("ui_elements") or []
+            if element.get("identifier")
+        }
+
+    def peek_has_identifier(self, identifier: str, timeout: float = 5) -> bool:
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if identifier in self.peek_identifiers():
+                return True
+            time.sleep(0.3)
+        return False
 
     def peek_click(self, snapshot_id: str, element_id: str, window_id: int | None = None) -> dict:
         args = [

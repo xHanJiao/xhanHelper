@@ -1,6 +1,6 @@
 # 后台 UI 测试（P0a 探针 / P0a.5 多实例 / P0b bridge + CDP / P0c 原生 UI / P1 验收门 / P2 自起后端 / P2.2 基线回归）
 
-> **先看 [`CASES.md`](CASES.md)**：135 条用例的中文说明、标记和单跑命令。
+> **先看 [`CASES.md`](CASES.md)**：146 条用例的中文说明、标记和单跑命令。
 > 本 README 讲运行方式、安全边界和实现细节。
 
 ## 目录
@@ -86,6 +86,7 @@ python3 client/xHelper/scripts/uitest/drivers/user_idle.py --now   # 0=离场 / 
   （`XHAN_UITEST_OUT/backend-data/xhan_helper.db`）和测试实例书架
   （`xhanHelper-dev-uitest-*/Books`）；路径不含 `uitest` 直接拒绝。文档/灵阅/账单/备忘/会话
   都带 `UITEST` 标记，`test_panels.py` 已改为直写夹具，不再为了列表调真实 LLM。
+  `test_home.py` / `test_books.py` 的首页行与书架书同样来自这里（书籍模块级种、模块级清）。
 - `targets/xhan_helper/fault_proxy.py`：`--regress` 时 App 连接本地故障代理（测试 API 仍直连
   自起后端）。默认透传；控制口 `POST /__fault` 可按路径注入 500 / 延迟 / 401，`DELETE /__fault`
   清空。SSE 走流式透传，不整包缓冲。种子/故障失败 → exit 3（UI 未验）。
@@ -152,11 +153,11 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 `tests/xhan_helper/test_contracts.py` 22 条契约（鉴权/字段/AX）；`tests/xhan_helper/test_surfaces.py` 5 条面板薄片；
 `tests/xhan_helper/test_images.py` 2 条图片网格（布局 + 来源筛选）。
 `--ship` 一起跑（12 浏览器 + 9 原生 + 5 深度 + 22 契约 + 5 面板 + 2 图片网格 + 2 输入栏 +
-18 布局 + 26 条纯逻辑/清单/数据工厂 + 4 真实旅程 = 105 条），约 3–5 分钟。
-默认（无 flag）和 `--dev-server` 只跑安全档：去掉 18 条侵入用例与 22 条 regress，
-共 94 条（本地隔离模式下其中 4 条旅程 skip）。
+18 布局 + 26 条纯逻辑/清单/数据工厂 + 首页/书架 11 + 4 真实旅程 = 116 条），约 3–5 分钟。
+默认（无 flag）和 `--dev-server` 只跑安全档：去掉 18 条侵入用例与 30 条 regress，
+共 105 条（本地隔离模式下其中 4 条旅程 skip）。
 `--regress` 再跑 `regress` 标记的用例（API 工具旅程、右栏面板第二次点击、输入栏停止、
-两条全屏、窗口快捷键、拖拽、面板状态矩阵等），共 135 条，约 10–15 分钟；同时启动故障代理。
+两条全屏、窗口快捷键、拖拽、面板状态矩阵等），共 146 条，约 10–15 分钟；同时启动故障代理。
 
 ### 用户在用电脑时：安全档 / 侵入档
 

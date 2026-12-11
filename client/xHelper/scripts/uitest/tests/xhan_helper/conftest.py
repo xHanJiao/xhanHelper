@@ -233,6 +233,32 @@ def open_panel(native, bridge):
     return _open
 
 
+@pytest.fixture
+def open_home(native, bridge):
+    """切到右栏首页并强制回源（首页有 60s 缓存）。"""
+    import time
+
+    def _open() -> None:
+        sidebar = bridge.state().get("sidebar") or {}
+        if not sidebar.get("open"):
+            bridge.set_sidebar_open(True)
+        # 1440 屏上普通中栏最小 822，右栏最多 ~557 → 卡宽只有 246（三行档，没有信息行）。
+        # PiP 会释放中栏并把右栏铺满可用宽，首页才会进信息档、渲染最近条目。
+        bridge.set_pip(True)
+        time.sleep(0.4)
+        native.click_button_retry("browser.home")
+        wait_for(
+            lambda: (bridge.state().get("sidebar") or {}).get("active_tab_id") == "home",
+            timeout=15,
+            message="右栏没有回到首页",
+        )
+        bridge.call("refresh_home")
+        native.wait_native("home.greeting", timeout=15)
+        time.sleep(0.4)
+
+    return _open
+
+
 @pytest.fixture(scope="session")
 def web(tmp_path_factory):
     root = tmp_path_factory.mktemp("uitest-web")

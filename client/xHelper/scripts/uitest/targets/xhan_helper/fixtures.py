@@ -290,6 +290,10 @@ def seed_books(slug: str, *, stamp: str | None = None) -> list[dict]:
     stamp = stamp or uuid.uuid4().hex[:8]
     root = books_dir(slug)
     root.mkdir(parents=True, exist_ok=True)
+    # 每次种书先清掉上一批同前缀书，避免上次中断留下的目录混进本次首页/书架。
+    for old in root.iterdir():
+        if old.is_dir() and old.name.startswith("uitest-book-"):
+            shutil.rmtree(old, ignore_errors=True)
     rows: list[dict] = []
     for i, with_progress in enumerate((False, True)):
         book_id = f"uitest-book-{stamp}-{i}"
@@ -313,18 +317,21 @@ def seed_books(slug: str, *, stamp: str | None = None) -> list[dict]:
                 "index": 0, "href": "chapter1.xhtml", "title": "第一章",
                 "charCount": len(body_marker),
             }],
-            "toc": [{"title": "第一章", "chapterIndex": 0, "depth": 0}],
+            "toc": [],
             "coverFile": None,
             "sourceBytes": len(chapter.encode()),
             "sourceSHA256": f"{stamp}{i}".ljust(64, "0")[:64],
             "importedAt": imported,
             "parserVersion": 5,
         }
+        percent = None
         if with_progress:
+            offset = max(1, len(body_marker) // 2)
+            percent = round(offset / max(1, len(body_marker)) * 100)
             meta["progress"] = {
                 "chapterIndex": 0,
                 "sectionIndex": 0,
-                "offset": max(1, len(body_marker) // 2),
+                "offset": offset,
                 "updatedAt": _swift_iso(),
             }
         (book_dir / "meta.json").write_text(
@@ -333,7 +340,7 @@ def seed_books(slug: str, *, stamp: str | None = None) -> list[dict]:
         )
         rows.append({
             "id": book_id, "title": meta["title"], "body_marker": body_marker,
-            "progress": meta.get("progress"),
+            "progress": meta.get("progress"), "percent": percent,
         })
     return rows
 

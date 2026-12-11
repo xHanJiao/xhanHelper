@@ -96,8 +96,13 @@ def clone_app(base_app: Path, slug: str, dest_dir: Path) -> Path:
     return dest
 
 
+def pkill_cmd(pattern: str) -> list[str]:
+    """pattern 可能以 `-` 开头（--test-instance …），必须用 `--` 标记选项结束。"""
+    return ["pkill", "-f", "--", pattern]
+
+
 def _best_effort_pkill(pattern: str) -> None:
-    result = subprocess.run(["pkill", "-f", pattern], capture_output=True, text=True)
+    result = subprocess.run(pkill_cmd(pattern), capture_output=True, text=True)
     # 1 = 没有匹配，属于正常；其它返回码才说明 pkill 本身出了问题。
     if result.returncode not in (0, 1):
         print(f"warning: pkill 清理失败（rc={result.returncode}）：{result.stderr.strip()}", file=sys.stderr)

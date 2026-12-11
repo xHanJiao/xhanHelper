@@ -1,6 +1,6 @@
 # 后台 UI 测试（P0a 探针 / P0a.5 多实例 / P0b bridge + CDP / P0c 原生 UI / P1 验收门 / P2 自起后端 / P2.2 基线回归 / 并行门）
 
-> **先看 [`CASES.md`](CASES.md)**：168 条用例的中文说明、标记和单跑命令。
+> **先看 [`CASES.md`](CASES.md)**：191 条用例的中文说明、标记和单跑命令。
 > 本 README 讲运行方式、安全边界和实现细节。
 
 ## 目录
@@ -95,6 +95,11 @@ python3 client/xHelper/scripts/uitest/drivers/user_idle.py --now   # 0=离场 / 
   - `journey_04`：同一轮先生成、再用 `image_gen.edit_image` 改刚生成的图 →
     两张卡与落库、`tool_calls_json` 带参考图 id、假方舟请求日志里第二次请求带 `image`。
     同样只在自起后端时跑。
+- **API 旅程默认假 LLM**：`--fake-llm`（需 `--own-server` 或 `--ship`）起本地脚本化 LLM，
+  注入 `XHAN_LLM_BASE_URL` / `XHAN_EMBEDDING_*`；`test_agent_journeys.py` 的 8 条按提示词
+  回放 `expose_tools → 目标工具 → 收尾`，全跑约 0.2 秒（真实模型约 14 分钟）。并行门只对
+  API worker 开启；UI 旅程（`test_journeys.py`）仍用真实模型守供应商契约。plan 模式的写
+  工具仍由服务端拦截，假 LLM 绕不过去。
 - 失败现场：pytest 钩子自动落 `artifacts/<用例>/`（窗口截图、AX 树、bridge 状态/日志、
   测试实例日志、后端日志、测试用户名）。报告 `report.html` 里有验收门表和失败现场。
 - `--keep -- -k journey_01` 可单跑一条并留着实例手工点；其他 pytest 参数同理放 `--` 后面。
@@ -175,18 +180,19 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 
 `tests/xhan_helper/test_native_ui.py` 共 11 条（其中 2 条全屏只在 `--regress`：页面 HTML5 与原生绿钮）；`tests/xhan_helper/test_deep_probe.py` 另加 5 条深度探针。
 `tests/xhan_helper/test_contracts.py` 22 条契约（鉴权/字段/AX）；`tests/xhan_helper/test_surfaces.py` 5 条面板薄片；
-`tests/xhan_helper/test_images.py` 2 条图片网格（布局 + 来源筛选）。
-`--ship` 一起跑（125 条安全档 + 13 条侵入，共 **138** 条），约 3–5 分钟（并行门约 2–4 分钟）。
-默认（无 flag）和 `--dev-server` 只跑安全档：去掉 20 条侵入用例与 30 条 regress，
-共 **125** 条（本地隔离模式下其中 4 条旅程 skip）。
+`tests/xhan_helper/test_images.py` 6 条图片网格（布局、来源筛选、灯箱、单删、多选批删、分页）；
+`tests/xhan_helper/test_documents.py` 5 条文档面板、`test_artifacts.py` 3 条灵阅面板（数据工厂直写测试 SQLite）。
+`--ship` 一起跑（139 条安全档 + 14 条侵入，共 **153** 条），约 3–5 分钟（并行门约 2–4 分钟）。
+默认（无 flag）和 `--dev-server` 只跑安全档：去掉 25 条侵入用例与 38 条 regress，
+共 **139** 条（本地隔离模式下其中 4 条旅程 skip）。
 `--regress` 再跑 `regress` 标记的用例（API 工具旅程、右栏面板第二次点击、输入栏停止、
-两条全屏、窗口快捷键、拖拽、面板状态矩阵等），共 **168** 条（132 个测试函数），约 10–15 分钟；
+两条全屏、窗口快捷键、拖拽、面板状态矩阵、文档/灵阅/图片搜索与分页等），共 **191** 条（155 个测试函数），约 10–15 分钟；
 同时启动故障代理。
 
 ### 用户在用电脑时：安全档 / 侵入档
 
 大部分用例走桥状态注入 + AX 语义点击，不移动光标、不抢前台（安全档），可以边用电脑边跑。
-标了 `@pytest.mark.intrusive` 的有 20 条：
+标了 `@pytest.mark.intrusive` 的有 25 条：
 
 - `native_02` / `native_03`：断言后台操作后前台与鼠标坐标不变
 - `native_04` / `native_05`：菜单、确认框、文件面板
@@ -200,6 +206,8 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 - `deep_05`：⇧⌘/ 打开帮助、7 步轮播（圆形箭头/左右方向键/跳步）、更多页 7 项、小贴士分区（开关 + 三组文案、删掉的说明行不再出现）、Esc 关帮助；测试桥唤起小贴士卡（单条静态、整窗居中、Esc/点卡片外/✕ 直接关闭）；模拟启动断自动弹出（引导优先互斥、逐条不重复出满即止）；重看引导浮层（自动前进/点卡片外退出/Esc 退出/退出提示）；真实键盘 + 布局几何断言
 - `test_bug_resize_seam_drag`：物理拖拽
 - `test_bills_search_filters_and_clears`：真实键盘输入账单搜索词
+- `test_document_search_filters_and_clears` / `test_artifact_search_filters_and_clears`：真实键盘输入文档/灵阅搜索词
+- `test_document_pagination_loads_more` / `test_artifact_pagination_loads_more` / `test_image_pagination_loads_more`：物理滚轮触发加载更多
 - `test_chrome_sidebar_shortcut`：真实 ⌘⇧B 开合右栏
 - `test_chrome_close_tab_shortcut`：真实 ⌘W 关右栏当前 tab
 

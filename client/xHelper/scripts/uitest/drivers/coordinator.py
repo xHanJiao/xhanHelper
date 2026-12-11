@@ -197,7 +197,8 @@ def job_command(job: Job, app: Path | None) -> list[str]:
             raise ValueError(f"UI 作业缺 app：{job.id}")
         cmd += ["--app", str(app)]
     else:
-        cmd.append("--no-app")
+        # API worker 只验工具接线/落库，不走真实模型；真实供应商契约由 --real-llm smoke 守。
+        cmd += ["--no-app", "--fake-llm"]
     cmd += ["--", *job.nodeids]
     return cmd
 
@@ -205,8 +206,9 @@ def job_command(job: Job, app: Path | None) -> list[str]:
 # ---------- 运行 ----------
 
 
-def _env(job: Job) -> dict:
-    env = dict(os.environ)
+def _env(job: Job, base: dict | None = None) -> dict:
+    """作业环境：在协调器已有环境上补分片标记（不能整个替换，会丢 gate 锁/PYTHONPATH）。"""
+    env = dict(os.environ if base is None else base)
     env["XHAN_UITEST_GATE_LOCKED"] = "1"
     env["PYTHONPATH"] = str(UITEST_DIR.parent) + (
         ":" + env["PYTHONPATH"] if env.get("PYTHONPATH") else ""
@@ -266,6 +268,14 @@ def run_with_retry(job: Job, app: Path | None, retry_failed: int, env: dict) -> 
     if retry_failed < 1 or result.rc == 0 or not failed:
         return result
     print(f"==> [{job.id}] {len(failed)} 条失败，重跑一次")
+    # 旧实例可能还在退出（同 bundle id / 数据根 / 端口），重跑会连不上桥直接 setup 失败。
+    # 先按 slug 收掉残留 App/CEF 和数据根，再给 OS 一点时间释放端口。
+    target = importlib.import_module("uitest.targets.xhan_helper.adapter")
+    try:
+        target.cleanup_slug(job.slug)
+    except (OSError, ValueError) as exc:
+        print(f"warning: 重跑前清理 {job.slug} 失败：{exc}", file=sys.stderr)
+    time.sleep(1.0)
     retry_job = replace(job, id=f"{job.id}-retry", nodeids=tuple(failed), out=job.out / "retry")
     retry = run_job(retry_job, app, env)
     result.cases = merge_retry(result.cases, retry.cases)
@@ -291,7 +301,7 @@ def _spawn(job: Job, app: Path | None, env: dict) -> tuple:
     job.out.mkdir(parents=True, exist_ok=True)
     log = job.out / "pytest.log"
     fh = log.open("w", encoding="utf-8")
-    proc = subprocess.Popen(job_command(job, app), cwd=UITEST_DIR, env=env,
+    proc = subprocess.Popen(job_command(job, app), cwd=UITEST_DIR, env=_env(job, env),
                             stdout=fh, stderr=subprocess.STDOUT,
                             start_new_session=True)
     return job, proc, time.time(), log, fh

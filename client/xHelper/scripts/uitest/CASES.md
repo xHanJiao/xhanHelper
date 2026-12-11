@@ -26,6 +26,14 @@
 | `test_journey_subagent` | 子任务：task.run(user_context) → 工具结果裹上 <task_result>。 | `regress` |
 | `test_journey_plan_readonly` | plan 安全：plan 模式下让模型删账单 → 账单数量不变。 | `regress` |
 
+## test_artifacts（`test_artifacts.py`）
+
+| 用例 | 验证什么 | 标记 |
+|---|---|---|
+| `test_artifact_modes_switch` | 列表 → 词云 → 列表：标题与内容都切换。 | `regress` |
+| `test_artifact_search_filters_and_clears` | 按标题搜索只剩命中那页；清空后同批另一页回来。 | `regress`、`intrusive` |
+| `test_artifact_pagination_loads_more` | 检索 32 页后滚到底：第二页出现，第一页末尾仍在。 | `regress`、`intrusive` |
+
 ## test_bills（`test_bills.py`）
 
 | 用例 | 验证什么 | 标记 |
@@ -87,11 +95,14 @@
 | `test_make_plan_rejects_regress_collection_mismatch` | regress 的作业包必须等于 pytest 全量收集；不一致直接拒绝开跑。 | — |
 | `test_case_nodeid_roundtrip_shape` | JUnit 的 classname + name 能还原成 pytest nodeid（重跑只喂失败项）。 | — |
 | `test_merge_retry_replaces_only_failed` | 重跑结果只替换第一次失败的用例；已通过的用例不被二次结果覆盖。 | — |
+| `test_retry_cleans_slug_before_rerun` | 重跑前先收掉同 slug 的旧实例，避免同 bundle id / 数据根 / 端口把第二次 setup 打红。 | — |
 | `test_junit_roundtrip_keeps_status_and_detail` | 合并后的 JUnit 必须能被 report.parse_junit 原样读回（状态 / 详情 / 跳过原因）。 | — |
 | `test_map_gate_rewrites_logs_relative_to_run_dir` | job 自己的 gate 日志改写成 run 级相对路径，且不修改原 dict。 | — |
+| `test_pkill_cmd_marks_end_of_options` | slug 清理的 pattern 以 -- 开头，必须带 `--`，否则 pkill 当选项报错。 | — |
 | `test_overall_rc_counts_rc1_without_failed_cases` | CEF/报告失败只有 rc=1、没有失败用例，门也必须红；环境失败归 3。 | — |
 | `test_stop_terminates_process_group` | 异常兜底会终止整个 worker 进程组（连 pytest 子进程），不是只杀外壳。 | — |
 | `test_cef_ok_uses_worker_failure_format` | worker 失败写的是 `FAIL: ...`（不含 cef_check）；最后一行不是 PASS 就必须红。 | — |
+| `test_env_marks_sharded_only_for_regress_jobs` | 分片标记只给 regress 作业，且不能丢掉协调器 base env（gate 锁 / PYTHONPATH）。 | — |
 | `test_settings_precedence_and_retry_zero` | 配置覆盖顺序 CLI > 环境变量 > local > base；retry=0 合法（关闭重跑）。 | — |
 | `test_inventory_diff_report_is_bounded` | 清单 diff 最多列 40 条，余下只报总数（失败信息不刷屏）。 | — |
 | `test_inventory_reads_collected_nodeids` | collect-only 输出只取 nodeid 行，忽略统计尾行与空行。 | — |
@@ -120,6 +131,28 @@
 | `test_review_flags_override_residue_only_without_live_slug` | override 残留只在没有同 slug 实例时报警。 | — |
 | `test_review_ignores_historical_instances_but_flags_wrong_owner` | 历史实例清单换 pid 不算问题，清单与 pid 身份不符才是。 | — |
 
+## test_documents（`test_documents.py`）
+
+| 用例 | 验证什么 | 标记 |
+|---|---|---|
+| `test_document_modes_switch` | 列表 → 词云 → 回收站 → 列表：每档标题与内容都切换。 | `regress` |
+| `test_document_audience_filter` | 成品 → 底稿 → 全部 → 成品：行集合随读者层级变化。 | `regress` |
+| `test_document_search_filters_and_clears` | 按标题搜索只剩命中那篇；清空后同批其它文档回来。 | `regress`、`intrusive` |
+| `test_document_trash_restore` | 回收站点「恢复」：回收站行消失，回列表后同一篇重新出现。 | `regress` |
+| `test_document_pagination_loads_more` | 检索 30 篇后滚到底：第二页文档出现，第一页末尾仍在（追加不是替换）。 | `regress`、`intrusive` |
+
+## test_fake_llm（`test_fake_llm.py`）
+
+| 用例 | 验证什么 | 标记 |
+|---|---|---|
+| `test_intent_of_covers_api_journeys` | 8 条 API 旅程的提示词都能识别到对应意图。 | — |
+| `test_stage_of_advances_expose_then_tool_then_text` | 0=expose；1=实际工具；2=收尾。 | — |
+| `test_bill_script_exposes_then_creates_with_marker` | 记账脚本：先 expose bookkeeping/create_bill，再按 marker 造参数。 | — |
+| `test_document_script_reads_title_and_body` | 文档脚本：标题/正文从提示词「」里取，audience 固定 finished。 | — |
+| `test_plan_script_uses_write_tool_so_gate_must_block_it` | plan 用例必须真的尝试写，才能证明服务端闸门拦住了。 | — |
+| `test_final_stage_is_text_even_with_intent` | 第三阶段只回收尾文本，不再发工具调用。 | — |
+| `test_unknown_marker_raises_instead_of_faking_success` | 缺 marker 直接报错，不能静默造一条假数据把旅程洗绿。 | — |
+
 ## test_fault_proxy（`test_fault_proxy.py`）
 
 | 用例 | 验证什么 | 标记 |
@@ -147,6 +180,10 @@
 | 用例 | 验证什么 | 标记 |
 |---|---|---|
 | `test_images_row_top_aligned` | 图片网格同行卡片顶边对齐：有描述/无描述混排仍齐（090 回归）。 | — |
+| `test_image_lightbox_opens_and_closes` | 点图 → 大图浮层 → 关闭按钮 → 回网格。 | — |
+| `test_image_delete_unreferenced` | 聊天来源、未被引用的图：点删除直接消失，接口也不再返回。 | — |
+| `test_image_multi_select_delete` | 多选两张 → 批量删除 → 确认框 → 两张都消失。 | — |
+| `test_image_pagination_loads_more` | 超过 50 张后滚到底：第一页之外的旧图出现（每页 50）。 | `intrusive` |
 | `test_images_source_filter` | 来源筛选：上传桶 / AI 生成桶互斥，切换后只显示对应来源（服务端过滤）。 | — |
 
 ## 输入栏（`test_input_bar.py`）
@@ -228,6 +265,7 @@
 
 | 用例 | 验证什么 | 标记 |
 |---|---|---|
+| `test_pick_windows_keeps_only_instance_pid` | 同名 App 的窗口按 pid 过滤，不混入用户 dev 实例。 | — |
 | `test_matching_identity_has_no_errors` | pid / bundle / slug 全一致时不报错。 | — |
 | `test_pid_mismatch_is_reported` | 桥的 pid 与实例清单不一致要报错。 | — |
 | `test_bundle_and_slug_mismatch_are_reported` | bundle id / slug 与实例清单不一致要报错。 | — |

@@ -31,7 +31,7 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-用法：scripts/uitest/run_uitest.sh [--ship] [--regress] [--safe] [--dev-server] [--own-server] [--allow-foreign-server] [--keep] [--out DIR] [--build-only] [--app PATH] [--no-app] [--skip-gate] [slug] [-- pytest 参数]
+用法：scripts/uitest/run_uitest.sh [--ship] [--regress] [--safe] [--dev-server] [--own-server] [--allow-foreign-server] [--keep] [--out DIR] [--build-only] [--app PATH] [--no-app] [--fake-llm] [--skip-gate] [slug] [-- pytest 参数]
   --ship        验收门：先跑 server ci / ci-frontend / swift test，再从当前 worktree 自起独立后端（SQLite）+ 真实旅程
   --regress     完整回归：--ship + 8 条 API 工具旅程 + 用例清单完整性
   --safe        强制安全档（带 -k 也排除 regress / intrusive）
@@ -43,6 +43,7 @@ usage() {
   --app PATH    复用已构建/已克隆的 app（跳过 xcodebuild）
   --port-start N  后端端口从 N 起找 10 个空位（协调器给每个 job 分不重叠的段）
   --no-app      不启动 App（只跑不依赖原生 UI 的用例）
+  --fake-llm    自起后端接本地脚本化 LLM（API worker 用；必须 --own-server/--ship）
   --skip-gate   跳过代码门
   --keep        保留实例与自起后端（等价 XHAN_KEEP_INSTANCE=1）
   --doctor      只读列出本机 xhanHelper 进程的归属（prod / dev / uitest:<slug>）并退出
@@ -61,6 +62,7 @@ SAFE=0
 BUILD_ONLY=0
 NO_APP=0
 OWN_SERVER=0
+FAKE_LLM=0
 SKIP_GATE=0
 APP_REUSE=""
 OUT_OVERRIDE=""
@@ -81,6 +83,7 @@ while [ $# -gt 0 ]; do
     --app) APP_REUSE="${2:?--app 需要路径}"; shift 2 ;;
     --port-start) PORT_START="${2:?--port-start 需要端口号}"; shift 2 ;;
     --no-app) NO_APP=1; shift ;;
+    --fake-llm) FAKE_LLM=1; shift ;;
     --skip-gate) SKIP_GATE=1; shift ;;
     --keep) KEEP=1; shift ;;
     --doctor) DOCTOR=1; shift ;;
@@ -97,6 +100,10 @@ if [ "$KEEP" = "1" ]; then export XHAN_KEEP_INSTANCE=1; fi
 if [ "$OWN_SERVER" = "1" ]; then DEV_SERVER=1; fi
 if [ "$NO_APP" = "1" ] && [ "$SHIP" != "1" ] && [ "$DEV_SERVER" != "1" ]; then
   echo "error: --no-app 需要 --dev-server 或 --ship（API 用例要有测试后端，否则会静默 skip）" >&2
+  exit 2
+fi
+if [ "$FAKE_LLM" = "1" ] && [ "$SHIP" != "1" ] && [ "$OWN_SERVER" != "1" ]; then
+  echo "error: --fake-llm 需要 --own-server 或 --ship（复用外部后端时改不了它的 LLM 地址）" >&2
   exit 2
 fi
 
@@ -281,6 +288,9 @@ cleanup() {
     if [ "${FAKE_ARK_OWNED:-0}" = "1" ] && [ -n "${FAKE_ARK_PID:-}" ]; then
       echo "==> 保留假方舟：pid=${FAKE_ARK_PID}（停止：kill ${FAKE_ARK_PID}）" >&2
     fi
+    if [ "${FAKE_LLM_OWNED:-0}" = "1" ] && [ -n "${FAKE_LLM_PID:-}" ]; then
+      echo "==> 保留假 LLM：pid=${FAKE_LLM_PID}（停止：kill ${FAKE_LLM_PID}）" >&2
+    fi
     if [ "${FAULT_PROXY_OWNED:-0}" = "1" ] && [ -n "${FAULT_PROXY_PID:-}" ]; then
       echo "==> 保留故障代理：${FAULT_PROXY_URL}（停止：kill ${FAULT_PROXY_PID}）" >&2
     fi
@@ -302,6 +312,14 @@ cleanup() {
       kill -9 "$FAKE_ARK_PID" 2>/dev/null || true
     fi
     echo "==> 已停止假方舟（pid=${FAKE_ARK_PID}）"
+  fi
+  if [ "${FAKE_LLM_OWNED:-0}" = "1" ] && [ -n "${FAKE_LLM_PID:-}" ]; then
+    if kill -0 "$FAKE_LLM_PID" 2>/dev/null; then
+      kill "$FAKE_LLM_PID" 2>/dev/null || true
+      for _ in $(seq 1 10); do kill -0 "$FAKE_LLM_PID" 2>/dev/null || break; sleep 0.1; done
+      kill -9 "$FAKE_LLM_PID" 2>/dev/null || true
+    fi
+    echo "==> 已停止假 LLM（pid=${FAKE_LLM_PID}）"
   fi
   if [ "${FAULT_PROXY_OWNED:-0}" = "1" ] && [ -n "${FAULT_PROXY_PID:-}" ]; then
     kill "$FAULT_PROXY_PID" 2>/dev/null || true
@@ -398,6 +416,9 @@ SERVER_LOG=""
 SERVER_OWNED=0
 FAKE_ARK_PID=""
 FAKE_ARK_OWNED=0
+FAKE_LLM_PID=""
+FAKE_LLM_OWNED=0
+FAKE_LLM_BASE_URL=""
 FAULT_PROXY_PID=""
 FAULT_PROXY_OWNED=0
 FAULT_PROXY_URL=""
@@ -463,6 +484,13 @@ start_own_server() {
     export XHAN_IMAGE_GEN_ENABLED=1
     export XHAN_IMAGE_GEN_BASE_URL="http://127.0.0.1:$fake_port"
     export XHAN_IMAGE_GEN_API_KEY="uitest-fake-key"
+    if [ -n "${FAKE_LLM_BASE_URL:-}" ]; then
+      export XHAN_LLM_BASE_URL="$FAKE_LLM_BASE_URL"
+      export XHAN_LLM_MODEL="uitest-fake-llm"
+      export XHAN_EMBEDDING_BASE_URL="$FAKE_LLM_BASE_URL"
+      export XHAN_EMBEDDING_MODEL="uitest-fake-embedding"
+      export XHAN_EMBEDDING_API_KEY="uitest-fake-key"
+    fi
     export APP_ENV=test XHAN_SERVER_PORT="$port" XHAN_LOCAL_DATA_ROOT="$data_root" XHAN_DISABLE_BACKGROUND_TASKS=1
     exec "$BIN" >> "$SERVER_LOG" 2>&1
   ) &
@@ -512,6 +540,31 @@ check_server_owner() {
   fi
 }
 
+start_fake_llm() {
+  local port_file="$OUT/fake-llm.port" log_file="$OUT/fake-llm.requests.jsonl"
+  rm -f "$port_file" "$log_file"
+  python3 "$TARGET_DIR/fake_llm.py" --port-file "$port_file" --log-file "$log_file" \
+    >> "$OUT/fake-llm.log" 2>&1 &
+  FAKE_LLM_PID=$!
+  FAKE_LLM_OWNED=1
+  for _ in $(seq 1 50); do
+    [ -s "$port_file" ] && break
+    if ! kill -0 "$FAKE_LLM_PID" 2>/dev/null; then
+      echo "error: 假 LLM 启动失败（看 $OUT/fake-llm.log）" >&2
+      return 1
+    fi
+    sleep 0.1
+  done
+  local port
+  port=$(cat "$port_file" 2>/dev/null || true)
+  if [ -z "$port" ]; then
+    echo "error: 假 LLM 5s 内没有写出端口（看 $OUT/fake-llm.log）" >&2
+    return 1
+  fi
+  FAKE_LLM_BASE_URL="http://127.0.0.1:$port"
+  echo "==> [fake-llm] 脚本化 LLM：$FAKE_LLM_BASE_URL"
+}
+
 start_fault_proxy() {
   local port_file="$OUT/fault-proxy.port"
   rm -f "$port_file"
@@ -542,6 +595,9 @@ start_fault_proxy() {
 if [ "$REMOTE" = "1" ]; then
   DEV_START=$(date +%s)
   DEV_RC=0
+  if [ "$FAKE_LLM" = "1" ]; then
+    start_fake_llm || DEV_RC=1
+  fi
   if [ "$SHIP" = "1" ]; then
     # 门只认当前 worktree 的代码：环境里残留的显式服务器可能指向旧进程，忽略。
     if [ -n "$EXPLICIT_SERVER" ]; then

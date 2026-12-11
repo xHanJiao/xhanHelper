@@ -304,6 +304,30 @@ App 只需要遵守很小的 adapter 契约，不需要实现点击/截图/AX �
 
 ## 7. 后续变更
 
+- 2026-12-11（B4.5 脚本化 LLM / API 旅程）：`fake_llm.py` 本地假 LLM（OpenAI 兼容流式
+  与非流式 + Ark embedding + `record_memory` 三阶段决策 + topic namer），`run_uitest.sh
+  --fake-llm` 注入 `XHAN_LLM_BASE_URL` / `XHAN_EMBEDDING_*`；协调器只给 API worker 传
+  `--fake-llm`。8 条真实 LLM API 旅程 **855s → 0.2s**，plan 模式写工具仍被服务端拦住
+  （`UITEST_PLAN_BLOCKED` 未落库）。顺带修脚手架：协调器 `_env` 丢失 base env（API worker
+  预检误报）、重跑前清同 slug 旧实例、`pkill -f --`、同名 dev/prod 同时运行时窗口清单按
+  pid 回退。套件 191 / 安全档 139 / `--ship` 153 / `--regress` 191，侵入 25。影响文件：
+  `targets/xhan_helper/fake_llm.py`、`drivers/{coordinator,native}.py`、`run_uitest.sh`、
+  `server/internal/config/{config.go,load_test.go}`、
+  `tests/xhan_helper/{test_fake_llm,test_coordinator,test_ownership}.py`、`suite.json`、
+  `CASES.md`、`README.md`、`uitest-explained.md`、本文件。
+
+- 2026-12-11（覆盖路线图 B4）：文档 / 灵阅 / 图片 12 条（`test_documents.py` 5、
+  `test_artifacts.py` 3、`test_images.py` +4），数据仍由数据工厂直写测试 SQLite。
+  Picker 的 `.accessibilityIdentifier` 不落到 AX 的 radiogroup 上，模式切换改为按
+  `radiobutton` 可见名（列表/词云/回收站）点击；容器上的 identifier 会把子元素
+  （图片删除按钮、回收站恢复按钮）的 identifier 覆盖成同一个，因此图片改成独立的
+  `image.open.<id>` 透明按钮，恢复按钮用 `CardAction.identifier`（`document.restore.<id>`）。
+  套件 184 / 安全档 132 / `--ship` 146 / `--regress` 184，侵入 25；完整回归 182 passed
+  后只新增窗口归属 / 重跑清理两条单测，已由安全档覆盖。影响文件：
+  `Shared/Views/{ImageListView,DocumentListView,CardView,CardStyle}.swift`、
+  `drivers/native.py`、`tests/xhan_helper/{test_documents,test_artifacts,test_images}.py`、
+  `suite.json`、`CASES.md`、`coverage.md`、`README.md`、`uitest-explained.md`、本文件。
+
 - 2026-12-11（并行门）：资源类协调器（safe 并行 / exclusive drain / api 不占 App slot）、
   配置化 App slot、构建一次 + `cp -Rc` 克隆 + 改 bundle id + 重签、失败重跑、JUnit/gate/CEF
   汇总；开跑前预检 CASES.md 与 suite.json。套件 168 / 安全档 125 / `--ship` 138 /
@@ -694,11 +718,13 @@ client/xHelper/scripts/uitest/run_parallel.sh --plan-only    # 只打印作业�
 
 ### 13.4 实测（本机 8GB M1，2026-12-11）
 
-- `--safe` 125 条：构建 19s，两 slot **117s / 128s**，全绿 125 passed；报告
-  `.opencode/html/uitest-p0b/20261211-183645-parallel/report.html`。单实例门基线约 7m12s。
-- `--ship`：safe 两 slot 117s / 144s，exclusive 13 条 **309s**（`test_deep_05` 占大头），
-  exclusive 全绿。报告 `20261211-175659-parallel/report.html`。
-- API worker：`--no-app` 单条真实旅程 5s 通过（不启动 App，不起 CEF）。
+- `--safe` 139 条（B4.5 后）：构建 20s，两 slot **175s / 157s**，全绿 139 passed；报告
+  `.opencode/html/uitest-p0b/20261211-204151-parallel/report.html`。
+- `--regress` 182 条（B4 收口）：**182 passed / 2 skipped / 14m42s**；报告
+  `.opencode/html/uitest-p0b/20261211-193620-parallel/report.html`。当前 191 条的完整回归
+  按节奏放到 B7、B10。
+- API worker：8 条工具旅程接 `--fake-llm` 后 **0.2s 全过**（原真实 LLM 约 855s）；
+  plan 写工具仍被服务端拦截。UI 旅程暂用真实 LLM。
 - 已知：`--ship` 的 `make ci` 遇到过一次既有 Go flake（`TestSummaryWorker_ProcessSupersedesPrevious`
   TempDir cleanup），重跑即绿，与本改动无关。
 
@@ -714,4 +740,4 @@ P0/P1/P2 的缺口、批次、预算与验收标准见
 - 文档地图 / 测试约定：UI 用例人话目录在 `client/xHelper/scripts/uitest/CASES.md`，新增/改名用例需同步生成。
 - 多实例排查入口：`run_uitest.sh --doctor`（只读列出 prod/dev/uitest 归属、桥端口、双开/残留）。
 - 并行门入口：`run_parallel.sh`（`drivers/coordinator.py` + `uitest.json` 的 `app_slots`；按机器用 `--slots` / `XHAN_UITEST_APP_SLOTS` 调）。
-- release 收口时更新 `AGENTS.md` 里的 UI 套件条数（当前 `--ship` 138 / `--regress` 168；安全档 125）。
+- release 收口时更新 `AGENTS.md` 里的 UI 套件条数（当前 `--ship` 153 / `--regress` 191；安全档 139）。

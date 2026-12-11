@@ -11,6 +11,7 @@ import pytest
 
 from uitest.drivers import coordinator, inventory, settings
 from uitest.drivers.report import parse_junit
+from uitest.targets.xhan_helper import adapter
 
 
 def test_split_by_file_keeps_files_whole_and_balances():
@@ -100,6 +101,32 @@ def test_merge_retry_replaces_only_failed():
     assert by_name["stays"]["status"] == "failed"
 
 
+def test_retry_cleans_slug_before_rerun(tmp_path, monkeypatch):
+    """重跑前先收掉同 slug 的旧实例，避免同 bundle id / 数据根 / 端口把第二次 setup 打红。"""
+    calls = []
+    job = coordinator.Job(
+        id="exclusive", kind="ui", slug="uitest-x", nodeids=("t",), out=tmp_path,
+    )
+    failed = {"classname": "tests.x", "name": "bad", "status": "failed", "time": 1, "detail": "boom"}
+    passed = {"classname": "tests.x", "name": "bad", "status": "passed", "time": 1, "detail": ""}
+
+    def fake_run(current, app, env):
+        calls.append(("run", current.id))
+        return coordinator.JobResult(
+            job=current, rc=1 if current.id == "exclusive" else 0, seconds=0,
+            cases=[failed if current.id == "exclusive" else passed],
+        )
+
+    monkeypatch.setattr(coordinator, "run_job", fake_run)
+    monkeypatch.setattr(coordinator.time, "sleep", lambda _: None)
+    monkeypatch.setattr(adapter, "cleanup_slug", lambda slug: calls.append(("cleanup", slug)))
+    (tmp_path / "cef.log").write_text("PASS cef_check\n", encoding="utf-8")
+
+    result = coordinator.run_with_retry(job, tmp_path / "app", 1, {})
+    assert calls == [("run", "exclusive"), ("cleanup", "uitest-x"), ("run", "exclusive-retry")]
+    assert result.rc == 0
+
+
 def test_junit_roundtrip_keeps_status_and_detail(tmp_path):
     """合并后的 JUnit 必须能被 report.parse_junit 原样读回（状态 / 详情 / 跳过原因）。"""
     cases = [
@@ -125,6 +152,13 @@ def test_map_gate_rewrites_logs_relative_to_run_dir(tmp_path):
     assert item["label"] == "[safe-0] 后端"
     assert item["key"] == "safe-0:dev"
     assert gate["log"] == "gate-dev.log"
+
+
+def test_pkill_cmd_marks_end_of_options():
+    """slug 清理的 pattern 以 -- 开头，必须带 `--`，否则 pkill 当选项报错。"""
+    assert adapter.pkill_cmd("--test-instance uitest-1") == [
+        "pkill", "-f", "--", "--test-instance uitest-1",
+    ]
 
 
 def test_overall_rc_counts_rc1_without_failed_cases():
@@ -163,6 +197,22 @@ def test_cef_ok_uses_worker_failure_format(tmp_path):
     (tmp_path / "cef.log").write_text("PASS cef_check (skipped: no app)\n", encoding="utf-8")
     assert coordinator.cef_ok(tmp_path)
     assert not coordinator.cef_ok(tmp_path / "missing")
+
+
+def test_env_marks_sharded_only_for_regress_jobs(tmp_path):
+    """分片标记只给 regress 作业，且不能丢掉协调器 base env（gate 锁 / PYTHONPATH）。"""
+    base = {"PATH": "/bin", "XHAN_UITEST_GATE_LOCKED": "1", "PYTHONPATH": "/ws"}
+    regress = coordinator.Job(
+        id="api", kind="api", slug="s", nodeids=(), out=tmp_path, regress=True,
+    )
+    plain = coordinator.Job(
+        id="safe-0", kind="ui", slug="s", nodeids=(), out=tmp_path,
+    )
+    env = coordinator._env(regress, base)
+    assert env["XHAN_UITEST_SHARDED"] == "1"
+    assert env["XHAN_UITEST_GATE_LOCKED"] == "1"
+    assert env["PATH"] == "/bin" and env["PYTHONPATH"].endswith(":/ws")
+    assert "XHAN_UITEST_SHARDED" not in coordinator._env(plain, base)
 
 
 def test_settings_precedence_and_retry_zero():

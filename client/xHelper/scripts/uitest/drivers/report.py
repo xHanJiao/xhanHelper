@@ -81,7 +81,8 @@ def main():
     if args.tests_dir:
         titles = {case.name: case.title for case in collect(Path(args.tests_dir))}
     cef_log = Path(args.cef_log).read_text() if Path(args.cef_log).is_file() else "(没有运行)"
-    cef_pass = "PASS cef_check" in cef_log
+    cef_lines = [line for line in cef_log.splitlines() if "cef_check" in line]
+    cef_pass = bool(cef_lines) and "PASS cef_check" in cef_lines[-1]
     instance = json.loads(Path(args.instance).read_text())
     gates = parse_gates(Path(args.gate_json)) if args.gate_json else []
     artifacts = parse_artifacts(Path(args.artifacts)) if args.artifacts else []

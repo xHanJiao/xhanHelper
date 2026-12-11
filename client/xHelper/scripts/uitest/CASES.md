@@ -77,6 +77,28 @@
 | `test_api_shape` | 列表接口的热点字段一个都不少（新增字段不拦）。 | — |
 | `test_ax_inventory` | 主窗稳定 identifier 一个都不能少；新增不拦（增量不该让基线红）。 | — |
 
+## 并行门自身（`test_coordinator.py`）
+
+| 用例 | 验证什么 | 标记 |
+|---|---|---|
+| `test_split_by_file_keeps_files_whole_and_balances` | 按文件整组切分片：不拆模块、顺序不变、两边条数接近。 | — |
+| `test_split_by_file_uses_history_weights` | 有历史耗时时按耗时配平：重的文件单独占一个 slot，不和轻文件挤在一起。 | — |
+| `test_make_plan_covers_ship_and_regress` | ship 只排 safe + intrusive；regress 把 API 和 meta 也排进去，且不重不漏。 | — |
+| `test_make_plan_rejects_regress_collection_mismatch` | regress 的作业包必须等于 pytest 全量收集；不一致直接拒绝开跑。 | — |
+| `test_case_nodeid_roundtrip_shape` | JUnit 的 classname + name 能还原成 pytest nodeid（重跑只喂失败项）。 | — |
+| `test_merge_retry_replaces_only_failed` | 重跑结果只替换第一次失败的用例；已通过的用例不被二次结果覆盖。 | — |
+| `test_junit_roundtrip_keeps_status_and_detail` | 合并后的 JUnit 必须能被 report.parse_junit 原样读回（状态 / 详情 / 跳过原因）。 | — |
+| `test_map_gate_rewrites_logs_relative_to_run_dir` | job 自己的 gate 日志改写成 run 级相对路径，且不修改原 dict。 | — |
+| `test_overall_rc_counts_rc1_without_failed_cases` | CEF/报告失败只有 rc=1、没有失败用例，门也必须红；环境失败归 3。 | — |
+| `test_stop_terminates_process_group` | 异常兜底会终止整个 worker 进程组（连 pytest 子进程），不是只杀外壳。 | — |
+| `test_cef_ok_uses_worker_failure_format` | worker 失败写的是 `FAIL: ...`（不含 cef_check）；最后一行不是 PASS 就必须红。 | — |
+| `test_settings_precedence_and_retry_zero` | 配置覆盖顺序 CLI > 环境变量 > local > base；retry=0 合法（关闭重跑）。 | — |
+| `test_inventory_diff_report_is_bounded` | 清单 diff 最多列 40 条，余下只报总数（失败信息不刷屏）。 | — |
+| `test_inventory_reads_collected_nodeids` | collect-only 输出只取 nodeid 行，忽略统计尾行与空行。 | — |
+| `test_suite_problems_uses_bounded_diff` | suite_problems 的失败信息沿用 ≤40 条 diff，不整表打印。 | — |
+| `test_adapter_rejects_bad_slug_before_touching_disk` | adapter 在碰磁盘前就拒绝非法 slug（防止写进奇怪的数据根）。 | — |
+| `test_config_files_load_local_override` | uitest.local.json 覆盖 uitest.json；环境变量未设置时不受宿主影响。 | — |
+
 ## 深度探针（`test_deep_probe.py`）
 
 | 用例 | 验证什么 | 标记 |
@@ -241,7 +263,7 @@
 | 用例 | 验证什么 | 标记 |
 |---|---|---|
 | `test_surface_bills` | 账单面板打开，种子账单那一行能渲染。 | — |
-| `test_surface_books` | 书架面板打开，空态文案正确。 | — |
+| `test_surface_books` | 书架面板打开：有书断卡片，无书断空态（不依赖用例执行顺序）。 | — |
 | `test_surface_artifacts` | 灵阅面板打开：有产物断标题，无产物断空态。 | — |
 | `test_surface_documents` | 文档面板打开：有文档断行，无文档断空态。 | — |
 | `test_surface_images` | 图片面板打开：有图断来源/描述，无图断空态。 | — |

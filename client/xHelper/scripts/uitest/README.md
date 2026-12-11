@@ -1,16 +1,19 @@
-# 后台 UI 测试（P0a 探针 / P0a.5 多实例 / P0b bridge + CDP / P0c 原生 UI / P1 验收门 / P2 自起后端 / P2.2 基线回归）
+# 后台 UI 测试（P0a 探针 / P0a.5 多实例 / P0b bridge + CDP / P0c 原生 UI / P1 验收门 / P2 自起后端 / P2.2 基线回归 / 并行门）
 
-> **先看 [`CASES.md`](CASES.md)**：151 条用例的中文说明、标记和单跑命令。
+> **先看 [`CASES.md`](CASES.md)**：168 条用例的中文说明、标记和单跑命令。
 > 本 README 讲运行方式、安全边界和实现细节。
 
 ## 目录
 
 ```
 uitest/
-├── run_uitest.sh            # 宿主仓库验收门（CI/构建/起后端），未来独立时留在这里
+├── run_uitest.sh            # 单实例验收门（CI/构建/起后端），未来独立时留在这里
+├── run_parallel.sh          # 并行门入口（协调器）：一次构建 + 2 个 App slot
+├── uitest.json              # 并行门默认配置（app_slots / retry_failed；可被 env / --slots 覆盖）
 ├── protocol/                # 桥协议版本与信封校验
 ├── drivers/                 # 通用驱动：native/bridge/api/locks/artifacts/report/catalog
-├── targets/xhan_helper/     # App 专有：常量、构建、测试用户、种子、假方舟、基线
+│                            #   + coordinator（调度）/ inventory（清单预检）/ settings（配置）
+├── targets/xhan_helper/     # App 专有：常量、构建、克隆、测试用户、种子、假方舟、基线
 ├── tests/xhan_helper/       # 用例
 ├── CASES.md                 # 用例目录（自动生成）
 └── README.md
@@ -29,6 +32,27 @@ client/xHelper/scripts/uitest/run_uitest.sh --regress     # 完整回归：--shi
 client/xHelper/scripts/uitest/run_uitest.sh --dev-server  # 只跑安全档 UI/旅程（调试用，可配 --keep）
 client/xHelper/scripts/uitest/run_uitest.sh --doctor      # 只读列出本机 xhanHelper 进程归属（prod/dev/uitest）
 ```
+
+### 并行门（资源类协调器）
+
+单实例门是基线；并行门把它拆成作业包，构建一次、2 个 App slot 同时跑，侵入用例等 slot
+全空后独占，API 旅程不占 App slot：
+
+```bash
+client/xHelper/scripts/uitest/run_parallel.sh            # 安全档（2 个 slot）
+client/xHelper/scripts/uitest/run_parallel.sh --ship     # 验收门：代码门 + safe 并行 + exclusive drain
+client/xHelper/scripts/uitest/run_parallel.sh --regress  # 完整回归：再加 8 条 API 旅程
+client/xHelper/scripts/uitest/run_parallel.sh --plan-only # 只打印作业包，不构建/不跑
+```
+
+- **slot 数按机器调**：`uitest.json` 的 `app_slots`（默认 2）→ `XHAN_UITEST_APP_SLOTS` →
+  `--slots N`，后者覆盖前者。8GB M1 实测 2 个；换 16GB+ 机器时不必改代码。
+- **构建一次**：基准 slug 构建 → `cp -Rc` 克隆到每个 slot → 改 `CFBundleIdentifier` →
+  重签 → `--test-instance <slot>` 启动；每个 slot 有独立数据根、后端、SQLite、端口段。
+- **失败重跑**：JUnit 里的失败 nodeid 只在一个 slot 里重跑一次（`retry_failed`，`--retry 0`
+  可关）；合并后的 JUnit / gate / CEF / artifacts 汇总成一份 `report.html`。
+- **并发守卫**：完整门持有全局 `gate` 锁；协调器运行期间手动 `--ship/--regress` 会直接拒绝。
+- **一次性**：协调器跑完就退出；跨进程只靠 `jobs/` 目录 + flock，不是 daemon。
 
 ### 什么时候跑全量
 
@@ -122,7 +146,7 @@ client/xHelper/scripts/uitest/run_uitest.sh uitest-probe
 ```
 
 它会构建/启动实例（带 `--test-bridge --test-cdp`）、跑 pytest、跑 Playwright CDP 自检，
-生成 `.opencode/html/uitest-p0b/<时间戳>/report.html`（离线、浅/深色、字号切换），
+生成 `.opencode/html/uitest-p0b/<时间戳>-<slug>/report.html`（离线、浅/深色、字号切换），
 结束时停掉实例与后端。要留着手工点：`XHAN_KEEP_INSTANCE=1 run_uitest.sh ...`。
 
 分开跑（多 worktree 并行时自己套 `locks.py run instance:<slug> -- ...`）：
@@ -152,17 +176,17 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 `tests/xhan_helper/test_native_ui.py` 共 11 条（其中 2 条全屏只在 `--regress`：页面 HTML5 与原生绿钮）；`tests/xhan_helper/test_deep_probe.py` 另加 5 条深度探针。
 `tests/xhan_helper/test_contracts.py` 22 条契约（鉴权/字段/AX）；`tests/xhan_helper/test_surfaces.py` 5 条面板薄片；
 `tests/xhan_helper/test_images.py` 2 条图片网格（布局 + 来源筛选）。
-`--ship` 一起跑（12 浏览器 + 9 原生 + 5 深度 + 22 契约 + 5 面板 + 2 图片网格 + 2 输入栏 +
-18 布局 + 26 条纯逻辑/清单/数据工厂 + 首页/书架 11 + 账单 5 + 4 真实旅程 = 121 条），约 3–5 分钟。
-默认（无 flag）和 `--dev-server` 只跑安全档：去掉 19 条侵入用例与 30 条 regress，
-共 109 条（本地隔离模式下其中 4 条旅程 skip）。
+`--ship` 一起跑（125 条安全档 + 13 条侵入，共 **138** 条），约 3–5 分钟（并行门约 2–4 分钟）。
+默认（无 flag）和 `--dev-server` 只跑安全档：去掉 20 条侵入用例与 30 条 regress，
+共 **125** 条（本地隔离模式下其中 4 条旅程 skip）。
 `--regress` 再跑 `regress` 标记的用例（API 工具旅程、右栏面板第二次点击、输入栏停止、
-两条全屏、窗口快捷键、拖拽、面板状态矩阵等），共 151 条，约 10–15 分钟；同时启动故障代理。
+两条全屏、窗口快捷键、拖拽、面板状态矩阵等），共 **168** 条（132 个测试函数），约 10–15 分钟；
+同时启动故障代理。
 
 ### 用户在用电脑时：安全档 / 侵入档
 
 大部分用例走桥状态注入 + AX 语义点击，不移动光标、不抢前台（安全档），可以边用电脑边跑。
-标了 `@pytest.mark.intrusive` 的有 19 条：
+标了 `@pytest.mark.intrusive` 的有 20 条：
 
 - `native_02` / `native_03`：断言后台操作后前台与鼠标坐标不变
 - `native_04` / `native_05`：菜单、确认框、文件面板

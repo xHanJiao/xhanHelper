@@ -10,6 +10,7 @@ import pytest
 
 from uitest.drivers.bridge_client import wait_for
 from uitest.drivers.native import NativeDriver
+from uitest.targets.xhan_helper import fixtures
 from uitest.targets.xhan_helper.seed import BILL_ITEM
 
 
@@ -33,10 +34,15 @@ def test_surface_bills(native, bridge, api):
     native.wait_text(BILL_ITEM, timeout=15)
 
 
-def test_surface_books(native, bridge, api):
-    """书架面板打开，空态文案正确。"""
+def test_surface_books(native, bridge, api, slug):
+    """书架面板打开：有书断卡片，无书断空态（不依赖用例执行顺序）。"""
     _open_panel(native, bridge, "书架")
-    native.wait_text("还没有书", timeout=15)
+    bridge.call("refresh_active_panel")
+    books = fixtures.list_books(slug)
+    if books:
+        native.wait_native(f"book.row.{books[0]}", timeout=15)
+    else:
+        native.wait_text("还没有书", timeout=15)
 
 
 def test_surface_artifacts(native, bridge, api):

@@ -17,6 +17,7 @@ GROUP_TITLES = {
     "test_browser_bridge.py": "浏览器 / 测试桥",
     "test_catalog.py": "用例目录自身",
     "test_contracts.py": "契约基线",
+    "test_coordinator.py": "并行门自身",
     "test_deep_probe.py": "深度探针",
     "test_doctor.py": "实例诊断",
     "test_images.py": "图片库",
@@ -146,6 +147,23 @@ def render(cases: list[Case], title: str = "UI 用例目录") -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
+def problems(tests_dir: str | Path, out: str | Path) -> str | None:
+    """CASES.md 漂移或缺 docstring 说明：返回人能直接读的失败原因。"""
+    cases = collect(tests_dir)
+    missing = sorted(case.name for case in cases if not case.title)
+    if missing:
+        return f"这些用例缺 docstring 说明：{missing}"
+    expected = render(cases)
+    path = Path(out)
+    actual = path.read_text(encoding="utf-8") if path.is_file() else ""
+    if actual != expected:
+        return (
+            f"{path} 不是最新；在 client/xHelper/scripts 下运行：\n"
+            "  python3 -m uitest.drivers.catalog --write"
+        )
+    return None
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--tests", default=str(Path(__file__).resolve().parents[1] / "tests/xhan_helper"))
@@ -156,13 +174,13 @@ def main() -> int:
     args = parser.parse_args()
 
     text = render(collect(args.tests), args.title)
+    if args.check:
+        problem = problems(args.tests, args.out)
+        if problem:
+            print(f"error: {problem}", file=sys.stderr)
+            return 1
+        return 0
     if not args.write:
-        if args.check:
-            current = Path(args.out).read_text(encoding="utf-8") if Path(args.out).is_file() else ""
-            if current != text:
-                print(f"error: {args.out} 不是最新，运行：python3 -m uitest.drivers.catalog --write", file=sys.stderr)
-                return 1
-            return 0
         print(text, end="")
         return 0
     Path(args.out).write_text(text, encoding="utf-8")

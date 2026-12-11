@@ -1,7 +1,7 @@
 #!/bin/bash
-# 构建 / 启动一个测试实例（一个 worktree = 一个实例）。
+# 构建 / 启动一个测试实例（一个 slug = 一个实例）。
 #
-#   scripts/uitest/targets/xhan_helper/build_instance.sh <slug> [--launch] [--bridge] [--force-backend] [--remote-server]
+#   scripts/uitest/targets/xhan_helper/build_instance.sh <slug> [--launch] [--bridge] [--force-backend] [--remote-server] [--reuse APP]
 #
 # 做的事（见 docs/design/mac-apps/browser-uitest-harness/design.md 第 4 节）：
 #   1. 临时写 client/xHelper/Local.override.xcconfig（bundle id 后缀 .<slug>，gitignored），退出时还原
@@ -12,6 +12,7 @@
 #   6. --launch：后台启动（不抢前台），恢复原前台 App
 #
 #   --remote-server  启动时加 --test-remote-server：连外部 dev 服务器，不起内嵌后端。
+#   --reuse APP      复用已构建/已克隆的 app，跳过构建流程（协调器 slot 用）。
 set -euo pipefail
 
 SLUG=""
@@ -19,21 +20,28 @@ LAUNCH=0
 BRIDGE=0
 FORCE_BACKEND=0
 REMOTE=0
+REUSE=""
 for arg in "$@"; do
   case "$arg" in
     --launch) LAUNCH=1 ;;
     --bridge) BRIDGE=1 ;;
     --force-backend) FORCE_BACKEND=1 ;;
     --remote-server) REMOTE=1 ;;
+    --reuse) REUSE="__next__" ;;
     -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
     -*) echo "error: 未知参数 $arg" >&2; exit 2 ;;
     *)
-      [ -z "$SLUG" ] || { echo "error: 只能给一个 slug" >&2; exit 2; }
-      SLUG="$arg"
+      if [ "$REUSE" = "__next__" ]; then
+        REUSE="$arg"
+      else
+        [ -z "$SLUG" ] || { echo "error: 只能给一个 slug" >&2; exit 2; }
+        SLUG="$arg"
+      fi
       ;;
   esac
 done
-[ -n "$SLUG" ] || { echo "usage: $0 <slug> [--launch] [--bridge] [--force-backend] [--remote-server]" >&2; exit 2; }
+[ -n "$SLUG" ] || { echo "usage: $0 <slug> [--launch] [--bridge] [--force-backend] [--remote-server] [--reuse APP]" >&2; exit 2; }
+[ "$REUSE" != "__next__" ] || { echo "error: --reuse 需要 app 路径" >&2; exit 2; }
 [[ "$SLUG" =~ ^[a-z0-9][a-z0-9-]{0,19}$ ]] || {
   echo "error: slug 只允许小写字母/数字/连字符，最长 20：$SLUG" >&2
   exit 2
@@ -46,6 +54,11 @@ SPM="$CACHE/SourcePackages"
 LOCKS="$SCRIPT_DIR/../../drivers/locks.py"
 export XHAN_UITEST_LOCK_DIR="${XHAN_UITEST_LOCK_DIR:-$HOME/Library/Caches/xhanHelper-uitest/locks}"
 mkdir -p "$CACHE"
+
+# 协调器 slot：复用已构建/已克隆的 app，跳过整套构建链（不碰 override / DerivedData）。
+if [ -n "$REUSE" ]; then
+  APP="$REUSE"
+else
 
 # 全局构建锁（xcodebuild 串行；同一份 build database 不支持并发写）
 if [ "${XHAN_BUILD_LOCKED:-0}" != "1" ]; then
@@ -141,6 +154,19 @@ if [ "$STALE" = "1" ]; then
   codesign --force --sign "${IDENTITY:--}" "$APP"
   echo "==> 后端打包 + 重签：$(( $(date +%s) - START ))s"
 fi
+
+fi  # REUSE
+
+[ -d "$APP" ] || { echo "error: app 不存在：$APP" >&2; exit 4; }
+APP="$(cd "$APP" && pwd)"
+[ -x "$APP/Contents/MacOS/xhanHelper" ] || { echo "error: 找不到可执行文件：$APP" >&2; exit 4; }
+# 与 targets/xhan_helper/config.py 的 APP_NAME/BUNDLE_ID_PREFIX 保持一致（shell 侧无法 import）。
+EXPECTED_ID="xhanx.cn.xHelperMac.dev.$SLUG"
+GOT_ID=$(plutil -extract CFBundleIdentifier raw "$APP/Contents/Info.plist" 2>/dev/null || true)
+[ "$GOT_ID" = "$EXPECTED_ID" ] || {
+  echo "error: 产物 bundle id 是 ${GOT_ID}，期望 ${EXPECTED_ID}（克隆后没有改 bundle id？）" >&2
+  exit 6
+}
 
 # 5. 实例清单
 python3 - "$ROOT" "$SLUG" "$APP" "$CACHE" "$BRIDGE" "$REMOTE" <<'PY'

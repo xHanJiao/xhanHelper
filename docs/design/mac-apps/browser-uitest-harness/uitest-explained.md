@@ -15,20 +15,22 @@
 
 | 口径 | 数量 |
 |---|---:|
-| 收集用例（pytest nodeid） | **151** |
-| 测试函数 | 115 |
-| 安全档（默认 / `--dev-server`） | 109 |
-| 验收门 `--ship` | 121 |
-| 完整回归 `--regress` | 151 |
-| 侵入用例 | 19 |
+| 收集用例（pytest nodeid） | **168** |
+| 测试函数 | 132 |
+| 安全档（默认 / `--dev-server`） | 125 |
+| 验收门 `--ship` | 138 |
+| 完整回归 `--regress` | 168 |
+| 侵入用例 | 20 |
 
 - 参数化展开：`test_api_requires_auth` 10、`test_api_shape` 9、
   `test_bug_034_topbar_clears_card` 6、`test_layout_width_matrix` 5。
-- 侵入用例分布：`--ship` 比安全档多 12 条；`--regress` 另有 7 条（含面板搜索 2 条）。
-- 最近一次 `--ship`：2026-12-11 **121 passed / 0 failed / 0 skipped，约 7 分 12 秒**
-  （报告 `.opencode/html/uitest-p0b/20261211-150613/report.html`）。
+- 侵入用例分布：`--ship` 比安全档多 13 条；`--regress` 另有 7 条（含面板搜索 2 条）。
+- 最近一次并行 `--safe`：2026-12-11 **125 passed / 0 failed / 0 skipped**，两 slot
+  117s / 128s（含构建 19s，报告 `.opencode/html/uitest-p0b/20261211-183645-parallel/report.html`）。
+- 最近一次单实例 `--ship`：2026-12-11 **121 passed / 0 failed / 0 skipped，约 7 分 12 秒**
+  （报告 `.opencode/html/uitest-p0b/20261211-150613/report.html`，B3 收口时口径）。
 - 最近一次 `--regress`：2026-12-11 **135 passed / 0 failed / 0 skipped，约 8 分 37 秒**
-  （报告 `.opencode/html/uitest-p0b/20261211-113759/report.html`；B2/B3 新增 16 条后待下次 regress 刷新）。
+  （报告 `.opencode/html/uitest-p0b/20261211-113759/report.html`；B4 前待下次 regress 刷新）。
 
 ## 9 个巡逻区
 
@@ -40,7 +42,7 @@
 | 接口契约 | 22 | `test_contracts.py` |
 | 面板与图片 | 10 | `test_surfaces.py` 5、`test_images.py` 2、`test_panels.py` 3 |
 | 布局几何 | 19 | `test_layout.py` |
-| 用例护栏 | 28 | `test_manifest.py` 3、`test_protocol.py` 3、`test_catalog.py` 2、`test_layout_manifest.py` 1、`test_doctor.py` 6、`test_override_state.py` 5、`test_ownership.py` 4、`test_fault_proxy.py` 2、`test_fixtures.py` 2 |
+| 用例护栏 | 45 | `test_manifest.py` 3、`test_protocol.py` 3、`test_catalog.py` 2、`test_layout_manifest.py` 1、`test_doctor.py` 6、`test_override_state.py` 5、`test_ownership.py` 4、`test_fault_proxy.py` 2、`test_fixtures.py` 2、`test_coordinator.py` 17 |
 | 面板状态矩阵 | 8 | `test_panel_states.py`（500 / 延迟 / 搜索空结果，`--regress` + 故障代理） |
 | 首页与书架 | 11 | `test_home.py` 9、`test_books.py` 2（数据工厂夹具） |
 | 账单列表 | 5 | `test_bills.py`（搜索 / 分类·owner 筛选 / 统计 / 分页，1 条 intrusive） |
@@ -55,7 +57,8 @@
    一次性测试用户、基线账单、本地假方舟；端口优先 8080–8089。
 3. 构建测试实例：独立 DerivedData；bundle id / 数据根 / 日志 / 偏好域 / CDP 端口
    全部带 slug；开测试桥，连第 2 步后端。
-4. 跑用例：`--ship` 跑 101 条；侵入用例开跑前要求电脑空闲 ≥5 秒，有人操作就跳过。
+4. 跑用例：`--ship` 跑 138 条（安全档 125 + 侵入 13；并行门会把安全档分到 2 个 slot）；
+   侵入用例开跑前要求电脑空闲 ≥5 秒，有人操作就跳过。
 5. CDP 自检：Playwright 连 CEF 验标题、点击、导航、清 cookie，证明网页真能渲染。
 6. 出报告并拆沙盘：`report.html` + 失败现场；`--keep` 可留实例手工点。
 
@@ -91,17 +94,20 @@ client/xHelper/scripts/uitest/run_uitest.sh --doctor           # 只读诊断进
 client/xHelper/scripts/uitest/run_uitest.sh --dev-server -- -k <函数名>  # 单条
 ```
 
-报告在 `.opencode/html/uitest-p0b/<时间戳>/report.html`。
+报告在 `.opencode/html/uitest-p0b/<时间戳>-<slug>/report.html`。
 
 ## 文件地图
 
 ```
 client/xHelper/scripts/uitest/
-├── run_uitest.sh                 # 入口：门 / 起后端 / 构建 / pytest / 报告
+├── run_uitest.sh                 # 单实例入口：门 / 起后端 / 构建 / pytest / 报告
+├── run_parallel.sh               # 并行门：协调器（一次构建 + N 个 App slot）
+├── uitest.json                   # app_slots / retry_failed 默认配置
 ├── protocol/                     # 桥协议版本与信封校验
 ├── drivers/                      # native / bridge / api / locks / artifacts / report / catalog
-├── targets/xhan_helper/          # App 专有：常量、构建、测试用户、种子、假方舟、基线
-├── tests/xhan_helper/            # 123 条用例
+│                                 #   + coordinator（调度）/ inventory（清单预检）/ settings（配置）
+├── targets/xhan_helper/          # App 专有：常量、构建、克隆、测试用户、种子、假方舟、基线
+├── tests/xhan_helper/            # 168 条用例（132 个函数）
 ├── CASES.md                      # 用例目录（由源码生成，test_manifest 校验）
 └── README.md
 ```

@@ -76,6 +76,17 @@ def books_dir(slug: str) -> Path:
     return root / "Books"
 
 
+def list_books(slug: str) -> list[str]:
+    """当前测试实例书架上的书 id（只读；给「有书/空态」分支断言用）。"""
+    root = books_dir(slug)
+    if not root.is_dir():
+        return []
+    return sorted(
+        path.name for path in root.iterdir()
+        if path.is_dir() and path.name.startswith("uitest-book-")
+    )
+
+
 def _now_iso(delta: timedelta = timedelta()) -> str:
     # glebarez/sqlite 落库格式：YYYY-MM-DD HH:MM:SS.ffffff+08:00
     return (datetime.now().astimezone() + delta).isoformat(sep=" ", timespec="microseconds")

@@ -29,8 +29,7 @@ def bills_data(api, auth) -> list[dict]:
 
 def _assert_static_text(native: NativeDriver, native_id: str, expected: str) -> None:
     """identifier 存在 + 同文案的静态文本存在；Text 在 find 里没有 ref，不能走 get。"""
-    native.wait_native(native_id, timeout=20)
-    native.wait_text(expected, timeout=10)
+    native.wait_text_element(native_id, expected, timeout=20)
 
 
 def _all_bills(api) -> tuple[int, float]:
@@ -149,18 +148,6 @@ def test_bills_pagination_loads_more(native, bridge, api, open_panel, bills_data
     target = second_page[0]["id"]
     with native.focus():
         native.activate()
-        sidebar = (bridge.state().get("layout") or {}).get("right_sidebar") or {}
-        x = float(sidebar["x"]) + float(sidebar["width"]) / 2
-        y = float(sidebar["y"]) + float(sidebar["height"]) / 2
-        deadline = time.time() + 30
-        while time.time() < deadline:
-            try:
-                native.find_native(f"bill.row.{target}")
-                break
-            except NativeError:
-                native.mouse_wheel(x, y, dy=-10)
-                time.sleep(0.4)
-        else:
-            pytest.fail(f"滚动 30s 仍看不到第二页的行 {target}")
+        native.scroll_sidebar_until(f"bill.row.{target}", timeout=30)
 
     native.wait_native(f"bill.row.{first_page[-1]['id']}", timeout=5)

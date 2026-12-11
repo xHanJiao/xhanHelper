@@ -11,6 +11,7 @@ APP_NAME = "xhanHelper"
 BUNDLE_ID_PREFIX = "xhanx.cn.xHelperMac.dev"
 DEFAULT_SLUG = "uitest-probe"
 DEFAULT_SERVER = "http://localhost:8080"
+REPORT_TITLE = "xhanHelper UI 测试报告"
 LOCK_DIR = Path.home() / "Library/Caches/xhanHelper-uitest/locks"
 BRIDGE_INFO_FILE = "test-bridge.json"
 
@@ -21,6 +22,11 @@ CEF_FULLSCREEN_SCRIPT = TARGET_DIR / "cef_fullscreen.cjs"
 def data_root(slug: str) -> Path:
     """测试实例的数据根（Application Support）。"""
     return Path.home() / "Library/Application Support" / f"{APP_NAME}-dev-{slug}"
+
+
+def log_root(slug: str) -> Path:
+    """测试实例的后端日志根。"""
+    return Path.home() / "Library/Logs" / f"{APP_NAME}-dev-{slug}"
 
 
 def bridge_info_path(slug: str) -> Path:

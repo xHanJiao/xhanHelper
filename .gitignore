@@ -54,6 +54,7 @@ front-end/node_modules/
 server/data/markdownserver/data/
 
 .opencode
+client/xHelper/scripts/uitest/uitest.local.json
 
 # Xcode build artifacts
 build/

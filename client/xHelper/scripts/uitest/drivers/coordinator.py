@@ -1,0 +1,730 @@
+#!/usr/bin/env python3
+"""一次性并行门：构建一次 → 克隆 slot → 按资源类发作业包 → 汇总报告。
+
+    python3 -m uitest.drivers.coordinator            # 安全档（2 个 App slot）
+    python3 -m uitest.drivers.coordinator --ship     # 验收门（safe 并行 + exclusive drain）
+    python3 -m uitest.drivers.coordinator --regress  # 完整回归（再加 API worker）
+
+不是 daemon：收一次请求、跑完、退出。跨进程只靠文件 + flock。
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+
+from . import inventory, locks, settings as settings_mod
+from .catalog import problems as catalog_problems
+from .report import parse_junit
+
+UITEST_DIR = Path(__file__).resolve().parents[1]
+ROOT = UITEST_DIR.parents[3]
+RUN_UITEST = UITEST_DIR / "run_uitest.sh"
+TESTS_DIR = UITEST_DIR / "tests/xhan_helper"
+OUT_ROOT = ROOT / ".opencode/html/uitest-p0b"
+MODES = ("safe", "ship", "regress")
+
+
+def _target_config():
+    return importlib.import_module("uitest.targets.xhan_helper.config")
+
+
+@dataclass(frozen=True)
+class Job:
+    id: str
+    kind: str          # ui | api
+    slug: str
+    nodeids: tuple[str, ...]
+    out: Path
+    regress: bool = False
+    exclusive: bool = False
+    port_start: int = 0
+
+
+@dataclass
+class JobResult:
+    job: Job
+    rc: int
+    seconds: float
+    cases: list[dict] = field(default_factory=list)
+    log: Path | None = None
+    retried: int = 0
+    retry_log: Path | None = None
+
+    @property
+    def failed(self) -> int:
+        return sum(1 for case in self.cases if case["status"] == "failed")
+
+
+# ---------- 纯逻辑（单测直接打这些） ----------
+
+
+def split_by_file(nodeids: list[str], slots: int,
+                  weights: dict[str, float] | None = None) -> list[list[str]]:
+    """按文件整组切 shard：保住模块内顺序，再按历史耗时（无历史时按条数）配平。
+
+    不把同一文件的用例拆到两个 slot：test_browser_bridge 这类 01→12 的用例
+    依赖模块内顺序与共享夹具，拆开会让顺序变成命令行顺序。
+    """
+    if slots < 1:
+        raise ValueError("slots 必须 >= 1")
+    order = {nodeid: index for index, nodeid in enumerate(nodeids)}
+    groups: dict[str, list[str]] = {}
+    for nodeid in nodeids:
+        groups.setdefault(nodeid.split("::", 1)[0], []).append(nodeid)
+    known = sorted(weight for weight in (weights or {}).values() if weight > 0)
+    fallback = known[len(known) // 2] if known else 1.0
+
+    def group_weight(nodes: list[str]) -> float:
+        if not weights:
+            return float(len(nodes))
+        total = 0.0
+        for nodeid in nodes:
+            total += weights.get(nodeid, fallback)
+        return total or 1.0
+
+    loads = [0.0] * slots
+    shards: list[list[str]] = [[] for _ in range(slots)]
+    for nodes in sorted(groups.values(), key=group_weight, reverse=True):
+        target = min(range(slots), key=lambda index: loads[index])
+        shards[target].extend(nodes)
+        loads[target] += group_weight(nodes)
+    return [sorted(shard, key=order.get) for shard in shards if shard]
+
+
+def load_weights(out_root: Path) -> dict[str, float]:
+    """从最近一份 ≥50 条的 pytest.xml 取每条用例历史耗时；没有就返回空（按条数配平）。"""
+    files = sorted(out_root.glob("*/pytest.xml"), key=lambda path: path.stat().st_mtime, reverse=True)
+    for path in files[:20]:
+        cases = parse_junit(path)
+        if len(cases) >= 50:
+            return {case_nodeid(case): case["time"] for case in cases if case["time"] > 0}
+    return {}
+
+
+def make_plan(mode: str, safe: list[str], intrusive: list[str], regress_ui: list[str],
+              api: list[str], meta: list[str], slots: int, all_nodeids: list[str],
+              weights: dict[str, float] | None = None) -> dict:
+    """按档位把用例分成作业包；覆盖不全直接报错，不跑到一半才发现漏测。"""
+    if mode not in MODES:
+        raise ValueError(f"未知档位：{mode}")
+    app = list(safe) + (list(regress_ui) if mode == "regress" else [])
+    plan = {
+        "app_shards": split_by_file(app, slots, weights),
+        "exclusive": list(intrusive) if mode in ("ship", "regress") else [],
+        "api": list(api) if mode == "regress" else [],
+        "meta": list(meta) if mode == "regress" else [],
+    }
+    expected = set(safe)
+    if mode in ("ship", "regress"):
+        expected |= set(intrusive)
+    if mode == "regress":
+        expected |= set(regress_ui) | set(api) | set(meta)
+    got = set(plan["exclusive"]) | set(plan["api"]) | set(plan["meta"])
+    for shard in plan["app_shards"]:
+        got |= set(shard)
+    if got != expected:
+        missing = sorted(expected - got)
+        extra = sorted(got - expected)
+        raise ValueError(
+            "作业包没有覆盖全集："
+            f"缺 {inventory.diff_report(missing, [])}；多 {inventory.diff_report([], extra)}"
+        )
+    if mode == "regress" and expected != set(all_nodeids):
+        raise ValueError("regress 作业包与 pytest 全量收集不一致，检查 marks / API_FILES")
+    return plan
+
+
+def case_nodeid(case: dict) -> str:
+    # shortcut: 当前套件全是模块级函数；出现 class-based 测试时，classname 里的类名
+    # 需要按文件系统拆分后再还原 nodeid（重跑选择会受影响）。
+    return case["classname"].replace(".", "/") + ".py::" + case["name"]
+
+
+def merge_retry(first: list[dict], retry: list[dict]) -> list[dict]:
+    """失败用例用重跑结果替换；重跑仍失败则保留重跑详情（更新）。"""
+    retried = {(case["classname"], case["name"]): case for case in retry}
+    merged = []
+    for case in first:
+        replacement = retried.get((case["classname"], case["name"]))
+        merged.append(replacement if case["status"] == "failed" and replacement else case)
+    return merged
+
+
+def write_junit(cases: list[dict], path: Path) -> None:
+    failures = sum(1 for case in cases if case["status"] == "failed")
+    skipped = sum(1 for case in cases if case["status"] == "skipped")
+    suite = ET.Element(
+        "testsuite", name="pytest (parallel)", tests=str(len(cases)),
+        failures=str(failures), errors="0", skipped=str(skipped),
+        time=f"{sum(case['time'] for case in cases):.3f}",
+    )
+    for case in cases:
+        node = ET.SubElement(
+            suite, "testcase", classname=case["classname"], name=case["name"],
+            time=f"{case['time']:.3f}",
+        )
+        if case["status"] == "failed":
+            failure = ET.SubElement(node, "failure", message=case["detail"].split("\n", 1)[0][:200])
+            failure.text = case["detail"]
+        elif case["status"] == "skipped":
+            ET.SubElement(node, "skipped", message=case["detail"])
+    root = ET.Element("testsuites", name="pytest tests")
+    root.append(suite)
+    ET.indent(root, space="  ")
+    path.write_text(ET.tostring(root, encoding="unicode"), encoding="utf-8")
+
+
+def job_command(job: Job, app: Path | None) -> list[str]:
+    cmd = [str(RUN_UITEST)]
+    if job.regress:
+        cmd.append("--regress")
+    cmd += ["--dev-server", "--own-server", "--skip-gate", "--out", str(job.out), job.slug]
+    if job.port_start:
+        cmd += ["--port-start", str(job.port_start)]
+    if job.kind == "ui":
+        if app is None:
+            raise ValueError(f"UI 作业缺 app：{job.id}")
+        cmd += ["--app", str(app)]
+    else:
+        cmd.append("--no-app")
+    cmd += ["--", *job.nodeids]
+    return cmd
+
+
+# ---------- 运行 ----------
+
+
+def _env(job: Job) -> dict:
+    env = dict(os.environ)
+    env["XHAN_UITEST_GATE_LOCKED"] = "1"
+    env["PYTHONPATH"] = str(UITEST_DIR.parent) + (
+        ":" + env["PYTHONPATH"] if env.get("PYTHONPATH") else ""
+    )
+    if job.regress:
+        env["XHAN_UITEST_SHARDED"] = "1"
+    return env
+
+
+def _read_gates(path: Path) -> list[dict]:
+    if not path.is_file():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"warning: 读不了 {path}：{exc}", file=sys.stderr)
+        return []
+    return data if isinstance(data, list) else []
+
+
+def _relative(path: Path, root: Path) -> str:
+    try:
+        return str(path.relative_to(root))
+    except ValueError:
+        return str(path)
+
+
+def run_job(job: Job, app: Path | None, env: dict) -> JobResult:
+    job.out.mkdir(parents=True, exist_ok=True)
+    log = job.out / "pytest.log"
+    start = time.time()
+    with log.open("w", encoding="utf-8") as fh:
+        proc = subprocess.run(job_command(job, app), cwd=UITEST_DIR, env=env,
+                              stdout=fh, stderr=subprocess.STDOUT)
+    seconds = time.time() - start
+    junit = job.out / "pytest.xml"
+    cases = parse_junit(junit)
+    return JobResult(job=job, rc=proc.returncode, seconds=seconds, cases=cases, log=log)
+
+
+def cef_ok(out: Path) -> bool:
+    """worker 自己的 CEF 结果：最后一行含 `PASS cef_check` 才算过。
+
+    UI worker 失败时 cef_check.cjs 只写 `FAIL: <message>`（不含 cef_check），
+    缺文件/空文件也按红算，重跑不能把 CEF 失败洗绿。
+    """
+    path = out / "cef.log"
+    if not path.is_file():
+        return False
+    lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    return bool(lines) and "PASS cef_check" in lines[-1]
+
+
+def run_with_retry(job: Job, app: Path | None, retry_failed: int, env: dict) -> JobResult:
+    result = run_job(job, app, env)
+    failed = [case_nodeid(case) for case in result.cases if case["status"] == "failed"]
+    if retry_failed < 1 or result.rc == 0 or not failed:
+        return result
+    print(f"==> [{job.id}] {len(failed)} 条失败，重跑一次")
+    retry_job = replace(job, id=f"{job.id}-retry", nodeids=tuple(failed), out=job.out / "retry")
+    retry = run_job(retry_job, app, env)
+    result.cases = merge_retry(result.cases, retry.cases)
+    result.retried = len(failed)
+    result.retry_log = retry.log
+    if all(case["status"] != "failed" for case in result.cases) and cef_ok(job.out):
+        result.rc = 0
+        print(f"==> [{job.id}] 重跑后全绿")
+    else:
+        print(f"==> [{job.id}] 重跑后仍有失败")
+    return result
+
+
+def _wait_any(running: list[tuple[Job, subprocess.Popen, float, Path]]) -> tuple:
+    while True:
+        for index, item in enumerate(running):
+            if item[1].poll() is not None:
+                return index, item
+        time.sleep(0.5)
+
+
+def _spawn(job: Job, app: Path | None, env: dict) -> tuple:
+    job.out.mkdir(parents=True, exist_ok=True)
+    log = job.out / "pytest.log"
+    fh = log.open("w", encoding="utf-8")
+    proc = subprocess.Popen(job_command(job, app), cwd=UITEST_DIR, env=env,
+                            stdout=fh, stderr=subprocess.STDOUT,
+                            start_new_session=True)
+    return job, proc, time.time(), log, fh
+
+
+def overall_rc(rcs: list[int]) -> int:
+    """门级退出码：任一无失败用例的 rc=1（CEF/报告失败）也是红；环境失败归 3。"""
+    if any(rc == 1 for rc in rcs):
+        return 1
+    if any(rc not in (0, 1) for rc in rcs):
+        return 3
+    return 0
+
+
+def _stop(item: tuple) -> None:
+    job, proc, start, log, fh = item
+    if proc.poll() is None:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait()
+    fh.close()
+
+
+def run_pool(jobs: list[Job], apps: dict[str, Path], slots: int, retry_failed: int,
+             env: dict) -> list[JobResult]:
+    pending = list(jobs)
+    running: list[tuple] = []
+    results: list[JobResult] = []
+    try:
+        while pending or running:
+            while pending and len(running) < slots:
+                job = pending.pop(0)
+                print(f"==> [{job.id}] 开跑（{len(job.nodeids)} 条，slug={job.slug}）")
+                running.append(_spawn(job, apps.get(job.id), env))
+            if not running:
+                break
+            index, (job, proc, start, log, fh) = _wait_any(running)
+            fh.close()
+            seconds = time.time() - start
+            cases = parse_junit(job.out / "pytest.xml")
+            result = JobResult(job=job, rc=proc.returncode, seconds=seconds, cases=cases, log=log)
+            running.pop(index)
+            failed = [case_nodeid(case) for case in result.cases if case["status"] == "failed"]
+            if retry_failed >= 1 and result.rc != 0 and failed:
+                print(f"==> [{job.id}] {len(failed)} 条失败，重跑一次")
+                retry_job = replace(job, id=f"{job.id}-retry", nodeids=tuple(failed),
+                                    out=job.out / "retry")
+                retry = run_job(retry_job, apps.get(job.id), env)
+                result.cases = merge_retry(result.cases, retry.cases)
+                result.retried = len(failed)
+                result.retry_log = retry.log
+                if all(case["status"] != "failed" for case in result.cases) and cef_ok(job.out):
+                    result.rc = 0
+            print(f"==> [{job.id}] {'✓' if result.rc == 0 else '✕'} {seconds:.0f}s")
+            results.append(result)
+    finally:
+        for item in running:
+            _stop(item)
+    return results
+
+
+def collect_all() -> list[str]:
+    return inventory.collect(TESTS_DIR)
+
+
+def collect_classes(mode: str) -> tuple[list[str], list[str], list[str], list[str], list[str]]:
+    safe = inventory.collect(TESTS_DIR, "not regress and not intrusive")
+    intrusive_expr = "intrusive" if mode == "regress" else "intrusive and not regress"
+    intrusive = inventory.collect(TESTS_DIR, intrusive_expr)
+    regress_plain = inventory.collect(TESTS_DIR, "regress and not intrusive")
+    target = importlib.import_module("uitest.targets.xhan_helper.adapter")
+    api_files = set(target.API_FILES)
+    meta_ids = set(target.META_NODEIDS)
+    api = [nodeid for nodeid in regress_plain if Path(nodeid.split("::")[0]).name in api_files]
+    meta = [nodeid for nodeid in regress_plain if nodeid in meta_ids]
+    regress_ui = [nodeid for nodeid in regress_plain if nodeid not in api and nodeid not in meta]
+    return safe, intrusive, regress_ui, api, meta
+
+
+def run_build(mode: str, base_slug: str, out: Path, env: dict) -> tuple[int, float, Path]:
+    out.mkdir(parents=True, exist_ok=True)
+    cmd = [str(RUN_UITEST), "--build-only", "--out", str(out), base_slug]
+    if mode in ("ship", "regress"):
+        cmd.insert(1, "--ship")
+    else:
+        cmd.insert(1, "--dev-server")
+    log = out / "build.log"
+    start = time.time()
+    print(f"==> [build] 构建基准 app（{mode}）")
+    with log.open("w", encoding="utf-8") as fh:
+        rc = subprocess.run(cmd, cwd=UITEST_DIR, env=env, stdout=fh,
+                            stderr=subprocess.STDOUT).returncode
+    seconds = time.time() - start
+    print(f"==> [build] {'✓' if rc == 0 else '✕'} {seconds:.0f}s（{log}）")
+    return rc, seconds, log
+
+
+def _base_app(base_slug: str) -> tuple[Path, dict]:
+    target = importlib.import_module("uitest.targets.xhan_helper.config")
+    instance_file = target.instance_path(ROOT, base_slug)
+    if not instance_file.is_file():
+        raise RuntimeError(f"构建作业没有写实例清单：{instance_file}")
+    meta = json.loads(instance_file.read_text(encoding="utf-8"))
+    app = Path(meta.get("app") or "")
+    if not app.is_dir():
+        raise RuntimeError(f"实例清单里的 app 不存在：{app}")
+    return app, meta
+
+
+def provision(base_app: Path, jobs: list[Job], run_dir: Path) -> dict[str, Path]:
+    target = importlib.import_module("uitest.targets.xhan_helper.adapter")
+    apps: dict[str, Path] = {}
+    for job in jobs:
+        if job.kind != "ui":
+            continue
+        dest = run_dir / "slots" / job.slug
+        apps[job.id] = target.clone_app(base_app, job.slug, dest)
+    return apps
+
+
+def pick_instance(jobs: list[Job], base_meta: dict, run_id: str) -> Path:
+    target = importlib.import_module("uitest.targets.xhan_helper.config")
+    for job in jobs:
+        path = target.instance_path(ROOT, job.slug)
+        if path.is_file():
+            return path
+    fallback = {
+        key: base_meta.get(key)
+        for key in ("worktree", "commit", "app", "bundle_id", "data_root", "remote_server")
+        if base_meta.get(key) is not None
+    }
+    fallback.update({"slug": run_id, "note": "没有 worker 写出实例清单"})
+    path = ROOT / ".opencode/uitest/instances" / f"{run_id}.json"
+    path.write_text(json.dumps(fallback, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+def map_gate(gate: dict, base_dir: Path, run_dir: Path, label_prefix: str, key_prefix: str) -> dict:
+    """把 job 自己的 gate.json 条目改写成 run 级：日志路径相对报告目录，label/key 带前缀。"""
+    item = dict(gate)
+    item["label"] = f"{label_prefix} {gate.get('label') or gate.get('key')}"
+    item["key"] = f"{key_prefix}{gate.get('key')}"
+    if gate.get("log"):
+        item["log"] = _relative(base_dir / gate["log"], run_dir)
+    return item
+
+
+def aggregate(results: list[JobResult], build_rc: int, build_seconds: float, build_log: Path,
+              build_out: Path, run_dir: Path, run_id: str, base_meta: dict,
+              env: dict) -> tuple[Path, int]:
+    cases: dict[str, dict] = {}
+    for result in results:
+        for case in result.cases:
+            cases[case_nodeid(case)] = case
+    order = {nodeid: index for index, nodeid in enumerate(inventory.collect(TESTS_DIR))}
+    ordered = sorted(cases.values(), key=lambda case: order.get(case_nodeid(case), 10**9))
+    combined = run_dir / "pytest.xml"
+    write_junit(ordered, combined)
+
+    gates = [
+        map_gate(gate, build_out, run_dir, "[build]", "build:")
+        for gate in _read_gates(build_out / "gate.json")
+    ]
+    gates.append({
+        "key": "build", "label": "[build] 构建基准 app", "rc": build_rc,
+        "seconds": int(build_seconds), "log": _relative(build_log, run_dir),
+    })
+    for result in results:
+        gates += [
+            map_gate(gate, result.job.out, run_dir, f"[{result.job.id}]", f"{result.job.id}:")
+            for gate in _read_gates(result.job.out / "gate.json")
+        ]
+        gates.append({
+            "key": result.job.id,
+            "label": f"[{result.job.id}] {'✓' if result.rc == 0 else '✕'} "
+                     f"{len(result.job.nodeids)} 条"
+                     + (f"（重跑 {result.retried} 条）" if result.retried else ""),
+            "rc": result.rc,
+            "seconds": int(result.seconds),
+            "log": _relative(result.log, run_dir) if result.log else "",
+        })
+    gate_json = run_dir / "gate.json"
+    gate_json.write_text(json.dumps(gates, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    cef_parts = []
+    cef_all_ok = True
+    for result in results:
+        if result.job.kind != "ui":
+            continue
+        log_path = result.job.out / "cef.log"
+        text = log_path.read_text(encoding="utf-8") if log_path.is_file() else "(没有 cef.log)"
+        cef_parts.append(f"=== {result.job.id} ===\n{text.strip()}")
+        if not cef_ok(result.job.out):
+            cef_all_ok = False
+    cef_parts.append("\nPASS cef_check（所有 UI 作业）" if cef_all_ok else "\nFAIL cef_check（见上）")
+    cef_log = run_dir / "cef.log"
+    cef_log.write_text("\n".join(cef_parts) + "\n", encoding="utf-8")
+
+    artifacts = run_dir / "artifacts"
+    if artifacts.exists():
+        shutil.rmtree(artifacts)
+    artifacts.mkdir(parents=True)
+    for result in results:
+        source = result.job.out / "artifacts"
+        if not source.is_dir():
+            continue
+        for entry in source.iterdir():
+            if not entry.is_dir():
+                continue
+            dest = artifacts / entry.name
+            if dest.exists():
+                dest = artifacts / f"{result.job.id}-{entry.name}"
+            dest.symlink_to(entry.resolve(), target_is_directory=True)
+
+    instance_file = pick_instance([result.job for result in results], base_meta, run_id)
+    target = _target_config()
+    report = run_dir / "report.html"
+    cmd = [
+        sys.executable, "-m", "uitest.drivers.report",
+        "--slug", run_id,
+        "--title", f"{target.REPORT_TITLE}（并行）",
+        "--tests-dir", str(TESTS_DIR),
+        "--junit", str(combined),
+        "--cef-log", str(cef_log),
+        "--instance", str(instance_file),
+        "--artifacts", str(artifacts),
+        "--gate-json", str(gate_json),
+        "--out", str(report),
+    ]
+    rc = subprocess.run(cmd, cwd=UITEST_DIR, env=env).returncode
+    if rc != 0:
+        print("warning: 报告生成失败", file=sys.stderr)
+    return report, rc
+
+
+def cleanup(slugs: list[str], run_dir: Path) -> None:
+    shutil.rmtree(run_dir / "slots", ignore_errors=True)
+    target = importlib.import_module("uitest.targets.xhan_helper.adapter")
+    for slug in slugs:
+        try:
+            target.cleanup_slug(slug)
+        except (ValueError, OSError) as exc:
+            print(f"warning: 清理 {slug} 失败：{exc}", file=sys.stderr)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--ship", action="store_const", const="ship", dest="mode")
+    mode.add_argument("--regress", action="store_const", const="regress", dest="mode")
+    mode.add_argument("--safe", action="store_const", const="safe", dest="mode")
+    parser.add_argument("--slots", type=int, default=None, help="App slot 数（覆盖配置 / 环境变量）")
+    parser.add_argument("--retry", type=int, default=None, help="失败用例重跑次数（0 = 不重跑）")
+    parser.add_argument("--keep", action="store_true", help="保留 slot app 与测试数据根")
+    parser.add_argument("--plan-only", action="store_true", help="只打印作业包计划，不构建/不跑")
+    parser.add_argument("--out-root", type=Path, default=OUT_ROOT)
+    args = parser.parse_args()
+    mode_name = args.mode or "safe"
+
+    try:
+        cfg = settings_mod.load(args.slots, args.retry)
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        print(f"error: 读配置失败：{exc}", file=sys.stderr)
+        return 2
+
+    run_id = f"uitest-p{time.strftime('%H%M%S')}{os.getpid() % 100:02d}"
+    run_dir = args.out_root / f"{time.strftime('%Y%m%d-%H%M%S')}-parallel"
+    if run_dir.exists():
+        run_dir = args.out_root / f"{time.strftime('%Y%m%d-%H%M%S')}-parallel-{os.getpid() % 100:02d}"
+    if not args.plan_only:
+        run_dir.mkdir(parents=True, exist_ok=True)
+
+    # 和 run_uitest.sh / build_instance.sh 共用同一把 gate 锁（默认路径必须一致）。
+    locks.LOCK_DIR = Path(
+        os.environ.get("XHAN_UITEST_LOCK_DIR") or _target_config().LOCK_DIR
+    )
+    fd = None
+    if not args.plan_only:
+        try:
+            fd = locks.acquire("gate", timeout=0)
+        except SystemExit as exc:
+            print(f"error: 另一个完整门正在跑（{exc}）；等它结束或先停掉再试", file=sys.stderr)
+            return 2
+
+    env = dict(os.environ)
+    env["XHAN_UITEST_GATE_LOCKED"] = "1"
+    env["PYTHONPATH"] = str(UITEST_DIR.parent) + (
+        ":" + env["PYTHONPATH"] if env.get("PYTHONPATH") else ""
+    )
+    slugs: list[str] = []
+    rc = 0
+    api_proc = None
+    try:
+        print(f"==> 并行门 {mode_name}：{cfg.app_slots} 个 App slot，失败重跑 {cfg.retry_failed} 次")
+        print(f"==> 运行目录：{run_dir}")
+
+        problem = catalog_problems(TESTS_DIR, UITEST_DIR / "CASES.md")
+        if problem:
+            print(f"error: {problem}", file=sys.stderr)
+            return 3
+        all_nodeids = collect_all()
+        if mode_name == "regress":
+            problem = inventory.layout_problems(ROOT, all_nodeids)
+        else:
+            problem = inventory.suite_problems(
+                all_nodeids, json.loads((UITEST_DIR / "targets/xhan_helper/baseline/suite.json").read_text())
+            )
+        if problem:
+            print(f"error: {problem}", file=sys.stderr)
+            return 3
+
+        safe, intrusive, regress_ui, api, meta = collect_classes(mode_name)
+        weights = load_weights(args.out_root)
+        try:
+            plan = make_plan(mode_name, safe, intrusive, regress_ui, api, meta,
+                             cfg.app_slots, all_nodeids, weights)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 3
+
+        if args.plan_only:
+            print(f"==> 计划（{mode_name}；历史耗时 {len(weights)} 条）")
+            for index, shard in enumerate(plan["app_shards"]):
+                load = sum(weights.get(nodeid, 0) for nodeid in shard)
+                print(f"  safe-{index:<2} {len(shard):3d} 条"
+                      + (f" ≈ {load:.0f}s" if weights else ""))
+            if plan["exclusive"]:
+                print(f"  exclusive {len(plan['exclusive'])} 条（drain 后独占）")
+            if plan["api"]:
+                print(f"  api       {len(plan['api'])} 条（不占 App slot）")
+            if plan["meta"]:
+                print(f"  meta      {len(plan['meta'])} 条（并入 api worker，分片时 skip）")
+            return 0
+
+        base_slug = f"{run_id}-b"
+        slugs.append(base_slug)
+        build_rc, build_seconds, build_log = run_build(
+            mode_name, base_slug, run_dir / "build", env)
+        if build_rc != 0:
+            print(f"error: 构建/代码门失败（rc={build_rc}，日志 {build_log}）", file=sys.stderr)
+            return build_rc if build_rc in (1, 3) else 1
+        base_app, base_meta = _base_app(base_slug)
+
+        jobs: list[Job] = []
+        for index, shard in enumerate(plan["app_shards"]):
+            job = Job(
+                id=f"safe-{index}", kind="ui", slug=f"{run_id}-{index}", nodeids=tuple(shard),
+                out=run_dir / f"safe-{index}", regress=mode_name == "regress",
+                port_start=18100 + index * 10,
+            )
+            jobs.append(job)
+        api_job = None
+        if plan["api"] or plan["meta"]:
+            api_job = Job(
+                id="api", kind="api", slug=f"{run_id}-api",
+                nodeids=tuple(plan["api"] + plan["meta"]), out=run_dir / "api",
+                regress=True, port_start=18100 + (len(jobs) + 1) * 10,
+            )
+        exclusive_job = None
+        if plan["exclusive"]:
+            exclusive_job = Job(
+                id="exclusive", kind="ui", slug=f"{run_id}-x",
+                nodeids=tuple(plan["exclusive"]), out=run_dir / "exclusive",
+                regress=mode_name == "regress", exclusive=True,
+                port_start=18100 + len(jobs) * 10,
+            )
+        all_jobs = jobs + ([exclusive_job] if exclusive_job else []) + ([api_job] if api_job else [])
+        slugs += [job.slug for job in all_jobs]
+        apps = provision(base_app, all_jobs, run_dir)
+
+        results: list[JobResult] = []
+        if api_job:
+            print(f"==> [api] 开跑（{len(api_job.nodeids)} 条，不占 App slot）")
+            api_proc = _spawn(api_job, None, env)
+        results += run_pool(jobs, apps, cfg.app_slots, cfg.retry_failed, env)
+        if exclusive_job:
+            print(f"==> [exclusive] App slot 已空，独占开跑（{len(exclusive_job.nodeids)} 条）")
+            results.append(run_with_retry(exclusive_job, apps.get(exclusive_job.id),
+                                          cfg.retry_failed, env))
+        if api_proc and api_job:
+            job, proc, start, log, fh = api_proc
+            rc_api = proc.wait()
+            fh.close()
+            seconds = time.time() - start
+            cases = parse_junit(job.out / "pytest.xml")
+            result = JobResult(job=job, rc=rc_api, seconds=seconds, cases=cases, log=log)
+            failed = [case_nodeid(case) for case in result.cases if case["status"] == "failed"]
+            if cfg.retry_failed >= 1 and rc_api != 0 and failed:
+                retry_job = replace(job, id="api-retry", nodeids=tuple(failed),
+                                    out=job.out / "retry")
+                retry = run_job(retry_job, None, env)
+                result.cases = merge_retry(result.cases, retry.cases)
+                result.retried = len(failed)
+                result.retry_log = retry.log
+                if all(case["status"] != "failed" for case in result.cases) and cef_ok(job.out):
+                    result.rc = 0
+            print(f"==> [api] {'✓' if result.rc == 0 else '✕'} {seconds:.0f}s")
+            results.append(result)
+
+        report, report_rc = aggregate(
+            results, build_rc, build_seconds, build_log, run_dir / "build",
+            run_dir, run_id, base_meta, env,
+        )
+        print("==> 结果")
+        for result in results:
+            mark = "✓" if result.rc == 0 else "✕"
+            extra = f"（重跑 {result.retried} 条）" if result.retried else ""
+            print(f"  {result.job.id:<12} {mark} {result.seconds:6.0f}s  "
+                  f"{len(result.job.nodeids):3d} 条{extra}")
+        print(f"==> 报告：{report}")
+        codes = [result.rc for result in results] + ([1] if report_rc != 0 else [])
+        rc = overall_rc(codes)
+    except (RuntimeError, OSError, ValueError, ET.ParseError) as exc:
+        print(f"error: 并行门失败：{exc}", file=sys.stderr)
+        rc = 3
+    finally:
+        if api_proc is not None:
+            _stop(api_proc)
+        if not args.plan_only and not args.keep:
+            cleanup(slugs, run_dir)
+        if fd is not None:
+            os.close(fd)
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -260,12 +260,12 @@ def _port_in_use(port: int) -> bool:
         return True
 
 
-def free_port() -> int:
-    """优先 8080–8089（和 make dev 同段、好认），全占再让内核分配。
+def free_port(start: int = 8080, count: int = 10) -> int:
+    """优先 start..start+count（coordinator 给每个 job 分不重叠的段），全占再让内核分配。
 
     内核分配的端口仍避开测试实例的 backend/CDP 槽位（见 TestInstance.swift）。
     """
-    for port in range(8080, 8090):
+    for port in range(start, start + count):
         if not _port_in_use(port):
             return port
     reserved = ((18924, 18973), (19024, 19073))
@@ -302,7 +302,9 @@ def main() -> int:
     p_env = sub.add_parser("env-file")
     p_env.add_argument("--root", required=True)
 
-    sub.add_parser("free-port")
+    p_free = sub.add_parser("free-port")
+    p_free.add_argument("--start", type=int, default=8080)
+    p_free.add_argument("--count", type=int, default=10)
 
     args = parser.parse_args()
 
@@ -345,7 +347,7 @@ def main() -> int:
         print(f"{path}\t{1 if borrowed else 0}")
         return 0
     if args.command == "free-port":
-        print(free_port())
+        print(free_port(args.start, args.count))
         return 0
     return 2
 

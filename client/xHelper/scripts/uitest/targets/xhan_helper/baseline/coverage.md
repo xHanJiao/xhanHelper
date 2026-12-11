@@ -26,10 +26,11 @@
 | 面板状态矩阵 | `test_panel_states.py`（8，`--regress`） | 账单一/文档/灵阅/图片：500 → `page.error` + 重试恢复；延迟 → `page.loading`；账单/文档搜索无结果与清空恢复 |
 | 布局几何（窗口底线 / 顶栏 / 右栏 / 分隔线） | `test_layout.py`（19，含 1 条 `regress`+`intrusive` 拖拽） | 卡片/右栏/右簇 rect 关系；033/014/034/025/032/085；宽度矩阵 5 档、PiP 进出、分隔线 424–1200 上下限；拖拽 Δcard ≈ −Δsidebar |
 | 布局 bug 样例清单 | `test_layout_manifest.py`（`--regress`） | `targets/xhan_helper/baseline/layout-bugs.json` 的 automated 样例都被收集；带 `<!-- layout -->` 的 bug 文档必须登记 |
-| 用例清单完整性 | `test_manifest.py`（`--regress`） | 收集到的 nodeid 集合与 `targets/xhan_helper/baseline/suite.json` 一致 |
+| 用例清单完整性 | `test_manifest.py`（`--regress`）、`drivers/inventory.py` | 收集到的 nodeid 集合与 `targets/xhan_helper/baseline/suite.json` 一致；协调器开跑前用同一实现预检（diff ≤40 条），分片时标记 skip |
+| 并行门自身 | `test_coordinator.py`（17） | 按文件切片不拆模块、历史耗时配平、档位覆盖不重不漏、失败重跑只替换失败项、合并 JUnit 往返、配置覆盖顺序、清单 diff 上限 |
 | 多实例归属 / 构建残留 | `test_doctor.py`（6）、`test_override_state.py`（5）、`test_ownership.py`（4） | `uitest doctor` 的进程/bundle 归属判定；override 被 SIGKILL 后仍还原用户文件；桥/主窗 pid、bundle、slug 与实例清单一致 |
 
-会碰物理鼠标/键盘/前台的 18 条标了 `intrusive`（native_02–10、deep_02–05、拖拽、窗口快捷键 2 条、面板搜索 2 条）：
+会碰物理鼠标/键盘/前台的 20 条标了 `intrusive`（native_02–10、deep_02–05、拖拽、窗口快捷键 2 条、账单搜索/分页 2 条、面板搜索 2 条）：
 默认门不选；`--ship`/`--regress` 在电脑空闲时才跑，用户操作中会 skip（见 README）。
 
 子任务旅程用纯服务端的 `user_context`；`file_explore` / `web_explore` 需要客户端工具回传

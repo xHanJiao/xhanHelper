@@ -126,7 +126,7 @@ Playwright 用 `connect_over_cdp` 附着，必须用 `browser.contexts[0].pages[
 - **实测**（本机 8GB M1）：实例构建 8–19s；pytest **12 passed / 3.5s**；CDP 自检
   `PASS`（含 cookie 清理）。跑测试时前台是用户的 Chrome，鼠标坐标不变。
 - **入口**：`run_uitest.sh <slug>` 一键 build+launch（`--bridge`）+ pytest + CDP + 离线报告，
-  产物 `.opencode/html/uitest-p0b/<时间戳>/`（不进 git）。
+  产物 `.opencode/html/uitest-p0b/<时间戳>-<slug>/`（不进 git）。
 - **已知未纳入**：原生菜单仍用 P0a 的 Peekaboo 截图证据；WK `file:` 链接拦截不做 DOM 自动化；
   3–4 实例的 8GB 压测未做（`max_parallel=2` 仍是经验值）。
 
@@ -156,6 +156,7 @@ Playwright 用 `connect_over_cdp` 附着，必须用 `browser.contexts[0].pages[
 
 目标：同一台 8GB M1 上，3–4 个 worktree 的 UI 测试排队跑，用户照常用电脑；不增加硬件/云成本。
 已拍：允许 agent 跑 `xcodebuild`；3–4 个重测试接受排队；菜单/对话框在 focus 锁下自动跑。
+2026-12-11 起另有单 worktree 内的并行门（资源类协调器，见 §13），两者共用锁与隔离约定。
 
 ### 4.1 构建：每个 worktree 一份可复用构建
 
@@ -303,8 +304,16 @@ App 只需要遵守很小的 adapter 契约，不需要实现点击/截图/AX �
 
 ## 7. 后续变更
 
+- 2026-12-11（并行门）：资源类协调器（safe 并行 / exclusive drain / api 不占 App slot）、
+  配置化 App slot、构建一次 + `cp -Rc` 克隆 + 改 bundle id + 重签、失败重跑、JUnit/gate/CEF
+  汇总；开跑前预检 CASES.md 与 suite.json。套件 168 / 安全档 125 / `--ship` 138 /
+  `--regress` 168，侵入 20。影响文件：`drivers/{coordinator,inventory,settings,native}.py`、
+  `targets/xhan_helper/{adapter,build_instance.sh,dev_auth.py,config.py,fixtures.py}`、
+  `run_uitest.sh`、`run_parallel.sh`、`uitest.json`、`tests/xhan_helper/{test_coordinator,test_surfaces,test_manifest,test_layout_manifest}.py`、
+  `suite.json`、`CASES.md`、`coverage.md`、`README.md`、`uitest-explained.md`、本文件。
+
 - 2026-12-11（覆盖路线图 B0–B3）：数据工厂 + 本地故障代理、面板状态矩阵 8、首页/书架 11、
-  账单列表 5；套件 151 / 安全档 109 / `--ship` 121 / `--regress` 151，侵入 19。
+  账单列表 5；B3 收口时套件 151 / 安全档 109 / `--ship` 121 / `--regress` 151，侵入 19。
   新增 `drivers/notice.swift`：只在侵入用例期间显示全屏提示蒙版（忽略鼠标、不抢焦点），
   非侵入用例一开始就撤掉；`run_uitest.sh` 在 `--ship/--regress` 预编译一次。
   影响文件：`targets/xhan_helper/{fixtures,fault_proxy}.py`、
@@ -634,6 +643,65 @@ worktree 的后端代码**；即使合并回 main 也不解决——门验的是
   桥 pid/bundle/slug 与 `instance.json`，主窗必须属于该 pid。
 - 单测：`test_override_state.py`（5）、`test_doctor.py`（6）、`test_ownership.py`（4）。
 
+## 13. 并行门：资源类协调器（2026-12-11，已落地）
+
+目标：一次构建，把套件拆成可并行的作业包；safe 并行、exclusive drain、api 不占 App slot，
+汇总成一份报告。**不做**常驻 daemon、不做 3 个以上 App slot（8GB 实测上限 2）。
+
+### 13.1 资源类与调度
+
+| 资源类 | 典型用例 | 调度规则 | 并发 |
+|---|---|---|---|
+| `safe` | 安全 UI、大部分面板/旅程 | 有空闲 App slot 就发 | ≤ `app_slots` |
+| `exclusive` | 菜单 / 文件面板 / 拖拽 / 全屏 / Dock / 快捷键 | 等所有 App slot 空出来，单独跑 | 1 |
+| `api` | 8 条 API 工具旅程（真 LLM） | 不占 App slot，独立 worker | 1 |
+| `build` | 代码门 + xcodebuild | 全局 `build` / `gate` 锁 | 1 |
+
+实现：`drivers/coordinator.py`（一次性进程）+ `targets/xhan_helper/adapter.py`（App 差异）。
+planner 先收集 4 类 nodeid，断言 `safe ∪ exclusive ∪ api ∪ meta` 恰好等于 pytest 全集，
+漏一条就拒绝开跑；按**文件整组**切片（保住模块内顺序），用最近一份 JUnit 的历史耗时配平
+（无历史时按条数）。
+
+### 13.2 隔离矩阵
+
+| 层 | 谁共享 | 隔离方式 |
+|---|---|---|
+| OS 前台 / 鼠标 / Dock / 全屏 Space | prod + dev + 所有测试实例 | `focus` / `mouse` 锁；侵入用例只在 exclusive job 里串行 |
+| 单个 App 实例（筛选/搜索/PiP/tab） | 同一 slot 的用例 | 用例内「谁改谁还原」；`test_surface_*` 按当前数据断言行/空态 |
+| 数据根 / 偏好 / CEF / 书架 / 桥端口 | 同一 slug | `xhanHelper-dev-<slug>` + 独立 `CFBundleIdentifier`；协调器每 job 一个唯一 slug |
+| 每次 run 的 SQLite | 一次 run 的 UI + API | `<job>/backend-data`；数据工厂守卫只写含 `uitest` 的路径 |
+| 构建产物 | 同 worktree 的多个 slug | 协调器构建一次 → `cp -Rc` 克隆 → 改 bundle id → 重签；`--reuse` 跳过 xcodebuild |
+| 后端端口 | 并发 job | 每个 job 分不重叠的 10 口段（`--port-start`），段内再找空闲 |
+| 完整门 | 两个 `--ship/--regress` | 全局 `gate` 锁；协调器持有全程，worker 用 `XHAN_UITEST_GATE_LOCKED=1` 跳过 |
+
+### 13.3 命令与配置
+
+```bash
+client/xHelper/scripts/uitest/run_parallel.sh                # safe
+client/xHelper/scripts/uitest/run_parallel.sh --ship         # 代码门 + safe 并行 + exclusive
+client/xHelper/scripts/uitest/run_parallel.sh --regress      # 再加 API worker
+client/xHelper/scripts/uitest/run_parallel.sh --plan-only    # 只打印作业包
+```
+
+`app_slots` 覆盖顺序：`--slots` > `XHAN_UITEST_APP_SLOTS` > `uitest.local.json` > `uitest.json`
+（默认 2）。失败用例按 JUnit nodeid 重跑一次（`retry_failed`，`--retry 0` 关闭），
+合并后的 JUnit / gate / CEF / artifacts 由 `drivers/report.py` 汇总成一份 `report.html`。
+
+单实例入口新增的配套参数：`--safe` / `--out` / `--build-only` / `--app` / `--no-app` /
+`--own-server` / `--skip-gate` / `--port-start`；`build_instance.sh --reuse <app>` 直接启动
+已克隆的 app。开跑前预检 `CASES.md/docstring` 与 `suite.json`（diff ≤40 条），失败 <3s，
+不再白跑 7 分钟。
+
+### 13.4 实测（本机 8GB M1，2026-12-11）
+
+- `--safe` 125 条：构建 19s，两 slot **117s / 128s**，全绿 125 passed；报告
+  `.opencode/html/uitest-p0b/20261211-183645-parallel/report.html`。单实例门基线约 7m12s。
+- `--ship`：safe 两 slot 117s / 144s，exclusive 13 条 **309s**（`test_deep_05` 占大头），
+  exclusive 全绿。报告 `20261211-175659-parallel/report.html`。
+- API worker：`--no-app` 单条真实旅程 5s 通过（不启动 App，不起 CEF）。
+- 已知：`--ship` 的 `make ci` 遇到过一次既有 Go flake（`TestSummaryWorker_ProcessSupersedesPrevious`
+  TempDir cleanup），重跑即绿，与本改动无关。
+
 ## UI 覆盖路线图（2026-12-11，已拍板）
 
 P0/P1/P2 的缺口、批次、预算与验收标准见
@@ -645,4 +713,5 @@ P0/P1/P2 的缺口、批次、预算与验收标准见
 - 客户端约定（agent 不跑 xcodebuild / UI 验收触发）：`build_instance.sh`、`user_idle.py` 路径改为 `targets/xhan_helper/`、`drivers/`。
 - 文档地图 / 测试约定：UI 用例人话目录在 `client/xHelper/scripts/uitest/CASES.md`，新增/改名用例需同步生成。
 - 多实例排查入口：`run_uitest.sh --doctor`（只读列出 prod/dev/uitest 归属、桥端口、双开/残留）。
-- release 收口时更新 `AGENTS.md` 里的 UI 套件条数（当前 `--ship` 101 / `--regress` 123）。
+- 并行门入口：`run_parallel.sh`（`drivers/coordinator.py` + `uitest.json` 的 `app_slots`；按机器用 `--slots` / `XHAN_UITEST_APP_SLOTS` 调）。
+- release 收口时更新 `AGENTS.md` 里的 UI 套件条数（当前 `--ship` 138 / `--regress` 168；安全档 125）。

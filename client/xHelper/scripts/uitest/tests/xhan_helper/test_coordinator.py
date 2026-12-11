@@ -1,0 +1,228 @@
+"""并行门纯逻辑：分片、覆盖、重跑合并、JUnit 往返、配置覆盖顺序。
+
+不启动 App、不跑 xcodebuild；真正的并发/克隆由 coordinator 冒烟覆盖。
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from uitest.drivers import coordinator, inventory, settings
+from uitest.drivers.report import parse_junit
+
+
+def test_split_by_file_keeps_files_whole_and_balances():
+    """按文件整组切分片：不拆模块、顺序不变、两边条数接近。"""
+    nodeids = [
+        "tests/a.py::a1", "tests/a.py::a2", "tests/a.py::a3",
+        "tests/b.py::b1", "tests/b.py::b2",
+        "tests/c.py::c1",
+    ]
+    shards = coordinator.split_by_file(nodeids, 2)
+    assert [len(shard) for shard in shards] == [3, 3]
+    for shard in shards:
+        files = {nodeid.split("::")[0] for nodeid in shard}
+        for file in files:
+            whole = [nodeid for nodeid in nodeids if nodeid.startswith(file + "::")]
+            assert all(nodeid in shard for nodeid in whole), f"{file} 被拆开了"
+    assert sorted(n for s in shards for n in s) == sorted(nodeids)
+
+
+def test_split_by_file_uses_history_weights():
+    """有历史耗时时按耗时配平：重的文件单独占一个 slot，不和轻文件挤在一起。"""
+    nodeids = [
+        "tests/heavy.py::h1", "tests/heavy.py::h2",
+        "tests/light.py::l1", "tests/light.py::l2",
+    ]
+    weights = {
+        "tests/heavy.py::h1": 50.0, "tests/heavy.py::h2": 50.0,
+        "tests/light.py::l1": 1.0, "tests/light.py::l2": 1.0,
+    }
+    shards = coordinator.split_by_file(nodeids, 2, weights)
+    assert [len(shard) for shard in shards] == [2, 2]
+    heavy = next(shard for shard in shards if "tests/heavy.py::h1" in shard)
+    assert all("heavy" in nodeid for nodeid in heavy)
+
+
+def test_make_plan_covers_ship_and_regress():
+    """ship 只排 safe + intrusive；regress 把 API 和 meta 也排进去，且不重不漏。"""
+    safe = ["tests/a.py::a1", "tests/a.py::a2"]
+    intrusive = ["tests/b.py::b1"]
+    regress_ui = ["tests/c.py::c1"]
+    api = ["tests/d.py::d1"]
+    meta = ["tests/e.py::e1"]
+    all_nodeids = safe + intrusive + regress_ui + api + meta
+
+    ship = coordinator.make_plan("ship", safe, intrusive, regress_ui, api, meta, 2, all_nodeids)
+    assert {n for s in ship["app_shards"] for n in s} == set(safe)
+    assert ship["exclusive"] == intrusive
+    assert ship["api"] == [] and ship["meta"] == []
+
+    regress = coordinator.make_plan("regress", safe, intrusive, regress_ui, api, meta, 2, all_nodeids)
+    got = set(regress["exclusive"]) | set(regress["api"]) | set(regress["meta"])
+    for shard in regress["app_shards"]:
+        got |= set(shard)
+    assert got == set(all_nodeids)
+    assert regress["exclusive"] == intrusive
+    assert regress["api"] == api
+
+
+def test_make_plan_rejects_regress_collection_mismatch():
+    """regress 的作业包必须等于 pytest 全量收集；不一致直接拒绝开跑。"""
+    safe = ["tests/a.py::a1"]
+    with pytest.raises(ValueError, match="全量收集不一致"):
+        coordinator.make_plan("regress", safe, [], [], [], [], 2, ["tests/a.py::a1", "tests/b.py::b1"])
+
+
+def test_case_nodeid_roundtrip_shape():
+    """JUnit 的 classname + name 能还原成 pytest nodeid（重跑只喂失败项）。"""
+    case = {"classname": "tests.xhan_helper.test_x", "name": "test_a[p]"}
+    assert coordinator.case_nodeid(case) == "tests/xhan_helper/test_x.py::test_a[p]"
+
+
+def test_merge_retry_replaces_only_failed():
+    """重跑结果只替换第一次失败的用例；已通过的用例不被二次结果覆盖。"""
+    first = [
+        {"classname": "c", "name": "pass", "status": "passed", "time": 1, "detail": ""},
+        {"classname": "c", "name": "flake", "status": "failed", "time": 1, "detail": "boom"},
+        {"classname": "c", "name": "stays", "status": "failed", "time": 1, "detail": "bad"},
+    ]
+    retry = [
+        {"classname": "c", "name": "flake", "status": "passed", "time": 2, "detail": ""},
+        {"classname": "c", "name": "pass", "status": "failed", "time": 2, "detail": "ignored"},
+    ]
+    merged = coordinator.merge_retry(first, retry)
+    by_name = {case["name"]: case for case in merged}
+    assert by_name["flake"]["status"] == "passed"
+    assert by_name["pass"]["status"] == "passed"
+    assert by_name["stays"]["status"] == "failed"
+
+
+def test_junit_roundtrip_keeps_status_and_detail(tmp_path):
+    """合并后的 JUnit 必须能被 report.parse_junit 原样读回（状态 / 详情 / 跳过原因）。"""
+    cases = [
+        {"classname": "tests.t", "name": "ok", "status": "passed", "time": 0.5, "detail": ""},
+        {"classname": "tests.t", "name": "bad", "status": "failed", "time": 1.5, "detail": "trace"},
+        {"classname": "tests.t", "name": "skip", "status": "skipped", "time": 0, "detail": "why"},
+    ]
+    path = tmp_path / "junit.xml"
+    coordinator.write_junit(cases, path)
+    parsed = {case["name"]: case for case in parse_junit(path)}
+    assert parsed["ok"]["status"] == "passed"
+    assert parsed["bad"]["status"] == "failed"
+    assert "trace" in parsed["bad"]["detail"]
+    assert parsed["skip"]["status"] == "skipped"
+    assert parsed["skip"]["detail"] == "why"
+
+
+def test_map_gate_rewrites_logs_relative_to_run_dir(tmp_path):
+    """job 自己的 gate 日志改写成 run 级相对路径，且不修改原 dict。"""
+    gate = {"key": "dev", "label": "后端", "rc": 0, "seconds": 3, "log": "gate-dev.log"}
+    item = coordinator.map_gate(gate, tmp_path / "safe-0", tmp_path, "[safe-0]", "safe-0:")
+    assert item["log"] == "safe-0/gate-dev.log"
+    assert item["label"] == "[safe-0] 后端"
+    assert item["key"] == "safe-0:dev"
+    assert gate["log"] == "gate-dev.log"
+
+
+def test_overall_rc_counts_rc1_without_failed_cases():
+    """CEF/报告失败只有 rc=1、没有失败用例，门也必须红；环境失败归 3。"""
+    assert coordinator.overall_rc([]) == 0
+    assert coordinator.overall_rc([0, 0]) == 0
+    assert coordinator.overall_rc([0, 1]) == 1
+    assert coordinator.overall_rc([0, 3]) == 3
+    assert coordinator.overall_rc([1, 3]) == 1
+
+
+def test_stop_terminates_process_group(tmp_path):
+    """异常兜底会终止整个 worker 进程组（连 pytest 子进程），不是只杀外壳。"""
+    import subprocess
+    import sys
+
+    fh = (tmp_path / "child.log").open("w", encoding="utf-8")
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(30)"],
+        stdout=fh, stderr=subprocess.STDOUT, start_new_session=True,
+    )
+    coordinator._stop((None, proc, 0, None, fh))
+    assert proc.poll() is not None
+
+
+def test_cef_ok_uses_worker_failure_format(tmp_path):
+    """worker 失败写的是 `FAIL: ...`（不含 cef_check）；最后一行不是 PASS 就必须红。"""
+    (tmp_path / "cef.log").write_text("PASS cef_check: attach\n", encoding="utf-8")
+    assert coordinator.cef_ok(tmp_path)
+    (tmp_path / "cef.log").write_text("FAIL: click failed\n", encoding="utf-8")
+    assert not coordinator.cef_ok(tmp_path)
+    (tmp_path / "cef.log").write_text(
+        "PASS cef_check: attach\nFAIL: later step\n", encoding="utf-8"
+    )
+    assert not coordinator.cef_ok(tmp_path)
+    (tmp_path / "cef.log").write_text("PASS cef_check (skipped: no app)\n", encoding="utf-8")
+    assert coordinator.cef_ok(tmp_path)
+    assert not coordinator.cef_ok(tmp_path / "missing")
+
+
+def test_settings_precedence_and_retry_zero():
+    """配置覆盖顺序 CLI > 环境变量 > local > base；retry=0 合法（关闭重跑）。"""
+    assert settings.resolve({"app_slots": 2}, {}, {}).app_slots == 2
+    assert settings.resolve({"app_slots": 2}, {"app_slots": 3}, {}).app_slots == 3
+    assert settings.resolve({"app_slots": 2}, {"app_slots": 3}, {"app_slots": "4"}).app_slots == 4
+    resolved = settings.resolve({"app_slots": 2}, {}, {}, cli_slots=5, cli_retry=0)
+    assert (resolved.app_slots, resolved.retry_failed) == (5, 0)
+    with pytest.raises(ValueError, match="app_slots"):
+        settings.resolve({"app_slots": 0}, {}, {})
+
+
+def test_inventory_diff_report_is_bounded():
+    """清单 diff 最多列 40 条，余下只报总数（失败信息不刷屏）。"""
+    missing = [f"tests/a.py::t{i}" for i in range(60)]
+    report = inventory.diff_report(missing, [], limit=40)
+    lines = report.splitlines()
+    assert len([line for line in lines if line.startswith("  - ")]) == 40
+    assert "还有 20 条" in report
+    assert "共 60 处差异" in report
+
+
+def test_inventory_reads_collected_nodeids():
+    """collect-only 输出只取 nodeid 行，忽略统计尾行与空行。"""
+    stdout = (
+        "tests/xhan_helper/test_a.py::test_one\n"
+        "tests/xhan_helper/test_a.py::test_two[1]\n"
+        "\n"
+        "2/2 tests collected in 0.01s\n"
+    )
+    assert inventory.collected_nodeids(stdout) == [
+        "tests/xhan_helper/test_a.py::test_one",
+        "tests/xhan_helper/test_a.py::test_two[1]",
+    ]
+
+
+def test_suite_problems_uses_bounded_diff():
+    """suite_problems 的失败信息沿用 ≤40 条 diff，不整表打印。"""
+    problem = inventory.suite_problems(
+        ["tests/a.py::a"], [f"tests/a.py::t{i}" for i in range(50)]
+    )
+    assert problem and "少了 50 条" in problem
+    assert sum(1 for line in problem.splitlines() if line.startswith("  - ")) <= 40
+
+
+def test_adapter_rejects_bad_slug_before_touching_disk(tmp_path):
+    """adapter 在碰磁盘前就拒绝非法 slug（防止写进奇怪的数据根）。"""
+    from uitest.targets.xhan_helper import adapter
+
+    with pytest.raises(ValueError, match="非法 slug"):
+        adapter.clone_app(tmp_path / "missing.app", "Bad Slug", tmp_path / "slot")
+
+
+def test_config_files_load_local_override(tmp_path, monkeypatch):
+    """uitest.local.json 覆盖 uitest.json；环境变量未设置时不受宿主影响。"""
+    monkeypatch.delenv("XHAN_UITEST_APP_SLOTS", raising=False)
+    monkeypatch.delenv("XHAN_UITEST_RETRY_FAILED", raising=False)
+    base = tmp_path / "uitest.json"
+    local = tmp_path / "uitest.local.json"
+    base.write_text(json.dumps({"app_slots": 2, "retry_failed": 1}), encoding="utf-8")
+    local.write_text(json.dumps({"app_slots": 3}), encoding="utf-8")
+    assert settings.load(base_file=base, local_file=local).app_slots == 3

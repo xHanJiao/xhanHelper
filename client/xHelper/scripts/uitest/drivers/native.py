@@ -49,6 +49,9 @@ def tools_available() -> bool:
 
 
 def _run_json(cmd: list[str], timeout: float = 60) -> dict:
+    bad = [arg for arg in cmd if not isinstance(arg, str)]
+    if bad:
+        raise NativeError(f"命令参数必须是字符串（收到 {bad!r}）")
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired as exc:
@@ -84,6 +87,11 @@ class NativeDriver:
     # ---------- agent-desktop ----------
 
     def agent(self, *args: str, timeout: float = 60) -> dict:
+        bad = [arg for arg in args if not isinstance(arg, str)]
+        if bad:
+            raise NativeError(
+                f"agent-desktop 参数必须是字符串（收到 {bad!r}；通常是元素没有 ref_id）"
+            )
         return _run_json(["agent-desktop", *args], timeout=timeout)
 
     def windows(self) -> list[dict]:
@@ -377,6 +385,44 @@ end tell
             time.sleep(0.5)
         raise NativeError(f"等不到文本 {text!r}（{timeout}s）{('：' + last) if last else ''}")
 
+    def wait_text_element(self, native_id: str, text: str, timeout: float = 20) -> dict:
+        """静态文本双证：identifier 存在 + 同文案的静态文本存在。
+
+        Text 在 `find` 里通常没有 ref_id（不能 get/click）；返回的 match 仅用于断言。
+        """
+        self.wait_native(native_id, timeout=timeout)
+        return self.wait_text(text, timeout=min(timeout, 10))
+
+    def require_ref(self, match: dict, label: str = "元素") -> str:
+        """取可交互元素的 ref_id；Text/分隔线没有 ref 时给出明确错误。"""
+        ref = match.get("ref_id")
+        if not ref:
+            raise NativeError(f"{label}不可交互（没有 ref_id）：{match}")
+        return ref
+
+    def scroll_sidebar_until(self, native_id: str, timeout: float = 30,
+                             dy: int = -10, pause: float = 0.4) -> dict:
+        """在右栏投物理滚轮，直到 identifier 出现。
+
+        AX 滚动语义对 AXScrollArea 报 ACTION_NOT_SUPPORTED，只能物理滚；因此调用方
+        必须已经持有 `native.focus()` 并 `activate()`（前台 App 才收得到滚轮）。
+        """
+        sidebar = (self.bridge.state().get("layout") or {}).get("right_sidebar") or {}
+        if not sidebar:
+            raise NativeError("bridge.state 没有 right_sidebar 布局，无法定位滚轮")
+        x = float(sidebar["x"]) + float(sidebar["width"]) / 2
+        y = float(sidebar["y"]) + float(sidebar["height"]) / 2
+        deadline = time.time() + timeout
+        last = ""
+        while time.time() < deadline:
+            try:
+                return self.find_native(native_id)
+            except NativeError as exc:
+                last = str(exc)
+                self.mouse_wheel(x, y, dy=dy)
+                time.sleep(pause)
+        raise NativeError(f"滚动 {timeout:.0f}s 仍看不到 {native_id}{('：' + last) if last else ''}")
+
     def type_native(self, native_id: str, text: str, timeout: float = 30,
                     headed: bool = False) -> dict:
         """输入文本；SwiftUI TextField 的 AX set-value 不触发绑定，headed 走物理键盘。"""
@@ -422,6 +468,8 @@ end tell
         return payload
 
     def click_ref(self, ref: str) -> dict:
+        if not ref:
+            raise NativeError("click_ref 需要 ref_id，收到空值（Text 元素不能点）")
         payload = self.agent("click", ref)
         if not payload.get("ok"):
             raise NativeError(f"点击 {ref} 失败：{payload.get('error')}")

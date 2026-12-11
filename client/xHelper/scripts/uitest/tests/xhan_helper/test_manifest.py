@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from uitest.drivers import inventory
 from uitest.drivers.catalog import collect, render
 
 UITEST_DIR = Path(__file__).resolve().parents[2]
@@ -30,16 +31,13 @@ def test_suite_inventory(request):
         pytest.skip("只在 --regress 检查")
     if request.config.option.keyword or request.config.option.markexpr:
         pytest.skip("过滤运行不检查清单完整性")
+    if os.environ.get("XHAN_UITEST_SHARDED") == "1":
+        pytest.skip("协调器分片运行：清单已由开跑前预检覆盖")
 
-    got = {item.nodeid for item in request.session.items}
-    missing = sorted(EXPECTED - got)
-    extra = sorted(got - EXPECTED)
-    assert not missing and not extra, (
-        "用例清单变了：\n"
-        f"少了：{missing}\n"
-        f"多了：{extra}\n"
-        "确认是预期变更后更新 targets/xhan_helper/baseline/suite.json"
+    problem = inventory.suite_problems(
+        [item.nodeid for item in request.session.items], sorted(EXPECTED)
     )
+    assert not problem, problem
 
 
 def test_case_catalog_is_current():

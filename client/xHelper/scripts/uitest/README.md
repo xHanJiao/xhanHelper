@@ -1,6 +1,6 @@
 # 后台 UI 测试（P0a 探针 / P0a.5 多实例 / P0b bridge + CDP / P0c 原生 UI / P1 验收门 / P2 自起后端 / P2.2 基线回归 / 并行门）
 
-> **先看 [`CASES.md`](CASES.md)**：200 条用例的中文说明、标记和单跑命令。
+> **先看 [`CASES.md`](CASES.md)**：210 条用例的中文说明、标记和单跑命令。
 > 本 README 讲运行方式、安全边界和实现细节。
 
 ## 目录
@@ -182,17 +182,17 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 `tests/xhan_helper/test_contracts.py` 22 条契约（鉴权/字段/AX）；`tests/xhan_helper/test_surfaces.py` 5 条面板薄片；
 `tests/xhan_helper/test_images.py` 6 条图片网格（布局、来源筛选、灯箱、单删、多选批删、分页）；
 `tests/xhan_helper/test_documents.py` 5 条文档面板、`test_artifacts.py` 3 条灵阅面板（数据工厂直写测试 SQLite）。
-`--ship` 一起跑（148 条安全档 + 14 条侵入，共 **162** 条），约 3–5 分钟（并行门约 2–4 分钟）。
-默认（无 flag）和 `--dev-server` 只跑安全档：去掉 25 条侵入用例与 38 条 regress，
-共 **148** 条（本地隔离模式下其中 4 条旅程 skip）。
+`--ship` 一起跑（153 条安全档 + 19 条侵入，共 **172** 条），约 3–5 分钟（并行门约 2–4 分钟）。
+默认（无 flag）和 `--dev-server` 只跑安全档：去掉 30 条侵入用例与 43 条 regress，
+共 **153** 条（本地隔离模式下其中 4 条旅程 skip）。
 `--regress` 再跑 `regress` 标记的用例（API 工具旅程、右栏面板第二次点击、输入栏停止、
-两条全屏、窗口快捷键、拖拽、面板状态矩阵、文档/灵阅/图片搜索与分页等），共 **200** 条（163 个测试函数），约 10–15 分钟；
+两条全屏、窗口快捷键、拖拽、面板状态矩阵、文档/灵阅/图片搜索与分页等），共 **210** 条（173 个测试函数），约 10–15 分钟；
 同时启动故障代理。
 
 ### 用户在用电脑时：安全档 / 侵入档
 
 大部分用例走桥状态注入 + AX 语义点击，不移动光标、不抢前台（安全档），可以边用电脑边跑。
-标了 `@pytest.mark.intrusive` 的有 25 条：
+标了 `@pytest.mark.intrusive` 的有 30 条：
 
 - `native_02` / `native_03`：断言后台操作后前台与鼠标坐标不变
 - `native_04` / `native_05`：菜单、确认框、文件面板
@@ -210,6 +210,10 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 - `test_document_pagination_loads_more` / `test_artifact_pagination_loads_more` / `test_image_pagination_loads_more`：物理滚轮触发加载更多
 - `test_chrome_sidebar_shortcut`：真实 ⌘⇧B 开合右栏
 - `test_chrome_close_tab_shortcut`：真实 ⌘W 关右栏当前 tab
+- `test_input_enter_send_and_newline`：真实 Enter 发送 / Shift+Enter 换行
+- `test_conversation_dropdown_switches` / `test_conversation_new_chat`：点下拉行会抢前台（`--headed` 点击）
+- `test_conversation_archive_on_hover`：真实指针悬停出归档键
+- `test_conversation_new_chat_shortcut`：真实 ⌘N
 
 - 默认（无 flag）和 `--dev-server` 用 `-m "not regress and not intrusive"`，完全不碰这些。
 - `--ship` / `--regress` 带侵入档，但每条开跑前读 `HIDIdleTime`：要求硬件空闲 ≥5s，

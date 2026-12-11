@@ -121,6 +121,9 @@ class Bridge:
     def set_draft_attachments(self, enabled: bool) -> dict:
         return self.call("set_draft_attachments", enabled=enabled)
 
+    def refresh_conversations(self) -> dict:
+        return self.call("refresh_conversations")
+
     def set_composer_overlays(self, enabled: bool, expanded: bool = False) -> dict:
         return self.call("set_composer_overlays", enabled=enabled, expanded=expanded)
 

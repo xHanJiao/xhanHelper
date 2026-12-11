@@ -304,6 +304,20 @@ App 只需要遵守很小的 adapter 契约，不需要实现点击/截图/AX �
 
 ## 7. 后续变更
 
+- 2026-12-11（B5 输入栏 + 会话）：输入栏补 5 条（完全信任确认框、无痕待生效开关、附件托盘清空后
+  发送禁用、空输入发送禁用、Enter 发送 / Shift+Enter 换行），会话新增 `test_conversations.py`
+  5 条（下拉切换、`+` 新建、API 改名后刷新、悬停归档、⌘N）。产品代码只补了附件托盘「清空全部」
+  的 `chat.attachments.clear` identifier 与测试桥 `refresh_conversations`（下拉重载）；测试驱动补
+  `click_ref/click_button(_retry)` 的 `headed`、`hover_native`。实测 agent-desktop 的交互策略
+  拒绝 headless 点击 popover 行（`POLICY_DENIED: popover_command`），所以点下拉行/悬停归档走
+  `--headed` 并标 `intrusive`，`--ship` 时电脑空闲才跑。套件 210 / 安全档 153 / `--ship` 172 /
+  `--regress` 210，侵入 30。实测 `--safe` 153 全绿（154s / 167s）；`--ship` 安全档全绿、
+  新增 5 条侵入用例全过，7 条原有侵入用例失败（后台设置/文件面板窗口未暴露给 AX，与本批无关）。
+  影响文件：
+  `xHelper/Shared/{Views/AttachmentViews.swift,Services/XHTestBridge.swift}`、
+  `drivers/{native,bridge_client}.py`、`tests/xhan_helper/{test_input_bar,test_conversations}.py`、
+  `suite.json`、`CASES.md`、`coverage.md`、`README.md`、`uitest-explained.md`、本文件。
+
 - 2026-12-11（构建产物复用：base slug 固定 + showBuildSettings 缓存）：实测同一份代码重跑
   xcodebuild 是 no-op（产物 mtime/哈希不变），时间花在「跑一遍确认」与「并行门每次换新
   slug → 重写 Info.plist + 重签整个 app」。并行门的基准 app 改用按 worktree 固定的
@@ -752,11 +766,15 @@ client/xHelper/scripts/uitest/run_parallel.sh --plan-only    # 只打印作业�
 
 ### 13.4 实测（本机 8GB M1，2026-12-11）
 
-- `--safe` 148 条（构建复用后）：构建 15s，两 slot **238s / 238s**，全绿 148 passed；
-  报告 `.opencode/html/uitest-p0b/20261211-220228-parallel/report.html`。同一份代码连跑时
+- `--safe` 153 条（B5 收口）：构建 12s，两 slot **154s / 167s**，全绿 153 passed；
+  报告 `.opencode/html/uitest-p0b/20261211-235547-parallel/report.html`。同一份代码连跑时
   base 构建 30s → 16–19s（xcodebuild 无产物变化，`showBuildSettings` 缓存命中 0.07s）。
+- `--ship` 172 条（B5 收口）：安全档 153 全绿（165s / 158s）；B5 新增 5 条侵入用例全过。
+  另有 7 条原有侵入用例失败，错误均为 `window_without_accessibility_element`（后台设置/文件面板
+  窗口未暴露给 AX），与本批无关；报告
+  `.opencode/html/uitest-p0b/20261212-000441-parallel/report.html`。
 - `--regress` 182 条（B4 收口）：**182 passed / 2 skipped / 14m42s**；报告
-  `.opencode/html/uitest-p0b/20261211-193620-parallel/report.html`。当前 200 条的完整回归
+  `.opencode/html/uitest-p0b/20261211-193620-parallel/report.html`。当前 210 条的完整回归
   按节奏放到 B7、B10。
 - API worker：8 条工具旅程接 `--fake-llm` 后 **0.2s 全过**（原真实 LLM 约 855s）；
   plan 写工具仍被服务端拦截。UI 旅程暂用真实 LLM。
@@ -777,4 +795,4 @@ P0/P1/P2 的缺口、批次、预算与验收标准见
 - 文档地图 / 测试约定：UI 用例人话目录在 `client/xHelper/scripts/uitest/CASES.md`，新增/改名用例需同步生成。
 - 多实例排查入口：`run_uitest.sh --doctor`（只读列出 prod/dev/uitest 归属、桥端口、双开/残留）。
 - 并行门入口：`run_parallel.sh`（`drivers/coordinator.py` + `uitest.json` 的 `app_slots`；按机器用 `--slots` / `XHAN_UITEST_APP_SLOTS` 调）。
-- release 收口时更新 `AGENTS.md` 里的 UI 套件条数（当前 `--ship` 162 / `--regress` 200；安全档 148）。
+- release 收口时更新 `AGENTS.md` 里的 UI 套件条数（当前 `--ship` 172 / `--regress` 210；安全档 153）。

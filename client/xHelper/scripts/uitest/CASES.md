@@ -92,6 +92,16 @@
 | `test_api_shape` | 列表接口的热点字段一个都不少（新增字段不拦）。 | — |
 | `test_ax_inventory` | 主窗稳定 identifier 一个都不能少；新增不拦（增量不该让基线红）。 | — |
 
+## test_conversations（`test_conversations.py`）
+
+| 用例 | 验证什么 | 标记 |
+|---|---|---|
+| `test_conversation_dropdown_switches` | 点顶栏会话胶囊选另一个会话：当前会话 id 与消息内容都跟着切换。 | `intrusive` |
+| `test_conversation_new_chat` | 从已有会话点 +：新空白 tab、tab 数 +1；空白态再点 + 复用空 tab 不叠加。 | `intrusive` |
+| `test_conversation_rename_refreshes` | API 改名 + 桥刷新后，下拉里显示新标题。 | — |
+| `test_conversation_archive_on_hover` | hover 会话行出现归档键：点掉后行消失、API 列表也不再返回（真实指针，需前台）。 | `intrusive` |
+| `test_conversation_new_chat_shortcut` | ⌘N 从已有会话新建空白 tab（真实键盘，需前台）。 | `intrusive` |
+
 ## 并行门自身（`test_coordinator.py`）
 
 | 用例 | 验证什么 | 标记 |
@@ -200,6 +210,11 @@
 |---|---|---|
 | `test_input_mode_toggle` | 计划模式胶囊：点一下切 plan、再点回 work，状态以桥为准。 | — |
 | `test_input_expanded_composer` | 全屏输入：打开、写草稿、收起后草稿留在普通输入框。 | — |
+| `test_input_trust_confirm` | 完全信任：取消不改状态；确认后开启；再点一次直接关闭。 | — |
+| `test_input_ephemeral_toggle` | 空白会话开无痕 → 待生效 → 再点取消；状态以桥 chat.ephemeral 为准。 | — |
+| `test_input_attachments_tray` | 桥注入两张草稿图：托盘出现、只发图也能发；清空后托盘消失、发送禁用。 | — |
+| `test_input_send_disabled` | 发送键跟随草稿：空输入禁用、输入后可发、再清空又禁用（不真发送）。 | — |
+| `test_input_enter_send_and_newline` | Shift+Enter 换行不发送；Enter 真正落一条 user 消息（真实键盘，需前台）。 | `intrusive` |
 | `test_input_stop_generation` | 流式中点停止键：后端还在生成时 UI 能立刻停下（流式状态转 false）。 | `regress` |
 
 ## 聊天旅程（`test_journeys.py`）

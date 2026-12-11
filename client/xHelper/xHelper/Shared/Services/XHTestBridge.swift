@@ -220,7 +220,7 @@ final class XHTestBridge {
     private static let commandNames = [
         "state", "open_url", "open_file", "clear_data", "set_engine",
         "select_tab", "reset_engine_preferences", "close_all_tabs", "refresh_active_panel",
-        "refresh_home",
+        "refresh_home", "refresh_conversations",
         "open_file_panel", "resize_window", "set_sidebar_open", "set_sidebar_width",
         "set_pip", "set_draft_attachments", "set_composer_overlays", "show_launch_tip",
         "simulate_launch",
@@ -246,6 +246,11 @@ final class XHTestBridge {
         case "refresh_home":
             // 测试用：等价一轮对话结束，让首页六路数据与面板缓存回源。
             NotificationCenter.default.post(name: .chatTurnEnded, object: nil)
+            return (200, ["ok": true, "result": ["refreshed": true]])
+
+        case "refresh_conversations":
+            // 测试用：数据工厂直写测试库 / API 改名后，让顶栏下拉重载列表。
+            NotificationCenter.default.post(name: .conversationListNeedsRefresh, object: nil)
             return (200, ["ok": true, "result": ["refreshed": true]])
 
         case "open_url":

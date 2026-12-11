@@ -20,7 +20,8 @@
 | 账单/记忆卡片 | `test_journeys.py::test_journey_05_bill_and_memory_cards`（`--regress`） | 真实写库；两张卡文案、点账单开列表、点记忆开详情 |
 | 卡片尺寸一致 / 叠卡层数 / 展开 | `test_journeys.py::test_journey_06_card_size_uniform`（`--regress`） | 同一会话里「单张一轮」与「同轮三张」的卡片 AX 宽高完全一致；窄窗 + 右栏开时，同轮 2 张收起态卡背热区宽 14pt（只垫 1 层，不看着像 3 张）、同轮 3 张 28pt（2 层），点卡背分别展开到 2/3 张；物理点最后一张可见卡的卡面（右缘内 4pt）→ 右栏切账单且叠卡不展开 |
 | 8 类工具链路 | `test_agent_journeys.py`（8，`--regress`） | `tool_calls_json` 含目标工具 + 对应 DB 行/效果 |
-| 输入栏 | `test_input_bar.py`（3） | 计划模式胶囊状态切换、全屏输入草稿同步、流式中停止（`--regress`） |
+| 输入栏 | `test_input_bar.py`（8） | 计划模式胶囊状态切换、全屏输入草稿同步、停止（`--regress`）；完全信任确认（取消/开启/再点关闭）、无痕待生效开关、附件托盘清空后发送禁用、空输入发送禁用、Enter 发送 / Shift+Enter 换行（`intrusive`） |
+| 会话切换 | `test_conversations.py`（5） | 顶栏下拉切换会话 id 与消息内容、`+` 新建空白 tab（再点复用）、API 改名后下拉刷新标题、悬停归档后行与 API 列表都消失（`intrusive`）、⌘N 新建（`intrusive`） |
 | 右栏面板第二次点击 | `test_panels.py`（3，`--regress`） | 文档行→阅读器、灵阅行→产物 tab、记忆卡→详情、账单表头筛选开/关；文档/灵阅由数据工厂直写测试 SQLite，不再调 LLM |
 | 数据工厂 / 故障注入 | `test_fault_proxy.py`（2）、`test_fixtures.py`（2） | 代理透传 / 500 / 延迟 / SSE 不整包缓冲 / 规则清除；数据工厂拒绝非 `uitest` 库与数据根 |
 | 面板状态矩阵 | `test_panel_states.py`（8，`--regress`） | 账单一/文档/灵阅/图片：500 → `page.error` + 重试恢复；延迟 → `page.loading`；账单/文档搜索无结果与清空恢复 |
@@ -34,8 +35,9 @@
 | 假 LLM（API worker） | `test_fake_llm.py`（7） | 意图识别、`expose_tools → 目标工具 → 收尾` 回放、marker 取 `<user_query>` 末尾、topic namer 只看本条 `<memory>`、Ark embedding 响应形状 |
 | 多实例归属 / 构建残留 | `test_doctor.py`（6）、`test_override_state.py`（5）、`test_ownership.py`（11） | `uitest doctor` 的进程/bundle 归属判定；override 被 SIGKILL 后仍还原用户文件；桥/主窗 pid、bundle、slug 与实例清单一致；窗口永远全量清单 + pid 收窄，`agent()` 拒绝 `--app`，全仓扫描防回潮 |
 
-会碰物理鼠标/键盘/前台的 25 条标了 `intrusive`（native_02–10、deep_02–05、拖拽、窗口快捷键 2 条、
-账单搜索/分页 2 条、面板搜索 2 条、文档/灵阅搜索与分页 4 条、图片分页 1 条）：
+会碰物理鼠标/键盘/前台的 30 条标了 `intrusive`（native_02–10、deep_02–05、拖拽、窗口快捷键 2 条、
+账单搜索/分页 2 条、面板搜索 2 条、文档/灵阅搜索与分页 4 条、图片分页 1 条、
+输入栏 Enter/会话下拉 2 条/悬停归档/⌘N）：
 默认门不选；`--ship`/`--regress` 在电脑空闲时才跑，用户操作中会 skip（见 README）。
 
 子任务旅程用纯服务端的 `user_context`；`file_explore` / `web_explore` 需要客户端工具回传

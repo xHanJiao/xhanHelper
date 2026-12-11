@@ -4,8 +4,8 @@
 - 状态：调研完成，**已拍板**，按 B0–B10 批次执行
 - 分支：`feat/uitest-coverage-p0`
 - 范围：**仅 macOS 客户端**；iOS 已弃用，不进本轮任何批次
-- 当前基线（2026-12-11 B4 收口 + 窗口定位加固）：200 条用例 / 163 个测试函数；
-  安全档 148、`--ship` 162、`--regress` 200；
+- 当前基线（2026-12-11 B5 收口）：210 条用例 / 173 个测试函数；
+  安全档 153、`--ship` 172、`--regress` 210；
   B4 完整回归 182 passed / 2 skipped / 14m42s，之后新增的单测由安全档覆盖
 
 ## 0. 结论
@@ -243,21 +243,23 @@
 - `test_input_trust_confirm`：点完全信任 → 确认框 → 取消不改状态；再开 → 确认后按钮态变化。
 - `test_input_ephemeral_toggle`：空白会话开无痕 → 待生效 → 再点取消；状态以桥 `chat.ephemeral` 为准。
 - `test_input_attachments_tray`：桥注入两张草稿图 → 托盘显示两张 → 清空后发送键禁用。
-- `test_input_send_disabled_and_enter`：空输入发送禁用；输入后 Enter 发送；
-  Shift+Enter 换行（断言输入框仍有多行文本）。
-- `test_input_voice_mode_entry`（可选）：点语音入口进入语音条，退出后恢复输入框；
+- `test_input_send_disabled`：空输入发送禁用、输入后启用、清空再禁用（不发消息）。
+- `test_input_enter_send_and_newline`：Enter 发送 / Shift+Enter 换行（真实键盘，`intrusive`）。
+- `test_input_voice_mode_entry`（可选，未做）：点语音入口进入语音条，退出后恢复输入框；
   不实际录音。
 
-前置：桥 `state.chat` 增加 `ephemeral`、`full_trust`、`draft_attachments` 数量。
+前置：桥 `state.chat` 的 `ephemeral`、`full_trust`、`draft_attachments` 已具备。
 
-### P1-2 会话切换（3 条）
+### P1-2 会话切换（5 条）
 
 新增 `test_conversations.py`：
 
-- `test_conversation_dropdown_switches`：点顶栏会话胶囊 → 选另一个会话 → 消息切换。
-- `test_conversation_new_chat`：点 `+` 和 Cmd+N 各新建一次 → 空聊天、tab 数增加。
-- `test_conversation_rename_archive`：API 改名后下拉显示新标题；hover 归档/删除 →
-  会话从列表消失（需要新增下拉行 identifier）。
+- `test_conversation_dropdown_switches`：点顶栏会话胶囊 → 选另一个会话 → 消息切换
+  （点 popover 行会被 agent-desktop 交互策略拒绝 headless，标 `intrusive`）。
+- `test_conversation_new_chat`：点 `+` → 空聊天、tab 数增加；空白态再点不叠加。
+- `test_conversation_new_chat_shortcut`：Cmd+N 新建（真实键盘，`intrusive`）。
+- `test_conversation_rename_refreshes`：API 改名 + 桥刷新后下拉显示新标题。
+- `test_conversation_archive_on_hover`：hover 行 → 归档 → 会话从列表消失（`intrusive`）。
 
 ### P1-3 浏览器真实界面（5–6 条）
 

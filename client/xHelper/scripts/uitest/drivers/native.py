@@ -342,6 +342,17 @@ end tell
         except (KeyError, TypeError, ValueError) as exc:
             raise NativeError(f"bounds 字段不全：{value}") from exc
 
+    def hover_native(self, native_id: str, surface: str | None = None) -> dict:
+        """把真实指针移到元素中心（`--headed`）：只给悬停才出现的控件用。
+
+        会移动鼠标，调用方必须已持有 `native.focus()` 并把测试实例切到前台。
+        """
+        element = self.find_native(native_id, surface)
+        payload = self.agent("hover", element["ref_id"], "--headed")
+        if not payload.get("ok"):
+            raise NativeError(f"悬停 {native_id} 失败：{payload.get('error')}")
+        return payload
+
     def drag_xy(
         self,
         x1: float,
@@ -367,9 +378,13 @@ end tell
             raise NativeError(f"拖拽 ({x1},{y1})→({x2},{y2}) 失败：{payload.get('error')}")
         return payload
 
-    def click_button(self, native_id: str, surface: str | None = None) -> dict:
+    def click_button(self, native_id: str, surface: str | None = None,
+                     headed: bool = False) -> dict:
         element = self.find_button(native_id, surface)
-        payload = self.agent("click", element["ref_id"])
+        args = ["click", element["ref_id"]]
+        if headed:
+            args.append("--headed")
+        payload = self.agent(*args)
         if not payload.get("ok"):
             raise NativeError(f"点击按钮 {native_id} 失败：{payload.get('error')}")
         return payload
@@ -410,11 +425,11 @@ end tell
         raise NativeError(f"等不到按钮 {name!r}（{timeout}s）{('：' + last) if last else ''}")
 
     def click_button_retry(self, native_id: str, retries: int = 3,
-                           surface: str | None = None) -> None:
+                           surface: str | None = None, headed: bool = False) -> None:
         """侧栏开合有动画，AXPress 偶尔在过渡帧失败；只对按钮重试。"""
         for attempt in range(retries):
             try:
-                self.click_button(native_id, surface)
+                self.click_button(native_id, surface, headed=headed)
                 return
             except NativeError:
                 if attempt == retries - 1:
@@ -537,10 +552,14 @@ end tell
             raise NativeError(f"滚轮失败：{payload.get('error')}")
         return payload
 
-    def click_ref(self, ref: str) -> dict:
+    def click_ref(self, ref: str, headed: bool = False) -> dict:
         if not ref:
             raise NativeError("click_ref 需要 ref_id，收到空值（Text 元素不能点）")
-        payload = self.agent("click", ref)
+        args = ["click", ref]
+        if headed:
+            # 点 popover 行会关弹层/抢焦点，agent-desktop 的交互策略只允许 headed。
+            args.append("--headed")
+        payload = self.agent(*args)
         if not payload.get("ok"):
             raise NativeError(f"点击 {ref} 失败：{payload.get('error')}")
         return payload

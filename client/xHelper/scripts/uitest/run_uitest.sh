@@ -210,6 +210,9 @@ cleanup() {
     if [ "${FAKE_ARK_OWNED:-0}" = "1" ] && [ -n "${FAKE_ARK_PID:-}" ]; then
       echo "==> 保留假方舟：pid=${FAKE_ARK_PID}（停止：kill ${FAKE_ARK_PID}）" >&2
     fi
+    if [ "${FAULT_PROXY_OWNED:-0}" = "1" ] && [ -n "${FAULT_PROXY_PID:-}" ]; then
+      echo "==> 保留故障代理：${FAULT_PROXY_URL}（停止：kill ${FAULT_PROXY_PID}）" >&2
+    fi
     return
   fi
   if [ "${SERVER_OWNED:-0}" = "1" ] && [ -n "${SERVER_PID:-}" ]; then
@@ -228,6 +231,12 @@ cleanup() {
       kill -9 "$FAKE_ARK_PID" 2>/dev/null || true
     fi
     echo "==> 已停止假方舟（pid=${FAKE_ARK_PID}）"
+  fi
+  if [ "${FAULT_PROXY_OWNED:-0}" = "1" ] && [ -n "${FAULT_PROXY_PID:-}" ]; then
+    kill "$FAULT_PROXY_PID" 2>/dev/null || true
+    for _ in $(seq 1 10); do kill -0 "$FAULT_PROXY_PID" 2>/dev/null || break; sleep 0.1; done
+    kill -9 "$FAULT_PROXY_PID" 2>/dev/null || true
+    echo "==> 已停止故障代理（pid=${FAULT_PROXY_PID}）"
   fi
   python3 - "$SLUG" <<'PYCLEAN' || true
 import sys
@@ -308,6 +317,9 @@ SERVER_LOG=""
 SERVER_OWNED=0
 FAKE_ARK_PID=""
 FAKE_ARK_OWNED=0
+FAULT_PROXY_PID=""
+FAULT_PROXY_OWNED=0
+FAULT_PROXY_URL=""
 
 same_dir() {
   [ -d "$1" ] && [ -d "$2" ] || return 1
@@ -415,6 +427,32 @@ check_server_owner() {
   fi
 }
 
+start_fault_proxy() {
+  local port_file="$OUT/fault-proxy.port"
+  rm -f "$port_file"
+  python3 "$TARGET_DIR/fault_proxy.py" --target "$SERVER" \
+    --port-file "$port_file" --log-file "$OUT/fault-proxy.jsonl" \
+    >> "$OUT/fault-proxy.log" 2>&1 &
+  FAULT_PROXY_PID=$!
+  FAULT_PROXY_OWNED=1
+  for _ in $(seq 1 50); do
+    [ -s "$port_file" ] && break
+    if ! kill -0 "$FAULT_PROXY_PID" 2>/dev/null; then
+      echo "error: 故障代理启动失败（看 $OUT/fault-proxy.log）" >&2
+      return 1
+    fi
+    sleep 0.1
+  done
+  local port
+  port=$(cat "$port_file" 2>/dev/null || true)
+  if [ -z "$port" ]; then
+    echo "error: 故障代理 5s 内没有写出端口（看 $OUT/fault-proxy.log）" >&2
+    return 1
+  fi
+  FAULT_PROXY_URL="http://127.0.0.1:$port"
+  echo "==> [regress] 故障代理：$FAULT_PROXY_URL -> $SERVER"
+}
+
 # 远程测试模式：准备后端并注册独立测试用户。失败 = UI 未验（exit 3），不假绿。
 if [ "$REMOTE" = "1" ]; then
   DEV_START=$(date +%s)
@@ -440,9 +478,15 @@ if [ "$REMOTE" = "1" ]; then
       start_own_server || DEV_RC=1
     fi
   fi
+  APP_SERVER="$SERVER"
+  if [ "$DEV_RC" = "0" ] && [ "$REGRESS" = "1" ]; then
+    start_fault_proxy || DEV_RC=1
+    if [ -n "$FAULT_PROXY_URL" ]; then APP_SERVER="$FAULT_PROXY_URL"; fi
+  fi
   if [ "$DEV_RC" = "0" ]; then
     set +e
-    python3 "$TARGET_DIR/dev_auth.py" prepare --slug "$SLUG" --server "$SERVER" --out "$OUT/dev-auth.json" \
+    python3 "$TARGET_DIR/dev_auth.py" prepare --slug "$SLUG" --server "$SERVER" \
+      --app-server "$APP_SERVER" --out "$OUT/dev-auth.json" \
       2>&1 | tee -a "$OUT/gate-dev.log"
     DEV_RC=${PIPESTATUS[0]}
     set -e
@@ -474,6 +518,9 @@ if [ "$REMOTE" = "1" ]; then
   export XHAN_UITEST_DEV_SERVER="$SERVER"
   export XHAN_UITEST_DEV_LOG="$SERVER_LOG"
   export XHAN_UITEST_AUTH_FILE="$OUT/dev-auth.json"
+fi
+if [ -n "$FAULT_PROXY_URL" ]; then
+  export XHAN_UITEST_FAULT_PROXY="$FAULT_PROXY_URL"
 fi
 if [ "$REGRESS" = "1" ]; then
   export XHAN_UITEST_FULL=1

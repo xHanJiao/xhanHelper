@@ -2964,19 +2964,20 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
         let sites = recommendedSites()
         var tilesHTML = ""
         for site in sites {
+            let testID = "newtab.tile.\(site.host)"
             if let emoji = site.emoji {
                 tilesHTML += """
-                  <a href="\(site.url)"><span class="icon">\(emoji)</span><span class="label">\(site.title)</span></a>\n
+                  <a href="\(site.url)" data-testid="\(testID)"><span class="icon">\(emoji)</span><span class="label">\(site.title)</span></a>\n
                 """
             } else if let uri = FaviconStore.shared.inlineDataURI(forHost: site.host) {
                 // 有本地缓存就内联：站点不可达时远端 favicon 会一直挂住（图空、也没有字母兜底）
                 tilesHTML += """
-                  <a href="\(site.url)"><img class="favicon" src="\(uri)"><span class="label">\(site.title)</span></a>\n
+                  <a href="\(site.url)" data-testid="\(testID)"><img class="favicon" src="\(uri)"><span class="label">\(site.title)</span></a>\n
                 """
             } else {
                 let firstChar = String(site.host.prefix(1)).uppercased()
                 tilesHTML += """
-                  <a href="\(site.url)"><img class="favicon" src="https://\(site.host)/favicon.ico" onerror="this.style.display='none';this.nextElementSibling.style.display=''"><span class="icon fallback" style="display:none">\(firstChar)</span><span class="label">\(site.title)</span></a>\n
+                  <a href="\(site.url)" data-testid="\(testID)"><img class="favicon" src="https://\(site.host)/favicon.ico" onerror="this.style.display='none';this.nextElementSibling.style.display=''"><span class="icon fallback" style="display:none">\(firstChar)</span><span class="label">\(site.title)</span></a>\n
                 """
             }
         }
@@ -2995,7 +2996,7 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
         .label{position:absolute;bottom:8px;left:2px;right:2px;font-size:10px;text-align:center;opacity:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;transition:opacity .15s}
         a:hover .label{opacity:1}
         </style></head><body>
-        <h1>打开网址开始浏览</h1>
+        <h1 data-testid="newtab.title">打开网址开始浏览</h1>
         <div class="tiles">
         \(tilesHTML)</div>
         </body></html>

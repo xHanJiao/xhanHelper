@@ -11,8 +11,9 @@ import Network
 ///
 /// 协议：`GET /health`、`GET /capabilities`、`POST /command`（Bearer token）。
 /// 命令：state / open_url / open_file / clear_data / set_engine / select_tab /
-///       resize_window / set_sidebar_open / set_sidebar_width / set_pip / set_draft_attachments /
-///       set_composer_overlays / logs / quit。
+///       close_all_tabs / refresh_active_panel / resize_window / set_sidebar_open /
+///       set_sidebar_width / set_pip / set_draft_attachments / set_composer_overlays /
+///       logs / quit。
 @MainActor
 final class XHTestBridge {
     static let shared = XHTestBridge()
@@ -218,7 +219,7 @@ final class XHTestBridge {
 
     private static let commandNames = [
         "state", "open_url", "open_file", "clear_data", "set_engine",
-        "select_tab", "reset_engine_preferences", "close_all_tabs",
+        "select_tab", "reset_engine_preferences", "close_all_tabs", "refresh_active_panel",
         "open_file_panel", "resize_window", "set_sidebar_open", "set_sidebar_width",
         "set_pip", "set_draft_attachments", "set_composer_overlays", "show_launch_tip",
         "simulate_launch",
@@ -230,6 +231,16 @@ final class XHTestBridge {
         switch command {
         case "state":
             return (200, ["ok": true, "result": state()])
+
+        case "refresh_active_panel":
+            guard let panel = provider.rightSidebar?.activePanel else {
+                return (409, ["ok": false, "error": "右栏没有活动面板"])
+            }
+            NotificationCenter.default.post(
+                name: .sidebarPanelAction,
+                object: SidebarPanelActionEvent(panel: panel, action: .refresh)
+            )
+            return (200, ["ok": true, "result": ["panel": panel.rawValue]])
 
         case "open_url":
             guard let raw = args["url"] as? String, let url = URL(string: raw),
@@ -495,6 +506,8 @@ final class XHTestBridge {
             "mouse": ["x": Double(NSEvent.mouseLocation.x), "y": Double(NSEvent.mouseLocation.y)],
             "ui_ready": provider.rightSidebar != nil,
             "default_engine": BrowserEngineRouter.defaultEngine.rawValue,
+            "appearance": UserDefaults.standard.string(forKey: "color_scheme") ?? "system",
+            "font_scale": FontSizeManager.shared.scale,
             "modal": NSApp.modalWindow.map { String(describing: type(of: $0)) } ?? "",
             "launch_tips": launchTipsState(),
             "screen_width": Double(NSScreen.main?.frame.width ?? 0),
@@ -525,6 +538,9 @@ final class XHTestBridge {
                 "streaming": vm?.isStreaming ?? false,
                 "turn_active": vm?.isTurnActive ?? false,
                 "tab_count": manager.tabs.count,
+                "ephemeral": vm?.isEphemeral ?? false,
+                "full_trust": ToolTrustStore.shared.fullTrust,
+                "draft_attachments": vm?.draftAttachments.count ?? 0,
             ]
         }
         if let sidebar = provider.rightSidebar {

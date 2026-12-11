@@ -1,6 +1,6 @@
 # 后台 UI 测试（P0a 探针 / P0a.5 多实例 / P0b bridge + CDP / P0c 原生 UI / P1 验收门 / P2 自起后端 / P2.2 基线回归）
 
-> **先看 [`CASES.md`](CASES.md)**：123 条用例的中文说明、标记和单跑命令。
+> **先看 [`CASES.md`](CASES.md)**：127 条用例的中文说明、标记和单跑命令。
 > 本 README 讲运行方式、安全边界和实现细节。
 
 ## 目录
@@ -81,8 +81,14 @@ python3 client/xHelper/scripts/uitest/drivers/user_idle.py --now   # 0=离场 / 
 
 - `seed.py`：每轮注册新测试用户后，用 `POST /api/bills/import` 写一条固定账单
   （`UITEST基线午餐`）；文档/灵阅没有创建 API，面板薄片按「有数据断言行、无数据断言空态」。
-  图片有上传接口，`tests/xhan_helper/test_images.py` 用它造网格布局夹具。不直写测试库，唯一例外是
-  该夹具给测试库补 `description` / 改 `source` 两列（只碰这两列）。种子失败 → exit 3（UI 未验）。
+  图片有上传接口，`tests/xhan_helper/test_images.py` 用它造网格布局夹具。
+- `targets/xhan_helper/fixtures.py`：测试数据工厂，只写自起测试 SQLite
+  （`XHAN_UITEST_OUT/backend-data/xhan_helper.db`）和测试实例书架
+  （`xhanHelper-dev-uitest-*/Books`）；路径不含 `uitest` 直接拒绝。文档/灵阅/账单/备忘/会话
+  都带 `UITEST` 标记，`test_panels.py` 已改为直写夹具，不再为了列表调真实 LLM。
+- `targets/xhan_helper/fault_proxy.py`：`--regress` 时 App 连接本地故障代理（测试 API 仍直连
+  自起后端）。默认透传；控制口 `POST /__fault` 可按路径注入 500 / 延迟 / 401，`DELETE /__fault`
+  清空。SSE 走流式透传，不整包缓冲。种子/故障失败 → exit 3（UI 未验）。
 - `tests/xhan_helper/test_contracts.py`：9 个热点 GET 的顶层字段（`targets/xhan_helper/baseline/api-shapes.json`）、
   无 token 401、未知路由 404、主窗稳定 identifier（`targets/xhan_helper/baseline/ax.json`，只拦缺失，新增不拦）。
 - `tests/xhan_helper/test_surfaces.py`：账单/书架/灵阅/文档/图片 5 个原生面板各一条，断言真实数据或空态。
@@ -132,7 +138,7 @@ node targets/xhan_helper/cef_check.cjs uitest-probe
 `~/Library/Application Support/xhanHelper-dev-<slug>/test-bridge.json`（0600），
 `--test-bridge` + 测试实例才启动，空闲 30 分钟自动停止。命令：
 `state / open_url / open_file / open_file_panel / clear_data / set_engine / select_tab /
-reset_engine_preferences / close_all_tabs / resize_window / show_launch_tip / simulate_launch / logs / quit`；
+reset_engine_preferences / close_all_tabs / refresh_active_panel / resize_window / show_launch_tip / simulate_launch / logs / quit`；
 `open_file_panel` / `show_launch_tip` / `simulate_launch` 只给测试用（前者打开原生文件面板、面板内仍走原生交互；
 后两者分别按需唤起小贴士卡、按真实启动时序重放引导/小贴士，测试实例平时不自动弹）；不做任意 JS eval，WK 不接。
 
@@ -146,11 +152,11 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 `tests/xhan_helper/test_contracts.py` 22 条契约（鉴权/字段/AX）；`tests/xhan_helper/test_surfaces.py` 5 条面板薄片；
 `tests/xhan_helper/test_images.py` 2 条图片网格（布局 + 来源筛选）。
 `--ship` 一起跑（12 浏览器 + 9 原生 + 5 深度 + 22 契约 + 5 面板 + 2 图片网格 + 2 输入栏 +
-18 布局 + 22 条纯逻辑/清单 + 4 真实旅程 = 101 条），约 3–5 分钟。
-默认（无 flag）和 `--dev-server` 只跑安全档：去掉 17 条侵入用例与 24 条 regress，
-共 90 条（本地隔离模式下其中 4 条旅程 skip）。
+18 布局 + 26 条纯逻辑/清单/数据工厂 + 4 真实旅程 = 105 条），约 3–5 分钟。
+默认（无 flag）和 `--dev-server` 只跑安全档：去掉 16 条侵入用例与 22 条 regress，
+共 94 条（本地隔离模式下其中 4 条旅程 skip）。
 `--regress` 再跑 `regress` 标记的用例（API 工具旅程、右栏面板第二次点击、输入栏停止、
-两条全屏、窗口快捷键、拖拽等），共 123 条，约 10–15 分钟。
+两条全屏、窗口快捷键、拖拽等），共 127 条，约 10–15 分钟；同时启动故障代理。
 
 ### 用户在用电脑时：安全档 / 侵入档
 

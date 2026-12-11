@@ -45,6 +45,7 @@ struct BillListView: View {
             Button("清除筛选") { clearAllFilters() }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .accessibilityIdentifier("bill.filter.clear")
         }
         .multilineTextAlignment(.center)
         .padding(20)
@@ -76,6 +77,7 @@ struct BillListView: View {
                     items: viewModel.bills,
                     hasMore: viewModel.hasMore,
                     onLoadMore: { await viewModel.loadMore() },
+                    rowIdentifier: { "bill.row.\($0.id)" },
                     filterContent: activeFilter != nil ? {
                         AnyView(
                             ZStack(alignment: .topTrailing) {
@@ -223,6 +225,7 @@ struct BillListView: View {
                 }
                 .buttonStyle(.borderless)
                 .foregroundColor(.secondary)
+                .accessibilityIdentifier("bill.filter.clear")
                 Button("应用") {
                     viewModel.filterStartDate = dateToString(draftStart)
                     viewModel.filterEndDate = dateToString(draftEnd)
@@ -231,6 +234,7 @@ struct BillListView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(Color("appAccent"))
+                .accessibilityIdentifier("bill.filter.apply")
             }
             .frame(maxWidth: .infinity, alignment: .center)
         }
@@ -275,12 +279,14 @@ struct BillListView: View {
                 }
                 .buttonStyle(.borderless)
                 .foregroundColor(.secondary)
+                .accessibilityIdentifier("bill.filter.clear")
                 Button("应用") {
                     Task { await viewModel.load() }
                     activeFilter = nil
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(Color("appAccent"))
+                .accessibilityIdentifier("bill.filter.apply")
             }
             .frame(maxWidth: .infinity, alignment: .center)
         }
@@ -322,12 +328,14 @@ struct BillListView: View {
                 }
                 .buttonStyle(.borderless)
                 .foregroundColor(.secondary)
+                .accessibilityIdentifier("bill.filter.clear")
                 Button("应用") {
                     Task { await viewModel.load() }
                     activeFilter = nil
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(Color("appAccent"))
+                .accessibilityIdentifier("bill.filter.apply")
             }
             .frame(maxWidth: .infinity, alignment: .center)
         }

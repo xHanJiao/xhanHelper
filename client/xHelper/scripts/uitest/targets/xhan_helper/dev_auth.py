@@ -287,6 +287,7 @@ def main() -> int:
     p_prepare = sub.add_parser("prepare")
     p_prepare.add_argument("--slug", required=True)
     p_prepare.add_argument("--server", default=DEFAULT_SERVER)
+    p_prepare.add_argument("--app-server", help="App 实际连接的地址（默认=--server，regress 走故障代理）")
     p_prepare.add_argument("--out", help="auth.json 路径（0600）")
 
     p_clear = sub.add_parser("clear")
@@ -316,7 +317,7 @@ def main() -> int:
         except DevServerDown as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 3
-        inject(args.slug, args.server, auth)
+        inject(args.slug, args.app_server or args.server, auth)
         if args.out:
             write_auth_file(args.out, auth)
         print(auth["username"])

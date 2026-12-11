@@ -625,6 +625,12 @@ worktree 的后端代码**；即使合并回 main 也不解决——门验的是
   桥 pid/bundle/slug 与 `instance.json`，主窗必须属于该 pid。
 - 单测：`test_override_state.py`（5）、`test_doctor.py`（6）、`test_ownership.py`（4）。
 
+## UI 覆盖路线图（2026-12-11，已拍板）
+
+P0/P1/P2 的缺口、批次、预算与验收标准见
+[`ui-coverage-roadmap.md`](ui-coverage-roadmap.md)。本轮只覆盖 macOS；数据工厂只写自起
+测试 SQLite / 测试实例数据根，故障注入走本地 HTTP 代理，不引入像素基线。
+
 ## AGENTS.md 影响
 
 - 客户端约定（agent 不跑 xcodebuild / UI 验收触发）：`build_instance.sh`、`user_idle.py` 路径改为 `targets/xhan_helper/`、`drivers/`。

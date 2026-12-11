@@ -34,6 +34,7 @@ struct LightboxModifier: ViewModifier {
 
                     lightbox
                 }
+                .accessibilityIdentifier("image.lightbox")
             }
         }
     }

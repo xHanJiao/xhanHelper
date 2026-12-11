@@ -425,6 +425,7 @@ struct AttachmentPreviewView: View {
                 }
                 .buttonStyle(.plain)
                 .keyboardShortcut(.cancelAction)
+                .accessibilityIdentifier("image.lightbox.close")
             }
             .padding(10)
 

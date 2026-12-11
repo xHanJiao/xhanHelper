@@ -31,6 +31,8 @@ struct HomeEntryCard: View {
 
     let asset: String
     let title: String
+    /// AX 稳定标识（UI 测试用）：`home.card.<panel>`
+    let identifier: String
     /// 会变的那一行（本月 ¥1,284 / 128 条 / 2 个标签 …）
     let primary: String
     /// 更弱的补充行（32 笔 / 最近 昨天），没有就不渲染
@@ -52,6 +54,7 @@ struct HomeEntryCard: View {
     init(
         asset: String,
         title: String,
+        identifier: String,
         primary: String,
         secondary: String?,
         tint: Color,
@@ -63,6 +66,7 @@ struct HomeEntryCard: View {
     ) {
         self.asset = asset
         self.title = title
+        self.identifier = identifier
         self.primary = primary
         self.secondary = secondary
         self.tint = tint
@@ -104,6 +108,7 @@ struct HomeEntryCard: View {
         }
         .buttonStyle(.plain)
         .help(title)
+        .accessibilityIdentifier(identifier)
     }
 
     private var infoCard: some View {
@@ -149,6 +154,7 @@ struct HomeEntryCard: View {
             }
             .buttonStyle(.plain)
             .help(title)
+            .accessibilityIdentifier(identifier)
         }
         .frame(height: height)
         .modifier(HomeCardChrome(hovered: hovered))
@@ -180,6 +186,7 @@ struct HomeEntryCard: View {
                 }
                 .buttonStyle(.plain)
                 .help(title)
+                .accessibilityIdentifier(identifier)
 
                 ForEach(infoRows.prefix(3)) { row in
                     HomeInfoRowView(row: row)
@@ -227,6 +234,7 @@ struct HomeEntryCard: View {
         }
         .buttonStyle(.plain)
         .help(title)
+        .accessibilityIdentifier(identifier)
     }
 
     // MARK: - 组成件
@@ -392,6 +400,7 @@ private struct HomeInfoRowView: View {
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
         .help(row.title)
+        .accessibilityIdentifier("home.row.\(row.id)")
     }
 
     @ViewBuilder private var icon: some View {

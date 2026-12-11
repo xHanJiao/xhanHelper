@@ -183,6 +183,7 @@ struct TopBarView: View {
                 // 参数与 CapsuleGroup 逐字一致 —— 三处胶囊必须同款，改一处记得改另两处。
                 .shadow(color: .black.opacity(0.12), radius: 4, y: 2)
                 .help("切换会话")
+                .accessibilityIdentifier("conversation.switcher")
                 .popover(isPresented: $showConversationMenu, arrowEdge: .bottom) {
                     conversationMenu
                 }
@@ -198,6 +199,7 @@ struct TopBarView: View {
                 // 与「切换会话」胶囊/ CapsuleGroup 同款常驻阴影，见上一条注释
                 .shadow(color: .black.opacity(0.12), radius: 4, y: 2)
                 .help("新会话")
+                .accessibilityIdentifier("conversation.new")
             } else {
                 conversationSwitcherLabel(cap: labelCap)
                 plusButtonLabel
@@ -317,6 +319,7 @@ struct TopBarView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("conversation.row.\(conv.id)")
 
             if isHovered {
                 Button {
@@ -332,6 +335,7 @@ struct TopBarView: View {
                 }
                 .buttonStyle(.plain)
                 .help(isEphemeral ? "销毁" : "归档")
+                .accessibilityIdentifier("conversation.archive.\(conv.id)")
             }
 
             if isHovered || isPinned {
@@ -345,6 +349,7 @@ struct TopBarView: View {
                 }
                 .buttonStyle(.plain)
                 .help(isPinned ? "取消置顶" : "置顶")
+                .accessibilityIdentifier("conversation.pin.\(conv.id)")
             }
 
             // 时间固定在最右侧：hover 出的操作按钮排在其左侧

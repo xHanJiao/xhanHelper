@@ -269,8 +269,12 @@ private struct BookShelfCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            BookCoverImage(title: book.title, url: coverURL)
-                .overlay(alignment: .topTrailing) {
+            Button(action: onOpen) {
+                BookCoverImage(title: book.title, url: coverURL)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("book.row.\(book.id)")
+            .overlay(alignment: .topTrailing) {
                     Menu {
                         Button("在 Finder 中显示", action: onReveal)
                         Divider()
@@ -317,6 +321,7 @@ private struct BookShelfCard: View {
                     .foregroundColor(.secondary)
                     .monospacedDigit()
                     .fixedSize()
+                    .accessibilityIdentifier("book.progress.\(book.id)")
             }
             .padding(.top, 1)
         }

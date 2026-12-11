@@ -119,6 +119,7 @@ struct SidebarHomeView: View {
         return HomeEntryCard(
             asset: "sidebar_browser",
             title: "浏览器",
+            identifier: "home.card.浏览器",
             primary: count == 0 ? "未打开" : "\(count) 个标签",
             secondary: nil,
             tint: Color("accentSecondary"),
@@ -205,6 +206,7 @@ struct SidebarHomeView: View {
         return HomeEntryCard(
             asset: card.asset,
             title: panel.rawValue,
+            identifier: "home.card.\(panel.rawValue)",
             primary: card.primary,
             secondary: card.secondary,
             tint: tint(for: panel),
@@ -424,6 +426,7 @@ struct HomeMoreMenu: View {
             .contentShape(Rectangle())
             .help("更多功能")
             .accessibilityLabel("更多功能")
+            .accessibilityIdentifier("home.more")
         }
         .sheet(item: $activeSheet) { item in
             sheetView(item)

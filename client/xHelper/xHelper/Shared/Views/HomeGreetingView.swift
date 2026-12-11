@@ -25,6 +25,7 @@ struct HomeGreetingView: View {
         VStack(alignment: .leading, spacing: spacing) {
             Text(SidebarHomeFormat.greeting(hour: Calendar.current.component(.hour, from: now)))
                 .font(.system(size: titleSize, weight: .semibold))
+                .accessibilityIdentifier("home.greeting")
 
             Button(action: onStatsTap) {
                 todayLine
@@ -32,6 +33,7 @@ struct HomeGreetingView: View {
             }
             .buttonStyle(.plain)
             .help("查看备忘")
+            .accessibilityIdentifier("home.stats")
         }
     }
 

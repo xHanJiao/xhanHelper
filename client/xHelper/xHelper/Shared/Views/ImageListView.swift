@@ -211,6 +211,7 @@ struct ImageListView: View {
         .buttonStyle(.plain)
         .padding(4)
         .help("删除")
+        .accessibilityIdentifier("image.delete.\(item.id)")
     }
 
     /// 大图预览：全尺寸按需拉（只有点开过的图才进共享缓存）

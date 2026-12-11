@@ -81,6 +81,20 @@
 | `test_review_flags_override_residue_only_without_live_slug` | override 残留只在没有同 slug 实例时报警。 | — |
 | `test_review_ignores_historical_instances_but_flags_wrong_owner` | 历史实例清单换 pid 不算问题，清单与 pid 身份不符才是。 | — |
 
+## test_fault_proxy（`test_fault_proxy.py`）
+
+| 用例 | 验证什么 | 标记 |
+|---|---|---|
+| `test_fault_proxy_passthrough_and_control` | 默认透传；注入 500 命中后恢复；DELETE 清规则；非法正则 400。 | — |
+| `test_fault_proxy_delay_and_sse_streaming` | 延迟规则真的拖慢；SSE 首块先到、末块后到（代理没有整包缓冲）。 | — |
+
+## test_fixtures（`test_fixtures.py`）
+
+| 用例 | 验证什么 | 标记 |
+|---|---|---|
+| `test_db_guard_rejects_non_uitest_paths` | 路径里没有 uitest / 文件名或父目录不对，都拒绝。 | — |
+| `test_books_dir_rejects_non_uitest_slug` | 书架只写 xhanHelper-dev-uitest-*；prod/dev slug 直接拒绝。 | — |
+
 ## 图片库（`test_images.py`）
 
 | 用例 | 验证什么 | 标记 |

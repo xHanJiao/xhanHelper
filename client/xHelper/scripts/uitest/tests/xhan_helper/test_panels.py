@@ -1,70 +1,35 @@
 """右栏面板的第二次点击：列表行 → 详情/阅读器，不是只渲染列表。
 
-数据用 API 旅程种（文档/灵阅没有创建 API），都按唯一标记查，避免共用测试
-用户时认错行；只在 `--regress`（真实后端）跑。
+文档/灵阅没有创建 API，直接写自起测试 SQLite（数据工厂）；只按唯一 id 断言，
+不依赖真实 LLM。只在 `--regress`（自起后端）跑。
 """
 
 from __future__ import annotations
 
 import time
-import uuid
 
 import pytest
 
 from uitest.drivers.bridge_client import wait_for
 from uitest.drivers.native import NativeDriver
+from uitest.targets.xhan_helper import fixtures
 
 pytestmark = pytest.mark.regress
 
-TURN_TIMEOUT = 180
-
-
-def _wait_items(api, path: str, key: str, predicate, timeout: float = TURN_TIMEOUT):
-    deadline = time.time() + timeout
-    last = ""
-    while time.time() < deadline:
-        items = (api.get(path) or {}).get(key) or []
-        last = f"{key} {len(items)} 条"
-        for item in items:
-            if predicate(item):
-                return item
-        time.sleep(1)
-    raise AssertionError(f"等不到目标数据（{timeout}s，最后：{last}）")
-
 
 @pytest.fixture(scope="module")
-def panel_seed(api) -> dict:
-    """种齐文档 / 灵阅两条数据（缺什么才调 LLM）。"""
-    stamp = time.strftime("%H%M%S") + uuid.uuid4().hex[:4]
-    title = f"UI 面板文档 {stamp}"
-    body = f"PANEL_DOC_BODY_{stamp}"
-    page = f"UI 面板页面 {stamp}"
-
-    docs = (api.get("/api/documents?limit=50") or {}).get("documents") or []
-    doc = next((item for item in docs if item.get("title") == title), None)
-    if doc is None:
-        cid = api.create_conversation()
-        api.chat(
-            f"用 document 工具创建一篇文档并保存：标题是「{title}」，"
-            f"正文第一行写「{body}」，audience 用 finished。建好后只回复 DONE。",
-            cid,
-        )
-        doc = _wait_items(api, "/api/documents?limit=50", "documents",
-                          lambda item: item.get("title") == title)
-
-    artifacts = (api.get("/api/artifacts?limit=50") or {}).get("items") or []
-    art = next((item for item in artifacts if item.get("title") == page), None)
-    if art is None:
-        cid = api.create_conversation()
-        api.chat(
-            f"用 html 工具创建一个单页，标题「{page}」：内容是一页三步旅行计划，"
-            "带 2 个标签。创建好后只回复 DONE。",
-            cid,
-        )
-        art = _wait_items(api, "/api/artifacts?limit=50", "items",
-                          lambda item: item.get("title") == page)
-
-    return {"doc": doc, "body": body, "artifact": art}
+def panel_seed(auth) -> dict:
+    """种一篇成品文档 + 一页灵阅；无本地测试库时 skip（复用外部后端）。"""
+    try:
+        conn = fixtures.connect()
+    except fixtures.FixtureGuardError as exc:
+        pytest.skip(str(exc))
+    try:
+        docs = fixtures.seed_documents(conn, auth["user_id"], finished=1, internal=0, trash=0)
+        arts = fixtures.seed_artifacts(conn, auth["user_id"], count=1)
+    finally:
+        conn.close()
+    return {"doc": docs[0], "body": docs[0]["body_marker"], "artifact": arts[0]}
 
 
 @pytest.fixture(autouse=True)
@@ -83,6 +48,9 @@ def _open_panel(native: NativeDriver, bridge, panel: str) -> None:
         timeout=15,
         message=f"右栏没有切到面板 {panel}",
     )
+    # 面板有 30s 内存缓存：夹具刚写库时，打开面板可能命中旧列表。强制回源一次。
+    time.sleep(0.4)
+    bridge.call("refresh_active_panel")
 
 
 def _active_tab(bridge) -> str:

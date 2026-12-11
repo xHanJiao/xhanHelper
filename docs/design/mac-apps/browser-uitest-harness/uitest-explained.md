@@ -1,0 +1,120 @@
+# UI 测试底座：一页说明
+
+> 面向 agent 的压缩索引；给人看的完整版是 `design.md`、`README.md`、`CASES.md`。
+> 用例数字以 `client/xHelper/scripts/uitest/targets/xhan_helper/baseline/suite.json` 为准。
+
+## 它是什么
+
+一套跑在 macOS 上的端到端 UI 测试：从当前 worktree 编译一个**独立 bundle id** 的
+`xhanHelper` 测试实例，连**独立 SQLite** 后端，用原生 AX、DEBUG 测试桥、CEF CDP
+和 HTTP/SSE 四只手驱动真实界面，断言界面与数据库两边都对。
+
+它替代的是「每次改完手动把 App 点一遍」，不替代单元测试。
+
+## 当前规模（2026-12-11）
+
+| 口径 | 数量 |
+|---|---:|
+| 收集用例（pytest nodeid） | **127** |
+| 测试函数 | 101 |
+| 安全档（默认 / `--dev-server`） | 94 |
+| 验收门 `--ship` | 105 |
+| 完整回归 `--regress` | 127 |
+| 侵入用例 | 16 |
+
+- 参数化展开：`test_api_requires_auth` 10、`test_api_shape` 9、
+  `test_bug_034_topbar_clears_card` 6、`test_layout_width_matrix` 5。
+- 侵入用例分布：`--ship` 比安全档多 11 条；`--regress` 另有 5 条。
+- 最近一次完整回归：2026-12-10 **123 passed / 0 failed**；2026-12-11 扩到 127 后首轮
+  123 passed / 4 failed（缓存与容器 identifier 问题，已修并单测复验），待全量复跑。
+
+## 7 个巡逻区
+
+| 区 | 条数 | 主要文件 |
+|---|---:|---|
+| 真实对话旅程 | 18 | `test_journeys.py` 7、`test_agent_journeys.py` 8、`test_input_bar.py` 3 |
+| 原生窗口与菜单 | 18 | `test_native_ui.py` 11、`test_deep_probe.py` 5、`test_window_chrome.py` 2 |
+| 浏览器与 CDP | 12 | `test_browser_bridge.py` |
+| 接口契约 | 22 | `test_contracts.py` |
+| 面板与图片 | 10 | `test_surfaces.py` 5、`test_images.py` 2、`test_panels.py` 3 |
+| 布局几何 | 19 | `test_layout.py` |
+| 用例护栏 | 28 | `test_manifest.py` 3、`test_protocol.py` 3、`test_catalog.py` 2、`test_layout_manifest.py` 1、`test_doctor.py` 6、`test_override_state.py` 5、`test_ownership.py` 4、`test_fault_proxy.py` 2、`test_fixtures.py` 2 |
+
+「用例护栏」不测 App，测测试本身没烂：清单没被悄悄删、CASES.md 没过期、
+桥协议没被改坏、多实例归属没串、构建残留能自愈。
+
+## 一次运行（以 `--ship` 为例）
+
+1. 静态门：`make ci` → `ci-frontend` → `swift test`；不过就不开 App。
+2. 起一次性后端：从当前 worktree `go build`，独立 SQLite（`APP_ENV=test`）、
+   一次性测试用户、基线账单、本地假方舟；端口优先 8080–8089。
+3. 构建测试实例：独立 DerivedData；bundle id / 数据根 / 日志 / 偏好域 / CDP 端口
+   全部带 slug；开测试桥，连第 2 步后端。
+4. 跑用例：`--ship` 跑 101 条；侵入用例开跑前要求电脑空闲 ≥5 秒，有人操作就跳过。
+5. CDP 自检：Playwright 连 CEF 验标题、点击、导航、清 cookie，证明网页真能渲染。
+6. 出报告并拆沙盘：`report.html` + 失败现场；`--keep` 可留实例手工点。
+
+退出码：`0` 全绿 / `1` 真失败 / `3` 没验成（后端起不来、锁屏、端口抢不到；
+**UI 未验，不算通过**）。
+
+## 四只手
+
+| 手 | 能干什么 | 不能干什么 |
+|---|---|---|
+| HTTP / SSE | 登录、直接发聊天、查库、验 401/字段 | 证明界面更新了 |
+| 测试桥（DEBUG only） | 读侧栏/tab/窗口/布局、切引擎、开 URL/文件、注入启动态 | 点控件、任意 JS eval、碰 WK 页面 |
+| 原生 AX / 真输入 | 真点击/键盘/拖拽、按 identifier 定位、截图、读 AX 树、点 Dock | 后台发键盘（要前台）、读 SwiftUI 内部状态 |
+| CEF CDP | 网页内点击/导航/断言、真实渲染 | 原生控件、WK 页面 |
+
+## 安全边界
+
+- **只碰一次性沙盘**：独立 SQLite、独立用户、独立 bundle id、独立端口；不写 prod。
+- `--dev-server` 复用本 worktree 的 `make dev` 时才会写 dev 库；`--ship` / `--regress`
+  永远自起独立 SQLite。
+- 安全档不点鼠标、不抢前台；侵入档才碰物理鼠标/键盘/前台。
+- 合成事件不会刷新 `HIDIdleTime`，测试不会把自己当成「有人在用」。
+- 构建 / 实例 / 焦点 / 鼠标各一把锁，多 worktree 并行不打架。
+
+## 常用命令
+
+```bash
+client/xHelper/scripts/uitest/run_uitest.sh                    # 安全档
+client/xHelper/scripts/uitest/run_uitest.sh --dev-server       # 同上，调试用
+client/xHelper/scripts/uitest/run_uitest.sh --ship             # 验收门
+client/xHelper/scripts/uitest/run_uitest.sh --regress          # 完整回归
+client/xHelper/scripts/uitest/run_uitest.sh --doctor           # 只读诊断进程归属
+client/xHelper/scripts/uitest/run_uitest.sh --dev-server -- -k <函数名>  # 单条
+```
+
+报告在 `.opencode/html/uitest-p0b/<时间戳>/report.html`。
+
+## 文件地图
+
+```
+client/xHelper/scripts/uitest/
+├── run_uitest.sh                 # 入口：门 / 起后端 / 构建 / pytest / 报告
+├── protocol/                     # 桥协议版本与信封校验
+├── drivers/                      # native / bridge / api / locks / artifacts / report / catalog
+├── targets/xhan_helper/          # App 专有：常量、构建、测试用户、种子、假方舟、基线
+├── tests/xhan_helper/            # 123 条用例
+├── CASES.md                      # 用例目录（由源码生成，test_manifest 校验）
+└── README.md
+```
+
+## 已知未覆盖 / 风险
+
+- 双击标题栏缩放**未自动化**：`hiddenTitleBar` 下 topbar 覆盖标题区，真实双击不触发
+  系统缩放；需要产品先补手势。
+- `--regress` 仍依赖真实 LLM 选工具；模型偶发选错会造成假红。
+- `-k` / `-m` 过滤运行时跳过用例清单对账；只有完整门才校验 `suite.json`。
+- 后台流水线（摘要/记忆/事件/画像）、云端 Web 前端、admin、分享页、语音、MCP、
+  像素截图基线、LLM 文本快照不在本门内。
+- CEF 版本落后时只是警告，不会自动升级。
+
+## 维护约定
+
+- 新增/删除用例后：重新生成 `CASES.md`，并把 `suite.json` 更新为当前收集结果；
+  `--regress` 会强制核对。
+- 用例说明写在测试函数 docstring 第一行，改说明后重新生成 `CASES.md`，不要手改。
+- 改桥协议必须同步 `protocol/` 与 `test_protocol.py`；改关键 identifier 要同步
+  `targets/xhan_helper/baseline/ax.json`。

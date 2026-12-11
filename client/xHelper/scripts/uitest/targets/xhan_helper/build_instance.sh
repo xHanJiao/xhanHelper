@@ -255,7 +255,9 @@ if [ "$LAUNCH" = "1" ]; then
   if [ -n "${PID:-}" ]; then
     open -b "$EXPECTED_ID" 2>/dev/null || true
     for _ in $(seq 1 20); do
-      if agent-desktop list-windows --app xhanHelper 2>/dev/null \
+      # 不能带 --app：同名 dev/prod App 同时跑时，agent-desktop 按名字可能只返回
+      # 其中一个进程的窗口，测试实例的主窗会被漏掉。全量清单再按 pid 收窄。
+      if agent-desktop list-windows 2>/dev/null \
         | jq -e --argjson pid "$PID" '.data[] | select(.pid==$pid and .bounds.width > 500)' >/dev/null; then
         break
       fi

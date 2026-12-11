@@ -118,7 +118,8 @@ struct DocumentListView: View {
             footerText: "删除于 " + formatConversationDate(doc.updatedAt),
             style: .document,
             actions: [
-                CardAction(label: "恢复", icon: "arrow.uturn.backward", role: .normal) {
+                CardAction(label: "恢复", icon: "arrow.uturn.backward", role: .normal,
+                           identifier: "document.restore.\(doc.id)") {
                     Task { await viewModel.restore(doc) }
                 }
             ]

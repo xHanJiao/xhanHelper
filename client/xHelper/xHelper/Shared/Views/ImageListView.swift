@@ -144,6 +144,23 @@ struct ImageListView: View {
                 .frame(maxWidth: .infinity)
                 .background(.quaternary.opacity(0.3))
                 .clipped()
+                // 独立的预览/多选按钮：整格 VStack 上挂 identifier 会把子元素（删除按钮）
+                // 的 identifier 全部覆盖成同一个，测试就点不到删除。透明按钮只覆盖缩略图区。
+                .overlay {
+                    Button {
+                        if selecting {
+                            viewModel.toggleSelection(item.id)
+                        } else {
+                            presentPreview(item)
+                        }
+                    } label: {
+                        Color.clear
+                    }
+                    .buttonStyle(.plain)
+                    .help("预览")
+                    .accessibilityLabel("预览图片")
+                    .accessibilityIdentifier("image.open.\(item.id)")
+                }
                 .overlay(alignment: .topTrailing) {
                     if selecting {
                         CardSelectionBadge(isSelected: selected)

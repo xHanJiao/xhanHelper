@@ -58,6 +58,10 @@ def _open_images(native: NativeDriver, bridge) -> None:
         timeout=15,
         message="右栏没有切到图片面板",
     )
+    # tab 没关成（关闭按钮被 tab 溢出挤掉）时只会激活旧面板，.task 不重跑 → 新图看不见。
+    # 显式回源一次，让刚上传/改库的图进入列表。
+    time.sleep(0.4)
+    bridge.call("refresh_active_panel")
 
 
 def test_images_row_top_aligned(native, bridge, api):
@@ -81,6 +85,79 @@ def test_images_row_top_aligned(native, bridge, api):
     b = native.bounds(f"image.tile.{plain}")
     assert abs(a["x"] - b["x"]) > 20, f"两张图不在同一行：{a} vs {b}"
     assert abs(a["y"] - b["y"]) <= 1.0, f"同行卡片顶边不齐：{a} vs {b}"
+
+
+def test_image_lightbox_opens_and_closes(native, bridge, api):
+    """点图 → 大图浮层 → 关闭按钮 → 回网格。"""
+    image_id = api.upload_image(make_png(320, 240))
+    _open_images(native, bridge)
+    native.wait_native(f"image.tile.{image_id}", timeout=20)
+
+    native.click_native(f"image.open.{image_id}")
+    native.wait_native("image.lightbox.close", timeout=20)
+    native.click_button_retry("image.lightbox.close")
+    _wait_gone(native, "image.lightbox.close", timeout=10)
+    native.wait_native(f"image.tile.{image_id}", timeout=10)
+
+
+def test_image_delete_unreferenced(native, bridge, api):
+    """聊天来源、未被引用的图：点删除直接消失，接口也不再返回。"""
+    image_id = api.upload_image(make_png(280, 200))
+    _open_images(native, bridge)
+    native.wait_native(f"image.tile.{image_id}", timeout=20)
+
+    native.click_button_retry(f"image.delete.{image_id}")
+    _wait_gone(native, f"image.tile.{image_id}")
+
+    items = (api.get("/api/images?limit=200") or {}).get("items") or []
+    assert image_id not in {item.get("id") for item in items}
+
+
+def test_image_multi_select_delete(native, bridge, api):
+    """多选两张 → 批量删除 → 确认框 → 两张都消失。"""
+    # 上传按内容去重：两张图必须不同尺寸，否则拿到同一个 id。
+    ids = [api.upload_image(make_png(260, 180)), api.upload_image(make_png(240, 200))]
+    # 普通右栏宽度下 tab-actions 会整组折进顶栏「更多」；PiP 铺开后多选按钮常驻。
+    bridge.set_pip(True)
+    try:
+        _open_images(native, bridge)
+        for image_id in ids:
+            native.wait_native(f"image.tile.{image_id}", timeout=20)
+
+        native.click_button_retry("topbar.tab-multiselect")
+        native.wait_native("selection.delete", timeout=10)
+        native.click_native(f"image.open.{ids[0]}")
+        native.wait_text("已选 1 张", timeout=10)
+        native.click_native(f"image.open.{ids[1]}")
+        native.wait_text("已选 2 张", timeout=10)
+
+        native.click_button_retry("selection.delete")
+        native.click_named_button("删除", surface="sheet")
+        for image_id in ids:
+            _wait_gone(native, f"image.tile.{image_id}")
+    finally:
+        bridge.set_pip(False)
+
+
+@pytest.mark.intrusive
+def test_image_pagination_loads_more(native, bridge, api):
+    """超过 50 张后滚到底：第一页之外的旧图出现（每页 50）。"""
+    # 上传按内容去重：55 张尺寸各不相同，避免拿到同一个 id。
+    ids = [api.upload_image(make_png(60 + i, 60)) for i in range(55)]
+    oldest = ids[0]
+    second_page = (api.get("/api/images?limit=50&offset=50") or {}).get("items") or []
+    assert oldest in {item.get("id") for item in second_page}, "分页用例需要 >50 张图片"
+
+    # PiP 铺满右栏 → 网格列数更多、总高度更短，物理滚动更容易触底。
+    bridge.set_pip(True)
+    try:
+        _open_images(native, bridge)
+        native.wait_native(f"image.tile.{ids[-1]}", timeout=30)
+        with native.focus():
+            native.activate()
+            native.scroll_sidebar_until(f"image.tile.{oldest}", timeout=60)
+    finally:
+        bridge.set_pip(False)
 
 
 def test_images_source_filter(native, bridge, api):

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from uitest.drivers.native import ownership_errors
+from uitest.drivers.native import ownership_errors, pick_windows
 
 INSTANCE = {
     "pid": 42,
@@ -14,6 +14,16 @@ STATE = {
     "bundle_id": "xhanx.cn.xHelperMac.dev.uitest-probe",
     "test_instance": "uitest-probe",
 }
+
+
+def test_pick_windows_keeps_only_instance_pid():
+    """同名 App 的窗口按 pid 过滤，不混入用户 dev 实例。"""
+    """同名 dev/prod App 同时在跑时，只留本实例 pid 的窗口。"""
+    data = [
+        {"id": "w-user", "pid": 27395, "title": "xhanHelper"},
+        {"id": "w-test", "pid": 11041, "title": "xhanHelper [uitest:uitest-probe]"},
+    ]
+    assert [w["id"] for w in pick_windows(data, 11041)] == ["w-test"]
 
 
 def test_matching_identity_has_no_errors():

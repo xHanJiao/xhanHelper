@@ -48,6 +48,11 @@ def tools_available() -> bool:
     return all(shutil.which(name) for name in ("agent-desktop", "peekaboo"))
 
 
+def pick_windows(data: list[dict], pid: int) -> list[dict]:
+    """只留本实例 pid 的窗口；同名 dev/prod App 的窗口不能混进来。"""
+    return [window for window in data if window.get("pid") == pid]
+
+
 def _run_json(cmd: list[str], timeout: float = 60) -> dict:
     bad = [arg for arg in cmd if not isinstance(arg, str)]
     if bad:
@@ -99,7 +104,15 @@ class NativeDriver:
         if not payload.get("ok"):
             raise NativeError(f"list-windows 失败：{payload.get('error')}")
         data = payload.get("data") or []
-        return [w for w in data if w.get("pid") == self.pid]
+        wins = pick_windows(data, self.pid)
+        if not wins:
+            # 同名 dev/prod App 同时运行时，agent-desktop 按名字可能只返回其中一个进程的窗口。
+            # 退回全量窗口清单，再按 pid 收窄，避免把「没读到」误判成「窗口不存在」。
+            payload = self.agent("list-windows")
+            if not payload.get("ok"):
+                raise NativeError(f"list-windows（全量）失败：{payload.get('error')}")
+            wins = pick_windows(payload.get("data") or [], self.pid)
+        return wins
 
     def main_window_id(self) -> str:
         if self._main_window:
@@ -338,6 +351,39 @@ end tell
         if not payload.get("ok"):
             raise NativeError(f"点击按钮 {native_id} 失败：{payload.get('error')}")
         return payload
+
+    def click_radio(self, name: str) -> dict:
+        """点 segmented Picker 的某一档（AX role=radiobutton，按用户可见文案）。"""
+        args = ["find", "--app", self.app_name, "--window-id", self.main_window_id(),
+                "--role", "radiobutton", "--name", name, "--exact", "--limit", "0"]
+        element = self._find_match(args, f"单选档位 {name}")
+        payload = self.agent("click", element["ref_id"])
+        if not payload.get("ok"):
+            raise NativeError(f"点击档位 {name} 失败：{payload.get('error')}")
+        return payload
+
+    def click_named_button(self, name: str, surface: str | None = None,
+                           timeout: float = 10) -> dict:
+        """按可见文案点按钮；surface=sheet 用于确认框（不依赖系统按钮的 identifier）。"""
+        deadline = time.time() + timeout
+        last = ""
+        while time.time() < deadline:
+            args = ["find", "--app", self.app_name, "--role", "button",
+                    "--name", name, "--exact", "--limit", "0"]
+            args += ["--surface", surface] if surface else ["--window-id", self.main_window_id()]
+            payload = self.agent(*args)
+            matches = (payload.get("data") or {}).get("matches") or []
+            if payload.get("ok") and matches:
+                ref = matches[0].get("ref_id")
+                if not ref:
+                    raise NativeError(f"按钮 {name!r} 没有 ref_id：{matches[0]}")
+                result = self.agent("click", ref)
+                if not result.get("ok"):
+                    raise NativeError(f"点击按钮 {name!r} 失败：{result.get('error')}")
+                return result
+            last = str(payload.get("error") or "")
+            time.sleep(0.3)
+        raise NativeError(f"等不到按钮 {name!r}（{timeout}s）{('：' + last) if last else ''}")
 
     def click_button_retry(self, native_id: str, retries: int = 3,
                            surface: str | None = None) -> None:

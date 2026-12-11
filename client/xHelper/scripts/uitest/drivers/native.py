@@ -235,16 +235,27 @@ end tell
         self._peek_window = int(wins[0]["window_id"])
         return self._peek_window
 
+    def _find_match(self, args: list[str], label: str) -> dict:
+        """find 的读树偶发 TIMEOUT（CEF/面板并存时树读不全）：只对这类错误重试一次。"""
+        last = None
+        for attempt in range(2):
+            payload = self.agent(*args)
+            matches = (payload.get("data") or {}).get("matches") or []
+            if payload.get("ok") and matches:
+                return matches[0]
+            last = payload.get("error")
+            if attempt == 0 and isinstance(last, dict) and last.get("code") == "TIMEOUT":
+                time.sleep(0.4)
+                continue
+            break
+        raise NativeError(f"找不到{label}：{last}")
+
     def find_native(self, native_id: str, surface: str | None = None) -> dict:
         args = ["find", "--app", self.app_name, "--native-id", native_id,
                 "--window-id", self.main_window_id()]
         if surface:
             args += ["--surface", surface]
-        payload = self.agent(*args)
-        matches = (payload.get("data") or {}).get("matches") or []
-        if not payload.get("ok") or not matches:
-            raise NativeError(f"找不到 {native_id}：{payload.get('error')}")
-        return matches[0]
+        return self._find_match(args, f" {native_id}")
 
     def find_button(self, native_id: str, surface: str | None = None) -> dict:
         """按 identifier 找按钮；顶栏有同 id 的隐藏宽度探针（Image），必须按 role 过滤。"""
@@ -252,11 +263,7 @@ end tell
                 "--window-id", self.main_window_id()]
         if surface:
             args += ["--surface", surface]
-        payload = self.agent(*args)
-        matches = (payload.get("data") or {}).get("matches") or []
-        if not payload.get("ok") or not matches:
-            raise NativeError(f"找不到按钮 {native_id}：{payload.get('error')}")
-        return matches[0]
+        return self._find_match(args, f"按钮 {native_id}")
 
     def find_all_native(self, native_id: str, surface: str | None = None) -> list[dict]:
         """同一 identifier 的所有匹配（同 id 的多张卡片）。"""
@@ -372,9 +379,14 @@ end tell
             time.sleep(0.5)
         raise NativeError(f"等不到文本 {text!r}（{timeout}s）{('：' + last) if last else ''}")
 
-    def type_native(self, native_id: str, text: str, timeout: float = 30) -> dict:
+    def type_native(self, native_id: str, text: str, timeout: float = 30,
+                    headed: bool = False) -> dict:
+        """输入文本；SwiftUI TextField 的 AX set-value 不触发绑定，headed 走物理键盘。"""
         element = self.wait_native(native_id, timeout=timeout)
-        payload = self.agent("type", element["ref_id"], text)
+        args = ["type", element["ref_id"], text]
+        if headed:
+            args.append("--headed")
+        payload = self.agent(*args)
         if not payload.get("ok"):
             raise NativeError(f"输入到 {native_id} 失败：{payload.get('error')}")
         return payload
@@ -384,6 +396,14 @@ end tell
         payload = self.agent("clear", element["ref_id"])
         if not payload.get("ok"):
             raise NativeError(f"清空 {native_id} 失败：{payload.get('error')}")
+        return payload
+
+    def set_value_native(self, native_id: str, text: str, timeout: float = 30) -> dict:
+        """直接写 AX value（SwiftUI TextField 在 headless 下拒绝物理键入）。"""
+        element = self.wait_native(native_id, timeout=timeout)
+        payload = self.agent("set-value", element["ref_id"], text)
+        if not payload.get("ok"):
+            raise NativeError(f"写值到 {native_id} 失败：{payload.get('error')}")
         return payload
 
     def click_native(self, native_id: str, surface: str | None = None) -> dict:

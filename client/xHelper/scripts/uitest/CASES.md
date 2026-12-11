@@ -186,6 +186,15 @@
 | `test_bundle_and_slug_mismatch_are_reported` | bundle id / slug 与实例清单不一致要报错。 | — |
 | `test_missing_pid_or_bridge_fields_is_reported` | 清单缺 pid、桥缺身份字段都不能当通过。 | — |
 
+## test_panel_states（`test_panel_states.py`）
+
+| 用例 | 验证什么 | 标记 |
+|---|---|---|
+| `test_panel_error_retry` | 列表接口 500：显示错误 + 重试；清掉故障后点重试恢复真实数据。 | `regress` |
+| `test_panel_loading` | 列表接口延迟 2s：先出 loading，再出数据（不是白屏）。 | `regress` |
+| `test_bills_search_empty_and_clear` | 账单搜索无结果：显示空结果提示，「清除筛选」恢复种子行。 | `regress`、`intrusive` |
+| `test_documents_search_empty_and_clear` | 文档搜索无结果：空态文案正确，清空搜索后文档行回来。 | `regress`、`intrusive` |
+
 ## 右栏面板（`test_panels.py`）
 
 | 用例 | 验证什么 | 标记 |

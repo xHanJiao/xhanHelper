@@ -17,7 +17,7 @@ from uitest.targets.xhan_helper import config as target  # noqa: E402
 os.environ.setdefault("XHAN_UITEST_LOCK_DIR", str(target.LOCK_DIR))
 
 from uitest.drivers.api_client import APIClient  # noqa: E402
-from uitest.drivers.bridge_client import Bridge  # noqa: E402
+from uitest.drivers.bridge_client import Bridge, wait_for  # noqa: E402
 from uitest.drivers.native import NativeDriver, ownership_errors, tools_available  # noqa: E402
 from uitest.drivers.user_idle import hid_idle_seconds, wait_until_idle  # noqa: E402
 
@@ -211,6 +211,26 @@ def native(bridge) -> NativeDriver:
     driver = NativeDriver(instance, bridge, target.APP_NAME)
     driver.verify_ownership()
     return driver
+
+
+@pytest.fixture
+def open_panel(native, bridge):
+    """打开右栏面板 tab；refresh=True 时无视 30s 缓存强制回源。"""
+    import time
+
+    def _open(panel: str, refresh: bool = True) -> str:
+        native.click_button_retry(f"topbar.open-{panel}")
+        wait_for(
+            lambda: (bridge.state().get("sidebar") or {}).get("active_tab_id") == f"panel:{panel}",
+            timeout=15,
+            message=f"右栏没有切到面板 {panel}",
+        )
+        if refresh:
+            time.sleep(0.4)
+            bridge.call("refresh_active_panel")
+        return panel
+
+    return _open
 
 
 @pytest.fixture(scope="session")

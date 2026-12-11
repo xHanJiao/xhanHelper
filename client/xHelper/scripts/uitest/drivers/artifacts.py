@@ -43,10 +43,9 @@ def _instance(path: Path) -> dict:
         return {}
 
 
-def _agent_windows(pid: int, app: str) -> list[dict]:
-    if not app:
-        raise RuntimeError("实例清单没有 app 名，无法列窗口")
-    proc = _run(["agent-desktop", "list-windows", "--app", app], timeout=20)
+def _agent_windows(pid: int) -> list[dict]:
+    # 按 pid 收窄，不按应用名：同名 dev/prod 同时在跑时名字清单可能只含另一个进程。
+    proc = _run(["agent-desktop", "list-windows"], timeout=20)
     if not proc or proc.returncode != 0:
         raise RuntimeError((proc.stderr if proc else "agent-desktop 不可用")[-400:])
     payload = json.loads(proc.stdout)
@@ -92,7 +91,7 @@ def _snapshot(window_id, path: Path) -> bool:
 
 
 def capture(slug: str, name: str, out_dir: str | Path, bridge=None, *,
-            instance_file: str | Path, app: str = "") -> Path:
+            instance_file: str | Path) -> Path:
     """抓一份现场；任何单项失败只记进 summary，不向外抛。"""
     out = Path(out_dir) / "artifacts" / safe_name(name)
     out.mkdir(parents=True, exist_ok=True)
@@ -100,7 +99,6 @@ def capture(slug: str, name: str, out_dir: str | Path, bridge=None, *,
     errors: list[str] = []
 
     instance = _instance(Path(instance_file))
-    app = app or str(instance.get("app") or "")
     if instance:
         _save_json(out / "instance.json", instance)
         captured.append("instance.json")
@@ -113,7 +111,7 @@ def capture(slug: str, name: str, out_dir: str | Path, bridge=None, *,
     windows: list[dict] = []
     if pid:
         try:
-            windows = [w for w in _agent_windows(pid, app) if _area(w) > 10_000]
+            windows = [w for w in _agent_windows(pid) if _area(w) > 10_000]
             _save_json(out / "windows.json", windows)
             captured.append("windows.json")
         except Exception as exc:
@@ -211,7 +209,7 @@ def capture(slug: str, name: str, out_dir: str | Path, bridge=None, *,
         f"test: {name}",
         f"slug: {slug}",
         f"time: {time.strftime('%Y-%m-%d %H:%M:%S')}",
-        f"app: {app}",
+        f"app: {instance.get('app') or '?'}",
         f"pid: {pid or '?'}",
         "",
         "captured:",
@@ -229,14 +227,13 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--slug", default="uitest-probe")
     parser.add_argument("--instance", required=True)
-    parser.add_argument("--app", default="")
     parser.add_argument("--out", required=True)
     parser.add_argument("--name", required=True)
     args = parser.parse_args()
     try:
         path = capture(
             args.slug, args.name, args.out,
-            instance_file=args.instance, app=args.app,
+            instance_file=args.instance,
         )
     except Exception as exc:
         print(f"error: 失败现场落盘失败：{exc}", file=sys.stderr)

@@ -59,7 +59,7 @@ def _active_tab(bridge) -> str:
 
 def _find_button(native: NativeDriver, name: str) -> bool:
     payload = native.agent(
-        "find", "--app", native.app_name, "--window-id", native.main_window_id(),
+        "find", "--window-id", native.main_window_id(),
         "--role", "button", "--name", name, "--limit", "0",
     )
     return bool((payload.get("data") or {}).get("matches"))

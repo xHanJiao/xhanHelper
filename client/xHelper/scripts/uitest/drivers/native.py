@@ -53,6 +53,11 @@ def pick_windows(data: list[dict], pid: int) -> list[dict]:
     return [window for window in data if window.get("pid") == pid]
 
 
+def window_area(window: dict) -> float:
+    bounds = window.get("bounds") or {}
+    return float(bounds.get("width") or 0) * float(bounds.get("height") or 0)
+
+
 def _run_json(cmd: list[str], timeout: float = 60) -> dict:
     bad = [arg for arg in cmd if not isinstance(arg, str)]
     if bad:
@@ -71,10 +76,9 @@ def _run_json(cmd: list[str], timeout: float = 60) -> dict:
 
 
 class NativeDriver:
-    def __init__(self, instance: dict, bridge, app_name: str):
+    def __init__(self, instance: dict, bridge):
         self.instance = instance
         self.bridge = bridge
-        self.app_name = app_name
         self.pid = int(instance["pid"])
         self.bundle_id = instance["bundle_id"]
         self.front_bundle = instance.get("front_bundle") or ""
@@ -86,8 +90,20 @@ class NativeDriver:
         errors = ownership_errors(self.instance, self.state(timeout=10))
         if errors:
             raise NativeError("实例归属不明：" + "；".join(errors))
-        if not self.main_windows():
+        mains = self.main_windows()
+        if not mains:
             raise NativeError(f"主窗口不属于测试实例 pid={self.pid}（窗口可能来自同名 dev/prod）")
+        if not any(w.get("accessible", True) for w in mains):
+            # 窗口在别的 Space 时 AX 不可读：按 pid/window-id 拉回当前 Space 一次，
+            # focus() 退出时会把前台还给用户。之后整个 module 都能正常读树。
+            with self.focus():
+                pass
+            deadline = time.time() + 3
+            while time.time() < deadline:
+                if any(w.get("accessible", True) for w in self.main_windows()):
+                    return
+                time.sleep(0.2)
+            raise NativeError(f"主窗口无法激活到当前 Space（pid={self.pid}）")
 
     # ---------- agent-desktop ----------
 
@@ -97,22 +113,25 @@ class NativeDriver:
             raise NativeError(
                 f"agent-desktop 参数必须是字符串（收到 {bad!r}；通常是元素没有 ref_id）"
             )
+        # 同名实例必须按 pid / window-id 定位；--app 只看名字，会把用户自己的
+        # dev/prod 窗口混进来（或反过来读不到测试实例）。list-apps 是唯一例外。
+        if args and args[0] != "list-apps":
+            scoped = [arg for arg in args if arg == "--app" or arg.startswith("--app=")]
+            if scoped:
+                raise NativeError(
+                    f"agent-desktop {args[0]} 不允许按应用名定位（{scoped[0]}）；"
+                    f"改用 --window-id（实例 pid={self.pid}）"
+                )
+        if args and args[0] == "close-app":
+            raise NativeError(f"close-app 按名字会关错同名 App；按 pid 终止（pid={self.pid}）")
         return _run_json(["agent-desktop", *args], timeout=timeout)
 
     def windows(self) -> list[dict]:
-        payload = self.agent("list-windows", "--app", self.app_name)
+        # 不能带 --app：同名 dev/prod 同时在跑时，按名字拿到的清单可能只含另一个进程。
+        payload = self.agent("list-windows")
         if not payload.get("ok"):
             raise NativeError(f"list-windows 失败：{payload.get('error')}")
-        data = payload.get("data") or []
-        wins = pick_windows(data, self.pid)
-        if not wins:
-            # 同名 dev/prod App 同时运行时，agent-desktop 按名字可能只返回其中一个进程的窗口。
-            # 退回全量窗口清单，再按 pid 收窄，避免把「没读到」误判成「窗口不存在」。
-            payload = self.agent("list-windows")
-            if not payload.get("ok"):
-                raise NativeError(f"list-windows（全量）失败：{payload.get('error')}")
-            wins = pick_windows(payload.get("data") or [], self.pid)
-        return wins
+        return pick_windows(payload.get("data") or [], self.pid)
 
     def main_window_id(self) -> str:
         if self._main_window:
@@ -120,15 +139,20 @@ class NativeDriver:
         wins = self.main_windows()
         if not wins:
             raise NativeError(f"找不到测试实例窗口（pid={self.pid}）")
-        wins.sort(key=lambda w: (w.get("bounds") or {}).get("width", 0), reverse=True)
+        # 按面积不是按宽度：1440×30 的菜单栏窗口比主窗更「宽」，会抢走 main。
+        wins.sort(key=window_area, reverse=True)
         self._main_window = wins[0]["id"]
         return self._main_window
 
     def main_windows(self) -> list[dict]:
-        """主窗候选：宽度 > 500，排除 CEF 的 1×1 停车窗与全屏退场残留的不可读窗。"""
-        return [w for w in self.windows()
-                if (w.get("bounds") or {}).get("width", 0) > 500
-                and w.get("accessible", True)]
+        """主窗候选：宽度 > 500，排除 CEF 的 1×1 停车窗。
+
+        优先 accessible；窗口在别的 Space 时先返回不可读的候选，交给 verify_ownership
+        拉回当前 Space，而不是把它误判成「窗口不存在」。
+        """
+        wins = [w for w in self.windows()
+                if (w.get("bounds") or {}).get("width", 0) > 500]
+        return [w for w in wins if w.get("accessible", True)] or wins
 
     def main_window_state(self) -> dict | None:
         """主窗当前状态；关闭后 `list-windows` 不再返回它（返回 None）。
@@ -138,7 +162,7 @@ class NativeDriver:
         wins = self.main_windows()
         if not wins:
             return None
-        wins.sort(key=lambda w: (w.get("bounds") or {}).get("width", 0), reverse=True)
+        wins.sort(key=window_area, reverse=True)
         window = wins[0]
         return {
             "id": window.get("id"),
@@ -270,15 +294,14 @@ end tell
         raise NativeError(f"找不到{label}：{last}")
 
     def find_native(self, native_id: str, surface: str | None = None) -> dict:
-        args = ["find", "--app", self.app_name, "--native-id", native_id,
-                "--window-id", self.main_window_id()]
+        args = ["find", "--native-id", native_id, "--window-id", self.main_window_id()]
         if surface:
             args += ["--surface", surface]
         return self._find_match(args, f" {native_id}")
 
     def find_button(self, native_id: str, surface: str | None = None) -> dict:
         """按 identifier 找按钮；顶栏有同 id 的隐藏宽度探针（Image），必须按 role 过滤。"""
-        args = ["find", "--app", self.app_name, "--native-id", native_id, "--role", "button",
+        args = ["find", "--native-id", native_id, "--role", "button",
                 "--window-id", self.main_window_id()]
         if surface:
             args += ["--surface", surface]
@@ -286,11 +309,10 @@ end tell
 
     def find_all_native(self, native_id: str, surface: str | None = None) -> list[dict]:
         """同一 identifier 的所有匹配（同 id 的多张卡片）。"""
-        args = ["find", "--app", self.app_name, "--native-id", native_id, "--limit", "0"]
+        args = ["find", "--window-id", self.main_window_id(),
+                "--native-id", native_id, "--limit", "0"]
         if surface:
             args += ["--surface", surface]
-        else:
-            args += ["--window-id", self.main_window_id()]
         payload = self.agent(*args)
         matches = (payload.get("data") or {}).get("matches") or []
         if not payload.get("ok") or not matches:
@@ -354,7 +376,7 @@ end tell
 
     def click_radio(self, name: str) -> dict:
         """点 segmented Picker 的某一档（AX role=radiobutton，按用户可见文案）。"""
-        args = ["find", "--app", self.app_name, "--window-id", self.main_window_id(),
+        args = ["find", "--window-id", self.main_window_id(),
                 "--role", "radiobutton", "--name", name, "--exact", "--limit", "0"]
         element = self._find_match(args, f"单选档位 {name}")
         payload = self.agent("click", element["ref_id"])
@@ -368,9 +390,11 @@ end tell
         deadline = time.time() + timeout
         last = ""
         while time.time() < deadline:
-            args = ["find", "--app", self.app_name, "--role", "button",
+            # 始终带 window-id：同名 dev/prod 也在跑时，按应用名会串到别的实例。
+            args = ["find", "--window-id", self.main_window_id(), "--role", "button",
                     "--name", name, "--exact", "--limit", "0"]
-            args += ["--surface", surface] if surface else ["--window-id", self.main_window_id()]
+            if surface:
+                args += ["--surface", surface]
             payload = self.agent(*args)
             matches = (payload.get("data") or {}).get("matches") or []
             if payload.get("ok") and matches:
@@ -419,7 +443,7 @@ end tell
         while time.time() < deadline:
             try:
                 payload = self.agent(
-                    "find", "--app", self.app_name, "--window-id", self.main_window_id(),
+                    "find", "--window-id", self.main_window_id(),
                     "--role", role, "--text", text, "--limit", "0",
                 )
                 matches = (payload.get("data") or {}).get("matches") or []
@@ -522,8 +546,8 @@ end tell
         return payload
 
     def press(self, combo: str, window_id: str) -> dict:
-        # 必须带 window-id：同机可能还有用户自己的同名 App，按 app 名字会 AMBIGUOUS_TARGET。
-        payload = self.agent("press", combo, "--app", self.app_name, "--window-id", window_id)
+        # 必须带 window-id：同机可能还有用户自己的同名 App，按名字会 AMBIGUOUS_TARGET。
+        payload = self.agent("press", combo, "--window-id", window_id)
         if not payload.get("ok"):
             raise NativeError(f"按键 {combo} 失败：{payload.get('error')}")
         return payload
@@ -780,7 +804,7 @@ end tell
         return False
 
     def _find_in_window(self, window_id: str, *args: str) -> dict | None:
-        payload = self.agent("find", "--app", self.app_name, "--window-id", window_id, *args)
+        payload = self.agent("find", "--window-id", window_id, *args)
         if not payload.get("ok"):
             raise NativeError(f"窗口内查找失败：{payload.get('error')}")
         matches = (payload.get("data") or {}).get("matches") or []

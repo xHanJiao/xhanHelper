@@ -304,6 +304,20 @@ App 只需要遵守很小的 adapter 契约，不需要实现点击/截图/AX �
 
 ## 7. 后续变更
 
+- 2026-12-11（实例定位加固：不再按应用名找窗口）：根因是 `agent-desktop --app` 按应用名
+  匹配，同名 dev/prod 与测试实例并存时会只返回其中一个进程（或读不到测试实例）。改为
+  身份只认 `pid` / `bundle_id`、操作只认 `--window-id`：`NativeDriver` 删掉 `app_name`，
+  `windows()` 永远全量 `list-windows` 再按 pid 收窄，`agent()` 直接拒绝 `--app`；
+  `artifacts.py` / `probe_background.py` / `build_instance.sh` / 用例里的 `--app` 一并清掉。
+  新增 5 条护栏单测：全量清单+pid、主窗按面积、不可读窗口兜底、运行期拒绝、全仓 AST
+  扫描（防未来 target 回潮）。窗口在别的 Space（`accessible=false`）时，`verify_ownership` 会按
+  pid/window-id 拉回当前 Space 一次，并立刻把前台还给用户。双实例实测：用户 prod app
+  （pid 27395）在跑时，面板/文档/灵阅 3 条用例通过。套件 197 /
+  安全档 145 / `--ship` 159 / `--regress` 197，侵入 25。影响文件：
+  `drivers/{native,artifacts}.py`、`targets/xhan_helper/{build_instance.sh,probe_background.py}`、
+  `tests/xhan_helper/{conftest,test_ownership,test_deep_probe,test_panels}.py`、`suite.json`、
+  `CASES.md`、`coverage.md`、`README.md`、`uitest-explained.md`、本文件。
+
 - 2026-12-11（B4.5 脚本化 LLM / API 旅程）：`fake_llm.py` 本地假 LLM（OpenAI 兼容流式
   与非流式 + Ark embedding + `record_memory` 三阶段决策 + topic namer），`run_uitest.sh
   --fake-llm` 注入 `XHAN_LLM_BASE_URL` / `XHAN_EMBEDDING_*`；协调器只给 API worker 传
@@ -634,6 +648,12 @@ worktree 的后端代码**；即使合并回 main 也不解决——门验的是
 - 进程 pid（`instance.json`）+ 窗口 id（AX find 都带 `--window-id`，按 pid 过滤）；
 - 独立数据根 `xhanHelper-dev-<slug>` 与测试桥 token。
 
+**2026-12-11 加固**：自动化路径不再按应用名定位。`agent-desktop --app` 在同名实例并存时
+可能只返回另一个进程的窗口，因此 `NativeDriver` 删掉 `app_name`，`windows()` 永远取全量
+`list-windows` 再按 pid 收窄，`agent()` 直接拒绝 `--app`；全仓扫描单测防止未来新 target 回潮。
+新增 App 的接入契约：实例清单必须有 `pid` + `bundle_id`，元素/按键/截图只传 `--window-id`，
+激活用 `open -b <bundle_id>` 或 Peekaboo `--pid`。
+
 ### 三个失效点
 
 1. **`Local.override.xcconfig` 会泄漏并永久化**：构建脚本用 `trap ... EXIT` 还原，但 SIGKILL /
@@ -718,13 +738,16 @@ client/xHelper/scripts/uitest/run_parallel.sh --plan-only    # 只打印作业�
 
 ### 13.4 实测（本机 8GB M1，2026-12-11）
 
-- `--safe` 139 条（B4.5 后）：构建 20s，两 slot **175s / 157s**，全绿 139 passed；报告
-  `.opencode/html/uitest-p0b/20261211-204151-parallel/report.html`。
+- `--safe` 145 条（窗口定位加固后）：构建 19s，两 slot **230s / 191s**，全绿 145 passed
+  （1 条已知 flake 重跑通过）；报告
+  `.opencode/html/uitest-p0b/20261211-212706-parallel/report.html`。
 - `--regress` 182 条（B4 收口）：**182 passed / 2 skipped / 14m42s**；报告
-  `.opencode/html/uitest-p0b/20261211-193620-parallel/report.html`。当前 191 条的完整回归
+  `.opencode/html/uitest-p0b/20261211-193620-parallel/report.html`。当前 197 条的完整回归
   按节奏放到 B7、B10。
 - API worker：8 条工具旅程接 `--fake-llm` 后 **0.2s 全过**（原真实 LLM 约 855s）；
   plan 写工具仍被服务端拦截。UI 旅程暂用真实 LLM。
+- 双实例：用户 prod app（pid 27395）在跑时，测试实例单跑面板/文档/灵阅 3 条通过
+  （报告 `20261211-210634-uitest-probe/report.html`），验证全量清单 + pid 收窄。
 - 已知：`--ship` 的 `make ci` 遇到过一次既有 Go flake（`TestSummaryWorker_ProcessSupersedesPrevious`
   TempDir cleanup），重跑即绿，与本改动无关。
 
@@ -740,4 +763,4 @@ P0/P1/P2 的缺口、批次、预算与验收标准见
 - 文档地图 / 测试约定：UI 用例人话目录在 `client/xHelper/scripts/uitest/CASES.md`，新增/改名用例需同步生成。
 - 多实例排查入口：`run_uitest.sh --doctor`（只读列出 prod/dev/uitest 归属、桥端口、双开/残留）。
 - 并行门入口：`run_parallel.sh`（`drivers/coordinator.py` + `uitest.json` 的 `app_slots`；按机器用 `--slots` / `XHAN_UITEST_APP_SLOTS` 调）。
-- release 收口时更新 `AGENTS.md` 里的 UI 套件条数（当前 `--ship` 153 / `--regress` 191；安全档 139）。
+- release 收口时更新 `AGENTS.md` 里的 UI 套件条数（当前 `--ship` 159 / `--regress` 197；安全档 145）。

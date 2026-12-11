@@ -219,8 +219,9 @@ def area(bounds):
     return float(bounds.get("width", 0)) * float(bounds.get("height", 0))
 
 
-def agent_window(app, pid):
-    _, payload = run_json(["agent-desktop", "list-windows", "--app", app])
+def agent_window(pid):
+    # 按 pid 收窄：同名多实例时 --app 可能只返回另一个进程的窗口。
+    _, payload = run_json(["agent-desktop", "list-windows"])
     if not payload.get("ok"):
         raise ProbeError("agent-desktop list-windows 失败：%s" % payload.get("error"))
     windows = payload.get("data") or []
@@ -275,10 +276,10 @@ def flatten(node, acc):
         flatten(child, acc)
 
 
-def agent_surface_names(app, surface, window_id):
+def agent_surface_names(surface, window_id):
     try:
         _, payload = run_json([
-            "agent-desktop", "snapshot", "--app", app, "--window-id", window_id,
+            "agent-desktop", "snapshot", "--window-id", window_id,
             "--surface", surface, "--compact",
         ], timeout=30)
     except ProbeError:
@@ -739,7 +740,7 @@ def probe_menu(app, agent_win, peek_win, outdir):
         if menu:
             surfaces = ("menu", "popover")
             surfaces_before = {
-                s: agent_surface_names(app, s, agent_win["id"]) for s in surfaces
+                s: agent_surface_names(s, agent_win["id"]) for s in surfaces
             }
             _, payload = run_json([
                 "peekaboo", "click", "--on", menu["id"], "--snapshot", obs["snapshot_id"],
@@ -758,7 +759,7 @@ def probe_menu(app, agent_win, peek_win, outdir):
                 level="warn",
             )
             surfaces_open = {
-                s: agent_surface_names(app, s, agent_win["id"]) for s in surfaces
+                s: agent_surface_names(s, agent_win["id"]) for s in surfaces
             }
             new_names = {
                 s: sorted(set(surfaces_open[s] or []) - set(surfaces_before[s] or []))
@@ -790,7 +791,7 @@ def probe_menu(app, agent_win, peek_win, outdir):
                 used_foreground = True
             check("escape_closed", bool(close.get("success")), str(close.get("error")))
             surfaces_closed = {
-                s: agent_surface_names(app, s, agent_win["id"]) for s in surfaces
+                s: agent_surface_names(s, agent_win["id"]) for s in surfaces
             }
             still_open = {
                 s: sorted(set(surfaces_closed[s] or []) - set(surfaces_before[s] or []))
@@ -1203,7 +1204,7 @@ def main():
     windows = {}
     for name in sorted(needed):
         windows[name] = (
-            agent_window(args.app, pid)
+            agent_window(pid)
             if name == "agent-desktop"
             else peekaboo_window(args.app, pid)
         )

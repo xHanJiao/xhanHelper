@@ -255,7 +255,7 @@ def native(bridge) -> NativeDriver:
     instance = json.loads(INSTANCE.read_text())
     if not instance.get("pid"):
         pytest.fail("实例清单没有 pid（build_instance.sh --launch 后才会回填）")
-    driver = NativeDriver(instance, bridge, target.APP_NAME)
+    driver = NativeDriver(instance, bridge)
     driver.verify_ownership()
     return driver
 

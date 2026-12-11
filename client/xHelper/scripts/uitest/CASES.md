@@ -265,7 +265,12 @@
 
 | 用例 | 验证什么 | 标记 |
 |---|---|---|
-| `test_pick_windows_keeps_only_instance_pid` | 同名 App 的窗口按 pid 过滤，不混入用户 dev 实例。 | — |
+| `test_pick_windows_keeps_only_instance_pid` | 同名 dev/prod App 同时在跑时，只留本实例 pid 的窗口。 | — |
+| `test_windows_use_full_list_and_pid` | 窗口清单永远走全量 list-windows，再按 pid 收窄，不再传 --app。 | — |
+| `test_main_window_prefers_area_over_width` | 1440×30 的菜单栏窗口比 1379×870 的主窗更宽，不能按宽度抢走 main。 | — |
+| `test_main_windows_falls_back_to_offscreen` | 窗口在别的 Space（accessible=false）也要算主窗候选，交给 verify 拉回。 | — |
+| `test_agent_rejects_name_targeting` | driver 层直接拦住按应用名定位/关闭，避免同名实例串台。 | — |
+| `test_no_name_scoped_agent_calls` | drivers / 用例 / target 脚本里不允许再出现 agent-desktop 的 --app 参数。 | — |
 | `test_matching_identity_has_no_errors` | pid / bundle / slug 全一致时不报错。 | — |
 | `test_pid_mismatch_is_reported` | 桥的 pid 与实例清单不一致要报错。 | — |
 | `test_bundle_and_slug_mismatch_are_reported` | bundle id / slug 与实例清单不一致要报错。 | — |

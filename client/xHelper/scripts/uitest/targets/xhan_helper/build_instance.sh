@@ -288,7 +288,8 @@ if [ "$LAUNCH" = "1" ]; then
   fi
   echo "==> 已启动：pid=${PID:-?} backend=${BPID:-?} port=${PORT:-?}"
   if [ -n "${PID:-}" ]; then
-    agent-desktop list-windows --app xhanHelper 2>/dev/null \
+    # 全量清单再按 pid 收窄：同名 dev/prod 也在跑时，--app 可能只返回另一个进程。
+    agent-desktop list-windows 2>/dev/null \
       | jq -c --argjson pid "$PID" '.data[] | select(.pid==$pid) | {id,bounds}' || true
   fi
   # 测试桥端口由内核分配：等清单文件出现，且必须属于这轮 PID（最长 15s）

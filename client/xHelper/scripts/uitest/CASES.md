@@ -26,6 +26,16 @@
 | `test_journey_subagent` | 子任务：task.run(user_context) → 工具结果裹上 <task_result>。 | `regress` |
 | `test_journey_plan_readonly` | plan 安全：plan 模式下让模型删账单 → 账单数量不变。 | `regress` |
 
+## test_bills（`test_bills.py`）
+
+| 用例 | 验证什么 | 标记 |
+|---|---|---|
+| `test_bills_search_filters_and_clears` | 搜「早餐豆浆」只剩匹配行；清空后种子行回来。 | `intrusive` |
+| `test_bills_category_filter_applies` | 勾「餐饮」并应用：餐饮行在，交通/居住行不在。 | — |
+| `test_bills_owner_filter_applies` | 选「配偶」并应用：配偶的行在，uitest 的行不在。 | — |
+| `test_bills_stats_total` | 统计面板的笔数/合计 = 接口当前账单全集。 | — |
+| `test_bills_pagination_loads_more` | 滚到底触发加载更多：第二页的行出现，第一页末尾的行还在（追加不是替换）。 | `intrusive` |
+
 ## test_books（`test_books.py`）
 
 | 用例 | 验证什么 | 标记 |
@@ -106,7 +116,7 @@
 
 | 用例 | 验证什么 | 标记 |
 |---|---|---|
-| `test_home_greeting_and_cards` | 问候行 + 七张卡都在；首页行来自真实数据，最近条目最多 3 条。 | — |
+| `test_home_greeting_and_cards` | 问候行 + 六张卡都在；首页行来自真实数据，最近条目最多 3 条。 | — |
 | `test_home_card_opens_panel` | 点首页卡主体 → 对应面板 tab 成为 active。 | — |
 | `test_home_recent_row_opens_detail` | 点首页最近条目 → 文档/灵阅打开对应 tab，图片打开灯箱。 | — |
 

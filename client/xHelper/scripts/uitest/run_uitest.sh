@@ -201,6 +201,17 @@ write_gate_report() {
     --out "$OUT/report.html"
 }
 
+# 全屏提示蒙版（仅侵入用例期间）：编译一次，pytest 的 intrusive_idle_guard 按需起停。
+NOTICE_BIN=""
+if [ "$SHIP" = "1" ] && [ "${XHAN_UITEST_NOTICE:-1}" != "0" ] && command -v swiftc >/dev/null 2>&1; then
+  NOTICE_BIN="$OUT/notice"
+  if ! swiftc -O -o "$NOTICE_BIN" "$SCRIPT_DIR/drivers/notice.swift" >/dev/null 2>&1; then
+    echo "warning: 提示蒙版编译失败，侵入用例期间不显示蒙版" >&2
+    NOTICE_BIN=""
+  fi
+fi
+export XHAN_UITEST_NOTICE_BIN="$NOTICE_BIN"
+
 # 无论成功/失败都停实例（8GB 机不养闲进程）；要留着手工点，--keep 或 XHAN_KEEP_INSTANCE=1。
 cleanup() {
   if [ "${XHAN_KEEP_INSTANCE:-0}" = "1" ]; then

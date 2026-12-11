@@ -1,6 +1,6 @@
 # 后台 UI 测试（P0a 探针 / P0a.5 多实例 / P0b bridge + CDP / P0c 原生 UI / P1 验收门 / P2 自起后端 / P2.2 基线回归）
 
-> **先看 [`CASES.md`](CASES.md)**：146 条用例的中文说明、标记和单跑命令。
+> **先看 [`CASES.md`](CASES.md)**：151 条用例的中文说明、标记和单跑命令。
 > 本 README 讲运行方式、安全边界和实现细节。
 
 ## 目录
@@ -153,16 +153,16 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 `tests/xhan_helper/test_contracts.py` 22 条契约（鉴权/字段/AX）；`tests/xhan_helper/test_surfaces.py` 5 条面板薄片；
 `tests/xhan_helper/test_images.py` 2 条图片网格（布局 + 来源筛选）。
 `--ship` 一起跑（12 浏览器 + 9 原生 + 5 深度 + 22 契约 + 5 面板 + 2 图片网格 + 2 输入栏 +
-18 布局 + 26 条纯逻辑/清单/数据工厂 + 首页/书架 11 + 4 真实旅程 = 116 条），约 3–5 分钟。
-默认（无 flag）和 `--dev-server` 只跑安全档：去掉 18 条侵入用例与 30 条 regress，
-共 105 条（本地隔离模式下其中 4 条旅程 skip）。
+18 布局 + 26 条纯逻辑/清单/数据工厂 + 首页/书架 11 + 账单 5 + 4 真实旅程 = 121 条），约 3–5 分钟。
+默认（无 flag）和 `--dev-server` 只跑安全档：去掉 19 条侵入用例与 30 条 regress，
+共 109 条（本地隔离模式下其中 4 条旅程 skip）。
 `--regress` 再跑 `regress` 标记的用例（API 工具旅程、右栏面板第二次点击、输入栏停止、
-两条全屏、窗口快捷键、拖拽、面板状态矩阵等），共 146 条，约 10–15 分钟；同时启动故障代理。
+两条全屏、窗口快捷键、拖拽、面板状态矩阵等），共 151 条，约 10–15 分钟；同时启动故障代理。
 
 ### 用户在用电脑时：安全档 / 侵入档
 
 大部分用例走桥状态注入 + AX 语义点击，不移动光标、不抢前台（安全档），可以边用电脑边跑。
-标了 `@pytest.mark.intrusive` 的有 18 条：
+标了 `@pytest.mark.intrusive` 的有 19 条：
 
 - `native_02` / `native_03`：断言后台操作后前台与鼠标坐标不变
 - `native_04` / `native_05`：菜单、确认框、文件面板
@@ -175,6 +175,7 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 - `deep_03` / `deep_04`：真实键盘输入（会话切换、地址栏导航）
 - `deep_05`：⇧⌘/ 打开帮助、7 步轮播（圆形箭头/左右方向键/跳步）、更多页 7 项、小贴士分区（开关 + 三组文案、删掉的说明行不再出现）、Esc 关帮助；测试桥唤起小贴士卡（单条静态、整窗居中、Esc/点卡片外/✕ 直接关闭）；模拟启动断自动弹出（引导优先互斥、逐条不重复出满即止）；重看引导浮层（自动前进/点卡片外退出/Esc 退出/退出提示）；真实键盘 + 布局几何断言
 - `test_bug_resize_seam_drag`：物理拖拽
+- `test_bills_search_filters_and_clears`：真实键盘输入账单搜索词
 - `test_chrome_sidebar_shortcut`：真实 ⌘⇧B 开合右栏
 - `test_chrome_close_tab_shortcut`：真实 ⌘W 关右栏当前 tab
 
@@ -182,6 +183,8 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 - `--ship` / `--regress` 带侵入档，但每条开跑前读 `HIDIdleTime`：要求硬件空闲 ≥5s，
   第一条最多等 60s，之后每条最多等 10s；仍有人操作就跳过，并跳过本轮剩余侵入用例，
   原因写进 pytest 报告（显示为 skip，不改变退出码）。
+- 侵入用例期间会显示全屏提示蒙版（「这条用例需要独占鼠标与键盘 · 请稍等」），
+  不抢焦点、忽略鼠标；非侵入用例一开始就撤掉，不挡你用电脑。`XHAN_UITEST_NOTICE=0` 关闭。
 - 合成事件（AX / 桥注入 / CGEvent）不刷新 `HIDIdleTime`，不会把测试自己当成用户。
 - 无人值守（VM/CI）用 `XHAN_UITEST_IDLE_GUARD=0` 关闭守卫；阈值用
   `XHAN_UITEST_IDLE_MIN` / `XHAN_UITEST_IDLE_WAIT` 调。要完整门请空闲时跑，或关守卫。

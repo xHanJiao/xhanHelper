@@ -359,6 +359,7 @@ struct BillListView: View {
             }
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("bill.filter.category.\(label)")
     }
 
     private func radioRow(_ label: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
@@ -374,6 +375,7 @@ struct BillListView: View {
             }
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("bill.filter.owner.\(label)")
     }
 
     private var statsPanel: some View {
@@ -386,6 +388,7 @@ struct BillListView: View {
                     Text("\(viewModel.billStats?.count ?? 0)")
                         .font(.system(size: 18, weight: .medium))
                         .monospacedDigit()
+                        .accessibilityIdentifier("bill.stats.count")
                 }
                 VStack(alignment: .leading, spacing: 3) {
                     Text("合计")
@@ -395,6 +398,7 @@ struct BillListView: View {
                         .font(.system(size: 18, weight: .semibold))
                         .foregroundColor(Color("appAccent"))
                         .monospacedDigit()
+                        .accessibilityIdentifier("bill.stats.total")
                 }
                 Spacer()
                 if viewModel.isLoadingStats {

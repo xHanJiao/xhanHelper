@@ -411,6 +411,16 @@ end tell
             raise NativeError(f"点击 {native_id} 失败：{payload.get('error')}")
         return payload
 
+    def mouse_wheel(self, x: float, y: float, dy: int = -10) -> dict:
+        """在屏幕坐标投物理滚轮（分页/长列表用；要求目标 App 在前台）。"""
+        payload = self.agent(
+            "mouse-wheel", "--x", str(int(x)), "--y", str(int(y)),
+            "--dy", str(dy), "--headed", timeout=30,
+        )
+        if not payload.get("ok"):
+            raise NativeError(f"滚轮失败：{payload.get('error')}")
+        return payload
+
     def click_ref(self, ref: str) -> dict:
         payload = self.agent("click", ref)
         if not payload.get("ok"):

@@ -15,20 +15,20 @@
 
 | 口径 | 数量 |
 |---|---:|
-| 收集用例（pytest nodeid） | **146** |
-| 测试函数 | 110 |
-| 安全档（默认 / `--dev-server`） | 105 |
-| 验收门 `--ship` | 116 |
-| 完整回归 `--regress` | 146 |
-| 侵入用例 | 18 |
+| 收集用例（pytest nodeid） | **151** |
+| 测试函数 | 115 |
+| 安全档（默认 / `--dev-server`） | 109 |
+| 验收门 `--ship` | 121 |
+| 完整回归 `--regress` | 151 |
+| 侵入用例 | 19 |
 
 - 参数化展开：`test_api_requires_auth` 10、`test_api_shape` 9、
   `test_bug_034_topbar_clears_card` 6、`test_layout_width_matrix` 5。
-- 侵入用例分布：`--ship` 比安全档多 11 条；`--regress` 另有 7 条（含面板搜索 2 条）。
-- 最近一次 `--ship`：2026-12-11 **116 passed / 0 failed / 0 skipped，约 6 分 24 秒**
-  （报告 `.opencode/html/uitest-p0b/20261211-140346/report.html`）。
+- 侵入用例分布：`--ship` 比安全档多 12 条；`--regress` 另有 7 条（含面板搜索 2 条）。
+- 最近一次 `--ship`：2026-12-11 **121 passed / 0 failed / 0 skipped，约 7 分 12 秒**
+  （报告 `.opencode/html/uitest-p0b/20261211-150613/report.html`）。
 - 最近一次 `--regress`：2026-12-11 **135 passed / 0 failed / 0 skipped，约 8 分 37 秒**
-  （报告 `.opencode/html/uitest-p0b/20261211-113759/report.html`；B2 新增 11 条后待下次 regress 刷新）。
+  （报告 `.opencode/html/uitest-p0b/20261211-113759/report.html`；B2/B3 新增 16 条后待下次 regress 刷新）。
 
 ## 9 个巡逻区
 
@@ -43,6 +43,7 @@
 | 用例护栏 | 28 | `test_manifest.py` 3、`test_protocol.py` 3、`test_catalog.py` 2、`test_layout_manifest.py` 1、`test_doctor.py` 6、`test_override_state.py` 5、`test_ownership.py` 4、`test_fault_proxy.py` 2、`test_fixtures.py` 2 |
 | 面板状态矩阵 | 8 | `test_panel_states.py`（500 / 延迟 / 搜索空结果，`--regress` + 故障代理） |
 | 首页与书架 | 11 | `test_home.py` 9、`test_books.py` 2（数据工厂夹具） |
+| 账单列表 | 5 | `test_bills.py`（搜索 / 分类·owner 筛选 / 统计 / 分页，1 条 intrusive） |
 
 「用例护栏」不测 App，测测试本身没烂：清单没被悄悄删、CASES.md 没过期、
 桥协议没被改坏、多实例归属没串、构建残留能自愈。

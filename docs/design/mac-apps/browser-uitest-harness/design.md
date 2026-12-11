@@ -303,6 +303,15 @@ App 只需要遵守很小的 adapter 契约，不需要实现点击/截图/AX �
 
 ## 7. 后续变更
 
+- 2026-12-11（覆盖路线图 B0–B3）：数据工厂 + 本地故障代理、面板状态矩阵 8、首页/书架 11、
+  账单列表 5；套件 151 / 安全档 109 / `--ship` 121 / `--regress` 151，侵入 19。
+  新增 `drivers/notice.swift`：只在侵入用例期间显示全屏提示蒙版（忽略鼠标、不抢焦点），
+  非侵入用例一开始就撤掉；`run_uitest.sh` 在 `--ship/--regress` 预编译一次。
+  影响文件：`targets/xhan_helper/{fixtures,fault_proxy}.py`、
+  `tests/xhan_helper/{test_panel_states,test_home,test_books,test_bills}.py`、
+  `drivers/{native.py,notice.swift}`、`conftest.py`、`run_uitest.sh`、`suite.json`、
+  `CASES.md`、`coverage.md`、`uitest-explained.md`。
+
 - 2026-12-02：P0a 完成，原生驱动从「Peekaboo 主」改为「agent-desktop 主」；Peekaboo 仅保留
   菜单实验入口（`--include-menu`）。影响文件：`client/xHelper/scripts/uitest/probe_background.py`、
   本文件。

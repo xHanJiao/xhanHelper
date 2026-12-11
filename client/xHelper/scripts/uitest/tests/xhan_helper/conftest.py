@@ -2,6 +2,7 @@ import functools
 import http.server
 import json
 import os
+import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -34,6 +35,37 @@ IDLE_GUARD = os.environ.get("XHAN_UITEST_IDLE_GUARD", "1") != "0"
 IDLE_MIN = float(os.environ.get("XHAN_UITEST_IDLE_MIN", "5"))
 IDLE_WAIT = float(os.environ.get("XHAN_UITEST_IDLE_WAIT", "60"))
 _intrusive_allowed = None
+# 仅侵入用例期间显示的提示蒙版（run_uitest.sh 预编译好，没有就不显示）。
+NOTICE_BIN = os.environ.get("XHAN_UITEST_NOTICE_BIN", "")
+_notice_proc = None  # type: subprocess.Popen | None
+
+
+def _start_notice() -> None:
+    global _notice_proc
+    if not NOTICE_BIN or not os.path.exists(NOTICE_BIN):
+        return
+    if _notice_proc is not None and _notice_proc.poll() is None:
+        return
+    try:
+        _notice_proc = subprocess.Popen(
+            [NOTICE_BIN, "UI 测试进行中", "这条用例需要独占鼠标与键盘 · 请稍等"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except OSError as exc:
+        print(f"warning: 提示蒙版启动失败：{exc}", file=sys.stderr)
+
+
+def _stop_notice() -> None:
+    global _notice_proc
+    proc, _notice_proc = _notice_proc, None
+    if proc is None or proc.poll() is not None:
+        return
+    proc.terminate()
+    try:
+        proc.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        proc.kill()
 
 MINIMAL_PDF = b"""%PDF-1.4
 1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj
@@ -111,18 +143,27 @@ def pytest_runtest_makereport(item, call):
 
 @pytest.fixture(autouse=True)
 def intrusive_idle_guard(request):
-    """侵入用例开跑前确认用户没在操作电脑；有人在用就跳过本轮剩余侵入用例。"""
+    """侵入用例开跑前确认用户没在操作电脑；期间显示「别动键鼠」蒙版。
+
+    非侵入用例开始就撤掉蒙版：用户可以用电脑，只在这类用例需要独占输入时提示。
+    """
     global _intrusive_allowed
     if request.node.get_closest_marker("intrusive") is None:
+        _stop_notice()
+        yield
         return
     if not IDLE_GUARD:
+        yield
         return
     if _intrusive_allowed is False:
+        _stop_notice()
         pytest.skip("用户正在使用电脑：本轮侵入用例已跳过")
+    _start_notice()
     idle = hid_idle_seconds()
     if idle is None:
         print("warning: 读不到 HIDIdleTime，跳过空闲守卫", file=sys.stderr)
         _intrusive_allowed = True
+        yield
         return
     wait = IDLE_WAIT if _intrusive_allowed is None else min(IDLE_WAIT, 10)
     if idle < IDLE_MIN:
@@ -134,8 +175,14 @@ def intrusive_idle_guard(request):
         idle = wait_until_idle(IDLE_MIN, wait)
         if idle is None:
             _intrusive_allowed = False
+            _stop_notice()
             pytest.skip(f"用户正在使用电脑（{wait:.0f}s 内没有 {IDLE_MIN:.0f}s 空闲）")
     _intrusive_allowed = True
+    yield
+
+
+def pytest_sessionfinish(session, exitstatus):
+    _stop_notice()
 
 
 class _Handler(http.server.SimpleHTTPRequestHandler):

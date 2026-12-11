@@ -304,6 +304,20 @@ App 只需要遵守很小的 adapter 契约，不需要实现点击/截图/AX �
 
 ## 7. 后续变更
 
+- 2026-12-11（构建产物复用：base slug 固定 + showBuildSettings 缓存）：实测同一份代码重跑
+  xcodebuild 是 no-op（产物 mtime/哈希不变），时间花在「跑一遍确认」与「并行门每次换新
+  slug → 重写 Info.plist + 重签整个 app」。并行门的基准 app 改用按 worktree 固定的
+  `uitest-base-<hash>` slug（slot 仍每次运行独立），同一份代码的第二次构建不再重签；
+  `build_instance.sh` 把 `TARGET_BUILD_DIR` / `WRAPPER_NAME` 缓存到
+  `~/Library/Caches/xhanHelper-uitest/settings`（键 = 工程路径 + `project.pbxproj`，产物
+  不存在自动回查），省掉第二次 xcodebuild 启动（约 4s）。实测同一份代码第二次 base 构建
+  30s → 16–19s；`--safe` 148 条全绿（238s / 238s）。新增 `test_build_settings.py`（2）
+  与 `base_slug_for` 单测（`test_coordinator.py` 21）。套件 200 / 安全档 148 / `--ship` 162 /
+  `--regress` 200，侵入 25。影响文件：`drivers/coordinator.py`、
+  `targets/xhan_helper/{build_instance.sh,build_settings.py}`、
+  `tests/xhan_helper/{test_coordinator,test_build_settings}.py`、`suite.json`、`CASES.md`、
+  `coverage.md`、`README.md`、`uitest-explained.md`、本文件。
+
 - 2026-12-11（实例定位加固：不再按应用名找窗口）：根因是 `agent-desktop --app` 按应用名
   匹配，同名 dev/prod 与测试实例并存时会只返回其中一个进程（或读不到测试实例）。改为
   身份只认 `pid` / `bundle_id`、操作只认 `--window-id`：`NativeDriver` 删掉 `app_name`，
@@ -312,8 +326,8 @@ App 只需要遵守很小的 adapter 契约，不需要实现点击/截图/AX �
   新增 5 条护栏单测：全量清单+pid、主窗按面积、不可读窗口兜底、运行期拒绝、全仓 AST
   扫描（防未来 target 回潮）。窗口在别的 Space（`accessible=false`）时，`verify_ownership` 会按
   pid/window-id 拉回当前 Space 一次，并立刻把前台还给用户。双实例实测：用户 prod app
-  （pid 27395）在跑时，面板/文档/灵阅 3 条用例通过。套件 197 /
-  安全档 145 / `--ship` 159 / `--regress` 197，侵入 25。影响文件：
+  （pid 27395）在跑时，面板/文档/灵阅 3 条用例通过。套件 200 /
+  安全档 148 / `--ship` 162 / `--regress` 200，侵入 25。影响文件：
   `drivers/{native,artifacts}.py`、`targets/xhan_helper/{build_instance.sh,probe_background.py}`、
   `tests/xhan_helper/{conftest,test_ownership,test_deep_probe,test_panels}.py`、`suite.json`、
   `CASES.md`、`coverage.md`、`README.md`、`uitest-explained.md`、本文件。
@@ -738,11 +752,11 @@ client/xHelper/scripts/uitest/run_parallel.sh --plan-only    # 只打印作业�
 
 ### 13.4 实测（本机 8GB M1，2026-12-11）
 
-- `--safe` 145 条（窗口定位加固后）：构建 19s，两 slot **230s / 191s**，全绿 145 passed
-  （1 条已知 flake 重跑通过）；报告
-  `.opencode/html/uitest-p0b/20261211-212706-parallel/report.html`。
+- `--safe` 148 条（构建复用后）：构建 15s，两 slot **238s / 238s**，全绿 148 passed；
+  报告 `.opencode/html/uitest-p0b/20261211-220228-parallel/report.html`。同一份代码连跑时
+  base 构建 30s → 16–19s（xcodebuild 无产物变化，`showBuildSettings` 缓存命中 0.07s）。
 - `--regress` 182 条（B4 收口）：**182 passed / 2 skipped / 14m42s**；报告
-  `.opencode/html/uitest-p0b/20261211-193620-parallel/report.html`。当前 197 条的完整回归
+  `.opencode/html/uitest-p0b/20261211-193620-parallel/report.html`。当前 200 条的完整回归
   按节奏放到 B7、B10。
 - API worker：8 条工具旅程接 `--fake-llm` 后 **0.2s 全过**（原真实 LLM 约 855s）；
   plan 写工具仍被服务端拦截。UI 旅程暂用真实 LLM。
@@ -763,4 +777,4 @@ P0/P1/P2 的缺口、批次、预算与验收标准见
 - 文档地图 / 测试约定：UI 用例人话目录在 `client/xHelper/scripts/uitest/CASES.md`，新增/改名用例需同步生成。
 - 多实例排查入口：`run_uitest.sh --doctor`（只读列出 prod/dev/uitest 归属、桥端口、双开/残留）。
 - 并行门入口：`run_parallel.sh`（`drivers/coordinator.py` + `uitest.json` 的 `app_slots`；按机器用 `--slots` / `XHAN_UITEST_APP_SLOTS` 调）。
-- release 收口时更新 `AGENTS.md` 里的 UI 套件条数（当前 `--ship` 159 / `--regress` 197；安全档 145）。
+- release 收口时更新 `AGENTS.md` 里的 UI 套件条数（当前 `--ship` 162 / `--regress` 200；安全档 148）。

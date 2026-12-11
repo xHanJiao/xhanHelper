@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib
 import json
 import os
@@ -67,6 +68,17 @@ class JobResult:
 
 
 # ---------- 纯逻辑（单测直接打这些） ----------
+
+
+def base_slug_for(root: Path) -> str:
+    """并行门的基准 app 用稳定 slug（按 worktree 区分）。
+
+    基准 app 只被构建、从不启动；slug 进了 bundle id，每次换新 slug 都会让
+    xcodebuild 重写 Info.plist 并重签整个 app。固定下来后，同一份代码的第二次
+    构建是真正的 no-op。slot 仍是每次运行独立 slug，隔离不受影响。
+    """
+    digest = hashlib.sha256(str(root).encode()).hexdigest()[:8]
+    return f"uitest-base-{digest}"
 
 
 def split_by_file(nodeids: list[str], slots: int,
@@ -645,7 +657,7 @@ def main() -> int:
                 print(f"  meta      {len(plan['meta'])} 条（并入 api worker，分片时 skip）")
             return 0
 
-        base_slug = f"{run_id}-b"
+        base_slug = base_slug_for(ROOT)
         slugs.append(base_slug)
         build_rc, build_seconds, build_log = run_build(
             mode_name, base_slug, run_dir / "build", env)

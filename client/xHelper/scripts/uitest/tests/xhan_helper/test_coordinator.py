@@ -6,12 +6,22 @@
 from __future__ import annotations
 
 import json
+import re
+from pathlib import Path
 
 import pytest
 
 from uitest.drivers import coordinator, inventory, settings
 from uitest.drivers.report import parse_junit
 from uitest.targets.xhan_helper import adapter
+
+
+def test_base_slug_is_stable_and_valid():
+    """基准 app 的 slug 按 worktree 固定：源码不变时不再每次换 bundle id 重签。"""
+    slug = coordinator.base_slug_for(Path("/tmp/wt-a"))
+    assert slug == coordinator.base_slug_for(Path("/tmp/wt-a"))
+    assert slug != coordinator.base_slug_for(Path("/tmp/wt-b"))
+    assert re.fullmatch(r"[a-z0-9][a-z0-9-]{0,19}", slug), slug
 
 
 def test_split_by_file_keeps_files_whole_and_balances():

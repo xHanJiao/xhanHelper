@@ -68,6 +68,13 @@
 | `test_11_unauthorized_returns_401` | 无 token 直接请求 /command 必须 401。 | — |
 | `test_12_token_file_is_private` | test-bridge.json 权限 0600，且带 pid/token。 | — |
 
+## test_build_settings（`test_build_settings.py`）
+
+| 用例 | 验证什么 | 标记 |
+|---|---|---|
+| `test_roundtrip_and_missing_app` | 缓存可读回；清过 DerivedData（app 不在）时不能返回旧路径。 | — |
+| `test_key_changes_with_project` | project.pbxproj 或工程路径变了就换键，防止拿到别的工程/产物名。 | — |
+
 ## 用例目录自身（`test_catalog.py`）
 
 | 用例 | 验证什么 | 标记 |
@@ -89,6 +96,7 @@
 
 | 用例 | 验证什么 | 标记 |
 |---|---|---|
+| `test_base_slug_is_stable_and_valid` | 基准 app 的 slug 按 worktree 固定：源码不变时不再每次换 bundle id 重签。 | — |
 | `test_split_by_file_keeps_files_whole_and_balances` | 按文件整组切分片：不拆模块、顺序不变、两边条数接近。 | — |
 | `test_split_by_file_uses_history_weights` | 有历史耗时时按耗时配平：重的文件单独占一个 slot，不和轻文件挤在一起。 | — |
 | `test_make_plan_covers_ship_and_regress` | ship 只排 safe + intrusive；regress 把 API 和 meta 也排进去，且不重不漏。 | — |

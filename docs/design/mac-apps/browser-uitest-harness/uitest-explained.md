@@ -15,21 +15,21 @@
 
 | 口径 | 数量 |
 |---|---:|
-| 收集用例（pytest nodeid） | **197** |
-| 测试函数 | 160 |
-| 安全档（默认 / `--dev-server`） | 145 |
-| 验收门 `--ship` | 159 |
-| 完整回归 `--regress` | 197 |
+| 收集用例（pytest nodeid） | **200** |
+| 测试函数 | 163 |
+| 安全档（默认 / `--dev-server`） | 148 |
+| 验收门 `--ship` | 162 |
+| 完整回归 `--regress` | 200 |
 | 侵入用例 | 25 |
 
 - 参数化展开：`test_api_requires_auth` 10、`test_api_shape` 9、
   `test_bug_034_topbar_clears_card` 6、`test_layout_width_matrix` 5。
 - 侵入用例分布：`--ship` 比安全档多 14 条；`--regress` 另有 11 条（面板搜索/分页 7 条，其余为原生菜单与全屏）。
-- 最近一次并行 `--safe`：2026-12-11 **145 passed / 0 failed / 0 skipped**，两 slot
-  230s / 191s（含构建 19s，报告 `.opencode/html/uitest-p0b/20261211-212706-parallel/report.html`；
-  1 条已知 flake `test_bug_014_pip_floor` 重跑通过）。
+- 最近一次并行 `--safe`：2026-12-11 **148 passed / 0 failed / 0 skipped**，两 slot
+  238s / 238s（含构建 15s，报告 `.opencode/html/uitest-p0b/20261211-220228-parallel/report.html`；
+  base app 稳定 slug + `showBuildSettings` 缓存后，同一份代码的构建是 no-op）。
 - 最近一次完整 `--regress`：2026-12-11 **182 passed / 0 failed / 2 skipped，约 14 分 42 秒**
-  （报告 `.opencode/html/uitest-p0b/20261211-193620-parallel/report.html`；当前 197 条的完整
+  （报告 `.opencode/html/uitest-p0b/20261211-193620-parallel/report.html`；当前 200 条的完整
   回归按新节奏放到 B7、B10）。
 - API 旅程默认接本地脚本化 LLM（`--fake-llm`，见下文），8 条从约 14 分钟降到 0.2 秒；
   真实供应商契约暂由 UI 旅程（`test_journeys.py`）守。
@@ -44,7 +44,7 @@
 | 接口契约 | 22 | `test_contracts.py` |
 | 面板与图片 | 14 | `test_surfaces.py` 5、`test_images.py` 6、`test_panels.py` 3 |
 | 布局几何 | 19 | `test_layout.py` |
-| 用例护栏 | 62 | `test_manifest.py` 3、`test_protocol.py` 3、`test_catalog.py` 2、`test_layout_manifest.py` 1、`test_doctor.py` 6、`test_override_state.py` 5、`test_ownership.py` 11、`test_fault_proxy.py` 2、`test_fixtures.py` 2、`test_coordinator.py` 20、`test_fake_llm.py` 7 |
+| 用例护栏 | 65 | `test_manifest.py` 3、`test_protocol.py` 3、`test_catalog.py` 2、`test_layout_manifest.py` 1、`test_doctor.py` 6、`test_override_state.py` 5、`test_ownership.py` 11、`test_fault_proxy.py` 2、`test_fixtures.py` 2、`test_coordinator.py` 21、`test_build_settings.py` 2、`test_fake_llm.py` 7 |
 | 面板状态矩阵 | 8 | `test_panel_states.py`（500 / 延迟 / 搜索空结果，`--regress` + 故障代理） |
 | 首页与书架 | 11 | `test_home.py` 9、`test_books.py` 2（数据工厂夹具） |
 | 账单列表 | 5 | `test_bills.py`（搜索 / 分类·owner 筛选 / 统计 / 分页，1 条 intrusive） |
@@ -61,7 +61,7 @@
    一次性测试用户、基线账单、本地假方舟；端口优先 8080–8089。
 3. 构建测试实例：独立 DerivedData；bundle id / 数据根 / 日志 / 偏好域 / CDP 端口
    全部带 slug；开测试桥，连第 2 步后端。
-4. 跑用例：`--ship` 跑 159 条（安全档 145 + 侵入 14；并行门会把安全档分到 2 个 slot）；
+4. 跑用例：`--ship` 跑 162 条（安全档 148 + 侵入 14；并行门会把安全档分到 2 个 slot）；
    侵入用例开跑前要求电脑空闲 ≥5 秒，有人操作就跳过。
 5. CDP 自检：Playwright 连 CEF 验标题、点击、导航、清 cookie，证明网页真能渲染。
 6. 出报告并拆沙盘：`report.html` + 失败现场；`--keep` 可留实例手工点。
@@ -111,7 +111,7 @@ client/xHelper/scripts/uitest/
 ├── drivers/                      # native / bridge / api / locks / artifacts / report / catalog
 │                                 #   + coordinator（调度）/ inventory（清单预检）/ settings（配置）
 ├── targets/xhan_helper/          # App 专有：常量、构建、克隆、测试用户、种子、假方舟、基线
-├── tests/xhan_helper/            # 197 条用例（160 个函数）
+├── tests/xhan_helper/            # 200 条用例（163 个函数）
 ├── CASES.md                      # 用例目录（由源码生成，test_manifest 校验）
 └── README.md
 ```

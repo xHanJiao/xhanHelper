@@ -109,9 +109,24 @@ START=$(date +%s)
 "${XCODE[@]}" -quiet SKIP_BUNDLE_BACKEND=1 build
 echo "==> 构建完成：$(( $(date +%s) - START ))s"
 
-SETTINGS=$("${XCODE[@]}" -showBuildSettings 2>/dev/null)
-APP_DIR=$(printf '%s\n' "$SETTINGS" | sed -n 's/^ *TARGET_BUILD_DIR = //p' | head -1)
-APP_NAME=$(printf '%s\n' "$SETTINGS" | sed -n 's/^ *WRAPPER_NAME = //p' | head -1)
+# -showBuildSettings 是第二次 xcodebuild 启动（约 4s）。产物路径只跟工程路径和
+# project.pbxproj 有关，缓存下来；路径不在了（清过 DerivedData / 改过产物名）再回查。
+SETTINGS_CACHE="$CACHE/settings"
+if CACHED_SETTINGS=$(python3 "$SCRIPT_DIR/build_settings.py" get \
+  --root "$ROOT" --cache "$SETTINGS_CACHE"); then
+  APP_DIR=$(printf '%s\n' "$CACHED_SETTINGS" | sed -n '1p')
+  APP_NAME=$(printf '%s\n' "$CACHED_SETTINGS" | sed -n '2p')
+else
+  SETTINGS=$("${XCODE[@]}" -showBuildSettings 2>/dev/null)
+  APP_DIR=$(printf '%s\n' "$SETTINGS" | sed -n 's/^ *TARGET_BUILD_DIR = //p' | head -1)
+  APP_NAME=$(printf '%s\n' "$SETTINGS" | sed -n 's/^ *WRAPPER_NAME = //p' | head -1)
+  [ -n "$APP_DIR" ] && [ -n "$APP_NAME" ] \
+    || { echo "error: 读不到 TARGET_BUILD_DIR / WRAPPER_NAME" >&2; exit 4; }
+  # 缓存只省时间，写不进去不能挡构建。
+  python3 "$SCRIPT_DIR/build_settings.py" put --root "$ROOT" --cache "$SETTINGS_CACHE" \
+    --app-dir "$APP_DIR" --app-name "$APP_NAME" \
+    || echo "warning: 写 build settings 缓存失败（不影响构建）" >&2
+fi
 APP="$APP_DIR/$APP_NAME"
 [ -x "$APP/Contents/MacOS/xhanHelper" ] || { echo "error: 找不到构建产物：$APP" >&2; exit 4; }
 # 与 targets/xhan_helper/config.py 的 APP_NAME/BUNDLE_ID_PREFIX 保持一致（shell 侧无法 import）。

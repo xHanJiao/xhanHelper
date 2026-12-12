@@ -13,6 +13,15 @@
 - 标 `intrusive` 的用例要求电脑空闲；有人操作时会自动跳过。
 
 
+## test_a11y（`test_a11y.py`）
+
+| 用例 | 验证什么 | 标记 |
+|---|---|---|
+| `test_icon_controls_have_labels` | 关键图标控件都必须有 role + 非空 label（顶栏 / 图片删除 / 卡片更多 / 书架卡）。 | `regress` |
+| `test_image_lightbox_escape_closes` | 灯箱打开后 Esc 必须能关（纯键盘退出浮层）。 | `regress`、`intrusive` |
+| `test_confirm_sheet_buttons_and_escape` | 被引用图的删除确认：两个按钮都有 label，Esc 取消且图保留。 | `regress`、`intrusive` |
+| `test_font_scale_extremes_do_not_clip` | 70% / 150% 档：输入栏高度随字号变化，且仍在窗内、发送键还在。 | `regress`、`intrusive` |
+
 ## 工具链路旅程（`test_agent_journeys.py`）
 
 | 用例 | 验证什么 | 标记 |
@@ -42,7 +51,7 @@
 | `test_bills_category_filter_applies` | 勾「餐饮」并应用：餐饮行在，交通/居住行不在。 | — |
 | `test_bills_owner_filter_applies` | 选「配偶」并应用：配偶的行在，uitest 的行不在。 | — |
 | `test_bills_stats_total` | 统计面板的笔数/合计 = 接口当前账单全集。 | — |
-| `test_bills_pagination_loads_more` | 滚到底触发加载更多：第二页的行出现，第一页末尾的行还在（追加不是替换）。 | `intrusive` |
+| `test_bills_pagination_loads_more` | 滚到底触发加载更多：第二页的行出现，第一页末尾的行还在（追加不是替换）。 | — |
 
 ## test_books（`test_books.py`）
 
@@ -147,7 +156,16 @@
 | `test_deep_02_settings_window` | 设置窗能打开、加载内容、关闭；全程不抢前台。 | `intrusive` |
 | `test_deep_03_conversation_switch` | 新会话 → 两轮真实对话 → 切回旧会话 → 消息不串台。 | `intrusive` |
 | `test_deep_04_browser_history_and_reload` | 地址栏导航 → 后退/前进 → 刷新；URL 与页面状态一起变。 | `intrusive` |
-| `test_deep_05_help_and_replay` | ⇧⌘/ 帮助：7 步轮播（箭头/方向键/跳步）→ 更多 7 项 → 重看浮层（自动前进/点外部退出/seen/提示）。 | `intrusive` |
+| `test_deep_05_help_and_replay` | ⇧⌘/ 帮助：7 步轮播（箭头/方向键/跳步）→ 更多 7 项 → 重看浮层（自动前进/点外部退出/seen）。 | `intrusive` |
+
+## test_destructive（`test_destructive.py`）
+
+| 用例 | 验证什么 | 标记 |
+|---|---|---|
+| `test_document_delete_confirm` | 文档卡片菜单删除：取消保留；确认后列表消失并进回收站。 | `intrusive` |
+| `test_artifact_delete_confirm` | 灵阅卡片菜单删除：取消保留；确认后列表与接口都消失。 | `intrusive` |
+| `test_image_referenced_delete_confirm` | 被消息引用的图：删除前必须确认；取消保留，确认后消失。 | — |
+| `test_book_delete_confirm` | 书架卡片菜单删除：取消保留原文件；确认后目录与卡片都消失。 | `intrusive` |
 
 ## 实例诊断（`test_doctor.py`）
 
@@ -212,7 +230,7 @@
 | `test_image_lightbox_opens_and_closes` | 点图 → 大图浮层 → 关闭按钮 → 回网格。 | — |
 | `test_image_delete_unreferenced` | 聊天来源、未被引用的图：点删除直接消失，接口也不再返回。 | — |
 | `test_image_multi_select_delete` | 多选两张 → 批量删除 → 确认框 → 两张都消失。 | — |
-| `test_image_pagination_loads_more` | 超过 50 张后滚到底：第一页之外的旧图出现（每页 50）。 | `intrusive` |
+| `test_image_pagination_loads_more` | 超过 50 张后滚到底：第一页之外的旧图出现（每页 50）。 | — |
 | `test_images_source_filter` | 来源筛选：上传桶 / AI 生成桶互斥，切换后只显示对应来源（服务端过滤）。 | — |
 
 ## 输入栏（`test_input_bar.py`）
@@ -335,6 +353,29 @@
 | `test_health_rejects_other_version` | 协议版本不一致或缺字段必须报 ProtocolError（不静默降级）。 | — |
 | `test_capabilities_requires_commands` | capabilities 必须带非空 commands。 | — |
 
+## test_scale（`test_scale.py`）
+
+| 用例 | 验证什么 | 标记 |
+|---|---|---|
+| `test_scale_documents_100` | 100 篇文档：首屏渲染，滚动后出现第一页之后的文档。 | `regress` |
+| `test_scale_bills_100` | 100 条账单：首屏有行，滚动后出现第一页之后的账单。 | `regress` |
+| `test_scale_images_100` | 100 张图片：首屏加载，滚动后出现第一页之后的图片。 | `regress` |
+
+## test_session（`test_session.py`）
+
+| 用例 | 验证什么 | 标记 |
+|---|---|---|
+| `test_panel_error_keeps_draft_and_retry` | 列表接口 500：面板显示错误态、聊天草稿不丢；清规则后重试恢复。 | `regress`、`intrusive` |
+| `test_private_image_not_exposed_by_public_url` | 私有图片：公开 URL 404，私有接口无 token 401、带 token 200。 | `regress` |
+
+## test_settings（`test_settings.py`）
+
+| 用例 | 验证什么 | 标记 |
+|---|---|---|
+| `test_settings_appearance_persists` | 设置页切「深色」→ 关闭重开仍是深色；最后恢复「跟随系统」。 | `intrusive` |
+| `test_topbar_color_scheme_toggle` | 顶栏深浅色按钮：每点一次在 light/dark 之间切换，两次回到起点。 | — |
+| `test_font_scale_shortcuts` | Cmd+= / Cmd+-：桥 font_scale 变、输入栏高度跟着变，回到原字号后高度复原。 | `intrusive` |
+
 ## 原生面板（`test_surfaces.py`）
 
 | 用例 | 验证什么 | 标记 |
@@ -344,6 +385,13 @@
 | `test_surface_artifacts` | 灵阅面板打开：有产物断标题，无产物断空态。 | — |
 | `test_surface_documents` | 文档面板打开：有文档断行，无文档断空态。 | — |
 | `test_surface_images` | 图片面板打开：有图断来源/描述，无图断空态。 | — |
+
+## test_visual（`test_visual.py`）
+
+| 用例 | 验证什么 | 标记 |
+|---|---|---|
+| `test_theme_screens_render` | 浅/深色下首页、聊天、文档列表都能渲染，并各留一张截图证据。 | `regress` |
+| `test_narrow_long_title_large_font_no_overflow` | 窄窗 + 超长标题 + 150% 字号：卡片/顶栏/输入栏都留在窗内，标题不横向溢出。 | `regress`、`intrusive` |
 
 ## 窗口 chrome（`test_window_chrome.py`）
 

@@ -50,7 +50,13 @@ def _prepare_parking_window(native: NativeDriver, bridge, web, case: str) -> Non
 def _main_window_minimized(native: NativeDriver) -> bool:
     """最小化窗口可能被 list-windows 直接略过（只列可见窗口），两种都算最小化。"""
     state = native.main_window_state()
-    return state is None or state["minimized"]
+    return state is None or not state["visible"] or state["minimized"]
+
+
+def _main_window_closed(native: NativeDriver) -> bool:
+    """关闭的窗口可能仍留在 list-windows 里（visible=false），不能只等它消失。"""
+    state = native.main_window_state()
+    return state is None or not state["visible"]
 
 
 def _assert_unchanged(before: dict, after: dict) -> None:
@@ -110,6 +116,9 @@ def test_native_01_engine_is_cef_only(native, bridge, web):
 def test_native_02_close_tab_in_background(native, bridge, web):
     """后台点 tab 的 × 关闭标签页：不抢前台、不动鼠标。"""
     native.resize(1379, 870)
+    # 分片里前面的用例可能把标签栏滚到了右侧；先清空，保证新 tab 的 × 在可视区。
+    bridge.call("close_all_tabs")
+    time.sleep(0.3)
     tab = _open_tab(bridge, web, "02")
 
     before = _require_background(native)
@@ -317,16 +326,17 @@ def test_native_08_close_reopen(native, bridge, web):
     _prepare_parking_window(native, bridge, web, "08")
 
     with native.focus():
+        native.activate()
         for round_index in range(2):
             native.click_traffic_light("Close")
             wait_for(
-                lambda: native.main_window_state() is None,
+                lambda: _main_window_closed(native),
                 timeout=10,
                 message=f"第 {round_index + 1} 轮：红 X 没有关闭主窗口",
             )
             native.click_dock_icon()
             state = wait_for(
-                native.main_window_state,
+                lambda: (s := native.main_window_state()) and s["visible"] and not s["minimized"] and s,
                 timeout=10,
                 message=f"第 {round_index + 1} 轮：reopen 没有唤回主窗口",
             )
@@ -354,7 +364,7 @@ def test_native_08_close_reopen(native, bridge, web):
 
         native.click_traffic_light("Close")
         wait_for(
-            lambda: native.main_window_state() is None,
+            lambda: _main_window_closed(native),
             timeout=10,
             message="唤回后红灯不能关闭",
         )
@@ -369,6 +379,7 @@ def test_native_09_minimize_reopen(native, bridge, web):
     _prepare_parking_window(native, bridge, web, "09")
 
     with native.focus():
+        native.activate()
         native.click_traffic_light("Minimize")
         wait_for(
             lambda: _main_window_minimized(native),
@@ -407,6 +418,7 @@ def test_native_10_native_fullscreen_roundtrip(native, bridge, web):
         )
 
     with native.focus():
+        native.activate()
         before = bridge.state()["window"]
         native.click_traffic_light("Full Screen")
         try:

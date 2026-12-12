@@ -139,7 +139,6 @@ def test_image_multi_select_delete(native, bridge, api):
         bridge.set_pip(False)
 
 
-@pytest.mark.intrusive
 def test_image_pagination_loads_more(native, bridge, api):
     """超过 50 张后滚到底：第一页之外的旧图出现（每页 50）。"""
     # 上传按内容去重：55 张尺寸各不相同，避免拿到同一个 id。
@@ -148,16 +147,9 @@ def test_image_pagination_loads_more(native, bridge, api):
     second_page = (api.get("/api/images?limit=50&offset=50") or {}).get("items") or []
     assert oldest in {item.get("id") for item in second_page}, "分页用例需要 >50 张图片"
 
-    # PiP 铺满右栏 → 网格列数更多、总高度更短，物理滚动更容易触底。
-    bridge.set_pip(True)
-    try:
-        _open_images(native, bridge)
-        native.wait_native(f"image.tile.{ids[-1]}", timeout=30)
-        with native.focus():
-            native.activate()
-            native.scroll_sidebar_until(f"image.tile.{oldest}", timeout=60)
-    finally:
-        bridge.set_pip(False)
+    _open_images(native, bridge)
+    native.wait_native(f"image.tile.{ids[-1]}", timeout=30)
+    native.scroll_sidebar_until(f"image.tile.{oldest}", timeout=60)
 
 
 def test_images_source_filter(native, bridge, api):

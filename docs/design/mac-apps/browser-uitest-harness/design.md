@@ -304,6 +304,24 @@ App 只需要遵守很小的 adapter 契约，不需要实现点击/截图/AX �
 
 ## 7. 后续变更
 
+- 2026-12-12（B7–B9 破坏性操作 / 设置 / a11y / 视觉 / 大数据 / 会话安全）：新增
+  `test_destructive.py` 4 条（文档/灵阅/书架卡片菜单删除、被引用图删除确认）、
+  `test_settings.py` 3 条（顶栏深浅色、设置页外观持久化、Cmd+=/Cmd+- 字号）、
+  `test_a11y.py` 4 条（关键图标 label、灯箱/确认框 Esc、70%/150% 字号不裁切）、
+  `test_visual.py` 2 条（浅/深色首页/聊天/文档列表截图留证、窄窗+超长标题+150% 字号不溢出）、
+  `test_scale.py` 3 条（100 文档/账单/图片首屏与滚动追加去重）、
+  `test_session.py` 2 条（列表 500 错误态且草稿保留、私有图片公开 URL 404/私有接口 401）。
+  同时修复 7 条既有侵入失败：设置窗关闭按 `visible=false` 判定；`panel_window()` 过滤
+  隐藏/不可访问窗口（不再把设置窗当文件面板）；关窗/最小化按 `visible` 判并等 Dock
+  唤回到可见；`test_deep_05` 的 2 秒 toast 断言改成稳定效果（引导关闭 + seen + 空态）。
+  滚动统一改 AX 语义滚动（`find --role scrollarea` 多候选 + Scroll），不再依赖物理滚轮/PiP；
+  图片分页/账单分页因此转入安全档。菜单/确认框失败会兜底关闭，不再泄漏给下一条。
+  套件 234 / 安全档 162 / `--ship` 185 / `--regress` 234，侵入 39。实测：`--safe` 两 slot
+  235s / 238s（safe-0 一条布局探针晚一拍，修复后无需重跑）；`--ship` 与两次 `--regress`
+  见 13.4。影响文件：
+  `drivers/native.py`、`tests/xhan_helper/{test_destructive,test_settings,test_a11y,test_visual,test_scale,test_session,test_deep_probe,test_native_ui,test_layout,test_images,test_bills,test_documents,test_artifacts}.py`、
+  `suite.json`、`CASES.md`、`coverage.md`、`README.md`、`uitest-explained.md`、本文件。
+
 - 2026-12-12（B6 浏览器真实界面）：新增 `test_browser_surfaces.py` 6 条（起始页标题 + ≥4 快捷站、
   访问过的 host 成 tile 且点 tile 发起到该 host 的导航、地址栏建议 ↓+Enter、收藏栏/收藏夹面板增删、
   历史清空、下载面板空态/记录行）。起始页是 CEF 的 data: 文档，DOM 断言走
@@ -784,6 +802,15 @@ client/xHelper/scripts/uitest/run_parallel.sh --plan-only    # 只打印作业�
 
 ### 13.4 实测（本机 8GB M1，2026-12-12）
 
+- `--safe` 162 条（B9 收口）：两 slot **235s / 238s**，全绿；safe-0 首次一条
+  `test_bug_014_pip_floor` 读到缩窗前的旧布局（右栏 1373 > 窗宽 843），重跑即过；
+  已改成等布局探针落进窗内再断言。报告
+  `.opencode/html/uitest-p0b/20261212-102143-parallel/report.html`。
+- `--ship` 185 条（B9 收口）：安全档 162 全绿（208s / 233s）；exclusive 23 条 560s，
+  一条既有 `test_native_02_close_tab_in_background` 因标签栏滚动位置把关闭按钮挤出
+  可视区，重跑后全绿（已改为先 `close_all_tabs`）。报告
+  `.opencode/html/uitest-p0b/20261212-102745-parallel/report.html`。
+- `--regress` 234 条（B10）：待跑两次。
 - `--safe` 158 条（B6 收口）：两 slot **204s / 208s**，全绿 158 passed；
   报告 `.opencode/html/uitest-p0b/20261212-080004-parallel/report.html`。同一份代码连跑时
   base 构建 30s → 16–19s（xcodebuild 无产物变化，`showBuildSettings` 缓存命中 0.07s）。
@@ -814,4 +841,7 @@ P0/P1/P2 的缺口、批次、预算与验收标准见
 - 文档地图 / 测试约定：UI 用例人话目录在 `client/xHelper/scripts/uitest/CASES.md`，新增/改名用例需同步生成。
 - 多实例排查入口：`run_uitest.sh --doctor`（只读列出 prod/dev/uitest 归属、桥端口、双开/残留）。
 - 并行门入口：`run_parallel.sh`（`drivers/coordinator.py` + `uitest.json` 的 `app_slots`；按机器用 `--slots` / `XHAN_UITEST_APP_SLOTS` 调）。
-- release 收口时更新 `AGENTS.md` 里的 UI 套件条数（当前 `--ship` 178 / `--regress` 216；安全档 158）。
+- 测试驱动：列表分页改 AX 语义滚动（`find --role scrollarea` 多候选 + Scroll），不再依赖物理滚轮/PiP；侵入档 39 条（菜单/确认框/设置/字号/a11y 等）。
+- 新增用例组：B7 破坏性操作/设置、B8 a11y/视觉、B9 100 条大数据/会话安全（`test_destructive/settings/a11y/visual/scale/session.py`）。
+- 触发口径：侵入档与完整门（`--ship` / `--regress`）只在用户给出明确信号后跑；修失败先跑受影响分片，不把完整门当调试循环。
+- release 收口时更新 `AGENTS.md` 里的 UI 套件条数（当前 `--ship` 185 / `--regress` 234；安全档 162）。

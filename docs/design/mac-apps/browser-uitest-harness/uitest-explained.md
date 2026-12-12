@@ -11,28 +11,27 @@
 
 它替代的是「每次改完手动把 App 点一遍」，不替代单元测试。
 
-## 当前规模（2026-12-11）
+## 当前规模（2026-12-12）
 
 | 口径 | 数量 |
 |---|---:|
-| 收集用例（pytest nodeid） | **216** |
-| 测试函数 | 179 |
-| 安全档（默认 / `--dev-server`） | 158 |
-| 验收门 `--ship` | 178 |
-| 完整回归 `--regress` | 216 |
-| 侵入用例 | 31 |
+| 收集用例（pytest nodeid） | **234** |
+| 测试函数 | 197 |
+| 安全档（默认 / `--dev-server`） | 162 |
+| 验收门 `--ship` | 185 |
+| 完整回归 `--regress` | 234 |
+| 侵入用例 | 39 |
 
 - 参数化展开：`test_api_requires_auth` 10、`test_api_shape` 9、
   `test_bug_034_topbar_clears_card` 6、`test_layout_width_matrix` 5。
-- 侵入用例分布：`--ship` 比安全档多 20 条；`--regress` 另有 11 条（面板搜索/分页 7 条，其余为原生菜单与全屏）。
-- 最近一次并行 `--safe`：2026-12-12 **158 passed / 0 failed / 0 skipped**，两 slot
-  204s / 208s（含构建 15s，报告 `.opencode/html/uitest-p0b/20261212-080004-parallel/report.html`）。
-- 最近一次 `--ship`（B6）：178 条中 **171 passed / 7 failed**；7 条均为原有侵入用例
-  （设置窗/文件面板/滚动等，失败现场测试窗口全部 `visible:false`，环境原因），与 B5 同组；
-  B6 新增 6 条（含 1 条侵入）全部通过。
-- 最近一次完整 `--regress`：2026-12-11 **182 passed / 0 failed / 2 skipped，约 14 分 42 秒**
-  （报告 `.opencode/html/uitest-p0b/20261211-193620-parallel/report.html`；当前 216 条的完整
-  回归按新节奏放到 B7、B10）。
+- 侵入用例分布：`--ship` 比安全档多 23 条；`--regress` 另有 16 条（面板搜索、菜单/确认框、设置、a11y 等）。
+- 最近一次并行 `--safe`：2026-12-12 **162 passed / 0 failed / 0 skipped**，两 slot
+  235s / 238s（含构建 17s，报告 `.opencode/html/uitest-p0b/20261212-102143-parallel/report.html`）。
+- 最近一次 `--ship`（B9）：185 条 **全绿**（安全档 162：208s / 233s；exclusive 23 条 560s，
+  一条既有标签页关闭用例重跑后过）；
+  报告 `.opencode/html/uitest-p0b/20261212-102745-parallel/report.html`。
+- 最近一次完整 `--regress`：B10 待跑（连续两次）。上一轮 B4 收口 182 passed / 2 skipped /
+  约 14 分 42 秒（报告 `.opencode/html/uitest-p0b/20261211-193620-parallel/report.html`）。
 - API 旅程默认接本地脚本化 LLM（`--fake-llm`，见下文），8 条从约 14 分钟降到 0.2 秒；
   真实供应商契约暂由 UI 旅程（`test_journeys.py`）守。
 
@@ -65,7 +64,7 @@
    一次性测试用户、基线账单、本地假方舟；端口优先 8080–8089。
 3. 构建测试实例：独立 DerivedData；bundle id / 数据根 / 日志 / 偏好域 / CDP 端口
    全部带 slug；开测试桥，连第 2 步后端。
-4. 跑用例：`--ship` 跑 178 条（安全档 158 + 侵入 20；并行门会把安全档分到 2 个 slot）；
+4. 跑用例：`--ship` 跑 185 条（安全档 162 + 侵入 23；并行门会把安全档分到 2 个 slot）；
    侵入用例开跑前要求电脑空闲 ≥5 秒，有人操作就跳过。
 5. CDP 自检：Playwright 连 CEF 验标题、点击、导航、清 cookie，证明网页真能渲染。
 6. 出报告并拆沙盘：`report.html` + 失败现场；`--keep` 可留实例手工点。
@@ -115,7 +114,7 @@ client/xHelper/scripts/uitest/
 ├── drivers/                      # native / bridge / api / locks / artifacts / report / catalog
 │                                 #   + coordinator（调度）/ inventory（清单预检）/ settings（配置）
 ├── targets/xhan_helper/          # App 专有：常量、构建、克隆、测试用户、种子、假方舟、基线
-├── tests/xhan_helper/            # 216 条用例（179 个函数）
+├── tests/xhan_helper/            # 234 条用例（197 个函数）
 ├── CASES.md                      # 用例目录（由源码生成，test_manifest 校验）
 └── README.md
 ```

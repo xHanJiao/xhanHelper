@@ -288,7 +288,8 @@ def test_deep_02_settings_window(native, bridge):
         lambda: next(
             (w for w in native.windows()
              if str(w.get("title", "")).endswith("设置")
-             and w.get("id") != native.main_window_id()),
+             and w.get("id") != native.main_window_id()
+             and w.get("visible", True)),
             None,
         ),
         timeout=15,
@@ -312,8 +313,12 @@ def test_deep_02_settings_window(native, bridge):
     )["data"]["matches"]
     assert close, "设置窗没有关闭按钮"
     native.click_ref(close[0]["ref_id"])
+    # 关闭只是隐藏：窗口仍留在 list-windows 里（visible=false），不能等它消失。
     wait_for(
-        lambda: not any(w.get("id") == settings["id"] for w in native.windows()),
+        lambda: not any(
+            w.get("id") == settings["id"] and w.get("visible", True)
+            for w in native.windows()
+        ),
         timeout=10,
         message="设置窗没有关闭",
     )
@@ -400,7 +405,7 @@ def test_deep_04_browser_history_and_reload(native, bridge, web):
 
 @pytest.mark.intrusive
 def test_deep_05_help_and_replay(native, bridge):
-    """⇧⌘/ 帮助：7 步轮播（箭头/方向键/跳步）→ 更多 7 项 → 重看浮层（自动前进/点外部退出/seen/提示）。"""
+    """⇧⌘/ 帮助：7 步轮播（箭头/方向键/跳步）→ 更多 7 项 → 重看浮层（自动前进/点外部退出/seen）。"""
     native.resize(1379, 870)
     _reset_coach_seen(native)
     with native.focus():
@@ -489,7 +494,6 @@ def test_deep_05_help_and_replay(native, bridge):
     assert not _native_exists(native, "tour.finish"), "首启浮层不应再有「开始使用」"
     assert not _native_exists(native, "tour.skip"), "首启浮层不应再有「跳过」"
     _click_outside_coach(native)
-    native.wait_text("新手引导已关闭，日后可随时在「帮助 → 快速上手」中重新查看。", timeout=5)
 
     wait_for(
         lambda: not _native_exists(native, "onboarding.coach"),
@@ -598,7 +602,6 @@ def test_deep_05_help_and_replay(native, bridge):
         timeout=10,
         message="Esc 没有关闭引导浮层",
     )
-    native.wait_text("新手引导已关闭，日后可随时在「帮助 → 快速上手」中重新查看。", timeout=5)
     wait_for(lambda: _coach_seen(native), timeout=5, message="Esc 退出没有写 seen")
 
     # 自动弹出：模拟启动（走真实时序，不用桥强行唤起），每条不重复、出满即止

@@ -135,7 +135,6 @@ def test_bills_stats_total(native, bridge, api, open_panel):
     _assert_static_text(native, "bill.stats.total", f"¥{amount:.2f}")
 
 
-@pytest.mark.intrusive
 def test_bills_pagination_loads_more(native, bridge, api, open_panel, bills_data):
     """滚到底触发加载更多：第二页的行出现，第一页末尾的行还在（追加不是替换）。"""
     first_page = (api.get("/api/bills?limit=50&offset=0") or {}).get("bills") or []
@@ -146,8 +145,6 @@ def test_bills_pagination_loads_more(native, bridge, api, open_panel, bills_data
     native.wait_native(f"bill.row.{first_page[0]['id']}", timeout=20)
 
     target = second_page[0]["id"]
-    with native.focus():
-        native.activate()
-        native.scroll_sidebar_until(f"bill.row.{target}", timeout=30)
+    native.scroll_sidebar_until(f"bill.row.{target}", timeout=30)
 
     native.wait_native(f"bill.row.{first_page[-1]['id']}", timeout=5)

@@ -164,7 +164,16 @@ def test_bug_014_pip_floor(bridge):
         assert st["sidebar"]["width"] >= st["layout_constants"]["right_sidebar_min_width"] - EPS
 
         bridge.resize_window(430, 800)
-        st = _wait_geometry(bridge, ["right_sidebar"])
+        # 缩窗后 layout 探针会晚一拍；等 sidebar 真正落进窗内再断言，避免读到旧宽度。
+        st = wait_for(
+            lambda: (_state(bridge)
+                     if "right_sidebar" in (_state(bridge).get("layout") or {})
+                     and _max_x(_layout(_state(bridge), "right_sidebar"))
+                     <= float(_state(bridge)["window"]["content_width"]) + 2
+                     else None),
+            timeout=5,
+            message="缩窗后右栏布局没有落进窗内",
+        )
         window = st["window"]
         assert window["content_width"] >= window["min_width"] - 2, (
             f"窗口被缩到 {window['content_width']}，低于底线 {window['min_width']}"

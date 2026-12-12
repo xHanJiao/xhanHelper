@@ -29,6 +29,12 @@
 | 文档面板 | `test_documents.py`（5，`--regress`） | 列表/词云/回收站切换、成品/底稿/全部读者层级、标题搜索与清空、回收站恢复、24/页分页追加 |
 | 灵阅面板 | `test_artifacts.py`（3，`--regress`） | 列表/词云切换、标题搜索与清空、30/页分页追加 |
 | 图片库 | `test_images.py`（6） | 同行顶边对齐、来源筛选与空态、灯箱开关、单删、多选批删、50/页分页追加；灯箱/多选用 `image.open.<id>`，删除用 `image.delete.<id>` |
+| 破坏性操作（B7） | `test_destructive.py`（4，3 条 intrusive） | 文档/灵阅/书架卡片菜单删除：取消保留、确认后消失/进回收站/目录删除；被引用图删除确认。菜单按行最近位置认领（SwiftUI Menu 不透传 identifier），失败时兜底关闭菜单。 |
+| 设置（B7） | `test_settings.py`（3，2 条 intrusive） | 顶栏深浅色切换、设置页外观持久化（关闭重开仍是深色）、Cmd+=/Cmd+- 字号与输入栏高度；设置窗关闭按 `visible=false` 判定（关闭只是隐藏）。 |
+| 可访问性（B8） | `test_a11y.py`（4，2 条 intrusive） | 顶栏/图片删除/卡片更多/书架卡有 role+label；灯箱与删除确认框 Esc 可关；70%/150% 字号输入栏在窗内且不裁切。 |
+| 视觉/主题（B8） | `test_visual.py`（2，1 条 intrusive） | 浅/深色首页、聊天、文档列表截图留证（不存像素 golden）；窄窗+超长标题+150% 字号下标题/卡片/顶栏/输入栏不横向溢出。 |
+| 大数据量（B9） | `test_scale.py`（3，regress） | 100 文档 / 100 账单 / 100 图片：首屏渲染、语义滚动加载更多、已加载 id 不重复。 |
+| 会话/安全（B9） | `test_session.py`（2，1 条 intrusive） | 列表 500 时面板错误态、聊天草稿保留、清规则后重试恢复；私有图片公开 URL 404、私有接口无 token 401、带 token 200。 |
 | 布局几何（窗口底线 / 顶栏 / 右栏 / 分隔线） | `test_layout.py`（19，含 1 条 `regress`+`intrusive` 拖拽） | 卡片/右栏/右簇 rect 关系；033/014/034/025/032/085；宽度矩阵 5 档、PiP 进出、分隔线 424–1200 上下限；拖拽 Δcard ≈ −Δsidebar |
 | 布局 bug 样例清单 | `test_layout_manifest.py`（`--regress`） | `targets/xhan_helper/baseline/layout-bugs.json` 的 automated 样例都被收集；带 `<!-- layout -->` 的 bug 文档必须登记 |
 | 用例清单完整性 | `test_manifest.py`（`--regress`）、`drivers/inventory.py` | 收集到的 nodeid 集合与 `targets/xhan_helper/baseline/suite.json` 一致；协调器开跑前用同一实现预检（diff ≤40 条），分片时标记 skip |
@@ -36,9 +42,10 @@
 | 假 LLM（API worker） | `test_fake_llm.py`（7） | 意图识别、`expose_tools → 目标工具 → 收尾` 回放、marker 取 `<user_query>` 末尾、topic namer 只看本条 `<memory>`、Ark embedding 响应形状 |
 | 多实例归属 / 构建残留 | `test_doctor.py`（6）、`test_override_state.py`（5）、`test_ownership.py`（11） | `uitest doctor` 的进程/bundle 归属判定；override 被 SIGKILL 后仍还原用户文件；桥/主窗 pid、bundle、slug 与实例清单一致；窗口永远全量清单 + pid 收窄，`agent()` 拒绝 `--app`，全仓扫描防回潮 |
 
-会碰物理鼠标/键盘/前台的 31 条标了 `intrusive`（native_02–10、deep_02–05、拖拽、窗口快捷键 2 条、
-账单搜索/分页 2 条、面板搜索 2 条、文档/灵阅搜索与分页 4 条、图片分页 1 条、
-输入栏 Enter/会话下拉 2 条/悬停归档/⌘N、地址栏建议 1 条）：
+会碰物理鼠标/键盘/前台的 39 条标了 `intrusive`（native_02–10、deep_02–05、拖拽、窗口快捷键 2 条、
+账单搜索 1 条、面板搜索 2 条、文档/灵阅搜索 2 条、输入栏 Enter/会话下拉 2 条/悬停归档/⌘N、
+地址栏建议 1 条、B7 卡片菜单删除 3 条/设置持久化/字号快捷键、B8 灯箱与确认框 Esc/极端字号、
+B9 500 错误态草稿）：
 默认门不选；`--ship`/`--regress` 在电脑空闲时才跑，用户操作中会 skip（见 README）。
 
 子任务旅程用纯服务端的 `user_context`；`file_explore` / `web_explore` 需要客户端工具回传

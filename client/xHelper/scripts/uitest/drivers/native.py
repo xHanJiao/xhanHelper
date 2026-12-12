@@ -155,9 +155,10 @@ class NativeDriver:
         return [w for w in wins if w.get("accessible", True)] or wins
 
     def main_window_state(self) -> dict | None:
-        """主窗当前状态；关闭后 `list-windows` 不再返回它（返回 None）。
+        """主窗当前状态；关闭后可能仍留在 list-windows 里（visible=false）或返回 None。
 
-        `visible` / `minimized` 由 list-windows 提供，用于区分「关窗」与「最小化」。
+        `visible` / `minimized` 由 list-windows 提供；不同系统/内核版本不保证上报
+        `minimized`，所以调用方要把 `visible=false` 同时当作关闭/最小化处理。
         """
         wins = self.main_windows()
         if not wins:
@@ -179,8 +180,28 @@ class NativeDriver:
             for w in self.windows()
         )
 
+    def dismiss_sheets(self) -> None:
+        """失败兜底：关掉残留的确认 sheet，别让它挡住后续前台操作。
+
+        只找不点：一条用例正常跑完时不该有 sheet，这里不能引入等待。
+        """
+        try:
+            payload = self.agent(
+                "find", "--window-id", self.main_window_id(), "--role", "button",
+                "--name", "取消", "--exact", "--surface", "sheet", "--limit", "0",
+            )
+        except NativeError:
+            return
+        matches = (payload.get("data") or {}).get("matches") or []
+        if matches and matches[0].get("ref_id"):
+            try:
+                self.click_ref(matches[0]["ref_id"])
+            except NativeError as exc:
+                print(f"warning: 关闭残留 sheet 失败：{exc}", file=sys.stderr)
+
     def click_traffic_light(self, name: str) -> None:
         """点主窗标准红绿灯（AX name: Close / Minimize / Full Screen），不按坐标。"""
+        self.dismiss_sheets()
         window_id = self.main_window_id()
         last_error: Exception | None = None
         # AX 树偶尔读到一半超时（CEF 子树的 known flake），重找重试；别因此假红。
@@ -261,9 +282,12 @@ end tell
                 raise NativeError(
                     f"点击 Dock 第 {int(item['index']) + 1} 项失败：{proc.stderr.strip()}"
                 )
-            deadline = time.time() + 2
+            deadline = time.time() + 3
             while time.time() < deadline:
-                if self.main_window_state() is not None:
+                state = self.main_window_state()
+                # 关闭的窗口会以 visible=false 留在 list-windows 里；必须等真正可见
+                # 且不在最小化，才能确认 Dock 唤回生效。
+                if state is not None and state.get("visible") and not state.get("minimized"):
                     return
                 time.sleep(0.2)
         raise NativeError(f"点击 Dock 后主窗口没有回来（候选：{candidates}）")
@@ -389,9 +413,9 @@ end tell
             raise NativeError(f"点击按钮 {native_id} 失败：{payload.get('error')}")
         return payload
 
-    def click_radio(self, name: str) -> dict:
+    def click_radio(self, name: str, window_id: str | None = None) -> dict:
         """点 segmented Picker 的某一档（AX role=radiobutton，按用户可见文案）。"""
-        args = ["find", "--window-id", self.main_window_id(),
+        args = ["find", "--window-id", window_id or self.main_window_id(),
                 "--role", "radiobutton", "--name", name, "--exact", "--limit", "0"]
         element = self._find_match(args, f"单选档位 {name}")
         payload = self.agent("click", element["ref_id"])
@@ -485,27 +509,93 @@ end tell
             raise NativeError(f"{label}不可交互（没有 ref_id）：{match}")
         return ref
 
-    def scroll_sidebar_until(self, native_id: str, timeout: float = 30,
-                             dy: int = -10, pause: float = 0.4) -> dict:
-        """在右栏投物理滚轮，直到 identifier 出现。
+    def _sidebar_scroll_areas(self) -> list[str]:
+        """右栏里所有可滚动区域，按面积从大到小排序。
 
-        AX 滚动语义对 AXScrollArea 报 ACTION_NOT_SUPPORTED，只能物理滚；因此调用方
-        必须已经持有 `native.focus()` 并 `activate()`（前台 App 才收得到滚轮）。
+        右栏可能同时有外层面板 ScrollView 和内层列表/网格 ScrollView；外层先滚
+        不会触发列表分页，所以调用方要逐个试。
         """
-        sidebar = (self.bridge.state().get("layout") or {}).get("right_sidebar") or {}
+        state = self.bridge.state()
+        sidebar = (state.get("layout") or {}).get("right_sidebar") or {}
         if not sidebar:
-            raise NativeError("bridge.state 没有 right_sidebar 布局，无法定位滚轮")
-        x = float(sidebar["x"]) + float(sidebar["width"]) / 2
-        y = float(sidebar["y"]) + float(sidebar["height"]) / 2
+            raise NativeError("bridge.state 没有 right_sidebar 布局，无法定位滚动区")
+        payload = self.agent(
+            "find", "--window-id", self.main_window_id(),
+            "--role", "scrollarea", "--limit", "0",
+        )
+        matches = (payload.get("data") or {}).get("matches") or []
+        if not payload.get("ok") or not matches:
+            raise NativeError(f"右栏找不到可滚动区域：{payload.get('error')}")
+        left = float(sidebar["x"])
+        right = left + float(sidebar["width"])
+        found: list[tuple[float, str]] = []
+        skipped_no_ref = 0
+        for match in matches:
+            ref = match.get("ref_id")
+            if not ref:
+                skipped_no_ref += 1
+                continue
+            try:
+                box = self.bounds_of(match)
+            except NativeError:
+                continue
+            if box["x"] + box["width"] > left + 5 and box["x"] < right - 5:
+                found.append((box["width"] * box["height"], ref))
+        if not found:
+            detail = f"（{skipped_no_ref} 个 scrollarea 没有 ref_id，不可交互）" if skipped_no_ref else ""
+            raise NativeError(f"右栏找不到可滚动区域{detail}")
+        found.sort(reverse=True)
+        return [ref for _, ref in found]
+
+    def _sidebar_scroll_area(self) -> str:
+        return self._sidebar_scroll_areas()[0]
+
+    def scroll_sidebar_to_top(self) -> None:
+        """把右栏列表滚回顶部（best-effort；面板重开后新数据在最上面）。"""
+        try:
+            refs = self._sidebar_scroll_areas()
+        except NativeError:
+            return
+        for ref in refs:
+            try:
+                for _ in range(2):
+                    self.agent("scroll", ref, "--direction", "up", "--amount", "1000")
+            except NativeError:
+                continue
+
+    def scroll_sidebar_until(self, native_id: str, timeout: float = 30,
+                             pause: float = 0.4) -> dict:
+        """语义滚动右栏，直到 identifier 出现。
+
+        不走 snapshot / scroll-to：CEF 同存时整窗 snapshot 会失败或很慢，导致 60s
+        一次有效滚动都没投出去。`find --role scrollarea` + AX Scroll 足够触发列表
+        的 onAppear 分页。
+        """
         deadline = time.time() + timeout
         last = ""
+        refs: list[str] = []
+        ref_index = 0
         while time.time() < deadline:
             try:
                 return self.find_native(native_id)
             except NativeError as exc:
                 last = str(exc)
-                self.mouse_wheel(x, y, dy=dy)
-                time.sleep(pause)
+            try:
+                if not refs:
+                    refs = self._sidebar_scroll_areas()
+                    ref_index = 0
+                ref = refs[ref_index % len(refs)]
+                payload = self.agent(
+                    "scroll", ref, "--direction", "down", "--amount", "300"
+                )
+                ref_index += 1
+                if not payload.get("ok"):
+                    raise NativeError(f"滚动失败：{payload.get('error')}")
+            except NativeError as exc:
+                last = str(exc)
+                refs = []  # 列表重挂/引用失效：下一轮重新找滚动区
+                ref_index = 0
+            time.sleep(pause)
         raise NativeError(f"滚动 {timeout:.0f}s 仍看不到 {native_id}{('：' + last) if last else ''}")
 
     def type_native(self, native_id: str, text: str, timeout: float = 30,
@@ -578,6 +668,19 @@ end tell
         focused element，`press` 被拒），只能走全局投递；调用方先确保目标 App 在最前。
         """
         return self.peek("press", key, "--foreground", "--json")
+
+    def press_escape_foreground(self) -> None:
+        """给最前台 App 发 Esc（System Events 全局按键）。
+
+        sheet 开着时 agent-desktop/Peekaboo 的窗口聚焦校验会失败（key 是 sheet 不是主窗），
+        这里直接投全局 key code 53；调用方必须先把测试实例拉到前台。
+        """
+        proc = subprocess.run(
+            ["osascript", "-e", 'tell application "System Events" to key code 53'],
+            capture_output=True, text=True, timeout=15,
+        )
+        if proc.returncode != 0:
+            raise NativeError(f"发送 Esc 失败：{proc.stderr.strip()}")
 
     def _peek_press(self, key: str) -> None:
         self.peek("press", key, "--pid", str(self.pid), "--foreground", "--json")
@@ -728,6 +831,7 @@ end tell
         不能用 `open -b`：测试实例和普通 dev app 共用同一份 .app 路径，LaunchServices
         会把激活请求落到已在运行的普通 app 上。按 PID + window-id 聚焦才能命中本实例。
         """
+        self.dismiss_sheets()
         window_id = self.main_window_id()
         self.peek(
             "window", "focus", "--pid", str(self.pid),
@@ -750,9 +854,14 @@ end tell
     def ensure_user_front(self) -> dict:
         front = self.state().get("frontmost", "")
         # 只在原前台 App 还活着时切回去；别为了测试把用户已退出的 App 拉起来。
-        if front == self.bundle_id and self.front_bundle and self._bundle_running(self.front_bundle):
-            subprocess.run(["open", "-b", self.front_bundle], check=False)
-            self.wait_front(self.front_bundle)
+        if front == self.bundle_id:
+            target = self.front_bundle
+            if not target or not self._bundle_running(target):
+                # 启动时记录的前台可能是上一轮的测试实例（已退出）或为空；
+                # 无人值守跑时用 Finder 兜底，保证「后台行为」有可恢复的前台。
+                target = "com.apple.finder"
+            subprocess.run(["open", "-b", target], check=False)
+            self.wait_front(target)
         return self.state()
 
     @contextmanager
@@ -800,6 +909,13 @@ end tell
         for window in self.windows():
             bounds = window.get("bounds") or {}
             if window.get("id") == main_id:
+                continue
+            # 关闭的设置窗只是隐藏，仍留在 list-windows 里；不看 visible/accessible
+            # 会把它当成文件面板，后续 AX 查找直接 ACTION_NOT_SUPPORTED。
+            if not window.get("visible", True) or not window.get("accessible", True):
+                continue
+            # 可见的设置窗同样满足「非主窗 + 宽 > 500」，但它不是文件面板。
+            if str(window.get("title") or "").endswith("设置"):
                 continue
             if bounds.get("width", 0) > 500:
                 return window

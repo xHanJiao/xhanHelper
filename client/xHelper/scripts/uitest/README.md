@@ -1,6 +1,6 @@
 # 后台 UI 测试（P0a 探针 / P0a.5 多实例 / P0b bridge + CDP / P0c 原生 UI / P1 验收门 / P2 自起后端 / P2.2 基线回归 / 并行门）
 
-> **先看 [`CASES.md`](CASES.md)**：216 条用例的中文说明、标记和单跑命令。
+> **先看 [`CASES.md`](CASES.md)**：234 条用例的中文说明、标记和单跑命令。
 > 本 README 讲运行方式、安全边界和实现细节。
 
 ## 目录
@@ -183,17 +183,22 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 `tests/xhan_helper/test_images.py` 6 条图片网格（布局、来源筛选、灯箱、单删、多选批删、分页）；
 `tests/xhan_helper/test_documents.py` 5 条文档面板、`test_artifacts.py` 3 条灵阅面板（数据工厂直写测试 SQLite）、
 `test_browser_surfaces.py` 6 条浏览器真实界面（起始页快捷站/地址栏建议/收藏夹/历史/下载）。
-`--ship` 一起跑（158 条安全档 + 20 条侵入，共 **178** 条），约 3–5 分钟（并行门约 2–4 分钟）。
-默认（无 flag）和 `--dev-server` 只跑安全档：去掉 31 条侵入与 27 条 regress 独占用例，
-共 **158** 条（本地隔离模式下其中 4 条旅程 skip）。
+`--ship` 一起跑（162 条安全档 + 23 条侵入，共 **185** 条），约 8–10 分钟（2 个安全 slot + 独占档）。
+默认（无 flag）和 `--dev-server` 只跑安全档：去掉 39 条侵入与 33 条 regress 独占用例，
+共 **162** 条（本地隔离模式下其中 4 条旅程 skip）。
 `--regress` 再跑 `regress` 标记的用例（API 工具旅程、右栏面板第二次点击、输入栏停止、
-两条全屏、窗口快捷键、拖拽、面板状态矩阵、文档/灵阅/图片搜索与分页等），共 **216** 条（179 个测试函数），约 10–15 分钟；
+两条全屏、窗口快捷键、拖拽、面板状态矩阵、文档/灵阅搜索、破坏性操作、设置、a11y/视觉、
+100 条大数据量、会话/安全等），共 **234** 条（197 个测试函数），约 10–15 分钟；
 同时启动故障代理。
 
 ### 用户在用电脑时：安全档 / 侵入档
 
 大部分用例走桥状态注入 + AX 语义点击，不移动光标、不抢前台（安全档），可以边用电脑边跑。
-标了 `@pytest.mark.intrusive` 的有 30 条：
+标了 `@pytest.mark.intrusive` 的有 39 条：
+
+- **agent 不得自行发起侵入档/完整门**：`--ship` / `--regress` 含侵入，必须等用户明确信号；
+  用户在场或没给信号时只跑安全档，或按 `-k` / nodeid 跑受影响分片。
+- 修失败先跑受影响分片验证，不要每修一条就重跑完整门（一轮 `--regress` 约 25 分钟）。
 
 - `native_02` / `native_03`：断言后台操作后前台与鼠标坐标不变
 - `native_04` / `native_05`：菜单、确认框、文件面板
@@ -208,7 +213,12 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 - `test_bug_resize_seam_drag`：物理拖拽
 - `test_bills_search_filters_and_clears`：真实键盘输入账单搜索词
 - `test_document_search_filters_and_clears` / `test_artifact_search_filters_and_clears`：真实键盘输入文档/灵阅搜索词
-- `test_document_pagination_loads_more` / `test_artifact_pagination_loads_more` / `test_image_pagination_loads_more`：物理滚轮触发加载更多
+- `test_document_pagination_loads_more` / `test_artifact_pagination_loads_more`：搜索框真实键盘输入（分页本身已改语义滚动）
+- `test_document_delete_confirm` / `test_artifact_delete_confirm` / `test_book_delete_confirm`：卡片菜单与确认框（菜单会抢前台）
+- `test_settings_appearance_persists` / `test_font_scale_shortcuts`：设置页交互与 Cmd+= / Cmd+- 真实键盘
+- `test_image_lightbox_escape_closes` / `test_confirm_sheet_buttons_and_escape`：灯箱/确认框全局 Esc
+- `test_font_scale_extremes_do_not_clip`：150% 字号下的输入栏几何
+- `test_panel_error_keeps_draft_and_retry`：500 错误态下真实键盘草稿
 - `test_chrome_sidebar_shortcut`：真实 ⌘⇧B 开合右栏
 - `test_chrome_close_tab_shortcut`：真实 ⌘W 关右栏当前 tab
 - `test_input_enter_send_and_newline`：真实 Enter 发送 / Shift+Enter 换行

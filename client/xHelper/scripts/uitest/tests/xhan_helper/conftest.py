@@ -19,7 +19,7 @@ os.environ.setdefault("XHAN_UITEST_LOCK_DIR", str(target.LOCK_DIR))
 
 from uitest.drivers.api_client import APIClient  # noqa: E402
 from uitest.drivers.bridge_client import Bridge, wait_for  # noqa: E402
-from uitest.drivers.native import NativeDriver, ownership_errors, tools_available  # noqa: E402
+from uitest.drivers.native import NativeDriver, NativeError, ownership_errors, tools_available  # noqa: E402
 from uitest.drivers.user_idle import hid_idle_seconds, wait_until_idle  # noqa: E402
 
 SLUG = os.environ.get("XHAN_UITEST_SLUG", target.DEFAULT_SLUG)
@@ -266,6 +266,19 @@ def open_panel(native, bridge):
     import time
 
     def _open(panel: str, refresh: bool = True) -> str:
+        # 旧 tab 会保留搜索词/滚动位置/模式；关掉重开，保证新种子数据在首屏。
+        try:
+            native.click_button(f"browser.tab.close.panel:{panel}")
+            wait_for(
+                lambda: not any(
+                    tab.get("id") == f"panel:{panel}"
+                    for tab in (bridge.state().get("sidebar") or {}).get("tabs") or []
+                ),
+                timeout=5,
+                message=f"旧面板 tab 没有关闭：{panel}",
+            )
+        except NativeError:
+            pass
         native.click_button_retry(f"topbar.open-{panel}")
         wait_for(
             lambda: (bridge.state().get("sidebar") or {}).get("active_tab_id") == f"panel:{panel}",
@@ -275,6 +288,7 @@ def open_panel(native, bridge):
         if refresh:
             time.sleep(0.4)
             bridge.call("refresh_active_panel")
+        native.scroll_sidebar_to_top()
         return panel
 
     return _open

@@ -177,8 +177,6 @@ def test_document_pagination_loads_more(native, api, open_panel, docs_data):
     _search(native, stamp)
     native.wait_native(f"document.row.{first_page[0]['id']}", timeout=20)
 
-    with native.focus():
-        native.activate()
-        native.scroll_sidebar_until(f"document.row.{second_page[0]['id']}", timeout=40)
+    native.scroll_sidebar_until(f"document.row.{second_page[0]['id']}", timeout=40)
 
     native.wait_native(f"document.row.{first_page[-1]['id']}", timeout=5)

@@ -64,6 +64,7 @@ NO_APP=0
 OWN_SERVER=0
 FAKE_LLM=0
 SKIP_GATE=0
+PARTIAL=0
 APP_REUSE=""
 OUT_OVERRIDE=""
 PORT_START=""
@@ -109,6 +110,15 @@ fi
 
 REMOTE=0
 if [ "$SHIP" = "1" ] || [ "$DEV_SERVER" = "1" ]; then REMOTE=1; fi
+# 完整门配了 pytest 过滤参数（-k / nodeid）时只跑子集：结果要标成「非完整门」。
+# 协调器的并行分片也带过滤参数，但各分片合起来是完整门；分片自己标 partial 会让汇总报告误报。
+if [ "$SHIP" = "1" ] && [ ${#PYTEST_ARGS[@]} -gt 0 ] && [ "${XHAN_UITEST_SHARDED:-0}" != "1" ]; then
+  PARTIAL=1
+fi
+REPORT_TITLE="xhanHelper UI 测试报告"
+if [ "$PARTIAL" = "1" ]; then
+  REPORT_TITLE="xhanHelper UI 测试报告（非完整门：只跑了 pytest 过滤子集）"
+fi
 EXPLICIT_SERVER="${XHAN_UITEST_DEV_SERVER:-}"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -204,11 +214,11 @@ printf '[]\n' > "$GATE_JSON"
 
 record_gate_result() {
   local key="$1" label="$2" rc="$3" seconds="$4" log_name="$5"
-  if ! python3 - "$GATE_JSON" "$key" "$label" "$rc" "$seconds" "$log_name" <<'PY'
+  if ! python3 - "$GATE_JSON" "$key" "$label" "$rc" "$seconds" "$log_name" "$PARTIAL" <<'PY'
 import json
 import sys
 
-path, key, label, rc, seconds, log = sys.argv[1:7]
+path, key, label, rc, seconds, log, partial = sys.argv[1:8]
 try:
     with open(path, encoding="utf-8") as fh:
         data = json.load(fh)
@@ -220,6 +230,7 @@ data.append({
     "rc": int(rc),
     "seconds": int(seconds),
     "log": log,
+    "partial": int(partial),
 })
 with open(path, "w", encoding="utf-8") as fh:
     json.dump(data, fh, ensure_ascii=False, indent=2)
@@ -258,7 +269,7 @@ write_gate_report() {
   printf '{"slug":"%s","note":"验收门失败，UI 未启动"}\n' "$SLUG" > "$fallback"
   python3 -m uitest.drivers.report \
     --slug "$SLUG" \
-    --title "xhanHelper UI 测试报告" \
+    --title "$REPORT_TITLE" \
     --tests-dir "$SCRIPT_DIR/tests/xhan_helper" \
     --junit "$OUT/pytest-missing.xml" \
     --cef-log "$OUT/cef-missing.log" \
@@ -377,8 +388,8 @@ PYCLEAN
 trap cleanup EXIT
 
 if [ "$SHIP" = "1" ] && [ "$SKIP_GATE" != "1" ]; then
-  if [ ${#PYTEST_ARGS[@]} -gt 0 ]; then
-    echo "warning: --ship/--regress 配了 pytest 过滤参数，本次不是完整门" >&2
+  if [ "$PARTIAL" = "1" ]; then
+    echo "warning: --ship/--regress 配了 pytest 过滤参数，本次不是完整门（gate.json partial=1，报告标题会标注）" >&2
   fi
   SHIP_OK=1
   run_stage backend "后端 build/vet/test（make ci）" make -C "$ROOT/server" ci || SHIP_OK=0
@@ -735,7 +746,7 @@ fi
 
 if ! python3 -m uitest.drivers.report \
   --slug "$SLUG" \
-  --title "xhanHelper UI 测试报告" \
+  --title "$REPORT_TITLE" \
   --tests-dir "$SCRIPT_DIR/tests/xhan_helper" \
   --junit "$OUT/pytest.xml" \
   --cef-log "$OUT/cef.log" \

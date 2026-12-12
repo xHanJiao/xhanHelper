@@ -135,9 +135,12 @@ def main():
         ok = int(gate.get("rc") or 0) == 0
         log = str(gate.get("log") or "")
         link = f"<a href='{html.escape(log)}'><code>{html.escape(log)}</code></a>" if log else ""
+        label = str(gate.get("label") or gate.get("key") or "")
+        if int(gate.get("partial") or 0) and gate.get("key") == "ui":
+            label += "（非完整门）"
         gate_rows.append(
             f"<tr class='{'passed' if ok else 'failed'}'><td class='mark'>{'✓' if ok else '✕'}</td>"
-            f"<td>{html.escape(str(gate.get('label') or gate.get('key') or ''))}</td>"
+            f"<td>{html.escape(label)}</td>"
             f"<td class='num'>{int(gate.get('seconds') or 0)}s</td><td>{link}</td></tr>"
         )
 

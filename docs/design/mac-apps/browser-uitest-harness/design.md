@@ -304,6 +304,16 @@ App 只需要遵守很小的 adapter 契约，不需要实现点击/截图/AX �
 
 ## 7. 后续变更
 
+- 2026-12-12（拖拽极限 + 评审 P1）：新增 `test_bug_033_window_min_width_by_drag`
+  （侧栏开/关参数化，真实拖窗口右边缘，断言 `content_width` 停在 `min_width`）与
+  `test_bug_resize_seam_drag_limits`（分隔线拖到 424 下限 / 有效上限，继续拖不再增长）。
+  窗口边框拖拽不能用 agent-desktop（不触发缩放），改用 Peekaboo drag。评审 P1：
+  `test_journey_06_card_size_uniform` 补 `intrusive` 标记并包 `focus()`；完整门带 pytest
+  过滤参数时 `gate.json` 记 `partial=1`、报告标题/UI 行标「非完整门」（协调器分片不标）。
+  套件 246（fast 191 / ship 194 / deep 55 / intrusive 43 / regress 246）。
+  影响文件：`tests/xhan_helper/test_layout.py`、`test_journeys.py`、`run_uitest.sh`、
+  `drivers/report.py`、`suite.json`、`CASES.md`、`README.md`、本文件。
+
 - 2026-12-12（`test_native_02` 关后台 tab flake）：桥的 `close_all_tabs` 只关浏览器/工具页，
   前面面板用例留下的面板 tab 把新开 tab 挤出 424pt 可视区，关闭按钮 AX 判 offscreen、点不到；
   重跑是新进程所以必过。用例开跑前改走 UI「全部关闭」清场。顺带修 tab 条不跟激活项：
@@ -318,13 +328,13 @@ App 只需要遵守很小的 adapter 契约，不需要实现点击/截图/AX �
 
 - 2026-12-12（分层门：fast / deep / 夜间入口）：日常改跑 `run_parallel.sh --fast`
   （非侵入、非 slow，`uitest.json` 的 `fast_app_slots=3`，目标 5 分钟内），只跑侵入用
-  `--intrusive`（39 条独占），fast 的差集（侵入 + slow）用 `--deep`，完整 `--regress`
+  `--intrusive`（当前 43 条独占），fast 的差集（侵入 + slow）用 `--deep`，完整 `--regress`
   只在发布/B10 前跑。新增 `run_nightly.sh`：睡前手动触发，等电脑空闲 5 分钟后，按当天
   `--fast` 标记（同源码且 rc=0）选 `--deep`，否则跑 `--regress`；fast 红则跳过。
   `test_scale.py` 3 条、`test_panel_states.py` 8 条、`test_theme_screens_render`、
   `test_journey_05_bill_and_memory_cards`、`test_images_source_filter` 打 `slow`，
-  fast 不跑、regress/deep 保留。套件 243（206 个测试函数）：fast 192（182 app + 10 API/meta）、
-  deep 51（39 侵入 + 14 slow，重叠 2 条去重）、intrusive 39、regress 243。
+  fast 不跑、regress/deep 保留。套件 246（208 个测试函数）：fast 191（181 app + 10 API/meta）、
+  deep 55（43 侵入 + 14 slow，重叠 2 条去重）、intrusive 43、regress 246。
   影响文件：`drivers/coordinator.py`、`drivers/settings.py`、`drivers/nightly.py`、
   `drivers/catalog.py`、`drivers/user_idle.py`、`run_parallel.sh`、`run_nightly.sh`、
   `uitest.json`、`pytest.ini`、`tests/xhan_helper/{test_scale,test_panel_states,test_visual,test_coordinator,test_nightly}.py`、
@@ -842,7 +852,7 @@ client/xHelper/scripts/uitest/run_parallel.sh --plan-only    # 只打印作业�
   `.opencode/html/uitest-p0b/20261212-123349-parallel/report.html`、
   `.opencode/html/uitest-p0b/20261212-123959-parallel/report.html`。第二轮
   `test_icon_controls_have_labels` 首次「找不到单选档位 列表」，重跑通过（3 slot 负载）。
-- `--deep` 51 条（2026-12-12 两轮）：首轮 **16m45s**，4 条失败重跑全绿（关后台 tab 的
+- `--deep`（当时 51 条；现 54，2026-12-12 两轮）：首轮 **16m45s**，4 条失败重跑全绿（关后台 tab 的
   offscreen 1 条 + `document.row` 3 条，后者根因是分页用例遗留搜索词）；第二轮 **15m45s**
   （修掉搜索词遗留后），仅关后台 tab 1 条失败重跑全绿（该条同日已修，见「后续变更」）。
   9 条故障代理用例在 deep 下 skip
@@ -880,10 +890,10 @@ P0/P1/P2 的缺口、批次、预算与验收标准见
 - 文档地图 / 测试约定：UI 用例人话目录在 `client/xHelper/scripts/uitest/CASES.md`，新增/改名用例需同步生成。
 - 多实例排查入口：`run_uitest.sh --doctor`（只读列出 prod/dev/uitest 归属、桥端口、双开/残留）。
 - 并行门入口：`run_parallel.sh`（`drivers/coordinator.py` + `uitest.json` 的 `app_slots`；按机器用 `--slots` / `XHAN_UITEST_APP_SLOTS` 调）。
-- 测试驱动：列表分页改 AX 语义滚动（`find --role scrollarea` 多候选 + Scroll），不再依赖物理滚轮/PiP；侵入档 39 条（菜单/确认框/设置/字号/a11y 等）。
+- 测试驱动：列表分页改 AX 语义滚动（`find --role scrollarea` 多候选 + Scroll），不再依赖物理滚轮/PiP；侵入档 43 条（菜单/确认框/设置/字号/a11y 等）。
 - 新增用例组：B7 破坏性操作/设置、B8 a11y/视觉、B9 100 条大数据/会话安全（`test_destructive/settings/a11y/visual/scale/session.py`）。
-- 分层门：`--fast`（非侵入、非 slow，3 slot，目标 ≤5 分钟）/ `--intrusive`（39 条）/
+- 分层门：`--fast`（非侵入、非 slow，3 slot，目标 ≤5 分钟）/ `--intrusive`（43 条）/
   `--deep`（fast 差集：侵入 + slow）/ `run_nightly.sh`（等空闲 + 按 fast 结果选档）；
   完整 `--regress` 只在夜间/发布前跑。
 - 触发口径：侵入档与完整门（`--ship` / `--regress`）只在用户给出明确信号后跑；修失败先跑受影响分片，不把完整门当调试循环。
-- release 收口时更新 `AGENTS.md` 里的 UI 套件条数（当前 `--fast` 192 / `--ship` 194 / `--regress` 243；安全档 171）。
+- release 收口时更新 `AGENTS.md` 里的 UI 套件条数（当前 `--fast` 191 / `--ship` 194 / `--regress` 246；安全档 171）。

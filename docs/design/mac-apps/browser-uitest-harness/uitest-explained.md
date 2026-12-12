@@ -15,18 +15,18 @@
 
 | 口径 | 数量 |
 |---|---:|
-| 收集用例（pytest nodeid） | **243** |
-| 测试函数 | 206 |
+| 收集用例（pytest nodeid） | **246** |
+| 测试函数 | 208 |
 | 安全档（默认 / `--dev-server`） | 171 |
-| 日常快档 `--fast` | 192 |
+| 日常快档 `--fast` | 191 |
 | 验收门 `--ship` | 194 |
-| 只跑侵入 `--intrusive` | 39 |
-| 夜间补差 `--deep` | 51 |
-| 完整回归 `--regress` | 243 |
+| 只跑侵入 `--intrusive` | 43 |
+| 夜间补差 `--deep` | 55 |
+| 完整回归 `--regress` | 246 |
 
 - 参数化展开：`test_api_requires_auth` 10、`test_api_shape` 9、
   `test_bug_034_topbar_clears_card` 6、`test_layout_width_matrix` 5。
-- 侵入用例分布：`--ship` 比安全档多 23 条；`--regress` 另有 16 条（面板搜索、菜单/确认框、设置、a11y 等）。
+- 侵入用例分布：`--ship` 比安全档多 23 条；`--regress` 另有 20 条（面板搜索、菜单/确认框、设置、a11y 等）。
 - 最近一次并行 `--safe`（B9 时 162 条）：2026-12-12 **162 passed / 0 failed / 0 skipped**，两 slot
   235s / 238s（含构建 17s，报告 `.opencode/html/uitest-p0b/20261212-102143-parallel/report.html`）。
 - 最近一次 `--ship`（B9，当时 185 条）：**全绿**（安全档 162：208s / 233s；exclusive 23 条 560s，
@@ -36,7 +36,7 @@
   三 shard 207–238s）；报告 `.opencode/html/uitest-p0b/20261212-122807-parallel/report.html`、
   `.opencode/html/uitest-p0b/20261212-123349-parallel/report.html`、
   `.opencode/html/uitest-p0b/20261212-123959-parallel/report.html`。
-- 夜间 `--deep`（51 条 = 39 侵入 + 14 slow）：2026-12-12 两轮 **16m45s / 15m45s** 全绿，
+- 夜间 `--deep`（当时 51 条 = 39 侵入 + 14 slow；现 55）：2026-12-12 两轮 **16m45s / 15m45s** 全绿，
   首轮 4 条失败重跑（3 条文档用例是分页用例遗留搜索词，已修），第二轮只剩关后台 tab
   1 条重跑（面板 tab 未清 + tab 条不跟激活项，已修）；9 条故障代理用例 skip
   （只在 `--regress` 跑）。完整 `--regress` 发布前一次。
@@ -129,7 +129,7 @@ client/xHelper/scripts/uitest/
 ├── drivers/                      # native / bridge / api / locks / artifacts / report / catalog
 │                                 #   + coordinator（调度）/ nightly（选档）/ inventory / settings
 ├── targets/xhan_helper/          # App 专有：常量、构建、克隆、测试用户、种子、假方舟、基线
-├── tests/xhan_helper/            # 243 条用例（206 个函数）
+├── tests/xhan_helper/            # 246 条用例（208 个函数）
 ├── CASES.md                      # 用例目录（由源码生成，test_manifest 校验）
 └── README.md
 ```

@@ -262,7 +262,7 @@
 | `test_journey_03_image_gen_card` | 生图：UI → image_gen 工具 → 假方舟出图 → 卡片渲染 + 消息落库 + 私有原图鉴权。 | — |
 | `test_journey_04_image_edit_card` | 图生图：先生成 → edit_image 基于刚生成的图改风格 → 第二张卡 + 参考图进请求。 | — |
 | `test_journey_05_bill_and_memory_cards` | 账单/记忆卡片：真实写库 → 两张分栏卡 → 点账单开列表、点记忆弹详情。 | `regress` |
-| `test_journey_06_card_size_uniform` | 卡片尺寸不随一轮出卡数量变化；收起态卡面打开记录、卡背展开全部。 | `regress` |
+| `test_journey_06_card_size_uniform` | 卡片尺寸不随一轮出卡数量变化；收起态卡面打开记录、卡背展开全部。 | `regress`、`intrusive` |
 | `test_journey_07_artifact_card` | 灵阅卡：聊天生成 HTML 页面 → 消息里的卡片渲染 → 点开右栏阅读器。 | `regress` |
 
 ## 布局几何（`test_layout.py`）
@@ -270,12 +270,14 @@
 | 用例 | 验证什么 | 标记 |
 |---|---|---|
 | `test_bug_033_window_min_width` | 窗口底线来自 WindowMinWidthStore，且必须落到 AppKit 的 contentMinSize。 | — |
+| `test_bug_033_window_min_width_by_drag` | 拖窗口右边缘缩到最小：只对用户拖拽生效的 windowWillResize 也要守住底线。 | `intrusive`、`regress` |
 | `test_bug_014_pip_floor` | PiP 下窗口底线仍然成立，右栏卡片不能出窗。 | — |
 | `test_bug_034_topbar_clears_card` | 034：功能按钮簇左缘必须落在中栏卡片右缘的右侧（DEV 徽标不参与）。 | — |
 | `test_bug_025_tab_switch_keeps_sidebar_width` | 025：切右栏功能（浏览器 ⇄ 文档）不能改宽度。 | — |
 | `test_bug_032_composer_stack` | 032：计划便签在子任务面板上方，展开面板不压输入栏、不超封顶。 | — |
 | `test_bug_085_tray_cells` | 085：上传态角标不能把格子撑宽，角标必须落在缩略图里。 | — |
 | `test_bug_resize_seam_drag` | 右栏分隔线：拖 120pt，卡片宽反向变化 ≈120，且两张卡片不重叠。 | `intrusive`、`regress` |
+| `test_bug_resize_seam_drag_limits` | 右栏分隔线拖到极限：右拖停在 424，左拖停在上限且继续拖不再增长。 | `intrusive`、`regress` |
 | `test_layout_width_matrix` | 宽度矩阵：各档开右栏（最小宽 424）时中栏和右栏都在窗内、互不重叠。 | — |
 | `test_layout_pip_roundtrip` | PiP 进出：进 PiP 右栏占满、中栏让位；退出后宽度恢复且中栏回来。 | — |
 | `test_layout_sidebar_width_limits` | 分隔线上下限：424 以下 / 1200 以上由桥拒绝，边界值可用。 | — |

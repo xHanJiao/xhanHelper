@@ -1,6 +1,6 @@
 # 后台 UI 测试（P0a 探针 / P0a.5 多实例 / P0b bridge + CDP / P0c 原生 UI / P1 验收门 / P2 自起后端 / P2.2 基线回归 / 并行门）
 
-> **先看 [`CASES.md`](CASES.md)**：243 条用例的中文说明、标记和单跑命令。
+> **先看 [`CASES.md`](CASES.md)**：246 条用例的中文说明、标记和单跑命令。
 > 本 README 讲运行方式、安全边界和实现细节。
 
 ## 目录
@@ -201,19 +201,19 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 `tests/xhan_helper/test_documents.py` 5 条文档面板、`test_artifacts.py` 3 条灵阅面板（数据工厂直写测试 SQLite）、
 `test_browser_surfaces.py` 6 条浏览器真实界面（起始页快捷站/地址栏建议/收藏夹/历史/下载）。
 `--ship` 一起跑（171 条安全档 + 23 条侵入，共 **194** 条），约 8–10 分钟（2 个安全 slot + 独占档）。
-默认（无 flag）和 `--dev-server` 只跑安全档：去掉 39 条侵入与 33 条 regress 独占用例，
+默认（无 flag）和 `--dev-server` 只跑安全档：去掉 43 条侵入与 32 条 regress 独占用例，
 共 **171** 条（本地隔离模式下其中 4 条旅程 skip）。
-`--fast` 跑所有非侵入、非 slow 用例，共 **192** 条（182 app + 10 API/meta），目标 5 分钟内；
-`--intrusive` 只跑 **39** 条侵入，`--deep` 跑 fast 的差集 **51** 条（39 侵入 + 14 slow，去重）。
+`--fast` 跑所有非侵入、非 slow 用例，共 **191** 条（181 app + 10 API/meta），目标 5 分钟内；
+`--intrusive` 只跑 **43** 条侵入，`--deep` 跑 fast 的差集 **55** 条（43 侵入 + 14 slow，去重）。
 `--regress` 再跑 `regress` 标记的用例（API 工具旅程、右栏面板第二次点击、输入栏停止、
 两条全屏、窗口快捷键、拖拽、面板状态矩阵、文档/灵阅搜索、破坏性操作、设置、a11y/视觉、
-100 条大数据量、会话/安全等），共 **243** 条（206 个测试函数），约 20–25 分钟；
+100 条大数据量、会话/安全等），共 **246** 条（208 个测试函数），约 20–25 分钟；
 同时启动故障代理。
 
 ### 用户在用电脑时：安全档 / 侵入档
 
 大部分用例走桥状态注入 + AX 语义点击，不移动光标、不抢前台（安全档），可以边用电脑边跑。
-标了 `@pytest.mark.intrusive` 的有 39 条：
+标了 `@pytest.mark.intrusive` 的有 43 条：
 
 - **agent 不得自行发起侵入档/完整门**：`--ship` / `--regress` 含侵入，必须等用户明确信号；
   用户在场或没给信号时只跑安全档，或按 `-k` / nodeid 跑受影响分片。
@@ -248,7 +248,7 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 - 默认（无 flag）和 `--dev-server` 用 `-m "not regress and not intrusive"`，完全不碰这些。
 - `--fast` 用 `-m "not regress and not intrusive and not slow"`，再显式带上除 slow 外的
   regress UI；它不跑侵入、不弹蒙版，可边用电脑边跑。
-- `--intrusive` 只跑这 39 条；`--deep` 跑侵入 + slow；`--ship` / `--regress` 带侵入段。
+- `--intrusive` 只跑这 43 条；`--deep` 跑侵入 + slow；`--ship` / `--regress` 带侵入段。
   每条开跑前读 `HIDIdleTime`：要求硬件空闲 ≥5s，第一条最多等 60s，之后每条最多等 10s；
   仍有人操作就跳过，并跳过本轮剩余侵入用例，原因写进 pytest 报告（显示为 skip，不改变退出码）。
 - 侵入用例期间会显示全屏提示蒙版（「这条用例需要独占鼠标与键盘 · 请稍等」），

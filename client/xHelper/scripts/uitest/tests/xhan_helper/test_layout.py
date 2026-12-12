@@ -141,6 +141,74 @@ def test_bug_033_window_min_width(native, bridge):
         _restore(bridge, before)
 
 
+@pytest.mark.intrusive
+@pytest.mark.regress
+@pytest.mark.parametrize("sidebar_open", [False, True])
+def test_bug_033_window_min_width_by_drag(native, bridge, sidebar_open):
+    """拖窗口右边缘缩到最小：只对用户拖拽生效的 windowWillResize 也要守住底线。"""
+    before = _state(bridge)
+    try:
+        if sidebar_open:
+            _ensure_sidebar_open(bridge)
+            bridge.set_sidebar_width(424)
+        else:
+            if _sidebar(bridge).get("open"):
+                bridge.set_sidebar_open(False)
+            wait_for(lambda: not _sidebar(bridge).get("open"), timeout=10, message="关右栏超时")
+
+        bridge.resize_window(1200, 870)
+
+        def sized_to_1200():
+            current = _state(bridge)
+            if abs(float(current["window"]["content_width"]) - 1200) > 2:
+                return None
+            return current
+
+        st = wait_for(sized_to_1200, timeout=10, message="窗口没设到 1200")
+        min_width = float(st["window"]["min_width"])
+        frame = st["window"]
+        screen_h = float(st.get("screen_height") or 0)
+        assert screen_h > 0, "state 缺 screen_height"
+        chrome = float(frame["width"]) - float(frame["content_width"])
+
+        # 右边缘中点 → 往左拖过头；windowWillResize 应把宽度停在 store 的底线上。
+        # 窗口边框拖拽走 Peekaboo：agent-desktop 的 drag 在窗口 chrome 上不触发缩放。
+        x1 = float(frame["x"]) + float(frame["width"]) - 1
+        y1 = screen_h - (float(frame["y"]) + float(frame["height"]) / 2)
+        target_x = max(5.0, float(frame["x"]) + 40)
+        with native.focus():
+            native.activate()
+            native.peek(
+                "drag",
+                "--from", f"{x1},{y1}",
+                "--to", f"{target_x},{y1}",
+                "--duration", "500",
+                "--foreground",
+                "--window-id", str(native.peek_window_id()),
+                "--json",
+            )
+
+        def stopped_at_min():
+            current = _state(bridge)
+            window_now = current["window"]
+            if abs(float(window_now["content_width"]) - float(window_now["min_width"])) > 2:
+                return None
+            return current
+
+        st = wait_for(stopped_at_min, timeout=10, message="拖拽后窗口没有停在 min_width")
+        window = st["window"]
+        assert float(window["content_width"]) >= min_width - 2
+        assert abs(float(window["width"]) - float(window["content_width"]) - chrome) <= 1, (
+            f"窗口 chrome 宽度变了：{float(window['width']) - float(window['content_width'])}"
+            f" != {chrome}"
+        )
+        assert float(window["content_min_width"]) >= float(window["min_width"]) - EPS, (
+            f"AppKit contentMinSize {window['content_min_width']} < store {window['min_width']}"
+        )
+    finally:
+        _restore(bridge, before)
+
+
 def test_bug_014_pip_floor(bridge):
     """PiP 下窗口底线仍然成立，右栏卡片不能出窗。
 
@@ -375,6 +443,71 @@ def test_bug_resize_seam_drag(native, bridge):
             timeout=10,
             message="分隔线没有拖回原宽",
         )
+    finally:
+        _restore(bridge, before)
+
+
+@pytest.mark.intrusive
+@pytest.mark.regress
+def test_bug_resize_seam_drag_limits(native, bridge):
+    """右栏分隔线拖到极限：右拖停在 424，左拖停在上限且继续拖不再增长。"""
+    before = _state(bridge)
+    try:
+        _ensure_sidebar_open(bridge)
+        bridge.resize_window(1200, 870)
+        bridge.set_sidebar_width(700)
+        wait_for(
+            lambda: abs(float(_sidebar(bridge).get("width") or 0) - 700) <= EPS,
+            timeout=10,
+            message="右栏宽度没有设到 700",
+        )
+        st = _wait_geometry(bridge, ["right_seam", "middle_card", "right_sidebar"])
+
+        # 右拖超限 → 侧栏停在 424 下限，中栏不塌、两栏不重叠。
+        x0, y0 = _screen_point(st, _layout(st, "right_seam"))
+        with native.focus():
+            native.activate()
+            native.drag_xy(x0, y0, x0 + 500, y0)
+
+        def stopped_at_floor():
+            width_now = float(_sidebar(bridge).get("width") or 0)
+            return _state(bridge) if abs(width_now - 424) <= 2 else None
+
+        st = wait_for(stopped_at_floor, timeout=10, message="分隔线没有停在 424 下限")
+        time.sleep(0.2)
+        st = _wait_geometry(bridge, ["middle_card", "right_sidebar"])
+        card = _layout(st, "middle_card")
+        sidebar = _layout(st, "right_sidebar")
+        assert card["width"] >= 300, f"424 下限时中栏塌了：{card}"
+        assert _max_x(card) <= sidebar["x"] + EPS, "中栏卡片与右栏重叠"
+
+        # 左拖超限 → 停在上限；再左拖一段，宽度不得继续增长。
+        x1, y1 = _screen_point(st, _layout(st, "right_seam"))
+        with native.focus():
+            native.activate()
+            native.drag_xy(x1, y1, x1 - 500, y1)
+
+        def widened():
+            width_now = float(_sidebar(bridge).get("width") or 0)
+            return _state(bridge) if width_now > 430 else None
+
+        st = wait_for(widened, timeout=10, message="分隔线没有向左把侧栏拉宽")
+        width_max = float(st["sidebar"]["width"])
+        assert width_max <= 1200 + 2, f"侧栏超过 1200 上限：{width_max}"
+
+        x2, y2 = _screen_point(st, _layout(st, "right_seam"))
+        with native.focus():
+            native.activate()
+            native.drag_xy(x2, y2, x2 - 200, y2)
+        time.sleep(0.3)
+        st = _state(bridge)
+        assert abs(float(st["sidebar"]["width"]) - width_max) <= 2, (
+            f"到上限后继续拖仍在变宽：{width_max} → {st['sidebar']['width']}"
+        )
+        assert float(st["sidebar"]["width"]) <= 1200 + 2
+        sidebar = _layout(st, "right_sidebar")
+        assert _max_x(sidebar) <= float(st["window"]["content_width"]) + 2, "侧栏右缘出窗"
+        assert _layout(st, "middle_card")["width"] >= 300, "上限时中栏塌了"
     finally:
         _restore(bridge, before)
 

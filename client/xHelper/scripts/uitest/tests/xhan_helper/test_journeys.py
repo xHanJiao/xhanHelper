@@ -496,6 +496,7 @@ def _deck_match_near(native: NativeDriver, needle: str,
 
 
 @pytest.mark.regress
+@pytest.mark.intrusive
 def test_journey_06_card_size_uniform(native, bridge, auth):
     """卡片尺寸不随一轮出卡数量变化；收起态卡面打开记录、卡背展开全部。
 
@@ -574,22 +575,23 @@ def test_journey_06_card_size_uniform(native, bridge, auth):
 
     # 点卡面最右 4pt：必须打开记录，不能展开。
     # 刚激活的窗口第一下点击可能只用来成为 key window，没切面板就补点（最多 3 次）。
-    native.activate()
-    point = f"{face['x'] + face['width'] - 4},{face['y'] + face['height'] / 2}"
-    for attempt in range(3):
-        payload = native.agent("mouse-click", "--xy", point, "--headed")
-        assert payload.get("ok"), f"点卡面失败：{payload.get('error')}"
-        try:
-            wait_for(
-                lambda: (bridge.state().get("sidebar") or {}).get("active_tab_id")
-                == "panel:账单",
-                timeout=4,
-            )
-            break
-        except AssertionError:
-            if attempt == 2:
-                raise
-            native.activate()
+    with native.focus():
+        native.activate()
+        point = f"{face['x'] + face['width'] - 4},{face['y'] + face['height'] / 2}"
+        for attempt in range(3):
+            payload = native.agent("mouse-click", "--xy", point, "--headed")
+            assert payload.get("ok"), f"点卡面失败：{payload.get('error')}"
+            try:
+                wait_for(
+                    lambda: (bridge.state().get("sidebar") or {}).get("active_tab_id")
+                    == "panel:账单",
+                    timeout=4,
+                )
+                break
+            except AssertionError:
+                if attempt == 2:
+                    raise
+                native.activate()
     collapsed_names = [m.get("name") or "" for m in native.find_all_native("chat.bill-card")]
     assert not any(item in name for item in multi[1:] for name in collapsed_names), (
         "点卡面不该展开卡片条"

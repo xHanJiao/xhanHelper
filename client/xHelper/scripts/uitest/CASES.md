@@ -92,6 +92,13 @@
 | `test_history_panel_clear` | 访问后历史面板有行；点清空后空态且 store 为空。 | — |
 | `test_downloads_panel_empty` | 下载面板能打开：无记录显示空态，有记录显示对应行（两者都断真实渲染）。 | — |
 
+## 构建缓存（`test_build_cache.py`）
+
+| 用例 | 验证什么 | 标记 |
+|---|---|---|
+| `test_backend_key_changes_with_source` | HEAD、tracked diff、untracked 文件都应改变缓存 key。 | — |
+| `test_prune_keeps_newest` | 只保留 mtime 最新的 N 个目录。 | — |
+
 ## test_build_settings（`test_build_settings.py`）
 
 | 用例 | 验证什么 | 标记 |
@@ -403,6 +410,18 @@
 | `test_settings_appearance_persists` | 设置页切「深色」→ 关闭重开仍是深色；最后恢复「跟随系统」。 | `intrusive` |
 | `test_topbar_color_scheme_toggle` | 顶栏深浅色按钮：每点一次在 light/dark 之间切换，两次回到起点。 | — |
 | `test_font_scale_shortcuts` | Cmd+= / Cmd+-：桥 font_scale 变、输入栏高度跟着变，回到原字号后高度复原。 | `intrusive` |
+
+## 状态基线（`test_state.py`）
+
+| 用例 | 验证什么 | 标记 |
+|---|---|---|
+| `test_normalize_tabs_are_stable_maps` | tab 列表归一化成按 id 的 map：顺序变化不算泄漏。 | — |
+| `test_drop_ignored_removes_volatile_paths` | policy.ignore 能递归去掉 tab 的 URL/标题/加载态，保留内核与 agent。 | — |
+| `test_diff_catches_nested_changes_and_ignores_noise` | 嵌套字段能定位；浮点噪声（≤0.5）不算变化。 | — |
+| `test_classify_prefers_specific_policy` | 更具体的 allowed 覆盖通用的 must_restore；未知字段归 unclassified。 | — |
+| `test_record_and_meta_roundtrip` | JSONL 只追加不覆盖；坏行跳过；meta 可读回。 | — |
+| `test_report_reads_state_leaks` | 报告能读 run 根和 job 子目录的 state/leaks.jsonl，并跳过坏行。 | — |
+| `test_state_bridge_fields` | 桥暴露状态基线所需的只读字段（panels / 草稿 / 分屏 / 计划）。 | — |
 
 ## 原生面板（`test_surfaces.py`）
 

@@ -2,7 +2,7 @@
 
 8GB M1 实测 2 个 App slot；换更好的机器时不必改代码：
     XHAN_UITEST_APP_SLOTS=3 run_uitest.sh --parallel --ship
-    python3 -m uitest.drivers.coordinator --ship --slots 3
+    python3 -m uitest.drivers.coordinator --ship --slots 2
 """
 
 from __future__ import annotations

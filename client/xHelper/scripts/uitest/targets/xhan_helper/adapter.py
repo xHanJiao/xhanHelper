@@ -132,8 +132,13 @@ def main() -> int:
     p.add_argument("--base", type=Path, required=True)
     p.add_argument("--slug", required=True)
     p.add_argument("--dest", type=Path, required=True)
+    c = sub.add_parser("cleanup")
+    c.add_argument("--slug", required=True)
     args = parser.parse_args()
     try:
+        if args.mode == "cleanup":
+            cleanup_slug(args.slug)
+            return 0
         print(clone_app(args.base, args.slug, args.dest))
     except (OSError, RuntimeError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)

@@ -15,6 +15,7 @@ from pathlib import Path
 GROUP_TITLES = {
     "test_agent_journeys.py": "工具链路旅程",
     "test_browser_bridge.py": "浏览器 / 测试桥",
+    "test_build_cache.py": "构建缓存",
     "test_catalog.py": "用例目录自身",
     "test_contracts.py": "契约基线",
     "test_coordinator.py": "并行门自身",
@@ -31,6 +32,7 @@ GROUP_TITLES = {
     "test_ownership.py": "实例归属",
     "test_panels.py": "右栏面板",
     "test_protocol.py": "桥协议",
+    "test_state.py": "状态基线",
     "test_surfaces.py": "原生面板",
     "test_window_chrome.py": "窗口 chrome",
 }

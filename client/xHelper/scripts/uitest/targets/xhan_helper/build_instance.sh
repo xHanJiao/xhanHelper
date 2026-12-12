@@ -100,8 +100,11 @@ if [ ! -d "$SPM/checkouts" ]; then
   cp -R "$SRC" "$SPM"
 fi
 
+# DerivedData 固定在本 worktree 的 .opencode 下：删 worktree / uitest-clean 就能一起带走，
+# 不再在 ~/Library/Developer/Xcode/DerivedData 里按每个 worktree 堆一份。
 XCODE=(xcodebuild -project "$ROOT/client/xHelper/xHelper.xcodeproj" -scheme xHelperMac
   -configuration Debug -destination 'platform=macOS,arch=arm64'
+  -derivedDataPath "$ROOT/.opencode/uitest/DerivedData"
   -disableAutomaticPackageResolution -clonedSourcePackagesDirPath "$SPM")
 
 # 3. 构建

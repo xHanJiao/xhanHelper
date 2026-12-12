@@ -89,7 +89,8 @@ download() {
   mkdir -p "$CACHE"
   log "下载 codec 版 CEF（~130MB，只发生一次）"
   # -C - 断点续传；.part 先落临时文件，下完再改名，避免半截包被当成完整包
-  curl -fL --retry 3 --retry-delay 2 -C - -o "$ARCHIVE.part" "$URL"
+  # GitHub 的 HTTP/2 偶发 PROTOCOL_ERROR；强制 HTTP/1.1 + 断点续传。
+  curl -fL --http1.1 --retry 3 --retry-delay 2 -C - -o "$ARCHIVE.part" "$URL"
   mv -f "$ARCHIVE.part" "$ARCHIVE"
 }
 

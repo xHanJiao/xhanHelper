@@ -98,6 +98,48 @@ def parse_artifacts(root: Path):
     return items
 
 
+def parse_state_records(root: Path):
+    """读 run / job 目录下的 state/leaks.jsonl；单行坏了跳过，不拖垮报告。"""
+    if not root.is_dir():
+        return []
+    records = []
+    for path in sorted(root.rglob("state/leaks.jsonl")):
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(record, dict):
+                records.append(record)
+    return records
+
+
+def parse_state_meta(root: Path):
+    if not root.is_dir():
+        return []
+    metas = []
+    for path in sorted(root.rglob("state/meta.json")):
+        try:
+            meta = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if isinstance(meta, dict):
+            metas.append(meta)
+    return metas
+
+
+def _state_value(value) -> str:
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    return text if len(text) <= 160 else text[:157] + "…"
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--slug", default="uitest-probe")
@@ -121,6 +163,25 @@ def main():
     instance = json.loads(Path(args.instance).read_text())
     gates = parse_gates(Path(args.gate_json)) if args.gate_json else []
     artifacts = parse_artifacts(Path(args.artifacts)) if args.artifacts else []
+    state_root = Path(args.out).resolve().parent
+    state_records = parse_state_records(state_root)
+    state_metas = parse_state_meta(state_root)
+    state_changes = [
+        (str(record.get("test") or ""), change)
+        for record in state_records
+        for change in (record.get("changes") or [])
+        if isinstance(change, dict)
+    ]
+    state_leaking_tests = {
+        str(record.get("test") or "") for record in state_records if record.get("changes")
+    }
+    state_fields = {str(change.get("path") or "") for _, change in state_changes}
+    state_errors = sum(1 for record in state_records if record.get("probe_error"))
+    state_probed = sum(int(meta.get("probed") or 0) for meta in state_metas)
+    state_policy_counts = {
+        key: sum(1 for _, change in state_changes if change.get("policy") == key)
+        for key in ("must_restore", "allowed", "unclassified")
+    }
     passed = sum(1 for c in cases if c["status"] == "passed")
     failed = sum(1 for c in cases if c["status"] == "failed")
     flaky = sum(1 for c in cases if c.get("flaky"))
@@ -249,6 +310,74 @@ def main():
     failed_extras = [name for name, count in (("flaky", flaky), ("timeout", timeouts)) if count]
     failed_label = "pytest 失败" + (f"（含 {' / '.join(failed_extras)}）" if failed_extras else "")
 
+    if not state_probed:
+        state_probed = len(state_records)
+    state_card = ""
+    state_section = ""
+    if state_records or state_metas:
+        state_card = (
+            f'<div class="card"><div class="n {"warn" if state_leaking_tests else "ok"}">'
+            f'{len(state_leaking_tests)}</div>'
+            f'<div class="l">状态泄漏用例（只读，不计失败）</div></div>'
+        )
+        state_rows = []
+        for test, change in state_changes[:60]:
+            path = str(change.get("path") or "")
+            before = _state_value(change.get("before"))
+            after = _state_value(change.get("after"))
+            if before == "":
+                before = "(空)"
+            if after == "":
+                after = "(空)"
+            policy = str(change.get("policy") or "unclassified")
+            policy_class = {"must_restore": "bad", "allowed": "warn"}.get(policy, "muted")
+            state_rows.append(
+                f"<tr><td><code>{html.escape(test)}</code></td>"
+                f"<td><code>{html.escape(path)}</code></td>"
+                f"<td><code>{html.escape(before)}</code></td>"
+                f"<td><code>{html.escape(after)}</code></td>"
+                f"<td><span class='tag {policy_class}'>{html.escape(policy)}</span></td></tr>"
+            )
+        for record in state_records:
+            error = record.get("probe_error")
+            if not error:
+                continue
+            state_rows.append(
+                f"<tr><td><code>{html.escape(str(record.get('test') or ''))}</code></td>"
+                f"<td><code>probe_error</code></td>"
+                f"<td colspan='3'><code>{html.escape(str(error))}</code></td></tr>"
+            )
+        remaining = max(0, len(state_changes) - 60)
+        more = (
+            f"<p class='sub'>还有 {remaining} 个字段变化未展开，见 <code>state/leaks.jsonl</code>。</p>"
+            if remaining else ""
+        )
+        summary = (
+            f"探针 {state_probed} 次 · 泄漏 {len(state_leaking_tests)} 条用例 / "
+            f"{len(state_changes)} 个字段变化（{len(state_fields)} 个字段）"
+        )
+        if state_policy_counts["must_restore"]:
+            summary += f" · must_restore {state_policy_counts['must_restore']}"
+        if state_policy_counts["allowed"]:
+            summary += f" · allowed {state_policy_counts['allowed']}"
+        if state_policy_counts["unclassified"]:
+            summary += f" · 未分类 {state_policy_counts['unclassified']}"
+        if state_errors:
+            summary += f" · probe_error {state_errors}"
+        empty = (
+            "<p class='ok'>没有检测到状态泄漏。</p>"
+            if not state_changes and not state_errors
+            else ""
+        )
+        state_section = f"""<section><h2>状态基线（只读，Phase A）</h2>
+          <p class="sub">{html.escape(summary)}</p>
+          {empty}
+          {f'''<table><thead><tr><th>用例</th><th>字段</th><th>前值</th><th>后值</th><th>政策</th></tr></thead>
+          <tbody>{''.join(state_rows)}</tbody></table>''' if state_rows else ''}
+          {more}
+          <p class="sub">只读探针：不改变 pytest 结果和门禁。关闭：<code>XHAN_UITEST_STATE_PROBE=0</code>。</p>
+        </section>"""
+
     page = f"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -256,12 +385,14 @@ def main():
 <style>
 :root {{
   --bg:#F7EEDD; --bg-deep:#EFE2C8; --text:#3B2E1F; --accent:#2F7D63;
-  --ok:#2F7D63; --bad:#B4453A; --line:color-mix(in srgb, #3B2E1F 16%, transparent);
+  --ok:#2F7D63; --bad:#B4453A; --warn:#A66A1F;
+  --line:color-mix(in srgb, #3B2E1F 16%, transparent);
   --card:#FFFDF8; --muted:color-mix(in srgb, #3B2E1F 55%, transparent);
 }}
 html.dark {{
   --bg:#1C1C1E; --bg-deep:#141416; --text:#FFFFFF; --accent:#92C8B4;
-  --ok:#92C8B4; --bad:#FF8A80; --line:color-mix(in srgb, #FFFFFF 18%, transparent);
+  --ok:#92C8B4; --bad:#FF8A80; --warn:#E0B36A;
+  --line:color-mix(in srgb, #FFFFFF 18%, transparent);
   --card:#232325; --muted:color-mix(in srgb, #FFFFFF 55%, transparent);
 }}
 * {{ box-sizing:border-box; }}
@@ -275,7 +406,8 @@ h1 {{ font-size:1.7em; margin:0 0 6px; }}
   padding:16px 20px; min-width:150px; }}
 .card .n {{ font-size:1.7em; font-weight:700; }}
 .card .l {{ color:var(--muted); font-size:.85em; margin-top:4px; }}
-.ok {{ color:var(--ok); }} .bad {{ color:var(--bad); }}
+.ok {{ color:var(--ok); }} .bad {{ color:var(--bad); }} .warn {{ color:var(--warn); }}
+.muted {{ color:var(--muted); }}
 section {{ background:var(--card); border:1px solid var(--line); border-radius:16px;
   padding:18px 20px; margin-bottom:20px; }}
 h2 {{ font-size:1.05em; margin:0 0 12px; }}
@@ -289,6 +421,8 @@ tr.flaky .mark {{ color:var(--bad); }}
 .tag {{ display:inline-block; margin-top:6px; margin-right:6px; padding:1px 7px;
   border:1px solid currentColor; border-radius:999px; font-size:.78em; font-weight:600; }}
 .tag.flaky, .tag.bad {{ color:var(--bad); }}
+.tag.warn {{ color:var(--warn); }}
+.tag.muted {{ color:var(--muted); }}
 .first-line {{ margin-top:6px; color:var(--bad); font-size:.9em; }}
 .num {{ width:64px; color:var(--muted); }}
 code, pre {{ font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:.86em; }}
@@ -307,6 +441,7 @@ details summary {{ cursor:pointer; color:var(--bad); }}
     <div class="card"><div class="n {'bad' if failed else ''}">{failed}</div><div class="l">{failed_label}</div></div>
     {flaky_card}
     {timeout_card}
+    {state_card}
     <div class="card"><div class="n {'ok' if cef_pass else 'bad'}">{'PASS' if cef_pass else 'FAIL'}</div><div class="l">CEF / Playwright</div></div>
     {f'<div class="card"><div class="n {"ok" if gate_ok else "bad"}">{"PASS" if gate_ok else "FAIL"}</div><div class="l">验收门（{len(gates)} 项）</div></div>' if gates else ''}
     <div class="card"><div class="n">{total_time:.2f}s</div><div class="l">pytest 用时</div></div>
@@ -318,6 +453,8 @@ details summary {{ cursor:pointer; color:var(--bad); }}
   </section>''' if gates else ''}
 
   <section><h2>实例</h2><table>{instance_rows}</table></section>
+
+  {state_section}
 
   <section><h2>pytest（bridge / 原生 / 旅程）</h2>
     <table><thead><tr><th></th><th>用例</th><th>用时</th><th>备注</th></tr></thead>

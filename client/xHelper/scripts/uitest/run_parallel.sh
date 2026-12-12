@@ -8,9 +8,31 @@
 #   scripts/uitest/run_parallel.sh --deep         # 夜间补差集：侵入 + slow
 #   scripts/uitest/run_parallel.sh --regress      # 完整回归（再加 API worker）
 #   scripts/uitest/run_parallel.sh --plan-only    # 只打印作业包，不构建/不跑
-#   scripts/uitest/run_parallel.sh --slots 3      # 覆盖 uitest.json / XHAN_UITEST_APP_SLOTS
+#   scripts/uitest/run_parallel.sh --slots 2      # 覆盖 uitest.json / XHAN_UITEST_APP_SLOTS
 #   scripts/uitest/run_nightly.sh                 # 睡前手动入口（先等空闲，再选档）
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-exec env PYTHONPATH="$SCRIPT_DIR/.." python3 -m uitest.drivers.coordinator "$@"
+ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
+PLAN_ONLY=0
+for arg in "$@"; do
+  [ "$arg" = "--plan-only" ] && PLAN_ONLY=1
+done
+
+if [ "$PLAN_ONLY" != "1" ]; then
+  MIN_FREE_GB="${XHAN_UITEST_MIN_FREE_GB:-15}"
+  AVAIL_KB=$(df -k /System/Volumes/Data 2>/dev/null | awk 'NR==2 {print $4}')
+  if [ -n "$AVAIL_KB" ] && [ "$AVAIL_KB" -lt $((MIN_FREE_GB * 1024 * 1024)) ]; then
+    echo "error: 可用空间不足 ${MIN_FREE_GB}G（当前 $((AVAIL_KB / 1024 / 1024))G）；先跑 make uitest-clean" >&2
+    exit 3
+  fi
+fi
+
+export PYTHONPATH="$SCRIPT_DIR/..${PYTHONPATH:+:$PYTHONPATH}"
+rc=0
+python3 -m uitest.drivers.coordinator "$@" || rc=$?
+if [ "$PLAN_ONLY" != "1" ]; then
+  # 每次 run 后只保留最近几份报告；slots/backend-data 不再占着盘。
+  python3 -m uitest.targets.xhan_helper.clean --root "$ROOT" --runs-only >/dev/null 2>&1 || true
+fi
+exit "$rc"

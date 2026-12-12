@@ -3,6 +3,34 @@ import AppKit
 import Foundation
 import Network
 
+/// 测试桥读取右栏面板状态的只读入口。面板 view model 由 ContentView 私有持有，
+/// 这里用 weak registry 暴露，避免让产品代码知道测试桥。
+@MainActor
+final class PanelStateRegistry {
+    static let shared = PanelStateRegistry()
+    private init() {}
+
+    weak var bills: BillViewModel?
+    weak var memories: MemoryViewModel?
+    weak var artifacts: ArtifactViewModel?
+    weak var documents: DocumentViewModel?
+    weak var images: ImageViewModel?
+
+    func attach(
+        bills: BillViewModel,
+        memories: MemoryViewModel,
+        artifacts: ArtifactViewModel,
+        documents: DocumentViewModel,
+        images: ImageViewModel
+    ) {
+        self.bills = bills
+        self.memories = memories
+        self.artifacts = artifacts
+        self.documents = documents
+        self.images = images
+    }
+}
+
 /// Debug-only 本地测试桥（P0b）：只绑 127.0.0.1、只读/操作测试实例的浏览器状态。
 ///
 /// 开启条件：`--test-bridge` + 测试实例（`XHAN_UITEST_SLUG`，由 `TestInstance` 注入）。
@@ -568,9 +596,21 @@ final class XHTestBridge {
                 "streaming": vm?.isStreaming ?? false,
                 "turn_active": vm?.isTurnActive ?? false,
                 "tab_count": manager.tabs.count,
+                "tab_ids": manager.tabs.map(\.id),
+                "current_tab_id": manager.currentTabID ?? "",
                 "ephemeral": vm?.isEphemeral ?? false,
                 "full_trust": ToolTrustStore.shared.fullTrust,
+                "draft_text": vm?.draftText ?? "",
                 "draft_attachments": vm?.draftAttachments.count ?? 0,
+                "plan": [
+                    "state": vm.map { String(describing: $0.planState) } ?? "",
+                    "goal": vm?.planGoal ?? "",
+                    "todo_count": vm?.planTodo.count ?? 0,
+                    "modal": vm?.isPlanModalVisible ?? false,
+                    "minimized": vm?.isPlanMinimized ?? false,
+                    "dismissed": vm?.planDismissed ?? false,
+                    "expanded": vm?.planExpanded ?? false,
+                ],
             ]
         }
         if let sidebar = provider.rightSidebar {
@@ -589,7 +629,65 @@ final class XHTestBridge {
                         "agent": tab.isAgentTab,
                     ]
                 },
+                "split": [
+                    "ids": sidebar.splitTabIds,
+                    "left_active": sidebar.leftActiveTabId ?? "",
+                    "right_active": sidebar.rightActiveTabId ?? "",
+                    "width": Double(sidebar.splitPaneWidth),
+                ],
             ]
+        }
+        let registry = PanelStateRegistry.shared
+        var panels: [String: Any] = [:]
+        if let vm = registry.documents {
+            panels["documents"] = [
+                "keyword": vm.keyword,
+                "mode": String(describing: vm.mode),
+                "audience": vm.audienceView.rawValue,
+                "search_fields": vm.searchFields.map(\.rawValue).sorted(),
+                "active_tags": vm.activeTags.sorted(),
+                "selecting": vm.isSelectingDocuments,
+                "selected_count": vm.selectedDocumentIDs.count,
+            ]
+        }
+        if let vm = registry.bills {
+            panels["bills"] = [
+                "keyword": vm.keyword,
+                "categorys": vm.filterCategoryList.sorted(),
+                "start_date": vm.filterStartDate,
+                "end_date": vm.filterEndDate,
+                "owner": vm.filterOwner,
+            ]
+        }
+        if let vm = registry.artifacts {
+            panels["artifacts"] = [
+                "keyword": vm.cloudQuery,
+                "mode": String(describing: vm.mode),
+                "active_tags": vm.activeTags.sorted(),
+                "selected_tags": vm.selectedTags.sorted(),
+                "min_tag_count": vm.minTagCount,
+                "selecting": vm.isSelecting,
+                "selected_count": vm.selectedIDs.count,
+            ]
+        }
+        if let vm = registry.images {
+            panels["images"] = [
+                "filter": vm.filter.rawValue,
+                "selecting": vm.isSelecting,
+                "selected_count": vm.selectedIDs.count,
+            ]
+        }
+        if let vm = registry.memories {
+            panels["memories"] = [
+                "cloud_mode": vm.showCloudMode,
+                "min_topic_count": vm.minTopicCount,
+                "active_topic": vm.activeTopic ?? "",
+                "edit_mode": vm.isEditMode,
+                "selected_count": vm.selectedIDs.count,
+            ]
+        }
+        if !panels.isEmpty {
+            out["panels"] = panels
         }
         return out
     }

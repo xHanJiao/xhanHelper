@@ -17,10 +17,12 @@ from uitest.targets.xhan_helper import config as target  # noqa: E402
 # run_uitest/build_instance 共用同一把 focus 锁。
 os.environ.setdefault("XHAN_UITEST_LOCK_DIR", str(target.LOCK_DIR))
 
+from uitest.drivers import state as state_driver  # noqa: E402
 from uitest.drivers.api_client import APIClient  # noqa: E402
 from uitest.drivers.bridge_client import Bridge, wait_for  # noqa: E402
 from uitest.drivers.native import NativeDriver, NativeError, ownership_errors, tools_available  # noqa: E402
 from uitest.drivers.user_idle import hid_idle_seconds, wait_until_idle  # noqa: E402
+from uitest.targets.xhan_helper import state_adapter  # noqa: E402
 
 SLUG = os.environ.get("XHAN_UITEST_SLUG", target.DEFAULT_SLUG)
 OUT = os.environ.get("XHAN_UITEST_OUT", "")
@@ -29,6 +31,22 @@ SERVER = os.environ.get("XHAN_UITEST_DEV_SERVER", target.DEFAULT_SERVER)
 AUTH_FILE = os.environ.get("XHAN_UITEST_AUTH_FILE", "")
 ROOT = Path(__file__).resolve().parents[6]
 INSTANCE = target.instance_path(ROOT, SLUG)
+
+# L5 状态基线（Phase A 只读）：每条 UI 用例前后拍一次 bridge.state()。
+# 只写运行目录，不改变测试结果；XHAN_UITEST_STATE_PROBE=0 可整体关闭。
+STATE_PROBE = os.environ.get("XHAN_UITEST_STATE_PROBE", "1") != "0"
+STATE_DIR = Path(OUT) / "state" if OUT and STATE_PROBE else None
+_STATE_BEFORE = pytest.StashKey()
+_STATE_POLICY = None
+_STATE_SEQ = 0
+_STATE_STATS = {
+    "probed": 0,
+    "leaks": 0,
+    "must_restore": 0,
+    "allowed": 0,
+    "unclassified": 0,
+    "errors": 0,
+}
 
 # 侵入用例（物理鼠标/键盘/前台）开跑前要求用户空闲；跳过后本轮剩下的直接跳过。
 IDLE_GUARD = os.environ.get("XHAN_UITEST_IDLE_GUARD", "1") != "0"
@@ -66,6 +84,30 @@ def _stop_notice() -> None:
         proc.wait(timeout=2)
     except subprocess.TimeoutExpired:
         proc.kill()
+
+
+def _state_policy() -> dict:
+    global _STATE_POLICY
+    if _STATE_POLICY is None:
+        _STATE_POLICY = state_driver.load_policy(target.STATE_POLICY_PATH)
+    return _STATE_POLICY
+
+
+def _state_bridge(item):
+    """只给真正使用 UI fixture 的用例拍快照；API/meta 用例不强行启动 App。"""
+    if STATE_DIR is None:
+        return None
+    if "bridge" not in set(item.fixturenames or ()):
+        return None
+    bridge = item.funcargs.get("bridge")
+    return bridge if isinstance(bridge, Bridge) else None
+
+
+def _next_state_seq() -> int:
+    global _STATE_SEQ
+    _STATE_SEQ += 1
+    return _STATE_SEQ
+
 
 MINIMAL_PDF = b"""%PDF-1.4
 1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj
@@ -141,6 +183,76 @@ def pytest_runtest_makereport(item, call):
         print(f"warning: 失败现场落盘失败（{item.nodeid}）：{exc}", file=sys.stderr)
 
 
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_setup(item):
+    """setup 全部完成后拍 before；只读，不改测试结果。"""
+    outcome = yield
+    if outcome.excinfo is not None:
+        return
+    bridge = _state_bridge(item)
+    if bridge is None:
+        return
+    try:
+        raw = bridge.state(timeout=10)
+        policy = _state_policy()
+        snapshot = state_driver.drop_ignored(state_adapter.normalize(raw), policy["ignore"])
+    except Exception as exc:  # noqa: BLE001 — 探针不能掩盖原测试
+        item.stash[_STATE_BEFORE] = {"bridge": bridge, "error": f"before: {exc}"}
+        return
+    item.stash[_STATE_BEFORE] = {
+        "bridge": bridge,
+        "snapshot": snapshot,
+        "policy": policy,
+    }
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_teardown(item):
+    """teardown 全部结束后拍 after；有变化或探针异常才落 leaks.jsonl。"""
+    yield
+    saved = item.stash.get(_STATE_BEFORE, None)
+    if saved is None:
+        return
+    bridge = saved.get("bridge")
+    policy = saved.get("policy") or _state_policy()
+    error = saved.get("error", "")
+    before = saved.get("snapshot")
+    after = None
+    if not error and bridge is not None:
+        try:
+            raw = bridge.state(timeout=10)
+            after = state_driver.drop_ignored(state_adapter.normalize(raw), policy["ignore"])
+        except Exception as exc:  # noqa: BLE001 — 探针不能掩盖原测试
+            error = f"after: {exc}"
+
+    changes = state_driver.diff(before, after) if before is not None and after is not None else []
+    for change in changes:
+        change["policy"] = state_driver.classify(change["path"], policy)
+
+    _STATE_STATS["probed"] += 1
+    if error:
+        _STATE_STATS["errors"] += 1
+    if changes:
+        _STATE_STATS["leaks"] += 1
+        for change in changes:
+            key = change["policy"]
+            _STATE_STATS[key] = _STATE_STATS.get(key, 0) + 1
+    if not changes and not error:
+        return
+
+    record = {
+        "schema": 1,
+        "test": item.nodeid,
+        "worker": SLUG,
+        "seq": _next_state_seq(),
+        "before_hash": state_driver.sha(before) if before is not None else "",
+        "after_hash": state_driver.sha(after) if after is not None else "",
+        "changes": changes,
+        "probe_error": error,
+    }
+    state_driver.write_record(STATE_DIR / "leaks.jsonl", record)
+
+
 @pytest.fixture(autouse=True)
 def intrusive_idle_guard(request):
     """侵入用例开跑前确认用户没在操作电脑；期间显示「别动键鼠」蒙版。
@@ -183,6 +295,11 @@ def intrusive_idle_guard(request):
 
 def pytest_sessionfinish(session, exitstatus):
     _stop_notice()
+    if STATE_DIR is not None:
+        try:
+            state_driver.write_meta(STATE_DIR / "meta.json", {**_STATE_STATS, "worker": SLUG})
+        except Exception as exc:  # noqa: BLE001 — meta 写失败不影响测试结果
+            print(f"warning: 状态基线 meta 写入失败：{exc}", file=sys.stderr)
 
 
 class _Handler(http.server.SimpleHTTPRequestHandler):

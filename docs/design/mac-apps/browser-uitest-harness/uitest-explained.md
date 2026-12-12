@@ -15,14 +15,14 @@
 
 | 口径 | 数量 |
 |---|---:|
-| 收集用例（pytest nodeid） | **255** |
-| 测试函数 | 217 |
-| 安全档（默认 / `--dev-server`） | 179 |
-| 日常快档 `--fast` | 199 |
-| 验收门 `--ship` | 202 |
+| 收集用例（pytest nodeid） | **264** |
+| 测试函数 | 226 |
+| 安全档（默认 / `--dev-server`） | 188 |
+| 日常快档 `--fast` | 208 |
+| 验收门 `--ship` | 211 |
 | 只跑侵入 `--intrusive` | 43 |
 | 夜间补差 `--deep` | 56 |
-| 完整回归 `--regress` | 255 |
+| 完整回归 `--regress` | 264 |
 
 - 参数化展开：`test_api_requires_auth` 10、`test_api_shape` 9、
   `test_bug_034_topbar_clears_card` 6、`test_layout_width_matrix` 5。
@@ -44,6 +44,30 @@
   （报告 `.opencode/html/uitest-p0b/20261211-193620-parallel/report.html`）。
 - API 旅程默认接本地脚本化 LLM（`--fake-llm`，见下文），8 条从约 14 分钟降到 0.2 秒；
   真实供应商契约暂由 UI 旅程（`test_journeys.py`）守。
+
+## 状态基线（Phase A 只读）
+
+- 每条使用 UI fixture 的用例，在 setup 后 / teardown 后各拍一次 `bridge.state()`；
+  归一化后 diff，写 `<run>/state/leaks.jsonl`，报告出“状态基线（只读）”卡片。
+- Phase A 只观测：不改变 pytest 结果、不改门禁、不做 reset；`XHAN_UITEST_STATE_PROBE=0` 关闭。
+- 首轮先收集泄漏清单（面板 tab / 搜索词 / 窗口 / 主题 / 草稿），确认政策后再进 Phase B。
+- 字段语义、`must_restore / allowed / ignore` 政策见
+  `docs/design/mac-apps/browser-uitest-harness/state-map.md`。
+- 探针自身失败只记 `probe_error`，不掩盖原失败，也不把绿色用例判红。
+
+## 磁盘与构建缓存
+
+- 后端二进制按源码内容寻址（`.opencode/uitest/cache/backend/<key>/xhan-helper`），
+  同一份代码跨 run/slot 复用，保留最近 5 个 key。
+- App 构建的 DerivedData 固定在工作树 `.opencode/uitest/DerivedData`；删 worktree /
+  `uitest-clean --all` 时一起清。
+- run 目录保留最近 5 份；旧 run 的 `slots/`、`backend-data/`、`build/` 自动清，
+  测试实例数据根在 run 结束后 `cleanup_slug` 删除（`--keep` 保留）。
+- 可用空间低于 15G 时 `run_parallel.sh` / `run_uitest.sh` 直接拒绝开跑；
+  `XHAN_UITEST_MIN_FREE_GB` 可调。
+- 清理：`make uitest-clean`；先看会删什么：
+  `client/xHelper/scripts/uitest/clean.sh --dry-run`；`--all` 额外清 CEF 缓存和 uitest
+  DerivedData。
 
 ## 10 个巡逻区
 
@@ -129,7 +153,7 @@ client/xHelper/scripts/uitest/
 ├── drivers/                      # native / bridge / api / locks / artifacts / report / catalog
 │                                 #   + coordinator（调度）/ nightly（选档）/ inventory / settings
 ├── targets/xhan_helper/          # App 专有：常量、构建、克隆、测试用户、种子、假方舟、基线
-├── tests/xhan_helper/            # 255 条用例（217 个函数）
+├── tests/xhan_helper/            # 264 条用例（226 个函数）
 ├── CASES.md                      # 用例目录（由源码生成，test_manifest 校验）
 └── README.md
 ```

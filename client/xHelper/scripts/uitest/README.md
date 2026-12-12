@@ -1,6 +1,6 @@
 # 后台 UI 测试（P0a 探针 / P0a.5 多实例 / P0b bridge + CDP / P0c 原生 UI / P1 验收门 / P2 自起后端 / P2.2 基线回归 / 并行门）
 
-> **先看 [`CASES.md`](CASES.md)**：255 条用例的中文说明、标记和单跑命令。
+> **先看 [`CASES.md`](CASES.md)**：264 条用例的中文说明、标记和单跑命令。
 > 本 README 讲运行方式、安全边界和实现细节。
 
 ## 目录
@@ -50,7 +50,7 @@ client/xHelper/scripts/uitest/run_parallel.sh --plan-only # 只打印作业包�
 client/xHelper/scripts/uitest/run_nightly.sh             # 睡前：等空闲 → fast 绿则只跑侵入，否则完整回归
 ```
 
-- **slot 数按机器调**：`uitest.json` 的 `app_slots`（默认 2）/ `fast_app_slots`（默认 3）→
+- **slot 数按机器调**：`uitest.json` 的 `app_slots`（默认 2）/ `fast_app_slots`（默认 2）→
   `XHAN_UITEST_APP_SLOTS` / `XHAN_UITEST_FAST_APP_SLOTS` → `--slots N`，后者覆盖前者。
   8GB M1 的 fast 用 3 个；如果内存吃紧再退回 2 个。
 - **fast 不跑代码门**：它只构建 App + 跑 UI；`make ci` / `ci-frontend` / `swift test`
@@ -67,6 +67,19 @@ client/xHelper/scripts/uitest/run_nightly.sh             # 睡前：等空闲 �
   由 `pytest-timeout` 兜底；超时按失败算、不重跑，JUnit 保留 `<failure>`，报告标 `timeout`。
   作业级 30 分钟硬上限（`--job-timeout`，默认 1800s）由协调器杀整个进程组，覆盖插件管不了的
   C 层/测试外卡死；作业超时 rc=1、同样不重跑。
+- **状态基线（Phase A 只读）**：每条 UI 用例 setup 后 / teardown 后各拍一次
+  `bridge.state()`，把归一化后的 UI 状态 diff 写进 `<run>/state/leaks.jsonl`，报告出
+  “状态基线（只读）”卡片；只观测，不改 pytest 结果和门禁。`XHAN_UITEST_STATE_PROBE=0`
+  可整体关闭。语义与字段政策见
+  `docs/design/mac-apps/browser-uitest-harness/state-map.md`。
+- **磁盘与构建缓存**：后端二进制按源码内容寻址缓存在
+  `.opencode/uitest/cache/backend/<key>/xhan-helper`（保留最近 5 个，同代码跨 run/slot 复用）；
+  App 构建 DerivedData 固定在工作树 `.opencode/uitest/DerivedData`；run 目录默认保留最近
+  5 份，旧的 `slots/` / `backend-data/` 自动清；每个实例的数据根在 run 结束后由
+  `cleanup_slug` 删除（`--keep` 保留）。可用空间低于 15G 时直接拒绝开跑
+  （`XHAN_UITEST_MIN_FREE_GB` 可调）。清理入口：`make uitest-clean`；先看会删什么用
+  `client/xHelper/scripts/uitest/clean.sh --dry-run`，`--all` 额外清 CEF 缓存和 uitest
+  DerivedData。
 - **并发守卫**：完整门持有全局 `gate` 锁；协调器运行期间手动 `--ship/--regress` 会直接拒绝。
 - **一次性**：协调器跑完就退出；跨进程只靠 `jobs/` 目录 + flock，不是 daemon。
 
@@ -205,14 +218,14 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 `tests/xhan_helper/test_images.py` 6 条图片网格（布局、来源筛选、灯箱、单删、多选批删、分页）；
 `tests/xhan_helper/test_documents.py` 5 条文档面板、`test_artifacts.py` 3 条灵阅面板（数据工厂直写测试 SQLite）、
 `test_browser_surfaces.py` 6 条浏览器真实界面（起始页快捷站/地址栏建议/收藏夹/历史/下载）。
-`--ship` 一起跑（179 条安全档 + 23 条侵入，共 **202** 条），约 8–10 分钟（2 个安全 slot + 独占档）。
+`--ship` 一起跑（188 条安全档 + 23 条侵入，共 **211** 条），约 8–10 分钟（2 个安全 slot + 独占档）。
 默认（无 flag）和 `--dev-server` 只跑安全档：去掉 43 条侵入与 32 条 regress 独占用例，
-共 **179** 条（本地隔离模式下其中 4 条旅程 skip）。
-`--fast` 跑所有非侵入、非 slow 用例，共 **199** 条（189 app + 10 API/meta），目标 5 分钟内；
+共 **188** 条（本地隔离模式下其中 4 条旅程 skip）。
+`--fast` 跑所有非侵入、非 slow 用例，共 **208** 条（198 app + 10 API/meta），目标 5 分钟内；
 `--intrusive` 只跑 **43** 条侵入，`--deep` 跑 fast 的差集 **56** 条（43 侵入 + 15 slow，去重）。
 `--regress` 再跑 `regress` 标记的用例（API 工具旅程、右栏面板第二次点击、输入栏停止、
 两条全屏、窗口快捷键、拖拽、面板状态矩阵、文档/灵阅搜索、破坏性操作、设置、a11y/视觉、
-100 条大数据量、窗口缩放压力、会话/安全等），共 **255** 条（217 个测试函数），约 20–25 分钟；
+100 条大数据量、窗口缩放压力、会话/安全等），共 **264** 条（226 个测试函数），约 20–25 分钟；
 同时启动故障代理。
 
 ### 用户在用电脑时：安全档 / 侵入档

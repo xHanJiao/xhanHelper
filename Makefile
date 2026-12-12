@@ -3,8 +3,13 @@ TARGETS := dev embed-frontend check-env build clean ci ci-frontend cover hooks \
            build-linux build-frontend deploy deploy-backend deploy-frontend \
            logs db-pull db-import restart
 
-.PHONY: help $(TARGETS)
+.PHONY: help $(TARGETS) uitest-clean
 help:
 	@$(MAKE) -C server help
 $(TARGETS):
 	@$(MAKE) -C server $@
+
+# UI 测试可再生产物：旧 run / 旧后端二进制 / 测试数据根 / 测试缓存。
+# 先看会删什么：client/xHelper/scripts/uitest/clean.sh --dry-run
+uitest-clean:
+	client/xHelper/scripts/uitest/clean.sh

@@ -304,6 +304,12 @@ App 只需要遵守很小的 adapter 契约，不需要实现点击/截图/AX �
 
 ## 7. 后续变更
 
+- 2026-12-12（deep 第二轮排障）：`test_document_pagination_loads_more` 用完搜索没清空，
+  搜索词存在共享 `DocumentViewModel` 里（关 tab 不清），把后续用种子数据新建文档的
+  `test_narrow_long_title_large_font_no_overflow` / `test_scale_documents_100` /
+  `test_theme_screens_render` 过滤掉，首跑必挂、重跑（新进程）才过。用例尾部补
+  `_clear_search` + 等列表首行恢复。影响文件：`tests/xhan_helper/test_documents.py`。
+
 - 2026-12-12（分层门：fast / deep / 夜间入口）：日常改跑 `run_parallel.sh --fast`
   （非侵入、非 slow，`uitest.json` 的 `fast_app_slots=3`，目标 5 分钟内），只跑侵入用
   `--intrusive`（39 条独占），fast 的差集（侵入 + slow）用 `--deep`，完整 `--regress`
@@ -830,7 +836,13 @@ client/xHelper/scripts/uitest/run_parallel.sh --plan-only    # 只打印作业�
   `.opencode/html/uitest-p0b/20261212-123349-parallel/report.html`、
   `.opencode/html/uitest-p0b/20261212-123959-parallel/report.html`。第二轮
   `test_icon_controls_have_labels` 首次「找不到单选档位 列表」，重跑通过（3 slot 负载）。
-- `--deep` 51 条：待夜间跑两次（B10）；完整 `--regress` 待发布前跑一次。
+- `--deep` 51 条（2026-12-12 两轮）：首轮 **16m45s**，4 条失败重跑全绿（关后台 tab 的
+  offscreen 1 条 + `document.row` 3 条，后者根因是分页用例遗留搜索词）；第二轮 **15m45s**
+  （修掉搜索词遗留后），仅关后台 tab 1 条失败重跑全绿。9 条故障代理用例在 deep 下 skip
+  （故障代理只在 `--regress` 启动），实际执行 42 条。报告
+  `.opencode/html/uitest-p0b/20261212-125618-parallel/report.html`、
+  `.opencode/html/uitest-p0b/20261212-140704-parallel/report.html`。B10 的 fast 3/3、
+  deep 2/2 已满足；完整 `--regress` 待发布前跑一次。
 - `--safe` 158 条（B6 收口）：两 slot **204s / 208s**，全绿 158 passed；
   报告 `.opencode/html/uitest-p0b/20261212-080004-parallel/report.html`。同一份代码连跑时
   base 构建 30s → 16–19s（xcodebuild 无产物变化，`showBuildSettings` 缓存命中 0.07s）。

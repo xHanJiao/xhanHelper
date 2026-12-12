@@ -69,7 +69,7 @@ client/xHelper/scripts/uitest/run_nightly.sh             # 睡前：等空闲 �
 
 - **日常 / 提交前**：`--fast`（≤5 分钟，安全档，不碰鼠标/前台，可边用电脑边跑）。
 - **需要侵入证据**：用户明确信号 + 离场后 `--intrusive`（约 15 分钟）。
-- **夜间补差**：`run_nightly.sh` 在 fast 绿后跑 `--deep`（侵入 + slow，约 18–21 分钟）。
+- **夜间补差**：`run_nightly.sh` 在 fast 绿后跑 `--deep`（侵入 + slow，实测约 16–17 分钟）。
 - **完整回归**：只在发布/B10 前、夜间 `run_nightly.sh` / `--regress`（约 25 分钟）；
   不要把完整门当调试循环，修失败先跑受影响分片。
 - 判断用户是否离场：

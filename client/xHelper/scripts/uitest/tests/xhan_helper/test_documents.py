@@ -180,3 +180,7 @@ def test_document_pagination_loads_more(native, api, open_panel, docs_data):
     native.scroll_sidebar_until(f"document.row.{second_page[0]['id']}", timeout=40)
 
     native.wait_native(f"document.row.{first_page[-1]['id']}", timeout=5)
+
+    # 搜索词存在共享 DocumentViewModel 里，关 tab 也不清；留着会把后续种子文档过滤掉。
+    _clear_search(native)
+    native.wait_native(f"document.row.{first_page[0]['id']}", timeout=20)

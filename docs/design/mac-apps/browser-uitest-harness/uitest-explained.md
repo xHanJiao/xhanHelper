@@ -15,23 +15,30 @@
 
 | 口径 | 数量 |
 |---|---:|
-| 收集用例（pytest nodeid） | **234** |
-| 测试函数 | 197 |
-| 安全档（默认 / `--dev-server`） | 162 |
-| 验收门 `--ship` | 185 |
-| 完整回归 `--regress` | 234 |
-| 侵入用例 | 39 |
+| 收集用例（pytest nodeid） | **243** |
+| 测试函数 | 206 |
+| 安全档（默认 / `--dev-server`） | 171 |
+| 日常快档 `--fast` | 192 |
+| 验收门 `--ship` | 194 |
+| 只跑侵入 `--intrusive` | 39 |
+| 夜间补差 `--deep` | 51 |
+| 完整回归 `--regress` | 243 |
 
 - 参数化展开：`test_api_requires_auth` 10、`test_api_shape` 9、
   `test_bug_034_topbar_clears_card` 6、`test_layout_width_matrix` 5。
 - 侵入用例分布：`--ship` 比安全档多 23 条；`--regress` 另有 16 条（面板搜索、菜单/确认框、设置、a11y 等）。
-- 最近一次并行 `--safe`：2026-12-12 **162 passed / 0 failed / 0 skipped**，两 slot
+- 最近一次并行 `--safe`（B9 时 162 条）：2026-12-12 **162 passed / 0 failed / 0 skipped**，两 slot
   235s / 238s（含构建 17s，报告 `.opencode/html/uitest-p0b/20261212-102143-parallel/report.html`）。
-- 最近一次 `--ship`（B9）：185 条 **全绿**（安全档 162：208s / 233s；exclusive 23 条 560s，
+- 最近一次 `--ship`（B9，当时 185 条）：**全绿**（安全档 162：208s / 233s；exclusive 23 条 560s，
   一条既有标签页关闭用例重跑后过）；
   报告 `.opencode/html/uitest-p0b/20261212-102745-parallel/report.html`。
-- 最近一次完整 `--regress`：B10 待跑（连续两次）。上一轮 B4 收口 182 passed / 2 skipped /
-  约 14 分 42 秒（报告 `.opencode/html/uitest-p0b/20261211-193620-parallel/report.html`）。
+- 最近一次 `--fast`（分层门）：三轮 **4m08s / 4m02s / 4m13s** 全绿（192 条；build 14–16s，
+  三 shard 207–238s）；报告 `.opencode/html/uitest-p0b/20261212-122807-parallel/report.html`、
+  `.opencode/html/uitest-p0b/20261212-123349-parallel/report.html`、
+  `.opencode/html/uitest-p0b/20261212-123959-parallel/report.html`。
+- 夜间 `--deep`（51 条 = 39 侵入 + 14 slow）：待跑两次；完整 `--regress` 发布前一次。
+  上一轮 B4 收口 182 passed / 2 skipped / 约 14 分 42 秒
+  （报告 `.opencode/html/uitest-p0b/20261211-193620-parallel/report.html`）。
 - API 旅程默认接本地脚本化 LLM（`--fake-llm`，见下文），8 条从约 14 分钟降到 0.2 秒；
   真实供应商契约暂由 UI 旅程（`test_journeys.py`）守。
 
@@ -47,7 +54,7 @@
 | 接口契约 | 22 | `test_contracts.py` |
 | 面板与图片 | 14 | `test_surfaces.py` 5、`test_images.py` 6、`test_panels.py` 3 |
 | 布局几何 | 19 | `test_layout.py` |
-| 用例护栏 | 65 | `test_manifest.py` 3、`test_protocol.py` 3、`test_catalog.py` 2、`test_layout_manifest.py` 1、`test_doctor.py` 6、`test_override_state.py` 5、`test_ownership.py` 11、`test_fault_proxy.py` 2、`test_fixtures.py` 2、`test_coordinator.py` 21、`test_build_settings.py` 2、`test_fake_llm.py` 7 |
+| 用例护栏 | 74 | `test_manifest.py` 3、`test_protocol.py` 3、`test_catalog.py` 2、`test_layout_manifest.py` 1、`test_doctor.py` 6、`test_override_state.py` 5、`test_ownership.py` 11、`test_fault_proxy.py` 2、`test_fixtures.py` 2、`test_coordinator.py` 25、`test_nightly.py` 5、`test_build_settings.py` 2、`test_fake_llm.py` 7 |
 | 面板状态矩阵 | 8 | `test_panel_states.py`（500 / 延迟 / 搜索空结果，`--regress` + 故障代理） |
 | 首页与书架 | 11 | `test_home.py` 9、`test_books.py` 2（数据工厂夹具） |
 | 账单列表 | 5 | `test_bills.py`（搜索 / 分类·owner 筛选 / 统计 / 分页，1 条 intrusive） |
@@ -64,7 +71,7 @@
    一次性测试用户、基线账单、本地假方舟；端口优先 8080–8089。
 3. 构建测试实例：独立 DerivedData；bundle id / 数据根 / 日志 / 偏好域 / CDP 端口
    全部带 slug；开测试桥，连第 2 步后端。
-4. 跑用例：`--ship` 跑 185 条（安全档 162 + 侵入 23；并行门会把安全档分到 2 个 slot）；
+4. 跑用例：`--ship` 跑 194 条（安全档 171 + 侵入 23；并行门会把安全档分到 2 个 slot）；
    侵入用例开跑前要求电脑空闲 ≥5 秒，有人操作就跳过。
 5. CDP 自检：Playwright 连 CEF 验标题、点击、导航、清 cookie，证明网页真能渲染。
 6. 出报告并拆沙盘：`report.html` + 失败现场；`--keep` 可留实例手工点。
@@ -99,6 +106,10 @@ client/xHelper/scripts/uitest/run_uitest.sh --ship             # 验收门
 client/xHelper/scripts/uitest/run_uitest.sh --regress          # 完整回归
 client/xHelper/scripts/uitest/run_uitest.sh --doctor           # 只读诊断进程归属
 client/xHelper/scripts/uitest/run_uitest.sh --dev-server -- -k <函数名>  # 单条
+client/xHelper/scripts/uitest/run_parallel.sh --fast           # 日常快档（≤5 分钟）
+client/xHelper/scripts/uitest/run_parallel.sh --intrusive      # 只跑侵入（需要电脑空闲）
+client/xHelper/scripts/uitest/run_parallel.sh --deep           # 夜间补差：侵入 + slow
+client/xHelper/scripts/uitest/run_nightly.sh                   # 睡前后补（等空闲 + 自动选档）
 ```
 
 报告在 `.opencode/html/uitest-p0b/<时间戳>-<slug>/report.html`。
@@ -108,13 +119,14 @@ client/xHelper/scripts/uitest/run_uitest.sh --dev-server -- -k <函数名>  # �
 ```
 client/xHelper/scripts/uitest/
 ├── run_uitest.sh                 # 单实例入口：门 / 起后端 / 构建 / pytest / 报告
-├── run_parallel.sh               # 并行门：协调器（一次构建 + N 个 App slot）
-├── uitest.json                   # app_slots / retry_failed 默认配置
+├── run_parallel.sh               # 并行门：协调器（一次构建 + N 个 App slot；fast / deep）
+├── run_nightly.sh                # 睡前入口：等空闲 + 按 fast 结果选档
+├── uitest.json                   # app_slots / fast_app_slots / retry_failed 默认配置
 ├── protocol/                     # 桥协议版本与信封校验
 ├── drivers/                      # native / bridge / api / locks / artifacts / report / catalog
-│                                 #   + coordinator（调度）/ inventory（清单预检）/ settings（配置）
+│                                 #   + coordinator（调度）/ nightly（选档）/ inventory / settings
 ├── targets/xhan_helper/          # App 专有：常量、构建、克隆、测试用户、种子、假方舟、基线
-├── tests/xhan_helper/            # 234 条用例（197 个函数）
+├── tests/xhan_helper/            # 243 条用例（206 个函数）
 ├── CASES.md                      # 用例目录（由源码生成，test_manifest 校验）
 └── README.md
 ```

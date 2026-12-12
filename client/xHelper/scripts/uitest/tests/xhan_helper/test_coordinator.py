@@ -80,6 +80,55 @@ def test_make_plan_covers_ship_and_regress():
     assert regress["api"] == api
 
 
+def test_make_plan_fast_covers_non_intrusive_non_slow():
+    """fast 跑所有非侵入、非 slow 用例；侵入与 100 条大数据留给夜间/完整回归。"""
+    safe = ["tests/a.py::a1", "tests/a.py::a2"]
+    intrusive = ["tests/b.py::b1"]
+    slow = ["tests/f.py::f1"]
+    regress_ui = ["tests/c.py::c1"]
+    api = ["tests/d.py::d1"]
+    meta = ["tests/e.py::e1"]
+    all_nodeids = safe + intrusive + slow + regress_ui + api + meta
+
+    plan = coordinator.make_plan(
+        "fast", safe, intrusive, regress_ui, api, meta, 3, all_nodeids, slow=slow)
+    got = set(plan["api"]) | set(plan["meta"])
+    for shard in plan["app_shards"]:
+        got |= set(shard)
+    assert got == set(all_nodeids) - set(intrusive) - set(slow)
+    assert plan["exclusive"] == []
+    assert plan["api"] == api and plan["meta"] == meta
+
+
+def test_make_plan_deep_covers_intrusive_and_slow():
+    """deep 把 fast 不跑的侵入与 slow 合成一个独占作业，重叠项只跑一次。"""
+    intrusive = ["tests/b.py::b1", "tests/f.py::f1"]
+    slow = ["tests/f.py::f1", "tests/f.py::f2"]
+    plan = coordinator.make_plan(
+        "deep", [], intrusive, [], [], [], 1, intrusive + slow, slow=slow)
+    assert plan["app_shards"] == []
+    assert plan["exclusive"] == ["tests/b.py::b1", "tests/f.py::f1", "tests/f.py::f2"]
+    assert plan["api"] == [] and plan["meta"] == []
+
+
+def test_make_plan_intrusive_only():
+    """intrusive 档只产一个独占作业，不切安全分片、不带 API。"""
+    intrusive = ["tests/b.py::b1", "tests/b.py::b2"]
+    plan = coordinator.make_plan(
+        "intrusive", [], intrusive, [], [], [], 1, intrusive)
+    assert plan["app_shards"] == []
+    assert plan["exclusive"] == intrusive
+    assert plan["api"] == [] and plan["meta"] == []
+
+
+def test_make_plan_fast_rejects_missing_case():
+    """fast 少排一条非侵入用例也必须报错，不能悄悄漏测。"""
+    safe = ["tests/a.py::a1"]
+    all_nodeids = safe + ["tests/c.py::c1"]
+    with pytest.raises(ValueError, match="作业包没有覆盖全集"):
+        coordinator.make_plan("fast", safe, [], [], [], [], 2, all_nodeids)
+
+
 def test_make_plan_rejects_regress_collection_mismatch():
     """regress 的作业包必须等于 pytest 全量收集；不一致直接拒绝开跑。"""
     safe = ["tests/a.py::a1"]
@@ -228,12 +277,17 @@ def test_env_marks_sharded_only_for_regress_jobs(tmp_path):
 def test_settings_precedence_and_retry_zero():
     """配置覆盖顺序 CLI > 环境变量 > local > base；retry=0 合法（关闭重跑）。"""
     assert settings.resolve({"app_slots": 2}, {}, {}).app_slots == 2
+    assert settings.resolve({"app_slots": 2}, {}, {}).fast_app_slots == 2
+    assert settings.resolve({"app_slots": 2, "fast_app_slots": 3}, {}, {}).fast_app_slots == 3
     assert settings.resolve({"app_slots": 2}, {"app_slots": 3}, {}).app_slots == 3
     assert settings.resolve({"app_slots": 2}, {"app_slots": 3}, {"app_slots": "4"}).app_slots == 4
+    assert settings.resolve({"app_slots": 2}, {}, {"fast_app_slots": "4"}).fast_app_slots == 4
     resolved = settings.resolve({"app_slots": 2}, {}, {}, cli_slots=5, cli_retry=0)
-    assert (resolved.app_slots, resolved.retry_failed) == (5, 0)
+    assert (resolved.app_slots, resolved.fast_app_slots, resolved.retry_failed) == (5, 5, 0)
     with pytest.raises(ValueError, match="app_slots"):
         settings.resolve({"app_slots": 0}, {}, {})
+    with pytest.raises(ValueError, match="fast_app_slots"):
+        settings.resolve({"app_slots": 2, "fast_app_slots": 0}, {}, {})
 
 
 def test_inventory_diff_report_is_bounded():

@@ -304,6 +304,20 @@ App 只需要遵守很小的 adapter 契约，不需要实现点击/截图/AX �
 
 ## 7. 后续变更
 
+- 2026-12-12（分层门：fast / deep / 夜间入口）：日常改跑 `run_parallel.sh --fast`
+  （非侵入、非 slow，`uitest.json` 的 `fast_app_slots=3`，目标 5 分钟内），只跑侵入用
+  `--intrusive`（39 条独占），fast 的差集（侵入 + slow）用 `--deep`，完整 `--regress`
+  只在发布/B10 前跑。新增 `run_nightly.sh`：睡前手动触发，等电脑空闲 5 分钟后，按当天
+  `--fast` 标记（同源码且 rc=0）选 `--deep`，否则跑 `--regress`；fast 红则跳过。
+  `test_scale.py` 3 条、`test_panel_states.py` 8 条、`test_theme_screens_render`、
+  `test_journey_05_bill_and_memory_cards`、`test_images_source_filter` 打 `slow`，
+  fast 不跑、regress/deep 保留。套件 243（206 个测试函数）：fast 192（182 app + 10 API/meta）、
+  deep 51（39 侵入 + 14 slow，重叠 2 条去重）、intrusive 39、regress 243。
+  影响文件：`drivers/coordinator.py`、`drivers/settings.py`、`drivers/nightly.py`、
+  `drivers/catalog.py`、`drivers/user_idle.py`、`run_parallel.sh`、`run_nightly.sh`、
+  `uitest.json`、`pytest.ini`、`tests/xhan_helper/{test_scale,test_panel_states,test_visual,test_coordinator,test_nightly}.py`、
+  `suite.json`、`CASES.md`、`README.md`、`uitest-explained.md`、本文件、`ui-coverage-roadmap.md`。
+
 - 2026-12-12（B7–B9 破坏性操作 / 设置 / a11y / 视觉 / 大数据 / 会话安全）：新增
   `test_destructive.py` 4 条（文档/灵阅/书架卡片菜单删除、被引用图删除确认）、
   `test_settings.py` 3 条（顶栏深浅色、设置页外观持久化、Cmd+=/Cmd+- 字号）、
@@ -810,7 +824,13 @@ client/xHelper/scripts/uitest/run_parallel.sh --plan-only    # 只打印作业�
   一条既有 `test_native_02_close_tab_in_background` 因标签栏滚动位置把关闭按钮挤出
   可视区，重跑后全绿（已改为先 `close_all_tabs`）。报告
   `.opencode/html/uitest-p0b/20261212-102745-parallel/report.html`。
-- `--regress` 234 条（B10）：待跑两次。
+- `--fast` 192 条（分层门，2026-12-12）：build 15–16s + 三 shard 207–238s，
+  三轮 **4m08s / 4m02s / 4m13s** 全绿；报告
+  `.opencode/html/uitest-p0b/20261212-122807-parallel/report.html`、
+  `.opencode/html/uitest-p0b/20261212-123349-parallel/report.html`、
+  `.opencode/html/uitest-p0b/20261212-123959-parallel/report.html`。第二轮
+  `test_icon_controls_have_labels` 首次「找不到单选档位 列表」，重跑通过（3 slot 负载）。
+- `--deep` 51 条：待夜间跑两次（B10）；完整 `--regress` 待发布前跑一次。
 - `--safe` 158 条（B6 收口）：两 slot **204s / 208s**，全绿 158 passed；
   报告 `.opencode/html/uitest-p0b/20261212-080004-parallel/report.html`。同一份代码连跑时
   base 构建 30s → 16–19s（xcodebuild 无产物变化，`showBuildSettings` 缓存命中 0.07s）。
@@ -843,5 +863,8 @@ P0/P1/P2 的缺口、批次、预算与验收标准见
 - 并行门入口：`run_parallel.sh`（`drivers/coordinator.py` + `uitest.json` 的 `app_slots`；按机器用 `--slots` / `XHAN_UITEST_APP_SLOTS` 调）。
 - 测试驱动：列表分页改 AX 语义滚动（`find --role scrollarea` 多候选 + Scroll），不再依赖物理滚轮/PiP；侵入档 39 条（菜单/确认框/设置/字号/a11y 等）。
 - 新增用例组：B7 破坏性操作/设置、B8 a11y/视觉、B9 100 条大数据/会话安全（`test_destructive/settings/a11y/visual/scale/session.py`）。
+- 分层门：`--fast`（非侵入、非 slow，3 slot，目标 ≤5 分钟）/ `--intrusive`（39 条）/
+  `--deep`（fast 差集：侵入 + slow）/ `run_nightly.sh`（等空闲 + 按 fast 结果选档）；
+  完整 `--regress` 只在夜间/发布前跑。
 - 触发口径：侵入档与完整门（`--ship` / `--regress`）只在用户给出明确信号后跑；修失败先跑受影响分片，不把完整门当调试循环。
-- release 收口时更新 `AGENTS.md` 里的 UI 套件条数（当前 `--ship` 185 / `--regress` 234；安全档 162）。
+- release 收口时更新 `AGENTS.md` 里的 UI 套件条数（当前 `--fast` 192 / `--ship` 194 / `--regress` 243；安全档 171）。

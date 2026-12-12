@@ -1,4 +1,5 @@
 {
   "app_slots": 2,
+  "fast_app_slots": 3,
   "retry_failed": 1
 }

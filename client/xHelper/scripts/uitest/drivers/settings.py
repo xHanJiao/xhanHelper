@@ -22,6 +22,7 @@ DEFAULT_RETRY = 1
 @dataclass(frozen=True)
 class Settings:
     app_slots: int
+    fast_app_slots: int
     retry_failed: int
 
 
@@ -60,14 +61,19 @@ def resolve(base: dict, local: dict, env: dict, cli_slots: int | None = None,
     merged = {**base, **local}
     if "app_slots" in env:
         merged["app_slots"] = env["app_slots"]
+    if "fast_app_slots" in env:
+        merged["fast_app_slots"] = env["fast_app_slots"]
     if "retry_failed" in env:
         merged["retry_failed"] = env["retry_failed"]
     if cli_slots is not None:
         merged["app_slots"] = cli_slots
+        merged["fast_app_slots"] = cli_slots
     if cli_retry is not None:
         merged["retry_failed"] = cli_retry
+    app_slots = _positive(merged.get("app_slots", DEFAULT_SLOTS), "app_slots")
     return Settings(
-        app_slots=_positive(merged.get("app_slots", DEFAULT_SLOTS), "app_slots"),
+        app_slots=app_slots,
+        fast_app_slots=_positive(merged.get("fast_app_slots", app_slots), "fast_app_slots"),
         retry_failed=_non_negative(merged.get("retry_failed", DEFAULT_RETRY), "retry_failed"),
     )
 
@@ -76,11 +82,15 @@ def load(cli_slots: int | None = None, cli_retry: int | None = None,
          base_file: Path = DEFAULT_FILE, local_file: Path = LOCAL_FILE) -> Settings:
     env = {
         key: os.environ[key]
-        for key in ("XHAN_UITEST_APP_SLOTS", "XHAN_UITEST_RETRY_FAILED")
+        for key in ("XHAN_UITEST_APP_SLOTS", "XHAN_UITEST_FAST_APP_SLOTS", "XHAN_UITEST_RETRY_FAILED")
         if key in os.environ
     }
     env = {
-        ("app_slots" if key == "XHAN_UITEST_APP_SLOTS" else "retry_failed"): value
+        {
+            "XHAN_UITEST_APP_SLOTS": "app_slots",
+            "XHAN_UITEST_FAST_APP_SLOTS": "fast_app_slots",
+            "XHAN_UITEST_RETRY_FAILED": "retry_failed",
+        }[key]: value
         for key, value in env.items()
     }
     return resolve(_read(base_file), _read(local_file), env, cli_slots, cli_retry)

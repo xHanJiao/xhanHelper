@@ -152,6 +152,7 @@ def test_image_pagination_loads_more(native, bridge, api):
     native.scroll_sidebar_until(f"image.tile.{oldest}", timeout=60)
 
 
+@pytest.mark.slow
 def test_images_source_filter(native, bridge, api):
     """来源筛选：上传桶 / AI 生成桶互斥，切换后只显示对应来源（服务端过滤）。
 

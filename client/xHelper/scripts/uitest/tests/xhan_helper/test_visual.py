@@ -70,6 +70,7 @@ def _seed_doc(auth) -> dict:
         conn.close()
 
 
+@pytest.mark.slow
 def test_theme_screens_render(native, bridge, auth, open_panel, open_home):
     """浅/深色下首页、聊天、文档列表都能渲染，并各留一张截图证据。"""
     doc = _seed_doc(auth)

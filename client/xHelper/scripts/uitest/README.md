@@ -1,6 +1,6 @@
 # 后台 UI 测试（P0a 探针 / P0a.5 多实例 / P0b bridge + CDP / P0c 原生 UI / P1 验收门 / P2 自起后端 / P2.2 基线回归 / 并行门）
 
-> **先看 [`CASES.md`](CASES.md)**：234 条用例的中文说明、标记和单跑命令。
+> **先看 [`CASES.md`](CASES.md)**：243 条用例的中文说明、标记和单跑命令。
 > 本 README 讲运行方式、安全边界和实现细节。
 
 ## 目录
@@ -8,11 +8,12 @@
 ```
 uitest/
 ├── run_uitest.sh            # 单实例验收门（CI/构建/起后端），未来独立时留在这里
-├── run_parallel.sh          # 并行门入口（协调器）：一次构建 + 2 个 App slot
-├── uitest.json              # 并行门默认配置（app_slots / retry_failed；可被 env / --slots 覆盖）
+├── run_parallel.sh          # 并行门入口（协调器）：一次构建 + N 个 App slot
+├── run_nightly.sh           # 睡前手动入口：等空闲 + 按白天 fast 结果选档
+├── uitest.json              # 并行门默认配置（app_slots / fast_app_slots / retry_failed）
 ├── protocol/                # 桥协议版本与信封校验
 ├── drivers/                 # 通用驱动：native/bridge/api/locks/artifacts/report/catalog
-│                            #   + coordinator（调度）/ inventory（清单预检）/ settings（配置）
+│                            #   + coordinator（调度）/ nightly（选档）/ inventory / settings
 ├── targets/xhan_helper/     # App 专有：常量、构建、克隆、测试用户、种子、假方舟、基线
 ├── tests/xhan_helper/       # 用例
 ├── CASES.md                 # 用例目录（自动生成）
@@ -35,18 +36,28 @@ client/xHelper/scripts/uitest/run_uitest.sh --doctor      # 只读列出本机 x
 
 ### 并行门（资源类协调器）
 
-单实例门是基线；并行门把它拆成作业包，构建一次、2 个 App slot 同时跑，侵入用例等 slot
+单实例门是基线；并行门把它拆成作业包，构建一次、多个 App slot 同时跑，侵入用例等 slot
 全空后独占，API 旅程不占 App slot：
 
 ```bash
 client/xHelper/scripts/uitest/run_parallel.sh            # 安全档（2 个 slot）
+client/xHelper/scripts/uitest/run_parallel.sh --fast     # 日常快档：非侵入、非 slow（3 个 slot，目标 ≤5 分钟）
 client/xHelper/scripts/uitest/run_parallel.sh --ship     # 验收门：代码门 + safe 并行 + exclusive drain
-client/xHelper/scripts/uitest/run_parallel.sh --regress  # 完整回归：再加 8 条 API 旅程
+client/xHelper/scripts/uitest/run_parallel.sh --intrusive # 只跑侵入档（需要电脑空闲）
+client/xHelper/scripts/uitest/run_parallel.sh --deep      # 夜间补差集：侵入 + slow
+client/xHelper/scripts/uitest/run_parallel.sh --regress  # 完整回归：再加 API 旅程
 client/xHelper/scripts/uitest/run_parallel.sh --plan-only # 只打印作业包，不构建/不跑
+client/xHelper/scripts/uitest/run_nightly.sh             # 睡前：等空闲 → fast 绿则只跑侵入，否则完整回归
 ```
 
-- **slot 数按机器调**：`uitest.json` 的 `app_slots`（默认 2）→ `XHAN_UITEST_APP_SLOTS` →
-  `--slots N`，后者覆盖前者。8GB M1 实测 2 个；换 16GB+ 机器时不必改代码。
+- **slot 数按机器调**：`uitest.json` 的 `app_slots`（默认 2）/ `fast_app_slots`（默认 3）→
+  `XHAN_UITEST_APP_SLOTS` / `XHAN_UITEST_FAST_APP_SLOTS` → `--slots N`，后者覆盖前者。
+  8GB M1 的 fast 用 3 个；如果内存吃紧再退回 2 个。
+- **fast 不跑代码门**：它只构建 App + 跑 UI；`make ci` / `ci-frontend` / `swift test`
+  由 pre-push 钩子或完整 `--regress` 守。
+- **夜间选档**：`run_nightly.sh` 等硬件空闲 5 分钟；如果最新 `--fast` 标记是绿且之后
+  源码没改，只跑 `--deep`（fast 不跑的侵入 + slow）；fast 红则跳过；没有标记/源码变了
+  才跑完整 `--regress`。不装 cron，只有用户明确说“跑夜间回归”时才执行。
 - **构建一次**：基准 slug 构建 → `cp -Rc` 克隆到每个 slot → 改 `CFBundleIdentifier` →
   重签 → `--test-instance <slot>` 启动；每个 slot 有独立数据根、后端、SQLite、端口段。
 - **失败重跑**：JUnit 里的失败 nodeid 只在一个 slot 里重跑一次（`retry_failed`，`--retry 0`
@@ -54,15 +65,21 @@ client/xHelper/scripts/uitest/run_parallel.sh --plan-only # 只打印作业包�
 - **并发守卫**：完整门持有全局 `gate` 锁；协调器运行期间手动 `--ship/--regress` 会直接拒绝。
 - **一次性**：协调器跑完就退出；跨进程只靠 `jobs/` 目录 + flock，不是 daemon。
 
-### 什么时候跑全量
+### 什么时候跑哪一档
 
-默认不在每次改动后跑。先判断用户是否在电脑前：
+- **日常 / 提交前**：`--fast`（≤5 分钟，安全档，不碰鼠标/前台，可边用电脑边跑）。
+- **需要侵入证据**：用户明确信号 + 离场后 `--intrusive`（约 15 分钟）。
+- **夜间补差**：`run_nightly.sh` 在 fast 绿后跑 `--deep`（侵入 + slow，约 18–21 分钟）。
+- **完整回归**：只在发布/B10 前、夜间 `run_nightly.sh` / `--regress`（约 25 分钟）；
+  不要把完整门当调试循环，修失败先跑受影响分片。
+- 判断用户是否离场：
 
 ```bash
 python3 client/xHelper/scripts/uitest/drivers/user_idle.py --now   # 0=离场 / 1=在场 / 2=读不到
 ```
 
-离场 → `--ship`（release 用 `--regress`）；在场 → 不跑，交手工清单。阈值 `--min`（默认 600 秒）或 `XHAN_UITEST_PRESENCE_IDLE`。
+阈值 `--min`（默认 600 秒）或 `XHAN_UITEST_PRESENCE_IDLE`。**agent 不得自行发起
+侵入档/完整门**；用户在场或没给信号时只跑 `--fast` 或指定分片。
 
 - `--ship` 从**当前 worktree** `go build` 并自起后端（独立 SQLite 测试库：`APP_ENV=test` +
   `XHAN_LOCAL_DATA_ROOT=<报告目录>/backend-data`，`XHAN_DISABLE_BACKGROUND_TASKS=1`）；
@@ -183,12 +200,14 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 `tests/xhan_helper/test_images.py` 6 条图片网格（布局、来源筛选、灯箱、单删、多选批删、分页）；
 `tests/xhan_helper/test_documents.py` 5 条文档面板、`test_artifacts.py` 3 条灵阅面板（数据工厂直写测试 SQLite）、
 `test_browser_surfaces.py` 6 条浏览器真实界面（起始页快捷站/地址栏建议/收藏夹/历史/下载）。
-`--ship` 一起跑（162 条安全档 + 23 条侵入，共 **185** 条），约 8–10 分钟（2 个安全 slot + 独占档）。
+`--ship` 一起跑（171 条安全档 + 23 条侵入，共 **194** 条），约 8–10 分钟（2 个安全 slot + 独占档）。
 默认（无 flag）和 `--dev-server` 只跑安全档：去掉 39 条侵入与 33 条 regress 独占用例，
-共 **162** 条（本地隔离模式下其中 4 条旅程 skip）。
+共 **171** 条（本地隔离模式下其中 4 条旅程 skip）。
+`--fast` 跑所有非侵入、非 slow 用例，共 **192** 条（182 app + 10 API/meta），目标 5 分钟内；
+`--intrusive` 只跑 **39** 条侵入，`--deep` 跑 fast 的差集 **51** 条（39 侵入 + 14 slow，去重）。
 `--regress` 再跑 `regress` 标记的用例（API 工具旅程、右栏面板第二次点击、输入栏停止、
 两条全屏、窗口快捷键、拖拽、面板状态矩阵、文档/灵阅搜索、破坏性操作、设置、a11y/视觉、
-100 条大数据量、会话/安全等），共 **234** 条（197 个测试函数），约 10–15 分钟；
+100 条大数据量、会话/安全等），共 **243** 条（206 个测试函数），约 20–25 分钟；
 同时启动故障代理。
 
 ### 用户在用电脑时：安全档 / 侵入档
@@ -227,14 +246,17 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 - `test_conversation_new_chat_shortcut`：真实 ⌘N
 
 - 默认（无 flag）和 `--dev-server` 用 `-m "not regress and not intrusive"`，完全不碰这些。
-- `--ship` / `--regress` 带侵入档，但每条开跑前读 `HIDIdleTime`：要求硬件空闲 ≥5s，
-  第一条最多等 60s，之后每条最多等 10s；仍有人操作就跳过，并跳过本轮剩余侵入用例，
-  原因写进 pytest 报告（显示为 skip，不改变退出码）。
+- `--fast` 用 `-m "not regress and not intrusive and not slow"`，再显式带上除 slow 外的
+  regress UI；它不跑侵入、不弹蒙版，可边用电脑边跑。
+- `--intrusive` 只跑这 39 条；`--deep` 跑侵入 + slow；`--ship` / `--regress` 带侵入段。
+  每条开跑前读 `HIDIdleTime`：要求硬件空闲 ≥5s，第一条最多等 60s，之后每条最多等 10s；
+  仍有人操作就跳过，并跳过本轮剩余侵入用例，原因写进 pytest 报告（显示为 skip，不改变退出码）。
 - 侵入用例期间会显示全屏提示蒙版（「这条用例需要独占鼠标与键盘 · 请稍等」），
   不抢焦点、忽略鼠标；非侵入用例一开始就撤掉，不挡你用电脑。`XHAN_UITEST_NOTICE=0` 关闭。
 - 合成事件（AX / 桥注入 / CGEvent）不刷新 `HIDIdleTime`，不会把测试自己当成用户。
 - 无人值守（VM/CI）用 `XHAN_UITEST_IDLE_GUARD=0` 关闭守卫；阈值用
-  `XHAN_UITEST_IDLE_MIN` / `XHAN_UITEST_IDLE_WAIT` 调。要完整门请空闲时跑，或关守卫。
+  `XHAN_UITEST_IDLE_MIN` / `XHAN_UITEST_IDLE_WAIT` 调。要跑侵入/完整门请空闲时跑，
+  或用 `run_nightly.sh`（先等 5 分钟空闲再开跑）。
 
 ### 布局几何（P0d）
 

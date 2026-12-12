@@ -366,6 +366,7 @@ def test_journey_04_image_edit_card(native, bridge, auth):
 
 
 @pytest.mark.regress
+@pytest.mark.slow
 def test_journey_05_bill_and_memory_cards(native, bridge, auth):
     """账单/记忆卡片：真实写库 → 两张分栏卡 → 点账单开列表、点记忆弹详情。"""
     stamp = time.strftime("%H%M%S")

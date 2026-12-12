@@ -12,7 +12,7 @@ from uitest.drivers.native import NativeDriver, NativeError
 from uitest.targets.xhan_helper import fixtures
 from uitest.targets.xhan_helper.fake_ark import make_png
 
-pytestmark = pytest.mark.regress
+pytestmark = [pytest.mark.regress, pytest.mark.slow]
 
 
 def _open_list(native: NativeDriver, open_panel, panel: str) -> None:

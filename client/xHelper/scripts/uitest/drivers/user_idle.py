@@ -3,7 +3,8 @@
 只认硬件输入（鼠标/键盘/触控板）；AX 点击、桥注入、CGEvent 合成都不会刷新它，
 所以能区分「测试在动」和「人在动」。
 
-CLI：`user_idle.py --now [--min 秒]`，exit 0=离场 / 1=在场 / 2=读不到。
+CLI：`user_idle.py --now [--min 秒]`；`--wait [--timeout 秒]` 等到空闲达标再返回。
+exit 0=离场/等到 / 1=在场/超时 / 2=读不到。
 """
 
 from __future__ import annotations
@@ -70,12 +71,26 @@ def _default_threshold() -> float:
 
 def _cli(argv: list[str]) -> int:
     min_seconds = _default_threshold()
+    timeout = 1800.0
     if "--min" in argv:
         try:
             min_seconds = float(argv[argv.index("--min") + 1])
         except (IndexError, ValueError):
-            print("用法：user_idle.py --now [--min 秒]", file=sys.stderr)
+            print("用法：user_idle.py --now [--min 秒] | --wait [--timeout 秒]", file=sys.stderr)
             return 2
+    if "--timeout" in argv:
+        try:
+            timeout = float(argv[argv.index("--timeout") + 1])
+        except (IndexError, ValueError):
+            print("用法：user_idle.py --now [--min 秒] | --wait [--timeout 秒]", file=sys.stderr)
+            return 2
+    if "--wait" in argv:
+        idle = wait_until_idle(min_seconds, timeout)
+        if idle is None:
+            print(f"idle wait timeout（{timeout:.0f}s，min={min_seconds:.0f}s）", file=sys.stderr)
+            return 1
+        print(f"idle={idle:.1f}s away (min={min_seconds:.0f}s)")
+        return 0
     idle = hid_idle_seconds()
     if idle is None:
         print("idle=unknown (按在场处理)")
@@ -86,7 +101,7 @@ def _cli(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    if "--now" in sys.argv[1:]:
+    if "--now" in sys.argv[1:] or "--wait" in sys.argv[1:]:
         sys.exit(_cli(sys.argv[1:]))
     assert parse_idle_seconds('    | | |   "HIDIdleTime" = 34747327541') == 34.747327541
     assert parse_idle_seconds("no idle here") is None

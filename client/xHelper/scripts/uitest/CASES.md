@@ -8,8 +8,11 @@
 
 - 单条：`run_uitest.sh --dev-server -- -k <函数名>`（自起 SQLite 测试后端）
 - 安全档（不碰鼠标/前台）：`run_uitest.sh`
-- 验收门：`run_uitest.sh --ship`
-- 完整回归（含侵入用例 / 工具旅程）：`run_uitest.sh --regress`
+- 日常快档（≤5 分钟，不碰鼠标/前台）：`run_parallel.sh --fast`
+- 只跑侵入（需要电脑空闲）：`run_parallel.sh --intrusive`
+- 夜间补差（侵入 + slow）：`run_parallel.sh --deep`
+- 完整回归（含侵入 / 大数据）：`run_parallel.sh --regress`
+- 睡前补证据：`run_nightly.sh`（等空闲，按当天 `--fast` 结果选档）
 - 标 `intrusive` 的用例要求电脑空闲；有人操作时会自动跳过。
 
 
@@ -130,6 +133,10 @@
 | `test_split_by_file_keeps_files_whole_and_balances` | 按文件整组切分片：不拆模块、顺序不变、两边条数接近。 | — |
 | `test_split_by_file_uses_history_weights` | 有历史耗时时按耗时配平：重的文件单独占一个 slot，不和轻文件挤在一起。 | — |
 | `test_make_plan_covers_ship_and_regress` | ship 只排 safe + intrusive；regress 把 API 和 meta 也排进去，且不重不漏。 | — |
+| `test_make_plan_fast_covers_non_intrusive_non_slow` | fast 跑所有非侵入、非 slow 用例；侵入与 100 条大数据留给夜间/完整回归。 | — |
+| `test_make_plan_deep_covers_intrusive_and_slow` | deep 把 fast 不跑的侵入与 slow 合成一个独占作业，重叠项只跑一次。 | — |
+| `test_make_plan_intrusive_only` | intrusive 档只产一个独占作业，不切安全分片、不带 API。 | — |
+| `test_make_plan_fast_rejects_missing_case` | fast 少排一条非侵入用例也必须报错，不能悄悄漏测。 | — |
 | `test_make_plan_rejects_regress_collection_mismatch` | regress 的作业包必须等于 pytest 全量收集；不一致直接拒绝开跑。 | — |
 | `test_case_nodeid_roundtrip_shape` | JUnit 的 classname + name 能还原成 pytest nodeid（重跑只喂失败项）。 | — |
 | `test_merge_retry_replaces_only_failed` | 重跑结果只替换第一次失败的用例；已通过的用例不被二次结果覆盖。 | — |
@@ -302,6 +309,16 @@
 | `test_native_08_close_reopen` | 红 X 关窗后点 Dock 唤回主窗口（092）：有 CEF 停车窗也不丢，且不双开。 | `intrusive` |
 | `test_native_09_minimize_reopen` | 黄灯最小化后点 Dock 唤回（092）：1×1 停车窗不挡住 deminiaturize。 | `intrusive` |
 | `test_native_10_native_fullscreen_roundtrip` | 绿钮进原生全屏，菜单退出回原尺寸；全程有 CEF 停车窗（092 现场）。 | `intrusive`、`regress` |
+
+## test_nightly（`test_nightly.py`）
+
+| 用例 | 验证什么 | 标记 |
+|---|---|---|
+| `test_nightly_decide_modes` | 选档：无标记/源码变了走完整，fast 红则跳过，fast 绿只跑侵入。 | — |
+| `test_nightly_newest_mtime_skips_generated_dirs` | 源码新鲜度只看源码：node_modules 等生成目录不参与。 | — |
+| `test_nightly_fast_marker_roundtrip` | fast 标记写入后能读回 rc / commit / 报告路径。 | — |
+| `test_user_idle_wait_returns_when_reached` | 等待空闲：达到阈值就返回当前 idle 秒数。 | — |
+| `test_user_idle_wait_times_out` | 等待空闲：超时返回 None，夜间入口据此不启动。 | — |
 
 ## 构建残留（`test_override_state.py`）
 

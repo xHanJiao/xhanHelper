@@ -12,7 +12,7 @@ from uitest.targets.xhan_helper import faults, fixtures
 from uitest.targets.xhan_helper.fake_ark import make_png
 from uitest.targets.xhan_helper.seed import BILL_ITEM
 
-pytestmark = pytest.mark.regress
+pytestmark = [pytest.mark.regress, pytest.mark.slow]
 
 LIST_PATHS = {
     "账单": r"^/api/bills\?",

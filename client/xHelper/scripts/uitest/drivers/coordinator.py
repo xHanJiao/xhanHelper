@@ -2,7 +2,10 @@
 """一次性并行门：构建一次 → 克隆 slot → 按资源类发作业包 → 汇总报告。
 
     python3 -m uitest.drivers.coordinator            # 安全档（2 个 App slot）
+    python3 -m uitest.drivers.coordinator --fast     # 日常快档（非侵入、非大数据）
     python3 -m uitest.drivers.coordinator --ship     # 验收门（safe 并行 + exclusive drain）
+    python3 -m uitest.drivers.coordinator --intrusive # 只跑侵入档
+    python3 -m uitest.drivers.coordinator --deep      # 夜间补差集：侵入 + slow
     python3 -m uitest.drivers.coordinator --regress  # 完整回归（再加 API worker）
 
 不是 daemon：收一次请求、跑完、退出。跨进程只靠文件 + flock。
@@ -24,7 +27,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import inventory, locks, settings as settings_mod
+from . import inventory, locks, nightly, settings as settings_mod
 from .catalog import problems as catalog_problems
 from .report import parse_junit
 
@@ -33,7 +36,7 @@ ROOT = UITEST_DIR.parents[3]
 RUN_UITEST = UITEST_DIR / "run_uitest.sh"
 TESTS_DIR = UITEST_DIR / "tests/xhan_helper"
 OUT_ROOT = ROOT / ".opencode/html/uitest-p0b"
-MODES = ("safe", "ship", "regress")
+MODES = ("safe", "fast", "ship", "intrusive", "deep", "regress")
 
 
 def _target_config():
@@ -126,22 +129,41 @@ def load_weights(out_root: Path) -> dict[str, float]:
 
 def make_plan(mode: str, safe: list[str], intrusive: list[str], regress_ui: list[str],
               api: list[str], meta: list[str], slots: int, all_nodeids: list[str],
-              weights: dict[str, float] | None = None) -> dict:
+              weights: dict[str, float] | None = None,
+              slow: list[str] | None = None) -> dict:
     """按档位把用例分成作业包；覆盖不全直接报错，不跑到一半才发现漏测。"""
     if mode not in MODES:
         raise ValueError(f"未知档位：{mode}")
-    app = list(safe) + (list(regress_ui) if mode == "regress" else [])
-    plan = {
-        "app_shards": split_by_file(app, slots, weights),
-        "exclusive": list(intrusive) if mode in ("ship", "regress") else [],
-        "api": list(api) if mode == "regress" else [],
-        "meta": list(meta) if mode == "regress" else [],
-    }
-    expected = set(safe)
-    if mode in ("ship", "regress"):
-        expected |= set(intrusive)
-    if mode == "regress":
-        expected |= set(regress_ui) | set(api) | set(meta)
+    slow = list(slow or [])
+    if mode == "intrusive":
+        plan = {"app_shards": [], "exclusive": list(intrusive), "api": [], "meta": []}
+        expected = set(intrusive)
+    elif mode == "deep":
+        # 夜间补差集：fast 不跑的侵入 + slow，一次独占跑完；两条都标了要去重。
+        exclusive = list(dict.fromkeys(list(intrusive) + slow))
+        plan = {"app_shards": [], "exclusive": exclusive, "api": [], "meta": []}
+        expected = set(intrusive) | set(slow)
+    else:
+        if mode == "fast":
+            slow_set = set(slow)
+            safe = [nodeid for nodeid in safe if nodeid not in slow_set]
+            regress_ui = [nodeid for nodeid in regress_ui if nodeid not in slow_set]
+        app = list(safe) + (list(regress_ui) if mode in ("regress", "fast") else [])
+        plan = {
+            "app_shards": split_by_file(app, slots, weights),
+            "exclusive": list(intrusive) if mode in ("ship", "regress") else [],
+            "api": list(api) if mode in ("regress", "fast") else [],
+            "meta": list(meta) if mode in ("regress", "fast") else [],
+        }
+        if mode == "fast":
+            # fast 覆盖所有非侵入、非慢用例；slow 与 intrusive 留给夜间/完整回归。
+            expected = set(all_nodeids) - set(intrusive) - set(slow)
+        elif mode == "regress":
+            expected = set(safe) | set(intrusive) | set(regress_ui) | set(api) | set(meta)
+        elif mode == "ship":
+            expected = set(safe) | set(intrusive)
+        else:
+            expected = set(safe)
     got = set(plan["exclusive"]) | set(plan["api"]) | set(plan["meta"])
     for shard in plan["app_shards"]:
         got |= set(shard)
@@ -389,10 +411,20 @@ def collect_all() -> list[str]:
 
 
 def collect_classes(mode: str) -> tuple[list[str], list[str], list[str], list[str], list[str]]:
-    safe = inventory.collect(TESTS_DIR, "not regress and not intrusive")
-    intrusive_expr = "intrusive" if mode == "regress" else "intrusive and not regress"
-    intrusive = inventory.collect(TESTS_DIR, intrusive_expr)
-    regress_plain = inventory.collect(TESTS_DIR, "regress and not intrusive")
+    if mode in ("intrusive", "deep"):
+        return [], inventory.collect(TESTS_DIR, "intrusive"), [], [], []
+    safe_expr = "not regress and not intrusive"
+    if mode == "fast":
+        safe_expr += " and not slow"
+    safe = inventory.collect(TESTS_DIR, safe_expr)
+    if mode in ("regress", "fast"):
+        intrusive = inventory.collect(TESTS_DIR, "intrusive")
+    else:
+        intrusive = inventory.collect(TESTS_DIR, "intrusive and not regress")
+    expr = "regress and not intrusive"
+    if mode == "fast":
+        expr += " and not slow"
+    regress_plain = inventory.collect(TESTS_DIR, expr)
     target = importlib.import_module("uitest.targets.xhan_helper.adapter")
     api_files = set(target.API_FILES)
     meta_ids = set(target.META_NODEIDS)
@@ -571,7 +603,10 @@ def cleanup(slugs: list[str], run_dir: Path) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--fast", action="store_const", const="fast", dest="mode")
     mode.add_argument("--ship", action="store_const", const="ship", dest="mode")
+    mode.add_argument("--intrusive", action="store_const", const="intrusive", dest="mode")
+    mode.add_argument("--deep", action="store_const", const="deep", dest="mode")
     mode.add_argument("--regress", action="store_const", const="regress", dest="mode")
     mode.add_argument("--safe", action="store_const", const="safe", dest="mode")
     parser.add_argument("--slots", type=int, default=None, help="App slot 数（覆盖配置 / 环境变量）")
@@ -616,7 +651,9 @@ def main() -> int:
     rc = 0
     api_proc = None
     try:
-        print(f"==> 并行门 {mode_name}：{cfg.app_slots} 个 App slot，失败重跑 {cfg.retry_failed} 次")
+        slots = (cfg.fast_app_slots if mode_name == "fast"
+                 else 1 if mode_name in ("intrusive", "deep") else cfg.app_slots)
+        print(f"==> 并行门 {mode_name}：{slots} 个 App slot，失败重跑 {cfg.retry_failed} 次")
         print(f"==> 运行目录：{run_dir}")
 
         problem = catalog_problems(TESTS_DIR, UITEST_DIR / "CASES.md")
@@ -635,10 +672,11 @@ def main() -> int:
             return 3
 
         safe, intrusive, regress_ui, api, meta = collect_classes(mode_name)
+        slow = inventory.collect(TESTS_DIR, "slow") if mode_name in ("fast", "deep") else []
         weights = load_weights(args.out_root)
         try:
             plan = make_plan(mode_name, safe, intrusive, regress_ui, api, meta,
-                             cfg.app_slots, all_nodeids, weights)
+                             slots, all_nodeids, weights, slow=slow)
         except ValueError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 3
@@ -662,6 +700,8 @@ def main() -> int:
         build_rc, build_seconds, build_log = run_build(
             mode_name, base_slug, run_dir / "build", env)
         if build_rc != 0:
+            if mode_name == "fast":
+                nightly.write_fast_marker(build_rc, run_dir, run_dir / "build", {})
             print(f"error: 构建/代码门失败（rc={build_rc}，日志 {build_log}）", file=sys.stderr)
             return build_rc if build_rc in (1, 3) else 1
         base_app, base_meta = _base_app(base_slug)
@@ -670,7 +710,7 @@ def main() -> int:
         for index, shard in enumerate(plan["app_shards"]):
             job = Job(
                 id=f"safe-{index}", kind="ui", slug=f"{run_id}-{index}", nodeids=tuple(shard),
-                out=run_dir / f"safe-{index}", regress=mode_name == "regress",
+                out=run_dir / f"safe-{index}", regress=mode_name in ("regress", "fast"),
                 port_start=18100 + index * 10,
             )
             jobs.append(job)
@@ -697,7 +737,7 @@ def main() -> int:
         if api_job:
             print(f"==> [api] 开跑（{len(api_job.nodeids)} 条，不占 App slot）")
             api_proc = _spawn(api_job, None, env)
-        results += run_pool(jobs, apps, cfg.app_slots, cfg.retry_failed, env)
+        results += run_pool(jobs, apps, slots, cfg.retry_failed, env)
         if exclusive_job:
             print(f"==> [exclusive] App slot 已空，独占开跑（{len(exclusive_job.nodeids)} 条）")
             results.append(run_with_retry(exclusive_job, apps.get(exclusive_job.id),
@@ -735,6 +775,8 @@ def main() -> int:
         print(f"==> 报告：{report}")
         codes = [result.rc for result in results] + ([1] if report_rc != 0 else [])
         rc = overall_rc(codes)
+        if mode_name == "fast":
+            nightly.write_fast_marker(rc, run_dir, report, base_meta)
     except (RuntimeError, OSError, ValueError, ET.ParseError) as exc:
         print(f"error: 并行门失败：{exc}", file=sys.stderr)
         rc = 3

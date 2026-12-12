@@ -852,14 +852,15 @@ client/xHelper/scripts/uitest/run_parallel.sh --plan-only    # 只打印作业�
   `.opencode/html/uitest-p0b/20261212-123349-parallel/report.html`、
   `.opencode/html/uitest-p0b/20261212-123959-parallel/report.html`。第二轮
   `test_icon_controls_have_labels` 首次「找不到单选档位 列表」，重跑通过（3 slot 负载）。
-- `--deep`（当时 51 条；现 54，2026-12-12 两轮）：首轮 **16m45s**，4 条失败重跑全绿（关后台 tab 的
+- `--deep`（当时 51 条；现 55，2026-12-12 两轮）：首轮 **16m45s**，4 条失败重跑全绿（关后台 tab 的
   offscreen 1 条 + `document.row` 3 条，后者根因是分页用例遗留搜索词）；第二轮 **15m45s**
   （修掉搜索词遗留后），仅关后台 tab 1 条失败重跑全绿（该条同日已修，见「后续变更」）。
   9 条故障代理用例在 deep 下 skip
-  （故障代理只在 `--regress` 启动），实际执行 42 条。报告
+  （故障代理只在 `--regress` 启动），当时实际执行 42 条。报告
   `.opencode/html/uitest-p0b/20261212-125618-parallel/report.html`、
   `.opencode/html/uitest-p0b/20261212-140704-parallel/report.html`。B10 的 fast 3/3、
-  deep 2/2 已满足；完整 `--regress` 待发布前跑一次。
+  deep 2/2 已在当时 51 条口径上满足；最后一次提交（+3 拖拽、`journey_06` 转 intrusive）
+  后 deep 需在 55 条上复跑，完整 `--regress` 发布前跑一次。
 - `--safe` 158 条（B6 收口）：两 slot **204s / 208s**，全绿 158 passed；
   报告 `.opencode/html/uitest-p0b/20261212-080004-parallel/report.html`。同一份代码连跑时
   base 构建 30s → 16–19s（xcodebuild 无产物变化，`showBuildSettings` 缓存命中 0.07s）。

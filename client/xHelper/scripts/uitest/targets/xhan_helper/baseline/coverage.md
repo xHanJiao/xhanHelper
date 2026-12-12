@@ -15,7 +15,7 @@
 | 首页 | `test_home.py`（9） | 问候/六张入口卡、最近条目上限 3 条、点卡开面板、点行开阅读器/灵阅/灯箱 |
 | 书架 | `test_books.py`（2） | 有书网格（书名/作者/未读/进度百分比）、点书卡开阅读器并渲染正文；空态由 `test_surfaces.py` 覆盖 |
 | 账单列表 | `test_bills.py`（5，1 条 intrusive） | 搜索匹配/清空、分类与 owner 筛选、统计笔数/合计=接口全集、滚动加载更多（追加不替换） |
-| 聊天 SSE + 客户端渲染 | `test_journeys.py`（7） | 真实 LLM、消息落库、文档建好并能从列表/聊天卡两处打开阅读器、灵阅卡渲染并打开、生图/图生图卡片与私有原图鉴权、账单/记忆卡片、卡片尺寸一致 |
+| 聊天 SSE + 客户端渲染 | `test_journeys.py`（7，1 条 intrusive） | 真实 LLM、消息落库、文档建好并能从列表/聊天卡两处打开阅读器、灵阅卡渲染并打开、生图/图生图卡片与私有原图鉴权、账单/记忆卡片、卡片尺寸一致 |
 | 生图（聊天卡片） | `test_journeys.py::test_journey_03_image_gen_card`（`--ship`） | 假方舟出图；卡片 identifier/标题、消息 `image_cards`、私有原图 200/401 |
 | 图生图（聊天卡片） | `test_journeys.py::test_journey_04_image_edit_card`（`--ship`） | 生成→`edit_image` 两张卡、`tool_calls_json` 带参考图 id、假方舟日志第二次请求带 `image` |
 | 账单/记忆卡片 | `test_journeys.py::test_journey_05_bill_and_memory_cards`（`--regress`） | 真实写库；两张卡文案、点账单开列表、点记忆开详情 |
@@ -35,14 +35,14 @@
 | 视觉/主题（B8） | `test_visual.py`（2，1 条 intrusive） | 浅/深色首页、聊天、文档列表截图留证（不存像素 golden）；窄窗+超长标题+150% 字号下标题/卡片/顶栏/输入栏不横向溢出。 |
 | 大数据量（B9） | `test_scale.py`（3，regress） | 100 文档 / 100 账单 / 100 图片：首屏渲染、语义滚动加载更多、已加载 id 不重复。 |
 | 会话/安全（B9） | `test_session.py`（2，1 条 intrusive） | 列表 500 时面板错误态、聊天草稿保留、清规则后重试恢复；私有图片公开 URL 404、私有接口无 token 401、带 token 200。 |
-| 布局几何（窗口底线 / 顶栏 / 右栏 / 分隔线） | `test_layout.py`（19，含 1 条 `regress`+`intrusive` 拖拽） | 卡片/右栏/右簇 rect 关系；033/014/034/025/032/085；宽度矩阵 5 档、PiP 进出、分隔线 424–1200 上下限；拖拽 Δcard ≈ −Δsidebar |
+| 布局几何（窗口底线 / 顶栏 / 右栏 / 分隔线） | `test_layout.py`（22，含 4 条 `regress`+`intrusive` 拖拽） | 卡片/右栏/右簇 rect 关系；033/014/034/025/032/085；宽度矩阵 5 档、PiP 进出、分隔线 424–1200 上下限；拖拽 Δcard ≈ −Δsidebar；拖窗口右边缘断言停在 `min_width`（侧栏开/关）；分隔线拖到 424 下限/有效上限，继续拖不再增长 |
 | 布局 bug 样例清单 | `test_layout_manifest.py`（`--regress`） | `targets/xhan_helper/baseline/layout-bugs.json` 的 automated 样例都被收集；带 `<!-- layout -->` 的 bug 文档必须登记 |
 | 用例清单完整性 | `test_manifest.py`（`--regress`）、`drivers/inventory.py` | 收集到的 nodeid 集合与 `targets/xhan_helper/baseline/suite.json` 一致；协调器开跑前用同一实现预检（diff ≤40 条），分片时标记 skip |
-| 并行门自身 | `test_coordinator.py`（21）、`test_build_settings.py`（2） | 按文件切片不拆模块、历史耗时配平、档位覆盖不重不漏、失败重跑只替换失败项并先清同 slug 实例、合并 JUnit 往返、配置覆盖顺序、`_env` 保留 base env、清单 diff 上限；基准 app slug 按 worktree 固定；构建设置缓存命中 / 产物消失自动失效 |
+| 并行门自身 | `test_coordinator.py`（25）、`test_build_settings.py`（2） | 按文件切片不拆模块、历史耗时配平、档位覆盖不重不漏、失败重跑只替换失败项并先清同 slug 实例、合并 JUnit 往返、配置覆盖顺序、`_env` 保留 base env、清单 diff 上限；基准 app slug 按 worktree 固定；构建设置缓存命中 / 产物消失自动失效 |
 | 假 LLM（API worker） | `test_fake_llm.py`（7） | 意图识别、`expose_tools → 目标工具 → 收尾` 回放、marker 取 `<user_query>` 末尾、topic namer 只看本条 `<memory>`、Ark embedding 响应形状 |
 | 多实例归属 / 构建残留 | `test_doctor.py`（6）、`test_override_state.py`（5）、`test_ownership.py`（11） | `uitest doctor` 的进程/bundle 归属判定；override 被 SIGKILL 后仍还原用户文件；桥/主窗 pid、bundle、slug 与实例清单一致；窗口永远全量清单 + pid 收窄，`agent()` 拒绝 `--app`，全仓扫描防回潮 |
 
-会碰物理鼠标/键盘/前台的 39 条标了 `intrusive`（native_02–10、deep_02–05、拖拽、窗口快捷键 2 条、
+会碰物理鼠标/键盘/前台的 43 条标了 `intrusive`（native_02–10、deep_02–05、拖拽、窗口快捷键 2 条、
 账单搜索 1 条、面板搜索 2 条、文档/灵阅搜索 2 条、输入栏 Enter/会话下拉 2 条/悬停归档/⌘N、
 地址栏建议 1 条、B7 卡片菜单删除 3 条/设置持久化/字号快捷键、B8 灯箱与确认框 Esc/极端字号、
 B9 500 错误态草稿）：
@@ -62,7 +62,7 @@ B9 500 错误态草稿）：
 - rect 来自 `bridge.state()["layout"]`（`LayoutProbe` 在根坐标空间量，见
   `Shared/Services/LayoutProbe.swift`）。中栏卡片是 `.background` 画的，硬塞 AX 元素会改
   VoiceOver 结构，所以这里走探针；分隔线手柄另有 `layout.seam.right` 供 AX 调试。
-- 拖拽用 `native.drag_xy` 物理拖拽，会移动真实鼠标，标 `@pytest.mark.intrusive` +
+- 分隔线拖拽用 `native.drag_xy`；窗口边框拖拽用 Peekaboo drag（agent-desktop 的 drag 不触发窗口 chrome 缩放）。两者都会移动真实鼠标，标 `@pytest.mark.intrusive` +
   `@pytest.mark.regress`；默认门只跑 `set_sidebar_width` / `set_pip` 的状态注入。
 - `targets/xhan_helper/baseline/layout-bugs.json` 是布局 bug 的样例账本，`test_layout_manifest.py` 在 `--regress`
   对账；新增布局 bug 时给文档打 `<!-- layout -->`，登记后补 `回归样例：` 行。

@@ -1,6 +1,6 @@
 # 后台 UI 测试（P0a 探针 / P0a.5 多实例 / P0b bridge + CDP / P0c 原生 UI / P1 验收门 / P2 自起后端 / P2.2 基线回归 / 并行门）
 
-> **先看 [`CASES.md`](CASES.md)**：246 条用例的中文说明、标记和单跑命令。
+> **先看 [`CASES.md`](CASES.md)**：255 条用例的中文说明、标记和单跑命令。
 > 本 README 讲运行方式、安全边界和实现细节。
 
 ## 目录
@@ -61,7 +61,12 @@ client/xHelper/scripts/uitest/run_nightly.sh             # 睡前：等空闲 �
 - **构建一次**：基准 slug 构建 → `cp -Rc` 克隆到每个 slot → 改 `CFBundleIdentifier` →
   重签 → `--test-instance <slot>` 启动；每个 slot 有独立数据根、后端、SQLite、端口段。
 - **失败重跑**：JUnit 里的失败 nodeid 只在一个 slot 里重跑一次（`retry_failed`，`--retry 0`
-  可关）；合并后的 JUnit / gate / CEF / artifacts 汇总成一份 `report.html`。
+  可关）。重跑只用于诊断：首跑失败、重跑通过仍记 `flaky`（按失败算），JUnit 保留第一次
+  `<failure>`，门保持红；报告同时展示第一次失败和重跑结果。
+- **超时安全网**：单测 180s（`--regress` / `--deep` 300s，`XHAN_UITEST_TEST_TIMEOUT` 可覆盖）
+  由 `pytest-timeout` 兜底；超时按失败算、不重跑，JUnit 保留 `<failure>`，报告标 `timeout`。
+  作业级 30 分钟硬上限（`--job-timeout`，默认 1800s）由协调器杀整个进程组，覆盖插件管不了的
+  C 层/测试外卡死；作业超时 rc=1、同样不重跑。
 - **并发守卫**：完整门持有全局 `gate` 锁；协调器运行期间手动 `--ship/--regress` 会直接拒绝。
 - **一次性**：协调器跑完就退出；跨进程只靠 `jobs/` 目录 + flock，不是 daemon。
 
@@ -163,7 +168,7 @@ python3 client/xHelper/scripts/uitest/drivers/user_idle.py --now   # 0=离场 / 
 ## P0b：一条命令跑自动用例
 
 ```bash
-# 前置：python3 -m pip install --user pytest；node + 全局 playwright
+# 前置：python3 -m pip install --user pytest pytest-timeout==2.4.0；node + 全局 playwright
 client/xHelper/scripts/uitest/run_uitest.sh uitest-probe
 ```
 
@@ -200,14 +205,14 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 `tests/xhan_helper/test_images.py` 6 条图片网格（布局、来源筛选、灯箱、单删、多选批删、分页）；
 `tests/xhan_helper/test_documents.py` 5 条文档面板、`test_artifacts.py` 3 条灵阅面板（数据工厂直写测试 SQLite）、
 `test_browser_surfaces.py` 6 条浏览器真实界面（起始页快捷站/地址栏建议/收藏夹/历史/下载）。
-`--ship` 一起跑（171 条安全档 + 23 条侵入，共 **194** 条），约 8–10 分钟（2 个安全 slot + 独占档）。
+`--ship` 一起跑（179 条安全档 + 23 条侵入，共 **202** 条），约 8–10 分钟（2 个安全 slot + 独占档）。
 默认（无 flag）和 `--dev-server` 只跑安全档：去掉 43 条侵入与 32 条 regress 独占用例，
-共 **171** 条（本地隔离模式下其中 4 条旅程 skip）。
-`--fast` 跑所有非侵入、非 slow 用例，共 **191** 条（181 app + 10 API/meta），目标 5 分钟内；
-`--intrusive` 只跑 **43** 条侵入，`--deep` 跑 fast 的差集 **55** 条（43 侵入 + 14 slow，去重）。
+共 **179** 条（本地隔离模式下其中 4 条旅程 skip）。
+`--fast` 跑所有非侵入、非 slow 用例，共 **199** 条（189 app + 10 API/meta），目标 5 分钟内；
+`--intrusive` 只跑 **43** 条侵入，`--deep` 跑 fast 的差集 **56** 条（43 侵入 + 15 slow，去重）。
 `--regress` 再跑 `regress` 标记的用例（API 工具旅程、右栏面板第二次点击、输入栏停止、
 两条全屏、窗口快捷键、拖拽、面板状态矩阵、文档/灵阅搜索、破坏性操作、设置、a11y/视觉、
-100 条大数据量、会话/安全等），共 **246** 条（208 个测试函数），约 20–25 分钟；
+100 条大数据量、窗口缩放压力、会话/安全等），共 **255** 条（217 个测试函数），约 20–25 分钟；
 同时启动故障代理。
 
 ### 用户在用电脑时：安全档 / 侵入档

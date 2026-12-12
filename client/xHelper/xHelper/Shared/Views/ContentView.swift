@@ -34,6 +34,11 @@ struct ContentView: View {
     /// 顶栏现在会按窗口宽自己降级（见 `docs/design/mac-topbar-degrade/design.md`），所以这个值
     /// 正常小于窗口底线、不再撑宽窗口；留作安全网——万一档位算乐观了，顶开窗口而不是让顶栏溢出。
     @State private var topBarMinWidth: CGFloat = 0
+    /// 最小宽变更合并到下一次主线程 runloop 再落 store。SwiftUI 可能在
+    /// `NSHostingView.updateConstraints` 里算 minSize，此时改 view graph 会触发
+    /// AppKit 的约束更新重入崩溃（docs/bugs/093）。
+    @State private var pendingWindowMinWidth: CGFloat?
+    @State private var windowMinWidthUpdateScheduled = false
     /// 进入 PiP 前右栏宽度，退出时恢复。
     @State private var prePipSidebarWidth: Double?
     /// PiP 自动退出原因（onChange 里消费，避免状态翻转与副作用耦合）。
@@ -158,30 +163,48 @@ struct ContentView: View {
         // 取「底栏推导值 / 顶栏内在宽 / 全局下限」的较大者。顶栏项如今只是安全网：
         // 顶栏会按窗口宽自己降级（docs/design/mac-topbar-degrade），正常不会撑宽窗口。
         let minContent = max(bottomRowMin, topBarMinWidth, Layout.minWindowContentWidth)
-        // 最小宽只有一个来源：`WindowMinWidthStore`。它 → 根视图 `.frame(minWidth:)` →
-        // SwiftUI 落到 AppKit `contentMinSize`（主约束，所有缩放路径都认）；
-        // `windowWillResize` 也读同一个值（第二道栅栏，只覆盖交互拖拽）。
-        if abs(WindowMinWidthStore.shared.width - minContent) > 0.5 {
-            WindowMinWidthStore.shared.width = minContent
-        }
+        scheduleWindowMinWidthUpdate(minContent)
+    }
 
-        // 内容真实最小宽变大时（如从「新对话」切到长标题会话，顶栏变宽），已缩窄的窗口必须
-        // 主动放大——contentMinSize 只防再缩窄，不会自己把窗口撑大；windowWillResize 只在
-        // 用户拖拽时生效，也管不到这种情况。
-        // 用 mainWindow：切换会话走 popover，此刻 keyWindow 可能是 popover 而非主窗口。
-        guard let window = NSApp.mainWindow ?? NSApp.keyWindow else { return }
-        let contentW = Self.contentWidth(of: window)
-        let deficit = minContent - contentW
-        if deficit > 0.5 {
-            var frame = window.frame
-            frame.size.width += deficit
-            window.setFrame(frame, display: true, animate: false)
+    /// 最小宽只有一个来源：`WindowMinWidthStore`。它 → 根视图 `.frame(minWidth:)` →
+    /// SwiftUI 落到 AppKit `contentMinSize`（主约束，所有缩放路径都认）；
+    /// `windowWillResize` 也读同一个值（第二道栅栏，只覆盖交互拖拽）。
+    ///
+    /// 落 store 和补宽都延后到下一次主线程 runloop：本方法由 `onPreferenceChange` /
+    /// `onChange` 调用，可能正处在 SwiftUI 的约束更新里；同步改 view graph 会让
+    /// `NSHostingView.updateConstraints` 重入（docs/bugs/093）。同一轮多次请求只留最后一个。
+    private func scheduleWindowMinWidthUpdate(_ minContent: CGFloat) {
+        pendingWindowMinWidth = minContent
+        guard !windowMinWidthUpdateScheduled else { return }
+        windowMinWidthUpdateScheduled = true
+        // 在调度时抓主窗口：延后一拍期间用户可能切到设置窗，
+        // 不能到 Task 里再取 NSApp.mainWindow（会把设置窗撑宽）。
+        let window = NSApp.mainWindow ?? NSApp.keyWindow
+        Task { @MainActor in
+            windowMinWidthUpdateScheduled = false
+            guard let target = pendingWindowMinWidth else { return }
+            pendingWindowMinWidth = nil
+            if abs(WindowMinWidthStore.shared.width - target) > 0.5 {
+                WindowMinWidthStore.shared.width = target
+            }
+            // 内容真实最小宽变大时（如从「新对话」切到长标题会话，顶栏变宽），已缩窄的窗口必须
+            // 主动放大——contentMinSize 只防再缩窄，不会自己把窗口撑大；windowWillResize 只在
+            // 用户拖拽时生效，也管不到这种情况。
+            guard let window else { return }
+            let contentW = Self.contentWidth(of: window)
+            let deficit = target - contentW
+            if deficit > 0.5 {
+                var frame = window.frame
+                frame.size.width += deficit
+                window.setFrame(frame, display: true, animate: false)
+            }
         }
     }
 
     /// 离开主界面（登出 / 未配置页 / 解锁门）时把最小宽复位：否则那些页面的窗口会被
     /// 上一个界面的底线卡住（delegate 现在挂在每个窗口上，见 docs/bugs/033）。
     private func resetWindowMinWidth() {
+        pendingWindowMinWidth = nil
         WindowMinWidthStore.shared.width = WindowMinWidthStore.defaultWidth
     }
 

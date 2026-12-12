@@ -15,14 +15,14 @@
 
 | 口径 | 数量 |
 |---|---:|
-| 收集用例（pytest nodeid） | **246** |
-| 测试函数 | 208 |
-| 安全档（默认 / `--dev-server`） | 171 |
-| 日常快档 `--fast` | 191 |
-| 验收门 `--ship` | 194 |
+| 收集用例（pytest nodeid） | **255** |
+| 测试函数 | 217 |
+| 安全档（默认 / `--dev-server`） | 179 |
+| 日常快档 `--fast` | 199 |
+| 验收门 `--ship` | 202 |
 | 只跑侵入 `--intrusive` | 43 |
-| 夜间补差 `--deep` | 55 |
-| 完整回归 `--regress` | 246 |
+| 夜间补差 `--deep` | 56 |
+| 完整回归 `--regress` | 255 |
 
 - 参数化展开：`test_api_requires_auth` 10、`test_api_shape` 9、
   `test_bug_034_topbar_clears_card` 6、`test_layout_width_matrix` 5。
@@ -129,7 +129,7 @@ client/xHelper/scripts/uitest/
 ├── drivers/                      # native / bridge / api / locks / artifacts / report / catalog
 │                                 #   + coordinator（调度）/ nightly（选档）/ inventory / settings
 ├── targets/xhan_helper/          # App 专有：常量、构建、克隆、测试用户、种子、假方舟、基线
-├── tests/xhan_helper/            # 246 条用例（208 个函数）
+├── tests/xhan_helper/            # 255 条用例（217 个函数）
 ├── CASES.md                      # 用例目录（由源码生成，test_manifest 校验）
 └── README.md
 ```
@@ -139,6 +139,11 @@ client/xHelper/scripts/uitest/
 - 双击标题栏缩放**未自动化**：`hiddenTitleBar` 下 topbar 覆盖标题区，真实双击不触发
   系统缩放；需要产品先补手势。
 - `--regress` 仍依赖真实 LLM 选工具；模型偶发选错会造成假红。
+- 失败重跑只用于诊断：首跑失败 + 重跑通过仍算 `flaky`（失败），JUnit 保留第一次失败；
+  门不会因为重跑而变绿。
+- 超时：单测 180s（`--regress` / `--deep` 300s），作业 30 分钟硬上限；超时按失败算、
+  不重跑。`pytest-timeout` 的 signal 法只 dump 其他线程栈，主线程靠早 10s 的
+  `faulthandler_timeout` 补。
 - `-k` / `-m` 过滤运行时跳过用例清单对账；只有完整门才校验 `suite.json`。
 - 后台流水线（摘要/记忆/事件/画像）、云端 Web 前端、admin、分享页、语音、MCP、
   像素截图基线、LLM 文本快照不在本门内。

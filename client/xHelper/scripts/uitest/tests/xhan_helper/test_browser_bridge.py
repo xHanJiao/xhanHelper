@@ -155,6 +155,45 @@ def test_07_resize_window(bridge):
         bridge.resize_window(int(before["content_width"]), int(before["content_height"]))
 
 
+@pytest.mark.slow
+@pytest.mark.regress
+def test_07b_resize_across_topbar_threshold(bridge, web):
+    """跨顶栏降级阈值反复缩放：锁住 AppKit 约束更新重入崩溃（docs/bugs/093）。"""
+    url = web["url"]("index.html?case=07b")
+    bridge.open_url(url)
+    wait_tab_loaded(bridge, url)
+    before = bridge.state()["window"]
+    wide_width, narrow_width = 1377, 1100
+
+    def settle(width):
+        bridge.resize_window(width, 760)
+        return wait_for(
+            lambda: (lambda w: w if abs(w["content_min_width"] - w["min_width"]) <= 2 else None)(
+                bridge.state()["window"]),
+            timeout=10,
+            message=f"{width} 的 min_width 没有收敛",
+        )
+
+    try:
+        wide = settle(wide_width)
+        narrow = settle(narrow_width)
+        # 必须真的跨过顶栏降级阈值，否则这个用例锁不住 093 的最小宽翻转路径
+        assert abs(wide["min_width"] - narrow["min_width"]) > 0.5, (wide, narrow)
+        for _ in range(100):
+            bridge.resize_window(wide_width, 760)
+            bridge.resize_window(narrow_width, 760)
+    finally:
+        bridge.resize_window(int(before["content_width"]), int(before["content_height"]))
+    after = wait_for(
+        lambda: (lambda w: w if abs(w["content_min_width"] - w["min_width"]) <= 2 else None)(
+            bridge.state()["window"]),
+        timeout=10,
+        message="收尾后 min_width 没有收敛",
+    )
+    assert abs(after["content_width"] - before["content_width"]) < 4, after
+    assert after["content_min_width"] >= after["min_width"] - 2, after
+
+
 def test_08_clear_data_completes(bridge):
     """clear_data 命令返回 cleared=true。"""
     assert bridge.clear_data()["cleared"] is True

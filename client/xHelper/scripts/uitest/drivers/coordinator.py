@@ -17,6 +17,7 @@ import argparse
 import hashlib
 import importlib
 import json
+import math
 import os
 import shutil
 import signal
@@ -37,6 +38,7 @@ RUN_UITEST = UITEST_DIR / "run_uitest.sh"
 TESTS_DIR = UITEST_DIR / "tests/xhan_helper"
 OUT_ROOT = ROOT / ".opencode/html/uitest-p0b"
 MODES = ("safe", "fast", "ship", "intrusive", "deep", "regress")
+DEFAULT_JOB_TIMEOUT = 1800.0  # 单个作业的硬上限；超时杀进程组，门按红算。
 
 
 def _target_config():
@@ -64,10 +66,16 @@ class JobResult:
     log: Path | None = None
     retried: int = 0
     retry_log: Path | None = None
+    timed_out: bool = False
 
     @property
     def failed(self) -> int:
         return sum(1 for case in self.cases if case["status"] == "failed")
+
+    @property
+    def flaky(self) -> int:
+        """首跑失败、重跑通过：仍按失败算（门保持红）。"""
+        return sum(1 for case in self.cases if case.get("flaky"))
 
 
 # ---------- 纯逻辑（单测直接打这些） ----------
@@ -185,38 +193,85 @@ def case_nodeid(case: dict) -> str:
     return case["classname"].replace(".", "/") + ".py::" + case["name"]
 
 
+def failed_nodeids(result: JobResult) -> list[str]:
+    """可重跑的失败项：timeout 不重跑，否则只会把同一段超时再等一遍。"""
+    return [
+        case_nodeid(case)
+        for case in result.cases
+        if case["status"] == "failed" and not case.get("timeout")
+    ]
+
+
 def merge_retry(first: list[dict], retry: list[dict]) -> list[dict]:
-    """失败用例用重跑结果替换；重跑仍失败则保留重跑详情（更新）。"""
+    """保留第一次失败作为主结果；重跑只作附注，不把失败洗成通过。
+
+    首跑失败 + 重跑通过 → 仍保留 failed，标 flaky=True（按失败算，门保持红）。
+    首跑失败 + 重跑仍失败 → 保留首跑失败，附重跑失败详情。
+    首跑通过 → 不用重跑结果覆盖。
+    """
     retried = {(case["classname"], case["name"]): case for case in retry}
     merged = []
     for case in first:
-        replacement = retried.get((case["classname"], case["name"]))
-        merged.append(replacement if case["status"] == "failed" and replacement else case)
+        retry_case = retried.get((case["classname"], case["name"]))
+        if case["status"] != "failed" or retry_case is None:
+            merged.append(case)
+            continue
+        annotated = dict(case)
+        annotated["retry_status"] = retry_case["status"]
+        annotated["retry_detail"] = retry_case.get("detail", "")
+        annotated["retry_time"] = retry_case.get("time", 0.0)
+        annotated["flaky"] = retry_case["status"] == "passed"
+        merged.append(annotated)
     return merged
 
 
 def write_junit(cases: list[dict], path: Path) -> None:
     failures = sum(1 for case in cases if case["status"] == "failed")
     skipped = sum(1 for case in cases if case["status"] == "skipped")
+    flaky = sum(1 for case in cases if case.get("flaky"))
     suite = ET.Element(
         "testsuite", name="pytest (parallel)", tests=str(len(cases)),
-        failures=str(failures), errors="0", skipped=str(skipped),
+        failures=str(failures), errors="0", skipped=str(skipped), flaky=str(flaky),
         time=f"{sum(case['time'] for case in cases):.3f}",
     )
     for case in cases:
-        node = ET.SubElement(
-            suite, "testcase", classname=case["classname"], name=case["name"],
-            time=f"{case['time']:.3f}",
-        )
+        attrs = {
+            "classname": case["classname"],
+            "name": case["name"],
+            "time": f"{case['time']:.3f}",
+        }
+        if case.get("flaky"):
+            attrs["flaky"] = "1"
+        if case.get("retry_status"):
+            attrs["retry_status"] = case["retry_status"]
+        node = ET.SubElement(suite, "testcase", **attrs)
         if case["status"] == "failed":
             failure = ET.SubElement(node, "failure", message=case["detail"].split("\n", 1)[0][:200])
             failure.text = case["detail"]
+            if case.get("retry_status"):
+                retry = {
+                    "status": case["retry_status"],
+                    "time": case.get("retry_time", 0.0),
+                    "detail": case.get("retry_detail", ""),
+                }
+                ET.SubElement(node, "system-out").text = json.dumps(retry, ensure_ascii=False)
         elif case["status"] == "skipped":
             ET.SubElement(node, "skipped", message=case["detail"])
     root = ET.Element("testsuites", name="pytest tests")
     root.append(suite)
     ET.indent(root, space="  ")
     path.write_text(ET.tostring(root, encoding="unicode"), encoding="utf-8")
+
+
+def _retry_note(result: JobResult) -> str:
+    """门/日志里的重跑附注：flaky 明确写“算失败”，不能看起来像修好了。"""
+    if result.timed_out:
+        return "（作业超时，已终止进程组）"
+    if not result.retried:
+        return ""
+    if result.flaky:
+        return f"（重跑 {result.retried} 条，flaky {result.flaky} 条算失败）"
+    return f"（重跑 {result.retried} 条，仍失败）"
 
 
 def job_command(job: Job, app: Path | None) -> list[str]:
@@ -270,17 +325,24 @@ def _relative(path: Path, root: Path) -> str:
         return str(path)
 
 
-def run_job(job: Job, app: Path | None, env: dict) -> JobResult:
+def run_job(job: Job, app: Path | None, env: dict,
+            timeout: float = DEFAULT_JOB_TIMEOUT) -> JobResult:
     job.out.mkdir(parents=True, exist_ok=True)
     log = job.out / "pytest.log"
     start = time.time()
     with log.open("w", encoding="utf-8") as fh:
-        proc = subprocess.run(job_command(job, app), cwd=UITEST_DIR, env=env,
-                              stdout=fh, stderr=subprocess.STDOUT)
+        proc = subprocess.Popen(job_command(job, app), cwd=UITEST_DIR, env=env,
+                                stdout=fh, stderr=subprocess.STDOUT,
+                                start_new_session=True)
+        timed_out = _wait_proc(proc, timeout)
     seconds = time.time() - start
+    if timed_out:
+        print(f"warning: [{job.id}] 作业超时（{timeout:.0f}s），已终止进程组", file=sys.stderr)
+        _cleanup_after_timeout(job.slug)
     junit = job.out / "pytest.xml"
     cases = parse_junit(junit)
-    return JobResult(job=job, rc=proc.returncode, seconds=seconds, cases=cases, log=log)
+    return JobResult(job=job, rc=1 if timed_out else proc.returncode, seconds=seconds,
+                     cases=cases, log=log, timed_out=timed_out)
 
 
 def cef_ok(out: Path) -> bool:
@@ -296,9 +358,12 @@ def cef_ok(out: Path) -> bool:
     return bool(lines) and "PASS cef_check" in lines[-1]
 
 
-def run_with_retry(job: Job, app: Path | None, retry_failed: int, env: dict) -> JobResult:
-    result = run_job(job, app, env)
-    failed = [case_nodeid(case) for case in result.cases if case["status"] == "failed"]
+def run_with_retry(job: Job, app: Path | None, retry_failed: int, env: dict,
+                   job_timeout: float = DEFAULT_JOB_TIMEOUT) -> JobResult:
+    result = run_job(job, app, env, timeout=job_timeout)
+    if result.timed_out:
+        return result
+    failed = failed_nodeids(result)
     if retry_failed < 1 or result.rc == 0 or not failed:
         return result
     print(f"==> [{job.id}] {len(failed)} 条失败，重跑一次")
@@ -311,23 +376,26 @@ def run_with_retry(job: Job, app: Path | None, retry_failed: int, env: dict) -> 
         print(f"warning: 重跑前清理 {job.slug} 失败：{exc}", file=sys.stderr)
     time.sleep(1.0)
     retry_job = replace(job, id=f"{job.id}-retry", nodeids=tuple(failed), out=job.out / "retry")
-    retry = run_job(retry_job, app, env)
+    retry = run_job(retry_job, app, env, timeout=job_timeout)
     result.cases = merge_retry(result.cases, retry.cases)
     result.retried = len(failed)
     result.retry_log = retry.log
-    if all(case["status"] != "failed" for case in result.cases) and cef_ok(job.out):
-        result.rc = 0
-        print(f"==> [{job.id}] 重跑后全绿")
+    if result.flaky:
+        print(f"==> [{job.id}] 重跑通过 {result.flaky} 条；按 flaky 算失败（门保持红）")
     else:
         print(f"==> [{job.id}] 重跑后仍有失败")
     return result
 
 
-def _wait_any(running: list[tuple[Job, subprocess.Popen, float, Path]]) -> tuple:
+def _wait_any(running: list[tuple], job_timeout: float | None = None) -> tuple:
+    """等任一作业结束；返回 (index, 5 元组, 是否超时)。"""
     while True:
+        now = time.time()
         for index, item in enumerate(running):
             if item[1].poll() is not None:
-                return index, item
+                return index, item, False
+            if job_timeout and now - item[2] >= job_timeout:
+                return index, item, True
         time.sleep(0.5)
 
 
@@ -350,26 +418,62 @@ def overall_rc(rcs: list[int]) -> int:
     return 0
 
 
+def _cleanup_after_timeout(slug: str) -> None:
+    """超时后收掉残留 App / 数据根；失败只警告，不掩盖超时本身。"""
+    target = importlib.import_module("uitest.targets.xhan_helper.adapter")
+    try:
+        target.cleanup_slug(slug)
+    except (OSError, ValueError) as exc:
+        print(f"warning: 超时后清理 {slug} 失败：{exc}", file=sys.stderr)
+
+
+def _kill_group(proc: subprocess.Popen) -> None:
+    """SIGTERM → 5s → 对仍存活的进程组 SIGKILL；worker 是 start_new_session 起的。
+
+    不能只看直接子进程：bash 收到 SIGTERM 会退出，但 pytest / 后端 / CEF 可能还活着；
+    按进程组探活再补刀。
+    """
+    pgid = proc.pid
+    try:
+        os.killpg(pgid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except ProcessLookupError:
+        return
+    proc.wait()
+
+
+def _wait_proc(proc: subprocess.Popen, timeout: float | None) -> bool:
+    """等进程结束；超过 timeout 就终止进程组。返回是否超时。"""
+    try:
+        proc.wait(timeout=timeout)
+        return False
+    except subprocess.TimeoutExpired:
+        if proc.poll() is not None:  # 刚好在超时边界自己退出
+            return False
+        _kill_group(proc)
+        return True
+
+
 def _stop(item: tuple) -> None:
     job, proc, start, log, fh = item
     if proc.poll() is None:
-        try:
-            os.killpg(proc.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            proc.wait()
+        _kill_group(proc)
     fh.close()
 
 
 def run_pool(jobs: list[Job], apps: dict[str, Path], slots: int, retry_failed: int,
-             env: dict) -> list[JobResult]:
+             env: dict, job_timeout: float = DEFAULT_JOB_TIMEOUT) -> list[JobResult]:
     pending = list(jobs)
     running: list[tuple] = []
     results: list[JobResult] = []
@@ -381,23 +485,34 @@ def run_pool(jobs: list[Job], apps: dict[str, Path], slots: int, retry_failed: i
                 running.append(_spawn(job, apps.get(job.id), env))
             if not running:
                 break
-            index, (job, proc, start, log, fh) = _wait_any(running)
-            fh.close()
+            index, (job, proc, start, log, fh), timed_out = _wait_any(running, job_timeout)
+            if timed_out and proc.poll() is not None:  # 刚好在 deadline 自己退出
+                timed_out = False
+            if timed_out:
+                print(f"warning: [{job.id}] 作业超时（{job_timeout:.0f}s），终止进程组", file=sys.stderr)
+                _stop((job, proc, start, log, fh))
+            else:
+                fh.close()
             seconds = time.time() - start
             cases = parse_junit(job.out / "pytest.xml")
-            result = JobResult(job=job, rc=proc.returncode, seconds=seconds, cases=cases, log=log)
+            result = JobResult(job=job, rc=1 if timed_out else proc.returncode,
+                               seconds=seconds, cases=cases, log=log, timed_out=timed_out)
             running.pop(index)
-            failed = [case_nodeid(case) for case in result.cases if case["status"] == "failed"]
-            if retry_failed >= 1 and result.rc != 0 and failed:
+            if timed_out:
+                _cleanup_after_timeout(job.slug)
+            failed = failed_nodeids(result)
+            if not timed_out and retry_failed >= 1 and result.rc != 0 and failed:
                 print(f"==> [{job.id}] {len(failed)} 条失败，重跑一次")
                 retry_job = replace(job, id=f"{job.id}-retry", nodeids=tuple(failed),
                                     out=job.out / "retry")
-                retry = run_job(retry_job, apps.get(job.id), env)
+                retry = run_job(retry_job, apps.get(job.id), env, timeout=job_timeout)
                 result.cases = merge_retry(result.cases, retry.cases)
                 result.retried = len(failed)
                 result.retry_log = retry.log
-                if all(case["status"] != "failed" for case in result.cases) and cef_ok(job.out):
-                    result.rc = 0
+                if result.flaky:
+                    print(f"==> [{job.id}] 重跑通过 {result.flaky} 条；按 flaky 算失败（门保持红）")
+                else:
+                    print(f"==> [{job.id}] 重跑后仍有失败")
             print(f"==> [{job.id}] {'✓' if result.rc == 0 else '✕'} {seconds:.0f}s")
             results.append(result)
     finally:
@@ -531,7 +646,7 @@ def aggregate(results: list[JobResult], build_rc: int, build_seconds: float, bui
             "key": result.job.id,
             "label": f"[{result.job.id}] {'✓' if result.rc == 0 else '✕'} "
                      f"{len(result.job.nodeids)} 条"
-                     + (f"（重跑 {result.retried} 条）" if result.retried else ""),
+                     + _retry_note(result),
             "rc": result.rc,
             "seconds": int(result.seconds),
             "log": _relative(result.log, run_dir) if result.log else "",
@@ -611,11 +726,16 @@ def main() -> int:
     mode.add_argument("--safe", action="store_const", const="safe", dest="mode")
     parser.add_argument("--slots", type=int, default=None, help="App slot 数（覆盖配置 / 环境变量）")
     parser.add_argument("--retry", type=int, default=None, help="失败用例重跑次数（0 = 不重跑）")
+    parser.add_argument("--job-timeout", type=float, default=DEFAULT_JOB_TIMEOUT,
+                        help=f"单个作业硬超时秒数，超时杀进程组（默认 {DEFAULT_JOB_TIMEOUT:.0f}）")
     parser.add_argument("--keep", action="store_true", help="保留 slot app 与测试数据根")
     parser.add_argument("--plan-only", action="store_true", help="只打印作业包计划，不构建/不跑")
     parser.add_argument("--out-root", type=Path, default=OUT_ROOT)
     args = parser.parse_args()
     mode_name = args.mode or "safe"
+    if args.job_timeout <= 0 or not math.isfinite(args.job_timeout):
+        print("error: --job-timeout 必须是 > 0 的有限秒数", file=sys.stderr)
+        return 2
 
     try:
         cfg = settings_mod.load(args.slots, args.retry)
@@ -647,6 +767,9 @@ def main() -> int:
     env["PYTHONPATH"] = str(UITEST_DIR.parent) + (
         ":" + env["PYTHONPATH"] if env.get("PYTHONPATH") else ""
     )
+    # fast 的作业也带 --regress 标记，超时值必须按档位显式给，不能靠 --regress 推断。
+    env.setdefault("XHAN_UITEST_TEST_TIMEOUT",
+                   "300" if mode_name in ("regress", "deep") else "180")
     slugs: list[str] = []
     rc = 0
     api_proc = None
@@ -737,28 +860,41 @@ def main() -> int:
         if api_job:
             print(f"==> [api] 开跑（{len(api_job.nodeids)} 条，不占 App slot）")
             api_proc = _spawn(api_job, None, env)
-        results += run_pool(jobs, apps, slots, cfg.retry_failed, env)
+        results += run_pool(jobs, apps, slots, cfg.retry_failed, env, args.job_timeout)
         if exclusive_job:
             print(f"==> [exclusive] App slot 已空，独占开跑（{len(exclusive_job.nodeids)} 条）")
             results.append(run_with_retry(exclusive_job, apps.get(exclusive_job.id),
-                                          cfg.retry_failed, env))
+                                          cfg.retry_failed, env, args.job_timeout))
         if api_proc and api_job:
             job, proc, start, log, fh = api_proc
-            rc_api = proc.wait()
+            api_timed_out = False
+            if proc.poll() is None:
+                remaining = args.job_timeout - (time.time() - start)
+                if remaining <= 0:
+                    _kill_group(proc)
+                    api_timed_out = True
+                else:
+                    api_timed_out = _wait_proc(proc, remaining)
             fh.close()
             seconds = time.time() - start
+            if api_timed_out:
+                print(f"warning: [api] 作业超时（{args.job_timeout:.0f}s），终止进程组", file=sys.stderr)
+                _cleanup_after_timeout(job.slug)
             cases = parse_junit(job.out / "pytest.xml")
-            result = JobResult(job=job, rc=rc_api, seconds=seconds, cases=cases, log=log)
-            failed = [case_nodeid(case) for case in result.cases if case["status"] == "failed"]
-            if cfg.retry_failed >= 1 and rc_api != 0 and failed:
+            result = JobResult(job=job, rc=1 if api_timed_out else proc.returncode,
+                               seconds=seconds, cases=cases, log=log, timed_out=api_timed_out)
+            failed = failed_nodeids(result)
+            if not api_timed_out and cfg.retry_failed >= 1 and result.rc != 0 and failed:
                 retry_job = replace(job, id="api-retry", nodeids=tuple(failed),
                                     out=job.out / "retry")
-                retry = run_job(retry_job, None, env)
+                retry = run_job(retry_job, None, env, timeout=args.job_timeout)
                 result.cases = merge_retry(result.cases, retry.cases)
                 result.retried = len(failed)
                 result.retry_log = retry.log
-                if all(case["status"] != "failed" for case in result.cases) and cef_ok(job.out):
-                    result.rc = 0
+                if result.flaky:
+                    print(f"==> [api] 重跑通过 {result.flaky} 条；按 flaky 算失败（门保持红）")
+                else:
+                    print(f"==> [api] 重跑后仍有失败")
             print(f"==> [api] {'✓' if result.rc == 0 else '✕'} {seconds:.0f}s")
             results.append(result)
 
@@ -769,9 +905,8 @@ def main() -> int:
         print("==> 结果")
         for result in results:
             mark = "✓" if result.rc == 0 else "✕"
-            extra = f"（重跑 {result.retried} 条）" if result.retried else ""
             print(f"  {result.job.id:<12} {mark} {result.seconds:6.0f}s  "
-                  f"{len(result.job.nodeids):3d} 条{extra}")
+                  f"{len(result.job.nodeids):3d} 条{_retry_note(result)}")
         print(f"==> 报告：{report}")
         codes = [result.rc for result in results] + ([1] if report_rc != 0 else [])
         rc = overall_rc(codes)

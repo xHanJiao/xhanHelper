@@ -304,6 +304,46 @@ App 只需要遵守很小的 adapter 契约，不需要实现点击/截图/AX �
 
 ## 7. 后续变更
 
+- 2026-12-12（窗口缩放崩溃修复）：产品侧把最小宽落
+  `WindowMinWidthStore` / `setFrame` 延后到下一次主线程 runloop，避免
+  `NSHostingView.updateConstraints` 里改 view graph 触发 AppKit 的约束更新重入
+  （根因与证据见 `docs/bugs/093-macos-window-resize-constraint-crash.md`）。
+  新增 `test_07b_resize_across_topbar_threshold`（slow + regress）：CEF tab 下
+  1377↔1100 连续缩放 100 次，并断言两档 `min_width` 确实不同。
+  影响文件：`client/xHelper/xHelper/Shared/Views/ContentView.swift`、
+  `tests/xhan_helper/test_browser_bridge.py`、`suite.json`、`CASES.md`、
+  `README.md`、`uitest-explained.md`、本文件。
+
+- 2026-12-12（timeout 安全网）：单测超时改用 `pytest-timeout==2.4.0`（用户级安装，和 pytest
+  同一方式）。`pytest.ini` 默认 180s；`--regress` / `--deep` 300s（`XHAN_UITEST_TEST_TIMEOUT`
+  可覆盖）。超时按失败算、不重跑，JUnit 保留 `<failure>`，报告加 timeout 卡片与 `⏱` 行标记。
+  `faulthandler_timeout` 比超时早 10s dump 所有线程栈（插件 signal 法只 dump 其他线程）。
+  作业级 30 分钟硬上限（`--job-timeout`，默认 1800s）：协调器 SIGTERM→SIGKILL 整个进程组，
+  覆盖插件管不了的 C 层/测试外卡死；作业超时 rc=1、不重跑。`run_uitest.sh` 缺插件直接报错
+  并给安装命令。契约测试钉住 `Failed: Timeout (>Ns) from pytest-timeout.` 消息（setup/teardown
+  的真实形态是 `failed on setup with "..."`）；pytest 级 timeout 同样不重跑，API worker 的
+  超时按 `_spawn` 时刻的剩余预算计算。真实单条 `--timeout=1` 强制超时已验证报告/失败现场；
+  最终 3 slot fast 全绿（199 条，234s，0 重跑）。
+  影响文件：`pytest.ini`、`run_uitest.sh`、`drivers/coordinator.py`、`drivers/report.py`、
+  `tests/xhan_helper/test_coordinator.py`、`targets/xhan_helper/baseline/suite.json`、
+  `CASES.md`、`README.md`、`uitest-explained.md`、本文件。
+
+- 2026-12-12（`test_new_tab_tile_navigates` flake）：起始页 tile 来自历史 store，
+  `wait_tab_loaded` 只代表页面加载完，不代表历史已落库；改为先等
+  `browser_data()["history"]` 出现该 URL，再 `close_all_tabs`。影响文件：
+  `tests/xhan_helper/test_browser_surfaces.py`、本文件。
+
+- 2026-12-12（flaky 口径：重跑通过算失败）：并行门不再用重跑结果替换第一次失败。
+  首跑失败 + 重跑通过 → `flaky`（仍 `failed`，门保持红），JUnit 保留第一次 `<failure>`，
+  重跑状态/详情写 `<system-out>`；首跑失败 + 重跑仍失败 → `failed`，报告同时展示两次。
+  `JobResult.flaky` 单独计数，gate 标签与报告卡片都标「flaky 算失败」。首轮 3 slot fast
+  实测抓到 `test_bug_033_window_min_width` 首跑读到旧布局、重跑过；已改为
+  `_wait_layout_stable`（窗口尺寸 + 探针连续 3 次读数一致）后再断言，3 slot 连跑 4 次全绿。
+  影响文件：
+  `drivers/coordinator.py`、`drivers/report.py`、`tests/xhan_helper/test_coordinator.py`、
+  `tests/xhan_helper/test_layout.py`、`targets/xhan_helper/baseline/suite.json`、`CASES.md`、
+  `README.md`、`uitest-explained.md`、本文件。
+
 - 2026-12-12（拖拽极限 + 评审 P1）：新增 `test_bug_033_window_min_width_by_drag`
   （侧栏开/关参数化，真实拖窗口右边缘，断言 `content_width` 停在 `min_width`）与
   `test_bug_resize_seam_drag_limits`（分隔线拖到 424 下限 / 有效上限，继续拖不再增长）。
@@ -688,7 +728,7 @@ worktree 的后端代码**；即使合并回 main 也不解决——门验的是
 
 **风险**
 
-- 原生点击仍要求跑的时候没人动鼠标/切前台；环境假红重跑即可，不自动重试。
+- 原生点击仍要求跑的时候没人动鼠标/切前台；环境假红在并行门重跑后仍记 `flaky`（按失败算），不会自动变绿。
 - API 旅程依赖真实 LLM 的工具选择；提示词用显式工具名，仍可能偶发选错，按「效果断言」收窄。
 - `seed.py` 走 CSV 导入；分类枚举改名会先让种子红，这是有意的信号。
 
@@ -828,7 +868,8 @@ client/xHelper/scripts/uitest/run_parallel.sh --plan-only    # 只打印作业�
 ```
 
 `app_slots` 覆盖顺序：`--slots` > `XHAN_UITEST_APP_SLOTS` > `uitest.local.json` > `uitest.json`
-（默认 2）。失败用例按 JUnit nodeid 重跑一次（`retry_failed`，`--retry 0` 关闭），
+（默认 2）。失败用例按 JUnit nodeid 重跑一次（`retry_failed`，`--retry 0` 关闭），但重跑只
+用于诊断：首跑失败 + 重跑通过仍记 `flaky`（按失败算），JUnit 保留第一次 `<failure>`，门保持红。
 合并后的 JUnit / gate / CEF / artifacts 由 `drivers/report.py` 汇总成一份 `report.html`。
 
 单实例入口新增的配套参数：`--safe` / `--out` / `--build-only` / `--app` / `--no-app` /

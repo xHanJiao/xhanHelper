@@ -6,7 +6,12 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import subprocess
+import sys
+import time
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
@@ -142,26 +147,36 @@ def test_case_nodeid_roundtrip_shape():
     assert coordinator.case_nodeid(case) == "tests/xhan_helper/test_x.py::test_a[p]"
 
 
-def test_merge_retry_replaces_only_failed():
-    """重跑结果只替换第一次失败的用例；已通过的用例不被二次结果覆盖。"""
+def test_merge_retry_keeps_first_failure_and_marks_flaky():
+    """重跑只作附注：首跑失败保留为主结果；重跑通过标 flaky，但仍算失败。"""
     first = [
         {"classname": "c", "name": "pass", "status": "passed", "time": 1, "detail": ""},
-        {"classname": "c", "name": "flake", "status": "failed", "time": 1, "detail": "boom"},
-        {"classname": "c", "name": "stays", "status": "failed", "time": 1, "detail": "bad"},
+        {"classname": "c", "name": "flake", "status": "failed", "time": 1, "detail": "first boom"},
+        {"classname": "c", "name": "stays", "status": "failed", "time": 1, "detail": "first bad"},
     ]
     retry = [
         {"classname": "c", "name": "flake", "status": "passed", "time": 2, "detail": ""},
+        {"classname": "c", "name": "stays", "status": "failed", "time": 2, "detail": "retry bad"},
         {"classname": "c", "name": "pass", "status": "failed", "time": 2, "detail": "ignored"},
     ]
     merged = coordinator.merge_retry(first, retry)
     by_name = {case["name"]: case for case in merged}
-    assert by_name["flake"]["status"] == "passed"
     assert by_name["pass"]["status"] == "passed"
+    assert "retry_status" not in by_name["pass"]
+    assert by_name["flake"]["status"] == "failed"
+    assert by_name["flake"]["flaky"] is True
+    assert by_name["flake"]["detail"] == "first boom"
+    assert by_name["flake"]["retry_status"] == "passed"
     assert by_name["stays"]["status"] == "failed"
+    assert by_name["stays"]["flaky"] is False
+    assert by_name["stays"]["detail"] == "first bad"
+    assert by_name["stays"]["retry_detail"] == "retry bad"
+    # 不改输入 dict：附注只写在副本上
+    assert "flaky" not in first[1]
 
 
 def test_retry_cleans_slug_before_rerun(tmp_path, monkeypatch):
-    """重跑前先收掉同 slug 的旧实例，避免同 bundle id / 数据根 / 端口把第二次 setup 打红。"""
+    """重跑前先收掉同 slug 的旧实例；重跑通过仍保持红（flaky 按失败算）。"""
     calls = []
     job = coordinator.Job(
         id="exclusive", kind="ui", slug="uitest-x", nodeids=("t",), out=tmp_path,
@@ -169,7 +184,7 @@ def test_retry_cleans_slug_before_rerun(tmp_path, monkeypatch):
     failed = {"classname": "tests.x", "name": "bad", "status": "failed", "time": 1, "detail": "boom"}
     passed = {"classname": "tests.x", "name": "bad", "status": "passed", "time": 1, "detail": ""}
 
-    def fake_run(current, app, env):
+    def fake_run(current, app, env, timeout=None):
         calls.append(("run", current.id))
         return coordinator.JobResult(
             job=current, rc=1 if current.id == "exclusive" else 0, seconds=0,
@@ -183,7 +198,10 @@ def test_retry_cleans_slug_before_rerun(tmp_path, monkeypatch):
 
     result = coordinator.run_with_retry(job, tmp_path / "app", 1, {})
     assert calls == [("run", "exclusive"), ("cleanup", "uitest-x"), ("run", "exclusive-retry")]
-    assert result.rc == 0
+    assert result.rc == 1
+    assert (result.failed, result.flaky) == (1, 1)
+    assert result.cases[0]["status"] == "failed"
+    assert result.cases[0]["flaky"] is True
 
 
 def test_junit_roundtrip_keeps_status_and_detail(tmp_path):
@@ -201,6 +219,44 @@ def test_junit_roundtrip_keeps_status_and_detail(tmp_path):
     assert "trace" in parsed["bad"]["detail"]
     assert parsed["skip"]["status"] == "skipped"
     assert parsed["skip"]["detail"] == "why"
+
+
+def test_junit_keeps_flaky_first_failure_and_retry(tmp_path):
+    """flaky 在 JUnit 里仍是 failure；第一次详情保留，重跑结果走 system-out。"""
+    cases = [
+        {
+            "classname": "tests.t", "name": "flaky", "status": "failed", "time": 1.0,
+            "detail": "first failure",
+            "flaky": True, "retry_status": "passed", "retry_detail": "", "retry_time": 2.0,
+        },
+        {
+            "classname": "tests.t", "name": "still-bad", "status": "failed", "time": 1.5,
+            "detail": "first bad",
+            "flaky": False, "retry_status": "failed", "retry_detail": "retry bad", "retry_time": 3.0,
+        },
+    ]
+    path = tmp_path / "junit.xml"
+    coordinator.write_junit(cases, path)
+    root = ET.parse(path).getroot()
+    nodes = {node.get("name"): node for node in root.iter("testcase")}
+    assert nodes["flaky"].get("flaky") == "1"
+    assert nodes["flaky"].get("retry_status") == "passed"
+    assert nodes["flaky"].find("failure").text == "first failure"
+    assert nodes["still-bad"].get("flaky") is None
+    assert nodes["still-bad"].find("failure").text == "first bad"
+    assert "retry bad" in nodes["still-bad"].findtext("system-out")
+    suite = root.find("testsuite")
+    assert suite.get("failures") == "2"
+    assert suite.get("flaky") == "1"
+
+    parsed = {case["name"]: case for case in parse_junit(path)}
+    assert parsed["flaky"]["status"] == "failed"
+    assert parsed["flaky"]["flaky"] is True
+    assert parsed["flaky"]["retry_status"] == "passed"
+    assert parsed["flaky"]["detail"] == "first failure"
+    assert parsed["still-bad"]["flaky"] is False
+    assert parsed["still-bad"]["retry_status"] == "failed"
+    assert parsed["still-bad"]["retry_detail"] == "retry bad"
 
 
 def test_map_gate_rewrites_logs_relative_to_run_dir(tmp_path):
@@ -340,3 +396,147 @@ def test_config_files_load_local_override(tmp_path, monkeypatch):
     base.write_text(json.dumps({"app_slots": 2, "retry_failed": 1}), encoding="utf-8")
     local.write_text(json.dumps({"app_slots": 3}), encoding="utf-8")
     assert settings.load(base_file=base, local_file=local).app_slots == 3
+
+
+def test_parse_junit_marks_timeout(tmp_path):
+    """pytest-timeout 的失败消息单独标 timeout；普通断言失败不能被误标。"""
+    path = tmp_path / "junit.xml"
+    path.write_text(
+        "<?xml version='1.0'?><testsuites><testsuite name='pytest' tests='2'>"
+        "<testcase classname='tests.t' name='slow' time='180.0'>"
+        "<failure message='Timeout (&gt;180.0s) from pytest-timeout.'>"
+        "Timeout (&gt;180.0s) from pytest-timeout.</failure></testcase>"
+        "<testcase classname='tests.t' name='boom' time='1.0'>"
+        "<failure message='AssertionError: boom'>AssertionError: boom</failure></testcase>"
+        "<testcase classname='tests.t' name='setup-timeout' time='180.0'>"
+        "<error message='failed on setup with &quot;Failed: Timeout (&gt;180.0s) "
+        "from pytest-timeout.&quot;'>"
+        "failed on setup with &quot;Failed: Timeout (&gt;180.0s) "
+        "from pytest-timeout.&quot;</error></testcase>"
+        "</testsuite></testsuites>",
+        encoding="utf-8",
+    )
+    parsed = {case["name"]: case for case in parse_junit(path)}
+    assert parsed["slow"]["status"] == "failed"
+    assert parsed["slow"]["timeout"] is True
+    assert parsed["boom"]["timeout"] is False
+    assert parsed["setup-timeout"]["timeout"] is True
+
+
+def test_pytest_timeout_contract(tmp_path):
+    """钉住 pytest-timeout 2.4.0 的失败消息：setup 与 call 都要能识别。"""
+    pytest.importorskip("pytest_timeout")
+    (tmp_path / "test_slow.py").write_text(
+        "import time\n\nimport pytest\n\n\n"
+        "@pytest.fixture\n"
+        "def slow_setup():\n"
+        "    time.sleep(5)\n\n\n"
+        "def test_setup_timeout(slow_setup):\n"
+        "    pass\n\n\n"
+        "def test_call_timeout():\n"
+        "    time.sleep(5)\n",
+        encoding="utf-8",
+    )
+    junit = tmp_path / "junit.xml"
+    proc = subprocess.run(
+        [sys.executable, "-m", "pytest", str(tmp_path / "test_slow.py"), "-q",
+         "-p", "no:cacheprovider", "--timeout=1", "--timeout-method=signal",
+         f"--junitxml={junit}"],
+        capture_output=True, text=True, timeout=30, cwd=tmp_path,
+    )
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    cases = {case["name"]: case for case in parse_junit(junit)}
+    assert set(cases) == {"test_setup_timeout", "test_call_timeout"}
+    for case in cases.values():
+        assert case["status"] == "failed"
+        assert case["timeout"] is True
+        assert "from pytest-timeout" in case["detail"]
+
+
+def test_timeout_job_is_red_and_not_retried(tmp_path, monkeypatch):
+    """作业超时是终态失败：不重跑、不清理重跑现场，门按红算。"""
+    job = coordinator.Job(id="safe-0", kind="ui", slug="uitest-x", nodeids=("t",), out=tmp_path)
+    calls = []
+
+    def fake_run(current, app, env, timeout=None):
+        calls.append(current.id)
+        return coordinator.JobResult(job=current, rc=1, seconds=1, timed_out=True)
+
+    monkeypatch.setattr(coordinator, "run_job", fake_run)
+    result = coordinator.run_with_retry(job, None, 1, {})
+    assert calls == ["safe-0"]
+    assert result.timed_out is True
+    assert result.rc == 1
+    assert coordinator.overall_rc([result.rc]) == 1
+
+
+def test_run_job_timeout_kills_process_group(tmp_path, monkeypatch):
+    """单作业路径超时：杀掉进程组，rc 记 1，并清理同 slug 残留。"""
+    job = coordinator.Job(id="safe-0", kind="ui", slug="uitest-x", nodeids=(), out=tmp_path)
+    monkeypatch.setattr(
+        coordinator, "job_command",
+        lambda current, app: [sys.executable, "-c", "import time; time.sleep(30)"],
+    )
+    cleaned = []
+    monkeypatch.setattr(adapter, "cleanup_slug", lambda slug: cleaned.append(slug))
+    result = coordinator.run_job(job, None, {}, timeout=0.3)
+    assert result.timed_out is True
+    assert result.rc == 1
+    assert result.seconds < 10
+    assert cleaned == ["uitest-x"]
+
+
+def test_run_pool_marks_hung_job_timeout(tmp_path, monkeypatch):
+    """并行路径同样按 deadline 收掉卡住的作业，报告拿 rc=1 而不是永远等。"""
+    job = coordinator.Job(id="safe-0", kind="ui", slug="uitest-x", nodeids=(), out=tmp_path)
+    log = tmp_path / "pytest.log"
+    fh = log.open("w", encoding="utf-8")
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(30)"],
+        stdout=fh, stderr=subprocess.STDOUT, start_new_session=True,
+    )
+    monkeypatch.setattr(
+        coordinator, "_spawn",
+        lambda current, app, env: (current, proc, time.time(), log, fh),
+    )
+    cleaned = []
+    monkeypatch.setattr(adapter, "cleanup_slug", lambda slug: cleaned.append(slug))
+    results = coordinator.run_pool([job], {}, 1, 1, {}, job_timeout=0.2)
+    assert len(results) == 1
+    assert results[0].timed_out is True
+    assert results[0].rc == 1
+    assert cleaned == ["uitest-x"]
+
+
+def test_job_timeout_must_be_positive():
+    """--job-timeout 0/负数会让作业一开跑就被杀；启动前直接拒绝。"""
+    env = {**os.environ, "PYTHONPATH": str(coordinator.UITEST_DIR.parent)}
+    proc = subprocess.run(
+        [sys.executable, "-m", "uitest.drivers.coordinator", "--fast", "--plan-only",
+         "--job-timeout", "0"],
+        cwd=coordinator.UITEST_DIR, env=env, capture_output=True, text=True, timeout=30,
+    )
+    assert proc.returncode == 2
+    assert "--job-timeout" in proc.stderr
+
+
+def test_timeout_case_is_not_retried(tmp_path, monkeypatch):
+    """pytest 级 timeout 与作业级一样不重跑：重跑只会再等一轮超时。"""
+    job = coordinator.Job(id="safe-0", kind="ui", slug="uitest-x", nodeids=("t",), out=tmp_path)
+    timeout_case = {
+        "classname": "tests.t", "name": "hung", "status": "failed", "time": 180.0,
+        "detail": "Failed: Timeout (>180.0s) from pytest-timeout.", "timeout": True,
+    }
+    calls = []
+
+    def fake_run(current, app, env, timeout=None):
+        calls.append(current.id)
+        return coordinator.JobResult(
+            job=current, rc=1, seconds=180, cases=[timeout_case],
+        )
+
+    monkeypatch.setattr(coordinator, "run_job", fake_run)
+    result = coordinator.run_with_retry(job, None, 1, {})
+    assert calls == ["safe-0"]
+    assert result.retried == 0
+    assert coordinator.failed_nodeids(result) == []

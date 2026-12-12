@@ -74,6 +74,7 @@
 | `test_05_set_engine_opens_same_url_in_compat` | set_engine("compat") 用兼容引擎重开同一 URL；失败也复原站点偏好。 | — |
 | `test_06_select_tab` | select_tab 切换活动 tab，浏览器与右栏状态同步。 | — |
 | `test_07_resize_window` | resize_window 改窗口内容尺寸（误差 <4pt），结束后还原。 | — |
+| `test_07b_resize_across_topbar_threshold` | 跨顶栏降级阈值反复缩放：锁住 AppKit 约束更新重入崩溃（docs/bugs/093）。 | `regress` |
 | `test_08_clear_data_completes` | clear_data 命令返回 cleared=true。 | — |
 | `test_09_logs_are_readable` | logs 返回可读条目（time/level/message）。 | — |
 | `test_10_rejects_non_http_and_unknown` | 非 http(s) URL、未知命令、不存在的文件都必须报错。 | — |
@@ -139,9 +140,10 @@
 | `test_make_plan_fast_rejects_missing_case` | fast 少排一条非侵入用例也必须报错，不能悄悄漏测。 | — |
 | `test_make_plan_rejects_regress_collection_mismatch` | regress 的作业包必须等于 pytest 全量收集；不一致直接拒绝开跑。 | — |
 | `test_case_nodeid_roundtrip_shape` | JUnit 的 classname + name 能还原成 pytest nodeid（重跑只喂失败项）。 | — |
-| `test_merge_retry_replaces_only_failed` | 重跑结果只替换第一次失败的用例；已通过的用例不被二次结果覆盖。 | — |
-| `test_retry_cleans_slug_before_rerun` | 重跑前先收掉同 slug 的旧实例，避免同 bundle id / 数据根 / 端口把第二次 setup 打红。 | — |
+| `test_merge_retry_keeps_first_failure_and_marks_flaky` | 重跑只作附注：首跑失败保留为主结果；重跑通过标 flaky，但仍算失败。 | — |
+| `test_retry_cleans_slug_before_rerun` | 重跑前先收掉同 slug 的旧实例；重跑通过仍保持红（flaky 按失败算）。 | — |
 | `test_junit_roundtrip_keeps_status_and_detail` | 合并后的 JUnit 必须能被 report.parse_junit 原样读回（状态 / 详情 / 跳过原因）。 | — |
+| `test_junit_keeps_flaky_first_failure_and_retry` | flaky 在 JUnit 里仍是 failure；第一次详情保留，重跑结果走 system-out。 | — |
 | `test_map_gate_rewrites_logs_relative_to_run_dir` | job 自己的 gate 日志改写成 run 级相对路径，且不修改原 dict。 | — |
 | `test_pkill_cmd_marks_end_of_options` | slug 清理的 pattern 以 -- 开头，必须带 `--`，否则 pkill 当选项报错。 | — |
 | `test_overall_rc_counts_rc1_without_failed_cases` | CEF/报告失败只有 rc=1、没有失败用例，门也必须红；环境失败归 3。 | — |
@@ -154,6 +156,13 @@
 | `test_suite_problems_uses_bounded_diff` | suite_problems 的失败信息沿用 ≤40 条 diff，不整表打印。 | — |
 | `test_adapter_rejects_bad_slug_before_touching_disk` | adapter 在碰磁盘前就拒绝非法 slug（防止写进奇怪的数据根）。 | — |
 | `test_config_files_load_local_override` | uitest.local.json 覆盖 uitest.json；环境变量未设置时不受宿主影响。 | — |
+| `test_parse_junit_marks_timeout` | pytest-timeout 的失败消息单独标 timeout；普通断言失败不能被误标。 | — |
+| `test_pytest_timeout_contract` | 钉住 pytest-timeout 2.4.0 的失败消息：setup 与 call 都要能识别。 | — |
+| `test_timeout_job_is_red_and_not_retried` | 作业超时是终态失败：不重跑、不清理重跑现场，门按红算。 | — |
+| `test_run_job_timeout_kills_process_group` | 单作业路径超时：杀掉进程组，rc 记 1，并清理同 slug 残留。 | — |
+| `test_run_pool_marks_hung_job_timeout` | 并行路径同样按 deadline 收掉卡住的作业，报告拿 rc=1 而不是永远等。 | — |
+| `test_job_timeout_must_be_positive` | --job-timeout 0/负数会让作业一开跑就被杀；启动前直接拒绝。 | — |
+| `test_timeout_case_is_not_retried` | pytest 级 timeout 与作业级一样不重跑：重跑只会再等一轮超时。 | — |
 
 ## 深度探针（`test_deep_probe.py`）
 

@@ -6,11 +6,19 @@ from __future__ import annotations
 import argparse
 import html
 import json
+import re
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from .catalog import collect
+
+# pytest-timeout 2.4.0 的固定失败消息（pytest.fail 会加 `Failed: ` 前缀；
+# setup/teardown 超时会被 pytest 包成 `failed on setup with "Failed: Timeout ..."`）。
+# 升级插件时由 test_coordinator 的契约测试先红。
+TIMEOUT_RE = re.compile(
+    r'(?:^|with ")(?:Failed: )?Timeout \(>[\d.]+s\) from pytest-timeout\.'
+)
 
 
 def parse_junit(path: Path):
@@ -24,19 +32,46 @@ def parse_junit(path: Path):
         skipped = case.find("skipped")
         status = "passed"
         detail = ""
+        timeout = False
         if failure is not None or error is not None:
             node = failure if failure is not None else error
             status = "failed"
-            detail = (node.get("message") or "") + "\n" + (node.text or "")
+            message = node.get("message") or ""
+            text = node.text or ""
+            # 我们自己写的 JUnit 会同时带 message 与正文；正文已含首行时不要重复拼接。
+            detail = text if message and text.startswith(message) else message + "\n" + text
+            first_line = (message or text).strip().split("\n", 1)[0]
+            timeout = bool(TIMEOUT_RE.search(first_line))
         elif skipped is not None:
             status = "skipped"
             detail = skipped.get("message") or ""
+        retry_status = case.get("retry_status", "")
+        retry_detail = ""
+        retry_time = 0.0
+        if retry_status:
+            system_out = case.findtext("system-out")
+            try:
+                payload = json.loads(system_out) if system_out else None
+            except json.JSONDecodeError:
+                payload = None
+            if isinstance(payload, dict) and payload.get("status") in ("passed", "failed", "skipped"):
+                retry_status = str(payload.get("status") or retry_status)
+                retry_detail = str(payload.get("detail") or "")
+                try:
+                    retry_time = float(payload.get("time") or 0)
+                except (TypeError, ValueError):
+                    retry_time = 0.0
         cases.append({
             "name": case.get("name", ""),
             "classname": case.get("classname", ""),
             "time": float(case.get("time") or 0),
             "status": status,
             "detail": detail.strip(),
+            "timeout": timeout,
+            "flaky": case.get("flaky") == "1",
+            "retry_status": retry_status,
+            "retry_detail": retry_detail,
+            "retry_time": retry_time,
         })
     return cases
 
@@ -88,24 +123,64 @@ def main():
     artifacts = parse_artifacts(Path(args.artifacts)) if args.artifacts else []
     passed = sum(1 for c in cases if c["status"] == "passed")
     failed = sum(1 for c in cases if c["status"] == "failed")
+    flaky = sum(1 for c in cases if c.get("flaky"))
+    timeouts = sum(1 for c in cases if c.get("timeout"))
     total_time = sum(c["time"] for c in cases)
     gate_failed = sum(1 for g in gates if int(g.get("rc") or 0) != 0)
     gate_ok = bool(gates) and gate_failed == 0
 
     rows = []
     for case in cases:
-        mark = {"passed": "✓", "failed": "✕", "skipped": "–"}[case["status"]]
+        is_flaky = bool(case.get("flaky"))
+        is_timeout = bool(case.get("timeout"))
+        mark = "⏱" if is_timeout else "!" if is_flaky else {
+            "passed": "✓", "failed": "✕", "skipped": "–"}[case["status"]]
         title = titles.get(case["name"].split("[", 1)[0])
         label = (
             f"<div>{html.escape(title)}</div><code>{html.escape(case['name'])}</code>"
             if title else html.escape(case["name"])
         )
+        retry_status = case.get("retry_status", "")
+        retry_label = {
+            "passed": "重跑通过（仍算失败）",
+            "failed": "重跑仍失败",
+            "skipped": "重跑跳过",
+        }.get(retry_status, f"重跑 {retry_status}" if retry_status else "")
+        tags = ""
+        if is_timeout:
+            tags = "<span class='tag bad'>超时（未跑完，算失败）</span>"
+        elif is_flaky:
+            tags = f"<span class='tag flaky'>{html.escape(retry_label)}</span>"
+        elif retry_status:
+            tags = f"<span class='tag bad'>{html.escape(retry_label)}</span>"
+        first_line = case["detail"].split("\n", 1)[0] if case["detail"] else ""
+        first = (
+            f"<div class='first-line'>{html.escape(first_line)}</div>"
+            if first_line else ""
+        )
         detail = ""
         if case["detail"]:
-            detail = f"<details><summary>失败详情</summary><pre>{html.escape(case['detail'])}</pre></details>"
+            first_label = ("超时详情" if is_timeout
+                           else "第一次失败（主判据）" if retry_status else "失败详情")
+            detail += (
+                f"<details><summary>{first_label}</summary>"
+                f"<pre>{html.escape(case['detail'])}</pre></details>"
+            )
+        if retry_status:
+            retry_detail = case.get("retry_detail", "")
+            if not retry_detail and retry_status == "passed":
+                retry_detail = "（重跑通过，无失败详情）"
+            elif not retry_detail:
+                retry_detail = "（无详情）"
+            detail += (
+                f"<details><summary>{html.escape(retry_label)}</summary>"
+                f"<pre>{html.escape(retry_detail)}</pre></details>"
+            )
         rows.append(
-            f"<tr class='{case['status']}'><td class='mark'>{mark}</td>"
-            f"<td>{label}</td>"
+            f"<tr class='{case['status']}{' flaky' if is_flaky else ''}"
+            f"{' timeout' if is_timeout else ''}'>"
+            f"<td class='mark'>{mark}</td>"
+            f"<td>{label}{first}{tags}</td>"
             f"<td class='num'>{case['time']:.2f}s</td><td>{detail}</td></tr>"
         )
 
@@ -161,6 +236,19 @@ def main():
             f"<tr><td><code>{html.escape(name)}</code></td><td>{links}{img}</td></tr>"
         )
 
+    flaky_card = (
+        f'<div class="card"><div class="n bad">{flaky}</div>'
+        f'<div class="l">flaky（重跑通过，算失败）</div></div>'
+        if flaky else ""
+    )
+    timeout_card = (
+        f'<div class="card"><div class="n bad">{timeouts}</div>'
+        f'<div class="l">timeout（未跑完，算失败）</div></div>'
+        if timeouts else ""
+    )
+    failed_extras = [name for name, count in (("flaky", flaky), ("timeout", timeouts)) if count]
+    failed_label = "pytest 失败" + (f"（含 {' / '.join(failed_extras)}）" if failed_extras else "")
+
     page = f"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -197,6 +285,11 @@ tr:last-child td, tr:last-child th {{ border-bottom:0; }}
 th {{ color:var(--muted); font-weight:500; width:170px; }}
 .mark {{ width:26px; font-weight:700; }}
 tr.passed .mark {{ color:var(--ok); }} tr.failed .mark {{ color:var(--bad); }}
+tr.flaky .mark {{ color:var(--bad); }}
+.tag {{ display:inline-block; margin-top:6px; margin-right:6px; padding:1px 7px;
+  border:1px solid currentColor; border-radius:999px; font-size:.78em; font-weight:600; }}
+.tag.flaky, .tag.bad {{ color:var(--bad); }}
+.first-line {{ margin-top:6px; color:var(--bad); font-size:.9em; }}
 .num {{ width:64px; color:var(--muted); }}
 code, pre {{ font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:.86em; }}
 pre {{ white-space:pre-wrap; background:var(--bg-deep); padding:12px; border-radius:10px; }}
@@ -211,7 +304,9 @@ details summary {{ cursor:pointer; color:var(--bad); }}
   <div class="sub">生成于 {generated} · 实例 <code>{html.escape(args.slug)}</code></div>
   <div class="cards">
     <div class="card"><div class="n ok">{passed}</div><div class="l">pytest 通过</div></div>
-    <div class="card"><div class="n {'bad' if failed else ''}">{failed}</div><div class="l">pytest 失败</div></div>
+    <div class="card"><div class="n {'bad' if failed else ''}">{failed}</div><div class="l">{failed_label}</div></div>
+    {flaky_card}
+    {timeout_card}
     <div class="card"><div class="n {'ok' if cef_pass else 'bad'}">{'PASS' if cef_pass else 'FAIL'}</div><div class="l">CEF / Playwright</div></div>
     {f'<div class="card"><div class="n {"ok" if gate_ok else "bad"}">{"PASS" if gate_ok else "FAIL"}</div><div class="l">验收门（{len(gates)} 项）</div></div>' if gates else ''}
     <div class="card"><div class="n">{total_time:.2f}s</div><div class="l">pytest 用时</div></div>

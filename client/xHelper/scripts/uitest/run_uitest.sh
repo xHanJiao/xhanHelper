@@ -170,6 +170,22 @@ python3 -c "import pytest" 2>/dev/null || {
   echo "error: 缺 pytest；先 python3 -m pip install --user pytest" >&2
   exit 2
 }
+# 没有插件（或版本不符）就等于没有超时，必须显式拦住（pytest.ini 的 timeout 才会生效）。
+python3 -c "import importlib.metadata as m, sys; sys.exit(0 if m.version('pytest-timeout') == '2.4.0' else 1)" 2>/dev/null || {
+  echo "error: 缺 pytest-timeout 2.4.0（或版本不符）；先 python3 -m pip install --user pytest-timeout==2.4.0" >&2
+  exit 2
+}
+# 真实 LLM 旅程的单个 turn 就允许 150s，180s 太紧；其它档保持 180s。
+TEST_TIMEOUT="${XHAN_UITEST_TEST_TIMEOUT:-180}"
+if [ "$REGRESS" = "1" ] && [ -z "${XHAN_UITEST_TEST_TIMEOUT:-}" ]; then
+  TEST_TIMEOUT=300
+fi
+case "$TEST_TIMEOUT" in
+  ''|*[!0-9]*)
+    echo "error: XHAN_UITEST_TEST_TIMEOUT 必须是非负整数（秒）：$TEST_TIMEOUT" >&2
+    exit 2 ;;
+esac
+FAULTHANDLER_TIMEOUT=$(( TEST_TIMEOUT > 15 ? TEST_TIMEOUT - 10 : 0 ))
 command -v node >/dev/null || { echo "error: 缺 node" >&2; exit 2; }
 if [ "$REMOTE" = "1" ]; then
   command -v go >/dev/null || { echo "error: 缺 go（自起后端需要）" >&2; exit 2; }
@@ -710,15 +726,17 @@ if [ "$SAFE" = "1" ]; then
   fi
   PYTEST_ARGS+=(-m "not regress and not intrusive")
 fi
+# 真实 LLM 旅程的单个 turn 就允许 150s，180s 太紧；其它档保持 180s。
+PYTEST_TIMEOUT_ARGS=(--timeout "$TEST_TIMEOUT" -o "faulthandler_timeout=$FAULTHANDLER_TIMEOUT")
 set +e
 if [ ${#PYTEST_ARGS[@]} -gt 0 ]; then
-  (cd "$SCRIPT_DIR" && python3 -m pytest tests/xhan_helper -q "${PYTEST_ARGS[@]}" --junitxml="$OUT/pytest.xml") 2>&1 | tee "$OUT/pytest.log"
+  (cd "$SCRIPT_DIR" && python3 -m pytest tests/xhan_helper -q "${PYTEST_TIMEOUT_ARGS[@]}" "${PYTEST_ARGS[@]}" --junitxml="$OUT/pytest.xml") 2>&1 | tee "$OUT/pytest.log"
 elif [ "$REGRESS" = "1" ]; then
-  (cd "$SCRIPT_DIR" && python3 -m pytest tests/xhan_helper -q --junitxml="$OUT/pytest.xml") 2>&1 | tee "$OUT/pytest.log"
+  (cd "$SCRIPT_DIR" && python3 -m pytest tests/xhan_helper -q "${PYTEST_TIMEOUT_ARGS[@]}" --junitxml="$OUT/pytest.xml") 2>&1 | tee "$OUT/pytest.log"
 elif [ "$SHIP" = "1" ]; then
-  (cd "$SCRIPT_DIR" && python3 -m pytest tests/xhan_helper -q -m "not regress" --junitxml="$OUT/pytest.xml") 2>&1 | tee "$OUT/pytest.log"
+  (cd "$SCRIPT_DIR" && python3 -m pytest tests/xhan_helper -q "${PYTEST_TIMEOUT_ARGS[@]}" -m "not regress" --junitxml="$OUT/pytest.xml") 2>&1 | tee "$OUT/pytest.log"
 else
-  (cd "$SCRIPT_DIR" && python3 -m pytest tests/xhan_helper -q -m "not regress and not intrusive" --junitxml="$OUT/pytest.xml") 2>&1 | tee "$OUT/pytest.log"
+  (cd "$SCRIPT_DIR" && python3 -m pytest tests/xhan_helper -q "${PYTEST_TIMEOUT_ARGS[@]}" -m "not regress and not intrusive" --junitxml="$OUT/pytest.xml") 2>&1 | tee "$OUT/pytest.log"
 fi
 PYTEST_RC=${PIPESTATUS[0]}
 if [ "$NO_APP" = "1" ]; then

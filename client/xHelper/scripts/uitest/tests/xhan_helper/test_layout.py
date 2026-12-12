@@ -63,6 +63,56 @@ def _wait_geometry(bridge, keys, timeout=10):
     return wait_for(check, timeout=timeout, message=f"等 layout {keys} 超时")
 
 
+def _layout_signature(state, keys):
+    """窗口内容尺寸 + 指定探针的矩形；探针没落时返回 None。"""
+    layout = state.get("layout") or {}
+    if not all(key in layout for key in keys):
+        return None
+    window = state.get("window") or {}
+    rects = tuple(
+        (
+            key,
+            round(float(layout[key]["x"]), 2),
+            round(float(layout[key]["y"]), 2),
+            round(float(layout[key]["width"]), 2),
+            round(float(layout[key]["height"]), 2),
+        )
+        for key in keys
+    )
+    return (
+        round(float(window.get("content_width") or 0), 2),
+        round(float(window.get("content_height") or 0), 2),
+        rects,
+    )
+
+
+def _wait_layout_stable(bridge, keys, timeout=10, interval=0.2, samples=3):
+    """等窗口尺寸和探针连续 N 次读数一致。
+
+    不能用“断言成立”当等待条件：那会把真实回归等成超时；这里只等稳定，
+    稳定后再断言，回归仍然会带着具体数值失败。
+    """
+    deadline = time.time() + timeout
+    last = None
+    streak = 0
+    while True:
+        st = _state(bridge)
+        signature = _layout_signature(st, keys)
+        if signature is None:
+            last, streak = None, 0
+        elif signature == last:
+            streak += 1
+        else:
+            last, streak = signature, 1
+        if streak >= samples:
+            return st
+        if time.time() >= deadline:
+            raise AssertionError(
+                f"等 layout {keys} 连续 {samples} 次读数稳定超时（最后 {last}）"
+            )
+        time.sleep(interval)
+
+
 def _wait_window_at_most(bridge, max_width, timeout=10):
     def check():
         st = _state(bridge)
@@ -120,7 +170,7 @@ def test_bug_033_window_min_width(native, bridge):
             time.sleep(0.4)
         bridge.resize_window(430, 800)
         _wait_window_at_most(bridge, 800)
-        st = _wait_geometry(bridge, ["middle_card"])
+        st = _wait_layout_stable(bridge, ["middle_card"])
         window = st["window"]
         floor = st["layout_constants"]["single_column_floor"]
 

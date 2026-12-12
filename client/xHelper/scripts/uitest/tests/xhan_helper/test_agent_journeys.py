@@ -12,7 +12,7 @@ import uuid
 
 import pytest
 
-pytestmark = pytest.mark.regress
+pytestmark = [pytest.mark.regress, pytest.mark.timeout(300)]
 
 
 def _marker(prefix: str) -> str:

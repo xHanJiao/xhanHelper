@@ -110,6 +110,12 @@ def test_new_tab_tile_navigates(native, bridge, web):
     url = web["url"]("index.html?case=b6-tile")
     bridge.open_url(url)
     wait_tab_loaded(bridge, url)
+    # 起始页 tile 来自历史 store，导航完成 ≠ 历史已落库；先等落库再关 tab。
+    wait_for(
+        lambda: any(e.get("url") == url for e in bridge.browser_data()["history"]),
+        timeout=10,
+        message="访问后历史没有落库",
+    )
     bridge.call("close_all_tabs")
     _enter_browser(native, bridge)
 

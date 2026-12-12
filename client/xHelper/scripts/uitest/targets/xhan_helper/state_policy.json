@@ -55,5 +55,24 @@
   ],
   "allowed": [
     "chat.conversation_id"
+  ],
+  "derived": [
+    "window.min_width",
+    "window.content_min_width"
+  ],
+  "unresettable": [
+    "chat.mode",
+    "chat.ephemeral",
+    "chat.full_trust",
+    "chat.draft_text",
+    "chat.draft_attachments",
+    "chat.tab_ids",
+    "chat.current_tab_id",
+    "chat.plan.*",
+    "panels.*",
+    "appearance",
+    "font_scale",
+    "modal",
+    "sidebar.split.width"
   ]
 }

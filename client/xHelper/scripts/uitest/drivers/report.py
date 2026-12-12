@@ -172,11 +172,27 @@ def main():
         for change in (record.get("changes") or [])
         if isinstance(change, dict)
     ]
-    state_leaking_tests = {
-        str(record.get("test") or "") for record in state_records if record.get("changes")
+    state_restored_tests = {
+        str(record.get("test") or "")
+        for record in state_records
+        if (record.get("restore") or {}).get("steps")
+    }
+    state_residual_tests = {
+        str(record.get("test") or "")
+        for record in state_records
+        if record.get("residual")
+        or record.get("gate")
+        or (record.get("restore") or {}).get("ok") is False
     }
     state_fields = {str(change.get("path") or "") for _, change in state_changes}
     state_errors = sum(1 for record in state_records if record.get("probe_error"))
+    state_unresettable = sum(
+        len(record.get("unresettable") or []) for record in state_records
+    )
+    state_restore_seconds = sum(
+        float((record.get("restore") or {}).get("seconds") or 0)
+        for record in state_records
+    )
     state_probed = sum(int(meta.get("probed") or 0) for meta in state_metas)
     state_policy_counts = {
         key: sum(1 for _, change in state_changes if change.get("policy") == key)
@@ -316,9 +332,9 @@ def main():
     state_section = ""
     if state_records or state_metas:
         state_card = (
-            f'<div class="card"><div class="n {"warn" if state_leaking_tests else "ok"}">'
-            f'{len(state_leaking_tests)}</div>'
-            f'<div class="l">状态泄漏用例（只读，不计失败）</div></div>'
+            f'<div class="card"><div class="n {"warn" if state_residual_tests else "ok"}">'
+            f'{len(state_residual_tests)}</div>'
+            f'<div class="l">状态残留用例（归位后，按失败算）</div></div>'
         )
         state_rows = []
         for test, change in state_changes[:60]:
@@ -353,7 +369,8 @@ def main():
             if remaining else ""
         )
         summary = (
-            f"探针 {state_probed} 次 · 泄漏 {len(state_leaking_tests)} 条用例 / "
+            f"探针 {state_probed} 次 · 自动归位 {len(state_restored_tests)} 条用例 / "
+            f"残留 {len(state_residual_tests)} 条 · "
             f"{len(state_changes)} 个字段变化（{len(state_fields)} 个字段）"
         )
         if state_policy_counts["must_restore"]:
@@ -364,18 +381,23 @@ def main():
             summary += f" · 未分类 {state_policy_counts['unclassified']}"
         if state_errors:
             summary += f" · probe_error {state_errors}"
+        if state_unresettable:
+            summary += f" · 不可归位 {state_unresettable} 个字段（只报告）"
+        if state_restore_seconds:
+            summary += f" · 归位耗时 {state_restore_seconds:.1f}s"
         empty = (
             "<p class='ok'>没有检测到状态泄漏。</p>"
             if not state_changes and not state_errors
             else ""
         )
-        state_section = f"""<section><h2>状态基线（只读，Phase A）</h2>
+        state_section = f"""<section><h2>状态基线（Phase B：归位 + 残留）</h2>
           <p class="sub">{html.escape(summary)}</p>
           {empty}
           {f'''<table><thead><tr><th>用例</th><th>字段</th><th>前值</th><th>后值</th><th>政策</th></tr></thead>
           <tbody>{''.join(state_rows)}</tbody></table>''' if state_rows else ''}
           {more}
-          <p class="sub">只读探针：不改变 pytest 结果和门禁。关闭：<code>XHAN_UITEST_STATE_PROBE=0</code>。</p>
+          <p class="sub">Phase B：teardown 按会话基线自动归位；残留按失败算。
+          关闸：<code>XHAN_UITEST_STATE_GATE=0</code>；整体关闭：<code>XHAN_UITEST_STATE_PROBE=0</code>。</p>
         </section>"""
 
     page = f"""<!doctype html>

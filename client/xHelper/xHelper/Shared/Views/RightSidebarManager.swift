@@ -315,12 +315,19 @@ final class RightSidebarManager: ObservableObject {
     /// 列表/文档/书走各自 `onClose`，最后回首页（分屏一并清掉）。
     /// 有意不做两件事：不保留 ⌘⇧T 恢复栈（重置语义，与右键「退出浏览器」一致）；
     /// 不碰 Agent 工作区标签（那是 agent 正在跑任务的页面，工作区自带「全部关闭」）。
-    func closeAllTabs() {
-        guard hasTabs else { return }
+    /// - Parameter completion: 收尾完成（含「本来就没有 tab」）后回调；测试桥靠它等待落定。
+    func closeAllTabs(completion: (() -> Void)? = nil) {
+        guard hasTabs else {
+            completion?()
+            return
+        }
         // 有下载时 provider 会先弹确认条、异步回调：后续收尾必须放进 completion，
         // 否则用户取消后会出现「网页还在、别的 tab 已没了」的半关状态。
         BrowserToolProvider.shared.closeAllUserTabs { [weak self] in
-            guard let self else { return }
+            guard let self else {
+                completion?()
+                return
+            }
             for tab in self.tabs {
                 switch tab.kind {
                 case .panel, .document, .book: self.closeTab(tab.id)
@@ -328,6 +335,7 @@ final class RightSidebarManager: ObservableObject {
                 }
             }
             self.goHome()
+            completion?()
         }
     }
 

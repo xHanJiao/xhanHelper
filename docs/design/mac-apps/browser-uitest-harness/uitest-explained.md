@@ -15,14 +15,14 @@
 
 | 口径 | 数量 |
 |---|---:|
-| 收集用例（pytest nodeid） | **264** |
+| 收集用例（pytest nodeid） | **273** |
 | 测试函数 | 226 |
-| 安全档（默认 / `--dev-server`） | 188 |
-| 日常快档 `--fast` | 208 |
-| 验收门 `--ship` | 211 |
+| 安全档（默认 / `--dev-server`） | 197 |
+| 日常快档 `--fast` | 217 |
+| 验收门 `--ship` | 220 |
 | 只跑侵入 `--intrusive` | 43 |
 | 夜间补差 `--deep` | 56 |
-| 完整回归 `--regress` | 264 |
+| 完整回归 `--regress` | 273 |
 
 - 参数化展开：`test_api_requires_auth` 10、`test_api_shape` 9、
   `test_bug_034_topbar_clears_card` 6、`test_layout_width_matrix` 5。
@@ -45,13 +45,16 @@
 - API 旅程默认接本地脚本化 LLM（`--fake-llm`，见下文），8 条从约 14 分钟降到 0.2 秒；
   真实供应商契约暂由 UI 旅程（`test_journeys.py`）守。
 
-## 状态基线（Phase A 只读）
+## 状态基线（Phase B：自动归位 + 闸）
 
-- 每条使用 UI fixture 的用例，在 setup 后 / teardown 后各拍一次 `bridge.state()`；
-  归一化后 diff，写 `<run>/state/leaks.jsonl`，报告出“状态基线（只读）”卡片。
-- Phase A 只观测：不改变 pytest 结果、不改门禁、不做 reset；`XHAN_UITEST_STATE_PROBE=0` 关闭。
-- 首轮先收集泄漏清单（面板 tab / 搜索词 / 窗口 / 主题 / 草稿），确认政策后再进 Phase B。
-- 字段语义、`must_restore / allowed / ignore` 政策见
+- 每条使用 UI fixture 的用例，setup 后拍 before、call 结束拍「测完即测」，归一化后 diff
+  写 `<run>/state/leaks.jsonl`；报告出「状态残留用例（归位后，按失败算）」卡片。
+- teardown 按**会话基线**归位（PiP → 标签 → 窗口 → 侧栏宽度 → 开合 → 引擎偏好），
+  只对真改过的用例发命令；派生字段（`min_width` / `content_min_width`）只验
+  「store == AppKit」+ 稳定，不硬卡基线。
+- 归位后仍有 `must_restore` 残留（派生字段除外）或归位失败 → 按失败算，走重跑 / flaky；
+  `XHAN_UITEST_STATE_GATE=0` 关闭闸，`XHAN_UITEST_STATE_PROBE=0` 整体关闭。
+- 字段语义、政策与 Phase A 首跑数据见
   `docs/design/mac-apps/browser-uitest-harness/state-map.md`。
 - 探针自身失败只记 `probe_error`，不掩盖原失败，也不把绿色用例判红。
 
@@ -133,7 +136,7 @@ client/xHelper/scripts/uitest/run_uitest.sh --ship             # 验收门
 client/xHelper/scripts/uitest/run_uitest.sh --regress          # 完整回归
 client/xHelper/scripts/uitest/run_uitest.sh --doctor           # 只读诊断进程归属
 client/xHelper/scripts/uitest/run_uitest.sh --dev-server -- -k <函数名>  # 单条
-client/xHelper/scripts/uitest/run_parallel.sh --fast           # 日常快档（≤5 分钟）
+client/xHelper/scripts/uitest/run_parallel.sh --fast           # 日常快档（约 5–6 分钟）
 client/xHelper/scripts/uitest/run_parallel.sh --intrusive      # 只跑侵入（需要电脑空闲）
 client/xHelper/scripts/uitest/run_parallel.sh --deep           # 夜间补差：侵入 + slow
 client/xHelper/scripts/uitest/run_nightly.sh                   # 睡前后补（等空闲 + 自动选档）
@@ -153,7 +156,7 @@ client/xHelper/scripts/uitest/
 ├── drivers/                      # native / bridge / api / locks / artifacts / report / catalog
 │                                 #   + coordinator（调度）/ nightly（选档）/ inventory / settings
 ├── targets/xhan_helper/          # App 专有：常量、构建、克隆、测试用户、种子、假方舟、基线
-├── tests/xhan_helper/            # 264 条用例（226 个函数）
+├── tests/xhan_helper/            # 273 条用例（235 个函数）
 ├── CASES.md                      # 用例目录（由源码生成，test_manifest 校验）
 └── README.md
 ```

@@ -5,6 +5,11 @@
 
 from __future__ import annotations
 
+import time
+
+_SETTLE_WINDOW_EPS = 2.0
+_SETTLE_WIDTH_EPS = 1.0
+
 
 def _num(value, digits: int = 1) -> float:
     try:
@@ -150,3 +155,258 @@ def _panels(raw: dict) -> dict:
             "selected_count": _int(memories.get("selected_count")),
         }
     return out
+
+
+# ---- Phase B：按会话基线归位 ---------------------------------------------
+#
+# 归位的目标是「会话基线」，不是「本条用例前的状态」：Phase A 的数据显示
+# active_tab_id 的 before 大多已经被上一条用例弄脏，还原到 before 只会把脏
+# 状态一路传下去。
+#
+# 分组固定为：退 PiP → 清标签 → 窗口尺寸 → 侧栏宽度 → 开合 → 引擎偏好。
+# 派生字段（min_width / content_min_width）没有 setter，靠 App 自己重算；
+# 这里只轮询「store == AppKit」并等两次采样稳定。
+
+
+def _f(value, default: float = 0.0) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _tab_ids(tabs) -> list[str]:
+    if isinstance(tabs, dict):
+        return sorted(str(key) for key in tabs)
+    ids: list[str] = []
+    for tab in tabs or []:
+        if isinstance(tab, dict) and tab.get("id"):
+            ids.append(str(tab["id"]))
+    return sorted(ids)
+
+
+def _tabs_dirty(baseline: dict, current: dict) -> bool:
+    base_side = baseline.get("sidebar") or {}
+    side = current.get("sidebar") or {}
+    base_browser = baseline.get("browser") or {}
+    browser = current.get("browser") or {}
+    return (
+        _tab_ids(side.get("tabs")) != _tab_ids(base_side.get("tabs"))
+        or _str(side.get("active_tab_id")) != _str(base_side.get("active_tab_id"))
+        or (side.get("split") or {}).get("ids") != (base_side.get("split") or {}).get("ids")
+        or _tab_ids(browser.get("tabs")) != _tab_ids(base_browser.get("tabs"))
+        or _str(browser.get("active_tab_id")) != _str(base_browser.get("active_tab_id"))
+    )
+
+
+def _window_dirty(baseline: dict, current: dict) -> bool:
+    base_win = baseline.get("window") or {}
+    win = current.get("window") or {}
+    return (
+        abs(_f(win.get("content_width")) - _f(base_win.get("content_width")))
+        > _SETTLE_WINDOW_EPS
+        or abs(_f(win.get("content_height")) - _f(base_win.get("content_height")))
+        > _SETTLE_WINDOW_EPS
+    )
+
+
+def _window_step(baseline: dict) -> dict:
+    base_win = baseline.get("window") or {}
+    return {
+        "command": "resize_window",
+        "args": {
+            "width": int(round(_f(base_win.get("content_width")))),
+            "height": int(round(_f(base_win.get("content_height")))),
+        },
+    }
+
+
+def restore_plan(baseline: dict, current: dict) -> list[dict]:
+    """按固定顺序列出归位命令；只列有差异的步骤，不执行。"""
+    steps: list[dict] = []
+    base_side = baseline.get("sidebar") or {}
+    side = current.get("sidebar") or {}
+    base_open = bool(base_side.get("open"))
+
+    if side.get("pip"):
+        steps.append({"command": "set_pip", "args": {"enabled": False}})
+    if _tabs_dirty(baseline, current):
+        steps.append({"command": "close_all_tabs", "args": {}})
+
+    window_dirty = _window_dirty(baseline, current)
+    width_dirty = abs(_f(side.get("width")) - _f(base_side.get("width"))) > _SETTLE_WIDTH_EPS
+
+    if window_dirty or width_dirty:
+        # 关着再量窗口：开栏时底线更高，会把窄窗口夹大。
+        if side.get("open"):
+            steps.append({"command": "set_sidebar_open", "args": {"open": False}})
+        if window_dirty:
+            steps.append(_window_step(baseline))
+        if width_dirty or base_open:
+            steps.append({"command": "set_sidebar_open", "args": {"open": True}})
+            if width_dirty:
+                steps.append(
+                    {
+                        "command": "set_sidebar_width",
+                        "args": {"width": int(round(_f(base_side.get("width"))))},
+                    }
+                )
+        if not base_open:
+            steps.append({"command": "set_sidebar_open", "args": {"open": False}})
+            if width_dirty:
+                # 临时开栏可能把窗口撑到开栏底线，关栏后补一次尺寸。
+                steps.append(_window_step(baseline))
+    elif bool(side.get("open")) != base_open:
+        steps.append({"command": "set_sidebar_open", "args": {"open": base_open}})
+
+    current_engine = _str((current.get("browser") or {}).get("default_engine"))
+    base_engine = _str((baseline.get("browser") or {}).get("default_engine"))
+    if current_engine != base_engine:
+        steps.append({"command": "reset_engine_preferences", "args": {}})
+    return steps
+
+
+def inputs_match(baseline: dict, current: dict) -> bool:
+    """输入字段是否已回到基线；派生字段不在这里卡。"""
+    base_side = baseline.get("sidebar") or {}
+    side = current.get("sidebar") or {}
+    base_win = baseline.get("window") or {}
+    win = current.get("window") or {}
+    return (
+        not _tabs_dirty(baseline, current)
+        and bool(side.get("open")) == bool(base_side.get("open"))
+        and bool(side.get("pip")) == bool(base_side.get("pip"))
+        and abs(_f(side.get("width")) - _f(base_side.get("width"))) <= _SETTLE_WIDTH_EPS
+        and abs(_f(win.get("content_width")) - _f(base_win.get("content_width")))
+        <= _SETTLE_WINDOW_EPS
+        and abs(_f(win.get("content_height")) - _f(base_win.get("content_height")))
+        <= _SETTLE_WINDOW_EPS
+    )
+
+
+def derived_ok(current: dict) -> bool:
+    """store 与 AppKit 是否一致（093 那类约束问题的直接信号）。"""
+    win = current.get("window") or {}
+    return (
+        abs(_f(win.get("min_width")) - _f(win.get("content_min_width")))
+        <= _SETTLE_WIDTH_EPS
+    )
+
+
+def _settle_key(current: dict) -> tuple:
+    side = current.get("sidebar") or {}
+    win = current.get("window") or {}
+    return (
+        round(_f(win.get("content_width")), 1),
+        round(_f(win.get("content_height")), 1),
+        round(_f(win.get("min_width")), 1),
+        round(_f(win.get("content_min_width")), 1),
+        round(_f(side.get("width")), 1),
+        bool(side.get("open")),
+        bool(side.get("pip")),
+    )
+
+
+def settle_gap(baseline: dict, current: dict) -> str:
+    """没收敛时给人看的差异，进 leaks.jsonl / 报告。"""
+    base_side = baseline.get("sidebar") or {}
+    side = current.get("sidebar") or {}
+    base_win = baseline.get("window") or {}
+    win = current.get("window") or {}
+    gaps: list[str] = []
+    if _tabs_dirty(baseline, current):
+        gaps.append(
+            f"tabs={_tab_ids(side.get('tabs'))} != {_tab_ids(base_side.get('tabs'))}"
+        )
+    if bool(side.get("open")) != bool(base_side.get("open")):
+        gaps.append(f"open={side.get('open')} != {base_side.get('open')}")
+    if bool(side.get("pip")) != bool(base_side.get("pip")):
+        gaps.append(f"pip={side.get('pip')} != {base_side.get('pip')}")
+    if abs(_f(side.get("width")) - _f(base_side.get("width"))) > _SETTLE_WIDTH_EPS:
+        gaps.append(f"width={side.get('width')} != {base_side.get('width')}")
+    for key in ("content_width", "content_height"):
+        if abs(_f(win.get(key)) - _f(base_win.get(key))) > _SETTLE_WINDOW_EPS:
+            gaps.append(f"{key}={win.get(key)} != {base_win.get(key)}")
+    if not derived_ok(current):
+        gaps.append(
+            f"min_width={win.get('min_width')} != content_min_width={win.get('content_min_width')}"
+        )
+    return "; ".join(gaps) or "unknown"
+
+
+def wait_settled(bridge, baseline: dict, *, timeout: float = 2.0, interval: float = 0.05):
+    """轮询到「输入回到基线 + 派生一致」且两次采样稳定；返回 (ok, gap, state)。"""
+    deadline = time.monotonic() + timeout
+    previous = None
+    current = None
+    while True:
+        try:
+            current = normalize(bridge.state(timeout=10))
+        except Exception as exc:  # noqa: BLE001 — 归位失败要报告，不能吞
+            return False, f"state: {exc}", None
+        key = _settle_key(current)
+        if inputs_match(baseline, current) and derived_ok(current):
+            if previous is not None and key == previous:
+                return True, "", current
+        else:
+            previous = None
+            if time.monotonic() >= deadline:
+                return False, settle_gap(baseline, current), current
+            time.sleep(interval)
+            continue
+        previous = key
+        if time.monotonic() >= deadline:
+            return False, settle_gap(baseline, current), current
+        time.sleep(interval)
+
+
+def restore(bridge, baseline: dict, *, current: dict | None = None,
+            timeout: float = 2.0, interval: float = 0.05) -> dict:
+    """按基线归位；返回 {ok, steps, error, detail, state, skipped}。不抛异常。"""
+    try:
+        if current is None:
+            current = normalize(bridge.state(timeout=10))
+    except Exception as exc:  # noqa: BLE001 — 桥不可用时只记录
+        return {"ok": False, "steps": [], "error": f"state: {exc}",
+                "detail": "", "state": None, "skipped": False}
+
+    steps = restore_plan(baseline, current)
+    if (
+        not steps
+        and inputs_match(baseline, current)
+        and derived_ok(current)
+    ):
+        return {"ok": True, "steps": [], "error": "", "detail": "",
+                "state": current, "skipped": True}
+
+    executed: list[str] = []
+    error = ""
+    for step in steps:
+        try:
+            bridge.call(step["command"], **step["args"])
+            executed.append(step["command"])
+        except Exception as exc:  # noqa: BLE001 — 例如有下载时 close_all_tabs 会拒绝
+            error = f'{step["command"]}: {exc}'
+            break
+
+    ok, detail, final = wait_settled(
+        bridge, baseline, timeout=timeout, interval=interval
+    )
+    if not ok and final is not None and _window_dirty(baseline, final) and not error:
+        # 迟到的布局副作用（典型：退出 PiP 的补宽任务）可能覆盖刚还原的窗口尺寸；
+        # 等它跑完后补一次，再重新收敛。
+        try:
+            bridge.call("resize_window", **_window_step(baseline)["args"])
+            ok, detail, final = wait_settled(
+                bridge, baseline, timeout=timeout, interval=interval
+            )
+        except Exception as exc:  # noqa: BLE001 — 归位失败要报告
+            error = f"resize_window(retry): {exc}"
+    return {
+        "ok": ok and not error,
+        "steps": executed,
+        "error": error,
+        "detail": detail,
+        "state": final,
+        "skipped": False,
+    }

@@ -263,7 +263,8 @@ def test_deep_01_sidebar_tabs_and_close_all(native, bridge):
             message=f"侧栏没有出现「{panel}」tab",
         )
 
-    # 桥的 close_all_tabs 只关浏览器/工具页；列表面板要按 UI 上的「全部关闭」。
+    # 桥的 close_all_tabs 已能全量清 tab；这里仍按 UI 的「全部关闭」走一遍，
+    # 顺带守住按钮本身（桥清 tab 测不到这个入口）。
     native.click_button_retry("browser.closeAll")
     wait_for(
         lambda: [t["id"] for t in bridge.state()["sidebar"]["tabs"]] == ["home"]

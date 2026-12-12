@@ -381,15 +381,17 @@ final class XHTestBridge {
             return (200, ["ok": true, "result": ["reset": true]])
 
         case "close_all_tabs":
-            guard provider.rightSidebar != nil else {
+            guard let sidebar = provider.rightSidebar else {
                 return (409, ["ok": false, "error": "UI 未就绪（等待后端/登录）"])
             }
             // 有下载时 closeAllUserTabs 会弹确认 sheet；测试桥无人点，completion 永远不来。
             guard !provider.testBridgeHasActiveDownloads else {
                 return (409, ["ok": false, "error": "有下载进行中；测试桥不支持清 tab 确认"])
             }
+            // 走 RightSidebarManager 的全量语义：网页 + 面板/文档/书 + 回首页，
+            // 不再只清网页标签（否则 panel tab 会残留）。
             await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-                provider.closeAllUserTabs { done.resume() }
+                sidebar.closeAllTabs { done.resume() }
             }
             return (200, ["ok": true, "result": ["closed": true]])
 

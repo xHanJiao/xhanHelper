@@ -1,7 +1,7 @@
 # UI 测试状态基线（StateMap v0）
 
 - 日期：2026-12-12
-- 状态：Phase A 已完成首跑（只读探针 + 报告）；不改门禁、不 reset、不碰产品业务
+- 状态：Phase B 已完成（自动归位 + 残留闸，2026-12-13 两轮 `--fast` 全绿）
 - 关联：`docs/design/mac-apps/browser-uitest-harness/design.md`、`README.md`、`ui-coverage-roadmap.md`
 - 目标：把“谁改谁还原”的口头约定，变成每条用例前后可 diff、可归属、可报告的数据
 
@@ -161,10 +161,9 @@ pytest worker
 控制面：
 
 - 一个命令：`client/xHelper/scripts/uitest/run_parallel.sh --fast`
-- 一张报告：`report.html` 的“状态基线（只读）”卡片
+- 一张报告：`report.html` 的“状态基线（Phase B）”卡片
 - 一个政策文件：`state_policy.json`
-- 一个开关：`XHAN_UITEST_STATE_PROBE=0` 立即关闭探针
-- 一轮一个决定：Phase A 只收集，不拍政策
+- 两个开关：`XHAN_UITEST_STATE_GATE=0` 只归位不拦；`XHAN_UITEST_STATE_PROBE=0` 整体关闭
 
 ## 7. 数据（DB）不在这层
 
@@ -211,6 +210,39 @@ pytest worker
 
 字段政策定稿；`must_restore` 泄漏按失败算（套用 Step 1 的 flaky 口径）；补 top 泄漏的 teardown 清理。
 
+实现（2026-12-13）：
+
+- **归位目标是会话基线**，不是「本条用例前的状态」：Phase A 数据显示
+  `sidebar.active_tab_id` 的 104 次变化里只有 21 次的 before 是 `home`，其余已被上一条用例弄脏；还原到 before 只会把脏状态传下去。基线在 `bridge` fixture 启动时（`reset_engine_preferences` + `close_all_tabs` 之后）拍。
+- **只发差异命令**，分组固定：
+  1. 退 PiP（`set_pip(false)`）；
+  2. `close_all_tabs` 收掉标签集合 / active tab / split ids；
+  3. 窗口尺寸（先关栏再量：开栏底线 822 会把窄窗口夹大）；
+  4. 侧栏宽度（关着时临时开 → 设 → 关回去，再补一次窗口尺寸）；
+  5. 开合回到基线；
+  6. 引擎偏好（`reset_engine_preferences`）。
+- **派生字段不硬卡基线**：`window.min_width` / `window.content_min_width` 没有 setter，
+  是 `updateWindowMinWidth()` 的后果。归位后轮询「store == AppKit（±1）」+ 两次采样稳定
+  （50ms 间隔、上限 2s），只验一致与稳定，避免长标题会话 / 顶栏安全网造成假红。
+- **记录**：`leaks.jsonl` 的 `changes` 仍是「测完即测」（call 阶段快照）的真实泄漏；
+  新增 `restore{ok,steps,error,detail}`、`residual`、`gate` 三个字段。
+- **桥补齐**：`close_all_tabs` 改走 `RightSidebarManager.closeAllTabs(completion:)` 的全量语义
+  （网页 + 面板/文档/书 + 回首页），并补 completion 供桥等待落定；原「语义不一致」缺口关闭。
+- **闸**：`must_restore` 残留（派生字段除外）或归位失败 → teardown 记失败，走现有重跑 / flaky
+  管线；`XHAN_UITEST_STATE_GATE=0` 关闭，`XHAN_UITEST_STATE_PROBE=0` 整体关闭。
+- **报告**：卡片改为「状态残留用例（归位后，按失败算）」，摘要拆成「自动归位 N 条 / 残留 0 条」。
+- `test_layout.py` 的本地 `_restore` 已删除：归位只有 `state_adapter.restore()` 一处实现。
+
+验收：`--fast` 全绿、残留 0、`probe_error` 0；归位本身约 0.3s/条（21–24s/轮）。
+
+验证（2026-12-13，273 条 / 2 slot）：
+
+- 2 轮 `--fast --slots 2` 全绿：311/316s、302/320s；0 重跑 / 0 flaky；
+- 每轮 76 条用例自动归位，残留 0、`probe_error` 0；归位总耗时 21–24s（约 0.3s/条）；
+- 唯一「不可归位」字段：`appearance`（主题切换用例留下 light，只报告，不进闸）；
+- 过程中修掉两个真问题：桥 `close_all_tabs` 原来只关网页 tab（面板 tab 残留）；退出 PiP 的迟到补宽会覆盖刚还原的窗口尺寸，归位改为「窗口不一致时补一次 resize 再收敛」；
+- `DiagnosticReports` 无新增 `xhanHelper-*.ips`。
+
 ### Phase C
 
 `reset_ui_state`（或组合现有桥命令）+ canonical baseline；reset 后重新拍快照，验证真的干净；reset 失败按 infra 失败算。
@@ -226,15 +258,16 @@ pytest worker
 
 ## 10. 已知缺口（Phase C 前）
 
-- 桥还缺 reset 命令：`set_appearance`、`set_font_scale`、清面板搜索/模式/筛选、全关 panel/document/book tab、切会话/模式/无痕/信任；
-- 桥的 `close_all_tabs` 与 `RightSidebarManager.closeAllTabs()` 语义不一致；
+- 桥还缺 reset 命令：`set_appearance`、`set_font_scale`、清面板搜索/模式/筛选、切会话/模式/无痕/信任；
+- `sidebar.split.width`（分屏宽度）没有命令、`goHome()` 也不重置它；3 轮实测未出现，暂按报告处理；
 - SwiftUI sheet / popover / lightbox 没有统一的 `state` 字段，`modal` 只覆盖 NSApp.modalWindow；
 - 测试实例的 `UserDefaults` 可能跨 run 存活，session 起点需要一次干净重置；
 - 面板 view model 在 `ContentView` 私有持有，桥通过 test-only weak registry 读取；如果视图重建，registry 需要重新 attach。
 
 ## AGENTS.md 影响
 
-- 新增环境变量 `XHAN_UITEST_STATE_PROBE`（默认开，`0` 关闭）；
-- 新增报告区块“状态基线（只读）”；
-- 新增 `state_policy.json` / `state-map.md` 两个维护点；
+- 新增环境变量 `XHAN_UITEST_STATE_PROBE`（默认开，`0` 关闭）、`XHAN_UITEST_STATE_GATE`（默认开，`0` 只归位不拦）；
+- 报告区块“状态基线（Phase B：归位 + 残留）”，残留按失败算；
+- 新增 `state_policy.json` 的 `derived` / `unresettable` 名单与 `state_adapter.restore()` 维护点；
+- 桥 `close_all_tabs` 改为全量语义（网页 + 面板/文档/书 + 回首页）；
 - suite / CASES 计数会随新增测试变化，release 时统一对账。

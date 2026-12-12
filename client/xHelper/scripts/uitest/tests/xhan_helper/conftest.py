@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -32,13 +33,16 @@ AUTH_FILE = os.environ.get("XHAN_UITEST_AUTH_FILE", "")
 ROOT = Path(__file__).resolve().parents[6]
 INSTANCE = target.instance_path(ROOT, SLUG)
 
-# L5 状态基线（Phase A 只读）：每条 UI 用例前后拍一次 bridge.state()。
-# 只写运行目录，不改变测试结果；XHAN_UITEST_STATE_PROBE=0 可整体关闭。
+# L5 状态基线（Phase B）：每条 UI 用例 setup 后 / call 结束各拍一次 bridge.state()，
+# teardown 按会话基线归位；残留按失败算（XHAN_UITEST_STATE_GATE=0 关闸）。
+# XHAN_UITEST_STATE_PROBE=0 整体关闭。只写运行目录，不碰产品数据。
 STATE_PROBE = os.environ.get("XHAN_UITEST_STATE_PROBE", "1") != "0"
 STATE_DIR = Path(OUT) / "state" if OUT and STATE_PROBE else None
 _STATE_BEFORE = pytest.StashKey()
 _STATE_POLICY = None
 _STATE_SEQ = 0
+_STATE_BASELINE = None
+_STATE_GATE_FAILURE = pytest.StashKey()
 _STATE_STATS = {
     "probed": 0,
     "leaks": 0,
@@ -46,7 +50,14 @@ _STATE_STATS = {
     "allowed": 0,
     "unclassified": 0,
     "errors": 0,
+    "restored": 0,
+    "residual": 0,
+    "restore_errors": 0,
+    "unresettable": 0,
 }
+# Phase B：归位后仍有 must_restore 残留（或归位失败）按失败算。
+# XHAN_UITEST_STATE_GATE=0 关闭；XHAN_UITEST_STATE_PROBE=0 时整体不启用。
+STATE_GATE = os.environ.get("XHAN_UITEST_STATE_GATE", "1") != "0"
 
 # 侵入用例（物理鼠标/键盘/前台）开跑前要求用户空闲；跳过后本轮剩下的直接跳过。
 IDLE_GUARD = os.environ.get("XHAN_UITEST_IDLE_GUARD", "1") != "0"
@@ -107,6 +118,14 @@ def _next_state_seq() -> int:
     global _STATE_SEQ
     _STATE_SEQ += 1
     return _STATE_SEQ
+
+
+def _snapshot(bridge) -> dict:
+    """bridge.state() → 归一化 → 去掉 ignore 字段。"""
+    raw = bridge.state(timeout=10)
+    return state_driver.drop_ignored(
+        state_adapter.normalize(raw), _state_policy()["ignore"]
+    )
 
 
 MINIMAL_PDF = b"""%PDF-1.4
@@ -170,9 +189,27 @@ document.addEventListener('fullscreenchange', function () {
 
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item, call):
-    """用例失败时落现场：截图 / AX / bridge / 日志，best-effort，不改变断言结果。"""
+    """call 结束拍「测完即测」快照；teardown 落闸；失败时落现场。"""
     outcome = yield
     report = outcome.get_result()
+
+    if report.when == "call":
+        saved = item.stash.get(_STATE_BEFORE, None)
+        if saved is not None:
+            bridge = saved.get("bridge")
+            if not saved.get("error") and bridge is not None:
+                try:
+                    saved["after"] = _snapshot(bridge)
+                except Exception as exc:  # noqa: BLE001 — 探针不能掩盖原测试
+                    saved["error"] = f"after: {exc}"
+            saved["call_ok"] = report.outcome == "passed"
+
+    if report.when == "teardown":
+        failure = item.stash.get(_STATE_GATE_FAILURE, None)
+        if failure:
+            report.outcome = "failed"
+            report.longrepr = failure
+
     if not OUT or not report.failed or report.when not in ("setup", "call"):
         return
     try:
@@ -193,9 +230,8 @@ def pytest_runtest_setup(item):
     if bridge is None:
         return
     try:
-        raw = bridge.state(timeout=10)
         policy = _state_policy()
-        snapshot = state_driver.drop_ignored(state_adapter.normalize(raw), policy["ignore"])
+        snapshot = _snapshot(bridge)
     except Exception as exc:  # noqa: BLE001 — 探针不能掩盖原测试
         item.stash[_STATE_BEFORE] = {"bridge": bridge, "error": f"before: {exc}"}
         return
@@ -208,7 +244,7 @@ def pytest_runtest_setup(item):
 
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_teardown(item):
-    """teardown 全部结束后拍 after；有变化或探针异常才落 leaks.jsonl。"""
+    """teardown 结束后按会话基线归位，再落 leaks.jsonl；闸只对残留生效。"""
     yield
     saved = item.stash.get(_STATE_BEFORE, None)
     if saved is None:
@@ -217,11 +253,10 @@ def pytest_runtest_teardown(item):
     policy = saved.get("policy") or _state_policy()
     error = saved.get("error", "")
     before = saved.get("snapshot")
-    after = None
-    if not error and bridge is not None:
+    after = saved.get("after")
+    if after is None and not error and bridge is not None:
         try:
-            raw = bridge.state(timeout=10)
-            after = state_driver.drop_ignored(state_adapter.normalize(raw), policy["ignore"])
+            after = _snapshot(bridge)
         except Exception as exc:  # noqa: BLE001 — 探针不能掩盖原测试
             error = f"after: {exc}"
 
@@ -237,7 +272,63 @@ def pytest_runtest_teardown(item):
         for change in changes:
             key = change["policy"]
             _STATE_STATS[key] = _STATE_STATS.get(key, 0) + 1
-    if not changes and not error:
+
+    # Phase B：按会话基线归位（只对有差异的用例发命令）。
+    restore_info = {"ok": True, "steps": [], "error": "", "detail": "", "skipped": True}
+    residual: list[dict] = []
+    report_only: list[dict] = []
+    if (
+        bridge is not None
+        and _STATE_BASELINE is not None
+        and not error
+        and STATE_DIR is not None
+    ):
+        started = time.monotonic()
+        try:
+            restore_info = state_adapter.restore(
+                bridge, _STATE_BASELINE, current=after
+            )
+            restored = restore_info.get("state")
+            if restored is not None:
+                residual_diff = state_driver.diff(_STATE_BASELINE, restored)
+                residual = state_driver.residual(residual_diff, policy)
+                report_only = state_driver.unresettable(residual_diff, policy)
+        except Exception as exc:  # noqa: BLE001 — 归位失败要报告，不能掩盖原用例
+            restore_info = {
+                "ok": False,
+                "steps": [],
+                "error": f"restore: {exc}",
+                "detail": "",
+                "skipped": False,
+            }
+        restore_info["seconds"] = round(time.monotonic() - started, 3)
+
+    if not restore_info.get("skipped"):
+        _STATE_STATS["restored"] += 1
+    if residual or not restore_info.get("ok", True):
+        _STATE_STATS["residual"] += 1
+    if restore_info.get("error"):
+        _STATE_STATS["restore_errors"] += 1
+    for _change in report_only:
+        _STATE_STATS["unresettable"] += 1
+
+    gate_failure = ""
+    if STATE_GATE and saved.get("call_ok") and not error and STATE_DIR is not None:
+        if residual:
+            gate_failure = "状态未归位：" + "；".join(
+                f'{change["path"]} {change.get("before")} -> {change.get("after")}'
+                for change in residual[:6]
+            )
+        elif not restore_info.get("ok", True):
+            gate_failure = "状态归位失败：" + (
+                restore_info.get("error")
+                or restore_info.get("detail")
+                or "unknown"
+            )
+    if gate_failure:
+        item.stash[_STATE_GATE_FAILURE] = gate_failure
+
+    if not changes and not error and not residual and not gate_failure:
         return
 
     record = {
@@ -248,6 +339,17 @@ def pytest_runtest_teardown(item):
         "before_hash": state_driver.sha(before) if before is not None else "",
         "after_hash": state_driver.sha(after) if after is not None else "",
         "changes": changes,
+        "restore": {
+            "ok": bool(restore_info.get("ok", True)),
+            "skipped": bool(restore_info.get("skipped", True)),
+            "steps": restore_info.get("steps") or [],
+            "error": restore_info.get("error") or "",
+            "detail": restore_info.get("detail") or "",
+            "seconds": restore_info.get("seconds"),
+        },
+        "residual": residual,
+        "unresettable": report_only,
+        "gate": gate_failure,
         "probe_error": error,
     }
     state_driver.write_record(STATE_DIR / "leaks.jsonl", record)
@@ -342,6 +444,24 @@ def bridge(slug):
             # 站点内核偏好与上一轮 tab 都会残留，每轮先清掉（测试实例的数据是一次性的）。
             instance.call("reset_engine_preferences")
             instance.call("close_all_tabs")
+            # Phase B：清干净后拍会话基线，teardown 按它归位。
+            global _STATE_BASELINE
+            if STATE_DIR is not None:
+                deadline = time.time() + 5
+                snapshot = None
+                while time.time() < deadline:
+                    try:
+                        snapshot = _snapshot(instance)
+                    except Exception as exc:  # noqa: BLE001 — 基线拍不到就只报告
+                        print(f"warning: 会话基线拍失败：{exc}", file=sys.stderr)
+                        snapshot = None
+                        break
+                    sidebar = snapshot["sidebar"]
+                    extra = set(sidebar["tabs"]) - {"home"}
+                    if not extra and not snapshot["browser"]["tabs"]:
+                        break
+                    time.sleep(0.1)
+                _STATE_BASELINE = snapshot
             return instance
         time.sleep(0.5)
     pytest.fail("UI 未就绪（后端/登录/主窗口没起来），查应用日志")

@@ -19,6 +19,8 @@ def load_policy(path: str | Path) -> dict:
         "ignore": [str(x) for x in data.get("ignore") or []],
         "must_restore": [str(x) for x in data.get("must_restore") or []],
         "allowed": [str(x) for x in data.get("allowed") or []],
+        "derived": [str(x) for x in data.get("derived") or []],
+        "unresettable": [str(x) for x in data.get("unresettable") or []],
     }
 
 
@@ -97,6 +99,34 @@ def classify(path: str, policy: dict) -> str:
             if score > best[1] or (score == best[1] and category == "must_restore"):
                 best = (category, score)
     return best[0]
+
+
+def residual(changes: list[dict], policy: dict) -> list[dict]:
+    """diff 里仍属 must_restore、且桥能还原的变化。
+
+    派生字段（min_width）与「没有桥命令」的字段（appearance 等）不在这里卡：
+    前者由归位后的一致性校验负责，后者只报告（Phase C 补命令后再收紧）。
+    """
+    skip = (policy.get("derived") or []) + (policy.get("unresettable") or [])
+    out: list[dict] = []
+    for change in changes:
+        path = str(change.get("path") or "")
+        if _matches(path, skip):
+            continue
+        if classify(path, policy) == "must_restore":
+            out.append(change)
+    return out
+
+
+def unresettable(changes: list[dict], policy: dict) -> list[dict]:
+    """桥没有命令、只能报告的 must_restore 变化。"""
+    patterns = policy.get("unresettable") or []
+    out: list[dict] = []
+    for change in changes:
+        path = str(change.get("path") or "")
+        if _matches(path, patterns) and classify(path, policy) == "must_restore":
+            out.append(change)
+    return out
 
 
 def write_record(path: str | Path, record: dict) -> None:

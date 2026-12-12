@@ -422,6 +422,15 @@
 | `test_record_and_meta_roundtrip` | JSONL 只追加不覆盖；坏行跳过；meta 可读回。 | — |
 | `test_report_reads_state_leaks` | 报告能读 run 根和 job 子目录的 state/leaks.jsonl，并跳过坏行。 | — |
 | `test_state_bridge_fields` | 桥暴露状态基线所需的只读字段（panels / 草稿 / 分屏 / 计划）。 | — |
+| `test_restore_plan_clean_is_empty` | 状态没变就不发任何命令。 | — |
+| `test_restore_plan_closes_extra_tabs` | 多出来的 panel / browser tab 由 close_all_tabs 一条收掉。 | — |
+| `test_restore_plan_resizes_before_setting_width` | 窗口先还原、再设宽度：窄窗口下先设宽会被 clamp 反超。 | — |
+| `test_restore_plan_temp_opens_for_width_when_closed` | 基线是关栏时，设宽度要临时开栏，最后再关回去并补一次窗口尺寸。 | — |
+| `test_restore_plan_pip_first_engine_last` | PiP 先退（否则设宽会被填满覆盖）；引擎偏好最后重置。 | — |
+| `test_residual_skips_derived_and_unresettable_fields` | 派生字段与「没有桥命令」的字段只报告；其余 must_restore 残留才算失败。 | — |
+| `test_restore_drives_bridge_back_to_baseline` | 脏状态按计划执行后回到基线，派生字段靠重算收敛。 | — |
+| `test_restore_skips_when_clean` | 干净用例不调任何写命令，也不轮询。 | — |
+| `test_restore_retries_window_after_late_overwrite` | 迟到的布局副作用覆盖窗口尺寸后，归位补一次 resize 并重新收敛。 | — |
 
 ## 原生面板（`test_surfaces.py`）
 

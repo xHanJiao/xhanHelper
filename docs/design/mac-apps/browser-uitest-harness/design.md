@@ -367,7 +367,7 @@ App 只需要遵守很小的 adapter 契约，不需要实现点击/截图/AX �
   `_clear_search` + 等列表首行恢复。影响文件：`tests/xhan_helper/test_documents.py`。
 
 - 2026-12-12（分层门：fast / deep / 夜间入口）：日常改跑 `run_parallel.sh --fast`
-  （非侵入、非 slow，`uitest.json` 的 `fast_app_slots=2`，目标 5 分钟内），只跑侵入用
+  （非侵入、非 slow，`uitest.json` 的 `fast_app_slots=2`，目标 6 分钟内），只跑侵入用
   `--intrusive`（当前 43 条独占），fast 的差集（侵入 + slow）用 `--deep`，完整 `--regress`
   只在发布/B10 前跑。新增 `run_nightly.sh`：睡前手动触发，等电脑空闲 5 分钟后，按当天
   `--fast` 标记（同源码且 rc=0）选 `--deep`，否则跑 `--regress`；fast 红则跳过。
@@ -941,6 +941,17 @@ client/xHelper/scripts/uitest/run_parallel.sh --plan-only    # 只打印作业�
   延后一拍；顶栏补 `onGeometryChange` 自测宽度，写 `@State` 也延后一拍；退出 PiP
   的恢复宽度走统一落地口，`clampRightSidebarWidth()` 以 `pendingSidebarWidth`
   为基准。复验：三条 resize 用例全过，最终构建 3 轮 fast 全绿，无新崩溃报告。
+- 2026-12-13（L5 状态基线 Phase B）：会话基线归位 + 闸。`bridge` fixture 启动时
+  （清引擎偏好 + 关全部标签后）拍基线；call 结束拍「测完即测」，teardown 只对差异
+  发命令（退 PiP → `close_all_tabs` → 窗口 → 宽度 → 开合 → 引擎偏好）；派生字段
+  `min_width` / `content_min_width` 只轮询「store == AppKit」+ 两次采样稳定，不硬卡
+  基线。`leaks.jsonl` 新增 `restore` / `residual` / `gate`；报告卡片改为「状态残留
+  用例（归位后，按失败算）」。`must_restore` 残留（派生字段除外）或归位失败按失败算，
+  走重跑 / flaky；`XHAN_UITEST_STATE_GATE=0` 关闸。删除 `test_layout.py` 本地
+  `_restore`（归位只剩一处实现）；`test_state.py` 增 9 条（归位计划 / 派生 / 假桥闭环 /
+  迟到覆盖重试）。验证：2 轮 `--fast --slots 2` 全绿（311/316s、302/320s，0 重跑）；
+  每轮 76 条自动归位、残留 0、`probe_error` 0、归位耗时 21–24s；唯一不可归位字段
+  `appearance`（只报告）。
 
 ## UI 覆盖路线图（2026-12-11，已拍板）
 
@@ -957,10 +968,10 @@ P0/P1/P2 的缺口、批次、预算与验收标准见
 - 并行门入口：`run_parallel.sh`（`drivers/coordinator.py` + `uitest.json` 的 `app_slots`；按机器用 `--slots` / `XHAN_UITEST_APP_SLOTS` 调）。
 - 测试驱动：列表分页改 AX 语义滚动（`find --role scrollarea` 多候选 + Scroll），不再依赖物理滚轮/PiP；侵入档 43 条（菜单/确认框/设置/字号/a11y 等）。
 - 新增用例组：B7 破坏性操作/设置、B8 a11y/视觉、B9 100 条大数据/会话安全（`test_destructive/settings/a11y/visual/scale/session.py`）。
-- 分层门：`--fast`（非侵入、非 slow，3 slot，目标 ≤5 分钟）/ `--intrusive`（43 条）/
+- 分层门：`--fast`（非侵入、非 slow，2 slot，目标 ≤6 分钟）/ `--intrusive`（43 条）/
   `--deep`（fast 差集：侵入 + slow）/ `run_nightly.sh`（等空闲 + 按 fast 结果选档）；
   完整 `--regress` 只在夜间/发布前跑。
 - 触发口径：侵入档与完整门（`--ship` / `--regress`）只在用户给出明确信号后跑；修失败先跑受影响分片，不把完整门当调试循环。
-- release 收口时更新 `AGENTS.md` 里的 UI 套件条数（当前 `--fast` 208 / `--ship` 211 / `--regress` 264；安全档 188）。
-- 状态基线（Phase A 只读）：`XHAN_UITEST_STATE_PROBE=0` 关闭；字段语义见 `docs/design/mac-apps/browser-uitest-harness/state-map.md`；报告新增“状态基线（只读）”卡片，不改门禁。
+- release 收口时更新 `AGENTS.md` 里的 UI 套件条数（当前 `--fast` 217 / `--ship` 220 / `--regress` 273；安全档 197）。
+- 状态基线（Phase B）：teardown 按会话基线归位，残留按失败算；`XHAN_UITEST_STATE_GATE=0` 关闸、`XHAN_UITEST_STATE_PROBE=0` 整体关闭；字段语义见 `docs/design/mac-apps/browser-uitest-harness/state-map.md`。
 - 磁盘/构建缓存：`XHAN_UITEST_MIN_FREE_GB`（默认 15）、`make uitest-clean`、后端内容寻址缓存 `.opencode/uitest/cache/backend`、per-worktree `.opencode/uitest/DerivedData`。

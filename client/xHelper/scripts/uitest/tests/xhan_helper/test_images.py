@@ -41,8 +41,8 @@ def _wide(native):
 
 
 def _open_images(native: NativeDriver, bridge) -> None:
-    # 列表面板不随桥的 close_all_tabs 关闭；已开着就先点 tab 上的 ×，
-    # 否则视图不重挂、`.task` 不会重拉列表，刚上传的图看不见。
+    # 面板 tab 若还在，视图不会重挂、`.task` 不会重拉列表，刚上传的图看不见；
+    # 先点 tab 上的 × 关掉再打开。
     try:
         native.click_button("browser.tab.close.panel:图片")
         wait_for(

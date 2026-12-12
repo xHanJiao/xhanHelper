@@ -88,6 +88,10 @@ class Bridge:
     def state(self, timeout: float = 60) -> dict:
         return self._call("state", {}, timeout=timeout)
 
+    def browser_data(self) -> dict:
+        """收藏 / 历史 / 下载的只读快照（桥不提供写入口）。"""
+        return self._call("browser_data", {})
+
     def open_url(self, url: str, engine: str | None = None) -> dict:
         args = {"url": url}
         if engine:

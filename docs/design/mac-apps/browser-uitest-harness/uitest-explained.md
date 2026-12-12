@@ -15,22 +15,23 @@
 
 | 口径 | 数量 |
 |---|---:|
-| 收集用例（pytest nodeid） | **210** |
-| 测试函数 | 173 |
-| 安全档（默认 / `--dev-server`） | 153 |
-| 验收门 `--ship` | 172 |
-| 完整回归 `--regress` | 210 |
-| 侵入用例 | 30 |
+| 收集用例（pytest nodeid） | **216** |
+| 测试函数 | 179 |
+| 安全档（默认 / `--dev-server`） | 158 |
+| 验收门 `--ship` | 178 |
+| 完整回归 `--regress` | 216 |
+| 侵入用例 | 31 |
 
 - 参数化展开：`test_api_requires_auth` 10、`test_api_shape` 9、
   `test_bug_034_topbar_clears_card` 6、`test_layout_width_matrix` 5。
-- 侵入用例分布：`--ship` 比安全档多 19 条；`--regress` 另有 11 条（面板搜索/分页 7 条，其余为原生菜单与全屏）。
-- 最近一次并行 `--safe`：2026-12-11 **153 passed / 0 failed / 0 skipped**，两 slot
-  154s / 167s（含构建 12s，报告 `.opencode/html/uitest-p0b/20261211-235547-parallel/report.html`）。
-- 最近一次 `--ship`（B5）：172 条中 **165 passed / 7 failed**；7 条均为原有侵入用例
-  （后台设置窗/文件面板未暴露给 AX），与本批无关；B5 新增 5 条侵入用例全部通过。
+- 侵入用例分布：`--ship` 比安全档多 20 条；`--regress` 另有 11 条（面板搜索/分页 7 条，其余为原生菜单与全屏）。
+- 最近一次并行 `--safe`：2026-12-12 **158 passed / 0 failed / 0 skipped**，两 slot
+  204s / 208s（含构建 15s，报告 `.opencode/html/uitest-p0b/20261212-080004-parallel/report.html`）。
+- 最近一次 `--ship`（B6）：178 条中 **171 passed / 7 failed**；7 条均为原有侵入用例
+  （设置窗/文件面板/滚动等，失败现场测试窗口全部 `visible:false`，环境原因），与 B5 同组；
+  B6 新增 6 条（含 1 条侵入）全部通过。
 - 最近一次完整 `--regress`：2026-12-11 **182 passed / 0 failed / 2 skipped，约 14 分 42 秒**
-  （报告 `.opencode/html/uitest-p0b/20261211-193620-parallel/report.html`；当前 210 条的完整
+  （报告 `.opencode/html/uitest-p0b/20261211-193620-parallel/report.html`；当前 216 条的完整
   回归按新节奏放到 B7、B10）。
 - API 旅程默认接本地脚本化 LLM（`--fake-llm`，见下文），8 条从约 14 分钟降到 0.2 秒；
   真实供应商契约暂由 UI 旅程（`test_journeys.py`）守。
@@ -43,6 +44,7 @@
 | 会话切换 | 5 | `test_conversations.py`（下拉切换 / 新建 / 改名刷新 / 悬停归档 / ⌘N） |
 | 原生窗口与菜单 | 18 | `test_native_ui.py` 11、`test_deep_probe.py` 5、`test_window_chrome.py` 2 |
 | 浏览器与 CDP | 12 | `test_browser_bridge.py` |
+| 浏览器真实界面 | 6 | `test_browser_surfaces.py`（起始页快捷站 / 地址栏建议 / 收藏夹 / 历史 / 下载，1 条 intrusive） |
 | 接口契约 | 22 | `test_contracts.py` |
 | 面板与图片 | 14 | `test_surfaces.py` 5、`test_images.py` 6、`test_panels.py` 3 |
 | 布局几何 | 19 | `test_layout.py` |
@@ -63,7 +65,7 @@
    一次性测试用户、基线账单、本地假方舟；端口优先 8080–8089。
 3. 构建测试实例：独立 DerivedData；bundle id / 数据根 / 日志 / 偏好域 / CDP 端口
    全部带 slug；开测试桥，连第 2 步后端。
-4. 跑用例：`--ship` 跑 172 条（安全档 153 + 侵入 19；并行门会把安全档分到 2 个 slot）；
+4. 跑用例：`--ship` 跑 178 条（安全档 158 + 侵入 20；并行门会把安全档分到 2 个 slot）；
    侵入用例开跑前要求电脑空闲 ≥5 秒，有人操作就跳过。
 5. CDP 自检：Playwright 连 CEF 验标题、点击、导航、清 cookie，证明网页真能渲染。
 6. 出报告并拆沙盘：`report.html` + 失败现场；`--keep` 可留实例手工点。
@@ -113,7 +115,7 @@ client/xHelper/scripts/uitest/
 ├── drivers/                      # native / bridge / api / locks / artifacts / report / catalog
 │                                 #   + coordinator（调度）/ inventory（清单预检）/ settings（配置）
 ├── targets/xhan_helper/          # App 专有：常量、构建、克隆、测试用户、种子、假方舟、基线
-├── tests/xhan_helper/            # 210 条用例（173 个函数）
+├── tests/xhan_helper/            # 216 条用例（179 个函数）
 ├── CASES.md                      # 用例目录（由源码生成，test_manifest 校验）
 └── README.md
 ```

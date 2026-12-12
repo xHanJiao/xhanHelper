@@ -68,6 +68,17 @@
 | `test_11_unauthorized_returns_401` | 无 token 直接请求 /command 必须 401。 | — |
 | `test_12_token_file_is_private` | test-bridge.json 权限 0600，且带 pid/token。 | — |
 
+## test_browser_surfaces（`test_browser_surfaces.py`）
+
+| 用例 | 验证什么 | 标记 |
+|---|---|---|
+| `test_new_tab_page_tiles` | 进入浏览器（无 tab）：起始页标题 + 至少 4 个快捷站。 | — |
+| `test_new_tab_tile_navigates` | 访问过的 host 出现在起始页；点 tile 后 tab 导航到该 host（不访问真实外网）。 | — |
+| `test_address_bar_suggestion` | 地址栏输历史 host：建议列表出现；↓ 选中 → Enter 打开历史 URL（真实键盘）。 | `intrusive` |
+| `test_bookmark_bar_and_panel` | 星标收藏 → 收藏栏出现 → 收藏夹面板行出现；面板删除后行与 store 都消失。 | — |
+| `test_history_panel_clear` | 访问后历史面板有行；点清空后空态且 store 为空。 | — |
+| `test_downloads_panel_empty` | 下载面板能打开：无记录显示空态，有记录显示对应行（两者都断真实渲染）。 | — |
+
 ## test_build_settings（`test_build_settings.py`）
 
 | 用例 | 验证什么 | 标记 |

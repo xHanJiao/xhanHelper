@@ -6,6 +6,7 @@
 | 产品面 | 用例 | 断言 |
 |---|---|---|
 | 浏览器机制 / 引擎 / tab / 焦点 | `test_browser_bridge.py`（12）、`test_native_ui.py`（11，含 2 条 regress 全屏） | 桥协议、CEF/WK、关闭/切换、菜单/确认框/文件面板、全屏进/退、发送历史召回、红/黄/绿窗控（关窗/最小化/原生全屏后 Dock 唤回） |
+| 浏览器真实界面 | `test_browser_surfaces.py`（6，1 条 intrusive） | 起始页标题 + ≥4 快捷站（CDP 读 DOM）；访问过的 host 出现在起始页、点 tile 发起到该 host 的导航；地址栏输历史 host 出现建议、↓ 选中 + Enter 打开历史 URL（真实键盘）；星标收藏 → 收藏栏与收藏夹面板行出现、面板删除后行与 store 都消失；历史面板清空 → 空态且 store 为空；下载面板空态/记录行 |
 | 窗口 chrome / 全局快捷键 | `test_window_chrome.py`（2，`--regress` + `intrusive`） | ⌘⇧B 开合右栏、⌘W 关当前 tab；双击标题栏缩放未自动化（`hiddenTitleBar` 下 topbar 覆盖标题区，2026-12-10 实测不触发系统缩放） |
 | 顶栏 5 入口 / 设置 / 会话切换 / 浏览器历史 / 帮助与引导 | `test_deep_probe.py`（5） | tab 开合、设置窗、Cmd+Shift+↑/↓、后退/前进/刷新、帮助四区（含小贴士卡静态/居中/Esc 关闭、模拟启动互斥与目录条目耗尽）与重看引导；卡片几何不压输入栏 |
 | 主窗 AX 契约 | `test_contracts.py::test_ax_inventory` | `targets/xhan_helper/baseline/ax.json` 里的 identifier 一个都不少 |
@@ -35,9 +36,9 @@
 | 假 LLM（API worker） | `test_fake_llm.py`（7） | 意图识别、`expose_tools → 目标工具 → 收尾` 回放、marker 取 `<user_query>` 末尾、topic namer 只看本条 `<memory>`、Ark embedding 响应形状 |
 | 多实例归属 / 构建残留 | `test_doctor.py`（6）、`test_override_state.py`（5）、`test_ownership.py`（11） | `uitest doctor` 的进程/bundle 归属判定；override 被 SIGKILL 后仍还原用户文件；桥/主窗 pid、bundle、slug 与实例清单一致；窗口永远全量清单 + pid 收窄，`agent()` 拒绝 `--app`，全仓扫描防回潮 |
 
-会碰物理鼠标/键盘/前台的 30 条标了 `intrusive`（native_02–10、deep_02–05、拖拽、窗口快捷键 2 条、
+会碰物理鼠标/键盘/前台的 31 条标了 `intrusive`（native_02–10、deep_02–05、拖拽、窗口快捷键 2 条、
 账单搜索/分页 2 条、面板搜索 2 条、文档/灵阅搜索与分页 4 条、图片分页 1 条、
-输入栏 Enter/会话下拉 2 条/悬停归档/⌘N）：
+输入栏 Enter/会话下拉 2 条/悬停归档/⌘N、地址栏建议 1 条）：
 默认门不选；`--ship`/`--regress` 在电脑空闲时才跑，用户操作中会 skip（见 README）。
 
 子任务旅程用纯服务端的 `user_context`；`file_explore` / `web_explore` 需要客户端工具回传

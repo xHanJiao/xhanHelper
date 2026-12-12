@@ -334,6 +334,7 @@ struct BrowserTabView: View {
                 withAnimation(.snappy) { proxy.scrollTo(suggestions[new].id, anchor: .center) }
             }
         }
+        .accessibilityIdentifier("browser.suggestions")
         .frame(maxHeight: 260)
         // 直角：与地址栏/收藏夹栏保持一致的方形风格
         .background(Rectangle().fill(.regularMaterial))
@@ -841,6 +842,7 @@ private struct SuggestionRow: View {
         )
         .onHover { isHovered = $0 }
         .onTapGesture { onSelect() }
+        .accessibilityIdentifier("browser.suggestion")
     }
 
     @ViewBuilder

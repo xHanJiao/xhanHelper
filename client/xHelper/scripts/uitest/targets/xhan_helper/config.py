@@ -17,6 +17,7 @@ BRIDGE_INFO_FILE = "test-bridge.json"
 
 TARGET_DIR = Path(__file__).resolve().parent
 CEF_FULLSCREEN_SCRIPT = TARGET_DIR / "cef_fullscreen.cjs"
+CEF_START_PAGE_SCRIPT = TARGET_DIR / "cef_start_page.cjs"
 
 
 def data_root(slug: str) -> Path:

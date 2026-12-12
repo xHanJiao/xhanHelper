@@ -54,7 +54,7 @@ def test_01_health_capabilities_state(bridge):
     assert bridge.health()["protocol"] == 1
     caps = bridge.capabilities()
     assert set(caps["commands"]) == {
-        "state", "open_url", "open_file", "clear_data", "set_engine",
+        "state", "browser_data", "open_url", "open_file", "clear_data", "set_engine",
         "select_tab", "reset_engine_preferences", "close_all_tabs", "refresh_active_panel",
         "refresh_home", "refresh_conversations", "open_file_panel", "resize_window",
         "set_sidebar_open", "set_sidebar_width", "set_pip",

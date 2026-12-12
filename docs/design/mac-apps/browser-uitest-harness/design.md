@@ -304,6 +304,24 @@ App 只需要遵守很小的 adapter 契约，不需要实现点击/截图/AX �
 
 ## 7. 后续变更
 
+- 2026-12-12（B6 浏览器真实界面）：新增 `test_browser_surfaces.py` 6 条（起始页标题 + ≥4 快捷站、
+  访问过的 host 成 tile 且点 tile 发起到该 host 的导航、地址栏建议 ↓+Enter、收藏栏/收藏夹面板增删、
+  历史清空、下载面板空态/记录行）。起始页是 CEF 的 data: 文档，DOM 断言走
+  `targets/xhan_helper/cef_start_page.cjs`（Playwright CDP，只认现存页面）；原生控件补了
+  `browser.suggestions` / `browser.bookmarksBar` / `browser.bookmarkBar.item.<id>` /
+  `bookmark.row|delete.<id>` / `history.row|clear` / `downloads.row` 等 identifier；
+  测试桥新增只读 `browser_data`（bookmarks/history/downloads/收藏栏显隐），仍不做 JS eval。
+  点 tile 后 CEF 会导航到 `https://<host>`；测试环境没有 443 的 TLS 服务，落错误页，
+  因此断言 tab 标题变成目标 host（仍停起始页时标题是「新标签页」），不断 URL。
+  套件 216 / 安全档 158 / `--ship` 178 / `--regress` 216，侵入 31。实测 `--safe` 158 全绿
+  （204s / 208s）；`--ship` 178 条中安全档 158 全绿、B6 新增 6 条（含 1 条侵入）全过，
+  7 条原有侵入用例失败（设置窗/文件面板/滚动等，失败现场测试窗口全部 `visible:false`，
+  环境原因，与 B5 同组）。影响文件：
+  `xHelper/Shared/Views/{BrowserTabView,BookmarksBarView,BookmarkPanelView,HistoryPanelView,DownloadHistoryPanelView}.swift`、
+  `xHelper/Shared/Services/XHTestBridge.swift`、`drivers/bridge_client.py`、
+  `targets/xhan_helper/{config.py,cef_start_page.cjs}`、`tests/xhan_helper/{test_browser_surfaces,test_browser_bridge}.py`、
+  `suite.json`、`CASES.md`、`coverage.md`、`README.md`、`uitest-explained.md`、本文件。
+
 - 2026-12-11（B5 输入栏 + 会话）：输入栏补 5 条（完全信任确认框、无痕待生效开关、附件托盘清空后
   发送禁用、空输入发送禁用、Enter 发送 / Shift+Enter 换行），会话新增 `test_conversations.py`
   5 条（下拉切换、`+` 新建、API 改名后刷新、悬停归档、⌘N）。产品代码只补了附件托盘「清空全部」
@@ -764,17 +782,17 @@ client/xHelper/scripts/uitest/run_parallel.sh --plan-only    # 只打印作业�
 已克隆的 app。开跑前预检 `CASES.md/docstring` 与 `suite.json`（diff ≤40 条），失败 <3s，
 不再白跑 7 分钟。
 
-### 13.4 实测（本机 8GB M1，2026-12-11）
+### 13.4 实测（本机 8GB M1，2026-12-12）
 
-- `--safe` 153 条（B5 收口）：构建 12s，两 slot **154s / 167s**，全绿 153 passed；
-  报告 `.opencode/html/uitest-p0b/20261211-235547-parallel/report.html`。同一份代码连跑时
+- `--safe` 158 条（B6 收口）：两 slot **204s / 208s**，全绿 158 passed；
+  报告 `.opencode/html/uitest-p0b/20261212-080004-parallel/report.html`。同一份代码连跑时
   base 构建 30s → 16–19s（xcodebuild 无产物变化，`showBuildSettings` 缓存命中 0.07s）。
-- `--ship` 172 条（B5 收口）：安全档 153 全绿（165s / 158s）；B5 新增 5 条侵入用例全过。
-  另有 7 条原有侵入用例失败，错误均为 `window_without_accessibility_element`（后台设置/文件面板
-  窗口未暴露给 AX），与本批无关；报告
-  `.opencode/html/uitest-p0b/20261212-000441-parallel/report.html`。
+- `--ship` 178 条（B6 收口）：安全档 158 全绿（192s / 216s）；B6 新增 6 条（含 1 条侵入）全过。
+  另有 7 条原有侵入用例失败（设置窗关闭/文件面板/滚动等）；失败现场所有测试窗口
+  `visible:false`、`accessible:false`，环境原因（窗口不在当前前台/Space），与 B5 同组；
+  报告 `.opencode/html/uitest-p0b/20261212-081627-parallel/report.html`。
 - `--regress` 182 条（B4 收口）：**182 passed / 2 skipped / 14m42s**；报告
-  `.opencode/html/uitest-p0b/20261211-193620-parallel/report.html`。当前 210 条的完整回归
+  `.opencode/html/uitest-p0b/20261211-193620-parallel/report.html`。当前 216 条的完整回归
   按节奏放到 B7、B10。
 - API worker：8 条工具旅程接 `--fake-llm` 后 **0.2s 全过**（原真实 LLM 约 855s）；
   plan 写工具仍被服务端拦截。UI 旅程暂用真实 LLM。
@@ -792,7 +810,8 @@ P0/P1/P2 的缺口、批次、预算与验收标准见
 ## AGENTS.md 影响
 
 - 客户端约定（agent 不跑 xcodebuild / UI 验收触发）：`build_instance.sh`、`user_idle.py` 路径改为 `targets/xhan_helper/`、`drivers/`。
+- 客户端 · UI 测试：新增浏览器真实界面 6 条（`test_browser_surfaces.py`，起始页 DOM 走 CEF CDP + Playwright，收藏/历史/下载面板走 AX + 只读桥 `browser_data`）。
 - 文档地图 / 测试约定：UI 用例人话目录在 `client/xHelper/scripts/uitest/CASES.md`，新增/改名用例需同步生成。
 - 多实例排查入口：`run_uitest.sh --doctor`（只读列出 prod/dev/uitest 归属、桥端口、双开/残留）。
 - 并行门入口：`run_parallel.sh`（`drivers/coordinator.py` + `uitest.json` 的 `app_slots`；按机器用 `--slots` / `XHAN_UITEST_APP_SLOTS` 调）。
-- release 收口时更新 `AGENTS.md` 里的 UI 套件条数（当前 `--ship` 172 / `--regress` 210；安全档 153）。
+- release 收口时更新 `AGENTS.md` 里的 UI 套件条数（当前 `--ship` 178 / `--regress` 216；安全档 158）。

@@ -10,7 +10,7 @@ import Network
 /// 空闲 30 分钟自动停止并删文件。不做任意 JS eval、不写 prod 库、不碰用户 Keychain。
 ///
 /// 协议：`GET /health`、`GET /capabilities`、`POST /command`（Bearer token）。
-/// 命令：state / open_url / open_file / clear_data / set_engine / select_tab /
+/// 命令：state / browser_data / open_url / open_file / clear_data / set_engine / select_tab /
 ///       close_all_tabs / refresh_active_panel / refresh_home / resize_window / set_sidebar_open /
 ///       set_sidebar_width / set_pip / set_draft_attachments / set_composer_overlays /
 ///       logs / quit。
@@ -218,7 +218,7 @@ final class XHTestBridge {
     // MARK: - Commands
 
     private static let commandNames = [
-        "state", "open_url", "open_file", "clear_data", "set_engine",
+        "state", "browser_data", "open_url", "open_file", "clear_data", "set_engine",
         "select_tab", "reset_engine_preferences", "close_all_tabs", "refresh_active_panel",
         "refresh_home", "refresh_conversations",
         "open_file_panel", "resize_window", "set_sidebar_open", "set_sidebar_width",
@@ -232,6 +232,25 @@ final class XHTestBridge {
         switch command {
         case "state":
             return (200, ["ok": true, "result": state()])
+
+        case "browser_data":
+            // 只读快照：断言收藏/历史/下载的落库结果，不提供写入口。
+            let bookmarks = BookmarkStore.shared.bookmarks.map { b in
+                ["id": b.id.uuidString, "title": b.title, "url": b.url,
+                 "host": b.host, "is_folder": b.isFolder]
+            }
+            let history = HistoryStore.shared.entries.prefix(100).map { e in
+                ["id": e.id.uuidString, "title": e.title, "url": e.url, "host": e.host]
+            }
+            let downloads = DownloadHistoryStore.shared.records.prefix(100).map { r in
+                ["id": r.id.uuidString, "filename": r.filename, "state": r.state.rawValue]
+            }
+            return (200, ["ok": true, "result": [
+                "bookmarks": bookmarks,
+                "history": history,
+                "downloads": downloads,
+                "bookmarks_bar_visible": BookmarksBarState.shared.isVisible,
+            ]])
 
         case "refresh_active_panel":
             guard let panel = provider.rightSidebar?.activePanel else {

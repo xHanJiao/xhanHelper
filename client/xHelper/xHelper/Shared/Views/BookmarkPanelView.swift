@@ -140,6 +140,7 @@ struct BookmarkPanelView: View {
                 .font(.system(size: 12))
                 .foregroundColor(.secondary)
         }
+        .accessibilityIdentifier("bookmark.empty")
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
@@ -241,6 +242,7 @@ struct BookmarkPanelView: View {
                     .foregroundColor(.secondary)
                     .lineLimit(1)
             }
+            .accessibilityIdentifier("bookmark.row.\(b.id)")
             Spacer(minLength: 8)
             Button { store.remove(id: b.id) } label: {
                 Image(systemName: "trash")
@@ -251,6 +253,7 @@ struct BookmarkPanelView: View {
             .buttonStyle(.plain)
             .foregroundColor(.secondary)
             .help("删除收藏")
+            .accessibilityIdentifier("bookmark.delete.\(b.id)")
         }
         .onTapGesture {
             if let url = URL(string: b.url) {

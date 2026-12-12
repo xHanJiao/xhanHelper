@@ -42,6 +42,7 @@ struct BookmarksBarView: View {
             Spacer(minLength: 4)
             manageButton
         }
+        .accessibilityIdentifier("browser.bookmarksBar")
         .padding(.horizontal, 8)
         .padding(.vertical, 3)
         // 显式直角 Rectangle：隔离外层卡片 clipShape 圆角对材质的渲染影响（收藏夹栏保持直角）
@@ -130,6 +131,7 @@ struct BookmarksBarView: View {
         }
         .buttonStyle(.plain)
         .help(b.url)
+        .accessibilityIdentifier("browser.bookmarkBar.item.\(b.id)")
         .contextMenu {
             Button("打开") {
                 guard let url = URL(string: b.url) else { return }

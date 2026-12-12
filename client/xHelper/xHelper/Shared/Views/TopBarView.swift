@@ -18,6 +18,11 @@ struct TopBarView: View {
     @ObservedObject var conversationListVM: ConversationListViewModel
     @State private var showConversationMenu = false
     @State private var hoveredConversationID: String?
+    #if os(macOS)
+    /// 窗口 resize 时父视图 body 不一定重算，`availableWidth` 会停在旧值；
+    /// 用自身几何变化驱动顶栏重渲染，只失效这一棵子树（docs/bugs/093）。
+    @State private var liveAvailableWidth: CGFloat = 0
+    #endif
 
     #if os(macOS)
     @Environment(\.openSettings) private var openSettings
@@ -40,12 +45,36 @@ struct TopBarView: View {
             .ignoresSafeArea(edges: .top)
             .background(intrinsicWidthProbe)
             .onAppear { registerDefaultGroups() }
+            #if os(macOS)
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                proxy.size.width
+            } action: { width in
+                // 用真实窗口内容宽（避免内容溢出时拿到「溢出后的宽」）；取不到时回退自身宽。
+                // 必须延后到下一拍再写 @State：几何回调可能发生在 NSHostingView 的
+                // 约束/最小宽计算里，同步失效 view graph 会触发 AppKit 重入崩溃（docs/bugs/093）。
+                let target = NSApp.mainWindow?.contentView?.frame.width ?? width
+                guard target > 0, abs(target - liveAvailableWidth) > 0.5 else { return }
+                Task { @MainActor in
+                    if abs(target - liveAvailableWidth) > 0.5 {
+                        liveAvailableWidth = target
+                    }
+                }
+            }
+            #endif
     }
 
     /// 降级计划：由「可用宽 + 当前位置」经纯函数算出（`TopBarLayout`）。
     /// 注意它是**算出来**而不是量出来的，所以真实栏与隐藏探针必然同档（不会自激）。
     private var plan: TopBarPlan {
-        TopBarLayout.plan(available: availableWidth, trailingLimit: trailingLimit, model: widthModel)
+        TopBarLayout.plan(available: effectiveAvailableWidth, trailingLimit: trailingLimit, model: widthModel)
+    }
+
+    private var effectiveAvailableWidth: CGFloat {
+        #if os(macOS)
+        liveAvailableWidth > 0 ? liveAvailableWidth : availableWidth
+        #else
+        availableWidth
+        #endif
     }
 
     /// 右槽两个内建组的 id：宽度模型要数它们的可见按钮数（`⋯` 的落位不再依赖 id）。

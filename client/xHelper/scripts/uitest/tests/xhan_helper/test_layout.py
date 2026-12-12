@@ -610,14 +610,17 @@ def test_layout_pip_roundtrip(bridge):
         assert _max_x(sidebar) <= window["content_width"] + 2, "PiP 右栏出窗"
 
         bridge.set_pip(False)
+        # 退出 PiP 的宽度恢复延后一拍（避免布局回调里同步改状态，docs/bugs/093），
+        # 所以等到宽度也回来再断言，不能拿探针出现当「恢复完成」。
         st = wait_for(
             lambda: (_state(bridge)
                      if not _sidebar(bridge).get("pip")
                      and all(key in (_state(bridge).get("layout") or {})
                              for key in ("middle_card", "right_sidebar"))
+                     and abs(float(_state(bridge)["sidebar"].get("width") or 0) - 500) <= 2
                      else None),
             timeout=10,
-            message="退出 PiP 后中栏/右栏探针没回来",
+            message="退出 PiP 后中栏/右栏探针或右栏宽度没回来",
         )
         assert abs(float(st["sidebar"]["width"]) - 500) <= 2, "退出 PiP 后右栏宽度没有恢复"
         card = _layout(st, "middle_card")

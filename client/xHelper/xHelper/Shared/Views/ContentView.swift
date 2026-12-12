@@ -1,4 +1,23 @@
+import Combine
 import SwiftUI
+
+#if os(macOS)
+/// 布局副作用用的非观察状态：这些值会在 SwiftUI 的布局/约束更新回调里被写入，
+/// 用 `@State` 会同步让 view graph 失效，放大 AppKit 的约束重入（docs/bugs/093）。
+/// 放在引用盒子里，写入不触发 SwiftUI 更新；需要读的地方在下一拍自然读到。
+@MainActor
+private final class WindowLayoutState: ObservableObject {
+    var windowWidth: CGFloat = 800
+    var topBarMinWidth: CGFloat = 0
+    var pendingMinWidth: CGFloat?
+    var minWidthScheduled = false
+    var prePipSidebarWidth: Double?
+    var pipExitReason = "userExit"
+    var seamX: CGFloat = 0
+    var pendingSidebarWidth: Double?
+    var sidebarWidthScheduled = false
+}
+#endif
 
 struct ContentView: View {
     @ObservedObject var deviceManager: DeviceManager
@@ -25,24 +44,8 @@ struct ContentView: View {
 
 #if os(macOS)
     @StateObject private var rightSidebar = RightSidebarManager()
-    /// 右面板分隔线（seam）的 x 坐标（content 坐标系），由 SeamMarker 上报。
-    @State private var rightSeamX: CGFloat = 0
-    /// 布局宽（geo 上报）。内容比窗口宽时它是「溢出后的内容宽」而非窗口宽，只作回退用；
-    /// 判断"窗口还能放多宽"一律走 `realWindowContentWidth()`（见 docs/bugs/033）。
-    @State private var windowWidth: CGFloat = 800
-    /// 顶栏内在最小宽（由 TopBarView 隐藏探针经 `TopBarMinWidthKey` 上报，量的是**当前降级档**）。
-    /// 顶栏现在会按窗口宽自己降级（见 `docs/design/mac-topbar-degrade/design.md`），所以这个值
-    /// 正常小于窗口底线、不再撑宽窗口；留作安全网——万一档位算乐观了，顶开窗口而不是让顶栏溢出。
-    @State private var topBarMinWidth: CGFloat = 0
-    /// 最小宽变更合并到下一次主线程 runloop 再落 store。SwiftUI 可能在
-    /// `NSHostingView.updateConstraints` 里算 minSize，此时改 view graph 会触发
-    /// AppKit 的约束更新重入崩溃（docs/bugs/093）。
-    @State private var pendingWindowMinWidth: CGFloat?
-    @State private var windowMinWidthUpdateScheduled = false
-    /// 进入 PiP 前右栏宽度，退出时恢复。
-    @State private var prePipSidebarWidth: Double?
-    /// PiP 自动退出原因（onChange 里消费，避免状态翻转与副作用耦合）。
-    @State private var pipExitReason = "userExit"
+    /// 布局副作用状态（窗口宽 / 最小宽 / seam / PiP）不参与 SwiftUI 观察。
+    @StateObject private var layoutState = WindowLayoutState()
 
     @StateObject private var agentVM: AgentViewModel
     @StateObject private var billVM: BillViewModel
@@ -115,7 +118,15 @@ struct ContentView: View {
     /// 内容一旦比窗口宽，geo 报的是「溢出后的内容宽」（bug 033 的纪律），乐观输入会选出偏不降级的档。
     /// 取不到窗口时回退 geo。
     private var topBarAvailableWidth: CGFloat {
-        CGFloat(realWindowContentWidth() ?? Double(windowWidth))
+        CGFloat(realWindowContentWidth() ?? Double(layoutState.windowWidth))
+    }
+
+    /// seam 坐标只给分隔线手柄/幽灵线读；写它不触发整窗更新。
+    private var seamXBinding: Binding<CGFloat> {
+        Binding(
+            get: { layoutState.seamX },
+            set: { layoutState.seamX = $0 }
+        )
     }
 
     /// 喂给顶栏降级的「右簇可用宽」：右栏打开时顶栏按钮簇右对齐，只能待在**中栏卡片右侧那段**
@@ -133,7 +144,7 @@ struct ContentView: View {
     /// 右侧栏在当前窗口布局下可用的最大宽度（以窗口真实内容宽为准）。
     /// 减去中间跨度、右栏外扩。PiP 时中间让位，右栏可铺满整窗（不设 1200 上限）。
     private var rightSidebarMaxAvailable: Double {
-        let available = (realWindowContentWidth() ?? Double(windowWidth))
+        let available = (realWindowContentWidth() ?? Double(layoutState.windowWidth))
             - middleSpan
             - Double(Layout.rightSidebarOuterPadding)
         let cap = rightSidebar.isPipChat ? 4000.0 : 1200.0
@@ -162,7 +173,7 @@ struct ContentView: View {
         }
         // 取「底栏推导值 / 顶栏内在宽 / 全局下限」的较大者。顶栏项如今只是安全网：
         // 顶栏会按窗口宽自己降级（docs/design/mac-topbar-degrade），正常不会撑宽窗口。
-        let minContent = max(bottomRowMin, topBarMinWidth, Layout.minWindowContentWidth)
+        let minContent = max(bottomRowMin, layoutState.topBarMinWidth, Layout.minWindowContentWidth)
         scheduleWindowMinWidthUpdate(minContent)
     }
 
@@ -174,16 +185,16 @@ struct ContentView: View {
     /// `onChange` 调用，可能正处在 SwiftUI 的约束更新里；同步改 view graph 会让
     /// `NSHostingView.updateConstraints` 重入（docs/bugs/093）。同一轮多次请求只留最后一个。
     private func scheduleWindowMinWidthUpdate(_ minContent: CGFloat) {
-        pendingWindowMinWidth = minContent
-        guard !windowMinWidthUpdateScheduled else { return }
-        windowMinWidthUpdateScheduled = true
+        layoutState.pendingMinWidth = minContent
+        guard !layoutState.minWidthScheduled else { return }
+        layoutState.minWidthScheduled = true
         // 在调度时抓主窗口：延后一拍期间用户可能切到设置窗，
         // 不能到 Task 里再取 NSApp.mainWindow（会把设置窗撑宽）。
         let window = NSApp.mainWindow ?? NSApp.keyWindow
         Task { @MainActor in
-            windowMinWidthUpdateScheduled = false
-            guard let target = pendingWindowMinWidth else { return }
-            pendingWindowMinWidth = nil
+            layoutState.minWidthScheduled = false
+            guard let target = layoutState.pendingMinWidth else { return }
+            layoutState.pendingMinWidth = nil
             if abs(WindowMinWidthStore.shared.width - target) > 0.5 {
                 WindowMinWidthStore.shared.width = target
             }
@@ -204,25 +215,46 @@ struct ContentView: View {
     /// 离开主界面（登出 / 未配置页 / 解锁门）时把最小宽复位：否则那些页面的窗口会被
     /// 上一个界面的底线卡住（delegate 现在挂在每个窗口上，见 docs/bugs/033）。
     private func resetWindowMinWidth() {
-        pendingWindowMinWidth = nil
+        layoutState.pendingMinWidth = nil
         WindowMinWidthStore.shared.width = WindowMinWidthStore.defaultWidth
     }
 
     /// 把右侧栏宽度钳制到可用范围，保证窄窗口下不溢出、内容可见。
     /// PiP 时改为"填满"：左栏变窄/窗口变宽后右栏自动补位占满释放的空间。
+    /// 宽度落点延后到下一拍，避免在布局回调里同步改 `@Published` 造成约束重入。
     private func clampRightSidebarWidth() {
-        guard rightSidebar.isOpen, windowWidth > 0 else { return }
+        guard rightSidebar.isOpen, layoutState.windowWidth > 0 else { return }
+        // 以「待落地的目标」为基准：退出 PiP 的恢复宽度是延后写的，
+        // 这里若读旧宽度会把 PiP 填满值重新排进队列，覆盖掉恢复值。
+        let base = layoutState.pendingSidebarWidth ?? rightSidebar.width
+        let target: Double
         if rightSidebar.isPipChat {
-            let fill = rightSidebarMaxAvailable
-            if fill != rightSidebar.width {
-                pipLog("right sidebar fill: \(Int(rightSidebar.width)) -> \(Int(fill))")
-                rightSidebar.width = fill
-            }
+            target = rightSidebarMaxAvailable
         } else {
-            let clamped = min(max(rightSidebar.width, Double(Layout.rightSidebarMinWidth)), rightSidebarMaxAvailable)
-            if clamped != rightSidebar.width {
-                pipLog("right sidebar clamp: \(Int(rightSidebar.width)) -> \(Int(clamped))")
-                rightSidebar.width = clamped
+            target = min(
+                max(base, Double(Layout.rightSidebarMinWidth)),
+                rightSidebarMaxAvailable
+            )
+        }
+        guard abs(target - base) > 0.5 else { return }
+        scheduleRightSidebarWidth(target)
+    }
+
+    /// 右栏宽度的唯一落地口：同一轮只留最后一个目标，下一拍再写 `@Published`。
+    private func scheduleRightSidebarWidth(_ target: Double, animated: Bool = false) {
+        layoutState.pendingSidebarWidth = target
+        guard !layoutState.sidebarWidthScheduled else { return }
+        layoutState.sidebarWidthScheduled = true
+        Task { @MainActor in
+            layoutState.sidebarWidthScheduled = false
+            guard let target = layoutState.pendingSidebarWidth else { return }
+            layoutState.pendingSidebarWidth = nil
+            guard abs(rightSidebar.width - target) > 0.5 else { return }
+            if animated {
+                withAnimation(.easeInOut(duration: 0.2)) { rightSidebar.width = target }
+            } else {
+                pipLog("right sidebar clamp: \(Int(rightSidebar.width)) -> \(Int(target))")
+                rightSidebar.width = target
             }
         }
     }
@@ -233,12 +265,16 @@ struct ContentView: View {
         updateWindowMinWidth()
 
         // 自动放大窗口到所需内容宽（按内容缺口增量放大，保留窗口 chrome）
-        guard let window = NSApp.keyWindow else { return }
-        let deficit = Self.rightSidebarOpenMinWidth - Self.contentWidth(of: window)
-        if deficit > 0 {
-            var frame = window.frame
-            frame.size.width += deficit
-            window.setFrame(frame, display: true, animate: true)
+        let window = NSApp.keyWindow
+        let target = Self.rightSidebarOpenMinWidth
+        Task { @MainActor in
+            guard let window else { return }
+            let deficit = target - Self.contentWidth(of: window)
+            if deficit > 0 {
+                var frame = window.frame
+                frame.size.width += deficit
+                window.setFrame(frame, display: true, animate: true)
+            }
         }
     }
 
@@ -252,28 +288,42 @@ struct ContentView: View {
     /// 进入 PiP 副作用（由 onChange(of: isPipChat) 驱动，幂等）。
     private func enterPipEffects() {
         guard rightSidebar.isPipChat else { return }
-        rightSidebar.pipCollapsed = true
-        prePipSidebarWidth = rightSidebar.width
-        pipExitReason = "userExit"
-        rightSidebar.width = rightSidebarMaxAvailable
-        updateWindowMinWidth()
-        guard let window = NSApp.keyWindow else { return }
-        let deficit = pipMinContentWidth - Self.contentWidth(of: window)
-        if deficit > 0 {
-            var frame = window.frame
-            frame.size.width += deficit
-            window.setFrame(frame, display: true, animate: true)
+        if layoutState.prePipSidebarWidth == nil {
+            layoutState.prePipSidebarWidth = rightSidebar.width
         }
-        pipLog("enter: prePipWidth=\(Int(prePipSidebarWidth ?? 0)) windowW=\(Int(windowWidth))")
+        layoutState.pipExitReason = "userExit"
+        let previousWidth = rightSidebar.width
+        let targetWidth = rightSidebarMaxAvailable
+        let window = NSApp.keyWindow
+        // 同一轮的 clamp 以 pending 为准，避免把进入前的旧宽度又排回来。
+        layoutState.pendingSidebarWidth = targetWidth
+        Task { @MainActor in
+            guard rightSidebar.isPipChat else { return }
+            rightSidebar.pipCollapsed = true
+            if abs(rightSidebar.width - targetWidth) > 0.5 {
+                rightSidebar.width = targetWidth
+            }
+            if let pending = layoutState.pendingSidebarWidth, abs(pending - targetWidth) <= 0.5 {
+                layoutState.pendingSidebarWidth = nil
+            }
+            guard let window else { return }
+            let deficit = pipMinContentWidth - Self.contentWidth(of: window)
+            if deficit > 0 {
+                var frame = window.frame
+                frame.size.width += deficit
+                window.setFrame(frame, display: true, animate: true)
+            }
+        }
+        updateWindowMinWidth()
+        pipLog("enter: prePipWidth=\(Int(previousWidth)) windowW=\(Int(layoutState.windowWidth))")
     }
 
     /// 退出 PiP 副作用（onChange 统一入口，reason 用于诊断）。
     private func exitPipEffects(reason: String) {
-        let restored = min(prePipSidebarWidth ?? rightSidebar.width, rightSidebarMaxAvailable)
-        prePipSidebarWidth = nil
-        withAnimation(.easeInOut(duration: 0.2)) {
-            rightSidebar.width = restored
-        }
+        let restored = min(layoutState.prePipSidebarWidth ?? rightSidebar.width, rightSidebarMaxAvailable)
+        layoutState.prePipSidebarWidth = nil
+        // 恢复值走统一落地口：同一轮 onChange 里的 clamp 会以 pending 为准，不再把 PiP 填满值排回来。
+        scheduleRightSidebarWidth(restored, animated: true)
         updateWindowMinWidth()
         pipLog("exit: reason=\(reason) restoredWidth=\(Int(restored)) maxAvailable=\(Int(rightSidebarMaxAvailable))")
     }
@@ -281,7 +331,7 @@ struct ContentView: View {
     /// 自动退出触发点统一入口：先记 reason，再翻转状态（副作用由 onChange 消费）。
     private func autoExitPip(reason: String) {
         guard rightSidebar.isPipChat else { return }
-        pipExitReason = reason
+        layoutState.pipExitReason = reason
         rightSidebar.isPipChat = false
     }
 #endif
@@ -601,8 +651,8 @@ struct ContentView: View {
                     )
                     .zIndex(1)
                     .onPreferenceChange(TopBarMinWidthKey.self) { width in
-                        guard width > 0, abs(width - topBarMinWidth) > 0.5 else { return }
-                        topBarMinWidth = width
+                        guard width > 0, abs(width - layoutState.topBarMinWidth) > 0.5 else { return }
+                        layoutState.topBarMinWidth = width
                         updateWindowMinWidth()
                     }
 
@@ -619,7 +669,7 @@ struct ContentView: View {
                                 // PiP 时中间区消失、两 seam 重合，只保留左 seam（避免缝隙翻倍）
                                 if !rightSidebar.isPipChat {
                                     HSpace(Layout.seamHalfGap)
-                                    SeamMarker(x: $rightSeamX)
+                                    SeamMarker(x: seamXBinding)
                                         .onGeometryChange(for: CGRect.self) { proxy in
                                             proxy.frame(in: .named(LayoutProbeSpace.name))
                                         } action: { rect in
@@ -654,7 +704,7 @@ struct ContentView: View {
                                         maxWidth: rightMax,
                                         reversed: true,
                                         ghost: resizeGhost,
-                                        seamX: $rightSeamX
+                                        seamX: seamXBinding
                                     )
                                 }
                             }
@@ -675,7 +725,7 @@ struct ContentView: View {
                         }
                         .animation(.easeInOut(duration: 0.2), value: rightSidebar.isOpen)
                         .onChange(of: geo.size.width, initial: true) { _, new in
-                            windowWidth = new
+                            layoutState.windowWidth = new
                             clampRightSidebarWidth()
                         }
                         .onChange(of: rightSidebar.isOpen) { _, isOpen in
@@ -690,19 +740,20 @@ struct ContentView: View {
                                 restoreWindowMinWidth()
                             }
                             // 浏览器按钮组随侧栏可见性注册/注销（修复：侧栏收起时左槽组残留）
-                            BrowserToolProvider.shared.refreshBrowserGroup()
+                            Task { @MainActor in BrowserToolProvider.shared.refreshBrowserGroup() }
                         }
                         .onChange(of: rightSidebar.isPipChat) { _, isPip in
                             if isPip {
                                 enterPipEffects()
                             } else {
-                                exitPipEffects(reason: pipExitReason)
+                                exitPipEffects(reason: layoutState.pipExitReason)
                             }
                             // 顶栏按钮组随 PiP 注册/注销，内容底线变化
                             clampRightSidebarWidth()
+                            Task { @MainActor in BrowserToolProvider.shared.refreshBrowserGroup() }
                         }
                         .onChange(of: rightSidebar.activeTabId) { _, _ in
-                            BrowserToolProvider.shared.refreshBrowserGroup()
+                            Task { @MainActor in BrowserToolProvider.shared.refreshBrowserGroup() }
                         }
                     }
                     VSpace(Layout.cardBottomGap)
@@ -733,6 +784,12 @@ struct ContentView: View {
                     // 启动即按当前状态确立窗口最小宽（此前只在状态变化时才更新，冷启动停在默认值）。
                     updateWindowMinWidth()
                     BrowserToolProvider.shared.rightSidebar = rightSidebar
+                    #if DEBUG
+                    PanelStateRegistry.shared.attach(
+                        bills: billVM, memories: memoryVM, artifacts: artifactVM,
+                        documents: documentVM, images: imageVM
+                    )
+                    #endif
                     DocumentSelectionCoordinator.shared.rightSidebar = rightSidebar
                     DocumentSelectionCoordinator.shared.documentVM = documentVM
                     DocumentSelectionCoordinator.shared.configure(baseURL: deviceManager.baseURL, token: deviceManager.token ?? "")

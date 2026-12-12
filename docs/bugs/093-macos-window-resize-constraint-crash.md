@@ -1,6 +1,6 @@
 # 093 macOS 窗口缩放触发 AppKit constraint-update guard 崩溃
 
-- 状态：**已修复（已验证）**
+- 状态：**已修复（已验证）**（第一次修复未覆盖全部路径，2026-12-12 21:31 复发；第二次修复后又修了顶栏/PiP 两处时序）
 - 发现：2026-12-12，`run_parallel.sh --fast --slots 3` 第 2 轮（`safe-1`）
 - 崩溃报告：`~/Library/Logs/DiagnosticReports/xhanHelper-2026-12-12-184551.ips`
 
@@ -103,7 +103,35 @@ CA::Transaction::commit
 - 最小宽实测值来自 bridge `state()["window"]`（`min_width` / `content_min_width`），
   代码路径见 `ContentView.updateWindowMinWidth()` 与 `TopBarView.intrinsicWidthProbe`。
 
-## 已实施的修法
+## 复发（2026-12-12 21:31）
+
+第一次修复后，`run_parallel.sh --fast --slots 3` 第 2 轮 `safe-2` 在
+`test_07_resize_window` 再次触发同一个 AppKit guard：
+
+- 崩溃报告：`~/Library/Logs/DiagnosticReports/xhanHelper-2026-12-12-213257.ips`
+  （bundle `xhanx.cn.xHelperMac.dev.uitest-p21305889-2`，21:31:47）；
+- 栈仍是 `_postWindowNeedsUpdateConstraints` → `NSHostingView.updateConstraints`
+  → `updateWindowContentSizeExtremaIfNecessary` → `minSize` → `_sizeThatFits`
+  → `updateTransform` → `ViewGraph.invalidateTransform` → `graphDidChange`
+  → `setNeedsUpdate`；
+- 同 slot 后续 27 条 setup 失败、4 条断言失败（桥已死），重跑仍会冒同样的风险。
+
+结论：第一次只把 **最小宽 store / setFrame** 延后了，但 resize 期间仍有别的
+SwiftUI 状态在布局回调里同步失效：
+
+- `SeamMarker` 每次 geometry 变化写 `rightSeamX`（`@State`）；
+- `onChange(of: geo.size.width)` 写 `windowWidth`（`@State`）；
+- `onPreferenceChange(TopBarMinWidthKey)` 写 `topBarMinWidth`（`@State`）；
+- `scheduleWindowMinWidthUpdate()` 写 `pendingWindowMinWidth` /
+  `windowMinWidthUpdateScheduled`（`@State`）；
+- `clampRightSidebarWidth()` 在布局回调里同步改 `rightSidebar.width`；
+- `updateWindowForRightSidebarOpen()` / `enterPipEffects()` 同步 `setFrame`。
+
+第二次修复把这些布局副作用挪进非观察的 `WindowLayoutState` 引用盒，并把
+宽度/窗口帧/顶栏组刷新延后到下一拍；目标仍是让 `NSHostingView.updateConstraints`
+执行期间不改 view graph。
+
+## 已实施的修法（第一次）
 
 只改了产品的最小宽落点，不动测试 bridge 的缩放节奏：
 
@@ -115,12 +143,11 @@ CA::Transaction::commit
   - `resetWindowMinWidth()` 清 pending，离开主界面时不会被延迟任务覆盖。
 - 目标就是让 `NSHostingView.updateConstraints()` 执行期间不再改 view graph。
 
-**残余路径**（本次未动，若复发先查这里）：
+**第一次的残余路径**（第二次已一并处理）：
 
-- `updateWindowForRightSidebarOpen()` / `enterPipEffects()` 仍在侧栏/PiP 的
-  `onChange` 里同步 `window.setFrame(animate: true)`；
-- `clampRightSidebarWidth()` 仍在 `onChange(of: geo.size.width)` 里同步改
-  `rightSidebar.width`。
+- `updateWindowForRightSidebarOpen()` / `enterPipEffects()` 的同步 `setFrame`；
+- `clampRightSidebarWidth()` 的同步 `rightSidebar.width`；
+- `SeamMarker` / `windowWidth` / `topBarMinWidth` / pending 最小宽的 `@State` 写入。
 
 ### 回归用例
 
@@ -136,6 +163,51 @@ CA::Transaction::commit
   单跑 `test_bug_033_window_min_width`：通过。
 - 3 slot `--fast`：**199 条全绿，229s，0 重跑 / 0 flaky**
   （`.opencode/html/uitest-p0b/20261212-201809-parallel/report.html`）。
+
+## 已实施的修法（第二次）
+
+- 新增 `WindowLayoutState`（非观察的 `@StateObject` 引用盒），承载
+  `windowWidth` / `topBarMinWidth` / `pendingMinWidth` / `minWidthScheduled` /
+  `prePipSidebarWidth` / `pipExitReason` / `seamX` / `pendingSidebarWidth` /
+  `sidebarWidthScheduled`；在布局回调里写这些值不再让 view graph 同步失效。
+- `SeamMarker` / `ResizableDivider` 改读同一个 `Binding`，seam 坐标不再触发整窗
+  更新。
+- `clampRightSidebarWidth()` 只算目标值，`rightSidebar.width` 延后到下一拍合并落点。
+- `updateWindowForRightSidebarOpen()` / `enterPipEffects()` 的 `setFrame`、PiP
+  宽度、`pipCollapsed` 延后到下一拍；`exitPipEffects()` 的恢复宽度同样延后。
+- `BrowserToolProvider.refreshBrowserGroup()` 在侧栏/PiP/tab 变化时延后刷新，
+  避免在布局回调里改顶栏组。
+- 窗口宽度 / 顶栏内在宽 / pending 最小宽都不再是 `@State`。
+
+**这次改动引出的回归（已修）**：`availableWidth` 是 `ContentView` body 求值时算好
+传给顶栏的，父视图不再因 resize 重算后，顶栏一直拿旧值，降级计划不更新
+（`test_07b` 两档 `min_width` 都是 913.5）。修法是顶栏用 `onGeometryChange`
+监听自身宽变化，读真实窗口内容宽驱动自身重渲染，只失效顶栏子树，不波及整窗。
+
+**第二次复发（2026-12-12 23:05，`uitest-p23034861-2`）**：3 slot `--fast` 第 1 轮
+`safe-2` 在启动后约 14 秒再次触发同一 guard（`xhanHelper-2026-12-12-230531.ips`）。
+当时顶栏的 `onGeometryChange` 是**同步写 @State**，正好落在
+`updateConstraints → minSize → _sizeThatFits → graphDidChange → setNeedsUpdate`
+这条路径上；已改为 `Task { @MainActor in ... }` 延后一拍再写。
+
+**测试时序修正**：`test_layout_pip_roundtrip` 原先在「探针出现」时立刻断言
+`sidebar.width == 500`，但退出 PiP 的宽度恢复现在是延后一拍写；改为等宽度也恢复
+再断言（不是放宽产品行为）。
+
+验证：
+
+- macOS / iOS `swiftc -typecheck`：**0 error**。
+- 单跑 `test_07_resize_window` / `test_07b_resize_across_topbar_threshold` /
+  `test_bug_033_window_min_width`：全过（`20261212-230241-resize-verify`）。
+- 最终构建 3 轮 `run_parallel.sh --fast --slots 3`：**全绿，208 条/轮，0 重跑 /
+  0 flaky，189–207s**（`20261212-233837/234259/234651-parallel`）。
+- `DiagnosticReports` 无 23:05 之后的新 `xhanHelper-*.ips`；最后一次崩溃
+  `xhanHelper-2026-12-12-230531.ips` 来自「顶栏同步写 @State」那一版。
+
+**附带修复**：退出 PiP 的恢复宽度改为走统一的延后落地口；同一轮
+`clampRightSidebarWidth()` 以 `pendingSidebarWidth` 为基准，不再把 PiP 填满值
+（986）排回来覆盖恢复值（500）。`test_layout_pip_roundtrip` 改为等宽度真正恢复
+再断言。
 
 ## 后续回归约定
 

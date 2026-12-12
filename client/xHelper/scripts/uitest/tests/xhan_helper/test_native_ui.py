@@ -116,9 +116,18 @@ def test_native_01_engine_is_cef_only(native, bridge, web):
 def test_native_02_close_tab_in_background(native, bridge, web):
     """后台点 tab 的 × 关闭标签页：不抢前台、不动鼠标。"""
     native.resize(1379, 870)
-    # 分片里前面的用例可能把标签栏滚到了右侧；先清空，保证新 tab 的 × 在可视区。
+    # 桥的 close_all_tabs 只关浏览器/工具页，面板 tab 会留在条上把新 tab 的 × 挤出可视区；
+    # 面板 tab 走 UI 的「全部关闭」，保证新 tab 是唯一一枚、× 在首屏。
     bridge.call("close_all_tabs")
-    time.sleep(0.3)
+    if any(t["id"] != "home" for t in bridge.state()["sidebar"]["tabs"]):
+        bridge.set_sidebar_open(True)
+        native.click_button_retry("browser.closeAll")
+        wait_for(
+            lambda: [t["id"] for t in bridge.state()["sidebar"]["tabs"]] == ["home"],
+            timeout=10,
+            message="全部关闭后侧栏没有回到首页",
+        )
+        time.sleep(0.3)
     tab = _open_tab(bridge, web, "02")
 
     before = _require_background(native)

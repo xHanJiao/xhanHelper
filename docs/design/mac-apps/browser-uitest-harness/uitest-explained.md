@@ -38,7 +38,8 @@
   `.opencode/html/uitest-p0b/20261212-123959-parallel/report.html`。
 - 夜间 `--deep`（51 条 = 39 侵入 + 14 slow）：2026-12-12 两轮 **16m45s / 15m45s** 全绿，
   首轮 4 条失败重跑（3 条文档用例是分页用例遗留搜索词，已修），第二轮只剩关后台 tab
-  1 条重跑；9 条故障代理用例 skip（只在 `--regress` 跑）。完整 `--regress` 发布前一次。
+  1 条重跑（面板 tab 未清 + tab 条不跟激活项，已修）；9 条故障代理用例 skip
+  （只在 `--regress` 跑）。完整 `--regress` 发布前一次。
   上一轮 B4 收口 182 passed / 2 skipped / 约 14 分 42 秒
   （报告 `.opencode/html/uitest-p0b/20261211-193620-parallel/report.html`）。
 - API 旅程默认接本地脚本化 LLM（`--fake-llm`，见下文），8 条从约 14 分钟降到 0.2 秒；

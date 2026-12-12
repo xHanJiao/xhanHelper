@@ -304,6 +304,12 @@ App 只需要遵守很小的 adapter 契约，不需要实现点击/截图/AX �
 
 ## 7. 后续变更
 
+- 2026-12-12（`test_native_02` 关后台 tab flake）：桥的 `close_all_tabs` 只关浏览器/工具页，
+  前面面板用例留下的面板 tab 把新开 tab 挤出 424pt 可视区，关闭按钮 AX 判 offscreen、点不到；
+  重跑是新进程所以必过。用例开跑前改走 UI「全部关闭」清场。顺带修 tab 条不跟激活项：
+  `ScrollViewReader.scrollTo` 与 tab 插入同帧调用会落空，改成等 50ms 布局完成再滚。
+  影响文件：`RightSidebarTabStrip.swift`、`tests/xhan_helper/test_native_ui.py`。
+
 - 2026-12-12（deep 第二轮排障）：`test_document_pagination_loads_more` 用完搜索没清空，
   搜索词存在共享 `DocumentViewModel` 里（关 tab 不清），把后续用种子数据新建文档的
   `test_narrow_long_title_large_font_no_overflow` / `test_scale_documents_100` /
@@ -838,7 +844,8 @@ client/xHelper/scripts/uitest/run_parallel.sh --plan-only    # 只打印作业�
   `test_icon_controls_have_labels` 首次「找不到单选档位 列表」，重跑通过（3 slot 负载）。
 - `--deep` 51 条（2026-12-12 两轮）：首轮 **16m45s**，4 条失败重跑全绿（关后台 tab 的
   offscreen 1 条 + `document.row` 3 条，后者根因是分页用例遗留搜索词）；第二轮 **15m45s**
-  （修掉搜索词遗留后），仅关后台 tab 1 条失败重跑全绿。9 条故障代理用例在 deep 下 skip
+  （修掉搜索词遗留后），仅关后台 tab 1 条失败重跑全绿（该条同日已修，见「后续变更」）。
+  9 条故障代理用例在 deep 下 skip
   （故障代理只在 `--regress` 启动），实际执行 42 条。报告
   `.opencode/html/uitest-p0b/20261212-125618-parallel/report.html`、
   `.opencode/html/uitest-p0b/20261212-140704-parallel/report.html`。B10 的 fast 3/3、

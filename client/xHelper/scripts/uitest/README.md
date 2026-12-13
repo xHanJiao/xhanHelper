@@ -52,7 +52,10 @@ client/xHelper/scripts/uitest/run_nightly.sh             # 睡前：等空闲 �
 
 - **slot 数按机器调**：`uitest.json` 的 `app_slots`（默认 2）/ `fast_app_slots`（默认 2）→
   `XHAN_UITEST_APP_SLOTS` / `XHAN_UITEST_FAST_APP_SLOTS` → `--slots N`，后者覆盖前者。
-  8GB M1 的 fast 用 3 个；如果内存吃紧再退回 2 个。
+  8GB M1 固定 2 个（3 个 slot 的实测净收益为负，2026-12-13 起不再用 3）。
+- **多 worktree 并行**：一台 Mac 同一时刻只跑一个 UI job。3–4 个 worktree 各自起 2 个
+  App slot 会打爆内存和物理输入；`--regress` 尤其要进设备队列（nightly / 发布前），
+  不要每个 worktree 各跑一遍。
 - **fast 不跑代码门**：它只构建 App + 跑 UI；`make ci` / `ci-frontend` / `swift test`
   由 pre-push 钩子或完整 `--regress` 守。
 - **夜间选档**：`run_nightly.sh` 等硬件空闲 5 分钟；如果最新 `--fast` 标记是绿且之后
@@ -92,7 +95,11 @@ client/xHelper/scripts/uitest/run_nightly.sh             # 睡前：等空闲 �
 - **需要侵入证据**：用户明确信号 + 离场后 `--intrusive`（约 15 分钟）。
 - **夜间补差**：`run_nightly.sh` 在 fast 绿后跑 `--deep`（侵入 + slow，实测约 16–17 分钟）。
 - **完整回归**：只在发布/B10 前、夜间 `run_nightly.sh` / `--regress`（约 25 分钟）；
-  不要把完整门当调试循环，修失败先跑受影响分片。
+  它是**设备任务**，进队列串行跑，不是每个 worktree 的日常门。不要把完整门当调试循环，
+  修失败先跑受影响分片。
+- **侵入档准入/复审**：只收 safe 测不了的物理输入/系统 UI；新增用例必须回答
+  “safe 为什么测不了”，并定期 review 有没有能移回 safe 的。清单、收益账和待执行批次见
+  [`docs/design/mac-apps/browser-uitest-harness/intrusive-tier.md`](../../../../docs/design/mac-apps/browser-uitest-harness/intrusive-tier.md)。
 - 判断用户是否离场：
 
 ```bash

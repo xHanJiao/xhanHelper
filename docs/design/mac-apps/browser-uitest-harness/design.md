@@ -964,6 +964,13 @@ client/xHelper/scripts/uitest/run_parallel.sh --plan-only    # 只打印作业�
   影响文件：`test_journeys.py`、`test_panel_states.py`、`test_layout.py`、
   `test_browser_bridge.py`、`test_state.py`、`state_adapter.py`、`state-map.md`、
   `README.md`、`uitest-explained.md`、`CASES.md`、`suite.json`。
+- 2026-12-13（侵入档准入 + 复审）：侵入档只收 safe 驱动不了的物理输入/系统 UI；
+  新增用例必须先回答“safe 为什么测不了”。复审 40 个函数 / 43 条：3 条可直接移 safe
+  （`native_02`、`deep_02`、`conversation_new_chat`）、7 条搜索类先用
+  `set_value_native` 实验、3 条等 `set_font_scale` / `set_draft_text`（Phase C）、
+  1 条观察、26 条保留。排期明确：`--fast` 属于每个 worktree；`--ship` / `--regress`
+  是设备任务，进队列串行，不作为每个 worktree 的日常门。详见
+  [`intrusive-tier.md`](intrusive-tier.md)。
 
 ## UI 覆盖路线图（2026-12-11，已拍板）
 

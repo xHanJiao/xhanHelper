@@ -314,6 +314,9 @@ func TestMainLoopToolSet(t *testing.T) {
 	if got := mainLoopResultCap(tool.ToolCall{Tool: "fs", Function: "read"}); got != 8000 {
 		t.Errorf("fs.read 上限 8000, got %d", got)
 	}
+	if got := mainLoopResultCap(tool.ToolCall{Tool: "fs", Function: "grep"}); got != 8000 {
+		t.Errorf("fs.grep 上限 8000, got %d", got)
+	}
 	if got := mainLoopResultCap(tool.ToolCall{Tool: "shell", Function: "run"}); got != 8000 {
 		t.Errorf("shell.run 上限 8000, got %d", got)
 	}
@@ -477,5 +480,8 @@ func TestExecuteConcurrently_WorkModeClientFuncGuard(t *testing.T) {
 	}
 	if !mainLoopAllowsClientTool("fs", "read") || mainLoopAllowsClientTool("fs", "write") || mainLoopAllowsClientTool("browser", "navigate") {
 		t.Error("客户端函数白名单语义错误")
+	}
+	if mainLoopAllowsClientToolFor("fs", "read", []string{"fs"}) {
+		t.Error("subagent_only_client_tools 隐藏组不应在执行层放行")
 	}
 }

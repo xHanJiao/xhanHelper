@@ -32,9 +32,7 @@ var mainLoopClientWhitelist = map[string][]string{
 func mainLoopResultCap(tc tool.ToolCall) int {
 	switch tc.Tool {
 	case "fs":
-		if tc.Function == "read" {
-			return 8000
-		}
+		return 8000
 	case "shell":
 		if tc.Function == "run" {
 			return 8000
@@ -57,4 +55,12 @@ func mainLoopAllowsServerTool(name string) bool {
 func mainLoopAllowsClientTool(serverName, funcName string) bool {
 	funcs, ok := mainLoopClientWhitelist[serverName]
 	return ok && slices.Contains(funcs, funcName)
+}
+
+// mainLoopAllowsClientToolFor — 叠加 subagent_only_client_tools 的隐藏组，执行面不宽于可见面。
+func mainLoopAllowsClientToolFor(serverName, funcName string, hidden []string) bool {
+	if slices.Contains(hidden, serverName) {
+		return false
+	}
+	return mainLoopAllowsClientTool(serverName, funcName)
 }

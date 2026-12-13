@@ -284,6 +284,8 @@ worker 协议影响 SSE `subagent` 事件与 task 卡片。用户在场 → 手�
 
 ## AGENTS.md 影响
 
+- `python3 scripts/check-agents-md.py` 当前报 `[STALE] Tool 表写了 expose_tools，源码没有该工具`；release 收口时删除该行并把「渐进式工具暴露」段改为「主循环固定工具集 + worker 组级 expose」。
+
 - 「Tool 系统」：`task` 从 4 类子 agent 改为通用 worker + 5 工具组；主循环不再有 `expose_tools`；document/html/web/检索/image 检索/fs 写/user_action_log 归 worker。
 - 「架构 · 一次聊天」：主循环工具集固定；worker 动态组启用。
 - 「数据模型」：`ConversationExtra` 新增 `worker_tools`。
@@ -319,6 +321,9 @@ worker 协议影响 SSE `subagent` 事件与 task 卡片。用户在场 → 手�
 - `cd front-end && node --test "src/**/*.test.js"`：100 通过；`vite build`：通过（worktree 缺 node_modules，临时软链主 worktree 依赖）。
 - `cd client/xHelper && swift test`：通过（含新增 worker_result 解析用例）。
 - 真实链路冒烟（`APP_ENV=test` + 独立 SQLite + 真实 LLM）：主循环只下发 8 个工具；`task.run(tools=["retrieval"])` → worker 6 轮检索 → `<worker_result>` 回填 → 主循环正常回复；子会话与完整结果落库；日志无报错。
+- UI 门首轮 69/70：journey_02 仍用旧 `document` 提示词导致失败；同步改为 `task(tools=["content"])` 后复跑通过。复跑中又发现 content task 被自身组预扫误 taint，导致 worker 的 document 写被拦；已改为 task 只继承本批之前 state + 非 task 不可信来源，并补测试。
+
+- 评审：第三轮 VERDICT PASS；无 P0/P1/P2。两个 P3（旧测试名与新 guard 相反、执行 guard 未叠加 `subagent_only_client_tools`）已顺手修掉。
 
 ### 14.4 未验证 / 待办
 

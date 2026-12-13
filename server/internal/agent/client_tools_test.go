@@ -511,8 +511,8 @@ func TestMkLlmChatReq_PlanModeInjectsFSReadOnly(t *testing.T) {
 	}
 }
 
-func TestExecuteConcurrently_WorkModeAllowsClientWrite(t *testing.T) {
-	o := &Orchestrator{clientBridge: NewClientToolBridge(), clientToolTimeout: 50 * time.Millisecond}
+func TestExecuteConcurrently_WorkModeRejectsClientWrite(t *testing.T) {
+	o := &Orchestrator{enforceMainLoopTools: true}
 	events := make(chan *llm.StreamEvent, 16)
 	state := &reactState{}
 	calls := []tool.ToolCall{{Tool: "browser", Function: "agent_browser_click"}}
@@ -521,8 +521,8 @@ func TestExecuteConcurrently_WorkModeAllowsClientWrite(t *testing.T) {
 		tool.NewRegistry(), calls, map[string]bool{"browser": true}, state,
 		model.ConvModeWork, nil)
 
-	if strings.Contains(results[0].result.Error, "计划模式") {
-		t.Errorf("work 模式客户端写工具应放行, got: %s", results[0].result.Error)
+	if results[0].result.Success || !strings.Contains(results[0].result.Error, "主循环无权") {
+		t.Errorf("work 模式浏览器写应被主循环 guard 拒绝, got: %+v", results[0].result)
 	}
 }
 

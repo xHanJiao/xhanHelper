@@ -194,7 +194,7 @@ func (o *Orchestrator) executeConcurrently(ctx context.Context, events chan<- *l
 				Error: fmt.Sprintf("当前处于计划模式，本模式仅允许只读操作，禁止执行 %s.%s。请仅进行方案讨论；如需执行操作，请让用户退出计划模式。", tc.Tool, tc.Function)}}
 			continue
 		}
-		if !model.ModeRestrictsTools(mode) && o.enforceMainLoopTools && !mainLoopAllowsClientTool(tc.Tool, tc.Function) {
+		if !model.ModeRestrictsTools(mode) && o.enforceMainLoopTools && !mainLoopAllowsClientToolFor(tc.Tool, tc.Function, o.subAgentOnlyClientTools) {
 			log.Printf("[orch] main-loop client guard: %s.%s not allowed", tc.Tool, tc.Function)
 			results[idx] = toolExecResult{tc: tc, result: &tool.Result{Success: false,
 				Error: fmt.Sprintf("主循环无权调用客户端工具 '%s__%s'（写操作/浏览器必须通过 task worker）", tc.Tool, tc.Function)}}

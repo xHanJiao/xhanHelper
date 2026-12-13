@@ -44,7 +44,7 @@ func (e *webUpstreamError) Error() string {
 }
 
 // WebTool — 联网工具：DeepSeek 官方 Search（网页搜索）+ Fetch（网页正文抓取）。
-// 主循环可见（经 expose_tools 按需暴露），两个函数均只读。
+// P3 起归入 worker 的 content 组；两个函数均只读。
 type WebTool struct {
 	client          *http.Client
 	baseURL         string

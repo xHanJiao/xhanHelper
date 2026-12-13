@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"log"
-	"sort"
 	"strings"
 	"time"
 
@@ -111,8 +110,6 @@ func (o *Orchestrator) runReActLoop(
 			log.Printf("[orch] save image_cards_json error: %v", err)
 		}
 	}()
-	o.loadExposure(ctx, req, userMsg, state)
-	defer o.persistExposure(ctx, req, userMsg, state)
 
 	maxIter := o.maxIterations
 	if req.MaxIterations > 0 {
@@ -151,75 +148,6 @@ func (o *Orchestrator) runFinalRound(
 		o.sendEvent(events, &llm.StreamEvent{Type: "error", Error: UserErrorMessage(ErrMaxIterations)})
 		state.outcome = activity.OutcomeFailed
 		o.emitDone(events, req.ConversationID, state.lastAssistantMsgID, state.userMsgID, "max iterations reached", idsByTypeFromResult(retrieveResult), state.artifactRefs, state.imageCards, state.maxPromptTokens, o.contextWindowFor(req.DeepMode && o.proClient != nil))
-	}
-}
-
-// exposureWindowKey 返回当前会话窗口的暴露 key（与 prepareUserMsg 的 SessionStart 同口径）。
-func exposureWindowKey(req *RunRequest, userMsg *model.Message) string {
-	if req.Window.IsNewSession {
-		return userMsg.ID
-	}
-	return req.Window.SessionStartMsgID
-}
-
-// loadExposure 从会话 Extra 加载本窗口的已暴露函数。
-// key 不匹配（新窗口/无记录）→ 空集。仅 native FC 主循环使用。
-// 兼容旧格式：裸组名条目（无 "."）展开为该组全部函数。
-func (o *Orchestrator) loadExposure(ctx context.Context, req *RunRequest, userMsg *model.Message, state *reactState) {
-	state.exposedTools = map[string]bool{}
-	if model.ModeRestrictsTools(req.Mode) {
-		return
-	}
-	extra, err := o.convRepo.GetExtra(ctx, req.ConversationID)
-	if err != nil {
-		log.Printf("[orch] loadExposure GetExtra error: %v", err)
-		return
-	}
-	if extra == nil || extra.ToolExposure == nil {
-		return
-	}
-	if extra.ToolExposure.SessionStartMsgID != exposureWindowKey(req, userMsg) {
-		return // 旧窗口记录，自然失效
-	}
-	for _, entry := range extra.ToolExposure.Tools {
-		if strings.Contains(entry, ".") {
-			state.exposedTools[entry] = true
-			continue
-		}
-		if t := o.registry.Get(entry); t != nil {
-			for _, f := range t.Functions() {
-				state.exposedTools[entry+"."+f.Name] = true
-			}
-		}
-	}
-}
-
-// persistExposure 把本窗口的已暴露函数写回会话 Extra。
-// 走事务内的 UpdateExtraField 读-改-写，只改 ToolExposure 字段，绝不覆盖并发写入的其它字段
-// （used_tool_ids / subagent_type 等）。空集不写（避免无意义 DB 写）。
-// 持久化失败降级为日志（下次 run 重新暴露，无副作用）。
-func (o *Orchestrator) persistExposure(ctx context.Context, req *RunRequest, userMsg *model.Message, state *reactState) {
-	if model.ModeRestrictsTools(req.Mode) || len(state.exposedTools) == 0 {
-		return
-	}
-	state.expMutex.Lock()
-	entries := make([]string, 0, len(state.exposedTools))
-	for e := range state.exposedTools {
-		entries = append(entries, e)
-	}
-	sort.Strings(entries)
-	state.expMutex.Unlock()
-
-	key := exposureWindowKey(req, userMsg)
-	err := o.convRepo.UpdateExtraField(ctx, req.ConversationID, func(extra *model.ConversationExtra) {
-		if extra.ToolExposure == nil {
-			extra.ToolExposure = &model.ToolExposure{}
-		}
-		extra.ToolExposure.SessionStartMsgID = key
-		extra.ToolExposure.Tools = entries
-	})
-	if err != nil {
-		log.Printf("[orch] persistExposure UpdateExtraField error: %v", err)
 	}
 }
 
@@ -314,24 +242,17 @@ func (o *Orchestrator) mkLlmChatReq(req *RunRequest, systemPrompt string, state 
 	}
 	var tools []llm.ToolDefinition
 	excludes := o.runExcludes(state)
-	// plan：服务端只读函数 + 客户端 fs 只读三函数（写操作执行级仍被拦截）；work：渐进式暴露。
+	// plan：服务端只读函数 + 客户端 fs 只读三函数（写操作执行级仍被拦截）；work：固定小工具集。
 	if !state.finalRound && req.Mode == model.ConvModePlan {
 		tools = filterToolDefs(o.registry.ReadOnlyToolDefinitions(), excludes)
 		tools = append(tools, filterToolDefs(buildClientToolDefs(planAllowedClientTools(req.ClientTools), o.registry), excludes)...)
 	} else if !state.finalRound {
-		// 渐进式暴露：常驻 expose_tools + 已暴露函数（函数粒度）的完整定义 + 客户端工具。
-		state.expMutex.Lock()
-		exposed := make([]string, 0, len(state.exposedTools))
-		for e := range state.exposedTools {
-			exposed = append(exposed, e)
-		}
-		sort.Strings(exposed)
-		state.expMutex.Unlock()
-		tools = append(tools, o.exposeToolsDefinition())
-		exposedDefs := o.registry.GetLLMToolsFiltered(exposedFuncTools(exposed))
-		tools = append(tools, filterExposedFuncDefs(exposedDefs, exposed)...)
-		tools = append(tools, filterExposedFuncDefs(buildClientToolDefs(filterSubAgentOnlyClientTools(req.ClientTools, o.subAgentOnlyClientTools), o.registry), exposed)...)
-		tools = filterToolDefs(tools, excludes)
+		// P3：主循环固定工具集，重内容工具全部走 task/worker。
+		// 不再注入 expose_tools，也不再把 document/html/web/检索放进请求体。
+		tools = filterToolDefs(o.registry.GetLLMToolsFiltered(mainLoopServerTools), excludes)
+		mainClient := mainLoopClientTools(req.ClientTools, o.subAgentOnlyClientTools, req.Mode)
+		clientDefs := buildClientToolDefs(mainClient, o.registry)
+		tools = append(tools, filterToolDefs(clientDefs, excludes)...)
 	}
 	// 语音轮：最后一次工具返回后补一句「只回结论」。只改本次请求的副本，
 	// state.msgs 与落库内容都不动；消息序列仍是 assistant(tool_calls) → tool，不插 user 消息。

@@ -125,11 +125,6 @@ type reactState struct {
 	outcome                string   // 本轮 turn 的 outcome（activity.Outcome*），供 chat.turn.ended
 	tainted                bool     // 本次 Run 内读过网页/浏览器等不可信内容；用于客户端 sink 与服务端写门控
 
-	// 渐进式工具暴露：本会话窗口内已启用的函数（仅 native FC 主循环使用）。
-	// key = "组名.函数名"（如 "note.search"）。
-	exposedTools map[string]bool
-	expMutex     sync.Mutex // 并发工具调用写 exposedTools 用
-
 	// extraExcludes — 本轮追加隐藏的工具（无痕会话隐藏 record_memory）。
 	// 与全局 chat.tool_excludes 合并后生效，不写回 Orchestrator，避免污染其他会话。
 	extraExcludes []string
@@ -374,22 +369,15 @@ func (o *Orchestrator) Run(ctx context.Context, req *RunRequest) (<-chan *llm.St
 	log.Printf("[orch] run start: model=%s, msgs=%d, client_tools=%d", o.pickClient(req).ModelName(), len(req.Messages), len(req.ClientTools))
 
 	// 1. 静态 system prompt + 稳定上下文（画像+摘要，会话内字节稳定）
-	// 客户端工具目录：仅 work 模式生成（客户端工具经 expose_tools 渐进暴露，
-	// 不再无条件下发；目录并入「工具使用」段，是 LLM 发现客户端工具的唯一渠道）。
-	// plan 模式不放行渐进暴露，其 fs 只读定义直接随请求体 tools 下发，不走目录。
-	clientCatalog := ""
-	if !model.ModeRestrictsTools(req.Mode) {
-		clientCatalog = clientToolCatalog(filterSubAgentOnlyClientTools(req.ClientTools, o.subAgentOnlyClientTools), o.registry)
-	}
+	// P3 起主循环工具集固定，客户端工具完整定义随请求体下发，不再注入客户端目录。
 	stableXML := o.buildStableContextXML(ctx, req)
 	result, err := o.systemPromptBuilder.Build(ctx, promptbuilder.BuildOptions{
-		UserID:            req.UserID,
-		AgentPrompt:       req.AgentSystemPrompt,
-		Mode:              req.Mode,
-		StableContextXML:  stableXML,
-		ClientToolCatalog: clientCatalog,
-		BriefAnswer:       req.BriefAnswer,
-		VoiceMode:         req.VoiceMode,
+		UserID:           req.UserID,
+		AgentPrompt:      req.AgentSystemPrompt,
+		Mode:             req.Mode,
+		StableContextXML: stableXML,
+		BriefAnswer:      req.BriefAnswer,
+		VoiceMode:        req.VoiceMode,
 	})
 	if err != nil {
 		log.Printf("[orch] prompt build error: %v", err)

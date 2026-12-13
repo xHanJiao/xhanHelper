@@ -71,6 +71,9 @@ type SubAgentExt struct {
 	MsgSink      MsgSink // 可选持久化回调，nil=纯内存
 	// Tainted — 父 Run 已读过网页/浏览器内容；子 agent 继承后，其客户端 sink 也强制确认。
 	Tainted bool
+	// EnableWorkerTools — worker 内部 expose_tools.enable 回调（nil=不启用动态工具组）。
+	// 返回新增工具定义、客户端工具与运行时白名单；MiniReAct 负责合并到下一轮请求。
+	EnableWorkerTools func(groups []string) (*workerToolEnable, error)
 }
 
 // MsgSink — MiniReAct 的可选持久化回调。nil = 纯内存运行（profile_worker 现状）。
@@ -346,7 +349,9 @@ func (m *MiniReAct) executeToolCalls(ctx context.Context, msgs []llm.Message, na
 		}
 
 		var result *tool.Result
-		if m.subAgent.AllowedTools != nil {
+		if tc.Tool == "expose_tools" && m.subAgent.EnableWorkerTools != nil {
+			result = m.enableWorkerTools(tc)
+		} else if m.subAgent.AllowedTools != nil {
 			// 白名单 guard：LLM 幻觉出未授权工具/函数（原生 FC 下本不应发生，防御性拦截）。
 			// key 不存在 → 拒绝；value nil → 该 server 全部函数放行；value 非 nil → 函数级过滤
 			funcs, restricted := m.subAgent.AllowedTools[tc.Tool]
@@ -404,6 +409,109 @@ func (m *MiniReAct) executeToolCalls(ctx context.Context, msgs []llm.Message, na
 		msgs = append(msgs, llm.Message{Role: "tool", Content: string(llmJSON), ToolCallID: nativeTCs[i].ID})
 	}
 	return msgs
+}
+
+// enableWorkerTools 处理 worker 的 expose_tools.enable：合并新组定义 / 客户端工具 / 白名单。
+// 只影响后续轮次请求；当前轮工具结果照常回填。
+func (m *MiniReAct) enableWorkerTools(tc tool.ToolCall) *tool.Result {
+	var a struct {
+		Groups []string `json:"groups"`
+	}
+	if err := json.Unmarshal(tc.Args, &a); err != nil {
+		return &tool.Result{Success: false, Error: "expose_tools 参数解析失败: " + err.Error()}
+	}
+	add, err := m.subAgent.EnableWorkerTools(a.Groups)
+	if err != nil {
+		return &tool.Result{Success: false, Error: err.Error()}
+	}
+	if add == nil {
+		return &tool.Result{Success: false, Error: "expose_tools 未返回结果"}
+	}
+	m.tools = mergeToolDefs(m.tools, add.defs)
+	m.subAgent.ClientTools = appendClientTools(m.subAgent.ClientTools, add.clientTools)
+	m.clientIdx = clientToolIndex(m.subAgent.ClientTools, m.toolRegistry)
+	m.mergeAllowedTools(add.allowed)
+	data, err := json.Marshal(map[string]string{"message": add.message})
+	if err != nil {
+		return &tool.Result{Success: false, Error: "expose_tools 结果序列化失败: " + err.Error()}
+	}
+	log.Printf("mini_react[%s] expose_tools enabled: groups=%v new_defs=%d", m.caller, a.Groups, len(add.defs))
+	return &tool.Result{Success: true, Data: data}
+}
+
+// mergeToolDefs 按工具名合并定义：已有工具只补缺失函数，新工具追加。保持原有顺序。
+func mergeToolDefs(existing, added []llm.ToolDefinition) []llm.ToolDefinition {
+	if len(added) == 0 {
+		return existing
+	}
+	idx := make(map[string]int, len(existing))
+	for i := range existing {
+		idx[existing[i].Name] = i
+	}
+	for _, d := range added {
+		if i, ok := idx[d.Name]; ok {
+			have := make(map[string]bool, len(existing[i].Functions))
+			for _, f := range existing[i].Functions {
+				have[f.Name] = true
+			}
+			for _, f := range d.Functions {
+				if !have[f.Name] {
+					existing[i].Functions = append(existing[i].Functions, f)
+				}
+			}
+			continue
+		}
+		idx[d.Name] = len(existing)
+		existing = append(existing, d)
+	}
+	return existing
+}
+
+// mergeAllowedTools 合并白名单：已有 nil（整组放行）优先；否则做函数并集。
+func (m *MiniReAct) mergeAllowedTools(added map[string][]string) {
+	if len(added) == 0 {
+		return
+	}
+	if m.subAgent.AllowedTools == nil {
+		m.subAgent.AllowedTools = make(map[string][]string, len(added))
+	}
+	for k, v := range added {
+		cur, ok := m.subAgent.AllowedTools[k]
+		if !ok {
+			m.subAgent.AllowedTools[k] = v
+			continue
+		}
+		if cur == nil || v == nil {
+			m.subAgent.AllowedTools[k] = nil
+			continue
+		}
+		for _, f := range v {
+			if !slices.Contains(cur, f) {
+				cur = append(cur, f)
+			}
+		}
+		m.subAgent.AllowedTools[k] = cur
+	}
+}
+
+// appendClientTools 按 server_name + 函数名去重追加客户端工具。
+func appendClientTools(existing, added []ClientTool) []ClientTool {
+	if len(added) == 0 {
+		return existing
+	}
+	seen := make(map[string]bool, len(existing))
+	for _, c := range existing {
+		seen[c.ServerName+"__"+c.Name] = true
+	}
+	for _, c := range added {
+		key := c.ServerName + "__" + c.Name
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		existing = append(existing, c)
+	}
+	return existing
 }
 
 // truncateToolResultJSON 对 tool.Result 的 JSON 做保结构截断（替代裸字节切片）。

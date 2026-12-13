@@ -355,7 +355,7 @@ func TestWeb_QuotaExhausted(t *testing.T) {
 		if res.Success {
 			t.Fatalf("%s 额度耗尽应失败", fn)
 		}
-		if !strings.Contains(res.Error, "额度已用完") || !strings.Contains(res.Error, "web_explore") {
+		if !strings.Contains(res.Error, "额度已用完") || !strings.Contains(res.Error, "browser") {
 			t.Errorf("%s 错误文案应给出额度与降级路径，got %q", fn, res.Error)
 		}
 	}

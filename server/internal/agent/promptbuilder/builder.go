@@ -22,7 +22,7 @@ type PromptBuilder struct {
 // NewPromptBuilder 创建构建器。
 func NewPromptBuilder(
 	basePrompt string,
-	registry *tool.Registry,
+	_ *tool.Registry,
 	promptResolver PromptResolver,
 	enableUserContextTrigger bool,
 ) *PromptBuilder {
@@ -31,19 +31,15 @@ func NewPromptBuilder(
 	preRoleStatic = append(preRoleStatic, &replyFormProvider{})
 	// answer_length 排在最后，仍按 opts.BriefAnswer 条件注入
 	preRoleStatic = append(preRoleStatic, &answerLengthProvider{})
-	// 主聊天只走原生 FC：常驻渐进式工具目录（完整函数定义随请求体 tools 下发）
-	postRoleStatic := []StaticProvider{&toolCatalogProvider{registry: registry}}
+	// 主聊天只走原生 FC：工具定义随请求体 tools 下发，prompt 只留固定短提示。
+	postRoleStatic := []StaticProvider{&toolCatalogProvider{}}
 
 	// 工具规则：跟着工具目录走，不再混进行为准则（人格 ≠ 工具操作）。
-	// 这些规则对应的动作在 plan 模式都被拦（task 非只读、event.enable / html.patch 写操作），
-	// 因此只在 work 模式渲染，见 Build 的 Layer 3.5。
+	// 这些规则对应的动作在 plan 模式都被拦（task 非只读），因此只在 work 模式渲染。
 	toolRules := []StaticProvider{&subagentPriorityProvider{}, &eventOverviewProvider{}}
 	if enableUserContextTrigger {
 		toolRules = append(toolRules, &userContextTriggerProvider{})
 	}
-	// HTML 页面改版的动作选择：不依赖渐进暴露，必须在 enable html 之前可见
-	// （docs/design/html-artifact/fine-grained-edit.md §4.7）
-	toolRules = append(toolRules, &artifactEditProvider{})
 
 	return &PromptBuilder{
 		basePrompt:     basePrompt,
@@ -60,7 +56,7 @@ func NewPromptBuilder(
 // Build 构建静态 system prompt（行为准则 + 角色定义 + 工具定义）。
 //
 // 前缀缓存说明：本函数输出是 system prompt，会话内字节稳定才命中 DeepSeek 前缀缓存。
-// 现有两处按请求变化的判断（plan / ClientToolCatalog）与新增的 BriefAnswer 都属于
+// 现有按请求变化的判断（plan / BriefAnswer / VoiceMode）都属于
 // 「刻意为之的逐请求变化」：带 brief_answer 的那一轮及其后一轮会丢失消息历史的缓存复用
 // （system prompt 在 |S| 处分叉）。低频动作（如用户主动开「精炼回答」）可接受，
 // 高频路径不要往这里加条件。
@@ -105,9 +101,6 @@ func (b *PromptBuilder) Build(ctx context.Context, opts BuildOptions) (*BuildRes
 			section = planModeReadOnlyNotice
 		default:
 			section = sp.Render(ctx)
-			if opts.ClientToolCatalog != "" {
-				section += "\n" + opts.ClientToolCatalog
-			}
 		}
 		if section == "" {
 			continue

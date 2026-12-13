@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -14,70 +13,6 @@ import (
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/tool"
 )
-
-// exposeToolsDefinition 返回唯一常驻工具 expose_tools 的完整定义（供请求体 tools 字段）。
-// 优先取注册表中的函数定义；未注册（测试/降级场景）回退内置定义，避免 schema 文案重复维护。
-func (o *Orchestrator) exposeToolsDefinition() llm.ToolDefinition {
-	t := o.registry.Get("expose_tools")
-	if t == nil {
-		fallback := tool.NewExposeToolsTool()
-		fns := fallback.Functions()
-		funcs := make([]llm.FuncDef, len(fns))
-		for i, f := range fns {
-			funcs[i] = llm.FuncDef{Name: f.Name, Description: f.Description, Parameters: f.Parameters}
-		}
-		return llm.ToolDefinition{Name: fallback.Name(), Description: fallback.Description(), Functions: funcs}
-	}
-	fns := t.Functions()
-	funcs := make([]llm.FuncDef, len(fns))
-	for i, f := range fns {
-		funcs[i] = llm.FuncDef{Name: f.Name, Description: f.Description, Parameters: f.Parameters}
-	}
-	return llm.ToolDefinition{Name: t.Name(), Description: t.Description(), Functions: funcs}
-}
-
-// exposedFuncTools 从扁平暴露集（"组名.函数名"）推导去重后的组名集合（供 GetLLMToolsFiltered 使用）。
-func exposedFuncTools(exposed []string) []string {
-	seen := make(map[string]bool, len(exposed))
-	names := make([]string, 0, len(exposed))
-	for _, e := range exposed {
-		name := e
-		if i := strings.IndexByte(e, '.'); i >= 0 {
-			name = e[:i]
-		}
-		if !seen[name] {
-			seen[name] = true
-			names = append(names, name)
-		}
-	}
-	return names
-}
-
-// filterExposedFuncDefs 按函数级暴露集过滤工具定义：每个 def 只保留 "组名.函数名" 在 exposed 中的
-// FuncDef；过滤后无函数的 def 丢弃。exposed 为空时返回 nil。
-func filterExposedFuncDefs(defs []llm.ToolDefinition, exposed []string) []llm.ToolDefinition {
-	if len(exposed) == 0 {
-		return nil
-	}
-	keep := make(map[string]bool, len(exposed))
-	for _, e := range exposed {
-		keep[e] = true
-	}
-	out := make([]llm.ToolDefinition, 0, len(defs))
-	for _, d := range defs {
-		kept := make([]llm.FuncDef, 0, len(d.Functions))
-		for _, fn := range d.Functions {
-			if keep[d.Name+"."+fn.Name] {
-				kept = append(kept, fn)
-			}
-		}
-		if len(kept) > 0 {
-			d.Functions = kept
-			out = append(out, d)
-		}
-	}
-	return out
-}
 
 // filterToolDefs 从工具定义中剔除配置排除的工具（按工具名精确匹配，控 token 成本）。
 func filterToolDefs(defs []llm.ToolDefinition, excludes []string) []llm.ToolDefinition {
@@ -103,6 +38,11 @@ func (o *Orchestrator) collectToolResultsNative(ctx context.Context, internalTCs
 		// res 由 executeConcurrently 保证每个下标都有值；这里不解引用兜底：缺了就该炸在明处。
 		res := toolCallResults[i].result
 		resJSON, err := json.Marshal(res)
+		if err == nil {
+			if limit := mainLoopResultCap(internalTCs[i]); limit > 0 && len(resJSON) > limit {
+				resJSON = truncateToolResultJSON(resJSON, limit)
+			}
+		}
 		eventJSON := resJSON
 		if err != nil {
 			// 只记一次：事件里同样塞不进 id（同一根因），客户端退回 FIFO 配对。
@@ -143,77 +83,6 @@ type toolExecResult struct {
 	result *tool.Result
 }
 
-// makeExposeFn 构造 expose_tools 的回调：组级校验（存在/未隐藏/未排除/非 expose_tools 自身，
-// 客户端工具组按上报的 server_name 识别）+ 函数级校验（函数名存在于该组 Functions()），
-// 合法函数写入 state.exposedTools（并发安全）。
-// 组级失败以组名入 Rejected，函数级失败以 "组名.函数名" 入 Rejected。返回结果含可用组全集，供 LLM 纠正。
-func (o *Orchestrator) makeExposeFn(state *reactState, clientGroups map[string]map[string]bool) func(specs []tool.ExposeSpec) *tool.ExposeResult {
-	excludes := o.runExcludes(state)
-	excluded := make(map[string]bool, len(excludes))
-	for _, n := range excludes {
-		excluded[n] = true
-	}
-	// 已隐藏/本轮排除的组不进 available：否则模型看到一个「可启用」却永远被拒的组，白费一轮。
-	available := make([]string, 0, len(o.registry.VisibleToolNames())+len(clientGroups))
-	for _, n := range o.registry.VisibleToolNames() {
-		if !excluded[n] {
-			available = append(available, n)
-		}
-	}
-	for g := range clientGroups {
-		if !excluded[g] {
-			available = append(available, g)
-		}
-	}
-	sort.Strings(available)
-	return func(specs []tool.ExposeSpec) *tool.ExposeResult {
-		res := &tool.ExposeResult{Enabled: []string{}, Rejected: []string{}, Available: available}
-		state.expMutex.Lock()
-		defer state.expMutex.Unlock()
-		for _, spec := range specs {
-			g := spec.Tool
-			switch {
-			case g == "expose_tools":
-				res.Rejected = append(res.Rejected, g)
-			case excluded[g]:
-				res.Rejected = append(res.Rejected, g)
-			case o.registry.Has(g) && !o.registry.IsHidden(g):
-				o.exposeServerGroup(res, state, spec, g)
-			case clientGroups[g] != nil:
-				for _, fn := range spec.Functions {
-					key := g + "." + fn
-					if !clientGroups[g][fn] {
-						res.Rejected = append(res.Rejected, key)
-						continue
-					}
-					state.exposedTools[key] = true
-					res.Enabled = append(res.Enabled, key)
-				}
-			default:
-				res.Rejected = append(res.Rejected, g)
-			}
-		}
-		return res
-	}
-}
-
-// exposeServerGroup 校验并暴露一个服务端注册表工具组的函数。
-func (o *Orchestrator) exposeServerGroup(res *tool.ExposeResult, state *reactState, spec tool.ExposeSpec, g string) {
-	defined := make(map[string]bool)
-	for _, f := range o.registry.Get(g).Functions() {
-		defined[f.Name] = true
-	}
-	for _, fn := range spec.Functions {
-		key := g + "." + fn
-		if !defined[fn] {
-			res.Rejected = append(res.Rejected, key)
-			continue
-		}
-		state.exposedTools[key] = true
-		res.Enabled = append(res.Enabled, key)
-	}
-}
-
 // injectExcludeIDs 将 exclude_ids（已注入的记忆 ID）注入到 memory_search 工具的 args 中
 func (o *Orchestrator) executeConcurrently(ctx context.Context, events chan<- *llm.StreamEvent, userID, convID, turnID string,
 	registry *tool.Registry, toolCalls []tool.ToolCall, clientIdx map[string]bool, state *reactState,
@@ -232,8 +101,6 @@ func (o *Orchestrator) executeConcurrently(ctx context.Context, events chan<- *l
 	results := make([]toolExecResult, len(toolCalls))
 
 	var clientCallIdxs []int // 客户端工具下标，串行执行（见设计文档第五节）
-
-	clientGroups := clientToolGroupMap(filterSubAgentOnlyClientToolInfos(clientTools, o.subAgentOnlyClientTools))
 
 	// 本批只要含不可信内容来源，就按 tainted 门控整批写操作：
 	// 同轮并行时结果还没返回，但写调用已经生成——不能等结果回来才置位。
@@ -278,7 +145,7 @@ func (o *Orchestrator) executeConcurrently(ctx context.Context, events chan<- *l
 						r = &tool.Result{Success: false, Error: fmt.Sprintf("工具执行异常: %v", p)}
 					}
 				}()
-				ec := &tool.ExecuteContext{Ctx: ctx, UserID: userID, ConvID: convID, TurnID: turnID, ToolCallID: call.ID, Mode: mode, Events: events, ClientTools: clientTools, Expose: o.makeExposeFn(state, clientGroups), UserImageIDs: state.userImageIDs, Tainted: batchTainted}
+				ec := &tool.ExecuteContext{Ctx: ctx, UserID: userID, ConvID: convID, TurnID: turnID, ToolCallID: call.ID, Mode: mode, Events: events, ClientTools: clientTools, UserImageIDs: state.userImageIDs, Tainted: batchTainted}
 				r = registry.ExecuteByName(ec, call.Tool, call.Function, call.Args)
 			}()
 

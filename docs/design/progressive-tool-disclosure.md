@@ -131,3 +131,7 @@ expose_tools 自身 schema 描述：`启用工具组。传组名列表（见系�
 - 暴露集 LRU/过期清理（窗口 key 自然失效）
 - doubao prompt-eng 路径的渐进透出（仍全量注入）
 - 配置开关（toolExcludes 已可兜底隐藏工具）
+
+## 后续变更（2026-12-13）
+
+主循环已不再使用渐进式工具暴露（P3 / `docs/design/worker-subagent/design.md`）：请求体直接下发固定的小工具集，`expose_tools` 从主循环移除；document / html / web / 检索 / image 检索 / fs 写 / user_action_log 全部隔离到通用 worker，由 worker 内部按工具组 enable。本文描述的窗口级暴露机制作为历史设计保留，不再对应主循环行为。

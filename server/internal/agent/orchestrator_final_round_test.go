@@ -200,7 +200,7 @@ func TestRunReActLoop_FinalRound_StateMsgsCarryInstruction(t *testing.T) {
 
 func TestMkLlmChatReq_FinalRound_NoTools(t *testing.T) {
 	reg := tool.NewRegistry()
-	reg.Register(&namedMockTool{name: "note", fns: []string{"record_note"}})
+	reg.Register(&fakeTool{name: "datetime"})
 	o := &Orchestrator{
 		contextFormatter: &mockFormatter{},
 		registry:         reg,
@@ -208,10 +208,13 @@ func TestMkLlmChatReq_FinalRound_NoTools(t *testing.T) {
 	req := &RunRequest{UserID: "u1"}
 	msgs := []llm.Message{{Role: "user", Content: "hi"}}
 
-	// 正常轮：常驻 expose_tools + 已暴露函数
-	normal := o.mkLlmChatReq(req, "sys", &reactState{msgs: msgs, exposedTools: map[string]bool{"note.record_note": true}})
-	if len(normal.Tools) == 0 {
-		t.Error("正常轮应下发工具定义")
+	// 正常轮：固定工具集下发（datetime 命中），不再有 expose_tools
+	normal := o.mkLlmChatReq(req, "sys", &reactState{msgs: msgs})
+	if !containsToolName(normal.Tools, "datetime") {
+		t.Error("正常轮应下发固定工具集里的 datetime")
+	}
+	if containsToolName(normal.Tools, "expose_tools") {
+		t.Error("主循环不应再下发 expose_tools")
 	}
 	// 收尾轮：禁工具
 	final := o.mkLlmChatReq(req, "sys", &reactState{msgs: msgs, finalRound: true})
@@ -235,11 +238,7 @@ func TestMkLlmChatReq_SubAgentOnlyClientTools_NotExposed(t *testing.T) {
 		{ServerName: "browser", Name: "navigate"},
 		{ServerName: "fs", Name: "read"},
 	}}
-	// 即使 exposedTools 里有 browser/fs 函数，主循环也绝不下发定义
-	state := &reactState{msgs: msgs, exposedTools: map[string]bool{
-		"browser.navigate": true,
-		"fs.read":          true,
-	}}
+	state := &reactState{msgs: msgs}
 	out := o.mkLlmChatReq(req, "sys", state)
 	for _, d := range out.Tools {
 		if d.Name == "browser" || d.Name == "fs" {
@@ -273,32 +272,32 @@ func TestMkLlmChatReq_PlanMode_OnlyReadOnlyTools(t *testing.T) {
 		registry:         reg,
 	}
 	msgs := []llm.Message{{Role: "user", Content: "hi"}}
-	clientTools := []ClientTool{{ServerName: "browser", Name: "navigate"}}
+	clientTools := []ClientTool{
+		{ServerName: "browser", Name: "navigate"},
+		{ServerName: "fs", Name: "read"},
+		{ServerName: "fs", Name: "write"},
+	}
 
-	// work 模式：常驻 expose_tools；客户端工具不再无条件下发（需先 expose_tools.enable）
+	// work 模式：主循环只下发 fs 只读三函数；browser / fs.write / expose_tools 都不下发
 	work := o.mkLlmChatReq(&RunRequest{UserID: "u1", Mode: model.ConvModeWork, ClientTools: clientTools}, "sys", &reactState{msgs: msgs})
-	if len(work.Tools) == 0 {
-		t.Error("work 模式应下发工具定义")
-	}
-	for _, d := range work.Tools {
-		if d.Name == "browser" {
-			t.Error("browser 未暴露时不应下发")
+	var fsDef *llm.ToolDefinition
+	for i := range work.Tools {
+		switch work.Tools[i].Name {
+		case "fs":
+			fsDef = &work.Tools[i]
+		case "browser", "expose_tools":
+			t.Errorf("work 模式不应下发 %s", work.Tools[i].Name)
 		}
 	}
-	// 暴露 browser.navigate 后：browser def 只含 navigate
-	exposed := o.mkLlmChatReq(&RunRequest{UserID: "u1", Mode: model.ConvModeWork, ClientTools: clientTools}, "sys",
-		&reactState{msgs: msgs, exposedTools: map[string]bool{"browser.navigate": true}})
-	var browser *llm.ToolDefinition
-	for i := range exposed.Tools {
-		if exposed.Tools[i].Name == "browser" {
-			browser = &exposed.Tools[i]
+	if fsDef == nil {
+		t.Fatal("work 模式应下发 fs 只读定义")
+	}
+	for _, f := range fsDef.Functions {
+		if f.Name != "glob" && f.Name != "grep" && f.Name != "read" {
+			t.Errorf("work 模式 fs 不应下发 %s", f.Name)
 		}
 	}
-	if browser == nil {
-		t.Error("暴露后应下发 browser def")
-	} else if len(browser.Functions) != 1 || browser.Functions[0].Name != "navigate" {
-		t.Errorf("browser 应只含 navigate, got %+v", browser.Functions)
-	}
+
 	// plan 模式：只下发服务端只读函数 + 客户端 fs 只读白名单，写函数与其它客户端工具都不下发，也不注入 expose_tools
 	plan := o.mkLlmChatReq(&RunRequest{UserID: "u1", Mode: model.ConvModePlan, ClientTools: clientTools}, "sys", &reactState{msgs: msgs})
 	var mixed *llm.ToolDefinition

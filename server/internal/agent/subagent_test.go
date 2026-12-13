@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -121,7 +122,7 @@ func TestDepthCheck_SubAgentRejectsNested(t *testing.T) {
 
 	orch := newSubAgentOrchestrator(&syncMockLLM{}, convRepo, msgRepo)
 	res := orch.RunSubAgent(ctx, &tool.SubAgentRunOptions{
-		SubAgentType: "web_explore", Description: "调研", Prompt: "p", ParentConvID: subID, ClientTools: testClientToolOpts(),
+		Tools: []string{"browser"}, Description: "调研", Objective: "p", ParentConvID: subID, ClientTools: testClientToolOpts(),
 	})
 	if res.Success {
 		t.Fatal("子会话再派生子任务应被拒绝")
@@ -142,11 +143,11 @@ func TestRunSubAgent_Completes(t *testing.T) {
 	}
 
 	llmClient := &syncMockLLM{responses: []llm.Message{
-		{Content: `<research_result>结论</research_result>`},
+		{Content: `<worker_result><summary>结论</summary></worker_result>`},
 	}}
 	orch := newSubAgentOrchestrator(llmClient, convRepo, msgRepo)
 	res := orch.RunSubAgent(ctx, &tool.SubAgentRunOptions{
-		SubAgentType: "web_explore", Description: "调研LLM", Prompt: "去调研", ParentConvID: mainID, ClientTools: testClientToolOpts(),
+		Description: "调研LLM", Objective: "去调研", Tools: []string{"browser"}, ParentConvID: mainID, ClientTools: testClientToolOpts(),
 	})
 
 	if !res.Success {
@@ -155,24 +156,25 @@ func TestRunSubAgent_Completes(t *testing.T) {
 	if res.State != "completed" || res.ConvID == "" {
 		t.Errorf("state/convID 错误: %+v", res)
 	}
-	if !strings.Contains(res.Text, "research_result") {
-		t.Errorf("Text 应为子 agent 最终回复: %s", res.Text)
+	if !strings.Contains(res.Text, "<worker_result") || !strings.Contains(res.Text, "结论") {
+		t.Errorf("Text 应为 worker_result envelope: %s", res.Text)
 	}
 
-	// 子会话存在且带 SubAgentType，用户列表不可见
 	subConv, err := convRepo.FindByID(ctx, res.ConvID)
 	if err != nil || subConv == nil {
 		t.Fatalf("子会话应存在: %v", err)
 	}
 	extra, err := convRepo.GetExtra(ctx, res.ConvID)
-	if err != nil || extra == nil || extra.SubAgentType != "web_explore" {
-		t.Errorf("子会话 Extra.SubAgentType 应为 explore: %+v", extra)
+	if err != nil || extra == nil || extra.SubAgentType != "worker" {
+		t.Errorf("子会话 Extra.SubAgentType 应为 worker: %+v", extra)
+	}
+	if len(extra.WorkerTools) != 1 || extra.WorkerTools[0] != "browser" {
+		t.Errorf("子会话应记录工具组: %+v", extra.WorkerTools)
 	}
 	if subConv.ParentID == nil || *subConv.ParentID != mainID {
 		t.Errorf("ParentID 应指向主会话: %v", subConv.ParentID)
 	}
 
-	// 消息落库（MsgSink）：user + assistant 各 1 条
 	var count int64
 	db.Model(&model.Message{}).Where("conversation_id = ?", res.ConvID).Count(&count)
 	if count != 2 {
@@ -195,7 +197,7 @@ func TestRunSubAgent_TimeoutSalvagesPartial(t *testing.T) {
 
 	start := time.Now()
 	res := orch.RunSubAgent(ctx, &tool.SubAgentRunOptions{
-		SubAgentType: "web_explore", Description: "调研", Prompt: "p", ParentConvID: mainID, ClientTools: testClientToolOpts(),
+		Description: "调研", Objective: "p", Tools: []string{"browser"}, ParentConvID: mainID, ClientTools: testClientToolOpts(),
 	})
 	if time.Since(start) > 2*time.Second {
 		t.Errorf("超时兜底过慢: %v", time.Since(start))
@@ -206,11 +208,10 @@ func TestRunSubAgent_TimeoutSalvagesPartial(t *testing.T) {
 	if res.State != "timeout" {
 		t.Errorf("state 应为 timeout, got %s", res.State)
 	}
-	if res.Text == "" {
-		t.Error("超时应返回部分成果文本（工具日志摘要）")
+	if !strings.Contains(res.Text, "<worker_result") {
+		t.Errorf("超时应返回 worker_result（含部分成果）: %s", res.Text)
 	}
 }
-
 func TestSubAgent_EventForwarding(t *testing.T) {
 	orch := &Orchestrator{}
 	mainEvents := make(chan *llm.StreamEvent, 16)
@@ -404,40 +405,55 @@ func TestSummarizeToolCallLog(t *testing.T) {
 	}
 }
 
-func TestBuildSubAgentSystemPrompt(t *testing.T) {
-	web := buildSubAgentSystemPrompt(subagentSpecs["web_explore"], 20, 600)
-	if !strings.Contains(web, "联网调研专家") || !strings.Contains(web, "当前时间") {
-		t.Errorf("web_explore system prompt 应含角色与时间: %s", web)
+func TestBuildWorkerSystemPrompt(t *testing.T) {
+	p := buildWorkerSystemPrompt([]string{"content", "retrieval"}, 20, 600)
+	if !strings.Contains(p, "worker") || !strings.Contains(p, "<worker_result>") {
+		t.Errorf("worker prompt 应含角色与输出契约: %s", p)
 	}
-	if !strings.Contains(web, "最多执行 19 轮工具调用") || !strings.Contains(web, "第 20 轮为强制总结轮") || !strings.Contains(web, "总时长约 600 秒") {
-		t.Errorf("web_explore system prompt 应含固定预算: %s", web)
+	if !strings.Contains(p, "最多执行 19 轮工具调用") || !strings.Contains(p, "第 20 轮为强制总结轮") || !strings.Contains(p, "总时长约 600 秒") {
+		t.Errorf("worker prompt 应含固定预算: %s", p)
 	}
-	file := buildSubAgentSystemPrompt(subagentSpecs["file_explore"], 20, 600)
-	if !strings.Contains(file, "本地文件与只读命令探索专家") {
-		t.Errorf("file_explore system prompt 应含本地探索角色: %s", file)
+	if !strings.Contains(p, contentPlaybook) || !strings.Contains(p, retrievalPlaybook) {
+		t.Errorf("worker prompt 应含初始组 playbook")
 	}
-	if !strings.Contains(file, "shell__run") {
-		t.Errorf("file_explore system prompt 应含 shell__run 能力: %s", file)
+	if strings.Contains(p, filesPlaybook) {
+		t.Errorf("未启用的组 playbook 不应进 system prompt")
 	}
-	if !strings.Contains(file, "最多执行 19 轮工具调用") {
-		t.Errorf("file_explore system prompt 应含预算: %s", file)
+}
+
+func TestWorkerGroupSpecs(t *testing.T) {
+	if len(workerGroupSpecs) != 5 {
+		t.Fatalf("应有 5 个工具组: %+v", workerGroupSpecs)
 	}
-	edit := buildSubAgentSystemPrompt(subagentSpecs["file_edit"], 20, 600)
-	if !strings.Contains(edit, "本地文件编辑专家") {
-		t.Errorf("file_edit system prompt 应含编辑角色: %s", edit)
+	content := workerGroupSpecs[workerGroupContent]
+	for _, want := range []string{"document", "html", "web", "image"} {
+		if !slices.Contains(content.serverTools, want) {
+			t.Errorf("content 组应含 %s: %v", want, content.serverTools)
+		}
 	}
-	if !strings.Contains(edit, "file_edit_result") {
-		t.Errorf("file_edit system prompt 应含输出结构: %s", edit)
+	ret := workerGroupSpecs[workerGroupRetrieval]
+	for _, want := range []string{"profile", "unified_search", "message_search", "get_summary", "event"} {
+		if !slices.Contains(ret.serverTools, want) {
+			t.Errorf("retrieval 组应含 %s: %v", want, ret.serverTools)
+		}
 	}
-	uc := buildSubAgentSystemPrompt(subagentSpecs["user_context"], 20, 600)
-	if !strings.Contains(uc, "用户信息检索专家") {
-		t.Errorf("user_context system prompt 应含检索角色: %s", uc)
+	files := workerGroupSpecs[workerGroupFiles]
+	if !files.requiresClient {
+		t.Error("files 组应 requiresClient")
 	}
-	if !strings.Contains(uc, "user_context_result") {
-		t.Errorf("user_context system prompt 应含输出结构: %s", uc)
+	if files.clientWhitelist["fs"] != nil || files.clientWhitelist["shell"] != nil {
+		t.Errorf("files 组 fs/shell 应整组放行: %+v", files.clientWhitelist)
 	}
-	if !strings.Contains(uc, "最多执行 19 轮工具调用") {
-		t.Errorf("user_context system prompt 应含预算: %s", uc)
+	browser := workerGroupSpecs[workerGroupBrowser]
+	if !browser.requiresClient {
+		t.Error("browser 组应 requiresClient")
+	}
+	if _, ok := browser.clientWhitelist["ui"]; !ok {
+		t.Error("browser 组应含 ui")
+	}
+	logs := workerGroupSpecs[workerGroupLogs]
+	if !slices.Contains(logs.serverTools, "user_action_log") {
+		t.Errorf("logs 组应含 user_action_log: %v", logs.serverTools)
 	}
 }
 
@@ -482,97 +498,6 @@ func TestFilterClientToolsByFuncWhitelist(t *testing.T) {
 	}
 }
 
-func TestSubAgentSpecs_DispatchTable(t *testing.T) {
-	if len(subagentSpecs) != 4 {
-		t.Fatalf("应有 4 种子 agent 类型: %+v", subagentSpecs)
-	}
-	web := subagentSpecs["web_explore"]
-	if !web.requiresClient || web.maxToolResult <= 0 {
-		t.Errorf("web_explore 应 requiresClient + 正数预算: %+v", web)
-	}
-	// webfetch 已从 web_explore 移除（用户决策：无用且费 token）
-	for _, n := range web.serverWhitelist {
-		if n == "webfetch" {
-			t.Error("web_explore 不应含 webfetch")
-		}
-	}
-	file := subagentSpecs["file_explore"]
-	if !file.requiresClient || file.maxToolResult <= web.maxToolResult {
-		t.Errorf("file_explore 应 requiresClient + 预算大于 web_explore: %+v", file)
-	}
-	// file_explore 客户端白名单：fs 只读三函数 + shell 只读命令 + ui
-	fsFuncs := file.clientWhitelist["fs"]
-	if fsFuncs == nil || strings.Join(fsFuncs, ",") != "glob,grep,read" {
-		t.Errorf("file_explore fs 白名单应只含 glob/grep/read: %v", fsFuncs)
-	}
-	shellFuncs := file.clientWhitelist["shell"]
-	if shellFuncs == nil || strings.Join(shellFuncs, ",") != "run" {
-		t.Errorf("file_explore shell 白名单应只含 run: %v", shellFuncs)
-	}
-	if _, ok := file.clientWhitelist["ui"]; !ok {
-		t.Error("file_explore 应含 ui（ask_user）")
-	}
-	// 服务端白名单不含 webfetch/检索类
-	for _, n := range file.serverWhitelist {
-		if n == "webfetch" || n == "search_notes_v2" || n == "unified_search" {
-			t.Errorf("file_explore 服务端白名单不应含 %s", n)
-		}
-	}
-	// file_edit：唯一开放 fs 写函数（write/edit）的子任务，需客户端
-	edit := subagentSpecs["file_edit"]
-	if !edit.requiresClient || edit.maxToolResult <= 0 {
-		t.Errorf("file_edit 应 requiresClient + 正数预算: %+v", edit)
-	}
-	editFsFuncs := edit.clientWhitelist["fs"]
-	if editFsFuncs == nil || strings.Join(editFsFuncs, ",") != "glob,grep,read,write,edit" {
-		t.Errorf("file_edit fs 白名单应含 glob/grep/read/write/edit: %v", editFsFuncs)
-	}
-	if _, ok := edit.clientWhitelist["ui"]; !ok {
-		t.Error("file_edit 应含 ui（ask_user）")
-	}
-	if !strings.Contains(edit.prompt, "file_edit_result") {
-		t.Error("file_edit prompt 应含输出结构 file_edit_result")
-	}
-	// 写能力只应出现在 file_edit：其它子任务不得放开 write/edit
-	for name, spec := range subagentSpecs {
-		if name == "file_edit" {
-			continue
-		}
-		for _, fn := range spec.clientWhitelist["fs"] {
-			if fn == "write" || fn == "edit" {
-				t.Errorf("%s 不应含写函数 %s", name, fn)
-			}
-		}
-	}
-	// user_context：纯服务端，不依赖客户端，检索是主力
-	uc := subagentSpecs["user_context"]
-	if uc.requiresClient {
-		t.Error("user_context 不应 requiresClient（纯服务端）")
-	}
-	if uc.clientWhitelist != nil {
-		t.Errorf("user_context 不应有客户端白名单: %+v", uc.clientWhitelist)
-	}
-	if uc.maxToolResult <= 2000 {
-		t.Errorf("user_context 预算应大于 2000（检索是主力，2000 会截断）: %d", uc.maxToolResult)
-	}
-	hasProfile := false
-	hasUnified := false
-	for _, n := range uc.serverWhitelist {
-		if n == "profile" {
-			hasProfile = true
-		}
-		if n == "unified_search" {
-			hasUnified = true
-		}
-	}
-	if !hasProfile || !hasUnified {
-		t.Errorf("user_context 服务端白名单应含 profile + unified_search: %v", uc.serverWhitelist)
-	}
-	if strings.Contains(uc.prompt, "task") {
-		t.Error("user_context prompt 不应提及 task（禁止套娃）")
-	}
-}
-
 func TestRunSubAgent_UnknownType(t *testing.T) {
 	convRepo, msgRepo, _, cleanup := setupSubAgentRepos(t)
 	defer cleanup()
@@ -587,7 +512,7 @@ func TestRunSubAgent_UnknownType(t *testing.T) {
 	if res.Success {
 		t.Fatal("未知类型应失败")
 	}
-	if !strings.Contains(res.Error, "未知子 agent 类型") {
+	if !strings.Contains(res.Error, "未知子任务类型") {
 		t.Errorf("应提示未知类型: %s", res.Error)
 	}
 	// 不创建子会话
@@ -608,19 +533,19 @@ func TestRunSubAgent_RequiresClient(t *testing.T) {
 	orch := newSubAgentOrchestrator(&syncMockLLM{}, convRepo, msgRepo)
 	// 请求未携带客户端工具（客户端离线）
 	res := orch.RunSubAgent(ctx, &tool.SubAgentRunOptions{
-		SubAgentType: "web_explore", Description: "调研", Prompt: "p", ParentConvID: "main-1",
+		Tools: []string{"browser"}, Description: "调研", Objective: "p", ParentConvID: "main-1",
 	})
 	if res.Success {
 		t.Fatal("客户端离线应失败")
 	}
-	if !strings.Contains(res.Error, "需要 macOS 客户端在线") {
+	if !strings.Contains(res.Error, "需要 macOS 客户端") {
 		t.Errorf("应提示客户端在线要求: %s", res.Error)
 	}
 	// file_explore 同理
 	res2 := orch.RunSubAgent(ctx, &tool.SubAgentRunOptions{
-		SubAgentType: "file_explore", Description: "检索", Prompt: "p", ParentConvID: "main-1",
+		Tools: []string{"files"}, Description: "检索", Objective: "p", ParentConvID: "main-1",
 	})
-	if res2.Success || !strings.Contains(res2.Error, "需要 macOS 客户端在线") {
+	if res2.Success || !strings.Contains(res2.Error, "需要 macOS 客户端") {
 		t.Errorf("file_explore 离线应失败: %+v", res2)
 	}
 	// 不创建子会话
@@ -640,10 +565,10 @@ func TestRunSubAgent_UserContext_NoClientRequired(t *testing.T) {
 	if err := convRepo.Create(ctx, &model.Conversation{ID: "main-1", UserID: "u1"}); err != nil {
 		t.Fatal(err)
 	}
-	orch := newSubAgentOrchestrator(&syncMockLLM{responses: []llm.Message{{Content: `<user_context_result>结论</user_context_result>`}}}, convRepo, msgRepo)
+	orch := newSubAgentOrchestrator(&syncMockLLM{responses: []llm.Message{{Content: `<worker_result><summary>结论</summary></worker_result>`}}}, convRepo, msgRepo)
 	orch.clientBridge = nil // user_context 不依赖客户端桥
 	res := orch.RunSubAgent(ctx, &tool.SubAgentRunOptions{
-		SubAgentType: "user_context", Description: "查我上次说的计划", Prompt: "p", ParentConvID: "main-1",
+		Tools: []string{"retrieval"}, Description: "查我上次说的计划", Objective: "p", ParentConvID: "main-1",
 	})
 	if !res.Success {
 		t.Fatalf("无客户端工具也应成功: %+v", res)
@@ -651,8 +576,8 @@ func TestRunSubAgent_UserContext_NoClientRequired(t *testing.T) {
 	if res.State != "completed" || res.ConvID == "" {
 		t.Errorf("state/convID 错误: %+v", res)
 	}
-	if !strings.Contains(res.Text, "user_context_result") {
-		t.Errorf("Text 应为子 agent 最终回复: %s", res.Text)
+	if !strings.Contains(res.Text, "<worker_result") {
+		t.Errorf("Text 应为 worker_result envelope: %s", res.Text)
 	}
 }
 
@@ -666,7 +591,7 @@ func TestRunSubAgent_FileExplore_ClientWithoutFs(t *testing.T) {
 	orch := newSubAgentOrchestrator(&syncMockLLM{}, convRepo, msgRepo)
 	// 客户端在线但只带浏览器工具（无 fs）
 	res := orch.RunSubAgent(ctx, &tool.SubAgentRunOptions{
-		SubAgentType: "file_explore", Description: "检索", Prompt: "p", ParentConvID: "main-1", ClientTools: testClientToolOpts(),
+		Tools: []string{"files"}, Description: "检索", Objective: "p", ParentConvID: "main-1", ClientTools: testClientToolOpts(),
 	})
 	if res.Success {
 		t.Fatal("file_explore 无 fs 工具应失败")
@@ -694,7 +619,7 @@ func TestRunSubAgent_Resume(t *testing.T) {
 	// 首跑：完成
 	orch := newSubAgentOrchestrator(&syncMockLLM{responses: []llm.Message{{Content: "结果A"}}}, convRepo, msgRepo)
 	res := orch.RunSubAgent(ctx, &tool.SubAgentRunOptions{
-		SubAgentType: "web_explore", Description: "调研", Prompt: "首跑任务", ParentConvID: "main-1", ClientTools: testClientToolOpts(),
+		Tools: []string{"browser"}, Description: "调研", Objective: "首跑任务", ParentConvID: "main-1", ClientTools: testClientToolOpts(),
 	})
 	if !res.Success {
 		t.Fatalf("首跑应成功: %+v", res)
@@ -704,7 +629,7 @@ func TestRunSubAgent_Resume(t *testing.T) {
 	llm2 := &syncMockLLM{responses: []llm.Message{{Content: "结果B"}}}
 	orch2 := newSubAgentOrchestrator(llm2, convRepo, msgRepo)
 	res2 := orch2.RunSubAgent(ctx, &tool.SubAgentRunOptions{
-		SubAgentType: "web_explore", Description: "调研", Prompt: "继续调研", ParentConvID: "main-1",
+		Tools: []string{"browser"}, Description: "调研", Objective: "继续调研", ParentConvID: "main-1",
 		ClientTools: testClientToolOpts(), TaskID: res.ConvID,
 	})
 	if !res2.Success {
@@ -767,9 +692,9 @@ func TestRunSubAgent_ResumeInvalidTaskID_Errors(t *testing.T) {
 	}
 
 	orch := newSubAgentOrchestrator(&syncMockLLM{responses: []llm.Message{{Content: "结果"}}}, convRepo, msgRepo)
-	for _, tid := range []string{"nonexistent", "other-sub", "other-parent-sub", "uc-sub"} {
+	for _, tid := range []string{"nonexistent", "other-sub", "other-parent-sub"} {
 		res := orch.RunSubAgent(ctx, &tool.SubAgentRunOptions{
-			SubAgentType: "web_explore", Description: "调研", Prompt: "p", ParentConvID: "main-1", ClientTools: testClientToolOpts(), TaskID: tid,
+			Tools: []string{"browser"}, Description: "调研", Objective: "p", ParentConvID: "main-1", ClientTools: testClientToolOpts(), TaskID: tid,
 		})
 		if res.Success {
 			t.Fatalf("task_id=%s 应报错而非静默新建: %+v", tid, res)
@@ -853,7 +778,7 @@ func TestRunSubAgent_CostScenario(t *testing.T) {
 
 	orch := newSubAgentOrchestrator(wrapped, convRepo, msgRepo)
 	res := orch.RunSubAgent(ctx, &tool.SubAgentRunOptions{
-		SubAgentType: "web_explore", Description: "调研", Prompt: "p", ParentConvID: "main-1", ClientTools: testClientToolOpts(),
+		Tools: []string{"browser"}, Description: "调研", Objective: "p", ParentConvID: "main-1", ClientTools: testClientToolOpts(),
 	})
 	if !res.Success {
 		t.Fatalf("RunSubAgent: %+v", res)
@@ -952,7 +877,7 @@ func TestRunSubAgent_ClosesTabsOnEnd(t *testing.T) {
 	}()
 
 	res := orch.RunSubAgent(ctx, &tool.SubAgentRunOptions{
-		SubAgentType: "web_explore", Description: "调研", Prompt: "p", ParentConvID: "main-1", MainEvents: mainEvents,
+		Tools: []string{"browser"}, Description: "调研", Objective: "p", ParentConvID: "main-1", MainEvents: mainEvents,
 		ClientTools: []tool.ClientToolInfo{{ServerName: "browser", Name: "agent_browser_open", IsReadOnly: true}},
 	})
 	if !res.Success {
@@ -998,7 +923,7 @@ func TestRunSubAgent_EmitsStartEnd(t *testing.T) {
 	}()
 
 	res := orch.RunSubAgent(ctx, &tool.SubAgentRunOptions{
-		SubAgentType: "web_explore", Description: "调研", Prompt: "p", ParentConvID: "main-1", ClientTools: testClientToolOpts(), MainEvents: mainEvents,
+		Tools: []string{"browser"}, Description: "调研", Objective: "p", ParentConvID: "main-1", ClientTools: testClientToolOpts(), MainEvents: mainEvents,
 	})
 	if !res.Success {
 		t.Fatalf("RunSubAgent: %+v", res)
@@ -1206,5 +1131,73 @@ func TestSubAgentMsgSink_DebugPersistOff_NoSubmit(t *testing.T) {
 	s.SaveAssistantMsg(llm.Message{Content: "回复", RequestJSON: &req})
 	if len(sink.submits) != 0 {
 		t.Fatalf("开关关闭不应提交, got %d", len(sink.submits))
+	}
+}
+
+// TestRunSubAgent_ResumeUnionGroups — 续跑工具组只增不减，并写回子会话。
+func TestRunSubAgent_ResumeUnionGroups(t *testing.T) {
+	convRepo, msgRepo, _, cleanup := setupSubAgentRepos(t)
+	defer cleanup()
+	ctx := context.Background()
+	if err := convRepo.Create(ctx, &model.Conversation{ID: "main-1", UserID: "u1"}); err != nil {
+		t.Fatal(err)
+	}
+	llm1 := &syncMockLLM{responses: []llm.Message{{Content: `<worker_result><summary>查完了</summary></worker_result>`}}}
+	orch := newSubAgentOrchestrator(llm1, convRepo, msgRepo)
+	res := orch.RunSubAgent(ctx, &tool.SubAgentRunOptions{
+		Description: "查资料", Objective: "查记忆", Tools: []string{"retrieval"}, ParentConvID: "main-1",
+	})
+	if !res.Success {
+		t.Fatalf("首跑失败: %+v", res)
+	}
+
+	llm2 := &syncMockLLM{responses: []llm.Message{{Content: `<worker_result><summary>改完了</summary></worker_result>`}}}
+	orch2 := newSubAgentOrchestrator(llm2, convRepo, msgRepo)
+	res2 := orch2.RunSubAgent(ctx, &tool.SubAgentRunOptions{
+		Description: "改文档", Objective: "改台账", Tools: []string{"content"}, TaskID: res.ConvID, ParentConvID: "main-1",
+	})
+	if !res2.Success || res2.ConvID != res.ConvID {
+		t.Fatalf("续跑失败或换了子会话: %+v", res2)
+	}
+	extra, err := convRepo.GetExtra(ctx, res.ConvID)
+	if err != nil || extra == nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(extra.WorkerTools, []string{"content", "retrieval"}) {
+		t.Errorf("工具组应并集写回: %v", extra.WorkerTools)
+	}
+	if extra.SubAgentType != "worker" {
+		t.Errorf("续跑后类型应为 worker: %s", extra.SubAgentType)
+	}
+}
+
+// TestRunSubAgent_LegacyResume — 旧 task_id（无 WorkerTools）按类型推导组并可并集。
+func TestRunSubAgent_LegacyResume(t *testing.T) {
+	convRepo, msgRepo, _, cleanup := setupSubAgentRepos(t)
+	defer cleanup()
+	ctx := context.Background()
+	if err := convRepo.Create(ctx, &model.Conversation{ID: "main-1", UserID: "u1"}); err != nil {
+		t.Fatal(err)
+	}
+	mainID := "main-1"
+	extraJSON, _ := json.Marshal(&model.ConversationExtra{SubAgentType: "web_explore"})
+	if err := convRepo.Create(ctx, &model.Conversation{ID: "old-sub", UserID: "u1", ParentID: &mainID, Extra: string(extraJSON)}); err != nil {
+		t.Fatal(err)
+	}
+	llm1 := &syncMockLLM{responses: []llm.Message{{Content: `<worker_result><summary>旧会话续跑</summary></worker_result>`}}}
+	orch := newSubAgentOrchestrator(llm1, convRepo, msgRepo)
+	res := orch.RunSubAgent(ctx, &tool.SubAgentRunOptions{
+		Description: "继续", Objective: "继续旧任务", Tools: []string{"retrieval"}, TaskID: "old-sub", ParentConvID: "main-1",
+		ClientTools: testClientToolOpts(),
+	})
+	if !res.Success || res.ConvID != "old-sub" {
+		t.Fatalf("旧 task_id 应可续跑: %+v", res)
+	}
+	extra, err := convRepo.GetExtra(ctx, "old-sub")
+	if err != nil || extra == nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(extra.WorkerTools, []string{"retrieval", "browser"}) {
+		t.Errorf("旧类型 + 新组应并集: %v", extra.WorkerTools)
 	}
 }

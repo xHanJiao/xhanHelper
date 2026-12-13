@@ -1,5 +1,8 @@
 # Phase 18：SubAgent 系统设计方案（分阶段实施）
 
+> 后续变更（2026-12-13）：4 类子 agent（web_explore / file_explore / file_edit / user_context）已合并为通用 worker + 5 个工具组，见 `docs/design/worker-subagent/design.md`。本文保留为历史设计；旧类型仅作为 task_id 续跑别名。
+
+
 ## 零、背景与目标
 
 ### 0.1 问题

@@ -17,10 +17,15 @@ type ClientToolInfo struct {
 
 // SubAgentRunOptions — task 工具向 runner 传递的参数
 type SubAgentRunOptions struct {
-	SubAgentType string                  // 子 agent 类型："web_explore" / "file_explore"
+	SubAgentType string                  // 旧类型（兼容）：web_explore / file_explore / file_edit / user_context
 	Description  string                  // 3-5 词任务描述
-	Prompt       string                  // 任务全文
-	TaskID       string                  // 续跑的子会话 ID（复用上下文，保留此前全部消息），空 = 新建
+	Objective    string                  // 一句话目标（≤500 字符）
+	Constraints  []string                // 约束（≤10 条 × 200 字符）
+	KnownContext []string                // 已知上下文（≤10 条 × 500 字符）
+	MustReturn   []string                // 期望返回项（≤10 条 × 200 字符）
+	Tools        []string                // worker 工具组：content / retrieval / files / browser / logs
+	Prompt       string                  // 旧字段（兼容）：objective 为空时作为 objective
+	TaskID       string                  // 续跑的子会话 ID（复用上下文，保留此前全部消息与工具组），空 = 新建
 	ParentConvID string                  // 主会话 ID
 	TurnID       string                  // 父 turn ID（subagent 继承，客户端子事件归组用）；后台任务为空
 	ClientTools  []ClientToolInfo        // 透传客户端工具定义（子任务依赖 macOS 客户端）
@@ -32,8 +37,8 @@ type SubAgentRunOptions struct {
 type SubAgentRunResult struct {
 	Success bool
 	Error   string
-	Text    string // 子 agent 最终回复（未包裹 <task> 标签，由 task 工具包裹）。
-	// 超时/失败时 Text 为工具日志摘要（部分成果），task 工具以 state=timeout/failed 包裹回传主 LLM
+	Text    string // 已格式化的 <worker_result> envelope（含 task_id/state），task 工具原样回传主 LLM。
+	// 超时/失败时 Text 仍为 envelope，summary/failed 里带部分成果。
 	ConvID string // 子会话 ID
 	State  string // 执行状态：completed | timeout | failed。空默认 completed
 }

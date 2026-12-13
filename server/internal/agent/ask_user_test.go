@@ -77,23 +77,17 @@ func TestMiniReAct_AskUserBudget(t *testing.T) {
 	}
 }
 
-func TestExplorePrompt_AskUserRules(t *testing.T) {
-	s := subagentSpecs["web_explore"].prompt
-	for _, want := range []string{"ask_user", "验证码", "哪个页面", "不得重复请求"} {
-		if !strings.Contains(s, want) {
-			t.Errorf("web_explore prompt 应含规则 %q", want)
+func TestWorkerBrowserGroup_AskUserRules(t *testing.T) {
+	spec := workerGroupSpecs[workerGroupBrowser]
+	for _, want := range []string{"ask_user", "验证码", "页面", "不得重复请求"} {
+		if !strings.Contains(spec.playbook, want) {
+			t.Errorf("browser playbook 应含规则 %q", want)
 		}
 	}
-}
-
-func TestExploreWhitelist_ContainsUI(t *testing.T) {
-	if _, ok := subagentSpecs["web_explore"].clientWhitelist["ui"]; !ok {
-		t.Error("web_explore 客户端白名单应含 ui（ask_user 运行时 guard 放行）")
+	if _, ok := spec.clientWhitelist["ui"]; !ok {
+		t.Error("browser 组客户端白名单应含 ui")
 	}
-	if _, ok := subagentSpecs["file_explore"].clientWhitelist["ui"]; !ok {
-		t.Error("file_explore 客户端白名单应含 ui（ask_user 运行时 guard 放行）")
-	}
-	if _, ok := subagentSpecs["file_edit"].clientWhitelist["ui"]; !ok {
-		t.Error("file_edit 客户端白名单应含 ui（ask_user 运行时 guard 放行）")
+	if _, ok := workerGroupSpecs[workerGroupFiles].clientWhitelist["ui"]; ok {
+		t.Error("files 组不应含 ui（写文件不弹用户介入）")
 	}
 }

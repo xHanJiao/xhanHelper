@@ -51,7 +51,7 @@ final class SubagentResultParserTests: XCTestCase {
         </file_explore_result>
         """
         let md = SubagentResultParser.parse(xml)?.markdown ?? ""
-        XCTAssertTrue(md.contains("### 中间结果"))
+        XCTAssertTrue(md.contains("### 产物"))
         XCTAssertTrue(md.contains("tool_abc123"))
     }
 
@@ -93,3 +93,26 @@ final class SubagentResultParserTests: XCTestCase {
         XCTAssertEqual(SubagentResultParser.cleanSummary("超时失败，已产出部分结果"), "超时失败，已产出部分结果")
     }
 }
+
+    func testParseWorkerResultWithAttributes() {
+        let xml = """
+        <worker_result task_id="sub-1" state="completed">
+        <summary>把保利天悦四期补进台账。</summary>
+        <artifacts>document:8ad5:《软东楼盘台账》:updated</artifacts>
+        <changes>doc:8ad5 第二节：新增 2 行
+        doc:8ad5 第三节：删除 1 行</changes>
+        <key_facts>保利天悦四期成交 3 套 — doc:8ad5</key_facts>
+        <open_questions>无</open_questions>
+        <failed>无</failed>
+        </worker_result>
+        """
+        let r = SubagentResultParser.parse(xml)
+        XCTAssertEqual(r?.title, "子任务结果")
+        let md = r?.markdown ?? ""
+        XCTAssertTrue(md.contains("### 结论\n\n把保利天悦四期补进台账。"))
+        XCTAssertTrue(md.contains("### 产物\n\n- document:8ad5:《软东楼盘台账》:updated"))
+        XCTAssertTrue(md.contains("### 改动\n\n- doc:8ad5 第二节：新增 2 行\n- doc:8ad5 第三节：删除 1 行"))
+        XCTAssertTrue(md.contains("### 关键事实\n\n- 保利天悦四期成交 3 套 — doc:8ad5"))
+        XCTAssertFalse(md.contains("未解决问题"))
+        XCTAssertEqual(SubagentResultParser.cleanSummary(xml), "把保利天悦四期补进台账。")
+    }

@@ -38,8 +38,8 @@ func newEphemeralTestOrch() *Orchestrator {
 		readOnly: map[string]bool{"record_memory": true},
 	})
 	reg.Register(&ephemeralMockTool{
-		name: "note", fns: []string{"record_note"},
-		readOnly: map[string]bool{"record_note": true},
+		name: "datetime", fns: []string{"now"},
+		readOnly: map[string]bool{"now": true},
 	})
 	return &Orchestrator{registry: reg}
 }
@@ -63,7 +63,6 @@ func TestMkLlmChatReq_Ephemeral_HidesRecordMemory(t *testing.T) {
 		req := &RunRequest{UserID: "u1", Mode: mode}
 		newState := func() *reactState {
 			st := newReActState(req, &model.Message{ID: "msg-1", XMLContext: &ctxXML})
-			st.exposedTools = map[string]bool{"record_memory.record_memory": true, "note.record_note": true}
 			return st
 		}
 
@@ -76,33 +75,8 @@ func TestMkLlmChatReq_Ephemeral_HidesRecordMemory(t *testing.T) {
 		if containsToolName(defs, "record_memory") {
 			t.Errorf("mode=%s: 无痕会话不该下发 record_memory", mode)
 		}
-		if !containsToolName(defs, "note") {
+		if !containsToolName(defs, "datetime") {
 			t.Errorf("mode=%s: 其他工具不该被连坐隐藏", mode)
 		}
-	}
-}
-
-func TestMakeExposeFn_Ephemeral_RejectsRecordMemory(t *testing.T) {
-	o := newEphemeralTestOrch()
-
-	state := &reactState{exposedTools: map[string]bool{}, extraExcludes: ephemeralToolExcludes(&RunRequest{Ephemeral: true})}
-	res := o.makeExposeFn(state, nil)([]tool.ExposeSpec{{Tool: "record_memory", Functions: []string{"record_memory"}}})
-	if len(res.Enabled) != 0 {
-		t.Errorf("ephemeral conv must not enable record_memory, got %v", res.Enabled)
-	}
-	if len(res.Rejected) != 1 || res.Rejected[0] != "record_memory" {
-		t.Errorf("expected record_memory rejected, got %v", res.Rejected)
-	}
-	for _, name := range res.Available {
-		if name == "record_memory" {
-			t.Error("available 不该推荐一个永远被拒的组")
-		}
-	}
-
-	// 非无痕会话行为不变
-	normalState := &reactState{exposedTools: map[string]bool{}}
-	res2 := o.makeExposeFn(normalState, nil)([]tool.ExposeSpec{{Tool: "record_memory", Functions: []string{"record_memory"}}})
-	if len(res2.Enabled) != 1 {
-		t.Errorf("normal conv should enable record_memory, got enabled=%v rejected=%v", res2.Enabled, res2.Rejected)
 	}
 }

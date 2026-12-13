@@ -168,7 +168,7 @@ func (t *WebTool) useQuota(ctx context.Context) string {
 	if err != nil {
 		// 额度用尽也走 error（repo 的设计），靠 used 达到上限区分「正常超限」与「DB 故障」
 		if used >= t.dailyLimit {
-			return fmt.Sprintf("今日联网额度已用完（%d/%d，明日 00:00 重置）。不要再重试；需要继续联网请派 task 子任务（subagent_type=web_explore，需 Mac 客户端在线）。", used, t.dailyLimit)
+			return fmt.Sprintf("今日联网额度已用完（%d/%d，明日 00:00 重置）。不要再重试；需要继续联网请派 task 子任务（tools 指定 browser 组，需 Mac 客户端在线）。", used, t.dailyLimit)
 		}
 		// 不把 DB 内部细节（表名/索引名/SQL）喂给模型，技术细节只进日志
 		log.Printf("[web] 额度校验失败: %v", err)

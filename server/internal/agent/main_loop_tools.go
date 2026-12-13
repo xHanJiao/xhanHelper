@@ -1,0 +1,44 @@
+package agent
+
+import "xhan-helper/internal/tool"
+
+// 主循环固定工具集（work 模式）。重内容工具全部移到 worker，防止 P3 回潮。
+// 新增主循环工具时改这里 + 设计文档 + 结构回归测试。
+var mainLoopServerTools = []string{
+	"task",
+	"datetime",
+	"calculator",
+	"bookkeeping",
+	"reminder",
+	"record_memory",
+	"plan",
+	"image_gen",
+	"agent",
+}
+
+// mainLoopClientWhitelist — 主循环可见的客户端函数：只读 fs + shell。
+// 客户端工具按函数粒度下发，未列出的 browser / fs.write / fs.edit 一律不可见。
+var mainLoopClientWhitelist = map[string][]string{
+	"fs":    {"glob", "grep", "read"},
+	"shell": {"run"},
+}
+
+// mainLoopResultCap — 主循环单条工具结果上限（字符）。0 = 不额外限制。
+// 只兜住少数大结果；重内容工具已不在主循环。
+func mainLoopResultCap(tc tool.ToolCall) int {
+	switch tc.Tool {
+	case "fs":
+		if tc.Function == "read" {
+			return 8000
+		}
+	case "shell":
+		if tc.Function == "run" {
+			return 8000
+		}
+	case "agent":
+		if tc.Function == "create_agent" || tc.Function == "update_agent" {
+			return 8000
+		}
+	}
+	return 0
+}

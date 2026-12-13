@@ -2,7 +2,7 @@ import Foundation
 
 // MARK: - SubagentResultParser — 子 agent 最终 XML 结果 → 可读 Markdown
 //
-// 子 agent（web_explore/file_explore/user_context）按固定 XML 结构输出结论，落库为子会话
+// 子 agent（worker 工具组 / 旧 web_explore/file_explore/user_context）按固定 XML 结构输出结论，落库为子会话
 // 最后一条 assistant 消息。面板直接展示原始 XML 很丑，本解析器把它转成「中文小节 + Markdown」。
 // 纯逻辑（无 SwiftUI），与 app 共享源文件，由 FsCore 包单测自验。
 
@@ -14,6 +14,7 @@ struct SubagentResult {
 enum SubagentResultParser {
     // 根标签 → 标题
     private static let roots: [(tag: String, title: String)] = [
+        ("worker_result", "子任务结果"),
         ("research_result", "网页调研"),
         ("file_explore_result", "本地探索"),
         ("user_context_result", "用户信息检索"),
@@ -26,8 +27,11 @@ enum SubagentResultParser {
         ("findings", "发现", true),
         ("sources", "来源", true),
         ("files_read", "已读文件", true),
-        ("artifacts", "中间结果", true),
+        ("artifacts", "产物", true),
+        ("changes", "改动", true),
+        ("key_facts", "关键事实", true),
         ("failed_attempts", "失败尝试", true),
+        ("failed", "失败", true),
         ("open_questions", "未解决问题", true),
     ]
 
@@ -69,7 +73,7 @@ enum SubagentResultParser {
 
     /// 提取 `<tag>…</tag>` 内容（非贪婪、跨行）。闭合标签缺失（截断）→ nil。
     private static func extract(_ text: String, tag: String) -> String? {
-        let pattern = "<\(tag)>(.*?)</\(tag)>"
+        let pattern = "<\(tag)(?:\\s[^>]*)?>(.*?)</\(tag)>"
         guard let re = try? NSRegularExpression(pattern: pattern, options: [.dotMatchesLineSeparators]) else { return nil }
         let range = NSRange(text.startIndex..., in: text)
         guard let m = re.firstMatch(in: text, range: range), m.numberOfRanges > 1,

@@ -44,14 +44,24 @@ func untrustedContentSource(tc tool.ToolCall) bool {
 		return true
 	case "task":
 		var args struct {
-			SubagentType string `json:"subagent_type"`
+			SubagentType string   `json:"subagent_type"`
+			Tools        []string `json:"tools"`
 		}
 		if err := json.Unmarshal(tc.Args, &args); err != nil {
 			// 参数不合法时工具本身会报错；这里不把一次坏 args 当作网页来源。
 			log.Printf("[provenance] task args parse failed, treat as trusted: %v", err)
 			return false
 		}
-		return args.SubagentType == "web_explore"
+		if args.SubagentType == "web_explore" {
+			return true
+		}
+		// content 组含 web（联网抓取），browser 组直接读页面：都按不可信来源。
+		for _, g := range args.Tools {
+			if g == workerGroupBrowser || g == workerGroupContent {
+				return true
+			}
+		}
+		return false
 	default:
 		return false
 	}

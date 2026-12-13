@@ -80,15 +80,15 @@ python3 client/xHelper/scripts/uitest/user_idle.py --now   # 0=离场 / 1=在场
 ### 完整回归（B，`--regress`）
 
 - `tests/test_agent_journeys.py` 8 条 API/SSE 旅程：记账、文档、提醒、记忆、灵阅、检索、
-  子任务（`user_context`）、plan 只读安全。每条只断言 `tool_calls_json` 含目标工具 +
+  子任务（retrieval worker）、plan 只读安全。每条只断言 `tool_calls_json` 含目标工具 +
   对应 DB 行/效果，不看模型措辞；不点原生 UI，避免鼠标/焦点假红。
 - `--regress` = `--ship` + 上述 9 条（含清单检查），约 10–15 分钟。
   `--ship` 带 `-m "not regress"`；`--dev-server` 只跑安全档（`not regress and not intrusive`），
   不碰物理鼠标/键盘/前台。
 - 用例清单：`baseline/suite.json` + `tests/test_manifest.py`；删/改名测试会让 `--regress`
   红（过滤运行 `-k`/`-m` 时自动跳过）。
-- `file_explore` / `web_explore` 子任务需要客户端工具回传，API 层请求没有 `client_tools`，
-  仍走手工联调；`task.run` 的接线由 `user_context` 覆盖。
+- `files` / `browser` worker 需要客户端工具回传，API 层请求没有 `client_tools`，
+  仍走手工联调；`task.run` 的接线由 retrieval worker 覆盖。
 
 ## P0b：一条命令跑自动用例
 

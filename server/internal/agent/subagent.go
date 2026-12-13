@@ -22,38 +22,6 @@ import (
 	"xhan-helper/internal/tool"
 )
 
-// filterClientToolsByFuncWhitelist 按 server_name → 允许函数名 过滤客户端工具定义。
-// funcs 为 nil 表示该 server 全部函数放行；否则逐函数过滤（剥掉 fs__write/fs__edit 等）。
-// 与运行时 guard（MiniReAct AllowedTools 函数级）双层拦截一致。
-func filterClientToolsByFuncWhitelist(defs []llm.ToolDefinition, wl map[string][]string) []llm.ToolDefinition {
-	if len(defs) == 0 || len(wl) == 0 {
-		return nil
-	}
-	filtered := make([]llm.ToolDefinition, 0, len(defs))
-	for _, d := range defs {
-		funcs, ok := wl[d.Name]
-		if !ok {
-			continue
-		}
-		if funcs == nil {
-			filtered = append(filtered, d)
-			continue
-		}
-		kept := make([]llm.FuncDef, 0, len(d.Functions))
-		for _, f := range d.Functions {
-			if slices.Contains(funcs, f.Name) {
-				kept = append(kept, f)
-			}
-		}
-		if len(kept) == 0 {
-			continue
-		}
-		d.Functions = kept
-		filtered = append(filtered, d)
-	}
-	return filtered
-}
-
 // subAgentFinalRoundPrompt — 子 agent 专用强制收敛轮指令。
 // 相比通用版多出"列出未完成事项"，供主任务据此决定是否带 task_id 续跑。
 const subAgentFinalRoundPrompt = `[系统] 本轮已达任务的最大步数限制。请不要再调用任何工具，直接输出最终结果。

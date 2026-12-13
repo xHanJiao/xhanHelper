@@ -169,7 +169,7 @@ func (c *ImageGenConfig) IsEnabled() bool {
 type SubAgentConfig struct {
 	ExploreMaxIterations  int   `yaml:"explore_max_iterations"`  // explore 子 agent 最大轮次（含强制收敛轮），默认 20（防死循环兜底，timeout 才是真实预算）
 	ExploreTimeoutSeconds int   `yaml:"explore_timeout_seconds"` // explore 子 agent 执行超时秒数，默认 600
-	UserContextEnabled    *bool `yaml:"user_context_enabled"`    // 是否向主 LLM 注入 user_context 触发规则（纯 prompt 引导的保险丝）；nil=未显式配置，沿用 base
+	UserContextEnabled    *bool `yaml:"user_context_enabled"`    // 是否向主 LLM 注入 retrieval worker 触发规则（纯 prompt 引导的保险丝）；nil=未显式配置，沿用 base
 }
 
 // BackgroundTasksDisabled 是否禁用全部后台任务（nil=未显式配置 → false）。
@@ -182,7 +182,7 @@ func (a *ActivityConfig) IsEnabled() bool {
 	return a.Enabled == nil || *a.Enabled
 }
 
-// PromptUserContext 是否注入 user_context 触发规则（nil=未显式配置 → false）。
+// PromptUserContext 是否注入 retrieval worker 触发规则（nil=未显式配置 → false）。
 func (s *SubAgentConfig) PromptUserContext() bool {
 	return s.UserContextEnabled != nil && *s.UserContextEnabled
 }

@@ -89,7 +89,7 @@ type ExecuteContext struct {
 	ClientTools []ClientToolInfo
 
 	// Tainted — 本轮上下文已读过网页/浏览器等不可信内容。
-	// task 工具据此把 taint 传给子 agent，防止 tainted 父任务借 file_edit 子任务绕过写确认。
+	// task 工具据此把 taint 传给子 agent，防止 tainted 父任务借 files worker 绕过写确认。
 	Tainted bool
 }
 

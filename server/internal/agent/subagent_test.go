@@ -457,47 +457,6 @@ func TestWorkerGroupSpecs(t *testing.T) {
 	}
 }
 
-func TestFilterClientToolsByFuncWhitelist(t *testing.T) {
-	defs := []llm.ToolDefinition{
-		{Name: "browser", Description: "b", Functions: []llm.FuncDef{{Name: "navigate"}, {Name: "close_tab"}}},
-		{Name: "fs", Description: "fs", Functions: []llm.FuncDef{{Name: "glob"}, {Name: "grep"}, {Name: "read"}, {Name: "write"}, {Name: "edit"}}},
-		{Name: "chart", Description: "c"},
-	}
-
-	// fs 函数级过滤：只留 glob/grep/read，剥 write/edit
-	filtered := filterClientToolsByFuncWhitelist(defs, map[string][]string{"fs": {"glob", "grep", "read"}})
-	if len(filtered) != 1 || filtered[0].Name != "fs" {
-		t.Fatalf("应只保留 fs 组: %+v", filtered)
-	}
-	names := make([]string, 0, len(filtered[0].Functions))
-	for _, f := range filtered[0].Functions {
-		names = append(names, f.Name)
-	}
-	if strings.Join(names, ",") != "glob,grep,read" {
-		t.Errorf("fs 应只留 glob/grep/read: %v", names)
-	}
-
-	// nil funcs = 整组放行
-	filtered2 := filterClientToolsByFuncWhitelist(defs, map[string][]string{"browser": nil})
-	if len(filtered2) != 1 || len(filtered2[0].Functions) != 2 {
-		t.Errorf("browser 整组应放行: %+v", filtered2)
-	}
-
-	// 白名单外 server 过滤
-	filtered3 := filterClientToolsByFuncWhitelist(defs, map[string][]string{"chart": nil})
-	if len(filtered3) != 1 || filtered3[0].Name != "chart" {
-		t.Errorf("chart 应保留: %+v", filtered3)
-	}
-
-	// 空白名单 / 空 defs
-	if got := filterClientToolsByFuncWhitelist(defs, nil); got != nil {
-		t.Errorf("nil 白名单应返回 nil: %+v", got)
-	}
-	if got := filterClientToolsByFuncWhitelist(nil, map[string][]string{"fs": nil}); got != nil {
-		t.Errorf("nil defs 应返回 nil: %+v", got)
-	}
-}
-
 func TestRunSubAgent_UnknownType(t *testing.T) {
 	convRepo, msgRepo, _, cleanup := setupSubAgentRepos(t)
 	defer cleanup()
@@ -685,12 +644,6 @@ func TestRunSubAgent_ResumeInvalidTaskID_Errors(t *testing.T) {
 	if err := convRepo.Create(ctx, &model.Conversation{ID: "other-parent-sub", UserID: "u1", ParentID: &otherMain, Extra: string(extraJSON)}); err != nil {
 		t.Fatal(err)
 	}
-	// 类型不符（user_context 会话按 web_explore 续跑）
-	ucExtra, _ := json.Marshal(&model.ConversationExtra{SubAgentType: "user_context"})
-	if err := convRepo.Create(ctx, &model.Conversation{ID: "uc-sub", UserID: "u1", ParentID: &mainID, Extra: string(ucExtra)}); err != nil {
-		t.Fatal(err)
-	}
-
 	orch := newSubAgentOrchestrator(&syncMockLLM{responses: []llm.Message{{Content: "结果"}}}, convRepo, msgRepo)
 	for _, tid := range []string{"nonexistent", "other-sub", "other-parent-sub"} {
 		res := orch.RunSubAgent(ctx, &tool.SubAgentRunOptions{
@@ -703,11 +656,11 @@ func TestRunSubAgent_ResumeInvalidTaskID_Errors(t *testing.T) {
 			t.Errorf("task_id=%s 错误应提示不可复用: %s", tid, res.Error)
 		}
 	}
-	// main-1 下子会话 = other-sub + uc-sub = 2（无效 task_id 不新建）
+	// main-1 下子会话 = other-sub = 1（无效 task_id 不新建）
 	var count int64
 	db.Model(&model.Conversation{}).Where("parent_id = ?", "main-1").Count(&count)
-	if count != 2 {
-		t.Errorf("无效 task_id 不应新建子会话, 应 2 个, got %d", count)
+	if count != 1 {
+		t.Errorf("无效 task_id 不应新建子会话, 应 1 个, got %d", count)
 	}
 }
 

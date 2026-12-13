@@ -30,7 +30,7 @@ func InitTools(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClient
 			reg.Register(tool.NewLoggingWrapper(tool.NewWebTool(cfg.WebTools, repos.SearchUsage), log.Default()))
 		}
 	}
-	// profile：仅 subAgent（user_context）可见，对主循环隐藏（HideTool 模式）。
+	// profile：仅 worker（retrieval 组）可见，对主循环隐藏（HideTool 模式）。
 	// 画像已由 resource zone 每轮注入主循环，暴露查询给主循环是冗余且膨胀 catalog。
 	reg.Register(tool.NewLoggingWrapper(tool.NewProfileTool(repos.UserProfileFact), log.Default()))
 	reg.HideTool("profile")

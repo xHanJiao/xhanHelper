@@ -10,7 +10,7 @@ import (
 	"xhan-helper/internal/service"
 )
 
-// ProfileTool — 用户画像稳定层只读查询工具（user_context 子 agent 专用）。
+// ProfileTool — 用户画像稳定层只读查询工具（retrieval worker 专用）。
 // 读 UserProfileFact 全部 active 事实，按字段分组返回。
 // 仅 subAgent 可见（appinit 注册后 HideTool）；主循环画像已由 resource zone 每轮注入，不暴露冗余查询。
 type ProfileTool struct {

@@ -13,7 +13,6 @@ private final class WindowLayoutState: ObservableObject {
     var minWidthScheduled = false
     var prePipSidebarWidth: Double?
     var pipExitReason = "userExit"
-    var seamX: CGFloat = 0
     var pendingSidebarWidth: Double?
     var sidebarWidthScheduled = false
 }
@@ -119,14 +118,6 @@ struct ContentView: View {
     /// 取不到窗口时回退 geo。
     private var topBarAvailableWidth: CGFloat {
         CGFloat(realWindowContentWidth() ?? Double(layoutState.windowWidth))
-    }
-
-    /// seam 坐标只给分隔线手柄/幽灵线读；写它不触发整窗更新。
-    private var seamXBinding: Binding<CGFloat> {
-        Binding(
-            get: { layoutState.seamX },
-            set: { layoutState.seamX = $0 }
-        )
     }
 
     /// 喂给顶栏降级的「右簇可用宽」：右栏打开时顶栏按钮簇右对齐，只能待在**中栏卡片右侧那段**
@@ -669,7 +660,7 @@ struct ContentView: View {
                                 // PiP 时中间区消失、两 seam 重合，只保留左 seam（避免缝隙翻倍）
                                 if !rightSidebar.isPipChat {
                                     HSpace(Layout.seamHalfGap)
-                                    SeamMarker(x: seamXBinding)
+                                    SeamMarker(id: "right", ghost: resizeGhost)
                                         .onGeometryChange(for: CGRect.self) { proxy in
                                             proxy.frame(in: .named(LayoutProbeSpace.name))
                                         } action: { rect in
@@ -703,8 +694,7 @@ struct ContentView: View {
                                         minWidth: Double(Layout.rightSidebarMinWidth),
                                         maxWidth: rightMax,
                                         reversed: true,
-                                        ghost: resizeGhost,
-                                        seamX: seamXBinding
+                                        ghost: resizeGhost
                                     )
                                 }
                             }

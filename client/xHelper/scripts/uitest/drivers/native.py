@@ -48,6 +48,21 @@ def tools_available() -> bool:
     return all(shutil.which(name) for name in ("agent-desktop", "peekaboo"))
 
 
+# 侵入用例的 watchdog（conftest 挂进来）：物理注入也会刷新 HIDIdleTime，
+# 注入期间让它忽略，免得测试自己的拖拽被判成"用户回来"。
+ACTIVITY_WATCH = None
+PHYSICAL_AGENT_COMMANDS = frozenset({
+    "drag", "click", "hover", "mouse-click", "mouse-down", "mouse-up",
+    "scroll", "press", "key", "type",
+})
+PHYSICAL_PEEK_COMMANDS = frozenset({"press", "click", "type", "drag", "scroll"})
+
+
+def _ignore_user_activity(command: str, allowed: frozenset) -> None:
+    if ACTIVITY_WATCH is not None and command in allowed:
+        ACTIVITY_WATCH.ignore_for(3.0)
+
+
 def pick_windows(data: list[dict], pid: int) -> list[dict]:
     """只留本实例 pid 的窗口；同名 dev/prod App 的窗口不能混进来。"""
     return [window for window in data if window.get("pid") == pid]
@@ -108,6 +123,7 @@ class NativeDriver:
     # ---------- agent-desktop ----------
 
     def agent(self, *args: str, timeout: float = 60) -> dict:
+        _ignore_user_activity(args[0] if args else "", PHYSICAL_AGENT_COMMANDS)
         bad = [arg for arg in args if not isinstance(arg, str)]
         if bad:
             raise NativeError(
@@ -695,6 +711,7 @@ end tell
     # ---------- Peekaboo ----------
 
     def peek(self, *args: str, timeout: float = 120) -> dict:
+        _ignore_user_activity(args[0] if args else "", PHYSICAL_PEEK_COMMANDS)
         payload = _run_json(["peekaboo", *args], timeout=timeout)
         if payload.get("success") is False:
             error = payload.get("error") or {}
@@ -831,6 +848,8 @@ end tell
         不能用 `open -b`：测试实例和普通 dev app 共用同一份 .app 路径，LaunchServices
         会把激活请求落到已在运行的普通 app 上。按 PID + window-id 聚焦才能命中本实例。
         """
+        if ACTIVITY_WATCH is not None:
+            ACTIVITY_WATCH.ignore_for(5.0)
         self.dismiss_sheets()
         window_id = self.main_window_id()
         self.peek(
@@ -852,6 +871,8 @@ end tell
         return f'bundleID="{bundle_id}"' in out
 
     def ensure_user_front(self) -> dict:
+        if ACTIVITY_WATCH is not None:
+            ACTIVITY_WATCH.ignore_for(5.0)
         front = self.state().get("frontmost", "")
         # 只在原前台 App 还活着时切回去；别为了测试把用户已退出的 App 拉起来。
         if front == self.bundle_id:

@@ -117,6 +117,24 @@ def _wait_layout_stable(bridge, keys, timeout=10, interval=0.2, samples=3):
         time.sleep(interval)
 
 
+def _handle_screen_x(native):
+    """AX 手柄中心的屏幕 x；读不到返回 None。只用于落空时的诊断（094）。"""
+    try:
+        elements = (native.peek_see_app().get("data") or {}).get("ui_elements") or []
+    except Exception as exc:  # 诊断路径：读不到不影响拖拽本身
+        print(f"warning: 读 AX 手柄失败：{exc}")
+        return None
+    for element in elements:
+        if element.get("label") != "调整右侧栏宽度":
+            continue
+        bounds = element.get("bounds") or {}
+        try:
+            return float(bounds["x"]) + float(bounds["width"]) / 2
+        except (KeyError, TypeError, ValueError):
+            return None
+    return None
+
+
 def _drag_seam(bridge, native, delta):
     """重取稳定几何后拖分隔线；首拖偶尔落空（窗口/热区还在落位），没动就重拖一次。
 
@@ -140,6 +158,15 @@ def _drag_seam(bridge, native, delta):
             return
         except AssertionError:
             if attempt == 1:
+                # 两次都没动：把 AX 手柄和视觉缝的偏差打出来（094 的直接证据）。
+                handle_x = _handle_screen_x(native)
+                if handle_x is not None:
+                    seam_x, _ = _screen_point(st, _layout(st, "right_seam"))
+                    print(
+                        f"diagnostic: AX 手柄中心屏幕 x={handle_x:.1f}，"
+                        f"视觉缝屏幕 x={seam_x:.1f}，差 {handle_x - seam_x:.1f}pt"
+                        "（|差| > 8 即手柄没跟到缝上，094）"
+                    )
                 return  # 两次都没动：交给调用方断言报具体数值
 
 
@@ -443,6 +470,19 @@ def test_bug_085_tray_cells(bridge):
 def test_bug_resize_seam_drag(native, bridge):
     """右栏分隔线：拖 120pt，卡片宽反向变化 ≈120，且两张卡片不重叠。"""
     _ensure_sidebar_open(bridge)
+    bridge.resize_window(1200, 870)
+    bridge.set_sidebar_width(424)
+    # 094 回归：关/开右栏会让 SeamMarker 重建，重建时位置和重建前一样；
+    # seamX 必须重新上报，不能只靠“位置变化”触发（否则手柄停在旧缝）。
+    bridge.set_sidebar_open(False)
+    wait_for(lambda: not _sidebar(bridge).get("open"), timeout=10, message="关右栏超时")
+    bridge.set_sidebar_open(True)
+    wait_for(
+        lambda: _sidebar(bridge).get("open")
+        and "right_seam" in (_state(bridge).get("layout") or {}),
+        timeout=10,
+        message="重开右栏后 right_seam 探针没落",
+    )
     bridge.resize_window(1200, 870)
     bridge.set_sidebar_width(424)
     st = _wait_layout_stable(bridge, ["right_seam", "middle_card", "right_sidebar"])

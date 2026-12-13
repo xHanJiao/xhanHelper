@@ -13,6 +13,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 
 _IDLE_RE = re.compile(r'"HIDIdleTime"\s*=\s*(\d+)')  # 纳秒
@@ -56,6 +57,51 @@ def wait_until_idle(min_seconds: float, timeout: float, poll: float = 1.0) -> fl
         if time.time() >= deadline:
             return None
         time.sleep(poll)
+
+
+class UserActivityWatch:
+    """侵入用例执行期间的后台探针：硬件输入把 idle 压到阈值以下时记中断。
+
+    只读 HIDIdleTime（见模块 docstring）：测试自己的 AX/桥/CGEvent 操作不会刷新它，
+    所以不会把 `native.drag_xy` 误判成用户回来。
+    """
+
+    def __init__(self, threshold: float = 1.5, interval: float = 1.0,
+                 idle_fn=hid_idle_seconds):
+        self.threshold = threshold
+        self.interval = interval
+        self._idle_fn = idle_fn
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self.interrupted = False
+        self.last_idle: float | None = None
+        self._ignore_until = 0.0
+
+    def ignore_for(self, seconds: float) -> None:
+        """忽略接下来 N 秒的 idle 变化（测试自己的物理注入也会刷新 HIDIdleTime）。"""
+        self._ignore_until = max(self._ignore_until, time.monotonic() + seconds)
+
+    def start(self) -> None:
+        self.interrupted = False
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        while not self._stop.wait(self.interval):
+            idle = self._idle_fn()
+            self.last_idle = idle
+            if time.monotonic() < self._ignore_until:
+                continue
+            if idle is not None and idle < self.threshold:
+                self.interrupted = True
+                return
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=2)
+            self._thread = None
 
 
 def _default_threshold() -> float:
@@ -108,4 +154,18 @@ if __name__ == "__main__":
     assert classify(None) == "unknown"
     assert classify(599) == "present"
     assert classify(600) == "away"
+
+    # watch 自测：idle 掉到阈值以下 = 用户动了；一直增长 = 没动。
+    seq = iter([600, 0.2, 700])
+    watch = UserActivityWatch(interval=0.01, idle_fn=lambda: next(seq, 700))
+    watch.start()
+    time.sleep(0.08)
+    watch.stop()
+    assert watch.interrupted
+    seq = iter([600, 700, 800])
+    watch = UserActivityWatch(interval=0.01, idle_fn=lambda: next(seq, 800))
+    watch.start()
+    time.sleep(0.08)
+    watch.stop()
+    assert not watch.interrupted
     print("user_idle self-test OK")

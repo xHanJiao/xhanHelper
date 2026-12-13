@@ -39,6 +39,10 @@ TESTS_DIR = UITEST_DIR / "tests/xhan_helper"
 OUT_ROOT = ROOT / ".opencode/html/uitest-p0b"
 MODES = ("safe", "fast", "ship", "intrusive", "deep", "regress")
 DEFAULT_JOB_TIMEOUT = 1800.0  # 单个作业的硬上限；超时杀进程组，门按红算。
+# 侵入档允许"用户回来→暂停→离开→重跑"：最长等 2h，作业给到 4h（单条用例仍有 180s 硬超时）。
+EXCLUSIVE_JOB_TIMEOUT = 14400.0
+EXCLUSIVE_IDLE_WAIT = 1800.0
+EXCLUSIVE_IDLE_LEAVE_WAIT = 7200.0
 
 
 def _target_config():
@@ -328,6 +332,16 @@ def _relative(path: Path, root: Path) -> str:
 def run_job(job: Job, app: Path | None, env: dict,
             timeout: float = DEFAULT_JOB_TIMEOUT) -> JobResult:
     job.out.mkdir(parents=True, exist_ok=True)
+    if job.exclusive:
+        # conftest 的 PAUSE_ON_USER：开跑前等 30 分钟、被打断后等 2 小时再重跑同一条。
+        env = {
+            **env,
+            "XHAN_UITEST_IDLE_WAIT": env.get("XHAN_UITEST_IDLE_WAIT",
+                                             str(EXCLUSIVE_IDLE_WAIT)),
+            "XHAN_UITEST_IDLE_LEAVE_WAIT": env.get("XHAN_UITEST_IDLE_LEAVE_WAIT",
+                                                   str(EXCLUSIVE_IDLE_LEAVE_WAIT)),
+        }
+        timeout = max(timeout, EXCLUSIVE_JOB_TIMEOUT)
     log = job.out / "pytest.log"
     start = time.time()
     with log.open("w", encoding="utf-8") as fh:

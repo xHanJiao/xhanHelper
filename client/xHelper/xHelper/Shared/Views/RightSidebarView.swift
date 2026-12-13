@@ -140,7 +140,6 @@ struct RightSidebarView: View {
 
     #if os(macOS)
     @StateObject private var splitGhost = ResizeGhostState()
-    @State private var splitSeamX: CGFloat = 0
 
     /// 分屏态：左右两窗格各带独立 tab 条 + 内容，中间可调宽分隔线。
     private var splitContentArea: some View {
@@ -149,7 +148,7 @@ struct RightSidebarView: View {
         return HStack(spacing: 0) {
             splitPane(tabs: manager.leftGroupTabs, active: manager.leftDisplayTabId, side: .left)
                 .frame(width: leftW)
-            SeamMarker(x: $splitSeamX)
+            SeamMarker(id: "split", ghost: splitGhost)
                 .padding(.horizontal, 1)
             splitPane(tabs: manager.rightGroupTabs, active: manager.rightDisplayTabId, side: .right)
                 .frame(minWidth: minPane)
@@ -164,8 +163,7 @@ struct RightSidebarView: View {
                 ),
                 minWidth: minPane,
                 maxWidth: max(minPane, manager.width - minPane),
-                ghost: splitGhost,
-                seamX: $splitSeamX
+                ghost: splitGhost
             )
         }
     }

@@ -109,6 +109,11 @@ python3 client/xHelper/scripts/uitest/drivers/user_idle.py --now   # 0=离场 / 
 阈值 `--min`（默认 600 秒）或 `XHAN_UITEST_PRESENCE_IDLE`。**agent 不得自行发起
 侵入档/完整门**；用户在场或没给信号时只跑 `--fast` 或指定分片。
 
+- **跑中用户回来**：侵入用例执行期间每秒检测硬件输入（测试自己的物理注入会先被忽略）；
+  检测到操作就丢弃这一次结果，等电脑空闲后重跑同一条，不判红。`--deep` / `--regress`
+  开跑前最多等 30 分钟、被打断后最多等 2 小时（job 硬超时 4 小时），所以可以边用电脑边跑。
+  `XHAN_UITEST_IDLE_FAKE=interrupt-once` 只用于自测这条路径。
+
 - `--ship` 从**当前 worktree** `go build` 并自起后端（独立 SQLite 测试库：`APP_ENV=test` +
   `XHAN_LOCAL_DATA_ROOT=<报告目录>/backend-data`，`XHAN_DISABLE_BACKGROUND_TASKS=1`）；
   主 worktree 的 `make dev` 可以同时跑，互不影响。端口优先 8080–8089 的空闲段，全占才用

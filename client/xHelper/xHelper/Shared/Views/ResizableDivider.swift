@@ -1,5 +1,6 @@
 import SwiftUI
 import Combine
+import Foundation
 
 #if os(macOS)
 /// 可复用「可调宽分隔线」模块的共享坐标系名（SeamMarker 与 ResizableDivider 共用）。
@@ -7,27 +8,35 @@ enum ResizeDividerSpace {
     static let name = "resizable-divider-content"
 }
 
-/// 拖拽调宽的共享幽灵线状态。手柄上报实时宽度（按 id 存取，支持多个分隔线），
-/// ResizableDivider 观察此状态绘制幽灵线——不触发整窗/聊天区重渲染。
+/// 拖拽调宽的共享状态。手柄上报实时宽度（按 id 存取，支持多个分隔线），
+/// 也上报缝的 x 坐标；ResizableDivider 观察此状态绘制幽灵线/定位手柄——
+/// 不触发整窗/聊天区重渲染。
 final class ResizeGhostState: ObservableObject {
     @Published var widths: [String: Double] = [:]
+    /// 缝在容器坐标系里的 x（SeamMarker 上报）。
+    @Published var seams: [String: CGFloat] = [:]
 }
 
 /// 1pt 透明分隔线标记：维持面板间缝隙，并把自身 x 坐标（content 坐标系）上报，
 /// 供 ResizableDivider 在容器 overlay 中定位浮层手柄。
 struct SeamMarker: View {
-    @Binding var x: CGFloat
+    let id: String
+    @ObservedObject var ghost: ResizeGhostState
 
     var body: some View {
         Rectangle()
             .fill(Color.clear)
             .frame(width: 1)
             .background(
-                GeometryReader { proxy in
-                    Color.clear
-                        .onAppear { x = proxy.frame(in: .named(ResizeDividerSpace.name)).minX }
-                        .onChange(of: proxy.frame(in: .named(ResizeDividerSpace.name)).minX) { _, new in x = new }
-                }
+                // 位置变化（含视图重建后的初始布局）都要上报。写 ghost 而不是 ContentView
+                // 的状态：只让手柄重算，不重渲染整窗（093）；同步发布会被布局回调丢弃（094）。
+                Color.clear
+                    .onGeometryChange(for: CGFloat.self) { proxy in
+                        proxy.frame(in: .named(ResizeDividerSpace.name)).minX
+                    } action: { new in
+                        guard abs((ghost.seams[id] ?? -1) - new) > 0.5 else { return }
+                        DispatchQueue.main.async { ghost.seams[id] = new }
+                    }
             )
     }
 }
@@ -48,7 +57,7 @@ struct ResizeGhostLine: View {
 /// 可复用「可调宽分隔线」：浮层手柄 + 幽灵线，放在容器 overlay 里。
 ///
 /// 用法：
-///   1) 在 HStack 两个面板之间放 `SeamMarker(x: $seamX)`（维持 1pt 缝隙并上报 x）
+///   1) 在 HStack 两个面板之间放 `SeamMarker(id: "right", ghost: state)`（维持 1pt 缝隙并上报 x）
 ///   2) 对容器 `.coordinateSpace(name: ResizeDividerSpace.name)`
 ///   3) 在容器 `.overlay(alignment: .topLeading)` 里放本组件
 ///
@@ -63,12 +72,13 @@ struct ResizableDivider: View {
     var maxWidth: Double
     /// 面板从右缘延伸（右侧栏）时为 true：拖左变宽，幽灵线方向相反。
     var reversed: Bool = false
-    /// 共享幽灵线状态。
+    /// 共享状态（幽灵线 + 每个缝的 x）。
     @ObservedObject var ghost: ResizeGhostState
-    /// 分隔线 x 坐标（由 SeamMarker 上报）。
-    @Binding var seamX: CGFloat
     /// 拖拽开始回调（透传给 ResizeHandle）。
     var onDragStart: () -> Void = {}
+
+    /// 缝的位置由 SeamMarker 上报（同 ghost），这里只读。
+    private var seamX: CGFloat { ghost.seams[id] ?? 0 }
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -85,15 +95,6 @@ struct ResizableDivider: View {
                 onDragStart: onDragStart
             )
             .offset(x: seamX - 7.5)
-            .onGeometryChange(for: CGRect.self) { proxy in
-                proxy.frame(in: .named(LayoutProbeSpace.name))
-            } action: { rect in
-                // 当前只有右手柄；将来有左手柄时按 id 拆 key。
-                if id == "right" { LayoutProbe.shared.set(.rightHandle, rect) }
-            }
-            .onDisappear {
-                if id == "right" { LayoutProbe.shared.clear(.rightHandle) }
-            }
             .accessibilityElement()
             .accessibilityLabel("调整右侧栏宽度")
             .accessibilityValue("\(Int(width)) 点")

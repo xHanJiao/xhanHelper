@@ -964,6 +964,20 @@ client/xHelper/scripts/uitest/run_parallel.sh --plan-only    # 只打印作业�
   影响文件：`test_journeys.py`、`test_panel_states.py`、`test_layout.py`、
   `test_browser_bridge.py`、`test_state.py`、`state_adapter.py`、`state-map.md`、
   `README.md`、`uitest-explained.md`、`CASES.md`、`suite.json`。
+- 2026-12-13（094 + 跑中暂停续跑 + 旅程会话隔离）：
+  - **094**：`SeamMarker` 的 `GeometryReader + onChange` 对“只改宽不改高”不刷新，手柄停在旧缝；
+    改为 `.onGeometryChange` 把缝位置写进手柄专用的 `ResizeGhostState.seams`（`WindowLayoutState`
+    故意不发布，写它不会触发手柄重算——093 的纪律），并延迟一拍写；删掉测不到 `.offset` 的
+    `right_handle` 探针；拖拽落空时打印 AX 手柄与视觉缝的偏差。见 `docs/bugs/094`。
+  - **跑中用户回来**：conftest 接管侵入用例的 `pytest_runtest_protocol`，watchdog 每秒读
+    `HIDIdleTime`（测试自己的物理注入在注入窗口内被忽略）；检测到硬件输入就丢弃本次结果、
+    等空闲后重跑同一条，JUnit 只记最终结果。`--deep`/`--regress` 开跑前等 30 分钟、
+    打断后等 2 小时，独占 job 硬超时 4 小时（`drivers/coordinator.py`）。
+  - **journey_07**：同分片的长文用例（“不要调用任何工具，写 3000 字”）留在会话历史里，
+    模型会先要求澄清；用例开头新建会话后再发请求。
+  影响文件：`ResizableDivider.swift`、`LayoutProbe.swift`、`test_layout.py`、
+  `test_journeys.py`、`conftest.py`、`drivers/user_idle.py`、`drivers/native.py`、
+  `drivers/coordinator.py`、`README.md`、`intrusive-tier.md`。
 - 2026-12-13（侵入档准入 + 复审）：侵入档只收 safe 驱动不了的物理输入/系统 UI；
   新增用例必须先回答“safe 为什么测不了”。复审 40 个函数 / 43 条：3 条可直接移 safe
   （`native_02`、`deep_02`、`conversation_new_chat`）、7 条搜索类先用

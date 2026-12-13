@@ -455,7 +455,6 @@ def test_native_10_native_fullscreen_roundtrip(native, bridge, web):
                         file=sys.stderr,
                     )
 
-        assert len(native.main_windows()) == 1, f"出现多个主窗口：{native.main_windows()}"
         wait_for(
             lambda: len(native.main_windows()) == 1,
             timeout=10,

@@ -84,10 +84,30 @@ func toolResultIsUntrusted(tc tool.ToolCall, res *tool.Result) bool {
 	if res == nil {
 		return false
 	}
+	// task 的不可信性看 worker 实际是否读过 web/browser（结果里的 untrusted 标记），
+	// 而不是按请求组一刀切——只改文档的 content worker 不应把后续 record_memory 拦断。
+	if tc.Tool == "task" && res.Success {
+		return taskResultUntrusted(res)
+	}
 	if res.Success {
 		return untrustedToolResult(tc)
 	}
 	return tc.Tool == "browser" || untrustedContentSource(tc)
+}
+
+// taskResultUntrusted 读取 task 工具结果里的 untrusted 标记。
+func taskResultUntrusted(res *tool.Result) bool {
+	if res == nil || len(res.Data) == 0 {
+		return false
+	}
+	var v struct {
+		Untrusted bool `json:"untrusted"`
+	}
+	if err := json.Unmarshal(res.Data, &v); err != nil {
+		log.Printf("[provenance] task result parse failed, treat as trusted: %v", err)
+		return false
+	}
+	return v.Untrusted
 }
 
 // wrapUntrustedToolResult 给不可信来源的成功结果包一层信封。

@@ -289,3 +289,40 @@ worker 协议影响 SSE `subagent` 事件与 task 卡片。用户在场 → 手�
 - 「数据模型」：`ConversationExtra` 新增 `worker_tools`。
 - 「配置」：`subagent.user_context_enabled` 的语义从「注入 user_context 触发规则」变为「注入 retrieval worker 触发规则」。
 - 「SSE 事件」：无新增事件；`subagent` 事件继续复用。
+
+## 14. 实施记录（2026-12-13）
+
+### 14.1 代码落点
+
+- `server/internal/agent/worker.go`：5 组定义 + playbook + 组校验/并集 + 工具定义 + worker 内 enable + `worker_result` 规范化。
+- `server/internal/agent/main_loop_tools.go`：主循环固定工具集与 8k 结果上限。
+- `server/internal/agent/subagent.go`：`RunSubAgent` 改为通用 worker；task_id 复用与旧类型映射；保留历史/锁/事件/标签清理。
+- `server/internal/agent/mini_react.go`：`SubAgentExt.EnableWorkerTools` + `expose_tools.enable` 拦截，动态合并工具/客户端工具/白名单。
+- `server/internal/tool/task.go`：结构化 brief、参数 caps、worker_result 原样回传。
+- `server/internal/agent/orchestrator_react.go` / `orchestrator_tools.go` / `promptbuilder`：work 模式固定工具集、移除主循环 expose_tools、固定结果上限、prompt 规则改写。
+- `server/internal/tool/expose_tools.go` 删除；`expose_tools` 仅存在于 worker 内部（agent 层动态注入）。
+- `client/xHelper/.../SubagentResultParser.swift`：支持 `<worker_result>`（带属性）与 changes/key_facts/failed；`ShellCommandParser` / `ShellToolProvider` 文案改指 task 工具组；前端 `SubAgentTab` 增加 worker 标签。
+- `client/xHelper/scripts/uitest/tests/test_agent_journeys.py`：API 工具旅程改为 task 工具组协议。
+
+### 14.2 与最初设计的差异
+
+- `worker_result` 增加 `task_id` / `state` 属性，便于主循环续跑与展示；字段与总长限制不变。
+- worker 单条工具结果上限固定为客户端注入预算（约 20KB），避免运行中 enable files 后读页被旧预算截断。
+- plan 模式保持原只读工具集不变（本期不缩）。
+- task 的 browser / content 组按不可信来源处理（taint），主循环后续写操作需要确认。
+- 主循环仍保留 `bookkeeping` / `reminder` / `record_memory` / `plan` / `image_gen` / `agent` / `datetime` / `calculator` / `task` / `fs` 只读 / `shell.run`；完整工具目录不再注入 prompt。
+
+### 14.3 已验证
+
+- `cd server && make ci`：绿；覆盖率 83.65%（阈值 80%）。
+- `cd server && go build ./... && go vet ./...`：通过。
+- `cd front-end && node --test "src/**/*.test.js"`：100 通过；`vite build`：通过（worktree 缺 node_modules，临时软链主 worktree 依赖）。
+- `cd client/xHelper && swift test`：通过（含新增 worker_result 解析用例）。
+- 真实链路冒烟（`APP_ENV=test` + 独立 SQLite + 真实 LLM）：主循环只下发 8 个工具；`task.run(tools=["retrieval"])` → worker 6 轮检索 → `<worker_result>` 回填 → 主循环正常回复；子会话与完整结果落库；日志无报错。
+
+### 14.4 未验证 / 待办
+
+- 真实 A/B（旧代码 vs 新代码，5 任务 × 2）未跑：需要用户确认预算（预计约 10 元）。
+- UI 验收门：待按 `run_uitest.sh --ship` 执行（依赖当前是否离场）。
+- `--regress` 的 9 条 API 工具旅程已改协议，但尚未在真实 LLM 下重跑。
+- worker 运行中 enable 的 mock 集成已测；真实任务里跨组 enable 尚未触发。

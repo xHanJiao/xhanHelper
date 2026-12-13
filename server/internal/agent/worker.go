@@ -328,6 +328,7 @@ type workerEnabler struct {
 	enabled     map[string]bool
 	clientTools []ClientTool
 	registry    *tool.Registry
+	onEnabled   func(groups []string) error // 可选：把新启用组持久化到子会话 Extra
 }
 
 func newWorkerEnabler(groups []string, clientTools []ClientTool, registry *tool.Registry) *workerEnabler {
@@ -382,6 +383,11 @@ func (e *workerEnabler) Enable(groups []string) (*workerToolEnable, error) {
 			return nil, err
 		}
 		pending = append(pending, built{group: g, defs: defs, clients: clients, allowed: allowed})
+	}
+	if e.onEnabled != nil {
+		if err := e.onEnabled(newly); err != nil {
+			return nil, err
+		}
 	}
 	for _, b := range pending {
 		e.enabled[b.group] = true
@@ -692,3 +698,16 @@ var xmlAttrEscaper = strings.NewReplacer("&", "&amp;", `"`, "&quot;", "<", "&lt;
 
 func xmlEscapeText(s string) string { return xmlTextEscaper.Replace(s) }
 func xmlEscapeAttr(s string) string { return xmlAttrEscaper.Replace(s) }
+
+// workerLogUsedUntrusted — worker 是否真的读过网页/浏览器内容（决定 task 结果是否打 taint）。
+func workerLogUsedUntrusted(logs []ToolCallLog) bool {
+	for _, tc := range logs {
+		if tc.Tool == "web" {
+			return true
+		}
+		if tc.Tool == "browser" && untrustedBrowserContentFuncs[tc.Function] {
+			return true
+		}
+	}
+	return false
+}

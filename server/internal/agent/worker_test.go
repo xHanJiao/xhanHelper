@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -381,5 +382,86 @@ func TestWorkerEnablerFailureDoesNotMarkEnabled(t *testing.T) {
 	_, err := e.Enable([]string{"files"})
 	if err == nil || strings.Contains(err.Error(), "已经启用") {
 		t.Fatalf("失败后不应标记为已启用: %v", err)
+	}
+}
+
+func TestExecuteConcurrently_MainLoopToolGuard(t *testing.T) {
+	reg := tool.NewRegistry()
+	reg.Register(&ephemeralMockTool{name: "document", fns: []string{"get_document"}})
+	reg.Register(&ephemeralMockTool{name: "datetime", fns: []string{"now"}})
+	o := &Orchestrator{registry: reg, enforceMainLoopTools: true, maxConcurrency: 2}
+	results := o.executeConcurrently(context.Background(), make(chan *llm.StreamEvent, 8), "u1", "c1", "t1", reg,
+		[]tool.ToolCall{
+			{Tool: "document", Function: "get_document"},
+			{Tool: "datetime", Function: "now"},
+		}, nil, &reactState{}, model.ConvModeWork, nil)
+	if len(results) != 2 {
+		t.Fatalf("results=%d", len(results))
+	}
+	if results[0].result.Success || !strings.Contains(results[0].result.Error, "主循环无权") {
+		t.Errorf("重工具应被主循环 guard 拒绝: %+v", results[0].result)
+	}
+	if !results[1].result.Success {
+		t.Errorf("固定集工具应放行: %+v", results[1].result)
+	}
+}
+
+func TestCollectToolResultsNative_CapsMainLoopResults(t *testing.T) {
+	o := &Orchestrator{msgRepo: &covMsgRepo{}}
+	big := strings.Repeat("a", 20000)
+	res := &tool.Result{Success: true, Data: json.RawMessage(`{"text":"` + big + `"}`)}
+	internal := []tool.ToolCall{{Tool: "fs", Function: "read", ID: "c1"}}
+	native := []llm.ToolCall{{ID: "call-1", Function: llm.ToolCallFunction{Name: "fs__read"}}}
+	msgs := o.collectToolResultsNative(context.Background(), internal, native,
+		[]toolExecResult{{tc: internal[0], result: res}}, make(chan *llm.StreamEvent, 4), "c1", "u1", nil, false)
+	if len(msgs) != 1 {
+		t.Fatalf("msgs=%d", len(msgs))
+	}
+	content := msgs[0].Content
+	if len(content) > 8200 {
+		t.Errorf("fs.read 结果应截到 8k 级, got %d", len(content))
+	}
+	if !json.Valid([]byte(content)) {
+		t.Error("截断后必须是合法 JSON")
+	}
+	if !strings.Contains(content, "已截断") {
+		t.Errorf("应带截断标记: %s", content[:200])
+	}
+
+	// 小结果原样保留
+	small := &tool.Result{Success: true, Data: json.RawMessage(`{"text":"ok"}`)}
+	msgs = o.collectToolResultsNative(context.Background(), internal, native,
+		[]toolExecResult{{tc: internal[0], result: small}}, make(chan *llm.StreamEvent, 4), "c1", "u1", nil, false)
+	if !strings.Contains(msgs[0].Content, `"ok"`) || strings.Contains(msgs[0].Content, "已截断") {
+		t.Errorf("小结果不应截断: %s", msgs[0].Content)
+	}
+}
+
+func TestWorkerLogUsedUntrusted(t *testing.T) {
+	cases := []struct {
+		logs []ToolCallLog
+		want bool
+	}{
+		{[]ToolCallLog{{Tool: "web", Function: "fetch"}}, true},
+		{[]ToolCallLog{{Tool: "browser", Function: "agent_browser_read"}}, true},
+		{[]ToolCallLog{{Tool: "browser", Function: "agent_browser_click"}}, false},
+		{[]ToolCallLog{{Tool: "document", Function: "update_document"}}, false},
+	}
+	for _, c := range cases {
+		if got := workerLogUsedUntrusted(c.logs); got != c.want {
+			t.Errorf("%+v → %v, want %v", c.logs, got, c.want)
+		}
+	}
+}
+
+func TestTaskResultUntrusted(t *testing.T) {
+	trueData, _ := json.Marshal(map[string]interface{}{"result": "x", "untrusted": true})
+	falseData, _ := json.Marshal(map[string]interface{}{"result": "x", "untrusted": false})
+	tc := tool.ToolCall{Tool: "task", Function: "run", Args: json.RawMessage(`{"tools":["content"]}`)}
+	if !toolResultIsUntrusted(tc, &tool.Result{Success: true, Data: trueData}) {
+		t.Error("worker 实际读过 web 的 task 结果应 taint")
+	}
+	if toolResultIsUntrusted(tc, &tool.Result{Success: true, Data: falseData}) {
+		t.Error("只改文档的 content worker 不应仅因组名 taint")
 	}
 }

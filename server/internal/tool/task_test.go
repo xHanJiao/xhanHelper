@@ -33,11 +33,11 @@ func resultText(t *testing.T, res *Result) string {
 	if !res.Success {
 		t.Fatalf("应成功: %s", res.Error)
 	}
-	var m map[string]string
+	var m map[string]interface{}
 	if err := json.Unmarshal(res.Data, &m); err != nil {
 		t.Fatal(err)
 	}
-	return m["result"]
+	return m["result"].(string)
 }
 
 func TestTaskTool_PassesThroughWorkerResult(t *testing.T) {

@@ -39,8 +39,9 @@ type SubAgentRunResult struct {
 	Error   string
 	Text    string // 已格式化的 <worker_result> envelope（含 task_id/state），task 工具原样回传主 LLM。
 	// 超时/失败时 Text 仍为 envelope，summary/failed 里带部分成果。
-	ConvID string // 子会话 ID
-	State  string // 执行状态：completed | timeout | failed。空默认 completed
+	ConvID    string // 子会话 ID
+	State     string // 执行状态：completed | timeout | failed。空默认 completed
+	Untrusted bool   // worker 实际读过 web/browser 页面内容（主循环据此打 taint）
 }
 
 // SubAgentRunner — 子 agent 执行器接口

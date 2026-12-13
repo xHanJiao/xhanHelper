@@ -1154,3 +1154,52 @@ func TestRunSubAgent_LegacyResume(t *testing.T) {
 		t.Errorf("旧类型 + 新组应并集: %v", extra.WorkerTools)
 	}
 }
+
+// TestRunSubAgent_DynamicEnablePersists — worker 运行中 enable 的组写回 Extra，续跑仍可用。
+func TestRunSubAgent_DynamicEnablePersists(t *testing.T) {
+	convRepo, msgRepo, _, cleanup := setupSubAgentRepos(t)
+	defer cleanup()
+	ctx := context.Background()
+	if err := convRepo.Create(ctx, &model.Conversation{ID: "main-1", UserID: "u1"}); err != nil {
+		t.Fatal(err)
+	}
+	reg := tool.NewRegistry()
+	reg.Register(&fakeUnifiedSearchTool{})
+	reg.Register(&ephemeralMockTool{name: "user_action_log", fns: []string{"day_overview"}})
+
+	llm1 := &syncMockLLM{responses: []llm.Message{
+		{Content: "", ToolCalls: []llm.ToolCall{{
+			ID:       "c1",
+			Function: llm.ToolCallFunction{Name: "expose_tools__enable", Arguments: `{"groups":["logs"]}`},
+		}}},
+		{Content: `<worker_result><summary>查完了</summary></worker_result>`},
+	}}
+	orch := newSubAgentOrchestrator(llm1, convRepo, msgRepo)
+	orch.registry = reg
+	res := orch.RunSubAgent(ctx, &tool.SubAgentRunOptions{
+		Description: "查日志", Objective: "查活动日志", Tools: []string{"retrieval"}, ParentConvID: "main-1",
+	})
+	if !res.Success {
+		t.Fatalf("首跑失败: %+v", res)
+	}
+	extra, err := convRepo.GetExtra(ctx, res.ConvID)
+	if err != nil || extra == nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(extra.WorkerTools, []string{"retrieval", "logs"}) {
+		t.Fatalf("动态 enable 的组应持久化: %v", extra.WorkerTools)
+	}
+
+	llm2 := &syncMockLLM{responses: []llm.Message{{Content: `<worker_result><summary>续跑</summary></worker_result>`}}}
+	orch2 := newSubAgentOrchestrator(llm2, convRepo, msgRepo)
+	orch2.registry = reg
+	res2 := orch2.RunSubAgent(ctx, &tool.SubAgentRunOptions{
+		Description: "继续", Objective: "继续查", Tools: []string{"retrieval"}, TaskID: res.ConvID, ParentConvID: "main-1",
+	})
+	if !res2.Success || res2.ConvID != res.ConvID {
+		t.Fatalf("续跑失败: %+v", res2)
+	}
+	if len(llm2.reqs) == 0 || !containsToolName(llm2.reqs[0].Tools, "user_action_log") {
+		t.Fatalf("续跑应带上已持久化的 logs 组工具: %+v", toolNames(llm2.reqs[0].Tools))
+	}
+}

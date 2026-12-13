@@ -92,8 +92,6 @@ final class SubagentResultParserTests: XCTestCase {
     func testCleanSummaryPlainTextUnchanged() {
         XCTAssertEqual(SubagentResultParser.cleanSummary("超时失败，已产出部分结果"), "超时失败，已产出部分结果")
     }
-}
-
     func testParseWorkerResultWithAttributes() {
         let xml = """
         <worker_result task_id="sub-1" state="completed">
@@ -116,3 +114,5 @@ final class SubagentResultParserTests: XCTestCase {
         XCTAssertFalse(md.contains("未解决问题"))
         XCTAssertEqual(SubagentResultParser.cleanSummary(xml), "把保利天悦四期补进台账。")
     }
+
+}

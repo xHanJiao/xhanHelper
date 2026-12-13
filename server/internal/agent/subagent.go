@@ -142,6 +142,14 @@ func (o *Orchestrator) RunSubAgent(ctx context.Context, opts *tool.SubAgentRunOp
 	}
 	userID := mainConv.UserID
 
+	// 同一 task_id 先加锁再读/写 Extra：并发续跑不会各自读到旧组、后写覆盖前写。
+	var unlockSub func()
+	defer func() {
+		if unlockSub != nil {
+			unlockSub()
+		}
+	}()
+
 	// 步骤 3 — 复用子会话（task_id 续跑）或先校验可复用性。
 	// 校验失败（不存在/跨用户/跨主会话/无工具组）→ 报错，不静默新建：
 	// 静默新建会让「看似续跑实则重启」的误用无声发生。
@@ -149,6 +157,7 @@ func (o *Orchestrator) RunSubAgent(ctx context.Context, opts *tool.SubAgentRunOp
 	storedGroups := []string(nil)
 	reused := false
 	if opts.TaskID != "" {
+		unlockSub = o.lockSubAgent(opts.TaskID)
 		sub, err := o.subConvRepo.FindByID(ctx, opts.TaskID)
 		if err != nil {
 			log.Printf("[worker] task_id=%q 查询子会话失败: %v", opts.TaskID, err)
@@ -215,6 +224,7 @@ func (o *Orchestrator) RunSubAgent(ctx context.Context, opts *tool.SubAgentRunOp
 		if err := o.subConvRepo.Create(ctx, subConv); err != nil {
 			return &tool.SubAgentRunResult{Success: false, Error: fmt.Sprintf("创建子会话失败: %v", err)}
 		}
+		unlockSub = o.lockSubAgent(subConv.ID)
 	} else if !slices.Equal(storedGroups, groups) {
 		if err := o.subConvRepo.UpdateExtraField(ctx, subConv.ID, func(extra *model.ConversationExtra) {
 			extra.SubAgentType = "worker"
@@ -223,9 +233,6 @@ func (o *Orchestrator) RunSubAgent(ctx context.Context, opts *tool.SubAgentRunOp
 			return &tool.SubAgentRunResult{Success: false, Error: fmt.Sprintf("更新子会话工具组失败: %v", err)}
 		}
 	}
-
-	// 同子会话串行执行：并发续跑同一 task_id 时互斥（防消息乱序/重复）。
-	defer o.lockSubAgent(subConv.ID)()
 
 	// 续跑时加载子会话历史作为 MiniReAct 初始消息（budget 截断见 loadSubAgentHistory）
 	var initialMsgs []llm.Message
@@ -244,6 +251,20 @@ func (o *Orchestrator) RunSubAgent(ctx context.Context, opts *tool.SubAgentRunOp
 		timeout = 600 * time.Second
 	}
 	enabler := newWorkerEnabler(groups, agentClientTools, o.registry)
+	enabler.onEnabled = func(newGroups []string) error {
+		merged, err := workerGroupsUnion(groups, newGroups)
+		if err != nil {
+			return err
+		}
+		if err := o.subConvRepo.UpdateExtraField(ctx, subConv.ID, func(extra *model.ConversationExtra) {
+			extra.SubAgentType = "worker"
+			extra.WorkerTools = merged
+		}); err != nil {
+			return fmt.Errorf("持久化 worker 工具组: %w", err)
+		}
+		groups = merged
+		return nil
+	}
 	react := NewMiniReAct(&MiniReActConfig{
 		Client:           o.flashClient, // worker 固定 Flash
 		Tools:            ts.defs,
@@ -342,10 +363,11 @@ func (o *Orchestrator) RunSubAgent(ctx context.Context, opts *tool.SubAgentRunOp
 		text := buildWorkerResult(result.FinalContent, "completed", subConv.ID)
 		endSummary = truncateToolResult(text, 200)
 		return &tool.SubAgentRunResult{
-			Success: true,
-			State:   "completed",
-			Text:    text,
-			ConvID:  subConv.ID,
+			Success:   true,
+			State:     "completed",
+			Text:      text,
+			ConvID:    subConv.ID,
+			Untrusted: workerLogUsedUntrusted(result.ToolCallLog),
 		}
 	}
 
@@ -358,11 +380,12 @@ func (o *Orchestrator) RunSubAgent(ctx context.Context, opts *tool.SubAgentRunOp
 	text := buildWorkerResultPartial(result.ToolCallLog, state, subConv.ID)
 	endSummary = truncateToolResult(text, 200)
 	return &tool.SubAgentRunResult{
-		Success: false,
-		State:   state,
-		Error:   fmt.Sprintf("子任务%s: %v", state, err),
-		Text:    text,
-		ConvID:  subConv.ID,
+		Success:   false,
+		State:     state,
+		Error:     fmt.Sprintf("子任务%s: %v", state, err),
+		Text:      text,
+		ConvID:    subConv.ID,
+		Untrusted: workerLogUsedUntrusted(result.ToolCallLog),
 	}
 }
 

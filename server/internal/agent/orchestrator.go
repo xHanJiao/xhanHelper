@@ -178,6 +178,7 @@ type Orchestrator struct {
 	verifyMaxRetries        int
 	verifyModel             string   // "flash" | "pro"
 	toolExcludes            []string // 对 LLM 隐藏的工具名（控 token 成本）
+	enforceMainLoopTools    bool     // 主循环执行级工具白名单（New 置 true；测试直构 Orchestrator 时默认 false）
 	subAgentOnlyClientTools []string // work 模式下对主循环隐藏的客户端工具组（plan 模式固定放行 fs 只读三函数，见 mainLoopClientTools）
 	debugPersistJSON        bool
 	debugJSONSink           DebugJSONSink // request_json 异步落库 sink（开关开启时必须注入）
@@ -309,6 +310,7 @@ func New(cfg *OrchestratorConfig) *Orchestrator {
 		verifyMaxRetries:          cfg.VerifyMaxRetries,
 		verifyModel:               cfg.VerifyModel,
 		toolExcludes:              cfg.ToolExcludes,
+		enforceMainLoopTools:      true,
 		subAgentOnlyClientTools:   cfg.SubAgentOnlyClientTools,
 		debugPersistJSON:          cfg.DebugPersistJSON,
 		debugJSONSink:             cfg.DebugJSONSink,

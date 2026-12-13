@@ -56,7 +56,7 @@ worker 预算：最多执行 %d 轮工具调用（第 %d 轮为强制收敛轮�
 - 多个独立子任务可并行；任务量大、需要独立上下文避免污染当前对话
 
 何时不用：
-- 单次简单查询/计算/查笔记 → 直接用对应工具
+- 单次简单查询/计算/记账/提醒 → 直接用主循环工具；查笔记/记忆/历史 → task（tools=["retrieval"]）
 - 单文件少量读取、一两条短命令 → 直接用 fs / shell（主循环可用，8k 上限）
 - 目标不明确、方向需用户中途决策 → 先与用户澄清
 - 任务太大 → 拆成多个 task
@@ -278,7 +278,7 @@ func (t *TaskTool) Execute(ec *ExecuteContext, funcName string, args json.RawMes
 	}
 
 	// Text 已是 <worker_result ...> envelope（失败/超时也带部分成果），原样回传。
-	data, err := json.Marshal(map[string]string{"result": result.Text})
+	data, err := json.Marshal(map[string]interface{}{"result": result.Text, "untrusted": result.Untrusted})
 	if err != nil {
 		return &Result{Success: false, Error: fmt.Sprintf("结果序列化失败: %v", err)}
 	}

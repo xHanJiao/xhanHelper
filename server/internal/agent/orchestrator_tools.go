@@ -124,6 +124,13 @@ func (o *Orchestrator) executeConcurrently(ctx context.Context, events chan<- *l
 		default:
 		}
 
+		// 主循环执行级白名单：请求体收窄之外再兜一层，防止幻觉/旧历史调用 document/html/web 等重工具。
+		if o.enforceMainLoopTools && !model.ModeRestrictsTools(mode) && !mainLoopAllowsServerTool(tc.Tool) {
+			log.Printf("[orch] main-loop tool guard: %s.%s not allowed", tc.Tool, tc.Function)
+			results[i] = toolExecResult{tc: tc, result: &tool.Result{Success: false, Error: fmt.Sprintf("主循环无权调用工具 '%s__%s'（重内容工具必须通过 task worker）", tc.Tool, tc.Function)}}
+			continue
+		}
+
 		// tainted 时服务端持久化写先拦断，让模型先问用户（客户端工具另由确认条门控）。
 		if batchTainted && isTaintedServerWrite(tc) {
 			log.Printf("[orch] tainted write blocked: %s.%s", tc.Tool, tc.Function)

@@ -1,5 +1,7 @@
 # 联网工具（web search / fetch）· 人话版方案
 
+> 后续变更（2026-12-13）：`web` 已移入通用 worker 的 content 工具组，主循环不再直接调用；见 `docs/design/worker-subagent/design.md`。
+
 > 范围：把 DeepSeek 官方的 Search / Fetch 接口接成一个服务端工具组 `web`，让**主循环**（不是只靠子 agent）能自己联网。
 > 估算（开工）：8 面 / 2 缝（DeepSeek 引擎效果、`expose_tools` 目录暴露）/ 1 次真机往返 / 2 个待拍决定 · ~1.5–2.5h
 > 估算（定稿）：10 面 / 2 缝（1 条需真机探针：DeepSeek 搜索质量）/ 1 次真机往返 / 0 个待拍决定 · ~1.5–2h

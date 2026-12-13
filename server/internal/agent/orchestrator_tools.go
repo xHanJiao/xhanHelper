@@ -111,6 +111,18 @@ func (o *Orchestrator) executeConcurrently(ctx context.Context, events chan<- *l
 			break
 		}
 	}
+	// task 的执行 taint 只看「本批之前」的 state + 非 task 的不可信来源；
+	// content/browser 组是 task 自己要读的来源，不能反过来把 worker 的合法写拦断。
+	taskTainted := state.tainted
+	for i := range toolCalls {
+		if toolCalls[i].Tool == "task" {
+			continue
+		}
+		if untrustedContentSource(toolCalls[i]) {
+			taskTainted = true
+			break
+		}
+	}
 
 	for i, tc := range toolCalls {
 		if clientIdx[tc.Tool] {
@@ -152,7 +164,13 @@ func (o *Orchestrator) executeConcurrently(ctx context.Context, events chan<- *l
 						r = &tool.Result{Success: false, Error: fmt.Sprintf("工具执行异常: %v", p)}
 					}
 				}()
-				ec := &tool.ExecuteContext{Ctx: ctx, UserID: userID, ConvID: convID, TurnID: turnID, ToolCallID: call.ID, Mode: mode, Events: events, ClientTools: clientTools, UserImageIDs: state.userImageIDs, Tainted: batchTainted}
+				// task 只继承「本批之前」的 taint：content/browser 组会在预扫里把 batchTainted 置位，
+				// 但那是任务本身要读的来源，不能反过来把 worker 自己的合法写拦断。
+				execTainted := batchTainted
+				if call.Tool == "task" {
+					execTainted = taskTainted
+				}
+				ec := &tool.ExecuteContext{Ctx: ctx, UserID: userID, ConvID: convID, TurnID: turnID, ToolCallID: call.ID, Mode: mode, Events: events, ClientTools: clientTools, UserImageIDs: state.userImageIDs, Tainted: execTainted}
 				r = registry.ExecuteByName(ec, call.Tool, call.Function, call.Args)
 			}()
 
@@ -174,6 +192,12 @@ func (o *Orchestrator) executeConcurrently(ctx context.Context, events chan<- *l
 		if model.ModeRestrictsTools(mode) && !planAllowsClientTool(tc.Tool, tc.Function) {
 			results[idx] = toolExecResult{tc: tc, result: &tool.Result{Success: false,
 				Error: fmt.Sprintf("当前处于计划模式，本模式仅允许只读操作，禁止执行 %s.%s。请仅进行方案讨论；如需执行操作，请让用户退出计划模式。", tc.Tool, tc.Function)}}
+			continue
+		}
+		if !model.ModeRestrictsTools(mode) && o.enforceMainLoopTools && !mainLoopAllowsClientTool(tc.Tool, tc.Function) {
+			log.Printf("[orch] main-loop client guard: %s.%s not allowed", tc.Tool, tc.Function)
+			results[idx] = toolExecResult{tc: tc, result: &tool.Result{Success: false,
+				Error: fmt.Sprintf("主循环无权调用客户端工具 '%s__%s'（写操作/浏览器必须通过 task worker）", tc.Tool, tc.Function)}}
 			continue
 		}
 		r, unavailable := o.executeClientTool(ctx, events, userID, convID, turnID, tc, mode, mainOwner(convID), batchTainted)

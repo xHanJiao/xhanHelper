@@ -353,3 +353,18 @@ func TestExecuteConcurrently_ClientBatchCarriesTaint(t *testing.T) {
 		}
 	}
 }
+
+// content 组是 task 自己要读的来源，不能反过来把 worker 自己的写拦断。
+func TestExecuteConcurrently_ContentTaskDoesNotSelfTaint(t *testing.T) {
+	reg := tool.NewRegistry()
+	capture := &taintCaptureTool{fakeTool: fakeTool{name: "task"}}
+	reg.Register(capture)
+	o := &Orchestrator{registry: reg}
+	results := o.executeConcurrently(context.Background(), make(chan *llm.StreamEvent, 8), "u1", "c1", "t1",
+		reg,
+		[]tool.ToolCall{{Tool: "task", Function: "run", Args: json.RawMessage(`{"tools":["content"]}`)}},
+		nil, &reactState{}, model.ConvModeWork, nil)
+	if !results[0].result.Success || capture.tainted {
+		t.Fatalf("content task 不应自我 taint: result=%+v tainted=%v", results[0].result, capture.tainted)
+	}
+}

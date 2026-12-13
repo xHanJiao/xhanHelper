@@ -52,3 +52,9 @@ func mainLoopResultCap(tc tool.ToolCall) int {
 func mainLoopAllowsServerTool(name string) bool {
 	return slices.Contains(mainLoopServerTools, name)
 }
+
+// mainLoopAllowsClientTool — 主循环客户端函数级白名单（执行层）。
+func mainLoopAllowsClientTool(serverName, funcName string) bool {
+	funcs, ok := mainLoopClientWhitelist[serverName]
+	return ok && slices.Contains(funcs, funcName)
+}

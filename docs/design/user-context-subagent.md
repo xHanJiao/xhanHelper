@@ -1,5 +1,7 @@
 # user_context 子 Agent：用户信息弹药补充器
 
+> 后续变更（2026-12-13）：user_context 已并入通用 worker 的 retrieval 工具组，见 `docs/design/worker-subagent/design.md`；主循环不再直接持有 user_context 类型，旧 task_id 仍按别名续跑。
+
 ## 零、背景与目标
 
 ### 0.1 问题

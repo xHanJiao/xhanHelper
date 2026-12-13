@@ -181,19 +181,12 @@ func workerGroupsUnion(stored, requested []string) ([]string, error) {
 	return normalizeWorkerGroups(merged)
 }
 
-// workerGroupNames 返回规范顺序的全部组名（错误信息/提示用）。
-func workerGroupNames(groups []string) string {
-	return strings.Join(groups, ", ")
-}
-
 // workerToolset — 一次 worker 运行的工具定义与运行时白名单。
 type workerToolset struct {
-	defs            []llm.ToolDefinition
-	clientTools     []ClientTool
-	allowed         map[string][]string
-	groups          []string
-	requiresClient  bool
-	requiresClients []string
+	defs           []llm.ToolDefinition
+	clientTools    []ClientTool
+	allowed        map[string][]string
+	requiresClient bool
 }
 
 // buildWorkerToolset 按组构建服务端 + 客户端工具定义。
@@ -224,10 +217,8 @@ func buildWorkerToolset(groups []string, clientTools []ClientTool, registry *too
 	sort.Strings(server)
 
 	ts := &workerToolset{
-		groups:          groups,
-		requiresClient:  len(requires) > 0,
-		requiresClients: requires,
-		allowed:         make(map[string][]string, len(server)+len(clientWL)+1),
+		requiresClient: len(requires) > 0,
+		allowed:        make(map[string][]string, len(server)+len(clientWL)+1),
 	}
 	for _, n := range server {
 		ts.allowed[n] = nil

@@ -216,15 +216,15 @@ def test_journey_01_chat_stream_and_persist(native, bridge, auth):
 
 
 def test_journey_02_document_create_and_open(native, bridge, auth):
-    """文档：聊天触发 document 工具 → 真写库 → 右栏列表 → 打开阅读器。"""
+    """文档：聊天触发 task(content) worker → 真写库 → 右栏列表 → 打开阅读器。"""
     stamp = time.strftime("%H%M%S")
     title = f"UI 测试文档 {stamp}"
     body = f"UI_TEST_DOC_BODY_{stamp}"
 
     _send(
         native,
-        f"用 document 工具创建一篇文档并保存：标题是「{title}」，"
-        f"正文第一行写「{body}」，audience 用 finished。建好后只回复 DONE。",
+        f"用 task 工具（tools=[\"content\"]）创建一篇文档并保存：标题是「{title}」，"
+        f"正文第一行写「{body}」，audience 用 finished。worker 建好后你只回复 DONE。",
     )
 
     doc = _wait_document(auth, title)

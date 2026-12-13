@@ -465,3 +465,17 @@ func TestTaskResultUntrusted(t *testing.T) {
 		t.Error("只改文档的 content worker 不应仅因组名 taint")
 	}
 }
+
+func TestExecuteConcurrently_WorkModeClientFuncGuard(t *testing.T) {
+	o := &Orchestrator{enforceMainLoopTools: true} // 无 bridge：guard 必须先于 executeClientTool，否则 panic
+	results := o.executeConcurrently(context.Background(), make(chan *llm.StreamEvent, 4), "u1", "c1", "t1",
+		tool.NewRegistry(),
+		[]tool.ToolCall{{Tool: "fs", Function: "write", Args: json.RawMessage(`{"path":"x"}`)}},
+		map[string]bool{"fs": true}, &reactState{}, model.ConvModeWork, nil)
+	if len(results) != 1 || results[0].result.Success || !strings.Contains(results[0].result.Error, "主循环无权") {
+		t.Fatalf("fs.write 应被主循环 guard 拒绝: %+v", results)
+	}
+	if !mainLoopAllowsClientTool("fs", "read") || mainLoopAllowsClientTool("fs", "write") || mainLoopAllowsClientTool("browser", "navigate") {
+		t.Error("客户端函数白名单语义错误")
+	}
+}

@@ -322,12 +322,13 @@ worker 协议影响 SSE `subagent` 事件与 task 卡片。用户在场 → 手�
 - `cd client/xHelper && swift test`：通过（含新增 worker_result 解析用例）。
 - 真实链路冒烟（`APP_ENV=test` + 独立 SQLite + 真实 LLM）：主循环只下发 8 个工具；`task.run(tools=["retrieval"])` → worker 6 轮检索 → `<worker_result>` 回填 → 主循环正常回复；子会话与完整结果落库；日志无报错。
 - UI 门首轮 69/70：journey_02 仍用旧 `document` 提示词导致失败；同步改为 `task(tools=["content"])` 后复跑通过。复跑中又发现 content task 被自身组预扫误 taint，导致 worker 的 document 写被拦；已改为 task 只继承本批之前 state + 非 task 不可信来源，并补测试。
+- UI 门全量复跑：`--ship` exit 0，pytest 70 passed / 15 deselected；报告 `.opencode/html/uitest-p0b/20261213-235509/report.html`。
 
 - 评审：第三轮 VERDICT PASS；无 P0/P1/P2。两个 P3（旧测试名与新 guard 相反、执行 guard 未叠加 `subagent_only_client_tools`）已顺手修掉。
 
 ### 14.4 未验证 / 待办
 
 - 真实 A/B（旧代码 vs 新代码，5 任务 × 2）未跑：需要用户确认预算（预计约 10 元）。
-- UI 验收门：待按 `run_uitest.sh --ship` 执行（依赖当前是否离场）。
-- `--regress` 的 9 条 API 工具旅程已改协议，但尚未在真实 LLM 下重跑。
+- UI 验收门：已跑 `--ship`，70/70 通过（见 14.3）。
+- `--regress` 的 9 条 API 工具旅程已改协议（document/html/检索/子任务改 task 工具组），但尚未在真实 LLM 下重跑。
 - worker 运行中 enable 的 mock 集成已测；真实任务里跨组 enable 尚未触发。

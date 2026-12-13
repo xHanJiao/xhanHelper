@@ -368,7 +368,7 @@
 | 用例 | 验证什么 | 标记 |
 |---|---|---|
 | `test_panel_error_retry` | 列表接口 500：显示错误 + 重试；清掉故障后点重试恢复真实数据。 | `regress` |
-| `test_panel_loading` | 列表接口延迟 2s：先出 loading，再出数据（不是白屏）。 | `regress` |
+| `test_panel_loading` | 列表接口延迟 4s：先出 loading，再出数据（不是白屏）。 | `regress` |
 | `test_bills_search_empty_and_clear` | 账单搜索无结果：显示空结果提示，「清除筛选」恢复种子行。 | `regress`、`intrusive` |
 | `test_documents_search_empty_and_clear` | 文档搜索无结果：空态文案正确，清空搜索后文档行回来。 | `regress`、`intrusive` |
 
@@ -430,6 +430,7 @@
 | `test_residual_skips_derived_and_unresettable_fields` | 派生字段与「没有桥命令」的字段只报告；其余 must_restore 残留才算失败。 | — |
 | `test_restore_drives_bridge_back_to_baseline` | 脏状态按计划执行后回到基线，派生字段靠重算收敛。 | — |
 | `test_restore_skips_when_clean` | 干净用例不调任何写命令，也不轮询。 | — |
+| `test_settle_rejects_window_drift_that_gate_flags` | 归位收敛不能把闸会报的 2pt 窗口漂移（1377→1379）当噪声放过。 | — |
 | `test_restore_retries_window_after_late_overwrite` | 迟到的布局副作用覆盖窗口尺寸后，归位补一次 resize 并重新收敛。 | — |
 
 ## 原生面板（`test_surfaces.py`）

@@ -176,7 +176,14 @@ def test_07b_resize_across_topbar_threshold(bridge, web):
 
     try:
         wide = settle(wide_width)
+        # 顶栏降级阈值随会话标题/按钮组变化，1100 不一定跨过；向下扫到右栏底线之上。
         narrow = settle(narrow_width)
+        if abs(wide["min_width"] - narrow["min_width"]) <= 0.5:
+            for width in range(wide_width - 50, 949, -50):
+                narrow = settle(width)
+                if abs(wide["min_width"] - narrow["min_width"]) > 0.5:
+                    narrow_width = int(round(float(narrow["content_width"])))
+                    break
         # 必须真的跨过顶栏降级阈值，否则这个用例锁不住 093 的最小宽翻转路径
         assert abs(wide["min_width"] - narrow["min_width"]) > 0.5, (wide, narrow)
         for _ in range(100):

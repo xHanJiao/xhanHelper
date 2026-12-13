@@ -58,7 +58,8 @@ def _wait_ready(native: NativeDriver, panel: str, data: dict, timeout: float = 2
     elif panel == "灵阅":
         native.wait_native(f"artifact.row.{data['灵阅']}", timeout=timeout)
     elif panel == "图片":
-        native.wait_native(f"image.tile.{data['图片']}", timeout=timeout)
+        # 共享库里图片可能超过一页：滚动触发分页，别只等首屏。
+        native.scroll_sidebar_until(f"image.tile.{data['图片']}", timeout=timeout)
     else:
         raise AssertionError(f"未知面板：{panel}")
 
@@ -78,11 +79,12 @@ def test_panel_error_retry(panel, native, open_panel, state_data):
 
 @pytest.mark.parametrize("panel", ["账单", "文档"])
 def test_panel_loading(panel, native, open_panel, state_data):
-    """列表接口延迟 2s：先出 loading，再出数据（不是白屏）。"""
-    faults.inject(LIST_PATHS[panel], delay=2.0)
+    """列表接口延迟 4s：先出 loading，再出数据（不是白屏）。"""
+    faults.inject(LIST_PATHS[panel], delay=4.0)
     open_panel(panel)
-    native.wait_native("page.loading", timeout=3)
-    _wait_ready(native, panel, state_data, timeout=25)
+    # regress 共享库里有很多行，AX 扫描本身就要一两秒：窗口留够，别用 3s 卡死。
+    native.wait_native("page.loading", timeout=10)
+    _wait_ready(native, panel, state_data, timeout=30)
 
 
 @pytest.mark.intrusive

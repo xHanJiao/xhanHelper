@@ -69,6 +69,7 @@ def _layout_signature(state, keys):
     if not all(key in layout for key in keys):
         return None
     window = state.get("window") or {}
+    content = window.get("content_rect") or {}
     rects = tuple(
         (
             key,
@@ -82,6 +83,9 @@ def _layout_signature(state, keys):
     return (
         round(float(window.get("content_width") or 0), 2),
         round(float(window.get("content_height") or 0), 2),
+        # 物理拖拽用屏幕坐标：窗口被系统重新摆位时内容尺寸/探针可以不变，原点必须一起等。
+        round(float(content.get("x") or 0), 2),
+        round(float(content.get("y") or 0), 2),
         rects,
     )
 
@@ -111,6 +115,32 @@ def _wait_layout_stable(bridge, keys, timeout=10, interval=0.2, samples=3):
                 f"等 layout {keys} 连续 {samples} 次读数稳定超时（最后 {last}）"
             )
         time.sleep(interval)
+
+
+def _drag_seam(bridge, native, delta):
+    """重取稳定几何后拖分隔线；首拖偶尔落空（窗口/热区还在落位），没动就重拖一次。
+
+    手柄的可调 AX 元素在 agent-desktop 里没有合法 role（find 会拒），
+    用 LayoutProbe 的 root frame + screen_height 换算成屏幕坐标。
+    """
+    width_before = float(_sidebar(bridge).get("width") or 0)
+    for attempt in range(2):
+        with native.focus():
+            # activate 会把窗口拉到当前 Space，可能顺带挪窗口；几何必须在它之后取。
+            native.activate()
+            st = _wait_layout_stable(bridge, ["right_seam", "middle_card", "right_sidebar"])
+            x, y = _screen_point(st, _layout(st, "right_seam"))
+            native.drag_xy(x, y, x + delta, y)
+        try:
+            wait_for(
+                lambda: abs(float(_sidebar(bridge).get("width") or 0) - width_before) > 1,
+                timeout=1.5,
+                interval=0.1,
+            )
+            return
+        except AssertionError:
+            if attempt == 1:
+                return  # 两次都没动：交给调用方断言报具体数值
 
 
 def _wait_window_at_most(bridge, max_width, timeout=10):
@@ -415,17 +445,11 @@ def test_bug_resize_seam_drag(native, bridge):
     _ensure_sidebar_open(bridge)
     bridge.resize_window(1200, 870)
     bridge.set_sidebar_width(424)
-    time.sleep(0.4)
-    st = _wait_geometry(bridge, ["right_seam", "middle_card", "right_sidebar"])
-    # 手柄的可调 AX 元素在 agent-desktop 里没有合法 role（find 会拒），
-    # 用 LayoutProbe 的 root frame + screen_height 换算成屏幕坐标。
-    x0, y0 = _screen_point(st, _layout(st, "right_seam"))
+    st = _wait_layout_stable(bridge, ["right_seam", "middle_card", "right_sidebar"])
     width_before = float(st["sidebar"]["width"])
     card_before = _layout(st, "middle_card")
 
-    with native.focus():
-        native.activate()
-        native.drag_xy(x0, y0, x0 - 120, y0)
+    _drag_seam(bridge, native, -120)
     st = _wait_geometry(bridge, ["right_seam", "middle_card", "right_sidebar"])
     width_after = float(st["sidebar"]["width"])
     card_after = _layout(st, "middle_card")
@@ -440,10 +464,7 @@ def test_bug_resize_seam_drag(native, bridge):
     assert _max_x(card_after) <= sidebar["x"] + EPS, "中栏卡片与右栏重叠"
 
     # 拖回去，别把实例留给下一条
-    x1, y1 = _screen_point(st, _layout(st, "right_seam"))
-    with native.focus():
-        native.activate()
-        native.drag_xy(x1, y1, x1 + 120, y1)
+    _drag_seam(bridge, native, 120)
     wait_for(
         lambda: abs(float(_sidebar(bridge).get("width") or 0) - width_before) <= 4,
         timeout=10,
@@ -463,13 +484,10 @@ def test_bug_resize_seam_drag_limits(native, bridge):
         timeout=10,
         message="右栏宽度没有设到 700",
     )
-    st = _wait_geometry(bridge, ["right_seam", "middle_card", "right_sidebar"])
+    st = _wait_layout_stable(bridge, ["right_seam", "middle_card", "right_sidebar"])
 
     # 右拖超限 → 侧栏停在 424 下限，中栏不塌、两栏不重叠。
-    x0, y0 = _screen_point(st, _layout(st, "right_seam"))
-    with native.focus():
-        native.activate()
-        native.drag_xy(x0, y0, x0 + 500, y0)
+    _drag_seam(bridge, native, 500)
 
     def stopped_at_floor():
         width_now = float(_sidebar(bridge).get("width") or 0)
@@ -484,10 +502,7 @@ def test_bug_resize_seam_drag_limits(native, bridge):
     assert _max_x(card) <= sidebar["x"] + EPS, "中栏卡片与右栏重叠"
 
     # 左拖超限 → 停在上限；再左拖一段，宽度不得继续增长。
-    x1, y1 = _screen_point(st, _layout(st, "right_seam"))
-    with native.focus():
-        native.activate()
-        native.drag_xy(x1, y1, x1 - 500, y1)
+    _drag_seam(bridge, native, -500)
 
     def widened():
         width_now = float(_sidebar(bridge).get("width") or 0)
@@ -497,10 +512,7 @@ def test_bug_resize_seam_drag_limits(native, bridge):
     width_max = float(st["sidebar"]["width"])
     assert width_max <= 1200 + 2, f"侧栏超过 1200 上限：{width_max}"
 
-    x2, y2 = _screen_point(st, _layout(st, "right_seam"))
-    with native.focus():
-        native.activate()
-        native.drag_xy(x2, y2, x2 - 200, y2)
+    _drag_seam(bridge, native, -200)
     time.sleep(0.3)
     st = _state(bridge)
     assert abs(float(st["sidebar"]["width"]) - width_max) <= 2, (

@@ -15,14 +15,14 @@
 
 | 口径 | 数量 |
 |---|---:|
-| 收集用例（pytest nodeid） | **273** |
+| 收集用例（pytest nodeid） | **274** |
 | 测试函数 | 226 |
-| 安全档（默认 / `--dev-server`） | 197 |
-| 日常快档 `--fast` | 217 |
-| 验收门 `--ship` | 220 |
+| 安全档（默认 / `--dev-server`） | 198 |
+| 日常快档 `--fast` | 218 |
+| 验收门 `--ship` | 221 |
 | 只跑侵入 `--intrusive` | 43 |
 | 夜间补差 `--deep` | 56 |
-| 完整回归 `--regress` | 273 |
+| 完整回归 `--regress` | 274 |
 
 - 参数化展开：`test_api_requires_auth` 10、`test_api_shape` 9、
   `test_bug_034_topbar_clears_card` 6、`test_layout_width_matrix` 5。
@@ -156,7 +156,7 @@ client/xHelper/scripts/uitest/
 ├── drivers/                      # native / bridge / api / locks / artifacts / report / catalog
 │                                 #   + coordinator（调度）/ nightly（选档）/ inventory / settings
 ├── targets/xhan_helper/          # App 专有：常量、构建、克隆、测试用户、种子、假方舟、基线
-├── tests/xhan_helper/            # 273 条用例（235 个函数）
+├── tests/xhan_helper/            # 274 条用例（236 个函数）
 ├── CASES.md                      # 用例目录（由源码生成，test_manifest 校验）
 └── README.md
 ```

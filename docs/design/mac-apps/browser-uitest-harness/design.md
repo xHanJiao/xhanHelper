@@ -952,6 +952,18 @@ client/xHelper/scripts/uitest/run_parallel.sh --plan-only    # 只打印作业�
   迟到覆盖重试）。验证：2 轮 `--fast --slots 2` 全绿（311/316s、302/320s，0 重跑）；
   每轮 76 条自动归位、残留 0、`probe_error` 0、归位耗时 21–24s；唯一不可归位字段
   `appearance`（只报告）。
+- 2026-12-13（完整门浸泡 + 顺序依赖清理）：`--regress` 274 条全量暴露 5 条顺序/内容依赖，
+  逐条修测试：`journey_05` 按卡片条叠卡先点卡背展开；`panel_loading` 延迟 2s→4s、
+  loading 超时 3s→10s；`panel_error_retry[图片]` 改用 `scroll_sidebar_until`（种子图可能被
+  大数据用例挤出首屏）；`test_07b` 从 1377 向下扫到实际顶栏降级阈值；分隔线拖拽在
+  `activate()` 挪窗后重取几何、稳定判据补窗口原点。归位收敛容差从 2.0 / 1.0 收到 0.5，
+  与残留闸同口径（修 1377→1379 被当噪声放过）。`test_state.py` +1；套件 274（236 函数），
+  fast 218 / ship 221 / regress 274 / safe 198。验证：safe 221 + API 10 全绿；独占档 41/43，
+  仅 `test_bug_resize_seam_drag*` 首跑落空、重跑通过（known-flaky，根因手柄位置滞后，
+  见 `docs/bugs/094`）；状态残留 0、`probe_error` 0、无新增 `.ips`。
+  影响文件：`test_journeys.py`、`test_panel_states.py`、`test_layout.py`、
+  `test_browser_bridge.py`、`test_state.py`、`state_adapter.py`、`state-map.md`、
+  `README.md`、`uitest-explained.md`、`CASES.md`、`suite.json`。
 
 ## UI 覆盖路线图（2026-12-11，已拍板）
 
@@ -972,6 +984,6 @@ P0/P1/P2 的缺口、批次、预算与验收标准见
   `--deep`（fast 差集：侵入 + slow）/ `run_nightly.sh`（等空闲 + 按 fast 结果选档）；
   完整 `--regress` 只在夜间/发布前跑。
 - 触发口径：侵入档与完整门（`--ship` / `--regress`）只在用户给出明确信号后跑；修失败先跑受影响分片，不把完整门当调试循环。
-- release 收口时更新 `AGENTS.md` 里的 UI 套件条数（当前 `--fast` 217 / `--ship` 220 / `--regress` 273；安全档 197）。
+- release 收口时更新 `AGENTS.md` 里的 UI 套件条数（当前 `--fast` 218 / `--ship` 221 / `--regress` 274；安全档 198）。
 - 状态基线（Phase B）：teardown 按会话基线归位，残留按失败算；`XHAN_UITEST_STATE_GATE=0` 关闸、`XHAN_UITEST_STATE_PROBE=0` 整体关闭；字段语义见 `docs/design/mac-apps/browser-uitest-harness/state-map.md`。
 - 磁盘/构建缓存：`XHAN_UITEST_MIN_FREE_GB`（默认 15）、`make uitest-clean`、后端内容寻址缓存 `.opencode/uitest/cache/backend`、per-worktree `.opencode/uitest/DerivedData`。

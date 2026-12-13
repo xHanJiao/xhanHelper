@@ -7,8 +7,9 @@ from __future__ import annotations
 
 import time
 
-_SETTLE_WINDOW_EPS = 2.0
-_SETTLE_WIDTH_EPS = 1.0
+# 与闸的 diff 容差（0.5）保持一致：收敛时放过的漂移，闸也不会报。
+_SETTLE_WINDOW_EPS = 0.5
+_SETTLE_WIDTH_EPS = 0.5
 
 
 def _num(value, digits: int = 1) -> float:

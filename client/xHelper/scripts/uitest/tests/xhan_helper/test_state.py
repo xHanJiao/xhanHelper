@@ -421,6 +421,13 @@ class _LateOverwriteBridge(_FakeBridge):
         return result
 
 
+def test_settle_rejects_window_drift_that_gate_flags():
+    """归位收敛不能把闸会报的 2pt 窗口漂移（1377→1379）当噪声放过。"""
+    baseline = state_adapter.normalize(_raw())
+    drifted = state_adapter.normalize(_raw(w=1182.0))
+    assert state_adapter.inputs_match(baseline, drifted) is False
+
+
 def test_restore_retries_window_after_late_overwrite():
     """迟到的布局副作用覆盖窗口尺寸后，归位补一次 resize 并重新收敛。"""
     baseline = state_adapter.normalize(_raw())

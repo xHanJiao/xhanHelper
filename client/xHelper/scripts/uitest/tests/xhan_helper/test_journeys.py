@@ -20,7 +20,7 @@ import uuid
 import pytest
 
 from uitest.drivers.bridge_client import wait_for
-from uitest.drivers.native import NativeDriver
+from uitest.drivers.native import NativeDriver, NativeError
 
 REMOTE = os.environ.get("XHAN_UITEST_REMOTE_SERVER") == "1"
 SERVER = os.environ.get("XHAN_UITEST_DEV_SERVER", "http://localhost:8080")
@@ -401,7 +401,16 @@ def test_journey_05_bill_and_memory_cards(native, bridge, auth):
     assert item in bill_name, f"账单卡没显示项目：{bill_name!r}"
     assert amount_text in bill_name, f"账单卡没显示金额：{bill_name!r}"
 
-    memory_card = native.wait_native("chat.memory-card", timeout=TURN_TIMEOUT)
+    def _reveal_memory_card(timeout: float = 5) -> dict:
+        """同轮两张卡按可用宽收起时，第二张藏在卡背后面：点开卡背再取。"""
+        try:
+            return native.wait_native("chat.memory-card", timeout=timeout)
+        except NativeError:
+            deck, _ = _deck_match_near(native, item)
+            native.click_ref(deck["ref_id"])
+            return native.wait_native("chat.memory-card", timeout=TURN_TIMEOUT)
+
+    memory_card = _reveal_memory_card()
     memory_name = memory_card.get("name") or ""
     assert value in memory_name, f"记忆卡没显示正文：{memory_name!r}"
 
@@ -411,6 +420,8 @@ def test_journey_05_bill_and_memory_cards(native, bridge, auth):
     native.wait_text(item, timeout=30)
 
     # 点记忆卡 → 右栏切到记忆列表，并弹出该条详情。
+    # 展开态 8s 自动收起，期间右栏切换也可能重排：点之前再确认一次卡面在。
+    _reveal_memory_card(timeout=2)
     native.click_native("chat.memory-card")
     _wait_sidebar_active(bridge, "panel:记忆")
     native.wait_native("memory.detail", timeout=30)

@@ -235,13 +235,23 @@ pytest worker
 
 验收：`--fast` 全绿、残留 0、`probe_error` 0；归位本身约 0.3s/条（21–24s/轮）。
 
-验证（2026-12-13，273 条 / 2 slot）：
+验证（2026-12-13，274 条 / 2 slot）：
 
 - 2 轮 `--fast --slots 2` 全绿：311/316s、302/320s；0 重跑 / 0 flaky；
 - 每轮 76 条用例自动归位，残留 0、`probe_error` 0；归位总耗时 21–24s（约 0.3s/条）；
 - 唯一「不可归位」字段：`appearance`（主题切换用例留下 light，只报告，不进闸）；
 - 过程中修掉两个真问题：桥 `close_all_tabs` 原来只关网页 tab（面板 tab 残留）；退出 PiP 的迟到补宽会覆盖刚还原的窗口尺寸，归位改为「窗口不一致时补一次 resize 再收敛」；
 - `DiagnosticReports` 无新增 `xhanHelper-*.ips`。
+
+完整门（2026-12-13，274 条；safe 221 + exclusive 43 + api 10）：
+
+- safe 221 全绿、API 10 全绿；独占档 41/43；
+- `test_bug_resize_seam_drag` / `_limits` 首跑落空、重跑通过（known-flaky，
+  见 [`docs/bugs/094`](../../../bugs/094-macos-sidebar-resize-handle-stale-position.md)），
+  不计作 093 回归；
+- 状态侧：127 条自动归位、残留 0、`probe_error` 0、归位 39s；
+- 归位收敛容差从 2.0 / 1.0 收到 **0.5**，与残留闸的 diff 容差同口径
+  （修 1377→1379 的 2pt 漂移被当噪声放过）；`test_state.py` 对应 +1 条。
 
 ### Phase C
 

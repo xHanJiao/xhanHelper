@@ -262,6 +262,7 @@
   "tests/xhan_helper/test_state.py::test_residual_skips_derived_and_unresettable_fields",
   "tests/xhan_helper/test_state.py::test_restore_drives_bridge_back_to_baseline",
   "tests/xhan_helper/test_state.py::test_restore_skips_when_clean",
+  "tests/xhan_helper/test_state.py::test_settle_rejects_window_drift_that_gate_flags",
   "tests/xhan_helper/test_state.py::test_restore_retries_window_after_late_overwrite",
   "tests/xhan_helper/test_surfaces.py::test_surface_bills",
   "tests/xhan_helper/test_surfaces.py::test_surface_books",

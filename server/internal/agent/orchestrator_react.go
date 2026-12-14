@@ -188,8 +188,9 @@ func (o *Orchestrator) runOneRound(
 		}
 		o.sendEvent(events, &llm.StreamEvent{Type: "error", Error: UserErrorMessage(ErrLLMApi)})
 		state.outcome = activity.OutcomeFailed
-		// 终帧兜底：客户端断线重连/续传时即使错过 error 帧，也能凭 done 收尾。
-		o.sendEvent(events, &llm.StreamEvent{Type: "done"})
+		// 不发 done：客户端以 error 为终帧；万一 error 帧丢失、流以 2xx 关闭，
+		// 由 SSEClient.onComplete 兜底收尾（见 Swift 断线兜底）。裸 done 还会触发
+		// controller 的 mergeTitle，给错误提示多搭一次标题 LLM 调用。
 		return true
 	}
 

@@ -2036,6 +2036,8 @@ class ChatViewModel: ObservableObject {
                         if let card = WorkerWriteCards.htmlCard(write) {
                             appendArtifactRef(ArtifactRef(
                                 id: card.id, type: "html", title: card.title, summary: card.summary))
+                            // 与主循环 html 分支一致：worker 改的页面若正开在右栏，静默重拉。
+                            ArtifactOpenCoordinator.shared.reloadIfOpen(id: card.id, title: card.title)
                         }
                         if let patch = WorkerWriteCards.documentPatch(write) {
                             upsertRoundDocumentRef(patch)

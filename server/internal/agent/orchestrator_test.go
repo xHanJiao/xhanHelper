@@ -719,13 +719,9 @@ func TestRunOneRound_LLMError(t *testing.T) {
 	}
 	close(events)
 	var errorEvents []*llm.StreamEvent
-	doneCount := 0
 	for evt := range events {
-		switch evt.Type {
-		case "error":
+		if evt.Type == "error" {
 			errorEvents = append(errorEvents, evt)
-		case "done":
-			doneCount++
 		}
 	}
 	if len(errorEvents) != 1 {
@@ -733,9 +729,6 @@ func TestRunOneRound_LLMError(t *testing.T) {
 	}
 	if errorEvents[0].Error != UserErrorMessage(ErrLLMApi) {
 		t.Errorf("expected ErrLLMApi, got '%s'", errorEvents[0].Error)
-	}
-	if doneCount != 1 {
-		t.Errorf("LLM 错误后应补一发 done 终帧, got %d", doneCount)
 	}
 }
 

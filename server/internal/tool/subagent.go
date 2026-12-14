@@ -36,13 +36,13 @@ type SubAgentRunOptions struct {
 // WorkerWrite — worker 子任务产生的用户可见副作用（文档/灵阅写），供主循环出卡片。
 // 只由服务端从真实 ToolCallLog 提炼，不读模型文本；同一目标多次写只留最后一条。
 type WorkerWrite struct {
-	Kind    string `json:"kind"`   // document | html
-	ID      string `json:"id"`     // 文档 id / artifact id
-	Action  string `json:"action"` // created | updated
-	Title   string `json:"title,omitempty"`
-	Tags    string `json:"tags,omitempty"`    // 逗号串，客户端自行切分
-	Preview string `json:"preview,omitempty"` // 文档摘要，≤200 字
-	Summary string `json:"summary,omitempty"` // 灵阅摘要
+	Kind    string  `json:"kind"`   // document | html
+	ID      string  `json:"id"`     // 文档 id / artifact id
+	Action  string  `json:"action"` // created | updated
+	Title   string  `json:"title,omitempty"`
+	Tags    *string `json:"tags,omitempty"`    // 逗号串；nil=本次没带，指向空串=显式清空
+	Preview string  `json:"preview,omitempty"` // 文档摘要，≤200 字
+	Summary string  `json:"summary,omitempty"` // 灵阅摘要
 }
 
 // SubAgentRunResult — runner 返回的结果

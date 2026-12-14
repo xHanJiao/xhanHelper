@@ -109,7 +109,8 @@ func documentWorkerWrite(l ToolCallLog) (workerWriteDraft, bool) {
 		}}
 		if args.Tags != nil {
 			d.tagsSet = true
-			d.write.Tags = strings.TrimSpace(*args.Tags)
+			tags := strings.TrimSpace(*args.Tags)
+			d.write.Tags = &tags
 		}
 		return d, true
 
@@ -137,7 +138,8 @@ func documentWorkerWrite(l ToolCallLog) (workerWriteDraft, bool) {
 		}
 		if data.Tags != nil {
 			d.tagsSet = true
-			d.write.Tags = strings.TrimSpace(*data.Tags)
+			tags := strings.TrimSpace(*data.Tags)
+			d.write.Tags = &tags
 		}
 		if data.Preview != nil {
 			d.write.Preview = workerPreview(*data.Preview)

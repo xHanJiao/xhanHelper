@@ -39,8 +39,8 @@ func TestCollectWorkerWrites_DocumentCreateUpdateMerge(t *testing.T) {
 	if w.Title != "手工测试 1214" {
 		t.Errorf("update 的标题应覆盖: %q", w.Title)
 	}
-	if w.Tags != "" {
-		t.Errorf("update 显式清空标签应生效: %q", w.Tags)
+	if w.Tags == nil || *w.Tags != "" {
+		t.Errorf("update 显式清空标签应生效且保留空串: %v", w.Tags)
 	}
 	if w.Preview != "HAND_TEST_1214 追加段落" {
 		t.Errorf("preview 应折叠空白并取 update 值: %q", w.Preview)
@@ -94,6 +94,37 @@ func TestCollectWorkerWrites_CapsAt20(t *testing.T) {
 	writes := collectWorkerWrites(logs)
 	if len(writes) != workerWriteMax {
 		t.Fatalf("应截到 %d 条，got %d", workerWriteMax, len(writes))
+	}
+}
+
+// 显式清空标签经 JSON 后必须是 "tags":""，不能被 omitempty 吃掉（客户端靠它区分「清空」与「没带」）。
+func TestWorkerWriteTagsEmptySurvivesJSON(t *testing.T) {
+	empty := ""
+	b, err := json.Marshal([]tool.WorkerWrite{{Kind: "document", ID: "d1", Tags: &empty}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []map[string]any
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatal(err)
+	}
+	v, ok := got[0]["tags"]
+	if !ok || v != "" {
+		t.Fatalf(`空标签应序列化为 "tags":"": %s`, b)
+	}
+}
+
+// patch 只改标签、summary 为空时，不能把 create 带出的摘要清空。
+func TestCollectWorkerWrites_EmptyPatchSummaryKeepsOld(t *testing.T) {
+	logs := []ToolCallLog{
+		writeLog("html", "create", `{}`,
+			`{"artifact_id":"a1","title":"页","summary":"初版"}`),
+		writeLog("html", "patch", `{}`,
+			`{"artifact_id":"a1","title":"页","summary":""}`),
+	}
+	writes := collectWorkerWrites(logs)
+	if len(writes) != 1 || writes[0].Summary != "初版" {
+		t.Fatalf("空 summary 不应清掉旧值: %+v", writes)
 	}
 }
 

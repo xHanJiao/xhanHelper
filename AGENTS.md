@@ -2,7 +2,7 @@
 
 以聊天为主要交互方式的个人 AI Agent：Go 单体后端 + Vue 3 前端 + Swift 客户端（macOS/iOS）。
 用户用自然语言对话，Agent 自主判断意图、调用工具（记账/笔记/文档/检索/提醒/子任务等）完成任务。
-具备向量记忆检索、渐进式工具暴露、自定义智能体、后台后处理流水线（摘要/画像/事件拼装/无痕销毁），以及活动埋点、HTML 产物、文档批注、语音等能力。
+具备向量记忆检索、通用 worker 子任务（重上下文工具按组隔离）、自定义智能体、后台后处理流水线（摘要/画像/事件拼装/无痕销毁），以及活动埋点、HTML 产物、文档批注、语音等能力。
 
 ## 技术栈
 
@@ -74,14 +74,14 @@ POST /api/chat
  → controller/chat.go              解析参数、载入/新建会话、plan 模式提示、注册 chat stop channel
  → agent/pipeline                  ShortInputCheckStep（短输入跳检索）
  → agent/orchestrator.go::Run      embed「原始消息」→ promptbuilder.Build → ctxflow.Retrieve
- → agent/promptbuilder             分层拼 system prompt（行为准则 / 角色定义 / 工具目录+定义 / 稳定上下文）
+ → agent/promptbuilder             分层拼 system prompt（行为准则 / 角色定义 / 主循环工具定义 / 稳定上下文）
  → agent/ctxflow                   各 ContextSource 并发检索 → 格式化为 XMLContext，注入「当前 user 消息」
  → llm.Chat（流式）                主聊天只走原生 function calling（文本一律按 markdown 原文，不再解析文本 JSON）
  → 工具执行                        服务端工具并发（tool_max_concurrency）、客户端工具串行
  → 消息落库 + view.WriteSSE        断开连接不终止执行（runCtx 独立于 Request.Context）
 ```
 
-硬约束：**进入请求体的动态内容必须字节稳定**（工具定义/目录按工具名排序），否则破坏 DeepSeek 前缀缓存。
+硬约束：**进入请求体的动态内容必须字节稳定**（工具定义按工具名排序），否则破坏 DeepSeek 前缀缓存。
 动态内容（检索上下文/画像/摘要）一律注入当前 user 消息，**不放进 system prompt**。
 
 ## 两套 ReAct 循环（改循环前先确认改的是哪一套）
@@ -89,12 +89,12 @@ POST /api/chat
 | 循环 | 文件 | 调用方式 | 用在哪 |
 |------|------|----------|--------|
 | 主编排循环 | `agent/orchestrator.go` | 流式 `Chat`，原生 FC 优先，最终轮强制收敛 | `POST /api/chat` 用户主对话 |
-| `MiniReAct` | `agent/mini_react.go` | `ChatSync` + 原生 FC，结果以 `role=tool` 回填，主循环耗尽后强制收敛轮 | 后台 worker 与 subagent（`task` 工具），事件前缀 `mini_react:*` |
+| `MiniReAct` | `agent/mini_react.go` | `ChatSync` + 原生 FC，结果以 `role=tool` 回填，主循环耗尽后强制收敛轮 | 后台 worker 与 `task` 的 worker 子任务，事件前缀 `mini_react:*` |
 
 ## 数据模型（`server/internal/model/`，按域分组）
 
 - 认证：`User`、`UserToken`
-- 对话：`Conversation`（含 parent_id 子会话、mode `work|plan`）、`Message`（reasoning_content / tool_calls_json / request_json / response_json / image_cards_json / Embedding / Status）、`ConversationSummary`、`ConversationPlan` + `PlanStep`、`ContentVersion`、`Artifact`、`MessageShare`、`DocumentShare`
+- 对话：`Conversation`（含 parent_id 子会话、mode `work|plan`、`extra.worker_tools` 已启用工具组）、`Message`（reasoning_content / tool_calls_json / request_json / response_json / image_cards_json / Embedding / Status）、`ConversationSummary`、`ConversationPlan` + `PlanStep`、`ContentVersion`、`Artifact`、`MessageShare`、`DocumentShare`
 - 内容：`Bill`、`Note`（写路径已退役）、`Document`、`DocumentAnnotation` + `DocumentAnnotationReply`、`ImageRef`（图片被作品引用，免 TTL）、`Reminder`、`Agent`
 - 用户层：`UserMemory`、`UserProfile`、`UserProfileFact`、`ProfileRewriteState`、`UserPrompt`、`ImageAsset`
 - 事件：`Event`（event-threads；与活动埋点 `events.db` 是两套）
@@ -130,14 +130,13 @@ type Tool interface {
 }
 ```
 
-可选接口 `CatalogProvider`（渐进式目录的组级短描述 + 高频函数）。
+可选接口 `CatalogProvider`（工具短描述 + 高频函数，`ValidateCatalog` 校验）。
 `Registry` 在启动时强制校验：`ValidateNativeFC`（函数名禁 `__`）、`ValidateReadOnlyFuncs`（声明必须与 `Functions()` 一致）、`ValidateCatalog`（可见工具必须实现 CatalogProvider）——违规直接 panic。
 
-**渐进式工具暴露**：请求体只常驻 `expose_tools` 一个元工具，LLM 按需 enable 具体工具/函数；已暴露集合按窗口恢复。
+**主循环固定工具集 + worker 工具组**：主循环请求体只下发固定小工具集（`task`、`datetime`/`calculator`、`bookkeeping`、`reminder`、`record_memory`、`plan`、`image_gen`、`agent`，加上客户端 `fs` 只读三函数与 `shell.run`）；重上下文工具收进 `task` 的 5 个工具组（content / retrieval / files / browser / logs），worker 运行中用组级 `expose_tools` 按需启用，已启用组持久化在 `ConversationExtra.WorkerTools`（同一 `task_id` 只增不减）。主循环执行层还有白名单，拒绝 document/html/web/检索/fs 写/browser 的越权调用。
 
 | 工具 | 说明 |
 |------|------|
-| `expose_tools` | 唯一常驻的元工具：按函数粒度渐进暴露其他工具 |
 | `bookkeeping` | 记账增改删查 + 分类/月度统计 + 分类/owner 选项 |
 | `datetime` / `calculator` | 当前时间 / 安全表达式求值 |
 | `record_memory` | 记录长期记忆（决定/结论/洞察/偏好/状态/关系），一条一个 topic；日常流水走 `document` |
@@ -153,10 +152,10 @@ type Tool interface {
 | `get_summary` | 对话摘要按时间 / ID 查 |
 | `reminder` | 待办提醒创建/查询/取消/提及标记 |
 | `plan` | 会话执行计划（todo）管理 |
-| `task` | 子任务/子 agent：`web_explore` / `file_explore` / `file_edit` / `user_context`，白名单双保险 |
-| `web` | 联网：`search`（搜索网页，支持 site:/after:/lang: 等语法）+ `fetch`（抓取网页正文，Markdown）。主循环可见（渐进暴露），`web_tools.enabled` 控制，每日额度 `web_tools.daily_limit` |
-| `user_action_log` | 用户行为日志只读（某天总览 / 区间 / 事件 / 资源 / 记忆关联 / 明细）；activity 开启时注册 |
-| `profile` | 画像稳定层只读查询。**HideTool，仅 subAgent 可见**（画像已每轮注入主循环） |
+| `task` | 通用 worker 子任务：5 个工具组（content/retrieval/files/browser/logs）+ 结构化 brief（objective/constraints/known_context/must_return/tools/task_id）；结果固定 `<worker_result>` envelope（≤4k，完整内容留在子会话）；旧类型别名 `web_explore`/`file_explore`/`file_edit`/`user_context` 保留 |
+| `web` | 联网：`search`（搜索网页，支持 site:/after:/lang: 等语法）+ `fetch`（抓取网页正文，Markdown）。worker content 组；`web_tools.enabled` 控制，每日额度 `web_tools.daily_limit` |
+| `user_action_log` | 用户行为日志只读（某天总览 / 区间 / 事件 / 资源 / 记忆关联 / 明细）；worker logs 组，activity 开启时注册 |
+| `profile` | 画像稳定层只读查询。**HideTool，仅 worker retrieval 组可见**（画像已每轮注入主循环） |
 
 ## 后台处理流水线
 

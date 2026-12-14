@@ -107,22 +107,16 @@ func (o *Orchestrator) executeConcurrently(ctx context.Context, events chan<- *l
 
 	// 本批只要含不可信内容来源，就按 tainted 门控整批写操作：
 	// 同轮并行时结果还没返回，但写调用已经生成——不能等结果回来才置位。
+	// task 不参与预扫：content/browser 组只是「能联网」，不代表这次真的读了；
+	// 实际读过由 worker 结果里的 untrusted 标记在结果返回后置 state.tainted（下一轮生效）。
+	// 同批写在结果返回前本来就看不到 worker 读到的内容，不能按组名连坐。
 	batchTainted := state.tainted
-	for i := range toolCalls {
-		if untrustedContentSource(toolCalls[i]) {
-			batchTainted = true
-			break
-		}
-	}
-	// task 的执行 taint 只看「本批之前」的 state + 非 task 的不可信来源；
-	// content/browser 组是 task 自己要读的来源，不能反过来把 worker 的合法写拦断。
-	taskTainted := state.tainted
 	for i := range toolCalls {
 		if toolCalls[i].Tool == "task" {
 			continue
 		}
 		if untrustedContentSource(toolCalls[i]) {
-			taskTainted = true
+			batchTainted = true
 			break
 		}
 	}
@@ -167,12 +161,9 @@ func (o *Orchestrator) executeConcurrently(ctx context.Context, events chan<- *l
 						r = &tool.Result{Success: false, Error: fmt.Sprintf("工具执行异常: %v", p)}
 					}
 				}()
-				// task 只继承「本批之前」的 taint：content/browser 组会在预扫里把 batchTainted 置位，
-				// 但那是任务本身要读的来源，不能反过来把 worker 自己的合法写拦断。
+				// task 与其它工具同一套 taint：预扫只看本批之前 state + 非 task 的不可信来源，
+				// worker 实际读网由结果 untrusted 在下一轮置位。
 				execTainted := batchTainted
-				if call.Tool == "task" {
-					execTainted = taskTainted
-				}
 				ec := &tool.ExecuteContext{Ctx: ctx, UserID: userID, ConvID: convID, TurnID: turnID, ToolCallID: call.ID, Mode: mode, Events: events, ClientTools: clientTools, UserImageIDs: state.userImageIDs, Tainted: execTainted}
 				r = registry.ExecuteByName(ec, call.Tool, call.Function, call.Args)
 			}()

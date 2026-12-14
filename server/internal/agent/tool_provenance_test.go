@@ -368,3 +368,21 @@ func TestExecuteConcurrently_ContentTaskDoesNotSelfTaint(t *testing.T) {
 		t.Fatalf("content task 不应自我 taint: result=%+v tainted=%v", results[0].result, capture.tainted)
 	}
 }
+
+// content 组只是「能联网」，worker 实际没读网时不能按组名连坐同批的 record_memory。
+func TestExecuteConcurrently_ContentTaskDoesNotPreTaintSiblingWrite(t *testing.T) {
+	reg := tool.NewRegistry()
+	reg.Register(&fakeTool{name: "task"})
+	reg.Register(&fakeTool{name: "record_memory"})
+	o := &Orchestrator{registry: reg}
+	results := o.executeConcurrently(context.Background(), make(chan *llm.StreamEvent, 8), "u1", "c1", "t1",
+		reg,
+		[]tool.ToolCall{
+			{Tool: "task", Function: "run", Args: json.RawMessage(`{"tools":["content"]}`)},
+			{Tool: "record_memory", Function: "record_memory", Args: json.RawMessage(`{}`)},
+		},
+		nil, &reactState{}, model.ConvModeWork, nil)
+	if len(results) != 2 || !results[0].result.Success || !results[1].result.Success {
+		t.Fatalf("content task 不应预扫连坐同批 record_memory: %+v", results)
+	}
+}

@@ -332,3 +332,50 @@ worker 协议影响 SSE `subagent` 事件与 task 卡片。用户在场 → 手�
 - UI 验收门：已跑 `--ship`，70/70 通过（见 14.3）。
 - `--regress` 的 9 条 API 工具旅程已改协议（document/html/检索/子任务改 task 工具组），但尚未在真实 LLM 下重跑。
 - worker 运行中 enable 的 mock 集成已测；真实任务里跨组 enable 尚未触发。
+
+## 15. 后续变更（2026-12-14）：worker 产物出卡 + 流断线兜底
+
+### 15.1 问题
+
+- worker 的 `document` / `html` 写发生在子会话，主循环只收到一条 `task` 的 `tool_result`：
+  - 客户端卡片是在主循环 `tool_result` 里识别 `document.create/update`、`html.create/patch` 生成的；
+  - 服务端 `done.artifacts` / 消息 `artifacts_json` 也只认主循环的 `html` 结果。
+
+  结果：文档卡、灵阅卡全部消失，重载后也没有。
+- Swift 续传流若以 HTTP 200 正常关闭但没收到终帧（续传恰好错过 `error`/`done`），
+  `SSEClient` 只在传输错误/非 2xx 时回调，`ChatViewModel` 会永远停在流式态。
+
+### 15.2 协议：task 结果带 writes（事件专用）
+
+- `tool.WorkerWrite`：`kind(document|html)`、`id`、`action(created|updated)`、`title`、
+  `tags(*string)`、`preview(≤200 字)`、`summary`。
+- `RunSubAgent` 从真实 `ToolCallLog` 提炼：只认成功的写；同 id 后写覆盖（title/tags/preview/summary）；
+  读操作、失败结果、坏 JSON 跳过；单任务最多 20 条。
+- `tool.Result.Writes` 带 `json:"-"`，不进 LLM 上下文与落库；只由 `toolResultEvent` 顶层 `writes` 下发
+  给客户端（`data` 与旧字段逐字节不变）。
+- 主循环 `artifactRefsFromResults` 认 `task` 的 html writes → `done.artifacts` + `artifacts_json`
+  （消息表仍只存 `{id,type}`，读时 `attachArtifacts` 展开）。
+- 客户端：Swift 在 `task` 的 `tool_result` 里复用 `DocumentArtifactProducer` / `appendArtifactRef` 出文档卡/灵阅卡，
+  worker 改灵阅页时右栏已打开则静默重拉；Web 无需改（`done.artifacts` 已覆盖灵阅卡）。
+
+### 15.3 断线兜底
+
+- `SSEClient.onComplete`：2xx 正常关闭且本次流未派发过终帧（`done`/`error`/`idle`/`reset`）时回调。
+- `ChatViewModel`：turn 仍活跃 → `handleStreamEnded(reload: true)`（提示「连接中断，已重新加载」）。
+- LLM 错误路径不补裸 `done`：避免 controller 的 `mergeTitle` 为错误提示多跑一次标题生成；
+  `error` 仍是终帧，2xx 半途关闭由 `onComplete` 兜底。
+- `ChatWireCore` 合并原 `SSELineDecoderCore`（SSE 切行/拼事件/连接层同一 target）。
+
+### 15.4 验证
+
+- `cd server && make ci`：exit 0，覆盖率 83.70%。
+- `cd client/xHelper && swift test`：exit 0；macOS `swiftc -typecheck`：exit 0。
+- UI journey 02（一次 `task(content)` 建文档 + 灵阅）：两张卡 AX 标识都出现、`artifacts_json` 可读；
+  报告 `.opencode/html/uitest-p0b/20261214-104335/report.html`。
+- 故障注入 E2E（临时钩子丢弃终帧，测完已删除）：客户端收尾日志出现、回到 idle；
+  报告 `.opencode/html/uitest-p0b/20261214-104708/report.html`。
+- 安全档 UI 套件（`run_uitest.sh --dev-server`）：59 passed / 26 deselected，exit 0；
+  报告 `.opencode/html/uitest-p0b/20261214-104752/report.html`。
+- 故障注入首次跑失败是测试断言写错（空输入时发送键本就 disabled），改为断言「流式态下不存在的 `chat.send` 重新出现」后通过；
+  产品侧行为首次即正确。
+- 未验：完整 `--ship`（侵入用例）在用户在场时未跑；iOS typecheck 未跑（改动均为共享纯逻辑）。

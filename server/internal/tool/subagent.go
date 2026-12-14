@@ -33,15 +33,28 @@ type SubAgentRunOptions struct {
 	Tainted      bool                    // 父 Run 已读过网页/浏览器内容：子 agent 继承，客户端 sink 继续强制确认
 }
 
+// WorkerWrite — worker 子任务产生的用户可见副作用（文档/灵阅写），供主循环出卡片。
+// 只由服务端从真实 ToolCallLog 提炼，不读模型文本；同一目标多次写只留最后一条。
+type WorkerWrite struct {
+	Kind    string `json:"kind"`   // document | html
+	ID      string `json:"id"`     // 文档 id / artifact id
+	Action  string `json:"action"` // created | updated
+	Title   string `json:"title,omitempty"`
+	Tags    string `json:"tags,omitempty"`    // 逗号串，客户端自行切分
+	Preview string `json:"preview,omitempty"` // 文档摘要，≤200 字
+	Summary string `json:"summary,omitempty"` // 灵阅摘要
+}
+
 // SubAgentRunResult — runner 返回的结果
 type SubAgentRunResult struct {
 	Success bool
 	Error   string
 	Text    string // 已格式化的 <worker_result> envelope（含 task_id/state），task 工具原样回传主 LLM。
 	// 超时/失败时 Text 仍为 envelope，summary/failed 里带部分成果。
-	ConvID    string // 子会话 ID
-	State     string // 执行状态：completed | timeout | failed。空默认 completed
-	Untrusted bool   // worker 实际读过 web/browser 页面内容（主循环据此打 taint）
+	ConvID    string        // 子会话 ID
+	State     string        // 执行状态：completed | timeout | failed。空默认 completed
+	Untrusted bool          // worker 实际读过 web/browser 页面内容（主循环据此打 taint）
+	Writes    []WorkerWrite // 本次任务产生的用户可见副作用
 }
 
 // SubAgentRunner — 子 agent 执行器接口

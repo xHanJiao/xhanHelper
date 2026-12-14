@@ -22,14 +22,26 @@ final class SSEClient: NSObject, URLSessionDataDelegate, @unchecked Sendable {
 
     var onEvent: ((StreamEvent) -> Void)?
     var onError: ((Error) -> Void)?
+    /// 流在「没收到终帧」的情况下正常结束（HTTP 2xx + 服务端关闭连接）。
+    /// 续传连接恰好错过 done/error 时，调用方靠它把 UI 从流式态收尾。
+    var onComplete: (() -> Void)?
 
-    override init() {
-        super.init()
+    /// 本次流是否已派发终帧（done / error / idle / reset）。由 `lock` 保护。
+    private var sawTerminal = false
+
+    override convenience init() {
         // SSE 是长连接：URLSession 默认 timeoutIntervalForRequest=60s（语义为「两次数据间隔」），
         // 审批/长工具执行期间若服务端心跳被丢，会先于服务端预算被掐断。显式放到 300s。
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 300
-        session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
+        self.init(configuration: config)
+    }
+
+    /// 测试注入点：线上走默认 configuration；测试用 URLProtocol stub 时传自己的。
+    init(configuration: URLSessionConfiguration) {
+        super.init()
+        configuration.timeoutIntervalForRequest = 300
+        session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
     }
 
     func connect(baseURL: String, token: String, message: String, conversationId: String?, deepMode: Bool, agentId: String? = nil, thinking: Bool? = nil, temperature: Double? = nil, maxTokens: Int? = nil, clientTools: [[String: Any]]? = nil, initMode: String? = nil, verifyEnabled: Bool? = nil, briefAnswer: Bool = false, voiceMode: Bool = false, hiddenRound: Bool = false, attachments: [String] = [], ephemeral: Bool = false) {
@@ -107,6 +119,7 @@ final class SSEClient: NSObject, URLSessionDataDelegate, @unchecked Sendable {
             currentTask = newTask
             httpStatusCode = nil
             errorBody.removeAll(keepingCapacity: true)
+            sawTerminal = false
             lineDecoder.reset()
             warnedInvalidUTF8 = false
             eventAssembler.reset()
@@ -184,7 +197,7 @@ final class SSEClient: NSObject, URLSessionDataDelegate, @unchecked Sendable {
             return
         }
         // 传输成功但 HTTP 非 2xx（无 error）：显式上报状态码，避免静默吞掉
-        let (status, body) = lock.withLock { (httpStatusCode, errorBody) }
+        let (status, body, terminal) = lock.withLock { (httpStatusCode, errorBody, sawTerminal) }
         if let status, !(200...299).contains(status) {
             let msg = Self.errorMessage(from: body, status: status)
             let nsError = NSError(domain: "XHANHTTP", code: status, userInfo: [
@@ -193,6 +206,11 @@ final class SSEClient: NSObject, URLSessionDataDelegate, @unchecked Sendable {
                 "XHANErrMsg": msg,
             ])
             onError?(nsError)
+            return
+        }
+        // 2xx 正常关闭但没派发过终帧：半途断流（含续传错过终帧）。回调方负责收尾。
+        if status != nil, !terminal {
+            onComplete?()
         }
     }
 
@@ -221,6 +239,12 @@ final class SSEClient: NSObject, URLSessionDataDelegate, @unchecked Sendable {
                 Self.log.warning("unknown SSE event (server/client drift): \(event, privacy: .public)")
             }
             return
+        }
+        switch type {
+        case .done, .error, .idle, .reset:
+            sawTerminal = true
+        default:
+            break
         }
         onEvent?(StreamEvent(type: type, data: data, id: id))
     }

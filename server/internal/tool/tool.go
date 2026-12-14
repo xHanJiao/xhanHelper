@@ -39,6 +39,9 @@ type Result struct {
 	Success bool            `json:"success"`
 	Data    json.RawMessage `json:"data,omitempty"`
 	Error   string          `json:"error,omitempty"`
+	// Writes — 展示用副作用清单（task 专用）：只进 SSE tool_result 事件，
+	// 不进 LLM 上下文、不落库（json:"-"），避免主循环为出卡背上完整写参数。
+	Writes []WorkerWrite `json:"-"`
 }
 
 // decodeArgs 严格解析工具入参：拒绝未知字段（避免调用方误传参数被静默忽略）。

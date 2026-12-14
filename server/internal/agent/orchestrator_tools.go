@@ -49,7 +49,7 @@ func (o *Orchestrator) collectToolResultsNative(ctx context.Context, internalTCs
 			log.Printf("[orch] tool result marshal error: %v", err)
 			resJSON = []byte(fmt.Sprintf(`{"success":false,"error":"marshal failed: %s"}`, res.Error))
 			eventJSON = resJSON
-		} else if b, eventErr := json.Marshal(toolResultEvent{Result: *res, ToolCallID: nativeTCs[i].ID}); eventErr != nil {
+		} else if b, eventErr := json.Marshal(toolResultEvent{Result: *res, ToolCallID: nativeTCs[i].ID, Writes: res.Writes}); eventErr != nil {
 			log.Printf("[orch] tool result event marshal error: %v", eventErr)
 		} else {
 			eventJSON = b
@@ -74,6 +74,9 @@ func (o *Orchestrator) collectToolResultsNative(ctx context.Context, internalTCs
 type toolResultEvent struct {
 	tool.Result
 	ToolCallID string `json:"tool_call_id,omitempty"`
+	// Writes 展示用副作用清单（task 专用）：Result.Writes 带 json:"-"，事件层显式展开，
+	// 让客户端拿到文档/灵阅写的权威结果去出卡；LLM 与 DB 用的 resJSON 不含它。
+	Writes []tool.WorkerWrite `json:"writes,omitempty"`
 }
 
 // —— 并发执行 ——

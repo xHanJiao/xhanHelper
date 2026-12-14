@@ -188,6 +188,8 @@ func (o *Orchestrator) runOneRound(
 		}
 		o.sendEvent(events, &llm.StreamEvent{Type: "error", Error: UserErrorMessage(ErrLLMApi)})
 		state.outcome = activity.OutcomeFailed
+		// 终帧兜底：客户端断线重连/续传时即使错过 error 帧，也能凭 done 收尾。
+		o.sendEvent(events, &llm.StreamEvent{Type: "done"})
 		return true
 	}
 

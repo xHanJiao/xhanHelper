@@ -282,5 +282,5 @@ func (t *TaskTool) Execute(ec *ExecuteContext, funcName string, args json.RawMes
 	if err != nil {
 		return &Result{Success: false, Error: fmt.Sprintf("结果序列化失败: %v", err)}
 	}
-	return &Result{Success: true, Data: data}
+	return &Result{Success: true, Data: data, Writes: result.Writes}
 }

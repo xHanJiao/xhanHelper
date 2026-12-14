@@ -230,3 +230,21 @@ func tenStrings(s string) []string {
 	}
 	return out
 }
+
+// writes 透传给事件层，但不能混进 Data（Data 会回灌 LLM / 落库）。
+func TestTaskTool_PassesWritesWithoutLeakingIntoData(t *testing.T) {
+	r := &mockSubAgentRunner{result: &SubAgentRunResult{
+		Success: true, State: "completed", Text: "<worker_result/>", ConvID: "sub-1",
+		Writes: []WorkerWrite{{Kind: "document", ID: "d1", Action: "created", Title: "文档"}},
+	}}
+	tl := newTaskTestTool(r)
+	res := runTask(t, tl, &ExecuteContext{ConvID: "main-1"}, map[string]interface{}{
+		"description": "写文档", "objective": "写一篇", "tools": []string{"content"},
+	})
+	if len(res.Writes) != 1 || res.Writes[0].ID != "d1" {
+		t.Fatalf("writes 应透传: %+v", res.Writes)
+	}
+	if strings.Contains(string(res.Data), "writes") {
+		t.Fatalf("Data 不许带 writes: %s", res.Data)
+	}
+}

@@ -368,6 +368,7 @@ func (o *Orchestrator) RunSubAgent(ctx context.Context, opts *tool.SubAgentRunOp
 			Text:      text,
 			ConvID:    subConv.ID,
 			Untrusted: workerLogUsedUntrusted(result.ToolCallLog),
+			Writes:    collectWorkerWrites(result.ToolCallLog),
 		}
 	}
 
@@ -386,6 +387,7 @@ func (o *Orchestrator) RunSubAgent(ctx context.Context, opts *tool.SubAgentRunOp
 		Text:      text,
 		ConvID:    subConv.ID,
 		Untrusted: workerLogUsedUntrusted(result.ToolCallLog),
+		Writes:    collectWorkerWrites(result.ToolCallLog),
 	}
 }
 

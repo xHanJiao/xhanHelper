@@ -128,18 +128,10 @@ let package = Package(
             dependencies: ["ImageCompressorCore"],
             path: "Tests/ImageCompressorCoreTests"
         ),
-        // SSELineDecoderCore — 字节流按 \n 切行（块边界切在多字节 UTF-8 中间也不丢事件；
-        // 坏字节只替换）。app 目标共享同一份源文件。
-        // 依赖提醒：若把 Tools/FileSystemToolProvider.swift 加进 FsCore，须同时把
-        // Services/SSELineDecoder.swift 加进去，否则 swift test 找不到符号。
-        .target(
-            name: "SSELineDecoderCore",
-            path: "xHelper/Shared",
-            sources: ["Services/SSELineDecoder.swift"]
-        ),
+        // SSELineDecoder 已并入 ChatWireCore（SSEClient 与切行/拼事件是同一层协议）。
         .testTarget(
             name: "SSELineDecoderCoreTests",
-            dependencies: ["SSELineDecoderCore"],
+            dependencies: ["ChatWireCore"],
             path: "Tests/SSELineDecoderCoreTests"
         ),
         // ArtifactHTMLCacheCore — 灵阅正文磁盘缓存（纯文件 IO，不依赖 SwiftUI/LogBuffer）。
@@ -159,7 +151,13 @@ let package = Package(
         .target(
             name: "ChatWireCore",
             path: "xHelper/Shared",
-            sources: ["ViewModels/ToolCallPairing.swift", "Models/StreamEvent.swift"]
+            sources: [
+                "ViewModels/ToolCallPairing.swift",
+                "Models/StreamEvent.swift",
+                "Services/SSELineDecoder.swift",
+                // SSE 连接层：正常关闭但没终帧时要回调 onComplete（断线兜底的判定在这里）。
+                "Services/SSEClient.swift",
+            ]
         ),
         .testTarget(
             name: "ChatWireCoreTests",

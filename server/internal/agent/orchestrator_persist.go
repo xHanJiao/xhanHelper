@@ -160,7 +160,23 @@ func idsByTypeFromResult(r *ctxflow.RetrieveResult) map[string][]string {
 func artifactRefsFromResults(results []toolExecResult) []model.ArtifactRef {
 	refs := make([]model.ArtifactRef, 0, len(results))
 	for _, r := range results {
-		if r.result == nil || !r.result.Success || len(r.result.Data) == 0 {
+		if r.result == nil || !r.result.Success {
+			continue
+		}
+		// task 的产物在子会话里完成：writes 是服务端从真实工具日志提炼的副作用清单，
+		// 与主循环 html.create/patch 走同一套卡片与落库路径。
+		if r.tc.Tool == "task" {
+			for _, w := range r.result.Writes {
+				if w.Kind != workerWriteKindHTML || w.ID == "" {
+					continue
+				}
+				refs = append(refs, model.ArtifactRef{
+					ID: w.ID, Type: model.ArtifactTypeHTML, Title: w.Title, Summary: w.Summary,
+				})
+			}
+			continue
+		}
+		if len(r.result.Data) == 0 {
 			continue
 		}
 		// 只认「写页面」：get 的 outline / block / full 也带 artifact_id，

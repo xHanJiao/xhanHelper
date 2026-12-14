@@ -44,7 +44,7 @@ func (e *webUpstreamError) Error() string {
 }
 
 // WebTool — 联网工具：DeepSeek 官方 Search（网页搜索）+ Fetch（网页正文抓取）。
-// 主循环可见（经 expose_tools 按需暴露），两个函数均只读。
+// P3 起归入 worker 的 content 组；两个函数均只读。
 type WebTool struct {
 	client          *http.Client
 	baseURL         string
@@ -80,7 +80,7 @@ func (t *WebTool) Name() string { return "web" }
 func (t *WebTool) Description() string {
 	return "联网：search 搜索网页，fetch 抓取指定 URL 的正文（已清洗为 Markdown）。" +
 		"search 可按需多次调用、换关键词补搜，不必为减少调用次数牺牲检索质量；结果全部进入上下文，先用摘要挑来源，需要原文时再对选中的 URL 调 fetch。" +
-		"JS 渲染页与需要点击交互的多页调研派 task 子任务 web_explore（需 Mac 客户端在线）。"
+		"JS 渲染页或需要点击交互时，enable browser 组（需要 Mac 客户端在线）。"
 }
 
 func (t *WebTool) Catalog() (CatalogEntry, bool) {
@@ -168,7 +168,7 @@ func (t *WebTool) useQuota(ctx context.Context) string {
 	if err != nil {
 		// 额度用尽也走 error（repo 的设计），靠 used 达到上限区分「正常超限」与「DB 故障」
 		if used >= t.dailyLimit {
-			return fmt.Sprintf("今日联网额度已用完（%d/%d，明日 00:00 重置）。不要再重试；需要继续联网请派 task 子任务（subagent_type=web_explore，需 Mac 客户端在线）。", used, t.dailyLimit)
+			return fmt.Sprintf("今日联网额度已用完（%d/%d，明日 00:00 重置）。不要再重试；需要继续联网请派 task 子任务（tools 指定 browser 组，需 Mac 客户端在线）。", used, t.dailyLimit)
 		}
 		// 不把 DB 内部细节（表名/索引名/SQL）喂给模型，技术细节只进日志
 		log.Printf("[web] 额度校验失败: %v", err)

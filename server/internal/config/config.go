@@ -104,7 +104,7 @@ type ChatConfig struct {
 	SummaryRelevanceHistoryN  int      `yaml:"summary_relevance_history_n"` // 相关性检查的历史消息窗口大小，默认 5
 	SummaryDedupThreshold     float64  `yaml:"summary_dedup_threshold"`     // 摘要附着去重余弦相似度阈值（相邻摘要更相似则丢弃较旧者），默认 0.85
 	ToolExcludes              []string `yaml:"tool_excludes"`               // 对 LLM 隐藏的工具名列表（控 token 成本），默认空
-	SubAgentOnlyClientTools   []string `yaml:"subagent_only_client_tools"`  // work 模式下对主循环隐藏的客户端工具组，默认空 = 不限制（2026-12-02 起 fs / shell 也回主循环；要收窄填 [fs, shell]）。plan 模式固定放行 fs 的 glob/grep/read，不受此开关影响
+	SubAgentOnlyClientTools   []string `yaml:"subagent_only_client_tools"`  // work 模式下对主循环隐藏的客户端工具组；P3 起主循环固定只读 fs + shell.run，browser / fs 写默认不可见。填 [fs, shell] 可进一步隐藏。plan 模式固定放行 fs 只读三函数，不受此开关影响
 	ImageReplayRounds         int      `yaml:"image_replay_rounds"`         // 历史消息重放图片的最近轮数，默认 10（图片 token 烧钱，不随文本缓存复用）
 }
 
@@ -169,7 +169,7 @@ func (c *ImageGenConfig) IsEnabled() bool {
 type SubAgentConfig struct {
 	ExploreMaxIterations  int   `yaml:"explore_max_iterations"`  // explore 子 agent 最大轮次（含强制收敛轮），默认 20（防死循环兜底，timeout 才是真实预算）
 	ExploreTimeoutSeconds int   `yaml:"explore_timeout_seconds"` // explore 子 agent 执行超时秒数，默认 600
-	UserContextEnabled    *bool `yaml:"user_context_enabled"`    // 是否向主 LLM 注入 user_context 触发规则（纯 prompt 引导的保险丝）；nil=未显式配置，沿用 base
+	UserContextEnabled    *bool `yaml:"user_context_enabled"`    // 是否向主 LLM 注入 retrieval worker 触发规则（纯 prompt 引导的保险丝）；nil=未显式配置，沿用 base
 }
 
 // BackgroundTasksDisabled 是否禁用全部后台任务（nil=未显式配置 → false）。
@@ -182,7 +182,7 @@ func (a *ActivityConfig) IsEnabled() bool {
 	return a.Enabled == nil || *a.Enabled
 }
 
-// PromptUserContext 是否注入 user_context 触发规则（nil=未显式配置 → false）。
+// PromptUserContext 是否注入 retrieval worker 触发规则（nil=未显式配置 → false）。
 func (s *SubAgentConfig) PromptUserContext() bool {
 	return s.UserContextEnabled != nil && *s.UserContextEnabled
 }

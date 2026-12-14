@@ -26,6 +26,10 @@ func TestUntrustedSources(t *testing.T) {
 		{"browser download (filename)", tool.ToolCall{Tool: "browser", Function: "agent_browser_download"}, false, true},
 		{"web", tool.ToolCall{Tool: "web", Function: "fetch"}, true, true},
 		{"task web_explore", tool.ToolCall{Tool: "task", Function: "run", Args: json.RawMessage(`{"subagent_type":"web_explore"}`)}, true, true},
+		{"task browser group", tool.ToolCall{Tool: "task", Function: "run", Args: json.RawMessage(`{"tools":["browser"]}`)}, true, true},
+		{"task content group (web)", tool.ToolCall{Tool: "task", Function: "run", Args: json.RawMessage(`{"tools":["content"]}`)}, true, true},
+		{"task retrieval group", tool.ToolCall{Tool: "task", Function: "run", Args: json.RawMessage(`{"tools":["retrieval"]}`)}, false, false},
+		{"task files group", tool.ToolCall{Tool: "task", Function: "run", Args: json.RawMessage(`{"tools":["files"]}`)}, false, false},
 		{"task file_explore", tool.ToolCall{Tool: "task", Function: "run", Args: json.RawMessage(`{"subagent_type":"file_explore"}`)}, false, false},
 		{"document", tool.ToolCall{Tool: "document", Function: "get_document"}, false, false},
 		{"bad task args", tool.ToolCall{Tool: "task", Function: "run", Args: json.RawMessage(`not-json`)}, false, false},
@@ -347,5 +351,38 @@ func TestExecuteConcurrently_ClientBatchCarriesTaint(t *testing.T) {
 		if !c.tainted {
 			t.Errorf("%s 应带 tainted=true（同批含 browser.read）", c.name)
 		}
+	}
+}
+
+// content 组是 task 自己要读的来源，不能反过来把 worker 自己的写拦断。
+func TestExecuteConcurrently_ContentTaskDoesNotSelfTaint(t *testing.T) {
+	reg := tool.NewRegistry()
+	capture := &taintCaptureTool{fakeTool: fakeTool{name: "task"}}
+	reg.Register(capture)
+	o := &Orchestrator{registry: reg}
+	results := o.executeConcurrently(context.Background(), make(chan *llm.StreamEvent, 8), "u1", "c1", "t1",
+		reg,
+		[]tool.ToolCall{{Tool: "task", Function: "run", Args: json.RawMessage(`{"tools":["content"]}`)}},
+		nil, &reactState{}, model.ConvModeWork, nil)
+	if !results[0].result.Success || capture.tainted {
+		t.Fatalf("content task 不应自我 taint: result=%+v tainted=%v", results[0].result, capture.tainted)
+	}
+}
+
+// content 组只是「能联网」，worker 实际没读网时不能按组名连坐同批的 record_memory。
+func TestExecuteConcurrently_ContentTaskDoesNotPreTaintSiblingWrite(t *testing.T) {
+	reg := tool.NewRegistry()
+	reg.Register(&fakeTool{name: "task"})
+	reg.Register(&fakeTool{name: "record_memory"})
+	o := &Orchestrator{registry: reg}
+	results := o.executeConcurrently(context.Background(), make(chan *llm.StreamEvent, 8), "u1", "c1", "t1",
+		reg,
+		[]tool.ToolCall{
+			{Tool: "task", Function: "run", Args: json.RawMessage(`{"tools":["content"]}`)},
+			{Tool: "record_memory", Function: "record_memory", Args: json.RawMessage(`{}`)},
+		},
+		nil, &reactState{}, model.ConvModeWork, nil)
+	if len(results) != 2 || !results[0].result.Success || !results[1].result.Success {
+		t.Fatalf("content task 不应预扫连坐同批 record_memory: %+v", results)
 	}
 }

@@ -1,5 +1,5 @@
 import XCTest
-@testable import SSELineDecoderCore
+@testable import ChatWireCore
 
 final class SSELineDecoderTests: XCTestCase {
 

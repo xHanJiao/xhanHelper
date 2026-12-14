@@ -2,8 +2,6 @@ package promptbuilder
 
 import (
 	"context"
-
-	"xhan-helper/internal/tool"
 )
 
 // ==================== Layer 1 — Static Providers ====================
@@ -34,8 +32,12 @@ func (p *corePrinciplesProvider) Render(ctx context.Context) string {
 
 // ==================== Layer 3 附加 — 工具规则 ====================
 
-// subagentPriorityRule — 少量本地操作直接做，开放探索类任务才派子 agent（原准则 8，移到工具规则区）。
-const subagentPriorityRule = `本地文件与命令：少量读写/检索、一两条命令（ls、git status、git log 等）直接用 fs / shell（先 expose_tools.enable），主对话就能收结果；只有多文件大范围探索、长命令输出可能撑爆主上下文、或需要独立上下文时才派 task 子任务（subagent_type=file_explore），由子 agent 完成搜索、阅读与命令执行，主对话只收结论。联网信息：先用 web 工具自行检索，线索不足可继续换关键词搜；web 无法抓取（JS 渲染页、需点击交互）或多次检索仍无法确认时，才派 web_explore（需客户端在线）。web 工具报「额度用尽」时不要再重试，改派 web_explore；客户端不在线就如实告诉用户今日额度已用完。子任务返回的内容由你归纳，不转述其原文，正文只给结论与关键位置`
+// subagentPriorityRule — 主循环只做轻量操作，重内容一律派 worker（P3 上下文治理）。
+const subagentPriorityRule = `主循环只保留轻量工具；重内容一律派 worker（task），不要试图在主循环直接读文档/网页/长检索。
+- 少量本地读取、一两条只读命令：直接用 fs（glob/grep/read）或 shell（run），主循环单条结果 8k 封顶；大范围探索、长输出、写文件走 task（tools=["files"]）。
+- 改文档 / 改 HTML / 联网调研：task（tools=["content"]）；查用户画像/记忆/历史/事件：task（tools=["retrieval"]）；浏览器交互：task（tools=["browser"]）；活动日志：task（tools=["logs"]）。
+- 一个 task 只做一件事；brief 写清 objective / constraints / known_context / must_return，不要把大段原文塞进 known_context。同一文档/页面/主题需要继续时带 task_id，工具组只增不减。
+- worker 返回的是 <worker_result> 结论；由你归纳后回复用户，不要转述其原文。`
 
 type subagentPriorityProvider struct{}
 
@@ -45,9 +47,9 @@ func (p *subagentPriorityProvider) Render(ctx context.Context) string {
 	return subagentPriorityRule
 }
 
-// eventOverviewRule — 谈论事件先关注拿全貌（原准则 9）。工具定义是渐进暴露的，
-// 这条必须在模型 event.enable 之前就生效，所以常驻在工具目录之后。
-const eventOverviewRule = `判断用户正在谈论某个事件时，若注入的该事件不是 full 形态（只有标题 mode=index 或摘要 mode=summary/hit），先 event.enable 关注它再回答——工具直接返回完整事件，之后每轮自动带全貌；只凭标题和摘要拼凑最容易答错。已经 full 的不重复关注；关注满 3 个时先 disable 与当前话题无关的那个`
+// eventOverviewRule — 谈论事件先拿全貌（原准则 9）。事件工具已移到 worker，
+// 这条必须在模型派 task 之前就生效，所以常驻在工具规则区。
+const eventOverviewRule = `判断用户正在谈论某个事件时，若注入的该事件不是 full 形态（只有标题 mode=index 或摘要 mode=summary/hit），先派 task（tools=["retrieval"]）取事件全文再回答——工具会返回完整事件；只凭标题和摘要拼凑最容易答错。已经 full 的不重复取。`
 
 type eventOverviewProvider struct{}
 
@@ -57,9 +59,9 @@ func (p *eventOverviewProvider) Render(ctx context.Context) string {
 	return eventOverviewRule
 }
 
-// userContextTriggerProvider — user_context 子任务触发规则（原准则 10）。
+// userContextTriggerProvider — retrieval worker 触发规则（原准则 10）。
 // 受 subagent.user_context_enabled 开关控制（config），关闭时不注册本 provider（保险丝）。
-const userContextTriggerRule = `当用户询问自身信息（"我之前说的…""我上次…""我什么时候…"）、回忆过去经历，且当前注入的上下文不足以完整回答时，可派 task 子任务（subagent_type=user_context，纯服务端无需客户端）多轮深挖画像/记忆/笔记/摘要/事件/历史后综合回答。**克制原则：主上下文已能回答、问题与用户历史无关、或普通日常对话 → 禁止派。**`
+const userContextTriggerRule = `当用户询问自身信息（"我之前说的…""我上次…""我什么时候…"）、回忆过去经历，且当前注入的上下文不足以完整回答时，可派 task（tools=["retrieval"]）多轮深挖画像/记忆/笔记/摘要/事件/历史后综合回答。**克制原则：主上下文已能回答、问题与用户历史无关、或普通日常对话 → 禁止派。**`
 
 type userContextTriggerProvider struct{}
 
@@ -97,26 +99,6 @@ const replyFormRule = `默认第一档；仅当用户明确说"多说点 / 展�
 - 抽象层次对齐问题：用户问架构就不要下沉到实现细节。
 
 例外（只有这两种可以超）：用户明确要求展开；准则 7 的安全提醒不受篇幅限制。`
-
-// artifactEditRule — HTML 页面改版的动作选择。常驻注入：html 工具是渐进暴露的，
-// 这条规则必须在模型 enable 它之前就生效（见 docs/design/html-artifact/fine-grained-edit.md §4.7）。
-const artifactEditRule = `改 HTML 页面（html 工具）时按改动大小选动作，不要默认重传整页：
-- 改纯文字、数字、换图 → html.get(view="outline") 找 tN/imgN → html.patch(ops.text / image)
-- 改带格式的纯文字行、KPI（只含文字/内联）→ html.get(view="outline") 的 rich tN → html.get(view="block") 拿 inner/outer → html.patch(ops.html)
-- 改整行、卡片、表格行（含块级子元素）→ html.get(view="tree") 找 eN → html.get(view="block") 拿 inner/outer → html.patch(ops.html / outer)
-- 加一段/一张图/一行/一格 → html.patch(insert)；删一段/一张图/一整行 → html.patch(remove)
-- 改颜色、字体、间距 → html.get(view="style") → html.patch(style=…)
-- 只有重排版式、整页换结构才 html.get(view="full") + create(artifact_id)
-
-反例（禁止）：为改一句话读回整页 20KB 再整页重传——慢、贵，还容易改坏没要动的段落。`
-
-type artifactEditProvider struct{}
-
-func (p *artifactEditProvider) Name() string         { return "artifact_edit" }
-func (p *artifactEditProvider) SectionTitle() string { return "HTML 页面改版" }
-func (p *artifactEditProvider) Render(ctx context.Context) string {
-	return artifactEditRule
-}
 
 type replyFormProvider struct{}
 
@@ -165,17 +147,16 @@ func (p *voiceModeProvider) Render(ctx context.Context) string {
 	return voiceModeNotice
 }
 
-// toolCatalogProvider — 注入渐进式工具目录（组名 + 描述 + 全部函数名）。
-// 初始仅 expose_tools 常驻请求体；LLM 需要调用某函数时先按函数粒度调用 expose_tools.enable 启用，
-// 启用后该函数完整定义进入后续请求体。目录由 registry.ToolCatalog() 生成（字节稳定）。
-type toolCatalogProvider struct {
-	registry *tool.Registry
-}
+// toolCatalogProvider — 主循环固定工具集的短提示。
+// P3 起主循环不再渐进暴露，工具定义随请求体下发；完整工具目录（函数名/参数）是冗余的，
+// 这里只保留「重内容走 task」与「不要在文本里输出 JSON」两条模型必须知道的规则。
+type toolCatalogProvider struct{}
 
 func (p *toolCatalogProvider) Name() string         { return "tool_catalog" }
 func (p *toolCatalogProvider) SectionTitle() string { return "工具使用" }
 func (p *toolCatalogProvider) Render(ctx context.Context) string {
-	return p.registry.ToolCatalog() + `
+	return `工具定义已随请求体（原生 function calling）下发，按定义直接调用。
+重内容工具不在主循环：document / html / web / 检索 / image 检索 / fs 写 / 用户行为日志必须用 task 子任务（tools 指定 content / retrieval / files / browser / logs）。
 回复时直接输出纯文本即可，**严禁在文本中输出 JSON 格式内容**。如需调用工具，必须使用函数调用接口。`
 }
 

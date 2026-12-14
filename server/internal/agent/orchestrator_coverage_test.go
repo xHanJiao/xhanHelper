@@ -529,19 +529,6 @@ func TestOrchestrator_SaveVerifyFeedbackSkipsAndHandlesCreateError(t *testing.T)
 	}
 }
 
-// —— orchestrator_tools.go ——
-
-func TestOrchestrator_ExposeToolsDefinitionFromRegistry(t *testing.T) {
-	reg := tool.NewRegistry()
-	reg.Register(&covTool{name: "expose_tools", fns: map[string]func(*tool.ExecuteContext, json.RawMessage) *tool.Result{
-		"expose": func(*tool.ExecuteContext, json.RawMessage) *tool.Result { return &tool.Result{Success: true} },
-	}})
-	def := (&Orchestrator{registry: reg}).exposeToolsDefinition()
-	if def.Name != "expose_tools" || len(def.Functions) != 1 || def.Functions[0].Name != "expose" {
-		t.Fatalf("unexpected definition: %+v", def)
-	}
-}
-
 func TestOrchestrator_CollectToolResultsNativeSavesMessages(t *testing.T) {
 	repo := &covMsgRepo{}
 	o := &Orchestrator{msgRepo: repo, contextFormatter: &mockFormatter{}}
@@ -827,46 +814,6 @@ func TestOrchestrator_RunReActLoopMarkImagesError(t *testing.T) {
 	}
 }
 
-func TestOrchestrator_LoadExposureBranches(t *testing.T) {
-	// plan 模式直接跳过。
-	state := &reactState{}
-	(&Orchestrator{}).loadExposure(context.Background(), &RunRequest{Mode: model.ConvModePlan}, &model.Message{ID: "u1"}, state)
-	if len(state.exposedTools) != 0 {
-		t.Fatalf("plan 模式不应加载曝光, got %+v", state.exposedTools)
-	}
-
-	// GetExtra 报错降级为空集。
-	o := &Orchestrator{convRepo: &covConvRepo{getExtraErr: errors.New("db down")}}
-	state = &reactState{}
-	o.loadExposure(context.Background(), &RunRequest{Mode: model.ConvModeWork}, &model.Message{ID: "u1"}, state)
-	if len(state.exposedTools) != 0 {
-		t.Fatalf("GetExtra 报错应降级空集, got %+v", state.exposedTools)
-	}
-
-	// 新 session 窗口 key = 当前消息 id。
-	req := &RunRequest{Window: WindowResult{IsNewSession: true}}
-	if got := exposureWindowKey(req, &model.Message{ID: "u1"}); got != "u1" {
-		t.Fatalf("新 session key = %q", got)
-	}
-	req = &RunRequest{Window: WindowResult{SessionStartMsgID: "s1"}}
-	if got := exposureWindowKey(req, &model.Message{ID: "u1"}); got != "s1" {
-		t.Fatalf("旧 session key = %q", got)
-	}
-}
-
-func TestOrchestrator_PersistExposureUpdateError(t *testing.T) {
-	conv := &covConvRepo{updateErr: errors.New("db down")}
-	o := &Orchestrator{convRepo: conv}
-	state := &reactState{exposedTools: map[string]bool{"note.record_note": true}}
-	o.persistExposure(context.Background(), &RunRequest{ConversationID: "c1"}, &model.Message{ID: "u1"}, state)
-	if conv.updateCalls != 1 {
-		t.Fatalf("应恰好尝试写回一次曝光集, got %d", conv.updateCalls)
-	}
-	if conv.extra != nil {
-		t.Fatalf("更新失败不应改写会话 Extra, got %+v", conv.extra)
-	}
-}
-
 func TestOrchestrator_RunOneRoundContextCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -891,7 +838,7 @@ func TestOrchestrator_RunFinalRoundNotDone(t *testing.T) {
 	o := newTestOrchestrator(&mockMsgRepo{}, &mockConvRepo{})
 	o.registry = tool.NewRegistry()
 	o.flashClient = &mockLLMClient{responses: []mockLLMResponse{nativeToolCallResponse()}}
-	state := &reactState{userMsgID: "u1", lastAssistantMsgID: "a1", exposedTools: map[string]bool{}}
+	state := &reactState{userMsgID: "u1", lastAssistantMsgID: "a1"}
 	events := make(chan *llm.StreamEvent, 64)
 	o.runFinalRound(context.Background(), events, &RunRequest{ConversationID: "c1", UserID: "u1"}, "sys", nil, state, 0)
 	if state.outcome != activity.OutcomeFailed {
@@ -938,7 +885,7 @@ func TestOrchestrator_ExecuteConcurrentlyRecoversPanic(t *testing.T) {
 		"explode": func(*tool.ExecuteContext, json.RawMessage) *tool.Result { panic("kaboom") },
 	}})
 	o := &Orchestrator{registry: reg, maxConcurrency: 1}
-	state := &reactState{exposedTools: map[string]bool{}}
+	state := &reactState{}
 	events := make(chan *llm.StreamEvent, 8)
 	results := o.executeConcurrently(context.Background(), events, "u1", "c1", "t1", reg,
 		[]tool.ToolCall{{Tool: "boom", Function: "explode"}}, nil, state, model.ConvModeWork, nil)
@@ -951,7 +898,7 @@ func TestOrchestrator_ExecuteConcurrentlyRecoversPanic(t *testing.T) {
 }
 
 func TestOrchestrator_ExecuteConcurrentlyClientFastFail(t *testing.T) {
-	state := &reactState{exposedTools: map[string]bool{}, clientToolsUnavailable: true}
+	state := &reactState{clientToolsUnavailable: true}
 	o := &Orchestrator{maxConcurrency: 1}
 	events := make(chan *llm.StreamEvent, 8)
 	results := o.executeConcurrently(context.Background(), events, "u1", "c1", "t1", tool.NewRegistry(),
@@ -1059,7 +1006,7 @@ func TestOrchestrator_ExecuteConcurrentlyDropsToolCallEventWhenFull(t *testing.T
 	events <- &llm.StreamEvent{Type: "occupied"}
 	o := &Orchestrator{maxConcurrency: 1, registry: reg}
 	results := o.executeConcurrently(context.Background(), events, "u1", "c1", "t1", reg,
-		[]tool.ToolCall{{Tool: "ok", Function: "run"}}, nil, &reactState{exposedTools: map[string]bool{}},
+		[]tool.ToolCall{{Tool: "ok", Function: "run"}}, nil, &reactState{},
 		model.ConvModeWork, nil)
 	if len(results) != 1 || !results[0].result.Success {
 		t.Fatalf("事件通道满不应影响工具执行: %+v", results)

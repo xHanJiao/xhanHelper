@@ -69,7 +69,7 @@ func (r *Registry) HideTool(name string) {
 	r.hiddenNames[name] = true
 }
 
-// IsHidden 判断工具是否被隐藏（expose_tools 校验用）
+// IsHidden 判断工具是否被隐藏（目录/搜索跳过）
 func (r *Registry) IsHidden(name string) bool {
 	return r.hiddenNames[name]
 }
@@ -126,7 +126,7 @@ func (r *Registry) sortedVisibleToolNames() []string {
 }
 
 // ReadOnlyToolDefinitions 导出只读函数的工具定义（供 plan 模式 native FC 请求体）。
-// 仅保留 ReadOnlyFuncs() 声明的函数；无只读函数的工具（含 task/expose_tools）整体跳过。
+// 仅保留 ReadOnlyFuncs() 声明的函数；无只读函数的工具（含 task）整体跳过。
 // 输出按工具名排序，保证字节稳定（前缀缓存友好）。
 func (r *Registry) ReadOnlyToolDefinitions() []llm.ToolDefinition {
 	defs := make([]llm.ToolDefinition, 0)
@@ -314,7 +314,7 @@ func (r *Registry) ExecuteByName(ec *ExecuteContext, toolName, funcName string, 
 
 	// —— 计划模式：只读放行，写操作拦截 ——
 	// plan 模式仅允许 ReadOnlyFuncs() 声明的只读函数执行（检索/查询），其余一律拦截。
-	// ReadOnlyFuncs() 返回 nil/空 map 的工具（含 task、expose_tools、mailbox）全拦。
+	// ReadOnlyFuncs() 返回 nil/空 map 的工具（含 task）全拦。
 	if ec.Mode == model.ConvModePlan && !t.ReadOnlyFuncs()[funcName] {
 		return &Result{Success: false, Error: fmt.Sprintf(
 			"当前处于计划模式（只读讨论状态），本模式仅允许只读操作，禁止执行写操作 %s.%s。如需执行写操作，请让用户切换到工作模式。",

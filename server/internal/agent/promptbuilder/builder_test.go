@@ -64,8 +64,8 @@ func TestUserContextTriggerToggle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(out.Prompt, "user_context") {
-		t.Error("开关关闭时不应注入 user_context 触发规则")
+	if strings.Contains(out.Prompt, "## 用户信息深挖") {
+		t.Error("开关关闭时不应注入用户信息深挖规则")
 	}
 
 	// 开启：注入触发规则
@@ -74,8 +74,8 @@ func TestUserContextTriggerToggle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out2.Prompt, "## 用户信息深挖") || !strings.Contains(out2.Prompt, "user_context") {
-		t.Error("开关开启时应注入 user_context 触发规则")
+	if !strings.Contains(out2.Prompt, "## 用户信息深挖") || !strings.Contains(out2.Prompt, `tools=["retrieval"]`) {
+		t.Error("开关开启时应注入 retrieval worker 触发规则")
 	}
 }
 
@@ -92,7 +92,7 @@ func TestToolRulesPlacement(t *testing.T) {
 	if toolIdx < 0 {
 		t.Fatal("缺少工具使用章节")
 	}
-	for _, title := range []string{"## 子任务优先", "## 事件全貌", "## 用户信息深挖", "## HTML 页面改版"} {
+	for _, title := range []string{"## 子任务优先", "## 事件全貌", "## 用户信息深挖"} {
 		idx := strings.Index(work.Prompt, title)
 		if idx < 0 {
 			t.Errorf("work 模式缺工具规则 %q", title)
@@ -107,7 +107,7 @@ func TestToolRulesPlacement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, title := range []string{"## 子任务优先", "## 事件全貌", "## 用户信息深挖", "## HTML 页面改版"} {
+	for _, title := range []string{"## 子任务优先", "## 事件全貌", "## 用户信息深挖"} {
 		if strings.Contains(plan.Prompt, title) {
 			t.Errorf("plan 模式不应注入工具规则 %q", title)
 		}
@@ -241,8 +241,11 @@ func TestBuild_PlanModeOnlyReadOnlyTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(work.Prompt, "## 工具使用") || !strings.Contains(work.Prompt, "read_fn") || !strings.Contains(work.Prompt, "write_fn") {
-		t.Error("work 模式目录应列出全部函数")
+	if !strings.Contains(work.Prompt, "## 工具使用") || !strings.Contains(work.Prompt, "task") || !strings.Contains(work.Prompt, "retrieval") {
+		t.Error("work 模式应提示固定工具集与 task 工具组")
+	}
+	if strings.Contains(work.Prompt, "read_fn") || strings.Contains(work.Prompt, "write_fn") {
+		t.Error("work 模式不应再注入完整工具目录")
 	}
 	if !strings.Contains(work.Prompt, "函数调用接口") {
 		t.Error("work 模式应提示必须使用函数调用接口")
@@ -293,51 +296,6 @@ func TestBuild_StableContextInjected(t *testing.T) {
 	}
 	if strings.Contains(empty.Prompt, "## 稳定上下文") {
 		t.Error("StableContextXML 为空时不应出现稳定上下文段")
-	}
-}
-
-func TestBuild_ClientToolCatalogInjected(t *testing.T) {
-	reg := tool.NewRegistry()
-	b := NewPromptBuilder("base", reg, nil, false)
-	catalog := "客户端工具组（Mac 客户端在线时可用，同样按需启用：先调用 expose_tools.enable）：\n- browser: Mac 客户端本地工具（browser）\n  函数: agent_browser_open, agent_browser_click"
-
-	// work 模式：目录并入「工具使用」段
-	work, err := b.Build(context.Background(), BuildOptions{Mode: model.ConvModeWork, ClientToolCatalog: catalog})
-	if err != nil {
-		t.Fatal(err)
-	}
-	sectionIdx := strings.Index(work.Prompt, "## 工具使用")
-	catalogIdx := strings.Index(work.Prompt, "客户端工具组")
-	stableIdx := strings.Index(work.Prompt, "## 稳定上下文")
-	if sectionIdx < 0 || catalogIdx < 0 {
-		t.Fatal("work 模式应包含工具使用段与客户端目录")
-	}
-	if catalogIdx < sectionIdx {
-		t.Error("客户端目录应位于工具使用段之内")
-	}
-	if stableIdx >= 0 && catalogIdx > stableIdx {
-		t.Error("客户端目录应位于稳定上下文段之前（在工具使用段内）")
-	}
-	if !strings.Contains(work.Prompt, "agent_browser_open") {
-		t.Error("客户端目录应包含函数名")
-	}
-
-	// 目录为空 → 不注入
-	empty, err := b.Build(context.Background(), BuildOptions{Mode: model.ConvModeWork})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(empty.Prompt, "客户端工具组") {
-		t.Error("ClientToolCatalog 为空时不应出现客户端目录")
-	}
-
-	// plan 模式：目录不注入（无工具声明替换）
-	plan, err := b.Build(context.Background(), BuildOptions{Mode: model.ConvModePlan, ClientToolCatalog: catalog})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(plan.Prompt, "客户端工具组") || strings.Contains(plan.Prompt, "agent_browser_open") {
-		t.Error("plan 模式不应注入客户端目录")
 	}
 }
 

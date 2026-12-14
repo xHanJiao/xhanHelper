@@ -1772,6 +1772,12 @@ class ChatViewModel: ObservableObject {
                 self?.pendingPaused = !(self?.pendingSends.isEmpty ?? true)
             }
         }
+        // 流正常关闭但没收到 done/error（续传错过终帧）：按中断收尾并拉历史，别把 UI 卡在流式态。
+        sseClient.onComplete = { [weak self] in
+            Task { @MainActor in
+                self?.handleStreamClosedWithoutTerminal()
+            }
+        }
         // 空 tab（无会话）时带 init_mode：会话创建时应用客户端已切换的模式（work/plan）。
         // 已有 pending id 说明会话正在创建/已创建，不能再下发 init_mode。
         let targetConversationID = conversationOverride ?? sendConversationID
@@ -1855,6 +1861,14 @@ class ChatViewModel: ObservableObject {
     }
 
     /// 续传拿不到可接的轮次（idle / reset）时的统一收尾：结束流式 → 以服务端为准重载。
+    /// 流 2xx 正常关闭但没派发终帧（done/error/idle/reset）：按中断收尾。
+    /// 只有 turn 还活跃时才动，正常 done 已把 turn 置 idle，不会误伤。
+    private func handleStreamClosedWithoutTerminal() {
+        guard isTurnActive else { return }
+        LogBuffer.shared.warning("ChatViewModel.sse: stream closed without terminal event, recovering")
+        handleStreamEnded(reload: true)
+    }
+
     private func handleStreamEnded(reload: Bool) {
         isResumeInFlight = false
         let cid = effectiveConversationID
@@ -2013,6 +2027,22 @@ class ChatViewModel: ObservableObject {
                                                               args: pending.args,
                                                               data: tr.data) {
                     upsertRoundDocumentRef(patch)
+                }
+                // worker 子任务：服务端从真实 ToolCallLog 提炼的 writes → 文档/灵阅卡。
+                // 与主循环 document/html 走同一套 producer，未知 kind 安静跳过。
+                if pending.tool == "task", tr.success {
+                    for raw in tr.writes ?? [] {
+                        guard let write = WorkerWriteCards.parse(raw) else { continue }
+                        if let card = WorkerWriteCards.htmlCard(write) {
+                            appendArtifactRef(ArtifactRef(
+                                id: card.id, type: "html", title: card.title, summary: card.summary))
+                            // 与主循环 html 分支一致：worker 改的页面若正开在右栏，静默重拉。
+                            ArtifactOpenCoordinator.shared.reloadIfOpen(id: card.id, title: card.title)
+                        }
+                        if let patch = WorkerWriteCards.documentPatch(write) {
+                            upsertRoundDocumentRef(patch)
+                        }
+                    }
                 }
                 // 账单卡：只认 create/update；服务端返回完整 Bill JSON，data 优先。
                 if pending.tool == "bookkeeping", tr.success,
@@ -2503,6 +2533,8 @@ class ChatViewModel: ObservableObject {
         let data: [String: Any]?
         /// LLM tool_call id（服务端新事件带上；旧服务端为 nil）
         let toolCallId: String?
+        /// worker 任务产生的副作用清单（task 专用；旧服务端没有）
+        let writes: [[String: Any]]?
     }
 
     private func parseToolResult(_ data: String) -> ParsedToolResult? {
@@ -2514,7 +2546,8 @@ class ChatViewModel: ObservableObject {
             success: success,
             error: obj["error"] as? String,
             data: obj["data"] as? [String: Any],
-            toolCallId: ToolCallPairing.resultID(fromEventJSON: data)
+            toolCallId: ToolCallPairing.resultID(fromEventJSON: data),
+            writes: obj["writes"] as? [[String: Any]]
         )
     }
 

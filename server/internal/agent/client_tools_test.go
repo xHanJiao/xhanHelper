@@ -180,29 +180,6 @@ func TestBuildClientToolDefs_Sorted(t *testing.T) {
 	}
 }
 
-func TestClientToolCatalog(t *testing.T) {
-	reg := tool.NewRegistry()
-	if got := clientToolCatalog(nil, reg); got != "" {
-		t.Errorf("nil client tools should give empty catalog, got %q", got)
-	}
-	ct := []ClientTool{
-		{ServerName: "browser", Name: "navigate", Description: "nav"},
-		{ServerName: "browser", Name: "click", Description: "click"},
-	}
-	got := clientToolCatalog(ct, reg)
-	if !strings.Contains(got, "browser") || !strings.Contains(got, "navigate") || !strings.Contains(got, "click") {
-		t.Errorf("catalog should list group and function names, got %q", got)
-	}
-	if got2 := clientToolCatalog(ct, reg); got != got2 {
-		t.Error("catalog 两次调用应字节一致")
-	}
-	// 与 registry 冲突的客户端组被 buildClientToolDefs 跳过，目录为空
-	reg.Register(&fakeTool{name: "browser"})
-	if got := clientToolCatalog(ct, reg); got != "" {
-		t.Errorf("conflicting client group should not appear in catalog, got %q", got)
-	}
-}
-
 func TestNormalizeClientToolData(t *testing.T) {
 	// 合法 JSON 原样透传
 	valid := json.RawMessage(`{"ok":1}`)
@@ -534,8 +511,8 @@ func TestMkLlmChatReq_PlanModeInjectsFSReadOnly(t *testing.T) {
 	}
 }
 
-func TestExecuteConcurrently_WorkModeAllowsClientWrite(t *testing.T) {
-	o := &Orchestrator{clientBridge: NewClientToolBridge(), clientToolTimeout: 50 * time.Millisecond}
+func TestExecuteConcurrently_WorkModeRejectsClientWrite(t *testing.T) {
+	o := &Orchestrator{enforceMainLoopTools: true}
 	events := make(chan *llm.StreamEvent, 16)
 	state := &reactState{}
 	calls := []tool.ToolCall{{Tool: "browser", Function: "agent_browser_click"}}
@@ -544,8 +521,8 @@ func TestExecuteConcurrently_WorkModeAllowsClientWrite(t *testing.T) {
 		tool.NewRegistry(), calls, map[string]bool{"browser": true}, state,
 		model.ConvModeWork, nil)
 
-	if strings.Contains(results[0].result.Error, "计划模式") {
-		t.Errorf("work 模式客户端写工具应放行, got: %s", results[0].result.Error)
+	if results[0].result.Success || !strings.Contains(results[0].result.Error, "主循环无权") {
+		t.Errorf("work 模式浏览器写应被主循环 guard 拒绝, got: %+v", results[0].result)
 	}
 }
 

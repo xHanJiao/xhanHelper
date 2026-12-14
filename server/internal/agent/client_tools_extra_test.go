@@ -21,34 +21,6 @@ func TestSanitizeGroupDescription(t *testing.T) {
 	}
 }
 
-func TestClientToolGroupMapAndInfos(t *testing.T) {
-	if got := clientToolGroupMap(nil); got != nil {
-		t.Fatalf("nil infos should return nil, got %+v", got)
-	}
-	infos := []tool.ClientToolInfo{
-		{ServerName: "browser", Name: "navigate"},
-		{ServerName: "browser", Name: "click"},
-		{ServerName: "", Name: "skip"},
-		{ServerName: "fs", Name: ""},
-	}
-	m := clientToolGroupMap(infos)
-	if len(m) != 1 || !m["browser"]["navigate"] || !m["browser"]["click"] {
-		t.Fatalf("unexpected group map: %+v", m)
-	}
-
-	if got := toToolClientInfos(nil); got != nil {
-		t.Fatalf("nil input should return nil, got %+v", got)
-	}
-	converted := toToolClientInfos([]ClientTool{{
-		ServerName: "browser", Name: "navigate", Description: "打开网页",
-		Parameters: map[string]interface{}{"type": "object"}, IsReadOnly: true,
-	}})
-	if len(converted) != 1 || converted[0].ServerName != "browser" || converted[0].Name != "navigate" ||
-		converted[0].Description != "打开网页" || !converted[0].IsReadOnly {
-		t.Fatalf("unexpected conversion: %+v", converted)
-	}
-}
-
 func TestNewChunkBuilderAndConceptService(t *testing.T) {
 	cb := NewChunkBuilder(&app.Infra{}, nil, nil, []string{"memory", "note"})
 	if cb == nil || !cb.disabledParents["memory"] || !cb.disabledParents["note"] {
@@ -105,4 +77,18 @@ func TestMiniReAct_LogToolCallLogAndEmitDone(t *testing.T) {
 	// onEvent nil → emit no-op，不 panic。
 	m.onEvent = nil
 	m.emitDone(&MiniReActResult{})
+}
+
+func TestToToolClientInfos(t *testing.T) {
+	if got := toToolClientInfos(nil); got != nil {
+		t.Fatalf("nil input should return nil, got %+v", got)
+	}
+	converted := toToolClientInfos([]ClientTool{{
+		ServerName: "browser", Name: "navigate", Description: "打开网页",
+		Parameters: map[string]interface{}{"type": "object"}, IsReadOnly: true,
+	}})
+	if len(converted) != 1 || converted[0].ServerName != "browser" || converted[0].Name != "navigate" ||
+		converted[0].Description != "打开网页" || !converted[0].IsReadOnly {
+		t.Fatalf("unexpected conversion: %+v", converted)
+	}
 }

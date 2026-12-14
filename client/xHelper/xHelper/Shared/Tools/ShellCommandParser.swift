@@ -377,11 +377,11 @@ nonisolated enum ShellCommandParser {
         let args = Array(argv.dropFirst())
         if base == "ls" {
             if args.contains("--recursive") {
-                return "ls 递归列目录（-R）输出不可控，不在主对话开放；如需请派 file_explore 子任务"
+                return "ls 递归列目录（-R）输出不可控，不在主对话开放；如需请派 task 子任务（tools 指定 files 组）"
             }
             for a in args where a.hasPrefix("-") && !a.hasPrefix("--") {
                 if a.dropFirst().contains("R") {
-                    return "ls 递归列目录（-R）输出不可控，不在主对话开放；如需请派 file_explore 子任务"
+                    return "ls 递归列目录（-R）输出不可控，不在主对话开放；如需请派 task 子任务（tools 指定 files 组）"
                 }
             }
         }
@@ -389,7 +389,7 @@ nonisolated enum ShellCommandParser {
             let summarize = args.contains("-s") || args.contains("--summarize")
                 || args.contains { $0.hasPrefix("-") && !$0.hasPrefix("--") && $0.dropFirst().contains("s") }
             if !summarize {
-                return "du 仅支持 -s/--summarize 汇总形式（逐目录列出输出不可控，请派 file_explore 子任务）"
+                return "du 仅支持 -s/--summarize 汇总形式（逐目录列出输出不可控，请派 task 子任务（tools 指定 files 组））"
             }
         }
         return nil
@@ -406,10 +406,10 @@ nonisolated enum ShellCommandParser {
             return .allow
         case "branch":
             if rest == ["--show-current"] { return .allow }
-            return .deny("git branch 在主对话仅支持 --show-current；其余请派 file_explore 子任务")
+            return .deny("git branch 在主对话仅支持 --show-current；其余请派 task 子任务（tools 指定 files 组）")
         case "log":
             if let n = gitLogCount(rest), (1...peekGitLogMaxCount).contains(n) { return .allow }
-            return .deny("git log 在主对话必须带 -n/--max-count 且 1...\(peekGitLogMaxCount)；完整历史请派 file_explore 子任务")
+            return .deny("git log 在主对话必须带 -n/--max-count 且 1...\(peekGitLogMaxCount)；完整历史请派 task 子任务（tools 指定 files 组）")
         default:
             return .deny(peekUnavailableReason("git \(sub)"))
         }
@@ -443,7 +443,7 @@ nonisolated enum ShellCommandParser {
 
     /// peek 未命中白名单时的拒绝信息（顺带引导模型派子任务）。
     private static func peekUnavailableReason(_ command: String) -> String {
-        "「\(command)」不在主对话开放（可能扫盘/读取大量内容）。如需执行请派 file_explore 子任务；"
+        "「\(command)」不在主对话开放（可能扫盘/读取大量内容）。如需执行请派 task 子任务（tools 指定 files 组）；"
             + "主对话只支持探查类只读命令（ls/stat/file/wc/du -sh/git status 等）。"
     }
 

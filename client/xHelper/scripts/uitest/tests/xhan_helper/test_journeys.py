@@ -90,6 +90,23 @@ def _wait_image_card(auth: dict, timeout: float = TURN_TIMEOUT, min_cards: int =
     pytest.fail(f"等不到 image_cards（{timeout}s，最后：{last}）")
 
 
+def _wait_artifact(auth: dict, title: str, timeout: float = TURN_TIMEOUT) -> dict:
+    """轮询消息里的 artifacts 引用（服务端读 artifacts_json 展开），等指定标题的灵阅页。"""
+    deadline = time.time() + timeout
+    last = "还没有会话"
+    while time.time() < deadline:
+        convs = _conversations(auth)
+        last = f"会话数 {len(convs)}"
+        for conv in convs:
+            msgs = _api(auth, "GET", f"/api/conversations/{conv['id']}/messages") or []
+            for msg in reversed(msgs):
+                for ref in msg.get("artifacts") or []:
+                    if ref.get("title") == title and ref.get("id"):
+                        return ref
+        time.sleep(1)
+    pytest.fail(f"消息 artifacts 里等不到「{title}」（{timeout}s，最后：{last}）")
+
+
 def _tool_calls(auth: dict, conv_id: str) -> list[tuple[str, dict]]:
     """汇总会话里所有 assistant 消息的 tool_calls_json，返回 (函数名, 已解析参数)。"""
     msgs = _api(auth, "GET", f"/api/conversations/{conv_id}/messages") or []
@@ -254,23 +271,28 @@ def test_journey_01_chat_stream_and_persist(native, bridge, auth):
 
 
 def test_journey_02_document_create_and_open(native, bridge, auth):
-    """文档：聊天触发 document 工具 → 真写库 → 右栏列表 → 打开阅读器。"""
+    """文档 + 灵阅：task(content) worker 写两种产物 → 聊天卡片 → 右栏/阅读器。"""
     stamp = time.strftime("%H%M%S")
     title = f"UI 测试文档 {stamp}"
+    page_title = f"UI 测试页面 {stamp}"
     body = f"UI_TEST_DOC_BODY_{stamp}"
 
     _send(
         native,
-        f"用 document 工具创建一篇文档并保存：标题是「{title}」，"
-        f"正文第一行写「{body}」，audience 用 finished。建好后只回复 DONE。",
+        f"用 task 工具（tools=[\"content\"]）做两件事："
+        f"1) 创建文档并保存，标题是「{title}」，正文第一行写「{body}」，audience 用 finished；"
+        f"2) 用 html.create 建一个灵阅页面展示这篇文档，标题用「{page_title}」，tags 用「测试」。"
+        f"worker 全部完成后你只回复 DONE。",
     )
 
     doc = _wait_document(auth, title)
     assert body in (doc.get("content") or ""), "文档正文没有写进库"
 
-    # 聊天里的文档卡：真实渲染这条消息（不是右栏列表）。
+    # worker 的写在主循环侧要能出卡：文档卡（本地）+ 灵阅卡（服务端 artifacts_json 展开）。
+    art = _wait_artifact(auth, page_title)
     card = f"chat.document-card.{doc['id']}"
     native.wait_native(card, timeout=30)
+    native.wait_native(f"chat.artifact-card.{art['id']}", timeout=30)
 
     # 右栏文档列表：真实渲染这条 DB 记录。
     native.click_native("topbar.open-文档")

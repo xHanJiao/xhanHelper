@@ -70,3 +70,42 @@ func TestCollectToolResultsNativeCarriesToolCallIDInEventOnly(t *testing.T) {
 		t.Errorf("msgs[0].Content 应保持纯 Result：%s", msgs[0].Content)
 	}
 }
+
+// task 的 writes 只进 SSE 事件（客户端出卡），不能进落库/回灌 LLM 的 content。
+func TestToolResultEventCarriesWritesButContextDoesNot(t *testing.T) {
+	o := &Orchestrator{}
+	events := make(chan *llm.StreamEvent, 4)
+	tc := tool.ToolCall{ID: "call_t", Tool: "task", Function: "run"}
+	results := []toolExecResult{{
+		tc: tc,
+		result: &tool.Result{
+			Success: true,
+			Data:    json.RawMessage(`{"result":"<worker_result/>","untrusted":false}`),
+			Writes: []tool.WorkerWrite{
+				{Kind: "html", ID: "a1", Action: "created", Title: "页", Summary: "摘要"},
+				{Kind: "document", ID: "d1", Action: "updated", Title: "文档"},
+			},
+		},
+	}}
+
+	msgs := o.collectToolResultsNative(
+		context.Background(), []tool.ToolCall{tc}, []llm.ToolCall{{ID: "call_t"}},
+		results, events, "conv-1", "user-1", nil, false)
+	close(events)
+
+	var event map[string]any
+	for evt := range events {
+		if evt.Type == "tool_result" {
+			if err := json.Unmarshal([]byte(evt.Content), &event); err != nil {
+				t.Fatalf("事件不是合法 JSON: %v", err)
+			}
+		}
+	}
+	writes, ok := event["writes"].([]any)
+	if !ok || len(writes) != 2 {
+		t.Fatalf("事件应带 2 条 writes: %v", event["writes"])
+	}
+	if len(msgs) != 1 || strings.Contains(msgs[0].Content, "writes") {
+		t.Fatalf("落库/回灌内容不许带 writes: %s", msgs[0].Content)
+	}
+}

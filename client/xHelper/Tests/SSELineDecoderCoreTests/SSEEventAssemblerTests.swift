@@ -1,5 +1,5 @@
 import XCTest
-@testable import SSELineDecoderCore
+@testable import ChatWireCore
 
 /// 服务端 `view.WriteSSE` 会把 payload 里的换行拆成多条 `data:` 行；
 /// 逐行派发会把 thought_delta / error 这类裸文本在第一个换行处截断。

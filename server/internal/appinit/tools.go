@@ -17,8 +17,7 @@ import (
 func InitTools(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClients *app.LLMClients, activityStore *activity.Store) *ToolsBundle {
 	// --- 主 Registry + 内置工具 ---
 	reg := tool.NewRegistry()
-	// 渐进式暴露元工具（唯一常驻请求体）：注册必须在最前，GetNativeFCTools/目录生成会跳过它
-	reg.Register(tool.NewLoggingWrapper(tool.NewExposeToolsTool(), log.Default()))
+	// P3 起主循环不再渐进暴露；worker 的 expose_tools 由 agent 层动态注入，不进全局 registry。
 	reg.Register(tool.NewLoggingWrapper(tool.NewBookkeepingTool(repos.Bill), log.Default()))
 	reg.Register(tool.NewLoggingWrapper(tool.NewDatetimeTool(), log.Default()))
 	reg.Register(tool.NewLoggingWrapper(tool.NewCalculatorTool(), log.Default()))
@@ -31,7 +30,7 @@ func InitTools(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClient
 			reg.Register(tool.NewLoggingWrapper(tool.NewWebTool(cfg.WebTools, repos.SearchUsage), log.Default()))
 		}
 	}
-	// profile：仅 subAgent（user_context）可见，对主循环隐藏（HideTool 模式）。
+	// profile：仅 worker（retrieval 组）可见，对主循环隐藏（HideTool 模式）。
 	// 画像已由 resource zone 每轮注入主循环，暴露查询给主循环是冗余且膨胀 catalog。
 	reg.Register(tool.NewLoggingWrapper(tool.NewProfileTool(repos.UserProfileFact), log.Default()))
 	reg.HideTool("profile")

@@ -59,9 +59,10 @@ type Conversation struct {
 type ConversationExtra struct {
 	UsedToolIDs    []string        `json:"used_tool_ids"`
 	Ephemeral      bool            `json:"ephemeral,omitempty"`        // 无痕会话：窗口结束后硬销毁（Stage A 隐藏 + Stage B 物理删除）
-	SubAgentType   string          `json:"subagent_type,omitempty"`    // 子会话类型（"web_explore"/"file_explore"），空=普通会话
+	SubAgentType   string          `json:"subagent_type,omitempty"`    // 子会话类型（"worker"；旧数据为 "web_explore"/"file_explore" 等）
+	WorkerTools    []string        `json:"worker_tools,omitempty"`     // worker 已启用的工具组（只增不减；旧数据为空时按 SubAgentType 推导）
 	SubAgentResult *SubAgentResult `json:"sub_agent_result,omitempty"` // 子任务最近一次执行结果（Admin 子任务列表展示），空=未记录（改动前旧数据）
-	ToolExposure   *ToolExposure   `json:"tool_exposure,omitempty"`    // 渐进式工具暴露注册表（窗口级，key=SessionStartMsgID）
+	ToolExposure   *ToolExposure   `json:"tool_exposure,omitempty"`    // Deprecated: P3 起主循环不再渐进暴露，仅保留旧数据 JSON 兼容
 	EventFocus     *EventFocus     `json:"event_focus,omitempty"`      // 用户 event.enable 关注的事件（跨窗口保留）
 }
 

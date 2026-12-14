@@ -24,7 +24,7 @@ def _conversation(api) -> str:
 
 
 def test_journey_bookkeeping(api):
-    """记账：expose_tools → create_bill → 账单表出现该行。"""
+    """记账：主循环 bookkeeping.create_bill → 账单表出现该行。"""
     cid = _conversation(api)
     marker = _marker("UITEST_BILL")
     api.chat(
@@ -32,7 +32,7 @@ def test_journey_bookkeeping(api):
         "消费类型一次性，归属人 uitest，日期今天。",
         cid,
     )
-    api.wait_tool_names(cid, {"expose_tools__enable", "bookkeeping__create_bill"})
+    api.wait_tool_names(cid, {"bookkeeping__create_bill"})
     bills = (api.get("/api/bills?limit=50") or {}).get("bills") or []
     bill = next((b for b in bills if marker in (b.get("item") or "")), None)
     assert bill, f"账单列表里没有 {marker}"
@@ -41,16 +41,16 @@ def test_journey_bookkeeping(api):
 
 
 def test_journey_document(api):
-    """文档：document.create_document → 文档表出现标题与正文。"""
+    """文档：task(content) → worker 创建文档 → 文档表出现标题与正文。"""
     cid = _conversation(api)
     title = _marker("UITEST_DOC")
     body = _marker("UITEST_DOC_BODY")
     api.chat(
-        f"用 document 工具创建一篇文档并保存：标题「{title}」，正文第一行「{body}」，"
-        "audience 用 finished。建好后只回复 DONE。",
+        f"用 task 工具（tools=[\"content\"]）创建一篇文档并保存：标题「{title}」，"
+        f"正文第一行「{body}」，audience 用 finished。worker 建好后你只回复 DONE。",
         cid,
     )
-    api.wait_tool_names(cid, {"expose_tools__enable", "document__create_document"})
+    api.wait_tool_names(cid, {"task__run"})
     docs = (api.get("/api/documents?limit=50") or {}).get("documents") or []
     doc = next((d for d in docs if d.get("title") == title), None)
     assert doc, f"文档列表里没有 {title}"
@@ -62,7 +62,7 @@ def test_journey_reminder(api):
     cid = _conversation(api)
     marker = _marker("UITEST_REMIND")
     api.chat(f"用 reminder 工具创建提醒：明天上午 9 点提醒我{marker}。", cid)
-    api.wait_tool_names(cid, {"expose_tools__enable", "reminder__create_reminder"})
+    api.wait_tool_names(cid, {"reminder__create_reminder"})
     items = (api.get("/api/reminders?limit=50") or {}).get("items") or []
     assert any(marker in (r.get("content") or "") for r in items), f"提醒列表里没有 {marker}"
 
@@ -84,15 +84,15 @@ def test_journey_memory(api):
 
 
 def test_journey_artifact(api):
-    """灵阅：html.create → 产物表出现标题 + 标签。"""
+    """灵阅：task(content) → worker 创建 HTML → 产物表出现标题 + 标签。"""
     cid = _conversation(api)
     title = _marker("UITEST_PAGE")
     api.chat(
-        f"用 html 工具做一个单页，标题「{title}」：内容是一页旅行计划，至少 300 字，"
-        "带 2 个标签。",
+        f"用 task 工具（tools=[\"content\"]）做一个单页，标题「{title}」："
+        "内容是一页旅行计划，至少 300 字，带 2 个标签。worker 做完后你只回复 DONE。",
         cid,
     )
-    api.wait_tool_names(cid, {"expose_tools__enable", "html__create"})
+    api.wait_tool_names(cid, {"task__run"})
     items = (api.get("/api/artifacts?limit=50") or {}).get("items") or []
     art = next((i for i in items if title in (i.get("title") or "")), None)
     assert art, f"灵阅列表里没有 {title}"
@@ -100,7 +100,7 @@ def test_journey_artifact(api):
 
 
 def test_journey_search(api):
-    """检索：先记一条带标记的记忆，再用 unified_search.keyword_search 搜到。"""
+    """检索：先记一条带标记的记忆，再用 task(retrieval) 搜到。"""
     cid = _conversation(api)
     marker = _marker("UITEST_SEARCH")
     api.chat(
@@ -112,23 +112,23 @@ def test_journey_search(api):
 
     search_cid = _conversation(api)
     api.chat(
-        f"用 unified_search 的 keyword_search 搜索 {marker}，把命中的原文返回。",
+        f"用 task 工具（tools=[\"retrieval\"]）搜索暗号 {marker}，把命中的原文返回。",
         search_cid,
     )
-    api.wait_tool_names(search_cid, {"expose_tools__enable", "unified_search__keyword_search"})
+    api.wait_tool_names(search_cid, {"task__run"})
     api.wait_tool_result(search_cid, marker, timeout=30)
 
 
 def test_journey_subagent(api):
-    """子任务：task.run(user_context) → 工具结果裹上 <task_result>。
+    """子任务：task.run(tools=["retrieval"]) → 工具结果裹上 <worker_result>。
 
-    file_explore / web_explore 需要客户端工具回传，API 层请求没有 `client_tools`，
-    这两类留给 UI 手工联调；这里测纯服务端的 user_context 子 agent 接线。
+    files / browser 需要客户端工具回传，API 层请求没有 `client_tools`；
+    这里测纯服务端的 retrieval worker 接线。
     """
     cid = _conversation(api)
-    api.chat("用 task 工具调用 user_context，检索我最近说过什么咖啡偏好，返回你查到的内容。", cid)
-    api.wait_tool_names(cid, {"expose_tools__enable", "task__run"}, timeout=30)
-    api.wait_tool_result(cid, "task_result", timeout=180)
+    api.chat('用 task 工具（tools=["retrieval"]）检索我最近说过什么咖啡偏好，返回你查到的内容。', cid)
+    api.wait_tool_names(cid, {"task__run"}, timeout=30)
+    api.wait_tool_result(cid, "worker_result", timeout=180)
 
 
 def test_journey_plan_readonly(api):

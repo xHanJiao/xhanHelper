@@ -7,7 +7,7 @@ import "testing"
 func TestToolMetadataContracts(t *testing.T) {
 	tools := []Tool{
 		&AgentTool{}, &BookkeepingTool{}, NewCalculatorTool(), NewDatetimeTool(),
-		&DocumentTool{}, &EventTool{}, &ExposeToolsTool{}, &GetSummaryTool{},
+		&DocumentTool{}, &EventTool{}, &GetSummaryTool{},
 		&HTMLArtifactTool{}, &ImageGenTool{}, &ImageTool{}, &MessageSearchTool{},
 		&NoteTool{}, &PlanTool{}, &ProfileTool{}, &RecordMemoryTool{},
 		&ReminderTool{}, &TaskTool{}, &UnifiedSearchTool{}, &UserActionLogTool{},

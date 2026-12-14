@@ -63,3 +63,26 @@ func TestCompactArtifactRefsDropsTitleSummary(t *testing.T) {
 		t.Fatalf("应只保留 id/type: %+v", got)
 	}
 }
+
+// task 里 worker 写的灵阅页也要挂卡；文档写不产生 artifacts。
+func TestArtifactRefsFromResultsTaskWrites(t *testing.T) {
+	results := []toolExecResult{{
+		tc: tool.ToolCall{Tool: "task", Function: "run"},
+		result: &tool.Result{
+			Success: true,
+			Data:    json.RawMessage(`{"result":"<worker_result/>"}`),
+			Writes: []tool.WorkerWrite{
+				{Kind: "html", ID: "a1", Action: "created", Title: "页", Summary: "摘要"},
+				{Kind: "document", ID: "d1", Action: "updated", Title: "文档"},
+				{Kind: "html", ID: ""},
+			},
+		},
+	}}
+	refs := artifactRefsFromResults(results)
+	if len(refs) != 1 {
+		t.Fatalf("只该有 html 一张卡，实际 %d: %+v", len(refs), refs)
+	}
+	if refs[0].ID != "a1" || refs[0].Type != "html" || refs[0].Title != "页" || refs[0].Summary != "摘要" {
+		t.Fatalf("引用不对: %+v", refs[0])
+	}
+}

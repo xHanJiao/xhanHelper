@@ -516,7 +516,7 @@ extension ShellToolProvider: LocalToolProvider {
     var groupDescription: String? {
         scope == .peek
             ? "本地只读探查（Mac 客户端）。仅支持 ls/stat/file/wc/du -sh/git status 等低耗命令；"
-                + "扫描、读取内容、完整 git 历史等命令仅子任务可用，需要时派 file_explore。已授权目录见函数描述。"
+                + "扫描、读取内容、完整 git 历史等命令仅子任务可用，需要时派 task（tools 指定 files 组）。已授权目录见函数描述。"
             : nil
     }
 
@@ -598,7 +598,7 @@ extension ShellToolProvider: LocalToolProvider {
                 - 支持管道与串联（| && || ;）；不支持变量展开、通配符、重定向、cd、后台。
                 - 工作目录默认 Agent 工作区；命令里的文件路径必须在可访问目录内，敏感文件（密钥/凭据）会被硬拦。
                 - **扫描/读取内容/完整历史等命令不在主对话开放**（如 rg/grep/find/tree/sort/head/tail/cat、
-                  git log 不带 -n、git show、git diff）。需要这些时，请调用 task 工具派 file_explore 子任务执行。
+                  git log 不带 -n、git show、git diff）。需要这些时，请调用 task 工具（tools 指定 files 组）执行。
 
                 \(DirectoryAuthorizationManager.accessDescriptionBlock())
                 - 返回 JSON：output、exit_code、timed_out；输出过大时截断并可能落盘（output_path 由 fs__ 工具读取）。

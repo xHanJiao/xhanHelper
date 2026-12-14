@@ -39,6 +39,9 @@ type Result struct {
 	Success bool            `json:"success"`
 	Data    json.RawMessage `json:"data,omitempty"`
 	Error   string          `json:"error,omitempty"`
+	// Writes — 展示用副作用清单（task 专用）：只进 SSE tool_result 事件，
+	// 不进 LLM 上下文、不落库（json:"-"），避免主循环为出卡背上完整写参数。
+	Writes []WorkerWrite `json:"-"`
 }
 
 // decodeArgs 严格解析工具入参：拒绝未知字段（避免调用方误传参数被静默忽略）。
@@ -88,13 +91,8 @@ type ExecuteContext struct {
 	// 普通工具无需关注，仅 task 工具使用。replay/测试场景下为 nil 或空。
 	ClientTools []ClientToolInfo
 
-	// Expose — 渐进式工具暴露回调（仅 expose_tools 工具使用）。
-	// Orchestrator 注入，把指定的工具函数加入本会话窗口的暴露集。nil 表示当前上下文不支持暴露。
-	// 可选依赖（回调），nil 时 expose_tools 返回不可用错误。
-	Expose func(specs []ExposeSpec) *ExposeResult
-
 	// Tainted — 本轮上下文已读过网页/浏览器等不可信内容。
-	// task 工具据此把 taint 传给子 agent，防止 tainted 父任务借 file_edit 子任务绕过写确认。
+	// task 工具据此把 taint 传给子 agent，防止 tainted 父任务借 files worker 绕过写确认。
 	Tainted bool
 }
 

@@ -623,7 +623,10 @@ struct MessageListView: View {
     private func stripCard(_ card: ChatCard) -> some View {
         switch card {
         case .html(let ref):
-            HTMLArtifactCard(title: ref.title, summary: ref.summary) {
+            HTMLArtifactCard(
+                title: ref.title, summary: ref.summary,
+                titleIdentifier: "chat.artifact-card.\(ref.id)"
+            ) {
                 onOpenArtifact(ref.id, ref.title)
             }
         case .document(let ref):
@@ -731,7 +734,10 @@ struct MessageListView: View {
             if !msg.artifactRefs.isEmpty, cardsRenderedInline {
                 // HTML 产物卡片：数据来自消息字段（服务端），正文点开才拉
                 ForEach(msg.artifactRefs) { ref in
-                    HTMLArtifactCard(title: ref.title, summary: ref.summary) {
+                    HTMLArtifactCard(
+                        title: ref.title, summary: ref.summary,
+                        titleIdentifier: "chat.artifact-card.\(ref.id)"
+                    ) {
                         onOpenArtifact(ref.id, ref.title)
                     }
                 }

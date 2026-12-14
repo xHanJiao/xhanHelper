@@ -720,8 +720,12 @@ func TestRunOneRound_LLMError(t *testing.T) {
 	close(events)
 	var errorEvents []*llm.StreamEvent
 	for evt := range events {
-		if evt.Type == "error" {
+		switch evt.Type {
+		case "error":
 			errorEvents = append(errorEvents, evt)
+		case "done":
+			// 错误路径不发 done：否则 controller 会为错误提示多跑一次标题生成。
+			t.Errorf("LLM 错误路径不应发 done")
 		}
 	}
 	if len(errorEvents) != 1 {

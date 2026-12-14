@@ -8,6 +8,7 @@ import SwiftUI
 struct HTMLArtifactCard: View {
     let title: String
     let summary: String
+    var titleIdentifier: String? = nil
     let onOpen: () -> Void
 
     var body: some View {
@@ -15,7 +16,8 @@ struct HTMLArtifactCard: View {
             ChatRefCard(asset: "sidebar_artifact", showsChevron: true) {
                 ChatCardText(
                     title: title.isEmpty ? "页面" : title,
-                    subtitle: summary
+                    subtitle: summary,
+                    titleIdentifier: titleIdentifier
                 )
             }
         }

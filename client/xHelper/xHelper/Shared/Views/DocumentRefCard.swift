@@ -11,7 +11,8 @@ struct DocumentRefCard: View {
             ChatRefCard(asset: "sidebar_document", showsChevron: true) {
                 ChatCardText(
                     title: ref.title,
-                    subtitle: ref.preview ?? ""
+                    subtitle: ref.preview ?? "",
+                    titleIdentifier: "chat.doc-card.\(ref.id)"
                 )
             }
         }

@@ -66,7 +66,7 @@ def test_artifact_modes_switch(native, open_panel, artifacts_data):
     _to_list(native, first["id"])
 
 
-@pytest.mark.intrusive
+@pytest.mark.intrusive("面板搜索框物理键盘；等 set_value_native 实验")
 def test_artifact_search_filters_and_clears(native, open_panel, artifacts_data):
     """按标题搜索只剩命中那页；清空后同批另一页回来。"""
     hit, other = artifacts_data["base"]
@@ -83,7 +83,7 @@ def test_artifact_search_filters_and_clears(native, open_panel, artifacts_data):
     native.wait_native(f"artifact.row.{other['id']}", timeout=20)
 
 
-@pytest.mark.intrusive
+@pytest.mark.intrusive("面板搜索框物理键盘；等 set_value_native 实验")
 def test_artifact_pagination_loads_more(native, api, open_panel, artifacts_data):
     """检索 32 页后滚到底：第二页出现，第一页末尾仍在。"""
     stamp = artifacts_data["stamp"]

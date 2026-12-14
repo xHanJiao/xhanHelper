@@ -112,7 +112,6 @@ def test_native_01_engine_is_cef_only(native, bridge, web):
         native.find_native("browser.engineSwitch")
 
 
-@pytest.mark.intrusive
 def test_native_02_close_tab_in_background(native, bridge, web):
     """后台点 tab 的 × 关闭标签页：不抢前台、不动鼠标。"""
     native.resize(1379, 870)
@@ -141,7 +140,7 @@ def test_native_02_close_tab_in_background(native, bridge, web):
     _assert_unchanged(before, native.state())
 
 
-@pytest.mark.intrusive
+@pytest.mark.intrusive("NSMenu 溢出菜单")
 def test_native_03_overflow_menu(native, bridge, web):
     """窄窗「更多」菜单能打开（含打开文件/清除数据），关闭后前台不变。"""
     native.resize(900, 800)
@@ -163,7 +162,7 @@ def test_native_03_overflow_menu(native, bridge, web):
     _assert_unchanged(before, native.state())
 
 
-@pytest.mark.intrusive
+@pytest.mark.intrusive("菜单 + 确认框")
 def test_native_04_clear_data_alert(native, bridge, web):
     """清除浏览数据确认框：文案正确，点取消关闭，前台复原。"""
     native.resize(900, 800)
@@ -193,7 +192,7 @@ def test_native_04_clear_data_alert(native, bridge, web):
     _assert_front_restored(before, native.state())
 
 
-@pytest.mark.intrusive
+@pytest.mark.intrusive("NSOpenPanel")
 def test_native_05_open_file_panel(native, bridge, web):
     """文件面板选本地 HTML：打开为兼容引擎 tab，前台复原。"""
     native.resize(900, 800)
@@ -225,7 +224,7 @@ def test_native_05_open_file_panel(native, bridge, web):
     _assert_front_restored(before, native.state())
 
 
-@pytest.mark.intrusive
+@pytest.mark.intrusive("原生全屏 Space + CEF 消费 Esc")
 @pytest.mark.regress
 def test_native_06_page_fullscreen(native, bridge, web):
     """页面 HTML5 全屏：进原生全屏 Space，真实 Esc 退出并回原尺寸（087/088 回归）。
@@ -294,7 +293,7 @@ def test_native_06_page_fullscreen(native, bridge, web):
                 print(f"warning: 全屏清理失败（实例可能留在全屏 Space）：{exc}", file=sys.stderr)
 
 
-@pytest.mark.intrusive
+@pytest.mark.intrusive("↑/↓ 召回历史")
 def test_native_07_prompt_history(native, bridge):
     """输入框 ↑ 召回刚发出的那条；↓ 回到空草稿（键盘投递需要前台）。"""
     native.resize(1379, 870)
@@ -329,7 +328,7 @@ def test_native_07_prompt_history(native, bridge):
     native.clear_native("chat.input")
 
 
-@pytest.mark.intrusive
+@pytest.mark.intrusive("关窗 + Dock 唤回")
 def test_native_08_close_reopen(native, bridge, web):
     """红 X 关窗后点 Dock 唤回主窗口（092）：有 CEF 停车窗也不丢，且不双开。"""
     _prepare_parking_window(native, bridge, web, "08")
@@ -382,7 +381,7 @@ def test_native_08_close_reopen(native, bridge, web):
         wait_for(native.main_window_state, timeout=10, message="收尾 reopen 没有唤回主窗口")
 
 
-@pytest.mark.intrusive
+@pytest.mark.intrusive("黄灯最小化 + Dock")
 def test_native_09_minimize_reopen(native, bridge, web):
     """黄灯最小化后点 Dock 唤回（092）：1×1 停车窗不挡住 deminiaturize。"""
     _prepare_parking_window(native, bridge, web, "09")
@@ -405,7 +404,7 @@ def test_native_09_minimize_reopen(native, bridge, web):
         assert len(native.main_windows()) == 1, f"出现多个主窗口：{native.main_windows()}"
 
 
-@pytest.mark.intrusive
+@pytest.mark.intrusive("绿钮 + 全屏 Space")
 @pytest.mark.regress
 def test_native_10_native_fullscreen_roundtrip(native, bridge, web):
     """绿钮进原生全屏，菜单退出回原尺寸；全程有 CEF 停车窗（092 现场）。"""

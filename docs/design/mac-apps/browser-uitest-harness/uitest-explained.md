@@ -15,18 +15,18 @@
 
 | 口径 | 数量 |
 |---|---:|
-| 收集用例（pytest nodeid） | **274** |
-| 测试函数 | 226 |
-| 安全档（默认 / `--dev-server`） | 198 |
-| 日常快档 `--fast` | 218 |
-| 验收门 `--ship` | 221 |
-| 只跑侵入 `--intrusive` | 43 |
-| 夜间补差 `--deep` | 56 |
-| 完整回归 `--regress` | 274 |
+| 收集用例（pytest nodeid） | **275** |
+| 测试函数 | 237 |
+| 安全档（默认 / `--dev-server`） | 202 |
+| 日常快档 `--fast` | 222 |
+| 验收门 `--ship` | 222 |
+| 只跑侵入 `--intrusive` | 40 |
+| 夜间补差 `--deep` | 53 |
+| 完整回归 `--regress` | 275 |
 
 - 参数化展开：`test_api_requires_auth` 10、`test_api_shape` 9、
   `test_bug_034_topbar_clears_card` 6、`test_layout_width_matrix` 5。
-- 侵入用例分布：`--ship` 比安全档多 23 条；`--regress` 另有 20 条（面板搜索、菜单/确认框、设置、a11y 等）。
+- 侵入用例分布：`--ship` 比安全档多 20 条；`--regress` 另有 20 条（面板搜索、菜单/确认框、设置、a11y 等）。
 - 最近一次并行 `--safe`（B9 时 162 条）：2026-12-12 **162 passed / 0 failed / 0 skipped**，两 slot
   235s / 238s（含构建 17s，报告 `.opencode/html/uitest-p0b/20261212-102143-parallel/report.html`）。
 - 最近一次 `--ship`（B9，当时 185 条）：**全绿**（安全档 162：208s / 233s；exclusive 23 条 560s，
@@ -156,7 +156,7 @@ client/xHelper/scripts/uitest/
 ├── drivers/                      # native / bridge / api / locks / artifacts / report / catalog
 │                                 #   + coordinator（调度）/ nightly（选档）/ inventory / settings
 ├── targets/xhan_helper/          # App 专有：常量、构建、克隆、测试用户、种子、假方舟、基线
-├── tests/xhan_helper/            # 274 条用例（236 个函数）
+├── tests/xhan_helper/            # 275 条用例（237 个函数）
 ├── CASES.md                      # 用例目录（由源码生成，test_manifest 校验）
 └── README.md
 ```

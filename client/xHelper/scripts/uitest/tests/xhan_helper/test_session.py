@@ -44,7 +44,7 @@ def _clear_draft(native):
         print(f"warning: 清理聊天草稿失败：{exc}")
 
 
-@pytest.mark.intrusive
+@pytest.mark.intrusive("物理键盘写聊天草稿；等 set_draft_text")
 def test_panel_error_keeps_draft_and_retry(native, bridge, auth, open_panel):
     """列表接口 500：面板显示错误态、聊天草稿不丢；清规则后重试恢复。
 

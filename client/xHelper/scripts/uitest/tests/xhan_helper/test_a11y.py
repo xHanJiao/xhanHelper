@@ -94,7 +94,7 @@ def test_icon_controls_have_labels(native, bridge, api, auth, open_panel, slug):
         fixtures.cleanup_books(slug)
 
 
-@pytest.mark.intrusive
+@pytest.mark.intrusive("真实 Esc 关闭灯箱（浮层焦点在 WebView）")
 def test_image_lightbox_escape_closes(native, bridge, api, open_panel):
     """灯箱打开后 Esc 必须能关（纯键盘退出浮层）。"""
     image_id = api.upload_image(make_png(301, 221))
@@ -122,7 +122,7 @@ def test_image_lightbox_escape_closes(native, bridge, api, open_panel):
             pass
 
 
-@pytest.mark.intrusive
+@pytest.mark.intrusive("真实 Esc/Return 驱动确认框")
 def test_confirm_sheet_buttons_and_escape(native, bridge, api, open_panel):
     """被引用图的删除确认：两个按钮都有 label，Esc 取消且图保留。"""
     image_id = api.upload_image(make_png(311, 231))
@@ -188,7 +188,7 @@ def _composer_height(bridge) -> float:
     return float((layout.get("composer.input") or {}).get("height") or 0)
 
 
-@pytest.mark.intrusive
+@pytest.mark.intrusive("⌘=/⌘- 调字号；等 set_font_scale 桥命令后移 safe")
 def test_font_scale_extremes_do_not_clip(native, bridge):
     """70% / 150% 档：输入栏高度随字号变化，且仍在窗内、发送键还在。"""
     native.resize(1180, 800)

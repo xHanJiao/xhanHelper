@@ -103,7 +103,7 @@ def test_theme_screens_render(native, bridge, auth, open_panel, open_home):
             print(f"warning: 还原主题失败：{exc}")
 
 
-@pytest.mark.intrusive
+@pytest.mark.intrusive("⌘= 调字号；等 set_font_scale 桥命令")
 def test_narrow_long_title_large_font_no_overflow(native, bridge, auth, open_panel):
     """窄窗 + 超长标题 + 150% 字号：卡片/顶栏/输入栏都留在窗内，标题不横向溢出。"""
     doc = _seed_doc(auth)

@@ -140,7 +140,7 @@ def test_new_tab_tile_navigates(native, bridge, web):
     )
 
 
-@pytest.mark.intrusive
+@pytest.mark.intrusive("地址栏键入 + ↓/Enter 选建议")
 def test_address_bar_suggestion(native, bridge, web):
     """地址栏输历史 host：建议列表出现；↓ 选中 → Enter 打开历史 URL（真实键盘）。"""
     url = web["url"]("index.html?case=b6-suggest")

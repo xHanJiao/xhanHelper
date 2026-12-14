@@ -130,7 +130,7 @@ def test_document_audience_filter(native, open_panel, docs_data):
     _wait_gone(native, f"document.row.{internal['id']}")
 
 
-@pytest.mark.intrusive
+@pytest.mark.intrusive("面板搜索框物理键盘；等 set_value_native 实验")
 def test_document_search_filters_and_clears(native, open_panel, docs_data):
     """按标题搜索只剩命中那篇；清空后同批其它文档回来。"""
     hit, other = docs_data["finished"][0], docs_data["finished"][1]
@@ -162,7 +162,7 @@ def test_document_trash_restore(native, open_panel, docs_data):
     native.wait_native(f"document.row.{doc['id']}", timeout=20)
 
 
-@pytest.mark.intrusive
+@pytest.mark.intrusive("面板搜索框物理键盘；等 set_value_native 实验")
 def test_document_pagination_loads_more(native, api, open_panel, docs_data):
     """检索 30 篇后滚到底：第二页文档出现，第一页末尾仍在（追加不是替换）。"""
     stamp = docs_data["stamp"]

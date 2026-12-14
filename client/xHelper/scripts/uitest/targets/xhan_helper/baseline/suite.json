@@ -45,6 +45,7 @@
   "tests/xhan_helper/test_build_settings.py::test_roundtrip_and_missing_app",
   "tests/xhan_helper/test_build_settings.py::test_key_changes_with_project",
   "tests/xhan_helper/test_catalog.py::test_collect_titles_and_markers",
+  "tests/xhan_helper/test_catalog.py::test_missing_intrusive_reason_fails_check",
   "tests/xhan_helper/test_catalog.py::test_render_groups_and_escapes",
   "tests/xhan_helper/test_contracts.py::test_health_without_auth",
   "tests/xhan_helper/test_contracts.py::test_api_requires_auth[/api/conversations?limit=5]",

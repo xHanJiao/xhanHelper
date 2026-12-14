@@ -87,7 +87,7 @@ def test_panel_loading(panel, native, open_panel, state_data):
     _wait_ready(native, panel, state_data, timeout=30)
 
 
-@pytest.mark.intrusive
+@pytest.mark.intrusive("面板搜索框物理键盘；等 set_value_native 实验")
 def test_bills_search_empty_and_clear(native, open_panel):
     """账单搜索无结果：显示空结果提示，「清除筛选」恢复种子行。"""
     open_panel("账单")
@@ -105,7 +105,7 @@ def test_bills_search_empty_and_clear(native, open_panel):
     native.wait_text(BILL_ITEM, timeout=15)
 
 
-@pytest.mark.intrusive
+@pytest.mark.intrusive("面板搜索框物理键盘；等 set_value_native 实验")
 def test_documents_search_empty_and_clear(native, open_panel, state_data):
     """文档搜索无结果：空态文案正确，清空搜索后文档行回来。"""
     open_panel("文档")

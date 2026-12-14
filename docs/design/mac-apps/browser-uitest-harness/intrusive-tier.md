@@ -1,7 +1,7 @@
 # 侵入档（intrusive）：准入、复审与收益账
 
 - 日期：2026-12-13
-- 状态：**复审完成**（40 个函数 / 43 条用例）；批次 A/B/C 待执行
+- 状态：**批次 A 已执行**（40 个函数 / 40 条用例）；批次 B/C/D 待执行
 - 关联：[`design.md`](design.md)、[`state-map.md`](state-map.md)、
   [`README.md`](../../../../client/xHelper/scripts/uitest/README.md)、
   [`docs/bugs/094`](../../../bugs/094-macos-sidebar-resize-handle-stale-position.md)
@@ -18,17 +18,22 @@
 2. 如果加一条桥命令，能不能把它变 safe？能 → 先加桥，不占侵入档。
 3. 这条用例抓到过 safe 抓不到的真 bug 吗？没有 → 先放 nightly，不放进 `--ship` 的必过集。
 
+**硬校验**（2026-12-13 起）：理由写在标记参数里——
+`@pytest.mark.intrusive("safe 为什么测不了")`，模块级 `pytestmark` 同写法；
+`catalog --check`（`run_uitest.sh` 启动前必跑）会拒绝任何缺理由的侵入用例。
+`CASES.md` 的「侵入理由」列直接取自标记参数，`test_catalog.py` 覆盖缺理由与模块级两种写法。
+
 ## 2. 复审结论（2026-12-13）
 
 | 结论 | 数量 | 动作 |
 |---|---|---|
-| **A. 直接移 safe**（无物理调用、自证后台） | 3 | 去掉 `intrusive` 标记，跑一轮 safe 验证 |
+| **A. 直接移 safe**（无物理调用、自证后台） | 3 | **已执行**：去掉 `intrusive` 标记，safe 档验证通过 |
 | **B. 先试 `set_value_native` 再移 safe**（搜索框） | 7 | 先用 1 条做实验；绑定能更新就批量移 |
 | **C. 加桥命令后移 safe** | 3 | `set_font_scale`（2 条）/ `set_draft_text`（1 条），放进 Phase C |
 | **D. 观察** | 1 | 设置页外观：试 safe，失败则保留 |
 | **保留 intrusive** | 26 | 物理拖拽 / 菜单 / 文件面板 / 全屏 / 键盘 / hover |
 
-移完 A+B 后，侵入档从 43 条降到 33 条；`--ship` 的独占段大约从 15 分钟降到 10–12 分钟。
+批次 A 后侵入档 43 → 40 条；移完 A+B 后降到 33 条，`--ship` 的独占段大约从 15 分钟降到 10–12 分钟。
 
 ## 3. 逐条复审
 
@@ -132,7 +137,8 @@
 
 ## 6. 待执行
 
-1. 批次 A：去掉 3 条标记，safe 档验证；更新 `suite.json` / `CASES.md`。
+1. ~~批次 A：去掉 3 条标记，safe 档验证；更新 `suite.json` / `CASES.md`~~（已完成：
+   `native_02`、`deep_02`、`conversation_new_chat` 移 safe，3 条单跑通过；套件 275，侵入 40）。
 2. 批次 B：`set_value_native` 实验；成功则批量移 7 条。
 3. 批次 C：`set_font_scale` / `set_draft_text` 桥命令（Phase C），再移 3 条。
 4. 批次 D：设置页外观试 safe。

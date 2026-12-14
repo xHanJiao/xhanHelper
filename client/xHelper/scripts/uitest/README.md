@@ -1,6 +1,6 @@
 # 后台 UI 测试（P0a 探针 / P0a.5 多实例 / P0b bridge + CDP / P0c 原生 UI / P1 验收门 / P2 自起后端 / P2.2 基线回归 / 并行门）
 
-> **先看 [`CASES.md`](CASES.md)**：274 条用例的中文说明、标记和单跑命令。
+> **先看 [`CASES.md`](CASES.md)**：275 条用例的中文说明、标记和单跑命令。
 > 本 README 讲运行方式、安全边界和实现细节。
 
 ## 目录
@@ -98,7 +98,8 @@ client/xHelper/scripts/uitest/run_nightly.sh             # 睡前：等空闲 �
   它是**设备任务**，进队列串行跑，不是每个 worktree 的日常门。不要把完整门当调试循环，
   修失败先跑受影响分片。
 - **侵入档准入/复审**：只收 safe 测不了的物理输入/系统 UI；新增用例必须回答
-  “safe 为什么测不了”，并定期 review 有没有能移回 safe 的。清单、收益账和待执行批次见
+  “safe 为什么测不了”，写成 `@pytest.mark.intrusive("…")`（`catalog --check` 强制，
+  缺理由跑不了），并定期 review 有没有能移回 safe 的。清单、收益账和待执行批次见
   [`docs/design/mac-apps/browser-uitest-harness/intrusive-tier.md`](../../../../docs/design/mac-apps/browser-uitest-harness/intrusive-tier.md)。
 - 判断用户是否离场：
 
@@ -233,14 +234,14 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 `tests/xhan_helper/test_images.py` 6 条图片网格（布局、来源筛选、灯箱、单删、多选批删、分页）；
 `tests/xhan_helper/test_documents.py` 5 条文档面板、`test_artifacts.py` 3 条灵阅面板（数据工厂直写测试 SQLite）、
 `test_browser_surfaces.py` 6 条浏览器真实界面（起始页快捷站/地址栏建议/收藏夹/历史/下载）。
-`--ship` 一起跑（198 条安全档 + 23 条侵入，共 **221** 条），约 8–10 分钟（2 个安全 slot + 独占档）。
-默认（无 flag）和 `--dev-server` 只跑安全档：去掉 43 条侵入与 33 条 regress 独占用例，
-共 **198** 条（本地隔离模式下其中 4 条旅程 skip）。
-`--fast` 跑所有非侵入、非 slow 用例，共 **218** 条（208 app + 10 API/meta），目标 6 分钟内；
-`--intrusive` 只跑 **43** 条侵入，`--deep` 跑 fast 的差集 **56** 条（43 侵入 + 15 slow，去重）。
+`--ship` 一起跑（202 条安全档 + 20 条侵入，共 **222** 条），约 8–10 分钟（2 个安全 slot + 独占档）。
+默认（无 flag）和 `--dev-server` 只跑安全档：去掉 40 条侵入与 33 条 regress 独占用例，
+共 **202** 条（本地隔离模式下其中 4 条旅程 skip）。
+`--fast` 跑所有非侵入、非 slow 用例，共 **222** 条（212 app + 10 API/meta），目标 6 分钟内；
+`--intrusive` 只跑 **40** 条侵入，`--deep` 跑 fast 的差集 **53** 条（40 侵入 + 15 slow，去重）。
 `--regress` 再跑 `regress` 标记的用例（API 工具旅程、右栏面板第二次点击、输入栏停止、
 两条全屏、窗口快捷键、拖拽、面板状态矩阵、文档/灵阅搜索、破坏性操作、设置、a11y/视觉、
-100 条大数据量、窗口缩放压力、会话/安全等），共 **274** 条（236 个测试函数），约 20–25 分钟；
+100 条大数据量、窗口缩放压力、会话/安全等），共 **275** 条（237 个测试函数），约 20–25 分钟；
 同时启动故障代理。
 
 ### 用户在用电脑时：安全档 / 侵入档

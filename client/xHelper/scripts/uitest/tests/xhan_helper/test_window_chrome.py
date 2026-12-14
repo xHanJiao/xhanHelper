@@ -10,7 +10,7 @@ import pytest
 from uitest.drivers.bridge_client import wait_for, wait_tab_loaded
 from uitest.drivers.native import NativeDriver
 
-pytestmark = [pytest.mark.intrusive, pytest.mark.regress]
+pytestmark = [pytest.mark.intrusive("窗口 chrome 快捷键（⌘W / ⌘\\）"), pytest.mark.regress]
 
 
 def _sidebar_open(bridge) -> bool:

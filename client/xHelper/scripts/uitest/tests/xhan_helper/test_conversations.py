@@ -113,7 +113,7 @@ def clean_tabs(bridge):
         print(f"warning: 收尾关标签失败：{exc}")
 
 
-@pytest.mark.intrusive
+@pytest.mark.intrusive("popover 行点击必须 headed（否则关弹层）")
 def test_conversation_dropdown_switches(native, bridge, auth):
     """点顶栏会话胶囊选另一个会话：当前会话 id 与消息内容都跟着切换。"""
     native.resize(1379, 870)
@@ -126,7 +126,6 @@ def test_conversation_dropdown_switches(native, bridge, auth):
     native.wait_text(_message(rows, 1), timeout=15)
 
 
-@pytest.mark.intrusive
 def test_conversation_new_chat(native, bridge, auth):
     """从已有会话点 +：新空白 tab、tab 数 +1；空白态再点 + 复用空 tab 不叠加。"""
     native.resize(1379, 870)
@@ -160,7 +159,7 @@ def test_conversation_rename_refreshes(native, bridge, api):
         api.delete(f"/api/conversations/{cid}")
 
 
-@pytest.mark.intrusive
+@pytest.mark.intrusive("真实 hover 才出现归档键")
 def test_conversation_archive_on_hover(native, bridge, auth, api):
     """hover 会话行出现归档键：点掉后行消失、API 列表也不再返回（真实指针，需前台）。"""
     native.resize(1379, 870)
@@ -190,7 +189,7 @@ def test_conversation_archive_on_hover(native, bridge, auth, api):
     assert cid not in ids, "归档后 API 列表仍返回该会话"
 
 
-@pytest.mark.intrusive
+@pytest.mark.intrusive("⌘N 全局快捷键")
 def test_conversation_new_chat_shortcut(native, bridge, auth):
     """⌘N 从已有会话新建空白 tab（真实键盘，需前台）。"""
     native.resize(1379, 870)

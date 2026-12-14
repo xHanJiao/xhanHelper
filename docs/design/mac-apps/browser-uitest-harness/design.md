@@ -985,6 +985,14 @@ client/xHelper/scripts/uitest/run_parallel.sh --plan-only    # 只打印作业�
   1 条观察、26 条保留。排期明确：`--fast` 属于每个 worktree；`--ship` / `--regress`
   是设备任务，进队列串行，不作为每个 worktree 的日常门。详见
   [`intrusive-tier.md`](intrusive-tier.md)。
+- 2026-12-13（侵入理由硬校验 + 批次 A）：`@pytest.mark.intrusive("safe 为什么测不了")`
+  成为强制格式；`drivers/catalog.py` 收集标记参数，`catalog --check` 对缺理由的侵入用例
+  直接失败，`CASES.md` 增加「侵入理由」列；`test_catalog.py` +1 覆盖缺理由/模块级写法。
+  批次 A 执行：`test_native_02_close_tab_in_background`、`test_deep_02_settings_window`、
+  `test_conversation_new_chat` 移 safe（单跑 3 条通过），侵入档 43 → 40。
+  套件 275（237 函数），fast 222 / ship 222 / regress 275 / safe 202。
+  影响文件：`drivers/catalog.py`、`tests/xhan_helper/*.py`、`CASES.md`、`suite.json`、
+  `README.md`、`uitest-explained.md`、`intrusive-tier.md`。
 
 ## UI 覆盖路线图（2026-12-11，已拍板）
 
@@ -1005,6 +1013,6 @@ P0/P1/P2 的缺口、批次、预算与验收标准见
   `--deep`（fast 差集：侵入 + slow）/ `run_nightly.sh`（等空闲 + 按 fast 结果选档）；
   完整 `--regress` 只在夜间/发布前跑。
 - 触发口径：侵入档与完整门（`--ship` / `--regress`）只在用户给出明确信号后跑；修失败先跑受影响分片，不把完整门当调试循环。
-- release 收口时更新 `AGENTS.md` 里的 UI 套件条数（当前 `--fast` 218 / `--ship` 221 / `--regress` 274；安全档 198）。
+- release 收口时更新 `AGENTS.md` 里的 UI 套件条数（当前 `--fast` 222 / `--ship` 222 / `--regress` 275；安全档 202；侵入 40）。
 - 状态基线（Phase B）：teardown 按会话基线归位，残留按失败算；`XHAN_UITEST_STATE_GATE=0` 关闸、`XHAN_UITEST_STATE_PROBE=0` 整体关闭；字段语义见 `docs/design/mac-apps/browser-uitest-harness/state-map.md`。
 - 磁盘/构建缓存：`XHAN_UITEST_MIN_FREE_GB`（默认 15）、`make uitest-clean`、后端内容寻址缓存 `.opencode/uitest/cache/backend`、per-worktree `.opencode/uitest/DerivedData`。

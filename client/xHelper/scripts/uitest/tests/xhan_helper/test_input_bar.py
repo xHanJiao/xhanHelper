@@ -186,7 +186,7 @@ def test_input_send_disabled(native, bridge):
              timeout=10, message="清空输入后发送键应重新禁用")
 
 
-@pytest.mark.intrusive
+@pytest.mark.intrusive("Enter vs Shift+Enter（物理键盘）")
 @pytest.mark.skipif(not REMOTE, reason="需要真实后端（--ship / --regress）")
 def test_input_enter_send_and_newline(native, bridge, api):
     """Shift+Enter 换行不发送；Enter 真正落一条 user 消息（真实键盘，需前台）。"""

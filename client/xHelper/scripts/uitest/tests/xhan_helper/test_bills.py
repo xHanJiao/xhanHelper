@@ -57,7 +57,7 @@ def _reset_pip(bridge):
         print(f"warning: 还原 PiP 失败：{exc}")
 
 
-@pytest.mark.intrusive
+@pytest.mark.intrusive("面板搜索框物理键盘；等 set_value_native 实验")
 def test_bills_search_filters_and_clears(native, open_panel, bills_data):
     """搜「早餐豆浆」只剩匹配行；清空后种子行回来。"""
     open_panel("账单")

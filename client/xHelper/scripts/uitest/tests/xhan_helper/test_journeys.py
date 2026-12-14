@@ -553,7 +553,7 @@ def _deck_match_near(native: NativeDriver, needle: str,
 
 
 @pytest.mark.regress
-@pytest.mark.intrusive
+@pytest.mark.intrusive("卡片边缘/卡背物理命中区（mouse-click --headed）")
 def test_journey_06_card_size_uniform(native, bridge, auth):
     """卡片尺寸不随一轮出卡数量变化；收起态卡面打开记录、卡背展开全部。
 

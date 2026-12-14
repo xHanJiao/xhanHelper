@@ -153,7 +153,7 @@ def _document_in_trash(api, doc_id: str) -> bool:
     return doc_id in {item.get("id") for item in data.get("documents") or []}
 
 
-@pytest.mark.intrusive
+@pytest.mark.intrusive("右键菜单 + 确认框")
 def test_document_delete_confirm(native, bridge, api, auth, open_panel):
     """文档卡片菜单删除：取消保留；确认后列表消失并进回收站。"""
     doc = _document(auth)
@@ -179,7 +179,7 @@ def test_document_delete_confirm(native, bridge, api, auth, open_panel):
     )
 
 
-@pytest.mark.intrusive
+@pytest.mark.intrusive("右键菜单 + 确认框")
 def test_artifact_delete_confirm(native, bridge, api, auth, open_panel):
     """灵阅卡片菜单删除：取消保留；确认后列表与接口都消失。"""
     item = _artifact(auth)
@@ -244,7 +244,7 @@ def test_image_referenced_delete_confirm(native, bridge, api, open_panel):
     )
 
 
-@pytest.mark.intrusive
+@pytest.mark.intrusive("右键菜单 + 确认框")
 def test_book_delete_confirm(native, bridge, slug, open_panel):
     """书架卡片菜单删除：取消保留原文件；确认后目录与卡片都消失。"""
     books = fixtures.seed_books(slug)

@@ -99,7 +99,7 @@ def _cleanup_settings(native, bridge):
         print(f"warning: 设置收尾失败：{exc}")
 
 
-@pytest.mark.intrusive
+@pytest.mark.intrusive("设置窗需要 key window（观察：试去掉 focus）")
 def test_settings_appearance_persists(native, bridge):
     """设置页切「深色」→ 关闭重开仍是深色；最后恢复「跟随系统」。"""
     native.resize(1180, 800)
@@ -149,7 +149,7 @@ def _set_scale(native: NativeDriver, bridge, target: float) -> None:
     raise AssertionError(f"字号没有调到 {target}（当前 {_font_scale(bridge)}）")
 
 
-@pytest.mark.intrusive
+@pytest.mark.intrusive("⌘=/⌘- 全局快捷键调字号")
 def test_font_scale_shortcuts(native, bridge):
     """Cmd+= / Cmd+-：桥 font_scale 变、输入栏高度跟着变，回到原字号后高度复原。"""
     native.resize(1180, 800)

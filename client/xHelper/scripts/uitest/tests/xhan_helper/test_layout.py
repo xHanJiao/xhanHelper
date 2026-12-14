@@ -222,7 +222,7 @@ def test_bug_033_window_min_width(native, bridge):
     )
 
 
-@pytest.mark.intrusive
+@pytest.mark.intrusive("窗口边框拖拽（windowWillResize）")
 @pytest.mark.regress
 @pytest.mark.parametrize("sidebar_open", [False, True])
 def test_bug_033_window_min_width_by_drag(native, bridge, sidebar_open):
@@ -465,7 +465,7 @@ def test_bug_085_tray_cells(bridge):
             print(f"warning: 清理草稿托盘失败：{exc}")
 
 
-@pytest.mark.intrusive
+@pytest.mark.intrusive("SwiftUI DragGesture 分隔线命中区")
 @pytest.mark.regress
 def test_bug_resize_seam_drag(native, bridge):
     """右栏分隔线：拖 120pt，卡片宽反向变化 ≈120，且两张卡片不重叠。"""
@@ -512,7 +512,7 @@ def test_bug_resize_seam_drag(native, bridge):
     )
 
 
-@pytest.mark.intrusive
+@pytest.mark.intrusive("SwiftUI DragGesture 分隔线命中区")
 @pytest.mark.regress
 def test_bug_resize_seam_drag_limits(native, bridge):
     """右栏分隔线拖到极限：右拖停在 424，左拖停在上限且继续拖不再增长。"""

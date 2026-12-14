@@ -1004,6 +1004,12 @@ client/xHelper/scripts/uitest/run_parallel.sh --plan-only    # 只打印作业�
   套件 278（240 函数），fast 225 / ship 225 / regress 278 / safe 205。
   影响文件：`targets/xhan_helper/fake_llm.py`、`tests/xhan_helper/test_fake_llm.py`、
   `CASES.md`、`suite.json`、`README.md`、`uitest-explained.md`、`ui-coverage-roadmap.md`。
+- 2026-12-14（B10 收口）：最终代码上 **fast 225 全绿**（`20261214-174310`）、
+  **deep 53 全绿**（`20261214-182033`）、**完整 regress 278 全绿**（`20261214-225507`，
+  0 重跑 / 0 flaky）。前一晚 deep 唯一 flaky 是 `journey_05` 的测试兜底 bug
+  （`pytest.fail` 抛的不是 `AssertionError`，补记指令从未发出），已修并单跑验证。
+  B10 关闭；B11 批次 B/C/D（`set_value_native` / 桥命令减侵入）与 B12 唯一
+  `uitestd` 设备队列仍待排期，不在本次收口范围。
 
 ## UI 覆盖路线图（2026-12-11，已拍板）
 

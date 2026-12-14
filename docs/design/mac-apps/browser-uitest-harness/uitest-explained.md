@@ -36,7 +36,10 @@
   三 shard 207–238s）；报告 `.opencode/html/uitest-p0b/20261212-122807-parallel/report.html`、
   `.opencode/html/uitest-p0b/20261212-123349-parallel/report.html`、
   `.opencode/html/uitest-p0b/20261212-123959-parallel/report.html`。
-- 夜间 `--deep`（当时 51 条 = 39 侵入 + 14 slow；现 55）：2026-12-12 两轮 **16m45s / 15m45s** 全绿，
+- 最近一次完整 `--regress`（2026-12-14，worker 改版合入后的最终代码）：**278 passed / 0 failed /
+  0 skipped**（safe-0 113 + safe-1 115 + exclusive 40 + api 10；**0 重跑**，build 55s）；
+  报告 `.opencode/html/uitest-p0b/20261214-225507-parallel/report.html`。
+- 夜间 `--deep`（当时 51 条 = 39 侵入 + 14 slow；现 53）：2026-12-12 两轮 **16m45s / 15m45s** 全绿，
   首轮 4 条失败重跑（3 条文档用例是分页用例遗留搜索词，已修），第二轮只剩关后台 tab
   1 条重跑（面板 tab 未清 + tab 条不跟激活项，已修）；9 条故障代理用例 skip
   （只在 `--regress` 跑）。完整 `--regress` 发布前一次。

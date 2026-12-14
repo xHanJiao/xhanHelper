@@ -2031,8 +2031,12 @@ class ChatViewModel: ObservableObject {
                 // worker 子任务：服务端从真实 ToolCallLog 提炼的 writes → 文档/灵阅卡。
                 // 与主循环 document/html 走同一套 producer，未知 kind 安静跳过。
                 if pending.tool == "task", tr.success {
+                    LogBuffer.shared.diag(
+                        "[cards] task writes=\(tr.writes?.count ?? -1) " +
+                        "streaming=\(messages.contains { $0.id == "__streaming__" })")
                     for raw in tr.writes ?? [] {
                         guard let write = WorkerWriteCards.parse(raw) else { continue }
+                        LogBuffer.shared.diag("[cards] write kind=\(write.kind) id=\(write.id)")
                         if let card = WorkerWriteCards.htmlCard(write) {
                             appendArtifactRef(ArtifactRef(
                                 id: card.id, type: "html", title: card.title, summary: card.summary))
@@ -2107,6 +2111,7 @@ class ChatViewModel: ObservableObject {
             speakReplyForCurrentTurn = false
             // 先补 done 的权威卡片，再收尾：否则纯图片轮（无正文）会被当成空占位删掉。
             applyDoneImageCards(event.data)
+            applyDoneArtifactRefs(event.data)
             finishStreaming()
             if shouldSpeak {
                 onAssistantReplyDone?(replyText)
@@ -2442,6 +2447,10 @@ class ChatViewModel: ObservableObject {
         let image_cards: [ImageCard]?
     }
 
+    private struct ParsedDoneArtifacts: Decodable {
+        let artifacts: [ArtifactRef]?
+    }
+
     private func decodeJSON<T: Decodable>(_ type: T.Type, from data: String) -> T? {
         guard let raw = data.data(using: .utf8) else { return nil }
         do {
@@ -2501,6 +2510,26 @@ class ChatViewModel: ObservableObject {
         updateStreamingImageCards {
             $0 = ImageCard.forDone($0, server: payload.image_cards ?? [])
         }
+    }
+
+    /// done 里的 HTML 产物是权威列表：tool_result 的 writes 万一漏收（多轮 task / 事件丢失），
+    /// 这里兜底把卡片补到本轮回复上；与已追加的引用按 id 合并。
+    private func applyDoneArtifactRefs(_ data: String) {
+        guard let payload = decodeJSON(ParsedDoneArtifacts.self, from: data),
+              let server = payload.artifacts, !server.isEmpty else { return }
+        guard let idx = messages.lastIndex(where: { $0.id == "__streaming__" }) else {
+            LogBuffer.shared.warning("[cards] done artifacts dropped: no __streaming__ message")
+            return
+        }
+        var refs = messages[idx].artifactRefs
+        for ref in server {
+            if let i = refs.firstIndex(where: { $0.id == ref.id }) {
+                refs[i] = ref
+            } else {
+                refs.append(ref)
+            }
+        }
+        messages[idx].artifacts = refs
     }
 
     private struct ParsedToolCall {
@@ -2576,7 +2605,10 @@ class ChatViewModel: ObservableObject {
     /// 把 HTML 产物引用挂到当前流式回复上（幂等：同 id 只留一张；同轮再改则就地更新摘要）。
     /// 只改内存，不落盘——重载后由消息字段接管（服务端是唯一事实来源）。
     private func appendArtifactRef(_ ref: ArtifactRef) {
-        guard let idx = messages.lastIndex(where: { $0.id == "__streaming__" }) else { return }
+        guard let idx = messages.lastIndex(where: { $0.id == "__streaming__" }) else {
+            LogBuffer.shared.warning("[cards] artifact \(ref.id) dropped: no __streaming__ message")
+            return
+        }
         var refs = messages[idx].artifactRefs
         if let i = refs.firstIndex(where: { $0.id == ref.id }) {
             refs[i] = ref

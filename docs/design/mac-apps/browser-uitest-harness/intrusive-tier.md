@@ -138,7 +138,7 @@
 ## 6. 待执行
 
 1. ~~批次 A：去掉 3 条标记，safe 档验证；更新 `suite.json` / `CASES.md`~~（已完成：
-   `native_02`、`deep_02`、`conversation_new_chat` 移 safe，3 条单跑通过；套件 275，侵入 40）。
+   `native_02`、`deep_02`、`conversation_new_chat` 移 safe，3 条单跑通过；套件 278，侵入 40）。
 2. 批次 B：`set_value_native` 实验；成功则批量移 7 条。
 3. 批次 C：`set_font_scale` / `set_draft_text` 桥命令（Phase C），再移 3 条。
 4. 批次 D：设置页外观试 safe。

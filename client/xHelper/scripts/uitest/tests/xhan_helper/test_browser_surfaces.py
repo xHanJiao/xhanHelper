@@ -121,8 +121,22 @@ def test_new_tab_tile_navigates(native, bridge, web):
 
     host = urlsplit(url).hostname or ""
     tile_id = f"newtab.tile.{host}"
-    data = _start_page(bridge, "inspect")
-    tiles = {t["id"]: t for t in data["tiles"]}
+    # 历史 store 落库 ≠ 已打开的起始页重新算过 tile；轮询页面探针等它刷新。
+    last: dict = {}
+
+    def _tiles_ready() -> bool:
+        nonlocal last
+        last = _start_page(bridge, "inspect")
+        return tile_id in {t["id"] for t in last["tiles"]}
+
+    try:
+        wait_for(_tiles_ready, timeout=5, message="起始页没有新访问的 host tile")
+    except AssertionError:
+        # 已打开的起始页可能在历史落库前就生成了；关掉重新开一次再等。
+        bridge.call("close_all_tabs")
+        _enter_browser(native, bridge)
+        wait_for(_tiles_ready, timeout=10, message="起始页没有新访问的 host tile")
+    tiles = {t["id"]: t for t in last["tiles"]}
     assert tile_id in tiles, tiles
     assert tiles[tile_id]["href"] == f"https://{host}", tiles[tile_id]
 

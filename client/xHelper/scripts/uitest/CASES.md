@@ -29,13 +29,13 @@
 
 | 用例 | 验证什么 | 标记 | 侵入理由（safe 为什么测不了） |
 |---|---|---|---|
-| `test_journey_bookkeeping` | 记账：expose_tools → create_bill → 账单表出现该行。 | `regress` | — |
-| `test_journey_document` | 文档：document.create_document → 文档表出现标题与正文。 | `regress` | — |
+| `test_journey_bookkeeping` | 记账：主循环 bookkeeping.create_bill → 账单表出现该行。 | `regress` | — |
+| `test_journey_document` | 文档：task(content) → worker 创建文档 → 文档表出现标题与正文。 | `regress` | — |
 | `test_journey_reminder` | 提醒：reminder.create_reminder → 提醒表出现该条。 | `regress` | — |
 | `test_journey_memory` | 记忆：record_memory → 记忆表出现 summary 里的标记。 | `regress` | — |
-| `test_journey_artifact` | 灵阅：html.create → 产物表出现标题 + 标签。 | `regress` | — |
-| `test_journey_search` | 检索：先记一条带标记的记忆，再用 unified_search.keyword_search 搜到。 | `regress` | — |
-| `test_journey_subagent` | 子任务：task.run(user_context) → 工具结果裹上 <task_result>。 | `regress` | — |
+| `test_journey_artifact` | 灵阅：task(content) → worker 创建 HTML → 产物表出现标题 + 标签。 | `regress` | — |
+| `test_journey_search` | 检索：先记一条带标记的记忆，再用 task(retrieval) 搜到。 | `regress` | — |
+| `test_journey_subagent` | 子任务：task.run(tools=["retrieval"]) → 工具结果裹上 <worker_result>。 | `regress` | — |
 | `test_journey_plan_readonly` | plan 安全：plan 模式下让模型删账单 → 账单数量不变。 | `regress` | — |
 
 ## test_artifacts（`test_artifacts.py`）
@@ -217,11 +217,14 @@
 | 用例 | 验证什么 | 标记 | 侵入理由（safe 为什么测不了） |
 |---|---|---|---|
 | `test_intent_of_covers_api_journeys` | 8 条 API 旅程的提示词都能识别到对应意图。 | — | — |
-| `test_stage_of_advances_expose_then_tool_then_text` | 0=expose；1=实际工具；2=收尾。 | — | — |
-| `test_bill_script_exposes_then_creates_with_marker` | 记账脚本：先 expose bookkeeping/create_bill，再按 marker 造参数。 | — | — |
-| `test_document_script_reads_title_and_body` | 文档脚本：标题/正文从提示词「」里取，audience 固定 finished。 | — | — |
+| `test_stage_of_is_tool_then_text` | 0=还没有工具调用；2=工具已回填，该收尾。 | — | — |
+| `test_bill_script_creates_directly_with_marker` | 记账脚本：主循环直接调 bookkeeping.create_bill，按 marker 造参数。 | — | — |
+| `test_task_script_sends_worker_brief` | 文档/灵阅/检索都走 task.run，brief 只带真正的用户请求。 | — | — |
+| `test_worker_document_script_reads_title_and_body` | worker 脚本：标题/正文从提示词「」里取，audience 固定 finished。 | — | — |
+| `test_worker_both_creates_document_then_artifact` | 一次 worker 连做文档+灵阅：按已调用次数推进，最后收 worker_result。 | — | — |
+| `test_worker_routing_only_for_group_tools` | 主循环带 task.run；worker 只有组工具，按工具集分流。 | — | — |
 | `test_plan_script_uses_write_tool_so_gate_must_block_it` | plan 用例必须真的尝试写，才能证明服务端闸门拦住了。 | — | — |
-| `test_final_stage_is_text_even_with_intent` | 第三阶段只回收尾文本，不再发工具调用。 | — | — |
+| `test_final_stage_is_text_even_with_intent` | 第二阶段只回收尾文本，不再发工具调用。 | — | — |
 | `test_unknown_marker_raises_instead_of_faking_success` | 缺 marker 直接报错，不能静默造一条假数据把旅程洗绿。 | — | — |
 
 ## test_fault_proxy（`test_fault_proxy.py`）
@@ -275,7 +278,7 @@
 | 用例 | 验证什么 | 标记 | 侵入理由（safe 为什么测不了） |
 |---|---|---|---|
 | `test_journey_01_chat_stream_and_persist` | 聊天：输入 → 真实 SSE 流式 → 气泡回显 → 消息落库。 | — | — |
-| `test_journey_02_document_create_and_open` | 文档：聊天触发 document 工具 → 真写库 → 右栏列表 → 打开阅读器。 | — | — |
+| `test_journey_02_document_create_and_open` | 文档 + 灵阅：task(content) worker 写两种产物 → 文档卡/消息 artifacts → 右栏列表与阅读器。 | — | — |
 | `test_journey_03_image_gen_card` | 生图：UI → image_gen 工具 → 假方舟出图 → 卡片渲染 + 消息落库 + 私有原图鉴权。 | — | — |
 | `test_journey_04_image_edit_card` | 图生图：先生成 → edit_image 基于刚生成的图改风格 → 第二张卡 + 参考图进请求。 | — | — |
 | `test_journey_05_bill_and_memory_cards` | 账单/记忆卡片：真实写库 → 两张分栏卡 → 点账单开列表、点记忆弹详情。 | `regress` | — |

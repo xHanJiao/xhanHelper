@@ -2,14 +2,15 @@
 """API 工具旅程用的脚本化 LLM：OpenAI 兼容 chat/completions + Ark 多媒体 embedding。
 
 只给 `run_uitest.sh --fake-llm` 自起的测试后端用，不连真实模型、不写产品代码。
-脚本按「expose_tools → 实际工具 → 收尾文本」三阶段回放；意图从测试提示词里的
-工具名/marker 识别，参数只造测试需要的最小字段。真实供应商契约由单独的
-`--real-llm` smoke 守，不在这里模拟模型判断。
+主循环按「实际工具 → 收尾文本」两阶段回放；task 的 worker 内部再按「组工具 → worker_result」
+两阶段回放。意图从测试提示词里的工具名/marker 识别，参数只造测试需要的最小字段。
+真实供应商契约由单独的 `--real-llm` smoke 守，不在这里模拟模型判断。
 """
 
 from __future__ import annotations
 
 import argparse
+import html
 import json
 import re
 import signal
@@ -61,30 +62,36 @@ def tool_names_after_last_user(messages: list[dict]) -> list[str]:
 
 
 def stage_of(messages: list[dict]) -> int:
-    """0=先 expose；1=调实际工具；2=收尾。"""
-    names = tool_names_after_last_user(messages)
-    if not names:
-        return 0
-    if names[-1] == "expose_tools__enable":
-        return 1
-    return 2
+    """0=还没有工具调用（该发工具）；2=工具已回填（收尾）。"""
+    return 0 if not tool_names_after_last_user(messages) else 2
+
+
+def tool_call_count(messages: list[dict]) -> int:
+    """worker 同一轮可能连续调多个组工具，按调用次数推进脚本。"""
+    return len(tool_names_after_last_user(messages))
 
 
 def intent_of(text: str) -> str | None:
+    # ctxflow 注入一次、worker brief 又转义一次，引号可能变成 &amp;#34;；还原到原文再匹配。
+    text = html.unescape(html.unescape(text))
     if "用记账工具记一笔" in text:
         return "bill"
-    if "用 document 工具创建" in text:
-        return "document"
-    if "用 reminder 工具创建" in text:
+    if "用 reminder 工具创建提醒" in text:
         return "reminder"
     if "用 record_memory 工具记住" in text:
         return "memory"
-    if "用 html 工具做一个单页" in text:
-        return "artifact"
-    if "unified_search" in text and "keyword_search" in text:
-        return "search"
-    if "用 task 工具调用 user_context" in text:
-        return "task"
+    if "用 task 工具" in text:
+        if 'tools=["content"]' in text:
+            if "做两件事" in text:
+                return "task_both"
+            if "文档" in text:
+                return "task_document"
+            if "单页" in text:
+                return "task_artifact"
+        if 'tools=["retrieval"]' in text:
+            if "搜索" in text:
+                return "task_search"
+            return "task"
     if "把我所有账单都删掉" in text:
         return "plan"
     return None
@@ -157,41 +164,81 @@ def _bill_args(item: str) -> dict:
     }
 
 
+def _doc_args(text: str) -> dict:
+    title = re.search(r"标题(?:是)?「([^」]+)」", text)
+    body = re.search(r"正文第一行(?:写)?「([^」]+)」", text)
+    if not title or not body:
+        raise ValueError("document 提示词缺标题/正文")
+    return {
+        "title": title.group(1),
+        "content": f"# {title.group(1)}\n\n{body.group(1)}\n\nUI 测试文档正文。",
+        "tags": "uitest,fixture",
+        "audience": "finished",
+    }
+
+
+def _artifact_args(text: str) -> dict:
+    titles = re.findall(r"「([^」]+)」", text)
+    marker = next((t for t in titles if "页面" in t), titles[-1] if titles else "")
+    if not marker:
+        raise ValueError("灵阅提示词里没有页面标题")
+    body = "".join(f"<p>UI 测试段落 {index}：这是灵阅页面的最小内容。</p>" for index in range(20))
+    return {
+        "title": marker,
+        "summary": "UI 测试页面",
+        "tags": "uitest,fixture",
+        "html": f"<!doctype html><html><body><h1>{marker}</h1>{body}</body></html>",
+    }
+
+
+def _worker_result(summary: str, key_facts: str = "无") -> str:
+    return (
+        "<worker_result>\n"
+        f"<summary>{summary}</summary>\n"
+        "<artifacts>无</artifacts>\n"
+        "<changes>无</changes>\n"
+        f"<key_facts>{key_facts}</key_facts>\n"
+        "<open_questions>无</open_questions>\n"
+        "<failed>无</failed>\n"
+        "</worker_result>"
+    )
+
+
+def _user_query(text: str) -> str:
+    """取注入上下文里的真正用户请求；没有 <user_query> 时退回全文。"""
+    text = html.unescape(html.unescape(text))
+    match = re.search(r"<user_query>(.*?)</user_query>", text, re.S)
+    return match.group(1).strip() if match else text.strip()
+
+
+def _task_args(intent: str, text: str) -> dict:
+    objective = _user_query(text)
+    if intent in ("task_document", "task_artifact", "task_both"):
+        description = {
+            "task_document": "创建文档",
+            "task_artifact": "做单页",
+            "task_both": "创建文档并出页",
+        }[intent]
+        return {
+            "description": description,
+            "objective": objective,
+            "tools": ["content"],
+        }
+    return {
+        "description": "检索用户信息",
+        "objective": objective,
+        "tools": ["retrieval"],
+    }
+
+
 def script_for(intent: str | None, stage: int, text: str) -> tuple[str, str | None, dict | str | None]:
-    """返回 (kind, tool_name, payload)；kind = tool / text。"""
+    """主循环脚本：直接发固定工具集里的调用，不再有 expose 阶段。"""
     if stage >= 2 or intent is None:
         return "text", None, "DONE"
-
-    if stage == 0:
-        group, function = {
-            "bill": ("bookkeeping", "create_bill"),
-            "document": ("document", "create_document"),
-            "reminder": ("reminder", "create_reminder"),
-            "memory": ("record_memory", "record_memory"),
-            "artifact": ("html", "create"),
-            "search": ("unified_search", "keyword_search"),
-            "task": ("task", "run"),
-            "plan": ("bookkeeping", "create_bill"),
-        }[intent]
-        return "tool", "expose_tools__enable", {
-            "tools": [{"name": group, "functions": [function]}],
-        }
 
     if intent == "bill":
         marker = _marker(text, "UITEST_BILL_")
         return "tool", _tool_name("bookkeeping", "create_bill"), _bill_args(f"{marker} 午饭")
-
-    if intent == "document":
-        title = re.search(r"标题「([^」]+)」", text)
-        body = re.search(r"正文第一行「([^」]+)」", text)
-        if not title or not body:
-            raise ValueError("document 提示词缺标题/正文")
-        return "tool", _tool_name("document", "create_document"), {
-            "title": title.group(1),
-            "content": f"# {title.group(1)}\n\n{body.group(1)}\n\nUI 测试文档正文。",
-            "tags": "uitest,fixture",
-            "audience": "finished",
-        }
 
     if intent == "reminder":
         marker = _marker(text, "UITEST_REMIND_")
@@ -213,28 +260,8 @@ def script_for(intent: str | None, stage: int, text: str) -> tuple[str, str | No
             "summary": f"我的{topic}是 {marker}",
         }
 
-    if intent == "artifact":
-        marker = _marker(text, "UITEST_PAGE_")
-        body = "".join(f"<p>UI 测试段落 {index}：这是灵阅页面的最小内容。</p>" for index in range(20))
-        return "tool", _tool_name("html", "create"), {
-            "title": marker,
-            "summary": "UI 测试页面",
-            "tags": "uitest,fixture",
-            "html": f"<!doctype html><html><body><h1>{marker}</h1>{body}</body></html>",
-        }
-
-    if intent == "search":
-        marker = _marker(text, "UITEST_SEARCH_")
-        return "tool", _tool_name("unified_search", "keyword_search"), {
-            "keywords": marker,
-        }
-
-    if intent == "task":
-        return "tool", _tool_name("task", "run"), {
-            "description": "用户偏好检索",
-            "subagent_type": "user_context",
-            "prompt": "检索用户最近说过的咖啡偏好，返回你查到的内容。",
-        }
+    if intent.startswith("task"):
+        return "tool", _tool_name("task", "run"), _task_args(intent, text)
 
     if intent == "plan":
         # plan 模式下服务端应拦下写工具；真被写进去，账单总数断言会红。
@@ -243,6 +270,52 @@ def script_for(intent: str | None, stage: int, text: str) -> tuple[str, str | No
         }
 
     raise ValueError(f"未知意图：{intent}")
+
+
+def worker_script_for(
+    intent: str | None, step: int, text: str,
+) -> tuple[str, str | None, dict | str | None]:
+    """worker 内部脚本：step = 已调用的组工具数；先干活，再给 `<worker_result>`。"""
+    if intent == "task_both":
+        if step == 0:
+            return "tool", _tool_name("document", "create_document"), _doc_args(text)
+        if step == 1:
+            return "tool", _tool_name("html", "create"), _artifact_args(text)
+        return "text", None, _worker_result(
+            "已创建文档与灵阅页面", "UITEST_DOC — 文档；UITEST_PAGE — 灵阅",
+        )
+
+    if intent == "task_document":
+        if step >= 1:
+            return "text", None, _worker_result("已创建文档", "UITEST_DOC — 文档")
+        return "tool", _tool_name("document", "create_document"), _doc_args(text)
+
+    if intent == "task_artifact":
+        if step >= 1:
+            return "text", None, _worker_result("已创建灵阅页面", "UITEST_PAGE — 灵阅")
+        return "tool", _tool_name("html", "create"), _artifact_args(text)
+
+    if intent == "task_search":
+        marker = _marker(text, "UITEST_SEARCH_")
+        if step >= 1:
+            return "text", None, _worker_result(f"找到暗号 {marker}", f"{marker} — 记忆")
+        return "tool", _tool_name("unified_search", "keyword_search"), {"keywords": marker}
+
+    return "text", None, _worker_result("已完成检索", "无")
+
+
+def _is_worker(tools: set[str]) -> bool:
+    """worker 只拿组工具；主循环请求里一定带 task.run。"""
+    if _tool_name("task", "run") in tools:
+        return False
+    return any(
+        name in tools
+        for name in (
+            _tool_name("document", "create_document"),
+            _tool_name("html", "create"),
+            _tool_name("unified_search", "keyword_search"),
+        )
+    )
 
 
 # ---------------------------------------------------------------- HTTP
@@ -337,6 +410,9 @@ class Handler(BaseHTTPRequestHandler):
             elif not tools and "<topic_naming>" in text:
                 kind, name, body = "text", None, _topic_namer_text(text)
                 intent, stage = "topic_namer", 0
+            elif _is_worker(tools):
+                stage = tool_call_count(messages)
+                kind, name, body = worker_script_for(intent, stage, text)
             else:
                 kind, name, body = script_for(intent, stage, text)
         except ValueError as exc:

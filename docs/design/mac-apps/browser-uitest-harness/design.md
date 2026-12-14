@@ -993,6 +993,17 @@ client/xHelper/scripts/uitest/run_parallel.sh --plan-only    # 只打印作业�
   套件 275（237 函数），fast 222 / ship 222 / regress 275 / safe 202。
   影响文件：`drivers/catalog.py`、`tests/xhan_helper/*.py`、`CASES.md`、`suite.json`、
   `README.md`、`uitest-explained.md`、`intrusive-tier.md`。
+- 2026-12-14（main 合入 worker 改版后的测试夹具适配）：主循环不再下发 `expose_tools`，
+  `document/html/unified_search` 收进 `task` worker；`targets/xhan_helper/fake_llm.py`
+  改为「主循环直接调固定工具 → task.run 带 groups → worker 内调组工具 → `<worker_result>`」，
+  并还原 ctxflow / worker brief 的两层 XML 转义、objective 只取 `<user_query>`（避免注入
+  上下文把 brief 顶到 500 字符上限）。`test_fake_llm.py` +3（worker 分流 / objective 截取 /
+  文档+灵阅连做）。同时修两处真实往返用例的脆弱断言：`journey_02` 的灵阅卡改查消息
+  `artifacts` + 右栏列表（两张卡在窄栏会收成叠卡，AX 查不到被叠的那张），`journey_07`
+  改走 `task(content)`；`test_new_tab_tile` 起始页未重算 tile 时关掉重开一次。
+  套件 278（240 函数），fast 225 / ship 225 / regress 278 / safe 205。
+  影响文件：`targets/xhan_helper/fake_llm.py`、`tests/xhan_helper/test_fake_llm.py`、
+  `CASES.md`、`suite.json`、`README.md`、`uitest-explained.md`、`ui-coverage-roadmap.md`。
 
 ## UI 覆盖路线图（2026-12-11，已拍板）
 
@@ -1013,6 +1024,6 @@ P0/P1/P2 的缺口、批次、预算与验收标准见
   `--deep`（fast 差集：侵入 + slow）/ `run_nightly.sh`（等空闲 + 按 fast 结果选档）；
   完整 `--regress` 只在夜间/发布前跑。
 - 触发口径：侵入档与完整门（`--ship` / `--regress`）只在用户给出明确信号后跑；修失败先跑受影响分片，不把完整门当调试循环。
-- release 收口时更新 `AGENTS.md` 里的 UI 套件条数（当前 `--fast` 222 / `--ship` 222 / `--regress` 275；安全档 202；侵入 40）。
+- release 收口时更新 `AGENTS.md` 里的 UI 套件条数（当前 `--fast` 225 / `--ship` 225 / `--regress` 278；安全档 205；侵入 40）。
 - 状态基线（Phase B）：teardown 按会话基线归位，残留按失败算；`XHAN_UITEST_STATE_GATE=0` 关闸、`XHAN_UITEST_STATE_PROBE=0` 整体关闭；字段语义见 `docs/design/mac-apps/browser-uitest-harness/state-map.md`。
 - 磁盘/构建缓存：`XHAN_UITEST_MIN_FREE_GB`（默认 15）、`make uitest-clean`、后端内容寻址缓存 `.opencode/uitest/cache/backend`、per-worktree `.opencode/uitest/DerivedData`。

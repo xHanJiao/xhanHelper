@@ -155,19 +155,6 @@ def _wait_document(auth: dict, title: str, timeout: float = TURN_TIMEOUT) -> dic
     pytest.fail(f"文档列表里等不到「{title}」（{timeout}s，最后：{last}）")
 
 
-def _wait_artifact(auth: dict, title: str, timeout: float = TURN_TIMEOUT) -> dict:
-    deadline = time.time() + timeout
-    last = ""
-    while time.time() < deadline:
-        items = (_api(auth, "GET", "/api/artifacts?limit=50") or {}).get("items") or []
-        last = f"灵阅页数 {len(items)}"
-        for item in items:
-            if item.get("title") == title:
-                return item
-        time.sleep(1)
-    pytest.fail(f"灵阅列表里等不到「{title}」（{timeout}s，最后：{last}）")
-
-
 def _wait_bill(auth: dict, item: str, timeout: float = TURN_TIMEOUT) -> dict:
     deadline = time.time() + timeout
     last = ""
@@ -182,34 +169,34 @@ def _wait_bill(auth: dict, item: str, timeout: float = TURN_TIMEOUT) -> dict:
     pytest.fail(f"账单列表里等不到「{item}」（{timeout}s，最后：{last}）")
 
 
-def _wait_memory(auth: dict, needle: str = "", timeout: float = TURN_TIMEOUT) -> dict:
-    """等当前测试用户里正文含 needle 的记忆。
+def _wait_memory(auth: dict, needle: str = "", timeout: float = TURN_TIMEOUT) -> dict | None:
+    """等当前测试用户里正文含 needle 的记忆；超时返回 None（由调用方决定是否补一句）。
 
     全量回归共用一个测试用户，别的旅程也会写记忆，所以不能只取列表第一条。
     """
     deadline = time.time() + timeout
-    last = ""
     while time.time() < deadline:
         memories = (_api(auth, "GET", "/api/memories?limit=50") or {}).get("memories") or []
-        last = f"记忆数 {len(memories)}"
         for memory in memories:
             if needle in (memory.get("memory_value") or ""):
                 return memory
         time.sleep(1)
-    pytest.fail(f"记忆列表里等不到含「{needle}」的记录（{timeout}s，最后：{last}）")
+    return None
 
 
 def _wait_memory_or_nudge(native: NativeDriver, auth: dict, text: str) -> dict:
     """等记忆；模型偶尔只做完第一步，就补一句让它补记（仍只验证数据，不关心措辞）。"""
-    try:
-        return _wait_memory(auth, "不吃香菜", timeout=90)
-    except AssertionError:
+    memory = _wait_memory(auth, "不吃香菜", timeout=90)
+    if memory is None:
         _send(
             native,
             "还差一步：调用 record_memory 记一条长期偏好，topic 写「饮食」，"
             f"summary 写「{text}」，facts 照抄「我不吃香菜」，记完只回复 DONE。",
         )
-        return _wait_memory(auth, "不吃香菜")
+        memory = _wait_memory(auth, "不吃香菜")
+    if memory is None:
+        pytest.fail("记忆列表里等不到含「不吃香菜」的记录")
+    return memory
 
 
 def _wait_sidebar_active(bridge, tab_id: str, timeout: float = 20) -> None:
@@ -271,7 +258,9 @@ def test_journey_01_chat_stream_and_persist(native, bridge, auth):
 
 
 def test_journey_02_document_create_and_open(native, bridge, auth):
-    """文档 + 灵阅：task(content) worker 写两种产物 → 聊天卡片 → 右栏/阅读器。"""
+    """文档 + 灵阅：task(content) worker 写两种产物 → 文档卡/消息 artifacts → 右栏列表与阅读器。"""
+    _fresh_conversation(native, bridge)
+    native.resize(1379, 870)  # 卡片槽两张卡在窄窗会折叠成叠卡，AX 查不到被叠的那张
     stamp = time.strftime("%H%M%S")
     title = f"UI 测试文档 {stamp}"
     page_title = f"UI 测试页面 {stamp}"
@@ -288,11 +277,13 @@ def test_journey_02_document_create_and_open(native, bridge, auth):
     doc = _wait_document(auth, title)
     assert body in (doc.get("content") or ""), "文档正文没有写进库"
 
-    # worker 的写在主循环侧要能出卡：文档卡（本地）+ 灵阅卡（服务端 artifacts_json 展开）。
+    # worker 的写要同时落到文档卡与消息 artifacts（卡片数据源；单卡 AX 由 journey_07 覆盖，
+    # 这里两张卡在窄栏会折叠/横向滚动，第二条不一定在 AX 树里）。
     art = _wait_artifact(auth, page_title)
     card = f"chat.document-card.{doc['id']}"
     native.wait_native(card, timeout=30)
-    native.wait_native(f"chat.artifact-card.{art['id']}", timeout=30)
+    native.click_native("topbar.open-灵阅")
+    native.wait_native(f"artifact.row.{art['id']}", timeout=30)
 
     # 右栏文档列表：真实渲染这条 DB 记录。
     native.click_native("topbar.open-文档")
@@ -307,6 +298,8 @@ def test_journey_02_document_create_and_open(native, bridge, auth):
     # 切到别的面板，再点聊天里的文档卡：卡片自己也能把阅读器叫回来。
     native.click_native("topbar.open-账单")
     _wait_sidebar_active(bridge, "panel:账单")
+    if native.state().get("frontmost") != native.bundle_id:
+        native.activate()  # 后台时点卡片会触发 focus policy 拒绝
     native.click_native(card)
     native.wait_native(f"browser.tab.document:{doc['id']}", timeout=30)
     _wait_sidebar_active(bridge, f"document:{doc['id']}")
@@ -681,8 +674,8 @@ def test_journey_07_artifact_card(native, bridge, auth):
     title = f"UI 测试页面 {stamp}"
     _send(
         native,
-        f"用 html 工具创建一个单页，标题「{title}」：内容是一页三步旅行计划，"
-        "带 2 个标签。创建好后只回复 DONE。",
+        f"用 task 工具（tools=[\"content\"]）做一个单页，标题「{title}」："
+        "内容是一页三步旅行计划，带 2 个标签。worker 做完后你只回复 DONE。",
     )
 
     art = _wait_artifact(auth, title)

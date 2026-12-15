@@ -73,6 +73,7 @@ struct DataTable<Item: Identifiable>: View {
     let hasMore: Bool
     let onLoadMore: (() async -> Void)?
     let onRowTap: ((Item) -> Void)?
+    let rowIdentifier: ((Item) -> String)?
     let filterContent: (() -> AnyView)?
 
     @State private var columnWidths: [String: CGFloat] = [:]
@@ -90,6 +91,7 @@ struct DataTable<Item: Identifiable>: View {
         hasMore: Bool = false,
         onLoadMore: (() async -> Void)? = nil,
         onRowTap: ((Item) -> Void)? = nil,
+        rowIdentifier: ((Item) -> String)? = nil,
         filterContent: (() -> AnyView)? = nil,
         @ArrayBuilder<AnyColumn<Item>> columns: () -> [AnyColumn<Item>]
     ) {
@@ -98,6 +100,7 @@ struct DataTable<Item: Identifiable>: View {
         self.columns = columns()
         self.onLoadMore = onLoadMore
         self.onRowTap = onRowTap
+        self.rowIdentifier = rowIdentifier
         self.filterContent = filterContent
     }
 
@@ -191,8 +194,9 @@ struct DataTable<Item: Identifiable>: View {
         }
     }
 
+    @ViewBuilder
     private func rowView(item: Item, index: Int, totalWidth: CGFloat) -> some View {
-        HStack(spacing: 0) {
+        let row = HStack(spacing: 0) {
             ForEach(columns, id: \.id) { col in
                 let w = currentWidth(for: col, totalWidth: totalWidth)
                 let cellKey = key(item: item, column: col)
@@ -219,6 +223,12 @@ struct DataTable<Item: Identifiable>: View {
         .background(rowBackground(index: index))
         .contentShape(Rectangle())
         .onTapGesture { onRowTap?(item) }
+
+        if let rowIdentifier {
+            row.accessibilityIdentifier(rowIdentifier(item))
+        } else {
+            row
+        }
     }
 
     private func measureOverflow(_ text: String, in width: CGFloat) -> Bool {

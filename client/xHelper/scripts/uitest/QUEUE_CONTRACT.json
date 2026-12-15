@@ -1,0 +1,5 @@
+{
+  "contract": 1,
+  "app_id": "xhanHelper",
+  "runner": "client/xHelper/scripts/uitest/run_parallel.sh"
+}

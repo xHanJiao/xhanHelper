@@ -200,6 +200,7 @@ make ci-frontend    # 前端 node --test + vite build
 make hooks          # 安装 .githooks/pre-push（改过钩子后跑一次）
 make deploy[-backend|-frontend]   # 部署（需要 .env 里的 DEPLOY_USER/DEPLOY_HOST）
 make db-pull / db-import / logs / clean
+make uitest-clean    # 清 UI 测试旧 run / 缓存 / 测试数据根（先 clean.sh --dry-run）
 ```
 
 仓库级开发节奏统计（根目录跑，跨 server/client/docs），产物落 `docs/stats/`：
@@ -366,11 +367,12 @@ python3 scripts/dev-stats.py --selftest                      # 解析器自检
 
 ## 客户端（client/）约定
 
-- **agent 不直接执行 `xcodebuild`**（避免与 Xcode 并发构建争 build database 锁），编译与运行验证由用户在 Xcode 完成。**例外**：UI 测试实例统一走 `client/xHelper/scripts/uitest/build_instance.sh`（自带 build 锁串行 + 独立 DerivedData/偏好域），不要手搓 xcodebuild 命令
+- **agent 不直接执行 `xcodebuild`**（避免与 Xcode 并发构建争 build database 锁），编译与运行验证由用户在 Xcode 完成。**例外**：UI 测试实例统一走 `client/xHelper/scripts/uitest/targets/xhan_helper/build_instance.sh`（自带 build 锁串行 + 独立 DerivedData/偏好域），不要手搓 xcodebuild 命令
 - **UI 改动验收（默认不跑全量）**：先判断我在不在电脑前——
-  `python3 client/xHelper/scripts/uitest/user_idle.py --now`（exit 0 = 已空闲 ≥10 分钟，视为离场；1 = 在场；2 = 读不到，按在场算；阈值用 `--min` 或 `XHAN_UITEST_PRESENCE_IDLE` 调）。
+  `python3 client/xHelper/scripts/uitest/drivers/user_idle.py --now`（exit 0 = 已空闲 ≥10 分钟，视为离场；1 = 在场；2 = 读不到，按在场算；阈值用 `--min` 或 `XHAN_UITEST_PRESENCE_IDLE` 调）。
   - **在场**：不跑 UI 套件，交付手工测试清单 +「UI 未验（你在场）」。
-  - **离场**：跑 `client/xHelper/scripts/uitest/run_uitest.sh --ship`（从当前 worktree 自起独立后端——SQLite 测试库，不写 dev MySQL；主 `make dev` 可同时跑；后端/测试用户准备失败 exit 3 = UI 未验，不算通过）。测试实例连自起后端 + 独立测试用户，跑浏览器/原生/深度/契约/面板/布局/真实旅程全量（`--ship` 约 68 条；需求收尾用 `--regress` 再加 API 工具旅程、清单完整性、拖拽、页面全屏，约 80 条）。报告在 `.opencode/html/uitest-p0b/<时间戳>/report.html`，细节见 `client/xHelper/scripts/uitest/README.md`
+  - **离场**：跑 `client/xHelper/scripts/uitest/run_uitest.sh --ship`（从当前 worktree 自起独立后端——SQLite 测试库，不写 dev MySQL；主 `make dev` 可同时跑；后端/测试用户准备失败 exit 3 = UI 未验，不算通过）。测试实例连自起后端 + 独立测试用户，跑浏览器/原生/深度/契约/面板/布局/真实旅程；完整回归用 `--regress`（另含 API 工具旅程、清单完整性、拖拽、页面全屏、设备队列单测）。分层：`--fast`（日常，约 274 条）、`--ship`（约 265 条）、`--deep`（夜间补差，约 44 条）、`--intrusive`（约 29 条，需离场）、`--regress`（完整回归，约 318 条 / 280 个测试函数）；精确清单与计数见 `client/xHelper/scripts/uitest/CASES.md` / `README.md`。脚本化 LLM 的 embedding 由 `XHAN_EMBEDDING_BASE_URL` / `XHAN_EMBEDDING_MODEL` / `XHAN_EMBEDDING_API_KEY` 环境变量覆盖。报告在 `.opencode/html/uitest-p0b/<时间戳>/report.html`
+  - **设备队列 `uitestd`**：一台 Mac 只有一个常驻 daemon 串行执行 `run_parallel.sh` / `run_nightly.sh`；daemon 活跃时直接跑 `run_parallel.sh` 会被守卫拒绝（exit 2），改用 `client/xHelper/scripts/uitest/uitestd submit --worktree . --fast|ship|regress|auto`（`--wait` / `status` / `cancel` / `logs` / `report`）；回滚到直接跑用 `uitestd daemon uninstall`（默认保留数据；`daemon install` 安装 LaunchAgent，首次需给 helper 授权辅助功能/屏幕录制/System Events 自动化）。state 在 `~/Library/Application Support/xhanHelper-uitest/`（`queue.db` / `config.json` / `daemon.env` / `helper/`，`XHAN_UITEST_QUEUE_DIR` 可覆盖），worktree 需 `QUEUE_CONTRACT.json`；队列 env：`XHAN_UITEST_QUEUE_JOB`（内部）、`XHAN_UITEST_QUEUE_TIMEOUT`、`XHAN_UITEST_LOAD_GUARD`、`XHAN_UITEST_QUEUE_MAX_ATTEMPTS`。daemon 不继承调用者 shell 环境，自起后端所需 `LLM_API_KEY` / `EMBEDDING_API_KEY` 等须在 worktree `server/.env`（或 Keychain），`daemon.env` 只收非敏感 env。设计见 `docs/design/mac-apps/browser-uitest-harness/uitestd.md`。
   - **release**：`--regress` 照跑，不因在场跳过；在场时提醒我离开几分钟或别动鼠标键盘，避免侵入用例被跳过。
   - 我明确说「跑全量」时无条件跑。
 - 可用 `xcrun swiftc -typecheck` 自检，一个目标一批，**必须带项目真实设置**（`-default-isolation MainActor`、`-D DEBUG`、macOS 26.3 / iOS 26.0），漏了会假绿：

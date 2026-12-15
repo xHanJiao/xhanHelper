@@ -42,19 +42,27 @@ struct PageContainer<Content: View>: View {
             if isLoading {
                 Spacer()
                 ProgressView()
+                    .accessibilityIdentifier("page.loading")
                 Spacer()
             } else if let error = errorMessage {
                 Spacer()
                 VStack(spacing: 12) {
-                    Text(error).foregroundColor(.secondary)
-                    if let retry = onRetry { Button("重试", action: retry) }
+                    Text(error)
+                        .foregroundColor(.secondary)
+                        .accessibilityIdentifier("page.error")
+                    if let retry = onRetry {
+                        Button("重试", action: retry)
+                            .accessibilityIdentifier("page.retry")
+                    }
                 }
                 Spacer()
             } else if isEmpty {
                 Spacer()
                 VStack(spacing: 8) {
                     Image(systemName: icon).font(.largeTitle).foregroundColor(.secondary.opacity(0.5))
-                    Text(emptyMessage).foregroundColor(.secondary)
+                    Text(emptyMessage)
+                        .foregroundColor(.secondary)
+                        .accessibilityIdentifier("page.empty")
                     if let title = emptyActionTitle, let action = onEmptyAction {
                         Button(title, action: action)
                             .buttonStyle(.bordered)

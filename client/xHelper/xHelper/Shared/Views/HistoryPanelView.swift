@@ -48,6 +48,7 @@ struct HistoryPanelView: View {
             .buttonStyle(.plain)
             .foregroundColor(.secondary)
             .hoverTooltip("清空全部历史", direction: .down, align: .trailing)
+            .accessibilityIdentifier("history.clear")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -75,6 +76,7 @@ struct HistoryPanelView: View {
                 .font(.system(size: 12))
                 .foregroundColor(.secondary)
         }
+        .accessibilityIdentifier("history.empty")
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
@@ -91,6 +93,7 @@ struct HistoryPanelView: View {
                     .foregroundColor(.secondary)
                     .lineLimit(1)
             }
+            .accessibilityIdentifier("history.row.\(e.id)")
             Spacer(minLength: 8)
             Button {
                 guard let url = URL(string: e.url) else {

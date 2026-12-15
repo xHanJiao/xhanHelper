@@ -1,0 +1,993 @@
+#!/usr/bin/env python3
+"""一次性并行门：构建一次 → 克隆 slot → 按资源类发作业包 → 汇总报告。
+
+    python3 -m uitest.drivers.coordinator            # 安全档（2 个 App slot）
+    python3 -m uitest.drivers.coordinator --fast     # 日常快档（非侵入、非大数据）
+    python3 -m uitest.drivers.coordinator --ship     # 验收门（safe 并行 + exclusive drain）
+    python3 -m uitest.drivers.coordinator --intrusive # 只跑侵入档
+    python3 -m uitest.drivers.coordinator --deep      # 夜间补差集：侵入 + slow
+    python3 -m uitest.drivers.coordinator --regress  # 完整回归（再加 API worker）
+
+不是 daemon：收一次请求、跑完、退出。跨进程只靠文件 + flock。
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import importlib
+import json
+import math
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+
+from . import inventory, locks, nightly, settings as settings_mod
+from .catalog import problems as catalog_problems
+from .report import parse_junit
+
+UITEST_DIR = Path(__file__).resolve().parents[1]
+ROOT = UITEST_DIR.parents[3]
+RUN_UITEST = UITEST_DIR / "run_uitest.sh"
+TESTS_DIR = UITEST_DIR / "tests/xhan_helper"
+OUT_ROOT = ROOT / ".opencode/html/uitest-p0b"
+MODES = ("safe", "fast", "ship", "intrusive", "deep", "regress")
+DEFAULT_JOB_TIMEOUT = 1800.0  # 单个作业的硬上限；超时杀进程组，门按红算。
+# 侵入档允许"用户回来→暂停→离开→重跑"：最长等 2h，作业给到 4h（单条用例仍有 180s 硬超时）。
+EXCLUSIVE_JOB_TIMEOUT = 14400.0
+EXCLUSIVE_IDLE_WAIT = 1800.0
+EXCLUSIVE_IDLE_LEAVE_WAIT = 7200.0
+
+
+def _target_config():
+    return importlib.import_module("uitest.targets.xhan_helper.config")
+
+
+@dataclass(frozen=True)
+class Job:
+    id: str
+    kind: str          # ui | api
+    slug: str
+    nodeids: tuple[str, ...]
+    out: Path
+    regress: bool = False
+    exclusive: bool = False
+    port_start: int = 0
+
+
+@dataclass
+class JobResult:
+    job: Job
+    rc: int
+    seconds: float
+    cases: list[dict] = field(default_factory=list)
+    log: Path | None = None
+    retried: int = 0
+    retry_log: Path | None = None
+    timed_out: bool = False
+
+    @property
+    def failed(self) -> int:
+        return sum(1 for case in self.cases if case["status"] == "failed")
+
+    @property
+    def flaky(self) -> int:
+        """首跑失败、重跑通过：仍按失败算（门保持红）。"""
+        return sum(1 for case in self.cases if case.get("flaky"))
+
+
+# ---------- 纯逻辑（单测直接打这些） ----------
+
+
+def base_slug_for(root: Path) -> str:
+    """并行门的基准 app 用稳定 slug（按 worktree 区分）。
+
+    基准 app 只被构建、从不启动；slug 进了 bundle id，每次换新 slug 都会让
+    xcodebuild 重写 Info.plist 并重签整个 app。固定下来后，同一份代码的第二次
+    构建是真正的 no-op。slot 仍是每次运行独立 slug，隔离不受影响。
+    """
+    digest = hashlib.sha256(str(root).encode()).hexdigest()[:8]
+    return f"uitest-base-{digest}"
+
+
+def split_by_file(nodeids: list[str], slots: int,
+                  weights: dict[str, float] | None = None) -> list[list[str]]:
+    """按文件整组切 shard：保住模块内顺序，再按历史耗时（无历史时按条数）配平。
+
+    不把同一文件的用例拆到两个 slot：test_browser_bridge 这类 01→12 的用例
+    依赖模块内顺序与共享夹具，拆开会让顺序变成命令行顺序。
+    """
+    if slots < 1:
+        raise ValueError("slots 必须 >= 1")
+    order = {nodeid: index for index, nodeid in enumerate(nodeids)}
+    groups: dict[str, list[str]] = {}
+    for nodeid in nodeids:
+        groups.setdefault(nodeid.split("::", 1)[0], []).append(nodeid)
+    known = sorted(weight for weight in (weights or {}).values() if weight > 0)
+    fallback = known[len(known) // 2] if known else 1.0
+
+    def group_weight(nodes: list[str]) -> float:
+        if not weights:
+            return float(len(nodes))
+        total = 0.0
+        for nodeid in nodes:
+            total += weights.get(nodeid, fallback)
+        return total or 1.0
+
+    loads = [0.0] * slots
+    shards: list[list[str]] = [[] for _ in range(slots)]
+    for nodes in sorted(groups.values(), key=group_weight, reverse=True):
+        target = min(range(slots), key=lambda index: loads[index])
+        shards[target].extend(nodes)
+        loads[target] += group_weight(nodes)
+    return [sorted(shard, key=order.get) for shard in shards if shard]
+
+
+def load_weights(out_root: Path) -> dict[str, float]:
+    """从最近一份 ≥50 条的 pytest.xml 取每条用例历史耗时；没有就返回空（按条数配平）。"""
+    files = sorted(out_root.glob("*/pytest.xml"), key=lambda path: path.stat().st_mtime, reverse=True)
+    for path in files[:20]:
+        cases = parse_junit(path)
+        if len(cases) >= 50:
+            return {case_nodeid(case): case["time"] for case in cases if case["time"] > 0}
+    return {}
+
+
+def make_plan(mode: str, safe: list[str], intrusive: list[str], regress_ui: list[str],
+              api: list[str], meta: list[str], slots: int, all_nodeids: list[str],
+              weights: dict[str, float] | None = None,
+              slow: list[str] | None = None) -> dict:
+    """按档位把用例分成作业包；覆盖不全直接报错，不跑到一半才发现漏测。"""
+    if mode not in MODES:
+        raise ValueError(f"未知档位：{mode}")
+    slow = list(slow or [])
+    if mode == "intrusive":
+        plan = {"app_shards": [], "exclusive": list(intrusive), "api": [], "meta": []}
+        expected = set(intrusive)
+    elif mode == "deep":
+        # 夜间补差集：fast 不跑的侵入 + slow，一次独占跑完；两条都标了要去重。
+        exclusive = list(dict.fromkeys(list(intrusive) + slow))
+        plan = {"app_shards": [], "exclusive": exclusive, "api": [], "meta": []}
+        expected = set(intrusive) | set(slow)
+    else:
+        if mode == "fast":
+            slow_set = set(slow)
+            safe = [nodeid for nodeid in safe if nodeid not in slow_set]
+            regress_ui = [nodeid for nodeid in regress_ui if nodeid not in slow_set]
+        app = list(safe) + (list(regress_ui) if mode in ("regress", "fast") else [])
+        plan = {
+            "app_shards": split_by_file(app, slots, weights),
+            "exclusive": list(intrusive) if mode in ("ship", "regress") else [],
+            "api": list(api) if mode in ("regress", "fast") else [],
+            "meta": list(meta) if mode in ("regress", "fast") else [],
+        }
+        if mode == "fast":
+            # fast 覆盖所有非侵入、非慢用例；slow 与 intrusive 留给夜间/完整回归。
+            expected = set(all_nodeids) - set(intrusive) - set(slow)
+        elif mode == "regress":
+            expected = set(safe) | set(intrusive) | set(regress_ui) | set(api) | set(meta)
+        elif mode == "ship":
+            expected = set(safe) | set(intrusive)
+        else:
+            expected = set(safe)
+    got = set(plan["exclusive"]) | set(plan["api"]) | set(plan["meta"])
+    for shard in plan["app_shards"]:
+        got |= set(shard)
+    if got != expected:
+        missing = sorted(expected - got)
+        extra = sorted(got - expected)
+        raise ValueError(
+            "作业包没有覆盖全集："
+            f"缺 {inventory.diff_report(missing, [])}；多 {inventory.diff_report([], extra)}"
+        )
+    if mode == "regress" and expected != set(all_nodeids):
+        raise ValueError("regress 作业包与 pytest 全量收集不一致，检查 marks / API_FILES")
+    return plan
+
+
+def write_json_atomic(path: Path, payload: dict) -> None:
+    """原子写小 JSON（daemon 会读 slugs.json / plan.json；不能读到半截文件）。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + f".tmp.{os.getpid()}")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def queue_job_id(env: dict | None = None) -> str:
+    return str((os.environ if env is None else env).get("XHAN_UITEST_QUEUE_JOB") or "")
+
+
+def should_acquire_gate(env: dict | None = None) -> bool:
+    """队列子进程（daemon 持有 gate）：不再抢 gate 锁。"""
+    return not queue_job_id(env)
+
+
+def install_sigterm_handler() -> None:
+    """daemon cancel/timeout 发 SIGTERM：SystemExit 让现有 finally 清理跑完。"""
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+
+
+def write_run_manifests(run_dir: Path, base_slug: str, all_jobs: list, plan: dict,
+                        *, mode_name: str, slots: int, all_nodeids: list[str]) -> None:
+    """提前写 <run_dir>/slugs.json 与 plan.json（daemon 清理/指标读）。"""
+    write_json_atomic(run_dir / "slugs.json", {
+        "base": [base_slug],
+        "slots": [job.slug for job in all_jobs],
+    })
+    write_json_atomic(run_dir / "plan.json", {
+        "mode": mode_name,
+        "slots": slots,
+        "safe_shards": len(plan["app_shards"]),
+        "safe_cases": sum(len(shard) for shard in plan["app_shards"]),
+        "exclusive_cases": len(plan["exclusive"]),
+        "api_cases": len(plan["api"]),
+        "meta_cases": len(plan["meta"]),
+        "nodeids": len(all_nodeids),
+    })
+
+
+def case_nodeid(case: dict) -> str:
+    # shortcut: 当前套件全是模块级函数；出现 class-based 测试时，classname 里的类名
+    # 需要按文件系统拆分后再还原 nodeid（重跑选择会受影响）。
+    return case["classname"].replace(".", "/") + ".py::" + case["name"]
+
+
+def failed_nodeids(result: JobResult) -> list[str]:
+    """可重跑的失败项：timeout 不重跑，否则只会把同一段超时再等一遍。"""
+    return [
+        case_nodeid(case)
+        for case in result.cases
+        if case["status"] == "failed" and not case.get("timeout")
+    ]
+
+
+def merge_retry(first: list[dict], retry: list[dict]) -> list[dict]:
+    """保留第一次失败作为主结果；重跑只作附注，不把失败洗成通过。
+
+    首跑失败 + 重跑通过 → 仍保留 failed，标 flaky=True（按失败算，门保持红）。
+    首跑失败 + 重跑仍失败 → 保留首跑失败，附重跑失败详情。
+    首跑通过 → 不用重跑结果覆盖。
+    """
+    retried = {(case["classname"], case["name"]): case for case in retry}
+    merged = []
+    for case in first:
+        retry_case = retried.get((case["classname"], case["name"]))
+        if case["status"] != "failed" or retry_case is None:
+            merged.append(case)
+            continue
+        annotated = dict(case)
+        annotated["retry_status"] = retry_case["status"]
+        annotated["retry_detail"] = retry_case.get("detail", "")
+        annotated["retry_time"] = retry_case.get("time", 0.0)
+        annotated["flaky"] = retry_case["status"] == "passed"
+        merged.append(annotated)
+    return merged
+
+
+def write_junit(cases: list[dict], path: Path) -> None:
+    failures = sum(1 for case in cases if case["status"] == "failed")
+    skipped = sum(1 for case in cases if case["status"] == "skipped")
+    flaky = sum(1 for case in cases if case.get("flaky"))
+    suite = ET.Element(
+        "testsuite", name="pytest (parallel)", tests=str(len(cases)),
+        failures=str(failures), errors="0", skipped=str(skipped), flaky=str(flaky),
+        time=f"{sum(case['time'] for case in cases):.3f}",
+    )
+    for case in cases:
+        attrs = {
+            "classname": case["classname"],
+            "name": case["name"],
+            "time": f"{case['time']:.3f}",
+        }
+        if case.get("flaky"):
+            attrs["flaky"] = "1"
+        if case.get("retry_status"):
+            attrs["retry_status"] = case["retry_status"]
+        node = ET.SubElement(suite, "testcase", **attrs)
+        if case["status"] == "failed":
+            failure = ET.SubElement(node, "failure", message=case["detail"].split("\n", 1)[0][:200])
+            failure.text = case["detail"]
+            if case.get("retry_status"):
+                retry = {
+                    "status": case["retry_status"],
+                    "time": case.get("retry_time", 0.0),
+                    "detail": case.get("retry_detail", ""),
+                }
+                ET.SubElement(node, "system-out").text = json.dumps(retry, ensure_ascii=False)
+        elif case["status"] == "skipped":
+            ET.SubElement(node, "skipped", message=case["detail"])
+    root = ET.Element("testsuites", name="pytest tests")
+    root.append(suite)
+    ET.indent(root, space="  ")
+    path.write_text(ET.tostring(root, encoding="unicode"), encoding="utf-8")
+
+
+def _retry_note(result: JobResult) -> str:
+    """门/日志里的重跑附注：flaky 明确写“算失败”，不能看起来像修好了。"""
+    if result.timed_out:
+        return "（作业超时，已终止进程组）"
+    if not result.retried:
+        return ""
+    if result.flaky:
+        return f"（重跑 {result.retried} 条，flaky {result.flaky} 条算失败）"
+    return f"（重跑 {result.retried} 条，仍失败）"
+
+
+def job_command(job: Job, app: Path | None) -> list[str]:
+    cmd = [str(RUN_UITEST)]
+    if job.regress:
+        cmd.append("--regress")
+    cmd += ["--dev-server", "--own-server", "--skip-gate", "--out", str(job.out), job.slug]
+    if job.port_start:
+        cmd += ["--port-start", str(job.port_start)]
+    if job.kind == "ui":
+        if app is None:
+            raise ValueError(f"UI 作业缺 app：{job.id}")
+        cmd += ["--app", str(app)]
+    else:
+        # API worker 只验工具接线/落库，不走真实模型；真实供应商契约由 --real-llm smoke 守。
+        cmd += ["--no-app", "--fake-llm"]
+    cmd += ["--", *job.nodeids]
+    return cmd
+
+
+# ---------- 运行 ----------
+
+
+def _env(job: Job, base: dict | None = None) -> dict:
+    """作业环境：在协调器已有环境上补分片标记（不能整个替换，会丢 gate 锁/PYTHONPATH）。"""
+    env = dict(os.environ if base is None else base)
+    env["XHAN_UITEST_GATE_LOCKED"] = "1"
+    env["PYTHONPATH"] = str(UITEST_DIR.parent) + (
+        ":" + env["PYTHONPATH"] if env.get("PYTHONPATH") else ""
+    )
+    if job.regress:
+        env["XHAN_UITEST_SHARDED"] = "1"
+    return env
+
+
+def _read_gates(path: Path) -> list[dict]:
+    if not path.is_file():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"warning: 读不了 {path}：{exc}", file=sys.stderr)
+        return []
+    return data if isinstance(data, list) else []
+
+
+def _relative(path: Path, root: Path) -> str:
+    try:
+        return str(path.relative_to(root))
+    except ValueError:
+        return str(path)
+
+
+def run_job(job: Job, app: Path | None, env: dict,
+            timeout: float = DEFAULT_JOB_TIMEOUT) -> JobResult:
+    job.out.mkdir(parents=True, exist_ok=True)
+    if job.exclusive:
+        # conftest 的 PAUSE_ON_USER：开跑前等 30 分钟、被打断后等 2 小时再重跑同一条。
+        env = {
+            **env,
+            "XHAN_UITEST_IDLE_WAIT": env.get("XHAN_UITEST_IDLE_WAIT",
+                                             str(EXCLUSIVE_IDLE_WAIT)),
+            "XHAN_UITEST_IDLE_LEAVE_WAIT": env.get("XHAN_UITEST_IDLE_LEAVE_WAIT",
+                                                   str(EXCLUSIVE_IDLE_LEAVE_WAIT)),
+        }
+        timeout = max(timeout, EXCLUSIVE_JOB_TIMEOUT)
+    log = job.out / "pytest.log"
+    start = time.time()
+    with log.open("w", encoding="utf-8") as fh:
+        proc = subprocess.Popen(job_command(job, app), cwd=UITEST_DIR, env=env,
+                                stdout=fh, stderr=subprocess.STDOUT,
+                                start_new_session=True)
+        timed_out = _wait_proc(proc, timeout)
+    seconds = time.time() - start
+    if timed_out:
+        print(f"warning: [{job.id}] 作业超时（{timeout:.0f}s），已终止进程组", file=sys.stderr)
+        _cleanup_after_timeout(job.slug)
+    junit = job.out / "pytest.xml"
+    cases = parse_junit(junit)
+    return JobResult(job=job, rc=1 if timed_out else proc.returncode, seconds=seconds,
+                     cases=cases, log=log, timed_out=timed_out)
+
+
+def cef_ok(out: Path) -> bool:
+    """worker 自己的 CEF 结果：最后一行含 `PASS cef_check` 才算过。
+
+    UI worker 失败时 cef_check.cjs 只写 `FAIL: <message>`（不含 cef_check），
+    缺文件/空文件也按红算，重跑不能把 CEF 失败洗绿。
+    """
+    path = out / "cef.log"
+    if not path.is_file():
+        return False
+    lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    return bool(lines) and "PASS cef_check" in lines[-1]
+
+
+def run_with_retry(job: Job, app: Path | None, retry_failed: int, env: dict,
+                   job_timeout: float = DEFAULT_JOB_TIMEOUT) -> JobResult:
+    result = run_job(job, app, env, timeout=job_timeout)
+    if result.timed_out:
+        return result
+    failed = failed_nodeids(result)
+    if retry_failed < 1 or result.rc == 0 or not failed:
+        return result
+    print(f"==> [{job.id}] {len(failed)} 条失败，重跑一次")
+    # 旧实例可能还在退出（同 bundle id / 数据根 / 端口），重跑会连不上桥直接 setup 失败。
+    # 先按 slug 收掉残留 App/CEF 和数据根，再给 OS 一点时间释放端口。
+    target = importlib.import_module("uitest.targets.xhan_helper.adapter")
+    try:
+        target.cleanup_slug(job.slug)
+    except (OSError, ValueError) as exc:
+        print(f"warning: 重跑前清理 {job.slug} 失败：{exc}", file=sys.stderr)
+    time.sleep(1.0)
+    retry_job = replace(job, id=f"{job.id}-retry", nodeids=tuple(failed), out=job.out / "retry")
+    retry = run_job(retry_job, app, env, timeout=job_timeout)
+    result.cases = merge_retry(result.cases, retry.cases)
+    result.retried = len(failed)
+    result.retry_log = retry.log
+    if result.flaky:
+        print(f"==> [{job.id}] 重跑通过 {result.flaky} 条；按 flaky 算失败（门保持红）")
+    else:
+        print(f"==> [{job.id}] 重跑后仍有失败")
+    return result
+
+
+def _wait_any(running: list[tuple], job_timeout: float | None = None) -> tuple:
+    """等任一作业结束；返回 (index, 5 元组, 是否超时)。"""
+    while True:
+        now = time.time()
+        for index, item in enumerate(running):
+            if item[1].poll() is not None:
+                return index, item, False
+            if job_timeout and now - item[2] >= job_timeout:
+                return index, item, True
+        time.sleep(0.5)
+
+
+def _spawn(job: Job, app: Path | None, env: dict) -> tuple:
+    job.out.mkdir(parents=True, exist_ok=True)
+    log = job.out / "pytest.log"
+    fh = log.open("w", encoding="utf-8")
+    proc = subprocess.Popen(job_command(job, app), cwd=UITEST_DIR, env=_env(job, env),
+                            stdout=fh, stderr=subprocess.STDOUT,
+                            start_new_session=True)
+    return job, proc, time.time(), log, fh
+
+
+def overall_rc(rcs: list[int]) -> int:
+    """门级退出码：任一无失败用例的 rc=1（CEF/报告失败）也是红；环境失败归 3。"""
+    if any(rc == 1 for rc in rcs):
+        return 1
+    if any(rc not in (0, 1) for rc in rcs):
+        return 3
+    return 0
+
+
+def _cleanup_after_timeout(slug: str) -> None:
+    """超时后收掉残留 App / 数据根；失败只警告，不掩盖超时本身。"""
+    target = importlib.import_module("uitest.targets.xhan_helper.adapter")
+    try:
+        target.cleanup_slug(slug)
+    except (OSError, ValueError) as exc:
+        print(f"warning: 超时后清理 {slug} 失败：{exc}", file=sys.stderr)
+
+
+def _kill_group(proc: subprocess.Popen) -> None:
+    """SIGTERM → 5s → 对仍存活的进程组 SIGKILL；worker 是 start_new_session 起的。
+
+    不能只看直接子进程：bash 收到 SIGTERM 会退出，但 pytest / 后端 / CEF 可能还活着；
+    按进程组探活再补刀。
+    """
+    pgid = proc.pid
+    try:
+        os.killpg(pgid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except ProcessLookupError:
+        return
+    proc.wait()
+
+
+def _wait_proc(proc: subprocess.Popen, timeout: float | None) -> bool:
+    """等进程结束；超过 timeout 就终止进程组。返回是否超时。"""
+    try:
+        proc.wait(timeout=timeout)
+        return False
+    except subprocess.TimeoutExpired:
+        if proc.poll() is not None:  # 刚好在超时边界自己退出
+            return False
+        _kill_group(proc)
+        return True
+
+
+def _stop(item: tuple) -> None:
+    job, proc, start, log, fh = item
+    if proc.poll() is None:
+        _kill_group(proc)
+    fh.close()
+
+
+def run_pool(jobs: list[Job], apps: dict[str, Path], slots: int, retry_failed: int,
+             env: dict, job_timeout: float = DEFAULT_JOB_TIMEOUT) -> list[JobResult]:
+    pending = list(jobs)
+    running: list[tuple] = []
+    results: list[JobResult] = []
+    try:
+        while pending or running:
+            while pending and len(running) < slots:
+                job = pending.pop(0)
+                print(f"==> [{job.id}] 开跑（{len(job.nodeids)} 条，slug={job.slug}）")
+                running.append(_spawn(job, apps.get(job.id), env))
+            if not running:
+                break
+            index, (job, proc, start, log, fh), timed_out = _wait_any(running, job_timeout)
+            if timed_out and proc.poll() is not None:  # 刚好在 deadline 自己退出
+                timed_out = False
+            if timed_out:
+                print(f"warning: [{job.id}] 作业超时（{job_timeout:.0f}s），终止进程组", file=sys.stderr)
+                _stop((job, proc, start, log, fh))
+            else:
+                fh.close()
+            seconds = time.time() - start
+            cases = parse_junit(job.out / "pytest.xml")
+            result = JobResult(job=job, rc=1 if timed_out else proc.returncode,
+                               seconds=seconds, cases=cases, log=log, timed_out=timed_out)
+            running.pop(index)
+            if timed_out:
+                _cleanup_after_timeout(job.slug)
+            failed = failed_nodeids(result)
+            if not timed_out and retry_failed >= 1 and result.rc != 0 and failed:
+                print(f"==> [{job.id}] {len(failed)} 条失败，重跑一次")
+                retry_job = replace(job, id=f"{job.id}-retry", nodeids=tuple(failed),
+                                    out=job.out / "retry")
+                retry = run_job(retry_job, apps.get(job.id), env, timeout=job_timeout)
+                result.cases = merge_retry(result.cases, retry.cases)
+                result.retried = len(failed)
+                result.retry_log = retry.log
+                if result.flaky:
+                    print(f"==> [{job.id}] 重跑通过 {result.flaky} 条；按 flaky 算失败（门保持红）")
+                else:
+                    print(f"==> [{job.id}] 重跑后仍有失败")
+            print(f"==> [{job.id}] {'✓' if result.rc == 0 else '✕'} {seconds:.0f}s")
+            results.append(result)
+    finally:
+        for item in running:
+            _stop(item)
+    return results
+
+
+def collect_all() -> list[str]:
+    return inventory.collect(TESTS_DIR)
+
+
+def collect_classes(mode: str) -> tuple[list[str], list[str], list[str], list[str], list[str]]:
+    if mode in ("intrusive", "deep"):
+        return [], inventory.collect(TESTS_DIR, "intrusive"), [], [], []
+    safe_expr = "not regress and not intrusive"
+    if mode == "fast":
+        safe_expr += " and not slow"
+    safe = inventory.collect(TESTS_DIR, safe_expr)
+    if mode in ("regress", "fast"):
+        intrusive = inventory.collect(TESTS_DIR, "intrusive")
+    else:
+        intrusive = inventory.collect(TESTS_DIR, "intrusive and not regress")
+    expr = "regress and not intrusive"
+    if mode == "fast":
+        expr += " and not slow"
+    regress_plain = inventory.collect(TESTS_DIR, expr)
+    target = importlib.import_module("uitest.targets.xhan_helper.adapter")
+    api_files = set(target.API_FILES)
+    meta_ids = set(target.META_NODEIDS)
+    api = [nodeid for nodeid in regress_plain if Path(nodeid.split("::")[0]).name in api_files]
+    meta = [nodeid for nodeid in regress_plain if nodeid in meta_ids]
+    regress_ui = [nodeid for nodeid in regress_plain if nodeid not in api and nodeid not in meta]
+    return safe, intrusive, regress_ui, api, meta
+
+
+def run_build(mode: str, base_slug: str, out: Path, env: dict) -> tuple[int, float, Path]:
+    out.mkdir(parents=True, exist_ok=True)
+    cmd = [str(RUN_UITEST), "--build-only", "--out", str(out), base_slug]
+    if mode in ("ship", "regress"):
+        cmd.insert(1, "--ship")
+    else:
+        cmd.insert(1, "--dev-server")
+    log = out / "build.log"
+    start = time.time()
+    print(f"==> [build] 构建基准 app（{mode}）")
+    with log.open("w", encoding="utf-8") as fh:
+        rc = subprocess.run(cmd, cwd=UITEST_DIR, env=env, stdout=fh,
+                            stderr=subprocess.STDOUT).returncode
+    seconds = time.time() - start
+    print(f"==> [build] {'✓' if rc == 0 else '✕'} {seconds:.0f}s（{log}）")
+    return rc, seconds, log
+
+
+def _base_app(base_slug: str) -> tuple[Path, dict]:
+    target = importlib.import_module("uitest.targets.xhan_helper.config")
+    instance_file = target.instance_path(ROOT, base_slug)
+    if not instance_file.is_file():
+        raise RuntimeError(f"构建作业没有写实例清单：{instance_file}")
+    meta = json.loads(instance_file.read_text(encoding="utf-8"))
+    app = Path(meta.get("app") or "")
+    if not app.is_dir():
+        raise RuntimeError(f"实例清单里的 app 不存在：{app}")
+    return app, meta
+
+
+def provision(base_app: Path, jobs: list[Job], run_dir: Path) -> dict[str, Path]:
+    target = importlib.import_module("uitest.targets.xhan_helper.adapter")
+    apps: dict[str, Path] = {}
+    for job in jobs:
+        if job.kind != "ui":
+            continue
+        dest = run_dir / "slots" / job.slug
+        apps[job.id] = target.clone_app(base_app, job.slug, dest)
+    return apps
+
+
+def pick_instance(jobs: list[Job], base_meta: dict, run_id: str) -> Path:
+    target = importlib.import_module("uitest.targets.xhan_helper.config")
+    for job in jobs:
+        path = target.instance_path(ROOT, job.slug)
+        if path.is_file():
+            return path
+    fallback = {
+        key: base_meta.get(key)
+        for key in ("worktree", "commit", "app", "bundle_id", "data_root", "remote_server")
+        if base_meta.get(key) is not None
+    }
+    fallback.update({"slug": run_id, "note": "没有 worker 写出实例清单"})
+    path = ROOT / ".opencode/uitest/instances" / f"{run_id}.json"
+    path.write_text(json.dumps(fallback, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+def map_gate(gate: dict, base_dir: Path, run_dir: Path, label_prefix: str, key_prefix: str) -> dict:
+    """把 job 自己的 gate.json 条目改写成 run 级：日志路径相对报告目录，label/key 带前缀。"""
+    item = dict(gate)
+    item["label"] = f"{label_prefix} {gate.get('label') or gate.get('key')}"
+    item["key"] = f"{key_prefix}{gate.get('key')}"
+    if gate.get("log"):
+        item["log"] = _relative(base_dir / gate["log"], run_dir)
+    return item
+
+
+def aggregate(results: list[JobResult], build_rc: int, build_seconds: float, build_log: Path,
+              build_out: Path, run_dir: Path, run_id: str, base_meta: dict,
+              env: dict) -> tuple[Path, int]:
+    cases: dict[str, dict] = {}
+    for result in results:
+        for case in result.cases:
+            cases[case_nodeid(case)] = case
+    order = {nodeid: index for index, nodeid in enumerate(inventory.collect(TESTS_DIR))}
+    ordered = sorted(cases.values(), key=lambda case: order.get(case_nodeid(case), 10**9))
+    combined = run_dir / "pytest.xml"
+    write_junit(ordered, combined)
+
+    gates = [
+        map_gate(gate, build_out, run_dir, "[build]", "build:")
+        for gate in _read_gates(build_out / "gate.json")
+    ]
+    gates.append({
+        "key": "build", "label": "[build] 构建基准 app", "rc": build_rc,
+        "seconds": int(build_seconds), "log": _relative(build_log, run_dir),
+    })
+    for result in results:
+        gates += [
+            map_gate(gate, result.job.out, run_dir, f"[{result.job.id}]", f"{result.job.id}:")
+            for gate in _read_gates(result.job.out / "gate.json")
+        ]
+        gates.append({
+            "key": result.job.id,
+            "label": f"[{result.job.id}] {'✓' if result.rc == 0 else '✕'} "
+                     f"{len(result.job.nodeids)} 条"
+                     + _retry_note(result),
+            "rc": result.rc,
+            "seconds": int(result.seconds),
+            "log": _relative(result.log, run_dir) if result.log else "",
+        })
+    gate_json = run_dir / "gate.json"
+    gate_json.write_text(json.dumps(gates, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    cef_parts = []
+    cef_all_ok = True
+    for result in results:
+        if result.job.kind != "ui":
+            continue
+        log_path = result.job.out / "cef.log"
+        text = log_path.read_text(encoding="utf-8") if log_path.is_file() else "(没有 cef.log)"
+        cef_parts.append(f"=== {result.job.id} ===\n{text.strip()}")
+        if not cef_ok(result.job.out):
+            cef_all_ok = False
+    cef_parts.append("\nPASS cef_check（所有 UI 作业）" if cef_all_ok else "\nFAIL cef_check（见上）")
+    cef_log = run_dir / "cef.log"
+    cef_log.write_text("\n".join(cef_parts) + "\n", encoding="utf-8")
+
+    artifacts = run_dir / "artifacts"
+    if artifacts.exists():
+        shutil.rmtree(artifacts)
+    artifacts.mkdir(parents=True)
+    for result in results:
+        source = result.job.out / "artifacts"
+        if not source.is_dir():
+            continue
+        for entry in source.iterdir():
+            if not entry.is_dir():
+                continue
+            dest = artifacts / entry.name
+            if dest.exists():
+                dest = artifacts / f"{result.job.id}-{entry.name}"
+            dest.symlink_to(entry.resolve(), target_is_directory=True)
+
+    instance_file = pick_instance([result.job for result in results], base_meta, run_id)
+    target = _target_config()
+    report = run_dir / "report.html"
+    cmd = [
+        sys.executable, "-m", "uitest.drivers.report",
+        "--slug", run_id,
+        "--title", f"{target.REPORT_TITLE}（并行）",
+        "--tests-dir", str(TESTS_DIR),
+        "--junit", str(combined),
+        "--cef-log", str(cef_log),
+        "--instance", str(instance_file),
+        "--artifacts", str(artifacts),
+        "--gate-json", str(gate_json),
+        "--out", str(report),
+    ]
+    rc = subprocess.run(cmd, cwd=UITEST_DIR, env=env).returncode
+    if rc != 0:
+        print("warning: 报告生成失败", file=sys.stderr)
+    return report, rc
+
+
+def cleanup(slugs: list[str], run_dir: Path) -> None:
+    shutil.rmtree(run_dir / "slots", ignore_errors=True)
+    target = importlib.import_module("uitest.targets.xhan_helper.adapter")
+    for slug in slugs:
+        try:
+            target.cleanup_slug(slug)
+        except (ValueError, OSError) as exc:
+            print(f"warning: 清理 {slug} 失败：{exc}", file=sys.stderr)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--fast", action="store_const", const="fast", dest="mode")
+    mode.add_argument("--ship", action="store_const", const="ship", dest="mode")
+    mode.add_argument("--intrusive", action="store_const", const="intrusive", dest="mode")
+    mode.add_argument("--deep", action="store_const", const="deep", dest="mode")
+    mode.add_argument("--regress", action="store_const", const="regress", dest="mode")
+    mode.add_argument("--safe", action="store_const", const="safe", dest="mode")
+    parser.add_argument("--slots", type=int, default=None, help="App slot 数（覆盖配置 / 环境变量）")
+    parser.add_argument("--retry", type=int, default=None, help="失败用例重跑次数（0 = 不重跑）")
+    parser.add_argument("--job-timeout", type=float, default=DEFAULT_JOB_TIMEOUT,
+                        help=f"单个作业硬超时秒数，超时杀进程组（默认 {DEFAULT_JOB_TIMEOUT:.0f}）")
+    parser.add_argument("--keep", action="store_true", help="保留 slot app 与测试数据根")
+    parser.add_argument("--plan-only", action="store_true", help="只打印作业包计划，不构建/不跑")
+    parser.add_argument("--out-root", type=Path, default=OUT_ROOT)
+    args = parser.parse_args()
+    mode_name = args.mode or "safe"
+    install_sigterm_handler()
+    if args.job_timeout <= 0 or not math.isfinite(args.job_timeout):
+        print("error: --job-timeout 必须是 > 0 的有限秒数", file=sys.stderr)
+        return 2
+
+    try:
+        cfg = settings_mod.load(args.slots, args.retry)
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        print(f"error: 读配置失败：{exc}", file=sys.stderr)
+        return 2
+
+    run_id = f"uitest-p{time.strftime('%H%M%S')}{os.getpid() % 100:02d}"
+    run_dir = args.out_root / f"{time.strftime('%Y%m%d-%H%M%S')}-parallel"
+    if run_dir.exists():
+        run_dir = args.out_root / f"{time.strftime('%Y%m%d-%H%M%S')}-parallel-{os.getpid() % 100:02d}"
+    if not args.plan_only:
+        run_dir.mkdir(parents=True, exist_ok=True)
+
+    # 和 run_uitest.sh / build_instance.sh 共用同一把 gate 锁（默认路径必须一致）。
+    locks.LOCK_DIR = Path(
+        os.environ.get("XHAN_UITEST_LOCK_DIR") or _target_config().LOCK_DIR
+    )
+    queue_job = queue_job_id()
+    fd = None
+    if not args.plan_only:
+        if not should_acquire_gate():
+            print(f"==> 队列作业 {queue_job}：跳过 gate 获取（锁由 daemon 持有）")
+        else:
+            try:
+                fd = locks.acquire("gate", timeout=0)
+            except SystemExit as exc:
+                print(f"error: 另一个完整门正在跑（{exc}）；等它结束或先停掉再试", file=sys.stderr)
+                return 2
+
+    env = dict(os.environ)
+    env["XHAN_UITEST_GATE_LOCKED"] = "1"
+    env["PYTHONPATH"] = str(UITEST_DIR.parent) + (
+        ":" + env["PYTHONPATH"] if env.get("PYTHONPATH") else ""
+    )
+    # fast 的作业也带 --regress 标记，超时值必须按档位显式给，不能靠 --regress 推断。
+    env.setdefault("XHAN_UITEST_TEST_TIMEOUT",
+                   "300" if mode_name in ("regress", "deep") else "180")
+    slugs: list[str] = []
+    rc = 0
+    api_proc = None
+    try:
+        slots = (cfg.fast_app_slots if mode_name == "fast"
+                 else 1 if mode_name in ("intrusive", "deep") else cfg.app_slots)
+        print(f"==> 并行门 {mode_name}：{slots} 个 App slot，失败重跑 {cfg.retry_failed} 次")
+        print(f"==> 运行目录：{run_dir}")
+
+        problem = catalog_problems(TESTS_DIR, UITEST_DIR / "CASES.md")
+        if problem:
+            print(f"error: {problem}", file=sys.stderr)
+            return 3
+        all_nodeids = collect_all()
+        if mode_name == "regress":
+            problem = inventory.layout_problems(ROOT, all_nodeids)
+        else:
+            problem = inventory.suite_problems(
+                all_nodeids, json.loads((UITEST_DIR / "targets/xhan_helper/baseline/suite.json").read_text())
+            )
+        if problem:
+            print(f"error: {problem}", file=sys.stderr)
+            return 3
+
+        safe, intrusive, regress_ui, api, meta = collect_classes(mode_name)
+        slow = inventory.collect(TESTS_DIR, "slow") if mode_name in ("fast", "deep") else []
+        weights = load_weights(args.out_root)
+        try:
+            plan = make_plan(mode_name, safe, intrusive, regress_ui, api, meta,
+                             slots, all_nodeids, weights, slow=slow)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 3
+
+        if args.plan_only:
+            print(f"==> 计划（{mode_name}；历史耗时 {len(weights)} 条）")
+            for index, shard in enumerate(plan["app_shards"]):
+                load = sum(weights.get(nodeid, 0) for nodeid in shard)
+                print(f"  safe-{index:<2} {len(shard):3d} 条"
+                      + (f" ≈ {load:.0f}s" if weights else ""))
+            if plan["exclusive"]:
+                print(f"  exclusive {len(plan['exclusive'])} 条（drain 后独占）")
+            if plan["api"]:
+                print(f"  api       {len(plan['api'])} 条（不占 App slot）")
+            if plan["meta"]:
+                print(f"  meta      {len(plan['meta'])} 条（并入 api worker，分片时 skip）")
+            return 0
+
+        base_slug = base_slug_for(ROOT)
+        slugs.append(base_slug)
+
+        jobs: list[Job] = []
+        for index, shard in enumerate(plan["app_shards"]):
+            job = Job(
+                id=f"safe-{index}", kind="ui", slug=f"{run_id}-{index}", nodeids=tuple(shard),
+                out=run_dir / f"safe-{index}", regress=mode_name in ("regress", "fast"),
+                port_start=18100 + index * 10,
+            )
+            jobs.append(job)
+        api_job = None
+        if plan["api"] or plan["meta"]:
+            api_job = Job(
+                id="api", kind="api", slug=f"{run_id}-api",
+                nodeids=tuple(plan["api"] + plan["meta"]), out=run_dir / "api",
+                regress=True, port_start=18100 + (len(jobs) + 1) * 10,
+            )
+        exclusive_job = None
+        if plan["exclusive"]:
+            exclusive_job = Job(
+                id="exclusive", kind="ui", slug=f"{run_id}-x",
+                nodeids=tuple(plan["exclusive"]), out=run_dir / "exclusive",
+                regress=mode_name == "regress", exclusive=True,
+                port_start=18100 + len(jobs) * 10,
+            )
+        all_jobs = jobs + ([exclusive_job] if exclusive_job else []) + ([api_job] if api_job else [])
+        slugs += [job.slug for job in all_jobs]
+        # 提前写清理/计划清单：daemon 清理钩子与 metrics 在崩溃/取消时也能读。
+        write_run_manifests(run_dir, base_slug, all_jobs, plan,
+                            mode_name=mode_name, slots=slots, all_nodeids=all_nodeids)
+
+        build_rc, build_seconds, build_log = run_build(
+            mode_name, base_slug, run_dir / "build", env)
+        if build_rc != 0:
+            if mode_name == "fast":
+                nightly.write_fast_marker(build_rc, run_dir, run_dir / "build", {})
+            print(f"error: 构建/代码门失败（rc={build_rc}，日志 {build_log}）", file=sys.stderr)
+            return build_rc if build_rc in (1, 3) else 1
+        base_app, base_meta = _base_app(base_slug)
+        apps = provision(base_app, all_jobs, run_dir)
+
+        results: list[JobResult] = []
+        if api_job:
+            print(f"==> [api] 开跑（{len(api_job.nodeids)} 条，不占 App slot）")
+            api_proc = _spawn(api_job, None, env)
+        results += run_pool(jobs, apps, slots, cfg.retry_failed, env, args.job_timeout)
+        if exclusive_job:
+            print(f"==> [exclusive] App slot 已空，独占开跑（{len(exclusive_job.nodeids)} 条）")
+            results.append(run_with_retry(exclusive_job, apps.get(exclusive_job.id),
+                                          cfg.retry_failed, env, args.job_timeout))
+        if api_proc and api_job:
+            job, proc, start, log, fh = api_proc
+            api_timed_out = False
+            if proc.poll() is None:
+                remaining = args.job_timeout - (time.time() - start)
+                if remaining <= 0:
+                    _kill_group(proc)
+                    api_timed_out = True
+                else:
+                    api_timed_out = _wait_proc(proc, remaining)
+            fh.close()
+            seconds = time.time() - start
+            if api_timed_out:
+                print(f"warning: [api] 作业超时（{args.job_timeout:.0f}s），终止进程组", file=sys.stderr)
+                _cleanup_after_timeout(job.slug)
+            cases = parse_junit(job.out / "pytest.xml")
+            result = JobResult(job=job, rc=1 if api_timed_out else proc.returncode,
+                               seconds=seconds, cases=cases, log=log, timed_out=api_timed_out)
+            failed = failed_nodeids(result)
+            if not api_timed_out and cfg.retry_failed >= 1 and result.rc != 0 and failed:
+                retry_job = replace(job, id="api-retry", nodeids=tuple(failed),
+                                    out=job.out / "retry")
+                retry = run_job(retry_job, None, env, timeout=args.job_timeout)
+                result.cases = merge_retry(result.cases, retry.cases)
+                result.retried = len(failed)
+                result.retry_log = retry.log
+                if result.flaky:
+                    print(f"==> [api] 重跑通过 {result.flaky} 条；按 flaky 算失败（门保持红）")
+                else:
+                    print(f"==> [api] 重跑后仍有失败")
+            print(f"==> [api] {'✓' if result.rc == 0 else '✕'} {seconds:.0f}s")
+            results.append(result)
+
+        report, report_rc = aggregate(
+            results, build_rc, build_seconds, build_log, run_dir / "build",
+            run_dir, run_id, base_meta, env,
+        )
+        print("==> 结果")
+        for result in results:
+            mark = "✓" if result.rc == 0 else "✕"
+            print(f"  {result.job.id:<12} {mark} {result.seconds:6.0f}s  "
+                  f"{len(result.job.nodeids):3d} 条{_retry_note(result)}")
+        print(f"==> 报告：{report}")
+        codes = [result.rc for result in results] + ([1] if report_rc != 0 else [])
+        rc = overall_rc(codes)
+        if mode_name == "fast":
+            nightly.write_fast_marker(rc, run_dir, report, base_meta)
+    except (RuntimeError, OSError, ValueError, ET.ParseError) as exc:
+        print(f"error: 并行门失败：{exc}", file=sys.stderr)
+        rc = 3
+    finally:
+        if api_proc is not None:
+            _stop(api_proc)
+        if not args.plan_only and not args.keep:
+            cleanup(slugs, run_dir)
+        if fd is not None:
+            os.close(fd)
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())

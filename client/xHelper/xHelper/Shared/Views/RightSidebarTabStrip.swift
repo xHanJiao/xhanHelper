@@ -43,12 +43,17 @@ struct RightSidebarTabStrip: View {
                 .tabStripDropTarget(space: Self.dropSpace, orderedIDs: visibleTabs.map(\.id)) { id, slot in
                     manager.moveTab(from: id, toSlot: slot)
                 }
-                // ⌃N / ⌘⇧[ ] 跳到屏幕外的 tab 时把它带进视野（已在视野内则不动）
+                // ⌃N / ⌘⇧[ ] / 新开 tab 时把激活项带进视野（已在视野内则不动）。
                 .onChange(of: manager.activeTabId) { _, id in
                     guard let id,
                           manager.tabs.contains(where: { $0.id == id && $0.kind != .home })
                     else { return }
-                    withAnimation(.easeInOut(duration: 0.15)) { proxy.scrollTo(id) }
+                    // 新 tab 与 activeTabId 同帧插入：立即 scrollTo 时目标还没进布局，会落空；
+                    // 等这轮布局结束（50ms）再滚。
+                    Task { @MainActor in
+                        do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+                        withAnimation(.easeInOut(duration: 0.15)) { proxy.scrollTo(id) }
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

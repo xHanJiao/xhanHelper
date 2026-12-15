@@ -40,6 +40,7 @@ private struct CardSpec {
         return HomeEntryCard(
             asset: asset,
             title: title,
+            identifier: "home.card.\(title)",
             primary: primary,
             secondary: secondary,
             tint: Color(tint),

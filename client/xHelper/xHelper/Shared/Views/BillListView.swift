@@ -45,6 +45,7 @@ struct BillListView: View {
             Button("清除筛选") { clearAllFilters() }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .accessibilityIdentifier("bill.filter.clear")
         }
         .multilineTextAlignment(.center)
         .padding(20)
@@ -76,6 +77,7 @@ struct BillListView: View {
                     items: viewModel.bills,
                     hasMore: viewModel.hasMore,
                     onLoadMore: { await viewModel.loadMore() },
+                    rowIdentifier: { "bill.row.\($0.id)" },
                     filterContent: activeFilter != nil ? {
                         AnyView(
                             ZStack(alignment: .topTrailing) {
@@ -106,6 +108,7 @@ struct BillListView: View {
                                         .foregroundColor(viewModel.filterStartDate.isEmpty ? .secondary : Color("appAccent"))
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityIdentifier("bill.filter.date")
                                 .help("日期筛选")
                             )
                         }) { (b: Bill) in
@@ -124,6 +127,7 @@ struct BillListView: View {
                                         .foregroundColor(viewModel.filterCategoryList.isEmpty ? .secondary : Color("appAccent"))
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityIdentifier("bill.filter.category")
                                 .help("分类筛选")
                             )
                         }) { (b: Bill) in
@@ -140,6 +144,7 @@ struct BillListView: View {
                                         .foregroundColor(viewModel.filterOwner.isEmpty ? .secondary : Color("appAccent"))
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityIdentifier("bill.filter.owner")
                                 .help("归属人筛选")
                             )
                         }) { (b: Bill) in
@@ -163,6 +168,7 @@ struct BillListView: View {
                                         .foregroundColor(activeFilter == .stats ? Color("appAccent") : .secondary)
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityIdentifier("bill.filter.stats")
                                 .help("金额统计")
                             )
                         }) { (b: Bill) in
@@ -219,6 +225,7 @@ struct BillListView: View {
                 }
                 .buttonStyle(.borderless)
                 .foregroundColor(.secondary)
+                .accessibilityIdentifier("bill.filter.clear")
                 Button("应用") {
                     viewModel.filterStartDate = dateToString(draftStart)
                     viewModel.filterEndDate = dateToString(draftEnd)
@@ -227,6 +234,7 @@ struct BillListView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(Color("appAccent"))
+                .accessibilityIdentifier("bill.filter.apply")
             }
             .frame(maxWidth: .infinity, alignment: .center)
         }
@@ -271,12 +279,14 @@ struct BillListView: View {
                 }
                 .buttonStyle(.borderless)
                 .foregroundColor(.secondary)
+                .accessibilityIdentifier("bill.filter.clear")
                 Button("应用") {
                     Task { await viewModel.load() }
                     activeFilter = nil
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(Color("appAccent"))
+                .accessibilityIdentifier("bill.filter.apply")
             }
             .frame(maxWidth: .infinity, alignment: .center)
         }
@@ -318,12 +328,14 @@ struct BillListView: View {
                 }
                 .buttonStyle(.borderless)
                 .foregroundColor(.secondary)
+                .accessibilityIdentifier("bill.filter.clear")
                 Button("应用") {
                     Task { await viewModel.load() }
                     activeFilter = nil
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(Color("appAccent"))
+                .accessibilityIdentifier("bill.filter.apply")
             }
             .frame(maxWidth: .infinity, alignment: .center)
         }
@@ -347,6 +359,7 @@ struct BillListView: View {
             }
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("bill.filter.category.\(label)")
     }
 
     private func radioRow(_ label: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
@@ -362,6 +375,7 @@ struct BillListView: View {
             }
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("bill.filter.owner.\(label)")
     }
 
     private var statsPanel: some View {
@@ -374,6 +388,7 @@ struct BillListView: View {
                     Text("\(viewModel.billStats?.count ?? 0)")
                         .font(.system(size: 18, weight: .medium))
                         .monospacedDigit()
+                        .accessibilityIdentifier("bill.stats.count")
                 }
                 VStack(alignment: .leading, spacing: 3) {
                     Text("合计")
@@ -383,6 +398,7 @@ struct BillListView: View {
                         .font(.system(size: 18, weight: .semibold))
                         .foregroundColor(Color("appAccent"))
                         .monospacedDigit()
+                        .accessibilityIdentifier("bill.stats.total")
                 }
                 Spacer()
                 if viewModel.isLoadingStats {

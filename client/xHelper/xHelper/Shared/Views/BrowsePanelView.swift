@@ -137,6 +137,7 @@ private struct SelectionToolbar<Trailing: View>: View {
             .buttonStyle(.plain)
             .keyboardShortcut(.escape, modifiers: [])
             .help(cancelHelp)
+            .accessibilityIdentifier("selection.cancel")
 
             Divider()
                 .frame(height: 14)
@@ -511,6 +512,7 @@ struct PanelTabView: View {
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .help("点击切换读者层级：成品 / 底稿 / 全部")
+                    .accessibilityIdentifier("document.audience")
                 }
 
                 if documentVM.mode == .cloud {
@@ -586,19 +588,22 @@ struct PanelTabView: View {
             if panel == .documents && documentVM.mode != .trash {
                 headerSearchToggle(
                     active: docSearchActive,
-                    help: documentVM.mode == .cloud ? "搜索并高亮标签" : "搜索文档"
+                    help: documentVM.mode == .cloud ? "搜索并高亮标签" : "搜索文档",
+                    identifier: "panel.search.toggle"
                 ) { toggleDocSearch() }
             } else if panel == .bills {
                 headerSearchToggle(
                     active: billSearchOpen || !billVM.keyword.isEmpty,
-                    help: "搜索账单"
+                    help: "搜索账单",
+                    identifier: "panel.search.toggle"
                 ) { toggleBillSearch() }
             }
             #if os(macOS)
             if panel == .artifacts {
                 headerSearchToggle(
                     active: artifactSearchActive,
-                    help: artifactVM.mode == .cloud ? "搜索并高亮标签" : "搜索页面"
+                    help: artifactVM.mode == .cloud ? "搜索并高亮标签" : "搜索页面",
+                    identifier: "panel.search.toggle"
                 ) { toggleArtifactSearch() }
             }
             #endif
@@ -798,6 +803,7 @@ struct PanelTabView: View {
             .buttonStyle(.plain)
             .disabled(imageVM.items.isEmpty)
             .help("全选已加载的图片")
+            .accessibilityIdentifier("selection.all")
 
             Button {
                 isConfirmingImageBatchDelete = true
@@ -813,6 +819,7 @@ struct PanelTabView: View {
             .buttonStyle(.plain)
             .disabled(imageVM.selectedIDs.isEmpty || imageVM.isDeleting)
             .help("删除所选图片")
+            .accessibilityIdentifier("selection.delete")
         }
     }
 
@@ -838,6 +845,7 @@ struct PanelTabView: View {
             .buttonStyle(.plain)
             .disabled(documentVM.selectedDocumentIDs.isEmpty)
             .help("删除所选文档")
+            .accessibilityIdentifier("selection.delete")
 
             Button {
                 downloadSelectedDocuments()
@@ -924,6 +932,7 @@ struct PanelTabView: View {
             .buttonStyle(.plain)
             .disabled(artifactVM.items.isEmpty)
             .help("全选已加载的页面")
+            .accessibilityIdentifier("selection.all")
 
             Button {
                 isConfirmingArtifactBatchDelete = true
@@ -939,6 +948,7 @@ struct PanelTabView: View {
             .buttonStyle(.plain)
             .disabled(artifactVM.selectedIDs.isEmpty || artifactVM.isDeleting)
             .help("删除所选页面")
+            .accessibilityIdentifier("selection.delete")
         }
     }
 
@@ -954,7 +964,12 @@ struct PanelTabView: View {
         max(memoryVM.minTopicCount, memoryVM.cloudTopics.first?.count ?? 1)
     }
 
-    private func headerSearchToggle(active: Bool, help: String, action: @escaping () -> Void) -> some View {
+    private func headerSearchToggle(
+        active: Bool,
+        help: String,
+        identifier: String,
+        action: @escaping () -> Void
+    ) -> some View {
         Button(action: action) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 12))
@@ -962,6 +977,7 @@ struct PanelTabView: View {
         }
         .buttonStyle(.plain)
         .help(help)
+        .accessibilityIdentifier(identifier)
     }
 
     // MARK: - 面板内容
@@ -1189,6 +1205,7 @@ private struct TransientSearchPanel: View {
                             .textFieldStyle(.plain)
                             .font(.system(size: 12))
                             .onSubmit(runSearch)
+                            .accessibilityIdentifier("panel.search.input")
 
                         fieldToggles(fields)
                     }
@@ -1205,6 +1222,7 @@ private struct TransientSearchPanel: View {
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: 12))
                         .onSubmit(runSearch)
+                        .accessibilityIdentifier("panel.search.input")
                 }
 
                 if !trimmed.isEmpty {
@@ -1217,6 +1235,7 @@ private struct TransientSearchPanel: View {
                     }
                     .buttonStyle(.plain)
                     .help("清空搜索")
+                    .accessibilityIdentifier("panel.search.clear")
                 }
 
                 if !live {
@@ -1230,6 +1249,7 @@ private struct TransientSearchPanel: View {
                     .tint(Color("appAccent"))
                     .controlSize(.small)
                     .disabled(trimmed.isEmpty)
+                    .accessibilityIdentifier("panel.search.submit")
                 }
             }
 

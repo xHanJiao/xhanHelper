@@ -22,7 +22,6 @@ final class LayoutProbe: ObservableObject {
         case middleCard = "middle_card"
         case rightSidebar = "right_sidebar"
         case rightSeam = "right_seam"
-        case rightHandle = "right_handle"
         case topbarTrailing = "topbar_trailing"
         case topbarTrailingButtons = "topbar_trailing_buttons"
         case topbarConversation = "topbar_conversation"

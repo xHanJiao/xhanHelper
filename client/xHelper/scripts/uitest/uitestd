@@ -1,0 +1,31 @@
+#!/bin/bash
+# 设备队列 CLI/daemon 薄入口：设置 PYTHONPATH 后 exec python3 -m uitest.drivers.uitestd。
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+export PYTHONPATH="$SCRIPT_DIR/..${PYTHONPATH:+:$PYTHONPATH}"
+
+rotate_log() {
+  local file="$1"
+  [ -f "$file" ] || return 0
+  local size
+  size=$(stat -f%z "$file" 2>/dev/null || echo 0)
+  case "$size" in
+    ''|*[!0-9]*) size=0 ;;
+  esac
+  if [ "$size" -gt 5242880 ]; then
+    if cp -p "$file" "$file.1" 2>/dev/null && : > "$file" 2>/dev/null; then
+      :
+    else
+      echo "warning: 轮转 daemon 日志失败：$file" >&2
+    fi
+  fi
+}
+
+if [ "${1:-}" = "serve" ]; then
+  LOG_DIR="${HOME}/Library/Logs"
+  rotate_log "$LOG_DIR/xhanHelper-uitestd.out.log"
+  rotate_log "$LOG_DIR/xhanHelper-uitestd.err.log"
+fi
+
+exec python3 -m uitest.drivers.uitestd "$@"

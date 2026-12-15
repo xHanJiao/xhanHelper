@@ -1,0 +1,75 @@
+{
+  "docs/bugs/013-left-sidebar-drag-overflow.md": {
+    "status": "retired",
+    "sample": "tests/xhan_helper/test_layout.py::test_bug_resize_seam_drag",
+    "note": "左栏已删除；同一类「拖宽越界 / 卡片出窗」由分隔线拖拽 + 窗口底线样例覆盖。"
+  },
+  "docs/bugs/014-pip-shrink-sidebar-overflow.md": {
+    "status": "automated",
+    "sample": "tests/xhan_helper/test_layout.py::test_bug_014_pip_floor",
+    "note": "PiP 底线与右栏出窗；旧左栏路径已退役。"
+  },
+  "docs/bugs/025-right-sidebar-width-jump-on-browser.md": {
+    "status": "automated",
+    "sample": "tests/xhan_helper/test_layout.py::test_bug_025_tab_switch_keeps_sidebar_width",
+    "note": "原 middleMinimized 已删除，保留「切功能宽度不变」契约。"
+  },
+  "docs/bugs/032-macos-plan-subagent-overlay-layout.md": {
+    "status": "automated",
+    "sample": "tests/xhan_helper/test_layout.py::test_bug_032_composer_stack",
+    "note": "注入 plan + subagent；断顺序、面板封顶、不压输入栏。"
+  },
+  "docs/bugs/033-macos-window-min-width-guard-lost/bug.md": {
+    "status": "automated",
+    "sample": "tests/xhan_helper/test_layout.py::test_bug_033_window_min_width",
+    "note": "store → contentMinSize → 实际内容宽；交互拖窗沿另放 regress。"
+  },
+  "docs/bugs/034-topbar-center-group-pressed-on-card.md": {
+    "status": "automated",
+    "sample": "tests/xhan_helper/test_layout.py::test_bug_034_topbar_clears_card",
+    "note": "参数化 822 / 995 / 1036 / 1200 × 侧栏宽。"
+  },
+  "docs/bugs/036-macos-reader-scroll-lost-on-width-change.md": {
+    "status": "script",
+    "sample": "client/xHelper/scripts/check-reader-html.sh",
+    "note": "正文档重排（改 .page 宽 + resize）后锚点不漂；WK 真引擎探针仍可做人工复核。"
+  },
+  "docs/bugs/039-macos-pdf-export-cut-lines.md": {
+    "status": "export",
+    "note": "PDF 分页不是屏幕布局；另立 check-pdf-pagination.sh，逐页抽文字断言无横切 / 重复。"
+  },
+  "docs/bugs/085-macos-tray-upload-badge-stretch.md": {
+    "status": "automated",
+    "sample": "tests/xhan_helper/test_layout.py::test_bug_085_tray_cells",
+    "note": "DEBUG 桥注入 uploaded / uploading 两态；断 56 + 角标包含。"
+  },
+  "docs/bugs/right-sidebar-resize-broken.md": {
+    "status": "automated",
+    "sample": "tests/xhan_helper/test_layout.py::test_bug_resize_seam_drag",
+    "note": "拖 120pt，Δcard ≈ −Δsidebar，不重叠；regress。"
+  },
+  "docs/bugs/006-css-overflow-clip-svg-animal.md": {
+    "status": "web",
+    "note": "Web 前端 CSS overflow；另立 Playwright / 前端几何样例，不混进 macOS 套件。"
+  },
+  "docs/bugs/030-mac-window-material-gray-flicker.md": {
+    "status": "visual",
+    "note": "材质灰闪是视觉竞态，不是几何；L3 / 真机，几何硬测会假绿。"
+  },
+  "docs/bugs/063-chat-autoscroll-stops-behind-composer.md": {
+    "status": "web",
+    "note": "Web 前端滚动跟随；另立前端样例。"
+  },
+  "docs/bugs/067-mission-control-blank-parking-window.md": {
+    "status": "window-management",
+    "note": "OS 停车窗包围盒，不是 app 内布局；另立 CGWindowList 探针。"
+  },
+  "docs/bugs/078-collapsed-composer-scroll-btn-overlap.md": {
+    "status": "web",
+    "note": "Web 前端收起态浮层重叠；另立 Playwright 几何样例。"
+  },
+  "docs/bugs/086-macos-inputbar-material-flicker.md": {
+    "status": "visual",
+    "note": "输入胶囊材质闪，不是几何；L3 / 真机，结构探针只能防回退。"
+  }
+}

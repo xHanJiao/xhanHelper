@@ -6,9 +6,18 @@
 #   --ship        验收门：先跑 server ci / ci-frontend / swift test，再从当前 worktree
 #                 自起独立后端（SQLite 测试库）+ 独立测试用户，跑 UI 套件 + 真实旅程
 #   --regress     完整回归：--ship + 8 条 API 工具旅程 + 用例清单完整性（约 10–15 分钟）
+#   --safe        强制安全档：即使给了 -k 也排除 regress / intrusive
 #   --dev-server  不走全门，只跑 UI 套件/旅程（优先复用本 worktree 的 :8080，否则自起）
+#   --own-server  配合 --dev-server：忽略 :8080，强制自起独立后端
 #   --allow-foreign-server  配合 XHAN_UITEST_DEV_SERVER：允许连不属于当前 worktree 的服务器
+#   --out DIR     指定报告目录（协调器给每个作业包独立目录）
+#   --build-only  只跑代码门 + 构建基准 app，不启动实例
+#   --app PATH    复用已构建/已克隆的 app（跳过 xcodebuild；协调器用）
+#   --port-start N  后端端口从 N 起找 10 个空位（协调器给每个 job 分不重叠的段）
+#   --no-app      不启动 App（只跑 API 旅程等不依赖原生 UI 的用例）
+#   --skip-gate   跳过代码门（协调器构建作业已经跑过）
 #   --keep        保留实例与自起后端（等价 XHAN_KEEP_INSTANCE=1）
+#   --doctor      只读列出本机 xhanHelper 进程的归属（prod / dev / uitest:<slug>）并退出
 #   --            后面的参数原样传给 pytest（如 -k native_05；配 --ship/--regress 时不是完整门）
 #
 # 侵入用例（intrusive：物理拖拽/菜单/文件面板/键盘）默认不跑；--ship/--regress 才带上，
@@ -17,17 +26,27 @@
 # 环境变量：XHAN_UITEST_DEV_SERVER 显式指定外部服务器（默认校验归属）。
 #
 # 依赖：python3 + pytest、node + 全局 playwright、agent-desktop、peekaboo。
-# 结果落在 .opencode/html/uitest-p0b/<时间戳>/（不进 git）。
+# 结果落在 .opencode/html/uitest-p0b/<时间戳>-<slug>/（不进 git）。
 set -euo pipefail
 
 usage() {
   cat <<'EOF'
-用法：scripts/uitest/run_uitest.sh [--ship] [--regress] [--dev-server] [--allow-foreign-server] [--keep] [slug] [-- pytest 参数]
+用法：scripts/uitest/run_uitest.sh [--ship] [--regress] [--safe] [--dev-server] [--own-server] [--allow-foreign-server] [--keep] [--out DIR] [--build-only] [--app PATH] [--no-app] [--fake-llm] [--skip-gate] [slug] [-- pytest 参数]
   --ship        验收门：先跑 server ci / ci-frontend / swift test，再从当前 worktree 自起独立后端（SQLite）+ 真实旅程
   --regress     完整回归：--ship + 8 条 API 工具旅程 + 用例清单完整性
+  --safe        强制安全档（带 -k 也排除 regress / intrusive）
   --dev-server  只跑 UI 套件/旅程（优先复用本 worktree 的 :8080，否则自起）
+  --own-server  配合 --dev-server：忽略 :8080，强制自起独立后端
   --allow-foreign-server  允许连不属于当前 worktree 的服务器（只改客户端时用）
+  --out DIR     指定报告目录
+  --build-only  只跑代码门 + 构建基准 app，不启动实例
+  --app PATH    复用已构建/已克隆的 app（跳过 xcodebuild）
+  --port-start N  后端端口从 N 起找 10 个空位（协调器给每个 job 分不重叠的段）
+  --no-app      不启动 App（只跑不依赖原生 UI 的用例）
+  --fake-llm    自起后端接本地脚本化 LLM（API worker 用；必须 --own-server/--ship）
+  --skip-gate   跳过代码门
   --keep        保留实例与自起后端（等价 XHAN_KEEP_INSTANCE=1）
+  --doctor      只读列出本机 xhanHelper 进程的归属（prod / dev / uitest:<slug>）并退出
   --            后面的参数原样传给 pytest（如 -k native_05；配 --ship/--regress 时不是完整门）
 默认只跑安全档（不碰鼠标/前台）；--ship/--regress 才带侵入用例，且需要电脑空闲。
 EOF
@@ -38,6 +57,17 @@ REGRESS=0
 DEV_SERVER=0
 ALLOW_FOREIGN=0
 KEEP=0
+DOCTOR=0
+SAFE=0
+BUILD_ONLY=0
+NO_APP=0
+OWN_SERVER=0
+FAKE_LLM=0
+SKIP_GATE=0
+PARTIAL=0
+APP_REUSE=""
+OUT_OVERRIDE=""
+PORT_START=""
 SLUG=""
 PYTEST_ARGS=()
 ORIG_ARGS=("$@")
@@ -45,9 +75,19 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --ship) SHIP=1; shift ;;
     --regress) REGRESS=1; SHIP=1; shift ;;
+    --safe) SAFE=1; shift ;;
     --dev-server) DEV_SERVER=1; shift ;;
+    --own-server) OWN_SERVER=1; shift ;;
     --allow-foreign-server) ALLOW_FOREIGN=1; shift ;;
+    --out) OUT_OVERRIDE="${2:?--out 需要目录}"; shift 2 ;;
+    --build-only) BUILD_ONLY=1; shift ;;
+    --app) APP_REUSE="${2:?--app 需要路径}"; shift 2 ;;
+    --port-start) PORT_START="${2:?--port-start 需要端口号}"; shift 2 ;;
+    --no-app) NO_APP=1; shift ;;
+    --fake-llm) FAKE_LLM=1; shift ;;
+    --skip-gate) SKIP_GATE=1; shift ;;
     --keep) KEEP=1; shift ;;
+    --doctor) DOCTOR=1; shift ;;
     -h|--help) usage; exit 0 ;;
     --) shift; PYTEST_ARGS=("$@"); break ;;
     -*) echo "error: 未知参数 $1" >&2; exit 2 ;;
@@ -58,30 +98,102 @@ while [ $# -gt 0 ]; do
 done
 SLUG="${SLUG:-uitest-probe}"
 if [ "$KEEP" = "1" ]; then export XHAN_KEEP_INSTANCE=1; fi
+if [ "$OWN_SERVER" = "1" ]; then DEV_SERVER=1; fi
+if [ "$NO_APP" = "1" ] && [ "$SHIP" != "1" ] && [ "$DEV_SERVER" != "1" ]; then
+  echo "error: --no-app 需要 --dev-server 或 --ship（API 用例要有测试后端，否则会静默 skip）" >&2
+  exit 2
+fi
+if [ "$FAKE_LLM" = "1" ] && [ "$SHIP" != "1" ] && [ "$OWN_SERVER" != "1" ]; then
+  echo "error: --fake-llm 需要 --own-server 或 --ship（复用外部后端时改不了它的 LLM 地址）" >&2
+  exit 2
+fi
+
 REMOTE=0
 if [ "$SHIP" = "1" ] || [ "$DEV_SERVER" = "1" ]; then REMOTE=1; fi
+# 完整门配了 pytest 过滤参数（-k / nodeid）时只跑子集：结果要标成「非完整门」。
+# 协调器的并行分片也带过滤参数，但各分片合起来是完整门；分片自己标 partial 会让汇总报告误报。
+if [ "$SHIP" = "1" ] && [ ${#PYTEST_ARGS[@]} -gt 0 ] && [ "${XHAN_UITEST_SHARDED:-0}" != "1" ]; then
+  PARTIAL=1
+fi
+REPORT_TITLE="xhanHelper UI 测试报告"
+if [ "$PARTIAL" = "1" ]; then
+  REPORT_TITLE="xhanHelper UI 测试报告（非完整门：只跑了 pytest 过滤子集）"
+fi
 EXPLICIT_SERVER="${XHAN_UITEST_DEV_SERVER:-}"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+SELF="$SCRIPT_DIR/$(basename "$0")"
+TARGET_DIR="$SCRIPT_DIR/targets/xhan_helper"
+
+if [ "$DOCTOR" = "1" ]; then
+  exec python3 "$TARGET_DIR/doctor.py"
+fi
+export PYTHONPATH="$SCRIPT_DIR/..${PYTHONPATH:+:$PYTHONPATH}"
+export XHAN_UITEST_LOCK_DIR="${XHAN_UITEST_LOCK_DIR:-$HOME/Library/Caches/xhanHelper-uitest/locks}"
+
+# 清单预检：文档/用例集合漂移 <3s 报错，不等到门跑完才发现。
+python3 -m uitest.drivers.catalog --check
+if [ "$REGRESS" = "1" ]; then
+  python3 -m uitest.drivers.inventory check --regress
+fi
+
+# 完整门并发守卫：另一个 --ship/--regress 正在跑时默认拒绝（协调器会预先持有 gate 锁）。
+if [ "$SHIP" = "1" ] && [ "${XHAN_UITEST_GATE_LOCKED:-0}" != "1" ]; then
+  if [ ${#ORIG_ARGS[@]} -gt 0 ]; then
+    exec python3 "$SCRIPT_DIR/drivers/locks.py" run --timeout 0 gate -- \
+      env XHAN_UITEST_GATE_LOCKED=1 "$SELF" "${ORIG_ARGS[@]}"
+  fi
+  exec python3 "$SCRIPT_DIR/drivers/locks.py" run --timeout 0 gate -- \
+    env XHAN_UITEST_GATE_LOCKED=1 "$SELF"
+fi
+
 # 一个实例同时只跑一套用例（跨 worktree 生效）
 if [ "${XHAN_INSTANCE_LOCKED:-0}" != "1" ]; then
   # bash 3.2 + `set -u` 下空数组展开会报 unbound，必须分两条写，别合并。
   if [ ${#ORIG_ARGS[@]} -gt 0 ]; then
-    exec python3 "$SCRIPT_DIR/locks.py" run "instance:$SLUG" -- \
-      env XHAN_INSTANCE_LOCKED=1 "$0" "${ORIG_ARGS[@]}"
+    exec python3 "$SCRIPT_DIR/drivers/locks.py" run "instance:$SLUG" -- \
+      env XHAN_INSTANCE_LOCKED=1 "$SELF" "${ORIG_ARGS[@]}"
   fi
-  exec python3 "$SCRIPT_DIR/locks.py" run "instance:$SLUG" -- \
-    env XHAN_INSTANCE_LOCKED=1 "$0"
+  exec python3 "$SCRIPT_DIR/drivers/locks.py" run "instance:$SLUG" -- \
+    env XHAN_INSTANCE_LOCKED=1 "$SELF"
 fi
 ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
 OUT_ROOT="$ROOT/.opencode/html/uitest-p0b"
 STAMP=$(date +%Y%m%d-%H%M%S)
-OUT="$OUT_ROOT/$STAMP"
+if [ -n "$OUT_OVERRIDE" ]; then
+  OUT="$OUT_OVERRIDE"
+else
+  OUT="$OUT_ROOT/$STAMP-$SLUG"
+fi
+
+# 磁盘满时构建/落库会半途失败，提前拒绝，并指到清理入口。
+MIN_FREE_GB="${XHAN_UITEST_MIN_FREE_GB:-15}"
+AVAIL_KB=$(df -k /System/Volumes/Data 2>/dev/null | awk 'NR==2 {print $4}')
+if [ -n "$AVAIL_KB" ] && [ "$AVAIL_KB" -lt $((MIN_FREE_GB * 1024 * 1024)) ]; then
+  echo "error: 可用空间不足 ${MIN_FREE_GB}G（当前 $((AVAIL_KB / 1024 / 1024))G）；先跑 make uitest-clean" >&2
+  exit 3
+fi
 
 python3 -c "import pytest" 2>/dev/null || {
   echo "error: 缺 pytest；先 python3 -m pip install --user pytest" >&2
   exit 2
 }
+# 没有插件（或版本不符）就等于没有超时，必须显式拦住（pytest.ini 的 timeout 才会生效）。
+python3 -c "import importlib.metadata as m, sys; sys.exit(0 if m.version('pytest-timeout') == '2.4.0' else 1)" 2>/dev/null || {
+  echo "error: 缺 pytest-timeout 2.4.0（或版本不符）；先 python3 -m pip install --user pytest-timeout==2.4.0" >&2
+  exit 2
+}
+# 真实 LLM 旅程的单个 turn 就允许 150s，180s 太紧；其它档保持 180s。
+TEST_TIMEOUT="${XHAN_UITEST_TEST_TIMEOUT:-180}"
+if [ "$REGRESS" = "1" ] && [ -z "${XHAN_UITEST_TEST_TIMEOUT:-}" ]; then
+  TEST_TIMEOUT=300
+fi
+case "$TEST_TIMEOUT" in
+  ''|*[!0-9]*)
+    echo "error: XHAN_UITEST_TEST_TIMEOUT 必须是非负整数（秒）：$TEST_TIMEOUT" >&2
+    exit 2 ;;
+esac
+FAULTHANDLER_TIMEOUT=$(( TEST_TIMEOUT > 15 ? TEST_TIMEOUT - 10 : 0 ))
 command -v node >/dev/null || { echo "error: 缺 node" >&2; exit 2; }
 if [ "$REMOTE" = "1" ]; then
   command -v go >/dev/null || { echo "error: 缺 go（自起后端需要）" >&2; exit 2; }
@@ -126,11 +238,11 @@ printf '[]\n' > "$GATE_JSON"
 
 record_gate_result() {
   local key="$1" label="$2" rc="$3" seconds="$4" log_name="$5"
-  if ! python3 - "$GATE_JSON" "$key" "$label" "$rc" "$seconds" "$log_name" <<'PY'
+  if ! python3 - "$GATE_JSON" "$key" "$label" "$rc" "$seconds" "$log_name" "$PARTIAL" <<'PY'
 import json
 import sys
 
-path, key, label, rc, seconds, log = sys.argv[1:7]
+path, key, label, rc, seconds, log, partial = sys.argv[1:8]
 try:
     with open(path, encoding="utf-8") as fh:
         data = json.load(fh)
@@ -142,6 +254,7 @@ data.append({
     "rc": int(rc),
     "seconds": int(seconds),
     "log": log,
+    "partial": int(partial),
 })
 with open(path, "w", encoding="utf-8") as fh:
     json.dump(data, fh, ensure_ascii=False, indent=2)
@@ -178,14 +291,28 @@ INSTANCE="$ROOT/.opencode/uitest/instances/$SLUG.json"
 write_gate_report() {
   local fallback="$OUT/instance-gate.json"
   printf '{"slug":"%s","note":"验收门失败，UI 未启动"}\n' "$SLUG" > "$fallback"
-  python3 "$SCRIPT_DIR/report.py" \
+  python3 -m uitest.drivers.report \
     --slug "$SLUG" \
+    --title "$REPORT_TITLE" \
+    --tests-dir "$SCRIPT_DIR/tests/xhan_helper" \
     --junit "$OUT/pytest-missing.xml" \
     --cef-log "$OUT/cef-missing.log" \
     --instance "$fallback" \
     --gate-json "$GATE_JSON" \
     --out "$OUT/report.html"
 }
+
+# 全屏提示蒙版（仅侵入用例期间）：所有运行都预编译，pytest 的 intrusive_idle_guard 按需起停。
+# 不能只在 --ship 编译：`--dev-server -- -m intrusive` 单跑侵入时同样需要提示。
+NOTICE_BIN=""
+if [ "$NO_APP" != "1" ] && [ "${XHAN_UITEST_NOTICE:-1}" != "0" ] && command -v swiftc >/dev/null 2>&1; then
+  NOTICE_BIN="$OUT/notice"
+  if ! swiftc -O -o "$NOTICE_BIN" "$SCRIPT_DIR/drivers/notice.swift" >/dev/null 2>&1; then
+    echo "warning: 提示蒙版编译失败，侵入用例期间不显示蒙版" >&2
+    NOTICE_BIN=""
+  fi
+fi
+export XHAN_UITEST_NOTICE_BIN="$NOTICE_BIN"
 
 # 无论成功/失败都停实例（8GB 机不养闲进程）；要留着手工点，--keep 或 XHAN_KEEP_INSTANCE=1。
 cleanup() {
@@ -195,6 +322,12 @@ cleanup() {
     fi
     if [ "${FAKE_ARK_OWNED:-0}" = "1" ] && [ -n "${FAKE_ARK_PID:-}" ]; then
       echo "==> 保留假方舟：pid=${FAKE_ARK_PID}（停止：kill ${FAKE_ARK_PID}）" >&2
+    fi
+    if [ "${FAKE_LLM_OWNED:-0}" = "1" ] && [ -n "${FAKE_LLM_PID:-}" ]; then
+      echo "==> 保留假 LLM：pid=${FAKE_LLM_PID}（停止：kill ${FAKE_LLM_PID}）" >&2
+    fi
+    if [ "${FAULT_PROXY_OWNED:-0}" = "1" ] && [ -n "${FAULT_PROXY_PID:-}" ]; then
+      echo "==> 保留故障代理：${FAULT_PROXY_URL}（停止：kill ${FAULT_PROXY_PID}）" >&2
     fi
     return
   fi
@@ -215,15 +348,29 @@ cleanup() {
     fi
     echo "==> 已停止假方舟（pid=${FAKE_ARK_PID}）"
   fi
-  (cd "$SCRIPT_DIR" && python3 - "$SLUG" <<'PYCLEAN'
+  if [ "${FAKE_LLM_OWNED:-0}" = "1" ] && [ -n "${FAKE_LLM_PID:-}" ]; then
+    if kill -0 "$FAKE_LLM_PID" 2>/dev/null; then
+      kill "$FAKE_LLM_PID" 2>/dev/null || true
+      for _ in $(seq 1 10); do kill -0 "$FAKE_LLM_PID" 2>/dev/null || break; sleep 0.1; done
+      kill -9 "$FAKE_LLM_PID" 2>/dev/null || true
+    fi
+    echo "==> 已停止假 LLM（pid=${FAKE_LLM_PID}）"
+  fi
+  if [ "${FAULT_PROXY_OWNED:-0}" = "1" ] && [ -n "${FAULT_PROXY_PID:-}" ]; then
+    kill "$FAULT_PROXY_PID" 2>/dev/null || true
+    for _ in $(seq 1 10); do kill -0 "$FAULT_PROXY_PID" 2>/dev/null || break; sleep 0.1; done
+    kill -9 "$FAULT_PROXY_PID" 2>/dev/null || true
+    echo "==> 已停止故障代理（pid=${FAULT_PROXY_PID}）"
+  fi
+  python3 - "$SLUG" <<'PYCLEAN' || true
 import sys
-from bridge_client import Bridge
+from uitest.drivers.bridge_client import Bridge
+from uitest.targets.xhan_helper.config import bridge_info_path
 try:
-    Bridge.for_slug(sys.argv[1]).quit()
+    Bridge.from_info_file(bridge_info_path(sys.argv[1])).quit()
 except Exception:
     pass
 PYCLEAN
-  ) || true
   local APP=""
   APP=$(jq -r '.app // empty' "$INSTANCE" 2>/dev/null || true)
   local PID=""
@@ -254,19 +401,22 @@ PYCLEAN
     rm -f "$BRIDGE_FILE"
     if [ "$REMOTE" = "1" ]; then
       # 实例已停，清掉测试用户登录态（下一轮会重新注册）；--keep 在上面已提前返回。
-      python3 "$SCRIPT_DIR/dev_auth.py" clear --slug "$SLUG" \
+      python3 "$TARGET_DIR/dev_auth.py" clear --slug "$SLUG" \
         || echo "warning: 清理测试用户登录态失败" >&2
     fi
     echo "==> 已停止实例"
+    # 数据根里的 CEF 缓存 / SQLite / 书是每次 run 几十到上百 MB 的大头；
+    # --keep 才保留，失败现场已经在 OUT/artifacts 里。
+    python3 -m uitest.targets.xhan_helper.adapter cleanup --slug "$SLUG" >/dev/null 2>&1 || true
   else
     echo "warning: 实例未退出（pid=${PID}），保留 $BRIDGE_FILE" >&2
   fi
 }
 trap cleanup EXIT
 
-if [ "$SHIP" = "1" ]; then
-  if [ ${#PYTEST_ARGS[@]} -gt 0 ]; then
-    echo "warning: --ship/--regress 配了 pytest 过滤参数，本次不是完整门" >&2
+if [ "$SHIP" = "1" ] && [ "$SKIP_GATE" != "1" ]; then
+  if [ "$PARTIAL" = "1" ]; then
+    echo "warning: --ship/--regress 配了 pytest 过滤参数，本次不是完整门（gate.json partial=1，报告标题会标注）" >&2
   fi
   SHIP_OK=1
   run_stage backend "后端 build/vet/test（make ci）" make -C "$ROOT/server" ci || SHIP_OK=0
@@ -284,6 +434,16 @@ if [ "$SHIP" = "1" ]; then
   echo "==> [ship] 验收门通过"
 fi
 
+# 协调器构建作业：只构建基准 app（远程模式跳过内嵌后端），不启动实例。
+if [ "$BUILD_ONLY" = "1" ]; then
+  BUILD_ARGS=("$SLUG")
+  if [ "$REMOTE" = "1" ]; then BUILD_ARGS+=(--remote-server); fi
+  echo "==> [build] 构建基准 app（slug=${SLUG}）"
+  "$TARGET_DIR/build_instance.sh" "${BUILD_ARGS[@]}"
+  echo "==> [build] 完成：$INSTANCE"
+  exit 0
+fi
+
 # —— 后端选择 ——
 # --ship 永远从当前 worktree 自起（避免验到旧进程/别的 worktree 的代码），后端用独立
 # SQLite 测试库（APP_ENV=test + 数据根在报告目录），不写共享 dev MySQL；--dev-server 优先
@@ -294,6 +454,12 @@ SERVER_LOG=""
 SERVER_OWNED=0
 FAKE_ARK_PID=""
 FAKE_ARK_OWNED=0
+FAKE_LLM_PID=""
+FAKE_LLM_OWNED=0
+FAKE_LLM_BASE_URL=""
+FAULT_PROXY_PID=""
+FAULT_PROXY_OWNED=0
+FAULT_PROXY_URL=""
 
 same_dir() {
   [ -d "$1" ] && [ -d "$2" ] || return 1
@@ -302,7 +468,7 @@ same_dir() {
 
 start_own_server() {
   local env_out env_file borrowed port data_root fake_port_file fake_port fake_log
-  if ! env_out=$(python3 "$SCRIPT_DIR/dev_auth.py" env-file --root "$ROOT" 2>/dev/null); then
+  if ! env_out=$(python3 "$TARGET_DIR/dev_auth.py" env-file --root "$ROOT" 2>/dev/null); then
     echo "error: 找不到启动后端用的 server/.env（当前 worktree 和主 worktree 都没有）" >&2
     return 1
   fi
@@ -310,22 +476,39 @@ start_own_server() {
   if [ "$borrowed" = "1" ]; then
     echo "warning: 当前 worktree 没有 server/.env，借用主 worktree 的（只读）：$env_file" >&2
   fi
-  port=$(python3 "$SCRIPT_DIR/dev_auth.py" free-port)
+  if [ -n "$PORT_START" ]; then
+    port=$(python3 "$TARGET_DIR/dev_auth.py" free-port --start "$PORT_START" --count 10)
+  else
+    port=$(python3 "$TARGET_DIR/dev_auth.py" free-port)
+  fi
   SERVER="http://localhost:$port"
   SERVER_LOG="$OUT/dev-server.log"
   data_root="$OUT/backend-data"
-  mkdir -p "$ROOT/.opencode/uitest/bin"
-  BIN="$ROOT/.opencode/uitest/bin/xhan-helper-$SLUG"
-  echo "==> [dev] 从当前 worktree 起后端：${SERVER}（独立 SQLite 测试库）"
-  if ! (cd "$ROOT/server" && go build -o "$BIN" ./cmd/xhan-helper/) >> "$OUT/gate-dev.log" 2>&1; then
-    echo "error: 后端编译失败（日志 $OUT/gate-dev.log）" >&2
-    return 1
+  # 后端二进制按源码内容寻址：同一份代码跨 run/slot 复用，不再每次留一个 50MB 文件。
+  BIN_CACHE="$ROOT/.opencode/uitest/cache/backend"
+  mkdir -p "$BIN_CACHE"
+  KEY=$(python3 "$TARGET_DIR/build_cache.py" backend-key --root "$ROOT" 2>/dev/null || true)
+  if [ -z "$KEY" ]; then
+    KEY="fallback-$(date +%Y%m%d%H%M%S)"
   fi
+  BIN="$BIN_CACHE/$KEY/xhan-helper"
+  echo "==> [dev] 从当前 worktree 起后端：${SERVER}（独立 SQLite 测试库）"
+  if [ ! -x "$BIN" ]; then
+    mkdir -p "$(dirname "$BIN")"
+    TMP="$BIN.tmp.$$"
+    if ! (cd "$ROOT/server" && go build -o "$TMP" ./cmd/xhan-helper/) >> "$OUT/gate-dev.log" 2>&1; then
+      rm -f "$TMP"
+      echo "error: 后端编译失败（日志 $OUT/gate-dev.log）" >&2
+      return 1
+    fi
+    mv "$TMP" "$BIN"
+  fi
+  python3 "$TARGET_DIR/build_cache.py" prune --dir "$BIN_CACHE" --keep 5 || true
   # 生图旅程只碰本地假方舟：不花钱、不依赖 Ark 账号权限。端口由内核分配后回写。
   fake_port_file="$OUT/fake-ark.port"
   fake_log="$OUT/fake-ark.requests.jsonl"
   rm -f "$fake_port_file" "$fake_log"
-  python3 "$SCRIPT_DIR/fake_ark.py" --port-file "$fake_port_file" --log-file "$fake_log" >> "$OUT/fake-ark.log" 2>&1 &
+  python3 "$TARGET_DIR/fake_ark.py" --port-file "$fake_port_file" --log-file "$fake_log" >> "$OUT/fake-ark.log" 2>&1 &
   FAKE_ARK_PID=$!
   FAKE_ARK_OWNED=1
   for _ in $(seq 1 50); do
@@ -352,6 +535,13 @@ start_own_server() {
     export XHAN_IMAGE_GEN_ENABLED=1
     export XHAN_IMAGE_GEN_BASE_URL="http://127.0.0.1:$fake_port"
     export XHAN_IMAGE_GEN_API_KEY="uitest-fake-key"
+    if [ -n "${FAKE_LLM_BASE_URL:-}" ]; then
+      export XHAN_LLM_BASE_URL="$FAKE_LLM_BASE_URL"
+      export XHAN_LLM_MODEL="uitest-fake-llm"
+      export XHAN_EMBEDDING_BASE_URL="$FAKE_LLM_BASE_URL"
+      export XHAN_EMBEDDING_MODEL="uitest-fake-embedding"
+      export XHAN_EMBEDDING_API_KEY="uitest-fake-key"
+    fi
     export APP_ENV=test XHAN_SERVER_PORT="$port" XHAN_LOCAL_DATA_ROOT="$data_root" XHAN_DISABLE_BACKGROUND_TASKS=1
     exec "$BIN" >> "$SERVER_LOG" 2>&1
   ) &
@@ -381,7 +571,7 @@ start_own_server() {
 
 check_server_owner() {
   local cwd
-  cwd=$(python3 "$SCRIPT_DIR/dev_auth.py" server-cwd --server "$SERVER" 2>/dev/null || true)
+  cwd=$(python3 "$TARGET_DIR/dev_auth.py" server-cwd --server "$SERVER" 2>/dev/null || true)
   if [ -n "$cwd" ] && ! same_dir "$cwd" "$ROOT/server"; then
     if [ "$ALLOW_FOREIGN" = "1" ]; then
       echo "warning: 外部服务器属于 ${cwd}，不是当前 worktree（按 --allow-foreign-server 放行）" >&2
@@ -401,41 +591,103 @@ check_server_owner() {
   fi
 }
 
+start_fake_llm() {
+  local port_file="$OUT/fake-llm.port" log_file="$OUT/fake-llm.requests.jsonl"
+  rm -f "$port_file" "$log_file"
+  python3 "$TARGET_DIR/fake_llm.py" --port-file "$port_file" --log-file "$log_file" \
+    >> "$OUT/fake-llm.log" 2>&1 &
+  FAKE_LLM_PID=$!
+  FAKE_LLM_OWNED=1
+  for _ in $(seq 1 50); do
+    [ -s "$port_file" ] && break
+    if ! kill -0 "$FAKE_LLM_PID" 2>/dev/null; then
+      echo "error: 假 LLM 启动失败（看 $OUT/fake-llm.log）" >&2
+      return 1
+    fi
+    sleep 0.1
+  done
+  local port
+  port=$(cat "$port_file" 2>/dev/null || true)
+  if [ -z "$port" ]; then
+    echo "error: 假 LLM 5s 内没有写出端口（看 $OUT/fake-llm.log）" >&2
+    return 1
+  fi
+  FAKE_LLM_BASE_URL="http://127.0.0.1:$port"
+  echo "==> [fake-llm] 脚本化 LLM：$FAKE_LLM_BASE_URL"
+}
+
+start_fault_proxy() {
+  local port_file="$OUT/fault-proxy.port"
+  rm -f "$port_file"
+  python3 "$TARGET_DIR/fault_proxy.py" --target "$SERVER" \
+    --port-file "$port_file" --log-file "$OUT/fault-proxy.jsonl" \
+    >> "$OUT/fault-proxy.log" 2>&1 &
+  FAULT_PROXY_PID=$!
+  FAULT_PROXY_OWNED=1
+  for _ in $(seq 1 50); do
+    [ -s "$port_file" ] && break
+    if ! kill -0 "$FAULT_PROXY_PID" 2>/dev/null; then
+      echo "error: 故障代理启动失败（看 $OUT/fault-proxy.log）" >&2
+      return 1
+    fi
+    sleep 0.1
+  done
+  local port
+  port=$(cat "$port_file" 2>/dev/null || true)
+  if [ -z "$port" ]; then
+    echo "error: 故障代理 5s 内没有写出端口（看 $OUT/fault-proxy.log）" >&2
+    return 1
+  fi
+  FAULT_PROXY_URL="http://127.0.0.1:$port"
+  echo "==> [regress] 故障代理：$FAULT_PROXY_URL -> $SERVER"
+}
+
 # 远程测试模式：准备后端并注册独立测试用户。失败 = UI 未验（exit 3），不假绿。
 if [ "$REMOTE" = "1" ]; then
   DEV_START=$(date +%s)
   DEV_RC=0
+  if [ "$FAKE_LLM" = "1" ]; then
+    start_fake_llm || DEV_RC=1
+  fi
   if [ "$SHIP" = "1" ]; then
     # 门只认当前 worktree 的代码：环境里残留的显式服务器可能指向旧进程，忽略。
     if [ -n "$EXPLICIT_SERVER" ]; then
       echo "warning: --ship 忽略 XHAN_UITEST_DEV_SERVER（${EXPLICIT_SERVER}），始终从当前 worktree 自起" >&2
     fi
     start_own_server || DEV_RC=1
+  elif [ "$OWN_SERVER" = "1" ]; then
+    start_own_server || DEV_RC=1
   elif [ -n "$EXPLICIT_SERVER" ]; then
     SERVER="$EXPLICIT_SERVER"
     check_server_owner || DEV_RC=1
-    SERVER_LOG=$(python3 "$SCRIPT_DIR/dev_auth.py" server-log --server "$SERVER" 2>/dev/null || true)
+    SERVER_LOG=$(python3 "$TARGET_DIR/dev_auth.py" server-log --server "$SERVER" 2>/dev/null || true)
   else
     CANDIDATE="http://localhost:8080"
-    CWD=$(python3 "$SCRIPT_DIR/dev_auth.py" server-cwd --server "$CANDIDATE" 2>/dev/null || true)
+    CWD=$(python3 "$TARGET_DIR/dev_auth.py" server-cwd --server "$CANDIDATE" 2>/dev/null || true)
     if [ -n "$CWD" ] && same_dir "$CWD" "$ROOT/server"; then
       SERVER="$CANDIDATE"
-      SERVER_LOG=$(python3 "$SCRIPT_DIR/dev_auth.py" server-log --server "$SERVER" 2>/dev/null || true)
+      SERVER_LOG=$(python3 "$TARGET_DIR/dev_auth.py" server-log --server "$SERVER" 2>/dev/null || true)
       echo "==> [dev] 复用当前 worktree 的 :8080"
     else
       start_own_server || DEV_RC=1
     fi
   fi
+  APP_SERVER="$SERVER"
+  if [ "$DEV_RC" = "0" ] && [ "$REGRESS" = "1" ]; then
+    start_fault_proxy || DEV_RC=1
+    if [ -n "$FAULT_PROXY_URL" ]; then APP_SERVER="$FAULT_PROXY_URL"; fi
+  fi
   if [ "$DEV_RC" = "0" ]; then
     set +e
-    python3 "$SCRIPT_DIR/dev_auth.py" prepare --slug "$SLUG" --server "$SERVER" --out "$OUT/dev-auth.json" \
+    python3 "$TARGET_DIR/dev_auth.py" prepare --slug "$SLUG" --server "$SERVER" \
+      --app-server "$APP_SERVER" --out "$OUT/dev-auth.json" \
       2>&1 | tee -a "$OUT/gate-dev.log"
     DEV_RC=${PIPESTATUS[0]}
     set -e
   fi
   if [ "$DEV_RC" = "0" ]; then
     set +e
-    python3 "$SCRIPT_DIR/seed.py" --server "$SERVER" --auth "$OUT/dev-auth.json" \
+    python3 "$TARGET_DIR/seed.py" --server "$SERVER" --auth "$OUT/dev-auth.json" \
       2>&1 | tee -a "$OUT/gate-dev.log"
     DEV_RC=${PIPESTATUS[0]}
     set -e
@@ -449,9 +701,26 @@ if [ "$REMOTE" = "1" ]; then
 fi
 
 UI_START=$(date +%s)
-BUILD_ARGS=("$SLUG" --launch --bridge)
-if [ "$REMOTE" = "1" ]; then BUILD_ARGS+=(--remote-server); fi
-"$SCRIPT_DIR/build_instance.sh" "${BUILD_ARGS[@]}"
+if [ "$NO_APP" = "1" ]; then
+  # API worker：不启动 App，但报告仍需要一个实例清单占位（不能伪造 pid）。
+  python3 - "$INSTANCE" "$SLUG" <<'PY'
+import json, sys
+from pathlib import Path
+path, slug = sys.argv[1:3]
+Path(path).parent.mkdir(parents=True, exist_ok=True)
+Path(path).write_text(json.dumps({
+    "slug": slug,
+    "note": "API worker（未启动 App）",
+    "remote_server": True,
+}, ensure_ascii=False, indent=2) + "\n")
+PY
+  echo "==> [api] 不启动 App（slug=${SLUG}）"
+else
+  BUILD_ARGS=("$SLUG" --launch --bridge)
+  if [ "$REMOTE" = "1" ]; then BUILD_ARGS+=(--remote-server); fi
+  if [ -n "$APP_REUSE" ]; then BUILD_ARGS+=(--reuse "$APP_REUSE"); fi
+  "$TARGET_DIR/build_instance.sh" "${BUILD_ARGS[@]}"
+fi
 
 export XHAN_UITEST_SLUG="$SLUG"
 export XHAN_UITEST_OUT="$OUT"
@@ -461,28 +730,49 @@ if [ "$REMOTE" = "1" ]; then
   export XHAN_UITEST_DEV_LOG="$SERVER_LOG"
   export XHAN_UITEST_AUTH_FILE="$OUT/dev-auth.json"
 fi
+if [ -n "$FAULT_PROXY_URL" ]; then
+  export XHAN_UITEST_FAULT_PROXY="$FAULT_PROXY_URL"
+fi
 if [ "$REGRESS" = "1" ]; then
   export XHAN_UITEST_FULL=1
 fi
 if [ "$SHIP" = "1" ]; then
   echo "==> [ui] 侵入用例开跑前会等电脑空闲 ${XHAN_UITEST_IDLE_MIN:-5}s；用户操作中会跳过（XHAN_UITEST_IDLE_GUARD=0 关闭）"
 fi
+if [ "$SAFE" = "1" ]; then
+  if [ ${#PYTEST_ARGS[@]} -gt 0 ]; then
+    for arg in "${PYTEST_ARGS[@]}"; do
+      if [ "$arg" = "-m" ] || [[ "$arg" == -m* ]]; then
+        echo "error: --safe 会强制 -m \"not regress and not intrusive\"，不要再手写 -m" >&2
+        exit 2
+      fi
+    done
+  fi
+  PYTEST_ARGS+=(-m "not regress and not intrusive")
+fi
+# 真实 LLM 旅程的单个 turn 就允许 150s，180s 太紧；其它档保持 180s。
+PYTEST_TIMEOUT_ARGS=(--timeout "$TEST_TIMEOUT" -o "faulthandler_timeout=$FAULTHANDLER_TIMEOUT")
 set +e
 if [ ${#PYTEST_ARGS[@]} -gt 0 ]; then
-  (cd "$SCRIPT_DIR" && python3 -m pytest tests -q "${PYTEST_ARGS[@]}" --junitxml="$OUT/pytest.xml") 2>&1 | tee "$OUT/pytest.log"
+  (cd "$SCRIPT_DIR" && python3 -m pytest tests/xhan_helper -q "${PYTEST_TIMEOUT_ARGS[@]}" "${PYTEST_ARGS[@]}" --junitxml="$OUT/pytest.xml") 2>&1 | tee "$OUT/pytest.log"
 elif [ "$REGRESS" = "1" ]; then
-  (cd "$SCRIPT_DIR" && python3 -m pytest tests -q --junitxml="$OUT/pytest.xml") 2>&1 | tee "$OUT/pytest.log"
+  (cd "$SCRIPT_DIR" && python3 -m pytest tests/xhan_helper -q "${PYTEST_TIMEOUT_ARGS[@]}" --junitxml="$OUT/pytest.xml") 2>&1 | tee "$OUT/pytest.log"
 elif [ "$SHIP" = "1" ]; then
-  (cd "$SCRIPT_DIR" && python3 -m pytest tests -q -m "not regress" --junitxml="$OUT/pytest.xml") 2>&1 | tee "$OUT/pytest.log"
+  (cd "$SCRIPT_DIR" && python3 -m pytest tests/xhan_helper -q "${PYTEST_TIMEOUT_ARGS[@]}" -m "not regress" --junitxml="$OUT/pytest.xml") 2>&1 | tee "$OUT/pytest.log"
 else
-  (cd "$SCRIPT_DIR" && python3 -m pytest tests -q -m "not regress and not intrusive" --junitxml="$OUT/pytest.xml") 2>&1 | tee "$OUT/pytest.log"
+  (cd "$SCRIPT_DIR" && python3 -m pytest tests/xhan_helper -q "${PYTEST_TIMEOUT_ARGS[@]}" -m "not regress and not intrusive" --junitxml="$OUT/pytest.xml") 2>&1 | tee "$OUT/pytest.log"
 fi
 PYTEST_RC=${PIPESTATUS[0]}
-(cd "$SCRIPT_DIR" && node cef_check.cjs "$SLUG") > "$OUT/cef.log" 2>&1
-CEF_RC=$?
+if [ "$NO_APP" = "1" ]; then
+  echo "PASS cef_check (skipped: no app)" > "$OUT/cef.log"
+  CEF_RC=0
+else
+  (cd "$SCRIPT_DIR" && node "$TARGET_DIR/cef_check.cjs" "$SLUG") > "$OUT/cef.log" 2>&1
+  CEF_RC=$?
+fi
 set -e
 if [ "$CEF_RC" -ne 0 ]; then
-  if ! python3 "$SCRIPT_DIR/artifacts.py" --slug "$SLUG" --out "$OUT" --name cef_check; then
+  if ! python3 -m uitest.drivers.artifacts --slug "$SLUG" --instance "$INSTANCE" --out "$OUT" --name cef_check; then
     echo "warning: CEF 失败现场落盘失败" >&2
   fi
 fi
@@ -496,8 +786,10 @@ if [ "$SHIP" = "1" ]; then
 fi
 
 
-if ! python3 "$SCRIPT_DIR/report.py" \
+if ! python3 -m uitest.drivers.report \
   --slug "$SLUG" \
+  --title "$REPORT_TITLE" \
+  --tests-dir "$SCRIPT_DIR/tests/xhan_helper" \
   --junit "$OUT/pytest.xml" \
   --cef-log "$OUT/cef.log" \
   --instance "$INSTANCE" \

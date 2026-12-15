@@ -584,12 +584,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return normal.first(where: { $0.isVisible }) ?? normal.first
     }
 
-    /// dev 构建：给 Dock 图标右下角打一个 `dev` 角标。两个 .app 的图标资源是同一份，
-    /// 不加角标在 Dock / ⌘Tab 里根本分不出谁是谁（窗口内另有顶栏 DEV 徽标）。
+    /// dev 构建：给 Dock 图标右下角打一个 `dev` 角标；测试实例打 `uitest`。
+    /// 两个 .app 的图标资源是同一份，不加角标在 Dock / ⌘Tab 里根本分不出谁是谁
+    /// （窗口内另有顶栏 DEV 徽标；测试实例的窗口标题还会带 `[uitest:<slug>]`）。
     private func applyDevIconBadgeIfNeeded() {
         guard LocalPaths.isDev, let base = NSApp.applicationIconImage else { return }
         let size = base.size
-        let label = "dev" as NSString
+        let label = (LocalPaths.instanceSlug == nil ? "dev" : "uitest") as NSString
         let font = NSFont.systemFont(ofSize: size.height * 0.115, weight: .bold)
         let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.white]
         let textSize = label.size(withAttributes: attrs)
@@ -620,6 +621,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     static func configureWindow(_ window: NSWindow) {
         // 只处理主窗口：设置窗（⌘,）要保持系统原生标题栏（D9），别被一起弄透明。
         guard window === primaryWindow else { return }
+        // 测试实例在窗口标题里带 slug：人眼（窗口菜单/AX）和 agent 都能分清是谁。
+        if let slug = LocalPaths.instanceSlug {
+            window.title = "xhanHelper [uitest:\(slug)]"
+        } else {
+            window.title = "xhanHelper"
+        }
         guard window.isOpaque else { return }
         window.isOpaque = false
         window.backgroundColor = .clear

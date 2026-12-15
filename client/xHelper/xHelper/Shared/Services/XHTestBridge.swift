@@ -3,6 +3,34 @@ import AppKit
 import Foundation
 import Network
 
+/// 测试桥读取右栏面板状态的只读入口。面板 view model 由 ContentView 私有持有，
+/// 这里用 weak registry 暴露，避免让产品代码知道测试桥。
+@MainActor
+final class PanelStateRegistry {
+    static let shared = PanelStateRegistry()
+    private init() {}
+
+    weak var bills: BillViewModel?
+    weak var memories: MemoryViewModel?
+    weak var artifacts: ArtifactViewModel?
+    weak var documents: DocumentViewModel?
+    weak var images: ImageViewModel?
+
+    func attach(
+        bills: BillViewModel,
+        memories: MemoryViewModel,
+        artifacts: ArtifactViewModel,
+        documents: DocumentViewModel,
+        images: ImageViewModel
+    ) {
+        self.bills = bills
+        self.memories = memories
+        self.artifacts = artifacts
+        self.documents = documents
+        self.images = images
+    }
+}
+
 /// Debug-only 本地测试桥（P0b）：只绑 127.0.0.1、只读/操作测试实例的浏览器状态。
 ///
 /// 开启条件：`--test-bridge` + 测试实例（`XHAN_UITEST_SLUG`，由 `TestInstance` 注入）。
@@ -10,9 +38,10 @@ import Network
 /// 空闲 30 分钟自动停止并删文件。不做任意 JS eval、不写 prod 库、不碰用户 Keychain。
 ///
 /// 协议：`GET /health`、`GET /capabilities`、`POST /command`（Bearer token）。
-/// 命令：state / open_url / open_file / clear_data / set_engine / select_tab /
-///       resize_window / set_sidebar_open / set_sidebar_width / set_pip / set_draft_attachments /
-///       set_composer_overlays / logs / quit。
+/// 命令：state / browser_data / open_url / open_file / clear_data / set_engine / select_tab /
+///       close_all_tabs / refresh_active_panel / refresh_home / resize_window / set_sidebar_open /
+///       set_sidebar_width / set_pip / set_draft_attachments / set_composer_overlays /
+///       set_panel_search / set_font_scale / set_draft_text / logs / quit。
 @MainActor
 final class XHTestBridge {
     static let shared = XHTestBridge()
@@ -217,11 +246,13 @@ final class XHTestBridge {
     // MARK: - Commands
 
     private static let commandNames = [
-        "state", "open_url", "open_file", "clear_data", "set_engine",
-        "select_tab", "reset_engine_preferences", "close_all_tabs",
+        "state", "browser_data", "open_url", "open_file", "clear_data", "set_engine",
+        "select_tab", "reset_engine_preferences", "close_all_tabs", "refresh_active_panel",
+        "refresh_home", "refresh_conversations",
         "open_file_panel", "resize_window", "set_sidebar_open", "set_sidebar_width",
         "set_pip", "set_draft_attachments", "set_composer_overlays", "show_launch_tip",
         "simulate_launch",
+        "set_panel_search", "set_font_scale", "set_draft_text",
         "logs", "quit",
     ]
 
@@ -230,6 +261,45 @@ final class XHTestBridge {
         switch command {
         case "state":
             return (200, ["ok": true, "result": state()])
+
+        case "browser_data":
+            // 只读快照：断言收藏/历史/下载的落库结果，不提供写入口。
+            let bookmarks = BookmarkStore.shared.bookmarks.map { b in
+                ["id": b.id.uuidString, "title": b.title, "url": b.url,
+                 "host": b.host, "is_folder": b.isFolder]
+            }
+            let history = HistoryStore.shared.entries.prefix(100).map { e in
+                ["id": e.id.uuidString, "title": e.title, "url": e.url, "host": e.host]
+            }
+            let downloads = DownloadHistoryStore.shared.records.prefix(100).map { r in
+                ["id": r.id.uuidString, "filename": r.filename, "state": r.state.rawValue]
+            }
+            return (200, ["ok": true, "result": [
+                "bookmarks": bookmarks,
+                "history": history,
+                "downloads": downloads,
+                "bookmarks_bar_visible": BookmarksBarState.shared.isVisible,
+            ]])
+
+        case "refresh_active_panel":
+            guard let panel = provider.rightSidebar?.activePanel else {
+                return (409, ["ok": false, "error": "右栏没有活动面板"])
+            }
+            NotificationCenter.default.post(
+                name: .sidebarPanelAction,
+                object: SidebarPanelActionEvent(panel: panel, action: .refresh)
+            )
+            return (200, ["ok": true, "result": ["panel": panel.rawValue]])
+
+        case "refresh_home":
+            // 测试用：等价一轮对话结束，让首页六路数据与面板缓存回源。
+            NotificationCenter.default.post(name: .chatTurnEnded, object: nil)
+            return (200, ["ok": true, "result": ["refreshed": true]])
+
+        case "refresh_conversations":
+            // 测试用：数据工厂直写测试库 / API 改名后，让顶栏下拉重载列表。
+            NotificationCenter.default.post(name: .conversationListNeedsRefresh, object: nil)
+            return (200, ["ok": true, "result": ["refreshed": true]])
 
         case "open_url":
             guard let raw = args["url"] as? String, let url = URL(string: raw),
@@ -312,15 +382,17 @@ final class XHTestBridge {
             return (200, ["ok": true, "result": ["reset": true]])
 
         case "close_all_tabs":
-            guard provider.rightSidebar != nil else {
+            guard let sidebar = provider.rightSidebar else {
                 return (409, ["ok": false, "error": "UI 未就绪（等待后端/登录）"])
             }
             // 有下载时 closeAllUserTabs 会弹确认 sheet；测试桥无人点，completion 永远不来。
             guard !provider.testBridgeHasActiveDownloads else {
                 return (409, ["ok": false, "error": "有下载进行中；测试桥不支持清 tab 确认"])
             }
+            // 走 RightSidebarManager 的全量语义：网页 + 面板/文档/书 + 回首页，
+            // 不再只清网页标签（否则 panel tab 会残留）。
             await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-                provider.closeAllUserTabs { done.resume() }
+                sidebar.closeAllTabs { done.resume() }
             }
             return (200, ["ok": true, "result": ["closed": true]])
 
@@ -453,6 +525,51 @@ final class XHTestBridge {
             NotificationCenter.default.post(name: .xhanSimulateLaunch, object: nil)
             return (200, ["ok": true, "result": launchTipsState()])
 
+        case "set_panel_search":
+            guard let panel = args["panel"] as? String, let keyword = args["keyword"] as? String else {
+                return (400, ["ok": false, "error": "panel/keyword 必须是 String"])
+            }
+            let registry = PanelStateRegistry.shared
+            switch panel {
+            case "文档":
+                guard let vm = registry.documents else {
+                    return (409, ["ok": false, "error": "文档面板未就绪"])
+                }
+                await vm.search(keyword)
+            case "账单":
+                guard let vm = registry.bills else {
+                    return (409, ["ok": false, "error": "账单面板未就绪"])
+                }
+                await vm.search(keyword)
+            case "灵阅":
+                guard let vm = registry.artifacts else {
+                    return (409, ["ok": false, "error": "灵阅面板未就绪"])
+                }
+                await vm.search(keyword)
+            default:
+                return (400, ["ok": false, "error": "panel 必须是 文档/账单/灵阅"])
+            }
+            return (200, ["ok": true, "result": state()])
+
+        case "set_font_scale":
+            guard let scale = Self.number(args["scale"]),
+                  scale.isFinite,
+                  scale >= FontSizeManager.minScale, scale <= FontSizeManager.maxScale else {
+                return (400, ["ok": false, "error": "scale 超出范围（0.7–1.5）"])
+            }
+            FontSizeManager.shared.scale = scale
+            return (200, ["ok": true, "result": state()])
+
+        case "set_draft_text":
+            guard let text = args["text"] as? String else {
+                return (400, ["ok": false, "error": "text 必须是 String"])
+            }
+            guard let manager = ChatTabManager.current, let vm = manager.currentTab?.viewModel else {
+                return (409, ["ok": false, "error": "没有当前聊天 tab"])
+            }
+            vm.draftText = text
+            return (200, ["ok": true, "result": state()])
+
         case "logs":
             let rawLimit = Self.number(args["limit"]) ?? 100
             let limit = rawLimit.isFinite ? Int(min(max(rawLimit, 1), 500)) : 100
@@ -495,6 +612,8 @@ final class XHTestBridge {
             "mouse": ["x": Double(NSEvent.mouseLocation.x), "y": Double(NSEvent.mouseLocation.y)],
             "ui_ready": provider.rightSidebar != nil,
             "default_engine": BrowserEngineRouter.defaultEngine.rawValue,
+            "appearance": UserDefaults.standard.string(forKey: "color_scheme") ?? "system",
+            "font_scale": FontSizeManager.shared.scale,
             "modal": NSApp.modalWindow.map { String(describing: type(of: $0)) } ?? "",
             "launch_tips": launchTipsState(),
             "screen_width": Double(NSScreen.main?.frame.width ?? 0),
@@ -517,6 +636,31 @@ final class XHTestBridge {
         if let window = Self.mainWindow() {
             out["window"] = Self.frameJSON(window)
         }
+        if let manager = ChatTabManager.current {
+            let vm = manager.currentTab?.viewModel
+            out["chat"] = [
+                "mode": vm?.chatMode.rawValue ?? "",
+                "conversation_id": vm?.conversationId ?? "",
+                "streaming": vm?.isStreaming ?? false,
+                "turn_active": vm?.isTurnActive ?? false,
+                "tab_count": manager.tabs.count,
+                "tab_ids": manager.tabs.map(\.id),
+                "current_tab_id": manager.currentTabID ?? "",
+                "ephemeral": vm?.isEphemeral ?? false,
+                "full_trust": ToolTrustStore.shared.fullTrust,
+                "draft_text": vm?.draftText ?? "",
+                "draft_attachments": vm?.draftAttachments.count ?? 0,
+                "plan": [
+                    "state": vm.map { String(describing: $0.planState) } ?? "",
+                    "goal": vm?.planGoal ?? "",
+                    "todo_count": vm?.planTodo.count ?? 0,
+                    "modal": vm?.isPlanModalVisible ?? false,
+                    "minimized": vm?.isPlanMinimized ?? false,
+                    "dismissed": vm?.planDismissed ?? false,
+                    "expanded": vm?.planExpanded ?? false,
+                ],
+            ]
+        }
         if let sidebar = provider.rightSidebar {
             out["sidebar"] = [
                 "open": sidebar.isOpen,
@@ -533,7 +677,65 @@ final class XHTestBridge {
                         "agent": tab.isAgentTab,
                     ]
                 },
+                "split": [
+                    "ids": sidebar.splitTabIds,
+                    "left_active": sidebar.leftActiveTabId ?? "",
+                    "right_active": sidebar.rightActiveTabId ?? "",
+                    "width": Double(sidebar.splitPaneWidth),
+                ],
             ]
+        }
+        let registry = PanelStateRegistry.shared
+        var panels: [String: Any] = [:]
+        if let vm = registry.documents {
+            panels["documents"] = [
+                "keyword": vm.keyword,
+                "mode": String(describing: vm.mode),
+                "audience": vm.audienceView.rawValue,
+                "search_fields": vm.searchFields.map(\.rawValue).sorted(),
+                "active_tags": vm.activeTags.sorted(),
+                "selecting": vm.isSelectingDocuments,
+                "selected_count": vm.selectedDocumentIDs.count,
+            ]
+        }
+        if let vm = registry.bills {
+            panels["bills"] = [
+                "keyword": vm.keyword,
+                "categorys": vm.filterCategoryList.sorted(),
+                "start_date": vm.filterStartDate,
+                "end_date": vm.filterEndDate,
+                "owner": vm.filterOwner,
+            ]
+        }
+        if let vm = registry.artifacts {
+            panels["artifacts"] = [
+                "keyword": vm.keyword,
+                "mode": String(describing: vm.mode),
+                "active_tags": vm.activeTags.sorted(),
+                "selected_tags": vm.selectedTags.sorted(),
+                "min_tag_count": vm.minTagCount,
+                "selecting": vm.isSelecting,
+                "selected_count": vm.selectedIDs.count,
+            ]
+        }
+        if let vm = registry.images {
+            panels["images"] = [
+                "filter": vm.filter.rawValue,
+                "selecting": vm.isSelecting,
+                "selected_count": vm.selectedIDs.count,
+            ]
+        }
+        if let vm = registry.memories {
+            panels["memories"] = [
+                "cloud_mode": vm.showCloudMode,
+                "min_topic_count": vm.minTopicCount,
+                "active_topic": vm.activeTopic ?? "",
+                "edit_mode": vm.isEditMode,
+                "selected_count": vm.selectedIDs.count,
+            ]
+        }
+        if !panels.isEmpty {
+            out["panels"] = panels
         }
         return out
     }

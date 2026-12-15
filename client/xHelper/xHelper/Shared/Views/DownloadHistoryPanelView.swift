@@ -74,6 +74,7 @@ struct DownloadHistoryPanelView: View {
                 .font(.system(size: 12))
                 .foregroundColor(.secondary)
         }
+        .accessibilityIdentifier("downloads.empty")
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
@@ -96,7 +97,7 @@ struct DownloadHistoryPanelView: View {
                     .foregroundColor(.secondary)
                     .lineLimit(1)
             }
-
+            .accessibilityIdentifier("downloads.row.\(record.id)")
             Spacer(minLength: 8)
 
             if record.state == .downloading {

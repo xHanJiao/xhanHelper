@@ -17,6 +17,7 @@ struct DocumentRefCard: View {
             }
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("chat.document-card.\(ref.id)")
         .help("在右侧栏打开《\(ref.title)》")
     }
 }

@@ -901,6 +901,16 @@ func applyLLMEnvOverrides(cfg *Config) {
 		cfg.LLM.Model = v
 		cfg.LLMBg.Model = v
 	}
+	// UI 测试的脚本化 LLM 也要接管 embedding：否则每次聊天仍会打真实 Ark。
+	if v := os.Getenv("XHAN_EMBEDDING_BASE_URL"); v != "" {
+		cfg.Embedding.BaseURL = v
+	}
+	if v := os.Getenv("XHAN_EMBEDDING_MODEL"); v != "" {
+		cfg.Embedding.Model = v
+	}
+	if v := os.Getenv("XHAN_EMBEDDING_API_KEY"); v != "" {
+		cfg.Embedding.APIKey = v
+	}
 }
 
 func validate(cfg *Config) error {

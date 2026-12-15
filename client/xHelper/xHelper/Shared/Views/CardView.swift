@@ -147,6 +147,7 @@ struct CardView: View {
                         }
                         .buttonStyle(.plain)
                         .help(action.help ?? (action.label.isEmpty ? "操作" : action.label))
+                        .accessibilityIdentifier(action.identifier ?? "")
                     }
                 }
             }

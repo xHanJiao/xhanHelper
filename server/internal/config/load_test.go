@@ -116,6 +116,9 @@ func TestConfigHelpers(t *testing.T) {
 func TestResolveEnvAndApplyOverrides(t *testing.T) {
 	t.Setenv("XHAN_LLM_BASE_URL", "http://env-llm")
 	t.Setenv("XHAN_LLM_MODEL", "env-model")
+	t.Setenv("XHAN_EMBEDDING_BASE_URL", "http://env-embedding")
+	t.Setenv("XHAN_EMBEDDING_MODEL", "embedding-model")
+	t.Setenv("XHAN_EMBEDDING_API_KEY", "embedding-key")
 	t.Setenv("XHAN_BACKUP_ENABLED", "true")
 	t.Setenv("XHAN_BACKUP_DEST", "/backup")
 	t.Setenv("XHAN_BACKUP_INTERVAL_DAYS", "3")
@@ -133,6 +136,11 @@ func TestResolveEnvAndApplyOverrides(t *testing.T) {
 	}
 	if cfg.DB.Password != "/backup" || cfg.Server.LocalToken != "/backup" {
 		t.Fatalf("env expansion = %+v", cfg)
+	}
+	if cfg.Embedding.BaseURL != "http://env-embedding" ||
+		cfg.Embedding.Model != "embedding-model" ||
+		cfg.Embedding.APIKey != "embedding-key" {
+		t.Fatalf("embedding overrides = %+v", cfg.Embedding)
 	}
 	if !cfg.Backup.Enabled || cfg.Backup.Dest != "/backup" || cfg.Backup.IntervalDays != 3 || cfg.Backup.WeeklyKeep != 4 {
 		t.Fatalf("backup overrides = %+v", cfg.Backup)

@@ -30,6 +30,8 @@ struct CardAction: Identifiable {
     let isActive: Bool
     /// tooltip / 无障碍名。留空时纯图标按钮（页脚反馈）也要有个名字。
     let help: String?
+    /// UI 测试 / 读屏用的稳定标识；默认 nil，按 id 定位的页脚动作再填。
+    let identifier: String?
     let action: () -> Void
 
     init(
@@ -38,6 +40,7 @@ struct CardAction: Identifiable {
         role: CardActionRole,
         isActive: Bool = false,
         help: String? = nil,
+        identifier: String? = nil,
         action: @escaping () -> Void
     ) {
         self.label = label
@@ -45,6 +48,7 @@ struct CardAction: Identifiable {
         self.role = role
         self.isActive = isActive
         self.help = help
+        self.identifier = identifier
         self.action = action
     }
 }

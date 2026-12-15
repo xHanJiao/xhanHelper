@@ -295,6 +295,7 @@ struct AttachmentTray: View {
         }
         .buttonStyle(.plain)
         .help("清空全部 \(attachments.count) 张")
+        .accessibilityIdentifier("chat.attachments.clear")
     }
 
     /// 行尾各方格的统一底板
@@ -425,6 +426,7 @@ struct AttachmentPreviewView: View {
                 }
                 .buttonStyle(.plain)
                 .keyboardShortcut(.cancelAction)
+                .accessibilityIdentifier("image.lightbox.close")
             }
             .padding(10)
 

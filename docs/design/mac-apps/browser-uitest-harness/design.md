@@ -2,7 +2,8 @@
 
 - 日期：2026-12-02
 - 状态：P0a 已实测；P0a.5（构建 / 多实例 / 锁）已验证；P0b（bridge + CEF CDP + 用例）已落地；
-  P0c（macOS 原生 UI）已落地；P2（自起 worktree 后端）已落地
+  P0c（macOS 原生 UI）已落地；P2（自起 worktree 后端）已落地；
+  P3（覆盖补全 + 多实例自愈）已落地
 - 估算（P0a 探针）：3 面 / 2 缝 / 1–2 次真机往返 / 1 个待拍决定 / 2–3 小时
 - 估算（开工·多实例）：4 面 / 5 缝（2 需探针）/ 3 次真机往返 / 3 个待拍决定 · ~2.5–3.5 天
 - 估算（定稿·多实例）：6 面 / 4 缝（1 需探针：构建缓存命中）/ 2 次真机往返 / 0 个待拍决定 · ~5–8h（P0b 另 ~1 天）
@@ -31,7 +32,7 @@
 
 ### 探针
 
-`client/xHelper/scripts/uitest/probe_background.py`（可复跑）。每个工具各点一次引擎切换
+`client/xHelper/scripts/uitest/targets/xhan_helper/probe_background.py`（可复跑）。每个工具各点一次引擎切换
 （新开一个目标引擎的 tab），验证状态后按坐标+标题只关掉这颗新 tab，记录前台 App、鼠标位置、
 tab 数、截图、App 进程资源。原 tab 不动。
 
@@ -118,14 +119,14 @@ Playwright 用 `connect_over_cdp` 附着，必须用 `browser.contexts[0].pages[
   `browser.mediaPanel`、收藏 `browser.bookmark`、首页/全部关闭/tab/tab 关闭
   `browser.home` / `browser.closeAll` / `browser.tab.<id>` / `browser.tab.close.<id>`。
   地址栏不再有换引擎按钮（2026-12-06 CEF only；引擎切换只走测试桥）。
-- **用例**：`tests/test_browser_bridge.py` 12 条（bridge 契约、CEF 开页、`open_file` HTML/PDF、
+- **用例**：`tests/xhan_helper/test_browser_bridge.py` 12 条（bridge 契约、CEF 开页、`open_file` HTML/PDF、
   `set_engine` 兼容兜底、select_tab、窗口缩放、clear_data、错误路径、401、token 文件权限、前台/鼠标不变）；
   `cef_check.cjs`（Playwright `connectOverCDP`：现存页面、标题、输入/点击、链接导航、
   bridge 同页、清 cookie）。
 - **实测**（本机 8GB M1）：实例构建 8–19s；pytest **12 passed / 3.5s**；CDP 自检
   `PASS`（含 cookie 清理）。跑测试时前台是用户的 Chrome，鼠标坐标不变。
 - **入口**：`run_uitest.sh <slug>` 一键 build+launch（`--bridge`）+ pytest + CDP + 离线报告，
-  产物 `.opencode/html/uitest-p0b/<时间戳>/`（不进 git）。
+  产物 `.opencode/html/uitest-p0b/<时间戳>-<slug>/`（不进 git）。
 - **已知未纳入**：原生菜单仍用 P0a 的 Peekaboo 截图证据；WK `file:` 链接拦截不做 DOM 自动化；
   3–4 实例的 8GB 压测未做（`max_parallel=2` 仍是经验值）。
 
@@ -143,7 +144,7 @@ Playwright 用 `connect_over_cdp` 附着，必须用 `browser.contexts[0].pages[
   面板是 app-modal：打开期间 bridge 会被 `runModal` 阻塞，所以先激活实例再开面板，面板期间
   只用 agent-desktop 按窗口 id 找 `local.html` 并 AXOpen，面板关闭后才回桥断言；不碰系统
   「前往文件夹」sheet。
-- **用例**：`tests/test_native_ui.py` 11 条（标识、默认 CEF 且地址栏无换内核、后台关 tab、`⋯`
+- **用例**：`tests/xhan_helper/test_native_ui.py` 11 条（标识、默认 CEF 且地址栏无换内核、后台关 tab、`⋯`
   菜单、清数据确认框、打开文件面板、页面全屏进/退、发送历史召回、红/黄/绿窗控；两条全屏
   只在 `--regress`）。
 - **实测**：`run_uitest.sh uitest-probe` 18 passed（约 50s）+ CDP PASS；后台用例前台/鼠标不变，
@@ -155,6 +156,7 @@ Playwright 用 `connect_over_cdp` 附着，必须用 `browser.contexts[0].pages[
 
 目标：同一台 8GB M1 上，3–4 个 worktree 的 UI 测试排队跑，用户照常用电脑；不增加硬件/云成本。
 已拍：允许 agent 跑 `xcodebuild`；3–4 个重测试接受排队；菜单/对话框在 focus 锁下自动跑。
+2026-12-11 起另有单 worktree 内的并行门（资源类协调器，见 §13），两者共用锁与隔离约定。
 
 ### 4.1 构建：每个 worktree 一份可复用构建
 
@@ -221,22 +223,35 @@ no-op **7s**；改 1 个 Swift 文件 **21–26s**；改 `.mm` **12s**；后端�
 - 3–4 个重测试全部排队；顺序：后台用例先跑，focus 用例集中串行跑。
 - 启动：`open -n -a <worktree 的 .app> --args --test-instance <slug>`；探针用 `--pid`，
   agent 用 `--session <slug>`，Playwright 按 CDP 端口附着。
-- 实现：`client/xHelper/scripts/uitest/locks.py`（stdlib `fcntl`，无第三方依赖；
+- 实现：`client/xHelper/scripts/uitest/drivers/locks.py`（stdlib `fcntl`，无第三方依赖；
   `run <name> -- cmd` / `sem <n> -- cmd` / `self-test`）。
 
 ### 4.4 测试代码库形态与 adapter 协议
 
-先放仓库内（`client/xHelper/scripts/uitest/` 驱动 + `tests/` 用例）；第二个 App 出现前不抽独立包。
+先放仓库内（`client/xHelper/scripts/uitest/`）；**未来整套套件搬独立仓库**，宿主仓库只留
+`run_uitest.sh` 验收门与后端准备。2026-12-10 已按这个边界整理：
 
 ```
 uitest/
-├── protocol/          # 版本化 JSON 契约 + capabilities
-├── drivers/           # native（agent-desktop 主/Peekaboo 兜底）、web_cdp、bridge
-├── locks.py           # build/instance/focus/mouse + 计数信号量
-├── assertions.py
-└── report.py          # 离线 HTML 报告
-tests/xhan_helper/     # 本 App 的用例
+├── run_uitest.sh          # 宿主侧验收门（CI/构建/起后端），不随套件搬走
+├── protocol/              # 协议版本 + 信封校验（无 App 特征）
+├── drivers/               # native / bridge / api / locks / artifacts / report / catalog
+├── targets/xhan_helper/   # App 特征唯一来源：常量、build_instance、dev_auth、seed、
+│                          #   fake_ark、probe_background、dock_items.swift、cef_*.cjs、baseline/
+├── tests/xhan_helper/     # 本 App 的用例
+└── CASES.md               # 从 docstring 生成的人话目录（manifest 校验新鲜度）
 ```
+
+边界规则：
+
+- `drivers/`、`protocol/` 不出现 App 名 / bundle id / 固定路径 / 端口，全部由 target 注入；
+- 用例只依赖 drivers/protocol + fixture，不直接碰 App 常量；
+- 基线（ax/suite/layout-bugs/api-shapes）跟 target 走；
+- 已知例外：`drivers/native.py` 保留平台级菜单/控件文案（「更多」「打开」「取消」等）与
+  AX identifier；`drivers/report.py` 保留本套件的「未覆盖/手工项」说明。App 名、bundle id、
+  数据根、端口仍只允许出现在 targets。
+- 未来搬出时整个 `uitest/`（除 `run_uitest.sh`）进新仓库，补
+  `uitest run --app <路径> --server <url>` 的无构建模式；届时再选 submodule 或 pip 分发。
 
 App 只需要遵守很小的 adapter 契约，不需要实现点击/截图/AX 遍历：
 
@@ -288,6 +303,201 @@ App 只需要遵守很小的 adapter 契约，不需要实现点击/截图/AX �
   原生只补了关闭按钮的稳定标识。
 
 ## 7. 后续变更
+
+- 2026-12-12（窗口缩放崩溃修复）：产品侧把最小宽落
+  `WindowMinWidthStore` / `setFrame` 延后到下一次主线程 runloop，避免
+  `NSHostingView.updateConstraints` 里改 view graph 触发 AppKit 的约束更新重入
+  （根因与证据见 `docs/bugs/093-macos-window-resize-constraint-crash.md`）。
+  新增 `test_07b_resize_across_topbar_threshold`（slow + regress）：CEF tab 下
+  1377↔1100 连续缩放 100 次，并断言两档 `min_width` 确实不同。
+  影响文件：`client/xHelper/xHelper/Shared/Views/ContentView.swift`、
+  `tests/xhan_helper/test_browser_bridge.py`、`suite.json`、`CASES.md`、
+  `README.md`、`uitest-explained.md`、本文件。
+
+- 2026-12-12（timeout 安全网）：单测超时改用 `pytest-timeout==2.4.0`（用户级安装，和 pytest
+  同一方式）。`pytest.ini` 默认 180s；`--regress` / `--deep` 300s（`XHAN_UITEST_TEST_TIMEOUT`
+  可覆盖）。超时按失败算、不重跑，JUnit 保留 `<failure>`，报告加 timeout 卡片与 `⏱` 行标记。
+  `faulthandler_timeout` 比超时早 10s dump 所有线程栈（插件 signal 法只 dump 其他线程）。
+  作业级 30 分钟硬上限（`--job-timeout`，默认 1800s）：协调器 SIGTERM→SIGKILL 整个进程组，
+  覆盖插件管不了的 C 层/测试外卡死；作业超时 rc=1、不重跑。`run_uitest.sh` 缺插件直接报错
+  并给安装命令。契约测试钉住 `Failed: Timeout (>Ns) from pytest-timeout.` 消息（setup/teardown
+  的真实形态是 `failed on setup with "..."`）；pytest 级 timeout 同样不重跑，API worker 的
+  超时按 `_spawn` 时刻的剩余预算计算。真实单条 `--timeout=1` 强制超时已验证报告/失败现场；
+  最终 3 slot fast 全绿（199 条，234s，0 重跑）。
+  影响文件：`pytest.ini`、`run_uitest.sh`、`drivers/coordinator.py`、`drivers/report.py`、
+  `tests/xhan_helper/test_coordinator.py`、`targets/xhan_helper/baseline/suite.json`、
+  `CASES.md`、`README.md`、`uitest-explained.md`、本文件。
+
+- 2026-12-12（`test_new_tab_tile_navigates` flake）：起始页 tile 来自历史 store，
+  `wait_tab_loaded` 只代表页面加载完，不代表历史已落库；改为先等
+  `browser_data()["history"]` 出现该 URL，再 `close_all_tabs`。影响文件：
+  `tests/xhan_helper/test_browser_surfaces.py`、本文件。
+
+- 2026-12-12（flaky 口径：重跑通过算失败）：并行门不再用重跑结果替换第一次失败。
+  首跑失败 + 重跑通过 → `flaky`（仍 `failed`，门保持红），JUnit 保留第一次 `<failure>`，
+  重跑状态/详情写 `<system-out>`；首跑失败 + 重跑仍失败 → `failed`，报告同时展示两次。
+  `JobResult.flaky` 单独计数，gate 标签与报告卡片都标「flaky 算失败」。首轮 3 slot fast
+  实测抓到 `test_bug_033_window_min_width` 首跑读到旧布局、重跑过；已改为
+  `_wait_layout_stable`（窗口尺寸 + 探针连续 3 次读数一致）后再断言，3 slot 连跑 4 次全绿。
+  影响文件：
+  `drivers/coordinator.py`、`drivers/report.py`、`tests/xhan_helper/test_coordinator.py`、
+  `tests/xhan_helper/test_layout.py`、`targets/xhan_helper/baseline/suite.json`、`CASES.md`、
+  `README.md`、`uitest-explained.md`、本文件。
+
+- 2026-12-12（拖拽极限 + 评审 P1）：新增 `test_bug_033_window_min_width_by_drag`
+  （侧栏开/关参数化，真实拖窗口右边缘，断言 `content_width` 停在 `min_width`）与
+  `test_bug_resize_seam_drag_limits`（分隔线拖到 424 下限 / 有效上限，继续拖不再增长）。
+  窗口边框拖拽不能用 agent-desktop（不触发缩放），改用 Peekaboo drag。评审 P1：
+  `test_journey_06_card_size_uniform` 补 `intrusive` 标记并包 `focus()`；完整门带 pytest
+  过滤参数时 `gate.json` 记 `partial=1`、报告标题/UI 行标「非完整门」（协调器分片不标）。
+  套件 246（fast 191 / ship 194 / deep 55 / intrusive 43 / regress 246）。
+  影响文件：`tests/xhan_helper/test_layout.py`、`test_journeys.py`、`run_uitest.sh`、
+  `drivers/report.py`、`suite.json`、`CASES.md`、`README.md`、本文件。
+
+- 2026-12-12（`test_native_02` 关后台 tab flake）：桥的 `close_all_tabs` 只关浏览器/工具页，
+  前面面板用例留下的面板 tab 把新开 tab 挤出 424pt 可视区，关闭按钮 AX 判 offscreen、点不到；
+  重跑是新进程所以必过。用例开跑前改走 UI「全部关闭」清场。顺带修 tab 条不跟激活项：
+  `ScrollViewReader.scrollTo` 与 tab 插入同帧调用会落空，改成等 50ms 布局完成再滚。
+  影响文件：`RightSidebarTabStrip.swift`、`tests/xhan_helper/test_native_ui.py`。
+
+- 2026-12-12（deep 第二轮排障）：`test_document_pagination_loads_more` 用完搜索没清空，
+  搜索词存在共享 `DocumentViewModel` 里（关 tab 不清），把后续用种子数据新建文档的
+  `test_narrow_long_title_large_font_no_overflow` / `test_scale_documents_100` /
+  `test_theme_screens_render` 过滤掉，首跑必挂、重跑（新进程）才过。用例尾部补
+  `_clear_search` + 等列表首行恢复。影响文件：`tests/xhan_helper/test_documents.py`。
+
+- 2026-12-12（分层门：fast / deep / 夜间入口）：日常改跑 `run_parallel.sh --fast`
+  （非侵入、非 slow，`uitest.json` 的 `fast_app_slots=2`，目标 6 分钟内），只跑侵入用
+  `--intrusive`（当前 43 条独占），fast 的差集（侵入 + slow）用 `--deep`，完整 `--regress`
+  只在发布/B10 前跑。新增 `run_nightly.sh`：睡前手动触发，等电脑空闲 5 分钟后，按当天
+  `--fast` 标记（同源码且 rc=0）选 `--deep`，否则跑 `--regress`；fast 红则跳过。
+  `test_scale.py` 3 条、`test_panel_states.py` 8 条、`test_theme_screens_render`、
+  `test_journey_05_bill_and_memory_cards`、`test_images_source_filter` 打 `slow`，
+  fast 不跑、regress/deep 保留。套件 246（208 个测试函数）：fast 191（181 app + 10 API/meta）、
+  deep 55（43 侵入 + 14 slow，重叠 2 条去重）、intrusive 43、regress 246。
+  影响文件：`drivers/coordinator.py`、`drivers/settings.py`、`drivers/nightly.py`、
+  `drivers/catalog.py`、`drivers/user_idle.py`、`run_parallel.sh`、`run_nightly.sh`、
+  `uitest.json`、`pytest.ini`、`tests/xhan_helper/{test_scale,test_panel_states,test_visual,test_coordinator,test_nightly}.py`、
+  `suite.json`、`CASES.md`、`README.md`、`uitest-explained.md`、本文件、`ui-coverage-roadmap.md`。
+
+- 2026-12-12（B7–B9 破坏性操作 / 设置 / a11y / 视觉 / 大数据 / 会话安全）：新增
+  `test_destructive.py` 4 条（文档/灵阅/书架卡片菜单删除、被引用图删除确认）、
+  `test_settings.py` 3 条（顶栏深浅色、设置页外观持久化、Cmd+=/Cmd+- 字号）、
+  `test_a11y.py` 4 条（关键图标 label、灯箱/确认框 Esc、70%/150% 字号不裁切）、
+  `test_visual.py` 2 条（浅/深色首页/聊天/文档列表截图留证、窄窗+超长标题+150% 字号不溢出）、
+  `test_scale.py` 3 条（100 文档/账单/图片首屏与滚动追加去重）、
+  `test_session.py` 2 条（列表 500 错误态且草稿保留、私有图片公开 URL 404/私有接口 401）。
+  同时修复 7 条既有侵入失败：设置窗关闭按 `visible=false` 判定；`panel_window()` 过滤
+  隐藏/不可访问窗口（不再把设置窗当文件面板）；关窗/最小化按 `visible` 判并等 Dock
+  唤回到可见；`test_deep_05` 的 2 秒 toast 断言改成稳定效果（引导关闭 + seen + 空态）。
+  滚动统一改 AX 语义滚动（`find --role scrollarea` 多候选 + Scroll），不再依赖物理滚轮/PiP；
+  图片分页/账单分页因此转入安全档。菜单/确认框失败会兜底关闭，不再泄漏给下一条。
+  套件 234 / 安全档 162 / `--ship` 185 / `--regress` 234，侵入 39。实测：`--safe` 两 slot
+  235s / 238s（safe-0 一条布局探针晚一拍，修复后无需重跑）；`--ship` 与两次 `--regress`
+  见 13.4。影响文件：
+  `drivers/native.py`、`tests/xhan_helper/{test_destructive,test_settings,test_a11y,test_visual,test_scale,test_session,test_deep_probe,test_native_ui,test_layout,test_images,test_bills,test_documents,test_artifacts}.py`、
+  `suite.json`、`CASES.md`、`coverage.md`、`README.md`、`uitest-explained.md`、本文件。
+
+- 2026-12-12（B6 浏览器真实界面）：新增 `test_browser_surfaces.py` 6 条（起始页标题 + ≥4 快捷站、
+  访问过的 host 成 tile 且点 tile 发起到该 host 的导航、地址栏建议 ↓+Enter、收藏栏/收藏夹面板增删、
+  历史清空、下载面板空态/记录行）。起始页是 CEF 的 data: 文档，DOM 断言走
+  `targets/xhan_helper/cef_start_page.cjs`（Playwright CDP，只认现存页面）；原生控件补了
+  `browser.suggestions` / `browser.bookmarksBar` / `browser.bookmarkBar.item.<id>` /
+  `bookmark.row|delete.<id>` / `history.row|clear` / `downloads.row` 等 identifier；
+  测试桥新增只读 `browser_data`（bookmarks/history/downloads/收藏栏显隐），仍不做 JS eval。
+  点 tile 后 CEF 会导航到 `https://<host>`；测试环境没有 443 的 TLS 服务，落错误页，
+  因此断言 tab 标题变成目标 host（仍停起始页时标题是「新标签页」），不断 URL。
+  套件 216 / 安全档 158 / `--ship` 178 / `--regress` 216，侵入 31。实测 `--safe` 158 全绿
+  （204s / 208s）；`--ship` 178 条中安全档 158 全绿、B6 新增 6 条（含 1 条侵入）全过，
+  7 条原有侵入用例失败（设置窗/文件面板/滚动等，失败现场测试窗口全部 `visible:false`，
+  环境原因，与 B5 同组）。影响文件：
+  `xHelper/Shared/Views/{BrowserTabView,BookmarksBarView,BookmarkPanelView,HistoryPanelView,DownloadHistoryPanelView}.swift`、
+  `xHelper/Shared/Services/XHTestBridge.swift`、`drivers/bridge_client.py`、
+  `targets/xhan_helper/{config.py,cef_start_page.cjs}`、`tests/xhan_helper/{test_browser_surfaces,test_browser_bridge}.py`、
+  `suite.json`、`CASES.md`、`coverage.md`、`README.md`、`uitest-explained.md`、本文件。
+
+- 2026-12-11（B5 输入栏 + 会话）：输入栏补 5 条（完全信任确认框、无痕待生效开关、附件托盘清空后
+  发送禁用、空输入发送禁用、Enter 发送 / Shift+Enter 换行），会话新增 `test_conversations.py`
+  5 条（下拉切换、`+` 新建、API 改名后刷新、悬停归档、⌘N）。产品代码只补了附件托盘「清空全部」
+  的 `chat.attachments.clear` identifier 与测试桥 `refresh_conversations`（下拉重载）；测试驱动补
+  `click_ref/click_button(_retry)` 的 `headed`、`hover_native`。实测 agent-desktop 的交互策略
+  拒绝 headless 点击 popover 行（`POLICY_DENIED: popover_command`），所以点下拉行/悬停归档走
+  `--headed` 并标 `intrusive`，`--ship` 时电脑空闲才跑。套件 210 / 安全档 153 / `--ship` 172 /
+  `--regress` 210，侵入 30。实测 `--safe` 153 全绿（154s / 167s）；`--ship` 安全档全绿、
+  新增 5 条侵入用例全过，7 条原有侵入用例失败（后台设置/文件面板窗口未暴露给 AX，与本批无关）。
+  影响文件：
+  `xHelper/Shared/{Views/AttachmentViews.swift,Services/XHTestBridge.swift}`、
+  `drivers/{native,bridge_client}.py`、`tests/xhan_helper/{test_input_bar,test_conversations}.py`、
+  `suite.json`、`CASES.md`、`coverage.md`、`README.md`、`uitest-explained.md`、本文件。
+
+- 2026-12-11（构建产物复用：base slug 固定 + showBuildSettings 缓存）：实测同一份代码重跑
+  xcodebuild 是 no-op（产物 mtime/哈希不变），时间花在「跑一遍确认」与「并行门每次换新
+  slug → 重写 Info.plist + 重签整个 app」。并行门的基准 app 改用按 worktree 固定的
+  `uitest-base-<hash>` slug（slot 仍每次运行独立），同一份代码的第二次构建不再重签；
+  `build_instance.sh` 把 `TARGET_BUILD_DIR` / `WRAPPER_NAME` 缓存到
+  `~/Library/Caches/xhanHelper-uitest/settings`（键 = 工程路径 + `project.pbxproj`，产物
+  不存在自动回查），省掉第二次 xcodebuild 启动（约 4s）。实测同一份代码第二次 base 构建
+  30s → 16–19s；`--safe` 148 条全绿（238s / 238s）。新增 `test_build_settings.py`（2）
+  与 `base_slug_for` 单测（`test_coordinator.py` 21）。套件 200 / 安全档 148 / `--ship` 162 /
+  `--regress` 200，侵入 25。影响文件：`drivers/coordinator.py`、
+  `targets/xhan_helper/{build_instance.sh,build_settings.py}`、
+  `tests/xhan_helper/{test_coordinator,test_build_settings}.py`、`suite.json`、`CASES.md`、
+  `coverage.md`、`README.md`、`uitest-explained.md`、本文件。
+
+- 2026-12-11（实例定位加固：不再按应用名找窗口）：根因是 `agent-desktop --app` 按应用名
+  匹配，同名 dev/prod 与测试实例并存时会只返回其中一个进程（或读不到测试实例）。改为
+  身份只认 `pid` / `bundle_id`、操作只认 `--window-id`：`NativeDriver` 删掉 `app_name`，
+  `windows()` 永远全量 `list-windows` 再按 pid 收窄，`agent()` 直接拒绝 `--app`；
+  `artifacts.py` / `probe_background.py` / `build_instance.sh` / 用例里的 `--app` 一并清掉。
+  新增 5 条护栏单测：全量清单+pid、主窗按面积、不可读窗口兜底、运行期拒绝、全仓 AST
+  扫描（防未来 target 回潮）。窗口在别的 Space（`accessible=false`）时，`verify_ownership` 会按
+  pid/window-id 拉回当前 Space 一次，并立刻把前台还给用户。双实例实测：用户 prod app
+  （pid 27395）在跑时，面板/文档/灵阅 3 条用例通过。套件 200 /
+  安全档 148 / `--ship` 162 / `--regress` 200，侵入 25。影响文件：
+  `drivers/{native,artifacts}.py`、`targets/xhan_helper/{build_instance.sh,probe_background.py}`、
+  `tests/xhan_helper/{conftest,test_ownership,test_deep_probe,test_panels}.py`、`suite.json`、
+  `CASES.md`、`coverage.md`、`README.md`、`uitest-explained.md`、本文件。
+
+- 2026-12-11（B4.5 脚本化 LLM / API 旅程）：`fake_llm.py` 本地假 LLM（OpenAI 兼容流式
+  与非流式 + Ark embedding + `record_memory` 三阶段决策 + topic namer），`run_uitest.sh
+  --fake-llm` 注入 `XHAN_LLM_BASE_URL` / `XHAN_EMBEDDING_*`；协调器只给 API worker 传
+  `--fake-llm`。8 条真实 LLM API 旅程 **855s → 0.2s**，plan 模式写工具仍被服务端拦住
+  （`UITEST_PLAN_BLOCKED` 未落库）。顺带修脚手架：协调器 `_env` 丢失 base env（API worker
+  预检误报）、重跑前清同 slug 旧实例、`pkill -f --`、同名 dev/prod 同时运行时窗口清单按
+  pid 回退。套件 191 / 安全档 139 / `--ship` 153 / `--regress` 191，侵入 25。影响文件：
+  `targets/xhan_helper/fake_llm.py`、`drivers/{coordinator,native}.py`、`run_uitest.sh`、
+  `server/internal/config/{config.go,load_test.go}`、
+  `tests/xhan_helper/{test_fake_llm,test_coordinator,test_ownership}.py`、`suite.json`、
+  `CASES.md`、`README.md`、`uitest-explained.md`、本文件。
+
+- 2026-12-11（覆盖路线图 B4）：文档 / 灵阅 / 图片 12 条（`test_documents.py` 5、
+  `test_artifacts.py` 3、`test_images.py` +4），数据仍由数据工厂直写测试 SQLite。
+  Picker 的 `.accessibilityIdentifier` 不落到 AX 的 radiogroup 上，模式切换改为按
+  `radiobutton` 可见名（列表/词云/回收站）点击；容器上的 identifier 会把子元素
+  （图片删除按钮、回收站恢复按钮）的 identifier 覆盖成同一个，因此图片改成独立的
+  `image.open.<id>` 透明按钮，恢复按钮用 `CardAction.identifier`（`document.restore.<id>`）。
+  套件 184 / 安全档 132 / `--ship` 146 / `--regress` 184，侵入 25；完整回归 182 passed
+  后只新增窗口归属 / 重跑清理两条单测，已由安全档覆盖。影响文件：
+  `Shared/Views/{ImageListView,DocumentListView,CardView,CardStyle}.swift`、
+  `drivers/native.py`、`tests/xhan_helper/{test_documents,test_artifacts,test_images}.py`、
+  `suite.json`、`CASES.md`、`coverage.md`、`README.md`、`uitest-explained.md`、本文件。
+
+- 2026-12-11（并行门）：资源类协调器（safe 并行 / exclusive drain / api 不占 App slot）、
+  配置化 App slot、构建一次 + `cp -Rc` 克隆 + 改 bundle id + 重签、失败重跑、JUnit/gate/CEF
+  汇总；开跑前预检 CASES.md 与 suite.json。套件 168 / 安全档 125 / `--ship` 138 /
+  `--regress` 168，侵入 20。影响文件：`drivers/{coordinator,inventory,settings,native}.py`、
+  `targets/xhan_helper/{adapter,build_instance.sh,dev_auth.py,config.py,fixtures.py}`、
+  `run_uitest.sh`、`run_parallel.sh`、`uitest.json`、`tests/xhan_helper/{test_coordinator,test_surfaces,test_manifest,test_layout_manifest}.py`、
+  `suite.json`、`CASES.md`、`coverage.md`、`README.md`、`uitest-explained.md`、本文件。
+
+- 2026-12-11（覆盖路线图 B0–B3）：数据工厂 + 本地故障代理、面板状态矩阵 8、首页/书架 11、
+  账单列表 5；B3 收口时套件 151 / 安全档 109 / `--ship` 121 / `--regress` 151，侵入 19。
+  新增 `drivers/notice.swift`：只在侵入用例期间显示全屏提示蒙版（忽略鼠标、不抢焦点），
+  非侵入用例一开始就撤掉；`run_uitest.sh` 在 `--ship/--regress` 预编译一次。
+  影响文件：`targets/xhan_helper/{fixtures,fault_proxy}.py`、
+  `tests/xhan_helper/{test_panel_states,test_home,test_books,test_bills}.py`、
+  `drivers/{native.py,notice.swift}`、`conftest.py`、`run_uitest.sh`、`suite.json`、
+  `CASES.md`、`coverage.md`、`uitest-explained.md`。
 
 - 2026-12-02：P0a 完成，原生驱动从「Peekaboo 主」改为「agent-desktop 主」；Peekaboo 仅保留
   菜单实验入口（`--include-menu`）。影响文件：`client/xHelper/scripts/uitest/probe_background.py`、
@@ -391,6 +601,25 @@ App 只需要遵守很小的 adapter 契约，不需要实现点击/截图/AX �
   `native_07` 补上 `intrusive` 标记（真键盘，等电脑空闲）。`baseline/suite.json` 85 条。
   影响文件：`native.py`、`dock_items.swift`、`tests/test_native_ui.py`、
   `baseline/suite.json`、`baseline/coverage.md`、`README.md`、本文件。
+- 2026-12-10（extraction-ready 整理）：按「未来整套套件搬独立仓库」切开边界：
+  `protocol/`（版本/信封）、`drivers/`（驱动与报告）、`targets/xhan_helper/`（App 常量、
+  构建、测试用户、种子、假方舟、基线）、`tests/xhan_helper/`（用例）；`run_uitest.sh`
+  作为宿主验收门留在原仓库。新增 `CASES.md`（docstring 生成，manifest 校验新鲜度）、
+  `drivers/catalog.py`、target 常量注入；`report.py` 显示中文标题。`drivers/`、`protocol/`
+  不含 App 名/bundle id/固定路径。`--regress` 92 条（85 + 7 条目录/协议/边界单测）。
+  影响文件：`client/xHelper/scripts/uitest/{protocol,drivers,targets,tests,CASES.md,README.md}`、
+  `run_uitest.sh`、本文件。
+- 2026-12-10（覆盖补全 + 多实例自愈）：`test_journeys` 补聊天文档卡/灵阅卡；新增 `test_input_bar`、
+  `test_panels`、`test_window_chrome`；`test_layout` 补宽度矩阵/PiP/分隔线上下限；`build_instance.sh`
+  接入 `override_state.py`（SIGKILL 残留自愈）；新增 `run_uitest.sh --doctor`；Dock 角标 `uitest`、
+  窗口标题带 slug；conftest 增加实例归属自检。用例 92 → 123；实测 `--regress` **123 passed / 8m31s**
+  （报告 `.opencode/html/uitest-p0b/20261210-224754/report.html`）。影响文件：
+  `targets/xhan_helper/{override_state.py,doctor.py,build_instance.sh}`、
+  `drivers/{native.py,catalog.py}`、`tests/xhan_helper/{conftest.py,test_override_state.py,test_doctor.py,test_ownership.py,test_input_bar.py,test_panels.py,test_window_chrome.py,test_journeys.py,test_layout.py,test_native_ui.py}`、
+  `xHelper/Shared/{Views/DocumentRefCard.swift,Views/HTMLArtifactCard.swift,Views/MessageListView.swift,Views/InputBarButtons.swift,Views/ExpandedComposer.swift,Views/ChatView.swift,Views/ArtifactListView.swift,Views/MemoryListView.swift,Views/BillListView.swift,Services/XHTestBridge.swift}`、
+  `xHelperMac/App.swift`、`run_uitest.sh`、`README.md`、`CASES.md`、`baseline/{suite.json,coverage.md}`、本文件。
+
+
 
 ## 8. P1：验收门 + 真实功能旅程（2026-12-03）
 
@@ -476,17 +705,17 @@ worktree 的后端代码**；即使合并回 main 也不解决——门验的是
 |---|---|---|
 | 固定起点 | `seed.py` | 每轮独立用户导入 1 条固定账单（CSV 公开写路径）；文档/灵阅/图片无创建 API（图片有上传接口但测试不额外造图），面板按「有数据断言行、无数据断空态」 |
 | 后端契约 | `server/internal/controller/routes_test.go` + `testdata/routes.golden` | `r.Routes()` 99 条快照；删/改路由必须显式更新 golden |
-| 接口契约 | `tests/test_contracts.py` + `baseline/api-shapes.json` | 9 个热点 GET 的列表 key 仍在；无 token 401；未知路由 404 |
-| AX 契约 | `tests/test_contracts.py` + `baseline/ax.json` | 主窗稳定 identifier 一个不少（新增不拦） |
-| 面薄片 | `tests/test_surfaces.py` | 账单/书架/灵阅/文档/图片 5 个原生面板能打开、加载出真实数据或正确空态 |
+| 接口契约 | `tests/xhan_helper/test_contracts.py` + `targets/xhan_helper/baseline/api-shapes.json` | 9 个热点 GET 的列表 key 仍在；无 token 401；未知路由 404 |
+| AX 契约 | `tests/xhan_helper/test_contracts.py` + `targets/xhan_helper/baseline/ax.json` | 主窗稳定 identifier 一个不少（新增不拦） |
+| 面薄片 | `tests/xhan_helper/test_surfaces.py` | 账单/书架/灵阅/文档/图片 5 个原生面板能打开、加载出真实数据或正确空态 |
 
 **B（本提交）**
 
-- `tests/test_agent_journeys.py`：8 条 API/SSE 旅程（记账/文档/提醒/记忆/灵阅/检索/子任务/
+- `tests/xhan_helper/test_agent_journeys.py`：8 条 API/SSE 旅程（记账/文档/提醒/记忆/灵阅/检索/子任务/
   plan 安全），断言 `tool_calls_json` 含目标工具 + 对应 DB 行/效果；不点原生 UI，避免鼠标/焦点假红。
   子任务用纯服务端的 `user_context`（`file_explore`/`web_explore` 需要客户端工具回传，不在 API 层测）。
-- `--regress`：在 `--ship` 基础上加上述旅程与用例清单完整性（`baseline/suite.json` +
-  `tests/test_manifest.py`），约 10–15 分钟；`--ship` 保持 4–6 分钟的确定性门。
+- `--regress`：在 `--ship` 基础上加上述旅程与用例清单完整性（`targets/xhan_helper/baseline/suite.json` +
+  `tests/xhan_helper/test_manifest.py`），约 10–15 分钟；`--ship` 保持 4–6 分钟的确定性门。
 - pytest marker `regress`：默认 `--ship`/`--dev-server` 用 `-m "not regress"` 排除，
   `--regress` 全跑（62 条）。
 
@@ -499,11 +728,325 @@ worktree 的后端代码**；即使合并回 main 也不解决——门验的是
 
 **风险**
 
-- 原生点击仍要求跑的时候没人动鼠标/切前台；环境假红重跑即可，不自动重试。
+- 原生点击仍要求跑的时候没人动鼠标/切前台；环境假红在并行门重跑后仍记 `flaky`（按失败算），不会自动变绿。
 - API 旅程依赖真实 LLM 的工具选择；提示词用显式工具名，仍可能偶发选错，按「效果断言」收窄。
 - `seed.py` 走 CSV 导入；分类枚举改名会先让种子红，这是有意的信号。
 
-影响文件：`seed.py`、`api_client.py`、`baseline/*`、`tests/conftest.py`、`tests/test_contracts.py`、
-`tests/test_surfaces.py`、`native.py`、`tests/test_deep_probe.py`、`tests/test_native_ui.py`、
+影响文件：`seed.py`、`api_client.py`、`baseline/*`、`tests/conftest.py`、`tests/xhan_helper/test_contracts.py`、
+`tests/xhan_helper/test_surfaces.py`、`native.py`、`tests/test_deep_probe.py`、`tests/xhan_helper/test_native_ui.py`、
 `tests/test_journeys.py`、`server/internal/controller/routes_test.go`、
 `server/internal/controller/testdata/routes.golden`、`run_uitest.sh`、`README.md`、本文件。
+
+## 11. 用例覆盖缺口（2026-12-10，已落地）
+
+讲解整理用例时盘出的缺口，按性价比排；只新增用例与 id，不改现有断言口径。
+
+### 缺口
+
+1. **聊天卡片只覆盖 3 种**：账单（`journey_05/06`）、记忆（`journey_05`）、图片（`journey_03/04`）有；
+   文档卡、灵阅卡没有用例，且 `DocumentRefCard` / `HTMLArtifactCard` 没有 accessibilityIdentifier。
+2. **输入栏只覆盖输入框与发送**：计划模式、完全信任、无痕、停止、语音、附件、展开编辑均无用例；
+   输入栏除 `chat.input` / `chat.send` 外没有 id（模型/精炼两个 pill 已下架，排除）。
+3. **原生窗口 chrome 偏薄**：16 条里窗口只有 3 条（关窗/最小化/绿钮全屏）；双击标题栏缩放、
+   侧栏折叠、分隔线双击复位、⌘N/⌘W/⌘, 未覆盖。浏览器 12 条里 10 条是桥协议，不是 UI。
+4. **右侧面板只有「打得开」**：5 个面板各 1 条渲染/空态；点条目进详情、返回、删除、搜索、
+   空态→有数据刷新未覆盖。
+5. **布局用例全部来自 bug**：缺主动矩阵（宽度扫描、字号三档、分隔线上下限、PiP 进出、长标题截断）。
+
+### 批次
+
+| 批次 | 内容 | 预估 |
+|---|---|---|
+| A（P1） | 文档卡、灵阅卡：补 id + 「渲染 → 点击 → 打开」 | 2 条，约半天 |
+| B（P1） | 输入栏：计划模式、停止、展开编辑（补 id） | 3 条，约半天–1 天 |
+| C（P2） | 右侧面板第二次点击：文档 / 灵阅 / 账单筛选（记忆入口在聊天卡，已由 `journey_05` 覆盖） | 3 条，约半天 |
+| D（P2） | 布局矩阵 + 分隔线上下限 + PiP | 3 条参数化，约半天 |
+| E（P3） | 窗口 chrome：⌘⇧B / ⌘W（双击标题栏需产品补手势后再测） | 2 条，约半天，侵入用例 |
+
+前置：A/B 需要先给对应 SwiftUI 视图补 `accessibilityIdentifier`（文档卡、灵阅卡、输入栏各 pill/按钮），
+补完重新构建测试实例。
+
+### 落地（2026-12-10）
+
+- A：`chat.document-card.<id>` / `chat.artifact-card.<id>`；`journey_02` 增加「聊天卡 → 阅读器」，
+  新增 `journey_07` 灵阅卡渲染并打开。
+- B：`chat.mode` / `chat.stop` / `chat.fullscreen` / `chat.composer.expanded` / `chat.composer.close`；
+  桥 `state.chat` 增加 mode/conversation/streaming/turn_active/tab_count；`test_input_bar.py` 3 条。
+- C：`artifact.row.<id>` / `bill.filter.<field>` / `memory.card.<id>`（记忆面板入口在聊天卡，详情由 `journey_05` 覆盖）；`test_panels.py` 3 条
+  （文档 / 灵阅 / 账单筛选，`--regress`，数据用 API 旅程种）。
+- D：`test_layout.py` 增加宽度矩阵 5 档、PiP 往返、分隔线 424–1200 上下限。
+- E：`test_window_chrome.py` 2 条（⌘⇧B / ⌘W）；双击标题栏未能自动化——`hiddenTitleBar` 下 topbar 覆盖标题区，真实双击不触发系统缩放（2026-12-10 实测），要产品补手势后再测。
+- 用例总数 92 → 123；`--ship` 约 101、安全档 90、`--regress` 123。
+
+## 12. 多实例辨识与构建残留（2026-12-10，已落地）
+
+本机常驻 prod、偶尔有 dev，测试实例与它们同名，人和 agent 都可能认错，导致白跑。
+
+### 现在靠什么区分
+
+- bundle id 后缀：prod `xhanx.cn.xHelperMac`、dev `...dev`、测试 `...dev.<slug>`；
+- 进程 pid（`instance.json`）+ 窗口 id（AX find 都带 `--window-id`，按 pid 过滤）；
+- 独立数据根 `xhanHelper-dev-<slug>` 与测试桥 token。
+
+**2026-12-11 加固**：自动化路径不再按应用名定位。`agent-desktop --app` 在同名实例并存时
+可能只返回另一个进程的窗口，因此 `NativeDriver` 删掉 `app_name`，`windows()` 永远取全量
+`list-windows` 再按 pid 收窄，`agent()` 直接拒绝 `--app`；全仓扫描单测防止未来新 target 回潮。
+新增 App 的接入契约：实例清单必须有 `pid` + `bundle_id`，元素/按键/截图只传 `--window-id`，
+激活用 `open -b <bundle_id>` 或 Peekaboo `--pid`。
+
+### 三个失效点
+
+1. **`Local.override.xcconfig` 会泄漏并永久化**：构建脚本用 `trap ... EXIT` 还原，但 SIGKILL /
+   超时杀进程时不会触发；更糟的是下一次运行会把残留文件当成「用户原文件」备份、退出时再还原，
+   于是一次中断之后，这个 worktree 的每次 Debug 构建都带测试 bundle id。
+   用户自己 ⌘B 出来的 dev 会因此变成同 slug 的「测试实例」：同一数据根、同一套端口，
+   脚本的 `--test-instance` 清理按 argv 匹配不到它，双开。
+2. **Dock/窗口没有可区分的标识**：测试实例和用户的 Debug 构建都打 `dev` 角标；窗口标题也没有 slug。
+3. **手工排查按 app 名操作**：`open -a xhanHelper` / `--app xhanHelper` 会命中 prod 或 dev；
+   自动化路径有 pid 过滤，手工/agent 临时命令没有。
+
+### 修法（按优先级）
+
+- **P1 override 自愈**：只备份非脚本管理的文件（按头注释识别）；补 `trap ... INT TERM HUP`；
+  启动时若 override 存在且没有同 slug 实例在跑，按残留清理并打印警告。
+- **P1 `uitest doctor`**：一条命令列出本机所有 xhanHelper 进程的 pid / bundle id / 数据根 /
+  桥端口 / 是否前台，并标出归属（prod / dev / uitest:<slug>）。
+- **P2 视觉标识**：测试实例 Dock 角标由 `dev` 改为 `uitest`（或 slug 缩写）；窗口标题追加
+  `[uitest:<slug>]`，人眼和 AX 都能分辨。
+- **P2 用例自检**：每条用例操作前核对 `instance.json.pid` 与桥 `pid` 一致、主窗属于该 pid；
+  不一致直接报「实例归属不明」，不要继续点。
+
+### 落地（2026-12-10）
+
+- `override_state.py`：只备份非脚本管理的用户文件；备份固定放 `.opencode/uitest/override-backup.xcconfig`，
+  SIGKILL 后下一次 `begin` 仍能还原；`build_instance.sh` 加 INT/TERM/HUP trap，启动时打印残留警告。
+- `uitest doctor`：`run_uitest.sh --doctor`（或直接跑 `targets/xhan_helper/doctor.py`）只读列出
+  prod/dev/uitest 的 pid、bundle id、数据根、桥端口、是否前台，并报告双开 / slug 不一致 / override 残留。
+- 视觉标识：测试实例 Dock 角标从 `dev` 改为 `uitest`；窗口标题追加 `[uitest:<slug>]`。
+- 归属自检：`drivers/native.py::ownership_errors`；conftest 的 `bridge` / `native` fixture 在每条用例前核对
+  桥 pid/bundle/slug 与 `instance.json`，主窗必须属于该 pid。
+- 单测：`test_override_state.py`（5）、`test_doctor.py`（6）、`test_ownership.py`（4）。
+
+## 13. 并行门：资源类协调器（2026-12-11，已落地）
+
+目标：一次构建，把套件拆成可并行的作业包；safe 并行、exclusive drain、api 不占 App slot，
+汇总成一份报告。**不做**常驻 daemon、不做 3 个以上 App slot（8GB 实测上限 2）。
+
+### 13.1 资源类与调度
+
+| 资源类 | 典型用例 | 调度规则 | 并发 |
+|---|---|---|---|
+| `safe` | 安全 UI、大部分面板/旅程 | 有空闲 App slot 就发 | ≤ `app_slots` |
+| `exclusive` | 菜单 / 文件面板 / 拖拽 / 全屏 / Dock / 快捷键 | 等所有 App slot 空出来，单独跑 | 1 |
+| `api` | 8 条 API 工具旅程（真 LLM） | 不占 App slot，独立 worker | 1 |
+| `build` | 代码门 + xcodebuild | 全局 `build` / `gate` 锁 | 1 |
+
+实现：`drivers/coordinator.py`（一次性进程）+ `targets/xhan_helper/adapter.py`（App 差异）。
+planner 先收集 4 类 nodeid，断言 `safe ∪ exclusive ∪ api ∪ meta` 恰好等于 pytest 全集，
+漏一条就拒绝开跑；按**文件整组**切片（保住模块内顺序），用最近一份 JUnit 的历史耗时配平
+（无历史时按条数）。
+
+### 13.2 隔离矩阵
+
+| 层 | 谁共享 | 隔离方式 |
+|---|---|---|
+| OS 前台 / 鼠标 / Dock / 全屏 Space | prod + dev + 所有测试实例 | `focus` / `mouse` 锁；侵入用例只在 exclusive job 里串行 |
+| 单个 App 实例（筛选/搜索/PiP/tab） | 同一 slot 的用例 | 用例内「谁改谁还原」；`test_surface_*` 按当前数据断言行/空态 |
+| 数据根 / 偏好 / CEF / 书架 / 桥端口 | 同一 slug | `xhanHelper-dev-<slug>` + 独立 `CFBundleIdentifier`；协调器每 job 一个唯一 slug |
+| 每次 run 的 SQLite | 一次 run 的 UI + API | `<job>/backend-data`；数据工厂守卫只写含 `uitest` 的路径 |
+| 构建产物 | 同 worktree 的多个 slug | 协调器构建一次 → `cp -Rc` 克隆 → 改 bundle id → 重签；`--reuse` 跳过 xcodebuild |
+| 后端端口 | 并发 job | 每个 job 分不重叠的 10 口段（`--port-start`），段内再找空闲 |
+| 完整门 | 两个 `--ship/--regress` | 全局 `gate` 锁；协调器持有全程，worker 用 `XHAN_UITEST_GATE_LOCKED=1` 跳过 |
+
+### 13.3 命令与配置
+
+```bash
+client/xHelper/scripts/uitest/run_parallel.sh                # safe
+client/xHelper/scripts/uitest/run_parallel.sh --ship         # 代码门 + safe 并行 + exclusive
+client/xHelper/scripts/uitest/run_parallel.sh --regress      # 再加 API worker
+client/xHelper/scripts/uitest/run_parallel.sh --plan-only    # 只打印作业包
+```
+
+`app_slots` 覆盖顺序：`--slots` > `XHAN_UITEST_APP_SLOTS` > `uitest.local.json` > `uitest.json`
+（默认 2）。失败用例按 JUnit nodeid 重跑一次（`retry_failed`，`--retry 0` 关闭），但重跑只
+用于诊断：首跑失败 + 重跑通过仍记 `flaky`（按失败算），JUnit 保留第一次 `<failure>`，门保持红。
+合并后的 JUnit / gate / CEF / artifacts 由 `drivers/report.py` 汇总成一份 `report.html`。
+
+单实例入口新增的配套参数：`--safe` / `--out` / `--build-only` / `--app` / `--no-app` /
+`--own-server` / `--skip-gate` / `--port-start`；`build_instance.sh --reuse <app>` 直接启动
+已克隆的 app。开跑前预检 `CASES.md/docstring` 与 `suite.json`（diff ≤40 条），失败 <3s，
+不再白跑 7 分钟。
+
+### 13.4 实测（本机 8GB M1，2026-12-12）
+
+- `--safe` 162 条（B9 收口）：两 slot **235s / 238s**，全绿；safe-0 首次一条
+  `test_bug_014_pip_floor` 读到缩窗前的旧布局（右栏 1373 > 窗宽 843），重跑即过；
+  已改成等布局探针落进窗内再断言。报告
+  `.opencode/html/uitest-p0b/20261212-102143-parallel/report.html`。
+- `--ship` 185 条（B9 收口）：安全档 162 全绿（208s / 233s）；exclusive 23 条 560s，
+  一条既有 `test_native_02_close_tab_in_background` 因标签栏滚动位置把关闭按钮挤出
+  可视区，重跑后全绿（已改为先 `close_all_tabs`）。报告
+  `.opencode/html/uitest-p0b/20261212-102745-parallel/report.html`。
+- `--fast` 192 条（分层门，2026-12-12）：build 15–16s + 三 shard 207–238s，
+  三轮 **4m08s / 4m02s / 4m13s** 全绿；报告
+  `.opencode/html/uitest-p0b/20261212-122807-parallel/report.html`、
+  `.opencode/html/uitest-p0b/20261212-123349-parallel/report.html`、
+  `.opencode/html/uitest-p0b/20261212-123959-parallel/report.html`。第二轮
+  `test_icon_controls_have_labels` 首次「找不到单选档位 列表」，重跑通过（3 slot 负载）。
+- `--deep`（当时 51 条；现 55，2026-12-12 两轮）：首轮 **16m45s**，4 条失败重跑全绿（关后台 tab 的
+  offscreen 1 条 + `document.row` 3 条，后者根因是分页用例遗留搜索词）；第二轮 **15m45s**
+  （修掉搜索词遗留后），仅关后台 tab 1 条失败重跑全绿（该条同日已修，见「后续变更」）。
+  9 条故障代理用例在 deep 下 skip
+  （故障代理只在 `--regress` 启动），当时实际执行 42 条。报告
+  `.opencode/html/uitest-p0b/20261212-125618-parallel/report.html`、
+  `.opencode/html/uitest-p0b/20261212-140704-parallel/report.html`。B10 的 fast 3/3、
+  deep 2/2 已在当时 51 条口径上满足；最后一次提交（+3 拖拽、`journey_06` 转 intrusive）
+  后 deep 需在 55 条上复跑，完整 `--regress` 发布前跑一次。
+- `--safe` 158 条（B6 收口）：两 slot **204s / 208s**，全绿 158 passed；
+  报告 `.opencode/html/uitest-p0b/20261212-080004-parallel/report.html`。同一份代码连跑时
+  base 构建 30s → 16–19s（xcodebuild 无产物变化，`showBuildSettings` 缓存命中 0.07s）。
+- `--ship` 178 条（B6 收口）：安全档 158 全绿（192s / 216s）；B6 新增 6 条（含 1 条侵入）全过。
+  另有 7 条原有侵入用例失败（设置窗关闭/文件面板/滚动等）；失败现场所有测试窗口
+  `visible:false`、`accessible:false`，环境原因（窗口不在当前前台/Space），与 B5 同组；
+  报告 `.opencode/html/uitest-p0b/20261212-081627-parallel/report.html`。
+- `--regress` 182 条（B4 收口）：**182 passed / 2 skipped / 14m42s**；报告
+  `.opencode/html/uitest-p0b/20261211-193620-parallel/report.html`。当前 216 条的完整回归
+  按节奏放到 B7、B10。
+- API worker：8 条工具旅程接 `--fake-llm` 后 **0.2s 全过**（原真实 LLM 约 855s）；
+  plan 写工具仍被服务端拦截。UI 旅程暂用真实 LLM。
+- 双实例：用户 prod app（pid 27395）在跑时，测试实例单跑面板/文档/灵阅 3 条通过
+  （报告 `20261211-210634-uitest-probe/report.html`），验证全量清单 + pid 收窄。
+- 已知：`--ship` 的 `make ci` 遇到过一次既有 Go flake（`TestSummaryWorker_ProcessSupersedesPrevious`
+  TempDir cleanup），重跑即绿，与本改动无关。
+- 2026-12-12（L5 状态基线 Phase A）：新增只读探针，每条 UI 用例 setup 后 / teardown 后
+  各拍一次 `bridge.state()`，归一化 diff 后写 `<run>/state/leaks.jsonl`；报告新增
+  “状态基线（只读）”卡片。Phase A 不改 pytest 结果和门禁；`XHAN_UITEST_STATE_PROBE=0`
+  可关闭。新增 `drivers/state.py`、`targets/xhan_helper/state_adapter.py`、
+  `state_policy.json`、`test_state.py`（7 条），桥补 `panels.*` / `chat.draft_text` /
+  `chat.plan.*` / `sidebar.split.*` 只读字段。语义与政策见
+  [`state-map.md`](state-map.md)。套件 264 条 / 226 函数；`--fast` 208、`--ship` 211、
+  `--regress` 264。首跑 3 轮 `--fast --slots 3` 全绿（208 条/轮，189–207s，0 重跑 /
+  0 flaky）：147 条快照、0 `probe_error`；累计 top 变化 `sidebar.active_tab_id` 104、
+  `sidebar.width` 33、`window.content_min_width` 32、`window.min_width` 27。
+- 2026-12-12（磁盘与构建缓存）：后端二进制改为按源码内容寻址
+  （`.opencode/uitest/cache/backend/<key>/xhan-helper`，保留 5 个）；App 构建
+  DerivedData 固定到工作树 `.opencode/uitest/DerivedData`；`run_uitest.sh` 结束后
+  `cleanup_slug` 删除测试实例数据根（`--keep` 保留）；`run_parallel.sh` 结束后只保留
+  最近 5 个 run 并清 `slots/` / `backend-data/`；可用空间 <15G 直接拒绝开跑
+  （`XHAN_UITEST_MIN_FREE_GB`）；新增 `make uitest-clean`。新增
+  `build_cache.py` / `clean.py` / `test_build_cache.py`（2 条）。
+
+- 2026-12-12（093 第二次修复）：布局副作用（窗口宽 / 顶栏内在宽 / seam / PiP /
+  最小宽 pending）挪进非观察的 `WindowLayoutState`，侧栏宽度、窗口帧、顶栏组刷新
+  延后一拍；顶栏补 `onGeometryChange` 自测宽度，写 `@State` 也延后一拍；退出 PiP
+  的恢复宽度走统一落地口，`clampRightSidebarWidth()` 以 `pendingSidebarWidth`
+  为基准。复验：三条 resize 用例全过，最终构建 3 轮 fast 全绿，无新崩溃报告。
+- 2026-12-13（L5 状态基线 Phase B）：会话基线归位 + 闸。`bridge` fixture 启动时
+  （清引擎偏好 + 关全部标签后）拍基线；call 结束拍「测完即测」，teardown 只对差异
+  发命令（退 PiP → `close_all_tabs` → 窗口 → 宽度 → 开合 → 引擎偏好）；派生字段
+  `min_width` / `content_min_width` 只轮询「store == AppKit」+ 两次采样稳定，不硬卡
+  基线。`leaks.jsonl` 新增 `restore` / `residual` / `gate`；报告卡片改为「状态残留
+  用例（归位后，按失败算）」。`must_restore` 残留（派生字段除外）或归位失败按失败算，
+  走重跑 / flaky；`XHAN_UITEST_STATE_GATE=0` 关闸。删除 `test_layout.py` 本地
+  `_restore`（归位只剩一处实现）；`test_state.py` 增 9 条（归位计划 / 派生 / 假桥闭环 /
+  迟到覆盖重试）。验证：2 轮 `--fast --slots 2` 全绿（311/316s、302/320s，0 重跑）；
+  每轮 76 条自动归位、残留 0、`probe_error` 0、归位耗时 21–24s；唯一不可归位字段
+  `appearance`（只报告）。
+- 2026-12-13（完整门浸泡 + 顺序依赖清理）：`--regress` 274 条全量暴露 5 条顺序/内容依赖，
+  逐条修测试：`journey_05` 按卡片条叠卡先点卡背展开；`panel_loading` 延迟 2s→4s、
+  loading 超时 3s→10s；`panel_error_retry[图片]` 改用 `scroll_sidebar_until`（种子图可能被
+  大数据用例挤出首屏）；`test_07b` 从 1377 向下扫到实际顶栏降级阈值；分隔线拖拽在
+  `activate()` 挪窗后重取几何、稳定判据补窗口原点。归位收敛容差从 2.0 / 1.0 收到 0.5，
+  与残留闸同口径（修 1377→1379 被当噪声放过）。`test_state.py` +1；套件 274（236 函数），
+  fast 218 / ship 221 / regress 274 / safe 198。验证：safe 221 + API 10 全绿；独占档 41/43，
+  仅 `test_bug_resize_seam_drag*` 首跑落空、重跑通过（known-flaky，根因手柄位置滞后，
+  见 `docs/bugs/094`）；状态残留 0、`probe_error` 0、无新增 `.ips`。
+  影响文件：`test_journeys.py`、`test_panel_states.py`、`test_layout.py`、
+  `test_browser_bridge.py`、`test_state.py`、`state_adapter.py`、`state-map.md`、
+  `README.md`、`uitest-explained.md`、`CASES.md`、`suite.json`。
+- 2026-12-13（094 + 跑中暂停续跑 + 旅程会话隔离）：
+  - **094**：`SeamMarker` 的 `GeometryReader + onChange` 对“只改宽不改高”不刷新，手柄停在旧缝；
+    改为 `.onGeometryChange` 把缝位置写进手柄专用的 `ResizeGhostState.seams`（`WindowLayoutState`
+    故意不发布，写它不会触发手柄重算——093 的纪律），并延迟一拍写；删掉测不到 `.offset` 的
+    `right_handle` 探针；拖拽落空时打印 AX 手柄与视觉缝的偏差。见 `docs/bugs/094`。
+  - **跑中用户回来**：conftest 接管侵入用例的 `pytest_runtest_protocol`，watchdog 每秒读
+    `HIDIdleTime`（测试自己的物理注入在注入窗口内被忽略）；检测到硬件输入就丢弃本次结果、
+    等空闲后重跑同一条，JUnit 只记最终结果。`--deep`/`--regress` 开跑前等 30 分钟、
+    打断后等 2 小时，独占 job 硬超时 4 小时（`drivers/coordinator.py`）。
+  - **journey_07**：同分片的长文用例（“不要调用任何工具，写 3000 字”）留在会话历史里，
+    模型会先要求澄清；用例开头新建会话后再发请求。
+  影响文件：`ResizableDivider.swift`、`LayoutProbe.swift`、`test_layout.py`、
+  `test_journeys.py`、`conftest.py`、`drivers/user_idle.py`、`drivers/native.py`、
+  `drivers/coordinator.py`、`README.md`、`intrusive-tier.md`。
+- 2026-12-13（侵入档准入 + 复审）：侵入档只收 safe 驱动不了的物理输入/系统 UI；
+  新增用例必须先回答“safe 为什么测不了”。复审 40 个函数 / 43 条：3 条可直接移 safe
+  （`native_02`、`deep_02`、`conversation_new_chat`）、7 条搜索类先用
+  `set_value_native` 实验、3 条等 `set_font_scale` / `set_draft_text`（Phase C）、
+  1 条观察、26 条保留。排期明确：`--fast` 属于每个 worktree；`--ship` / `--regress`
+  是设备任务，进队列串行，不作为每个 worktree 的日常门。详见
+  [`intrusive-tier.md`](intrusive-tier.md)。
+- 2026-12-13（侵入理由硬校验 + 批次 A）：`@pytest.mark.intrusive("safe 为什么测不了")`
+  成为强制格式；`drivers/catalog.py` 收集标记参数，`catalog --check` 对缺理由的侵入用例
+  直接失败，`CASES.md` 增加「侵入理由」列；`test_catalog.py` +1 覆盖缺理由/模块级写法。
+  批次 A 执行：`test_native_02_close_tab_in_background`、`test_deep_02_settings_window`、
+  `test_conversation_new_chat` 移 safe（单跑 3 条通过），侵入档 43 → 40。
+  套件 275（237 函数），fast 222 / ship 222 / regress 275 / safe 202。
+  影响文件：`drivers/catalog.py`、`tests/xhan_helper/*.py`、`CASES.md`、`suite.json`、
+  `README.md`、`uitest-explained.md`、`intrusive-tier.md`。
+- 2026-12-14（main 合入 worker 改版后的测试夹具适配）：主循环不再下发 `expose_tools`，
+  `document/html/unified_search` 收进 `task` worker；`targets/xhan_helper/fake_llm.py`
+  改为「主循环直接调固定工具 → task.run 带 groups → worker 内调组工具 → `<worker_result>`」，
+  并还原 ctxflow / worker brief 的两层 XML 转义、objective 只取 `<user_query>`（避免注入
+  上下文把 brief 顶到 500 字符上限）。`test_fake_llm.py` +3（worker 分流 / objective 截取 /
+  文档+灵阅连做）。同时修两处真实往返用例的脆弱断言：`journey_02` 的灵阅卡改查消息
+  `artifacts` + 右栏列表（两张卡在窄栏会收成叠卡，AX 查不到被叠的那张），`journey_07`
+  改走 `task(content)`；`test_new_tab_tile` 起始页未重算 tile 时关掉重开一次。
+  套件 278（240 函数），fast 225 / ship 225 / regress 278 / safe 205。
+  影响文件：`targets/xhan_helper/fake_llm.py`、`tests/xhan_helper/test_fake_llm.py`、
+  `CASES.md`、`suite.json`、`README.md`、`uitest-explained.md`、`ui-coverage-roadmap.md`。
+- 2026-12-14（B10 收口）：最终代码上 **fast 225 全绿**（`20261214-174310`）、
+  **deep 53 全绿**（`20261214-182033`）、**完整 regress 278 全绿**（`20261214-225507`，
+  0 重跑 / 0 flaky）。前一晚 deep 唯一 flaky 是 `journey_05` 的测试兜底 bug
+  （`pytest.fail` 抛的不是 `AssertionError`，补记指令从未发出），已修并单跑验证。
+  B10 关闭；B11 批次 B/C/D 随后于 2026-12-15 完成；B12 唯一 `uitestd` 设备队列同日实现并做过真机验收，
+  见 [`uitestd.md`](uitestd.md)。
+- 2026-12-15（侵入档批次 B/C/D）：`set_value_native` 写 AX value 后 SwiftUI `TextField`
+  绑定不更新（「搜索」按钮仍禁用），按预案加桥命令 `set_panel_search`（文档/账单/灵阅，
+  直接调面板 VM 的 `search`），7 条搜索用例移 safe（清空按钮等 UI 路径仍走 AX）；
+  桥新增 `set_font_scale`（0.7–1.5 校验）与 `set_draft_text`（当前聊天 tab 草稿），
+  3 条用例移 safe；设置页外观去掉 `focus/activate` 纯 AX 点击通过，1 条移 safe。
+  共 11 条移 safe：侵入档 40 → 29（28 个测试函数）；`--fast` 234 / `--ship` 225
+  （207 safe + 18 独占）/ 安全档 207 / `--deep` 44 / `--regress` 278（278 条不变）。
+  验证：移档 11 条 + 桥能力 1 条单跑 **12 passed / 132.8s**
+  （`.opencode/html/uitest-p0b/20261215-b11-moved/pytest.log`）；全量 `--fast`
+  （`20261215-083444`）首次 233/234 通过，1 条 flaky `test_panel_artifact_row_opens_reader`：
+  `test_artifact_pagination_loads_more` 移入 fast 后暴露共享 `ArtifactViewModel.keyword`
+  泄漏（原先只在侵入独占档），已补清搜索并让测试桥 `panels.artifacts.keyword` 报真实
+  `vm.keyword`，配对回归 2 passed / 26.7s（`20261215-b11-pair3`）；完整 fast 复跑留夜间。
+  影响文件：`XHTestBridge.swift`、`drivers/bridge_client.py`、
+  `tests/xhan_helper/test_{a11y,artifacts,bills,browser_bridge,documents,panel_states,session,settings,visual}.py`、
+  `intrusive-tier.md`、`state-map.md`、`README.md`、`CASES.md`、`uitest-explained.md`、
+  `ui-coverage-roadmap.md`。
+
+## UI 覆盖路线图（2026-12-11，已拍板）
+
+P0/P1/P2 的缺口、批次、预算与验收标准见
+[`ui-coverage-roadmap.md`](ui-coverage-roadmap.md)。本轮只覆盖 macOS；数据工厂只写自起
+测试 SQLite / 测试实例数据根，故障注入走本地 HTTP 代理，不引入像素基线。
+
+## AGENTS.md 影响
+
+- 客户端约定（agent 不跑 xcodebuild / UI 验收触发）：`build_instance.sh`、`user_idle.py` 路径改为 `targets/xhan_helper/`、`drivers/`。
+- 客户端 · UI 测试：新增浏览器真实界面 6 条（`test_browser_surfaces.py`，起始页 DOM 走 CEF CDP + Playwright，收藏/历史/下载面板走 AX + 只读桥 `browser_data`）。
+- 文档地图 / 测试约定：UI 用例人话目录在 `client/xHelper/scripts/uitest/CASES.md`，新增/改名用例需同步生成。
+- 多实例排查入口：`run_uitest.sh --doctor`（只读列出 prod/dev/uitest 归属、桥端口、双开/残留）。
+- 并行门入口：`run_parallel.sh`（`drivers/coordinator.py` + `uitest.json` 的 `app_slots`；按机器用 `--slots` / `XHAN_UITEST_APP_SLOTS` 调）。
+- 测试驱动：列表分页改 AX 语义滚动（`find --role scrollarea` 多候选 + Scroll），不再依赖物理滚轮/PiP；侵入档 43 条（菜单/确认框/设置/字号/a11y 等）。
+- 新增用例组：B7 破坏性操作/设置、B8 a11y/视觉、B9 100 条大数据/会话安全（`test_destructive/settings/a11y/visual/scale/session.py`）。
+- 分层门：`--fast`（非侵入、非 slow，2 slot，目标 ≤6 分钟）/ `--intrusive`（43 条）/
+  `--deep`（fast 差集：侵入 + slow）/ `run_nightly.sh`（等空闲 + 按 fast 结果选档）；
+  完整 `--regress` 只在夜间/发布前跑。
+- 触发口径：侵入档与完整门（`--ship` / `--regress`）只在用户给出明确信号后跑；修失败先跑受影响分片，不把完整门当调试循环。
+- release 收口时更新 `AGENTS.md` 里的 UI 套件条数（当前 `--fast` 225 / `--ship` 225 / `--regress` 278；安全档 205；侵入 40）。
+- 状态基线（Phase B）：teardown 按会话基线归位，残留按失败算；`XHAN_UITEST_STATE_GATE=0` 关闸、`XHAN_UITEST_STATE_PROBE=0` 整体关闭；字段语义见 `docs/design/mac-apps/browser-uitest-harness/state-map.md`。
+- 磁盘/构建缓存：`XHAN_UITEST_MIN_FREE_GB`（默认 15）、`make uitest-clean`、后端内容寻址缓存 `.opencode/uitest/cache/backend`、per-worktree `.opencode/uitest/DerivedData`。

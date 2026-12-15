@@ -224,6 +224,17 @@ let package = Package(
             dependencies: ["BrowserControlCore"],
             path: "Tests/BrowserControlCoreTests"
         ),
+        // BrowserUserTabGrantCore — 用户标签写入授权 key 纯逻辑（按父对话 conversationId + tabId）。
+        .target(
+            name: "BrowserUserTabGrantCore",
+            path: "xHelper/Shared",
+            sources: ["Tools/BrowserUserTabGrant.swift"]
+        ),
+        .testTarget(
+            name: "BrowserUserTabGrantCoreTests",
+            dependencies: ["BrowserUserTabGrantCore"],
+            path: "Tests/BrowserUserTabGrantCoreTests"
+        ),
         // EpubCore — EPUB 导入内核：路径归一 + 系统 unzip 封装 + container/OPF/NCX/nav 解析
         // + `Books/` 的原子读写。纯本地、无网络，用 swift test 覆盖解析边界（DRM/固定版式/越界路径/无章节）。
         .target(

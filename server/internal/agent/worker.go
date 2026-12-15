@@ -60,6 +60,7 @@ var workerGroupSpecs = map[string]workerGroupSpec{
 		playbook:        filesPlaybook,
 	},
 	workerGroupBrowser: {
+		serverTools:     []string{"web"},
 		clientWhitelist: map[string][]string{"browser": nil, "ui": nil},
 		requiresClient:  true,
 		playbook:        browserPlaybook,
@@ -111,8 +112,10 @@ const filesPlaybook = `## files
 - 返回改动文件路径 + changes；被拒写入写进 failed。`
 
 const browserPlaybook = `## browser
-可用：browser / ui.ask_user。
-- 只操作 owner 为自己的标签；默认 background 打开，读完 close_tab；同一时刻活跃标签不超过 3 个。
+可用：browser / ui.ask_user / web（search / fetch）。
+- 默认只操作本任务自己的标签（list_tabs 的 ownerKind=mine），默认 background 打开，读完 close_tab；同一时刻活跃标签不超过 3 个。
+- 用户明确要求使用其标签，或 task_brief 指定了用户标签页的 tabId：直接用该 tabId 读取/交互，不要另开新页；读取免费，首次写/交互会弹一次用户授权确认（允许后同一对话内操作该标签页免再确认）；不要关闭用户标签。
+- 需要搜索/查资料先用 web.search（需要正文再用 web.fetch），拿到目标 URL 后，只有需要 JS 渲染、登录态或点击交互时才 browser.open；不要默认打开搜索引擎结果页。
 - 先规划来源，优先汇总页/官方页；同一域名失败 2 次换源，累计 4 次网络失败停止开页。
 - 验证码/登录墙用 ui.ask_user，一次只请求一个动作，message 指明页面与原因；用户跳过就换源，不得重复请求同一动作。
 - 记录每个页面的实际结果（成功/超时/403/验证码），不要把计划写成结果。

@@ -81,9 +81,9 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
     #endif
     /// 每个 agent owner 最近触摸的标签（无 tabId 读工具的隐式目标；与 UI 激活页解耦，用户视图不受影响）
     private var lastAgentTabByOwner: [String: String] = [:]
-    /// 用户授权 agent 操作其用户标签的 owner 集合。owner 带会话维度（"main:<convID>" /
-    /// "subagent:<convID>"）→ 天然按会话/任务隔离，集合不清理也只随会话数缓慢增长。
-    /// 注意：owner 若退化成恒定值（如早年主循环的 "main"），授权会升级为 App 运行期有效。
+    /// 用户授权 agent 操作其用户标签的 key 集合：`(父对话 conversationId, tabId)` 拼成
+    /// `conversationId#tabId`（缺失 conversationId 时退回 `fallbackOwner#tabId`）。
+    /// 同对话同标签首次确认后，换新 task 不再弹；换对话/换标签/重启 App 重新确认。
     private var userTabGrants: Set<String> = []
     /// owner -> 最近一次 agent 工具调用的会话上下文：浏览事件据此挂会话/轮次/父 bridge 事件。
     private var agentActivityContexts: [String: AgentActivityContext] = [:]
@@ -236,19 +236,19 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
                                               "enum": ["cef", "compat"],
                                               "description": "指定内核（可选）：cef=主引擎 Chromium（默认）；compat=兼容 WebKit（仅 PDF/非 http/主引擎不可用时的兜底）。正常浏览不要指定，不填按域名规则自动选（默认 CEF）。"]]), isReadOnly: true),
             LocalToolSchema(name: "agent_browser_close",            description: "关闭本任务打开的全部标签页（只关 agent 标签，用户自己的标签不受影响）", inputSchema: objProps([:]), isReadOnly: true),
-            LocalToolSchema(name: "agent_browser_close_tab",        description: "关闭指定的单个标签页，释放内存。tabId 从 list_tabs 获取；不用的页面请及时关闭。只能关闭本任务（owner 相同）的标签；用户自己的标签需用户授权", inputSchema: objProps(["tabId": strProp("tab的id，从list_tabs获取")]), isReadOnly: true),
-            LocalToolSchema(name: "agent_browser_list_tabs",        description: "列出当前所有打开的标签页（id/url/title/owner）。每项带 owner 标注：user=用户自己的标签，main:<convID> / subagent:<convID>=agent 自己任务的标签。返回的 activeTabId 就是用户当前正在看的那页。用户要求操作他自己打开的页面时（如「帮我操作我打开的这个页」），用 owner=user 对应的 tabId：读取免费，写/交互首次会弹一次授权确认，允许后同一任务/会话内免再确认", inputSchema: objProps([:]), isReadOnly: true),
+            LocalToolSchema(name: "agent_browser_close_tab",        description: "关闭指定的单个标签页，释放内存。tabId 从 list_tabs 获取；不用的页面请及时关闭。只能关闭自己的标签（ownerKind=mine）或已获用户授权的用户标签；其他并发任务的标签不可关闭", inputSchema: objProps(["tabId": strProp("tab的id，从list_tabs获取")]), isReadOnly: true),
+            LocalToolSchema(name: "agent_browser_list_tabs",        description: "列出当前所有打开的标签页（id/url/title/owner/ownerKind）。ownerKind 三值：user=用户自己的标签、mine=本任务自己的 agent 标签、other=其他并发任务的标签（owner 保留原始字符串）。activeTabId 是用户当前正在看的页。用户明确要求操作其页面或 brief 指定 tabId 时，直接用 ownerKind=user 的 tabId：读取免费，首次写/交互弹一次用户授权确认，允许后同一对话内操作该标签页免再确认；不要关闭用户标签", inputSchema: objProps([:]), isReadOnly: true),
             LocalToolSchema(name: "agent_browser_switch_tab",       description: "切换到指定标签页",                        inputSchema: objProps(["tabId": strProp("tab的id，从list_tabs获取")]), isReadOnly: true),
-            LocalToolSchema(name: "agent_browser_read",             description: "读取页面文本。分层用法：article=正文抽取（推荐，文章页用：Readability 只取正文剔除导航/评论/侧栏，含标题，抽取失败自动回退整页并标注 fallback）；below=按标题或元素读下方内容（列表页/信息流/评论区：给标题文本用 query，或用 ref 精确指向元素，读该元素下方/容器内的摘要或已展开全文，返回 matched_title 供核对，无需打开链接）；outline=标题树（长文导航，省 token）；filter=按关键词返回匹配章节；full=整页文本（含全部噪声，最后手段）。article/full/below 支持 offset 分页通读长文：返回含 total/truncated/offset，未完时按返回的 offset 继续调用 read(mode, offset=...) 逐段读完。建议先 snapshot 定位 → 列表页读条目用 read(below, query=标题) 或 read(below, ref=@eN) → 文章页通读用 read(article)。tabId 可指定后台 tab 静默读取（不切走当前页），不传则读当前激活页", inputSchema: objProps([
+            LocalToolSchema(name: "agent_browser_read",             description: "读取页面文本。分层用法：article=正文抽取（推荐，文章页用：Readability 只取正文剔除导航/评论/侧栏，含标题，抽取失败自动回退整页并标注 fallback）；below=按标题或元素读下方内容（列表页/信息流/评论区：给标题文本用 query，或用 ref 精确指向元素，读该元素下方/容器内的摘要或已展开全文，返回 matched_title 供核对，无需打开链接）；outline=标题树（长文导航，省 token）；filter=按关键词返回匹配章节；full=整页文本（含全部噪声，最后手段）。article/full/below 支持 offset 分页通读长文：返回含 total/truncated/offset，未完时按返回的 offset 继续调用 read(mode, offset=...) 逐段读完。建议先 snapshot 定位 → 列表页读条目用 read(below, query=标题) 或 read(below, ref=@eN) → 文章页通读用 read(article)。tabId 可指定后台 tab 静默读取（不切走当前页）；agent 调用不传 tabId 时读本任务最近操作的 agent 标签（不会落到用户页），要读用户打开的页必须显式传 list_tabs 返回的 tabId", inputSchema: objProps([
                 "mode": strProp("article（推荐，正文抽取）| full（默认，整页文本）| below（按标题/元素读下方内容）| outline（h1-h6 标题树）| filter（按关键词返回匹配章节）"),
                 "query": strProp("filter 模式的关键词 / below 模式的标题文本（用 snapshot 里看到的标题原文，被截断的前缀也可以）"),
                 "ref": strProp("（below）元素编号如 @e5（先 snapshot 获取），读该元素下方/容器内的内容，比 query 文本匹配更精确；评论、卡片等非标题结构用 ref。与 query 二选一，ref 优先"),
                 "max_items": numProp("outline 标题数上限，默认 50"),
                 "max_chars": numProp("filter 每块截断 / article·full·below 每段截断字符数，默认 filter 2000 / 其余 10000"),
                 "offset": numProp("（article/full/below）续读偏移，默认 0；上次返回的 offset 字段即下次应传值"),
-                "tabId": strProp("（可选）目标标签页ID，从 list_tabs 获取；传了则读该后台 tab，不切走当前页")
+                "tabId": strProp("（可选）目标标签页ID，从 list_tabs 获取；传了则读该后台 tab，不切走当前页；agent 不传时只读本任务最近操作的 agent 标签（不会落到用户页），读用户页必须显式传 tabId")
             ]), isReadOnly: true),
-            LocalToolSchema(name: "agent_browser_snapshot",         description: "获取页面可访问性快照（紧凑元素树，元素带 @eN 稳定句柄用于 ref 交互；DOM 变化后句柄仍有效，元素销毁才需重新快照）。默认 document 范围列整页可交互元素（扁平分页：每页 ≤limit 个，用 offset 翻页，页脚会提示第几页/共几个/是否还有更多），无需滚动；已折叠被动容器、无名称图标按钮与重复元素等噪声；如需只看当前屏幕内（含下方 1000px）用 scope=viewport。链接均带 href，打开链接直接取 href 用 agent_browser_open。tabId 可指定后台 tab 静默读取（不切走当前页），不传则读当前激活页", inputSchema: objProps([
+            LocalToolSchema(name: "agent_browser_snapshot",         description: "获取页面可访问性快照（紧凑元素树，元素带 @eN 稳定句柄用于 ref 交互；DOM 变化后句柄仍有效，元素销毁才需重新快照）。默认 document 范围列整页可交互元素（扁平分页：每页 ≤limit 个，用 offset 翻页，页脚会提示第几页/共几个/是否还有更多），无需滚动；已折叠被动容器、无名称图标按钮与重复元素等噪声；如需只看当前屏幕内（含下方 1000px）用 scope=viewport。链接均带 href，打开链接直接取 href 用 agent_browser_open。tabId 可指定后台 tab 静默读取（不切走当前页）；agent 调用不传 tabId 时读本任务最近操作的 agent 标签（不会落到用户页），要读用户打开的页必须显式传 list_tabs 返回的 tabId", inputSchema: objProps([
                 "mode": strProp("interactive（默认，只列可交互元素与标题）| full（追加页面可见文本前800字）"),
                 "scope": strProp("document（默认，扁平全量，配 offset/limit 翻页）| viewport（当前屏幕+1000px，滚动驱动）"),
                 "offset": numProp("document scope 分页偏移，默认 0"),
@@ -256,24 +256,24 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
                 "filter": strProp("按文本/占位符/类型/role 关键词过滤，如 filter=登录"),
                 "include_href": strProp("是否输出链接 href，默认 true"),
                 "max_items": numProp("（已废弃，用 limit）元素数量上限，默认 60"),
-                "tabId": strProp("（可选）目标标签页ID，从 list_tabs 获取；传了则读该后台 tab，不切走当前页")
+                "tabId": strProp("（可选）目标标签页ID，从 list_tabs 获取；传了则读该后台 tab，不切走当前页；agent 不传时只读本任务最近操作的 agent 标签（不会落到用户页），读用户页必须显式传 tabId")
             ]), isReadOnly: true),
-            LocalToolSchema(name: "agent_browser_get_text",         description: "获取页面/元素可见文本。元素级（ref/selector）远省 token；无参数返回全量。ref（@eN 稳定句柄，须先 snapshot 获取）优先。tabId 可指定后台 tab 静默读取（不切走当前页），不传则读当前激活页", inputSchema: objProps([
+            LocalToolSchema(name: "agent_browser_get_text",         description: "获取页面/元素可见文本。元素级（ref/selector）远省 token；无参数返回全量。ref（@eN 稳定句柄，须先 snapshot 获取）优先。tabId 可指定后台 tab 静默读取（不切走当前页）；agent 调用不传 tabId 时读本任务最近操作的 agent 标签（不会落到用户页），要读用户打开的页必须显式传 list_tabs 返回的 tabId", inputSchema: objProps([
                 "ref": strProp("元素编号，如 @e8，只读该元素文本"),
                 "selector": strProp("CSS选择器，只读该区域文本"),
                 "max_chars": numProp("元素级截断字符数，默认 2000"),
-                "tabId": strProp("（可选）目标标签页ID，从 list_tabs 获取；传了则读该后台 tab，不切走当前页")
+                "tabId": strProp("（可选）目标标签页ID，从 list_tabs 获取；传了则读该后台 tab，不切走当前页；agent 不传时只读本任务最近操作的 agent 标签（不会落到用户页），读用户页必须显式传 tabId")
             ]), isReadOnly: true),
-            LocalToolSchema(name: "agent_browser_get_value",        description: "读取表单元素当前值（fill/type 后回读验证、select 选中项、textarea 内容；checkbox/radio 返回 checked 状态）。ref（@eN 稳定句柄，须先 snapshot 获取）优先；密码框不可读（返回敏感字段错误）。tabId 可指定后台 tab 静默读取（不切走当前页），不传则读当前激活页", inputSchema: objProps([
+            LocalToolSchema(name: "agent_browser_get_value",        description: "读取表单元素当前值（fill/type 后回读验证、select 选中项、textarea 内容；checkbox/radio 返回 checked 状态）。ref（@eN 稳定句柄，须先 snapshot 获取）优先；密码框不可读（返回敏感字段错误）。tabId 可指定后台 tab 静默读取（不切走当前页）；agent 调用不传 tabId 时读本任务最近操作的 agent 标签（不会落到用户页），要读用户打开的页必须显式传 list_tabs 返回的 tabId", inputSchema: objProps([
                 "ref": strProp("元素编号，如 @e5"),
                 "selector": strProp("CSS选择器（仅 snapshot 无法捕获时使用）"),
-                "tabId": strProp("（可选）目标标签页ID，从 list_tabs 获取；传了则读该后台 tab，不切走当前页")
+                "tabId": strProp("（可选）目标标签页ID，从 list_tabs 获取；传了则读该后台 tab，不切走当前页；agent 不传时只读本任务最近操作的 agent 标签（不会落到用户页），读用户页必须显式传 tabId")
             ]), isReadOnly: true),
-            LocalToolSchema(name: "agent_browser_get_url",          description: "获取当前页面 URL。tabId 可指定后台 tab 静默读取（不切走当前页），不传则读当前激活页", inputSchema: objProps([
-                "tabId": strProp("（可选）目标标签页ID，从 list_tabs 获取；传了则读该后台 tab，不切走当前页")
+            LocalToolSchema(name: "agent_browser_get_url",          description: "获取当前页面 URL。tabId 可指定后台 tab 静默读取（不切走当前页）；agent 调用不传 tabId 时读本任务最近操作的 agent 标签（不会落到用户页），要读用户打开的页必须显式传 list_tabs 返回的 tabId", inputSchema: objProps([
+                "tabId": strProp("（可选）目标标签页ID，从 list_tabs 获取；传了则读该后台 tab，不切走当前页；agent 不传时只读本任务最近操作的 agent 标签（不会落到用户页），读用户页必须显式传 tabId")
             ]), isReadOnly: true),
-            LocalToolSchema(name: "agent_browser_get_title",        description: "获取当前页面标题。tabId 可指定后台 tab 静默读取（不切走当前页），不传则读当前激活页", inputSchema: objProps([
-                "tabId": strProp("（可选）目标标签页ID，从 list_tabs 获取；传了则读该后台 tab，不切走当前页")
+            LocalToolSchema(name: "agent_browser_get_title",        description: "获取当前页面标题。tabId 可指定后台 tab 静默读取（不切走当前页）；agent 调用不传 tabId 时读本任务最近操作的 agent 标签（不会落到用户页），要读用户打开的页必须显式传 list_tabs 返回的 tabId", inputSchema: objProps([
+                "tabId": strProp("（可选）目标标签页ID，从 list_tabs 获取；传了则读该后台 tab，不切走当前页；agent 不传时只读本任务最近操作的 agent 标签（不会落到用户页），读用户页必须显式传 tabId")
             ]), isReadOnly: true),
             LocalToolSchema(name: "agent_browser_click",            description: "点击元素。ref（@eN 稳定句柄，须先 snapshot 获取，DOM 变化后仍有效）优先；selector 仅用于 snapshot 无法捕获的元素（自定义/动态组件）。密码等敏感字段禁止用 selector 定位。注意：target=\"_blank\" 的链接（新闻热榜/外链等）合成点击无效，工具会报错并返回目标 URL，此时请改用 agent_browser_open 直接打开该 URL（快照中已含各链接 href）。agent 调用必须显式 tabId", inputSchema: objProps(["ref": strProp("元素编号，如 @e5，从 snapshot 获取"), "selector": strProp("CSS选择器（仅 snapshot 无法捕获时使用）"), "tabId": strProp("（必填）目标标签页ID，从 list_tabs 获取")]), isReadOnly: true),
             LocalToolSchema(name: "agent_browser_click_text",       description: "按文本点击元素（模糊匹配 snapshot 中元素的文本/占位符，多个匹配用 index 指定）。target=\"_blank\" 链接同 click 的注意项：合成点击无效，请用 agent_browser_open 打开返回的 URL。agent 调用必须显式 tabId", inputSchema: objProps(["text": strProp("要点击的文本或关键词"), "index": numProp("多个匹配时指定第几个，默认 0"), "tabId": strProp("（必填）目标标签页ID，从 list_tabs 获取")]), isReadOnly: true),
@@ -324,9 +324,9 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
         case "agent_browser_close":
             return handleClose(owner: context.owner)
         case "agent_browser_close_tab":
-            return handleCloseTab(arguments, owner: context.owner)
+            return handleCloseTab(arguments, owner: context.owner, conversationId: context.conversationId)
         case "agent_browser_list_tabs":
-            return handleListTabs()
+            return handleListTabs(owner: context.owner)
         case "agent_browser_download":
             // 下载不操作任何标签页（用 URLSession + 来源页 Cookie）：不能进下面的 tabId 闸门。
             // 来源页必须自己解析（见 handleDownload）：agent 标签恒后台，只用 activeSession 会拿错 Cookie。
@@ -358,8 +358,10 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
             if let owner = context.owner,
                session.owner == nil,
                Self.userTabWriteTools.contains(tool),
-               !userTabGrants.contains(owner) {
-                return .init(serverResult: nil, serverError: "该标签是用户自己的标签，agent 操作用户标签需用户授权（确认条允许后同一任务/会话内可继续）", clientAction: nil)
+               !hasUserTabGrant(conversationId: context.conversationId,
+                                tabId: arguments["tabId"] as? String,
+                                owner: owner) {
+                return .init(serverResult: nil, serverError: "该标签是用户自己的标签，agent 操作用户标签需用户授权（确认条允许后同一对话内操作该标签页可继续）", clientAction: nil)
             }
             // 真实系统事件工具（CGEvent）需页面在屏幕可见：工作区/后台 agent 标签不可见时拒绝。
             // CEF 标签没有 CGEvent 路径（press 走 JS 合成事件），不受这条限制。
@@ -1877,22 +1879,34 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
         "agent_browser_close_tab",
     ]
 
-    // MARK: - 用户标签写入授权（agent 操作用户标签需用户确认，按 owner 任务级缓存）
+    // MARK: - 用户标签写入授权（agent 操作用户标签需用户确认，按父对话 conversationId + tabId 缓存）
 
-    func grantUserTabOps(owner: String) { userTabGrants.insert(owner) }
+    func grantUserTabOps(conversationId: String?, tabId: String?, fallbackOwner: String?) {
+        guard let key = BrowserUserTabGrant.key(conversationId: conversationId, tabId: tabId,
+                                                 fallbackOwner: fallbackOwner) else { return }
+        userTabGrants.insert(key)
+    }
+
+    private func hasUserTabGrant(conversationId: String?, tabId: String?, owner: String?) -> Bool {
+        guard let key = BrowserUserTabGrant.key(conversationId: conversationId, tabId: tabId,
+                                                 fallbackOwner: owner) else { return false }
+        return userTabGrants.contains(key)
+    }
 
     func tabIsUserOwned(_ tabId: String?) -> Bool {
         guard let tabId, let session = tabs[tabId] else { return false }
         return session.owner == nil
     }
 
-    /// ChatViewModel 确认条前判定：agent 写工具命中用户标签且该 owner 未授权 → 需弹确认
-    func needsUserTabGrant(tool: String, arguments: [String: Any], owner: String?) -> Bool {
-        guard let owner, !owner.isEmpty else { return false }
+    /// ChatViewModel 确认条前判定：agent 写工具命中用户标签且该 (conversationId, tabId) 未授权 → 需弹确认
+    func needsUserTabGrant(tool: String, arguments: [String: Any], owner: String?, conversationId: String?) -> Bool {
         let flat = tool.components(separatedBy: "__").last ?? tool
         guard Self.userTabWriteTools.contains(flat) else { return false }
         guard tabIsUserOwned(arguments["tabId"] as? String) else { return false }
-        return !userTabGrants.contains(owner)
+        guard let key = BrowserUserTabGrant.key(conversationId: conversationId,
+                                                 tabId: arguments["tabId"] as? String,
+                                                 fallbackOwner: owner) else { return true }
+        return !userTabGrants.contains(key)
     }
 
     /// CEF 初始化失败过就不再重试（否则每开一个标签都重跑 CefInitialize + 弹一次 Toast）
@@ -2299,7 +2313,7 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
 
     /// 关闭单个标签页：cancelLoadWait + 侧栏关闭 + 移除 + 若关的是激活页则置空。
     /// 有活跃下载时先弹确认（WKDownload delegate 绑定在 session 上，直接释放会中断下载），确认后才关闭。
-    private func handleCloseTab(_ args: [String: Any], owner: String?) -> LocalToolResult {
+    private func handleCloseTab(_ args: [String: Any], owner: String?, conversationId: String? = nil) -> LocalToolResult {
         let tabId = args["tabId"] as? String ?? ""
         guard !tabId.isEmpty, let session = tabs[tabId] else {
             return .init(serverResult: nil, serverError: "tabId 不存在: \(tabId)，请先 list_tabs 获取有效 tabId", clientAction: nil)
@@ -2310,8 +2324,9 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
             return .init(serverResult: nil, serverError: "该标签（\(tabId)）属于其他并发任务（\(tabOwner)），不可关闭。list_tabs 中标注了每个标签的归属，只操作标注为你自己的标签", clientAction: nil)
         }
         // 用户标签关闭需授权（agent 默认不能动用户自己的标签）
-        if let owner, session.owner == nil, !userTabGrants.contains(owner) {
-            return .init(serverResult: nil, serverError: "该标签（\(tabId)）是用户自己的标签，agent 关闭用户标签需用户授权（确认条允许后同一任务/会话内可继续）", clientAction: nil)
+        if let owner, session.owner == nil,
+           !hasUserTabGrant(conversationId: conversationId, tabId: tabId, owner: owner) {
+            return .init(serverResult: nil, serverError: "该标签（\(tabId)）是用户自己的标签，agent 关闭用户标签需用户授权（确认条允许后同一对话内操作该标签页可继续）", clientAction: nil)
         }
         if session.hasActiveDownloads {
             #if os(macOS)
@@ -2424,8 +2439,8 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
         session.onNavigationError = nil
     }
 
-    private func handleListTabs() -> LocalToolResult {
-        return .init(serverResult: Self.jsonDict(["tabs": tabInfoList(), "activeTabId": activeTabId ?? ""]), serverError: nil, clientAction: nil)
+    private func handleListTabs(owner: String?) -> LocalToolResult {
+        return .init(serverResult: Self.jsonDict(["tabs": tabInfoList(callerOwner: owner), "activeTabId": activeTabId ?? ""]), serverError: nil, clientAction: nil)
     }
 
     private func handleSwitchTab(_ args: [String: Any], owner: String?) -> LocalToolResult {
@@ -3408,14 +3423,24 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
         """
     }
 
-    private func tabInfoList() -> [[String: Any]] {
+    private func tabInfoList(callerOwner: String?) -> [[String: Any]] {
         tabs.map { id, session in
-            ["id": id,
-             "url": session.page.url?.absoluteString ?? "",
-             "title": session.page.title ?? "",
-             "isAgentTab": session.isAgentTab,
-             "engine": session.engine.rawValue,
-             "owner": session.owner ?? "user"] // 归属标注：并发任务据此区分自己的标签，避免误关/误用
+            // 相对归属：user=用户自己的标签；mine=本任务自己的 agent 标签；other=其他并发任务的标签
+            let ownerKind: String
+            if session.owner == nil {
+                ownerKind = "user"
+            } else if let callerOwner, session.owner == callerOwner {
+                ownerKind = "mine"
+            } else {
+                ownerKind = "other"
+            }
+            return ["id": id,
+                    "url": session.page.url?.absoluteString ?? "",
+                    "title": session.page.title ?? "",
+                    "isAgentTab": session.isAgentTab,
+                    "engine": session.engine.rawValue,
+                    "owner": session.owner ?? "user", // 原始 owner 字符串（保留兼容）
+                    "ownerKind": ownerKind]
         }
     }
 

@@ -23,6 +23,11 @@ NS_ASSUME_NONNULL_BEGIN
 
 @end
 
+/// 生成 `Emulation.setUserAgentOverride` 的参数 JSON（复用 xhdisguise 的 UA / 品牌 / 版本 / 语言事实源，
+/// 避免 Swift 再写一套品牌版本算法）。每个 CEF browser 创建后、首次导航提交前由浏览器进程自动下发；
+/// 失败必须 NSLog 报错并由探针/回归判红。
+FOUNDATION_EXPORT NSString *XHCefUserAgentOverrideParamsJSON(void);
+
 /// 一个 CEF 页面视图。父视图只是容器，真正的 Chromium 子视图由 CEF 自己挂进来。
 @interface XHCefBrowserView : NSView
 

@@ -60,6 +60,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             DispatchQueue.main.async { CefSmokeWindowController.shared.runDevToolsProbe(urlString: url) }
             return
         }
+
+        // 第三问题探针：CEF 指纹残留（UA-CH / worker / ServiceWorker / 窗口尺寸 / CDP 原生覆盖）。
+        // `--cef-fingerprint-probe=<url>` 跑完写 cef-fingerprint-probe.json 后退出，不需要后端。
+        if let arg = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("--cef-fingerprint-probe") }) {
+            let parts = arg.split(separator: "=", maxSplits: 1)
+            let url = parts.count == 2 ? String(parts[1]) : "about:blank"
+            DispatchQueue.main.async { CefSmokeWindowController.shared.runFingerprintProbe(urlString: url) }
+            return
+        }
         #endif
 
         // 本地模式：先把内嵌后端拉起来（窗口秒开，后端在后台初始化）。

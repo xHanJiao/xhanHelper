@@ -122,6 +122,50 @@ static NSString *CefStringToNSString(const CefString &value) {
   return [NSString stringWithUTF8String:value.ToString().c_str()] ?: @"";
 }
 
+static NSString *XHCefStdStringToNSString(const std::string &value) {
+  return [NSString stringWithUTF8String:value.c_str()] ?: @"";
+}
+
+static NSArray<NSDictionary<NSString *, NSString *> *> *XHCefUserAgentBrands(bool fullVersion) {
+  NSMutableArray<NSDictionary<NSString *, NSString *> *> *out = [NSMutableArray array];
+  for (const xhdisguise::UABrand &brand : xhdisguise::BrandList(fullVersion)) {
+    [out addObject:@{
+      @"brand": XHCefStdStringToNSString(brand.brand),
+      @"version": XHCefStdStringToNSString(brand.version),
+    }];
+  }
+  return out;
+}
+
+NSString *XHCefUserAgentOverrideParamsJSON(void) {
+  NSDictionary *metadata = @{
+    @"brands": XHCefUserAgentBrands(false),
+    @"fullVersionList": XHCefUserAgentBrands(true),
+    @"fullVersion": XHCefStdStringToNSString(xhdisguise::ChromeVersion()),
+    @"platform": @"macOS",
+    @"platformVersion": XHCefStdStringToNSString(xhdisguise::PlatformVersion()),
+    @"architecture": @"arm",
+    @"bitness": @"64",
+    @"model": @"",
+    @"mobile": @NO,
+    @"wow64": @NO,
+    @"formFactors": @[@"Desktop"],
+  };
+  NSDictionary *params = @{
+    @"userAgent": XHCefStdStringToNSString(xhdisguise::UserAgent()),
+    @"acceptLanguage": XHCefStdStringToNSString(xhdisguise::AcceptLanguageList()),
+    @"platform": @"macOS",
+    @"userAgentMetadata": metadata,
+  };
+  NSError *error = nil;
+  NSData *data = [NSJSONSerialization dataWithJSONObject:params options:0 error:&error];
+  if (!data) {
+    NSLog(@"[cef] UA-CH override 参数序列化失败: %@", error.localizedDescription);
+    return @"{}";
+  }
+  return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"{}";
+}
+
 /// CEF 的渲染视图挂在 XHCefBrowserView 的子树里；搬 superview 后 SetFocus 不保证
 /// AppKit 的 firstResponder 跟着回来，Esc（CefKeyboardHandler）就收不到。逐层找可接受
 /// first responder 的子视图，找不到就只保留 SetFocus。
@@ -240,6 +284,9 @@ class XHCefApp : public CefApp {
 - (void)armExitWatchdogForWindow:(NSWindow *)window;
 /// 把 CEF 的渲染子视图设成窗口 first responder；SetFocus 不保证 AppKit 首响应者。
 - (void)focusBrowserIfPossible;
+- (BOOL)cefIsBootstrapping;
+- (BOOL)cefHandleBootstrapLoadEnd;
+- (void)applyUserAgentOverrideWithCompletion:(void (^ _Nullable)(NSString * _Nullable error))completion;
 - (void)removeFullscreenObservers;
 @end
 
@@ -602,6 +649,7 @@ class XHCefClient : public CefClient,
     XHCefBrowserView *view = view_;
     // 4xx/5xx 也算加载完（页面已经渲染出来了），失败由 OnLoadError 报
     RunOnMain(^{
+      if ([view cefHandleBootstrapLoadEnd]) return;
       if (view.loadDidFinish) view.loadDidFinish(YES);
     });
   }
@@ -629,6 +677,7 @@ class XHCefClient : public CefClient,
     NSLog(@"[cef] 主框架加载失败：%d %@ (%@)", errorCode, text, url);
     XHCefBrowserView *view = view_;
     RunOnMain(^{
+      if ([view cefIsBootstrapping]) return;
       // 全屏 overlay 盖着错误页，先收掉；否则错误页在侧栏里、用户只看到一张死视频
       [view cefExitPageFullscreenIfNeeded];
       // 先交详情再报失败：宿主在 loadDidFinish(NO) 里读 lastLoadErrorText 拼错误文案
@@ -1113,6 +1162,11 @@ static NSMutableSet<XHCefPendingSpaceExit *> *gPendingSpaceExits = nil;
   CefRefPtr<XHCefClient> _client;
   NSString *_startURL;
   NSString *_pendingURL;      // browser 还没 OnAfterCreated 时来的导航，等 created 再补
+  /// UA-CH 原生覆盖引导：先以 about:blank 建 browser，等初始 blank 加载结束/override 完成后
+  /// 再 LoadURL 目标页，保证首次导航提交前 override 已生效；期间吞掉 blank 的 load 回调。
+  BOOL _bootstrapping;
+  BOOL _uaOverrideRequested;
+  NSString *_deferredInitialURL;
   BOOL _browserRequested;
   BOOL _closeRequested;       // 创建窗口期内就被要求关闭（tab 秒关），created 后立刻回收
   BOOL _cefDoCloseSeen;       // CEF 已经调过 DoClose（页面自关）：别重复 CloseBrowser
@@ -1225,11 +1279,19 @@ static NSMutableSet<XHCefPendingSpaceExit *> *gPendingSpaceExits = nil;
   CefBrowserSettings browserSettings;
   browserSettings.background_color = 0xFFFFFFFF;
 
-  if (!CefBrowserHost::CreateBrowser(windowInfo, _client, _startURL.UTF8String,
+  // UA-CH 必须赶在首次导航提交前由 CDP Emulation.setUserAgentOverride 原生接管：
+  // 先建 about:blank，等初始空白加载结束/override 完成后再 LoadURL 目标页（见 cefHandleBootstrapLoadEnd）。
+  _bootstrapping = YES;
+  _uaOverrideRequested = NO;
+  _deferredInitialURL = [_startURL copy] ?: @"about:blank";
+
+  if (!CefBrowserHost::CreateBrowser(windowInfo, _client, "about:blank",
                                      browserSettings, nullptr, nullptr)) {
     NSLog(@"[cef] CreateBrowser 失败（父视图或浏览器设置有问题），允许下次重试");
     _browserRequested = NO;
     _client = nullptr;
+    _bootstrapping = NO;
+    _deferredInitialURL = nil;
   }
 }
 
@@ -1596,6 +1658,12 @@ static NSMutableSet<XHCefPendingSpaceExit *> *gPendingSpaceExits = nil;
 
 - (void)loadURLString:(NSString *)urlString {
   if (_browser) {
+    if (_bootstrapping) {
+      // UA override 引导尚未完成：先记下目标 URL，等 override 生效后再真正 LoadURL
+      _startURL = [urlString copy] ?: @"about:blank";
+      _pendingURL = [_startURL copy];
+      return;
+    }
     _isLoading = YES;
     if (self.stateDidChange) self.stateDidChange();
     _browser->GetMainFrame()->LoadURL(urlString.UTF8String);
@@ -1807,10 +1875,54 @@ static NSMutableSet<XHCefPendingSpaceExit *> *gPendingSpaceExits = nil;
     _popupHostView = nil;
   }
   [self syncBrowserFrame];
+  if (_bootstrapping) {
+    // 初始 about:blank 的 OnLoadEnd 到达后再应用 override + LoadURL 目标页（避免 blank 完成事件抢跑）
+    return;
+  }
+  // 弹窗 browser 由 CEF 直接带 target_url 创建：这里立刻下发 override（主 tab 路径走 bootstrap 严格串行）
+  [self applyUserAgentOverrideWithCompletion:^(NSString *error) {
+    if (error.length > 0) NSLog(@"[cef] UA-CH override 失败: %@", error);
+  }];
   if (_pendingURL) {
     browser->GetMainFrame()->LoadURL(_pendingURL.UTF8String);
     _pendingURL = nil;
   }
+}
+
+- (BOOL)cefIsBootstrapping {
+  return _bootstrapping;
+}
+
+/// 初始 about:blank 加载结束：吞掉这次 loadDidFinish，应用 CDP UA override，成功后加载目标页。
+- (BOOL)cefHandleBootstrapLoadEnd {
+  if (!_bootstrapping) return NO;
+  if (_uaOverrideRequested) return YES;
+  _uaOverrideRequested = YES;
+  __weak XHCefBrowserView *weakSelf = self;
+  [self applyUserAgentOverrideWithCompletion:^(NSString *error) {
+    XHCefBrowserView *strongSelf = weakSelf;
+    if (!strongSelf) return;
+    if (error.length > 0) NSLog(@"[cef] UA-CH override 失败: %@", error);
+    if (strongSelf->_closeRequested) return;
+    strongSelf->_bootstrapping = NO;
+    NSString *target = strongSelf->_pendingURL ?: strongSelf->_deferredInitialURL ?: strongSelf->_startURL;
+    strongSelf->_pendingURL = nil;
+    strongSelf->_deferredInitialURL = nil;
+    if (target.length > 0) {
+      [strongSelf loadURLString:target];
+    }
+  }];
+  return YES;
+}
+
+- (void)applyUserAgentOverrideWithCompletion:(void (^)(NSString * _Nullable error))completion {
+  NSString *paramsJSON = XHCefUserAgentOverrideParamsJSON();
+  [self devToolsCallMethod:@"Emulation.setUserAgentOverride"
+                paramsJSON:paramsJSON
+                completion:^(NSString *resultJSON, NSString *error) {
+                  (void)resultJSON;
+                  if (completion) completion(error);
+                }];
 }
 
 - (void)cefBrowserShouldClose {

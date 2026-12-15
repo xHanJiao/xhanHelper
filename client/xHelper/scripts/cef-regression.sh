@@ -169,8 +169,8 @@ if sys_langs:
               worker.get("intl") == expected_locale, worker.get("intl"))
         check("worker navigator.languages 与主上下文一致", worker.get("langs") == langs,
               worker.get("langs"))
-    elif isinstance(worker, str) and worker.startswith("ERR:"):
-        print("note：worker 语言探针不可用（%s），跳过 worker 检查" % worker[:120])
+    else:
+        check("worker 探针返回完整对象（含 UA-CH）", False, worker)
 
 # platformVersion 是 high-entropy，和 Intl 一样只能真机验；系统版本用 sw_vers 取。
 sys_ver = ""
@@ -202,6 +202,19 @@ check("userAgentData.brands 元素每次访问是新对象",
 check("userAgentData 自身没有属性", uad.get("own") == [], uad.get("own"))
 check("userAgentData.constructor = NavigatorUAData",
       uad.get("ctor") == "NavigatorUAData", uad.get("ctor"))
+
+uad_native = report.get("uadNative") or {}
+for _k in ("brands", "mobile", "platform"):
+    _d = uad_native.get(_k) or {}
+    check("NavigatorUAData.prototype.%s 是原生 getter（toString 不可检测）" % _k,
+          _d.get("getNative") is True, _d)
+for _k in ("getHighEntropyValues", "toJSON"):
+    _d = uad_native.get(_k) or {}
+    check("NavigatorUAData.prototype.%s 是原生函数" % _k,
+          _d.get("valueNative") is True, _d)
+_nav_uad = uad_native.get("navigatorUserAgentData") or {}
+check("Navigator.prototype.userAgentData 是原生 accessor",
+      _nav_uad.get("getNative") is True, _nav_uad)
 
 uad_json = report.get("uadJSON")
 try:
@@ -237,6 +250,32 @@ check("UA-CH bitness = 64", he.get("bitness") == "64", he.get("bitness"))
 check("UA-CH model 为空", he.get("model") == "", he.get("model"))
 check("UA-CH wow64 = false", he.get("wow64") is False, he.get("wow64"))
 check("UA-CH formFactors = [Desktop]", he.get("formFactors") == ["Desktop"], he.get("formFactors"))
+
+# Worker UA-CH：CDP Emulation.setUserAgentOverride 原生接管后与主上下文一致
+if isinstance(worker, dict):
+    wuad = worker.get("uad") or {}
+    check("Worker userAgentData.brands 含 Google Chrome 同代且 GREASE/顺序一致",
+          wuad.get("brands") == _expected_brands, wuad)
+    check("Worker userAgentData.platform = macOS", wuad.get("platform") == "macOS",
+          wuad.get("platform"))
+    check("Worker userAgentData.mobile = false", wuad.get("mobile") is False, wuad.get("mobile"))
+    whe = worker.get("he") if isinstance(worker.get("he"), dict) else {}
+    check("Worker getHighEntropyValues 返回低熵三项",
+          whe.get("brands") == _expected_brands and whe.get("mobile") is False and
+          whe.get("platform") == "macOS", whe)
+    check("Worker getHighEntropyValues.fullVersionList 版本/顺序正确",
+          whe.get("fullVersionList") == _expected_full,
+          "expected=%s actual=%s" % (_expected_full, whe.get("fullVersionList")))
+    check("Worker getHighEntropyValues.uaFullVersion = %s" % core,
+          whe.get("uaFullVersion") == core, whe.get("uaFullVersion"))
+    if sys_ver:
+        check("Worker platformVersion 跟随系统（%s）" % sys_ver,
+              whe.get("platformVersion") == sys_ver, whe.get("platformVersion"))
+    check("Worker UA-CH 架构/位数/model/wow64/formFactors 正确",
+          whe.get("architecture") == "arm" and whe.get("bitness") == "64" and
+          whe.get("model") == "" and whe.get("wow64") is False and
+          whe.get("formFactors") == ["Desktop"], whe)
+    check("Worker navigator.userAgent 与主上下文一致", worker.get("ua") == ua, worker.get("ua"))
 
 # ── 第 4 层：window.chrome
 keys = report.get("chrome")

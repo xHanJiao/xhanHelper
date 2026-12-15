@@ -701,9 +701,26 @@ final class CefSmokeWindowController: NSObject, NSWindowDelegate {
         he = await u.getHighEntropyValues(['architecture', 'bitness', 'model', 'platformVersion',
                                            'uaFullVersion', 'fullVersionList', 'wow64', 'formFactors']);
       } catch (e) { he = 'ERR:' + e; }
+      function _nat(f) {
+        try { return typeof f === 'function' && /\\[native code\\]/.test(Function.prototype.toString.call(f)); } catch (e) { return false; }
+      }
+      function _desc(o, k) {
+        try {
+          if (!o) return null;
+          var d = Object.getOwnPropertyDescriptor(o, k);
+          if (!d) return null;
+          var out = { hasGet: !!d.get };
+          if (d.get) out.getNative = _nat(d.get);
+          if (d.value !== undefined) {
+            out.valueType = typeof d.value;
+            if (typeof d.value === 'function') out.valueNative = _nat(d.value);
+          }
+          return out;
+        } catch (e) { return 'ERR:' + e; }
+      }
       var worker = null;
       try {
-        var src = "postMessage({lang:navigator.language,langs:navigator.languages,intl:Intl.DateTimeFormat().resolvedOptions().locale})";
+        var src = '(async function(){var he=null;try{if(navigator.userAgentData&&navigator.userAgentData.getHighEntropyValues){he=await navigator.userAgentData.getHighEntropyValues(["architecture","bitness","model","platformVersion","uaFullVersion","fullVersionList","wow64","formFactors"]);}}catch(e){he="ERR:"+e;}postMessage({lang:navigator.language,langs:navigator.languages,intl:Intl.DateTimeFormat().resolvedOptions().locale,ua:navigator.userAgent,uad:navigator.userAgentData?{brands:navigator.userAgentData.brands,mobile:navigator.userAgentData.mobile,platform:navigator.userAgentData.platform}:null,he:he});})()';
         var w = new Worker(URL.createObjectURL(new Blob([src], {type: 'text/javascript'})));
         worker = await new Promise(function (resolve, reject) {
           w.onmessage = function (e) { resolve(e.data); };
@@ -732,6 +749,14 @@ final class CefSmokeWindowController: NSObject, NSWindowDelegate {
         heBrandsFrozen: he && he.brands ? Object.isFrozen(he.brands) : null,
         heFullFrozen: he && he.fullVersionList ? Object.isFrozen(he.fullVersionList) : null,
         uadJSON: u.brands ? JSON.stringify(u) : null,
+        uadNative: {
+          brands: typeof NavigatorUAData !== 'undefined' ? _desc(NavigatorUAData.prototype, 'brands') : null,
+          mobile: typeof NavigatorUAData !== 'undefined' ? _desc(NavigatorUAData.prototype, 'mobile') : null,
+          platform: typeof NavigatorUAData !== 'undefined' ? _desc(NavigatorUAData.prototype, 'platform') : null,
+          getHighEntropyValues: typeof NavigatorUAData !== 'undefined' ? _desc(NavigatorUAData.prototype, 'getHighEntropyValues') : null,
+          toJSON: typeof NavigatorUAData !== 'undefined' ? _desc(NavigatorUAData.prototype, 'toJSON') : null,
+          navigatorUserAgentData: typeof Navigator !== 'undefined' ? _desc(Navigator.prototype, 'userAgentData') : null
+        },
         dims: {
           inner: [innerWidth, innerHeight],
           outer: [outerWidth, outerHeight],

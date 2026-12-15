@@ -2,7 +2,7 @@
 
 > 日期：2026-12-15
 > 分支：`feat/browser-fingerprint`
-> 状态：方案定稿 · 探针已跑（CEF 156 + 真 Chrome 159 对照）· 待实现
+> 状态：方案定稿 · 探针已跑（CEF 156 + 真 Chrome 159 对照）· 已实现（待真机复测）
 > 范围：macOS 客户端 CEF 伪装层与探针（`xHelperMac/CEF/CefBridge.h/.mm`、`CefDisguise.h`、`CefSmokeWindow.swift`、`scripts/cef-regression.sh`），不改服务端、前端、agent 工具语义。
 > 依赖：第一问题方案 `docs/design/mac-apps/browser-cdp-control/design.md` 的进程内 CDP 原语（`tools/devToolsCallMethod:paramsJSON:completion:`，当前在探针分支已有原型，正式实现按第一问题方案生产化）。
 > 关联：`docs/design/mac-apps/browser-chromium-migration.md`、`docs/bugs/079-cef-ua-version-reduced.md`、`docs/bugs/080-cef-fingerprint-residuals.md`、`docs/design/mac-apps/browser-cdp-control/design.md`、`docs/design/mac-apps/browser-user-tab/design.md`

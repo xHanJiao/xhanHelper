@@ -66,3 +66,20 @@
 清掉 CEF 里 `*douyin*` 的 cookie（74 行，操作时 app 未运行）后，用户复测抖音不再出验证码。
 
 口径：当次运行的是 `/Applications/xhanHelper.app` 的 15:37 构建，二进制里没有 `NavigatorUAData` / `outerWidth` / `window.chrome` 这些新补丁标记，只有第一版 UA 的 `Not:A-Brand`；20:37 的新构建只过了 `cef-regression.sh` 53/53 和探针，**尚未在抖音上端到端复测**。所以这次结果至少证明清 cookie 有效（可能叠加了第一版 UA 补丁），不能作为 UA-CH / Intl / window.chrome / 窗口尺寸补丁的已验证证据。
+
+## 追加（2026-12-15）：UA-CH 改 CDP 原生接管（第一版）
+
+- **问题坐实**：CEF 156 + 真 Chrome 159 基线对照（本地 fixture：主 frame / 跨端口 iframe / Dedicated Worker / ServiceWorker / 请求头回显）显示：
+  - 主世界 `NavigatorUAData.prototype` 的 `brands/mobile/platform` getter、`getHighEntropyValues`、`toJSON` 全是 JS 函数（`toString` 可检测，`getNative/valueNative=false`），真 Chrome 全为原生 `[native code]`；
+  - Dedicated Worker 的 `navigator.userAgentData` 只有 `Chromium/156` + GREASE，缺 `Google Chrome/156`，`getHighEntropyValues` 高熵全空；
+  - ServiceWorker 仍 Chromium-only、高熵为空，且 SW 内 fetch 请求头没有 `Sec-Ch-Ua`。
+- **方案**：每个 CEF browser 创建后、首次导航提交前由浏览器进程用 CDP `Emulation.setUserAgentOverride` 原生接管 UA-CH：
+  - `XHCefUserAgentOverrideParamsJSON()` 复用 `xhdisguise::UserAgent/BrandList/ChromeVersion/PlatformVersion/AcceptLanguageList` 生成 `userAgentMetadata`（`brands`/`fullVersionList`/`platformVersion`/`architecture=arm`/`bitness=64`/`model=""`/`mobile=false`/`wow64=false`/`formFactors=["Desktop"]`），不另写第二套品牌/版本算法；
+  - 主 tab 路径严格串行：先建 `about:blank` → 初始空白加载结束 → 应用 override → 成功后 `LoadURL(目标)`，保证首屏（不 reload）即原生；override 失败 `NSLog("[cef] UA-CH override 失败: …")` 并继续加载，由探针/回归判红；
+  - `CefDisguise.h::JavaScript()` 删除整段 `navigator.userAgentData` JS 补丁（原型 getter / `getHighEntropyValues` / `toJSON` / fallback）；保留 `window.chrome` 清理、窗口几何覆盖、媒体探针与 `XHCefResourceRequestHandler` 的 `Sec-Ch-Ua*` 头覆盖。
+- **回归**：`scripts/cef-regression.sh` 新增主 frame UA-CH descriptor/`toString` 原生性断言、Worker `brands`/`fullVersionList`/`platformVersion`/`uaFullVersion` 一致断言；`--cef-probe` 探针已同步采集。探针数据（CEF 156）显示 `Emulation.setUserAgentOverride` 返回 ok，Worker 修好；主/iframe 删补丁后由回归守原生形态。
+- **已知残差（记录不改）**：
+  - ServiceWorker UA-CH 仍 Chromium-only，且 SW fetch 无 `Sec-Ch-Ua`（CDP override 不传播到 SW）；
+  - `window.outerWidth/outerHeight/screenX/Y/screenLeft/Top` 仍由 JS 覆盖（getter 非原生，可被 `toString` 检测）；`Emulation.setDeviceMetricsOverride` 不提供原生 outer 尺寸替代；
+  - 跨源 iframe 的 `outer` 尺寸/`screenX/Y` 仍按 iframe 自身算错；不伪装 `Function.prototype.toString`，不做 plugins/WebGL 等深层指纹。
+  - 真机站点验证码频率需在 1+2+3 三个问题落地后复测，不承诺零验证码。

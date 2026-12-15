@@ -69,17 +69,6 @@ func TestTaskTool_PassesThroughWorkerResult(t *testing.T) {
 	}
 }
 
-func TestTaskTool_PropagatesTainted(t *testing.T) {
-	r := &mockSubAgentRunner{result: &SubAgentRunResult{Success: true, Text: "ok", ConvID: "sub-1"}}
-	tool := newTaskTestTool(r)
-	runTask(t, tool, &ExecuteContext{ConvID: "main-1", Tainted: true}, map[string]interface{}{
-		"description": "改文件", "objective": "改一下", "tools": []string{"files"},
-	})
-	if r.gotOpts == nil || !r.gotOpts.Tainted {
-		t.Fatalf("task 应把父 Run 的 taint 透传给 worker: %+v", r.gotOpts)
-	}
-}
-
 func TestTaskTool_PartialResultOnTimeout(t *testing.T) {
 	envelope := `<worker_result task_id="sub-2" state="timeout"><summary>工具日志摘要</summary></worker_result>`
 	r := &mockSubAgentRunner{result: &SubAgentRunResult{

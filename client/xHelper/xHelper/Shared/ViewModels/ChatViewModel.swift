@@ -37,7 +37,7 @@ struct ToolConfirmation: Identifiable {
     let filePath: String?
     /// L4 高危（如 shell 危险命令）：红色 UI，且必经确认（已无免确认档）
     let hardened: Bool
-    /// 安全说明（tainted / 用户标签写入）：解释为什么全信任下仍弹确认。nil = 无
+    /// 安全说明（用户标签写入）：解释为什么全信任下仍弹确认。nil = 无
     let securityNote: String?
     let continuation: CheckedContinuation<Bool, Never>
 }
@@ -185,8 +185,6 @@ class ChatViewModel: ObservableObject {
     /// 本轮已处理过的客户端工具 call_id：续传会重放 client_tool_call，
     /// 别二次弹审批 / 二次执行（服务端对已消费的 id 会回 404）。
     private(set) var handledClientToolCallIDs: Set<String> = []
-    /// tainted sink 的确认记录：同一 turn 允许一次后，后续高风险 sink 不再重复弹。
-    var taintedSinkStore = TaintConfirmationStore()
 
     /// 标记一个客户端工具调用已处理；返回 false 表示是续传重放，调用方应跳过。
     func markClientToolCallHandled(_ callID: String) -> Bool {
@@ -625,7 +623,7 @@ class ChatViewModel: ObservableObject {
     /// hardened=true：L4（如 shell 危险命令），红色 UI。
     /// browserArgsSummary=true 时（浏览器工具）用 BrowserActivityCenter.confirmationBody 生成人话摘要。
     /// diffText/additions/deletions/filePath：fs 写工具传 diff 预览，确认条展示 diff 卡片。
-    /// securityNote：tainted / 用户标签写的额外说明，展示在参数上方。
+    /// securityNote：用户标签写的额外说明，展示在参数上方。
     func awaitToolConfirmation(
         toolName: String,
         arguments: [String: Any],

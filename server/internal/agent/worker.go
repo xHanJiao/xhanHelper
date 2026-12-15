@@ -690,7 +690,7 @@ var xmlAttrEscaper = strings.NewReplacer("&", "&amp;", `"`, "&quot;", "<", "&lt;
 func xmlEscapeText(s string) string { return xmlTextEscaper.Replace(s) }
 func xmlEscapeAttr(s string) string { return xmlAttrEscaper.Replace(s) }
 
-// workerLogUsedUntrusted — worker 是否真的读过网页/浏览器内容（决定 task 结果是否打 taint）。
+// workerLogUsedUntrusted — worker 是否真的读过网页/浏览器内容（决定 task 结果是否包来源信封）。
 func workerLogUsedUntrusted(logs []ToolCallLog) bool {
 	for _, tc := range logs {
 		if tc.Tool == "web" {

@@ -123,7 +123,6 @@ type reactState struct {
 	finalRound             bool     // 达到 max_iterations 后的收尾轮：禁用工具，强制输出总结
 	maxPromptTokens        int      // 本次 Run 内主循环各轮 prompt_tokens 最大值（即当前上下文大小）
 	outcome                string   // 本轮 turn 的 outcome（activity.Outcome*），供 chat.turn.ended
-	tainted                bool     // 本次 Run 内读过网页/浏览器等不可信内容；用于客户端 sink 与服务端写门控
 
 	// extraExcludes — 本轮追加隐藏的工具（无痕会话隐藏 record_memory）。
 	// 与全局 chat.tool_excludes 合并后生效，不写回 Orchestrator，避免污染其他会话。

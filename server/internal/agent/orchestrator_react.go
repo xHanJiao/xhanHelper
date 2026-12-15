@@ -298,14 +298,6 @@ func (o *Orchestrator) handleOneRoundResponse(
 		state.allToolCalls = append(state.allToolCalls, internalTCs...)
 		mainClients := mainLoopClientTools(req.ClientTools, o.subAgentOnlyClientTools, req.Mode)
 		toolCallResults := o.executeConcurrently(ctx, events, req.UserID, req.ConversationID, req.TurnID, o.registry, internalTCs, clientToolIndex(mainClients, o.registry), state, req.Mode, toToolClientInfos(req.ClientTools))
-		for i := range toolCallResults {
-			if toolResultIsUntrusted(internalTCs[i], toolCallResults[i].result) {
-				if !state.tainted {
-					log.Printf("[provenance] run tainted by %s.%s", internalTCs[i].Tool, internalTCs[i].Function)
-				}
-				state.tainted = true
-			}
-		}
 		state.artifactRefs = mergeArtifactRefs(state.artifactRefs, artifactRefsFromResults(toolCallResults))
 		state.imageCards = mergeImageCards(state.imageCards, imageCardsFromResults(toolCallResults))
 		state.msgs = o.collectToolResultsNative(ctx, internalTCs, msg.ToolCalls, toolCallResults, events, req.ConversationID, req.UserID, state.msgs, req.HiddenRound)

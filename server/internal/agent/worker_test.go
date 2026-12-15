@@ -462,10 +462,10 @@ func TestTaskResultUntrusted(t *testing.T) {
 	falseData, _ := json.Marshal(map[string]interface{}{"result": "x", "untrusted": false})
 	tc := tool.ToolCall{Tool: "task", Function: "run", Args: json.RawMessage(`{"tools":["content"]}`)}
 	if !toolResultIsUntrusted(tc, &tool.Result{Success: true, Data: trueData}) {
-		t.Error("worker 实际读过 web 的 task 结果应 taint")
+		t.Error("worker 实际读过 web 的 task 结果应包来源信封")
 	}
 	if toolResultIsUntrusted(tc, &tool.Result{Success: true, Data: falseData}) {
-		t.Error("只改文档的 content worker 不应仅因组名 taint")
+		t.Error("只改文档的 content worker 不应仅因组名被当成网页来源")
 	}
 }
 

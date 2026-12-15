@@ -285,7 +285,6 @@ func (o *Orchestrator) RunSubAgent(ctx context.Context, opts *tool.SubAgentRunOp
 			TurnConvID:        opts.ParentConvID, // 继承父会话 + 父 turn（worker 不新开 turn）
 			TurnID:            opts.TurnID,
 			AllowedTools:      ts.allowed,
-			Tainted:           opts.Tainted,
 			MsgSink:           &subAgentMsgSink{msgRepo: o.subMsgRepo, convID: subConv.ID, userID: userID, debugPersistJSON: o.debugPersistJSON, debugSink: o.debugJSONSink},
 			EnableWorkerTools: enabler.Enable,
 		},
@@ -608,5 +607,5 @@ func (o *Orchestrator) cleanupSubAgentTabs(mainEvents chan<- *llm.StreamEvent, u
 	log.Printf("[subagent] cleanup: closing tabs by owner subagent:%s", convID)
 	args, _ := json.Marshal(map[string]string{})
 	_, _ = o.executeClientTool(ctx, mainEvents, userID, turnConvID, turnID,
-		tool.ToolCall{Tool: "browser", Function: "agent_browser_close", Args: args}, model.ConvModeWork, "subagent:"+convID, false)
+		tool.ToolCall{Tool: "browser", Function: "agent_browser_close", Args: args}, model.ConvModeWork, "subagent:"+convID)
 }

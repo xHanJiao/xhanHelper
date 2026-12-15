@@ -90,10 +90,6 @@ type ExecuteContext struct {
 	// ClientTools — 客户端上报的本地工具定义（task 工具用此字段传给子循环）。
 	// 普通工具无需关注，仅 task 工具使用。replay/测试场景下为 nil 或空。
 	ClientTools []ClientToolInfo
-
-	// Tainted — 本轮上下文已读过网页/浏览器等不可信内容。
-	// task 工具据此把 taint 传给子 agent，防止 tainted 父任务借 files worker 绕过写确认。
-	Tainted bool
 }
 
 // Tool — 所有工具必须实现的接口

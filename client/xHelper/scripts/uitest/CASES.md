@@ -23,7 +23,7 @@
 | `test_icon_controls_have_labels` | 关键图标控件都必须有 role + 非空 label（顶栏 / 图片删除 / 卡片更多 / 书架卡）。 | `regress` | — |
 | `test_image_lightbox_escape_closes` | 灯箱打开后 Esc 必须能关（纯键盘退出浮层）。 | `regress`、`intrusive` | 真实 Esc 关闭灯箱（浮层焦点在 WebView） |
 | `test_confirm_sheet_buttons_and_escape` | 被引用图的删除确认：两个按钮都有 label，Esc 取消且图保留。 | `regress`、`intrusive` | 真实 Esc/Return 驱动确认框 |
-| `test_font_scale_extremes_do_not_clip` | 70% / 150% 档：输入栏高度随字号变化，且仍在窗内、发送键还在。 | `regress`、`intrusive` | ⌘=/⌘- 调字号；等 set_font_scale 桥命令后移 safe |
+| `test_font_scale_extremes_do_not_clip` | 70% / 150% 档：输入栏高度随字号变化，且仍在窗内、发送键还在。 | `regress` | — |
 
 ## 工具链路旅程（`test_agent_journeys.py`）
 
@@ -43,14 +43,14 @@
 | 用例 | 验证什么 | 标记 | 侵入理由（safe 为什么测不了） |
 |---|---|---|---|
 | `test_artifact_modes_switch` | 列表 → 词云 → 列表：标题与内容都切换。 | `regress` | — |
-| `test_artifact_search_filters_and_clears` | 按标题搜索只剩命中那页；清空后同批另一页回来。 | `regress`、`intrusive` | 面板搜索框物理键盘；等 set_value_native 实验 |
-| `test_artifact_pagination_loads_more` | 检索 32 页后滚到底：第二页出现，第一页末尾仍在。 | `regress`、`intrusive` | 面板搜索框物理键盘；等 set_value_native 实验 |
+| `test_artifact_search_filters_and_clears` | 按标题搜索只剩命中那页；清空后同批另一页回来。 | `regress` | — |
+| `test_artifact_pagination_loads_more` | 检索 32 页后滚到底：第二页出现，第一页末尾仍在。 | `regress` | — |
 
 ## test_bills（`test_bills.py`）
 
 | 用例 | 验证什么 | 标记 | 侵入理由（safe 为什么测不了） |
 |---|---|---|---|
-| `test_bills_search_filters_and_clears` | 搜「早餐豆浆」只剩匹配行；清空后种子行回来。 | `intrusive` | 面板搜索框物理键盘；等 set_value_native 实验 |
+| `test_bills_search_filters_and_clears` | 搜「早餐豆浆」只剩匹配行；清空后种子行回来。 | — | — |
 | `test_bills_category_filter_applies` | 勾「餐饮」并应用：餐饮行在，交通/居住行不在。 | — | — |
 | `test_bills_owner_filter_applies` | 选「配偶」并应用：配偶的行在，uitest 的行不在。 | — | — |
 | `test_bills_stats_total` | 统计面板的笔数/合计 = 接口当前账单全集。 | — | — |
@@ -208,9 +208,9 @@
 |---|---|---|---|
 | `test_document_modes_switch` | 列表 → 词云 → 回收站 → 列表：每档标题与内容都切换。 | `regress` | — |
 | `test_document_audience_filter` | 成品 → 底稿 → 全部 → 成品：行集合随读者层级变化。 | `regress` | — |
-| `test_document_search_filters_and_clears` | 按标题搜索只剩命中那篇；清空后同批其它文档回来。 | `regress`、`intrusive` | 面板搜索框物理键盘；等 set_value_native 实验 |
+| `test_document_search_filters_and_clears` | 按标题搜索只剩命中那篇；清空后同批其它文档回来。 | `regress` | — |
 | `test_document_trash_restore` | 回收站点「恢复」：回收站行消失，回列表后同一篇重新出现。 | `regress` | — |
-| `test_document_pagination_loads_more` | 检索 30 篇后滚到底：第二页文档出现，第一页末尾仍在（追加不是替换）。 | `regress`、`intrusive` | 面板搜索框物理键盘；等 set_value_native 实验 |
+| `test_document_pagination_loads_more` | 检索 30 篇后滚到底：第二页文档出现，第一页末尾仍在（追加不是替换）。 | `regress` | — |
 
 ## test_fake_llm（`test_fake_llm.py`）
 
@@ -373,8 +373,8 @@
 |---|---|---|---|
 | `test_panel_error_retry` | 列表接口 500：显示错误 + 重试；清掉故障后点重试恢复真实数据。 | `regress` | — |
 | `test_panel_loading` | 列表接口延迟 4s：先出 loading，再出数据（不是白屏）。 | `regress` | — |
-| `test_bills_search_empty_and_clear` | 账单搜索无结果：显示空结果提示，「清除筛选」恢复种子行。 | `regress`、`intrusive` | 面板搜索框物理键盘；等 set_value_native 实验 |
-| `test_documents_search_empty_and_clear` | 文档搜索无结果：空态文案正确，清空搜索后文档行回来。 | `regress`、`intrusive` | 面板搜索框物理键盘；等 set_value_native 实验 |
+| `test_bills_search_empty_and_clear` | 账单搜索无结果：显示空结果提示，「清除筛选」恢复种子行。 | `regress` | — |
+| `test_documents_search_empty_and_clear` | 文档搜索无结果：空态文案正确，清空搜索后文档行回来。 | `regress` | — |
 
 ## 右栏面板（`test_panels.py`）
 
@@ -404,14 +404,14 @@
 
 | 用例 | 验证什么 | 标记 | 侵入理由（safe 为什么测不了） |
 |---|---|---|---|
-| `test_panel_error_keeps_draft_and_retry` | 列表接口 500：面板显示错误态、聊天草稿不丢；清规则后重试恢复。 | `regress`、`intrusive` | 物理键盘写聊天草稿；等 set_draft_text |
+| `test_panel_error_keeps_draft_and_retry` | 列表接口 500：面板显示错误态、聊天草稿不丢；清规则后重试恢复。 | `regress` | — |
 | `test_private_image_not_exposed_by_public_url` | 私有图片：公开 URL 404，私有接口无 token 401、带 token 200。 | `regress` | — |
 
 ## test_settings（`test_settings.py`）
 
 | 用例 | 验证什么 | 标记 | 侵入理由（safe 为什么测不了） |
 |---|---|---|---|
-| `test_settings_appearance_persists` | 设置页切「深色」→ 关闭重开仍是深色；最后恢复「跟随系统」。 | `intrusive` | 设置窗需要 key window（观察：试去掉 focus） |
+| `test_settings_appearance_persists` | 设置页切「深色」→ 关闭重开仍是深色；最后恢复「跟随系统」。 | — | — |
 | `test_topbar_color_scheme_toggle` | 顶栏深浅色按钮：每点一次在 light/dark 之间切换，两次回到起点。 | — | — |
 | `test_font_scale_shortcuts` | Cmd+= / Cmd+-：桥 font_scale 变、输入栏高度跟着变，回到原字号后高度复原。 | `intrusive` | ⌘=/⌘- 全局快捷键调字号 |
 
@@ -452,7 +452,7 @@
 | 用例 | 验证什么 | 标记 | 侵入理由（safe 为什么测不了） |
 |---|---|---|---|
 | `test_theme_screens_render` | 浅/深色下首页、聊天、文档列表都能渲染，并各留一张截图证据。 | `regress` | — |
-| `test_narrow_long_title_large_font_no_overflow` | 窄窗 + 超长标题 + 150% 字号：卡片/顶栏/输入栏都留在窗内，标题不横向溢出。 | `regress`、`intrusive` | ⌘= 调字号；等 set_font_scale 桥命令 |
+| `test_narrow_long_title_large_font_no_overflow` | 窄窗 + 超长标题 + 150% 字号：卡片/顶栏/输入栏都留在窗内，标题不横向溢出。 | `regress` | — |
 
 ## 窗口 chrome（`test_window_chrome.py`）
 

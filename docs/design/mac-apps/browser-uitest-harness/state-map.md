@@ -268,7 +268,7 @@ pytest worker
 
 ## 10. 已知缺口（Phase C 前）
 
-- 桥还缺 reset 命令：`set_appearance`、`set_font_scale`、清面板搜索/模式/筛选、切会话/模式/无痕/信任；
+- 桥还缺 reset 命令：`set_appearance`、清面板搜索/模式/筛选、切会话/模式/无痕/信任（`set_font_scale` / `set_draft_text` 已补，但尚未接入自动归位计划）；
 - `sidebar.split.width`（分屏宽度）没有命令、`goHome()` 也不重置它；3 轮实测未出现，暂按报告处理；
 - SwiftUI sheet / popover / lightbox 没有统一的 `state` 字段，`modal` 只覆盖 NSApp.modalWindow；
 - 测试实例的 `UserDefaults` 可能跨 run 存活，session 起点需要一次干净重置；

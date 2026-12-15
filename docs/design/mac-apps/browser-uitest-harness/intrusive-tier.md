@@ -1,7 +1,7 @@
 # 侵入档（intrusive）：准入、复审与收益账
 
-- 日期：2026-12-13
-- 状态：**批次 A 已执行**（40 个函数 / 40 条用例）；批次 B/C/D 待执行
+- 日期：2026-12-15
+- 状态：**批次 A/B/C/D 已执行**（29 条用例 / 28 个测试函数）；保留 29 条侵入
 - 关联：[`design.md`](design.md)、[`state-map.md`](state-map.md)、
   [`README.md`](../../../../client/xHelper/scripts/uitest/README.md)、
   [`docs/bugs/094`](../../../bugs/094-macos-sidebar-resize-handle-stale-position.md)
@@ -28,12 +28,12 @@
 | 结论 | 数量 | 动作 |
 |---|---|---|
 | **A. 直接移 safe**（无物理调用、自证后台） | 3 | **已执行**：去掉 `intrusive` 标记，safe 档验证通过 |
-| **B. 先试 `set_value_native` 再移 safe**（搜索框） | 7 | 先用 1 条做实验；绑定能更新就批量移 |
-| **C. 加桥命令后移 safe** | 3 | `set_font_scale`（2 条）/ `set_draft_text`（1 条），放进 Phase C |
-| **D. 观察** | 1 | 设置页外观：试 safe，失败则保留 |
-| **保留 intrusive** | 26 | 物理拖拽 / 菜单 / 文件面板 / 全屏 / 键盘 / hover |
+| **B. 先试 `set_value_native` 再移 safe**（搜索框） | 7 | **已执行**：`set_value_native` 不更新 SwiftUI 绑定，改加桥命令 `set_panel_search`，7 条移 safe |
+| **C. 加桥命令后移 safe** | 3 | **已执行**：加 `set_font_scale`（2 条）/ `set_draft_text`（1 条），3 条移 safe |
+| **D. 观察** | 1 | **已执行**：设置页外观去掉 `focus+activate`，纯 AX 点击通过，移 safe |
+| **保留 intrusive** | 29 | 物理拖拽 / 菜单 / 文件面板 / 全屏 / 键盘 / hover |
 
-批次 A 后侵入档 43 → 40 条；移完 A+B 后降到 33 条，`--ship` 的独占段大约从 15 分钟降到 10–12 分钟。
+批次 A–D 执行后侵入档 43 → 29 条（其中 9 条只属于 regress、2 条属于 ship）：`--regress` 独占 40 → 29 条，`--ship` 独占 20 → 18 条（独占耗时变化不大，收益主要在完整回归和夜间档）。
 
 ## 3. 逐条复审
 
@@ -57,30 +57,31 @@
 
 | 用例 | 物理部分 | 结论 |
 |---|---|---|
-| `test_artifact_search_filters_and_clears` | `_search()` 物理键盘 | 实验基准 |
-| `test_artifact_pagination_loads_more` | 同上 + 语义滚动（已 safe） | 跟随 |
-| `test_bills_search_filters_and_clears` | 物理键盘 | 跟随 |
-| `test_document_search_filters_and_clears` | 物理键盘 | 跟随 |
-| `test_document_pagination_loads_more` | 同上 + 语义滚动（已 safe） | 跟随 |
-| `test_bills_search_empty_and_clear` | 物理键盘 | 跟随 |
-| `test_documents_search_empty_and_clear` | 物理键盘 | 跟随 |
+| `test_artifact_search_filters_and_clears` | `_search()` 物理键盘 | 移 safe（桥 `set_panel_search`）✅ |
+| `test_artifact_pagination_loads_more` | 同上 + 语义滚动（已 safe） | 移 safe（桥 `set_panel_search`）✅ |
+| `test_bills_search_filters_and_clears` | 物理键盘 | 移 safe（桥 `set_panel_search`）✅ |
+| `test_document_search_filters_and_clears` | 物理键盘 | 移 safe（桥 `set_panel_search`）✅ |
+| `test_document_pagination_loads_more` | 同上 + 语义滚动（已 safe） | 移 safe（桥 `set_panel_search`）✅ |
+| `test_bills_search_empty_and_clear` | 物理键盘 | 移 safe（桥 `set_panel_search`）✅ |
+| `test_documents_search_empty_and_clear` | 物理键盘 | 移 safe（桥 `set_panel_search`）✅ |
 
-> 如果 `set_value_native` 对搜索框不触发绑定，退路是给桥加 `set_panel_search`
-> （按键名/面板），仍然比物理键盘便宜。
+> 实验结论：`set_value_native` 写 AX value 后 SwiftUI `TextField` 绑定不更新（「搜索」按钮仍禁用），
+> 按预案启用退路 `set_panel_search`（面板名 + 关键词，直接调面板 VM 的 `search`）；7 条全部移 safe，
+> 搜索框的打开/清空按钮仍走 AX 点击，搜索过滤与分页断言不变。
 
 ### C. 加桥命令后移 safe（3，Phase C）
 
 | 用例 | 物理部分 | 需要的桥命令 |
 |---|---|---|
-| `test_font_scale_extremes_do_not_clip` | `cmd+= / cmd+-` 调字号 | `set_font_scale` |
-| `test_narrow_long_title_large_font_no_overflow` | 同上 | `set_font_scale` |
-| `test_panel_error_keeps_draft_and_retry` | 物理键盘写聊天草稿 | `set_draft_text` |
+| `test_font_scale_extremes_do_not_clip` | `cmd+= / cmd+-` 调字号 | 移 safe（桥 `set_font_scale`）✅ |
+| `test_narrow_long_title_large_font_no_overflow` | 同上 | 移 safe（桥 `set_font_scale`）✅ |
+| `test_panel_error_keeps_draft_and_retry` | 物理键盘写聊天草稿 | 移 safe（桥 `set_draft_text`）✅ |
 
 ### D. 观察（1）
 
 | 用例 | 现状 | 结论 |
 |---|---|---|
-| `test_settings_appearance_persists` | `focus + activate + click_radio("深色")`；设置窗可能需要 key window | 先试去掉 focus 跑 safe；失败保留 |
+| `test_settings_appearance_persists` | `focus + activate + click_radio("深色")`；设置窗可能需要 key window | 移 safe（去掉 focus/activate，纯 AX 点击通过）✅ |
 
 ### E. 保留 intrusive（26）
 
@@ -119,7 +120,7 @@
 | `test_bug_033_window_min_width_by_drag` | 033（窗口最小宽守卫） | — |
 | `test_native_06_page_fullscreen` | 087 / 088（CEF 全屏） | — |
 | `test_native_08/09/10_*` | 092（CEF 停车窗挡 Dock reopen） | — |
-| 其余 33 条 | 待记账 | 每轮在 run 报告里手工补一次 |
+| 其余 22 条 | 待记账 | 每轮在 run 报告里手工补一次 |
 
 ## 5. 排期策略（3–4 个 worktree 并行）
 
@@ -135,11 +136,23 @@
   只读 `HIDIdleTime`（`drivers/user_idle.py`），测试自己的物理注入在注入窗口内被忽略，
   不会把自己拖拽误判成用户。
 
-## 6. 待执行
+## 6. 执行记录
 
 1. ~~批次 A：去掉 3 条标记，safe 档验证；更新 `suite.json` / `CASES.md`~~（已完成：
    `native_02`、`deep_02`、`conversation_new_chat` 移 safe，3 条单跑通过；套件 278，侵入 40）。
-2. 批次 B：`set_value_native` 实验；成功则批量移 7 条。
-3. 批次 C：`set_font_scale` / `set_draft_text` 桥命令（Phase C），再移 3 条。
-4. 批次 D：设置页外观试 safe。
-5. 每次移动后同步更新本文件的计数与 §4 收益账。
+2. ~~批次 B：`set_value_native` 实验；失败则加 `set_panel_search` 桥命令并移 7 条搜索用例~~（已完成：
+   实验确认 AX set-value 不更新 SwiftUI 绑定；加桥命令 `set_panel_search`，7 条移 safe）。
+3. ~~批次 C：加 `set_font_scale` / `set_draft_text` 桥命令，移 3 条~~（已完成：0.7–1.5 校验 +
+   当前聊天 tab 草稿写入；3 条移 safe）。
+4. ~~批次 D：设置页外观试 safe~~（已完成：去掉 focus/activate，纯 AX 点击通过）。
+5. ~~每次移动后同步本文件的计数与 §4 收益账~~（已完成：29 条侵入 / 28 个测试函数；fast 234 /
+   ship 225（207 safe + 18 独占）/ safe 207 / deep 44 / regress 278）。
+6. 验证：移档的 11 条 + 桥能力 1 条单跑 **12 passed / 132.8s**
+   （`.opencode/html/uitest-p0b/20261215-b11-moved/pytest.log`）；`catalog --check`、
+   `inventory check --regress`、`build-only` 通过。
+7. 全量 `--fast`（`20261215-083444`）：首次 233/234 通过，1 条 flaky
+   （`test_panel_artifact_row_opens_reader`）。根因是 `test_artifact_pagination_loads_more`
+   移入 fast 后暴露共享 `ArtifactViewModel.keyword` 泄漏到同实例后续用例（原先它在侵入独占档，
+   隔离不同）；已在该用例结尾恢复清空搜索，并把测试桥 `panels.artifacts.keyword` 改报真实
+   `vm.keyword` 以便断言收敛。配对回归（分页 → 面板行）**2 passed / 26.7s**
+   （`.opencode/html/uitest-p0b/20261215-b11-pair3/pytest.log`）；完整 fast 复跑留夜间/下次门。

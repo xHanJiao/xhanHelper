@@ -58,7 +58,8 @@ def test_01_health_capabilities_state(bridge):
         "select_tab", "reset_engine_preferences", "close_all_tabs", "refresh_active_panel",
         "refresh_home", "refresh_conversations", "open_file_panel", "resize_window",
         "set_sidebar_open", "set_sidebar_width", "set_pip",
-        "set_draft_attachments", "set_composer_overlays", "show_launch_tip", "simulate_launch", "logs", "quit",
+        "set_draft_attachments", "set_composer_overlays", "show_launch_tip", "simulate_launch",
+        "set_panel_search", "set_font_scale", "set_draft_text", "logs", "quit",
     }
     state = bridge.state()
     assert state["ui_ready"] is True

@@ -99,24 +99,19 @@ def _cleanup_settings(native, bridge):
         print(f"warning: 设置收尾失败：{exc}")
 
 
-@pytest.mark.intrusive("设置窗需要 key window（观察：试去掉 focus）")
 def test_settings_appearance_persists(native, bridge):
     """设置页切「深色」→ 关闭重开仍是深色；最后恢复「跟随系统」。"""
     native.resize(1180, 800)
-    with native.focus():
-        native.activate()
-        settings = _settings_window(native)
-        native.click_radio("深色", window_id=settings["id"])
-        wait_for(lambda: _appearance(bridge) == "dark", timeout=10, message="外观没有切到深色")
-        _close_settings(native, settings["id"])
+    settings = _settings_window(native)
+    native.click_radio("深色", window_id=settings["id"])
+    wait_for(lambda: _appearance(bridge) == "dark", timeout=10, message="外观没有切到深色")
+    _close_settings(native, settings["id"])
 
-    with native.focus():
-        native.activate()
-        settings = _settings_window(native)
-        wait_for(lambda: _appearance(bridge) == "dark", timeout=10, message="重开设置后深色没有保留")
-        native.click_radio("跟随系统", window_id=settings["id"])
-        wait_for(lambda: _appearance(bridge) == "system", timeout=10, message="没有恢复跟随系统")
-        _close_settings(native, settings["id"])
+    settings = _settings_window(native)
+    wait_for(lambda: _appearance(bridge) == "dark", timeout=10, message="重开设置后深色没有保留")
+    native.click_radio("跟随系统", window_id=settings["id"])
+    wait_for(lambda: _appearance(bridge) == "system", timeout=10, message="没有恢复跟随系统")
+    _close_settings(native, settings["id"])
 
 
 def test_topbar_color_scheme_toggle(native, bridge):

@@ -1008,8 +1008,24 @@ client/xHelper/scripts/uitest/run_parallel.sh --plan-only    # 只打印作业�
   **deep 53 全绿**（`20261214-182033`）、**完整 regress 278 全绿**（`20261214-225507`，
   0 重跑 / 0 flaky）。前一晚 deep 唯一 flaky 是 `journey_05` 的测试兜底 bug
   （`pytest.fail` 抛的不是 `AssertionError`，补记指令从未发出），已修并单跑验证。
-  B10 关闭；B11 批次 B/C/D（`set_value_native` / 桥命令减侵入）与 B12 唯一
-  `uitestd` 设备队列仍待排期，不在本次收口范围。
+  B10 关闭；B11 批次 B/C/D 随后于 2026-12-15 完成；B12 唯一 `uitestd` 设备队列待排期。
+- 2026-12-15（侵入档批次 B/C/D）：`set_value_native` 写 AX value 后 SwiftUI `TextField`
+  绑定不更新（「搜索」按钮仍禁用），按预案加桥命令 `set_panel_search`（文档/账单/灵阅，
+  直接调面板 VM 的 `search`），7 条搜索用例移 safe（清空按钮等 UI 路径仍走 AX）；
+  桥新增 `set_font_scale`（0.7–1.5 校验）与 `set_draft_text`（当前聊天 tab 草稿），
+  3 条用例移 safe；设置页外观去掉 `focus/activate` 纯 AX 点击通过，1 条移 safe。
+  共 11 条移 safe：侵入档 40 → 29（28 个测试函数）；`--fast` 234 / `--ship` 225
+  （207 safe + 18 独占）/ 安全档 207 / `--deep` 44 / `--regress` 278（278 条不变）。
+  验证：移档 11 条 + 桥能力 1 条单跑 **12 passed / 132.8s**
+  （`.opencode/html/uitest-p0b/20261215-b11-moved/pytest.log`）；全量 `--fast`
+  （`20261215-083444`）首次 233/234 通过，1 条 flaky `test_panel_artifact_row_opens_reader`：
+  `test_artifact_pagination_loads_more` 移入 fast 后暴露共享 `ArtifactViewModel.keyword`
+  泄漏（原先只在侵入独占档），已补清搜索并让测试桥 `panels.artifacts.keyword` 报真实
+  `vm.keyword`，配对回归 2 passed / 26.7s（`20261215-b11-pair3`）；完整 fast 复跑留夜间。
+  影响文件：`XHTestBridge.swift`、`drivers/bridge_client.py`、
+  `tests/xhan_helper/test_{a11y,artifacts,bills,browser_bridge,documents,panel_states,session,settings,visual}.py`、
+  `intrusive-tier.md`、`state-map.md`、`README.md`、`CASES.md`、`uitest-explained.md`、
+  `ui-coverage-roadmap.md`。
 
 ## UI 覆盖路线图（2026-12-11，已拍板）
 

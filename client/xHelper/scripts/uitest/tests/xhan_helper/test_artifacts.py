@@ -10,6 +10,7 @@ import urllib.parse
 import pytest
 
 from uitest.drivers.native import NativeDriver, NativeError
+from uitest.drivers.bridge_client import wait_for
 from uitest.targets.xhan_helper import fixtures
 
 pytestmark = pytest.mark.regress
@@ -32,13 +33,9 @@ def artifacts_data(auth) -> dict:
     return {"base": base, "paged": paged, "stamp": stamp}
 
 
-def _search(native: NativeDriver, text: str) -> None:
-    native.click_button_retry("panel.search.toggle")
-    with native.focus():
-        native.activate()
-        native.click_native("panel.search.input")
-        native.type_native("panel.search.input", text, headed=True)
-    native.click_button_retry("panel.search.submit")
+def _search(bridge, text: str) -> None:
+    """经桥触发面板搜索（SwiftUI TextField 的 AX set-value 不更新绑定）。"""
+    bridge.set_panel_search("灵阅", text)
 
 
 def _clear_search(native: NativeDriver) -> None:
@@ -66,15 +63,14 @@ def test_artifact_modes_switch(native, open_panel, artifacts_data):
     _to_list(native, first["id"])
 
 
-@pytest.mark.intrusive("面板搜索框物理键盘；等 set_value_native 实验")
-def test_artifact_search_filters_and_clears(native, open_panel, artifacts_data):
+def test_artifact_search_filters_and_clears(native, bridge, open_panel, artifacts_data):
     """按标题搜索只剩命中那页；清空后同批另一页回来。"""
     hit, other = artifacts_data["base"]
     open_panel("灵阅")
     _to_list(native, hit["id"])
     native.wait_native(f"artifact.row.{other['id']}", timeout=20)
 
-    _search(native, hit["title"])
+    _search(bridge, hit["title"])
     native.wait_native(f"artifact.row.{hit['id']}", timeout=20)
     with pytest.raises(NativeError):
         native.find_native(f"artifact.row.{other['id']}")
@@ -83,8 +79,7 @@ def test_artifact_search_filters_and_clears(native, open_panel, artifacts_data):
     native.wait_native(f"artifact.row.{other['id']}", timeout=20)
 
 
-@pytest.mark.intrusive("面板搜索框物理键盘；等 set_value_native 实验")
-def test_artifact_pagination_loads_more(native, api, open_panel, artifacts_data):
+def test_artifact_pagination_loads_more(native, bridge, api, open_panel, artifacts_data):
     """检索 32 页后滚到底：第二页出现，第一页末尾仍在。"""
     stamp = artifacts_data["stamp"]
     query = urllib.parse.urlencode({"keyword": stamp, "limit": 30, "offset": 0})
@@ -95,9 +90,17 @@ def test_artifact_pagination_loads_more(native, api, open_panel, artifacts_data)
 
     open_panel("灵阅")
     _to_list(native, artifacts_data["base"][0]["id"])
-    _search(native, stamp)
+    _search(bridge, stamp)
     native.wait_native(f"artifact.row.{first_page[0]['id']}", timeout=20)
 
     native.scroll_sidebar_until(f"artifact.row.{second_page[0]['id']}", timeout=40)
 
     native.wait_native(f"artifact.row.{first_page[-1]['id']}", timeout=5)
+
+    # 搜索词存在共享 ArtifactViewModel 里，关 tab 也不清；留着会把后面种子的灵阅过滤掉。
+    _clear_search(native)
+    wait_for(
+        lambda: not ((bridge.state().get("panels") or {}).get("artifacts") or {}).get("keyword"),
+        timeout=10,
+        message="灵阅搜索词没有清掉",
+    )

@@ -103,7 +103,6 @@ def test_theme_screens_render(native, bridge, auth, open_panel, open_home):
             print(f"warning: 还原主题失败：{exc}")
 
 
-@pytest.mark.intrusive("⌘= 调字号；等 set_font_scale 桥命令")
 def test_narrow_long_title_large_font_no_overflow(native, bridge, auth, open_panel):
     """窄窗 + 超长标题 + 150% 字号：卡片/顶栏/输入栏都留在窗内，标题不横向溢出。"""
     doc = _seed_doc(auth)
@@ -118,53 +117,42 @@ def test_narrow_long_title_large_font_no_overflow(native, bridge, auth, open_pan
     finally:
         conn.close()
 
-    def restore_scale() -> None:
-        for _ in range(20):
-            if abs(float(bridge.state().get("font_scale") or 0) - 1.0) < 0.001:
-                return
-            native._peek_press("cmd+-")
-            time.sleep(0.12)
-
     native.resize(822, 800)
     try:
-        with native.focus():
-            native.activate()
-            for _ in range(20):
-                if abs(float(bridge.state().get("font_scale") or 0) - 1.5) < 0.001:
-                    break
-                native._peek_press("cmd+=")
-                time.sleep(0.12)
-            assert abs(float(bridge.state().get("font_scale") or 0) - 1.5) < 0.001
+        bridge.set_font_scale(1.5)
+        wait_for(
+            lambda: abs(float(bridge.state().get("font_scale") or 0) - 1.5) < 0.001,
+            timeout=10,
+            message="字号没有调到 1.5",
+        )
 
-            open_panel("文档")
-            native.click_radio("列表")
-            native.wait_native(f"document.row.{doc['id']}", timeout=30)
+        open_panel("文档")
+        native.click_radio("列表")
+        native.wait_native(f"document.row.{doc['id']}", timeout=30)
 
-            state = bridge.state()
-            window = state["window"]
-            content_w = float(window["content_width"])
-            sidebar = _layout(state, "right_sidebar")
-            middle = _layout(state, "middle_card")
-            trailing = _layout(state, "topbar_trailing_buttons")
-            composer = _layout(state, "composer.input")
-            row = native.bounds(f"document.row.{doc['id']}")
+        state = bridge.state()
+        window = state["window"]
+        content_w = float(window["content_width"])
+        sidebar = _layout(state, "right_sidebar")
+        middle = _layout(state, "middle_card")
+        trailing = _layout(state, "topbar_trailing_buttons")
+        composer = _layout(state, "composer.input")
+        row = native.bounds(f"document.row.{doc['id']}")
 
-            assert row["width"] > 0 and row["height"] > 0
-            assert row["x"] >= sidebar["x"] - 1, f"标题左缘出右栏：{row} vs {sidebar}"
-            # AX 的 Text bounds 是未截断的固有宽度；SwiftUI 会按卡片宽换行+省略号，
-            # 不能拿它当视觉溢出判据（截图里标题确实在卡内）。容器几何见下面几条。
-            assert _max_x(sidebar) <= content_w + 2, f"右栏出窗：{sidebar} vs {content_w}"
-            assert _max_x(middle) <= sidebar["x"] + 1, f"中栏压到右栏：{middle} vs {sidebar}"
-            margin = float(state["layout_constants"]["degrade_margin"])
-            assert trailing["x"] >= _max_x(middle) + margin - 1, (
-                f"顶栏按钮压进中栏：{trailing} vs {middle}+{margin}"
-            )
-            assert _max_x(composer) <= content_w + 2, f"输入栏出窗：{composer} vs {content_w}"
+        assert row["width"] > 0 and row["height"] > 0
+        assert row["x"] >= sidebar["x"] - 1, f"标题左缘出右栏：{row} vs {sidebar}"
+        # AX 的 Text bounds 是未截断的固有宽度；SwiftUI 会按卡片宽换行+省略号，
+        # 不能拿它当视觉溢出判据（截图里标题确实在卡内）。容器几何见下面几条。
+        assert _max_x(sidebar) <= content_w + 2, f"右栏出窗：{sidebar} vs {content_w}"
+        assert _max_x(middle) <= sidebar["x"] + 1, f"中栏压到右栏：{middle} vs {sidebar}"
+        margin = float(state["layout_constants"]["degrade_margin"])
+        assert trailing["x"] >= _max_x(middle) + margin - 1, (
+            f"顶栏按钮压进中栏：{trailing} vs {middle}+{margin}"
+        )
+        assert _max_x(composer) <= content_w + 2, f"输入栏出窗：{composer} vs {content_w}"
     finally:
         try:
-            with native.focus():
-                native.activate()
-                restore_scale()
+            bridge.set_font_scale(1.0)
         except Exception as exc:  # noqa: BLE001 — 收尾失败不掩盖原断言
             print(f"warning: 收尾恢复字号失败：{exc}")
         try:

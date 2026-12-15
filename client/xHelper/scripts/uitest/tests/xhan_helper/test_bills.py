@@ -57,20 +57,14 @@ def _reset_pip(bridge):
         print(f"warning: 还原 PiP 失败：{exc}")
 
 
-@pytest.mark.intrusive("面板搜索框物理键盘；等 set_value_native 实验")
-def test_bills_search_filters_and_clears(native, open_panel, bills_data):
+def test_bills_search_filters_and_clears(native, bridge, open_panel, bills_data):
     """搜「早餐豆浆」只剩匹配行；清空后种子行回来。"""
     open_panel("账单")
     breakfast, rent = bills_data[0], bills_data[3]
     native.wait_native(f"bill.row.{breakfast['id']}", timeout=20)
     native.wait_native(f"bill.row.{rent['id']}", timeout=20)
 
-    native.click_button_retry("panel.search.toggle")
-    with native.focus():
-        native.activate()
-        native.click_native("panel.search.input")
-        native.type_native("panel.search.input", "早餐豆浆", headed=True)
-    native.click_button_retry("panel.search.submit")
+    bridge.set_panel_search("账单", "早餐豆浆")
 
     native.wait_native(f"bill.row.{breakfast['id']}", timeout=20)
     with pytest.raises(NativeError):

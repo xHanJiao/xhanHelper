@@ -11,22 +11,22 @@
 
 它替代的是「每次改完手动把 App 点一遍」，不替代单元测试。
 
-## 当前规模（2026-12-14）
+## 当前规模（2026-12-15）
 
 | 口径 | 数量 |
 |---|---:|
 | 收集用例（pytest nodeid） | **278** |
 | 测试函数 | 240 |
-| 安全档（默认 / `--dev-server`） | 205 |
-| 日常快档 `--fast` | 225 |
+| 安全档（默认 / `--dev-server`） | 207 |
+| 日常快档 `--fast` | 234 |
 | 验收门 `--ship` | 225 |
-| 只跑侵入 `--intrusive` | 40 |
-| 夜间补差 `--deep` | 53 |
+| 只跑侵入 `--intrusive` | 29 |
+| 夜间补差 `--deep` | 44 |
 | 完整回归 `--regress` | 278 |
 
 - 参数化展开：`test_api_requires_auth` 10、`test_api_shape` 9、
   `test_bug_034_topbar_clears_card` 6、`test_layout_width_matrix` 5。
-- 侵入用例分布：`--ship` 比安全档多 20 条；`--regress` 另有 20 条（面板搜索、菜单/确认框、设置、a11y 等）。
+- 侵入用例分布：`--ship` 比安全档多 18 条；`--regress` 另有 11 条（菜单/确认框、全屏、拖拽、a11y 等）。
 - 最近一次并行 `--safe`（B9 时 162 条）：2026-12-12 **162 passed / 0 failed / 0 skipped**，两 slot
   235s / 238s（含构建 17s，报告 `.opencode/html/uitest-p0b/20261212-102143-parallel/report.html`）。
 - 最近一次 `--ship`（B9，当时 185 条）：**全绿**（安全档 162：208s / 233s；exclusive 23 条 560s，
@@ -36,6 +36,9 @@
   三 shard 207–238s）；报告 `.opencode/html/uitest-p0b/20261212-122807-parallel/report.html`、
   `.opencode/html/uitest-p0b/20261212-123349-parallel/report.html`、
   `.opencode/html/uitest-p0b/20261212-123959-parallel/report.html`。
+- 2026-12-15 侵入档批次 B/C/D（11 条移 safe）后单跑 12 passed（2m13s）；全量 `--fast` 首次
+  233/234 通过，1 条 flaky（`test_panel_artifact_row_opens_reader`）已由搜索词泄漏修复并用
+  配对回归验证（2 passed / 26.7s），完整 fast 复跑留夜间。
 - 最近一次完整 `--regress`（2026-12-14，worker 改版合入后的最终代码）：**278 passed / 0 failed /
   0 skipped**（safe-0 113 + safe-1 115 + exclusive 40 + api 10；**0 重跑**，build 55s）；
   报告 `.opencode/html/uitest-p0b/20261214-225507-parallel/report.html`。

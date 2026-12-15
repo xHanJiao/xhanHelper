@@ -87,36 +87,24 @@ def test_panel_loading(panel, native, open_panel, state_data):
     _wait_ready(native, panel, state_data, timeout=30)
 
 
-@pytest.mark.intrusive("面板搜索框物理键盘；等 set_value_native 实验")
-def test_bills_search_empty_and_clear(native, open_panel):
+def test_bills_search_empty_and_clear(native, bridge, open_panel):
     """账单搜索无结果：显示空结果提示，「清除筛选」恢复种子行。"""
     open_panel("账单")
     native.wait_text(BILL_ITEM, timeout=20)
 
-    native.click_button_retry("panel.search.toggle")
-    with native.focus():
-        native.activate()
-        native.click_native("panel.search.input")
-        native.type_native("panel.search.input", "UITEST_NO_SUCH_BILL", headed=True)
-    native.click_button_retry("panel.search.submit")
+    bridge.set_panel_search("账单", "UITEST_NO_SUCH_BILL")
     native.wait_text("没有符合条件的账单", timeout=15)
 
     native.click_button_retry("bill.filter.clear")
     native.wait_text(BILL_ITEM, timeout=15)
 
 
-@pytest.mark.intrusive("面板搜索框物理键盘；等 set_value_native 实验")
-def test_documents_search_empty_and_clear(native, open_panel, state_data):
+def test_documents_search_empty_and_clear(native, bridge, open_panel, state_data):
     """文档搜索无结果：空态文案正确，清空搜索后文档行回来。"""
     open_panel("文档")
     native.wait_native(f"document.row.{state_data['文档']}", timeout=20)
 
-    native.click_button_retry("panel.search.toggle")
-    with native.focus():
-        native.activate()
-        native.click_native("panel.search.input")
-        native.type_native("panel.search.input", "UITEST_NO_SUCH_DOC", headed=True)
-    native.click_button_retry("panel.search.submit")
+    bridge.set_panel_search("文档", "UITEST_NO_SUCH_DOC")
     native.wait_text("未找到匹配的文档", timeout=20)
 
     native.click_button_retry("panel.search.toggle")

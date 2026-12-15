@@ -41,7 +41,7 @@ final class PanelStateRegistry {
 /// 命令：state / browser_data / open_url / open_file / clear_data / set_engine / select_tab /
 ///       close_all_tabs / refresh_active_panel / refresh_home / resize_window / set_sidebar_open /
 ///       set_sidebar_width / set_pip / set_draft_attachments / set_composer_overlays /
-///       logs / quit。
+///       set_panel_search / set_font_scale / set_draft_text / logs / quit。
 @MainActor
 final class XHTestBridge {
     static let shared = XHTestBridge()
@@ -252,6 +252,7 @@ final class XHTestBridge {
         "open_file_panel", "resize_window", "set_sidebar_open", "set_sidebar_width",
         "set_pip", "set_draft_attachments", "set_composer_overlays", "show_launch_tip",
         "simulate_launch",
+        "set_panel_search", "set_font_scale", "set_draft_text",
         "logs", "quit",
     ]
 
@@ -524,6 +525,51 @@ final class XHTestBridge {
             NotificationCenter.default.post(name: .xhanSimulateLaunch, object: nil)
             return (200, ["ok": true, "result": launchTipsState()])
 
+        case "set_panel_search":
+            guard let panel = args["panel"] as? String, let keyword = args["keyword"] as? String else {
+                return (400, ["ok": false, "error": "panel/keyword 必须是 String"])
+            }
+            let registry = PanelStateRegistry.shared
+            switch panel {
+            case "文档":
+                guard let vm = registry.documents else {
+                    return (409, ["ok": false, "error": "文档面板未就绪"])
+                }
+                await vm.search(keyword)
+            case "账单":
+                guard let vm = registry.bills else {
+                    return (409, ["ok": false, "error": "账单面板未就绪"])
+                }
+                await vm.search(keyword)
+            case "灵阅":
+                guard let vm = registry.artifacts else {
+                    return (409, ["ok": false, "error": "灵阅面板未就绪"])
+                }
+                await vm.search(keyword)
+            default:
+                return (400, ["ok": false, "error": "panel 必须是 文档/账单/灵阅"])
+            }
+            return (200, ["ok": true, "result": state()])
+
+        case "set_font_scale":
+            guard let scale = Self.number(args["scale"]),
+                  scale.isFinite,
+                  scale >= FontSizeManager.minScale, scale <= FontSizeManager.maxScale else {
+                return (400, ["ok": false, "error": "scale 超出范围（0.7–1.5）"])
+            }
+            FontSizeManager.shared.scale = scale
+            return (200, ["ok": true, "result": state()])
+
+        case "set_draft_text":
+            guard let text = args["text"] as? String else {
+                return (400, ["ok": false, "error": "text 必须是 String"])
+            }
+            guard let manager = ChatTabManager.current, let vm = manager.currentTab?.viewModel else {
+                return (409, ["ok": false, "error": "没有当前聊天 tab"])
+            }
+            vm.draftText = text
+            return (200, ["ok": true, "result": state()])
+
         case "logs":
             let rawLimit = Self.number(args["limit"]) ?? 100
             let limit = rawLimit.isFinite ? Int(min(max(rawLimit, 1), 500)) : 100
@@ -663,7 +709,7 @@ final class XHTestBridge {
         }
         if let vm = registry.artifacts {
             panels["artifacts"] = [
-                "keyword": vm.cloudQuery,
+                "keyword": vm.keyword,
                 "mode": String(describing: vm.mode),
                 "active_tags": vm.activeTags.sorted(),
                 "selected_tags": vm.selectedTags.sorted(),

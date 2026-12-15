@@ -56,14 +56,9 @@ def _wait_gone(native: NativeDriver, native_id: str, timeout: float = 20) -> Non
     raise AssertionError(f"{native_id} 过了 {timeout}s 还在")
 
 
-def _search(native: NativeDriver, text: str) -> None:
-    """打开页头搜索并提交（物理键盘，调用方在 intrusive 用例里用）。"""
-    native.click_button_retry("panel.search.toggle")
-    with native.focus():
-        native.activate()
-        native.click_native("panel.search.input")
-        native.type_native("panel.search.input", text, headed=True)
-    native.click_button_retry("panel.search.submit")
+def _search(bridge, text: str) -> None:
+    """经桥触发面板搜索（SwiftUI TextField 的 AX set-value 不更新绑定）。"""
+    bridge.set_panel_search("文档", text)
 
 
 def _clear_search(native: NativeDriver) -> None:
@@ -130,15 +125,14 @@ def test_document_audience_filter(native, open_panel, docs_data):
     _wait_gone(native, f"document.row.{internal['id']}")
 
 
-@pytest.mark.intrusive("面板搜索框物理键盘；等 set_value_native 实验")
-def test_document_search_filters_and_clears(native, open_panel, docs_data):
+def test_document_search_filters_and_clears(native, bridge, open_panel, docs_data):
     """按标题搜索只剩命中那篇；清空后同批其它文档回来。"""
     hit, other = docs_data["finished"][0], docs_data["finished"][1]
     open_panel("文档")
     _to_list(native, hit["id"])
     native.wait_native(f"document.row.{other['id']}", timeout=20)
 
-    _search(native, hit["title"])
+    _search(bridge, hit["title"])
     native.wait_native(f"document.row.{hit['id']}", timeout=20)
     with pytest.raises(NativeError):
         native.find_native(f"document.row.{other['id']}")
@@ -162,8 +156,7 @@ def test_document_trash_restore(native, open_panel, docs_data):
     native.wait_native(f"document.row.{doc['id']}", timeout=20)
 
 
-@pytest.mark.intrusive("面板搜索框物理键盘；等 set_value_native 实验")
-def test_document_pagination_loads_more(native, api, open_panel, docs_data):
+def test_document_pagination_loads_more(native, bridge, api, open_panel, docs_data):
     """检索 30 篇后滚到底：第二页文档出现，第一页末尾仍在（追加不是替换）。"""
     stamp = docs_data["stamp"]
     query = urllib.parse.urlencode({"keyword": stamp, "limit": 24, "offset": 0})
@@ -174,7 +167,7 @@ def test_document_pagination_loads_more(native, api, open_panel, docs_data):
 
     open_panel("文档")
     _to_list(native, docs_data["finished"][0]["id"])
-    _search(native, stamp)
+    _search(bridge, stamp)
     native.wait_native(f"document.row.{first_page[0]['id']}", timeout=20)
 
     native.scroll_sidebar_until(f"document.row.{second_page[0]['id']}", timeout=40)

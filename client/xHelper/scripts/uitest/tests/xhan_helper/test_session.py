@@ -35,16 +35,15 @@ def _connect_or_skip():
 
 
 @pytest.fixture(autouse=True)
-def _clear_draft(native):
+def _clear_draft(bridge):
     """失败也不把草稿留给下一条（字号/截图用例会看到）。"""
     yield
     try:
-        native.clear_native("chat.input")
+        bridge.set_draft_text("")
     except Exception as exc:  # noqa: BLE001 — 收尾失败不掩盖原失败
         print(f"warning: 清理聊天草稿失败：{exc}")
 
 
-@pytest.mark.intrusive("物理键盘写聊天草稿；等 set_draft_text")
 def test_panel_error_keeps_draft_and_retry(native, bridge, auth, open_panel):
     """列表接口 500：面板显示错误态、聊天草稿不丢；清规则后重试恢复。
 
@@ -61,9 +60,7 @@ def test_panel_error_keeps_draft_and_retry(native, bridge, auth, open_panel):
 
     marker = f"UITEST_DRAFT_{auth['user_id'][:8]}"
     native.resize(1180, 800)
-    with native.focus():
-        native.activate()
-        native.type_native("chat.input", marker, headed=True)
+    bridge.set_draft_text(marker)
     wait_for(
         lambda: marker in (native.wait_native("chat.input").get("value") or ""),
         timeout=10,
@@ -84,7 +81,7 @@ def test_panel_error_keeps_draft_and_retry(native, bridge, auth, open_panel):
 
     native.click_button_retry("page.retry")
     native.wait_native(f"document.row.{doc['id']}", timeout=20)
-    native.clear_native("chat.input")
+    bridge.set_draft_text("")
 
 
 def test_private_image_not_exposed_by_public_url(api, auth):

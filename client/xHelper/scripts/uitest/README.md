@@ -234,11 +234,11 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 `tests/xhan_helper/test_images.py` 6 条图片网格（布局、来源筛选、灯箱、单删、多选批删、分页）；
 `tests/xhan_helper/test_documents.py` 5 条文档面板、`test_artifacts.py` 3 条灵阅面板（数据工厂直写测试 SQLite）、
 `test_browser_surfaces.py` 6 条浏览器真实界面（起始页快捷站/地址栏建议/收藏夹/历史/下载）。
-`--ship` 一起跑（205 条安全档 + 20 条侵入，共 **225** 条），约 8–10 分钟（2 个安全 slot + 独占档）。
-默认（无 flag）和 `--dev-server` 只跑安全档：去掉 40 条侵入与 33 条 regress 独占用例，
-共 **205** 条（本地隔离模式下其中 4 条旅程 skip）。
-`--fast` 跑所有非侵入、非 slow 用例，共 **225** 条（215 app + 10 API/meta），目标 6 分钟内；
-`--intrusive` 只跑 **40** 条侵入，`--deep` 跑 fast 的差集 **53** 条（40 侵入 + 15 slow，去重）。
+`--ship` 一起跑（207 条安全档 + 18 条侵入，共 **225** 条），约 8–10 分钟（2 个安全 slot + 独占档）。
+默认（无 flag）和 `--dev-server` 只跑安全档：去掉 29 条侵入与 42 条 regress 独占用例，
+共 **207** 条（本地隔离模式下其中 4 条旅程 skip）。
+`--fast` 跑所有非侵入、非 slow 用例，共 **234** 条（224 app + 10 API/meta），目标 6 分钟内；
+`--intrusive` 只跑 **29** 条侵入，`--deep` 跑 fast 的差集 **44** 条（29 侵入 + 15 slow）。
 `--regress` 再跑 `regress` 标记的用例（API 工具旅程、右栏面板第二次点击、输入栏停止、
 两条全屏、窗口快捷键、拖拽、面板状态矩阵、文档/灵阅搜索、破坏性操作、设置、a11y/视觉、
 100 条大数据量、窗口缩放压力、会话/安全等），共 **278** 条（240 个测试函数），约 20–25 分钟；
@@ -247,42 +247,35 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 ### 用户在用电脑时：安全档 / 侵入档
 
 大部分用例走桥状态注入 + AX 语义点击，不移动光标、不抢前台（安全档），可以边用电脑边跑。
-标了 `@pytest.mark.intrusive` 的有 43 条：
+标了 `@pytest.mark.intrusive` 的有 29 条：
 
 - **agent 不得自行发起侵入档/完整门**：`--ship` / `--regress` 含侵入，必须等用户明确信号；
   用户在场或没给信号时只跑安全档，或按 `-k` / nodeid 跑受影响分片。
 - 修失败先跑受影响分片验证，不要每修一条就重跑完整门（一轮 `--regress` 约 25 分钟）。
 
-- `native_02` / `native_03`：断言后台操作后前台与鼠标坐标不变
-- `native_04` / `native_05`：菜单、确认框、文件面板
+- `native_03` / `native_04` / `native_05`：菜单、确认框、文件面板
 - `native_06`：页面 HTML5 全屏进入原生全屏 Space，再发真实 Esc 退出（只在 `--regress`）
 - `native_07`：真实键盘 ↑/↓ 召回发送历史（输入框需前台焦点）
 - `native_08`：红 X 关窗 → 点 Dock 唤回（两轮 + 已可见再点一次守双开），再点黄/红验证唤回后红绿灯仍可用
 - `native_09`：黄灯最小化 → 点 Dock 恢复
 - `native_10`：绿钮原生全屏 → 菜单「退出全屏幕」→ 回原尺寸（只在 `--regress`）
-- `deep_02`：断言打开/关闭设置窗不抢前台
 - `deep_03` / `deep_04`：真实键盘输入（会话切换、地址栏导航）
 - `deep_05`：⇧⌘/ 打开帮助、7 步轮播（圆形箭头/左右方向键/跳步）、更多页 7 项、小贴士分区（开关 + 三组文案、删掉的说明行不再出现）、Esc 关帮助；测试桥唤起小贴士卡（单条静态、整窗居中、Esc/点卡片外/✕ 直接关闭）；模拟启动断自动弹出（引导优先互斥、逐条不重复出满即止）；重看引导浮层（自动前进/点卡片外退出/Esc 退出/退出提示）；真实键盘 + 布局几何断言
 - `test_bug_resize_seam_drag`：物理拖拽
-- `test_bills_search_filters_and_clears`：真实键盘输入账单搜索词
-- `test_document_search_filters_and_clears` / `test_artifact_search_filters_and_clears`：真实键盘输入文档/灵阅搜索词
-- `test_document_pagination_loads_more` / `test_artifact_pagination_loads_more`：搜索框真实键盘输入（分页本身已改语义滚动）
 - `test_document_delete_confirm` / `test_artifact_delete_confirm` / `test_book_delete_confirm`：卡片菜单与确认框（菜单会抢前台）
-- `test_settings_appearance_persists` / `test_font_scale_shortcuts`：设置页交互与 Cmd+= / Cmd+- 真实键盘
+- `test_font_scale_shortcuts`：Cmd+= / Cmd+- 真实键盘
 - `test_image_lightbox_escape_closes` / `test_confirm_sheet_buttons_and_escape`：灯箱/确认框全局 Esc
-- `test_font_scale_extremes_do_not_clip`：150% 字号下的输入栏几何
-- `test_panel_error_keeps_draft_and_retry`：500 错误态下真实键盘草稿
 - `test_chrome_sidebar_shortcut`：真实 ⌘⇧B 开合右栏
 - `test_chrome_close_tab_shortcut`：真实 ⌘W 关右栏当前 tab
 - `test_input_enter_send_and_newline`：真实 Enter 发送 / Shift+Enter 换行
-- `test_conversation_dropdown_switches` / `test_conversation_new_chat`：点下拉行会抢前台（`--headed` 点击）
+- `test_conversation_dropdown_switches`：点下拉行会抢前台（`--headed` 点击）
 - `test_conversation_archive_on_hover`：真实指针悬停出归档键
 - `test_conversation_new_chat_shortcut`：真实 ⌘N
 
 - 默认（无 flag）和 `--dev-server` 用 `-m "not regress and not intrusive"`，完全不碰这些。
 - `--fast` 用 `-m "not regress and not intrusive and not slow"`，再显式带上除 slow 外的
   regress UI；它不跑侵入、不弹蒙版，可边用电脑边跑。
-- `--intrusive` 只跑这 43 条；`--deep` 跑侵入 + slow；`--ship` / `--regress` 带侵入段。
+- `--intrusive` 只跑这 29 条；`--deep` 跑侵入 + slow；`--ship` / `--regress` 带侵入段。
   每条开跑前读 `HIDIdleTime`：要求硬件空闲 ≥5s，第一条最多等 60s，之后每条最多等 10s；
   仍有人操作就跳过，并跳过本轮剩余侵入用例，原因写进 pytest 报告（显示为 skip，不改变退出码）。
 - 侵入用例期间会显示全屏提示蒙版（「这条用例需要独占鼠标与键盘 · 请稍等」），

@@ -173,14 +173,13 @@ def test_confirm_sheet_buttons_and_escape(native, bridge, api, open_panel):
             pass
 
 
-def _set_scale(native: NativeDriver, bridge, target: float) -> None:
-    for _ in range(20):
-        scale = float(bridge.state().get("font_scale") or 0)
-        if abs(scale - target) < 0.001:
-            return
-        native._peek_press("cmd+=" if scale < target else "cmd+-")
-        time.sleep(0.12)
-    raise AssertionError(f"字号没有调到 {target}（当前 {bridge.state().get('font_scale')}）")
+def _set_scale(bridge, target: float) -> None:
+    bridge.set_font_scale(target)
+    wait_for(
+        lambda: abs(float(bridge.state().get("font_scale") or 0) - target) < 0.001,
+        timeout=10,
+        message=f"字号没有调到 {target}（当前 {bridge.state().get('font_scale')}）",
+    )
 
 
 def _composer_height(bridge) -> float:
@@ -188,32 +187,29 @@ def _composer_height(bridge) -> float:
     return float((layout.get("composer.input") or {}).get("height") or 0)
 
 
-@pytest.mark.intrusive("⌘=/⌘- 调字号；等 set_font_scale 桥命令后移 safe")
 def test_font_scale_extremes_do_not_clip(native, bridge):
     """70% / 150% 档：输入栏高度随字号变化，且仍在窗内、发送键还在。"""
     native.resize(1180, 800)
-    with native.focus():
-        native.activate()
-        try:
-            _set_scale(native, bridge, 0.7)
-            small = _composer_height(bridge)
-            assert small > 0, "布局探针没有 composer.input"
+    try:
+        _set_scale(bridge, 0.7)
+        small = _composer_height(bridge)
+        assert small > 0, "布局探针没有 composer.input"
 
-            _set_scale(native, bridge, 1.5)
-            wait_for(
-                lambda: _composer_height(bridge) > small + 8,
-                timeout=10,
-                message="150% 字号下输入栏没有变高",
-            )
-            state = bridge.state()
-            window = state["window"]
-            composer = _layout(state, "composer.input")
-            assert composer["x"] >= -1
-            assert _max_x(composer) <= float(window["content_width"]) + 2
-            assert composer["y"] + composer["height"] <= float(window["content_height"]) + 2
-            native.find_button("chat.send")
-        finally:
-            try:
-                _set_scale(native, bridge, 1.0)
-            except Exception as exc:  # noqa: BLE001 — 收尾失败不掩盖原断言
-                print(f"warning: 收尾恢复字号失败：{exc}")
+        _set_scale(bridge, 1.5)
+        wait_for(
+            lambda: _composer_height(bridge) > small + 8,
+            timeout=10,
+            message="150% 字号下输入栏没有变高",
+        )
+        state = bridge.state()
+        window = state["window"]
+        composer = _layout(state, "composer.input")
+        assert composer["x"] >= -1
+        assert _max_x(composer) <= float(window["content_width"]) + 2
+        assert composer["y"] + composer["height"] <= float(window["content_height"]) + 2
+        native.find_button("chat.send")
+    finally:
+        try:
+            _set_scale(bridge, 1.0)
+        except Exception as exc:  # noqa: BLE001 — 收尾失败不掩盖原断言
+            print(f"warning: 收尾恢复字号失败：{exc}")

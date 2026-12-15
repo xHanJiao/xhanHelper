@@ -2,11 +2,11 @@
 
 > 日期：2026-12-15
 > 分支：`feat/browser-cdp-control`
-> 状态：方案定稿 · 探针已通过（CEF 156）· 待实现
+> 状态：方案定稿（§六 3 个待拍决定已全部拍板）· 探针已通过（CEF 156）· 待实现
 > 范围：macOS 客户端浏览器控制层（`xHelperMac/CEF/{CefBridge, CefDisguise}`、`Shared/Services/BrowserPage.swift`、`Shared/Tools/BrowserToolProvider.swift`、debug 探针 `CefSmokeWindow.swift`）
-> 关联：`docs/design/mac-apps/browser-chromium-migration.md`、`browser-agent-workspace.md`、`browser-main-session.md`、`browser-agent-hardening/design.md`
-> 估算（开工）：10 面 / 2 缝（1 条靠探针搬回面内）/ 2 次真机往返 / 2 个待拍决定 · ~8–14h
-> 估算（定稿）：11 面 / 1 缝（真实站点的风控表现需真机验收）/ 1 次真机往返 / 2 个待拍决定 · ~6–10h
+> 关联：`docs/design/mac-apps/browser-chromium-migration.md`、`browser-agent-workspace.md`、`browser-main-session.md`、`browser-agent-hardening/design.md`、`browser-user-tab/design.md`、`browser-fingerprint/design.md`
+> 估算（开工）：10 面 / 2 缝（1 条靠探针搬回面内）/ 2 次真机往返 / 3 个待拍决定 · ~8–14h
+> 估算（定稿）：11 面 / 1 缝（真实站点的风控表现需真机验收）/ 1 次真机往返 / 3 个待拍决定 · ~6–10h
 
 ## 一、要解决什么
 
@@ -91,7 +91,7 @@ CEF 156（无端口、无 DevTools 窗口、无 *.enable）
   - `{ expression, returnByValue: true, awaitPromise: true }`
   - 解析 `result.value`；`result.unserializableValue`（NaN/Infinity/-0）按需转换；`exceptionDetails` 抛出可读错误（带 description/行号）；不把 CDP error 吞成 `nil`。
 - `WKPage.evaluateJS` 保持 `WKWebView.evaluateJavaScript`（compat 页仅在非 http / PDF / CEF 起不来时出现）。
-- 旧 `xh_eval` 通道：CEF agent 工具不再使用；`CefDisguise.h` 的 document-start 伪装注入继续用同步 `CefV8Context::Eval`（不经过 `EvalWrapper`，不受影响）。`EvalWrapper` 去掉 `(0,eval)` 或直接删除（若保留兜底，必须改成把脚本内联进 wrapper、不再二次 eval）。
+- 旧 `xh_eval` 通道：**整个删除**（已拍板）——渲染进程 `xh_eval`/`xh_eval_raw` 消息处理与 `EvalWrapper`、浏览器侧 `evaluateJavaScript`/`evaluateJavaScriptRaw` 一并清掉；生产代码里它除探针外已无调用者。`--cef-probe` 回归探针改走 CDP `Runtime.evaluate`。`CefDisguise.h` 的 document-start 伪装注入继续用同步 `CefV8Context::Eval`（不经过 `EvalWrapper`，不受影响）；WK compat 的 `WKPage.evaluateJS` 是 WKWebView 自己的 `evaluateJavaScript`，不受影响。
 
 ### 3.4 读 / 抽取：isolated world，主世界零写入
 
@@ -125,8 +125,8 @@ CEF 156（无端口、无 DevTools 窗口、无 *.enable）
 
 ### 3.6 安全与既有契约不动
 
-- untrusted 来源信封、taint、`record_memory`/`document` 写门控不变；
-- 用户标签读取免费、写入首次强制确认（按 owner 缓存）不变；
+- untrusted 来源信封与提示保留；taint 门控已于 main `6ac8f96c` 拆除（`client_tool_call` 不再下发 `tainted`、无客户端 taint 确认/服务端 taint 写拦截），本方案不依赖 taint；
+- 用户标签读取免费、写入首次强制确认（`mandatory` 优先于 fullTrust）不变；授权缓存粒度改为 `(conversationId, tabId)`，见 `browser-user-tab/design.md`，本文不另改授权逻辑；
 - 验证码/登录墙 `wallReason` + 手递手 + 通知不变；
 - 标签归属/配额/TTL/关闭保护、活动埋点上下文（`owner` / `conversation_id` / `turn_id` / `bridge_event_id`）不变；
 - 客户端不新增端口、不新增外部依赖、不改变任何网络出口。
@@ -135,16 +135,21 @@ CEF 156（无端口、无 DevTools 窗口、无 *.enable）
 
 | 文件 | 改动 |
 |---|---|
-| `client/xHelper/xHelperMac/CEF/CefBridge.h/.mm` | 生产化 `devToolsCallMethod:paramsJSON:completion:`（保留 observer 注册、超时、关页失败）；`evaluateJavaScriptRaw` 探针通道保留或删除（见待拍） |
-| `client/xHelper/xHelperMac/CEF/CefDisguise.h` | document-start 伪装注入保持 `CefV8Context::Eval`；`EvalWrapper` 去 `(0,eval)` 或删除；移除 `xh_eval_raw` 探针消息（若 Probe 功能清理） |
+| `client/xHelper/xHelperMac/CEF/CefBridge.h/.mm` | 生产化 `devToolsCallMethod:paramsJSON:completion:`（保留 observer 注册、超时、关页失败）；删除旧 `evaluateJavaScript` / `evaluateJavaScriptRaw` 探针通道；`parkForProbe` 保留为 Debug 探针辅助（仅 `--cef-devtools-probe` 用） |
+| `client/xHelper/xHelperMac/CEF/CefDisguise.h` | document-start 伪装注入保持 `CefV8Context::Eval`；删除旧 `xh_eval`/`xh_eval_raw` 消息处理与 `EvalWrapper`（旧通道整条移除） |
 | `client/xHelper/xHelper/Shared/Services/BrowserPage.swift` | `BrowserPage` 加 CDP 调用能力；`CefPage.evaluateJS` 改 `Runtime.evaluate`；`WKPage` 原样 |
 | `client/xHelper/xHelper/Shared/Tools/BrowserToolProvider.swift` | isolated world 初始化/缓存、提取脚本搬迁、snapshot 去注入、输入改 `Input.*`、移除 `data-xh-*`/`__xhanA11y`、后台标签 focus emulation |
 | `client/xHelper/Package.swift` + `Tests/BrowserControlCoreTests/` | 新增纯逻辑 SwiftPM target（`USKeyboardLayout` 键位表 / CDP 参数构造与解析 / 坐标 / isolated world & ref 状态机 / 可注入 CDP transport）与 `swift test` 单测 |
 | `client/xHelper/xHelper/Shared/Services/XHTestBridge.swift` | 新增 Debug-only `browser_tool` 命令：测试 owner 直调生产 `BrowserToolProvider.execute(...)` |
 | `client/xHelper/scripts/uitest/tests/xhan_helper/test_browser_agent_tools.py` + `conftest.py` + `fake_llm.py` | 非侵入 UI 用例、本地 strict-CSP / 表单 fixture、一条 fake_llm 浏览器工具旅程 |
 | `client/xHelper/xHelper/Shared/ViewModels/ChatViewModel+ClientTools.swift` | 只改注释/错误文案（若涉及 CDP 失败原因） |
-| `client/xHelper/xHelperMac/CEF/CefSmokeWindow.swift` + `App.swift` | 保留 `--cef-devtools-probe` 作 debug 回归探针；补本地 strict-CSP 页脚本/说明（待拍） |
+| `client/xHelper/xHelperMac/CEF/CefSmokeWindow.swift` + `App.swift` | 保留 `--cef-devtools-probe`（`#if DEBUG`）作 debug 回归探针；探针改走生产 CDP 原语并删掉依赖 `evaluateJavaScriptRaw` 的 `evalRaw*` 对照项；补本地 strict-CSP 页脚本/说明 |
 | `client/xHelper/scripts/cef-regression.sh` 或新增 `scripts/browser-cdp-probe.sh` | 探针可重复跑：起本地 CSP 页 → 拉起 app → 断言报告关键字段 |
+
+### 3.8 与其他两份方案的衔接
+
+- **browser-user-tab**（`browser-user-tab/design.md`）：主循环 `list_tabs` 可见度、`ownerKind`、用户标签授权按对话+标签缓存、`browser` 组挂 `web` 都在该方案；本文只负责控制平面，不改工具可见性与授权语义。两份方案都改 `BrowserToolProvider.swift` / `ChatViewModel+ClientTools.swift`，实现顺序先本文后该方案。
+- **browser-fingerprint**（`browser-fingerprint/design.md`）：UA-CH 由 CDP `Emulation.setUserAgentOverride` 原生接管（每个 browser 首次导航前调用）+ 删除 `CefDisguise.h` 的 JS `NavigatorUAData` 补丁，复用本文生产化的 `devToolsCallMethod` observer/超时。本文生产化 `CefBridge` 时须保留「browser 创建后、首次加载前」可调用的接口（与 parked 标签的 `Emulation.setFocusEmulationEnabled` 共用同一 observer 生命周期）；实现顺序：本文 → user-tab → fingerprint。
 
 ## 四、测试与验收（质量保证）
 
@@ -232,16 +237,16 @@ open -n <xhanHelper.app> --args "--cef-devtools-probe=http://127.0.0.1:<port>/"
 - `Runtime.evaluate` 本身仍可能被页面对 DOM API 的 monkey-patch 观察：敏感读取优先走 isolated world / CDP DOM API；不做页面级反检测承诺。
 
 **不做（本轮之外）**
-- 第二问题：worker 只操作自己标签、用户 tab 授权跨 task、`web.search` 给 browser worker、搜索不走搜索引擎页；
-- 更深的指纹伪装（原生 CDP `Emulation.setUserAgentOverride` 替代 JS 改 `NavigatorUAData.prototype` / `window.chrome` / `outerWidth`）；
+- 第二问题（主循环 `list_tabs`、用户 tab 授权/`ownerKind`、`browser` 组挂 `web.search/fetch`）见 `browser-user-tab/design.md`；本文不改工具可见性与授权语义；
+- 第三问题指纹伪装（CDP `Emulation.setUserAgentOverride` 原生接管 UA-CH、删除 JS `NavigatorUAData` 补丁；ServiceWorker/iframe/窗口几何残差记录）见 `browser-fingerprint/design.md`；
 - 外部自动化框架 / 远程调试端口 / 任何外部依赖；
-- 不动服务端与前端。
+- 本文不改服务端与前端（服务端改动仅见 user-tab 方案）。
 
-## 六、待拍决定
+## 六、已拍板决定（2026-12-15）
 
-1. **WK compat 页面是否保留旧 JS 路径**（推荐：保留；仅 CEF 走 CDP，compat 只在 PDF/非 http/CEF 起不来时出现，不影响主路径）。
-2. **探针入口去留**：`--cef-devtools-probe` / `evaluateJavaScriptRaw` / `parkForProbe` 保留为 debug 回归工具（推荐保留 `--cef-devtools-probe`，删掉只服务一次性验证的 raw eval 探针消息）。
-3. **读完后的旧 `xh_eval` 通道**：CEF agent 路径全走 CDP 后，`EvalWrapper` 去掉 `(0,eval)` 并保留为兜底（推荐）还是直接删除？
+1. **WK compat 保留旧 JS 路径**：仅 CEF 走 CDP；WK compat（PDF / 非 http / CEF 起不来时的自动兜底）继续用 `WKWebView.evaluateJavaScript` 旧路径和 WK 侧旧脚本/`a11yRegistryScript`，行为不回归。等以后下线 WK compat 引擎时再连同旧路径一起删。
+2. **探针入口：保留两个 Debug 回归探针，清掉一次性 raw eval 通道**：保留 `#if DEBUG` 的 `--cef-devtools-probe`、`--cef-fingerprint-probe`（以及 `parkForProbe` 供 parked 标签探针用）；删除 `evaluateJavaScriptRaw` / 渲染进程 `xh_eval_raw` 及探针里依赖它的 `evalRawSimple` / `evalRawNestedEval` 对照断言（第一问题结论已记录在 §二）。
+3. **旧 `xh_eval` / `EvalWrapper` 通道：整条删除**：CEF agent 路径全走 CDP 后，`xh_eval` 除探针外已无生产调用者；删除渲染进程 `xh_eval` 消息处理、`EvalWrapper`、浏览器侧 `evaluateJavaScript`，并把 `--cef-probe` 改走 CDP `Runtime.evaluate`。document-start 伪装注入的同步 `CefV8Context::Eval` 保留不动；WK compat 的 `WKPage.evaluateJS` 不受影响（见决定 1）。
 
 ## 七、AGENTS.md 影响（实现完成后回填）
 

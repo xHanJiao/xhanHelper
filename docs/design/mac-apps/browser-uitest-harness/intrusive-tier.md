@@ -129,7 +129,7 @@
 - **`--ship`**：候选版本，一次；safe 并行 + 侵入 drain。
 - **`--regress`**：**nightly / 发布前 / 设备队列**，不作为每个 worktree 的门。
 - **一台 Mac 同时只跑一个 UI job**：3–4 个 worktree 各自起 2 个 App slot 会打爆 8GB 内存
-  和物理输入。建议由一个 coordinator 收 job、串行消费；在队列落地前，人工保证
+  和物理输入。设备队列设计见 [`uitestd.md`](uitestd.md)；在落地前，人工保证
   “同一时间只有一个 `run_parallel.sh` 在跑”。
 - 人在场：跑中检测到硬件输入就把当前用例作废、等空闲后重跑同一条（不判红）；
   `--deep` / `--regress` 开跑前最多等 30 分钟，被打断后最多等 2 小时（job 硬超时 4 小时）。

@@ -35,6 +35,12 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+# daemon 活跃时交给设备队列（轮到执行时才按该 worktree 的 fast 标记选档）。
+if [ -z "${XHAN_UITEST_QUEUE_JOB:-}" ] && "$SCRIPT_DIR/uitestd" probe >/dev/null 2>&1; then
+  echo "==> 设备队列活跃：提交 --$MODE 作业并等待"
+  exec "$SCRIPT_DIR/uitestd" submit --worktree "$ROOT" "--$MODE" --out-root "$OUT_ROOT" --wait
+fi
+
 # 等待和跑测试期间都别睡；-w $$ 在本脚本退出（含 exec 后）时自动结束。
 caffeinate -dimsu -w $$ &
 

@@ -1,7 +1,7 @@
 # B12：唯一 `uitestd` 设备队列（设计）
 
 - 日期：2026-12-15
-- 状态：**设计定稿（2026-12-15，8 项决策已全部拍板；待实现）**
+- 状态：**已实现（2026-12-15；待 TCC helper 授权 + 真机验收）**
 - 分支：`feat/uitest-coverage-p0`
 - 范围：**仅 xhanHelper 仓库的 worktree**（不接其他 app / 通用 target 适配器；队列、路径校验、资源模板和
   profile 都只按 xhanHelper 的约定）
@@ -1420,6 +1420,55 @@ daemon / ResourceGuard
 
 其余已按推荐值定稿：LaunchAgent 常驻、FIFO 无优先级、daemon 持有 `gate` + 子进程环境变量跳过、
 `run_nightly.sh` 用 `--auto`。
+
+## 11. 实现落地记录（2026-12-15）
+
+- **新增文件**：`uitest/uitestd`（wrapper，`serve` 前按 5MB 轮转 launchd 日志）、`uitest/QUEUE_CONTRACT.json`、
+  `drivers/queue_store.py`、`drivers/resource_guard.py`、`drivers/uitestd.py`、
+  `targets/xhan_helper/uitestd_helper.swift`；单测 `tests/xhan_helper/test_queue_store.py` /
+  `test_resource_guard.py` / `test_uitestd.py` 与 `test_coordinator.py` 追加（+40 条）。
+- **接入改动**：`run_parallel.sh` 顶部守卫（daemon 活跃且非队列子进程且非 `--plan-only` → 退出 2 提示 submit）；
+  `coordinator.py` 在 `XHAN_UITEST_QUEUE_JOB` 下跳过 gate 获取、提前原子写 `slugs.json`/`plan.json`、
+  安装 SIGTERM handler（`SystemExit(143)` 走 finally 清理）；`run_nightly.sh` daemon 活跃时转发
+  `uitestd submit --<mode> --wait`；`targets/xhan_helper/config.py` 注入队列常量。
+- **配置实现补充**：`queue` 增 `keep_daemon_events`(200) / `keep_migration_backups`(3)（迁移前备份裁剪也读它）；
+  `resource_guard` 增 `disk_min_gb`(15) / `load_block_seconds`(30)；默认 `mode_templates` 补齐 6 个 mode；
+  `config.json` 缺 key 补默认、未知 key warning、非法值启动失败/reload 保留旧值；`daemon install` 也先校验 config。
+- **TCC helper（实测结果）**：
+  - 2026-12-15 用临时 launchd job 实测探针：直接由 launchd 启动的 wrapper/python 执行 `agent-desktop list-windows`
+    被拒（`PERM_DENIED`）、`screencapture` 报 `could not create image from display`、`osascript System Events`
+    报不允许发送按键；`peekaboo permissions` 在 launchd 上下文也显示 Not Granted。**确认不能继承宿主权限**。
+  - 新增固定 helper `.app`：`~/Library/Application Support/xhanHelper-uitest/helper/xhanHelperUitestd.app`，
+    bundle id `cn.xhan.xhanHelper.uitestd`，用 Apple Development 签名；Swift launcher 以父进程身份拉起
+    worktree wrapper 并转发 SIGTERM/SIGINT/SIGHUP。`daemon install` 先构建 helper，再用临时 launchd job 启动
+    helper 跑 `daemon tcc-probe`（AX 读取 + 截图 + System Events Esc）验证授权归属；失败时打印 helper 路径与
+    三个系统设置链接，退出 3，不写/不加载主 LaunchAgent。主 LaunchAgent 的 ProgramArguments 为
+    `[helper_bin, <worktree>/uitestd, serve]`。
+  - **2026-12-15 真机验收结果**：用户给 helper 授权 辅助功能 / 屏幕录制 / 自动化（System Events）后，
+    launchd 探针（AX 读取 list-windows + 截图 + System Events Esc）全绿，`daemon install` 成功；
+    `daemon status` 显示 running/launchd loaded/preflight ok/TCC ok/helper 路径。真机验收已完成：
+    - `submit --worktree . --fast` 经队列成功（job `job-20261215-120418-bb1b`，slots=2，wall 766s，
+      report `.opencode/html/uitest-p0b/20261215-120420-parallel/report.html`，metrics peak 435MB /
+      min_mem_free 41% / peak_load 6.66）；`status`/`logs`/`report`/`status --json` 正常；
+    - 连续提交：第一个 running 时第二个 queued（时间不重叠）；queued cancel 幂等；
+      运行中 UI 阶段 cancel（`job-20261215-121834-7d13`）→ canceled rc=143，`run_uitest.sh --doctor`
+      只剩 prod、无残留测试进程、`<run_dir>/slots` 已删；真实 `--timeout 5` → timeout rc=1 并清理；
+    - kill -9 daemon → launchd 在 0.5s 内拉起新实例（KeepAlive），下次启动写 `unclean_exit`，
+      遗留 running job 标 `interrupted` rc=3 并杀旧 pgid，后面的 queued job 继续跑成功；
+    - `daemon reload` 热读 config.json（写 `config_reload`）；旧 worktree 缺 `QUEUE_CONTRACT.json`
+      submit 退出 2 提示合并 main；`daemon install` 有 running job 默认拒绝（exit 3）；
+      `daemon uninstall --force` 保留 queue.db、重装后 queued 任务继续执行成功；
+      `uninstall --purge` 非空队列拒绝（exit 3）。
+    - **未执行/未验的真机项**：`uninstall --purge --force` 会删 state 目录与 helper（丢 TCC 授权），
+      破坏性路径只用 fake launchctl 单测覆盖，未在真机真实 state 上执行；Mac 重启后自动启动沿用 launchd
+      RunAtLoad/KeepAlive，由 kill -9 自动拉起间接验证（未真正 reboot）；`waiting_user` 越过、red 抢占、
+      `run_nightly.sh --auto` 真机长任务未额外触发（分别由 fake sampler / fake runner / fake nightly 单测覆盖）。
+    - **本地环境注意**：daemon 不继承调用者 shell 环境，`server/.env` 必须包含后端必需的
+      `LLM_API_KEY` / `EMBEDDING_API_KEY`（按需 `DOUBAO_VOICE_API_KEY`）；本机这三个键原先只在 shell 环境里，
+      已补进被 gitignore 的 `server/.env`（0600），否则自起后端报 `llm.api_key is required`。
+- **已知实现细节差异**：`jobs.app_id` / `runner` 列在 schema 中为 `NOT NULL`（无 SQL DEFAULT，所有写入都显式
+  填 manifest 快照）；`daemon tcc-probe` 是新增的调试子命令；`resource_profiles` / `job_metrics` / 日志裁剪逻辑与
+  §4.8/§4.13 一致。其余设计约定照 §1–§10。
 
 ## AGENTS.md 影响（实现完成后 release 收口统一落笔）
 

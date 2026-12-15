@@ -14,10 +14,26 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
+export PYTHONPATH="$SCRIPT_DIR/..${PYTHONPATH:+:$PYTHONPATH}"
 PLAN_ONLY=0
 for arg in "$@"; do
   [ "$arg" = "--plan-only" ] && PLAN_ONLY=1
 done
+
+# 设备队列守卫：daemon 活跃时拒绝直接跑（0.1s 退出 2，提示 submit）；队列子进程与 --plan-only 放行。
+if [ "$PLAN_ONLY" != "1" ] && [ -z "${XHAN_UITEST_QUEUE_JOB:-}" ]; then
+  if python3 -m uitest.drivers.uitestd probe >/dev/null 2>&1; then
+    MODE_HINT="--safe"
+    for arg in "$@"; do
+      case "$arg" in
+        --safe|--fast|--ship|--intrusive|--deep|--regress) MODE_HINT="$arg" ;;
+      esac
+    done
+    echo "error: 设备队列 daemon 正在运行，直接执行 run_parallel.sh 已被禁用" >&2
+    echo "请改用队列提交：$ROOT/client/xHelper/scripts/uitest/uitestd submit --worktree \"$ROOT\" $MODE_HINT" >&2
+    exit 2
+  fi
+fi
 
 if [ "$PLAN_ONLY" != "1" ]; then
   MIN_FREE_GB="${XHAN_UITEST_MIN_FREE_GB:-15}"
@@ -28,7 +44,6 @@ if [ "$PLAN_ONLY" != "1" ]; then
   fi
 fi
 
-export PYTHONPATH="$SCRIPT_DIR/..${PYTHONPATH:+:$PYTHONPATH}"
 rc=0
 python3 -m uitest.drivers.coordinator "$@" || rc=$?
 if [ "$PLAN_ONLY" != "1" ]; then

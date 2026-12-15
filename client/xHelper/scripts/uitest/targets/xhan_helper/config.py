@@ -15,7 +15,17 @@ REPORT_TITLE = "xhanHelper UI 测试报告"
 LOCK_DIR = Path.home() / "Library/Caches/xhanHelper-uitest/locks"
 BRIDGE_INFO_FILE = "test-bridge.json"
 
+# 设备队列（uitestd）目标常量：drivers/ 不写 App 标识/路径，需要时从这里注入。
+QUEUE_APP_ID = APP_NAME
+QUEUE_STATE_DIR = Path.home() / "Library/Application Support" / f"{APP_NAME}-uitest"
+QUEUE_RUNNER = "client/xHelper/scripts/uitest/run_parallel.sh"
+QUEUE_ADAPTER = "uitest.targets.xhan_helper.adapter"
+QUEUE_DAEMON_LABEL = f"cn.xhan.{APP_NAME}.uitestd"
+QUEUE_DAEMON_LOG_DIR = Path.home() / "Library/Logs"
+QUEUE_HELPER_APP_NAME = f"{APP_NAME}Uitestd.app"
+QUEUE_HELPER_BUNDLE_ID = QUEUE_DAEMON_LABEL
 TARGET_DIR = Path(__file__).resolve().parent
+QUEUE_HELPER_SOURCE = TARGET_DIR / "uitestd_helper.swift"
 CEF_FULLSCREEN_SCRIPT = TARGET_DIR / "cef_fullscreen.cjs"
 CEF_START_PAGE_SCRIPT = TARGET_DIR / "cef_start_page.cjs"
 STATE_POLICY_PATH = TARGET_DIR / "state_policy.json"

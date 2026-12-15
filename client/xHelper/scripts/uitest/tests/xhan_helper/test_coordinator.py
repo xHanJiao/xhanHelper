@@ -540,3 +540,47 @@ def test_timeout_case_is_not_retried(tmp_path, monkeypatch):
     assert calls == ["safe-0"]
     assert result.retried == 0
     assert coordinator.failed_nodeids(result) == []
+
+
+def test_queue_job_skips_gate_and_manifest_helpers(tmp_path):
+    """队列子进程带 XHAN_UITEST_QUEUE_JOB 时不抢 gate；提前写 slugs.json/plan.json 原子落盘。"""
+    assert coordinator.should_acquire_gate({}) is True
+    assert coordinator.should_acquire_gate({"XHAN_UITEST_QUEUE_JOB": ""}) is True
+    assert coordinator.queue_job_id({"XHAN_UITEST_QUEUE_JOB": "job-1"}) == "job-1"
+    assert coordinator.should_acquire_gate({"XHAN_UITEST_QUEUE_JOB": "job-1"}) is False
+    jobs = [
+        coordinator.Job(id="safe-0", kind="ui", slug="run-safe-0", nodeids=("a",), out=tmp_path),
+        coordinator.Job(id="exclusive", kind="ui", slug="run-x", nodeids=("b",), out=tmp_path),
+    ]
+    plan = {
+        "app_shards": [["a", "b"]], "exclusive": ["c"], "api": ["d"],
+        "meta": ["e"],
+    }
+    coordinator.write_run_manifests(
+        tmp_path / "run", "uitest-base-12345678", jobs, plan,
+        mode_name="ship", slots=2, all_nodeids=["a", "b", "c", "d", "e"])
+    slugs = json.loads((tmp_path / "run" / "slugs.json").read_text())
+    assert slugs == {"base": ["uitest-base-12345678"], "slots": ["run-safe-0", "run-x"]}
+    manifest = json.loads((tmp_path / "run" / "plan.json").read_text())
+    assert manifest == {
+        "mode": "ship", "slots": 2, "safe_shards": 1, "safe_cases": 2,
+        "exclusive_cases": 1, "api_cases": 1, "meta_cases": 1, "nodeids": 5,
+    }
+    assert not list((tmp_path / "run").glob("*.tmp.*"))
+
+
+def test_sigterm_handler_exits_143_for_cleanup():
+    """SIGTERM 处理器让 coordinator 以 143 退出，finally 里的清理仍能执行。"""
+    code = (
+        "import os, signal\n"
+        "from uitest.drivers import coordinator\n"
+        "coordinator.install_sigterm_handler()\n"
+        "os.kill(os.getpid(), signal.SIGTERM)\n"
+        "raise SystemExit(0)\n"
+    )
+    env = {**os.environ, "PYTHONPATH": str(coordinator.UITEST_DIR.parent)}
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=coordinator.UITEST_DIR, env=env, capture_output=True, text=True, timeout=20,
+    )
+    assert proc.returncode == 143

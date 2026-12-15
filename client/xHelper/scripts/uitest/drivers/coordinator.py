@@ -191,6 +191,47 @@ def make_plan(mode: str, safe: list[str], intrusive: list[str], regress_ui: list
     return plan
 
 
+def write_json_atomic(path: Path, payload: dict) -> None:
+    """原子写小 JSON（daemon 会读 slugs.json / plan.json；不能读到半截文件）。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + f".tmp.{os.getpid()}")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def queue_job_id(env: dict | None = None) -> str:
+    return str((os.environ if env is None else env).get("XHAN_UITEST_QUEUE_JOB") or "")
+
+
+def should_acquire_gate(env: dict | None = None) -> bool:
+    """队列子进程（daemon 持有 gate）：不再抢 gate 锁。"""
+    return not queue_job_id(env)
+
+
+def install_sigterm_handler() -> None:
+    """daemon cancel/timeout 发 SIGTERM：SystemExit 让现有 finally 清理跑完。"""
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+
+
+def write_run_manifests(run_dir: Path, base_slug: str, all_jobs: list, plan: dict,
+                        *, mode_name: str, slots: int, all_nodeids: list[str]) -> None:
+    """提前写 <run_dir>/slugs.json 与 plan.json（daemon 清理/指标读）。"""
+    write_json_atomic(run_dir / "slugs.json", {
+        "base": [base_slug],
+        "slots": [job.slug for job in all_jobs],
+    })
+    write_json_atomic(run_dir / "plan.json", {
+        "mode": mode_name,
+        "slots": slots,
+        "safe_shards": len(plan["app_shards"]),
+        "safe_cases": sum(len(shard) for shard in plan["app_shards"]),
+        "exclusive_cases": len(plan["exclusive"]),
+        "api_cases": len(plan["api"]),
+        "meta_cases": len(plan["meta"]),
+        "nodeids": len(all_nodeids),
+    })
+
+
 def case_nodeid(case: dict) -> str:
     # shortcut: 当前套件全是模块级函数；出现 class-based 测试时，classname 里的类名
     # 需要按文件系统拆分后再还原 nodeid（重跑选择会受影响）。
@@ -747,6 +788,7 @@ def main() -> int:
     parser.add_argument("--out-root", type=Path, default=OUT_ROOT)
     args = parser.parse_args()
     mode_name = args.mode or "safe"
+    install_sigterm_handler()
     if args.job_timeout <= 0 or not math.isfinite(args.job_timeout):
         print("error: --job-timeout 必须是 > 0 的有限秒数", file=sys.stderr)
         return 2
@@ -768,13 +810,17 @@ def main() -> int:
     locks.LOCK_DIR = Path(
         os.environ.get("XHAN_UITEST_LOCK_DIR") or _target_config().LOCK_DIR
     )
+    queue_job = queue_job_id()
     fd = None
     if not args.plan_only:
-        try:
-            fd = locks.acquire("gate", timeout=0)
-        except SystemExit as exc:
-            print(f"error: 另一个完整门正在跑（{exc}）；等它结束或先停掉再试", file=sys.stderr)
-            return 2
+        if not should_acquire_gate():
+            print(f"==> 队列作业 {queue_job}：跳过 gate 获取（锁由 daemon 持有）")
+        else:
+            try:
+                fd = locks.acquire("gate", timeout=0)
+            except SystemExit as exc:
+                print(f"error: 另一个完整门正在跑（{exc}）；等它结束或先停掉再试", file=sys.stderr)
+                return 2
 
     env = dict(os.environ)
     env["XHAN_UITEST_GATE_LOCKED"] = "1"
@@ -834,14 +880,6 @@ def main() -> int:
 
         base_slug = base_slug_for(ROOT)
         slugs.append(base_slug)
-        build_rc, build_seconds, build_log = run_build(
-            mode_name, base_slug, run_dir / "build", env)
-        if build_rc != 0:
-            if mode_name == "fast":
-                nightly.write_fast_marker(build_rc, run_dir, run_dir / "build", {})
-            print(f"error: 构建/代码门失败（rc={build_rc}，日志 {build_log}）", file=sys.stderr)
-            return build_rc if build_rc in (1, 3) else 1
-        base_app, base_meta = _base_app(base_slug)
 
         jobs: list[Job] = []
         for index, shard in enumerate(plan["app_shards"]):
@@ -868,6 +906,18 @@ def main() -> int:
             )
         all_jobs = jobs + ([exclusive_job] if exclusive_job else []) + ([api_job] if api_job else [])
         slugs += [job.slug for job in all_jobs]
+        # 提前写清理/计划清单：daemon 清理钩子与 metrics 在崩溃/取消时也能读。
+        write_run_manifests(run_dir, base_slug, all_jobs, plan,
+                            mode_name=mode_name, slots=slots, all_nodeids=all_nodeids)
+
+        build_rc, build_seconds, build_log = run_build(
+            mode_name, base_slug, run_dir / "build", env)
+        if build_rc != 0:
+            if mode_name == "fast":
+                nightly.write_fast_marker(build_rc, run_dir, run_dir / "build", {})
+            print(f"error: 构建/代码门失败（rc={build_rc}，日志 {build_log}）", file=sys.stderr)
+            return build_rc if build_rc in (1, 3) else 1
+        base_app, base_meta = _base_app(base_slug)
         apps = provision(base_app, all_jobs, run_dir)
 
         results: list[JobResult] = []

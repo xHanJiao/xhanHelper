@@ -1,6 +1,6 @@
 # 后台 UI 测试（P0a 探针 / P0a.5 多实例 / P0b bridge + CDP / P0c 原生 UI / P1 验收门 / P2 自起后端 / P2.2 基线回归 / 并行门）
 
-> **先看 [`CASES.md`](CASES.md)**：278 条用例的中文说明、标记和单跑命令。
+> **先看 [`CASES.md`](CASES.md)**：318 条用例的中文说明、标记和单跑命令。
 > 本 README 讲运行方式、安全边界和实现细节。
 
 ## 目录
@@ -9,12 +9,15 @@
 uitest/
 ├── run_uitest.sh            # 单实例验收门（CI/构建/起后端），未来独立时留在这里
 ├── run_parallel.sh          # 并行门入口（协调器）：一次构建 + N 个 App slot
-├── run_nightly.sh           # 睡前手动入口：等空闲 + 按白天 fast 结果选档
+├── run_nightly.sh           # 睡前手动入口：等空闲 + 按白天 fast 结果选档（daemon 活跃时提交队列）
+├── uitestd                  # 设备队列 CLI/daemon 薄入口（submit/status/wait/cancel/logs/report/daemon/serve）
+├── QUEUE_CONTRACT.json      # worktree 队列契约清单（contract=1 / app_id / runner）
 ├── uitest.json              # 并行门默认配置（app_slots / fast_app_slots / retry_failed）
 ├── protocol/                # 桥协议版本与信封校验
 ├── drivers/                 # 通用驱动：native/bridge/api/locks/artifacts/report/catalog
 │                            #   + coordinator（调度）/ nightly（选档）/ inventory / settings
-├── targets/xhan_helper/     # App 专有：常量、构建、克隆、测试用户、种子、假方舟、基线
+│                            #   + queue_store / resource_guard / uitestd（B12 设备队列）
+├── targets/xhan_helper/     # App 专有：常量、构建、克隆、测试用户、种子、假方舟、基线、TCC helper 源
 ├── tests/xhan_helper/       # 用例
 ├── CASES.md                 # 用例目录（自动生成）
 └── README.md
@@ -88,6 +91,71 @@ client/xHelper/scripts/uitest/run_nightly.sh             # 睡前：等空闲 �
   DerivedData。
 - **并发守卫**：完整门持有全局 `gate` 锁；协调器运行期间手动 `--ship/--regress` 会直接拒绝。
 - **一次性**：协调器跑完就退出；跨进程只靠 `jobs/` 目录 + flock，不是 daemon。
+
+### 设备队列 uitestd（B12：单机唯一设备队列）
+
+一台 Mac 上多 worktree / agent / nightly 都只提交作业，由唯一常驻 daemon 串行执行完整门（`run_parallel.sh`
+与 `run_nightly.sh`）；队列持久、FIFO、可查/等待/取消，避免并发撞车和 8GB 内存打爆。设计见
+[`docs/design/mac-apps/browser-uitest-harness/uitestd.md`](../../../../docs/design/mac-apps/browser-uitest-harness/uitestd.md)。
+
+```bash
+UITESTD=client/xHelper/scripts/uitest/uitestd
+
+$UITESTD daemon install              # 安装/更新 LaunchAgent（先跑 preflight + launchd TCC 探针）
+$UITESTD submit --worktree . --fast  # 提交作业，立刻打印 job id（同 worktree+mode queued 默认去重）
+$UITESTD submit --worktree . --fast --wait --json
+$UITESTD status [JOB_ID] [--history N] [--json]
+$UITESTD wait JOB_ID [--timeout SEC] [--json]
+$UITESTD cancel JOB_ID [--force]
+$UITESTD logs JOB_ID [--tail N] [--follow]
+$UITESTD report JOB_ID [--open]
+$UITESTD daemon status [--json] | reload | tcc-probe
+$UITESTD daemon uninstall [--force] [--purge]
+```
+
+- **状态与配置**（跨 worktree 可见；`XHAN_UITEST_QUEUE_DIR` 可覆盖）：
+  `~/Library/Application Support/xhanHelper-uitest/`
+  - `queue.db`（SQLite WAL，`PRAGMA user_version` 迁移，state dir 0700 / db 0600）：jobs / job_events /
+    job_metrics / resource_profiles / daemon_state / daemon_events；终态 job 留 100 条、daemon_events 200 条，
+    `logs/<job-id>.log` 0600 随 job 裁剪；迁移前备份 `queue.db.bak-<old>-<ts>` 只留最近 3 份；
+  - `config.json`：全局配置（`version` / `queue` 共享 / `apps.xhanHelper` 超时与 `resource_guard` 模板）；
+    修改后 `uitestd daemon reload`（或 SIGHUP）热读，非法配置保留旧值并写 `config_reload_error`；
+  - `daemon.env`（可选，0600）：只放非敏感环境（额外 PATH、代理、`DEVELOPER_DIR`）；含
+    `*_API_KEY`/`*_TOKEN*`/`*_PASSWORD*`/`*_SECRET*` 键会被拒绝；密钥仍只在 worktree `server/.env`/Keychain
+    （daemon 不继承调用者 shell 环境，自起后端需要的 `LLM_API_KEY` / `EMBEDDING_API_KEY` 等必须写在
+    worktree `server/.env`，缺失会报 `llm.api_key is required`）；
+  - `helper/xhanHelperUitestd.app`：固定 TCC 身份 helper（bundle id `cn.xhan.xhanHelper.uitestd`，Apple Development 签名）。
+- **运行环境与 TCC 授权**：LaunchAgent 不继承终端/IDE 权限，daemon 只带白名单环境（固定 PATH 含
+  `/opt/homebrew/bin`，有 node/npm/go/agent-desktop/peekaboo）并通过固定 helper 启动。首次 `daemon install`
+  会构建 helper 并通过 launchd 实跑 TCC 探针（AX 读取 list-windows、截图、System Events Esc）；被拒时命令会
+  打印 helper 路径与系统设置链接：在「系统设置 → 隐私与安全性」给该 helper 一次性授予 **辅助功能**、
+  **屏幕录制**，并在首次自动化弹窗/「自动化」里允许 **System Events**，然后重跑 `daemon install`。
+  锁屏时队列等待 `waiting_resource: screen_locked`；每 job 由 `run_uitest.sh` 自起 `caffeinate`。
+- **调度/资源**：daemon 持 `daemon`+`gate` 锁；严格 FIFO；`intrusive/deep` 队头用户在用时标
+  `waiting_user`，后续 `fast/safe/ship/regress` 可先跑（用户空闲后原队头优先）；ResourceGuard 每 2s 采样
+  `memory_pressure -Q` / `vm_stat` swapout / load / disk，green/yellow/red 档位 + 历史 p90/recent_peak 做内存
+  fit、yellow 降 1 slot、运行中 red 抢占重排（最多 3 次）；屏幕锁/磁盘 <15G/load 高会等待。
+- **守卫与兼容**：daemon 活跃时直接跑 `run_parallel.sh` 会在顶部 0.1s 退出 2 并提示
+  `uitestd submit --worktree <path> --<mode>`（`--plan-only` 放行）；`run_parallel.sh` 的队列子进程带
+  `XHAN_UITEST_QUEUE_JOB`（跳过 `gate` 获取，coordinator 提前写 `slugs.json`/`plan.json`，SIGTERM 走清理）。
+  `run_nightly.sh` 在 daemon 活跃时转发 `uitestd submit --auto --wait`（轮到执行时才按该 worktree 的 fast
+  标记选 deep/regress/skip）；daemon 未运行保持原直接跑行为。
+- **worktree 契约**：`submit` 只接受含 `client/xHelper/scripts/uitest/QUEUE_CONTRACT.json`
+  （`contract=1`、`app_id=xhanHelper`、无 `..` 的相对 `runner`）的 worktree；旧分支先合并 main。
+  submit 用 worktree 的 `uitest.json`/`uitest.local.json` 快照 `slots`/`retry_failed` 进 job，daemon 用
+  `--slots <effective>`/`--retry <snapshot>`；排队的 `auto` 在认领前解析。
+- **失败/超时/清理**：超时按 mode（fast/safe 30m、ship/intrusive 1h、deep/regress 4h；`--timeout` > env
+  `XHAN_UITEST_QUEUE_TIMEOUT` > config > 默认，从认领起算，排队不计）；daemon 重启遗留 running 标
+  `interrupted` 不自动重排，queued 保留；清理钩子删 `<run_dir>/slots` + `adapter.cleanup_slug`，
+  失败写 `cleanup_error` 不改终态；`wait` 退出码 0/1/3/124；子进程被信号杀 `rc=128+sig` + `killed_by_signal`。
+- **生命周期/回滚**：B12 只管 state 目录与本次 run 直接产物，不跨 worktree 删构建缓存（各自
+  `make uitest-clean`）；`daemon uninstall` 默认保留 queue.db/日志/config（queued 保留，重装继续），
+  `--purge` 需队列为空或 `--force` 才清空删除；回滚到直接跑 = `daemon uninstall` 释放 gate；
+  schema 迁移只 forward-only，降级用 `queue.db.bak-*` 恢复。daemon 代码升级后重新 `daemon install`
+  （有 running job 默认拒绝，`--force` 先 cancel）；LaunchAgent 指向安装时的 worktree，worktree 移动后需重装。
+- **纯逻辑单测**（无需 App）：`test_queue_store.py` / `test_resource_guard.py` / `test_uitestd.py`
+  覆盖建表迁移、FIFO/去重/并发 claim、取消/抢占/profile 裁剪、资源档位/准入、CLI/daemon fake runner 集成、
+  重启恢复、sleep/timeout/cancel、cleanup、config/env/preflight/plist/uninstall 等。
 
 ### 什么时候跑哪一档
 
@@ -234,14 +302,14 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 `tests/xhan_helper/test_images.py` 6 条图片网格（布局、来源筛选、灯箱、单删、多选批删、分页）；
 `tests/xhan_helper/test_documents.py` 5 条文档面板、`test_artifacts.py` 3 条灵阅面板（数据工厂直写测试 SQLite）、
 `test_browser_surfaces.py` 6 条浏览器真实界面（起始页快捷站/地址栏建议/收藏夹/历史/下载）。
-`--ship` 一起跑（207 条安全档 + 18 条侵入，共 **225** 条），约 8–10 分钟（2 个安全 slot + 独占档）。
+`--ship` 一起跑（247 条安全档 + 18 条侵入，共 **265** 条），约 8–10 分钟（2 个安全 slot + 独占档）。
 默认（无 flag）和 `--dev-server` 只跑安全档：去掉 29 条侵入与 42 条 regress 独占用例，
-共 **207** 条（本地隔离模式下其中 4 条旅程 skip）。
-`--fast` 跑所有非侵入、非 slow 用例，共 **234** 条（224 app + 10 API/meta），目标 6 分钟内；
+共 **247** 条（本地隔离模式下其中 4 条旅程 skip）。
+`--fast` 跑所有非侵入、非 slow 用例，共 **274** 条（264 app + 10 API/meta），目标 6 分钟内；
 `--intrusive` 只跑 **29** 条侵入，`--deep` 跑 fast 的差集 **44** 条（29 侵入 + 15 slow）。
 `--regress` 再跑 `regress` 标记的用例（API 工具旅程、右栏面板第二次点击、输入栏停止、
 两条全屏、窗口快捷键、拖拽、面板状态矩阵、文档/灵阅搜索、破坏性操作、设置、a11y/视觉、
-100 条大数据量、窗口缩放压力、会话/安全等），共 **278** 条（240 个测试函数），约 20–25 分钟；
+100 条大数据量、窗口缩放压力、会话/安全等；另含 B12 设备队列 40 条纯逻辑单测），共 **318** 条（280 个测试函数），约 20–25 分钟；
 同时启动故障代理。
 
 ### 用户在用电脑时：安全档 / 侵入档

@@ -1008,8 +1008,8 @@ client/xHelper/scripts/uitest/run_parallel.sh --plan-only    # 只打印作业�
   **deep 53 全绿**（`20261214-182033`）、**完整 regress 278 全绿**（`20261214-225507`，
   0 重跑 / 0 flaky）。前一晚 deep 唯一 flaky 是 `journey_05` 的测试兜底 bug
   （`pytest.fail` 抛的不是 `AssertionError`，补记指令从未发出），已修并单跑验证。
-  B10 关闭；B11 批次 B/C/D 随后于 2026-12-15 完成；B12 唯一 `uitestd` 设备队列待排期，
-  设计草案见 [`uitestd.md`](uitestd.md)。
+  B10 关闭；B11 批次 B/C/D 随后于 2026-12-15 完成；B12 唯一 `uitestd` 设备队列同日实现并做过真机验收，
+  见 [`uitestd.md`](uitestd.md)。
 - 2026-12-15（侵入档批次 B/C/D）：`set_value_native` 写 AX value 后 SwiftUI `TextField`
   绑定不更新（「搜索」按钮仍禁用），按预案加桥命令 `set_panel_search`（文档/账单/灵阅，
   直接调面板 VM 的 `search`），7 条搜索用例移 safe（清空按钮等 UI 路径仍走 AX）；

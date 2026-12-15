@@ -171,6 +171,8 @@
 | `test_run_pool_marks_hung_job_timeout` | 并行路径同样按 deadline 收掉卡住的作业，报告拿 rc=1 而不是永远等。 | — | — |
 | `test_job_timeout_must_be_positive` | --job-timeout 0/负数会让作业一开跑就被杀；启动前直接拒绝。 | — | — |
 | `test_timeout_case_is_not_retried` | pytest 级 timeout 与作业级一样不重跑：重跑只会再等一轮超时。 | — | — |
+| `test_queue_job_skips_gate_and_manifest_helpers` | 队列子进程带 XHAN_UITEST_QUEUE_JOB 时不抢 gate；提前写 slugs.json/plan.json 原子落盘。 | — | — |
+| `test_sigterm_handler_exits_143_for_cleanup` | SIGTERM 处理器让 coordinator 以 143 退出，finally 里的清理仍能执行。 | — | — |
 
 ## 深度探针（`test_deep_probe.py`）
 
@@ -392,6 +394,36 @@
 | `test_health_rejects_other_version` | 协议版本不一致或缺字段必须报 ProtocolError（不静默降级）。 | — | — |
 | `test_capabilities_requires_commands` | capabilities 必须带非空 commands。 | — | — |
 
+## 设备队列存储（`test_queue_store.py`）
+
+| 用例 | 验证什么 | 标记 | 侵入理由（safe 为什么测不了） |
+|---|---|---|---|
+| `test_schema_migrate_wal_and_high_version_guard` | 空库升到 user_version=1（WAL/busy_timeout/外键生效）；高于支持版本拒开。 | — | — |
+| `test_migration_failure_rolls_back_and_keeps_backup` | 迁移失败单事务回滚、保留备份、版本不变；备份只留最近 3 份。 | — | — |
+| `test_enqueue_fifo_dedupe_and_allow_duplicate` | FIFO 按 created_at,id；同 worktree+mode queued 去重，running 不去重，--allow-duplicate 强排。 | — | — |
+| `test_concurrent_claim_only_one_wins` | 两条独立连接并发 claim 同一个 queued job，只成功一次。 | — | — |
+| `test_cancel_queued_running_and_terminal_idempotent` | queued cancel 立即终态；running 写 cancel_requested（--force=2）；终态不可变且重复 cancel 幂等。 | — | — |
+| `test_skipped_and_terminal_states_and_events` | queued auto skip 终态 rc=0；每次状态转换都有 job_event；终态不可再改。 | — | — |
+| `test_preempt_requeues_and_fails_after_max_attempts` | 抢占 attempts+1 回队头（created_at 不变），到 3 次转 failed rc=3。 | — | — |
+| `test_metrics_profiles_p90_recent_peak_and_preempted` | profile p90 取最近 10 条 completed；recent_peak 含 preempted；key 带 app 前缀与 worktree hash。 | — | — |
+| `test_prune_jobs_logs_events_metrics_keeps_profiles_and_limit` | 终态只留最近 N 条并级联删事件/指标/日志；queued/running 与 profiles 不受影响。 | — | — |
+| `test_daemon_events_retention_and_daemon_state_single_row` | daemon_state 单行覆盖更新；daemon_events 按保留条数裁剪。 | — | — |
+| `test_cancel_unfinished_and_fail_queued_and_append_error` | purge --force 取消未完成；孤立 worktree 认领前 fail_queued rc=3；cleanup 错误追加不改终态。 | — | — |
+
+## 资源保护与准入（`test_resource_guard.py`）
+
+| 用例 | 验证什么 | 标记 | 侵入理由（safe 为什么测不了） |
+|---|---|---|---|
+| `test_parse_samples_swapout_and_process_tree_rss` | 解析 memory_pressure/vm_stat/swapout 速率；进程树 + slug App RSS 求和，不含无关进程。 | — | — |
+| `test_system_sampler_uses_lc_all_c_and_degrades_on_failure` | 采样子进程显式 LC_ALL=C；命令失败返回未知指标并打 warning。 | — | — |
+| `test_validate_resource_guard_defaults_unknown_and_errors` | 缺 key 补默认、未知 key warning、非法范围/类型报错、mode_templates 补全。 | — | — |
+| `test_level_yellow_red_sustained_extreme_and_hysteresis` | yellow → 单次低内存仍 yellow；连续 2 次才 red；极端单次立即 red；恢复需连续 3 次 green。 | — | — |
+| `test_admit_green_yellow_slot_cap_and_memory_fit` | green 用请求 slots；yellow 封顶 1；内存不够逐级降 slot，仍不够不 claim 并给数字原因。 | — | — |
+| `test_admit_profile_estimate_scaling_and_choice` | profile 选取 worktree≥3 → mode≥3；估算取 max(模板, 缩放 p90/recent, hint)。 | — | — |
+| `test_admit_blocks_disk_load_block_and_red` | 磁盘 <15G、load/core≥1.5 持续 30s、red 档位都在认领前阻塞；拒绝原因明确。 | — | — |
+| `test_admit_unknown_metrics_passes_with_flag` | 全部指标读不到：按 green 放行但 decision.unknown=True（daemon 写 load_unknown 事件）。 | — | — |
+| `test_screen_is_locked_parses_ioreg_plist` | 屏幕锁定检查解析 IOConsoleUsers.CGSSessionScreenIsLocked。 | — | — |
+
 ## test_scale（`test_scale.py`）
 
 | 用例 | 验证什么 | 标记 | 侵入理由（safe 为什么测不了） |
@@ -446,6 +478,29 @@
 | `test_surface_artifacts` | 灵阅面板打开：有产物断标题，无产物断空态。 | — | — |
 | `test_surface_documents` | 文档面板打开：有文档断行，无文档断空态。 | — | — |
 | `test_surface_images` | 图片面板打开：有图断来源/描述，无图断空态。 | — | — |
+
+## 设备队列 CLI/daemon（`test_uitestd.py`）
+
+| 用例 | 验证什么 | 标记 | 侵入理由（safe 为什么测不了） |
+|---|---|---|---|
+| `test_cli_submit_validation_rejects_bad_manifest_and_options` | submit 校验 worktree/清单/runner/参数；daemon 未运行退出 2，旧 worktree 提示合并 main。 | — | — |
+| `test_config_defaults_unknown_warning_invalid_and_file_load` | config.json 缺 key 补默认、未知 key warning、非法值报错；新建写完整默认且 0600。 | — | — |
+| `test_daemon_env_whitelist_secret_rejection_and_path` | 环境白名单不复制调用者任意变量/密钥；daemon.env 拒绝密钥键与宽权限；PATH 合并基线。 | — | — |
+| `test_preflight_tool_signing_aqua_screen_disk_and_state_dir` | 前置检查：缺工具/签名身份/非 Aqua/锁屏/磁盘不足/状态目录权限分别报错。 | — | — |
+| `test_tcc_probe_checks_ax_screenshot_system_events` | TCC 探针执行 AX 读取/截图/System Events Esc 并汇总 ok/失败。 | — | — |
+| `test_plist_content_and_daemon_install_refuses_running` | plist 内容完整且无密钥；daemon install 遇 running job 默认拒绝，--force 先 cancel 再安装。 | — | — |
+| `test_uninstall_retains_data_and_purge_requires_force` | uninstall 默认保留 queue.db/plist 删除；--purge 非空队列拒绝，--force 取消清空并删 state。 | — | — |
+| `test_wait_exit_codes_logs_report_and_status_errors` | wait 退出码 0/1/3/124；logs queued 提示；report 缺失/路径；不存在 id 退出 2。 | — | — |
+| `test_daemon_happy_path_serial_fifo_metrics_cleanup_and_clean_stop` | daemon 串行跑两个 fake job（时间不重叠）；日志/报告/metrics/profile/清理/status 与干净退出。 | — | — |
+| `test_dedupe_queued_cancel_and_allow_duplicate_cli` | 运行中 job 不参与去重；同 worktree+mode queued 去重返回原 id；cancel queued；--allow-duplicate 强排。 | — | — |
+| `test_running_cancel_timeout_force_and_signal_kill` | 运行中 cancel/timeout/--force 杀死进程组并清理；子进程被信号杀 rc=128+sig + killed_by_signal。 | — | — |
+| `test_daemon_restart_recovery_unclean_exit_queued_survives` | daemon 被 kill -9：下次启动写 unclean_exit、running 标 interrupted 并杀遗留进程、queued 继续跑。 | — | — |
+| `test_scheduling_waiting_user_skip_screen_lock_and_resource_block` | intrusive 队头等用户时标 waiting_user 后续 fast 可先跑；空闲后原队头优先；锁屏/red 不越过。 | — | — |
+| `test_missing_worktree_auto_nightly_and_load_unknown_inprocess` | 认领前校验 worktree 不存在→failed rc=3；auto skip 不占设备；auto 解析 mode；load_unknown 事件。 | — | — |
+| `test_cleanup_hook_deletes_slots_calls_adapter_and_records_error` | 清理钩子删 run_dir/slots + 调 adapter.cleanup_slug；adapter 失败写 cleanup_error/error 不改终态。 | — | — |
+| `test_timeout_priority_and_config_reload_keeps_old_on_error` | 超时优先级 --timeout > env > config > 默认；reload 成功更新，非法配置保留旧值并写事件。 | — | — |
+| `test_daemon_reload_signal_and_status_json` | daemon reload 发 SIGHUP 热读配置（新旧配置事件）；daemon status --json 输出字段。 | — | — |
+| `test_run_parallel_guard_blocks_direct_and_allows_plan_only` | daemon 活跃时直接 run_parallel.sh 退出 2 并提示 submit；--plan-only 放行。 | — | — |
 
 ## test_visual（`test_visual.py`）
 

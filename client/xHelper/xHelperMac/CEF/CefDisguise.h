@@ -370,7 +370,10 @@ class XHCefRenderProcessHandler : public CefRenderProcessHandler {
                                 CefRefPtr<CefFrame> frame,
                                 CefProcessId source_process,
                                 CefRefPtr<CefProcessMessage> message) override {
-    if (!message || message->GetName() != "xh_eval" || !frame) return false;
+    if (!frame || !message) return false;
+    const std::string name = message->GetName().ToString();
+    const bool raw = name == "xh_eval_raw";   // 探针：直接 Eval（不套 (0,eval) wrapper）
+    if (name != "xh_eval" && !raw) return false;
     CefRefPtr<CefListValue> args = message->GetArgumentList();
     if (!args || args->GetSize() < 2) return false;
     const int requestId = args->GetInt(0);
@@ -386,7 +389,8 @@ class XHCefRenderProcessHandler : public CefRenderProcessHandler {
     } else {
       CefRefPtr<CefV8Value> result;
       CefRefPtr<CefV8Exception> exception;
-      const bool ok = context->Eval(EvalWrapper(script), frame->GetURL(), 0, result, exception);
+      const bool ok = context->Eval(raw ? script : EvalWrapper(script), frame->GetURL(), 0,
+                                    result, exception);
       context->Exit();
       if (!ok) {
         error = exception ? exception->GetMessage().ToString() : "JS 执行失败（无异常信息）";

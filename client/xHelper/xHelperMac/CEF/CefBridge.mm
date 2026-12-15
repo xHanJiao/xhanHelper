@@ -18,6 +18,7 @@
 #include "include/cef_cookie.h"
 #include "include/cef_browser_process_handler.h"
 #include "include/cef_context_menu_handler.h"
+#include "include/cef_devtools_message_observer.h"
 #include "include/cef_download_handler.h"
 #include "include/cef_menu_model.h"
 #include "include/cef_display_handler.h"
@@ -28,6 +29,7 @@
 #include "include/cef_permission_handler.h"
 #include "include/cef_request.h"
 #include "include/cef_parser.h"
+#include "include/cef_registration.h"
 #include "include/cef_request_context.h"
 #include "include/cef_resource_request_handler.h"
 #include "include/cef_values.h"
@@ -212,6 +214,8 @@ class XHCefApp : public CefApp {
            callback:(CefRefPtr<CefRunContextMenuCallback>)callback;
 /// 渲染进程返回的 JS 结果（`xh_eval_result`）
 - (void)cefEvalResult:(int32_t)requestId json:(NSString *)json error:(NSString *)error;
+/// DevTools 方法回包（`CefDevToolsMessageObserver::OnDevToolsMethodResult`）
+- (void)cefDevToolsResult:(int)messageId success:(BOOL)success payload:(NSString *)payload;
 - (void)cefBrowserShouldClose;
 - (void)cefBrowserDidClose;
 - (void)cefLoadingStateChanged:(BOOL)isLoading
@@ -722,6 +726,32 @@ class XHCefClient : public CefClient,
   IMPLEMENT_REFCOUNTING(XHCefClient);
 };
 
+/// DevTools 协议回包：`ExecuteDevToolsMethod` 提交，结果从 observer 回来（UI 线程）。
+class XHCefDevToolsObserver : public CefDevToolsMessageObserver {
+ public:
+  explicit XHCefDevToolsObserver(void (^handler)(int, bool, NSString *)) : handler_(handler) {}
+  void OnDevToolsMethodResult(CefRefPtr<CefBrowser> browser,
+                              int message_id,
+                              bool success,
+                              const void *result,
+                              size_t result_size) override {
+    NSString *payload = @"";
+    if (result && result_size > 0) {
+      payload = [[NSString alloc] initWithBytes:result
+                                         length:result_size
+                                       encoding:NSUTF8StringEncoding] ?: @"";
+    }
+    void (^handler)(int, bool, NSString *) = handler_;
+    RunOnMain(^{
+      if (handler) handler(message_id, success, payload);
+    });
+  }
+
+ private:
+  void (^handler_)(int, bool, NSString *);
+  IMPLEMENT_REFCOUNTING(XHCefDevToolsObserver);
+};
+
 }  // namespace
 
 /// 「清除浏览数据」的两个异步回调桥（CEF 的回调在 IO 线程，统一挪回主线程再碰宿主）。
@@ -1118,6 +1148,10 @@ static NSMutableSet<XHCefPendingSpaceExit *> *gPendingSpaceExits = nil;
   /// JS 求值：request id → 待回包（回包/超时/关页三条路径都要把它取走，只走一次）
   int32_t _evalRequestCounter;
   NSMutableDictionary<NSNumber *, id> *_evalCompletions;
+  /// 探针：DevTools 方法 id → 待回包；observer 注册由 CefRegistration 持有
+  int _devtoolsMessageCounter;
+  NSMutableDictionary<NSNumber *, id> *_devtoolsCompletions;
+  CefRefPtr<CefRegistration> _devtoolsRegistration;
   /// 弹窗宿主：CEF 建 popup browser 时给的父视图（停在隐藏窗口，created 后把渲染视图搬进自己）
   NSView *_popupHostView;
   /// 页面 HTML5 全屏：CEF 的 requestFullscreen 在 Alloy 下只回调，窗口过渡由宿主搬视图完成。
@@ -1149,6 +1183,7 @@ static NSMutableSet<XHCefPendingSpaceExit *> *gPendingSpaceExits = nil;
   if (self) {
     _startURL = [urlString copy] ?: @"about:blank";
     _evalCompletions = [NSMutableDictionary dictionary];
+    _devtoolsCompletions = [NSMutableDictionary dictionary];
   }
   return self;
 }
@@ -1223,6 +1258,10 @@ static NSMutableSet<XHCefPendingSpaceExit *> *gPendingSpaceExits = nil;
 }
 
 /// 没有窗口时先停进进程内共享的隐藏窗口（只换父窗口，CEF 的子视图跟着走）
+- (void)parkForProbe {
+  [self parkInHiddenWindowIfNeeded];
+}
+
 - (void)parkInHiddenWindowIfNeeded {
   if (self.window) return;
   NSView *parking = XHCefParkingWindow().contentView;
@@ -1604,8 +1643,9 @@ static NSMutableSet<XHCefPendingSpaceExit *> *gPendingSpaceExits = nil;
 }
 
 // JS 求值（要返回值）：CEF 没有"执行并拿结果"的 API，交给渲染进程代跑再回包。
-- (void)evaluateJavaScript:(NSString *)script
-                completion:(void (^)(id _Nullable value, NSString * _Nullable error))completion {
+- (void)sendEvalNamed:(NSString *)messageName
+               script:(NSString *)script
+           completion:(void (^)(id _Nullable value, NSString * _Nullable error))completion {
   CefRefPtr<CefFrame> frame = _browser ? _browser->GetMainFrame() : nullptr;
   if (!frame) {
     completion(nil, @"页面还没准备好（浏览器未创建）");
@@ -1614,7 +1654,7 @@ static NSMutableSet<XHCefPendingSpaceExit *> *gPendingSpaceExits = nil;
   const int32_t requestId = ++_evalRequestCounter;
   _evalCompletions[@(requestId)] = [completion copy];
 
-  CefRefPtr<CefProcessMessage> message = CefProcessMessage::Create("xh_eval");
+  CefRefPtr<CefProcessMessage> message = CefProcessMessage::Create(CefString(messageName.UTF8String));
   CefRefPtr<CefListValue> args = message->GetArgumentList();
   args->SetInt(0, requestId);
   args->SetString(1, script.UTF8String);
@@ -1631,6 +1671,82 @@ static NSMutableSet<XHCefPendingSpaceExit *> *gPendingSpaceExits = nil;
                    [pendingMap removeObjectForKey:@(requestId)];
                    ((void (^)(id, NSString *))pending)(nil, @"JS 执行超时（渲染进程无响应）");
                  });
+}
+
+- (void)evaluateJavaScript:(NSString *)script
+                completion:(void (^)(id _Nullable value, NSString * _Nullable error))completion {
+  [self sendEvalNamed:@"xh_eval" script:script completion:completion];
+}
+
+- (void)evaluateJavaScriptRaw:(NSString *)script
+                   completion:(void (^)(id _Nullable value, NSString * _Nullable error))completion {
+  [self sendEvalNamed:@"xh_eval_raw" script:script completion:completion];
+}
+
+- (void)devToolsCallMethod:(NSString *)method
+                paramsJSON:(NSString *)paramsJSON
+                completion:(void (^)(NSString * _Nullable resultJSON,
+                                     NSString * _Nullable error))completion {
+  if (!_browser) {
+    completion(nil, @"页面还没准备好（浏览器未创建）");
+    return;
+  }
+  if (method.length == 0) {
+    completion(nil, @"method 不能为空");
+    return;
+  }
+  if (!_devtoolsRegistration) {
+    __weak XHCefBrowserView *weakSelf = self;
+    CefRefPtr<XHCefDevToolsObserver> observer =
+        new XHCefDevToolsObserver(^(int messageId, bool success, NSString *payload) {
+          XHCefBrowserView *strongSelf = weakSelf;
+          if (strongSelf) [strongSelf cefDevToolsResult:messageId success:success payload:payload];
+        });
+    _devtoolsRegistration = _browser->GetHost()->AddDevToolsMessageObserver(observer);
+    if (!_devtoolsRegistration) {
+      completion(nil, @"AddDevToolsMessageObserver 失败");
+      return;
+    }
+  }
+  CefRefPtr<CefDictionaryValue> params;
+  if (paramsJSON.length > 0) {
+    CefRefPtr<CefValue> parsed =
+        CefParseJSON(CefString(paramsJSON.UTF8String), JSON_PARSER_RFC);
+    if (!parsed || parsed->GetType() != VTYPE_DICTIONARY) {
+      completion(nil, @"paramsJSON 不是合法 JSON 对象");
+      return;
+    }
+    params = parsed->GetDictionary();
+  }
+  const int messageId = ++_devtoolsMessageCounter;
+  _devtoolsCompletions[@(messageId)] = [completion copy];
+  const int submitted = _browser->GetHost()->ExecuteDevToolsMethod(
+      messageId, CefString(method.UTF8String), params);
+  if (submitted == 0) {
+    [_devtoolsCompletions removeObjectForKey:@(messageId)];
+    completion(nil, @"ExecuteDevToolsMethod 提交失败（返回 0）");
+    return;
+  }
+  NSMutableDictionary<NSNumber *, id> *pendingMap = _devtoolsCompletions;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC)),
+                 dispatch_get_main_queue(), ^{
+                   id pending = pendingMap[@(messageId)];
+                   if (!pending) return;
+                   [pendingMap removeObjectForKey:@(messageId)];
+                   ((void (^)(NSString *, NSString *))pending)(nil, @"DevTools 方法超时（5s）");
+                 });
+}
+
+- (void)cefDevToolsResult:(int)messageId success:(BOOL)success payload:(NSString *)payload {
+  id pending = _devtoolsCompletions[@(messageId)];
+  if (!pending) return;
+  [_devtoolsCompletions removeObjectForKey:@(messageId)];
+  void (^completion)(NSString *, NSString *) = pending;
+  if (success) {
+    completion(payload ?: @"{}", nil);
+  } else {
+    completion(nil, payload.length > 0 ? payload : @"DevTools 方法失败");
+  }
 }
 
 - (void)cefEvalResult:(int32_t)requestId json:(NSString *)json error:(NSString *)error {
@@ -1838,11 +1954,17 @@ static NSMutableSet<XHCefPendingSpaceExit *> *gPendingSpaceExits = nil;
   // 在 OnBeforeClose 栈里把 client 引用清零，CEF 那份引用一放就是"成员函数执行中 delete this"。
   [self cefExitPageFullscreenForClose];
   _browser = nullptr;
+  _devtoolsRegistration = nullptr;
   // 关页时把还等着的 JS 求值一律失败掉，别让 agent 工具等到超时
   NSArray<id> *pending = _evalCompletions.allValues;
   [_evalCompletions removeAllObjects];
   for (id block in pending) {
     ((void (^)(id, NSString *))block)(nil, @"页面已关闭");
+  }
+  NSArray<id> *pendingDevTools = _devtoolsCompletions.allValues;
+  [_devtoolsCompletions removeAllObjects];
+  for (id block in pendingDevTools) {
+    ((void (^)(NSString *, NSString *))block)(nil, @"页面已关闭");
   }
   // 不是我们主动关的 → 页面自己 window.close() 了（弹窗登录完自动关自己的那种）：
   // 通知宿主收掉 tab，否则留下的是一张不会再响应的死页面。
@@ -1875,6 +1997,14 @@ static NSMutableSet<XHCefPendingSpaceExit *> *gPendingSpaceExits = nil;
     dispatch_async(dispatch_get_main_queue(), ^{
       for (id block in pending.allValues) {
         ((void (^)(id, NSString *))block)(nil, @"页面已关闭");
+      }
+    });
+  }
+  NSDictionary<NSNumber *, id> *pendingDevTools = [_devtoolsCompletions copy];
+  if (pendingDevTools.count > 0) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+      for (id block in pendingDevTools.allValues) {
+        ((void (^)(NSString *, NSString *))block)(nil, @"页面已关闭");
       }
     });
   }

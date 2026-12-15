@@ -51,6 +51,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             DispatchQueue.main.async { CefSmokeWindowController.shared.runProbe(urlString: url) }
             return
         }
+
+        // 第一问题探针：CEF 进程内 CDP（Runtime.evaluate / DOM / AX / Input / isolated world）。
+        // `--cef-devtools-probe=<url>` 跑完写 cef-devtools-probe.json 后退出，不需要后端。
+        if let arg = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("--cef-devtools-probe") }) {
+            let parts = arg.split(separator: "=", maxSplits: 1)
+            let url = parts.count == 2 ? String(parts[1]) : "about:blank"
+            DispatchQueue.main.async { CefSmokeWindowController.shared.runDevToolsProbe(urlString: url) }
+            return
+        }
         #endif
 
         // 本地模式：先把内嵌后端拉起来（窗口秒开，后端在后台初始化）。

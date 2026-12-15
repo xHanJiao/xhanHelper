@@ -108,18 +108,24 @@ final class CefSmokeWindowController: NSObject, NSWindowDelegate {
         }
         window?.title = "CEF 探针"
 
-        browserView.loadDidFinish = { [weak self] ok in
+        browserView.loadDidFinish = { [weak self, weak browserView] ok in
             MainActor.assumeIsolated {
                 NSLog("[cef-probe] load ok=%@", ok ? "1" : "0")
+                guard let self, let browserView else { return }
                 guard ok else {
-                    self?.finishProbe(#"{"error":"load failed"}"#)
+                    self.finishProbe(#"{"error":"load failed"}"#)
                     return
                 }
-                browserView.evaluateJavaScript(Self.probeScript)
+                Task { @MainActor in
+                    let res = await self.cdpEval(browserView, Self.probeScript)
+                    if let payload = self.cdpValueString(res) {
+                        self.finishProbe(payload)
+                    } else {
+                        let err = (res["error"] as? String) ?? "probe CDP eval failed"
+                        self.finishProbe(self.jsonString(["error": err]) ?? #"{"error":"probe CDP eval failed"}"#)
+                    }
+                }
             }
-        }
-        browserView.probeReported = { [weak self] payload in
-            MainActor.assumeIsolated { self?.finishProbe(payload) }
         }
 
         // 无人值守跑：20s 没回传就自己收摊，别留个窗口卡住脚本
@@ -178,42 +184,6 @@ final class CefSmokeWindowController: NSObject, NSWindowDelegate {
         return String(data: data, encoding: .utf8)
     }
 
-    private func evalRaw(_ view: XHCefBrowserView, _ script: String) async -> [String: Any] {
-        do {
-            let value: Any? = try await withCheckedThrowingContinuation { continuation in
-                view.evaluateJavaScriptRaw(script) { value, error in
-                    if let error {
-                        continuation.resume(throwing: NSError(domain: "probe", code: 1,
-                                                              userInfo: [NSLocalizedDescriptionKey: error]))
-                    } else {
-                        continuation.resume(returning: value)
-                    }
-                }
-            }
-            return ["ok": true, "value": value ?? NSNull()]
-        } catch {
-            return ["ok": false, "error": error.localizedDescription]
-        }
-    }
-
-    private func evalWrapper(_ view: XHCefBrowserView, _ script: String) async -> [String: Any] {
-        do {
-            let value: Any? = try await withCheckedThrowingContinuation { continuation in
-                view.evaluateJavaScript(script) { value, error in
-                    if let error {
-                        continuation.resume(throwing: NSError(domain: "probe", code: 1,
-                                                              userInfo: [NSLocalizedDescriptionKey: error]))
-                    } else {
-                        continuation.resume(returning: value)
-                    }
-                }
-            }
-            return ["ok": true, "value": value ?? NSNull()]
-        } catch {
-            return ["ok": false, "error": error.localizedDescription]
-        }
-    }
-
     private func devTools(_ view: XHCefBrowserView,
                           _ method: String,
                           _ params: [String: Any] = [:]) async -> [String: Any] {
@@ -264,17 +234,7 @@ final class CefSmokeWindowController: NSObject, NSWindowDelegate {
         var out: [String: Any] = [:]
         out["timestamp"] = ISO8601DateFormatter().string(from: Date())
 
-        // 1) 旧的 CEF Eval 通道（EvalWrapper 里有 (0,eval)）
-        out["evalWrapper"] = await evalWrapper(view, "(function(){return 'wrapper-ok'})()")
-        // 2) 不走 wrapper、直接 CefV8Context::Eval（脚本自己给信封）
-        out["evalRawSimple"] = await evalRaw(
-            view,
-            "(function(){try{var __r=1+1;return JSON.stringify({ok:true,json:JSON.stringify(__r)});}catch(e){return JSON.stringify({ok:false,error:String(e&&e.message||e)});}})()")
-        out["evalRawNestedEval"] = await evalRaw(
-            view,
-            "(function(){try{var __r=(0,eval)('1+1');return JSON.stringify({ok:true,json:JSON.stringify(__r)});}catch(e){return JSON.stringify({ok:false,error:String(e&&e.message||e)});}})()")
-
-        // 3) CDP：全程不调用任何 *.enable
+        // CDP：全程不调用任何 *.enable（旧 xh_eval / EvalWrapper 通道已删除）
         out["cdpRuntimeEvalSimple"] = await cdpEval(view, "1+1")
         out["cdpRuntimeEvalWrapperEval"] = await cdpEval(
             view,
@@ -428,6 +388,286 @@ final class CefSmokeWindowController: NSObject, NSWindowDelegate {
         return out
     }
 
+    // MARK: - 指纹探针（第三问题调研：UA-CH / worker / ServiceWorker / 窗口几何 / CDP 原生覆盖）
+
+    /// `--cef-fingerprint-probe=<url>`：打开本地 fixture 页，收集主世界 / isolated world /
+    /// 跨端口 iframe / worker / ServiceWorker 的 UA/UA-CH/窗口尺寸/原生形态与请求头回显，
+    /// 再试一次 CDP `Emulation.setUserAgentOverride` 后重载复测，落盘 `cef-fingerprint-probe.json`。
+    func runFingerprintProbe(urlString: String) {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("xh-cef-fingerprint-probe")
+        try? FileManager.default.removeItem(at: root)
+        present(urlString: urlString, probeRoot: root)
+        guard let browserView else {
+            finishProbe(#"{"error":"cef browser view missing"}"#, fileName: "cef-fingerprint-probe.json")
+            return
+        }
+        window?.title = "CEF 指纹探针"
+
+        browserView.loadDidFinish = { [weak self, weak browserView] ok in
+            MainActor.assumeIsolated {
+                guard let self, let browserView else { return }
+                browserView.loadDidFinish = nil
+                guard ok else {
+                    self.finishProbe(#"{"error":"load failed"}"#, fileName: "cef-fingerprint-probe.json")
+                    return
+                }
+                Task { @MainActor in
+                    let report = await self.collectFingerprintProbe(browserView: browserView, urlString: urlString)
+                    self.writeProbeReport(report, fileName: "cef-fingerprint-probe.json")
+                }
+            }
+        }
+
+        // 无人值守：60s 没跑完就自己收摊
+        DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self] in
+            self?.finishProbe(#"{"error":"timeout"}"#, fileName: "cef-fingerprint-probe.json")
+        }
+    }
+
+    /// Runtime.evaluate 的返回是 devTools 的 {ok, result} 外壳；这里统一拆出 JSON 对象或错误。
+    private func parsedJSONResult(_ res: [String: Any]) -> [String: Any] {
+        if (res["ok"] as? Bool) == false {
+            return ["error": res["error"] ?? "devtools error"]
+        }
+        guard let root = res["result"] as? [String: Any] else { return ["error": "bad devtools result"] }
+        if let exception = root["exceptionDetails"] {
+            return ["error": "exception", "details": exception]
+        }
+        guard let inner = root["result"] as? [String: Any] else {
+            return ["error": "missing result", "raw": root]
+        }
+        if let value = inner["value"] as? [String: Any] { return value }
+        if let text = inner["value"] as? String {
+            if let obj = jsonObject(text) as? [String: Any] { return obj }
+            return ["value": text]
+        }
+        if let value = inner["value"] { return ["value": value] }
+        if let un = inner["unserializableValue"] { return ["unserializableValue": un] }
+        return ["error": "no value", "raw": inner]
+    }
+
+    private func waitForProbeReady(_ view: XHCefBrowserView, hrefContains: String?,
+                                   timeout: Double = 10) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            let info = parsedJSONResult(await cdpEval(
+                view,
+                "JSON.stringify({ready:document.readyState,has:typeof window.__xhProbe==='function',href:location.href})"))
+            if (info["ready"] as? String) == "complete", (info["has"] as? Bool) == true {
+                if let expected = hrefContains {
+                    if let href = info["href"] as? String, href.contains(expected) { return true }
+                } else {
+                    return true
+                }
+            }
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        return false
+    }
+
+    private func appendQuery(_ url: String, key: String, value: String) -> String {
+        let sep = url.contains("?") ? "&" : "?"
+        return url + sep + key + "=" + value
+    }
+
+    private func collectPageFingerprint(_ view: XHCefBrowserView) async -> [String: Any] {
+        return parsedJSONResult(await cdpEval(view, "window.__xhProbe()"))
+    }
+
+    /// isolated world 里没有主世界的 JS 伪装补丁，能看到 NavigatorUAData/window 的原生实现。
+    private func collectIsolatedWorldFingerprint(_ view: XHCefBrowserView) async -> [String: Any] {
+        let frameTree = await devTools(view, "Page.getFrameTree")
+        guard (frameTree["ok"] as? Bool) == true,
+              let root = frameTree["result"] as? [String: Any],
+              let tree = root["frameTree"] as? [String: Any],
+              let frame = tree["frame"] as? [String: Any],
+              let frameID = frame["id"] as? String else {
+            return ["error": "no frame id", "raw": frameTree]
+        }
+        let worldName = "xhan-fp-probe-\(Int(Date().timeIntervalSince1970 * 1000))"
+        let iso = await devTools(view, "Page.createIsolatedWorld", [
+            "frameId": frameID,
+            "worldName": worldName,
+            "grantUniveralAccess": true,
+        ])
+        guard (iso["ok"] as? Bool) == true,
+              let isoRoot = iso["result"] as? [String: Any],
+              let ctx = isoRoot["executionContextId"] as? Int else {
+            return ["error": "createIsolatedWorld failed", "raw": iso]
+        }
+        var out = parsedJSONResult(await cdpEval(view, Self.isolatedFingerprintJS, contextID: ctx))
+        out["contextId"] = ctx
+        return out
+    }
+
+    private func applyFingerprintUserAgentOverride(_ view: XHCefBrowserView,
+                                                    before: [String: Any]) async -> [String: Any] {
+        guard let selfInfo = before["self"] as? [String: Any] else {
+            return ["ok": false, "error": "before.self missing"]
+        }
+        let ua = selfInfo["ua"] as? String ?? ""
+        let uad = selfInfo["uad"] as? [String: Any] ?? [:]
+        let he = selfInfo["he"] as? [String: Any] ?? [:]
+        let brands = uad["brands"] ?? []
+        let fullVersionList = he["fullVersionList"] ?? brands
+        let platform = he["platform"] as? String ?? (uad["platform"] as? String ?? "macOS")
+        let platformVersion = he["platformVersion"] as? String ?? ""
+        let fullVersion = he["uaFullVersion"] as? String ?? ""
+        let langs = selfInfo["langs"] as? [String] ?? ["zh-CN", "zh"]
+        var metadata: [String: Any] = [
+            "brands": brands,
+            "fullVersionList": fullVersionList,
+            "fullVersion": fullVersion,
+            "platform": platform,
+            "platformVersion": platformVersion,
+            "architecture": he["architecture"] as? String ?? "arm",
+            "model": he["model"] as? String ?? "",
+            "mobile": uad["mobile"] as? Bool ?? false,
+            "bitness": he["bitness"] as? String ?? "64",
+            "wow64": he["wow64"] as? Bool ?? false,
+        ]
+        if let ff = he["formFactors"] { metadata["formFactors"] = ff }
+        let params: [String: Any] = [
+            "userAgent": ua,
+            "acceptLanguage": langs.joined(separator: ","),
+            "platform": platform,
+            "userAgentMetadata": metadata,
+        ]
+        let res = await devTools(view, "Emulation.setUserAgentOverride", params)
+        if (res["ok"] as? Bool) == false {
+            let net = await devTools(view, "Network.setUserAgentOverride", params)
+            return ["ok": net["ok"] ?? false, "emulation": res, "networkFallback": net, "params": params]
+        }
+        return ["ok": res["ok"] ?? false, "emulation": res, "params": params]
+    }
+
+    private func collectFingerprintProbe(browserView view: XHCefBrowserView,
+                                         urlString: String) async -> [String: Any] {
+        var report: [String: Any] = [:]
+        report["timestamp"] = ISO8601DateFormatter().string(from: Date())
+        report["url"] = urlString
+        report["beforeReady"] = await waitForProbeReady(view, hrefContains: nil)
+        var before = await collectPageFingerprint(view)
+        before["isolated"] = await collectIsolatedWorldFingerprint(view)
+        report["before"] = before
+
+        let override = await applyFingerprintUserAgentOverride(view, before: before)
+        report["emulationSetUserAgentOverride"] = override
+
+        if (override["ok"] as? Bool) == true {
+            let afterURL = appendQuery(urlString, key: "fp_after", value: "1")
+            report["pageNavigateAfterOverride"] = await devTools(view, "Page.navigate", ["url": afterURL])
+            let ready = await waitForProbeReady(view, hrefContains: "fp_after=1", timeout: 12)
+            report["afterReady"] = ready
+            var after = await collectPageFingerprint(view)
+            after["isolated"] = await collectIsolatedWorldFingerprint(view)
+            report["afterOverride"] = after
+
+            // 顺带探一下 CDP device metrics 对原生 outerWidth/outerHeight 有没有作用（isolated world 看原生值）。
+            let metrics = await devTools(view, "Emulation.setDeviceMetricsOverride", [
+                "width": 1000, "height": 700, "deviceScaleFactor": 1, "mobile": false,
+                "screenWidth": 1440, "screenHeight": 900, "positionX": 120, "positionY": 80,
+            ])
+            report["emulationDeviceMetrics"] = metrics
+            if let iso = after["isolated"] as? [String: Any], let ctx = iso["contextId"] as? Int {
+                report["deviceMetricsIsolatedDims"] = parsedJSONResult(await cdpEval(
+                    view,
+                    "JSON.stringify({inner:[innerWidth,innerHeight],outer:[outerWidth,outerHeight],screenX:screenX,screenY:screenY,screenLeft:screenLeft,screenTop:screenTop,screen:[screen.width,screen.height]})",
+                    contextID: ctx))
+            }
+            _ = await devTools(view, "Emulation.clearDeviceMetricsOverride")
+        } else {
+            report["afterOverride"] = ["skipped": true]
+        }
+        return report
+    }
+
+    private static let isolatedFingerprintJS = #"""
+    (async function () {
+      function nat(f) {
+        try { return typeof f === 'function' && /\[native code\]/.test(Function.prototype.toString.call(f)); }
+        catch (e) { return 'ERR:' + e; }
+      }
+      function desc(o, k) {
+        try {
+          if (!o) return null;
+          var d = Object.getOwnPropertyDescriptor(o, k);
+          if (!d) return null;
+          var out = { enumerable: d.enumerable, configurable: d.configurable, hasGet: !!d.get, hasSet: !!d.set };
+          if (d.get) out.getNative = nat(d.get);
+          if (d.value !== undefined) {
+            out.valueType = typeof d.value;
+            if (typeof d.value === 'function') out.valueNative = nat(d.value);
+          }
+          return out;
+        } catch (e) { return 'ERR:' + e; }
+      }
+      function safe(fn) { try { return fn(); } catch (e) { return 'ERR:' + e; } }
+      var u = navigator.userAgentData;
+      var he = null;
+      try {
+        he = u && u.getHighEntropyValues ? await u.getHighEntropyValues(
+          ['brands', 'architecture', 'bitness', 'model', 'platformVersion', 'uaFullVersion',
+           'fullVersionList', 'wow64', 'formFactors']) : null;
+      } catch (e) { he = 'ERR:' + e; }
+      return JSON.stringify({
+        ua: navigator.userAgent,
+        langs: navigator.languages,
+        lang: navigator.language,
+        intl: safe(function () { return Intl.DateTimeFormat().resolvedOptions().locale; }),
+        uad: u ? {
+          brands: u.brands, mobile: u.mobile, platform: u.platform,
+          tag: Object.prototype.toString.call(u),
+          instanceof: typeof NavigatorUAData === 'function' ? (u instanceof NavigatorUAData) : null,
+          own: Object.getOwnPropertyNames(u),
+          ctor: u.constructor && u.constructor.name
+        } : null,
+        he: he,
+        uadJSON: u ? safe(function () { return JSON.stringify(u); }) : null,
+        native: {
+          brands: typeof NavigatorUAData !== 'undefined' ? desc(NavigatorUAData.prototype, 'brands') : null,
+          mobile: typeof NavigatorUAData !== 'undefined' ? desc(NavigatorUAData.prototype, 'mobile') : null,
+          platform: typeof NavigatorUAData !== 'undefined' ? desc(NavigatorUAData.prototype, 'platform') : null,
+          getHighEntropyValues: typeof NavigatorUAData !== 'undefined' ? desc(NavigatorUAData.prototype, 'getHighEntropyValues') : null,
+          toJSON: typeof NavigatorUAData !== 'undefined' ? desc(NavigatorUAData.prototype, 'toJSON') : null,
+          navigatorUserAgentData: typeof Navigator !== 'undefined' ? desc(Navigator.prototype, 'userAgentData') : null,
+          outerWidthWindow: desc(window, 'outerWidth'),
+          outerWidthProto: typeof Window !== 'undefined' ? desc(Window.prototype, 'outerWidth') : null,
+          hasOwnOuterWidth: Object.prototype.hasOwnProperty.call(window, 'outerWidth'),
+          outerHeightWindow: desc(window, 'outerHeight'),
+          screenXWindow: desc(window, 'screenX'),
+          screenXProto: typeof Window !== 'undefined' ? desc(Window.prototype, 'screenX') : null,
+          screenYWindow: desc(window, 'screenY'),
+          screenLeftWindow: desc(window, 'screenLeft'),
+          screenTopWindow: desc(window, 'screenTop'),
+          screenWidthProto: typeof Screen !== 'undefined' ? desc(Screen.prototype, 'width') : null
+        },
+        dims: {
+          inner: [innerWidth, innerHeight],
+          outer: [outerWidth, outerHeight],
+          screenX: screenX, screenY: screenY,
+          screenLeft: screenLeft, screenTop: screenTop,
+          screen: [screen.width, screen.height],
+          avail: [screen.availWidth, screen.availHeight, screen.availLeft, screen.availTop],
+          dpr: devicePixelRatio
+        },
+        chrome: window.chrome ? {
+          keys: Object.keys(window.chrome),
+          runtime: !!window.chrome.runtime,
+          desc: desc(window, 'chrome'),
+          loadTimesNative: nat(window.chrome.loadTimes),
+          csiNative: nat(window.chrome.csi)
+        } : null,
+        webdriver: {
+          in: 'webdriver' in navigator,
+          value: navigator.webdriver === undefined ? null : navigator.webdriver,
+          protoDesc: typeof Navigator !== 'undefined' ? desc(Navigator.prototype, 'webdriver') : null,
+          own: Object.prototype.hasOwnProperty.call(navigator, 'webdriver')
+        }
+      });
+    })()
+    """#
+
     private func writeProbeReport(_ report: [String: Any], fileName: String) {
         guard let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]),
               let text = String(data: data, encoding: .utf8) else {
@@ -513,7 +753,7 @@ final class CefSmokeWindowController: NSObject, NSWindowDelegate {
         },
         body: (document.body && document.body.innerText || "").slice(0, 4000)
       };
-      console.log("XHPROBE:" + JSON.stringify(data));
+      return JSON.stringify(data);
     })()
     """
 

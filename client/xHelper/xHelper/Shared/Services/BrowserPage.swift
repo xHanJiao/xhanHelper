@@ -56,9 +56,14 @@ protocol BrowserPage: AnyObject {
     /// 下载 / 原生请求靠它带登录态：WK 走 `HTTPCookieStore`，CEF 走 `CefCookieManager`（两套库互不相通）。
     func cookies(for url: URL) async -> [HTTPCookie]
 
+    /// 是否支持进程内 CDP 通道（仅 CEF；WK compat 走旧 JS 路径）。
+    var supportsCDP: Bool { get }
     /// 执行 JS 并取结果（agent 工具的快照/读正文/点击都靠它）。
-    /// 返回 JSON 可序列化的对象；`undefined`/`null` 给 `NSNull`。CEF 侧经渲染进程回包。
+    /// 返回 JSON 可序列化的对象；`undefined`/`null` 给 `NSNull`。
+    /// CEF 走 CDP `Runtime.evaluate` + isolated world（主世界零注入）；WK 走 `WKWebView.evaluateJavaScript`。
     func evaluateJS(_ script: String) async throws -> Any
+    /// 经 CEF 进程内 CDP 调一个方法（WK 抛 `.cdpUnsupported`）。返回 CDP result 字典。
+    func cdpCall(method: String, params: [String: Any]) async throws -> [String: Any]
 
     /// 本页视频"播不了"的迹象（`no-h264` / `media-src-unsupported`），nil = 正常。
     /// 只有主引擎（CEF）会报：codec 构建缺 H.264（回退官方包或异常站点）时会静默黑屏。
@@ -172,8 +177,14 @@ final class WKPage: NSObject, BrowserPage {
         webView.evaluateJavaScript("window.getSelection().removeAllRanges()", completionHandler: nil)
     }
 
+    var supportsCDP: Bool { false }
+
     func evaluateJS(_ script: String) async throws -> Any {
         try await webView.evaluateJavaScript(script)
+    }
+
+    func cdpCall(method: String, params: [String: Any]) async throws -> [String: Any] {
+        throw BrowserControlError.cdpUnsupported
     }
 
     func cookies(for url: URL) async -> [HTTPCookie] {
@@ -199,6 +210,8 @@ final class CefPage: NSObject, BrowserPage {
     private let browserView: XHCefBrowserView
     private var currentURL: URL?
     private var currentTitle: String?
+    private lazy var isolatedWorld = CDPIsolatedWorld(transport: CefPageCDPTransport(view: browserView))
+    private var focusEmulationDone = false
 
     var onLoadFinish: ((Bool) -> Void)?
     /// `window.open` / `target=_blank` 的真弹窗（D20）：CEF 已经建好了 popup browser（保留
@@ -256,6 +269,7 @@ final class CefPage: NSObject, BrowserPage {
                 let next = URL(string: urlString)
                 // 换站/换页后旧的"视频播不了"结论不再适用（提示条按 host 收，这里清结论）
                 if next?.host != self.currentURL?.host { self.mediaIssueReason = nil }
+                if next != self.currentURL { self.isolatedWorld.invalidate() }
                 self.currentURL = next
                 self.stateObservers.fire()
             }
@@ -266,6 +280,8 @@ final class CefPage: NSObject, BrowserPage {
         browserView.loadDidFinish = { [weak self] ok in
             MainActor.assumeIsolated {
                 if ok { self?.lastLoadErrorText = nil }
+                // 主框架导航/重载：isolated world 的 executionContextId 作废，下次求值重建
+                self?.isolatedWorld.invalidate()
                 self?.onLoadFinish?(ok)
             }
         }
@@ -364,16 +380,22 @@ final class CefPage: NSObject, BrowserPage {
         browserView.cancelDownload(downloadId)
     }
 
+    var supportsCDP: Bool { true }
+
     func evaluateJS(_ script: String) async throws -> Any {
-        try await withCheckedThrowingContinuation { continuation in
-            browserView.evaluateJavaScript(script) { value, error in
-                if let error {
-                    continuation.resume(throwing: CefPageError.jsFailed(error))
-                } else {
-                    continuation.resume(returning: value ?? NSNull())
-                }
-            }
-        }
+        try await isolatedWorld.evaluate(script)
+    }
+
+    func cdpCall(method: String, params: [String: Any]) async throws -> [String: Any] {
+        try await cefDevToolsCall(browserView, method: method, params: params)
+    }
+
+    /// 后台 agent 标签（parked / 工作区）补 `document.hasFocus()`：不改标签承载架构，用户标签不调用。
+    func enableBackgroundFocusEmulation() async throws {
+        guard !focusEmulationDone else { return }
+        _ = try await cdpCall(method: "Emulation.setFocusEmulationEnabled",
+                              params: CDPParams.setFocusEmulationEnabled(true))
+        focusEmulationDone = true
     }
 
     /// CEF 的 cookie 在自己的库里（`CefCookieManager`），WK 的 `HTTPCookieStore` 取不到。
@@ -405,13 +427,43 @@ final class CefPage: NSObject, BrowserPage {
     }
 }
 
-private enum CefPageError: LocalizedError {
-    case jsFailed(String)
-
-    var errorDescription: String? {
-        switch self {
-        case .jsFailed(let message): return message
+/// 把 ObjC `devToolsCallMethod:paramsJSON:completion:` 包成 async 的 CDP 调用：
+/// 成功解析 CDP result JSON 字典；ObjC 侧报错明确抛出，不静默吞。
+private func cefDevToolsCall(_ view: XHCefBrowserView,
+                             method: String,
+                             params: [String: Any]) async throws -> [String: Any] {
+    let paramsJSON: String
+    if params.isEmpty {
+        paramsJSON = ""
+    } else {
+        guard JSONSerialization.isValidJSONObject(params),
+              let data = try? JSONSerialization.data(withJSONObject: params),
+              let text = String(data: data, encoding: .utf8) else {
+            throw BrowserControlError.invalidParams("params 不是合法 JSON 对象")
         }
+        paramsJSON = text
+    }
+    let resultJSON: String? = try await withCheckedThrowingContinuation { continuation in
+        view.devToolsCallMethod(method, paramsJSON: paramsJSON) { result, error in
+            if let error {
+                continuation.resume(throwing: BrowserControlError.cdpError(error))
+            } else {
+                continuation.resume(returning: result)
+            }
+        }
+    }
+    return try CDPResponseParser.parseEnvelope(resultJSON: resultJSON, error: nil)
+}
+
+private final class CefPageCDPTransport: BrowserCDPTransport {
+    private let view: XHCefBrowserView
+
+    init(view: XHCefBrowserView) {
+        self.view = view
+    }
+
+    func cdpCall(method: String, params: [String: Any]) async throws -> [String: Any] {
+        try await cefDevToolsCall(view, method: method, params: params)
     }
 }
 #endif

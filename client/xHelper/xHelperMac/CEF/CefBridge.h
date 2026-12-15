@@ -92,18 +92,9 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)loadHTMLString:(NSString *)html;
 /// 探针：停进 parking window 创建浏览器（模拟 agent 后台标签，不等挂进侧栏）
 - (void)parkForProbe;
-/// 执行 JS（无返回值；要拿结果就让页面 `console.log("XHPROBE:…")`，见 probeReported）
-- (void)evaluateJavaScript:(NSString *)script;
-/// 执行 JS 并取结果（异步）：value 是 JSON 解析后的对象，失败给 error。
-/// 走渲染进程代跑（CEF 没有"执行并返回"的 API），10s 无回包按超时失败、关页立刻失败。
-- (void)evaluateJavaScript:(NSString *)script
-                completion:(void (^)(id _Nullable value, NSString * _Nullable error))completion;
-/// 探针用：不套 EvalWrapper 的 `(0,eval)`，直接把脚本交给 CefV8Context::Eval。
-/// 脚本自己要返回和 EvalWrapper 同形的信封字符串。
-- (void)evaluateJavaScriptRaw:(NSString *)script
-                   completion:(void (^)(id _Nullable value, NSString * _Nullable error))completion;
 /// 经 CefBrowserHost::ExecuteDevToolsMethod 调一个 CDP 方法（不打开 DevTools / 不开端口）。
-/// 成功时 resultJSON 是 CDP result 字典的 JSON 文本；方法失败时 error 是 CDP error 的 JSON 文本。
+/// 生产求值 / 交互（BrowserPage.cdpCall）与探针共用这一条通道；成功时 resultJSON 是 CDP result
+/// 字典的 JSON 文本；方法失败时 error 是 CDP error 的 JSON 文本。
 - (void)devToolsCallMethod:(NSString *)method
                 paramsJSON:(NSString *)paramsJSON
                 completion:(void (^)(NSString * _Nullable resultJSON, NSString * _Nullable error))completion;

@@ -47,16 +47,6 @@ inline std::string JsStringLiteral(const std::string &utf8) {
   return out;
 }
 
-/// 包一层 eval：既能跑表达式也能跑语句（取完成值），结果序列化成 JSON。
-/// **返回的是字符串**（信封 `{"ok":true,"json":"…"}` / `{"ok":false,"error":"…"}`），
-/// 不返回对象：跨回浏览器进程读 V8 对象的属性在实测里拿不到值（`GetValue("ok")` 空），
-/// 只认一个字符串最省事也最稳。
-inline std::string EvalWrapper(const std::string &script) {
-  return "(function(){try{var __r=(0,eval)(" + JsStringLiteral(script) +
-         ");return JSON.stringify({ok:true,json:JSON.stringify(__r===undefined?null:__r)});}"
-         "catch(e){return JSON.stringify({ok:false,error:String((e&&e.message)||e)});}})()";
-}
-
 inline std::string ChromeVersion() {
   return std::to_string(CHROME_VERSION_MAJOR) + "." + std::to_string(CHROME_VERSION_MINOR) + "." +
          std::to_string(CHROME_VERSION_BUILD) + "." + std::to_string(CHROME_VERSION_PATCH);
@@ -364,52 +354,6 @@ inline std::string MediaProbeJavaScript() {
 /// 每个 frame（含 iframe —— 谷歌登录判定跑在 iframe 里）在上下文创建时注一次。
 class XHCefRenderProcessHandler : public CefRenderProcessHandler {
  public:
-  /// 浏览器进程发来的 `xh_eval`：代跑一段 JS，把结果 JSON 回给 `xh_eval_result`。
-  /// CEF 的 `CefFrame::ExecuteJavaScript` 没有返回值，agent 工具（快照/点击/读正文）全靠这条通道。
-  bool OnProcessMessageReceived(CefRefPtr<CefBrowser> browser,
-                                CefRefPtr<CefFrame> frame,
-                                CefProcessId source_process,
-                                CefRefPtr<CefProcessMessage> message) override {
-    if (!frame || !message) return false;
-    const std::string name = message->GetName().ToString();
-    const bool raw = name == "xh_eval_raw";   // 探针：直接 Eval（不套 (0,eval) wrapper）
-    if (name != "xh_eval" && !raw) return false;
-    CefRefPtr<CefListValue> args = message->GetArgumentList();
-    if (!args || args->GetSize() < 2) return false;
-    const int requestId = args->GetInt(0);
-    const std::string script = args->GetString(1).ToString();
-
-    std::string json;    // 信封 {"ok":true,"json":"…"} / {"ok":false,"error":"…"}
-    std::string error;   // C++ 级失败（编译错/上下文不可用），正常为空
-    CefRefPtr<CefV8Context> context = frame->GetV8Context();
-    if (!context) {
-      error = "渲染进程上下文不可用（页面正在导航或已崩溃）";
-    } else if (!context->Enter()) {
-      error = "进入 V8 上下文失败";
-    } else {
-      CefRefPtr<CefV8Value> result;
-      CefRefPtr<CefV8Exception> exception;
-      const bool ok = context->Eval(raw ? script : EvalWrapper(script), frame->GetURL(), 0,
-                                    result, exception);
-      context->Exit();
-      if (!ok) {
-        error = exception ? exception->GetMessage().ToString() : "JS 执行失败（无异常信息）";
-      } else if (!result || !result->IsString()) {
-        error = "JS 结果形态异常（不是信封字符串）";
-      } else {
-        json = result->GetStringValue().ToString();   // 信封，浏览器进程再解
-      }
-    }
-
-    CefRefPtr<CefProcessMessage> reply = CefProcessMessage::Create("xh_eval_result");
-    CefRefPtr<CefListValue> replyArgs = reply->GetArgumentList();
-    replyArgs->SetInt(0, requestId);
-    replyArgs->SetString(1, json);
-    replyArgs->SetString(2, error);
-    frame->SendProcessMessage(PID_BROWSER, reply);
-    return true;
-  }
-
   void OnContextCreated(CefRefPtr<CefBrowser> browser,
                         CefRefPtr<CefFrame> frame,
                         CefRefPtr<CefV8Context> context) override {

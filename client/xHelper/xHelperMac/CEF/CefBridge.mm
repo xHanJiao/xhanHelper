@@ -212,8 +212,6 @@ class XHCefApp : public CefApp {
 /// 把 CefMenuModel 摊成 NSMenu 显示（Alloy 模式没有默认右键菜单，必须自己弹）
 - (void)cefShowMenu:(CefRefPtr<CefMenuModel>)model
            callback:(CefRefPtr<CefRunContextMenuCallback>)callback;
-/// 渲染进程返回的 JS 结果（`xh_eval_result`）
-- (void)cefEvalResult:(int32_t)requestId json:(NSString *)json error:(NSString *)error;
 /// DevTools 方法回包（`CefDevToolsMessageObserver::OnDevToolsMethodResult`）
 - (void)cefDevToolsResult:(int)messageId success:(BOOL)success payload:(NSString *)payload;
 - (void)cefBrowserShouldClose;
@@ -351,24 +349,6 @@ class XHCefClient : public CefClient,
       const CefString &requesting_origin, uint32_t requested_permissions,
       CefRefPtr<CefPermissionPromptCallback> callback) override {
     callback->Continue(CEF_PERMISSION_RESULT_DENY);
-    return true;
-  }
-
-  // JS 求值回包（渲染进程的 XHCefRenderProcessHandler 跑完脚本后回传）
-  bool OnProcessMessageReceived(CefRefPtr<CefBrowser> browser,
-                                CefRefPtr<CefFrame> frame,
-                                CefProcessId source_process,
-                                CefRefPtr<CefProcessMessage> message) override {
-    if (!message || message->GetName() != "xh_eval_result") return false;
-    CefRefPtr<CefListValue> args = message->GetArgumentList();
-    if (!args || args->GetSize() < 3) return false;
-    const int32_t requestId = args->GetInt(0);
-    NSString *json = CefStringToNSString(args->GetString(1));
-    NSString *error = CefStringToNSString(args->GetString(2));
-    XHCefBrowserView *view = view_;
-    RunOnMain(^{
-      [view cefEvalResult:requestId json:json error:error];
-    });
     return true;
   }
 
@@ -1145,10 +1125,7 @@ static NSMutableSet<XHCefPendingSpaceExit *> *gPendingSpaceExits = nil;
   CefRefPtr<CefRunContextMenuCallback> _menuCallback;
   BOOL _menuPicked;
   NSMenu *_menu;
-  /// JS 求值：request id → 待回包（回包/超时/关页三条路径都要把它取走，只走一次）
-  int32_t _evalRequestCounter;
-  NSMutableDictionary<NSNumber *, id> *_evalCompletions;
-  /// 探针：DevTools 方法 id → 待回包；observer 注册由 CefRegistration 持有
+  /// DevTools 方法 id → 待回包；observer 注册由 CefRegistration 持有
   int _devtoolsMessageCounter;
   NSMutableDictionary<NSNumber *, id> *_devtoolsCompletions;
   CefRefPtr<CefRegistration> _devtoolsRegistration;
@@ -1182,7 +1159,6 @@ static NSMutableSet<XHCefPendingSpaceExit *> *gPendingSpaceExits = nil;
   self = [super initWithFrame:frame];
   if (self) {
     _startURL = [urlString copy] ?: @"about:blank";
-    _evalCompletions = [NSMutableDictionary dictionary];
     _devtoolsCompletions = [NSMutableDictionary dictionary];
   }
   return self;
@@ -1636,53 +1612,6 @@ static NSMutableSet<XHCefPendingSpaceExit *> *gPendingSpaceExits = nil;
   [self loadURLString:[@"data:text/html;charset=utf-8;base64," stringByAppendingString:base64]];
 }
 
-- (void)evaluateJavaScript:(NSString *)script {
-  if (!_browser) return;
-  CefRefPtr<CefFrame> frame = _browser->GetMainFrame();
-  if (frame) frame->ExecuteJavaScript(script.UTF8String, frame->GetURL(), 0);
-}
-
-// JS 求值（要返回值）：CEF 没有"执行并拿结果"的 API，交给渲染进程代跑再回包。
-- (void)sendEvalNamed:(NSString *)messageName
-               script:(NSString *)script
-           completion:(void (^)(id _Nullable value, NSString * _Nullable error))completion {
-  CefRefPtr<CefFrame> frame = _browser ? _browser->GetMainFrame() : nullptr;
-  if (!frame) {
-    completion(nil, @"页面还没准备好（浏览器未创建）");
-    return;
-  }
-  const int32_t requestId = ++_evalRequestCounter;
-  _evalCompletions[@(requestId)] = [completion copy];
-
-  CefRefPtr<CefProcessMessage> message = CefProcessMessage::Create(CefString(messageName.UTF8String));
-  CefRefPtr<CefListValue> args = message->GetArgumentList();
-  args->SetInt(0, requestId);
-  args->SetString(1, script.UTF8String);
-  frame->SendProcessMessage(PID_RENDERER, message);
-
-  // 超时兜底：渲染进程崩了 / 页面在导航时回包可能永远不来，agent 工具不能挂死。
-  // 强持有回包字典（**不持 self**）：视图先 dealloc 而 OnBeforeClose 还没到时，字典里的
-  // continuation 也必须失败掉，否则一次 await evaluateJS 永远不返回、整轮对话卡死。
-  NSMutableDictionary<NSNumber *, id> *pendingMap = _evalCompletions;
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(10 * NSEC_PER_SEC)),
-                 dispatch_get_main_queue(), ^{
-                   id pending = pendingMap[@(requestId)];
-                   if (!pending) return;
-                   [pendingMap removeObjectForKey:@(requestId)];
-                   ((void (^)(id, NSString *))pending)(nil, @"JS 执行超时（渲染进程无响应）");
-                 });
-}
-
-- (void)evaluateJavaScript:(NSString *)script
-                completion:(void (^)(id _Nullable value, NSString * _Nullable error))completion {
-  [self sendEvalNamed:@"xh_eval" script:script completion:completion];
-}
-
-- (void)evaluateJavaScriptRaw:(NSString *)script
-                   completion:(void (^)(id _Nullable value, NSString * _Nullable error))completion {
-  [self sendEvalNamed:@"xh_eval_raw" script:script completion:completion];
-}
-
 - (void)devToolsCallMethod:(NSString *)method
                 paramsJSON:(NSString *)paramsJSON
                 completion:(void (^)(NSString * _Nullable resultJSON,
@@ -1747,47 +1676,6 @@ static NSMutableSet<XHCefPendingSpaceExit *> *gPendingSpaceExits = nil;
   } else {
     completion(nil, payload.length > 0 ? payload : @"DevTools 方法失败");
   }
-}
-
-- (void)cefEvalResult:(int32_t)requestId json:(NSString *)json error:(NSString *)error {
-  id pending = _evalCompletions[@(requestId)];
-  if (!pending) return;   // 已超时/已关页，回包来晚了
-  [_evalCompletions removeObjectForKey:@(requestId)];
-  void (^completion)(id, NSString *) = pending;
-  if (error.length > 0) {
-    completion(nil, error);
-    return;
-  }
-  // 渲染进程回的是信封字符串：{"ok":true,"json":"…"} / {"ok":false,"error":"…"}
-  NSDictionary *envelope = nil;
-  if (json.length > 0) {
-    envelope = [NSJSONSerialization JSONObjectWithData:[json dataUsingEncoding:NSUTF8StringEncoding]
-                                               options:0
-                                                 error:nil];
-  }
-  if (![envelope isKindOfClass:NSDictionary.class]) {
-    completion(nil, @"JS 回包不是合法信封");
-    return;
-  }
-  if (![(envelope[@"ok"] ?: @NO) boolValue]) {
-    NSString *message = envelope[@"error"];
-    completion(nil, message.length > 0 ? message : @"JS 抛异常");
-    return;
-  }
-  NSString *valueJSON = envelope[@"json"];
-  if (![valueJSON isKindOfClass:NSString.class] || valueJSON.length == 0) {
-    completion(nil, nil);   // 空结果 = undefined/null
-    return;
-  }
-  NSError *parseError = nil;
-  id value = [NSJSONSerialization JSONObjectWithData:[valueJSON dataUsingEncoding:NSUTF8StringEncoding]
-                                             options:NSJSONReadingFragmentsAllowed
-                                               error:&parseError];
-  if (!value && parseError) {
-    completion(nil, [NSString stringWithFormat:@"JS 结果不是合法 JSON：%@", parseError.localizedDescription]);
-    return;
-  }
-  completion(value, nil);
 }
 
 // zoom level ↔ 缩放比：Chromium 默认一级约 1.2 倍
@@ -1955,12 +1843,7 @@ static NSMutableSet<XHCefPendingSpaceExit *> *gPendingSpaceExits = nil;
   [self cefExitPageFullscreenForClose];
   _browser = nullptr;
   _devtoolsRegistration = nullptr;
-  // 关页时把还等着的 JS 求值一律失败掉，别让 agent 工具等到超时
-  NSArray<id> *pending = _evalCompletions.allValues;
-  [_evalCompletions removeAllObjects];
-  for (id block in pending) {
-    ((void (^)(id, NSString *))block)(nil, @"页面已关闭");
-  }
+  // 关页时把还等着的 CDP 调用一律失败掉，别让 agent 工具等到超时
   NSArray<id> *pendingDevTools = _devtoolsCompletions.allValues;
   [_devtoolsCompletions removeAllObjects];
   for (id block in pendingDevTools) {
@@ -1991,15 +1874,7 @@ static NSMutableSet<XHCefPendingSpaceExit *> *gPendingSpaceExits = nil;
   [self removeFullscreenObservers];
   _pendingExitWindow = nil;
   [_popupHostView removeFromSuperview];   // 弹窗浏览器没建起来就走了：别在停车位里留个空视图
-  // 视图先走、OnBeforeClose 还没到：把还等着的 JS 求值失败掉（异步 resume，别在析构栈里跑 Swift）
-  NSDictionary<NSNumber *, id> *pending = [_evalCompletions copy];
-  if (pending.count > 0) {
-    dispatch_async(dispatch_get_main_queue(), ^{
-      for (id block in pending.allValues) {
-        ((void (^)(id, NSString *))block)(nil, @"页面已关闭");
-      }
-    });
-  }
+  // 视图先走、OnBeforeClose 还没到：把还等着的 CDP 调用失败掉（异步 resume，别在析构栈里跑 Swift）
   NSDictionary<NSNumber *, id> *pendingDevTools = [_devtoolsCompletions copy];
   if (pendingDevTools.count > 0) {
     dispatch_async(dispatch_get_main_queue(), ^{

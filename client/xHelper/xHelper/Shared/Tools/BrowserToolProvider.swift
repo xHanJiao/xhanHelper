@@ -279,7 +279,7 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
             LocalToolSchema(name: "agent_browser_click_text",       description: "按文本点击元素（模糊匹配 snapshot 中元素的文本/占位符，多个匹配用 index 指定）。target=\"_blank\" 链接同 click 的注意项：合成点击无效，请用 agent_browser_open 打开返回的 URL。agent 调用必须显式 tabId", inputSchema: objProps(["text": strProp("要点击的文本或关键词"), "index": numProp("多个匹配时指定第几个，默认 0"), "tabId": strProp("（必填）目标标签页ID，从 list_tabs 获取")]), isReadOnly: true),
             LocalToolSchema(name: "agent_browser_fill",             description: "填充表单字段。ref（@eN 稳定句柄，须先 snapshot 获取）优先；selector 仅用于 snapshot 无法捕获的元素。密码等敏感字段禁止用 selector 定位（必须用 ref）。agent 调用必须显式 tabId", inputSchema: objProps(["ref": strProp("元素编号，如 @e3"), "selector": strProp("CSS选择器（仅 snapshot 无法捕获时使用）"), "value": strProp("填充值"), "tabId": strProp("（必填）目标标签页ID，从 list_tabs 获取")]), isReadOnly: true),
             LocalToolSchema(name: "agent_browser_type",             description: "在元素中逐字符输入文本（追加语义，如需覆盖请先用 fill 清空）。ref（@eN 稳定句柄，须先 snapshot 获取）优先；密码等敏感字段禁止用 selector 定位（必须用 ref）。agent 调用必须显式 tabId", inputSchema: objProps(["ref": strProp("元素编号，如 @e3"), "selector": strProp("CSS选择器（仅 snapshot 无法捕获时使用）"), "text": strProp("输入文本"), "tabId": strProp("（必填）目标标签页ID，从 list_tabs 获取")]), isReadOnly: true),
-            LocalToolSchema(name: "agent_browser_press",            description: "按下键盘按键。agent 调用必须显式 tabId。兼容（WK）标签走真实键盘事件：仅对屏幕可见标签生效，Enter 等能触发浏览器默认行为；Chromium（CEF）标签走 JS 合成事件：后台可用，但不触发默认行为（提交表单请点按钮）", inputSchema: objProps(["key": strProp("按键名称"), "tabId": strProp("（必填）目标标签页ID，从 list_tabs 获取")]), isReadOnly: true),
+            LocalToolSchema(name: "agent_browser_press",            description: "按下键盘按键。agent 调用必须显式 tabId。Chromium（CEF）标签走 CDP 可信键盘事件：后台可用，Enter 等能触发浏览器默认行为；兼容（WK）标签走真实键盘事件：仅对屏幕可见标签生效", inputSchema: objProps(["key": strProp("按键名称"), "tabId": strProp("（必填）目标标签页ID，从 list_tabs 获取")]), isReadOnly: true),
             LocalToolSchema(name: "agent_browser_select",           description: "选择下拉选项。ref（@eN 稳定句柄，须先 snapshot 获取）优先；selector 仅用于 snapshot 无法捕获的元素。agent 调用必须显式 tabId", inputSchema: objProps(["ref": strProp("元素编号，如 @e6"), "selector": strProp("CSS选择器（仅 snapshot 无法捕获时使用）"), "value": strProp("选项值"), "tabId": strProp("（必填）目标标签页ID，从 list_tabs 获取")]), isReadOnly: true),
             LocalToolSchema(name: "agent_browser_check",            description: "勾选复选框。ref（@eN 稳定句柄，须先 snapshot 获取）优先；selector 仅用于 snapshot 无法捕获的元素。agent 调用必须显式 tabId", inputSchema: objProps(["ref": strProp("元素编号，如 @e5"), "selector": strProp("CSS选择器（仅 snapshot 无法捕获时使用）"), "tabId": strProp("（必填）目标标签页ID，从 list_tabs 获取")]), isReadOnly: true),
             LocalToolSchema(name: "agent_browser_uncheck",          description: "取消勾选复选框。ref（@eN 稳定句柄，须先 snapshot 获取）优先；selector 仅用于 snapshot 无法捕获的元素。agent 调用必须显式 tabId", inputSchema: objProps(["ref": strProp("元素编号，如 @e5"), "selector": strProp("CSS选择器（仅 snapshot 无法捕获时使用）"), "tabId": strProp("（必填）目标标签页ID，从 list_tabs 获取")]), isReadOnly: true),
@@ -396,6 +396,9 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
                 return await withNavContext(session) {
                     let x = (arguments["x"] as? Int) ?? 0
                     let y = (arguments["y"] as? Int) ?? 0
+                    if session.page.supportsCDP {
+                        return await cefScroll(session: session, x: x, y: y)
+                    }
                     _ = await session.jsResult("window.scrollBy(\(x), \(y))")
                     return .init(serverResult: Self.jsonDict(["scrolled": true]), serverError: nil, clientAction: nil)
                 }
@@ -430,6 +433,11 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
                 return await withNavContext(session) {
                     let text = arguments["text"] as? String ?? ""
                     let index = (arguments["index"] as? NSNumber)?.intValue ?? 0
+                    if session.page.supportsCDP {
+                        let (value, jsErr) = await session.jsJSONResult(cefClickTextJS(text: text, index: index))
+                        return await cefClickResult(session: session, value: value, jsError: jsErr,
+                                                    successKey: "clicked", fallback: "点击失败")
+                    }
                     let result = await session.jsJSON(clickTextDownJS(text, index))
                     guard let dict = result as? [String: Any] else {
                         return .init(serverResult: nil, serverError: "点击失败：JS 异常", clientAction: nil)
@@ -453,7 +461,15 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
             case "agent_browser_press":
                 return await withNavContext(session) {
                     let key = arguments["key"] as? String ?? ""
-                    // 特殊键（Enter/方向键/Tab/Escape 等）走真实键盘事件（仅 macOS，需辅助功能权限），
+                    if session.page.supportsCDP {
+                        do {
+                            try await cefInput(session: session).press(key)
+                            return .init(serverResult: Self.jsonDict(["pressed": true]), serverError: nil, clientAction: nil)
+                        } catch {
+                            return .init(serverResult: nil, serverError: "press失败: \(error.localizedDescription)", clientAction: nil)
+                        }
+                    }
+                    // 兼容（WK）标签：特殊键（Enter/方向键/Tab/Escape 等）走真实键盘事件（仅 macOS，需辅助功能权限），
                     // 触发浏览器默认行为；iOS 无 CGEvent 注入，回退到 JS 合成键盘事件
                     #if os(macOS)
                     if let webView = session.webView, let code = CGEventInput.keyCode(for: key) {
@@ -510,6 +526,9 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
 
     /// 交互统一入口：ref（稳定句柄）优先，无 ref 退回 selector（向后兼容）
     private func interact(session: TabSession, arguments: [String: Any], kind: InteractKind, successKey: String) async -> LocalToolResult {
+        if session.page.supportsCDP {
+            return await cefInteract(session: session, arguments: arguments, kind: kind, successKey: successKey)
+        }
         if kind == .type {
             return await typeText(session: session, arguments: arguments, successKey: successKey)
         }
@@ -611,6 +630,9 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
     }
 
     private func interactChecked(session: TabSession, arguments: [String: Any], checked: Bool) async -> LocalToolResult {
+        if session.page.supportsCDP {
+            return await cefCheck(session: session, arguments: arguments, checked: checked)
+        }
         if let handle = refHandle(arguments["ref"] as? String ?? "") {
             let (value, jsErr) = await session.jsJSONResult(refCheckJS(handle, session, checked))
             return interpretRefResult(value, jsError: jsErr, successKey: checked ? "checked" : "unchecked")
@@ -638,6 +660,377 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
         }
         // 没拿到 JSON：JS 层错误（超时 / 页面未就绪）比"元素交互失败"更接近真相
         return .init(serverResult: nil, serverError: jsError ?? "元素交互失败：JS 异常", clientAction: nil)
+    }
+
+    // MARK: - CEF (CDP) interaction helpers
+
+    /// CEF 交互统一用 CDP：定位 / 聚焦 / 回读在 isolated world（page.evaluateJS），
+    /// 真实点击 / 键入走 Input.dispatchMouseEvent / dispatchKeyEvent / insertText。
+    private func cefInput(session: TabSession) -> BrowserCDPInput {
+        BrowserCDPInput(call: { method, params in
+            try await session.page.cdpCall(method: method, params: params)
+        })
+    }
+
+    private func cefLookupJS(ref: String?, selector: String?, session: TabSession, collectLimit: Int = 200) -> String {
+        if let handle = refHandle(ref ?? "") {
+            return collectEls(collectLimit) + locateElJS(handle, session: session)
+        }
+        let sel = selector ?? ""
+        return "var e=null;var _locErr='未找到元素: \(esc(sel))';try{e=document.querySelector('\(esc(sel))');}catch(x){_locErr='选择器不合法';}"
+    }
+
+    private func cefParseRectViewport(_ dict: [String: Any]) -> (rect: BrowserRect, viewport: BrowserViewport)? {
+        guard let r = dict["rect"] as? [String: Any],
+              let vp = dict["viewport"] as? [String: Any],
+              let x = (r["x"] as? NSNumber)?.doubleValue,
+              let y = (r["y"] as? NSNumber)?.doubleValue,
+              let width = (r["width"] as? NSNumber)?.doubleValue,
+              let height = (r["height"] as? NSNumber)?.doubleValue,
+              let vw = (vp["width"] as? NSNumber)?.doubleValue,
+              let vh = (vp["height"] as? NSNumber)?.doubleValue else { return nil }
+        return (BrowserRect(x: x, y: y, width: width, height: height),
+                BrowserViewport(width: vw, height: vh))
+    }
+
+    private func cefDictError(_ value: Any?, jsError: String?, fallback: String) -> String? {
+        if let dict = value as? [String: Any] {
+            if let ok = dict["ok"] as? Bool {
+                if ok { return nil }
+                if let err = dict["err"] as? String, !err.isEmpty { return err }
+            }
+        }
+        if let jsError, !jsError.isEmpty { return jsError }
+        return fallback
+    }
+
+    private func cefClickResult(session: TabSession,
+                                value: Any?,
+                                jsError: String?,
+                                successKey: String,
+                                fallback: String) async -> LocalToolResult {
+        if let err = cefDictError(value, jsError: jsError, fallback: fallback) {
+            return .init(serverResult: nil, serverError: err, clientAction: nil)
+        }
+        guard let dict = value as? [String: Any],
+              let (rect, viewport) = cefParseRectViewport(dict) else {
+            return .init(serverResult: nil, serverError: "\(fallback)：页面未返回元素位置", clientAction: nil)
+        }
+        let input = cefInput(session: session)
+        do {
+            let point = try BrowserClickPointCalculator.point(
+                in: rect, viewport: viewport,
+                offsetX: input.randomOffset(), offsetY: input.randomOffset())
+            try await input.click(x: point.x, y: point.y)
+            return .init(serverResult: Self.jsonDict([successKey: true]), serverError: nil, clientAction: nil)
+        } catch {
+            return .init(serverResult: nil, serverError: "\(fallback)：\(error.localizedDescription)", clientAction: nil)
+        }
+    }
+
+    private func cefInteract(session: TabSession,
+                             arguments: [String: Any],
+                             kind: InteractKind,
+                             successKey: String) async -> LocalToolResult {
+        let ref = arguments["ref"] as? String
+        let selector = arguments["selector"] as? String
+        let hasTarget = refHandle(ref ?? "") != nil || !(selector ?? "").isEmpty
+        guard hasTarget else {
+            return .init(serverResult: nil, serverError: "\(kind == .fill ? "fill" : kind == .type ? "type" : kind == .select ? "select" : "click") 需要 ref 或 selector", clientAction: nil)
+        }
+        switch kind {
+        case .click:
+            let js = cefClickJS(ref: ref, selector: selector, session: session)
+            let (value, jsErr) = await session.jsJSONResult(js)
+            return await cefClickResult(session: session, value: value, jsError: jsErr,
+                                        successKey: successKey, fallback: "点击失败")
+        case .fill:
+            let val = arguments["value"] as? String ?? ""
+            let focusJS = cefEditableFocusJS(ref: ref, selector: selector, session: session, selectExisting: true)
+            let (focusValue, focusErr) = await session.jsJSONResult(focusJS)
+            if let err = cefDictError(focusValue, jsError: focusErr, fallback: "未找到元素") {
+                return .init(serverResult: nil, serverError: err, clientAction: nil)
+            }
+            let input = cefInput(session: session)
+            do {
+                if val.isEmpty {
+                    try await input.deleteSelection()
+                } else {
+                    try await input.insertText(val)
+                }
+            } catch {
+                return .init(serverResult: nil, serverError: "填写失败：\(error.localizedDescription)", clientAction: nil)
+            }
+            let readJS = cefReadValueMatchedJS(ref: ref, selector: selector, session: session, expected: val)
+            let (readValue, readErr) = await session.jsJSONResult(readJS)
+            if let err = cefDictError(readValue, jsError: readErr, fallback: "填写失败：回读校验失败") {
+                return .init(serverResult: nil, serverError: err, clientAction: nil)
+            }
+            guard let readDict = readValue as? [String: Any], (readDict["matched"] as? Bool) == true else {
+                return .init(serverResult: nil, serverError: "填写失败：输入后回读不一致（可能被页面脚本重置）", clientAction: nil)
+            }
+            return .init(serverResult: Self.jsonDict([successKey: true]), serverError: nil, clientAction: nil)
+        case .type:
+            let text = arguments["text"] as? String ?? ""
+            guard !text.isEmpty else {
+                return .init(serverResult: nil, serverError: "type 需要 text", clientAction: nil)
+            }
+            let focusJS = cefEditableFocusJS(ref: ref, selector: selector, session: session, selectExisting: false)
+            let (focusValue, focusErr) = await session.jsJSONResult(focusJS)
+            if let err = cefDictError(focusValue, jsError: focusErr, fallback: "type 定位失败") {
+                return .init(serverResult: nil, serverError: err, clientAction: nil)
+            }
+            do {
+                try await cefInput(session: session).type(text)
+            } catch {
+                return .init(serverResult: nil, serverError: "type 输入失败：\(error.localizedDescription)", clientAction: nil)
+            }
+            return .init(serverResult: Self.jsonDict([successKey: true]), serverError: nil, clientAction: nil)
+        case .select:
+            return await cefSelect(session: session, ref: ref, selector: selector,
+                                   value: arguments["value"] as? String ?? "", successKey: successKey)
+        }
+    }
+
+    private func cefClickJS(ref: String?, selector: String?, session: TabSession) -> String {
+        """
+        (function(){
+        \(cefLookupJS(ref: ref, selector: selector, session: session))
+        if(!e)return JSON.stringify({ok:false,err:_locErr});
+        \(blankTabGuardJS)
+        \(cefGeometryJS)
+        var _r=_cefBringIntoView(e);
+        return JSON.stringify({ok:true,rect:_r,viewport:_cefViewport()});
+        })()
+        """
+    }
+
+    private func cefClickTextJS(text: String, index: Int) -> String {
+        let textOf = "var _txt=function(e){var t=(e.getAttribute&&e.getAttribute('aria-label'))||(e.innerText!=null?e.innerText:e.textContent)||e.value||e.placeholder||'';return String(t).replace(/\\s+/g,' ').trim();};"
+        return """
+        (function(){
+        \(collectEls(200))
+        \(cefGeometryJS)
+        \(textOf)
+        var _hits=[];for(var _i=0;_i<out.length;_i++){var _c=out[_i];var _t=_txt(_c);if(_t.indexOf('\(esc(text))')>=0||(_c.placeholder||'').indexOf('\(esc(text))')>=0)_hits.push(_i);}
+        if(_hits.length===0)return JSON.stringify({ok:false,err:'未找到文本: \(esc(text))'});
+        if(\(index)>=_hits.length)return JSON.stringify({ok:false,err:'匹配到 '+_hits.length+' 个，可用 index 指定，当前 index=\(index)'});
+        var e=out[_hits[\(index)]];
+        \(blankTabGuardJS)
+        var _r=_cefBringIntoView(e);
+        return JSON.stringify({ok:true,rect:_r,viewport:_cefViewport()});
+        })()
+        """
+    }
+
+    private func cefEditableFocusJS(ref: String?, selector: String?, session: TabSession, selectExisting: Bool) -> String {
+        """
+        (function(){
+        \(cefLookupJS(ref: ref, selector: selector, session: session))
+        \(Self.fillGuardJS)
+        if(!e)return JSON.stringify({ok:false,err:_locErr});
+        var _g=_fillGuard(e);if(_g)return JSON.stringify({ok:false,err:_g});
+        try{e.focus();}catch(x){}
+        if(\(selectExisting ? "true" : "false")){
+          if(e.isContentEditable){
+            try{var _rg=document.createRange();_rg.selectNodeContents(e);var _sl=window.getSelection();if(_sl){_sl.removeAllRanges();_sl.addRange(_rg);}}catch(x){}
+          }else{
+            try{if(e.value!==undefined&&e.select)e.select();}catch(x){}
+          }
+        }else{
+          if(e.isContentEditable){
+            try{var _rg2=document.createRange();_rg2.selectNodeContents(e);_rg2.collapse(false);var _sl2=window.getSelection();if(_sl2){_sl2.removeAllRanges();_sl2.addRange(_rg2);}}catch(x){}
+          }else if(typeof e.value==='string'){
+            try{var _len=e.value.length;e.setSelectionRange(_len,_len);}catch(x){}
+          }
+        }
+        return JSON.stringify({ok:true});
+        })()
+        """
+    }
+
+    private func cefReadValueMatchedJS(ref: String?, selector: String?, session: TabSession, expected: String) -> String {
+        """
+        (function(){
+        \(cefLookupJS(ref: ref, selector: selector, session: session))
+        if(!e)return JSON.stringify({ok:false,err:_locErr});
+        var _actual=e.isContentEditable?((e.innerText!=null?e.innerText:e.textContent)||''):(e.value!=null?String(e.value):'');
+        var _want='\(esc(expected))';
+        return JSON.stringify({ok:true,matched:_actual===_want});
+        })()
+        """
+    }
+
+    private func cefSelect(session: TabSession,
+                           ref: String?,
+                           selector: String?,
+                           value: String,
+                           successKey: String) async -> LocalToolResult {
+        let inspectJS = """
+        (function(){
+        \(cefLookupJS(ref: ref, selector: selector, session: session))
+        if(!e)return JSON.stringify({ok:false,err:_locErr});
+        if((e.tagName||'').toUpperCase()!=='SELECT')return JSON.stringify({ok:false,err:'元素不是 <select>（是 <'+(e.tagName||'').toLowerCase()+'>），select 只对下拉框有效'});
+        var _names=[],_hit=null,_hitIndex=-1,_val='\(esc(value))';
+        for(var _i=0;_i<e.options.length;_i++){var _o=e.options[_i];_names.push(_o.value);if(_o.value===_val||(_o.text||'').trim()===_val){_hit=_o;_hitIndex=_i;}}
+        if(!_hit)return JSON.stringify({ok:false,err:'没有匹配的选项：'+_val+'；可选值：'+(_names.slice(0,20).join(' / ')||'(空)')+(_names.length>20?' …（共 '+_names.length+' 项）':'')});
+        try{e.focus();}catch(x){}
+        return JSON.stringify({ok:true,desiredIndex:_hitIndex,currentIndex:e.selectedIndex,matchedValue:_hit.value});
+        })()
+        """
+        let (inspectValue, inspectErr) = await session.jsJSONResult(inspectJS)
+        if let err = cefDictError(inspectValue, jsError: inspectErr, fallback: "select 定位失败") {
+            return .init(serverResult: nil, serverError: err, clientAction: nil)
+        }
+        guard let info = inspectValue as? [String: Any],
+              let desired = (info["desiredIndex"] as? NSNumber)?.intValue,
+              let current = (info["currentIndex"] as? NSNumber)?.intValue,
+              let matchedValue = info["matchedValue"] as? String else {
+            return .init(serverResult: nil, serverError: "select 定位失败：页面未返回选项信息", clientAction: nil)
+        }
+        let readJS = """
+        (function(){
+        \(cefLookupJS(ref: ref, selector: selector, session: session))
+        if(!e)return JSON.stringify({ok:false,err:_locErr});
+        return JSON.stringify({ok:true,value:e.value!=null?String(e.value):''});
+        })()
+        """
+        // 先试键盘选择（ArrowDown/ArrowUp），失败再退回 isolated world 赋值 + input/change（低风险例外）
+        if desired != current {
+            let input = cefInput(session: session)
+            let key = desired > current ? "ArrowDown" : "ArrowUp"
+            do {
+                for _ in 0..<abs(desired - current) {
+                    try await input.press(key)
+                }
+                let (readValue, _) = await session.jsJSONResult(readJS)
+                if let dict = readValue as? [String: Any],
+                   (dict["ok"] as? Bool) == true,
+                   (dict["value"] as? String) == matchedValue {
+                    return .init(serverResult: Self.jsonDict([successKey: true]), serverError: nil, clientAction: nil)
+                }
+            } catch {
+                // 键盘选择失败：继续走 JS 退回分支
+            }
+        } else {
+            return .init(serverResult: Self.jsonDict([successKey: true]), serverError: nil, clientAction: nil)
+        }
+        let fallbackJS = """
+        (function(){
+        \(cefLookupJS(ref: ref, selector: selector, session: session))
+        if(!e)return JSON.stringify({ok:false,err:_locErr});
+        if((e.tagName||'').toUpperCase()!=='SELECT')return JSON.stringify({ok:false,err:'元素不是 <select>'});
+        var _val='\(esc(value))',_hit=null;
+        for(var _i=0;_i<e.options.length;_i++){var _o=e.options[_i];if(_o.value===_val||(_o.text||'').trim()===_val){_hit=_o;}}
+        if(!_hit)return JSON.stringify({ok:false,err:'没有匹配的选项：'+_val});
+        try{e.focus();}catch(x){}
+        e.value=_hit.value;
+        e.dispatchEvent(new Event('input',{bubbles:true}));
+        e.dispatchEvent(new Event('change',{bubbles:true}));
+        try{e.blur();}catch(x){}
+        return JSON.stringify({ok:e.value===_hit.value,err:e.value===_hit.value?'':'下拉赋值失败'});
+        })()
+        """
+        let (fallbackValue, fallbackErr) = await session.jsJSONResult(fallbackJS)
+        if let err = cefDictError(fallbackValue, jsError: fallbackErr, fallback: "下拉选择失败") {
+            return .init(serverResult: nil, serverError: err, clientAction: nil)
+        }
+        return .init(serverResult: Self.jsonDict([successKey: true]), serverError: nil, clientAction: nil)
+    }
+
+    private func cefCheck(session: TabSession, arguments: [String: Any], checked: Bool) async -> LocalToolResult {
+        let ref = arguments["ref"] as? String
+        let selector = arguments["selector"] as? String
+        guard refHandle(ref ?? "") != nil || !(selector ?? "").isEmpty else {
+            return .init(serverResult: nil, serverError: "check/uncheck 需要 ref 或 selector", clientAction: nil)
+        }
+        let inspectJS = """
+        (function(){
+        \(cefLookupJS(ref: ref, selector: selector, session: session))
+        if(!e)return JSON.stringify({ok:false,err:_locErr});
+        var _tag=(e.tagName||'').toLowerCase(),_ty=(e.getAttribute('type')||'').toLowerCase();
+        if(!((_tag==='input'&&(_ty==='checkbox'||_ty==='radio'))||(e.getAttribute('role')||'')==='checkbox'))
+          return JSON.stringify({ok:false,err:'元素不是复选框/单选框（<'+_tag+(_ty?' type='+_ty:'')+'>），check/uncheck 只对它们有效'});
+        if(\(checked ? "false" : "true")&&_ty==='radio')
+          return JSON.stringify({ok:false,err:'单选框只能选中、不能取消（radio 没有 unchecked 状态）'});
+        var _before=_tag==='input'?!!e.checked:((e.getAttribute('aria-checked')||'').toLowerCase()==='true');
+        if(_before===\(checked ? "true" : "false"))return JSON.stringify({ok:true,already:true});
+        var _target=e;
+        var _r=e.getBoundingClientRect();
+        if(_tag==='input'&&(_r.width<1||_r.height<1)){
+          var _lab=null;
+          if(e.id){try{_lab=document.querySelector('label[for="'+CSS.escape(e.id)+'"]');}catch(x){}}
+          if(!_lab&&e.closest)_lab=e.closest('label');
+          if(_lab)_target=_lab;
+        }
+        \(cefGeometryJS)
+        var _rr=_cefBringIntoView(_target);
+        return JSON.stringify({ok:true,already:false,rect:_rr,viewport:_cefViewport()});
+        })()
+        """
+        let (inspectValue, inspectErr) = await session.jsJSONResult(inspectJS)
+        if let err = cefDictError(inspectValue, jsError: inspectErr, fallback: "check 定位失败") {
+            return .init(serverResult: nil, serverError: err, clientAction: nil)
+        }
+        guard let info = inspectValue as? [String: Any] else {
+            return .init(serverResult: nil, serverError: "check 定位失败：页面未返回结果", clientAction: nil)
+        }
+        if (info["already"] as? Bool) == true {
+            return .init(serverResult: Self.jsonDict([checked ? "checked" : "unchecked": true]),
+                         serverError: nil, clientAction: nil)
+        }
+        guard let (rect, viewport) = cefParseRectViewport(info) else {
+            return .init(serverResult: nil, serverError: "check 定位失败：页面未返回元素位置", clientAction: nil)
+        }
+        let input = cefInput(session: session)
+        do {
+            let point = try BrowserClickPointCalculator.point(
+                in: rect, viewport: viewport,
+                offsetX: input.randomOffset(), offsetY: input.randomOffset())
+            try await input.click(x: point.x, y: point.y)
+            try? await Task.sleep(for: .milliseconds(30))
+        } catch {
+            return .init(serverResult: nil, serverError: "切换失败：\(error.localizedDescription)", clientAction: nil)
+        }
+        let readJS = """
+        (function(){
+        \(cefLookupJS(ref: ref, selector: selector, session: session))
+        if(!e)return JSON.stringify({ok:false,err:_locErr});
+        var _tag=(e.tagName||'').toLowerCase();
+        var _after=_tag==='input'?!!e.checked:((e.getAttribute('aria-checked')||'').toLowerCase()==='true');
+        return JSON.stringify({ok:true,after:_after});
+        })()
+        """
+        let (readValue, readErr) = await session.jsJSONResult(readJS)
+        if let err = cefDictError(readValue, jsError: readErr, fallback: "切换失败：回读校验失败") {
+            return .init(serverResult: nil, serverError: err, clientAction: nil)
+        }
+        guard let dict = readValue as? [String: Any], let after = dict["after"] as? Bool else {
+            return .init(serverResult: nil, serverError: "切换失败：回读校验失败", clientAction: nil)
+        }
+        if after != checked {
+            return .init(serverResult: nil,
+                         serverError: "切换失败（目标状态 \(checked)，实际 \(after)），该控件可能被页面脚本接管",
+                         clientAction: nil)
+        }
+        return .init(serverResult: Self.jsonDict([checked ? "checked" : "unchecked": true]),
+                     serverError: nil, clientAction: nil)
+    }
+
+    private func cefScroll(session: TabSession, x: Int, y: Int) async -> LocalToolResult {
+        let input = cefInput(session: session)
+        var cx = 1.0
+        var cy = 1.0
+        if let center = await session.jsJSON("JSON.stringify({x:Math.round(innerWidth/2),y:Math.round(innerHeight/2)})") as? [String: Any] {
+            if let nx = (center["x"] as? NSNumber)?.doubleValue { cx = nx }
+            if let ny = (center["y"] as? NSNumber)?.doubleValue { cy = ny }
+        }
+        do {
+            try await input.scroll(x: cx, y: cy, deltaX: x, deltaY: y)
+            return .init(serverResult: Self.jsonDict(["scrolled": true]), serverError: nil, clientAction: nil)
+        } catch {
+            return .init(serverResult: nil, serverError: "滚动失败：\(error.localizedDescription)", clientAction: nil)
+        }
     }
 
     // MARK: - Snapshot
@@ -1688,6 +2081,18 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
         if isBlockedPageTitle(title) {
             // 不回显页面 title：它是页面可控文本，错误结果不会被来源信封包裹。
             return .init(serverResult: nil, serverError: "页面被拦截（标题命中反爬规则）：该站存在人机验证/反爬墙，无法读取内容，请换源，不要再重试此站", clientAction: nil)
+        }
+        // 后台 agent 标签（parked / 工作区）补 document.hasFocus()：CDP 输入/读取前先开焦点模拟；用户标签不动
+        if owner != nil {
+            #if os(macOS)
+            if let cefPage = session.page as? CefPage {
+                do {
+                    try await cefPage.enableBackgroundFocusEmulation()
+                } catch {
+                    LogBuffer.shared.error("[Browser] CEF 后台标签焦点模拟失败：\(error.localizedDescription)")
+                }
+            }
+            #endif
         }
         let content: AnyView = AnyView(BrowserTabView(page: session.page,
                                                       onSetupErrorBinding: { [weak session] onError in
@@ -4503,6 +4908,13 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
       for(var j=0;j<s.length;j++){h=((h<<5)+h+s.charCodeAt(j))|0;}
       return String(h>>>0);
     })()
+    """
+
+    /// CEF 定位共用：顶层视口坐标（同源 iframe 累加偏移）+ 必要时滚进视口。
+    private let cefGeometryJS = """
+    var _cefRect=function(el){var r=el.getBoundingClientRect();var w=el.ownerDocument.defaultView;while(w&&w!==window){var fe=w.frameElement;if(!fe)break;var fr=fe.getBoundingClientRect();r={left:r.left+fr.left,top:r.top+fr.top,right:r.right+fr.left,bottom:r.bottom+fr.top,width:r.width,height:r.height};w=fe.ownerDocument.defaultView;}return {x:r.left,y:r.top,width:r.width,height:r.height};};
+    var _cefBringIntoView=function(el){var r=_cefRect(el);if(r.x<0||r.y<0||r.x+r.width>innerWidth||r.y+r.height>innerHeight){try{el.scrollIntoView({block:'center',inline:'center'});}catch(e){}}return _cefRect(el);};
+    var _cefViewport=function(){return {width:innerWidth,height:innerHeight};};
     """
 
     /// 稳定元素句柄注册表（documentStart 注入，先于页面脚本，forMainFrameOnly）。

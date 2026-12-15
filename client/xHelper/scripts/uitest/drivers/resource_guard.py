@@ -28,6 +28,7 @@ from .queue_store import worktree_hash
 DEFAULT_TIMEOUTS = {
     "safe": 1800,
     "fast": 1800,
+    "targeted": 1800,
     "ship": 3600,
     "intrusive": 3600,
     "deep": 14400,
@@ -36,6 +37,7 @@ DEFAULT_TIMEOUTS = {
 DEFAULT_MODE_TEMPLATES = {
     "safe": {"slots": 2, "fixed_mem_mb": 900, "slot_mem_mb": 650},
     "fast": {"slots": 2, "fixed_mem_mb": 900, "slot_mem_mb": 650},
+    "targeted": {"slots": 1, "fixed_mem_mb": 900, "slot_mem_mb": 650},
     "ship": {"slots": 2, "fixed_mem_mb": 1100, "slot_mem_mb": 650},
     "regress": {"slots": 2, "fixed_mem_mb": 1100, "slot_mem_mb": 650},
     "intrusive": {"slots": 1, "fixed_mem_mb": 1000, "slot_mem_mb": 700},

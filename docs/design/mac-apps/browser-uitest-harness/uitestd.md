@@ -1498,3 +1498,12 @@ daemon / ResourceGuard
 - 升级/兼容：`daemon install` 有 running job 默认拒绝（`--force` 先取消）；schema 迁移前备份、
   forward-only；worktree 需 `QUEUE_CONTRACT.json`（contract/app_id/runner，v1 仅 xhanHelper）；`uninstall` 默认保留数据，`--purge` 才删。
 - 维护约定：daemon 代码升级后重新 `uitestd daemon install`；schema 变更走 `user_version` 迁移。
+
+## 后续变更
+
+- 2026-12-15：新增 targeted 子集模式（`uitestd submit --new/--only/--base`，队列 mode=`targeted`，
+  1 slot / 超时 1800s、独立资源模板、targeted 去重比较选择请求；coordinator 执行时相对 base
+  merge-base 的基线 suite.json 选新增 nodeid，跳过整档覆盖校验、不写 fast 标记、报告标子集）。
+  共用 `queue_guard.sh` 守卫扩展到 `run_parallel.sh` 与 `run_uitest.sh`（`--ship/--regress`/默认安全档拦，
+  `--plan-only`/`--doctor`/`--dev-server`/`--build-only` 与 `XHAN_UITEST_QUEUE_JOB` 放行）。
+  详见 [`targeted-subset.md`](targeted-subset.md)。

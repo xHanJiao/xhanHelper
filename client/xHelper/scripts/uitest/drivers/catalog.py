@@ -42,13 +42,15 @@ GROUP_TITLES = {
 
 PREAMBLE = """## 怎么跑
 
-- 单条：`run_uitest.sh --dev-server -- -k <函数名>`（自起 SQLite 测试后端）
-- 安全档（不碰鼠标/前台）：`run_uitest.sh`
-- 日常快档（≤5 分钟，不碰鼠标/前台）：`run_parallel.sh --fast`
-- 只跑侵入（需要电脑空闲）：`run_parallel.sh --intrusive`
-- 夜间补差（侵入 + slow）：`run_parallel.sh --deep`
-- 完整回归（含侵入 / 大数据）：`run_parallel.sh --regress`
-- 睡前补证据：`run_nightly.sh`（等空闲，按当天 `--fast` 结果选档）
+所有 UI 门统一提交设备队列（不要绕过队列直接跑 UI 门）：
+
+- 开发完工作区先跑新增用例：`client/xHelper/scripts/uitest/uitestd submit --worktree . --new --wait`
+- 指定一两条：`client/xHelper/scripts/uitest/uitestd submit --worktree . --only tests/xhan_helper/test_x.py::test_name --wait`（`--only` 可重复）
+- 日常快档（≤5 分钟，不碰鼠标/前台）：`client/xHelper/scripts/uitest/uitestd submit --worktree . --fast --wait`
+- 只跑侵入（需要电脑空闲）：`client/xHelper/scripts/uitest/uitestd submit --worktree . --intrusive --wait`
+- 夜间补差（侵入 + slow）：`client/xHelper/scripts/uitest/uitestd submit --worktree . --deep --wait`
+- 完整回归（含侵入 / 大数据）：`client/xHelper/scripts/uitest/uitestd submit --worktree . --regress --wait`
+- 睡前补证据：`client/xHelper/scripts/uitest/uitestd submit --worktree . --auto --wait`
 - 标 `intrusive` 的用例要求电脑空闲；有人操作时会自动跳过。
 """
 

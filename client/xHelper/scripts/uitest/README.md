@@ -1,7 +1,10 @@
 # 后台 UI 测试（P0a 探针 / P0a.5 多实例 / P0b bridge + CDP / P0c 原生 UI / P1 验收门 / P2 自起后端 / P2.2 基线回归 / 并行门）
 
-> **先看 [`CASES.md`](CASES.md)**：318 条用例的中文说明、标记和单跑命令。
+> **先看 [`CASES.md`](CASES.md)**：323 条用例的中文说明、标记和单跑命令。
 > 本 README 讲运行方式、安全边界和实现细节。
+>
+> **所有 UI 门统一走设备队列**：`client/xHelper/scripts/uitest/uitestd submit --worktree . --<档位> --wait`；
+> 不要绕过队列直接跑 UI 门。worktree 开发完先跑新增用例（`--new`），合并到 release 分支后再跑完整 `--regress`。
 
 ## 目录
 
@@ -9,6 +12,7 @@
 uitest/
 ├── run_uitest.sh            # 单实例验收门（CI/构建/起后端），未来独立时留在这里
 ├── run_parallel.sh          # 并行门入口（协调器）：一次构建 + N 个 App slot
+├── queue_guard.sh           # 设备队列守卫（daemon 活跃时拒绝直接跑旧入口）
 ├── run_nightly.sh           # 睡前手动入口：等空闲 + 按白天 fast 结果选档（daemon 活跃时提交队列）
 ├── uitestd                  # 设备队列 CLI/daemon 薄入口（submit/status/wait/cancel/logs/report/daemon/serve）
 ├── QUEUE_CONTRACT.json      # worktree 队列契约清单（contract=1 / app_id / runner）
@@ -28,29 +32,26 @@ uitest/
 CEF 网页走 CDP + Playwright，领域动作走 Debug-only 测试桥。协议与安全边界见
 `docs/design/mac-apps/browser-uitest-harness/design.md`。
 
-## P1/P2：验收门 + 真实功能旅程（自起 worktree 后端）
+## P1/P2：验收门 + 真实功能旅程（设备队列）
 
 ```bash
-client/xHelper/scripts/uitest/run_uitest.sh --ship        # 全门：CI + Swift + UI + 真实旅程
-client/xHelper/scripts/uitest/run_uitest.sh --regress     # 完整回归：--ship + API 工具旅程 + 面板/快捷键 + 清单完整性
-client/xHelper/scripts/uitest/run_uitest.sh --dev-server  # 只跑安全档 UI/旅程（调试用，可配 --keep）
-client/xHelper/scripts/uitest/run_uitest.sh --doctor      # 只读列出本机 xhanHelper 进程归属（prod/dev/uitest）
+UITESTD=client/xHelper/scripts/uitest/uitestd
+$UITESTD submit --worktree . --new --wait --json       # worktree 开发完：只跑新增用例
+$UITESTD submit --worktree . --only tests/xhan_helper/test_x.py::test_name --wait --json
+$UITESTD submit --worktree . --fast --wait --json      # 日常快档
+$UITESTD submit --worktree . --ship --wait --json      # 验收门
+$UITESTD submit --worktree . --regress --wait --json   # release 分支完整回归
+$UITESTD status [JOB_ID] [--history N] [--json]
 ```
 
 ### 并行门（资源类协调器）
 
-单实例门是基线；并行门把它拆成作业包，构建一次、多个 App slot 同时跑，侵入用例等 slot
-全空后独占，API 旅程不占 App slot：
+并行门把用例拆成作业包，构建一次、多个 App slot 同时跑，侵入用例等 slot 全空后独占，
+API 旅程不占 App slot。统一通过队列档位提交：
 
 ```bash
-client/xHelper/scripts/uitest/run_parallel.sh            # 安全档（2 个 slot）
-client/xHelper/scripts/uitest/run_parallel.sh --fast     # 日常快档：非侵入、非 slow（2 个 slot，目标 ≤6 分钟）
-client/xHelper/scripts/uitest/run_parallel.sh --ship     # 验收门：代码门 + safe 并行 + exclusive drain
-client/xHelper/scripts/uitest/run_parallel.sh --intrusive # 只跑侵入档（需要电脑空闲）
-client/xHelper/scripts/uitest/run_parallel.sh --deep      # 夜间补差集：侵入 + slow
-client/xHelper/scripts/uitest/run_parallel.sh --regress  # 完整回归：再加 API 旅程
-client/xHelper/scripts/uitest/run_parallel.sh --plan-only # 只打印作业包，不构建/不跑
-client/xHelper/scripts/uitest/run_nightly.sh             # 睡前：等空闲 → fast 绿则只跑侵入，否则完整回归
+# 档位：--safe（默认）/ --fast / --ship / --intrusive / --deep / --regress / --auto（nightly）
+client/xHelper/scripts/uitest/uitestd submit --worktree . --fast --wait --json
 ```
 
 - **slot 数按机器调**：`uitest.json` 的 `app_slots`（默认 2）/ `fast_app_slots`（默认 2）→
@@ -102,7 +103,9 @@ client/xHelper/scripts/uitest/run_nightly.sh             # 睡前：等空闲 �
 UITESTD=client/xHelper/scripts/uitest/uitestd
 
 $UITESTD daemon install              # 安装/更新 LaunchAgent（先跑 preflight + launchd TCC 探针）
-$UITESTD submit --worktree . --fast  # 提交作业，立刻打印 job id（同 worktree+mode queued 默认去重）
+$UITESTD submit --worktree . --new --wait --json    # worktree 新增用例（相对 main merge-base 的 suite.json 基线）
+$UITESTD submit --worktree . --only NODEID --wait --json  # 显式指定用例（可重复 --only）
+$UITESTD submit --worktree . --fast  # 提交整档作业，立刻打印 job id（同 worktree+mode queued 默认去重）
 $UITESTD submit --worktree . --fast --wait --json
 $UITESTD status [JOB_ID] [--history N] [--json]
 $UITESTD wait JOB_ID [--timeout SEC] [--json]
@@ -119,7 +122,7 @@ $UITESTD daemon uninstall [--force] [--purge]
     job_metrics / resource_profiles / daemon_state / daemon_events；终态 job 留 100 条、daemon_events 200 条，
     `logs/<job-id>.log` 0600 随 job 裁剪；迁移前备份 `queue.db.bak-<old>-<ts>` 只留最近 3 份；
   - `config.json`：全局配置（`version` / `queue` 共享 / `apps.xhanHelper` 超时与 `resource_guard` 模板）；
-    修改后 `uitestd daemon reload`（或 SIGHUP）热读，非法配置保留旧值并写 `config_reload_error`；
+    修改后 `$UITESTD daemon reload`（或 SIGHUP）热读，非法配置保留旧值并写 `config_reload_error`；
   - `daemon.env`（可选，0600）：只放非敏感环境（额外 PATH、代理、`DEVELOPER_DIR`）；含
     `*_API_KEY`/`*_TOKEN*`/`*_PASSWORD*`/`*_SECRET*` 键会被拒绝；密钥仍只在 worktree `server/.env`/Keychain
     （daemon 不继承调用者 shell 环境，自起后端需要的 `LLM_API_KEY` / `EMBEDDING_API_KEY` 等必须写在
@@ -135,16 +138,18 @@ $UITESTD daemon uninstall [--force] [--purge]
   `waiting_user`，后续 `fast/safe/ship/regress` 可先跑（用户空闲后原队头优先）；ResourceGuard 每 2s 采样
   `memory_pressure -Q` / `vm_stat` swapout / load / disk，green/yellow/red 档位 + 历史 p90/recent_peak 做内存
   fit、yellow 降 1 slot、运行中 red 抢占重排（最多 3 次）；屏幕锁/磁盘 <15G/load 高会等待。
-- **守卫与兼容**：daemon 活跃时直接跑 `run_parallel.sh` 会在顶部 0.1s 退出 2 并提示
-  `uitestd submit --worktree <path> --<mode>`（`--plan-only` 放行）；`run_parallel.sh` 的队列子进程带
-  `XHAN_UITEST_QUEUE_JOB`（跳过 `gate` 获取，coordinator 提前写 `slugs.json`/`plan.json`，SIGTERM 走清理）。
-  `run_nightly.sh` 在 daemon 活跃时转发 `uitestd submit --auto --wait`（轮到执行时才按该 worktree 的 fast
-  标记选 deep/regress/skip）；daemon 未运行保持原直接跑行为。
+- **守卫与兼容**：daemon 活跃时绕过队列直接执行旧入口会在顶部退出 2 并提示
+  `client/xHelper/scripts/uitest/uitestd submit --worktree <path> --<mode>`
+  （`--plan-only`/`--doctor`/`--build-only`、带 pytest 过滤参数的 `--dev-server` 与队列子进程
+  `XHAN_UITEST_QUEUE_JOB` 放行）；队列子进程带 `XHAN_UITEST_QUEUE_JOB`（跳过 `gate` 获取，
+  coordinator 提前写 `slugs.json`/`plan.json`，SIGTERM 走清理）。`run_nightly.sh` 在 daemon 活跃时转发
+  `client/xHelper/scripts/uitest/uitestd submit --auto --wait`（轮到执行时才按该 worktree 的 fast 标记选 deep/regress/skip）。
+  targeted job 是独立 mode，不写 fast 标记、不影响 nightly 选档。
 - **worktree 契约**：`submit` 只接受含 `client/xHelper/scripts/uitest/QUEUE_CONTRACT.json`
   （`contract=1`、`app_id=xhanHelper`、无 `..` 的相对 `runner`）的 worktree；旧分支先合并 main。
   submit 用 worktree 的 `uitest.json`/`uitest.local.json` 快照 `slots`/`retry_failed` 进 job，daemon 用
   `--slots <effective>`/`--retry <snapshot>`；排队的 `auto` 在认领前解析。
-- **失败/超时/清理**：超时按 mode（fast/safe 30m、ship/intrusive 1h、deep/regress 4h；`--timeout` > env
+- **失败/超时/清理**：超时按 mode（fast/safe/targeted 30m、ship/intrusive 1h、deep/regress 4h；`--timeout` > env
   `XHAN_UITEST_QUEUE_TIMEOUT` > config > 默认，从认领起算，排队不计）；daemon 重启遗留 running 标
   `interrupted` 不自动重排，queued 保留；清理钩子删 `<run_dir>/slots` + `adapter.cleanup_slug`，
   失败写 `cleanup_error` 不改终态；`wait` 退出码 0/1/3/124；子进程被信号杀 `rc=128+sig` + `killed_by_signal`。
@@ -159,6 +164,9 @@ $UITESTD daemon uninstall [--force] [--purge]
 
 ### 什么时候跑哪一档
 
+- **worktree 开发完成**：`client/xHelper/scripts/uitest/uitestd submit --worktree . --new --wait`
+  （或 `--only <nodeid>`；targeted 只支持 `--slots 1`）只跑本 worktree 新增/指定用例；合并到 release
+  分支后再用 `--regress` 做总体回归（即使只有一个 worktree 也建议先跑子集）。
 - **日常 / 提交前**：`--fast`（约 5–6 分钟，安全档，不碰鼠标/前台，可边用电脑边跑）。
 - **需要侵入证据**：用户明确信号 + 离场后 `--intrusive`（约 15 分钟）。
 - **夜间补差**：`run_nightly.sh` 在 fast 绿后跑 `--deep`（侵入 + slow，实测约 16–17 分钟）。
@@ -302,14 +310,14 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 `tests/xhan_helper/test_images.py` 6 条图片网格（布局、来源筛选、灯箱、单删、多选批删、分页）；
 `tests/xhan_helper/test_documents.py` 5 条文档面板、`test_artifacts.py` 3 条灵阅面板（数据工厂直写测试 SQLite）、
 `test_browser_surfaces.py` 6 条浏览器真实界面（起始页快捷站/地址栏建议/收藏夹/历史/下载）。
-`--ship` 一起跑（247 条安全档 + 18 条侵入，共 **265** 条），约 8–10 分钟（2 个安全 slot + 独占档）。
+`--ship` 一起跑（252 条安全档 + 18 条侵入，共 **270** 条），约 8–10 分钟（2 个安全 slot + 独占档）。
 默认（无 flag）和 `--dev-server` 只跑安全档：去掉 29 条侵入与 42 条 regress 独占用例，
-共 **247** 条（本地隔离模式下其中 4 条旅程 skip）。
-`--fast` 跑所有非侵入、非 slow 用例，共 **274** 条（264 app + 10 API/meta），目标 6 分钟内；
+共 **252** 条（本地隔离模式下其中 4 条旅程 skip）。
+`--fast` 跑所有非侵入、非 slow 用例，共 **279** 条（269 app + 10 API/meta），目标 6 分钟内；
 `--intrusive` 只跑 **29** 条侵入，`--deep` 跑 fast 的差集 **44** 条（29 侵入 + 15 slow）。
 `--regress` 再跑 `regress` 标记的用例（API 工具旅程、右栏面板第二次点击、输入栏停止、
 两条全屏、窗口快捷键、拖拽、面板状态矩阵、文档/灵阅搜索、破坏性操作、设置、a11y/视觉、
-100 条大数据量、窗口缩放压力、会话/安全等；另含 B12 设备队列 40 条纯逻辑单测），共 **318** 条（280 个测试函数），约 20–25 分钟；
+100 条大数据量、窗口缩放压力、会话/安全等；另含 B12 设备队列与 targeted 子集等纯逻辑单测），共 **323** 条（285 个测试函数），约 20–25 分钟；
 同时启动故障代理。
 
 ### 用户在用电脑时：安全档 / 侵入档

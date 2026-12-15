@@ -123,6 +123,7 @@ EXPLICIT_SERVER="${XHAN_UITEST_DEV_SERVER:-}"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 SELF="$SCRIPT_DIR/$(basename "$0")"
+ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
 TARGET_DIR="$SCRIPT_DIR/targets/xhan_helper"
 
 if [ "$DOCTOR" = "1" ]; then
@@ -131,14 +132,43 @@ fi
 export PYTHONPATH="$SCRIPT_DIR/..${PYTHONPATH:+:$PYTHONPATH}"
 export XHAN_UITEST_LOCK_DIR="${XHAN_UITEST_LOCK_DIR:-$HOME/Library/Caches/xhanHelper-uitest/locks}"
 
+# 设备队列守卫：daemon 活跃时，完整门与默认安全档都必须走队列；
+# --build-only 与带 pytest 过滤参数的 --dev-server 单条调试放行。
+if [ "$BUILD_ONLY" != "1" ]; then
+  GUARD=1
+  if [ "$SHIP" = "1" ]; then
+    if [ "$REGRESS" = "1" ]; then
+      MODE_HINT="--regress"
+    else
+      MODE_HINT="--ship"
+    fi
+  elif [ "$DEV_SERVER" = "1" ] && [ ${#PYTEST_ARGS[@]} -gt 0 ]; then
+    GUARD=0
+    MODE_HINT="--safe"
+  else
+    MODE_HINT="--safe"
+  fi
+  if [ "$GUARD" = "1" ]; then
+    # shellcheck source=queue_guard.sh
+    . "$SCRIPT_DIR/queue_guard.sh"
+    if ! uitestd_guard_or_exit "$ROOT" "$MODE_HINT" "run_uitest.sh"; then
+      exit 2
+    fi
+  fi
+fi
+
 # 清单预检：文档/用例集合漂移 <3s 报错，不等到门跑完才发现。
-python3 -m uitest.drivers.catalog --check
-if [ "$REGRESS" = "1" ]; then
-  python3 -m uitest.drivers.inventory check --regress
+# targeted 子集允许先于 CASES/suite 更新运行，由 coordinator 解析好目标后跳过这两道整档预检。
+if [ "${XHAN_UITEST_TARGETED:-0}" != "1" ]; then
+  python3 -m uitest.drivers.catalog --check
+  if [ "$REGRESS" = "1" ]; then
+    python3 -m uitest.drivers.inventory check --regress
+  fi
 fi
 
 # 完整门并发守卫：另一个 --ship/--regress 正在跑时默认拒绝（协调器会预先持有 gate 锁）。
-if [ "$SHIP" = "1" ] && [ "${XHAN_UITEST_GATE_LOCKED:-0}" != "1" ]; then
+# --build-only 只构建、不跑设备门，daemon 持锁时也必须允许直跑。
+if [ "$SHIP" = "1" ] && [ "$BUILD_ONLY" != "1" ] && [ "${XHAN_UITEST_GATE_LOCKED:-0}" != "1" ]; then
   if [ ${#ORIG_ARGS[@]} -gt 0 ]; then
     exec python3 "$SCRIPT_DIR/drivers/locks.py" run --timeout 0 gate -- \
       env XHAN_UITEST_GATE_LOCKED=1 "$SELF" "${ORIG_ARGS[@]}"
@@ -157,7 +187,6 @@ if [ "${XHAN_INSTANCE_LOCKED:-0}" != "1" ]; then
   exec python3 "$SCRIPT_DIR/drivers/locks.py" run "instance:$SLUG" -- \
     env XHAN_INSTANCE_LOCKED=1 "$SELF"
 fi
-ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
 OUT_ROOT="$ROOT/.opencode/html/uitest-p0b"
 STAMP=$(date +%Y%m%d-%H%M%S)
 if [ -n "$OUT_OVERRIDE" ]; then

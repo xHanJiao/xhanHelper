@@ -34,11 +34,11 @@ import time
 import traceback
 from pathlib import Path
 
-from . import locks, queue_store, resource_guard, settings as settings_mod
+from . import inventory, locks, queue_store, resource_guard, settings as settings_mod
 from .queue_store import QueueStore, QueueVersionError
 
 DAEMON_VERSION = 1
-MODES = ("safe", "fast", "ship", "intrusive", "deep", "regress")
+MODES = ("safe", "fast", "ship", "intrusive", "deep", "regress", "targeted")
 ALL_MODES = MODES + ("auto",)
 MANIFEST_REL = "client/xHelper/scripts/uitest/QUEUE_CONTRACT.json"
 POLL_WAIT_S = 0.25
@@ -777,8 +777,24 @@ def daemon_active(state_dir: Path) -> bool:
         store.close()
 
 
+def probe_status(state_dir: Path) -> tuple[str, str]:
+    """区分 active / inactive / unknown；锁被持有但队列库不可读时不能当 inactive 放行。"""
+    if not _daemon_lock_held():
+        return "inactive", ""
+    store = _existing_store(state_dir)
+    if store is None:
+        return "unknown", "daemon 锁已被持有但队列库不可读"
+    try:
+        state = store.daemon_state()
+    finally:
+        store.close()
+    if not state or not _pid_alive(state.get("pid")):
+        return "unknown", "daemon 锁已被持有但 daemon_state 缺失或 pid 不存活"
+    return "active", ""
+
+
 def probe_daemon(state_dir: Path | None = None) -> bool:
-    return daemon_active(_state_dir(state_dir))
+    return probe_status(_state_dir(state_dir))[0] == "active"
 
 
 # ---------- CLI helpers ----------
@@ -786,6 +802,44 @@ def probe_daemon(state_dir: Path | None = None) -> bool:
 
 def _mode_flags_from_args(args) -> str | None:
     return getattr(args, "mode", None)
+
+
+def _validate_only_nodeid(value) -> str:
+    if not isinstance(value, str) or not value or len(value) > 512:
+        raise ValueError(f"--only 不是合法 nodeid：{value!r}")
+    if any(ch in value for ch in "\r\n\0") or value.startswith("-"):
+        raise ValueError(f"--only 不是合法 nodeid：{value!r}")
+    if "::" not in value:
+        raise ValueError(f"--only 需提供 pytest nodeid（文件::用例）：{value!r}")
+    file_part, _ = value.split("::", 1)
+    if not file_part.startswith("tests/xhan_helper/") or not file_part.endswith(".py"):
+        raise ValueError(f"--only 只接受 tests/xhan_helper/ 下的 pytest nodeid：{value!r}")
+    if ".." in Path(file_part).parts:
+        raise ValueError(f"--only 路径不能包含 ..：{value!r}")
+    return value
+
+
+def _submit_selection(args) -> tuple[str | None, dict | None]:
+    """解析 --new/--only/--base：返回 (mode, select)；命令行参数冲突抛 ValueError。"""
+    explicit_mode = _mode_flags_from_args(args)
+    new = bool(getattr(args, "new", False))
+    only = list(getattr(args, "only", None) or [])
+    base_flag = getattr(args, "base", None)
+    if not new and not only:
+        if base_flag is not None:
+            raise ValueError("--base 只能配合 --new 使用")
+        return explicit_mode or "safe", None
+    if explicit_mode:
+        raise ValueError("--new/--only 不能与 --safe/--fast/--ship/--intrusive/--deep/--regress/--auto 同时使用")
+    if new and only:
+        raise ValueError("--new 与 --only 不能同时使用")
+    if new:
+        base_ref = inventory.validate_base_ref(base_flag if base_flag is not None else "main")
+        return "targeted", {"kind": "new", "base": base_ref}
+    if base_flag is not None:
+        raise ValueError("--base 只能配合 --new 使用")
+    nodes = list(dict.fromkeys(_validate_only_nodeid(item) for item in only))
+    return "targeted", {"kind": "only", "nodeids": nodes}
 
 
 def _worktree_manifest_problem(worktree: Path) -> tuple[str | None, dict | None]:
@@ -845,9 +899,16 @@ def _build_submit_resources(mode: str, slots: int | None, mem_hint: int | None,
 
 
 def cmd_probe(args) -> int:
-    active = probe_daemon(_state_dir())
-    print("active" if active else "inactive")
-    return 0 if active else 1
+    status, detail = probe_status(_state_dir())
+    if status == "active":
+        print("active")
+        return 0
+    if status == "inactive":
+        print("inactive")
+        return 1
+    print(f"error: {detail}", file=sys.stderr)
+    print("unknown")
+    return 2
 
 
 def cmd_submit(args) -> int:
@@ -865,13 +926,20 @@ def cmd_submit(args) -> int:
     if problem:
         print(f"error: {problem}", file=sys.stderr)
         return 2
-    mode = _mode_flags_from_args(args) or "safe"
+    try:
+        mode, select = _submit_selection(args)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     if args.slots is not None:
         try:
             _validate_positive_int(args.slots, "--slots", 1)
         except ValueError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
+    if mode == "targeted" and args.slots is not None and args.slots != 1:
+        print("error: targeted 子集只支持 --slots 1", file=sys.stderr)
+        return 2
     if args.retry is not None:
         try:
             _validate_positive_int(args.retry, "--retry", 0)
@@ -906,7 +974,7 @@ def cmd_submit(args) -> int:
         slots = None
     elif mode == "fast":
         slots = cfg.fast_app_slots
-    elif mode in ("intrusive", "deep"):
+    elif mode in ("intrusive", "deep", "targeted"):
         slots = 1
     else:
         slots = cfg.app_slots
@@ -930,6 +998,8 @@ def cmd_submit(args) -> int:
         "keep": bool(args.keep),
         "timeout": float(args.timeout) if args.timeout is not None else None,
     }
+    if select is not None:
+        request["select"] = select
     store = _existing_store(state_dir)
     if store is None:
         print("error: 队列库未初始化或无法打开；先启动 daemon", file=sys.stderr)
@@ -2270,6 +2340,13 @@ class Daemon:
             argv += ["--out-root", str(request["out_root"])]
         if request.get("keep"):
             argv.append("--keep")
+        select = request.get("select") or {}
+        if resolved_mode == "targeted":
+            if select.get("kind") == "new":
+                argv += ["--new", "--base", str(select.get("base") or "main")]
+            elif select.get("kind") == "only":
+                for nodeid in select.get("nodeids") or []:
+                    argv += ["--only", str(nodeid)]
         job_env = dict(self.env)
         job_env["XHAN_UITEST_QUEUE_JOB"] = job_id
         job_env["XHAN_UITEST_QUEUE_DIR"] = str(self.state_dir)
@@ -2607,7 +2684,7 @@ def serve(state_dir: Path | None = None, *, log=_env_log) -> int:
 
 def _add_mode_args(parser: argparse.ArgumentParser) -> None:
     group = parser.add_mutually_exclusive_group()
-    group.add_argument("--safe", action="store_const", const="safe", dest="mode", default="safe")
+    group.add_argument("--safe", action="store_const", const="safe", dest="mode", default=None)
     group.add_argument("--fast", action="store_const", const="fast", dest="mode")
     group.add_argument("--ship", action="store_const", const="ship", dest="mode")
     group.add_argument("--intrusive", action="store_const", const="intrusive", dest="mode")
@@ -2625,6 +2702,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_submit = sub.add_parser("submit", help="提交一个门作业")
     p_submit.add_argument("--worktree", default=".")
     _add_mode_args(p_submit)
+    p_submit.add_argument("--new", action="store_true",
+                          help="只跑本 worktree 相对 --base 新增的用例")
+    p_submit.add_argument("--only", action="append", default=[], metavar="NODEID",
+                          help="只跑指定 pytest nodeid（可重复）")
+    p_submit.add_argument("--base", default=None, help="--new 的基线分支/提交（默认 main）")
     p_submit.add_argument("--slots", type=int, default=None)
     p_submit.add_argument("--retry", type=int, default=None)
     p_submit.add_argument("--out-root", default=None)

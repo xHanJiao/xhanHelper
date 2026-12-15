@@ -91,7 +91,8 @@ def test_validate_resource_guard_defaults_unknown_and_errors():
     assert not errors
     assert cfg["mem_green_pct"] == 30 and cfg["mem_red_pct"] == 15
     assert warnings and "foo" in warnings[0]
-    assert set(cfg["mode_templates"]) == {"safe", "fast", "ship", "regress", "intrusive", "deep"}
+    assert set(cfg["mode_templates"]) == {"safe", "fast", "targeted", "ship", "regress", "intrusive", "deep"}
+    assert cfg["mode_templates"]["targeted"]["slots"] == 1
     _, _, errors = rg.validate_resource_guard({"mem_green_pct": 10})
     assert any("mem_green_pct > mem_red_pct" in e for e in errors)
     _, _, errors = rg.validate_resource_guard({"max_attempts": 0})

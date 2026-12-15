@@ -21,16 +21,63 @@ for arg in "$@"; do
 done
 
 # 设备队列守卫：daemon 活跃时拒绝直接跑（0.1s 退出 2，提示 submit）；队列子进程与 --plan-only 放行。
-if [ "$PLAN_ONLY" != "1" ] && [ -z "${XHAN_UITEST_QUEUE_JOB:-}" ]; then
-  if python3 -m uitest.drivers.uitestd probe >/dev/null 2>&1; then
-    MODE_HINT="--safe"
-    for arg in "$@"; do
-      case "$arg" in
-        --safe|--fast|--ship|--intrusive|--deep|--regress) MODE_HINT="$arg" ;;
-      esac
-    done
-    echo "error: 设备队列 daemon 正在运行，直接执行 run_parallel.sh 已被禁用" >&2
-    echo "请改用队列提交：$ROOT/client/xHelper/scripts/uitest/uitestd submit --worktree \"$ROOT\" $MODE_HINT" >&2
+if [ "$PLAN_ONLY" != "1" ]; then
+  MODE_HINT="--safe"
+  TARGETED=0
+  NEW_HINT=0
+  BASE_HINT=""
+  ONLY_HINT=""
+  ARGS=("$@")
+  argc=$#
+  i=0
+  while [ "$i" -lt "$argc" ]; do
+    arg="${ARGS[$i]}"
+    case "$arg" in
+      --safe|--fast|--ship|--intrusive|--deep|--regress) MODE_HINT="$arg" ;;
+      --targeted) TARGETED=1 ;;
+      --new)
+        TARGETED=1
+        NEW_HINT=1 ;;
+      --base)
+        if [ $((i + 1)) -lt "$argc" ]; then
+          BASE_HINT="${ARGS[$((i + 1))]}"
+          i=$((i + 1))
+        fi ;;
+      --base=*) BASE_HINT="${arg#--base=}" ;;
+      --only)
+        if [ $((i + 1)) -lt "$argc" ]; then
+          next="${ARGS[$((i + 1))]}"
+          ONLY_HINT="${ONLY_HINT:+$ONLY_HINT }--only \"$next\""
+          TARGETED=1
+          i=$((i + 1))
+        fi ;;
+      --only=*)
+        next="${arg#--only=}"
+        ONLY_HINT="${ONLY_HINT:+$ONLY_HINT }--only \"$next\""
+        TARGETED=1 ;;
+    esac
+    i=$((i + 1))
+  done
+  if [ "$TARGETED" = "1" ]; then
+    SELECT_HINT=""
+    if [ "$NEW_HINT" = "1" ]; then
+      SELECT_HINT="--new"
+      if [ -n "$BASE_HINT" ]; then
+        SELECT_HINT="$SELECT_HINT --base \"$BASE_HINT\""
+      fi
+    fi
+    if [ -n "$ONLY_HINT" ]; then
+      SELECT_HINT="${SELECT_HINT:+$SELECT_HINT }$ONLY_HINT"
+    fi
+    if [ -n "$SELECT_HINT" ]; then
+      MODE_HINT="$SELECT_HINT"
+    else
+      MODE_HINT="--new"
+    fi
+  fi
+  # shellcheck source=queue_guard.sh
+  . "$SCRIPT_DIR/queue_guard.sh"
+  if ! uitestd_guard_or_exit "$ROOT" "$MODE_HINT" "run_parallel.sh"; then
     exit 2
   fi
 fi

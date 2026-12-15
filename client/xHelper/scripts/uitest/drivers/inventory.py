@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -44,6 +45,54 @@ def collect(tests_dir: Path = DEFAULT_TESTS, markexpr: str | None = None) -> lis
         detail = (proc.stderr or proc.stdout).strip().splitlines()
         raise SystemExit("清单预检失败：pytest 收集失败\n" + "\n".join(detail[-15:]))
     return collected_nodeids(proc.stdout)
+
+
+BASE_REF_RE = re.compile(r"[A-Za-z0-9._/@^~:{}-]+")
+
+
+def validate_base_ref(ref) -> str:
+    if not isinstance(ref, str) or not ref:
+        raise ValueError("--base 不能为空")
+    if ref.startswith("-") or not BASE_REF_RE.fullmatch(ref):
+        raise ValueError(f"--base 不是合法的 git ref：{ref!r}")
+    return ref
+
+
+def new_nodeids(repo: Path, collected: list[str], *, base_ref: str = "main",
+                baseline_rel: str | None = None) -> tuple[list[str], str]:
+    """相对 base_ref 的 merge-base 基线 suite.json，挑出 collected 里新增的 nodeid。"""
+    base_ref = validate_base_ref(base_ref)
+    rel = baseline_rel or str(DEFAULT_BASELINE.relative_to(DEFAULT_REPO))
+
+    def git(*args: str) -> str:
+        proc = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout).strip().splitlines()
+            raise ValueError(
+                f"git {' '.join(args)} 失败：" + (detail[-1] if detail else f"rc={proc.returncode}")
+            )
+        return proc.stdout
+
+    base = git("merge-base", "HEAD", base_ref).strip()
+    if not base:
+        raise ValueError(f"找不到 HEAD 与 {base_ref} 的 merge-base")
+    try:
+        baseline = json.loads(git("show", f"{base}:{rel}"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{base}:{rel} 不是合法 JSON：{exc}") from exc
+    if not isinstance(baseline, list):
+        raise ValueError(f"{base}:{rel} 必须是 JSON 数组")
+    baseline_set = {str(nodeid) for nodeid in baseline}
+    return [nodeid for nodeid in collected if nodeid not in baseline_set], base
+
+
+def only_nodeids(only: list[str], collected: list[str]) -> list[str]:
+    """校验显式指定的 nodeid 都在当前收集结果里，去重保序。"""
+    unique = list(dict.fromkeys(only))
+    unknown = [nodeid for nodeid in unique if nodeid not in set(collected)]
+    if unknown:
+        raise ValueError("指定的用例不在当前收集结果里：\n" + "\n".join(f"  - {n}" for n in unknown))
+    return unique
 
 
 def diff(got: list[str], expected: list[str]) -> tuple[list[str], list[str]]:

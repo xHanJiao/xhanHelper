@@ -134,6 +134,142 @@ def test_make_plan_fast_rejects_missing_case():
         coordinator.make_plan("fast", safe, [], [], [], [], 2, all_nodeids)
 
 
+def test_make_target_plan_splits_ui_api_meta():
+    """targeted 计划：只跑选中项，一个 UI shard + API/meta worker，不做全集覆盖断言。"""
+    nodeids = [
+        "tests/xhan_helper/test_a.py::t1",
+        "tests/xhan_helper/test_b.py::t2",
+        "tests/xhan_helper/test_agent_journeys.py::j1",
+        "tests/xhan_helper/test_manifest.py::test_suite_inventory",
+    ]
+    plan = coordinator.make_target_plan(
+        nodeids, api_files={"test_agent_journeys.py"},
+        meta_ids={"tests/xhan_helper/test_manifest.py::test_suite_inventory"},
+    )
+    assert plan["app_shards"] == [["tests/xhan_helper/test_a.py::t1",
+                                   "tests/xhan_helper/test_b.py::t2"]]
+    assert plan["api"] == ["tests/xhan_helper/test_agent_journeys.py::j1"]
+    assert plan["meta"] == ["tests/xhan_helper/test_manifest.py::test_suite_inventory"]
+    assert plan["exclusive"] == []
+
+
+def test_inventory_new_nodeids_and_only_validation(tmp_path):
+    """--new 相对 main merge-base 的基线 suite.json 取新增；--only 校验当前收集集合。"""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@example.com"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "tester"], check=True)
+    suite = repo / "suite.json"
+    suite.write_text(json.dumps(["tests/xhan_helper/a.py::a"]))
+    subprocess.run(["git", "-C", str(repo), "add", "suite.json"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "base"], check=True)
+    suite.write_text(json.dumps(["tests/xhan_helper/a.py::a", "tests/xhan_helper/b.py::b"]))
+    new, base = inventory.new_nodeids(
+        repo, ["tests/xhan_helper/a.py::a", "tests/xhan_helper/b.py::b",
+               "tests/xhan_helper/c.py::c"], base_ref="main", baseline_rel="suite.json",
+    )
+    assert new == ["tests/xhan_helper/b.py::b", "tests/xhan_helper/c.py::c"]
+    assert len(base) == 40
+    with pytest.raises(ValueError, match="merge-base|失败"):
+        inventory.new_nodeids(repo, ["tests/xhan_helper/a.py::a"], base_ref="no-such-ref",
+                              baseline_rel="suite.json")
+    with pytest.raises(ValueError, match="不是合法的 git ref"):
+        inventory.new_nodeids(repo, ["tests/xhan_helper/a.py::a"], base_ref="--octopus",
+                              baseline_rel="suite.json")
+    assert inventory.only_nodeids(
+        ["tests/xhan_helper/a.py::a", "tests/xhan_helper/a.py::a"],
+        ["tests/xhan_helper/a.py::a", "tests/xhan_helper/b.py::b"]) == ["tests/xhan_helper/a.py::a"]
+    with pytest.raises(ValueError, match="不在当前收集结果"):
+        inventory.only_nodeids(["tests/xhan_helper/missing.py::x"], ["tests/xhan_helper/a.py::a"])
+
+
+def test_targeted_arg_validation_rejects_bad_combo():
+    """--new/--only/--base/--slots 只允许与 --targeted 正确搭配；plan-only 目标解析成功/失败分支。"""
+    env = {**os.environ, "PYTHONPATH": str(coordinator.UITEST_DIR.parent)}
+    for args in (["--targeted"], ["--targeted", "--new", "--only", "tests/xhan_helper/a.py::a"],
+                 ["--new"], ["--base", "main"],
+                 ["--targeted", "--new", "--base=--octopus"],
+                 ["--targeted", "--new", "--slots", "2"]):
+        proc = subprocess.run(
+            [sys.executable, "-m", "uitest.drivers.coordinator", *args],
+            cwd=str(coordinator.UITEST_DIR), env=env,
+            capture_output=True, text=True, timeout=20,
+        )
+        assert proc.returncode == 2, (args, proc.stderr)
+    nodeid = "tests/xhan_helper/test_bills.py::test_bills_search_filters_and_clears"
+    ok = subprocess.run(
+        [sys.executable, "-m", "uitest.drivers.coordinator", "--targeted",
+         "--only", nodeid, "--plan-only"],
+        cwd=str(coordinator.UITEST_DIR), env=env,
+        capture_output=True, text=True, timeout=60,
+    )
+    assert ok.returncode == 0, ok.stderr
+    assert "子集门 targeted：1 条" in ok.stdout and nodeid in ok.stdout
+    assert "targeted-0" in ok.stdout
+    missing = subprocess.run(
+        [sys.executable, "-m", "uitest.drivers.coordinator", "--targeted",
+         "--only", "tests/xhan_helper/test_bills.py::test_missing", "--plan-only"],
+        cwd=str(coordinator.UITEST_DIR), env=env,
+        capture_output=True, text=True, timeout=60,
+    )
+    assert missing.returncode == 3 and "不在当前收集结果" in missing.stderr
+    bad_base = subprocess.run(
+        [sys.executable, "-m", "uitest.drivers.coordinator", "--targeted",
+         "--new", "--base", "no-such-ref", "--plan-only"],
+        cwd=str(coordinator.UITEST_DIR), env=env,
+        capture_output=True, text=True, timeout=60,
+    )
+    assert bad_base.returncode == 3 and "git merge-base" in bad_base.stderr
+
+
+def test_targeted_main_manifest_and_env(tmp_path, monkeypatch):
+    """coordinator main targeted：plan.json 记录选中数与 select，worker env 带 XHAN_UITEST_TARGETED=1。"""
+    nodeid = "tests/xhan_helper/test_a.py::test_one"
+    out = tmp_path / "out"
+    seen_env = {}
+
+    def fake_run_build(mode, base_slug, build_out, env):
+        assert mode == "targeted"
+        seen_env.update(env)
+        build_out.mkdir(parents=True, exist_ok=True)
+        log = build_out / "build.log"
+        log.write_text("ok", encoding="utf-8")
+        return 0, 0.1, log
+
+    def fake_base_app(slug):
+        app = tmp_path / "app"
+        app.mkdir(exist_ok=True)
+        return app, {"worktree": "test"}
+
+    def fake_aggregate(results, build_rc, build_seconds, build_log, build_out,
+                       run_dir, run_id, base_meta, env, mode_name=None):
+        assert mode_name == "targeted"
+        report = run_dir / "report.html"
+        report.write_text("<html></html>", encoding="utf-8")
+        return report, 0
+
+    monkeypatch.setenv("XHAN_UITEST_QUEUE_JOB", "job-test")
+    monkeypatch.setattr(coordinator, "collect_all", lambda: [nodeid])
+    monkeypatch.setattr(coordinator, "run_build", fake_run_build)
+    monkeypatch.setattr(coordinator, "_base_app", fake_base_app)
+    monkeypatch.setattr(coordinator, "provision", lambda *args, **kwargs: {})
+    monkeypatch.setattr(coordinator, "run_pool", lambda *args, **kwargs: [])
+    monkeypatch.setattr(coordinator, "aggregate", fake_aggregate)
+    monkeypatch.setattr(coordinator, "cleanup", lambda *args, **kwargs: None)
+    monkeypatch.setattr(sys, "argv", [
+        "coordinator", "--targeted", "--only", nodeid, "--out-root", str(out),
+    ])
+    assert coordinator.main() == 0
+    assert seen_env.get("XHAN_UITEST_TARGETED") == "1"
+    run_dirs = list(out.glob("*-parallel"))
+    assert len(run_dirs) == 1
+    plan = json.loads((run_dirs[0] / "plan.json").read_text(encoding="utf-8"))
+    assert plan["mode"] == "targeted"
+    assert plan["nodeids"] == 1 and plan["safe_cases"] == 1
+    assert plan["select"] == {"kind": "only", "nodeids": [nodeid]}
+
+
 def test_make_plan_rejects_regress_collection_mismatch():
     """regress 的作业包必须等于 pytest 全量收集；不一致直接拒绝开跑。"""
     safe = ["tests/a.py::a1"]

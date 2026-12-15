@@ -96,6 +96,15 @@ def test_enqueue_fifo_dedupe_and_allow_duplicate(tmp_path):
         assert dup.deduplicated and dup.id == first.id
         other_mode = _enqueue(store, mode="deep", now=103.0)
         assert not other_mode.deduplicated
+        # targeted 去重必须同时匹配请求里的目标选择，不同 --only 不能互相吞掉。
+        sel_a = {"select": {"kind": "only", "nodeids": ["tests/xhan_helper/t.py::a"]}}
+        sel_b = {"select": {"kind": "only", "nodeids": ["tests/xhan_helper/t.py::b"]}}
+        t_a = _enqueue(store, mode="targeted", request=sel_a, now=103.1)
+        t_a_dup = _enqueue(store, mode="targeted", request=sel_a, now=103.2)
+        t_b = _enqueue(store, mode="targeted", request=sel_b, now=103.3)
+        assert not t_a.deduplicated
+        assert t_a_dup.deduplicated and t_a_dup.id == t_a.id
+        assert not t_b.deduplicated and t_b.id != t_a.id
         other_wt = _enqueue(store, worktree="/w/b", mode="fast", now=104.0)
         assert not other_wt.deduplicated
         forced = _enqueue(store, mode="fast", now=105.0, allow_duplicate=True)

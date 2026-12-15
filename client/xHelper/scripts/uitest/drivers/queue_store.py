@@ -386,11 +386,18 @@ class QueueStore:
         res_json = json.dumps(resources or {}, ensure_ascii=False, sort_keys=True)
         with self.transaction() as conn:
             if not allow_duplicate:
-                existing = conn.execute(
-                    "SELECT id FROM jobs WHERE worktree=? AND mode=? AND status='queued' "
-                    "ORDER BY created_at, id LIMIT 1",
-                    (worktree, mode),
-                ).fetchone()
+                if mode == "targeted":
+                    existing = conn.execute(
+                        "SELECT id FROM jobs WHERE worktree=? AND mode=? AND status='queued' "
+                        "AND request_json=? ORDER BY created_at, id LIMIT 1",
+                        (worktree, mode, req_json),
+                    ).fetchone()
+                else:
+                    existing = conn.execute(
+                        "SELECT id FROM jobs WHERE worktree=? AND mode=? AND status='queued' "
+                        "ORDER BY created_at, id LIMIT 1",
+                        (worktree, mode),
+                    ).fetchone()
                 if existing is not None:
                     return EnqueueResult(id=existing["id"], deduplicated=True)
             job_id = new_job_id(ts)

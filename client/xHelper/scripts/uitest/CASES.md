@@ -6,13 +6,15 @@
 
 ## 怎么跑
 
-- 单条：`run_uitest.sh --dev-server -- -k <函数名>`（自起 SQLite 测试后端）
-- 安全档（不碰鼠标/前台）：`run_uitest.sh`
-- 日常快档（≤5 分钟，不碰鼠标/前台）：`run_parallel.sh --fast`
-- 只跑侵入（需要电脑空闲）：`run_parallel.sh --intrusive`
-- 夜间补差（侵入 + slow）：`run_parallel.sh --deep`
-- 完整回归（含侵入 / 大数据）：`run_parallel.sh --regress`
-- 睡前补证据：`run_nightly.sh`（等空闲，按当天 `--fast` 结果选档）
+所有 UI 门统一提交设备队列（不要绕过队列直接跑 UI 门）：
+
+- 开发完工作区先跑新增用例：`client/xHelper/scripts/uitest/uitestd submit --worktree . --new --wait`
+- 指定一两条：`client/xHelper/scripts/uitest/uitestd submit --worktree . --only tests/xhan_helper/test_x.py::test_name --wait`（`--only` 可重复）
+- 日常快档（≤5 分钟，不碰鼠标/前台）：`client/xHelper/scripts/uitest/uitestd submit --worktree . --fast --wait`
+- 只跑侵入（需要电脑空闲）：`client/xHelper/scripts/uitest/uitestd submit --worktree . --intrusive --wait`
+- 夜间补差（侵入 + slow）：`client/xHelper/scripts/uitest/uitestd submit --worktree . --deep --wait`
+- 完整回归（含侵入 / 大数据）：`client/xHelper/scripts/uitest/uitestd submit --worktree . --regress --wait`
+- 睡前补证据：`client/xHelper/scripts/uitest/uitestd submit --worktree . --auto --wait`
 - 标 `intrusive` 的用例要求电脑空闲；有人操作时会自动跳过。
 
 
@@ -146,6 +148,10 @@
 | `test_make_plan_deep_covers_intrusive_and_slow` | deep 把 fast 不跑的侵入与 slow 合成一个独占作业，重叠项只跑一次。 | — | — |
 | `test_make_plan_intrusive_only` | intrusive 档只产一个独占作业，不切安全分片、不带 API。 | — | — |
 | `test_make_plan_fast_rejects_missing_case` | fast 少排一条非侵入用例也必须报错，不能悄悄漏测。 | — | — |
+| `test_make_target_plan_splits_ui_api_meta` | targeted 计划：只跑选中项，一个 UI shard + API/meta worker，不做全集覆盖断言。 | — | — |
+| `test_inventory_new_nodeids_and_only_validation` | --new 相对 main merge-base 的基线 suite.json 取新增；--only 校验当前收集集合。 | — | — |
+| `test_targeted_arg_validation_rejects_bad_combo` | --new/--only/--base/--slots 只允许与 --targeted 正确搭配；plan-only 目标解析成功/失败分支。 | — | — |
+| `test_targeted_main_manifest_and_env` | coordinator main targeted：plan.json 记录选中数与 select，worker env 带 XHAN_UITEST_TARGETED=1。 | — | — |
 | `test_make_plan_rejects_regress_collection_mismatch` | regress 的作业包必须等于 pytest 全量收集；不一致直接拒绝开跑。 | — | — |
 | `test_case_nodeid_roundtrip_shape` | JUnit 的 classname + name 能还原成 pytest nodeid（重跑只喂失败项）。 | — | — |
 | `test_merge_retry_keeps_first_failure_and_marks_flaky` | 重跑只作附注：首跑失败保留为主结果；重跑通过标 flaky，但仍算失败。 | — | — |
@@ -500,7 +506,8 @@
 | `test_cleanup_hook_deletes_slots_calls_adapter_and_records_error` | 清理钩子删 run_dir/slots + 调 adapter.cleanup_slug；adapter 失败写 cleanup_error/error 不改终态。 | — | — |
 | `test_timeout_priority_and_config_reload_keeps_old_on_error` | 超时优先级 --timeout > env > config > 默认；reload 成功更新，非法配置保留旧值并写事件。 | — | — |
 | `test_daemon_reload_signal_and_status_json` | daemon reload 发 SIGHUP 热读配置（新旧配置事件）；daemon status --json 输出字段。 | — | — |
-| `test_run_parallel_guard_blocks_direct_and_allows_plan_only` | daemon 活跃时直接 run_parallel.sh 退出 2 并提示 submit；--plan-only 放行。 | — | — |
+| `test_run_parallel_guard_blocks_direct_and_allows_plan_only` | daemon 活跃时直接跑设备门退出 2 并提示 submit；--plan-only/--doctor 放行。 | — | — |
+| `test_targeted_submit_daemon_argv_and_resources` | --new/--only 提交为 targeted 模式：1 slot、资源模板、daemon argv 透传选择参数。 | — | — |
 
 ## test_visual（`test_visual.py`）
 

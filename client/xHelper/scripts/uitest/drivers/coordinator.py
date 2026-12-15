@@ -191,6 +191,27 @@ def make_plan(mode: str, safe: list[str], intrusive: list[str], regress_ui: list
     return plan
 
 
+def make_target_plan(nodeids: list[str], *, api_files: set[str],
+                     meta_ids: set[str]) -> dict:
+    """子集门：选中的用例只排一个 UI shard（或 API/meta worker），不做全档覆盖断言。"""
+    ui: list[str] = []
+    api: list[str] = []
+    meta: list[str] = []
+    for nodeid in nodeids:
+        if nodeid in meta_ids:
+            meta.append(nodeid)
+        elif Path(nodeid.split("::", 1)[0]).name in api_files:
+            api.append(nodeid)
+        else:
+            ui.append(nodeid)
+    return {
+        "app_shards": [ui] if ui else [],
+        "exclusive": [],
+        "api": api,
+        "meta": meta,
+    }
+
+
 def write_json_atomic(path: Path, payload: dict) -> None:
     """原子写小 JSON（daemon 会读 slugs.json / plan.json；不能读到半截文件）。"""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -214,13 +235,14 @@ def install_sigterm_handler() -> None:
 
 
 def write_run_manifests(run_dir: Path, base_slug: str, all_jobs: list, plan: dict,
-                        *, mode_name: str, slots: int, all_nodeids: list[str]) -> None:
+                        *, mode_name: str, slots: int, all_nodeids: list[str],
+                        selection: dict | None = None) -> None:
     """提前写 <run_dir>/slugs.json 与 plan.json（daemon 清理/指标读）。"""
     write_json_atomic(run_dir / "slugs.json", {
         "base": [base_slug],
         "slots": [job.slug for job in all_jobs],
     })
-    write_json_atomic(run_dir / "plan.json", {
+    payload = {
         "mode": mode_name,
         "slots": slots,
         "safe_shards": len(plan["app_shards"]),
@@ -229,7 +251,10 @@ def write_run_manifests(run_dir: Path, base_slug: str, all_jobs: list, plan: dic
         "api_cases": len(plan["api"]),
         "meta_cases": len(plan["meta"]),
         "nodeids": len(all_nodeids),
-    })
+    }
+    if selection is not None:
+        payload["select"] = selection
+    write_json_atomic(run_dir / "plan.json", payload)
 
 
 def case_nodeid(case: dict) -> str:
@@ -674,7 +699,7 @@ def map_gate(gate: dict, base_dir: Path, run_dir: Path, label_prefix: str, key_p
 
 def aggregate(results: list[JobResult], build_rc: int, build_seconds: float, build_log: Path,
               build_out: Path, run_dir: Path, run_id: str, base_meta: dict,
-              env: dict) -> tuple[Path, int]:
+              env: dict, mode_name: str | None = None) -> tuple[Path, int]:
     cases: dict[str, dict] = {}
     for result in results:
         for case in result.cases:
@@ -742,10 +767,11 @@ def aggregate(results: list[JobResult], build_rc: int, build_seconds: float, bui
     instance_file = pick_instance([result.job for result in results], base_meta, run_id)
     target = _target_config()
     report = run_dir / "report.html"
+    suffix = "targeted 子集" if mode_name == "targeted" else "并行"
     cmd = [
         sys.executable, "-m", "uitest.drivers.report",
         "--slug", run_id,
-        "--title", f"{target.REPORT_TITLE}（并行）",
+        "--title", f"{target.REPORT_TITLE}（{suffix}）",
         "--tests-dir", str(TESTS_DIR),
         "--junit", str(combined),
         "--cef-log", str(cef_log),
@@ -779,6 +805,11 @@ def main() -> int:
     mode.add_argument("--deep", action="store_const", const="deep", dest="mode")
     mode.add_argument("--regress", action="store_const", const="regress", dest="mode")
     mode.add_argument("--safe", action="store_const", const="safe", dest="mode")
+    mode.add_argument("--targeted", action="store_const", const="targeted", dest="mode")
+    parser.add_argument("--new", action="store_true", help="只跑相对 --base 新增的用例（targeted）")
+    parser.add_argument("--base", default=None, help="--new 的基线分支/提交（默认 main）")
+    parser.add_argument("--only", action="append", default=[], metavar="NODEID",
+                        help="只跑指定 pytest nodeid（可重复，targeted）")
     parser.add_argument("--slots", type=int, default=None, help="App slot 数（覆盖配置 / 环境变量）")
     parser.add_argument("--retry", type=int, default=None, help="失败用例重跑次数（0 = 不重跑）")
     parser.add_argument("--job-timeout", type=float, default=DEFAULT_JOB_TIMEOUT,
@@ -788,6 +819,26 @@ def main() -> int:
     parser.add_argument("--out-root", type=Path, default=OUT_ROOT)
     args = parser.parse_args()
     mode_name = args.mode or "safe"
+    if mode_name == "targeted":
+        if args.new == bool(args.only):
+            print("error: --targeted 需要且只能指定 --new 或 --only", file=sys.stderr)
+            return 2
+        if args.only and args.base is not None:
+            print("error: --base 只能配合 --new 使用", file=sys.stderr)
+            return 2
+        if args.slots is not None and args.slots != 1:
+            print("error: --targeted 只支持 --slots 1", file=sys.stderr)
+            return 2
+        try:
+            base_ref = inventory.validate_base_ref(args.base or "main")
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+    else:
+        if args.new or args.only or args.base is not None:
+            print("error: --new/--only/--base 只能配合 --targeted 使用", file=sys.stderr)
+            return 2
+        base_ref = "main"
     install_sigterm_handler()
     if args.job_timeout <= 0 or not math.isfinite(args.job_timeout):
         print("error: --job-timeout 必须是 > 0 的有限秒数", file=sys.stderr)
@@ -827,6 +878,8 @@ def main() -> int:
     env["PYTHONPATH"] = str(UITEST_DIR.parent) + (
         ":" + env["PYTHONPATH"] if env.get("PYTHONPATH") else ""
     )
+    if mode_name == "targeted":
+        env["XHAN_UITEST_TARGETED"] = "1"
     # fast 的作业也带 --regress 标记，超时值必须按档位显式给，不能靠 --regress 推断。
     env.setdefault("XHAN_UITEST_TEST_TIMEOUT",
                    "300" if mode_name in ("regress", "deep") else "180")
@@ -834,41 +887,76 @@ def main() -> int:
     rc = 0
     api_proc = None
     try:
-        slots = (cfg.fast_app_slots if mode_name == "fast"
+        slots = (1 if mode_name == "targeted"
+                 else cfg.fast_app_slots if mode_name == "fast"
                  else 1 if mode_name in ("intrusive", "deep") else cfg.app_slots)
         print(f"==> 并行门 {mode_name}：{slots} 个 App slot，失败重跑 {cfg.retry_failed} 次")
         print(f"==> 运行目录：{run_dir}")
 
-        problem = catalog_problems(TESTS_DIR, UITEST_DIR / "CASES.md")
-        if problem:
-            print(f"error: {problem}", file=sys.stderr)
-            return 3
-        all_nodeids = collect_all()
-        if mode_name == "regress":
-            problem = inventory.layout_problems(ROOT, all_nodeids)
-        else:
-            problem = inventory.suite_problems(
-                all_nodeids, json.loads((UITEST_DIR / "targets/xhan_helper/baseline/suite.json").read_text())
+        weights: dict[str, float] = {}
+        selection: dict | None = None
+        if mode_name == "targeted":
+            all_nodeids = collect_all()
+            try:
+                if args.new:
+                    selected, base_commit = inventory.new_nodeids(
+                        ROOT, all_nodeids, base_ref=base_ref,
+                        baseline_rel=str(inventory.DEFAULT_BASELINE.relative_to(ROOT)),
+                    )
+                    label = f"新增用例，baseline {base_ref}@{base_commit[:8]}"
+                    selection = {"kind": "new", "base": base_ref, "merge_base": base_commit}
+                else:
+                    selected = inventory.only_nodeids(args.only, all_nodeids)
+                    label = "显式指定"
+                    selection = {"kind": "only", "nodeids": list(selected)}
+            except ValueError as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 3
+            if not selected:
+                where = f"相对 {base_ref}" if args.new else "指定范围"
+                print(f"error: 没有可运行的用例（{where}）；用 --only 指定目标", file=sys.stderr)
+                return 3
+            target_adapter = importlib.import_module("uitest.targets.xhan_helper.adapter")
+            plan = make_target_plan(
+                selected,
+                api_files=set(target_adapter.API_FILES),
+                meta_ids=set(target_adapter.META_NODEIDS),
             )
-        if problem:
-            print(f"error: {problem}", file=sys.stderr)
-            return 3
+            print(f"==> 子集门 targeted：{len(selected)} 条（{label}）")
+            for nodeid in selected:
+                print(f"  - {nodeid}")
+        else:
+            problem = catalog_problems(TESTS_DIR, UITEST_DIR / "CASES.md")
+            if problem:
+                print(f"error: {problem}", file=sys.stderr)
+                return 3
+            all_nodeids = collect_all()
+            if mode_name == "regress":
+                problem = inventory.layout_problems(ROOT, all_nodeids)
+            else:
+                problem = inventory.suite_problems(
+                    all_nodeids, json.loads((UITEST_DIR / "targets/xhan_helper/baseline/suite.json").read_text())
+                )
+            if problem:
+                print(f"error: {problem}", file=sys.stderr)
+                return 3
 
-        safe, intrusive, regress_ui, api, meta = collect_classes(mode_name)
-        slow = inventory.collect(TESTS_DIR, "slow") if mode_name in ("fast", "deep") else []
-        weights = load_weights(args.out_root)
-        try:
-            plan = make_plan(mode_name, safe, intrusive, regress_ui, api, meta,
-                             slots, all_nodeids, weights, slow=slow)
-        except ValueError as exc:
-            print(f"error: {exc}", file=sys.stderr)
-            return 3
+            safe, intrusive, regress_ui, api, meta = collect_classes(mode_name)
+            slow = inventory.collect(TESTS_DIR, "slow") if mode_name in ("fast", "deep") else []
+            weights = load_weights(args.out_root)
+            try:
+                plan = make_plan(mode_name, safe, intrusive, regress_ui, api, meta,
+                                 slots, all_nodeids, weights, slow=slow)
+            except ValueError as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 3
 
         if args.plan_only:
             print(f"==> 计划（{mode_name}；历史耗时 {len(weights)} 条）")
+            shard_prefix = "targeted" if mode_name == "targeted" else "safe"
             for index, shard in enumerate(plan["app_shards"]):
                 load = sum(weights.get(nodeid, 0) for nodeid in shard)
-                print(f"  safe-{index:<2} {len(shard):3d} 条"
+                print(f"  {shard_prefix}-{index:<2} {len(shard):3d} 条"
                       + (f" ≈ {load:.0f}s" if weights else ""))
             if plan["exclusive"]:
                 print(f"  exclusive {len(plan['exclusive'])} 条（drain 后独占）")
@@ -882,10 +970,12 @@ def main() -> int:
         slugs.append(base_slug)
 
         jobs: list[Job] = []
+        shard_prefix = "targeted" if mode_name == "targeted" else "safe"
         for index, shard in enumerate(plan["app_shards"]):
             job = Job(
-                id=f"safe-{index}", kind="ui", slug=f"{run_id}-{index}", nodeids=tuple(shard),
-                out=run_dir / f"safe-{index}", regress=mode_name in ("regress", "fast"),
+                id=f"{shard_prefix}-{index}", kind="ui", slug=f"{run_id}-{index}",
+                nodeids=tuple(shard), out=run_dir / f"{shard_prefix}-{index}",
+                regress=mode_name in ("regress", "fast", "targeted"),
                 port_start=18100 + index * 10,
             )
             jobs.append(job)
@@ -907,8 +997,11 @@ def main() -> int:
         all_jobs = jobs + ([exclusive_job] if exclusive_job else []) + ([api_job] if api_job else [])
         slugs += [job.slug for job in all_jobs]
         # 提前写清理/计划清单：daemon 清理钩子与 metrics 在崩溃/取消时也能读。
-        write_run_manifests(run_dir, base_slug, all_jobs, plan,
-                            mode_name=mode_name, slots=slots, all_nodeids=all_nodeids)
+        write_run_manifests(
+            run_dir, base_slug, all_jobs, plan, mode_name=mode_name, slots=slots,
+            all_nodeids=selected if mode_name == "targeted" else all_nodeids,
+            selection=selection,
+        )
 
         build_rc, build_seconds, build_log = run_build(
             mode_name, base_slug, run_dir / "build", env)
@@ -964,7 +1057,7 @@ def main() -> int:
 
         report, report_rc = aggregate(
             results, build_rc, build_seconds, build_log, run_dir / "build",
-            run_dir, run_id, base_meta, env,
+            run_dir, run_id, base_meta, env, mode_name=mode_name,
         )
         print("==> 结果")
         for result in results:

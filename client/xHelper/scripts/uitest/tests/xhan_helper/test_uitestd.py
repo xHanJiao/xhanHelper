@@ -211,6 +211,18 @@ def test_cli_submit_validation_rejects_bad_manifest_and_options(tmp_path):
                    "--mem-hint-mb", "0").returncode == 2
     assert run_cli(env, "submit", "--worktree", str(wt), "--fast",
                    "--timeout", "0").returncode == 2
+    # targeted 选择参数校验：模式冲突、--new/--only 互斥、非法 nodeid/ref
+    for extra in (
+        ("--new", "--fast"),
+        ("--new", "--only", "tests/xhan_helper/test_a.py::test_a"),
+        ("--only", "not-a-nodeid"),
+        ("--only", "tests/xhan_helper/../x.py::test_a"),
+        ("--base", "main", "--fast"),
+        ("--new", "--base=-bad"),
+        ("--new", "--slots", "2"),
+    ):
+        proc = run_cli(env, "submit", "--worktree", str(wt), *extra)
+        assert proc.returncode == 2, (extra, proc.stderr)
 
 
 def test_config_defaults_unknown_warning_invalid_and_file_load(tmp_path):
@@ -221,7 +233,9 @@ def test_config_defaults_unknown_warning_invalid_and_file_load(tmp_path):
     assert cfg["queue"]["keep_jobs"] == 100 and cfg["queue"]["keep_daemon_events"] == 200
     app = cfg["apps"][target.QUEUE_APP_ID]
     assert app["timeouts"]["fast"] == 1800 and app["timeouts"]["deep"] == 14400
+    assert app["timeouts"]["targeted"] == 1800
     assert app["resource_guard"]["mode_templates"]["fast"]["slots"] == 2
+    assert app["resource_guard"]["mode_templates"]["targeted"]["slots"] == 1
 
     cfg, warnings, errors = uitestd.validate_config({
         "version": 1, "queue": {"keep_jobs": 50, "bogus": 1},
@@ -1016,11 +1030,13 @@ def test_daemon_reload_signal_and_status_json(tmp_path):
 
 
 def test_run_parallel_guard_blocks_direct_and_allows_plan_only(tmp_path):
-    """daemon 活跃时直接 run_parallel.sh 退出 2 并提示 submit；--plan-only 放行。"""
+    """daemon 活跃时直接跑设备门退出 2 并提示 submit；--plan-only/--doctor 放行。"""
     env = _env(tmp_path)
     state = tmp_path / "state"
     _write_fast_config(state)
     script = SCRIPTS_DIR / "uitest/run_parallel.sh"
+    ui_script = SCRIPTS_DIR / "uitest/run_uitest.sh"
+    guard_script = SCRIPTS_DIR / "uitest/queue_guard.sh"
     with daemon_running(env, tmp_path):
         blocked = subprocess.run(["bash", str(script), "--fast"], cwd=str(SCRIPTS_DIR),
                                  env=env, capture_output=True, text=True, timeout=20)
@@ -1030,3 +1046,162 @@ def test_run_parallel_guard_blocks_direct_and_allows_plan_only(tmp_path):
                               env=env, capture_output=True, text=True, timeout=60)
         assert plan.returncode == 0, plan.stderr
         assert "计划" in plan.stdout
+        for args, hint in ((["--ship"], "--ship"), (["--regress"], "--regress"),
+                           ([], "--safe"), (["--dev-server"], "--safe")):
+            blocked_ui = subprocess.run(
+                ["bash", str(ui_script), *args], cwd=str(SCRIPTS_DIR), env=env,
+                capture_output=True, text=True, timeout=20,
+            )
+            assert blocked_ui.returncode == 2, (args, blocked_ui.stderr)
+            assert "uitestd submit" in blocked_ui.stderr and hint in blocked_ui.stderr
+        doctor = subprocess.run(["bash", str(ui_script), "--doctor"], cwd=str(SCRIPTS_DIR),
+                                env=env, capture_output=True, text=True, timeout=30)
+        assert doctor.returncode == 0, doctor.stderr
+        # targeted 直跑被拦时保留 --new/--base 或 --only 参数提示（含 = 写法与乱序参数）
+        for args, expects in (
+            (["--targeted", "--new", "--base", "main"], ("--new", "--base", "main")),
+            (["--base", "main", "--targeted", "--new"], ("--new", "--base", "main")),
+            (["--targeted", "--new", "--base=main"], ("--new", "--base", "main")),
+            (["--targeted", "--only", "tests/xhan_helper/test_a.py::test_one"],
+             ("--only", "tests/xhan_helper/test_a.py::test_one")),
+            (["--targeted", "--only=tests/xhan_helper/test_a.py::test_one"],
+             ("--only", "tests/xhan_helper/test_a.py::test_one")),
+        ):
+            blocked_target = subprocess.run(
+                ["bash", str(script), *args], cwd=str(SCRIPTS_DIR), env=env,
+                capture_output=True, text=True, timeout=20,
+            )
+            assert blocked_target.returncode == 2, blocked_target.stderr
+            assert "uitestd submit" in blocked_target.stderr
+            for text in expects:
+                assert text in blocked_target.stderr, blocked_target.stderr
+            assert "--safe" not in blocked_target.stderr
+
+    # probe 区分 unknown：锁被持有但 queue.db 不可读时不能伪装 inactive 放行
+    broken_env = _env(tmp_path / "broken")
+    broken_state = Path(broken_env["XHAN_UITEST_QUEUE_DIR"])
+    broken_state.mkdir(parents=True, exist_ok=True)
+    (broken_state / "queue.db").write_text("not sqlite", encoding="utf-8")
+    old_lock_dir = locks.LOCK_DIR
+    locks.LOCK_DIR = Path(broken_env["XHAN_UITEST_LOCK_DIR"])
+    fd = locks.acquire("daemon", timeout=0)
+    try:
+        unknown = run_cli(broken_env, "probe")
+        assert unknown.returncode == 2
+        assert "unknown" in unknown.stdout and "不可读" in unknown.stderr
+    finally:
+        os.close(fd)
+        locks.LOCK_DIR = old_lock_dir
+
+    # fake python3：probe 可控；catalog/inventory 预检放行；其余 python 调用返回 42，验证守卫豁免而不真构建
+    fake_bin = tmp_path / "fake-bin"
+    fake_bin.mkdir()
+    fake_log = tmp_path / "fake-python.log"
+    fake_py = fake_bin / "python3"
+    fake_py.write_text(
+        "#!/bin/bash\n"
+        "[ -n \"${FAKE_PY_LOG:-}\" ] && echo \"$*\" >> \"$FAKE_PY_LOG\"\n"
+        "if [ \"$1\" = \"-m\" ] && [ \"$2\" = \"uitest.drivers.uitestd\" ] "
+        "&& [ \"$3\" = \"probe\" ]; then\n"
+        "  [ -n \"${FAKE_PROBE_OUT:-}\" ] && printf '%s\\n' \"$FAKE_PROBE_OUT\"\n"
+        "  exit \"${FAKE_PROBE_RC:-0}\"\n"
+        "fi\n"
+        "if [ \"$1\" = \"-m\" ] && { [ \"$2\" = \"uitest.drivers.catalog\" ] "
+        "|| [ \"$2\" = \"uitest.drivers.inventory\" ]; }; then\n"
+        "  exit 0\n"
+        "fi\n"
+        "exit 42\n", encoding="utf-8",
+    )
+    os.chmod(fake_py, 0o755)
+    fake_env = {**env, "PATH": f"{fake_bin}:/usr/bin:/bin", "FAKE_PY_LOG": str(fake_log),
+                "FAKE_PROBE_OUT": "active", "FAKE_PROBE_RC": "0"}
+    for args in (["--build-only"], ["--ship", "--build-only"],
+                 ["--regress", "--build-only"], ["--dev-server", "--", "-k", "foo"]):
+        fake_log.write_text("", encoding="utf-8")
+        exempt = subprocess.run(["bash", str(ui_script), *args], cwd=str(SCRIPTS_DIR),
+                                env=fake_env, capture_output=True, text=True, timeout=20)
+        assert exempt.returncode == 42, (args, exempt.stderr)
+        calls = fake_log.read_text(encoding="utf-8")
+        if "--dev-server" not in args:
+            # build-only 不抢 gate 锁（daemon 可能正持锁），应直接走到 instance 锁
+            assert "locks.py run --timeout 0 gate" not in calls, (args, calls)
+        assert "locks.py run instance:uitest-probe" in calls, (args, calls)
+    # probe 异常（rc=1 但不是 inactive）必须 fail-closed 拦截
+    failing_env = {**fake_env, "FAKE_PROBE_OUT": "", "FAKE_PROBE_RC": "1"}
+    failed_probe = subprocess.run(
+        ["bash", "-c", f'. "{guard_script}"; uitestd_guard_or_exit "$1" "--fast" test',
+         "_", str(SCRIPTS_DIR)],
+        cwd=str(SCRIPTS_DIR), env=failing_env, capture_output=True, text=True, timeout=20,
+    )
+    assert failed_probe.returncode == 2 and "probe 异常" in failed_probe.stderr
+    inactive_env = {**fake_env, "FAKE_PROBE_OUT": "inactive", "FAKE_PROBE_RC": "1"}
+    inactive = subprocess.run(
+        ["bash", "-c", f'. "{guard_script}"; uitestd_guard_or_exit "$1" "--fast" test',
+         "_", str(SCRIPTS_DIR)],
+        cwd=str(SCRIPTS_DIR), env=inactive_env, capture_output=True, text=True, timeout=20,
+    )
+    assert inactive.returncode == 0, inactive.stderr
+    # 队列子进程环境变量放行共用守卫（helper + run_uitest.sh + run_parallel.sh 脚本级）
+    bypass = subprocess.run(
+        ["bash", "-c", f'. "{guard_script}"; uitestd_guard_or_exit "$1" "--fast" test',
+         "_", str(SCRIPTS_DIR)],
+        cwd=str(SCRIPTS_DIR), env={**env, "XHAN_UITEST_QUEUE_JOB": "job-test"},
+        capture_output=True, text=True, timeout=20,
+    )
+    assert bypass.returncode == 0, bypass.stderr
+    queue_env = {**fake_env, "XHAN_UITEST_QUEUE_JOB": "job-test"}
+    for cmd in ([str(ui_script), "--ship"], [str(script), "--fast"]):
+        bypass_script = subprocess.run(["bash", *cmd], cwd=str(SCRIPTS_DIR),
+                                       env=queue_env, capture_output=True, text=True, timeout=20)
+        assert bypass_script.returncode == 42, (cmd, bypass_script.stderr)
+
+
+def test_targeted_submit_daemon_argv_and_resources(tmp_path):
+    """--new/--only 提交为 targeted 模式：1 slot、资源模板、daemon argv 透传选择参数。"""
+    env = _env(tmp_path)
+    state = tmp_path / "state"
+    _write_fast_config(state)
+    wt = make_worktree(tmp_path, sleep=0.05)
+    nodeid = "tests/xhan_helper/test_a.py::test_one"
+    with daemon_running(env, tmp_path):
+        run_only = tmp_path / "run-only"
+        p = run_cli(env, "submit", "--worktree", str(wt), "--only", nodeid,
+                    "--only", "tests/xhan_helper/test_a.py::test_two",
+                    "--out-root", str(run_only), "--json")
+        assert p.returncode == 0, p.stderr
+        job = json.loads(p.stdout)["id"]
+        w = run_cli(env, "wait", job, "--json")
+        assert w.returncode == 0, w.stderr
+        data = json.loads(w.stdout)
+        assert data["mode"] == "targeted" and data["resolved_mode"] == "targeted"
+        logs = run_cli(env, "logs", job, "--tail", "50").stdout
+        assert "fake args: --targeted --slots 1" in logs
+        assert f"--only {nodeid}" in logs
+        store = QueueStore.open_existing(queue_store.db_path_for(state))
+        try:
+            row = store.get_job(job)
+            req = json.loads(row["request_json"])
+            res = json.loads(row["resources_json"])
+        finally:
+            store.close()
+        assert req["select"] == {"kind": "only", "nodeids": [nodeid,
+                                                              "tests/xhan_helper/test_a.py::test_two"]}
+        assert req["slots"] == 1 and res["slots"] == 1
+        assert data["metrics"] and data["metrics"][0]["effective_slots"] == 1
+
+        run_new = tmp_path / "run-new"
+        p2 = run_cli(env, "submit", "--worktree", str(wt), "--new", "--base", "main",
+                     "--out-root", str(run_new), "--json")
+        assert p2.returncode == 0, p2.stderr
+        job2 = json.loads(p2.stdout)["id"]
+        w2 = run_cli(env, "wait", job2, "--json")
+        assert w2.returncode == 0, w2.stderr
+        logs2 = run_cli(env, "logs", job2, "--tail", "50").stdout
+        assert "fake args: --targeted --slots 1" in logs2
+        assert "--new --base main" in logs2
+        store = QueueStore.open_existing(queue_store.db_path_for(state))
+        try:
+            req2 = json.loads(store.get_job(job2)["request_json"])
+        finally:
+            store.close()
+        assert req2["select"] == {"kind": "new", "base": "main"}

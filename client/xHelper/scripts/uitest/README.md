@@ -125,8 +125,9 @@ $UITESTD daemon uninstall [--force] [--purge]
     修改后 `$UITESTD daemon reload`（或 SIGHUP）热读，非法配置保留旧值并写 `config_reload_error`；
   - `daemon.env`（可选，0600）：只放非敏感环境（额外 PATH、代理、`DEVELOPER_DIR`）；含
     `*_API_KEY`/`*_TOKEN*`/`*_PASSWORD*`/`*_SECRET*` 键会被拒绝；密钥仍只在 worktree `server/.env`/Keychain
-    （daemon 不继承调用者 shell 环境，自起后端需要的 `LLM_API_KEY` / `EMBEDDING_API_KEY` 等必须写在
-    worktree `server/.env`，缺失会报 `llm.api_key is required`）；
+    （daemon 不继承调用者 shell 环境；**新 worktree 若没有自己的 `server/.env`，先从主 worktree 复制一份**
+    （已 gitignore）；自起后端需要的 `LLM_API_KEY` / `EMBEDDING_API_KEY` 等必须写在 worktree `server/.env`，
+    缺失会报 `llm.api_key is required`）；
   - `helper/xhanHelperUitestd.app`：固定 TCC 身份 helper（bundle id `cn.xhan.xhanHelper.uitestd`，Apple Development 签名）。
 - **运行环境与 TCC 授权**：LaunchAgent 不继承终端/IDE 权限，daemon 只带白名单环境（固定 PATH 含
   `/opt/homebrew/bin`，有 node/npm/go/agent-desktop/peekaboo）并通过固定 helper 启动。首次 `daemon install`

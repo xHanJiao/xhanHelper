@@ -45,12 +45,11 @@ PREAMBLE = """## 怎么跑
 所有 UI 门统一提交设备队列（不要绕过队列直接跑 UI 门）：
 
 - 开发完工作区先跑新增用例：`client/xHelper/scripts/uitest/uitestd submit --worktree . --new --wait`
+  （自动只选相对 `main` 新增的 nodeid；改已有测试要显式列条目）
 - 指定一两条：`client/xHelper/scripts/uitest/uitestd submit --worktree . --only tests/xhan_helper/test_x.py::test_name --wait`（`--only` 可重复）
 - 日常快档（≤5 分钟，不碰鼠标/前台）：`client/xHelper/scripts/uitest/uitestd submit --worktree . --fast --wait`
-- 只跑侵入（需要电脑空闲）：`client/xHelper/scripts/uitest/uitestd submit --worktree . --intrusive --wait`
-- 夜间补差（侵入 + slow）：`client/xHelper/scripts/uitest/uitestd submit --worktree . --deep --wait`
-- 完整回归（含侵入 / 大数据）：`client/xHelper/scripts/uitest/uitestd submit --worktree . --regress --wait`
-- 睡前补证据：`client/xHelper/scripts/uitest/uitestd submit --worktree . --auto --wait`
+- 其它档位同形：`--safe` / `--intrusive`（需电脑空闲）/ `--deep`（夜间补差）/ `--regress`（完整回归）/ `--auto`（睡前）
+- 新 worktree 缺 `server/.env` 先从主 worktree 复制一份（已 gitignore；至少含 `LLM_API_KEY` / `EMBEDDING_API_KEY`），否则自起后端报 `llm.api_key is required`
 - 标 `intrusive` 的用例要求电脑空闲；有人操作时会自动跳过。
 """
 

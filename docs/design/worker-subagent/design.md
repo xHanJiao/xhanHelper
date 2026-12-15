@@ -311,7 +311,7 @@ worker 协议影响 SSE `subagent` 事件与 task 卡片。用户在场 → 手�
 - `worker_result` 增加 `task_id` / `state` 属性，便于主循环续跑与展示；字段与总长限制不变。
 - worker 单条工具结果上限固定为客户端注入预算（约 20KB），避免运行中 enable files 后读页被旧预算截断。
 - plan 模式保持原只读工具集不变（本期不缩）。
-- task 的 browser / content 组按不可信来源处理（taint），主循环后续写操作需要确认。
+- task 的 browser / content 组结果包不可信信封；taint 写门控已于 2026-12-14 拆除（见 `docs/design/browser-agent-hardening/design.md`）。
 - 主循环仍保留 `bookkeeping` / `reminder` / `record_memory` / `plan` / `image_gen` / `agent` / `datetime` / `calculator` / `task` / `fs` 只读 / `shell.run`；完整工具目录不再注入 prompt。
 
 ### 14.3 已验证

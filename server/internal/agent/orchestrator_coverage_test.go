@@ -855,30 +855,6 @@ func TestOrchestrator_RunFinalRoundNotDone(t *testing.T) {
 	}
 }
 
-func TestOrchestrator_HandleOneRoundResponseMarksTainted(t *testing.T) {
-	reg := tool.NewRegistry()
-	reg.Register(&covTool{name: "web", fns: map[string]func(*tool.ExecuteContext, json.RawMessage) *tool.Result{
-		"search": func(*tool.ExecuteContext, json.RawMessage) *tool.Result {
-			return &tool.Result{Success: true, Data: json.RawMessage(`{"results":[]}`)}
-		},
-	}})
-	o := newTestOrchestrator(&mockMsgRepo{}, &mockConvRepo{})
-	o.registry = reg
-	req := &RunRequest{ConversationID: "c1", UserID: "u1"}
-	state := newReActState(req, &model.Message{ID: "u1", XMLContext: strPtr("<user_query>q</user_query>")})
-	msg := llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{
-		{ID: "c1", Function: llm.ToolCallFunction{Name: "web__search", Arguments: "{}"}},
-	}}
-	events := make(chan *llm.StreamEvent, 32)
-	done := o.handleOneRoundResponse(context.Background(), events, msg, req, "sys", nil, state)
-	if done {
-		t.Fatal("有工具调用应继续循环")
-	}
-	if !state.tainted {
-		t.Fatal("web 成功结果应把本轮标记为 tainted")
-	}
-}
-
 func TestOrchestrator_ExecuteConcurrentlyRecoversPanic(t *testing.T) {
 	reg := tool.NewRegistry()
 	reg.Register(&covTool{name: "boom", fns: map[string]func(*tool.ExecuteContext, json.RawMessage) *tool.Result{
@@ -917,7 +893,7 @@ func TestOrchestrator_ExecuteClientToolBridgeNilPanics(t *testing.T) {
 	}()
 	(&Orchestrator{}).executeClientTool(context.Background(), make(chan *llm.StreamEvent, 1),
 		"u1", "c1", "t1", tool.ToolCall{Tool: "browser", Function: "browser_navigate"},
-		model.ConvModeWork, "main:c1", false)
+		model.ConvModeWork, "main:c1")
 }
 
 // —— 剩余可达分支 ——

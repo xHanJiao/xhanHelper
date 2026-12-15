@@ -30,7 +30,6 @@ type SubAgentRunOptions struct {
 	TurnID       string                  // 父 turn ID（subagent 继承，客户端子事件归组用）；后台任务为空
 	ClientTools  []ClientToolInfo        // 透传客户端工具定义（子任务依赖 macOS 客户端）
 	MainEvents   chan<- *llm.StreamEvent // 主 SSE events 通道（子循环需转发 client_tool_call 给客户端）
-	Tainted      bool                    // 父 Run 已读过网页/浏览器内容：子 agent 继承，客户端 sink 继续强制确认
 }
 
 // WorkerWrite — worker 子任务产生的用户可见副作用（文档/灵阅写），供主循环出卡片。
@@ -53,7 +52,7 @@ type SubAgentRunResult struct {
 	// 超时/失败时 Text 仍为 envelope，summary/failed 里带部分成果。
 	ConvID    string        // 子会话 ID
 	State     string        // 执行状态：completed | timeout | failed。空默认 completed
-	Untrusted bool          // worker 实际读过 web/browser 页面内容（主循环据此打 taint）
+	Untrusted bool          // worker 实际读过 web/browser 页面内容（主循环据此包来源信封）
 	Writes    []WorkerWrite // 本次任务产生的用户可见副作用
 }
 

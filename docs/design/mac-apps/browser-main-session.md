@@ -73,7 +73,7 @@
 ## 七、风险与已知限制
 
 1. **主循环 token 微增**：客户端在线时每轮多一行 browser 目录（约 28 个函数名），无 schema；启用后同窗口持久化，成本随轮次摊薄。
-2. **主会话 agent 可自发浏览**：L3 确认仍在（`open` 免确认、`download` 必确认），读仅 L1；agent 自己的标签读写通常免确认。**2026-12-02 起**本轮读过网页/浏览器内容后（tainted），agent 自己标签上的写操作、download、fs/shell 写也会强制确认（见 `docs/design/browser-agent-hardening/design.md`）。
+2. **主会话 agent 可自发浏览**：L3 确认仍在（`open` 免确认、`download` 必确认），读仅 L1；agent 自己的标签读写通常免确认。~~**2026-12-02 起**本轮读过网页/浏览器内容后（tainted），agent 自己标签上的写操作、download、fs/shell 写也会强制确认~~（taint 门已于 2026-12-14 拆除，见 `docs/design/browser-agent-hardening/design.md`）。
 3. **主循环无 `ui__ask_user`**：撞验证码/登录墙时 LLM 那句"调用 ask_user"在主循环是死指令；客户端自动升栏 + 系统通知仍触发，用户不会无感。以后要补闭环，复用 `appendAskUserTool` 注入主循环即可。
 4. **"接管已有页比另开新页更稳"**：按用户实际反馈采纳（另开新页可能重新触发站点风控），未做真机 A/B 验证；真机验收时值得顺手确认同一 WKWebView 进程内新开 tab 是否复用登录态。
 5. **读类结果预算未收紧（评审 P2）**：子任务 `web_explore` 单次工具结果截断 2000 字符（`subagent.go:228`），主循环走 `clientToolInjectBudgetBytes = 20000`（10×）。`browser` 回主循环后，`read(full/article)` 的长页正文最多 20KB 直接进主对话并落库长驻历史、每轮重放（此前只以 2000 字摘要进子循环、由子任务结论收口）。取舍：要么接受主历史变胖 + 热点轮次成本上升，要么给 browser 读类结果单独定更小的注入预算（或在提示里强制先 `outline`/`article`）。**本期接受现状**。
@@ -81,4 +81,5 @@
 
 ## 八、后续变更
 
+- **2026-12-14（taint 门拆除）**：客户端 tainted 确认（跨站 open、浏览器交互、fs/shell 写）与服务端 tainted 写拦截全部移除；`client_tool_call` 不再下发 `tainted`，子 agent 不再继承。保留 `untrusted` 信封与提示、用户标签写确认、L4 确认。见 `docs/design/browser-agent-hardening/design.md`。
 - **2026-12-02（浏览器 Agent 加固 P0）**：新增不可信来源标记 + 本轮 taint。`browser` / `web` / `task(web_explore)` 的成功结果在 LLM 上下文与落库消息里包 `untrusted` 信封；tainted 后客户端 sink（用户标签写、浏览器交互、download、fs/shell 写、日历写、跨域 open）强制确认，服务端 `record_memory` / `document` 写先拦断并要求模型问用户。**完全信任不再自动授权用户标签写**：同一 owner 任务内首次确认后仍免再确认。见 `docs/design/browser-agent-hardening/design.md`。

@@ -268,7 +268,6 @@ func (t *TaskTool) Execute(ec *ExecuteContext, funcName string, args json.RawMes
 		TurnID:       ec.TurnID,
 		ClientTools:  ec.ClientTools,
 		MainEvents:   ec.Events,
-		Tainted:      ec.Tainted,
 	}
 	result := t.runner.RunSubAgent(ec.Ctx, opts)
 

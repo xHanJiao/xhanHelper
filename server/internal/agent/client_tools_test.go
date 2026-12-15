@@ -229,7 +229,7 @@ func TestExecuteClientTool_TimeoutNotUnavailable(t *testing.T) {
 	o := &Orchestrator{clientBridge: NewClientToolBridge(), clientToolTimeout: 50 * time.Millisecond}
 	events := make(chan *llm.StreamEvent, 16)
 
-	r, unavailable := o.executeClientTool(context.Background(), events, "u1", "c1", "t1", tool.ToolCall{Tool: "browser", Function: "navigate"}, "", "main", false)
+	r, unavailable := o.executeClientTool(context.Background(), events, "u1", "c1", "t1", tool.ToolCall{Tool: "browser", Function: "navigate"}, "", "main")
 	if r.Success {
 		t.Error("expected failure on timeout")
 	}
@@ -238,6 +238,59 @@ func TestExecuteClientTool_TimeoutNotUnavailable(t *testing.T) {
 	}
 	if !strings.Contains(r.Error, "超时") || !strings.Contains(r.Error, "重试") {
 		t.Errorf("unexpected error: %s", r.Error)
+	}
+}
+
+// client_tool_call 契约：不再下发 tainted；turn_id / call_id / tool_name 保持。
+func TestExecuteClientTool_PayloadContract(t *testing.T) {
+	o := &Orchestrator{clientBridge: NewClientToolBridge(), clientToolTimeout: 2 * time.Second}
+	events := make(chan *llm.StreamEvent, 16)
+	got := make(chan map[string]json.RawMessage, 1)
+
+	go func() {
+		for evt := range events {
+			if evt.Type != "client_tool_call" {
+				continue
+			}
+			var payload map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(evt.Content), &payload); err != nil {
+				t.Errorf("bad client_tool_call payload: %v", err)
+				got <- nil
+				return
+			}
+			got <- payload
+			var p struct {
+				CallID string `json:"call_id"`
+			}
+			if err := json.Unmarshal([]byte(evt.Content), &p); err != nil {
+				t.Errorf("bad call_id: %v", err)
+				return
+			}
+			_ = o.clientBridge.OnResult(p.CallID, "u1", ClientToolResult{Result: json.RawMessage(`{}`)})
+			return
+		}
+	}()
+
+	r, unavailable := o.executeClientTool(context.Background(), events, "u1", "c1", "turn-9",
+		tool.ToolCall{Tool: "browser", Function: "agent_browser_open"}, "", "main")
+	if !r.Success || unavailable {
+		t.Fatalf("expected success, got %+v unavailable=%v", r, unavailable)
+	}
+	payload := <-got
+	if payload == nil {
+		t.Fatal("no client_tool_call payload captured")
+	}
+	if _, exists := payload["tainted"]; exists {
+		t.Fatal("client_tool_call payload 不应再含 tainted 字段")
+	}
+	for _, key := range []string{"call_id", "tool_name", "turn_id"} {
+		if _, exists := payload[key]; !exists {
+			t.Errorf("payload 缺少 %s 字段", key)
+		}
+	}
+	var turn string
+	if err := json.Unmarshal(payload["turn_id"], &turn); err != nil || turn != "turn-9" {
+		t.Errorf("turn_id 应透传 turn-9, got %q err=%v", turn, err)
 	}
 }
 
@@ -264,7 +317,7 @@ func TestExecuteClientTool_ResultDelivered(t *testing.T) {
 		}
 	}()
 
-	r, unavailable := o.executeClientTool(context.Background(), events, "u1", "c1", "t1", tool.ToolCall{Tool: "browser", Function: "navigate"}, "", "main", false)
+	r, unavailable := o.executeClientTool(context.Background(), events, "u1", "c1", "t1", tool.ToolCall{Tool: "browser", Function: "navigate"}, "", "main")
 	if !r.Success || unavailable {
 		t.Fatalf("expected success, got %+v unavailable=%v", r, unavailable)
 	}
@@ -301,7 +354,7 @@ func TestExecuteClientTool_ForwardsOwner(t *testing.T) {
 	}()
 
 	r, unavailable := o.executeClientTool(context.Background(), events, "u1", "c1", "",
-		tool.ToolCall{Tool: "browser", Function: "agent_browser_close"}, "", "subagent:sub-9", false)
+		tool.ToolCall{Tool: "browser", Function: "agent_browser_close"}, "", "subagent:sub-9")
 	if !r.Success || unavailable {
 		t.Fatalf("expected success, got %+v unavailable=%v", r, unavailable)
 	}

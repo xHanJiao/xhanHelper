@@ -105,22 +105,6 @@ func (o *Orchestrator) executeConcurrently(ctx context.Context, events chan<- *l
 
 	var clientCallIdxs []int // 客户端工具下标，串行执行（见设计文档第五节）
 
-	// 本批只要含不可信内容来源，就按 tainted 门控整批写操作：
-	// 同轮并行时结果还没返回，但写调用已经生成——不能等结果回来才置位。
-	// task 不参与预扫：content/browser 组只是「能联网」，不代表这次真的读了；
-	// 实际读过由 worker 结果里的 untrusted 标记在结果返回后置 state.tainted（下一轮生效）。
-	// 同批写在结果返回前本来就看不到 worker 读到的内容，不能按组名连坐。
-	batchTainted := state.tainted
-	for i := range toolCalls {
-		if toolCalls[i].Tool == "task" {
-			continue
-		}
-		if untrustedContentSource(toolCalls[i]) {
-			batchTainted = true
-			break
-		}
-	}
-
 	for i, tc := range toolCalls {
 		if clientIdx[tc.Tool] {
 			clientCallIdxs = append(clientCallIdxs, i)
@@ -140,13 +124,6 @@ func (o *Orchestrator) executeConcurrently(ctx context.Context, events chan<- *l
 			continue
 		}
 
-		// tainted 时服务端持久化写先拦断，让模型先问用户（客户端工具另由确认条门控）。
-		if batchTainted && isTaintedServerWrite(tc) {
-			log.Printf("[orch] tainted write blocked: %s.%s", tc.Tool, tc.Function)
-			results[i] = toolExecResult{tc: tc, result: &tool.Result{Success: false, Error: taintedWriteBlockedError(tc)}}
-			continue
-		}
-
 		wg.Add(1)
 		go func(idx int, call tool.ToolCall) {
 			defer wg.Done()
@@ -161,10 +138,7 @@ func (o *Orchestrator) executeConcurrently(ctx context.Context, events chan<- *l
 						r = &tool.Result{Success: false, Error: fmt.Sprintf("工具执行异常: %v", p)}
 					}
 				}()
-				// task 与其它工具同一套 taint：预扫只看本批之前 state + 非 task 的不可信来源，
-				// worker 实际读网由结果 untrusted 在下一轮置位。
-				execTainted := batchTainted
-				ec := &tool.ExecuteContext{Ctx: ctx, UserID: userID, ConvID: convID, TurnID: turnID, ToolCallID: call.ID, Mode: mode, Events: events, ClientTools: clientTools, UserImageIDs: state.userImageIDs, Tainted: execTainted}
+				ec := &tool.ExecuteContext{Ctx: ctx, UserID: userID, ConvID: convID, TurnID: turnID, ToolCallID: call.ID, Mode: mode, Events: events, ClientTools: clientTools, UserImageIDs: state.userImageIDs}
 				r = registry.ExecuteByName(ec, call.Tool, call.Function, call.Args)
 			}()
 
@@ -194,7 +168,7 @@ func (o *Orchestrator) executeConcurrently(ctx context.Context, events chan<- *l
 				Error: fmt.Sprintf("主循环无权调用客户端工具 '%s__%s'（写操作/浏览器必须通过 task worker）", tc.Tool, tc.Function)}}
 			continue
 		}
-		r, unavailable := o.executeClientTool(ctx, events, userID, convID, turnID, tc, mode, mainOwner(convID), batchTainted)
+		r, unavailable := o.executeClientTool(ctx, events, userID, convID, turnID, tc, mode, mainOwner(convID))
 		if unavailable {
 			state.clientToolsUnavailable = true
 		}
@@ -208,7 +182,7 @@ func (o *Orchestrator) executeConcurrently(ctx context.Context, events chan<- *l
 // executeClientTool 将工具调用经桥中转到客户端执行，阻塞等待 HTTP 回传。
 // 第二个返回值表示客户端不可用（断连/超时），调用方据此对本次 Run 内后续客户端工具快速失败。
 // 实现委托共享的 clientToolCaller（orchestrator / MiniReAct 共用，见 client_tools.go）。
-func (o *Orchestrator) executeClientTool(ctx context.Context, events chan<- *llm.StreamEvent, userID, convID, turnID string, call tool.ToolCall, mode string, owner string, tainted bool) (*tool.Result, bool) {
+func (o *Orchestrator) executeClientTool(ctx context.Context, events chan<- *llm.StreamEvent, userID, convID, turnID string, call tool.ToolCall, mode string, owner string) (*tool.Result, bool) {
 	if o.clientBridge == nil {
 		// 接线 bug：请求携带了 client_tools 却没有注入桥，炸在明处
 		panic("[orch] clientBridge is nil but client tool call dispatched")
@@ -229,7 +203,7 @@ func (o *Orchestrator) executeClientTool(ctx context.Context, events chan<- *llm
 			}
 		},
 		func(evt *llm.StreamEvent) { o.sendEvent(events, evt) },
-		userID, call, mode, owner, convID, turnID, tainted) // 标签归属：主循环 mainOwner(convID)，子任务 "subagent:<convID>"
+		userID, call, mode, owner, convID, turnID) // 标签归属：主循环 mainOwner(convID)，子任务 "subagent:<convID>"
 }
 
 // —— DB 保存 ——

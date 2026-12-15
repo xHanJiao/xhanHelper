@@ -3,9 +3,8 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"strings"
+	"sync/atomic"
 	"testing"
-	"time"
 
 	"xhan-helper/internal/llm"
 	"xhan-helper/internal/model"
@@ -117,79 +116,13 @@ func TestToolResultIsUntrusted(t *testing.T) {
 	}
 }
 
-func TestIsTaintedServerWrite(t *testing.T) {
-	cases := []struct {
-		tc   tool.ToolCall
-		want bool
-	}{
-		{tool.ToolCall{Tool: "record_memory", Function: "record_memory"}, true},
-		{tool.ToolCall{Tool: "document", Function: "create_document"}, true},
-		{tool.ToolCall{Tool: "document", Function: "update_document"}, true},
-		{tool.ToolCall{Tool: "document", Function: "delete_document"}, true},
-		{tool.ToolCall{Tool: "document", Function: "reply_annotation"}, true},
-		{tool.ToolCall{Tool: "document", Function: "get_document"}, false},
-		{tool.ToolCall{Tool: "agent", Function: "create_agent"}, true},
-		{tool.ToolCall{Tool: "agent", Function: "update_agent"}, true},
-		{tool.ToolCall{Tool: "agent", Function: "bind_agent"}, true},
-		{tool.ToolCall{Tool: "agent", Function: "unbind_agent"}, true},
-		{tool.ToolCall{Tool: "agent", Function: "find_agent"}, false},
-		{tool.ToolCall{Tool: "html", Function: "create"}, true},
-		{tool.ToolCall{Tool: "html", Function: "patch"}, true},
-		{tool.ToolCall{Tool: "html", Function: "delete"}, true},
-		{tool.ToolCall{Tool: "html", Function: "get"}, false},
-		{tool.ToolCall{Tool: "reminder", Function: "create_reminder"}, false},
-		{tool.ToolCall{Tool: "browser", Function: "agent_browser_click"}, false},
-	}
-	for _, c := range cases {
-		if got := isTaintedServerWrite(c.tc); got != c.want {
-			t.Errorf("isTaintedServerWrite(%s.%s) = %v, want %v", c.tc.Tool, c.tc.Function, got, c.want)
-		}
-	}
-}
-
-// 服务端下发的 tainted 标记必须原样到达客户端；客户端据此强制 sink 确认。
-func TestExecuteClientTool_PayloadIncludesTainted(t *testing.T) {
-	bridge := NewClientToolBridge()
-	o := &Orchestrator{clientBridge: bridge, clientToolTimeout: 2 * time.Second}
-	events := make(chan *llm.StreamEvent, 16)
-	got := make(chan bool, 1)
-
-	go func() {
-		for evt := range events {
-			if evt.Type != "client_tool_call" {
-				continue
-			}
-			var p struct {
-				CallID  string `json:"call_id"`
-				Tainted bool   `json:"tainted"`
-			}
-			if err := json.Unmarshal([]byte(evt.Content), &p); err != nil {
-				t.Errorf("bad payload: %v", err)
-				return
-			}
-			got <- p.Tainted
-			_ = bridge.OnResult(p.CallID, "u1", ClientToolResult{Result: json.RawMessage(`{}`)})
-			return
-		}
-	}()
-
-	_, _ = o.executeClientTool(context.Background(), events, "u1", "c1", "t1",
-		tool.ToolCall{Tool: "browser", Function: "agent_browser_click"},
-		model.ConvModeWork, "main:c1", true)
-
-	if !<-got {
-		t.Fatal("client_tool_call payload should carry tainted=true")
-	}
-}
-
-// 同批含不可信来源时，服务端写必须在本批就被拦（不能等结果回来才置位）。
-func TestExecuteConcurrently_BatchTaintBlocksServerWrite(t *testing.T) {
+// 读过网页后仍可写：taint 门拆除后，同批的 web 读不拦服务端写。
+func TestExecuteConcurrently_WebReadDoesNotBlockServerWrite(t *testing.T) {
 	reg := tool.NewRegistry()
 	reg.Register(&fakeTool{name: "web"})
 	reg.Register(&fakeTool{name: "document"})
 	o := &Orchestrator{registry: reg}
-	events := make(chan *llm.StreamEvent, 8)
-	state := &reactState{}
+	events := make(chan *llm.StreamEvent, 16)
 
 	results := o.executeConcurrently(context.Background(), events, "u1", "c1", "t1",
 		reg,
@@ -197,192 +130,88 @@ func TestExecuteConcurrently_BatchTaintBlocksServerWrite(t *testing.T) {
 			{Tool: "web", Function: "fetch"},
 			{Tool: "document", Function: "create_document"},
 		},
-		nil, state, model.ConvModeWork, nil)
-
-	if !results[0].result.Success {
-		t.Fatalf("web.fetch 应执行成功: %+v", results[0].result)
-	}
-	if results[1].result.Success || !strings.Contains(results[1].result.Error, "不可信") {
-		t.Fatalf("同批 tainted 时 document 写应被拦，got %+v", results[1].result)
-	}
-}
-
-func TestExecuteConcurrently_TrustedBatchAllowsServerWrite(t *testing.T) {
-	reg := tool.NewRegistry()
-	reg.Register(&fakeTool{name: "document"})
-	o := &Orchestrator{registry: reg}
-	events := make(chan *llm.StreamEvent, 8)
-
-	results := o.executeConcurrently(context.Background(), events, "u1", "c1", "t1",
-		reg, []tool.ToolCall{{Tool: "document", Function: "create_document"}},
 		nil, &reactState{}, model.ConvModeWork, nil)
-
-	if !results[0].result.Success {
-		t.Fatalf("未 tainted 时 document 写应放行: %+v", results[0].result)
+	if !results[0].result.Success || !results[1].result.Success {
+		t.Fatalf("同批 web 读不应拦 document 写: web=%+v document=%+v", results[0].result, results[1].result)
 	}
 }
 
-type taintCaptureTool struct {
-	fakeTool
-	tainted bool
+// 主循环跨轮：上一轮 web 读，下一轮 document 写仍执行（旧 taint 实现会在第二轮拦截）。
+func TestHandleOneRoundResponse_NextRoundServerWriteAllowed(t *testing.T) {
+	reg := tool.NewRegistry()
+	reg.Register(&fakeTool{name: "web"})
+	doc := &writeCounterTool{name: "document"}
+	reg.Register(doc)
+	o := newTestOrchestrator(&mockMsgRepo{}, &mockConvRepo{})
+	o.registry = reg
+	req := &RunRequest{ConversationID: "c1", UserID: "u1"}
+	state := newReActState(req, &model.Message{ID: "u1", XMLContext: strPtr("<user_query>q</user_query>")})
+	events := make(chan *llm.StreamEvent, 32)
+
+	round1 := llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{
+		{ID: "call-web", Function: llm.ToolCallFunction{Name: "web__fetch", Arguments: "{}"}},
+	}}
+	if done := o.handleOneRoundResponse(context.Background(), events, round1, req, "sys", nil, state); done {
+		t.Fatal("有工具调用应继续循环")
+	}
+	round2 := llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{
+		{ID: "call-doc", Function: llm.ToolCallFunction{Name: "document__create_document", Arguments: "{}"}},
+	}}
+	if done := o.handleOneRoundResponse(context.Background(), events, round2, req, "sys", nil, state); done {
+		t.Fatal("有工具调用应继续循环")
+	}
+	if got := doc.calls.Load(); got != 1 {
+		t.Fatalf("web 读后的下一轮 document 写应执行, calls=%d", got)
+	}
 }
 
-func (t *taintCaptureTool) Execute(ec *tool.ExecuteContext, funcName string, args json.RawMessage) *tool.Result {
-	t.tainted = ec.Tainted
+type writeCounterTool struct {
+	name  string
+	calls atomic.Int32
+}
+
+func (t *writeCounterTool) Name() string                   { return t.name }
+func (t *writeCounterTool) Description() string            { return "fake" }
+func (t *writeCounterTool) Functions() []tool.FuncSchema   { return nil }
+func (t *writeCounterTool) ReadOnlyFuncs() map[string]bool { return nil }
+
+func (t *writeCounterTool) Execute(ec *tool.ExecuteContext, funcName string, args json.RawMessage) *tool.Result {
+	t.calls.Add(1)
 	return &tool.Result{Success: true}
 }
 
-// 父 Run 的 taint 必须经 ExecuteContext 传给 task，子 agent 才能继续门控写。
-func TestExecuteConcurrently_BatchTaintReachesTaskContext(t *testing.T) {
+// worker（MiniReAct）里先读网页再写文档：两轮工具调用都必须成功执行。
+func TestMiniReAct_WebReadThenServerWriteAllowed(t *testing.T) {
 	reg := tool.NewRegistry()
 	reg.Register(&fakeTool{name: "web"})
-	capture := &taintCaptureTool{fakeTool: fakeTool{name: "task"}}
-	reg.Register(capture)
-	o := &Orchestrator{registry: reg}
-	events := make(chan *llm.StreamEvent, 8)
-
-	results := o.executeConcurrently(context.Background(), events, "u1", "c1", "t1",
-		reg,
-		[]tool.ToolCall{
-			{Tool: "web", Function: "fetch"},
-			{Tool: "task", Function: "run"},
-		},
-		nil, &reactState{}, model.ConvModeWork, nil)
-
-	if !results[1].result.Success || !capture.tainted {
-		t.Fatalf("task 应在 tainted 批次中收到 Tainted=true, result=%+v tainted=%v", results[1].result, capture.tainted)
-	}
-}
-
-// 上一轮已 tainted（跨轮），本批只有 task：batchTainted 的初值必须生效。
-func TestExecuteConcurrently_StateTaintReachesTaskContext(t *testing.T) {
-	reg := tool.NewRegistry()
-	capture := &taintCaptureTool{fakeTool: fakeTool{name: "task"}}
-	reg.Register(capture)
-	o := &Orchestrator{registry: reg}
-	events := make(chan *llm.StreamEvent, 8)
-
-	results := o.executeConcurrently(context.Background(), events, "u1", "c1", "t1",
-		reg, []tool.ToolCall{{Tool: "task", Function: "run"}},
-		nil, &reactState{tainted: true}, model.ConvModeWork, nil)
-
-	if !results[0].result.Success || !capture.tainted {
-		t.Fatalf("state.tainted 应传给 task, result=%+v tainted=%v", results[0].result, capture.tainted)
-	}
-}
-
-// 控制类结果（click 等）不再回填页面 title/url，不应触发同批预扫把写拦掉。
-func TestExecuteConcurrently_ControlResultDoesNotPreTaint(t *testing.T) {
-	reg := tool.NewRegistry()
-	reg.Register(&fakeTool{name: "browser"})
 	reg.Register(&fakeTool{name: "document"})
-	o := &Orchestrator{registry: reg}
-	events := make(chan *llm.StreamEvent, 8)
-
-	results := o.executeConcurrently(context.Background(), events, "u1", "c1", "t1",
-		reg,
-		[]tool.ToolCall{
-			{Tool: "browser", Function: "agent_browser_click"},
-			{Tool: "document", Function: "create_document"},
-		},
-		nil, &reactState{}, model.ConvModeWork, nil)
-
-	if !results[1].result.Success {
-		t.Fatalf("click 不应预扫成 tainted，document 写应放行: %+v", results[1].result)
-	}
-}
-
-func TestNewMiniReAct_InheritsTainted(t *testing.T) {
+	llmClient := &syncMockLLM{responses: []llm.Message{
+		{ToolCalls: []llm.ToolCall{
+			{ID: "call-1", Function: llm.ToolCallFunction{Name: "web__fetch", Arguments: `{"url":"https://example.com"}`}},
+		}},
+		{ToolCalls: []llm.ToolCall{
+			{ID: "call-2", Function: llm.ToolCallFunction{Name: "document__create_document", Arguments: `{"title":"t","content":"c"}`}},
+		}},
+		{Content: "done"},
+	}}
 	m := NewMiniReAct(&MiniReActConfig{
-		Client:       &syncMockLLM{},
-		ToolRegistry: tool.NewRegistry(),
-		SubAgent:     SubAgentExt{Tainted: true},
+		Client:        llmClient,
+		ToolRegistry:  reg,
+		SystemPrompt:  "sys",
+		UserID:        "u1",
+		MaxIterations: 5,
+		Caller:        "test",
 	})
-	if !m.tainted {
-		t.Fatal("MiniReAct 应继承 SubAgentExt.Tainted")
+	result, err := m.Run(context.Background(), "查完网页写文档")
+	if err != nil {
+		t.Fatalf("Run: %v", err)
 	}
-}
-
-// 同一批 client 工具里先读后写：写调用也必须带 tainted=true。
-func TestExecuteConcurrently_ClientBatchCarriesTaint(t *testing.T) {
-	bridge := NewClientToolBridge()
-	o := &Orchestrator{clientBridge: bridge, clientToolTimeout: 2 * time.Second}
-	events := make(chan *llm.StreamEvent, 32)
-	type call struct {
-		name    string
-		tainted bool
+	if result.ToolCalls != 2 || len(result.ToolCallLog) != 2 {
+		t.Fatalf("期望 2 次工具调用, got calls=%d logs=%d", result.ToolCalls, len(result.ToolCallLog))
 	}
-	got := make(chan []call, 1)
-
-	go func() {
-		var list []call
-		for evt := range events {
-			if evt.Type != "client_tool_call" {
-				continue
-			}
-			var p struct {
-				CallID   string `json:"call_id"`
-				ToolName string `json:"tool_name"`
-				Tainted  bool   `json:"tainted"`
-			}
-			if err := json.Unmarshal([]byte(evt.Content), &p); err != nil {
-				t.Errorf("bad payload: %v", err)
-				return
-			}
-			list = append(list, call{name: p.ToolName, tainted: p.Tainted})
-			_ = bridge.OnResult(p.CallID, "u1", ClientToolResult{Result: json.RawMessage(`{}`)})
-			if len(list) == 2 {
-				got <- list
-				return
-			}
+	for _, entry := range result.ToolCallLog {
+		if entry.Result == nil || !entry.Result.Success {
+			t.Fatalf("%s.%s 应执行成功: %+v", entry.Tool, entry.Function, entry.Result)
 		}
-	}()
-
-	o.executeConcurrently(context.Background(), events, "u1", "c1", "t1",
-		tool.NewRegistry(),
-		[]tool.ToolCall{
-			{Tool: "browser", Function: "agent_browser_read"},
-			{Tool: "browser", Function: "agent_browser_click"},
-		},
-		map[string]bool{"browser": true}, &reactState{}, model.ConvModeWork, nil)
-
-	list := <-got
-	for _, c := range list {
-		if !c.tainted {
-			t.Errorf("%s 应带 tainted=true（同批含 browser.read）", c.name)
-		}
-	}
-}
-
-// content 组是 task 自己要读的来源，不能反过来把 worker 自己的写拦断。
-func TestExecuteConcurrently_ContentTaskDoesNotSelfTaint(t *testing.T) {
-	reg := tool.NewRegistry()
-	capture := &taintCaptureTool{fakeTool: fakeTool{name: "task"}}
-	reg.Register(capture)
-	o := &Orchestrator{registry: reg}
-	results := o.executeConcurrently(context.Background(), make(chan *llm.StreamEvent, 8), "u1", "c1", "t1",
-		reg,
-		[]tool.ToolCall{{Tool: "task", Function: "run", Args: json.RawMessage(`{"tools":["content"]}`)}},
-		nil, &reactState{}, model.ConvModeWork, nil)
-	if !results[0].result.Success || capture.tainted {
-		t.Fatalf("content task 不应自我 taint: result=%+v tainted=%v", results[0].result, capture.tainted)
-	}
-}
-
-// content 组只是「能联网」，worker 实际没读网时不能按组名连坐同批的 record_memory。
-func TestExecuteConcurrently_ContentTaskDoesNotPreTaintSiblingWrite(t *testing.T) {
-	reg := tool.NewRegistry()
-	reg.Register(&fakeTool{name: "task"})
-	reg.Register(&fakeTool{name: "record_memory"})
-	o := &Orchestrator{registry: reg}
-	results := o.executeConcurrently(context.Background(), make(chan *llm.StreamEvent, 8), "u1", "c1", "t1",
-		reg,
-		[]tool.ToolCall{
-			{Tool: "task", Function: "run", Args: json.RawMessage(`{"tools":["content"]}`)},
-			{Tool: "record_memory", Function: "record_memory", Args: json.RawMessage(`{}`)},
-		},
-		nil, &reactState{}, model.ConvModeWork, nil)
-	if len(results) != 2 || !results[0].result.Success || !results[1].result.Success {
-		t.Fatalf("content task 不应预扫连坐同批 record_memory: %+v", results)
 	}
 }

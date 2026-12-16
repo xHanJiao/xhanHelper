@@ -105,3 +105,4 @@
 ## 后续变更
 
 - **2026-10-15（browser 放回主循环）**：`browser` 组不再属于 `subagent_only_client_tools`，主会话可直接接管用户打开的页（不再必须先派 `web_explore` 子任务）。本文第 3 节用例 11「帮我操作我打开的 XX 页」现由主会话直接走通（`list_tabs` 取 user 标签 tabId → 写操作首次弹授权确认）。主循环标签归属同步改为按会话隔离 `main:<convID>`（原先恒定的 `"main"` 会让用户标签写入授权跨会话残留）；`list_tabs`/`open` 的工具描述同步调整以引导该路径。已知限制：主循环无 `ui__ask_user`，验证码/登录墙只靠客户端自动升栏 + 系统通知提示用户（无 [前往处理] 按钮）。见 `docs/design/mac-apps/browser-main-session.md`。
+- **2026-12-15（用户标签授权改为对话+标签）**：`userTabGrants` 由 owner 任务级缓存改为 `(父对话 conversationId, tabId)` 对话级（`BrowserUserTabGrant.key`；缺 conversationId 退回 `fallbackOwner#tabId`，都缺按未授权）；同对话换新 task 操作同一用户标签不再重复弹确认，换对话/换标签/重启重新确认；首次写仍 mandatory 优先 fullTrust，不把聊天文字当授权。`list_tabs` 每项增相对归属 `ownerKind: user | mine | other`（保留原 owner）；6 个读工具描述改为「不传只读本任务 agent 标签、读用户页必须显式传 tabId」；用户标签写/关确认文案改为「本对话内操作该标签页」。见 `docs/design/mac-apps/browser-user-tab/design.md`。

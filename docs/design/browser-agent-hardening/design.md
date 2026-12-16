@@ -1,5 +1,7 @@
 # 浏览器 Agent 加固（P0）：不可信来源 + taint + 高风险 sink 确认
 
+> 后续变更（2026-12-15）：用户标签写授权改为 `(父对话 conversationId, tabId)` 对话级缓存（同对话同一用户标签换新 task 不再重复弹；换对话/换标签/重启重新确认）；首次写仍 `mandatory` 优先于 `fullTrust`，聊天文字不作为授权。见 `docs/design/mac-apps/browser-user-tab/design.md`。
+
 > 后续变更（2026-12-14）：taint 门控整体拆除（客户端确认、服务端写拦截、`client_tool_call` 的 `tainted` 字段与子 agent 继承）。原因：跨站 `open` 的确认只给 URL、无法据此判断，实际总是被允许；且一次允许覆盖本轮全部高风险 sink，反而训练盲点。保留 `untrusted` 信封与提示、用户标签写确认、L4 风险确认。
 >
 > 后续变更（2026-12-13）：联网/浏览器工具移入 worker 后，task 结果按 worker 实际调用 web/browser 置 taint（`untrusted` 标记），不再只看 `subagent_type=web_explore`；见 `docs/design/worker-subagent/design.md`。

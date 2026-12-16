@@ -18,6 +18,7 @@
 #include "include/cef_cookie.h"
 #include "include/cef_browser_process_handler.h"
 #include "include/cef_context_menu_handler.h"
+#include "include/cef_devtools_message_observer.h"
 #include "include/cef_download_handler.h"
 #include "include/cef_menu_model.h"
 #include "include/cef_display_handler.h"
@@ -28,6 +29,7 @@
 #include "include/cef_permission_handler.h"
 #include "include/cef_request.h"
 #include "include/cef_parser.h"
+#include "include/cef_registration.h"
 #include "include/cef_request_context.h"
 #include "include/cef_resource_request_handler.h"
 #include "include/cef_values.h"
@@ -120,6 +122,50 @@ static NSString *CefStringToNSString(const CefString &value) {
   return [NSString stringWithUTF8String:value.ToString().c_str()] ?: @"";
 }
 
+static NSString *XHCefStdStringToNSString(const std::string &value) {
+  return [NSString stringWithUTF8String:value.c_str()] ?: @"";
+}
+
+static NSArray<NSDictionary<NSString *, NSString *> *> *XHCefUserAgentBrands(bool fullVersion) {
+  NSMutableArray<NSDictionary<NSString *, NSString *> *> *out = [NSMutableArray array];
+  for (const xhdisguise::UABrand &brand : xhdisguise::BrandList(fullVersion)) {
+    [out addObject:@{
+      @"brand": XHCefStdStringToNSString(brand.brand),
+      @"version": XHCefStdStringToNSString(brand.version),
+    }];
+  }
+  return out;
+}
+
+NSString *XHCefUserAgentOverrideParamsJSON(void) {
+  NSDictionary *metadata = @{
+    @"brands": XHCefUserAgentBrands(false),
+    @"fullVersionList": XHCefUserAgentBrands(true),
+    @"fullVersion": XHCefStdStringToNSString(xhdisguise::ChromeVersion()),
+    @"platform": @"macOS",
+    @"platformVersion": XHCefStdStringToNSString(xhdisguise::PlatformVersion()),
+    @"architecture": @"arm",
+    @"bitness": @"64",
+    @"model": @"",
+    @"mobile": @NO,
+    @"wow64": @NO,
+    @"formFactors": @[@"Desktop"],
+  };
+  NSDictionary *params = @{
+    @"userAgent": XHCefStdStringToNSString(xhdisguise::UserAgent()),
+    @"acceptLanguage": XHCefStdStringToNSString(xhdisguise::AcceptLanguageList()),
+    @"platform": @"macOS",
+    @"userAgentMetadata": metadata,
+  };
+  NSError *error = nil;
+  NSData *data = [NSJSONSerialization dataWithJSONObject:params options:0 error:&error];
+  if (!data) {
+    NSLog(@"[cef] UA-CH override 参数序列化失败: %@", error.localizedDescription);
+    return @"{}";
+  }
+  return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"{}";
+}
+
 /// CEF 的渲染视图挂在 XHCefBrowserView 的子树里；搬 superview 后 SetFocus 不保证
 /// AppKit 的 firstResponder 跟着回来，Esc（CefKeyboardHandler）就收不到。逐层找可接受
 /// first responder 的子视图，找不到就只保留 SetFocus。
@@ -210,8 +256,8 @@ class XHCefApp : public CefApp {
 /// 把 CefMenuModel 摊成 NSMenu 显示（Alloy 模式没有默认右键菜单，必须自己弹）
 - (void)cefShowMenu:(CefRefPtr<CefMenuModel>)model
            callback:(CefRefPtr<CefRunContextMenuCallback>)callback;
-/// 渲染进程返回的 JS 结果（`xh_eval_result`）
-- (void)cefEvalResult:(int32_t)requestId json:(NSString *)json error:(NSString *)error;
+/// DevTools 方法回包（`CefDevToolsMessageObserver::OnDevToolsMethodResult`）
+- (void)cefDevToolsResult:(int)messageId success:(BOOL)success payload:(NSString *)payload;
 - (void)cefBrowserShouldClose;
 - (void)cefBrowserDidClose;
 - (void)cefLoadingStateChanged:(BOOL)isLoading
@@ -238,6 +284,9 @@ class XHCefApp : public CefApp {
 - (void)armExitWatchdogForWindow:(NSWindow *)window;
 /// 把 CEF 的渲染子视图设成窗口 first responder；SetFocus 不保证 AppKit 首响应者。
 - (void)focusBrowserIfPossible;
+- (BOOL)cefIsBootstrapping;
+- (BOOL)cefHandleBootstrapLoadEnd;
+- (void)applyUserAgentOverrideWithCompletion:(void (^ _Nullable)(NSString * _Nullable error))completion;
 - (void)removeFullscreenObservers;
 @end
 
@@ -347,24 +396,6 @@ class XHCefClient : public CefClient,
       const CefString &requesting_origin, uint32_t requested_permissions,
       CefRefPtr<CefPermissionPromptCallback> callback) override {
     callback->Continue(CEF_PERMISSION_RESULT_DENY);
-    return true;
-  }
-
-  // JS 求值回包（渲染进程的 XHCefRenderProcessHandler 跑完脚本后回传）
-  bool OnProcessMessageReceived(CefRefPtr<CefBrowser> browser,
-                                CefRefPtr<CefFrame> frame,
-                                CefProcessId source_process,
-                                CefRefPtr<CefProcessMessage> message) override {
-    if (!message || message->GetName() != "xh_eval_result") return false;
-    CefRefPtr<CefListValue> args = message->GetArgumentList();
-    if (!args || args->GetSize() < 3) return false;
-    const int32_t requestId = args->GetInt(0);
-    NSString *json = CefStringToNSString(args->GetString(1));
-    NSString *error = CefStringToNSString(args->GetString(2));
-    XHCefBrowserView *view = view_;
-    RunOnMain(^{
-      [view cefEvalResult:requestId json:json error:error];
-    });
     return true;
   }
 
@@ -618,6 +649,7 @@ class XHCefClient : public CefClient,
     XHCefBrowserView *view = view_;
     // 4xx/5xx 也算加载完（页面已经渲染出来了），失败由 OnLoadError 报
     RunOnMain(^{
+      if ([view cefHandleBootstrapLoadEnd]) return;
       if (view.loadDidFinish) view.loadDidFinish(YES);
     });
   }
@@ -645,6 +677,7 @@ class XHCefClient : public CefClient,
     NSLog(@"[cef] 主框架加载失败：%d %@ (%@)", errorCode, text, url);
     XHCefBrowserView *view = view_;
     RunOnMain(^{
+      if ([view cefIsBootstrapping]) return;
       // 全屏 overlay 盖着错误页，先收掉；否则错误页在侧栏里、用户只看到一张死视频
       [view cefExitPageFullscreenIfNeeded];
       // 先交详情再报失败：宿主在 loadDidFinish(NO) 里读 lastLoadErrorText 拼错误文案
@@ -720,6 +753,32 @@ class XHCefClient : public CefClient,
   __weak XHCefBrowserView *view_;
 
   IMPLEMENT_REFCOUNTING(XHCefClient);
+};
+
+/// DevTools 协议回包：`ExecuteDevToolsMethod` 提交，结果从 observer 回来（UI 线程）。
+class XHCefDevToolsObserver : public CefDevToolsMessageObserver {
+ public:
+  explicit XHCefDevToolsObserver(void (^handler)(int, bool, NSString *)) : handler_(handler) {}
+  void OnDevToolsMethodResult(CefRefPtr<CefBrowser> browser,
+                              int message_id,
+                              bool success,
+                              const void *result,
+                              size_t result_size) override {
+    NSString *payload = @"";
+    if (result && result_size > 0) {
+      payload = [[NSString alloc] initWithBytes:result
+                                         length:result_size
+                                       encoding:NSUTF8StringEncoding] ?: @"";
+    }
+    void (^handler)(int, bool, NSString *) = handler_;
+    RunOnMain(^{
+      if (handler) handler(message_id, success, payload);
+    });
+  }
+
+ private:
+  void (^handler_)(int, bool, NSString *);
+  IMPLEMENT_REFCOUNTING(XHCefDevToolsObserver);
 };
 
 }  // namespace
@@ -1103,6 +1162,11 @@ static NSMutableSet<XHCefPendingSpaceExit *> *gPendingSpaceExits = nil;
   CefRefPtr<XHCefClient> _client;
   NSString *_startURL;
   NSString *_pendingURL;      // browser 还没 OnAfterCreated 时来的导航，等 created 再补
+  /// UA-CH 原生覆盖引导：先以 about:blank 建 browser，等初始 blank 加载结束/override 完成后
+  /// 再 LoadURL 目标页，保证首次导航提交前 override 已生效；期间吞掉 blank 的 load 回调。
+  BOOL _bootstrapping;
+  BOOL _uaOverrideRequested;
+  NSString *_deferredInitialURL;
   BOOL _browserRequested;
   BOOL _closeRequested;       // 创建窗口期内就被要求关闭（tab 秒关），created 后立刻回收
   BOOL _cefDoCloseSeen;       // CEF 已经调过 DoClose（页面自关）：别重复 CloseBrowser
@@ -1115,9 +1179,10 @@ static NSMutableSet<XHCefPendingSpaceExit *> *gPendingSpaceExits = nil;
   CefRefPtr<CefRunContextMenuCallback> _menuCallback;
   BOOL _menuPicked;
   NSMenu *_menu;
-  /// JS 求值：request id → 待回包（回包/超时/关页三条路径都要把它取走，只走一次）
-  int32_t _evalRequestCounter;
-  NSMutableDictionary<NSNumber *, id> *_evalCompletions;
+  /// DevTools 方法 id → 待回包；observer 注册由 CefRegistration 持有
+  int _devtoolsMessageCounter;
+  NSMutableDictionary<NSNumber *, id> *_devtoolsCompletions;
+  CefRefPtr<CefRegistration> _devtoolsRegistration;
   /// 弹窗宿主：CEF 建 popup browser 时给的父视图（停在隐藏窗口，created 后把渲染视图搬进自己）
   NSView *_popupHostView;
   /// 页面 HTML5 全屏：CEF 的 requestFullscreen 在 Alloy 下只回调，窗口过渡由宿主搬视图完成。
@@ -1148,7 +1213,7 @@ static NSMutableSet<XHCefPendingSpaceExit *> *gPendingSpaceExits = nil;
   self = [super initWithFrame:frame];
   if (self) {
     _startURL = [urlString copy] ?: @"about:blank";
-    _evalCompletions = [NSMutableDictionary dictionary];
+    _devtoolsCompletions = [NSMutableDictionary dictionary];
   }
   return self;
 }
@@ -1214,15 +1279,27 @@ static NSMutableSet<XHCefPendingSpaceExit *> *gPendingSpaceExits = nil;
   CefBrowserSettings browserSettings;
   browserSettings.background_color = 0xFFFFFFFF;
 
-  if (!CefBrowserHost::CreateBrowser(windowInfo, _client, _startURL.UTF8String,
+  // UA-CH 必须赶在首次导航提交前由 CDP Emulation.setUserAgentOverride 原生接管：
+  // 先建 about:blank，等初始空白加载结束/override 完成后再 LoadURL 目标页（见 cefHandleBootstrapLoadEnd）。
+  _bootstrapping = YES;
+  _uaOverrideRequested = NO;
+  _deferredInitialURL = [_startURL copy] ?: @"about:blank";
+
+  if (!CefBrowserHost::CreateBrowser(windowInfo, _client, "about:blank",
                                      browserSettings, nullptr, nullptr)) {
     NSLog(@"[cef] CreateBrowser 失败（父视图或浏览器设置有问题），允许下次重试");
     _browserRequested = NO;
     _client = nullptr;
+    _bootstrapping = NO;
+    _deferredInitialURL = nil;
   }
 }
 
 /// 没有窗口时先停进进程内共享的隐藏窗口（只换父窗口，CEF 的子视图跟着走）
+- (void)parkForProbe {
+  [self parkInHiddenWindowIfNeeded];
+}
+
 - (void)parkInHiddenWindowIfNeeded {
   if (self.window) return;
   NSView *parking = XHCefParkingWindow().contentView;
@@ -1581,6 +1658,12 @@ static NSMutableSet<XHCefPendingSpaceExit *> *gPendingSpaceExits = nil;
 
 - (void)loadURLString:(NSString *)urlString {
   if (_browser) {
+    if (_bootstrapping) {
+      // UA override 引导尚未完成：先记下目标 URL，等 override 生效后再真正 LoadURL
+      _startURL = [urlString copy] ?: @"about:blank";
+      _pendingURL = [_startURL copy];
+      return;
+    }
     _isLoading = YES;
     if (self.stateDidChange) self.stateDidChange();
     _browser->GetMainFrame()->LoadURL(urlString.UTF8String);
@@ -1597,81 +1680,70 @@ static NSMutableSet<XHCefPendingSpaceExit *> *gPendingSpaceExits = nil;
   [self loadURLString:[@"data:text/html;charset=utf-8;base64," stringByAppendingString:base64]];
 }
 
-- (void)evaluateJavaScript:(NSString *)script {
-  if (!_browser) return;
-  CefRefPtr<CefFrame> frame = _browser->GetMainFrame();
-  if (frame) frame->ExecuteJavaScript(script.UTF8String, frame->GetURL(), 0);
-}
-
-// JS 求值（要返回值）：CEF 没有"执行并拿结果"的 API，交给渲染进程代跑再回包。
-- (void)evaluateJavaScript:(NSString *)script
-                completion:(void (^)(id _Nullable value, NSString * _Nullable error))completion {
-  CefRefPtr<CefFrame> frame = _browser ? _browser->GetMainFrame() : nullptr;
-  if (!frame) {
+- (void)devToolsCallMethod:(NSString *)method
+                paramsJSON:(NSString *)paramsJSON
+                completion:(void (^)(NSString * _Nullable resultJSON,
+                                     NSString * _Nullable error))completion {
+  if (!_browser) {
     completion(nil, @"页面还没准备好（浏览器未创建）");
     return;
   }
-  const int32_t requestId = ++_evalRequestCounter;
-  _evalCompletions[@(requestId)] = [completion copy];
-
-  CefRefPtr<CefProcessMessage> message = CefProcessMessage::Create("xh_eval");
-  CefRefPtr<CefListValue> args = message->GetArgumentList();
-  args->SetInt(0, requestId);
-  args->SetString(1, script.UTF8String);
-  frame->SendProcessMessage(PID_RENDERER, message);
-
-  // 超时兜底：渲染进程崩了 / 页面在导航时回包可能永远不来，agent 工具不能挂死。
-  // 强持有回包字典（**不持 self**）：视图先 dealloc 而 OnBeforeClose 还没到时，字典里的
-  // continuation 也必须失败掉，否则一次 await evaluateJS 永远不返回、整轮对话卡死。
-  NSMutableDictionary<NSNumber *, id> *pendingMap = _evalCompletions;
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(10 * NSEC_PER_SEC)),
+  if (method.length == 0) {
+    completion(nil, @"method 不能为空");
+    return;
+  }
+  if (!_devtoolsRegistration) {
+    __weak XHCefBrowserView *weakSelf = self;
+    CefRefPtr<XHCefDevToolsObserver> observer =
+        new XHCefDevToolsObserver(^(int messageId, bool success, NSString *payload) {
+          XHCefBrowserView *strongSelf = weakSelf;
+          if (strongSelf) [strongSelf cefDevToolsResult:messageId success:success payload:payload];
+        });
+    _devtoolsRegistration = _browser->GetHost()->AddDevToolsMessageObserver(observer);
+    if (!_devtoolsRegistration) {
+      completion(nil, @"AddDevToolsMessageObserver 失败");
+      return;
+    }
+  }
+  CefRefPtr<CefDictionaryValue> params;
+  if (paramsJSON.length > 0) {
+    CefRefPtr<CefValue> parsed =
+        CefParseJSON(CefString(paramsJSON.UTF8String), JSON_PARSER_RFC);
+    if (!parsed || parsed->GetType() != VTYPE_DICTIONARY) {
+      completion(nil, @"paramsJSON 不是合法 JSON 对象");
+      return;
+    }
+    params = parsed->GetDictionary();
+  }
+  const int messageId = ++_devtoolsMessageCounter;
+  _devtoolsCompletions[@(messageId)] = [completion copy];
+  const int submitted = _browser->GetHost()->ExecuteDevToolsMethod(
+      messageId, CefString(method.UTF8String), params);
+  if (submitted == 0) {
+    [_devtoolsCompletions removeObjectForKey:@(messageId)];
+    completion(nil, @"ExecuteDevToolsMethod 提交失败（返回 0）");
+    return;
+  }
+  NSMutableDictionary<NSNumber *, id> *pendingMap = _devtoolsCompletions;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC)),
                  dispatch_get_main_queue(), ^{
-                   id pending = pendingMap[@(requestId)];
+                   id pending = pendingMap[@(messageId)];
                    if (!pending) return;
-                   [pendingMap removeObjectForKey:@(requestId)];
-                   ((void (^)(id, NSString *))pending)(nil, @"JS 执行超时（渲染进程无响应）");
+                   [pendingMap removeObjectForKey:@(messageId)];
+                   ((void (^)(NSString *, NSString *))pending)(nil, @"DevTools 方法超时（5s）");
                  });
 }
 
-- (void)cefEvalResult:(int32_t)requestId json:(NSString *)json error:(NSString *)error {
-  id pending = _evalCompletions[@(requestId)];
-  if (!pending) return;   // 已超时/已关页，回包来晚了
-  [_evalCompletions removeObjectForKey:@(requestId)];
-  void (^completion)(id, NSString *) = pending;
-  if (error.length > 0) {
-    completion(nil, error);
-    return;
+- (void)cefDevToolsResult:(int)messageId success:(BOOL)success payload:(NSString *)payload {
+  id pending = _devtoolsCompletions[@(messageId)];
+  if (!pending) return;
+  [_devtoolsCompletions removeObjectForKey:@(messageId)];
+  void (^completion)(NSString *, NSString *) = pending;
+  if (success) {
+    completion(payload ?: @"{}", nil);
+  } else {
+    completion(nil, payload.length > 0 ? payload : @"DevTools 方法失败");
   }
-  // 渲染进程回的是信封字符串：{"ok":true,"json":"…"} / {"ok":false,"error":"…"}
-  NSDictionary *envelope = nil;
-  if (json.length > 0) {
-    envelope = [NSJSONSerialization JSONObjectWithData:[json dataUsingEncoding:NSUTF8StringEncoding]
-                                               options:0
-                                                 error:nil];
-  }
-  if (![envelope isKindOfClass:NSDictionary.class]) {
-    completion(nil, @"JS 回包不是合法信封");
-    return;
-  }
-  if (![(envelope[@"ok"] ?: @NO) boolValue]) {
-    NSString *message = envelope[@"error"];
-    completion(nil, message.length > 0 ? message : @"JS 抛异常");
-    return;
-  }
-  NSString *valueJSON = envelope[@"json"];
-  if (![valueJSON isKindOfClass:NSString.class] || valueJSON.length == 0) {
-    completion(nil, nil);   // 空结果 = undefined/null
-    return;
-  }
-  NSError *parseError = nil;
-  id value = [NSJSONSerialization JSONObjectWithData:[valueJSON dataUsingEncoding:NSUTF8StringEncoding]
-                                             options:NSJSONReadingFragmentsAllowed
-                                               error:&parseError];
-  if (!value && parseError) {
-    completion(nil, [NSString stringWithFormat:@"JS 结果不是合法 JSON：%@", parseError.localizedDescription]);
-    return;
-  }
-  completion(value, nil);
 }
 
 // zoom level ↔ 缩放比：Chromium 默认一级约 1.2 倍
@@ -1803,10 +1875,54 @@ static NSMutableSet<XHCefPendingSpaceExit *> *gPendingSpaceExits = nil;
     _popupHostView = nil;
   }
   [self syncBrowserFrame];
+  if (_bootstrapping) {
+    // 初始 about:blank 的 OnLoadEnd 到达后再应用 override + LoadURL 目标页（避免 blank 完成事件抢跑）
+    return;
+  }
+  // 弹窗 browser 由 CEF 直接带 target_url 创建：这里立刻下发 override（主 tab 路径走 bootstrap 严格串行）
+  [self applyUserAgentOverrideWithCompletion:^(NSString *error) {
+    if (error.length > 0) NSLog(@"[cef] UA-CH override 失败: %@", error);
+  }];
   if (_pendingURL) {
     browser->GetMainFrame()->LoadURL(_pendingURL.UTF8String);
     _pendingURL = nil;
   }
+}
+
+- (BOOL)cefIsBootstrapping {
+  return _bootstrapping;
+}
+
+/// 初始 about:blank 加载结束：吞掉这次 loadDidFinish，应用 CDP UA override，成功后加载目标页。
+- (BOOL)cefHandleBootstrapLoadEnd {
+  if (!_bootstrapping) return NO;
+  if (_uaOverrideRequested) return YES;
+  _uaOverrideRequested = YES;
+  __weak XHCefBrowserView *weakSelf = self;
+  [self applyUserAgentOverrideWithCompletion:^(NSString *error) {
+    XHCefBrowserView *strongSelf = weakSelf;
+    if (!strongSelf) return;
+    if (error.length > 0) NSLog(@"[cef] UA-CH override 失败: %@", error);
+    if (strongSelf->_closeRequested) return;
+    strongSelf->_bootstrapping = NO;
+    NSString *target = strongSelf->_pendingURL ?: strongSelf->_deferredInitialURL ?: strongSelf->_startURL;
+    strongSelf->_pendingURL = nil;
+    strongSelf->_deferredInitialURL = nil;
+    if (target.length > 0) {
+      [strongSelf loadURLString:target];
+    }
+  }];
+  return YES;
+}
+
+- (void)applyUserAgentOverrideWithCompletion:(void (^)(NSString * _Nullable error))completion {
+  NSString *paramsJSON = XHCefUserAgentOverrideParamsJSON();
+  [self devToolsCallMethod:@"Emulation.setUserAgentOverride"
+                paramsJSON:paramsJSON
+                completion:^(NSString *resultJSON, NSString *error) {
+                  (void)resultJSON;
+                  if (completion) completion(error);
+                }];
 }
 
 - (void)cefBrowserShouldClose {
@@ -1838,11 +1954,12 @@ static NSMutableSet<XHCefPendingSpaceExit *> *gPendingSpaceExits = nil;
   // 在 OnBeforeClose 栈里把 client 引用清零，CEF 那份引用一放就是"成员函数执行中 delete this"。
   [self cefExitPageFullscreenForClose];
   _browser = nullptr;
-  // 关页时把还等着的 JS 求值一律失败掉，别让 agent 工具等到超时
-  NSArray<id> *pending = _evalCompletions.allValues;
-  [_evalCompletions removeAllObjects];
-  for (id block in pending) {
-    ((void (^)(id, NSString *))block)(nil, @"页面已关闭");
+  _devtoolsRegistration = nullptr;
+  // 关页时把还等着的 CDP 调用一律失败掉，别让 agent 工具等到超时
+  NSArray<id> *pendingDevTools = _devtoolsCompletions.allValues;
+  [_devtoolsCompletions removeAllObjects];
+  for (id block in pendingDevTools) {
+    ((void (^)(NSString *, NSString *))block)(nil, @"页面已关闭");
   }
   // 不是我们主动关的 → 页面自己 window.close() 了（弹窗登录完自动关自己的那种）：
   // 通知宿主收掉 tab，否则留下的是一张不会再响应的死页面。
@@ -1869,12 +1986,12 @@ static NSMutableSet<XHCefPendingSpaceExit *> *gPendingSpaceExits = nil;
   [self removeFullscreenObservers];
   _pendingExitWindow = nil;
   [_popupHostView removeFromSuperview];   // 弹窗浏览器没建起来就走了：别在停车位里留个空视图
-  // 视图先走、OnBeforeClose 还没到：把还等着的 JS 求值失败掉（异步 resume，别在析构栈里跑 Swift）
-  NSDictionary<NSNumber *, id> *pending = [_evalCompletions copy];
-  if (pending.count > 0) {
+  // 视图先走、OnBeforeClose 还没到：把还等着的 CDP 调用失败掉（异步 resume，别在析构栈里跑 Swift）
+  NSDictionary<NSNumber *, id> *pendingDevTools = [_devtoolsCompletions copy];
+  if (pendingDevTools.count > 0) {
     dispatch_async(dispatch_get_main_queue(), ^{
-      for (id block in pending.allValues) {
-        ((void (^)(id, NSString *))block)(nil, @"页面已关闭");
+      for (id block in pendingDevTools.allValues) {
+        ((void (^)(NSString *, NSString *))block)(nil, @"页面已关闭");
       }
     });
   }

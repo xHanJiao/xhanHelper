@@ -23,6 +23,11 @@ NS_ASSUME_NONNULL_BEGIN
 
 @end
 
+/// 生成 `Emulation.setUserAgentOverride` 的参数 JSON（复用 xhdisguise 的 UA / 品牌 / 版本 / 语言事实源，
+/// 避免 Swift 再写一套品牌版本算法）。每个 CEF browser 创建后、首次导航提交前由浏览器进程自动下发；
+/// 失败必须 NSLog 报错并由探针/回归判红。
+FOUNDATION_EXPORT NSString *XHCefUserAgentOverrideParamsJSON(void);
+
 /// 一个 CEF 页面视图。父视图只是容器，真正的 Chromium 子视图由 CEF 自己挂进来。
 @interface XHCefBrowserView : NSView
 
@@ -90,12 +95,14 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)loadURLString:(NSString *)urlString;
 /// CEF 没有 loadHTMLString，用 data: URL 顶（新标签页那种本地 HTML）
 - (void)loadHTMLString:(NSString *)html;
-/// 执行 JS（无返回值；要拿结果就让页面 `console.log("XHPROBE:…")`，见 probeReported）
-- (void)evaluateJavaScript:(NSString *)script;
-/// 执行 JS 并取结果（异步）：value 是 JSON 解析后的对象，失败给 error。
-/// 走渲染进程代跑（CEF 没有"执行并返回"的 API），10s 无回包按超时失败、关页立刻失败。
-- (void)evaluateJavaScript:(NSString *)script
-                completion:(void (^)(id _Nullable value, NSString * _Nullable error))completion;
+/// 探针：停进 parking window 创建浏览器（模拟 agent 后台标签，不等挂进侧栏）
+- (void)parkForProbe;
+/// 经 CefBrowserHost::ExecuteDevToolsMethod 调一个 CDP 方法（不打开 DevTools / 不开端口）。
+/// 生产求值 / 交互（BrowserPage.cdpCall）与探针共用这一条通道；成功时 resultJSON 是 CDP result
+/// 字典的 JSON 文本；方法失败时 error 是 CDP error 的 JSON 文本。
+- (void)devToolsCallMethod:(NSString *)method
+                paramsJSON:(NSString *)paramsJSON
+                completion:(void (^)(NSString * _Nullable resultJSON, NSString * _Nullable error))completion;
 - (void)reload;
 - (void)stopLoading;
 - (void)goBack;

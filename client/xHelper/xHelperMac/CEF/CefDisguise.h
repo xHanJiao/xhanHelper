@@ -1,7 +1,7 @@
 // CEF 四层伪装（docs/design/mac-apps/browser-chromium-migration.md 第三章）。
 //
-// 第 1 层（UA）和第 2 层（sec-ch-ua 请求头）在浏览器进程用；第 3 层（navigator.userAgentData）
-// 和第 4 层（window.chrome 清理）必须在渲染进程的 OnContextCreated 里注，所以本头被
+// 第 1 层（UA）、第 2 层（sec-ch-ua 请求头）与第 3 层（UA-CH，CDP Emulation.setUserAgentOverride 原生覆盖）
+// 在浏览器进程用；第 4 层（window.chrome 清理 + 窗口几何覆盖）在渲染进程的 OnContextCreated 里注，所以本头被
 // `xHelperMac/CEF/CefBridge.mm` 和 `CEF/helper_main.mm` **两个二进制**共用 —— 只在 .mm 里
 // include（用到 Foundation / ObjC++）。
 //
@@ -45,16 +45,6 @@ inline std::string JsStringLiteral(const std::string &utf8) {
   }
   out.push_back('"');
   return out;
-}
-
-/// 包一层 eval：既能跑表达式也能跑语句（取完成值），结果序列化成 JSON。
-/// **返回的是字符串**（信封 `{"ok":true,"json":"…"}` / `{"ok":false,"error":"…"}`），
-/// 不返回对象：跨回浏览器进程读 V8 对象的属性在实测里拿不到值（`GetValue("ok")` 空），
-/// 只认一个字符串最省事也最稳。
-inline std::string EvalWrapper(const std::string &script) {
-  return "(function(){try{var __r=(0,eval)(" + JsStringLiteral(script) +
-         ");return JSON.stringify({ok:true,json:JSON.stringify(__r===undefined?null:__r)});}"
-         "catch(e){return JSON.stringify({ok:false,error:String((e&&e.message)||e)});}})()";
 }
 
 inline std::string ChromeVersion() {
@@ -163,81 +153,19 @@ inline std::string PlatformVersion() {
          std::to_string(v.patchVersion);
 }
 
-// 第 3/4 层：document-start 注入的 JS。
+// 第 4 层：document-start 注入的 JS（window.chrome 清理 + 窗口几何覆盖）。
 //
-// 第 3 层只补 UA-CH 的“名义层”：保留 CEF 原生的 Navigator.userAgentData 实例，
-// 只覆盖 NavigatorUAData.prototype 上的 brands/mobile/platform 和 getHighEntropyValues。
-// 不碰 plugins/WebGL 这类深层指纹 —— 内核本来就是 Chromium，伪造只会制造更多不一致。
+// 第 3 层（navigator.userAgentData）已改由浏览器进程在每个 browser 首次导航前用 CDP
+// `Emulation.setUserAgentOverride` 原生接管（见 CefBridge.mm），这里不再改
+// NavigatorUAData.prototype —— 原生 getter/method 才能通过 toString 检测，Worker 也一并生效。
 // 第 4 层不再整体替换 window.chrome（实测会被原生对象覆盖，且原生对象已经和 Chrome 同形），
 // 只删 CEF 多出来的键并把键序对齐 Chrome。
 inline std::string JavaScript() {
-  std::string js = R"JS((function () {
+  return R"JS((function () {
   // 每层单独兜：任何一层炸了都要在 Console 里喊一声（注入失败不许静默），且不影响其它层。
   function fail(layer, e) {
     try { console.error("[cef-disguise] " + layer + " 注入失败: " + ((e && e.stack) || e)); } catch (_) {}
   }
-)JS";
-  js += "  var major = " + JsStringLiteral(Major()) + ", full = " +
-        JsStringLiteral(ChromeVersion()) + ";\n";
-  js += "  var brands = " + BrandsJson(false) + ";\n";
-  js += "  var fullVersionList = " + BrandsJson(true) + ";\n";
-  js += R"JS(
-  try {
-    // 真 Chrome 每次访问都返回新的 FrozenArray + 新的 brand 对象；
-    // getHighEntropyValues / toJSON 里的 brands 则不冻结。这里也按调用给副本。
-    function copyBrands() {
-      return brands.map(function (b) { return { brand: b.brand, version: b.version }; });
-    }
-    function copyFull() {
-      return fullVersionList.map(function (b) { return { brand: b.brand, version: b.version }; });
-    }
-    if (typeof NavigatorUAData !== "function" || !NavigatorUAData.prototype) {
-      throw new Error("NavigatorUAData 不存在");
-    }
-    var uadProto = NavigatorUAData.prototype;
-    function defineGetter(name, getter) {
-      Object.defineProperty(uadProto, name,
-                            { get: getter, configurable: true, enumerable: true });
-    }
-    defineGetter("brands", function () { return Object.freeze(copyBrands()); });
-    defineGetter("mobile", function () { return false; });
-    defineGetter("platform", function () { return "macOS"; });
-
-    var extra = {
-      architecture: "arm", bitness: "64", model: "",
-      platformVersion: )JS";
-  js += JsStringLiteral(PlatformVersion());
-  js += R"JS(, uaFullVersion: full,
-      wow64: false, formFactors: ["Desktop"]
-    };
-    Object.defineProperty(uadProto, "getHighEntropyValues", {
-      value: function (hints) {
-        // 真 Chrome 的契约：不管请求哪些 hint，返回对象都带低熵三项。
-        var out = { brands: copyBrands(), mobile: false, platform: "macOS" };
-        (hints || []).forEach(function (h) {
-          if (h === "fullVersionList") out.fullVersionList = copyFull();
-          else if (Object.prototype.hasOwnProperty.call(extra, h)) {
-            out[h] = h === "formFactors" ? extra[h].slice() : extra[h];
-          }
-        });
-        return Promise.resolve(out);
-      },
-      writable: true, configurable: true, enumerable: true
-    });
-    // 原生 toJSON 走 C++ 的 brand_set_，不读我们覆盖的 JS getter；必须一起换掉。
-    Object.defineProperty(uadProto, "toJSON", {
-      value: function () { return { brands: copyBrands(), mobile: false, platform: "macOS" }; },
-      writable: true, configurable: true, enumerable: true
-    });
-    // CEF 156 主框架应该有原生 accessor；万一没有（或被裁掉），用同一个原型造一个，
-    // 别让站点看到 navigator.userAgentData === undefined。
-    if (typeof navigator !== "undefined" && !navigator.userAgentData) {
-      var fallback = Object.create(uadProto);
-      Object.defineProperty(Navigator.prototype, "userAgentData", {
-        get: function () { return fallback; }, configurable: true, enumerable: true
-      });
-    }
-  } catch (e) { fail("navigator.userAgentData", e); }
 
   try {
     // CEF 156 的原生 chrome 已经和 Chrome 同形（app/csi/loadTimes），只多一个空 runtime；
@@ -311,7 +239,6 @@ inline std::string JavaScript() {
     });
   } catch (e) { fail("window.outer/screen", e); }
 })();)JS";
-  return js;
 }
 
 /// 媒体检测第 2/3 层（三层检测里的后两层，第 1 层是域名白名单）：
@@ -364,48 +291,6 @@ inline std::string MediaProbeJavaScript() {
 /// 每个 frame（含 iframe —— 谷歌登录判定跑在 iframe 里）在上下文创建时注一次。
 class XHCefRenderProcessHandler : public CefRenderProcessHandler {
  public:
-  /// 浏览器进程发来的 `xh_eval`：代跑一段 JS，把结果 JSON 回给 `xh_eval_result`。
-  /// CEF 的 `CefFrame::ExecuteJavaScript` 没有返回值，agent 工具（快照/点击/读正文）全靠这条通道。
-  bool OnProcessMessageReceived(CefRefPtr<CefBrowser> browser,
-                                CefRefPtr<CefFrame> frame,
-                                CefProcessId source_process,
-                                CefRefPtr<CefProcessMessage> message) override {
-    if (!message || message->GetName() != "xh_eval" || !frame) return false;
-    CefRefPtr<CefListValue> args = message->GetArgumentList();
-    if (!args || args->GetSize() < 2) return false;
-    const int requestId = args->GetInt(0);
-    const std::string script = args->GetString(1).ToString();
-
-    std::string json;    // 信封 {"ok":true,"json":"…"} / {"ok":false,"error":"…"}
-    std::string error;   // C++ 级失败（编译错/上下文不可用），正常为空
-    CefRefPtr<CefV8Context> context = frame->GetV8Context();
-    if (!context) {
-      error = "渲染进程上下文不可用（页面正在导航或已崩溃）";
-    } else if (!context->Enter()) {
-      error = "进入 V8 上下文失败";
-    } else {
-      CefRefPtr<CefV8Value> result;
-      CefRefPtr<CefV8Exception> exception;
-      const bool ok = context->Eval(EvalWrapper(script), frame->GetURL(), 0, result, exception);
-      context->Exit();
-      if (!ok) {
-        error = exception ? exception->GetMessage().ToString() : "JS 执行失败（无异常信息）";
-      } else if (!result || !result->IsString()) {
-        error = "JS 结果形态异常（不是信封字符串）";
-      } else {
-        json = result->GetStringValue().ToString();   // 信封，浏览器进程再解
-      }
-    }
-
-    CefRefPtr<CefProcessMessage> reply = CefProcessMessage::Create("xh_eval_result");
-    CefRefPtr<CefListValue> replyArgs = reply->GetArgumentList();
-    replyArgs->SetInt(0, requestId);
-    replyArgs->SetString(1, json);
-    replyArgs->SetString(2, error);
-    frame->SendProcessMessage(PID_BROWSER, reply);
-    return true;
-  }
-
   void OnContextCreated(CefRefPtr<CefBrowser> browser,
                         CefRefPtr<CefFrame> frame,
                         CefRefPtr<CefV8Context> context) override {

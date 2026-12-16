@@ -20,11 +20,13 @@ var mainLoopServerTools = []string{
 	"agent",
 }
 
-// mainLoopClientWhitelist — 主循环可见的客户端函数：只读 fs + shell。
-// 客户端工具按函数粒度下发，未列出的 browser / fs.write / fs.edit 一律不可见。
+// mainLoopClientWhitelist — 主循环可见的客户端函数：只读 fs + shell + 浏览器标签列表。
+// 客户端工具按函数粒度下发，未列出的 browser 写/交互函数与 fs.write/edit 一律不可见；
+// browser 只放行只读 list_tabs，供主循环把用户当前标签页 tabId 写进 task.known_context。
 var mainLoopClientWhitelist = map[string][]string{
-	"fs":    {"glob", "grep", "read"},
-	"shell": {"run"},
+	"fs":      {"glob", "grep", "read"},
+	"shell":   {"run"},
+	"browser": {"agent_browser_list_tabs"},
 }
 
 // mainLoopResultCap — 主循环单条工具结果上限（字符）。0 = 不额外限制。

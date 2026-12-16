@@ -39,7 +39,7 @@ final class PanelStateRegistry {
 ///
 /// 协议：`GET /health`、`GET /capabilities`、`POST /command`（Bearer token）。
 /// 命令：state / browser_data / open_url / open_file / clear_data / set_engine / select_tab /
-///       close_all_tabs / refresh_active_panel / refresh_home / resize_window / set_sidebar_open /
+///       browser_tool / close_all_tabs / refresh_active_panel / refresh_home / resize_window / set_sidebar_open /
 ///       set_sidebar_width / set_pip / set_draft_attachments / set_composer_overlays /
 ///       set_panel_search / set_font_scale / set_draft_text / logs / quit。
 @MainActor
@@ -246,7 +246,7 @@ final class XHTestBridge {
     // MARK: - Commands
 
     private static let commandNames = [
-        "state", "browser_data", "open_url", "open_file", "clear_data", "set_engine",
+        "state", "browser_data", "open_url", "open_file", "clear_data", "set_engine", "browser_tool",
         "select_tab", "reset_engine_preferences", "close_all_tabs", "refresh_active_panel",
         "refresh_home", "refresh_conversations",
         "open_file_panel", "resize_window", "set_sidebar_open", "set_sidebar_width",
@@ -300,6 +300,41 @@ final class XHTestBridge {
             // 测试用：数据工厂直写测试库 / API 改名后，让顶栏下拉重载列表。
             NotificationCenter.default.post(name: .conversationListNeedsRefresh, object: nil)
             return (200, ["ok": true, "result": ["refreshed": true]])
+
+        case "browser_tool":
+            // Debug-only：测试 owner 直接调用生产 BrowserToolProvider.execute(...)，不经 LLM；
+            // 不绕过执行层用户标签授权（无授权写用户标签仍由生产逻辑拒绝）。
+            guard let tool = args["tool"] as? String, !tool.isEmpty else {
+                return (400, ["ok": false, "error": "缺 tool"])
+            }
+            let toolArgs = args["arguments"] as? [String: Any] ?? [:]
+            let owner = args["owner"] as? String ?? "main:uitest-browser-tool"
+            let conversationId = args["conversationId"] as? String ?? "uitest-browser-tool"
+            let ctx = ExecuteContext(budgetBytes: nil, deadlineSecs: nil, owner: owner,
+                                     conversationId: conversationId, turnId: nil, bridgeEventId: nil)
+            do {
+                let result = try await provider.execute(tool: tool, arguments: toolArgs, context: ctx)
+                var payload: [String: Any] = [
+                    "tool": tool,
+                    "serverError": result.serverError ?? NSNull(),
+                    "clientAction": result.clientAction?.type ?? NSNull(),
+                    "hasResult": result.serverResult != nil,
+                ]
+                if let data = result.serverResult {
+                    do {
+                        payload["serverResult"] = try JSONSerialization.jsonObject(with: data)
+                    } catch {
+                        LogBuffer.shared.error("[TestBridge] browser_tool \(tool) 结果不是合法 JSON：\(error.localizedDescription)")
+                        return (500, ["ok": false, "error": "browser_tool 结果不是合法 JSON：\(error.localizedDescription)"])
+                    }
+                } else {
+                    payload["serverResult"] = NSNull()
+                }
+                return (200, ["ok": true, "result": payload])
+            } catch {
+                LogBuffer.shared.error("[TestBridge] browser_tool \(tool) 异常：\(error.localizedDescription)")
+                return (500, ["ok": false, "error": "browser_tool 异常：\(error.localizedDescription)"])
+            }
 
         case "open_url":
             guard let raw = args["url"] as? String, let url = URL(string: raw),

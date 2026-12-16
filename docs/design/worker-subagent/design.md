@@ -69,7 +69,7 @@ worker 的中间过程（网页原文、文档全文、工具参数）留在子�
 | `content` | `document`、`html`、`web`、`image`（找图） | 先 outline/窗口，再局部改；返回 doc_id / artifact_id + changes |
 | `retrieval` | `profile`、`unified_search`、`message_search`、`get_summary`、`event` | 先定域，多轮深挖；返回 key_facts + 来源 |
 | `files` | `fs` 全量、`shell` | 先 glob/grep 定位，再 read；写操作会弹客户端确认；返回路径 + changes |
-| `browser` | `browser`、`ui.ask_user` | 只操作自己的 tab；验证码/登录墙用 ask_user；返回 sources |
+| `browser` | `browser`、`ui.ask_user`、`web`（search/fetch） | 默认只操作自己的 tab（ownerKind=mine）；用户明确要求/brief 指定 tabId 可用用户标签（读免费、首次写确认、不关闭）；先 web.search/fetch 再 browser.open；验证码/登录墙用 ask_user；返回 sources |
 | `logs` | `user_action_log` | 只读；返回时间段 + 事实 |
 
 - `datetime` / `calculator` 对 worker 常驻，不算组。
@@ -379,3 +379,10 @@ worker 协议影响 SSE `subagent` 事件与 task 卡片。用户在场 → 手�
 - 故障注入首次跑失败是测试断言写错（空输入时发送键本就 disabled），改为断言「流式态下不存在的 `chat.send` 重新出现」后通过；
   产品侧行为首次即正确。
 - 未验：完整 `--ship`（侵入用例）在用户在场时未跑；iOS typecheck 未跑（改动均为共享纯逻辑）。
+
+## 16. 后续变更（2026-12-15）：browser 组挂 web + 用户标签规则
+
+- 仍保持 5 个工具组不变；`browser` 组 `serverTools` 增加 `web`（search/fetch），客户端仍 `browser` + `ui.ask_user`、`requiresClient=true`；`content` 组仍含 `web`；`content` + `browser` 同时启用时 `serverSet`/`mergeToolDefs` 去重不会出现两份 `web`。
+- `browserPlaybook` 改为：默认只操作本任务自己的标签（`list_tabs` 的 `ownerKind=mine`）；用户明确要求使用其标签或 `task_brief` 指定用户标签页 tabId 时直接用该 tabId（读免费、首次写/交互弹一次授权确认、同一对话内该标签免再确认、不关闭用户标签）；搜索/查资料先 `web.search` 再 `web.fetch`，只有需要 JS 渲染/登录态/交互才 `browser.open`，不默认打开搜索引擎结果页。
+- 主循环函数级白名单只放行只读 `browser.list_tabs`（用于取 `ownerKind=user` tabId 写进 `task.known_context`）；其余 browser 函数与写操作仍不可见/不可执行，plan 模式继续拦 `list_tabs`。
+- 用户标签写授权客户端缓存粒度改为 `(父对话 conversationId, tabId)` 对话级，首次确认仍 mandatory 优先 fullTrust。见 `docs/design/mac-apps/browser-user-tab/design.md`。

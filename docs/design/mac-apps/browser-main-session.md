@@ -83,3 +83,4 @@
 
 - **2026-12-14（taint 门拆除）**：客户端 tainted 确认（跨站 open、浏览器交互、fs/shell 写）与服务端 tainted 写拦截全部移除；`client_tool_call` 不再下发 `tainted`，子 agent 不再继承。保留 `untrusted` 信封与提示、用户标签写确认、L4 确认。见 `docs/design/browser-agent-hardening/design.md`。
 - **2026-12-02（浏览器 Agent 加固 P0）**：新增不可信来源标记 + 本轮 taint。`browser` / `web` / `task(web_explore)` 的成功结果在 LLM 上下文与落库消息里包 `untrusted` 信封；tainted 后客户端 sink（用户标签写、浏览器交互、download、fs/shell 写、日历写、跨域 open）强制确认，服务端 `record_memory` / `document` 写先拦断并要求模型问用户。**完全信任不再自动授权用户标签写**：同一 owner 任务内首次确认后仍免再确认。见 `docs/design/browser-agent-hardening/design.md`。
+- **2026-12-15（用户标签 + browser 搜索收敛）**：主循环不再整套 browser 可见——改用函数级白名单只放行只读 `browser.list_tabs`（不可写/不可交互），由主循环取 `ownerKind=user` 的 tabId 写进 `task.known_context` 再派 `task(tools=["browser"])`；worker 使用该 tabId（读免费、首次写/交互确认、不关闭用户标签），搜索先走 `web.search/fetch`。上文「browser 组放回主循环、仅多一行对象目录」的口径被本条取代。见 `docs/design/mac-apps/browser-user-tab/design.md`。

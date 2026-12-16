@@ -124,21 +124,22 @@ extension ChatViewModel {
                     LogBuffer.shared.warning("clientToolCall: \(toolName) elevated to L3 (sensitive/plaintext context)")
                 }
 
-                // 用户标签写入授权：agent 写工具命中用户自己的标签且该任务未授权 → 升 L3 弹确认，
-                // 允许后记入该任务（owner）的授权集合（任务级缓存），后续免重复确认。
+                // 用户标签写入授权：agent 写工具命中用户自己的标签且该 (父对话, tabId) 未授权 → 升 L3 弹确认，
+                // 允许后记入该 (conversationId, tabId) 授权集合，同对话换新 task 不再弹；换对话/换标签重新确认。
                 // 完全信任下也保留这道确认（用户拍板）：页面内容不可信，不能靠全信任静默操作已登录页。
                 let needsUserTabGrant = isBrowser
-                    && BrowserToolProvider.shared.needsUserTabGrant(tool: toolName, arguments: args, owner: owner)
+                    && BrowserToolProvider.shared.needsUserTabGrant(
+                        tool: toolName, arguments: args, owner: owner, conversationId: conversationID)
                 if needsUserTabGrant {
                     level = max(level, 3) // 只升不降：L4 工具不因标签授权被降成普通确认
                     forcedL3 = true
-                    LogBuffer.shared.warning("clientToolCall: \(toolName) needs user-tab grant (owner=\(owner ?? "nil"))")
+                    LogBuffer.shared.warning("clientToolCall: \(toolName) needs user-tab grant (conv=\(conversationID ?? "nil") tab=\(args["tabId"] as? String ?? "nil"))")
                 }
 
                 // 确认条上说明「为什么全信任还弹」。
                 var securityNote: String?
                 if needsUserTabGrant {
-                    securityNote = "⚠ 作用于你自己的标签页；允许后本任务内继续操作不再重复确认。"
+                    securityNote = "⚠ 作用于你自己的标签页；允许后本对话内操作此标签页不再重复确认。"
                 }
 
                 // S6：跨域下载在确认信息里标注来源，防下载来源伪装
@@ -221,10 +222,12 @@ extension ChatViewModel {
                         try await api.submitToolResult(callId: callID, resultJSON: nil, error: "用户拒绝执行")
                         return
                     }
-                    // 用户标签授权允许 → 记入该任务（owner）授权集合
-                    if needsUserTabGrant, let owner {
-                        BrowserToolProvider.shared.grantUserTabOps(owner: owner)
-                        LogBuffer.shared.info("clientToolCall: user-tab ops granted for owner=\(owner)")
+                    // 用户标签授权允许 → 记入该 (父对话, tabId) 授权集合
+                    if needsUserTabGrant {
+                        let tabId = args["tabId"] as? String
+                        BrowserToolProvider.shared.grantUserTabOps(
+                            conversationId: conversationID, tabId: tabId, fallbackOwner: owner)
+                        LogBuffer.shared.info("clientToolCall: user-tab ops granted conv=\(conversationID ?? "nil") tab=\(tabId ?? "nil")")
                     }
                 }
 

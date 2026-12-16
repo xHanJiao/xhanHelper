@@ -639,6 +639,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     static func configureWindow(_ window: NSWindow) {
         // 只处理主窗口：设置窗（⌘,）要保持系统原生标题栏（D9），别被一起弄透明。
         guard window === primaryWindow else { return }
+        // 场景恢复已禁用（见 Window .restorationBehavior(.disabled)），位置/尺寸改由 AppKit frame autosave 恢复。
+        if window.frameAutosaveName != "main", !window.setFrameAutosaveName("main") {
+            LogBuffer.shared.warning("[App] 主窗设置 frame autosave 名失败")
+        }
         // 测试实例在窗口标题里带 slug：人眼（窗口菜单/AX）和 agent 都能分清是谁。
         if let slug = LocalPaths.instanceSlug {
             window.title = "xhanHelper [uitest:\(slug)]"
@@ -838,6 +842,10 @@ struct xhanHelperMacApp: App {
         .windowResizability(.contentMinSize)
         .defaultSize(Self.chatDefaultContentSize)
         .windowStyle(.hiddenTitleBar)
+        // 上次退出时主窗处于关闭态/异常持久化，恢复流程会把「零窗口」状态照搬回来，首启与点 Dock 都不建主窗。
+        // 主窗场景不参与窗口恢复（位置仍由 NSWindow Frame autosave 管），且启动/点 Dock 时强制呈现（macOS 15+；见 docs/bugs/095）。
+        .restorationBehavior(.disabled)
+        .defaultLaunchBehavior(.presented)
         .commands {
             CommandGroup(replacing: .help) {
                 Button("xhanHelper 帮助") {

@@ -449,9 +449,6 @@ func TestOrchestrator_EmitUserMessageEventContentFallback(t *testing.T) {
 	if got != "msg-1" {
 		t.Fatalf("event id 应为消息 id, got %q", got)
 	}
-	if got := o.emitUserMessageEvent(&RunRequest{HiddenRound: true}, msg); got != "" {
-		t.Fatalf("隐藏轮不应落事件, got %q", got)
-	}
 }
 
 func TestOrchestrator_BuildProfilePacketsTimestampsAndOrder(t *testing.T) {
@@ -512,18 +509,18 @@ func TestOrchestrator_VerifyAndMaybeRetryUsesProClient(t *testing.T) {
 
 func TestOrchestrator_SaveVerifyFeedbackSkipsAndHandlesCreateError(t *testing.T) {
 	// msgRepo nil：无落库可断言，只要不 panic。
-	(&Orchestrator{}).saveVerifyFeedback(context.Background(), "c1", "u1", "fb", "sys", "user", false)
+	(&Orchestrator{}).saveVerifyFeedback(context.Background(), "c1", "u1", "fb", "sys", "user")
 
 	// convID 空：不得落库。
 	skipRepo := &covMsgRepo{}
-	(&Orchestrator{msgRepo: skipRepo}).saveVerifyFeedback(context.Background(), "", "u1", "fb", "sys", "user", false)
+	(&Orchestrator{msgRepo: skipRepo}).saveVerifyFeedback(context.Background(), "", "u1", "fb", "sys", "user")
 	if len(skipRepo.created) != 0 {
 		t.Fatalf("空 convID 不应落库, got %+v", skipRepo.created)
 	}
 
 	// 落库失败：降级返回，不得部分写入。
 	failRepo := &covMsgRepo{createErr: errors.New("db down")}
-	(&Orchestrator{msgRepo: failRepo}).saveVerifyFeedback(context.Background(), "c1", "u1", "fb", "sys", "user", false)
+	(&Orchestrator{msgRepo: failRepo}).saveVerifyFeedback(context.Background(), "c1", "u1", "fb", "sys", "user")
 	if len(failRepo.created) != 0 {
 		t.Fatalf("创建失败不应有落库记录, got %+v", failRepo.created)
 	}
@@ -536,7 +533,7 @@ func TestOrchestrator_CollectToolResultsNativeSavesMessages(t *testing.T) {
 	nativeTCs := []llm.ToolCall{{ID: "call-1", Function: llm.ToolCallFunction{Name: "web__search"}}}
 	results := []toolExecResult{{tc: internalTCs[0], result: &tool.Result{Success: true, Data: json.RawMessage(`{"ok":1}`)}}}
 	msgs := o.collectToolResultsNative(context.Background(), internalTCs, nativeTCs, results,
-		make(chan *llm.StreamEvent, 8), "c1", "u1", nil, false)
+		make(chan *llm.StreamEvent, 8), "c1", "u1", nil)
 	if len(msgs) != 1 || msgs[0].Role != "tool" || msgs[0].ToolCallID != "call-1" {
 		t.Fatalf("tool 消息不正确: %+v", msgs)
 	}
@@ -661,7 +658,7 @@ func TestImageCardsFromResultsBranches(t *testing.T) {
 
 func TestOrchestrator_SaveToolMsgCreateError(t *testing.T) {
 	repo := &covMsgRepo{createErr: errors.New("db down")}
-	(&Orchestrator{msgRepo: repo}).saveToolMsg(context.Background(), "c1", "u1", "call-1", "content", false)
+	(&Orchestrator{msgRepo: repo}).saveToolMsg(context.Background(), "c1", "u1", "call-1", "content")
 	if len(repo.created) != 0 {
 		t.Fatalf("创建失败不应有落库记录, got %+v", repo.created)
 	}

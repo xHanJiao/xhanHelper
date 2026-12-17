@@ -27,7 +27,7 @@ func TestCollectToolResultsNativeCarriesToolCallIDInEventOnly(t *testing.T) {
 	}
 
 	msgs := o.collectToolResultsNative(
-		context.Background(), internal, native, results, events, "conv-1", "user-1", nil, false)
+		context.Background(), internal, native, results, events, "conv-1", "user-1", nil)
 	close(events)
 
 	var got []map[string]any
@@ -90,7 +90,7 @@ func TestToolResultEventCarriesWritesButContextDoesNot(t *testing.T) {
 
 	msgs := o.collectToolResultsNative(
 		context.Background(), []tool.ToolCall{tc}, []llm.ToolCall{{ID: "call_t"}},
-		results, events, "conv-1", "user-1", nil, false)
+		results, events, "conv-1", "user-1", nil)
 	close(events)
 
 	var event map[string]any

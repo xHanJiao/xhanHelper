@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -70,11 +70,11 @@ func (s *recordingDebugSink) Submit(id string, req *string) bool {
 // setupSubAgentRepos 创建 sqlite 的 Conversation/Message repo
 func setupSubAgentRepos(t *testing.T) (*service.ConversationRepo, *service.MessageRepo, *gorm.DB, func()) {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "subagent.db")), &gorm.Config{})
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	if err := db.AutoMigrate(&model.Conversation{}, &model.Message{}); err != nil {
+	if err := db.AutoMigrate(&model.Conversation{}, &model.Message{}, &model.ConversationCompaction{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	convRepo := service.NewConversationRepo(db)
@@ -660,38 +660,6 @@ func TestRunSubAgent_ResumeInvalidTaskID_Errors(t *testing.T) {
 	db.Model(&model.Conversation{}).Where("parent_id = ?", "main-1").Count(&count)
 	if count != 1 {
 		t.Errorf("无效 task_id 不应新建子会话, 应 1 个, got %d", count)
-	}
-}
-
-// TestLoadSubAgentHistory_BudgetAndUserPrefix — 超预算丢最旧 + 保留下界为 user 消息
-func TestLoadSubAgentHistory_BudgetAndUserPrefix(t *testing.T) {
-	_, msgRepo, _, cleanup := setupSubAgentRepos(t)
-	defer cleanup()
-	ctx := context.Background()
-	convID := "sub-budget"
-	// 60 条 × ~1k = 60k > 40k，强制触发截断
-	for i := 0; i < 60; i++ {
-		role, content := "assistant", strings.Repeat("x", 1000)
-		if i%2 == 0 {
-			role, content = "user", "任务"+strings.Repeat("y", 900)
-		}
-		if err := msgRepo.Create(ctx, &model.Message{ID: fmt.Sprintf("m%d", i), ConversationID: convID, Role: role, Content: content}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	hist := loadSubAgentHistory(ctx, msgRepo, convID)
-	if len(hist) == 0 {
-		t.Fatal("应加载到历史")
-	}
-	if hist[0].Role != "user" {
-		t.Errorf("历史首条应为 user（保留下界）: %s", hist[0].Role)
-	}
-	total := 0
-	for _, m := range hist {
-		total += utf8.RuneCountInString(m.Content)
-	}
-	if total > subagentHistoryBudgetChars {
-		t.Errorf("历史总长应≤预算 %d, got %d", subagentHistoryBudgetChars, total)
 	}
 }
 

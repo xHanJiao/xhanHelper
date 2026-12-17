@@ -355,7 +355,7 @@ func selectInjectedMemoryIDs(
 // emitUserMessageEvent 落 chat.message.sent（点事件，根）；返回 event_id（供 turn 挂父）。
 // 隐藏轮是控制轮、非用户发言，不落。
 func (o *Orchestrator) emitUserMessageEvent(req *RunRequest, userMsg *model.Message) string {
-	if o.activity == nil || req.HiddenRound {
+	if o.activity == nil {
 		return ""
 	}
 	content := req.RawUserMessage
@@ -535,7 +535,7 @@ func mkUserMsg(req *RunRequest) *model.Message {
 		UserID:         req.UserID,
 		Role:           "user",
 		Content:        req.UserMessageContent,
-		Status:         msgStatusFor(req.HiddenRound),
+		Status:         model.MsgStatusNormal,
 	}
 	if req.RawUserMessage != "" && req.RawUserMessage != req.UserMessageContent {
 		raw := req.RawUserMessage

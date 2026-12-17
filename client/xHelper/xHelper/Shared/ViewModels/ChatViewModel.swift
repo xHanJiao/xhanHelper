@@ -161,7 +161,6 @@ private struct ActiveTurn {
     let agentId: String?
     let speakReply: Bool
     let voiceMode: Bool?
-    let hiddenRound: Bool
     let targetConversationID: String?
     let restoreOnFailure: Bool
     let fromQueue: Bool
@@ -312,16 +311,10 @@ class ChatViewModel: ObservableObject {
     /// 由 ChatTabManager / ContentView 接线，用于关闭 tab、清理列表、提示用户。
     var onConversationGone: ((String) -> Void)?
 
-    // MARK: 会话接力
+    // MARK: 上下文压缩（手动）
 
-    /// 正在生成接力文档（把本会话整理成文档，完成后开新会话续接）
-    @Published private(set) var handoffActive = false
-    /// 接力文档生成完成时回调：(文档标题, 文档 id, baseURL, token)
-    var onHandoffReady: ((String, String, String, String) -> Void)?
-
-    private var capturedHandoffDoc: (title: String, id: String)?
-    private var handoffBaseURL = ""
-    private var handoffToken = ""
+    /// 正在请求服务端压缩当前会话上下文（按钮 loading/禁用）
+    @Published private(set) var isCompacting = false
 
     private var lastHapticTime: Date = .distantPast
 
@@ -1118,8 +1111,6 @@ class ChatViewModel: ObservableObject {
     /// 使 SSE 携带 conversation_id="" 由后端创建非默认新会话）
     func resetForNewChat() {
         stopStreaming()
-        handoffActive = false
-        capturedHandoffDoc = nil
         // 新对话是全新上下文：在途上传/准备任务一律取消。
         activeTurnTask?.cancel()
         activeTurnTask = nil
@@ -1312,7 +1303,7 @@ class ChatViewModel: ObservableObject {
                 completion()
                 return
             }
-            // 上传期间语音/接力已经开了新轮：不能再 connect 掐断它，放回队列等下一轮
+            // 上传期间语音/新轮已经开了：不能再 connect 掐断它，放回队列等下一轮
             if isTurnActive {
                 if !pendingSends.contains(where: { $0.id == item.id }) {
                     pendingSends.insert(item, at: 0)
@@ -1360,7 +1351,6 @@ class ChatViewModel: ObservableObject {
             agentId: item.agentId,
             speakReply: item.speakReply,
             voiceMode: item.voiceMode,
-            hiddenRound: false,
             targetConversationID: targetConversationID,
             restoreOnFailure: restoreOnFailure,
             fromQueue: fromQueue,
@@ -1568,7 +1558,7 @@ class ChatViewModel: ObservableObject {
         isDispatchingPending = false
     }
 
-    func sendMessage(_ text: String, baseURL: String, token: String, agentId: String? = nil, hiddenRound: Bool = false, attachmentIds: [String] = [], localImages: [PlatformImage] = [], speakReply: Bool = false, voiceMode: Bool? = nil) {
+    func sendMessage(_ text: String, baseURL: String, token: String, agentId: String? = nil, attachmentIds: [String] = [], localImages: [PlatformImage] = [], speakReply: Bool = false, voiceMode: Bool? = nil) {
         // 统一发送闸门：未来任何新入口在准备期直接调到这里也只会排队，不会开第二个 loop。
         if isPreparingTurn {
             enqueueWhilePreparing(text: text, baseURL: baseURL, token: token, agentId: agentId,
@@ -1582,7 +1572,7 @@ class ChatViewModel: ObservableObject {
         beginStreamingTurn(appending: userMsg, text: text, baseURL: baseURL, token: token,
                            agentId: agentId, attachmentIds: attachmentIds, agentSnapshot: nil,
                            speakReply: speakReply, voiceMode: voiceMode,
-                           hiddenRound: hiddenRound, conversationOverride: turnConversationID)
+                           conversationOverride: turnConversationID)
     }
 
     /// 真正的「开始一轮」：追加（或复用）user 气泡、重置流态、追加 assistant 占位、启动 SSE。
@@ -1590,7 +1580,7 @@ class ChatViewModel: ObservableObject {
     private func beginStreamingTurn(appending userMessage: Message?, text: String, baseURL: String,
                                     token: String, agentId: String?, attachmentIds: [String],
                                     agentSnapshot: TurnSnapshot?, speakReply: Bool, voiceMode: Bool?,
-                                    hiddenRound: Bool = false, conversationOverride: String?) {
+                                    conversationOverride: String?) {
         if let userMessage { messages.append(userMessage) }
         let snapshot = agentSnapshot ?? currentTurnSnapshot()
         let turnConversationID = conversationOverride ?? sendConversationID
@@ -1628,7 +1618,7 @@ class ChatViewModel: ObservableObject {
         Task { @MainActor in
             let clientTools = await Self.collectClientTools()
             setupSSE(baseURL: baseURL, token: token, text: text, agentId: agentId, clientTools: clientTools,
-                     hiddenRound: hiddenRound, attachmentIds: attachmentIds,
+                     attachmentIds: attachmentIds,
                      conversationOverride: turnConversationID, voiceMode: voiceMode,
                      snapshot: snapshot)
         }
@@ -1637,66 +1627,32 @@ class ChatViewModel: ObservableObject {
         #endif
     }
 
-    // MARK: 会话接力
+    // MARK: 上下文压缩（手动）
 
-    /// 触发接力：把本会话整理成一篇带「接力」tag 的文档，完成后由 onHandoffReady 开新会话续接。
-    func beginHandoff(baseURL: String, token: String, agentId: String? = nil) {
-        guard !isTurnActive, !chatMode.isPlanLike, let cid = conversationId, !cid.isEmpty else { return }
-        handoffActive = true
-        capturedHandoffDoc = nil
-        handoffBaseURL = baseURL
-        handoffToken = token
-        sendMessage(Self.handoffPrompt, baseURL: baseURL, token: token, agentId: agentId, hiddenRound: true)
+    /// 手动压缩当前会话上下文：流式/准备期禁用；成功后消息 UI 不变，下一条消息生效。
+    func compactConversation(baseURL: String, token: String) {
+        guard !isTurnActive, !isPreparingTurn, !isCompacting, let cid = conversationId, !cid.isEmpty else { return }
+        isCompacting = true
+        Task { @MainActor in
+            defer { isCompacting = false }
+            do {
+                let api = APIClient(baseURL: baseURL, token: token)
+                let resp = try await api.compactConversation(id: cid)
+                if resp.status == "nothing_to_compact" {
+                    ToastCenter.shared.show("当前无需压缩")
+                } else if resp.status == "ok" {
+                    ToastCenter.shared.show("上下文已压缩，下一条消息生效")
+                } else {
+                    ToastCenter.shared.show("压缩完成")
+                }
+            } catch let e as NSError {
+                ToastCenter.shared.show(e.localizedDescription.isEmpty ? "压缩失败" : e.localizedDescription)
+                LogBuffer.shared.warning("ChatViewModel.compactConversation failed: \(e)")
+            }
+        }
     }
 
-    /// 接力文档生成提示词（借 opencode compaction 的 anchored summary 模板 + 规则）
-    static let handoffPrompt = """
-    把本次会话到目前为止的讨论整理成一篇"接力文档"，供另一个会话接手继续。
-
-    要求：
-    - 必须调用 document.create_document 创建，标题自拟、能概括主题。
-    - tags 参数必须固定包含「接力」；如有其他合适标签，用逗号追加在其后。
-    - 正文严格使用下列 Markdown 结构，章节与顺序不变，每节都保留（为空填「(无)」）。
-
-    ## 目标
-    - 用户想达成什么（一两句）
-
-    ## 重要细节
-    - 约束与偏好、已确定的决策及原因、重要事实与假设、继续所需的确切上下文
-
-    ## 工作状态
-    ### 已完成
-    - 已得出的结论、已完成的工作、已产出的文档/笔记
-
-    ### 进行中
-    - 当前正在讨论或处理的内容、未完成的探索
-
-    ### 阻塞
-    - 卡点、未决问题、未知项
-
-    ## 下一步
-    1. 紧接着要做的具体动作
-    2. 已知的后续动作
-
-    ## 相关文档 / 笔记
-    - 文档或笔记的标题、id：为什么相关
-
-    规则：
-    - 用简短要点，不写散文长句。
-    - 保留精确的文件路径、符号名、命令、错误串、URL、ID。
-    - 不要提及"整理/压缩/摘要"这个动作本身。
-    - 只做整理，不要继续讨论；创建完成后只回复我文档标题。
-    """
-
-    /// 新会话首条消息：指向接力文档，请新会话先读取再续接
-    static func handoffTrigger(title: String, id: String) -> String {
-        """
-        【接力会话】上一个会话已整理为接力文档《\(title)》(id=\(id))。
-        请先调用 document.get_document 读取它，然后基于它继续；有下一步就直接继续，不确定就先问我。
-        """
-    }
-
-    private func setupSSE(baseURL: String, token: String, text: String, agentId: String? = nil, clientTools: [[String: Any]]? = nil, hiddenRound: Bool = false, attachmentIds: [String] = [], conversationOverride: String? = nil, voiceMode: Bool? = nil, snapshot: TurnSnapshot? = nil) {
+    private func setupSSE(baseURL: String, token: String, text: String, agentId: String? = nil, clientTools: [[String: Any]]? = nil, attachmentIds: [String] = [], conversationOverride: String? = nil, voiceMode: Bool? = nil, snapshot: TurnSnapshot? = nil) {
         sseClient.disconnect()
         sseClient.onEvent = { [weak self] event in
             Task { @MainActor in
@@ -1782,7 +1738,7 @@ class ChatViewModel: ObservableObject {
         // 空串也是「空 tab」：会话要新建，init_mode 必须带上
         let turnMode = snapshot?.mode ?? mode
         let initMode: String? = (targetConversationID ?? "").isEmpty ? turnMode : nil
-        sseClient.connect(baseURL: baseURL, token: token, message: text, conversationId: targetConversationID, deepMode: snapshot?.deepMode ?? deepMode, agentId: agentId, thinking: snapshot?.thinkingMode ?? thinkingMode, temperature: temperature, maxTokens: maxTokens, clientTools: clientTools, initMode: initMode, verifyEnabled: snapshot?.verifyEnabled ?? verifyEnabled, briefAnswer: snapshot?.briefAnswer ?? briefAnswer, voiceMode: voiceMode ?? speakReplyForCurrentTurn, hiddenRound: hiddenRound, attachments: attachmentIds, ephemeral: snapshot?.ephemeralIntent ?? ephemeralIntent)
+        sseClient.connect(baseURL: baseURL, token: token, message: text, conversationId: targetConversationID, deepMode: snapshot?.deepMode ?? deepMode, agentId: agentId, thinking: snapshot?.thinkingMode ?? thinkingMode, temperature: temperature, maxTokens: maxTokens, clientTools: clientTools, initMode: initMode, verifyEnabled: snapshot?.verifyEnabled ?? verifyEnabled, briefAnswer: snapshot?.briefAnswer ?? briefAnswer, voiceMode: voiceMode ?? speakReplyForCurrentTurn, attachments: attachmentIds, ephemeral: snapshot?.ephemeralIntent ?? ephemeralIntent)
     }
 
     /// `notifyServer=false` 用于「同一会话立刻发下一句」：服务端 Register 本来就会取消旧 loop，
@@ -1799,8 +1755,6 @@ class ChatViewModel: ObservableObject {
         }
         // 先立即断开 SSE + UI 收尾（思考框消失），再后台通知服务端显式终止 ReAct。
         // 顺序保证：UI 即时响应，stopChat 失败/慢速不影响停止体验。
-        handoffActive = false
-        capturedHandoffDoc = nil
         let api = apiClient
         let cid = effectiveConversationID
         sseClient.disconnect()
@@ -1996,11 +1950,6 @@ class ChatViewModel: ObservableObject {
                 }
                 let pending = pendingToolCalls.remove(at: idx)
                 let display = pending.display
-                // 会话接力：捕获本轮生成的接力文档（document.create_document 结果里的 id/title）
-                if handoffActive, pending.tool == "document", pending.function == "create_document",
-                   tr.success, let id = tr.data?["id"] as? String {
-                    capturedHandoffDoc = (title: tr.data?["title"] as? String ?? "接力文档", id: id)
-                }
                 // 聊天里的文档卡片：agent 建/改过的文档派生成本地产物，独立成一条
                 // local_tool_result 消息并落盘（切屏/重载后按时间重放）。只认 create/update，
                 // 同轮多次触达同一篇就地合并更新（后写覆盖、缺省保留）。
@@ -2178,16 +2127,6 @@ class ChatViewModel: ObservableObject {
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [self] in
                 planNodes = []
-            }
-            // 会话接力：文档生成结束，通知开新会话续接；未捕获到文档则取消并提示
-            if handoffActive {
-                handoffActive = false
-                if let doc = capturedHandoffDoc {
-                    capturedHandoffDoc = nil
-                    onHandoffReady?(doc.title, doc.id, handoffBaseURL, handoffToken)
-                } else {
-                    ToastCenter.shared.show("未检测到新文档，已取消接力")
-                }
             }
             // 排队发送：正常完成才出下一条（顺带解除失败/断网留下的暂停）；
             // done 带 error 视为本轮失败，暂停等用户继续

@@ -61,10 +61,7 @@ func (o *Orchestrator) runReActLoop(
 			log.Printf("[orch] touch conversation error: conv=%s err=%v", req.ConversationID, err)
 		}
 	})
-	// 隐藏轮不落用户消息向量：避免接力提示词污染历史检索/记忆
-	if !req.HiddenRound {
-		util.SafeGo(func() { o.saveUserMsgEmbedding(userMsg.ID, queryVec, req.UserID, req.ConversationID) })
-	}
+	util.SafeGo(func() { o.saveUserMsgEmbedding(userMsg.ID, queryVec, req.UserID, req.ConversationID) })
 
 	// 图片已挂到消息上 → 标记为"被引用"，驱动清理保留期（未被引用的孤儿图短窗口就删）
 	if o.imageStore != nil && len(req.UserImageIDs) > 0 {
@@ -74,12 +71,13 @@ func (o *Orchestrator) runReActLoop(
 	}
 
 	// 在整个 ReAct 循环结束后通知外部（用于入队延迟任务：post_chat + summary）。
-	// 隐藏轮跳过：其消息不进对话记录，后处理无内容可做。
-	if o.onChatEnd != nil && !req.HiddenRound {
+	if o.onChatEnd != nil {
 		defer o.onChatEnd(req.UserID, req.ConversationID, userMsg.ID)
 	}
 
 	state = newReActState(req, userMsg)
+	// 完整一轮结束后判断自动 compaction（每 Run 一次；失败/停止/无最终回复不触发）
+	defer o.maybeTriggerAutoCompactionForTurn(ctx, req, state)
 	// HTML 产物引用挂到本轮最后一条 assistant 消息上（正文在 artifacts 表，消息只存 id）。
 	// 用 WithoutCancel：用户点停止/断线不该让卡片丢失。
 	defer func() {
@@ -178,13 +176,19 @@ func (o *Orchestrator) runOneRound(
 			ConvID:      req.ConversationID,
 		})
 	}
-	streamEvents, err := client.Chat(ctx, o.mkLlmChatReq(req, systemPrompt, state))
+	chatReq := o.mkLlmChatReq(req, systemPrompt, state)
+	state.lastMainSnapshot = newCompactionSnapshot(client, chatReq)
+	streamEvents, err := client.Chat(ctx, chatReq)
 	if err != nil {
 		log.Printf("[orch] round %d LLM error: %v", round+1, err)
 		// 主动取消/停止（runCtx 被取消）：静默退出，不向用户报"服务出错"
 		if ctx.Err() != nil {
 			o.sendEvent(events, &llm.StreamEvent{Type: "done"})
 			return true
+		}
+		// 上下文超限：同步压缩当前轮之前的历史后重发一次（不递归，只一次）
+		if llm.IsContextOverflowError(err) && o.recoverMainOverflow(ctx, req, state, systemPrompt, client) {
+			return o.runOneRound(ctx, events, client, req, systemPrompt, retrieveResult, state, round)
 		}
 		o.sendEvent(events, &llm.StreamEvent{Type: "error", Error: UserErrorMessage(ErrLLMApi)})
 		state.outcome = activity.OutcomeFailed
@@ -214,6 +218,13 @@ func (o *Orchestrator) runOneRound(
 				round+1, streamContent.Len(), streamReasoning.Len(), len(se.ToolCalls), req.VoiceMode)
 			return o.finalizeRound(ctx, events, se, streamContent.String(), streamReasoning.String(), req, systemPrompt, retrieveResult, state)
 		case "error":
+			if ctx.Err() == nil && llm.IsContextOverflowText(se.Error) && o.recoverMainOverflow(ctx, req, state, systemPrompt, client) {
+				go func(ch <-chan *llm.StreamEvent) {
+					for range ch {
+					}
+				}(streamEvents)
+				return o.runOneRound(ctx, events, client, req, systemPrompt, retrieveResult, state, round)
+			}
 			state.outcome = activity.OutcomeFailed
 			o.sendEvent(events, se)
 			return true
@@ -293,14 +304,14 @@ func (o *Orchestrator) handleOneRoundResponse(
 	// 有工具调用：保存 assistant（含 tool_calls）→ 并发执行 → 收集结果，继续 ReAct 循环
 	if len(msg.ToolCalls) > 0 {
 		internalTCs := nativeToolCallsToInternal(msg.ToolCalls)
-		state.lastAssistantMsgID = o.saveAssistantMsg(ctx, req.ConversationID, req.UserID, msg, traceFromResult(retrieveResult), req.HiddenRound)
+		state.lastAssistantMsgID = o.saveAssistantMsg(ctx, req.ConversationID, req.UserID, msg, traceFromResult(retrieveResult))
 		state.msgs = append(state.msgs, msg)
 		state.allToolCalls = append(state.allToolCalls, internalTCs...)
 		mainClients := mainLoopClientTools(req.ClientTools, o.subAgentOnlyClientTools, req.Mode)
 		toolCallResults := o.executeConcurrently(ctx, events, req.UserID, req.ConversationID, req.TurnID, o.registry, internalTCs, clientToolIndex(mainClients, o.registry), state, req.Mode, toToolClientInfos(req.ClientTools))
 		state.artifactRefs = mergeArtifactRefs(state.artifactRefs, artifactRefsFromResults(toolCallResults))
 		state.imageCards = mergeImageCards(state.imageCards, imageCardsFromResults(toolCallResults))
-		state.msgs = o.collectToolResultsNative(ctx, internalTCs, msg.ToolCalls, toolCallResults, events, req.ConversationID, req.UserID, state.msgs, req.HiddenRound)
+		state.msgs = o.collectToolResultsNative(ctx, internalTCs, msg.ToolCalls, toolCallResults, events, req.ConversationID, req.UserID, state.msgs)
 		return false
 	}
 
@@ -308,7 +319,8 @@ func (o *Orchestrator) handleOneRoundResponse(
 	if o.shouldVerify(req, state) {
 		return o.verifyAndMaybeRetry(ctx, events, msg, req, systemPrompt, retrieveResult, state)
 	}
-	state.lastAssistantMsgID = o.saveAssistantMsg(ctx, req.ConversationID, req.UserID, msg, traceFromResult(retrieveResult), req.HiddenRound)
+	state.lastAssistantMsgID = o.saveAssistantMsg(ctx, req.ConversationID, req.UserID, msg, traceFromResult(retrieveResult))
+	o.markTurnFinal(state, &msg)
 	return true
 }
 
@@ -331,6 +343,7 @@ func newReActState(req *RunRequest, userMsg *model.Message) *reactState {
 		userImageIDs:  req.UserImageIDs,
 		outcome:       activity.OutcomeCompleted,
 		extraExcludes: ephemeralToolExcludes(req),
+		turnStartIdx:  len(req.Messages),
 	}
 }
 

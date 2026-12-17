@@ -214,6 +214,11 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 	// raw_contents 两段清理（TTL 软删 → 宽限后硬删）
 	InitRawContentCleanup(cfg, repos.RawContent, bgCtx)
 
+	compThreshold, clamped := cfg.EffectiveCompactionThreshold()
+	if clamped {
+		log.Printf("[compaction] WARNING threshold_tokens=%d exceeds model window; clamped to %d",
+			cfg.Compaction.EffectiveThresholdTokens(), compThreshold)
+	}
 	orch := agent.New(&agent.OrchestratorConfig{
 		FlashClient:         llmClients.Flash,
 		Registry:            tools.Registry,
@@ -271,9 +276,14 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 			Memory:  cfg.Retrieval.ResourceZone.QuotaMemory,
 			Note:    cfg.Retrieval.ResourceZone.QuotaNote,
 		},
-		ProfileFactRepo: repos.UserProfileFact,
-		ImageStore:      infra.ImageStore,
-		Activity:        activityStore,
+		CompRepo:                  repos.Compaction,
+		CompactionThresholdTokens: compThreshold,
+		CompactionKeepTokens:      cfg.Compaction.EffectiveKeepTokens(),
+		CompactionMaxOutputTokens: cfg.Compaction.EffectiveMaxOutputTokens(),
+		BackgroundTasksDisabled:   cfg.Server.BackgroundTasksDisabled(),
+		ProfileFactRepo:           repos.UserProfileFact,
+		ImageStore:                infra.ImageStore,
+		Activity:                  activityStore,
 	})
 
 	if !cfg.Server.BackgroundTasksDisabled() {

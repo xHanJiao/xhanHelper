@@ -122,6 +122,12 @@ raw_contents:
   cleanup_interval_hours: 24 # 清理扫描间隔（小时），默认 24
   cleanup_batch_rows: 500 # 每批清理行数，默认 500
 
+# 会话上下文压缩（compaction）：轮结束后台生成摘要 checkpoint，旧消息保留原样
+compaction:
+  threshold_tokens: 150000 # 本轮最终 assistant 的 prompt+completion ≥ 阈值触发；<=0 关闭自动（手动仍可用）
+  keep_tokens: 15000 # 保留尾段原文预算（tokens）
+  max_output_tokens: 2048 # 摘要输出上限（tokens）
+
 vector:
   message_retention_days: 14 # message 向量保留天数，超出则内存逐出 + DB 行删除；<=0 关闭
   summary_retention_days: 30 # summary 向量保留天数，同上；<=0 关闭
@@ -161,7 +167,7 @@ web_tools:
   daily_limit: 1000 # 每日 search+fetch 合计上限；<0 不限制。按请求预扣，失败也占额度
 
 subagent:
-  explore_max_iterations: 10 # 防死循环兜底（timeout 才是真实预算）；调太多轮转不完
+  explore_max_iterations: 30 # 29 轮工具 + 第 30 轮强制收敛（timeout 才是真实预算）
   explore_timeout_seconds: 600
   user_context_enabled: true # 向主 LLM 注入 retrieval worker 触发规则（纯 prompt 引导的成本保险丝）；默认关闭
 

@@ -33,7 +33,7 @@ func filterToolDefs(defs []llm.ToolDefinition, excludes []string) []llm.ToolDefi
 }
 
 // collectToolResultsNative 原生 FC 路径：工具结果以 role=tool 保存，关联真实 tool_call_id。
-func (o *Orchestrator) collectToolResultsNative(ctx context.Context, internalTCs []tool.ToolCall, nativeTCs []llm.ToolCall, toolCallResults []toolExecResult, events chan<- *llm.StreamEvent, convID string, userID string, msgs []llm.Message, hidden bool) []llm.Message {
+func (o *Orchestrator) collectToolResultsNative(ctx context.Context, internalTCs []tool.ToolCall, nativeTCs []llm.ToolCall, toolCallResults []toolExecResult, events chan<- *llm.StreamEvent, convID string, userID string, msgs []llm.Message) []llm.Message {
 	for i := range internalTCs {
 		// res 由 executeConcurrently 保证每个下标都有值；这里不解引用兜底：缺了就该炸在明处。
 		res := toolCallResults[i].result
@@ -54,7 +54,7 @@ func (o *Orchestrator) collectToolResultsNative(ctx context.Context, internalTCs
 		// 客户端展示用原始结果；LLM 上下文与落库用带来源信封的版本（不可信内容必须可追溯）。
 		llmJSON := wrapUntrustedToolResult(internalTCs[i], res, resJSON)
 		o.sendEvent(events, &llm.StreamEvent{Type: "tool_result", Content: string(eventJSON)})
-		o.saveToolMsg(ctx, convID, userID, nativeTCs[i].ID, string(llmJSON), hidden)
+		o.saveToolMsg(ctx, convID, userID, nativeTCs[i].ID, string(llmJSON))
 		msgs = append(msgs, llm.Message{
 			Role:       "tool",
 			Content:    string(llmJSON),

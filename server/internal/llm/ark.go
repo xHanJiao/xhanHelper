@@ -215,6 +215,9 @@ type arkStreamChunk struct {
 		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
 	Usage *arkUsageDetails `json:"usage"`
+	Error *struct {
+		Message string `json:"message"`
+	} `json:"error"`
 }
 
 func (c *ArkClient) Chat(ctx context.Context, req *ChatRequest) (<-chan *StreamEvent, error) {
@@ -292,6 +295,10 @@ func (c *ArkClient) readSSEStream(ctx context.Context, body io.ReadCloser, event
 		var chunk arkStreamChunk
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
 			continue
+		}
+		if chunk.Error != nil && chunk.Error.Message != "" {
+			events <- &StreamEvent{Type: "error", Error: chunk.Error.Message}
+			return
 		}
 
 		if chunk.Usage != nil {

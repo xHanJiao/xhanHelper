@@ -398,3 +398,52 @@ func TestRawContentRetentionDays(t *testing.T) {
 		}
 	}
 }
+
+func TestCompactionConfigEffectiveAndMerge(t *testing.T) {
+	c := Config{}
+	if got := c.Compaction.EffectiveThresholdTokens(); got != 150000 {
+		t.Errorf("nil threshold should default 150000, got %d", got)
+	}
+	if c.Compaction.EffectiveKeepTokens() != CompactionDefaultKeepTokens || c.Compaction.EffectiveMaxOutputTokens() != CompactionDefaultMaxOutputTokens {
+		t.Errorf("keep/max defaults wrong: %+v", c.Compaction)
+	}
+	zero := 0
+	c.Compaction.ThresholdTokens = &zero
+	if got := c.Compaction.EffectiveThresholdTokens(); got != 0 {
+		t.Errorf("explicit 0 should disable, got %d", got)
+	}
+	neg := -5
+	c.Compaction.ThresholdTokens = &neg
+	if got := c.Compaction.EffectiveThresholdTokens(); got != -5 {
+		t.Errorf("explicit negative should disable, got %d", got)
+	}
+
+	dst := Config{}
+	merge(&dst, &Config{Compaction: CompactionConfig{ThresholdTokens: &zero, KeepTokens: 100, MaxOutputTokens: 512}})
+	if dst.Compaction.ThresholdTokens == nil || *dst.Compaction.ThresholdTokens != 0 || dst.Compaction.KeepTokens != 100 || dst.Compaction.MaxOutputTokens != 512 {
+		t.Errorf("compaction merge wrong: %+v", dst.Compaction)
+	}
+}
+
+func TestEffectiveCompactionThreshold_Clamp(t *testing.T) {
+	th := 150000
+	c := Config{Compaction: CompactionConfig{ThresholdTokens: &th}, LLM: LLMConfig{ContextWindow: 1000000, StrongContextWindow: 1000000}}
+	if got, clamped := c.EffectiveCompactionThreshold(); got != 150000 || clamped {
+		t.Errorf("no clamp expected, got %d/%v", got, clamped)
+	}
+	c.LLM.StrongContextWindow = 120000
+	if got, clamped := c.EffectiveCompactionThreshold(); got != 120000-CompactionWindowReserveTokens || !clamped {
+		t.Errorf("expected clamp to %d, got %d/%v", 120000-CompactionWindowReserveTokens, got, clamped)
+	}
+	c.LLM.StrongContextWindow = 0
+	c.LLM.ContextWindow = 0
+	if got, clamped := c.EffectiveCompactionThreshold(); got != 150000 || clamped {
+		t.Errorf("unknown window should not clamp, got %d/%v", got, clamped)
+	}
+	c.Compaction.ThresholdTokens = &zeroInt
+	if got, clamped := c.EffectiveCompactionThreshold(); got != 0 || clamped {
+		t.Errorf("disabled threshold should stay 0, got %d/%v", got, clamped)
+	}
+}
+
+var zeroInt = 0

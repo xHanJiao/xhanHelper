@@ -95,10 +95,6 @@ type RunRequest struct {
 	Summary retrieval.SourceConfig
 	Event   retrieval.SourceConfig
 
-	// HiddenRound 隐藏轮：本轮所有消息（user/assistant/tool）落库为隐藏状态，
-	// 不进对话记录/LLM 上下文/检索/后处理。接力等控制轮用。
-	HiddenRound bool
-
 	// Ephemeral 无痕会话：不向模型提供写记忆能力（record_memory）。
 	// 无痕销毁只清会话域痕迹（消息/摘要/计划/分享），写进 user_memories 的行会永留——
 	// 见 docs/design/ephemeral-conversation.md。执行层另有一道闸（record_memory 的 EphemeralChecker）。
@@ -127,6 +123,15 @@ type reactState struct {
 	// extraExcludes — 本轮追加隐藏的工具（无痕会话隐藏 record_memory）。
 	// 与全局 chat.tool_excludes 合并后生效，不写回 Orchestrator，避免污染其他会话。
 	extraExcludes []string
+
+	// compaction 快照/末尾状态：lastMainSnapshot 每轮主请求前更新；finalAssistant/finalUsage 仅在
+	// 最终 assistant 落库时写入；turnStartIdx = 本轮 user 消息在 msgs 中的下标（overflow 恢复用）。
+	lastMainSnapshot   *compactionSnapshot
+	finalAssistant     *llm.Message
+	finalUsage         *llm.Usage
+	turnStartIdx       int
+	overflowRetries    int
+	autoCompactChecked bool
 }
 
 // msgCreator — Orchestrator 需要的消息写入能力（*service.MessageRepo 自动满足）
@@ -194,6 +199,15 @@ type Orchestrator struct {
 	profileFactRepo         profileFactGetter
 	imageStore              *service.ImageStore // 图床（懒补 file_id / 标记引用）
 	activity                *activity.Store     // 活动埋点 events.db；nil = 采集关闭
+	compRepo                *service.ConversationCompactionRepo
+	compactionThreshold     int
+	compactionKeepTokens    int
+	compactionMaxOutput     int
+	compactionDisabled      bool
+	compactionTimeout       time.Duration
+	compactionLocks         *compactionLockSet
+	compactionSem           chan struct{}
+	compactionWG            sync.WaitGroup
 
 	// 摘要附着控制
 	summaryAttachCount        int
@@ -236,7 +250,7 @@ type OrchestratorConfig struct {
 	DebugJSONSink             DebugJSONSink     // request_json 异步落库 sink，DebugPersistJSON 开启时必填
 	ClientBridge              *ClientToolBridge // 客户端工具桥（客户端工具调用的 pending 路由）
 	ClientToolTimeoutSecs     int               // 客户端工具执行超时秒数，默认 240
-	SubAgentMaxIterations     int               // 子 agent 最大轮次（含强制收敛轮），默认 20（防死循环兜底）
+	SubAgentMaxIterations     int               // 子 agent 最大轮次（含强制收敛轮），默认 30（29 轮工具 + 1 轮强制收敛）
 	SubAgentTimeoutSecs       int               // 子 agent 执行超时秒数，默认 600（真实预算）
 	SummaryRepo               *service.ConversationSummaryRepo
 	MemRepo                   *service.UserMemoryRepo   // 记忆 confirm_count 计数（可选；nil = 不计数）
@@ -252,6 +266,11 @@ type OrchestratorConfig struct {
 	ResourceZoneBudget        int                       // 资源区总预算帽（chars）
 	ResourceZoneBudgets       ctxflow.ZoneBudgets       // 资源区每类型预算（chars）
 	ResourceZoneQuotas        ctxflow.ZoneQuotas        // 资源区每类型配额
+	CompRepo                  *service.ConversationCompactionRepo
+	CompactionThresholdTokens int  // 自动压缩阈值（<=0 关闭自动；手动仍可用）
+	CompactionKeepTokens      int  // 保留尾段预算（默认 15000）
+	CompactionMaxOutputTokens int  // 摘要输出上限（默认 2048）
+	BackgroundTasksDisabled   bool // server.disable_background_tasks=true：不自动发起压缩
 	ProfileFactRepo           *service.UserProfileFactRepo
 	ImageStore                *service.ImageStore // 图床（图片输入：懒补 file_id、标记引用）
 	Activity                  *activity.Store     // 活动埋点 events.db；nil = 采集关闭
@@ -273,8 +292,8 @@ func New(cfg *OrchestratorConfig) *Orchestrator {
 		cfg.ClientToolTimeoutSecs = 240
 	}
 	if cfg.SubAgentMaxIterations <= 0 {
-		// 兜底防死循环（timeout 才是真实预算上限）；不设太大——轮次太多任务转不完
-		cfg.SubAgentMaxIterations = 20
+		// 兜底防死循环（timeout 才是真实预算上限）：29 轮工具 + 1 轮强制收敛
+		cfg.SubAgentMaxIterations = 30
 	}
 	if cfg.SubAgentTimeoutSecs <= 0 {
 		cfg.SubAgentTimeoutSecs = 600
@@ -283,6 +302,10 @@ func New(cfg *OrchestratorConfig) *Orchestrator {
 		panic("[orch] debug_persist_json 开启但 DebugJSONSink 为 nil（接线 bug）")
 	}
 
+	var profileFacts profileFactGetter
+	if cfg.ProfileFactRepo != nil {
+		profileFacts = cfg.ProfileFactRepo
+	}
 	return &Orchestrator{
 		flashClient:               cfg.FlashClient,
 		proClient:                 cfg.ProClient,
@@ -329,9 +352,17 @@ func New(cfg *OrchestratorConfig) *Orchestrator {
 		resourceZoneBudget:        cfg.ResourceZoneBudget,
 		resourceZoneBudgets:       cfg.ResourceZoneBudgets,
 		resourceZoneQuotas:        cfg.ResourceZoneQuotas,
-		profileFactRepo:           cfg.ProfileFactRepo,
+		profileFactRepo:           profileFacts,
 		imageStore:                cfg.ImageStore,
 		activity:                  cfg.Activity,
+		compRepo:                  cfg.CompRepo,
+		compactionThreshold:       cfg.CompactionThresholdTokens,
+		compactionKeepTokens:      cfg.CompactionKeepTokens,
+		compactionMaxOutput:       cfg.CompactionMaxOutputTokens,
+		compactionDisabled:        cfg.BackgroundTasksDisabled,
+		compactionTimeout:         120 * time.Second,
+		compactionLocks:           newCompactionLockSet(),
+		compactionSem:             make(chan struct{}, 2),
 	}
 }
 

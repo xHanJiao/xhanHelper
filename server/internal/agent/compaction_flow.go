@@ -1,0 +1,212 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"xhan-helper/internal/agent/promptbuilder"
+	"xhan-helper/internal/llm"
+	"xhan-helper/internal/llmcost"
+	"xhan-helper/internal/model"
+)
+
+// ManualCompactionOptions — 手动压缩的会话上下文（由 controller 提供已解析的 system 提示相关字段）。
+type ManualCompactionOptions struct {
+	Mode        string // 会话当前 mode（work/plan）
+	AgentPrompt string // 智能体自定义 system prompt（可空）
+}
+
+// CompactConversationNow 手动压缩入口（同步）；独立 ctx + 120s 超时，不随调用方断开取消。
+// 返回 ErrNothingToCompact / ErrCompactionInProgress / ErrConversationInactive 等哨兵错误。
+func (o *Orchestrator) CompactConversationNow(userID, convID string, opts ManualCompactionOptions) (*model.ConversationCompaction, error) {
+	if o.compRepo == nil || o.subMsgRepo == nil {
+		return nil, errors.New("compaction: repo not configured (wiring bug)")
+	}
+	o.initCompactionRuntime()
+	if !o.compactionLocks.tryAcquire(convID) {
+		return nil, ErrCompactionInProgress
+	}
+	defer o.compactionLocks.release(convID)
+
+	ctx, cancel := context.WithTimeout(context.Background(), o.compactionTimeoutOr())
+	defer cancel()
+	ctx = llmcost.WithScenario(ctx, llmcost.Scenario{
+		Category:    llmcost.CategoryMainChat,
+		SubCategory: llmcost.SubCompaction,
+		UserID:      userID,
+		ConvID:      convID,
+	})
+	select {
+	case o.compactionSem <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	defer func() { <-o.compactionSem }()
+
+	mode := opts.Mode
+	if mode == "" {
+		mode = model.ConvModeWork
+	}
+	systemPrompt, tools, err := o.manualCompactionPromptAndTools(ctx, userID, convID, opts, mode)
+	if err != nil {
+		return nil, err
+	}
+	sessionStart := ""
+	if users, uerr := o.subMsgRepo.ListRecentUserMessages(ctx, convID, 1); uerr != nil {
+		log.Printf("[compaction] manual: load latest user message failed (conv=%s): %v", convID, uerr)
+	} else if len(users) > 0 {
+		sessionStart = GetSessionStart(&users[0])
+	}
+	start := time.Now()
+	job := compactionJob{
+		userID:         userID,
+		conversationID: convID,
+		triggerMode:    model.CompactionTriggerManual,
+		sessionStartID: sessionStart,
+		systemPrompt:   systemPrompt,
+		tools:          tools,
+		client:         o.flashClient,
+		mode:           mode,
+	}
+	comp, err := o.executeCompaction(ctx, job)
+	if err != nil {
+		return nil, err
+	}
+	log.Printf("[compaction] manual ok: conv=%s id=%s tokens_before=%d tokens_after=%d model=%s elapsed=%v",
+		convID, comp.ID, comp.TokensBefore, comp.TokensAfter, comp.Model, time.Since(start))
+	return comp, nil
+}
+
+// manualCompactionPromptAndTools 用当前 system prompt builder + 会话 mode 重建 system/tools（不带客户端工具）。
+func (o *Orchestrator) manualCompactionPromptAndTools(ctx context.Context, userID, convID string, opts ManualCompactionOptions, mode string) (string, []llm.ToolDefinition, error) {
+	stableXML := o.buildStableContextXML(ctx, &RunRequest{UserID: userID, ConversationID: convID})
+	sysPrompt := BaseSystemPrompt
+	if o.systemPromptBuilder != nil {
+		res, err := o.systemPromptBuilder.Build(ctx, promptbuilder.BuildOptions{
+			UserID:           userID,
+			AgentPrompt:      opts.AgentPrompt,
+			Mode:             mode,
+			StableContextXML: stableXML,
+		})
+		if err != nil {
+			return "", nil, fmt.Errorf("compaction: build system prompt: %w", err)
+		}
+		sysPrompt = res.Prompt
+	}
+	// 不带客户端工具定义：ClientTools=nil；tools 按会话 mode 走主循环固定工具集/plan 只读。
+	reqForTools := &RunRequest{UserID: userID, ConversationID: convID, Mode: mode}
+	tools := o.mkLlmChatReq(reqForTools, sysPrompt, &reactState{}).Tools
+	return sysPrompt, tools, nil
+}
+
+// recoverMainOverflow 主请求被 provider 报上下文超限时的同步恢复：
+// 压缩当前轮 user 之前的安全边界历史（当前轮不进摘要），成功后把 state.msgs 换成
+// [新 checkpoint] + 当前轮原始内存消息，返回 true 让调用方重发一次（不递归）。
+func (o *Orchestrator) recoverMainOverflow(ctx context.Context, req *RunRequest, state *reactState, systemPrompt string, client llm.LLMClient) bool {
+	if o.compRepo == nil || o.subMsgRepo == nil || state == nil || state.overflowRetries > 0 || req.Window.SkipHistory {
+		return false
+	}
+	state.overflowRetries++
+	o.initCompactionRuntime()
+	lockCtx, cancelLock := context.WithTimeout(ctx, 30*time.Second)
+	defer cancelLock()
+	if !o.compactionLocks.acquireBlocking(lockCtx, req.ConversationID) {
+		log.Printf("[compaction] overflow skip: conv=%s compaction lock busy", req.ConversationID)
+		return false
+	}
+	defer o.compactionLocks.release(req.ConversationID)
+	select {
+	case o.compactionSem <- struct{}{}:
+	case <-ctx.Done():
+		return false
+	}
+	defer func() { <-o.compactionSem }()
+
+	runCtx, cancel := context.WithTimeout(context.Background(), o.compactionTimeoutOr())
+	defer cancel()
+	runCtx = llmcost.WithScenario(runCtx, llmcost.Scenario{
+		Category:    llmcost.CategoryMainChat,
+		SubCategory: llmcost.SubCompaction,
+		UserID:      req.UserID,
+		ConvID:      req.ConversationID,
+	})
+	job := compactionJob{
+		userID:         req.UserID,
+		conversationID: req.ConversationID,
+		triggerMode:    model.CompactionTriggerAuto,
+		sessionStartID: req.Window.SessionStartMsgID,
+		beforeMsgID:    state.userMsgID,
+		isOverflow:     true,
+		systemPrompt:   systemPrompt,
+		client:         client,
+		mode:           req.Mode,
+	}
+	if snap := state.lastMainSnapshot; snap != nil {
+		job.tools = cloneTools(snap.Tools)
+		job.temperature = cloneFloatPtr(snap.Temperature)
+		job.thinking = cloneBoolPtr(snap.Thinking)
+	}
+	start := time.Now()
+	comp, err := o.executeCompaction(runCtx, job)
+	if err != nil && !errors.Is(err, ErrNothingToCompact) {
+		log.Printf("[compaction] overflow failed: conv=%s elapsed=%v err=%v", req.ConversationID, time.Since(start), err)
+		return false
+	}
+	if err == nil && comp != nil {
+		log.Printf("[compaction] overflow ok: conv=%s id=%s tokens_after=%d elapsed=%v", req.ConversationID, comp.ID, comp.TokensAfter, time.Since(start))
+	}
+	if state.turnStartIdx < 0 || state.turnStartIdx > len(state.msgs) {
+		return false
+	}
+	currentTurn := append([]llm.Message(nil), state.msgs[state.turnStartIdx:]...)
+	// 有历史可压：重载 checkpoint + （through 之后、当前轮之前的尾部消息，防异常非安全边界残留丢失）+ 当前轮内存消息。
+	// 若本次没有产生新 compaction（如首轮/当前轮自身过大），保留原 state.msgs 仅对本次重试做降级。
+	loaded, lerr := o.LoadHistory(ctx, HistoryLoadInput{
+		ConvID:            req.ConversationID,
+		WindowRounds:      req.Window.Size,
+		SessionStartMsgID: req.Window.SessionStartMsgID,
+	})
+	if lerr != nil {
+		log.Printf("[compaction] overflow reload failed: conv=%s err=%v", req.ConversationID, lerr)
+	}
+	if lerr == nil && len(loaded.Messages) > 0 && strings.HasPrefix(loaded.Messages[0].Content, checkpointOpenTag) {
+		prefix := []llm.Message{loaded.Messages[0]}
+		for _, m := range loaded.Messages[1:] {
+			if m.ID == state.userMsgID {
+				break
+			}
+			prefix = append(prefix, m)
+		}
+		state.msgs = append(prefix, currentTurn...)
+		state.turnStartIdx = len(prefix)
+	} else if comp == nil && len(loaded.Messages) > 0 {
+		// fallback 无 checkpoint 时不应替换历史，仅走降级
+		log.Printf("[compaction] overflow: no checkpoint available (conv=%s), degrading current turn for retry only", req.ConversationID)
+	}
+	// 当前轮自身过大（或没有可压历史）：对本次重试的内存消息做 transcript 降级（不写第二行行；下次请求从 DB 原样加载）。
+	state.msgs = degradeMainRetryMessages(state.msgs)
+	if state.turnStartIdx > len(state.msgs) {
+		state.turnStartIdx = len(state.msgs)
+	}
+	return true
+}
+
+// degradeMainRetryMessages 主请求 overflow 重试只用的内存降级：检查点保留不动，
+// 其余超长消息（tool 结果/大段输入/回复）保留头尾各 2000 字符（不丢消息链，最新 exchange 保留）。
+func degradeMainRetryMessages(msgs []llm.Message) []llm.Message {
+	out := cloneMessages(msgs)
+	for i := range out {
+		if strings.HasPrefix(out[i].Content, checkpointOpenTag) {
+			continue
+		}
+		if utf8.RuneCountInString(out[i].Content) > 4000 {
+			out[i].Content = truncateHeadTail(out[i].Content, 2000)
+		}
+	}
+	return out
+}

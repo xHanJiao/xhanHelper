@@ -95,6 +95,21 @@ class APIClient {
         try await post("/api/conversations/\(id)/restore", body: [:])
     }
 
+    /// 手动压缩会话上下文（同步等待摘要完成，服务端超时 120s）。返回 status=ok/nothing_to_compact。
+    func compactConversation(id: String) async throws -> CompactConversationResponse {
+        do {
+            return try await post("/api/conversations/\(id)/compact", body: [:], timeout: 150)
+        } catch let e as NSError {
+            // 409/500 的 errMsg 在统一 JSON 包装里；拆出来给 toast 用
+            if let data = e.localizedDescription.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let msg = obj["errMsg"] as? String, !msg.isEmpty {
+                throw NSError(domain: e.domain, code: e.code, userInfo: [NSLocalizedDescriptionKey: msg])
+            }
+            throw e
+        }
+    }
+
     /// 显式终止运行中的 chat（ReAct 循环），返回是否找到运行中的会话
     func stopChat(conversationId: String) async throws -> Bool {
         struct StopResp: Decodable {
@@ -104,7 +119,7 @@ class APIClient {
         return resp.stopped
     }
 
-    // MARK: Voice
+// MARK: Voice
 
     func getVoiceConfig() async throws -> VoiceConfigInfo {
         try await get("/api/voice/config")
@@ -769,6 +784,25 @@ private struct APIResponse<T: Decodable>: Decodable {
     let errorCode: Int
     let errMsg: String
     let data: T?
+}
+
+struct CompactConversationResponse: Decodable {
+    let status: String
+    let compaction: CompactionInfo?
+
+    struct CompactionInfo: Decodable {
+        let id: String
+        let tokensBefore: Int
+        let tokensAfter: Int
+        let createdAt: String?
+
+        enum CodingKeys: String, CodingKey {
+            case id
+            case tokensBefore = "tokens_before"
+            case tokensAfter = "tokens_after"
+            case createdAt = "created_at"
+        }
+    }
 }
 
 // MARK: Voice

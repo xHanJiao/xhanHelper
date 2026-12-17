@@ -81,6 +81,7 @@ POST /api/chat
 POST /api/chat/stop
 POST /api/chat/tool-result
 POST /api/conversations
+POST /api/conversations/:id/compact
 POST /api/conversations/:id/restore
 POST /api/conversations/:id/share-messages
 POST /api/documents/:id/annotations

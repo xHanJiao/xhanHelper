@@ -981,8 +981,9 @@ struct ChatView: View {
     }
 
     /// 按钮本体（不含右键菜单）。
-    /// 2026-10 下架：`.model` / `.brief` / `.handoff` 三个分支已不可达（对应 pill 改 `visibility: .hidden`，
+    /// 2026-10 下架：`.model` / `.brief` 两个分支已不可达（对应 pill 改 `visibility: .hidden`，
     /// id 也从 `InputBarButtonID.allCases` 移除）——分支保留，恢复只需把 id 加回 allCases + visibility 改回 `.always`。
+    /// 旧 `.handoff`（会话接力）已整体删除，由 `.compact`（手动压缩上下文）替代。
     @ViewBuilder
     private func inputBarButtonContent(_ id: InputBarButtonID, ctx: InputBarContext) -> some View {
         switch id {
@@ -1047,17 +1048,14 @@ struct ChatView: View {
                 viewModel.toggleEphemeral()
                 resetExtrasAutoCollapse()
             }
-        case .handoff:
-            // 会话接力：整理成文档并开新会话续接。计划模式不能写文档，
-            // 故计划档下置灰（tooltip 说明原因），非流式、非空会话才可用。
-            HandoffPill(
+        case .compact:
+            // 手动压缩上下文：流式/准备期/空会话禁用；成功后 UI 不变，下一条消息生效。
+            CompactPill(
                 context: ctx,
-                isEnabled: !viewModel.isTurnActive
-                    && !(viewModel.conversationId ?? "").isEmpty
-                    && !viewModel.chatMode.isPlanLike,
-                isPlanLike: viewModel.chatMode.isPlanLike
+                isEnabled: !viewModel.isTurnActive && !viewModel.isPreparingTurn && !viewModel.isCompacting && !(viewModel.conversationId ?? "").isEmpty,
+                isCompacting: viewModel.isCompacting
             ) {
-                viewModel.beginHandoff(baseURL: baseURL, token: token, agentId: selectedAgentID ?? agentId)
+                viewModel.compactConversation(baseURL: baseURL, token: token)
             }
         case .attach:
             // 附件：选本地图片（发送时随消息一起上传）

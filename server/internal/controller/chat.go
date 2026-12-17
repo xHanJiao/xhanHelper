@@ -160,8 +160,6 @@ func chat(orch *agent.Orchestrator, cfg *config.Config, convRepo *service.Conver
 			ClientTools []agent.ClientTool `json:"client_tools"`
 			// 响应检验（verify）开关：nil=跟随服务端全局配置，true/false=强制覆盖
 			VerifyEnabled *bool `json:"verify_enabled"`
-			// 隐藏轮：本轮消息落库为隐藏状态，不进对话记录/LLM 上下文/检索/后处理（接力等控制轮用）
-			HiddenRound bool `json:"hidden_round"`
 			// 精简回答：本轮往 system prompt 注入输出长度约束（≤500 字），
 			// 用于「回答要短」的场景（不靠 max_tokens 硬截断）。会话级开关，用户可自行开。
 			BriefAnswer bool `json:"brief_answer"`
@@ -287,26 +285,8 @@ func chat(orch *agent.Orchestrator, cfg *config.Config, convRepo *service.Conver
 		if pc.ForceDeepMode {
 			req.DeepMode = true
 		}
-		// 加载历史消息：按轮次分组，每轮保留 user + 最终 assistant 回复
-		var history []model.Message
 		// 计算扩张窗口和 session 状态
 		wr := computeWindowSize(c.Request.Context(), msgRepo, conv.ID, cfg)
-		var rounds [][]model.Message
-		if !wr.SkipHistory {
-			n := wr.Size
-			if n <= 0 {
-				n = cfg.Chat.HistoryRounds
-			}
-			rounds, err = msgRepo.ListRecentRounds(c.Request.Context(), conv.ID, n)
-			if err != nil {
-				log.Printf("[chat] ListRecentRounds error: %v", err)
-				view.JSONError(c, 500, "加载历史消息失败")
-				return
-			}
-		}
-		for _, round := range rounds {
-			history = append(history, agent.FlattenRound(round)...)
-		}
 		// 新窗口（SkipHistory）不重放完整轮（含 tool 调用，token 贵），
 		// 取最近几轮的 user + 非 tool call 的 assistant 最终回复注入资源区，
 		// 让 LLM 知道用户之前说了什么、自己回了什么。
@@ -319,6 +299,22 @@ func chat(orch *agent.Orchestrator, cfg *config.Config, convRepo *service.Conver
 				return
 			}
 			recentUserMsgs = agent.ReduceRecentRounds(recentRounds)
+		}
+		// 共享历史 loader：同 session 有合法 compaction → checkpoint + through 之后新消息；否则原窗口。
+		historyWindow := wr.Size
+		if historyWindow <= 0 {
+			historyWindow = cfg.Chat.HistoryRounds
+		}
+		loaded, lerr := orch.LoadHistory(c.Request.Context(), agent.HistoryLoadInput{
+			ConvID:            conv.ID,
+			SkipHistory:       wr.SkipHistory,
+			WindowRounds:      historyWindow,
+			SessionStartMsgID: wr.SessionStartMsgID,
+		})
+		if lerr != nil {
+			log.Printf("[chat] LoadHistory error: %v", lerr)
+			view.JSONError(c, 500, "加载历史消息失败")
+			return
 		}
 
 		w := c.Writer
@@ -335,8 +331,7 @@ func chat(orch *agent.Orchestrator, cfg *config.Config, convRepo *service.Conver
 		monitor.IncSSE()
 		defer monitor.DecSSE()
 
-		var messages []llm.Message
-		messages = agent.BuildMessagesForFlash(history, true)
+		messages := loaded.Messages
 		// 历史重放只挂最近 N 轮的图（图片 token 不复用文本缓存，全量重放每轮都烧钱）
 		agent.AttachReplayImages(c.Request.Context(), imageStore, messages, userID, cfg.Chat.ImageReplayRounds)
 
@@ -399,7 +394,6 @@ func chat(orch *agent.Orchestrator, cfg *config.Config, convRepo *service.Conver
 			BriefAnswer:        req.BriefAnswer,
 			VoiceMode:          req.VoiceMode,
 			VerifyEnabled:      req.VerifyEnabled,
-			HiddenRound:        req.HiddenRound,
 			Ephemeral:          convExtraEphemeral(conv),
 			UserImages:         userImages,
 			UserImageIDs:       userImageIDs,
@@ -470,7 +464,7 @@ func chat(orch *agent.Orchestrator, cfg *config.Config, convRepo *service.Conver
 				if clientGone || doneCtx.Err() != nil {
 					doneCtx = context.Background()
 				}
-				data = mergeTitle(doneCtx, orch, convRepo, conv, req.Message, evt.Content, req.HiddenRound)
+				data = mergeTitle(doneCtx, orch, convRepo, conv, req.Message, evt.Content)
 			case "error":
 				data = evt.Error
 			default:
@@ -534,8 +528,8 @@ func chatToolResult(bridge *agent.ClientToolBridge) gin.HandlerFunc {
 	}
 }
 
-func mergeTitle(ctx context.Context, orch *agent.Orchestrator, convRepo *service.ConversationRepo, conv *model.Conversation, userMsg, doneContent string, hidden bool) string {
-	if conv.Title != "新对话" || userMsg == "" || hidden {
+func mergeTitle(ctx context.Context, orch *agent.Orchestrator, convRepo *service.ConversationRepo, conv *model.Conversation, userMsg, doneContent string) string {
+	if conv.Title != "新对话" || userMsg == "" {
 		return doneContent
 	}
 	ctx = llmcost.WithScenario(ctx, llmcost.Scenario{

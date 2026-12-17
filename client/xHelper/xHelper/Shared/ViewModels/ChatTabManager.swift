@@ -114,9 +114,6 @@ final class ChatTabManager: ObservableObject {
         vm.onConversationGone = { [weak self] cid in
             self?.handleConversationGone(cid)
         }
-        vm.onHandoffReady = { [weak self] title, id, baseURL, token in
-            self?.startHandoffConversation(docTitle: title, docID: id, baseURL: baseURL, token: token)
-        }
         vm.onOpenDocument = { id in
             DocumentSelectionCoordinator.shared.openDocument(id: id)
         }
@@ -137,13 +134,6 @@ final class ChatTabManager: ObservableObject {
         enforceCacheLimit()
     }
 
-    /// 会话接力：新建会话并把「接力文档」作为首条消息发出，UI 切到新会话。
-    func startHandoffConversation(docTitle: String, docID: String, baseURL: String, token: String) {
-        newChat()
-        guard let vm = currentTab?.viewModel else { return }
-        vm.sendMessage(ChatViewModel.handoffTrigger(title: docTitle, id: docID), baseURL: baseURL, token: token)
-    }
-
     /// 打开会话：缓存命中则切换恢复；未命中则新建 tab 并加载。切换时会销毁空 tab。
     /// pushHistory=true 表示用户主动切换，写入会话历史（< > 导航）；程序性切换（启动/提醒/回退驱动）传 false。
     func openConversation(id: String, title: String, pushHistory: Bool = false, mode: String? = nil, ephemeral: Bool? = nil) async {
@@ -161,9 +151,6 @@ final class ChatTabManager: ObservableObject {
         }
         vm.onConversationGone = { [weak self] cid in
             self?.handleConversationGone(cid)
-        }
-        vm.onHandoffReady = { [weak self] title, id, baseURL, token in
-            self?.startHandoffConversation(docTitle: title, docID: id, baseURL: baseURL, token: token)
         }
         vm.onOpenDocument = { id in
             DocumentSelectionCoordinator.shared.openDocument(id: id)

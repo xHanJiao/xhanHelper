@@ -25,17 +25,17 @@ enum InputBarButtonID: String, CaseIterable {
     case model
     case brief
     case ephemeral
-    case handoff
+    case compact
     case attach
     case voice
     case fullscreen
 
     /// 展示顺序。无痕只有 macOS 有入口（iOS 客户端无无痕功能），故 iOS 上不出现。
-    /// 2026-10 下架：model / brief / handoff（三颗 pill 已 hidden）。
+    /// 2026-10 下架：model / brief（pill 已 hidden）；旧会话接力入口已删除，替换为 compact（手动压缩上下文）。
     /// voice（连续对话）/ fullscreen（全屏输入）是从裸视图搬进来的，顺序与原位置一致。
     static var allCases: [InputBarButtonID] {
         #if os(macOS)
-        return [.mode, .agent, .trust, .ephemeral, .attach, .voice, .fullscreen]
+        return [.mode, .agent, .trust, .ephemeral, .compact, .attach, .voice, .fullscreen]
         #else
         return [.mode, .agent, .attach]
         #endif

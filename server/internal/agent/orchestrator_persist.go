@@ -15,14 +15,6 @@ import (
 	"xhan-helper/internal/model"
 )
 
-// msgStatusFor 正常落库用 MsgStatusNormal，隐藏轮用 MsgStatusHidden。
-func msgStatusFor(hidden bool) int {
-	if hidden {
-		return model.MsgStatusHidden
-	}
-	return model.MsgStatusNormal
-}
-
 // finalizeRound 处理一轮 ReAct 的 done 事件，返回 true 表示本轮对话结束。
 func (o *Orchestrator) finalizeRound(
 	ctx context.Context,
@@ -67,8 +59,8 @@ func newAssistantMessage(streamContent string, streamReasoning string, se *llm.S
 // —— 单轮响应处理 ——
 
 // saveAssistantMsgInternal 以 IsInternal=true 保存草稿，仅存档不展示
-func (o *Orchestrator) saveAssistantMsgInternal(ctx context.Context, convID, userID string, msg llm.Message, trace *ctxflow.RetrieveTrace, hidden bool) string {
-	return o.saveAssistantMsgWithFlags(ctx, convID, userID, msg, trace, true, hidden)
+func (o *Orchestrator) saveAssistantMsgInternal(ctx context.Context, convID, userID string, msg llm.Message, trace *ctxflow.RetrieveTrace) string {
+	return o.saveAssistantMsgWithFlags(ctx, convID, userID, msg, trace, true)
 }
 
 // DebugJSONSink — 调试 JSON 异步持久化接口：消息落库后把 request_json 交给后台限频写入。
@@ -81,7 +73,7 @@ type NoopDebugJSONSink struct{}
 
 func (NoopDebugJSONSink) Submit(string, *string) bool { return false }
 
-func (o *Orchestrator) saveAssistantMsgWithFlags(ctx context.Context, convID, userID string, msg llm.Message, trace *ctxflow.RetrieveTrace, isInternal bool, hidden bool) string {
+func (o *Orchestrator) saveAssistantMsgWithFlags(ctx context.Context, convID, userID string, msg llm.Message, trace *ctxflow.RetrieveTrace, isInternal bool) string {
 	if o.msgRepo == nil || convID == "" {
 		return ""
 	}
@@ -93,7 +85,7 @@ func (o *Orchestrator) saveAssistantMsgWithFlags(ctx context.Context, convID, us
 		Role:           "assistant",
 		Content:        msg.Content,
 		IsInternal:     isInternal,
-		Status:         msgStatusFor(hidden),
+		Status:         model.MsgStatusNormal,
 	}
 	mergeMsgExtra(modelMsg, func(extra *MsgExtra) {
 		if msg.Usage != nil {
@@ -295,11 +287,11 @@ func compactImageCardRefs(cards []model.ImageCard) []model.ImageCardRef {
 	return out
 }
 
-func (o *Orchestrator) saveAssistantMsg(ctx context.Context, convID, userID string, msg llm.Message, trace *ctxflow.RetrieveTrace, hidden bool) string {
-	return o.saveAssistantMsgWithFlags(ctx, convID, userID, msg, trace, false, hidden)
+func (o *Orchestrator) saveAssistantMsg(ctx context.Context, convID, userID string, msg llm.Message, trace *ctxflow.RetrieveTrace) string {
+	return o.saveAssistantMsgWithFlags(ctx, convID, userID, msg, trace, false)
 }
 
-func (o *Orchestrator) saveToolMsg(ctx context.Context, convID, userID, toolCallID string, content string, hidden bool) {
+func (o *Orchestrator) saveToolMsg(ctx context.Context, convID, userID, toolCallID string, content string) {
 	if o.msgRepo == nil || convID == "" {
 		return
 	}
@@ -313,7 +305,7 @@ func (o *Orchestrator) saveToolMsg(ctx context.Context, convID, userID, toolCall
 		Content:        content,
 		ToolCallID:     &tcid,
 		IsInternal:     true,
-		Status:         msgStatusFor(hidden),
+		Status:         model.MsgStatusNormal,
 	}); err != nil {
 		log.Printf("[orch] save tool msg error: %v", err)
 		return

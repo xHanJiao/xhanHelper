@@ -65,3 +65,11 @@ func (r *ChatStopRegistry) Stop(convID string) bool {
 	}
 	return true
 }
+
+// IsRunning 只读查询该会话当前是否有正在运行的 chat（手动压缩前检查 409 用）。
+func (r *ChatStopRegistry) IsRunning(convID string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, ok := r.stops[convID]
+	return ok
+}

@@ -435,7 +435,7 @@ func TestCollectToolResultsNative_RoleIsTool(t *testing.T) {
 	}}
 	events := make(chan *llm.StreamEvent, 16)
 
-	msgs := o.collectToolResultsNative(context.Background(), internalTCs, nativeTCs, results, events, "c1", "u1", nil, false)
+	msgs := o.collectToolResultsNative(context.Background(), internalTCs, nativeTCs, results, events, "c1", "u1", nil)
 
 	if len(msgs) != 1 {
 		t.Fatalf("expected 1 msg, got %d", len(msgs))
@@ -465,7 +465,7 @@ func TestCollectToolResultsNative_EventsSent(t *testing.T) {
 	events := make(chan *llm.StreamEvent, 16)
 
 	go func() {
-		o.collectToolResultsNative(context.Background(), internalTCs, nativeTCs, results, events, "c1", "u1", nil, false)
+		o.collectToolResultsNative(context.Background(), internalTCs, nativeTCs, results, events, "c1", "u1", nil)
 		close(events)
 	}()
 

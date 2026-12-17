@@ -42,6 +42,7 @@ type Repos struct {
 	SearchUsage             *service.SearchUsageRepo
 	ImageRef                *service.ImageRefRepo
 	RawContent              *service.RawContentRepo
+	Compaction              *service.ConversationCompactionRepo
 }
 
 // InitRepos 创建所有 repo 实例
@@ -82,5 +83,6 @@ func InitRepos(cfg *config.Config, db *gorm.DB) *Repos {
 		SearchUsage:             service.NewSearchUsageRepo(db),
 		ImageRef:                service.NewImageRefRepo(db),
 		RawContent:              service.NewRawContentRepo(db),
+		Compaction:              service.NewConversationCompactionRepo(db),
 	}
 }

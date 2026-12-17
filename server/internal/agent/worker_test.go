@@ -403,7 +403,7 @@ func TestCollectToolResultsNative_NoLossyCap(t *testing.T) {
 	internal := []tool.ToolCall{{Tool: "fs", Function: "read", ID: "c1"}}
 	native := []llm.ToolCall{{ID: "call-1", Function: llm.ToolCallFunction{Name: "fs__read"}}}
 	msgs := o.collectToolResultsNative(context.Background(), internal, native,
-		[]toolExecResult{{tc: internal[0], result: res}}, make(chan *llm.StreamEvent, 4), "c1", "u1", nil, false)
+		[]toolExecResult{{tc: internal[0], result: res}}, make(chan *llm.StreamEvent, 4), "c1", "u1", nil)
 	if len(msgs) != 1 {
 		t.Fatalf("msgs=%d", len(msgs))
 	}

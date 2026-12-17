@@ -39,6 +39,7 @@ type Config struct {
 	Archive           ArchiveConfig           `yaml:"archive"`
 	ToolProjection    ToolProjectionConfig    `yaml:"tool_projection"`
 	RawContents       RawContentsConfig       `yaml:"raw_contents"`
+	Compaction        CompactionConfig        `yaml:"compaction"`
 	Storage           StorageConfig           `yaml:"storage"`
 	Backup            BackupConfig            `yaml:"backup"`
 	Snowflake         SnowflakeConfig         `yaml:"snowflake"`
@@ -129,6 +130,68 @@ type RawContentsConfig struct {
 	CleanupBatchRows     int `yaml:"cleanup_batch_rows"`     // 每批清理行数，默认 500
 }
 
+// CompactionConfig — 会话上下文压缩（compaction）配置。
+// threshold_tokens 为 nil 用默认 150000；显式 <=0 关闭自动压缩（手动仍可用）。
+type CompactionConfig struct {
+	ThresholdTokens *int `yaml:"threshold_tokens"`  // 自动触发阈值（tokens）；nil=默认 150000，<=0 关闭自动
+	KeepTokens      int  `yaml:"keep_tokens"`       // 保留尾段预算（tokens）；0=默认 15000
+	MaxOutputTokens int  `yaml:"max_output_tokens"` // 摘要输出上限（tokens）；0=默认 2048
+}
+
+const (
+	CompactionDefaultThresholdTokens = 150000
+	CompactionDefaultKeepTokens      = 15000
+	CompactionDefaultMaxOutputTokens = 2048
+	// CompactionWindowReserveTokens — 阈值夹到模型窗口时预留的 token 余量。
+	CompactionWindowReserveTokens = 16000
+)
+
+// EffectiveThresholdTokens 返回配置阈值：nil 用默认 150000；<=0 表示关闭自动压缩。
+func (c CompactionConfig) EffectiveThresholdTokens() int {
+	if c.ThresholdTokens == nil {
+		return CompactionDefaultThresholdTokens
+	}
+	return *c.ThresholdTokens
+}
+
+func (c CompactionConfig) EffectiveKeepTokens() int {
+	if c.KeepTokens <= 0 {
+		return CompactionDefaultKeepTokens
+	}
+	return c.KeepTokens
+}
+
+func (c CompactionConfig) EffectiveMaxOutputTokens() int {
+	if c.MaxOutputTokens <= 0 {
+		return CompactionDefaultMaxOutputTokens
+	}
+	return c.MaxOutputTokens
+}
+
+// EffectiveCompactionThreshold 返回夹取后的自动压缩阈值。
+// 阈值大于模型窗口（context_window / strong_context_window 取较小正值）时夹到 window - 预留，
+// 第二个返回值为 true 表示发生了夹取（启动时打一次配置告警）。
+func (c *Config) EffectiveCompactionThreshold() (int, bool) {
+	th := c.Compaction.EffectiveThresholdTokens()
+	if th <= 0 {
+		return th, false
+	}
+	window := 0
+	for _, w := range []int{c.LLM.ContextWindow, c.LLM.StrongContextWindow} {
+		if w > 0 && (window == 0 || w < window) {
+			window = w
+		}
+	}
+	if window > 0 && th > window-CompactionWindowReserveTokens {
+		clamped := window - CompactionWindowReserveTokens
+		if clamped < 1 {
+			clamped = 1
+		}
+		return clamped, clamped != th
+	}
+	return th, false
+}
+
 // RawContentDefaultRetentionDays — archive.after_days<=0 时 raw_contents 的回退 TTL 天数。
 const RawContentDefaultRetentionDays = 14
 
@@ -195,7 +258,7 @@ func (c *ImageGenConfig) IsEnabled() bool {
 
 // SubAgentConfig — 子 agent（task 工具）配置
 type SubAgentConfig struct {
-	ExploreMaxIterations  int   `yaml:"explore_max_iterations"`  // explore 子 agent 最大轮次（含强制收敛轮），默认 20（防死循环兜底，timeout 才是真实预算）
+	ExploreMaxIterations  int   `yaml:"explore_max_iterations"`  // worker 最大轮次（含强制收敛轮），默认 30（29 轮工具 + 1 轮强制收敛）
 	ExploreTimeoutSeconds int   `yaml:"explore_timeout_seconds"` // explore 子 agent 执行超时秒数，默认 600
 	UserContextEnabled    *bool `yaml:"user_context_enabled"`    // 是否向主 LLM 注入 retrieval worker 触发规则（纯 prompt 引导的保险丝）；nil=未显式配置，沿用 base
 }
@@ -699,6 +762,15 @@ func merge(dst, src *Config) {
 	}
 	if src.WebTools.SearchMaxChars != 0 {
 		dst.WebTools.SearchMaxChars = src.WebTools.SearchMaxChars
+	}
+	if src.Compaction.ThresholdTokens != nil {
+		dst.Compaction.ThresholdTokens = src.Compaction.ThresholdTokens
+	}
+	if src.Compaction.KeepTokens != 0 {
+		dst.Compaction.KeepTokens = src.Compaction.KeepTokens
+	}
+	if src.Compaction.MaxOutputTokens != 0 {
+		dst.Compaction.MaxOutputTokens = src.Compaction.MaxOutputTokens
 	}
 	if src.WebTools.SearchSummaryMaxChars != 0 {
 		dst.WebTools.SearchSummaryMaxChars = src.WebTools.SearchSummaryMaxChars
@@ -1207,6 +1279,12 @@ func validate(cfg *Config) error {
 	}
 	if cfg.RawContents.CleanupIntervalHours <= 0 {
 		cfg.RawContents.CleanupIntervalHours = 24
+	}
+	if cfg.Compaction.KeepTokens <= 0 {
+		cfg.Compaction.KeepTokens = CompactionDefaultKeepTokens
+	}
+	if cfg.Compaction.MaxOutputTokens <= 0 {
+		cfg.Compaction.MaxOutputTokens = CompactionDefaultMaxOutputTokens
 	}
 	if cfg.RawContents.CleanupBatchRows <= 0 {
 		cfg.RawContents.CleanupBatchRows = 500

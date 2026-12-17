@@ -477,7 +477,7 @@ var ephemeralModels = []any{
 	&model.Conversation{}, &model.Message{}, &model.ConversationSummary{},
 	&model.ConversationPlan{}, &model.MessageShare{}, &model.Artifact{},
 	&model.DelayedTask{}, &model.UserMemory{}, &model.Embedding{},
-	&model.EmbeddingChunk{}, &model.ContentVersion{}, &model.RawContent{},
+	&model.EmbeddingChunk{}, &model.ContentVersion{}, &model.RawContent{}, &model.ConversationCompaction{},
 }
 
 func newCtrlDestroyer(db *gorm.DB) *agent.EphemeralDestroyer {

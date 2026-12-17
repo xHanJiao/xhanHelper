@@ -172,6 +172,9 @@ type MiniReActResult struct {
 	TerminatedEarly bool          // 达到 maxIterations 提前结束（未产出最终内容）
 	ToolCallLog     []ToolCallLog // 完整工具调用历史（done 事件同款）
 	Err             error
+	// 自动 compaction 用：产出最终内容的最后一轮实际请求快照 + 最终 assistant 消息（仅 completed 时非空）。
+	finalSnapshot  *compactionSnapshot
+	finalAssistant *llm.Message
 }
 
 // Run 执行 mini ReAct 循环。
@@ -214,13 +217,14 @@ func (m *MiniReAct) Run(ctx context.Context, userMessage string) (*MiniReActResu
 			Content: fmt.Sprintf("第 %d/%d 轮", iter+1, m.maxIterations),
 		})
 
-		resp, err := m.client.ChatSync(ctx, &llm.ChatRequest{
+		chatReq := &llm.ChatRequest{
 			SystemPrompt: m.systemPrompt,
-			Messages:     msgs,
+			Messages:     cloneMessages(msgs),
 			Tools:        m.tools,
 			Thinking:     m.thinking,
 			UserID:       m.userID,
-		})
+		}
+		resp, err := m.client.ChatSync(ctx, chatReq)
 		if err != nil {
 			result.Err = err
 			result.TerminatedEarly = true
@@ -252,6 +256,9 @@ func (m *MiniReAct) Run(ctx context.Context, userMessage string) (*MiniReActResu
 		log.Printf("mini_react[%s] iter=%d/%d: no tool_calls, final content len=%d", m.caller, iter+1, m.maxIterations, len(resp.Content))
 		result.FinalContent = resp.Content
 		result.ToolCallLog = m.toolCallLog
+		result.finalSnapshot = newCompactionSnapshot(m.client, chatReq)
+		finalMsg := llm.Message{Role: "assistant", Content: resp.Content, ReasoningContent: resp.ReasoningContent, Usage: resp.Usage}
+		result.finalAssistant = &finalMsg
 		m.emitDone(result)
 		return result, nil
 	}
@@ -264,13 +271,14 @@ func (m *MiniReAct) Run(ctx context.Context, userMessage string) (*MiniReActResu
 	})
 
 	msgs = append(msgs, llm.Message{Role: "assistant", Content: m.finalRoundPrompt})
-	resp, err := m.client.ChatSync(ctx, &llm.ChatRequest{
+	finalReq := &llm.ChatRequest{
 		SystemPrompt: m.systemPrompt,
-		Messages:     msgs,
+		Messages:     cloneMessages(msgs),
 		Tools:        nil, // 强制轮禁工具，逼出最终内容
 		Thinking:     m.thinking,
 		UserID:       m.userID,
-	})
+	}
+	resp, err := m.client.ChatSync(ctx, finalReq)
 	result.Iterations = m.maxIterations
 	if err != nil {
 		result.Err = err
@@ -286,6 +294,9 @@ func (m *MiniReAct) Run(ctx context.Context, userMessage string) (*MiniReActResu
 
 	result.FinalContent = resp.Content
 	result.ToolCallLog = m.toolCallLog
+	result.finalSnapshot = newCompactionSnapshot(m.client, finalReq)
+	finalMsg := llm.Message{Role: "assistant", Content: resp.Content, ReasoningContent: resp.ReasoningContent, Usage: resp.Usage}
+	result.finalAssistant = &finalMsg
 	log.Printf("mini_react[%s] final round done, content len=%d", m.caller, len(resp.Content))
 	m.emitDone(result)
 	return result, nil

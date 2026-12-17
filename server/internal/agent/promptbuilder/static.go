@@ -160,8 +160,3 @@ func (p *toolCatalogProvider) Render(ctx context.Context) string {
 重内容工具不在主循环：document / html / web / 检索 / image 检索 / fs 写 / 用户行为日志必须用 task 子任务（tools 指定 content / retrieval / files / browser / logs）。
 回复时直接输出纯文本即可，**严禁在文本中输出 JSON 格式内容**。如需调用工具，必须使用函数调用接口。`
 }
-
-// planModeReadOnlyNotice — plan 模式下替代工具目录的短提示。
-// 可用的只读函数定义已随 native FC 请求体 tools 字段下发，此处无需再列函数名。
-// 写操作在服务端执行级硬拦截，本提示只是引导。
-const planModeReadOnlyNotice = "当前处于计划模式：本模式仅提供只读工具（检索/查询类；macOS 客户端在线时含本地文件读取 glob/grep/read。函数定义见请求体 tools，可直接调用），禁止任何写操作。请用只读工具收集信息并基于已有上下文进行方案讨论。"

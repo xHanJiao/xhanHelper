@@ -256,15 +256,11 @@ func (o *Orchestrator) mkLlmChatReq(req *RunRequest, systemPrompt string, state 
 	}
 	var tools []llm.ToolDefinition
 	excludes := o.runExcludes(state)
-	// plan：服务端只读函数 + 客户端 fs 只读三函数（写操作执行级仍被拦截）；work：固定小工具集。
-	if !state.finalRound && req.Mode == model.ConvModePlan {
-		tools = filterToolDefs(o.registry.ReadOnlyToolDefinitions(), excludes)
-		tools = append(tools, filterToolDefs(buildClientToolDefs(planAllowedClientTools(req.ClientTools), o.registry), excludes)...)
-	} else if !state.finalRound {
-		// P3：主循环固定工具集，重内容工具全部走 task/worker。
-		// 不再注入 expose_tools，也不再把 document/html/web/检索放进请求体。
+	if !state.finalRound {
+		// P3 / Part 3：plan/work 共用同一份 tools 定义字节（主循环固定工具集 + 客户端主循环白名单），
+		// plan 的只读限制放在执行层（Registry plan 校验 + executeConcurrently 客户端拦截）。
 		tools = filterToolDefs(o.registry.GetLLMToolsFiltered(mainLoopServerTools), excludes)
-		mainClient := mainLoopClientTools(req.ClientTools, o.subAgentOnlyClientTools, req.Mode)
+		mainClient := mainLoopClientTools(req.ClientTools, o.subAgentOnlyClientTools)
 		clientDefs := buildClientToolDefs(mainClient, o.registry)
 		tools = append(tools, filterToolDefs(clientDefs, excludes)...)
 	}
@@ -307,7 +303,7 @@ func (o *Orchestrator) handleOneRoundResponse(
 		state.lastAssistantMsgID = o.saveAssistantMsg(ctx, req.ConversationID, req.UserID, msg, traceFromResult(retrieveResult))
 		state.msgs = append(state.msgs, msg)
 		state.allToolCalls = append(state.allToolCalls, internalTCs...)
-		mainClients := mainLoopClientTools(req.ClientTools, o.subAgentOnlyClientTools, req.Mode)
+		mainClients := mainLoopClientTools(req.ClientTools, o.subAgentOnlyClientTools)
 		toolCallResults := o.executeConcurrently(ctx, events, req.UserID, req.ConversationID, req.TurnID, o.registry, internalTCs, clientToolIndex(mainClients, o.registry), state, req.Mode, toToolClientInfos(req.ClientTools))
 		state.artifactRefs = mergeArtifactRefs(state.artifactRefs, artifactRefsFromResults(toolCallResults))
 		state.imageCards = mergeImageCards(state.imageCards, imageCardsFromResults(toolCallResults))

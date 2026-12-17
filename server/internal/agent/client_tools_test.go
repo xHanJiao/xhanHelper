@@ -474,7 +474,7 @@ func TestExecuteConcurrently_PlanModeAllowsFSRead(t *testing.T) {
 	clientTools := []ClientTool{{ServerName: "fs", Name: "read", IsReadOnly: true}}
 
 	// 模拟真实链路：clientIdx 由 plan 模式可见集合构建
-	clientIdx := clientToolIndex(mainLoopClientTools(clientTools, nil, model.ConvModePlan), tool.NewRegistry())
+	clientIdx := clientToolIndex(mainLoopClientTools(clientTools, nil), tool.NewRegistry())
 	if !clientIdx["fs"] {
 		t.Fatal("plan 模式 clientIdx 应包含 fs")
 	}
@@ -504,14 +504,17 @@ func TestPlanModeClientToolWhitelist(t *testing.T) {
 		{ServerName: "browser", Name: "agent_browser_open", IsReadOnly: true},
 	}
 
-	allowed := planAllowedClientTools(cs)
-	if len(allowed) != 3 {
-		t.Fatalf("plan 白名单应只有 fs 的 glob/grep/read，got %+v", allowed)
-	}
-	for _, ct := range allowed {
-		if ct.ServerName != "fs" || !planAllowsClientTool(ct.ServerName, ct.Name) {
-			t.Errorf("不应放行 %s.%s", ct.ServerName, ct.Name)
+	allowed := 0
+	for _, ct := range cs {
+		if planAllowsClientTool(ct.ServerName, ct.Name) {
+			allowed++
+			if ct.ServerName != "fs" {
+				t.Errorf("不应放行 %s.%s", ct.ServerName, ct.Name)
+			}
 		}
+	}
+	if allowed != 3 {
+		t.Fatalf("plan 白名单应只有 fs 的 glob/grep/read 3 个，got %d", allowed)
 	}
 	for _, fn := range []string{"write", "edit"} {
 		if planAllowsClientTool("fs", fn) {
@@ -523,7 +526,7 @@ func TestPlanModeClientToolWhitelist(t *testing.T) {
 	}
 }
 
-func TestMkLlmChatReq_PlanModeInjectsFSReadOnly(t *testing.T) {
+func TestMkLlmChatReq_PlanModeSharesWorkToolBytes(t *testing.T) {
 	o := &Orchestrator{registry: tool.NewRegistry()}
 	cs := []ClientTool{
 		{ServerName: "fs", Name: "read", IsReadOnly: true},
@@ -533,27 +536,34 @@ func TestMkLlmChatReq_PlanModeInjectsFSReadOnly(t *testing.T) {
 		{ServerName: "fs", Name: "edit"},
 		{ServerName: "browser", Name: "agent_browser_open", IsReadOnly: true},
 	}
-	req := o.mkLlmChatReq(&RunRequest{UserID: "u1", Mode: model.ConvModePlan, ClientTools: cs}, "sys",
+	work := o.mkLlmChatReq(&RunRequest{UserID: "u1", Mode: model.ConvModeWork, ClientTools: cs}, "sys",
+		&reactState{msgs: []llm.Message{{Role: "user", Content: "hi"}}})
+	plan := o.mkLlmChatReq(&RunRequest{UserID: "u1", Mode: model.ConvModePlan, ClientTools: cs}, "sys",
 		&reactState{msgs: []llm.Message{{Role: "user", Content: "hi"}}})
 
+	wb, _ := json.Marshal(work.Tools)
+	pb, _ := json.Marshal(plan.Tools)
+	if string(wb) != string(pb) {
+		t.Fatalf("plan/work 请求 tools 必须逐字节一致:\nwork=%s\nplan=%s", wb, pb)
+	}
 	var fsDef *llm.ToolDefinition
-	for i := range req.Tools {
-		switch req.Tools[i].Name {
+	for i := range plan.Tools {
+		switch plan.Tools[i].Name {
 		case "fs":
-			fsDef = &req.Tools[i]
+			fsDef = &plan.Tools[i]
 		case "browser", "shell", "expose_tools":
-			t.Errorf("plan 模式不应下发 %s", req.Tools[i].Name)
+			t.Errorf("主循环不应下发 %s", plan.Tools[i].Name)
 		}
 	}
 	if fsDef == nil {
-		t.Fatal("plan 模式应下发 fs 只读定义")
+		t.Fatal("应下发 fs 只读定义")
 	}
 	var names []string
 	for _, fn := range fsDef.Functions {
 		names = append(names, fn.Name)
 	}
 	if strings.Join(names, ",") != "glob,grep,read" {
-		t.Errorf("plan 模式 fs 应只含 glob/grep/read，got %v", names)
+		t.Errorf("fs 应只含 glob/grep/read，got %v", names)
 	}
 }
 

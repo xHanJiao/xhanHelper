@@ -79,7 +79,7 @@ func TestUserContextTriggerToggle(t *testing.T) {
 	}
 }
 
-// TestToolRulesPlacement — 工具规则渲染在工具目录之后；plan 模式下这些动作都被拦，整块不注入。
+// TestToolRulesPlacement — 工具规则渲染在工具目录之后；plan/work 共用同一份 system prompt（规则都渲染）。
 func TestToolRulesPlacement(t *testing.T) {
 	ctx := context.Background()
 	b := NewPromptBuilder("base", tool.NewRegistry(), nil, true)
@@ -108,9 +108,12 @@ func TestToolRulesPlacement(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, title := range []string{"## 子任务优先", "## 事件全貌", "## 用户信息深挖"} {
-		if strings.Contains(plan.Prompt, title) {
-			t.Errorf("plan 模式不应注入工具规则 %q", title)
+		if !strings.Contains(plan.Prompt, title) {
+			t.Errorf("plan 模式应与 work 共用工具规则 %q", title)
 		}
+	}
+	if plan.Prompt != work.Prompt {
+		t.Error("plan/work system prompt 必须逐字节一致（plan 提示改由 user 消息 ModeNotice 注入）")
 	}
 }
 
@@ -231,7 +234,7 @@ func (f *planBuildFakeTool) Execute(_ *tool.ExecuteContext, _ string, _ json.Raw
 	return &tool.Result{Success: true}
 }
 
-func TestBuild_PlanModeOnlyReadOnlyTools(t *testing.T) {
+func TestBuild_PlanAndWorkShareSamePromptBytes(t *testing.T) {
 	reg := tool.NewRegistry()
 	reg.Register(&planBuildFakeTool{name: "fake_tool"})
 
@@ -255,14 +258,12 @@ func TestBuild_PlanModeOnlyReadOnlyTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(plan.Prompt, "仅提供只读工具") {
-		t.Error("plan 模式应声明仅提供只读工具")
+	// plan/work 缓存修复：system prompt 逐字节一致；plan 提示由 controller 经 ModeNotice 注入当前 user 消息
+	if plan.Prompt != work.Prompt {
+		t.Errorf("plan/work system prompt 不一致（长度 %d vs %d）", len(plan.Prompt), len(work.Prompt))
 	}
-	if strings.Contains(plan.Prompt, "read_fn") || strings.Contains(plan.Prompt, "write_fn") {
-		t.Error("plan 模式只给只读提示，不列函数定义")
-	}
-	if strings.Contains(plan.Prompt, "函数调用接口") {
-		t.Error("plan 模式不应提示使用 expose_tools 函数调用接口")
+	if strings.Contains(plan.Prompt, "仅提供只读工具") {
+		t.Error("plan 模式不应替换/改写 system prompt 工具段")
 	}
 }
 

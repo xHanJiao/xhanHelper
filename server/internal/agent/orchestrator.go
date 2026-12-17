@@ -182,7 +182,7 @@ type Orchestrator struct {
 	verifyModel             string   // "flash" | "pro"
 	toolExcludes            []string // 对 LLM 隐藏的工具名（控 token 成本）
 	enforceMainLoopTools    bool     // 主循环执行级工具白名单（New 置 true；测试直构 Orchestrator 时默认 false）
-	subAgentOnlyClientTools []string // work 模式下对主循环隐藏的客户端工具组（plan 模式固定放行 fs 只读三函数，见 mainLoopClientTools）
+	subAgentOnlyClientTools []string // 对主循环隐藏的客户端工具组（plan/work 共用同一主循环工具集；plan 执行层再按 planAllowsClientTool 收窄）
 	debugPersistJSON        bool
 	debugJSONSink           DebugJSONSink // request_json 异步落库 sink（开关开启时必须注入）
 	clientBridge            *ClientToolBridge

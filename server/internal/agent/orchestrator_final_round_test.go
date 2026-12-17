@@ -263,7 +263,7 @@ func (roFakeTool) Execute(_ *tool.ExecuteContext, _ string, _ json.RawMessage) *
 	return &tool.Result{Success: true}
 }
 
-func TestMkLlmChatReq_PlanMode_OnlyReadOnlyTools(t *testing.T) {
+func TestMkLlmChatReq_PlanAndWorkSameToolBytes(t *testing.T) {
 	reg := tool.NewRegistry()
 	reg.Register(&fakeTool{name: "note"})
 	reg.Register(roFakeTool{})
@@ -278,14 +278,14 @@ func TestMkLlmChatReq_PlanMode_OnlyReadOnlyTools(t *testing.T) {
 		{ServerName: "fs", Name: "write"},
 	}
 
-	// work 模式：主循环只下发 fs 只读三函数；browser / fs.write / expose_tools 都不下发
+	// work：主循环固定工具集 + 客户端主循环白名单（fs glob/grep/read；browser/fs 写都不下发）
 	work := o.mkLlmChatReq(&RunRequest{UserID: "u1", Mode: model.ConvModeWork, ClientTools: clientTools}, "sys", &reactState{msgs: msgs})
 	var fsDef *llm.ToolDefinition
 	for i := range work.Tools {
 		switch work.Tools[i].Name {
 		case "fs":
 			fsDef = &work.Tools[i]
-		case "browser", "expose_tools":
+		case "browser", "expose_tools", "mixed":
 			t.Errorf("work 模式不应下发 %s", work.Tools[i].Name)
 		}
 	}
@@ -298,22 +298,12 @@ func TestMkLlmChatReq_PlanMode_OnlyReadOnlyTools(t *testing.T) {
 		}
 	}
 
-	// plan 模式：只下发服务端只读函数 + 客户端 fs 只读白名单，写函数与其它客户端工具都不下发，也不注入 expose_tools
+	// plan：与 work 逐字节相同的 tools 定义（前缀缓存友好）；只读限制靠执行层拦截
 	plan := o.mkLlmChatReq(&RunRequest{UserID: "u1", Mode: model.ConvModePlan, ClientTools: clientTools}, "sys", &reactState{msgs: msgs})
-	var mixed *llm.ToolDefinition
-	for i := range plan.Tools {
-		switch plan.Tools[i].Name {
-		case "mixed":
-			mixed = &plan.Tools[i]
-		case "expose_tools", "browser":
-			t.Errorf("plan 模式不应下发 %s", plan.Tools[i].Name)
-		}
-	}
-	if mixed == nil {
-		t.Fatal("plan 模式应下发含只读函数的工具定义")
-	}
-	if len(mixed.Functions) != 1 || mixed.Functions[0].Name != "read_fn" {
-		t.Errorf("plan 模式 mixed 应只含 read_fn, got %+v", mixed.Functions)
+	wb, _ := json.Marshal(work.Tools)
+	pb, _ := json.Marshal(plan.Tools)
+	if string(wb) != string(pb) {
+		t.Errorf("plan/work tools 定义必须逐字节一致:\nwork=%s\nplan=%s", wb, pb)
 	}
 }
 

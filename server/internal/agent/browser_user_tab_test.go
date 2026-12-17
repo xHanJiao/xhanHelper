@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"xhan-helper/internal/llm"
-	"xhan-helper/internal/model"
 	"xhan-helper/internal/tool"
 )
 
@@ -54,7 +53,7 @@ func TestMainLoopBrowserWhitelistOnlyListTabs(t *testing.T) {
 	}
 
 	cs := clientToolsForTests(allBrowserToolNames)
-	work := mainLoopClientTools(cs, nil, model.ConvModeWork)
+	work := mainLoopClientTools(cs, nil)
 	var browserFuncs []string
 	for _, c := range work {
 		if c.ServerName == "browser" {
@@ -74,12 +73,7 @@ func TestMainLoopBrowserWhitelistOnlyListTabs(t *testing.T) {
 		}
 	}
 
-	plan := mainLoopClientTools(cs, nil, model.ConvModePlan)
-	for _, c := range plan {
-		if c.ServerName == "browser" {
-			t.Errorf("plan 模式不应放行任何 browser 函数: %+v", c)
-		}
-	}
+	// plan/work 共用同一份定义；plan 执行层仍用 planAllowsClientTool 拦 browser
 	if planAllowsClientTool("browser", "agent_browser_list_tabs") {
 		t.Error("plan 模式应继续拦 list_tabs")
 	}

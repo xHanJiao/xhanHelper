@@ -28,6 +28,7 @@ func setupPurgeRepo(t *testing.T) (*ConversationRepo, *gorm.DB, func()) {
 	if err := db.AutoMigrate(
 		&model.Conversation{}, &model.Message{}, &model.Embedding{},
 		&model.ConversationSummary{}, &model.ConversationPlan{}, &model.MessageShare{}, &model.Artifact{},
+		&model.RawContent{},
 	); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -417,6 +418,9 @@ func TestBeginPurge_HidesAndCleansSideTables(t *testing.T) {
 	db.Create(&model.ConversationSummary{ID: "s1", ConversationID: "conv-main", UserID: "u1", SummaryText: "x", Status: "active"})
 	db.Create(&model.ConversationPlan{ID: "p1", UserID: "u1", ConversationID: "conv-main", Goal: "g"})
 	db.Create(&model.MessageShare{ID: "sh1", Token: "t1", ConversationID: "conv-main", MessageIDs: "[]", CreatedBy: "u1"})
+	db.Create(&model.RawContent{ID: "raw-main", UserID: "u1", MimeType: "application/json", Content: "x", RefType: model.RawContentRefConversation, RefID: "conv-main"})
+	db.Create(&model.RawContent{ID: "raw-sub", UserID: "u1", MimeType: "application/json", Content: "y", RefType: model.RawContentRefConversation, RefID: "conv-sub"})
+	db.Create(&model.RawContent{ID: "raw-other", UserID: "u1", MimeType: "application/json", Content: "z", RefType: model.RawContentRefConversation, RefID: "conv-other"})
 
 	scope, found, err := repo.BeginPurge(ctx, "conv-main")
 	if err != nil || !found {
@@ -449,6 +453,15 @@ func TestBeginPurge_HidesAndCleansSideTables(t *testing.T) {
 	db.Model(&model.MessageShare{}).Where("conversation_id = ?", "conv-main").Count(&n)
 	if n != 0 {
 		t.Error("share not deleted")
+	}
+	// raw_contents 按 ref 直接硬删（含子会话），不留软删残卷；无关会话保留
+	db.Unscoped().Model(&model.RawContent{}).Where("id IN ?", []string{"raw-main", "raw-sub"}).Count(&n)
+	if n != 0 {
+		t.Errorf("raw_contents for purged scope remain: %d", n)
+	}
+	db.Model(&model.RawContent{}).Where("id = ?", "raw-other").Count(&n)
+	if n != 1 {
+		t.Errorf("unrelated raw content should stay, got %d", n)
 	}
 
 	// 无关会话不受影响
@@ -515,6 +528,7 @@ func TestFinishPurge_HardDeletesConversation(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 	db.Create(&model.Conversation{ID: "conv-main", UserID: "u1"})
+	db.Create(&model.RawContent{ID: "raw-late", UserID: "u1", MimeType: "text/plain", Content: "late", RefType: model.RawContentRefConversation, RefID: "conv-main"})
 
 	if err := repo.FinishPurge(ctx, []string{"conv-main"}); err != nil {
 		t.Fatalf("FinishPurge: %v", err)

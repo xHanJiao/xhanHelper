@@ -37,6 +37,8 @@ type Config struct {
 	SubAgent          SubAgentConfig          `yaml:"subagent"`
 	Chat              ChatConfig              `yaml:"chat"`
 	Archive           ArchiveConfig           `yaml:"archive"`
+	ToolProjection    ToolProjectionConfig    `yaml:"tool_projection"`
+	RawContents       RawContentsConfig       `yaml:"raw_contents"`
 	Storage           StorageConfig           `yaml:"storage"`
 	Backup            BackupConfig            `yaml:"backup"`
 	Snowflake         SnowflakeConfig         `yaml:"snowflake"`
@@ -114,6 +116,31 @@ type ArchiveConfig struct {
 	IntervalMinutes int `yaml:"interval_minutes"` // 归档扫描间隔（分钟），<=0 默认 1440（每日一次）
 }
 
+// ToolProjectionConfig — 工具结果默认投影配置
+type ToolProjectionConfig struct {
+	DefaultMaxChars int `yaml:"default_max_chars"` // 默认投影阈值（rune，整条 tool.Result JSON 序列化后），默认 10000
+}
+
+// RawContentsConfig — 工具原文存储（raw_contents）清理配置。
+// TTL 天数跟随 archive.after_days；archive.after_days<=0（关闭归档）时回退默认 14 天。
+type RawContentsConfig struct {
+	PurgeAfterHours      int `yaml:"purge_after_hours"`      // 软删后宽限多少小时再物理删除，默认 24
+	CleanupIntervalHours int `yaml:"cleanup_interval_hours"` // 清理扫描间隔（小时），默认 24
+	CleanupBatchRows     int `yaml:"cleanup_batch_rows"`     // 每批清理行数，默认 500
+}
+
+// RawContentDefaultRetentionDays — archive.after_days<=0 时 raw_contents 的回退 TTL 天数。
+const RawContentDefaultRetentionDays = 14
+
+// RawContentRetentionDays 返回 raw_contents 的 TTL 天数：跟随 archive.after_days；
+// <=0（关闭归档）时回退默认 14 天，第二个返回值表示是否触发了回退（供启动告警一次）。
+func (c *Config) RawContentRetentionDays() (int, bool) {
+	if c.Archive.AfterDays <= 0 {
+		return RawContentDefaultRetentionDays, true
+	}
+	return c.Archive.AfterDays, false
+}
+
 // StorageConfig — 图片存储配置（图床：文档配图 + 聊天图片输入共用）
 type StorageConfig struct {
 	ImageDir                string `yaml:"image_dir"`                      // 图片根目录（相对 server 运行目录），默认 data/images
@@ -136,14 +163,15 @@ type BackupConfig struct {
 // 设计见 docs/design/web-tools/design.md。key 缺省回退 llm.api_key；enabled 但没有可用 key
 // 时启动只告警、不注册（可选能力，不 panic）。
 type WebToolsConfig struct {
-	Enabled         bool   `yaml:"enabled"`           // 是否注册 web 工具组（默认 false）
-	APIKey          string `yaml:"api_key"`           // 空则回退 llm.api_key（仅 provider=deepseek 时）
-	BaseURL         string `yaml:"base_url"`          // 默认 https://api.deepseek.com
-	TimeoutSeconds  int    `yaml:"timeout_seconds"`   // 单次 HTTP 超时秒数，默认 30
-	SearchCount     int    `yaml:"search_count"`      // 模型不传 count 时的条数，默认 8；模型传值夹在 1..20
-	MaxContentChars int    `yaml:"max_content_chars"` // fetch 正文 / search 单条正文的字符上限，默认 8000
-	SearchMaxChars  int    `yaml:"search_max_chars"`  // search 结果总预算（字符），默认 16000；超出则截条并在 note 说明
-	DailyLimit      int    `yaml:"daily_limit"`       // 每日 search+fetch 合计上限，默认 1000；<0 不限制
+	Enabled               bool   `yaml:"enabled"`                  // 是否注册 web 工具组（默认 false）
+	APIKey                string `yaml:"api_key"`                  // 空则回退 llm.api_key（仅 provider=deepseek 时）
+	BaseURL               string `yaml:"base_url"`                 // 默认 https://api.deepseek.com
+	TimeoutSeconds        int    `yaml:"timeout_seconds"`          // 单次 HTTP 超时秒数，默认 30
+	SearchCount           int    `yaml:"search_count"`             // 模型不传 count 时的条数，默认 5；模型传值夹在 1..20
+	MaxContentChars       int    `yaml:"max_content_chars"`        // fetch 正文 / search 单条正文的字符上限，默认 4000
+	SearchMaxChars        int    `yaml:"search_max_chars"`         // search 结果投影总预算（字符），默认 6000；超出则截条并在 note 说明
+	SearchSummaryMaxChars int    `yaml:"search_summary_max_chars"` // search 单条摘要上限（字符），默认 500
+	DailyLimit            int    `yaml:"daily_limit"`              // 每日 search+fetch 合计上限，默认 1000；<0 不限制
 }
 
 // ImageGenConfig — 图片生成（方舟 Seedream）配置。设计见 docs/design/image-generation/design.md。
@@ -263,7 +291,6 @@ type LLMConfig struct {
 	DefaultMaxTokens      *int               `yaml:"default_max_tokens"`       // 默认最大输出 token，nil 则用 LLM 自身默认
 	ContextWindow         int                `yaml:"context_window"`           // 弱模型（model）上下文窗口 token 上限，用于 UI 展示占用比
 	StrongContextWindow   int                `yaml:"strong_context_window"`    // 强模型（strong_model）上下文窗口 token 上限
-	MaxToolResultChars    int                `yaml:"max_tool_result_chars"`    // 工具结果传入 LLM 的最大字符数，超出截断，默认 2000
 	ToolMaxConcurrency    int                `yaml:"tool_max_concurrency"`     // 工具并发执行上限，0=不限制，默认 0
 	Verification          VerificationConfig `yaml:"verification"`             // 响应检验配置
 	ExtractMsgLimit       int                `yaml:"extract_msg_limit"`        // 记忆提取每次最多取的消息数，默认 50
@@ -518,9 +545,6 @@ func merge(dst, src *Config) {
 	if src.LLM.StrongContextWindow != 0 {
 		dst.LLM.StrongContextWindow = src.LLM.StrongContextWindow
 	}
-	if src.LLM.MaxToolResultChars != 0 {
-		dst.LLM.MaxToolResultChars = src.LLM.MaxToolResultChars
-	}
 	if src.LLM.HTTPTimeoutSecs != 0 {
 		dst.LLM.HTTPTimeoutSecs = src.LLM.HTTPTimeoutSecs
 	}
@@ -654,6 +678,33 @@ func merge(dst, src *Config) {
 	}
 	if src.Archive.IntervalMinutes != 0 {
 		dst.Archive.IntervalMinutes = src.Archive.IntervalMinutes
+	}
+	if src.ToolProjection.DefaultMaxChars != 0 {
+		dst.ToolProjection.DefaultMaxChars = src.ToolProjection.DefaultMaxChars
+	}
+	if src.RawContents.PurgeAfterHours != 0 {
+		dst.RawContents.PurgeAfterHours = src.RawContents.PurgeAfterHours
+	}
+	if src.RawContents.CleanupIntervalHours != 0 {
+		dst.RawContents.CleanupIntervalHours = src.RawContents.CleanupIntervalHours
+	}
+	if src.RawContents.CleanupBatchRows != 0 {
+		dst.RawContents.CleanupBatchRows = src.RawContents.CleanupBatchRows
+	}
+	if src.WebTools.SearchCount != 0 {
+		dst.WebTools.SearchCount = src.WebTools.SearchCount
+	}
+	if src.WebTools.MaxContentChars != 0 {
+		dst.WebTools.MaxContentChars = src.WebTools.MaxContentChars
+	}
+	if src.WebTools.SearchMaxChars != 0 {
+		dst.WebTools.SearchMaxChars = src.WebTools.SearchMaxChars
+	}
+	if src.WebTools.SearchSummaryMaxChars != 0 {
+		dst.WebTools.SearchSummaryMaxChars = src.WebTools.SearchSummaryMaxChars
+	}
+	if src.WebTools.DailyLimit != 0 {
+		dst.WebTools.DailyLimit = src.WebTools.DailyLimit
 	}
 	if src.Storage.ImageDir != "" {
 		dst.Storage.ImageDir = src.Storage.ImageDir
@@ -1046,9 +1097,6 @@ func validate(cfg *Config) error {
 	if cfg.EventAssembly.BatchSize == 0 {
 		cfg.EventAssembly.BatchSize = 40
 	}
-	if cfg.LLM.MaxToolResultChars == 0 {
-		cfg.LLM.MaxToolResultChars = 2000
-	}
 	if cfg.LLM.HTTPTimeoutSecs == 0 {
 		cfg.LLM.HTTPTimeoutSecs = 120
 	}
@@ -1137,16 +1185,31 @@ func validate(cfg *Config) error {
 		cfg.WebTools.TimeoutSeconds = 30
 	}
 	if cfg.WebTools.SearchCount == 0 {
-		cfg.WebTools.SearchCount = 8
+		cfg.WebTools.SearchCount = 5
 	}
 	if cfg.WebTools.MaxContentChars == 0 {
-		cfg.WebTools.MaxContentChars = 8000
+		cfg.WebTools.MaxContentChars = 4000
 	}
 	if cfg.WebTools.SearchMaxChars == 0 {
-		cfg.WebTools.SearchMaxChars = 16000
+		cfg.WebTools.SearchMaxChars = 6000
+	}
+	if cfg.WebTools.SearchSummaryMaxChars == 0 {
+		cfg.WebTools.SearchSummaryMaxChars = 500
 	}
 	if cfg.WebTools.DailyLimit == 0 {
 		cfg.WebTools.DailyLimit = 1000
+	}
+	if cfg.ToolProjection.DefaultMaxChars <= 0 {
+		cfg.ToolProjection.DefaultMaxChars = 10000
+	}
+	if cfg.RawContents.PurgeAfterHours <= 0 {
+		cfg.RawContents.PurgeAfterHours = 24
+	}
+	if cfg.RawContents.CleanupIntervalHours <= 0 {
+		cfg.RawContents.CleanupIntervalHours = 24
+	}
+	if cfg.RawContents.CleanupBatchRows <= 0 {
+		cfg.RawContents.CleanupBatchRows = 500
 	}
 	// key 回退：官方 Search/Fetch 与 DeepSeek 大模型同一个 key，非 deepseek provider 需单独配
 	if cfg.WebTools.APIKey == "" && cfg.LLM.Provider == "deepseek" {

@@ -19,94 +19,17 @@ type untrustedToolEnvelope struct {
 	Content   json.RawMessage `json:"content"`
 }
 
-// untrustedBrowserContentFuncs — 浏览器工具里会返回页面正文/标题/URL 的函数。
-// 只有这些结果参与「同批预扫」（因为模型会直接读到页面可控文本）。
-var untrustedBrowserContentFuncs = map[string]bool{
-	"agent_browser_read":              true,
-	"agent_browser_snapshot":          true,
-	"agent_browser_get_text":          true,
-	"agent_browser_get_value":         true,
-	"agent_browser_get_title":         true,
-	"agent_browser_get_url":           true,
-	"agent_browser_list_tabs":         true,
-	"agent_browser_get_media_sources": true,
-	"agent_browser_open":              true, // 返回值含页面标题
-}
+// 来源判定逻辑唯一实现在 tool 包（默认投影也需要用它决定 raw_contents.Untrusted）；这里保留薄封装。
 
-// untrustedContentSource 判断工具结果是否会让模型直接读到页面内容。
-func untrustedContentSource(tc tool.ToolCall) bool {
-	switch tc.Tool {
-	case "browser":
-		return untrustedBrowserContentFuncs[tc.Function]
-	case "web":
-		return true
-	case "task":
-		var args struct {
-			SubagentType string   `json:"subagent_type"`
-			Tools        []string `json:"tools"`
-		}
-		if err := json.Unmarshal(tc.Args, &args); err != nil {
-			// 参数不合法时工具本身会报错；这里不把一次坏 args 当作网页来源。
-			log.Printf("[provenance] task args parse failed, treat as trusted: %v", err)
-			return false
-		}
-		if args.SubagentType == "web_explore" {
-			return true
-		}
-		// content 组含 web（联网抓取），browser 组直接读页面：都按不可信来源。
-		for _, g := range args.Tools {
-			if g == workerGroupBrowser || g == workerGroupContent {
-				return true
-			}
-		}
-		return false
-	default:
-		return false
-	}
-}
+func untrustedContentSource(tc tool.ToolCall) bool { return tool.UntrustedContentSource(tc) }
 
-// untrustedToolResult 判断一次成功工具结果是否带页面可控文本（用于来源信封）。
-// 浏览器控制类工具（click/fill/scroll…）成功结果已不再回填 title/url，只剩 bool/导航标记，
-// 因此不算；download 的文件名可能来自服务器响应头，仍算不可信。
-func untrustedToolResult(tc tool.ToolCall) bool {
-	if untrustedContentSource(tc) {
-		return true
-	}
-	return tc.Tool == "browser" && tc.Function == "agent_browser_download"
-}
+func untrustedToolResult(tc tool.ToolCall) bool { return tool.UntrustedToolResult(tc) }
 
-// toolResultIsUntrusted — 一次具体结果是否必须打来源信封。
-// 成功：内容来源 / download；失败：内容来源或浏览器控制类——失败文案可能回显页面
-// 可控的 _blank href、链接文本、option 值、type 属性。
 func toolResultIsUntrusted(tc tool.ToolCall, res *tool.Result) bool {
-	if res == nil {
-		return false
-	}
-	// task 的不可信性看 worker 实际是否读过 web/browser（结果里的 untrusted 标记），
-	// 而不是按请求组一刀切——只改文档的 content worker 不该被当成网页来源。
-	if tc.Tool == "task" && res.Success {
-		return taskResultUntrusted(res)
-	}
-	if res.Success {
-		return untrustedToolResult(tc)
-	}
-	return tc.Tool == "browser" || untrustedContentSource(tc)
+	return tool.IsUntrustedToolResult(tc, res)
 }
 
-// taskResultUntrusted 读取 task 工具结果里的 untrusted 标记。
-func taskResultUntrusted(res *tool.Result) bool {
-	if res == nil || len(res.Data) == 0 {
-		return false
-	}
-	var v struct {
-		Untrusted bool `json:"untrusted"`
-	}
-	if err := json.Unmarshal(res.Data, &v); err != nil {
-		log.Printf("[provenance] task result parse failed, treat as trusted: %v", err)
-		return false
-	}
-	return v.Untrusted
-}
+func taskResultUntrusted(res *tool.Result) bool { return tool.ResultBoolFlag(res, "untrusted") }
 
 // wrapUntrustedToolResult 给不可信来源的成功结果包一层信封。
 // 事件流（客户端展示）不走这里；只用于 LLM 上下文与落库消息。

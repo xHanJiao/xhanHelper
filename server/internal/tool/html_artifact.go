@@ -25,7 +25,7 @@ const (
 	turnCounterTTL = 10 * time.Minute
 	// maxReadBytes — `get` 一次能返回的 HTML 上限。再大模型也读不动（还挤掉对话窗口），
 	// 让整页读回变成"读不回来"，比塞进去一坨用不上的上下文好。
-	// 注意它比历史回放的截断阈值（llm.max_tool_result_chars = 20000 字符）大：同一轮内不受影响，
+	// 注意它比默认投影阈值（tool_projection.default_max_chars = 10000 字符）大：同轮内不受影响，
 	// 跨轮必须重新 get（见 get 的描述）。
 	maxReadBytes = 128 << 10
 	// outlineTextChars — get(outline) 每块给多少字（够认出是哪一段；全文走 view=block）。

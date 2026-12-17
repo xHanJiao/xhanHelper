@@ -38,16 +38,11 @@ func (o *Orchestrator) collectToolResultsNative(ctx context.Context, internalTCs
 		// res 由 executeConcurrently 保证每个下标都有值；这里不解引用兜底：缺了就该炸在明处。
 		res := toolCallResults[i].result
 		resJSON, err := json.Marshal(res)
-		if err == nil {
-			if limit := mainLoopResultCap(internalTCs[i]); limit > 0 && len(resJSON) > limit {
-				resJSON = truncateToolResultJSON(resJSON, limit)
-			}
-		}
 		eventJSON := resJSON
 		if err != nil {
 			// 只记一次：事件里同样塞不进 id（同一根因），客户端退回 FIFO 配对。
 			log.Printf("[orch] tool result marshal error: %v", err)
-			resJSON = []byte(fmt.Sprintf(`{"success":false,"error":"marshal failed: %s"}`, res.Error))
+			resJSON = marshalFailedResultJSON(res.Error)
 			eventJSON = resJSON
 		} else if b, eventErr := json.Marshal(toolResultEvent{Result: *res, ToolCallID: nativeTCs[i].ID, Writes: res.Writes}); eventErr != nil {
 			log.Printf("[orch] tool result event marshal error: %v", eventErr)
@@ -77,6 +72,19 @@ type toolResultEvent struct {
 	// Writes 展示用副作用清单（task 专用）：Result.Writes 带 json:"-"，事件层显式展开，
 	// 让客户端拿到文档/灵阅写的权威结果去出卡；LLM 与 DB 用的 resJSON 不含它。
 	Writes []tool.WorkerWrite `json:"writes,omitempty"`
+}
+
+// marshalFailedResultJSON 构造序列化失败时的失败结果 JSON（json.Marshal 转义 error 文本，避免坏引号破坏 JSON）。
+func marshalFailedResultJSON(errText string) json.RawMessage {
+	b, err := json.Marshal(struct {
+		Success bool   `json:"success"`
+		Error   string `json:"error"`
+	}{Success: false, Error: "marshal failed: " + errText})
+	if err != nil {
+		log.Printf("[orch] marshal failed-result JSON: %v", err)
+		return json.RawMessage(`{"success":false,"error":"marshal failed"}`)
+	}
+	return b
 }
 
 // —— 并发执行 ——
@@ -187,7 +195,7 @@ func (o *Orchestrator) executeClientTool(ctx context.Context, events chan<- *llm
 		// 接线 bug：请求携带了 client_tools 却没有注入桥，炸在明处
 		panic("[orch] clientBridge is nil but client tool call dispatched")
 	}
-	cc := &clientToolCaller{bridge: o.clientBridge, timeout: o.clientToolTimeout, activity: o.activity}
+	cc := &clientToolCaller{bridge: o.clientBridge, timeout: o.clientToolTimeout, activity: o.activity, projector: o.registry.Projector()}
 	return cc.Call(ctx,
 		func(evt *llm.StreamEvent) bool {
 			// 指令事件必须送达：阻塞发送 + 超时兜底。

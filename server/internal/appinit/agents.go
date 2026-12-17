@@ -128,6 +128,7 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 		ChunkBuilder:  chunkBuilder,
 		ConceptEmbed:  tools.ConceptEmbedService,
 		EntityPurger:  tools.EntityPurger,
+		RawContent:    repos.RawContent,
 		MemSource:     memSource,
 		NoteSource:    noteSource,
 	}, agent.RecordLoopConfigFromServer(cfg), model.MemorySourceInline)
@@ -210,6 +211,8 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 	debugJSONSink := InitDebugJSON(cfg, repos.Message, bgCtx)
 	// message.extra 检索 trace 滚动清理（独立于 debug_persist_json）
 	InitExtraTraceCleanup(cfg, repos.Message, bgCtx)
+	// raw_contents 两段清理（TTL 软删 → 宽限后硬删）
+	InitRawContentCleanup(cfg, repos.RawContent, bgCtx)
 
 	orch := agent.New(&agent.OrchestratorConfig{
 		FlashClient:         llmClients.Flash,
@@ -226,7 +229,6 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 		MaxTokens:           cfg.LLM.DefaultMaxTokens,
 		ContextWindow:       cfg.LLM.ContextWindow,
 		StrongContextWindow: cfg.LLM.StrongContextWindow,
-		MaxToolResultChars:  cfg.LLM.MaxToolResultChars,
 		ToolMaxConcurrency:  cfg.LLM.ToolMaxConcurrency,
 		OnChatEnd: func(userID, convID, userMsgID string) {
 			if cfg.Server.BackgroundTasksDisabled() {

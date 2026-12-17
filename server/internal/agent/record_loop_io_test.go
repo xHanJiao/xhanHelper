@@ -50,7 +50,7 @@ func setupRecordLoopIO(t *testing.T) *recordLoopIOFixture {
 		t.Fatalf("open db: %v", err)
 	}
 	if err := db.AutoMigrate(&model.UserMemory{}, &model.Note{}, &model.Message{}, &model.Embedding{},
-		&model.EmbeddingChunk{}, &model.ConceptEmbedding{}, &model.ContentVersion{}); err != nil {
+		&model.EmbeddingChunk{}, &model.ConceptEmbedding{}, &model.ContentVersion{}, &model.RawContent{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	memRepo := service.NewUserMemoryRepo(db)
@@ -75,6 +75,7 @@ func setupRecordLoopIO(t *testing.T) *recordLoopIOFixture {
 		VectorStore: store, Embedder: embedder, EmbeddingRepo: embRepo,
 		ChunkRepo: chunkRepo, ChunkBuilder: cb, ConceptEmbed: conceptSvc,
 		EntityPurger: service.NewEntityPurger(embRepo, chunkRepo, service.NewVersionRepo(db), NewVectorSearchAdapter(store)),
+		RawContent:   service.NewRawContentRepo(db),
 	}
 	state := &recordLoopState{
 		deps: deps, cfg: RecordLoopConfig{}, userID: "u1", source: model.MemorySourcePostChat,

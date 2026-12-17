@@ -166,7 +166,6 @@ func (r *AnnotationReplier) Generate(ctx context.Context, userID, annotationID, 
 		SystemPrompt:  annotationReplySystemPrompt,
 		UserID:        userID,
 		MaxIterations: annotationReplyMaxIterations,
-		MaxToolResult: 3000,
 		Caller:        "annotation_reply",
 		SubAgent:      SubAgentExt{AllowedTools: allowed},
 	})

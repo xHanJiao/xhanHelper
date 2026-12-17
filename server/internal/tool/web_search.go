@@ -24,6 +24,19 @@ type webSearchItem struct {
 	Content  string `json:"content,omitempty"`
 }
 
+// webSearchData — search 工具的返回体（inner 为完整条目；投影后带 truncated/raw_id/total_chars/hint）。
+type webSearchData struct {
+	Today          string          `json:"today"`
+	RequestedCount int             `json:"requested_count"`
+	ReturnedCount  int             `json:"returned_count"`
+	Results        []webSearchItem `json:"results"`
+	Truncated      bool            `json:"truncated,omitempty"`
+	RawID          string          `json:"raw_id,omitempty"`
+	TotalChars     int             `json:"total_chars,omitempty"`
+	Hint           string          `json:"hint,omitempty"`
+	Note           string          `json:"note,omitempty"`
+}
+
 func (t *WebTool) search(ctx context.Context, args json.RawMessage) *Result {
 	var a struct {
 		Query       string `json:"query"`
@@ -84,36 +97,16 @@ func (t *WebTool) search(ctx context.Context, args json.RawMessage) *Result {
 		return &Result{Success: false, Error: "搜索服务返回了无法解析的内容"}
 	}
 
+	// inner 返回清洗后的完整条目；逐条截断与总预算截断由 RawContentWrapper 投影层负责。
 	items := t.shapeSearchResults(resp.Results)
-	out := struct {
-		Today          string          `json:"today"`
-		RequestedCount int             `json:"requested_count"`
-		ReturnedCount  int             `json:"returned_count"`
-		Results        []webSearchItem `json:"results"`
-		Truncated      bool            `json:"truncated,omitempty"`
-		Note           string          `json:"note,omitempty"`
-	}{Today: time.Now().In(config.BJ).Format("2006-01-02"), RequestedCount: requested}
+	out := webSearchData{Today: time.Now().In(config.BJ).Format("2006-01-02"), RequestedCount: requested}
 	if len(items) == 0 {
 		out.Results = []webSearchItem{}
 		out.Note = "没有匹配结果（或结果质量过低被过滤）。可换个关键词，或去掉 site:/after: 等限定后重试"
-	}
-	// 总预算：摘要 + 正文合计不超过 maxContentChars；超了就不再追加后续条目。
-	budget := t.searchMaxChars
-	for _, item := range items {
-		cost := utf8.RuneCountInString(item.Summary) + utf8.RuneCountInString(item.Content)
-		if len(out.Results) > 0 && budget-cost < 0 {
-			out.Truncated = true
-			break
-		}
-		budget -= cost
-		out.Results = append(out.Results, item)
+	} else {
+		out.Results = items
 	}
 	out.ReturnedCount = len(out.Results)
-	if out.Truncated {
-		// 只给模型真能执行的建议：search_max_chars 是服务端配置，模型拧不到
-		out.Note = fmt.Sprintf("结果被服务端预算截断，只返回前 %d/%d 条；如需更多请减少 count 或关闭 need_content 后重试",
-			out.ReturnedCount, len(items))
-	}
 
 	data, err := json.Marshal(out)
 	if err != nil {
@@ -158,7 +151,7 @@ func (t *WebTool) shapeSearchResults(in []webSearchRaw) []webSearchItem {
 		// content 缺失（个别结果抽不出正文）才回退用 summary。
 		item := webSearchItem{Title: title, URL: link}
 		if r.Content != "" {
-			item.Content = truncateRunes(cleanArticleContent(unescapeMarkdown(r.Content)), t.maxContentChars)
+			item.Content = cleanArticleContent(unescapeMarkdown(r.Content))
 		}
 		if item.Content == "" {
 			item.Summary = r.Summary

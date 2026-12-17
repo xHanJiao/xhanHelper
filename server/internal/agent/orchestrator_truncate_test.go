@@ -111,7 +111,7 @@ func TestTruncateToolResult_SlightlyOverLimit(t *testing.T) {
 // ==================== BuildMessagesForFlash ====================
 
 func TestBuildMessagesForFlash_Empty(t *testing.T) {
-	msgs := BuildMessagesForFlash(nil, 2000, false, false)
+	msgs := BuildMessagesForFlash(nil, false)
 	if len(msgs) != 0 {
 		t.Errorf("expected 0 msgs, got %d", len(msgs))
 	}
@@ -122,7 +122,7 @@ func TestBuildMessagesForFlash_NonToolMessages(t *testing.T) {
 		{Role: "user", Content: "hello"},
 		{Role: "assistant", Content: "hi there"},
 	}
-	msgs := BuildMessagesForFlash(history, 2000, false, false)
+	msgs := BuildMessagesForFlash(history, false)
 
 	if len(msgs) != 2 {
 		t.Fatalf("expected 2 msgs, got %d", len(msgs))
@@ -139,7 +139,7 @@ func TestBuildMessagesForFlash_ToolMsgUnderLimit(t *testing.T) {
 	history := []model.Message{
 		{Role: "tool", Content: `{"success":true,"data":"ok"}`, ToolCallID: strPtr("tc1")},
 	}
-	msgs := BuildMessagesForFlash(history, 2000, false, false)
+	msgs := BuildMessagesForFlash(history, false)
 
 	if len(msgs) != 1 {
 		t.Fatalf("expected 1 msg, got %d", len(msgs))
@@ -153,12 +153,13 @@ func TestBuildMessagesForFlash_ToolMsgUnderLimit(t *testing.T) {
 }
 
 func TestBuildMessagesForFlash_ToolMsgOverLimit(t *testing.T) {
+	// 历史重放不再做丢失式截断：落库原字节原样送模型（超长已在执行时由默认投影/raw_contents 治理）。
 	longData := strings.Repeat("x", 3000)
 	content := `{"success":true,"data":"` + longData + `"}`
 	history := []model.Message{
 		{Role: "tool", Content: content},
 	}
-	msgs := BuildMessagesForFlash(history, 2000, false, false)
+	msgs := BuildMessagesForFlash(history, false)
 
 	if len(msgs) != 1 {
 		t.Fatalf("expected 1 msg, got %d", len(msgs))
@@ -166,27 +167,24 @@ func TestBuildMessagesForFlash_ToolMsgOverLimit(t *testing.T) {
 	if msgs[0].Role != "user" {
 		t.Errorf("expected tool msg wrapped as user, got role=%s", msgs[0].Role)
 	}
-	if !strings.Contains(msgs[0].Content, "已截断") {
-		t.Error("expected truncation notice in tool result")
-	}
-	if len(msgs[0].Content) >= len(content) {
-		t.Error("expected truncated content to be shorter than original")
+	if msgs[0].Content != content {
+		t.Errorf("expected original content preserved verbatim, got len=%d", len(msgs[0].Content))
 	}
 }
 
-func TestBuildMessagesForFlash_ToolMsgMaxLenZero(t *testing.T) {
+func TestBuildMessagesForFlash_LongToolContentPreserved(t *testing.T) {
 	longData := strings.Repeat("x", 3000)
 	content := `{"success":true,"data":"` + longData + `"}`
 	history := []model.Message{
 		{Role: "tool", Content: content},
 	}
-	msgs := BuildMessagesForFlash(history, 0, false, false)
+	msgs := BuildMessagesForFlash(history, false)
 
 	if len(msgs) != 1 {
 		t.Fatalf("expected 1 msg, got %d", len(msgs))
 	}
 	if msgs[0].Content != content {
-		t.Error("expected no truncation when maxLen=0")
+		t.Error("expected no truncation on history replay")
 	}
 }
 
@@ -198,7 +196,7 @@ func TestBuildMessagesForFlash_MixedMessages(t *testing.T) {
 		{Role: "tool", Content: `{"success":true,"data":"` + longData + `"}`},
 		{Role: "assistant", Content: "done"},
 	}
-	msgs := BuildMessagesForFlash(history, 2000, false, false)
+	msgs := BuildMessagesForFlash(history, false)
 
 	if len(msgs) != 4 {
 		t.Fatalf("expected 4 msgs, got %d", len(msgs))
@@ -206,8 +204,8 @@ func TestBuildMessagesForFlash_MixedMessages(t *testing.T) {
 	if len(msgs[1].ToolCalls) != 0 {
 		t.Errorf("expected 0 tool calls when useNativeFC=false, got %d", len(msgs[1].ToolCalls))
 	}
-	if !strings.Contains(msgs[2].Content, "已截断") {
-		t.Error("expected tool result truncated")
+	if !strings.Contains(msgs[2].Content, longData) {
+		t.Error("expected tool result preserved verbatim")
 	}
 	if msgs[3].Content != "done" {
 		t.Errorf("expected 'done', got '%s'", msgs[3].Content)
@@ -218,7 +216,7 @@ func TestBuildMessagesForFlash_AssistantWithToolCallID(t *testing.T) {
 	history := []model.Message{
 		{Role: "assistant", Content: "calling tool", ToolCallID: strPtr("tc-123")},
 	}
-	msgs := BuildMessagesForFlash(history, 2000, false, false)
+	msgs := BuildMessagesForFlash(history, false)
 
 	if msgs[0].ToolCallID != "tc-123" {
 		t.Errorf("expected ToolCallID='tc-123', got '%s'", msgs[0].ToolCallID)
@@ -235,7 +233,7 @@ func TestBuildMessagesForFlash_NativeFC_AllNewFormat(t *testing.T) {
 		{Role: "tool", Content: `{"temp":25}`, ToolCallID: strPtr("call_01")},
 		{Role: "assistant", Content: "今天25度"},
 	}
-	msgs := BuildMessagesForFlash(history, 2000, true, false)
+	msgs := BuildMessagesForFlash(history, true)
 
 	if len(msgs) != 4 {
 		t.Fatalf("expected 4 msgs, got %d", len(msgs))
@@ -268,7 +266,7 @@ func TestBuildMessagesForFlash_NativeFC_AllOldFormat(t *testing.T) {
 		{Role: "user", Content: `{"success":true,"data":[{"amount":100}]}`},
 		{Role: "assistant", Content: `{"reply":"查到1笔","tool_calls":[]}`},
 	}
-	msgs := BuildMessagesForFlash(history, 2000, true, false)
+	msgs := BuildMessagesForFlash(history, true)
 
 	if len(msgs) != 4 {
 		t.Fatalf("expected 4 msgs, got %d", len(msgs))
@@ -297,7 +295,7 @@ func TestBuildMessagesForFlash_NativeFC_MixedFormat(t *testing.T) {
 		{Role: "tool", Content: `{"success":true,"data":"new result"}`, ToolCallID: strPtr("call_02")},
 		{Role: "assistant", Content: "新格式回复"},
 	}
-	msgs := BuildMessagesForFlash(history, 2000, true, false)
+	msgs := BuildMessagesForFlash(history, true)
 
 	if len(msgs) != 8 {
 		t.Fatalf("expected 8 msgs, got %d", len(msgs))
@@ -324,7 +322,7 @@ func TestBuildMessagesForFlash_NativeFC_ToolMsgNoToolCallID(t *testing.T) {
 	history := []model.Message{
 		{Role: "tool", Content: `{"data":"x"}`, ToolCallID: nil},
 	}
-	msgs := BuildMessagesForFlash(history, 2000, true, false)
+	msgs := BuildMessagesForFlash(history, true)
 
 	if len(msgs) != 1 {
 		t.Fatalf("expected 1 msg, got %d", len(msgs))
@@ -339,7 +337,7 @@ func TestBuildMessagesForFlash_NativeFC_IdgenToolCallID(t *testing.T) {
 	history := []model.Message{
 		{Role: "tool", Content: `{"data":"y"}`, ToolCallID: strPtr("1553947499105488896")},
 	}
-	msgs := BuildMessagesForFlash(history, 2000, true, false)
+	msgs := BuildMessagesForFlash(history, true)
 
 	if len(msgs) != 1 {
 		t.Fatalf("expected 1 msg, got %d", len(msgs))
@@ -424,7 +422,7 @@ func TestSanitizeOrphanToolCalls_NoToolCalls(t *testing.T) {
 // ==================== collectToolResultsNative ====================
 
 func TestCollectToolResultsNative_RoleIsTool(t *testing.T) {
-	o := &Orchestrator{maxToolResultChars: 2000}
+	o := &Orchestrator{}
 	internalTCs := []tool.ToolCall{
 		{Tool: "bookkeeping", Function: "create_bill", Args: json.RawMessage(`{"amount":100}`)},
 	}
@@ -451,7 +449,7 @@ func TestCollectToolResultsNative_RoleIsTool(t *testing.T) {
 }
 
 func TestCollectToolResultsNative_EventsSent(t *testing.T) {
-	o := &Orchestrator{maxToolResultChars: 2000}
+	o := &Orchestrator{}
 	internalTCs := []tool.ToolCall{
 		{Tool: "t", Function: "f", Args: json.RawMessage(`{}`)},
 		{Tool: "t", Function: "g", Args: json.RawMessage(`{}`)},

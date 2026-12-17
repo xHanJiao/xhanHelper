@@ -130,6 +130,7 @@ type RecordDeps struct {
 	ChunkBuilder  *ChunkBuilder
 	ConceptEmbed  *ConceptEmbedService
 	EntityPurger  *service.EntityPurger
+	RawContent    *service.RawContentRepo // 默认投影存储（超阈值搜索结果存 raw 供 raw_content.read 续读）
 
 	// 语义检索源（泛型参数不同，无法放进同一个字段，故各留一个）。
 	MemSource  *retrieval.EntitySource[model.UserMemory]

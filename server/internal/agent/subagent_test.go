@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -904,116 +903,6 @@ func TestRunSubAgent_EmitsStartEnd(t *testing.T) {
 		case <-deadline:
 			t.Fatal("未收到 end 事件")
 		}
-	}
-}
-
-// ---- truncateToolResultJSON 保结构截断 ----
-
-func TestTruncateToolResultJSON_KeepsValidJSON(t *testing.T) {
-	content := strings.Repeat("文件内容", 5000) // 15000 字符
-	data, _ := json.Marshal(&tool.Result{Success: true, Data: json.RawMessage(`{"content":"` + content + `"}`)})
-
-	out := truncateToolResultJSON(data, 2000)
-	if len(out) > 2200 {
-		t.Fatalf("截断后仍过大: %d", len(out))
-	}
-	var m map[string]interface{}
-	if err := json.Unmarshal(out, &m); err != nil {
-		t.Fatalf("截断后必须是合法 JSON: %v\n%s", err, out)
-	}
-	if m["success"] != true {
-		t.Errorf("success 字段应保留: %+v", m)
-	}
-	if !strings.Contains(string(out), "已截断") {
-		t.Errorf("应有截断标记: %s", out)
-	}
-	// 尾部保留：原文尾缀在输出中（截断的是 data 内部字符串）
-	if !strings.Contains(string(out), "文件内容") {
-		t.Errorf("应保留尾部内容")
-	}
-}
-
-// 大事件（event.get 返回几十条记忆）光条目骨架就超过 2000，字符串截断救不回来。
-// 必须丢数组尾部条目，而不是回退字节切片吐断裂 JSON——拼装循环的模型要靠这份 JSON 判断归属。
-func TestTruncateToolResultJSON_DropsArrayItemsWhenSkeletonTooBig(t *testing.T) {
-	memories := make([]map[string]interface{}, 0, 40)
-	for i := 0; i < 40; i++ {
-		memories = append(memories, map[string]interface{}{
-			"id":         fmt.Sprintf("mem-%036d", i),
-			"content":    strings.Repeat("科三考试细节，", 8),
-			"created_at": "2026-11-03",
-			"updated_at": "2026-11-03",
-			"facts":      []string{"用户原话一", "用户原话二"},
-		})
-	}
-	detail, _ := json.Marshal(map[string]interface{}{
-		"id": "evt-1", "name": "驾照考取", "summary": "科三待补考",
-		"memory_count": 40, "memories": memories, "is_deleted": false,
-	})
-	data, _ := json.Marshal(&tool.Result{Success: true, Data: detail})
-
-	out := truncateToolResultJSON(data, 2000)
-	if len(out) > 2000 {
-		t.Fatalf("截断后仍超预算: %d", len(out))
-	}
-	var m map[string]interface{}
-	if err := json.Unmarshal(out, &m); err != nil {
-		t.Fatalf("截断后必须是合法 JSON: %v\n%s", err, out)
-	}
-	if m["success"] != true {
-		t.Errorf("success 字段应保留: %+v", m)
-	}
-	if _, ok := m[truncatedItemsKey]; !ok {
-		t.Errorf("丢条目后应在根对象标注省略数: %v", m)
-	}
-	d, ok := m["data"].(map[string]interface{})
-	if !ok {
-		t.Fatalf("data 结构应保留: %v", m)
-	}
-	if d["id"] != "evt-1" || d["name"] != "驾照考取" || d["summary"] != "科三待补考" {
-		t.Errorf("事件元信息应保留: %v", d)
-	}
-	mems, ok := d["memories"].([]interface{})
-	if !ok || len(mems) == 0 || len(mems) >= 40 {
-		t.Fatalf("应保留部分记忆条目: %T len=%d", d["memories"], len(mems))
-	}
-	// 保留下来的每个条目结构完整（时间越新越靠前，丢的是尾部）
-	for _, item := range mems {
-		mem, ok := item.(map[string]interface{})
-		if !ok || mem["id"] == "" || mem["content"] == "" {
-			t.Fatalf("保留条目结构破损: %+v", item)
-		}
-	}
-}
-
-// 没有数组可丢、骨架本身超预算 → 最小标记 JSON，但仍保留原 success/error（不误读成失败）。
-func TestTruncateToolResultJSON_MarkerKeepsSuccess(t *testing.T) {
-	data := []byte(`{"success":true,"error":"boom","data":{"a":"1","b":"2","c":"3"}}`)
-	out := truncateToolResultJSON(data, 20)
-	var m map[string]interface{}
-	if err := json.Unmarshal(out, &m); err != nil {
-		t.Fatalf("兜底必须是合法 JSON: %v\n%s", err, out)
-	}
-	if m["success"] != true || m["error"] != "boom" || m["truncated"] == nil {
-		t.Fatalf("兜底标记应保留 success/error: %v", m)
-	}
-}
-
-func TestTruncateToolResultJSON_NoTruncationBelowLimit(t *testing.T) {
-	data, _ := json.Marshal(&tool.Result{Success: true, Data: json.RawMessage(`{"content":"短内容"}`)})
-	out := truncateToolResultJSON(data, 2000)
-	if string(out) != string(data) {
-		t.Errorf("未超限不应截断: %s", out)
-	}
-}
-
-func TestTruncateToolResultJSON_FallbackOnInvalidJSON(t *testing.T) {
-	// 反序列化失败 → 回退字节切片（不 panic）
-	invalid := append([]byte(`{"success":true,"data":"`), bytes.Repeat([]byte("a"), 5000)...)
-	invalid = append(invalid, ')')
-	out := truncateToolResultJSON(invalid, 100)
-	if len(out) != 100 {
-		t.Errorf("回退应字节切片: %d", len(out))
 	}
 }
 

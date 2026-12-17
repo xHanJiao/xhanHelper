@@ -17,6 +17,8 @@ import (
 func InitTools(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClients *app.LLMClients, activityStore *activity.Store) *ToolsBundle {
 	// --- 主 Registry + 内置工具 ---
 	reg := tool.NewRegistry()
+	// 默认投影收口：服务端工具在 ExecuteByName 返回后自动走 Projector（客户端工具复用同一实例）。
+	reg.SetProjector(tool.NewProjector(repos.RawContent, cfg.ToolProjection.DefaultMaxChars))
 	// P3 起主循环不再渐进暴露；worker 的 expose_tools 由 agent 层动态注入，不进全局 registry。
 	reg.Register(tool.NewLoggingWrapper(tool.NewBookkeepingTool(repos.Bill), log.Default()))
 	reg.Register(tool.NewLoggingWrapper(tool.NewDatetimeTool(), log.Default()))
@@ -27,9 +29,14 @@ func InitTools(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClient
 		if cfg.WebTools.APIKey == "" {
 			log.Printf("[init] web_tools.enabled=true 但没有可用 API Key（provider 非 deepseek 时需单独配 web_tools.api_key），跳过 web 工具注册")
 		} else {
-			reg.Register(tool.NewLoggingWrapper(tool.NewWebTool(cfg.WebTools, repos.SearchUsage), log.Default()))
+			// 外层 LoggingWrapper 只打投影后摘要；RawContentWrapper 负责超限原文外置 + 投影。
+			webTool := tool.NewWebTool(cfg.WebTools, repos.SearchUsage)
+			reg.Register(tool.NewLoggingWrapper(
+				tool.NewRawContentWrapper(webTool, repos.RawContent, tool.WebRawRules(cfg.WebTools)), log.Default()))
 		}
 	}
+	// 通用只读工具：分页读取 raw_contents 里的完整原文快照。
+	reg.Register(tool.NewLoggingWrapper(tool.NewRawContentTool(repos.RawContent), log.Default()))
 	// profile：仅 worker（retrieval 组）可见，对主循环隐藏（HideTool 模式）。
 	// 画像已由 resource zone 每轮注入主循环，暴露查询给主循环是冗余且膨胀 catalog。
 	reg.Register(tool.NewLoggingWrapper(tool.NewProfileTool(repos.UserProfileFact), log.Default()))
@@ -74,9 +81,13 @@ func InitTools(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClient
 
 	reg.Register(tool.NewLoggingWrapper(
 		tool.NewReminderTool(repos.Reminder, llmClients.BgFlash), log.Default()))
-	// HTML 产物：生成可在右栏打开的页面（见 docs/design/html-artifact）
+	// HTML 产物：生成可在右栏打开的页面（见 docs/design/html-artifact）。
+	// ProjectionWrapper：html.get 首次发送即换 stub（整页 html / 大块 inner+outer→2KB）。
 	reg.Register(tool.NewLoggingWrapper(
-		tool.NewHTMLArtifactTool(repos.Artifact, infra.ImageStore, repos.ImageRef), log.Default()))
+		tool.NewProjectionWrapper(
+			tool.NewHTMLArtifactTool(repos.Artifact, infra.ImageStore, repos.ImageRef),
+			map[string]tool.ProjectionRule{"get": tool.HTMLGetProjectionRule()},
+		), log.Default()))
 	reg.Register(tool.NewLoggingWrapper(
 		tool.NewPlanTool(repos.ConversationPlan), log.Default()))
 

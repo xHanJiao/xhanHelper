@@ -346,3 +346,55 @@ func TestApplyTestInstanceEnvOverridesImageGen(t *testing.T) {
 		t.Errorf("prod must ignore image_gen env, got %+v", cfg.ImageGen)
 	}
 }
+
+func TestValidate_ToolGovernanceDefaults(t *testing.T) {
+	cfg := Config{
+		DB:  DBConfig{Driver: "sqlite", Database: "test.db"},
+		LLM: LLMConfig{Provider: "deepseek", APIKey: "sk-test"},
+	}
+	if err := validate(&cfg); err != nil {
+		t.Fatalf("validate: %v", err)
+	}
+	if cfg.WebTools.SearchCount != 5 || cfg.WebTools.MaxContentChars != 4000 ||
+		cfg.WebTools.SearchMaxChars != 6000 || cfg.WebTools.SearchSummaryMaxChars != 500 {
+		t.Errorf("web defaults = %+v", cfg.WebTools)
+	}
+	if cfg.ToolProjection.DefaultMaxChars != 10000 {
+		t.Errorf("tool_projection.default_max_chars = %d, want 10000", cfg.ToolProjection.DefaultMaxChars)
+	}
+	if cfg.RawContents.PurgeAfterHours != 24 || cfg.RawContents.CleanupIntervalHours != 24 || cfg.RawContents.CleanupBatchRows != 500 {
+		t.Errorf("raw_contents defaults = %+v", cfg.RawContents)
+	}
+}
+
+func TestMerge_ToolGovernanceFields(t *testing.T) {
+	dst := Config{}
+	merge(&dst, &Config{
+		ToolProjection: ToolProjectionConfig{DefaultMaxChars: 12345},
+		RawContents:    RawContentsConfig{PurgeAfterHours: 6, CleanupIntervalHours: 12, CleanupBatchRows: 100},
+		WebTools:       WebToolsConfig{SearchCount: 3, MaxContentChars: 2000, SearchMaxChars: 3000, SearchSummaryMaxChars: 200, DailyLimit: -1},
+	})
+	if dst.ToolProjection.DefaultMaxChars != 12345 {
+		t.Errorf("tool_projection not merged: %+v", dst.ToolProjection)
+	}
+	if dst.RawContents.PurgeAfterHours != 6 || dst.RawContents.CleanupIntervalHours != 12 || dst.RawContents.CleanupBatchRows != 100 {
+		t.Errorf("raw_contents not merged: %+v", dst.RawContents)
+	}
+	if dst.WebTools.SearchCount != 3 || dst.WebTools.MaxContentChars != 2000 || dst.WebTools.SearchMaxChars != 3000 ||
+		dst.WebTools.SearchSummaryMaxChars != 200 || dst.WebTools.DailyLimit != -1 {
+		t.Errorf("web_tools not merged: %+v", dst.WebTools)
+	}
+}
+
+func TestRawContentRetentionDays(t *testing.T) {
+	c := Config{Archive: ArchiveConfig{AfterDays: 30}}
+	if days, fallback := c.RawContentRetentionDays(); days != 30 || fallback {
+		t.Errorf("got %d/%v, want 30/false", days, fallback)
+	}
+	for _, days := range []int{0, -1} {
+		c.Archive.AfterDays = days
+		if got, fallback := c.RawContentRetentionDays(); got != RawContentDefaultRetentionDays || !fallback {
+			t.Errorf("archive.after_days=%d: got %d/%v, want 14/true", days, got, fallback)
+		}
+	}
+}

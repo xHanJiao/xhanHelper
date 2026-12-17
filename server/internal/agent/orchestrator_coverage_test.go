@@ -945,7 +945,7 @@ func TestBuildMessagesForFlashRemainingBranches(t *testing.T) {
 		{ID: "t1", Role: "tool", Content: "工具结果", ToolCallID: strPtr("call-1")},
 		{ID: "a2", Role: "assistant", Content: "坏 tool_calls", ToolCallsJSON: &badTC},
 	}
-	msgs := BuildMessagesForFlash(history, 2000, true, false)
+	msgs := BuildMessagesForFlash(history, true)
 	if len(msgs) != 4 {
 		t.Fatalf("system 应被过滤, got %d: %+v", len(msgs), msgs)
 	}

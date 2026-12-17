@@ -273,7 +273,6 @@ func (o *Orchestrator) RunSubAgent(ctx context.Context, opts *tool.SubAgentRunOp
 		UserID:           userID,
 		ConvID:           subConv.ID,
 		MaxIterations:    maxIter, // 主循环 maxIter-1 轮 + 1 轮强制收敛（MiniReAct 内置）
-		MaxToolResult:    workerMaxToolResult(groups),
 		Caller:           "worker",
 		Activity:         o.activity,
 		FinalRoundPrompt: subAgentFinalRoundPrompt,

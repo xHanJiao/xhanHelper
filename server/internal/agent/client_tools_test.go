@@ -192,18 +192,11 @@ func TestNormalizeClientToolData(t *testing.T) {
 		t.Errorf("plain text should be wrapped, got %s", got)
 	}
 
-	// 超长内容截断且结果为合法 JSON
+	// 超长内容不再丢失式截断（过大结果交由默认投影存 raw_contents 并返回指针）
 	huge := json.RawMessage(`{"data":"` + strings.Repeat("a", clientToolInjectBudgetBytes+5000) + `"}`)
 	got := normalizeClientToolData(huge)
-	if len(got) > clientToolInjectBudgetBytes+1000 {
-		t.Errorf("oversize result not truncated: %d bytes", len(got))
-	}
-	if !json.Valid(got) {
-		t.Error("truncated result must be valid JSON")
-	}
-	var s string
-	if err := json.Unmarshal(got, &s); err != nil || !strings.Contains(s, "已截断") {
-		t.Errorf("truncated result should be a JSON string with marker, err=%v", err)
+	if string(got) != string(huge) {
+		t.Errorf("oversize result should pass through unchanged: %d vs %d bytes", len(got), len(huge))
 	}
 
 	// 非法 UTF-8：json.Valid 不校验编码，坏字节必须在这里被替换（否则 MySQL 1366）
@@ -216,17 +209,17 @@ func TestNormalizeClientToolData(t *testing.T) {
 		t.Errorf("sanitized result must stay valid JSON, got %q", gotBad)
 	}
 
-	// 超预算 + 非法 UTF-8：走截断分支，截断点也可能切在字符中间，输出必须是合法 UTF-8/JSON
+	// 超长 + 非法 UTF-8：只做 UTF-8 归一（不截断），输出必须是合法 UTF-8/JSON
 	hugeBad := json.RawMessage(`{"data":"` + strings.Repeat("\xe9", clientToolInjectBudgetBytes+5000) + `"}`)
 	gotHugeBad := normalizeClientToolData(hugeBad)
 	if !utf8.Valid(gotHugeBad) || !json.Valid(gotHugeBad) {
-		t.Errorf("truncated invalid-UTF8 result must be valid UTF-8 JSON, valid=%v json=%v", utf8.Valid(gotHugeBad), json.Valid(gotHugeBad))
+		t.Errorf("sanitized invalid-UTF8 result must be valid UTF-8 JSON, valid=%v json=%v", utf8.Valid(gotHugeBad), json.Valid(gotHugeBad))
 	}
 }
 
 // 执行超时 ≠ 客户端断连（事件已送达、客户端可能只是慢/排队）：不置位 unavailable
 func TestExecuteClientTool_TimeoutNotUnavailable(t *testing.T) {
-	o := &Orchestrator{clientBridge: NewClientToolBridge(), clientToolTimeout: 50 * time.Millisecond}
+	o := &Orchestrator{clientBridge: NewClientToolBridge(), clientToolTimeout: 50 * time.Millisecond, registry: tool.NewRegistry()}
 	events := make(chan *llm.StreamEvent, 16)
 
 	r, unavailable := o.executeClientTool(context.Background(), events, "u1", "c1", "t1", tool.ToolCall{Tool: "browser", Function: "navigate"}, "", "main")
@@ -243,7 +236,7 @@ func TestExecuteClientTool_TimeoutNotUnavailable(t *testing.T) {
 
 // client_tool_call 契约：不再下发 tainted；turn_id / call_id / tool_name 保持。
 func TestExecuteClientTool_PayloadContract(t *testing.T) {
-	o := &Orchestrator{clientBridge: NewClientToolBridge(), clientToolTimeout: 2 * time.Second}
+	o := &Orchestrator{clientBridge: NewClientToolBridge(), clientToolTimeout: 2 * time.Second, registry: tool.NewRegistry()}
 	events := make(chan *llm.StreamEvent, 16)
 	got := make(chan map[string]json.RawMessage, 1)
 
@@ -295,7 +288,7 @@ func TestExecuteClientTool_PayloadContract(t *testing.T) {
 }
 
 func TestExecuteClientTool_ResultDelivered(t *testing.T) {
-	o := &Orchestrator{clientBridge: NewClientToolBridge(), clientToolTimeout: 2 * time.Second}
+	o := &Orchestrator{clientBridge: NewClientToolBridge(), clientToolTimeout: 2 * time.Second, registry: tool.NewRegistry()}
 	events := make(chan *llm.StreamEvent, 16)
 
 	go func() {
@@ -329,7 +322,7 @@ func TestExecuteClientTool_ResultDelivered(t *testing.T) {
 // executeClientTool 必须透传 owner（标签归属）：子任务清理传 "subagent:<convID>"，
 // 若被写成 "main" 客户端归属保护会拒绝关闭。
 func TestExecuteClientTool_ForwardsOwner(t *testing.T) {
-	o := &Orchestrator{clientBridge: NewClientToolBridge(), clientToolTimeout: 2 * time.Second}
+	o := &Orchestrator{clientBridge: NewClientToolBridge(), clientToolTimeout: 2 * time.Second, registry: tool.NewRegistry()}
 	events := make(chan *llm.StreamEvent, 16)
 
 	go func() {
@@ -363,7 +356,7 @@ func TestExecuteClientTool_ForwardsOwner(t *testing.T) {
 // 主循环 owner 必须按会话隔离（main:<convID>）：客户端 userTabGrants 按 owner 缓存且 App 运行期
 // 不清理，恒定的 "main" 会让用户标签写入授权从"每任务一次确认"退化成"每 App 运行期一次确认"。
 func TestExecuteConcurrently_MainOwnerIsPerConversation(t *testing.T) {
-	o := &Orchestrator{clientBridge: NewClientToolBridge(), clientToolTimeout: 2 * time.Second}
+	o := &Orchestrator{clientBridge: NewClientToolBridge(), clientToolTimeout: 2 * time.Second, registry: tool.NewRegistry()}
 	events := make(chan *llm.StreamEvent, 16)
 
 	go func() {
@@ -394,7 +387,7 @@ func TestExecuteConcurrently_MainOwnerIsPerConversation(t *testing.T) {
 
 // 执行超时不置位 unavailable（可重试）：两个调用都真实执行并各自超时
 func TestExecuteConcurrently_TimeoutDoesNotSetUnavailable(t *testing.T) {
-	o := &Orchestrator{clientBridge: NewClientToolBridge(), clientToolTimeout: 30 * time.Millisecond}
+	o := &Orchestrator{clientBridge: NewClientToolBridge(), clientToolTimeout: 30 * time.Millisecond, registry: tool.NewRegistry()}
 	events := make(chan *llm.StreamEvent, 32)
 	state := &reactState{}
 	calls := []tool.ToolCall{
@@ -424,7 +417,7 @@ func nameN(i int) string {
 
 func TestExecuteConcurrently_PlanModeBlocksClientWrite(t *testing.T) {
 	// plan 模式：客户端写工具（IsReadOnly=false）在分派前被拦，不会发到客户端
-	o := &Orchestrator{clientBridge: NewClientToolBridge(), clientToolTimeout: 2 * time.Second}
+	o := &Orchestrator{clientBridge: NewClientToolBridge(), clientToolTimeout: 2 * time.Second, registry: tool.NewRegistry()}
 	events := make(chan *llm.StreamEvent, 16)
 	state := &reactState{}
 	calls := []tool.ToolCall{
@@ -451,7 +444,7 @@ func TestExecuteConcurrently_PlanModeBlocksClientWrite(t *testing.T) {
 
 func TestExecuteConcurrently_PlanModeBlocksClientReadOnly(t *testing.T) {
 	// 2026-10-31 起 plan 模式只放行 fs 的 glob/grep/read；浏览器的只读标记不算数（历史特例），继续拦截。
-	o := &Orchestrator{clientBridge: NewClientToolBridge(), clientToolTimeout: 50 * time.Millisecond}
+	o := &Orchestrator{clientBridge: NewClientToolBridge(), clientToolTimeout: 50 * time.Millisecond, registry: tool.NewRegistry()}
 	events := make(chan *llm.StreamEvent, 16)
 	state := &reactState{}
 	calls := []tool.ToolCall{
@@ -474,7 +467,7 @@ func TestExecuteConcurrently_PlanModeBlocksClientReadOnly(t *testing.T) {
 }
 
 func TestExecuteConcurrently_PlanModeAllowsFSRead(t *testing.T) {
-	o := &Orchestrator{clientBridge: NewClientToolBridge(), clientToolTimeout: 20 * time.Millisecond}
+	o := &Orchestrator{clientBridge: NewClientToolBridge(), clientToolTimeout: 20 * time.Millisecond, registry: tool.NewRegistry()}
 	events := make(chan *llm.StreamEvent, 16)
 	state := &reactState{}
 	calls := []tool.ToolCall{{Tool: "fs", Function: "read"}}

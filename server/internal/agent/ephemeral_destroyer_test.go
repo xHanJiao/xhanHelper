@@ -28,6 +28,7 @@ func setupDestroyer(t *testing.T) (*EphemeralDestroyer, *service.DelayedTaskRepo
 		&model.ConversationSummary{}, &model.ConversationPlan{}, &model.MessageShare{},
 		&model.DelayedTask{}, &model.Artifact{},
 		&model.UserMemory{}, &model.EmbeddingChunk{}, &model.ContentVersion{},
+		&model.RawContent{},
 	); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}

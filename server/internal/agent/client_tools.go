@@ -39,16 +39,14 @@ const maxClientTools = 50
 
 // —— 客户端工具结果预算链（单一来源，勿在别处再定义大小魔数）——
 //
-//	DB 硬底线:  messages.content TEXT（MySQL 64KB 字节）
-//	  ↓ 留 3x 余量（JSON 转义膨胀 + 多字节字符 + 消息信封）
-//	注入/落库预算: clientToolInjectBudgetBytes = 20000 字节
-//	  ↓ 随 client_tool_call 事件下发（result_budget_bytes 字段）
-//	客户端分页:  每页序列化后 ≤ 预算，超大结果走 result_read_more 续读
-//	  ↓ 传输护栏（独立维度，防恶意/失控 payload）
-//	HTTP 上限:  controller.maxClientToolResultBytes = 256KB
+//	HTTP 上限:      controller.maxClientToolResultBytes = 256KB
+//	  ↓
+//	客户端分页触发: MCPManager.paginationTriggerBytes = 200KB（序列化后字节）
+//	  ≤200KB 整包回传服务端 → 默认投影（>10000 rune 存 raw_contents 返回 raw_id）
+//	  >200KB 走客户端分页兜底：每页 ≤ result_budget_bytes（clientToolInjectBudgetBytes = 20KB）
+//	      随 client_tool_call 下发，续读用 result_read_more；分页信封豁免默认投影
 //
-// 正常流程下客户端按下发预算分页，服务端截断兜底永不触发；
-// 触发即说明客户端未按协议（旧版本客户端），normalizeClientToolData 会打告警日志。
+// 服务端不再做丢失式截断（normalizeClientToolData 只归一 UTF-8/非 JSON）。
 const clientToolInjectBudgetBytes = 20000
 
 // maxClientToolErrorChars — 客户端回传 error 字段的截断上限（字节）。
@@ -312,23 +310,13 @@ func toToolClientInfos(clientTools []ClientTool) []tool.ClientToolInfo {
 	return infos
 }
 
-// normalizeClientToolData 保证客户端回传数据可安全序列化并控制体积。
-// 正常流程下客户端按下发预算分页，此兜底应永不触发；
-// 触发截断时打告警日志（说明客户端未按协议或为旧版本）。
-//   - 超过 clientToolInjectBudgetBytes：截断后包装为 JSON 字符串（截断会破坏 JSON 结构，必须整体转义）
+// normalizeClientToolData 保证客户端回传数据可安全序列化（不再做丢失式截断）。
+//   - 非法 UTF-8：替换为 U+FFFD
 //   - 非法 JSON（客户端回传纯文本）：包装为 JSON 字符串
-//   - 其余原样透传
+//   - 其余原样透传（是否过大由默认投影收口决定）
 func normalizeClientToolData(data json.RawMessage) json.RawMessage {
-	if len(data) > clientToolInjectBudgetBytes {
-		log.Printf("[orch] client tool result exceeded injection budget (%d > %d bytes) — fallback truncation triggered. The client should paginate via result_read_more.", len(data), clientToolInjectBudgetBytes)
-		// 字节截断可能切在多字节字符中间，清理边界上的非法 UTF-8 再转义
-		truncated := strings.ToValidUTF8(truncateToolResult(string(data), clientToolInjectBudgetBytes), "")
-		wrapped, _ := json.Marshal(truncated)
-		return wrapped
-	}
 	// json.Valid 不校验 UTF-8，坏字节能混过下面的 JSON 判断直达消息内容（MySQL 1366）。
-	// 放在预算判定之后：替换字节会变长（1→3），可能把刚好在预算内的结果顶过阈值，
-	// 打出一条「客户端未按协议」的误导日志。
+	// 不再做任何字节截断：超阈值的结果交由默认投影（projectToolResult）存 raw 并返回指针。
 	if !utf8.Valid(data) {
 		log.Printf("[orch] client tool result contained invalid UTF-8 (%d bytes) — replaced bad bytes with U+FFFD", len(data))
 		data = json.RawMessage(strings.ToValidUTF8(string(data), "\uFFFD"))
@@ -342,9 +330,10 @@ func normalizeClientToolData(data json.RawMessage) json.RawMessage {
 
 // clientToolCaller — 客户端工具执行器（orchestrator / MiniReAct 共用，消除重复实现）。
 type clientToolCaller struct {
-	bridge   *ClientToolBridge
-	timeout  time.Duration
-	activity *activity.Store // 活动埋点 sink；nil = 不采集（tool.bridge.* 不发）
+	bridge    *ClientToolBridge
+	timeout   time.Duration
+	activity  *activity.Store // 活动埋点 sink；nil = 不采集（tool.bridge.* 不发）
+	projector *tool.Projector // 默认投影器（来自 registry.Projector()）；nil = 不投影
 }
 
 // Call 分派一次客户端工具调用，阻塞等待客户端回传。
@@ -449,7 +438,12 @@ func (cc *clientToolCaller) Call(
 				return &tool.Result{Success: false, Error: errMsg}, false
 			}
 			log.Printf("[clientToolCaller] client tool exec: %s success, result=%d bytes", display, len(r.Result))
-			return &tool.Result{Success: true, Data: normalizeClientToolData(r.Result)}, false
+			res := &tool.Result{Success: true, Data: normalizeClientToolData(r.Result)}
+			if cc.projector != nil {
+				// 客户端工具保守按「可能有副作用」处理写 raw 失败语义（不把成功变失败诱发重试）。
+				res = cc.projector.ProjectResult(&tool.ExecuteContext{Ctx: ctx, UserID: userID, ConvID: convID}, call, res, false)
+			}
+			return res, false
 		case <-heartbeat.C:
 			bestEffort(&llm.StreamEvent{Type: "status", Content: "正在等待客户端执行 " + display + "…"})
 		case <-timeout.C:

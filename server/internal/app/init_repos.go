@@ -41,6 +41,7 @@ type Repos struct {
 	LLMCallIO               *service.LLMCallIORepo
 	SearchUsage             *service.SearchUsageRepo
 	ImageRef                *service.ImageRefRepo
+	RawContent              *service.RawContentRepo
 }
 
 // InitRepos 创建所有 repo 实例
@@ -80,5 +81,6 @@ func InitRepos(cfg *config.Config, db *gorm.DB) *Repos {
 		LLMCallIO:               service.NewLLMCallIORepo(db),
 		SearchUsage:             service.NewSearchUsageRepo(db),
 		ImageRef:                service.NewImageRefRepo(db),
+		RawContent:              service.NewRawContentRepo(db),
 	}
 }

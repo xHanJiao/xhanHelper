@@ -46,15 +46,16 @@ func (e *webUpstreamError) Error() string {
 // WebTool — 联网工具：DeepSeek 官方 Search（网页搜索）+ Fetch（网页正文抓取）。
 // P3 起归入 worker 的 content 组；两个函数均只读。
 type WebTool struct {
-	client          *http.Client
-	baseURL         string
-	apiKey          string
-	searchCount     int
-	searchMaxChars  int
-	maxContentChars int
-	dailyLimit      int      // <0 = 不限制
-	quota           WebQuota // nil = 不限制
-	retryDelay      time.Duration
+	client                *http.Client
+	baseURL               string
+	apiKey                string
+	searchCount           int
+	searchMaxChars        int
+	searchSummaryMaxChars int
+	maxContentChars       int
+	dailyLimit            int      // <0 = 不限制
+	quota                 WebQuota // nil = 不限制
+	retryDelay            time.Duration
 	// probe — 上游 fetch 失败后本地探一次，用于区分 dns/超时/反爬/不支持的类型；测试可替换。
 	probe func(ctx context.Context, target string) (reason, detail string, targetStatus int)
 }
@@ -62,16 +63,17 @@ type WebTool struct {
 // NewWebTool 创建联网工具。quota 为 nil 或 cfg.DailyLimit < 0 时不做额度限制。
 func NewWebTool(cfg config.WebToolsConfig, quota WebQuota) *WebTool {
 	return &WebTool{
-		client:          &http.Client{Timeout: time.Duration(cfg.TimeoutSeconds) * time.Second},
-		baseURL:         strings.TrimRight(cfg.BaseURL, "/"),
-		apiKey:          cfg.APIKey,
-		searchCount:     cfg.SearchCount,
-		searchMaxChars:  cfg.SearchMaxChars,
-		maxContentChars: cfg.MaxContentChars,
-		dailyLimit:      cfg.DailyLimit,
-		quota:           quota,
-		retryDelay:      webRetryDelay,
-		probe:           probeFetchTarget,
+		client:                &http.Client{Timeout: time.Duration(cfg.TimeoutSeconds) * time.Second},
+		baseURL:               strings.TrimRight(cfg.BaseURL, "/"),
+		apiKey:                cfg.APIKey,
+		searchCount:           cfg.SearchCount,
+		searchMaxChars:        cfg.SearchMaxChars,
+		searchSummaryMaxChars: cfg.SearchSummaryMaxChars,
+		maxContentChars:       cfg.MaxContentChars,
+		dailyLimit:            cfg.DailyLimit,
+		quota:                 quota,
+		retryDelay:            webRetryDelay,
+		probe:                 probeFetchTarget,
 	}
 }
 
@@ -97,7 +99,7 @@ func (t *WebTool) Functions() []FuncSchema {
 		{
 			Name:    "search",
 			Display: "联网搜索",
-			Description: "按关键词搜索网页，返回标题、链接与长摘要（约 600–800 字，够判断是否值得细读）。" +
+			Description: "按关键词搜索网页，返回标题、链接与摘要（摘要会截短，够判断是否值得细读；结果过大时只返回前段并给 raw_id，可用 raw_content.read 分段读完整结果）。" +
 				"query 支持搜索语法：site:github.com、-site:example.com 排除站点、-词 排除关键词、\"精确短语\"、lang:zh,en、after:2025-01-01、before:2026-06-01。" +
 				"问时效性问题（本月/最近/今年/最新）必须带 recent——搜索器不会自己把「10月」理解成今年。" +
 				"结果里的 date 是上架/索引时间，可能不准，不要当作发布时间下断言；返回体里的 today 是服务端当天日期。",
@@ -128,7 +130,7 @@ func (t *WebTool) Functions() []FuncSchema {
 		{
 			Name:        "fetch",
 			Display:     "抓取网页",
-			Description: "抓取单个网页正文，返回 Markdown。适合官方文档/文章/百科等静态页；JS 渲染页、反爬站点、PDF 等非网页内容会失败（失败结果带 stage 与 reason：dns_error/timeout/blocked/unsupported_content/not_found/error_page，便于决定重试还是换来源）。结果会截断到配置上限。",
+			Description: "抓取单个网页正文，返回 Markdown。适合官方文档/文章/百科等静态页；JS 渲染页、反爬站点、PDF 等非网页内容会失败（失败结果带 stage 与 reason：dns_error/timeout/blocked/unsupported_content/not_found/error_page，便于决定重试还是换来源）。正文超过上限时只返回前段并给 raw_id，可用 raw_content.read 分段读完整正文。",
 			Parameters: map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{

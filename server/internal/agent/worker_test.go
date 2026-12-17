@@ -300,7 +300,7 @@ func TestMainLoopToolSet(t *testing.T) {
 			t.Errorf("主循环不应保留重工具 %s", heavy)
 		}
 	}
-	for _, want := range []string{"task", "datetime", "calculator", "bookkeeping", "reminder", "record_memory", "plan", "image_gen", "agent"} {
+	for _, want := range []string{"task", "datetime", "calculator", "bookkeeping", "reminder", "record_memory", "plan", "image_gen", "agent", "raw_content"} {
 		if !slices.Contains(mainLoopServerTools, want) {
 			t.Errorf("主循环缺 %s", want)
 		}
@@ -311,21 +311,7 @@ func TestMainLoopToolSet(t *testing.T) {
 	if got := mainLoopClientWhitelist["shell"]; !slices.Equal(got, []string{"run"}) {
 		t.Errorf("主循环 shell 只应 run: %v", got)
 	}
-	if got := mainLoopResultCap(tool.ToolCall{Tool: "fs", Function: "read"}); got != 8000 {
-		t.Errorf("fs.read 上限 8000, got %d", got)
-	}
-	if got := mainLoopResultCap(tool.ToolCall{Tool: "fs", Function: "grep"}); got != 8000 {
-		t.Errorf("fs.grep 上限 8000, got %d", got)
-	}
-	if got := mainLoopResultCap(tool.ToolCall{Tool: "shell", Function: "run"}); got != 8000 {
-		t.Errorf("shell.run 上限 8000, got %d", got)
-	}
-	if got := mainLoopResultCap(tool.ToolCall{Tool: "agent", Function: "create_agent"}); got != 8000 {
-		t.Errorf("agent 写上限 8000, got %d", got)
-	}
-	if got := mainLoopResultCap(tool.ToolCall{Tool: "datetime", Function: "now"}); got != 0 {
-		t.Errorf("其他工具不额外限制, got %d", got)
-	}
+
 }
 
 func toolNames(defs []llm.ToolDefinition) []string {
@@ -409,7 +395,8 @@ func TestExecuteConcurrently_MainLoopToolGuard(t *testing.T) {
 	}
 }
 
-func TestCollectToolResultsNative_CapsMainLoopResults(t *testing.T) {
+func TestCollectToolResultsNative_NoLossyCap(t *testing.T) {
+	// 主循环不再做丢失式截断：超长结果已在执行时由默认投影转成 raw_contents 指针，这里原样回填。
 	o := &Orchestrator{msgRepo: &covMsgRepo{}}
 	big := strings.Repeat("a", 20000)
 	res := &tool.Result{Success: true, Data: json.RawMessage(`{"text":"` + big + `"}`)}
@@ -421,22 +408,14 @@ func TestCollectToolResultsNative_CapsMainLoopResults(t *testing.T) {
 		t.Fatalf("msgs=%d", len(msgs))
 	}
 	content := msgs[0].Content
-	if len(content) > 8200 {
-		t.Errorf("fs.read 结果应截到 8k 级, got %d", len(content))
-	}
 	if !json.Valid([]byte(content)) {
-		t.Error("截断后必须是合法 JSON")
+		t.Fatal("tool 消息必须是合法 JSON")
 	}
-	if !strings.Contains(content, "已截断") {
-		t.Errorf("应带截断标记: %s", content[:200])
+	if !strings.Contains(content, big) {
+		t.Fatalf("超长结果应原样保留，got %d bytes", len(content))
 	}
-
-	// 小结果原样保留
-	small := &tool.Result{Success: true, Data: json.RawMessage(`{"text":"ok"}`)}
-	msgs = o.collectToolResultsNative(context.Background(), internal, native,
-		[]toolExecResult{{tc: internal[0], result: small}}, make(chan *llm.StreamEvent, 4), "c1", "u1", nil, false)
-	if !strings.Contains(msgs[0].Content, `"ok"`) || strings.Contains(msgs[0].Content, "已截断") {
-		t.Errorf("小结果不应截断: %s", msgs[0].Content)
+	if strings.Contains(content, "已截断") {
+		t.Errorf("不应出现丢失式截断标记: %s", content[:200])
 	}
 }
 
@@ -448,7 +427,10 @@ func TestWorkerLogUsedUntrusted(t *testing.T) {
 		{[]ToolCallLog{{Tool: "web", Function: "fetch"}}, true},
 		{[]ToolCallLog{{Tool: "browser", Function: "agent_browser_read"}}, true},
 		{[]ToolCallLog{{Tool: "browser", Function: "agent_browser_click"}}, false},
+		{[]ToolCallLog{{Tool: "browser", Function: "agent_browser_download"}}, true},
 		{[]ToolCallLog{{Tool: "document", Function: "update_document"}}, false},
+		{[]ToolCallLog{{Tool: "raw_content", Function: "read", Result: &tool.Result{Success: true, Data: json.RawMessage(`{"untrusted":true,"content":"x"}`)}}}, true},
+		{[]ToolCallLog{{Tool: "raw_content", Function: "read", Result: &tool.Result{Success: true, Data: json.RawMessage(`{"content":"x"}`)}}}, false},
 	}
 	for _, c := range cases {
 		if got := workerLogUsedUntrusted(c.logs); got != c.want {

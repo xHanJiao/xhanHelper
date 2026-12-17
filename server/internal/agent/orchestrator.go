@@ -170,7 +170,6 @@ type Orchestrator struct {
 	defaultMaxTokens        *int
 	contextWindow           int // 弱模型上下文窗口 token 上限
 	strongContextWindow     int // 强模型上下文窗口 token 上限
-	maxToolResultChars      int
 	maxConcurrency          int
 	onChatEnd               func(userID, convID, userMsgID string)
 	verifyEnabled           bool
@@ -226,7 +225,6 @@ type OrchestratorConfig struct {
 	MaxTokens                 *int
 	ContextWindow             int // 弱模型上下文窗口 token 上限（UI 展示用，0=未配置）
 	StrongContextWindow       int // 强模型上下文窗口 token 上限
-	MaxToolResultChars        int
 	ToolMaxConcurrency        int
 	OnChatEnd                 func(userID, convID, userMsgID string)
 	VerifyEnabled             bool
@@ -302,7 +300,6 @@ func New(cfg *OrchestratorConfig) *Orchestrator {
 		defaultMaxTokens:          cfg.MaxTokens,
 		contextWindow:             cfg.ContextWindow,
 		strongContextWindow:       cfg.StrongContextWindow,
-		maxToolResultChars:        cfg.MaxToolResultChars,
 		maxConcurrency:            cfg.ToolMaxConcurrency,
 		onChatEnd:                 cfg.OnChatEnd,
 		verifyEnabled:             cfg.VerifyEnabled,

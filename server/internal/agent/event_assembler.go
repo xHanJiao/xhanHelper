@@ -149,18 +149,18 @@ func (a *EventAssembler) assembleBatch(ctx context.Context, userID string, batch
 	userMsg := buildAssemblyUserMessage(batch, candidates)
 	react := NewMiniReAct(&MiniReActConfig{
 		Client:           a.flashClient,
-		Tools:            a.registry.GetLLMToolsFiltered([]string{"unified_search", "event"}),
+		Tools:            a.registry.GetLLMToolsFiltered([]string{"unified_search", "event", "raw_content"}),
 		ToolRegistry:     a.registry,
 		SystemPrompt:     eventAssemblySystemPrompt(a.maxIterations),
 		FinalRoundPrompt: eventAssemblyFinalRoundPrompt,
 		UserID:           userID,
 		MaxIterations:    a.maxIterations,
-		MaxToolResult:    2000,
 		Caller:           "event-assemble",
 		// 拼装循环必须只读：即使 LLM 幻觉出别的工具名，也在这里被白名单拦掉。
 		SubAgent: SubAgentExt{AllowedTools: map[string][]string{
 			"unified_search": nil,
 			"event":          {"get"},
+			"raw_content":    {"read"}, // event.get 被默认投影成 raw_id 后要能续读
 		}},
 	})
 	result, err := react.Run(ctx, userMsg)

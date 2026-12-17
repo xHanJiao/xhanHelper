@@ -450,9 +450,13 @@ def test_cef_ok_uses_worker_failure_format(tmp_path):
     assert not coordinator.cef_ok(tmp_path / "missing")
 
 
-def test_env_marks_sharded_only_for_regress_jobs(tmp_path):
-    """分片标记只给 regress 作业，且不能丢掉协调器 base env（gate 锁 / PYTHONPATH）。"""
-    base = {"PATH": "/bin", "XHAN_UITEST_GATE_LOCKED": "1", "PYTHONPATH": "/ws"}
+def test_env_marks_sharded_only_for_regress_jobs(tmp_path, monkeypatch):
+    """分片标记只给 regress 作业；worker TMPDIR 指向分支 tmp，原系统临时根保留给清理。"""
+    monkeypatch.setattr(coordinator, "ROOT", tmp_path)
+    ws_tmp = coordinator._target_workspace().tmp_dir(tmp_path)
+    ws_tmp.mkdir(parents=True)
+    base = {"PATH": "/bin", "XHAN_UITEST_GATE_LOCKED": "1", "PYTHONPATH": "/ws",
+            "TMPDIR": "/sys/T"}
     regress = coordinator.Job(
         id="api", kind="api", slug="s", nodeids=(), out=tmp_path, regress=True,
     )
@@ -463,7 +467,11 @@ def test_env_marks_sharded_only_for_regress_jobs(tmp_path):
     assert env["XHAN_UITEST_SHARDED"] == "1"
     assert env["XHAN_UITEST_GATE_LOCKED"] == "1"
     assert env["PATH"] == "/bin" and env["PYTHONPATH"].endswith(":/ws")
-    assert "XHAN_UITEST_SHARDED" not in coordinator._env(plain, base)
+    assert env["TMPDIR"] == str(ws_tmp)
+    assert env["XHAN_UITEST_SYSTEM_TMPDIR"] == "/sys/T"
+    plain_env = coordinator._env(plain, base)
+    assert "XHAN_UITEST_SHARDED" not in plain_env
+    assert plain_env["TMPDIR"] == str(ws_tmp)
 
 
 def test_settings_precedence_and_retry_zero():
@@ -604,6 +612,40 @@ def test_timeout_job_is_red_and_not_retried(tmp_path, monkeypatch):
     assert result.timed_out is True
     assert result.rc == 1
     assert coordinator.overall_rc([result.rc]) == 1
+
+
+def test_env_resolves_real_system_tmpdir_when_tmpdir_missing(tmp_path, monkeypatch):
+    """base env 缺 TMPDIR（或 /tmp）时，不把 /tmp 当 X 根，改用 target 解析的真实临时根。"""
+    monkeypatch.setattr(coordinator, "ROOT", tmp_path)
+    ws_tmp = coordinator._target_workspace().tmp_dir(tmp_path)
+    ws_tmp.mkdir(parents=True)
+    target_mod = coordinator._target_config()
+    monkeypatch.setattr(target_mod, "system_temp_dir", lambda: Path("/real/system/T"))
+    job = coordinator.Job(id="safe-0", kind="ui", slug="s", nodeids=(), out=tmp_path)
+    for base in ({}, {"TMPDIR": "/tmp"}):
+        env = coordinator._env(job, base)
+        assert env["TMPDIR"] == str(ws_tmp)
+        assert env["XHAN_UITEST_SYSTEM_TMPDIR"] == "/real/system/T"
+
+
+def test_run_job_uses_worker_env_even_exclusive(tmp_path, monkeypatch):
+    """run_job（exclusive / 重跑路径）也必须走 _env：TMPDIR 指向分支 tmp，系统根保留。"""
+    monkeypatch.setattr(coordinator, "ROOT", tmp_path)
+    ws_tmp = coordinator._target_workspace().tmp_dir(tmp_path)
+    ws_tmp.mkdir(parents=True)
+    job = coordinator.Job(
+        id="exclusive", kind="ui", slug="s", nodeids=(), out=tmp_path / "out", exclusive=True,
+    )
+    script = (
+        "import os; print(os.environ.get('TMPDIR')); "
+        "print(os.environ.get('XHAN_UITEST_SYSTEM_TMPDIR'))"
+    )
+    monkeypatch.setattr(coordinator, "job_command",
+                        lambda current, app: [sys.executable, "-c", script])
+    result = coordinator.run_job(job, None, {"TMPDIR": "/sys/T"}, timeout=5)
+    assert result.rc == 0
+    lines = (job.out / "pytest.log").read_text(encoding="utf-8").splitlines()
+    assert lines[:2] == [str(ws_tmp), "/sys/T"]
 
 
 def test_run_job_timeout_kills_process_group(tmp_path, monkeypatch):

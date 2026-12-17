@@ -1,0 +1,1185 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>UI 测试按分支固定磁盘资源 · 汇报</title>
+<style>
+  :root {
+    --bg: #F7EEDD;
+    --bg-deep: #EFE2C8;
+    --card: #FFFDF8;
+    --text: #3B2E1F;
+    --muted: #7A6B58;
+    --accent: #2F7D63;
+    --accent-soft: #E3F0EA;
+    --secondary: #41C9E2;
+    --surface: #F2F7F3;
+    --warn: #B4671E;
+    --warn-soft: #FBEFDF;
+    --bad: #A63D3D;
+    --bad-soft: #F8E6E4;
+    --line: rgba(59, 46, 31, 0.14);
+    --line-strong: rgba(59, 46, 31, 0.22);
+    --code-bg: rgba(59, 46, 31, 0.055);
+    --radius: 14px;
+    --fs: 17px;
+    --shadow: rgba(59, 46, 31, 0.10);
+  }
+  html[data-theme="dark"] {
+    --bg: #1C1C1E;
+    --bg-deep: #141416;
+    --card: #232326;
+    --text: #FFFFFF;
+    --muted: #A9A9AE;
+    --accent: #92C8B4;
+    --accent-soft: rgba(146, 200, 180, 0.14);
+    --secondary: #41C9E2;
+    --surface: #2C2E2D;
+    --warn: #E0A458;
+    --warn-soft: rgba(224, 164, 88, 0.14);
+    --bad: #E4877F;
+    --bad-soft: rgba(228, 135, 127, 0.13);
+    --line: rgba(255, 255, 255, 0.13);
+    --line-strong: rgba(255, 255, 255, 0.22);
+    --code-bg: rgba(255, 255, 255, 0.06);
+    --shadow: rgba(0, 0, 0, 0.35);
+  }
+  * { box-sizing: border-box; }
+  html { background: var(--bg); }
+  body {
+    margin: 0;
+    padding: 44px 20px 120px;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, "PingFang SC", "Helvetica Neue", sans-serif;
+    font-size: var(--fs);
+    line-height: 1.75;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 960px; margin: 0 auto; }
+  header.top { margin-bottom: 24px; }
+  .kicker {
+    display: inline-block; font-size: 0.74em; letter-spacing: 0.07em;
+    color: var(--accent); background: var(--accent-soft);
+    border-radius: 999px; padding: 3px 12px; margin-bottom: 12px;
+  }
+  h1 { font-size: 2.02em; line-height: 1.3; margin: 0 0 10px; font-weight: 700; letter-spacing: -0.01em; }
+  .sub { color: var(--muted); font-size: 0.9em; margin: 0; }
+  h2 {
+    font-size: 1.24em; margin: 44px 0 14px; padding-bottom: 8px;
+    border-bottom: 1px solid var(--line);
+  }
+  h2 .num {
+    display: inline-flex; align-items: center; justify-content: center;
+    min-width: 30px; height: 26px; border-radius: 8px; margin-right: 9px; padding: 0 6px;
+    background: var(--accent); color: var(--bg); font-size: 0.72em; font-weight: 700;
+    vertical-align: 2px;
+  }
+  h3 { font-size: 0.98em; margin: 24px 0 6px; }
+  p { margin: 8px 0; }
+  code {
+    font-family: "SF Mono", Menlo, monospace; font-size: 0.84em;
+    background: var(--code-bg); border-radius: 5px; padding: 1.5px 5px;
+    word-break: break-word;
+  }
+  .small { font-size: 0.84em; color: var(--muted); }
+  .card {
+    background: var(--card); border: 1px solid var(--line);
+    border-radius: var(--radius); padding: 16px 20px; margin: 14px 0;
+  }
+  .pill {
+    display: inline-block; font-size: 0.7em; line-height: 1.7; padding: 2px 9px;
+    border-radius: 999px; background: var(--code-bg); color: var(--muted);
+    white-space: nowrap; vertical-align: 2px; font-weight: 600;
+  }
+  .pill.ok { background: var(--accent-soft); color: var(--accent); }
+  .pill.warn { background: var(--warn-soft); color: var(--warn); }
+  .pill.bad { background: var(--bad-soft); color: var(--bad); }
+
+  /* 首页结论 */
+  .verdict {
+    display: flex; gap: 14px; align-items: flex-start;
+    background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+    border-radius: var(--radius); padding: 16px 18px; margin: 14px 0 16px;
+  }
+  .verdict .badge {
+    flex: none; background: var(--accent); color: var(--bg);
+    border-radius: 10px; padding: 6px 12px; font-weight: 700; font-size: 0.86em;
+    white-space: nowrap;
+  }
+  .verdict .body { font-size: 0.95em; }
+  .verdict .body b { color: var(--accent); }
+  .verdict .body p { margin: 0 0 4px; }
+  .verdict .body p:last-child { margin-bottom: 0; }
+
+  .stats {
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 16px 0;
+  }
+  .stat {
+    background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 14px 16px; min-width: 0;
+  }
+  .stat .val {
+    font-size: 1.78em; font-weight: 700; line-height: 1.25;
+    font-variant-numeric: tabular-nums; letter-spacing: -0.01em;
+  }
+  .stat .val.accent { color: var(--accent); }
+  .stat .val.warn { color: var(--warn); }
+  .stat .val.bad { color: var(--bad); }
+  .stat .lbl { font-size: 0.88em; font-weight: 600; margin-top: 2px; }
+  .stat .note { font-size: 0.78em; color: var(--muted); margin-top: 3px; line-height: 1.5; }
+
+  /* 比喻 / 前后对比 */
+  .metaphor { display: grid; grid-template-columns: 1fr auto 1fr; gap: 12px; margin: 14px 0; }
+  .metaphor .box {
+    background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 15px 17px;
+  }
+  .metaphor .box.before { border-color: color-mix(in srgb, var(--bad) 28%, transparent); }
+  .metaphor .box.after {
+    border-color: color-mix(in srgb, var(--accent) 34%, transparent);
+    background: color-mix(in srgb, var(--accent-soft) 45%, var(--card));
+  }
+  .metaphor .box h3 { margin: 0 0 6px; font-size: 0.98em; }
+  .metaphor .box.before h3 { color: var(--bad); }
+  .metaphor .box.after h3 { color: var(--accent); }
+  .metaphor .box ul { margin: 4px 0 0; padding-left: 1.18em; font-size: 0.88em; }
+  .metaphor .box li { margin: 5px 0; }
+  .metaphor .arrow { align-self: center; color: var(--muted); font-size: 1.5em; }
+  .metaphor .foot { font-size: 0.8em; color: var(--muted); margin-top: 8px; line-height: 1.55; }
+
+  /* 列表 */
+  .list { margin: 10px 0; }
+  .item {
+    display: flex; gap: 12px; align-items: flex-start;
+    background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+    padding: 12px 15px; margin: 8px 0;
+  }
+  .item .idx {
+    flex: none; width: 28px; height: 26px; border-radius: 8px;
+    display: inline-flex; align-items: center; justify-content: center;
+    background: var(--code-bg); color: var(--muted); font-size: 0.78em; font-weight: 700;
+  }
+  .item b { font-size: 0.95em; }
+  .item .desc { font-size: 0.86em; color: var(--muted); margin-top: 2px; line-height: 1.65; }
+  .item .desc code { font-size: 0.94em; }
+
+  /* 固定工作区 */
+  .layout-grid { display: grid; grid-template-columns: 1.35fr 1fr; gap: 12px; margin: 14px 0; }
+  .panel {
+    background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 15px 18px;
+  }
+  .panel h3 { margin: 0 0 6px; font-size: 0.98em; }
+  .branch-box {
+    border: 1px dashed color-mix(in srgb, var(--accent) 45%, transparent);
+    border-radius: 12px; padding: 10px 12px; margin-top: 8px;
+    background: color-mix(in srgb, var(--accent-soft) 40%, var(--card));
+  }
+  .branch-title { font-size: 0.86em; font-weight: 600; margin-bottom: 4px; }
+  .branch-title code { font-size: 0.95em; }
+  .ws-row {
+    display: flex; align-items: baseline; justify-content: space-between; gap: 10px;
+    padding: 7px 0; border-bottom: 1px dashed var(--line); font-size: 0.86em;
+  }
+  .ws-row:last-of-type { border-bottom: none; }
+  .ws-row .what { min-width: 0; }
+  .ws-row .path { display: block; font-family: "SF Mono", Menlo, monospace; font-size: 0.86em; color: var(--muted); word-break: break-all; line-height: 1.5; }
+  .ws-row .amt { flex: none; white-space: nowrap; font-variant-numeric: tabular-nums; font-weight: 600; }
+  .shared-list { margin: 8px 0 0; padding: 0; list-style: none; font-size: 0.87em; }
+  .shared-list li { padding: 6px 0; border-bottom: 1px dashed var(--line); }
+  .shared-list li:last-child { border-bottom: none; }
+  .shared-list b { font-variant-numeric: tabular-nums; }
+  .shared-list code { font-size: 0.92em; }
+
+  .budget { margin-top: 12px; }
+  .budget-head { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; font-size: 0.86em; flex-wrap: wrap; }
+  .budget-head b { font-size: 0.96em; }
+  .budget-head span { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .budget-track {
+    height: 20px; border-radius: 999px; overflow: hidden; margin: 7px 0 5px;
+    background: var(--code-bg); display: flex;
+  }
+  .budget-track i { display: block; height: 100%; }
+  .budget-track .seg-dd { background: var(--accent); }
+  .budget-track .seg-be { background: color-mix(in srgb, var(--accent) 62%, var(--text)); }
+  .budget-track .seg-rp { background: color-mix(in srgb, var(--accent) 35%, var(--bg)); }
+  .budget-legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 0.8em; color: var(--muted); }
+  .budget-legend i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+
+  /* 表格 */
+  table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 0.87em; }
+  th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-size: 0.8em; color: var(--muted); font-weight: 600; white-space: nowrap; }
+  td:first-child { font-weight: 600; white-space: nowrap; }
+  td code { font-size: 0.92em; }
+  .table-wrap { overflow-x: auto; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 0 14px; }
+  .table-wrap table { margin: 4px 0; }
+
+  /* 三步 */
+  .steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin: 12px 0; }
+  .step {
+    background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+    padding: 14px 16px; font-size: 0.88em;
+  }
+  .step .tag {
+    display: inline-flex; align-items: center; justify-content: center;
+    padding: 2px 8px; border-radius: 7px; color: var(--bg); font-size: 0.78em; font-weight: 700;
+    margin-bottom: 7px;
+  }
+  .step.p0 .tag { background: var(--bad); }
+  .step.p1 .tag { background: var(--warn); }
+  .step.p2 .tag { background: var(--accent); }
+  .step b { display: block; font-size: 1.02em; margin-bottom: 3px; line-height: 1.5; }
+  .step p { margin: 4px 0 0; color: var(--muted); font-size: 0.9em; line-height: 1.65; }
+  .step p code { font-size: 0.93em; }
+  .accept {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 12px;
+  }
+  .box-good {
+    background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent);
+    border-radius: var(--radius); padding: 13px 17px; font-size: 0.88em;
+  }
+  .box-warn {
+    background: var(--warn-soft); border: 1px solid color-mix(in srgb, var(--warn) 26%, transparent);
+    border-radius: var(--radius); padding: 13px 17px; font-size: 0.88em;
+  }
+  .box-good b { color: var(--accent); }
+  .box-warn b { color: var(--warn); }
+  .box-good ul, .box-warn ul { margin: 5px 0 0; padding-left: 1.18em; }
+  .box-good li, .box-warn li { margin: 4px 0; }
+
+  /* 清理时机 */
+  .timeline { list-style: none; margin: 10px 0 2px; padding: 0; }
+  .timeline li { display: flex; gap: 12px; align-items: flex-start; position: relative; padding-bottom: 14px; }
+  .timeline li:not(:last-child)::before {
+    content: ""; position: absolute; left: 13px; top: 28px; bottom: 0;
+    width: 2px; background: var(--line);
+  }
+  .timeline .ts {
+    flex: none; width: 28px; height: 28px; border-radius: 999px; z-index: 1;
+    display: inline-flex; align-items: center; justify-content: center;
+    background: var(--accent-soft); color: var(--accent); font-size: 0.78em; font-weight: 700;
+  }
+  .timeline li.bad .ts { background: var(--bad-soft); color: var(--bad); }
+  .timeline li.bad b { color: var(--bad); }
+  .timeline b { font-size: 0.93em; line-height: 1.55; }
+  .timeline p { margin: 3px 0 0; font-size: 0.86em; color: var(--muted); line-height: 1.68; }
+  .timeline code { font-size: 0.94em; }
+
+  .timing-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 12px 0; }
+  .timing-card {
+    background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+    padding: 13px 16px; font-size: 0.88em;
+  }
+  .timing-card.ok { border-color: color-mix(in srgb, var(--accent) 32%, transparent); }
+  .timing-card.safe { border-color: color-mix(in srgb, var(--secondary) 38%, transparent); }
+  .timing-card .head { font-weight: 700; margin-bottom: 4px; display: flex; gap: 7px; align-items: center; }
+  .timing-card .dot {
+    flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--accent);
+  }
+  .timing-card.safe .dot { background: var(--secondary); }
+  .timing-card p { margin: 4px 0 0; color: var(--muted); font-size: 0.94em; line-height: 1.65; }
+  .timing-card code { font-size: 0.93em; }
+  .wrongflow {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+    background: var(--bad-soft); border: 1px solid color-mix(in srgb, var(--bad) 26%, transparent);
+    border-radius: 12px; padding: 11px 14px; margin: 10px 0 14px; font-size: 0.86em;
+  }
+  .wrongflow .wstep {
+    background: var(--card); border: 1px solid var(--line); border-radius: 9px;
+    padding: 5px 10px; line-height: 1.5;
+  }
+  .wrongflow .wstep.dim { opacity: 0.65; text-decoration: line-through; }
+  .wrongflow .wstep.bad { border-color: color-mix(in srgb, var(--bad) 42%, transparent); color: var(--bad); font-weight: 600; }
+  .wrongflow .arr { color: var(--muted); }
+  .why-list { margin: 8px 0 0; padding-left: 1.2em; font-size: 0.9em; }
+  .why-list li { margin: 6px 0; line-height: 1.68; }
+  .why-list b { color: var(--text); }
+
+  /* 拍板 */
+  .decision {
+    background: var(--card); border: 1px solid color-mix(in srgb, var(--accent) 36%, transparent);
+    border-left: 4px solid var(--accent); border-radius: 0 12px 12px 0;
+    padding: 15px 18px; margin: 12px 0;
+    font-size: 0.93em;
+  }
+  .decision b { color: var(--accent); }
+  .decision ul { margin: 6px 0 0; padding-left: 1.18em; }
+  .decision li { margin: 4px 0; }
+
+  ul.plain { margin: 8px 0; padding-left: 1.25em; font-size: 0.9em; }
+  ul.plain li { margin: 4px 0; }
+  footer.end { margin-top: 42px; color: var(--muted); font-size: 0.8em; }
+
+  /* 控制条 */
+  .ui {
+    position: fixed; left: 50%; transform: translateX(-50%); bottom: 16px;
+    display: flex; flex-wrap: nowrap; gap: 8px; align-items: center; white-space: nowrap;
+    background: var(--card); border: 1px solid var(--line); border-radius: 999px;
+    padding: 8px 12px; box-shadow: 0 8px 28px var(--shadow); font-size: 13px; z-index: 50;
+  }
+  .ui button {
+    font: inherit; white-space: nowrap; color: var(--text); background: var(--code-bg);
+    border: none; border-radius: 999px; padding: 5px 13px; cursor: pointer;
+  }
+  .ui button.on { background: var(--accent); color: var(--bg); }
+  .ui .sep { width: 1px; height: 18px; background: var(--line); }
+  .ui .label { color: var(--muted); padding: 0 2px; white-space: nowrap; }
+
+  /* 批注层 */
+  .an-panel {
+    position: fixed; right: 18px; top: 18px; width: 330px; max-height: calc(100vh - 120px);
+    overflow: auto; background: var(--card); border: 1px solid var(--line-strong);
+    border-radius: 14px; box-shadow: 0 12px 36px var(--shadow); padding: 14px 16px;
+    z-index: 60; font-size: 13px; line-height: 1.6;
+  }
+  .an-panel[hidden] { display: none; }
+  .an-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+  .an-head b { font-size: 14px; }
+  .an-panel button {
+    font: inherit; color: var(--text); background: var(--code-bg);
+    border: 1px solid var(--line); border-radius: 8px; padding: 4px 10px; cursor: pointer;
+  }
+  .an-panel button.on { background: var(--accent); color: var(--bg); border-color: var(--accent); }
+  .an-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+  .an-hint { color: var(--muted); font-size: 0.86em; margin: 6px 0; }
+  .an-item { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; margin: 8px 0; }
+  .an-item .an-sec { color: var(--accent); font-weight: 600; font-size: 0.88em; }
+  .an-item .an-quote {
+    color: var(--muted); border-left: 2px solid var(--line-strong);
+    padding-left: 8px; margin: 4px 0; font-size: 0.88em; white-space: pre-wrap;
+  }
+  .an-item .an-actions { display: flex; gap: 6px; margin-top: 6px; }
+  .an-item .an-actions button { padding: 2px 8px; font-size: 0.86em; }
+  .an-composer {
+    position: fixed; left: 50%; top: 22%; transform: translateX(-50%); width: min(460px, calc(100vw - 32px));
+    background: var(--card); border: 1px solid var(--line-strong); border-radius: 14px;
+    box-shadow: 0 16px 44px var(--shadow); padding: 16px 18px; z-index: 70; font-size: 14px;
+  }
+  .an-composer[hidden] { display: none; }
+  .an-composer h3 { margin: 0 0 8px; font-size: 15px; }
+  .an-composer blockquote {
+    margin: 6px 0 10px; padding: 6px 10px; border-left: 3px solid var(--accent);
+    color: var(--muted); font-size: 0.88em; white-space: pre-wrap;
+  }
+  .an-composer textarea {
+    width: 100%; min-height: 96px; resize: vertical; font: inherit; color: var(--text);
+    background: var(--bg); border: 1px solid var(--line-strong); border-radius: 10px; padding: 8px 10px;
+  }
+  .an-composer .an-row { justify-content: flex-end; margin-top: 10px; }
+  .an-sec-add {
+    display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px;
+    margin-left: 8px; border-radius: 999px; border: 1px solid var(--line);
+    background: var(--card); color: var(--accent); cursor: pointer; font-size: 15px; line-height: 1;
+    vertical-align: 2px;
+  }
+  .an-fab {
+    position: fixed; z-index: 80; width: 30px; height: 30px; border-radius: 999px;
+    border: 1px solid var(--accent); background: var(--accent); color: var(--bg);
+    font-size: 20px; line-height: 1; cursor: pointer; box-shadow: 0 6px 18px var(--shadow);
+  }
+  .an-fab[hidden] { display: none; }
+  .an-flash { animation: anFlash 1.3s ease; }
+  @keyframes anFlash {
+    0% { background: var(--accent-soft); }
+    100% { background: transparent; }
+  }
+
+  @media (max-width: 860px) {
+    .stats { grid-template-columns: repeat(2, 1fr); }
+    .layout-grid { grid-template-columns: 1fr; }
+    .steps { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 700px) {
+    .metaphor { grid-template-columns: 1fr; }
+    .metaphor .arrow { transform: rotate(90deg); text-align: center; }
+    .accept { grid-template-columns: 1fr; }
+    .timing-grid { grid-template-columns: 1fr; }
+    .verdict { flex-direction: column; gap: 8px; }
+  }
+  @media (max-width: 560px) {
+    body { padding: 28px 14px 120px; }
+    h1 { font-size: 1.65em; }
+    .ui { gap: 5px; padding: 7px 9px; font-size: 12px; }
+    .ui button { padding: 4px 9px; }
+    .ui .label { display: none; }
+    td:first-child { white-space: normal; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header class="top">
+  <div class="kicker">2026-12-17 · 方案汇报 · UI 测试磁盘治理</div>
+  <h1>让每个分支只占一份固定磁盘</h1>
+  <p class="sub">给领导的一页说明：现在为什么涨盘、目标怎么固定、清理时机怎么定、改造哪些点、有什么边界。<br>
+    数据来自本机实测（2026-12-16 清理与调研，12-17 复查）；逻辑大小用 <code>du</code>，实际释放以 <code>df</code> 为准。<br>
+    <b>12-17 根因更正：</b><code>code_sign_clone</code> 是 CEF/Chromium 在 App 启动时创建的快照克隆，不是 <code>xcodebuild</code> / <code>codesign</code> 签名步骤产生的。</p>
+</header>
+
+<div class="verdict">
+  <span class="badge">结论：可以做到</span>
+  <div class="body">
+    <p><b>每个分支一套固定工作区，第一次构建分配好，之后重复构建/测试只在原目录覆盖更新，不会再来一次 +5G。</b></p>
+    <p>Xcode 的 DerivedData 本来就是这种模式（固定目录 + 增量构建）。我们缺的是把剩下的“按次新增”也收进同一套工作区、<b>按 App 实例生命周期回收 CEF 启动克隆</b>（不是等签名后清），并给每个分支一个可执行的上限。</p>
+  </div>
+</div>
+
+<div class="stats">
+  <div class="stat">
+    <div class="val accent">能做到</div>
+    <div class="lbl">每分支固定工作区</div>
+    <div class="note">重复跑只覆盖更新，不再每次新建一份</div>
+  </div>
+  <div class="stat">
+    <div class="val accent">≈1.5G</div>
+    <div class="lbl">单分支稳态占用（实测）</div>
+    <div class="note">DerivedData 1.4G + 后端 50M + 最新报告约 25M（保守估算）</div>
+  </div>
+  <div class="stat">
+    <div class="val">4G</div>
+    <div class="lbl">建议每分支预算（可配置）</div>
+    <div class="note">稳态之外留出构建峰值余量；超限先清可再生项</div>
+  </div>
+  <div class="stat">
+    <div class="val bad">826M</div>
+    <div class="lbl">清理后又出现的克隆（12-17 复查）</div>
+    <div class="note"><code>xhanx.cn.xHelperMac.code_sign_clone</code> 1 个目录 / 内部 2 个 clone；来自正在运行的 <code>xhanHelper.app</code>（CEF 启动时创建），不补清理机制就会继续累积</div>
+  </div>
+</div>
+
+<div class="metaphor">
+  <div class="box before">
+    <h3>现在：用过的没扔</h3>
+    <ul>
+      <li>CEF 启动克隆（<code>code_sign_clone</code>）：<b>App 每次启动</b>新建约 <b>450M</b> 逻辑大小，无上限，只增不减（清理前曾堆到 <b>286 个目录 / 332G 逻辑大小</b>，删后实际释放 <b>25G</b>）。强杀/超时后没人删，直到重启</li>
+      <li>后端缓存：每次改代码新增 50M，留最多 5 份（150M）</li>
+      <li>报告/失败现场：每次新建目录，留最近 5 份</li>
+      <li>TMPDIR 残留：peekaboo / CEF 探针 / url_fetcher 约 0.5G，无清理</li>
+    </ul>
+    <div class="foot">结果：分支跑得越多，盘越满；<code>make uitest-clean</code> 还会误删共享缓存和运行中 daemon 的锁。</div>
+  </div>
+  <div class="arrow">→</div>
+  <div class="box after">
+    <h3>目标：一个分支一个固定抽屉</h3>
+    <ul>
+      <li>每个分支固定目录，重复构建/测试 <b>原地覆盖更新</b></li>
+      <li>后端二进制只留 1 份；报告只留最新 1 份</li>
+      <li>临时文件归入分支工作区，<b>跑完/取消/超时清空</b></li>
+      <li>每分支 <b>4G 硬预算</b>（可配置）：超限先清旧报告/临时物/旧缓存，最后才清 DerivedData</li>
+    </ul>
+    <div class="foot">这个分支第一次占 1.5G，以后还占约 1.5G；构建时的临时峰值跑完回落。</div>
+  </div>
+</div>
+
+<section>
+<h2 id="sec-problem"><span class="num">01</span>问题在哪：不是 Xcode 构建，而是“按次新增”没回收</h2>
+<p class="small">Xcode 这块已经用对了：每个 worktree 的 <code>DerivedData</code> 固定放在
+  <code>&lt;worktree&gt;/.opencode/uitest/DerivedData</code>，不 clean、增量覆盖，重复跑不会重新分配 1.4G。
+  真正让盘涨的是<b>构建之外</b>的几处没人管的账：CEF 启动克隆、后端缓存、报告目录和 TMPDIR 残留。</p>
+
+<div class="list">
+  <div class="item">
+    <span class="idx">1</span>
+    <div>
+      <b>CEF/Chromium 的 <code>code_sign_clone</code>：最大头，完全无主 <span class="pill bad">无清理</span></b>
+      <div class="desc">内嵌的 CEF/Chromium 里有个 <code>CodeSignCloneManager</code>：<b>App 每次启动</b>时用 APFS 写时复制把当前
+        <code>.app</code> 克隆到 <code>$TMPDIR/../X/&lt;bundle-id&gt;.code_sign_clone/code_sign_clone.XXXXXX/&lt;App&gt;.app.bundle</code>
+        （主可执行文件硬链接回原 App）。单个约 450M 逻辑大小。正常退出由 cleanup helper 删除；被测试强杀/超时/崩溃时没机会删，就留下
+        ——同一个 slug 反复启动全叠在同一个目录里：清理前 <code>uitest-probe</code> 一个就占了 <b>282 个 / 124G 逻辑大小</b>。
+        12-17 复查：<code>X/</code> 又出现 1 个目录 <code>xhanx.cn.xHelperMac.code_sign_clone</code>（2 个 clone、826M），来自正在运行的
+        <code>/Applications/xhanHelper.app</code>。<b>它和 <code>xcodebuild</code> / <code>codesign</code> 命令无关。</b></div>
+    </div>
+  </div>
+  <div class="item">
+    <span class="idx">2</span>
+    <div>
+      <b>后端二进制缓存：按源码 hash 换目录，留 5 份</b>
+      <div class="desc"><code>.opencode/uitest/cache/backend/&lt;hash&gt;/xhan-helper</code>：每份 50M，当前 3 份共 149M；
+        每次代码变更新增一份，最多 5 份。复用思路对，但“每分支固定一份、原地覆盖”更省。</div>
+    </div>
+  </div>
+  <div class="item">
+    <span class="idx">3</span>
+    <div>
+      <b>报告 / 失败现场：每次新建时间戳目录，留最近 5 份</b>
+      <div class="desc"><code>&lt;worktree&gt;/.opencode/html/uitest-p0b/&lt;run&gt;/</code>：主 worktree 当前 52M / 5 份。
+        里面有 report.html、JUnit、日志、失败截图（单张 3–4M）、AX JSON 等；<code>run_parallel</code> 结束时自动裁，
+        直接跑 <code>run_uitest.sh</code> 的 run 不自动裁。</div>
+    </div>
+  </div>
+  <div class="item">
+    <span class="idx">4</span>
+    <div>
+      <b>TMPDIR 测试残留：约 0.5G，只增不减</b>
+      <div class="desc"><code>peekaboo-see</code> 315M（1479 个快照目录，从 12-08 累积）· <code>xh-cef-fingerprint-probe</code> 121M +
+        <code>xh-cef-devtools-probe</code> 7.7M · 120 个 <code>chromium_chrome_url_fetcher_*</code> 共 46.6M。
+        <code>clean.py</code> 完全没覆盖。</div>
+    </div>
+  </div>
+</div>
+
+<div class="card" style="font-size:0.9em">
+  <b>已经做对、需要保留的：</b>每 worktree 固定 DerivedData（增量构建）· SourcePackages 673M 与 CEF 370M 全局共享一份（不按分支复制）·
+  slot 用 APFS <code>cp -Rc</code> 克隆且跑完删除 · 测试数据根/日志根按 slug 自动清 · 队列 DB/日志有上限。
+  <span class="small">（另外两块历史遗留：全局 Xcode 的 <code>xHelper-*</code> DerivedData 4.5G、旧 <code>xhanHelper-dev</code> 222M，属于一次性清理项，不在日常循环里。）</span>
+</div>
+<p class="small">注意：生产版 <code>xhanHelper</code> 启动也会产生 <code>xhanx.cn.xHelperMac.code_sign_clone</code>，Chrome 等其他 Chromium 系 App 也会在同一 <code>X/</code> 目录留自己的克隆（不是本工具产生）。
+  所以测试清理只匹配 <code>xhanx.cn.xHelperMac.dev.*</code> 测试前缀并跳过活跃进程，不整删 <code>$TMPDIR/X</code>，也不删运行中实例 / 生产 App 的克隆。</p>
+</section>
+
+<section>
+<h2 id="sec-target"><span class="num">02</span>目标方案：一个分支一套固定工作区 + 一个硬预算</h2>
+
+<div class="layout-grid">
+  <div class="panel">
+    <h3>分支工作区（重复跑只更新这里）</h3>
+    <div class="branch-box">
+      <div class="branch-title">示例：<code>&lt;worktree&gt;/.opencode/uitest/</code> · 一个分支一份</div>
+      <div class="ws-row">
+        <div class="what">Xcode DerivedData <span class="pill ok">复用</span>
+          <span class="path">DerivedData/</span>
+        </div>
+        <div class="amt">约 1.4G</div>
+      </div>
+      <div class="ws-row">
+        <div class="what">后端二进制 <span class="pill ok">单份覆盖</span>
+          <span class="path">cache/xhan-helper</span>
+        </div>
+        <div class="amt">50M</div>
+      </div>
+      <div class="ws-row">
+        <div class="what">临时目录（构建峰值用，结束清空） <span class="pill warn">每次清</span>
+          <span class="path">tmp/</span>
+        </div>
+        <div class="amt">峰值约 450M</div>
+      </div>
+      <div class="ws-row">
+        <div class="what">最新测试报告 <span class="pill ok">覆盖/仅 1 份</span>
+          <span class="path">.opencode/html/uitest-p0b/latest/</span>
+        </div>
+        <div class="amt">约 25M</div>
+      </div>
+    </div>
+
+    <div class="budget">
+      <div class="budget-head">
+        <b>分支预算：4G（可配置）</b>
+        <span>稳态约 1.5G · 余量留给构建峰值</span>
+      </div>
+      <div class="budget-track" role="img" aria-label="每分支 4G 预算使用示意：DerivedData 1.4G，后端 50M，报告 25M，其余为峰值余量">
+        <i class="seg-dd" style="width:35%"></i>
+        <i class="seg-be" style="width:1.25%"></i>
+        <i class="seg-rp" style="width:0.6%"></i>
+      </div>
+      <div class="budget-legend">
+        <span><i style="background:var(--accent)"></i>DerivedData 1.4G</span>
+        <span><i style="background:color-mix(in srgb, var(--accent) 62%, var(--text))"></i>后端 50M</span>
+        <span><i style="background:color-mix(in srgb, var(--accent) 35%, var(--bg))"></i>最新报告约 25M</span>
+        <span><i style="background:var(--code-bg)"></i>峰值余量约 2.5G</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <h3>全局共享：只存一份</h3>
+    <ul class="shared-list">
+      <li><b>SourcePackages 673M</b><br><code>~/Library/Caches/xhanHelper-uitest/SourcePackages</code><br>
+        所有分支共用，不按分支复制；<span class="pill warn">默认 clean 不要删</span></li>
+      <li><b>CEF 共享缓存 370M</b><br><code>~/Library/Caches/xhanHelper-cef/</code><br>
+        按 CEF 版本共享；<span class="pill warn">clean --all 会删</span></li>
+      <li><b>不改生产数据</b><br>不碰 <code>~/Library/Application Support/xhanHelper</code>（真实数据 663M）；只清测试产物。</li>
+    </ul>
+    <div class="foot small" style="margin-top:10px">
+      说明：Xcode DerivedData 绑定 worktree 绝对路径，所以“分支 = 一个稳定 worktree 路径”。同一个分支删掉换新路径会重新冷构建；
+      多个 worktree 不共用同一份 DerivedData。
+    </div>
+  </div>
+</div>
+
+<div class="card">
+  <b>“固定”的准确含义：</b>不是要求字节数永远一字不差（不同代码改动的 DerivedData 大小会有涨落），而是
+  <b>稳态有上限 + 每分支硬预算</b>。每次跑前清残留、跑后清临时物；超过 4G 先清可再生项（旧报告 / 旧缓存 / tmp），
+  再不够才清 DerivedData（下一次会冷构建一次，变慢但不占额外空间）。
+</div>
+</section>
+
+<section>
+<h2 id="sec-timing"><span class="num">03</span>清理时机：为什么不能等“签名后”再清</h2>
+<p class="small">这是这次根因更正后最关键的变化：<code>code_sign_clone</code> 不是构建/签名时产生的，而是 <b>App 启动时</b>由 CEF/Chromium 创建的运行时快照。
+  “签名后清理”时点错位，清不到真正会残留的东西；清理必须挂在<b>测试实例的生命周期</b>上。</p>
+
+<div class="wrongflow" role="img" aria-label="错误模型：以为签名时产生并清理克隆，实际测试 App 启动时才创建">
+  <span class="wstep dim">xcodebuild / codesign 签名</span>
+  <span class="arr">→</span>
+  <span class="wstep dim">以为在这里产生并清掉</span>
+  <span class="arr">→</span>
+  <span class="wstep dim">启动测试 App</span>
+  <span class="arr">→</span>
+  <span class="wstep bad">✗ 真实是在这里新建克隆；强杀后留下</span>
+</div>
+
+<div class="card" style="margin-top:12px">
+  <h3 style="margin-top:0">真实生命周期：一个克隆从 App 启动开始</h3>
+  <ol class="timeline">
+    <li><span class="ts">1</span><div><b>构建 / 签名（xcodebuild / codesign）</b>
+      <p>只是把磁盘上的 App 改好/签好；<b>不会产生</b>我们要清的这份 <code>code_sign_clone</code>。这时新测试实例还没启动。</p></div></li>
+    <li><span class="ts">2</span><div><b>启动测试 App（CEF / Chromium 运行时）</b>
+      <p><code>CodeSignCloneManager::Clone()</code> 在 App 启动时用 APFS 写时复制克隆当前 <code>.app</code> 到
+        <code>$TMPDIR/../X/&lt;bundle-id&gt;.code_sign_clone/code_sign_clone.XXXXXX/&lt;App&gt;.app.bundle</code>，主可执行文件硬链接回原 App。
+        <b>每个实例每次启动都新建一份</b>，即使已存在；它用于让运行中的进程一直有“启动时的自己”可做代码签名校验（staged update 保护）。</p></div></li>
+    <li><span class="ts">3</span><div><b>测试运行中</b>
+      <p>刚创建时共享块、几乎不占实盘；但 App 被重新构建覆盖后，旧克隆会钉住旧版本的数据块，累积起来就占实盘。</p></div></li>
+    <li><span class="ts">4</span><div><b>正常退出</b>
+      <p>Chromium 析构时启动 cleanup helper（<code>--type=code-sign-clone-cleanup</code>），等父进程退出后删除这份克隆。</p></div></li>
+    <li class="bad"><span class="ts">5</span><div><b>强杀 / 超时 / 崩溃（UI 测试很常见）</b>
+      <p>析构没有机会运行 → cleanup helper 不会启动 → 克隆留在 <code>X/</code>。macOS 对 <code>/var/folders/.../X</code> 只在重启时清，不周期清 —— 所以连续开机几天就能堆出 286 个目录。</p></div></li>
+  </ol>
+</div>
+
+<h3>为什么「签名后清」会失效</h3>
+<ul class="why-list">
+  <li><b>时点错位：</b>构建/签名发生在测试 App 启动之前；签名完成时，这一轮的克隆还没产生，清不到。</li>
+  <li><b>次数对不上：</b>一个 job 可能启动、杀掉测试 App 多次，每次启动都 +1；只按构建/签名轮次清，跟不上 App 启动次数。</li>
+  <li><b>范围漏掉：</b>日常直接启动 <code>xhanHelper</code>（生产或开发 App）根本不经过 UI 测试的构建/签名脚本；那些异常退出留下的克隆只能靠正常退出 / 系统重启，或带活跃保护的通用清理。</li>
+  <li><b>还可能误伤：</b>如果同一 bundle id 的 App 实例还在运行，这时删它的克隆可能影响它的代码签名校验。所以必须先确认对应进程已退出，而不是看到“构建/签名结束”就删。</li>
+</ul>
+
+<h3>正确清理时机：绑在实例生命周期上</h3>
+<div class="timing-grid">
+  <div class="timing-card ok">
+    <div class="head"><span class="dot"></span>主清理点：<code>adapter.cleanup_slug(slug)</code></div>
+    <p>测试实例生命周期结束时调用：先收掉残留测试 App / CEF 进程并等它退出 → 删除
+      <code>$TMPDIR/../X/xhanx.cn.xHelperMac.dev.&lt;slug&gt;.code_sign_clone</code> 整个目录（覆盖这个 slug 本次 job 多次启动产生的所有小克隆）。<br>
+      调用方：<code>run_uitest.sh</code> 退出 trap、coordinator 正常退出、daemon 清理钩子（cancel / timeout / interrupted / 重启恢复）。
+      正常退出、强杀、超时都会走到这里。</p>
+  </div>
+  <div class="timing-card safe">
+    <div class="head"><span class="dot"></span>全局兜底：<code>clean.py</code> 只扫测试前缀</div>
+    <p>清理历史崩溃/旧版本残留：只匹配 <code>xhanx.cn.xHelperMac.dev.*.code_sign_clone</code>；
+      支持 <code>--dry-run</code> 先列数量/大小；<b>跳过仍有活跃 <code>--test-instance &lt;slug&gt;</code> 进程的目录</b>，测试运行中默认拒绝。<br>
+      不整删 <code>$TMPDIR/X</code>；不碰生产 <code>xhanx.cn.xHelperMac.code_sign_clone</code>、Chrome 等其他 App 的克隆，也不删正在运行的实例的克隆。</p>
+  </div>
+</div>
+<div class="card">
+  <b class="small">不做的两件事：</b>
+  <span class="small">不在 <code>codesign</code> / <code>xcodebuild</code> 后挂钩子清（时点/次数/范围全不对，还可能误伤）；不盲目关掉 Chromium 的 <code>MacAppCodeSignClone</code> feature（它服务于签名/更新保护，能否安全关闭未验证），也不只依赖正常退出的 cleanup helper（测试会强杀）。</span>
+</div>
+<p class="small">一句话记忆：<b>构建签名管“造 App”，App 启动管“造克隆”，<code>cleanup_slug</code> 管“实例结束收克隆”。</b></p>
+</section>
+
+<section>
+<h2 id="sec-before-after"><span class="num">04</span>改造前后对比：每个分支不再多掏一份</h2>
+<div class="table-wrap">
+<table>
+  <thead>
+    <tr><th>资源</th><th>现在重复构建/测试</th><th>改造后</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>Xcode DerivedData</td>
+      <td>已固定：每 worktree 一份约 1.4G，增量覆盖，不重复分配</td>
+      <td><b>保持不变</b>，纳入分支 4G 预算兜底</td>
+    </tr>
+    <tr>
+      <td>CEF 启动克隆 <code>code_sign_clone</code></td>
+      <td><b>App 每次启动</b>新建约 450M 逻辑大小（不是签名步骤产生），无上限；清理前 286 目录 / 332G 逻辑大小，实释 25G</td>
+      <td>测试实例进程退出后，按 slug 在 <code>cleanup_slug</code> 清掉整个克隆目录；<b>跑完回落</b>，不绑构建/签名轮次</td>
+    </tr>
+    <tr>
+      <td>后端二进制</td>
+      <td>每次代码变更新增 50M 目录，最多留 5 份（150M）</td>
+      <td>每分支固定 <b>1 份 50M</b>，覆盖写；源码没变直接复用</td>
+    </tr>
+    <tr>
+      <td>报告 / 失败现场</td>
+      <td>每次新建时间戳目录，留最近 5 份；直接跑 <code>run_uitest.sh</code> 不自动裁</td>
+      <td>固定 <code>latest</code> <b>只留最新 1 份</b>（失败截图仍在报告里）；如要留多份则按字节配额</td>
+    </tr>
+    <tr>
+      <td>TMPDIR 残留</td>
+      <td><code>peekaboo-see</code> 315M、CEF 探针 129M、url_fetcher 47M 持续累积</td>
+      <td>测试 worker 的 <code>TMPDIR</code> 指向分支 <code>tmp/</code>，跑前/跑后清空；测试前缀 url_fetcher 随 slug 清；共享 peekaboo-see / CEF 探针纳入 <code>make uitest-clean</code></td>
+    </tr>
+    <tr>
+      <td>共享依赖缓存</td>
+      <td>SourcePackages 673M + CEF 370M 全局一份；但默认 <code>make uitest-clean</code> 会删掉它们和 daemon 的 <code>locks/</code></td>
+      <td>保持全局一份；<code>clean.sh</code> <b>保留 locks，默认不删共享缓存</b>（<code>--all</code> 显式才清 CEF 与 DerivedData；SourcePackages/locks 始终保留）</td>
+    </tr>
+    <tr>
+      <td>每分支配额</td>
+      <td>没有；只有临跑前“可用空间 &lt; 15G 拒绝开跑”（16G 时仍放行）</td>
+      <td>默认 <b>4G / 分支硬上限</b>（<code>branch_budget_gb</code> / <code>XHAN_UITEST_BRANCH_BUDGET_GB</code> 可配）；<code>uitestd status --disk</code> 可见占用；超限自动整理可再生项，仍超则拒绝开跑</td>
+    </tr>
+    <tr>
+      <td>历史遗留</td>
+      <td>全局 Xcode <code>xHelper-*</code> DerivedData 4.5G；旧 <code>xhanHelper-dev</code> 222M</td>
+      <td>一次性手动清理（先确认 SourcePackages 种子后可删构建产物）；不动生产数据</td>
+    </tr>
+  </tbody>
+</table>
+</div>
+</section>
+
+<section>
+<h2 id="sec-plan"><span class="num">05</span>怎么落地：三步走，先止血再固定再加配额</h2>
+
+<div class="steps">
+  <div class="step p0">
+    <span class="tag">P0 止血</span>
+    <b>堵住无上限增长</b>
+    <p>① <code>cleanup_slug</code> 在收完残留测试 App/CEF 进程后，按 slug 清 <code>$TMPDIR/../X/xhanx.cn.xHelperMac.dev.&lt;slug&gt;.code_sign_clone</code>（绑实例生命周期，不在签名后清）；
+      <code>clean.py</code> 加全局清理（<code>--dry-run</code>、只扫 <code>xhanx.cn.xHelperMac.dev.*</code> 测试前缀、跳过活跃测试实例进程）。<br>
+      ② TMPDIR 残留纳入清理。<br>
+      ③ 修 <code>clean.sh</code>：保留 daemon <code>locks/</code>，默认不删 SourcePackages/CEF。</p>
+  </div>
+  <div class="step p1">
+    <span class="tag">P1 固定</span>
+    <b>每分支只更新一份</b>
+    <p>后端二进制改成每分支单份覆盖（<code>xhan-helper</code> + <code>xhan-helper.key</code>）；报告只留最新 1 份并更新
+      <code>latest</code> 软链；worker 的 <code>TMPDIR</code> 指向分支 <code>tmp/</code> 并在跑前/跑后清空；
+      DerivedData 保持原地增量构建，不 clean。</p>
+  </div>
+  <div class="step p2">
+    <span class="tag">P2 配额</span>
+    <b>上限可见 + 可执行</b>
+    <p>新增每分支预算（默认 4G，可配置）和 <code>uitestd status --disk</code> 占用展示；
+      超预算按“tmp → 旧报告 → 后端缓存 → DerivedData”顺序自动清理；一次性历史遗留（4.5G/222M）仍待单独确认。</p>
+  </div>
+</div>
+
+<div class="accept">
+  <div class="box-good">
+    <b>验收标准（能验证的）</b>
+    <ul>
+      <li>同一分支连续跑两次完整构建+测试：第二次<b>不再新增</b>一份持久占用，稳态保持约 1.5G。</li>
+      <li>每个分支占用始终 <b>≤ 4G</b>；测试实例结束（含强杀/超时/取消）后该 slug 的克隆/url_fetcher 与分支 tmp 回到 0；共享 peekaboo-see / CEF 探针由 <code>make uitest-clean</code> 清。</li>
+      <li>取消 / 超时 / daemon 重启后无残留测试 App、数据根、slot、CEF 启动克隆（<code>code_sign_clone</code>）。</li>
+      <li><code>clean.sh --dry-run</code> 列清单不误删 SourcePackages/CEF/daemon locks；运行中的测试实例 / 生产 App 的克隆不被误删。单测覆盖上述分支。</li>
+    </ul>
+  </div>
+  <div class="box-warn">
+    <b>边界与风险（需要知道）</b>
+    <ul>
+      <li><b>不能字节级恒定</b>：不同代码改动会让 DerivedData 上下浮动；做到的是“稳态固定 + 4G 硬上限”。</li>
+      <li><b>超限清 DerivedData 会冷构建一次</b>，那一次更慢；属于兜底，不常触发。</li>
+      <li><b>DerivedData 绑定 worktree 路径</b>：同分支换新 worktree 路径会重建；需要保持路径稳定。</li>
+      <li>启动测试实例期间仍有临时峰值（对象文件 + 每个实例启动的克隆）；4G 预算已含约 2.5G 余量，实例结束由清理钩子收回，不要同时并发多个分支作业（队列已保证串行）。</li>
+      <li>只动本工具测试实例产物（前缀 <code>xhanx.cn.xHelperMac.dev.*</code>）；不删生产数据、不碰生产 App 与 Chrome 等其他 App 的克隆，正在运行的测试实例克隆也不动。</li>
+      <li>共享 <code>peekaboo-see</code> / <code>xh-cef-*-probe</code> 不随每次 run 自动删（避免误删并发工具快照），由 <code>make uitest-clean</code> 清理；活跃测试运行中默认拒绝。</li>
+    </ul>
+  </div>
+</div>
+</section>
+
+<section>
+<h2 id="sec-decision"><span class="num">06</span>请老板拍板</h2>
+<div class="decision">
+  <b>建议按下面默认值推进：</b>
+  <ul>
+    <li><b>每分支预算 4G</b>（配置项可改；本机实测稳态约 1.5G，给构建峰值留 2.5G 余量）。</li>
+    <li><b>报告只保留最新 1 份</b>（失败截图/AX 树仍在报告里；旧的失败证据不跨次保留，如需留多份可改成按字节上限）。</li>
+    <li><b>共享 SourcePackages / CEF 缓存默认保留一份</b>，<code>clean.sh</code> 默认不删；<code>--all</code> 显式才清 CEF 与 DerivedData（SourcePackages/locks 始终保留）。</li>
+    <li>按 <b>P0 止血 → P1 固定工作区 → P2 配额与可见性</b> 顺序实施；历史遗留 DerivedData 4.5G / 旧 dev 数据 222M 最后单独确认清理。</li>
+  </ul>
+  <p style="margin:8px 0 0" class="small">实施状态（2026-12-17）：P0/P1/P2 已按本页默认值落地并本地测试通过；实现与复核见
+    <code>docs/bugs/096-cef-code-sign-clone-disk-leak.md</code>。历史遗留 4.5G / 222M 清理仍待单独确认。</p>
+</div>
+</section>
+
+<section>
+<h2 id="sec-foot"><span class="num">07</span>口径与数据来源</h2>
+<ul class="plain">
+  <li>尺寸为 <code>du</code> 逻辑大小（APFS 克隆共享块），实际释放以 <code>df</code> 为准：清理前 286 个 <code>*.code_sign_clone</code> 顶层目录 332G 逻辑大小，
+    删除后磁盘可用从 16G 回升至 41G（实释约 25G；12-17 复查当前可用 44G / 79% 已用，期间又出现 1 个目录 <code>xhanx.cn.xHelperMac.code_sign_clone</code>、内含 2 个 clone 共 826M，来自运行中的主 App）。
+    根因已按 12-17 复查更正：所有 CEF 版 xhanHelper 启动时由 Chromium <code>CodeSignCloneManager</code> 创建，不是 <code>xcodebuild</code> / <code>codesign</code> 产生。</li>
+  <li>“稳态约 1.5G”为单分支固定部分的保守估算：DerivedData 实测 1.4G（主 worktree）+ 后端单份 50M + 最新报告约 25M；不含临时构建峰值。</li>
+  <li>SourcePackages 673M、CEF 共享 370M、后端缓存 3 份 149M、报告目录主 worktree 52M 均为 2026-12-16/17 调研数据；历史遗留
+    全局 Xcode <code>xHelper-*</code> DerivedData 4.5G、旧 <code>xhanHelper-dev</code> 222M 为同次调研数据。</li>
+  <li>2026-12-17 已按本方案实施 P0/P1/P2（见 bug 096）；仅改 UI 测试工具链与文档，未改客户端/后端业务代码；未实测单次完整构建的精确写入字节数。</li>
+</ul>
+</section>
+
+<p class="small" style="margin-top:24px">对应 bug 文档：<code>docs/bugs/096-cef-code-sign-clone-disk-leak.md</code> ·
+  汇报附件：<code>docs/bugs/096-cef-code-sign-clone-disk-leak.html</code></p>
+<footer class="end">UI 测试按分支固定磁盘资源 · 方案汇报 · 2026-12-17 · 含清理时机详解与根因更正 · 已实施</footer>
+
+</div>
+
+<div class="ui">
+  <span class="label">主题</span>
+  <button id="btn-light" class="on" type="button">浅色</button>
+  <button id="btn-dark" type="button">深色</button>
+  <span class="sep"></span>
+  <span class="label">字号</span>
+  <button id="btn-fs-s" type="button">小</button>
+  <button id="btn-fs-m" class="on" type="button">中</button>
+  <button id="btn-fs-l" type="button">大</button>
+  <span class="sep"></span>
+  <button id="anOpenBtn" type="button">批注 <span id="anBadge">0</span></button>
+</div>
+
+<button type="button" class="an-fab" id="anAdd" hidden aria-label="给选中文字添加批注">＋</button>
+
+<aside class="an-panel" id="anPanel" hidden aria-label="批注">
+  <div class="an-head">
+    <b>批注</b>
+    <button type="button" id="anClose" aria-label="关闭批注面板">×</button>
+  </div>
+  <div class="an-row">
+    <button type="button" id="anModeBtn" aria-pressed="false">批注模式：关</button>
+    <button type="button" id="anExportBtn">导出 JSON</button>
+    <button type="button" id="anCopyBtn">复制 Markdown</button>
+    <button type="button" id="anClearBtn">清空</button>
+  </div>
+  <p class="an-hint">打开批注模式后，选中文字会出现 ＋；也可以点分区标题右侧的 ＋。批注自动存在本页。
+    <b>导出 JSON</b> 会下载到「下载」目录，然后跟 agent 说一声就行。</p>
+  <div id="anList"></div>
+</aside>
+
+<div class="an-composer" id="anComposer" hidden>
+  <h3 id="anComposerTitle">添加批注</h3>
+  <blockquote id="anQuote" hidden></blockquote>
+  <textarea id="anText" placeholder="写你的意见；⌘↵ 保存，Esc 取消。" aria-label="批注内容"></textarea>
+  <div class="an-row">
+    <button type="button" id="anCancelBtn">取消</button>
+    <button type="button" id="anSaveBtn">保存</button>
+  </div>
+</div>
+
+<script>
+(function () {
+  var root = document.documentElement;
+  var themeButtons = {
+    light: document.getElementById('btn-light'),
+    dark: document.getElementById('btn-dark')
+  };
+  var sizeButtons = {
+    s: document.getElementById('btn-fs-s'),
+    m: document.getElementById('btn-fs-m'),
+    l: document.getElementById('btn-fs-l')
+  };
+  var sizes = { s: '15px', m: '17px', l: '19px' };
+
+  function setTheme(name) {
+    root.setAttribute('data-theme', name);
+    themeButtons.light.classList.toggle('on', name === 'light');
+    themeButtons.dark.classList.toggle('on', name === 'dark');
+  }
+  function setSize(key) {
+    root.style.setProperty('--fs', sizes[key]);
+    Object.keys(sizeButtons).forEach(function (k) {
+      sizeButtons[k].classList.toggle('on', k === key);
+    });
+  }
+  themeButtons.light.addEventListener('click', function () { setTheme('light'); });
+  themeButtons.dark.addEventListener('click', function () { setTheme('dark'); });
+  sizeButtons.s.addEventListener('click', function () { setSize('s'); });
+  sizeButtons.m.addEventListener('click', function () { setSize('m'); });
+  sizeButtons.l.addEventListener('click', function () { setSize('l'); });
+})();
+
+(function () {
+  var KEY = 'uitest-branch-storage-annotations-v1';
+  var notes = [];
+  try {
+    var raw = window.localStorage.getItem(KEY);
+    if (raw) { notes = JSON.parse(raw); }
+  } catch (e) { notes = []; }
+  if (!Array.isArray(notes)) { notes = []; }
+
+  var panel = document.getElementById('anPanel');
+  var openBtn = document.getElementById('anOpenBtn');
+  var badge = document.getElementById('anBadge');
+  var closeBtn = document.getElementById('anClose');
+  var modeBtn = document.getElementById('anModeBtn');
+  var exportBtn = document.getElementById('anExportBtn');
+  var copyBtn = document.getElementById('anCopyBtn');
+  var clearBtn = document.getElementById('anClearBtn');
+  var list = document.getElementById('anList');
+  var composer = document.getElementById('anComposer');
+  var composerTitle = document.getElementById('anComposerTitle');
+  var quoteBox = document.getElementById('anQuote');
+  var textBox = document.getElementById('anText');
+  var saveBtn = document.getElementById('anSaveBtn');
+  var cancelBtn = document.getElementById('anCancelBtn');
+  var addFab = document.getElementById('anAdd');
+
+  var mode = false;
+  var pending = null;
+
+  function store() {
+    try { window.localStorage.setItem(KEY, JSON.stringify(notes)); } catch (e) { /* 只读环境不落盘 */ }
+  }
+  function esc(text) {
+    var div = document.createElement('div');
+    div.textContent = text == null ? '' : String(text);
+    return div.innerHTML;
+  }
+  function headingTitle(h) {
+    if (!h) { return '页面'; }
+    var copy = h.cloneNode(true);
+    var num = copy.querySelector('.num');
+    if (num) { num.remove(); }
+    var add = copy.querySelector('.an-sec-add');
+    if (add) { add.remove(); }
+    return copy.textContent.trim() || '页面';
+  }
+  function openPanel() { panel.hidden = false; render(); }
+  function closePanel() { panel.hidden = true; }
+  function hideFab() { addFab.hidden = true; }
+
+  function ensureSectionButtons() {
+    Array.prototype.forEach.call(document.querySelectorAll('h2'), function (h2, idx) {
+      if (!h2.id) { h2.id = 'sec-' + (idx + 1); }
+      var existing = h2.querySelector('.an-sec-add');
+      if (!mode) {
+        if (existing) { existing.remove(); }
+        return;
+      }
+      if (existing) { return; }
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'an-sec-add';
+      btn.textContent = '＋';
+      btn.title = '给这一节添加批注';
+      btn.setAttribute('aria-label', '给这一节添加批注');
+      btn.setAttribute('data-sec-id', h2.id);
+      btn.setAttribute('data-sec-title', headingTitle(h2));
+      h2.appendChild(btn);
+    });
+  }
+
+  function sectionFor(node) {
+    var el = (node && node.nodeType === 1) ? node : (node ? node.parentElement : null);
+    if (!el) { return { id: '', title: '页面' }; }
+    var own = el.closest ? el.closest('h2') : null;
+    if (own) { return { id: own.id || '', title: headingTitle(own) }; }
+    var last = null;
+    Array.prototype.forEach.call(document.querySelectorAll('.wrap h2'), function (h) {
+      if (h.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) { last = h; }
+    });
+    if (last) { return { id: last.id || '', title: headingTitle(last) }; }
+    return { id: '', title: '页面' };
+  }
+
+  function render() {
+    if (badge) {
+      badge.textContent = String(notes.length);
+      badge.style.display = notes.length ? 'inline-flex' : 'none';
+    }
+    if (!list) { return; }
+    if (!notes.length) {
+      list.innerHTML = '<p class="an-hint">还没有批注。打开批注模式后，选中文字或点标题旁的 ＋。</p>';
+      return;
+    }
+    list.innerHTML = notes.map(function (n, i) {
+      return '<div class="an-item">' +
+        '<div class="an-sec">' + (i + 1) + '. ' + esc(n.sectionTitle || '页面') + '</div>' +
+        (n.quote ? '<div class="an-quote">' + esc(n.quote) + '</div>' : '') +
+        '<div>' + esc(n.text) + '</div>' +
+        '<div class="an-actions">' +
+        (n.sectionId ? '<button type="button" data-act="locate" data-id="' + esc(n.id) + '">定位</button>' : '') +
+        '<button type="button" data-act="delete" data-id="' + esc(n.id) + '">删除</button>' +
+        '</div></div>';
+    }).join('');
+  }
+
+  function openComposer(ctx) {
+    pending = ctx;
+    composerTitle.textContent = '添加批注 · ' + (ctx.sectionTitle || '页面');
+    if (ctx.quote) {
+      quoteBox.hidden = false;
+      quoteBox.textContent = ctx.quote;
+    } else {
+      quoteBox.hidden = true;
+      quoteBox.textContent = '';
+    }
+    textBox.value = '';
+    composer.hidden = false;
+    textBox.focus();
+  }
+  function closeComposer() {
+    composer.hidden = true;
+    pending = null;
+  }
+  function saveNote() {
+    var text = textBox.value.trim();
+    if (!text || !pending) { textBox.focus(); return; }
+    notes.push({
+      id: 'n-' + Date.now() + '-' + Math.floor(Math.random() * 1000),
+      sectionId: pending.sectionId || '',
+      sectionTitle: pending.sectionTitle || '页面',
+      quote: pending.quote || '',
+      text: text,
+      createdAt: new Date().toISOString()
+    });
+    store();
+    render();
+    closeComposer();
+  }
+  function download(filename, text, type) {
+    var blob = new Blob([text], { type: type || 'application/json;charset=utf-8' });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(function () { URL.revokeObjectURL(url); }, 1500);
+  }
+  function flash(btn, text) {
+    var old = btn.textContent;
+    btn.textContent = text;
+    window.setTimeout(function () { btn.textContent = old; }, 1600);
+  }
+  function exportJSON() {
+    var data = {
+      page: 'uitest-branch-storage',
+      exportedAt: new Date().toISOString(),
+      checklist: [],
+      annotations: notes.map(function (n) {
+        return {
+          sectionTitle: n.sectionTitle,
+          quote: n.quote,
+          text: n.text,
+          createdAt: n.createdAt
+        };
+      })
+    };
+    download('uitest-branch-storage-annotations.json', JSON.stringify(data, null, 2));
+    flash(exportBtn, '已导出');
+  }
+  function markdown() {
+    var lines = ['# UI 测试按分支固定磁盘资源 · 批注', '', '导出时间：' + new Date().toLocaleString('zh-CN', { hour12: false })];
+    notes.forEach(function (n, i) {
+      lines.push('', '## ' + (i + 1) + '. ' + (n.sectionTitle || '页面'));
+      if (n.quote) { lines.push('', '> ' + n.quote.replace(/\n/g, '\n> ')); }
+      lines.push('', n.text);
+    });
+    return lines.join('\n');
+  }
+  function copyMarkdown() {
+    var text = markdown();
+    function ok() { flash(copyBtn, '已复制'); }
+    function fallback() {
+      try {
+        var ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+        ok();
+      } catch (e) { flash(copyBtn, '复制失败'); }
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(ok).catch(fallback);
+    } else { fallback(); }
+  }
+  function toggleMode() {
+    mode = !mode;
+    document.body.classList.toggle('an-mode', mode);
+    modeBtn.textContent = '批注模式：' + (mode ? '开' : '关');
+    modeBtn.setAttribute('aria-pressed', String(mode));
+    modeBtn.classList.toggle('on', mode);
+    if (mode) { ensureSectionButtons(); }
+    hideFab();
+    ensureSectionButtons();
+  }
+
+  openBtn.addEventListener('click', function () {
+    if (panel.hidden) { openPanel(); } else { closePanel(); }
+  });
+  closeBtn.addEventListener('click', closePanel);
+  modeBtn.addEventListener('click', toggleMode);
+  exportBtn.addEventListener('click', exportJSON);
+  copyBtn.addEventListener('click', copyMarkdown);
+  clearBtn.addEventListener('click', function () {
+    if (!notes.length) { return; }
+    if (window.confirm('清空全部批注？')) { notes = []; store(); render(); }
+  });
+  saveBtn.addEventListener('click', saveNote);
+  cancelBtn.addEventListener('click', closeComposer);
+  textBox.addEventListener('keydown', function (e) {
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); saveNote(); }
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Escape') { return; }
+    if (!composer.hidden) { closeComposer(); }
+    else if (!panel.hidden) { closePanel(); }
+    hideFab();
+  });
+  document.addEventListener('click', function (e) {
+    var secBtn = e.target.closest ? e.target.closest('.an-sec-add') : null;
+    if (secBtn) {
+      e.preventDefault();
+      openComposer({
+        sectionId: secBtn.getAttribute('data-sec-id') || '',
+        sectionTitle: secBtn.getAttribute('data-sec-title') || '页面',
+        quote: ''
+      });
+      return;
+    }
+    var actBtn = e.target.closest ? e.target.closest('button[data-act]') : null;
+    if (!actBtn) { return; }
+    var id = actBtn.getAttribute('data-id');
+    if (actBtn.getAttribute('data-act') === 'delete') {
+      if (!window.confirm('删除这条批注？')) { return; }
+      notes = notes.filter(function (n) { return n.id !== id; });
+      store();
+      render();
+      return;
+    }
+    if (actBtn.getAttribute('data-act') === 'locate') {
+      var note = notes.filter(function (n) { return n.id === id; })[0];
+      var el = note && note.sectionId ? document.getElementById(note.sectionId) : null;
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        el.classList.add('an-flash');
+        window.setTimeout(function () { el.classList.remove('an-flash'); }, 1400);
+      }
+    }
+  });
+  document.addEventListener('mouseup', function (e) {
+    if (!mode || !addFab) { return; }
+    if (panel.contains(e.target) || composer.contains(e.target)) { return; }
+    var sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.toString().trim()) { hideFab(); return; }
+    var range = sel.getRangeAt(0);
+    var rect = range.getBoundingClientRect();
+    if (!rect || (!rect.width && !rect.height)) { hideFab(); return; }
+    addFab.hidden = false;
+    addFab.style.left = Math.max(8, Math.min(window.innerWidth - 44, rect.right + 6)) + 'px';
+    addFab.style.top = Math.max(8, rect.top - 38) + 'px';
+  });
+  document.addEventListener('mousedown', function (e) {
+    if (addFab && e.target === addFab) { return; }
+    hideFab();
+  });
+  document.addEventListener('scroll', hideFab, true);
+  addFab.addEventListener('mousedown', function (e) { e.preventDefault(); });
+  addFab.addEventListener('click', function () {
+    var sel = window.getSelection();
+    var quote = sel ? sel.toString().trim() : '';
+    if (!quote) { hideFab(); return; }
+    var sec = sectionFor(sel.anchorNode);
+    hideFab();
+    openComposer({ sectionId: sec.id, sectionTitle: sec.title, quote: quote.slice(0, 900) });
+  });
+
+  ensureSectionButtons();
+  render();
+  panel.hidden = true;
+  composer.hidden = true;
+})();
+</script>
+</body>
+</html>

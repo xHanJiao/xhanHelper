@@ -89,6 +89,8 @@ if [ "$PLAN_ONLY" != "1" ]; then
     echo "error: 可用空间不足 ${MIN_FREE_GB}G（当前 $((AVAIL_KB / 1024 / 1024))G）；先跑 make uitest-clean" >&2
     exit 3
   fi
+  # 每分支固定工作区预算（默认 4G，可配 uitest.json/branch_budget_gb 或 env）。
+  python3 -m uitest.targets.xhan_helper.workspace enforce --root "$ROOT"
 fi
 
 rc=0

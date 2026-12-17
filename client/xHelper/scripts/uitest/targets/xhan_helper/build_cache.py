@@ -1,20 +1,46 @@
-"""UI 测试构建产物缓存：后端二进制按源码内容寻址。
+"""UI 测试构建缓存：后端二进制按源码内容算 key。
 
-只做两件事：
 - `backend-key`：HEAD + server/front-end 的 tracked diff + untracked 文件内容 + go 版本；
-- `prune`：只保留最近 N 个缓存目录。
-
-run_uitest.sh 用它决定 `go build` 是否可跳过。
+  run_uitest.sh 用它对比 `.opencode/uitest/cache/backend/xhan-helper.key`，只决定是否重编；
+  二进制本身固定单份覆盖（不再按 key 堆多份目录）。
+- `prune`：保留给旧多份目录清理/单测；`clean.py` 会清掉遗留的 `<key>/` 目录。
 """
 
 from __future__ import annotations
 
 import argparse
 import hashlib
+import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+
+def binary_path(directory: Path) -> Path:
+    return Path(directory) / "xhan-helper"
+
+
+def key_path(directory: Path) -> Path:
+    return Path(directory) / "xhan-helper.key"
+
+
+def is_current(directory: Path, key: str) -> bool:
+    """固定单份二进制是否已对应当前源码 key。"""
+    binary = binary_path(directory)
+    if not binary.is_file() or not os.access(binary, os.X_OK):
+        return False
+    try:
+        saved = key_path(directory).read_text(encoding="utf-8").strip()
+    except OSError:
+        return False
+    return saved == key
+
+
+def mark_built(directory: Path, key: str) -> None:
+    path = Path(directory)
+    path.mkdir(parents=True, exist_ok=True)
+    key_path(path).write_text(f"{key}\n", encoding="utf-8")
 
 
 def _git(root: Path, *args: str) -> bytes:
@@ -63,6 +89,14 @@ def main() -> int:
     clean.add_argument("--dir", type=Path, required=True)
     clean.add_argument("--keep", type=int, default=5)
 
+    current = sub.add_parser("current")
+    current.add_argument("--dir", type=Path, required=True)
+    current.add_argument("--key", required=True)
+
+    mark = sub.add_parser("mark")
+    mark.add_argument("--dir", type=Path, required=True)
+    mark.add_argument("--key", required=True)
+
     args = parser.parse_args()
     if args.mode == "backend-key":
         try:
@@ -73,6 +107,11 @@ def main() -> int:
         return 0
     if args.mode == "prune":
         prune(args.dir, max(1, args.keep))
+        return 0
+    if args.mode == "current":
+        return 0 if is_current(args.dir, args.key) else 1
+    if args.mode == "mark":
+        mark_built(args.dir, args.key)
         return 0
     return 2
 

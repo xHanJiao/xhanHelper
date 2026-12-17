@@ -49,6 +49,10 @@ def _target_config():
     return importlib.import_module("uitest.targets.xhan_helper.config")
 
 
+def _target_workspace():
+    return importlib.import_module(str(_target_config().WORKSPACE_MODULE))
+
+
 @dataclass(frozen=True)
 class Job:
     id: str
@@ -366,7 +370,11 @@ def job_command(job: Job, app: Path | None) -> list[str]:
 
 
 def _env(job: Job, base: dict | None = None) -> dict:
-    """作业环境：在协调器已有环境上补分片标记（不能整个替换，会丢 gate 锁/PYTHONPATH）。"""
+    """作业环境：在协调器已有环境上补分片标记（不能整个替换，会丢 gate 锁/PYTHONPATH）。
+
+    worker 的 TMPDIR 指向分支工作区 tmp（跑前/跑后清空）；系统临时根放进
+    XHAN_UITEST_SYSTEM_TMPDIR，供 CEF 克隆/残留清理定位真实 X 目录。
+    """
     env = dict(os.environ if base is None else base)
     env["XHAN_UITEST_GATE_LOCKED"] = "1"
     env["PYTHONPATH"] = str(UITEST_DIR.parent) + (
@@ -374,6 +382,22 @@ def _env(job: Job, base: dict | None = None) -> dict:
     )
     if job.regress:
         env["XHAN_UITEST_SHARDED"] = "1"
+    try:
+        tmp_dir = _target_workspace().tmp_dir(ROOT)
+    except Exception as exc:  # noqa: BLE001 - 目标 workspace 配置缺失时退回系统 TMPDIR
+        print(f"warning: 读取分支临时目录失败，沿用系统 TMPDIR：{exc}", file=sys.stderr)
+    else:
+        if tmp_dir.is_dir():
+            host_tmp = env.get("TMPDIR")
+            if not host_tmp or host_tmp.rstrip("/") == "/tmp":
+                try:
+                    host_tmp = str(_target_config().system_temp_dir())
+                except Exception as exc:  # noqa: BLE001 - 解析失败时保留原样并告警
+                    print(f"warning: 解析系统临时根失败：{exc}", file=sys.stderr)
+                    host_tmp = host_tmp or ""
+            if host_tmp:
+                env.setdefault("XHAN_UITEST_SYSTEM_TMPDIR", host_tmp)
+            env["TMPDIR"] = str(tmp_dir)
     return env
 
 
@@ -408,6 +432,7 @@ def run_job(job: Job, app: Path | None, env: dict,
                                                    str(EXCLUSIVE_IDLE_LEAVE_WAIT)),
         }
         timeout = max(timeout, EXCLUSIVE_JOB_TIMEOUT)
+    env = _env(job, env)
     log = job.out / "pytest.log"
     start = time.time()
     with log.open("w", encoding="utf-8") as fh:
@@ -873,6 +898,16 @@ def main() -> int:
                 print(f"error: 另一个完整门正在跑（{exc}）；等它结束或先停掉再试", file=sys.stderr)
                 return 2
 
+    workspace_ready = False
+    if not args.plan_only:
+        try:
+            ws = _target_workspace()
+            ws.update_latest_link(args.out_root, run_dir)
+            ws.reset_tmp_dir(ROOT)
+            workspace_ready = True
+        except OSError as exc:
+            print(f"warning: 准备分支工作区失败：{exc}", file=sys.stderr)
+
     env = dict(os.environ)
     env["XHAN_UITEST_GATE_LOCKED"] = "1"
     env["PYTHONPATH"] = str(UITEST_DIR.parent) + (
@@ -1077,6 +1112,11 @@ def main() -> int:
             _stop(api_proc)
         if not args.plan_only and not args.keep:
             cleanup(slugs, run_dir)
+        if workspace_ready:
+            try:
+                _target_workspace().reset_tmp_dir(ROOT)
+            except OSError as exc:
+                print(f"warning: 清空分支临时目录失败：{exc}", file=sys.stderr)
         if fd is not None:
             os.close(fd)
     return rc

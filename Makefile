@@ -9,7 +9,8 @@ help:
 $(TARGETS):
 	@$(MAKE) -C server $@
 
-# UI 测试可再生产物：旧 run / 旧后端二进制 / 测试数据根 / 测试缓存。
+# UI 测试可再生产物：旧 run / 旧多份后端缓存 / 测试数据根 / CEF 克隆与 TMPDIR 残留。
+# 默认保留共享 SourcePackages/CEF 缓存与 daemon locks。
 # 先看会删什么：client/xHelper/scripts/uitest/clean.sh --dry-run
 uitest-clean:
 	client/xHelper/scripts/uitest/clean.sh

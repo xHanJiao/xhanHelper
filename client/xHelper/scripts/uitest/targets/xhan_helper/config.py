@@ -5,6 +5,9 @@ drivers/ 与 protocol/ 不允许出现这里的名字/路径；需要时由本�
 
 from __future__ import annotations
 
+import os
+import subprocess
+import tempfile
 from pathlib import Path
 
 APP_NAME = "xhanHelper"
@@ -14,6 +17,7 @@ DEFAULT_SERVER = "http://localhost:8080"
 REPORT_TITLE = "xhanHelper UI 测试报告"
 LOCK_DIR = Path.home() / "Library/Caches/xhanHelper-uitest/locks"
 BRIDGE_INFO_FILE = "test-bridge.json"
+WORKSPACE_MODULE = "uitest.targets.xhan_helper.workspace"
 
 # 设备队列（uitestd）目标常量：drivers/ 不写 App 标识/路径，需要时从这里注入。
 QUEUE_APP_ID = APP_NAME
@@ -47,3 +51,76 @@ def bridge_info_path(slug: str) -> Path:
 
 def instance_path(repo_root: Path, slug: str) -> Path:
     return Path(repo_root) / ".opencode/uitest/instances" / f"{slug}.json"
+
+
+def instance_bundle_id(slug: str) -> str:
+    return f"{BUNDLE_ID_PREFIX}.{slug}"
+
+
+def system_temp_dir() -> Path:
+    """系统临时根（/var/folders/.../T）。
+
+    worker 的 TMPDIR 会被重定向到分支工作区；此时由 coordinator 写入
+    XHAN_UITEST_SYSTEM_TMPDIR 保留真实系统临时根，供清理 CEF 克隆/残留使用。
+    daemon 从 launchd 启动时若缺少有效 TMPDIR，用 getconf 取用户真实临时根
+    （CEF 的 _dirhelper 写的是这里，不是 /tmp）。
+    """
+    override = os.environ.get("XHAN_UITEST_SYSTEM_TMPDIR")
+    if override and override.rstrip("/") != "/tmp":
+        return Path(override)
+    raw = os.environ.get("TMPDIR")
+    if raw and raw.rstrip("/") != "/tmp":
+        return Path(raw)
+    try:
+        out = subprocess.check_output(
+            ["getconf", "DARWIN_USER_TEMP_DIR"], text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+    except (OSError, subprocess.CalledProcessError):
+        out = ""
+    if out and Path(out).is_dir():
+        return Path(out)
+    return Path(raw or tempfile.gettempdir())
+
+
+def sign_clone_base() -> Path:
+    """Chromium CodeSignCloneManager 固定写的 X 目录（不随 worker TMPDIR 变）。"""
+    return system_temp_dir().parent / "X"
+
+
+def sign_clone_root(slug: str) -> Path:
+    return sign_clone_base() / f"{instance_bundle_id(slug)}.code_sign_clone"
+
+
+def test_sign_clone_prefix() -> str:
+    return f"{BUNDLE_ID_PREFIX}."
+
+
+def chromium_url_fetcher_roots(slug: str | None = None) -> list[Path]:
+    """Chromium url_fetcher 临时目录（测试实例前缀）。"""
+    tmp = system_temp_dir()
+    if not tmp.is_dir():
+        return []
+    if slug is not None:
+        prefix = f"{instance_bundle_id(slug)}.chromium_chrome_url_fetcher_"
+        return sorted(
+            p for p in tmp.iterdir()
+            if not p.is_symlink() and (p.is_dir() or p.is_file()) and p.name.startswith(prefix)
+        )
+    prefix = f"{BUNDLE_ID_PREFIX}."
+    return sorted(
+        p for p in tmp.iterdir()
+        if not p.is_symlink() and (p.is_dir() or p.is_file())
+        and p.name.startswith(prefix) and ".chromium_chrome_url_fetcher_" in p.name
+    )
+
+
+def peekaboo_snapshot_root() -> Path:
+    return system_temp_dir() / "peekaboo-see"
+
+
+def cef_probe_temp_roots() -> tuple[Path, Path]:
+    return (
+        system_temp_dir() / "xh-cef-fingerprint-probe",
+        system_temp_dir() / "xh-cef-devtools-probe",
+    )

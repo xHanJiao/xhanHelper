@@ -211,7 +211,7 @@ CREATE INDEX idx_daemon_events_at ON daemon_events(at);
 | `<worktree>/…/run_parallel.sh` | daemon 的子进程（独立 session/pgid） | `--<mode>` 参数 → coordinator 退出码 | 顶部守卫；`XHAN_UITEST_QUEUE_JOB` 存在时放行；exec coordinator |
 | `drivers/coordinator.py` | `run_parallel.sh` 起的 Python 进程（同外层 pgid） | mode/参数 → `run_dir` / `report.html` / rc | 见 `XHAN_UITEST_QUEUE_JOB` 跳过 `gate` 获取；构建、分片、起 worker、汇总报告；提前写 `<run_dir>/slugs.json` 与 `<run_dir>/plan.json`（实际 slots / shard/case 数）；SIGTERM 时停 worker + 清理 |
 | coordinator 的 worker | 每个 UI/API shard 一个独立 session（`start_new_session=True`） | `run_uitest.sh` + nodeids → pytest JUnit / 测试实例 | safe-0/safe-1/exclusive/api 是**作业内部**的并行/独占调度，**不写入** `queue.db`；仍由 coordinator 管 |
-| `targets/xhan_helper/adapter.py` | 被 daemon/coordinator import | slug → 清理 | `cleanup_slug`：按 `--test-instance <slug>` 结束残留测试 App / CEF，删除数据根与日志根 |
+| `targets/xhan_helper/adapter.py` | 被 daemon/coordinator import | slug → 清理 | `cleanup_slug`：按 `--test-instance <slug>` 结束残留测试 App / CEF 并等退出，删除数据根/日志根/该 slug 的 CEF 启动克隆（`X/<bundle-id>.code_sign_clone`）与 `chromium_chrome_url_fetcher_*`；实例仍活跃时保留克隆/临时目录 |
 | `run_nightly.sh` | 短命入口（可选） | `auto` → 提交 `--auto` job | daemon 跑起来时转发 `uitestd submit --auto --wait`；daemon 未运行保持现状直跑 |
 | launchd LaunchAgent | 系统服务（`~/Library/LaunchAgents/…uitestd.plist`） | — | 登录后拉起/保活 `uitestd serve`；stdout/stderr 落 `~/Library/Logs/xhanHelper-uitestd.*.log` |
 
@@ -684,8 +684,9 @@ uitestd serve（daemon，launchd 进程）
   3. 无论外层怎么退出，daemon **始终**执行清理钩子：读 `run_dir/slugs.json`（coordinator 在
      provision 前原子写入 `{"base":[...],"slots":[...]}`），**删除 `<run_dir>/slots`**（被克隆的 slot
      App；coordinator 被 SIGKILL 时来不及删），再对每个 slug 调
-     `adapter.cleanup_slug(slug)`：按 `--test-instance <slug>` / CEF helper 模式 kill 残留进程，
-     删除数据根和日志根；失败写 `cleanup_error` event + `error`（不静默吞）。
+     `adapter.cleanup_slug(slug)`：按 `--test-instance <slug>` / CEF helper 模式 kill 残留进程并等退出，
+     删除数据根、日志根、该 slug 的 CEF 启动克隆与 url_fetcher 临时目录（实例仍活跃则保留克隆）；
+     失败写 `cleanup_error` event + `error`（不静默吞）。
 - 取消 `queued` 作业不涉及信号：事务内直接 `status='canceled', rc=143, finished_at` + event；
   daemon 永远不会认领它。
 - daemon 自身收到 `SIGTERM`（launchctl bootout/关机）时**不**主动取消当前 job：置 stopping、
@@ -1066,7 +1067,7 @@ app 专属 mode/超时/模板校验、官方 `supported_apps` 白名单放开。
 | `daemon_state` | SQLite | 单行：pid、state、current_job、resource_json、`updated_at` 心跳、`shutdown_clean` | 覆盖写 |
 | `daemon_events` | SQLite | daemon 级事件：start/clean_stop/unclean_exit/daemon_error/migration/config_reload_error/preflight_error… | 最近 200 条 |
 | `logs/<job-id>.log` | **文件** | daemon attempt 标记 + 子进程原始 stdout/stderr（coordinator/pytest/构建） | 随 job 保留/删除；0600 |
-| run_dir：`report.html`/JUnit/`gate.json`/截图/AX 树 | **文件**（各 worktree `.opencode/html/uitest-p0b/<run>/`） | pytest 详细结果与证据；DB 只存 report 路径 | 现有 `clean.py` 每 worktree 留最近 5 份 |
+| run_dir：`report.html`/JUnit/`gate.json`/截图/AX 树 | **文件**（各 worktree `.opencode/html/uitest-p0b/<run>/`，`latest` 软链指向最新） | pytest 详细结果与证据；DB 只存 report 路径 | `clean.py` 每 worktree 留最新 1 份（见 §4.13） |
 | daemon stdout/stderr | **文件**（`~/Library/Logs/xhanHelper-uitestd.{out,err}.log`） | Python traceback、启动/致命错误 | wrapper 在 `exec serve` 前按大小轮转：>5MB 时拷贝到 `.1` 后截断原文件（保持 launchd 打开的 fd inode 不变） |
 
 原则：SQLite 不存长文本日志；文件不做状态源（`status/wait` 只读 DB）；job 行裁剪时同步删
@@ -1171,9 +1172,14 @@ daemon / ResourceGuard
 | 迁移前 DB 备份 | `queue.db.bak-<old>-<ts>` | **daemon** | 迁移前生成；成功后只留最近 3 份 |
 | 失败/取消/超时/抢占/恢复的 job 进程组 + 测试 App/CEF | 外层 P0 / worker sessions / 测试 App | **daemon**（发信号 + 兜底清理钩子）→ **coordinator**（SIGTERM handler 停 worker） | cancel/timeout/red 抢占/daemon 重启恢复 |
 | 被克隆的 slot App 与 job 测试数据根/日志根 | `<run_dir>/slots/`、`~/Library/Application Support/xhanHelper-dev-<slug>`、`~/Library/Logs/xhanHelper-dev-<slug>` | **coordinator**（`cleanup(slugs, run_dir)` 正常/优雅退出）；**daemon 兜底**（读 `slugs.json`，**一并删 `<run_dir>/slots`** + `adapter.cleanup_slug`） | 每个 job 结束 / cancel / timeout / 崩溃恢复 |
-| 单 run 报告/证据/backend-data | `<worktree>/.opencode/html/uitest-p0b/<run>/` | **run_parallel.sh**（正常结束调 `clean.py --runs-only`） | 每个 worktree 留最近 5 份 run；异常打断的 worktree 下次正常 run 再裁 |
-| 后端二进制缓存 | `<worktree>/.opencode/uitest/cache/backend/<key>` | **run_parallel.sh → clean.py --runs-only** | 每次正常 run 结束留最近 5 份 |
-| 构建 DerivedData / CEF / node_modules / dist | worktree 下各自的 `.opencode/uitest/DerivedData` / `.cef/` / `front-end/node_modules` / `dist` | **用户/开发者**（各 worktree `make uitest-clean` / `--all`） | 手动；B12 不动 |
+| CEF 启动克隆与 url_fetcher 临时目录 | `$TMPDIR/../X/xhanx.cn.xHelperMac.dev.<slug>.code_sign_clone`、`$TMPDIR/<同 bundle id>.chromium_chrome_url_fetcher_*` | **`adapter.cleanup_slug`**（先收进程并等退出；实例仍活跃则保留）；**clean.py 全局兜底**只扫测试前缀、跳过活跃 slug | 每个 job 结束 / cancel / timeout / 崩溃恢复；历史残留用 `make uitest-clean` |
+| 单 run 报告/证据/backend-data | `<worktree>/.opencode/html/uitest-p0b/<run>/`（`latest` 软链指向最新） | **run_parallel.sh**（正常结束调 `clean.py --runs-only`）；coordinator 原子更新 `latest` | 每个 worktree 保留最新 **1** 份 run；保留的删 `slots/`/`backend-data/` |
+| 后端二进制缓存 | `<worktree>/.opencode/uitest/cache/backend/xhan-helper` + `xhan-helper.key`（固定单份覆盖；旧 `<key>/` 目录由 clean 清） | **run_uitest.sh** 按源码 key 覆盖重编；**run_parallel.sh → clean.py --runs-only** 清旧多份目录 | 单份不轮转 |
+| 分支临时目录 | `<worktree>/.opencode/uitest/tmp/`（worker `TMPDIR`；真实系统临时根在 `XHAN_UITEST_SYSTEM_TMPDIR`） | **coordinator** | 每次 run 开始/结束清空 |
+| 每分支工作区预算 | DerivedData / 后端缓存 / 报告 / tmp 合计（默认 **4G**，`branch_budget_gb` / `XHAN_UITEST_BRANCH_BUDGET_GB` 可配） | **run_parallel.sh / direct run_uitest.sh → `workspace.py enforce`**；`uitestd status --disk` 只读展示 | 每次开跑前：超限按 tmp → 旧报告 → 后端缓存 → DerivedData 清理；仍超则拒绝开跑 |
+| 构建 DerivedData / CEF / node_modules / dist | worktree 下各自的 `.opencode/uitest/DerivedData` / `.cef/` / `front-end/node_modules` / `dist` | **用户/开发者**（各 worktree `make uitest-clean` / `--all`；`--all` 清 CEF 缓存 + DerivedData） | 手动；超 4G 预算自动清时 DerivedData 是最后兜底 |
+| 共享依赖缓存 / daemon locks | `~/Library/Caches/xhanHelper-uitest/`（SourcePackages/settings/locks） | `clean.py` 默认**不删** | 始终保留；daemon locks 不再被清理脚本误删 |
+| TMPDIR 共享残留 | `$TMPDIR/peekaboo-see`、`$TMPDIR/xh-cef-fingerprint-probe`、`$TMPDIR/xh-cef-devtools-probe` | `clean.py`（`make uitest-clean`） | 手动清理；活跃测试运行中默认拒绝 |
 | 队列 state 目录整体 | `~/Library/Application Support/xhanHelper-uitest/` | **CLI `daemon uninstall --purge`** | 用户显式执行；默认 uninstall 保留；`--purge` 要求无 queued/running（`--force` 才取消/清空并删） |
 | worktree 被删后的孤立 queued job | 无进程可跑 | **daemon** | 认领时校验 worktree/runner 不存在 → `failed rc=3` + 明确 error |
 | 崩溃后残留测试 App | `xhanHelper-dev-<slug>` 进程/数据根/CEF | **daemon 启动恢复**（`slugs.json` + `adapter.cleanup_slug`）；人工 `run_uitest.sh --doctor` 只读排查 | daemon 重启 / 人工 |
@@ -1184,9 +1190,18 @@ daemon / ResourceGuard
 - `logs/<id>.log` 与 job 行寿命绑定；job 裁剪时同步删；删除失败记日志（不静默吞）。
 - `queue.db` 体积很小（job 几百字节 + metrics 若干 KB），WAL auto-checkpoint 足够；不做定时 VACUUM/备份；
   文档给出手动备份方式：停 daemon 后拷贝 `queue.db` + `config.json` + `daemon.env`。
-- 报告被 `clean.py` 清后（每 worktree 只留 5 份），老 job 的 `status/report` 显示 `report_missing`（DB 历史仍在）。
+- 报告被 `clean.py` 清后（每 worktree 只留最新 1 份），老 job 的 `status/report` 显示 `report_missing`（DB 历史仍在）。
 - 磁盘兜底沿用 `ResourceGuard` 认领前检查 `disk_free ≥ 15G`；运行中写满导致 job 失败会带 error，不自动重试。
-- 异常被打断且长期不再使用的 worktree：run 数不会增长（只留已有 run_dir），不无限涨；可接受，不跨 worktree 自动删。
+- 每分支固定工作区预算默认 4G：`run_parallel.sh` / 直接 `run_uitest.sh` 开跑前调用
+  `targets/xhan_helper/workspace.py enforce`，按 tmp → 旧报告 → 后端缓存 → DerivedData 清到预算内；
+  仍超则拒绝开跑（rc=3）。`clean.sh --dry-run` 默认不列共享 SourcePackages/CEF/daemon locks 的删除。
+- 异常被打断且长期不再使用的 worktree：run 数不会增长（只留 1 份 run_dir），不无限涨；可接受，不跨 worktree 自动删。
+- CEF `code_sign_clone`（Chromium CodeSignCloneManager 在 App 启动时创建）必须按实例生命周期清：
+  `cleanup_slug` 清该 slug 前缀目录；全局 `clean.py` 只匹配 `xhanx.cn.xHelperMac.dev.*.code_sign_clone`
+  并跳过活跃 `--test-instance` 进程；不整删 `$TMPDIR/X`，不碰生产 App/Chrome 克隆（bug 096）。
+- 全局清理补充：TMPDIR 残留（`peekaboo-see`、`xh-cef-*-probe`、测试前缀 `chromium_chrome_url_fetcher_*`）
+  纳入 `make uitest-clean`；worker `TMPDIR` 指向分支 `.opencode/uitest/tmp/` 并在 run 前/后清空；
+  后端二进制单份覆盖（旧 `<key>/` 目录由 clean 清）；报告留最新 1 份并有 `latest` 软链。
 
 ### 4.14 上线与回滚（2026-12-15 已拍）
 
@@ -1487,9 +1502,11 @@ daemon / ResourceGuard
 - 调度：严格 FIFO；同 worktree+mode queued 去重（`--allow-duplicate` 可绕过）；唯一例外是
   `intrusive/deep` 队头等用户空闲时标 `waiting_user`，后面的非侵入 job 可先跑。
 - 失败/超时：中断不自动重排；队列超时按 mode（fast/safe 30m、ship/intrusive 1h、deep/regress 4h）；
-- 数据生命周期：job/日志 100、daemon_events 200、迁移备份 3、报告每 worktree 5（run_parallel clean）；
-  daemon 兜底删 `run_dir/slots`+slug 数据根；`uninstall --purge` 非空队列需 `--force`；跨 worktree 构建缓存
-  归人工 `make uitest-clean`（B12 v1 不动）。
+- 数据生命周期：job/日志 100、daemon_events 200、迁移备份 3、报告每 worktree 最新 1 份（`latest` 软链）；
+  daemon 兜底删 `run_dir/slots`+slug 数据根/日志根/CEF 启动克隆/url_fetcher；每分支工作区默认 4G 预算
+  （`uitest.json` `branch_budget_gb` 或 `XHAN_UITEST_BRANCH_BUDGET_GB`）、`uitestd status --disk`；
+  `clean.sh` 默认不删共享 SourcePackages/CEF/daemon locks，`--all` 才清 CEF 缓存 + DerivedData；
+  `uninstall --purge` 非空队列需 `--force`。
 - 可观测性：SQLite `jobs/job_events/job_metrics/daemon_state/daemon_events` + 文件 `logs/<job-id>.log` /
   各 worktree report；`uitestd status [--history/--json]`、`logs [--tail/--follow]`、`report [--open]`；
   daemon 心跳 5s + `shutdown_clean` 检测 unclean_exit；job 不直接写 queue.db。
@@ -1498,6 +1515,11 @@ daemon / ResourceGuard
 - 升级/兼容：`daemon install` 有 running job 默认拒绝（`--force` 先取消）；schema 迁移前备份、
   forward-only；worktree 需 `QUEUE_CONTRACT.json`（contract/app_id/runner，v1 仅 xhanHelper）；`uninstall` 默认保留数据，`--purge` 才删。
 - 维护约定：daemon 代码升级后重新 `uitestd daemon install`；schema 变更走 `user_version` 迁移。
+- 磁盘治理（2026-12-17）：每分支固定工作区默认 4G 预算（`branch_budget_gb` /
+  `XHAN_UITEST_BRANCH_BUDGET_GB`）、`uitestd status --disk [--json]`；CEF `code_sign_clone`
+  按测试实例生命周期由 `cleanup_slug` 清（`XHAN_UITEST_SYSTEM_TMPDIR` 保留真实系统临时根）；
+  后端单份缓存 `cache/backend/xhan-helper{,.key}`、报告最新 1 份 + `latest` 软链、worker TMPDIR
+  分支 tmp；`clean.sh` 默认不删共享 SourcePackages/CEF/daemon locks。
 
 ## 后续变更
 
@@ -1507,3 +1529,11 @@ daemon / ResourceGuard
   共用 `queue_guard.sh` 守卫扩展到 `run_parallel.sh` 与 `run_uitest.sh`（`--ship/--regress`/默认安全档拦，
   `--plan-only`/`--doctor`/`--dev-server`/`--build-only` 与 `XHAN_UITEST_QUEUE_JOB` 放行）。
   详见 [`targeted-subset.md`](targeted-subset.md)。
+- 2026-12-17：磁盘治理（bug 096）：`cleanup_slug` 按实例生命周期清 CEF `code_sign_clone` 与
+  url_fetcher（等进程退出、活跃跳过）；`clean.py` 只清测试前缀克隆 + TMPDIR 残留，默认保留共享
+  SourcePackages/CEF/daemon locks（`--all` 才清 CEF + DerivedData）；后端单份覆盖、报告留最新 1 份 +
+  `latest` 软链、worker TMPDIR 归分支 tmp 跑前/跑后清空；每分支 4G 预算（tmp → 旧报告 → 后端缓存 →
+  DerivedData）与 `uitestd status --disk`。实现与测试：`adapter.py`/`config.py`/`clean.py`/
+  `workspace.py`/`run_uitest.sh`/`run_parallel.sh`/`coordinator.py`/`uitestd.py`、
+  `tests/xhan_helper/test_clean.py` 等；详见 `docs/bugs/096-cef-code-sign-clone-disk-leak.md`
+  与汇报 HTML `docs/bugs/096-cef-code-sign-clone-disk-leak.html`。

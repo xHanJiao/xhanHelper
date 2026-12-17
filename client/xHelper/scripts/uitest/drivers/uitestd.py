@@ -70,6 +70,10 @@ def _target_config():
     return importlib.import_module("uitest.targets.xhan_helper.config")
 
 
+def _target_workspace():
+    return importlib.import_module(str(_target_config().WORKSPACE_MODULE))
+
+
 def _repo_root() -> Path:
     return Path(__file__).resolve().parents[5]
 
@@ -1199,6 +1203,57 @@ def _daemon_display(store: QueueStore | None, state_dir: Path) -> dict:
     }
 
 
+def _known_worktrees(store: QueueStore | None) -> list[str]:
+    paths: set[str] = set()
+    repo = _repo_root()
+    if repo.is_dir():
+        paths.add(str(repo.resolve()))
+    if store is not None:
+        try:
+            rows = store.conn.execute("SELECT DISTINCT worktree FROM jobs").fetchall()
+        except sqlite3.Error as exc:
+            _log_stderr(f"[uitestd] warning: 读取 worktree 列表失败：{exc}")
+        else:
+            for (worktree,) in rows:
+                if worktree and Path(worktree).is_dir():
+                    paths.add(str(Path(worktree).resolve()))
+    return sorted(paths)
+
+
+def _disk_report(store: QueueStore | None) -> dict:
+    """各分支/ worktree 的分支工作区占用与预算（--disk）。"""
+    workspace = _target_workspace()
+    rows: list[dict] = []
+    for worktree in _known_worktrees(store):
+        try:
+            row = workspace.usage_report(Path(worktree))
+        except (OSError, ValueError, RuntimeError) as exc:
+            rows.append({"worktree": worktree, "ok": False, "error": str(exc)})
+        else:
+            row["worktree"] = worktree
+            rows.append(row)
+    return {"worktrees": rows}
+
+
+def _print_disk(disk: dict) -> None:
+    rows = disk.get("worktrees") or []
+    print("disk:")
+    if not rows:
+        print("  (无)")
+        return
+    for row in rows:
+        worktree = row.get("worktree") or "?"
+        if row.get("error"):
+            print(f"  {worktree}  error: {row['error']}")
+            continue
+        state = "ok" if row.get("ok") else f"OVER +{row.get('over_gb', 0):.2f}G"
+        details = " · ".join(
+            f"{item['label']} {item['used_gb']:.2f}G" for item in row.get("items") or []
+        )
+        print(f"  {worktree}  {row['used_gb']:.2f}G / {row['budget_gb']:.1f}G  "
+              f"{state}  ({details})")
+
+
 def _job_summary_line(job: dict, state: dict | None = None, ahead: int | None = None) -> str:
     worktree = Path(job.get("worktree") or "").name or job.get("worktree") or "?"
     mode = job.get("mode") or "?"
@@ -1226,18 +1281,23 @@ def _job_summary_line(job: dict, state: dict | None = None, ahead: int | None = 
 def cmd_status(args) -> int:
     state_dir = _state_dir()
     store = _existing_store(state_dir)
+    disk = _disk_report(store) if getattr(args, "disk", False) else None
     try:
         if store is None:
             if args.json:
-                print(json.dumps({"daemon": _daemon_display(None, state_dir),
-                                  "queue": [], "recent": [], "job": None},
-                                 ensure_ascii=False))
+                payload = {"daemon": _daemon_display(None, state_dir),
+                           "queue": [], "recent": [], "job": None}
+                if disk is not None:
+                    payload["disk"] = disk
+                print(json.dumps(payload, ensure_ascii=False))
             else:
                 display = _daemon_display(None, state_dir)
                 print(f"daemon: {'running' if display['active'] else 'not running'}  "
                       f"pid={(display['daemon_state'] or {}).get('pid') or '-'}  "
                       f"state={(display['daemon_state'] or {}).get('state') or '-'}  "
                       f"code={display['code']}")
+                if disk is not None:
+                    _print_disk(disk)
             return 0
         state = store.daemon_state()
         if args.job_id:
@@ -1246,6 +1306,8 @@ def cmd_status(args) -> int:
                 print(f"error: job 不存在：{args.job_id}", file=sys.stderr)
                 return 2
             payload = _job_json(store, job)
+            if disk is not None:
+                payload["disk"] = disk
             if args.json:
                 print(json.dumps(payload, ensure_ascii=False))
                 return 0
@@ -1266,6 +1328,8 @@ def cmd_status(args) -> int:
             for event in payload["events"]:
                 suffix = f" {event['message']}" if event["message"] else ""
                 print(f"  event {event['kind']}{suffix}")
+            if disk is not None:
+                _print_disk(disk)
             return 0
         queued = store.queued_fifo()
         recent = store.recent_terminal(max(1, min(int(args.history or 10), 100)))
@@ -1277,12 +1341,15 @@ def cmd_status(args) -> int:
                 item["ahead"] = index
                 item["waiting_reason"] = _waiting_reason_for(state, job["id"])
                 queue_payload.append(item)
-            print(json.dumps({
+            payload = {
                 "daemon": display,
                 "queue": queue_payload,
                 "recent": recent,
                 "job": None,
-            }, ensure_ascii=False))
+            }
+            if disk is not None:
+                payload["disk"] = disk
+            print(json.dumps(payload, ensure_ascii=False))
             return 0
         daemon_state = display["daemon_state"] or {}
         print(f"daemon: {'running' if display['active'] else 'not running'}  "
@@ -1308,6 +1375,8 @@ def cmd_status(args) -> int:
             print("  (空)")
         for job in recent:
             print(_job_summary_line(job, state))
+        if disk is not None:
+            _print_disk(disk)
         return 0
     finally:
         if store is not None:
@@ -2721,6 +2790,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_status = sub.add_parser("status", help="查看 daemon / 队列 / 最近终态")
     p_status.add_argument("job_id", nargs="?")
     p_status.add_argument("--history", type=int, default=10)
+    p_status.add_argument("--disk", action="store_true",
+                          help="显示各分支工作区磁盘占用与预算")
     p_status.add_argument("--json", action="store_true")
 
     p_wait = sub.add_parser("wait", help="等待 job 终态")

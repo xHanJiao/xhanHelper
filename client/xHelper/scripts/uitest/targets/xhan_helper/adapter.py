@@ -108,17 +108,86 @@ def _best_effort_pkill(pattern: str) -> None:
         print(f"warning: pkill 清理失败（rc={result.returncode}）：{result.stderr.strip()}", file=sys.stderr)
 
 
+def slug_has_live_process(slug: str) -> bool:
+    """还有该测试实例的主进程 / CEF helper 在跑？
+
+    pgrep 异常按“仍存活”处理（fail-closed）：宁可少删一次，也不动运行中实例的克隆。
+    """
+    if not SLUG_RE.match(slug):
+        raise ValueError(f"非法 slug：{slug}")
+    for pattern in (f"--test-instance {slug}( |$)", f"{config.APP_NAME}-dev-{slug}/CEF"):
+        result = subprocess.run(
+            ["pgrep", "-f", "--", pattern], capture_output=True, text=True
+        )
+        if result.returncode == 0:
+            return True
+        if result.returncode != 1:
+            print(
+                f"warning: pgrep 查询失败（rc={result.returncode}），按实例仍存活处理："
+                f"{result.stderr.strip()}",
+                file=sys.stderr,
+            )
+            return True
+    return False
+
+
+def _wait_slug_gone(slug: str, timeout: float = 2.0) -> bool:
+    """pkill 后等实例真正退出；返回是否已无活跃进程。"""
+    deadline = time.monotonic() + timeout
+    while slug_has_live_process(slug):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.1)
+    return True
+
+
+def iter_test_sign_clone_dirs() -> list[tuple[str, Path]]:
+    """扫描 $TMPDIR/../X 下属于本工具测试实例前缀的 code_sign_clone 目录。"""
+    base = config.sign_clone_base()
+    if not base.is_dir():
+        return []
+    prefix = config.test_sign_clone_prefix()
+    suffix = ".code_sign_clone"
+    found: list[tuple[str, Path]] = []
+    for path in sorted(base.iterdir()):
+        if path.is_symlink() or not path.is_dir():
+            continue
+        name = path.name
+        if not name.startswith(prefix) or not name.endswith(suffix):
+            continue
+        slug = name[len(prefix):-len(suffix)]
+        if SLUG_RE.match(slug):
+            found.append((slug, path))
+    return found
+
+
 def cleanup_slug(slug: str) -> None:
-    """删除一次协作运行产生的测试数据根 / 日志根（只认 uitest 生成的 slug）。"""
+    """收尾一次测试实例：数据根 / 日志根 / CEF 启动克隆 / url_fetcher 临时目录。
+
+    只认 uitest 生成的 slug。先收残留进程并等退出；实例仍活着时保留其克隆/临时目录，
+    避免删除运行中进程的代码签名快照或正在使用的临时文件。
+    """
     if not SLUG_RE.match(slug):
         raise ValueError(f"非法 slug：{slug}")
     # 协调器异常退出时 run_uitest 的 trap 可能没跑到：按 slug 收掉残留 App / CEF Helper。
-    _best_effort_pkill(f"--test-instance {slug}")
-    _best_effort_pkill(f"xhanHelper-dev-{slug}/CEF")
-    time.sleep(0.2)
-    for path in (config.data_root(slug), config.log_root(slug)):
+    _best_effort_pkill(f"--test-instance {slug}( |$)")
+    _best_effort_pkill(f"{config.APP_NAME}-dev-{slug}/CEF")
+    gone = _wait_slug_gone(slug)
+    paths = [config.data_root(slug), config.log_root(slug)]
+    if gone:
+        paths.append(config.sign_clone_root(slug))
+        paths.extend(config.chromium_url_fetcher_roots(slug))
+    else:
+        print(
+            f"warning: 测试实例 {slug} 仍在运行，保留 CEF 克隆/临时目录等待下次清理",
+            file=sys.stderr,
+        )
+    for path in paths:
         try:
-            shutil.rmtree(path)
+            if path.is_symlink():
+                path.unlink(missing_ok=True)
+            else:
+                shutil.rmtree(path)
         except FileNotFoundError:
             continue
         except OSError as exc:

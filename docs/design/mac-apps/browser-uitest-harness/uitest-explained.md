@@ -66,17 +66,23 @@
 
 ## 磁盘与构建缓存
 
-- 后端二进制按源码内容寻址（`.opencode/uitest/cache/backend/<key>/xhan-helper`），
-  同一份代码跨 run/slot 复用，保留最近 5 个 key。
+- 每分支固定工作区默认 **4G 预算**（`uitest.json` `branch_budget_gb` / `XHAN_UITEST_BRANCH_BUDGET_GB`）；
+  超限按 tmp → 旧报告 → 后端缓存 → DerivedData 清，仍超拒绝开跑；`uitestd status --disk` 可看占用。
+- 后端二进制固定单份覆盖 `.opencode/uitest/cache/backend/xhan-helper`（`xhan-helper.key` 记源码 key，
+  变了才重编；旧 `<key>/` 目录由 clean 清）。
 - App 构建的 DerivedData 固定在工作树 `.opencode/uitest/DerivedData`；删 worktree /
   `uitest-clean --all` 时一起清。
-- run 目录保留最近 5 份；旧 run 的 `slots/`、`backend-data/`、`build/` 自动清，
-  测试实例数据根在 run 结束后 `cleanup_slug` 删除（`--keep` 保留）。
+- run 目录只留最新 1 份（`latest` 软链指向它）；保留 run 的 `slots/`、`backend-data/` 自动清，
+  worker `TMPDIR` 指向分支 `.opencode/uitest/tmp/` 跑前/跑后清空。
+- 测试实例数据根/日志根/CEF 启动克隆（`$TMPDIR/../X/xhanx.cn.xHelperMac.dev.<slug>.code_sign_clone`）/
+  url_fetcher 临时目录在实例结束（正常/取消/超时/崩溃恢复）由 `cleanup_slug` 删除（活跃实例跳过克隆；
+  `--keep` 保留数据根）。
 - 可用空间低于 15G 时 `run_parallel.sh` / `run_uitest.sh` 直接拒绝开跑；
   `XHAN_UITEST_MIN_FREE_GB` 可调。
 - 清理：`make uitest-clean`；先看会删什么：
-  `client/xHelper/scripts/uitest/clean.sh --dry-run`；`--all` 额外清 CEF 缓存和 uitest
-  DerivedData。
+  `client/xHelper/scripts/uitest/clean.sh --dry-run`。默认不再删共享 SourcePackages/CEF 缓存与
+  daemon locks，纳入 TMPDIR 残留（peekaboo-see / xh-cef-*-probe / 测试前缀 url_fetcher）与测试前缀克隆；
+  `--all` 显式才额外清 CEF 缓存和当前 worktree DerivedData。
 
 ## 10 个巡逻区
 

@@ -82,14 +82,25 @@ client/xHelper/scripts/uitest/uitestd submit --worktree . --fast --wait --json
   `must_restore` 残留（派生字段除外）或归位失败 → 按失败算，走重跑 / flaky；
   `XHAN_UITEST_STATE_GATE=0` 关闸，`XHAN_UITEST_STATE_PROBE=0` 整体关闭。语义与字段政策见
   `docs/design/mac-apps/browser-uitest-harness/state-map.md`。
-- **磁盘与构建缓存**：后端二进制按源码内容寻址缓存在
-  `.opencode/uitest/cache/backend/<key>/xhan-helper`（保留最近 5 个，同代码跨 run/slot 复用）；
-  App 构建 DerivedData 固定在工作树 `.opencode/uitest/DerivedData`；run 目录默认保留最近
-  5 份，旧的 `slots/` / `backend-data/` 自动清；每个实例的数据根在 run 结束后由
-  `cleanup_slug` 删除（`--keep` 保留）。可用空间低于 15G 时直接拒绝开跑
-  （`XHAN_UITEST_MIN_FREE_GB` 可调）。清理入口：`make uitest-clean`；先看会删什么用
-  `client/xHelper/scripts/uitest/clean.sh --dry-run`，`--all` 额外清 CEF 缓存和 uitest
-  DerivedData。
+- **磁盘与构建缓存**：分支固定工作区（每分支默认 **4G 预算**，`uitest.json`/`uitest.local.json`
+  的 `branch_budget_gb` 或环境变量 `XHAN_UITEST_BRANCH_BUDGET_GB` 可改；`uitestd status --disk`
+  查看各 worktree 占用/预算/分项）：
+  - 后端二进制固定单份覆盖 `.opencode/uitest/cache/backend/xhan-helper`（`xhan-helper.key` 记源码
+    key，源码变了才重编；旧的多份 `<key>/` 目录由 clean 清掉，不再按 key 堆多份）；
+  - App DerivedData 固定 `.opencode/uitest/DerivedData`（原地增量复用）；报告
+    `.opencode/html/uitest-p0b/` 默认只留最新 1 份（`latest` 软链指向它），`slots/` /
+    `backend-data/` 自动清；worker `TMPDIR` 指向 `.opencode/uitest/tmp/`（跑前/跑后清空），
+    真实系统临时根保留在 `XHAN_UITEST_SYSTEM_TMPDIR`；
+  - 每个测试实例的 CEF 启动克隆（`$TMPDIR/../X/xhanx.cn.xHelperMac.dev.<slug>.code_sign_clone`）、
+    `chromium_chrome_url_fetcher_*`、数据根/日志根在实例结束（正常/取消/超时/daemon 恢复）由
+    `cleanup_slug` 收掉（先确认实例进程退出；仍在运行的实例跳过克隆删除；`--keep` 保留实例数据根）；
+  - 每次完整门前按 `tmp → 旧报告 → 后端缓存 → DerivedData` 顺序清到预算内，仍超则拒绝开跑；
+    可用空间低于 15G 也拒绝（`XHAN_UITEST_MIN_FREE_GB` 可调）；
+  - 清理入口 `make uitest-clean`（先看删什么用 `clean.sh --dry-run`）：默认清理旧 run/旧多份后端缓存/
+    测试数据根/测试前缀 CEF 克隆/TMPDIR 残留（`peekaboo-see`、`xh-cef-*-probe`、测试前缀
+    `chromium_chrome_url_fetcher_*`）/分支 tmp；**默认不再删共享** `~/Library/Caches/xhanHelper-uitest`
+    （SourcePackages/settings/locks）和 CEF 共享缓存；`--all` 显式才额外清 CEF 缓存与当前
+    worktree DerivedData（daemon locks 始终保留）。
 - **并发守卫**：完整门持有全局 `gate` 锁；协调器运行期间手动 `--ship/--regress` 会直接拒绝。
 - **一次性**：协调器跑完就退出；跨进程只靠 `jobs/` 目录 + flock，不是 daemon。
 
@@ -152,8 +163,10 @@ $UITESTD daemon uninstall [--force] [--purge]
   `--slots <effective>`/`--retry <snapshot>`；排队的 `auto` 在认领前解析。
 - **失败/超时/清理**：超时按 mode（fast/safe/targeted 30m、ship/intrusive 1h、deep/regress 4h；`--timeout` > env
   `XHAN_UITEST_QUEUE_TIMEOUT` > config > 默认，从认领起算，排队不计）；daemon 重启遗留 running 标
-  `interrupted` 不自动重排，queued 保留；清理钩子删 `<run_dir>/slots` + `adapter.cleanup_slug`，
-  失败写 `cleanup_error` 不改终态；`wait` 退出码 0/1/3/124；子进程被信号杀 `rc=128+sig` + `killed_by_signal`。
+  `interrupted` 不自动重排，queued 保留；清理钩子删 `<run_dir>/slots` + `adapter.cleanup_slug`
+  （数据根/日志根/CEF 启动克隆/url_fetcher 临时目录），失败写 `cleanup_error` 不改终态；
+  `wait` 退出码 0/1/3/124；子进程被信号杀 `rc=128+sig` + `killed_by_signal`。
+  `uitestd status --disk [--json]` 显示各 worktree 分支工作区占用与预算。
 - **生命周期/回滚**：B12 只管 state 目录与本次 run 直接产物，不跨 worktree 删构建缓存（各自
   `make uitest-clean`）；`daemon uninstall` 默认保留 queue.db/日志/config（queued 保留，重装继续），
   `--purge` 需队列为空或 `--force` 才清空删除；回滚到直接跑 = `daemon uninstall` 释放 gate；

@@ -17,6 +17,7 @@ GROUP_TITLES = {
     "test_browser_bridge.py": "浏览器 / 测试桥",
     "test_build_cache.py": "构建缓存",
     "test_catalog.py": "用例目录自身",
+    "test_clean.py": "磁盘清理与分支预算",
     "test_contracts.py": "契约基线",
     "test_coordinator.py": "并行门自身",
     "test_deep_probe.py": "深度探针",

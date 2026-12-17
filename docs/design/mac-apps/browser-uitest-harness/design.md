@@ -1027,6 +1027,14 @@ client/xHelper/scripts/uitest/run_parallel.sh --plan-only    # 只打印作业�
   `tests/xhan_helper/test_{a11y,artifacts,bills,browser_bridge,documents,panel_states,session,settings,visual}.py`、
   `intrusive-tier.md`、`state-map.md`、`README.md`、`CASES.md`、`uitest-explained.md`、
   `ui-coverage-roadmap.md`。
+- 2026-12-17（磁盘治理 / bug 096）：修复 CEF `code_sign_clone` 无清理（`cleanup_slug` 按实例生命周期清该
+  slug 克隆与 url_fetcher、等进程退出、活跃跳过；`clean.py` 全局只扫测试前缀 + 活跃保护）；`clean.py` 默认
+  保留共享 SourcePackages/CEF/daemon locks，纳入 TMPDIR 残留（peekaboo-see / xh-cef-*-probe / 测试前缀
+  url_fetcher）；后端单份缓存覆盖（`xhan-helper` + `xhan-helper.key`）、报告留最新 1 份 + `latest` 软链、
+  worker TMPDIR 指向分支 `.opencode/uitest/tmp` 跑前/跑后清空；每分支默认 4G 预算（`workspace.py enforce`，
+  顺序 tmp → 旧报告 → 后端缓存 → DerivedData，超限仍超拒绝开跑）与 `uitestd status --disk [--json]`。
+  详细表现/根因/验收见 `docs/bugs/096-cef-code-sign-clone-disk-leak.md` 与
+  `docs/bugs/096-cef-code-sign-clone-disk-leak.html`。
 
 ## UI 覆盖路线图（2026-12-11，已拍板）
 
@@ -1049,4 +1057,7 @@ P0/P1/P2 的缺口、批次、预算与验收标准见
 - 触发口径：侵入档与完整门（`--ship` / `--regress`）只在用户给出明确信号后跑；修失败先跑受影响分片，不把完整门当调试循环。
 - release 收口时更新 `AGENTS.md` 里的 UI 套件条数（当前 `--fast` 225 / `--ship` 225 / `--regress` 278；安全档 205；侵入 40）。
 - 状态基线（Phase B）：teardown 按会话基线归位，残留按失败算；`XHAN_UITEST_STATE_GATE=0` 关闸、`XHAN_UITEST_STATE_PROBE=0` 整体关闭；字段语义见 `docs/design/mac-apps/browser-uitest-harness/state-map.md`。
-- 磁盘/构建缓存：`XHAN_UITEST_MIN_FREE_GB`（默认 15）、`make uitest-clean`、后端内容寻址缓存 `.opencode/uitest/cache/backend`、per-worktree `.opencode/uitest/DerivedData`。
+- 磁盘/构建缓存：`XHAN_UITEST_MIN_FREE_GB`（默认 15）、`make uitest-clean`、后端单份缓存
+  `.opencode/uitest/cache/backend/xhan-helper`（`xhan-helper.key`）、per-worktree `.opencode/uitest/DerivedData`、
+  分支工作区默认 4G 预算（`branch_budget_gb` / `XHAN_UITEST_BRANCH_BUDGET_GB`）、`uitestd status --disk`；
+  CEF `code_sign_clone` 按测试实例生命周期由 `cleanup_slug` 清；`clean.sh` 默认不删共享缓存与 daemon locks。

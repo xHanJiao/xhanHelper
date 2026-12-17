@@ -64,6 +64,14 @@
 | `test_bookshelf_renders_books` | 两本书都渲染：书名/作者/进度文本（未读 + 百分比）。 | — | — |
 | `test_book_opens_reader` | 点书卡 → 书 tab → 正文标记可见。 | — | — |
 
+## test_browser_agent_tools（`test_browser_agent_tools.py`）
+
+| 用例 | 验证什么 | 标记 | 侵入理由（safe 为什么测不了） |
+|---|---|---|---|
+| `test_csp_strict_read_click_and_main_world_zero_footprint` | strict-CSP 页：生产快照/读取/点击/按文本点击全走 CDP；页面看不到主世界注入。 | — | — |
+| `test_form_fill_type_select_check_press_and_ref_stability` | CDP Input.* 表单语义：覆盖/中文输入/下拉/隐藏 checkbox/Enter 默认提交/受控事件可信。 | — | — |
+| `test_error_paths_are_explicit_and_next_call_recovers` | 无效 ref / 已关闭 tab 返回明确错误；重新 snapshot 后恢复可用。 | — | — |
+
 ## 浏览器 / 测试桥（`test_browser_bridge.py`）
 
 | 用例 | 验证什么 | 标记 | 侵入理由（safe 为什么测不了） |
@@ -99,6 +107,7 @@
 |---|---|---|---|
 | `test_backend_key_changes_with_source` | HEAD、tracked diff、untracked 文件都应改变缓存 key。 | — | — |
 | `test_prune_keeps_newest` | 只保留 mtime 最新的 N 个目录。 | — | — |
+| `test_single_latest_binary_current_and_mark` | 固定单份二进制用 key 文件判断是否最新：无文件/无执行位/key 变都算过期。 | — | — |
 
 ## test_build_settings（`test_build_settings.py`）
 
@@ -114,6 +123,32 @@
 | `test_collect_titles_and_markers` | 收集 docstring 首行与 pytest 标记；parametrize 不算运行标记。 | — | — |
 | `test_missing_intrusive_reason_fails_check` | 侵入用例没写理由：清单预检直接失败（理由可写在函数上或模块 pytestmark 上）。 | — | — |
 | `test_render_groups_and_escapes` | 渲染按文件分组、转义表格竖线、缺说明显式标出。 | — | — |
+
+## 磁盘清理与分支预算（`test_clean.py`）
+
+| 用例 | 验证什么 | 标记 | 侵入理由（safe 为什么测不了） |
+|---|---|---|---|
+| `test_cleanup_slug_removes_slug_artifacts_and_keeps_other_bundles` | cleanup_slug 清数据根/日志根/该 slug 的 CEF 克隆与 url_fetcher，不碰生产 App 克隆。 | — | — |
+| `test_cleanup_slug_uses_system_tmpdir_when_worker_tmpdir_overridden` | worker TMPDIR 指向分支 tmp 时，CEF 克隆仍按 XHAN_UITEST_SYSTEM_TMPDIR 的真实 X 定位并清理。 | — | — |
+| `test_slug_has_live_process_direct_and_fail_closed` | 活跃判定：精确匹配 slug 边界；pgrep 异常 fail-closed；非法 slug 抛错。 | — | — |
+| `test_slug_has_live_process_real_pgrep_exact_slug` | 真进程命令行带 --test-instance <slug> 时命中；前缀相邻的别的 slug 不误命中。 | — | — |
+| `test_system_temp_dir_ignores_tmp_override_and_uses_getconf` | override/TMPDIR 都是 /tmp 时不落成 /X，改走 getconf 解析真实用户临时根。 | — | — |
+| `test_cleanup_slug_keeps_clone_while_instance_still_live` | 实例进程没退出时保留克隆/临时目录并告警；数据根/日志根仍按原逻辑清。 | — | — |
+| `test_clean_keeps_shared_caches_locks_and_prunes_test_artifacts` | 默认 clean 保留共享缓存/locks、旧 dev 根与生产克隆，清旧 run/旧多份缓存/TMPDIR/克隆。 | — | — |
+| `test_clean_all_removes_derived_data_and_cef_but_keeps_locks` | --all 额外清 DerivedData 与 CEF 缓存；仍保留共享 SourcePackages 与 daemon locks。 | — | — |
+| `test_clean_skips_active_slug_clone_and_respects_runs_only` | 活跃实例的克隆跳过；--runs-only 只裁 run 与旧多份后端缓存。 | — | — |
+| `test_clean_dry_run_lists_without_deleting` | clean --dry-run 只打印 [dry-run] 清单，不删克隆/残留。 | — | — |
+| `test_workspace_budget_cleanup_order_and_dry_run` | 预算超限按 tmp→旧报告→后端缓存→DerivedData 清；dry-run 只报计划不删。 | — | — |
+| `test_workspace_budget_resolution_and_report` | 预算优先级 env > uitest.local.json > uitest.json > 默认 4G；非法值报错。 | — | — |
+| `test_workspace_latest_link_updates_atomically` | latest 软链指向最新报告目录，连续更新替换旧链接；真实目录不覆盖、告警。 | — | — |
+| `test_run_uitest_pids_parses_and_handles_failures` | _run_uitest_pids：rc=0 解析数字、rc=1 空集、rc=2 返回 None、非数字 token 跳过并告警。 | — | — |
+| `test_clean_skip_if_other_run_defers_prune` | 直接跑收尾：还有别的 run_uitest.sh 存活时跳过裁剪；只剩自己才裁旧报告。 | — | — |
+| `test_clean_skip_if_other_run_excludes_locks_wrapper_ancestor` | 真实 locks.py 风格包装父进程（argv 含 run_uitest.sh）不会被差集误当其它实例。 | — | — |
+| `test_ancestor_pids_failure_returns_none` | ps 失败或输出非数字：_ancestor_pids 返回 None 并告警（调用方据此保守跳过）。 | — | — |
+| `test_clean_skip_if_other_run_conservative_on_ancestor_failure` | 祖先查询失败时保守跳过裁剪、保留旧报告并告警。 | — | — |
+| `test_clean_skip_if_other_run_pgrep_error_is_conservative` | pgrep 查询失败时保守跳过裁剪并告警，不删任何报告。 | — | — |
+| `test_enforce_cli_returns_3_when_still_over` | 预算清理完可再生项仍超时，workspace enforce CLI 退出 3 并给出提示。 | — | — |
+| `test_disk_status_json_reports_worktree_budget` | uitestd status --disk --json 返回各 worktree 占用、预算与 breakdown。 | — | — |
 
 ## 契约基线（`test_contracts.py`）
 
@@ -162,7 +197,7 @@
 | `test_overall_rc_counts_rc1_without_failed_cases` | CEF/报告失败只有 rc=1、没有失败用例，门也必须红；环境失败归 3。 | — | — |
 | `test_stop_terminates_process_group` | 异常兜底会终止整个 worker 进程组（连 pytest 子进程），不是只杀外壳。 | — | — |
 | `test_cef_ok_uses_worker_failure_format` | worker 失败写的是 `FAIL: ...`（不含 cef_check）；最后一行不是 PASS 就必须红。 | — | — |
-| `test_env_marks_sharded_only_for_regress_jobs` | 分片标记只给 regress 作业，且不能丢掉协调器 base env（gate 锁 / PYTHONPATH）。 | — | — |
+| `test_env_marks_sharded_only_for_regress_jobs` | 分片标记只给 regress 作业；worker TMPDIR 指向分支 tmp，原系统临时根保留给清理。 | — | — |
 | `test_settings_precedence_and_retry_zero` | 配置覆盖顺序 CLI > 环境变量 > local > base；retry=0 合法（关闭重跑）。 | — | — |
 | `test_inventory_diff_report_is_bounded` | 清单 diff 最多列 40 条，余下只报总数（失败信息不刷屏）。 | — | — |
 | `test_inventory_reads_collected_nodeids` | collect-only 输出只取 nodeid 行，忽略统计尾行与空行。 | — | — |
@@ -172,6 +207,8 @@
 | `test_parse_junit_marks_timeout` | pytest-timeout 的失败消息单独标 timeout；普通断言失败不能被误标。 | — | — |
 | `test_pytest_timeout_contract` | 钉住 pytest-timeout 2.4.0 的失败消息：setup 与 call 都要能识别。 | — | — |
 | `test_timeout_job_is_red_and_not_retried` | 作业超时是终态失败：不重跑、不清理重跑现场，门按红算。 | — | — |
+| `test_env_resolves_real_system_tmpdir_when_tmpdir_missing` | base env 缺 TMPDIR（或 /tmp）时，不把 /tmp 当 X 根，改用 target 解析的真实临时根。 | — | — |
+| `test_run_job_uses_worker_env_even_exclusive` | run_job（exclusive / 重跑路径）也必须走 _env：TMPDIR 指向分支 tmp，系统根保留。 | — | — |
 | `test_run_job_timeout_kills_process_group` | 单作业路径超时：杀掉进程组，rc 记 1，并清理同 slug 残留。 | — | — |
 | `test_run_pool_marks_hung_job_timeout` | 并行路径同样按 deadline 收掉卡住的作业，报告拿 rc=1 而不是永远等。 | — | — |
 | `test_job_timeout_must_be_positive` | --job-timeout 0/负数会让作业一开跑就被杀；启动前直接拒绝。 | — | — |

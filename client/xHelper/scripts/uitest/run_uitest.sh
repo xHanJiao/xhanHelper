@@ -193,6 +193,8 @@ if [ -n "$OUT_OVERRIDE" ]; then
   OUT="$OUT_OVERRIDE"
 else
   OUT="$OUT_ROOT/$STAMP-$SLUG"
+  # 直接跑也走分支固定工作区预算；协调器/worker 传 --out 时由 run_parallel 统一检查。
+  python3 -m uitest.targets.xhan_helper.workspace enforce --root "$ROOT"
 fi
 
 # 磁盘满时构建/落库会半途失败，提前拒绝，并指到清理入口。
@@ -262,6 +264,9 @@ if command -v caffeinate >/dev/null; then
 fi
 
 mkdir -p "$OUT"
+if [ -z "$OUT_OVERRIDE" ]; then
+  python3 -m uitest.targets.xhan_helper.workspace latest --out-root "$OUT_ROOT" --target "$OUT" || true
+fi
 GATE_JSON="$OUT/gate.json"
 printf '[]\n' > "$GATE_JSON"
 
@@ -440,6 +445,12 @@ PYCLEAN
   else
     echo "warning: 实例未退出（pid=${PID}），保留 $BRIDGE_FILE" >&2
   fi
+  if [ -z "$OUT_OVERRIDE" ] && [ "$BUILD_ONLY" != "1" ] && [ "${XHAN_UITEST_SHARDED:-0}" != "1" ]; then
+    # 直接跑同样只留最新 1 份报告（协调器/worker 传 --out 时由 run_parallel 统一裁）；
+    # 其它直接跑还在并发时跳过，避免删到别人正在写的报告/backend-data。
+    python3 -m uitest.targets.xhan_helper.clean --root "$ROOT" --runs-only \
+      --skip-if-other-run >/dev/null || echo "warning: 裁剪旧报告失败" >&2
+  fi
 }
 trap cleanup EXIT
 
@@ -513,17 +524,16 @@ start_own_server() {
   SERVER="http://localhost:$port"
   SERVER_LOG="$OUT/dev-server.log"
   data_root="$OUT/backend-data"
-  # 后端二进制按源码内容寻址：同一份代码跨 run/slot 复用，不再每次留一个 50MB 文件。
+  # 后端二进制：每分支固定单份，覆盖更新（key 变了才重编，不再按 key 堆多份）。
   BIN_CACHE="$ROOT/.opencode/uitest/cache/backend"
   mkdir -p "$BIN_CACHE"
   KEY=$(python3 "$TARGET_DIR/build_cache.py" backend-key --root "$ROOT" 2>/dev/null || true)
   if [ -z "$KEY" ]; then
     KEY="fallback-$(date +%Y%m%d%H%M%S)"
   fi
-  BIN="$BIN_CACHE/$KEY/xhan-helper"
+  BIN="$BIN_CACHE/xhan-helper"
   echo "==> [dev] 从当前 worktree 起后端：${SERVER}（独立 SQLite 测试库）"
-  if [ ! -x "$BIN" ]; then
-    mkdir -p "$(dirname "$BIN")"
+  if ! python3 "$TARGET_DIR/build_cache.py" current --dir "$BIN_CACHE" --key "$KEY"; then
     TMP="$BIN.tmp.$$"
     if ! (cd "$ROOT/server" && go build -o "$TMP" ./cmd/xhan-helper/) >> "$OUT/gate-dev.log" 2>&1; then
       rm -f "$TMP"
@@ -531,8 +541,8 @@ start_own_server() {
       return 1
     fi
     mv "$TMP" "$BIN"
+    python3 "$TARGET_DIR/build_cache.py" mark --dir "$BIN_CACHE" --key "$KEY"
   fi
-  python3 "$TARGET_DIR/build_cache.py" prune --dir "$BIN_CACHE" --keep 5 || true
   # 生图旅程只碰本地假方舟：不花钱、不依赖 Ark 账号权限。端口由内核分配后回写。
   fake_port_file="$OUT/fake-ark.port"
   fake_log="$OUT/fake-ark.requests.jsonl"

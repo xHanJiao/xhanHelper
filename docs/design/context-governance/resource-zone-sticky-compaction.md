@@ -56,7 +56,7 @@
 
 **数据来源与构造**
 - `profile`：`buildProfilePackets(ctx, userID)`（`orchestrator_context.go`），每轮从 `profileFactRepo` 取，白名单字段值更新即替换。
-- `summary`：`buildSummaryPackets(ctx, req)`（现有 attach 规则：最近 `summary_attach_max_days` 内最多 `summary_attach_count=1` 条 + 去重）。**保留现有选条逻辑**（`quota_summary=1` 是“选哪条”，不是预算裁剪）；选中的摘要整条原文固定注入。
+- `summary`：`buildSummaryPackets(ctx, req)`（现有 attach 规则：最近 `summary_attach_max_days` 内最多 `summary_attach_count=1` 条 + 去重）。**保留现有选条逻辑**（`quota_summary=1` 是“选哪条”，不是预算裁剪）；选中的摘要整条原文固定注入。（2026-12-18 后续变更：本轮历史已含 compaction checkpoint 时跳过摘要 sticky；新 session 无 checkpoint 时仍注入，见文末「后续变更」。）
 - 两者每轮重新构建，不从上一条 XMLContext 增量携带（避免旧画像/旧摘要残留）。
 
 **渲染与拼接顺序**
@@ -194,3 +194,15 @@
 - **LLM 调用 / 上下文**：profile + 会话摘要注入位置从 system prompt 迁到 user 消息资源区 sticky 块（system prompt 纯静态）；compaction 摘要输入口径自动/手动打平（只总结对话正文，当前 user 统一 `[时间] 原文`）。
 - **架构 / 数据模型**：无新建表；`promptbuilder` 移除 `StableContextXML`/`ContextProvider` 动态上下文槽；`ctxflow.ParseResourceZone` 不再解析 profile/summaries。
 - **说明**：上述行为变化需要同步到 `AGENTS.md` 的「架构：一次聊天的链路 / 配置 / 数据模型」相关描述，release 收口时对账；本功能分支不直接改 `AGENTS.md`。
+
+## 后续变更
+
+### 2026-12-18 · 摘要子系统定位收敛与死代码清理（用户拍板 A）
+
+- **判断**：连续长对话的上下文压缩已由 compaction 接管；`conversation_summaries` 保留为跨 session 续接（新 session `SkipHistory` 时注入）、worker 历史检索（`unified_search` summary 域 / `get_summary`）、文档批注背景上下文。
+- **主会话跳过重复摘要**：`RunRequest.CompactionCheckpoint`（`controller/chat.go` 按 `LoadHistory` 结果 `loaded.Compaction != nil` 传入）为 true 时，`buildStickyResourceXML` 不调用 `buildSummaryPackets`；profile 照常注入；新 session（无 checkpoint）仍注入摘要；每轮日志 `buildSummaryPackets` 不再出现。
+- **删除死代码与配置**：
+  - `chat.summary_relevance_threshold` / `chat.summary_relevance_history_n`（`config.go` / `conf/config.yaml`）、`OrchestratorConfig` 对应字段与合并/默认值逻辑；
+  - `Orchestrator.checkSummaryRelevance`、`embedHistoryUserMessages` 及其结构体字段和单测；
+  - `chat.max_summary_rounds` 与 `MessageSearchTool.maxSummaryRounds`（常量参数只传未用，`NewMessageSearchTool` 去掉后两个参数）。
+- **测试**：`sticky_resource_zone_test.go` 新增 `TestStickyResourceZone_SkipsSummaryWhenCompactionCheckpoint`（true 跳过摘要保留 profile；false 恢复注入）。

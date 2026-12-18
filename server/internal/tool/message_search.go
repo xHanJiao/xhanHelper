@@ -32,21 +32,14 @@ type ToolMessageOutput struct {
 
 // MessageSearchTool — LLM 可主动调用的历史消息检索工具
 type MessageSearchTool struct {
-	msgRepo          *service.MessageRepo
-	convRepo         *service.ConversationRepo
-	maxSummaryRounds int
-	embedder         app.Embedder
-	vectorStore      app.VectorStore
+	msgRepo     *service.MessageRepo
+	convRepo    *service.ConversationRepo
+	embedder    app.Embedder
+	vectorStore app.VectorStore
 }
 
-func NewMessageSearchTool(msgRepo *service.MessageRepo, convRepo *service.ConversationRepo, embedder app.Embedder, vectorStore app.VectorStore, historyRounds, maxSummaryRounds int) *MessageSearchTool {
-	if maxSummaryRounds <= 0 {
-		maxSummaryRounds = historyRounds / 2
-		if maxSummaryRounds < 1 {
-			maxSummaryRounds = 1
-		}
-	}
-	return &MessageSearchTool{msgRepo: msgRepo, convRepo: convRepo, embedder: embedder, vectorStore: vectorStore, maxSummaryRounds: maxSummaryRounds}
+func NewMessageSearchTool(msgRepo *service.MessageRepo, convRepo *service.ConversationRepo, embedder app.Embedder, vectorStore app.VectorStore) *MessageSearchTool {
+	return &MessageSearchTool{msgRepo: msgRepo, convRepo: convRepo, embedder: embedder, vectorStore: vectorStore}
 }
 
 func (t *MessageSearchTool) Name() string { return "message_search" }

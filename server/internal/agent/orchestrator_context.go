@@ -92,23 +92,6 @@ func (o *Orchestrator) tryEmbedContent(ctx context.Context, userMsgContent strin
 	return nil
 }
 
-// embedHistoryUserMessages 从 VectorStore 中按 ID 查最近 N 条用户消息的 embedding
-func (o *Orchestrator) embedHistoryUserMessages(messages []llm.Message, n int) [][]float64 {
-	if o.vectorStore == nil {
-		return nil
-	}
-	var result [][]float64
-	for i := len(messages) - 1; i >= 0 && len(result) < n; i-- {
-		if messages[i].Role == "user" && messages[i].ID != "" {
-			vec, ok := o.vectorStore.GetVector(model.VectorPrefixMessage + messages[i].ID)
-			if ok && len(vec) > 0 {
-				result = append(result, vec)
-			}
-		}
-	}
-	return result
-}
-
 // prepareUserMsg 创建用户消息并设置 WindowSize/SessionStart Extra 字段。
 func (o *Orchestrator) prepareUserMsg(req *RunRequest) *model.Message {
 	userMsg := mkUserMsg(req)
@@ -184,10 +167,11 @@ func (o *Orchestrator) buildSummaryPackets(ctx context.Context, req *RunRequest)
 
 // buildStickyResourceXML 构建资源区 sticky 块（profile + 会话摘要）：每轮 fresh 重建、
 // 固定完整注入资源区最前，不参与任何预算/配额裁剪（也不随 resource_zone.enabled 关闭）。
+// 已有 compaction checkpoint 时跳过摘要（同 session 内 checkpoint 更全更新鲜）；
 // 确定性排序（profile 按层/字段、summary 按时间）；依赖仓库为 nil 时（replay/测试场景）跳过，返回空串。
 func (o *Orchestrator) buildStickyResourceXML(ctx context.Context, req *RunRequest) string {
 	var pkts []retrieval.ContextPacket
-	if o.summaryRepo != nil {
+	if o.summaryRepo != nil && !req.CompactionCheckpoint {
 		pkts = append(pkts, o.buildSummaryPackets(ctx, req)...)
 	}
 	if o.profileFactRepo != nil {
@@ -442,46 +426,6 @@ func (o *Orchestrator) buildProfilePackets(ctx context.Context, userID string) [
 		return ni < nj
 	})
 	return packets
-}
-
-// checkSummaryRelevance 用 embedding 窗口检查摘要与当前对话的相关性。
-// 取当前消息 + 最近 N 条历史用户消息的 embedding，
-// 分别与摘要 embedding 做余弦相似度，取最大值判断是否 >= 阈值。
-func (o *Orchestrator) checkSummaryRelevance(
-	ctx context.Context,
-	summary *model.ConversationSummary,
-	req *RunRequest,
-	queryVec []float64,
-) bool {
-	summaryVec := o.getOrEmbedSummary(ctx, summary)
-	if len(summaryVec) == 0 {
-		// embed 失败，乐观附着
-		return true
-	}
-
-	// 收集查询向量窗口：上游已嵌入的 queryVec + 最近 N 条历史
-	var queryVecs [][]float64
-	if len(queryVec) > 0 {
-		queryVecs = append(queryVecs, queryVec)
-	}
-	if o.summaryRelevanceHistoryN > 0 {
-		queryVecs = append(queryVecs, o.embedHistoryUserMessages(req.Messages, o.summaryRelevanceHistoryN)...)
-	}
-
-	if len(queryVecs) == 0 {
-		// 无查询向量，乐观附着
-		return true
-	}
-
-	// 计算 max 相似度
-	maxSim := 0.0
-	for _, v := range queryVecs {
-		if sim := cosineSimilarity(v, summaryVec); sim > maxSim {
-			maxSim = sim
-		}
-	}
-
-	return maxSim >= o.summaryRelevanceThreshold
 }
 
 // dedupSummaries 相邻摘要按 embedding 余弦相似度判重：相似度 >= 阈值时丢弃较旧者，保留最新。

@@ -34,7 +34,7 @@ func setupMessageSearchTool(t *testing.T) (*MessageSearchTool, func()) {
 	}
 	msgRepo := service.NewMessageRepo(db)
 	convRepo := service.NewConversationRepo(db)
-	return NewMessageSearchTool(msgRepo, convRepo, &mockEmbedder{}, &mockMsgVS{}, 50, 25), func() {}
+	return NewMessageSearchTool(msgRepo, convRepo, &mockEmbedder{}, &mockMsgVS{}), func() {}
 }
 
 func seedMessages(t *testing.T, repo *service.MessageRepo, userID string) {

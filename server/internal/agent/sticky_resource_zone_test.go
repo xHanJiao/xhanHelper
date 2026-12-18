@@ -160,6 +160,28 @@ func TestStickyResourceZone_NotTrimmedAndBudgetFirst(t *testing.T) {
 	})
 }
 
+func TestStickyResourceZone_SkipsSummaryWhenCompactionCheckpoint(t *testing.T) {
+	o, _ := setupStickyTestOrchestrator(t)
+	ctx := context.Background()
+	req := &RunRequest{UserID: "u1", ConversationID: "c1", UserMessageContent: "继续", CompactionCheckpoint: true}
+	xml := derefXML(o.buildUserMessage(ctx, req, nil).XMLContext)
+	for _, want := range []string{"<profile", "小明", "<user_query>"} {
+		if !strings.Contains(xml, want) {
+			t.Errorf("compaction checkpoint 生效时 profile 仍应注入 %q:\n%s", want, xml)
+		}
+	}
+	if strings.Contains(xml, "<summaries") || strings.Contains(xml, "近期摘要：讨论了函数级暴露") {
+		t.Errorf("compaction checkpoint 生效时不应重复注入 sticky 摘要:\n%s", xml)
+	}
+
+	// 新 session（无 checkpoint）仍注入摘要承担跨 session 续接。
+	req.CompactionCheckpoint = false
+	xml = derefXML(o.buildUserMessage(ctx, req, nil).XMLContext)
+	if !strings.Contains(xml, "<summaries") || !strings.Contains(xml, "近期摘要：讨论了函数级暴露") {
+		t.Errorf("无 compaction checkpoint 时应注入 sticky 摘要:\n%s", xml)
+	}
+}
+
 func TestStickyResourceZone_FreshRebuildIgnoresPreviousXML(t *testing.T) {
 	o, db := setupStickyTestOrchestrator(t)
 	ctx := context.Background()

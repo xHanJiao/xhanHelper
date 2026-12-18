@@ -74,6 +74,10 @@ type RunRequest struct {
 	// PrevZonePackets 在 Run 内从 Window.PrevEventXML 解析一次，供资源区复用（避免同一条 XML 解析两遍）。
 	PrevZonePackets []retrieval.ContextPacket
 
+	// CompactionCheckpoint 本轮历史已加载 compaction checkpoint（controller 按 LoadHistory 结果传入）。
+	// 同 session 内 checkpoint 已覆盖旧对话，sticky 摘要不再重复注入；新 session（SkipHistory）仍注入摘要承担跨 session 续接。
+	CompactionCheckpoint bool
+
 	// PinnedEventIDs — 用户 event.enable 关注的事件（Conversation.Extra.EventFocus.Enabled）。
 	// 每轮无条件 full 注入；权威来源只在这里，不从上一轮 XML 推断。
 	PinnedEventIDs []string
@@ -215,11 +219,9 @@ type Orchestrator struct {
 	compactionFailCooldown  time.Duration // 自动压缩失败冷却；<=0 用默认 10 分钟
 
 	// 摘要附着控制
-	summaryAttachCount        int
-	summaryAttachMaxDays      int
-	summaryRelevanceThreshold float64
-	summaryRelevanceHistoryN  int
-	summaryDedupThreshold     float64
+	summaryAttachCount    int
+	summaryAttachMaxDays  int
+	summaryDedupThreshold float64
 
 	// 公共资源区控制
 	resourceZoneEnabled bool
@@ -264,8 +266,6 @@ type OrchestratorConfig struct {
 	EventLister               EventLister               // 事件全量列表（短输入/检索失败兜底）
 	SummaryAttachCount        int                       // 摘要附着条数上限，默认 10
 	SummaryAttachMaxDays      int                       // 摘要附着时间窗口（天），默认 3
-	SummaryRelevanceThreshold float64                   // 摘要相关性阈值，默认 0.5
-	SummaryRelevanceHistoryN  int                       // 相关性检查的历史消息窗口，默认 5
 	SummaryDedupThreshold     float64                   // 摘要附着去重阈值，默认 0.85
 	ResourceZoneEnabled       bool                      // 公共资源区开关
 	ResourceZoneBudget        int                       // 资源区总预算帽（chars）
@@ -312,62 +312,60 @@ func New(cfg *OrchestratorConfig) *Orchestrator {
 		profileFacts = cfg.ProfileFactRepo
 	}
 	return &Orchestrator{
-		flashClient:               cfg.FlashClient,
-		proClient:                 cfg.ProClient,
-		registry:                  cfg.Registry,
-		systemPromptBuilder:       cfg.PromptBuilder,
-		msgRepo:                   cfg.MsgRepo,
-		convRepo:                  cfg.ConvRepo,
-		subMsgRepo:                cfg.MsgRepo,
-		subConvRepo:               cfg.ConvRepo,
-		embedder:                  cfg.Embedder,
-		vectorStore:               cfg.VectorStore,
-		embeddingRepo:             cfg.EmbeddingRepo,
-		maxIterations:             cfg.MaxIterations,
-		defaultTemperature:        cfg.Temperature,
-		defaultMaxTokens:          cfg.MaxTokens,
-		contextWindow:             cfg.ContextWindow,
-		strongContextWindow:       cfg.StrongContextWindow,
-		maxConcurrency:            cfg.ToolMaxConcurrency,
-		onChatEnd:                 cfg.OnChatEnd,
-		verifyEnabled:             cfg.VerifyEnabled,
-		verifyMaxRetries:          cfg.VerifyMaxRetries,
-		verifyModel:               cfg.VerifyModel,
-		toolExcludes:              cfg.ToolExcludes,
-		enforceMainLoopTools:      true,
-		subAgentOnlyClientTools:   cfg.SubAgentOnlyClientTools,
-		debugPersistJSON:          cfg.DebugPersistJSON,
-		debugJSONSink:             cfg.DebugJSONSink,
-		clientBridge:              cfg.ClientBridge,
-		clientToolTimeout:         time.Duration(cfg.ClientToolTimeoutSecs) * time.Second,
-		subAgentMaxIterations:     cfg.SubAgentMaxIterations,
-		subAgentTimeout:           time.Duration(cfg.SubAgentTimeoutSecs) * time.Second,
-		subAgentCleanupTimeout:    10 * time.Second,
-		summaryRepo:               cfg.SummaryRepo,
-		memRepo:                   cfg.MemRepo,
-		contextRetriever:          cfg.ContextRetriever,
-		contextFormatter:          cfg.ContextFormatter,
-		eventLister:               cfg.EventLister,
-		summaryAttachCount:        cfg.SummaryAttachCount,
-		summaryAttachMaxDays:      cfg.SummaryAttachMaxDays,
-		summaryRelevanceThreshold: cfg.SummaryRelevanceThreshold,
-		summaryRelevanceHistoryN:  cfg.SummaryRelevanceHistoryN,
-		summaryDedupThreshold:     cfg.SummaryDedupThreshold,
-		resourceZoneEnabled:       cfg.ResourceZoneEnabled,
-		resourceZoneBudget:        cfg.ResourceZoneBudget,
-		resourceZoneBudgets:       cfg.ResourceZoneBudgets,
-		resourceZoneQuotas:        cfg.ResourceZoneQuotas,
-		profileFactRepo:           profileFacts,
-		imageStore:                cfg.ImageStore,
-		activity:                  cfg.Activity,
-		compRepo:                  cfg.CompRepo,
-		compactionThreshold:       cfg.CompactionThresholdTokens,
-		compactionKeepTokens:      cfg.CompactionKeepTokens,
-		compactionMaxOutput:       cfg.CompactionMaxOutputTokens,
-		compactionDisabled:        cfg.BackgroundTasksDisabled,
-		compactionTimeout:         120 * time.Second,
-		compactionLocks:           newCompactionLockSet(),
-		compactionSem:             make(chan struct{}, 2),
+		flashClient:             cfg.FlashClient,
+		proClient:               cfg.ProClient,
+		registry:                cfg.Registry,
+		systemPromptBuilder:     cfg.PromptBuilder,
+		msgRepo:                 cfg.MsgRepo,
+		convRepo:                cfg.ConvRepo,
+		subMsgRepo:              cfg.MsgRepo,
+		subConvRepo:             cfg.ConvRepo,
+		embedder:                cfg.Embedder,
+		vectorStore:             cfg.VectorStore,
+		embeddingRepo:           cfg.EmbeddingRepo,
+		maxIterations:           cfg.MaxIterations,
+		defaultTemperature:      cfg.Temperature,
+		defaultMaxTokens:        cfg.MaxTokens,
+		contextWindow:           cfg.ContextWindow,
+		strongContextWindow:     cfg.StrongContextWindow,
+		maxConcurrency:          cfg.ToolMaxConcurrency,
+		onChatEnd:               cfg.OnChatEnd,
+		verifyEnabled:           cfg.VerifyEnabled,
+		verifyMaxRetries:        cfg.VerifyMaxRetries,
+		verifyModel:             cfg.VerifyModel,
+		toolExcludes:            cfg.ToolExcludes,
+		enforceMainLoopTools:    true,
+		subAgentOnlyClientTools: cfg.SubAgentOnlyClientTools,
+		debugPersistJSON:        cfg.DebugPersistJSON,
+		debugJSONSink:           cfg.DebugJSONSink,
+		clientBridge:            cfg.ClientBridge,
+		clientToolTimeout:       time.Duration(cfg.ClientToolTimeoutSecs) * time.Second,
+		subAgentMaxIterations:   cfg.SubAgentMaxIterations,
+		subAgentTimeout:         time.Duration(cfg.SubAgentTimeoutSecs) * time.Second,
+		subAgentCleanupTimeout:  10 * time.Second,
+		summaryRepo:             cfg.SummaryRepo,
+		memRepo:                 cfg.MemRepo,
+		contextRetriever:        cfg.ContextRetriever,
+		contextFormatter:        cfg.ContextFormatter,
+		eventLister:             cfg.EventLister,
+		summaryAttachCount:      cfg.SummaryAttachCount,
+		summaryAttachMaxDays:    cfg.SummaryAttachMaxDays,
+		summaryDedupThreshold:   cfg.SummaryDedupThreshold,
+		resourceZoneEnabled:     cfg.ResourceZoneEnabled,
+		resourceZoneBudget:      cfg.ResourceZoneBudget,
+		resourceZoneBudgets:     cfg.ResourceZoneBudgets,
+		resourceZoneQuotas:      cfg.ResourceZoneQuotas,
+		profileFactRepo:         profileFacts,
+		imageStore:              cfg.ImageStore,
+		activity:                cfg.Activity,
+		compRepo:                cfg.CompRepo,
+		compactionThreshold:     cfg.CompactionThresholdTokens,
+		compactionKeepTokens:    cfg.CompactionKeepTokens,
+		compactionMaxOutput:     cfg.CompactionMaxOutputTokens,
+		compactionDisabled:      cfg.BackgroundTasksDisabled,
+		compactionTimeout:       120 * time.Second,
+		compactionLocks:         newCompactionLockSet(),
+		compactionSem:           make(chan struct{}, 2),
 	}
 }
 

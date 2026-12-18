@@ -96,19 +96,16 @@ type VectorConfig struct {
 
 // ChatConfig — 对话配置
 type ChatConfig struct {
-	HistoryRounds             int      `yaml:"history_rounds"`              // 加载历史消息轮数，默认 10
-	RecentUserMsgs            int      `yaml:"recent_user_msgs"`            // 新窗口注入资源区的最近轮数（user + AI 最终回复），默认 3
-	MaxWindowRounds           int      `yaml:"max_window_rounds"`           // 扩张窗口上限，默认 100
-	MaxSummaryRounds          int      `yaml:"max_summary_rounds"`          // 单次摘要覆盖上限，0=等于 history_rounds
-	SessionGapMinutes         int      `yaml:"session_gap_minutes"`         // session 间隔阈值（分钟），默认 30；超过则重置窗口并触发 session_end 提取
-	SummaryAttachCount        int      `yaml:"summary_attach_count"`        // 摘要附着条数上限，默认 1
-	SummaryAttachMaxDays      int      `yaml:"summary_attach_max_days"`     // 摘要附着时间窗口（天），默认 3
-	SummaryRelevanceThreshold float64  `yaml:"summary_relevance_threshold"` // 摘要相关性余弦相似度阈值，默认 0.5
-	SummaryRelevanceHistoryN  int      `yaml:"summary_relevance_history_n"` // 相关性检查的历史消息窗口大小，默认 5
-	SummaryDedupThreshold     float64  `yaml:"summary_dedup_threshold"`     // 摘要附着去重余弦相似度阈值（相邻摘要更相似则丢弃较旧者），默认 0.85
-	ToolExcludes              []string `yaml:"tool_excludes"`               // 对 LLM 隐藏的工具名列表（控 token 成本），默认空
-	SubAgentOnlyClientTools   []string `yaml:"subagent_only_client_tools"`  // 对主循环隐藏的客户端工具组（plan/work 共用同一工具集，开关对两者同样生效）；P3 起主循环固定 fs 只读 + shell.run + browser.list_tabs。填 [fs, shell] 可进一步隐藏
-	ImageReplayRounds         int      `yaml:"image_replay_rounds"`         // 历史消息重放图片的最近轮数，默认 10（图片 token 烧钱，不随文本缓存复用）
+	HistoryRounds           int      `yaml:"history_rounds"`             // 加载历史消息轮数，默认 10
+	RecentUserMsgs          int      `yaml:"recent_user_msgs"`           // 新窗口注入资源区的最近轮数（user + AI 最终回复），默认 3
+	MaxWindowRounds         int      `yaml:"max_window_rounds"`          // 扩张窗口上限，默认 100
+	SessionGapMinutes       int      `yaml:"session_gap_minutes"`        // session 间隔阈值（分钟），默认 30；超过则重置窗口并触发 session_end 提取
+	SummaryAttachCount      int      `yaml:"summary_attach_count"`       // 摘要附着条数上限，默认 1
+	SummaryAttachMaxDays    int      `yaml:"summary_attach_max_days"`    // 摘要附着时间窗口（天），默认 3
+	SummaryDedupThreshold   float64  `yaml:"summary_dedup_threshold"`    // 摘要附着去重余弦相似度阈值（相邻摘要更相似则丢弃较旧者），默认 0.85
+	ToolExcludes            []string `yaml:"tool_excludes"`              // 对 LLM 隐藏的工具名列表（控 token 成本），默认空
+	SubAgentOnlyClientTools []string `yaml:"subagent_only_client_tools"` // 对主循环隐藏的客户端工具组（plan/work 共用同一工具集，开关对两者同样生效）；P3 起主循环固定 fs 只读 + shell.run + browser.list_tabs。填 [fs, shell] 可进一步隐藏
+	ImageReplayRounds       int      `yaml:"image_replay_rounds"`        // 历史消息重放图片的最近轮数，默认 10（图片 token 烧钱，不随文本缓存复用）
 }
 
 // ArchiveConfig — 会话自动归档配置
@@ -697,9 +694,6 @@ func merge(dst, src *Config) {
 	if src.Chat.MaxWindowRounds != 0 {
 		dst.Chat.MaxWindowRounds = src.Chat.MaxWindowRounds
 	}
-	if src.Chat.MaxSummaryRounds != 0 {
-		dst.Chat.MaxSummaryRounds = src.Chat.MaxSummaryRounds
-	}
 	if src.Chat.SessionGapMinutes != 0 {
 		dst.Chat.SessionGapMinutes = src.Chat.SessionGapMinutes
 	}
@@ -708,12 +702,6 @@ func merge(dst, src *Config) {
 	}
 	if src.Chat.SummaryAttachMaxDays != 0 {
 		dst.Chat.SummaryAttachMaxDays = src.Chat.SummaryAttachMaxDays
-	}
-	if src.Chat.SummaryRelevanceThreshold > 0 {
-		dst.Chat.SummaryRelevanceThreshold = src.Chat.SummaryRelevanceThreshold
-	}
-	if src.Chat.SummaryRelevanceHistoryN != 0 {
-		dst.Chat.SummaryRelevanceHistoryN = src.Chat.SummaryRelevanceHistoryN
 	}
 	if src.Chat.SummaryDedupThreshold > 0 {
 		dst.Chat.SummaryDedupThreshold = src.Chat.SummaryDedupThreshold
@@ -1206,12 +1194,6 @@ func validate(cfg *Config) error {
 	}
 	if cfg.Chat.SummaryAttachMaxDays == 0 {
 		cfg.Chat.SummaryAttachMaxDays = 3
-	}
-	if cfg.Chat.SummaryRelevanceThreshold == 0 {
-		cfg.Chat.SummaryRelevanceThreshold = 0.5
-	}
-	if cfg.Chat.SummaryRelevanceHistoryN == 0 {
-		cfg.Chat.SummaryRelevanceHistoryN = 5
 	}
 	if cfg.Chat.SummaryDedupThreshold == 0 {
 		cfg.Chat.SummaryDedupThreshold = 0.85

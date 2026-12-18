@@ -94,13 +94,10 @@ snowflake:
 chat:
   history_rounds: 10
   recent_user_msgs: 3 # 新窗口注入资源区的最近轮数（user + 非 tool call 的 AI 最终回复，不重放完整轮）
-  max_summary_rounds: 5 # 单次摘要最多覆盖的 user message 条数，N/2, 目前无用
   max_window_rounds: 800 # 扩张窗口上限轮数（agent 复杂任务需要长上下文；缓存命中后成本可控）
   session_gap_minutes: 30 # session 间隔阈值（分钟），超过则重置窗口并触发 session_end 提取
   summary_attach_count: 1 # 摘要附着条数上限
   summary_attach_max_days: 3 # 摘要附着时间窗口（天）
-  summary_relevance_threshold: 0.5 # 摘要相关性余弦相似度阈值
-  summary_relevance_history_n: 5 # 相关性检查的历史消息窗口大小
   summary_dedup_threshold: 0.85 # 摘要附着去重阈值（相邻摘要更相似则丢弃较旧者）
   subagent_only_client_tools: [] # 对主循环隐藏的客户端工具组（plan/work 共用同一工具集，开关对两者同样生效）；P3 起主循环固定 fs 只读（glob/grep/read）+ shell.run + browser.list_tabs。填 [fs, shell] 可进一步隐藏
   image_replay_rounds: 10 # 历史消息重放图片的最近轮数（图片 token 不复用文本缓存，全量重放每轮都烧钱）

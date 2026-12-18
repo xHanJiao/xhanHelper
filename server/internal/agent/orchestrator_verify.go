@@ -42,7 +42,8 @@ func (o *Orchestrator) verifyAndMaybeRetry(
 ) bool {
 	if state.verifyRetries >= o.verifyMaxRetries {
 		log.Printf("[verify] max retries reached (%d/%d), accepting draft", state.verifyRetries, o.verifyMaxRetries)
-		state.lastAssistantMsgID = o.saveAssistantMsg(ctx, req.ConversationID, req.UserID, msg, traceFromResult(retrieveResult), req.HiddenRound)
+		state.lastAssistantMsgID = o.saveAssistantMsg(ctx, req.ConversationID, req.UserID, msg, traceFromResult(retrieveResult))
+		o.markTurnFinal(state, &msg)
 		return true
 	}
 
@@ -92,7 +93,8 @@ func (o *Orchestrator) verifyAndMaybeRetry(
 	if err != nil {
 		log.Printf("[verify] LLM call error: %v", err)
 		o.sendVerifyEvent(events, "done", state.verifyRetries, "")
-		state.lastAssistantMsgID = o.saveAssistantMsg(ctx, req.ConversationID, req.UserID, msg, traceFromResult(retrieveResult), req.HiddenRound)
+		state.lastAssistantMsgID = o.saveAssistantMsg(ctx, req.ConversationID, req.UserID, msg, traceFromResult(retrieveResult))
+		o.markTurnFinal(state, &msg)
 		return true
 	}
 
@@ -100,7 +102,8 @@ func (o *Orchestrator) verifyAndMaybeRetry(
 	if err := json.Unmarshal([]byte(verifyMsg.Content), &vr); err != nil {
 		log.Printf("[verify] parse result error: %v, raw=%s", err, verifyMsg.Content)
 		o.sendVerifyEvent(events, "done", state.verifyRetries, "")
-		state.lastAssistantMsgID = o.saveAssistantMsg(ctx, req.ConversationID, req.UserID, msg, traceFromResult(retrieveResult), req.HiddenRound)
+		state.lastAssistantMsgID = o.saveAssistantMsg(ctx, req.ConversationID, req.UserID, msg, traceFromResult(retrieveResult))
+		o.markTurnFinal(state, &msg)
 		return true
 	}
 
@@ -108,20 +111,21 @@ func (o *Orchestrator) verifyAndMaybeRetry(
 
 	// 通过：无幻觉且完成
 	if vr.Complete && len(vr.Hallucinations) == 0 {
-		o.saveVerifyFeedback(ctx, req.ConversationID, req.UserID, "检验通过：无幻觉，回复完整", systemPrompt, verifyInstructions+"\n\n"+verifyPrompt, req.HiddenRound)
+		o.saveVerifyFeedback(ctx, req.ConversationID, req.UserID, "检验通过：无幻觉，回复完整", systemPrompt, verifyInstructions+"\n\n"+verifyPrompt)
 		log.Printf("[verify] round %d passed", state.verifyRetries)
 		o.sendVerifyEvent(events, "done", state.verifyRetries, "")
-		state.lastAssistantMsgID = o.saveAssistantMsg(ctx, req.ConversationID, req.UserID, msg, traceFromResult(retrieveResult), req.HiddenRound)
+		state.lastAssistantMsgID = o.saveAssistantMsg(ctx, req.ConversationID, req.UserID, msg, traceFromResult(retrieveResult))
+		o.markTurnFinal(state, &msg)
 		return true
 	}
 
 	// 不通过：存档草稿（IsInternal），注入反馈，继续
 	log.Printf("[verify] round %d failed: complete=%v hallucinations=%d missing=%d", state.verifyRetries, vr.Complete, len(vr.Hallucinations), len(vr.MissingAspects))
 	o.sendVerifyEvent(events, "retry", state.verifyRetries, vr.Suggestion)
-	o.saveAssistantMsgInternal(ctx, req.ConversationID, req.UserID, msg, traceFromResult(retrieveResult), req.HiddenRound)
+	o.saveAssistantMsgInternal(ctx, req.ConversationID, req.UserID, msg, traceFromResult(retrieveResult))
 
 	feedback := o.buildVerifyFeedback(vr)
-	o.saveVerifyFeedback(ctx, req.ConversationID, req.UserID, feedback, systemPrompt, verifyInstructions+"\n\n"+verifyPrompt, req.HiddenRound)
+	o.saveVerifyFeedback(ctx, req.ConversationID, req.UserID, feedback, systemPrompt, verifyInstructions+"\n\n"+verifyPrompt)
 	state.msgs = append(state.msgs, llm.Message{Role: "assistant", Content: msg.Content})
 	state.msgs = append(state.msgs, llm.Message{
 		Role:    "user",
@@ -165,7 +169,7 @@ func (o *Orchestrator) sendVerifyEvent(events chan<- *llm.StreamEvent, status st
 }
 
 // saveVerifyFeedback 将检验反馈存为内部系统消息（含检验请求 request_json），调试页可见
-func (o *Orchestrator) saveVerifyFeedback(ctx context.Context, convID, userID, feedback, systemPrompt, userPrompt string, hidden bool) {
+func (o *Orchestrator) saveVerifyFeedback(ctx context.Context, convID, userID, feedback, systemPrompt, userPrompt string) {
 	if o.msgRepo == nil || convID == "" {
 		return
 	}
@@ -187,7 +191,7 @@ func (o *Orchestrator) saveVerifyFeedback(ctx context.Context, convID, userID, f
 		Role:           "system",
 		Content:        feedback,
 		IsInternal:     true,
-		Status:         msgStatusFor(hidden),
+		Status:         model.MsgStatusNormal,
 	}
 	if err := o.msgRepo.Create(ctx, msg); err != nil {
 		log.Printf("[verify] save feedback error: %v", err)

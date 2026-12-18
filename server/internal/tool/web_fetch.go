@@ -67,23 +67,20 @@ func (t *WebTool) fetch(ctx context.Context, args json.RawMessage) *Result {
 			fmt.Sprintf("标题「%s」、正文 %d 字符", title, utf8.RuneCountInString(content)), "")
 	}
 
-	// 去掉页面外壳（APP 引导、互动计数、推荐位、弹幕表情墙），再按上限截断
+	// 去掉页面外壳（APP 引导、互动计数、推荐位、弹幕表情墙）；截断/落 raw 由 RawContentWrapper 负责。
 	content = cleanArticleContent(content)
 
-	truncated := utf8.RuneCountInString(content) > t.maxContentChars
-	content = truncateRunes(content, t.maxContentChars)
 	note := ""
 	if content == "" {
 		note = "该页面没有可提取的正文"
 	}
 
 	data, err := json.Marshal(struct {
-		URL       string `json:"url"`
-		Title     string `json:"title"`
-		Content   string `json:"content"`
-		Truncated bool   `json:"truncated,omitempty"`
-		Note      string `json:"note,omitempty"`
-	}{URL: target, Title: title, Content: content, Truncated: truncated, Note: note})
+		URL     string `json:"url"`
+		Title   string `json:"title"`
+		Content string `json:"content"`
+		Note    string `json:"note,omitempty"`
+	}{URL: target, Title: title, Content: content, Note: note})
 	if err != nil {
 		log.Printf("[web] fetch 结果序列化失败: %v", err)
 		return &Result{Success: false, Error: "抓取结果序列化失败"}

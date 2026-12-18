@@ -133,74 +133,58 @@ func TestStubToolResultForHistory(t *testing.T) {
 	}
 }
 
-// 历史回放：assistant 行给出 tool_call_id → 函数名，tool 行据此换 stub；
-// stubForHistory=false（replay 实验）保持全文。
-func TestBuildMessagesForFlash_StubsToolResultForHistory(t *testing.T) {
+// 历史回放不做 replay stub / 截断：落库原字节原样送模型（首次发送前已由 ProjectionWrapper 换 stub，
+// 超预算结果已由默认投影转成 raw_contents 指针）。UI 下发仍走 StubToolResultForHistory。
+func TestBuildMessagesForFlash_ReplaysToolResultVerbatim(t *testing.T) {
 	page := strings.Repeat("<p>正文</p>", 500)
 	tcs := `[{"id":"call_1","type":"function","function":{"name":"html__get","arguments":"{}"}}]`
+	original := htmlResultPage(page)
 	history := []model.Message{
 		{ID: "a", Role: "user", Content: "把第三段改一下"},
 		{ID: "b", Role: "assistant", Content: "", ToolCallsJSON: &tcs},
-		{ID: "c", Role: "tool", Content: htmlResultPage(page), ToolCallID: strPtr("call_1")},
+		{ID: "c", Role: "tool", Content: original, ToolCallID: strPtr("call_1")},
 	}
 
-	msgs := BuildMessagesForFlash(history, 20000, true, true)
+	msgs := BuildMessagesForFlash(history, true)
 	if len(msgs) != 3 {
 		t.Fatalf("消息数 %d", len(msgs))
 	}
 	if msgs[2].Role != "tool" || msgs[2].ToolCallID != "call_1" {
 		t.Fatalf("原生 FC 结构不能变: %+v", msgs[2])
 	}
-	if !strings.Contains(msgs[2].Content, `"html_omitted":true`) || strings.Contains(msgs[2].Content, `"html":`) {
-		t.Fatalf("历史里应是 stub，实际 %.120s", msgs[2].Content)
-	}
-
-	plain := BuildMessagesForFlash(history, 20000, true, false)
-	if !strings.Contains(plain[2].Content, `"html":`) {
-		t.Fatal("stubForHistory=false 应保留全文")
+	if msgs[2].Content != original {
+		t.Fatalf("历史重放应保留原字节（不再换 stub）: %.120s", msgs[2].Content)
 	}
 }
 
-// 孤儿 tool 行（映射不到函数名）只按大小兜底，不让请求非法。
-func TestBuildMessagesForFlash_OrphanToolFallsBackToSize(t *testing.T) {
+func TestBuildMessagesForFlash_OrphanToolPreserved(t *testing.T) {
+	content := strings.Repeat("x", 3000)
 	history := []model.Message{
-		{ID: "c", Role: "tool", Content: strings.Repeat("x", 3000), ToolCallID: strPtr("call_missing")},
+		{ID: "c", Role: "tool", Content: content, ToolCallID: strPtr("call_missing")},
 	}
-	msgs := BuildMessagesForFlash(history, 2000, true, true)
-	if !strings.Contains(msgs[0].Content, `"omitted":true`) {
-		t.Fatalf("超预算的孤儿行应换通用 stub: %.80s", msgs[0].Content)
+	msgs := BuildMessagesForFlash(history, true)
+	if msgs[0].Content != content {
+		t.Fatalf("孤儿 tool 行也应原样保留（不再按大小截断）: %.80s", msgs[0].Content)
 	}
 }
 
-// 一个 assistant 带多个 tool_calls、tool 行乱序：按 id 映射，不依赖顺序。
 func TestBuildMessagesForFlash_MultipleToolCallsOutOfOrder(t *testing.T) {
 	tcs := `[{"id":"call_html","function":{"name":"html__get","arguments":"{}"}},` +
 		`{"id":"call_note","function":{"name":"note__get","arguments":"{}"}}]`
 	note := `{"success":true,"data":{"id":"n1","content":"笔记正文"}}`
+	page := htmlResultPage(strings.Repeat("<p>正文</p>", 500))
 	history := []model.Message{
 		{ID: "a", Role: "assistant", ToolCallsJSON: &tcs},
 		{ID: "b", Role: "tool", Content: note, ToolCallID: strPtr("call_note")},
-		{ID: "c", Role: "tool", Content: htmlResultPage(strings.Repeat("<p>正文</p>", 500)), ToolCallID: strPtr("call_html")},
+		{ID: "c", Role: "tool", Content: page, ToolCallID: strPtr("call_html")},
 	}
-	msgs := BuildMessagesForFlash(history, 20000, true, true)
+	msgs := BuildMessagesForFlash(history, true)
 
-	if !strings.Contains(msgs[2].Content, `"html_omitted":true`) {
-		t.Fatalf("按 id 应命中 html 行，实际 %.80s", msgs[2].Content)
+	if msgs[2].Content != page {
+		t.Fatalf("按 id 顺序重放原字节，实际 %.80s", msgs[2].Content)
 	}
 	if msgs[1].Content != note {
 		t.Fatalf("另一个工具的结果不该被动: %.80s", msgs[1].Content)
-	}
-}
-
-// 映射缺失（老数据 / 解析失败）的 html.get：走通用 stub，而不是头尾残片。
-func TestBuildMessagesForFlash_UnmappedHTMLGetFallsBackToGenericStub(t *testing.T) {
-	page := htmlResultPage(strings.Repeat("<p>正文</p>", 3000)) // > 20000 字符
-	history := []model.Message{
-		{ID: "c", Role: "tool", Content: page, ToolCallID: strPtr("call_unknown")},
-	}
-	msgs := BuildMessagesForFlash(history, 20000, true, true)
-	if !strings.Contains(msgs[0].Content, `"omitted":true`) || strings.Contains(msgs[0].Content, `"html":`) {
-		t.Fatalf("超预算且无映射应换通用 stub: %.120s", msgs[0].Content)
 	}
 }
 

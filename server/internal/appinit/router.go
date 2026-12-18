@@ -231,6 +231,7 @@ func InitRouter(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 		UserRepo:            repos.User,
 		MessageDebugHandler: messageDebugHandler,
 		CronRunner:          agents.CronRunner,
+		CompactionRepo:      repos.Compaction,
 		AuthMiddleware:      authMW,
 		AdminMiddleware:     monitor.AdminOnly(cfg.Server.AdminUsers),
 	})

@@ -528,8 +528,8 @@ func sortBlocks(blocks []Block) {
 
 // sortPacketsByType 对同一类型块内的 packet 做稳定排序（硬约束：块内顺序必须确定且可重现，保证缓存稳定）。
 // 各类型排序规则：
-//   - profile：按 (层, 字段名) 排序——层号小的先注入（A 身份 → F 骨架），
-//     超预算时从尾部丢，保证身份类字段留到最后
+//   - profile：按 (层, 字段名) 排序——层号小的先注入（A 身份 → F 骨架）；
+//     profile 为 sticky 块完整注入，不参与预算裁剪
 //   - summary：按 SummaryMeta.CreatedAt 时间旧→新，与 buildSummaryPackets 的阅读顺序一致（确定性 + 语义保持）
 //   - 检索类（memory/note/history/theme）：Score 降序 → 同分按 ID 字母序（保证确定性）
 //   - datetime/notice：单 item，无需排序

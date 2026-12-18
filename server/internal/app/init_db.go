@@ -54,6 +54,8 @@ func AllModels() []any {
 		&model.LlmModelPrice{},
 		&model.ImageAsset{},
 		&model.ImageRef{},
+		&model.RawContent{},
+		&model.ConversationCompaction{},
 	}
 }
 

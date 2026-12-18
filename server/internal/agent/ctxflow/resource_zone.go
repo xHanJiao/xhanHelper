@@ -21,48 +21,44 @@ import (
 // 增量式构建：只解析上一条消息的 XMLContext（零额外 DB 读），
 // 与本轮检索 merge 后写入当前消息。资源区为 LLM 的显式工作记忆。
 
-// ZoneQuotas 资源区每类型条目上限（数据驱动，见 phase-10 文档）。
+// ZoneQuotas 资源区可裁剪类型的每类型条目上限（数据驱动，见 phase-10 文档）。
+// summary 为 sticky 块（选条由 chat.summary_attach_count 控制），不进 merge/quota。
 type ZoneQuotas struct {
-	Summary int
-	Memory  int
-	Note    int
+	Memory int
+	Note   int
 }
 
-// DefaultZoneQuotas 默认配额：note 5 / memory 3 / summary 1。
+// DefaultZoneQuotas 默认配额：note 5 / memory 3。
 func DefaultZoneQuotas() ZoneQuotas {
-	return ZoneQuotas{Summary: 1, Memory: 3, Note: 5}
+	return ZoneQuotas{Memory: 3, Note: 5}
 }
 
-// ZoneBudgets 资源区每类型字符预算（chars，UTF-8 rune count）。
-// 数据依据（近30天实测）：note p75 272×10、memory p75 62×8、summary p75 265×2、
-// profile 块 p90 1407。各类型独立封顶，防止跨类挤占。
+// ZoneBudgets 资源区可裁剪类型的每类型字符预算（chars，UTF-8 rune count）。
+// 数据依据（近30天实测）：note p75 272×10、memory p75 62×8。
+// 各类型独立封顶，防止跨类挤占；profile/summary 为 sticky 块，固定完整注入不参与预算。
 type ZoneBudgets struct {
-	Profile int
-	Summary int
-	Memory  int
-	Note    int
-	Event   int
+	Memory int
+	Note   int
+	Event  int
 }
 
 // DefaultZoneBudgets 默认预算（与 config/validate 对齐）：
-// profile 3000 / summary 500 / memory 3000 / note 0 / event 18000。
+// memory 3000 / note 0 / event 18000（profile/summary 为 sticky，不参与裁剪）。
 func DefaultZoneBudgets() ZoneBudgets {
-	return ZoneBudgets{Profile: 3000, Summary: 500, Memory: 3000, Note: 0, Event: 18000}
+	return ZoneBudgets{Memory: 3000, Note: 0, Event: 18000}
 }
 
-// zoneContainer XML 反解容器：只提取资源类块（profile/memories/notes/summaries/events/recent），
-// history/datetime/notice/user_query 忽略（不进资源区）。
+// zoneContainer XML 反解容器：只提取可裁剪资源块（memories/notes/events/recent），
+// profile/summaries 为 sticky 块（每轮 fresh 重建，不从上一条携带），history/datetime/notice/user_query 忽略。
 type zoneContainer struct {
-	Profile   *profileBlock   `xml:"profile"`
-	Memories  *memoriesBlock  `xml:"memories"`
-	Notes     *notesBlock     `xml:"notes"`
-	Summaries *summariesBlock `xml:"summaries"`
-	Events    *eventsBlock    `xml:"events"`
-	Recent    *recentBlock    `xml:"recent"`
+	Memories *memoriesBlock `xml:"memories"`
+	Notes    *notesBlock    `xml:"notes"`
+	Events   *eventsBlock   `xml:"events"`
+	Recent   *recentBlock   `xml:"recent"`
 }
 
-// ParseResourceZone 从历史 XMLContext 提取资源类块，还原为 packets（保持块内原有顺序）。
-// 返回 nil 表示无资源或解析失败（解析失败打日志降级，不允许静默）。
+// ParseResourceZone 从历史 XMLContext 提取可裁剪资源类块，还原为 packets（保持块内原有顺序）。
+// profile/summaries 是 sticky 块，忽略不携带（下一轮 fresh 重建）；返回 nil 表示无资源或解析失败（解析失败打日志降级，不允许静默）。
 func ParseResourceZone(xmlText string) []retrieval.ContextPacket {
 	if strings.TrimSpace(xmlText) == "" {
 		return nil
@@ -75,22 +71,6 @@ func ParseResourceZone(xmlText string) []retrieval.ContextPacket {
 	}
 
 	var pkts []retrieval.ContextPacket
-	if c.Profile != nil {
-		for i := range c.Profile.Items {
-			it := &c.Profile.Items[i]
-			pkts = append(pkts, retrieval.ContextPacket{
-				ID:   it.Key,
-				Type: TypeProfile,
-				Text: it.Value,
-				Meta: retrieval.ProfileMeta{
-					Key:       it.Key,
-					Value:     it.Value,
-					Source:    it.Source,
-					UpdatedAt: parseZoneDate(it.UpdatedAt),
-				},
-			})
-		}
-	}
 	if c.Memories != nil {
 		for i := range c.Memories.Items {
 			it := &c.Memories.Items[i]
@@ -119,26 +99,6 @@ func ParseResourceZone(xmlText string) []retrieval.ContextPacket {
 					Content:   it.Content,
 					Topic:     it.Topic,
 					CreatedAt: parseZoneDate(it.Date),
-				},
-			})
-		}
-	}
-	if c.Summaries != nil {
-		for i := range c.Summaries.Items {
-			it := &c.Summaries.Items[i]
-			pkts = append(pkts, retrieval.ContextPacket{
-				ID:    it.ID,
-				Type:  TypeSummary,
-				Text:  it.Content,
-				Score: it.Score,
-				Meta: retrieval.SummaryMeta{
-					SummaryID:       it.ID,
-					SummaryText:     it.Content,
-					CoverFromMsgID:  it.CoverFrom,
-					CoverToMsgID:    it.CoverTo,
-					ParentSummaryID: it.ParentSummaryID,
-					Topics:          it.Topics,
-					CreatedAt:       parseZoneDateTime(it.CreatedAt),
 				},
 			})
 		}
@@ -252,11 +212,9 @@ func zoneContent(pkt retrieval.ContextPacket) string {
 	return pkt.Text
 }
 
-// zoneQuota 返回类型配额；类型不进资源区返回 0。
+// zoneQuota 返回类型配额；类型不进资源区（含 sticky 的 profile/summary）返回 0。
 func zoneQuota(pkt retrieval.ContextPacket, q ZoneQuotas) int {
 	switch pkt.Type {
-	case TypeSummary:
-		return q.Summary
 	case TypeMemory:
 		return q.Memory
 	case TypeNote:
@@ -265,9 +223,6 @@ func zoneQuota(pkt retrieval.ContextPacket, q ZoneQuotas) int {
 		// 事件配额由 EventSource 按注入形态（full/hit/summary/index）自己控制，
 		// 资源区不再二次裁剪（设计 §6.10）。
 		return 1 << 30
-	case TypeProfile:
-		// 画像字段数天然少（8-9 个），不参与条数 quota
-		return 1 << 30
 	case TypeRecent:
 		// recent 为窗口首条注入的固定 3 条，量小且定，不参与条数 quota
 		return 1 << 30
@@ -275,34 +230,18 @@ func zoneQuota(pkt retrieval.ContextPacket, q ZoneQuotas) int {
 	return 0
 }
 
-// zoneBudget 返回类型预算；非资源类型返回 0。
-func zoneBudget(pkt retrieval.ContextPacket, b ZoneBudgets) int {
-	switch pkt.Type {
-	case TypeProfile:
-		return b.Profile
-	case TypeSummary:
-		return b.Summary
-	case TypeMemory:
-		return b.Memory
-	case TypeNote:
-		return b.Note
-	case TypeEvent:
-		return b.Event
-	}
-	return 0
-}
-
-// zoneTypeOrder 资源区类型展示顺序（profile 稳定层最先，时间线阅读）。
+// zoneTypeOrder 资源区类型展示顺序（profile/summary 为 sticky 前置块；其余为可裁剪资源，时间线阅读）。
 var zoneTypeOrder = []string{TypeProfile, TypeSummary, TypeRecent, TypeEvent, TypeMemory, TypeNote}
 
 // MergeResourceZone 旧资源（prev，时间线序）+ 本轮检索（fresh）→ 去重 + quota + 时间线序。
 // 规则：
+//   - profile/summary 是 sticky 块，每轮 fresh 重建，不进 merge/quota/预算（忽略传入的这两类）
 //   - 同 key（ID 优先，旧 XML 降级内容匹配）只保留一份；fresh 中的新版本替换 prev 中旧版本
 //     （保留原位置，时间线稳定），全新的追加到尾部
-//   - 每类型超过 quota 时从头部（最旧）丢弃（profile 不参与 quota）
+//   - 每类型超过 quota 时从头部（最旧）丢弃
 //   - 输出按类型分组（同类型连续，组内旧→新），类型顺序 zoneTypeOrder——LLM 阅读最自然
 func MergeResourceZone(prev, fresh []retrieval.ContextPacket, q ZoneQuotas) []retrieval.ContextPacket {
-	if q.Summary == 0 && q.Memory == 0 && q.Note == 0 {
+	if q.Memory == 0 && q.Note == 0 {
 		q = DefaultZoneQuotas()
 	}
 
@@ -338,6 +277,10 @@ func MergeResourceZone(prev, fresh []retrieval.ContextPacket, q ZoneQuotas) []re
 		if pkt.Type == TypeEvent {
 			continue
 		}
+		// sticky 块每轮 fresh 重建，不参与 merge/quota/预算。
+		if pkt.Type == TypeProfile || pkt.Type == TypeSummary {
+			continue
+		}
 		if zoneQuota(pkt, q) <= 0 {
 			continue
 		}
@@ -350,6 +293,9 @@ func MergeResourceZone(prev, fresh []retrieval.ContextPacket, q ZoneQuotas) []re
 		add(pkt)
 	}
 	for _, pkt := range fresh {
+		if pkt.Type == TypeProfile || pkt.Type == TypeSummary {
+			continue // sticky 块不进 merge
+		}
 		if zoneQuota(pkt, q) <= 0 {
 			continue
 		}
@@ -365,19 +311,17 @@ func MergeResourceZone(prev, fresh []retrieval.ContextPacket, q ZoneQuotas) []re
 		add(pkt)
 	}
 
-	// quota：每类型从头部砍到上限（profile quota 极大，不砍）
+	// quota：每类型从头部砍到上限（event/recent 不参与 quota）
 	preQuota := flattenGroups(groups)
 	for typ, list := range groups {
 		quota := 0
 		switch typ {
-		case TypeSummary:
-			quota = q.Summary
 		case TypeMemory:
 			quota = q.Memory
 		case TypeNote:
 			quota = q.Note
 		default:
-			continue // profile 不参与 quota
+			continue
 		}
 		if len(list) > quota {
 			groups[typ] = list[len(list)-quota:]
@@ -419,15 +363,17 @@ func FormatResourceZone(pkts []retrieval.ContextPacket) string {
 	return buf.String()
 }
 
-// budgetTypePriority 总预算兜底砍序：memory > note > summary > profile > event
+// budgetTypePriority 总预算兜底砍序（仅可裁剪类型）：memory > note > event
 // （memory 数量多价值密度低先砍，事件是最高价值资源最后砍）。
-var budgetTypePriority = []string{TypeMemory, TypeNote, TypeSummary, TypeProfile, TypeEvent}
+// profile/summary 为 sticky 块，不在裁剪范围内（不参与任何预算）。
+var budgetTypePriority = []string{TypeMemory, TypeNote, TypeEvent}
 
 // BudgetResourceZone 两阶段预算：
-//  1. per-type：每类型独立从最旧砍到该类预算内（防止跨类挤占，notes 满不伤 summary/profile）
+//  1. per-type：每类型独立从最旧砍到该类预算内（防止跨类挤占）
 //  2. 总预算兜底：仍超 totalChars 时按 budgetTypePriority 从最旧砍
 //
 // 输入 pkts 需为 MergeResourceZone 输出（类型分组、组内时间线序）。
+// sticky 块（profile/summary）不参与裁剪，调用方不把它们传入（或传入也不会被砍）。
 // 预算单位：UTF-8 字符数（rune count，中文 1 字 = 1）。
 func BudgetResourceZone(pkts []retrieval.ContextPacket, budgets ZoneBudgets, totalChars int) (out []retrieval.ContextPacket) {
 	if len(pkts) == 0 {
@@ -463,9 +409,6 @@ func BudgetResourceZone(pkts []retrieval.ContextPacket, budgets ZoneBudgets, tot
 			if !demoteLastSummary(pkts) {
 				pkts = dropLastUnprotectedEvent(pkts)
 			}
-		} else if victim == TypeProfile {
-			// 画像从尾部丢（先丢偏好/骨架），与 per-type 截断保持一致
-			pkts = dropLastOfType(pkts, victim)
 		} else {
 			pkts = dropFirstOfType(pkts, victim)
 		}
@@ -494,8 +437,6 @@ func budgetPerType(pkts []retrieval.ContextPacket, budgets ZoneBudgets) []retrie
 			groups[typ] = trimEventGroup(list, budget)
 			continue
 		}
-		// 画像按层排序（A→F）：超预算从尾部丢，先丢偏好/骨架，身份类（A/B/C）留到最后。
-		tailDrop := typ == TypeProfile
 		for {
 			if len(list) == 0 {
 				break
@@ -503,11 +444,7 @@ func budgetPerType(pkts []retrieval.ContextPacket, budgets ZoneBudgets) []retrie
 			if utf8.RuneCountInString(FormatResourceZone(list)) <= budget {
 				break
 			}
-			if tailDrop {
-				list = list[:len(list)-1]
-			} else {
-				list = list[1:] // 砍最旧
-			}
+			list = list[1:] // 砍最旧
 		}
 		groups[typ] = list
 	}
@@ -521,10 +458,6 @@ func budgetPerType(pkts []retrieval.ContextPacket, budgets ZoneBudgets) []retrie
 
 func zoneBudgetOf(typ string, b ZoneBudgets) int {
 	switch typ {
-	case TypeProfile:
-		return b.Profile
-	case TypeSummary:
-		return b.Summary
 	case TypeMemory:
 		return b.Memory
 	case TypeNote:
@@ -532,7 +465,7 @@ func zoneBudgetOf(typ string, b ZoneBudgets) int {
 	case TypeEvent:
 		return b.Event
 	}
-	return 0
+	return 0 // profile/summary 为 sticky，不做 per-type 裁剪
 }
 
 func hasType(pkts []retrieval.ContextPacket, typ string) bool {
@@ -547,15 +480,6 @@ func hasType(pkts []retrieval.ContextPacket, typ string) bool {
 func dropFirstOfType(pkts []retrieval.ContextPacket, typ string) []retrieval.ContextPacket {
 	for i, p := range pkts {
 		if p.Type == typ {
-			return append(pkts[:i], pkts[i+1:]...)
-		}
-	}
-	return pkts
-}
-
-func dropLastOfType(pkts []retrieval.ContextPacket, typ string) []retrieval.ContextPacket {
-	for i := len(pkts) - 1; i >= 0; i-- {
-		if pkts[i].Type == typ {
 			return append(pkts[:i], pkts[i+1:]...)
 		}
 	}

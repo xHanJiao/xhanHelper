@@ -236,6 +236,12 @@ func (r *ConversationRepo) BeginPurge(ctx context.Context, convID string) (scope
 		if e := tx.Where("conversation_id IN ?", scope).Delete(&model.Artifact{}).Error; e != nil {
 			return e
 		}
+		if e := purgeRawContentsByScope(tx, scope); e != nil {
+			return e
+		}
+		if e := purgeCompactionsByScope(tx, scope); e != nil {
+			return e
+		}
 		return nil
 	})
 	return
@@ -283,8 +289,24 @@ func (r *ConversationRepo) FinishPurge(ctx context.Context, scope []string) erro
 		if e := tx.Unscoped().Where("conversation_id IN ?", scope).Delete(&model.Artifact{}).Error; e != nil {
 			return e
 		}
+		if e := purgeRawContentsByScope(tx, scope); e != nil {
+			return e
+		}
+		if e := purgeCompactionsByScope(tx, scope); e != nil {
+			return e
+		}
 		return tx.Where("id IN ?", scope).Delete(&model.Conversation{}).Error
 	})
+}
+
+// purgeRawContentsByScope 无痕/物理删除：按 ref_type=conversation + scope 硬删原文（隐私要求不留软删残卷）。
+func purgeRawContentsByScope(tx *gorm.DB, scope []string) error {
+	if len(scope) == 0 {
+		return nil
+	}
+	return tx.Unscoped().
+		Where("ref_type = ? AND ref_id IN ?", model.RawContentRefConversation, scope).
+		Delete(&model.RawContent{}).Error
 }
 
 // GetExtra — 读取会话的 extra 数据
@@ -399,4 +421,15 @@ func (r *ConversationRepo) ListSubConversations(ctx context.Context, limit, offs
 		rows = rows[:limit]
 	}
 	return rows, hasMore, nil
+}
+
+// purgeCompactionsByScope 无痕/物理删除：按会话 scope 硬删 compaction 记录（普通软删/归档保留）。
+func purgeCompactionsByScope(tx *gorm.DB, scope []string) error {
+	if len(scope) == 0 {
+		return nil
+	}
+	if err := tx.Where("conversation_id IN ?", scope).Delete(&model.ConversationCompaction{}).Error; err != nil {
+		return err
+	}
+	return nil
 }

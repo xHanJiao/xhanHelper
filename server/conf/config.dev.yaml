@@ -38,8 +38,13 @@ image_gen:
 chat:
   session_gap_minutes: 30      # session 间隔阈值（分钟）
 
+# dev 走查测试用：调小压缩阈值/保留尾段，几轮短对话就能触发手动/自动压缩（prod 默认 150000 / 15000）
+compaction:
+  threshold_tokens: 40000    # 本轮 prompt+completion ≥ 40000 触发自动压缩（系统提示+检索基线约 24-28k，20k 会每轮误触发）
+  keep_tokens: 300           # 手动压缩/尾段保留预算（短对话即可手动压）
+
 subagent:
-  explore_max_iterations: 3 # dev 测试：调小轮数便于触发预算耗尽/超时，验证 task_id 续跑
+  explore_max_iterations: 15 # 14 轮工具 + 第 15 轮强制收敛（与 base config.yaml 一致）
   user_context_enabled: true # 与 base config.yaml 一致
 
 # 语音聊天（豆包 TTS + 流式 ASR）：终端环境已配置 DOUBAO_VOICE_API_KEY

@@ -118,6 +118,10 @@ type streamChunk struct {
 		PromptCacheHitTokens  int `json:"prompt_cache_hit_tokens"`
 		PromptCacheMissTokens int `json:"prompt_cache_miss_tokens"`
 	} `json:"usage"`
+	// Error — 200 后 SSE 中出现的错误（如上下文超限）；不能忽略，否则模型静默空回复。
+	Error *struct {
+		Message string `json:"message"`
+	} `json:"error"`
 }
 
 // callStreamAPI — 真正的流式 API 调用，读取 SSE chunk 实时推送
@@ -211,6 +215,10 @@ func (c *baseClient) readSSEStream(ctx context.Context, body io.ReadCloser, even
 		var chunk streamChunk
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
 			continue
+		}
+		if chunk.Error != nil && chunk.Error.Message != "" {
+			sendStreamEvent(events, &StreamEvent{Type: "error", Error: chunk.Error.Message})
+			return
 		}
 
 		if chunk.Usage != nil {

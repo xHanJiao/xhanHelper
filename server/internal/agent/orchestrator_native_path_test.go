@@ -95,7 +95,7 @@ func TestSaveAssistantMsg_ToolCallsJSON_FromNativeToolCalls(t *testing.T) {
 	}}
 	msg := llm.Message{Role: "assistant", Content: "好的", ToolCalls: tcs}
 
-	o.saveAssistantMsg(context.Background(), "c1", "u1", msg, nil, false)
+	o.saveAssistantMsg(context.Background(), "c1", "u1", msg, nil)
 
 	if len(repo.saved) != 1 {
 		t.Fatalf("应保存 1 条, got %d", len(repo.saved))
@@ -179,7 +179,7 @@ func TestSaveAssistantMsg_PersistsReasoningEncryptedUsageTrace(t *testing.T) {
 	}
 	trace := &ctxflow.RetrieveTrace{Providers: []ctxflow.ProviderTrace{{Name: "memory", Type: "search"}}}
 
-	o.saveAssistantMsg(context.Background(), "c1", "u1", msg, trace, false)
+	o.saveAssistantMsg(context.Background(), "c1", "u1", msg, trace)
 
 	if len(repo.saved) != 1 {
 		t.Fatalf("应保存 1 条, got %d", len(repo.saved))
@@ -204,7 +204,7 @@ func TestSaveAssistantMsg_PersistsReasoningEncryptedUsageTrace(t *testing.T) {
 
 func TestSaveAssistantMsg_CreateError_ReturnsEmpty(t *testing.T) {
 	o := newCorePathOrch(failingMsgRepo{})
-	mid := o.saveAssistantMsg(context.Background(), "c1", "u1", llm.Message{Role: "assistant", Content: "x"}, nil, false)
+	mid := o.saveAssistantMsg(context.Background(), "c1", "u1", llm.Message{Role: "assistant", Content: "x"}, nil)
 	if mid != "" {
 		t.Errorf("落库失败应返回空 msgID, got %q", mid)
 	}
@@ -219,7 +219,7 @@ func TestSaveAssistantMsg_DebugJSONSubmittedAfterCreate(t *testing.T) {
 
 	reqJSON := `{"messages":[]}`
 	msg := llm.Message{Role: "assistant", Content: "x", RequestJSON: &reqJSON}
-	mid := o.saveAssistantMsg(context.Background(), "c1", "u1", msg, nil, false)
+	mid := o.saveAssistantMsg(context.Background(), "c1", "u1", msg, nil)
 
 	if mid == "" {
 		t.Fatal("应返回 msgID")

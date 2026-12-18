@@ -14,6 +14,7 @@ type AdminExtraRoutesConfig struct {
 	UserRepo            *service.UserRepo
 	MessageDebugHandler *MessageDebugHandler
 	CronRunner          *agent.CronRunner
+	CompactionRepo      *service.ConversationCompactionRepo
 	AuthMiddleware      gin.HandlerFunc
 	AdminMiddleware     gin.HandlerFunc
 }
@@ -31,5 +32,6 @@ func RegisterAdminExtraRoutes(rc *AdminExtraRoutesConfig) {
 		admin.GET("/hooks", func(c *gin.Context) {
 			view.JSONOK(c, rc.CronRunner.GetHookStatus())
 		})
+		admin.GET("/conversations/:id/compactions", listConversationCompactions(rc.CompactionRepo))
 	}
 }

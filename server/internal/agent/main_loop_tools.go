@@ -1,10 +1,6 @@
 package agent
 
-import (
-	"slices"
-
-	"xhan-helper/internal/tool"
-)
+import "slices"
 
 // 主循环固定工具集（work 模式）。重内容工具全部移到 worker，防止 P3 回潮。
 // 新增主循环工具时改这里 + 设计文档 + 结构回归测试。
@@ -18,6 +14,7 @@ var mainLoopServerTools = []string{
 	"plan",
 	"image_gen",
 	"agent",
+	"raw_content",
 }
 
 // mainLoopClientWhitelist — 主循环可见的客户端函数：只读 fs + shell + 浏览器标签列表。
@@ -27,24 +24,6 @@ var mainLoopClientWhitelist = map[string][]string{
 	"fs":      {"glob", "grep", "read"},
 	"shell":   {"run"},
 	"browser": {"agent_browser_list_tabs"},
-}
-
-// mainLoopResultCap — 主循环单条工具结果上限（字符）。0 = 不额外限制。
-// 只兜住少数大结果；重内容工具已不在主循环。
-func mainLoopResultCap(tc tool.ToolCall) int {
-	switch tc.Tool {
-	case "fs":
-		return 8000
-	case "shell":
-		if tc.Function == "run" {
-			return 8000
-		}
-	case "agent":
-		if tc.Function == "create_agent" || tc.Function == "update_agent" {
-			return 8000
-		}
-	}
-	return 0
 }
 
 // mainLoopAllowsServerTool — 主循环执行级白名单。work 模式下 LLM 只能执行固定集里的服务端工具；

@@ -580,6 +580,7 @@ struct ChatView: View {
     /// 文字和图片同一帧一起清掉（图片只在上传期间不可能留下、避免「文字先走、图片后走」的时差）；
     /// 上传失败时两者一起还原。
     private func sendDraft() {
+        guard !viewModel.isCompacting else { return }
         let hasText = !viewModel.draftText.trimmingCharacters(in: .whitespaces).isEmpty
         guard hasText || !viewModel.draftAttachments.isEmpty else { return }
 
@@ -610,10 +611,11 @@ struct ChatView: View {
 
     // MARK: - 全屏输入（macOS）
 
-    /// 有字或有图才可发（与普通输入栏同一口径）。
+    /// 有字或有图且未在压缩上下文时才可发（与普通输入栏同一口径）。
     private var canSendDraft: Bool {
-        !viewModel.draftText.trimmingCharacters(in: .whitespaces).isEmpty
-            || !viewModel.draftAttachments.isEmpty
+        !viewModel.isCompacting
+            && (!viewModel.draftText.trimmingCharacters(in: .whitespaces).isEmpty
+                || !viewModel.draftAttachments.isEmpty)
     }
 
     /// 全屏输入覆盖层：只盖聊天中栏，草稿与普通输入栏共用同一份。
@@ -624,6 +626,7 @@ struct ChatView: View {
             ExpandedComposer(
                 text: $viewModel.draftText,
                 isStreaming: viewModel.isStreaming,
+                isCompacting: viewModel.isCompacting,
                 canSend: canSendDraft,
                 onSend: sendExpandedDraft,
                 onStop: {
@@ -698,6 +701,7 @@ struct ChatView: View {
             focusToken: inputBarFocusToken,
             containerTint: inputBarTint,
             hasAttachments: !viewModel.draftAttachments.isEmpty,
+            isCompacting: viewModel.isCompacting,
             onFocusChange: setInputBarFocused,
             onClearAll: clearDraft,
             onHistoryNavigate: navigatePromptHistory,
@@ -981,8 +985,9 @@ struct ChatView: View {
     }
 
     /// 按钮本体（不含右键菜单）。
-    /// 2026-10 下架：`.model` / `.brief` / `.handoff` 三个分支已不可达（对应 pill 改 `visibility: .hidden`，
+    /// 2026-10 下架：`.model` / `.brief` 两个分支已不可达（对应 pill 改 `visibility: .hidden`，
     /// id 也从 `InputBarButtonID.allCases` 移除）——分支保留，恢复只需把 id 加回 allCases + visibility 改回 `.always`。
+    /// 旧 `.handoff`（会话接力）已整体删除，由 `.compact`（手动压缩上下文）替代。
     @ViewBuilder
     private func inputBarButtonContent(_ id: InputBarButtonID, ctx: InputBarContext) -> some View {
         switch id {
@@ -1047,17 +1052,14 @@ struct ChatView: View {
                 viewModel.toggleEphemeral()
                 resetExtrasAutoCollapse()
             }
-        case .handoff:
-            // 会话接力：整理成文档并开新会话续接。计划模式不能写文档，
-            // 故计划档下置灰（tooltip 说明原因），非流式、非空会话才可用。
-            HandoffPill(
+        case .compact:
+            // 手动压缩上下文：流式/准备期/空会话禁用；成功后 UI 不变，下一条消息生效。
+            CompactPill(
                 context: ctx,
-                isEnabled: !viewModel.isTurnActive
-                    && !(viewModel.conversationId ?? "").isEmpty
-                    && !viewModel.chatMode.isPlanLike,
-                isPlanLike: viewModel.chatMode.isPlanLike
+                isEnabled: !viewModel.isTurnActive && !viewModel.isPreparingTurn && !viewModel.isCompacting && !(viewModel.conversationId ?? "").isEmpty,
+                isCompacting: viewModel.isCompacting
             ) {
-                viewModel.beginHandoff(baseURL: baseURL, token: token, agentId: selectedAgentID ?? agentId)
+                viewModel.compactConversation(baseURL: baseURL, token: token)
             }
         case .attach:
             // 附件：选本地图片（发送时随消息一起上传）
@@ -1211,6 +1213,7 @@ struct ChatView: View {
                 context: ctx,
                 isStreaming: viewModel.isStreaming,
                 canSend: ctx.canSend,
+                isCompacting: viewModel.isCompacting,
                 onSend: sendDraft,
                 onStop: {
                     voice.stopSpeaking()

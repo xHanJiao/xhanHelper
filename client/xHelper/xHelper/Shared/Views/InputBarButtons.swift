@@ -136,26 +136,25 @@ struct EphemeralPill: View {
     }
 }
 
-/// 会话接力图标按钮：把当前会话整理成接力文档并新开会话续接。仅图标，hover 看 tooltip。
-/// 计划模式不能写文档，故置灰并用 tooltip 说明原因（而非「暂时不可点」）。
-struct HandoffPill: View {
+/// 手动压缩上下文图标按钮：POST /api/conversations/:id/compact，成功后 toast，UI 消息不变（下一条消息生效）。
+struct CompactPill: View {
     let context: InputBarContext
     let isEnabled: Bool
-    let isPlanLike: Bool
+    let isCompacting: Bool
     let action: () -> Void
 
     var body: some View {
         IconButton(
-            visibility: .hidden, // 2026-10：已从输入栏下架（入口隐藏，功能未删）
+            visibility: .always,
             context: context,
-            symbol: "arrow.uturn.right.circle",
+            symbol: isCompacting ? "hourglass" : "rectangle.compress.vertical",
             tint: Color("appAccent"),
-            isEnabled: isEnabled,
-            tooltip: isPlanLike
-                ? "计划模式不能写文档，先退出计划模式再接力"
-                : "整理结论并开始新会话（接力）",
+            isEnabled: isEnabled && !isCompacting,
+            tooltip: isCompacting ? "正在压缩上下文…" : "压缩上下文（生成摘要检查点，下一条消息生效）",
+            pulsing: isCompacting,
             action: action
         )
+        .accessibilityIdentifier("chat.compact")
     }
 }
 
@@ -224,6 +223,8 @@ struct SendStopButton: View {
     let context: InputBarContext
     let isStreaming: Bool
     let canSend: Bool
+    /// 手动压缩上下文进行中：发送键直接禁用（输入区为占位提示，不可输入）。
+    var isCompacting: Bool = false
     /// 发送键的 hover 文案（全屏输入里补上键位）。
     var sendTooltip: String = "发送"
     /// 流式中「加入队列」键的 hover 文案。
@@ -261,9 +262,9 @@ struct SendStopButton: View {
                 visibility: .always,
                 context: context,
                 symbol: "arrow.up",
-                tint: canSend ? Color("appAccent") : .gray,
-                isEnabled: canSend,
-                tooltip: sendTooltip,
+                tint: canSend && !isCompacting ? Color("appAccent") : .gray,
+                isEnabled: canSend && !isCompacting,
+                tooltip: isCompacting ? "正在压缩上下文…" : sendTooltip,
                 action: onSend
             )
             .accessibilityIdentifier("chat.send")

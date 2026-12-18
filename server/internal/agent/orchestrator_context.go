@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -91,23 +92,6 @@ func (o *Orchestrator) tryEmbedContent(ctx context.Context, userMsgContent strin
 	return nil
 }
 
-// embedHistoryUserMessages 从 VectorStore 中按 ID 查最近 N 条用户消息的 embedding
-func (o *Orchestrator) embedHistoryUserMessages(messages []llm.Message, n int) [][]float64 {
-	if o.vectorStore == nil {
-		return nil
-	}
-	var result [][]float64
-	for i := len(messages) - 1; i >= 0 && len(result) < n; i-- {
-		if messages[i].Role == "user" && messages[i].ID != "" {
-			vec, ok := o.vectorStore.GetVector(model.VectorPrefixMessage + messages[i].ID)
-			if ok && len(vec) > 0 {
-				result = append(result, vec)
-			}
-		}
-	}
-	return result
-}
-
 // prepareUserMsg 创建用户消息并设置 WindowSize/SessionStart Extra 字段。
 func (o *Orchestrator) prepareUserMsg(req *RunRequest) *model.Message {
 	userMsg := mkUserMsg(req)
@@ -181,14 +165,13 @@ func (o *Orchestrator) buildSummaryPackets(ctx context.Context, req *RunRequest)
 	return pkts
 }
 
-// buildStableContextXML 构建稳定上下文（画像 + 近期摘要）的 XML，注入 system prompt。
-// 两类内容会话内基本不变（画像只在后台提取更新时变、摘要在会话边界变化），
-// 放进 system prompt 使请求前缀字节稳定 → Prompt Cache 全程命中。
-// 预算沿用资源区配置的 Profile/Summary 预算，总帽 = 两者之和；确定性排序（profile 按 key、summary 按时间）。
-// 依赖仓库为 nil 时（replay/测试场景）跳过，返回空串。
-func (o *Orchestrator) buildStableContextXML(ctx context.Context, req *RunRequest) string {
+// buildStickyResourceXML 构建资源区 sticky 块（profile + 会话摘要）：每轮 fresh 重建、
+// 固定完整注入资源区最前，不参与任何预算/配额裁剪（也不随 resource_zone.enabled 关闭）。
+// 已有 compaction checkpoint 时跳过摘要（同 session 内 checkpoint 更全更新鲜）；
+// 确定性排序（profile 按层/字段、summary 按时间）；依赖仓库为 nil 时（replay/测试场景）跳过，返回空串。
+func (o *Orchestrator) buildStickyResourceXML(ctx context.Context, req *RunRequest) string {
 	var pkts []retrieval.ContextPacket
-	if o.summaryRepo != nil {
+	if o.summaryRepo != nil && !req.CompactionCheckpoint {
 		pkts = append(pkts, o.buildSummaryPackets(ctx, req)...)
 	}
 	if o.profileFactRepo != nil {
@@ -197,9 +180,6 @@ func (o *Orchestrator) buildStableContextXML(ctx context.Context, req *RunReques
 	if len(pkts) == 0 {
 		return ""
 	}
-	budgets := o.resourceZoneBudgets
-	total := budgets.Profile + budgets.Summary
-	pkts = ctxflow.BudgetResourceZone(pkts, budgets, total)
 	return ctxflow.FormatResourceZone(pkts)
 }
 
@@ -219,10 +199,13 @@ func (o *Orchestrator) buildUserMessage(
 		extraPackets = append(extraPackets, ctxflow.NoticePacket(req.ModeNotice))
 	}
 
-	// —— 公共资源区：资源类检索结果（memory/note/event）收敛到资源区 ——
+	// —— 资源区 sticky 块：profile + 会话摘要，每轮 fresh 重建，固定完整贴入（不参与裁剪） ——
+	stickyXML := o.buildStickyResourceXML(ctx, req)
+
+	// —— 公共资源区可裁剪部分：memory/note/event/recent 走 merge → quota → 预算 ——
 	// 增量式：只解析上一条消息的 XMLContext + 本轮检索 merge（去重 → quota → 预算帽），
 	// 历史消息重放不再携带注入资源（BuildMessagesForFlash 已简化）。
-	// profile/summary 已移入 system prompt 稳定上下文，不再进资源区。
+	// 总预算先扣 sticky 字符数，剩余给可裁剪部分；sticky 自身超预算仍完整注入，可裁剪部分清空。
 	var zoneXML string
 	var zonePkts []retrieval.ContextPacket
 	if o.resourceZoneEnabled {
@@ -251,42 +234,61 @@ func (o *Orchestrator) buildUserMessage(
 			zoneFresh,
 			o.resourceZoneQuotas,
 		)
-		zonePkts = ctxflow.BudgetResourceZone(zonePkts, o.resourceZoneBudgets, o.resourceZoneBudget)
+		if o.resourceZoneBudget > 0 {
+			trimmableBudget := o.resourceZoneBudget - utf8.RuneCountInString(stickyXML)
+			if trimmableBudget <= 0 {
+				zonePkts = nil // sticky 超总预算：可裁剪部分清空
+			} else {
+				zonePkts = ctxflow.BudgetResourceZone(zonePkts, o.resourceZoneBudgets, trimmableBudget)
+			}
+		} else {
+			zonePkts = ctxflow.BudgetResourceZone(zonePkts, o.resourceZoneBudgets, 0)
+		}
 		if len(zonePkts) > 0 {
 			zoneXML = ctxflow.FormatResourceZone(zonePkts)
 		}
 	}
 
 	// 非资源类 packets（history/datetime/notice）+ user_query 走常规格式化。
-	// 资源类 packets 已进资源区，从常规注入中剔除（避免重复）。
-	var packets map[string][]retrieval.ContextPacket
-	if zoneXML != "" {
-		packets = make(map[string][]retrieval.ContextPacket)
-		for _, pkt := range extraPackets {
-			switch pkt.Type {
-			case ctxflow.TypeMemory, ctxflow.TypeNote, ctxflow.TypeSummary, ctxflow.TypeProfile:
+	// 资源区已覆盖的类型从常规注入中剔除（避免重复）；resource_zone 关闭时
+	// memory/note/event 仍走旧的常规格式化（legacy），但 sticky 的 profile/summary 始终不进常规注入。
+	packets := make(map[string][]retrieval.ContextPacket)
+	for _, pkt := range extraPackets {
+		switch pkt.Type {
+		case ctxflow.TypeProfile, ctxflow.TypeSummary:
+			continue
+		case ctxflow.TypeMemory, ctxflow.TypeNote:
+			if o.resourceZoneEnabled {
 				continue
 			}
-			packets[pkt.Type] = append(packets[pkt.Type], pkt)
 		}
-		if retrieveResult != nil {
-			for typ, pkts := range retrieveResult.Packets {
-				switch typ {
-				case ctxflow.TypeMemory, ctxflow.TypeNote, ctxflow.TypeSummary, ctxflow.TypeEvent:
+		packets[pkt.Type] = append(packets[pkt.Type], pkt)
+	}
+	if retrieveResult != nil {
+		for typ, pkts := range retrieveResult.Packets {
+			switch typ {
+			case ctxflow.TypeProfile, ctxflow.TypeSummary:
+				continue // sticky 已覆盖（避免 retrieval summary 与 attach summary 重复）
+			case ctxflow.TypeMemory, ctxflow.TypeNote, ctxflow.TypeEvent:
+				if o.resourceZoneEnabled {
 					continue
 				}
-				packets[typ] = append(packets[typ], pkts...)
 			}
+			packets[typ] = append(packets[typ], pkts...)
 		}
-	} else {
-		packets = ctxflow.MergePackets(retrieveResult, extraPackets...)
 	}
 
 	userContent := o.contextFormatter.FormatUserMessage(packets, req.UserMessageContent)
-	if zoneXML != "" {
-		// 资源区放最前（显式工作记忆），与常规块 + user_query 拼接
-		userContent = zoneXML + "\n" + userContent
+	// 拼接顺序：sticky（profile/summaries）→ 可裁剪资源区 → 常规块（history）→ datetime/notice/user_query
+	parts := make([]string, 0, 3)
+	if stickyXML != "" {
+		parts = append(parts, stickyXML)
 	}
+	if zoneXML != "" {
+		parts = append(parts, zoneXML)
+	}
+	parts = append(parts, userContent)
+	userContent = strings.Join(parts, "\n")
 	userMsg.XMLContext = &userContent
 
 	// 记忆 confirm_count（口径 B）：本轮 fresh 命中且进入最终注入上下文的，各 +1
@@ -355,7 +357,7 @@ func selectInjectedMemoryIDs(
 // emitUserMessageEvent 落 chat.message.sent（点事件，根）；返回 event_id（供 turn 挂父）。
 // 隐藏轮是控制轮、非用户发言，不落。
 func (o *Orchestrator) emitUserMessageEvent(req *RunRequest, userMsg *model.Message) string {
-	if o.activity == nil || req.HiddenRound {
+	if o.activity == nil {
 		return ""
 	}
 	content := req.RawUserMessage
@@ -380,7 +382,7 @@ func (o *Orchestrator) emitUserMessageEvent(req *RunRequest, userMsg *model.Mess
 
 // buildProfilePackets 加载用户画像稳定层（facts 表 active 事实），按字段聚合后生成 ContextPacket。
 // 画像为空时不注入任何块。只注入白名单字段（迁移残留的旧字段名不再进上下文），
-// 并按 (层, 字段名) 排序：层号小的先注入，超预算时从尾部丢（保身份、丢偏好/骨架）。
+// 并按 (层, 字段名) 排序：层号小的先注入（确定性/缓存友好）；画像为 sticky 块，完整注入不参与预算裁剪。
 func (o *Orchestrator) buildProfilePackets(ctx context.Context, userID string) []retrieval.ContextPacket {
 	facts, err := o.profileFactRepo.GetActiveByUser(ctx, userID)
 	if err != nil {
@@ -424,46 +426,6 @@ func (o *Orchestrator) buildProfilePackets(ctx context.Context, userID string) [
 		return ni < nj
 	})
 	return packets
-}
-
-// checkSummaryRelevance 用 embedding 窗口检查摘要与当前对话的相关性。
-// 取当前消息 + 最近 N 条历史用户消息的 embedding，
-// 分别与摘要 embedding 做余弦相似度，取最大值判断是否 >= 阈值。
-func (o *Orchestrator) checkSummaryRelevance(
-	ctx context.Context,
-	summary *model.ConversationSummary,
-	req *RunRequest,
-	queryVec []float64,
-) bool {
-	summaryVec := o.getOrEmbedSummary(ctx, summary)
-	if len(summaryVec) == 0 {
-		// embed 失败，乐观附着
-		return true
-	}
-
-	// 收集查询向量窗口：上游已嵌入的 queryVec + 最近 N 条历史
-	var queryVecs [][]float64
-	if len(queryVec) > 0 {
-		queryVecs = append(queryVecs, queryVec)
-	}
-	if o.summaryRelevanceHistoryN > 0 {
-		queryVecs = append(queryVecs, o.embedHistoryUserMessages(req.Messages, o.summaryRelevanceHistoryN)...)
-	}
-
-	if len(queryVecs) == 0 {
-		// 无查询向量，乐观附着
-		return true
-	}
-
-	// 计算 max 相似度
-	maxSim := 0.0
-	for _, v := range queryVecs {
-		if sim := cosineSimilarity(v, summaryVec); sim > maxSim {
-			maxSim = sim
-		}
-	}
-
-	return maxSim >= o.summaryRelevanceThreshold
 }
 
 // dedupSummaries 相邻摘要按 embedding 余弦相似度判重：相似度 >= 阈值时丢弃较旧者，保留最新。
@@ -535,7 +497,7 @@ func mkUserMsg(req *RunRequest) *model.Message {
 		UserID:         req.UserID,
 		Role:           "user",
 		Content:        req.UserMessageContent,
-		Status:         msgStatusFor(req.HiddenRound),
+		Status:         model.MsgStatusNormal,
 	}
 	if req.RawUserMessage != "" && req.RawUserMessage != req.UserMessageContent {
 		raw := req.RawUserMessage

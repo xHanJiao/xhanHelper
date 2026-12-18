@@ -318,5 +318,16 @@ let package = Package(
             dependencies: ["FreshItemsMergeCore"],
             path: "Tests/FreshItemsMergeCoreTests"
         ),
+        // CompactTokensCore — 手动压缩后用 tokens_before/tokens_after 差值修正圆环的纯逻辑。
+        .target(
+            name: "CompactTokensCore",
+            path: "xHelper/Shared",
+            sources: ["ViewModels/CompactContextUpdate.swift"]
+        ),
+        .testTarget(
+            name: "CompactTokensCoreTests",
+            dependencies: ["CompactTokensCore"],
+            path: "Tests/CompactTokensCoreTests"
+        ),
     ]
 )

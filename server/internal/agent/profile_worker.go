@@ -212,7 +212,7 @@ func (w *UserProfileWorker) runColdStartReAct(ctx context.Context, userID string
 		SubCategory: llmcost.SubProfileColdStart,
 		UserID:      userID,
 	})
-	tools := w.registry.GetLLMToolsFiltered([]string{coldStartTools})
+	tools := w.registry.GetLLMToolsFiltered([]string{coldStartTools, "raw_content"}) // unified_search 超阈值投影成 raw_id 后可续读
 
 	// 冷启动用 deep mode（Pro 模型）提升提取质量；未注入 StrongClient 时回退 Flash
 	client := w.flashClient

@@ -346,3 +346,115 @@ func TestApplyTestInstanceEnvOverridesImageGen(t *testing.T) {
 		t.Errorf("prod must ignore image_gen env, got %+v", cfg.ImageGen)
 	}
 }
+
+func TestValidate_ToolGovernanceDefaults(t *testing.T) {
+	cfg := Config{
+		DB:  DBConfig{Driver: "sqlite", Database: "test.db"},
+		LLM: LLMConfig{Provider: "deepseek", APIKey: "sk-test"},
+	}
+	if err := validate(&cfg); err != nil {
+		t.Fatalf("validate: %v", err)
+	}
+	if cfg.WebTools.SearchCount != 5 || cfg.WebTools.MaxContentChars != 2500 ||
+		cfg.WebTools.SearchMaxChars != 3500 || cfg.WebTools.SearchSummaryMaxChars != 500 {
+		t.Errorf("web defaults = %+v", cfg.WebTools)
+	}
+	if cfg.SubAgent.ExploreMaxIterations != 15 || cfg.SubAgent.ExploreTimeoutSeconds != 300 ||
+		cfg.SubAgent.CompactionThresholdTokens != 50000 {
+		t.Errorf("subagent defaults = %+v", cfg.SubAgent)
+	}
+	if cfg.ToolProjection.DefaultMaxChars != 10000 {
+		t.Errorf("tool_projection.default_max_chars = %d, want 10000", cfg.ToolProjection.DefaultMaxChars)
+	}
+	if cfg.RawContents.PurgeAfterHours != 24 || cfg.RawContents.CleanupIntervalHours != 24 || cfg.RawContents.CleanupBatchRows != 500 {
+		t.Errorf("raw_contents defaults = %+v", cfg.RawContents)
+	}
+}
+
+func TestMerge_ToolGovernanceFields(t *testing.T) {
+	dst := Config{}
+	merge(&dst, &Config{
+		ToolProjection: ToolProjectionConfig{DefaultMaxChars: 12345},
+		RawContents:    RawContentsConfig{PurgeAfterHours: 6, CleanupIntervalHours: 12, CleanupBatchRows: 100},
+		WebTools:       WebToolsConfig{SearchCount: 3, MaxContentChars: 2000, SearchMaxChars: 3000, SearchSummaryMaxChars: 200, DailyLimit: -1},
+		SubAgent:       SubAgentConfig{CompactionThresholdTokens: 33333},
+	})
+	if dst.ToolProjection.DefaultMaxChars != 12345 {
+		t.Errorf("tool_projection not merged: %+v", dst.ToolProjection)
+	}
+	if dst.RawContents.PurgeAfterHours != 6 || dst.RawContents.CleanupIntervalHours != 12 || dst.RawContents.CleanupBatchRows != 100 {
+		t.Errorf("raw_contents not merged: %+v", dst.RawContents)
+	}
+	if dst.WebTools.SearchCount != 3 || dst.WebTools.MaxContentChars != 2000 || dst.WebTools.SearchMaxChars != 3000 ||
+		dst.WebTools.SearchSummaryMaxChars != 200 || dst.WebTools.DailyLimit != -1 {
+		t.Errorf("web_tools not merged: %+v", dst.WebTools)
+	}
+	if dst.SubAgent.CompactionThresholdTokens != 33333 {
+		t.Errorf("subagent compaction threshold not merged: %+v", dst.SubAgent)
+	}
+}
+
+func TestRawContentRetentionDays(t *testing.T) {
+	c := Config{Archive: ArchiveConfig{AfterDays: 30}}
+	if days, fallback := c.RawContentRetentionDays(); days != 30 || fallback {
+		t.Errorf("got %d/%v, want 30/false", days, fallback)
+	}
+	for _, days := range []int{0, -1} {
+		c.Archive.AfterDays = days
+		if got, fallback := c.RawContentRetentionDays(); got != RawContentDefaultRetentionDays || !fallback {
+			t.Errorf("archive.after_days=%d: got %d/%v, want 14/true", days, got, fallback)
+		}
+	}
+}
+
+func TestCompactionConfigEffectiveAndMerge(t *testing.T) {
+	c := Config{}
+	if got := c.Compaction.EffectiveThresholdTokens(); got != 150000 {
+		t.Errorf("nil threshold should default 150000, got %d", got)
+	}
+	if c.Compaction.EffectiveKeepTokens() != CompactionDefaultKeepTokens || c.Compaction.EffectiveMaxOutputTokens() != CompactionDefaultMaxOutputTokens {
+		t.Errorf("keep/max defaults wrong: %+v", c.Compaction)
+	}
+	if CompactionDefaultMaxOutputTokens != 32000 {
+		t.Errorf("compaction max output default should align opencode 32000, got %d", CompactionDefaultMaxOutputTokens)
+	}
+	zero := 0
+	c.Compaction.ThresholdTokens = &zero
+	if got := c.Compaction.EffectiveThresholdTokens(); got != 0 {
+		t.Errorf("explicit 0 should disable, got %d", got)
+	}
+	neg := -5
+	c.Compaction.ThresholdTokens = &neg
+	if got := c.Compaction.EffectiveThresholdTokens(); got != -5 {
+		t.Errorf("explicit negative should disable, got %d", got)
+	}
+
+	dst := Config{}
+	merge(&dst, &Config{Compaction: CompactionConfig{ThresholdTokens: &zero, KeepTokens: 100, MaxOutputTokens: 512}})
+	if dst.Compaction.ThresholdTokens == nil || *dst.Compaction.ThresholdTokens != 0 || dst.Compaction.KeepTokens != 100 || dst.Compaction.MaxOutputTokens != 512 {
+		t.Errorf("compaction merge wrong: %+v", dst.Compaction)
+	}
+}
+
+func TestEffectiveCompactionThreshold_Clamp(t *testing.T) {
+	th := 150000
+	c := Config{Compaction: CompactionConfig{ThresholdTokens: &th}, LLM: LLMConfig{ContextWindow: 1000000, StrongContextWindow: 1000000}}
+	if got, clamped := c.EffectiveCompactionThreshold(); got != 150000 || clamped {
+		t.Errorf("no clamp expected, got %d/%v", got, clamped)
+	}
+	c.LLM.StrongContextWindow = 120000
+	if got, clamped := c.EffectiveCompactionThreshold(); got != 120000-CompactionWindowReserveTokens || !clamped {
+		t.Errorf("expected clamp to %d, got %d/%v", 120000-CompactionWindowReserveTokens, got, clamped)
+	}
+	c.LLM.StrongContextWindow = 0
+	c.LLM.ContextWindow = 0
+	if got, clamped := c.EffectiveCompactionThreshold(); got != 150000 || clamped {
+		t.Errorf("unknown window should not clamp, got %d/%v", got, clamped)
+	}
+	c.Compaction.ThresholdTokens = &zeroInt
+	if got, clamped := c.EffectiveCompactionThreshold(); got != 0 || clamped {
+		t.Errorf("disabled threshold should stay 0, got %d/%v", got, clamped)
+	}
+}
+
+var zeroInt = 0

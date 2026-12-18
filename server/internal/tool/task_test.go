@@ -142,8 +142,19 @@ func TestTaskTool_TaskIDPropagated(t *testing.T) {
 	if r.gotOpts.TaskID != "sub-5" {
 		t.Errorf("task_id 应透传: %+v", r.gotOpts)
 	}
-	if !strings.Contains(tool.Description(), "task_id") {
-		t.Errorf("描述应含续跑(task_id)说明: %s", tool.Description())
+	desc := tool.Description()
+	for _, want := range []string{"task_id", "拆分范式", "列清单", "分批细查", "新阶段、新主题、新交付物一律不传 task_id"} {
+		if !strings.Contains(desc, want) {
+			t.Errorf("描述应含拆分/task_id 约束 %q: %s", want, desc)
+		}
+	}
+	fn := tool.Functions()[0]
+	props := fn.Parameters["properties"].(map[string]interface{})
+	taskIDDesc := props["task_id"].(map[string]interface{})["description"].(string)
+	for _, want := range []string{"同一交付物", "超时/未完成", "新阶段", "不传"} {
+		if !strings.Contains(taskIDDesc, want) {
+			t.Errorf("task_id schema 描述应含 %q: %s", want, taskIDDesc)
+		}
 	}
 }
 

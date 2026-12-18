@@ -12,6 +12,7 @@ import (
 	"xhan-helper/internal/agent/ctxflow"
 	"xhan-helper/internal/agent/promptbuilder"
 	"xhan-helper/internal/agent/retrieval"
+	"xhan-helper/internal/config"
 	"xhan-helper/internal/llm"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
@@ -74,6 +75,10 @@ type RunRequest struct {
 	// PrevZonePackets 在 Run 内从 Window.PrevEventXML 解析一次，供资源区复用（避免同一条 XML 解析两遍）。
 	PrevZonePackets []retrieval.ContextPacket
 
+	// CompactionCheckpoint 本轮历史已加载 compaction checkpoint（controller 按 LoadHistory 结果传入）。
+	// 同 session 内 checkpoint 已覆盖旧对话，sticky 摘要不再重复注入；新 session（SkipHistory）仍注入摘要承担跨 session 续接。
+	CompactionCheckpoint bool
+
 	// PinnedEventIDs — 用户 event.enable 关注的事件（Conversation.Extra.EventFocus.Enabled）。
 	// 每轮无条件 full 注入；权威来源只在这里，不从上一轮 XML 推断。
 	PinnedEventIDs []string
@@ -94,10 +99,6 @@ type RunRequest struct {
 	History retrieval.SourceConfig
 	Summary retrieval.SourceConfig
 	Event   retrieval.SourceConfig
-
-	// HiddenRound 隐藏轮：本轮所有消息（user/assistant/tool）落库为隐藏状态，
-	// 不进对话记录/LLM 上下文/检索/后处理。接力等控制轮用。
-	HiddenRound bool
 
 	// Ephemeral 无痕会话：不向模型提供写记忆能力（record_memory）。
 	// 无痕销毁只清会话域痕迹（消息/摘要/计划/分享），写进 user_memories 的行会永留——
@@ -127,6 +128,17 @@ type reactState struct {
 	// extraExcludes — 本轮追加隐藏的工具（无痕会话隐藏 record_memory）。
 	// 与全局 chat.tool_excludes 合并后生效，不写回 Orchestrator，避免污染其他会话。
 	extraExcludes []string
+
+	// compaction 快照/末尾状态：lastMainSnapshot 每轮主请求前更新；finalAssistant/finalUsage 仅在
+	// 最终 assistant 落库时写入；turnStartIdx = 本轮 user 消息在 msgs 中的下标（overflow 恢复用）；
+	// currentUserText = 本轮 user 原文归一化口径（SimpleUserContent，自动压缩摘要替换资源区用）。
+	lastMainSnapshot   *compactionSnapshot
+	currentUserText    string
+	finalAssistant     *llm.Message
+	finalUsage         *llm.Usage
+	turnStartIdx       int
+	overflowRetries    int
+	autoCompactChecked bool
 }
 
 // msgCreator — Orchestrator 需要的消息写入能力（*service.MessageRepo 自动满足）
@@ -154,54 +166,64 @@ type promptBuilder interface {
 
 // Orchestrator — ReAct 循环编排器
 type Orchestrator struct {
-	flashClient             llm.LLMClient
-	proClient               llm.LLMClient
-	registry                *tool.Registry
-	systemPromptBuilder     promptBuilder
-	msgRepo                 msgCreator
-	convRepo                convToucher
-	subMsgRepo              *service.MessageRepo      // 具体类型（subAgent 落库用），与 msgRepo 同源
-	subConvRepo             *service.ConversationRepo // 具体类型（subAgent 建子会话用），与 convRepo 同源
-	embedder                *llm.Embedder
-	vectorStore             *VectorStore
-	embeddingRepo           *service.EmbeddingRepo
-	maxIterations           int
-	defaultTemperature      *float64
-	defaultMaxTokens        *int
-	contextWindow           int // 弱模型上下文窗口 token 上限
-	strongContextWindow     int // 强模型上下文窗口 token 上限
-	maxToolResultChars      int
-	maxConcurrency          int
-	onChatEnd               func(userID, convID, userMsgID string)
-	verifyEnabled           bool
-	verifyMaxRetries        int
-	verifyModel             string   // "flash" | "pro"
-	toolExcludes            []string // 对 LLM 隐藏的工具名（控 token 成本）
-	enforceMainLoopTools    bool     // 主循环执行级工具白名单（New 置 true；测试直构 Orchestrator 时默认 false）
-	subAgentOnlyClientTools []string // work 模式下对主循环隐藏的客户端工具组（plan 模式固定放行 fs 只读三函数，见 mainLoopClientTools）
-	debugPersistJSON        bool
-	debugJSONSink           DebugJSONSink // request_json 异步落库 sink（开关开启时必须注入）
-	clientBridge            *ClientToolBridge
-	clientToolTimeout       time.Duration
-	subAgentMaxIterations   int
-	subAgentTimeout         time.Duration
-	subAgentCleanupTimeout  time.Duration // 子任务结束标签清理单 tab 超时，默认 10s
-	subAgentLocks           sync.Map      // 子会话执行互斥（按 convID，续跑串行化防并发写乱序）
-	summaryRepo             *service.ConversationSummaryRepo
-	memRepo                 *service.UserMemoryRepo   // 记忆 confirm_count 计数（口径 B，见 buildUserMessage）
-	contextRetriever        *ctxflow.ContextRetriever // 上下文检索
-	contextFormatter        ctxflow.ContextFormatter  // 上下文格式化（接口）
-	eventLister             EventLister               // 事件全量列表（短输入/检索失败兜底）
-	profileFactRepo         profileFactGetter
-	imageStore              *service.ImageStore // 图床（懒补 file_id / 标记引用）
-	activity                *activity.Store     // 活动埋点 events.db；nil = 采集关闭
+	flashClient                 llm.LLMClient
+	proClient                   llm.LLMClient
+	registry                    *tool.Registry
+	systemPromptBuilder         promptBuilder
+	msgRepo                     msgCreator
+	convRepo                    convToucher
+	subMsgRepo                  *service.MessageRepo      // 具体类型（subAgent 落库用），与 msgRepo 同源
+	subConvRepo                 *service.ConversationRepo // 具体类型（subAgent 建子会话用），与 convRepo 同源
+	embedder                    *llm.Embedder
+	vectorStore                 *VectorStore
+	embeddingRepo               *service.EmbeddingRepo
+	maxIterations               int
+	defaultTemperature          *float64
+	defaultMaxTokens            *int
+	contextWindow               int // 弱模型上下文窗口 token 上限
+	strongContextWindow         int // 强模型上下文窗口 token 上限
+	maxConcurrency              int
+	onChatEnd                   func(userID, convID, userMsgID string)
+	verifyEnabled               bool
+	verifyMaxRetries            int
+	verifyModel                 string   // "flash" | "pro"
+	toolExcludes                []string // 对 LLM 隐藏的工具名（控 token 成本）
+	enforceMainLoopTools        bool     // 主循环执行级工具白名单（New 置 true；测试直构 Orchestrator 时默认 false）
+	subAgentOnlyClientTools     []string // 对主循环隐藏的客户端工具组（plan/work 共用同一主循环工具集；plan 执行层再按 planAllowsClientTool 收窄）
+	debugPersistJSON            bool
+	debugJSONSink               DebugJSONSink // request_json 异步落库 sink（开关开启时必须注入）
+	clientBridge                *ClientToolBridge
+	clientToolTimeout           time.Duration
+	subAgentMaxIterations       int
+	subAgentTimeout             time.Duration
+	subAgentCompactionThreshold int           // worker 自动压缩阈值（<=0 回退主 compactionThreshold）
+	subAgentCleanupTimeout      time.Duration // 子任务结束标签清理单 tab 超时，默认 10s
+	subAgentLocks               sync.Map      // 子会话执行互斥（按 convID，续跑串行化防并发写乱序）
+	summaryRepo                 *service.ConversationSummaryRepo
+	memRepo                     *service.UserMemoryRepo   // 记忆 confirm_count 计数（口径 B，见 buildUserMessage）
+	contextRetriever            *ctxflow.ContextRetriever // 上下文检索
+	contextFormatter            ctxflow.ContextFormatter  // 上下文格式化（接口）
+	eventLister                 EventLister               // 事件全量列表（短输入/检索失败兜底）
+	profileFactRepo             profileFactGetter
+	imageStore                  *service.ImageStore // 图床（懒补 file_id / 标记引用）
+	activity                    *activity.Store     // 活动埋点 events.db；nil = 采集关闭
+	compRepo                    *service.ConversationCompactionRepo
+	compactionThreshold         int
+	compactionKeepTokens        int
+	compactionMaxOutput         int
+	compactionDisabled          bool
+	compactionTimeout           time.Duration
+	compactionLocks             *compactionLockSet
+	compactionSem               chan struct{}
+	compactionWG                sync.WaitGroup
+	compactionFailMu            sync.Mutex
+	compactionFailUntil         map[string]time.Time
+	compactionFailCooldown      time.Duration // 自动压缩失败冷却；<=0 用默认 10 分钟
 
 	// 摘要附着控制
-	summaryAttachCount        int
-	summaryAttachMaxDays      int
-	summaryRelevanceThreshold float64
-	summaryRelevanceHistoryN  int
-	summaryDedupThreshold     float64
+	summaryAttachCount    int
+	summaryAttachMaxDays  int
+	summaryDedupThreshold float64
 
 	// 公共资源区控制
 	resourceZoneEnabled bool
@@ -212,51 +234,54 @@ type Orchestrator struct {
 
 // OrchestratorConfig — Orchestrator 依赖配置
 type OrchestratorConfig struct {
-	FlashClient               llm.LLMClient
-	Registry                  *tool.Registry
-	ProClient                 llm.LLMClient
-	PromptBuilder             promptBuilder
-	MsgRepo                   *service.MessageRepo
-	ConvRepo                  *service.ConversationRepo
-	Embedder                  *llm.Embedder
-	VectorStore               *VectorStore
-	EmbeddingRepo             *service.EmbeddingRepo
-	MaxIterations             int
-	Temperature               *float64
-	MaxTokens                 *int
-	ContextWindow             int // 弱模型上下文窗口 token 上限（UI 展示用，0=未配置）
-	StrongContextWindow       int // 强模型上下文窗口 token 上限
-	MaxToolResultChars        int
-	ToolMaxConcurrency        int
-	OnChatEnd                 func(userID, convID, userMsgID string)
-	VerifyEnabled             bool
-	VerifyMaxRetries          int
-	VerifyModel               string            // "flash" | "pro"，默认 flash
-	ToolExcludes              []string          // 对 LLM 隐藏的工具名列表（控 token 成本）
-	SubAgentOnlyClientTools   []string          // work 模式下对主循环隐藏的客户端工具组，默认空 = 不限制（2026-12-02 起 fs / shell 也回主循环）；plan 模式仍固定放行 fs 只读三函数
-	DebugPersistJSON          bool              // 是否持久化完整 LLM 请求 JSON（异步限频写入，配 debug_json 控制频率与保留）
-	DebugJSONSink             DebugJSONSink     // request_json 异步落库 sink，DebugPersistJSON 开启时必填
-	ClientBridge              *ClientToolBridge // 客户端工具桥（客户端工具调用的 pending 路由）
-	ClientToolTimeoutSecs     int               // 客户端工具执行超时秒数，默认 240
-	SubAgentMaxIterations     int               // 子 agent 最大轮次（含强制收敛轮），默认 20（防死循环兜底）
-	SubAgentTimeoutSecs       int               // 子 agent 执行超时秒数，默认 600（真实预算）
-	SummaryRepo               *service.ConversationSummaryRepo
-	MemRepo                   *service.UserMemoryRepo   // 记忆 confirm_count 计数（可选；nil = 不计数）
-	ContextRetriever          *ctxflow.ContextRetriever // 上下文检索
-	ContextFormatter          ctxflow.ContextFormatter  // 上下文格式化
-	EventLister               EventLister               // 事件全量列表（短输入/检索失败兜底）
-	SummaryAttachCount        int                       // 摘要附着条数上限，默认 10
-	SummaryAttachMaxDays      int                       // 摘要附着时间窗口（天），默认 3
-	SummaryRelevanceThreshold float64                   // 摘要相关性阈值，默认 0.5
-	SummaryRelevanceHistoryN  int                       // 相关性检查的历史消息窗口，默认 5
-	SummaryDedupThreshold     float64                   // 摘要附着去重阈值，默认 0.85
-	ResourceZoneEnabled       bool                      // 公共资源区开关
-	ResourceZoneBudget        int                       // 资源区总预算帽（chars）
-	ResourceZoneBudgets       ctxflow.ZoneBudgets       // 资源区每类型预算（chars）
-	ResourceZoneQuotas        ctxflow.ZoneQuotas        // 资源区每类型配额
-	ProfileFactRepo           *service.UserProfileFactRepo
-	ImageStore                *service.ImageStore // 图床（图片输入：懒补 file_id、标记引用）
-	Activity                  *activity.Store     // 活动埋点 events.db；nil = 采集关闭
+	FlashClient                       llm.LLMClient
+	Registry                          *tool.Registry
+	ProClient                         llm.LLMClient
+	PromptBuilder                     promptBuilder
+	MsgRepo                           *service.MessageRepo
+	ConvRepo                          *service.ConversationRepo
+	Embedder                          *llm.Embedder
+	VectorStore                       *VectorStore
+	EmbeddingRepo                     *service.EmbeddingRepo
+	MaxIterations                     int
+	Temperature                       *float64
+	MaxTokens                         *int
+	ContextWindow                     int // 弱模型上下文窗口 token 上限（UI 展示用，0=未配置）
+	StrongContextWindow               int // 强模型上下文窗口 token 上限
+	ToolMaxConcurrency                int
+	OnChatEnd                         func(userID, convID, userMsgID string)
+	VerifyEnabled                     bool
+	VerifyMaxRetries                  int
+	VerifyModel                       string            // "flash" | "pro"，默认 flash
+	ToolExcludes                      []string          // 对 LLM 隐藏的工具名列表（控 token 成本）
+	SubAgentOnlyClientTools           []string          // work 模式下对主循环隐藏的客户端工具组，默认空 = 不限制（2026-12-02 起 fs / shell 也回主循环）；plan 模式仍固定放行 fs 只读三函数
+	DebugPersistJSON                  bool              // 是否持久化完整 LLM 请求 JSON（异步限频写入，配 debug_json 控制频率与保留）
+	DebugJSONSink                     DebugJSONSink     // request_json 异步落库 sink，DebugPersistJSON 开启时必填
+	ClientBridge                      *ClientToolBridge // 客户端工具桥（客户端工具调用的 pending 路由）
+	ClientToolTimeoutSecs             int               // 客户端工具执行超时秒数，默认 240
+	SubAgentMaxIterations             int               // 子 agent 最大轮次（含强制收敛轮），默认 15（14 轮工具 + 1 轮强制收敛）
+	SubAgentTimeoutSecs               int               // 子 agent 执行超时秒数，默认 300（真实预算）
+	SubAgentCompactionThresholdTokens int               // worker 自动压缩阈值（完成 / 续跑前同步），默认 50000
+	SummaryRepo                       *service.ConversationSummaryRepo
+	MemRepo                           *service.UserMemoryRepo   // 记忆 confirm_count 计数（可选；nil = 不计数）
+	ContextRetriever                  *ctxflow.ContextRetriever // 上下文检索
+	ContextFormatter                  ctxflow.ContextFormatter  // 上下文格式化
+	EventLister                       EventLister               // 事件全量列表（短输入/检索失败兜底）
+	SummaryAttachCount                int                       // 摘要附着条数上限，默认 10
+	SummaryAttachMaxDays              int                       // 摘要附着时间窗口（天），默认 3
+	SummaryDedupThreshold             float64                   // 摘要附着去重阈值，默认 0.85
+	ResourceZoneEnabled               bool                      // 公共资源区开关
+	ResourceZoneBudget                int                       // 资源区总预算帽（chars）
+	ResourceZoneBudgets               ctxflow.ZoneBudgets       // 资源区每类型预算（chars）
+	ResourceZoneQuotas                ctxflow.ZoneQuotas        // 资源区每类型配额
+	CompRepo                          *service.ConversationCompactionRepo
+	CompactionThresholdTokens         int  // 自动压缩阈值（<=0 关闭自动；手动仍可用）
+	CompactionKeepTokens              int  // 保留尾段预算（默认 15000）
+	CompactionMaxOutputTokens         int  // 摘要输出上限（默认 32000）
+	BackgroundTasksDisabled           bool // server.disable_background_tasks=true：不自动发起压缩
+	ProfileFactRepo                   *service.UserProfileFactRepo
+	ImageStore                        *service.ImageStore // 图床（图片输入：懒补 file_id、标记引用）
+	Activity                          *activity.Store     // 活动埋点 events.db；nil = 采集关闭
 }
 
 // New 创建 Orchestrator
@@ -275,66 +300,79 @@ func New(cfg *OrchestratorConfig) *Orchestrator {
 		cfg.ClientToolTimeoutSecs = 240
 	}
 	if cfg.SubAgentMaxIterations <= 0 {
-		// 兜底防死循环（timeout 才是真实预算上限）；不设太大——轮次太多任务转不完
-		cfg.SubAgentMaxIterations = 20
+		// 兜底防死循环（timeout 才是真实预算上限）：14 轮工具 + 1 轮强制收敛
+		cfg.SubAgentMaxIterations = config.SubAgentDefaultMaxIterations
 	}
 	if cfg.SubAgentTimeoutSecs <= 0 {
-		cfg.SubAgentTimeoutSecs = 600
+		cfg.SubAgentTimeoutSecs = config.SubAgentDefaultTimeoutSeconds
+	}
+	if cfg.SubAgentCompactionThresholdTokens <= 0 {
+		cfg.SubAgentCompactionThresholdTokens = config.SubAgentDefaultCompactionThresholdTokens
 	}
 	if cfg.DebugPersistJSON && cfg.DebugJSONSink == nil {
 		panic("[orch] debug_persist_json 开启但 DebugJSONSink 为 nil（接线 bug）")
 	}
 
+	var profileFacts profileFactGetter
+	if cfg.ProfileFactRepo != nil {
+		profileFacts = cfg.ProfileFactRepo
+	}
 	return &Orchestrator{
-		flashClient:               cfg.FlashClient,
-		proClient:                 cfg.ProClient,
-		registry:                  cfg.Registry,
-		systemPromptBuilder:       cfg.PromptBuilder,
-		msgRepo:                   cfg.MsgRepo,
-		convRepo:                  cfg.ConvRepo,
-		subMsgRepo:                cfg.MsgRepo,
-		subConvRepo:               cfg.ConvRepo,
-		embedder:                  cfg.Embedder,
-		vectorStore:               cfg.VectorStore,
-		embeddingRepo:             cfg.EmbeddingRepo,
-		maxIterations:             cfg.MaxIterations,
-		defaultTemperature:        cfg.Temperature,
-		defaultMaxTokens:          cfg.MaxTokens,
-		contextWindow:             cfg.ContextWindow,
-		strongContextWindow:       cfg.StrongContextWindow,
-		maxToolResultChars:        cfg.MaxToolResultChars,
-		maxConcurrency:            cfg.ToolMaxConcurrency,
-		onChatEnd:                 cfg.OnChatEnd,
-		verifyEnabled:             cfg.VerifyEnabled,
-		verifyMaxRetries:          cfg.VerifyMaxRetries,
-		verifyModel:               cfg.VerifyModel,
-		toolExcludes:              cfg.ToolExcludes,
-		enforceMainLoopTools:      true,
-		subAgentOnlyClientTools:   cfg.SubAgentOnlyClientTools,
-		debugPersistJSON:          cfg.DebugPersistJSON,
-		debugJSONSink:             cfg.DebugJSONSink,
-		clientBridge:              cfg.ClientBridge,
-		clientToolTimeout:         time.Duration(cfg.ClientToolTimeoutSecs) * time.Second,
-		subAgentMaxIterations:     cfg.SubAgentMaxIterations,
-		subAgentTimeout:           time.Duration(cfg.SubAgentTimeoutSecs) * time.Second,
-		subAgentCleanupTimeout:    10 * time.Second,
-		summaryRepo:               cfg.SummaryRepo,
-		memRepo:                   cfg.MemRepo,
-		contextRetriever:          cfg.ContextRetriever,
-		contextFormatter:          cfg.ContextFormatter,
-		eventLister:               cfg.EventLister,
-		summaryAttachCount:        cfg.SummaryAttachCount,
-		summaryAttachMaxDays:      cfg.SummaryAttachMaxDays,
-		summaryRelevanceThreshold: cfg.SummaryRelevanceThreshold,
-		summaryRelevanceHistoryN:  cfg.SummaryRelevanceHistoryN,
-		summaryDedupThreshold:     cfg.SummaryDedupThreshold,
-		resourceZoneEnabled:       cfg.ResourceZoneEnabled,
-		resourceZoneBudget:        cfg.ResourceZoneBudget,
-		resourceZoneBudgets:       cfg.ResourceZoneBudgets,
-		resourceZoneQuotas:        cfg.ResourceZoneQuotas,
-		profileFactRepo:           cfg.ProfileFactRepo,
-		imageStore:                cfg.ImageStore,
-		activity:                  cfg.Activity,
+		flashClient:                 cfg.FlashClient,
+		proClient:                   cfg.ProClient,
+		registry:                    cfg.Registry,
+		systemPromptBuilder:         cfg.PromptBuilder,
+		msgRepo:                     cfg.MsgRepo,
+		convRepo:                    cfg.ConvRepo,
+		subMsgRepo:                  cfg.MsgRepo,
+		subConvRepo:                 cfg.ConvRepo,
+		embedder:                    cfg.Embedder,
+		vectorStore:                 cfg.VectorStore,
+		embeddingRepo:               cfg.EmbeddingRepo,
+		maxIterations:               cfg.MaxIterations,
+		defaultTemperature:          cfg.Temperature,
+		defaultMaxTokens:            cfg.MaxTokens,
+		contextWindow:               cfg.ContextWindow,
+		strongContextWindow:         cfg.StrongContextWindow,
+		maxConcurrency:              cfg.ToolMaxConcurrency,
+		onChatEnd:                   cfg.OnChatEnd,
+		verifyEnabled:               cfg.VerifyEnabled,
+		verifyMaxRetries:            cfg.VerifyMaxRetries,
+		verifyModel:                 cfg.VerifyModel,
+		toolExcludes:                cfg.ToolExcludes,
+		enforceMainLoopTools:        true,
+		subAgentOnlyClientTools:     cfg.SubAgentOnlyClientTools,
+		debugPersistJSON:            cfg.DebugPersistJSON,
+		debugJSONSink:               cfg.DebugJSONSink,
+		clientBridge:                cfg.ClientBridge,
+		clientToolTimeout:           time.Duration(cfg.ClientToolTimeoutSecs) * time.Second,
+		subAgentMaxIterations:       cfg.SubAgentMaxIterations,
+		subAgentTimeout:             time.Duration(cfg.SubAgentTimeoutSecs) * time.Second,
+		subAgentCompactionThreshold: cfg.SubAgentCompactionThresholdTokens,
+		subAgentCleanupTimeout:      10 * time.Second,
+		summaryRepo:                 cfg.SummaryRepo,
+		memRepo:                     cfg.MemRepo,
+		contextRetriever:            cfg.ContextRetriever,
+		contextFormatter:            cfg.ContextFormatter,
+		eventLister:                 cfg.EventLister,
+		summaryAttachCount:          cfg.SummaryAttachCount,
+		summaryAttachMaxDays:        cfg.SummaryAttachMaxDays,
+		summaryDedupThreshold:       cfg.SummaryDedupThreshold,
+		resourceZoneEnabled:         cfg.ResourceZoneEnabled,
+		resourceZoneBudget:          cfg.ResourceZoneBudget,
+		resourceZoneBudgets:         cfg.ResourceZoneBudgets,
+		resourceZoneQuotas:          cfg.ResourceZoneQuotas,
+		profileFactRepo:             profileFacts,
+		imageStore:                  cfg.ImageStore,
+		activity:                    cfg.Activity,
+		compRepo:                    cfg.CompRepo,
+		compactionThreshold:         cfg.CompactionThresholdTokens,
+		compactionKeepTokens:        cfg.CompactionKeepTokens,
+		compactionMaxOutput:         cfg.CompactionMaxOutputTokens,
+		compactionDisabled:          cfg.BackgroundTasksDisabled,
+		compactionTimeout:           120 * time.Second,
+		compactionLocks:             newCompactionLockSet(),
+		compactionSem:               make(chan struct{}, 2),
 	}
 }
 
@@ -369,16 +407,14 @@ func (o *Orchestrator) Run(ctx context.Context, req *RunRequest) (<-chan *llm.St
 
 	log.Printf("[orch] run start: model=%s, msgs=%d, client_tools=%d", o.pickClient(req).ModelName(), len(req.Messages), len(req.ClientTools))
 
-	// 1. 静态 system prompt + 稳定上下文（画像+摘要，会话内字节稳定）
+	// 1. 纯静态 system prompt（画像/摘要等动态内容注入 user 消息资源区，不进 system prompt）
 	// P3 起主循环工具集固定，客户端工具完整定义随请求体下发，不再注入客户端目录。
-	stableXML := o.buildStableContextXML(ctx, req)
 	result, err := o.systemPromptBuilder.Build(ctx, promptbuilder.BuildOptions{
-		UserID:           req.UserID,
-		AgentPrompt:      req.AgentSystemPrompt,
-		Mode:             req.Mode,
-		StableContextXML: stableXML,
-		BriefAnswer:      req.BriefAnswer,
-		VoiceMode:        req.VoiceMode,
+		UserID:      req.UserID,
+		AgentPrompt: req.AgentSystemPrompt,
+		Mode:        req.Mode,
+		BriefAnswer: req.BriefAnswer,
+		VoiceMode:   req.VoiceMode,
 	})
 	if err != nil {
 		log.Printf("[orch] prompt build error: %v", err)

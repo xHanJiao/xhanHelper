@@ -61,10 +61,7 @@ func (o *Orchestrator) runReActLoop(
 			log.Printf("[orch] touch conversation error: conv=%s err=%v", req.ConversationID, err)
 		}
 	})
-	// 隐藏轮不落用户消息向量：避免接力提示词污染历史检索/记忆
-	if !req.HiddenRound {
-		util.SafeGo(func() { o.saveUserMsgEmbedding(userMsg.ID, queryVec, req.UserID, req.ConversationID) })
-	}
+	util.SafeGo(func() { o.saveUserMsgEmbedding(userMsg.ID, queryVec, req.UserID, req.ConversationID) })
 
 	// 图片已挂到消息上 → 标记为"被引用"，驱动清理保留期（未被引用的孤儿图短窗口就删）
 	if o.imageStore != nil && len(req.UserImageIDs) > 0 {
@@ -74,12 +71,13 @@ func (o *Orchestrator) runReActLoop(
 	}
 
 	// 在整个 ReAct 循环结束后通知外部（用于入队延迟任务：post_chat + summary）。
-	// 隐藏轮跳过：其消息不进对话记录，后处理无内容可做。
-	if o.onChatEnd != nil && !req.HiddenRound {
+	if o.onChatEnd != nil {
 		defer o.onChatEnd(req.UserID, req.ConversationID, userMsg.ID)
 	}
 
 	state = newReActState(req, userMsg)
+	// 完整一轮结束后判断自动 compaction（每 Run 一次；失败/停止/无最终回复不触发）
+	defer o.maybeTriggerAutoCompactionForTurn(ctx, req, state)
 	// HTML 产物引用挂到本轮最后一条 assistant 消息上（正文在 artifacts 表，消息只存 id）。
 	// 用 WithoutCancel：用户点停止/断线不该让卡片丢失。
 	defer func() {
@@ -178,13 +176,23 @@ func (o *Orchestrator) runOneRound(
 			ConvID:      req.ConversationID,
 		})
 	}
-	streamEvents, err := client.Chat(ctx, o.mkLlmChatReq(req, systemPrompt, state))
+	chatReq := o.mkLlmChatReq(req, systemPrompt, state)
+	if snap := newCompactionSnapshot(client, chatReq); snap != nil {
+		snap.CurrentUserIdx = state.turnStartIdx
+		snap.CurrentUserText = state.currentUserText
+		state.lastMainSnapshot = snap
+	}
+	streamEvents, err := client.Chat(ctx, chatReq)
 	if err != nil {
 		log.Printf("[orch] round %d LLM error: %v", round+1, err)
 		// 主动取消/停止（runCtx 被取消）：静默退出，不向用户报"服务出错"
 		if ctx.Err() != nil {
 			o.sendEvent(events, &llm.StreamEvent{Type: "done"})
 			return true
+		}
+		// 上下文超限：同步压缩当前轮之前的历史后重发一次（不递归，只一次）
+		if llm.IsContextOverflowError(err) && o.recoverMainOverflow(ctx, req, state, systemPrompt, client) {
+			return o.runOneRound(ctx, events, client, req, systemPrompt, retrieveResult, state, round)
 		}
 		o.sendEvent(events, &llm.StreamEvent{Type: "error", Error: UserErrorMessage(ErrLLMApi)})
 		state.outcome = activity.OutcomeFailed
@@ -214,6 +222,13 @@ func (o *Orchestrator) runOneRound(
 				round+1, streamContent.Len(), streamReasoning.Len(), len(se.ToolCalls), req.VoiceMode)
 			return o.finalizeRound(ctx, events, se, streamContent.String(), streamReasoning.String(), req, systemPrompt, retrieveResult, state)
 		case "error":
+			if ctx.Err() == nil && llm.IsContextOverflowText(se.Error) && o.recoverMainOverflow(ctx, req, state, systemPrompt, client) {
+				go func(ch <-chan *llm.StreamEvent) {
+					for range ch {
+					}
+				}(streamEvents)
+				return o.runOneRound(ctx, events, client, req, systemPrompt, retrieveResult, state, round)
+			}
 			state.outcome = activity.OutcomeFailed
 			o.sendEvent(events, se)
 			return true
@@ -245,15 +260,11 @@ func (o *Orchestrator) mkLlmChatReq(req *RunRequest, systemPrompt string, state 
 	}
 	var tools []llm.ToolDefinition
 	excludes := o.runExcludes(state)
-	// plan：服务端只读函数 + 客户端 fs 只读三函数（写操作执行级仍被拦截）；work：固定小工具集。
-	if !state.finalRound && req.Mode == model.ConvModePlan {
-		tools = filterToolDefs(o.registry.ReadOnlyToolDefinitions(), excludes)
-		tools = append(tools, filterToolDefs(buildClientToolDefs(planAllowedClientTools(req.ClientTools), o.registry), excludes)...)
-	} else if !state.finalRound {
-		// P3：主循环固定工具集，重内容工具全部走 task/worker。
-		// 不再注入 expose_tools，也不再把 document/html/web/检索放进请求体。
+	if !state.finalRound {
+		// P3 / Part 3：plan/work 共用同一份 tools 定义字节（主循环固定工具集 + 客户端主循环白名单），
+		// plan 的只读限制放在执行层（Registry plan 校验 + executeConcurrently 客户端拦截）。
 		tools = filterToolDefs(o.registry.GetLLMToolsFiltered(mainLoopServerTools), excludes)
-		mainClient := mainLoopClientTools(req.ClientTools, o.subAgentOnlyClientTools, req.Mode)
+		mainClient := mainLoopClientTools(req.ClientTools, o.subAgentOnlyClientTools)
 		clientDefs := buildClientToolDefs(mainClient, o.registry)
 		tools = append(tools, filterToolDefs(clientDefs, excludes)...)
 	}
@@ -293,14 +304,14 @@ func (o *Orchestrator) handleOneRoundResponse(
 	// 有工具调用：保存 assistant（含 tool_calls）→ 并发执行 → 收集结果，继续 ReAct 循环
 	if len(msg.ToolCalls) > 0 {
 		internalTCs := nativeToolCallsToInternal(msg.ToolCalls)
-		state.lastAssistantMsgID = o.saveAssistantMsg(ctx, req.ConversationID, req.UserID, msg, traceFromResult(retrieveResult), req.HiddenRound)
+		state.lastAssistantMsgID = o.saveAssistantMsg(ctx, req.ConversationID, req.UserID, msg, traceFromResult(retrieveResult))
 		state.msgs = append(state.msgs, msg)
 		state.allToolCalls = append(state.allToolCalls, internalTCs...)
-		mainClients := mainLoopClientTools(req.ClientTools, o.subAgentOnlyClientTools, req.Mode)
+		mainClients := mainLoopClientTools(req.ClientTools, o.subAgentOnlyClientTools)
 		toolCallResults := o.executeConcurrently(ctx, events, req.UserID, req.ConversationID, req.TurnID, o.registry, internalTCs, clientToolIndex(mainClients, o.registry), state, req.Mode, toToolClientInfos(req.ClientTools))
 		state.artifactRefs = mergeArtifactRefs(state.artifactRefs, artifactRefsFromResults(toolCallResults))
 		state.imageCards = mergeImageCards(state.imageCards, imageCardsFromResults(toolCallResults))
-		state.msgs = o.collectToolResultsNative(ctx, internalTCs, msg.ToolCalls, toolCallResults, events, req.ConversationID, req.UserID, state.msgs, req.HiddenRound)
+		state.msgs = o.collectToolResultsNative(ctx, internalTCs, msg.ToolCalls, toolCallResults, events, req.ConversationID, req.UserID, state.msgs)
 		return false
 	}
 
@@ -308,7 +319,8 @@ func (o *Orchestrator) handleOneRoundResponse(
 	if o.shouldVerify(req, state) {
 		return o.verifyAndMaybeRetry(ctx, events, msg, req, systemPrompt, retrieveResult, state)
 	}
-	state.lastAssistantMsgID = o.saveAssistantMsg(ctx, req.ConversationID, req.UserID, msg, traceFromResult(retrieveResult), req.HiddenRound)
+	state.lastAssistantMsgID = o.saveAssistantMsg(ctx, req.ConversationID, req.UserID, msg, traceFromResult(retrieveResult))
+	o.markTurnFinal(state, &msg)
 	return true
 }
 
@@ -326,11 +338,13 @@ func ephemeralToolExcludes(req *RunRequest) []string {
 // 这条接线可测：测试从 RunRequest 走到 state，而不是手工往 state 里塞字段。
 func newReActState(req *RunRequest, userMsg *model.Message) *reactState {
 	return &reactState{
-		msgs:          append(req.Messages, llm.Message{Role: "user", Content: *userMsg.XMLContext, Images: req.UserImages}),
-		userMsgID:     userMsg.ID,
-		userImageIDs:  req.UserImageIDs,
-		outcome:       activity.OutcomeCompleted,
-		extraExcludes: ephemeralToolExcludes(req),
+		msgs:            append(req.Messages, llm.Message{Role: "user", Content: *userMsg.XMLContext, Images: req.UserImages}),
+		userMsgID:       userMsg.ID,
+		userImageIDs:    req.UserImageIDs,
+		outcome:         activity.OutcomeCompleted,
+		extraExcludes:   ephemeralToolExcludes(req),
+		turnStartIdx:    len(req.Messages),
+		currentUserText: SimpleUserContent(userMsg),
 	}
 }
 

@@ -128,6 +128,7 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 		ChunkBuilder:  chunkBuilder,
 		ConceptEmbed:  tools.ConceptEmbedService,
 		EntityPurger:  tools.EntityPurger,
+		RawContent:    repos.RawContent,
 		MemSource:     memSource,
 		NoteSource:    noteSource,
 	}, agent.RecordLoopConfigFromServer(cfg), model.MemorySourceInline)
@@ -210,7 +211,14 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 	debugJSONSink := InitDebugJSON(cfg, repos.Message, bgCtx)
 	// message.extra 检索 trace 滚动清理（独立于 debug_persist_json）
 	InitExtraTraceCleanup(cfg, repos.Message, bgCtx)
+	// raw_contents 两段清理（TTL 软删 → 宽限后硬删）
+	InitRawContentCleanup(cfg, repos.RawContent, bgCtx)
 
+	compThreshold, clamped := cfg.EffectiveCompactionThreshold()
+	if clamped {
+		log.Printf("[compaction] WARNING threshold_tokens=%d exceeds model window; clamped to %d",
+			cfg.Compaction.EffectiveThresholdTokens(), compThreshold)
+	}
 	orch := agent.New(&agent.OrchestratorConfig{
 		FlashClient:         llmClients.Flash,
 		Registry:            tools.Registry,
@@ -226,7 +234,6 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 		MaxTokens:           cfg.LLM.DefaultMaxTokens,
 		ContextWindow:       cfg.LLM.ContextWindow,
 		StrongContextWindow: cfg.LLM.StrongContextWindow,
-		MaxToolResultChars:  cfg.LLM.MaxToolResultChars,
 		ToolMaxConcurrency:  cfg.LLM.ToolMaxConcurrency,
 		OnChatEnd: func(userID, convID, userMsgID string) {
 			if cfg.Server.BackgroundTasksDisabled() {
@@ -234,44 +241,45 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 			}
 			cronRunner.NotifySessionEnd(userID, convID, userMsgID)
 		},
-		VerifyEnabled:             cfg.LLM.Verification.Enabled,
-		VerifyMaxRetries:          cfg.LLM.Verification.MaxRetries,
-		VerifyModel:               cfg.LLM.Verification.Model,
-		ToolExcludes:              cfg.Chat.ToolExcludes,
-		SubAgentOnlyClientTools:   cfg.Chat.SubAgentOnlyClientTools,
-		DebugPersistJSON:          cfg.LLM.DebugPersist(),
-		DebugJSONSink:             debugJSONSink,
-		ClientBridge:              clientBridge,
-		ClientToolTimeoutSecs:     cfg.LLM.ClientToolTimeoutSecs,
-		SubAgentMaxIterations:     cfg.SubAgent.ExploreMaxIterations,
-		SubAgentTimeoutSecs:       cfg.SubAgent.ExploreTimeoutSeconds,
-		SummaryRepo:               repos.ConversationSummary,
-		MemRepo:                   repos.Mem,
-		ContextRetriever:          retriever,
-		EventLister:               eventSource,
-		ContextFormatter:          formatter,
-		SummaryAttachCount:        cfg.Chat.SummaryAttachCount,
-		SummaryAttachMaxDays:      cfg.Chat.SummaryAttachMaxDays,
-		SummaryRelevanceThreshold: cfg.Chat.SummaryRelevanceThreshold,
-		SummaryRelevanceHistoryN:  cfg.Chat.SummaryRelevanceHistoryN,
-		SummaryDedupThreshold:     cfg.Chat.SummaryDedupThreshold,
-		ResourceZoneEnabled:       cfg.Retrieval.ResourceZone.Enabled,
-		ResourceZoneBudget:        cfg.Retrieval.ResourceZone.BudgetChars,
+		VerifyEnabled:                     cfg.LLM.Verification.Enabled,
+		VerifyMaxRetries:                  cfg.LLM.Verification.MaxRetries,
+		VerifyModel:                       cfg.LLM.Verification.Model,
+		ToolExcludes:                      cfg.Chat.ToolExcludes,
+		SubAgentOnlyClientTools:           cfg.Chat.SubAgentOnlyClientTools,
+		DebugPersistJSON:                  cfg.LLM.DebugPersist(),
+		DebugJSONSink:                     debugJSONSink,
+		ClientBridge:                      clientBridge,
+		ClientToolTimeoutSecs:             cfg.LLM.ClientToolTimeoutSecs,
+		SubAgentMaxIterations:             cfg.SubAgent.ExploreMaxIterations,
+		SubAgentTimeoutSecs:               cfg.SubAgent.ExploreTimeoutSeconds,
+		SubAgentCompactionThresholdTokens: cfg.SubAgent.EffectiveCompactionThresholdTokens(),
+		SummaryRepo:                       repos.ConversationSummary,
+		MemRepo:                           repos.Mem,
+		ContextRetriever:                  retriever,
+		EventLister:                       eventSource,
+		ContextFormatter:                  formatter,
+		SummaryAttachCount:                cfg.Chat.SummaryAttachCount,
+		SummaryAttachMaxDays:              cfg.Chat.SummaryAttachMaxDays,
+		SummaryDedupThreshold:             cfg.Chat.SummaryDedupThreshold,
+		ResourceZoneEnabled:               cfg.Retrieval.ResourceZone.Enabled,
+		ResourceZoneBudget:                cfg.Retrieval.ResourceZone.BudgetChars,
 		ResourceZoneBudgets: ctxflow.ZoneBudgets{
-			Profile: cfg.Retrieval.ResourceZone.BudgetProfile,
-			Summary: cfg.Retrieval.ResourceZone.BudgetSummary,
-			Memory:  cfg.Retrieval.ResourceZone.BudgetMemory,
-			Note:    cfg.Retrieval.ResourceZone.BudgetNote,
-			Event:   cfg.Retrieval.ResourceZone.BudgetEvent,
+			Memory: cfg.Retrieval.ResourceZone.BudgetMemory,
+			Note:   cfg.Retrieval.ResourceZone.BudgetNote,
+			Event:  cfg.Retrieval.ResourceZone.BudgetEvent,
 		},
 		ResourceZoneQuotas: ctxflow.ZoneQuotas{
-			Summary: cfg.Retrieval.ResourceZone.QuotaSummary,
-			Memory:  cfg.Retrieval.ResourceZone.QuotaMemory,
-			Note:    cfg.Retrieval.ResourceZone.QuotaNote,
+			Memory: cfg.Retrieval.ResourceZone.QuotaMemory,
+			Note:   cfg.Retrieval.ResourceZone.QuotaNote,
 		},
-		ProfileFactRepo: repos.UserProfileFact,
-		ImageStore:      infra.ImageStore,
-		Activity:        activityStore,
+		CompRepo:                  repos.Compaction,
+		CompactionThresholdTokens: compThreshold,
+		CompactionKeepTokens:      cfg.Compaction.EffectiveKeepTokens(),
+		CompactionMaxOutputTokens: cfg.Compaction.EffectiveMaxOutputTokens(),
+		BackgroundTasksDisabled:   cfg.Server.BackgroundTasksDisabled(),
+		ProfileFactRepo:           repos.UserProfileFact,
+		ImageStore:                infra.ImageStore,
+		Activity:                  activityStore,
 	})
 
 	if !cfg.Server.BackgroundTasksDisabled() {

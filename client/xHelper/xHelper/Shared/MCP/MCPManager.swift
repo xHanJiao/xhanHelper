@@ -37,10 +37,14 @@ actor MCPManager {
     nonisolated let activity = MCPActivityTracker()
 
     // 分页阅读：超大结果缓存（只留最近一条，翻页场景天然串行）。
-    // 预算由服务端随 client_tool_call 事件下发（result_budget_bytes），
+    // 预算由服务端随 client_tool_call 事件下发（result_budget_bytes），只决定每页大小；
     // 无下发时 fallback 该默认值（与 service 端 clientToolInjectBudgetBytes 一致）。
+    // 分页触发阈值单独固定 200KB（安全低于服务端 /api/chat/tool-result 的 256KB 上限）：
+    // ≤200KB 的结果整包传服务端，由服务端默认投影决定是否存 raw_contents；
+    // 只有 >200KB 的极端结果才走客户端 20KB 分页兜底（result_read_more）。
     nonisolated static let readMoreToolName = "result_read_more"
     nonisolated static let fallbackResultBudgetBytes = 20000
+    nonisolated static let paginationTriggerBytes = 200_000
     private var paged: PagedResult?
 
     private struct PagedResult {
@@ -131,7 +135,7 @@ actor MCPManager {
     }
 
     // 执行客户端工具。flatName 为服务端下发的扁平名 "serverName__toolName"。
-    // budgetBytes: 服务端下发的注入预算（result_budget_bytes），用于决定分页阈值和分块大小。
+    // budgetBytes: 服务端下发的注入预算（result_budget_bytes），用于决定分页的每块大小（触发阈值固定 200KB）。
     // deadlineSecs: 服务端下发的超时秒数（timeout_secs），客户端留 10% 余量；无下发时 fallback 默认。
     func callTool(flatName: String, argsJSON: Data, budgetBytes: Int = fallbackResultBudgetBytes, deadlineSecs: TimeInterval = 54) async throws -> Data {
         guard let sepRange = flatName.range(of: "__") else {
@@ -238,11 +242,11 @@ actor MCPManager {
         return value
     }
 
-    // 超预算时缓存全文并返回第一页，后续通过 result_read_more(cursor, page_token) 续读。
-    // budgetBytes = 服务端下发的注入预算；分页后每页序列化 JSON 不会超过该值。
+    // 超 200KB 时缓存全文并返回第一页，后续通过 result_read_more(cursor, page_token) 续读。
+    // budgetBytes = 服务端下发的注入预算（每页大小，约 20KB）；≤200KB 整包返回由服务端投影。
     // sc.pageTextSource 决定如何从结果提取文本（.rawJSON 全文 / .mcpContentText 只取 content[].text）。
     private func paginateIfNeeded(_ data: Data, serverName: String, sc: MCPServerConfig, budgetBytes: Int) -> Data {
-        guard data.count > budgetBytes else { return data }
+        guard data.count > Self.paginationTriggerBytes else { return data }
 
         var text: String
         switch sc.pageTextSource {

@@ -1,11 +1,10 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -71,11 +70,11 @@ func (s *recordingDebugSink) Submit(id string, req *string) bool {
 // setupSubAgentRepos 创建 sqlite 的 Conversation/Message repo
 func setupSubAgentRepos(t *testing.T) (*service.ConversationRepo, *service.MessageRepo, *gorm.DB, func()) {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "subagent.db")), &gorm.Config{})
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	if err := db.AutoMigrate(&model.Conversation{}, &model.Message{}); err != nil {
+	if err := db.AutoMigrate(&model.Conversation{}, &model.Message{}, &model.ConversationCompaction{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	convRepo := service.NewConversationRepo(db)
@@ -625,6 +624,88 @@ func TestRunSubAgent_Resume(t *testing.T) {
 	}
 }
 
+// TestRunSubAgent_ResumeCompactsLargeHistoryBeforeReplay — 续跑超过 worker 阈值时先同步压缩再装 checkpoint
+func TestRunSubAgent_ResumeCompactsLargeHistoryBeforeReplay(t *testing.T) {
+	convRepo, msgRepo, db, cleanup := setupSubAgentRepos(t)
+	defer cleanup()
+	ctx := context.Background()
+	if err := convRepo.Create(ctx, &model.Conversation{ID: "main-1", UserID: "u1"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 首跑：无 compRepo，不触发后台压缩，留下 user+assistant 两条历史
+	orch1 := newSubAgentOrchestrator(&syncMockLLM{responses: []llm.Message{
+		{Content: `<worker_result><summary>首跑结论</summary></worker_result>`},
+	}}, convRepo, msgRepo)
+	res1 := orch1.RunSubAgent(ctx, &tool.SubAgentRunOptions{
+		Tools: []string{"browser"}, Description: "调研", Objective: "首跑任务", ParentConvID: "main-1", ClientTools: testClientToolOpts(),
+	})
+	if !res1.Success {
+		t.Fatalf("首跑应成功: %+v", res1)
+	}
+
+	// 续跑：worker 阈值很低 → 先同步压缩（第 1 次 ChatSync），再带 checkpoint 跑 worker（第 2 次 ChatSync）
+	llm2 := &syncMockLLM{responses: []llm.Message{
+		{Content: okSummary("续跑前压缩")},
+		// Usage 很小 → 本次结束后的自动压缩不触发，避免测试里起后台压缩 goroutine
+		{Content: `<worker_result><summary>续跑结论</summary></worker_result>`, Usage: &llm.Usage{PromptTokens: 10, CompletionTokens: 10}},
+	}}
+	orch2 := newSubAgentOrchestrator(llm2, convRepo, msgRepo)
+	orch2.compRepo = service.NewConversationCompactionRepo(db)
+	orch2.compactionThreshold = 100000
+	orch2.subAgentCompactionThreshold = 100 // system prompt + tools 估算已远超 100
+	orch2.compactionKeepTokens = 5
+	defer orch2.waitCompactions()
+	// 模拟主循环调用上下文：父 ctx 已挂 main_chat/re_act_loop scenario，验证续跑压缩显式覆盖
+	runCtx := llmcost.WithScenario(ctx, llmcost.Scenario{
+		Category:    llmcost.CategoryMainChat,
+		SubCategory: llmcost.SubReActLoop,
+		UserID:      "u1",
+		ConvID:      "main-1",
+	})
+	res2 := orch2.RunSubAgent(runCtx, &tool.SubAgentRunOptions{
+		Tools: []string{"browser"}, Description: "续跑", Objective: "继续调研", ParentConvID: "main-1", ClientTools: testClientToolOpts(), TaskID: res1.ConvID,
+	})
+	if !res2.Success || res2.ConvID != res1.ConvID {
+		t.Fatalf("续跑应成功并复用子会话: %+v", res2)
+	}
+	if len(llm2.reqs) != 2 {
+		t.Fatalf("应出现 压缩 + worker 两次请求, got %d", len(llm2.reqs))
+	}
+	// 压缩调用应记 compaction 场景 + 子会话（不能沿用父主循环 re_act_loop scenario）
+	if len(llm2.scenarios) < 1 {
+		t.Fatal("缺少 LLM scenario 记录")
+	}
+	sc := llm2.scenarios[0]
+	if sc.Category != llmcost.CategoryMainChat || sc.SubCategory != llmcost.SubCompaction ||
+		sc.UserID != "u1" || sc.ConvID != res1.ConvID {
+		t.Fatalf("续跑前压缩应覆盖为 compaction + 子会话: %+v", sc)
+	}
+	// 第 1 次：压缩摘要请求（worker 静态 system prompt + 摘要指令，不含新 brief）
+	if !strings.Contains(llm2.reqs[0].SystemPrompt, "你是 xhanHelper 的 worker") {
+		t.Errorf("压缩请求应使用 worker system prompt: %s", llm2.reqs[0].SystemPrompt)
+	}
+	if len(llm2.reqs[0].Tools) == 0 {
+		t.Error("压缩请求应携带 worker 工具定义（缓存/口径一致）")
+	}
+	lastSummaryMsg := llm2.reqs[0].Messages[len(llm2.reqs[0].Messages)-1]
+	if strings.Contains(lastSummaryMsg.Content, "继续调研") {
+		t.Errorf("压缩摘要请求不应包含本次新 brief: %s", lastSummaryMsg.Content)
+	}
+	// 第 2 次：worker 请求首条为 checkpoint，末尾是本次 brief
+	workerMsgs := llm2.reqs[1].Messages
+	if len(workerMsgs) < 2 || !strings.HasPrefix(workerMsgs[0].Content, checkpointOpenTag) {
+		t.Fatalf("续跑 worker 首条应为 checkpoint: %+v", workerMsgs)
+	}
+	if last := workerMsgs[len(workerMsgs)-1]; last.Role != "user" || !strings.Contains(last.Content, "继续调研") {
+		t.Errorf("续跑 worker 末条应为新 brief: %+v", last)
+	}
+	comp, err := orch2.compRepo.LatestByConversation(ctx, res1.ConvID)
+	if err != nil || comp == nil || comp.TriggerMode != model.CompactionTriggerAuto || comp.ThroughMsgID == "" {
+		t.Fatalf("续跑前应落一条 auto compaction: comp=%+v err=%v", comp, err)
+	}
+}
+
 // TestRunSubAgent_ResumeInvalidTaskID_Errors — task_id 不可复用 → 报错，不静默新建
 func TestRunSubAgent_ResumeInvalidTaskID_Errors(t *testing.T) {
 	convRepo, msgRepo, db, cleanup := setupSubAgentRepos(t)
@@ -661,38 +742,6 @@ func TestRunSubAgent_ResumeInvalidTaskID_Errors(t *testing.T) {
 	db.Model(&model.Conversation{}).Where("parent_id = ?", "main-1").Count(&count)
 	if count != 1 {
 		t.Errorf("无效 task_id 不应新建子会话, 应 1 个, got %d", count)
-	}
-}
-
-// TestLoadSubAgentHistory_BudgetAndUserPrefix — 超预算丢最旧 + 保留下界为 user 消息
-func TestLoadSubAgentHistory_BudgetAndUserPrefix(t *testing.T) {
-	_, msgRepo, _, cleanup := setupSubAgentRepos(t)
-	defer cleanup()
-	ctx := context.Background()
-	convID := "sub-budget"
-	// 60 条 × ~1k = 60k > 40k，强制触发截断
-	for i := 0; i < 60; i++ {
-		role, content := "assistant", strings.Repeat("x", 1000)
-		if i%2 == 0 {
-			role, content = "user", "任务"+strings.Repeat("y", 900)
-		}
-		if err := msgRepo.Create(ctx, &model.Message{ID: fmt.Sprintf("m%d", i), ConversationID: convID, Role: role, Content: content}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	hist := loadSubAgentHistory(ctx, msgRepo, convID)
-	if len(hist) == 0 {
-		t.Fatal("应加载到历史")
-	}
-	if hist[0].Role != "user" {
-		t.Errorf("历史首条应为 user（保留下界）: %s", hist[0].Role)
-	}
-	total := 0
-	for _, m := range hist {
-		total += utf8.RuneCountInString(m.Content)
-	}
-	if total > subagentHistoryBudgetChars {
-		t.Errorf("历史总长应≤预算 %d, got %d", subagentHistoryBudgetChars, total)
 	}
 }
 
@@ -907,116 +956,6 @@ func TestRunSubAgent_EmitsStartEnd(t *testing.T) {
 	}
 }
 
-// ---- truncateToolResultJSON 保结构截断 ----
-
-func TestTruncateToolResultJSON_KeepsValidJSON(t *testing.T) {
-	content := strings.Repeat("文件内容", 5000) // 15000 字符
-	data, _ := json.Marshal(&tool.Result{Success: true, Data: json.RawMessage(`{"content":"` + content + `"}`)})
-
-	out := truncateToolResultJSON(data, 2000)
-	if len(out) > 2200 {
-		t.Fatalf("截断后仍过大: %d", len(out))
-	}
-	var m map[string]interface{}
-	if err := json.Unmarshal(out, &m); err != nil {
-		t.Fatalf("截断后必须是合法 JSON: %v\n%s", err, out)
-	}
-	if m["success"] != true {
-		t.Errorf("success 字段应保留: %+v", m)
-	}
-	if !strings.Contains(string(out), "已截断") {
-		t.Errorf("应有截断标记: %s", out)
-	}
-	// 尾部保留：原文尾缀在输出中（截断的是 data 内部字符串）
-	if !strings.Contains(string(out), "文件内容") {
-		t.Errorf("应保留尾部内容")
-	}
-}
-
-// 大事件（event.get 返回几十条记忆）光条目骨架就超过 2000，字符串截断救不回来。
-// 必须丢数组尾部条目，而不是回退字节切片吐断裂 JSON——拼装循环的模型要靠这份 JSON 判断归属。
-func TestTruncateToolResultJSON_DropsArrayItemsWhenSkeletonTooBig(t *testing.T) {
-	memories := make([]map[string]interface{}, 0, 40)
-	for i := 0; i < 40; i++ {
-		memories = append(memories, map[string]interface{}{
-			"id":         fmt.Sprintf("mem-%036d", i),
-			"content":    strings.Repeat("科三考试细节，", 8),
-			"created_at": "2026-11-03",
-			"updated_at": "2026-11-03",
-			"facts":      []string{"用户原话一", "用户原话二"},
-		})
-	}
-	detail, _ := json.Marshal(map[string]interface{}{
-		"id": "evt-1", "name": "驾照考取", "summary": "科三待补考",
-		"memory_count": 40, "memories": memories, "is_deleted": false,
-	})
-	data, _ := json.Marshal(&tool.Result{Success: true, Data: detail})
-
-	out := truncateToolResultJSON(data, 2000)
-	if len(out) > 2000 {
-		t.Fatalf("截断后仍超预算: %d", len(out))
-	}
-	var m map[string]interface{}
-	if err := json.Unmarshal(out, &m); err != nil {
-		t.Fatalf("截断后必须是合法 JSON: %v\n%s", err, out)
-	}
-	if m["success"] != true {
-		t.Errorf("success 字段应保留: %+v", m)
-	}
-	if _, ok := m[truncatedItemsKey]; !ok {
-		t.Errorf("丢条目后应在根对象标注省略数: %v", m)
-	}
-	d, ok := m["data"].(map[string]interface{})
-	if !ok {
-		t.Fatalf("data 结构应保留: %v", m)
-	}
-	if d["id"] != "evt-1" || d["name"] != "驾照考取" || d["summary"] != "科三待补考" {
-		t.Errorf("事件元信息应保留: %v", d)
-	}
-	mems, ok := d["memories"].([]interface{})
-	if !ok || len(mems) == 0 || len(mems) >= 40 {
-		t.Fatalf("应保留部分记忆条目: %T len=%d", d["memories"], len(mems))
-	}
-	// 保留下来的每个条目结构完整（时间越新越靠前，丢的是尾部）
-	for _, item := range mems {
-		mem, ok := item.(map[string]interface{})
-		if !ok || mem["id"] == "" || mem["content"] == "" {
-			t.Fatalf("保留条目结构破损: %+v", item)
-		}
-	}
-}
-
-// 没有数组可丢、骨架本身超预算 → 最小标记 JSON，但仍保留原 success/error（不误读成失败）。
-func TestTruncateToolResultJSON_MarkerKeepsSuccess(t *testing.T) {
-	data := []byte(`{"success":true,"error":"boom","data":{"a":"1","b":"2","c":"3"}}`)
-	out := truncateToolResultJSON(data, 20)
-	var m map[string]interface{}
-	if err := json.Unmarshal(out, &m); err != nil {
-		t.Fatalf("兜底必须是合法 JSON: %v\n%s", err, out)
-	}
-	if m["success"] != true || m["error"] != "boom" || m["truncated"] == nil {
-		t.Fatalf("兜底标记应保留 success/error: %v", m)
-	}
-}
-
-func TestTruncateToolResultJSON_NoTruncationBelowLimit(t *testing.T) {
-	data, _ := json.Marshal(&tool.Result{Success: true, Data: json.RawMessage(`{"content":"短内容"}`)})
-	out := truncateToolResultJSON(data, 2000)
-	if string(out) != string(data) {
-		t.Errorf("未超限不应截断: %s", out)
-	}
-}
-
-func TestTruncateToolResultJSON_FallbackOnInvalidJSON(t *testing.T) {
-	// 反序列化失败 → 回退字节切片（不 panic）
-	invalid := append([]byte(`{"success":true,"data":"`), bytes.Repeat([]byte("a"), 5000)...)
-	invalid = append(invalid, ')')
-	out := truncateToolResultJSON(invalid, 100)
-	if len(out) != 100 {
-		t.Errorf("回退应字节切片: %d", len(out))
-	}
-}
-
 func TestTruncateStringKeepHeadTail_NoUTF8Split(t *testing.T) {
 	s := strings.Repeat("中文内容", 3000) // 12000 字符
 	out := truncateStringKeepHeadTail(s, 2000)
@@ -1201,5 +1140,91 @@ func TestRunSubAgent_DynamicEnablePersists(t *testing.T) {
 	}
 	if len(llm2.reqs) == 0 || !containsToolName(llm2.reqs[0].Tools, "user_action_log") {
 		t.Fatalf("续跑应带上已持久化的 logs 组工具: %+v", toolNames(llm2.reqs[0].Tools))
+	}
+}
+
+// deadlineRecordingLLM — ChatSync 入口记录 ctx 剩余预算后阻塞到 ctx 取消。
+type deadlineRecordingLLM struct {
+	mu         sync.Mutex
+	remainings []time.Duration
+}
+
+func (m *deadlineRecordingLLM) ChatSync(ctx context.Context, req *llm.ChatRequest) (llm.Message, error) {
+	if dl, ok := ctx.Deadline(); ok {
+		// 必须在入口算剩余时间：调用返回后再算会被「等到截止」抹平，分不清原本给了多长预算。
+		remain := time.Until(dl)
+		m.mu.Lock()
+		m.remainings = append(m.remainings, remain)
+		m.mu.Unlock()
+	}
+	<-ctx.Done()
+	return llm.Message{}, ctx.Err()
+}
+func (m *deadlineRecordingLLM) Chat(ctx context.Context, req *llm.ChatRequest) (<-chan *llm.StreamEvent, error) {
+	return nil, errors.New("not implemented")
+}
+func (m *deadlineRecordingLLM) ChatWithRawJSON(ctx context.Context, requestBody json.RawMessage) (llm.Message, error) {
+	return llm.Message{}, errors.New("not implemented")
+}
+func (m *deadlineRecordingLLM) BuildSystemPrompt(base string, tools []llm.ToolDefinition) string {
+	return base
+}
+func (m *deadlineRecordingLLM) ModelName() string { return "deadline-recording" }
+func (m *deadlineRecordingLLM) snapshotRemainings() []time.Duration {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]time.Duration(nil), m.remainings...)
+}
+
+// TestRunSubAgent_ResumeCompactionCountsAgainstWorkerTimeout — 续跑前同步压缩必须计入 worker 总超时预算：
+// 压缩请求的 ctx 截止时间应受 worker timeout 约束（而不是只受 compactionTimeout 约束），
+// 超时后 worker 直接 timeout 且不落 compaction 行。
+func TestRunSubAgent_ResumeCompactionCountsAgainstWorkerTimeout(t *testing.T) {
+	convRepo, msgRepo, db, cleanup := setupSubAgentRepos(t)
+	defer cleanup()
+	ctx := context.Background()
+	if err := convRepo.Create(ctx, &model.Conversation{ID: "main-1", UserID: "u1"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 首跑：留下需要续跑压缩的历史
+	orch1 := newSubAgentOrchestrator(&syncMockLLM{responses: []llm.Message{
+		{Content: `<worker_result><summary>首跑结论</summary></worker_result>`},
+	}}, convRepo, msgRepo)
+	res1 := orch1.RunSubAgent(ctx, &tool.SubAgentRunOptions{
+		Tools: []string{"browser"}, Description: "调研", Objective: "首跑任务", ParentConvID: "main-1", ClientTools: testClientToolOpts(),
+	})
+	if !res1.Success {
+		t.Fatalf("首跑应成功: %+v", res1)
+	}
+
+	llm2 := &deadlineRecordingLLM{}
+	orch2 := newSubAgentOrchestrator(llm2, convRepo, msgRepo)
+	orch2.compRepo = service.NewConversationCompactionRepo(db)
+	orch2.compactionThreshold = 100000
+	orch2.subAgentCompactionThreshold = 100 // system prompt + tools 估算已远超 100
+	orch2.compactionKeepTokens = 5
+	orch2.compactionTimeout = 5 * time.Second      // 若压缩不并入 worker 预算，会拿到约 5s
+	orch2.subAgentTimeout = 300 * time.Millisecond // worker 总预算
+	start := time.Now()
+	res2 := orch2.RunSubAgent(ctx, &tool.SubAgentRunOptions{
+		Tools: []string{"browser"}, Description: "续跑", Objective: "继续调研", ParentConvID: "main-1", ClientTools: testClientToolOpts(), TaskID: res1.ConvID,
+	})
+	elapsed := time.Since(start)
+	if res2.Success || res2.State != "timeout" {
+		t.Fatalf("worker 应因总超时 budget 耗尽而 timeout, got %+v", res2)
+	}
+	remainings := llm2.snapshotRemainings()
+	if len(remainings) == 0 {
+		t.Fatal("续跑前压缩应发起 LLM 请求并带截止时间")
+	}
+	if r := remainings[0]; r <= 0 || r > time.Second {
+		t.Fatalf("续跑前压缩入口剩余预算应受 worker timeout(~300ms)约束，实际 %v", r)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("worker 总耗时应被 worker timeout 限制（~300ms），实际 %v", elapsed)
+	}
+	if comp, err := service.NewConversationCompactionRepo(db).LatestByConversation(ctx, res1.ConvID); err != nil || comp != nil {
+		t.Fatalf("被 worker 预算取消的压缩不应落行: comp=%+v err=%v", comp, err)
 	}
 }

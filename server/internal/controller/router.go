@@ -144,6 +144,7 @@ func NewRouter(rc *RouterConfig) *gin.Engine {
 		auth.DELETE("/conversations/:id", deleteConversation(rc.ConvRepo, rc.Destroyer))
 		auth.POST("/conversations/:id/restore", restoreConversation(rc.ConvRepo))
 		auth.POST("/conversations/:id/share-messages", rc.MessageShareHandler.CreateMessageShare)
+		auth.POST("/conversations/:id/compact", compactConversation(rc.Orch, rc.ConvRepo, rc.AgentRepo))
 		auth.GET("/bills", rc.BillHandler.ListBills)
 		auth.GET("/bills/stats", rc.BillHandler.StatsBills)
 		auth.GET("/bills/owners", rc.BillHandler.OwnersBills)

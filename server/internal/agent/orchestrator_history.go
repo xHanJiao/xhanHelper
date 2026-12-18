@@ -11,13 +11,6 @@ import (
 	"xhan-helper/internal/model"
 )
 
-// truncateToolResult 截断过长的工具结果，保留头尾，中间标注截断量。
-// 按 rune 截断（复用 truncateStringKeepHeadTail）：早期按字节切片会在中文等多字节字符
-// 中间劈开，产出非法 UTF-8，经 JSON 序列化后变成 �（子任务摘要、注入 LLM 的工具结果都中招）。
-func truncateToolResult(content string, maxLen int) string {
-	return truncateStringKeepHeadTail(content, maxLen)
-}
-
 // SimpleUserContent 生成历史 user 消息的简化内容：原文 + 时间戳（资源区方案）。
 // 优先 OriginalContent（历史消息里的原始输入），否则用 Content。
 // 时间戳按北京时间，格式 `[2006-01-02 15:04] `（带年份，跨年回放时相对日期才不算错年）。
@@ -93,10 +86,9 @@ func isNativeToolCallID(id string) bool {
 
 // BuildMessagesForFlash 将数据库标准消息转换为 LLM 消息格式。
 // useNativeFC=true 时保留 role=tool 和 tool_call_id（供原生 function calling）。
-// stubForHistory=true 时把不该跨轮常驻的工具结果换成 stub（见 history_stub.go）。
-func BuildMessagesForFlash(history []model.Message, maxToolResultChars int, useNativeFC, stubForHistory bool) []llm.Message {
+// 历史重放直接使用落库原字节（稳定投影在首次发送前已完成），不再做 replay stub / 截断。
+func BuildMessagesForFlash(history []model.Message, useNativeFC bool) []llm.Message {
 	msgs := make([]llm.Message, 0, len(history))
-	toolNames := make(map[string]string) // tool_call_id → 函数名，供 tool 行判断该不该 stub
 	for _, m := range history {
 		// 过滤内部系统消息（检验请求/反馈），避免泄露到 LLM 对话
 		if m.Role == "system" {
@@ -104,17 +96,6 @@ func BuildMessagesForFlash(history []model.Message, maxToolResultChars int, useN
 		}
 		if m.Role == "tool" {
 			content := m.Content
-			toolName := ""
-			if m.ToolCallID != nil {
-				toolName = toolNames[*m.ToolCallID]
-			}
-			stubbed := false
-			if stubForHistory {
-				content, stubbed = StubToolResultForHistory(content, toolName, maxToolResultChars)
-			}
-			if !stubbed {
-				content = truncateToolResult(content, maxToolResultChars)
-			}
 			if useNativeFC && m.ToolCallID != nil && isNativeToolCallID(*m.ToolCallID) {
 				// 原生 FC：保留 role=tool，关联 tool_call_id
 				msgs = append(msgs, llm.Message{
@@ -158,13 +139,8 @@ func BuildMessagesForFlash(history []model.Message, maxToolResultChars int, useN
 				var tcs []llm.ToolCall
 				if err := json.Unmarshal([]byte(*m.ToolCallsJSON), &tcs); err != nil {
 					log.Printf("[orch] parse tool_calls for history replay failed: msg=%s err=%v", m.ID, err)
-				} else {
-					for _, tc := range tcs {
-						toolNames[tc.ID] = tc.Function.Name
-					}
-					if useNativeFC {
-						msg.ToolCalls = tcs
-					}
+				} else if useNativeFC {
+					msg.ToolCalls = tcs
 				}
 			}
 

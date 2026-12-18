@@ -28,6 +28,7 @@ func setupPurgeRepo(t *testing.T) (*ConversationRepo, *gorm.DB, func()) {
 	if err := db.AutoMigrate(
 		&model.Conversation{}, &model.Message{}, &model.Embedding{},
 		&model.ConversationSummary{}, &model.ConversationPlan{}, &model.MessageShare{}, &model.Artifact{},
+		&model.RawContent{}, &model.ConversationCompaction{},
 	); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -417,6 +418,12 @@ func TestBeginPurge_HidesAndCleansSideTables(t *testing.T) {
 	db.Create(&model.ConversationSummary{ID: "s1", ConversationID: "conv-main", UserID: "u1", SummaryText: "x", Status: "active"})
 	db.Create(&model.ConversationPlan{ID: "p1", UserID: "u1", ConversationID: "conv-main", Goal: "g"})
 	db.Create(&model.MessageShare{ID: "sh1", Token: "t1", ConversationID: "conv-main", MessageIDs: "[]", CreatedBy: "u1"})
+	db.Create(&model.RawContent{ID: "raw-main", UserID: "u1", MimeType: "application/json", Content: "x", RefType: model.RawContentRefConversation, RefID: "conv-main"})
+	db.Create(&model.RawContent{ID: "raw-sub", UserID: "u1", MimeType: "application/json", Content: "y", RefType: model.RawContentRefConversation, RefID: "conv-sub"})
+	db.Create(&model.RawContent{ID: "raw-other", UserID: "u1", MimeType: "application/json", Content: "z", RefType: model.RawContentRefConversation, RefID: "conv-other"})
+	db.Create(&model.ConversationCompaction{ID: "cmp-main", ConversationID: "conv-main", Summary: "s", ThroughMsgID: "m1", TriggerMode: "auto", Model: "flash"})
+	db.Create(&model.ConversationCompaction{ID: "cmp-sub", ConversationID: "conv-sub", Summary: "s", ThroughMsgID: "m2", TriggerMode: "auto", Model: "flash"})
+	db.Create(&model.ConversationCompaction{ID: "cmp-other", ConversationID: "conv-other", Summary: "s", ThroughMsgID: "m3", TriggerMode: "auto", Model: "flash"})
 
 	scope, found, err := repo.BeginPurge(ctx, "conv-main")
 	if err != nil || !found {
@@ -449,6 +456,24 @@ func TestBeginPurge_HidesAndCleansSideTables(t *testing.T) {
 	db.Model(&model.MessageShare{}).Where("conversation_id = ?", "conv-main").Count(&n)
 	if n != 0 {
 		t.Error("share not deleted")
+	}
+	// raw_contents 按 ref 直接硬删（含子会话），不留软删残卷；无关会话保留
+	db.Unscoped().Model(&model.RawContent{}).Where("id IN ?", []string{"raw-main", "raw-sub"}).Count(&n)
+	if n != 0 {
+		t.Errorf("raw_contents for purged scope remain: %d", n)
+	}
+	db.Model(&model.RawContent{}).Where("id = ?", "raw-other").Count(&n)
+	if n != 1 {
+		t.Errorf("unrelated raw content should stay, got %d", n)
+	}
+	// compactions 按 scope 硬删（含子会话），无关会话保留
+	db.Model(&model.ConversationCompaction{}).Where("conversation_id IN ?", []string{"conv-main", "conv-sub"}).Count(&n)
+	if n != 0 {
+		t.Errorf("compactions for purged scope remain: %d", n)
+	}
+	db.Model(&model.ConversationCompaction{}).Where("conversation_id = ?", "conv-other").Count(&n)
+	if n != 1 {
+		t.Errorf("unrelated compaction should stay, got %d", n)
 	}
 
 	// 无关会话不受影响
@@ -515,6 +540,8 @@ func TestFinishPurge_HardDeletesConversation(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 	db.Create(&model.Conversation{ID: "conv-main", UserID: "u1"})
+	db.Create(&model.RawContent{ID: "raw-late", UserID: "u1", MimeType: "text/plain", Content: "late", RefType: model.RawContentRefConversation, RefID: "conv-main"})
+	db.Create(&model.ConversationCompaction{ID: "cmp-late", ConversationID: "conv-main", Summary: "late", ThroughMsgID: "x", TriggerMode: "auto", Model: "flash"})
 
 	if err := repo.FinishPurge(ctx, []string{"conv-main"}); err != nil {
 		t.Fatalf("FinishPurge: %v", err)
@@ -523,6 +550,14 @@ func TestFinishPurge_HardDeletesConversation(t *testing.T) {
 	db.Model(&model.Conversation{}).Where("id = ?", "conv-main").Count(&n)
 	if n != 0 {
 		t.Errorf("conversation should be hard-deleted, count=%d", n)
+	}
+	db.Unscoped().Model(&model.RawContent{}).Where("id = ?", "raw-late").Count(&n)
+	if n != 0 {
+		t.Errorf("late raw content should be hard-deleted in FinishPurge, count=%d", n)
+	}
+	db.Unscoped().Model(&model.ConversationCompaction{}).Where("id = ?", "cmp-late").Count(&n)
+	if n != 0 {
+		t.Errorf("late compaction should be hard-deleted in FinishPurge, count=%d", n)
 	}
 }
 

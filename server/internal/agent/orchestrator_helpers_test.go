@@ -65,31 +65,6 @@ func TestOrchestrator_TryEmbedContent(t *testing.T) {
 	}
 }
 
-func TestOrchestrator_EmbedHistoryUserMessages(t *testing.T) {
-	vs := NewVectorStore()
-	vs.Upsert(model.VectorPrefixMessage+"msg1", []float64{1, 0}, nil)
-	vs.Upsert(model.VectorPrefixMessage+"msg2", []float64{0, 1}, nil)
-	o := &Orchestrator{vectorStore: vs}
-	msgs := []llm.Message{
-		{ID: "msg1", Role: "user"},
-		{ID: "a1", Role: "assistant"},
-		{ID: "msg2", Role: "user"},
-		{ID: "msg3", Role: "user"}, // 没向量
-		{ID: "", Role: "user"},     // 无 ID
-	}
-	got := o.embedHistoryUserMessages(msgs, 2)
-	if len(got) != 2 || got[0][0] != 0 || got[1][0] != 1 {
-		t.Fatalf("should take the two most recent user vectors, got %v", got)
-	}
-	if got := o.embedHistoryUserMessages(msgs, 0); len(got) != 0 {
-		t.Fatalf("n=0 should return empty, got %v", got)
-	}
-	o.vectorStore = nil
-	if got := o.embedHistoryUserMessages(msgs, 2); got != nil {
-		t.Fatalf("nil store must return nil, got %v", got)
-	}
-}
-
 func summaryFixture(t *testing.T) (*Orchestrator, *service.ConversationSummaryRepo) {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
@@ -126,38 +101,6 @@ func TestOrchestrator_GetOrEmbedSummary(t *testing.T) {
 	missing := &model.ConversationSummary{ID: "summary0002", UserID: "u1", SummaryText: "另一段"}
 	if v := o.getOrEmbedSummary(context.Background(), missing); v != nil {
 		t.Fatalf("embed error should return nil, got %v", v)
-	}
-}
-
-func TestOrchestrator_CheckSummaryRelevance(t *testing.T) {
-	o, _ := summaryFixture(t)
-	o.summaryRelevanceThreshold = 0.9
-	summary := &model.ConversationSummary{ID: "summary0003", UserID: "u1", SummaryText: "旅行"}
-	o.vectorStore.Upsert(model.VectorPrefixSummary+summary.ID, []float64{1, 0}, nil)
-
-	if !o.checkSummaryRelevance(context.Background(), summary, &RunRequest{}, []float64{1, 0}) {
-		t.Error("same-direction query should be relevant")
-	}
-	if o.checkSummaryRelevance(context.Background(), summary, &RunRequest{}, []float64{0, 1}) {
-		t.Error("orthogonal query should not be relevant")
-	}
-	if !o.checkSummaryRelevance(context.Background(), summary, &RunRequest{}, nil) {
-		t.Error("no query vectors should optimistically attach")
-	}
-
-	// 历史消息向量参与相关性计算。
-	o.summaryRelevanceHistoryN = 2
-	o.vectorStore.Upsert(model.VectorPrefixMessage+"msg00001", []float64{1, 0}, nil)
-	req := &RunRequest{Messages: []llm.Message{{ID: "msg00001", Role: "user"}}}
-	if !o.checkSummaryRelevance(context.Background(), summary, req, nil) {
-		t.Error("history vector should count toward relevance")
-	}
-
-	// summary 向量拿不到 → 乐观附着。
-	bad := &model.ConversationSummary{ID: "summary0004", UserID: "u1", SummaryText: "x"}
-	o.embedder = testEmbeddingServer(t, true)
-	if !o.checkSummaryRelevance(context.Background(), bad, &RunRequest{}, nil) {
-		t.Error("embed failure should optimistically attach")
 	}
 }
 

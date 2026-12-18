@@ -17,6 +17,7 @@ type Registry struct {
 	tools       map[string]Tool
 	hiddenNames map[string]bool
 	activity    *activity.Store // 活动埋点 sink；nil = 不采集（tool.call.* 不发）
+	projector   *Projector      // 默认投影收口（服务端工具执行后调用）；nil = 不投影（测试/装配缺失）
 }
 
 // NewRegistry 创建空的注册表
@@ -29,6 +30,20 @@ func NewRegistry() *Registry {
 
 // SetActivityStore 注入活动埋点 sink；由启动装配调用一次。nil = 关闭采集。
 func (r *Registry) SetActivityStore(s *activity.Store) { r.activity = s }
+
+// SetProjector 注入默认投影器；由启动装配调用一次（客户端工具经 Projector() 复用同一实例）。
+func (r *Registry) SetProjector(p *Projector) { r.projector = p }
+
+// Projector 返回已注入的默认投影器（未注入时返回 nil）。
+func (r *Registry) Projector() *Projector { return r.projector }
+
+// project 在服务端工具执行返回后统一做默认投影（只读函数按 ReadOnlyFuncs 判定）。
+func (r *Registry) project(ec *ExecuteContext, tc ToolCall, res *Result, t Tool) *Result {
+	if r.projector == nil || res == nil {
+		return res
+	}
+	return r.projector.ProjectResult(ec, tc, res, t.ReadOnlyFuncs()[tc.Function])
+}
 
 // ValidateReadOnlyFuncs 校验所有工具的 ReadOnlyFuncs 声明：函数名必须存在于 Functions()。
 // 在 Register 完成后调用，发现拼写错误直接 panic（防止只读声明失效导致 plan 模式漏拦）。
@@ -324,7 +339,8 @@ func (r *Registry) ExecuteByName(ec *ExecuteContext, toolName, funcName string, 
 	// 活动埋点：服务端工具调度器统一收口（设计篇 6.3.3 / 附表 A `tool.call.*`）。
 	// 采集关闭时零开销透传。defer 保证 panic 时也补上 ended。
 	if r.activity == nil {
-		return t.Execute(ec, funcName, args)
+		res := t.Execute(ec, funcName, args)
+		return r.project(ec, ToolCall{Tool: toolName, Function: funcName, Args: args}, res, t)
 	}
 	startID, endID := r.emitToolCallStarted(ec, toolName, funcName, args)
 	// 让工具内的仓储写入把变更事件挂在这次 tool.call.started 下（P6 doc.*/memory.*）。
@@ -332,5 +348,6 @@ func (r *Registry) ExecuteByName(ec *ExecuteContext, toolName, funcName string, 
 	var res *Result
 	defer func() { r.emitToolCallEnded(ec, toolName, funcName, startID, endID, res) }()
 	res = t.Execute(ec, funcName, args)
+	res = r.project(ec, ToolCall{Tool: toolName, Function: funcName, Args: args}, res, t)
 	return res
 }

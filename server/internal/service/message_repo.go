@@ -755,3 +755,80 @@ func (r *MessageRepo) GetByIDs(ctx context.Context, ids []string, userID string)
 	}
 	return list, nil
 }
+
+// —— compaction 历史加载/快照查询（统一 (created_at ASC, id ASC) 全序）——
+
+// compactionMessageCols — 历史加载/渲染需要的列（跳过 request_json/response_json 等大字段）。
+const compactionMessageCols = "id, conversation_id, user_id, role, content, original_content, xml_context, reasoning_content, encrypted_content, tool_calls_json, tool_call_id, image_ids, is_internal, extra, status, created_at"
+
+// GetByIDAnyStatus 按 ID 查单条消息（不带 status 过滤）：边界重建看软删行是否仍在。物理不存在返回 (nil, nil)。
+func (r *MessageRepo) GetByIDAnyStatus(ctx context.Context, id string) (*model.Message, error) {
+	if id == "" {
+		return nil, nil
+	}
+	var m model.Message
+	err := r.db.WithContext(ctx).Select(compactionMessageCols).Where("id = ?", id).First(&m).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get message by id: %w", err)
+	}
+	return &m, nil
+}
+
+// GetByIDsAnyStatus 批量按 ID 查消息（不带 status 过滤），返回 id→消息；物理不存在的 ID 不在 map 中。
+func (r *MessageRepo) GetByIDsAnyStatus(ctx context.Context, ids []string) (map[string]*model.Message, error) {
+	out := make(map[string]*model.Message, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	var list []model.Message
+	if err := r.db.WithContext(ctx).Select(compactionMessageCols).Where("id IN ?", ids).Find(&list).Error; err != nil {
+		return nil, fmt.Errorf("get messages by ids any status: %w", err)
+	}
+	for i := range list {
+		m := list[i]
+		out[m.ID] = &m
+	}
+	return out, nil
+}
+
+// ListRenderableMessages 全部 status=1 消息，按 (created_at ASC, id ASC) 全序。
+func (r *MessageRepo) ListRenderableMessages(ctx context.Context, convID string) ([]model.Message, error) {
+	var list []model.Message
+	if err := r.db.WithContext(ctx).
+		Select(compactionMessageCols).
+		Where("conversation_id = ? AND status = ?", convID, model.MsgStatusNormal).
+		Order("created_at ASC, id ASC").Find(&list).Error; err != nil {
+		return nil, fmt.Errorf("list renderable messages: %w", err)
+	}
+	return list, nil
+}
+
+// ListRenderableMessagesAfterCoord 取全序严格位于 (t, id) 之后且 status=1 的消息。
+func (r *MessageRepo) ListRenderableMessagesAfterCoord(ctx context.Context, convID string, t time.Time, id string) ([]model.Message, error) {
+	var list []model.Message
+	if err := r.db.WithContext(ctx).
+		Select(compactionMessageCols).
+		Where("conversation_id = ? AND status = ?", convID, model.MsgStatusNormal).
+		Where("(created_at > ? OR (created_at = ? AND id > ?))", t, t, id).
+		Order("created_at ASC, id ASC").Find(&list).Error; err != nil {
+		return nil, fmt.Errorf("list renderable messages after coord: %w", err)
+	}
+	return list, nil
+}
+
+// ListRenderableMessagesBetweenCoords 取全序 [start, end] 闭区间内且 status=1 的消息。
+func (r *MessageRepo) ListRenderableMessagesBetweenCoords(ctx context.Context, convID string, startT time.Time, startID string, endT time.Time, endID string) ([]model.Message, error) {
+	var list []model.Message
+	if err := r.db.WithContext(ctx).
+		Select(compactionMessageCols).
+		Where("conversation_id = ? AND status = ?", convID, model.MsgStatusNormal).
+		Where("(created_at > ? OR (created_at = ? AND id >= ?))", startT, startT, startID).
+		Where("(created_at < ? OR (created_at = ? AND id <= ?))", endT, endT, endID).
+		Order("created_at ASC, id ASC").Find(&list).Error; err != nil {
+		return nil, fmt.Errorf("list renderable messages between coords: %w", err)
+	}
+	return list, nil
+}

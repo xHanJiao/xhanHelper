@@ -33,7 +33,7 @@ var workerGroupOrder = []string{
 }
 
 // workerBaseServerTools — 所有 worker 常驻的轻量服务端工具，不算组。
-var workerBaseServerTools = []string{"datetime", "calculator"}
+var workerBaseServerTools = []string{"datetime", "calculator", "raw_content"}
 
 // workerGroupSpec — 一个工具组的定义。
 // serverTools 是服务端 registry 工具名；clientWhitelist 是客户端 server_name → 允许函数
@@ -488,12 +488,6 @@ func writeBriefList(b *strings.Builder, tag string, items []string) {
 	fmt.Fprintf(b, "</%s>\n", tag)
 }
 
-// workerMaxToolResult — worker 单条工具结果注入上限。worker 的职责就是承接重内容，
-// 固定用客户端注入预算（fs_read 一页约 19KB），避免中途 enable files 后旧预算把读页砍掉。
-func workerMaxToolResult(_ []string) int {
-	return clientToolInjectBudgetBytes
-}
-
 func hasWorkerGroup(groups []string, want string) bool {
 	for _, g := range groups {
 		if g == want {
@@ -694,13 +688,26 @@ func xmlEscapeText(s string) string { return xmlTextEscaper.Replace(s) }
 func xmlEscapeAttr(s string) string { return xmlAttrEscaper.Replace(s) }
 
 // workerLogUsedUntrusted — worker 是否真的读过网页/浏览器内容（决定 task 结果是否包来源信封）。
+// 复用 tool 包统一来源判定（含 browser download / raw_content 回读的 untrusted 标记），不手写子集。
 func workerLogUsedUntrusted(logs []ToolCallLog) bool {
 	for _, tc := range logs {
-		if tc.Tool == "web" {
-			return true
-		}
-		if tc.Tool == "browser" && untrustedBrowserContentFuncs[tc.Function] {
-			return true
+		call := tool.ToolCall{Tool: tc.Tool, Function: tc.Function}
+		switch tc.Tool {
+		case "raw_content", "task":
+			// 这两个工具的结果本身按 Data.untrusted 标记决定来源。
+			if tool.ResultBoolFlag(tc.Result, "untrusted") {
+				return true
+			}
+		default:
+			if tc.Result == nil {
+				if tool.UntrustedToolResult(call) {
+					return true
+				}
+				continue
+			}
+			if tool.IsUntrustedToolResult(call, tc.Result) {
+				return true
+			}
 		}
 	}
 	return false

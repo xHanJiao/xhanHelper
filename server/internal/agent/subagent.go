@@ -10,11 +10,11 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/google/uuid"
 
 	"xhan-helper/internal/activity"
+	"xhan-helper/internal/config"
 	"xhan-helper/internal/llm"
 	"xhan-helper/internal/llmcost"
 	"xhan-helper/internal/model"
@@ -37,6 +37,8 @@ type subAgentMsgSink struct {
 	userID           string
 	debugPersistJSON bool          // debug_persist_json 开启时才异步刷 request_json
 	debugSink        DebugJSONSink // request_json 异步落库 sink（NoopDebugJSONSink 兜底）
+	// lastAssistantMsgID — 最近一次落库的 assistant 消息 id（最终 assistant 作为自动压缩的 through 边界）。
+	lastAssistantMsgID string
 }
 
 func (s *subAgentMsgSink) create(m *model.Message) error {
@@ -89,6 +91,7 @@ func (s *subAgentMsgSink) SaveAssistantMsg(msg llm.Message) {
 	if err := s.create(m); err != nil {
 		return
 	}
+	s.lastAssistantMsgID = m.ID
 	// 消息落库成功后才异步刷 request_json（避免对不存在的行做无效 UPDATE），镜像主聊天 saveAssistantMsgWithFlags
 	if s.debugPersistJSON && m.RequestJSON != nil {
 		s.debugSink.Submit(m.ID, m.RequestJSON)
@@ -234,21 +237,32 @@ func (o *Orchestrator) RunSubAgent(ctx context.Context, opts *tool.SubAgentRunOp
 		}
 	}
 
-	// 续跑时加载子会话历史作为 MiniReAct 初始消息（budget 截断见 loadSubAgentHistory）
-	var initialMsgs []llm.Message
-	if reused {
-		initialMsgs = loadSubAgentHistory(ctx, o.subMsgRepo, subConv.ID)
-		log.Printf("[worker] resume sub-conversation %s groups=%v (history=%d msgs)", subConv.ID, groups, len(initialMsgs))
-	}
-
 	// 步骤 6 — 构造 worker 循环（MiniReAct，静态初始组 + 运行中 enable 新组）。
 	maxIter := o.subAgentMaxIterations
 	if maxIter <= 0 {
-		maxIter = 20
+		maxIter = config.SubAgentDefaultMaxIterations
 	}
 	timeout := o.subAgentTimeout
 	if timeout <= 0 {
-		timeout = 600 * time.Second
+		timeout = config.SubAgentDefaultTimeoutSeconds * time.Second
+	}
+	workerSystemPrompt := buildWorkerSystemPrompt(groups, maxIter, int(timeout.Seconds()))
+	// worker 总预算从续跑前同步压缩就开始计时（等锁/压缩都计入 timeout）。
+	subCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	// 续跑时走共享历史 loader（compaction checkpoint + 之后消息；无 compaction 用全部正常消息）；
+	// 历史（含系统提示/工具定义）仍超 worker 阈值时先同步压缩，避免整段重放。
+	var initialMsgs []llm.Message
+	if reused {
+		loaded, lerr := o.LoadHistory(subCtx, HistoryLoadInput{ConvID: subConv.ID, AllNormal: true})
+		if lerr != nil {
+			log.Printf("[worker] load sub-conversation history error (conv=%s): %v", subConv.ID, lerr)
+			return &tool.SubAgentRunResult{Success: false, Error: fmt.Sprintf("加载子会话历史失败: %v", lerr)}
+		}
+		loaded = o.maybeCompactWorkerResumeHistory(subCtx, userID, subConv.ID, workerSystemPrompt, ts.defs, loaded)
+		initialMsgs = loaded.Messages
+		log.Printf("[worker] resume sub-conversation %s groups=%v (history=%d msgs compaction=%v)", subConv.ID, groups, len(initialMsgs), loaded.Compaction != nil)
 	}
 	enabler := newWorkerEnabler(groups, agentClientTools, o.registry)
 	enabler.onEnabled = func(newGroups []string) error {
@@ -265,15 +279,15 @@ func (o *Orchestrator) RunSubAgent(ctx context.Context, opts *tool.SubAgentRunOp
 		groups = merged
 		return nil
 	}
+	msgSink := &subAgentMsgSink{msgRepo: o.subMsgRepo, convID: subConv.ID, userID: userID, debugPersistJSON: o.debugPersistJSON, debugSink: o.debugJSONSink}
 	react := NewMiniReAct(&MiniReActConfig{
 		Client:           o.flashClient, // worker 固定 Flash
 		Tools:            ts.defs,
 		ToolRegistry:     o.registry,
-		SystemPrompt:     buildWorkerSystemPrompt(groups, maxIter, int(timeout.Seconds())),
+		SystemPrompt:     workerSystemPrompt,
 		UserID:           userID,
 		ConvID:           subConv.ID,
 		MaxIterations:    maxIter, // 主循环 maxIter-1 轮 + 1 轮强制收敛（MiniReAct 内置）
-		MaxToolResult:    workerMaxToolResult(groups),
 		Caller:           "worker",
 		Activity:         o.activity,
 		FinalRoundPrompt: subAgentFinalRoundPrompt,
@@ -285,7 +299,7 @@ func (o *Orchestrator) RunSubAgent(ctx context.Context, opts *tool.SubAgentRunOp
 			TurnConvID:        opts.ParentConvID, // 继承父会话 + 父 turn（worker 不新开 turn）
 			TurnID:            opts.TurnID,
 			AllowedTools:      ts.allowed,
-			MsgSink:           &subAgentMsgSink{msgRepo: o.subMsgRepo, convID: subConv.ID, userID: userID, debugPersistJSON: o.debugPersistJSON, debugSink: o.debugJSONSink},
+			MsgSink:           msgSink,
 			EnableWorkerTools: enabler.Enable,
 		},
 		OnEvent: o.makeSubAgentForwarder(opts.MainEvents, subConv.ID, opts.Description),
@@ -296,9 +310,7 @@ func (o *Orchestrator) RunSubAgent(ctx context.Context, opts *tool.SubAgentRunOp
 		o.sendEvent(opts.MainEvents, &llm.StreamEvent{Type: "subagent", Content: subAgentEventJSON(subConv.ID, opts.Description, "start", "", "started")})
 	}
 
-	// 步骤 7 — 超时控制与执行（成本中心：worker LLM 调用记 main_chat/sub_agent_run）
-	subCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
+	// 步骤 7 — 执行（成本中心：worker LLM 调用记 main_chat/sub_agent_run）
 	subCtx = llmcost.WithScenario(subCtx, llmcost.Scenario{
 		Category:    llmcost.CategoryMainChat,
 		SubCategory: llmcost.SubSubAgentRun,
@@ -359,6 +371,14 @@ func (o *Orchestrator) RunSubAgent(ctx context.Context, opts *tool.SubAgentRunOp
 	result, err = react.Run(subCtx, buildWorkerBrief(opts))
 	if err == nil {
 		endState = "completed"
+		// worker 仅 brief completed 时判断自动压缩（timeout/failed 不触发）
+		if result != nil && result.finalAssistant != nil {
+			measured := usageTotalTokens(result.finalAssistant.Usage)
+			if measured <= 0 {
+				measured = o.estimateEffectiveHistoryTokens(context.Background(), HistoryLoadInput{ConvID: subConv.ID, AllNormal: true})
+			}
+			o.triggerAutoCompactionWithThreshold(userID, subConv.ID, measured, result.finalSnapshot, result.finalAssistant, "", msgSink.lastAssistantMsgID, o.workerCompactionThreshold())
+		}
 		text := buildWorkerResult(result.FinalContent, "completed", subConv.ID)
 		endSummary = truncateToolResult(text, 200)
 		return &tool.SubAgentRunResult{
@@ -421,54 +441,6 @@ func (o *Orchestrator) emitSubAgentTask(ctx context.Context, typ, eventID, pairI
 		PairID:         pairID,
 		Attrs:          attrs,
 	})
-}
-
-// subagentHistoryBudgetChars — 续跑历史总字符预算（rune）。超限从最旧开始丢，
-// 且保留下界必须是 user 消息（避免 tool 结果/assistant tool_calls 被拆成孤儿、破坏原生 FC 回放）。
-// ponytail: 固定 40000 rune 启发式上限；续跑多轮后历史若挤占系统/工具定义空间，
-// 升级路径是 token 级预算或压缩（对齐 opencode compaction），本期不做。
-const (
-	subagentHistoryBudgetChars = 40000
-	subagentHistoryMsgLimit    = 100
-)
-
-// loadSubAgentHistory 从 DB 加载子会话最近消息转为 llm.Message（续跑种子，时间正序）。
-// 按字符预算从最旧丢弃，保留下界为用户消息。
-func loadSubAgentHistory(ctx context.Context, msgRepo *service.MessageRepo, convID string) []llm.Message {
-	msgs, err := msgRepo.ListByConversationRecent(ctx, convID, subagentHistoryMsgLimit)
-	if err != nil || len(msgs) == 0 {
-		return nil
-	}
-	total := 0
-	for i := range msgs {
-		total += utf8.RuneCountInString(msgs[i].Content)
-	}
-	start := 0
-	for start < len(msgs) && (total > subagentHistoryBudgetChars || msgs[start].Role != "user") {
-		total -= utf8.RuneCountInString(msgs[start].Content)
-		start++
-	}
-	out := make([]llm.Message, 0, len(msgs)-start)
-	for _, m := range msgs[start:] {
-		lm := llm.Message{ID: m.ID, Role: m.Role, Content: m.Content}
-		if m.ReasoningContent != nil {
-			lm.ReasoningContent = *m.ReasoningContent
-		}
-		if m.EncryptedContent != nil {
-			lm.EncryptedContent = *m.EncryptedContent
-		}
-		if m.ToolCallID != nil {
-			lm.ToolCallID = *m.ToolCallID
-		}
-		if m.ToolCallsJSON != nil {
-			var tcs []llm.ToolCall
-			if err := json.Unmarshal([]byte(*m.ToolCallsJSON), &tcs); err == nil {
-				lm.ToolCalls = tcs
-			}
-		}
-		out = append(out, lm)
-	}
-	return out
 }
 
 // lockSubAgent 获取指定子会话的执行互斥锁并返回解锁函数。

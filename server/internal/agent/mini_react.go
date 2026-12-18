@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log"
 	"slices"
-	"sort"
 	"time"
 	"unicode/utf8"
 
@@ -37,7 +36,6 @@ type MiniReAct struct {
 	userID           string
 	convID           string // 注入 ExecuteContext（工具按会话上下文工作），空=无
 	maxIterations    int
-	maxToolResult    int
 	caller           string
 	activity         *activity.Store                 // client 工具的 tool.bridge.* 埋点 sink；nil = 不采集
 	onEvent          func(evt *llm.StreamEvent) bool // nil = 静默执行（后台 worker 场景）。返回 false 表示事件未送达（如 client_tool_call 转发超时）
@@ -92,7 +90,6 @@ type MiniReActConfig struct {
 	UserID           string
 	ConvID           string                      // 注入 ExecuteContext，空=无
 	MaxIterations    int                         // 总轮数上限（含强制收敛轮），默认 10
-	MaxToolResult    int                         // 单条工具结果注入上限字符数，默认 2000
 	Caller           string                      // 日志前缀，便于区分调用方
 	Thinking         *bool                       // 思考模式（deep mode 用 Pro 时开启），nil 用 LLM 默认
 	Activity         *activity.Store             // 活动埋点 sink（client 工具的 tool.bridge.*）；nil = 不采集
@@ -125,10 +122,6 @@ func NewMiniReAct(cfg *MiniReActConfig) *MiniReAct {
 	if maxIter <= 0 {
 		maxIter = 10
 	}
-	maxResult := cfg.MaxToolResult
-	if maxResult <= 0 {
-		maxResult = 2000
-	}
 	caller := cfg.Caller
 	if caller == "" {
 		caller = "mini_react"
@@ -153,7 +146,6 @@ func NewMiniReAct(cfg *MiniReActConfig) *MiniReAct {
 		userID:           cfg.UserID,
 		convID:           cfg.ConvID,
 		maxIterations:    maxIter,
-		maxToolResult:    maxResult,
 		caller:           caller,
 		activity:         cfg.Activity,
 		onEvent:          cfg.OnEvent,
@@ -180,6 +172,9 @@ type MiniReActResult struct {
 	TerminatedEarly bool          // 达到 maxIterations 提前结束（未产出最终内容）
 	ToolCallLog     []ToolCallLog // 完整工具调用历史（done 事件同款）
 	Err             error
+	// 自动 compaction 用：产出最终内容的最后一轮实际请求快照 + 最终 assistant 消息（仅 completed 时非空）。
+	finalSnapshot  *compactionSnapshot
+	finalAssistant *llm.Message
 }
 
 // Run 执行 mini ReAct 循环。
@@ -222,13 +217,14 @@ func (m *MiniReAct) Run(ctx context.Context, userMessage string) (*MiniReActResu
 			Content: fmt.Sprintf("第 %d/%d 轮", iter+1, m.maxIterations),
 		})
 
-		resp, err := m.client.ChatSync(ctx, &llm.ChatRequest{
+		chatReq := &llm.ChatRequest{
 			SystemPrompt: m.systemPrompt,
-			Messages:     msgs,
+			Messages:     cloneMessages(msgs),
 			Tools:        m.tools,
 			Thinking:     m.thinking,
 			UserID:       m.userID,
-		})
+		}
+		resp, err := m.client.ChatSync(ctx, chatReq)
 		if err != nil {
 			result.Err = err
 			result.TerminatedEarly = true
@@ -260,6 +256,9 @@ func (m *MiniReAct) Run(ctx context.Context, userMessage string) (*MiniReActResu
 		log.Printf("mini_react[%s] iter=%d/%d: no tool_calls, final content len=%d", m.caller, iter+1, m.maxIterations, len(resp.Content))
 		result.FinalContent = resp.Content
 		result.ToolCallLog = m.toolCallLog
+		result.finalSnapshot = newCompactionSnapshot(m.client, chatReq)
+		finalMsg := llm.Message{Role: "assistant", Content: resp.Content, ReasoningContent: resp.ReasoningContent, Usage: resp.Usage}
+		result.finalAssistant = &finalMsg
 		m.emitDone(result)
 		return result, nil
 	}
@@ -272,13 +271,14 @@ func (m *MiniReAct) Run(ctx context.Context, userMessage string) (*MiniReActResu
 	})
 
 	msgs = append(msgs, llm.Message{Role: "assistant", Content: m.finalRoundPrompt})
-	resp, err := m.client.ChatSync(ctx, &llm.ChatRequest{
+	finalReq := &llm.ChatRequest{
 		SystemPrompt: m.systemPrompt,
-		Messages:     msgs,
+		Messages:     cloneMessages(msgs),
 		Tools:        nil, // 强制轮禁工具，逼出最终内容
 		Thinking:     m.thinking,
 		UserID:       m.userID,
-	})
+	}
+	resp, err := m.client.ChatSync(ctx, finalReq)
 	result.Iterations = m.maxIterations
 	if err != nil {
 		result.Err = err
@@ -294,6 +294,9 @@ func (m *MiniReAct) Run(ctx context.Context, userMessage string) (*MiniReActResu
 
 	result.FinalContent = resp.Content
 	result.ToolCallLog = m.toolCallLog
+	result.finalSnapshot = newCompactionSnapshot(m.client, finalReq)
+	finalMsg := llm.Message{Role: "assistant", Content: resp.Content, ReasoningContent: resp.ReasoningContent, Usage: resp.Usage}
+	result.finalAssistant = &finalMsg
 	log.Printf("mini_react[%s] final round done, content len=%d", m.caller, len(resp.Content))
 	m.emitDone(result)
 	return result, nil
@@ -382,11 +385,8 @@ func (m *MiniReAct) executeToolCalls(ctx context.Context, msgs []llm.Message, na
 
 		resJSON, err := json.Marshal(result)
 		if err != nil {
-			resJSON = []byte(fmt.Sprintf(`{"success":false,"error":"marshal failed: %s"}`, result.Error))
-		}
-		if m.maxToolResult > 0 && len(resJSON) > m.maxToolResult {
-			// 保结构截断：不裸切 JSON（断结构/劈 UTF-8/丢尾），见 truncateToolResultJSON
-			resJSON = truncateToolResultJSON(resJSON, m.maxToolResult)
+			log.Printf("mini_react[%s] tool result marshal error: %v", m.caller, err)
+			resJSON = marshalFailedResultJSON(result.Error)
 		}
 		// 客户端展示/子事件用原始结果；LLM 上下文与落库用带来源信封的版本。
 		llmJSON := wrapUntrustedToolResult(tc, result, resJSON)
@@ -503,158 +503,10 @@ func appendClientTools(existing, added []ClientTool) []ClientTool {
 	return existing
 }
 
-// truncateToolResultJSON 对 tool.Result 的 JSON 做保结构截断（替代裸字节切片）。
-// 裸切的四个病：① JSON 结构断裂；② 切在多字节 UTF-8 中间变乱码；③ 只留头丢尾；
-// ④ fs_read 一页 20KB 只注入 2KB。本函数：
-//  1. 反序列化到通用结构，收集树中全部字符串节点；
-//  2. 从最长的字符串开始按字符做"头 70% + 尾 20% + 标记"截断（保 UTF-8），直到重序列化进预算；
-//  3. 字符串截到底仍超限（数组条目太多，骨架本身撑爆预算）→ 从最长数组尾部丢条目；
-//  4. LLM 永远收到合法 JSON，且有头有尾；
-//  5. 反序列化失败/结构骨架仍超限 → 回退字节切片 / 最小标记 JSON（保底，不 panic）。
-func truncateToolResultJSON(data []byte, maxLen int) []byte {
-	if maxLen <= 0 || len(data) <= maxLen {
-		return data
-	}
-	var v interface{}
-	if err := json.Unmarshal(data, &v); err != nil {
-		return data[:maxLen]
-	}
-	var refs []strRef
-	collectStrRefs(v, &refs)
-
-	if len(refs) > 0 {
-		// 估算 JSON 骨架开销（字段名/引号/花括号/逗号），剩余预算分给字符串字段。
-		// 预留 64 字节给截断标记（…[已截断 N 字符]…），保证重序列化不超过 maxLen。
-		overhead := len(data)
-		for _, r := range refs {
-			overhead -= len(r.value())
-		}
-		budget := maxLen - overhead - 64
-		if budget < 128 {
-			budget = 128
-		}
-
-		// 从最长字符串开始截断；截完一个就重试序列化，仍超限则对该 ref 预算减半继续截。
-		// 预算按 rune 计（truncateStringKeepHeadTail 按字符切），避免中文多字节导致的过度截断；
-		// 每 ref 用独立预算副本，不互相影响。
-		sort.Slice(refs, func(i, j int) bool { return len(refs[i].value()) > len(refs[j].value()) })
-		for _, r := range refs {
-			refBudget := budget
-			for {
-				if utf8.RuneCountInString(r.value()) <= refBudget {
-					break
-				}
-				r.set(truncateStringKeepHeadTail(r.value(), refBudget))
-				if out, err := json.Marshal(v); err == nil && len(out) <= maxLen {
-					return out
-				}
-				refBudget /= 2
-				if refBudget < 32 {
-					break
-				}
-			}
-		}
-	}
-	return truncateJSONArrays(v, maxLen)
-}
-
-// truncateJSONArrays — 字符串截断救不回来时的兜底：从最长的数组尾部丢条目，
-// 直到重序列化进预算。保留靠前条目（结果按时间/相关度靠前），并在根对象标注省略数。
-func truncateJSONArrays(v interface{}, maxLen int) []byte {
-	dropped := 0
-	for {
-		if dropped > 0 {
-			if m, ok := v.(map[string]interface{}); ok {
-				m[truncatedItemsKey] = fmt.Sprintf(truncatedItemsNote, dropped)
-			}
-		}
-		out, err := json.Marshal(v)
-		if err == nil && len(out) <= maxLen {
-			return out
-		}
-		drop := longestArrayDrop(v)
-		if drop == nil {
-			break
-		}
-		drop()
-		dropped++
-	}
-	// 骨架单独就超预算（maxLen 极小的极端情况）：返回合法的最小标记，不吐断裂 JSON。
-	// 带原 success/error，避免下游把「截断」误读成「工具失败」（或反之）。
-	marker := map[string]interface{}{"truncated": "…[结果过大，已截断]…"}
-	if m, ok := v.(map[string]interface{}); ok {
-		if s, ok := m["success"].(bool); ok {
-			marker["success"] = s
-		}
-		if e, ok := m["error"].(string); ok && e != "" {
-			marker["error"] = e
-		}
-	}
-	out, _ := json.Marshal(marker)
-	return out
-}
-
-const (
-	truncatedItemsKey  = "_truncated_entries"
-	truncatedItemsNote = "…[结果过大，已省略 %d 个条目]…"
-)
-
-// longestArrayDrop 返回「从树里最长的数组尾部丢一个元素」的闭包；没有可丢的数组时返回 nil。
-// 只处理挂在对象字段上的数组（工具结果都是对象）；数组里套数组的极端结构交给最小标记兜底。
-func longestArrayDrop(v interface{}) func() {
-	var best func()
-	bestLen := 0
-	var walk func(node interface{})
-	walk = func(node interface{}) {
-		switch t := node.(type) {
-		case map[string]interface{}:
-			for k, val := range t {
-				if arr, ok := val.([]interface{}); ok && len(arr) > bestLen {
-					arr, key := arr, k
-					best = func() { t[key] = arr[:len(arr)-1] }
-					bestLen = len(arr)
-				}
-			}
-			for _, val := range t {
-				walk(val)
-			}
-		case []interface{}:
-			for _, item := range t {
-				walk(item)
-			}
-		}
-	}
-	walk(v)
-	return best
-}
-
-// strRef — 一棵 JSON 树中某个字符串字段的引用（便于原地改写）。
-type strRef struct {
-	owner map[string]interface{}
-	key   string
-}
-
-func (r strRef) value() string { return r.owner[r.key].(string) }
-func (r strRef) set(s string)  { r.owner[r.key] = s }
-
-// collectStrRefs 递归收集 JSON 树中全部非空字符串字段引用。
-func collectStrRefs(v interface{}, refs *[]strRef) {
-	switch t := v.(type) {
-	case map[string]interface{}:
-		for k, val := range t {
-			if s, ok := val.(string); ok {
-				if s != "" {
-					*refs = append(*refs, strRef{owner: t, key: k})
-				}
-			} else {
-				collectStrRefs(val, refs)
-			}
-		}
-	case []interface{}:
-		for _, item := range t {
-			collectStrRefs(item, refs)
-		}
-	}
+// truncateToolResult 截断过长的工具结果（展示/摘要用途），保留头尾，中间标注截断量。
+// 按 rune 截断（复用 truncateStringKeepHeadTail），不劈多字节字符。
+func truncateToolResult(content string, maxLen int) string {
+	return truncateStringKeepHeadTail(content, maxLen)
 }
 
 // truncateStringKeepHeadTail 按字符截断字符串：留头 70% + 尾 20%，中间标注截断量。
@@ -715,7 +567,7 @@ func (m *MiniReAct) execClientTool(ctx context.Context, tc tool.ToolCall) (*tool
 		return &tool.Result{Success: false,
 			Error: "客户端本地工具不可用（本轮已发生断连或超时），已跳过 " + tc.Tool + "." + tc.Function + "。"}, false
 	}
-	cc := &clientToolCaller{bridge: m.subAgent.ClientBridge, timeout: m.clientToolBudgetFor(ctx, tc.Tool), activity: m.activity}
+	cc := &clientToolCaller{bridge: m.subAgent.ClientBridge, timeout: m.clientToolBudgetFor(ctx, tc.Tool), activity: m.activity, projector: m.toolRegistry.Projector()}
 	r, unavailable := cc.Call(ctx,
 		// MiniReAct 无内部 channel：事件经 onEvent 回调转发（RunSubAgent 的 forwarder 提供阻塞送达语义）。
 		// emit 返回送达结果：client_tool_call 未送达（如转发 5s 超时）→ mustSend false →

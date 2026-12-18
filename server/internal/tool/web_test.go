@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"xhan-helper/internal/config"
+	"xhan-helper/internal/model"
 )
 
 // fakeWebQuota 模拟 SearchUsageRepo：limit 次以内成功，超出返回「已用完」。
@@ -45,14 +46,15 @@ func newWebTestTool(t *testing.T, handler http.HandlerFunc, mutate func(*config.
 	t.Cleanup(srv.Close)
 
 	cfg := config.WebToolsConfig{
-		Enabled:         true,
-		APIKey:          "test-key",
-		BaseURL:         srv.URL,
-		TimeoutSeconds:  5,
-		SearchCount:     8,
-		MaxContentChars: 8000,
-		SearchMaxChars:  16000,
-		DailyLimit:      100,
+		Enabled:               true,
+		APIKey:                "test-key",
+		BaseURL:               srv.URL,
+		TimeoutSeconds:        5,
+		SearchCount:           5,
+		MaxContentChars:       4000,
+		SearchMaxChars:        6000,
+		SearchSummaryMaxChars: 500,
+		DailyLimit:            100,
 	}
 	if mutate != nil {
 		mutate(&cfg)
@@ -150,8 +152,8 @@ func TestWebSearch_DefaultsAndClamp(t *testing.T) {
 	}, nil, nil)
 
 	execWeb(t, tool, "search", `{"query":"x"}`)
-	if got["count"] != float64(8) {
-		t.Errorf("不传 count 应使用配置的 8，got %v", got["count"])
+	if got["count"] != float64(5) {
+		t.Errorf("不传 count 应使用配置的 5，got %v", got["count"])
 	}
 
 	// 显式 count=0 必须报错（不能静默按默认），且不发请求
@@ -245,18 +247,25 @@ func TestWebSearch_EmptyResults(t *testing.T) {
 }
 
 func TestWebSearch_BudgetTruncation(t *testing.T) {
-	tool, _ := newWebTestTool(t, func(w http.ResponseWriter, _ *http.Request) {
+	inner, _ := newWebTestTool(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"results":[
 			{"title":"1","url":"u1","summary":"一二三四五六七八九十"},
 			{"title":"2","url":"u2","summary":"一二三四五六七八九十"},
 			{"title":"3","url":"u3","summary":"一二三四五六七八九十"}]}`))
 	}, func(c *config.WebToolsConfig) { c.SearchMaxChars = 20 }, nil)
+	store := newFakeRawStore()
+	tool := NewRawContentWrapper(inner, store, WebRawRules(config.WebToolsConfig{
+		SearchCount: 5, MaxContentChars: 4000, SearchMaxChars: 20, SearchSummaryMaxChars: 500,
+	}))
 
-	res := execWeb(t, tool, "search", `{"query":"x"}`)
+	res := tool.Execute(&ExecuteContext{Ctx: context.Background(), UserID: "u1", ConvID: "c1"}, "search", json.RawMessage(`{"query":"x"}`))
 	var out struct {
 		Results       []map[string]interface{} `json:"results"`
 		Truncated     bool                     `json:"truncated"`
+		RawID         string                   `json:"raw_id"`
+		TotalChars    int                      `json:"total_chars"`
 		Note          string                   `json:"note"`
+		Hint          string                   `json:"hint"`
 		ReturnedCount int                      `json:"returned_count"`
 	}
 	decodeWebData(t, res, &out)
@@ -268,6 +277,33 @@ func TestWebSearch_BudgetTruncation(t *testing.T) {
 	}
 	if strings.Contains(out.Note, "search_max_chars") {
 		t.Errorf("模型调不到 search_max_chars，不该出现在对模型的文案里: %q", out.Note)
+	}
+	if out.RawID == "" || out.TotalChars == 0 || out.Hint == "" || !res.Projected {
+		t.Errorf("投影应带 raw_id/total_chars/hint 并标记 Projected，got %+v projected=%v", out, res.Projected)
+	}
+	raw := store.rows[out.RawID]
+	if raw == nil || raw.MimeType != "application/json" || !raw.Untrusted || raw.RefType != model.RawContentRefConversation || raw.RefID != "c1" || raw.UserID != "u1" {
+		t.Fatalf("raw 行元数据不对: %+v", raw)
+	}
+	if !strings.Contains(raw.Content, `"title":"3"`) {
+		t.Errorf("raw 应存完整结果 JSON（含被预算截掉的第 3 条）")
+	}
+}
+
+// inner 返回完整条目（不做截短/截条），投影只在 RawContentWrapper 里发生。
+func TestWebSearch_InnerReturnsFullItems(t *testing.T) {
+	long := strings.Repeat("正", 4100)
+	inner, _ := newWebTestTool(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"results":[{"title":"1","url":"u1","content":"` + long + `"}]}`))
+	}, nil, nil)
+	res := execWeb(t, inner, "search", `{"query":"x","need_content":true}`)
+	var out webSearchData
+	decodeWebData(t, res, &out)
+	if len(out.Results) != 1 || len([]rune(out.Results[0].Content)) != 4100 {
+		t.Fatalf("inner 不应截断正文，got len=%d", len([]rune(out.Results[0].Content)))
+	}
+	if out.Truncated || out.RawID != "" {
+		t.Errorf("inner 不应设置投影字段: %+v", out)
 	}
 }
 
@@ -375,26 +411,72 @@ func TestWeb_QuotaUnlimited(t *testing.T) {
 }
 
 func TestWebFetch_SuccessAndTruncate(t *testing.T) {
-	tool, _ := newWebTestTool(t, func(w http.ResponseWriter, r *http.Request) {
+	inner, _ := newWebTestTool(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/tools/fetch" {
 			t.Errorf("unexpected path: %s", r.URL.Path)
 		}
 		_, _ = w.Write([]byte(`{"title":"文章","content":"一二三四五六七八九十一二三四五六七八九十"}`))
 	}, func(c *config.WebToolsConfig) { c.MaxContentChars = 10 }, nil)
+	store := newFakeRawStore()
+	tool := NewRawContentWrapper(inner, store, WebRawRules(config.WebToolsConfig{
+		SearchCount: 5, MaxContentChars: 10, SearchMaxChars: 6000, SearchSummaryMaxChars: 500,
+	}))
 
-	res := execWeb(t, tool, "fetch", `{"url":"https://e.com/a"}`)
+	res := tool.Execute(&ExecuteContext{Ctx: context.Background(), UserID: "u1", ConvID: "c1"}, "fetch", json.RawMessage(`{"url":"https://e.com/a"}`))
 	var out struct {
-		URL       string `json:"url"`
-		Title     string `json:"title"`
-		Content   string `json:"content"`
-		Truncated bool   `json:"truncated"`
+		URL        string `json:"url"`
+		Title      string `json:"title"`
+		Content    string `json:"content"`
+		Truncated  bool   `json:"truncated"`
+		RawID      string `json:"raw_id"`
+		TotalChars int    `json:"total_chars"`
+		Hint       string `json:"hint"`
 	}
 	decodeWebData(t, res, &out)
 	if out.Title != "文章" || out.URL != "https://e.com/a" {
 		t.Errorf("out = %+v", out)
 	}
-	if !out.Truncated || utf8.RuneCountInString(out.Content) != 10 {
-		t.Errorf("应截到 10 字符并标记，got len=%d truncated=%v", utf8.RuneCountInString(out.Content), out.Truncated)
+	if !out.Truncated || utf8.RuneCountInString(out.Content) != 10 || out.TotalChars != 20 || out.RawID == "" || out.Hint == "" {
+		t.Errorf("应截到 10 字符并带 raw 指针，got %+v", out)
+	}
+	if !res.Projected {
+		t.Error("投影后应标记 Projected")
+	}
+	raw := store.rows[out.RawID]
+	if raw == nil || raw.Content != "一二三四五六七八九十一二三四五六七八九十" || raw.MimeType != "text/markdown" || !raw.Untrusted {
+		t.Errorf("fetch raw 应存完整清洗正文（untagged text/markdown），got %+v", raw)
+	}
+}
+
+func TestWebFetch_UnderThresholdNotProjected(t *testing.T) {
+	inner, _ := newWebTestTool(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"title":"文章","content":"短文"}`))
+	}, nil, nil)
+	store := newFakeRawStore()
+	tool := NewRawContentWrapper(inner, store, WebRawRules(config.WebToolsConfig{MaxContentChars: 4000, SearchMaxChars: 6000, SearchSummaryMaxChars: 500}))
+	res := tool.Execute(&ExecuteContext{Ctx: context.Background(), UserID: "u1", ConvID: "c1"}, "fetch", json.RawMessage(`{"url":"https://e.com/a"}`))
+	if !res.Success || res.Projected || len(store.rows) != 0 {
+		t.Fatalf("未超阈值不应写 raw，res=%+v rows=%d", res, len(store.rows))
+	}
+}
+
+// inner fetch 不截断正文；截断/外置只由 RawContentWrapper 做。
+func TestWebFetch_InnerReturnsFullContent(t *testing.T) {
+	long := strings.Repeat("一二三四五六七八九十", 10) // 100 chars
+	inner, _ := newWebTestTool(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"title":"文章","content":"` + long + `"}`))
+	}, func(c *config.WebToolsConfig) { c.MaxContentChars = 10 }, nil)
+	res := execWeb(t, inner, "fetch", `{"url":"https://e.com/a"}`)
+	if !res.Success {
+		t.Fatalf("fetch failed: %s", res.Error)
+	}
+	var out struct {
+		Content   string `json:"content"`
+		Truncated bool   `json:"truncated"`
+	}
+	decodeWebData(t, res, &out)
+	if out.Truncated || utf8.RuneCountInString(out.Content) != 100 {
+		t.Errorf("inner 不应截断/标记，got len=%d truncated=%v", utf8.RuneCountInString(out.Content), out.Truncated)
 	}
 }
 

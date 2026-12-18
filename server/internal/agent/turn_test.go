@@ -124,10 +124,6 @@ func TestEmitUserMessageEvent(t *testing.T) {
 	if got := o.emitUserMessageEvent(req, &model.Message{ID: "m1"}); got != "m1" {
 		t.Errorf("returned event id = %q, want m1", got)
 	}
-	// 隐藏轮不是用户发言：不落事件
-	if got := o.emitUserMessageEvent(&RunRequest{ConversationID: "c1", HiddenRound: true}, &model.Message{ID: "m2"}); got != "" {
-		t.Errorf("hidden round must not emit, got id %q", got)
-	}
 	store.Flush()
 
 	var rows []msgEventRow

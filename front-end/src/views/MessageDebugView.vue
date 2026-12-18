@@ -68,10 +68,22 @@ const expandedBubbleIdx = ref(null)
 const copiedBubbleIdx = ref(null)
 const expandAllBubbles = ref(false)
 
+// compaction 检查点：request_json 中合成的 user 消息（不是用户当前输入）
+function isCheckpointMsg(m) {
+  return m?.role === 'user' && typeof m?.content === 'string' && m.content.trimStart().startsWith('<conversation-checkpoint>')
+}
+
+function checkpointParts(m) {
+  const text = m?.content || ''
+  const summary = (text.match(/<summary>([\s\S]*?)<\/summary>/) || [])[1] || ''
+  const recent = (text.match(/<recent-context>([\s\S]*?)<\/recent-context>/) || [])[1] || ''
+  return { summary: summary.trim(), recent: recent.trim() }
+}
+
 const lastUserMsgIdx = computed(() => {
   const msgs = bubbleMessages.value
   for (let i = msgs.length - 1; i >= 0; i--) {
-    if (msgs[i].role === 'user') return i
+    if (msgs[i].role === 'user' && !isCheckpointMsg(msgs[i])) return i
   }
   return -1
 })
@@ -101,7 +113,7 @@ const userMsgBody = computed(() => {
     const msgs = parsed.messages
     if (!msgs || !msgs.length) return ''
     for (let i = msgs.length - 1; i >= 0; i--) {
-      if (msgs[i].role === 'user') return msgs[i].content || ''
+      if (msgs[i].role === 'user' && !isCheckpointMsg(msgs[i])) return msgs[i].content || ''
     }
   } catch { return '' }
   return ''
@@ -115,7 +127,7 @@ const userMsgBodyHtml = computed(() => {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/\n/g, '<br>')
-  html = html.replace(/&lt;(\/?)(memories|notes|topics|history|summaries|events|current_datetime|profile|notice|user_query|reminders|recent)&gt;/g,
+  html = html.replace(/&lt;(\/?)(memories|notes|topics|history|summaries|events|current_datetime|profile|notice|user_query|reminders|recent|conversation-checkpoint|summary|recent-context)&gt;/g,
     '<span style="color:var(--color-primary);font-weight:600">&lt;$1$2&gt;</span>')
   return html
 })
@@ -621,13 +633,28 @@ onMounted(loadRound)
                           background: bubbleBadgeBg(msg.role),
                           color: '#fff',
                         }">{{ bubbleRoleLabel(msg.role) }}</span>
+                        <span v-if="isCheckpointMsg(msg)" :style="{
+                          fontSize: '11px', padding: '1px 6px', borderRadius: '4px',
+                          background: 'var(--color-border)', color: 'var(--color-text)',
+                        }">压缩检查点</span>
                         <span :style="{ fontSize: '11px', color: bubbleHeaderTextColor(msg.role) }">#{{ idx + 1 }}</span>
                         <span v-if="msg.role === 'tool' && msg.tool_call_id" :style="{ fontSize: '11px', color: themeStore.isDark ? 'rgba(245,158,11,0.7)' : '#d97706', fontFamily: 'monospace' }">{{ msg.tool_call_id.slice(0, 20) }}...</span>
                       </div>
                       <span @click.stop="copyBubbleContent(idx, msg)" style="cursor: pointer; font-size: 14px; opacity: 0.7; line-height: 1;" :title="copiedBubbleIdx === idx ? '已复制' : '复制'">{{ copiedBubbleIdx === idx ? '✓' : '📋' }}</span>
                     </div>
+                    <!-- 消息体：压缩检查点独立折叠展示 summary / recent-context -->
+                    <div v-if="isCheckpointMsg(msg)" :style="{ padding: '10px 14px', background: bubbleBodyBg(msg.role) }">
+                      <details :open="expandAllBubbles" style="margin-bottom: 6px;">
+                        <summary style="cursor: pointer; font-size: 12px; font-weight: 600; color: var(--color-text);">summary</summary>
+                        <pre style="font-size: 12px; line-height: 1.5; white-space: pre-wrap; word-break: break-all; margin: 6px 0 0; max-height: 360px; overflow: auto; color: var(--color-text);">{{ checkpointParts(msg).summary }}</pre>
+                      </details>
+                      <details :open="expandAllBubbles">
+                        <summary style="cursor: pointer; font-size: 12px; font-weight: 600; color: var(--color-text);">recent-context</summary>
+                        <pre style="font-size: 12px; line-height: 1.5; white-space: pre-wrap; word-break: break-all; margin: 6px 0 0; max-height: 360px; overflow: auto; color: var(--color-text);">{{ checkpointParts(msg).recent }}</pre>
+                      </details>
+                    </div>
                     <!-- 消息体 -->
-                    <div @click="toggleBubble(idx)" :style="{
+                    <div v-else @click="toggleBubble(idx)" :style="{
                       padding: '10px 14px',
                       background: bubbleBodyBg(msg.role),
                       cursor: 'pointer',

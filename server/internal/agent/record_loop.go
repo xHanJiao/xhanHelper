@@ -107,13 +107,19 @@ func (d *RecordDecisionLoop) Decide(ctx context.Context, userID, convID string, 
 
 	registry := tool.NewRegistry()
 	registerRecordLoopTools(registry, state)
+	tools := recordToolDefinitions()
+	// 默认投影收口 + raw_content.read：搜索结果超阈值时存 raw 返回指针，模型可续读（取代旧 MaxToolResult 截断）。
+	// RawContent 是必需依赖：缺失说明接线 bug，让 NewProjector/NewRawContentTool panic 炸在明处。
+	registry.SetProjector(tool.NewProjector(d.deps.RawContent, 0))
+	registry.Register(tool.NewLoggingWrapper(tool.NewRawContentTool(d.deps.RawContent), log.Default()))
+	tools = append(tools, registry.GetLLMToolsFiltered([]string{"raw_content"})...)
 	llmClient := d.deps.FlashLLM
 	if d.deps.LLMBG != nil {
 		llmClient = d.deps.LLMBG
 	}
 	loop := NewMiniReAct(&MiniReActConfig{
 		Client:           llmClient,
-		Tools:            recordToolDefinitions(),
+		Tools:            tools,
 		ToolRegistry:     registry,
 		SystemPrompt:     recordLoopSystemPrompt,
 		FinalRoundPrompt: recordLoopFinalRoundPrompt,

@@ -36,7 +36,12 @@ func (t *TaskTool) Description() string {
 	}
 	return fmt.Sprintf(`启动一个通用 worker 独立完成单一目标的小粒度任务，执行完毕后返回 ≤4000 字符的结构化结论。
 
-核心原则：一个 task 只做一件事，只选必要的工具组；大任务拆成多个 task 并行，不要塞进一个 task。
+核心原则：一个 task 只做一件小粒度的事，只选必要的工具组；大任务拆成多个 task 并行，不要塞进一个 task。
+
+拆分范式（多来源/多实体调研默认拆，不要一个 worker 从头包办）：
+1. 列清单：先派 task 列项目/来源清单（产出项目名、链接、id、关键标识）；
+2. 分批细查：每个 task 只查 3–5 项或一个子问题，可并行，产出数字与来源；
+3. 汇总/写文档或 HTML：新开 task，known_context 只带前两步的 id / URL / 关键数字，不贴原文。
 
 工具组（tools 参数，1–5 个）：
 - content：文档 / HTML / 网页 / 找图（改文档、改页面、联网调研）
@@ -62,9 +67,9 @@ worker 预算：最多执行 %d 轮工具调用（第 %d 轮为强制收敛轮�
 - 任务太大 → 拆成多个 task
 
 brief 写法：
-- objective 一句话说清要完成什么；constraints 写只改哪里/不要动什么；known_context 只放 id/URL/事实，不要塞大段原文；must_return 写期望返回项。
+- objective 一句话说清要完成什么；constraints 写只改哪里/不要动什么；known_context 只放 id/URL/关键数字，不要塞大段原文；must_return 写期望返回项。
 - 参数超限会直接报错，必须重写，不会静默截断。
-- 续跑：同一文档/页面/主题用 task_id 接着同一个 worker 跑（工具组只增不减）；换主题新建。
+- 续跑：只有同一交付物（同一文档/HTML/文件）续改，或上次 task 超时/未完成需要接着跑时才带 task_id（工具组只增不减）；新阶段、新主题、新交付物一律不传 task_id 新建，否则旧上下文会整段重放、成本暴涨。
 
 用法：
 - worker 的中间过程不展示给用户（用户仅看到工具调用过程），你必须用自然语言总结转发给用户。`, maxIter-1, maxIter, timeout)
@@ -118,7 +123,7 @@ func (t *TaskTool) Functions() []FuncSchema {
 				},
 				"task_id": map[string]interface{}{
 					"type":        "string",
-					"description": "可选。继续之前 <worker_result task_id=\"...\"> 中的任务，复用同一 worker 上下文；不传则新建。",
+					"description": "可选。仅当本次是对同一交付物（同一文档/HTML/文件）的续改，或上次 task 超时/未完成需要接着跑时传（复用同一 worker 上下文）；新阶段、新主题、新交付物一律不传（新建 task），避免旧上下文整段重放。",
 				},
 			},
 			"required": []interface{}{"description", "objective", "tools"},

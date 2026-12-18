@@ -106,16 +106,18 @@ func resolveAttachments(c *gin.Context, store *service.ImageStore, userID string
 // 动态内容绝不放 system prompt（会破坏前缀缓存），全部注入当前 user 消息的 XMLContext。
 // 注意：首句必须保留 "当前处于计划模式（只读讨论状态）" 前缀（planNoticeMarker 依赖它做退出提示检测）。
 //
-// 【只读化（2026-09-15）】计划模式由"纯讨论"改为"读放行、写拦截"：允许只读工具
-// （检索/查询类）支撑方案讨论，写操作由服务端执行级强制拦截 + prompt 级不注入写工具双保险。
+// 【只读化（2026-09-15）】计划模式由"纯讨论"改为"读放行、写拦截"：允许只读工具支撑方案讨论，
+// 写操作由服务端执行级强制拦截。
+// 【缓存修复（2026-12-18）】plan/work 共用同一 system prompt + tools 定义字节，plan 限制收在执行层：
+// 只保留主循环固定工具集中的只读函数（重内容工具只在 worker 中，plan 不可用）；模式提示继续走本 notice。
 //
 // 【降级说明（2026-08-02）】非 coding 场景实测：计划模式讨论完 → 落文档即终点，
 // todo 执行追踪用不上。降级为"方案讨论 + 落文档"两段式；plan 工具/conversation_plans
 // 表/GET plans API/客户端 todo 列表保留为可选能力（LLM 主动用时仍可用）。
 const planModeNotice = `[计划模式] 当前处于计划模式（只读讨论状态）：
-- 本模式仅允许只读操作：可使用检索/查询类工具（记忆/笔记/历史/主题/文档/账单查询、日期、计算等）收集信息；macOS 客户端在线时还可读取本地文件（fs 的 glob/grep/read）
-- 禁止任何写操作：不写笔记/文档、不记账、不修改主题、不启动子任务；写操作由服务端强制拦截
-- 请基于对话历史、只读工具结果与已注入的记忆/笔记/主题上下文进行方案讨论与设计
+- 本模式仅允许只读操作：可使用主循环固定工具集中的只读函数（账单/提醒/计划等查询、日期、计算、raw_content 读取）；macOS 客户端在线时还可读取本地文件（fs 的 glob/grep/read）
+- 禁止任何写操作，也不要调用子任务或重内容工具（document / html / web / 检索等只在 worker 中，计划模式不可用）；写操作由服务端强制拦截
+- 请基于对话历史、已注入的记忆/画像/上下文与上述只读工具收集信息，进行方案讨论与设计
 - 讲清楚：用用户容易理解的方式说明现状、可选做法、推荐与理由、待你拍板的点；不要罗列文件清单或整段贴代码
 - 方案将在退出计划模式后整理为文档，本阶段只讨论
 - 如用户要求直接执行写操作，请告知用户先退出计划模式`
@@ -160,8 +162,6 @@ func chat(orch *agent.Orchestrator, cfg *config.Config, convRepo *service.Conver
 			ClientTools []agent.ClientTool `json:"client_tools"`
 			// 响应检验（verify）开关：nil=跟随服务端全局配置，true/false=强制覆盖
 			VerifyEnabled *bool `json:"verify_enabled"`
-			// 隐藏轮：本轮消息落库为隐藏状态，不进对话记录/LLM 上下文/检索/后处理（接力等控制轮用）
-			HiddenRound bool `json:"hidden_round"`
 			// 精简回答：本轮往 system prompt 注入输出长度约束（≤500 字），
 			// 用于「回答要短」的场景（不靠 max_tokens 硬截断）。会话级开关，用户可自行开。
 			BriefAnswer bool `json:"brief_answer"`
@@ -287,26 +287,8 @@ func chat(orch *agent.Orchestrator, cfg *config.Config, convRepo *service.Conver
 		if pc.ForceDeepMode {
 			req.DeepMode = true
 		}
-		// 加载历史消息：按轮次分组，每轮保留 user + 最终 assistant 回复
-		var history []model.Message
 		// 计算扩张窗口和 session 状态
 		wr := computeWindowSize(c.Request.Context(), msgRepo, conv.ID, cfg)
-		var rounds [][]model.Message
-		if !wr.SkipHistory {
-			n := wr.Size
-			if n <= 0 {
-				n = cfg.Chat.HistoryRounds
-			}
-			rounds, err = msgRepo.ListRecentRounds(c.Request.Context(), conv.ID, n)
-			if err != nil {
-				log.Printf("[chat] ListRecentRounds error: %v", err)
-				view.JSONError(c, 500, "加载历史消息失败")
-				return
-			}
-		}
-		for _, round := range rounds {
-			history = append(history, agent.FlattenRound(round)...)
-		}
 		// 新窗口（SkipHistory）不重放完整轮（含 tool 调用，token 贵），
 		// 取最近几轮的 user + 非 tool call 的 assistant 最终回复注入资源区，
 		// 让 LLM 知道用户之前说了什么、自己回了什么。
@@ -319,6 +301,22 @@ func chat(orch *agent.Orchestrator, cfg *config.Config, convRepo *service.Conver
 				return
 			}
 			recentUserMsgs = agent.ReduceRecentRounds(recentRounds)
+		}
+		// 共享历史 loader：同 session 有合法 compaction → checkpoint + through 之后新消息；否则原窗口。
+		historyWindow := wr.Size
+		if historyWindow <= 0 {
+			historyWindow = cfg.Chat.HistoryRounds
+		}
+		loaded, lerr := orch.LoadHistory(c.Request.Context(), agent.HistoryLoadInput{
+			ConvID:            conv.ID,
+			SkipHistory:       wr.SkipHistory,
+			WindowRounds:      historyWindow,
+			SessionStartMsgID: wr.SessionStartMsgID,
+		})
+		if lerr != nil {
+			log.Printf("[chat] LoadHistory error: %v", lerr)
+			view.JSONError(c, 500, "加载历史消息失败")
+			return
 		}
 
 		w := c.Writer
@@ -335,8 +333,7 @@ func chat(orch *agent.Orchestrator, cfg *config.Config, convRepo *service.Conver
 		monitor.IncSSE()
 		defer monitor.DecSSE()
 
-		var messages []llm.Message
-		messages = agent.BuildMessagesForFlash(history, cfg.LLM.MaxToolResultChars, true, true)
+		messages := loaded.Messages
 		// 历史重放只挂最近 N 轮的图（图片 token 不复用文本缓存，全量重放每轮都烧钱）
 		agent.AttachReplayImages(c.Request.Context(), imageStore, messages, userID, cfg.Chat.ImageReplayRounds)
 
@@ -381,29 +378,29 @@ func chat(orch *agent.Orchestrator, cfg *config.Config, convRepo *service.Conver
 		}
 
 		events, err := orch.Run(runCtx, &agent.RunRequest{
-			UserID:             userID,
-			ConversationID:     conv.ID,
-			Messages:           messages,
-			DeepMode:           req.DeepMode,
-			UserMessageContent: req.Message,
-			RawUserMessage:     req.Message,
-			AgentSystemPrompt:  agentSystemPrompt,
-			AgentID:            agentID,
-			Memory:             req.Memory,
-			SkipRetrieval:      pc.SkipRetrieval,
-			Window:             wr,
-			RecentUserMessages: recentUserMsgs,
-			ClientTools:        req.ClientTools,
-			Mode:               convMode,
-			ModeNotice:         modeNotice,
-			BriefAnswer:        req.BriefAnswer,
-			VoiceMode:          req.VoiceMode,
-			VerifyEnabled:      req.VerifyEnabled,
-			HiddenRound:        req.HiddenRound,
-			Ephemeral:          convExtraEphemeral(conv),
-			UserImages:         userImages,
-			UserImageIDs:       userImageIDs,
-			PinnedEventIDs:     pinnedEventIDs,
+			UserID:               userID,
+			ConversationID:       conv.ID,
+			Messages:             messages,
+			DeepMode:             req.DeepMode,
+			UserMessageContent:   req.Message,
+			RawUserMessage:       req.Message,
+			AgentSystemPrompt:    agentSystemPrompt,
+			AgentID:              agentID,
+			Memory:               req.Memory,
+			SkipRetrieval:        pc.SkipRetrieval,
+			Window:               wr,
+			RecentUserMessages:   recentUserMsgs,
+			CompactionCheckpoint: loaded.Compaction != nil,
+			ClientTools:          req.ClientTools,
+			Mode:                 convMode,
+			ModeNotice:           modeNotice,
+			BriefAnswer:          req.BriefAnswer,
+			VoiceMode:            req.VoiceMode,
+			VerifyEnabled:        req.VerifyEnabled,
+			Ephemeral:            convExtraEphemeral(conv),
+			UserImages:           userImages,
+			UserImageIDs:         userImageIDs,
+			PinnedEventIDs:       pinnedEventIDs,
 		})
 		if err != nil {
 			log.Printf("[chat] orch run error: %v", err)
@@ -470,7 +467,7 @@ func chat(orch *agent.Orchestrator, cfg *config.Config, convRepo *service.Conver
 				if clientGone || doneCtx.Err() != nil {
 					doneCtx = context.Background()
 				}
-				data = mergeTitle(doneCtx, orch, convRepo, conv, req.Message, evt.Content, req.HiddenRound)
+				data = mergeTitle(doneCtx, orch, convRepo, conv, req.Message, evt.Content)
 			case "error":
 				data = evt.Error
 			default:
@@ -534,8 +531,8 @@ func chatToolResult(bridge *agent.ClientToolBridge) gin.HandlerFunc {
 	}
 }
 
-func mergeTitle(ctx context.Context, orch *agent.Orchestrator, convRepo *service.ConversationRepo, conv *model.Conversation, userMsg, doneContent string, hidden bool) string {
-	if conv.Title != "新对话" || userMsg == "" || hidden {
+func mergeTitle(ctx context.Context, orch *agent.Orchestrator, convRepo *service.ConversationRepo, conv *model.Conversation, userMsg, doneContent string) string {
+	if conv.Title != "新对话" || userMsg == "" {
 		return doneContent
 	}
 	ctx = llmcost.WithScenario(ctx, llmcost.Scenario{

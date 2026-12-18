@@ -39,7 +39,6 @@ llm:
   context_window: 1000000 # 弱模型（model）上下文窗口 token 上限，用于 UI 展示上下文占用比
   strong_context_window: 1000000 # 强模型（strong_model）上下文窗口 token 上限
   max_iterations: 80
-  max_tool_result_chars: 20000 # 历史回放时工具结果的截断阈值（字符）；仅作用于历史重放，当前轮不截。20000 与客户端注入预算 clientToolInjectBudgetBytes 对齐，只兜住病态超大结果
   tool_max_concurrency: 2 # 工具并发执行上限，0=不限制
   extract_msg_limit: 50 # 记忆提取每次最多取的消息数
   client_tool_timeout_secs: 240 # 客户端工具执行超时秒数（默认 240：覆盖 L3 审批队首 180s + 执行余量），
@@ -95,15 +94,12 @@ snowflake:
 chat:
   history_rounds: 10
   recent_user_msgs: 3 # 新窗口注入资源区的最近轮数（user + 非 tool call 的 AI 最终回复，不重放完整轮）
-  max_summary_rounds: 5 # 单次摘要最多覆盖的 user message 条数，N/2, 目前无用
   max_window_rounds: 800 # 扩张窗口上限轮数（agent 复杂任务需要长上下文；缓存命中后成本可控）
   session_gap_minutes: 30 # session 间隔阈值（分钟），超过则重置窗口并触发 session_end 提取
   summary_attach_count: 1 # 摘要附着条数上限
   summary_attach_max_days: 3 # 摘要附着时间窗口（天）
-  summary_relevance_threshold: 0.5 # 摘要相关性余弦相似度阈值
-  summary_relevance_history_n: 5 # 相关性检查的历史消息窗口大小
   summary_dedup_threshold: 0.85 # 摘要附着去重阈值（相邻摘要更相似则丢弃较旧者）
-  subagent_only_client_tools: [] # work 模式下对主循环隐藏的客户端工具组；P3 起主循环固定只读 fs（glob/grep/read）+ shell.run，browser / fs 写默认不可见。填 [fs, shell] 可进一步隐藏。plan 模式固定放行 fs 只读三函数（服务端白名单，不受此开关影响）
+  subagent_only_client_tools: [] # 对主循环隐藏的客户端工具组（plan/work 共用同一工具集，开关对两者同样生效）；P3 起主循环固定 fs 只读（glob/grep/read）+ shell.run + browser.list_tabs。填 [fs, shell] 可进一步隐藏
   image_replay_rounds: 10 # 历史消息重放图片的最近轮数（图片 token 不复用文本缓存，全量重放每轮都烧钱）
   # 对 LLM 隐藏的工具组。note 已由右栏「灵阅」替代，且 Mac 端不再有笔记面板——
   # 留着它会出现「写了看不见」（docs/design/html-artifact/design.md §9.5）。
@@ -112,6 +108,22 @@ chat:
 archive:
   after_days: 14 # 会话无活动超过 N 天自动归档（is_deleted=true，可从设置页找回）；<=0 关闭
   interval_minutes: 1440 # 归档扫描间隔（分钟），默认每日一次
+
+# 工具结果默认投影（未配显式规则且整条 tool.Result JSON 超过阈值时，原文存 raw_contents 并返回 raw_id 指针）
+tool_projection:
+  default_max_chars: 10000 # 阈值（rune），默认 10000
+
+# 工具原文存储（raw_contents）清理：TTL 跟随 archive.after_days（<=0 时回退 14 天）
+raw_contents:
+  purge_after_hours: 24 # 软删后宽限多少小时再物理删除，默认 24
+  cleanup_interval_hours: 24 # 清理扫描间隔（小时），默认 24
+  cleanup_batch_rows: 500 # 每批清理行数，默认 500
+
+# 会话上下文压缩（compaction）：轮结束后台生成摘要 checkpoint，旧消息保留原样
+compaction:
+  threshold_tokens: 150000 # 本轮最终 assistant 的 prompt+completion ≥ 阈值触发；<=0 关闭自动（手动仍可用）
+  keep_tokens: 15000 # 保留尾段原文预算（tokens）
+  max_output_tokens: 32000 # 摘要输出上限（tokens）；对齐 opencode 32k 输出地板（保留会话 thinking，不靠关思考防截断）
 
 vector:
   message_retention_days: 14 # message 向量保留天数，超出则内存逐出 + DB 行删除；<=0 关闭
@@ -145,14 +157,16 @@ web_tools:
   api_key: "" # 空则回退 llm.api_key；非 deepseek provider 需单独配
   base_url: https://api.deepseek.com
   timeout_seconds: 30
-  search_count: 8 # 模型不传 count 时的条数；模型传值夹在 1..20
-  max_content_chars: 8000 # fetch 正文 / search 单条正文上限（字符），须 ≤ llm.max_tool_result_chars
-  search_max_chars: 16000 # search 结果总预算（字符），超出会截条并在返回的 note 里说明
+  search_count: 5 # 模型不传 count 时的条数；模型传值夹在 1..20
+  max_content_chars: 2500 # fetch 正文 / search 单条正文投影上限（字符）；超出部分存 raw_contents，可用 raw_content.read 续读
+  search_max_chars: 3500 # search 结果投影总预算（字符），超出会截条并在返回的 note 里说明
+  search_summary_max_chars: 500 # search 单条摘要投影上限（字符）
   daily_limit: 1000 # 每日 search+fetch 合计上限；<0 不限制。按请求预扣，失败也占额度
 
 subagent:
-  explore_max_iterations: 10 # 防死循环兜底（timeout 才是真实预算）；调太多轮转不完
-  explore_timeout_seconds: 600
+  explore_max_iterations: 15 # 14 轮工具 + 第 15 轮强制收敛；单 task 保持小粒度，超出交主循环拆下一个 task
+  explore_timeout_seconds: 300
+  compaction_threshold_tokens: 50000 # worker 结束自动压缩 / 续跑前同步压缩阈值（低于主循环 compaction.threshold_tokens）
   user_context_enabled: true # 向主 LLM 注入 retrieval worker 触发规则（纯 prompt 引导的成本保险丝）；默认关闭
 
 retrieval:
@@ -176,14 +190,11 @@ retrieval:
     limit: 20 # 记忆召回乘数（chunk=limit*8 / 全量=limit*2），不是事件条数上限
   # 公共资源区：历史消息不再重放检索注入，资源收敛到最新消息（phase-10 任务 B）
   resource_zone:
-    enabled: true
-    budget_chars: 24000 # 总预算帽（UTF-8 字符数，中文 1 字=1）
-    budget_profile: 3000 # profile 预算（稳定画像层；13 字段全满约 2472 字，留余量）
-    budget_summary: 500 # summary 预算
+    enabled: true # 关闭时 sticky profile/summary 仍完整注入资源区
+    budget_chars: 24000 # 总预算帽（UTF-8 字符数，中文 1 字=1）；先扣 sticky（profile/summary）再给可裁剪资源
     budget_memory: 3000 # memory 预算（只放未聚合的普通记忆）
     budget_note: 0 # note 预算（笔记不再注入资源区）
     budget_event: 18000 # 事件区预算（全量列表 + 命中附记忆）
-    quota_summary: 1 # 摘要配额
     quota_memory: 6 # 记忆配额
     quota_note: 0 # 笔记配额（0 = 不注入）
     quota_event_pinned: 3 # event.enable 关注上限（full + 最近 20 条记忆）

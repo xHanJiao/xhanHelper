@@ -71,12 +71,12 @@ xhanHelper/
 ```
 POST /api/chat
  → middleware/auth.go              Bearer Token → user_id（注入 ctx）
- → controller/chat.go              解析参数、载入/新建会话、plan 模式提示、注册 chat stop channel
+ → controller/chat.go              解析参数、经共享 history_loader 载入历史（合法 compaction → checkpoint + 后续消息）、plan 模式提示、注册 chat stop channel
  → agent/pipeline                  ShortInputCheckStep（短输入跳检索）
  → agent/orchestrator.go::Run      embed「原始消息」→ promptbuilder.Build → ctxflow.Retrieve
- → agent/promptbuilder             分层拼 system prompt（行为准则 / 角色定义 / 主循环工具定义 / 稳定上下文）
- → agent/ctxflow                   各 ContextSource 并发检索 → 格式化为 XMLContext，注入「当前 user 消息」
- → llm.Chat（流式）                主聊天只走原生 function calling（文本一律按 markdown 原文，不再解析文本 JSON）
+ → agent/promptbuilder             分层拼静态 system prompt（行为准则 / 角色定义 / 主循环工具定义 / 工具规则；plan/work 同一份字节）
+ → agent/ctxflow                   各 ContextSource 并发检索 → sticky（profile/摘要）+ 可裁剪资源区 → 格式化为 XMLContext，注入「当前 user 消息」
+ → llm.Chat（流式）                主聊天只走原生 function calling（文本一律按 markdown 原文，不再解析文本 JSON）；上下文超限时同步 compaction 后重试一次
  → 工具执行                        服务端工具并发（tool_max_concurrency）、客户端工具串行
  → 消息落库 + view.WriteSSE        断开连接不终止执行（runCtx 独立于 Request.Context）
 ```
@@ -91,23 +91,32 @@ POST /api/chat
 | 主编排循环 | `agent/orchestrator.go` | 流式 `Chat`，原生 FC 优先，最终轮强制收敛 | `POST /api/chat` 用户主对话 |
 | `MiniReAct` | `agent/mini_react.go` | `ChatSync` + 原生 FC，结果以 `role=tool` 回填，主循环耗尽后强制收敛轮 | 后台 worker 与 `task` 的 worker 子任务，事件前缀 `mini_react:*` |
 
+## 上下文治理（工具投影 / compaction / 资源区 sticky）
+
+- **工具结果投影**：工具执行结果经 `tool.Projector` 投影（`tool_projection.default_max_chars` 默认 10000）；整条超阈值且无专用规则时原文存 `raw_contents`（`RawContent` 快照，按 `user_id` 归属），结果返回 `raw_id` 指针。`web` 工具按 `web_tools.max_content_chars`（2500）/ `search_max_chars`（3500）/ `search_summary_max_chars`（500）投影，超出部分同样存 `raw_contents`。worker 用 `raw_content.read` 按字符偏移分页读回（默认 4000 / 上限 8000）。`raw_contents` TTL 跟随 `archive.after_days`（<=0 回退 14 天），清理由 `raw_contents.purge_after_hours` / `cleanup_interval_hours` / `cleanup_batch_rows` 控制；无痕/物理删除会话时按 `ref_type/ref_id` 硬删。
+- **会话压缩 compaction**：`ConversationCompaction`（`conversation_compactions`，只存成功行，原 messages 不删不改）。每轮结束按 `compaction.threshold_tokens`（默认 150000）后台自动压缩，尾段保留 `keep_tokens`（默认 15000），摘要输出上限 `max_output_tokens`（默认 32000）；自动失败写入 per-conv 10 分钟冷却（手动/overflow 不受限）。主请求遇上下文超限时同步压缩当前轮之前的历史并重试一次；`POST /api/conversations/:id/compact` 手动同步压缩。历史由共享 `history_loader` 加载：同 session 有合法 compaction → `<conversation-checkpoint>`（摘要 + 尾段保留消息）+ through 之后新消息；否则原窗口。摘要输入只总结实际对话（当前 user 归一化 `[时间] 原文`，不抄注入资料），自动/手动/overflow 口径一致。
+- **资源区 sticky**：profile + 会话摘要每轮 fresh 构建为当前 user 消息资源区最前的 sticky 块，固定完整注入、不参与 `MergeResourceZone` 配额/预算裁剪；已有 compaction checkpoint 时跳过摘要 sticky。总预算 `retrieval.resource_zone.budget_chars` 先扣 sticky，剩余给可裁剪的 memory/note/event/recent；`resource_zone.enabled=false` 时 sticky 仍注入。`budget_profile` / `budget_summary` / `quota_summary` 已删除。
+- **plan/work 缓存一致**：plan 与 work 共用同一份 system prompt 与请求体 `tools` 定义字节，模式提示由 `ModeNotice` 注入当前 user 消息；plan 只读限制全部收在执行层（执行级白名单 + Registry 只读校验 + 客户端 `planAllowsClientTool`），plan 不可直连重内容工具（只在 worker 中）。
+- **worker 成本控制**：`subagent.explore_max_iterations=15` / `explore_timeout_seconds=300` / `compaction_threshold_tokens=50000`；worker 结束自动压缩与续跑前同步压缩使用 worker 阈值（`compactionJob.autoThreshold`）；续跑等锁 + 同步压缩计入 worker 300s 总预算，同步压缩与后台自动压缩抢锁后复查失败冷却。`task` 描述要求多来源调研拆小 task，`task_id` 仅同一交付物续改 / 上次超时未完成时复用。
+
 ## 数据模型（`server/internal/model/`，按域分组）
 
 - 认证：`User`、`UserToken`
-- 对话：`Conversation`（含 parent_id 子会话、mode `work|plan`、`extra.worker_tools` 已启用工具组）、`Message`（reasoning_content / tool_calls_json / request_json / response_json / image_cards_json / Embedding / Status）、`ConversationSummary`、`ConversationPlan` + `PlanStep`、`ContentVersion`、`Artifact`、`MessageShare`、`DocumentShare`
+- 对话：`Conversation`（含 parent_id 子会话、mode `work|plan`、`extra.worker_tools` 已启用工具组）、`Message`（reasoning_content / tool_calls_json / request_json / response_json / image_cards_json / Embedding / Status）、`ConversationSummary`、`ConversationCompaction`（compaction 成功行：摘要 / 尾段保留 / through 边界 / trigger_mode `auto|manual` / tokens / model）、`ConversationPlan` + `PlanStep`、`ContentVersion`、`Artifact`、`MessageShare`、`DocumentShare`
 - 内容：`Bill`、`Note`（写路径已退役）、`Document`、`DocumentAnnotation` + `DocumentAnnotationReply`、`ImageRef`（图片被作品引用，免 TTL）、`Reminder`、`Agent`
 - 用户层：`UserMemory`、`UserProfile`、`UserProfileFact`、`ProfileRewriteState`、`UserPrompt`、`ImageAsset`
 - 事件：`Event`（event-threads；与活动埋点 `events.db` 是两套）
 - 向量：`Embedding`、`EmbeddingChunk`、`ConceptEmbedding`
-- 基建：`SearchUsage`、`LlmCostDetail`、`LlmModelPrice`、`LLMCallIO`、`DelayedTask`
+- 基建：`SearchUsage`、`LlmCostDetail`、`LlmModelPrice`、`LLMCallIO`、`DelayedTask`、`RawContent`（`raw_contents` 工具结果完整原文快照，含 untrusted / 泛型 ref / 软删）
 
 ## LLM 调用
 
 - 接口 `llm/adapter.go`：`Chat`（流式）、`ChatSync`、`ChatWithRawJSON`、`BuildSystemPrompt`、`ModelName`
 - 双模型：Flash（日常）+ strong_model Pro（深度推理/思考模式）；`llm_bg` 供后台任务复用（为空则回退主 LLM）
 - **服务端是 LLM 参数的唯一事实来源**：`/api/chat` 请求体里的 `temperature` / `max_tokens` / `thinking` 会被解析但**有意不传进 `RunRequest`**（`controller/chat.go`），一律用服务端配置默认。客户端 UI 上那几个旋钮当前不生效 —— 这是设计，不是 bug，别去"修"
-- 同理：全链路**没有 `finish_reason == "length"` 处理**，`max_tokens` 触顶是静默硬截断。要限制回答长度请用 prompt（如 `brief_answer` 注入 system prompt 的输出约束），不要靠调 `max_tokens`
-- 装饰器链：`llmcost.CostTracker`（token 记账）+ `IOAuditWrapper`（ChatSync I/O 审计，保留 7 天）
+- 同理：主聊天链路**没有 `finish_reason == "length"` 处理**，`max_tokens` 触顶是静默硬截断。要限制回答长度请用 prompt（如 `brief_answer` 注入 system prompt 的输出约束），不要靠调 `max_tokens`。唯一例外是 compaction 摘要校验：`finish_reason=length/max_tokens` 直接判失败不 nudge（输出上限 `compaction.max_output_tokens` 默认 32000）
+- 主请求遇 provider 上下文超限（`llm/overflow.go`）时同步压缩当前轮之前的历史（当前轮不进摘要）后重试一次（`recoverMainOverflow`）
+- 装饰器链：`llmcost.CostTracker`（token 记账，`sub_category` 含 `compaction` 归 `main_chat` 类）+ `IOAuditWrapper`（ChatSync I/O 审计，保留 7 天）
 - 主聊天工具调用只走**原生 function calling**（工具定义内置在请求体 `tools`，读 `msg.ToolCalls`）。从前的 prompt engineering 路径（工具定义注入 system prompt → 解析文本 JSON）已彻底移除（`ParseLLMResponse` / `Registry.GeneratePrompt` / `ReactLoop` 于 2026-11-15 删除）
 
 ### SSE 事件（`controller/chat.go` 分发）
@@ -133,7 +142,7 @@ type Tool interface {
 可选接口 `CatalogProvider`（工具短描述 + 高频函数，`ValidateCatalog` 校验）。
 `Registry` 在启动时强制校验：`ValidateNativeFC`（函数名禁 `__`）、`ValidateReadOnlyFuncs`（声明必须与 `Functions()` 一致）、`ValidateCatalog`（可见工具必须实现 CatalogProvider）——违规直接 panic。
 
-**主循环固定工具集 + worker 工具组**：主循环请求体只下发固定小工具集（`task`、`datetime`/`calculator`、`bookkeeping`、`reminder`、`record_memory`、`plan`、`image_gen`、`agent`，加上客户端 `fs` 只读三函数与 `shell.run`）；重上下文工具收进 `task` 的 5 个工具组（content / retrieval / files / browser / logs），worker 运行中用组级 `expose_tools` 按需启用，已启用组持久化在 `ConversationExtra.WorkerTools`（同一 `task_id` 只增不减）。主循环执行层还有白名单，拒绝 document/html/web/检索/fs 写/browser 的越权调用。
+**主循环固定工具集 + worker 工具组**：主循环请求体只下发固定小工具集（`task`、`datetime`/`calculator`、`bookkeeping`、`reminder`、`record_memory`、`plan`、`image_gen`、`agent`、`raw_content`，加上客户端 `fs` 只读三函数、`shell.run`、`browser.list_tabs`）；plan/work 共用同一份定义字节（plan 只读限制在执行层）。重上下文工具收进 `task` 的 5 个工具组（content / retrieval / files / browser / logs），worker 运行中用组级 `expose_tools` 按需启用，已启用组持久化在 `ConversationExtra.WorkerTools`（同一 `task_id` 只增不减）。主循环执行层还有白名单，拒绝 document/html/web/检索/fs 写/browser 的越权调用。
 
 | 工具 | 说明 |
 |------|------|
@@ -152,8 +161,9 @@ type Tool interface {
 | `get_summary` | 对话摘要按时间 / ID 查 |
 | `reminder` | 待办提醒创建/查询/取消/提及标记 |
 | `plan` | 会话执行计划（todo）管理 |
-| `task` | 通用 worker 子任务：5 个工具组（content/retrieval/files/browser/logs）+ 结构化 brief（objective/constraints/known_context/must_return/tools/task_id）；结果固定 `<worker_result>` envelope（≤4k，完整内容留在子会话）；旧类型别名 `web_explore`/`file_explore`/`file_edit`/`user_context` 保留 |
-| `web` | 联网：`search`（搜索网页，支持 site:/after:/lang: 等语法）+ `fetch`（抓取网页正文，Markdown）。worker content 组；`web_tools.enabled` 控制，每日额度 `web_tools.daily_limit` |
+| `task` | 通用 worker 子任务：5 个工具组（content/retrieval/files/browser/logs）+ 结构化 brief（objective/constraints/known_context/must_return/tools/task_id）；多来源调研要求拆小 task，`task_id` 仅同一交付物续改 / 上次超时未完成时复用；结果固定 `<worker_result>` envelope（≤4k，完整内容留在子会话）；旧类型别名 `web_explore`/`file_explore`/`file_edit`/`user_context` 保留 |
+| `raw_content` | 按 `raw_id` 分页读取 `raw_contents` 完整原文快照（`read`，默认 4000 / 上限 8000 字符）；主循环只读可用 + worker 基础工具 |
+| `web` | 联网：`search`（搜索网页，支持 site:/after:/lang: 等语法）+ `fetch`（抓取网页正文，Markdown）。worker content 组；`web_tools.enabled` 控制，每日额度 `web_tools.daily_limit`；正文/结果按 `max_content_chars`/`search_max_chars` 投影，超出存 `raw_contents` |
 | `user_action_log` | 用户行为日志只读（某天总览 / 区间 / 事件 / 资源 / 记忆关联 / 明细）；worker logs 组，activity 开启时注册 |
 | `profile` | 画像稳定层只读查询。**HideTool，仅 worker retrieval 组可见**（画像已每轮注入主循环） |
 
@@ -183,7 +193,7 @@ post_chat 记忆抽取已于 2026-12-05 删除；记忆只由主循环 inline `r
   - `~/Library/Application Support/xhanHelper-dev/xhan_helper.db` = **dev 沙盒库**（`APP_ENV=local.dev`，端口 18924）。**local.dev 沙盒已于 2026-11-27 停维护**；测试统一走 `make dev` 的 dev MySQL。
   - 判据：**路径里带 `-dev` 的才是 dev**。不确定时先 `sqlite3 -readonly <db> "SELECT count(*) FROM user_memories"` 只读确认，绝不写 prod。
 - 敏感变量：`LLM_API_KEY`、`EMBEDDING_API_KEY`、`IMAGE_GEN_API_KEY`、`XHAN_HELPER_DB_PASSWORD`、`ALLOWED_USER`、`XHAN_HELPER_ADMIN`、`DOUBAO_VOICE_API_KEY`、`LLM_BG_API_KEY`、`XHAN_LOCAL_TOKEN`。本地放 `server/.env`（已 gitignore，`make dev` 会加载）
-- 顶层 key：`server`（端口/注册开关/后台任务总开关/admin_users/本地单用户 `local_*`）、`db`、`llm`（含 `verification`/`debug_json`）、`llm_bg`、`embedding`、`image_gen`（生图开关/额度）、`snowflake`、`chat`（窗口/摘要/tool_excludes/image_replay）、`archive`、`vector`、`activity`、`storage`、`backup`、`web_tools`、`subagent`、`retrieval`（含 `resource_zone` 预算与配额）、`event_assembly`、`voice`、`global_default_role`
+- 顶层 key：`server`（端口/注册开关/后台任务总开关/admin_users/本地单用户 `local_*`）、`db`、`llm`（含 `verification`/`debug_json`）、`llm_bg`、`embedding`、`image_gen`（生图开关/额度）、`snowflake`、`chat`（窗口/摘要/tool_excludes/image_replay）、`archive`、`tool_projection`（工具结果投影阈值）、`raw_contents`（原文快照清理）、`compaction`（会话压缩阈值/保留尾段/输出上限）、`vector`、`activity`、`storage`、`backup`、`web_tools`、`subagent`（含 worker 压缩阈值）、`retrieval`（含 `resource_zone` 预算与配额）、`event_assembly`、`voice`、`global_default_role`
 - 后台任务总开关 `server.disable_background_tasks`，关闭后不启 `CronRunner`、不跑 profile 迁移、`onChatEnd` 短路
 
 ## 常用命令
@@ -220,7 +230,7 @@ python3 scripts/dev-stats.py --selftest                      # 解析器自检
 | 模块 | 实现文件 | 内容 |
 |------|----------|------|
 | 认证 | `controller/router.go` | `/api/auth/*`（register/login/refresh/logout/change-password） |
-| 对话 | `controller/chat.go` `conversations.go` `chat_stop.go` `chat_stream.go` | `/api/chat`（SSE）、`/api/chat/stream`（SSE 续传）、`/api/chat/stop`、`/api/chat/tool-result`、会话 CRUD / messages / messages-v2 / mode / plans / usage / restore / share-messages |
+| 对话 | `controller/chat.go` `conversations.go` `chat_stop.go` `chat_stream.go` `compact.go` | `/api/chat`（SSE）、`/api/chat/stream`（SSE 续传）、`/api/chat/stop`、`/api/chat/tool-result`、会话 CRUD / messages / messages-v2 / mode / plans / usage / restore / share-messages、`POST /api/conversations/:id/compact`（手动压缩） |
 | 账单 / 笔记 / 记忆 / 摘要 | `bills.go` `note.go` `memory.go` `summary.go` | 列表/统计/导出导入、批量增删、摘要按 id 取消息；笔记写路径已退役，记忆评分在 `memory.go` |
 | 事件 / 活动埋点 | `event.go` `events.go` | `/api/event-threads` 列表与详情（写操作走聊天里的 `event` 工具）；`/api/events/batch` 客户端活动埋点上传 |
 | 智能体 / 工具 / Prompt | `agent.go` `tool_controller.go` `prompt.go` | CRUD + `agents-for-input-bar` + prompt 版本回滚 |
@@ -228,7 +238,7 @@ python3 scripts/dev-stats.py --selftest                      # 解析器自检
 | 产物 / 语音 / 本地备份 | `artifact.go` `voice.go` `local_backup.go` | HTML 产物（灵阅）列表/读取/分享；语音 config/asr/tts；`/api/local/backup`（仅 local） |
 | 小贴士 | `router.go`（`internal/tips/`） | `GET /api/tips`：客户端小贴士目录（内嵌 `tips.json`，客户端缓存 + 内置兜底） |
 | 公开（无认证） | `router.go` | `/api/share/:token`、`/api/share/messages/:token`、`/api/share/artifacts/:token`、`/images/:file`（仅 public） |
-| Admin | `admin_extra_routes.go` `cost.go` `llm_io_admin.go` `subagent_admin.go` | health、users、message debug、resource-lookup、`cost/*`、`llm-io`、`subagents` |
+| Admin | `admin_extra_routes.go` `cost.go` `llm_io_admin.go` `subagent_admin.go` `compact.go` | health、users、message debug、resource-lookup、`cost/*`、`llm-io`、`subagents`、`/api/admin/conversations/:id/compactions`（compaction 只读分页） |
 
 ## 分支约定
 
@@ -457,3 +467,4 @@ AGENTS.md 是 agent 的稳定事实源。**功能 worktree 不直接改**（多�
 - **信箱 / Mission / 死投递管道已于 2026-09-22 下线**（`agent/mission_*.go`、`agent/secretary.go`、`tool/mailbox`、`MailboxItem` / `Mission` / `PendingFinding` 模型与 `missions` 路由）；历史设计文档只作考古。
 - 根 `scripts/*.sh` 是 device-token 时代脚本，已不适用；服务端脚本在 `server/scripts/`。**例外**：根 `scripts/dev-stats.py` 是仓库级统计工具（见「常用命令」），不是遗留脚本
 - **CEF 官方包不再是默认**（不含 H.264/AAC/HEVC）；`scripts/fetch-cef.sh` 只认 `CEF_VARIANT=codecs`，升级前必须确认新版本有 codec 发布。视频白名单默认关闭（`videoWhitelistEnabled = false`），不要再按「视频站始终走 WK」排查
+- 旧 `llm.max_tool_result_chars`（丢失式历史截断）、`chat.max_summary_rounds`、`chat.summary_relevance_threshold` / `chat.summary_relevance_history_n`、`retrieval.resource_zone.budget_profile` / `budget_summary` / `quota_summary` 已于 2026-12-18 上下文治理收口删除；`promptbuilder` 的 `StableContextXML` / `ContextProvider` 已删除（profile/摘要改走资源区 sticky）

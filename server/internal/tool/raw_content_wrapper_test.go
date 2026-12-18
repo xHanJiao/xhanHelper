@@ -288,6 +288,55 @@ func TestWebRawRules_FetchInvalidDataFailsClosed(t *testing.T) {
 	}
 }
 
+func TestWebRawRules_ZeroConfigUsesNewDefaults(t *testing.T) {
+	// 零值 cfg 兜底：fetch 正文 2500、search 总预算 3500（2026-12-18 调低，防回退旧值）
+	store := newFakeRawStore()
+	fetchInner := &governanceStubTool{name: "web", run: func(*ExecuteContext, string, json.RawMessage) *Result {
+		b, _ := json.Marshal(map[string]string{"url": "https://e.com", "title": "T", "content": strings.Repeat("正", 2501)})
+		return &Result{Success: true, Data: b}
+	}}
+	w := NewRawContentWrapper(fetchInner, store, WebRawRules(config.WebToolsConfig{}))
+	res := w.Execute(&ExecuteContext{Ctx: context.Background(), UserID: "u1", ConvID: "c1"}, "fetch", nil)
+	if !res.Success || !res.Projected {
+		t.Fatalf("2501 字符 fetch 应触发零值默认投影: %+v", res)
+	}
+	var fetchOut map[string]any
+	if err := json.Unmarshal(res.Data, &fetchOut); err != nil {
+		t.Fatal(err)
+	}
+	if got := utf8.RuneCountInString(fetchOut["content"].(string)); got != 2500 {
+		t.Errorf("fetch 默认截断应为 2500 rune, got %d", got)
+	}
+
+	// search：3 条各 1500 字符 → 零值预算 3500 只保留前 2 条
+	searchData, err := json.Marshal(webSearchData{
+		Today: "2026-12-18", RequestedCount: 3, ReturnedCount: 3,
+		Results: []webSearchItem{
+			{Title: "A", URL: "https://a", Content: strings.Repeat("a", 1500)},
+			{Title: "B", URL: "https://b", Content: strings.Repeat("b", 1500)},
+			{Title: "C", URL: "https://c", Content: strings.Repeat("c", 1500)},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	searchInner := &governanceStubTool{name: "web", run: func(*ExecuteContext, string, json.RawMessage) *Result {
+		return &Result{Success: true, Data: searchData}
+	}}
+	sw := NewRawContentWrapper(searchInner, store, WebRawRules(config.WebToolsConfig{}))
+	sres := sw.Execute(&ExecuteContext{Ctx: context.Background(), UserID: "u1", ConvID: "c1"}, "search", nil)
+	if !sres.Success || !sres.Projected {
+		t.Fatalf("4500 字符 search 应触发零值默认投影: %+v", sres)
+	}
+	var out webSearchData
+	if err := json.Unmarshal(sres.Data, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.ReturnedCount != 2 || len(out.Results) != 2 {
+		t.Errorf("零值 search 总预算 3500 应只保留 2 条（3×1500），got returned=%d len=%d", out.ReturnedCount, len(out.Results))
+	}
+}
+
 func TestWebRawRules_FetchStoresOnlyWhenOverMaxContent(t *testing.T) {
 	store := newFakeRawStore()
 	build := func(content string) *RawContentWrapper {

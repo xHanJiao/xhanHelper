@@ -11,11 +11,11 @@ import (
 // WebRawRules — web.fetch / web.search 的 RawContentWrapper 规则。
 // inner 返回完整清洗后内容；超过上限时把完整结果存 raw_contents 并返回投影：
 //   - fetch：content 截到 max_content_chars，带 raw_id/total_chars/truncated/hint
-//   - search：逐条 summary≤500 / content≤4000，总预算≤6000（超了截条并在 note 说明）
+//   - search：逐条 summary≤500 / content≤2500，总预算≤3500（超了截条并在 note 说明）
 func WebRawRules(cfg config.WebToolsConfig) map[string]RawOverflowRule {
 	maxContent := cfg.MaxContentChars
 	if maxContent <= 0 {
-		maxContent = 4000
+		maxContent = 2500
 	}
 	summaryMax := cfg.SearchSummaryMaxChars
 	if summaryMax <= 0 {
@@ -23,7 +23,7 @@ func WebRawRules(cfg config.WebToolsConfig) map[string]RawOverflowRule {
 	}
 	searchBudget := cfg.SearchMaxChars
 	if searchBudget <= 0 {
-		searchBudget = 6000
+		searchBudget = 3500
 	}
 	return map[string]RawOverflowRule{
 		"fetch": {

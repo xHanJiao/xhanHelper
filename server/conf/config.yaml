@@ -158,14 +158,15 @@ web_tools:
   base_url: https://api.deepseek.com
   timeout_seconds: 30
   search_count: 5 # 模型不传 count 时的条数；模型传值夹在 1..20
-  max_content_chars: 4000 # fetch 正文 / search 单条正文投影上限（字符）；超出部分存 raw_contents，可用 raw_content.read 续读
-  search_max_chars: 6000 # search 结果投影总预算（字符），超出会截条并在返回的 note 里说明
+  max_content_chars: 2500 # fetch 正文 / search 单条正文投影上限（字符）；超出部分存 raw_contents，可用 raw_content.read 续读
+  search_max_chars: 3500 # search 结果投影总预算（字符），超出会截条并在返回的 note 里说明
   search_summary_max_chars: 500 # search 单条摘要投影上限（字符）
   daily_limit: 1000 # 每日 search+fetch 合计上限；<0 不限制。按请求预扣，失败也占额度
 
 subagent:
-  explore_max_iterations: 30 # 29 轮工具 + 第 30 轮强制收敛（timeout 才是真实预算）
-  explore_timeout_seconds: 600
+  explore_max_iterations: 15 # 14 轮工具 + 第 15 轮强制收敛；单 task 保持小粒度，超出交主循环拆下一个 task
+  explore_timeout_seconds: 300
+  compaction_threshold_tokens: 50000 # worker 结束自动压缩 / 续跑前同步压缩阈值（低于主循环 compaction.threshold_tokens）
   user_context_enabled: true # 向主 LLM 注入 retrieval worker 触发规则（纯 prompt 引导的成本保险丝）；默认关闭
 
 retrieval:

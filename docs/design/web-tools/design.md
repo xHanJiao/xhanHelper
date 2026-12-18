@@ -62,7 +62,7 @@ web — 联网。搜索网页 / 抓取网页正文。（search, fetch）
 
 - 现状是**当轮不截、历史才截** —— 工具结果原样进 `role=tool`，只有历史重放时按 `max_tool_result_chars`(20000) 砍。
 - 所以一次抓回 5 万字符，**当轮就真的喂 5 万字符**进上下文。
-- 结论：**上限得由工具自己兜**。`fetch` 正文按 `max_content_chars`（默认 8000 **字符**，按 rune 截，不会切坏中文）截；search 结果的总预算用 `search_max_chars`（默认 16000），超了就不再追加后续条目，并在返回体写清「只返回前 X/Y 条」。注意 `max_content_chars` 要 ≤ 20000，否则历史回放还会再砍一刀（前后不一致）。
+- 结论：**上限得由工具自己兜**。`fetch` 正文按 `max_content_chars`（2026-12-18 起默认 **2500** 字符，按 rune 截，不会切坏中文）截；search 结果的总预算用 `search_max_chars`（2026-12-18 起默认 **3500**），超了就不再追加后续条目，并在返回体写清「只返回前 X/Y 条」。注意 `max_content_chars` 要 ≤ 20000，否则历史回放还会再砍一刀（前后不一致）。
 
 **重试**：429 / 408 / 5xx 自动重试一次（800ms 退避），其余 4xx 不重试，直接把原因报给模型。错误文案要具体：402 →「DeepSeek 余额不足」，403 →「被安全策略拒绝」，404 →「抓不到正文（可能是 JS 渲染页/登录墙），可派 web_explore 用浏览器打开」。
 
@@ -101,14 +101,14 @@ web_tools:
   base_url: https://api.deepseek.com
   timeout_seconds: 30
   search_count: 8             # 模型不传 count 时的条数；模型传值须在 1..20
-  max_content_chars: 8000     # fetch 正文 / search need_content 的单条上限
-  search_max_chars: 16000     # search 结果总预算（字符），超出则截条并在 note 说明
+  max_content_chars: 2500     # fetch 正文 / search need_content 的单条上限（2026-12-18 从 4000 调低，降 worker 重放成本）
+  search_max_chars: 3500      # search 结果总预算（字符），超出则截条并在 note 说明（2026-12-18 从 6000 调低）
   daily_limit: 1000           # 每日 search+fetch 合计上限；<0 不限制（0 兜成 1000）
 ```
 
 - `count` 契约：不传 = 默认 8；显式 `count=0` / 负数 → **报错**（不静默按默认）；`>20` 夹取并在返回体回显 `requested_count` / `returned_count`。
 - `recent` 参数（`day/week/month/year`）：自动换算成 `after:YYYY-MM-DD` 追加进 query，用于「本月/最近/今年」这类时效问题（搜索器不会自己把「10月」理解成本年）；返回体始终带 `today`。
-- 结果总预算受 `search_max_chars`（16000）约束，被截时 `note` 写明「只返回前 X/Y 条」，给出的建议只能是模型真能做的（减少 count / 关 need_content），不指向服务端配置项。
+- 结果总预算受 `search_max_chars`（当前默认 3500）约束，被截时 `note` 写明「只返回前 X/Y 条」，给出的建议只能是模型真能做的（减少 count / 关 need_content），不指向服务端配置项。
 
 - 启动时 `enabled` 但 key 为空（且 provider 不是 deepseek）→ `log.Printf` 说明原因并**不注册**，不 panic：这是可选能力，跟当年 `webfetch.enabled` 同一种降级方式。
 - `config.dev/prod/local` 都不用改，key 已经在 `LLM_API_KEY` 里。
@@ -225,7 +225,7 @@ web_tools:
 **2. `count` 边界与预算说明**
 - 纠正一个误判：不是「clamp 到 10」。API 实测 `count=10/20/30` 分别返回 10/20/30 条；只剩 10 条是 **token 预算**（旧值 `max_content_chars=8000`）截掉的。
 - 现在：`count` 不传 = 默认 8；显式 `count=0`/负数 → **报错**；`>20` 夹取并在返回体回显 `requested_count` / `returned_count`。
-- search 结果总预算独立成 `search_max_chars`（默认 **16000**）；被截时 `note` 写明「只返回前 X/Y 条；如需更多请减少 count 或关闭 need_content」（不给模型指向服务端配置项的建议），不再只给一个 `truncated: true`。
+- search 结果总预算独立成 `search_max_chars`（当时默认 16000；2026-12-18 起默认 3500）；被截时 `note` 写明「只返回前 X/Y 条；如需更多请减少 count 或关闭 need_content」（不给模型指向服务端配置项的建议），不再只给一个 `truncated: true`。
 
 **3. 时效性（只做参数层）**
 - 加 `recent` 参数（`day/week/month/year` → 自动换算 `after:YYYY-MM-DD` 追加进 query；query 里已有 `after:` 就不重复加）；返回体始终带 `today`；工具描述要求时效类问题必须带 `recent`。

@@ -355,9 +355,13 @@ func TestValidate_ToolGovernanceDefaults(t *testing.T) {
 	if err := validate(&cfg); err != nil {
 		t.Fatalf("validate: %v", err)
 	}
-	if cfg.WebTools.SearchCount != 5 || cfg.WebTools.MaxContentChars != 4000 ||
-		cfg.WebTools.SearchMaxChars != 6000 || cfg.WebTools.SearchSummaryMaxChars != 500 {
+	if cfg.WebTools.SearchCount != 5 || cfg.WebTools.MaxContentChars != 2500 ||
+		cfg.WebTools.SearchMaxChars != 3500 || cfg.WebTools.SearchSummaryMaxChars != 500 {
 		t.Errorf("web defaults = %+v", cfg.WebTools)
+	}
+	if cfg.SubAgent.ExploreMaxIterations != 15 || cfg.SubAgent.ExploreTimeoutSeconds != 300 ||
+		cfg.SubAgent.CompactionThresholdTokens != 50000 {
+		t.Errorf("subagent defaults = %+v", cfg.SubAgent)
 	}
 	if cfg.ToolProjection.DefaultMaxChars != 10000 {
 		t.Errorf("tool_projection.default_max_chars = %d, want 10000", cfg.ToolProjection.DefaultMaxChars)
@@ -373,6 +377,7 @@ func TestMerge_ToolGovernanceFields(t *testing.T) {
 		ToolProjection: ToolProjectionConfig{DefaultMaxChars: 12345},
 		RawContents:    RawContentsConfig{PurgeAfterHours: 6, CleanupIntervalHours: 12, CleanupBatchRows: 100},
 		WebTools:       WebToolsConfig{SearchCount: 3, MaxContentChars: 2000, SearchMaxChars: 3000, SearchSummaryMaxChars: 200, DailyLimit: -1},
+		SubAgent:       SubAgentConfig{CompactionThresholdTokens: 33333},
 	})
 	if dst.ToolProjection.DefaultMaxChars != 12345 {
 		t.Errorf("tool_projection not merged: %+v", dst.ToolProjection)
@@ -383,6 +388,9 @@ func TestMerge_ToolGovernanceFields(t *testing.T) {
 	if dst.WebTools.SearchCount != 3 || dst.WebTools.MaxContentChars != 2000 || dst.WebTools.SearchMaxChars != 3000 ||
 		dst.WebTools.SearchSummaryMaxChars != 200 || dst.WebTools.DailyLimit != -1 {
 		t.Errorf("web_tools not merged: %+v", dst.WebTools)
+	}
+	if dst.SubAgent.CompactionThresholdTokens != 33333 {
+		t.Errorf("subagent compaction threshold not merged: %+v", dst.SubAgent)
 	}
 }
 

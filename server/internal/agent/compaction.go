@@ -158,19 +158,129 @@ func (o *Orchestrator) maybeTriggerAutoCompactionForTurn(ctx context.Context, re
 	o.triggerAutoCompactionIfNeeded(req.UserID, req.ConversationID, measured, state.lastMainSnapshot, state.finalAssistant, sessionStart, state.lastAssistantMsgID)
 }
 
-// triggerAutoCompactionIfNeeded 阈值/开关检查后启动后台压缩（主循环与 worker 共用）。
+// triggerAutoCompactionIfNeeded 主循环阈值/开关检查后启动后台压缩。
 func (o *Orchestrator) triggerAutoCompactionIfNeeded(userID, convID string, measured int, snap *compactionSnapshot, final *llm.Message, sessionStartID, throughMsgID string) {
+	o.triggerAutoCompactionWithThreshold(userID, convID, measured, snap, final, sessionStartID, throughMsgID, o.compactionThreshold)
+}
+
+// triggerAutoCompactionWithThreshold 按指定阈值启动后台压缩（主循环传主阈值，worker 传 worker 阈值）。
+func (o *Orchestrator) triggerAutoCompactionWithThreshold(userID, convID string, measured int, snap *compactionSnapshot, final *llm.Message, sessionStartID, throughMsgID string, threshold int) {
 	if o.compRepo == nil || o.compactionThreshold <= 0 || o.compactionDisabled || o.subMsgRepo == nil || snap == nil || final == nil {
 		return
 	}
-	if measured <= 0 || measured < o.compactionThreshold {
+	if threshold <= 0 {
+		threshold = o.compactionThreshold
+	}
+	if measured <= 0 || measured < threshold {
 		return
 	}
 	if o.autoCompactionCoolingDown(convID) {
 		log.Printf("[compaction] auto skip: conv=%s cooldown", convID)
 		return
 	}
-	o.startAutoCompaction(userID, convID, measured, snap, final, sessionStartID, throughMsgID)
+	o.startAutoCompaction(userID, convID, measured, snap, final, sessionStartID, throughMsgID, threshold)
+}
+
+// workerCompactionThreshold 返回 worker 专用压缩阈值；主自动压缩关闭或后台任务关闭时返回 0。
+func (o *Orchestrator) workerCompactionThreshold() int {
+	if o.compactionThreshold <= 0 || o.compactionDisabled {
+		return 0
+	}
+	if o.subAgentCompactionThreshold > 0 {
+		return o.subAgentCompactionThreshold
+	}
+	return o.compactionThreshold
+}
+
+// estimateWorkerPromptTokens 粗估一次 worker 请求的 prompt tokens（历史 + system prompt + 工具定义），
+// 供续跑前判断是否需要同步压缩；口径复用 compaction 的 estimateTokens。
+func estimateWorkerPromptTokens(msgs []llm.Message, systemPrompt string, tools []llm.ToolDefinition) int {
+	total := estimateTokens(renderLLMMessagesForEstimate(msgs)) + estimateTokens(systemPrompt)
+	if len(tools) > 0 {
+		b, err := json.Marshal(tools)
+		if err != nil {
+			log.Printf("[compaction] worker resume: marshal tools for estimate failed: %v", err)
+		} else {
+			total += estimateTokens(string(b))
+		}
+	}
+	return total
+}
+
+// maybeCompactWorkerResumeHistory — worker 带 task_id 续跑前，若加载的历史（含 system/tools）
+// 仍超过 worker 压缩阈值，先同步压缩并重载 checkpoint，避免整段旧历史重放。
+// 压缩失败/锁忙/冷却中降级为原历史继续（不阻塞续跑）。
+func (o *Orchestrator) maybeCompactWorkerResumeHistory(ctx context.Context, userID, convID, systemPrompt string, tools []llm.ToolDefinition, loaded HistoryLoadResult) HistoryLoadResult {
+	threshold := o.workerCompactionThreshold()
+	if threshold <= 0 || o.compRepo == nil || o.subMsgRepo == nil {
+		return loaded
+	}
+	if estimateWorkerPromptTokens(loaded.Messages, systemPrompt, tools) < threshold {
+		return loaded
+	}
+	if o.autoCompactionCoolingDown(convID) {
+		log.Printf("[compaction] worker resume skip: conv=%s cooldown", convID)
+		return loaded
+	}
+	o.initCompactionRuntime()
+	lockCtx, cancelLock := context.WithTimeout(ctx, 30*time.Second)
+	acquired := o.compactionLocks.acquireBlocking(lockCtx, convID)
+	cancelLock()
+	if !acquired {
+		log.Printf("[compaction] worker resume skip: conv=%s compaction lock busy", convID)
+		return loaded
+	}
+	defer o.compactionLocks.release(convID)
+	runCtx, cancelRun := context.WithTimeout(ctx, o.compactionTimeoutOr())
+	defer cancelRun()
+	// 父 ctx 可能已带主循环的 re_act_loop scenario；显式覆盖为 compaction + 子会话费用归属。
+	runCtx = llmcost.WithScenario(runCtx, llmcost.Scenario{
+		Category:    llmcost.CategoryMainChat,
+		SubCategory: llmcost.SubCompaction,
+		UserID:      userID,
+		ConvID:      convID,
+	})
+	select {
+	case o.compactionSem <- struct{}{}:
+	case <-runCtx.Done():
+		log.Printf("[compaction] worker resume skip: conv=%s wait semaphore: %v", convID, runCtx.Err())
+		return loaded
+	}
+	defer func() { <-o.compactionSem }()
+	start := time.Now()
+	job := compactionJob{
+		userID:         userID,
+		conversationID: convID,
+		triggerMode:    model.CompactionTriggerAuto,
+		systemPrompt:   systemPrompt,
+		tools:          tools,
+		client:         o.flashClient,
+		mode:           model.ConvModeWork,
+		autoThreshold:  threshold,
+	}
+	comp, err := o.executeCompaction(runCtx, job)
+	if err != nil {
+		if errors.Is(err, ErrNothingToCompact) || errors.Is(err, ErrAutoCompactionSkip) {
+			log.Printf("[compaction] worker resume skip: conv=%s reason=%v", convID, err)
+			return o.reloadWorkerHistory(ctx, convID, loaded)
+		}
+		o.markAutoCompactionFailed(convID)
+		log.Printf("[compaction] worker resume failed: conv=%s elapsed=%v err=%v", convID, time.Since(start), err)
+		return loaded
+	}
+	o.clearAutoCompactionFailure(convID)
+	log.Printf("[compaction] worker resume ok: conv=%s id=%s tokens_before=%d tokens_after=%d model=%s elapsed=%v",
+		convID, comp.ID, comp.TokensBefore, comp.TokensAfter, comp.Model, time.Since(start))
+	return o.reloadWorkerHistory(ctx, convID, loaded)
+}
+
+func (o *Orchestrator) reloadWorkerHistory(ctx context.Context, convID string, fallback HistoryLoadResult) HistoryLoadResult {
+	res, err := o.LoadHistory(ctx, HistoryLoadInput{ConvID: convID, AllNormal: true})
+	if err != nil {
+		log.Printf("[compaction] worker resume reload history failed: conv=%s err=%v", convID, err)
+		return fallback
+	}
+	return res
 }
 
 const compactionAutoFailureCooldown = 10 * time.Minute
@@ -210,7 +320,7 @@ func (o *Orchestrator) clearAutoCompactionFailure(convID string) {
 }
 
 // startAutoCompaction 尝试启动后台压缩：per-conv 单飞锁 + 全局信号量 2；被占用直接跳过并记日志。
-func (o *Orchestrator) startAutoCompaction(userID, convID string, measuredTokens int, snap *compactionSnapshot, finalAssistant *llm.Message, sessionStartMsgID, throughMsgID string) {
+func (o *Orchestrator) startAutoCompaction(userID, convID string, measuredTokens int, snap *compactionSnapshot, finalAssistant *llm.Message, sessionStartMsgID, throughMsgID string, threshold int) {
 	if o.compRepo == nil || snap == nil || finalAssistant == nil {
 		return
 	}
@@ -250,6 +360,7 @@ func (o *Orchestrator) startAutoCompaction(userID, convID string, measuredTokens
 			useWarm:        true,
 			sessionStartID: sessionStartMsgID,
 			throughMsgID:   throughMsgID,
+			autoThreshold:  threshold,
 		}
 		comp, err := o.executeCompaction(ctx, job)
 		switch {
@@ -317,6 +428,8 @@ type compactionJob struct {
 	// throughMsgID — 自动压缩启动时钉死的边界消息 id（已落库最终 assistant）；
 	// 非空时只取快照中该消息及之前，防止并发新 user 消息被算进 through/吞掉。
 	throughMsgID string
+	// autoThreshold — 本次自动压缩使用的阈值（主循环 / worker 不同；<=0 回退 o.compactionThreshold）。
+	autoThreshold int
 }
 
 // executeCompaction 同步执行一次压缩（调用方负责锁/场景/超时）；返回写入的 compaction 行。
@@ -437,8 +550,12 @@ func (o *Orchestrator) executeCompaction(ctx context.Context, job compactionJob)
 			prevThrough = nil
 		}
 	}
-	if job.triggerMode == model.CompactionTriggerAuto && !job.isOverflow && prev != nil && prev.TokensAfter >= o.compactionThreshold {
-		log.Printf("[compaction] WARNING auto skip: latest tokens_after=%d >= threshold=%d (conv=%s)", prev.TokensAfter, o.compactionThreshold, job.conversationID)
+	autoThreshold := job.autoThreshold
+	if autoThreshold <= 0 {
+		autoThreshold = o.compactionThreshold
+	}
+	if job.triggerMode == model.CompactionTriggerAuto && !job.isOverflow && prev != nil && prev.TokensAfter >= autoThreshold {
+		log.Printf("[compaction] WARNING auto skip: latest tokens_after=%d >= threshold=%d (conv=%s)", prev.TokensAfter, autoThreshold, job.conversationID)
 		return nil, ErrAutoCompactionSkip
 	}
 

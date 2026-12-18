@@ -1,7 +1,7 @@
 # 上下文治理 · dev 走查问题与建议（待逐项讨论）
 
 > 2026-12-18 · 分支 `feat/context-governance`（Part 1–3 已提交）
-> 状态：**问题 4（P0 compaction 全部失败）已修复并验证；问题 5（资源区 sticky + compaction 摘要输入打平）已按方案实施；问题 1–3 做法待逐项拍板，尚未实施**
+> 状态：**问题 4（P0 compaction 全部失败）已修复并验证；问题 5（资源区 sticky + compaction 摘要输入打平）已按方案实施；问题 3（subagent 成本）已按 1+2+3+4 实施（见 `worker-cost.md`）；问题 1–2 做法待拍板**
 > 相关方案：`docs/design/context-governance/resource-zone-sticky-compaction.md`（资源区 sticky + compaction 摘要输入打平，已实施）
 > 数据来源：dev MySQL `xhan_helper_test` + `server/logs/dev-2026-12-18.log`，本次跑测 07:52–08:58（UTC+8）
 > 建议讨论顺序：先 **4**（compaction 全部失败，阻塞 2 和 3），再 **1 → 2 → 3**；每项确认后再动代码。
@@ -98,6 +98,13 @@
 **待确认**
 1. 是否接受收紧 `task_id` 语义（新阶段/新主题必须新 task）；
 2. 是否加 worker 结构兜底（推荐加），阈值选 60k 还是沿用当前 150k。
+
+**最终方案（已实施，2026-12-18，拍板 1+2+3+4）**：详见 `docs/design/context-governance/worker-cost.md`
+- 提示词/工具描述：task 拆分范式（列清单 → 分批细查 → 汇总另起 task）+ 收紧 `task_id`（仅同一交付物续改 / 上次超时未完成复用；新阶段/新主题/新交付物不传）；主循环 `subagentPriorityRule` 同步。
+- worker 专属预算：`subagent.explore_max_iterations` 30→15、`explore_timeout_seconds` 600→300、新增 `subagent.compaction_threshold_tokens=50000`（prod 不再沿用主循环 150k）；worker 结束自动压缩走 worker 阈值（`autoThreshold` 随 job 传递）。
+- 工具结果上限：`web.max_content_chars` 4000→2500、`search_max_chars` 6000→3500（超出仍存 `raw_contents`）。
+- resume 前同步压缩：带 `task_id` 续跑时若「历史 + worker system/tools」估算超 worker 阈值，先等后台压缩锁、同步执行压缩并重载 checkpoint；冷却中/锁忙/失败降级继续。
+- 不做运行中裁剪旧工具结果（第 5 项，留观察）。
 
 ---
 

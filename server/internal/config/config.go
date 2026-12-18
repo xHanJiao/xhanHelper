@@ -228,8 +228,8 @@ type WebToolsConfig struct {
 	BaseURL               string `yaml:"base_url"`                 // 默认 https://api.deepseek.com
 	TimeoutSeconds        int    `yaml:"timeout_seconds"`          // 单次 HTTP 超时秒数，默认 30
 	SearchCount           int    `yaml:"search_count"`             // 模型不传 count 时的条数，默认 5；模型传值夹在 1..20
-	MaxContentChars       int    `yaml:"max_content_chars"`        // fetch 正文 / search 单条正文的字符上限，默认 4000
-	SearchMaxChars        int    `yaml:"search_max_chars"`         // search 结果投影总预算（字符），默认 6000；超出则截条并在 note 说明
+	MaxContentChars       int    `yaml:"max_content_chars"`        // fetch 正文 / search 单条正文的字符上限，默认 2500
+	SearchMaxChars        int    `yaml:"search_max_chars"`         // search 结果投影总预算（字符），默认 3500；超出则截条并在 note 说明
 	SearchSummaryMaxChars int    `yaml:"search_summary_max_chars"` // search 单条摘要上限（字符），默认 500
 	DailyLimit            int    `yaml:"daily_limit"`              // 每日 search+fetch 合计上限，默认 1000；<0 不限制
 }
@@ -253,11 +253,26 @@ func (c *ImageGenConfig) IsEnabled() bool {
 	return c.Enabled != nil && *c.Enabled
 }
 
+const (
+	SubAgentDefaultMaxIterations             = 15
+	SubAgentDefaultTimeoutSeconds            = 300
+	SubAgentDefaultCompactionThresholdTokens = 50000
+)
+
 // SubAgentConfig — 子 agent（task 工具）配置
 type SubAgentConfig struct {
-	ExploreMaxIterations  int   `yaml:"explore_max_iterations"`  // worker 最大轮次（含强制收敛轮），默认 30（29 轮工具 + 1 轮强制收敛）
-	ExploreTimeoutSeconds int   `yaml:"explore_timeout_seconds"` // explore 子 agent 执行超时秒数，默认 600
-	UserContextEnabled    *bool `yaml:"user_context_enabled"`    // 是否向主 LLM 注入 retrieval worker 触发规则（纯 prompt 引导的保险丝）；nil=未显式配置，沿用 base
+	ExploreMaxIterations      int   `yaml:"explore_max_iterations"`      // worker 最大轮次（含强制收敛轮），默认 15（14 轮工具 + 1 轮强制收敛）
+	ExploreTimeoutSeconds     int   `yaml:"explore_timeout_seconds"`     // worker 执行超时秒数，默认 300
+	CompactionThresholdTokens int   `yaml:"compaction_threshold_tokens"` // worker 自动压缩阈值（完成 / 续跑前同步），默认 50000
+	UserContextEnabled        *bool `yaml:"user_context_enabled"`        // 是否向主 LLM 注入 retrieval worker 触发规则（纯 prompt 引导的保险丝）；nil=未显式配置，沿用 base
+}
+
+// EffectiveCompactionThresholdTokens 返回 worker 压缩阈值（<=0 用默认 50000）。
+func (s SubAgentConfig) EffectiveCompactionThresholdTokens() int {
+	if s.CompactionThresholdTokens <= 0 {
+		return SubAgentDefaultCompactionThresholdTokens
+	}
+	return s.CompactionThresholdTokens
 }
 
 // BackgroundTasksDisabled 是否禁用全部后台任务（nil=未显式配置 → false）。
@@ -720,6 +735,9 @@ func merge(dst, src *Config) {
 	}
 	if src.SubAgent.ExploreTimeoutSeconds != 0 {
 		dst.SubAgent.ExploreTimeoutSeconds = src.SubAgent.ExploreTimeoutSeconds
+	}
+	if src.SubAgent.CompactionThresholdTokens != 0 {
+		dst.SubAgent.CompactionThresholdTokens = src.SubAgent.CompactionThresholdTokens
 	}
 	if src.SubAgent.UserContextEnabled != nil {
 		dst.SubAgent.UserContextEnabled = src.SubAgent.UserContextEnabled
@@ -1242,10 +1260,19 @@ func validate(cfg *Config) error {
 		cfg.WebTools.SearchCount = 5
 	}
 	if cfg.WebTools.MaxContentChars == 0 {
-		cfg.WebTools.MaxContentChars = 4000
+		cfg.WebTools.MaxContentChars = 2500
 	}
 	if cfg.WebTools.SearchMaxChars == 0 {
-		cfg.WebTools.SearchMaxChars = 6000
+		cfg.WebTools.SearchMaxChars = 3500
+	}
+	if cfg.SubAgent.ExploreMaxIterations <= 0 {
+		cfg.SubAgent.ExploreMaxIterations = SubAgentDefaultMaxIterations
+	}
+	if cfg.SubAgent.ExploreTimeoutSeconds <= 0 {
+		cfg.SubAgent.ExploreTimeoutSeconds = SubAgentDefaultTimeoutSeconds
+	}
+	if cfg.SubAgent.CompactionThresholdTokens <= 0 {
+		cfg.SubAgent.CompactionThresholdTokens = SubAgentDefaultCompactionThresholdTokens
 	}
 	if cfg.WebTools.SearchSummaryMaxChars == 0 {
 		cfg.WebTools.SearchSummaryMaxChars = 500

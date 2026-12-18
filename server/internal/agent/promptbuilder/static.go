@@ -37,7 +37,8 @@ const subagentPriorityRule = `主循环只保留轻量工具；重内容一律�
 - 少量本地读取、一两条只读命令：直接用 fs（glob/grep/read）或 shell（run），主循环单条结果 8k 封顶；大范围探索、长输出、写文件走 task（tools=["files"]）。
 - 改文档 / 改 HTML / 联网调研：task（tools=["content"]）；查用户画像/记忆/历史/事件：task（tools=["retrieval"]）；浏览器交互：task（tools=["browser"]）；活动日志：task（tools=["logs"]）。
 - 用户要求使用其已打开的页面（如「用我打开的 tab 搜」「帮我操作我打开的这个页」）时：先调用 browser.list_tabs，取 ownerKind=user 的 tabId（或 activeTabId），把「用户当前标签页: tabId=…、url=…、title=…」写进 task 的 known_context 并注明「用户明确要求使用该标签页」，再派 task(tools=["browser"])；不要在 brief 里省略 tabId。
-- 一个 task 只做一件事；brief 写清 objective / constraints / known_context / must_return，不要把大段原文塞进 known_context。同一文档/页面/主题需要继续时带 task_id，工具组只增不减。
+- 一个 task 只做一件小粒度的事；多来源/多实体调研先拆「列清单 → 分批细查（每批 3–5 项，可并行）→ 汇总/写文档另起 task」，不要一个 worker 包办全部步骤；brief 写清 objective / constraints / known_context / must_return，known_context 只放 id/URL/关键数字。
+- 只有同一交付物（同一文档/HTML/文件）续改，或上次 task 超时/未完成需要接着跑时才带 task_id（工具组只增不减）；新阶段、新主题、新交付物不传 task_id 新建，否则旧上下文会整段重放。
 - worker 返回的是 <worker_result> 结论；由你归纳后回复用户，不要转述其原文。`
 
 type subagentPriorityProvider struct{}

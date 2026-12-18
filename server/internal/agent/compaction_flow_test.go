@@ -624,6 +624,124 @@ func TestCompactionSummary_OverflowDegradeLadder(t *testing.T) {
 	}
 }
 
+func TestTriggerAutoCompaction_WorkerThreshold(t *testing.T) {
+	mock := &compactMockLLM{steps: []func(context.Context, *llm.ChatRequest) (llm.Message, error){
+		func(context.Context, *llm.ChatRequest) (llm.Message, error) {
+			return llm.Message{Content: okSummary("worker")}, nil
+		},
+	}}
+	o, msgRepo, compRepo, db := setupCompactionEnv(t, mock)
+	o.compactionThreshold = 100000 // 主阈值很高
+	o.subAgentCompactionThreshold = 1000
+	o.compactionKeepTokens = 5
+	seedCompactionConv(t, db, "c-worker")
+	t0 := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	seedConvMsg(t, msgRepo, "c-worker", "u1", "user", "q", t0)
+	seedConvMsg(t, msgRepo, "c-worker", "a1", "assistant", "a", t0.Add(time.Second))
+	snap := &compactionSnapshot{
+		Client: mock, SystemPrompt: "SYS", Messages: []llm.Message{{Role: "user", Content: "q"}},
+	}
+	final := &llm.Message{Role: "assistant", Content: "a"}
+
+	// 低于 worker 阈值不触发（即使高于主阈值的一半也无用）
+	o.triggerAutoCompactionWithThreshold("u1", "c-worker", 999, snap, final, "", "a1", o.workerCompactionThreshold())
+	o.waitCompactions()
+	if len(mock.reqs) != 0 {
+		t.Fatal("below worker threshold should not call LLM")
+	}
+	// 高于 worker 阈值但低于主阈值 → 触发
+	o.triggerAutoCompactionWithThreshold("u1", "c-worker", 1500, snap, final, "", "a1", o.workerCompactionThreshold())
+	o.waitCompactions()
+	if len(mock.reqs) != 1 {
+		t.Fatalf("expected 1 worker auto compaction call, got %d", len(mock.reqs))
+	}
+	latest, _ := compRepo.LatestByConversation(context.Background(), "c-worker")
+	if latest == nil || latest.TriggerMode != "auto" || latest.ThroughMsgID != "a1" || latest.TokensBefore != 1500 {
+		t.Fatalf("worker auto row wrong: %+v", latest)
+	}
+	// 主自动压缩关闭 → worker 阈值回退 0，不触发
+	o.compactionThreshold = 0
+	if got := o.workerCompactionThreshold(); got != 0 {
+		t.Fatalf("worker threshold should be 0 when main auto compaction disabled, got %d", got)
+	}
+}
+
+func TestMaybeCompactWorkerResumeHistory_SkipCooldownAndLock(t *testing.T) {
+	mock := &compactMockLLM{steps: []func(context.Context, *llm.ChatRequest) (llm.Message, error){
+		func(context.Context, *llm.ChatRequest) (llm.Message, error) {
+			return llm.Message{Content: okSummary("resume")}, nil
+		},
+	}}
+	o, _, _, db := setupCompactionEnv(t, mock)
+	seedCompactionConv(t, db, "c-resume")
+	o.compactionThreshold = 100000
+	o.subAgentCompactionThreshold = 1
+	o.initCompactionRuntime()
+	loaded := HistoryLoadResult{Messages: []llm.Message{{Role: "user", Content: "旧历史"}}}
+	tools := []llm.ToolDefinition{{Name: "web"}}
+
+	// 冷却中：跳过
+	o.markAutoCompactionFailed("c-resume")
+	got := o.maybeCompactWorkerResumeHistory(context.Background(), "u1", "c-resume", "SYS", tools, loaded)
+	if len(mock.reqs) != 0 || len(got.Messages) != len(loaded.Messages) {
+		t.Fatalf("cooldown should skip compaction: reqs=%d msgs=%d", len(mock.reqs), len(got.Messages))
+	}
+	// 锁忙：短 ctx 下放弃等待，跳过
+	o.clearAutoCompactionFailure("c-resume")
+	if !o.compactionLocks.tryAcquire("c-resume") {
+		t.Fatal("acquire lock")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	got = o.maybeCompactWorkerResumeHistory(ctx, "u1", "c-resume", "SYS", tools, loaded)
+	o.compactionLocks.release("c-resume")
+	if len(mock.reqs) != 0 || len(got.Messages) != len(loaded.Messages) {
+		t.Fatalf("lock busy should skip compaction: reqs=%d msgs=%d", len(mock.reqs), len(got.Messages))
+	}
+}
+
+func TestMaybeCompactWorkerResumeHistory_WaitsForLockAndCompacts(t *testing.T) {
+	mock := &compactMockLLM{steps: []func(context.Context, *llm.ChatRequest) (llm.Message, error){
+		func(context.Context, *llm.ChatRequest) (llm.Message, error) {
+			return llm.Message{Content: okSummary("resume-after-lock")}, nil
+		},
+	}}
+	o, msgRepo, compRepo, db := setupCompactionEnv(t, mock)
+	seedCompactionConv(t, db, "c-resume-wait")
+	t0 := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	seedConvMsg(t, msgRepo, "c-resume-wait", "u1", "user", "旧问题", t0)
+	seedConvMsg(t, msgRepo, "c-resume-wait", "a1", "assistant", "旧回答", t0.Add(time.Second))
+	o.compactionThreshold = 100000
+	o.subAgentCompactionThreshold = 1
+	o.compactionKeepTokens = 5
+	o.initCompactionRuntime()
+
+	// 后台压缩持锁 30ms 后释放；续跑应等待并拿到锁后完成同步压缩
+	if !o.compactionLocks.tryAcquire("c-resume-wait") {
+		t.Fatal("acquire lock")
+	}
+	go func() {
+		time.Sleep(30 * time.Millisecond)
+		o.compactionLocks.release("c-resume-wait")
+	}()
+
+	loaded, err := o.LoadHistory(context.Background(), HistoryLoadInput{ConvID: "c-resume-wait", AllNormal: true})
+	if err != nil || len(loaded.Messages) == 0 {
+		t.Fatalf("seed history: %v msgs=%d", err, len(loaded.Messages))
+	}
+	got := o.maybeCompactWorkerResumeHistory(context.Background(), "u1", "c-resume-wait", "SYS", []llm.ToolDefinition{{Name: "web"}}, loaded)
+	if len(mock.reqs) != 1 {
+		t.Fatalf("等锁释放后应发起 1 次压缩摘要请求, got %d", len(mock.reqs))
+	}
+	comp, err := compRepo.LatestByConversation(context.Background(), "c-resume-wait")
+	if err != nil || comp == nil || comp.TriggerMode != model.CompactionTriggerAuto || comp.ThroughMsgID != "a1" {
+		t.Fatalf("应落 auto compaction 行: comp=%+v err=%v", comp, err)
+	}
+	if len(got.Messages) == 0 || !strings.HasPrefix(got.Messages[0].Content, checkpointOpenTag) {
+		t.Fatalf("压缩后应重载出 checkpoint: %+v", got.Messages)
+	}
+}
+
 func TestTriggerAutoCompaction_ThresholdDisabledAndLock(t *testing.T) {
 	mock := &compactMockLLM{steps: []func(context.Context, *llm.ChatRequest) (llm.Message, error){
 		func(context.Context, *llm.ChatRequest) (llm.Message, error) {

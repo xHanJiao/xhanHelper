@@ -624,6 +624,88 @@ func TestRunSubAgent_Resume(t *testing.T) {
 	}
 }
 
+// TestRunSubAgent_ResumeCompactsLargeHistoryBeforeReplay — 续跑超过 worker 阈值时先同步压缩再装 checkpoint
+func TestRunSubAgent_ResumeCompactsLargeHistoryBeforeReplay(t *testing.T) {
+	convRepo, msgRepo, db, cleanup := setupSubAgentRepos(t)
+	defer cleanup()
+	ctx := context.Background()
+	if err := convRepo.Create(ctx, &model.Conversation{ID: "main-1", UserID: "u1"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 首跑：无 compRepo，不触发后台压缩，留下 user+assistant 两条历史
+	orch1 := newSubAgentOrchestrator(&syncMockLLM{responses: []llm.Message{
+		{Content: `<worker_result><summary>首跑结论</summary></worker_result>`},
+	}}, convRepo, msgRepo)
+	res1 := orch1.RunSubAgent(ctx, &tool.SubAgentRunOptions{
+		Tools: []string{"browser"}, Description: "调研", Objective: "首跑任务", ParentConvID: "main-1", ClientTools: testClientToolOpts(),
+	})
+	if !res1.Success {
+		t.Fatalf("首跑应成功: %+v", res1)
+	}
+
+	// 续跑：worker 阈值很低 → 先同步压缩（第 1 次 ChatSync），再带 checkpoint 跑 worker（第 2 次 ChatSync）
+	llm2 := &syncMockLLM{responses: []llm.Message{
+		{Content: okSummary("续跑前压缩")},
+		// Usage 很小 → 本次结束后的自动压缩不触发，避免测试里起后台压缩 goroutine
+		{Content: `<worker_result><summary>续跑结论</summary></worker_result>`, Usage: &llm.Usage{PromptTokens: 10, CompletionTokens: 10}},
+	}}
+	orch2 := newSubAgentOrchestrator(llm2, convRepo, msgRepo)
+	orch2.compRepo = service.NewConversationCompactionRepo(db)
+	orch2.compactionThreshold = 100000
+	orch2.subAgentCompactionThreshold = 100 // system prompt + tools 估算已远超 100
+	orch2.compactionKeepTokens = 5
+	defer orch2.waitCompactions()
+	// 模拟主循环调用上下文：父 ctx 已挂 main_chat/re_act_loop scenario，验证续跑压缩显式覆盖
+	runCtx := llmcost.WithScenario(ctx, llmcost.Scenario{
+		Category:    llmcost.CategoryMainChat,
+		SubCategory: llmcost.SubReActLoop,
+		UserID:      "u1",
+		ConvID:      "main-1",
+	})
+	res2 := orch2.RunSubAgent(runCtx, &tool.SubAgentRunOptions{
+		Tools: []string{"browser"}, Description: "续跑", Objective: "继续调研", ParentConvID: "main-1", ClientTools: testClientToolOpts(), TaskID: res1.ConvID,
+	})
+	if !res2.Success || res2.ConvID != res1.ConvID {
+		t.Fatalf("续跑应成功并复用子会话: %+v", res2)
+	}
+	if len(llm2.reqs) != 2 {
+		t.Fatalf("应出现 压缩 + worker 两次请求, got %d", len(llm2.reqs))
+	}
+	// 压缩调用应记 compaction 场景 + 子会话（不能沿用父主循环 re_act_loop scenario）
+	if len(llm2.scenarios) < 1 {
+		t.Fatal("缺少 LLM scenario 记录")
+	}
+	sc := llm2.scenarios[0]
+	if sc.Category != llmcost.CategoryMainChat || sc.SubCategory != llmcost.SubCompaction ||
+		sc.UserID != "u1" || sc.ConvID != res1.ConvID {
+		t.Fatalf("续跑前压缩应覆盖为 compaction + 子会话: %+v", sc)
+	}
+	// 第 1 次：压缩摘要请求（worker 静态 system prompt + 摘要指令，不含新 brief）
+	if !strings.Contains(llm2.reqs[0].SystemPrompt, "你是 xhanHelper 的 worker") {
+		t.Errorf("压缩请求应使用 worker system prompt: %s", llm2.reqs[0].SystemPrompt)
+	}
+	if len(llm2.reqs[0].Tools) == 0 {
+		t.Error("压缩请求应携带 worker 工具定义（缓存/口径一致）")
+	}
+	lastSummaryMsg := llm2.reqs[0].Messages[len(llm2.reqs[0].Messages)-1]
+	if strings.Contains(lastSummaryMsg.Content, "继续调研") {
+		t.Errorf("压缩摘要请求不应包含本次新 brief: %s", lastSummaryMsg.Content)
+	}
+	// 第 2 次：worker 请求首条为 checkpoint，末尾是本次 brief
+	workerMsgs := llm2.reqs[1].Messages
+	if len(workerMsgs) < 2 || !strings.HasPrefix(workerMsgs[0].Content, checkpointOpenTag) {
+		t.Fatalf("续跑 worker 首条应为 checkpoint: %+v", workerMsgs)
+	}
+	if last := workerMsgs[len(workerMsgs)-1]; last.Role != "user" || !strings.Contains(last.Content, "继续调研") {
+		t.Errorf("续跑 worker 末条应为新 brief: %+v", last)
+	}
+	comp, err := orch2.compRepo.LatestByConversation(ctx, res1.ConvID)
+	if err != nil || comp == nil || comp.TriggerMode != model.CompactionTriggerAuto || comp.ThroughMsgID == "" {
+		t.Fatalf("续跑前应落一条 auto compaction: comp=%+v err=%v", comp, err)
+	}
+}
+
 // TestRunSubAgent_ResumeInvalidTaskID_Errors — task_id 不可复用 → 报错，不静默新建
 func TestRunSubAgent_ResumeInvalidTaskID_Errors(t *testing.T) {
 	convRepo, msgRepo, db, cleanup := setupSubAgentRepos(t)

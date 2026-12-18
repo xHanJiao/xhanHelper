@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"xhan-helper/internal/activity"
+	"xhan-helper/internal/config"
 	"xhan-helper/internal/llm"
 	"xhan-helper/internal/llmcost"
 	"xhan-helper/internal/model"
@@ -236,7 +237,19 @@ func (o *Orchestrator) RunSubAgent(ctx context.Context, opts *tool.SubAgentRunOp
 		}
 	}
 
-	// 续跑时走共享历史 loader（compaction checkpoint + 之后消息；无 compaction 用全部正常消息）
+	// 步骤 6 — 构造 worker 循环（MiniReAct，静态初始组 + 运行中 enable 新组）。
+	maxIter := o.subAgentMaxIterations
+	if maxIter <= 0 {
+		maxIter = config.SubAgentDefaultMaxIterations
+	}
+	timeout := o.subAgentTimeout
+	if timeout <= 0 {
+		timeout = config.SubAgentDefaultTimeoutSeconds * time.Second
+	}
+	workerSystemPrompt := buildWorkerSystemPrompt(groups, maxIter, int(timeout.Seconds()))
+
+	// 续跑时走共享历史 loader（compaction checkpoint + 之后消息；无 compaction 用全部正常消息）；
+	// 历史（含系统提示/工具定义）仍超 worker 阈值时先同步压缩，避免整段重放。
 	var initialMsgs []llm.Message
 	if reused {
 		loaded, lerr := o.LoadHistory(ctx, HistoryLoadInput{ConvID: subConv.ID, AllNormal: true})
@@ -244,18 +257,9 @@ func (o *Orchestrator) RunSubAgent(ctx context.Context, opts *tool.SubAgentRunOp
 			log.Printf("[worker] load sub-conversation history error (conv=%s): %v", subConv.ID, lerr)
 			return &tool.SubAgentRunResult{Success: false, Error: fmt.Sprintf("加载子会话历史失败: %v", lerr)}
 		}
+		loaded = o.maybeCompactWorkerResumeHistory(ctx, userID, subConv.ID, workerSystemPrompt, ts.defs, loaded)
 		initialMsgs = loaded.Messages
 		log.Printf("[worker] resume sub-conversation %s groups=%v (history=%d msgs compaction=%v)", subConv.ID, groups, len(initialMsgs), loaded.Compaction != nil)
-	}
-
-	// 步骤 6 — 构造 worker 循环（MiniReAct，静态初始组 + 运行中 enable 新组）。
-	maxIter := o.subAgentMaxIterations
-	if maxIter <= 0 {
-		maxIter = 30
-	}
-	timeout := o.subAgentTimeout
-	if timeout <= 0 {
-		timeout = 600 * time.Second
 	}
 	enabler := newWorkerEnabler(groups, agentClientTools, o.registry)
 	enabler.onEnabled = func(newGroups []string) error {
@@ -277,7 +281,7 @@ func (o *Orchestrator) RunSubAgent(ctx context.Context, opts *tool.SubAgentRunOp
 		Client:           o.flashClient, // worker 固定 Flash
 		Tools:            ts.defs,
 		ToolRegistry:     o.registry,
-		SystemPrompt:     buildWorkerSystemPrompt(groups, maxIter, int(timeout.Seconds())),
+		SystemPrompt:     workerSystemPrompt,
 		UserID:           userID,
 		ConvID:           subConv.ID,
 		MaxIterations:    maxIter, // 主循环 maxIter-1 轮 + 1 轮强制收敛（MiniReAct 内置）
@@ -372,7 +376,7 @@ func (o *Orchestrator) RunSubAgent(ctx context.Context, opts *tool.SubAgentRunOp
 			if measured <= 0 {
 				measured = o.estimateEffectiveHistoryTokens(context.Background(), HistoryLoadInput{ConvID: subConv.ID, AllNormal: true})
 			}
-			o.triggerAutoCompactionIfNeeded(userID, subConv.ID, measured, result.finalSnapshot, result.finalAssistant, "", msgSink.lastAssistantMsgID)
+			o.triggerAutoCompactionWithThreshold(userID, subConv.ID, measured, result.finalSnapshot, result.finalAssistant, "", msgSink.lastAssistantMsgID, o.workerCompactionThreshold())
 		}
 		text := buildWorkerResult(result.FinalContent, "completed", subConv.ID)
 		endSummary = truncateToolResult(text, 200)

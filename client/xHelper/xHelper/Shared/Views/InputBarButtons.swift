@@ -151,6 +151,7 @@ struct CompactPill: View {
             tint: Color("appAccent"),
             isEnabled: isEnabled && !isCompacting,
             tooltip: isCompacting ? "正在压缩上下文…" : "压缩上下文（生成摘要检查点，下一条消息生效）",
+            pulsing: isCompacting,
             action: action
         )
         .accessibilityIdentifier("chat.compact")
@@ -222,6 +223,8 @@ struct SendStopButton: View {
     let context: InputBarContext
     let isStreaming: Bool
     let canSend: Bool
+    /// 手动压缩上下文进行中：发送键视觉置灰但可点击（点击/回车由上层弹提示并保留草稿）。
+    var isCompacting: Bool = false
     /// 发送键的 hover 文案（全屏输入里补上键位）。
     var sendTooltip: String = "发送"
     /// 流式中「加入队列」键的 hover 文案。
@@ -260,8 +263,9 @@ struct SendStopButton: View {
                 context: context,
                 symbol: "arrow.up",
                 tint: canSend ? Color("appAccent") : .gray,
-                isEnabled: canSend,
-                tooltip: sendTooltip,
+                isEnabled: canSend || isCompacting,
+                isDimmed: isCompacting && !canSend,
+                tooltip: isCompacting ? "正在压缩上下文，完成后可发送" : sendTooltip,
                 action: onSend
             )
             .accessibilityIdentifier("chat.send")

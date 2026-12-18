@@ -313,8 +313,13 @@ class ChatViewModel: ObservableObject {
 
     // MARK: 上下文压缩（手动）
 
-    /// 正在请求服务端压缩当前会话上下文（按钮 loading/禁用）
-    @Published private(set) var isCompacting = false
+    /// 正在请求服务端压缩的会话 id 集合（按会话隔离：切到别的会话不继承压缩态/禁发/toast）
+    @Published private(set) var compactingConversationIDs: Set<String> = []
+    /// 当前显示会话是否正在压缩上下文（按钮 loading/禁用）
+    var isCompacting: Bool {
+        guard let cid = conversationId, !cid.isEmpty else { return false }
+        return compactingConversationIDs.contains(cid)
+    }
 
     private var lastHapticTime: Date = .distantPast
 
@@ -1177,8 +1182,12 @@ class ChatViewModel: ObservableObject {
 
     // MARK: Send
 
-    /// 发送草稿：有正在进行的轮次先入队；空闲时立刻出乐观气泡。
+    /// 发送草稿：有正在进行的轮次先入队；空闲时立刻出乐观气泡。压缩上下文期间禁发（不排队、保留草稿）。
     func sendDraft(baseURL: String, token: String, agentId: String?) {
+        if isCompacting {
+            ToastCenter.shared.show("正在压缩上下文，完成后可发送")
+            return
+        }
         let text = draftText
         let attachments = draftAttachments
         let hasText = !text.trimmingCharacters(in: .whitespaces).isEmpty
@@ -1242,6 +1251,10 @@ class ChatViewModel: ObservableObject {
     /// 准备期从语音/热键进来的文本：排队等这一轮结束，不打断正在补齐的图片消息。
     func enqueueWhilePreparing(text: String, baseURL: String, token: String, agentId: String?,
                                speakReply: Bool, voiceMode: Bool? = nil) {
+        if isCompacting {
+            ToastCenter.shared.show("正在压缩上下文，完成后可发送")
+            return
+        }
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         pendingPaused = false
         pendingSends.append(PendingSend(text: text, attachments: [], baseURL: baseURL, token: token,
@@ -1559,6 +1572,11 @@ class ChatViewModel: ObservableObject {
     }
 
     func sendMessage(_ text: String, baseURL: String, token: String, agentId: String? = nil, attachmentIds: [String] = [], localImages: [PlatformImage] = [], speakReply: Bool = false, voiceMode: Bool? = nil) {
+        // 压缩中统一禁发（语音/热键等直接入口也走这里；不排队、保留草稿）。
+        if isCompacting {
+            ToastCenter.shared.show("正在压缩上下文，完成后可发送")
+            return
+        }
         // 统一发送闸门：未来任何新入口在准备期直接调到这里也只会排队，不会开第二个 loop。
         if isPreparingTurn {
             enqueueWhilePreparing(text: text, baseURL: baseURL, token: token, agentId: agentId,
@@ -1630,14 +1648,16 @@ class ChatViewModel: ObservableObject {
     // MARK: 上下文压缩（手动）
 
     /// 手动压缩当前会话上下文：流式/准备期禁用；成功后消息 UI 不变，下一条消息生效。
+    /// 压缩状态绑定发起会话 id：切换会话后不影响其他会话的发送/压缩按钮，完成/失败 toast 只弹在发起会话。
     func compactConversation(baseURL: String, token: String) {
         guard !isTurnActive, !isPreparingTurn, !isCompacting, let cid = conversationId, !cid.isEmpty else { return }
-        isCompacting = true
+        compactingConversationIDs.insert(cid)
         Task { @MainActor in
-            defer { isCompacting = false }
+            defer { compactingConversationIDs.remove(cid) }
             do {
                 let api = APIClient(baseURL: baseURL, token: token)
                 let resp = try await api.compactConversation(id: cid)
+                guard conversationId == cid else { return }
                 if resp.status == "nothing_to_compact" {
                     ToastCenter.shared.show("当前无需压缩")
                 } else if resp.status == "ok" {
@@ -1646,8 +1666,9 @@ class ChatViewModel: ObservableObject {
                     ToastCenter.shared.show("压缩完成")
                 }
             } catch let e as NSError {
-                ToastCenter.shared.show(e.localizedDescription.isEmpty ? "压缩失败" : e.localizedDescription)
                 LogBuffer.shared.warning("ChatViewModel.compactConversation failed: \(e)")
+                guard conversationId == cid else { return }
+                ToastCenter.shared.show(e.localizedDescription.isEmpty ? "压缩失败" : e.localizedDescription)
             }
         }
     }

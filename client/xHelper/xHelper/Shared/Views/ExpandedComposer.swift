@@ -8,6 +8,7 @@ import AppKit
 struct ExpandedComposer: View {
     @Binding var text: String
     let isStreaming: Bool
+    let isCompacting: Bool
     let canSend: Bool
     let onSend: () -> Void
     let onStop: () -> Void
@@ -88,7 +89,7 @@ struct ExpandedComposer: View {
                     if isIMEComposing {
                         return .ignored
                     }
-                    guard canSend else { return .handled }
+                    guard canSend || isCompacting else { return .handled }
                     DispatchQueue.main.async {
                         onSend()
                     }
@@ -121,12 +122,20 @@ struct ExpandedComposer: View {
                 .frame(height: 0.5)
                 .padding(.horizontal, 16)
 
-            HStack {
+            HStack(spacing: 8) {
+                if isCompacting {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("正在压缩上下文，完成后可发送")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 Spacer(minLength: 0)
                 SendStopButton(
                     context: InputBarContext(isStreaming: isStreaming, canSend: canSend),
                     isStreaming: isStreaming,
                     canSend: canSend,
+                    isCompacting: isCompacting,
                     sendTooltip: "发送（Enter）",
                     onSend: onSend,
                     onStop: onStop

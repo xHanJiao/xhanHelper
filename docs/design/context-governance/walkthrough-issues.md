@@ -45,6 +45,14 @@
 
 **待确认**：确认采用「可输入、禁发送（不排队）」，而不是压缩中入队。
 
+**最终方案（已实施，2026-12-18，待用户真机验证）**：
+- 客户端仅改 UI/发送闸门，无服务端/API 变更（旧客户端仍兼容）：
+  - `InputBar` 加 `isCompacting`：压缩中显示 spinner +「正在压缩上下文，完成后可发送」状态行（普通输入栏与 iOS 分支）；`canSendNow` 在压缩中为 false，发送键置灰但保留点击（`IconButton.isDimmed`），tooltip 改为「正在压缩上下文，完成后可发送」；TextEditor 保持可编辑、草稿保留。
+  - 压缩中点击发送 / 按 Return：`ChatView.sendDraft()` 与 `ChatViewModel.sendDraft()` 弹 toast「正在压缩上下文，完成后可发送」，不发送、不排队、草稿不清空；`sendMessage` / `enqueueWhilePreparing` 统一入口同样拦截（语音/热键路径）。
+  - 压缩状态按会话隔离：`ChatViewModel.compactingConversationIDs: Set<String>`，`isCompacting` 只对当前会话判断；切会话不继承状态/不禁发，完成/失败 toast 只弹在发起会话。
+  - 全屏输入：`ExpandedComposer` 加 `isCompacting`，底部状态行同步提示，发送键置灰可点，Return 触发同一 toast；`sendExpandedDraft()` 压缩中不收起面板。
+  - `CompactPill` 压缩中沙漏图标 pulse；`compactConversation` 的 `defer { isCompacting = false }` 保持不变，成功/失败/超时后状态行消失、发送恢复。
+
 ---
 
 ## 问题 2：压缩后输入框左下角上下文圆环没有变化

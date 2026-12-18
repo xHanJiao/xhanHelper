@@ -20,6 +20,8 @@ struct InputBar<StatusRow: View, StatusRowExtras: View, TrailingActions: View, B
     var containerTint: Color
     /// 已挂附件（草稿区缩略图）。仅用于计算 canSend——只发图不写字也要能发。
     var hasAttachments: Bool = false
+    /// 手动压缩上下文进行中：仍可编辑草稿，但禁止发送（按钮置灰 + Return 不发送）。
+    var isCompacting: Bool = false
     /// 输入框聚焦变化回调：⌘V 粘贴要在共享同一 VM 的主视图/PiP 两个 ChatView 之间
     /// 认出"是谁在输入"，所以焦点态除了全局标记还要往上传一份。
     var onFocusChange: ((Bool) -> Void)? = nil
@@ -94,6 +96,7 @@ struct InputBar<StatusRow: View, StatusRowExtras: View, TrailingActions: View, B
         focusToken: UUID? = nil,
         containerTint: Color = Color("appAccent"),
         hasAttachments: Bool = false,
+        isCompacting: Bool = false,
         onFocusChange: ((Bool) -> Void)? = nil,
         onClearAll: (() -> Void)? = nil,
         onHistoryNavigate: ((_ up: Bool, _ atDocumentStart: Bool) -> Bool)? = nil,
@@ -115,6 +118,7 @@ struct InputBar<StatusRow: View, StatusRowExtras: View, TrailingActions: View, B
         self.focusToken = focusToken
         self.containerTint = containerTint
         self.hasAttachments = hasAttachments
+        self.isCompacting = isCompacting
         self.onFocusChange = onFocusChange
         self.onClearAll = onClearAll
         self.onHistoryNavigate = onHistoryNavigate
@@ -143,7 +147,7 @@ struct InputBar<StatusRow: View, StatusRowExtras: View, TrailingActions: View, B
     }
 
     private var canSendNow: Bool {
-        hasText || hasAttachments
+        !isCompacting && (hasText || hasAttachments)
     }
 
     private var context: InputBarContext {
@@ -231,6 +235,18 @@ struct InputBar<StatusRow: View, StatusRowExtras: View, TrailingActions: View, B
                 voiceStrip
             } else {
                 editor
+            }
+            if voiceStrip == nil && isCompacting {
+                HStack(spacing: 7) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("正在压缩上下文，完成后可发送")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 6)
+                .padding(.bottom, 2)
             }
             if voiceStrip == nil {
                 attachmentTray(context)
@@ -398,6 +414,18 @@ struct InputBar<StatusRow: View, StatusRowExtras: View, TrailingActions: View, B
             }
             .padding(.horizontal, Layout.chatHorizontalPadding)
             .padding(.vertical, 12)
+            if isCompacting {
+                HStack(spacing: 7) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("正在压缩上下文，完成后可发送")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, Layout.chatHorizontalPadding)
+                .padding(.bottom, 10)
+            }
         }
         .frame(maxWidth: .infinity)
     }

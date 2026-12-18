@@ -580,6 +580,10 @@ struct ChatView: View {
     /// 文字和图片同一帧一起清掉（图片只在上传期间不可能留下、避免「文字先走、图片后走」的时差）；
     /// 上传失败时两者一起还原。
     private func sendDraft() {
+        if viewModel.isCompacting {
+            ToastCenter.shared.show("正在压缩上下文，完成后可发送")
+            return
+        }
         let hasText = !viewModel.draftText.trimmingCharacters(in: .whitespaces).isEmpty
         guard hasText || !viewModel.draftAttachments.isEmpty else { return }
 
@@ -610,10 +614,11 @@ struct ChatView: View {
 
     // MARK: - 全屏输入（macOS）
 
-    /// 有字或有图才可发（与普通输入栏同一口径）。
+    /// 有字或有图且未在压缩上下文时才可发（与普通输入栏同一口径）。
     private var canSendDraft: Bool {
-        !viewModel.draftText.trimmingCharacters(in: .whitespaces).isEmpty
-            || !viewModel.draftAttachments.isEmpty
+        !viewModel.isCompacting
+            && (!viewModel.draftText.trimmingCharacters(in: .whitespaces).isEmpty
+                || !viewModel.draftAttachments.isEmpty)
     }
 
     /// 全屏输入覆盖层：只盖聊天中栏，草稿与普通输入栏共用同一份。
@@ -624,6 +629,7 @@ struct ChatView: View {
             ExpandedComposer(
                 text: $viewModel.draftText,
                 isStreaming: viewModel.isStreaming,
+                isCompacting: viewModel.isCompacting,
                 canSend: canSendDraft,
                 onSend: sendExpandedDraft,
                 onStop: {
@@ -681,6 +687,10 @@ struct ChatView: View {
 
     /// 全屏输入里发送：沿用 sendDraft（附件/排队逻辑一致），发完自动收起回对话。
     private func sendExpandedDraft() {
+        if viewModel.isCompacting {
+            sendDraft()
+            return
+        }
         guard canSendDraft else { return }
         sendDraft()
         closeExpandedComposer()
@@ -698,6 +708,7 @@ struct ChatView: View {
             focusToken: inputBarFocusToken,
             containerTint: inputBarTint,
             hasAttachments: !viewModel.draftAttachments.isEmpty,
+            isCompacting: viewModel.isCompacting,
             onFocusChange: setInputBarFocused,
             onClearAll: clearDraft,
             onHistoryNavigate: navigatePromptHistory,
@@ -1209,6 +1220,7 @@ struct ChatView: View {
                 context: ctx,
                 isStreaming: viewModel.isStreaming,
                 canSend: ctx.canSend,
+                isCompacting: viewModel.isCompacting,
                 onSend: sendDraft,
                 onStop: {
                     voice.stopSpeaking()

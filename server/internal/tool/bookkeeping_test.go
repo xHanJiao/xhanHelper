@@ -416,7 +416,9 @@ func TestGetCategoryOptionsEmpty(t *testing.T) {
 	}
 
 	var data service.CategoryOptionsResult
-	json.Unmarshal(res.Data, &data)
+	if err := json.Unmarshal(res.Data, &data); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
 	if len(data.Mapping) != 0 {
 		t.Errorf("expected empty options for user with no bills, got %d categories", len(data.Mapping))
 	}

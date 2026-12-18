@@ -722,7 +722,9 @@ func TestDocumentListAndQuery(t *testing.T) {
 			Documents []interface{} `json:"documents"`
 			Total     int           `json:"total"`
 		}
-		json.Unmarshal(res.Data, &resp)
+		if err := json.Unmarshal(res.Data, &resp); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
 		if resp.Total != 0 {
 			t.Errorf("expected 0 matches, got %d", resp.Total)
 		}
@@ -777,7 +779,9 @@ func TestDocumentListTags(t *testing.T) {
 	var resp struct {
 		Tags []string `json:"tags"`
 	}
-	json.Unmarshal(res.Data, &resp)
+	if err := json.Unmarshal(res.Data, &resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
 	if len(resp.Tags) != 0 {
 		t.Errorf("expected 0 tags initially, got %d: %v", len(resp.Tags), resp.Tags)
 	}
@@ -963,7 +967,9 @@ func TestDocumentPagingStrict(t *testing.T) {
 			Total     int64         `json:"total"`
 			Hint      string        `json:"hint"`
 		}
-		json.Unmarshal(res.Data, &got)
+		if err := json.Unmarshal(res.Data, &got); err != nil {
+			t.Fatalf("%s unmarshal: %v", fn, err)
+		}
 		if len(got.Documents) != 0 {
 			t.Errorf("%s limit=0 should return no docs, got %d", fn, len(got.Documents))
 		}

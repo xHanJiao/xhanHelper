@@ -429,6 +429,9 @@ func TestExecuteConcurrently_PlanModeBlocksClientWrite(t *testing.T) {
 		tool.NewRegistry(), calls, map[string]bool{"browser": true, "chart": true}, state,
 		model.ConvModePlan, nil)
 
+	if len(results) != len(calls) {
+		t.Fatalf("expected one result per call, got %d want %d", len(results), len(calls))
+	}
 	for i, res := range results {
 		if res.result.Success {
 			t.Errorf("plan 模式客户端写工具 #%d 应被拦截", i)

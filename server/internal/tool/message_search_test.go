@@ -220,16 +220,28 @@ func TestSearchByTime_LastNDays(t *testing.T) {
 		t.Fatalf("search failed: %s", res.Error)
 	}
 	var out map[string]interface{}
-	json.Unmarshal(res.Data, &out)
+	if err := json.Unmarshal(res.Data, &out); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
 
 	msgs := out["messages"].([]interface{})
-	// Should NOT include messages from 72h ago (羽毛球)
+	if len(msgs) == 0 {
+		t.Fatal("expected recent messages within last 2 days")
+	}
+	// Should NOT include messages from 72h ago (羽毛球); should include recent 记账 messages.
+	foundRecent := false
 	for _, m := range msgs {
 		msg := m.(map[string]interface{})
 		content := msg["content"].(string)
 		if strings.Contains(content, "羽毛球") {
 			t.Error("should not include messages from 72h ago")
 		}
+		if strings.Contains(content, "记账") {
+			foundRecent = true
+		}
+	}
+	if !foundRecent {
+		t.Errorf("expected recent 记账 message within last 2 days, got %+v", msgs)
 	}
 }
 
@@ -277,7 +289,9 @@ func TestSearchByTime_AssistantTruncation(t *testing.T) {
 		t.Fatalf("search failed: %s", res.Error)
 	}
 	var out map[string]interface{}
-	json.Unmarshal(res.Data, &out)
+	if err := json.Unmarshal(res.Data, &out); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
 
 	msgs := out["messages"].([]interface{})
 	foundTruncated := false
@@ -296,7 +310,7 @@ func TestSearchByTime_AssistantTruncation(t *testing.T) {
 		}
 	}
 	if !foundTruncated {
-		t.Log("no truncated messages found (may be ok if all are short)")
+		t.Fatal("expected long assistant message to be truncated")
 	}
 }
 
@@ -319,10 +333,16 @@ func TestSearchByTime_AbsoluteTime(t *testing.T) {
 		t.Fatalf("search failed: %s", res.Error)
 	}
 	var out map[string]interface{}
-	json.Unmarshal(res.Data, &out)
+	if err := json.Unmarshal(res.Data, &out); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
 
 	msgs := out["messages"].([]interface{})
+	if len(msgs) == 0 {
+		t.Fatal("expected messages within absolute time range")
+	}
 	// Should include msg-u5 (SQL优化, 36h ago) but not msg-u1 (72h ago) or msg-u3 (24h ago)
+	foundSQL := false
 	for _, m := range msgs {
 		msg := m.(map[string]interface{})
 		content := msg["content"].(string)
@@ -332,6 +352,12 @@ func TestSearchByTime_AbsoluteTime(t *testing.T) {
 		if strings.Contains(content, "记账") {
 			t.Error("should not include message from 24h ago")
 		}
+		if strings.Contains(content, "SQL优化") {
+			foundSQL = true
+		}
+	}
+	if !foundSQL {
+		t.Errorf("expected SQL优化 message (36h ago) in range, got %+v", msgs)
 	}
 }
 
@@ -594,9 +620,14 @@ func TestOtherUserIsolation(t *testing.T) {
 		t.Fatalf("search failed: %s", res.Error)
 	}
 	var out map[string]interface{}
-	json.Unmarshal(res.Data, &out)
+	if err := json.Unmarshal(res.Data, &out); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
 	msgs := out["messages"].([]interface{})
 	// other-user 只能看到自己的消息（seed 中的 msg-o1），绝不应看到 user-1 的消息
+	if len(msgs) != 1 {
+		t.Fatalf("other-user should see exactly own msg-o1, got %d: %+v", len(msgs), msgs)
+	}
 	for _, m := range msgs {
 		mid := m.(map[string]interface{})["id"].(string)
 		if mid != "msg-o1" {

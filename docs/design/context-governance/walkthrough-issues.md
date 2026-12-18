@@ -1,7 +1,7 @@
 # 上下文治理 · dev 走查问题与建议（待逐项讨论）
 
 > 2026-12-18 · 分支 `feat/context-governance`（Part 1–3 已提交）
-> 状态：**问题 4（P0 compaction 全部失败）已修复并验证；问题 5（资源区 sticky + compaction 摘要输入打平）已按方案实施；问题 3（subagent 成本）已按 1+2+3+4 实施（见 `worker-cost.md`）；问题 1–2 做法待拍板**
+> 状态：**问题 4（P0 compaction 全部失败）已修复并验证；问题 5（资源区 sticky + compaction 摘要输入打平）已按方案实施；问题 3（subagent 成本）已按 1+2+3+4 实施（见 `worker-cost.md`）；问题 1（压缩中禁输入 + 输入位置占位，形态 C）已按反馈改版待真机验证；问题 2（压缩后圆环刷新）已实施待真机验证**
 > 相关方案：`docs/design/context-governance/resource-zone-sticky-compaction.md`（资源区 sticky + compaction 摘要输入打平，已实施）
 > 数据来源：dev MySQL `xhan_helper_test` + `server/logs/dev-2026-12-18.log`，本次跑测 07:52–08:58（UTC+8）
 > 建议讨论顺序：先 **4**（compaction 全部失败，阻塞 2 和 3），再 **1 → 2 → 3**；每项确认后再动代码。
@@ -45,13 +45,14 @@
 
 **待确认**：确认采用「可输入、禁发送（不排队）」，而不是压缩中入队。
 
-**最终方案（已实施，2026-12-18，待用户真机验证）**：
+**最终方案（已实施，2026-12-18；方案 A 已提交 `73c42448`，后按用户反馈改为形态 C：压缩中直接禁用输入 + 输入位置占位）**：
 - 客户端仅改 UI/发送闸门，无服务端/API 变更（旧客户端仍兼容）：
-  - `InputBar` 加 `isCompacting`：压缩中显示 spinner +「正在压缩上下文，完成后可发送」状态行（普通输入栏与 iOS 分支）；`canSendNow` 在压缩中为 false，发送键置灰但保留点击（`IconButton.isDimmed`），tooltip 改为「正在压缩上下文，完成后可发送」；TextEditor 保持可编辑、草稿保留。
-  - 压缩中点击发送 / 按 Return：`ChatView.sendDraft()` 与 `ChatViewModel.sendDraft()` 弹 toast「正在压缩上下文，完成后可发送」，不发送、不排队、草稿不清空；`sendMessage` / `enqueueWhilePreparing` 统一入口同样拦截（语音/热键路径）。
-  - 压缩状态按会话隔离：`ChatViewModel.compactingConversationIDs: Set<String>`，`isCompacting` 只对当前会话判断；切会话不继承状态/不禁发，完成/失败 toast 只弹在发起会话。
-  - 全屏输入：`ExpandedComposer` 加 `isCompacting`，底部状态行同步提示，发送键置灰可点，Return 触发同一 toast；`sendExpandedDraft()` 压缩中不收起面板。
-  - `CompactPill` 压缩中沙漏图标 pulse；`compactConversation` 的 `defer { isCompacting = false }` 保持不变，成功/失败/超时后状态行消失、发送恢复。
+  - 压缩中直接**禁用输入**：`InputBar`（macOS/iOS）与 `ExpandedComposer` 在 `isCompacting` 时不再渲染 `TextEditor`/`CustomTextView`，输入区原位置显示占位提示「正在压缩上下文…」（形态 C：灰字、无 spinner、无额外状态行）；草稿仍在 `draftText` 绑定里，压缩成功/失败/超时后原样恢复可编辑（全屏输入恢复后自动回焦）。
+  - 发送键直接禁用（`SendStopButton` 不可点，tooltip「正在压缩上下文…」）；`CompactPill` 压缩中沙漏 pulse；压缩中点击输入胶囊不再聚焦编辑器。
+  - 语音/全局热键仍走 `ChatViewModel.sendMessage` / `enqueueWhilePreparing` / `sendDraft` 守卫，压缩中弹 toast「正在压缩上下文…」并拒绝（不排队、保留草稿）；`ChatView.sendDraft()` / `sendExpandedDraft()` 仅保留静默守卫。
+  - 压缩状态按会话隔离：`ChatViewModel.compactingConversationIDs: Set<String>`，`isCompacting` 只对当前会话判断；切会话不继承状态/不禁输入，完成/失败 toast 只弹在发起会话。
+  - `compactConversation` 的 `defer { compactingConversationIDs.remove(cid) }` 按发起会话清理，成功/失败/超时后恢复输入与发送。
+  - **自动压缩不会触发该状态**：服务端一轮对话结束后后台异步压缩（`maybeTriggerAutoCompactionForTurn` → `startAutoCompaction`），无 SSE 通知客户端，不禁输入也不显示占位；下轮 `done` 带真实 `context_tokens` 刷新圆环。
 
 ---
 
@@ -69,6 +70,12 @@
 - 自动压缩（后台）下一次 `done` 事件也会自然刷新，不额外刷新 UI。
 
 **待确认**：按差值更新是否可接受（`tokens_after` 不含 system prompt/tools，是有效历史估算值；下轮会被真实值覆盖）。
+
+**最终方案（已实施，2026-12-18）**：
+- 客户端仅改解码与状态更新，无服务端/API 变更（旧客户端仍兼容）：
+  - `CompactConversationResponse.CompactionInfo` 的 `id` / `tokens_before` / `tokens_after` 改为可选，兼容旧后端缺字段响应（不因解码失败把成功压缩报成错误）。
+  - 新增纯逻辑 `CompactContextUpdate.adjustedTokens(current:tokensBefore:tokensAfter:)`（`ViewModels/CompactContextUpdate.swift`，SwiftPM `CompactTokensCore` + 单测）：`saved = max(0, before - after)`，`saved > 0` 时返回 `max(0, current - saved)`；字段缺失或未减少时返回 nil 不更新。
+  - `ChatViewModel.compactConversation()` 在 `status == "ok"` 且仍停留发起会话时立即更新 `contextTokens`（圆环马上反映降幅）；下一轮聊天 `done` 的真实 `context_tokens` 覆盖，自动压缩仍由下一轮 `done` 自然刷新。
 
 ---
 

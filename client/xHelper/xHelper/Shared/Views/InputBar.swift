@@ -20,7 +20,7 @@ struct InputBar<StatusRow: View, StatusRowExtras: View, TrailingActions: View, B
     var containerTint: Color
     /// 已挂附件（草稿区缩略图）。仅用于计算 canSend——只发图不写字也要能发。
     var hasAttachments: Bool = false
-    /// 手动压缩上下文进行中：仍可编辑草稿，但禁止发送（按钮置灰 + Return 不发送）。
+    /// 手动压缩上下文进行中：输入区让位给占位提示（不可编辑），草稿暂存，完成后恢复。
     var isCompacting: Bool = false
     /// 输入框聚焦变化回调：⌘V 粘贴要在共享同一 VM 的主视图/PiP 两个 ChatView 之间
     /// 认出"是谁在输入"，所以焦点态除了全局标记还要往上传一份。
@@ -199,8 +199,8 @@ struct InputBar<StatusRow: View, StatusRowExtras: View, TrailingActions: View, B
             // 按钮/编辑器本体由子视图优先消费（SwiftUI 子视图手势优先），不受影响。
             .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
             .onTapGesture {
-                // 语音会话时编辑器被音波条顶替，焦点不能落到看不见的编辑器上
-                guard voiceStrip == nil else { return }
+                // 语音会话/压缩中编辑器被顶替，焦点不能落到看不见的编辑器上
+                guard voiceStrip == nil, !isCompacting else { return }
                 isFocused = true
             }
             .shadow(
@@ -233,20 +233,10 @@ struct InputBar<StatusRow: View, StatusRowExtras: View, TrailingActions: View, B
         VStack(spacing: 6) {
             if let voiceStrip {
                 voiceStrip
+            } else if isCompacting {
+                compactingPlaceholder
             } else {
                 editor
-            }
-            if voiceStrip == nil && isCompacting {
-                HStack(spacing: 7) {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text("正在压缩上下文，完成后可发送")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Spacer(minLength: 0)
-                }
-                .padding(.horizontal, 6)
-                .padding(.bottom, 2)
             }
             if voiceStrip == nil {
                 attachmentTray(context)
@@ -267,6 +257,24 @@ struct InputBar<StatusRow: View, StatusRowExtras: View, TrailingActions: View, B
                 }
             }
         }
+    }
+
+    /// 压缩中：输入区让位给占位提示（形态 C：灰字无 spinner），与空编辑器同高不跳版；
+    /// 草稿仍在 `text` 绑定里，压缩结束/失败后 TextEditor 恢复并可编辑。
+    private var compactingPlaceholder: some View {
+        let scaledSize = fontSizeManager.scaledSize
+        let font = NSFont.systemFont(ofSize: scaledSize)
+        let lineHeight = font.ascender + abs(font.descender) + font.leading
+        return HStack(spacing: 0) {
+            Text("正在压缩上下文…")
+                .font(.system(size: scaledSize))
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+        }
+        .frame(height: lineHeight, alignment: .leading)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 6)
+        .accessibilityIdentifier("chat.compactingPlaceholder")
     }
 
     private var editor: some View {
@@ -392,40 +400,41 @@ struct InputBar<StatusRow: View, StatusRowExtras: View, TrailingActions: View, B
     private var iOSBody: some View {
         VStack(alignment: .trailing, spacing: 0) {
             HStack(alignment: .center, spacing: 8) {
-                CustomTextView(
-                    text: $text,
-                    dismissKeyboardToken: dismissKeyboardToken,
-                    isDisabled: false,
-                    placeholder: "输入消息...",
-                    fontSize: fontSizeManager.scaledSize,
-                    onSubmit: {
-                        if hasText {
-                            onSend()
+                if isCompacting {
+                    Text("正在压缩上下文…")
+                        .font(.system(size: fontSizeManager.scaledSize))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.leading, 12)
+                        .padding(.trailing, 12)
+                        .padding(.vertical, 8)
+                        .background(Color("surfaceInput"))
+                        .cornerRadius(16)
+                        .accessibilityIdentifier("chat.compactingPlaceholder")
+                } else {
+                    CustomTextView(
+                        text: $text,
+                        dismissKeyboardToken: dismissKeyboardToken,
+                        isDisabled: false,
+                        placeholder: "输入消息...",
+                        fontSize: fontSizeManager.scaledSize,
+                        onSubmit: {
+                            if hasText {
+                                onSend()
+                            }
                         }
-                    }
-                )
-                .padding(.leading, 12)
-                .padding(.trailing, 12)
-                .padding(.vertical, 8)
-                .background(Color("surfaceInput"))
-                .cornerRadius(16)
+                    )
+                    .padding(.leading, 12)
+                    .padding(.trailing, 12)
+                    .padding(.vertical, 8)
+                    .background(Color("surfaceInput"))
+                    .cornerRadius(16)
+                }
 
                 trailingActions(context)
             }
             .padding(.horizontal, Layout.chatHorizontalPadding)
             .padding(.vertical, 12)
-            if isCompacting {
-                HStack(spacing: 7) {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text("正在压缩上下文，完成后可发送")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Spacer(minLength: 0)
-                }
-                .padding(.horizontal, Layout.chatHorizontalPadding)
-                .padding(.bottom, 10)
-            }
         }
         .frame(maxWidth: .infinity)
     }
@@ -521,6 +530,47 @@ struct InputBarScrollHider: NSViewRepresentable {
         }
     }
     .frame(height: 260)
+    .environmentObject(FontSizeManager.shared)
+}
+
+#Preview("Compacting（形态 C）") {
+    @Previewable @State var text = "帮我再对比一下 X-M5 和 X-T30 III……"
+    @Previewable @State var isEditing = false
+
+    VStack {
+        Spacer()
+        InputBar(
+            text: $text,
+            isEditing: $isEditing,
+            isStreaming: false,
+            containerTint: Color("appAccent"),
+            hasAttachments: false,
+            isCompacting: true,
+            onSend: {},
+            onStop: {},
+            statusRow: { ctx in
+                HStack(spacing: 4) {
+                    ModePill(context: ctx, mode: .normal) {}
+                    CompactPill(context: ctx, isEnabled: true, isCompacting: true, action: {})
+                }
+            },
+            statusRowExtras: { _ in EmptyView() },
+            trailingActions: { ctx in
+                SendStopButton(
+                    context: ctx,
+                    isStreaming: false,
+                    canSend: ctx.canSend,
+                    isCompacting: true,
+                    onSend: {},
+                    onStop: {}
+                )
+            },
+            bottomLeading: { _ in EmptyView() },
+            attachmentTray: { _ in EmptyView() }
+        )
+    }
+    .frame(height: 260)
+    .background(Color("chatBackground"))
     .environmentObject(FontSizeManager.shared)
 }
 

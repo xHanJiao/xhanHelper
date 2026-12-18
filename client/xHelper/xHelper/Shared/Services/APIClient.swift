@@ -791,9 +791,10 @@ struct CompactConversationResponse: Decodable {
     let compaction: CompactionInfo?
 
     struct CompactionInfo: Decodable {
-        let id: String
-        let tokensBefore: Int
-        let tokensAfter: Int
+        // tokens 等字段设为可选：兼容旧后端可能缺字段的响应，避免整份响应解码失败。
+        let id: String?
+        let tokensBefore: Int?
+        let tokensAfter: Int?
         let createdAt: String?
 
         enum CodingKeys: String, CodingKey {

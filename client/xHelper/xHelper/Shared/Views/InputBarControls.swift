@@ -6,8 +6,6 @@ private struct InputBarControlModifier: ViewModifier {
     let visibility: ButtonVisibility
     let context: InputBarContext
     let isEnabled: Bool
-    /// 视觉置灰但保留点击（如压缩中点击发送要弹提示）。
-    let isDimmed: Bool
     let tooltip: String
     /// hover 底色（如连续对话键的淡红）；nil 时保持现在的「只缩放」反馈。
     let hoverBackground: Color?
@@ -19,7 +17,7 @@ private struct InputBarControlModifier: ViewModifier {
         return Group {
             if visible {
                 content
-                    .opacity(isEnabled && !isDimmed ? 1 : 0.35)
+                    .opacity(isEnabled ? 1 : 0.35)
                     .scaleEffect(hovering && isEnabled ? 1.08 : 1)
                     .background(
                         Circle()
@@ -42,7 +40,6 @@ extension View {
         _ visibility: ButtonVisibility,
         context: InputBarContext,
         isEnabled: Bool = true,
-        isDimmed: Bool = false,
         tooltip: String = "",
         hoverBackground: Color? = nil
     ) -> some View {
@@ -50,7 +47,6 @@ extension View {
             visibility: visibility,
             context: context,
             isEnabled: isEnabled,
-            isDimmed: isDimmed,
             tooltip: tooltip,
             hoverBackground: hoverBackground
         ))
@@ -65,8 +61,6 @@ struct IconButton: View {
     var symbol: String
     var tint: Color
     var isEnabled: Bool = true
-    /// 视觉置灰但保留点击（用于压缩中点击发送给提示）。
-    var isDimmed: Bool = false
     var tooltip: String = ""
     /// 是否持续脉冲（如流式中的停止按钮）。
     var pulsing: Bool = false
@@ -84,7 +78,7 @@ struct IconButton: View {
                 .symbolEffect(.pulse, options: .repeating, isActive: pulsing)
         }
         .buttonStyle(.plain)
-        .inputBarControl(visibility, context: context, isEnabled: isEnabled, isDimmed: isDimmed,
+        .inputBarControl(visibility, context: context, isEnabled: isEnabled,
                          tooltip: tooltip, hoverBackground: hoverBackground)
     }
 }

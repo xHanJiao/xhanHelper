@@ -223,7 +223,7 @@ struct SendStopButton: View {
     let context: InputBarContext
     let isStreaming: Bool
     let canSend: Bool
-    /// 手动压缩上下文进行中：发送键视觉置灰但可点击（点击/回车由上层弹提示并保留草稿）。
+    /// 手动压缩上下文进行中：发送键直接禁用（输入区为占位提示，不可输入）。
     var isCompacting: Bool = false
     /// 发送键的 hover 文案（全屏输入里补上键位）。
     var sendTooltip: String = "发送"
@@ -262,10 +262,9 @@ struct SendStopButton: View {
                 visibility: .always,
                 context: context,
                 symbol: "arrow.up",
-                tint: canSend ? Color("appAccent") : .gray,
-                isEnabled: canSend || isCompacting,
-                isDimmed: isCompacting && !canSend,
-                tooltip: isCompacting ? "正在压缩上下文，完成后可发送" : sendTooltip,
+                tint: canSend && !isCompacting ? Color("appAccent") : .gray,
+                isEnabled: canSend && !isCompacting,
+                tooltip: isCompacting ? "正在压缩上下文…" : sendTooltip,
                 action: onSend
             )
             .accessibilityIdentifier("chat.send")

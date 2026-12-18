@@ -580,10 +580,7 @@ struct ChatView: View {
     /// 文字和图片同一帧一起清掉（图片只在上传期间不可能留下、避免「文字先走、图片后走」的时差）；
     /// 上传失败时两者一起还原。
     private func sendDraft() {
-        if viewModel.isCompacting {
-            ToastCenter.shared.show("正在压缩上下文，完成后可发送")
-            return
-        }
+        guard !viewModel.isCompacting else { return }
         let hasText = !viewModel.draftText.trimmingCharacters(in: .whitespaces).isEmpty
         guard hasText || !viewModel.draftAttachments.isEmpty else { return }
 
@@ -687,10 +684,6 @@ struct ChatView: View {
 
     /// 全屏输入里发送：沿用 sendDraft（附件/排队逻辑一致），发完自动收起回对话。
     private func sendExpandedDraft() {
-        if viewModel.isCompacting {
-            sendDraft()
-            return
-        }
         guard canSendDraft else { return }
         sendDraft()
         closeExpandedComposer()

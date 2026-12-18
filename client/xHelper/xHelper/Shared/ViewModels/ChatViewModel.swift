@@ -1185,7 +1185,7 @@ class ChatViewModel: ObservableObject {
     /// 发送草稿：有正在进行的轮次先入队；空闲时立刻出乐观气泡。压缩上下文期间禁发（不排队、保留草稿）。
     func sendDraft(baseURL: String, token: String, agentId: String?) {
         if isCompacting {
-            ToastCenter.shared.show("正在压缩上下文，完成后可发送")
+            ToastCenter.shared.show("正在压缩上下文…")
             return
         }
         let text = draftText
@@ -1251,11 +1251,11 @@ class ChatViewModel: ObservableObject {
     /// 准备期从语音/热键进来的文本：排队等这一轮结束，不打断正在补齐的图片消息。
     func enqueueWhilePreparing(text: String, baseURL: String, token: String, agentId: String?,
                                speakReply: Bool, voiceMode: Bool? = nil) {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         if isCompacting {
-            ToastCenter.shared.show("正在压缩上下文，完成后可发送")
+            ToastCenter.shared.show("正在压缩上下文…")
             return
         }
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         pendingPaused = false
         pendingSends.append(PendingSend(text: text, attachments: [], baseURL: baseURL, token: token,
                                         agentId: agentId, speakReply: speakReply, voiceMode: voiceMode))
@@ -1574,7 +1574,7 @@ class ChatViewModel: ObservableObject {
     func sendMessage(_ text: String, baseURL: String, token: String, agentId: String? = nil, attachmentIds: [String] = [], localImages: [PlatformImage] = [], speakReply: Bool = false, voiceMode: Bool? = nil) {
         // 压缩中统一禁发（语音/热键等直接入口也走这里；不排队、保留草稿）。
         if isCompacting {
-            ToastCenter.shared.show("正在压缩上下文，完成后可发送")
+            ToastCenter.shared.show("正在压缩上下文…")
             return
         }
         // 统一发送闸门：未来任何新入口在准备期直接调到这里也只会排队，不会开第二个 loop。
@@ -1661,6 +1661,15 @@ class ChatViewModel: ObservableObject {
                 if resp.status == "nothing_to_compact" {
                     ToastCenter.shared.show("当前无需压缩")
                 } else if resp.status == "ok" {
+                    // 圆环立即反映降幅（按差值下调）；下轮 done 的真实 context_tokens 会覆盖
+                    if let comp = resp.compaction,
+                       let updated = CompactContextUpdate.adjustedTokens(
+                           current: contextTokens,
+                           tokensBefore: comp.tokensBefore,
+                           tokensAfter: comp.tokensAfter
+                       ) {
+                        contextTokens = updated
+                    }
                     ToastCenter.shared.show("上下文已压缩，下一条消息生效")
                 } else {
                     ToastCenter.shared.show("压缩完成")

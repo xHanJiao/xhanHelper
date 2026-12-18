@@ -21,34 +21,31 @@ import (
 // 增量式构建：只解析上一条消息的 XMLContext（零额外 DB 读），
 // 与本轮检索 merge 后写入当前消息。资源区为 LLM 的显式工作记忆。
 
-// ZoneQuotas 资源区每类型条目上限（数据驱动，见 phase-10 文档）。
+// ZoneQuotas 资源区可裁剪类型的每类型条目上限（数据驱动，见 phase-10 文档）。
+// summary 为 sticky 块（选条由 chat.summary_attach_count 控制），不进 merge/quota。
 type ZoneQuotas struct {
-	Summary int
-	Memory  int
-	Note    int
+	Memory int
+	Note   int
 }
 
-// DefaultZoneQuotas 默认配额：note 5 / memory 3 / summary 1。
+// DefaultZoneQuotas 默认配额：note 5 / memory 3。
 func DefaultZoneQuotas() ZoneQuotas {
-	return ZoneQuotas{Summary: 1, Memory: 3, Note: 5}
+	return ZoneQuotas{Memory: 3, Note: 5}
 }
 
 // ZoneBudgets 资源区可裁剪类型的每类型字符预算（chars，UTF-8 rune count）。
 // 数据依据（近30天实测）：note p75 272×10、memory p75 62×8。
-// 各类型独立封顶，防止跨类挤占。
-// Profile / Summary 字段已废弃（sticky 块固定完整注入，不参与任何预算裁剪），保留字段兼容配置。
+// 各类型独立封顶，防止跨类挤占；profile/summary 为 sticky 块，固定完整注入不参与预算。
 type ZoneBudgets struct {
-	Profile int // Deprecated: profile 为 sticky 块，不参与预算裁剪
-	Summary int // Deprecated: summary 为 sticky 块，不参与预算裁剪
-	Memory  int
-	Note    int
-	Event   int
+	Memory int
+	Note   int
+	Event  int
 }
 
 // DefaultZoneBudgets 默认预算（与 config/validate 对齐）：
 // memory 3000 / note 0 / event 18000（profile/summary 为 sticky，不参与裁剪）。
 func DefaultZoneBudgets() ZoneBudgets {
-	return ZoneBudgets{Profile: 3000, Summary: 500, Memory: 3000, Note: 0, Event: 18000}
+	return ZoneBudgets{Memory: 3000, Note: 0, Event: 18000}
 }
 
 // zoneContainer XML 反解容器：只提取可裁剪资源块（memories/notes/events/recent），
@@ -244,7 +241,7 @@ var zoneTypeOrder = []string{TypeProfile, TypeSummary, TypeRecent, TypeEvent, Ty
 //   - 每类型超过 quota 时从头部（最旧）丢弃
 //   - 输出按类型分组（同类型连续，组内旧→新），类型顺序 zoneTypeOrder——LLM 阅读最自然
 func MergeResourceZone(prev, fresh []retrieval.ContextPacket, q ZoneQuotas) []retrieval.ContextPacket {
-	if q.Summary == 0 && q.Memory == 0 && q.Note == 0 {
+	if q.Memory == 0 && q.Note == 0 {
 		q = DefaultZoneQuotas()
 	}
 

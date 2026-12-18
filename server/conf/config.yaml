@@ -192,12 +192,9 @@ retrieval:
   resource_zone:
     enabled: true # 关闭时 sticky profile/summary 仍完整注入资源区
     budget_chars: 24000 # 总预算帽（UTF-8 字符数，中文 1 字=1）；先扣 sticky（profile/summary）再给可裁剪资源
-    budget_profile: 3000 # 已废弃：profile 为 sticky 块，不参与预算裁剪（保留字段兼容）
-    budget_summary: 500 # 已废弃：summary 为 sticky 块，不参与预算裁剪（保留字段兼容）
     budget_memory: 3000 # memory 预算（只放未聚合的普通记忆）
     budget_note: 0 # note 预算（笔记不再注入资源区）
     budget_event: 18000 # 事件区预算（全量列表 + 命中附记忆）
-    quota_summary: 1 # 摘要配额
     quota_memory: 6 # 记忆配额
     quota_note: 0 # 笔记配额（0 = 不注入）
     quota_event_pinned: 3 # event.enable 关注上限（full + 最近 20 条记忆）

@@ -295,7 +295,7 @@ outline 偏移/条数/标题截断、标题 50 字边界与 update 不传 title 
     且被自动/手动 compaction 摘要输入当对话内容总结（checkpoint 固化旧画像/旧事件）。
   - 现在：`buildStickyResourceXML` 每轮 fresh 构建 `<profile>` + `<summaries>` 作为 sticky 块，
     固定放在当前 user 消息资源区最前，**不参与 `MergeResourceZone` 的 quota / per-type 预算 /
-    总预算裁剪**（`budget_profile`/`budget_summary` 标 deprecated 保留兼容）；总预算按
+    总预算裁剪**（`budget_profile`/`budget_summary` 后于 2026-12-18 删除）；总预算按
     `trimmableBudget = max(0, budget_chars - stickyChars)` 给 memory/note/event/recent，sticky 超总预算
     仍完整注入、可裁剪部分清空；`resource_zone.enabled=false` 时 sticky 仍注入。
   - `ParseResourceZone` 忽略上一条 XML 的 profile/summaries（只携带 memory/note/event/recent）。

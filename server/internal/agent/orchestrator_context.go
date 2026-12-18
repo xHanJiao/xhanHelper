@@ -382,7 +382,7 @@ func (o *Orchestrator) emitUserMessageEvent(req *RunRequest, userMsg *model.Mess
 
 // buildProfilePackets 加载用户画像稳定层（facts 表 active 事实），按字段聚合后生成 ContextPacket。
 // 画像为空时不注入任何块。只注入白名单字段（迁移残留的旧字段名不再进上下文），
-// 并按 (层, 字段名) 排序：层号小的先注入，超预算时从尾部丢（保身份、丢偏好/骨架）。
+// 并按 (层, 字段名) 排序：层号小的先注入（确定性/缓存友好）；画像为 sticky 块，完整注入不参与预算裁剪。
 func (o *Orchestrator) buildProfilePackets(ctx context.Context, userID string) []retrieval.ContextPacket {
 	facts, err := o.profileFactRepo.GetActiveByUser(ctx, userID)
 	if err != nil {

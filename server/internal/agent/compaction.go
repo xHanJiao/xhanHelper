@@ -231,6 +231,11 @@ func (o *Orchestrator) maybeCompactWorkerResumeHistory(ctx context.Context, user
 		return loaded
 	}
 	defer o.compactionLocks.release(convID)
+	// 等锁期间别的压缩可能刚失败并写入冷却，拿到锁后必须复查。
+	if o.autoCompactionCoolingDown(convID) {
+		log.Printf("[compaction] worker resume skip: conv=%s cooldown (after lock)", convID)
+		return loaded
+	}
 	runCtx, cancelRun := context.WithTimeout(ctx, o.compactionTimeoutOr())
 	defer cancelRun()
 	// 父 ctx 可能已带主循环的 re_act_loop scenario；显式覆盖为 compaction + 子会话费用归属。
@@ -255,7 +260,6 @@ func (o *Orchestrator) maybeCompactWorkerResumeHistory(ctx context.Context, user
 		systemPrompt:   systemPrompt,
 		tools:          tools,
 		client:         o.flashClient,
-		mode:           model.ConvModeWork,
 		autoThreshold:  threshold,
 	}
 	comp, err := o.executeCompaction(runCtx, job)
@@ -327,6 +331,12 @@ func (o *Orchestrator) startAutoCompaction(userID, convID string, measuredTokens
 	o.initCompactionRuntime()
 	if !o.compactionLocks.tryAcquire(convID) {
 		log.Printf("[compaction] auto skip: conv=%s already compacting", convID)
+		return
+	}
+	// 抢锁与冷却检查之间可能刚有一次失败写入冷却，拿到锁后复查。
+	if o.autoCompactionCoolingDown(convID) {
+		o.compactionLocks.release(convID)
+		log.Printf("[compaction] auto skip: conv=%s cooldown", convID)
 		return
 	}
 	select {
@@ -420,7 +430,6 @@ type compactionJob struct {
 	client       llm.LLMClient
 	temperature  *float64
 	thinking     *bool
-	mode         string
 
 	// overflow：只压缩当前轮 user 之前的历史（beforeMsgID = 当前轮 user 消息 id）。
 	beforeMsgID string

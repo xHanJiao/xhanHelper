@@ -184,7 +184,7 @@ func TestBudgetResourceZone_TrimsOldestByPriority(t *testing.T) {
 		{ID: "n3", Type: TypeNote, Text: strings.Repeat("c", 800)},
 		{ID: "s1", Type: TypeSummary, Text: strings.Repeat("d", 800)},
 	}
-	out := BudgetResourceZone(pkts, ZoneBudgets{Note: 3000, Summary: 800, Memory: 600, Profile: 1600}, 2500)
+	out := BudgetResourceZone(pkts, ZoneBudgets{Note: 3000, Memory: 600}, 2500)
 	if len(out) > 2 {
 		t.Fatalf("budget 2500 should trim to <=2 items, got %d", len(out))
 	}
@@ -204,7 +204,7 @@ func TestBudgetResourceZone_UnderBudgetUntouched(t *testing.T) {
 	pkts := []retrieval.ContextPacket{
 		{ID: "n1", Type: TypeNote, Text: "short"},
 	}
-	out := BudgetResourceZone(pkts, ZoneBudgets{Note: 3000, Summary: 800, Memory: 600, Profile: 1600}, 100000)
+	out := BudgetResourceZone(pkts, ZoneBudgets{Note: 3000, Memory: 600}, 100000)
 	if len(out) != 1 {
 		t.Errorf("should keep all when under budget: %d", len(out))
 	}
@@ -265,7 +265,7 @@ func TestBudgetResourceZone_PerTypeIndependent(t *testing.T) {
 		{ID: "n4", Type: TypeNote, Text: long, Meta: retrieval.EntityMeta{Content: long}},
 		{ID: "s1", Type: TypeSummary, Text: strings.Repeat("y", 200), Meta: retrieval.SummaryMeta{SummaryID: "s1", SummaryText: strings.Repeat("y", 200)}},
 	}
-	out := BudgetResourceZone(pkts, ZoneBudgets{Note: 3000, Summary: 800, Memory: 600, Profile: 1600}, 100000)
+	out := BudgetResourceZone(pkts, ZoneBudgets{Note: 3000, Memory: 600}, 100000)
 	// note 砍到 3 条（3×800+开销 ≈ 2.6k ≤ 3000；4 条 ≈ 3.4k > 3000），summary 保留
 	nNotes, nSummary := 0, 0
 	for _, p := range out {
@@ -338,7 +338,7 @@ func TestBudgetResourceZone_StickyNotTrimmed(t *testing.T) {
 		{ID: "m1", Type: TypeMemory, Text: big, Meta: retrieval.EntityMeta{Content: big}},
 	}
 	mixed := append(append(append([]retrieval.ContextPacket{}, profilePkts...), summaryPkts...), memPkts...)
-	out := BudgetResourceZone(mixed, ZoneBudgets{Profile: 10, Summary: 10, Memory: 10}, 10)
+	out := BudgetResourceZone(mixed, ZoneBudgets{Memory: 10}, 10)
 	if !hasType(out, TypeProfile) || len(out) != len(profilePkts)+len(summaryPkts) {
 		t.Fatalf("sticky profile/summary must survive tiny budget, got %+v", out)
 	}
@@ -346,7 +346,7 @@ func TestBudgetResourceZone_StickyNotTrimmed(t *testing.T) {
 		t.Errorf("trimmable memory should be dropped under tiny budget, got %+v", out)
 	}
 	// per-type 预算也不砍 sticky
-	out = BudgetResourceZone(mixed, ZoneBudgets{Profile: 10, Summary: 10, Memory: 10}, 0)
+	out = BudgetResourceZone(mixed, ZoneBudgets{Memory: 10}, 0)
 	if !hasType(out, TypeProfile) || !hasType(out, TypeSummary) || hasType(out, TypeMemory) {
 		t.Fatalf("per-type budget must not trim sticky: %+v", out)
 	}
@@ -605,11 +605,11 @@ func TestBudgetResourceZone_ProfileNeverTrimmed(t *testing.T) {
 		ProfilePacket("饮食偏好", big, makeTime(2026, 8, 1)),
 		ProfilePacket("重要关系", big, makeTime(2026, 8, 1)),
 	}
-	out := BudgetResourceZone(pkts, ZoneBudgets{Profile: 700}, 0)
+	out := BudgetResourceZone(pkts, ZoneBudgets{}, 0)
 	if len(out) != len(pkts) {
 		t.Fatalf("profile must not be trimmed by per-type budget, got %d/%d", len(out), len(pkts))
 	}
-	out = BudgetResourceZone(pkts, ZoneBudgets{Profile: 700}, 100)
+	out = BudgetResourceZone(pkts, ZoneBudgets{}, 100)
 	if len(out) != len(pkts) {
 		t.Fatalf("profile must not be trimmed by total budget, got %d/%d", len(out), len(pkts))
 	}

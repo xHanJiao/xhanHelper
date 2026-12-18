@@ -431,16 +431,13 @@ type RetrievalConfig struct {
 
 // ResourceZoneConfig — 公共资源区配置
 type ResourceZoneConfig struct {
-	Enabled       bool `yaml:"enabled"`        // 是否启用资源区（历史消息不再重放 XML；关闭时 sticky profile/summary 仍注入）
-	BudgetChars   int  `yaml:"budget_chars"`   // 总预算帽（UTF-8 字符数，中文 1 字=1）；先扣 sticky（profile/summary）再给可裁剪资源
-	BudgetProfile int  `yaml:"budget_profile"` // Deprecated: profile 为 sticky 块（固定完整注入），不再参与预算裁剪；保留字段兼容
-	BudgetSummary int  `yaml:"budget_summary"` // Deprecated: summary 为 sticky 块（固定完整注入），不再参与预算裁剪；保留字段兼容
-	BudgetMemory  int  `yaml:"budget_memory"`  // memory 预算，默认 3000
-	BudgetNote    int  `yaml:"budget_note"`    // note 预算，默认 0（笔记不再注入）
-	BudgetEvent   int  `yaml:"budget_event"`   // 事件区预算，默认 18000
-	QuotaSummary  int  `yaml:"quota_summary"`  // 摘要配额，默认 1
-	QuotaMemory   int  `yaml:"quota_memory"`   // 记忆配额，默认 8
-	QuotaNote     int  `yaml:"quota_note"`     // 笔记配额，默认 0（笔记不再注入）
+	Enabled      bool `yaml:"enabled"`       // 是否启用资源区（历史消息不再重放 XML；关闭时 sticky profile/summary 仍注入）
+	BudgetChars  int  `yaml:"budget_chars"`  // 总预算帽（UTF-8 字符数，中文 1 字=1）；先扣 sticky（profile/summary）再给可裁剪资源
+	BudgetMemory int  `yaml:"budget_memory"` // memory 预算，默认 3000
+	BudgetNote   int  `yaml:"budget_note"`   // note 预算，默认 0（笔记不再注入）
+	BudgetEvent  int  `yaml:"budget_event"`  // 事件区预算，默认 18000
+	QuotaMemory  int  `yaml:"quota_memory"`  // 记忆配额，默认 8
+	QuotaNote    int  `yaml:"quota_note"`    // 笔记配额，默认 0（笔记不再注入）
 	// 事件注入配额（全量列表 + 命中附记忆，见 docs/design/event-threads/injection-rewrite.md）
 	QuotaEventPinned      int `yaml:"quota_event_pinned"`       // pinned 上限，默认 3
 	QuotaEventHit         int `yaml:"quota_event_hit"`          // 命中事件上限，默认 3
@@ -1125,21 +1122,12 @@ func validate(cfg *Config) error {
 	if cfg.Retrieval.ResourceZone.BudgetChars == 0 {
 		cfg.Retrieval.ResourceZone.BudgetChars = 24000
 	}
-	if cfg.Retrieval.ResourceZone.BudgetProfile == 0 {
-		cfg.Retrieval.ResourceZone.BudgetProfile = 3000
-	}
-	if cfg.Retrieval.ResourceZone.BudgetSummary == 0 {
-		cfg.Retrieval.ResourceZone.BudgetSummary = 800
-	}
 	if cfg.Retrieval.ResourceZone.BudgetMemory == 0 {
 		cfg.Retrieval.ResourceZone.BudgetMemory = 3000
 	}
 	// BudgetNote 默认 0：笔记不再注入资源区（设计 §6.8）。
 	if cfg.Retrieval.ResourceZone.BudgetEvent == 0 {
 		cfg.Retrieval.ResourceZone.BudgetEvent = 18000
-	}
-	if cfg.Retrieval.ResourceZone.QuotaSummary == 0 {
-		cfg.Retrieval.ResourceZone.QuotaSummary = 1
 	}
 	if cfg.Retrieval.ResourceZone.QuotaMemory == 0 {
 		cfg.Retrieval.ResourceZone.QuotaMemory = 8

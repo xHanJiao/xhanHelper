@@ -71,7 +71,6 @@ func (o *Orchestrator) CompactConversationNow(userID, convID string, opts Manual
 		systemPrompt:   systemPrompt,
 		tools:          tools,
 		client:         o.flashClient,
-		mode:           mode,
 	}
 	comp, err := o.executeCompaction(ctx, job)
 	if err != nil {
@@ -144,7 +143,6 @@ func (o *Orchestrator) recoverMainOverflow(ctx context.Context, req *RunRequest,
 		isOverflow:     true,
 		systemPrompt:   systemPrompt,
 		client:         client,
-		mode:           req.Mode,
 	}
 	if snap := state.lastMainSnapshot; snap != nil {
 		job.tools = cloneTools(snap.Tools)

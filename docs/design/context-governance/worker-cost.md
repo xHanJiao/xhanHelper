@@ -50,10 +50,12 @@ compaction 修复后，「worker 完成后的自动压缩」已生效，但仍�
 1. `LoadHistory(AllNormal: true)` 取 checkpoint + 后续消息；
 2. 用 `estimateWorkerPromptTokens` 粗估「历史 + worker system prompt + tools」tokens（`estimateTokens` 口径）；
 3. 超过 worker 阈值时调 `maybeCompactWorkerResumeHistory`：
-   - 冷却中（10 分钟）跳过；用 `compactionLocks.acquireBlocking` 等同一子会话的后台自动压缩结束（最多 30s），避免和刚完成的自动压缩竞态；
+   - 冷却中（10 分钟）跳过；用 `compactionLocks.acquireBlocking` 等同一子会话的后台自动压缩结束（最多 30s），避免和刚完成的自动压缩竞态；**拿到锁后复查冷却**（等锁期间别的压缩可能刚失败写入冷却），冷却中同样跳过；
    - 构造 `compactionJob`（auto / 非 warm；systemPrompt=worker 当前系统提示，tools=worker 工具定义，client=`flashClient`）同步执行 `executeCompaction`；
    - 成功、`ErrNothingToCompact`、`ErrAutoCompactionSkip` 后都重新 `LoadHistory` 拿最新 checkpoint；失败记冷却但降级用原历史继续；
    - 其余错误标记自动压缩失败冷却并继续原历史（不阻塞续跑）。
+4. worker 总超时预算从续跑前同步压缩开始计时：`subCtx` 在 resume 历史加载/同步压缩前创建，等锁（≤30s）+ 压缩耗时都计入 `explore_timeout_seconds`；被 worker 预算取消的压缩不落行，worker 直接 timeout。
+5. 自动后台压缩 `startAutoCompaction` 抢到锁后同样复查冷却（防止「冷却检查 → 抢锁」窗口内刚写入的失败冷却被忽略）。
 
 ## 非目标 / 不做
 
@@ -96,5 +98,15 @@ compaction 修复后，「worker 完成后的自动压缩」已生效，但仍�
 
 ## AGENTS.md 影响
 
-- **配置**：`subagent.explore_max_iterations` 30→15、`explore_timeout_seconds` 600→300、新增 `subagent.compaction_threshold_tokens`（默认 50000）；`web_tools.max_content_chars` 4000→2500、`search_max_chars` 6000→3500。
-- **架构 / 行为**：worker 完成自动压缩与续跑前同步压缩使用 worker 阈值（`autoThreshold` 按 job 传递）；task 工具描述新增拆分范式，`task_id` 仅限同一交付物续改/超时续跑。
+- **配置**：`subagent.explore_max_iterations` 30→15、`explore_timeout_seconds` 600→300、新增 `subagent.compaction_threshold_tokens`（默认 50000）；`web_tools.max_content_chars` 4000→2500、`search_max_chars` 6000→3500；删除死配置 `retrieval.resource_zone.budget_profile` / `budget_summary` / `quota_summary`。
+- **架构 / 行为**：worker 完成自动压缩与续跑前同步压缩使用 worker 阈值（`autoThreshold` 按 job 传递）；task 工具描述新增拆分范式，`task_id` 仅限同一交付物续改/超时续跑；worker 总超时包含续跑前同步压缩；同步压缩与后台自动压缩抢锁后复查冷却；`compactionJob.mode` 死字段已删除。
+
+## 后续变更
+
+### 2026-12-18 · 技术债清理
+
+- worker 续跑前同步压缩的 `subCtx` 在 resume 前创建 → 等锁/压缩计入 worker 300s 预算；被预算取消不落行。
+- `maybeCompactWorkerResumeHistory` 与 `startAutoCompaction` 抢锁后复查自动压缩失败冷却。
+- 删除死配置/字段：`retrieval.resource_zone.budget_profile` / `budget_summary` / `quota_summary`、`ctxflow.ZoneBudgets.Profile/Summary`、`ctxflow.ZoneQuotas.Summary`、`compactionJob.mode`；同步 `conf/config.yaml`、`appinit` 接线与 `resource_zone_test.go`。
+- 补单测：`TestWorkerCompactionThreshold_Branches`、`TestExecuteCompaction_AutoThresholdSkipBranches`（job 阈值覆盖/回退主阈值/manual 与 overflow 绕过）、`TestStartAutoCompaction_SkipsWhenCoolingDown`、`TestMaybeCompactWorkerResumeHistory_RechecksCooldownAfterLock`、`TestRunSubAgent_ResumeCompactionCountsAgainstWorkerTimeout`、`TestSimpleUserContent_UsesPersistedCreatedAtFromCreate`、disabled 路径 memory legacy 断言。
+- 影响文件：`agent/compaction.go`、`agent/compaction_flow.go`、`agent/subagent.go`、`agent/ctxflow/resource_zone.go`、`config/config.go`、`conf/config.yaml`、`appinit/agents.go`、`agent/orchestrator_context.go`、`agent/ctxflow/blocks.go` 及对应测试。

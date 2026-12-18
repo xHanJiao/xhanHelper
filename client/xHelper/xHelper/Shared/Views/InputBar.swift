@@ -163,6 +163,8 @@ struct InputBar<StatusRow: View, StatusRowExtras: View, TrailingActions: View, B
     @State private var barWidth: CGFloat = 720
     /// 历史回填后等 text 真正写进 NSTextView，再把光标落到末尾。
     @State private var pendingHistoryCaret = false
+    /// 压缩中收到回焦请求：等编辑器重新出现后再落实。
+    @State private var pendingFocusAfterCompacting = false
 
     /// 输入法组词中：方向键在候选里移动、Return 是确认拼音，都该放行。
     private var isIMEComposing: Bool {
@@ -187,7 +189,7 @@ struct InputBar<StatusRow: View, StatusRowExtras: View, TrailingActions: View, B
                 // 语音档不要外框。macOS 26 的 Material 本身就是一块带高光的玻璃（连 .ultraThinMaterial
                 // 也会画出可见的板子），拿不到"只有模糊没有面"，所以语音档直接不铺底。
                 // 语音行是 safeAreaInset 浮层，滚到底时正文停在它上方，只有中途滚动会从控件后面穿过。
-                if voiceStrip == nil {
+                if voiceStrip == nil || isCompacting {
                     // 不再用 .regularMaterial：非不透明窗上，窗口每次重绘（光标闪烁）都会让材质
                     // 重新采样背景、整块偶发变亮 200ms（docs/bugs/086）。固定霜色虽没有实时模糊，
                     // 但不会闪；颜色用输入面 token，浅/深色自动解析。
@@ -204,7 +206,7 @@ struct InputBar<StatusRow: View, StatusRowExtras: View, TrailingActions: View, B
                 isFocused = true
             }
             .shadow(
-                color: voiceStrip == nil ? containerTint.opacity(0.18 + streamingGlow * 0.14) : .clear,
+                color: (voiceStrip == nil || isCompacting) ? containerTint.opacity(0.18 + streamingGlow * 0.14) : .clear,
                 radius: 10 + streamingGlow * 7
             )
         }
@@ -224,6 +226,25 @@ struct InputBar<StatusRow: View, StatusRowExtras: View, TrailingActions: View, B
                 }
             }
         }
+        // 回焦请求挂在容器级：压缩中编辑器不在视图树里，挂在编辑器上会被吃掉。
+        .onChange(of: focusToken) { _, _ in
+            guard voiceStrip == nil else { return }
+            if isCompacting {
+                pendingFocusAfterCompacting = true
+            } else {
+                isFocused = true
+            }
+        }
+        .onChange(of: isCompacting) { _, compacting in
+            guard !compacting, pendingFocusAfterCompacting else { return }
+            pendingFocusAfterCompacting = false
+            guard voiceStrip == nil else { return }
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(60))
+                guard !Task.isCancelled, !isCompacting, voiceStrip == nil else { return }
+                isFocused = true
+            }
+        }
     }
 
     /// 两行布局：编辑器全宽在上，附件托盘居中，模式/发送按钮右对齐在下。
@@ -231,10 +252,10 @@ struct InputBar<StatusRow: View, StatusRowExtras: View, TrailingActions: View, B
     /// 宽度受胶囊约束——窄窗也不会戳出框。
     private var twoRowLayout: some View {
         VStack(spacing: 6) {
-            if let voiceStrip {
-                voiceStrip
-            } else if isCompacting {
+            if isCompacting {
                 compactingPlaceholder
+            } else if let voiceStrip {
+                voiceStrip
             } else {
                 editor
             }
@@ -259,19 +280,22 @@ struct InputBar<StatusRow: View, StatusRowExtras: View, TrailingActions: View, B
         }
     }
 
-    /// 压缩中：输入区让位给占位提示（形态 C：灰字无 spinner），与空编辑器同高不跳版；
-    /// 草稿仍在 `text` 绑定里，压缩结束/失败后 TextEditor 恢复并可编辑。
+    /// 压缩中：输入区让位给占位提示（形态 C：灰字无 spinner），高度沿用当前草稿（封顶 4 行）
+    /// 避免多行草稿压缩时输入栏塌缩；草稿仍在 `text` 绑定里，压缩结束/失败后恢复并可编辑。
     private var compactingPlaceholder: some View {
         let scaledSize = fontSizeManager.scaledSize
         let font = NSFont.systemFont(ofSize: scaledSize)
         let lineHeight = font.ascender + abs(font.descender) + font.leading
-        return HStack(spacing: 0) {
+        let textWidth = max(barWidth - 12, 1)
+        let contentHeight = measuredHeight(text, width: textWidth, font: font)
+        let placeholderHeight = min(max(contentHeight, lineHeight), lineHeight * 4)
+        return HStack(alignment: .top, spacing: 0) {
             Text("正在压缩上下文…")
                 .font(.system(size: scaledSize))
                 .foregroundStyle(.secondary)
             Spacer(minLength: 0)
         }
-        .frame(height: lineHeight, alignment: .leading)
+        .frame(height: placeholderHeight, alignment: .topLeading)
         .padding(.horizontal, 6)
         .padding(.vertical, 6)
         .accessibilityIdentifier("chat.compactingPlaceholder")
@@ -287,11 +311,6 @@ struct InputBar<StatusRow: View, StatusRowExtras: View, TrailingActions: View, B
         return TextEditor(text: $text)
             .focused($isFocused)
             .accessibilityIdentifier("chat.input")
-            // 外部（全屏输入收起/发送后）请求回焦
-            .onChange(of: focusToken) { _, _ in
-                guard voiceStrip == nil else { return }
-                isFocused = true
-            }
             .onChange(of: text) { _, newText in
                 if pendingHistoryCaret {
                     pendingHistoryCaret = false

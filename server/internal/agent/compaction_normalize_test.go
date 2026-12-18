@@ -2,11 +2,13 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"xhan-helper/internal/agent/promptbuilder"
+	"xhan-helper/internal/config"
 	"xhan-helper/internal/llm"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
@@ -192,5 +194,45 @@ func TestCompactionSummaryInput_AutoAndManualAligned(t *testing.T) {
 		if !strings.Contains(last.Content, want) {
 			t.Errorf("summary prompt missing rule %q", want)
 		}
+	}
+}
+
+// 真实链路：消息经 repo.Create 落库（CreatedAt 由 GORM 自动填充），
+// 再读回交给 newReActState，currentUserText 的时间必须来自持久化 CreatedAt（北京时间）。
+func TestSimpleUserContent_UsesPersistedCreatedAtFromCreate(t *testing.T) {
+	o, msgRepo, _, db := setupCompactionEnv(t, &compactMockLLM{})
+	seedCompactionConv(t, db, "c-created")
+	ctx := context.Background()
+
+	before := time.Now().Add(-time.Second)
+	xmlCtx := "<user_query>真实问题</user_query>"
+	msg := &model.Message{
+		ID: "u-auto-time", ConversationID: "c-created", UserID: "u1",
+		Role: "user", Content: "真实问题", XMLContext: &xmlCtx, Status: model.MsgStatusNormal,
+	}
+	if err := msgRepo.Create(ctx, msg); err != nil {
+		t.Fatalf("create message: %v", err)
+	}
+	if msg.CreatedAt.IsZero() {
+		t.Fatal("Create should auto-populate CreatedAt")
+	}
+	if msg.CreatedAt.Before(before) || msg.CreatedAt.After(time.Now().Add(time.Second)) {
+		t.Fatalf("CreatedAt not around now: %v", msg.CreatedAt)
+	}
+
+	loaded, err := o.subMsgRepo.GetByIDAnyStatus(ctx, "u-auto-time")
+	if err != nil || loaded == nil {
+		t.Fatalf("reload message: loaded=%v err=%v", loaded, err)
+	}
+	if loaded.CreatedAt.IsZero() {
+		t.Fatal("reloaded CreatedAt must not be zero")
+	}
+	state := newReActState(&RunRequest{}, loaded)
+	want := fmt.Sprintf("[%s] 真实问题", loaded.CreatedAt.In(config.BJ).Format("2006-01-02 15:04"))
+	if state.currentUserText != want {
+		t.Fatalf("currentUserText=%q want %q", state.currentUserText, want)
+	}
+	if strings.Contains(state.currentUserText, "0001-01-01") {
+		t.Fatalf("time source must be persisted CreatedAt, got %q", state.currentUserText)
 	}
 }

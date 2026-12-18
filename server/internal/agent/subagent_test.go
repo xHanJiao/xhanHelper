@@ -1142,3 +1142,89 @@ func TestRunSubAgent_DynamicEnablePersists(t *testing.T) {
 		t.Fatalf("续跑应带上已持久化的 logs 组工具: %+v", toolNames(llm2.reqs[0].Tools))
 	}
 }
+
+// deadlineRecordingLLM — ChatSync 入口记录 ctx 剩余预算后阻塞到 ctx 取消。
+type deadlineRecordingLLM struct {
+	mu         sync.Mutex
+	remainings []time.Duration
+}
+
+func (m *deadlineRecordingLLM) ChatSync(ctx context.Context, req *llm.ChatRequest) (llm.Message, error) {
+	if dl, ok := ctx.Deadline(); ok {
+		// 必须在入口算剩余时间：调用返回后再算会被「等到截止」抹平，分不清原本给了多长预算。
+		remain := time.Until(dl)
+		m.mu.Lock()
+		m.remainings = append(m.remainings, remain)
+		m.mu.Unlock()
+	}
+	<-ctx.Done()
+	return llm.Message{}, ctx.Err()
+}
+func (m *deadlineRecordingLLM) Chat(ctx context.Context, req *llm.ChatRequest) (<-chan *llm.StreamEvent, error) {
+	return nil, errors.New("not implemented")
+}
+func (m *deadlineRecordingLLM) ChatWithRawJSON(ctx context.Context, requestBody json.RawMessage) (llm.Message, error) {
+	return llm.Message{}, errors.New("not implemented")
+}
+func (m *deadlineRecordingLLM) BuildSystemPrompt(base string, tools []llm.ToolDefinition) string {
+	return base
+}
+func (m *deadlineRecordingLLM) ModelName() string { return "deadline-recording" }
+func (m *deadlineRecordingLLM) snapshotRemainings() []time.Duration {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]time.Duration(nil), m.remainings...)
+}
+
+// TestRunSubAgent_ResumeCompactionCountsAgainstWorkerTimeout — 续跑前同步压缩必须计入 worker 总超时预算：
+// 压缩请求的 ctx 截止时间应受 worker timeout 约束（而不是只受 compactionTimeout 约束），
+// 超时后 worker 直接 timeout 且不落 compaction 行。
+func TestRunSubAgent_ResumeCompactionCountsAgainstWorkerTimeout(t *testing.T) {
+	convRepo, msgRepo, db, cleanup := setupSubAgentRepos(t)
+	defer cleanup()
+	ctx := context.Background()
+	if err := convRepo.Create(ctx, &model.Conversation{ID: "main-1", UserID: "u1"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 首跑：留下需要续跑压缩的历史
+	orch1 := newSubAgentOrchestrator(&syncMockLLM{responses: []llm.Message{
+		{Content: `<worker_result><summary>首跑结论</summary></worker_result>`},
+	}}, convRepo, msgRepo)
+	res1 := orch1.RunSubAgent(ctx, &tool.SubAgentRunOptions{
+		Tools: []string{"browser"}, Description: "调研", Objective: "首跑任务", ParentConvID: "main-1", ClientTools: testClientToolOpts(),
+	})
+	if !res1.Success {
+		t.Fatalf("首跑应成功: %+v", res1)
+	}
+
+	llm2 := &deadlineRecordingLLM{}
+	orch2 := newSubAgentOrchestrator(llm2, convRepo, msgRepo)
+	orch2.compRepo = service.NewConversationCompactionRepo(db)
+	orch2.compactionThreshold = 100000
+	orch2.subAgentCompactionThreshold = 100 // system prompt + tools 估算已远超 100
+	orch2.compactionKeepTokens = 5
+	orch2.compactionTimeout = 5 * time.Second      // 若压缩不并入 worker 预算，会拿到约 5s
+	orch2.subAgentTimeout = 300 * time.Millisecond // worker 总预算
+	start := time.Now()
+	res2 := orch2.RunSubAgent(ctx, &tool.SubAgentRunOptions{
+		Tools: []string{"browser"}, Description: "续跑", Objective: "继续调研", ParentConvID: "main-1", ClientTools: testClientToolOpts(), TaskID: res1.ConvID,
+	})
+	elapsed := time.Since(start)
+	if res2.Success || res2.State != "timeout" {
+		t.Fatalf("worker 应因总超时 budget 耗尽而 timeout, got %+v", res2)
+	}
+	remainings := llm2.snapshotRemainings()
+	if len(remainings) == 0 {
+		t.Fatal("续跑前压缩应发起 LLM 请求并带截止时间")
+	}
+	if r := remainings[0]; r <= 0 || r > time.Second {
+		t.Fatalf("续跑前压缩入口剩余预算应受 worker timeout(~300ms)约束，实际 %v", r)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("worker 总耗时应被 worker timeout 限制（~300ms），实际 %v", elapsed)
+	}
+	if comp, err := service.NewConversationCompactionRepo(db).LatestByConversation(ctx, res1.ConvID); err != nil || comp != nil {
+		t.Fatalf("被 worker 预算取消的压缩不应落行: comp=%+v err=%v", comp, err)
+	}
+}

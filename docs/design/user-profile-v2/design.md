@@ -21,9 +21,9 @@
 | 抽取输入 | **只有本 session 的 user 消息** + 现有 active facts。不看 assistant、不看事件、不看历史 | `agent/profile_worker.go:590` |
 | 抽取时机 | session_end（post-chat 组），与 event worker 并行独立跑 | `appinit/agents.go:163` |
 | 注入 | profile + summary 进 **user 消息资源区 sticky 块**（每轮 fresh 重建、固定完整注入、不参与预算裁剪；system prompt 纯静态） | `agent/orchestrator_context.go`（`buildStickyResourceXML`/`buildUserMessage`） |
-| 预算 | profile **1600 字**（per-type），profile+summary 总帽 2100 | `config/config.go:902` |
-| 超限策略 | **按字段整块丢弃**：`list = list[1:]` 从头部砍 | `agent/ctxflow/resource_zone.go:494` |
-| 字段顺序 | 按字段名 UTF-8 码位升序 | `agent/orchestrator.go:1005` |
+| 预算 | 不参与预算裁剪：profile/summary 为 sticky 块固定完整注入（旧 `budget_profile`/`budget_summary` 已删除） | `agent/orchestrator_context.go` |
+| 超限策略 | 无（sticky 块完整注入，不按预算丢字段） | — |
+| 字段顺序 | 按 `(层, 字段名)` 升序（A 身份 → F 骨架，确定性/缓存友好） | `agent/orchestrator_context.go`（`buildProfilePackets`）/ `agent/ctxflow/blocks.go` |
 | 配额 | 单条 30–80 字 / 字段 1–10 条；违规回灌重生成 2 次，之后截断保留前 N 条 | `profile_worker.go:347` |
 | 事实时间 | 无 `observed_at`；`created_at` 在每次整字段重写时被刷新（保留的旧事实也重插） | `service/user_profile_fact_repo.go:37` |
 | 有效期 | 无。`outdated` 只有状态没有时间，看不出某事何时结束 | — |
@@ -111,13 +111,13 @@
 因此 `budget_profile` 从 1600 提到 **3000**（`conf/config.yaml:172` + `config/config.go:902` 默认值 + `ctxflow.DefaultZoneBudgets`）：
 
 - 3000 覆盖最坏情况（2472）仍有 ~500 字余量，以后加字段不必再改预算
-- 便于理解的口径：预算单位是**字符数（rune）**不是 token。3000 个中文字约 2000 token；2026-12-18 起 profile/summary 迁回 **user 消息资源区 sticky 块**（不参与任何预算裁剪，固定完整注入；`budget_profile`/`budget_summary` 字段保留兼容但已废弃）
+- 便于理解的口径：预算单位是**字符数（rune）**不是 token。3000 个中文字约 2000 token；2026-12-18 起 profile/summary 迁回 **user 消息资源区 sticky 块**（不参与任何预算裁剪，固定完整注入；`budget_profile`/`budget_summary` 死配置已删除）
 
 ---
 
 ## 4. 机制
 
-### 4.1 分层排序 + 从尾部丢弃（P0）
+### 4.1 分层排序（P0；原「从尾部丢弃」已随 sticky 取消）
 
 - `ProfileFieldDef` 增加 `Layer int`（A=0 … F=5），排序键 = `(Layer, Field)`，保证**确定性**（缓存友好）且身份字段永远在最前。
 - ~~`BudgetResourceZone` 对 `TypeProfile` 改为**从尾部丢弃**（丢 E/F 层，保 A/B/C 层）；总预算兜底阶段同理。~~ 2026-12-18 起 profile 为 sticky 块（固定完整注入），不再参与任何预算裁剪；排序仍按 `(Layer, Field)` 保留。

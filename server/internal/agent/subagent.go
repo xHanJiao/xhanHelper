@@ -247,17 +247,20 @@ func (o *Orchestrator) RunSubAgent(ctx context.Context, opts *tool.SubAgentRunOp
 		timeout = config.SubAgentDefaultTimeoutSeconds * time.Second
 	}
 	workerSystemPrompt := buildWorkerSystemPrompt(groups, maxIter, int(timeout.Seconds()))
+	// worker 总预算从续跑前同步压缩就开始计时（等锁/压缩都计入 timeout）。
+	subCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 
 	// 续跑时走共享历史 loader（compaction checkpoint + 之后消息；无 compaction 用全部正常消息）；
 	// 历史（含系统提示/工具定义）仍超 worker 阈值时先同步压缩，避免整段重放。
 	var initialMsgs []llm.Message
 	if reused {
-		loaded, lerr := o.LoadHistory(ctx, HistoryLoadInput{ConvID: subConv.ID, AllNormal: true})
+		loaded, lerr := o.LoadHistory(subCtx, HistoryLoadInput{ConvID: subConv.ID, AllNormal: true})
 		if lerr != nil {
 			log.Printf("[worker] load sub-conversation history error (conv=%s): %v", subConv.ID, lerr)
 			return &tool.SubAgentRunResult{Success: false, Error: fmt.Sprintf("加载子会话历史失败: %v", lerr)}
 		}
-		loaded = o.maybeCompactWorkerResumeHistory(ctx, userID, subConv.ID, workerSystemPrompt, ts.defs, loaded)
+		loaded = o.maybeCompactWorkerResumeHistory(subCtx, userID, subConv.ID, workerSystemPrompt, ts.defs, loaded)
 		initialMsgs = loaded.Messages
 		log.Printf("[worker] resume sub-conversation %s groups=%v (history=%d msgs compaction=%v)", subConv.ID, groups, len(initialMsgs), loaded.Compaction != nil)
 	}
@@ -307,9 +310,7 @@ func (o *Orchestrator) RunSubAgent(ctx context.Context, opts *tool.SubAgentRunOp
 		o.sendEvent(opts.MainEvents, &llm.StreamEvent{Type: "subagent", Content: subAgentEventJSON(subConv.ID, opts.Description, "start", "", "started")})
 	}
 
-	// 步骤 7 — 超时控制与执行（成本中心：worker LLM 调用记 main_chat/sub_agent_run）
-	subCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
+	// 步骤 7 — 执行（成本中心：worker LLM 调用记 main_chat/sub_agent_run）
 	subCtx = llmcost.WithScenario(subCtx, llmcost.Scenario{
 		Category:    llmcost.CategoryMainChat,
 		SubCategory: llmcost.SubSubAgentRun,

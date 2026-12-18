@@ -56,7 +56,7 @@
 
 **数据来源与构造**
 - `profile`：`buildProfilePackets(ctx, userID)`（`orchestrator_context.go`），每轮从 `profileFactRepo` 取，白名单字段值更新即替换。
-- `summary`：`buildSummaryPackets(ctx, req)`（现有 attach 规则：最近 `summary_attach_max_days` 内最多 `summary_attach_count=1` 条 + 去重）。**保留现有选条逻辑**（`quota_summary=1` 是“选哪条”，不是预算裁剪）；选中的摘要整条原文固定注入。（2026-12-18 后续变更：本轮历史已含 compaction checkpoint 时跳过摘要 sticky；新 session 无 checkpoint 时仍注入，见文末「后续变更」。）
+- `summary`：`buildSummaryPackets(ctx, req)`（现有 attach 规则：最近 `summary_attach_max_days` 内最多 `summary_attach_count=1` 条 + 去重）。**保留现有选条逻辑**（`quota_summary` 已删除，选条由 `chat.summary_attach_count` 控制，不是预算裁剪）；选中的摘要整条原文固定注入。（2026-12-18 后续变更：本轮历史已含 compaction checkpoint 时跳过摘要 sticky；新 session 无 checkpoint 时仍注入，见文末「后续变更」。）
 - 两者每轮重新构建，不从上一条 XMLContext 增量携带（避免旧画像/旧摘要残留）。
 
 **渲染与拼接顺序**
@@ -178,7 +178,7 @@
   `newReActState` 记录 `SimpleUserContent(userMsg)`；`runOneRound` 写入快照；`buildCompactionSummaryRequest`
   的 warm 路径替换当前 user 为 `[时间] 原文`（不修改快照本身，保持主请求前缀字节）。
 - `compaction_tail.go`：`buildSummaryPrompt` 增「只总结实际对话、注入资料不要抄进摘要」规则。
-- `config.go` / `conf/config.yaml`：`budget_profile`/`budget_summary` 注释标 deprecated。
+- `config.go` / `conf/config.yaml`：`budget_profile`/`budget_summary` 原标 deprecated（2026-12-18 技术债清理已删除）。
 - 测试：`ctxflow/resource_zone_test.go`（sticky 忽略/不裁剪）、`sticky_resource_zone_test.go`（注入位置/预算先扣/
   超预算/disabled/更新 fresh/不 carry 旧值）、`compaction_normalize_test.go`（快照归一化 + 自动/手动词条一致）、
   `compaction_tail_test.go`（prompt 规则）、`promptbuilder/builder_test.go`（system prompt 无 stable context）。
@@ -190,7 +190,7 @@
 
 ## AGENTS.md 影响
 
-- **配置**：`retrieval.resource_zone.budget_profile` / `budget_summary` 标 deprecated（保留字段，不再参与裁剪）；总预算先扣 sticky。
+- **配置**：`retrieval.resource_zone.budget_profile` / `budget_summary` / `quota_summary` 已删除（先标 deprecated，2026-12-18 技术债清理删除）；总预算先扣 sticky。
 - **LLM 调用 / 上下文**：profile + 会话摘要注入位置从 system prompt 迁到 user 消息资源区 sticky 块（system prompt 纯静态）；compaction 摘要输入口径自动/手动打平（只总结对话正文，当前 user 统一 `[时间] 原文`）。
 - **架构 / 数据模型**：无新建表；`promptbuilder` 移除 `StableContextXML`/`ContextProvider` 动态上下文槽；`ctxflow.ParseResourceZone` 不再解析 profile/summaries。
 - **说明**：上述行为变化需要同步到 `AGENTS.md` 的「架构：一次聊天的链路 / 配置 / 数据模型」相关描述，release 收口时对账；本功能分支不直接改 `AGENTS.md`。
@@ -206,3 +206,9 @@
   - `Orchestrator.checkSummaryRelevance`、`embedHistoryUserMessages` 及其结构体字段和单测；
   - `chat.max_summary_rounds` 与 `MessageSearchTool.maxSummaryRounds`（常量参数只传未用，`NewMessageSearchTool` 去掉后两个参数）。
 - **测试**：`sticky_resource_zone_test.go` 新增 `TestStickyResourceZone_SkipsSummaryWhenCompactionCheckpoint`（true 跳过摘要保留 profile；false 恢复注入）。
+
+### 2026-12-18 · 技术债清理（死配置删除）
+
+- 删除 `retrieval.resource_zone.budget_profile` / `budget_summary` / `quota_summary`（`config.go` / `conf/config.yaml` / `appinit` 接线）与 `ctxflow.ZoneBudgets.Profile/Summary`、`ZoneQuotas.Summary` 字段；summary 选条由 `chat.summary_attach_count` 控制。
+- 旧配置文件中若仍保留上述 key，`yaml.Unmarshal` 忽略未知字段，兼容不报错。
+- 影响文件：`server/internal/config/config.go`、`server/conf/config.yaml`、`server/internal/appinit/agents.go`、`server/internal/agent/ctxflow/resource_zone.go`、`server/internal/agent/ctxflow/resource_zone_test.go`。

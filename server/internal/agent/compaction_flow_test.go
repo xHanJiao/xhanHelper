@@ -447,7 +447,7 @@ func TestExecuteCompaction_OverflowBeforeCurrentTurn(t *testing.T) {
 	row, err := o.executeCompaction(context.Background(), compactionJob{
 		userID: "u1", conversationID: "c-ovf", triggerMode: model.CompactionTriggerAuto,
 		beforeMsgID: "u2", isOverflow: true, measuredTokens: 999,
-		systemPrompt: "SYS-OVF", client: mock, mode: "work",
+		systemPrompt: "SYS-OVF", client: mock,
 	})
 	if err != nil {
 		t.Fatalf("overflow compaction: %v", err)
@@ -582,7 +582,7 @@ func TestCompactionSummary_OverflowDegradeLadder(t *testing.T) {
 	seedConvMsg(t, msgRepo, "c-degrade", "a1", "assistant", "旧回答", t0.Add(2*time.Second))
 	row, err := o.executeCompaction(context.Background(), compactionJob{
 		userID: "u1", conversationID: "c-degrade", triggerMode: model.CompactionTriggerManual,
-		systemPrompt: "SYS", client: mock, mode: "work",
+		systemPrompt: "SYS", client: mock,
 		tools: []llm.ToolDefinition{{Name: "web"}},
 	})
 	if err != nil {
@@ -611,7 +611,7 @@ func TestCompactionSummary_OverflowDegradeLadder(t *testing.T) {
 	seedCompactionConv(t, db2, "c-allfail")
 	seedConvMsg(t, msgRepo2, "c-allfail", "u1", "user", "question content 1234567890", t0)
 	seedConvMsg(t, msgRepo2, "c-allfail", "a1", "assistant", "answer content 1234567890", t0.Add(time.Second))
-	if _, err := o2.executeCompaction(context.Background(), compactionJob{userID: "u1", conversationID: "c-allfail", triggerMode: model.CompactionTriggerManual, systemPrompt: "SYS", client: mockAll, mode: "work", tools: []llm.ToolDefinition{{Name: "web"}}}); err == nil {
+	if _, err := o2.executeCompaction(context.Background(), compactionJob{userID: "u1", conversationID: "c-allfail", triggerMode: model.CompactionTriggerManual, systemPrompt: "SYS", client: mockAll, tools: []llm.ToolDefinition{{Name: "web"}}}); err == nil {
 		t.Fatal("all-overflow must fail")
 	} else {
 		t.Logf("allfail err=%v", err)
@@ -1414,5 +1414,265 @@ func TestAutoCompactionFailureCooldownAndManualBypass(t *testing.T) {
 	time.Sleep(20 * time.Millisecond)
 	if o.autoCompactionCoolingDown("c-exp") {
 		t.Fatal("cooldown should expire")
+	}
+}
+
+func TestWorkerCompactionThreshold_Branches(t *testing.T) {
+	cases := []struct {
+		name            string
+		mainThreshold   int
+		workerThreshold int
+		disabled        bool
+		want            int
+	}{
+		{"worker configured wins", 100000, 50000, false, 50000},
+		{"zero worker falls back to main", 100000, 0, false, 100000},
+		{"negative worker falls back to main", 100000, -1, false, 100000},
+		{"disabled background tasks returns 0", 100000, 50000, true, 0},
+		{"main threshold disabled returns 0", 0, 50000, false, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			o := &Orchestrator{
+				compactionThreshold:         tc.mainThreshold,
+				subAgentCompactionThreshold: tc.workerThreshold,
+				compactionDisabled:          tc.disabled,
+			}
+			if got := o.workerCompactionThreshold(); got != tc.want {
+				t.Fatalf("workerCompactionThreshold()=%d want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestExecuteCompaction_AutoThresholdSkipBranches(t *testing.T) {
+	t0 := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	okStep := func(context.Context, *llm.ChatRequest) (llm.Message, error) {
+		return llm.Message{Content: okSummary("threshold")}, nil
+	}
+
+	t.Run("job autoThreshold overrides main threshold", func(t *testing.T) {
+		newEnv := func(convID string) (*Orchestrator, *compactMockLLM, *service.MessageRepo, *service.ConversationCompactionRepo, *gorm.DB) {
+			mock := &compactMockLLM{steps: []func(context.Context, *llm.ChatRequest) (llm.Message, error){okStep}}
+			o, msgRepo, compRepo, db := setupCompactionEnv(t, mock)
+			o.compactionThreshold = 5000 // 主阈值很高：若误用主阈值不会 skip
+			o.compactionKeepTokens = 5
+			seedCompactionConv(t, db, convID)
+			seedConvMsg(t, msgRepo, convID, "u1", "user", "q", t0)
+			seedConvMsg(t, msgRepo, convID, "a1", "assistant", "a", t0.Add(time.Second))
+			seedConvMsg(t, msgRepo, convID, "u2", "user", "q2", t0.Add(2*time.Second))
+			seedConvMsg(t, msgRepo, convID, "a2", "assistant", "a2", t0.Add(3*time.Second))
+			if err := compRepo.Create(context.Background(), &model.ConversationCompaction{
+				ID: "cmp-prev", ConversationID: convID, Summary: "s", ThroughMsgID: "a1",
+				TriggerMode: model.CompactionTriggerAuto, TokensAfter: 1200, Model: "m", CreatedAt: t0,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			return o, mock, msgRepo, compRepo, db
+		}
+		snap := &compactionSnapshot{Client: &compactMockLLM{}, SystemPrompt: "SYS", Messages: []llm.Message{{Role: "user", Content: "q2"}}}
+		final := &llm.Message{Role: "assistant", Content: "a2"}
+
+		// worker 阈值 1000 < prev.TokensAfter 1200 → skip（即使主阈值 5000 远高于 1200）
+		o, mock, _, _, _ := newEnv("c-thr-skip")
+		snap.Client = mock
+		_, err := o.executeCompaction(context.Background(), compactionJob{
+			userID: "u1", conversationID: "c-thr-skip", triggerMode: model.CompactionTriggerAuto,
+			measuredTokens: 500, snapshot: snap, finalAssistant: final, useWarm: true, autoThreshold: 1000,
+		})
+		if !errors.Is(err, ErrAutoCompactionSkip) {
+			t.Fatalf("autoThreshold 1000 < prev 1200 should skip, got %v", err)
+		}
+		if len(mock.reqs) != 0 {
+			t.Fatalf("skipped compaction must not call LLM, calls=%d", len(mock.reqs))
+		}
+
+		// worker 阈值 2000 > prev.TokensAfter 1200 → 正常压缩
+		o2, mock2, _, compRepo2, _ := newEnv("c-thr-pass")
+		snap2 := &compactionSnapshot{Client: mock2, SystemPrompt: "SYS", Messages: []llm.Message{{Role: "user", Content: "q2"}}}
+		row, err := o2.executeCompaction(context.Background(), compactionJob{
+			userID: "u1", conversationID: "c-thr-pass", triggerMode: model.CompactionTriggerAuto,
+			measuredTokens: 500, snapshot: snap2, finalAssistant: final, useWarm: true, autoThreshold: 2000,
+		})
+		if err != nil {
+			t.Fatalf("autoThreshold 2000 > prev 1200 should compact: %v", err)
+		}
+		if len(mock2.reqs) != 1 || row.ThroughMsgID != "a2" {
+			t.Fatalf("expected 1 summary call through a2, reqs=%d row=%+v", len(mock2.reqs), row)
+		}
+		if latest, _ := compRepo2.LatestByConversation(context.Background(), "c-thr-pass"); latest == nil || latest.ID != row.ID {
+			t.Fatalf("compaction row not persisted: %+v", latest)
+		}
+	})
+
+	t.Run("autoThreshold<=0 falls back to main threshold", func(t *testing.T) {
+		setup := func(convID string, mainThreshold int) (*Orchestrator, *compactMockLLM, *service.ConversationCompactionRepo) {
+			mock := &compactMockLLM{steps: []func(context.Context, *llm.ChatRequest) (llm.Message, error){okStep, okStep}}
+			o, msgRepo, compRepo, db := setupCompactionEnv(t, mock)
+			o.compactionThreshold = mainThreshold
+			o.compactionKeepTokens = 5
+			seedCompactionConv(t, db, convID)
+			seedConvMsg(t, msgRepo, convID, "u1", "user", "q", t0)
+			seedConvMsg(t, msgRepo, convID, "a1", "assistant", "a", t0.Add(time.Second))
+			seedConvMsg(t, msgRepo, convID, "u2", "user", "q2", t0.Add(2*time.Second))
+			seedConvMsg(t, msgRepo, convID, "a2", "assistant", "a2", t0.Add(3*time.Second))
+			if err := compRepo.Create(context.Background(), &model.ConversationCompaction{
+				ID: "cmp-" + convID, ConversationID: convID, Summary: "s", ThroughMsgID: "a1",
+				TriggerMode: model.CompactionTriggerAuto, TokensAfter: 1200, Model: "m", CreatedAt: t0,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			return o, mock, compRepo
+		}
+
+		// 主阈值 1000 < prev 1200：autoThreshold=0 回退主阈值 → skip
+		o, mock, _ := setup("c-fallback-skip", 1000)
+		snap := &compactionSnapshot{Client: mock, SystemPrompt: "SYS", Messages: []llm.Message{{Role: "user", Content: "q2"}}}
+		_, err := o.executeCompaction(context.Background(), compactionJob{
+			userID: "u1", conversationID: "c-fallback-skip", triggerMode: model.CompactionTriggerAuto,
+			measuredTokens: 500, snapshot: snap, finalAssistant: &llm.Message{Role: "assistant", Content: "a2"},
+			useWarm: true, autoThreshold: 0,
+		})
+		if !errors.Is(err, ErrAutoCompactionSkip) {
+			t.Fatalf("fallback main threshold 1000 < prev 1200 should skip, got %v", err)
+		}
+		if len(mock.reqs) != 0 {
+			t.Fatalf("skipped fallback must not call LLM, calls=%d", len(mock.reqs))
+		}
+		// manual 不受 autoThreshold skip 限制（同一会话仍可手动压缩）
+		if row, err := o.executeCompaction(context.Background(), compactionJob{
+			userID: "u1", conversationID: "c-fallback-skip", triggerMode: model.CompactionTriggerManual,
+			systemPrompt: "SYS", client: mock, autoThreshold: 1000,
+		}); err != nil || row == nil || row.TriggerMode != model.CompactionTriggerManual {
+			t.Fatalf("manual should bypass auto skip: row=%+v err=%v", row, err)
+		}
+		if len(mock.reqs) != 1 {
+			t.Fatalf("manual should call LLM once, calls=%d", len(mock.reqs))
+		}
+
+		// 主阈值 5000 > prev 1200：autoThreshold=0 回退主阈值 → 正常压缩
+		// （若删掉回退逻辑，autoThreshold 保持 0，prev 1200 >= 0 会误 skip，此断言必须挂）
+		o2, mock2, compRepo2 := setup("c-fallback-pass", 5000)
+		snap2 := &compactionSnapshot{Client: mock2, SystemPrompt: "SYS", Messages: []llm.Message{{Role: "user", Content: "q2"}}}
+		row, err := o2.executeCompaction(context.Background(), compactionJob{
+			userID: "u1", conversationID: "c-fallback-pass", triggerMode: model.CompactionTriggerAuto,
+			measuredTokens: 500, snapshot: snap2, finalAssistant: &llm.Message{Role: "assistant", Content: "a2"},
+			useWarm: true, autoThreshold: 0,
+		})
+		if err != nil {
+			t.Fatalf("autoThreshold=0 fallback main 5000 > prev 1200 should compact: %v", err)
+		}
+		if len(mock2.reqs) != 1 || row.ThroughMsgID != "a2" {
+			t.Fatalf("expected 1 summary call through a2, reqs=%d row=%+v", len(mock2.reqs), row)
+		}
+		if latest, _ := compRepo2.LatestByConversation(context.Background(), "c-fallback-pass"); latest == nil || latest.ID != row.ID {
+			t.Fatalf("compaction row not persisted: %+v", latest)
+		}
+	})
+
+	t.Run("overflow bypasses auto skip", func(t *testing.T) {
+		mock := &compactMockLLM{steps: []func(context.Context, *llm.ChatRequest) (llm.Message, error){okStep}}
+		o, msgRepo, compRepo, db := setupCompactionEnv(t, mock)
+		o.compactionThreshold = 5000
+		o.compactionKeepTokens = 5
+		seedCompactionConv(t, db, "c-overflow")
+		seedConvMsg(t, msgRepo, "c-overflow", "u1", "user", "q", t0)
+		seedConvMsg(t, msgRepo, "c-overflow", "a1", "assistant", "a", t0.Add(time.Second))
+		seedConvMsg(t, msgRepo, "c-overflow", "u2", "user", "q2", t0.Add(2*time.Second))
+		seedConvMsg(t, msgRepo, "c-overflow", "a2", "assistant", "a2", t0.Add(3*time.Second))
+		seedConvMsg(t, msgRepo, "c-overflow", "u3", "user", "current", t0.Add(4*time.Second))
+		if err := compRepo.Create(context.Background(), &model.ConversationCompaction{
+			ID: "cmp-overflow", ConversationID: "c-overflow", Summary: "s", ThroughMsgID: "a1",
+			TriggerMode: model.CompactionTriggerAuto, TokensAfter: 1200, Model: "m", CreatedAt: t0,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		row, err := o.executeCompaction(context.Background(), compactionJob{
+			userID: "u1", conversationID: "c-overflow", triggerMode: model.CompactionTriggerAuto,
+			beforeMsgID: "u3", isOverflow: true, systemPrompt: "SYS", client: mock, autoThreshold: 1000,
+		})
+		if err != nil {
+			t.Fatalf("overflow should bypass auto skip: %v", err)
+		}
+		if len(mock.reqs) != 1 || row.ThroughMsgID != "a2" {
+			t.Fatalf("overflow should compact through a2, reqs=%d row=%+v", len(mock.reqs), row)
+		}
+	})
+}
+
+func TestStartAutoCompaction_SkipsWhenCoolingDown(t *testing.T) {
+	mock := &compactMockLLM{steps: []func(context.Context, *llm.ChatRequest) (llm.Message, error){
+		func(context.Context, *llm.ChatRequest) (llm.Message, error) {
+			return llm.Message{Content: okSummary("after-cooldown")}, nil
+		},
+	}}
+	o, msgRepo, compRepo, db := setupCompactionEnv(t, mock)
+	seedCompactionConv(t, db, "c-auto-cd")
+	t0 := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	seedConvMsg(t, msgRepo, "c-auto-cd", "u1", "user", "q", t0)
+	seedConvMsg(t, msgRepo, "c-auto-cd", "a1", "assistant", "a", t0.Add(time.Second))
+	o.compactionKeepTokens = 5
+	snap := &compactionSnapshot{Client: mock, SystemPrompt: "SYS", Messages: []llm.Message{{Role: "user", Content: "q"}}}
+	final := &llm.Message{Role: "assistant", Content: "a"}
+
+	o.markAutoCompactionFailed("c-auto-cd")
+	o.startAutoCompaction("u1", "c-auto-cd", 5000, snap, final, "", "a1", 1000)
+	o.waitCompactions()
+	if len(mock.reqs) != 0 {
+		t.Fatalf("cooling down should skip before goroutine, calls=%d", len(mock.reqs))
+	}
+	if o.compactionLocks.isBusy("c-auto-cd") {
+		t.Fatal("lock must be released when cooling down skip")
+	}
+	if latest, _ := compRepo.LatestByConversation(context.Background(), "c-auto-cd"); latest != nil {
+		t.Fatalf("skipped compaction must not write row: %+v", latest)
+	}
+
+	o.clearAutoCompactionFailure("c-auto-cd")
+	o.startAutoCompaction("u1", "c-auto-cd", 5000, snap, final, "", "a1", 1000)
+	o.waitCompactions()
+	if len(mock.reqs) != 1 {
+		t.Fatalf("after clearing cooldown should compact, calls=%d", len(mock.reqs))
+	}
+}
+
+func TestMaybeCompactWorkerResumeHistory_RechecksCooldownAfterLock(t *testing.T) {
+	mock := &compactMockLLM{steps: []func(context.Context, *llm.ChatRequest) (llm.Message, error){
+		func(context.Context, *llm.ChatRequest) (llm.Message, error) {
+			return llm.Message{Content: okSummary("should-not-run")}, nil
+		},
+	}}
+	o, msgRepo, _, db := setupCompactionEnv(t, mock)
+	seedCompactionConv(t, db, "c-resume-cd")
+	t0 := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	seedConvMsg(t, msgRepo, "c-resume-cd", "u1", "user", "旧问题", t0)
+	seedConvMsg(t, msgRepo, "c-resume-cd", "a1", "assistant", "旧回答", t0.Add(time.Second))
+	o.compactionThreshold = 100000
+	o.subAgentCompactionThreshold = 1
+	o.compactionKeepTokens = 5
+	o.initCompactionRuntime()
+
+	loaded, err := o.LoadHistory(context.Background(), HistoryLoadInput{ConvID: "c-resume-cd", AllNormal: true})
+	if err != nil || len(loaded.Messages) == 0 {
+		t.Fatalf("seed history: %v msgs=%d", err, len(loaded.Messages))
+	}
+	// 等锁期间另一路压缩失败写入冷却：拿到锁后应复查并放弃
+	if !o.compactionLocks.tryAcquire("c-resume-cd") {
+		t.Fatal("acquire lock")
+	}
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		o.markAutoCompactionFailed("c-resume-cd")
+		o.compactionLocks.release("c-resume-cd")
+	}()
+	got := o.maybeCompactWorkerResumeHistory(context.Background(), "u1", "c-resume-cd", "SYS", []llm.ToolDefinition{{Name: "web"}}, loaded)
+	if len(mock.reqs) != 0 {
+		t.Fatalf("cooldown written while waiting lock should skip compaction, calls=%d", len(mock.reqs))
+	}
+	if len(got.Messages) != len(loaded.Messages) {
+		t.Fatalf("skipped resume should fall back to original history: got=%d want=%d", len(got.Messages), len(loaded.Messages))
+	}
+	if o.compactionLocks.isBusy("c-resume-cd") {
+		t.Fatal("lock must be released after cooldown skip")
 	}
 }

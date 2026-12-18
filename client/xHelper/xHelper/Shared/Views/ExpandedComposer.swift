@@ -24,6 +24,8 @@ struct ExpandedComposer: View {
 
     @EnvironmentObject private var fontSizeManager: FontSizeManager
     @FocusState private var isFocused: Bool
+    /// 压缩中占位提示的焦点（只接快捷键，不上报 ChatInputFocus，⌘V 仍不投给面板）。
+    @FocusState private var isPlaceholderFocused: Bool
     /// 历史回填后等 text 真正写进 NSTextView，再把光标落到末尾。
     @State private var pendingHistoryCaret = false
 
@@ -54,12 +56,17 @@ struct ExpandedComposer: View {
             .padding(.top, 12)
 
             if isCompacting {
-                // 压缩中：正文区让位给占位提示（不可编辑），草稿暂存，完成后恢复。
+                // 压缩中：正文区让位给占位提示（不可编辑），草稿暂存，完成后恢复；
+                // 占位可聚焦只为接 Esc/Tab/⌃C，不回报 ChatInputFocus。
                 Text("正在压缩上下文…")
                     .font(.system(size: fontSizeManager.scaledSize))
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .accessibilityIdentifier("chat.compactingPlaceholder")
+                    .focusable()
+                    .focused($isPlaceholderFocused)
+                    .focusEffectDisabled()
+                    .modifier(expandedComposerShortcutKeys)
             } else {
                 TextEditor(text: $text)
                     .focused($isFocused)
@@ -103,24 +110,7 @@ struct ExpandedComposer: View {
                         }
                         return .handled
                     }
-                    .onKeyPress(.escape, phases: .down) { _ in
-                        // 组词中 Esc 只取消拼音（放行给输入法），不收起面板。
-                        if isIMEComposing { return .ignored }
-                        onClose()
-                        return .handled
-                    }
-                    // Tab：循环计划模式（与普通输入栏一致；流式中不响应）。
-                    .onKeyPress(.tab, phases: .down) { _ in
-                        guard !isStreaming else { return .handled }
-                        onToggleMode()
-                        return .handled
-                    }
-                    // ⌃C：清空草稿（文字 + 待发图片），与普通输入栏一致。
-                    .onKeyPress(KeyEquivalent("c"), phases: .down) { keyPress in
-                        guard keyPress.modifiers.contains(.control) else { return .ignored }
-                        onClearAll()
-                        return .handled
-                    }
+                    .modifier(expandedComposerShortcutKeys)
                     .onChange(of: isFocused) { _, focused in
                         onFocusChange(focused)
                     }
@@ -165,16 +155,23 @@ struct ExpandedComposer: View {
         .task {
             // 等第一次布局再抢焦点；onAppear 里直接设会被覆盖层的重建吃掉。
             try? await Task.sleep(for: .milliseconds(60))
-            guard !Task.isCancelled, !isCompacting else { return }
-            isFocused = true
+            guard !Task.isCancelled else { return }
+            if isCompacting {
+                isPlaceholderFocused = true
+            } else {
+                isFocused = true
+            }
         }
         .onChange(of: isCompacting) { _, compacting in
-            // 压缩结束后 TextEditor 重建，等布局完回焦让用户直接接着写。
-            guard !compacting else { return }
+            // 压缩中回焦到占位（Esc/Tab/⌃C 可用），结束后 TextEditor 重建再回焦让用户接着写。
             Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(60))
-                guard !Task.isCancelled, !isCompacting else { return }
-                isFocused = true
+                guard !Task.isCancelled, isCompacting == compacting else { return }
+                if compacting {
+                    isPlaceholderFocused = true
+                } else {
+                    isFocused = true
+                }
             }
         }
         .onAppear {
@@ -186,6 +183,48 @@ struct ExpandedComposer: View {
             // 视图消失时焦点不会自己回报，留着会让 ⌘V 误判收件人。
             onFocusChange(false)
         }
+    }
+
+    /// 编辑器与压缩占位共用的快捷键：Esc 收起、Tab 切模式、⌃C 清草稿（与普通输入栏一致）。
+    private var expandedComposerShortcutKeys: some ViewModifier {
+        ExpandedComposerShortcutKeys(
+            isIMEComposing: { isIMEComposing },
+            isStreaming: isStreaming,
+            onClose: onClose,
+            onToggleMode: onToggleMode,
+            onClearAll: onClearAll
+        )
+    }
+}
+
+/// 与普通输入栏一致的全局快捷键；编辑器和压缩占位共用，保证占位替换编辑器时按键不失效。
+private struct ExpandedComposerShortcutKeys: ViewModifier {
+    let isIMEComposing: () -> Bool
+    let isStreaming: Bool
+    let onClose: () -> Void
+    let onToggleMode: () -> Void
+    let onClearAll: () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .onKeyPress(.escape, phases: .down) { _ in
+                // 组词中 Esc 只取消拼音（放行给输入法），不收起面板。
+                if isIMEComposing() { return .ignored }
+                onClose()
+                return .handled
+            }
+            // Tab：循环计划模式（与普通输入栏一致；流式中不响应）。
+            .onKeyPress(.tab, phases: .down) { _ in
+                guard !isStreaming else { return .handled }
+                onToggleMode()
+                return .handled
+            }
+            // ⌃C：清空草稿（文字 + 待发图片），与普通输入栏一致。
+            .onKeyPress(KeyEquivalent("c"), phases: .down) { keyPress in
+                guard keyPress.modifiers.contains(.control) else { return .ignored }
+                onClearAll()
+                return .handled
+            }
     }
 }
 

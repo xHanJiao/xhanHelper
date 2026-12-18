@@ -161,14 +161,14 @@
 - compaction 自动/手动打平：自动快照记录当前 user 归一化原文与下标，摘要请求把当前 user 消息替换为
   `SimpleUserContent` 口径 `[时间] 原文`；手动/overflow 继续用 `BuildMessagesForFlash`；
   `buildSummaryPrompt` 增加「只总结实际对话，注入资料不要抄进摘要」规则。
-- `budget_profile`/`budget_summary` 标 deprecated 保留兼容，不再参与裁剪。
+- `budget_profile`/`budget_summary` 已删除（死配置，2026-12-18 技术债清理），不再参与裁剪。
 
 **dev 复测（2026-12-18，隔离实例 `:18081` + dev MySQL）**：主请求 system prompt 无 `<profile>`/`<summaries>`；
 资源区顺序 `<profile>` → `<summaries>`（sticky）→ `<events>` → `<memories>` → `<current_datetime>` → `<user_query>`；
 手动压缩 HTTP 200，摘要七段齐全且不含「韩潇 / 高科尚都 / 150 万 / 2028 / 测试摘要标记」等只来自注入资料的内容。
 测试会话/摘要/token/费用行已清理；自动压缩摘要输入由单测覆盖（隔离实例关闭后台任务）。
 
-**评审遗留 P3（不修，记交付清单）**：① `ZoneQuotas.Summary` / `quota_summary` 在移除 summary 分支后已无实际消费者（`chat.summary_attach_count` 才是选条依据），可后续标 deprecated；② `user-profile-v2/design.md` 顶部现状表两行旧裁剪描述未改；③ `orchestrator_context.go` / `blocks.go` 注释仍写 profile「超预算从尾部丢」；④ `compaction_normalize_test.go` 手工塞 `CreatedAt`，缺 Create→newReActState 时间来源用例；⑤ disabled 路径未断言 memory legacy 格式化仍生效。
+**评审遗留 P3（2026-12-18 技术债清理已全部处理）**：① `ZoneQuotas.Summary` / `quota_summary` 与 `budget_profile` / `budget_summary` 死配置已删除（选条由 `chat.summary_attach_count` 控制）；② `user-profile-v2/design.md` 顶部现状表已同步 sticky 口径；③ `orchestrator_context.go` / `blocks.go` 注释已改；④ 已补 `Create→newReActState` 时间来源单测；⑤ disabled 路径已补 memory legacy 断言。
 
 ---
 
@@ -196,3 +196,20 @@
 - UI 交互 / 圆环：`client/xHelper/xHelper/Shared/ViewModels/ChatViewModel.swift`、`client/xHelper/xHelper/Shared/Views/ChatView.swift`（按需 `InputBarButtons.swift` / `InputBar.swift`）
 - subagent 拆分：`server/internal/tool/task.go`、`server/internal/agent/promptbuilder/static.go`、按需 `server/internal/agent/worker.go`；若加结构兜底再动 `server/internal/agent/subagent.go` / 历史加载
 - 文档：桌面设计文档《上下文治理-worker续跑与compaction》MD/HTML 的实施记录、`AGENTS.md` release 收口清单（新配置/行为变更）
+
+---
+
+## 后续变更
+
+### 2026-12-18 · 技术债清理（用户拍板「按建议来，多写单测」）
+
+- **服务端行为**：
+  - worker 续跑前同步压缩的 `subCtx` 提前到 resume 之前创建：等锁（≤30s）+ 压缩耗时计入 worker `explore_timeout_seconds` 总预算；被预算取消的压缩不落行、worker 直接 timeout。
+  - `maybeCompactWorkerResumeHistory` / `startAutoCompaction` 抢锁后复查自动压缩失败冷却（防等锁/检查窗口内刚写入的冷却被忽略）。
+- **服务端清理**：删除死配置 `retrieval.resource_zone.budget_profile` / `budget_summary` / `quota_summary`、`ctxflow.ZoneBudgets.Profile/Summary`、`ctxflow.ZoneQuotas.Summary`、`compactionJob.mode`；`orchestrator_context.go` / `blocks.go` 注释改为 sticky 口径；`user-profile-v2/design.md` 顶部现状表同步。
+- **服务端单测**：`TestWorkerCompactionThreshold_Branches`、`TestExecuteCompaction_AutoThresholdSkipBranches`、`TestStartAutoCompaction_SkipsWhenCoolingDown`、`TestMaybeCompactWorkerResumeHistory_RechecksCooldownAfterLock`、`TestRunSubAgent_ResumeCompactionCountsAgainstWorkerTimeout`、`TestSimpleUserContent_UsesPersistedCreatedAtFromCreate`、disabled 路径 memory legacy 断言。
+- **客户端 P3**：
+  - `ExpandedComposer`：压缩中占位可聚焦（独立 `@FocusState`，不上报 `ChatInputFocus`），与编辑器共用 Esc/Tab/⌃C 快捷键；占位出现/消失自动切焦。
+  - `InputBar`：`focusToken` 监听移到容器级，压缩中收到回焦请求时挂起，压缩结束后补回焦。
+  - `InputBar`：压缩占位高度沿用当前草稿（封顶 4 行），多行草稿压缩时不塌缩；压缩中占位优先于语音条显示。
+- **影响文件**：`server/internal/agent/{compaction.go,compaction_flow.go,subagent.go,orchestrator_context.go,ctxflow/blocks.go,ctxflow/resource_zone.go}`、`server/internal/config/config.go`、`server/conf/config.yaml`、`server/internal/appinit/agents.go`、`client/xHelper/xHelper/Shared/Views/{ExpandedComposer.swift,InputBar.swift}`、相关测试与 `docs/design/context-governance/{worker-cost.md,resource-zone-sticky-compaction.md}`、`docs/design/user-profile-v2/design.md`、`docs/design/phase-10-token-optimization.md`。

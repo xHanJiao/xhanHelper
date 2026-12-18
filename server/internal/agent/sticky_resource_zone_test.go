@@ -157,6 +157,13 @@ func TestStickyResourceZone_NotTrimmedAndBudgetFirst(t *testing.T) {
 		if n := strings.Count(xml, "<summaries"); n != 1 {
 			t.Errorf("summary 不应重复注入，got %d:\n%s", n, xml)
 		}
+		// 关闭资源区时 memory/note/event 仍走旧的常规格式化（legacy），不能被 sticky 开关弄丢
+		if !strings.Contains(xml, "<memories") || !strings.Contains(xml, "记忆-a") {
+			t.Errorf("resource_zone 关闭时 memory 仍应按 legacy 格式化注入:\n%s", xml)
+		}
+		if n := strings.Count(xml, "<memory "); n != 4 {
+			t.Errorf("legacy memory 应注入全部 4 条 fresh，实际 %d:\n%s", n, xml)
+		}
 	})
 }
 

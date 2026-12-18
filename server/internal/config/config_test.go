@@ -407,6 +407,9 @@ func TestCompactionConfigEffectiveAndMerge(t *testing.T) {
 	if c.Compaction.EffectiveKeepTokens() != CompactionDefaultKeepTokens || c.Compaction.EffectiveMaxOutputTokens() != CompactionDefaultMaxOutputTokens {
 		t.Errorf("keep/max defaults wrong: %+v", c.Compaction)
 	}
+	if CompactionDefaultMaxOutputTokens != 32000 {
+		t.Errorf("compaction max output default should align opencode 32000, got %d", CompactionDefaultMaxOutputTokens)
+	}
 	zero := 0
 	c.Compaction.ThresholdTokens = &zero
 	if got := c.Compaction.EffectiveThresholdTokens(); got != 0 {

@@ -17,6 +17,7 @@ import (
 )
 
 var (
+	errSummaryTruncated     = errors.New("compaction summary truncated")
 	ErrNothingToCompact     = errors.New("nothing to compact")
 	ErrCompactionInProgress = errors.New("compaction in progress")
 	ErrConversationInactive = errors.New("conversation inactive")
@@ -31,6 +32,11 @@ type compactionSnapshot struct {
 	Tools        []llm.ToolDefinition
 	Temperature  *float64
 	Thinking     *bool
+	// 主循环当前轮 user 消息在 Messages 中的下标与归一化原文（SimpleUserContent 口径 `[时间] 原文`）。
+	// 自动摘要构造请求时用它替换带资源区 XMLContext 的当前 user 消息，与手动/overflow 口径打平；
+	// CurrentUserText 为空表示无需替换（worker 纯 brief / 无当前 user）。
+	CurrentUserIdx  int
+	CurrentUserText string
 }
 
 func cloneMessages(in []llm.Message) []llm.Message {
@@ -160,7 +166,47 @@ func (o *Orchestrator) triggerAutoCompactionIfNeeded(userID, convID string, meas
 	if measured <= 0 || measured < o.compactionThreshold {
 		return
 	}
+	if o.autoCompactionCoolingDown(convID) {
+		log.Printf("[compaction] auto skip: conv=%s cooldown", convID)
+		return
+	}
 	o.startAutoCompaction(userID, convID, measured, snap, final, sessionStartID, throughMsgID)
+}
+
+const compactionAutoFailureCooldown = 10 * time.Minute
+
+// autoCompactionCoolingDown — 自动压缩失败后的 per-conv 冷却，避免每轮/每次续跑重复烧大 prompt。
+func (o *Orchestrator) autoCompactionCoolingDown(convID string) bool {
+	o.compactionFailMu.Lock()
+	defer o.compactionFailMu.Unlock()
+	until, ok := o.compactionFailUntil[convID]
+	if !ok {
+		return false
+	}
+	if !time.Now().Before(until) {
+		delete(o.compactionFailUntil, convID)
+		return false
+	}
+	return true
+}
+
+func (o *Orchestrator) markAutoCompactionFailed(convID string) {
+	cooldown := o.compactionFailCooldown
+	if cooldown <= 0 {
+		cooldown = compactionAutoFailureCooldown
+	}
+	o.compactionFailMu.Lock()
+	if o.compactionFailUntil == nil {
+		o.compactionFailUntil = make(map[string]time.Time)
+	}
+	o.compactionFailUntil[convID] = time.Now().Add(cooldown)
+	o.compactionFailMu.Unlock()
+}
+
+func (o *Orchestrator) clearAutoCompactionFailure(convID string) {
+	o.compactionFailMu.Lock()
+	delete(o.compactionFailUntil, convID)
+	o.compactionFailMu.Unlock()
 }
 
 // startAutoCompaction 尝试启动后台压缩：per-conv 单飞锁 + 全局信号量 2；被占用直接跳过并记日志。
@@ -210,8 +256,10 @@ func (o *Orchestrator) startAutoCompaction(userID, convID string, measuredTokens
 		case errors.Is(err, ErrNothingToCompact), errors.Is(err, ErrAutoCompactionSkip):
 			log.Printf("[compaction] auto skip: conv=%s reason=%v", convID, err)
 		case err != nil:
+			o.markAutoCompactionFailed(convID)
 			log.Printf("[compaction] auto failed: conv=%s elapsed=%v err=%v", convID, time.Since(start), err)
 		default:
+			o.clearAutoCompactionFailure(convID)
 			log.Printf("[compaction] auto ok: conv=%s id=%s tokens_before=%d tokens_after=%d model=%s elapsed=%v",
 				convID, comp.ID, comp.TokensBefore, comp.TokensAfter, comp.Model, time.Since(start))
 		}
@@ -232,7 +280,7 @@ func (o *Orchestrator) initCompactionRuntime() {
 		o.compactionKeepTokens = 15000
 	}
 	if o.compactionMaxOutput <= 0 {
-		o.compactionMaxOutput = 2048
+		o.compactionMaxOutput = 32000
 	}
 }
 
@@ -560,7 +608,7 @@ func (o *Orchestrator) generateCompactionSummary(ctx context.Context, job compac
 	}
 	maxOut := o.compactionMaxOutput
 	if maxOut <= 0 {
-		maxOut = 2048
+		maxOut = 32000
 	}
 	baseReq.MaxTokens = &maxOut
 
@@ -596,6 +644,10 @@ func (o *Orchestrator) generateCompactionSummary(ctx context.Context, job compac
 		}
 		modelName = client.ModelName()
 		if vErr := validateCompactionSummaryResponse(&resp); vErr != nil {
+			// 对齐 opencode：输出被 length 截断直接判失败（不 nudge 重试），避免再烧一次大 prompt。
+			if errors.Is(vErr, errSummaryTruncated) {
+				return "", "", fmt.Errorf("compaction summary invalid: %w", vErr)
+			}
 			if attempt == 0 {
 				log.Printf("[compaction] summary invalid (%v), nudging once (conv=%s)", vErr, job.conversationID)
 				nudged := cloneChatRequestForSummary(req)
@@ -613,10 +665,22 @@ func (o *Orchestrator) generateCompactionSummary(ctx context.Context, job compac
 	return "", "", errors.New("compaction summary: exhausted attempts")
 }
 
+// normalizeCompactionSnapshotUser 把自动快照里当前轮 user 消息从带资源区的 XMLContext
+// 替换为 SimpleUserContent 口径 `[时间] 原文`，与手动/overflow 路径（BuildMessagesForFlash）打平。
+func normalizeCompactionSnapshotUser(msgs []llm.Message, snap *compactionSnapshot) {
+	if snap == nil || snap.CurrentUserText == "" {
+		return
+	}
+	if snap.CurrentUserIdx >= 0 && snap.CurrentUserIdx < len(msgs) {
+		msgs[snap.CurrentUserIdx].Content = snap.CurrentUserText
+	}
+}
+
 func (o *Orchestrator) buildCompactionSummaryRequest(job compactionJob, update bool, instruction string, effectiveHistory []llm.Message) (*llm.ChatRequest, llm.LLMClient, error) {
 	if job.snapshot != nil && job.useWarm {
 		snap := job.snapshot
 		msgs := cloneMessages(snap.Messages)
+		normalizeCompactionSnapshotUser(msgs, snap)
 		if job.finalAssistant != nil {
 			msgs = append(msgs, summaryAssistantMessage(job.finalAssistant))
 		}
@@ -635,6 +699,8 @@ func (o *Orchestrator) buildCompactionSummaryRequest(job compactionJob, update b
 	if client == nil {
 		client = o.flashClient
 	}
+	// 手动/overflow：effectiveHistory 已经 BuildMessagesForFlash 简化（历史/当前 user 均为 `[时间] 原文`），
+	// 无需再做资源区剥离；与自动快照归一化口径一致。
 	msgs := cloneMessages(effectiveHistory)
 	msgs = append(msgs, llm.Message{Role: "user", Content: instruction})
 	req := &llm.ChatRequest{
@@ -671,7 +737,7 @@ func validateCompactionSummaryResponse(resp *llm.Message) error {
 		return errors.New("summary response is empty")
 	}
 	if reason := extractFinishReason(resp.ResponseJSON); reason == "length" || reason == "max_tokens" {
-		return fmt.Errorf("summary response finish_reason=%s (truncated)", reason)
+		return fmt.Errorf("%w: finish_reason=%s (truncated)", errSummaryTruncated, reason)
 	}
 	stripped := stripSummaryWrapping(resp.Content)
 	if missing := validateSummaryHeadings(stripped); len(missing) > 0 {

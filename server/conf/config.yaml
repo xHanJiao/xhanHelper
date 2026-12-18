@@ -126,7 +126,7 @@ raw_contents:
 compaction:
   threshold_tokens: 150000 # 本轮最终 assistant 的 prompt+completion ≥ 阈值触发；<=0 关闭自动（手动仍可用）
   keep_tokens: 15000 # 保留尾段原文预算（tokens）
-  max_output_tokens: 2048 # 摘要输出上限（tokens）
+  max_output_tokens: 32000 # 摘要输出上限（tokens）；对齐 opencode 32k 输出地板（保留会话 thinking，不靠关思考防截断）
 
 vector:
   message_retention_days: 14 # message 向量保留天数，超出则内存逐出 + DB 行删除；<=0 关闭
@@ -192,10 +192,10 @@ retrieval:
     limit: 20 # 记忆召回乘数（chunk=limit*8 / 全量=limit*2），不是事件条数上限
   # 公共资源区：历史消息不再重放检索注入，资源收敛到最新消息（phase-10 任务 B）
   resource_zone:
-    enabled: true
-    budget_chars: 24000 # 总预算帽（UTF-8 字符数，中文 1 字=1）
-    budget_profile: 3000 # profile 预算（稳定画像层；13 字段全满约 2472 字，留余量）
-    budget_summary: 500 # summary 预算
+    enabled: true # 关闭时 sticky profile/summary 仍完整注入资源区
+    budget_chars: 24000 # 总预算帽（UTF-8 字符数，中文 1 字=1）；先扣 sticky（profile/summary）再给可裁剪资源
+    budget_profile: 3000 # 已废弃：profile 为 sticky 块，不参与预算裁剪（保留字段兼容）
+    budget_summary: 500 # 已废弃：summary 为 sticky 块，不参与预算裁剪（保留字段兼容）
     budget_memory: 3000 # memory 预算（只放未聚合的普通记忆）
     budget_note: 0 # note 预算（笔记不再注入资源区）
     budget_event: 18000 # 事件区预算（全量列表 + 命中附记忆）

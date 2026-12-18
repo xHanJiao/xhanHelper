@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -181,12 +182,10 @@ func (o *Orchestrator) buildSummaryPackets(ctx context.Context, req *RunRequest)
 	return pkts
 }
 
-// buildStableContextXML 构建稳定上下文（画像 + 近期摘要）的 XML，注入 system prompt。
-// 两类内容会话内基本不变（画像只在后台提取更新时变、摘要在会话边界变化），
-// 放进 system prompt 使请求前缀字节稳定 → Prompt Cache 全程命中。
-// 预算沿用资源区配置的 Profile/Summary 预算，总帽 = 两者之和；确定性排序（profile 按 key、summary 按时间）。
-// 依赖仓库为 nil 时（replay/测试场景）跳过，返回空串。
-func (o *Orchestrator) buildStableContextXML(ctx context.Context, req *RunRequest) string {
+// buildStickyResourceXML 构建资源区 sticky 块（profile + 会话摘要）：每轮 fresh 重建、
+// 固定完整注入资源区最前，不参与任何预算/配额裁剪（也不随 resource_zone.enabled 关闭）。
+// 确定性排序（profile 按层/字段、summary 按时间）；依赖仓库为 nil 时（replay/测试场景）跳过，返回空串。
+func (o *Orchestrator) buildStickyResourceXML(ctx context.Context, req *RunRequest) string {
 	var pkts []retrieval.ContextPacket
 	if o.summaryRepo != nil {
 		pkts = append(pkts, o.buildSummaryPackets(ctx, req)...)
@@ -197,9 +196,6 @@ func (o *Orchestrator) buildStableContextXML(ctx context.Context, req *RunReques
 	if len(pkts) == 0 {
 		return ""
 	}
-	budgets := o.resourceZoneBudgets
-	total := budgets.Profile + budgets.Summary
-	pkts = ctxflow.BudgetResourceZone(pkts, budgets, total)
 	return ctxflow.FormatResourceZone(pkts)
 }
 
@@ -219,10 +215,13 @@ func (o *Orchestrator) buildUserMessage(
 		extraPackets = append(extraPackets, ctxflow.NoticePacket(req.ModeNotice))
 	}
 
-	// —— 公共资源区：资源类检索结果（memory/note/event）收敛到资源区 ——
+	// —— 资源区 sticky 块：profile + 会话摘要，每轮 fresh 重建，固定完整贴入（不参与裁剪） ——
+	stickyXML := o.buildStickyResourceXML(ctx, req)
+
+	// —— 公共资源区可裁剪部分：memory/note/event/recent 走 merge → quota → 预算 ——
 	// 增量式：只解析上一条消息的 XMLContext + 本轮检索 merge（去重 → quota → 预算帽），
 	// 历史消息重放不再携带注入资源（BuildMessagesForFlash 已简化）。
-	// profile/summary 已移入 system prompt 稳定上下文，不再进资源区。
+	// 总预算先扣 sticky 字符数，剩余给可裁剪部分；sticky 自身超预算仍完整注入，可裁剪部分清空。
 	var zoneXML string
 	var zonePkts []retrieval.ContextPacket
 	if o.resourceZoneEnabled {
@@ -251,42 +250,61 @@ func (o *Orchestrator) buildUserMessage(
 			zoneFresh,
 			o.resourceZoneQuotas,
 		)
-		zonePkts = ctxflow.BudgetResourceZone(zonePkts, o.resourceZoneBudgets, o.resourceZoneBudget)
+		if o.resourceZoneBudget > 0 {
+			trimmableBudget := o.resourceZoneBudget - utf8.RuneCountInString(stickyXML)
+			if trimmableBudget <= 0 {
+				zonePkts = nil // sticky 超总预算：可裁剪部分清空
+			} else {
+				zonePkts = ctxflow.BudgetResourceZone(zonePkts, o.resourceZoneBudgets, trimmableBudget)
+			}
+		} else {
+			zonePkts = ctxflow.BudgetResourceZone(zonePkts, o.resourceZoneBudgets, 0)
+		}
 		if len(zonePkts) > 0 {
 			zoneXML = ctxflow.FormatResourceZone(zonePkts)
 		}
 	}
 
 	// 非资源类 packets（history/datetime/notice）+ user_query 走常规格式化。
-	// 资源类 packets 已进资源区，从常规注入中剔除（避免重复）。
-	var packets map[string][]retrieval.ContextPacket
-	if zoneXML != "" {
-		packets = make(map[string][]retrieval.ContextPacket)
-		for _, pkt := range extraPackets {
-			switch pkt.Type {
-			case ctxflow.TypeMemory, ctxflow.TypeNote, ctxflow.TypeSummary, ctxflow.TypeProfile:
+	// 资源区已覆盖的类型从常规注入中剔除（避免重复）；resource_zone 关闭时
+	// memory/note/event 仍走旧的常规格式化（legacy），但 sticky 的 profile/summary 始终不进常规注入。
+	packets := make(map[string][]retrieval.ContextPacket)
+	for _, pkt := range extraPackets {
+		switch pkt.Type {
+		case ctxflow.TypeProfile, ctxflow.TypeSummary:
+			continue
+		case ctxflow.TypeMemory, ctxflow.TypeNote:
+			if o.resourceZoneEnabled {
 				continue
 			}
-			packets[pkt.Type] = append(packets[pkt.Type], pkt)
 		}
-		if retrieveResult != nil {
-			for typ, pkts := range retrieveResult.Packets {
-				switch typ {
-				case ctxflow.TypeMemory, ctxflow.TypeNote, ctxflow.TypeSummary, ctxflow.TypeEvent:
+		packets[pkt.Type] = append(packets[pkt.Type], pkt)
+	}
+	if retrieveResult != nil {
+		for typ, pkts := range retrieveResult.Packets {
+			switch typ {
+			case ctxflow.TypeProfile, ctxflow.TypeSummary:
+				continue // sticky 已覆盖（避免 retrieval summary 与 attach summary 重复）
+			case ctxflow.TypeMemory, ctxflow.TypeNote, ctxflow.TypeEvent:
+				if o.resourceZoneEnabled {
 					continue
 				}
-				packets[typ] = append(packets[typ], pkts...)
 			}
+			packets[typ] = append(packets[typ], pkts...)
 		}
-	} else {
-		packets = ctxflow.MergePackets(retrieveResult, extraPackets...)
 	}
 
 	userContent := o.contextFormatter.FormatUserMessage(packets, req.UserMessageContent)
-	if zoneXML != "" {
-		// 资源区放最前（显式工作记忆），与常规块 + user_query 拼接
-		userContent = zoneXML + "\n" + userContent
+	// 拼接顺序：sticky（profile/summaries）→ 可裁剪资源区 → 常规块（history）→ datetime/notice/user_query
+	parts := make([]string, 0, 3)
+	if stickyXML != "" {
+		parts = append(parts, stickyXML)
 	}
+	if zoneXML != "" {
+		parts = append(parts, zoneXML)
+	}
+	parts = append(parts, userContent)
+	userContent = strings.Join(parts, "\n")
 	userMsg.XMLContext = &userContent
 
 	// 记忆 confirm_count（口径 B）：本轮 fresh 命中且进入最终注入上下文的，各 +1

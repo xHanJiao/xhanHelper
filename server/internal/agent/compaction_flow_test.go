@@ -81,7 +81,7 @@ func setupCompactionEnv(t *testing.T, mock *compactMockLLM) (*Orchestrator, *ser
 		compRepo:             compRepo,
 		compactionThreshold:  100,
 		compactionKeepTokens: 15000,
-		compactionMaxOutput:  2048,
+		compactionMaxOutput:  32000,
 		compactionTimeout:    5 * time.Second,
 		compactionLocks:      newCompactionLockSet(),
 		compactionSem:        make(chan struct{}, 2),
@@ -165,8 +165,8 @@ func TestExecuteCompaction_AutoWarmPrefixAndBoundary(t *testing.T) {
 	if req.SystemPrompt != "SYS-PROMPT" || len(req.Tools) != 1 || req.Temperature == nil || *req.Temperature != 0.7 || req.Thinking == nil || !*req.Thinking {
 		t.Fatalf("snapshot params not preserved: sys=%q tools=%d temp=%v thinking=%v", req.SystemPrompt, len(req.Tools), req.Temperature, req.Thinking)
 	}
-	if req.MaxTokens == nil || *req.MaxTokens != 2048 {
-		t.Fatalf("MaxTokens should be 2048, got %v", req.MaxTokens)
+	if req.MaxTokens == nil || *req.MaxTokens != 32000 {
+		t.Fatalf("MaxTokens should be 32000, got %v", req.MaxTokens)
 	}
 	if len(mock.ctxs) != 1 || mock.ctxs[0].SubCategory != llmcost.SubCompaction || mock.ctxs[0].ConvID != "c1" {
 		t.Fatalf("scenario wrong: %+v", mock.ctxs)
@@ -227,6 +227,12 @@ func TestExecuteCompaction_ManualNothingAndSuccess(t *testing.T) {
 	req := mock.reqs[0]
 	if req.SystemPrompt == "" {
 		t.Error("manual summary should build system prompt")
+	}
+	if req.Thinking != nil {
+		t.Errorf("manual summary should leave Thinking=nil (inherit provider default, do not disable), got %v", *req.Thinking)
+	}
+	if req.MaxTokens == nil || *req.MaxTokens != 32000 {
+		t.Errorf("manual summary MaxTokens should be 32000, got %v", req.MaxTokens)
 	}
 	if len(req.Tools) == 0 {
 		t.Error("manual summary should include server tools for current mode")
@@ -362,18 +368,21 @@ func TestCompactSummary_NudgeOnceAndValidation(t *testing.T) {
 		t.Fatalf("nudge must happen exactly once, calls=%d", len(mock2.reqs))
 	}
 
-	// finish_reason=length 判失败（即使 heading 齐全），nudge 后仍 length → 不落行
+	// finish_reason=length 判失败（即使 heading 齐全）且直接失败不 nudge（对齐 opencode）→ 不落行
 	lengthResp := func(context.Context, *llm.ChatRequest) (llm.Message, error) {
 		rj := `{"choices":[{"finish_reason":"length"}]}`
 		return llm.Message{Content: okSummary("cut"), ResponseJSON: &rj}, nil
 	}
-	mock3 := &compactMockLLM{steps: []func(context.Context, *llm.ChatRequest) (llm.Message, error){lengthResp, lengthResp}}
+	mock3 := &compactMockLLM{steps: []func(context.Context, *llm.ChatRequest) (llm.Message, error){lengthResp}}
 	o3, msgRepo3, compRepo3, db3 := setupCompactionEnv(t, mock3)
 	seedCompactionConv(t, db3, "c6")
 	seedConvMsg(t, msgRepo3, "c6", "u1", "user", "q", t0)
 	seedConvMsg(t, msgRepo3, "c6", "a1", "assistant", "a", t0.Add(time.Second))
 	if _, err := o3.executeCompaction(context.Background(), compactionJob{userID: "u1", conversationID: "c6", triggerMode: model.CompactionTriggerAuto, measuredTokens: 500, useWarm: true, snapshot: &compactionSnapshot{Client: mock3}, finalAssistant: &llm.Message{Content: "a"}}); err == nil {
 		t.Fatal("finish_reason=length must fail")
+	}
+	if len(mock3.reqs) != 1 {
+		t.Fatalf("finish_reason=length must fail without nudge, calls=%d", len(mock3.reqs))
 	}
 	if latest, _ := compRepo3.LatestByConversation(context.Background(), "c6"); latest != nil {
 		t.Fatalf("length-truncated summary must not write row: %+v", latest)
@@ -802,7 +811,7 @@ func TestRunSubAgent_CompletedTriggersAutoCompaction(t *testing.T) {
 	orch.compRepo = compRepo
 	orch.compactionThreshold = 100
 	orch.compactionKeepTokens = 5
-	orch.compactionMaxOutput = 2048
+	orch.compactionMaxOutput = 32000
 	orch.compactionTimeout = 5 * time.Second
 	orch.compactionLocks = newCompactionLockSet()
 	orch.compactionSem = make(chan struct{}, 2)
@@ -1228,5 +1237,64 @@ func TestRunOneRound_StreamErrorFrameOverflowsRetriesOnce(t *testing.T) {
 	}
 	if !sawError {
 		t.Fatal("second stream overflow should emit error event")
+	}
+}
+
+func TestAutoCompactionFailureCooldownAndManualBypass(t *testing.T) {
+	lengthResp := func(context.Context, *llm.ChatRequest) (llm.Message, error) {
+		rj := `{"choices":[{"finish_reason":"length"}]}`
+		return llm.Message{Content: okSummary("cut"), ResponseJSON: &rj}, nil
+	}
+	mock := &compactMockLLM{steps: []func(context.Context, *llm.ChatRequest) (llm.Message, error){lengthResp}}
+	o, msgRepo, compRepo, db := setupCompactionEnv(t, mock)
+	o.compactionKeepTokens = 5
+	seedCompactionConv(t, db, "c-cool")
+	t0 := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	long := strings.Repeat("长内容", 100)
+	seedConvMsg(t, msgRepo, "c-cool", "u1", "user", "q", t0)
+	seedConvMsg(t, msgRepo, "c-cool", "a1", "assistant", long, t0.Add(time.Second))
+	snap := &compactionSnapshot{Client: mock, SystemPrompt: "SYS", Messages: []llm.Message{{Role: "user", Content: "q"}}}
+	final := &llm.Message{Role: "assistant", Content: "a"}
+
+	// 第一次自动压缩失败（length 直接失败，只 1 次 LLM 调用）→ 记录冷却
+	o.triggerAutoCompactionIfNeeded("u1", "c-cool", 500, snap, final, "", "")
+	o.waitCompactions()
+	if len(mock.reqs) != 1 {
+		t.Fatalf("first auto failure should call LLM once, got %d", len(mock.reqs))
+	}
+	if !o.autoCompactionCoolingDown("c-cool") {
+		t.Fatal("failed auto compaction should enter cooldown")
+	}
+	if latest, _ := compRepo.LatestByConversation(context.Background(), "c-cool"); latest != nil {
+		t.Fatalf("failed auto compaction must not write row: %+v", latest)
+	}
+
+	// 冷却中再次触发自动压缩：直接跳过，不再调 LLM
+	o.triggerAutoCompactionIfNeeded("u1", "c-cool", 500, snap, final, "", "")
+	o.waitCompactions()
+	if len(mock.reqs) != 1 {
+		t.Fatalf("cooling auto compaction should skip, calls=%d", len(mock.reqs))
+	}
+
+	// 手动压缩不受冷却限制；成功后清除冷却
+	mock.steps = append(mock.steps, func(context.Context, *llm.ChatRequest) (llm.Message, error) {
+		return llm.Message{Content: okSummary("manual-ok")}, nil
+	})
+	if _, err := o.CompactConversationNow("u1", "c-cool", ManualCompactionOptions{Mode: "work"}); err != nil {
+		t.Fatalf("manual compaction should bypass cooldown: %v", err)
+	}
+	if o.autoCompactionCoolingDown("c-cool") {
+		t.Fatal("manual success should clear auto cooldown")
+	}
+
+	// 冷却到期自动解除
+	o.compactionFailCooldown = 10 * time.Millisecond
+	o.markAutoCompactionFailed("c-exp")
+	if !o.autoCompactionCoolingDown("c-exp") {
+		t.Fatal("fresh failure should cool down")
+	}
+	time.Sleep(20 * time.Millisecond)
+	if o.autoCompactionCoolingDown("c-exp") {
+		t.Fatal("cooldown should expire")
 	}
 }

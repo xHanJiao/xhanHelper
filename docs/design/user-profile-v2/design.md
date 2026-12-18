@@ -20,7 +20,7 @@
 | 更新语义 | **整字段替换**：LLM 每次输出该字段完整列表，没提到的即判过时；旧行标 outdated | `agent/profile_worker.go:378` |
 | 抽取输入 | **只有本 session 的 user 消息** + 现有 active facts。不看 assistant、不看事件、不看历史 | `agent/profile_worker.go:590` |
 | 抽取时机 | session_end（post-chat 组），与 event worker 并行独立跑 | `appinit/agents.go:163` |
-| 注入 | profile + summary 进 **system prompt 稳定上下文**，每轮全量注入 | `agent/orchestrator.go:788` |
+| 注入 | profile + summary 进 **user 消息资源区 sticky 块**（每轮 fresh 重建、固定完整注入、不参与预算裁剪；system prompt 纯静态） | `agent/orchestrator_context.go`（`buildStickyResourceXML`/`buildUserMessage`） |
 | 预算 | profile **1600 字**（per-type），profile+summary 总帽 2100 | `config/config.go:902` |
 | 超限策略 | **按字段整块丢弃**：`list = list[1:]` 从头部砍 | `agent/ctxflow/resource_zone.go:494` |
 | 字段顺序 | 按字段名 UTF-8 码位升序 | `agent/orchestrator.go:1005` |
@@ -111,8 +111,7 @@
 因此 `budget_profile` 从 1600 提到 **3000**（`conf/config.yaml:172` + `config/config.go:902` 默认值 + `ctxflow.DefaultZoneBudgets`）：
 
 - 3000 覆盖最坏情况（2472）仍有 ~500 字余量，以后加字段不必再改预算
-- 便于理解的口径：预算单位是**字符数（rune）**不是 token。3000 个中文字约 2000 token，且这段进的是 **system prompt 前缀**，DeepSeek 前缀缓存命中后基本不重复计费；真正的成本是首次构建，不是每轮
-- 稳定上下文总帽 = profile + summary = **3400**，不与 user 消息侧的资源区总预算冲突
+- 便于理解的口径：预算单位是**字符数（rune）**不是 token。3000 个中文字约 2000 token；2026-12-18 起 profile/summary 迁回 **user 消息资源区 sticky 块**（不参与任何预算裁剪，固定完整注入；`budget_profile`/`budget_summary` 字段保留兼容但已废弃）
 
 ---
 
@@ -121,7 +120,7 @@
 ### 4.1 分层排序 + 从尾部丢弃（P0）
 
 - `ProfileFieldDef` 增加 `Layer int`（A=0 … F=5），排序键 = `(Layer, Field)`，保证**确定性**（缓存友好）且身份字段永远在最前。
-- `BudgetResourceZone` 对 `TypeProfile` 改为**从尾部丢弃**（丢 E/F 层，保 A/B/C 层）；总预算兜底阶段同理。其余类型保持原逻辑。
+- ~~`BudgetResourceZone` 对 `TypeProfile` 改为**从尾部丢弃**（丢 E/F 层，保 A/B/C 层）；总预算兜底阶段同理。~~ 2026-12-18 起 profile 为 sticky 块（固定完整注入），不再参与任何预算裁剪；排序仍按 `(Layer, Field)` 保留。
 - 因为每字段在写入时已受 `MaxLen × MaxFacts` 约束，单字段长度天然有界，不需要"条级截断"这种新机制。
 - 两处排序要一起改：`orchestrator.buildProfilePackets`（生成）与 `ctxflow.sortPacketsByType`（解析历史 XML 时）——统一走 `profilefield.SortKey(field)`，避免两处漂移。
 
@@ -352,7 +351,7 @@ server/data/profile-backup-<user8>-<YYYYMMDD-HHMMSS.纳秒>.json   // BJ 时间
 | 用户行豁免逻辑与整字段替换耦合 | 可能出现重复行 | 写入前按文本归一化去重；单测覆盖 |
 | 定时重写与增量并发写同一字段 | 后写覆盖先写 | 同一用户串行（复用现有 worker 组内串行语义），重写前重新读一次 active |
 | 「重要关系」保持 10×80，最多占 800 字预算 | 其余字段被压 | 预算提到 3000 后最坏仍有余量；它本来也是未来要整体替换的字段 |
-| 预算提到 3000 增加 prompt 成本 | 首次构建 +~2000 token | 这段在 system prompt 前缀里，命中前缀缓存后不再重复计费 |
+| 预算提到 3000 增加 prompt 成本 | 每次请求约 +2000 token（资源区 sticky，不再随 system 前缀命中） | sticky 固定完整注入、不参与裁剪；成本由资源区总预算统一结算 |
 | 旧字段名不搬，会与新字段并存并持续注入 | 画像里同时出现「饮食习惯」「饮食偏好」 | P0 必须含字段搬家（§6.1），且 `buildProfilePackets` 增加白名单过滤兜底 |
 | 备份 JSON 含真实个人数据 | 误提交进仓库 | 固定落 `server/data/`（已 gitignore），文件名带日期，不放进 `docs/` |
 | 重建是写 prod 库的一次性操作 | 不可逆 | 默认 dry-run；`--write` 需 `CONFIRM_PROD=yes`；先做 §6.2 备份 |
@@ -398,3 +397,18 @@ server/data/profile-backup-<user8>-<YYYYMMDD-HHMMSS.纳秒>.json   // BJ 时间
   `ProfileSettingsView` 改由右栏首页右下角「更多 → 我的画像」打开，仍是主窗 sheet，
   沿用 `SettingsCard` / `SettingsStyle`，不改画像数据与编辑逻辑。
 - 影响：`Shared/Views/SidebarHomeView.swift`（`HomeMoreMenu`）、`xHelperMac/App.swift`。
+
+### 2026-12-18 · profile + summary 迁回资源区 sticky 块
+
+- 背景：profile/summary 放在 system prompt 会让画像/摘要更新打爆整段前缀缓存，且会被
+  compaction 摘要输入当对话内容总结（污染 checkpoint）。方案见
+  `docs/design/context-governance/resource-zone-sticky-compaction.md`。
+- 新行为：profile + 会话摘要改为 user 消息资源区最前的 **sticky 块**，每轮 fresh 重建、
+  固定完整注入，**不参与任何预算/配额裁剪**（`budget_profile`/`budget_summary` 标 deprecated
+  不再生效；总预算先扣 sticky 字符数再给 memory/note/event/recent）；`ParseResourceZone`
+  忽略上一条 XML 里的 profile/summary；`resource_zone.enabled=false` 时 sticky 仍注入。
+- system prompt 变回纯静态（`promptbuilder` 删除 `StableContextXML`/`ContextProvider`）；
+  `buildStableContextXML` 改为 `buildStickyResourceXML`（只在 `buildUserMessage` 里用）。
+- 影响：`agent/orchestrator_context.go`、`agent/orchestrator.go`、`agent/compaction_flow.go`、
+  `agent/promptbuilder/{builder.go,types.go}`（删 `stable_context.go`）、
+  `agent/ctxflow/resource_zone.go`、`config/config.go`、`conf/config.yaml`。

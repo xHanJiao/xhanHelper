@@ -21,25 +21,14 @@ type StaticProvider interface {
 	Render(ctx context.Context) string
 }
 
-// ==================== ContextProvider ====================
-
-// ContextProvider — 动态上下文注入槽（per-run 可变内容，区别于常量 StaticProvider）。
-// 渲染所需数据由调用方经 BuildOptions 传入（如 StableContextXML），
-// provider 只负责定位与装配，不自行取数（取数留在 orchestrator）。
-type ContextProvider interface {
-	Name() string
-	SectionTitle() string
-	Render(ctx context.Context, opts BuildOptions) string
-}
-
 // ==================== Build ====================
 
 // BuildOptions — Build() 的入参，只含静态 prompt 所需字段。
+// 动态内容（画像/摘要/检索资源）不进 system prompt，统一注入当前 user 消息的资源区。
 type BuildOptions struct {
-	UserID           string // 用于 PromptResolver
-	AgentPrompt      string // 可选 agent 覆盖
-	Mode             string // 会话模式（保留字段；system prompt 不再按模式切换，plan 限制在执行层 + user 消息 ModeNotice）
-	StableContextXML string // 稳定上下文（画像+摘要）渲染后的 XML，会话内字节稳定，缓存友好
+	UserID      string // 用于 PromptResolver
+	AgentPrompt string // 可选 agent 覆盖
+	Mode        string // 会话模式（保留字段；system prompt 不再按模式切换，plan 限制在执行层 + user 消息 ModeNotice）
 	// BriefAnswer 本轮要求精简回答（≤500 字）。逐轮可变 —— 见 builder.go 里关于前缀缓存的说明。
 	BriefAnswer bool
 	// VoiceMode 本轮是语音对话：注入口语化、无 markdown、短回答约束（回答会被朗读）。

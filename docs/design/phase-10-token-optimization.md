@@ -288,3 +288,23 @@ outline 偏移/条数/标题截断、标题 50 字边界与 update 不传 title 
     用户点击 → `POST /api/reminders/:id/ack`（插 `trigger_message` 拉回会话）
   - 连带删除已无调用方的 `ReminderRepo.ListUpcoming` / `ListExpiredUnmentioned` / `MarkMentioned`
     与工具函数 `mark_reminder_mentioned`；`mentioned_at` 列保留（客户端 Codable 解它）
+
+- **2026-12-18：profile + 会话摘要迁回资源区 sticky 块 + 总预算先扣 sticky**
+  （方案见 `docs/design/context-governance/resource-zone-sticky-compaction.md`）：
+  - 此前 profile/summary 放在 system prompt「稳定上下文」，更新会使整段 system 前缀缓存失效，
+    且被自动/手动 compaction 摘要输入当对话内容总结（checkpoint 固化旧画像/旧事件）。
+  - 现在：`buildStickyResourceXML` 每轮 fresh 构建 `<profile>` + `<summaries>` 作为 sticky 块，
+    固定放在当前 user 消息资源区最前，**不参与 `MergeResourceZone` 的 quota / per-type 预算 /
+    总预算裁剪**（`budget_profile`/`budget_summary` 标 deprecated 保留兼容）；总预算按
+    `trimmableBudget = max(0, budget_chars - stickyChars)` 给 memory/note/event/recent，sticky 超总预算
+    仍完整注入、可裁剪部分清空；`resource_zone.enabled=false` 时 sticky 仍注入。
+  - `ParseResourceZone` 忽略上一条 XML 的 profile/summaries（只携带 memory/note/event/recent）。
+  - system prompt 变回纯静态（`promptbuilder` 删除 `StableContextXML`/`ContextProvider`）。
+  - compaction 自动/手动摘要输入打平：自动快照记录当前 user 原文与下标、摘要请求把当前 user
+    `XMLContext` 替换为 `SimpleUserContent` 口径 `[时间] 原文`；手动/overflow 继续走
+    `BuildMessagesForFlash` 简化；`buildSummaryPrompt` 增加「只总结实际对话，注入资源不是对话内容」
+    规则。
+  - 影响文件：`agent/orchestrator_context.go`、`agent/orchestrator.go`、`agent/orchestrator_react.go`、
+    `agent/compaction.go`、`agent/compaction_flow.go`、`agent/compaction_tail.go`、
+    `agent/ctxflow/resource_zone.go`、`agent/promptbuilder/{builder.go,types.go}`（删 `stable_context.go`）、
+    `config/config.go`、`conf/config.yaml`。

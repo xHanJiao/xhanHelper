@@ -250,6 +250,14 @@ func TestSummaryPromptAndValidation(t *testing.T) {
 	if !strings.Contains(buildSummaryPrompt(true), "合并更新") || strings.Contains(buildSummaryPrompt(false), "合并更新") {
 		t.Error("update/first prompt variants not distinguished")
 	}
+	for _, update := range []bool{false, true} {
+		p := buildSummaryPrompt(update)
+		for _, want := range []string{"只总结用户与助手的实际对话", "不要抄进摘要", "<profile>", "<summaries>", "<events>", "<memories>"} {
+			if !strings.Contains(p, want) {
+				t.Errorf("update=%v prompt should forbid summarizing injected context (%q)", update, want)
+			}
+		}
+	}
 	var full strings.Builder
 	for _, h := range requiredSummaryHeadings {
 		full.WriteString(h + "\ncontent\n")

@@ -125,8 +125,10 @@ type reactState struct {
 	extraExcludes []string
 
 	// compaction 快照/末尾状态：lastMainSnapshot 每轮主请求前更新；finalAssistant/finalUsage 仅在
-	// 最终 assistant 落库时写入；turnStartIdx = 本轮 user 消息在 msgs 中的下标（overflow 恢复用）。
+	// 最终 assistant 落库时写入；turnStartIdx = 本轮 user 消息在 msgs 中的下标（overflow 恢复用）；
+	// currentUserText = 本轮 user 原文归一化口径（SimpleUserContent，自动压缩摘要替换资源区用）。
 	lastMainSnapshot   *compactionSnapshot
+	currentUserText    string
 	finalAssistant     *llm.Message
 	finalUsage         *llm.Usage
 	turnStartIdx       int
@@ -208,6 +210,9 @@ type Orchestrator struct {
 	compactionLocks         *compactionLockSet
 	compactionSem           chan struct{}
 	compactionWG            sync.WaitGroup
+	compactionFailMu        sync.Mutex
+	compactionFailUntil     map[string]time.Time
+	compactionFailCooldown  time.Duration // 自动压缩失败冷却；<=0 用默认 10 分钟
 
 	// 摘要附着控制
 	summaryAttachCount        int
@@ -269,7 +274,7 @@ type OrchestratorConfig struct {
 	CompRepo                  *service.ConversationCompactionRepo
 	CompactionThresholdTokens int  // 自动压缩阈值（<=0 关闭自动；手动仍可用）
 	CompactionKeepTokens      int  // 保留尾段预算（默认 15000）
-	CompactionMaxOutputTokens int  // 摘要输出上限（默认 2048）
+	CompactionMaxOutputTokens int  // 摘要输出上限（默认 32000）
 	BackgroundTasksDisabled   bool // server.disable_background_tasks=true：不自动发起压缩
 	ProfileFactRepo           *service.UserProfileFactRepo
 	ImageStore                *service.ImageStore // 图床（图片输入：懒补 file_id、标记引用）
@@ -397,16 +402,14 @@ func (o *Orchestrator) Run(ctx context.Context, req *RunRequest) (<-chan *llm.St
 
 	log.Printf("[orch] run start: model=%s, msgs=%d, client_tools=%d", o.pickClient(req).ModelName(), len(req.Messages), len(req.ClientTools))
 
-	// 1. 静态 system prompt + 稳定上下文（画像+摘要，会话内字节稳定）
+	// 1. 纯静态 system prompt（画像/摘要等动态内容注入 user 消息资源区，不进 system prompt）
 	// P3 起主循环工具集固定，客户端工具完整定义随请求体下发，不再注入客户端目录。
-	stableXML := o.buildStableContextXML(ctx, req)
 	result, err := o.systemPromptBuilder.Build(ctx, promptbuilder.BuildOptions{
-		UserID:           req.UserID,
-		AgentPrompt:      req.AgentSystemPrompt,
-		Mode:             req.Mode,
-		StableContextXML: stableXML,
-		BriefAnswer:      req.BriefAnswer,
-		VoiceMode:        req.VoiceMode,
+		UserID:      req.UserID,
+		AgentPrompt: req.AgentSystemPrompt,
+		Mode:        req.Mode,
+		BriefAnswer: req.BriefAnswer,
+		VoiceMode:   req.VoiceMode,
 	})
 	if err != nil {
 		log.Printf("[orch] prompt build error: %v", err)

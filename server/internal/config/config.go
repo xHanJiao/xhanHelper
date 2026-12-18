@@ -135,13 +135,13 @@ type RawContentsConfig struct {
 type CompactionConfig struct {
 	ThresholdTokens *int `yaml:"threshold_tokens"`  // 自动触发阈值（tokens）；nil=默认 150000，<=0 关闭自动
 	KeepTokens      int  `yaml:"keep_tokens"`       // 保留尾段预算（tokens）；0=默认 15000
-	MaxOutputTokens int  `yaml:"max_output_tokens"` // 摘要输出上限（tokens）；0=默认 2048
+	MaxOutputTokens int  `yaml:"max_output_tokens"` // 摘要输出上限（tokens）；0=默认 32000（对齐 opencode 32k 输出地板）
 }
 
 const (
 	CompactionDefaultThresholdTokens = 150000
 	CompactionDefaultKeepTokens      = 15000
-	CompactionDefaultMaxOutputTokens = 2048
+	CompactionDefaultMaxOutputTokens = 32000
 	// CompactionWindowReserveTokens — 阈值夹到模型窗口时预留的 token 余量。
 	CompactionWindowReserveTokens = 16000
 )
@@ -419,10 +419,10 @@ type RetrievalConfig struct {
 
 // ResourceZoneConfig — 公共资源区配置
 type ResourceZoneConfig struct {
-	Enabled       bool `yaml:"enabled"`        // 是否启用资源区（历史消息不再重放 XML）
-	BudgetChars   int  `yaml:"budget_chars"`   // 总预算帽（UTF-8 字符数，中文 1 字=1）
-	BudgetProfile int  `yaml:"budget_profile"` // profile 每类型预算（chars），默认 3000
-	BudgetSummary int  `yaml:"budget_summary"` // summary 预算，默认 800
+	Enabled       bool `yaml:"enabled"`        // 是否启用资源区（历史消息不再重放 XML；关闭时 sticky profile/summary 仍注入）
+	BudgetChars   int  `yaml:"budget_chars"`   // 总预算帽（UTF-8 字符数，中文 1 字=1）；先扣 sticky（profile/summary）再给可裁剪资源
+	BudgetProfile int  `yaml:"budget_profile"` // Deprecated: profile 为 sticky 块（固定完整注入），不再参与预算裁剪；保留字段兼容
+	BudgetSummary int  `yaml:"budget_summary"` // Deprecated: summary 为 sticky 块（固定完整注入），不再参与预算裁剪；保留字段兼容
 	BudgetMemory  int  `yaml:"budget_memory"`  // memory 预算，默认 3000
 	BudgetNote    int  `yaml:"budget_note"`    // note 预算，默认 0（笔记不再注入）
 	BudgetEvent   int  `yaml:"budget_event"`   // 事件区预算，默认 18000

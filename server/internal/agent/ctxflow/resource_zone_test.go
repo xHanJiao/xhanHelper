@@ -27,8 +27,9 @@ const samplePrevXML = `<memories description="记忆">
 
 func TestParseResourceZone_ExtractsResourceBlocks(t *testing.T) {
 	pkts := ParseResourceZone(samplePrevXML)
-	if len(pkts) != 4 {
-		t.Fatalf("expected 4 packets (2 mem + 1 note + 1 summary), got %d", len(pkts))
+	// summary 为 sticky 块，解析时忽略；只提取可裁剪资源（2 mem + 1 note）
+	if len(pkts) != 3 {
+		t.Fatalf("expected 3 packets (2 mem + 1 note, summary ignored), got %d", len(pkts))
 	}
 	// memory
 	if pkts[0].ID != "m1" || pkts[0].Type != TypeMemory {
@@ -37,13 +38,10 @@ func TestParseResourceZone_ExtractsResourceBlocks(t *testing.T) {
 	if em, ok := pkts[0].Meta.(retrieval.EntityMeta); !ok || em.Topic != "健身" || em.Content != "每天早上跑步五公里" {
 		t.Errorf("memory meta wrong: %+v", pkts[0].Meta)
 	}
-	// summary meta
-	sm, ok := pkts[3].Meta.(retrieval.SummaryMeta)
-	if !ok || sm.SummaryID != "s1" || sm.ParentSummaryID != "p0" || sm.CoverFromMsgID != "a1" || sm.Topics != "t1,t2" {
-		t.Errorf("summary meta wrong: %+v", pkts[3].Meta)
-	}
-	if !sm.CreatedAt.Equal(time.Date(2026, 7, 24, 17, 27, 0, 0, time.UTC)) && sm.CreatedAt.IsZero() {
-		t.Errorf("summary created_at parse failed: %v", sm.CreatedAt)
+	for _, p := range pkts {
+		if p.Type == TypeSummary || p.Type == TypeProfile {
+			t.Errorf("sticky type %s must not be parsed from previous XMLContext", p.Type)
+		}
 	}
 }
 
@@ -130,18 +128,19 @@ func TestMergeResourceZone_TypeGroupedOrder(t *testing.T) {
 		{ID: "m1", Type: TypeMemory, Text: "m1"},
 	}
 	fresh := []retrieval.ContextPacket{
-		{ID: "s1", Type: TypeSummary, Text: "s1"},
+		{ID: "s1", Type: TypeSummary, Text: "s1"}, // sticky：不进 merge
 		{ID: "n1", Type: TypeNote, Text: "n1"},
+		{ID: "r1", Type: TypeRecent, Text: "r1"},
 	}
 	out := MergeResourceZone(prev, fresh, DefaultZoneQuotas())
-	// zoneTypeOrder: summary, memory, note, theme
+	// zoneTypeOrder: recent, memory, note（summary 为 sticky 被忽略）
 	var types []string
 	for _, p := range out {
 		types = append(types, p.Type)
 	}
 	got := strings.Join(types, ",")
-	if got != "summary,memory,note" {
-		t.Errorf("expected summary,memory,note got %s", got)
+	if got != "recent,memory,note" {
+		t.Errorf("expected recent,memory,note got %s", got)
 	}
 }
 
@@ -225,10 +224,10 @@ func TestFormatResourceZone_PreservesOrder(t *testing.T) {
 	if si < 0 || mi < 0 || si > mi {
 		t.Errorf("order wrong: summaries idx=%d memories idx=%d\n%s", si, mi, xml)
 	}
-	// round-trip：编码后再解析应还原
+	// round-trip：summary 为 sticky 不从上一条携带，解析只还原可裁剪的 memory
 	reparsed := ParseResourceZone(xml)
-	if len(reparsed) != 2 {
-		t.Fatalf("round-trip failed: got %d packets", len(reparsed))
+	if len(reparsed) != 1 || reparsed[0].Type != TypeMemory || reparsed[0].ID != "m1" {
+		t.Fatalf("round-trip should keep memory and ignore sticky summary, got %+v", reparsed)
 	}
 }
 
@@ -291,61 +290,65 @@ func TestBudgetResourceZone_PerTypeIndependent(t *testing.T) {
 	}
 }
 
-// —— profile 进资源区 ——
+// —— sticky（profile/summary）不进 merge/parse/预算 ——
 
-func TestMergeResourceZone_ProfileDedupByKey(t *testing.T) {
+func TestMergeResourceZone_IgnoresStickyTypes(t *testing.T) {
 	prev := []retrieval.ContextPacket{
 		{ID: "职业领域", Type: TypeProfile, Meta: retrieval.ProfileMeta{Key: "职业领域", Value: "旧值"}},
+		{ID: "s1", Type: TypeSummary, Text: "旧摘要"},
+		{ID: "m1", Type: TypeMemory, Text: "记忆"},
 	}
 	fresh := []retrieval.ContextPacket{
 		{ID: "职业领域", Type: TypeProfile, Meta: retrieval.ProfileMeta{Key: "职业领域", Value: "新值"}},
-		{ID: "性别", Type: TypeProfile, Meta: retrieval.ProfileMeta{Key: "性别", Value: "男"}},
+		{ID: "s2", Type: TypeSummary, Text: "新摘要"},
+		{ID: "n1", Type: TypeNote, Text: "笔记"},
 	}
 	out := MergeResourceZone(prev, fresh, DefaultZoneQuotas())
-	// 同 key 替换 + 新 key 追加 → 2 条
 	if len(out) != 2 {
-		t.Fatalf("expected 2 profile fields, got %d", len(out))
+		t.Fatalf("expected only trimmable memory+note, got %+v", out)
 	}
-	// profile 在资源区最前（zoneTypeOrder 第一位）
-	if out[0].Type != TypeProfile {
-		t.Errorf("profile should be first in zone, got %s", out[0].Type)
-	}
-	pm, ok := out[0].Meta.(retrieval.ProfileMeta)
-	if !ok || pm.Value != "新值" {
-		t.Errorf("profile field should be updated to new value: %+v", out[0].Meta)
-	}
-}
-
-func TestParseResourceZone_ExtractsProfile(t *testing.T) {
-	pkts := ParseResourceZone(`<profile description="画像"><field key="性别" updated_at="2026-08-09" source="explicit">男</field></profile>`)
-	if len(pkts) != 1 {
-		t.Fatalf("expected 1 profile field, got %d", len(pkts))
-	}
-	if pkts[0].Type != TypeProfile || pkts[0].ID != "性别" {
-		t.Errorf("wrong profile packet: %s/%s", pkts[0].Type, pkts[0].ID)
-	}
-	pm, ok := pkts[0].Meta.(retrieval.ProfileMeta)
-	if !ok || pm.Key != "性别" || pm.Value != "男" || pm.Source != "explicit" {
-		t.Errorf("profile meta wrong: %+v", pkts[0].Meta)
-	}
-	if pm.UpdatedAt.IsZero() {
-		t.Error("profile updated_at should parse")
-	}
-}
-
-func TestBudgetResourceZone_ProfileTrimmedLast(t *testing.T) {
-	// 总预算压力下：memory/note 砍光后才砍 profile
-	big := strings.Repeat("z", 500)
-	pkts := []retrieval.ContextPacket{
-		{ID: "m1", Type: TypeMemory, Text: big, Meta: retrieval.EntityMeta{Content: big}},
-		{ID: "p1", Type: TypeProfile, Text: big, Meta: retrieval.ProfileMeta{Key: "p1", Value: big}},
-	}
-	out := BudgetResourceZone(pkts, ZoneBudgets{Note: 3000, Summary: 800, Memory: 600, Profile: 1600}, 400)
-	// 总预算 400：先砍 memory（400 字>预算），再砍 profile → 全空或仅 profile 被砍
 	for _, p := range out {
-		if p.Type == TypeMemory {
-			t.Error("memory should be trimmed before profile")
+		if p.Type == TypeProfile || p.Type == TypeSummary {
+			t.Errorf("sticky type %s must not enter MergeResourceZone: %+v", p.Type, p)
 		}
+	}
+}
+
+func TestParseResourceZone_IgnoresProfileAndSummary(t *testing.T) {
+	xml := `<profile description="画像"><field key="性别" source="explicit">男</field></profile>` +
+		`<summaries description="摘要"><summary id="s1">用户去了大理</summary></summaries>` +
+		`<memories><memory id="m1">记忆</memory></memories>`
+	pkts := ParseResourceZone(xml)
+	if len(pkts) != 1 || pkts[0].Type != TypeMemory || pkts[0].ID != "m1" {
+		t.Fatalf("profile/summary must be ignored, only memory parsed: %+v", pkts)
+	}
+}
+
+func TestBudgetResourceZone_StickyNotTrimmed(t *testing.T) {
+	// sticky 块（profile/summary）不参与任何裁剪：预算再小也完整保留，只裁 memory/event
+	big := strings.Repeat("z", 500)
+	profilePkts := []retrieval.ContextPacket{
+		ProfilePacket("p1", big, makeTime(2026, 8, 1)),
+		ProfilePacket("p2", big, makeTime(2026, 8, 1)),
+	}
+	summaryPkts := []retrieval.ContextPacket{
+		{ID: "s1", Type: TypeSummary, Text: big, Meta: retrieval.SummaryMeta{SummaryID: "s1", SummaryText: big}},
+	}
+	memPkts := []retrieval.ContextPacket{
+		{ID: "m1", Type: TypeMemory, Text: big, Meta: retrieval.EntityMeta{Content: big}},
+	}
+	mixed := append(append(append([]retrieval.ContextPacket{}, profilePkts...), summaryPkts...), memPkts...)
+	out := BudgetResourceZone(mixed, ZoneBudgets{Profile: 10, Summary: 10, Memory: 10}, 10)
+	if !hasType(out, TypeProfile) || len(out) != len(profilePkts)+len(summaryPkts) {
+		t.Fatalf("sticky profile/summary must survive tiny budget, got %+v", out)
+	}
+	if hasType(out, TypeMemory) {
+		t.Errorf("trimmable memory should be dropped under tiny budget, got %+v", out)
+	}
+	// per-type 预算也不砍 sticky
+	out = BudgetResourceZone(mixed, ZoneBudgets{Profile: 10, Summary: 10, Memory: 10}, 0)
+	if !hasType(out, TypeProfile) || !hasType(out, TypeSummary) || hasType(out, TypeMemory) {
+		t.Fatalf("per-type budget must not trim sticky: %+v", out)
 	}
 }
 
@@ -593,8 +596,8 @@ func TestBudgetResourceZone_HitNotDegraded(t *testing.T) {
 	}
 }
 
-func TestBudgetResourceZone_ProfileDropsFromTail(t *testing.T) {
-	// 画像按层排序（A→F）注入，超预算时从尾部丢：先丢偏好/骨架，身份层留到最后。
+func TestBudgetResourceZone_ProfileNeverTrimmed(t *testing.T) {
+	// sticky：profile 为固定完整注入，超预算也不丢任何字段
 	big := strings.Repeat("字", 300)
 	pkts := []retrieval.ContextPacket{
 		ProfilePacket("称呼", big, makeTime(2026, 8, 1)),
@@ -602,19 +605,12 @@ func TestBudgetResourceZone_ProfileDropsFromTail(t *testing.T) {
 		ProfilePacket("饮食偏好", big, makeTime(2026, 8, 1)),
 		ProfilePacket("重要关系", big, makeTime(2026, 8, 1)),
 	}
-	// 只放得下约两条 → 保留最前（身份 / 协作），丢掉尾部（偏好 / 骨架）
 	out := BudgetResourceZone(pkts, ZoneBudgets{Profile: 700}, 0)
-	kept := make(map[string]bool, len(out))
-	for _, p := range out {
-		kept[p.ID] = true
+	if len(out) != len(pkts) {
+		t.Fatalf("profile must not be trimmed by per-type budget, got %d/%d", len(out), len(pkts))
 	}
-	if !kept["称呼"] {
-		t.Error("identity field 称呼 must survive (drop from tail)")
-	}
-	if kept["重要关系"] {
-		t.Error("skeleton field 重要关系 should be dropped first")
-	}
-	if len(out) == 0 || out[0].ID != "称呼" {
-		t.Errorf("first surviving field should be 称呼, got %v", out)
+	out = BudgetResourceZone(pkts, ZoneBudgets{Profile: 700}, 100)
+	if len(out) != len(pkts) {
+		t.Fatalf("profile must not be trimmed by total budget, got %d/%d", len(out), len(pkts))
 	}
 }

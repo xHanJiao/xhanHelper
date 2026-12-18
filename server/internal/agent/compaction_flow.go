@@ -77,21 +77,21 @@ func (o *Orchestrator) CompactConversationNow(userID, convID string, opts Manual
 	if err != nil {
 		return nil, err
 	}
+	o.clearAutoCompactionFailure(convID)
 	log.Printf("[compaction] manual ok: conv=%s id=%s tokens_before=%d tokens_after=%d model=%s elapsed=%v",
 		convID, comp.ID, comp.TokensBefore, comp.TokensAfter, comp.Model, time.Since(start))
 	return comp, nil
 }
 
 // manualCompactionPromptAndTools 用当前 system prompt builder + 会话 mode 重建 system/tools（不带客户端工具）。
+// system prompt 纯静态（画像/摘要不在其中），与主循环摘要输入口径打平。
 func (o *Orchestrator) manualCompactionPromptAndTools(ctx context.Context, userID, convID string, opts ManualCompactionOptions, mode string) (string, []llm.ToolDefinition, error) {
-	stableXML := o.buildStableContextXML(ctx, &RunRequest{UserID: userID, ConversationID: convID})
 	sysPrompt := BaseSystemPrompt
 	if o.systemPromptBuilder != nil {
 		res, err := o.systemPromptBuilder.Build(ctx, promptbuilder.BuildOptions{
-			UserID:           userID,
-			AgentPrompt:      opts.AgentPrompt,
-			Mode:             mode,
-			StableContextXML: stableXML,
+			UserID:      userID,
+			AgentPrompt: opts.AgentPrompt,
+			Mode:        mode,
 		})
 		if err != nil {
 			return "", nil, fmt.Errorf("compaction: build system prompt: %w", err)
@@ -158,6 +158,7 @@ func (o *Orchestrator) recoverMainOverflow(ctx context.Context, req *RunRequest,
 		return false
 	}
 	if err == nil && comp != nil {
+		o.clearAutoCompactionFailure(req.ConversationID)
 		log.Printf("[compaction] overflow ok: conv=%s id=%s tokens_after=%d elapsed=%v", req.ConversationID, comp.ID, comp.TokensAfter, time.Since(start))
 	}
 	if state.turnStartIdx < 0 || state.turnStartIdx > len(state.msgs) {

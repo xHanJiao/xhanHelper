@@ -8,14 +8,13 @@ import (
 )
 
 // PromptBuilder — system prompt 构建器，只负责静态 prompt 拼装。
-// 上下文检索已迁移到 ctxflow 包。
+// 上下文检索已迁移到 ctxflow 包；画像/摘要等动态内容注入 user 消息资源区，不进 system prompt。
 type PromptBuilder struct {
-	preRoleStatic    []StaticProvider
-	postRoleStatic   []StaticProvider
-	toolRules        []StaticProvider  // Layer 3.5：工具选择/动作规则（plan/work 共用，限制在执行层）
-	contextProviders []ContextProvider // 动态上下文注入（per-run 可变内容）
-	basePrompt       string
-	promptResolver   PromptResolver
+	preRoleStatic  []StaticProvider
+	postRoleStatic []StaticProvider
+	toolRules      []StaticProvider // Layer 3.5：工具选择/动作规则（plan/work 共用，限制在执行层）
+	basePrompt     string
+	promptResolver PromptResolver
 }
 
 // NewPromptBuilder 创建构建器。
@@ -46,9 +45,6 @@ func NewPromptBuilder(
 		preRoleStatic:  preRoleStatic,
 		postRoleStatic: postRoleStatic,
 		toolRules:      toolRules,
-		contextProviders: []ContextProvider{
-			&stableContextProvider{},
-		},
 	}
 }
 
@@ -121,22 +117,7 @@ func (b *PromptBuilder) Build(ctx context.Context, opts BuildOptions) (*BuildRes
 		sb.WriteString("\n")
 	}
 
-	// Layer 4: 动态上下文（稳定上下文，plan 模式同样注入——讨论也需要画像）
-	for _, cp := range b.contextProviders {
-		section := cp.Render(ctx, opts)
-		if section == "" {
-			continue
-		}
-		if title := cp.SectionTitle(); title != "" {
-			sb.WriteString("## ")
-			sb.WriteString(title)
-			sb.WriteString("\n\n")
-		}
-		sb.WriteString(section)
-		sb.WriteString("\n")
-	}
-
-	// Layer 5: 语音约束（仅语音轮）——放最后一段，位置贴近用户消息，遵循度最高。
+	// Layer 4: 语音约束（仅语音轮）——放最后一段，位置贴近用户消息，遵循度最高。
 	// 非语音轮整段不输出，system prompt 与平时逐字节相同（前缀缓存不受影响）。
 	if opts.VoiceMode {
 		sp := &voiceModeProvider{}

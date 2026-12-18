@@ -177,7 +177,11 @@ func (o *Orchestrator) runOneRound(
 		})
 	}
 	chatReq := o.mkLlmChatReq(req, systemPrompt, state)
-	state.lastMainSnapshot = newCompactionSnapshot(client, chatReq)
+	if snap := newCompactionSnapshot(client, chatReq); snap != nil {
+		snap.CurrentUserIdx = state.turnStartIdx
+		snap.CurrentUserText = state.currentUserText
+		state.lastMainSnapshot = snap
+	}
 	streamEvents, err := client.Chat(ctx, chatReq)
 	if err != nil {
 		log.Printf("[orch] round %d LLM error: %v", round+1, err)
@@ -334,12 +338,13 @@ func ephemeralToolExcludes(req *RunRequest) []string {
 // 这条接线可测：测试从 RunRequest 走到 state，而不是手工往 state 里塞字段。
 func newReActState(req *RunRequest, userMsg *model.Message) *reactState {
 	return &reactState{
-		msgs:          append(req.Messages, llm.Message{Role: "user", Content: *userMsg.XMLContext, Images: req.UserImages}),
-		userMsgID:     userMsg.ID,
-		userImageIDs:  req.UserImageIDs,
-		outcome:       activity.OutcomeCompleted,
-		extraExcludes: ephemeralToolExcludes(req),
-		turnStartIdx:  len(req.Messages),
+		msgs:            append(req.Messages, llm.Message{Role: "user", Content: *userMsg.XMLContext, Images: req.UserImages}),
+		userMsgID:       userMsg.ID,
+		userImageIDs:    req.UserImageIDs,
+		outcome:         activity.OutcomeCompleted,
+		extraExcludes:   ephemeralToolExcludes(req),
+		turnStartIdx:    len(req.Messages),
+		currentUserText: SimpleUserContent(userMsg),
 	}
 }
 

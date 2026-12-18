@@ -227,7 +227,7 @@ func TestMkLlmChatReq_FinalRound_NoTools(t *testing.T) {
 
 func TestMkLlmChatReq_SubAgentOnlyClientTools_NotExposed(t *testing.T) {
 	reg := tool.NewRegistry()
-	reg.Register(&fakeTool{name: "note"})
+	reg.Register(&fakeTool{name: "datetime"})
 	o := &Orchestrator{
 		contextFormatter:        &mockFormatter{},
 		registry:                reg,
@@ -240,6 +240,9 @@ func TestMkLlmChatReq_SubAgentOnlyClientTools_NotExposed(t *testing.T) {
 	}}
 	state := &reactState{msgs: msgs}
 	out := o.mkLlmChatReq(req, "sys", state)
+	if !containsToolName(out.Tools, "datetime") {
+		t.Fatalf("expected fixed tool datetime in main loop tools, got %+v", out.Tools)
+	}
 	for _, d := range out.Tools {
 		if d.Name == "browser" || d.Name == "fs" {
 			t.Errorf("subagent-only client tool leaked in main loop: %s", d.Name)

@@ -113,19 +113,8 @@ func TestGetOrEmbedSummary_CacheHit(t *testing.T) {
 	}
 }
 
-func TestGetOrEmbedSummary_EmbedFail(t *testing.T) {
-	// embedder 为 nil → Embed 会 panic（硬依赖），但 Embedder.Embed 内部会做 HTTP 调用。
-	// 这里测试当 embedder 为 nil 时，getOrEmbedSummary 的行为。
-	// 实际上 embedder 是硬依赖，此测试验证当 cache miss 时 embedder 被调用。
-	// 跳过此测试因为需要真实的 embedder。
-	t.Skip("requires real embedder for cache miss path")
-}
-
-func TestGetOrEmbedSummary_NewEmbed(t *testing.T) {
-	// 测试 getOrEmbedSummary 在 cache miss 时的行为
-	// embedder 是硬依赖，此测试需要真实 embedder — 跳过
-	t.Skip("requires real embedder for cache miss path")
-}
+// cache miss / embed 失败路径由 orchestrator_helpers_test.go 的
+// TestOrchestrator_GetOrEmbedSummary 用 httptest embedding server 覆盖。
 
 // —— dedupSummaries ——
 

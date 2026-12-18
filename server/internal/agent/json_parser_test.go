@@ -458,9 +458,13 @@ func TestParseFlashJSON(t *testing.T) {
 		if len(resp.ToolCalls) != 1 {
 			t.Fatalf("expected 1 tool_call, got %d", len(resp.ToolCalls))
 		}
-		// amount 是数字类型，确保 json.RawMessage 保留了原始数值
-		if !strings.Contains(string(resp.ToolCalls[0].Args), `"amount":8`) {
-			t.Logf("args = %s", string(resp.ToolCalls[0].Args))
+		// amount 是数字类型，确保 json.RawMessage 保留了原始数值（保留原始空白）
+		var args map[string]interface{}
+		if err := json.Unmarshal(resp.ToolCalls[0].Args, &args); err != nil {
+			t.Fatalf("unmarshal args: %v (args=%s)", err, string(resp.ToolCalls[0].Args))
+		}
+		if amount, ok := args["amount"].(float64); !ok || amount != 8 {
+			t.Errorf("amount should stay numeric 8, got %#v (args=%s)", args["amount"], string(resp.ToolCalls[0].Args))
 		}
 	})
 

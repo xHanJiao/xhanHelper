@@ -395,6 +395,9 @@ func TestCategoryStatsExcludesCancelled(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CategoryStats failed: %v", err)
 	}
+	if len(rows) != 2 {
+		t.Fatalf("expected 2 categories (餐饮/交通), got %d: %+v", len(rows), rows)
+	}
 	for _, r := range rows {
 		if r.Category1 == "娱乐" {
 			t.Error("cancelled 娱乐 bill should be excluded from stats")
@@ -412,10 +415,17 @@ func TestMonthlyStatsExcludesCancelled(t *testing.T) {
 		t.Fatalf("MonthlyStats failed: %v", err)
 	}
 	// May should only have 2 bills (b1=50, b2=30), cancelled b6 (娱乐,100) excluded
+	foundMay := false
 	for _, r := range rows {
-		if r.Month == "2026-05" && r.Amount != 80 {
-			t.Errorf("May amount should be 80 (excl. cancelled), got %f", r.Amount)
+		if r.Month == "2026-05" {
+			foundMay = true
+			if r.Amount != 80 {
+				t.Errorf("May amount should be 80 (excl. cancelled), got %f", r.Amount)
+			}
 		}
+	}
+	if !foundMay {
+		t.Fatalf("expected 2026-05 stats row, got %+v", rows)
 	}
 }
 

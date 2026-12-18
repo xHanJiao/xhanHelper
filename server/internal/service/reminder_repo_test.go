@@ -192,17 +192,23 @@ func TestReminderRepo_Cancel(t *testing.T) {
 	}
 }
 
-func TestReminderRepo_Cancel_AcknowledgedAllowed(t *testing.T) {
+func TestReminderRepo_Cancel_AcknowledgedNoOp(t *testing.T) {
 	repo, cleanup := setupReminderRepo(t)
 	defer cleanup()
 
 	deadline := time.Now().Add(1 * time.Hour)
 	rem := seedReminder(t, repo, "user1", "test", deadline, model.ReminderStatusAcknowledged)
 
-	err := repo.Cancel(context.Background(), "user1", rem.ID)
-	// Cancel has WHERE status = pending, so acknowledged won't match
-	if err == nil {
-		t.Log("cancel on acknowledged returned nil — no rows affected, which is expected")
+	if err := repo.Cancel(context.Background(), "user1", rem.ID); err != nil {
+		t.Fatalf("cancel acknowledged: %v", err)
+	}
+	// Cancel 只更新 pending；acknowledged 不应被改成 cancelled。
+	found, err := repo.FindByID(context.Background(), "user1", rem.ID)
+	if err != nil {
+		t.Fatalf("find: %v", err)
+	}
+	if found.Status != model.ReminderStatusAcknowledged {
+		t.Errorf("status: got %q, want %q (acknowledged must not be cancelled)", found.Status, model.ReminderStatusAcknowledged)
 	}
 }
 

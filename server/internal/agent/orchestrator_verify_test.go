@@ -219,7 +219,7 @@ func TestBuildVerifyFeedback_Both(t *testing.T) {
 		Suggestion:     "去掉幻觉数据，补充记忆查询",
 	}
 	feedback := o.buildVerifyFeedback(vr)
-	if !strings.Contains(feedback, "幻觉") && !strings.Contains(feedback, "缺失") {
+	if !strings.Contains(feedback, "幻觉") || !strings.Contains(feedback, "缺失") {
 		t.Error("应同时包含幻觉和缺失")
 	}
 }
@@ -232,7 +232,7 @@ func TestBuildVerifyFeedback_Clean(t *testing.T) {
 	feedback := o.buildVerifyFeedback(vr)
 	// 通过时不应有幻觉或缺失内容
 	if strings.Contains(feedback, "幻觉") || strings.Contains(feedback, "缺失") {
-		t.Log("clean result feedback (通过时不会调用此方法，仅验证格式): ", feedback)
+		t.Errorf("clean result feedback should not contain problem lines: %s", feedback)
 	}
 }
 

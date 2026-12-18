@@ -825,14 +825,20 @@ func TestUnifiedSearch_KeywordTopicFilter(t *testing.T) {
 	}
 
 	var out searchResult
-	json.Unmarshal(res.Data, &out)
+	if err := json.Unmarshal(res.Data, &out); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if out.Memories == nil {
+		t.Fatal("expected memories result")
+	}
 
 	items := out.Memories.Data.([]interface{})
-	for _, m := range items {
-		mm := m.(map[string]interface{})
-		if mm["topic"] != "偏好" {
-			t.Errorf("expected topic=偏好, got %v", mm["topic"])
-		}
+	if len(items) != 1 {
+		t.Fatalf("expected exactly 1 memory with topic=偏好, got %d: %+v", len(items), items)
+	}
+	mm := items[0].(map[string]interface{})
+	if mm["id"] != "mem-1" || mm["topic"] != "偏好" {
+		t.Errorf("expected mem-1 topic=偏好, got %v", mm)
 	}
 }
 
@@ -850,7 +856,9 @@ func TestUnifiedSearch_KeywordNoMatch(t *testing.T) {
 	}
 
 	var out map[string]interface{}
-	json.Unmarshal(res.Data, &out)
+	if err := json.Unmarshal(res.Data, &out); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
 	if len(out) != 0 {
 		t.Errorf("expected empty result, got %d keys", len(out))
 	}
@@ -1107,7 +1115,9 @@ func TestUnifiedSearch_KeywordUserIsolation(t *testing.T) {
 	}
 
 	var out map[string]interface{}
-	json.Unmarshal(res.Data, &out)
+	if err := json.Unmarshal(res.Data, &out); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
 	if len(out) != 0 {
 		t.Errorf("expected empty result for other-user, got %d keys", len(out))
 	}

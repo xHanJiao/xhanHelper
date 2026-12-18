@@ -326,7 +326,9 @@ func TestReminderTool_SearchReminders(t *testing.T) {
 	var emptyData struct {
 		Total int64 `json:"total"`
 	}
-	json.Unmarshal(emptyResult.Data, &emptyData)
+	if err := json.Unmarshal(emptyResult.Data, &emptyData); err != nil {
+		t.Fatalf("unmarshal empty result: %v", err)
+	}
 	if emptyData.Total != 0 {
 		t.Errorf("total: got %d, want 0", emptyData.Total)
 	}
@@ -356,30 +358,38 @@ func TestReminderTool_FallbackGenerate(t *testing.T) {
 		"content":  "test content",
 		"deadline": deadline.Format(time.RFC3339),
 	}))
-	var createData struct{ ID string }
-	json.Unmarshal(createResult.Data, &createData)
-
-	// The async goroutine with nil llmClient calls fallbackGenerate
-	// Since it's async, wait a moment
-	time.Sleep(100 * time.Millisecond)
-
-	// The status should now be pending (fallback set it)
-	// We can't directly query but we can list
-	listResult := tool.Execute(ec, "list_reminders", a(map[string]interface{}{}))
-	var listData struct {
-		Items []struct {
-			Content string `json:"content"`
-			Status  string `json:"status"`
-		} `json:"items"`
+	if !createResult.Success {
+		t.Fatalf("create_reminder failed: %s", createResult.Error)
 	}
-	json.Unmarshal(listResult.Data, &listData)
+	var createData struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(createResult.Data, &createData); err != nil {
+		t.Fatalf("unmarshal create result: %v", err)
+	}
+	if createData.ID == "" {
+		t.Fatal("create_reminder returned empty id")
+	}
 
-	// After fallback, status should become pending
-	for _, item := range listData.Items {
-		if item.Content == "test content" && item.Status != "pending" {
-			// Might still be generating if async hasn't completed
-			t.Logf("status is %q (may be generating if async not yet completed)", item.Status)
+	// 异步 goroutine 里 llmClient 为 nil 会走 fallbackGenerate；轮询等它把状态写回 pending。
+	var rem *model.Reminder
+	waitUntil := time.Now().Add(2 * time.Second)
+	for time.Now().Before(waitUntil) {
+		got, err := tool.reminderRepo.FindByID(context.Background(), "user1", createData.ID)
+		if err == nil && got.Status == model.ReminderStatusPending {
+			rem = got
+			break
 		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if rem == nil {
+		t.Fatal("fallback did not move reminder to pending within timeout")
+	}
+	if !strings.Contains(rem.NotificationBody, "test content") {
+		t.Errorf("fallback notification_body = %q, want contains test content", rem.NotificationBody)
+	}
+	if !strings.Contains(rem.TriggerMessage, "test content") {
+		t.Errorf("fallback trigger_message = %q, want contains test content", rem.TriggerMessage)
 	}
 }
 

@@ -65,10 +65,15 @@ func TestMkLlmChatReq_SubAgentOnlyClientToolsAppliesToBothModes(t *testing.T) {
 		{ServerName: "fs", Name: "grep", IsReadOnly: true},
 		{ServerName: "fs", Name: "write"},
 	}
-	o := &Orchestrator{registry: tool.NewRegistry(), subAgentOnlyClientTools: []string{"fs"}}
+	reg := tool.NewRegistry()
+	reg.Register(&planCacheServerTool{name: "bookkeeping"})
+	o := &Orchestrator{registry: reg, subAgentOnlyClientTools: []string{"fs"}}
 	msgs := []llm.Message{{Role: "user", Content: "hi"}}
 	work := o.mkLlmChatReq(&RunRequest{UserID: "u1", Mode: model.ConvModeWork, ClientTools: cs}, "sys", &reactState{msgs: msgs})
 	plan := o.mkLlmChatReq(&RunRequest{UserID: "u1", Mode: model.ConvModePlan, ClientTools: cs}, "sys", &reactState{msgs: msgs})
+	if !containsToolName(work.Tools, "bookkeeping") || !containsToolName(plan.Tools, "bookkeeping") {
+		t.Fatalf("expected fixed tool bookkeeping in both modes: work=%+v plan=%+v", work.Tools, plan.Tools)
+	}
 	wb, _ := json.Marshal(work.Tools)
 	pb, _ := json.Marshal(plan.Tools)
 	if string(wb) != string(pb) {

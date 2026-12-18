@@ -552,9 +552,11 @@ func TestDegradeSummaryRequest(t *testing.T) {
 	if !foundNewQ || !foundNewA {
 		t.Errorf("latest exchange lost at 0.35: %+v", r35.Messages)
 	}
-	if len(r35.Messages) >= len(r50.Messages) && r50.Messages[0].Content != req.Messages[0].Content {
-		// 旧 exchange 省略应让消息变少（当预算不足时）
-		t.Logf("len35=%d len50=%d", len(r35.Messages), len(r50.Messages))
+	if len(r50.Messages) == 0 || r50.Messages[0].Content != "new q" {
+		t.Errorf("0.50 should omit old exchange, got %+v", r50.Messages)
+	}
+	if len(r35.Messages) != 3 || r35.Messages[0].Content != "new q" || r35.Messages[1].Content != "new a" {
+		t.Errorf("0.35 should keep only latest exchange + instruction, got %+v", r35.Messages)
 	}
 	// 单消息请求也不 panic
 	single := &llm.ChatRequest{Messages: []llm.Message{{Role: "user", Content: "only"}}}

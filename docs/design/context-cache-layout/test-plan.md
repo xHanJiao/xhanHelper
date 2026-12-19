@@ -212,14 +212,14 @@
 
 ### L1 单测 / 契约 / golden
 
-- `make ci` 全绿：build / vet / 全量单测；总覆盖率 **84.80% ≥ 80%**。
+- `make ci` 全绿：build / vet / 全量单测；总覆盖率 **84.83% ≥ 80%**（含 `79be502f` hit 去重修复后的最终结果）。
 - 核心新增/改动文件函数级均值（`go tool cover -func=data/coverage.out`）：
 
 | 文件 | 函数数 | 函数级均值 |
 |---|---:|---:|
 | `agent/ctxresource/resource.go` | 26 | 97.7% |
 | `agent/resource_provider.go` | 10 | 98.3% |
-| `agent/resource_inject.go` | 8 | 94.7% |
+| `agent/resource_inject.go` | 9 | 95.3% |
 | `agent/compaction_resource.go` | 3 | 99.3% |
 | `agent/msg_extra.go` | 14 | 96.4% |
 | `agent/promptbuilder/builder.go` | 6 | 99.5% |
@@ -239,7 +239,7 @@
 | `service/conversation_compaction_repo.go`（改动函数） | — | `isSQLiteBusyError` 100% / `CreateIfConversationActive` 92.6% |
 
 - 文件均值全部 ≥90%；低于 90% 的个别函数为旧逻辑/空方法/不可达防御分支：`EventSource.Warmup`（空实现）、`mini_react.emitDone` 的 `json.Marshal` 不可达错误分支、`buildStickyResourceXML`（已不在生产路径的旧 sticky helper，随 ConversationSummary 依赖清理删除）、旧 repo 查询/错误分支。新增核心逻辑（schema/渲染/合并/裁剪/降级/回填/工具修复）的断言均钉返回值、落库字节或错误分支。
-- 新增测试文件：`agent/ctxresource/resource_test.go`、`agent/promptbuilder/resource_test.go`、`agent/context_cache_layout_test.go`、`agent/compaction_resource_test.go`、`agent/context_cache_tools_test.go`、`agent/mini_react_helpers_test.go`、`tool/event_resource_test.go`、`tool/event_edges_resource_test.go`、`config/context_cache_config_test.go`、`service/conversation_compaction_repo_retry_test.go`；并更新事件源、history loader、projector、sticky 等旧测试断言。
+- 新增测试文件：`agent/ctxresource/resource_test.go`、`agent/promptbuilder/resource_test.go`、`agent/context_cache_layout_test.go`（含手工测试后新增的 `TestBuildResourceInject_DedupAgainstMergedSystemSnapshot`）、`agent/compaction_resource_test.go`、`agent/context_cache_tools_test.go`、`agent/mini_react_helpers_test.go`、`tool/event_resource_test.go`、`tool/event_edges_resource_test.go`、`config/context_cache_config_test.go`、`service/conversation_compaction_repo_retry_test.go`；并更新事件源、history loader、projector、sticky 等旧测试断言。
 
 ### L2 离线模拟（本地 dev MySQL `xhan_helper_test`，只读）
 
@@ -274,5 +274,15 @@
 
 ### L5 回归门禁与未验项
 
-- `make ci` 全绿（总覆盖率 84.80%）；`gofmt`、提交钩子 `gitleaks` 通过；前端/Swift 未改动，故未跑 `make ci-frontend` / `swift test`；`python3 scripts/check-agents-md.py` 通过（AGENTS.md 未直接修改，release 收口仍按设计文档 `## AGENTS.md 影响` 对账）。
+- `make ci` 全绿（总覆盖率 84.83%）；`gofmt`、提交钩子 `gitleaks` 通过；前端/Swift 未改动，故未跑 `make ci-frontend` / `swift test`；`python3 scripts/check-agents-md.py` 通过（AGENTS.md 未直接修改，release 收口仍按设计文档 `## AGENTS.md 影响` 对账）。
 - 未验/边界：E2E-06 自动/overflow 与 E2E-07/E2E-10 目前由 L1 mock/单测覆盖，未单独起 HTTP 实例；L4 真机样本量小（5 轮 + 1 次压缩），一周观察指标（小资源区大小分布、50k 裁剪率、真实主循环 cache hit）待上线后按 §9 观测项复盘。
+
+### 手工测试清单（dev MySQL 真实服务，2026-12-20）
+
+25 项人工/DB 混合清单（`.opencode/html/context-cache-layout/test-checklist.html`）最终 **19/25 项 DB 已验证**（A1–A3、B1–B4、C2–C3、D1–D3、E1、F1–F5、G1）；DB 证据均来自 dev MySQL `xhan_helper_test` 的测试会话 `6ffd83a6-…`（已清理临时消息/token）。剩余 6 项为语义/人工闭合项（见末尾）。
+
+- **F5（损坏快照手动压缩）**：把最新 compaction 行 `resource_extra` 改为非法 JSON `{bad json`，先直接 `POST /api/conversations/:id/compact` 得到 `200 nothing_to_compact`（prev.through 已是最后一条消息，解析 `resource_extra` 之前就短路）；补 2 条 through 之后的临时消息（dev `compaction.keep_tokens: 300`）后重试 → **HTTP 500** `{"status":"error","errorCode":500,"errMsg":"压缩失败，请稍后重试","data":null}`（约 35ms）；compaction 行数保持 2→2、最新行 id 未变且坏值未被覆盖、`llm_cost_details` 91→91（失败在调 LLM 前）；日志 `[compact] manual compaction failed: … parse prev resource_extra: … invalid character 'b'`。`finally` 中按 `HEX` 原字节还原 `resource_extra`（46,303 bytes 一致）、删除临时消息与临时 `user_tokens` 行（messages 回 112、token 0、compactions 2）。
+- **G1（主循环客户端 tools 字节稳定）**：同会话 56 次 LLM 请求，55 次带 tools（43 个定义 = 38 服务端 + 5 canonical 客户端函数）的 `request_json.tools` JSON SHA-256 全部为 `091d16b8870462c8a10e0aad47db13412ee51af753ec8a5f552a4e1bed1788be`；日志确认同会话 `client_tools=0`（11 次）与 `client_tools=39`（11 次）下 hash 不变；内置客户端函数恰为 `browser__agent_browser_list_tabs` / `fs__glob` / `fs__grep` / `fs__read` / `shell__run`。唯一 1 次无 tools 请求是达到 `max_iterations` 后的 `finalRound` 收尾轮（设计禁用工具，`TestMkLlmChatReq_FinalRound_NoTools` 覆盖），期间触发了一次 auto compaction（45,333→14,584 tokens）。
+- **hit 去重修复（`79be502f`）**：手工测试在压缩后发现 hit 条目重复注入已在 system 快照里的记忆（如 `78d93621`、`a5bbc935`、`e6ffeb27`）；根因是 `event_source` hit 去重只排除 fresh default 最近 3 条，不知道 checkpoint `resource_extra` 合并后的 system 快照。修复为 `buildResourceInject` 在汇总 hit/relevance/pin_delta 后调用新增的 `filterInjectAgainstSnapshot`：用本轮 `req.DefaultResourceSnapshot` 过滤事件条目 memories；过滤后无 summary 且无 memories 的事件条目整条丢弃；snapshot 为 nil 或无关时不过滤。补 `TestBuildResourceInject_DedupAgainstMergedSystemSnapshot` 覆盖部分重复、全部重复、保留自由记忆、nil/无关快照分支；`filterInjectAgainstSnapshot` 覆盖率 100%，`make ci` 全绿。手动测试时 dev 服务运行的是修复前二进制，修复后的线上行为由单测覆盖。
+- **D4/D5（`pin_delta` 未触发说明）**：新记忆经 `event.update` 挂到 pinned 事件会推进 `last_memory_at` → 事件进入 recent-14 默认窗口且新记忆在最近 3 条内，下一轮直接出现在 system 快照，按「system 可见即已投递」不再发 `pin_delta`；压缩后的 checkpoint 快照也会吸收已有 pinned 记忆。该行为符合当前设计（未来事件快速更新时 `pin_delta` 才会成为主要增量通道）；真实 `pin_delta` 闭环由 E2E-03 与单测覆盖，若要手工复现需把一条不在 system 快照里的旧自由记忆挂到 pinned 事件。
+- **C1 / E2 / G2 / G3**：C1 注入数据正确（C2 已验证），该轮模型回复为 plan 拒绝文字，属对话上下文而非注入缺陷；E2 用户目视确认 plan 模式拦截但 dev 日志/DB 无 plan 拒绝记录（仅有 work 模式成功 enable），服务端拦截由 L3 mock/单测覆盖；G2 前端无 UI 回归，待用户手勾；G3 收尾交回已通过聊天完成。

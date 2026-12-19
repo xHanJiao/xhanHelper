@@ -476,6 +476,8 @@ JSON schema（v1，完整快照）：
   - 第 2 轮 review 修复：`BuildResult.ResourceSnapshot` 仅在资源成功渲染时返回（provider/render 失败为 nil）；`pin_delta` 只使用该实际渲染快照，不再回头查 provider 把未注入记忆误标已投递；`applyResourceInject` 抽出并单测非法 inject 整包拒绝；补 `ListRenderableExtras` 关闭 DB 错误分支、`mergeMemoryLists` 空 id/重复 id 断言。
   - 第 3 轮 review 修复：`applyResourceInject` 返回被接受的 inject；仅接受结果才调用 `recordResourceInjectMemories`，被整包拒绝的 inject（含附带合法记忆）不更新 `confirm_count`，并有单测覆盖。
   - 测试期修复（L3）：SQLite 隔离实例上 compaction 插入事务与异步成本落库并发触发 `database is locked`（读快照升级写失败），`ConversationCompactionRepo.CreateIfConversationActive` 对 SQLite busy 错误做有限重试（5 次、20ms 递增退避）并补单测；生产 MySQL 事务语义不变。
+  - 手工测试修复（`79be502f`）：压缩后 hit 去重原先只排除 fresh default 的最近 3 条，未考虑 checkpoint `resource_extra` 合并后的 system 实际快照，导致已进 system 的记忆再次写入 `resource_inject`；`buildResourceInject` 新增 `filterInjectAgainstSnapshot`，按 `req.DefaultResourceSnapshot` 过滤事件条目的 memories（无 summary 且 memories 全被过滤时整条事件条目丢弃；snapshot 为 nil 时不过滤保持原行为），并补 `TestBuildResourceInject_DedupAgainstMergedSystemSnapshot`（覆盖部分/全部重复、保留自由记忆、nil/无关快照），`filterInjectAgainstSnapshot` 覆盖率 100%。
+  - 手工测试记录（dev MySQL 真实服务，25 项清单 19 项 DB 已验证）：F5 将最新 compaction 行 `resource_extra` 改为非法 JSON 后手动压缩 → HTTP 500、compaction 行数不变且旧行未被覆盖、`llm_cost_details` 未增（未调 LLM），测完按原字节还原并删除临时消息/token；G1 同会话 56 次 LLM 请求中 55 次带 tools（43 个）`tools` JSON SHA-256 全部一致（`client_tools=0` / `39` 切换 hash 不变；唯一无 tools 请求为 `max_iterations` 收尾轮），内置客户端函数恰为 canonical 5 个。未验 6 项均为语义/人工闭合：C1（注入数据正确，模型回复受会话上下文影响）、D4/D5（`pin_delta` 正常新记忆路径被 recent-14 system 快照覆盖而不触发，逻辑由 E2E-03/单测覆盖）、E2（服务端 plan 拦截由 L3 mock/单测覆盖，dev DB/日志无 plan 拒绝记录）、G2（前端无 UI 回归）、G3（收尾交回）。详见 `test-plan.md §9`。
 
 ---
 

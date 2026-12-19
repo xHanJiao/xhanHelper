@@ -72,6 +72,8 @@
   变了才重编；旧 `<key>/` 目录由 clean 清）。
 - App 构建的 DerivedData 固定在工作树 `.opencode/uitest/DerivedData`；删 worktree /
   `uitest-clean --all` 时一起清。
+- `xcodebuild` 并发上限：≤12GB 机器默认 `-jobs` 减半（8GB/8 核 → 4），
+  `XHAN_UITEST_XCODE_JOBS` 可显式覆盖。
 - run 目录只留最新 1 份（`latest` 软链指向它）；保留 run 的 `slots/`、`backend-data/` 自动清，
   worker `TMPDIR` 指向分支 `.opencode/uitest/tmp/` 跑前/跑后清空。
 - 测试实例数据根/日志根/CEF 启动克隆（`$TMPDIR/../X/xhanx.cn.xHelperMac.dev.<slug>.code_sign_clone`）/

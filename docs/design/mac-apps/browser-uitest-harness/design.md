@@ -1035,6 +1035,13 @@ client/xHelper/scripts/uitest/run_parallel.sh --plan-only    # 只打印作业�
   顺序 tmp → 旧报告 → 后端缓存 → DerivedData，超限仍超拒绝开跑）与 `uitestd status --disk [--json]`。
   详细表现/根因/验收见 `docs/bugs/096-cef-code-sign-clone-disk-leak.md` 与
   `docs/bugs/096-cef-code-sign-clone-disk-leak.html`。
+- 2026-12-19（fast 运行问题 / bug 097）：`test_targeted_main_manifest_and_env` 隔离 `ROOT`（不再清共享分支
+  tmp 级联 35+ 错误）；`test_uitestd._env` 清理外层注入的运行标记（`XHAN_INSTANCE_LOCKED`/gate/targeted/
+  sharded/system-tmpdir/queue 等），并补直接跑 `workspace.enforce` 回归测试；ResourceGuard 构建期忽略
+  swapout 抢占、仅 `mem_free < 8%` 极端不足触发，`pressure_reason` 写入真实触发阈值与
+  mem/swap/load 样本；`terminate_group` 按进程树清改 session 的子孙；`build_instance.sh` 加
+  `xcodebuild -jobs`（≤12GB 减半，`XHAN_UITEST_XCODE_JOBS` 覆盖）。详见
+  `docs/bugs/097-uitest-fast-tmpdir-memory-guard.md`。
 
 ## UI 覆盖路线图（2026-12-11，已拍板）
 
@@ -1061,3 +1068,5 @@ P0/P1/P2 的缺口、批次、预算与验收标准见
   `.opencode/uitest/cache/backend/xhan-helper`（`xhan-helper.key`）、per-worktree `.opencode/uitest/DerivedData`、
   分支工作区默认 4G 预算（`branch_budget_gb` / `XHAN_UITEST_BRANCH_BUDGET_GB`）、`uitestd status --disk`；
   CEF `code_sign_clone` 按测试实例生命周期由 `cleanup_slug` 清；`clean.sh` 默认不删共享缓存与 daemon locks。
+- 构建并发：`XHAN_UITEST_XCODE_JOBS`（≤12GB 默认核数减半）；资源守卫构建期忽略 swapout 抢占（仅
+  `mem_free < 8%` 极端内存不足），worker 开跑后恢复原阈值；`terminate_group` 清整棵进程树。

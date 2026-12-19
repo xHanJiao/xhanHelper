@@ -57,6 +57,7 @@ OVERRIDE_ENV_KEYS = (
     "XHAN_UITEST_QUEUE_TIMEOUT",
     "XHAN_UITEST_LOAD_GUARD",
     "XHAN_UITEST_QUEUE_MAX_ATTEMPTS",
+    "XHAN_UITEST_XCODE_JOBS",
 )
 REQUIRED_TOOLS = (
     "node", "npm", "go", "xcodebuild", "xcrun", "swiftc",
@@ -1841,34 +1842,114 @@ def _pgid_alive(pgid: int | None) -> bool:
         return True
 
 
+def _parse_process_table(text: str) -> list[tuple[int, int, int, str]]:
+    rows: list[tuple[int, int, int, str]] = []
+    for line in text.splitlines():
+        parts = line.split(None, 3)
+        if len(parts) < 4:
+            continue
+        try:
+            pid, ppid, pgid = int(parts[0]), int(parts[1]), int(parts[2])
+        except ValueError:
+            continue
+        rows.append((pid, ppid, pgid, parts[3]))
+    return rows
+
+
+def _read_process_table(*, log_error: bool = True) -> list[tuple[int, int, int, str]] | None:
+    try:
+        result = subprocess.run(
+            ["ps", "-axo", "pid=,ppid=,pgid=,stat="],
+            capture_output=True, text=True, timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        if log_error:
+            _log_stderr(f"[uitestd] warning: 查询进程表失败：{exc}")
+        return None
+    if result.returncode != 0:
+        if log_error:
+            _log_stderr(f"[uitestd] warning: 查询进程表失败：{result.stderr.strip()}")
+        return None
+    return _parse_process_table(result.stdout)
+
+
+def _process_tree(pgid: int, seeds: set[int],
+                  table: list[tuple[int, int, int, str]]) -> tuple[set[int], set[int]]:
+    """返回 (进程树全部 PID, 仍存活且非僵尸的 PID)；含改 pgid/session 的子孙。"""
+    known = {row[0] for row in table}
+    selected = {pid for pid, _ppid, group, _stat in table if group == pgid}
+    selected |= {pid for pid in seeds if pid in known}
+    changed = True
+    while changed:
+        changed = False
+        for pid, ppid, _group, _stat in table:
+            if ppid in selected and pid not in selected:
+                selected.add(pid)
+                changed = True
+    live = {
+        pid for pid, _ppid, group, stat in table
+        if (group == pgid or pid in selected) and not stat.startswith("Z")
+    }
+    return selected, live
+
+
+def _pid_alive(pid: int) -> bool:
+    if pid <= 1:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
 def terminate_group(pgid: int | None, grace: float = 15.0, force: bool = False,
                    proc=None) -> None:
     if not pgid or int(pgid) <= 0:
         return
     pgid = int(pgid)
+    protected = {os.getpid(), os.getppid()}
+    tracked: set[int] = set()
+    warned_ps = False
 
-    def alive() -> bool:
-        # 先尝试 reap 直接子进程：僵尸进程仍在 pgid 里，不 poll 会白等满 grace。
+    def refresh() -> bool:
+        nonlocal tracked, warned_ps
         if proc is not None:
             with contextlib.suppress(subprocess.SubprocessError, OSError):
                 proc.poll()
-        return _pgid_alive(pgid)
+        table = _read_process_table(log_error=not warned_ps)
+        if table is None:
+            warned_ps = True
+            live = {pid for pid in tracked if pid not in protected}
+            return _pgid_alive(pgid) or any(_pid_alive(pid) for pid in live)
+        found, live = _process_tree(pgid, tracked, table)
+        tracked |= found
+        return bool(live)
 
+    def signal_all(sig: int) -> None:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(pgid, sig)
+        for pid in sorted(tracked - protected):
+            if pid <= 1:
+                continue
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.kill(pid, sig)
+
+    refresh()
     if force:
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(pgid, signal.SIGKILL)
+        signal_all(signal.SIGKILL)
     else:
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(pgid, signal.SIGTERM)
+        signal_all(signal.SIGTERM)
         deadline = time.monotonic() + grace
         while time.monotonic() < deadline:
-            if not alive():
+            if not refresh():
                 return
             time.sleep(0.1)
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(pgid, signal.SIGKILL)
+        signal_all(signal.SIGKILL)
     deadline = time.monotonic() + 5.0
-    while time.monotonic() < deadline and alive():
+    while time.monotonic() < deadline and refresh():
         time.sleep(0.1)
 
 
@@ -1879,14 +1960,16 @@ def _signal_name(signum: int) -> str:
         return f"signal {signum}"
 
 
-def _read_log_tail(path: Path, limit: int = 65536) -> str:
+def _read_log_tail(path: Path, limit: int | None = 65536,
+                   from_offset: int = 0) -> str:
     if not path.is_file():
         return ""
     try:
         size = path.stat().st_size
+        start = max(int(from_offset or 0), 0)
+        begin = start if limit is None else max(start, size - limit, 0)
         with path.open("rb") as fh:
-            if size > limit:
-                fh.seek(size - limit)
+            fh.seek(begin)
             return fh.read().decode("utf-8", errors="replace")
     except OSError as exc:
         _log_stderr(f"[uitestd] warning: 读取日志 {path} 失败：{exc}")
@@ -1910,6 +1993,12 @@ def _extract_error_from_log(text: str) -> str:
         if stripped.startswith("error:"):
             return stripped[:300]
     return ""
+
+
+def _tests_phase_started(text: str) -> bool:
+    """job 日志出现过 worker 开跑标记 → 构建阶段结束。"""
+    return any(line.strip().startswith("==> [") and "开跑（" in line
+               for line in text.splitlines())
 
 
 def _slug_list_for_run(run_dir: str) -> list[str]:
@@ -2401,6 +2490,12 @@ class Daemon:
         prefix = "\n" if log_path.stat().st_size > 0 else ""
         log_write(f"{prefix}=== attempt {attempt} === started "
                   f"{time.strftime('%Y-%m-%d %H:%M:%S')} slots={decision.effective_slots}\n")
+        # 本 attempt 的日志起点：重试时旧 attempt 的「开跑」标记不能被当成已进入测试期。
+        try:
+            phase_offset = log_path.stat().st_size
+        except OSError as exc:
+            self.log(f"[uitestd] warning: 读 job 日志大小失败：{exc}")
+            phase_offset = 0
         request = json.loads(job.get("request_json") or "{}")
         argv = [str(runner), f"--{resolved_mode}", "--slots", str(decision.effective_slots)]
         if request.get("retry") is not None:
@@ -2457,21 +2552,30 @@ class Daemon:
         timed_out = False
         preempted = False
         preempt_reason = ""
+        phase = "build"
         last_sample_obj = None
+
+        def current_preempt_reason() -> str:
+            return resource_guard.pressure_reason(
+                last_sample_obj or resource_guard.SystemSample(), self.guard.config,
+                build_phase=(phase == "build"))
 
         def collect_sample() -> None:
             nonlocal peak_rss, min_mem, max_swap, peak_load, last_sample_mono
-            nonlocal slugs, last_run_dir, last_sample_obj
+            nonlocal slugs, last_run_dir, last_sample_obj, phase
             sample = self.guard.sampler.sample()
             last_sample_obj = sample
-            self.guard.observe(sample)
+            tail = _read_log_tail(log_path)
+            if phase == "build" and _tests_phase_started(
+                    _read_log_tail(log_path, limit=None, from_offset=phase_offset)):
+                phase = "tests"
+            self.guard.observe(sample, build_phase=(phase == "build"))
             if sample.mem_free_pct is not None:
                 min_mem = sample.mem_free_pct if min_mem is None else min(min_mem, sample.mem_free_pct)
             if sample.swapout_rate is not None:
                 max_swap = sample.swapout_rate if max_swap is None else max(max_swap, sample.swapout_rate)
             if sample.load1 is not None:
                 peak_load = sample.load1 if peak_load is None else max(peak_load, sample.load1)
-            tail = _read_log_tail(log_path)
             run_dir, _ = extract_report_paths(tail)
             if run_dir and run_dir != last_run_dir:
                 last_run_dir = run_dir
@@ -2501,7 +2605,7 @@ class Daemon:
                     break
                 if self.guard.enabled and self.guard.level == "red":
                     preempted = True
-                    preempt_reason = "系统内存压力"
+                    preempt_reason = current_preempt_reason()
                     terminate_group(pgid, grace=15.0, proc=proc)
                     break
                 now_mono = time.monotonic()
@@ -2510,7 +2614,7 @@ class Daemon:
                     last_metrics_mono = time.monotonic()
                     if self.guard.enabled and self.guard.level == "red":
                         preempted = True
-                        preempt_reason = "系统内存压力"
+                        preempt_reason = current_preempt_reason()
                         terminate_group(pgid, grace=15.0, proc=proc)
                         break
                 self.heartbeat()
@@ -2544,7 +2648,7 @@ class Daemon:
             max_attempts = self.guard.max_attempts
             try:
                 attempts, terminal = self.store.preempt(
-                    job_id, reason=f"{preempt_reason}（mem_free={min_mem}%）",
+                    job_id, reason=preempt_reason,
                     max_attempts=max_attempts, now=time.time())
                 self.log(f"[uitestd] job {job_id} 被抢占（attempt {attempts}/{max_attempts}）")
             except sqlite3.Error as exc:

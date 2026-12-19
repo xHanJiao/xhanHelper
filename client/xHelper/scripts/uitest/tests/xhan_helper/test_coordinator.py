@@ -250,6 +250,8 @@ def test_targeted_main_manifest_and_env(tmp_path, monkeypatch):
         return report, 0
 
     monkeypatch.setenv("XHAN_UITEST_QUEUE_JOB", "job-test")
+    # 绝不能清真实分支工作区 tmp（队列里它同时是当前 pytest 的 TMPDIR 根）。
+    monkeypatch.setattr(coordinator, "ROOT", tmp_path)
     monkeypatch.setattr(coordinator, "collect_all", lambda: [nodeid])
     monkeypatch.setattr(coordinator, "run_build", fake_run_build)
     monkeypatch.setattr(coordinator, "_base_app", fake_base_app)
@@ -261,6 +263,7 @@ def test_targeted_main_manifest_and_env(tmp_path, monkeypatch):
         "coordinator", "--targeted", "--only", nodeid, "--out-root", str(out),
     ])
     assert coordinator.main() == 0
+    assert (tmp_path / ".opencode/uitest/tmp").is_dir(), "应只重置隔离的 ROOT 临时目录"
     assert seen_env.get("XHAN_UITEST_TARGETED") == "1"
     run_dirs = list(out.glob("*-parallel"))
     assert len(run_dirs) == 1

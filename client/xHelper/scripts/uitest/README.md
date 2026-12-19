@@ -87,7 +87,8 @@ client/xHelper/scripts/uitest/uitestd submit --worktree . --fast --wait --json
   查看各 worktree 占用/预算/分项）：
   - 后端二进制固定单份覆盖 `.opencode/uitest/cache/backend/xhan-helper`（`xhan-helper.key` 记源码
     key，源码变了才重编；旧的多份 `<key>/` 目录由 clean 清掉，不再按 key 堆多份）；
-  - App DerivedData 固定 `.opencode/uitest/DerivedData`（原地增量复用）；报告
+  - App DerivedData 固定 `.opencode/uitest/DerivedData`（原地增量复用）；`xcodebuild -jobs`
+    在 ≤12GB 机器自动减半（`XHAN_UITEST_XCODE_JOBS` 可覆盖）；报告
     `.opencode/html/uitest-p0b/` 默认只留最新 1 份（`latest` 软链指向它），`slots/` /
     `backend-data/` 自动清；worker `TMPDIR` 指向 `.opencode/uitest/tmp/`（跑前/跑后清空），
     真实系统临时根保留在 `XHAN_UITEST_SYSTEM_TMPDIR`；
@@ -149,7 +150,10 @@ $UITESTD daemon uninstall [--force] [--purge]
 - **调度/资源**：daemon 持 `daemon`+`gate` 锁；严格 FIFO；`intrusive/deep` 队头用户在用时标
   `waiting_user`，后续 `fast/safe/ship/regress` 可先跑（用户空闲后原队头优先）；ResourceGuard 每 2s 采样
   `memory_pressure -Q` / `vm_stat` swapout / load / disk，green/yellow/red 档位 + 历史 p90/recent_peak 做内存
-  fit、yellow 降 1 slot、运行中 red 抢占重排（最多 3 次）；屏幕锁/磁盘 <15G/load 高会等待。
+  fit、yellow 降 1 slot、运行中 red 抢占重排（最多 3 次；抢占/准入原因写触发阈值与 mem/swap/load 样本）；
+  构建期（worker 开跑前）忽略 swapout 抢占、仅 `mem_free < 8%` 极端不足判 red，worker 开跑后恢复全阈值；
+  屏幕锁/磁盘 <15G/load 高会等待。抢占按进程树清理整组及改 session 的子进程。
+- **构建并发**：`build_instance.sh` 给 `xcodebuild` 加 `-jobs`（≤12GB 自动减半，`XHAN_UITEST_XCODE_JOBS` 覆盖）。
 - **守卫与兼容**：daemon 活跃时绕过队列直接执行旧入口会在顶部退出 2 并提示
   `client/xHelper/scripts/uitest/uitestd submit --worktree <path> --<mode>`
   （`--plan-only`/`--doctor`/`--build-only`、带 pytest 过滤参数的 `--dev-server` 与队列子进程

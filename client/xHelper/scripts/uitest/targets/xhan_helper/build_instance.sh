@@ -106,10 +106,12 @@ XCODE=(xcodebuild -project "$ROOT/client/xHelper/xHelper.xcodeproj" -scheme xHel
   -configuration Debug -destination 'platform=macOS,arch=arm64'
   -derivedDataPath "$ROOT/.opencode/uitest/DerivedData"
   -disableAutomaticPackageResolution -clonedSourcePackagesDirPath "$SPM")
+# 小内存机器限制并发编译任务，避免 Swift 编译 swapout 尖峰（XHAN_UITEST_XCODE_JOBS 可覆盖）。
+JOBS=$(python3 "$SCRIPT_DIR/build_settings.py" jobs)
 
 # 3. 构建
 START=$(date +%s)
-"${XCODE[@]}" -quiet SKIP_BUNDLE_BACKEND=1 build
+"${XCODE[@]}" -jobs "$JOBS" -quiet SKIP_BUNDLE_BACKEND=1 build
 echo "==> 构建完成：$(( $(date +%s) - START ))s"
 
 # -showBuildSettings 是第二次 xcodebuild 启动（约 4s）。产物路径只跟工程路径和

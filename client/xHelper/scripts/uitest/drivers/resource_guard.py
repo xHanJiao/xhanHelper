@@ -383,6 +383,37 @@ def choose_profile(profiles: dict[str, dict], app_id: str, worktree: str,
     return None, None
 
 
+def pressure_reason(sample: SystemSample, config: dict | None = None, *,
+                    build_phase: bool = False) -> str:
+    """抢占/准入事件原因：写明真实触发指标与阈值，并附当前 mem/swap/load 样本。"""
+    cfg = merge_resource_guard(config)
+    mem = sample.mem_free_pct
+    swap = sample.swapout_rate
+    triggers: list[str] = []
+    if mem is not None and mem < float(cfg["mem_critical_pct"]):
+        triggers.append(f"mem_free={mem:.1f}% < {cfg['mem_critical_pct']:g}%")
+    if not build_phase:
+        if swap is not None and swap > float(cfg["swapout_critical"]):
+            triggers.append(f"swapout={swap:.1f}/s > {cfg['swapout_critical']:g}/s")
+        if not triggers:
+            if mem is not None and mem < float(cfg["mem_red_pct"]):
+                triggers.append(f"mem_free={mem:.1f}% < {cfg['mem_red_pct']:g}%（持续）")
+            if swap is not None and swap > float(cfg["swapout_red"]):
+                triggers.append(f"swapout={swap:.1f}/s > {cfg['swapout_red']:g}/s（持续）")
+    parts: list[str] = []
+    if mem is not None:
+        parts.append(f"mem_free={mem:.1f}%")
+    if swap is not None:
+        parts.append(f"swapout={swap:.1f}/s")
+    if sample.load1 is not None:
+        parts.append(f"load={sample.load1:.1f}/{sample.cores}")
+    cause = "、".join(triggers) if triggers else "red"
+    sample_text = " ".join(parts) if parts else "样本未知"
+    prefix = "系统内存压力："
+    phase = "构建期" if build_phase else ""
+    return f"{prefix}{cause}（{phase}样本 {sample_text}）"
+
+
 class ResourceGuard:
     def __init__(self, config: dict | None = None, *, sampler=None,
                  clock=time.monotonic, enabled: bool | None = None, log=None,
@@ -430,8 +461,13 @@ class ResourceGuard:
     def load_blocked(self) -> bool:
         return bool(getattr(self, "_load_blocked", False))
 
-    def observe(self, sample: SystemSample, now: float | None = None) -> str:
-        """更新档位/load block 状态并返回 level（green/yellow/red）。"""
+    def observe(self, sample: SystemSample, now: float | None = None, *,
+                build_phase: bool = False) -> str:
+        """更新档位/load block 状态并返回 level（green/yellow/red）。
+
+        构建期 Swift 编译的 swapout 尖峰是正常现象：忽略 swapout/低内存持续累计，
+        只在极端内存不足（mem_free < mem_critical_pct）时判 red 抢占。
+        """
         self.last_sample = sample
         self.metrics_unknown = sample.unknown
         if not self.enabled:
@@ -443,13 +479,19 @@ class ResourceGuard:
         swap = sample.swapout_rate
         ratio = sample.load_ratio
 
-        extreme = ((mem is not None and mem < cfg["mem_critical_pct"])
-                   or (swap is not None and swap > cfg["swapout_critical"]))
-        severe = ((mem is not None and mem < cfg["mem_red_pct"])
-                  or (swap is not None and swap > cfg["swapout_red"]))
-        yellow = ((mem is not None and mem < cfg["mem_green_pct"])
-                  or (swap is not None and swap > cfg["swapout_yellow"])
-                  or (ratio is not None and ratio >= cfg["load_yellow"]))
+        if build_phase:
+            extreme = mem is not None and mem < cfg["mem_critical_pct"]
+            severe = False
+            yellow = ((mem is not None and mem < cfg["mem_green_pct"])
+                      or (ratio is not None and ratio >= cfg["load_yellow"]))
+        else:
+            extreme = ((mem is not None and mem < cfg["mem_critical_pct"])
+                       or (swap is not None and swap > cfg["swapout_critical"]))
+            severe = ((mem is not None and mem < cfg["mem_red_pct"])
+                      or (swap is not None and swap > cfg["swapout_red"]))
+            yellow = ((mem is not None and mem < cfg["mem_green_pct"])
+                      or (swap is not None and swap > cfg["swapout_yellow"])
+                      or (ratio is not None and ratio >= cfg["load_yellow"]))
 
         if extreme:
             self._red_count = 2
@@ -537,7 +579,7 @@ class ResourceGuard:
             return reject("disk", estimate(requested),
                           f"disk_free={sample.disk_free_gb:.1f}G < {self.config['disk_min_gb']}G")
         if self.enabled and self.level == "red":
-            return reject("memory", estimate(requested), "memory pressure red")
+            return reject("memory", estimate(requested), pressure_reason(sample, self.config))
         if self.enabled and self._load_blocked:
             return reject("load", estimate(requested),
                           f"load={sample.load1}/{sample.cores} >= {self.config['load_admit_block']} "

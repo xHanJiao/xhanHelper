@@ -115,6 +115,7 @@
 |---|---|---|---|
 | `test_roundtrip_and_missing_app` | 缓存可读回；清过 DerivedData（app 不在）时不能返回旧路径。 | — | — |
 | `test_key_changes_with_project` | project.pbxproj 或工程路径变了就换键，防止拿到别的工程/产物名。 | — | — |
+| `test_xcode_jobs_caps_low_memory_and_honors_override` | ≤12GB 并发减半；≥16GB 按核数；override 优先；非法 override 告警后忽略。 | — | — |
 
 ## 用例目录自身（`test_catalog.py`）
 
@@ -460,6 +461,8 @@
 | `test_system_sampler_uses_lc_all_c_and_degrades_on_failure` | 采样子进程显式 LC_ALL=C；命令失败返回未知指标并打 warning。 | — | — |
 | `test_validate_resource_guard_defaults_unknown_and_errors` | 缺 key 补默认、未知 key warning、非法范围/类型报错、mode_templates 补全。 | — | — |
 | `test_level_yellow_red_sustained_extreme_and_hysteresis` | yellow → 单次低内存仍 yellow；连续 2 次才 red；极端单次立即 red；恢复需连续 3 次 green。 | — | — |
+| `test_observe_build_phase_ignores_swapout_but_preempts_on_critical_mem` | 构建期 swapout 尖峰不算 red；只有 mem_free < 8% 极端内存不足才立即 red。 | — | — |
+| `test_pressure_reason_reports_trigger_and_samples` | 抢占/准入原因写明触发阈值与当前 mem/swap/load；构建期只报告内存不足触发。 | — | — |
 | `test_admit_green_yellow_slot_cap_and_memory_fit` | green 用请求 slots；yellow 封顶 1；内存不够逐级降 slot，仍不够不 claim 并给数字原因。 | — | — |
 | `test_admit_profile_estimate_scaling_and_choice` | profile 选取 worktree≥3 → mode≥3；估算取 max(模板, 缩放 p90/recent, hint)。 | — | — |
 | `test_admit_blocks_disk_load_block_and_red` | 磁盘 <15G、load/core≥1.5 持续 30s、red 档位都在认领前阻塞；拒绝原因明确。 | — | — |
@@ -525,6 +528,7 @@
 
 | 用例 | 验证什么 | 标记 | 侵入理由（safe 为什么测不了） |
 |---|---|---|---|
+| `test_env_clears_inherited_runtime_markers` | _env 必须清掉外层 job 注入的运行标记，只保留自己的测试配置。 | — | — |
 | `test_cli_submit_validation_rejects_bad_manifest_and_options` | submit 校验 worktree/清单/runner/参数；daemon 未运行退出 2，旧 worktree 提示合并 main。 | — | — |
 | `test_config_defaults_unknown_warning_invalid_and_file_load` | config.json 缺 key 补默认、未知 key warning、非法值报错；新建写完整默认且 0600。 | — | — |
 | `test_daemon_env_whitelist_secret_rejection_and_path` | 环境白名单不复制调用者任意变量/密钥；daemon.env 拒绝密钥键与宽权限；PATH 合并基线。 | — | — |
@@ -537,12 +541,19 @@
 | `test_dedupe_queued_cancel_and_allow_duplicate_cli` | 运行中 job 不参与去重；同 worktree+mode queued 去重返回原 id；cancel queued；--allow-duplicate 强排。 | — | — |
 | `test_running_cancel_timeout_force_and_signal_kill` | 运行中 cancel/timeout/--force 杀死进程组并清理；子进程被信号杀 rc=128+sig + killed_by_signal。 | — | — |
 | `test_daemon_restart_recovery_unclean_exit_queued_survives` | daemon 被 kill -9：下次启动写 unclean_exit、running 标 interrupted 并杀遗留进程、queued 继续跑。 | — | — |
+| `test_tests_phase_started_markers` | 识别 worker 开跑标记（构建期结束）；构建/构建结果行不算。 | — | — |
+| `test_build_phase_swapout_spike_does_not_preempt_until_tests` | 构建期 swapout 尖峰不抢占；worker 开跑后同样 swapout 才 red 并写明真实指标。 | — | — |
+| `test_terminate_group_kills_setsid_descendant` | 子孙用 start_new_session 改了 pgid/session，terminate_group 也要按进程树清掉。 | — | — |
+| `test_terminate_group_ps_failure_warns_once_and_falls_back` | ps 失败：每次终止只告警一次，并退回 _pgid_alive 探活。 | — | — |
+| `test_process_tree_excludes_zombies_and_includes_detached_descendant` | 进程树跨 pgid/session 追 ppid 子孙；stat=Z 的僵尸不算存活。 | — | — |
+| `test_read_log_tail_from_offset_ignores_old_and_large_segment` | 重试从 attempt 起点读；测试标记后超过 64KB 输出仍能识别（phase 扫描不截断）。 | — | — |
 | `test_scheduling_waiting_user_skip_screen_lock_and_resource_block` | intrusive 队头等用户时标 waiting_user 后续 fast 可先跑；空闲后原队头优先；锁屏/red 不越过。 | — | — |
 | `test_missing_worktree_auto_nightly_and_load_unknown_inprocess` | 认领前校验 worktree 不存在→failed rc=3；auto skip 不占设备；auto 解析 mode；load_unknown 事件。 | — | — |
 | `test_cleanup_hook_deletes_slots_calls_adapter_and_records_error` | 清理钩子删 run_dir/slots + 调 adapter.cleanup_slug；adapter 失败写 cleanup_error/error 不改终态。 | — | — |
 | `test_timeout_priority_and_config_reload_keeps_old_on_error` | 超时优先级 --timeout > env > config > 默认；reload 成功更新，非法配置保留旧值并写事件。 | — | — |
 | `test_daemon_reload_signal_and_status_json` | daemon reload 发 SIGHUP 热读配置（新旧配置事件）；daemon status --json 输出字段。 | — | — |
 | `test_run_parallel_guard_blocks_direct_and_allows_plan_only` | daemon 活跃时直接跑设备门退出 2 并提示 submit；--plan-only/--doctor 放行。 | — | — |
+| `test_run_uitest_direct_run_calls_workspace_enforce` | 直接跑（已过实例锁）走分支预算 enforce；不要把该钩子漏出测试假 python。 | — | — |
 | `test_targeted_submit_daemon_argv_and_resources` | --new/--only 提交为 targeted 模式：1 slot、资源模板、daemon argv 透传选择参数。 | — | — |
 
 ## test_visual（`test_visual.py`）

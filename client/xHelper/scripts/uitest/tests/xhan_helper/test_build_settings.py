@@ -1,4 +1,4 @@
-"""build_settings 缓存：命中 / 产物消失自动失效 / 工程改动换键。"""
+"""build_settings 缓存：命中 / 产物消失自动失效 / 工程改动换键 / 构建并发上限。"""
 
 from __future__ import annotations
 
@@ -43,3 +43,21 @@ def test_key_changes_with_project(tmp_path):
     pbxproj.write_text("v2")
     assert build_settings.cache_key(root, pbxproj) != key
     assert build_settings.cache_key(Path("/other/wt"), pbxproj) != key
+
+
+def test_xcode_jobs_caps_low_memory_and_honors_override():
+    """≤12GB 并发减半；≥16GB 按核数；override 优先；非法 override 告警后忽略。"""
+    assert build_settings.xcode_jobs(mem_bytes=8 * 1024 ** 3, cores=8) == 4
+    assert build_settings.xcode_jobs(mem_bytes=12 * 1024 ** 3, cores=8) == 4
+    assert build_settings.xcode_jobs(mem_bytes=8 * 1024 ** 3, cores=2) == 1
+    assert build_settings.xcode_jobs(mem_bytes=16 * 1024 ** 3, cores=8) == 8
+    assert build_settings.xcode_jobs(mem_bytes=0, cores=8) == 8
+    assert build_settings.xcode_jobs(mem_bytes=8 * 1024 ** 3, cores=8, override="6") == 6
+    warnings: list[str] = []
+    assert build_settings.xcode_jobs(mem_bytes=8 * 1024 ** 3, cores=8, override="abc",
+                                     log=warnings.append) == 4
+    assert warnings and "XHAN_UITEST_XCODE_JOBS" in warnings[0]
+    warnings.clear()
+    assert build_settings.xcode_jobs(mem_bytes=8 * 1024 ** 3, cores=8, override="0",
+                                     log=warnings.append) == 4
+    assert warnings

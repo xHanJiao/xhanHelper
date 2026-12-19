@@ -125,6 +125,41 @@ def test_level_yellow_red_sustained_extreme_and_hysteresis():
     assert guard.observe(sample(load=1.0, mem=40, cores=1)) == "yellow"
 
 
+def test_observe_build_phase_ignores_swapout_but_preempts_on_critical_mem():
+    """构建期 swapout 尖峰不算 red；只有 mem_free < 8% 极端内存不足才立即 red。"""
+    guard = guard_with()
+    assert guard.observe(sample(mem=40, swap=5000), build_phase=True) == "green"
+    assert guard.observe(sample(mem=14, swap=5000), build_phase=True) == "yellow"
+    assert guard.observe(sample(mem=14, swap=5000), build_phase=True) == "yellow"
+    assert guard.observe(sample(mem=7, swap=5000), build_phase=True) == "red"
+    # 测试期恢复原规则：swapout 超红线仍立即 red
+    normal = guard_with()
+    assert normal.observe(sample(mem=40, swap=5000)) == "red"
+
+
+def test_pressure_reason_reports_trigger_and_samples():
+    """抢占/准入原因写明触发阈值与当前 mem/swap/load；构建期只报告内存不足触发。"""
+    cfg = rg.DEFAULT_RESOURCE_GUARD
+    swap_reason = rg.pressure_reason(sample(mem=31, swap=4415.7, load=8.8), cfg)
+    assert "swapout=4415.7/s > 300/s" in swap_reason
+    assert "mem_free=31.0%" in swap_reason and "load=8.8/8" in swap_reason
+    assert "构建期" not in swap_reason
+
+    build_reason = rg.pressure_reason(sample(mem=7, swap=5000, load=4), cfg,
+                                      build_phase=True)
+    assert "构建期" in build_reason
+    assert "mem_free=7.0% < 8%" in build_reason
+    assert "swapout=5000.0/s" in build_reason and "load=4.0/8" in build_reason
+    assert "swapout=5000.0/s >" not in build_reason
+
+    guard = guard_with()
+    guard.observe(sample(mem=7, swap=0, load=0.5))
+    decision = guard.admit({}, "fast", requested_slots=2)
+    assert not decision.claimable and decision.reason == "memory"
+    assert "mem_free=7.0% < 8%" in decision.summary
+    assert "swapout=0.0/s" in decision.summary and "load=0.5/8" in decision.summary
+
+
 def test_admit_green_yellow_slot_cap_and_memory_fit():
     """green 用请求 slots；yellow 封顶 1；内存不够逐级降 slot，仍不够不 claim 并给数字原因。"""
     guard = guard_with(enabled=True)

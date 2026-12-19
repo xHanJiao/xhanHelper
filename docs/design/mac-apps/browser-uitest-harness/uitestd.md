@@ -816,6 +816,12 @@ uitestd serve（daemon，launchd 进程）
 | **disk block** | `disk_free_gb < 15` | 不认领（`waiting_resource: disk`），清理后自动继续 |
 | **load block** | `load1/cores ≥ 1.5` 持续 30s（仅认领前） | 不认领（`waiting_resource: load`）；运行中不因 load 抢占（测试自身会拉高 load） |
 
+**构建期放宽（2026-12-19）**：8GB 机器上 Swift 编译本身会制造 `swapout` 尖峰（实测单次 >4000 pages/s）。
+daemon 以 job 日志出现 worker `开跑（` 标记作为构建期结束；此前（构建/准备阶段）忽略 `swapout_*`
+与低内存持续累计，**仅 `mem_free_pct < mem_critical_pct`（默认 8%）极端不足判 red**；worker 开跑后
+恢复上表全部阈值。构建并发由 `build_instance.sh` 加 `xcodebuild -jobs` 上限（≤12GB 机器并发减半，
+`XHAN_UITEST_XCODE_JOBS` 可覆盖）。
+
 **内存 fit**（候选 slots 从 1 开始逐步试）：
 
 ```
@@ -848,12 +854,16 @@ for slots in candidates（从大到小）:
 
 #### 4.8.4 运行中 red：抢占重排
 
-1. daemon 用 §4.4 信号链收掉当前 job 的进程组与测试实例（不标 failed/canceled）；
+1. daemon 用 §4.4 信号链收掉当前 job 的进程组与测试实例（不标 failed/canceled）：`terminate_group`
+   先按 `ps` 进程树快照 pgid 与全部子孙再 SIGTERM，宽限后对仍存活的整棵树 SIGKILL（覆盖用
+   `start_new_session` 改了 pgid/session 的 `swift-frontend` 等孤儿）；
 2. 写一行 `job_metrics(outcome='preempted', attempt=当前 attempts+1, peak_mem_mb=已观测峰值, …)`，
    并重算 profile（`recent_peak_mb` 立刻抬高）；
 3. 单事务 `UPDATE jobs SET status='queued', attempts=attempts+1, started_at=NULL, pid=NULL,
-   pgid=NULL, finished_at=NULL, error='preempted: 系统内存压力' WHERE id=?`，写
-   `job_events(preempted_resource)`（带指标快照）；`created_at` 不变 → 仍是队头；
+   pgid=NULL, finished_at=NULL, error='preempted: <原因>' WHERE id=?`，写
+   `job_events(preempted_resource)`（带指标快照）；原因由 `resource_guard.pressure_reason` 写明
+   真实触发阈值与当前 `mem_free/swapout/load` 样本（构建期缩略为 `mem_free < 8%`），不再只写
+   `mem_free=xx%`；`created_at` 不变 → 仍是队头；
 4. 回到认领前准入等恢复：green 用请求 slots，yellow 或内存紧张用 1 slot 重试；
    下一次 `est_mem` 取 `max(模板, p90, recent_peak, hint)`，不会再按旧账盲目重试；
 5. `attempts >= 3`（`XHAN_UITEST_QUEUE_MAX_ATTEMPTS` 可调）仍无法完成 → 终态 `failed`、
@@ -1394,6 +1404,8 @@ daemon / ResourceGuard
 7. **负载阈值与资源模板是经验初值**：默认 25%/15% 内存、8% 极端线、20/100 pages/s swapout、
    0.8/1.5 load、模板 fixed/slot MB 需要在 8GB 真机跑几轮 fast/ship 后校准；前几次 job 使用保守
    模板，可能比实际多等一会儿；`memory_pressure -Q` 输出依赖系统语言/版本，解析失败要降级不崩。
+   构建期已放宽为忽略 swapout（只保留 `mem_free < 8%` 极端抢占），构建并发按内存减半（≤12GB），
+   测试期仍按上表全阈值。
 8. **峰值采样是近似的**：daemon 每 2s 按进程树 + `--test-instance <slug>` 求和 RSS，峰值可能低估
    短时尖峰；p90+预留余量 + 运行中 ResourceGuard 抢占兜底；以后需要更细可按 phase 上报样本。
 9. **抢占重排会丢当前进度**：安全档 job 被 red 抢占后从头重跑；如果 job 自身就把内存压红，
@@ -1520,6 +1532,10 @@ daemon / ResourceGuard
   按测试实例生命周期由 `cleanup_slug` 清（`XHAN_UITEST_SYSTEM_TMPDIR` 保留真实系统临时根）；
   后端单份缓存 `cache/backend/xhan-helper{,.key}`、报告最新 1 份 + `latest` 软链、worker TMPDIR
   分支 tmp；`clean.sh` 默认不删共享 SourcePackages/CEF/daemon locks。
+- 资源守卫与构建（2026-12-19）：构建期（worker `开跑（` 之前）忽略 swapout 抢占、仅
+  `mem_free < 8%` 极端不足触发，worker 开跑后恢复全阈值；抢占/准入原因写真实触发阈值与
+  mem/swap/load 样本；`terminate_group` 清改 session 的后代进程；`xcodebuild -jobs` 低内存减半
+  （`XHAN_UITEST_XCODE_JOBS`）。
 
 ## 后续变更
 
@@ -1537,3 +1553,9 @@ daemon / ResourceGuard
   `workspace.py`/`run_uitest.sh`/`run_parallel.sh`/`coordinator.py`/`uitestd.py`、
   `tests/xhan_helper/test_clean.py` 等；详见 `docs/bugs/096-cef-code-sign-clone-disk-leak.md`
   与汇报 HTML `docs/bugs/096-cef-code-sign-clone-disk-leak.html`。
+- 2026-12-19（fast 队列问题 / bug 097）：构建期（worker 开跑前）ResourceGuard 忽略 swapout
+  抢占、仅 `mem_free < 8%` 极端内存不足判 red；`pressure_reason` 在抢占/准入事件与 `jobs.error`
+  写真实触发阈值和 mem/swap/load 样本；`terminate_group` 按 `ps` 进程树清改 pgid/session 的孤儿
+  子孙；`build_instance.sh` 调用 `xcodebuild -jobs`（≤12GB 并发减半，`XHAN_UITEST_XCODE_JOBS`）；
+  `test_uitestd._env` 清理外层继承的队列/锁/模式标记，`test_targeted_main_manifest_and_env`
+  隔离 `ROOT` 防清共享分支 tmp。详见 `docs/bugs/097-uitest-fast-tmpdir-memory-guard.md`。

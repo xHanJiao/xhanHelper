@@ -337,6 +337,11 @@ def write_junit(cases: list[dict], path: Path) -> None:
     path.write_text(ET.tostring(root, encoding="unicode"), encoding="utf-8")
 
 
+def _print_phase_marker(message: str) -> None:
+    """阶段标记（daemon 实时读 job 日志判定构建/测试期）：非 TTY 块缓冲，必须 flush。"""
+    print(message, flush=True)
+
+
 def _retry_note(result: JobResult) -> str:
     """门/日志里的重跑附注：flaky 明确写“算失败”，不能看起来像修好了。"""
     if result.timed_out:
@@ -586,7 +591,7 @@ def run_pool(jobs: list[Job], apps: dict[str, Path], slots: int, retry_failed: i
         while pending or running:
             while pending and len(running) < slots:
                 job = pending.pop(0)
-                print(f"==> [{job.id}] 开跑（{len(job.nodeids)} 条，slug={job.slug}）")
+                _print_phase_marker(f"==> [{job.id}] 开跑（{len(job.nodeids)} 条，slug={job.slug}）")
                 running.append(_spawn(job, apps.get(job.id), env))
             if not running:
                 break
@@ -1050,11 +1055,11 @@ def main() -> int:
 
         results: list[JobResult] = []
         if api_job:
-            print(f"==> [api] 开跑（{len(api_job.nodeids)} 条，不占 App slot）")
+            _print_phase_marker(f"==> [api] 开跑（{len(api_job.nodeids)} 条，不占 App slot）")
             api_proc = _spawn(api_job, None, env)
         results += run_pool(jobs, apps, slots, cfg.retry_failed, env, args.job_timeout)
         if exclusive_job:
-            print(f"==> [exclusive] App slot 已空，独占开跑（{len(exclusive_job.nodeids)} 条）")
+            _print_phase_marker(f"==> [exclusive] App slot 已空，独占开跑（{len(exclusive_job.nodeids)} 条）")
             results.append(run_with_retry(exclusive_job, apps.get(exclusive_job.id),
                                           cfg.retry_failed, env, args.job_timeout))
         if api_proc and api_job:

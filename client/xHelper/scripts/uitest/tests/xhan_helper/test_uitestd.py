@@ -25,19 +25,42 @@ SCRIPTS_DIR = Path(__file__).resolve().parents[3]
 NOW = time.time()
 
 
+_RUNTIME_ENV_KEYS = (
+    "XHAN_INSTANCE_LOCKED", "XHAN_BUILD_LOCKED", "XHAN_KEEP_INSTANCE",
+)
+
+
 def _env(tmp_path, extra=None):
     env = dict(os.environ)
-    # 这些测试也会在 B12 队列自己的 job 里跑（fast/safe 分片）：必须清掉父 job 的
-    # XHAN_UITEST_QUEUE_JOB，否则 run_parallel.sh 守卫会误以为当前是队列子进程而放行。
-    for key in ("XHAN_UITEST_QUEUE_TIMEOUT", "XHAN_UITEST_QUEUE_MAX_ATTEMPTS",
-                "XHAN_UITEST_QUEUE_JOB", "XHAN_UITEST_QUEUE_DIR"):
-        env.pop(key, None)
+    # 这些测试也会在 B12 队列自己的 job 里跑（fast/safe 分片）：父 job 注入的
+    # 队列/实例锁/gate/模式/TMPDIR 标记必须清掉，否则子脚本按父进程状态走分支。
+    for key in list(env):
+        if key in _RUNTIME_ENV_KEYS or key.startswith("XHAN_UITEST_"):
+            env.pop(key, None)
     env["PYTHONPATH"] = str(SCRIPTS_DIR)
     env["XHAN_UITEST_QUEUE_DIR"] = str(tmp_path / "state")
     env["XHAN_UITEST_LOCK_DIR"] = str(tmp_path / "locks")
     env["XHAN_UITEST_LOAD_GUARD"] = "0"
     env.update(extra or {})
     return env
+
+
+def test_env_clears_inherited_runtime_markers(tmp_path, monkeypatch):
+    """_env 必须清掉外层 job 注入的运行标记，只保留自己的测试配置。"""
+    for key in ("XHAN_INSTANCE_LOCKED", "XHAN_BUILD_LOCKED", "XHAN_KEEP_INSTANCE",
+                "XHAN_UITEST_QUEUE_TIMEOUT", "XHAN_UITEST_QUEUE_MAX_ATTEMPTS",
+                "XHAN_UITEST_QUEUE_JOB", "XHAN_UITEST_QUEUE_DIR",
+                "XHAN_UITEST_GATE_LOCKED", "XHAN_UITEST_TARGETED",
+                "XHAN_UITEST_SHARDED", "XHAN_UITEST_SYSTEM_TMPDIR"):
+        monkeypatch.setenv(key, "1")
+    env = _env(tmp_path)
+    assert not any(key in env for key in _RUNTIME_ENV_KEYS)
+    assert not any(key.startswith("XHAN_UITEST_") for key in env
+                   if key not in ("XHAN_UITEST_QUEUE_DIR", "XHAN_UITEST_LOCK_DIR",
+                                  "XHAN_UITEST_LOAD_GUARD"))
+    assert env["XHAN_UITEST_QUEUE_DIR"] == str(tmp_path / "state")
+    assert env["XHAN_UITEST_LOCK_DIR"] == str(tmp_path / "locks")
+    assert env["XHAN_UITEST_LOAD_GUARD"] == "0"
 
 
 def _write_fast_config(state_dir: Path):
@@ -282,7 +305,7 @@ def test_daemon_env_whitelist_secret_rejection_and_path(tmp_path):
         "HOME": "/fake/home", "USER": "tester", "LOGNAME": "tester", "TMPDIR": "/tmp/x",
         "LANG": "zh_CN.UTF-8", "PATH": "/evil/bin",
         "LLM_API_KEY": "secret", "AWS_SECRET_ACCESS_KEY": "x", "PYTHONPATH": "/evil",
-        "XHAN_UITEST_QUEUE_TIMEOUT": "55",
+        "XHAN_UITEST_QUEUE_TIMEOUT": "55", "XHAN_UITEST_XCODE_JOBS": "6",
     }
     env = uitestd.build_daemon_env(source, None)
     assert env["HOME"] == "/fake/home" and env["USER"] == "tester" and env["TMPDIR"] == "/tmp/x"
@@ -290,6 +313,7 @@ def test_daemon_env_whitelist_secret_rejection_and_path(tmp_path):
     assert "PYTHONPATH" not in env and "/evil/bin" not in env["PATH"]
     assert env["PATH"].startswith("/opt/homebrew/bin:/usr/local/bin:/fake/home/go/bin:/usr/bin")
     assert env["XHAN_UITEST_QUEUE_TIMEOUT"] == "55"
+    assert env["XHAN_UITEST_XCODE_JOBS"] == "6"
 
     state = tmp_path / "state"
     state.mkdir()
@@ -807,6 +831,152 @@ def _inprocess_daemon(tmp_path, *, sample=None, hid_idle=100.0, screen_locked=Fa
     return daemon, store, sampler
 
 
+def test_tests_phase_started_markers():
+    """识别 worker 开跑标记（构建期结束）；构建/构建结果行不算。"""
+    assert not uitestd._tests_phase_started("==> [build] 构建基准 app（fast）\n")
+    assert not uitestd._tests_phase_started("==> [build] ✓ 353s（...）\n")
+    assert uitestd._tests_phase_started("==> [safe-0] 开跑（148 条，slug=x）\n")
+    assert uitestd._tests_phase_started("==> [api] 开跑（10 条，不占 App slot）\n")
+    assert uitestd._tests_phase_started("==> [exclusive] App slot 已空，独占开跑（2 条）\n")
+
+
+def test_build_phase_swapout_spike_does_not_preempt_until_tests(tmp_path):
+    """构建期 swapout 尖峰不抢占；worker 开跑后同样 swapout 才 red 并写明真实指标。"""
+    daemon, store, sampler = _inprocess_daemon(
+        tmp_path, sample=resource_guard.SystemSample(
+            mem_free_pct=40.0, swapout_rate=1000.0, load1=0.5, cores=8,
+            disk_free_gb=50.0, total_ram_mb=16384))
+    daemon.guard.enabled = True
+    daemon.config["queue"]["poll_running_s"] = 0.02
+    wt = make_worktree(tmp_path, name="phase", sleep=5.0)
+    # 用真实 coordinator 的标记打印函数（Python 非 TTY 块缓冲，必须 flush 才立即可见）
+    (wt / "fake_runner.py").write_text(
+        "import sys, time\n"
+        f"sys.path.insert(0, {str(SCRIPTS_DIR)!r})\n"
+        "from uitest.drivers.coordinator import _print_phase_marker\n"
+        "_print_phase_marker('==> [build] 构建基准 app（fast）')\n"
+        "time.sleep(0.25)\n"
+        "_print_phase_marker('==> [safe-0] 开跑（2 条，slug=phase-0）')\n"
+        "time.sleep(5)\n", encoding="utf-8",
+    )
+    (wt / "fake_runner.sh").write_text(
+        "#!/bin/bash\n"
+        "exec python3 \"$(dirname \"$0\")/fake_runner.py\"\n", encoding="utf-8",
+    )
+    os.chmod(wt / "fake_runner.sh", 0o755)
+    job_id = store.enqueue(worktree=str(wt), mode="fast", app_id=target.QUEUE_APP_ID,
+                           runner="fake_runner.sh", now=1.0, resources={"slots": 1}).id
+    assert store.claim(job_id, resolved_mode="fast", effective_slots=1)
+    job = store.get_job(job_id)
+    # 重试场景：旧 attempt 日志里已有「开跑」标记，不能算作本 attempt 的测试期
+    log_path = queue_store.log_path_for(Path(daemon.state_dir), job_id)
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log_path.write_text("=== attempt 0 === started\n==> [safe-0] 开跑（old）\n",
+                        encoding="utf-8")
+    started = time.monotonic()
+    daemon.run_job(job, "fast", SimpleNamespace(effective_slots=1))
+    elapsed = time.monotonic() - started
+    assert elapsed >= 0.2, f"构建期不应抢占（{elapsed:.2f}s）"
+    log_text = log_path.read_text(encoding="utf-8")
+    assert "开跑（" in log_text, "必须等 worker 开跑后才进入测试期抢占"
+    snap = store.get_job(job_id)
+    assert snap["status"] == "queued" and snap["attempts"] == 1
+    assert "preempted: 系统内存压力" in snap["error"]
+    assert "swapout=1000.0/s > 300/s" in snap["error"]
+    assert "mem_free=40.0%" in snap["error"] and "load=0.5/8" in snap["error"]
+    events = [e for e in store.job_events(job_id) if e["kind"] == "preempted_resource"]
+    assert events and "swapout=1000.0/s > 300/s" in events[-1]["message"]
+    store.close()
+
+
+def test_terminate_group_kills_setsid_descendant(tmp_path):
+    """子孙用 start_new_session 改了 pgid/session，terminate_group 也要按进程树清掉。"""
+    pid_file = tmp_path / "child.pid"
+    leader_code = (
+        "import subprocess, sys, time\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'],"
+        " start_new_session=True)\n"
+        "open(sys.argv[1], 'w').write(str(child.pid))\n"
+        "time.sleep(60)\n"
+    )
+    proc = subprocess.Popen([sys.executable, "-c", leader_code, str(pid_file)],
+                            start_new_session=True)
+    child_pid = 0
+    try:
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and not pid_file.is_file():
+            time.sleep(0.02)
+        child_pid = int(pid_file.read_text(encoding="utf-8"))
+        assert os.getpgid(child_pid) != proc.pid, "子进程应已脱离原进程组"
+        uitestd.terminate_group(proc.pid, grace=0.2, proc=proc)
+        assert proc.poll() is not None
+        # macOS 无 /proc：用 kill(pid,0) 确认进程已消失（僵尸也由 launchd 很快收走）
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline and uitestd._pid_alive(child_pid):
+            time.sleep(0.05)
+        assert not uitestd._pid_alive(child_pid), f"setsid 子进程 {child_pid} 仍存活"
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+        if child_pid and uitestd._pid_alive(child_pid):
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.kill(child_pid, signal.SIGKILL)
+
+
+def test_terminate_group_ps_failure_warns_once_and_falls_back(monkeypatch, capsys):
+    """ps 失败：每次终止只告警一次，并退回 _pgid_alive 探活。"""
+    assert uitestd._parse_process_table(" 1 0 1 S\n") == [(1, 0, 1, "S")]
+    assert uitestd._parse_process_table("bad line\n") == []
+
+    def fail_ps(*_args, **_kwargs):
+        raise OSError("ps unavailable")
+
+    monkeypatch.setattr(uitestd.subprocess, "run", fail_ps)
+    monkeypatch.setattr(uitestd.os, "killpg", lambda *_a: None)
+    states = iter([True, False])
+    calls: list[int] = []
+
+    def fake_pgid_alive(pgid):
+        calls.append(pgid)
+        return next(states, False)
+
+    monkeypatch.setattr(uitestd, "_pgid_alive", fake_pgid_alive)
+    uitestd.terminate_group(999999, grace=0.02)
+    err = capsys.readouterr().err
+    assert err.count("查询进程表失败") == 1, err
+    assert len(calls) >= 2
+
+
+def test_process_tree_excludes_zombies_and_includes_detached_descendant():
+    """进程树跨 pgid/session 追 ppid 子孙；stat=Z 的僵尸不算存活。"""
+    table = uitestd._parse_process_table(
+        " 100 1 100 Z\n"
+        " 101 100 101 S\n"
+        " 102 101 102 Z\n"
+        " 200 1 200 S\n"
+    )
+    found, live = uitestd._process_tree(100, set(), table)
+    assert found == {100, 101, 102}
+    assert live == {101}
+
+
+def test_read_log_tail_from_offset_ignores_old_and_large_segment(tmp_path):
+    """重试从 attempt 起点读；测试标记后超过 64KB 输出仍能识别（phase 扫描不截断）。"""
+    path = tmp_path / "job.log"
+    old = "=== attempt 0 === started\n==> [safe-0] 开跑（old）\n"
+    marker = "=== attempt 1 === started\n"
+    path.write_text(old + marker + "==> [safe-0] 开跑（new）\n" + "x" * 70000,
+                    encoding="utf-8")
+    offset = len((old + marker).encode("utf-8"))
+    # 普通 tail 截断 64KB 会漏掉标记后的长输出窗口；phase 用无截断读取
+    assert not uitestd._tests_phase_started(
+        uitestd._read_log_tail(path, from_offset=offset))
+    full = uitestd._read_log_tail(path, limit=None, from_offset=offset)
+    assert "开跑（old）" not in full
+    assert uitestd._tests_phase_started(full)
+
+
 def test_scheduling_waiting_user_skip_screen_lock_and_resource_block(tmp_path):
     """intrusive 队头等用户时标 waiting_user 后续 fast 可先跑；空闲后原队头优先；锁屏/red 不越过。"""
     daemon, store, sampler = _inprocess_daemon(tmp_path, hid_idle=1.0)
@@ -1029,8 +1199,12 @@ def test_daemon_reload_signal_and_status_json(tmp_path):
     assert run_cli(env, "daemon", "reload").returncode == 2
 
 
-def test_run_parallel_guard_blocks_direct_and_allows_plan_only(tmp_path):
+def test_run_parallel_guard_blocks_direct_and_allows_plan_only(tmp_path, monkeypatch):
     """daemon 活跃时直接跑设备门退出 2 并提示 submit；--plan-only/--doctor 放行。"""
+    # 模拟队列 worker 里继承外层实例锁/模式标记：_env 必须清掉它们才能走到实例锁。
+    for key in ("XHAN_INSTANCE_LOCKED", "XHAN_UITEST_GATE_LOCKED",
+                "XHAN_UITEST_TARGETED", "XHAN_UITEST_SHARDED"):
+        monkeypatch.setenv(key, "1")
     env = _env(tmp_path)
     state = tmp_path / "state"
     _write_fast_config(state)
@@ -1154,6 +1328,37 @@ def test_run_parallel_guard_blocks_direct_and_allows_plan_only(tmp_path):
         bypass_script = subprocess.run(["bash", *cmd], cwd=str(SCRIPTS_DIR),
                                        env=queue_env, capture_output=True, text=True, timeout=20)
         assert bypass_script.returncode == 42, (cmd, bypass_script.stderr)
+
+
+def test_run_uitest_direct_run_calls_workspace_enforce(tmp_path):
+    """直接跑（已过实例锁）走分支预算 enforce；不要把该钩子漏出测试假 python。"""
+    env = _env(tmp_path)
+    fake_bin = tmp_path / "fake-bin"
+    fake_bin.mkdir()
+    fake_log = tmp_path / "fake-python.log"
+    fake_py = fake_bin / "python3"
+    fake_py.write_text(
+        "#!/bin/bash\n"
+        "[ -n \"${FAKE_PY_LOG:-}\" ] && echo \"$*\" >> \"$FAKE_PY_LOG\"\n"
+        "if [ \"$1\" = \"-m\" ] && { [ \"$2\" = \"uitest.drivers.catalog\" ] "
+        "|| [ \"$2\" = \"uitest.drivers.inventory\" ] "
+        "|| [ \"$2\" = \"uitest.targets.xhan_helper.workspace\" ]; }; then\n"
+        "  exit 0\n"
+        "fi\n"
+        "exit 42\n", encoding="utf-8",
+    )
+    os.chmod(fake_py, 0o755)
+    fake_env = {**env, "PATH": f"{fake_bin}:/usr/bin:/bin", "FAKE_PY_LOG": str(fake_log),
+                "XHAN_INSTANCE_LOCKED": "1"}
+    proc = subprocess.run(
+        ["bash", str(SCRIPTS_DIR / "uitest/run_uitest.sh"), "--build-only"],
+        cwd=str(SCRIPTS_DIR), env=fake_env, capture_output=True, text=True, timeout=20,
+    )
+    assert proc.returncode == 2, proc.stderr
+    calls = fake_log.read_text(encoding="utf-8").splitlines()
+    assert any(call.startswith("-m uitest.targets.xhan_helper.workspace enforce --root")
+               for call in calls), calls
+    assert not any("locks.py" in call for call in calls), calls
 
 
 def test_targeted_submit_daemon_argv_and_resources(tmp_path):

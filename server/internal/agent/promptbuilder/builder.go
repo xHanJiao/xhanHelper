@@ -2,19 +2,24 @@ package promptbuilder
 
 import (
 	"context"
+	"fmt"
+	"log"
 	"strings"
+	"time"
 
+	"xhan-helper/internal/agent/ctxresource"
 	"xhan-helper/internal/tool"
 )
 
 // PromptBuilder — system prompt 构建器，只负责静态 prompt 拼装。
 // 上下文检索已迁移到 ctxflow 包；画像/摘要等动态内容注入 user 消息资源区，不进 system prompt。
 type PromptBuilder struct {
-	preRoleStatic  []StaticProvider
-	postRoleStatic []StaticProvider
-	toolRules      []StaticProvider // Layer 3.5：工具选择/动作规则（plan/work 共用，限制在执行层）
-	basePrompt     string
-	promptResolver PromptResolver
+	preRoleStatic    []StaticProvider
+	postRoleStatic   []StaticProvider
+	toolRules        []StaticProvider // Layer 3.5：工具选择/动作规则（plan/work 共用，限制在执行层）
+	basePrompt       string
+	promptResolver   PromptResolver
+	resourceProvider ResourceProvider
 }
 
 // NewPromptBuilder 创建构建器。
@@ -48,7 +53,31 @@ func NewPromptBuilder(
 	}
 }
 
-// Build 构建静态 system prompt（行为准则 + 角色定义 + 工具定义）。
+// SetResourceProvider 注入动态资源 provider（profile + 无条件 events）。nil = 纯静态（测试/worker 场景）。
+func (b *PromptBuilder) SetResourceProvider(p ResourceProvider) { b.resourceProvider = p }
+
+// BuildDefaultResource 返回当前默认资源快照（首次 compaction 基线，与无 checkpoint 时 Build 的资源段同口径）。
+func (b *PromptBuilder) BuildDefaultResource(ctx context.Context, opts BuildOptions) (*ctxresource.Snapshot, error) {
+	if b.resourceProvider == nil {
+		return &ctxresource.Snapshot{V: ctxresource.SchemaVersion}, nil
+	}
+	return b.resourceProvider.BuildDefault(ctx, resourceBuildOptions(opts))
+}
+
+func resourceBuildOptions(opts BuildOptions) ResourceBuildOptions {
+	now := opts.ResourceNow
+	if now.IsZero() {
+		now = time.Now()
+	}
+	return ResourceBuildOptions{
+		UserID:         opts.UserID,
+		ConversationID: opts.ConversationID,
+		PinnedEventIDs: opts.PinnedEventIDs,
+		Now:            now,
+	}
+}
+
+// Build 构建 system prompt（行为准则 + 角色定义 + 工具定义 + 资源前缀 profile/events）。
 //
 // 前缀缓存说明：本函数输出是 system prompt，会话内字节稳定才命中 DeepSeek 前缀缓存。
 // 现有按请求变化的判断（BriefAnswer / VoiceMode）都属于
@@ -115,6 +144,32 @@ func (b *PromptBuilder) Build(ctx context.Context, opts BuildOptions) (*BuildRes
 		}
 		sb.WriteString(s)
 		sb.WriteString("\n")
+	}
+
+	// Layer 3.6: 资源前缀——profile + 无条件 events（recent-14 summary+3 / 老 index），
+	// 并与 checkpoint.resource_extra 合并。放静态规则之后、语音约束之前，保证跨轮字节稳定。
+	if b.resourceProvider != nil {
+		snap, err := b.resourceProvider.BuildDefault(ctx, resourceBuildOptions(opts))
+		if err != nil {
+			return nil, fmt.Errorf("promptbuilder: build default resources: %w", err)
+		}
+		if opts.CheckpointResourceExtra != "" {
+			cp, err := ctxresource.ParseSnapshot(opts.CheckpointResourceExtra)
+			if err != nil {
+				return nil, fmt.Errorf("promptbuilder: checkpoint resource_extra: %w", err)
+			}
+			snap = ctxresource.MergeSnapshotsForSystem(snap, cp, opts.PinnedEventIDs)
+		}
+		rendered, err := b.resourceProvider.Render(ctx, snap)
+		if err != nil {
+			return nil, fmt.Errorf("promptbuilder: render resources: %w", err)
+		}
+		if rendered != "" {
+			log.Printf("[promptbuilder] resource_prefix: conv=%s runes=%d bytes=%d", opts.ConversationID, len([]rune(rendered)), len(rendered))
+			sb.WriteString("\n")
+			sb.WriteString(rendered)
+			sb.WriteString("\n")
+		}
 	}
 
 	// Layer 4: 语音约束（仅语音轮）——放最后一段，位置贴近用户消息，遵循度最高。

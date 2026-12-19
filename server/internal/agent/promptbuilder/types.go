@@ -4,7 +4,10 @@
 // 上下文检索已迁移到 ctxflow 包。
 package promptbuilder
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // PromptResolver — 查找用户自定义 system prompt。
 type PromptResolver interface {
@@ -31,8 +34,14 @@ type BuildOptions struct {
 	Mode        string // 会话模式（保留字段；system prompt 不再按模式切换，plan 限制在执行层 + user 消息 ModeNotice）
 	// BriefAnswer 本轮要求精简回答（≤500 字）。逐轮可变 —— 见 builder.go 里关于前缀缓存的说明。
 	BriefAnswer bool
+
 	// VoiceMode 本轮是语音对话：注入口语化、无 markdown、短回答约束（回答会被朗读）。
 	VoiceMode bool
+	// —— 资源前缀（profile/events）与 checkpoint 快照合并（由 ResourceProvider 提供） ——
+	ConversationID          string
+	PinnedEventIDs          []string
+	CheckpointResourceExtra string
+	ResourceNow             time.Time
 }
 
 // BuildResult — Build() 的返回值。

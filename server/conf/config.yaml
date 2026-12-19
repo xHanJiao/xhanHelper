@@ -124,6 +124,7 @@ compaction:
   threshold_tokens: 150000 # 本轮最终 assistant 的 prompt+completion ≥ 阈值触发；<=0 关闭自动（手动仍可用）
   keep_tokens: 15000 # 保留尾段原文预算（tokens）
   max_output_tokens: 32000 # 摘要输出上限（tokens）；对齐 opencode 32k 输出地板（保留会话 thinking，不靠关思考防截断）
+  resource_extra_max_chars: 50000 # checkpoint resource_extra 渲染后上限（runes）；<=0 不裁剪
 
 vector:
   message_retention_days: 14 # message 向量保留天数，超出则内存逐出 + DB 行删除；<=0 关闭
@@ -185,6 +186,7 @@ retrieval:
     freshness_decay: 0.01
     threshold: 0.5
     limit: 20 # 记忆召回乘数（chunk=limit*8 / 全量=limit*2），不是事件条数上限
+    retention_days: 365 # 事件保留期（按 last_memory_at，NULL 回退 created_at）；<=0 关闭过滤；pinned 豁免
   # 公共资源区：历史消息不再重放检索注入，资源收敛到最新消息（phase-10 任务 B）
   resource_zone:
     enabled: true # 关闭时 sticky profile/summary 仍完整注入资源区

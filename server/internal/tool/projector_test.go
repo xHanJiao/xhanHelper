@@ -8,6 +8,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"xhan-helper/internal/agent/ctxresource"
 	"xhan-helper/internal/model"
 )
 
@@ -368,4 +369,37 @@ func TestRegistry_ProjectorHook(t *testing.T) {
 	if !got.Success || !strings.Contains(string(got.Data), `"raw_store_failed":true`) {
 		t.Fatalf("write store failure semantics wrong: %+v", got)
 	}
+}
+
+// 投影不得丢 tool.Result.ResourceInject（event.get 大结果被投影后仍需把快照落 tool 消息 extra）。
+func TestProjector_PreservesResourceInject(t *testing.T) {
+	inj := &ctxresource.Inject{V: 1, Entries: []ctxresource.InjectEntry{{Kind: ctxresource.KindEvent, Reason: ctxresource.ReasonEventGet, EventID: "e1", Summary: "s"}}}
+	res := &Result{Success: true, Data: json.RawMessage(`{"text":"` + strings.Repeat("x", 500) + `"}`), ResourceInject: inj}
+	p := NewProjector(newFakeRawStore(), 50)
+	got := p.ProjectResult(&ExecuteContext{Ctx: context.Background(), UserID: "u1", ConvID: "c1"}, ToolCall{Tool: "event", Function: "get"}, res, true)
+	if !got.Projected || got.ResourceInject != inj {
+		t.Fatalf("projected result lost ResourceInject: projected=%v inject=%v", got.Projected, got.ResourceInject)
+	}
+	// raw store 失败分支也保留
+	badStore := &failingRawStore{}
+	p2 := NewProjector(badStore, 50)
+	res2 := &Result{Success: true, Data: json.RawMessage(`{"text":"` + strings.Repeat("x", 500) + `"}`), ResourceInject: inj}
+	got2 := p2.ProjectResult(&ExecuteContext{Ctx: context.Background(), UserID: "u1", ConvID: "c1"}, ToolCall{Tool: "event", Function: "get"}, res2, false)
+	if got2.ResourceInject != inj {
+		t.Fatalf("raw-store-failure branch lost ResourceInject: %+v", got2)
+	}
+	res3 := &Result{Success: true, Data: json.RawMessage(`{"text":"` + strings.Repeat("x", 500) + `"}`), ResourceInject: inj}
+	got3 := p2.ProjectResult(&ExecuteContext{Ctx: context.Background(), UserID: "u1", ConvID: "c1"}, ToolCall{Tool: "event", Function: "get"}, res3, true)
+	if got3.ResourceInject != inj {
+		t.Fatalf("readonly raw-store-failure branch lost ResourceInject: %+v", got3)
+	}
+}
+
+type failingRawStore struct{}
+
+func (f *failingRawStore) Store(context.Context, string, string, string, string, string, bool) (string, error) {
+	return "", errors.New("store down")
+}
+func (f *failingRawStore) Get(context.Context, string, string) (*model.RawContent, error) {
+	return nil, errors.New("not found")
 }

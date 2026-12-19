@@ -542,7 +542,8 @@ func TestProfileWorker_ColdStart_DeepModeUsesStrongClient(t *testing.T) {
 func TestProfileWorker_ColdStart_MaxIterations_NoWrite(t *testing.T) {
 	legacyRepo, factRepo := setupProfileRepos(t)
 
-	llmClient := &syncMockLLM{responses: make([]llm.Message, coldStartMaxIterations)}
+	// 强制收敛轮仍返回 tool_call 时会再提示一次（不执行工具）；多备一条空结果响应验证不写库。
+	llmClient := &syncMockLLM{responses: make([]llm.Message, coldStartMaxIterations+1)}
 	for i := range llmClient.responses {
 		llmClient.responses[i] = llm.Message{ToolCalls: []llm.ToolCall{
 			{ID: "call", Function: llm.ToolCallFunction{Name: "unified_search__semantic_search", Arguments: `{"query":"x"}`}},

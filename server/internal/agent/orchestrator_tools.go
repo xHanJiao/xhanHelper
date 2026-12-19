@@ -54,7 +54,7 @@ func (o *Orchestrator) collectToolResultsNative(ctx context.Context, internalTCs
 		// 客户端展示用原始结果；LLM 上下文与落库用带来源信封的版本（不可信内容必须可追溯）。
 		llmJSON := wrapUntrustedToolResult(internalTCs[i], res, resJSON)
 		o.sendEvent(events, &llm.StreamEvent{Type: "tool_result", Content: string(eventJSON)})
-		o.saveToolMsg(ctx, convID, userID, nativeTCs[i].ID, string(llmJSON))
+		o.saveToolMsgWithInject(ctx, convID, userID, nativeTCs[i].ID, string(llmJSON), res.ResourceInject)
 		msgs = append(msgs, llm.Message{
 			Role:       "tool",
 			Content:    string(llmJSON),
@@ -156,6 +156,10 @@ func (o *Orchestrator) executeConcurrently(ctx context.Context, events chan<- *l
 		}(i, tc)
 	}
 
+	available := make(map[string]bool, len(clientTools))
+	for _, ct := range clientTools {
+		available[ct.ServerName+"__"+ct.Name] = true
+	}
 	for _, idx := range clientCallIdxs {
 		tc := toolCalls[idx]
 		if state.clientToolsUnavailable {
@@ -175,6 +179,14 @@ func (o *Orchestrator) executeConcurrently(ctx context.Context, events chan<- *l
 			log.Printf("[orch] main-loop client guard: %s.%s not allowed", tc.Tool, tc.Function)
 			results[idx] = toolExecResult{tc: tc, result: &tool.Result{Success: false,
 				Error: fmt.Sprintf("主循环无权调用客户端工具 '%s__%s'（写操作/浏览器必须通过 task worker）", tc.Tool, tc.Function)}}
+			continue
+		}
+		// 请求体始终带固定 canonical 工具定义；执行时按当前请求实际在线/上报的函数检查，
+		// 客户端离线或缺少该工具时返回普通 tool 错误，不删除 schema（避免 tools 字节漂移）。
+		flat := tc.Tool + "__" + tc.Function
+		if !available[flat] {
+			results[idx] = toolExecResult{tc: tc, result: &tool.Result{Success: false,
+				Error: fmt.Sprintf("Mac 客户端当前未连接或不支持本地工具 %s（主循环工具定义固定下发，按实际连接状态执行）。请不要再调用该工具，直接告知用户即可。", flat)}}
 			continue
 		}
 		r, unavailable := o.executeClientTool(ctx, events, userID, convID, turnID, tc, mode, mainOwner(convID))

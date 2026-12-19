@@ -43,8 +43,8 @@ func TestMiniReAct_CapturesFinalSnapshot(t *testing.T) {
 	}
 }
 
-// 强制收敛轮快照照抄 Tools=nil 与 synthetic 消息。
-func TestMiniReAct_FinalRoundSnapshotToolsNil(t *testing.T) {
+// 强制收敛轮快照保持 tools 与普通轮一致 + synthetic 消息。
+func TestMiniReAct_FinalRoundSnapshotKeepsTools(t *testing.T) {
 	reg := registryWithUnifiedSearch()
 	// MaxIterations=1 → 主循环 0 轮，直接强制收敛轮
 	mock := &syncMockLLM{responses: []llm.Message{{Content: "收敛总结"}}}
@@ -64,8 +64,8 @@ func TestMiniReAct_FinalRoundSnapshotToolsNil(t *testing.T) {
 	if res.finalSnapshot == nil {
 		t.Fatal("missing final round snapshot")
 	}
-	if len(res.finalSnapshot.Tools) != 0 {
-		t.Fatalf("finalRound snapshot Tools must be nil, got %d", len(res.finalSnapshot.Tools))
+	if len(res.finalSnapshot.Tools) != 1 {
+		t.Fatalf("finalRound snapshot should keep tools, got %d", len(res.finalSnapshot.Tools))
 	}
 	msgs := res.finalSnapshot.Messages
 	if len(msgs) != 2 || msgs[1].Content != genericFinalRoundPrompt {

@@ -75,8 +75,11 @@ type RunRequest struct {
 	PrevZonePackets []retrieval.ContextPacket
 
 	// CompactionCheckpoint 本轮历史已加载 compaction checkpoint（controller 按 LoadHistory 结果传入）。
-	// 同 session 内 checkpoint 已覆盖旧对话，sticky 摘要不再重复注入；新 session（SkipHistory）仍注入摘要承担跨 session 续接。
 	CompactionCheckpoint bool
+	// CompactionResourceExtra — 当前合法 checkpoint 的 resource_extra JSON（prompt 资源段合并用）。
+	CompactionResourceExtra string
+	// ResourceNow — 资源快照构建的时钟（测试可注入；零值=time.Now）。
+	ResourceNow time.Time
 
 	// PinnedEventIDs — 用户 event.enable 关注的事件（Conversation.Extra.EventFocus.Enabled）。
 	// 每轮无条件 full 注入；权威来源只在这里，不从上一轮 XML 推断。
@@ -203,12 +206,15 @@ type Orchestrator struct {
 	contextRetriever            *ctxflow.ContextRetriever // 上下文检索
 	contextFormatter            ctxflow.ContextFormatter  // 上下文格式化（接口）
 	eventLister                 EventLister               // 事件全量列表（短输入/检索失败兜底）
+	eventResources              EventResourceLoader       // 默认事件资源 + pinned 记忆（resource provider / pin_delta）
+	resourceProvider            promptbuilder.ResourceProvider
 	profileFactRepo             profileFactGetter
 	imageStore                  *service.ImageStore // 图床（懒补 file_id / 标记引用）
 	compRepo                    *service.ConversationCompactionRepo
 	compactionThreshold         int
 	compactionKeepTokens        int
 	compactionMaxOutput         int
+	compactionResourceMaxRunes  int // checkpoint resource_extra 渲染上限（runes）；<0=不裁剪
 	compactionDisabled          bool
 	compactionTimeout           time.Duration
 	compactionLocks             *compactionLockSet
@@ -261,21 +267,24 @@ type OrchestratorConfig struct {
 	SubAgentTimeoutSecs               int               // 子 agent 执行超时秒数，默认 300（真实预算）
 	SubAgentCompactionThresholdTokens int               // worker 自动压缩阈值（完成 / 续跑前同步），默认 50000
 	SummaryRepo                       *service.ConversationSummaryRepo
-	MemRepo                           *service.UserMemoryRepo   // 记忆 confirm_count 计数（可选；nil = 不计数）
-	ContextRetriever                  *ctxflow.ContextRetriever // 上下文检索
-	ContextFormatter                  ctxflow.ContextFormatter  // 上下文格式化
-	EventLister                       EventLister               // 事件全量列表（短输入/检索失败兜底）
-	SummaryAttachCount                int                       // 摘要附着条数上限，默认 10
-	SummaryAttachMaxDays              int                       // 摘要附着时间窗口（天），默认 3
-	SummaryDedupThreshold             float64                   // 摘要附着去重阈值，默认 0.85
-	ResourceZoneEnabled               bool                      // 公共资源区开关
-	ResourceZoneBudget                int                       // 资源区总预算帽（chars）
-	ResourceZoneBudgets               ctxflow.ZoneBudgets       // 资源区每类型预算（chars）
-	ResourceZoneQuotas                ctxflow.ZoneQuotas        // 资源区每类型配额
+	MemRepo                           *service.UserMemoryRepo        // 记忆 confirm_count 计数（可选；nil = 不计数）
+	ContextRetriever                  *ctxflow.ContextRetriever      // 上下文检索
+	ContextFormatter                  ctxflow.ContextFormatter       // 上下文格式化
+	EventLister                       EventLister                    // 事件全量列表（短输入/检索失败兜底）
+	EventResources                    EventResourceLoader            // 默认事件资源 + pinned 记忆（可选）
+	ResourceProvider                  promptbuilder.ResourceProvider // 系统提示资源 provider（可选）
+	SummaryAttachCount                int                            // 摘要附着条数上限，默认 10
+	SummaryAttachMaxDays              int                            // 摘要附着时间窗口（天），默认 3
+	SummaryDedupThreshold             float64                        // 摘要附着去重阈值，默认 0.85
+	ResourceZoneEnabled               bool                           // 公共资源区开关
+	ResourceZoneBudget                int                            // 资源区总预算帽（chars）
+	ResourceZoneBudgets               ctxflow.ZoneBudgets            // 资源区每类型预算（chars）
+	ResourceZoneQuotas                ctxflow.ZoneQuotas             // 资源区每类型配额
 	CompRepo                          *service.ConversationCompactionRepo
 	CompactionThresholdTokens         int  // 自动压缩阈值（<=0 关闭自动；手动仍可用）
 	CompactionKeepTokens              int  // 保留尾段预算（默认 15000）
 	CompactionMaxOutputTokens         int  // 摘要输出上限（默认 32000）
+	CompactionResourceExtraMaxChars   int  // resource_extra 渲染上限（0=默认 50000；<0=不裁剪）
 	BackgroundTasksDisabled           bool // server.disable_background_tasks=true：不自动发起压缩
 	ProfileFactRepo                   *service.UserProfileFactRepo
 	ImageStore                        *service.ImageStore // 图床（图片输入：懒补 file_id、标记引用）
@@ -308,6 +317,14 @@ func New(cfg *OrchestratorConfig) *Orchestrator {
 	}
 	if cfg.DebugPersistJSON && cfg.DebugJSONSink == nil {
 		panic("[orch] debug_persist_json 开启但 DebugJSONSink 为 nil（接线 bug）")
+	}
+	if cfg.CompactionResourceExtraMaxChars == 0 {
+		cfg.CompactionResourceExtraMaxChars = 50000
+	}
+	if cfg.EventResources == nil {
+		if l, ok := cfg.EventLister.(EventResourceLoader); ok {
+			cfg.EventResources = l
+		}
 	}
 
 	var profileFacts profileFactGetter
@@ -352,6 +369,8 @@ func New(cfg *OrchestratorConfig) *Orchestrator {
 		contextRetriever:            cfg.ContextRetriever,
 		contextFormatter:            cfg.ContextFormatter,
 		eventLister:                 cfg.EventLister,
+		eventResources:              cfg.EventResources,
+		resourceProvider:            cfg.ResourceProvider,
 		summaryAttachCount:          cfg.SummaryAttachCount,
 		summaryAttachMaxDays:        cfg.SummaryAttachMaxDays,
 		summaryDedupThreshold:       cfg.SummaryDedupThreshold,
@@ -365,6 +384,7 @@ func New(cfg *OrchestratorConfig) *Orchestrator {
 		compactionThreshold:         cfg.CompactionThresholdTokens,
 		compactionKeepTokens:        cfg.CompactionKeepTokens,
 		compactionMaxOutput:         cfg.CompactionMaxOutputTokens,
+		compactionResourceMaxRunes:  cfg.CompactionResourceExtraMaxChars,
 		compactionDisabled:          cfg.BackgroundTasksDisabled,
 		compactionTimeout:           120 * time.Second,
 		compactionLocks:             newCompactionLockSet(),
@@ -403,14 +423,17 @@ func (o *Orchestrator) Run(ctx context.Context, req *RunRequest) (<-chan *llm.St
 
 	log.Printf("[orch] run start: model=%s, msgs=%d, client_tools=%d", o.pickClient(req).ModelName(), len(req.Messages), len(req.ClientTools))
 
-	// 1. 纯静态 system prompt（画像/摘要等动态内容注入 user 消息资源区，不进 system prompt）
-	// P3 起主循环工具集固定，客户端工具完整定义随请求体下发，不再注入客户端目录。
+	// 1. system prompt：静态规则 + 资源前缀（profile/events，可合并 checkpoint resource_extra）
 	result, err := o.systemPromptBuilder.Build(ctx, promptbuilder.BuildOptions{
-		UserID:      req.UserID,
-		AgentPrompt: req.AgentSystemPrompt,
-		Mode:        req.Mode,
-		BriefAnswer: req.BriefAnswer,
-		VoiceMode:   req.VoiceMode,
+		UserID:                  req.UserID,
+		AgentPrompt:             req.AgentSystemPrompt,
+		Mode:                    req.Mode,
+		BriefAnswer:             req.BriefAnswer,
+		VoiceMode:               req.VoiceMode,
+		ConversationID:          req.ConversationID,
+		PinnedEventIDs:          req.PinnedEventIDs,
+		CheckpointResourceExtra: req.CompactionResourceExtra,
+		ResourceNow:             req.ResourceNow,
 	})
 	if err != nil {
 		log.Printf("[orch] prompt build error: %v", err)

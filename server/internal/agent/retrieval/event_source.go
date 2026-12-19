@@ -14,12 +14,16 @@ import (
 	"xhan-helper/internal/service"
 )
 
-// 事件注入形态（见 docs/design/event-threads/injection-rewrite.md）。
+// 事件注入形态（缓存友好布局）：
+//   - summary：最近窗口内有活动 → system 资源前缀里 summary + 最近 3 条记忆
+//   - index：保留期内但超过窗口 → system 资源前缀里只有 id + 标题
+//   - hit：本轮命中 → 只输出「system 未包含的额外记忆」（recent-14 剔除已有 3 条；index 带 summary）
+//   - full：仅事件工具/兼容保留，主循环不再每轮 full 注入 pinned
 const (
-	EventModeFull    = "full"    // 用户钉住（event.enable）：summary + 最近 20 条记忆
-	EventModeHit     = "hit"     // 本轮命中：summary + 命中的记忆 top 10
-	EventModeSummary = "summary" // 最近窗口内有活动：summary + 最近 3 条记忆
-	EventModeIndex   = "index"   // 超过窗口：只有标题
+	EventModeFull    = "full"
+	EventModeHit     = "hit"
+	EventModeSummary = "summary"
+	EventModeIndex   = "index"
 )
 
 // EventSourceName — EventSource 的名字，同时用作检索 trace 的 provider 名。
@@ -29,18 +33,20 @@ const EventSourceName = "event"
 
 // EventSourceConfig — 事件注入的静态配额（来自配置）。
 type EventSourceConfig struct {
-	PinnedMax        int // pinned 上限
+	PinnedMax        int // pinned 上限（event.enable 工具用）
 	HitMax           int // 命中事件上限
 	HitMemories      int // 命中事件附带记忆条数
 	RecentMemories   int // 最近窗口事件附带记忆条数
 	RecentWindowDays int // 摘要窗口天数
 	MemoriesPerEvent int // pinned 附带记忆条数
+	// RetentionDays — 事件保留期（天）；0=默认 365，<0 关闭过滤（调用方把配置 <=0 映射为 -1）。
+	RetentionDays int
 }
 
 // EventSource — 事件上下文源。
 //
-// 事件**全量**进入资源区（不再靠向量检索决定哪些事件出现）；检索只决定给谁附记忆：
-// 命中事件带命中的记忆，pinned 带最近 20 条，最近窗口内的带最近 3 条，更早的只有标题。
+// 系统提示默认资源（ListDefaultResources）给全量保留期事件；主对话 Fetch（EventsAll=true）
+// 只返回命中事件的「额外」资源（写入当前 user 小资源区）。
 type EventSource struct {
 	vs        VectorStore
 	memRepo   *service.UserMemoryRepo
@@ -77,12 +83,16 @@ func NewEventSource(
 	if cfg.MemoriesPerEvent <= 0 {
 		cfg.MemoriesPerEvent = 20
 	}
+	if cfg.RetentionDays == 0 {
+		cfg.RetentionDays = 365
+	}
 	return &EventSource{vs: vs, memRepo: memRepo, eventRepo: eventRepo, decayer: decayer, cfg: cfg}
 }
 
 func (s *EventSource) Name() string { return EventSourceName }
 
-// Fetch 主对话注入路径（EventsAll=true）与 unified_search 语义检索路径（EventsAll=false）共用。
+// Fetch 主对话注入路径（EventsAll=true）返回本轮命中的「额外」事件资源；
+// 工具语义检索路径（EventsAll=false）返回命中事件（summary + 命中记忆）。
 func (s *EventSource) Fetch(ctx context.Context, opts SearchOptions) ([]ContextPacket, []NearMissItem, error) {
 	threshold := opts.Event.Threshold
 	if threshold <= 0 {
@@ -92,14 +102,159 @@ func (s *EventSource) Fetch(ctx context.Context, opts SearchOptions) ([]ContextP
 	if limit <= 0 {
 		limit = 20
 	}
-	return s.build(ctx, opts.UserID, opts.Query, opts.Embedding, threshold, limit, opts.PinnedEventIDs, opts.EventsAll)
+	return s.build(ctx, opts.UserID, opts.Query, opts.Embedding, threshold, limit, opts.PinnedEventIDs, opts.EventsAll, time.Now())
 }
 
-// ListForInjection 不跑向量检索，只出全量列表（短输入 / embedding 失败 / 事件源报错时的兜底）。
-// 字面命中（消息里直接点名事件）仍然生效。
+// ListForInjection 不跑向量检索（短输入 / embedding 失败 / 事件源报错兜底）。
+// 默认资源已在 system prompt，这里只返回字面命中事件的额外资源。
 func (s *EventSource) ListForInjection(ctx context.Context, userID, query string, pinnedIDs []string) ([]ContextPacket, error) {
-	pkts, _, err := s.build(ctx, userID, query, nil, 0.5, 20, pinnedIDs, true)
+	pkts, _, err := s.build(ctx, userID, query, nil, 0.5, 20, pinnedIDs, true, time.Now())
 	return pkts, err
+}
+
+// ListDefaultResources 生成 system prompt 的默认事件资源：
+// 保留期内（pinned 豁免）最近窗口 summary + 最近 N 条记忆，其余 index（仅 id+title）。
+func (s *EventSource) ListDefaultResources(ctx context.Context, userID string, pinnedIDs []string, now time.Time) ([]ContextPacket, error) {
+	active, err := s.loadActiveEvents(ctx, userID)
+	if err != nil {
+		return nil, fmt.Errorf("list events: %w", err)
+	}
+	if len(active) == 0 {
+		return nil, nil
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	pinned := make(map[string]bool, len(pinnedIDs))
+	for _, id := range pinnedIDs {
+		pinned[id] = true
+	}
+	recentCutoff := now.AddDate(0, 0, -s.cfg.RecentWindowDays)
+	modes := make(map[string]string, len(active))
+	var summaryIDs []string
+	for id, e := range active {
+		if !pinned[id] && s.expired(e, now) {
+			continue
+		}
+		if !eventTime(e).Before(recentCutoff) {
+			modes[id] = EventModeSummary
+			summaryIDs = append(summaryIDs, id)
+		} else {
+			modes[id] = EventModeIndex
+		}
+	}
+	if len(modes) == 0 {
+		return nil, nil
+	}
+	memsByEvent := make(map[string][]model.UserMemory)
+	if len(summaryIDs) > 0 {
+		allMems, err := s.memRepo.ListByEventIDs(ctx, userID, summaryIDs)
+		if err != nil {
+			return nil, fmt.Errorf("list event memories: %w", err)
+		}
+		for _, m := range allMems {
+			if m.EventID == nil {
+				continue
+			}
+			memsByEvent[*m.EventID] = append(memsByEvent[*m.EventID], m)
+		}
+		for id := range memsByEvent {
+			sortMemsDesc(memsByEvent[id])
+		}
+	}
+	ids := make([]string, 0, len(modes))
+	for id := range modes {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	packets := make([]ContextPacket, 0, len(ids))
+	for _, id := range ids {
+		e := active[id]
+		if e == nil {
+			continue
+		}
+		mode := modes[id]
+		var mems []model.UserMemory
+		total := 0
+		if mode == EventModeSummary {
+			total = len(memsByEvent[id])
+			mems = firstN(memsByEvent[id], s.cfg.RecentMemories)
+		}
+		packets = append(packets, ContextPacket{
+			ID:   e.ID,
+			Type: EventSourceName,
+			Text: e.Summary,
+			Meta: EventMeta{
+				EventID:     e.ID,
+				Title:       e.Name,
+				Summary:     e.Summary,
+				Mode:        mode,
+				UpdatedAt:   eventTime(e),
+				Pinned:      pinned[id],
+				Memories:    mems,
+				MemoryCount: total,
+			},
+		})
+	}
+	return packets, nil
+}
+
+// PinnedMemories 返回 pinned 事件当前最近 N 条记忆（供 pin_delta 计算未投递增量）。
+func (s *EventSource) PinnedMemories(ctx context.Context, userID string, eventIDs []string, limit int) ([]ContextPacket, error) {
+	if len(eventIDs) == 0 {
+		return nil, nil
+	}
+	active, err := s.loadActiveEvents(ctx, userID)
+	if err != nil {
+		return nil, fmt.Errorf("list events: %w", err)
+	}
+	if limit <= 0 {
+		limit = s.cfg.MemoriesPerEvent
+	}
+	var ids []string
+	for _, id := range eventIDs {
+		if active[id] != nil {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	allMems, err := s.memRepo.ListByEventIDs(ctx, userID, ids)
+	if err != nil {
+		return nil, fmt.Errorf("list event memories: %w", err)
+	}
+	memsByEvent := make(map[string][]model.UserMemory, len(ids))
+	for _, m := range allMems {
+		if m.EventID == nil {
+			continue
+		}
+		memsByEvent[*m.EventID] = append(memsByEvent[*m.EventID], m)
+	}
+	for id := range memsByEvent {
+		sortMemsDesc(memsByEvent[id])
+	}
+	out := make([]ContextPacket, 0, len(ids))
+	for _, id := range ids {
+		e := active[id]
+		total := len(memsByEvent[id])
+		out = append(out, ContextPacket{
+			ID:   e.ID,
+			Type: EventSourceName,
+			Text: e.Summary,
+			Meta: EventMeta{
+				EventID:     e.ID,
+				Title:       e.Name,
+				Summary:     e.Summary,
+				Mode:        EventModeSummary,
+				UpdatedAt:   eventTime(e),
+				Pinned:      true,
+				Memories:    firstN(memsByEvent[id], limit),
+				MemoryCount: total,
+			},
+		})
+	}
+	return out, nil
 }
 
 func (s *EventSource) build(
@@ -110,6 +265,7 @@ func (s *EventSource) build(
 	limit int,
 	pinnedIDs []string,
 	all bool,
+	now time.Time,
 ) ([]ContextPacket, []NearMissItem, error) {
 	active, err := s.loadActiveEvents(ctx, userID)
 	if err != nil {
@@ -118,8 +274,24 @@ func (s *EventSource) build(
 	if len(active) == 0 {
 		return nil, nil, nil
 	}
+	pinned := make(map[string]bool, len(pinnedIDs))
+	for _, id := range pinnedIDs {
+		pinned[id] = true
+	}
+	// 注入路径（all=true）只对保留期内事件做 hit；过期事件不再注入（pinned 豁免）。
+	eligible := active
+	if all {
+		eligible = make(map[string]*model.Event, len(active))
+		for id, e := range active {
+			if pinned[id] || !s.expired(e, now) {
+				eligible[id] = e
+			}
+		}
+		if len(eligible) == 0 {
+			return nil, nil, nil
+		}
+	}
 
-	// 1. 记忆向量命中 → 事件得分（组内最高）+ 每条命中记忆的分数
 	hitScore := make(map[string]float64)
 	hitMemScore := make(map[string]map[string]float64)
 	if len(embedding) > 0 {
@@ -133,8 +305,7 @@ func (s *EventSource) build(
 				continue
 			}
 			eid := *m.EventID
-			if active[eid] == nil {
-				// 记忆的 event_id 指向已删/不存在的事件（merge/delete 的防御性缺口）
+			if eligible[eid] == nil {
 				continue
 			}
 			sc := scores[m.ID] * s.decayer.Freshness(m.UpdatedAt)
@@ -147,9 +318,8 @@ func (s *EventSource) build(
 			hitMemScore[eid][m.ID] = sc
 		}
 	}
-	// 字面命中：消息里直接点名事件（中文没有空格，用事件名子串判断）。
 	if q := strings.TrimSpace(query); q != "" {
-		for id, e := range active {
+		for id, e := range eligible {
 			name := strings.TrimSpace(e.Name)
 			if len([]rune(name)) >= 2 && strings.Contains(q, name) {
 				if sc := threshold + 0.1; sc > hitScore[id] {
@@ -159,11 +329,10 @@ func (s *EventSource) build(
 		}
 	}
 
-	// 2. 阈值过滤
 	var nearMiss []NearMissItem
 	for id, sc := range hitScore {
 		if sc < threshold {
-			if e := active[id]; e != nil {
+			if e := eligible[id]; e != nil {
 				nearMiss = append(nearMiss, NearMissItem{
 					ID: id, Text: e.Name, VectorScore: sc, Reason: "below_threshold",
 				})
@@ -172,162 +341,133 @@ func (s *EventSource) build(
 		}
 	}
 
-	// 3. pinned（只在注入路径生效；检索工具不返回 pinned）
-	pinned := make(map[string]bool)
-	if all {
-		for _, id := range pinnedIDs {
-			if len(pinned) >= s.cfg.PinnedMax {
-				break
-			}
-			if active[id] == nil || pinned[id] {
-				continue
-			}
-			pinned[id] = true
-		}
-	}
-
-	// 命中事件：按事件分数降序。注入路径受 HitMax 限制；检索工具按 top_k（limit）返回。
 	hitCap := s.cfg.HitMax
 	if !all {
 		hitCap = limit
 	}
 	hitIDs := make([]string, 0, len(hitScore))
 	for id := range hitScore {
-		if !pinned[id] {
-			hitIDs = append(hitIDs, id)
-		}
+		hitIDs = append(hitIDs, id)
 	}
 	sort.Slice(hitIDs, func(i, j int) bool {
 		a, b := hitIDs[i], hitIDs[j]
 		if hitScore[a] != hitScore[b] {
 			return hitScore[a] > hitScore[b]
 		}
-		return eventNewer(active[a], active[b])
+		return eventNewer(eligible[a], eligible[b])
 	})
 	if len(hitIDs) > hitCap {
 		hitIDs = hitIDs[:hitCap]
 	}
-	hitSet := make(map[string]bool, len(hitIDs))
-	for _, id := range hitIDs {
-		hitSet[id] = true
-	}
-
-	// 5. 形态分配
-	cutoff := time.Now().AddDate(0, 0, -s.cfg.RecentWindowDays)
-	modeOf := func(id string, e *model.Event) string {
-		switch {
-		case pinned[id]:
-			return EventModeFull
-		case hitSet[id]:
-			return EventModeHit
-		case !eventTime(e).Before(cutoff):
-			return EventModeSummary
-		default:
-			return EventModeIndex
-		}
-	}
-
-	// 检索工具只要命中事件；注入路径要全量
-	ids := make([]string, 0, len(active))
-	if all {
-		for id := range active {
-			ids = append(ids, id)
-		}
-	} else {
-		ids = append(ids, hitIDs...)
-	}
-	if len(ids) == 0 {
+	if len(hitIDs) == 0 {
 		return nil, nearMiss, nil
 	}
 
-	// 6. 一次性取回所有事件记忆（MemoryCount 需要全量计数），按 updated_at DESC 排
-	allMems, err := s.memRepo.ListByEventIDs(ctx, userID, ids)
+	allMems, err := s.memRepo.ListByEventIDs(ctx, userID, hitIDs)
 	if err != nil {
 		return nil, nil, fmt.Errorf("list event memories: %w", err)
 	}
-	memoriesByEvent := make(map[string][]model.UserMemory, len(ids))
+	memoriesByEvent := make(map[string][]model.UserMemory, len(hitIDs))
 	for _, m := range allMems {
 		if m.EventID == nil {
+			continue
+		}
+		if eligible[*m.EventID] == nil {
 			continue
 		}
 		memoriesByEvent[*m.EventID] = append(memoriesByEvent[*m.EventID], m)
 	}
 	for id := range memoriesByEvent {
-		sort.Slice(memoriesByEvent[id], func(i, j int) bool {
-			a, b := memoriesByEvent[id][i], memoriesByEvent[id][j]
-			if !a.UpdatedAt.Equal(b.UpdatedAt) {
-				return a.UpdatedAt.After(b.UpdatedAt)
-			}
-			return a.ID < b.ID
-		})
+		sortMemsDesc(memoriesByEvent[id])
 	}
 
-	// 7. 输出：pinned → hit → summary → index；组内按新近度（hit 按分数）
-	sort.Slice(ids, func(i, j int) bool {
-		a, b := ids[i], ids[j]
-		ma, mb := modeOf(a, active[a]), modeOf(b, active[b])
-		if ra, rb := modeRank(ma), modeRank(mb); ra != rb {
-			return ra < rb
-		}
-		if ma == EventModeHit && hitScore[a] != hitScore[b] {
-			return hitScore[a] > hitScore[b]
-		}
-		return eventNewer(active[a], active[b])
-	})
-
-	packets := make([]ContextPacket, 0, len(ids))
-	for _, id := range ids {
-		e := active[id]
+	recentCutoff := now.AddDate(0, 0, -s.cfg.RecentWindowDays)
+	packets := make([]ContextPacket, 0, len(hitIDs))
+	for _, id := range hitIDs {
+		e := eligible[id]
 		if e == nil {
 			continue
 		}
-		mode := modeOf(id, e)
 		mems := memoriesByEvent[id]
-		switch mode {
-		case EventModeFull:
-			mems = firstN(mems, s.cfg.MemoriesPerEvent)
-		case EventModeHit:
-			mems = topByScore(mems, hitMemScore[id], s.cfg.HitMemories)
-		case EventModeSummary:
-			mems = firstN(mems, s.cfg.RecentMemories)
-		default:
-			mems = nil
+		hitMems := topByScore(mems, hitMemScore[id], s.cfg.HitMemories)
+		recent := !eventTime(e).Before(recentCutoff)
+		summary := e.Summary
+		if all {
+			// 缓存友好布局：system 已有 recent-14 summary+最近 3 条；小资源区只补额外命中记忆。
+			if recent {
+				summary = ""
+				hitMems = excludeMemories(hitMems, firstN(mems, s.cfg.RecentMemories))
+				if len(hitMems) == 0 {
+					continue
+				}
+			}
 		}
-		score := 0.0
-		switch mode {
-		case EventModeFull:
-			score = math.Max(hitScore[id], 1)
-		case EventModeHit:
-			score = hitScore[id]
-		}
+		score := hitScore[id]
 		packets = append(packets, ContextPacket{
 			ID:    e.ID,
 			Type:  EventSourceName,
-			Text:  e.Summary,
+			Text:  summary,
 			Score: math.Round(score*10000) / 10000,
 			Meta: EventMeta{
 				EventID:     e.ID,
 				Title:       e.Name,
-				Summary:     e.Summary,
-				Mode:        mode,
+				Summary:     summary,
+				Mode:        EventModeHit,
 				Score:       score,
 				UpdatedAt:   eventTime(e),
-				Pinned:      pinned[id],
-				Memories:    mems,
-				MemoryCount: len(memoriesByEvent[id]),
+				Pinned:      false,
+				Memories:    hitMems,
+				MemoryCount: len(mems),
 			},
 		})
 	}
 
-	log.Printf("[event] inject: user=%s active=%d hit=%d selected=%d (pinned/hit/summary/index=%d/%d/%d/%d)",
-		userID, len(active), len(hitIDs), len(packets),
-		countMode(packets, EventModeFull), countMode(packets, EventModeHit),
-		countMode(packets, EventModeSummary), countMode(packets, EventModeIndex))
+	log.Printf("[event] inject: user=%s active=%d eligible=%d hit=%d selected=%d",
+		userID, len(active), len(eligible), len(hitIDs), len(packets))
 	return packets, nearMiss, nil
 }
 
+func excludeMemories(mems, exclude []model.UserMemory) []model.UserMemory {
+	if len(mems) == 0 || len(exclude) == 0 {
+		return mems
+	}
+	ex := make(map[string]bool, len(exclude))
+	for _, m := range exclude {
+		ex[m.ID] = true
+	}
+	out := make([]model.UserMemory, 0, len(mems))
+	for _, m := range mems {
+		if !ex[m.ID] {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func sortMemsDesc(mems []model.UserMemory) {
+	sort.Slice(mems, func(i, j int) bool {
+		a, b := mems[i], mems[j]
+		if !a.UpdatedAt.Equal(b.UpdatedAt) {
+			return a.UpdatedAt.After(b.UpdatedAt)
+		}
+		return a.ID < b.ID
+	})
+}
+
+// expired 判断事件是否超过保留期（pinned 豁免在调用方过滤）。last_memory_at 为 NULL 回退 created_at。
+func (s *EventSource) expired(e *model.Event, now time.Time) bool {
+	if s.cfg.RetentionDays < 0 || e == nil {
+		return false
+	}
+	ref := e.CreatedAt
+	if e.LastMemoryAt != nil {
+		ref = *e.LastMemoryAt
+	}
+	cutoff := now.AddDate(0, 0, -s.cfg.RetentionDays)
+	return ref.Before(cutoff)
+}
+
 // LoadActiveEvents 分页加载用户全部未删除事件（不静默截断）。
-// 事件注入（EventSource）与事件拼装（agent.EventAssembler）共用这一份实现。
 func LoadActiveEvents(ctx context.Context, repo *service.EventRepo, userID string) (map[string]*model.Event, error) {
 	const pageSize = 200
 	out := make(map[string]*model.Event)
@@ -441,7 +581,7 @@ func topByScore(mems []model.UserMemory, scores map[string]float64, n int) []mod
 	return out
 }
 
-// countMode 统计各形态条数（日志用）。
+// countMode 统计各形态条数（日志/测试用）。
 func countMode(packets []ContextPacket, mode string) int {
 	n := 0
 	for _, p := range packets {
@@ -473,21 +613,6 @@ func eventNewer(a, b *model.Event) bool {
 		return ta.After(tb)
 	}
 	return a.ID < b.ID
-}
-
-// modeRank 输出顺序：pinned(full) > hit > summary > index。
-func modeRank(mode string) int {
-	switch mode {
-	case EventModeFull:
-		return 0
-	case EventModeHit:
-		return 1
-	case EventModeSummary:
-		return 2
-	case EventModeIndex:
-		return 3
-	}
-	return 4
 }
 
 func (s *EventSource) Warmup(ctx context.Context, embedder *llm.Embedder) {

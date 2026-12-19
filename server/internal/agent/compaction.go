@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"xhan-helper/internal/agent/ctxresource"
 	"xhan-helper/internal/llm"
 	"xhan-helper/internal/llmcost"
 	"xhan-helper/internal/model"
@@ -605,6 +606,16 @@ func (o *Orchestrator) executeCompaction(ctx context.Context, job compactionJob)
 	}
 	keepFromID, tail := selectTail(candidates, o.compactionKeepTokens)
 
+	// checkpoint 资源快照：继承 prev + 扫描消息 extra（首次走默认基线）；损坏的 prev 快照在调 LLM 前失败。
+	resourceSnap, resourceRendered, err := o.buildCompactionResourceSnapshot(ctx, job, prev, prevThrough, sessionStart, snapshotUpTo)
+	if err != nil {
+		return nil, err
+	}
+	resourceJSON, err := ctxresource.MarshalSnapshot(resourceSnap)
+	if err != nil {
+		return nil, fmt.Errorf("compaction: marshal resource_extra: %w", err)
+	}
+
 	// 摘要请求。
 	summary, modelName, err := o.generateCompactionSummary(ctx, job, prev, effectiveHistory)
 	if err != nil {
@@ -624,10 +635,12 @@ func (o *Orchestrator) executeCompaction(ctx context.Context, job compactionJob)
 		k := keepFromID
 		keepPtr = &k
 	}
-	tokensAfter := estimateTokens(summary + renderRecent(tail))
+	// tokens_after 计入 resource_extra 渲染进 system prompt 的部分（避免低估实际上下文）。
+	tokensAfter := estimateTokens(summary + renderRecent(tail) + resourceRendered)
 	row := &model.ConversationCompaction{
 		ConversationID: job.conversationID,
 		Summary:        summary,
+		ResourceExtra:  &resourceJSON,
 		KeepFromMsgID:  keepPtr,
 		ThroughMsgID:   throughMsg.ID,
 		TriggerMode:    job.triggerMode,
@@ -672,7 +685,7 @@ func safeBoundaryIndex(msgs []model.Message) int {
 // buildEffectiveHistoryMessages 构造有效历史（old checkpoint + 旧 through 之后到新 through 的正常消息）。
 func (o *Orchestrator) buildEffectiveHistoryMessages(ctx context.Context, convID string, prev *model.ConversationCompaction, prevThrough *model.Message, throughMsg model.Message, snapshotUpTo []model.Message) ([]llm.Message, error) {
 	if prev == nil {
-		return BuildMessagesForFlash(snapshotUpTo, true), nil
+		return BuildMessagesForSummary(snapshotUpTo), nil
 	}
 	tail, err := o.loadCompactionTail(ctx, prev, prevThrough)
 	if err != nil {
@@ -690,7 +703,7 @@ func (o *Orchestrator) buildEffectiveHistoryMessages(ctx context.Context, convID
 			newRows = append(newRows, rows[i])
 		}
 	}
-	converted := BuildMessagesForFlash(filterRenderableMessages(newRows), true)
+	converted := BuildMessagesForSummary(filterRenderableMessages(newRows))
 	out := make([]llm.Message, 0, 1+len(converted))
 	out = append(out, checkpoint)
 	out = append(out, converted...)

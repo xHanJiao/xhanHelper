@@ -299,3 +299,72 @@ func TestLoadHistory_SessionBoundary(t *testing.T) {
 		t.Fatalf("worker default should use compaction: %+v err=%v", res.Compaction, err)
 	}
 }
+
+func TestHistoryLoader_EdgeAndErrorPaths(t *testing.T) {
+	ctx := context.Background()
+	// nil subMsgRepo fallback
+	oNil := &Orchestrator{}
+	if msgs, err := oNil.loadFallbackHistory(ctx, HistoryLoadInput{ConvID: "c"}); err != nil || msgs != nil {
+		t.Fatalf("nil repo fallback should be empty: %+v %v", msgs, err)
+	}
+	// keep_from after through -> empty tail
+	o, msgRepo, compRepo, db := setupHistoryLoader(t)
+	t0 := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	seedMsg(t, msgRepo, model.Message{ID: "m1", ConversationID: "c-tail", Role: "user", Content: "q", CreatedAt: t0})
+	seedMsg(t, msgRepo, model.Message{ID: "m2", ConversationID: "c-tail", Role: "assistant", Content: "a", CreatedAt: t0.Add(time.Second)})
+	through := throughRowOf(t, msgRepo, "m1")
+	keepAfter := "m2"
+	comp := &model.ConversationCompaction{ID: "cmp-tail", ConversationID: "c-tail", KeepFromMsgID: &keepAfter}
+	if tail, err := o.loadCompactionTail(ctx, comp, through); err != nil || tail != nil {
+		t.Fatalf("keep_from after through should yield empty tail: %+v %v", tail, err)
+	}
+	// old compaction from older session ignored, through missing skip, then fallback nil
+	keep := "m1"
+	if err := compRepo.Create(ctx, &model.ConversationCompaction{
+		ID: "cmp-old", ConversationID: "c-tail", Summary: "S", KeepFromMsgID: &keep, ThroughMsgID: "m1",
+		TriggerMode: model.CompactionTriggerAuto, Model: "m", CreatedAt: t0,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	seedMsg(t, msgRepo, model.Message{ID: "u-new", ConversationID: "c-tail", Role: "user", Content: "new", CreatedAt: t0.Add(time.Minute)})
+	res, err := o.LoadHistory(ctx, HistoryLoadInput{ConvID: "c-tail", SessionStartMsgID: "u-new", WindowRounds: 1})
+	if err != nil || res.Compaction != nil || len(res.Messages) != 1 || res.Messages[0].Content != "new" {
+		t.Fatalf("older compaction should be ignored: %+v err=%v", res, err)
+	}
+
+	// compaction table only DB: ListRecent succeeds but messages table missing -> error wrap paths
+	db2, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db2.AutoMigrate(&model.ConversationCompaction{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db2.Create(&model.ConversationCompaction{
+		ID: "cmp-x", ConversationID: "c-x", Summary: "s", ThroughMsgID: "m1", TriggerMode: model.CompactionTriggerAuto, Model: "m",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	o2 := &Orchestrator{subMsgRepo: service.NewMessageRepo(db2), compRepo: service.NewConversationCompactionRepo(db2)}
+	if _, err := o2.LoadHistory(ctx, HistoryLoadInput{ConvID: "c-x"}); err == nil || !strings.Contains(err.Error(), "load compaction through messages") {
+		t.Fatalf("missing messages table should surface through-message load error: %v", err)
+	}
+	if _, err := o2.LoadHistory(ctx, HistoryLoadInput{ConvID: "c-x", SessionStartMsgID: "start"}); err == nil || !strings.Contains(err.Error(), "load session start message") {
+		t.Fatalf("missing messages table should surface session start error: %v", err)
+	}
+	// closed DB error paths
+	sqlDB, _ := db.DB()
+	_ = sqlDB.Close()
+	if _, err := o.LoadHistory(ctx, HistoryLoadInput{ConvID: "c-tail"}); err == nil {
+		t.Fatal("closed db LoadHistory should error")
+	}
+	if _, err := o.loadFallbackHistory(ctx, HistoryLoadInput{ConvID: "c-tail", AllNormal: true}); err == nil {
+		t.Fatal("closed db AllNormal fallback should error")
+	}
+	if _, err := o.loadFallbackHistory(ctx, HistoryLoadInput{ConvID: "c-tail", WindowRounds: 1}); err == nil {
+		t.Fatal("closed db rounds fallback should error")
+	}
+	if _, err := o.loadCompactionTail(ctx, comp, through); err == nil {
+		t.Fatal("closed db loadCompactionTail should error")
+	}
+}

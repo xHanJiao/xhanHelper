@@ -88,6 +88,16 @@ func isNativeToolCallID(id string) bool {
 // useNativeFC=true 时保留 role=tool 和 tool_call_id（供原生 function calling）。
 // 历史重放直接使用落库原字节（稳定投影在首次发送前已完成），不再做 replay stub / 截断。
 func BuildMessagesForFlash(history []model.Message, useNativeFC bool) []llm.Message {
+	return buildMessagesForFlash(history, useNativeFC, true)
+}
+
+// BuildMessagesForSummary 供 compaction 摘要输入：所有 user 消息统一简化为 `[时间] 原文`，
+// 不把历史小资源区/信封注入摘要请求（与当前 user 归一化口径一致）。
+func BuildMessagesForSummary(history []model.Message) []llm.Message {
+	return buildMessagesForFlash(history, true, false)
+}
+
+func buildMessagesForFlash(history []model.Message, useNativeFC bool, replayFrozen bool) []llm.Message {
 	msgs := make([]llm.Message, 0, len(history))
 	for _, m := range history {
 		// 过滤内部系统消息（检验请求/反馈），避免泄露到 LLM 对话
@@ -113,9 +123,22 @@ func BuildMessagesForFlash(history []model.Message, useNativeFC bool) []llm.Mess
 		} else {
 			content := m.Content
 			if m.Role == "user" && m.XMLContext != nil && *m.XMLContext != "" {
-				// 资源区方案：历史 user 消息不再重放完整 XMLContext（含当时注入的检索资源），
-				// 只发原文 + 时间戳。注入资源收敛到最新消息的公共资源区，消除历史重复放大。
-				content = SimpleUserContent(&m)
+				if !replayFrozen {
+					content = SimpleUserContent(&m)
+				} else {
+					// 缓存友好布局：新消息发送时冻结信封（envelope_v=1），历史重放原字节 XMLContext；
+					// 旧消息无标记走 legacy 简化重放（原文 + 时间戳），不迁移旧数据。
+					v, err := GetEnvelopeV(&m)
+					switch {
+					case err != nil:
+						log.Printf("[orch] envelope_v parse failed msg=%s, fallback legacy: %v", m.ID, err)
+						content = SimpleUserContent(&m)
+					case v >= 1:
+						content = *m.XMLContext
+					default:
+						content = SimpleUserContent(&m)
+					}
+				}
 			}
 			msg := llm.Message{ID: m.ID, Role: m.Role, Content: content}
 			if m.Role == "user" {

@@ -484,7 +484,7 @@ func TestExecuteConcurrently_PlanModeAllowsFSRead(t *testing.T) {
 
 	results := o.executeConcurrently(context.Background(), events, "u1", "c1", "t1",
 		tool.NewRegistry(), calls, clientIdx, state,
-		model.ConvModePlan, nil)
+		model.ConvModePlan, toToolClientInfos(clientTools))
 
 	if strings.Contains(results[0].result.Error, "计划模式") {
 		t.Fatalf("plan 模式 fs.read 不应被计划模式拦截, got: %s", results[0].result.Error)
@@ -554,7 +554,15 @@ func TestMkLlmChatReq_PlanModeSharesWorkToolBytes(t *testing.T) {
 		switch plan.Tools[i].Name {
 		case "fs":
 			fsDef = &plan.Tools[i]
-		case "browser", "shell", "expose_tools":
+		case "browser":
+			if len(plan.Tools[i].Functions) != 1 || plan.Tools[i].Functions[0].Name != "agent_browser_list_tabs" {
+				t.Errorf("主循环 browser 只应下发 list_tabs: %+v", plan.Tools[i])
+			}
+		case "shell":
+			if len(plan.Tools[i].Functions) != 1 || plan.Tools[i].Functions[0].Name != "run" {
+				t.Errorf("主循环 shell 只应下发 run: %+v", plan.Tools[i])
+			}
+		case "expose_tools":
 			t.Errorf("主循环不应下发 %s", plan.Tools[i].Name)
 		}
 	}

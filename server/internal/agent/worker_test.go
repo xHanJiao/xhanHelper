@@ -316,12 +316,12 @@ func TestBuildWorkerResultPartial(t *testing.T) {
 }
 
 func TestMainLoopToolSet(t *testing.T) {
-	for _, heavy := range []string{"document", "html", "web", "unified_search", "message_search", "get_summary", "event", "image", "expose_tools"} {
+	for _, heavy := range []string{"document", "html", "web", "unified_search", "message_search", "get_summary", "image", "expose_tools"} {
 		if slices.Contains(mainLoopServerTools, heavy) {
 			t.Errorf("主循环不应保留重工具 %s", heavy)
 		}
 	}
-	for _, want := range []string{"task", "datetime", "calculator", "bookkeeping", "reminder", "record_memory", "plan", "image_gen", "agent", "raw_content"} {
+	for _, want := range []string{"task", "datetime", "calculator", "bookkeeping", "reminder", "record_memory", "plan", "image_gen", "agent", "raw_content", "event"} {
 		if !slices.Contains(mainLoopServerTools, want) {
 			t.Errorf("主循环缺 %s", want)
 		}
@@ -362,12 +362,12 @@ func TestMkLlmChatReq_WorkMode_FixedToolSet(t *testing.T) {
 	req := &RunRequest{UserID: "u1", Mode: model.ConvModeWork, ClientTools: clientTools}
 	out := o.mkLlmChatReq(req, "sys", &reactState{})
 	names := toolNames(out.Tools)
-	for _, heavy := range []string{"document", "html", "web", "unified_search", "message_search", "get_summary", "event", "image", "expose_tools", "browser"} {
+	for _, heavy := range []string{"document", "html", "web", "unified_search", "message_search", "get_summary", "image", "expose_tools"} {
 		if slices.Contains(names, heavy) {
 			t.Errorf("work 请求体不应包含 %s: %v", heavy, names)
 		}
 	}
-	for _, want := range []string{"task", "datetime", "agent", "fs", "shell"} {
+	for _, want := range []string{"task", "datetime", "agent", "event", "fs", "shell", "browser"} {
 		if !slices.Contains(names, want) {
 			t.Errorf("work 请求体应包含 %s: %v", want, names)
 		}

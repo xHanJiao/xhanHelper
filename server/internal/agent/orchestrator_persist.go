@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"xhan-helper/internal/agent/ctxflow"
+	"xhan-helper/internal/agent/ctxresource"
 	"xhan-helper/internal/llm"
 	"xhan-helper/internal/model"
 )
@@ -292,12 +293,17 @@ func (o *Orchestrator) saveAssistantMsg(ctx context.Context, convID, userID stri
 }
 
 func (o *Orchestrator) saveToolMsg(ctx context.Context, convID, userID, toolCallID string, content string) {
+	o.saveToolMsgWithInject(ctx, convID, userID, toolCallID, content, nil)
+}
+
+// saveToolMsgWithInject 落库 tool 消息；若工具返回了冻结资源快照（event.get/enable 等），同条消息 extra 记录 resource_inject。
+func (o *Orchestrator) saveToolMsgWithInject(ctx context.Context, convID, userID, toolCallID string, content string, inject *ctxresource.Inject) {
 	if o.msgRepo == nil || convID == "" {
 		return
 	}
 	tcid := toolCallID
 	msgID := uuid.New().String()
-	if err := o.msgRepo.Create(ctx, &model.Message{
+	msg := &model.Message{
 		UserID:         userID,
 		ID:             msgID,
 		ConversationID: convID,
@@ -306,7 +312,11 @@ func (o *Orchestrator) saveToolMsg(ctx context.Context, convID, userID, toolCall
 		ToolCallID:     &tcid,
 		IsInternal:     true,
 		Status:         model.MsgStatusNormal,
-	}); err != nil {
+	}
+	if inject != nil {
+		SetResourceInject(msg, inject)
+	}
+	if err := o.msgRepo.Create(ctx, msg); err != nil {
 		log.Printf("[orch] save tool msg error: %v", err)
 		return
 	}

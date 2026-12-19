@@ -202,11 +202,10 @@ func planAllowsClientTool(serverName, funcName string) bool {
 	return planModeClientToolFuncs[serverName][funcName]
 }
 
-// mainLoopClientTools — 主循环可见/可执行的客户端工具集合（plan/work 共用同一份定义字节：
-// 剔除 subAgent-only 组后按主循环白名单收窄为 fs 只读三函数 + shell.run + browser.list_tabs）。
-// plan 模式下执行层再按 planAllowsClientTool 收窄为 fs 只读三函数（见 executeConcurrently）。
-func mainLoopClientTools(cs []ClientTool, subAgentOnlyGroups []string) []ClientTool {
-	return filterClientToolsByWhitelist(filterSubAgentOnlyClientTools(cs, subAgentOnlyGroups), mainLoopClientWhitelist)
+// mainLoopClientTools — 主循环固定客户端工具（忽略客户端上报内容与顺序，仅受 subagent_only_client_tools 配置收窄）。
+// plan/work 共用同一份定义字节；plan 限制由执行层 planAllowsClientTool 拦截。
+func mainLoopClientTools(_ []ClientTool, subAgentOnlyGroups []string) []ClientTool {
+	return canonicalMainLoopClientTools(subAgentOnlyGroups)
 }
 
 // mainOwner 主循环的标签归属（客户端据此做标签隔离与用户标签写入授权的任务级缓存）。

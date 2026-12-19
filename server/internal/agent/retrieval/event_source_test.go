@@ -58,6 +58,13 @@ func setEventLastMemoryAt(t *testing.T, db *gorm.DB, id string, at time.Time) {
 	}
 }
 
+func setEventCreatedAt(t *testing.T, db *gorm.DB, id string, at time.Time) {
+	t.Helper()
+	if err := db.Model(&model.Event{ID: id}).UpdateColumn("created_at", at).Error; err != nil {
+		t.Fatalf("set created_at %s: %v", id, err)
+	}
+}
+
 func seedEventMemory(t *testing.T, db *gorm.DB, id, eventID, content string, updatedAt time.Time) {
 	t.Helper()
 	m := &model.UserMemory{
@@ -76,17 +83,6 @@ func seedEventMemory(t *testing.T, db *gorm.DB, id, eventID, content string, upd
 	}
 }
 
-func eventOf(packets []ContextPacket) (EventMeta, bool) {
-	for _, p := range packets {
-		if p.Type == "event" {
-			if meta, ok := p.Meta.(EventMeta); ok {
-				return meta, true
-			}
-		}
-	}
-	return EventMeta{}, false
-}
-
 func eventByID(packets []ContextPacket, id string) (EventMeta, bool) {
 	for _, p := range packets {
 		if meta, ok := p.Meta.(EventMeta); ok && meta.EventID == id {
@@ -103,136 +99,175 @@ func allEventOptions() SearchOptions {
 	}
 }
 
-// 全量列表：pinned/full、命中/hit、窗口内/summary、窗口外/index 四种形态同时出现。
-func TestEventSource_AllEventsModes(t *testing.T) {
-	f := setupEventSource(t, EventSourceConfig{})
+// ListDefaultResources：最近窗口 summary + 最近 3 条；保留期内老事件 index；过期事件不注入（pinned 豁免）。
+func TestEventSource_DefaultResourcesModesAndRetention(t *testing.T) {
+	f := setupEventSource(t, EventSourceConfig{RecentMemories: 3})
 	now := time.Now()
-	seedEventRow(t, f.db, "p1", "钉住事件", "钉住现状")
-	seedEventMemory(t, f.db, "pm1", "p1", "钉住记忆", now)
-	seedEventRow(t, f.db, "h1", "命中事件", "命中现状")
-	seedEventMemory(t, f.db, "hm1", "h1", "命中记忆", now)
 	seedEventRow(t, f.db, "r1", "最近事件", "最近现状")
-	seedEventMemory(t, f.db, "rm1", "r1", "最近记忆", now.Add(-time.Hour))
+	for i := 0; i < 5; i++ {
+		seedEventMemory(t, f.db, fmt.Sprintf("rm%d", i), "r1", fmt.Sprintf("记忆%d", i), now.Add(-time.Duration(i)*time.Hour))
+	}
 	seedEventRow(t, f.db, "o1", "老事件", "老现状")
 	seedEventMemory(t, f.db, "om1", "o1", "老记忆", now.AddDate(0, 0, -40))
 	setEventLastMemoryAt(t, f.db, "o1", now.AddDate(0, 0, -40))
+	seedEventRow(t, f.db, "expired", "过期", "旧")
+	setEventLastMemoryAt(t, f.db, "expired", now.AddDate(0, 0, -400))
+	seedEventRow(t, f.db, "created-expired", "创建过期", "旧")
+	setEventCreatedAt(t, f.db, "created-expired", now.AddDate(0, 0, -400))
+	seedEventRow(t, f.db, "p-old", "钉住过期", "钉住现状")
+	setEventLastMemoryAt(t, f.db, "p-old", now.AddDate(0, 0, -400))
 
-	f.vs.results = []SearchResult{fullMemResult("hm1", 0.9)}
+	packets, err := f.src.ListDefaultResources(context.Background(), "u1", []string{"p-old"}, now)
+	if err != nil {
+		t.Fatalf("list default: %v", err)
+	}
+	// 按 event_id 排序；过期非 pinned 不出现。
+	if len(packets) != 3 {
+		t.Fatalf("expected r1,o1,p-old; got %d: %+v", len(packets), packets)
+	}
+	if packets[0].ID != "o1" || packets[1].ID != "p-old" || packets[2].ID != "r1" {
+		t.Fatalf("events should be sorted by id: %+v", packets)
+	}
+	old, _ := eventByID(packets, "o1")
+	if old.Mode != EventModeIndex || old.Summary != "老现状" || len(old.Memories) != 0 {
+		t.Fatalf("old event should be index with no memories: %+v", old)
+	}
+	recent, _ := eventByID(packets, "r1")
+	if recent.Mode != EventModeSummary || len(recent.Memories) != 3 || recent.Memories[0].ID != "rm0" || recent.Memories[2].ID != "rm2" {
+		t.Fatalf("recent event should carry summary + newest 3: %+v", recent)
+	}
+	pinnedOld, _ := eventByID(packets, "p-old")
+	if pinnedOld.Mode != EventModeIndex || !pinnedOld.Pinned {
+		t.Fatalf("expired pinned should still be retained as index: %+v", pinnedOld)
+	}
 
+	// RetentionDays<0 关闭过滤：过期事件重新出现。
+	f2 := setupEventSource(t, EventSourceConfig{RetentionDays: -1})
+	seedEventRow(t, f2.db, "expired", "过期", "")
+	setEventLastMemoryAt(t, f2.db, "expired", now.AddDate(0, 0, -400))
+	packets, err = f2.src.ListDefaultResources(context.Background(), "u1", nil, now)
+	if err != nil || len(packets) != 1 {
+		t.Fatalf("retention disabled should include expired: %+v err=%v", packets, err)
+	}
+}
+
+// 主对话 Fetch 只返回命中事件的额外资源：
+// recent-14 事件剔除 system 默认最近 3 条；index 事件带 summary + 命中记忆；无额外内容不返回。
+func TestEventSource_FetchHitExtra(t *testing.T) {
+	f := setupEventSource(t, EventSourceConfig{HitMemories: 10, RecentMemories: 3})
+	now := time.Now()
+	seedEventRow(t, f.db, "r1", "最近事件", "最近现状")
+	for i := 0; i < 5; i++ {
+		seedEventMemory(t, f.db, fmt.Sprintf("rm%d", i), "r1", fmt.Sprintf("记忆%d", i), now.Add(-time.Duration(i)*time.Hour))
+	}
+	// rm4 不在最近 3 条（rm0/1/2）内 → 额外注入；rm1 在默认内 → 被剔除。
+	f.vs.results = []SearchResult{fullMemResult("rm4", 0.9), fullMemResult("rm1", 0.8)}
 	opts := allEventOptions()
 	opts.Embedding = []float64{1}
-	opts.PinnedEventIDs = []string{"p1"}
 	packets, _, err := f.src.Fetch(context.Background(), opts)
 	if err != nil {
 		t.Fatalf("fetch: %v", err)
 	}
-	if len(packets) != 4 {
-		t.Fatalf("expected all 4 events, got %d", len(packets))
+	meta, ok := eventByID(packets, "r1")
+	if !ok || meta.Mode != EventModeHit {
+		t.Fatalf("expected hit packet, got %+v", packets)
 	}
-	want := map[string]string{"p1": EventModeFull, "h1": EventModeHit, "r1": EventModeSummary, "o1": EventModeIndex}
-	for id, mode := range want {
-		meta, ok := eventByID(packets, id)
-		if !ok {
-			t.Fatalf("event %s missing from list", id)
-		}
-		if meta.Mode != mode {
-			t.Fatalf("event %s: expected mode %s, got %s", id, mode, meta.Mode)
-		}
+	if meta.Summary != "" {
+		t.Errorf("recent hit must not repeat summary: %q", meta.Summary)
 	}
-	if meta, _ := eventByID(packets, "p1"); !meta.Pinned {
-		t.Fatal("pinned event should carry pinned=1")
+	if len(meta.Memories) != 1 || meta.Memories[0].ID != "rm4" {
+		t.Fatalf("recent hit should only carry extra non-default memory, got %+v", meta.Memories)
 	}
-	if meta, _ := eventByID(packets, "o1"); len(meta.Memories) != 0 {
-		t.Fatalf("index event must not carry memories, got %d", len(meta.Memories))
+
+	// 只命中默认 3 条 → 无额外内容，不产生 packet。
+	f.vs.results = []SearchResult{fullMemResult("rm1", 0.9)}
+	packets, _, err = f.src.Fetch(context.Background(), opts)
+	if err != nil || len(packets) != 0 {
+		t.Fatalf("hit already in system default should produce no extra: %+v err=%v", packets, err)
 	}
-	if meta, _ := eventByID(packets, "p1"); len(meta.Memories) != 1 {
-		t.Fatalf("pinned event should carry memories, got %d", len(meta.Memories))
+
+	// index 事件：带 summary + 命中记忆。
+	seedEventRow(t, f.db, "o1", "旧事件", "旧现状")
+	seedEventMemory(t, f.db, "om1", "o1", "旧记忆1", now.AddDate(0, 0, -40))
+	seedEventMemory(t, f.db, "om2", "o1", "旧记忆2", now.AddDate(0, 0, -41))
+	setEventLastMemoryAt(t, f.db, "o1", now.AddDate(0, 0, -40))
+	f.vs.results = []SearchResult{fullMemResult("om1", 0.9)}
+	packets, _, err = f.src.Fetch(context.Background(), opts)
+	if err != nil || len(packets) != 1 {
+		t.Fatalf("index hit expected 1 packet: %+v err=%v", packets, err)
+	}
+	meta, _ = eventByID(packets, "o1")
+	if meta.Summary != "旧现状" || len(meta.Memories) != 1 || meta.Memories[0].ID != "om1" {
+		t.Fatalf("index hit should carry summary + hit memory: %+v", meta)
 	}
 }
 
-// 命中事件带的是「命中的记忆」按分数排序，不是最近 N 条。
-func TestEventSource_HitMemoriesByScore(t *testing.T) {
-	f := setupEventSource(t, EventSourceConfig{HitMemories: 2})
-	seedEventRow(t, f.db, "e1", "事件", "现状")
-	base := time.Now()
-	seedEventMemory(t, f.db, "m1", "e1", "新但没命中", base)
-	seedEventMemory(t, f.db, "m2", "e1", "命中低分", base.Add(-48*time.Hour))
-	seedEventMemory(t, f.db, "m3", "e1", "命中高分", base.Add(-72*time.Hour))
-	f.vs.results = []SearchResult{fullMemResult("m2", 0.7), fullMemResult("m3", 0.95)}
-
+// 命中记忆按分数排序、上限生效；命中事件数上限生效。
+func TestEventSource_HitLimitsAndScoring(t *testing.T) {
+	f := setupEventSource(t, EventSourceConfig{HitMemories: 2, HitMax: 1, RecentWindowDays: 14})
+	now := time.Now()
+	for i := 0; i < 5; i++ {
+		id := fmt.Sprintf("e%d", i)
+		seedEventRow(t, f.db, id, "事件"+id, "现状")
+		// 6 条 old? 设成 index 事件（不剔除默认 3）
+		for j := 0; j < 3; j++ {
+			seedEventMemory(t, f.db, fmt.Sprintf("m%d-%d", i, j), id, "内容", now.AddDate(0, 0, -30).Add(-time.Duration(j)*time.Hour))
+		}
+		setEventLastMemoryAt(t, f.db, id, now.AddDate(0, 0, -30))
+		f.vs.results = append(f.vs.results, fullMemResult(fmt.Sprintf("m%d-0", i), 0.9-float64(i)*0.05))
+	}
+	f.vs.results = append(f.vs.results, fullMemResult("m0-1", 0.7), fullMemResult("m0-2", 0.95))
 	opts := allEventOptions()
 	opts.Embedding = []float64{1}
 	packets, _, err := f.src.Fetch(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	if len(packets) != 1 {
+		t.Fatalf("HitMax=1 should return 1 hit event, got %d", len(packets))
+	}
+	meta, _ := eventByID(packets, "e0")
+	if len(meta.Memories) != 2 || meta.Memories[0].ID != "m0-2" || meta.Memories[1].ID != "m0-0" {
+		t.Fatalf("hit memories should be top-2 by score: %+v", meta.Memories)
+	}
+}
+
+// 字面标题命中：无记忆分数时回退为额外最近的命中记忆（剔除默认 3 条）。
+func TestEventSource_LiteralNameHit(t *testing.T) {
+	f := setupEventSource(t, EventSourceConfig{HitMemories: 10})
+	now := time.Now()
+	seedEventRow(t, f.db, "e1", "回西安准备", "打包中")
+	for i := 0; i < 5; i++ {
+		seedEventMemory(t, f.db, fmt.Sprintf("m%d", i), "e1", "内容", now.Add(-time.Duration(i)*time.Hour))
+	}
+	packets, _, err := f.src.Fetch(context.Background(), SearchOptions{
+		UserID: "u1", Query: "回西安准备得怎么样了", EventsAll: true,
+		Event: SourceConfig{Threshold: 0.5, Limit: 20},
+	})
 	if err != nil {
 		t.Fatalf("fetch: %v", err)
 	}
 	meta, ok := eventByID(packets, "e1")
 	if !ok || meta.Mode != EventModeHit {
-		t.Fatalf("event should be hit, got %+v", meta)
+		t.Fatalf("literal event name hit should mark event as hit: %+v", packets)
 	}
-	if len(meta.Memories) != 2 || meta.Memories[0].ID != "m3" || meta.Memories[1].ID != "m2" {
-		t.Fatalf("expected hit memories by score (m3,m2), got %+v", meta.Memories)
+	if meta.Summary != "" || len(meta.Memories) != 2 {
+		t.Fatalf("recent literal hit should return non-default memories only: %+v", meta)
 	}
-	if meta.MemoryCount != 3 {
-		t.Fatalf("memory_count should be full count, got %d", meta.MemoryCount)
-	}
-}
-
-// 命中事件数超过上限时，其余命中事件按普通规则走。
-func TestEventSource_HitLimit(t *testing.T) {
-	f := setupEventSource(t, EventSourceConfig{HitMax: 2})
-	for i := 0; i < 5; i++ {
-		id := fmt.Sprintf("e%d", i)
-		seedEventRow(t, f.db, id, "事件"+id, "现状")
-		seedEventMemory(t, f.db, "m"+id, id, "内容", time.Now())
-		f.vs.results = append(f.vs.results, fullMemResult("m"+id, 0.9-float64(i)*0.05))
-	}
-
-	opts := allEventOptions()
-	opts.Embedding = []float64{1}
-	packets, _, err := f.src.Fetch(context.Background(), opts)
-	if err != nil {
-		t.Fatalf("fetch: %v", err)
-	}
-	if got := countMode(packets, EventModeHit); got != 2 {
-		t.Fatalf("expected 2 hit events, got %d", got)
-	}
-	if got := countMode(packets, EventModeSummary); got != 3 {
-		t.Fatalf("expected remaining 3 as summary, got %d", got)
+	// ListForInjection 兜底（query 为空）不产生额外注入。
+	if pkts, err := f.src.ListForInjection(context.Background(), "u1", "", nil); err != nil || len(pkts) != 0 {
+		t.Fatalf("empty query ListForInjection should be empty: %+v err=%v", pkts, err)
 	}
 }
 
-// 最近窗口事件带最近 N 条记忆（updated_at DESC）。
-func TestEventSource_RecentMemoriesCapped(t *testing.T) {
-	f := setupEventSource(t, EventSourceConfig{RecentMemories: 3})
-	seedEventRow(t, f.db, "e1", "事件", "现状")
-	base := time.Now()
-	for i, id := range []string{"m1", "m2", "m3", "m4", "m5"} {
-		seedEventMemory(t, f.db, id, "e1", id, base.Add(-time.Duration(i)*time.Hour))
-	}
-
-	packets, _, err := f.src.Fetch(context.Background(), allEventOptions())
-	if err != nil {
-		t.Fatalf("fetch: %v", err)
-	}
-	meta, ok := eventByID(packets, "e1")
-	if !ok || meta.Mode != EventModeSummary {
-		t.Fatalf("event should be summary, got %+v", meta)
-	}
-	if len(meta.Memories) != 3 || meta.Memories[0].ID != "m1" || meta.Memories[2].ID != "m3" {
-		t.Fatalf("expected newest 3, got %+v", meta.Memories)
-	}
-}
-
-// 检索工具路径（EventsAll=false）只返回命中事件，不返回 pinned / recent / index。
-func TestEventSource_SearchModeHitsOnly(t *testing.T) {
+// 检索工具路径（EventsAll=false）返回命中事件（summary + 命中记忆），不受 HitMax 限制。
+func TestEventSource_SearchModeAndPinnedMemories(t *testing.T) {
 	f := setupEventSource(t, EventSourceConfig{})
+	now := time.Now()
 	seedEventRow(t, f.db, "p1", "钉住事件", "现状")
-	seedEventMemory(t, f.db, "pm1", "p1", "内容", time.Now())
-	seedEventRow(t, f.db, "r1", "最近事件", "现状")
-	seedEventMemory(t, f.db, "rm1", "r1", "内容", time.Now())
+	seedEventMemory(t, f.db, "pm1", "p1", "内容", now)
 	seedEventRow(t, f.db, "h1", "命中事件", "现状")
-	seedEventMemory(t, f.db, "hm1", "h1", "内容", time.Now())
+	seedEventMemory(t, f.db, "hm1", "h1", "内容", now)
 	f.vs.results = []SearchResult{fullMemResult("hm1", 0.9)}
 
 	packets, _, err := f.src.Fetch(context.Background(), SearchOptions{
@@ -246,201 +281,76 @@ func TestEventSource_SearchModeHitsOnly(t *testing.T) {
 	if len(packets) != 1 {
 		t.Fatalf("search mode should return only hits, got %d", len(packets))
 	}
-	if meta, _ := eventOf(packets); meta.EventID != "h1" || meta.Mode != EventModeHit {
+	if meta, _ := eventByID(packets, "h1"); meta.Mode != EventModeHit || meta.Summary != "现状" || len(meta.Memories) != 1 {
 		t.Fatalf("unexpected search hit: %+v", meta)
 	}
+
+	pinned, err := f.src.PinnedMemories(context.Background(), "u1", []string{"p1", "missing"}, 0)
+	if err != nil || len(pinned) != 1 {
+		t.Fatalf("PinnedMemories: %+v err=%v", pinned, err)
+	}
+	meta, _ := eventByID(pinned, "p1")
+	if meta.Title != "钉住事件" || len(meta.Memories) != 1 || !meta.Pinned {
+		t.Fatalf("pinned memories wrong: %+v", meta)
+	}
+	limited, err := f.src.PinnedMemories(context.Background(), "u1", []string{"p1"}, 0)
+	if err != nil || len(limited) != 1 {
+		t.Fatalf("PinnedMemories limit=0 default: %+v err=%v", limited, err)
+	}
 }
 
-// 短输入兜底：不跑向量检索，仍然出全量列表。
-func TestEventSource_ListForInjection(t *testing.T) {
+func TestEventSource_BelowThresholdDeletedCrossUserDangling(t *testing.T) {
 	f := setupEventSource(t, EventSourceConfig{})
-	seedEventRow(t, f.db, "e1", "事件一", "现状")
-	seedEventRow(t, f.db, "e2", "事件二", "现状")
-	f.vs.results = []SearchResult{fullMemResult("m1", 0.9)} // 不应被使用
-
-	packets, err := f.src.ListForInjection(context.Background(), "u1", "", nil)
-	if err != nil {
-		t.Fatalf("list: %v", err)
-	}
-	if len(packets) != 2 {
-		t.Fatalf("expected all 2 events, got %d", len(packets))
-	}
-	for _, p := range packets {
-		if meta := p.Meta.(EventMeta); meta.Mode != EventModeSummary {
-			t.Fatalf("recent events should be summary, got %s", meta.Mode)
-		}
-	}
-}
-
-func TestEventSource_PinnedNotDegradedByHitQuota(t *testing.T) {
-	f := setupEventSource(t, EventSourceConfig{HitMax: 1})
-	for _, id := range []string{"p1", "p2", "p3"} {
-		seedEventRow(t, f.db, id, "pinned-"+id, "")
-		seedEventMemory(t, f.db, "pm-"+id, id, "内容", time.Now())
-	}
-	for i := 0; i < 5; i++ {
-		id := fmt.Sprintf("f%d", i)
-		seedEventRow(t, f.db, id, "fresh-"+id, "")
-		seedEventMemory(t, f.db, "fm-"+id, id, "内容", time.Now())
-		f.vs.results = append(f.vs.results, fullMemResult("fm-"+id, 0.9))
-	}
-
-	opts := allEventOptions()
-	opts.Embedding = []float64{1}
-	opts.PinnedEventIDs = []string{"p1", "p2", "p3"}
-	packets, _, err := f.src.Fetch(context.Background(), opts)
-	if err != nil {
-		t.Fatalf("fetch: %v", err)
-	}
-	pinnedCount := 0
-	for _, p := range packets {
-		meta := p.Meta.(EventMeta)
-		if meta.Pinned {
-			pinnedCount++
-			if meta.Mode != EventModeFull {
-				t.Fatalf("pinned event degraded: %+v", meta)
-			}
-		}
-	}
-	if pinnedCount != 3 {
-		t.Fatalf("expected 3 pinned full events, got %d", pinnedCount)
-	}
-	if got := countMode(packets, EventModeHit); got != 1 {
-		t.Fatalf("expected hit capped at 1, got %d", got)
-	}
-}
-
-// pinned 带最近 20 条（event_memories 默认值）。
-func TestEventSource_PinnedMemoriesCapped(t *testing.T) {
-	f := setupEventSource(t, EventSourceConfig{})
-	seedEventRow(t, f.db, "p1", "钉住事件", "现状")
-	base := time.Now()
-	for i := 0; i < 25; i++ {
-		seedEventMemory(t, f.db, fmt.Sprintf("m%02d", i), "p1", "内容", base.Add(-time.Duration(i)*time.Hour))
-	}
-
-	opts := allEventOptions()
-	opts.PinnedEventIDs = []string{"p1"}
-	packets, _, err := f.src.Fetch(context.Background(), opts)
-	if err != nil {
-		t.Fatalf("fetch: %v", err)
-	}
-	meta, ok := eventByID(packets, "p1")
-	if !ok || meta.Mode != EventModeFull {
-		t.Fatalf("pinned event should be full, got %+v", meta)
-	}
-	if len(meta.Memories) != 20 {
-		t.Fatalf("pinned event should carry 20 memories, got %d", len(meta.Memories))
-	}
-	if meta.Memories[0].ID != "m00" {
-		t.Fatalf("pinned memories should be updated_at DESC, got first=%s", meta.Memories[0].ID)
-	}
-}
-
-// 命中事件带命中记忆 top 10（event_hit_memories 默认值）。
-func TestEventSource_HitMemoriesCapped(t *testing.T) {
-	f := setupEventSource(t, EventSourceConfig{})
-	seedEventRow(t, f.db, "e1", "事件", "现状")
-	base := time.Now()
-	for i := 0; i < 12; i++ {
-		id := fmt.Sprintf("m%02d", i)
-		seedEventMemory(t, f.db, id, "e1", "内容", base.Add(-time.Duration(i)*time.Hour))
-		f.vs.results = append(f.vs.results, fullMemResult(id, 0.9-float64(i)*0.01))
-	}
-
-	opts := allEventOptions()
-	opts.Embedding = []float64{1}
-	packets, _, err := f.src.Fetch(context.Background(), opts)
-	if err != nil {
-		t.Fatalf("fetch: %v", err)
-	}
-	meta, ok := eventByID(packets, "e1")
-	if !ok || meta.Mode != EventModeHit {
-		t.Fatalf("event should be hit, got %+v", meta)
-	}
-	if len(meta.Memories) != 10 {
-		t.Fatalf("hit event should carry 10 memories, got %d", len(meta.Memories))
-	}
-	if meta.Memories[0].ID != "m00" {
-		t.Fatalf("hit memories should be score DESC, got first=%s", meta.Memories[0].ID)
-	}
-}
-
-func TestEventSource_SkipsDeletedEvent(t *testing.T) {
-	f := setupEventSource(t, EventSourceConfig{})
-	e := seedEventRow(t, f.db, "e1", "已删事件", "")
-	if err := f.db.Model(&model.Event{ID: e.ID}).Update("is_deleted", true).Error; err != nil {
-		t.Fatalf("soft delete: %v", err)
-	}
-	seedEventMemory(t, f.db, "m1", "e1", "记忆", time.Now())
-	f.vs.results = []SearchResult{fullMemResult("m1", 0.9)}
-
-	opts := allEventOptions()
-	opts.Embedding = []float64{1}
-	packets, _, err := f.src.Fetch(context.Background(), opts)
-	if err != nil {
-		t.Fatalf("fetch: %v", err)
-	}
-	if len(packets) != 0 {
-		t.Fatalf("deleted event must not be injected, got %d", len(packets))
-	}
-}
-
-func TestEventSource_LiteralNameHit(t *testing.T) {
-	f := setupEventSource(t, EventSourceConfig{})
-	seedEventRow(t, f.db, "e1", "回西安准备", "打包中")
-	seedEventMemory(t, f.db, "m1", "e1", "内容", time.Now())
-
-	packets, _, err := f.src.Fetch(context.Background(), SearchOptions{
-		UserID: "u1", Query: "回西安准备得怎么样了", EventsAll: true,
-		Event: SourceConfig{Threshold: 0.5, Limit: 20},
-	})
-	if err != nil {
-		t.Fatalf("fetch: %v", err)
-	}
-	meta, ok := eventByID(packets, "e1")
-	if !ok || meta.Mode != EventModeHit {
-		t.Fatalf("literal event name hit should mark event as hit, got %+v", meta)
-	}
-}
-
-func TestEventSource_BelowThresholdIsNearMiss(t *testing.T) {
-	f := setupEventSource(t, EventSourceConfig{})
+	now := time.Now()
 	seedEventRow(t, f.db, "e1", "事件", "")
-	seedEventMemory(t, f.db, "m1", "e1", "内容", time.Now())
+	seedEventMemory(t, f.db, "m1", "e1", "内容", now)
 	f.vs.results = []SearchResult{fullMemResult("m1", 0.4)}
-
 	packets, nearMiss, err := f.src.Fetch(context.Background(), SearchOptions{
 		Embedding: []float64{1}, UserID: "u1",
 		Event: SourceConfig{Threshold: 0.5, Limit: 20},
 	})
-	if err != nil {
-		t.Fatalf("fetch: %v", err)
-	}
-	if len(packets) != 0 {
-		t.Fatalf("below threshold should not inject, got %d", len(packets))
-	}
-	if len(nearMiss) != 1 || nearMiss[0].Reason != "below_threshold" {
-		t.Fatalf("expected one below_threshold near miss, got %+v", nearMiss)
-	}
-}
-
-func TestEventSource_ChunkVectorHit(t *testing.T) {
-	f := setupEventSource(t, EventSourceConfig{})
-	seedEventRow(t, f.db, "e1", "回西安准备", "打包中")
-	seedEventMemory(t, f.db, "m1", "e1", "打包行李", time.Now())
-	f.vs.results = []SearchResult{
-		memChunkResult("chunk:memory:m1/0", "m1", 0.88),
+	if err != nil || len(packets) != 0 || len(nearMiss) != 1 || nearMiss[0].Reason != "below_threshold" {
+		t.Fatalf("below threshold should be near miss: pkts=%+v near=%+v err=%v", packets, nearMiss, err)
 	}
 
-	opts := allEventOptions()
-	opts.Embedding = []float64{1}
-	packets, _, err := f.src.Fetch(context.Background(), opts)
-	if err != nil {
-		t.Fatalf("fetch: %v", err)
+	// Chunk vector hit resolves to its event.
+	f.vs.results = []SearchResult{memChunkResult("chunk:memory:m1/0", "m1", 0.88)}
+	packets, _, err = f.src.Fetch(context.Background(), SearchOptions{
+		Embedding: []float64{1}, UserID: "u1",
+		Event: SourceConfig{Threshold: 0.5, Limit: 20},
+	})
+	if err != nil || len(packets) != 1 {
+		t.Fatalf("chunk hit should resolve to event: %+v err=%v", packets, err)
 	}
-	if meta, ok := eventByID(packets, "e1"); !ok || meta.Mode != EventModeHit {
-		t.Fatalf("chunk hit should resolve to its event, got %+v", packets)
+
+	// Deleted event excluded.
+	if err := f.db.Model(&model.Event{ID: "e1"}).Update("is_deleted", true).Error; err != nil {
+		t.Fatal(err)
+	}
+	packets, _, err = f.src.Fetch(context.Background(), SearchOptions{
+		Embedding: []float64{1}, UserID: "u1",
+		Event: SourceConfig{Threshold: 0.5, Limit: 20},
+	})
+	if err != nil || len(packets) != 0 {
+		t.Fatalf("deleted event must not inject: %+v err=%v", packets, err)
+	}
+
+	// Cross-user and dangling event id.
+	f2 := setupEventSource(t, EventSourceConfig{})
+	seedEventRow(t, f2.db, "e1", "u1 的事件", "")
+	if err := f2.db.Create(&model.UserMemory{ID: "m1", UserID: "u2", MemoryKey: "k", ContentHash: "h1", MemoryValue: "别人的记忆", EventID: stringPtr("e1")}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := f2.db.Create(&model.UserMemory{ID: "m2", UserID: "u1", MemoryKey: "k2", ContentHash: "h2", MemoryValue: "悬空记忆", EventID: stringPtr("missing")}).Error; err != nil {
+		t.Fatal(err)
+	}
+	f2.vs.results = []SearchResult{fullMemResult("m1", 0.9), fullMemResult("m2", 0.9)}
+	packets, _, err = f2.src.Fetch(context.Background(), SearchOptions{
+		Embedding: []float64{1}, UserID: "u1",
+		Event: SourceConfig{Threshold: 0.5, Limit: 20},
+	})
+	if err != nil || len(packets) != 0 {
+		t.Fatalf("cross-user/dangling must not inject: %+v err=%v", packets, err)
 	}
 }
 
@@ -458,53 +368,139 @@ func TestEventSource_LoadActiveEventsPagination(t *testing.T) {
 	}
 }
 
-func TestEventSource_CrossUserIsolation(t *testing.T) {
-	f := setupEventSource(t, EventSourceConfig{})
-	seedEventRow(t, f.db, "e1", "u1 的事件", "")
-	// u2 的记忆挂到了 u1 的事件 ID 上（脏数据）：不能注入给 u1
-	m := &model.UserMemory{
-		ID: "m1", UserID: "u2", MemoryKey: "k", ContentHash: "h1",
-		MemoryValue: "别人的记忆", EventID: stringPtr("e1"),
-	}
-	if err := f.db.Create(m).Error; err != nil {
-		t.Fatalf("seed memory: %v", err)
-	}
-	f.vs.results = []SearchResult{fullMemResult("m1", 0.9)}
-
-	packets, _, err := f.src.Fetch(context.Background(), SearchOptions{
-		Embedding: []float64{1}, UserID: "u1",
-		Event: SourceConfig{Threshold: 0.5, Limit: 20},
-	})
-	if err != nil {
-		t.Fatalf("fetch: %v", err)
-	}
-	if len(packets) != 0 {
-		t.Fatalf("cross-user memory must not inject, got %+v", packets)
-	}
-}
-
-func TestEventSource_DanglingEventID(t *testing.T) {
-	f := setupEventSource(t, EventSourceConfig{})
-	seedEventRow(t, f.db, "e1", "活跃事件", "")
-	m := &model.UserMemory{
-		ID: "m1", UserID: "u1", MemoryKey: "k", ContentHash: "h1",
-		MemoryValue: "悬空记忆", EventID: stringPtr("missing"),
-	}
-	if err := f.db.Create(m).Error; err != nil {
-		t.Fatalf("seed memory: %v", err)
-	}
-	f.vs.results = []SearchResult{fullMemResult("m1", 0.9)}
-
-	packets, _, err := f.src.Fetch(context.Background(), SearchOptions{
-		Embedding: []float64{1}, UserID: "u1",
-		Event: SourceConfig{Threshold: 0.5, Limit: 20},
-	})
-	if err != nil {
-		t.Fatalf("fetch: %v", err)
-	}
-	if len(packets) != 0 {
-		t.Fatalf("dangling event_id must be skipped, got %+v", packets)
-	}
-}
-
 func stringPtr(s string) *string { return &s }
+
+func TestEventSource_HelpersAndErrorBranches(t *testing.T) {
+	// NewEventSource nil decayer + defaults
+	src := NewEventSource(nil, nil, nil, EventSourceConfig{}, nil)
+	if src.decayer == nil || src.cfg.PinnedMax != 3 || src.cfg.HitMax != 3 || src.cfg.MemoriesPerEvent != 20 || src.cfg.RetentionDays != 365 {
+		t.Fatalf("defaults wrong: %+v", src.cfg)
+	}
+	if src.Name() != EventSourceName {
+		t.Fatalf("name=%q", src.Name())
+	}
+	src.Warmup(context.Background(), nil)
+
+	// Fetch with zero threshold/limit uses defaults; nil repos would panic, so use fixture with no events.
+	f := setupEventSource(t, EventSourceConfig{})
+	if pkts, near, err := f.src.Fetch(context.Background(), SearchOptions{UserID: "u1"}); err != nil || len(pkts) != 0 || len(near) != 0 {
+		t.Fatalf("empty fetch: %+v %+v %v", pkts, near, err)
+	}
+	// ListDefaultResources zero now / no events
+	if pkts, err := f.src.ListDefaultResources(context.Background(), "u1", nil, time.Time{}); err != nil || pkts != nil {
+		t.Fatalf("empty default: %+v %v", pkts, err)
+	}
+	// ListDefaultResources expired-all returns nil
+	seedEventRow(t, f.db, "exp", "过期", "")
+	setEventLastMemoryAt(t, f.db, "exp", time.Now().AddDate(0, 0, -400))
+	if pkts, err := f.src.ListDefaultResources(context.Background(), "u1", nil, time.Now()); err != nil || pkts != nil {
+		t.Fatalf("all expired should return nil: %+v %v", pkts, err)
+	}
+	// PinnedMemories empty / no active id / limit default
+	if pkts, err := f.src.PinnedMemories(context.Background(), "u1", nil, 0); err != nil || pkts != nil {
+		t.Fatalf("empty pinned: %+v %v", pkts, err)
+	}
+	if pkts, err := f.src.PinnedMemories(context.Background(), "u1", []string{"missing"}, 0); err != nil || pkts != nil {
+		t.Fatalf("missing pinned: %+v %v", pkts, err)
+	}
+	seedEventRow(t, f.db, "p", "钉住", "")
+	seedEventMemory(t, f.db, "pm", "p", "记忆", time.Now())
+	if pkts, err := f.src.PinnedMemories(context.Background(), "u1", []string{"p"}, 1); err != nil || len(pkts) != 1 {
+		t.Fatalf("pinned limit: %+v %v", pkts, err)
+	}
+	// excludeMemories empty branches
+	ms := []model.UserMemory{{ID: "a"}}
+	if got := excludeMemories(nil, ms); len(got) != 0 {
+		t.Fatal("nil mems should stay empty")
+	}
+	if got := excludeMemories(ms, nil); len(got) != 1 {
+		t.Fatal("nil exclude should keep mems")
+	}
+	// firstN/topByScore edge cases
+	if firstN(ms, 0) != nil {
+		t.Fatal("firstN 0 should nil")
+	}
+	if topByScore(ms, nil, 0) != nil {
+		t.Fatal("topByScore n<=0 should nil")
+	}
+	if got := topByScore(ms, nil, 5); len(got) != 1 {
+		t.Fatal("topByScore no scores fallback firstN")
+	}
+	two := []model.UserMemory{{ID: "b"}, {ID: "a"}}
+	if got := topByScore(two, map[string]float64{"b": 1, "a": 1}, 1); len(got) != 1 || got[0].ID != "a" {
+		t.Fatalf("tie should sort by id: %+v", got)
+	}
+	// sortMemsDesc tie by ID
+	tie := []model.UserMemory{{ID: "b"}, {ID: "a"}}
+	sortMemsDesc(tie)
+	if tie[0].ID != "a" {
+		t.Fatalf("tie sort wrong: %+v", tie)
+	}
+	// countMode, eventTime, eventNewer
+	pkts := []ContextPacket{{Meta: EventMeta{Mode: EventModeSummary}}, {Meta: EventMeta{Mode: EventModeSummary}}, {Meta: EventMeta{Mode: EventModeIndex}}}
+	if countMode(pkts, EventModeSummary) != 2 {
+		t.Fatal("countMode wrong")
+	}
+	if !eventTime(nil).IsZero() {
+		t.Fatal("nil eventTime")
+	}
+	now := time.Now()
+	e1 := &model.Event{ID: "a", UpdatedAt: now}
+	if !eventTime(e1).Equal(now) {
+		t.Fatal("eventTime fallback updatedAt")
+	}
+	if eventNewer(nil, e1) || !eventNewer(e1, nil) || eventNewer(nil, nil) {
+		t.Fatal("eventNewer nil branches wrong")
+	}
+	e0 := &model.Event{ID: "b", UpdatedAt: now}
+	if !eventNewer(e1, e0) || eventNewer(e0, e1) {
+		t.Fatal("eventNewer tie should compare id")
+	}
+	if !eventNewer(&model.Event{ID: "z", UpdatedAt: now.Add(time.Hour)}, e1) {
+		t.Fatal("eventNewer time wrong")
+	}
+	// expired nil / negative retention
+	if src.expired(nil, now) {
+		t.Fatal("nil event should not be expired")
+	}
+	src.cfg.RetentionDays = -1
+	if src.expired(&model.Event{CreatedAt: now.AddDate(-10, 0, 0)}, now) {
+		t.Fatal("disabled retention should not expire")
+	}
+	// searchMemoryScores empty query / nil vs / wrong full prefix / chunk invalid id
+	if len(src.searchMemoryScores(nil, "u1", 20)) != 0 {
+		t.Fatal("empty query scores")
+	}
+	vs := &mockVectorStore{results: []SearchResult{
+		{ID: model.VectorPrefixMemory + "m1", Score: 0.8, Metadata: map[string]string{"type": model.VectorTypeMemory, "user_id": "u1"}},
+		{ID: "wrongprefix:m2", Score: 0.9, Metadata: map[string]string{"type": model.VectorTypeMemory, "user_id": "u1"}},
+		{ID: "badchunk", Score: 0.9, Metadata: map[string]string{"type": model.VectorTypeChunk, "parent_type": model.EntityTypeMemory, "user_id": "u1"}},
+	}}
+	src.vs = vs
+	scores := src.searchMemoryScores([]float64{1}, "u1", 20)
+	if len(scores) != 1 || scores["m1"] != 0.8 {
+		t.Fatalf("scores wrong: %+v", scores)
+	}
+	if hit, err := src.loadHitMemories(context.Background(), "u1", nil); err != nil || hit != nil {
+		t.Fatalf("empty load hit: %+v %v", hit, err)
+	}
+
+	// Closed DB error branches
+	sqlDB, _ := f.db.DB()
+	_ = sqlDB.Close()
+	if _, err := f.src.ListDefaultResources(context.Background(), "u1", nil, time.Now()); err == nil {
+		t.Fatal("closed db ListDefaultResources should error")
+	}
+	if _, err := f.src.PinnedMemories(context.Background(), "u1", []string{"p"}, 0); err == nil {
+		t.Fatal("closed db PinnedMemories should error")
+	}
+	if _, _, err := f.src.Fetch(context.Background(), SearchOptions{UserID: "u1"}); err == nil {
+		t.Fatal("closed db Fetch should error")
+	}
+	if _, err := f.src.ListForInjection(context.Background(), "u1", "q", nil); err == nil {
+		t.Fatal("closed db ListForInjection should error")
+	}
+	if _, err := LoadActiveEvents(context.Background(), f.eventRepo, "u1"); err == nil {
+		t.Fatal("closed db LoadActiveEvents should error")
+	}
+}

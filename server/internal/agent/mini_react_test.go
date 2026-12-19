@@ -122,12 +122,17 @@ func TestMiniReAct_FinalRound_ForcesContent(t *testing.T) {
 	if result.ToolCalls != 2 {
 		t.Errorf("expected 2 tool calls (2 search rounds), got %d", result.ToolCalls)
 	}
-	// 强制轮应使用空工具集（Tools=nil）
+	// 强制收敛轮保持 tools 字节不变（前缀缓存友好），只追加收敛指令。
 	if len(llmClient.reqs) != 3 {
 		t.Fatalf("expected 3 requests, got %d", len(llmClient.reqs))
 	}
-	if len(llmClient.reqs[2].Tools) != 0 {
-		t.Errorf("final round should disable tools, got %d tool defs", len(llmClient.reqs[2].Tools))
+	if len(llmClient.reqs[2].Tools) != len(llmClient.reqs[1].Tools) {
+		t.Errorf("final round must keep same tools, got %d vs %d", len(llmClient.reqs[2].Tools), len(llmClient.reqs[1].Tools))
+	}
+	a, _ := json.Marshal(llmClient.reqs[1].Tools)
+	b, _ := json.Marshal(llmClient.reqs[2].Tools)
+	if string(a) != string(b) {
+		t.Errorf("final round tools JSON bytes changed:\n%s\n%s", a, b)
 	}
 }
 

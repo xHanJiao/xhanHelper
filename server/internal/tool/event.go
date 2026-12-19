@@ -8,7 +8,9 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
+	"xhan-helper/internal/agent/ctxresource"
 	"xhan-helper/internal/agent/retrieval"
 	"xhan-helper/internal/app"
 	"xhan-helper/internal/model"
@@ -22,12 +24,29 @@ const eventPinnedMaxDefault = 3
 //
 // 事件由后台拼装自动生长；本工具只在用户明确要求时介入（查看/关注/改名/删除/合并）。
 type EventTool struct {
-	eventRepo *service.EventRepo
-	memRepo   *service.UserMemoryRepo
-	convRepo  *service.ConversationRepo
-	embedder  app.Embedder
-	source    retrieval.ContextSource
-	maxPinned int
+	eventRepo        *service.EventRepo
+	memRepo          *service.UserMemoryRepo
+	convRepo         *service.ConversationRepo
+	embedder         app.Embedder
+	source           retrieval.ContextSource
+	maxPinned        int
+	recentWindowDays int
+	pinMemories      int
+}
+
+// EventToolOption — 可选注入 pinned 首包口径（默认 14 天 / 20 条）。
+type EventToolOption func(*EventTool)
+
+// WithEventPinLimits 注入 recent 窗口天数与 pinned 附带记忆条数。
+func WithEventPinLimits(recentWindowDays, pinMemories int) EventToolOption {
+	return func(t *EventTool) {
+		if recentWindowDays > 0 {
+			t.recentWindowDays = recentWindowDays
+		}
+		if pinMemories > 0 {
+			t.pinMemories = pinMemories
+		}
+	}
 }
 
 func NewEventTool(
@@ -37,18 +56,27 @@ func NewEventTool(
 	embedder app.Embedder,
 	source retrieval.ContextSource,
 	maxPinned int,
+	opts ...EventToolOption,
 ) *EventTool {
 	if maxPinned <= 0 {
 		maxPinned = eventPinnedMaxDefault
 	}
-	return &EventTool{
-		eventRepo: eventRepo,
-		memRepo:   memRepo,
-		convRepo:  convRepo,
-		embedder:  embedder,
-		source:    source,
-		maxPinned: maxPinned,
+	t := &EventTool{
+		eventRepo:        eventRepo,
+		memRepo:          memRepo,
+		convRepo:         convRepo,
+		embedder:         embedder,
+		source:           source,
+		maxPinned:        maxPinned,
+		recentWindowDays: 14,
+		pinMemories:      20,
 	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(t)
+		}
+	}
+	return t
 }
 
 func (t *EventTool) Name() string { return "event" }
@@ -282,13 +310,17 @@ func (t *EventTool) get(ec *ExecuteContext, args json.RawMessage) *Result {
 	if err != nil {
 		return &Result{Success: false, Error: err.Error()}
 	}
-	detail, err := t.eventDetail(ec.Ctx, ec.UserID, e)
+	mems, err := t.loadEventMemories(ec.Ctx, ec.UserID, e)
 	if err != nil {
 		log.Printf("[event] get detail error: %v", err)
 		return &Result{Success: false, Error: fmt.Sprintf("读取事件失败: %v", err)}
 	}
-	data, _ := json.Marshal(detail)
-	return &Result{Success: true, Data: data}
+	data, _ := json.Marshal(buildEventDetail(e, mems))
+	return &Result{
+		Success:        true,
+		Data:           data,
+		ResourceInject: eventSnapshotInject(e, ctxresource.ReasonEventGet, e.Summary, mems),
+	}
 }
 
 func (t *EventTool) search(ec *ExecuteContext, args json.RawMessage) *Result {
@@ -318,7 +350,7 @@ func (t *EventTool) search(ec *ExecuteContext, args json.RawMessage) *Result {
 			return &Result{Success: false, Error: fmt.Sprintf("搜索事件失败: %v", err)}
 		}
 		data, _ := json.Marshal(map[string]interface{}{"events": hits})
-		return &Result{Success: true, Data: data}
+		return &Result{Success: true, Data: data, ResourceInject: eventHitsSnapshotInject(hits)}
 	}
 
 	if strings.TrimSpace(a.Query) == "" {
@@ -359,7 +391,7 @@ func (t *EventTool) search(ec *ExecuteContext, args json.RawMessage) *Result {
 		hits = hits[:a.TopK]
 	}
 	data, _ := json.Marshal(map[string]interface{}{"events": hits})
-	return &Result{Success: true, Data: data}
+	return &Result{Success: true, Data: data, ResourceInject: eventHitsSnapshotInject(hits)}
 }
 
 // ==================== 关注 ====================
@@ -392,6 +424,7 @@ func (t *EventTool) enable(ec *ExecuteContext, args json.RawMessage) *Result {
 	}
 
 	var capErr error
+	alreadyPinned := false
 	err = t.convRepo.UpdateExtraField(ec.Ctx, ec.ConvID, func(extra *model.ConversationExtra) {
 		if extra.EventFocus == nil {
 			extra.EventFocus = &model.EventFocus{}
@@ -401,6 +434,7 @@ func (t *EventTool) enable(ec *ExecuteContext, args json.RawMessage) *Result {
 			return !ok
 		})
 		if slices.Contains(ids, e.ID) {
+			alreadyPinned = true
 			extra.EventFocus.Enabled = ids
 			return
 		}
@@ -418,13 +452,134 @@ func (t *EventTool) enable(ec *ExecuteContext, args json.RawMessage) *Result {
 		return &Result{Success: false, Error: capErr.Error()}
 	}
 
-	detail, err := t.eventDetail(ec.Ctx, ec.UserID, e)
+	mems, err := t.loadEventMemories(ec.Ctx, ec.UserID, e)
 	if err != nil {
 		log.Printf("[event] enable detail error: %v", err)
 		return &Result{Success: false, Error: fmt.Sprintf("关注成功但读取事件失败: %v", err)}
 	}
-	data, _ := json.Marshal(map[string]interface{}{"status": "enabled", "event": detail})
-	return &Result{Success: true, Data: data}
+	data, _ := json.Marshal(map[string]interface{}{"status": "enabled", "event": buildEventDetail(e, mems)})
+	res := &Result{Success: true, Data: data}
+	if !alreadyPinned {
+		res.ResourceInject = t.pinSnapshotInject(e, mems)
+	}
+	return res
+}
+
+// pinSnapshotInject — event.enable 首包结构化快照（reason=pin）：
+// recent-14 事件 system 已有 summary+最近3条 → 额外包只补其余最近 20 条内记忆（去重）；
+// index 事件 system 只有标题 → 额外包带 summary + 最近 20 条记忆。只写一次（已 pinned 不重复）。
+func (t *EventTool) pinSnapshotInject(e *model.Event, mems []model.UserMemory) *ctxresource.Inject {
+	if e == nil {
+		return nil
+	}
+	recentWindow := t.recentWindowDays
+	if recentWindow <= 0 {
+		recentWindow = 14
+	}
+	pinLimit := t.pinMemories
+	if pinLimit <= 0 {
+		pinLimit = 20
+	}
+	recent := false
+	if e.LastMemoryAt != nil {
+		recent = !e.LastMemoryAt.Before(time.Now().AddDate(0, 0, -recentWindow))
+	} else {
+		recent = !e.UpdatedAt.Before(time.Now().AddDate(0, 0, -recentWindow))
+	}
+	picked := firstNMemories(mems, pinLimit)
+	summary := e.Summary
+	if recent {
+		summary = ""
+		defaultN := 3
+		if len(picked) > defaultN {
+			picked = picked[defaultN:]
+		} else {
+			picked = nil
+		}
+	}
+	entry := ctxresource.InjectEntry{
+		Kind:     ctxresource.KindEvent,
+		Reason:   ctxresource.ReasonPin,
+		EventID:  e.ID,
+		Title:    e.Name,
+		Summary:  summary,
+		Memories: makeMemorySnapshots(picked),
+	}
+	if len(entry.Memories) == 0 && entry.Summary == "" {
+		return nil
+	}
+	return &ctxresource.Inject{V: ctxresource.SchemaVersion, Entries: []ctxresource.InjectEntry{entry}}
+}
+
+func firstNMemories(mems []model.UserMemory, n int) []model.UserMemory {
+	if n <= 0 || len(mems) <= n {
+		return mems
+	}
+	return mems[:n]
+}
+
+func formatEventResourceTime(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339)
+}
+
+func makeMemorySnapshots(mems []model.UserMemory) []ctxresource.Memory {
+	if len(mems) == 0 {
+		return nil
+	}
+	out := make([]ctxresource.Memory, 0, len(mems))
+	for _, m := range mems {
+		out = append(out, ctxresource.Memory{
+			ID:        m.ID,
+			Topic:     m.Topic,
+			Text:      m.MemoryValue,
+			CreatedAt: formatEventResourceTime(m.CreatedAt),
+		})
+	}
+	return out
+}
+
+func eventSnapshotInject(e *model.Event, reason, summary string, mems []model.UserMemory) *ctxresource.Inject {
+	if e == nil {
+		return nil
+	}
+	entry := ctxresource.InjectEntry{
+		Kind:     ctxresource.KindEvent,
+		Reason:   reason,
+		EventID:  e.ID,
+		Title:    e.Name,
+		Summary:  summary,
+		Memories: makeMemorySnapshots(mems),
+	}
+	if entry.Summary == "" && len(entry.Memories) == 0 && entry.Title == "" {
+		return nil
+	}
+	return &ctxresource.Inject{V: ctxresource.SchemaVersion, Entries: []ctxresource.InjectEntry{entry}}
+}
+
+func eventHitsSnapshotInject(hits []eventHit) *ctxresource.Inject {
+	if len(hits) == 0 {
+		return nil
+	}
+	inj := &ctxresource.Inject{V: ctxresource.SchemaVersion}
+	for _, h := range hits {
+		if h.ID == "" {
+			continue
+		}
+		inj.Entries = append(inj.Entries, ctxresource.InjectEntry{
+			Kind:    ctxresource.KindEvent,
+			Reason:  ctxresource.ReasonEventGet,
+			EventID: h.ID,
+			Title:   h.Name,
+			Summary: h.Summary,
+		})
+	}
+	if len(inj.Entries) == 0 {
+		return nil
+	}
+	return inj
 }
 
 func (t *EventTool) disable(ec *ExecuteContext, args json.RawMessage) *Result {
@@ -586,6 +741,14 @@ func (t *EventTool) resolveEvent(ec *ExecuteContext, a eventRefArgs, includeDele
 
 // eventDetail 返回事件 summary + 全部记忆（updated_at DESC，含 facts）。
 func (t *EventTool) eventDetail(ctx context.Context, userID string, e *model.Event) (map[string]interface{}, error) {
+	mems, err := t.loadEventMemories(ctx, userID, e)
+	if err != nil {
+		return nil, err
+	}
+	return buildEventDetail(e, mems), nil
+}
+
+func (t *EventTool) loadEventMemories(ctx context.Context, userID string, e *model.Event) ([]model.UserMemory, error) {
 	mems, err := t.memRepo.ListByEventIDs(ctx, userID, []string{e.ID})
 	if err != nil {
 		return nil, fmt.Errorf("list event memories: %w", err)
@@ -596,6 +759,10 @@ func (t *EventTool) eventDetail(ctx context.Context, userID string, e *model.Eve
 		}
 		return mems[i].ID < mems[j].ID
 	})
+	return mems, nil
+}
+
+func buildEventDetail(e *model.Event, mems []model.UserMemory) map[string]interface{} {
 	items := make([]eventMemoryItem, 0, len(mems))
 	for _, m := range mems {
 		items = append(items, eventMemoryItem{
@@ -619,5 +786,5 @@ func (t *EventTool) eventDetail(ctx context.Context, userID string, e *model.Eve
 	if e.LastMemoryAt != nil {
 		detail["last_memory_at"] = formatMsgTime(*e.LastMemoryAt)
 	}
-	return detail, nil
+	return detail
 }

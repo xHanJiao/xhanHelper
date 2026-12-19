@@ -15,6 +15,7 @@ var mainLoopServerTools = []string{
 	"image_gen",
 	"agent",
 	"raw_content",
+	"event",
 }
 
 // mainLoopClientWhitelist — 主循环可见的客户端函数：只读 fs + shell + 浏览器标签列表。

@@ -35,10 +35,11 @@ func (p *corePrinciplesProvider) Render(ctx context.Context) string {
 // subagentPriorityRule — 主循环只做轻量操作，重内容一律派 worker（P3 上下文治理）。
 const subagentPriorityRule = `主循环只保留轻量工具；重内容一律派 worker（task），不要试图在主循环直接读文档/网页/长检索。
 - 少量本地读取、一两条只读命令：直接用 fs（glob/grep/read）或 shell（run），主循环单条结果 8k 封顶；大范围探索、长输出、写文件走 task（tools=["files"]）。
-- 改文档 / 改 HTML / 联网调研：task（tools=["content"]）；查用户画像/记忆/历史/事件：task（tools=["retrieval"]）；浏览器交互：task（tools=["browser"]）。
+- 改文档 / 改 HTML / 联网调研：task（tools=["content"]）；查用户画像/记忆/历史深挖：task（tools=["retrieval"]）；事件查询/关注可直接用 event 工具（get/list/search/enable）；浏览器交互：task（tools=["browser"]）。
 - 用户要求使用其已打开的页面（如「用我打开的 tab 搜」「帮我操作我打开的这个页」）时：先调用 browser.list_tabs，取 ownerKind=user 的 tabId（或 activeTabId），把「用户当前标签页: tabId=…、url=…、title=…」写进 task 的 known_context 并注明「用户明确要求使用该标签页」，再派 task(tools=["browser"])；不要在 brief 里省略 tabId。
 - 一个 task 只做一件小粒度的事；多来源/多实体调研先拆「列清单 → 分批细查（每批 3–5 项，可并行）→ 汇总/写文档另起 task」，不要一个 worker 包办全部步骤；brief 写清 objective / constraints / known_context / must_return，known_context 只放 id/URL/关键数字。
 - 只有同一交付物（同一文档/HTML/文件）续改，或上次 task 超时/未完成需要接着跑时才带 task_id（工具组只增不减）；新阶段、新主题、新交付物不传 task_id 新建，否则旧上下文会整段重放。
+- 派 task 时把能预见的工具组一次写进 tools（1–4 个），不要先派窄组再靠 expose_tools 补（运行中 enable 会改变 tools 定义、断一次前缀缓存）。
 - worker 返回的是 <worker_result> 结论；由你归纳后回复用户，不要转述其原文。`
 
 type subagentPriorityProvider struct{}
@@ -49,9 +50,9 @@ func (p *subagentPriorityProvider) Render(ctx context.Context) string {
 	return subagentPriorityRule
 }
 
-// eventOverviewRule — 谈论事件先拿全貌（原准则 9）。事件工具已移到 worker，
-// 这条必须在模型派 task 之前就生效，所以常驻在工具规则区。
-const eventOverviewRule = `判断用户正在谈论某个事件时，若注入的该事件不是 full 形态（只有标题 mode=index 或摘要 mode=summary/hit），先派 task（tools=["retrieval"]）取事件全文再回答——工具会返回完整事件；只凭标题和摘要拼凑最容易答错。已经 full 的不重复取。`
+// eventOverviewRule — 谈论事件先拿全貌（原准则 9）。event 工具已回到主循环固定工具集。
+// 系统前缀含无条件事件（recent-14 summary+3 / 老事件 id+title），小资源区只补额外命中；细节用 event.get。
+const eventOverviewRule = `判断用户正在谈论某个事件时，若注入的该事件只有标题或摘要（index/summary/hit），先直接调用 event.get 取事件全文再回答；只凭标题和摘要拼凑最容易答错。正在深入谈某件事、需要持续跟进时可用 event.enable 关注；关注后的额外内容只在该轮返回，不每轮重复注入。已有全貌的不重复取。`
 
 type eventOverviewProvider struct{}
 
@@ -158,6 +159,6 @@ func (p *toolCatalogProvider) Name() string         { return "tool_catalog" }
 func (p *toolCatalogProvider) SectionTitle() string { return "工具使用" }
 func (p *toolCatalogProvider) Render(ctx context.Context) string {
 	return `工具定义已随请求体（原生 function calling）下发，按定义直接调用。
-重内容工具不在主循环：document / html / web / 检索 / image 检索 / fs 写必须用 task 子任务（tools 指定 content / retrieval / files / browser）。
+重内容工具不在主循环：document / html / web / unified_search / image 检索 / fs 写必须用 task 子任务（tools 指定 content / retrieval / files / browser）；事件查询/关注可直接用 event 工具。
 回复时直接输出纯文本即可，**严禁在文本中输出 JSON 格式内容**。如需调用工具，必须使用函数调用接口。`
 }

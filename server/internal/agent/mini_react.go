@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"slices"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -267,10 +268,12 @@ func (m *MiniReAct) Run(ctx context.Context, userMessage string) (*MiniReActResu
 	})
 
 	msgs = append(msgs, llm.Message{Role: "assistant", Content: m.finalRoundPrompt})
+	// 强制收敛轮保持 tools 字节不变（不再 Tools:nil，避免前缀缓存断裂），
+	// 只靠末尾收敛指令 + 执行层「不执行工具调用、只逼最终文本」实现收束。
 	finalReq := &llm.ChatRequest{
 		SystemPrompt: m.systemPrompt,
 		Messages:     cloneMessages(msgs),
-		Tools:        nil, // 强制轮禁工具，逼出最终内容
+		Tools:        m.tools,
 		Thinking:     m.thinking,
 		UserID:       m.userID,
 	}
@@ -283,6 +286,29 @@ func (m *MiniReAct) Run(ctx context.Context, userMessage string) (*MiniReActResu
 		m.logToolCallLog(result.ToolCallLog)
 		m.emit(&llm.StreamEvent{Type: MiniReactEventError, Error: err.Error()})
 		return result, fmt.Errorf("mini_react[%s] final round: %w", m.caller, err)
+	}
+	// 模型无视收敛指令仍发起工具调用 / 空内容：不执行工具（不写工具结果进上下文），追加收敛提醒再试一次。
+	if len(resp.ToolCalls) > 0 || strings.TrimSpace(resp.Content) == "" {
+		log.Printf("mini_react[%s] final round tried tool_calls=%d or empty content; re-prompting without tools", m.caller, len(resp.ToolCalls))
+		// 不把带 tool_calls 的 assistant 响应写回上下文（没有 tool 结果会形成非法消息序列），
+		// 也不执行工具；直接在末尾追加收敛提醒重试。
+		retryMsgs := cloneMessages(finalReq.Messages)
+		retryMsgs = append(retryMsgs, llm.Message{Role: "user", Content: "[系统] 强制收敛轮禁止调用任何工具，工具调用不会被执行。请直接用纯文本输出最终结果。"})
+		retryReq := cloneChatRequestForSummary(finalReq)
+		retryReq.Messages = retryMsgs
+		resp, err = m.client.ChatSync(ctx, retryReq)
+		if err != nil {
+			result.Err = err
+			result.TerminatedEarly = true
+			result.ToolCallLog = m.toolCallLog
+			m.logToolCallLog(result.ToolCallLog)
+			m.emit(&llm.StreamEvent{Type: MiniReactEventError, Error: err.Error()})
+			return result, fmt.Errorf("mini_react[%s] final round retry: %w", m.caller, err)
+		}
+		finalReq = retryReq
+		if len(resp.ToolCalls) > 0 {
+			log.Printf("mini_react[%s] final round retry still returned %d tool_calls; ignoring tool calls", m.caller, len(resp.ToolCalls))
+		}
 	}
 	if m.subAgent.MsgSink != nil {
 		m.subAgent.MsgSink.SaveAssistantMsg(llm.Message{Role: "assistant", Content: resp.Content, ReasoningContent: resp.ReasoningContent, Usage: resp.Usage, RequestJSON: resp.RequestJSON})

@@ -93,15 +93,17 @@ type RawContentsConfig struct {
 // CompactionConfig — 会话上下文压缩（compaction）配置。
 // threshold_tokens 为 nil 用默认 150000；显式 <=0 关闭自动压缩（手动仍可用）。
 type CompactionConfig struct {
-	ThresholdTokens *int `yaml:"threshold_tokens"`  // 自动触发阈值（tokens）；nil=默认 150000，<=0 关闭自动
-	KeepTokens      int  `yaml:"keep_tokens"`       // 保留尾段预算（tokens）；0=默认 15000
-	MaxOutputTokens int  `yaml:"max_output_tokens"` // 摘要输出上限（tokens）；0=默认 32000（对齐 opencode 32k 输出地板）
+	ThresholdTokens       *int `yaml:"threshold_tokens"`         // 自动触发阈值（tokens）；nil=默认 150000，<=0 关闭自动
+	KeepTokens            int  `yaml:"keep_tokens"`              // 保留尾段预算（tokens）；0=默认 15000
+	MaxOutputTokens       int  `yaml:"max_output_tokens"`        // 摘要输出上限（tokens）；0=默认 32000（对齐 opencode 32k 输出地板）
+	ResourceExtraMaxChars *int `yaml:"resource_extra_max_chars"` // checkpoint resource_extra 渲染后上限（runes）；nil=默认 50000，<=0 不裁剪
 }
 
 const (
-	CompactionDefaultThresholdTokens = 150000
-	CompactionDefaultKeepTokens      = 15000
-	CompactionDefaultMaxOutputTokens = 32000
+	CompactionDefaultThresholdTokens    = 150000
+	CompactionDefaultKeepTokens         = 15000
+	CompactionDefaultMaxOutputTokens    = 32000
+	CompactionDefaultResourceExtraRunes = 50000
 	// CompactionWindowReserveTokens — 阈值夹到模型窗口时预留的 token 余量。
 	CompactionWindowReserveTokens = 16000
 )
@@ -126,6 +128,14 @@ func (c CompactionConfig) EffectiveMaxOutputTokens() int {
 		return CompactionDefaultMaxOutputTokens
 	}
 	return c.MaxOutputTokens
+}
+
+// EffectiveResourceExtraMaxChars 返回 checkpoint resource_extra 渲染后上限；nil=默认 50000，显式 <=0 = 不裁剪。
+func (c CompactionConfig) EffectiveResourceExtraMaxChars() int {
+	if c.ResourceExtraMaxChars == nil {
+		return CompactionDefaultResourceExtraRunes
+	}
+	return *c.ResourceExtraMaxChars
 }
 
 // EffectiveCompactionThreshold 返回夹取后的自动压缩阈值。
@@ -372,6 +382,16 @@ type SourceWeights struct {
 	FreshnessDecay float64 `yaml:"freshness_decay"`
 	Threshold      float64 `yaml:"threshold"`
 	Limit          int     `yaml:"limit"`
+	// RetentionDays 仅 retrieval.event 使用：事件保留期（天）；nil=默认 365，显式 <=0 关闭过滤。
+	RetentionDays *int `yaml:"retention_days,omitempty"`
+}
+
+// EffectiveEventRetentionDays — 事件保留期默认 365 天；显式 <=0 关闭保留期过滤。
+func (w SourceWeights) EffectiveEventRetentionDays() int {
+	if w.RetentionDays == nil {
+		return 365
+	}
+	return *w.RetentionDays
 }
 
 // RetrievalConfig — 记忆检索配置
@@ -628,6 +648,7 @@ func merge(dst, src *Config) {
 	mergeSourceWeights(&dst.Retrieval.Note, &src.Retrieval.Note)
 	mergeSourceWeights(&dst.Retrieval.History, &src.Retrieval.History)
 	mergeSourceWeights(&dst.Retrieval.Summary, &src.Retrieval.Summary)
+	mergeSourceWeights(&dst.Retrieval.Event, &src.Retrieval.Event)
 	if src.Vector.MessageRetentionDays != 0 {
 		dst.Vector.MessageRetentionDays = src.Vector.MessageRetentionDays
 	}
@@ -721,6 +742,9 @@ func merge(dst, src *Config) {
 	if src.Compaction.MaxOutputTokens != 0 {
 		dst.Compaction.MaxOutputTokens = src.Compaction.MaxOutputTokens
 	}
+	if src.Compaction.ResourceExtraMaxChars != nil {
+		dst.Compaction.ResourceExtraMaxChars = src.Compaction.ResourceExtraMaxChars
+	}
 	if src.WebTools.SearchSummaryMaxChars != 0 {
 		dst.WebTools.SearchSummaryMaxChars = src.WebTools.SearchSummaryMaxChars
 	}
@@ -799,6 +823,9 @@ func mergeSourceWeights(dst, src *SourceWeights) {
 	}
 	if src.Limit != 0 {
 		dst.Limit = src.Limit
+	}
+	if src.RetentionDays != nil {
+		dst.RetentionDays = src.RetentionDays
 	}
 }
 

@@ -281,14 +281,22 @@ func TestMkLlmChatReq_PlanAndWorkSameToolBytes(t *testing.T) {
 		{ServerName: "fs", Name: "write"},
 	}
 
-	// work：主循环固定工具集 + 客户端主循环白名单（fs glob/grep/read；browser/fs 写都不下发）
+	// work：主循环固定工具集 + canonical 客户端工具（fs glob/grep/read、shell.run、browser.list_tabs；写操作/重工具不下发）
 	work := o.mkLlmChatReq(&RunRequest{UserID: "u1", Mode: model.ConvModeWork, ClientTools: clientTools}, "sys", &reactState{msgs: msgs})
 	var fsDef *llm.ToolDefinition
 	for i := range work.Tools {
 		switch work.Tools[i].Name {
 		case "fs":
 			fsDef = &work.Tools[i]
-		case "browser", "expose_tools", "mixed":
+		case "browser":
+			if len(work.Tools[i].Functions) != 1 || work.Tools[i].Functions[0].Name != "agent_browser_list_tabs" {
+				t.Errorf("work 模式 browser 只应下发 list_tabs: %+v", work.Tools[i])
+			}
+		case "shell":
+			if len(work.Tools[i].Functions) != 1 || work.Tools[i].Functions[0].Name != "run" {
+				t.Errorf("work 模式 shell 只应下发 run: %+v", work.Tools[i])
+			}
+		case "expose_tools", "mixed":
 			t.Errorf("work 模式不应下发 %s", work.Tools[i].Name)
 		}
 	}

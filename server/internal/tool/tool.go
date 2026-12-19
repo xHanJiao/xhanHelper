@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sync"
 
+	"xhan-helper/internal/agent/ctxresource"
 	"xhan-helper/internal/llm"
 )
 
@@ -44,6 +45,8 @@ type Result struct {
 	Writes []WorkerWrite `json:"-"`
 	// Projected — 该结果已做过稳定投影/默认投影（防二次投影；不序列化、不影响落库/来源信封）。
 	Projected bool `json:"-"`
+	// ResourceInject — 工具结果附带的冻结资源快照（event.get/enable 等），只落 tool 消息 extra，不进 LLM 文本。
+	ResourceInject *ctxresource.Inject `json:"-"`
 }
 
 // decodeArgs 严格解析工具入参：拒绝未知字段（避免调用方误传参数被静默忽略）。

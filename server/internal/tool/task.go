@@ -69,6 +69,7 @@ brief 写法：
 - objective 一句话说清要完成什么；constraints 写只改哪里/不要动什么；known_context 只放 id/URL/关键数字，不要塞大段原文；must_return 写期望返回项。
 - 参数超限会直接报错，必须重写，不会静默截断。
 - 续跑：只有同一交付物（同一文档/HTML/文件）续改，或上次 task 超时/未完成需要接着跑时才带 task_id（工具组只增不减）；新阶段、新主题、新交付物一律不传 task_id 新建，否则旧上下文会整段重放、成本暴涨。
+- 预声明工具组：能预见的工具组在 task 的 tools 参数一次声明（如睡眠任务直接 ["content","files","retrieval"]），减少运行中 expose_tools 追加定义造成的前缀变化。
 
 用法：
 - worker 的中间过程不展示给用户（用户仅看到工具调用过程），你必须用自然语言总结转发给用户。`, maxIter-1, maxIter, timeout)
@@ -114,7 +115,7 @@ func (t *TaskTool) Functions() []FuncSchema {
 				},
 				"tools": map[string]interface{}{
 					"type":        "array",
-					"description": "worker 工具组，1–4 个",
+					"description": "worker 工具组，1–4 个；能预见的组一次声明完整（如 [\"content\",\"files\",\"retrieval\"]），减少运行中 expose_tools",
 					"items": map[string]interface{}{
 						"type": "string",
 						"enum": []string{"content", "retrieval", "files", "browser"},

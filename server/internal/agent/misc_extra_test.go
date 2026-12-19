@@ -43,15 +43,15 @@ func TestMsgExtraSettersGetters(t *testing.T) {
 		t.Errorf("merge lost existing fields: %s", *msg.Extra)
 	}
 
-	// 坏 JSON：setter 覆盖为合法 JSON；getter 返回零值。
+	// 坏 JSON：getter 返回零值；setter 拒绝覆盖（避免静默清空 unknown/旧字段）。
 	bad := "not-json"
 	msg.Extra = &bad
 	if GetWindowSize(msg) != 0 || GetSessionStart(msg) != "" || GetNoMerge(msg) {
 		t.Error("bad extra should read as zero values")
 	}
 	SetNoMerge(msg)
-	if !GetNoMerge(msg) {
-		t.Error("setter should repair bad extra")
+	if *msg.Extra != bad {
+		t.Errorf("setter must not silently overwrite corrupt extra: %q", *msg.Extra)
 	}
 
 	// nil extra getters。

@@ -83,7 +83,7 @@ func (p *Projector) ProjectResult(ec *ExecuteContext, tc ToolCall, res *Result, 
 		log.Printf("[tool] default projection raw store failed (tool=%s.%s user=%s conv=%s): %v",
 			tc.Tool, tc.Function, ec.UserID, ec.ConvID, err)
 		if readonly {
-			return &Result{Success: false, Error: "工具结果过大且完整原文保存失败（服务端错误，已记录日志）；请稍后重试"}
+			return &Result{Success: false, Error: "工具结果过大且完整原文保存失败（服务端错误，已记录日志）；请稍后重试", ResourceInject: res.ResourceInject}
 		}
 		m := map[string]any{
 			"raw_store_failed": true,
@@ -91,7 +91,7 @@ func (p *Projector) ProjectResult(ec *ExecuteContext, tc ToolCall, res *Result, 
 			"preview":          preview,
 		}
 		addMetaToMap(m, meta)
-		return &Result{Success: true, Projected: true, Writes: res.Writes, Data: projectionMustMarshal(m)}
+		return &Result{Success: true, Projected: true, Writes: res.Writes, Data: projectionMustMarshal(m), ResourceInject: res.ResourceInject}
 	}
 	m := map[string]any{
 		"raw_id":      rawID,
@@ -108,7 +108,7 @@ func (p *Projector) ProjectResult(ec *ExecuteContext, tc ToolCall, res *Result, 
 			"raw_id": rawID, "total_chars": totalChars, "truncated": true, "preview": preview,
 		})
 	}
-	return &Result{Success: true, Data: data, Writes: res.Writes, Projected: true}
+	return &Result{Success: true, Data: data, Writes: res.Writes, Projected: true, ResourceInject: res.ResourceInject}
 }
 
 type projectedMeta struct {

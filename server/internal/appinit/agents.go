@@ -29,6 +29,10 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 
 	memSource := retrieval.NewMemorySource(vs, repos.Mem, repos.Embedding, repos.Chunk, chunkBuilder, memDecayer)
 	noteSource := retrieval.NewNoteSource(vs, repos.Note, repos.Embedding, repos.Chunk, chunkBuilder, noteDecayer)
+	eventRetentionDays := cfg.Retrieval.Event.EffectiveEventRetentionDays()
+	if eventRetentionDays <= 0 {
+		eventRetentionDays = -1 // EventSource：负值=关闭保留期过滤（显式 0 也按关闭处理）
+	}
 	eventSource := retrieval.NewEventSource(vs, repos.Mem, repos.Event, retrieval.EventSourceConfig{
 		PinnedMax:        cfg.Retrieval.ResourceZone.QuotaEventPinned,
 		HitMax:           cfg.Retrieval.ResourceZone.QuotaEventHit,
@@ -36,6 +40,7 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 		RecentMemories:   cfg.Retrieval.ResourceZone.EventRecentMemories,
 		RecentWindowDays: cfg.Retrieval.ResourceZone.EventRecentWindowDays,
 		MemoriesPerEvent: cfg.Retrieval.ResourceZone.EventMemories,
+		RetentionDays:    eventRetentionDays,
 	}, retrieval.NewTimeDecay(cfg.Retrieval.Event.FreshnessDecay))
 	historySource := retrieval.NewHistorySource(vs, repos.Message, repos.Embedding, historyDecayer, cfg.Vector.MessageRetentionDays)
 	simpleHistorySource := retrieval.NewSimpleHistorySource(vs, repos.Message)
@@ -86,19 +91,9 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 	eventTool := tool.NewEventTool(
 		repos.Event, repos.Mem, repos.Conversation, infra.Embedder, eventSource,
 		cfg.Retrieval.ResourceZone.QuotaEventPinned,
+		tool.WithEventPinLimits(cfg.Retrieval.ResourceZone.EventRecentWindowDays, cfg.Retrieval.ResourceZone.EventMemories),
 	)
 	tools.Registry.Register(tool.NewLoggingWrapper(eventTool, log.Default()))
-
-	// --- Summary 子系统 ---
-	summaryWorker := agent.NewSummaryWorker(&agent.SummaryWorkerConfig{
-		FlashClient:   llmClients.BgFlash,
-		SummaryRepo:   repos.ConversationSummary,
-		Embedder:      infra.Embedder,
-		ChunkBuilder:  chunkBuilder,
-		EmbeddingRepo: repos.Embedding,
-		VectorStore:   infra.VectorStore,
-		PersistDebug:  cfg.LLM.DebugPersist(),
-	})
 
 	// --- 对话后处理组（session_end）：摘要 + 记忆提取 + 主题状态更新 + 用户画像 ---
 	profileWorker := agent.NewUserProfileWorker(&agent.UserProfileWorkerConfig{
@@ -133,8 +128,8 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 	eventAssembler := BuildEventAssembler(cfg, repos, infra, llmClients, unifiedSearch, eventTool)
 	// 无痕会话销毁器：Stage A 由后处理/在线删除触发，Stage B 由 cron 轮询执行
 	ephemeralDestroyer := agent.NewEphemeralDestroyer(repos.Conversation, repos.Mem, tools.EntityPurger, vs, repos.DelayedTask)
+	// ConversationSummary 已下线（不再创建/注入）；compaction 摘要是唯一摘要来源。
 	sessionEndGroup := agent.NewPostChatWorkerGroup([]agent.PostChatWorker{
-		summaryWorker,
 		agent.NewEventWorker(&agent.EventWorkerConfig{
 			MemRepo:   repos.Mem,
 			Assembler: eventAssembler,
@@ -187,6 +182,8 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 		repos.Prompt,
 		cfg.SubAgent.PromptUserContext(),
 	)
+	resourceProvider := agent.NewPromptResourceProvider(repos.UserProfileFact, eventSource)
+	pb.SetResourceProvider(resourceProvider)
 
 	// ContextRetriever
 	retrieveCfg := ctxflow.DefaultRetrieveConfig()
@@ -252,6 +249,8 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 		MemRepo:                           repos.Mem,
 		ContextRetriever:                  retriever,
 		EventLister:                       eventSource,
+		EventResources:                    eventSource,
+		ResourceProvider:                  resourceProvider,
 		ContextFormatter:                  formatter,
 		SummaryAttachCount:                cfg.Chat.SummaryAttachCount,
 		SummaryAttachMaxDays:              cfg.Chat.SummaryAttachMaxDays,
@@ -271,9 +270,16 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 		CompactionThresholdTokens: compThreshold,
 		CompactionKeepTokens:      cfg.Compaction.EffectiveKeepTokens(),
 		CompactionMaxOutputTokens: cfg.Compaction.EffectiveMaxOutputTokens(),
-		BackgroundTasksDisabled:   cfg.Server.BackgroundTasksDisabled(),
-		ProfileFactRepo:           repos.UserProfileFact,
-		ImageStore:                infra.ImageStore,
+		CompactionResourceExtraMaxChars: func() int {
+			v := cfg.Compaction.EffectiveResourceExtraMaxChars()
+			if v <= 0 {
+				return -1 // 显式 <=0 = 关闭 rune 上限
+			}
+			return v
+		}(),
+		BackgroundTasksDisabled: cfg.Server.BackgroundTasksDisabled(),
+		ProfileFactRepo:         repos.UserProfileFact,
+		ImageStore:              infra.ImageStore,
 	})
 
 	if !cfg.Server.BackgroundTasksDisabled() {

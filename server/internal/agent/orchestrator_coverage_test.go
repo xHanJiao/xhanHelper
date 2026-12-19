@@ -397,7 +397,7 @@ func TestOrchestrator_BuildUserMessageNoticePreviousZoneAndHistory(t *testing.T)
 		}
 	})
 
-	t.Run("previous zone and history append", func(t *testing.T) {
+	t.Run("previous zone ignored, only current extra injected", func(t *testing.T) {
 		o := newEventZoneOrchestrator()
 		o.eventLister = &stubEventLister{pkts: []retrieval.ContextPacket{listedEventPacket()}}
 		prev := ctxflow.FormatResourceZone([]retrieval.ContextPacket{{
@@ -419,10 +419,18 @@ func TestOrchestrator_BuildUserMessageNoticePreviousZoneAndHistory(t *testing.T)
 		}
 		msg := o.buildUserMessage(context.Background(), req, rr)
 		xml := derefXML(msg.XMLContext)
-		for _, want := range []string{"旧窗口记忆", "历史消息内容"} {
+		for _, want := range []string{"<resource_zone>", "#e1 回西安", "11-25 退租", "<user_query>继续</user_query>"} {
 			if !strings.Contains(xml, want) {
 				t.Errorf("XMLContext 缺少 %q:\n%s", want, xml)
 			}
+		}
+		for _, absent := range []string{"旧窗口记忆", "历史消息内容", "<events"} {
+			if strings.Contains(xml, absent) {
+				t.Errorf("XMLContext 不应包含 %q（历史/旧资源不再重写进当前 user）:\n%s", absent, xml)
+			}
+		}
+		if v, err := GetEnvelopeV(msg); err != nil || v != 1 {
+			t.Errorf("new user envelope should be frozen v1, got %d err=%v", v, err)
 		}
 	})
 }

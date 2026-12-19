@@ -2,9 +2,13 @@ package agent
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log"
+	"strings"
 
 	"xhan-helper/internal/agent/ctxflow"
+	"xhan-helper/internal/agent/ctxresource"
 	"xhan-helper/internal/llm"
 	"xhan-helper/internal/model"
 )
@@ -40,26 +44,111 @@ type MsgExtra struct {
 	// NoMerge — 标记为独立消息，不被 mergeConsecutiveAssistant 合并到相邻 assistant。
 	// 用于提醒 ack 等系统自动创建的片段，防止被拼到上一轮助手回复末尾。
 	NoMerge bool `json:"no_merge,omitempty"`
+
+	// ResourceInject — 当前消息冻结的小资源区结构化快照（v1）：事件/记忆额外注入与 event 工具快照。
+	ResourceInject *ctxresource.Inject `json:"resource_inject,omitempty"`
+
+	// EnvelopeV — user 消息信封冻结版本（1 = 发送时的 XMLContext 原字节可重放；0 = 旧消息走 legacy 简化重放）。
+	EnvelopeV int `json:"envelope_v,omitempty"`
+}
+
+func msgDebugID(msg *model.Message) string {
+	if msg == nil {
+		return "nil"
+	}
+	id := msg.ID
+	if len(id) > 8 {
+		id = id[:8]
+	}
+	return id
 }
 
 // mergeMsgExtra 从消息中读取已有 Extra，调用 fn 修改后写回。
-// 若消息原有 Extra 为 nil 或解析失败，fn 收到空 MsgExtra。
+// 原有 Extra 解析失败时记录日志并拒绝覆盖（避免静默清空既有 trace/usage/resource_inject 等字段）。
 func mergeMsgExtra(msg *model.Message, fn func(extra *MsgExtra)) {
 	var extra MsgExtra
-	if msg.Extra != nil {
+	if msg.Extra != nil && strings.TrimSpace(*msg.Extra) != "" {
 		if err := json.Unmarshal([]byte(*msg.Extra), &extra); err != nil {
-			log.Printf("[msg_extra] unmarshal error for msg %s: %v", msg.ID[:8], err)
+			log.Printf("[msg_extra] unmarshal error for msg %s (refuse overwrite): %v", msgDebugID(msg), err)
+			return
 		}
 	}
 	fn(&extra)
 	b, err := json.Marshal(extra)
 	if err != nil {
-		log.Printf("[msg_extra] marshal error for msg %s: %v", msg.ID[:8], err)
+		log.Printf("[msg_extra] marshal error for msg %s: %v", msgDebugID(msg), err)
 		return
 	}
 	s := string(b)
 	msg.Extra = &s
 }
+
+// ReadMsgExtra 严格解析消息 Extra；nil/空返回空结构。
+func ReadMsgExtra(msg *model.Message) (*MsgExtra, error) {
+	var extra MsgExtra
+	if msg == nil || msg.Extra == nil || strings.TrimSpace(*msg.Extra) == "" {
+		return &extra, nil
+	}
+	if err := json.Unmarshal([]byte(*msg.Extra), &extra); err != nil {
+		return nil, fmt.Errorf("msg %s extra: %w", msgDebugID(msg), err)
+	}
+	if extra.ResourceInject != nil {
+		if err := ctxresource.ValidateInject(extra.ResourceInject); err != nil {
+			return nil, fmt.Errorf("msg %s resource_inject: %w", msgDebugID(msg), err)
+		}
+		extra.ResourceInject = ctxresource.NormalizeInject(extra.ResourceInject)
+	}
+	return &extra, nil
+}
+
+// GetResourceInject 读取消息的 resource_inject；无则返回 nil,nil；损坏/非法返回显式错误（调用方决定跳过或失败）。
+func GetResourceInject(msg *model.Message) (*ctxresource.Inject, error) {
+	extra, err := ReadMsgExtra(msg)
+	if err != nil {
+		return nil, err
+	}
+	return extra.ResourceInject, nil
+}
+
+// SetResourceInject 写入冻结小资源区；空条目/空 inject 不写空壳。
+func SetResourceInject(msg *model.Message, inj *ctxresource.Inject) {
+	if msg == nil {
+		return
+	}
+	if inj == nil {
+		return
+	}
+	if err := ctxresource.ValidateInject(inj); err != nil {
+		log.Printf("[msg_extra] refuse invalid resource_inject for msg %s: %v", msgDebugID(msg), err)
+		return
+	}
+	norm := ctxresource.NormalizeInject(inj)
+	if norm == nil || len(norm.Entries) == 0 {
+		return
+	}
+	mergeMsgExtra(msg, func(extra *MsgExtra) {
+		extra.ResourceInject = norm
+	})
+}
+
+// SetEnvelopeV 冻结 user 消息信封版本（发送后历史重放原字节 XMLContext）。
+func SetEnvelopeV(msg *model.Message, v int) {
+	mergeMsgExtra(msg, func(extra *MsgExtra) {
+		extra.EnvelopeV = v
+	})
+}
+
+// GetEnvelopeV 读取消息信封版本；未设置返回 0（legacy 简化重放）。
+func GetEnvelopeV(msg *model.Message) (int, error) {
+	extra, err := ReadMsgExtra(msg)
+	if err != nil {
+		return 0, err
+	}
+	return extra.EnvelopeV, nil
+}
+
+// ErrNoResourceInject — 消息无小资源区（正常空态，不算错误）。
+var ErrNoResourceInject = errors.New("no resource_inject")
 
 // SetWindowSize 设置消息的扩张窗口轮数。自动与已有 Extra 合并。
 func SetWindowSize(msg *model.Message, size int) {
@@ -87,8 +176,9 @@ func GetSessionStart(msg *model.Message) string {
 	if msg.Extra == nil {
 		return ""
 	}
-	var extra MsgExtra
-	if err := json.Unmarshal([]byte(*msg.Extra), &extra); err != nil {
+	extra, err := ReadMsgExtra(msg)
+	if err != nil {
+		log.Printf("[msg_extra] read session start error: %v", err)
 		return ""
 	}
 	return extra.SessionStartMsgID
@@ -99,8 +189,9 @@ func GetWindowSize(msg *model.Message) int {
 	if msg.Extra == nil {
 		return 0
 	}
-	var extra MsgExtra
-	if err := json.Unmarshal([]byte(*msg.Extra), &extra); err != nil {
+	extra, err := ReadMsgExtra(msg)
+	if err != nil {
+		log.Printf("[msg_extra] read window size error: %v", err)
 		return 0
 	}
 	return extra.WindowSize
@@ -118,8 +209,9 @@ func GetNoMerge(msg *model.Message) bool {
 	if msg.Extra == nil {
 		return false
 	}
-	var extra MsgExtra
-	if err := json.Unmarshal([]byte(*msg.Extra), &extra); err != nil {
+	extra, err := ReadMsgExtra(msg)
+	if err != nil {
+		log.Printf("[msg_extra] read no_merge error: %v", err)
 		return false
 	}
 	return extra.NoMerge

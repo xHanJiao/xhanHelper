@@ -115,7 +115,7 @@ func resolveAttachments(c *gin.Context, store *service.ImageStore, userID string
 // todo 执行追踪用不上。降级为"方案讨论 + 落文档"两段式；plan 工具/conversation_plans
 // 表/GET plans API/客户端 todo 列表保留为可选能力（LLM 主动用时仍可用）。
 const planModeNotice = `[计划模式] 当前处于计划模式（只读讨论状态）：
-- 本模式仅允许只读操作：可使用主循环固定工具集中的只读函数（账单/提醒/计划等查询、日期、计算、raw_content 读取）；macOS 客户端在线时还可读取本地文件（fs 的 glob/grep/read）
+- 本模式仅允许只读操作：可使用主循环固定工具集中的只读函数（账单/提醒/计划/事件查询等、日期、计算、raw_content 读取）；macOS 客户端在线时还可读取本地文件（fs 的 glob/grep/read）
 - 禁止任何写操作，也不要调用子任务或重内容工具（document / html / web / 检索等只在 worker 中，计划模式不可用）；写操作由服务端强制拦截
 - 请基于对话历史、已注入的记忆/画像/上下文与上述只读工具收集信息，进行方案讨论与设计
 - 讲清楚：用用户容易理解的方式说明现状、可选做法、推荐与理由、待你拍板的点；不要罗列文件清单或整段贴代码
@@ -334,6 +334,10 @@ func chat(orch *agent.Orchestrator, cfg *config.Config, convRepo *service.Conver
 		defer monitor.DecSSE()
 
 		messages := loaded.Messages
+		compactionResourceExtra := ""
+		if loaded.Compaction != nil && loaded.Compaction.ResourceExtra != nil {
+			compactionResourceExtra = *loaded.Compaction.ResourceExtra
+		}
 		// 历史重放只挂最近 N 轮的图（图片 token 不复用文本缓存，全量重放每轮都烧钱）
 		agent.AttachReplayImages(c.Request.Context(), imageStore, messages, userID, cfg.Chat.ImageReplayRounds)
 
@@ -378,29 +382,30 @@ func chat(orch *agent.Orchestrator, cfg *config.Config, convRepo *service.Conver
 		}
 
 		events, err := orch.Run(runCtx, &agent.RunRequest{
-			UserID:               userID,
-			ConversationID:       conv.ID,
-			Messages:             messages,
-			DeepMode:             req.DeepMode,
-			UserMessageContent:   req.Message,
-			RawUserMessage:       req.Message,
-			AgentSystemPrompt:    agentSystemPrompt,
-			AgentID:              agentID,
-			Memory:               req.Memory,
-			SkipRetrieval:        pc.SkipRetrieval,
-			Window:               wr,
-			RecentUserMessages:   recentUserMsgs,
-			CompactionCheckpoint: loaded.Compaction != nil,
-			ClientTools:          req.ClientTools,
-			Mode:                 convMode,
-			ModeNotice:           modeNotice,
-			BriefAnswer:          req.BriefAnswer,
-			VoiceMode:            req.VoiceMode,
-			VerifyEnabled:        req.VerifyEnabled,
-			Ephemeral:            convExtraEphemeral(conv),
-			UserImages:           userImages,
-			UserImageIDs:         userImageIDs,
-			PinnedEventIDs:       pinnedEventIDs,
+			UserID:                  userID,
+			ConversationID:          conv.ID,
+			Messages:                messages,
+			DeepMode:                req.DeepMode,
+			UserMessageContent:      req.Message,
+			RawUserMessage:          req.Message,
+			AgentSystemPrompt:       agentSystemPrompt,
+			AgentID:                 agentID,
+			Memory:                  req.Memory,
+			SkipRetrieval:           pc.SkipRetrieval,
+			Window:                  wr,
+			RecentUserMessages:      recentUserMsgs,
+			CompactionCheckpoint:    loaded.Compaction != nil,
+			CompactionResourceExtra: compactionResourceExtra,
+			ClientTools:             req.ClientTools,
+			Mode:                    convMode,
+			ModeNotice:              modeNotice,
+			BriefAnswer:             req.BriefAnswer,
+			VoiceMode:               req.VoiceMode,
+			VerifyEnabled:           req.VerifyEnabled,
+			Ephemeral:               convExtraEphemeral(conv),
+			UserImages:              userImages,
+			UserImageIDs:            userImageIDs,
+			PinnedEventIDs:          pinnedEventIDs,
 		})
 		if err != nil {
 			log.Printf("[chat] orch run error: %v", err)

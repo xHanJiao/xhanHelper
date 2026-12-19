@@ -116,16 +116,27 @@ func TestBuildUserMessage_InjectsEventZone(t *testing.T) {
 		t.Fatal("XMLContext 未生成")
 	}
 	xml := *msg.XMLContext
-	for _, want := range []string{"<events", `title="驾照考取"`, "科三待补考", "科三两把均败", "普通记忆内容", "<user_query>"} {
+	for _, want := range []string{"<resource_zone>", "#e1 驾照考取", "科三待补考", "科三两把均败", "普通记忆内容", "<user_query>"} {
 		if !strings.Contains(xml, want) {
 			t.Errorf("XMLContext 缺少 %q:\n%s", want, xml)
 		}
 	}
-	if n := strings.Count(xml, "<events"); n != 1 {
-		t.Errorf("events 块应只出现一次（资源区），实际 %d:\n%s", n, xml)
+	if n := strings.Count(xml, "<resource_zone>"); n != 1 {
+		t.Errorf("resource_zone 应只出现一次，实际 %d:\n%s", n, xml)
 	}
-	if strings.Index(xml, "<events") > strings.Index(xml, "<user_query>") {
+	if strings.Contains(xml, "<events") {
+		t.Errorf("无条件 events 资源应进 system prompt，不应进 user XML:\n%s", xml)
+	}
+	if strings.Index(xml, "<resource_zone>") > strings.Index(xml, "<user_query>") {
 		t.Errorf("资源区应在 user_query 之前:\n%s", xml)
+	}
+	// extra.resource_inject 与 xml_context 同源渲染。
+	inj, err := GetResourceInject(msg)
+	if err != nil || inj == nil || len(inj.Entries) != 2 {
+		t.Fatalf("extra.resource_inject not persisted on user msg: %+v err=%v", inj, err)
+	}
+	if !strings.HasPrefix(xml, "<resource_zone>") {
+		t.Errorf("当前 user XML 应以小资源区开头:\n%s", xml)
 	}
 }
 
@@ -145,9 +156,9 @@ func TestBuildUserMessage_ListsEventsWithoutRetrieval(t *testing.T) {
 		t.Fatal("XMLContext 未生成")
 	}
 	xml := *msg.XMLContext
-	for _, want := range []string{`title="回西安"`, `mode="summary"`, "11-25 退租"} {
+	for _, want := range []string{"<resource_zone>", "#e1 回西安", "11-25 退租", "- m:m1"} {
 		if !strings.Contains(xml, want) {
-			t.Errorf("短输入事件列表缺少 %q:\n%s", want, xml)
+			t.Errorf("短输入字面命中事件额外资源缺少 %q:\n%s", want, xml)
 		}
 	}
 }

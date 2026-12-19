@@ -208,8 +208,71 @@
 
 ---
 
-## 9. 实现后测试记录（进行中）
+## 9. 测试执行记录（2026-12-20）
 
-- L1 单测：新增 `internal/agent/ctxresource/resource_test.go`、`promptbuilder/resource_test.go`、`context_cache_layout_test.go`、`compaction_resource_test.go`、`context_cache_tools_test.go`、`mini_react_helpers_test.go`、`tool/event_resource_test.go`、`tool/event_edges_resource_test.go`、`config/context_cache_config_test.go`，并更新事件源/旧行为断言。
-- 覆盖率口径：核心新增/改动文件（ctxresource/resource_provider/resource_inject/compaction_resource/msg_extra/promptbuilder/event_source/tool.event/config/compaction/orchestrator_*）函数级均值 ≥90%；完整报表与未覆盖说明在交付清单给出。
-- L2–L5：待 review PASS 后按本计划顺序执行并回填结果。
+### L1 单测 / 契约 / golden
+
+- `make ci` 全绿：build / vet / 全量单测；总覆盖率 **84.80% ≥ 80%**。
+- 核心新增/改动文件函数级均值（`go tool cover -func=data/coverage.out`）：
+
+| 文件 | 函数数 | 函数级均值 |
+|---|---:|---:|
+| `agent/ctxresource/resource.go` | 26 | 97.7% |
+| `agent/resource_provider.go` | 10 | 98.3% |
+| `agent/resource_inject.go` | 8 | 94.7% |
+| `agent/compaction_resource.go` | 3 | 99.3% |
+| `agent/msg_extra.go` | 14 | 96.4% |
+| `agent/promptbuilder/builder.go` | 6 | 99.5% |
+| `agent/canonical_client_tools.go` | 1 | 100% |
+| `agent/retrieval/event_source.go` | 20 | 93.4% |
+| `tool/event.go` | 33 | 95.6% |
+| `config/config.go` | 28 | 91.2% |
+| `agent/compaction.go` | 37 | 90.9% |
+| `agent/compaction_tail.go` | 16 | 92.8% |
+| `agent/orchestrator_context.go` | 16 | 92.9% |
+| `agent/orchestrator_history.go` | 9 | 100% |
+| `agent/history_loader.go` | 5 | 95.8% |
+| `agent/orchestrator_react.go` | 8 | 99.0% |
+| `agent/orchestrator_tools.go` | 7 | 90.0% |
+| `agent/mini_react.go` | 14 | 94.5% |
+| `agent/client_tools.go` | 13 | 97.8% |
+| `service/conversation_compaction_repo.go`（改动函数） | — | `isSQLiteBusyError` 100% / `CreateIfConversationActive` 92.6% |
+
+- 文件均值全部 ≥90%；低于 90% 的个别函数为旧逻辑/空方法/不可达防御分支：`EventSource.Warmup`（空实现）、`mini_react.emitDone` 的 `json.Marshal` 不可达错误分支、`buildStickyResourceXML`（已不在生产路径的旧 sticky helper，随 ConversationSummary 依赖清理删除）、旧 repo 查询/错误分支。新增核心逻辑（schema/渲染/合并/裁剪/降级/回填/工具修复）的断言均钉返回值、落库字节或错误分支。
+- 新增测试文件：`agent/ctxresource/resource_test.go`、`agent/promptbuilder/resource_test.go`、`agent/context_cache_layout_test.go`、`agent/compaction_resource_test.go`、`agent/context_cache_tools_test.go`、`agent/mini_react_helpers_test.go`、`tool/event_resource_test.go`、`tool/event_edges_resource_test.go`、`config/context_cache_config_test.go`、`service/conversation_compaction_repo_retry_test.go`；并更新事件源、history loader、projector、sticky 等旧测试断言。
+
+### L2 离线模拟（本地 dev MySQL `xhan_helper_test`，只读）
+
+- 数据源：dev MySQL 只读查询导出到 `/tmp`（未写库），窗口 2026-11-19 ~ 2026-12-20。
+- 30 天窗口 1,925 条 user 消息（1,766 条含 XMLContext）：旧布局 `mode="hit"` 87 条（4.9%），`mode="full"` 224 条（12.7%）；旧 user XML 平均 13,232 字符（p50 13,462 / p90 15,945）。
+- 当前 active events 38 个（recent-14 15 个 summary+3 / 旧 23 个 index），active profile facts 29 条聚合为 12 个字段；新紧凑 system 资源前缀（profile 900 + events 10,965）共 **11,866 字符**。
+- 用 30 天真实历史 hit 事件记忆模拟累积 `resource_extra`：44 个命中轮次新增 90 条额外记忆，模拟快照渲染 **22,862 字符**，远低于 50,000 runes 上限；全部 38 事件 × 466 条记忆全量渲染为 73,341 字符（极端上限下会触发裁剪，L1 已覆盖确定性裁剪/不截断正文）。
+- 预计小资源区非空率约 5–6%（hit 4.9% + 少量 relevance/pin_delta；pinned 首包仅在 enable 轮），与设计预估一致。
+
+### L3 Mock E2E（隔离 `APP_ENV=test` + 临时 SQLite `/tmp/xhan-l3` + 脚本化 LLM，独立端口 18081）
+
+脚本化 mock 记录完整请求 payload；通过 HTTP `/api/chat`、`/api/compact` 驱动隔离实例。全部断言通过：
+- **E2E-01** 3 轮普通聊天：system prompt 与 tools 字节跨轮一致；第 1 轮 user 信封在第 2 轮历史中字节一致；第 2/3 轮历史前缀逐字节保持，仅追加后缀；普通轮无 `resource_inject`。
+- **E2E-02** 字面命中旧事件：命中条目写入当前 user `resource_inject`（`reason=hit`，summary+memory），与 `xml_context` 同源；下一轮旧消息/extra 冻结不变。
+- **E2E-03** pinned 闭环：`event.enable` 工具消息 extra 记录 `reason=pin` 首包；`EventFocus` 持久化；后续普通轮不重复 pin；新增记忆后当轮 user extra 出现 `reason=pin_delta`（仅新记忆）且 `xml_context` 含资源区；再下一轮不重复。
+- **E2E-04** `event.get`：工具结果可见、tool 消息 extra 记录 `reason=event_get` 快照；当前 user 小资源区不出现 tool 结果；system prompt 中旧事件为 index（只有标题，无摘要）；未触发字面命中。
+- **E2E-05** plan 模式：主循环 tools 仍含 `event__get/event__enable`；调用 `event.enable` 被服务端拦截并返回含「计划模式」的 tool 错误，`EventFocus` 未落库。
+- **E2E-06（手动压缩 + 后继渲染）**：`POST /api/conversations/:id/compact` 200；compaction 行 `resource_extra` 含 `old-event-1` 及 m-pin-1/m-pin-2；压缩前后旧消息行数与内容完全一致；压缩后下一轮 history 含 `<conversation-checkpoint>`，system prompt 合并出 `- m:m-pin-1` / `- m:m-pin-2`。
+- **E2E-08（tools 固定）**：同一会话中不带 `client_tools` / 乱序完整列表 / 改描述 / 空列表 4 次请求，tools JSON SHA-256 完全一致；canonical 客户端函数恰为 `fs__glob/fs__grep/fs__read/shell__run/browser__agent_browser_list_tabs`；tools 含 `event__get/event__enable`。
+- **E2E-09（损坏 prev 快照）**：把最新 compaction 行 `resource_extra` 改为坏 JSON 后再手动压缩 → HTTP 500、无新 compaction 行、不覆盖旧行。
+- L1 已直接覆盖的同计划条目（未重复起 HTTP 实例）：E2E-06 自动/overflow 触发与失败冷却（`TestAutoCompactionDebounceAndSkip` / `TestExecuteCompaction_OverflowBeforeCurrentTurn` / `TestCompactionSummary_OverflowDegradeLadder`）、E2E-07 worker 强制收敛轮 tools 字节不变与工具调用拒绝（`TestMiniReAct_FinalRoundKeepsToolsAndRepromptsOnToolCalls` 等）、E2E-08 离线/缺函数明确错误（`TestClientToolsOfflineCallReturnsExplicitError`）、E2E-10 ConversationSummary 不注入（`TestResourceLayout_ProfileInSystemPromptSummaryRetired`）与 post_chat 不再注册 SummaryWorker（appinit 接线）。
+- **测试期间发现并修复**：隔离 SQLite 实例上手动 compaction 插入与异步成本落库并发触发 `database is locked`（SQLite 事务读快照升级写失败）；`ConversationCompactionRepo.CreateIfConversationActive` 对 SQLite busy 错误做有限重试（5 次、递增 20ms 退避）并补单测，L3 全量重跑通过。
+
+### L4 真机 smoke（真实 LLM/Embedding + 隔离 `APP_ENV=test` 临时 SQLite `/tmp/xhan-l4`，端口 18082）
+
+- 隔离实例注册临时用户、种子旧事件/记忆；执行 5 轮真实对话（2 轮普通、1 轮字面命中事件、1 轮 `event.get`、1 轮 `event.enable`）+ 手动压缩 + 压缩后一轮，全部通过：
+  - 字面命中：`resource_inject`（reason=hit）落库，模型正确围绕「旧事件一」回答；
+  - 主循环真实调用 `event.get` 与 `event.enable`：tool 消息 extra 出现 `event_get`、`pin`；`EventFocus` 落库；
+  - 手动压缩 HTTP 200，摘要含 7 个必需 heading，`resource_extra` 含 `old-event-1/m-pin-1`；压缩后继续对话正常；
+  - `llm_cost_details` 记录：第一轮 re_act prompt 9,619 tokens（miss 9,619）；随后稳态轮次 hit 9,472/9,694（97.7%）、9,600/9,793（98.0%）、9,856/10,039（98.2%）等；compaction 调用 miss 9,874 / hit 768（重建前缀一次，符合预期）。
+- 结束后已停止临时进程并清理 `/tmp/xhan-l3`、`/tmp/xhan-l4`；未触碰 prod 本地 SQLite（`~/Library/Application Support/xhanHelper/xhan_helper.db`）；L2 对 dev MySQL 仅只读查询。
+
+### L5 回归门禁与未验项
+
+- `make ci` 全绿（总覆盖率 84.80%）；`gofmt`、提交钩子 `gitleaks` 通过；前端/Swift 未改动，故未跑 `make ci-frontend` / `swift test`；`python3 scripts/check-agents-md.py` 通过（AGENTS.md 未直接修改，release 收口仍按设计文档 `## AGENTS.md 影响` 对账）。
+- 未验/边界：E2E-06 自动/overflow 与 E2E-07/E2E-10 目前由 L1 mock/单测覆盖，未单独起 HTTP 实例；L4 真机样本量小（5 轮 + 1 次压缩），一周观察指标（小资源区大小分布、50k 裁剪率、真实主循环 cache hit）待上线后按 §9 观测项复盘。

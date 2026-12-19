@@ -475,6 +475,7 @@ JSON schema（v1，完整快照）：
   - `CapStats` 补 `EventSummariesCleared` 并由 compaction 日志输出，rune 裁剪摘要清空不再漏计。
   - 第 2 轮 review 修复：`BuildResult.ResourceSnapshot` 仅在资源成功渲染时返回（provider/render 失败为 nil）；`pin_delta` 只使用该实际渲染快照，不再回头查 provider 把未注入记忆误标已投递；`applyResourceInject` 抽出并单测非法 inject 整包拒绝；补 `ListRenderableExtras` 关闭 DB 错误分支、`mergeMemoryLists` 空 id/重复 id 断言。
   - 第 3 轮 review 修复：`applyResourceInject` 返回被接受的 inject；仅接受结果才调用 `recordResourceInjectMemories`，被整包拒绝的 inject（含附带合法记忆）不更新 `confirm_count`，并有单测覆盖。
+  - 测试期修复（L3）：SQLite 隔离实例上 compaction 插入事务与异步成本落库并发触发 `database is locked`（读快照升级写失败），`ConversationCompactionRepo.CreateIfConversationActive` 对 SQLite busy 错误做有限重试（5 次、20ms 递增退避）并补单测；生产 MySQL 事务语义不变。
 
 ---
 

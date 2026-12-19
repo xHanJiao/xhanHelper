@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -35,8 +36,24 @@ func (r *ConversationCompactionRepo) Create(ctx context.Context, c *model.Conver
 	return nil
 }
 
+// createIfActiveMaxAttempts — SQLite login 并发忙碌（async cost/embedding writer）重试上限。
+const createIfActiveMaxAttempts = 5
+
+// isSQLiteBusyError 判断是否 SQLite 写锁竞争（busy_timeout 不会重试快照升级失败）。
+func isSQLiteBusyError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "database is locked") ||
+		strings.Contains(msg, "database table is locked") ||
+		strings.Contains(msg, "sqlite_busy")
+}
+
 // CreateIfConversationActive 在事务内校验会话仍存在且未删除（非 purge 中）后插入；
 // 防止无痕销毁/会话软删后慢摘要落成孤儿行。返回是否真的写入。
+// SQLite 下事务先读会话再写 compaction，与异步成本/向量落库并发时可能收到 SQLITE_BUSY
+// （快照升级不可等），对该类错误做有限重试；其它数据库错误直接返回。
 func (r *ConversationCompactionRepo) CreateIfConversationActive(ctx context.Context, c *model.ConversationCompaction) (bool, error) {
 	if c.ID == "" {
 		c.ID = uuid.New().String()
@@ -44,28 +61,42 @@ func (r *ConversationCompactionRepo) CreateIfConversationActive(ctx context.Cont
 	if c.CreatedAt.IsZero() {
 		c.CreatedAt = time.Now()
 	}
-	inserted := false
-	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var conv model.Conversation
-		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("id = ? AND is_deleted = ?", c.ConversationID, false).
-			First(&conv).Error
-		if err == gorm.ErrRecordNotFound {
+	var lastErr error
+	for attempt := 0; attempt < createIfActiveMaxAttempts; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return false, ctx.Err()
+			case <-time.After(time.Duration(attempt) * 20 * time.Millisecond):
+			}
+		}
+		inserted := false
+		err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			var conv model.Conversation
+			err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+				Where("id = ? AND is_deleted = ?", c.ConversationID, false).
+				First(&conv).Error
+			if err == gorm.ErrRecordNotFound {
+				return nil
+			}
+			if err != nil {
+				return fmt.Errorf("check conversation active: %w", err)
+			}
+			if err := tx.Create(c).Error; err != nil {
+				return fmt.Errorf("insert conversation compaction: %w", err)
+			}
+			inserted = true
 			return nil
+		})
+		if err == nil {
+			return inserted, nil
 		}
-		if err != nil {
-			return fmt.Errorf("check conversation active: %w", err)
+		if !isSQLiteBusyError(err) {
+			return false, err
 		}
-		if err := tx.Create(c).Error; err != nil {
-			return fmt.Errorf("insert conversation compaction: %w", err)
-		}
-		inserted = true
-		return nil
-	})
-	if err != nil {
-		return false, err
+		lastErr = err
 	}
-	return inserted, nil
+	return false, lastErr
 }
 
 // LatestByConversation 取最新一条（全序 created_at DESC, id DESC）；无记录返回 (nil, nil)。

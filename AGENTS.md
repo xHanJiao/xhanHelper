@@ -2,7 +2,7 @@
 
 以聊天为主要交互方式的个人 AI Agent：Go 单体后端 + Vue 3 前端 + Swift 客户端（macOS/iOS）。
 用户用自然语言对话，Agent 自主判断意图、调用工具（记账/笔记/文档/检索/提醒/子任务等）完成任务。
-具备向量记忆检索、通用 worker 子任务（重上下文工具按组隔离）、自定义智能体、后台后处理流水线（摘要/画像/事件拼装/无痕销毁），以及活动埋点、HTML 产物、文档批注、语音等能力。
+具备向量记忆检索、通用 worker 子任务（重上下文工具按组隔离）、自定义智能体、后台后处理流水线（摘要/画像/事件拼装/无痕销毁），以及 HTML 产物、文档批注、语音等能力。
 
 ## 技术栈
 
@@ -44,7 +44,6 @@ xhanHelper/
 │       ├── imagegen/    # 生图 Provider 隔离层（方舟 Seedream：HTTP/尺寸映射/错误翻译）
 │       ├── profilefield/# 用户画像白名单字段定义（字段即代码，人工放行）
 │       ├── monitor/     # 监控看板 + Admin 中间件 + 快照注册
-│       ├── activity/    # events.db 活动埋点：Emit / 读取 / 派生 / 90 天清理
 │       ├── backup/      # 本地数据备份（仅 local）
 │       ├── voice/       # 豆包 ASR / TTS
 │       ├── tips/        # 客户端小贴士目录（内嵌 tips.json + 校验；GET /api/tips）
@@ -105,7 +104,7 @@ POST /api/chat
 - 对话：`Conversation`（含 parent_id 子会话、mode `work|plan`、`extra.worker_tools` 已启用工具组）、`Message`（reasoning_content / tool_calls_json / request_json / response_json / image_cards_json / Embedding / Status）、`ConversationSummary`、`ConversationCompaction`（compaction 成功行：摘要 / 尾段保留 / through 边界 / trigger_mode `auto|manual` / tokens / model）、`ConversationPlan` + `PlanStep`、`ContentVersion`、`Artifact`、`MessageShare`、`DocumentShare`
 - 内容：`Bill`、`Note`（写路径已退役）、`Document`、`DocumentAnnotation` + `DocumentAnnotationReply`、`ImageRef`（图片被作品引用，免 TTL）、`Reminder`、`Agent`
 - 用户层：`UserMemory`、`UserProfile`、`UserProfileFact`、`ProfileRewriteState`、`UserPrompt`、`ImageAsset`
-- 事件：`Event`（event-threads；与活动埋点 `events.db` 是两套）
+- 事件：`Event`（event-threads）
 - 向量：`Embedding`、`EmbeddingChunk`、`ConceptEmbedding`
 - 基建：`SearchUsage`、`LlmCostDetail`、`LlmModelPrice`、`LLMCallIO`、`DelayedTask`、`RawContent`（`raw_contents` 工具结果完整原文快照，含 untrusted / 泛型 ref / 软删）
 
@@ -142,7 +141,7 @@ type Tool interface {
 可选接口 `CatalogProvider`（工具短描述 + 高频函数，`ValidateCatalog` 校验）。
 `Registry` 在启动时强制校验：`ValidateNativeFC`（函数名禁 `__`）、`ValidateReadOnlyFuncs`（声明必须与 `Functions()` 一致）、`ValidateCatalog`（可见工具必须实现 CatalogProvider）——违规直接 panic。
 
-**主循环固定工具集 + worker 工具组**：主循环请求体只下发固定小工具集（`task`、`datetime`/`calculator`、`bookkeeping`、`reminder`、`record_memory`、`plan`、`image_gen`、`agent`、`raw_content`，加上客户端 `fs` 只读三函数、`shell.run`、`browser.list_tabs`）；plan/work 共用同一份定义字节（plan 只读限制在执行层）。重上下文工具收进 `task` 的 5 个工具组（content / retrieval / files / browser / logs），worker 运行中用组级 `expose_tools` 按需启用，已启用组持久化在 `ConversationExtra.WorkerTools`（同一 `task_id` 只增不减）。主循环执行层还有白名单，拒绝 document/html/web/检索/fs 写/browser 的越权调用。
+**主循环固定工具集 + worker 工具组**：主循环请求体只下发固定小工具集（`task`、`datetime`/`calculator`、`bookkeeping`、`reminder`、`record_memory`、`plan`、`image_gen`、`agent`、`raw_content`，加上客户端 `fs` 只读三函数、`shell.run`、`browser.list_tabs`）；plan/work 共用同一份定义字节（plan 只读限制在执行层）。重上下文工具收进 `task` 的 4 个工具组（content / retrieval / files / browser；旧会话持久化的 `logs` 组会被过滤），worker 运行中用组级 `expose_tools` 按需启用，已启用组持久化在 `ConversationExtra.WorkerTools`（同一 `task_id` 只增不减）。主循环执行层还有白名单，拒绝 document/html/web/检索/fs 写/browser 的越权调用。
 
 | 工具 | 说明 |
 |------|------|
@@ -161,10 +160,9 @@ type Tool interface {
 | `get_summary` | 对话摘要按时间 / ID 查 |
 | `reminder` | 待办提醒创建/查询/取消/提及标记 |
 | `plan` | 会话执行计划（todo）管理 |
-| `task` | 通用 worker 子任务：5 个工具组（content/retrieval/files/browser/logs）+ 结构化 brief（objective/constraints/known_context/must_return/tools/task_id）；多来源调研要求拆小 task，`task_id` 仅同一交付物续改 / 上次超时未完成时复用；结果固定 `<worker_result>` envelope（≤4k，完整内容留在子会话）；旧类型别名 `web_explore`/`file_explore`/`file_edit`/`user_context` 保留 |
+| `task` | 通用 worker 子任务：4 个工具组（content/retrieval/files/browser）+ 结构化 brief（objective/constraints/known_context/must_return/tools/task_id）；多来源调研要求拆小 task，`task_id` 仅同一交付物续改 / 上次超时未完成时复用；结果固定 `<worker_result>` envelope（≤4k，完整内容留在子会话）；旧类型别名 `web_explore`/`file_explore`/`file_edit`/`user_context` 保留 |
 | `raw_content` | 按 `raw_id` 分页读取 `raw_contents` 完整原文快照（`read`，默认 4000 / 上限 8000 字符）；主循环只读可用 + worker 基础工具 |
 | `web` | 联网：`search`（搜索网页，支持 site:/after:/lang: 等语法）+ `fetch`（抓取网页正文，Markdown）。worker content 组；`web_tools.enabled` 控制，每日额度 `web_tools.daily_limit`；正文/结果按 `max_content_chars`/`search_max_chars` 投影，超出存 `raw_contents` |
-| `user_action_log` | 用户行为日志只读（某天总览 / 区间 / 事件 / 资源 / 记忆关联 / 明细）；worker logs 组，activity 开启时注册 |
 | `profile` | 画像稳定层只读查询。**HideTool，仅 worker retrieval 组可见**（画像已每轮注入主循环） |
 
 ## 后台处理流水线
@@ -180,7 +178,7 @@ type Tool interface {
 
 post_chat 记忆抽取已于 2026-12-05 删除；记忆只由主循环 inline `record_memory` 写入。
 
-另外：`profile_consolidate.go` 每周整合画像；`image_indexer.go` / `image_describer.go` 处理上传图片；`annotation_reply.go` 用 MiniReAct 回批注。`CronRunner` 还负责归档、图片清理、向量逐出、活动埋点 90 天清理和回收站清理。
+另外：`profile_consolidate.go` 每周整合画像；`image_indexer.go` / `image_describer.go` 处理上传图片；`annotation_reply.go` 用 MiniReAct 回批注。`CronRunner` 还负责归档、图片清理、向量逐出和回收站清理。
 
 向量侧：`vector_store.go`（内存 + 余弦）、`warmup.go`（启动时把 embedding 表加载进内存）、`chunk_builder.go`（句级 chunk 双路检索）。
 
@@ -193,7 +191,7 @@ post_chat 记忆抽取已于 2026-12-05 删除；记忆只由主循环 inline `r
   - `~/Library/Application Support/xhanHelper-dev/xhan_helper.db` = **dev 沙盒库**（`APP_ENV=local.dev`，端口 18924）。**local.dev 沙盒已于 2026-11-27 停维护**；测试统一走 `make dev` 的 dev MySQL。
   - 判据：**路径里带 `-dev` 的才是 dev**。不确定时先 `sqlite3 -readonly <db> "SELECT count(*) FROM user_memories"` 只读确认，绝不写 prod。
 - 敏感变量：`LLM_API_KEY`、`EMBEDDING_API_KEY`、`IMAGE_GEN_API_KEY`、`XHAN_HELPER_DB_PASSWORD`、`ALLOWED_USER`、`XHAN_HELPER_ADMIN`、`DOUBAO_VOICE_API_KEY`、`LLM_BG_API_KEY`、`XHAN_LOCAL_TOKEN`。本地放 `server/.env`（已 gitignore，`make dev` 会加载）
-- 顶层 key：`server`（端口/注册开关/后台任务总开关/admin_users/本地单用户 `local_*`）、`db`、`llm`（含 `verification`/`debug_json`）、`llm_bg`、`embedding`、`image_gen`（生图开关/额度）、`snowflake`、`chat`（窗口/摘要/tool_excludes/image_replay）、`archive`、`tool_projection`（工具结果投影阈值）、`raw_contents`（原文快照清理）、`compaction`（会话压缩阈值/保留尾段/输出上限）、`vector`、`activity`、`storage`、`backup`、`web_tools`、`subagent`（含 worker 压缩阈值）、`retrieval`（含 `resource_zone` 预算与配额）、`event_assembly`、`voice`、`global_default_role`
+- 顶层 key：`server`（端口/注册开关/后台任务总开关/admin_users/本地单用户 `local_*`）、`db`、`llm`（含 `verification`/`debug_json`）、`llm_bg`、`embedding`、`image_gen`（生图开关/额度）、`snowflake`、`chat`（窗口/摘要/tool_excludes/image_replay）、`archive`、`tool_projection`（工具结果投影阈值）、`raw_contents`（原文快照清理）、`compaction`（会话压缩阈值/保留尾段/输出上限）、`vector`、`storage`、`backup`、`web_tools`、`subagent`（含 worker 压缩阈值）、`retrieval`（含 `resource_zone` 预算与配额）、`event_assembly`、`voice`、`global_default_role`
 - 后台任务总开关 `server.disable_background_tasks`，关闭后不启 `CronRunner`、不跑 profile 迁移、`onChatEnd` 短路
 
 ## 常用命令
@@ -232,7 +230,7 @@ python3 scripts/dev-stats.py --selftest                      # 解析器自检
 | 认证 | `controller/router.go` | `/api/auth/*`（register/login/refresh/logout/change-password） |
 | 对话 | `controller/chat.go` `conversations.go` `chat_stop.go` `chat_stream.go` `compact.go` | `/api/chat`（SSE）、`/api/chat/stream`（SSE 续传）、`/api/chat/stop`、`/api/chat/tool-result`、会话 CRUD / messages / messages-v2 / mode / plans / usage / restore / share-messages、`POST /api/conversations/:id/compact`（手动压缩） |
 | 账单 / 笔记 / 记忆 / 摘要 | `bills.go` `note.go` `memory.go` `summary.go` | 列表/统计/导出导入、批量增删、摘要按 id 取消息；笔记写路径已退役，记忆评分在 `memory.go` |
-| 事件 / 活动埋点 | `event.go` `events.go` | `/api/event-threads` 列表与详情（写操作走聊天里的 `event` 工具）；`/api/events/batch` 客户端活动埋点上传 |
+| 事件 | `event.go` | `/api/event-threads` 列表与详情（写操作走聊天里的 `event` 工具） |
 | 智能体 / 工具 / Prompt | `agent.go` `tool_controller.go` `prompt.go` | CRUD + `agents-for-input-bar` + prompt 版本回滚 |
 | 文档 / 批注 / 图片 / 提醒 | `document.go` `annotation.go` `image.go` `reminders.go` | 文档 CRUD/tags/trash/share；划线批注/回复/重定位；图片上传/读取；提醒 ack/cancel |
 | 产物 / 语音 / 本地备份 | `artifact.go` `voice.go` `local_backup.go` | HTML 产物（灵阅）列表/读取/分享；语音 config/asr/tts；`/api/local/backup`（仅 local） |
@@ -244,7 +242,7 @@ python3 scripts/dev-stats.py --selftest                      # 解析器自检
 
 **唯一长期主干 `main`**，本地版与云端同处一条主干：
 
-- 本地版（Mac + SQLite，双击 app 启动）与云端（阿里云 + MySQL，前端由 nginx 独立托管）由 `APP_ENV` + `conf/` 区分，**同一条 `main` 同时服务两种形态**；云端靠 `config.prod.yaml` 覆盖（如 `registration_enabled: false`；`activity` / `voice` 在云端是开启的），本地版由 Go 内嵌托管前端。本地部署见 `docs/design/local-sqlite/`。
+- 本地版（Mac + SQLite，双击 app 启动）与云端（阿里云 + MySQL，前端由 nginx 独立托管）由 `APP_ENV` + `conf/` 区分，**同一条 `main` 同时服务两种形态**；云端靠 `config.prod.yaml` 覆盖（如 `registration_enabled: false`；`voice` 在云端是开启的），本地版由 Go 内嵌托管前端。本地部署见 `docs/design/local-sqlite/`。
 - **2026-12-06 起正常构建禁用本地版**：`LocalBackendManager.isActive == false`，双击 app 走云模式登录；只有 DEBUG UI 测试实例保留本地 SQLite 后端。设置页不再有本地入口，正常 macOS 不再读 `xhan_server_url`；本地版代码 / onboarding / Touch ID / 备份 / `APP_ENV=local` 的清理另开一轮，见 `docs/design/settings-cloud-only/design.md`。
 - **`local-main` 已取消**（历史分支归档为 tag `archive/local-main`）。
 - 功能分支从 `main` 切，命名 `feat/*` / `fix/*` / `refactor/*`（不再用 `local/` 前缀）；完成后并回 `main`。
@@ -258,7 +256,6 @@ python3 scripts/dev-stats.py --selftest                      # 解析器自检
 - model/ 只放结构体，DB 操作放 service/；工具实现放 tool/，不要耦合到 controller 或 agent
 - 从数据库列表拉取数据时，必须做分页
 - **禁止在循环内逐个访问数据库**（N+1）：插入用 `tx.Create(&slice)` 批量，更新/删除用带 `IN` 条件的 `Updates`/`Delete`，循环里只做内存操作
-- **活动埋点 tracked 实体的 update/delete 必须把主键放进 `Model`/`Dest`**（`Model(&model.Document{ID: id}).Where(...)` / `Delete(&model.X{ID: id})`），**不要**把主键只写在 `Where("id = ?")` 里——系统变更事件靠 GORM 回调从模型读结构化主键，写在 WHERE 里读不到，事件会丢 `doc_id`/`memory_id` 并打警告。tracked 实体 = `Document`/`UserMemory`/`Bill`/`Reminder`（详见 `docs/design/activity-events/系统变更事件 · GORM 回调方案（人话版）.md`）
 - 修改代码前必须先说明方案，征得用户同意；提交代码前必须征得用户同意
 - 遇到相似功能，抽取公共组件
 - **禁止对必要依赖做 nil 检查后静默返回**：通过依赖注入传入的必需组件（repo、client、worker 等）为 nil 意味着接线 bug，让它 panic，炸在明处。可选依赖（如回调）才用 nil 检查
@@ -288,25 +285,6 @@ python3 scripts/dev-stats.py --selftest                      # 解析器自检
   gitleaks git --log-opts="--all"    # 全历史，开源/推公开仓库前必跑
   ```
 - **发现泄漏先轮换，再清代码**：改代码只是止血；密钥已经进过别人的 clone / 缓存 / 备份，唯一可靠的补救是换掉它
-
-## 活动埋点纪律（`events.db`）
-
-详见 `docs/design/activity-events/`（实施技术方案第九节是唯一版本）。改活动埋点相关代码前必读，硬规则：
-
-1. 事件只能经唯一 emit 入口投递（`activity.Store.Emit`），**禁止直接写事件表、禁止自己拼 JSON**。
-2. 公共字段由入口补，调用方不得覆盖。
-3. 事件不进业务事务；**埋点失败不得影响业务功能**（可降级记日志）。
-4. 敏感信息禁止进事件（URL 的 token、剪贴板、输入内容）。
-5. 新增事件必须**先进 `附表 A · 事件字典`登记**；三步：先问能否复用 type、命名按 `域.对象.动作`（写入端强制校验：全小写、带点、每段首字符为小写字母）、定形态与幂等键与要筛选的字段。
-6. **事件表不得添加派生列**（时长、闭合方式、session 归属一律不进）。
-7. **读取代码只能调用读取接口，不得直接访问 `events.db`**（`activity` 读取层/只读 tool；文档正文与明细级设卡）。
-8. 跨进程、跨语言调用必须携带 `call_id` 之类上下文透传。
-
-补充约定：
-- 派生层（`interval_closed`/`sessions`/`event_session`/`day_stats`/`day_health`/`event_refs`(source≠explicit)/`event_resources`）**只清重建、不做增量补丁**；`Recompute()` 全量跑。
-- `event_refs` 只产 `source='resource'`（explicit 不落 refs，直接关系由 `events` 列承载；time_window/semantic 不启用）。
-- `type` 契约写入端强制（`validEventType`）：违契约的事件 `Emit` 丢弃、上传接口 400。
-- 明细保留 90 天硬删（`CleanupBefore`/`CleanupExpired`，每日节拍**独立于重算判定**执行）。~~按资源手动清走 `CleanupResource`~~：该入口因生产零调用已于 2026-11-15 随死代码清理删除。注意 `CleanupExpired` 是**按时间的全局硬删**，不能代替「按资源遗忘」；确有按资源遗忘需求时，重新引入该口子（实现见 git 历史 `activity/cleanup.go`）。
 
 ## UI 预览与设计 token
 
@@ -465,6 +443,7 @@ AGENTS.md 是 agent 的稳定事实源。**功能 worktree 不直接改**（多�
 - `docs/agents/*.md`、`docs/backend-reference.md` 是历史脚手架（引用的 `CONTEXT-MAP.md`、`docs/adr/`、`/api/devices/register` 都不存在）
 - **主题/状态子系统已于 2026-11-05 整体删除**（`agent/theme_*.go`、`agent/state_*.go`、`service/theme_state_repo.go`、`model/theme_state.go`、`reflection` 配置段）。历史设计文档（`docs/design/phase-6/`、`phase-13/`、`phase-15/`）只作考古，别再照着接线。存量库的 `theme_states` / theme 向量可用 `cmd/entity-gc --purge-legacy-themes --write` 清理
 - **信箱 / Mission / 死投递管道已于 2026-09-22 下线**（`agent/mission_*.go`、`agent/secretary.go`、`tool/mailbox`、`MailboxItem` / `Mission` / `PendingFinding` 模型与 `missions` 路由）；历史设计文档只作考古。
+- **活动埋点（events.db）已于 2026-12-19 整体下线**（`server/internal/activity/`、`/api/events/batch`、`user_action_log`、worker `logs` 工具组、客户端 `Activity*` / `BookActivity.swift` 均删除）；历史设计 `docs/design/activity-events/` 只作考古，旧 events.db 纪律不再适用；本次下线见 `docs/design/remove-activity-events/design.md`。旧客户端连新服务端自动停采，新客户端首启清理本地 `dataRoot/activity` 队列目录
 - 根 `scripts/*.sh` 是 device-token 时代脚本，已不适用；服务端脚本在 `server/scripts/`。**例外**：根 `scripts/dev-stats.py` 是仓库级统计工具（见「常用命令」），不是遗留脚本
 - **CEF 官方包不再是默认**（不含 H.264/AAC/HEVC）；`scripts/fetch-cef.sh` 只认 `CEF_VARIANT=codecs`，升级前必须确认新版本有 codec 发布。视频白名单默认关闭（`videoWhitelistEnabled = false`），不要再按「视频站始终走 WK」排查
 - 旧 `llm.max_tool_result_chars`（丢失式历史截断）、`chat.max_summary_rounds`、`chat.summary_relevance_threshold` / `chat.summary_relevance_history_n`、`retrieval.resource_zone.budget_profile` / `budget_summary` / `quota_summary` 已于 2026-12-18 上下文治理收口删除；`promptbuilder` 的 `StableContextXML` / `ContextProvider` 已删除（profile/摘要改走资源区 sticky）

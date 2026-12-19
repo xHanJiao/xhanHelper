@@ -1,7 +1,7 @@
 # 活动埋点（events.db）整体下线 · Phase 2
 
 - 日期：2026-12-19
-- 状态：方案定稿（待实现）
+- 状态：已实现并部署（2026-12-19，提交 `39cedfa2`）
 - 分支：`feat/remove-activity-events`
 - 相关：`docs/design/activity-events/`（被下线功能的历史设计，保留作考古）
 

@@ -168,7 +168,7 @@ func TestTaskTool_DescriptionContainsBudget(t *testing.T) {
 	if !strings.Contains(tool0.Description(), "最多执行 19 轮工具调用") {
 		t.Errorf("零值应回落默认预算: %s", tool0.Description())
 	}
-	for _, g := range []string{"content", "retrieval", "files", "browser", "logs"} {
+	for _, g := range []string{"content", "retrieval", "files", "browser"} {
 		if !strings.Contains(desc, g) {
 			t.Errorf("描述应列出工具组 %s", g)
 		}
@@ -187,6 +187,7 @@ func TestTaskTool_ValidatesBriefCaps(t *testing.T) {
 		{"objective 超长", mergeArgs(base, "objective", strings.Repeat("字", 501)), "objective 超长"},
 		{"tools 为空", mergeArgs(base, "tools", []string{}), "tools 必填"},
 		{"未知组", mergeArgs(base, "tools", []string{"web"}), "未知工具组"},
+		{"已下线组 logs", mergeArgs(base, "tools", []string{"logs"}), "未知工具组"},
 		{"constraints 超过 10 条", mergeArgs(base, "constraints", tenStrings("c")), "constraints 最多"},
 		{"constraints 单条超长", mergeArgs(base, "constraints", []string{strings.Repeat("字", 201)}), "constraints 单条超长"},
 		{"known_context 单条超长", mergeArgs(base, "known_context", []string{strings.Repeat("字", 501)}), "known_context 单条超长"},

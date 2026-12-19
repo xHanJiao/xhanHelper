@@ -421,8 +421,8 @@ func TestBuildWorkerSystemPrompt(t *testing.T) {
 }
 
 func TestWorkerGroupSpecs(t *testing.T) {
-	if len(workerGroupSpecs) != 5 {
-		t.Fatalf("应有 5 个工具组: %+v", workerGroupSpecs)
+	if len(workerGroupSpecs) != 4 {
+		t.Fatalf("应有 4 个工具组: %+v", workerGroupSpecs)
 	}
 	content := workerGroupSpecs[workerGroupContent]
 	for _, want := range []string{"document", "html", "web", "image"} {
@@ -450,9 +450,8 @@ func TestWorkerGroupSpecs(t *testing.T) {
 	if _, ok := browser.clientWhitelist["ui"]; !ok {
 		t.Error("browser 组应含 ui")
 	}
-	logs := workerGroupSpecs[workerGroupLogs]
-	if !slices.Contains(logs.serverTools, "user_action_log") {
-		t.Errorf("logs 组应含 user_action_log: %v", logs.serverTools)
+	if _, ok := workerGroupSpecs["logs"]; ok {
+		t.Error("logs 组已下线，不应注册")
 	}
 }
 
@@ -1104,19 +1103,19 @@ func TestRunSubAgent_DynamicEnablePersists(t *testing.T) {
 	}
 	reg := tool.NewRegistry()
 	reg.Register(&fakeUnifiedSearchTool{})
-	reg.Register(&ephemeralMockTool{name: "user_action_log", fns: []string{"day_overview"}})
+	reg.Register(&ephemeralMockTool{name: "document", fns: []string{"get_document"}})
 
 	llm1 := &syncMockLLM{responses: []llm.Message{
 		{Content: "", ToolCalls: []llm.ToolCall{{
 			ID:       "c1",
-			Function: llm.ToolCallFunction{Name: "expose_tools__enable", Arguments: `{"groups":["logs"]}`},
+			Function: llm.ToolCallFunction{Name: "expose_tools__enable", Arguments: `{"groups":["content"]}`},
 		}}},
-		{Content: `<worker_result><summary>查完了</summary></worker_result>`},
+		{Content: `<worker_result><summary>改完了</summary></worker_result>`},
 	}}
 	orch := newSubAgentOrchestrator(llm1, convRepo, msgRepo)
 	orch.registry = reg
 	res := orch.RunSubAgent(ctx, &tool.SubAgentRunOptions{
-		Description: "查日志", Objective: "查活动日志", Tools: []string{"retrieval"}, ParentConvID: "main-1",
+		Description: "改文档", Objective: "改台账", Tools: []string{"retrieval"}, ParentConvID: "main-1",
 	})
 	if !res.Success {
 		t.Fatalf("首跑失败: %+v", res)
@@ -1125,7 +1124,7 @@ func TestRunSubAgent_DynamicEnablePersists(t *testing.T) {
 	if err != nil || extra == nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(extra.WorkerTools, []string{"retrieval", "logs"}) {
+	if !slices.Equal(extra.WorkerTools, []string{"content", "retrieval"}) {
 		t.Fatalf("动态 enable 的组应持久化: %v", extra.WorkerTools)
 	}
 
@@ -1133,13 +1132,43 @@ func TestRunSubAgent_DynamicEnablePersists(t *testing.T) {
 	orch2 := newSubAgentOrchestrator(llm2, convRepo, msgRepo)
 	orch2.registry = reg
 	res2 := orch2.RunSubAgent(ctx, &tool.SubAgentRunOptions{
-		Description: "继续", Objective: "继续查", Tools: []string{"retrieval"}, TaskID: res.ConvID, ParentConvID: "main-1",
+		Description: "继续", Objective: "继续改", Tools: []string{"retrieval"}, TaskID: res.ConvID, ParentConvID: "main-1",
 	})
 	if !res2.Success || res2.ConvID != res.ConvID {
 		t.Fatalf("续跑失败: %+v", res2)
 	}
-	if len(llm2.reqs) == 0 || !containsToolName(llm2.reqs[0].Tools, "user_action_log") {
-		t.Fatalf("续跑应带上已持久化的 logs 组工具: %+v", toolNames(llm2.reqs[0].Tools))
+	if len(llm2.reqs) == 0 || !containsToolName(llm2.reqs[0].Tools, "document") {
+		t.Fatalf("续跑应带上已持久化的 content 组工具: %+v", toolNames(llm2.reqs[0].Tools))
+	}
+}
+
+// TestRunSubAgent_RetiredLogsGroupResume — 旧会话只持久化了下线的 logs 组：续跑不报错，按本次 tools 重建组清单。
+func TestRunSubAgent_RetiredLogsGroupResume(t *testing.T) {
+	convRepo, msgRepo, _, cleanup := setupSubAgentRepos(t)
+	defer cleanup()
+	ctx := context.Background()
+	if err := convRepo.Create(ctx, &model.Conversation{ID: "main-1", UserID: "u1"}); err != nil {
+		t.Fatal(err)
+	}
+	mainID := "main-1"
+	extraJSON, _ := json.Marshal(&model.ConversationExtra{SubAgentType: "worker", WorkerTools: []string{"logs"}})
+	if err := convRepo.Create(ctx, &model.Conversation{ID: "logs-sub", UserID: "u1", ParentID: &mainID, Extra: string(extraJSON)}); err != nil {
+		t.Fatal(err)
+	}
+	llm1 := &syncMockLLM{responses: []llm.Message{{Content: `<worker_result><summary>续跑成功</summary></worker_result>`}}}
+	orch := newSubAgentOrchestrator(llm1, convRepo, msgRepo)
+	res := orch.RunSubAgent(ctx, &tool.SubAgentRunOptions{
+		Description: "继续", Objective: "继续旧任务", Tools: []string{"retrieval"}, TaskID: "logs-sub", ParentConvID: "main-1",
+	})
+	if !res.Success || res.ConvID != "logs-sub" {
+		t.Fatalf("只含 logs 的旧子会话应可用本次 tools 续跑: %+v", res)
+	}
+	extra, err := convRepo.GetExtra(ctx, "logs-sub")
+	if err != nil || extra == nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(extra.WorkerTools, []string{"retrieval"}) {
+		t.Fatalf("logs 应被过滤、写回本次组: %v", extra.WorkerTools)
 	}
 }
 

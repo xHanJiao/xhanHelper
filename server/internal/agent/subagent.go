@@ -13,7 +13,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"xhan-helper/internal/activity"
 	"xhan-helper/internal/config"
 	"xhan-helper/internal/llm"
 	"xhan-helper/internal/llmcost"
@@ -289,7 +288,6 @@ func (o *Orchestrator) RunSubAgent(ctx context.Context, opts *tool.SubAgentRunOp
 		ConvID:           subConv.ID,
 		MaxIterations:    maxIter, // 主循环 maxIter-1 轮 + 1 轮强制收敛（MiniReAct 内置）
 		Caller:           "worker",
-		Activity:         o.activity,
 		FinalRoundPrompt: subAgentFinalRoundPrompt,
 		InitialMessages:  initialMsgs,
 		SubAgent: SubAgentExt{
@@ -328,19 +326,7 @@ func (o *Orchestrator) RunSubAgent(ctx context.Context, opts *tool.SubAgentRunOp
 	var result *MiniReActResult
 	endState := "completed"
 	endSummary := ""
-	taskStartID, taskEndID := "", ""
 	defer func() {
-		if taskStartID != "" {
-			outcome, errType := activity.OutcomeCompleted, ""
-			switch endState {
-			case "completed":
-			case "timeout":
-				outcome, errType = activity.OutcomeFailed, "timeout"
-			default:
-				outcome, errType = activity.OutcomeFailed, "worker_error"
-			}
-			o.emitSubAgentTask(ctx, activity.TypeTaskEnded, taskEndID, taskStartID, subConv.ID, opts.ParentConvID, opts.TurnID, outcome, errType, map[string]any{"task_id": subConv.ID})
-		}
 		if opts.MainEvents != nil {
 			o.sendEvent(opts.MainEvents, &llm.StreamEvent{Type: "subagent", Content: subAgentEventJSON(subConv.ID, opts.Description, "end", endSummary, endState)})
 		}
@@ -357,16 +343,6 @@ func (o *Orchestrator) RunSubAgent(ctx context.Context, opts *tool.SubAgentRunOp
 			log.Printf("[worker] persist result state error (conv=%s): %v", subConv.ID[:8], uerr)
 		}
 	}()
-
-	// task.spawned（区间起）：父 = 那次 tool.call.started，biz_key = task_id。
-	if o.activity != nil {
-		taskStartID, taskEndID = uuid.NewString(), uuid.NewString()
-		o.emitSubAgentTask(ctx, activity.TypeTaskSpawned, taskStartID, taskEndID, subConv.ID, opts.ParentConvID, opts.TurnID, "", "", map[string]any{
-			"task_id":         subConv.ID,
-			"worker_groups":   strings.Join(groups, ","),
-			"description_len": len(opts.Description),
-		})
-	}
 
 	result, err = react.Run(subCtx, buildWorkerBrief(opts))
 	if err == nil {
@@ -408,39 +384,6 @@ func (o *Orchestrator) RunSubAgent(ctx context.Context, opts *tool.SubAgentRunOp
 		Untrusted: workerLogUsedUntrusted(result.ToolCallLog),
 		Writes:    collectWorkerWrites(result.ToolCallLog),
 	}
-}
-
-// emitSubAgentTask 发 task.spawned/ended（服务端子任务区间事件，附表 A）。
-// 父 = 那次 tool.call.started（无则回到本 turn 的 chat.turn.started）；biz_key = task_id；
-// pair_id 让起止互指（两端 event_id 由调用方预先分配）。outcome/errType 空 = 区间起。
-func (o *Orchestrator) emitSubAgentTask(ctx context.Context, typ, eventID, pairID, taskID, convID, turnID, outcome, errType string, attrs map[string]any) {
-	if o.activity == nil {
-		return
-	}
-	turn, hasTurn := activity.TurnFromContext(ctx)
-	trigger := activity.TriggerBatch
-	if hasTurn || turnID != "" {
-		trigger = activity.TriggerManual
-	}
-	parent := turn.StartEventID
-	if id, ok := activity.ToolCallFromContext(ctx); ok {
-		parent = id
-	}
-	o.activity.Emit(activity.Event{
-		Type:           typ,
-		EventID:        eventID,
-		OccurredAt:     time.Now(),
-		Actor:          activity.ActorAssistant,
-		Trigger:        trigger,
-		Outcome:        outcome,
-		ErrorType:      errType,
-		ConversationID: convID,
-		TurnID:         turnID,
-		BizKey:         taskID,
-		ParentEventID:  parent,
-		PairID:         pairID,
-		Attrs:          attrs,
-	})
 }
 
 // lockSubAgent 获取指定子会话的执行互斥锁并返回解锁函数。

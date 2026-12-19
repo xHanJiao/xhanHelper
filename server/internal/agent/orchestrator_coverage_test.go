@@ -10,7 +10,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -18,7 +17,6 @@ import (
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
-	"xhan-helper/internal/activity"
 	"xhan-helper/internal/agent/ctxflow"
 	"xhan-helper/internal/agent/promptbuilder"
 	"xhan-helper/internal/agent/retrieval"
@@ -436,21 +434,6 @@ func derefXML(p *string) string {
 	return *p
 }
 
-func TestOrchestrator_EmitUserMessageEventContentFallback(t *testing.T) {
-	store, err := activity.Open(filepath.Join(t.TempDir(), "events.db"), true)
-	if err != nil {
-		t.Fatalf("open activity: %v", err)
-	}
-	o := &Orchestrator{activity: store}
-	msg := &model.Message{ID: "msg-1"}
-	got := o.emitUserMessageEvent(&RunRequest{
-		ConversationID: "c1", UserMessageContent: "你看到了吗",
-	}, msg)
-	if got != "msg-1" {
-		t.Fatalf("event id 应为消息 id, got %q", got)
-	}
-}
-
 func TestOrchestrator_BuildProfilePacketsTimestampsAndOrder(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
@@ -838,8 +821,8 @@ func TestOrchestrator_RunFinalRoundNotDone(t *testing.T) {
 	state := &reactState{userMsgID: "u1", lastAssistantMsgID: "a1"}
 	events := make(chan *llm.StreamEvent, 64)
 	o.runFinalRound(context.Background(), events, &RunRequest{ConversationID: "c1", UserID: "u1"}, "sys", nil, state, 0)
-	if state.outcome != activity.OutcomeFailed {
-		t.Fatalf("收尾轮仍未收敛应标记 failed, got %q", state.outcome)
+	if !state.failed {
+		t.Fatal("收尾轮仍未收敛应标记 failed")
 	}
 	var sawError bool
 	for len(events) > 0 {
@@ -1092,15 +1075,10 @@ func TestOrchestrator_RunReActLoopMaxIterationsOverride(t *testing.T) {
 	}
 }
 
-func TestOrchestrator_RunReActLoopCancelledOutcome(t *testing.T) {
+func TestOrchestrator_RunReActLoopCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	store, err := activity.Open(filepath.Join(t.TempDir(), "events.db"), true)
-	if err != nil {
-		t.Fatalf("open activity: %v", err)
-	}
 	o := newTestOrchestrator(&mockMsgRepo{}, &mockConvRepo{})
-	o.activity = store
 	o.flashClient = &covScriptedLLM{chat: func(context.Context) (<-chan *llm.StreamEvent, error) {
 		cancel()
 		ch := make(chan *llm.StreamEvent, 2)
@@ -1117,14 +1095,5 @@ func TestOrchestrator_RunReActLoopCancelledOutcome(t *testing.T) {
 		if evt.Type == "error" {
 			t.Fatalf("用户停止不应发 error 事件: %+v", evt)
 		}
-	}
-	store.Flush()
-	endEvents, err := store.ListEvents(time.Now().Add(-time.Minute), time.Now().Add(time.Minute),
-		activity.EventFilter{Type: activity.TypeChatTurnEnded}, 10)
-	if err != nil {
-		t.Fatalf("list turn events: %v", err)
-	}
-	if len(endEvents) != 1 || endEvents[0].Outcome != activity.OutcomeCancelled {
-		t.Fatalf("turn 应以 cancelled 收尾, got %+v", endEvents)
 	}
 }

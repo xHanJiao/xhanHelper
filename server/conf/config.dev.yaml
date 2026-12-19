@@ -17,11 +17,6 @@ db:
   password: ${XHAN_HELPER_DB_PASSWORD}
   database: xhan_helper_test
 
-activity:
-  enabled: true
-  db_path: data/events.db        # dev 主库是 MySQL，events.db 需显式指定（否则启动 fatal）
-  day_timezone: Asia/Shanghai
-  watermark_mode: segment
 
 llm:
   max_iterations: 20

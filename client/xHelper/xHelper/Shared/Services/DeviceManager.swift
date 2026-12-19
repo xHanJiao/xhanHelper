@@ -92,6 +92,10 @@ class DeviceManager: ObservableObject {
     }
 
     init() {
+        // 活动埋点已下线：首启清掉旧版遗留的本地队列目录（只删 dataRoot/activity）。
+        if let error = LocalPaths.removeRetiredActivityQueue(under: LocalPaths.dataRoot) {
+            LogBuffer.shared.warning("清理旧活动埋点队列失败：\(error)")
+        }
         observeAuthFailures()
         #if os(macOS)
         if LocalBackendManager.isActive {
@@ -102,7 +106,6 @@ class DeviceManager: ObservableObject {
             self.knownUsernames = []
             self.isLoggedIn = false
             LogBuffer.shared.info("app launched in local backend mode")
-            updateActivityRecorder(token: self.token)
             return
         }
         #endif
@@ -119,7 +122,6 @@ class DeviceManager: ObservableObject {
         }
         self.isLoggedIn = token != nil
         LogBuffer.shared.info("app launched, hasToken=\(self.isLoggedIn ? "yes" : "no")")
-        updateActivityRecorder(token: self.token)
         if self.isLoggedIn {
             self.isVerifying = true
             Task { await verifyToken() }
@@ -145,7 +147,7 @@ class DeviceManager: ObservableObject {
                 let notified = note.userInfo?["token"] as? String
                 Task { @MainActor [weak self] in
                     guard let self else { return }
-                    // 只认当前 token：后台旧 token 快照（活动埋点等）不能把刚登录的会话踢掉
+                    // 只认当前 token：后台旧 token 快照不能把刚登录的会话踢掉
                     guard let notified, let current = self.token, notified == current else { return }
                     LogBuffer.shared.error("session invalidated by server (401), logging out")
                     self.onSessionExpiring?()
@@ -166,71 +168,6 @@ class DeviceManager: ObservableObject {
         await performTokenRefresh()
     }
 
-    // MARK: Activity（活动埋点）
-    /// 本地模式必采；云端按服务端 `/api/health` 能力探测结果（iOS 不采集，monitors 为 macOS-only）。
-    private var activityCollectionActive: Bool {
-        #if os(macOS)
-        return ActivityClient.isEnabled
-        #else
-        return false
-        #endif
-    }
-
-    #if os(macOS)
-    /// 探测云端是否开启活动埋点，并据此启停搬运。本地模式直接返回（isEnabled 恒真）。
-    /// 令牌就绪后由 `verifyToken` / `login` / `register` 调用；探测结果存进 `ActivityCapability`。
-    private func refreshActivityCapability() async {
-        guard !LocalBackendManager.isActive else { return }
-        let enabled = await ActivityCapability.probe(baseURL: baseURL)
-        ActivityCapability.remoteEnabled = enabled
-        // enabled=false 时传 nil → 停掉可能已在跑的搬运；本地模式已被上面的 guard 挡住。
-        updateActivityRecorder(token: enabled ? token : nil)
-    }
-    #endif
-
-    /// token 就绪 → 注入传输并启动周期搬运；token 清空 → 停止。
-    /// 后端未就绪时空转（P9 尚无事件生产者；P10 起由在场/电源事件填充）。
-    ///
-    /// transport 快照了当时的 token/baseURL：本地模式 token 固定、`onLocalBackendReady` 不启 refresh
-    /// （`startTokenRefresh` 只在 verifyToken/login/register 调），故快照安全；**若将来本地也要轮换 token，
-    /// 必须在这里重新 configure**，否则旧 token 会一直 401。
-    /// configure/start 与 stop 各走独立的非结构化 `Task`，理论可乱序；本地无登出/轮换路径，暂不可达。
-    private func updateActivityRecorder(token: String?) {
-        // 先处理「清空 token = 停止」：与采集开关无关，登出/能力关闭都要停。
-        guard let token, !token.isEmpty else {
-            Task {
-                await ActivityRecorder.shared.stop()
-                #if os(macOS)
-                ActivityPresenceMonitor.shared.stop()
-                ActivityInputMonitor.shared.stop()
-                #endif
-            }
-            return
-        }
-        guard activityCollectionActive else { return }
-        let baseURL = self.baseURL
-        let transport: ActivityTransport = { segmentID, events in
-            let api = APIClient(baseURL: baseURL, token: token)
-            do {
-                return try await api.uploadActivityEvents(segmentId: segmentID, events: events)
-            } catch let error as NSError {
-                // 401（token 过期）当可重试：刷新后自然成功；400/413 等段本身有问题 → 隔离。
-                if error.domain == "APIClient", (400..<500).contains(error.code), error.code != 401 {
-                    throw ActivityUploadError.client(error)
-                }
-                throw ActivityUploadError.retryable(error)
-            }
-        }
-        Task {
-            await ActivityRecorder.shared.configure(transport: transport)
-            await ActivityRecorder.shared.start()
-            #if os(macOS)
-            ActivityPresenceMonitor.shared.start()
-            ActivityInputMonitor.shared.start()
-            #endif
-        }
-    }
-
     private func verifyToken() async {
         await performTokenRefresh()
         // 续期自己吃到 401 时已经把会话清干净了（见 performTokenRefresh 的 401 分支）：
@@ -239,10 +176,6 @@ class DeviceManager: ObservableObject {
             isVerifying = false
             return
         }
-        #if os(macOS)
-        // 令牌有效后探测云端埋点能力，决定是否启动搬运（探测失败=不采）。
-        await refreshActivityCapability()
-        #endif
         do {
             try await getDefaultConversationInfo()
             LogBuffer.shared.info("verifyToken: ok")
@@ -254,7 +187,7 @@ class DeviceManager: ObservableObject {
             clearAuthState()
         } catch {
             // 连不上 / 超时 / 5xx ≠ 会话失效：保留登录，只报错。否则后端没起一次就把 token 删了，
-            // 下次启动直接是未登录，双 ⌘ 语音、活动埋点这些常驻能力全跟着失效（docs/bugs/068）
+            // 下次启动直接是未登录，双 ⌘ 语音等常驻能力全跟着失效（docs/bugs/068）
             LogBuffer.shared.error("verifyToken failed (保留登录): \(error)")
             // 会话还在，3600s 续期定时器必须照常起（do 分支只在成功时才走到）
             startTokenRefresh()
@@ -271,7 +204,6 @@ class DeviceManager: ObservableObject {
         isLoadingLocalBootstrap = true
         localBootstrapError = nil
         token = LocalBackendManager.shared.token
-        updateActivityRecorder(token: token)
         isVerifying = true
         defer {
             isVerifying = false
@@ -300,7 +232,6 @@ class DeviceManager: ObservableObject {
         username = nil
         isLoggedIn = false
         defaultConversation = nil
-        updateActivityRecorder(token: nil)
     }
 
     func logout() async {
@@ -394,12 +325,6 @@ class DeviceManager: ObservableObject {
         self.username = username
         self.isLoggedIn = true
         self.sessionExpired = false
-        #if os(macOS)
-        // 先探测云端埋点能力再启停搬运（refreshActivityCapability 内部按 token 启停）。
-        Task { await refreshActivityCapability() }
-        #else
-        updateActivityRecorder(token: result.token)
-        #endif
         UserDefaults.standard.set(result.token, forKey: tokenKey)
         UserDefaults.standard.set(result.userId, forKey: userIdKey)
         UserDefaults.standard.set(username, forKey: usernameKey)

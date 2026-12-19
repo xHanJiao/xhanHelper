@@ -8,7 +8,6 @@ import (
 	"sync"
 	"time"
 
-	"xhan-helper/internal/activity"
 	"xhan-helper/internal/agent/ctxflow"
 	"xhan-helper/internal/agent/promptbuilder"
 	"xhan-helper/internal/agent/retrieval"
@@ -123,7 +122,7 @@ type reactState struct {
 	clientToolsUnavailable bool     // 客户端断连/超时后置位，本次 Run 内后续客户端工具调用快速失败
 	finalRound             bool     // 达到 max_iterations 后的收尾轮：禁用工具，强制输出总结
 	maxPromptTokens        int      // 本次 Run 内主循环各轮 prompt_tokens 最大值（即当前上下文大小）
-	outcome                string   // 本轮 turn 的 outcome（activity.Outcome*），供 chat.turn.ended
+	failed                 bool     // 本轮是否失败（失败/停止不触发自动压缩）
 
 	// extraExcludes — 本轮追加隐藏的工具（无痕会话隐藏 record_memory）。
 	// 与全局 chat.tool_excludes 合并后生效，不写回 Orchestrator，避免污染其他会话。
@@ -206,7 +205,6 @@ type Orchestrator struct {
 	eventLister                 EventLister               // 事件全量列表（短输入/检索失败兜底）
 	profileFactRepo             profileFactGetter
 	imageStore                  *service.ImageStore // 图床（懒补 file_id / 标记引用）
-	activity                    *activity.Store     // 活动埋点 events.db；nil = 采集关闭
 	compRepo                    *service.ConversationCompactionRepo
 	compactionThreshold         int
 	compactionKeepTokens        int
@@ -281,7 +279,6 @@ type OrchestratorConfig struct {
 	BackgroundTasksDisabled           bool // server.disable_background_tasks=true：不自动发起压缩
 	ProfileFactRepo                   *service.UserProfileFactRepo
 	ImageStore                        *service.ImageStore // 图床（图片输入：懒补 file_id、标记引用）
-	Activity                          *activity.Store     // 活动埋点 events.db；nil = 采集关闭
 }
 
 // New 创建 Orchestrator
@@ -364,7 +361,6 @@ func New(cfg *OrchestratorConfig) *Orchestrator {
 		resourceZoneQuotas:          cfg.ResourceZoneQuotas,
 		profileFactRepo:             profileFacts,
 		imageStore:                  cfg.ImageStore,
-		activity:                    cfg.Activity,
 		compRepo:                    cfg.CompRepo,
 		compactionThreshold:         cfg.CompactionThresholdTokens,
 		compactionKeepTokens:        cfg.CompactionKeepTokens,

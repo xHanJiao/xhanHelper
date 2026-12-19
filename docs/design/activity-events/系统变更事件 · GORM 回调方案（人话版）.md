@@ -1,3 +1,5 @@
+> **已下线（2026-12-19）**：活动埋点（events.db / `/api/events/batch` / `user_action_log` / 客户端 ActivityRecorder）已整体移除。本文档仅作历史考古，不再代表现状；见 `docs/design/remove-activity-events/design.md`。
+
 # 系统变更事件 · GORM 回调方案（人话版）
 
 > 范围：`doc.*` / `memory.*` / `bill.created` / `reminder.created|acknowledged` 这一组"系统变更事件"。

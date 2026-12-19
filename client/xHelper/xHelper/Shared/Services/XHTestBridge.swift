@@ -311,7 +311,7 @@ final class XHTestBridge {
             let owner = args["owner"] as? String ?? "main:uitest-browser-tool"
             let conversationId = args["conversationId"] as? String ?? "uitest-browser-tool"
             let ctx = ExecuteContext(budgetBytes: nil, deadlineSecs: nil, owner: owner,
-                                     conversationId: conversationId, turnId: nil, bridgeEventId: nil)
+                                     conversationId: conversationId)
             do {
                 let result = try await provider.execute(tool: tool, arguments: toolArgs, context: ctx)
                 var payload: [String: Any] = [

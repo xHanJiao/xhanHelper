@@ -70,12 +70,11 @@ worker 的中间过程（网页原文、文档全文、工具参数）留在子�
 | `retrieval` | `profile`、`unified_search`、`message_search`、`get_summary`、`event` | 先定域，多轮深挖；返回 key_facts + 来源 |
 | `files` | `fs` 全量、`shell` | 先 glob/grep 定位，再 read；写操作会弹客户端确认；返回路径 + changes |
 | `browser` | `browser`、`ui.ask_user`、`web`（search/fetch） | 默认只操作自己的 tab（ownerKind=mine）；用户明确要求/brief 指定 tabId 可用用户标签（读免费、首次写确认、不关闭）；先 web.search/fetch 再 browser.open；验证码/登录墙用 ask_user；返回 sources |
-| `logs` | `user_action_log` | 只读；返回时间段 + 事实 |
 
 - `datetime` / `calculator` 对 worker 常驻，不算组。
 - `bookkeeping` / `reminder` / `plan` / `agent` / `image_gen` 是主循环专属，worker 不能 enable。
-- 主循环创建 worker 时只选组名，1–5 个；初始只下发这些组的完整函数定义。
-- worker 可在自己的 `expose_tools.enable` 里再启用其他组（只限这 5 个）。enable 的返回体带该组 playbook，system prompt 不变。
+- 主循环创建 worker 时只选组名，1–4 个；初始只下发这些组的完整函数定义。
+- worker 可在自己的 `expose_tools.enable` 里再启用其他组（只限这 4 个；旧会话持久化的已下线 `logs` 组会被过滤）。enable 的返回体带该组 playbook，system prompt 不变。
 - 组依赖客户端：`files` / `browser` 需要 macOS 客户端在线；其余纯服务端。客户端离线时选这些组直接报错，不空转。
 
 ## 4. task brief：主循环只说「要什么」
@@ -89,7 +88,7 @@ worker 的中间过程（网页原文、文档全文、工具参数）留在子�
 | `constraints` | 否 | ≤10 条 × 200 字符 | 只改哪里、不要动什么、只读还是允许写 |
 | `known_context` | 否 | ≤10 条 × 500 字符 | doc_id / artifact_id / URL / 事实；不放大段原文 |
 | `must_return` | 否 | ≤10 条 × 200 字符 | 期望返回的重点；不填用默认契约 |
-| `tools` | 是 | 1–5 个组名 | `content` / `retrieval` / `files` / `browser` / `logs` |
+| `tools` | 是 | 1–4 个组名 | `content` / `retrieval` / `files` / `browser` |
 | `task_id` | 否 | — | 复用同一个 worker |
 
 超限直接返回参数错误，让主循环重写；**不静默截断**。`known_context` 是信任边界：主循环把大段原文塞进来会重新制造上下文膨胀。
@@ -191,7 +190,6 @@ worker 最终输出固定 XML：
 | 检索 | `unified_search`、`message_search`、`get_summary`、`event` | worker（retrieval） |
 | 图片检索 | `image.list_images`、`search_images` | worker（content） |
 | 文件写 | `fs.write`、`fs.edit` | worker（files） |
-| 用户行为日志 | `user_action_log` | worker（logs） |
 | 渐进暴露 | `expose_tools` | 主循环移除；worker 内部保留一个组级 `expose_tools` |
 
 硬规则：
@@ -286,7 +284,7 @@ worker 协议影响 SSE `subagent` 事件与 task 卡片。用户在场 → 手�
 
 - `python3 scripts/check-agents-md.py` 当前报 `[STALE] Tool 表写了 expose_tools，源码没有该工具`；release 收口时删除该行并把「渐进式工具暴露」段改为「主循环固定工具集 + worker 组级 expose」。
 
-- 「Tool 系统」：`task` 从 4 类子 agent 改为通用 worker + 5 工具组；主循环不再有 `expose_tools`；document/html/web/检索/image 检索/fs 写/user_action_log 归 worker。
+- 「Tool 系统」：`task` 从 4 类子 agent 改为通用 worker + 4 工具组（`logs`/`user_action_log` 已随活动埋点下线）；主循环不再有 `expose_tools`；document/html/web/检索/image 检索/fs 写归 worker。
 - 「架构 · 一次聊天」：主循环工具集固定；worker 动态组启用。
 - 「数据模型」：`ConversationExtra` 新增 `worker_tools`。
 - 「配置」：`subagent.user_context_enabled` 的语义从「注入 user_context 触发规则」变为「注入 retrieval worker 触发规则」。

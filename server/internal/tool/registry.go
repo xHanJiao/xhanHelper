@@ -7,7 +7,6 @@ import (
 	"sort"
 	"strings"
 
-	"xhan-helper/internal/activity"
 	"xhan-helper/internal/llm"
 	"xhan-helper/internal/model"
 )
@@ -16,8 +15,7 @@ import (
 type Registry struct {
 	tools       map[string]Tool
 	hiddenNames map[string]bool
-	activity    *activity.Store // 活动埋点 sink；nil = 不采集（tool.call.* 不发）
-	projector   *Projector      // 默认投影收口（服务端工具执行后调用）；nil = 不投影（测试/装配缺失）
+	projector   *Projector // 默认投影收口（服务端工具执行后调用）；nil = 不投影（测试/装配缺失）
 }
 
 // NewRegistry 创建空的注册表
@@ -27,9 +25,6 @@ func NewRegistry() *Registry {
 		hiddenNames: make(map[string]bool),
 	}
 }
-
-// SetActivityStore 注入活动埋点 sink；由启动装配调用一次。nil = 关闭采集。
-func (r *Registry) SetActivityStore(s *activity.Store) { r.activity = s }
 
 // SetProjector 注入默认投影器；由启动装配调用一次（客户端工具经 Projector() 复用同一实例）。
 func (r *Registry) SetProjector(p *Projector) { r.projector = p }
@@ -336,18 +331,6 @@ func (r *Registry) ExecuteByName(ec *ExecuteContext, toolName, funcName string, 
 			toolName, funcName)}
 	}
 
-	// 活动埋点：服务端工具调度器统一收口（设计篇 6.3.3 / 附表 A `tool.call.*`）。
-	// 采集关闭时零开销透传。defer 保证 panic 时也补上 ended。
-	if r.activity == nil {
-		res := t.Execute(ec, funcName, args)
-		return r.project(ec, ToolCall{Tool: toolName, Function: funcName, Args: args}, res, t)
-	}
-	startID, endID := r.emitToolCallStarted(ec, toolName, funcName, args)
-	// 让工具内的仓储写入把变更事件挂在这次 tool.call.started 下（P6 doc.*/memory.*）。
-	ec.Ctx = activity.WithToolCall(ec.Ctx, startID)
-	var res *Result
-	defer func() { r.emitToolCallEnded(ec, toolName, funcName, startID, endID, res) }()
-	res = t.Execute(ec, funcName, args)
-	res = r.project(ec, ToolCall{Tool: toolName, Function: funcName, Args: args}, res, t)
-	return res
+	res := t.Execute(ec, funcName, args)
+	return r.project(ec, ToolCall{Tool: toolName, Function: funcName, Args: args}, res, t)
 }

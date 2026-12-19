@@ -98,19 +98,6 @@ func TestConfigHelpers(t *testing.T) {
 	if got := mysql.DSN(); got != "u:p@tcp(h:3306)/d?charset=utf8&parseTime=true" {
 		t.Fatalf("mysql DSN = %q", got)
 	}
-
-	activity := &ActivityConfig{}
-	if loc, err := activity.DayLocation(); err != nil || loc != nil {
-		t.Fatalf("empty timezone = %v %v", loc, err)
-	}
-	activity.DayTimezone = "Asia/Shanghai"
-	if loc, err := activity.DayLocation(); err != nil || loc == nil {
-		t.Fatalf("valid timezone = %v %v", loc, err)
-	}
-	activity.DayTimezone = "Not/AZone"
-	if _, err := activity.DayLocation(); err == nil {
-		t.Fatal("invalid timezone must fail")
-	}
 }
 
 func TestResolveEnvAndApplyOverrides(t *testing.T) {

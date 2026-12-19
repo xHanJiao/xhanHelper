@@ -1,3 +1,5 @@
+> **已下线（2026-12-19）**：活动埋点（events.db / `/api/events/batch` / `user_action_log` / 客户端 ActivityRecorder）已整体移除。本文档仅作历史考古，不再代表现状；见 `docs/design/remove-activity-events/design.md`。
+
 # 附表 B · 表结构与索引（`events.db`）
 
 上游：[活动埋点系统 · 实施技术方案](./活动埋点系统 · 实施技术方案.md) ｜ [附表 A 事件字典](./附表 A · 事件字典.md)

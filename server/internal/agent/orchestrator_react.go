@@ -7,7 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"xhan-helper/internal/activity"
+	"github.com/google/uuid"
+
 	"xhan-helper/internal/agent/ctxflow"
 	"xhan-helper/internal/llm"
 	"xhan-helper/internal/llmcost"
@@ -37,24 +38,9 @@ func (o *Orchestrator) runReActLoop(
 		return
 	}
 
-	// 用户消息事件（P4，根）：真实用户发言才落；隐藏轮是控制轮，不算用户发言。
-	msgEventID := o.emitUserMessageEvent(req, userMsg)
-
-	// turn 生命周期（设计篇 4.8）：一次 Run = 一个 turn；父 = 上面那条消息事件。
-	// 归组键写进 ctx，供 LLM 装饰器给 llm.* 事件挂 turn。
-	turn := o.StartTurn(ctx, req.ConversationID, activity.TriggerManual, msgEventID)
-	req.TurnID = turn.ID
-	ctx = activity.WithTurn(ctx, activity.TurnCtx{TurnID: turn.ID, StartEventID: turn.StartEventID(), ConvID: req.ConversationID})
-	outcome := activity.OutcomeCompleted
+	// 本轮 turn id：仍下发给客户端工具 payload 做归组（协议字段保留）；活动埋点下线后不再挂事件。
+	req.TurnID = uuid.NewString()
 	var state *reactState
-	defer func() {
-		if ctx.Err() != nil {
-			outcome = activity.OutcomeCancelled // 用户停止（runCtx 取消）；断线不在此列
-		} else if state != nil && state.outcome == activity.OutcomeFailed {
-			outcome = activity.OutcomeFailed
-		}
-		turn.Finish(outcome)
-	}()
 
 	util.SafeGo(func() {
 		if err := o.convRepo.Touch(ctx, req.ConversationID); err != nil {
@@ -144,7 +130,7 @@ func (o *Orchestrator) runFinalRound(
 	if !done {
 		// 兜底：收尾轮仍未结束（如 prompt-eng 模式 LLM 仍返回工具调用），保留硬错误行为
 		o.sendEvent(events, &llm.StreamEvent{Type: "error", Error: UserErrorMessage(ErrMaxIterations)})
-		state.outcome = activity.OutcomeFailed
+		state.failed = true
 		o.emitDone(events, req.ConversationID, state.lastAssistantMsgID, state.userMsgID, "max iterations reached", idsByTypeFromResult(retrieveResult), state.artifactRefs, state.imageCards, state.maxPromptTokens, o.contextWindowFor(req.DeepMode && o.proClient != nil))
 	}
 }
@@ -195,7 +181,7 @@ func (o *Orchestrator) runOneRound(
 			return o.runOneRound(ctx, events, client, req, systemPrompt, retrieveResult, state, round)
 		}
 		o.sendEvent(events, &llm.StreamEvent{Type: "error", Error: UserErrorMessage(ErrLLMApi)})
-		state.outcome = activity.OutcomeFailed
+		state.failed = true
 		// 不发 done：客户端以 error 为终帧；万一 error 帧丢失、流以 2xx 关闭，
 		// 由 SSEClient.onComplete 兜底收尾（见 Swift 断线兜底）。裸 done 还会触发
 		// controller 的 mergeTitle，给错误提示多搭一次标题 LLM 调用。
@@ -229,7 +215,7 @@ func (o *Orchestrator) runOneRound(
 				}(streamEvents)
 				return o.runOneRound(ctx, events, client, req, systemPrompt, retrieveResult, state, round)
 			}
-			state.outcome = activity.OutcomeFailed
+			state.failed = true
 			o.sendEvent(events, se)
 			return true
 		}
@@ -341,7 +327,6 @@ func newReActState(req *RunRequest, userMsg *model.Message) *reactState {
 		msgs:            append(req.Messages, llm.Message{Role: "user", Content: *userMsg.XMLContext, Images: req.UserImages}),
 		userMsgID:       userMsg.ID,
 		userImageIDs:    req.UserImageIDs,
-		outcome:         activity.OutcomeCompleted,
 		extraExcludes:   ephemeralToolExcludes(req),
 		turnStartIdx:    len(req.Messages),
 		currentUserText: SimpleUserContent(userMsg),

@@ -43,12 +43,11 @@ func (t *TaskTool) Description() string {
 2. 分批细查：每个 task 只查 3–5 项或一个子问题，可并行，产出数字与来源；
 3. 汇总/写文档或 HTML：新开 task，known_context 只带前两步的 id / URL / 关键数字，不贴原文。
 
-工具组（tools 参数，1–5 个）：
+工具组（tools 参数，1–4 个）：
 - content：文档 / HTML / 网页 / 找图（改文档、改页面、联网调研）
 - retrieval：用户画像 / 记忆 / 笔记 / 摘要 / 事件 / 历史（多轮深挖）
 - files：本地文件全量读写 + shell（大范围探索、长输出、改文件）
 - browser：Mac 浏览器 + 用户介入（JS 页面、验证码/登录墙）
-- logs：用户行为日志只读
 files / browser 需要 macOS 客户端在线；其余纯服务端。
 
 worker 预算：最多执行 %d 轮工具调用（第 %d 轮为强制收敛轮），总时长约 %d 秒。预计接近或超过预算的任务必须拆成多个 task。
@@ -77,7 +76,7 @@ brief 写法：
 
 func (t *TaskTool) Catalog() (CatalogEntry, bool) {
 	return CatalogEntry{
-		ShortDesc: "子任务。派通用 worker 独立干活，按工具组隔离重内容：content / retrieval / files / browser / logs。",
+		ShortDesc: "子任务。派通用 worker 独立干活，按工具组隔离重内容：content / retrieval / files / browser。",
 		Funcs:     []string{"run"},
 	}, true
 }
@@ -115,10 +114,10 @@ func (t *TaskTool) Functions() []FuncSchema {
 				},
 				"tools": map[string]interface{}{
 					"type":        "array",
-					"description": "worker 工具组，1–5 个",
+					"description": "worker 工具组，1–4 个",
 					"items": map[string]interface{}{
 						"type": "string",
-						"enum": []string{"content", "retrieval", "files", "browser", "logs"},
+						"enum": []string{"content", "retrieval", "files", "browser"},
 					},
 				},
 				"task_id": map[string]interface{}{
@@ -138,7 +137,7 @@ const (
 	taskConstraintMax  = 200
 	taskContextMax     = 500
 	taskMustReturnMax  = 200
-	taskToolsMax       = 5
+	taskToolsMax       = 4
 )
 
 var taskWorkerGroups = map[string]bool{
@@ -146,7 +145,6 @@ var taskWorkerGroups = map[string]bool{
 	"retrieval": true,
 	"files":     true,
 	"browser":   true,
-	"logs":      true,
 }
 
 type taskRunParams struct {
@@ -195,14 +193,14 @@ func (p *taskRunParams) validate() error {
 
 	p.Tools = dedupeStrings(p.Tools)
 	if len(p.Tools) == 0 && p.SubAgentType == "" {
-		return fmt.Errorf("tools 必填（1–5 个组：content / retrieval / files / browser / logs）")
+		return fmt.Errorf("tools 必填（1–4 个组：content / retrieval / files / browser）")
 	}
 	if len(p.Tools) > taskToolsMax {
 		return fmt.Errorf("tools 最多 %d 个组，当前 %d 个", taskToolsMax, len(p.Tools))
 	}
 	for _, g := range p.Tools {
 		if !taskWorkerGroups[g] {
-			return fmt.Errorf("未知工具组 %q（可选：content / retrieval / files / browser / logs）", g)
+			return fmt.Errorf("未知工具组 %q（可选：content / retrieval / files / browser）", g)
 		}
 	}
 	p.TaskID = strings.TrimSpace(p.TaskID)

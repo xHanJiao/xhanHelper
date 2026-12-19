@@ -41,7 +41,7 @@ func TestCronRunner_GetHookStatus(t *testing.T) {
 		status.VectorEvictRemaining != "disabled" || status.DocCleanupRemaining != "disabled" {
 		t.Fatalf("zero times should be disabled: %+v", status)
 	}
-	if status.ActivityRemaining != "" || status.ProfileRewriteRemaining != "" {
+	if status.ProfileRewriteRemaining != "" {
 		t.Fatalf("nil optional hooks should leave fields empty: %+v", status)
 	}
 }
@@ -225,22 +225,14 @@ func TestCronRunner_GetHookStatusWithTasks(t *testing.T) {
 	// 这里只要求调用不 panic，TaskQueues 允许为空。
 }
 
-type fakeActivityRecomputer struct{}
-
-func (fakeActivityRecomputer) Recompute() error                         { return nil }
-func (fakeActivityRecomputer) RecomputeDue(time.Duration) (bool, error) { return false, nil }
-func (fakeActivityRecomputer) CleanupExpired(int) (int64, error)        { return 0, nil }
-
 func TestCronRunner_GetHookStatusOptionalHooks(t *testing.T) {
 	env := setupConsolidator(t, &syncMockLLM{})
 	cr := &CronRunner{
-		activity:           fakeActivityRecomputer{},
 		profileRewriter:    env.c,
-		activityNext:       time.Now().Add(time.Minute),
 		profileRewriteNext: time.Now().Add(2 * time.Minute),
 	}
 	status := cr.GetHookStatus()
-	if status.ActivityRemaining == "" || status.ProfileRewriteRemaining == "" {
+	if status.ProfileRewriteRemaining == "" {
 		t.Fatalf("optional hook remaining times missing: %+v", status)
 	}
 }

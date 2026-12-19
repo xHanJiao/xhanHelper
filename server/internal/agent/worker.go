@@ -20,7 +20,6 @@ const (
 	workerGroupRetrieval = "retrieval"
 	workerGroupFiles     = "files"
 	workerGroupBrowser   = "browser"
-	workerGroupLogs      = "logs"
 )
 
 // workerGroupOrder — 规范化组顺序（system prompt / 工具定义字节稳定）。
@@ -29,7 +28,6 @@ var workerGroupOrder = []string{
 	workerGroupRetrieval,
 	workerGroupFiles,
 	workerGroupBrowser,
-	workerGroupLogs,
 }
 
 // workerBaseServerTools — 所有 worker 常驻的轻量服务端工具，不算组。
@@ -64,10 +62,6 @@ var workerGroupSpecs = map[string]workerGroupSpec{
 		clientWhitelist: map[string][]string{"browser": nil, "ui": nil},
 		requiresClient:  true,
 		playbook:        browserPlaybook,
-	},
-	workerGroupLogs: {
-		serverTools: []string{"user_action_log"},
-		playbook:    logsPlaybook,
 	},
 }
 
@@ -121,18 +115,24 @@ const browserPlaybook = `## browser
 - 记录每个页面的实际结果（成功/超时/403/验证码），不要把计划写成结果。
 - 返回 key_facts（事实 — 来源 URL/标题）；失败尝试写进 failed。`
 
-const logsPlaybook = `## logs
-可用：user_action_log。
-- 只读；先确定时间范围与要看的事件类型，再查明细。
-- 返回 key_facts：时间段 + 事实；不要贴整段原始日志。`
+// retiredWorkerGroups — 已下线的工具组；旧会话持久化的组名在读取/合并时静默丢弃。
+var retiredWorkerGroups = map[string]bool{"logs": true}
 
 // normalizeWorkerGroups 校验并规范化组名：去重、按固定顺序排序、限制 1–5 个。
+// 已下线组（logs）先过滤掉；调用方传入的新组仍是必须存在的组名。
 func normalizeWorkerGroups(names []string) ([]string, error) {
-	if len(names) == 0 {
+	filtered := make([]string, 0, len(names))
+	for _, n := range names {
+		if retiredWorkerGroups[n] {
+			continue
+		}
+		filtered = append(filtered, n)
+	}
+	if len(filtered) == 0 {
 		return nil, fmt.Errorf("tools 不能为空（可选：%s）", strings.Join(workerGroupOrder, "、"))
 	}
-	seen := make(map[string]bool, len(names))
-	for _, n := range names {
+	seen := make(map[string]bool, len(filtered))
+	for _, n := range filtered {
 		if _, ok := workerGroupSpecs[n]; !ok {
 			return nil, fmt.Errorf("未知工具组 %q（可选：%s）", n, strings.Join(workerGroupOrder, "、"))
 		}
@@ -167,7 +167,18 @@ func workerGroupsFromExtra(extra *model.ConversationExtra) ([]string, error) {
 		return nil, fmt.Errorf("子会话缺少扩展信息")
 	}
 	if stored := extra.WorkerTools; len(stored) > 0 {
-		return normalizeWorkerGroups(stored)
+		// 旧会话可能只持久化了下线组（如 logs）：过滤后为空也返回空清单，
+		// 让续跑时用本次 tools 并集继续，而不是把 task_id 判成不可复用。
+		var kept []string
+		for _, g := range stored {
+			if !retiredWorkerGroups[g] {
+				kept = append(kept, g)
+			}
+		}
+		if len(kept) == 0 {
+			return []string{}, nil
+		}
+		return normalizeWorkerGroups(kept)
 	}
 	if typ := extra.SubAgentType; typ != "" && typ != "worker" {
 		return legacyWorkerGroups(typ)
@@ -405,7 +416,7 @@ func (e *workerEnabler) Enable(groups []string) (*workerToolEnable, error) {
 func workerExposeDef() llm.ToolDefinition {
 	return llm.ToolDefinition{
 		Name:        "expose_tools",
-		Description: "启用更多工具组。一次把要用的组启用完；只能启用 content / retrieval / files / browser / logs。",
+		Description: "启用更多工具组。一次把要用的组启用完；只能启用 content / retrieval / files / browser。",
 		Functions: []llm.FuncDef{{
 			Name:        "enable",
 			Description: "启用工具组（组级）。返回新组的 playbook。",

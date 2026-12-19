@@ -14,12 +14,22 @@ import (
 )
 
 func TestNormalizeWorkerGroups(t *testing.T) {
-	got, err := normalizeWorkerGroups([]string{"logs", "content", "content"})
+	got, err := normalizeWorkerGroups([]string{"browser", "content", "content"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(got, []string{"content", "logs"}) {
+	if !slices.Equal(got, []string{"content", "browser"}) {
 		t.Errorf("组顺序/去重错误: %v", got)
+	}
+	got, err = normalizeWorkerGroups([]string{"logs", "content"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, []string{"content"}) {
+		t.Errorf("已下线 logs 应被过滤: %v", got)
+	}
+	if _, err := normalizeWorkerGroups([]string{"logs"}); err == nil {
+		t.Error("只含已下线组应报空 tools")
 	}
 	if _, err := normalizeWorkerGroups(nil); err == nil {
 		t.Error("空 tools 应报错")
@@ -63,9 +73,17 @@ func TestWorkerGroupsUnion(t *testing.T) {
 }
 
 func TestWorkerGroupsFromExtra(t *testing.T) {
-	got, err := workerGroupsFromExtra(&model.ConversationExtra{WorkerTools: []string{"content"}})
+	got, err := workerGroupsFromExtra(&model.ConversationExtra{WorkerTools: []string{"content", "logs"}})
 	if err != nil || !slices.Equal(got, []string{"content"}) {
-		t.Errorf("WorkerTools 优先: %v err=%v", got, err)
+		t.Errorf("WorkerTools 优先且过滤 logs: %v err=%v", got, err)
+	}
+	got, err = workerGroupsFromExtra(&model.ConversationExtra{WorkerTools: []string{"logs"}})
+	if err != nil || len(got) != 0 {
+		t.Errorf("只含 logs 的旧会话应返回空组不报错: %v err=%v", got, err)
+	}
+	got, err = workerGroupsUnion([]string{"logs"}, []string{"retrieval"})
+	if err != nil || !slices.Equal(got, []string{"retrieval"}) {
+		t.Errorf("并集应过滤 logs: %v err=%v", got, err)
 	}
 	got, err = workerGroupsFromExtra(&model.ConversationExtra{SubAgentType: "web_explore"})
 	if err != nil || !slices.Equal(got, []string{"browser"}) {
@@ -131,25 +149,25 @@ func TestBuildWorkerToolsetRequiresClient(t *testing.T) {
 
 func TestWorkerEnabler(t *testing.T) {
 	reg := tool.NewRegistry()
-	reg.Register(&ephemeralMockTool{name: "user_action_log", fns: []string{"day_overview"}})
-	e := newWorkerEnabler([]string{"retrieval"}, nil, reg)
+	reg.Register(&fakeUnifiedSearchTool{})
+	e := newWorkerEnabler([]string{"content"}, nil, reg)
 
-	add, err := e.Enable([]string{"logs"})
+	add, err := e.Enable([]string{"retrieval"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !containsToolName(add.defs, "user_action_log") {
-		t.Errorf("enable logs 应返回 user_action_log 定义: %+v", toolNames(add.defs))
+	if !containsToolName(add.defs, "unified_search") {
+		t.Errorf("enable retrieval 应返回 unified_search 定义: %+v", toolNames(add.defs))
 	}
-	if _, ok := add.allowed["user_action_log"]; !ok {
-		t.Error("允许表应新增 user_action_log")
+	if _, ok := add.allowed["unified_search"]; !ok {
+		t.Error("允许表应新增 unified_search")
 	}
-	if !strings.Contains(add.message, "user_action_log") {
-		t.Errorf("enable 返回应带 logs playbook: %s", add.message)
+	if !strings.Contains(add.message, "unified_search") {
+		t.Errorf("enable 返回应带 retrieval playbook: %s", add.message)
 	}
 
 	// 幂等：再次 enable 不返回定义
-	add2, err := e.Enable([]string{"logs"})
+	add2, err := e.Enable([]string{"retrieval"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,17 +178,20 @@ func TestWorkerEnabler(t *testing.T) {
 	if _, err := e.Enable([]string{"bogus"}); err == nil {
 		t.Error("未知组应报错")
 	}
+	if _, err := e.Enable([]string{"logs"}); err == nil {
+		t.Error("已下线 logs 组应报错")
+	}
 }
 
 func TestMiniReActEnableWorkerTools(t *testing.T) {
 	reg := tool.NewRegistry()
 	reg.Register(&fakeUnifiedSearchTool{})
-	reg.Register(&ephemeralMockTool{name: "user_action_log", fns: []string{"day_overview"}})
+	reg.Register(&ephemeralMockTool{name: "document", fns: []string{"get_document"}})
 
 	llmClient := &syncMockLLM{responses: []llm.Message{
 		{Content: "", ToolCalls: []llm.ToolCall{{
 			ID:       "c1",
-			Function: llm.ToolCallFunction{Name: "expose_tools__enable", Arguments: `{"groups":["logs"]}`},
+			Function: llm.ToolCallFunction{Name: "expose_tools__enable", Arguments: `{"groups":["content"]}`},
 		}}},
 		{Content: "done"},
 	}}
@@ -203,7 +224,7 @@ func TestMiniReActEnableWorkerTools(t *testing.T) {
 	if len(llmClient.reqs) < 2 {
 		t.Fatal("应有第二轮请求")
 	}
-	if !containsToolName(llmClient.reqs[1].Tools, "user_action_log") {
+	if !containsToolName(llmClient.reqs[1].Tools, "document") {
 		t.Errorf("第二轮请求应包含新启用的工具: %+v", toolNames(llmClient.reqs[1].Tools))
 	}
 	if !containsToolName(llmClient.reqs[1].Tools, "unified_search") {
@@ -295,7 +316,7 @@ func TestBuildWorkerResultPartial(t *testing.T) {
 }
 
 func TestMainLoopToolSet(t *testing.T) {
-	for _, heavy := range []string{"document", "html", "web", "unified_search", "message_search", "get_summary", "event", "image", "user_action_log", "expose_tools"} {
+	for _, heavy := range []string{"document", "html", "web", "unified_search", "message_search", "get_summary", "event", "image", "expose_tools"} {
 		if slices.Contains(mainLoopServerTools, heavy) {
 			t.Errorf("主循环不应保留重工具 %s", heavy)
 		}
@@ -325,7 +346,7 @@ func toolNames(defs []llm.ToolDefinition) []string {
 func TestMkLlmChatReq_WorkMode_FixedToolSet(t *testing.T) {
 	reg := tool.NewRegistry()
 	for _, name := range []string{
-		"document", "html", "web", "unified_search", "message_search", "get_summary", "event", "image", "user_action_log", "expose_tools",
+		"document", "html", "web", "unified_search", "message_search", "get_summary", "event", "image", "expose_tools",
 		"task", "datetime", "calculator", "bookkeeping", "reminder", "record_memory", "plan", "image_gen", "agent",
 	} {
 		reg.Register(&ephemeralMockTool{name: name, fns: []string{"fn"}})
@@ -341,7 +362,7 @@ func TestMkLlmChatReq_WorkMode_FixedToolSet(t *testing.T) {
 	req := &RunRequest{UserID: "u1", Mode: model.ConvModeWork, ClientTools: clientTools}
 	out := o.mkLlmChatReq(req, "sys", &reactState{})
 	names := toolNames(out.Tools)
-	for _, heavy := range []string{"document", "html", "web", "unified_search", "message_search", "get_summary", "event", "image", "user_action_log", "expose_tools", "browser"} {
+	for _, heavy := range []string{"document", "html", "web", "unified_search", "message_search", "get_summary", "event", "image", "expose_tools", "browser"} {
 		if slices.Contains(names, heavy) {
 			t.Errorf("work 请求体不应包含 %s: %v", heavy, names)
 		}

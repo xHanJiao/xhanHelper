@@ -109,12 +109,9 @@ struct BookReaderView: View {
             TopBarRegistry.shared.unregister(id: topBarGroupID)
             controller.leave()
         }
-        // 失焦就收阅读区间、回来重开（设计 §八：区间只在「真的在看」时算）
+        // 失焦时把当前进度写下去
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
             controller.pauseReading()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            controller.resumeReading()
         }
     }
 

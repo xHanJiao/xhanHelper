@@ -859,73 +859,28 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
                            selector: String?,
                            value: String,
                            successKey: String) async -> LocalToolResult {
-        let inspectJS = """
+        // macOS 聚焦 <select> 后按 ArrowDown/ArrowUp 会弹原生 Cocoa 菜单并卡住 CEF 主线程（bug 098），
+        // 不走键盘，统一 isolated world 设 value + input/change（低风险例外）并回读校验。
+        let selectJS = """
         (function(){
         \(cefLookupJS(ref: ref, selector: selector, session: session))
         if(!e)return JSON.stringify({ok:false,err:_locErr});
         if((e.tagName||'').toUpperCase()!=='SELECT')return JSON.stringify({ok:false,err:'元素不是 <select>（是 <'+(e.tagName||'').toLowerCase()+'>），select 只对下拉框有效'});
-        var _names=[],_hit=null,_hitIndex=-1,_val='\(esc(value))';
-        for(var _i=0;_i<e.options.length;_i++){var _o=e.options[_i];_names.push(_o.value);if(_o.value===_val||(_o.text||'').trim()===_val){_hit=_o;_hitIndex=_i;}}
+        var _names=[],_hit=null,_val='\(esc(value))';
+        for(var _i=0;_i<e.options.length;_i++){var _o=e.options[_i];_names.push(_o.value);if(_o.value===_val||(_o.text||'').trim()===_val){_hit=_o;}}
         if(!_hit)return JSON.stringify({ok:false,err:'没有匹配的选项：'+_val+'；可选值：'+(_names.slice(0,20).join(' / ')||'(空)')+(_names.length>20?' …（共 '+_names.length+' 项）':'')});
-        try{e.focus();}catch(x){}
-        return JSON.stringify({ok:true,desiredIndex:_hitIndex,currentIndex:e.selectedIndex,matchedValue:_hit.value});
-        })()
-        """
-        let (inspectValue, inspectErr) = await session.jsJSONResult(inspectJS)
-        if let err = cefDictError(inspectValue, jsError: inspectErr, fallback: "select 定位失败") {
-            return .init(serverResult: nil, serverError: err, clientAction: nil)
+        if(e.value!==_hit.value){
+          try{e.focus();}catch(x){}
+          e.value=_hit.value;
+          e.dispatchEvent(new Event('input',{bubbles:true}));
+          e.dispatchEvent(new Event('change',{bubbles:true}));
+          try{e.blur();}catch(x){}
         }
-        guard let info = inspectValue as? [String: Any],
-              let desired = (info["desiredIndex"] as? NSNumber)?.intValue,
-              let current = (info["currentIndex"] as? NSNumber)?.intValue,
-              let matchedValue = info["matchedValue"] as? String else {
-            return .init(serverResult: nil, serverError: "select 定位失败：页面未返回选项信息", clientAction: nil)
-        }
-        let readJS = """
-        (function(){
-        \(cefLookupJS(ref: ref, selector: selector, session: session))
-        if(!e)return JSON.stringify({ok:false,err:_locErr});
-        return JSON.stringify({ok:true,value:e.value!=null?String(e.value):''});
-        })()
-        """
-        // 先试键盘选择（ArrowDown/ArrowUp），失败再退回 isolated world 赋值 + input/change（低风险例外）
-        if desired != current {
-            let input = cefInput(session: session)
-            let key = desired > current ? "ArrowDown" : "ArrowUp"
-            do {
-                for _ in 0..<abs(desired - current) {
-                    try await input.press(key)
-                }
-                let (readValue, _) = await session.jsJSONResult(readJS)
-                if let dict = readValue as? [String: Any],
-                   (dict["ok"] as? Bool) == true,
-                   (dict["value"] as? String) == matchedValue {
-                    return .init(serverResult: Self.jsonDict([successKey: true]), serverError: nil, clientAction: nil)
-                }
-            } catch {
-                // 键盘选择失败：继续走 JS 退回分支
-            }
-        } else {
-            return .init(serverResult: Self.jsonDict([successKey: true]), serverError: nil, clientAction: nil)
-        }
-        let fallbackJS = """
-        (function(){
-        \(cefLookupJS(ref: ref, selector: selector, session: session))
-        if(!e)return JSON.stringify({ok:false,err:_locErr});
-        if((e.tagName||'').toUpperCase()!=='SELECT')return JSON.stringify({ok:false,err:'元素不是 <select>'});
-        var _val='\(esc(value))',_hit=null;
-        for(var _i=0;_i<e.options.length;_i++){var _o=e.options[_i];if(_o.value===_val||(_o.text||'').trim()===_val){_hit=_o;}}
-        if(!_hit)return JSON.stringify({ok:false,err:'没有匹配的选项：'+_val});
-        try{e.focus();}catch(x){}
-        e.value=_hit.value;
-        e.dispatchEvent(new Event('input',{bubbles:true}));
-        e.dispatchEvent(new Event('change',{bubbles:true}));
-        try{e.blur();}catch(x){}
         return JSON.stringify({ok:e.value===_hit.value,err:e.value===_hit.value?'':'下拉赋值失败'});
         })()
         """
-        let (fallbackValue, fallbackErr) = await session.jsJSONResult(fallbackJS)
-        if let err = cefDictError(fallbackValue, jsError: fallbackErr, fallback: "下拉选择失败") {
+        let (result, jsErr) = await session.jsJSONResult(selectJS)
+        if let err = cefDictError(result, jsError: jsErr, fallback: "下拉选择失败") {
             return .init(serverResult: nil, serverError: err, clientAction: nil)
         }
         return .init(serverResult: Self.jsonDict([successKey: true]), serverError: nil, clientAction: nil)

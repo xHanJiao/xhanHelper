@@ -9,7 +9,7 @@
 - `test_run_parallel_guard_blocks_direct_and_allows_plan_only` 失败：假 python 调用日志停在
   `workspace enforce`，没出现 `locks.py run instance:uitest-probe`。
 - 抢占后残留 PPID=1 的 `swift-frontend` 孤儿编译进程，继续占用内存。
-- 既有非本次框架问题（单独跟进）：`agent_browser_select` 在 CEF 下超时；`test_deep_02_settings_window`
+- 既有非本次框架问题（已由 bug 098 修复）：`agent_browser_select` 在 CEF 下超时；`test_deep_02_settings_window`
   前台断言被外部应用切前台干扰；`test_journey_02` 文档卡等待 30s 偶发。
 
 ## 根因
@@ -53,8 +53,8 @@
 - **构建并发上限**：`build_settings.py` 新增 `xcode_jobs` 与 `jobs` 子命令（≤12GB 机器 `-jobs`
   取核数一半，否则按核数；`XHAN_UITEST_XCODE_JOBS` 可覆盖，非法值告警后忽略）；
   `build_instance.sh` 的 `xcodebuild build` 传入 `-jobs "$JOBS"`。
-- `max_attempts` 保持默认 3（可配置），不改变现有配额语义；`agent_browser_select` 超时与两个
-  flaky 另行处理。
+- `max_attempts` 保持默认 3（可配置），不改变现有配额语义；`agent_browser_select` 超时已由 bug 098
+  修复，两个 flaky 另行处理。
 
 ## 验证
 
@@ -68,11 +68,11 @@
     （build 489s + tests 970s），`job_metrics(outcome=completed, peak_mem=1742.2MB,
     min_mem_free=37%, peak_load=12.7, slots=2)`；
   - 用例：`safe-0` 154 passed；`safe-1` 152 passed / 1 failed（唯一失败为既有
-    `agent_browser_select` 超时，失败重跑仍失败）；`api` 8 passed / 2 skipped；
+    `agent_browser_select` 超时，失败重跑仍失败，已由 bug 098 修复）；`api` 8 passed / 2 skipped；
   - 目标回归全过：`test_targeted_main_manifest_and_env`、`test_run_parallel_guard_blocks_direct_and_allows_plan_only`、
     `test_env_clears_inherited_runtime_markers`、`test_build_phase_swapout_spike_does_not_preempt_until_tests`、
     `test_terminate_group_kills_setsid_descendant` 等均 passed，无共享 TMPDIR 级联错误；
   - 收尾：报告只保留最新 1 份且 `latest` 软链正确，worktree 占用 1.14G / 4.0G，
     测试前缀克隆 / 测试数据根 / 分支 tmp 清零。
-- 未修（另行处理）：`agent_browser_select` 超时、`test_deep_02_settings_window` 前台断言 flaky、
-  `test_journey_02` 文档卡等待时序 flaky。
+- 已另修：`agent_browser_select` 超时（bug 098）；未修（另行处理）：`test_deep_02_settings_window`
+  前台断言 flaky、`test_journey_02` 文档卡等待时序 flaky。

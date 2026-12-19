@@ -114,7 +114,7 @@ CEF 156（无端口、无 DevTools 窗口、无 *.enable）
 | `type` | 聚焦（同上）→ 逐字符 `Input.dispatchKeyEvent`（`rawKeyDown` / `char` / `keyUp`，优先 `insertText` 处理中文/emoji）→ 40–200ms 随机间隔 | 键位表抄 Puppeteer `USKeyboardLayout`（`key/code/virtualKeyCode/text`）；不再发合成 `KeyboardEvent` |
 | `press` | `Input.dispatchKeyEvent` 映射键位 + 修饰键 | 删除 WK 专属的 CGEvent 可见性限制（CEF 不再需要真实屏幕键；WK compat 仍走旧路径） |
 | `scroll` | 取滚动容器/视口中心坐标 → `Input.dispatchMouseEvent({type:"mouseWheel", deltaX, deltaY})` | 滚动位置读写仍在 isolated world |
-| `select` | 优先 focus + `Input.dispatchKeyEvent` 键盘选择；对原生下拉无法键盘完成时退回 isolated world 设 value + `input`/`change` 事件 | 标注为低风险例外；后续真机复核 |
+| `select` | isolated world 校验选项 → 设 `e.value=_hit.value` + `input`/`change` 事件 → 回读校验 | macOS 聚焦 `<select>` 后按 `ArrowDown/ArrowUp/Space` 会弹原生 Cocoa 菜单阻塞主线程，不走键盘；事件 `isTrusted=false`，标注为低风险例外（bug 098） |
 | `check` / `uncheck` | 同 click 坐标 → `Input.dispatchMouseEvent` → isolated world 回读 checked | 隐藏 input 用关联 label 坐标 |
 | `wait_for_load` / `wait_for_selector` | `Runtime.evaluate`（isolated world）轮询 + 原有 CDP load 事件/超时 | 不走主世界 |
 
@@ -182,7 +182,7 @@ CEF 156（无端口、无 DevTools 窗口、无 *.enable）
 - 测试桥加一个 **Debug-only 命令**，用测试 owner 直接调用生产 `BrowserToolProvider.execute(...)`，不经过 LLM，参数可控、结果可断言。
 - 用 Playwright 在页面侧验证真实 DOM 效果：
   1. strict-CSP 页 `open → snapshot → read → click / click_text` 成功，日志不再出现 `unsafe-eval` / EvalError；
-  2. 表单页 `fill` / `type`（中文）/ `press Enter` / `select` / `check` / `uncheck` 触发默认提交行为；页面记录的事件 `isTrusted=true`、`userActivation` 正确、受控组件收到 `input`；
+  2. 表单页 `fill` / `type`（中文）/ `press Enter` / `select` / `check` / `uncheck` 触发默认提交行为；`fill`/`type` 等页面记录的事件 `isTrusted=true`、受控组件收到 `input`（`select` 例外走 isolated world，见 §3.5）；
   3. 主世界零足迹：操作前后页面内断言 `__xhanA11y` 不存在、无 `data-xh-*`、`addEventListener` 是 `[native code]`；
   4. 后台 agent 标签（`background:true` / parked）整套读 / 点 / 输入可用，`hasFocus=true`，不抢前台、不改活动 tab；
   5. 错误路径：无效 ref、已关闭标签、调用中导航 → 工具返回明确错误不崩溃，下次调用自动重建 isolated world；
@@ -232,7 +232,7 @@ open -n <xhanHelper.app> --args "--cef-devtools-probe=http://127.0.0.1:<port>/"
 - CDP 方法/字段跨 CEF 升级可能漂移：每次升级 CEF 后跑 `cef-devtools-probe` + `cef-regression.sh`。
 - `Input.*` 坐标受 iframe/滚动/缩放影响：沿用现有跨 frame 坐标累加，真机复核；失败要能回退到 isolated world 定位 + 明确错误，不静默。
 - 去掉主世界 `addEventListener` patch 后，snapshot 的交互性判断会变弱：用 DOM/AX 启发式补齐；必要时对可疑元素补 `DOMDebugger.getEventListeners`（按需）。
-- `select` 原生下拉无法完全靠 CDP Input 驱动：保留 isolated world value 例外，需真机验证。
+- `select` 原生下拉无法靠 CDP `Input.*` 键盘驱动：macOS 上 `ArrowDown/ArrowUp/Space` 会弹原生 Cocoa 菜单阻塞消息泵（bug 098），统一走 isolated world 设 value + `input`/`change`（低风险例外，`isTrusted=false`）。
 - 旧代码里其他主世界脚本（`mediaCheckScript` / `pauseMediaScript` / `scrollStateScript` 等）也要逐条迁到 isolated world，漏迁会在 strict-CSP 页继续报错；用全局搜索 `evaluateJS(` / `jsResult(` 收口。
 - `Runtime.evaluate` 本身仍可能被页面对 DOM API 的 monkey-patch 观察：敏感读取优先走 isolated world / CDP DOM API；不做页面级反检测承诺。
 
@@ -251,4 +251,14 @@ open -n <xhanHelper.app> --args "--cef-devtools-probe=http://127.0.0.1:<port>/"
 ## 七、AGENTS.md 影响（实现完成后回填）
 
 - 「macOS 浏览器（CEF）」段：补充 agent 控制层走进程内 CDP（`CefBridge` `devToolsCallMethod`）、读走 isolated world、输入走 `Input.*`、不开 `Runtime.enable`/调试端口、`--cef-devtools-probe` 探针入口与回归命令。
+- 「macOS 浏览器（CEF）」段：`<select>` 选择走 isolated world 设 value + `input`/`change`，禁止用 `ArrowDown/ArrowUp/Space` 键盘（macOS 弹原生 Cocoa 菜单会卡住 CEF 消息泵，bug 098）。
 - 如新增脚本/测试入口，补「常用命令 / UI 验收」相关行。
+
+## 后续变更
+
+### 2026-12-19 · macOS `<select>` 禁走键盘，统一 isolated world 赋值
+
+- **问题**：macOS 上聚焦闭合 `<select>` 后 CDP `Input.dispatchKeyEvent` 发 `ArrowDown/ArrowUp/Space` 会弹原生 Cocoa 弹出菜单（`ExternalPopupMenu`/`NSMenu`）；菜单模态追踪期间 CEF `external_message_pump` 心跳与 GCD main queue 无法推进，CDP 5s 超时和测试桥 `Task { @MainActor }` 全部失效，`agent_browser_select` 的 bridge 请求挂到 60s 超时（bug 098）。
+- **决定**：`cefSelect` 删除 focus + `ArrowDown/ArrowUp` 键盘路径，统一在 isolated world 校验选项后设 `e.value=_hit.value`、派发 `input`/`change`、`blur` 并回读校验；事件 `isTrusted=false`，属已记录低风险例外。
+- **影响文件**：`client/xHelper/xHelper/Shared/Tools/BrowserToolProvider.swift`、`docs/bugs/098-agent-browser-select-macos-popup.md`。
+- **未做**：`agent_browser_press` 对聚焦 `<select>` 发方向键/空格仍会触发同一原生菜单，另行评估。

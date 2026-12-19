@@ -83,6 +83,9 @@ document.addEventListener('DOMContentLoaded', function () {
           value: t.type === 'checkbox' ? t.checked : t.value});
   }, true);
 });
+document.addEventListener('change', function (e) {
+  if (e.target && e.target.id === 'locked') e.target.value = 'a';
+});
 setInterval(function () {
   var fs = document.getElementById('focusState');
   if (fs) fs.textContent = 'focus=' + (document.hasFocus() ? 'true' : 'false');
@@ -97,6 +100,10 @@ setInterval(function () {
       <option value="red">红色</option>
       <option value="green">绿色</option>
       <option value="blue">蓝色</option>
+    </select>
+    <select id="locked" aria-label="受控回滚">
+      <option value="a">A</option>
+      <option value="b">B</option>
     </select>
     <input id="agree" type="checkbox" aria-label="同意">
     <label for="agree">同意</label>
@@ -247,6 +254,19 @@ def test_form_fill_type_select_check_press_and_ref_stability(bridge, agent_web):
 
         _ok(bridge, "agent_browser_select", tabId=tab, selector="#color", value="green")
         assert _ok(bridge, "agent_browser_get_value", tabId=tab, selector="#color").get("value") == "green"
+        sel_log = _text(bridge, tab, "#log")
+        assert '{"t":"input","id":"color","trusted":false,"value":"green"}' in sel_log, sel_log
+        assert '{"t":"change","id":"color","trusted":false,"value":"green"}' in sel_log, sel_log
+        _ok(bridge, "agent_browser_select", tabId=tab, selector="#color", value="green")
+        assert _text(bridge, tab, "#log") == sel_log
+        assert _ok(bridge, "agent_browser_get_value", tabId=tab, selector="#color").get("value") == "green"
+
+        bad = _call(bridge, "agent_browser_select", tabId=tab, selector="#name", value="张三")
+        assert "不是 <select>" in str(bad.get("serverError")), bad
+        bad = _call(bridge, "agent_browser_select", tabId=tab, selector="#color", value="purple")
+        assert "没有匹配的选项" in str(bad.get("serverError")), bad
+        bad = _call(bridge, "agent_browser_select", tabId=tab, selector="#locked", value="b")
+        assert "下拉赋值失败" in str(bad.get("serverError")), bad
 
         _ok(bridge, "agent_browser_check", tabId=tab, selector="#agree")
         assert _ok(bridge, "agent_browser_get_value", tabId=tab, selector="#agree").get("checked") is True

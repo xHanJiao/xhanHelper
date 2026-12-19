@@ -208,24 +208,32 @@ func (o *Orchestrator) buildUserMessage(
 	}
 	userContent := formatter.FormatUserMessage(packets, req.UserMessageContent)
 	inj := o.buildResourceInject(ctx, req, retrieveResult)
-	if inj != nil {
-		// 先校验再渲染/写入：避免 envelope 已含 resource_zone 但 extra 因校验失败被拒写（两处事实源不一致）。
-		if err := ctxresource.ValidateInject(inj); err != nil {
-			log.Printf("[orch] resource_inject invalid, skip conv=%s: %v", req.ConversationID, err)
-			inj = nil
-		}
-	}
-	if inj != nil {
-		if injXML := ctxresource.RenderInject(inj); injXML != "" {
-			SetResourceInject(userMsg, inj)
-			log.Printf("[orch] resource_inject: conv=%s entries=%d runes=%d bytes=%d", req.ConversationID, len(inj.Entries), utf8.RuneCountInString(injXML), len(injXML))
-			userContent = injXML + "\n" + userContent
-		}
+	if injXML := applyResourceInject(userMsg, inj, req.ConversationID); injXML != "" {
+		userContent = injXML + "\n" + userContent
 	}
 	SetEnvelopeV(userMsg, 1)
 	userMsg.XMLContext = &userContent
 	o.recordResourceInjectMemories(inj)
 	return userMsg
+}
+
+// applyResourceInject 校验 → 渲染 → 写入 message.extra（单事实源），返回应拼进 XMLContext 的资源区文本。
+// 非法 inject 整包拒绝：既不放 xml_context，也不写 extra；校验通过才写 extra 并渲染。
+func applyResourceInject(userMsg *model.Message, inj *ctxresource.Inject, convID string) string {
+	if inj == nil {
+		return ""
+	}
+	if err := ctxresource.ValidateInject(inj); err != nil {
+		log.Printf("[orch] resource_inject invalid, skip conv=%s: %v", convID, err)
+		return ""
+	}
+	injXML := ctxresource.RenderInject(inj)
+	if injXML == "" {
+		return ""
+	}
+	SetResourceInject(userMsg, inj)
+	log.Printf("[orch] resource_inject: conv=%s entries=%d runes=%d bytes=%d", convID, len(inj.Entries), utf8.RuneCountInString(injXML), len(injXML))
+	return injXML
 }
 
 // recordInjectedMemories 统计「被当轮新召回且进入最终注入上下文」的记忆并异步 +1。

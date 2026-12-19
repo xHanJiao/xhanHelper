@@ -527,3 +527,33 @@ func TestCloneInjectAndSnapshot(t *testing.T) {
 		t.Fatalf("clone profile/memories wrong: %+v", cs2)
 	}
 }
+
+func TestMergeMemoryListsDedupAndEmptyIDs(t *testing.T) {
+	base := []Memory{
+		mem("", "", "空id", ""),
+		mem("m1", "", "base-first", "2026-01-01T00:00:00Z"),
+		mem("m1", "", "base-dup", "2026-01-02T00:00:00Z"),
+	}
+	override := []Memory{
+		mem("", "", "空id2", ""),
+		mem("m2", "", "override-new", "2026-01-03T00:00:00Z"),
+		mem("m1", "", "override-m1", "2026-01-04T00:00:00Z"),
+	}
+	got := mergeMemoryLists(base, override)
+	if len(got) != 2 {
+		t.Fatalf("want m1+m2 after filtering empty ids: %+v", got)
+	}
+	for _, m := range got {
+		if m.ID == "" {
+			t.Fatal("empty id must be filtered")
+		}
+		if m.ID == "m1" && m.Text != "override-m1" {
+			t.Fatalf("override should win over duplicate base: %+v", m)
+		}
+	}
+	// base 重复 id 且无 override：保留 first（确定性）
+	onlyBase := mergeMemoryLists(base, nil)
+	if len(onlyBase) != 1 || onlyBase[0].Text != "base-first" {
+		t.Fatalf("duplicate base should keep first: %+v", onlyBase)
+	}
+}

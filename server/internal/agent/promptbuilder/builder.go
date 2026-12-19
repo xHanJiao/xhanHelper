@@ -163,15 +163,18 @@ func (b *PromptBuilder) Build(ctx context.Context, opts BuildOptions) (*BuildRes
 					snap = ctxresource.MergeSnapshotsForSystem(snap, cp, opts.PinnedEventIDs)
 				}
 			}
-			resourceSnap = snap
 			rendered, rerr := b.resourceProvider.Render(ctx, snap)
 			if rerr != nil {
 				log.Printf("[promptbuilder] WARNING: render resources failed (degrade: skip resource prefix) conv=%s: %v", opts.ConversationID, rerr)
-			} else if rendered != "" {
-				log.Printf("[promptbuilder] resource_prefix: conv=%s runes=%d bytes=%d", opts.ConversationID, len([]rune(rendered)), len(rendered))
-				sb.WriteString("\n")
-				sb.WriteString(rendered)
-				sb.WriteString("\n")
+			} else {
+				// 只有 render 成功才把快照视为「system 实际可见资源」；渲染失败置 nil，避免 pin_delta 误判已投递。
+				resourceSnap = snap
+				if rendered != "" {
+					log.Printf("[promptbuilder] resource_prefix: conv=%s runes=%d bytes=%d", opts.ConversationID, len([]rune(rendered)), len(rendered))
+					sb.WriteString("\n")
+					sb.WriteString(rendered)
+					sb.WriteString("\n")
+				}
 			}
 		}
 	}

@@ -435,7 +435,11 @@ func TestBuildResourceInjectFallbackAndPinnedDelta(t *testing.T) {
 		{ID: "e1", Type: retrieval.EventSourceName, Meta: retrieval.EventMeta{EventID: "e1", Title: "事件1", Summary: "摘要", Mode: retrieval.EventModeSummary, Memories: pinnedMems[1:4]}},
 	}}}
 	o2 := &Orchestrator{subMsgRepo: msgRepo, eventResources: loader, resourceProvider: provider, contextFormatter: ctxflow.NewXMLFormatter()}
-	req2 := &RunRequest{UserID: "u1", ConversationID: "c1", RawUserMessage: "继续", PinnedEventIDs: []string{"e1"}, CompactionResourceExtra: cpRaw, UserMessageContent: "继续"}
+	defaultVisible := &ctxresource.Snapshot{V: 1, Events: []ctxresource.Event{{
+		EventID: "e1", Title: "事件1", Summary: "摘要", Mode: retrieval.EventModeSummary,
+		Memories: []ctxresource.Memory{{ID: "m4", Text: "四"}, {ID: "m3", Text: "三"}, {ID: "m2", Text: "二"}},
+	}}}
+	req2 := &RunRequest{UserID: "u1", ConversationID: "c1", RawUserMessage: "继续", PinnedEventIDs: []string{"e1"}, CompactionResourceExtra: cpRaw, UserMessageContent: "继续", DefaultResourceSnapshot: defaultVisible}
 	inj = o2.buildResourceInject(context.Background(), req2, nil)
 	if inj == nil || len(inj.Entries) != 1 {
 		t.Fatalf("pinned delta expected only m5: %+v", inj)
@@ -474,19 +478,28 @@ func TestBuildResourceInjectFallbackAndPinnedDelta(t *testing.T) {
 	if got := o2.buildPinnedDeltaEntries(context.Background(), &RunRequest{}); got != nil {
 		t.Fatalf("no pinned should yield nil: %+v", got)
 	}
-	// checkpoint corrupt: delivered won't include snapshot but logs; provider default still excludes top3; m1 from msg extra excludes; m2 from default top3 excludes; m4/m3 too; only m5 remains.
-	o2.resourceProvider = &PromptResourceProvider{events: &layoutFakeEventLoader{defaultPkts: []retrieval.ContextPacket{
-		{ID: "e1", Type: retrieval.EventSourceName, Meta: retrieval.EventMeta{EventID: "e1", Mode: retrieval.EventModeSummary, Memories: pinnedMems[1:4]}},
-	}}}
-	reqBadCP := &RunRequest{UserID: "u1", ConversationID: "c2", PinnedEventIDs: []string{"e1"}, CompactionResourceExtra: "{bad"}
+	// checkpoint corrupt: 记日志继续；本轮 system 快照可见 m4/m3/m2，m1 已投递，只有 m5 需要 delta。
+	reqBadCP := &RunRequest{UserID: "u1", ConversationID: "c2", PinnedEventIDs: []string{"e1"}, CompactionResourceExtra: "{bad", DefaultResourceSnapshot: defaultVisible}
 	if got := o2.buildPinnedDeltaEntries(context.Background(), reqBadCP); len(got) != 1 || len(got[0].Memories) != 2 {
-		t.Fatalf("corrupt checkpoint should log and continue with default exclusion only: %+v", got)
+		t.Fatalf("corrupt checkpoint should log and continue with rendered snapshot exclusion: %+v", got)
+	} else {
+		for _, m := range got[0].Memories {
+			if m.ID != "m5" && m.ID != "m1" {
+				t.Fatalf("snapshot-visible/default or corrupt cp memory leaked: %+v", got)
+			}
+		}
 	}
-	// provider error logged, degrade to loader + message extra
-	o2.resourceProvider = &PromptResourceProvider{events: &layoutFakeEventLoader{defaultErr: errors.New("default down")}}
-	if got := o2.buildPinnedDeltaEntries(context.Background(), reqBadCP); got != nil {
-		// without default exclusion m2/m3/m4 not delivered by msg extra/checkpoint? checkpoint was corrupt so m2/m3/m4 would appear; we only assert no panic.
-		_ = got
+	// 降级（DefaultResourceSnapshot=nil）：不得回头查 provider 把未注入 system 的 m4/m3 标成已投递；
+	// 只认 message extra（c2 无历史、cp 仅 m2）→ m1/m3/m4/m5 全部作为 delta。
+	reqDegraded := &RunRequest{UserID: "u1", ConversationID: "c2", PinnedEventIDs: []string{"e1"}, CompactionResourceExtra: cpRaw, DefaultResourceSnapshot: nil}
+	gotDeg := o2.buildPinnedDeltaEntries(context.Background(), reqDegraded)
+	if len(gotDeg) != 1 || len(gotDeg[0].Memories) != 4 {
+		t.Fatalf("degraded render must not mark unseen default memories delivered: %+v", gotDeg)
+	}
+	for _, m := range gotDeg[0].Memories {
+		if m.ID == "m2" {
+			t.Fatalf("checkpoint-delivered m2 should be excluded: %+v", gotDeg)
+		}
 	}
 	// subMsgRepo nil path
 	o3 := &Orchestrator{eventResources: loader}
@@ -779,5 +792,35 @@ func TestBuildUserMessage_FiltersEmptyMemoriesAndKeepsExtraConsistent(t *testing
 	}
 	if !strings.HasPrefix(xml, ctxresource.RenderInject(inj)+"\n") {
 		t.Fatalf("xml_context and extra render diverged:\n%s", xml)
+	}
+}
+
+func TestApplyResourceInjectValidatesBeforeRenderAndWrite(t *testing.T) {
+	// 非法 inject：整包拒绝（xml 不拼、extra 不写）
+	msg := &model.Message{ID: "m-bad"}
+	bad := &ctxresource.Inject{V: 2, Entries: []ctxresource.InjectEntry{{Kind: ctxresource.KindMemory, Reason: ctxresource.ReasonRelevance, Memory: &ctxresource.Memory{ID: "m", Text: "t"}}}}
+	if out := applyResourceInject(msg, bad, "c1"); out != "" {
+		t.Fatalf("invalid inject should not render: %q", out)
+	}
+	if msg.Extra != nil {
+		t.Fatalf("invalid inject should not write extra: %q", *msg.Extra)
+	}
+	// 合法 inject：渲染与 extra 同源
+	good := &ctxresource.Inject{V: 1, Entries: []ctxresource.InjectEntry{{Kind: ctxresource.KindMemory, Reason: ctxresource.ReasonRelevance, Memory: &ctxresource.Memory{ID: "m1", Text: "有效"}}}}
+	msg2 := &model.Message{ID: "m-good"}
+	out := applyResourceInject(msg2, good, "c1")
+	if out == "" || !strings.HasPrefix(out, "<resource_zone>") {
+		t.Fatalf("valid inject should render: %q", out)
+	}
+	inj, err := GetResourceInject(msg2)
+	if err != nil || inj == nil || inj.Entries[0].Memory.ID != "m1" {
+		t.Fatalf("valid inject extra not written: %+v err=%v", inj, err)
+	}
+	if out != ctxresource.RenderInject(inj) {
+		t.Fatalf("render differs from extra: %q vs %q", out, ctxresource.RenderInject(inj))
+	}
+	// nil inject no-op
+	if applyResourceInject(&model.Message{}, nil, "c1") != "" {
+		t.Fatal("nil inject should no-op")
 	}
 }

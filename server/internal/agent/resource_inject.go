@@ -8,7 +8,6 @@ import (
 
 	"xhan-helper/internal/agent/ctxflow"
 	"xhan-helper/internal/agent/ctxresource"
-	"xhan-helper/internal/agent/promptbuilder"
 	"xhan-helper/internal/agent/retrieval"
 )
 
@@ -125,15 +124,9 @@ func (o *Orchestrator) buildPinnedDeltaEntries(ctx context.Context, req *RunRequ
 	}
 	delivered := o.deliveredMemoryIDs(ctx, req)
 	// 当前 system 资源快照可见的 pinned 记忆无需 delta，也不算「新增未投递」。
-	// 优先复用本轮 PromptBuilder 的实际快照；没有时（测试/直接调用）才查 provider。
+	// 只使用本轮 PromptBuilder 渲染成功时返回的实际快照：provider/render 降级时为 nil，
+	// 此时 system 没有资源前缀，绝不能回头查 provider 把未注入记忆误标为已投递。
 	snap := req.DefaultResourceSnapshot
-	if snap == nil && o.resourceProvider != nil {
-		if built, err := o.resourceProvider.BuildDefault(ctx, resourceBuildOptionsForReq(req)); err == nil {
-			snap = built
-		} else {
-			log.Printf("[orch] pinned delta: build default resource error (conv=%s): %v", req.ConversationID, err)
-		}
-	}
 	if snap != nil {
 		for _, ev := range snap.Events {
 			if !slices.Contains(req.PinnedEventIDs, ev.EventID) {
@@ -178,14 +171,6 @@ func (o *Orchestrator) buildPinnedDeltaEntries(ctx context.Context, req *RunRequ
 		})
 	}
 	return out
-}
-
-func resourceBuildOptionsForReq(req *RunRequest) promptbuilder.ResourceBuildOptions {
-	return promptbuilder.ResourceBuildOptions{
-		UserID:         req.UserID,
-		ConversationID: req.ConversationID,
-		PinnedEventIDs: req.PinnedEventIDs,
-	}
 }
 
 // deliveredMemoryIDs 汇总 checkpoint 快照 + 历史消息 extra 中所有 event 记忆 id。

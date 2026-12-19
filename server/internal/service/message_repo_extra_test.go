@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -136,5 +137,20 @@ func TestMessageRepo_ListRenderableExtras(t *testing.T) {
 	// unused t0? referenced above
 	if msgs[0].CreatedAt.IsZero() {
 		t.Fatal("seed time")
+	}
+}
+
+func TestMessageRepo_ListRenderableExtrasError(t *testing.T) {
+	repo, cleanup := setupMessageRepo(t)
+	defer cleanup()
+	sqlDB, err := repo.db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sqlDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.ListRenderableExtras(context.Background(), "c1"); err == nil || !strings.Contains(err.Error(), "list renderable message extras") {
+		t.Fatalf("closed db should wrap error: %v", err)
 	}
 }

@@ -159,11 +159,11 @@ func TestBuildResourcesCheckpointMergeAndErrors(t *testing.T) {
 		t.Fatalf("build error should degrade without resources: err=%v prompt=%s snap=%+v", err, res.Prompt, res.ResourceSnapshot)
 	}
 	p.buildErr = nil
-	// render error -> 降级跳过资源前缀，但保留 snapshot（供 pin_delta 复用）
+	// render error -> 降级跳过资源前缀，且 ResourceSnapshot 必须为 nil（未实际渲染的不可视为 system 可见）
 	p.renderErr = errors.New("render bad")
 	res, err = b.Build(ctx, BuildOptions{UserID: "u1"})
-	if err != nil || strings.Contains(res.Prompt, "<profile>") || res.ResourceSnapshot == nil {
-		t.Fatalf("render error should degrade prefix only: err=%v snap=%+v", err, res.ResourceSnapshot)
+	if err != nil || strings.Contains(res.Prompt, "<profile>") || res.ResourceSnapshot != nil {
+		t.Fatalf("render error should degrade and clear ResourceSnapshot: err=%v snap=%+v", err, res.ResourceSnapshot)
 	}
 	// 正常路径 BuildResult.ResourceSnapshot 与合并后的 snapshot 一致
 	p.renderErr = nil

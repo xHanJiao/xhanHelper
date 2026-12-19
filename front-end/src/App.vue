@@ -12,9 +12,9 @@ const auth = useAuthStore()
 const router = useRouter()
 const route = useRoute()
 
-// token 失效时自动跳转登录页（覆盖心跳401/API401/跨tab登出等所有场景）
-watch(() => auth.token, (newToken, oldToken) => {
-  if (oldToken && !newToken) {
+// 会话失效时自动跳转登录页（心跳401/API401/跨tab登出）；登录成功/跨标签同步的跳转由 LoginView 自己处理
+watch(() => auth.authenticated, (now, before) => {
+  if (before && !now) {
     if (route.path !== '/login' && !route.path.startsWith('/s/')) {
       router.push('/login')
     }

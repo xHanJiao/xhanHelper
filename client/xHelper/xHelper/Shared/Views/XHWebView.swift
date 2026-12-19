@@ -103,9 +103,12 @@ struct XHWebView: View {
     let url: URL
     let configuration: WKWebViewConfiguration
     var allowedOrigins: [XHWebViewOrigin] = []
+    /// nil = 不动 CookieStore；[] = 清掉旧认证 Cookie；非空 = 先清同名再种入。
+    var cookies: [HTTPCookie]? = nil
 
     var body: some View {
-        XHWebViewRepresentable(model: model, url: url, configuration: configuration, allowedOrigins: allowedOrigins)
+        XHWebViewRepresentable(model: model, url: url, configuration: configuration,
+                               allowedOrigins: allowedOrigins, cookies: cookies)
             .onAppear { model.setCurrentURL(url) }
     }
 }
@@ -116,6 +119,7 @@ struct XHWebViewRepresentable: NSViewRepresentable {
     let url: URL
     let configuration: WKWebViewConfiguration
     var allowedOrigins: [XHWebViewOrigin] = []
+    var cookies: [HTTPCookie]? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(model: model, allowedOrigins: allowedOrigins) }
 
@@ -124,14 +128,24 @@ struct XHWebViewRepresentable: NSViewRepresentable {
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
         context.coordinator.webView = webView
-        model.attach(webView)
-        webView.load(URLRequest(url: url))
+        if let cookies {
+            let store = configuration.websiteDataStore.httpCookieStore
+            Task { @MainActor in
+                await XHWebViewAuth.replaceAuthCookies(cookies, in: store)
+                model.attach(webView)
+                webView.load(URLRequest(url: url))
+            }
+        } else {
+            model.attach(webView)
+            webView.load(URLRequest(url: url))
+        }
         return webView
     }
 
     func updateNSView(_ webView: WKWebView, context: Context) {
+        // 首次加载由 makeNSView（可能先异步种 Cookie）发起；url 尚为空时不要抢跑。
+        guard let current = webView.url?.absoluteString else { return }
         // 仅当页面整体地址变化时重新加载；忽略 hash/query 变化（SPA 内导航不重载）
-        let current = webView.url?.absoluteString ?? ""
         if !current.hasPrefix(url.absoluteString) {
             webView.load(URLRequest(url: url))
         }
@@ -215,6 +229,7 @@ struct XHWebViewRepresentable: UIViewRepresentable {
     let url: URL
     let configuration: WKWebViewConfiguration
     var allowedOrigins: [XHWebViewOrigin] = []
+    var cookies: [HTTPCookie]? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(model: model, allowedOrigins: allowedOrigins) }
 
@@ -223,14 +238,24 @@ struct XHWebViewRepresentable: UIViewRepresentable {
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
         context.coordinator.webView = webView
-        model.attach(webView)
-        webView.load(URLRequest(url: url))
+        if let cookies {
+            let store = configuration.websiteDataStore.httpCookieStore
+            Task { @MainActor in
+                await XHWebViewAuth.replaceAuthCookies(cookies, in: store)
+                model.attach(webView)
+                webView.load(URLRequest(url: url))
+            }
+        } else {
+            model.attach(webView)
+            webView.load(URLRequest(url: url))
+        }
         return webView
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
+        // 首次加载由 makeUIView（可能先异步种 Cookie）发起；url 尚为空时不要抢跑。
+        guard let current = webView.url?.absoluteString else { return }
         // 仅当页面整体地址变化时重新加载；忽略 hash/query 变化（SPA 内导航不重载）
-        let current = webView.url?.absoluteString ?? ""
         if !current.hasPrefix(url.absoluteString) {
             webView.load(URLRequest(url: url))
         }
@@ -312,10 +337,12 @@ struct XHWebViewPanel: View {
     let url: URL
     let configuration: WKWebViewConfiguration
     var allowedOrigins: [XHWebViewOrigin] = []
+    var cookies: [HTTPCookie]? = nil
 
     var body: some View {
         ZStack {
-            XHWebView(model: model, url: url, configuration: configuration, allowedOrigins: allowedOrigins)
+            XHWebView(model: model, url: url, configuration: configuration,
+                      allowedOrigins: allowedOrigins, cookies: cookies)
                 // 每次面板打开强制回源：WKWebView 持久缓存会抱着旧 index.html，
                 // 部署新前端后自动失效（reload() 内部走 reloadFromOrigin）
                 .onAppear { model.reload() }

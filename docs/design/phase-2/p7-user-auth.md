@@ -108,3 +108,8 @@ Authorization: Bearer <token>
   - 淘汰旧 token 改为「先取 id 再按 IN 删」：SQLite 不支持 `DELETE ... LIMIT`，原来的 `Delete+Limit` 会误删全部命中行（仅测试库暴露）。
   - 客户端三端补 401 统一登出与未发消息恢复，细节见 `../auth-device-sessions/design.md`。
   - 影响文件：`server/internal/model/user.go`、`server/internal/service/user_repo.go`、`server/internal/controller/auth.go`、`server/internal/controller/admin_user.go`、`server/conf/config*.yaml`。
+- 2026-12-19：Web 端登录凭据改 HttpOnly Cookie + 收掉内嵌 WebView 的明文 token 注入（详见 `../web-cookie-auth/design.md`）。
+  - 服务端新增 `xhan_auth` Cookie（`Path=/; HttpOnly; SameSite=Lax`，release 强制 `Secure`，`Max-Age=token_ttl_minutes*60`），登录/注册/续期下发、登出与 Cookie 认证失败清理；`middleware.Auth` 改为 Bearer 优先、Cookie 兜底，Cookie 认证的写请求校验同源 `Origin`。原 Bearer 路径保留给旧前端与 Swift 客户端。
+  - Web 前端不再把 token 存 localStorage/发给请求，只持久化非敏感 `user`；启动时把旧 localStorage token 自动迁移为 Cookie（失败清存储），心跳/401/多标签登出改用会话态；`XH_BRIDGE.token` 不再使用。
+  - macOS 两个内嵌页面（`/admin`、`/admin/message-debug/:id`）在 `XHWebView` 加载前通过 `WKHTTPCookieStore` 种 HttpOnly Cookie；登出/401 清 Cookie。
+  - 影响文件：`server/internal/middleware/{auth.go,cookie.go}`、`server/internal/controller/{auth.go,router.go}`、`server/internal/appinit/router.go`、`front-end/src/{stores/auth.js,api/client.js,utils/authSession.js,router/index.js,App.vue,composables/useChatSSE.js}`、`front-end/vite.config.js`、`client/xHelper/xHelper/Shared/{Services/XHWebViewAuth.swift,Services/DeviceManager.swift,Views/XHWebView.swift,Views/BrowsePanelView.swift,Views/MessageDebugPanelView.swift}`、`client/xHelper/Package.swift`。

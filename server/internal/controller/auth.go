@@ -5,11 +5,23 @@ import (
 	"log"
 
 	"github.com/gin-gonic/gin"
+	"xhan-helper/internal/middleware"
 	"xhan-helper/internal/service"
 	"xhan-helper/internal/view"
 )
 
-func registerUser(userRepo *service.UserRepo, enabled *bool, allowed []string, adminUsers []string, limiter *authFailureLimiter) gin.HandlerFunc {
+// authCookieConfig 登录/续期下发 Cookie 的参数：TTL 走 server.token_ttl_minutes，
+// release 模式强制 Secure（本地/dev HTTP 不加）。
+type authCookieConfig struct {
+	ttlMinutes  int
+	releaseMode bool
+}
+
+func (o authCookieConfig) secure(c *gin.Context) bool {
+	return middleware.CookieSecure(c, o.releaseMode)
+}
+
+func registerUser(userRepo *service.UserRepo, enabled *bool, allowed []string, adminUsers []string, limiter *authFailureLimiter, cookieCfg authCookieConfig) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if enabled == nil || !*enabled {
 			view.JSONError(c, 403, "registration is disabled")
@@ -61,11 +73,12 @@ func registerUser(userRepo *service.UserRepo, enabled *bool, allowed []string, a
 		}
 		limiter.Reset(key)
 		limiter.Reset(ipKey)
+		middleware.SetSessionCookie(c, token, cookieCfg.ttlMinutes, cookieCfg.secure(c))
 		view.JSONOK(c, gin.H{"user_id": user.ID, "token": token, "is_admin": isAdmin(user.ID, adminUsers)})
 	}
 }
 
-func loginUser(userRepo *service.UserRepo, adminUsers []string, limiter *authFailureLimiter) gin.HandlerFunc {
+func loginUser(userRepo *service.UserRepo, adminUsers []string, limiter *authFailureLimiter, cookieCfg authCookieConfig) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var req struct {
 			Username string `json:"username"`
@@ -96,6 +109,7 @@ func loginUser(userRepo *service.UserRepo, adminUsers []string, limiter *authFai
 		}
 		limiter.Reset(key)
 		limiter.Reset(ipKey)
+		middleware.SetSessionCookie(c, token, cookieCfg.ttlMinutes, cookieCfg.secure(c))
 		view.JSONOK(c, gin.H{"user_id": user.ID, "token": token, "is_admin": isAdmin(user.ID, adminUsers)})
 	}
 }
@@ -139,7 +153,7 @@ func isAdmin(userID string, adminUsers []string) bool {
 	return false
 }
 
-func refreshToken(userRepo *service.UserRepo) gin.HandlerFunc {
+func refreshToken(userRepo *service.UserRepo, cookieCfg authCookieConfig) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		// 本地单用户 token 无过期概念、也不在 user_tokens 表里 → 直接续期成功，
 		// 否则前端 30 分钟心跳拿到 401 会主动登出。
@@ -150,6 +164,9 @@ func refreshToken(userRepo *service.UserRepo) gin.HandlerFunc {
 		token := c.GetString("bearer_token")
 		if err := userRepo.RefreshToken(c.Request.Context(), token); err != nil {
 			if errors.Is(err, service.ErrTokenExpired) || errors.Is(err, service.ErrInvalidToken) {
+				if c.GetString(middleware.AuthViaKey) == "cookie" {
+					middleware.ClearSessionCookie(c, cookieCfg.secure(c))
+				}
 				view.JSONError(c, 401, "token expired or invalid")
 				return
 			}
@@ -158,16 +175,21 @@ func refreshToken(userRepo *service.UserRepo) gin.HandlerFunc {
 			view.JSONError(c, 500, "refresh failed")
 			return
 		}
+		// 续期成功同步刷新 Cookie 的 Max-Age；Bearer（旧前端/Swift）也下发给浏览器，
+		// 这样旧端本地 token 也能平滑迁移到 Cookie。
+		middleware.SetSessionCookie(c, token, cookieCfg.ttlMinutes, cookieCfg.secure(c))
 		view.JSONOK(c, gin.H{"ok": true})
 	}
 }
 
-func logoutUser(userRepo *service.UserRepo) gin.HandlerFunc {
+func logoutUser(userRepo *service.UserRepo, cookieCfg authCookieConfig) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		token := c.GetString("bearer_token")
 		if err := userRepo.Logout(c.Request.Context(), token); err != nil {
 			log.Printf("[auth] logout error: %v", err)
 		}
+		// 登出无论服务端撤销是否报错都清 Cookie，避免浏览器残留死会话。
+		middleware.ClearSessionCookie(c, cookieCfg.secure(c))
 		view.JSONOK(c, gin.H{"ok": true})
 	}
 }

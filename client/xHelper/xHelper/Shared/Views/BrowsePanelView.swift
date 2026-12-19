@@ -235,10 +235,14 @@ struct PanelTabView: View {
             dictionary: [
                 "baseURL": baseURL,
                 "platform": "macOS",
-                "token": token,
             ],
             messageHandlers: [("externalLink", externalLink)]
         )
+    }
+
+    /// 管理页认证走 HttpOnly Cookie（加载前种入），不再把 token 注入页面 JS。
+    private var dashboardCookies: [HTTPCookie] {
+        XHWebViewAuth.makeAuthCookies(token: token, webBaseURL: DeviceManager.webBaseURL)
     }
 
     private var dashboardAllowedOrigins: [XHWebViewOrigin] {
@@ -1042,9 +1046,10 @@ struct PanelTabView: View {
                     model: dashboardWebModel,
                     url: url,
                     configuration: dashboardConfig,
-                    allowedOrigins: dashboardAllowedOrigins
+                    allowedOrigins: dashboardAllowedOrigins,
+                    cookies: dashboardCookies
                 )
-                // bridge token 只在 makeNSView 注入一次：换 token（本地后端重启）得重建 web view
+                // Cookie 只在 makeNSView 种一次：换 token（本地后端重启）得重建 web view
                 .id(token)
             } else {
                 Text("无法构建监控看板地址")

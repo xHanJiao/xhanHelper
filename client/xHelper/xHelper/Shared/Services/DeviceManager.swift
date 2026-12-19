@@ -223,6 +223,7 @@ class DeviceManager: ObservableObject {
 
     private func clearAuthState() {
         stopTokenRefresh()
+        Task { @MainActor in await XHWebViewAuth.clearAuthCookies() }
         UserDefaults.standard.removeObject(forKey: tokenKey)
         UserDefaults.standard.removeObject(forKey: userIdKey)
         UserDefaults.standard.removeObject(forKey: usernameKey)

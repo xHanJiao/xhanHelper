@@ -20,34 +20,34 @@ func TestAuthHandlers_Extra(t *testing.T) {
 
 	disabled := false
 	c, w := newCtrlContext(http.MethodPost, "/api/auth/register", `{"username":"a","password":"long-enough-1"}`, nil)
-	registerUser(repo, &disabled, nil, nil, newAuthFailureLimiter())(c)
+	registerUser(repo, &disabled, nil, nil, newAuthFailureLimiter(), authCookieConfig{})(c)
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("注册关闭 = %d", w.Code)
 	}
 	enabled := true
 	c, w = newCtrlContext(http.MethodPost, "/api/auth/register", `{"username":"a","password":"short"}`, nil)
-	registerUser(repo, &enabled, nil, nil, newAuthFailureLimiter())(c)
+	registerUser(repo, &enabled, nil, nil, newAuthFailureLimiter(), authCookieConfig{})(c)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("弱密码 = %d", w.Code)
 	}
 	c, w = newCtrlContext(http.MethodPost, "/api/auth/register", `{"username":"blocked","password":"long-enough-1"}`, nil)
-	registerUser(repo, &enabled, []string{"allowed"}, nil, newAuthFailureLimiter())(c)
+	registerUser(repo, &enabled, []string{"allowed"}, nil, newAuthFailureLimiter(), authCookieConfig{})(c)
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("白名单拒绝 = %d", w.Code)
 	}
 	c, w = newCtrlContext(http.MethodPost, "/api/auth/register", `{"username":"allowed","password":"long-enough-1"}`, nil)
-	registerUser(repo, &enabled, []string{"allowed"}, []string{"admin-id"}, newAuthFailureLimiter())(c)
+	registerUser(repo, &enabled, []string{"allowed"}, []string{"admin-id"}, newAuthFailureLimiter(), authCookieConfig{})(c)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"is_admin":false`) {
 		t.Fatalf("注册成功 = %d %s", w.Code, w.Body.String())
 	}
 
 	c, w = newCtrlContext(http.MethodPost, "/api/auth/login", `{"username":"allowed","password":"wrong"}`, nil)
-	loginUser(repo, nil, newAuthFailureLimiter())(c)
+	loginUser(repo, nil, newAuthFailureLimiter(), authCookieConfig{})(c)
 	if w.Code != http.StatusUnauthorized {
 		t.Fatalf("错误密码 = %d", w.Code)
 	}
 	c, w = newCtrlContext(http.MethodPost, "/api/auth/login", `{"username":"allowed","password":"long-enough-1"}`, nil)
-	loginUser(repo, nil, newAuthFailureLimiter())(c)
+	loginUser(repo, nil, newAuthFailureLimiter(), authCookieConfig{})(c)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "token") {
 		t.Fatalf("登录成功 = %d %s", w.Code, w.Body.String())
 	}
@@ -81,25 +81,25 @@ func TestAuthHandlers_Extra(t *testing.T) {
 	} else {
 		c, w = newCtrlContext(http.MethodPost, "/api/auth/refresh", "", nil)
 		c.Set("bearer_token", token)
-		refreshToken(repo)(c)
+		refreshToken(repo, authCookieConfig{})(c)
 		if w.Code != http.StatusOK {
 			t.Fatalf("refresh = %d %s", w.Code, w.Body.String())
 		}
 		c, w = newCtrlContext(http.MethodPost, "/api/auth/refresh", "", nil)
 		c.Set("bearer_token", "bad")
-		refreshToken(repo)(c)
+		refreshToken(repo, authCookieConfig{})(c)
 		if w.Code != http.StatusUnauthorized {
 			t.Fatalf("refresh 坏 token = %d", w.Code)
 		}
 		c, w = newCtrlContext(http.MethodPost, "/api/auth/refresh", "", nil)
 		c.Set("local_auth", true)
-		refreshToken(repo)(c)
+		refreshToken(repo, authCookieConfig{})(c)
 		if w.Code != http.StatusOK {
 			t.Fatalf("local refresh = %d", w.Code)
 		}
 		c, w = newCtrlContext(http.MethodPost, "/api/auth/logout", "", nil)
 		c.Set("bearer_token", token)
-		logoutUser(repo)(c)
+		logoutUser(repo, authCookieConfig{})(c)
 		if w.Code != http.StatusOK {
 			t.Fatalf("logout = %d", w.Code)
 		}

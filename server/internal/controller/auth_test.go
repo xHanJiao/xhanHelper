@@ -48,7 +48,7 @@ func TestLoginDBErrorIs500(t *testing.T) {
 	repo, _, closeDB := newAuthTestRepo(t)
 	closeDB()
 
-	code := doAuthPost(t, loginUser(repo, nil, newAuthFailureLimiter()), "/api/auth/login",
+	code := doAuthPost(t, loginUser(repo, nil, newAuthFailureLimiter(), authCookieConfig{}), "/api/auth/login",
 		`{"username":"alice","password":"password-123"}`, nil)
 	if code != http.StatusInternalServerError {
 		t.Fatalf("DB 故障应 500, got %d", code)
@@ -61,7 +61,7 @@ func TestRegisterDBErrorIs500(t *testing.T) {
 	closeDB()
 	enabled := true
 
-	code := doAuthPost(t, registerUser(repo, &enabled, nil, nil, newAuthFailureLimiter()), "/api/auth/register",
+	code := doAuthPost(t, registerUser(repo, &enabled, nil, nil, newAuthFailureLimiter(), authCookieConfig{}), "/api/auth/register",
 		`{"username":"alice","password":"password-123"}`, nil)
 	if code != http.StatusInternalServerError {
 		t.Fatalf("DB 故障应 500, got %d", code)
@@ -77,7 +77,7 @@ func TestRegisterDuplicateIs409(t *testing.T) {
 	}
 	enabled := true
 
-	code := doAuthPost(t, registerUser(repo, &enabled, nil, nil, newAuthFailureLimiter()), "/api/auth/register",
+	code := doAuthPost(t, registerUser(repo, &enabled, nil, nil, newAuthFailureLimiter(), authCookieConfig{}), "/api/auth/register",
 		`{"username":"alice","password":"password-456"}`, nil)
 	if code != http.StatusConflict {
 		t.Fatalf("重名应 409, got %d", code)
@@ -115,7 +115,7 @@ func doRefresh(t *testing.T, repo *service.UserRepo, token string) int {
 	c, _ := gin.CreateTestContext(w)
 	c.Request = httptest.NewRequest(http.MethodPost, "/api/auth/refresh", nil)
 	c.Set("bearer_token", token)
-	refreshToken(repo)(c)
+	refreshToken(repo, authCookieConfig{})(c)
 	return w.Code
 }
 

@@ -133,21 +133,24 @@ const router = createRouter({
   routes
 })
 
-router.beforeEach((to, from, next) => {
+router.beforeEach(async (to, from, next) => {
   const auth = useAuthStore()
-  if (to.path !== '/login' && !to.path.startsWith('/s/') && !auth.token) {
-    // 尝试从 localStorage 恢复一次，防止 storage 事件误清或浏览器挂起丢状态
-    auth.restore()
-    if (!auth.token) {
-      next('/login')
-    } else {
-      next()
+  // 公开分享页不碰认证
+  if (to.path.startsWith('/s/')) return next()
+  if (to.path === '/login') {
+    // 只在本地有旧 token/缓存 user 时探测（避免每次进登录页都打一次 401）
+    if (auth.hasCachedSession() && await auth.restore()) {
+      return next('/chat')
     }
-  } else if (to.path === '/login' && auth.token) {
-    next('/chat')
-  } else if (to.meta.adminOnly && auth.user?.isAdmin === false) {
+    return next()
+  }
+  // HttpOnly Cookie 认证：启动/进受保护页时向服务端确认一次会话
+  if (!(await auth.restore())) {
+    return next('/login')
+  }
+  if (to.meta.adminOnly && auth.user?.isAdmin === false) {
     // 数据仍由后端 AdminMiddleware 兜底，这里只是别让非管理员点进空的管理页。
-    // 只在明确知道「不是管理员」时拦：macOS WebView 只注入 token 不注入用户信息，
+    // 只在明确知道「不是管理员」时拦：macOS WebView 现在只种 Cookie 不带 user 信息，
     // 旧版 localStorage 也可能没有 isAdmin 字段，两者都放行（拦了会把内嵌调试页一起挡掉）。
     next('/chat')
   } else {

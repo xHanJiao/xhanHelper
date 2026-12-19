@@ -120,15 +120,17 @@ export default defineConfig({
     host: true,
     https: devHttps(),
     proxy: {
+      // 保留浏览器原始 Host（changeOrigin:false）：Cookie 认证的写请求要校验同源 Origin，
+      // 改成后端 Host（localhost:8080）会让 Origin（localhost:5173）与 Host 不一致被当跨源拒绝。
       '/api': {
         target: 'http://localhost:8080',
-        changeOrigin: true,
+        changeOrigin: false,
         // 语音 ASR 走 /api/voice/asr 的 WebSocket，Vite 不给 ws:true 就不转发 upgrade，会连不上
         ws: true
       },
       '/images': {
         target: 'http://localhost:8080',
-        changeOrigin: true
+        changeOrigin: false
       }
     }
   }

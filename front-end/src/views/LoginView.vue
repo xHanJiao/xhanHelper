@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { peekUnsentDraft } from '@/utils/unsentDraft'
@@ -36,13 +36,18 @@ async function handleSubmit() {
 
   if (res.success) {
     message.success(isLoginMode.value ? '登录成功' : '注册成功')
-    // 被踢前所在的会话：回去继续，别把未发消息带错地方
-    const draft = peekUnsentDraft()
-    router.push(draft?.conversationId ? `/chat/${draft.conversationId}` : '/chat')
   } else {
     message.error(res.message)
   }
 }
+
+// 登录成功或别的标签页重新登录同步后，统一从登录页跳走（避免与 App watcher 并发导航）
+watch(() => auth.authenticated, (now) => {
+  if (!now || router.currentRoute.value.path !== '/login') return
+  // 被踢前所在的会话：回去继续，别把未发消息带错地方
+  const draft = peekUnsentDraft()
+  router.push(draft?.conversationId ? `/chat/${draft.conversationId}` : '/chat')
+})
 
 function toggleMode() {
   isLoginMode.value = !isLoginMode.value

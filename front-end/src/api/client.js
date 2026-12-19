@@ -1,7 +1,7 @@
-import { useAuthStore } from '@/stores/auth'
-import { unwrap } from '@/api/response'
+import { useAuthStore } from '../stores/auth.js'
+import { unwrap } from './response.js'
 
-const BASE = import.meta.env.VITE_API_BASE || ''
+const BASE = import.meta.env?.VITE_API_BASE || ''
 
 class AuthError extends Error {
   constructor(message, status = 401) {
@@ -13,31 +13,41 @@ class AuthError extends Error {
 
 async function request(path, options = {}) {
   const auth = useAuthStore()
-  const { headers: _h, ...rest } = options
+  const { headers: _h, skipAuthHandling, ...rest } = options
   const headers = { ..._h }
 
-  if (auth.token) {
-    headers['Authorization'] = `Bearer ${auth.token}`
-  }
-
-  const res = await fetch(BASE + path, { ...rest, headers })
+  // 凭据在 HttpOnly Cookie 里，由浏览器同源自动携带；前端不再碰 token。
+  const res = await fetch(BASE + path, { credentials: 'same-origin', ...rest, headers })
 
   if (res.status === 401) {
-    if (auth.token) {
-      auth.markSessionExpired()
-      auth.logout()
-    }
+    if (!skipAuthHandling) auth.handleUnauthorized(path)
     throw new AuthError('未登录或 token 已过期', res.status)
   }
 
   return res
 }
 
+// refreshSession 用于启动时迁移旧 localStorage token / 探测 Cookie 会话：
+// 不走统一 401 处理，让 auth store 自己决定保留/清理存储与是否提示失效。
+export function refreshSession(legacyToken = null) {
+  const headers = { 'Content-Type': 'application/json', Accept: 'application/json' }
+  if (legacyToken) {
+    headers['Authorization'] = `Bearer ${legacyToken}`
+  }
+  return fetch(BASE + '/api/auth/refresh', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers,
+    body: '{}'
+  })
+}
+
 export const api = {
   get: (path) => request(path).then(r => r.json()).then(unwrap),
-  post: (path, body) => request(path, {
+  post: (path, body, requestOptions = {}) => request(path, {
+    ...requestOptions,
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...(requestOptions.headers || {}) },
     body: JSON.stringify(body)
   }).then(r => r.json()).then(unwrap),
   postRaw: (path, body, contentType = 'text/plain') => request(path, {

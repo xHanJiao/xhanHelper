@@ -157,7 +157,7 @@ func InitRouter(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 		Token:   cfg.Server.LocalToken,
 		Env:     cfg.Server.LocalEnv,
 	}
-	authMW := middleware.Auth(repos.User, localAuth)
+	authMW := middleware.Auth(repos.User, localAuth, cfg.Server.Mode == "release")
 	billHandler := controller.NewBillHandler(repos.Bill)
 	memHandler := controller.NewMemoryHandler(repos.Mem, tools.EntityPurger)
 	agentHandler := controller.NewAgentHandler(repos.Agent, llmClients.BgFlash)

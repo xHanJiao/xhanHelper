@@ -30,7 +30,7 @@ xhanHelper/
 │       ├── model/       # GORM 结构体 + 常量（只放结构体，不写 DB 操作）
 │       ├── service/     # DB Repo 层（每个模型一个 *_repo.go）
 │       ├── controller/  # Gin handler + 路由（router.go 为主，另有 admin_extra/cost/llm_io/subagent 分组注册器）
-│       ├── middleware/   # Bearer 认证 + 请求日志
+│       ├── middleware/   # Bearer + HttpOnly Cookie 认证 + 请求日志
 │       ├── agent/       # 核心：orchestrator、两套 ReAct 循环、后台 worker、检索源、prompt 构建
 │       │   ├── pipeline/       # 预处理管线（短输入检测）
 │       │   ├── promptbuilder/  # System Prompt 分层构建
@@ -69,7 +69,7 @@ xhanHelper/
 
 ```
 POST /api/chat
- → middleware/auth.go              Bearer Token → user_id（注入 ctx）
+ → middleware/auth.go              Bearer 优先 + HttpOnly Cookie 兜底 → user_id（注入 ctx；Cookie 写请求校验同源 Origin）
  → controller/chat.go              解析参数、经共享 history_loader 载入历史（合法 compaction → checkpoint + 后续消息）、plan 模式提示、注册 chat stop channel
  → agent/pipeline                  ShortInputCheckStep（短输入跳检索）
  → agent/orchestrator.go::Run      embed「原始消息」→ promptbuilder.Build → ctxflow.Retrieve
@@ -227,7 +227,7 @@ python3 scripts/dev-stats.py --selftest                      # 解析器自检
 
 | 模块 | 实现文件 | 内容 |
 |------|----------|------|
-| 认证 | `controller/router.go` | `/api/auth/*`（register/login/refresh/logout/change-password） |
+| 认证 | `controller/router.go` `middleware/auth.go` `middleware/cookie.go` | `/api/auth/*`（register/login/refresh/logout/change-password；login/register/refresh 下发 `xhan_auth` HttpOnly Cookie，logout/401 清理；Cookie 写请求校验同源 `Origin`） |
 | 对话 | `controller/chat.go` `conversations.go` `chat_stop.go` `chat_stream.go` `compact.go` | `/api/chat`（SSE）、`/api/chat/stream`（SSE 续传）、`/api/chat/stop`、`/api/chat/tool-result`、会话 CRUD / messages / messages-v2 / mode / plans / usage / restore / share-messages、`POST /api/conversations/:id/compact`（手动压缩） |
 | 账单 / 笔记 / 记忆 / 摘要 | `bills.go` `note.go` `memory.go` `summary.go` | 列表/统计/导出导入、批量增删、摘要按 id 取消息；笔记写路径已退役，记忆评分在 `memory.go` |
 | 事件 | `event.go` | `/api/event-threads` 列表与详情（写操作走聊天里的 `event` 工具） |
@@ -354,6 +354,8 @@ python3 scripts/dev-stats.py --selftest                      # 解析器自检
 - 进 git 的仍是 `docs/design/<feature>/design.md`、`docs/bugs/*.md`、`docs/code-review/*.md`——HTML 只是阅读层
 
 ## 客户端（client/）约定
+
+- **Web 认证凭据走 HttpOnly Cookie**：Web 前端不存/不读 token（旧 `localStorage` token 自动迁移），请求靠同源 Cookie；macOS 内嵌页（`/admin`、`/admin/message-debug/:id`）由 `XHWebView` 加载前经 `WKHTTPCookieStore` 种入 Cookie（`XHWebViewAuth`），`XH_BRIDGE` 不再注入 `token`；原生客户端 API 仍走 Bearer
 
 - **agent 不直接执行 `xcodebuild`**（避免与 Xcode 并发构建争 build database 锁），编译与运行验证由用户在 Xcode 完成。**例外**：UI 测试实例统一走 `client/xHelper/scripts/uitest/targets/xhan_helper/build_instance.sh`（自带 build 锁串行 + 独立 DerivedData/偏好域），不要手搓 xcodebuild 命令
 - **UI 改动验收（默认不跑全量，统一走设备队列）**：先判断我在不在电脑前——

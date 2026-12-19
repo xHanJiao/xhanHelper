@@ -518,6 +518,94 @@ func TestBuildResourceInjectFallbackAndPinnedDelta(t *testing.T) {
 	}
 }
 
+// 压缩后 system 快照合并了 checkpoint resource_extra：hit 条目里已在 system 可见的事件记忆必须剔除，
+// 只保留 system 没有的部分；全部被剔除且无 summary 的事件条目整条丢弃。
+func TestBuildResourceInject_DedupAgainstMergedSystemSnapshot(t *testing.T) {
+	o := &Orchestrator{contextFormatter: ctxflow.NewXMLFormatter()}
+	now := time.Now()
+	rr := &ctxflow.RetrieveResult{
+		Packets: map[string][]retrieval.ContextPacket{
+			ctxflow.TypeEvent: {
+				layoutEventPacket("e1", "Mac 磁盘清理", "", layoutMemory("m1", "一", now), layoutMemory("m2", "二", now)),
+				layoutEventPacket("e2", "旧事件", "旧摘要", layoutMemory("m3", "三", now)),
+			},
+			ctxflow.TypeMemory: {
+				{ID: "fm1", Type: ctxflow.TypeMemory, Text: "自由记忆", Meta: retrieval.EntityMeta{Content: "自由记忆", Topic: "生活"}},
+			},
+		},
+		Trace: &ctxflow.RetrieveTrace{Providers: []ctxflow.ProviderTrace{{Name: retrieval.EventSourceName}}},
+	}
+	snap := &ctxresource.Snapshot{V: 1, Events: []ctxresource.Event{{
+		EventID: "e1", Title: "Mac 磁盘清理",
+		Memories: []ctxresource.Memory{{ID: "m1", Text: "一"}},
+	}, {
+		EventID: "e2", Title: "旧事件",
+		Memories: []ctxresource.Memory{{ID: "m3", Text: "三"}},
+	}}}
+	req := &RunRequest{UserID: "u1", ConversationID: "c1", DefaultResourceSnapshot: snap}
+	inj := o.buildResourceInject(context.Background(), req, rr)
+	if inj == nil || len(inj.Entries) != 3 {
+		t.Fatalf("expected e1(剩 m2)+e2(保留摘要)+自由记忆: %+v", inj)
+	}
+	if e := inj.Entries[0]; e.EventID != "e1" || len(e.Memories) != 1 || e.Memories[0].ID != "m2" {
+		t.Fatalf("e1 should drop system-visible m1 only: %+v", e)
+	}
+	if e := inj.Entries[1]; e.EventID != "e2" || e.Summary != "旧摘要" || len(e.Memories) != 0 {
+		t.Fatalf("e2 should keep summary and drop system-visible m3: %+v", e)
+	}
+	if inj.Entries[2].Kind != ctxresource.KindMemory || inj.Entries[2].Memory.ID != "fm1" {
+		t.Fatalf("free memory entry should survive: %+v", inj.Entries[2])
+	}
+
+	// 全部 hit 记忆都在 system 里且无 summary → 事件条目整条丢弃；只剩自由记忆仍返回。
+	rrAllVisible := &ctxflow.RetrieveResult{
+		Packets: map[string][]retrieval.ContextPacket{
+			ctxflow.TypeEvent: {
+				layoutEventPacket("e1", "Mac 磁盘清理", "", layoutMemory("m1", "一", now), layoutMemory("m2", "二", now)),
+			},
+			ctxflow.TypeMemory: {
+				{ID: "fm2", Type: ctxflow.TypeMemory, Text: "另一条自由记忆", Meta: retrieval.EntityMeta{Content: "另一条自由记忆", Topic: "生活"}},
+			},
+		},
+		Trace: &ctxflow.RetrieveTrace{Providers: []ctxflow.ProviderTrace{{Name: retrieval.EventSourceName}}},
+	}
+	snapAll := &ctxresource.Snapshot{V: 1, Events: []ctxresource.Event{{
+		EventID: "e1", Title: "Mac 磁盘清理",
+		Memories: []ctxresource.Memory{{ID: "m1", Text: "一"}, {ID: "m2", Text: "二"}},
+	}}}
+	reqAll := &RunRequest{UserID: "u1", ConversationID: "c1", DefaultResourceSnapshot: snapAll}
+	inj = o.buildResourceInject(context.Background(), reqAll, rrAllVisible)
+	if inj == nil || len(inj.Entries) != 1 || inj.Entries[0].Kind != ctxresource.KindMemory || inj.Entries[0].Memory.ID != "fm2" {
+		t.Fatalf("fully duplicated hit with no summary should be dropped, keeping free memory: %+v", inj)
+	}
+	// 快照为 nil（渲染降级/旧调用）不过滤，保持原行为。
+	unfiltered := o.buildResourceInject(context.Background(), &RunRequest{UserID: "u1", ConversationID: "c1"}, rrAllVisible)
+	if unfiltered == nil || len(unfiltered.Entries) != 2 || len(unfiltered.Entries[0].Memories) != 2 {
+		t.Fatalf("nil snapshot should not filter: %+v", unfiltered)
+	}
+	// 快照里没有该事件记忆时不过滤。
+	otherSnap := &ctxresource.Snapshot{V: 1, Events: []ctxresource.Event{{EventID: "e9", Memories: []ctxresource.Memory{{ID: "mx", Text: "x"}}}}}
+	kept := o.buildResourceInject(context.Background(), &RunRequest{UserID: "u1", ConversationID: "c1", DefaultResourceSnapshot: otherSnap}, rrAllVisible)
+	if kept == nil || len(kept.Entries) != 2 || len(kept.Entries[0].Memories) != 2 {
+		t.Fatalf("unrelated snapshot should not filter: %+v", kept)
+	}
+	// 空事件条目的过滤保护：直接调 filterInjectAgainstSnapshot 覆盖 inj=nil / 空条目 / 无记忆快照。
+	if got := filterInjectAgainstSnapshot(nil, snap); got != nil {
+		t.Fatalf("nil inject: %+v", got)
+	}
+	if got := filterInjectAgainstSnapshot(&ctxresource.Inject{V: 1}, snap); got == nil || len(got.Entries) != 0 {
+		t.Fatalf("empty inject should pass through: %+v", got)
+	}
+	if got := filterInjectAgainstSnapshot(&ctxresource.Inject{V: 1, Entries: []ctxresource.InjectEntry{{Kind: ctxresource.KindEvent, EventID: "e1"}}}, snap); got != nil {
+		t.Fatalf("empty event entry should be dropped: %+v", got)
+	}
+	noMemSnap := &ctxresource.Snapshot{V: 1, Events: []ctxresource.Event{{EventID: "e1"}}}
+	src := &ctxresource.Inject{V: 1, Entries: []ctxresource.InjectEntry{{Kind: ctxresource.KindEvent, EventID: "e1", Memories: []ctxresource.Memory{{ID: "m1", Text: "一"}}}}}
+	if got := filterInjectAgainstSnapshot(src, noMemSnap); got == nil || len(got.Entries) != 1 {
+		t.Fatalf("snapshot without memories should not filter: %+v", got)
+	}
+}
+
 func TestResourceConfirmHelpers(t *testing.T) {
 	inj := &ctxresource.Inject{V: 1, Entries: []ctxresource.InjectEntry{
 		{Kind: ctxresource.KindMemory, Reason: ctxresource.ReasonRelevance, Memory: &ctxresource.Memory{ID: "m1", Text: "x"}},

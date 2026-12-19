@@ -105,6 +105,7 @@ func (o *Orchestrator) buildResourceInject(ctx context.Context, req *RunRequest,
 		}
 		inj.Entries = append(inj.Entries, deltas...)
 	}
+	inj = filterInjectAgainstSnapshot(inj, req.DefaultResourceSnapshot)
 	if inj == nil || len(inj.Entries) == 0 {
 		return nil
 	}
@@ -113,6 +114,46 @@ func (o *Orchestrator) buildResourceInject(ctx context.Context, req *RunRequest,
 		return nil
 	}
 	return norm
+}
+
+// filterInjectAgainstSnapshot 去掉本轮 system 资源快照（含 checkpoint resource_extra 合并）已包含的
+// 事件记忆，避免 hit 等条目重复注入当前 user 小资源区；过滤后既无 summary 也无 memories 的事件条目丢弃。
+func filterInjectAgainstSnapshot(inj *ctxresource.Inject, snap *ctxresource.Snapshot) *ctxresource.Inject {
+	if inj == nil || snap == nil || len(inj.Entries) == 0 {
+		return inj
+	}
+	visible := make(map[string]bool)
+	for i := range snap.Events {
+		for j := range snap.Events[i].Memories {
+			if id := snap.Events[i].Memories[j].ID; id != "" {
+				visible[id] = true
+			}
+		}
+	}
+	if len(visible) == 0 {
+		return inj
+	}
+	entries := make([]ctxresource.InjectEntry, 0, len(inj.Entries))
+	for i := range inj.Entries {
+		e := inj.Entries[i]
+		if e.Kind == ctxresource.KindEvent {
+			kept := make([]ctxresource.Memory, 0, len(e.Memories))
+			for _, m := range e.Memories {
+				if !visible[m.ID] {
+					kept = append(kept, m)
+				}
+			}
+			e.Memories = kept
+			if strings.TrimSpace(e.Summary) == "" && len(e.Memories) == 0 {
+				continue
+			}
+		}
+		entries = append(entries, e)
+	}
+	if len(entries) == 0 {
+		return nil
+	}
+	return &ctxresource.Inject{V: inj.V, Entries: entries}
 }
 
 // buildPinnedDeltaEntries 计算已关注事件尚未投递给本会话的新增记忆。

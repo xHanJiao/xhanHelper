@@ -796,21 +796,47 @@ func TestBuildUserMessage_FiltersEmptyMemoriesAndKeepsExtraConsistent(t *testing
 }
 
 func TestApplyResourceInjectValidatesBeforeRenderAndWrite(t *testing.T) {
-	// 非法 inject：整包拒绝（xml 不拼、extra 不写）
+	// 非法 inject（含一个合法 memory + 一个非法 event）：整包拒绝（xml 不拼、extra 不写、accepted=nil）
 	msg := &model.Message{ID: "m-bad"}
-	bad := &ctxresource.Inject{V: 2, Entries: []ctxresource.InjectEntry{{Kind: ctxresource.KindMemory, Reason: ctxresource.ReasonRelevance, Memory: &ctxresource.Memory{ID: "m", Text: "t"}}}}
-	if out := applyResourceInject(msg, bad, "c1"); out != "" {
-		t.Fatalf("invalid inject should not render: %q", out)
+	bad := &ctxresource.Inject{V: 1, Entries: []ctxresource.InjectEntry{
+		{Kind: ctxresource.KindMemory, Reason: ctxresource.ReasonRelevance, Memory: &ctxresource.Memory{ID: "m-valid", Text: "有效"}},
+		{Kind: ctxresource.KindEvent, Reason: ctxresource.ReasonHit, EventID: ""},
+	}}
+	accepted, out := applyResourceInject(msg, bad, "c1")
+	if accepted != nil || out != "" {
+		t.Fatalf("invalid inject should be rejected entirely: accepted=%+v out=%q", accepted, out)
 	}
 	if msg.Extra != nil {
 		t.Fatalf("invalid inject should not write extra: %q", *msg.Extra)
 	}
+	// 被拒 inject 不得触发 confirm_count 更新：调用方只对 accepted 记账。
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "reject-confirm.db")), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&model.UserMemory{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.UserMemory{ID: "m-valid", UserID: "u1", MemoryKey: "k", ContentHash: "h", MemoryValue: "有效"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	o := &Orchestrator{memRepo: service.NewUserMemoryRepo(db)}
+	o.recordResourceInjectMemories(accepted) // accepted=nil → no-op
+	var gotMem model.UserMemory
+	if err := db.First(&gotMem, "id = ?", "m-valid").Error; err != nil || gotMem.ConfirmCount != 0 {
+		t.Fatalf("rejected inject must not update confirm_count: %+v err=%v", gotMem, err)
+	}
+	// 版本非法同样整包拒绝
+	badVer := &ctxresource.Inject{V: 2, Entries: []ctxresource.InjectEntry{{Kind: ctxresource.KindMemory, Reason: ctxresource.ReasonRelevance, Memory: &ctxresource.Memory{ID: "m-valid", Text: "t"}}}}
+	if accepted, out := applyResourceInject(&model.Message{}, badVer, "c1"); accepted != nil || out != "" {
+		t.Fatalf("bad version inject should be rejected: %+v %q", accepted, out)
+	}
 	// 合法 inject：渲染与 extra 同源
 	good := &ctxresource.Inject{V: 1, Entries: []ctxresource.InjectEntry{{Kind: ctxresource.KindMemory, Reason: ctxresource.ReasonRelevance, Memory: &ctxresource.Memory{ID: "m1", Text: "有效"}}}}
 	msg2 := &model.Message{ID: "m-good"}
-	out := applyResourceInject(msg2, good, "c1")
-	if out == "" || !strings.HasPrefix(out, "<resource_zone>") {
-		t.Fatalf("valid inject should render: %q", out)
+	accepted, out = applyResourceInject(msg2, good, "c1")
+	if accepted == nil || out == "" || !strings.HasPrefix(out, "<resource_zone>") {
+		t.Fatalf("valid inject should be accepted/rendered: %+v %q", accepted, out)
 	}
 	inj, err := GetResourceInject(msg2)
 	if err != nil || inj == nil || inj.Entries[0].Memory.ID != "m1" {
@@ -820,7 +846,7 @@ func TestApplyResourceInjectValidatesBeforeRenderAndWrite(t *testing.T) {
 		t.Fatalf("render differs from extra: %q vs %q", out, ctxresource.RenderInject(inj))
 	}
 	// nil inject no-op
-	if applyResourceInject(&model.Message{}, nil, "c1") != "" {
+	if accepted, out := applyResourceInject(&model.Message{}, nil, "c1"); accepted != nil || out != "" {
 		t.Fatal("nil inject should no-op")
 	}
 }

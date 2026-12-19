@@ -14,7 +14,6 @@ import (
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
-	"xhan-helper/internal/activity"
 	"xhan-helper/internal/llm"
 	"xhan-helper/internal/llmcost"
 	"xhan-helper/internal/model"
@@ -1073,7 +1072,7 @@ func TestMaybeTriggerAutoCompactionForTurn_FullPath(t *testing.T) {
 
 		// failed outcome（回退估算本身 > 阈值 10，只差 failed 拦截）
 		st := mkState(mock)
-		st.outcome = activity.OutcomeFailed
+		st.failed = true
 		o.maybeTriggerAutoCompactionForTurn(context.Background(), req, st)
 
 		// ctx canceled
@@ -1201,7 +1200,6 @@ func TestRunOneRound_OverflowRetriesOnceAndDegradesCurrentTurn(t *testing.T) {
 		},
 		userMsgID:    "cur",
 		turnStartIdx: 0,
-		outcome:      activity.OutcomeCompleted,
 	}
 	req := &RunRequest{UserID: "u1", ConversationID: "c-round", Mode: "work"}
 	events := make(chan *llm.StreamEvent, 16)
@@ -1339,7 +1337,6 @@ func TestRunOneRound_StreamErrorFrameOverflowsRetriesOnce(t *testing.T) {
 		msgs:         []llm.Message{{Role: "user", Content: "当前问题"}},
 		userMsgID:    "cur",
 		turnStartIdx: 0,
-		outcome:      activity.OutcomeCompleted,
 	}
 	events := make(chan *llm.StreamEvent, 16)
 	done := o.runOneRound(context.Background(), events, oc, &RunRequest{UserID: "u1", ConversationID: "c-stream", Mode: "work"}, "SYS", nil, state, 0)

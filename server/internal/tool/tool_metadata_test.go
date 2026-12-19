@@ -10,7 +10,7 @@ func TestToolMetadataContracts(t *testing.T) {
 		&DocumentTool{}, &EventTool{}, &GetSummaryTool{},
 		&HTMLArtifactTool{}, &ImageGenTool{}, &ImageTool{}, &MessageSearchTool{},
 		&NoteTool{}, &PlanTool{}, &ProfileTool{}, &RecordMemoryTool{},
-		&ReminderTool{}, &TaskTool{}, &UnifiedSearchTool{}, &UserActionLogTool{},
+		&ReminderTool{}, &TaskTool{}, &UnifiedSearchTool{},
 		&WebTool{},
 	}
 	for _, tl := range tools {

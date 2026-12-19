@@ -8,7 +8,6 @@ import (
 
 	"gorm.io/gorm"
 
-	"xhan-helper/internal/activity"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/util"
 )
@@ -16,18 +15,12 @@ import (
 // UserMemoryRepo — 用户记忆数据访问
 type UserMemoryRepo struct {
 	db *gorm.DB
-	// activity 仅供 BatchDelete 显式埋点（批量删除是唯一拿不到逐行 PK 的例外）；
-	// 其余变更事件由 activity.RegisterChangeCallbacks 的回调统一发。
-	activity *activity.Store
 }
 
 // NewUserMemoryRepo 创建 UserMemoryRepo
 func NewUserMemoryRepo(db *gorm.DB) *UserMemoryRepo {
 	return &UserMemoryRepo{db: db}
 }
-
-// SetActivity 注入活动埋点 sink（nil = 不采集）。
-func (r *UserMemoryRepo) SetActivity(s *activity.Store) { r.activity = s }
 
 // Create 创建新记忆
 func (r *UserMemoryRepo) Create(ctx context.Context, m *model.UserMemory) error {
@@ -77,30 +70,12 @@ func (r *UserMemoryRepo) Delete(ctx context.Context, id string) error {
 }
 
 // BatchDelete 批量删除记忆（按 ID + 用户过滤）。
-// 一条 SQL 删多行，变更回调拿不到逐行 PK，故显式抑制回调并自行逐条发事件。
 func (r *UserMemoryRepo) BatchDelete(ctx context.Context, ids []string, userID string) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	// 先取实际命中的 id：用户可控的 req.IDs 里可能混入不存在/他人的 id，
-	// 对没删掉的 id 发事件就是幻影（回调路径靠 RowsAffected==0 防，这条自埋点路径得自己防）。
-	var hit []string
-	if err := r.db.WithContext(ctx).Model(&model.UserMemory{}).
-		Where("id IN ? AND user_id = ?", ids, userID).
-		Pluck("id", &hit).Error; err != nil {
-		return err
-	}
-	if err := r.db.WithContext(activity.WithNoEvent(ctx)).
-		Where("id IN ? AND user_id = ?", ids, userID).Delete(&model.UserMemory{}).Error; err != nil {
-		return err
-	}
-	for _, id := range hit {
-		r.activity.EmitChange(ctx, activity.TypeMemoryEntityChanged, "", map[string]any{
-			"memory_id": id,
-			"op":        "delete",
-		})
-	}
-	return nil
+	return r.db.WithContext(ctx).
+		Where("id IN ? AND user_id = ?", ids, userID).Delete(&model.UserMemory{}).Error
 }
 
 // ListIDsBySourceConvs 取出这些会话写下的记忆 id（无痕销毁用）。
@@ -115,12 +90,12 @@ func (r *UserMemoryRepo) ListIDsBySourceConvs(ctx context.Context, convIDs []str
 }
 
 // DeleteIDs 按 id 删记忆行（调用方已清完派生数据）。
-// 无痕销毁专用：系统内部清理，不发实体变更事件（与 BeginPurge 的处理一致）。
+// 无痕销毁专用：系统内部清理。
 func (r *UserMemoryRepo) DeleteIDs(ctx context.Context, ids []string) (int64, error) {
 	if len(ids) == 0 {
 		return 0, nil
 	}
-	res := r.db.WithContext(activity.WithNoEvent(ctx)).Where("id IN ?", ids).Delete(&model.UserMemory{})
+	res := r.db.WithContext(ctx).Where("id IN ?", ids).Delete(&model.UserMemory{})
 	return res.RowsAffected, res.Error
 }
 

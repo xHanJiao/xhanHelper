@@ -6,7 +6,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"xhan-helper/internal/activity"
 	"xhan-helper/internal/agent"
 	"xhan-helper/internal/agent/ctxflow"
 	"xhan-helper/internal/agent/promptbuilder"
@@ -19,10 +18,7 @@ import (
 )
 
 // InitAgents 创建 Retrieval Sources、Orchestrator、CronRunner
-func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClients *app.LLMClients, tools *ToolsBundle, vs *agent.VectorStore, activityStore *activity.Store) *AgentBundle {
-	// 活动埋点：工具调度器统一收口 tool.call.*（store 为 nil 时不采集）
-	tools.Registry.SetActivityStore(activityStore)
-
+func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClients *app.LLMClients, tools *ToolsBundle, vs *agent.VectorStore) *AgentBundle {
 	// --- Retrieval Sources ---
 	memDecayer := retrieval.NewTimeDecay(cfg.Retrieval.Memory.FreshnessDecay)
 	noteDecayer := retrieval.NewTimeDecay(cfg.Retrieval.Note.FreshnessDecay)
@@ -181,7 +177,6 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 		DB:                repos.DB,
 		VacuumThreshold:   int64(cfg.Vector.VacuumFreeThresholdMB) << 20,
 		DocRepo:           repos.Document,
-		Activity:          activityRecomputer(activityStore),
 		ProfileRewriter:   profileRewriter,
 	})
 
@@ -279,7 +274,6 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 		BackgroundTasksDisabled:   cfg.Server.BackgroundTasksDisabled(),
 		ProfileFactRepo:           repos.UserProfileFact,
 		ImageStore:                infra.ImageStore,
-		Activity:                  activityStore,
 	})
 
 	if !cfg.Server.BackgroundTasksDisabled() {
@@ -373,13 +367,4 @@ func applyRetrieveConfig(cfg *ctxflow.RetrieveConfig, rc config.RetrievalConfig)
 	if rc.Event.Limit > 0 {
 		cfg.Event.Limit = rc.Event.Limit
 	}
-}
-
-// activityRecomputer 把 *activity.Store 转成调度器要的接口；未启用（typed nil）时返回 nil，
-// 否则 typed-nil 进接口后 != nil，"未启用"判定会失效（ticker/倒计时照跑）。
-func activityRecomputer(s *activity.Store) agent.ActivityRecomputer {
-	if s == nil {
-		return nil
-	}
-	return s
 }

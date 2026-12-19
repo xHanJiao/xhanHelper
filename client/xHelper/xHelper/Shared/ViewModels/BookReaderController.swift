@@ -162,7 +162,6 @@ final class BookReaderController: ObservableObject {
     private let annotationWriteQueue = DispatchQueue(label: "xhanHelper.book.annotations.write")
     /// 书签写盘串行队列（理由同批注）
     private let bookmarkWriteQueue = DispatchQueue(label: "xhanHelper.book.bookmarks.write")
-    private var readTrace: BookActivity.ReadTrace?
     private let settings: BookReadingSettings
 
     init(book: BookMeta, settings: BookReadingSettings) {
@@ -267,17 +266,9 @@ final class BookReaderController: ObservableObject {
         loadSection(sectionIndex, offset: pendingOffset, anchor: nil)
         let focused = webView.map { $0.window?.firstResponder === $0 } ?? false
         LogBuffer.shared.info("书阅读器：页面就绪，正文是否第一响应者=\(focused ? "是" : "否（键盘进不来）")")
-        // WebView 重建会让 ready 再来一次：先收旧区间，否则旧的 started 永远配不上 ended
-        if let old = readTrace {
-            ActivityClient.emit(old.ended(outcome: "ok", chapter: chapterIndex,
-                                          progressPct: bookProgress * 100))
-        }
-        let trace = BookActivity.ReadTrace(bookID: book.id)
-        readTrace = trace
-        ActivityClient.emit(trace.started(chapter: chapterIndex, progressPct: bookProgress * 100))
     }
 
-    /// 离开阅读页 / app 失焦：收进度、收阅读区间（回来再开新区间）。
+    /// 离开阅读页 / app 失焦：把当前进度写下去。
     func pauseReading() {
         saveTask?.cancel()
         // 先把内存里的位置写下去：离开时 WebView 正在被拆，异步取位置经常拿不到值，
@@ -287,18 +278,6 @@ final class BookReaderController: ObservableObject {
             guard let self else { return }
             self.persistProgress(offset: offset)
         }
-        guard let trace = readTrace else { return }
-        ActivityClient.emit(trace.ended(outcome: "ok", chapter: chapterIndex,
-                                        progressPct: bookProgress * 100))
-        readTrace = nil
-    }
-
-    /// 回到前台且仍在阅读页：开一段新的阅读区间（design §八）
-    func resumeReading() {
-        guard readTrace == nil, isReady else { return }
-        let trace = BookActivity.ReadTrace(bookID: book.id)
-        readTrace = trace
-        ActivityClient.emit(trace.started(chapter: chapterIndex, progressPct: bookProgress * 100))
     }
 
     /// 离开阅读页
@@ -682,7 +661,6 @@ final class BookReaderController: ObservableObject {
         annotations = allAnnotations
         publishAnnotations()
         saveAnnotations()
-        ActivityClient.emit(BookActivity.annotationSaved(bookID: book.id, annotationID: item.id))
     }
 
     /// 超长批注截断并告知（静默截断等于悄悄改用户写的东西）
@@ -701,7 +679,6 @@ final class BookReaderController: ObservableObject {
         annotations = allAnnotations
         publishAnnotations()
         saveAnnotations()
-        ActivityClient.emit(BookActivity.annotationSaved(bookID: book.id, annotationID: id))
     }
 
     private func remove(id: String) {
@@ -710,7 +687,6 @@ final class BookReaderController: ObservableObject {
         if focusedAnnotationID == id { focusedAnnotationID = nil }
         publishAnnotations()
         saveAnnotations()
-        ActivityClient.emit(BookActivity.annotationDeleted(bookID: book.id, annotationID: id))
     }
 
     // MARK: - 书签

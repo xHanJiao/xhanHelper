@@ -10,7 +10,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"xhan-helper/internal/activity"
 	"xhan-helper/internal/llm"
 	"xhan-helper/internal/llmcost"
 	"xhan-helper/internal/model"
@@ -135,7 +134,7 @@ func (o *Orchestrator) maybeTriggerAutoCompactionForTurn(ctx context.Context, re
 		return
 	}
 	state.autoCompactChecked = true
-	if ctx.Err() != nil || state.outcome == activity.OutcomeFailed {
+	if ctx.Err() != nil || state.failed {
 		return
 	}
 	if o.compRepo == nil || o.compactionThreshold <= 0 || o.compactionDisabled || o.subMsgRepo == nil {

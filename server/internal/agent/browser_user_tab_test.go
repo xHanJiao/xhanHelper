@@ -137,11 +137,11 @@ func TestWorkerBrowserGroupIncludesWebAndUI(t *testing.T) {
 	if webCount != 1 {
 		t.Errorf("content+browser 同开时 web 应只出现一份，got %d", webCount)
 	}
-	if len(workerGroupOrder) != 5 {
-		t.Errorf("仍是 5 个工具组: %v", workerGroupOrder)
+	if len(workerGroupOrder) != 4 {
+		t.Errorf("仍是 4 个工具组: %v", workerGroupOrder)
 	}
-	if len(workerGroupSpecs) != 5 {
-		t.Errorf("workerGroupSpecs 仍是 5 组: %d", len(workerGroupSpecs))
+	if len(workerGroupSpecs) != 4 {
+		t.Errorf("workerGroupSpecs 仍是 4 组: %d", len(workerGroupSpecs))
 	}
 }
 

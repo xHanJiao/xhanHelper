@@ -85,8 +85,6 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
     /// `conversationId#tabId`（缺失 conversationId 时退回 `fallbackOwner#tabId`）。
     /// 同对话同标签首次确认后，换新 task 不再弹；换对话/换标签/重启 App 重新确认。
     private var userTabGrants: Set<String> = []
-    /// owner -> 最近一次 agent 工具调用的会话上下文：浏览事件据此挂会话/轮次/父 bridge 事件。
-    private var agentActivityContexts: [String: AgentActivityContext] = [:]
     /// 待人工处理的手递手标签：owner -> (tabId, 升级时间)（验证码/登录墙，检测驱动）。
     /// 带时间戳是为了超时兜底：子任务一死、无人 resolve 时，过期后自动放开回收豁免。
     private var pendingHandoff: [String: (tabId: String, at: Date)] = [:]
@@ -306,13 +304,6 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
             executionQueue.release()
             let elapsed = Int(Date().timeIntervalSince(start) * 1000)
             print("[Browser] execute done: \(tool) elapsed=\(elapsed)ms")
-        }
-        // agent 调用：记下该 owner 的会话上下文，供后续该标签的浏览事件挂会话/轮次/父 bridge 事件。
-        if let owner = context.owner {
-            agentActivityContexts[owner] = AgentActivityContext(
-                conversationId: context.conversationId,
-                turnId: context.turnId,
-                bridgeEventId: context.bridgeEventId)
         }
         return await runExecute(tool: tool, arguments: arguments, context: context)
     }
@@ -2405,14 +2396,6 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
     /// 清理 webView 所有资源：停止加载与媒体 → 失效 KVO → 移除注入脚本/规则 → 断开 delegate → 移除视图层级。
     /// 有活跃下载时由调用方先取消下载（forceCancelDownloads）后调用。
     private func tearDownWebView(_ session: TabSession) {
-        #if os(macOS)
-        // 活动埋点：关标签时收掉悬挂的 nav 与当前页 dwell
-        if var browser = session.activityBrowser {
-            let events = browser.closed(pageTitle: session.page.title)
-            ActivityClient.emit(events)
-            session.activityBrowser = nil // 已收尾：置空挡将来多出的 teardown 调用点双发 dwell
-        }
-        #endif
         session.cleanupObservations()
         if let webView = session.webView {
             session.page.stopLoading()
@@ -3071,12 +3054,6 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
 
     /// tab 标题跟随页面标题
     private func bindSessionTitle(session: TabSession, tabId: String) {
-        #if os(macOS)
-        // 只在首次绑定建一次：将来若对已有 session 二次 bind，不能把 dwell/nav 状态静默重置。
-        if session.activityBrowser == nil {
-            session.activityBrowser = ActivityBrowserState(tabId: tabId)
-        }
-        #endif
         session.onTitleChange = { [weak self] title in
             self?.rightSidebar?.updateTabTitle(id: tabId, title: title)
         }
@@ -3118,17 +3095,6 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
             url: url.absoluteString,
             host: host
         )
-        #if os(macOS)
-        // 活动埋点：nav.started/ended 与 page.dwell（URL 脱敏在状态机里做）
-        if var browser = session.activityBrowser {
-            browser.setAgentContext(session.owner.flatMap { agentActivityContexts[$0] })
-            let events = browser.urlChanged(
-                url: url.absoluteString, host: host, owner: session.owner,
-                finished: phase == .finished, pageTitle: session.page.title)
-            session.activityBrowser = browser
-            ActivityClient.emit(events)
-        }
-        #endif
     }
 
     /// 空白 tab 落到真实站点、但站点规则要求换内核：在**同一个 tab 里**把页面换成对的引擎。
@@ -3533,8 +3499,6 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
         /// 标签归属（client_tool_call owner 下发）："main:<convID>" / "subagent:<convID>"，nil=用户标签。
         /// 并发子任务共享浏览器实例，close_tab 保护只允许关闭同归属标签（防互相踩踏）。
         var owner: String?
-        /// 活动埋点的浏览状态机（每个标签一个；macOS 本地模式才接线）。
-        var activityBrowser: ActivityBrowserState?
         /// 最后一次被激活/访问的时间（用于空闲超时判断）
         var lastAccessedAt = Date()
 
@@ -4226,7 +4190,6 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
                 resumeLoad(msg, reason: "didFail")
                 captureDiagnostics(type: .navigationFailed, errorCode: (error as NSError).code, errorDescription: msg)
                 onNavigationError?(msg)
-                emitNavFailed(error)
             }
         }
 
@@ -4241,19 +4204,7 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
                 resumeLoad("加载失败: \(msg)", reason: "didFailProvisional")
                 captureDiagnostics(type: .navigationFailed, errorCode: code, errorDescription: msg)
                 onNavigationError?("加载失败: \(msg)")
-                emitNavFailed(error)
             }
-        }
-
-        /// 活动埋点：把加载失败收成 `browser.nav.ended`（outcome=failed）。两处 didFail 共用。
-        private func emitNavFailed(_ error: Error) {
-            #if os(macOS)
-            guard var browser = activityBrowser else { return }
-            let ns = error as NSError
-            let events = browser.navFailed(errorType: "\(ns.domain)/\(ns.code)", pageTitle: page.title)
-            activityBrowser = browser
-            ActivityClient.emit(events)
-            #endif
         }
 
         // MARK: - WKDownloadDelegate（用户点击触发的下载）

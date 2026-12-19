@@ -151,7 +151,6 @@ const tasks = computed(() => {
     { name: '图片清理', time: h.image_cleanup_remaining },
     { name: '向量逐出', time: h.vector_evict_remaining },
     { name: '回收站清理', time: h.doc_cleanup_remaining },
-    { name: '活动重算', time: h.activity_recompute_remaining },
     { name: '画像重写', time: h.profile_rewrite_remaining }
   ]
 })
@@ -465,7 +464,6 @@ onUnmounted(() => {
                 </div>
                 <div v-if="!toolRows.length" class="empty-row">今日暂无工具调用</div>
               </div>
-              <div class="foot-note">仅服务端工具；客户端工具见 activity 埋点。</div>
             </NCard>
           </div>
 

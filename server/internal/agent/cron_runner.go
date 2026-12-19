@@ -10,7 +10,6 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
-	"xhan-helper/internal/activity"
 	"xhan-helper/internal/config"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
@@ -25,7 +24,6 @@ type HookStatus struct {
 	ImageCleanupRemaining   string                         `json:"image_cleanup_remaining"`
 	VectorEvictRemaining    string                         `json:"vector_evict_remaining"`
 	DocCleanupRemaining     string                         `json:"doc_cleanup_remaining"`
-	ActivityRemaining       string                         `json:"activity_recompute_remaining"`
 	ProfileRewriteRemaining string                         `json:"profile_rewrite_remaining"`
 }
 
@@ -38,7 +36,7 @@ const (
 // profileRewriteEvery — 画像每周重写的检查节拍（每天看一次是否到期）。
 const profileRewriteEvery = 24 * time.Hour
 
-// CronRunner — 后台任务调度器（会话后处理、归档、清理、活动埋点重算等）
+// CronRunner — 后台任务调度器（会话后处理、归档、清理、画像重写等）
 type CronRunner struct {
 	userRepo          *service.UserRepo
 	delayedTaskRepo   *service.DelayedTaskRepo
@@ -61,7 +59,6 @@ type CronRunner struct {
 	db                *gorm.DB              // VACUUM 用（SQLite 空闲页回收）
 	vacuumThreshold   int64                 // 空闲页超此字节才 VACUUM；<=0 关闭
 	docRepo           *service.DocumentRepo // 回收站过期文档物理清理
-	activity          ActivityRecomputer    // 活动埋点派生重算（events.db；nil = 未启用）
 	profileRewriter   *ProfileConsolidator  // 画像每周整合重写；nil = 不启用
 
 	// 钩子状态追踪
@@ -70,20 +67,10 @@ type CronRunner struct {
 	imageCleanupNext      time.Time
 	evictNext             time.Time
 	docCleanupNext        time.Time
-	activityNext          time.Time
 	profileRewriteNext    time.Time
 	sessionEndRunning     bool
 	imageRunning          bool
 	profileRewriteRunning bool
-}
-
-// ActivityRecomputer 是 activity.Store 暴露给调度器的重算口子（避免直接依赖，便于测试替身）。
-type ActivityRecomputer interface {
-	Recompute() error
-	// RecomputeDue 报告派生数据是否已过期（规则版本变了 / 距上次重算超过 maxAge / 从未算过）。启动补算前先问它。
-	RecomputeDue(maxAge time.Duration) (bool, error)
-	// CleanupExpired 按保留期硬删明细（附表 B §6，90 天）；返回删除的事件数。
-	CleanupExpired(retentionDays int) (int64, error)
 }
 
 // CronRunnerConfig — 调度器依赖配置
@@ -109,7 +96,6 @@ type CronRunnerConfig struct {
 	DB                *gorm.DB              // VACUUM 用；nil = 不回收
 	VacuumThreshold   int64                 // 空闲页超此字节才 VACUUM；<=0 关闭
 	DocRepo           *service.DocumentRepo // 回收站过期文档物理清理
-	Activity          ActivityRecomputer    // 活动埋点派生重算；nil = 未启用
 	ProfileRewriter   *ProfileConsolidator  // 画像每周整合重写；nil = 不启用
 }
 
@@ -146,7 +132,6 @@ func NewCronRunner(cfg *CronRunnerConfig) *CronRunner {
 		db:                cfg.DB,
 		vacuumThreshold:   cfg.VacuumThreshold,
 		docRepo:           cfg.DocRepo,
-		activity:          cfg.Activity,
 		profileRewriter:   cfg.ProfileRewriter,
 	}
 }
@@ -179,67 +164,11 @@ func (cr *CronRunner) setDocCleanupNext(t time.Time) {
 	cr.mu.Unlock()
 }
 
-// setActivityNext 更新活动埋点重算下次触发时间
-func (cr *CronRunner) setActivityNext(t time.Time) {
-	cr.mu.Lock()
-	cr.activityNext = t
-	cr.mu.Unlock()
-}
-
 // setProfileRewriteNext 更新画像重写下次检查时间
 func (cr *CronRunner) setProfileRewriteNext(t time.Time) {
 	cr.mu.Lock()
 	cr.profileRewriteNext = t
 	cr.mu.Unlock()
-}
-
-// checkActivityOnStart 启动时只报告派生层状态并做保留期清理，不跑全量重建。
-// 重建改由墙钟夜间窗口触发：重启不再打断/重跑重建，部署也不会制造读 IO 尖峰
-// （2026-11-30 连续重启把重建反复打断，见 docs/bugs/079）。
-func (cr *CronRunner) checkActivityOnStart() {
-	if cr.activity == nil {
-		return
-	}
-	due, err := cr.activity.RecomputeDue(activity.RecomputeMaxAge)
-	if err != nil {
-		// 判不出来不重建也不阻断启动：派生数据晚一轮，比在库可能异常时再压一次全表安全。
-		log.Printf("[cron] activity 状态读取失败（不影响服务）: %v", err)
-	} else if due {
-		log.Printf("[cron] activity 派生数据已过期，等 %s 墙钟窗口重算",
-			activity.NextRecomputeAt(time.Now()).Format("2006-01-02 15:04"))
-	} else {
-		log.Printf("[cron] activity 派生数据新鲜，下次重算 %s",
-			activity.NextRecomputeAt(time.Now()).Format("2006-01-02 15:04"))
-	}
-	// 清理不受新鲜度闸门约束：重启节奏 < 24h 时 ticker 永远等不到，90 天硬删必须每次启动都跑。
-	cr.cleanupActivity()
-}
-
-// recomputeActivity 执行一次墙钟夜间全量重算，随后跑保留期清理。
-// 全量重建：派生层「清空 + 重建」，幂等、有界（events 90 天保留）。
-// 失败仅记日志不打断调度；下一个墙钟窗口再试。
-func (cr *CronRunner) recomputeActivity(ctx context.Context) {
-	if cr.activity == nil {
-		return
-	}
-	if err := cr.activity.Recompute(); err != nil {
-		log.Printf("[cron] activity Recompute error: %v", err)
-	}
-	cr.cleanupActivity()
-}
-
-// cleanupActivity 按保留期硬删明细（附表 B §6：90 天）。
-// 与重算解耦：重算受新鲜度闸门约束，清理每次节拍/启动都跑（两者都是全表级、共用写锁）。
-func (cr *CronRunner) cleanupActivity() {
-	if cr.activity == nil {
-		return
-	}
-	n, err := cr.activity.CleanupExpired(activity.EventRetentionDays)
-	if err != nil {
-		log.Printf("[cron] activity CleanupExpired error: %v", err)
-	} else if n > 0 {
-		log.Printf("[cron] activity cleanup: removed %d events (>%dd)", n, activity.EventRetentionDays)
-	}
 }
 
 // GetHookStatus 返回当前钩子状态快照
@@ -264,9 +193,6 @@ func (cr *CronRunner) GetHookStatus() HookStatus {
 	s.ImageCleanupRemaining = remainingLabel(cr.imageCleanupNext, now)
 	s.VectorEvictRemaining = remainingLabel(cr.evictNext, now)
 	s.DocCleanupRemaining = remainingLabel(cr.docCleanupNext, now)
-	if cr.activity != nil {
-		s.ActivityRemaining = remainingLabel(cr.activityNext, now)
-	}
 	if cr.profileRewriter != nil {
 		s.ProfileRewriteRemaining = remainingLabel(cr.profileRewriteNext, now)
 	}
@@ -431,22 +357,6 @@ func (cr *CronRunner) Start(ctx context.Context) {
 		cr.setDocCleanupNext(time.Time{})
 	}
 
-	// 活动埋点重算：墙钟每天 03:00，不从进程启动起算。全量重建是分钟级 IO 任务，
-	// 挂在启动路径上会被部署/重启反复打断并从零重来（2026-11-30 事故），
-	// 所以启动只查状态 + 跑保留期清理，重建等墙钟窗口。
-	var activityTimer *time.Timer
-	var activityChan <-chan time.Time
-	if cr.activity != nil {
-		next := activity.NextRecomputeAt(time.Now())
-		activityTimer = time.NewTimer(time.Until(next))
-		defer activityTimer.Stop()
-		activityChan = activityTimer.C
-		cr.setActivityNext(next)
-		go cr.checkActivityOnStart()
-	} else {
-		cr.setActivityNext(time.Time{})
-	}
-
 	// 画像每周重写：每天检查一次是否到期。ticker 首次触发在 +24h，进程重启频繁会永远等不到，
 	// 所以启动先补跑一次（到期判定在 worker 内部，未到期立即返回）。
 	var profileChan <-chan time.Time
@@ -516,14 +426,6 @@ func (cr *CronRunner) Start(ctx context.Context) {
 			log.Printf("[cron] document trash cleanup trigger")
 			cr.cleanupDeletedDocuments(ctx)
 			cr.setDocCleanupNext(time.Now().Add(documentCleanupEvery))
-
-		case <-activityChan:
-			// 重算是全表级、可能数分钟；放后台跑，别堵住 sessionEndTicker(30s) 等其它钩子。
-			go cr.recomputeActivity(ctx)
-			// 重算跑多久都不影响下一次墙钟节拍：按「现在之后最近的 03:00」重排。
-			next := activity.NextRecomputeAt(time.Now())
-			activityTimer.Reset(time.Until(next))
-			cr.setActivityNext(next)
 
 		case <-profileChan:
 			cr.mu.Lock()

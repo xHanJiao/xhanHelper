@@ -88,7 +88,6 @@ POST /api/documents/:id/annotations
 POST /api/documents/:id/restore
 POST /api/documents/:id/share
 POST /api/documents/trash/restore
-POST /api/events/batch
 POST /api/images/upload
 POST /api/memories/batch
 POST /api/memories/batch-delete

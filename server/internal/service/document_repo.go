@@ -9,7 +9,6 @@ import (
 
 	"gorm.io/gorm"
 
-	"xhan-helper/internal/activity"
 	"xhan-helper/internal/model"
 )
 
@@ -160,7 +159,7 @@ func (r *DocumentRepo) purge(ctx context.Context, where string, args ...any) (in
 		return 0, nil
 	}
 
-	err := r.db.WithContext(activity.WithNoEvent(ctx)).Transaction(func(tx *gorm.DB) error {
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Where("document_id IN ?", ids).Delete(&model.DocumentAnnotationReply{}).Error; err != nil {
 			return err
 		}

@@ -10,7 +10,6 @@ import (
 	"github.com/gin-contrib/cors"
 	"github.com/gin-gonic/gin"
 
-	"xhan-helper/internal/activity"
 	"xhan-helper/internal/agent"
 	"xhan-helper/internal/backup"
 	"xhan-helper/internal/config"
@@ -58,7 +57,6 @@ type RouterConfig struct {
 	Ready                *atomic.Bool    // 后台向量预热完成标志；nil 视为已就绪
 	AuthMiddleware       gin.HandlerFunc // Bearer 认证（含本地单用户直通），由装配层构造一次
 	BackupService        *backup.Service // 仅本地模式创建；nil 则不注册备份路由
-	Activity             *activity.Store // 客户端埋点上报落点；nil（采集关闭）时该路由返回 503
 	// NotifySessionEnd 补挂 session_end 后处理任务（会话转无痕时用，令现有销毁链路接管）。
 	// 由装配层注入，含后台任务开关守卫（关闭后台任务时短路）。
 	NotifySessionEnd func(userID, convID, userMsgID string)
@@ -109,7 +107,7 @@ func NewRouter(rc *RouterConfig) *gin.Engine {
 		if rc.Ready != nil && !rc.Ready.Load() {
 			status = "starting"
 		}
-		c.JSON(http.StatusOK, gin.H{"status": status, "activity_enabled": rc.Activity != nil})
+		c.JSON(http.StatusOK, gin.H{"status": status})
 	})
 	// 需要认证
 	auth := r.Group("/api")
@@ -126,7 +124,6 @@ func NewRouter(rc *RouterConfig) *gin.Engine {
 		auth.GET("/chat/stream", chatStream(rc.ConvRepo))
 		auth.POST("/chat/tool-result", chatToolResult(rc.ClientBridge))
 		auth.POST("/chat/stop", stopChat(rc.ConvRepo))
-		auth.POST("/events/batch", eventsBatch(rc.Activity))
 		auth.GET("/llm-config", llmConfig(rc.Cfg, rc.AgentRepo))
 		// 小贴士目录：随二进制内嵌，客户端整份缓存（docs/design/tips-remote/design.md）
 		auth.GET("/tips", func(c *gin.Context) { view.JSONOK(c, tips.Bundled()) })

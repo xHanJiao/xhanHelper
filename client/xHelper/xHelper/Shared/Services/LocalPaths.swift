@@ -133,6 +133,19 @@ enum LocalPaths {
         return appCachesRoot.appendingPathComponent("artifacts\(suffix)", isDirectory: true)
     }
 
+    /// 删除已下线的活动埋点本地队列目录（旧版写在 `dataRoot/activity`）。返回 nil 表示已删或不存在。
+    static func removeRetiredActivityQueue(under root: URL, fileManager: FileManager = .default) -> Error? {
+        let dir = root.appendingPathComponent("activity", isDirectory: true)
+        var isDir: ObjCBool = false
+        guard fileManager.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue else { return nil }
+        do {
+            try fileManager.removeItem(at: dir)
+            return nil
+        } catch {
+            return error
+        }
+    }
+
     /// 给 app 级配置 key 加环境后缀：dev/prod 共用同一 bundle id 的 UserDefaults 域，
     /// 不加后缀时 dev 里设的值会串到 prod（数据根都分开了，配置同理）。
     static func scoped(_ key: String) -> String { "\(key)_\(env)" }

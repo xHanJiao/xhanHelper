@@ -10,7 +10,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"xhan-helper/internal/activity"
 	"xhan-helper/internal/agent/ctxflow"
 	"xhan-helper/internal/agent/retrieval"
 	"xhan-helper/internal/llm"
@@ -352,32 +351,6 @@ func selectInjectedMemoryIDs(
 		}
 	}
 	return ids
-}
-
-// emitUserMessageEvent 落 chat.message.sent（点事件，根）；返回 event_id（供 turn 挂父）。
-// 隐藏轮是控制轮、非用户发言，不落。
-func (o *Orchestrator) emitUserMessageEvent(req *RunRequest, userMsg *model.Message) string {
-	if o.activity == nil {
-		return ""
-	}
-	content := req.RawUserMessage
-	if content == "" {
-		content = req.UserMessageContent
-	}
-	o.activity.Emit(activity.Event{
-		Type:           activity.TypeChatMessageSent,
-		EventID:        userMsg.ID,
-		OccurredAt:     time.Now(),
-		Actor:          activity.ActorUser,
-		Trigger:        activity.TriggerManual,
-		ConversationID: req.ConversationID,
-		BizKey:         userMsg.ID,
-		Attrs: map[string]any{
-			"message_id":  userMsg.ID,
-			"content_len": len([]rune(content)),
-		},
-	})
-	return userMsg.ID
 }
 
 // buildProfilePackets 加载用户画像稳定层（facts 表 active 事实），按字段聚合后生成 ContextPacket。

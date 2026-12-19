@@ -1,8 +1,10 @@
 package controller
 
 import (
+	"encoding/json"
 	"flag"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sort"
@@ -74,5 +76,26 @@ func TestRouteInventory(t *testing.T) {
 	}
 	if len(missing) > 0 || len(extra) > 0 {
 		t.Fatalf("路由表变了：\n删除/改名（golden 有、代码没有）：%v\n新增（代码有、golden 没有）：%v\n预期变更请更新：go test ./internal/controller -run TestRouteInventory -update-routes", missing, extra)
+	}
+}
+
+// TestHealthOmitsRetiredActivityFlag 钉住 /api/health 契约：活动埋点已下线，
+// 响应仍保留 status（旧客户端探测靠 activity_enabled 缺失/404 当 false），但不得再下发 activity_enabled。
+func TestHealthOmitsRetiredActivityFlag(t *testing.T) {
+	r := NewRouter(routeTestConfig())
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/health", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode body: %v (%s)", err, w.Body.String())
+	}
+	if body["status"] != "ready" {
+		t.Errorf("status=%v, want ready", body["status"])
+	}
+	if _, ok := body["activity_enabled"]; ok {
+		t.Errorf("activity_enabled 应已随埋点下线移除: %s", w.Body.String())
 	}
 }

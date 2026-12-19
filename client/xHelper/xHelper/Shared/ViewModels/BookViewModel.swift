@@ -123,9 +123,7 @@ final class BookViewModel: ObservableObject {
     private func startImport(_ url: URL) {
         let jobID = UUID().uuidString
         let title = url.deletingPathExtension().lastPathComponent
-        let trace = BookActivity.ImportTrace(fileURL: url)
         jobs.append(ImportJob(id: jobID, title: title, step: .hashing, sourceURL: url))
-        ActivityClient.emit(trace.started())
 
         let store = self.store
         Task.detached(priority: .userInitiated) {
@@ -142,7 +140,7 @@ final class BookViewModel: ObservableObject {
                 result = .failure(Self.mapped(error))
             }
             await MainActor.run {
-                self.finishImport(jobID, sourceURL: url, title: title, trace: trace, result: result)
+                self.finishImport(jobID, sourceURL: url, title: title, result: result)
             }
         }
     }
@@ -158,20 +156,16 @@ final class BookViewModel: ObservableObject {
     }
 
     private func finishImport(_ jobID: String, sourceURL: URL, title: String,
-                              trace: BookActivity.ImportTrace,
                               result: Result<BookMeta, BookImportError>) {
         jobs.removeAll { $0.id == jobID }
         switch result {
         case .success(let meta):
-            ActivityClient.emit(trace.ended(outcome: "ok", error: nil, bookID: meta.id,
-                                            chapters: meta.chapterCount))
             // 直接插入而不是重扫磁盘：`importBook` 写的就是这一份 meta，重扫还会和 `load()`
             // 的 `isLoading` 守卫抢（正在刷新时那次重扫会被吞掉，新书不出现）。
             books.removeAll { $0.id == meta.id }
             books.append(meta)
             books.sort { ($0.lastReadAt ?? $0.importedAt) > ($1.lastReadAt ?? $1.importedAt) }
         case .failure(let error):
-            ActivityClient.emit(trace.ended(outcome: "failed", error: error, bookID: nil, chapters: 0))
             LogBuffer.shared.error("书架：导入《\(title)》失败 \(error.diagnostic)")
             if case .duplicate = error {
                 // 查重命中只提示，不建失败卡（书已经在架上了）

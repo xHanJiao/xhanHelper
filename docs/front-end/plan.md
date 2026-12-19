@@ -17,8 +17,8 @@
 | 内容 | 说明 |
 |------|------|
 | 项目脚手架 | Vite + Vue 3 + Naive UI + vue-router + pinia |
-| `api/client.js` | fetch 封装，Authorization 注入，401 统一拦截 |
-| `stores/auth.js` | 登录/注册/登出，token → localStorage 持久化，`storage` 事件多标签页同步 |
+| `api/client.js` | fetch 封装，同源 Cookie 自动携带（不再注入 Authorization），401 统一拦截 |
+| `stores/auth.js` | 登录/注册/登出，凭据走 HttpOnly Cookie（localStorage 只存非敏感 user），`BroadcastChannel`/`storage` 多标签页同步 |
 | 路由守卫 | `beforeEach`：未登录 → `/login`，已登录访问 `/login` → `/chat` |
 | LoginView | 用户名 + 密码表单，登录/注册切换 |
 | ChatView（基础版） | 仅处理 `message` / `done` / `error` 三种 SSE 事件 |
@@ -274,16 +274,16 @@ web/
 ### 路由守卫
 
 ```js
-// router/index.js
-router.beforeEach((to, from, next) => {
+// router/index.js（2026-12-19 Cookie 认证后：守卫异步探测 Cookie 会话）
+router.beforeEach(async (to, from, next) => {
   const auth = useAuthStore()
-  if (to.path !== '/login' && !auth.token) {
-    next('/login')
-  } else if (to.path === '/login' && auth.token) {
-    next('/chat')
-  } else {
-    next()
+  if (to.path.startsWith('/s/')) return next()
+  if (to.path === '/login') {
+    if (auth.hasCachedSession() && await auth.restore()) return next('/chat')
+    return next()
   }
+  if (!(await auth.restore())) return next('/login')
+  next()
 })
 ```
 
@@ -293,14 +293,15 @@ router.beforeEach((to, from, next) => {
 
 ```js
 {
-  state: { token, user, loading }
-  actions: { login(username, password), register(...), logout() }
-  persist: { token, user } → localStorage  // 多标签页共享
+  state: { user, authenticated, loading, sessionExpired }
+  actions: { login(username, password), register(...), logout(), restore() }
+  persist: { user } → localStorage（token 在 HttpOnly Cookie，JS 不可读）
 }
 ```
 
-- `logout()` 调 `POST /api/auth/logout` 后清空 token，跳转 `/login`
-- 监听 `storage` 事件：其他标签页登出时本页同步清空 token
+- `logout()` 调 `POST /api/auth/logout`（服务端清 Cookie/撤销 token）后清空前端状态，跳转 `/login`
+- 登录/刷新由服务端 `Set-Cookie` 下发；旧 localStorage token 首次进入自动迁移一次
+- 监听 `BroadcastChannel` + `storage` 事件：其他标签页登出时本页同步清空状态
 
 ### chat.js
 
@@ -341,7 +342,7 @@ router.beforeEach((to, from, next) => {
 
 - `n-card` 居中，内含 `n-form`
 - 用户名 + 密码 + 登录/注册切换
-- 登录成功 → 存 token 到 pinia + localStorage → 跳转 `/chat`
+- 登录成功 → 服务端 `Set-Cookie`（HttpOnly）→ 存非敏感 user 到 pinia + localStorage → 跳转 `/chat`
 - 注册需后端 `registration_enabled=true`，否则提示不可注册
 
 ### ChatView（核心）
@@ -702,14 +703,11 @@ async function request(path, options = {}) {
   const auth = useAuthStore()
   const headers = { ...options.headers }
 
-  if (auth.token) {
-    headers['Authorization'] = `Bearer ${auth.token}`
-  }
-
-  const res = await fetch(BASE + path, { ...options, headers })
+  // 2026-12-19：凭据在 HttpOnly Cookie 里，浏览器同源自动携带；不再拼 Authorization
+  const res = await fetch(BASE + path, { credentials: 'same-origin', ...options, headers })
 
   if (res.status === 401) {
-    auth.logout()  // token 过期 → 清空 → 跳转 /login
+    auth.handleUnauthorized(path)  // 会话过期 → 标记并清前端状态 → 跳转 /login
     throw new Error('未登录或 token 已过期')
   }
 
@@ -743,9 +741,9 @@ export const api = {
 }
 ```
 
-- 所有非流式请求统一经过 `request()`，自动注入 Authorization header
-- 401 响应统一拦截，触发 `auth.logout()` → 清空 localStorage → 跳转 `/login`
-- 多标签页同步：`auth.js` 监听 `window.addEventListener('storage', ...)`，另一个标签页登出时当前页同步清空
+- 所有非流式请求统一经过 `request()`，凭据由浏览器同源 Cookie 自动携带（不再注入 Authorization header）
+- 401 响应统一拦截，触发 `auth.handleUnauthorized(path)` → 清前端状态/存储 → 跳转 `/login`（登录/注册接口自身的 401 除外）
+- 多标签页同步：`BroadcastChannel` + `storage` 事件，另一个标签页登出时当前页同步清空
 
 ## 与后端 API 映射
 
@@ -888,4 +886,9 @@ scp -r dist/ user@server:/path/to/xhan-helper/web/
 
 ## 后续变更
 
+- 2026-12-19 Web 登录凭据改 HttpOnly Cookie（详见 `docs/design/web-cookie-auth/design.md`）：
+  - `api/client.js` 不再注入 `Authorization`，所有 fetch 走 `credentials: 'same-origin'`，401 统一调 `auth.handleUnauthorized(path)`；登录/注册接口的 401 除外。
+  - `stores/auth.js` 不再持有 token；localStorage 只存 `{ user }`；启动/路由守卫异步 `restore()` 用旧 token 迁移或探测 Cookie；心跳/回前台校验/多标签登出改以 `authenticated` 状态驱动。
+  - Vite dev 代理 `/api`、`/images` 改 `changeOrigin: false`，保留浏览器 Host 以通过同源 Origin 校验。
+  - 影响文件：`front-end/src/api/client.js`、`front-end/src/stores/auth.js`、`front-end/src/utils/authSession.js`、`front-end/src/router/index.js`、`front-end/src/App.vue`、`front-end/src/composables/useChatSSE.js`、`front-end/vite.config.js`。
 - 2026-12-05 孤儿页清理：`NotesView.vue`、`SummaryView.vue`、`SummaryMessagesView.vue`、`ToolView.vue`、`ReplayCompareView.vue`、`EvalAnnotatorView.vue` 及对应路由（`/notes`、`/summaries`、`/summaries/:id/messages`、`/tools`、`/admin/replay-compare/:id`、`/admin/eval`）删除；后端 `/api/notes`、`/api/summaries`、`/api/tools`、`/api/admin/message-traces` 与 replay/eval admin 路由下线。前述页面/接口不再属于当前前端架构；`note` 工具（检索/作废）、`get_summary`、事件页、监控/成本/审计等管理端不受影响。

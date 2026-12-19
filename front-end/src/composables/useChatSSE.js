@@ -96,7 +96,7 @@ export function useChatSSE() {
     }
     saveUnsentDraft(chat.conversationId, items)
     auth.markSessionExpired()
-    auth.logout()
+    auth.clearSession()
   }
 
   function isCurrent(controller) {

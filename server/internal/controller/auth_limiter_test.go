@@ -112,7 +112,7 @@ func TestLoginRejectsAfterTooManyFailures(t *testing.T) {
 	limiter := newAuthFailureLimiter()
 	limiter.now = func() time.Time { return now }
 
-	h := loginUser(nil, nil, limiter)
+	h := loginUser(nil, nil, limiter, authCookieConfig{})
 	do := func() int {
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
@@ -142,7 +142,7 @@ func TestLoginRejectsAfterIPFailures(t *testing.T) {
 		limiter.Fail("ip:192.0.2.1")
 	}
 
-	h := loginUser(nil, nil, limiter)
+	h := loginUser(nil, nil, limiter, authCookieConfig{})
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
 	c.Request = httptest.NewRequest(http.MethodPost, "/api/auth/login",

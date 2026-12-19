@@ -91,8 +91,12 @@ func NewRouter(rc *RouterConfig) *gin.Engine {
 
 	// 无需认证 — 账号注册/登录（共享一个失败限流器，按 IP+用户名 计数）
 	authLimiter := newAuthFailureLimiter()
-	r.POST("/api/auth/register", registerUser(rc.UserRepo, rc.Cfg.Server.RegistrationEnabled, rc.Cfg.Server.AllowedUsers, rc.Cfg.Server.AdminUsers, authLimiter))
-	r.POST("/api/auth/login", loginUser(rc.UserRepo, rc.Cfg.Server.AdminUsers, authLimiter))
+	cookieCfg := authCookieConfig{
+		ttlMinutes:  rc.Cfg.Server.TokenTTLMinutes,
+		releaseMode: rc.Cfg.Server.Mode == "release",
+	}
+	r.POST("/api/auth/register", registerUser(rc.UserRepo, rc.Cfg.Server.RegistrationEnabled, rc.Cfg.Server.AllowedUsers, rc.Cfg.Server.AdminUsers, authLimiter, cookieCfg))
+	r.POST("/api/auth/login", loginUser(rc.UserRepo, rc.Cfg.Server.AdminUsers, authLimiter, cookieCfg))
 	// 公开分享
 	r.GET("/api/share/messages/:token", rc.MessageShareHandler.ViewSharedMessages)
 	r.GET("/api/share/artifacts/:token", rc.ArtifactHandler.ViewSharedArtifact)
@@ -117,8 +121,8 @@ func NewRouter(rc *RouterConfig) *gin.Engine {
 		if rc.Cfg.Server.LocalSingleUser && rc.BackupService != nil {
 			auth.POST("/local/backup", localBackupTrigger(rc.Cfg, rc.BackupService))
 		}
-		auth.POST("/auth/refresh", refreshToken(rc.UserRepo))
-		auth.POST("/auth/logout", logoutUser(rc.UserRepo))
+		auth.POST("/auth/refresh", refreshToken(rc.UserRepo, cookieCfg))
+		auth.POST("/auth/logout", logoutUser(rc.UserRepo, cookieCfg))
 		auth.POST("/auth/change-password", changePassword(rc.UserRepo))
 		auth.POST("/chat", chat(rc.Orch, rc.Cfg, rc.ConvRepo, rc.MsgRepo, rc.AgentRepo, rc.ImageHandler.Store()))
 		auth.GET("/chat/stream", chatStream(rc.ConvRepo))

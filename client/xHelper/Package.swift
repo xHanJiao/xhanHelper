@@ -308,5 +308,16 @@ let package = Package(
             dependencies: ["CompactTokensCore"],
             path: "Tests/CompactTokensCoreTests"
         ),
+        // WebViewAuthCore — 内嵌 WebView 的 HttpOnly Cookie 构造（与 XHWebViewAuth 同一源文件）。
+        .target(
+            name: "WebViewAuthCore",
+            path: "xHelper/Shared",
+            sources: ["Services/XHWebViewAuth.swift"]
+        ),
+        .testTarget(
+            name: "WebViewAuthCoreTests",
+            dependencies: ["WebViewAuthCore"],
+            path: "Tests/WebViewAuthCoreTests"
+        ),
     ]
 )

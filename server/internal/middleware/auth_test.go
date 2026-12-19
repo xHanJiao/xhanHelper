@@ -39,7 +39,7 @@ func runAuthOn(t *testing.T, repo *service.UserRepo, local LocalAuth, bearer str
 	gin.SetMode(gin.TestMode)
 	seen := map[string]any{}
 	r := gin.New()
-	r.GET("/p", Auth(repo, local), func(c *gin.Context) {
+	r.GET("/p", Auth(repo, local, false), func(c *gin.Context) {
 		seen["user_id"] = c.GetString("user_id")
 		seen["local_auth"] = c.GetBool("local_auth")
 		c.Status(http.StatusOK)

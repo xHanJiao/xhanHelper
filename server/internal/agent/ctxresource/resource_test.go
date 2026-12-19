@@ -204,9 +204,10 @@ func TestMergeSnapshotsForSystem(t *testing.T) {
 	fresh := &Snapshot{V: 1,
 		Profile: []ProfileEntry{{Key: "称呼", Text: "新名字"}},
 		Events: []Event{
-			{EventID: "e1", Title: "新标题", Summary: "新摘要", Mode: "summary", Memories: []Memory{mem("m1", "", "一", "2026-01-01T00:00:00Z")}},
+			{EventID: "e1", Title: "新标题", Summary: "新摘要", Mode: "summary", Memories: []Memory{mem("m1", "", "一最新", "2026-01-01T00:00:00Z")}},
 			{EventID: "e2", Title: "老事件", Mode: "index"},
 		},
+		Memories: []Memory{mem("f1", "", "自由最新", "2026-01-03T00:00:00Z")},
 	}
 	cp := &Snapshot{V: 1,
 		Profile: []ProfileEntry{{Key: "称呼", Text: "旧名字"}},
@@ -232,6 +233,12 @@ func TestMergeSnapshotsForSystem(t *testing.T) {
 	}
 	if e1 := byID["e1"]; e1.Title != "新标题" || e1.Summary != "新摘要" || e1.Mode != "summary" || len(e1.Memories) != 2 {
 		t.Fatalf("e1 merge wrong: %+v", e1)
+	} else {
+		for _, m := range e1.Memories {
+			if m.ID == "m1" && m.Text != "一最新" {
+				t.Fatalf("fresh memory text must win over checkpoint: %+v", m)
+			}
+		}
 	}
 	if e2 := byID["e2"]; e2.Mode != "index" || e2.Summary != "" || len(e2.Memories) != 1 || e2.Memories[0].ID != "m3" {
 		t.Fatalf("e2 merge wrong: %+v", e2)
@@ -244,6 +251,9 @@ func TestMergeSnapshotsForSystem(t *testing.T) {
 	}
 	if len(merged.Memories) != 2 || merged.Memories[0].ID != "f2" || merged.Memories[1].ID != "f1" {
 		t.Fatalf("free memories merge wrong: %+v", merged.Memories)
+	}
+	if merged.Memories[1].Text != "自由最新" {
+		t.Fatalf("fresh free memory text must win over checkpoint: %+v", merged.Memories[1])
 	}
 	// nil fresh / nil checkpoint
 	if nf := MergeSnapshotsForSystem(nil, cp, nil); nf == nil || nf.V != 1 {
@@ -451,8 +461,8 @@ func TestCapSnapshotTrimAllPrioritiesToEmpty(t *testing.T) {
 	if len(out.Events) != 0 || len(out.Memories) != 0 || len(out.Profile) != 0 || rendered != "" {
 		t.Fatalf("all content should be trimmed: snap=%+v rendered=%q", out, rendered)
 	}
-	if !stats.Trimmed || stats.FreeMemoriesDropped != 1 || stats.EventsDropped < 3 || stats.EventMemoriesDropped < 2 || stats.ProfileDropped != 1 {
-		t.Fatalf("stats should count every dropped unit: %+v", stats)
+	if !stats.Trimmed || stats.FreeMemoriesDropped != 1 || stats.EventsDropped < 3 || stats.EventMemoriesDropped < 2 || stats.EventSummariesCleared < 2 || stats.ProfileDropped != 1 {
+		t.Fatalf("stats should count every dropped unit (incl summaries cleared): %+v", stats)
 	}
 	// 没有可裁内容时立即退出（不无限循环）
 	_, _, st := CapSnapshot(&Snapshot{V: 1}, nil, nil, CapConfig{MaxRunes: 1})

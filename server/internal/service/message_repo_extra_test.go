@@ -101,3 +101,40 @@ func TestMessageRepo_Extra(t *testing.T) {
 		t.Fatalf("GetByIDs = %+v, %v", byIDs, err)
 	}
 }
+
+// ListRenderableExtras 只返回可渲染消息的 id/extra（不加载正文等大列）。
+func TestMessageRepo_ListRenderableExtras(t *testing.T) {
+	repo, cleanup := setupMessageRepo(t)
+	defer cleanup()
+	ctx := context.Background()
+	t0 := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	extra := `{"resource_inject":{"v":1,"entries":[]}}`
+	msgs := []model.Message{
+		{ID: "m1", ConversationID: "c1", UserID: "u1", Role: "user", Content: "big content", Extra: &extra, Status: model.MsgStatusNormal, CreatedAt: t0},
+		{ID: "m2", ConversationID: "c1", UserID: "u1", Role: "assistant", Content: "reply", Status: model.MsgStatusNormal, CreatedAt: t0.Add(time.Second)},
+		{ID: "m3", ConversationID: "c1", UserID: "u1", Role: "user", Content: "deleted", Extra: &extra, Status: model.MsgStatusDeleted, CreatedAt: t0.Add(2 * time.Second)},
+		{ID: "m4", ConversationID: "c2", UserID: "u1", Role: "user", Content: "other", Extra: &extra, Status: model.MsgStatusNormal, CreatedAt: t0.Add(3 * time.Second)},
+	}
+	for i := range msgs {
+		if err := repo.db.Create(&msgs[i]).Error; err != nil {
+			t.Fatalf("seed %s: %v", msgs[i].ID, err)
+		}
+	}
+	got, err := repo.ListRenderableExtras(ctx, "c1")
+	if err != nil {
+		t.Fatalf("ListRenderableExtras: %v", err)
+	}
+	if len(got) != 2 || got[0].ID != "m1" || got[1].ID != "m2" {
+		t.Fatalf("extras rows wrong: %+v", got)
+	}
+	if got[0].Extra == nil || *got[0].Extra != extra || got[1].Extra != nil {
+		t.Fatalf("extras values wrong: %+v", got)
+	}
+	if got[0].Content != "" || got[0].Role != "" {
+		t.Fatalf("lightweight select should not load content/role: %+v", got[0])
+	}
+	// unused t0? referenced above
+	if msgs[0].CreatedAt.IsZero() {
+		t.Fatal("seed time")
+	}
+}

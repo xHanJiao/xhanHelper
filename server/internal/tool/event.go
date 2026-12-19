@@ -31,6 +31,7 @@ type EventTool struct {
 	source           retrieval.ContextSource
 	maxPinned        int
 	recentWindowDays int
+	recentMemories   int
 	pinMemories      int
 }
 
@@ -45,6 +46,15 @@ func WithEventPinLimits(recentWindowDays, pinMemories int) EventToolOption {
 		}
 		if pinMemories > 0 {
 			t.pinMemories = pinMemories
+		}
+	}
+}
+
+// WithEventPinRecentMemories 注入 system 默认 recent-14 事件已展示的记忆条数（须与 event_recent_memories 一致）。
+func WithEventPinRecentMemories(n int) EventToolOption {
+	return func(t *EventTool) {
+		if n > 0 {
+			t.recentMemories = n
 		}
 	}
 }
@@ -69,6 +79,7 @@ func NewEventTool(
 		source:           source,
 		maxPinned:        maxPinned,
 		recentWindowDays: 14,
+		recentMemories:   3,
 		pinMemories:      20,
 	}
 	for _, opt := range opts {
@@ -480,6 +491,10 @@ func (t *EventTool) pinSnapshotInject(e *model.Event, mems []model.UserMemory) *
 	if pinLimit <= 0 {
 		pinLimit = 20
 	}
+	recentN := t.recentMemories
+	if recentN <= 0 {
+		recentN = 3
+	}
 	recent := false
 	if e.LastMemoryAt != nil {
 		recent = !e.LastMemoryAt.Before(time.Now().AddDate(0, 0, -recentWindow))
@@ -490,12 +505,18 @@ func (t *EventTool) pinSnapshotInject(e *model.Event, mems []model.UserMemory) *
 	summary := e.Summary
 	if recent {
 		summary = ""
-		defaultN := 3
-		if len(picked) > defaultN {
-			picked = picked[defaultN:]
-		} else {
-			picked = nil
+		// system 默认已展示 recentN 条（mems 已按 updated_at DESC 排）；按 memory id 剔除避免重复。
+		defaultIDs := make(map[string]bool, recentN)
+		for _, m := range firstNMemories(mems, recentN) {
+			defaultIDs[m.ID] = true
 		}
+		kept := picked[:0]
+		for _, m := range picked {
+			if !defaultIDs[m.ID] {
+				kept = append(kept, m)
+			}
+		}
+		picked = kept
 	}
 	entry := ctxresource.InjectEntry{
 		Kind:     ctxresource.KindEvent,

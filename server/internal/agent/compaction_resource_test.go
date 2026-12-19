@@ -374,27 +374,30 @@ func TestCompactionResource_DefaultBaselineWithoutProviderAndPinnedNotBackfilled
 		t.Fatalf("pinned without message extra must not be DB backfilled: %+v", snap2.Events)
 	}
 
-	// conversationPinnedEventIDs 错误/空路径
+	// conversationPinnedEventIDs 错误/空路径：接线/DB 错误必须报错（不得静默失去 pinned 保护）。
 	o3 := &Orchestrator{}
-	if got := o3.conversationPinnedEventIDs(context.Background(), "c"); got != nil {
-		t.Fatalf("nil conv repo should nil: %+v", got)
+	if _, err := o3.conversationPinnedEventIDs(context.Background(), "c"); err == nil || !strings.Contains(err.Error(), "conversation repo not configured") {
+		t.Fatalf("nil conv repo must error: %v", err)
 	}
 	o3.subConvRepo = service.NewConversationRepo(db2)
-	if got := o3.conversationPinnedEventIDs(context.Background(), ""); got != nil {
-		t.Fatalf("empty conv should nil: %+v", got)
+	if _, err := o3.conversationPinnedEventIDs(context.Background(), ""); err == nil || !strings.Contains(err.Error(), "conversation id is empty") {
+		t.Fatalf("empty conv must error: %v", err)
 	}
-	// extra 无 focus
+	// extra 无 focus / 会话不存在 → 空 pinned 非错误
 	if err := db2.Model(&model.Conversation{ID: "c-pin"}).Update("extra", `{}`).Error; err != nil {
 		t.Fatal(err)
 	}
-	if got := o3.conversationPinnedEventIDs(context.Background(), "c-pin"); got != nil {
-		t.Fatalf("no focus should nil: %+v", got)
+	if got, err := o3.conversationPinnedEventIDs(context.Background(), "c-pin"); err != nil || got != nil {
+		t.Fatalf("no focus should be nil,nil: %+v err=%v", got, err)
 	}
-	// closed DB logs and returns nil
+	if got, err := o3.conversationPinnedEventIDs(context.Background(), "conv-missing"); err != nil || got != nil {
+		t.Fatalf("missing conversation extra should be nil,nil: %+v err=%v", got, err)
+	}
+	// closed DB error propagates
 	sqlDB, _ := db2.DB()
 	_ = sqlDB.Close()
-	if got := o3.conversationPinnedEventIDs(context.Background(), "c-pin"); got != nil {
-		t.Fatalf("db error should degrade nil: %+v", got)
+	if _, err := o3.conversationPinnedEventIDs(context.Background(), "c-pin"); err == nil || !strings.Contains(err.Error(), "load conversation extra") {
+		t.Fatalf("db error must propagate: %v", err)
 	}
 }
 
@@ -516,27 +519,30 @@ func TestCompactionResource_CapsRuneLimitAndChain(t *testing.T) {
 func TestCompactionResource_SubConversationSkipsProviderBaseline(t *testing.T) {
 	_, _, _, db := setupCompactionEnv(t, &compactMockLLM{})
 	o := &Orchestrator{}
-	if o.isSubConversation(context.Background(), "c") {
-		t.Fatal("nil conv repo should be false")
+	if _, err := o.isSubConversation(context.Background(), "c"); err == nil || !strings.Contains(err.Error(), "conversation repo not configured") {
+		t.Fatalf("nil conv repo must error: %v", err)
 	}
 	o.subConvRepo = service.NewConversationRepo(db)
-	if o.isSubConversation(context.Background(), "") {
-		t.Fatal("empty conv id should be false")
-	}
-	if o.isSubConversation(context.Background(), "missing") {
-		t.Fatal("missing conversation should be false")
+	if _, err := o.isSubConversation(context.Background(), "missing"); err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("missing conversation must error: %v", err)
 	}
 	parent := "parent-conv"
 	if err := db.Create(&model.Conversation{ID: "sub-conv", UserID: "u1", ParentID: &parent}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if !o.isSubConversation(context.Background(), "sub-conv") {
-		t.Fatal("child conversation should be detected")
+	if isSub, err := o.isSubConversation(context.Background(), "sub-conv"); err != nil || !isSub {
+		t.Fatalf("child conversation should be detected: sub=%v err=%v", isSub, err)
+	}
+	if err := db.Create(&model.Conversation{ID: "main-conv", UserID: "u1"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if isSub, err := o.isSubConversation(context.Background(), "main-conv"); err != nil || isSub {
+		t.Fatalf("main conversation should not be sub: sub=%v err=%v", isSub, err)
 	}
 	sqlDB, _ := db.DB()
 	_ = sqlDB.Close()
-	if o.isSubConversation(context.Background(), "sub-conv") {
-		t.Fatal("closed db should degrade false")
+	if _, err := o.isSubConversation(context.Background(), "sub-conv"); err == nil || !strings.Contains(err.Error(), "load conversation") {
+		t.Fatalf("closed db must propagate error: %v", err)
 	}
 
 	// 子会话首次 compaction：provider 不应被调用，resource_extra 为空快照。
@@ -565,4 +571,37 @@ func TestCompactionResource_SubConversationSkipsProviderBaseline(t *testing.T) {
 	if err != nil || len(snap.Events) != 0 || len(snap.Profile) != 0 {
 		t.Fatalf("sub-conversation snapshot should be empty: %+v err=%v", snap, err)
 	}
+}
+
+// pinned/子会话判定失败时 compaction 必须报错且不调 LLM/不落行（走既有失败处理）。
+func TestCompactionResource_ConversationLookupFailureFailsCompaction(t *testing.T) {
+	mock := makeCompactionSummaryMock("must-not-call")
+	o, msgRepo, compRepo, db := setupCompactionEnv(t, mock)
+	o.compactionKeepTokens = 1
+	// 故意不创建 conversation 行：isSubConversation 应报 not found。
+	t0 := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	seedConvMsg(t, msgRepo, "c-missing-conv", "u1", "user", "问题", t0)
+	seedConvMsg(t, msgRepo, "c-missing-conv", "a1", "assistant", "回答", t0.Add(time.Second))
+	_, err := o.executeCompaction(context.Background(), compactionJob{
+		userID: "u1", conversationID: "c-missing-conv", triggerMode: model.CompactionTriggerManual,
+		systemPrompt: "SYS", client: mock,
+	})
+	if err == nil || !strings.Contains(err.Error(), "conversation c-missing-conv not found") {
+		t.Fatalf("missing conversation should fail compaction: %v", err)
+	}
+	if len(mock.reqs) != 0 {
+		t.Fatalf("must fail before LLM call, calls=%d", len(mock.reqs))
+	}
+	if latest, _ := compRepo.LatestByConversation(context.Background(), "c-missing-conv"); latest != nil {
+		t.Fatalf("failed compaction must not write row: %+v", latest)
+	}
+	// 接线缺失（subConvRepo nil）同样失败且不调 LLM。
+	oNil := &Orchestrator{subMsgRepo: msgRepo, compRepo: compRepo, flashClient: mock, compactionKeepTokens: 1}
+	if _, err := oNil.executeCompaction(context.Background(), compactionJob{
+		userID: "u1", conversationID: "c-missing-conv", triggerMode: model.CompactionTriggerManual,
+		systemPrompt: "SYS", client: mock,
+	}); err == nil || !strings.Contains(err.Error(), "conversation repo not configured") {
+		t.Fatalf("nil conv repo should fail compaction: %v", err)
+	}
+	_ = db
 }

@@ -465,6 +465,14 @@ JSON schema（v1，完整快照）：
 - **ConversationSummary 下线范围**：已停止 post_chat 注册 SummaryWorker（不再新建行）与 system/user 注入；`ConversationSummary` 模型/repo、summary_source/unified_search summary 域、get_summary 工具、API/前端与配置的删除仍按 §3.3 作为独立清理项，不在本次核心改动内。
 - **配置结构**：`retrieval.event.retention_days` 复用 `SourceWeights.RetentionDays *int`（nil=365；显式 `<=0` 关闭过滤）；`compaction.resource_extra_max_chars` 为 `*int`；`SourceWeights` 的 event 权重合并补全（此前 merge 漏了 event）。
 - **迁移**：`ConversationCompaction.ResourceExtra` 由 GORM AutoMigrate 自动加列（`mediumtext`，可空）；旧行 NULL 按无基线走 builder default。
+- **Review 修复（2026-12-20）**：
+  - system 合并同 memory id 时 **fresh 当前文本优先**，checkpoint 只补缺失的额外记忆（`mergeMemoryLists(checkpoint, fresh)`）；
+  - 主链路 `PromptBuilder.Build` 对 provider 失败 / 损坏 checkpoint `resource_extra` / render 失败记录 error 日志并降级（跳过资源或无 checkpoint 合并），不再让会话永久失败；`BuildDefaultResource`（compaction 基线）仍严格返回错误；
+  - `pin_delta` 复用本轮 `BuildResult.ResourceSnapshot`（不再同轮重复查 profile/events），历史已投递扫描改用 `MessageRepo.ListRenderableExtras`（只取 id/extra 两列），并跳过 snapshot 为 nil 的降级情况；
+  - `conversationPinnedEventIDs` / `isSubConversation` 在 repo 缺失、查询失败、会话不存在时返回错误让本次 compaction 失败（不静默退化），并更新测试装配；
+  - 小资源区在校验通过后才渲染/写 extra；空正文/无 id 记忆在转换时过滤，避免 envelope 与 extra 事实源不一致；
+  - `event.enable` pin 首包按 `event_recent_memories` 配置与 memory id 排除 system 默认可见记忆（新增 `WithEventPinRecentMemories`）；
+  - `CapStats` 补 `EventSummariesCleared` 并由 compaction 日志输出，rune 裁剪摘要清空不再漏计。
 
 ---
 

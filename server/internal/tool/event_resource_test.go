@@ -98,7 +98,7 @@ func TestEventTool_ResourceSnapshot_GetEnableSearch(t *testing.T) {
 
 func TestEventTool_PinLimitsOption(t *testing.T) {
 	env := setupEventToolDB(t)
-	env.tool = NewEventTool(env.event, env.mem, env.conv, nil, nil, 3, WithEventPinLimits(1, 2))
+	env.tool = NewEventTool(env.event, env.mem, env.conv, nil, nil, 3, WithEventPinLimits(1, 2), WithEventPinRecentMemories(1))
 	env.seedEvent(t, "e1", "事件", "摘要")
 	eid := "e1"
 	now := time.Now()
@@ -116,10 +116,33 @@ func TestEventTool_PinLimitsOption(t *testing.T) {
 	if entry.Summary != "摘要" || len(entry.Memories) != 2 {
 		t.Fatalf("option limits not applied: %+v", entry)
 	}
+	// 自定义 recentMemories=1：最近事件 system 仅展示 1 条，pin 包应保留其余（按 id 去重）。
+	env2 := setupEventToolDB(t)
+	env2.tool = NewEventTool(env2.event, env2.mem, env2.conv, nil, nil, 3, WithEventPinLimits(14, 20), WithEventPinRecentMemories(1))
+	env2.seedEvent(t, "r1", "最近", "摘要")
+	r1 := "r1"
+	for i, id := range []string{"a1", "a2", "a3"} {
+		env2.seedMemory(t, id, id, &r1)
+		setMemoryUpdatedAt(t, env2, id, now.Add(-time.Duration(i)*time.Hour))
+	}
+	rr := env2.tool.Execute(env2.ec(), "enable", mustMarshal(t, map[string]string{"event_id": "r1"}))
+	if !rr.Success || rr.ResourceInject == nil || len(rr.ResourceInject.Entries[0].Memories) != 2 {
+		t.Fatalf("recentMemories=1 should exclude only newest one by id: %+v", rr.ResourceInject)
+	}
+	for _, m := range rr.ResourceInject.Entries[0].Memories {
+		if m.ID == "a1" {
+			t.Fatalf("newest default memory should be excluded: %+v", rr.ResourceInject.Entries[0])
+		}
+	}
 	// nil option ignored
 	env.tool = NewEventTool(env.event, env.mem, env.conv, nil, nil, 3, nil)
-	if env.tool.recentWindowDays != 14 || env.tool.pinMemories != 20 {
+	if env.tool.recentWindowDays != 14 || env.tool.recentMemories != 3 || env.tool.pinMemories != 20 {
 		t.Fatalf("defaults wrong: %+v", env.tool)
+	}
+	// WithEventPinRecentMemories(0/-1) ignored
+	env.tool = NewEventTool(env.event, env.mem, env.conv, nil, nil, 3, WithEventPinRecentMemories(0), WithEventPinRecentMemories(-1))
+	if env.tool.recentMemories != 3 {
+		t.Fatalf("non-positive recent memories option should be ignored: %d", env.tool.recentMemories)
 	}
 }
 

@@ -29,7 +29,7 @@ func TestEventTool_ErrorAndEdgePaths(t *testing.T) {
 
 	// NewEventTool maxPinned<=0 default
 	et := NewEventTool(env.event, env.mem, env.conv, nil, nil, 0)
-	if et.maxPinned != 3 || et.recentWindowDays != 14 || et.pinMemories != 20 {
+	if et.maxPinned != 3 || et.recentWindowDays != 14 || et.recentMemories != 3 || et.pinMemories != 20 {
 		t.Fatalf("defaults wrong: %+v", et)
 	}
 	// formatEventResourceTime zero

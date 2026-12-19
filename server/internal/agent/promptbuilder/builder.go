@@ -2,7 +2,6 @@ package promptbuilder
 
 import (
 	"context"
-	"fmt"
 	"log"
 	"strings"
 	"time"
@@ -148,27 +147,32 @@ func (b *PromptBuilder) Build(ctx context.Context, opts BuildOptions) (*BuildRes
 
 	// Layer 3.6: 资源前缀——profile + 无条件 events（recent-14 summary+3 / 老 index），
 	// 并与 checkpoint.resource_extra 合并。放静态规则之后、语音约束之前，保证跨轮字节稳定。
+	// 主链路读取失败按有意降级处理：记录 error 日志并跳过对应资源，避免坏 checkpoint/DB 故障让会话永久不可聊；
+	// compaction 首次基线走 BuildDefaultResource（仍严格返回错误）。
+	var resourceSnap *ctxresource.Snapshot
 	if b.resourceProvider != nil {
 		snap, err := b.resourceProvider.BuildDefault(ctx, resourceBuildOptions(opts))
 		if err != nil {
-			return nil, fmt.Errorf("promptbuilder: build default resources: %w", err)
-		}
-		if opts.CheckpointResourceExtra != "" {
-			cp, err := ctxresource.ParseSnapshot(opts.CheckpointResourceExtra)
-			if err != nil {
-				return nil, fmt.Errorf("promptbuilder: checkpoint resource_extra: %w", err)
+			log.Printf("[promptbuilder] WARNING: build default resources failed (degrade: skip resources) conv=%s: %v", opts.ConversationID, err)
+		} else {
+			if opts.CheckpointResourceExtra != "" {
+				cp, perr := ctxresource.ParseSnapshot(opts.CheckpointResourceExtra)
+				if perr != nil {
+					log.Printf("[promptbuilder] WARNING: invalid checkpoint resource_extra (degrade: ignore checkpoint) conv=%s: %v", opts.ConversationID, perr)
+				} else {
+					snap = ctxresource.MergeSnapshotsForSystem(snap, cp, opts.PinnedEventIDs)
+				}
 			}
-			snap = ctxresource.MergeSnapshotsForSystem(snap, cp, opts.PinnedEventIDs)
-		}
-		rendered, err := b.resourceProvider.Render(ctx, snap)
-		if err != nil {
-			return nil, fmt.Errorf("promptbuilder: render resources: %w", err)
-		}
-		if rendered != "" {
-			log.Printf("[promptbuilder] resource_prefix: conv=%s runes=%d bytes=%d", opts.ConversationID, len([]rune(rendered)), len(rendered))
-			sb.WriteString("\n")
-			sb.WriteString(rendered)
-			sb.WriteString("\n")
+			resourceSnap = snap
+			rendered, rerr := b.resourceProvider.Render(ctx, snap)
+			if rerr != nil {
+				log.Printf("[promptbuilder] WARNING: render resources failed (degrade: skip resource prefix) conv=%s: %v", opts.ConversationID, rerr)
+			} else if rendered != "" {
+				log.Printf("[promptbuilder] resource_prefix: conv=%s runes=%d bytes=%d", opts.ConversationID, len([]rune(rendered)), len(rendered))
+				sb.WriteString("\n")
+				sb.WriteString(rendered)
+				sb.WriteString("\n")
+			}
 		}
 	}
 
@@ -183,7 +187,7 @@ func (b *PromptBuilder) Build(ctx context.Context, opts BuildOptions) (*BuildRes
 		sb.WriteString("\n")
 	}
 
-	return &BuildResult{Prompt: sb.String()}, nil
+	return &BuildResult{Prompt: sb.String(), ResourceSnapshot: resourceSnap}, nil
 }
 
 // resolveRolePrompt — 角色定义解析。优先级: AgentPrompt > UserPrompt > basePrompt。

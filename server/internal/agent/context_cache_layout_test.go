@@ -702,3 +702,82 @@ func TestDefaultResourceSnapshotForCompaction_BuilderFallback(t *testing.T) {
 		t.Fatalf("builder fallback default resource wrong: %+v err=%v", snap, err)
 	}
 }
+
+// pin_delta 复用本轮 PromptBuilder 实际资源快照：不再重复调用 provider 查 profile/events。
+func TestPinnedDeltaReusesPromptSnapshotWithoutProviderCall(t *testing.T) {
+	now := time.Now()
+	loader := &layoutFakeEventLoader{pinnedPkts: []retrieval.ContextPacket{
+		{ID: "e1", Type: retrieval.EventSourceName, Meta: retrieval.EventMeta{EventID: "e1", Title: "事件1", Mode: retrieval.EventModeSummary, Memories: []model.UserMemory{
+			layoutMemory("m1", "一", now.Add(-2*time.Hour)),
+			layoutMemory("m2", "二", now.Add(-time.Hour)),
+		}}},
+	}}
+	providerLoader := &layoutFakeEventLoader{defaultPkts: []retrieval.ContextPacket{}}
+	o := &Orchestrator{eventResources: loader, resourceProvider: &PromptResourceProvider{events: providerLoader}}
+	req := &RunRequest{
+		UserID: "u1", ConversationID: "c1", PinnedEventIDs: []string{"e1"},
+		DefaultResourceSnapshot: &ctxresource.Snapshot{V: 1, Events: []ctxresource.Event{
+			{EventID: "e1", Title: "事件1", Summary: "", Mode: retrieval.EventModeSummary, Memories: []ctxresource.Memory{{ID: "m1", Text: "一"}}},
+		}},
+	}
+	entries := o.buildPinnedDeltaEntries(context.Background(), req)
+	if len(entries) != 1 || len(entries[0].Memories) != 1 || entries[0].Memories[0].ID != "m2" {
+		t.Fatalf("delta should only include memory not in prompt snapshot: %+v", entries)
+	}
+	if providerLoader.defaultCall != 0 {
+		t.Fatalf("prompt snapshot reuse should avoid provider rebuild, calls=%d", providerLoader.defaultCall)
+	}
+}
+
+// 空正文记忆必须被过滤，不得出现 envelope 已渲染但 extra 校验失败拒写（两事实源不一致）。
+func TestBuildUserMessage_FiltersEmptyMemoriesAndKeepsExtraConsistent(t *testing.T) {
+	o := &Orchestrator{contextFormatter: ctxflow.NewXMLFormatter()}
+	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	rr := &ctxflow.RetrieveResult{
+		Packets: map[string][]retrieval.ContextPacket{
+			ctxflow.TypeEvent: {{
+				ID: "e1", Type: ctxflow.TypeEvent,
+				Meta: retrieval.EventMeta{EventID: "e1", Title: "事件", Summary: "摘要", Mode: retrieval.EventModeHit,
+					Memories: []model.UserMemory{
+						{ID: "m1", MemoryValue: "有效记忆", CreatedAt: now},
+						{ID: "m-empty", MemoryValue: "   ", CreatedAt: now},
+						{ID: "", MemoryValue: "无 id", CreatedAt: now},
+					}},
+			}},
+			ctxflow.TypeMemory: {
+				{ID: "f-empty", Type: ctxflow.TypeMemory, Text: "  ", Meta: retrieval.EntityMeta{Content: ""}},
+				{ID: "f1", Type: ctxflow.TypeMemory, Text: "自由", Meta: retrieval.EntityMeta{Content: "自由记忆", Topic: "生活"}},
+			},
+		},
+		Trace: &ctxflow.RetrieveTrace{Providers: []ctxflow.ProviderTrace{{Name: retrieval.EventSourceName}}},
+	}
+	msg := o.buildUserMessage(context.Background(), &RunRequest{UserID: "u1", ConversationID: "c1", UserMessageContent: "q", ResourceNow: now}, rr)
+	inj, err := GetResourceInject(msg)
+	if err != nil || inj == nil {
+		t.Fatalf("extra inject missing: %+v err=%v", inj, err)
+	}
+	// 空正文记忆被过滤，而不是让整包 extra 被拒写
+	for _, e := range inj.Entries {
+		for _, m := range e.Memories {
+			if m.ID == "m-empty" || m.ID == "" || strings.TrimSpace(m.Text) == "" {
+				t.Fatalf("empty memory leaked into extra: %+v", e)
+			}
+		}
+		if e.Kind == ctxresource.KindMemory && (e.Memory == nil || e.Memory.ID != "f1") {
+			t.Fatalf("empty free memory leaked/valid missing: %+v", e)
+		}
+	}
+	if len(inj.Entries) != 2 {
+		t.Fatalf("expected event+free entries, got %+v", inj.Entries)
+	}
+	xml := derefXML(msg.XMLContext)
+	if !strings.Contains(xml, "有效记忆") || !strings.Contains(xml, "- m:m1") {
+		t.Fatalf("valid memory missing from xml: %s", xml)
+	}
+	if strings.Contains(xml, "m-empty") || strings.Contains(xml, "f-empty") {
+		t.Fatalf("empty memory rendered into xml: %s", xml)
+	}
+	if !strings.HasPrefix(xml, ctxresource.RenderInject(inj)+"\n") {
+		t.Fatalf("xml_context and extra render diverged:\n%s", xml)
+	}
+}

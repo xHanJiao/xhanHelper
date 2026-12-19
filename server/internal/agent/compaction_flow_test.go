@@ -77,6 +77,7 @@ func setupCompactionEnv(t *testing.T, mock *compactMockLLM) (*Orchestrator, *ser
 		flashClient:          mock,
 		registry:             reg,
 		subMsgRepo:           msgRepo,
+		subConvRepo:          service.NewConversationRepo(db),
 		compRepo:             compRepo,
 		compactionThreshold:  100,
 		compactionKeepTokens: 15000,

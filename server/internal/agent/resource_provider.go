@@ -49,13 +49,25 @@ func memorySnapshotFromModel(m model.UserMemory) ctxresource.Memory {
 	}
 }
 
+// validResourceMemory — 冻结快照要求 id/text 非空；空正文记忆不得进入资源注入或快照。
+func validResourceMemory(m ctxresource.Memory) bool {
+	return strings.TrimSpace(m.ID) != "" && strings.TrimSpace(m.Text) != ""
+}
+
 func memorySnapshotsFromModels(ms []model.UserMemory) []ctxresource.Memory {
 	if len(ms) == 0 {
 		return nil
 	}
 	out := make([]ctxresource.Memory, 0, len(ms))
 	for _, m := range ms {
-		out = append(out, memorySnapshotFromModel(m))
+		snap := memorySnapshotFromModel(m)
+		if !validResourceMemory(snap) {
+			continue
+		}
+		out = append(out, snap)
+	}
+	if len(out) == 0 {
+		return nil
 	}
 	return out
 }

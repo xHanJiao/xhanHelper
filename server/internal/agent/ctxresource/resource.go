@@ -369,7 +369,8 @@ func MergeSnapshotsForSystem(fresh, checkpoint *Snapshot, pinnedIDs []string) *S
 	}
 	for _, ce := range cp.Events {
 		if idx, ok := freshIdx[ce.EventID]; ok {
-			out.Events[idx].Memories = mergeMemoryLists(out.Events[idx].Memories, ce.Memories)
+			// fresh 是当前默认资源（当前文本优先）；checkpoint 仅追加缺失的额外记忆。
+			out.Events[idx].Memories = mergeMemoryLists(ce.Memories, out.Events[idx].Memories)
 			continue
 		}
 		if pinned[ce.EventID] {
@@ -377,16 +378,15 @@ func MergeSnapshotsForSystem(fresh, checkpoint *Snapshot, pinnedIDs []string) *S
 			freshIdx[ce.EventID] = len(out.Events) - 1
 		}
 	}
-	for _, m := range cp.Memories {
-		out.Memories = mergeMemoryLists(out.Memories, []Memory{m})
-	}
+	out.Memories = mergeMemoryLists(cp.Memories, out.Memories)
 	SortSnapshot(out)
 	return out
 }
 
-func mergeMemoryLists(base, add []Memory) []Memory {
+// mergeMemoryLists 合并两个记忆列表：先加入 base，随后 override 覆盖同 id（调用方把 fresh 放在 override）。
+func mergeMemoryLists(base, override []Memory) []Memory {
 	idx := make(map[string]int, len(base))
-	out := make([]Memory, 0, len(base)+len(add))
+	out := make([]Memory, 0, len(base)+len(override))
 	for _, m := range base {
 		if m.ID == "" {
 			continue
@@ -397,7 +397,7 @@ func mergeMemoryLists(base, add []Memory) []Memory {
 		idx[m.ID] = len(out)
 		out = append(out, m)
 	}
-	for _, m := range add {
+	for _, m := range override {
 		if m.ID == "" {
 			continue
 		}
@@ -622,13 +622,14 @@ type CapConfig struct {
 
 // CapStats — 裁剪统计（日志用）。
 type CapStats struct {
-	EventMemoriesDropped int
-	FreeMemoriesDropped  int
-	EventsDropped        int
-	ProfileDropped       int
-	Trimmed              bool
-	RunesBefore          int
-	RunesAfter           int
+	EventMemoriesDropped  int
+	FreeMemoriesDropped   int
+	EventsDropped         int
+	EventSummariesCleared int
+	ProfileDropped        int
+	Trimmed               bool
+	RunesBefore           int
+	RunesAfter            int
 }
 
 func activityTime(e Event) string {
@@ -774,13 +775,15 @@ func CapSnapshot(snap *Snapshot, pinnedIDs []string, extraMemories map[string]bo
 			stats.EventsDropped++
 		case "event_memory", "pinned_memory":
 			stats.EventMemoriesDropped++
+		case "event_summary", "pinned_summary":
+			stats.EventSummariesCleared++
 		case "profile":
 			stats.ProfileDropped++
 		}
 		rendered = RenderSystemResources(out)
 	}
 	stats.RunesAfter = utf8.RuneCountInString(rendered)
-	if stats.EventMemoriesDropped+stats.FreeMemoriesDropped+stats.EventsDropped+stats.ProfileDropped > 0 {
+	if stats.EventMemoriesDropped+stats.FreeMemoriesDropped+stats.EventsDropped+stats.EventSummariesCleared+stats.ProfileDropped > 0 {
 		stats.Trimmed = true
 	}
 	return out, rendered, stats

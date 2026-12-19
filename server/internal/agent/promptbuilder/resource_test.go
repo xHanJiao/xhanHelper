@@ -139,27 +139,41 @@ func TestBuildResourcesCheckpointMergeAndErrors(t *testing.T) {
 		t.Errorf("fresh default should win over checkpoint: %s", res.Prompt)
 	}
 
-	// invalid checkpoint JSON -> error
-	if _, err := b.Build(ctx, BuildOptions{UserID: "u1", CheckpointResourceExtra: "{bad"}); err == nil {
-		t.Fatal("invalid checkpoint resource_extra should error")
+	// invalid checkpoint JSON -> 降级忽略 checkpoint，保留 fresh default（不让整轮聊天失败）
+	res, err = b.Build(ctx, BuildOptions{UserID: "u1", CheckpointResourceExtra: "{bad"})
+	if err != nil || !strings.Contains(res.Prompt, "称呼: 小明") || strings.Contains(res.Prompt, "pin-only") {
+		t.Fatalf("invalid checkpoint should degrade to fresh default: err=%v prompt=%s", err, res.Prompt)
 	}
-	// invalid checkpoint schema version -> error
-	if _, err := b.Build(ctx, BuildOptions{UserID: "u1", CheckpointResourceExtra: `{"v":9}`}); err == nil {
-		t.Fatal("unknown checkpoint version should error")
+	if res.ResourceSnapshot == nil || len(res.ResourceSnapshot.Events) != 1 {
+		t.Fatalf("degraded checkpoint should still return fresh snapshot: %+v", res.ResourceSnapshot)
 	}
-	// build error propagates
+	// unknown checkpoint schema version -> 同样降级忽略
+	res, err = b.Build(ctx, BuildOptions{UserID: "u1", CheckpointResourceExtra: `{"v":9}`})
+	if err != nil || !strings.Contains(res.Prompt, "称呼: 小明") {
+		t.Fatalf("unknown checkpoint version should degrade: err=%v prompt=%s", err, res.Prompt)
+	}
+	// build error -> 降级跳过资源，不返回错误
 	p.buildErr = errors.New("db down")
-	if _, err := b.Build(ctx, BuildOptions{UserID: "u1"}); err == nil || !strings.Contains(err.Error(), "build default resources") {
-		t.Fatalf("build error not wrapped: %v", err)
+	res, err = b.Build(ctx, BuildOptions{UserID: "u1"})
+	if err != nil || strings.Contains(res.Prompt, "<profile>") || res.ResourceSnapshot != nil {
+		t.Fatalf("build error should degrade without resources: err=%v prompt=%s snap=%+v", err, res.Prompt, res.ResourceSnapshot)
 	}
 	p.buildErr = nil
-	// render error propagates
+	// render error -> 降级跳过资源前缀，但保留 snapshot（供 pin_delta 复用）
 	p.renderErr = errors.New("render bad")
-	if _, err := b.Build(ctx, BuildOptions{UserID: "u1"}); err == nil || !strings.Contains(err.Error(), "render resources") {
-		t.Fatalf("render error not wrapped: %v", err)
+	res, err = b.Build(ctx, BuildOptions{UserID: "u1"})
+	if err != nil || strings.Contains(res.Prompt, "<profile>") || res.ResourceSnapshot == nil {
+		t.Fatalf("render error should degrade prefix only: err=%v snap=%+v", err, res.ResourceSnapshot)
+	}
+	// 正常路径 BuildResult.ResourceSnapshot 与合并后的 snapshot 一致
+	p.renderErr = nil
+	res, err = b.Build(ctx, BuildOptions{
+		UserID: "u1", PinnedEventIDs: []string{"pin-only"}, CheckpointResourceExtra: cpJSON,
+	})
+	if err != nil || res.ResourceSnapshot == nil || len(res.ResourceSnapshot.Events) != 2 {
+		t.Fatalf("BuildResult should expose merged resource snapshot: err=%v snap=%+v", err, res.ResourceSnapshot)
 	}
 	// empty render leaves prompt byte-identical to no-provider static prompt
-	p.renderErr = nil
 	p.renderOut = ""
 	emptyProv := &fakeResourceProvider{defaultSnap: &ctxresource.Snapshot{V: 1}}
 	bEmpty := NewPromptBuilder("base", tool.NewRegistry(), nil, false)

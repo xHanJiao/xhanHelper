@@ -209,6 +209,13 @@ func (o *Orchestrator) buildUserMessage(
 	userContent := formatter.FormatUserMessage(packets, req.UserMessageContent)
 	inj := o.buildResourceInject(ctx, req, retrieveResult)
 	if inj != nil {
+		// 先校验再渲染/写入：避免 envelope 已含 resource_zone 但 extra 因校验失败被拒写（两处事实源不一致）。
+		if err := ctxresource.ValidateInject(inj); err != nil {
+			log.Printf("[orch] resource_inject invalid, skip conv=%s: %v", req.ConversationID, err)
+			inj = nil
+		}
+	}
+	if inj != nil {
 		if injXML := ctxresource.RenderInject(inj); injXML != "" {
 			SetResourceInject(userMsg, inj)
 			log.Printf("[orch] resource_inject: conv=%s entries=%d runes=%d bytes=%d", req.ConversationID, len(inj.Entries), utf8.RuneCountInString(injXML), len(injXML))

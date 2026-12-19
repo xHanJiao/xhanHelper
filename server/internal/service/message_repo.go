@@ -806,6 +806,18 @@ func (r *MessageRepo) ListRenderableMessages(ctx context.Context, convID string)
 	return list, nil
 }
 
+// ListRenderableExtras 轻量扫描会话内可渲染消息的 extra（只取 id/extra 两列，避免 pinned delta 每轮拉全量正文）。
+func (r *MessageRepo) ListRenderableExtras(ctx context.Context, convID string) ([]model.Message, error) {
+	var list []model.Message
+	if err := r.db.WithContext(ctx).
+		Select("id, extra").
+		Where("conversation_id = ? AND status = ?", convID, model.MsgStatusNormal).
+		Order("created_at ASC, id ASC").Find(&list).Error; err != nil {
+		return nil, fmt.Errorf("list renderable message extras: %w", err)
+	}
+	return list, nil
+}
+
 // ListRenderableMessagesAfterCoord 取全序严格位于 (t, id) 之后且 status=1 的消息。
 func (r *MessageRepo) ListRenderableMessagesAfterCoord(ctx context.Context, convID string, t time.Time, id string) ([]model.Message, error) {
 	var list []model.Message

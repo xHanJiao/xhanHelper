@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"slices"
+	"strings"
 
 	"xhan-helper/internal/agent/ctxflow"
 	"xhan-helper/internal/agent/ctxresource"
@@ -21,7 +22,8 @@ func resourceInjectFromPackets(events, memories []retrieval.ContextPacket) *ctxr
 			continue
 		}
 		mems := memorySnapshotsFromModels(meta.Memories)
-		if meta.Summary == "" && len(mems) == 0 {
+		// event entry 自身必须有 id；无 summary 且无有效记忆时不注入空壳。
+		if meta.EventID == "" || (strings.TrimSpace(meta.Summary) == "" && len(mems) == 0) {
 			continue
 		}
 		inj.Entries = append(inj.Entries, ctxresource.InjectEntry{
@@ -35,7 +37,7 @@ func resourceInjectFromPackets(events, memories []retrieval.ContextPacket) *ctxr
 	}
 	for _, pkt := range memories {
 		m := memorySnapshotFromPacket(pkt)
-		if m.ID == "" || m.Text == "" {
+		if !validResourceMemory(m) {
 			continue
 		}
 		inj.Entries = append(inj.Entries, ctxresource.InjectEntry{
@@ -122,21 +124,24 @@ func (o *Orchestrator) buildPinnedDeltaEntries(ctx context.Context, req *RunRequ
 		return nil
 	}
 	delivered := o.deliveredMemoryIDs(ctx, req)
-	// 当前 system 默认资源可见的 pinned 记忆无需 delta，也不算「新增未投递」。
-	if o.resourceProvider != nil {
-		if snap, err := o.resourceProvider.BuildDefault(ctx, resourceBuildOptionsForReq(req)); err == nil && snap != nil {
-			for _, ev := range snap.Events {
-				if !slices.Contains(req.PinnedEventIDs, ev.EventID) {
-					continue
-				}
-				if ev.Mode == retrieval.EventModeSummary {
-					for _, m := range ev.Memories {
-						delivered[m.ID] = true
-					}
-				}
-			}
-		} else if err != nil {
+	// 当前 system 资源快照可见的 pinned 记忆无需 delta，也不算「新增未投递」。
+	// 优先复用本轮 PromptBuilder 的实际快照；没有时（测试/直接调用）才查 provider。
+	snap := req.DefaultResourceSnapshot
+	if snap == nil && o.resourceProvider != nil {
+		if built, err := o.resourceProvider.BuildDefault(ctx, resourceBuildOptionsForReq(req)); err == nil {
+			snap = built
+		} else {
 			log.Printf("[orch] pinned delta: build default resource error (conv=%s): %v", req.ConversationID, err)
+		}
+	}
+	if snap != nil {
+		for _, ev := range snap.Events {
+			if !slices.Contains(req.PinnedEventIDs, ev.EventID) {
+				continue
+			}
+			for _, m := range ev.Memories {
+				delivered[m.ID] = true
+			}
 		}
 	}
 	pkts, err := o.eventResources.PinnedMemories(ctx, req.UserID, req.PinnedEventIDs, 0)
@@ -155,7 +160,11 @@ func (o *Orchestrator) buildPinnedDeltaEntries(ctx context.Context, req *RunRequ
 			if delivered[m.ID] {
 				continue
 			}
-			fresh = append(fresh, memorySnapshotFromModel(m))
+			snap := memorySnapshotFromModel(m)
+			if !validResourceMemory(snap) {
+				continue
+			}
+			fresh = append(fresh, snap)
 		}
 		if len(fresh) == 0 {
 			continue
@@ -196,9 +205,9 @@ func (o *Orchestrator) deliveredMemoryIDs(ctx context.Context, req *RunRequest) 
 	if o.subMsgRepo == nil {
 		return out
 	}
-	msgs, err := o.subMsgRepo.ListRenderableMessages(ctx, req.ConversationID)
+	msgs, err := o.subMsgRepo.ListRenderableExtras(ctx, req.ConversationID)
 	if err != nil {
-		log.Printf("[orch] pinned delta: list messages error (conv=%s): %v", req.ConversationID, err)
+		log.Printf("[orch] pinned delta: list message extras error (conv=%s): %v", req.ConversationID, err)
 		return out
 	}
 	for i := range msgs {

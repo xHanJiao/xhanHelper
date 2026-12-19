@@ -92,6 +92,7 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 		repos.Event, repos.Mem, repos.Conversation, infra.Embedder, eventSource,
 		cfg.Retrieval.ResourceZone.QuotaEventPinned,
 		tool.WithEventPinLimits(cfg.Retrieval.ResourceZone.EventRecentWindowDays, cfg.Retrieval.ResourceZone.EventMemories),
+		tool.WithEventPinRecentMemories(cfg.Retrieval.ResourceZone.EventRecentMemories),
 	)
 	tools.Registry.Register(tool.NewLoggingWrapper(eventTool, log.Default()))
 

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"xhan-helper/internal/agent/ctxflow"
+	"xhan-helper/internal/agent/ctxresource"
 	"xhan-helper/internal/agent/promptbuilder"
 	"xhan-helper/internal/agent/retrieval"
 	"xhan-helper/internal/config"
@@ -80,6 +81,9 @@ type RunRequest struct {
 	CompactionResourceExtra string
 	// ResourceNow — 资源快照构建的时钟（测试可注入；零值=time.Now）。
 	ResourceNow time.Time
+	// DefaultResourceSnapshot — 本轮 PromptBuilder.Build 产出的实际资源快照（合并了 checkpoint），
+	// 供 pin_delta 复用「system 已可见记忆」判断，避免同轮重复查 DB。
+	DefaultResourceSnapshot *ctxresource.Snapshot
 
 	// PinnedEventIDs — 用户 event.enable 关注的事件（Conversation.Extra.EventFocus.Enabled）。
 	// 每轮无条件 full 注入；权威来源只在这里，不从上一轮 XML 推断。
@@ -438,6 +442,9 @@ func (o *Orchestrator) Run(ctx context.Context, req *RunRequest) (<-chan *llm.St
 	if err != nil {
 		log.Printf("[orch] prompt build error: %v", err)
 		return nil, err
+	}
+	if result != nil {
+		req.DefaultResourceSnapshot = result.ResourceSnapshot
 	}
 
 	// 2. 上下文检索

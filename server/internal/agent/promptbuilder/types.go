@@ -7,6 +7,8 @@ package promptbuilder
 import (
 	"context"
 	"time"
+
+	"xhan-helper/internal/agent/ctxresource"
 )
 
 // PromptResolver — 查找用户自定义 system prompt。
@@ -47,4 +49,7 @@ type BuildOptions struct {
 // BuildResult — Build() 的返回值。
 type BuildResult struct {
 	Prompt string // 静态 system prompt
+	// ResourceSnapshot — 本次 system prompt 实际使用的合并资源快照（无 provider 时为 nil）；
+	// Orchestrator 复用本轮默认可见记忆做 pin_delta，避免同轮重复查 DB。
+	ResourceSnapshot *ctxresource.Snapshot
 }

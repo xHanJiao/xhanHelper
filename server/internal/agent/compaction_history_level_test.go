@@ -382,9 +382,6 @@ func TestRecoverMainOverflow_SkipHistoryGateAndCheckpointAllow(t *testing.T) {
 		if !o.recoverMainOverflow(context.Background(), req, state, "SYS", mock) {
 			t.Fatal("SkipHistory with checkpoint must allow overflow recovery")
 		}
-		if !req.CompactionCheckpoint {
-			t.Fatal("reload with checkpoint must keep/set req.CompactionCheckpoint=true")
-		}
 		if state.overflowRetries != 1 {
 			t.Fatalf("overflowRetries = %d, want 1", state.overflowRetries)
 		}
@@ -408,6 +405,45 @@ func TestRecoverMainOverflow_SkipHistoryGateAndCheckpointAllow(t *testing.T) {
 		}
 		if o.recoverMainOverflow(context.Background(), req, state, "SYS", mock) {
 			t.Fatal("second recovery call must be rejected (no recursion)")
+		}
+	})
+
+	t.Run("initial false checkpoint flag is set when reload returns checkpoint", func(t *testing.T) {
+		mock := &compactMockLLM{steps: []func(context.Context, *llm.ChatRequest) (llm.Message, error){okStep}}
+		o, msgRepo, compRepo, db := setupCompactionEnv(t, mock)
+		o.compactionKeepTokens = 5
+		seedCompactionConv(t, db, "c-ovf-flag")
+		seedConvMsg(t, msgRepo, "c-ovf-flag", "old-u", "user", "旧问题", base)
+		seedConvMsg(t, msgRepo, "c-ovf-flag", "old-a", "assistant", "旧回答", base.Add(time.Second))
+		seedConvMsg(t, msgRepo, "c-ovf-flag", "cur-u", "user", "当前问题", base.Add(2*time.Second))
+		state := &reactState{
+			msgs: []llm.Message{
+				{Role: "user", Content: "OLD-CONTEXT"},
+				{Role: "user", Content: "CURRENT-TURN"},
+			},
+			userMsgID: "cur-u", turnStartIdx: 1,
+			lastMainSnapshot: &compactionSnapshot{Client: mock},
+		}
+		req := &RunRequest{
+			UserID: "u1", ConversationID: "c-ovf-flag", Mode: "work",
+			Window:               WindowResult{Size: 5, SkipHistory: false},
+			CompactionCheckpoint: false,
+		}
+		if !o.recoverMainOverflow(context.Background(), req, state, "SYS", mock) {
+			t.Fatal("continuous overflow recovery should succeed")
+		}
+		if !req.CompactionCheckpoint {
+			t.Fatal("reload returning checkpoint must set req.CompactionCheckpoint=true even when initially false")
+		}
+		if len(state.msgs) != 2 || state.turnStartIdx != 1 ||
+			!strings.HasPrefix(state.msgs[0].Content, checkpointOpenTag) ||
+			!strings.Contains(state.msgs[0].Content, "ovf") ||
+			state.msgs[1].Content != "CURRENT-TURN" {
+			t.Fatalf("reload state wrong: idx=%d msgs=%+v", state.turnStartIdx, state.msgs)
+		}
+		latest, _ := compRepo.LatestByConversation(context.Background(), "c-ovf-flag")
+		if latest == nil || latest.ThroughMsgID != "old-a" || len(mock.reqs) != 1 {
+			t.Fatalf("overflow compaction row/req wrong: row=%+v reqs=%d", latest, len(mock.reqs))
 		}
 	})
 

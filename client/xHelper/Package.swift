@@ -319,5 +319,16 @@ let package = Package(
             dependencies: ["WebViewAuthCore"],
             path: "Tests/WebViewAuthCoreTests"
         ),
+        // CloudTokenStoreCore — Swift 云端登录 token 的 Keychain 存取 + 旧 UserDefaults 迁移策略（纯逻辑，注入假后端）。
+        .target(
+            name: "CloudTokenStoreCore",
+            path: "xHelper/Shared",
+            sources: ["Services/CloudTokenStore.swift"]
+        ),
+        .testTarget(
+            name: "CloudTokenStoreCoreTests",
+            dependencies: ["CloudTokenStoreCore"],
+            path: "Tests/CloudTokenStoreCoreTests"
+        ),
     ]
 )

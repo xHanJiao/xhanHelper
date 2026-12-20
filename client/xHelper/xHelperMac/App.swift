@@ -1519,6 +1519,7 @@ struct MacSettingsView: View {
 
 struct LoginMacView: View {
     @ObservedObject var deviceManager: DeviceManager
+    @Environment(\.scenePhase) private var scenePhase
     @State private var username = ""
     @State private var password = ""
     @State private var isRegisterMode = false
@@ -1659,6 +1660,11 @@ struct LoginMacView: View {
             }
 
             Spacer()
+        }
+        .onAppear { Task { await deviceManager.verifySessionOnForeground() } }
+        .onChange(of: scenePhase) { _, newPhase in
+            guard newPhase == .active else { return }
+            Task { await deviceManager.verifySessionOnForeground() }
         }
     }
 

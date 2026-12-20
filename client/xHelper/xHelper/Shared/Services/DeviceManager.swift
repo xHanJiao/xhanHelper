@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import Security
 
 @MainActor
 class DeviceManager: ObservableObject {
@@ -20,7 +21,10 @@ class DeviceManager: ObservableObject {
     private var isLoadingLocalBootstrap = false
     #endif
 
-    private let tokenKey = "xhan_user_token"
+    private static let legacyTokenKey = "xhan_user_token"
+    private let tokenStore: CloudTokenStore
+    /// 上次启动/读取时钥匙串读失败（非 denied）且没拿到 token：回前台时重试。
+    private var tokenLoadRetryable = false
     private let userIdKey = "xhan_user_id"
     private let usernameKey = "xhan_username"
     private let knownUsernamesKey = "xhan_known_usernames"
@@ -92,6 +96,7 @@ class DeviceManager: ObservableObject {
     }
 
     init() {
+        self.tokenStore = Self.makeTokenStore()
         // 活动埋点已下线：首启清掉旧版遗留的本地队列目录（只删 dataRoot/activity）。
         if let error = LocalPaths.removeRetiredActivityQueue(under: LocalPaths.dataRoot) {
             LogBuffer.shared.warning("清理旧活动埋点队列失败：\(error)")
@@ -113,7 +118,9 @@ class DeviceManager: ObservableObject {
         // 非本地模式的启动日志：便于确认当前连的是哪个后端（Debug=localhost:8080 / Release=云端）。
         LogBuffer.shared.info("app launched in server mode (server=\(baseURL))")
         #endif
-        self.token = UserDefaults.standard.string(forKey: tokenKey)
+        let tokenOutcome = tokenStore.loadOutcome()
+        self.token = tokenOutcome.token
+        self.tokenLoadRetryable = tokenOutcome.retryable
         self.userId = UserDefaults.standard.string(forKey: userIdKey)
         self.username = UserDefaults.standard.string(forKey: usernameKey)
         self.knownUsernames = UserDefaults.standard.stringArray(forKey: knownUsernamesKey) ?? []
@@ -126,6 +133,44 @@ class DeviceManager: ObservableObject {
             self.isVerifying = true
             Task { await verifyToken() }
         }
+    }
+
+    /// 云端 token 存储：Keychain 为准，旧 UserDefaults 值自动迁移；测试实例走 UserDefaults。
+    private static func makeTokenStore() -> CloudTokenStore {
+        let defaults = UserDefaults.standard
+        let key = Self.legacyTokenKey
+        let warn: (String) -> Void = { message in
+            Task { @MainActor in LogBuffer.shared.warning(message) }
+        }
+        // 测试实例不碰钥匙串：dev_auth.py 每轮往 UserDefaults 注入新 token，
+        // 上一轮留在钥匙串的旧 token 会打架（同 LocalSecretsStore 的测试实例口径）。
+        if LocalPaths.instanceSlug != nil {
+            return CloudTokenStore.legacyOnly(
+                readLegacy: { defaults.string(forKey: key) },
+                writeLegacy: { defaults.set($0, forKey: key) },
+                deleteLegacy: { defaults.removeObject(forKey: key) },
+                logWarning: warn
+            )
+        }
+        return CloudTokenStore.keychain(
+            readKeychain: {
+                switch LocalKeychain.read(LocalKeychain.cloudTokenAccount) {
+                case .found(let token): return .found(token)
+                case .notFound: return .notFound
+                case .denied: return .denied
+                case .failed(let status): return .failed(status)
+                }
+            },
+            writeKeychain: { LocalKeychain.set($0, for: LocalKeychain.cloudTokenAccount, logFailure: false) },
+            deleteKeychain: {
+                let status = LocalKeychain.delete(LocalKeychain.cloudTokenAccount, logFailure: false)
+                return CloudTokenStore.normalizedDeleteStatus(status, itemNotFoundStatus: errSecItemNotFound)
+            },
+            readLegacy: { defaults.string(forKey: key) },
+            writeLegacy: { defaults.set($0, forKey: key) },
+            deleteLegacy: { defaults.removeObject(forKey: key) },
+            logWarning: warn
+        )
     }
 
     // MARK: 设备标识 / 会话失效
@@ -158,11 +203,24 @@ class DeviceManager: ObservableObject {
     }
 
     /// 回前台补一次续期校验（节流 5 分钟）。本地模式无登录概念，直接返回。
+    /// 上次启动读钥匙串瞬时失败（锁着 / 交互不允许）时先重试恢复 token，避免晾在登录页直到重启。
     func verifySessionOnForeground() async {
         #if os(macOS)
         if LocalBackendManager.isActive { return }
         #endif
-        guard token != nil else { return }
+        if token == nil {
+            guard tokenLoadRetryable else { return }
+            guard Date().timeIntervalSince(lastForegroundCheck) >= 300 else { return }
+            lastForegroundCheck = Date()
+            let outcome = tokenStore.loadOutcome()
+            tokenLoadRetryable = outcome.retryable
+            guard let restored = outcome.token else { return }
+            token = restored
+            isLoggedIn = true
+            isVerifying = true
+            await verifyToken()
+            return
+        }
         guard Date().timeIntervalSince(lastForegroundCheck) >= 300 else { return }
         lastForegroundCheck = Date()
         await performTokenRefresh()
@@ -224,7 +282,8 @@ class DeviceManager: ObservableObject {
     private func clearAuthState() {
         stopTokenRefresh()
         Task { @MainActor in await XHWebViewAuth.clearAuthCookies() }
-        UserDefaults.standard.removeObject(forKey: tokenKey)
+        tokenStore.clear()
+        tokenLoadRetryable = false
         UserDefaults.standard.removeObject(forKey: userIdKey)
         UserDefaults.standard.removeObject(forKey: usernameKey)
         UserDefaults.standard.removeObject(forKey: defaultConvKey)
@@ -326,7 +385,8 @@ class DeviceManager: ObservableObject {
         self.username = username
         self.isLoggedIn = true
         self.sessionExpired = false
-        UserDefaults.standard.set(result.token, forKey: tokenKey)
+        tokenStore.save(result.token)
+        tokenLoadRetryable = false
         UserDefaults.standard.set(result.userId, forKey: userIdKey)
         UserDefaults.standard.set(username, forKey: usernameKey)
         rememberUsername(username)

@@ -46,6 +46,7 @@ struct SplashView: View {
 
 struct LoginView: View {
     @ObservedObject var deviceManager: DeviceManager
+    @Environment(\.scenePhase) private var scenePhase
     @State private var username = ""
     @State private var password = ""
     @State private var isRegisterMode = false
@@ -94,6 +95,11 @@ struct LoginView: View {
                 }
                 .font(.caption)
             }
+        }
+        .onAppear { Task { await deviceManager.verifySessionOnForeground() } }
+        .onChange(of: scenePhase) { _, newPhase in
+            guard newPhase == .active else { return }
+            Task { await deviceManager.verifySessionOnForeground() }
         }
     }
 

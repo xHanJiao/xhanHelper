@@ -33,7 +33,7 @@
 1. 主循环请求按「稳定在前、增量在后、append-only」排列，显著降低每轮新 user 首调 miss，同时不丢 profile / event 详情；
 2. events 的「无条件展开」进 system prompt 缓存前缀；query 命中 / pinned 首包与新增记忆按条写入当前消息的小资源区，历史消息字节永不改写；
 3. 每条消息的小资源区以 `message.extra.resource_inject` 为结构化事实源；compaction 只通过扫描 checkpoint 区间内的 message extra 汇总资源，逻辑统一；
-4. conversation 内不再创建/注入 `ConversationSummary`；
+4. conversation 内不再创建/写入 `ConversationSummary`；无 compaction 地断档新 session 首条仅只读存量最新 active 1 条作导航兜底（2026-12-20 后续变更：不注入 sticky/资源区，改当前 user XML 顶层 `<summaries>`，有 checkpoint/连续会话不注入）；
 5. 主循环重新获得 `event` 工具；修复两类工具导致的缓存断点（worker 强制收敛 `Tools:nil`、主循环客户端工具集合漂移），task brief 预声明工具组；
 6. 所有重放路径字节稳定，有 100% 单测保障；新增/核心改动代码单测覆盖率 ≥ 90%。
 
@@ -499,3 +499,10 @@ JSON schema（v1，完整快照）：
 - worker 请求固定带 `subagent.reasoning_effort` 映射的 `thinking` + `reasoning_effort`（默认 `low`；`none` 关闭思考）；主循环请求与主循环压缩请求保持不传 `thinking` / `reasoning_effort`。
 - 删除 worker 完成后的自动压缩；`subagent.compaction_threshold_tokens` 收窄为「worker 续跑前同步压缩阈值」，仅 `maybeCompactWorkerResumeHistory` 使用；主循环自动压缩不变。
 - 影响文件：`agent/subagent.go`、`agent/mini_react.go`、`agent/compaction.go`、`agent/orchestrator.go`、`appinit/agents.go`、`config/config.go`、`conf/config.yaml`、`llm/adapter.go` 及对应测试；详见 `docs/design/worker-thinking-compaction/design.md`。
+
+### 2026-12-20 · Compaction 历史优先 + 无压缩断档兜底（`feat/compaction-history-fallback`）
+
+- 历史加载：有合法 compaction 优先返回会话级 `checkpoint + tail + through 后消息`（删 `HistoryLoadInput.SessionStartMsgID` / 旧 session 忽略分支，`SkipHistory` 仅在无合法 compaction 时生效）；无 compaction 完整回落旧窗口逻辑。
+- 恢复无 compaction 断档首条注入：最近 `recent_user_msgs` 轮 `<recent>` +（若存在）当前会话存量最新 active `conversation_summaries` 1 条 `<summaries>`（`GetLatest`、不限 3 天窗口、专属 `DescFallbackSummary`、只读不写）；两者写入当前 user XML 顶层并通过 `envelope_v=1` 冻结重放，不写 `resource_inject`、不按 `resource_zone.enabled` 门控；有 checkpoint 时两者都不查询/不注入。
+- 压缩会话级化：删 `sessionStartID` / 同 session `prev` 过滤 / 首次资源扫描 session 起点限制；`prev.TokensAfter >= autoThreshold` 按 `(prev.through, through]` 新增可渲染内容估算 tokens，增长阈值 `max(keep_tokens, autoThreshold/4)` 才继续压；overflow 门禁改为 `SkipHistory && !CompactionCheckpoint` 并重载成功置 `CompactionCheckpoint=true`。
+- 不改表结构/字段/配置项/后处理/`window_cost`/`window_size` 写入；`SummaryWorker` 仍不注册不写入。详见 `docs/design/compaction-history-fallback/design.md`。

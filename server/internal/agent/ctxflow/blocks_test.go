@@ -335,6 +335,90 @@ func TestSortPacketsByType_SummaryKeepsChronological(t *testing.T) {
 	}
 }
 
+func TestFormatUserMessage_SummaryAndRecentOrderAndMetadata(t *testing.T) {
+	f := NewXMLFormatter()
+	summaryAt := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	packets := map[string][]retrieval.ContextPacket{
+		TypeSummary: {{
+			ID: "sum-1", Type: TypeSummary, Text: "更早的存量摘要", Score: 1,
+			Meta: retrieval.SummaryMeta{
+				SummaryID: "sum-1", SummaryText: "更早的存量摘要",
+				CoverFromMsgID: "m-from", CoverToMsgID: "m-to", ParentSummaryID: "sum-parent",
+				Topics: "话题一,话题二", CreatedAt: summaryAt,
+				Description: retrieval.DescFallbackSummary,
+			},
+		}},
+		TypeRecent: {
+			RecentPacket("r1", time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC), "user", "最近用户消息"),
+			RecentPacket("r2", time.Date(2026, 12, 20, 10, 1, 0, 0, time.UTC), "assistant", "最近助手回复"),
+		},
+		TypeCurrentDatetime: {DateTimePacket(time.Date(2026, 12, 20, 10, 2, 0, 0, time.UTC))},
+		TypeNotice:          {NoticePacket("模式提示")},
+	}
+	out := f.FormatUserMessage(packets, "当前问题")
+	for _, want := range []string{
+		"<summaries ", retrieval.DescFallbackSummary, "更早的存量摘要",
+		`id="sum-1"`, `parent="sum-parent"`, `topics="话题一,话题二"`,
+		`cover_from="m-from"`, `cover_to="m-to"`, `created_at="2026-12-01 08:00"`,
+		"<recent ", `id="r1"`, `role="user"`, "最近用户消息",
+		`id="r2"`, `role="assistant"`, "最近助手回复",
+		"<current_datetime>", "<notice>模式提示</notice>", "<user_query>当前问题</user_query>",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("formatted user message missing %q:\n%s", want, out)
+		}
+	}
+	idx := func(s string) int { return strings.Index(out, s) }
+	if !(idx("<summaries") >= 0 && idx("<summaries") < idx("<recent") &&
+		idx("<recent") < idx("<current_datetime>") && idx("<current_datetime>") < idx("<notice>") &&
+		idx("<notice>") < idx("<user_query>")) {
+		t.Fatalf("block order must be summaries -> recent -> current_datetime -> notice -> user_query:\n%s", out)
+	}
+}
+
+func TestBuildSummariesBlock_DescriptionOverrideAndDefault(t *testing.T) {
+	// 空 Description 沿用默认 DescSummary
+	def := buildSummariesBlock([]retrieval.ContextPacket{{
+		ID: "s1", Type: TypeSummary, Text: "摘要正文", Meta: retrieval.SummaryMeta{
+			SummaryID: "s1", SummaryText: "摘要正文", CreatedAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC),
+		},
+	}})
+	defGot := marshalBlock(t, def)
+	if !strings.Contains(defGot, `description="`+retrieval.DescSummary+`"`) {
+		t.Fatalf("empty Description should keep DescSummary: %s", defGot)
+	}
+	// 非空 Description 覆盖默认文案
+	override := buildSummariesBlock([]retrieval.ContextPacket{{
+		ID: "s2", Type: TypeSummary, Text: "兜底摘要", Meta: retrieval.SummaryMeta{
+			SummaryID: "s2", SummaryText: "兜底摘要", Description: retrieval.DescFallbackSummary,
+			CreatedAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC),
+		},
+	}})
+	got := marshalBlock(t, override)
+	if !strings.Contains(got, `description="`+retrieval.DescFallbackSummary+`"`) {
+		t.Fatalf("Description override missing: %s", got)
+	}
+	if strings.Contains(got, retrieval.DescSummary) {
+		t.Fatalf("override should not leak default DescSummary: %s", got)
+	}
+}
+
+func TestBuildRecentBlock_EmptyAndDefaults(t *testing.T) {
+	if buildBlock(TypeRecent, nil) != nil {
+		t.Fatal("empty recent should return nil block")
+	}
+	b := buildRecentBlock([]retrieval.ContextPacket{{ID: "r1", Type: TypeRecent, Text: "默认正文"}})
+	if b == nil {
+		t.Fatal("recent block should be built")
+	}
+	got := marshalBlock(t, b)
+	for _, want := range []string{"<recent ", "默认正文", `id="r1"`, `role="user"`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("recent block missing %q: %s", want, got)
+		}
+	}
+}
+
 func TestFormatUserMessage_ProfileItemsSorted(t *testing.T) {
 	f := NewXMLFormatter()
 	packets := map[string][]retrieval.ContextPacket{

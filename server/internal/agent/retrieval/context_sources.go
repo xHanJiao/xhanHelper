@@ -27,7 +27,7 @@ type MessageMeta struct {
 
 func (MessageMeta) isPacketMeta() {}
 
-// RecentMeta 新窗口注入的最近对话元数据（资源区 recent 段）。
+// RecentMeta 新窗口注入的最近对话元数据（当前 user 顶层 <recent> 块）。
 type RecentMeta struct {
 	Content   string
 	Role      string // user / assistant
@@ -70,6 +70,7 @@ type SummaryMeta struct {
 	ParentSummaryID string    // 前序摘要 ID（空=无）
 	Topics          string    // 逗号分隔的话题标签
 	CreatedAt       time.Time // 摘要创建时间
+	Description     string    // 非空时覆盖 summaries 块默认描述（空=沿用 DescSummary）
 }
 
 func (SummaryMeta) isPacketMeta() {}

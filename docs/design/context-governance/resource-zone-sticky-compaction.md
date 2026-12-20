@@ -212,3 +212,9 @@
 - 删除 `retrieval.resource_zone.budget_profile` / `budget_summary` / `quota_summary`（`config.go` / `conf/config.yaml` / `appinit` 接线）与 `ctxflow.ZoneBudgets.Profile/Summary`、`ZoneQuotas.Summary` 字段；summary 选条由 `chat.summary_attach_count` 控制。
 - 旧配置文件中若仍保留上述 key，`yaml.Unmarshal` 忽略未知字段，兼容不报错。
 - 影响文件：`server/internal/config/config.go`、`server/conf/config.yaml`、`server/internal/appinit/agents.go`、`server/internal/agent/ctxflow/resource_zone.go`、`server/internal/agent/ctxflow/resource_zone_test.go`。
+
+### 2026-12-20 · Compaction 历史优先 + 无压缩断档兜底（`feat/compaction-history-fallback`）
+
+- 旧摘要（`ConversationSummary`）已随 `6f7f4cc1` 下线/停写（`PostChatWorkerGroup` 不注册 `SummaryWorker`）；本文 §3.1 的「sticky 注入 summary」不再成立（`buildStickyResourceXML` 无生产调用）。
+- 现行无 compaction 断档新 session 首条：主循环把最近 3 轮 `<recent>` 与（若库里有）当前会话存量最新 active `conversation_summaries` 1 条 `<summaries>` 注入**当前 user XML 顶层**（顺序 `<summaries>` → `<recent>` → datetime/notice/query，按 `envelope_v=1` 冻结重放，不写 `resource_inject`、不进 system prompt/资源区预算，不按 `resource_zone.enabled` 门控）；存量摘要用 `GetLatest`、不限 3 天窗口、`DescFallbackSummary` 描述、只读不新增/不恢复写入。
+- 有合法 compaction checkpoint 时 `<recent>` 与存量旧摘要都不查询/不注入；compaction 资源扫描改为会话级、首次扫描会话起点→through，高 `TokensAfter` 按新增内容节流。详见 `docs/design/compaction-history-fallback/design.md`。

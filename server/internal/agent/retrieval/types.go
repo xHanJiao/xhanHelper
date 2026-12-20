@@ -26,6 +26,7 @@ const (
 		"可以通过消息检索工具结合这两个ID来获取对应的详细聊天记录；" +
 		"parent 属性指向更早一段摘要的ID，可用 get_summary 工具追溯，" +
 		"也可用 get_summary.query_by_time 按时间范围查看更早的摘要。本条自动附着。"
+	DescFallbackSummary = "本会话更早对话的存量导航级摘要（只记话题方向、不含事实细节，可能已过时；具体以最近对话与用户最新陈述为准）"
 )
 
 // PacketMeta 标记接口——只允许包内定义的 struct 放入 ContextPacket.Meta。

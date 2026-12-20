@@ -50,7 +50,7 @@ func makeCompactionSummaryMock(extra string) *compactMockLLM {
 	}}
 }
 
-// 首次 compaction：默认基线（profile + 无条件 events）+ 扫描 session 起点→through 的所有 message extra；
+// 首次 compaction：默认基线（profile + 无条件 events）+ 扫描会话起点→through 的所有 message extra；
 // 不查 DB 补 pinned；tokens_after 计入 resource_extra 渲染。
 func TestCompactionResource_FirstBaselineAndScan(t *testing.T) {
 	mock := makeCompactionSummaryMock("first")
@@ -73,9 +73,8 @@ func TestCompactionResource_FirstBaselineAndScan(t *testing.T) {
 	}
 
 	t0 := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
-	// session 起点之前的旧消息（不应被扫描）
+	// 会话起点之前的旧 session 消息（首次压缩扫描会话起点→through，必须被扫描）
 	seedMsgWithInject(t, msgRepo, "c-first", "old", "user", "旧消息", t0.Add(-time.Hour), ctxresource.ReasonPinDelta, "e1", ctxresource.Memory{ID: "m-old", Text: "旧"})
-	// session 起点
 	seedConvMsg(t, msgRepo, "c-first", "u1", "user", "起点", t0)
 	// user 消息：pin_delta m1 + 自由记忆 f1
 	seedMsgWithInject(t, msgRepo, "c-first", "u2", "user", "第二轮", t0.Add(time.Second), ctxresource.ReasonPinDelta, "e1",
@@ -93,7 +92,7 @@ func TestCompactionResource_FirstBaselineAndScan(t *testing.T) {
 
 	row, err := o.executeCompaction(context.Background(), compactionJob{
 		userID: "u1", conversationID: "c-first", triggerMode: model.CompactionTriggerManual,
-		sessionStartID: "u1", systemPrompt: "SYS", client: mock,
+		systemPrompt: "SYS", client: mock,
 	})
 	if err != nil {
 		t.Fatalf("executeCompaction: %v", err)
@@ -113,13 +112,17 @@ func TestCompactionResource_FirstBaselineAndScan(t *testing.T) {
 	for _, e := range snap.Events {
 		byID[e.EventID] = e
 	}
-	if e1 := byID["e1"]; len(e1.Memories) != 2 {
-		t.Fatalf("e1 should have default m0 + collected m1, got %+v", e1.Memories)
+	if e1 := byID["e1"]; len(e1.Memories) != 3 {
+		t.Fatalf("e1 should have default m0 + old session m-old + m1, got %+v", e1.Memories)
 	}
+	var sawOld bool
 	for _, m := range byID["e1"].Memories {
 		if m.ID == "m-old" {
-			t.Fatal("pre-session message must not be scanned")
+			sawOld = true
 		}
+	}
+	if !sawOld {
+		t.Fatal("first compaction must scan from conversation start including old session message")
 	}
 	e2 := byID["e2"]
 	if e2.Title != "事件e2" || e2.Summary != "摘要e2" || len(e2.Memories) != 2 {
@@ -240,11 +243,11 @@ func TestCompactionResource_InheritPrevAndTail(t *testing.T) {
 		t.Fatal(err)
 	}
 	filtered := filterRenderableMessages(snapMsgs)
-	a, _, err := o.buildCompactionResourceSnapshot(context.Background(), compactionJob{userID: "u1", conversationID: "c-second"}, &model.ConversationCompaction{ResourceExtra: &prevJSON}, throughRowOf(t, msgRepo, "a1"), nil, filtered)
+	a, _, err := o.buildCompactionResourceSnapshot(context.Background(), compactionJob{userID: "u1", conversationID: "c-second"}, &model.ConversationCompaction{ResourceExtra: &prevJSON}, throughRowOf(t, msgRepo, "a1"), filtered)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, _, err := o.buildCompactionResourceSnapshot(context.Background(), compactionJob{userID: "u1", conversationID: "c-second"}, &model.ConversationCompaction{ResourceExtra: &prevJSON}, throughRowOf(t, msgRepo, "a1"), nil, filtered)
+	b, _, err := o.buildCompactionResourceSnapshot(context.Background(), compactionJob{userID: "u1", conversationID: "c-second"}, &model.ConversationCompaction{ResourceExtra: &prevJSON}, throughRowOf(t, msgRepo, "a1"), filtered)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -510,7 +513,7 @@ func TestCompactionResource_CapsRuneLimitAndChain(t *testing.T) {
 	// buildCompactionResourceSnapshot 错误分支：provider 失败
 	badProv := &layoutFakeEventLoader{defaultErr: errors.New("db down")}
 	o2.resourceProvider = &PromptResourceProvider{events: badProv}
-	if _, _, err := o2.buildCompactionResourceSnapshot(context.Background(), compactionJob{userID: "u1", conversationID: "c-chain"}, nil, nil, nil, nil); err == nil {
+	if _, _, err := o2.buildCompactionResourceSnapshot(context.Background(), compactionJob{userID: "u1", conversationID: "c-chain"}, nil, nil, nil); err == nil {
 		t.Fatal("provider error should fail snapshot build")
 	}
 }

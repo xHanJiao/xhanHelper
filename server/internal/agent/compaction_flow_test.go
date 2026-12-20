@@ -645,13 +645,13 @@ func TestTriggerAutoCompaction_WorkerThreshold(t *testing.T) {
 	final := &llm.Message{Role: "assistant", Content: "a"}
 
 	// 低于 worker 阈值不触发（即使高于主阈值的一半也无用）
-	o.triggerAutoCompactionWithThreshold("u1", "c-worker", 999, snap, final, "", "a1", o.workerCompactionThreshold())
+	o.triggerAutoCompactionWithThreshold("u1", "c-worker", 999, snap, final, "a1", o.workerCompactionThreshold())
 	o.waitCompactions()
 	if len(mock.reqs) != 0 {
 		t.Fatal("below worker threshold should not call LLM")
 	}
 	// 高于 worker 阈值但低于主阈值 → 触发
-	o.triggerAutoCompactionWithThreshold("u1", "c-worker", 1500, snap, final, "", "a1", o.workerCompactionThreshold())
+	o.triggerAutoCompactionWithThreshold("u1", "c-worker", 1500, snap, final, "a1", o.workerCompactionThreshold())
 	o.waitCompactions()
 	if len(mock.reqs) != 1 {
 		t.Fatalf("expected 1 worker auto compaction call, got %d", len(mock.reqs))
@@ -765,13 +765,13 @@ func TestTriggerAutoCompaction_ThresholdDisabledAndLock(t *testing.T) {
 	final := &llm.Message{Role: "assistant", Content: "a"}
 
 	// 低于阈值不触发
-	o.triggerAutoCompactionIfNeeded("u1", "c-auto", 999, snap, final, "", "a1")
+	o.triggerAutoCompactionIfNeeded("u1", "c-auto", 999, snap, final, "a1")
 	if len(mock.reqs) != 0 {
 		t.Fatal("below threshold should not call LLM")
 	}
 	// 后台任务关闭不触发
 	o.compactionDisabled = true
-	o.triggerAutoCompactionIfNeeded("u1", "c-auto", 5000, snap, final, "", "a1")
+	o.triggerAutoCompactionIfNeeded("u1", "c-auto", 5000, snap, final, "a1")
 	if len(mock.reqs) != 0 {
 		t.Fatal("disabled background tasks should not auto compact")
 	}
@@ -780,13 +780,13 @@ func TestTriggerAutoCompaction_ThresholdDisabledAndLock(t *testing.T) {
 	if !o.compactionLocks.tryAcquire("c-auto") {
 		t.Fatal("lock")
 	}
-	o.triggerAutoCompactionIfNeeded("u1", "c-auto", 5000, snap, final, "", "a1")
+	o.triggerAutoCompactionIfNeeded("u1", "c-auto", 5000, snap, final, "a1")
 	if len(mock.reqs) != 0 {
 		t.Fatal("lock busy should skip auto")
 	}
 	o.compactionLocks.release("c-auto")
 	// 正常触发（后台 goroutine；waitCompactions 等它跑完）
-	o.triggerAutoCompactionIfNeeded("u1", "c-auto", 5000, snap, final, "", "a1")
+	o.triggerAutoCompactionIfNeeded("u1", "c-auto", 5000, snap, final, "a1")
 	o.waitCompactions()
 	if len(mock.reqs) != 1 {
 		t.Fatalf("expected 1 auto summary call, got %d", len(mock.reqs))
@@ -1174,7 +1174,7 @@ func TestExecuteCompaction_ConcurrentNewMessagesNotSwallowed(t *testing.T) {
 	seedConvMsg(t, msgRepo, "c-slow", "a2", "assistant", "新回答", t0.Add(3*time.Second))
 	snap := &compactionSnapshot{Client: mock, SystemPrompt: "SYS", Messages: []llm.Message{{Role: "user", Content: "新问题"}}}
 	final := &llm.Message{Role: "assistant", Content: "新回答"}
-	o.triggerAutoCompactionIfNeeded("u1", "c-slow", 5000, snap, final, "u1", "a2")
+	o.triggerAutoCompactionIfNeeded("u1", "c-slow", 5000, snap, final, "a2")
 	<-started
 	// 摘要 LLM 调用进行中，下一条 user 消息 + 回复已落库
 	seedConvMsg(t, msgRepo, "c-slow", "u3", "user", "并发下的下一问", t0.Add(4*time.Second))
@@ -1390,7 +1390,7 @@ func TestAutoCompactionFailureCooldownAndManualBypass(t *testing.T) {
 	final := &llm.Message{Role: "assistant", Content: "a"}
 
 	// 第一次自动压缩失败（length 直接失败，只 1 次 LLM 调用）→ 记录冷却
-	o.triggerAutoCompactionIfNeeded("u1", "c-cool", 500, snap, final, "", "")
+	o.triggerAutoCompactionIfNeeded("u1", "c-cool", 500, snap, final, "")
 	o.waitCompactions()
 	if len(mock.reqs) != 1 {
 		t.Fatalf("first auto failure should call LLM once, got %d", len(mock.reqs))
@@ -1403,7 +1403,7 @@ func TestAutoCompactionFailureCooldownAndManualBypass(t *testing.T) {
 	}
 
 	// 冷却中再次触发自动压缩：直接跳过，不再调 LLM
-	o.triggerAutoCompactionIfNeeded("u1", "c-cool", 500, snap, final, "", "")
+	o.triggerAutoCompactionIfNeeded("u1", "c-cool", 500, snap, final, "")
 	o.waitCompactions()
 	if len(mock.reqs) != 1 {
 		t.Fatalf("cooling auto compaction should skip, calls=%d", len(mock.reqs))
@@ -1631,7 +1631,7 @@ func TestStartAutoCompaction_SkipsWhenCoolingDown(t *testing.T) {
 	final := &llm.Message{Role: "assistant", Content: "a"}
 
 	o.markAutoCompactionFailed("c-auto-cd")
-	o.startAutoCompaction("u1", "c-auto-cd", 5000, snap, final, "", "a1", 1000)
+	o.startAutoCompaction("u1", "c-auto-cd", 5000, snap, final, "a1", 1000)
 	o.waitCompactions()
 	if len(mock.reqs) != 0 {
 		t.Fatalf("cooling down should skip before goroutine, calls=%d", len(mock.reqs))
@@ -1644,7 +1644,7 @@ func TestStartAutoCompaction_SkipsWhenCoolingDown(t *testing.T) {
 	}
 
 	o.clearAutoCompactionFailure("c-auto-cd")
-	o.startAutoCompaction("u1", "c-auto-cd", 5000, snap, final, "", "a1", 1000)
+	o.startAutoCompaction("u1", "c-auto-cd", 5000, snap, final, "a1", 1000)
 	o.waitCompactions()
 	if len(mock.reqs) != 1 {
 		t.Fatalf("after clearing cooldown should compact, calls=%d", len(mock.reqs))

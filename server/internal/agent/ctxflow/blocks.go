@@ -24,7 +24,7 @@ const (
 
 // typeOrder 定义所有块的渲染顺序，也是 typeRank 的单一数据源。
 // profile 是最稳定的用户事实画像，放在最前面，便于 LLM 优先关注。
-var typeOrder = []string{TypeProfile, TypeSummary, TypeHistory, TypeEvent, TypeMemory, TypeNote, TypeCurrentDatetime, TypeNotice}
+var typeOrder = []string{TypeProfile, TypeSummary, TypeRecent, TypeHistory, TypeEvent, TypeMemory, TypeNote, TypeCurrentDatetime, TypeNotice}
 
 // typeRank 从 typeOrder 派生，供排序时 O(1) 查找顺序。
 var typeRank = func() map[string]int {
@@ -164,7 +164,7 @@ func (*noticeBlock) TypeKey() string { return TypeNotice }
 // --- recent ---
 // recentBlock 新窗口注入的最近对话：上个窗口的用户消息与 AI 最终文本回复
 // （不含工具调用过程），按时间正序分 role 渲染。
-// 注入资源区后随窗口增量携带，新窗口重置。
+// 仅注入当前 user 消息顶层 XML，随 envelope_v=1 冻结并在后续历史中原字节重放。
 type recentMsg struct {
 	ID      string `xml:"id,attr,omitempty" json:"id,omitempty"`
 	Date    string `xml:"date,attr,omitempty" json:"date,omitempty"`
@@ -354,6 +354,9 @@ func buildSummariesBlock(items []retrieval.ContextPacket) Block {
 	for _, pkt := range items {
 		it := summaryItem{Content: pkt.Text, Score: roundScore(pkt.Score)}
 		if meta, ok := pkt.Meta.(retrieval.SummaryMeta); ok {
+			if meta.Description != "" {
+				b.Description = meta.Description
+			}
 			it.Content = meta.SummaryText
 			it.ID = meta.SummaryID
 			it.CoverFrom = meta.CoverFromMsgID

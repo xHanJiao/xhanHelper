@@ -1,7 +1,7 @@
 # 测试计划：Worker 思考降到 low + 删除 worker 结束自动压缩
 
 > 2026-12-20 · 配套设计：`docs/design/worker-thinking-compaction/design.md`
-> 状态：**测试计划已定，尚未开发**。
+> 状态：**已执行（L1–L3 通过；L4 部署后观察未做，不自动部署）**。
 > 硬门禁：`make ci` 全绿且总覆盖率 ≥80%；**本次涉及主流程的改动文件单测覆盖率 ≥90%**（函数/语句覆盖，逐文件用 `go tool cover -func` 核对并记录）。
 
 ---
@@ -118,6 +118,50 @@
 
 ---
 
-## 6. 测试执行记录
+## 6. 测试执行记录（2026-12-20）
 
-（开发完成后回填：覆盖率、单测结果、review 轮次、dev 实测证据、未验项）
+### L1 / L2 单测与覆盖率
+
+- `make ci` 全绿：`go build ./...`、`go vet ./...`、全量单测通过；总覆盖率 **84.84%（19698/23219）≥ 80%**。
+- 以 `git diff 3c3e91e6 -- server/internal` 统计**本次改动可执行行**覆盖：**44/44 = 100%**（仅统计非测试 `.go`，注释/声明/纯接线除外）。
+- 本次涉及主流程的改动函数覆盖率（`go tool cover -func=data/coverage.out`）：
+  - `config.go`：`EffectiveReasoningEffort` 100%、`merge` 100%、`validate` 97.9%；
+  - `orchestrator.go`：`New` 92.6%、`workerThinkingConfig`（包级/方法）100%；
+  - `mini_react.go`：`NewMiniReAct` 94.1%、`Run` 91.4%；
+  - `compaction.go`：`newCompactionSnapshot` 100%、`buildCompactionSummaryRequest` 93.8%；`maybeCompactWorkerResumeHistory` 87.8%（该函数既有未覆盖分支，本次新增行全部覆盖）；
+  - `llm/deepseek.go`：`buildStreamBody` 100%、`buildSyncBody` 100%；
+  - 豁免：`appinit/agents.go` 1 行纯接线字段赋值；`subagent.go` `RunSubAgent` 既有函数 87.7%（本次新增行全部覆盖，未覆盖分支为既有失败/超时/日志分支）；`compaction.go` 既有注释/字段声明不计入可执行行。
+- 新增/修改测试：
+  - `internal/config/config_test.go`：`TestSubAgentReasoningEffort_DefaultMergeAndValidate`（默认 low / merge 覆盖 / 四档合法值+大小写空白规范化 / 非法值报错）；原有 defaults/merge 断言补 `reasoning_effort`。
+  - `internal/llm/deepseek_client_test.go`：`TestDeepSeek_ThinkingEffortSerialization`（`low/high/max`、`disabled`、`nil` 默认四种 body 断言，stream+sync 双查）。
+  - `internal/agent/mini_react_test.go`：`TestMiniReAct_ThinkingEffortPassthrough`（普通轮、强制收敛轮+重试轮、`none` 关闭、未设置不传）。
+  - `internal/agent/compaction_flow_test.go`：`TestRunSubAgent_CompletedSkipsWorkerCompaction`（worker 完成不调压缩 LLM、不落 compaction 行、请求带 low）；`TestCompactionSnapshotAndSummaryRequest_EffortPassthrough`（snapshot 复制/warm 还原/non-warm 透传/主循环保持空）。
+  - `internal/agent/compaction_mini_test.go`：`TestMiniReAct_RecordsFinalRequest`、`TestMiniReAct_FinalRoundRequestKeepsToolsAndSyntheticMessage`（死快照字段删除后改断言 `mock.reqs`）。
+  - `internal/agent/subagent_test.go`：`TestWorkerThinkingConfig`（表驱动）、`TestOrchestrator_NewWorkerReasoningEffortDefault`、`TestRunSubAgent_ReasoningEffortVariants`（default/high/none）、`TestRunSubAgent_ResumeCompactionReasoningEffortVariants`（续跑压缩+续跑 worker 双请求 high/none）、`TestRunSubAgent_ResumeCompactsLargeHistoryBeforeReplay` 增强 low 断言。
+  - `internal/agent/context_cache_tools_test.go`：删除已不存在 `finalSnapshot` 的死断言（请求 tools 字节稳定断言保留）。
+
+### L3 Dev 实测（真实 LLM，dev MySQL 隔离于 prod 本地库）
+
+- 环境：`APP_ENV=dev` 连 `xhan_helper_test`（MySQL，非 prod 本地 SQLite）；本地服务 `:8080`；测试用户 `workertest1220091900`（`aa3576e0-aaeb-4d25-add5-da5e60658d31`），主会话 `680d0b84-3cf4-43c7-8c48-ca0e5c59ab9d`，worker 子会话 `a2750536-3d92-4988-bdc6-1846e3c61b97`；测完已停服务并删除临时 `XHAN_CONF_DIR` 配置目录。
+- 场景 1（正常 worker 完成 + 带 `task_id` 续跑但未超阈值）：主循环调用 `task(tools=["content"])`，worker 首跑 3 轮（search 4 次）完成；随后主循环带 `task_id` 续跑，worker 2 轮（fetch 3 次）完成。
+  - 主循环 `messages.request_json`：5 条请求，带 `thinking`/`reasoning_effort` 的 **0 条**；
+  - worker `messages.request_json`：累计 5 条请求（首跑 3 + 续跑 2），全部 `thinking={"type":"enabled"}` + `reasoning_effort="low"`、tools=24；
+  - worker 完成后的 `conversation_compactions`：**0 行**（未再自动压缩）；`subagent.compaction_threshold_tokens=50000` 下续跑未超阈值，未触发同步压缩。
+- 场景 2（临时调低 worker 续跑阈值至 1000，验证续跑前同步压缩）：重启同二进制、`XHAN_CONF_DIR` 指向临时配置（仅 `.opencode/dev-test/conf`，不入库），对同一 worker 带 `task_id` 再次续跑：
+  - 日志：`[compaction] worker resume ok: conv=a2750536-... id=6e23a6ae-ebce-4d6e-a2a9-e43374f59e9c tokens_before=15894 tokens_after=1331 model=deepseek-flash elapsed=4.02s`；随后 `[worker] resume sub-conversation ... history=1 msgs compaction=true`；
+  - `conversation_compactions` 新增 1 行：`trigger_mode=auto`、`tokens_before=15894`、`tokens_after=1331`、`model=deepseek-flash`；`llm_cost_details` 对应 `category=main_chat, sub_category=compaction, conv_id=a2750536-...` 1 条（prompt 27629 / completion 1333）；
+  - 续跑后 worker 请求（第 6 条）：`thinking enabled + effort low`，messages 为 `[system, user <conversation-checkpoint>, user <task_brief>]`；
+  - 日志检查：无 `[compaction] failed` / `[worker] error` / panic（仅正常 debug 启动 warning）。
+- 未直接落库验证项：ChatSync 压缩请求的 `thinking/effort` 不入 `messages.request_json`，由 T-COMP-05（high/none 续跑压缩请求断言）与 T-COMP-02/03 单测覆盖；dev 已确认压缩调用发生并落行。
+- 测试数据：dev MySQL 中保留测试用户 `workertest1220091900`、主会话 `680d0b84-3cf4-43c7-8c48-ca0e5c59ab9d`、worker 子会话 `a2750536-3d92-4988-bdc6-1846e3c61b97` 及对应消息/compaction/成本行供复查（明确标注，不清理）。
+
+### Review 轮次
+
+- 第 1 轮：`VERDICT: MINOR`（无 P0/P1；2 个 P2 + 5 个 P3）。P2 已修：删除 `MiniReActResult.finalSnapshot/finalAssistant` 死字段并把相关测试改为断言 `mock.reqs`；为续跑同步压缩补 `high`/`none` 档位测试。
+- 第 2 轮：`VERDICT: PASS`（两条 P2 已核实修掉，无新增问题）。
+- P3 未修（按约定记入交付清单）：`TestTriggerAutoCompaction_WorkerThreshold` 旧注释/辅助路径回归表述；`mini_react_test.go` 中 `// TestMiniReAct_InitialMessages` 注释错位；强制收敛轮/重试轮的 `none` 组合断言（`none` 已由普通轮与续跑测试覆盖）；`config.SubAgentConfig.EffectiveCompactionThresholdTokens` 既有回归测试缺失；`design.md` 文件表/§9 描述与状态头已在本次记录中同步修正。
+
+### 未验项
+
+- L4 上线后观察（1–2 天 worker cost/reasoning 占比、compaction 行为、质量抽查）未做：需要用户确认后部署；本轮不自动部署。
+- `subagent.reasoning_effort=none/high` 只在单测与 dev 默认 `low` 真实调用下验证，未逐个用真实 LLM 跑全档位。

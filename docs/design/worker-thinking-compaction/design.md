@@ -1,6 +1,6 @@
 # Worker 思考降到 low + 删除 worker 结束自动压缩
 
-> 2026-12-20 · 分支 `feat/worker-thinking-compaction` · 状态：方案已定稿，待实现
+> 2026-12-20 · 分支 `feat/worker-thinking-compaction` · 状态：已实现（review PASS + dev 实测通过）
 > 关联：`docs/design/context-governance/worker-cost.md`、`docs/design/context-cache-layout/design.md`
 > 前置数据：2026-12-20 线上 dump → 本地 `xhan_helper_test`（只读分析）；见下方「数据依据」
 > 配套测试计划：`docs/design/worker-thinking-compaction/test-plan.md`
@@ -94,7 +94,7 @@ if result != nil && result.finalAssistant != nil {
 - worker 完成后只返回结果与写子会话 Extra，不再调用压缩 LLM、不写 `conversation_compactions` 行；
 - `maybeCompactWorkerResumeHistory` 原样保留：带 `task_id` 续跑、估算历史（含 system prompt + tools）超过 `subagent.compaction_threshold_tokens` 时，先同步压缩再加载 checkpoint；等锁/冷却/超时预算逻辑不变；
 - `triggerAutoCompactionWithThreshold` / `workerCompactionThreshold` 保留：前者继续供主循环使用，后者继续供续跑同步压缩使用；同步更新注释与配置注释；
-- `subAgentMsgSink.lastAssistantMsgID` 如果删除后只写不读，一并清理。
+- 清理只写不读的死字段：`subAgentMsgSink.lastAssistantMsgID`、`MiniReActResult.finalSnapshot/finalAssistant`（后者相关测试改为断言 `mock.reqs`）。
 
 ## 3. 行为影响与回滚
 
@@ -113,11 +113,11 @@ if result != nil && result.finalAssistant != nil {
 | `server/internal/agent/orchestrator.go` | `SubAgentReasoningEffort` 配置字段与 `workerThinkingConfig()` |
 | `server/internal/appinit/agents.go` | 配置接线 |
 | `server/internal/agent/mini_react.go` / `mini_react_test.go` | `Effort` 字段透传到普通轮/强制收敛轮 |
-| `server/internal/agent/compaction.go` / `compaction_flow_test.go` / `compaction_mini_test.go` | snapshot/job 的 `Effort`；续跑压缩传入 worker thinking；warm/non-warm 还原测试 |
-| `server/internal/agent/subagent.go` / `subagent_test.go` | worker MiniReAct 传入 thinking；删除结束自动压缩；续跑回归断言 |
+| `server/internal/agent/compaction.go` / `compaction_flow_test.go` / `compaction_mini_test.go` / `context_cache_tools_test.go` | snapshot/job 的 `Effort`；续跑压缩传入 worker thinking；warm/non-warm 还原测试；删除死快照字段后测试改断言请求 |
+| `server/internal/agent/subagent.go` / `subagent_test.go` | worker MiniReAct 传入 thinking；删除结束自动压缩；续跑回归断言（含 `high`/`none` 档位） |
 | `server/internal/llm/adapter.go` / `deepseek_client_test.go` | `Effort` 注释；`low` / `none` / 不传字段的序列化测试 |
 | `docs/design/context-governance/worker-cost.md` | 追加后续变更 |
-| `docs/design/context-cache-layout/design.md` | 追加后续变更（§9 观测项调整） |
+| `docs/design/context-cache-layout/design.md` | 追加后续变更 |
 | `docs/design/worker-thinking-compaction/test-plan.md` | 测试计划与执行记录 |
 
 ## 5. 验收标准

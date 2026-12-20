@@ -1,6 +1,6 @@
 # Compaction 历史优先 + 无压缩回落旧 session 窗口
 
-> 2026-12-20 · 状态：**已实现（待代码评审与完整测试收口）**（第 1–6 轮 reviewer 评审意见已修订，最终 VERDICT: PASS；含 2026-12-20 补充「无 compaction 断档首条只读存量旧摘要」兜底，见 §2.2.6）
+> 2026-12-20 · 状态：**已实现、代码评审收敛、L1–L4 测试通过（`make ci` 总覆盖率 85.46%，核心改动函数 ≥90%、改动行 100%；执行记录见 test-plan §9）**（第 1–6 轮设计评审意见已修订，最终 VERDICT: PASS；含 2026-12-20 补充「无 compaction 断档首条只读存量旧摘要」兜底，见 §2.2.6）
 > 测试计划：`docs/design/compaction-history-fallback/test-plan.md`（L1 单测 / L2 接口级 / L3 隔离实例 / L4 真机 / L5 门禁）
 > 关联：`docs/design/context-cache-layout/design.md`、`docs/design/session-handoff.md`、`docs/design/context-governance/worker-cost.md`
 > 事故样本：2026-12-20 会话「西安射频测试薪资调研」（`3c5bc52f-f94d-4648-b71a-cab84e184677`），详见 §0

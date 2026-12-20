@@ -1,7 +1,7 @@
 # 测试计划：Compaction 历史优先 + 无压缩回落旧 session 窗口（含存量旧摘要兜底）
 
 > 2026-12-20 · 配套设计：`docs/design/compaction-history-fallback/design.md`
-> 状态：**测试计划已定稿（经 3 轮 reviewer 子智能体评审，最终 VERDICT: PASS），实现与测试已落地（完整执行记录见 §9，待评审/最终测试收口）**。
+> 状态：**测试计划已定稿（经 3 轮 reviewer 子智能体评审，最终 VERDICT: PASS）；实现、代码评审收敛、L1–L4 测试完成，完整执行记录见 §9**。
 > 硬门禁：**核心改动单测覆盖率 ≥ 90%**（函数 / 改动行口径）；`make ci` 总覆盖率 ≥ `COVER_MIN`（80%）；本计划覆盖的历史加载、recent/存量旧摘要注入、会话级压缩、自动跳过节流、overflow 门禁必须由单元测试 + 进程内接口级测试直接钉住；隔离实例 / 真机只做接线与兜底验证。
 > **执行主体（2026-12-20 用户确认）**：本计划全部测试均由 agent 执行，用户不插手、不参与手工步骤/勾选/导出。HTML 测试清单（`.opencode/html/compaction-history-fallback/test-checklist.html`）仅作进度与证据展示，由 agent 根据实际执行结果回填（源码 `verified`/`checked` 标记 + 本文件 §9），不是用户待办；L3/L4 也由 agent 自行启动隔离实例执行（真实 key/环境不可用时写「未验 + 原因」，不假装验证，也不转交给用户手工跑）。
 
@@ -233,27 +233,87 @@
 
 ---
 
-## 9. 执行记录（实现后回填）
+## 9. 执行记录（2026-12-20 回填）
+
+> 执行主体：agent（用户未参与手工测试/勾选/导出）；测试 SQLite 均为 `t.TempDir()` / `/tmp`；未触碰 prod 本地 SQLite；未部署/未 push；临时配置/二进制/库/mock 进程均已清理。
 
 ### 9.1 L1 覆盖率与单测
 
-- `make ci` 结果：待填（build / vet / 全量测试 / 总覆盖率）
-- 核心文件/函数覆盖率表：待填（文件、函数、覆盖率、未覆盖行原因）
-- 改动行覆盖率与未覆盖分支说明：待填
+- `make ci` 结果：**通过**（`go build ./...` + `go vet ./...` + `go test ./... -count=1 -coverprofile=data/coverage.out`）；总覆盖率 **85.46%（19773/23136）≥ 80%**；`gofmt -l internal/agent internal/controller` 干净。
+- 新增/适配测试文件：
+  - `server/internal/agent/history_loader_test.go`（T-HIST-01/02/03/04/05 适配与补充；5 条上限 / 第 6 条不查找 / compRepo nil / ListRecent 报错）
+  - `server/internal/agent/compaction_flow_test.go`（调用签名适配、overflow 回归）
+  - `server/internal/agent/compaction_resource_test.go`（T-COMP-02 首次扫描会话起点包含旧 session 消息）
+  - `server/internal/agent/orchestrator_history_fallback_test.go`（T-RECENT-01..04、T-SUM-01..06，含查询 0 次/降级/冻结重放/新断档重新 GetLatest）
+  - `server/internal/agent/compaction_history_level_test.go`（T-COMP-01..07、T-OVF-01..04，含跨断档高 TokensAfter、dev/prod 阈值、软删 through 坐标、高 TokensAfter 连续节流、overflow 门禁与置位）
+  - `server/internal/agent/ctxflow/blocks_test.go`（`<summaries>` → `<recent>` → datetime/notice/user_query 顺序、描述覆盖/默认、metadata）
+  - `server/internal/agent/retrieval/context_sources_test.go`（`DescFallbackSummary` 文案与 `SummaryMeta.Description` 默认空）
+- 核心文件/函数覆盖率（`PATH="$(go env GOROOT)/bin:$PATH" go tool cover -func=data/coverage.out`）：
+
+| 文件 | 函数 | 覆盖率 |
+|---|---|---|
+| `history_loader.go` | `LoadHistory` / `tryLoadCompactionHistory` / `loadCompactionTail` / `loadFallbackHistory` / `msgCoordAfter` | 90.9% / 93.3% / 93.3% / 100% / 100% |
+| `compaction.go` | `executeCompaction` / `maybeTriggerAutoCompactionForTurn` / `triggerAutoCompactionIfNeeded` / `triggerAutoCompactionWithThreshold` | 91.9% / 100% / 100% / 90.0% |
+| `compaction_flow.go` | `CompactConversationNow` / `recoverMainOverflow` | 92.6% / 94.1% |
+| `compaction_resource.go` | `buildCompactionResourceSnapshot` | 97.7% |
+| `orchestrator_context.go` | `buildUserMessage` | 97.0% |
+| `ctxflow/blocks.go` / `formatter.go` | `buildSummariesBlock` / `buildRecentBlock` / `FormatUserMessage` | 100% / 100% / 100% |
+| `controller/chat.go` | `computeWindowSize` | 100% |
+
+- 改动行覆盖率算法与结果（`git diff -U0 main -- <file>` 新增行号 ∩ `data/coverage.out` 的 cover block 相交，按 block 的 `numStmts` 汇总）：
+
+| 文件 | 改动块 | 可执行语句 | 覆盖语句 | 改动行覆盖率 |
+|---|---|---|---|---|
+| `history_loader.go` | 2 | 2 | 2 | 100% |
+| `compaction.go` | 14 | 21 | 21 | 100% |
+| `compaction_flow.go` | 4 | 8 | 8 | 100% |
+| `orchestrator_context.go` | 11 | 13 | 13 | 100% |
+| `ctxflow/blocks.go` | 2 | 2 | 2 | 100% |
+| `controller/chat.go` | 6 | 13 | 13 | 100% |
+| `retrieval/types.go` / `context_sources.go` / `compaction_resource.go`（仅常量/字段/注释） | 0 | 0 | 0 | 豁免（无可执行语句） |
+| **合计** | **39** | **59** | **59** | **100%** |
+
+- 未覆盖分支说明：改动行无未覆盖业务分支；全文件未覆盖比例来自未改动的旧路径（如 `chat` 整函数 63.9% 的客户端工具/图片上传/续传分支、`startAutoCompaction` 84.4% 的并发/冷却旧分支、`sortPacketsByType` 既有其它类型排序分支）；`retrieval` 本次改动仅常量与结构体字段，无独立可执行语句，豁免。新增/改动核心逻辑均以返回值/落库/XML 顺序/请求字节/SSE/错误日志/查询 spy 0 次钉住。
 
 ### 9.2 L2 接口级测试
 
-- `T-API-01..12` 执行结果与 SSE / mock 请求 / DB 证据：待填
-- 失败与修复记录：待填
+- 命令：`TZ=UTC PATH="$(go env GOROOT)/bin:$PATH" go test ./internal/controller -run 'TestChatHistory|TestCompact' -count=1 -v` → **23 PASS / 0 FAIL**（包含既有 `TestCompact*` 3 项；`TestChatHistory*` 使用 `httptest.NewServer` + 真实 HTTP + 临时文件 SQLite + 脚本化 mock `llm.LLMClient`）。
+- `T-API` 矩阵执行结果：
+  - `T-API-01` / `T-API-12`：`TestChatHistory_NoCompactionGapSummaryRecentAndSSEContract` PASS — 无 compaction 断档带存量摘要：SSE `meta`（turn_id/conversation_id）+ `message`（delta 拼接回复）+ `done`（message_id/user_message_id 与落库一致）；mock 第一轮 `SystemPrompt`/`Tools` 非空、`len(Messages)==1`，当前 user 顺序 `<summaries>`（含正文 + fallback 描述）→ `<recent>`（最近 3 轮）→ `<current_datetime>` → `<user_query>`；新 user `extra.window_size=1`、`session_start_msg_id=self`、`envelope_v=1`、无 `resource_inject`；`conversation_summaries` 行数不变。
+  - `T-API-02` / `T-API-03`：`TestChatHistory_NoCompactionGapSummaryVariants` PASS — 无摘要/仅 superseded/空白 active 只注入 `<recent>` 无空 `<summaries>`；5 天前 active 摘要仍注入（不走 3 天窗口）。
+  - `T-API-04`：`TestChatHistory_NoCompactionGapFollowUpContinuousReplay` PASS — 第二轮历史原字节重放第一轮冻结 user XML（含 summaries/recent）+ 第一轮 assistant；第二轮当前 user 不 fresh 重复注入；`window_size=2`、`session_start` 沿用；`conversation_summaries` 不变。
+  - `T-API-05` / `T-API-06`：`TestChatHistory_CompactionGapContinuousAndQuerySpy` PASS — 有合法 compaction 断档走 `<conversation-checkpoint>` + tail + through 后消息；query spy 强制断言 `ListRecentRounds` 与 `GetLatest` 调用均 **0 次**（且回调注错仍 200 SSE 成功）；当前 user 无 recent/summary、`window_size=1`、compaction 行数不变；连续会话同样走 checkpoint 且 `window_size` 按 5→6 递增、`session_start` 继承。
+  - `T-API-07`：`TestChatHistory_NoCompactionContinuousWindowFallback` + `TestChatHistory_ComputeWindowSizeWindowRules` PASS — 连续无 compaction 走 3 轮旧窗口（7 条历史+当前）、`window_size=3→4`、`session_start` 继承；`computeWindowSize` 覆盖首条/30m 断档/连续/799 与 800 折半 400。
+  - `T-API-08`：`TestChatHistory_BrokenCompactionRowsFallbackAndPrev` PASS — 最新 through 缺失选上一条合法 checkpoint（无 recent/summaries）；最近 5 条全损坏回落无 compaction，当前 user 注入 `<summaries>` → `<recent>`。
+  - `T-API-09`：`TestChatHistory_ErrorBranches` PASS — `LoadHistory` 失败（删 compaction 表）与 `ListRecentRounds` 定向注错均 HTTP 500 JSON、非 SSE、未调 mock LLM、未写消息、日志有原因；`GetLatest` 失败（删 summary 表）200 SSE 成功、无 `<summaries>`、`<recent>` 仍在、日志记录降级。
+  - `T-API-10`：`TestChatHistory_ManualCompactEndpointAndNextGap` PASS — `POST /api/conversations/:id/compact` 200、响应 compaction.id/tokens 正常且非 `nothing_to_compact`、DB 新增行基于旧 checkpoint 合并（update 指令、带增量消息、不重发旧 raw）；再次调用 `nothing_to_compact`；下一轮断档 chat 立即走新 checkpoint + 当前轮，当前 user 无 recent/summary。
+  - `T-API-11`：`TestChatHistory_OverflowInterface` PASS — 有 checkpoint 断档首条：Chat 首次 400 overflow → ChatSync 摘要（不含当前轮）→ 重载新 checkpoint → 重试 Chat 成功（2 次 Chat / 1 次 ChatSync / 新增 compaction 行 through=中间 assistant / 200 SSE 无 error）；无 compaction 断档首条不恢复、不写行、1 次 Chat、0 次 ChatSync、200 SSE `error` 帧无 `done`。
+- 失败与修复记录：
+  - L2 初版用 `:memory:` SQLite 时偶发 `no such table`：handler 返回后 `runCtx` 取消，后台 `Touch` 查询被取消使 database/sql 丢弃连接，`:memory:` 重开得到空库 → 改为 `t.TempDir()` 临时文件 SQLite + `_busy_timeout=5000` + `SetMaxOpenConns(1)`，连续 8 次全量重跑稳定。
+  - 评审第 1 轮 P2（初始 `CompactionCheckpoint=true` 时断言置位为空断言）→ 移除空断言并新增初始 `false` + `SkipHistory=false` 重载置位用例 `c8174354`。
 
 ### 9.3 L3 / L4
 
-- L3 脚本输出与关键请求日志：待填
-- L4 真机 smoke：待填（request_json 证据、日志检查、未验项 + 原因）
+- **L3**：`bash scripts/api-test-history-fallback.sh` → **PASS=24 / FAIL=0**。独立临时配置（`APP_ENV=historysmoke` + `XHAN_CONF_DIR`、临时 SQLite、端口 18083、`disable_background_tasks=true`、`compaction.keep_tokens=20`），本地 mock LLM/Embedding（流式 SSE / 非流式 JSON 7 段摘要 / `/api/v3/embeddings/multimodal`），真实注册/登录后停服种 A/B/C 三条会话再重启验证：
+  - A（无 compaction 断档 + 存量摘要）：200 SSE（meta/message/done，无 error）；mock 请求当前 user 含 `<summaries>`「SMOKE-A 存量导航摘要」→ `<recent>` 且无旧 session 历史；连续追问第二轮原字节重放第一轮冻结 XML、无 fresh 重复注入、`window_size=2`；`conversation_summaries` 1→1、`conversation_compactions` 0。
+  - B（有合法 compaction 断档 + 存量摘要）：历史含 checkpoint + tail（旧问题2/旧回答2）+ through 后（旧问题3），不含旧摘要/压缩前消息；当前 user 无 recent/summary；`window_size=1`、`session_start=self`；compaction/summary 行数不变。
+  - C（无 compaction 手动压缩）：HTTP 200 且 `.data.status=ok` 非 `nothing_to_compact`；DB `conversation_compactions` +1 行（manual，7 段摘要生效）；压缩后断档 chat 走新 checkpoint、「SMOKE-MOCK-COMPACT-SUMMARY」在 checkpoint 中、当前 user 无 recent/summary、`window_size=1`；`conversation_summaries` 未新增。
+  - 脚本 `trap cleanup` 已杀 mock/server 进程并删除临时配置/二进制/DB/请求日志；日志无 panic/compaction 失败。
+- **L4 真机 smoke（真实 LLM/Embedding + 隔离 `APP_ENV=l4` 临时配置/SQLite 端口 18084，`.env` 真实 key 仅通过环境变量注入不落盘）**：**PASS=14 / FAIL=0**，临时环境已清理。
+  - 隔离用户注册/登录 + 种 3 条老会话（A 无 compaction+存量摘要；B 无 compaction 无摘要；C 无 compaction 待手动压缩；旧消息均 >30m 前）。
+  - L4-A：200 SSE；真实 LLM 回复「大唐、中兴、华为。……」（接上旧话题）；异步 `request_json` 当前 user XML 顺序 `<summaries>` → `<recent>`，摘要含「西安射频测试 / 大唐 / 中兴 / 华为」；新 user `extra.window_size=1`、`session_start_msg_id=self`、`envelope_v=1`、无 `resource_inject`；`messages.xml_context` 含两块。
+  - L4-B：200 SSE；回复「周末去成都玩三天，预算 3000 元，住春熙路附近。」；`request_json` 当前 user 含 `<recent>`、无 `<summaries>`；extras 正常。
+  - L4-C：`POST /api/conversations/l4-c/compact` 200，`compaction.id/tokens` 正常，DB 新增 manual 行且 7 个必需 heading 齐全；压缩后断档 chat 200 SSE，`request_json` 历史为 `<conversation-checkpoint>`（含旧计划摘要）+ 当前 user、当前 user 无 recent/summary，回复「第一步是整理需求清单。」（接上旧计划）；extras 正确。
+  - 存量摘要只读：`conversation_summaries` 始终 1 条 active 未变；服务日志无 panic / `[compaction] failed` / `[post_chat_group]` error；未触碰 prod 本地 SQLite。
+  - 事故样本会话 `3c5bc52f-f94d-4648-b71a-cab84e184677`：隔离环境为全新临时 SQLite，不含该样本（未读取 prod 本地库），按 test-plan 条件步骤记为 **N/A（隔离库无此会话；已用种子会话 A 覆盖等价场景）**。
 
 ### 9.4 未验项与风险
 
-- 待填
+- 事故样本会话未在真实历史库上重放（隔离库无该会话且不碰 prod 本地库）；等价旧会话断档 + 存量摘要场景由 L2/L3/L4-A 覆盖。
+- L4 为单次真实 LLM 采样，具体回复措辞可能随模型波动；断言只钉「能接上旧话题的关键词」及 `request_json`/DB 事实；不保证未来模型版本措辞一致。
+- 存量摘要缺失/滞后任意多轮、仅约 300 字导航级（设计已知限制，见 design §5.14/§5.15）；本次只读、不恢复写入，无摘要时仅 `<recent>` 兜底。
+- 核心改动函数与改动行覆盖率均 ≥90%（改动行 100%）；`chat` 等大函数整函数覆盖率含未改动旧分支（见 §9.1 说明）；前端/Swift 无改动，未跑 `make ci-frontend` / `swift test`。
+- 评审 P3（`test-plan.md` 头部状态与 §9 待填不一致）已由本次 §9 回填与状态同步消除；代码评审记录见 `docs/code-review/compaction-history-fallback/2026-12-20.md`。
 
 ---
 

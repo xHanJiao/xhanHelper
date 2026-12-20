@@ -96,7 +96,7 @@ POST /api/chat
 - **会话压缩 compaction**：`ConversationCompaction`（`conversation_compactions`，只存成功行，原 messages 不删不改）。每轮结束按 `compaction.threshold_tokens`（默认 150000）后台自动压缩，尾段保留 `keep_tokens`（默认 15000），摘要输出上限 `max_output_tokens`（默认 32000）；自动失败写入 per-conv 10 分钟冷却（手动/overflow 不受限）。主请求遇上下文超限时同步压缩当前轮之前的历史并重试一次；`POST /api/conversations/:id/compact` 手动同步压缩。历史由共享 `history_loader` 加载：同 session 有合法 compaction → `<conversation-checkpoint>`（摘要 + 尾段保留消息）+ through 之后新消息；否则原窗口。摘要输入只总结实际对话（当前 user 归一化 `[时间] 原文`，不抄注入资料），自动/手动/overflow 口径一致。
 - **资源区 sticky**：profile + 会话摘要每轮 fresh 构建为当前 user 消息资源区最前的 sticky 块，固定完整注入、不参与 `MergeResourceZone` 配额/预算裁剪；已有 compaction checkpoint 时跳过摘要 sticky。总预算 `retrieval.resource_zone.budget_chars` 先扣 sticky，剩余给可裁剪的 memory/note/event/recent；`resource_zone.enabled=false` 时 sticky 仍注入。`budget_profile` / `budget_summary` / `quota_summary` 已删除。
 - **plan/work 缓存一致**：plan 与 work 共用同一份 system prompt 与请求体 `tools` 定义字节，模式提示由 `ModeNotice` 注入当前 user 消息；plan 只读限制全部收在执行层（执行级白名单 + Registry 只读校验 + 客户端 `planAllowsClientTool`），plan 不可直连重内容工具（只在 worker 中）。
-- **worker 成本控制**：`subagent.explore_max_iterations=15` / `explore_timeout_seconds=300` / `compaction_threshold_tokens=50000`；worker 结束自动压缩与续跑前同步压缩使用 worker 阈值（`compactionJob.autoThreshold`）；续跑等锁 + 同步压缩计入 worker 300s 总预算，同步压缩与后台自动压缩抢锁后复查失败冷却。`task` 描述要求多来源调研拆小 task，`task_id` 仅同一交付物续改 / 上次超时未完成时复用。
+- **worker 成本控制**：`subagent.explore_max_iterations=15` / `explore_timeout_seconds=300` / `compaction_threshold_tokens=50000`（仅 worker 带 `task_id` 续跑前同步压缩阈值）/ `reasoning_effort=low`（`none|low|high|max`，`none` 关闭思考；worker 请求带映射后的 `thinking`/`reasoning_effort`，主循环不读取该配置、保持不传）；worker 完成后不再自动压缩，仅续跑前同步压缩（`maybeCompactWorkerResumeHistory`）；续跑等锁 + 同步压缩计入 worker 300s 总预算，同步压缩与后台自动压缩抢锁后复查失败冷却。`task` 描述要求多来源调研拆小 task，`task_id` 仅同一交付物续改 / 上次超时未完成时复用。
 
 ## 数据模型（`server/internal/model/`，按域分组）
 
@@ -191,7 +191,7 @@ post_chat 记忆抽取已于 2026-12-05 删除；记忆只由主循环 inline `r
   - `~/Library/Application Support/xhanHelper-dev/xhan_helper.db` = **dev 沙盒库**（`APP_ENV=local.dev`，端口 18924）。**local.dev 沙盒已于 2026-11-27 停维护**；测试统一走 `make dev` 的 dev MySQL。
   - 判据：**路径里带 `-dev` 的才是 dev**。不确定时先 `sqlite3 -readonly <db> "SELECT count(*) FROM user_memories"` 只读确认，绝不写 prod。
 - 敏感变量：`LLM_API_KEY`、`EMBEDDING_API_KEY`、`IMAGE_GEN_API_KEY`、`XHAN_HELPER_DB_PASSWORD`、`ALLOWED_USER`、`XHAN_HELPER_ADMIN`、`DOUBAO_VOICE_API_KEY`、`LLM_BG_API_KEY`、`XHAN_LOCAL_TOKEN`。本地放 `server/.env`（已 gitignore，`make dev` 会加载）
-- 顶层 key：`server`（端口/注册开关/后台任务总开关/admin_users/本地单用户 `local_*`）、`db`、`llm`（含 `verification`/`debug_json`）、`llm_bg`、`embedding`、`image_gen`（生图开关/额度）、`snowflake`、`chat`（窗口/摘要/tool_excludes/image_replay）、`archive`、`tool_projection`（工具结果投影阈值）、`raw_contents`（原文快照清理）、`compaction`（会话压缩阈值/保留尾段/输出上限）、`vector`、`storage`、`backup`、`web_tools`、`subagent`（含 worker 压缩阈值）、`retrieval`（含 `resource_zone` 预算与配额）、`event_assembly`、`voice`、`global_default_role`
+- 顶层 key：`server`（端口/注册开关/后台任务总开关/admin_users/本地单用户 `local_*`）、`db`、`llm`（含 `verification`/`debug_json`）、`llm_bg`、`embedding`、`image_gen`（生图开关/额度）、`snowflake`、`chat`（窗口/摘要/tool_excludes/image_replay）、`archive`、`tool_projection`（工具结果投影阈值）、`raw_contents`（原文快照清理）、`compaction`（会话压缩阈值/保留尾段/输出上限）、`vector`、`storage`、`backup`、`web_tools`、`subagent`（含 worker 轮次/超时/压缩阈值/思考档位）、`retrieval`（含 `resource_zone` 预算与配额）、`event_assembly`、`voice`、`global_default_role`
 - 后台任务总开关 `server.disable_background_tasks`，关闭后不启 `CronRunner`、不跑 profile 迁移、`onChatEnd` 短路
 
 ## 常用命令
@@ -268,6 +268,7 @@ python3 scripts/dev-stats.py --selftest                      # 解析器自检
 - **可豁免**：纯接线（路由注册、DI 装配）、常量/文案/配置、一次性 `cmd/` 脚本；豁免在交付里写一句原因。
 - **断言口径**：钉返回值 / 落库结果 / 错误分支；禁止「调用一下不报错」和只验 200（参考 `docs/design/coverage-80/design.md`）。
 - **验收**：`make ci` 绿，且改动不让总覆盖率跌到 `COVER_MIN` 以下。
+- **主流程改动覆盖率**：涉及主流程（聊天链路 / 工具调用 / SSE / DB 写入 / compaction / worker 等）的后端改动，新增/改动核心逻辑单测覆盖率要求 ≥90%（按改动行/核心函数核对并在交付里给出统计）；`make ci` 总覆盖率仍需 ≥ `COVER_MIN`。
 - Swift 纯逻辑（`swift test`）与前端 `node --test` 同样「有纯逻辑就写」，但不设硬卡。
 
 ## 密钥与敏感信息（硬规则）

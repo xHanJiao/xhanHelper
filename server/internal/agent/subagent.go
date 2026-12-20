@@ -36,8 +36,6 @@ type subAgentMsgSink struct {
 	userID           string
 	debugPersistJSON bool          // debug_persist_json 开启时才异步刷 request_json
 	debugSink        DebugJSONSink // request_json 异步落库 sink（NoopDebugJSONSink 兜底）
-	// lastAssistantMsgID — 最近一次落库的 assistant 消息 id（最终 assistant 作为自动压缩的 through 边界）。
-	lastAssistantMsgID string
 }
 
 func (s *subAgentMsgSink) create(m *model.Message) error {
@@ -90,7 +88,6 @@ func (s *subAgentMsgSink) SaveAssistantMsg(msg llm.Message) {
 	if err := s.create(m); err != nil {
 		return
 	}
-	s.lastAssistantMsgID = m.ID
 	// 消息落库成功后才异步刷 request_json（避免对不存在的行做无效 UPDATE），镜像主聊天 saveAssistantMsgWithFlags
 	if s.debugPersistJSON && m.RequestJSON != nil {
 		s.debugSink.Submit(m.ID, m.RequestJSON)
@@ -279,6 +276,7 @@ func (o *Orchestrator) RunSubAgent(ctx context.Context, opts *tool.SubAgentRunOp
 		return nil
 	}
 	msgSink := &subAgentMsgSink{msgRepo: o.subMsgRepo, convID: subConv.ID, userID: userID, debugPersistJSON: o.debugPersistJSON, debugSink: o.debugJSONSink}
+	workerThinking, workerEffort := o.workerThinkingConfig()
 	react := NewMiniReAct(&MiniReActConfig{
 		Client:           o.flashClient, // worker 固定 Flash
 		Tools:            ts.defs,
@@ -288,6 +286,8 @@ func (o *Orchestrator) RunSubAgent(ctx context.Context, opts *tool.SubAgentRunOp
 		ConvID:           subConv.ID,
 		MaxIterations:    maxIter, // 主循环 maxIter-1 轮 + 1 轮强制收敛（MiniReAct 内置）
 		Caller:           "worker",
+		Thinking:         workerThinking,
+		Effort:           workerEffort,
 		FinalRoundPrompt: subAgentFinalRoundPrompt,
 		InitialMessages:  initialMsgs,
 		SubAgent: SubAgentExt{
@@ -347,14 +347,7 @@ func (o *Orchestrator) RunSubAgent(ctx context.Context, opts *tool.SubAgentRunOp
 	result, err = react.Run(subCtx, buildWorkerBrief(opts))
 	if err == nil {
 		endState = "completed"
-		// worker 仅 brief completed 时判断自动压缩（timeout/failed 不触发）
-		if result != nil && result.finalAssistant != nil {
-			measured := usageTotalTokens(result.finalAssistant.Usage)
-			if measured <= 0 {
-				measured = o.estimateEffectiveHistoryTokens(context.Background(), HistoryLoadInput{ConvID: subConv.ID, AllNormal: true})
-			}
-			o.triggerAutoCompactionWithThreshold(userID, subConv.ID, measured, result.finalSnapshot, result.finalAssistant, "", msgSink.lastAssistantMsgID, o.workerCompactionThreshold())
-		}
+		// worker 完成后不再自动压缩；仅续跑（task_id）超阈值时在 maybeCompactWorkerResumeHistory 同步压缩。
 		text := buildWorkerResult(result.FinalContent, "completed", subConv.ID)
 		endSummary = truncateToolResult(text, 200)
 		return &tool.SubAgentRunResult{

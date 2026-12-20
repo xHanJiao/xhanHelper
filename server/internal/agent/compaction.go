@@ -24,7 +24,7 @@ var (
 	ErrAutoCompactionSkip   = errors.New("auto compaction skipped")
 )
 
-// compactionSnapshot — 一轮主请求（或 worker 最后一轮请求）的完整快照，供自动摘要复用缓存前缀。
+// compactionSnapshot — 一轮主请求的完整快照，供自动摘要复用缓存前缀。
 type compactionSnapshot struct {
 	Client       llm.LLMClient
 	SystemPrompt string
@@ -32,6 +32,7 @@ type compactionSnapshot struct {
 	Tools        []llm.ToolDefinition
 	Temperature  *float64
 	Thinking     *bool
+	Effort       string
 	// 主循环当前轮 user 消息在 Messages 中的下标与归一化原文（SimpleUserContent 口径 `[时间] 原文`）。
 	// 自动摘要构造请求时用它替换带资源区 XMLContext 的当前 user 消息，与手动/overflow 口径打平；
 	// CurrentUserText 为空表示无需替换（worker 纯 brief / 无当前 user）。
@@ -96,6 +97,7 @@ func newCompactionSnapshot(client llm.LLMClient, req *llm.ChatRequest) *compacti
 		Tools:        cloneTools(req.Tools),
 		Temperature:  cloneFloatPtr(req.Temperature),
 		Thinking:     cloneBoolPtr(req.Thinking),
+		Effort:       req.Effort,
 	}
 }
 
@@ -163,7 +165,7 @@ func (o *Orchestrator) triggerAutoCompactionIfNeeded(userID, convID string, meas
 	o.triggerAutoCompactionWithThreshold(userID, convID, measured, snap, final, sessionStartID, throughMsgID, o.compactionThreshold)
 }
 
-// triggerAutoCompactionWithThreshold 按指定阈值启动后台压缩（主循环传主阈值，worker 传 worker 阈值）。
+// triggerAutoCompactionWithThreshold 按指定阈值启动后台压缩（主循环传主阈值）。
 func (o *Orchestrator) triggerAutoCompactionWithThreshold(userID, convID string, measured int, snap *compactionSnapshot, final *llm.Message, sessionStartID, throughMsgID string, threshold int) {
 	if o.compRepo == nil || o.compactionThreshold <= 0 || o.compactionDisabled || o.subMsgRepo == nil || snap == nil || final == nil {
 		return
@@ -181,7 +183,7 @@ func (o *Orchestrator) triggerAutoCompactionWithThreshold(userID, convID string,
 	o.startAutoCompaction(userID, convID, measured, snap, final, sessionStartID, throughMsgID, threshold)
 }
 
-// workerCompactionThreshold 返回 worker 专用压缩阈值；主自动压缩关闭或后台任务关闭时返回 0。
+// workerCompactionThreshold 返回 worker 续跑前同步压缩阈值；主自动压缩关闭或后台任务关闭时返回 0。
 func (o *Orchestrator) workerCompactionThreshold() int {
 	if o.compactionThreshold <= 0 || o.compactionDisabled {
 		return 0
@@ -253,6 +255,7 @@ func (o *Orchestrator) maybeCompactWorkerResumeHistory(ctx context.Context, user
 	}
 	defer func() { <-o.compactionSem }()
 	start := time.Now()
+	thinking, effort := o.workerThinkingConfig()
 	job := compactionJob{
 		userID:         userID,
 		conversationID: convID,
@@ -260,6 +263,8 @@ func (o *Orchestrator) maybeCompactWorkerResumeHistory(ctx context.Context, user
 		systemPrompt:   systemPrompt,
 		tools:          tools,
 		client:         o.flashClient,
+		thinking:       thinking,
+		effort:         effort,
 		autoThreshold:  threshold,
 	}
 	comp, err := o.executeCompaction(runCtx, job)
@@ -430,6 +435,7 @@ type compactionJob struct {
 	client       llm.LLMClient
 	temperature  *float64
 	thinking     *bool
+	effort       string
 
 	// overflow：只压缩当前轮 user 之前的历史（beforeMsgID = 当前轮 user 消息 id）。
 	beforeMsgID string
@@ -829,6 +835,7 @@ func (o *Orchestrator) buildCompactionSummaryRequest(job compactionJob, update b
 			Tools:        cloneTools(snap.Tools),
 			Temperature:  cloneFloatPtr(snap.Temperature),
 			Thinking:     cloneBoolPtr(snap.Thinking),
+			Effort:       snap.Effort,
 			UserID:       job.userID,
 		}
 		return req, snap.Client, nil
@@ -847,6 +854,7 @@ func (o *Orchestrator) buildCompactionSummaryRequest(job compactionJob, update b
 		Tools:        cloneTools(job.tools),
 		Temperature:  cloneFloatPtr(job.temperature),
 		Thinking:     cloneBoolPtr(job.thinking),
+		Effort:       job.effort,
 		UserID:       job.userID,
 	}
 	return req, client, nil

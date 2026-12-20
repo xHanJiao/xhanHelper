@@ -230,14 +230,24 @@ const (
 	SubAgentDefaultMaxIterations             = 15
 	SubAgentDefaultTimeoutSeconds            = 300
 	SubAgentDefaultCompactionThresholdTokens = 50000
+	SubAgentDefaultReasoningEffort           = "low"
 )
 
 // SubAgentConfig — 子 agent（task 工具）配置
 type SubAgentConfig struct {
-	ExploreMaxIterations      int   `yaml:"explore_max_iterations"`      // worker 最大轮次（含强制收敛轮），默认 15（14 轮工具 + 1 轮强制收敛）
-	ExploreTimeoutSeconds     int   `yaml:"explore_timeout_seconds"`     // worker 执行超时秒数，默认 300
-	CompactionThresholdTokens int   `yaml:"compaction_threshold_tokens"` // worker 自动压缩阈值（完成 / 续跑前同步），默认 50000
-	UserContextEnabled        *bool `yaml:"user_context_enabled"`        // 是否向主 LLM 注入 retrieval worker 触发规则（纯 prompt 引导的保险丝）；nil=未显式配置，沿用 base
+	ExploreMaxIterations      int    `yaml:"explore_max_iterations"`      // worker 最大轮次（含强制收敛轮），默认 15（14 轮工具 + 1 轮强制收敛）
+	ExploreTimeoutSeconds     int    `yaml:"explore_timeout_seconds"`     // worker 执行超时秒数，默认 300
+	CompactionThresholdTokens int    `yaml:"compaction_threshold_tokens"` // worker 续跑前同步压缩阈值，默认 50000
+	ReasoningEffort           string `yaml:"reasoning_effort"`            // worker thinking 档位：none|low|high|max，默认 low（none 关闭思考）
+	UserContextEnabled        *bool  `yaml:"user_context_enabled"`        // 是否向主 LLM 注入 retrieval worker 触发规则（纯 prompt 引导的保险丝）；nil=未显式配置，沿用 base
+}
+
+// EffectiveReasoningEffort 返回 worker 思考档位（空值用默认 low）。
+func (s SubAgentConfig) EffectiveReasoningEffort() string {
+	if v := strings.ToLower(strings.TrimSpace(s.ReasoningEffort)); v != "" {
+		return v
+	}
+	return SubAgentDefaultReasoningEffort
 }
 
 // EffectiveCompactionThresholdTokens 返回 worker 压缩阈值（<=0 用默认 50000）。
@@ -702,6 +712,9 @@ func merge(dst, src *Config) {
 	}
 	if src.SubAgent.CompactionThresholdTokens != 0 {
 		dst.SubAgent.CompactionThresholdTokens = src.SubAgent.CompactionThresholdTokens
+	}
+	if src.SubAgent.ReasoningEffort != "" {
+		dst.SubAgent.ReasoningEffort = src.SubAgent.ReasoningEffort
 	}
 	if src.SubAgent.UserContextEnabled != nil {
 		dst.SubAgent.UserContextEnabled = src.SubAgent.UserContextEnabled
@@ -1225,6 +1238,12 @@ func validate(cfg *Config) error {
 	}
 	if cfg.SubAgent.CompactionThresholdTokens <= 0 {
 		cfg.SubAgent.CompactionThresholdTokens = SubAgentDefaultCompactionThresholdTokens
+	}
+	cfg.SubAgent.ReasoningEffort = cfg.SubAgent.EffectiveReasoningEffort()
+	switch cfg.SubAgent.ReasoningEffort {
+	case "none", "low", "high", "max":
+	default:
+		return fmt.Errorf("subagent.reasoning_effort 非法: %q（可选 none|low|high|max）", cfg.SubAgent.ReasoningEffort)
 	}
 	if cfg.WebTools.SearchSummaryMaxChars == 0 {
 		cfg.WebTools.SearchSummaryMaxChars = 500

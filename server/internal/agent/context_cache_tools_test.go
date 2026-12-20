@@ -157,9 +157,6 @@ func TestMiniReAct_FinalRoundKeepsToolsAndRepromptsOnToolCalls(t *testing.T) {
 	if last.Role != "user" || !strings.Contains(last.Content, "强制收敛轮禁止") {
 		t.Fatalf("retry should append convergence reminder: %+v", last)
 	}
-	if res.finalSnapshot == nil || len(res.finalSnapshot.Tools) != len(tools) {
-		t.Fatalf("final snapshot should preserve tools: %+v", res.finalSnapshot)
-	}
 }
 
 func TestEventRuleAndTaskPredeclareText(t *testing.T) {

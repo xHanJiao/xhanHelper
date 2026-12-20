@@ -7,8 +7,7 @@ import (
 	"xhan-helper/internal/llm"
 )
 
-// worker MiniReAct 完成时必须留下最后一轮实际请求快照与最终 assistant（供自动压缩 warm 复用）。
-func TestMiniReAct_CapturesFinalSnapshot(t *testing.T) {
+func TestMiniReAct_RecordsFinalRequest(t *testing.T) {
 	reg := registryWithUnifiedSearch()
 	mock := &syncMockLLM{responses: []llm.Message{{Content: "最终结论"}}}
 	m := NewMiniReAct(&MiniReActConfig{
@@ -25,26 +24,22 @@ func TestMiniReAct_CapturesFinalSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
-	if res.finalSnapshot == nil || res.finalAssistant == nil {
-		t.Fatal("final snapshot/assistant not captured")
+	if res.FinalContent != "最终结论" {
+		t.Fatalf("final content=%q want 最终结论", res.FinalContent)
 	}
-	snap := res.finalSnapshot
-	if snap.SystemPrompt != "WORKER-SYS" || snap.Client != mock || len(snap.Tools) != 1 {
-		t.Fatalf("snapshot fields wrong: sys=%q tools=%d", snap.SystemPrompt, len(snap.Tools))
+	if len(mock.reqs) != 1 {
+		t.Fatalf("expected 1 request, got %d", len(mock.reqs))
 	}
-	if len(snap.Messages) != 1 || snap.Messages[0].Role != "user" || snap.Messages[0].Content != "任务 brief" {
-		t.Fatalf("snapshot messages wrong: %+v", snap.Messages)
+	req := mock.reqs[0]
+	if req.SystemPrompt != "WORKER-SYS" || len(req.Tools) != 1 {
+		t.Fatalf("request fields wrong: sys=%q tools=%d", req.SystemPrompt, len(req.Tools))
 	}
-	if res.finalAssistant.Role != "assistant" || res.finalAssistant.Content != "最终结论" {
-		t.Fatalf("final assistant wrong: %+v", res.finalAssistant)
-	}
-	if len(mock.reqs) != 1 || mock.reqs[0].SystemPrompt != "WORKER-SYS" {
-		t.Fatalf("request recorded wrong: %+v", mock.reqs)
+	if len(req.Messages) != 1 || req.Messages[0].Role != "user" || req.Messages[0].Content != "任务 brief" {
+		t.Fatalf("request messages wrong: %+v", req.Messages)
 	}
 }
 
-// 强制收敛轮快照保持 tools 与普通轮一致 + synthetic 消息。
-func TestMiniReAct_FinalRoundSnapshotKeepsTools(t *testing.T) {
+func TestMiniReAct_FinalRoundRequestKeepsToolsAndSyntheticMessage(t *testing.T) {
 	reg := registryWithUnifiedSearch()
 	// MaxIterations=1 → 主循环 0 轮，直接强制收敛轮
 	mock := &syncMockLLM{responses: []llm.Message{{Content: "收敛总结"}}}
@@ -61,14 +56,17 @@ func TestMiniReAct_FinalRoundSnapshotKeepsTools(t *testing.T) {
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
-	if res.finalSnapshot == nil {
-		t.Fatal("missing final round snapshot")
+	if res.FinalContent != "收敛总结" {
+		t.Fatalf("final content=%q want 收敛总结", res.FinalContent)
 	}
-	if len(res.finalSnapshot.Tools) != 1 {
-		t.Fatalf("finalRound snapshot should keep tools, got %d", len(res.finalSnapshot.Tools))
+	if len(mock.reqs) != 1 {
+		t.Fatalf("expected 1 final round request, got %d", len(mock.reqs))
 	}
-	msgs := res.finalSnapshot.Messages
-	if len(msgs) != 2 || msgs[1].Content != genericFinalRoundPrompt {
-		t.Fatalf("finalRound snapshot should keep synthetic message: %+v", msgs)
+	req := mock.reqs[0]
+	if len(req.Tools) != 1 {
+		t.Fatalf("final round request should keep tools, got %d", len(req.Tools))
+	}
+	if len(req.Messages) != 2 || req.Messages[1].Content != genericFinalRoundPrompt {
+		t.Fatalf("final round request should keep synthetic message: %+v", req.Messages)
 	}
 }

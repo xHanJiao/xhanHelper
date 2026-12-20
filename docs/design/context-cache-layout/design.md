@@ -489,3 +489,13 @@ JSON schema（v1，完整快照）：
 - Tool 系统 — `event` 工具回到主循环固定工具集（plan 只读放行 get/list/search）；主循环客户端工具改为服务端 canonical 固定 5 个定义（离线/缺函数执行层返回明确错误）；mini_react 强制收敛轮保持 `tools` 不变并拒绝工具调用/再提示；task brief 要求预声明工具组；`tool.Result` 增加内部 `ResourceInject` 字段。
 - 配置 — 新增 `retrieval.event.retention_days`（默认 365，`<=0` 关闭过滤）与 `compaction.resource_extra_max_chars`（默认 50000，`<=0` 关闭 rune 上限）；`conf/config.yaml` 同步默认值。
 - 已知过时/废弃 — ConversationSummary 已停止新写与新注入（旧表/旧行保留兼容）；旧 user 消息无 `envelope_v` 继续 legacy 简化重放，不做数据迁移。
+
+---
+
+## 后续变更
+
+### 2026-12-20 · worker thinking / 结束自动压缩（`feat/worker-thinking-compaction`）
+
+- worker 请求固定带 `subagent.reasoning_effort` 映射的 `thinking` + `reasoning_effort`（默认 `low`；`none` 关闭思考）；主循环请求与主循环压缩请求保持不传 `thinking` / `reasoning_effort`。
+- 删除 worker 完成后的自动压缩；`subagent.compaction_threshold_tokens` 收窄为「worker 续跑前同步压缩阈值」，仅 `maybeCompactWorkerResumeHistory` 使用；主循环自动压缩不变。
+- 影响文件：`agent/subagent.go`、`agent/mini_react.go`、`agent/compaction.go`、`agent/orchestrator.go`、`appinit/agents.go`、`config/config.go`、`conf/config.yaml`、`llm/adapter.go` 及对应测试；详见 `docs/design/worker-thinking-compaction/design.md`。

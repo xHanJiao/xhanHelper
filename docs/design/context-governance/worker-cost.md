@@ -110,3 +110,9 @@ compaction 修复后，「worker 完成后的自动压缩」已生效，但仍�
 - 删除死配置/字段：`retrieval.resource_zone.budget_profile` / `budget_summary` / `quota_summary`、`ctxflow.ZoneBudgets.Profile/Summary`、`ctxflow.ZoneQuotas.Summary`、`compactionJob.mode`；同步 `conf/config.yaml`、`appinit` 接线与 `resource_zone_test.go`。
 - 补单测：`TestWorkerCompactionThreshold_Branches`、`TestExecuteCompaction_AutoThresholdSkipBranches`（job 阈值覆盖/回退主阈值/manual 与 overflow 绕过）、`TestStartAutoCompaction_SkipsWhenCoolingDown`、`TestMaybeCompactWorkerResumeHistory_RechecksCooldownAfterLock`、`TestRunSubAgent_ResumeCompactionCountsAgainstWorkerTimeout`、`TestSimpleUserContent_UsesPersistedCreatedAtFromCreate`、disabled 路径 memory legacy 断言。
 - 影响文件：`agent/compaction.go`、`agent/compaction_flow.go`、`agent/subagent.go`、`agent/ctxflow/resource_zone.go`、`config/config.go`、`conf/config.yaml`、`appinit/agents.go`、`agent/orchestrator_context.go`、`agent/ctxflow/blocks.go` 及对应测试。
+
+### 2026-12-20 · worker thinking 降到 low + 删除结束自动压缩
+
+- 决策：worker 请求固定使用 `subagent.reasoning_effort`（`none|low|high|max`，默认 `low`；`none` 关闭思考），主循环不读取该配置；worker 正常完成后不再触发结束自动压缩，仅在带 `task_id` 续跑且历史超 `subagent.compaction_threshold_tokens` 时由 `maybeCompactWorkerResumeHistory` 同步压缩。
+- 原因：线上调研 worker completion 约 57% 是 reasoning tokens；历史 9/9 次 worker 结束自动压缩（共约 ¥0.392）都发生在最后一次请求之后、无后续续跑消费。
+- 影响文件：`agent/subagent.go`、`agent/mini_react.go`、`agent/compaction.go`、`agent/orchestrator.go`、`appinit/agents.go`、`config/config.go`、`conf/config.yaml`、`llm/adapter.go` 及对应测试；详见 `docs/design/worker-thinking-compaction/design.md`。

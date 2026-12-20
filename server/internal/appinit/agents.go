@@ -246,6 +246,7 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 		SubAgentMaxIterations:             cfg.SubAgent.ExploreMaxIterations,
 		SubAgentTimeoutSecs:               cfg.SubAgent.ExploreTimeoutSeconds,
 		SubAgentCompactionThresholdTokens: cfg.SubAgent.EffectiveCompactionThresholdTokens(),
+		SubAgentReasoningEffort:           cfg.SubAgent.ReasoningEffort,
 		SummaryRepo:                       repos.ConversationSummary,
 		MemRepo:                           repos.Mem,
 		ContextRetriever:                  retriever,

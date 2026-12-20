@@ -481,6 +481,96 @@ func evtTypes(evts []*llm.StreamEvent) []string {
 }
 
 // TestMiniReAct_InitialMessages — 续跑种子历史：拼进请求、不重复落库
+func TestMiniReAct_ThinkingEffortPassthrough(t *testing.T) {
+	enabled, disabled := true, false
+
+	t.Run("normal round carries thinking and effort", func(t *testing.T) {
+		reg := registryWithUnifiedSearch()
+		mock := &syncMockLLM{responses: []llm.Message{
+			{ToolCalls: []llm.ToolCall{{ID: "c1", Function: llm.ToolCallFunction{Name: "unified_search__semantic_search", Arguments: `{"query":"x"}`}}}},
+			{Content: "ok"},
+		}}
+		m := NewMiniReAct(&MiniReActConfig{
+			Client: mock, Tools: reg.GetLLMToolsFiltered([]string{"unified_search"}), ToolRegistry: reg,
+			SystemPrompt: "sys", UserID: "u1", MaxIterations: 5, Caller: "test",
+			Thinking: &enabled, Effort: "low",
+		})
+		res, err := m.Run(context.Background(), "任务")
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if len(mock.reqs) != 2 {
+			t.Fatalf("expected 2 requests, got %d", len(mock.reqs))
+		}
+		for i, req := range mock.reqs {
+			if req.Thinking == nil || !*req.Thinking || req.Effort != "low" {
+				t.Fatalf("req[%d] thinking/effort=(%v,%q), want (true,low)", i, req.Thinking, req.Effort)
+			}
+		}
+		if res.FinalContent != "ok" {
+			t.Fatalf("final content=%q want ok", res.FinalContent)
+		}
+	})
+
+	t.Run("forced final and retry carry thinking and effort", func(t *testing.T) {
+		reg := registryWithUnifiedSearch()
+		mock := &syncMockLLM{responses: []llm.Message{
+			{ToolCalls: []llm.ToolCall{{ID: "c1", Function: llm.ToolCallFunction{Name: "unified_search__semantic_search", Arguments: `{"query":"x"}`}}}},
+			{Content: "final"},
+		}}
+		m := NewMiniReAct(&MiniReActConfig{
+			Client: mock, Tools: reg.GetLLMToolsFiltered([]string{"unified_search"}), ToolRegistry: reg,
+			SystemPrompt: "sys", UserID: "u1", MaxIterations: 1, Caller: "test",
+			Thinking: &enabled, Effort: "low",
+		})
+		res, err := m.Run(context.Background(), "任务")
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if res.FinalContent != "final" {
+			t.Fatalf("final content=%q want final", res.FinalContent)
+		}
+		if len(mock.reqs) != 2 {
+			t.Fatalf("expected final round + retry requests, got %d", len(mock.reqs))
+		}
+		for i, req := range mock.reqs {
+			if req.Thinking == nil || !*req.Thinking || req.Effort != "low" {
+				t.Fatalf("req[%d] thinking/effort=(%v,%q), want (true,low)", i, req.Thinking, req.Effort)
+			}
+		}
+	})
+
+	t.Run("none disables thinking", func(t *testing.T) {
+		mock := &syncMockLLM{responses: []llm.Message{{Content: "ok"}}}
+		m := NewMiniReAct(&MiniReActConfig{
+			Client: mock, ToolRegistry: noopRegistry(), SystemPrompt: "sys", UserID: "u1",
+			MaxIterations: 3, Caller: "test", Thinking: &disabled, Effort: "",
+		})
+		if _, err := m.Run(context.Background(), "任务"); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		req := mock.reqs[0]
+		if req.Thinking == nil || *req.Thinking || req.Effort != "" {
+			t.Fatalf("req thinking/effort=(%v,%q), want (false,empty)", req.Thinking, req.Effort)
+		}
+	})
+
+	t.Run("unset keeps defaults", func(t *testing.T) {
+		mock := &syncMockLLM{responses: []llm.Message{{Content: "ok"}}}
+		m := NewMiniReAct(&MiniReActConfig{
+			Client: mock, ToolRegistry: noopRegistry(), SystemPrompt: "sys", UserID: "u1",
+			MaxIterations: 3, Caller: "test",
+		})
+		if _, err := m.Run(context.Background(), "任务"); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		req := mock.reqs[0]
+		if req.Thinking != nil || req.Effort != "" {
+			t.Fatalf("unset MiniReAct should keep nil/empty: thinking=%v effort=%q", req.Thinking, req.Effort)
+		}
+	})
+}
+
 func TestMiniReAct_InitialMessages(t *testing.T) {
 	sink := &recordingMsgSink{}
 	llmClient := &syncMockLLM{responses: []llm.Message{{Content: "续跑结果"}}}

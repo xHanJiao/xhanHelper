@@ -309,7 +309,7 @@ func TestValidate_ToolGovernanceDefaults(t *testing.T) {
 		t.Errorf("web defaults = %+v", cfg.WebTools)
 	}
 	if cfg.SubAgent.ExploreMaxIterations != 15 || cfg.SubAgent.ExploreTimeoutSeconds != 300 ||
-		cfg.SubAgent.CompactionThresholdTokens != 50000 {
+		cfg.SubAgent.CompactionThresholdTokens != 50000 || cfg.SubAgent.ReasoningEffort != "low" {
 		t.Errorf("subagent defaults = %+v", cfg.SubAgent)
 	}
 	if cfg.ToolProjection.DefaultMaxChars != 10000 {
@@ -326,7 +326,7 @@ func TestMerge_ToolGovernanceFields(t *testing.T) {
 		ToolProjection: ToolProjectionConfig{DefaultMaxChars: 12345},
 		RawContents:    RawContentsConfig{PurgeAfterHours: 6, CleanupIntervalHours: 12, CleanupBatchRows: 100},
 		WebTools:       WebToolsConfig{SearchCount: 3, MaxContentChars: 2000, SearchMaxChars: 3000, SearchSummaryMaxChars: 200, DailyLimit: -1},
-		SubAgent:       SubAgentConfig{CompactionThresholdTokens: 33333},
+		SubAgent:       SubAgentConfig{CompactionThresholdTokens: 33333, ReasoningEffort: "high"},
 	})
 	if dst.ToolProjection.DefaultMaxChars != 12345 {
 		t.Errorf("tool_projection not merged: %+v", dst.ToolProjection)
@@ -340,6 +340,71 @@ func TestMerge_ToolGovernanceFields(t *testing.T) {
 	}
 	if dst.SubAgent.CompactionThresholdTokens != 33333 {
 		t.Errorf("subagent compaction threshold not merged: %+v", dst.SubAgent)
+	}
+	if dst.SubAgent.ReasoningEffort != "high" {
+		t.Errorf("subagent reasoning_effort not merged: %+v", dst.SubAgent)
+	}
+}
+
+func TestSubAgentReasoningEffort_DefaultMergeAndValidate(t *testing.T) {
+	validBase := func() Config {
+		return Config{
+			DB:  DBConfig{Driver: "sqlite", Database: "test.db"},
+			LLM: LLMConfig{Provider: "deepseek", APIKey: "sk-test"},
+		}
+	}
+
+	cfg := validBase()
+	if err := validate(&cfg); err != nil {
+		t.Fatalf("validate default: %v", err)
+	}
+	if cfg.SubAgent.ReasoningEffort != SubAgentDefaultReasoningEffort {
+		t.Fatalf("default reasoning_effort=%q want %q", cfg.SubAgent.ReasoningEffort, SubAgentDefaultReasoningEffort)
+	}
+
+	// 环境配置显式覆盖 base；未配置时保持 base。
+	dst := Config{SubAgent: SubAgentConfig{ReasoningEffort: "low"}}
+	merge(&dst, &Config{SubAgent: SubAgentConfig{ReasoningEffort: "high"}})
+	if dst.SubAgent.ReasoningEffort != "high" {
+		t.Fatalf("merge override got %q want high", dst.SubAgent.ReasoningEffort)
+	}
+	merge(&dst, &Config{})
+	if dst.SubAgent.ReasoningEffort != "high" {
+		t.Fatalf("merge absent should keep high, got %q", dst.SubAgent.ReasoningEffort)
+	}
+
+	for _, tc := range []struct{ input, want string }{
+		{"none", "none"},
+		{"low", "low"},
+		{"high", "high"},
+		{"max", "max"},
+		{" HIGH ", "high"},
+		{"None", "none"},
+	} {
+		t.Run("valid_"+tc.input, func(t *testing.T) {
+			c := validBase()
+			c.SubAgent.ReasoningEffort = tc.input
+			if err := validate(&c); err != nil {
+				t.Fatalf("validate %q: %v", tc.input, err)
+			}
+			if c.SubAgent.ReasoningEffort != tc.want {
+				t.Fatalf("normalized=%q want %q", c.SubAgent.ReasoningEffort, tc.want)
+			}
+			if got := c.SubAgent.EffectiveReasoningEffort(); got != tc.want {
+				t.Fatalf("EffectiveReasoningEffort=%q want %q", got, tc.want)
+			}
+		})
+	}
+
+	for _, bad := range []string{"medium", "disabled", "minimal", "true"} {
+		t.Run("invalid_"+bad, func(t *testing.T) {
+			c := validBase()
+			c.SubAgent.ReasoningEffort = bad
+			err := validate(&c)
+			if err == nil || !strings.Contains(err.Error(), "subagent.reasoning_effort") {
+				t.Fatalf("invalid reasoning_effort %q should fail with field message, got %v", bad, err)
+			}
+		})
 	}
 }
 

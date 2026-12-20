@@ -40,6 +40,7 @@ type MiniReAct struct {
 	onEvent          func(evt *llm.StreamEvent) bool // nil = 静默执行（后台 worker 场景）。返回 false 表示事件未送达（如 client_tool_call 转发超时）
 	toolCallLog      []ToolCallLog                   // 本轮执行的完整工具调用历史
 	thinking         *bool                           // 思考模式（deep mode 用 Pro 时开启），nil 用 LLM 默认
+	effort           string                          // reasoning_effort（Thinking=true 时生效），空用 API 默认
 
 	// subAgent 场景扩展（零值 = 不启用，profile_worker 等既有调用方零变化）
 	subAgent               SubAgentExt
@@ -91,6 +92,7 @@ type MiniReActConfig struct {
 	MaxIterations    int                         // 总轮数上限（含强制收敛轮），默认 10
 	Caller           string                      // 日志前缀，便于区分调用方
 	Thinking         *bool                       // 思考模式（deep mode 用 Pro 时开启），nil 用 LLM 默认
+	Effort           string                      // reasoning_effort（Thinking=true 时生效），空用 API 默认
 	OnEvent          func(*llm.StreamEvent) bool // 事件回调，nil = 静默执行（后台 worker 场景）。返回 false 表示未送达
 
 	// subAgent 场景扩展（零值 = 不启用，既有调用方零变化）：
@@ -147,6 +149,7 @@ func NewMiniReAct(cfg *MiniReActConfig) *MiniReAct {
 		caller:           caller,
 		onEvent:          cfg.OnEvent,
 		thinking:         cfg.Thinking,
+		effort:           cfg.Effort,
 		subAgent:         subAgent,
 	}
 }
@@ -169,9 +172,6 @@ type MiniReActResult struct {
 	TerminatedEarly bool          // 达到 maxIterations 提前结束（未产出最终内容）
 	ToolCallLog     []ToolCallLog // 完整工具调用历史（done 事件同款）
 	Err             error
-	// 自动 compaction 用：产出最终内容的最后一轮实际请求快照 + 最终 assistant 消息（仅 completed 时非空）。
-	finalSnapshot  *compactionSnapshot
-	finalAssistant *llm.Message
 }
 
 // Run 执行 mini ReAct 循环。
@@ -219,6 +219,7 @@ func (m *MiniReAct) Run(ctx context.Context, userMessage string) (*MiniReActResu
 			Messages:     cloneMessages(msgs),
 			Tools:        m.tools,
 			Thinking:     m.thinking,
+			Effort:       m.effort,
 			UserID:       m.userID,
 		}
 		resp, err := m.client.ChatSync(ctx, chatReq)
@@ -253,9 +254,6 @@ func (m *MiniReAct) Run(ctx context.Context, userMessage string) (*MiniReActResu
 		log.Printf("mini_react[%s] iter=%d/%d: no tool_calls, final content len=%d", m.caller, iter+1, m.maxIterations, len(resp.Content))
 		result.FinalContent = resp.Content
 		result.ToolCallLog = m.toolCallLog
-		result.finalSnapshot = newCompactionSnapshot(m.client, chatReq)
-		finalMsg := llm.Message{Role: "assistant", Content: resp.Content, ReasoningContent: resp.ReasoningContent, Usage: resp.Usage}
-		result.finalAssistant = &finalMsg
 		m.emitDone(result)
 		return result, nil
 	}
@@ -275,6 +273,7 @@ func (m *MiniReAct) Run(ctx context.Context, userMessage string) (*MiniReActResu
 		Messages:     cloneMessages(msgs),
 		Tools:        m.tools,
 		Thinking:     m.thinking,
+		Effort:       m.effort,
 		UserID:       m.userID,
 	}
 	resp, err := m.client.ChatSync(ctx, finalReq)
@@ -316,9 +315,6 @@ func (m *MiniReAct) Run(ctx context.Context, userMessage string) (*MiniReActResu
 
 	result.FinalContent = resp.Content
 	result.ToolCallLog = m.toolCallLog
-	result.finalSnapshot = newCompactionSnapshot(m.client, finalReq)
-	finalMsg := llm.Message{Role: "assistant", Content: resp.Content, ReasoningContent: resp.ReasoningContent, Usage: resp.Usage}
-	result.finalAssistant = &finalMsg
 	log.Printf("mini_react[%s] final round done, content len=%d", m.caller, len(resp.Content))
 	m.emitDone(result)
 	return result, nil

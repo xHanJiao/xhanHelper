@@ -123,6 +123,62 @@ func TestDeepSeek_ChatSyncAndRawJSON(t *testing.T) {
 	}
 }
 
+func TestDeepSeek_ThinkingEffortSerialization(t *testing.T) {
+	enabled, disabled := true, false
+	cases := []struct {
+		name        string
+		thinking    *bool
+		effort      string
+		wants       []string
+		notContains []string
+	}{
+		{
+			name: "low enabled", thinking: &enabled, effort: "low",
+			wants: []string{`"thinking":{"type":"enabled"}`, `"reasoning_effort":"low"`},
+		},
+		{
+			name: "high enabled", thinking: &enabled, effort: "high",
+			wants: []string{`"thinking":{"type":"enabled"}`, `"reasoning_effort":"high"`},
+		},
+		{
+			name: "max enabled", thinking: &enabled, effort: "max",
+			wants: []string{`"thinking":{"type":"enabled"}`, `"reasoning_effort":"max"`},
+		},
+		{
+			name: "none disabled", thinking: &disabled, effort: "",
+			wants:       []string{`"thinking":{"type":"disabled"}`},
+			notContains: []string{`"reasoning_effort"`},
+		},
+		{
+			name: "nil keeps api default", thinking: nil, effort: "",
+			notContains: []string{`"thinking"`, `"reasoning_effort"`},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := &ChatRequest{
+				Messages: []Message{{Role: "user", Content: "hi"}},
+				Thinking: tc.thinking,
+				Effort:   tc.effort,
+			}
+			stream, _ := buildStreamBody(req, "m")
+			syncBody, _ := buildSyncBody(req, "m")
+			for label, body := range map[string][]byte{"stream": stream, "sync": syncBody} {
+				for _, want := range tc.wants {
+					if !strings.Contains(string(body), want) {
+						t.Errorf("%s body missing %s: %s", label, want, body)
+					}
+				}
+				for _, bad := range tc.notContains {
+					if strings.Contains(string(body), bad) {
+						t.Errorf("%s body should not contain %s: %s", label, bad, body)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestDeepSeek_BuildersAndSystemPrompts(t *testing.T) {
 	temp, max := 0.7, 100
 	thinking := true

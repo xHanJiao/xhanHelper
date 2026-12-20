@@ -202,7 +202,8 @@ type Orchestrator struct {
 	clientToolTimeout           time.Duration
 	subAgentMaxIterations       int
 	subAgentTimeout             time.Duration
-	subAgentCompactionThreshold int           // worker 自动压缩阈值（<=0 回退主 compactionThreshold）
+	subAgentCompactionThreshold int           // worker 续跑前同步压缩阈值（<=0 回退主 compactionThreshold）
+	subAgentReasoningEffort     string        // worker thinking 档位（none|low|high|max，空值按默认 low）
 	subAgentCleanupTimeout      time.Duration // 子任务结束标签清理单 tab 超时，默认 10s
 	subAgentLocks               sync.Map      // 子会话执行互斥（按 convID，续跑串行化防并发写乱序）
 	summaryRepo                 *service.ConversationSummaryRepo
@@ -269,7 +270,8 @@ type OrchestratorConfig struct {
 	ClientToolTimeoutSecs             int               // 客户端工具执行超时秒数，默认 240
 	SubAgentMaxIterations             int               // 子 agent 最大轮次（含强制收敛轮），默认 15（14 轮工具 + 1 轮强制收敛）
 	SubAgentTimeoutSecs               int               // 子 agent 执行超时秒数，默认 300（真实预算）
-	SubAgentCompactionThresholdTokens int               // worker 自动压缩阈值（完成 / 续跑前同步），默认 50000
+	SubAgentCompactionThresholdTokens int               // worker 续跑前同步压缩阈值，默认 50000
+	SubAgentReasoningEffort           string            // worker thinking 档位：none|low|high|max，空值默认 low；主循环不读取
 	SummaryRepo                       *service.ConversationSummaryRepo
 	MemRepo                           *service.UserMemoryRepo        // 记忆 confirm_count 计数（可选；nil = 不计数）
 	ContextRetriever                  *ctxflow.ContextRetriever      // 上下文检索
@@ -319,6 +321,9 @@ func New(cfg *OrchestratorConfig) *Orchestrator {
 	if cfg.SubAgentCompactionThresholdTokens <= 0 {
 		cfg.SubAgentCompactionThresholdTokens = config.SubAgentDefaultCompactionThresholdTokens
 	}
+	if strings.TrimSpace(cfg.SubAgentReasoningEffort) == "" {
+		cfg.SubAgentReasoningEffort = config.SubAgentDefaultReasoningEffort
+	}
 	if cfg.DebugPersistJSON && cfg.DebugJSONSink == nil {
 		panic("[orch] debug_persist_json 开启但 DebugJSONSink 为 nil（接线 bug）")
 	}
@@ -367,6 +372,7 @@ func New(cfg *OrchestratorConfig) *Orchestrator {
 		subAgentMaxIterations:       cfg.SubAgentMaxIterations,
 		subAgentTimeout:             time.Duration(cfg.SubAgentTimeoutSecs) * time.Second,
 		subAgentCompactionThreshold: cfg.SubAgentCompactionThresholdTokens,
+		subAgentReasoningEffort:     cfg.SubAgentReasoningEffort,
 		subAgentCleanupTimeout:      10 * time.Second,
 		summaryRepo:                 cfg.SummaryRepo,
 		memRepo:                     cfg.MemRepo,
@@ -399,6 +405,27 @@ func New(cfg *OrchestratorConfig) *Orchestrator {
 // FlashClient 返回 Flash 模型客户端（供预处理管线使用）
 func (o *Orchestrator) FlashClient() llm.LLMClient {
 	return o.flashClient
+}
+
+// workerThinkingConfig 把 worker 思考档位配置映射为 ChatRequest 的 Thinking/Effort。
+// 空值/未知值回退默认 low（配置校验已拒绝非法值，这里兜底直构 Orchestrator 的测试）。
+func workerThinkingConfig(effort string) (*bool, string) {
+	normalized := strings.ToLower(strings.TrimSpace(effort))
+	switch normalized {
+	case "none":
+		disabled := false
+		return &disabled, ""
+	case "low", "high", "max":
+		enabled := true
+		return &enabled, normalized
+	default:
+		enabled := true
+		return &enabled, config.SubAgentDefaultReasoningEffort
+	}
+}
+
+func (o *Orchestrator) workerThinkingConfig() (*bool, string) {
+	return workerThinkingConfig(o.subAgentReasoningEffort)
 }
 
 // —— Run ——

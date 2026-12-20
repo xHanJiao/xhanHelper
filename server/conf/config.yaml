@@ -164,7 +164,8 @@ web_tools:
 subagent:
   explore_max_iterations: 15 # 14 轮工具 + 第 15 轮强制收敛；单 task 保持小粒度，超出交主循环拆下一个 task
   explore_timeout_seconds: 300
-  compaction_threshold_tokens: 50000 # worker 结束自动压缩 / 续跑前同步压缩阈值（低于主循环 compaction.threshold_tokens）
+  compaction_threshold_tokens: 50000 # worker 续跑前同步压缩阈值（低于主循环 compaction.threshold_tokens）
+  reasoning_effort: low # worker thinking 档位：none|low|high|max（none 关闭思考，默认 low）；主循环不读取
   user_context_enabled: true # 向主 LLM 注入 retrieval worker 触发规则（纯 prompt 引导的成本保险丝）；默认关闭
 
 retrieval:

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -915,7 +914,7 @@ func TestExecuteCompaction_SecondCompactionUpdateAndCandidates(t *testing.T) {
 	}
 }
 
-func TestRunSubAgent_CompletedTriggersAutoCompaction(t *testing.T) {
+func TestRunSubAgent_CompletedSkipsWorkerCompaction(t *testing.T) {
 	convRepo, msgRepo, db, cleanup := setupSubAgentRepos(t)
 	defer cleanup()
 	ctx := context.Background()
@@ -925,11 +924,11 @@ func TestRunSubAgent_CompletedTriggersAutoCompaction(t *testing.T) {
 	compRepo := service.NewConversationCompactionRepo(db)
 	mock := &syncMockLLM{responses: []llm.Message{
 		{Content: `<worker_result><summary>完成了</summary></worker_result>`, Usage: &llm.Usage{PromptTokens: 90000, CompletionTokens: 20000}},
-		{Content: okSummary("worker-auto")},
 	}}
 	orch := newSubAgentOrchestrator(mock, convRepo, msgRepo)
 	orch.compRepo = compRepo
 	orch.compactionThreshold = 100
+	orch.subAgentCompactionThreshold = 100
 	orch.compactionKeepTokens = 5
 	orch.compactionMaxOutput = 32000
 	orch.compactionTimeout = 5 * time.Second
@@ -943,53 +942,69 @@ func TestRunSubAgent_CompletedTriggersAutoCompaction(t *testing.T) {
 		t.Fatalf("worker run failed: %+v", res)
 	}
 	orch.waitCompactions()
-	if len(mock.reqs) < 2 {
-		t.Fatalf("expected worker request + compaction summary request, got %d", len(mock.reqs))
+	if len(mock.reqs) != 1 {
+		t.Fatalf("worker completion must not issue compaction summary request, calls=%d", len(mock.reqs))
 	}
-	// worker 自动摘要必须走 MiniReAct 最后一轮快照 warm 路径：SystemPrompt/Tools/前缀与 worker 请求一致
-	workerReq, sumReq := mock.reqs[0], mock.reqs[1]
-	if sumReq.SystemPrompt == "" || sumReq.SystemPrompt != workerReq.SystemPrompt {
-		t.Fatalf("worker summary should reuse worker system prompt: sum=%q worker=%q", sumReq.SystemPrompt, workerReq.SystemPrompt)
+	if mock.reqs[0].Thinking == nil || !*mock.reqs[0].Thinking || mock.reqs[0].Effort != "low" {
+		t.Fatalf("worker request should carry default low thinking: thinking=%v effort=%q", mock.reqs[0].Thinking, mock.reqs[0].Effort)
 	}
-	if len(sumReq.Tools) == 0 || !reflect.DeepEqual(sumReq.Tools, workerReq.Tools) {
-		t.Fatalf("worker summary should reuse worker tools byte-identically: sum=%d worker=%d", len(sumReq.Tools), len(workerReq.Tools))
-	}
-	if len(sumReq.Messages) != len(workerReq.Messages)+2 {
-		t.Fatalf("worker summary should be worker prefix + final assistant + instruction: sum=%d worker=%d", len(sumReq.Messages), len(workerReq.Messages))
-	}
-	for i := range workerReq.Messages {
-		if sumReq.Messages[i].Role != workerReq.Messages[i].Role || sumReq.Messages[i].Content != workerReq.Messages[i].Content {
-			t.Fatalf("worker warm prefix changed at %d", i)
-		}
-	}
-	if sumReq.Messages[len(workerReq.Messages)].Role != "assistant" || sumReq.Messages[len(workerReq.Messages)].Content == "" {
-		t.Fatalf("worker final assistant not appended: %+v", sumReq.Messages[len(workerReq.Messages)])
+	var n int64
+	db.Model(&model.ConversationCompaction{}).Count(&n)
+	if n != 0 {
+		t.Fatalf("completed worker must not write compaction row, got %d", n)
 	}
 	latest, err := compRepo.LatestByConversation(ctx, res.ConvID)
-	if err != nil || latest == nil {
-		t.Fatalf("worker compaction row missing: %+v err=%v", latest, err)
+	if err != nil || latest != nil {
+		t.Fatalf("completed worker should have no compaction row: latest=%+v err=%v", latest, err)
 	}
-	if latest.TriggerMode != "auto" || latest.TokensBefore != 110000 || latest.Model != "mock" {
-		t.Fatalf("worker compaction row wrong: %+v", latest)
+}
+
+func TestCompactionSnapshotAndSummaryRequest_EffortPassthrough(t *testing.T) {
+	mock := &compactMockLLM{}
+	enabled := true
+	req := &llm.ChatRequest{
+		SystemPrompt: "SYS",
+		Messages:     []llm.Message{{Role: "user", Content: "u"}},
+		Thinking:     &enabled,
+		Effort:       "low",
 	}
-	throughRow, _ := msgRepo.GetByIDAnyStatus(ctx, latest.ThroughMsgID)
-	if throughRow == nil || throughRow.Role != "assistant" || throughRow.ConversationID != res.ConvID {
-		t.Fatalf("worker through should pin persisted final assistant, got %+v", throughRow)
+	snap := newCompactionSnapshot(mock, req)
+	if snap == nil || snap.Effort != "low" || snap.Thinking == nil || !*snap.Thinking {
+		t.Fatalf("snapshot should keep thinking/effort: %+v", snap)
 	}
-	// 必须是该子会话最后一条落库 assistant
-	subMsgs, err := msgRepo.ListRenderableMessages(ctx, res.ConvID)
+	if newCompactionSnapshot(nil, req) != nil || newCompactionSnapshot(mock, nil) != nil {
+		t.Fatal("nil client/request should return nil snapshot")
+	}
+
+	o := &Orchestrator{}
+	warmReq, client, err := o.buildCompactionSummaryRequest(compactionJob{
+		userID: "u1", snapshot: snap, finalAssistant: &llm.Message{Role: "assistant", Content: "a"}, useWarm: true,
+	}, false, "INSTR", nil)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("warm build: %v", err)
 	}
-	lastAssistantID := ""
-	for i := len(subMsgs) - 1; i >= 0; i-- {
-		if subMsgs[i].Role == "assistant" {
-			lastAssistantID = subMsgs[i].ID
-			break
-		}
+	if client != mock || warmReq.Effort != "low" || warmReq.Thinking == nil || !*warmReq.Thinking {
+		t.Fatalf("warm request should restore snapshot thinking/effort: client=%v req=%+v", client, warmReq)
 	}
-	if latest.ThroughMsgID != lastAssistantID {
-		t.Fatalf("worker through should equal final persisted assistant id %s, got %s", lastAssistantID, latest.ThroughMsgID)
+
+	jobReq, client, err := o.buildCompactionSummaryRequest(compactionJob{
+		userID: "u1", systemPrompt: "SYS2", client: mock, thinking: &enabled, effort: "high",
+	}, false, "INSTR", []llm.Message{{Role: "user", Content: "u"}})
+	if err != nil {
+		t.Fatalf("non-warm build: %v", err)
+	}
+	if client != mock || jobReq.Effort != "high" || jobReq.Thinking == nil || !*jobReq.Thinking {
+		t.Fatalf("non-warm request should use job thinking/effort: client=%v req=%+v", client, jobReq)
+	}
+
+	mainReq, _, err := o.buildCompactionSummaryRequest(compactionJob{
+		userID: "u1", systemPrompt: "SYS3", client: mock,
+	}, false, "INSTR", []llm.Message{{Role: "user", Content: "u"}})
+	if err != nil {
+		t.Fatalf("main build: %v", err)
+	}
+	if mainReq.Thinking != nil || mainReq.Effort != "" {
+		t.Fatalf("main compaction request must not set thinking/effort: %+v", mainReq)
 	}
 }
 

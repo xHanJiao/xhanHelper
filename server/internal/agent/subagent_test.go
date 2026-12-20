@@ -105,6 +105,81 @@ func testClientToolOpts() []tool.ClientToolInfo {
 	return []tool.ClientToolInfo{{ServerName: "browser", Name: "navigate", IsReadOnly: true}}
 }
 
+func TestWorkerThinkingConfig(t *testing.T) {
+	cases := []struct {
+		input        string
+		wantThinking bool
+		wantEffort   string
+	}{
+		{"", true, "low"},
+		{"low", true, "low"},
+		{"high", true, "high"},
+		{"max", true, "max"},
+		{" HIGH ", true, "high"},
+		{"none", false, ""},
+		{"None", false, ""},
+		{"unknown", true, "low"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.input, func(t *testing.T) {
+			thinking, effort := workerThinkingConfig(tc.input)
+			if thinking == nil || *thinking != tc.wantThinking || effort != tc.wantEffort {
+				t.Fatalf("workerThinkingConfig(%q)=(%v,%q), want (%v,%q)", tc.input, thinking, effort, tc.wantThinking, tc.wantEffort)
+			}
+		})
+	}
+}
+
+func TestOrchestrator_NewWorkerReasoningEffortDefault(t *testing.T) {
+	o := New(&OrchestratorConfig{})
+	if o.subAgentReasoningEffort != "low" {
+		t.Fatalf("default worker reasoning effort=%q want low", o.subAgentReasoningEffort)
+	}
+	o2 := New(&OrchestratorConfig{SubAgentReasoningEffort: "high"})
+	if o2.subAgentReasoningEffort != "high" {
+		t.Fatalf("configured worker reasoning effort=%q want high", o2.subAgentReasoningEffort)
+	}
+}
+
+func TestRunSubAgent_ReasoningEffortVariants(t *testing.T) {
+	cases := []struct {
+		name         string
+		effort       string
+		wantThinking bool
+		wantEffort   string
+	}{
+		{"default low", "", true, "low"},
+		{"high", "high", true, "high"},
+		{"none disables", "none", false, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			convRepo, msgRepo, _, cleanup := setupSubAgentRepos(t)
+			defer cleanup()
+			ctx := context.Background()
+			if err := convRepo.Create(ctx, &model.Conversation{ID: "main-1", UserID: "u1"}); err != nil {
+				t.Fatal(err)
+			}
+			mock := &syncMockLLM{responses: []llm.Message{{Content: `<worker_result><summary>结论</summary></worker_result>`}}}
+			orch := newSubAgentOrchestrator(mock, convRepo, msgRepo)
+			orch.subAgentReasoningEffort = tc.effort
+			res := orch.RunSubAgent(ctx, &tool.SubAgentRunOptions{
+				ParentConvID: "main-1", Description: "查资料", Objective: "查", Tools: []string{"retrieval"},
+			})
+			if !res.Success {
+				t.Fatalf("worker run failed: %+v", res)
+			}
+			if len(mock.reqs) != 1 {
+				t.Fatalf("expected 1 worker request, got %d", len(mock.reqs))
+			}
+			req := mock.reqs[0]
+			if req.Thinking == nil || *req.Thinking != tc.wantThinking || req.Effort != tc.wantEffort {
+				t.Fatalf("worker request thinking/effort=(%v,%q), want (%v,%q)", req.Thinking, req.Effort, tc.wantThinking, tc.wantEffort)
+			}
+		})
+	}
+}
+
 func TestDepthCheck_SubAgentRejectsNested(t *testing.T) {
 	convRepo, msgRepo, _, cleanup := setupSubAgentRepos(t)
 	defer cleanup()
@@ -646,7 +721,6 @@ func TestRunSubAgent_ResumeCompactsLargeHistoryBeforeReplay(t *testing.T) {
 	// 续跑：worker 阈值很低 → 先同步压缩（第 1 次 ChatSync），再带 checkpoint 跑 worker（第 2 次 ChatSync）
 	llm2 := &syncMockLLM{responses: []llm.Message{
 		{Content: okSummary("续跑前压缩")},
-		// Usage 很小 → 本次结束后的自动压缩不触发，避免测试里起后台压缩 goroutine
 		{Content: `<worker_result><summary>续跑结论</summary></worker_result>`, Usage: &llm.Usage{PromptTokens: 10, CompletionTokens: 10}},
 	}}
 	orch2 := newSubAgentOrchestrator(llm2, convRepo, msgRepo)
@@ -670,6 +744,11 @@ func TestRunSubAgent_ResumeCompactsLargeHistoryBeforeReplay(t *testing.T) {
 	}
 	if len(llm2.reqs) != 2 {
 		t.Fatalf("应出现 压缩 + worker 两次请求, got %d", len(llm2.reqs))
+	}
+	for i := 0; i < 2; i++ {
+		if llm2.reqs[i].Thinking == nil || !*llm2.reqs[i].Thinking || llm2.reqs[i].Effort != "low" {
+			t.Fatalf("req[%d] 应带默认 worker low thinking: thinking=%v effort=%q", i, llm2.reqs[i].Thinking, llm2.reqs[i].Effort)
+		}
 	}
 	// 压缩调用应记 compaction 场景 + 子会话（不能沿用父主循环 re_act_loop scenario）
 	if len(llm2.scenarios) < 1 {
@@ -702,6 +781,63 @@ func TestRunSubAgent_ResumeCompactsLargeHistoryBeforeReplay(t *testing.T) {
 	comp, err := orch2.compRepo.LatestByConversation(ctx, res1.ConvID)
 	if err != nil || comp == nil || comp.TriggerMode != model.CompactionTriggerAuto || comp.ThroughMsgID == "" {
 		t.Fatalf("续跑前应落一条 auto compaction: comp=%+v err=%v", comp, err)
+	}
+}
+
+func TestRunSubAgent_ResumeCompactionReasoningEffortVariants(t *testing.T) {
+	cases := []struct {
+		name         string
+		effort       string
+		wantThinking bool
+		wantEffort   string
+	}{
+		{"high", "high", true, "high"},
+		{"none", "none", false, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			convRepo, msgRepo, db, cleanup := setupSubAgentRepos(t)
+			defer cleanup()
+			ctx := context.Background()
+			if err := convRepo.Create(ctx, &model.Conversation{ID: "main-1", UserID: "u1"}); err != nil {
+				t.Fatal(err)
+			}
+			orch1 := newSubAgentOrchestrator(&syncMockLLM{responses: []llm.Message{
+				{Content: `<worker_result><summary>首跑结论</summary></worker_result>`},
+			}}, convRepo, msgRepo)
+			res1 := orch1.RunSubAgent(ctx, &tool.SubAgentRunOptions{
+				Tools: []string{"retrieval"}, Description: "调研", Objective: "首跑任务", ParentConvID: "main-1",
+			})
+			if !res1.Success {
+				t.Fatalf("首跑应成功: %+v", res1)
+			}
+
+			llm2 := &syncMockLLM{responses: []llm.Message{
+				{Content: okSummary("续跑前压缩")},
+				{Content: `<worker_result><summary>续跑结论</summary></worker_result>`, Usage: &llm.Usage{PromptTokens: 10, CompletionTokens: 10}},
+			}}
+			orch2 := newSubAgentOrchestrator(llm2, convRepo, msgRepo)
+			orch2.compRepo = service.NewConversationCompactionRepo(db)
+			orch2.compactionThreshold = 100000
+			orch2.subAgentCompactionThreshold = 100
+			orch2.compactionKeepTokens = 5
+			orch2.subAgentReasoningEffort = tc.effort
+			res2 := orch2.RunSubAgent(ctx, &tool.SubAgentRunOptions{
+				Tools: []string{"retrieval"}, Description: "续跑", Objective: "继续调研", ParentConvID: "main-1", TaskID: res1.ConvID,
+			})
+			if !res2.Success {
+				t.Fatalf("续跑应成功: %+v", res2)
+			}
+			if len(llm2.reqs) != 2 {
+				t.Fatalf("应出现 压缩 + worker 两次请求, got %d", len(llm2.reqs))
+			}
+			for i := 0; i < 2; i++ {
+				req := llm2.reqs[i]
+				if req.Thinking == nil || *req.Thinking != tc.wantThinking || req.Effort != tc.wantEffort {
+					t.Fatalf("req[%d] thinking/effort=(%v,%q), want (%v,%q)", i, req.Thinking, req.Effort, tc.wantThinking, tc.wantEffort)
+				}
+			}
+		})
 	}
 }
 

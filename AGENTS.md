@@ -74,14 +74,14 @@ POST /api/chat
  → agent/pipeline                  ShortInputCheckStep（短输入跳检索）
  → agent/orchestrator.go::Run      embed「原始消息」→ promptbuilder.Build → ctxflow.Retrieve
  → agent/promptbuilder             分层拼静态 system prompt（行为准则 / 角色定义 / 主循环工具定义 / 工具规则；plan/work 同一份字节）
- → agent/ctxflow                   各 ContextSource 并发检索 → sticky（profile/摘要）+ 可裁剪资源区 → 格式化为 XMLContext，注入「当前 user 消息」
+ → agent/ctxflow                   各 ContextSource 并发检索 → 格式化为 XMLContext，注入「当前 user 消息」（profile/events 经 PromptBuilder 资源前缀进 system prompt）
  → llm.Chat（流式）                主聊天只走原生 function calling（文本一律按 markdown 原文，不再解析文本 JSON）；上下文超限时同步 compaction 后重试一次
  → 工具执行                        服务端工具并发（tool_max_concurrency）、客户端工具串行
  → 消息落库 + view.WriteSSE        断开连接不终止执行（runCtx 独立于 Request.Context）
 ```
 
 硬约束：**进入请求体的动态内容必须字节稳定**（工具定义按工具名排序），否则破坏 DeepSeek 前缀缓存。
-动态内容（检索上下文/画像/摘要）一律注入当前 user 消息，**不放进 system prompt**。
+检索上下文等动态内容注入当前 user 消息；profile/events 资源快照经 PromptBuilder 资源前缀注入 system prompt（跨轮字节稳定）。
 
 ## 两套 ReAct 循环（改循环前先确认改的是哪一套）
 
@@ -93,8 +93,8 @@ POST /api/chat
 ## 上下文治理（工具投影 / compaction / 资源区 sticky）
 
 - **工具结果投影**：工具执行结果经 `tool.Projector` 投影（`tool_projection.default_max_chars` 默认 10000）；整条超阈值且无专用规则时原文存 `raw_contents`（`RawContent` 快照，按 `user_id` 归属），结果返回 `raw_id` 指针。`web` 工具按 `web_tools.max_content_chars`（2500）/ `search_max_chars`（3500）/ `search_summary_max_chars`（500）投影，超出部分同样存 `raw_contents`。worker 用 `raw_content.read` 按字符偏移分页读回（默认 4000 / 上限 8000）。`raw_contents` TTL 跟随 `archive.after_days`（<=0 回退 14 天），清理由 `raw_contents.purge_after_hours` / `cleanup_interval_hours` / `cleanup_batch_rows` 控制；无痕/物理删除会话时按 `ref_type/ref_id` 硬删。
-- **会话压缩 compaction**：`ConversationCompaction`（`conversation_compactions`，只存成功行，原 messages 不删不改）。每轮结束按 `compaction.threshold_tokens`（默认 150000）后台自动压缩，尾段保留 `keep_tokens`（默认 15000），摘要输出上限 `max_output_tokens`（默认 32000）；自动失败写入 per-conv 10 分钟冷却（手动/overflow 不受限）。主请求遇上下文超限时同步压缩当前轮之前的历史并重试一次；`POST /api/conversations/:id/compact` 手动同步压缩。历史由共享 `history_loader` 加载：同 session 有合法 compaction → `<conversation-checkpoint>`（摘要 + 尾段保留消息）+ through 之后新消息；否则原窗口。摘要输入只总结实际对话（当前 user 归一化 `[时间] 原文`，不抄注入资料），自动/手动/overflow 口径一致。
-- **资源区 sticky**：profile + 会话摘要每轮 fresh 构建为当前 user 消息资源区最前的 sticky 块，固定完整注入、不参与 `MergeResourceZone` 配额/预算裁剪；已有 compaction checkpoint 时跳过摘要 sticky。总预算 `retrieval.resource_zone.budget_chars` 先扣 sticky，剩余给可裁剪的 memory/note/event/recent；`resource_zone.enabled=false` 时 sticky 仍注入。`budget_profile` / `budget_summary` / `quota_summary` 已删除。
+- **会话压缩 compaction**：`ConversationCompaction`（`conversation_compactions`，只存成功行，原 messages 不删不改）。每轮结束按 `compaction.threshold_tokens`（默认 150000）后台自动压缩，尾段保留 `keep_tokens`（默认 15000），摘要输出上限 `max_output_tokens`（默认 32000）；自动失败写入 per-conv 10 分钟冷却（手动/overflow 不受限）。自动/手动/overflow 的 `prev` 取最近 5 条内最新 `through_msg_id` 物理存在的合法行；首次压缩 `resource_extra` 从会话起点扫描；高 `TokensAfter` 时按 `(prev.through, through]` 新增可渲染消息估算 tokens，达到 `max(keep_tokens, autoThreshold/4)` 才继续自动压缩。主请求遇上下文超限时同步压缩当前轮之前的历史并重试一次（已加载 checkpoint 时 `SkipHistory` 路径也允许恢复）；`POST /api/conversations/:id/compact` 手动同步压缩。历史由共享 `history_loader` 加载：会话级存在最新合法 compaction（`through_msg_id` 物理存在，最近 5 条内跳过损坏行）→ `<conversation-checkpoint>`（摘要 + 尾段保留消息）+ through 之后新消息，不受 `session_start_msg_id` / `SkipHistory` / 30 分钟断档约束；否则完整回落旧窗口逻辑（`computeWindowSize` + `window_size` 扩张 + `SkipHistory`，worker 全量正常消息）。摘要输入只总结实际对话（当前 user 归一化 `[时间] 原文`，不抄注入资料），自动/手动/overflow 口径一致。
+- **存量摘要兜底 / 资源区**：`ConversationSummary` 已停写（`SummaryWorker` 不注册），只在无 compaction 断档新 session 首条消息的当前 user 顶层 XML 注入存量最新 1 条 active `<summaries>`（不限时间、只读，有 checkpoint 或连续会话不查询不注入；空白跳过、查询失败日志降级）；同场景注入 `<recent>`（最近 3 轮原文，500 字截断）。两者随 `envelope_v=1` 冻结重放，不写 `resource_inject`，不按 `resource_zone.enabled` 门控。profile/events 资源快照由 PromptBuilder 资源前缀注入；`budget_profile` / `budget_summary` / `quota_summary` 已删除。
 - **plan/work 缓存一致**：plan 与 work 共用同一份 system prompt 与请求体 `tools` 定义字节，模式提示由 `ModeNotice` 注入当前 user 消息；plan 只读限制全部收在执行层（执行级白名单 + Registry 只读校验 + 客户端 `planAllowsClientTool`），plan 不可直连重内容工具（只在 worker 中）。
 - **worker 成本控制**：`subagent.explore_max_iterations=15` / `explore_timeout_seconds=300` / `compaction_threshold_tokens=50000`（仅 worker 带 `task_id` 续跑前同步压缩阈值）/ `reasoning_effort=low`（`none|low|high|max`，`none` 关闭思考；worker 请求带映射后的 `thinking`/`reasoning_effort`，主循环不读取该配置、保持不传）；worker 完成后不再自动压缩，仅续跑前同步压缩（`maybeCompactWorkerResumeHistory`）；续跑等锁 + 同步压缩计入 worker 300s 总预算，同步压缩与后台自动压缩抢锁后复查失败冷却。`task` 描述要求多来源调研拆小 task，`task_id` 仅同一交付物续改 / 上次超时未完成时复用。
 
@@ -171,7 +171,7 @@ type Tool interface {
 
 | worker | 产物 |
 |--------|------|
-| `summary_worker.go` | `ConversationSummary` 增量合并 + embedding + chunk |
+| `summary_worker.go` | ~~`ConversationSummary` 增量合并~~（已停写、不注册；存量 active 行只读，仅无 compaction 断档首条兜底） |
 | `event_worker.go` / `event_assembler.go` | 把本 session 新增/变更的记忆归到 `Event` |
 | `profile_worker.go` | `UserProfileFact`（冷启动 / 增量 / 迁移，配额校验重试） |
 | `ephemeral_destroyer.go` | 无痕会话销毁（Stage A + cron Stage B） |
@@ -449,4 +449,4 @@ AGENTS.md 是 agent 的稳定事实源。**功能 worktree 不直接改**（多�
 - **活动埋点（events.db）已于 2026-12-19 整体下线**（`server/internal/activity/`、`/api/events/batch`、`user_action_log`、worker `logs` 工具组、客户端 `Activity*` / `BookActivity.swift` 均删除）；历史设计 `docs/design/activity-events/` 只作考古，旧 events.db 纪律不再适用；本次下线见 `docs/design/remove-activity-events/design.md`。旧客户端连新服务端自动停采，新客户端首启清理本地 `dataRoot/activity` 队列目录
 - 根 `scripts/*.sh` 是 device-token 时代脚本，已不适用；服务端脚本在 `server/scripts/`。**例外**：根 `scripts/dev-stats.py` 是仓库级统计工具（见「常用命令」），不是遗留脚本
 - **CEF 官方包不再是默认**（不含 H.264/AAC/HEVC）；`scripts/fetch-cef.sh` 只认 `CEF_VARIANT=codecs`，升级前必须确认新版本有 codec 发布。视频白名单默认关闭（`videoWhitelistEnabled = false`），不要再按「视频站始终走 WK」排查
-- 旧 `llm.max_tool_result_chars`（丢失式历史截断）、`chat.max_summary_rounds`、`chat.summary_relevance_threshold` / `chat.summary_relevance_history_n`、`retrieval.resource_zone.budget_profile` / `budget_summary` / `quota_summary` 已于 2026-12-18 上下文治理收口删除；`promptbuilder` 的 `StableContextXML` / `ContextProvider` 已删除（profile/摘要改走资源区 sticky）
+- 旧 `llm.max_tool_result_chars`（丢失式历史截断）、`chat.max_summary_rounds`、`chat.summary_relevance_threshold` / `chat.summary_relevance_history_n`、`retrieval.resource_zone.budget_profile` / `budget_summary` / `quota_summary` 已于 2026-12-18 上下文治理收口删除；`promptbuilder` 的 `StableContextXML` / `ContextProvider` 已删除（profile/events 改走 PromptBuilder 资源前缀，会话摘要停写仅无 compaction 断档只读兜底）

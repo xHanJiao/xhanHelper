@@ -61,6 +61,7 @@
 - 优先补 0 覆盖的小 repo（note / entity-purger / message-share / delayed-task / user-prompt /
   llm-call-io / embedding-chunk / tool / conversation-plan / concept-embedding 等），
   再补大 repo 的分页、过滤、更新影响行数为 0、软删/恢复、批量空集合等真实分支。
+  （2026-12-20：`message-share` repo 已随消息分享下线删除，该条不再适用。）
 - 不写「调用一下不报错」的空测试；断言钉住返回值、落库结果与错误分支。
 - 实际落地（2026-12-04）：service **86.1%**，总覆盖 **62.6%**（两次实测
   14,165–14,168 / 22,642），`COVER_MIN=61`。顺带发现 SQLite 聚合时间列扫描缺陷，

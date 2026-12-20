@@ -22,17 +22,10 @@ const nMessage = useMessage()
 const props = defineProps({
   message: { type: Object, required: true },
   isHistory: { type: Boolean, default: true },
-  isSharedView: { type: Boolean, default: false },
-  roundKey: { type: String, default: '' },
   // 句级朗读进度：{ sentences: string[], index: number }；只由正在念的那条消息传入
   speech: { type: Object, default: null },
 })
 
-// --- Inject selection mode state ---
-const selectionMode = inject('selectionMode', ref(false))
-const selectedUserMsgIds = inject('selectedUserMsgIds', ref(new Set()))
-const toggleRound = inject('toggleRound', () => {})
-const enterSelection = inject('enterSelectionMode', () => {})
 const stopChatStream = inject('stopChatStream', () => {})
 
 const isUser = computed(() => props.message.role === 'user')
@@ -77,25 +70,12 @@ const timeText = computed(() => {
   return new Date(props.message.created_at).toLocaleString()
 })
 
-const isSelected = computed(() => {
-  if (!selectionMode.value || !props.roundKey || isTool.value) return false
-  return selectedUserMsgIds.value.has(props.roundKey)
-})
-
-const canSelect = computed(() => {
-  return selectionMode.value && props.roundKey && !isTool.value
-})
-
 function handleBubbleClick(e) {
   // 正文里的内链（xhanhelper://document/<id>）走应用内跳转，不做整页刷新
   const link = e?.target?.closest?.('a[data-route]')
   if (link) {
     e.preventDefault()
     router.push(link.getAttribute('data-route'))
-    return
-  }
-  if (canSelect.value) {
-    toggleRound(props.roundKey)
   }
 }
 
@@ -123,15 +103,9 @@ const dropY = ref(0)
 let longPressTimer = null
 
 const dropdownOptions = computed(() => {
-  if (selectionMode.value) {
-    return [{ label: '复制内容', key: 'copy' }]
-  }
-  const options = [
-    { label: '复制内容', key: 'copy' },
-    { label: '分享…', key: 'share' },
-  ]
+  const options = [{ label: '复制内容', key: 'copy' }]
   // 与 macOS 一致：只在用户消息上给管理员留调试入口；手机端后台不可进，不显示
-  if (isUser.value && isAdmin && !props.isSharedView && !isMobile.value) {
+  if (isUser.value && isAdmin && !isMobile.value) {
     options.push({ label: '调试此消息', key: 'debug' })
   }
   return options
@@ -144,13 +118,11 @@ function openDropdown(x, y) {
 }
 
 function onContextMenu(e) {
-  if (props.isSharedView) return
   e.preventDefault()
   openDropdown(e.clientX, e.clientY)
 }
 
 function onTouchStart(e) {
-  if (props.isSharedView) return
   longPressTimer = setTimeout(() => {
     const touch = e.touches[0]
     openDropdown(touch.clientX, touch.clientY)
@@ -175,9 +147,6 @@ function handleDropdownSelect(key) {
         console.error('Copy message failed', e)
         nMessage.error('复制失败')
       })
-  } else if (key === 'share') {
-    // enter selection mode, auto-select current round
-    enterSelection(props.roundKey)
   } else if (key === 'debug') {
     router.push(`/admin/message-debug/${props.message.id}`)
   }
@@ -195,7 +164,6 @@ onBeforeUnmount(() => {
 <template>
   <div
     class="msg-wrapper"
-    :class="{ 'selected-round': isSelected, 'selectable': canSelect, 'shared-view': isSharedView }"
     :style="{ display: 'flex', marginBottom: isTool ? '0' : 'var(--space-md)' }"
     @contextmenu="onContextMenu"
     @touchstart.passive="onTouchStart"
@@ -232,7 +200,7 @@ onBeforeUnmount(() => {
           </div>
           <div v-if="message.content" class="message-content" v-html="contentHtml" style="margin: 0; overflow-wrap: break-word;"></div>
         </div>
-        <div v-if="hasMemories && !isSharedView" class="associated-memories">
+        <div v-if="hasMemories" class="associated-memories">
           <div class="mem-toggle" @click="memExpanded = !memExpanded">
             <span class="mem-toggle-icon">{{ memExpanded ? '▾' : '▸' }}</span>
             关联了 {{ associatedMemories.length }} 条记忆
@@ -270,14 +238,10 @@ onBeforeUnmount(() => {
           <div v-else class="message-content" v-html="contentHtml" style="margin: 0; overflow-wrap: break-word;"></div>
         </div>
         <ArtifactCards :items="message.artifacts || []" />
-        <!-- 生成图是私有的，分享页不带（读取接口要求鉴权 + owner） -->
-        <ImageCards
-          v-if="imageCards.length && !isSharedView"
-          :items="imageCards"
-          @stop="stopChatStream"
-        />
+        <!-- 生成图是私有的，读取接口要求鉴权 + owner -->
+        <ImageCards v-if="imageCards.length" :items="imageCards" @stop="stopChatStream" />
         <WaitingAnimation v-if="showCat" class="bubble-cat" />
-        <ThinkingBlock v-if="!isSharedView" :reasoning="message.reasoning" :done="message.reasoningDone" :is-history="isHistory" :has-content="!!(message.content)" />
+        <ThinkingBlock :reasoning="message.reasoning" :done="message.reasoningDone" :is-history="isHistory" :has-content="!!(message.content)" />
         <div v-if="timeText" class="msg-time assistant-time">{{ timeText }}</div>
       </div>
     </div>
@@ -352,37 +316,8 @@ onBeforeUnmount(() => {
 }
 .assistant-time { margin-left: 2px; }
 
-/* --- Selection mode styles --- */
 .msg-wrapper {
   cursor: default;
-  border-left: 3px solid transparent;
-  border-radius: var(--radius-md);
-  transition: background 0.15s, border-color 0.15s;
-}
-
-.msg-wrapper.selectable {
-  cursor: pointer;
-  border-left: 3px solid transparent;
-}
-
-.msg-wrapper.selectable:hover {
-  background: var(--color-bg-hover, rgba(0,0,0,0.03));
-}
-
-.msg-wrapper.selected-round {
-  border-left: 3px solid var(--color-primary);
-}
-
-[data-theme="dark"] .msg-wrapper.selectable:hover {
-  background: var(--color-bg-hover, rgba(255,255,255,0.04));
-}
-
-/* Shared view — suppress all interaction hints */
-.msg-wrapper.shared-view {
-  cursor: default;
-}
-.msg-wrapper.shared-view:hover .msg-time {
-  opacity: 1;
 }
 
 .associated-memories {

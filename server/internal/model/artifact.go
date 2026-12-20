@@ -31,10 +31,12 @@ type Artifact struct {
 	// 本地版会直接起不来。旧行读出来是 NULL，GORM 落到 string 就是 ""，
 	// `get` 已经把空串当「没有原文」处理。
 	SourceHTML string `gorm:"type:longtext" json:"-"`
-	// ShareToken — 公开分享链接的凭证（空 = 未分享）。1:1、永久、可撤销（见 design §9.6）。
-	ShareToken string         `gorm:"size:64;index" json:"-"`
-	CreatedAt  time.Time      `gorm:"autoCreateTime" json:"created_at"`
-	DeletedAt  gorm.DeletedAt `gorm:"index" json:"-"`
+	// ShareToken — 公开分享链接的凭证（空 = 未分享）。1:1、30 天过期、可撤销（见 design §9.6）。
+	ShareToken string `gorm:"size:64;index" json:"-"`
+	// ShareTokenExpiresAt — 分享链接过期时间；nil（历史无过期时间的数据）视为已过期。
+	ShareTokenExpiresAt *time.Time     `json:"-"`
+	CreatedAt           time.Time      `gorm:"autoCreateTime" json:"created_at"`
+	DeletedAt           gorm.DeletedAt `gorm:"index" json:"-"`
 }
 
 // ArtifactRef — 消息列表里用来渲染卡片的轻量引用（不含正文）。

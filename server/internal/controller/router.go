@@ -42,7 +42,6 @@ type RouterConfig struct {
 	DocumentHandler      *DocumentHandler
 	AnnotationHandler    *AnnotationHandler
 	DocumentShareHandler *DocumentShareHandler
-	MessageShareHandler  *MessageShareHandler
 	ProfileHandler       *ProfileHandler
 	ReminderHandler      *ReminderHandler
 	EventHandler         *EventHandler
@@ -97,8 +96,7 @@ func NewRouter(rc *RouterConfig) *gin.Engine {
 	}
 	r.POST("/api/auth/register", registerUser(rc.UserRepo, rc.Cfg.Server.RegistrationEnabled, rc.Cfg.Server.AllowedUsers, rc.Cfg.Server.AdminUsers, authLimiter, cookieCfg))
 	r.POST("/api/auth/login", loginUser(rc.UserRepo, rc.Cfg.Server.AdminUsers, authLimiter, cookieCfg))
-	// 公开分享
-	r.GET("/api/share/messages/:token", rc.MessageShareHandler.ViewSharedMessages)
+	// 公开分享（消息分享已下线，只保留旧链接的前端提示页）
 	r.GET("/api/share/artifacts/:token", rc.ArtifactHandler.ViewSharedArtifact)
 	r.GET("/api/share/artifacts/:token/images/:id", rc.ArtifactHandler.ServeShareImage)
 	r.GET("/api/share/:token", rc.DocumentShareHandler.ViewSharedDocument)
@@ -144,7 +142,6 @@ func NewRouter(rc *RouterConfig) *gin.Engine {
 		auth.GET("/conversations/:id/usage", getConversationUsage(rc.ConvRepo, rc.MsgRepo, rc.LlmCostRepo, rc.LlmPriceRepo, rc.Cfg))
 		auth.DELETE("/conversations/:id", deleteConversation(rc.ConvRepo, rc.Destroyer))
 		auth.POST("/conversations/:id/restore", restoreConversation(rc.ConvRepo))
-		auth.POST("/conversations/:id/share-messages", rc.MessageShareHandler.CreateMessageShare)
 		auth.POST("/conversations/:id/compact", compactConversation(rc.Orch, rc.ConvRepo, rc.AgentRepo))
 		auth.GET("/bills", rc.BillHandler.ListBills)
 		auth.GET("/bills/stats", rc.BillHandler.StatsBills)

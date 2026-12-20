@@ -52,7 +52,6 @@ GET /api/reminders
 GET /api/share/:token
 GET /api/share/artifacts/:token
 GET /api/share/artifacts/:token/images/:id
-GET /api/share/messages/:token
 GET /api/tips
 GET /api/voice/asr
 GET /api/voice/config
@@ -83,7 +82,6 @@ POST /api/chat/tool-result
 POST /api/conversations
 POST /api/conversations/:id/compact
 POST /api/conversations/:id/restore
-POST /api/conversations/:id/share-messages
 POST /api/documents/:id/annotations
 POST /api/documents/:id/restore
 POST /api/documents/:id/share

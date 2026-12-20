@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -31,10 +32,12 @@ func (r *DocumentShareRepo) Create(ctx context.Context, docID, userID string) (*
 		return nil, err
 	}
 
+	expiresAt := time.Now().Add(ShareTokenTTL)
 	share := &model.DocumentShare{
 		ID:         uuid.New().String(),
 		DocumentID: docID,
 		Token:      uuid.New().String(),
+		ExpiresAt:  &expiresAt,
 	}
 
 	// 删旧建新必须同事务：建新的失败时不能把用户原来的分享链接弄丢。
@@ -56,6 +59,9 @@ func (r *DocumentShareRepo) GetByToken(ctx context.Context, token string) (*mode
 	if err := r.db.WithContext(ctx).Where("token = ?", token).First(&share).Error; err != nil {
 		return nil, nil, err
 	}
+	if ShareTokenExpired(share.ExpiresAt, time.Now()) {
+		return nil, nil, ErrShareExpired
+	}
 
 	doc, err := r.documentRepo.GetByIDPublic(ctx, share.DocumentID)
 	if err != nil {
@@ -74,6 +80,9 @@ func (r *DocumentShareRepo) GetByDocumentID(ctx context.Context, docID, userID s
 	var share model.DocumentShare
 	if err := r.db.WithContext(ctx).Where("document_id = ?", docID).First(&share).Error; err != nil {
 		return nil, err
+	}
+	if ShareTokenExpired(share.ExpiresAt, time.Now()) {
+		return nil, gorm.ErrRecordNotFound
 	}
 
 	return &share, nil

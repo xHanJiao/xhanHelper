@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -348,7 +349,7 @@ func (h *ArtifactHandler) CreateArtifactShare(c *gin.Context) {
 	userID := c.GetString("user_id")
 	id := c.Param("id")
 
-	token, err := h.repo.GetShareToken(c.Request.Context(), userID, id)
+	token, expiresAt, err := h.repo.GetShareState(c.Request.Context(), userID, id)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			view.JSONError(c, http.StatusNotFound, "artifact not found")
@@ -358,9 +359,9 @@ func (h *ArtifactHandler) CreateArtifactShare(c *gin.Context) {
 		view.JSONError(c, http.StatusInternalServerError, "query artifact failed")
 		return
 	}
-	if token == "" {
+	if token == "" || service.ShareTokenExpired(expiresAt, time.Now()) {
 		token = uuid.NewString()
-		rows, err := h.repo.SetShareToken(c.Request.Context(), userID, id, token)
+		rows, err := h.repo.SetShareToken(c.Request.Context(), userID, id, token, time.Now().Add(service.ShareTokenTTL))
 		if err != nil {
 			log.Printf("[artifact] CreateShare set id=%s user=%s: %v", id, userID, err)
 			view.JSONError(c, http.StatusInternalServerError, "share artifact failed")
@@ -380,7 +381,7 @@ func (h *ArtifactHandler) DeleteArtifactShare(c *gin.Context) {
 	id := c.Param("id")
 
 	// 先确认行存在：Update 影响 0 行既可能是「本来就没分享」也可能是「不存在」，得区分。
-	token, err := h.repo.GetShareToken(c.Request.Context(), userID, id)
+	token, _, err := h.repo.GetShareState(c.Request.Context(), userID, id)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			view.JSONError(c, http.StatusNotFound, "artifact not found")
@@ -413,7 +414,7 @@ func (h *ArtifactHandler) ViewSharedArtifact(c *gin.Context) {
 	a, err := h.repo.GetByShareToken(c.Request.Context(), token)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			view.JSONError(c, http.StatusNotFound, "分享链接无效或已撤销")
+			view.JSONError(c, http.StatusNotFound, "分享链接无效、已过期或已撤销")
 			return
 		}
 		log.Printf("[artifact] ViewShared token=%s: %v", token, err)

@@ -197,7 +197,7 @@ final class DocumentSelectionCoordinator: ObservableObject {
                 pasteboard.clearContents()
                 pasteboard.setString(fullURL, forType: .string)
                 isCreatingShare = false
-                ToastCenter.shared.show("分享链接已复制")
+                ToastCenter.shared.show("分享链接已复制（30 天内有效）")
             } catch {
                 isCreatingShare = false
                 LogBuffer.shared.error("document share failed: \(error.localizedDescription)")

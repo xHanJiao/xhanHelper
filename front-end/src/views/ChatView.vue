@@ -84,7 +84,6 @@ import {
 import MessageBubble from '@/components/MessageBubble.vue'
 import VoiceWaveLine from '@/components/VoiceWaveLine.vue'
 import ToolCallToast from '@/components/ToolCallToast.vue'
-import SelectionActionBar from '@/components/SelectionActionBar.vue'
 import AttachmentTray from '@/components/chat/AttachmentTray.vue'
 import { prepareImage } from '@/utils/image'
 import { waitForUploads } from '@/utils/voiceImages'
@@ -378,42 +377,6 @@ const isInitialScrollDone = ref(false)
 const isAwayFromBottom = ref(false)
 const skipInputTransition = ref(false)
 
-// --- Selection mode state ---
-const selectionMode = ref(false)
-const selectedUserMsgIds = ref(new Set())
-
-function enterSelectionMode(roundKey) {
-  selectionMode.value = true
-  inputVisible.value = false
-  showCooldownActive = false
-  clearTimeout(hideCooldownTimer)
-  if (roundKey) {
-    selectedUserMsgIds.value = new Set([roundKey])
-  }
-}
-
-function exitSelectionMode() {
-  selectionMode.value = false
-  selectedUserMsgIds.value = new Set()
-  if (!isMobile.value) {
-    inputVisible.value = true
-  }
-}
-
-function toggleRound(roundKey) {
-  if (!roundKey) return
-  const s = new Set(selectedUserMsgIds.value)
-  if (s.has(roundKey)) {
-    s.delete(roundKey)
-  } else {
-    if (s.size >= 10) return
-    s.add(roundKey)
-  }
-  selectedUserMsgIds.value = s
-}
-
-// Compute roundKey for each message: each user msg starts a round,
-// subsequent non-user msgs inherit that roundKey until next user msg.
 // 语音朗读进度：只给「正在念的那条」——流式气泡或最后一条 assistant
 const voiceSpeech = computed(() => {
   if (!voiceSpeaking.value && !voicePreparing.value) return null
@@ -427,36 +390,14 @@ const lastAssistantId = computed(() => {
   return last && last.role === 'assistant' ? last.id : ''
 })
 
-const messagesWithRoundKeys = computed(() => {
-  let currentRoundKey = ''
-  return chat.messages.map(msg => {
-    if (msg.role === 'user') {
-      currentRoundKey = msg.id
-    }
-    return {
-      ...msg,
-      roundKey: currentRoundKey || '',
-    }
-  })
-})
-
-// Provide selection context to child components
-provide('selectionMode', selectionMode)
-provide('selectedUserMsgIds', selectedUserMsgIds)
-provide('toggleRound', toggleRound)
-provide('enterSelectionMode', enterSelectionMode)
-provide('exitSelectionMode', exitSelectionMode)
 // 生图占位卡上的「停止」复用现有停止流程（断 SSE + 通知服务端终止 ReAct）
 provide('stopChatStream', handleStop)
-// --- End selection mode state ---
 
 const { isBarVisible, showBar } = useScrollTopBar(messagesContainerRef)
 
 const inputVisible = ref(true)
-// 手机收起态：右下有「停止 / 麦克风 / ＋发消息」操作行，「↓」并进这一行排最左，不再单独浮一个圆钮。
-// 浮钮按输入卡高度定位，收起后卡片高 0 → 正好落进操作行同一条高度带，会互相盖住（见 docs/bugs/078）。
-// 桌面没有这一行（收起只发生在多选态），浮动钮保持居中不动。
-const showsReopenRow = computed(() => isMobile.value && !inputVisible.value && !selectionMode.value)
+// 手机收起态（发完消息 / 键盘收起后）：「＋发消息」与「↓」并进操作行；桌面没有这一行。
+const showsReopenRow = computed(() => isMobile.value && !inputVisible.value)
 // 「↓」按钮贴在输入卡上沿：输入卡高度会变（收起/加图），写死 bottom 会压在卡上。
 // 按钮绝对定位在 .chat-card 内，基准取卡片底边，键盘弹出缩壳时也不会错位。
 const scrollBtnBottom = ref(120)
@@ -924,7 +865,6 @@ watch(() => route.params.id, async (newId) => {
   coldStartPending = false
   const seq = ++routeSeq
 
-  exitSelectionMode()
   // --- 离开旧会话时，取消正在进行的 SSE 流 ---
   // 避免旧会话的流式响应继续污染新会话的消息列表。
   // 判据是「目标会话 != 当前会话」，不能看 isStreaming：
@@ -1236,7 +1176,6 @@ watch(() => chat.isStreaming, (streaming) => {
 async function handleSend() {
   const outgoing = collectOutgoing()
   if (!outgoing) return
-  exitSelectionMode()
   // 手机屏幕小：发完就把输入卡收起来、退掉键盘，把整屏还给对话流（重新点「发消息」再展开）。
   // 放在校验之后：草稿不合格（图还在传/传失败）会 early return，那种情况别把键盘收走。
   if (isMobile.value) {
@@ -1752,8 +1691,6 @@ function handleContainerClick(e) {
     >
     </PageTopBar>
 
-    <SelectionActionBar />
-
     <div class="chat-card">
     <div
       ref="messagesContainerRef"
@@ -1773,11 +1710,10 @@ function handleContainerClick(e) {
         </div>
 
         <MessageBubble
-          v-for="msg in messagesWithRoundKeys"
+          v-for="msg in chat.messages"
           :key="msg.id"
           :message="msg"
           :is-history="true"
-          :round-key="msg.roundKey"
           :speech="!chat.streamingMessage && voiceSpeech && msg.id === lastAssistantId ? voiceSpeech : null"
         />
         <div style="position: relative;">
@@ -2126,7 +2062,7 @@ function handleContainerClick(e) {
       </div>
     </div>
     </div><!-- /chat-card -->
-    <div v-if="isMobile && !inputVisible && !selectionMode" class="composer-reopen">
+    <div v-if="isMobile && !inputVisible" class="composer-reopen">
       <!-- 「↓」并进这一行、排最左：收起态它和动作键同底同高，彼此不再叠着抢点击 -->
       <button
         v-if="isAwayFromBottom"

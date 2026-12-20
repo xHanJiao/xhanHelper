@@ -132,3 +132,4 @@ ChatView.content
   - diff 预览型待确认条（大卡片）天然走 `ViewThatFits` 竖排回退，不做特殊分支。
   - 顺带去掉 `toolConfirmationBar` 简单分支的横向 padding（改由 `ComposerTopRow` 统一提供，避免双内边距）。
   - 预览：`ChatView.swift` 的 `#Preview("子任务条上方一行 · 宽/窄")`。
+- **2026-12-20 · 消息分享下线**：`shareBottomBar` 与分享结果弹窗已随消息分享下线移除，底部渐隐不再需要为这两层让路；正文/输入栏布局不变。详见 `docs/design/message-share-offline/design.md`。

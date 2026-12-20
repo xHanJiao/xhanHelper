@@ -76,6 +76,10 @@ func (h *DocumentShareHandler) ViewSharedDocument(c *gin.Context) {
 	_, doc, err := h.repo.GetByToken(c.Request.Context(), token)
 	if err != nil {
 		log.Printf("[share] view shared failed: token=%s err=%v", token, err)
+		if errors.Is(err, service.ErrShareExpired) {
+			view.JSONError(c, http.StatusNotFound, "分享链接已过期")
+			return
+		}
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			view.JSONError(c, http.StatusNotFound, "分享链接无效")
 			return

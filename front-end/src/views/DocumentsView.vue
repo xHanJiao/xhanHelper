@@ -257,7 +257,7 @@ onMounted(() => {
         </div>
       </div>
       <div style="color: var(--color-text-tertiary); font-size: 0.8rem;">
-        链接长期有效
+        链接 30 天内有效，过期后可重新分享
       </div>
     </NModal>
   </div>

@@ -45,7 +45,8 @@ type Artifact struct {
     Summary        string
     HTML           string  // LONGTEXT，json:"-"（任何列表都带不出去；图片已内联成 data:）
     SourceHTML     string  // LONGTEXT，json:"-"（模型给的原文，图片仍是 image:<id>；html.get 读回用）
-    ShareToken     string  // 公开分享凭证（空 = 未分享，见 §9.6）
+    ShareToken     string  // 公开分享凭证（空 = 未分享，30 天过期，见 §9.6）
+    ShareTokenExpiresAt *time.Time // 分享过期时间；nil（历史数据）视为已过期
     CreatedAt      time.Time
     DeletedAt      gorm.DeletedAt
 }
@@ -406,13 +407,13 @@ v1 不提供这个入口。省下的不只是几行代码：清洗标准只剩�
 
 | 接口 | 说明 |
 |---|---|
-| `POST /api/artifacts/:id/share` | 生成或返回现有 token（幂等），回 `{token, url}` |
-| `DELETE /api/artifacts/:id/share` | 撤销：清空 token，旧链接立即 404；回 `{shared:false, revoked}`（`revoked=false` ＝本来就没分享，客户端据此换文案） |
-| `GET /api/share/artifacts/:token` | 公开只读，**直接返回 `text/html`** |
+| `POST /api/artifacts/:id/share` | 生成或返回现有 token（幂等；有效期内复用，过期/无过期时间则生成新 token 并重计 30 天），回 `{token, url}` |
+| `DELETE /api/artifacts/:id/share` | 撤销：清空 token 与过期时间，旧链接立即 404；回 `{shared:false, revoked}`（`revoked=false` ＝本来就没分享，客户端据此换文案） |
+| `GET /api/share/artifacts/:token` | 公开只读，**直接返回 `text/html`**；过期/已撤销/历史无过期时间一律 404 |
 
 - **为什么直接吐 HTML 而不是像文档那样返回 JSON + Vue 页**：产物本身就是完整自包含文档，前端再渲染一层纯属多写一个页面。
 - **为什么挂在 `/api/` 下**：nginx 只转发 `/api/` 与 `/images/`，因此零部署改动（想要 `/a/xxx` 短链才需要动线上配置）。
-- 链接**永久有效、可随时撤销**；不做有效期、不做访问密码、不做访问计数。
+- 链接 **30 天有效、可随时撤销**（`share_token_expires_at`；过期或历史无过期时间按失效，重新点分享换新 token）；不做访问密码、不做访问计数。
 - **v1 只有 macOS 有分享入口**（2026-10-30 起在窗口顶栏的下载/分享胶囊组，见 `artifact-topbar-actions`；更早是产物页右上角浮钮）：iOS 的 sheet 里没有，补的话是在 `ChatView` 的 sheet `.toolbar` 里放同一组按钮。
 
 安全（两层）：
@@ -474,7 +475,7 @@ v1 不提供这个入口。省下的不只是几行代码：清洗标准只剩�
 - 归组时按消息顺序走：遇到 user 消息先收上一轮的槽、并把它插到上一轮 user 消息之后；卡片消息不单独成行；普通助手消息自己成一行且把它 `artifacts` 里的卡塞进本轮槽；列表末尾收尾。
 - **卡片统一尺寸**（2026-12-09）：所有聊天卡片固定 240×96，单张与同轮多张一致；单张不走条子的收放、但仍用同一张卡渲染。`HTMLArtifactCard` 不再需要 `width`/`height` 参数。
 - 流式期间卡片到达时槽在原地增长、正文往下让，不会"等整轮结束才蹦出来"。
-- 分享多选态**保持逐条**（每张卡各自一行 + 选择圈），不进槽——那个态要求逐卡可点。
+- macOS 卡片固定进本轮槽（消息分享选择态已于 2026-12-20 随消息分享下线移除，不再有逐条选中态）。
 - **同一页只留最新那张卡**（2026-10-29）：改版是原地覆盖、id 不变，但卡会挂到新一轮的消息上，历史轮的消息也还挂着同一个 id —— 不去重就会「改一版多一张」。按 `ChatCard.id` 找**最后一次**出现的消息（`ChatCardDedupe.lastOwner`），只在那一条里渲染；旧位置的卡自动不显示，页面本体不受影响。流式期间新卡挂在当前轮，天然就是最新那张。
 - iOS 不分组（无右栏、无文档卡），但同样只留最新那张卡（在 `displayRows` 里过滤 `artifactRefs`）。
 - 2026-12-09 起账单 / 记忆卡也走独立 `local_tool_result`（`LocalArtifact.bill` / `.memory`），同样进本轮卡片槽、同 id 只留最新；见 `docs/design/chat-card-bills-memory/design.md`。
@@ -578,10 +579,11 @@ Vue 侧也会收到 `artifacts` 字段，v1 最低要求是**不炸 + 能看**�
 - **分享撤销**：`DELETE .../share` 后同一个链接 404；再点分享得到**新** token（旧链接不会复活）
 - **分享与删除**：分享着的一条产物删掉后，链接立刻 404
 - **分享与无痕**：无痕会话里生成的页面，会话销毁后链接 404
+- **分享过期**：把 `share_token_expires_at` 改到过去（或留空模拟历史数据）→ 公开页与分享图 404；重新点分享得到新 token，旧链接不复活
 - **删除**：灵阅删一条 → 弹确认 → 卡片消失、`total` 减一、翻页不重复；若该页开着 tab，tab 一并关掉
 - **删除后旧卡片**：回到聊天里点那张旧卡 → 提示「该页面已被删除」，不是英文错误
 - **加载态**：用一张内联了多张大图的页面点开，确认**立刻**出现 spinner 骨架，随后换成真页面（不出现"点了没反应"）
-- **卡片槽**：一轮里同时生成文档和 HTML 页 → 两张卡在**同一条横排**、且在本轮**开头**（你的消息之后、正文之前）；再发一轮 → 新的一槽；单张卡与条内同尺寸；分享多选态仍能逐条选中
+- **卡片槽**：一轮里同时生成文档和 HTML 页 → 两张卡在**同一条横排**、且在本轮**开头**（你的消息之后、正文之前）；再发一轮 → 新的一槽；单张卡与条内同尺寸
 - **同一页只留最新卡**：连改同一页三次 → 聊天流里**只有一张**卡（在最新那轮**开头**），上面的旧卡自动不显示；页面对应的右栏 tab 仍自动变新版
 - **流式不跳**：让模型边生成边出卡（先 html.create 再写正文）→ 卡片出现在本轮开头后**不回跳、不闪**，正文在它下面往下长
 - **细粒度改版**：改一句话 → 日志里只有 `html.get(view="outline")` + `html.patch`，不出现整页 `create`；改样式只有 `get(view="style")` + `patch(style=…)`（完整剧本见 `fine-grained-edit.md` §七）
@@ -599,7 +601,7 @@ Vue 侧也会收到 `artifacts` 字段，v1 最低要求是**不炸 + 能看**�
 - **分享会连带公开私有图**（已兑现，见 §9.6）：产物里的图在生成时就内联成 `data:`，所以分享一页带图的手账＝把这些**聊天私有图**一起公开——源图的 TTL、`visibility`、`user_id` 鉴权都不再生效，撤销也只能让 URL 失效（对方已保存的副本收不回）。要不要在分享前剥离图片是取舍：v1 选择接受，因为「图随页走」正是产物自包含的前提。
 - **改版会丢历史版本**（2026-10-29 起支持原地覆盖）：同一 id 的正文被改写，翻回三天前的消息看到的是今天的版式；已分享的链接也会跟着变。这是「只留一份」换来的代价，见 §4.2。
 - **改版依赖模型记得 `artifact_id`**：上一版 id 在 tool 结果里，长会话被窗口裁掉后模型可能拿不到 → 仍会新建一条。工具描述里已写死"改这一版必须传"，但不是硬保证。要硬保证得做服务端自动归并（同会话同标题覆盖），误伤面太大，不做。
-- **分享**：消息分享（`MessageShare`）会把卡片带出去，但正文需要鉴权取不到 → 打开是空。v1 要么分享时隐藏卡片，要么把 HTML 一起打包（未定，倾向隐藏）。
+- **分享**：消息分享（`MessageShare`）已于 2026-12-20 下线（创建/公开路由与客户端入口移除，表与历史数据保留），本条不再适用。
 - **修订闭环**：主模型没有眼睛，用户说"这版太满"它只拿到 id，只能靠文字描述瞎改。v1 只支持"带 id 重新生成一版"，不做局部改；把修订交给带风格库上下文的子 agent 是 v2 的事。
 
 ## 十五、一句话
@@ -772,3 +774,7 @@ Vue 侧也会收到 `artifacts` 字段，v1 最低要求是**不炸 + 能看**�
   - 影响文件：`server/internal/util/htmlsanitize/sanitize.go`（+单测断言 position）、`client/.../Views/HTMLArtifactView.swift`、`front-end/src/views/ArtifactDetailView.vue`。
 - **2026-12-06 · 聊天卡片统一成左右分栏**：灵阅卡不再用纯文字卡，改为与文档/图片卡共用 `ChatRefCard` 分栏外壳——左栏严格复用右侧栏首页的 `sidebar_artifact` 插画（单张 116 / 条内 80），底色是同款 appAccent 淡染但在接缝前渐隐到 `surfaceInput`，**无分隔线**；右栏标题 14/13 semibold（最多 2 行）+ 摘要 11.5/11（单张 3 行、条内 2 行）+ 右缘 chevron。单张 360×180 / r22，条内 240×120 / r16。方案与 mockup 见 `docs/design/chat-card-split/`。影响 `Shared/Views/ChatRefCard.swift`（新增）、`HTMLArtifactCard.swift`、`ArtifactCardStrip.swift`、`scripts/snapshot-cardstrip.{swift,sh}`、本文件。
 - **2026-12-09 · 聊天卡片统一 240×96**：用户反馈单张卡明显大于同轮多张时的条内卡。口径：不论一轮出几张，卡片统一 240×96（左栏 80、r16、13/11 字号、正文最多 2 行），单张不再放大。`ChatRefCard` 只保留一档尺寸，卡片视图删掉 `width`/`height` 与 `compact`；`MessageListView` 单张也走条内卡渲染。UI 约束 `test_journey_06_card_size_uniform` 按 AX bounds 断言单张与多张卡宽高一致。影响 `Shared/Views/{ChatRefCard,HTMLArtifactCard,DocumentRefCard,ImageRefCard,ImageRefCardView,BillRefCard,MemoryRefCard,ArtifactCardStrip,MessageListView}.swift`、`scripts/snapshot-cardstrip.swift`、`scripts/uitest/{native.py,tests/test_journeys.py,baseline/*}`、本文件。
+- **2026-12-20 · 分享链接 30 天过期；消息分享下线**
+  - 决定：产物与文档分享 token 统一 30 天有效（`service.ShareTokenTTL` / `ShareTokenExpired`）。产物新增可空列 `share_token_expires_at`（AutoMigrate 自动加，SQLite 老库兼容）；`ClearShareToken` 同时清空 token 与过期时间；公开读遇过期或历史 `nil` 一律 404；`CreateArtifactShare` 只在 token 有效时复用，否则换新 token 并重计 30 天。
+  - 决定：消息分享暂下线——删 `/api/share/messages/:token` 与 `POST /api/conversations/:id/share-messages`、`MessageShareHandler` / `MessageShareRepo` 及客户端 Web/Swift 的菜单、选择态、结果弹窗；保留 `message_shares` 表/模型/级联清理。Web 保留 `/s/messages/:token` 路由展示「消息分享已下线」提示页。
+  - 影响文件：`server/internal/service/{share_token.go,artifact_repo.go,document_share_repo.go}` + 测试、`server/internal/controller/{artifact.go,document_share.go,router.go}` + 测试、`server/internal/model/{artifact.go,document_share.go,message_share.go}`、`server/internal/app/init_repos.go`、`server/internal/appinit/router.go`；删除 `message_share.go` / `message_share_repo.go`；`front-end/src/{components/MessageBubble.vue,views/ChatView.vue,views/SharedMessagesView.vue,...}`（删除 `SelectionActionBar.vue`）、`client/.../{Views/MessageListView.swift,Services/APIClient.swift}`；详见 `docs/design/message-share-offline/design.md`。

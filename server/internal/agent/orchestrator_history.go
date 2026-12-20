@@ -23,7 +23,7 @@ func SimpleUserContent(m *model.Message) string {
 }
 
 // ReduceRecentRounds 将新窗口加载的最近几轮压缩为「user + 非 tool call 的 assistant 最终回复」
-// 的时间正序扁平序列（供 recent 资源区注入）。跳过 system、verify 内部草稿、工具调用中间
+// 的时间正序扁平序列（供无 compaction 断档首条注入 <recent>）。跳过 system、verify 内部草稿、工具调用中间
 // assistant 及 tool 结果；某轮没有最终文本回复时只保留该轮 user。
 func ReduceRecentRounds(rounds [][]model.Message) []model.Message {
 	var out []model.Message

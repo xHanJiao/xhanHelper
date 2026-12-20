@@ -56,18 +56,11 @@ func (o *Orchestrator) CompactConversationNow(userID, convID string, opts Manual
 	if err != nil {
 		return nil, err
 	}
-	sessionStart := ""
-	if users, uerr := o.subMsgRepo.ListRecentUserMessages(ctx, convID, 1); uerr != nil {
-		log.Printf("[compaction] manual: load latest user message failed (conv=%s): %v", convID, uerr)
-	} else if len(users) > 0 {
-		sessionStart = GetSessionStart(&users[0])
-	}
 	start := time.Now()
 	job := compactionJob{
 		userID:         userID,
 		conversationID: convID,
 		triggerMode:    model.CompactionTriggerManual,
-		sessionStartID: sessionStart,
 		systemPrompt:   systemPrompt,
 		tools:          tools,
 		client:         o.flashClient,
@@ -107,7 +100,9 @@ func (o *Orchestrator) manualCompactionPromptAndTools(ctx context.Context, userI
 // 压缩当前轮 user 之前的安全边界历史（当前轮不进摘要），成功后把 state.msgs 换成
 // [新 checkpoint] + 当前轮原始内存消息，返回 true 让调用方重发一次（不递归）。
 func (o *Orchestrator) recoverMainOverflow(ctx context.Context, req *RunRequest, state *reactState, systemPrompt string, client llm.LLMClient) bool {
-	if o.compRepo == nil || o.subMsgRepo == nil || state == nil || state.overflowRetries > 0 || req.Window.SkipHistory {
+	// 无 compaction 的 SkipHistory 首条不压旧上下文；已加载 checkpoint（甚至断档新 session）允许同步压缩重试。
+	if o.compRepo == nil || o.subMsgRepo == nil || state == nil || state.overflowRetries > 0 ||
+		(req.Window.SkipHistory && !req.CompactionCheckpoint) {
 		return false
 	}
 	state.overflowRetries++
@@ -138,7 +133,6 @@ func (o *Orchestrator) recoverMainOverflow(ctx context.Context, req *RunRequest,
 		userID:         req.UserID,
 		conversationID: req.ConversationID,
 		triggerMode:    model.CompactionTriggerAuto,
-		sessionStartID: req.Window.SessionStartMsgID,
 		beforeMsgID:    state.userMsgID,
 		isOverflow:     true,
 		systemPrompt:   systemPrompt,
@@ -166,9 +160,9 @@ func (o *Orchestrator) recoverMainOverflow(ctx context.Context, req *RunRequest,
 	// 有历史可压：重载 checkpoint + （through 之后、当前轮之前的尾部消息，防异常非安全边界残留丢失）+ 当前轮内存消息。
 	// 若本次没有产生新 compaction（如首轮/当前轮自身过大），保留原 state.msgs 仅对本次重试做降级。
 	loaded, lerr := o.LoadHistory(ctx, HistoryLoadInput{
-		ConvID:            req.ConversationID,
-		WindowRounds:      req.Window.Size,
-		SessionStartMsgID: req.Window.SessionStartMsgID,
+		ConvID:       req.ConversationID,
+		SkipHistory:  req.Window.SkipHistory,
+		WindowRounds: req.Window.Size,
 	})
 	if lerr != nil {
 		log.Printf("[compaction] overflow reload failed: conv=%s err=%v", req.ConversationID, lerr)
@@ -183,6 +177,8 @@ func (o *Orchestrator) recoverMainOverflow(ctx context.Context, req *RunRequest,
 		}
 		state.msgs = append(prefix, currentTurn...)
 		state.turnStartIdx = len(prefix)
+		// 重载已得到 checkpoint：保持标志与实际已加载历史一致。
+		req.CompactionCheckpoint = true
 	} else if comp == nil && len(loaded.Messages) > 0 {
 		// fallback 无 checkpoint 时不应替换历史，仅走降级
 		log.Printf("[compaction] overflow: no checkpoint available (conv=%s), degrading current turn for retry only", req.ConversationID)

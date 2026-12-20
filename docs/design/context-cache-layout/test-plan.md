@@ -98,7 +98,7 @@
 
 | ID | 测试 | 断言 |
 |---|---|---|
-| T-COMP-01 | 首次 compaction 基线 = builder default + 扫描当前 session 起点→through 的所有 message extra | snapshot 内容正确；不含 pinned 额外（除非 message extra 有） |
+| T-COMP-01 | 首次 compaction 基线 = builder default + 扫描**会话起点→through** 的所有 message extra（2026-12-20 后续变更：去掉 session 起点限制） | snapshot 内容正确；不含 pinned 额外（除非 message extra 有） |
 | T-COMP-02 | 后继 compaction：prev `resource_extra` 继承 + `(prev.through, through]` 新 message extra 合并 | 旧资源保留、新资源追加、无重复 |
 | T-COMP-03 | 扫描覆盖 user/assistant/tool 消息 extra；包含 tail 区间（keep_from..through） | tail 内注入资源进入新 snapshot（不丢） |
 | T-COMP-04 | 去重与覆盖：同 event_id/memory_id 多来源（pin/hit/pin_delta/event_get）按消息坐标后写覆盖；确定性排序 | 结果唯一、顺序固定、重复运行字节一致 |
@@ -126,9 +126,9 @@
 | ID | 测试 | 断言 |
 |---|---|---|
 | T-SUM-01 | post_chat 不再创建 ConversationSummary | 调用后表无新行 |
-| T-SUM-02 | sticky 不再注入 `<summaries>` | prompt 断言无该块 |
+| T-SUM-02 | sticky 不再注入 `<summaries>`；无 compaction 断档首条按 2026-12-20 后续变更只读存量最新 active 1 条注入当前 user 顶层（有 checkpoint/连续会话不注入） | prompt 断言无 sticky 摘要块；断档首条按新语义断言 `<summaries>` 与 `<recent>` 顺序 |
 | T-SUM-03 | unified_search summary 域 / get_summary 行为调整或不可用 | 按清理设计断言返回/报错 |
-| T-SUM-04 | 旧数据不存在/存在摘要行时不影响新流程 | 不报错、不被注入 |
+| T-SUM-04 | 旧数据不存在/存在摘要行时不影响新流程；2026-12-20 后续变更：仅无 compaction 断档首条只读存量最新 active 1 条 `<summaries>`，有 checkpoint/连续会话不查询不注入，不新建/修改 summary | 不报错；无摘要行时只注 recent；`conversation_summaries` 行数/status 不变 |
 
 ---
 
@@ -167,7 +167,7 @@
 | E2E-07 worker 强制收敛 | 配置临时 `explore_max_iterations=2` 强制命中 | 最后收敛轮 tools 不变（与上一轮 hash 相等）、无 `Tools:nil`；worker 仍给出最终答案/compaction 正常 |
 | E2E-08 客户端工具固定 | 同一会话客户端在线→离线/乱序 `client_tools` | 请求 tools hash 不变；离线调用得明确 tool error；重连后正常 |
 | E2E-09 compaction 失败 | 注入坏 summary 响应 / 损坏 prev resource_extra | 不落行、错误日志/冷却生效、旧数据完好 |
-| E2E-10 ConversationSummary 下线（若在本轮） | 触发 post_chat / 查询摘要接口 | 不新建 summary、不进 prompt、旧摘要不注入 |
+| E2E-10 ConversationSummary 下线（若在本轮） | 触发 post_chat / 查询摘要接口 | 不新建 summary、不进 system prompt/sticky；2026-12-20 后续变更：仅无 compaction 断档首条只读存量最新 active 1 条（有 checkpoint/连续会话不注入） |
 
 ---
 
@@ -286,3 +286,8 @@
 - **hit 去重修复（`79be502f`）**：手工测试在压缩后发现 hit 条目重复注入已在 system 快照里的记忆（如 `78d93621`、`a5bbc935`、`e6ffeb27`）；根因是 `event_source` hit 去重只排除 fresh default 最近 3 条，不知道 checkpoint `resource_extra` 合并后的 system 快照。修复为 `buildResourceInject` 在汇总 hit/relevance/pin_delta 后调用新增的 `filterInjectAgainstSnapshot`：用本轮 `req.DefaultResourceSnapshot` 过滤事件条目 memories；过滤后无 summary 且无 memories 的事件条目整条丢弃；snapshot 为 nil 或无关时不过滤。补 `TestBuildResourceInject_DedupAgainstMergedSystemSnapshot` 覆盖部分重复、全部重复、保留自由记忆、nil/无关快照分支；`filterInjectAgainstSnapshot` 覆盖率 100%，`make ci` 全绿。手动测试时 dev 服务运行的是修复前二进制，修复后的线上行为由单测覆盖。
 - **D4/D5（`pin_delta` 未触发说明）**：新记忆经 `event.update` 挂到 pinned 事件会推进 `last_memory_at` → 事件进入 recent-14 默认窗口且新记忆在最近 3 条内，下一轮直接出现在 system 快照，按「system 可见即已投递」不再发 `pin_delta`；压缩后的 checkpoint 快照也会吸收已有 pinned 记忆。该行为符合当前设计（未来事件快速更新时 `pin_delta` 才会成为主要增量通道）；真实 `pin_delta` 闭环由 E2E-03 与单测覆盖，若要手工复现需把一条不在 system 快照里的旧自由记忆挂到 pinned 事件。
 - **C1 / E2 / G2 / G3**：C1 注入数据正确（C2 已验证），该轮模型回复为 plan 拒绝文字，属对话上下文而非注入缺陷；E2 用户目视确认 plan 模式拦截但 dev 日志/DB 无 plan 拒绝记录（仅有 work 模式成功 enable），服务端拦截由 L3 mock/单测覆盖；G2 前端无 UI 回归，待用户手勾；G3 收尾交回已通过聊天完成。
+
+### 2026-12-20 · Compaction 历史优先 + 无压缩断档兜底（`feat/compaction-history-fallback`）
+
+- 后续行为以 `docs/design/compaction-history-fallback/design.md` / `test-plan.md` 为准：`ConversationSummary` 仍停止创建/写入，不再注入 system prompt/sticky；仅在无合法 compaction 的断档新 session 首条只读当前会话存量最新 active 1 条（`GetLatest`、不限 3 天窗口、`DescFallbackSummary`）到当前 user 顶层 `<summaries>`，与 `<recent>` 一起按 `envelope_v=1` 冻结重放，有 checkpoint/连续会话不查询不注入。
+- 首次 compaction 资源扫描改为会话起点→through（`T-COMP-01`）；`skipHistory`/旧 session 不再阻止合法 compaction 加载；`compaction.keep_tokens` 等配置与后处理/`window_cost` 口径不变。

@@ -49,14 +49,13 @@ func (o *Orchestrator) isSubConversation(ctx context.Context, convID string) (bo
 
 // buildCompactionResourceSnapshot — checkpoint.resource_extra 收集（纯扫描 message extra，不查 DB 补 pinned 正文）：
 //   - 有 prev 且 prev.resource_extra 非空：继承快照，扫描 (prev.through, through] 的消息；
-//   - 首次 / 旧行 resource_extra=NULL：默认基线（profile + 无条件 events），扫描 session 起点 → through；
+//   - 首次 / 旧行 resource_extra=NULL：默认基线（profile + 无条件 events），扫描会话起点 → through；
 //   - 单条消息 extra 损坏/未知版本：日志 warning 并跳过；prev snapshot 损坏：直接失败。
 func (o *Orchestrator) buildCompactionResourceSnapshot(
 	ctx context.Context,
 	job compactionJob,
 	prev *model.ConversationCompaction,
 	prevThrough *model.Message,
-	sessionStart *model.Message,
 	snapMsgs []model.Message,
 ) (*ctxresource.Snapshot, string, error) {
 	pinnedIDs, err := o.conversationPinnedEventIDs(ctx, job.conversationID)
@@ -96,10 +95,6 @@ func (o *Orchestrator) buildCompactionResourceSnapshot(
 		msg := &snapMsgs[i]
 		if inherit {
 			if prevThrough == nil || !msgCoordAfter(msg.CreatedAt, msg.ID, prevThrough.CreatedAt, prevThrough.ID) {
-				continue
-			}
-		} else if sessionStart != nil {
-			if msgCoordAfter(sessionStart.CreatedAt, sessionStart.ID, msg.CreatedAt, msg.ID) {
 				continue
 			}
 		}

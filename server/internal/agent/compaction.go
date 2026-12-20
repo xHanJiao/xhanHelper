@@ -146,27 +146,21 @@ func (o *Orchestrator) maybeTriggerAutoCompactionForTurn(ctx context.Context, re
 	measured := usageTotalTokens(state.finalUsage)
 	if measured <= 0 {
 		measured = o.estimateEffectiveHistoryTokens(context.Background(), HistoryLoadInput{
-			ConvID:            req.ConversationID,
-			SkipHistory:       req.Window.SkipHistory,
-			WindowRounds:      req.Window.Size,
-			SessionStartMsgID: req.Window.SessionStartMsgID,
+			ConvID:       req.ConversationID,
+			SkipHistory:  req.Window.SkipHistory,
+			WindowRounds: req.Window.Size,
 		})
 	}
-	sessionStart := req.Window.SessionStartMsgID
-	if sessionStart == "" && req.Window.IsNewSession {
-		// 新 session 首条消息：当前 user 消息就是新 session 起点，避免把旧 session 的 compaction 当 prev
-		sessionStart = state.userMsgID
-	}
-	o.triggerAutoCompactionIfNeeded(req.UserID, req.ConversationID, measured, state.lastMainSnapshot, state.finalAssistant, sessionStart, state.lastAssistantMsgID)
+	o.triggerAutoCompactionIfNeeded(req.UserID, req.ConversationID, measured, state.lastMainSnapshot, state.finalAssistant, state.lastAssistantMsgID)
 }
 
 // triggerAutoCompactionIfNeeded 主循环阈值/开关检查后启动后台压缩。
-func (o *Orchestrator) triggerAutoCompactionIfNeeded(userID, convID string, measured int, snap *compactionSnapshot, final *llm.Message, sessionStartID, throughMsgID string) {
-	o.triggerAutoCompactionWithThreshold(userID, convID, measured, snap, final, sessionStartID, throughMsgID, o.compactionThreshold)
+func (o *Orchestrator) triggerAutoCompactionIfNeeded(userID, convID string, measured int, snap *compactionSnapshot, final *llm.Message, throughMsgID string) {
+	o.triggerAutoCompactionWithThreshold(userID, convID, measured, snap, final, throughMsgID, o.compactionThreshold)
 }
 
 // triggerAutoCompactionWithThreshold 按指定阈值启动后台压缩（主循环传主阈值）。
-func (o *Orchestrator) triggerAutoCompactionWithThreshold(userID, convID string, measured int, snap *compactionSnapshot, final *llm.Message, sessionStartID, throughMsgID string, threshold int) {
+func (o *Orchestrator) triggerAutoCompactionWithThreshold(userID, convID string, measured int, snap *compactionSnapshot, final *llm.Message, throughMsgID string, threshold int) {
 	if o.compRepo == nil || o.compactionThreshold <= 0 || o.compactionDisabled || o.subMsgRepo == nil || snap == nil || final == nil {
 		return
 	}
@@ -180,7 +174,7 @@ func (o *Orchestrator) triggerAutoCompactionWithThreshold(userID, convID string,
 		log.Printf("[compaction] auto skip: conv=%s cooldown", convID)
 		return
 	}
-	o.startAutoCompaction(userID, convID, measured, snap, final, sessionStartID, throughMsgID, threshold)
+	o.startAutoCompaction(userID, convID, measured, snap, final, throughMsgID, threshold)
 }
 
 // workerCompactionThreshold 返回 worker 续跑前同步压缩阈值；主自动压缩关闭或后台任务关闭时返回 0。
@@ -329,7 +323,7 @@ func (o *Orchestrator) clearAutoCompactionFailure(convID string) {
 }
 
 // startAutoCompaction 尝试启动后台压缩：per-conv 单飞锁 + 全局信号量 2；被占用直接跳过并记日志。
-func (o *Orchestrator) startAutoCompaction(userID, convID string, measuredTokens int, snap *compactionSnapshot, finalAssistant *llm.Message, sessionStartMsgID, throughMsgID string, threshold int) {
+func (o *Orchestrator) startAutoCompaction(userID, convID string, measuredTokens int, snap *compactionSnapshot, finalAssistant *llm.Message, throughMsgID string, threshold int) {
 	if o.compRepo == nil || snap == nil || finalAssistant == nil {
 		return
 	}
@@ -373,7 +367,6 @@ func (o *Orchestrator) startAutoCompaction(userID, convID string, measuredTokens
 			snapshot:       snap,
 			finalAssistant: finalAssistant,
 			useWarm:        true,
-			sessionStartID: sessionStartMsgID,
 			throughMsgID:   throughMsgID,
 			autoThreshold:  threshold,
 		}
@@ -422,7 +415,6 @@ type compactionJob struct {
 	conversationID string
 	triggerMode    string // auto | manual
 	measuredTokens int
-	sessionStartID string
 
 	// 自动 warm 路径：最后一轮主请求快照 + 最终 assistant。
 	snapshot       *compactionSnapshot
@@ -472,17 +464,9 @@ func (o *Orchestrator) executeCompaction(ctx context.Context, job compactionJob)
 		return nil, fmt.Errorf("compaction: load recent compactions: %w", err)
 	}
 
-	// 找同 session 合法 prev compaction（through 行物理存在；session start 晚于 through 则忽略）。
+	// 找会话级最新合法 prev compaction（through 行物理存在；损坏行跳过）。
 	var prev *model.ConversationCompaction
 	var prevThrough *model.Message
-	var sessionStart *model.Message
-	if job.sessionStartID != "" {
-		row, gerr := o.subMsgRepo.GetByIDAnyStatus(ctx, job.sessionStartID)
-		if gerr != nil {
-			return nil, fmt.Errorf("compaction: load session start: %w", gerr)
-		}
-		sessionStart = row
-	}
 	recentThroughIDs := make([]string, 0, len(recent))
 	for i := range recent {
 		recentThroughIDs = append(recentThroughIDs, recent[i].ThroughMsgID)
@@ -496,10 +480,6 @@ func (o *Orchestrator) executeCompaction(ctx context.Context, job compactionJob)
 		row := recentThroughByID[comp.ThroughMsgID]
 		if row == nil {
 			log.Printf("[compaction] prev compaction %s through %s missing, skip", comp.ID, comp.ThroughMsgID)
-			continue
-		}
-		if sessionStart != nil && msgCoordAfter(sessionStart.CreatedAt, sessionStart.ID, row.CreatedAt, row.ID) {
-			// 新 session 的旧 compaction 不参与本次摘要合并
 			continue
 		}
 		prev = comp
@@ -570,8 +550,26 @@ func (o *Orchestrator) executeCompaction(ctx context.Context, job compactionJob)
 		autoThreshold = o.compactionThreshold
 	}
 	if job.triggerMode == model.CompactionTriggerAuto && !job.isOverflow && prev != nil && prev.TokensAfter >= autoThreshold {
-		log.Printf("[compaction] WARNING auto skip: latest tokens_after=%d >= threshold=%d (conv=%s)", prev.TokensAfter, autoThreshold, job.conversationID)
-		return nil, ErrAutoCompactionSkip
+		// 高 TokensAfter 不全量锁死：仅当 prev.through 之后新增可渲染内容达到增长阈值才继续压。
+		// 必须按 (created_at, id) 坐标过滤——prevThrough 可能软删/隐藏不在 snapMsgs 中。
+		growthThreshold := max(o.compactionKeepTokens, autoThreshold/4)
+		var added []model.Message
+		// snapshotUpTo 以本次 through 结尾（全序前缀），按 prevThrough 坐标过滤即 (prev.through, through]。
+		for i := range snapshotUpTo {
+			m := &snapshotUpTo[i]
+			if !msgCoordAfter(m.CreatedAt, m.ID, prevThrough.CreatedAt, prevThrough.ID) {
+				continue
+			}
+			added = append(added, *m)
+		}
+		addedTokens := estimateTokens(renderLLMMessagesForEstimate(BuildMessagesForSummary(added)))
+		if addedTokens < growthThreshold {
+			log.Printf("[compaction] auto skip: latest tokens_after=%d >= threshold=%d, new_tokens=%d < growth_threshold=%d (conv=%s)",
+				prev.TokensAfter, autoThreshold, addedTokens, growthThreshold, job.conversationID)
+			return nil, ErrAutoCompactionSkip
+		}
+		log.Printf("[compaction] auto proceed: latest tokens_after=%d >= threshold=%d, new_tokens=%d >= growth_threshold=%d (conv=%s)",
+			prev.TokensAfter, autoThreshold, addedTokens, growthThreshold, job.conversationID)
 	}
 
 	// 手动无需压缩判定：有效历史估算 <= keep_tokens。
@@ -612,8 +610,8 @@ func (o *Orchestrator) executeCompaction(ctx context.Context, job compactionJob)
 	}
 	keepFromID, tail := selectTail(candidates, o.compactionKeepTokens)
 
-	// checkpoint 资源快照：继承 prev + 扫描消息 extra（首次走默认基线）；损坏的 prev 快照在调 LLM 前失败。
-	resourceSnap, resourceRendered, err := o.buildCompactionResourceSnapshot(ctx, job, prev, prevThrough, sessionStart, snapshotUpTo)
+	// checkpoint 资源快照：继承 prev + 扫描消息 extra（首次走默认基线并扫描会话起点→through）；损坏的 prev 快照在调 LLM 前失败。
+	resourceSnap, resourceRendered, err := o.buildCompactionResourceSnapshot(ctx, job, prev, prevThrough, snapshotUpTo)
 	if err != nil {
 		return nil, err
 	}

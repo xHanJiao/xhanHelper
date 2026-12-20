@@ -289,11 +289,25 @@ func chat(orch *agent.Orchestrator, cfg *config.Config, convRepo *service.Conver
 		}
 		// 计算扩张窗口和 session 状态
 		wr := computeWindowSize(c.Request.Context(), msgRepo, conv.ID, cfg)
-		// 新窗口（SkipHistory）不重放完整轮（含 tool 调用，token 贵），
-		// 取最近几轮的 user + 非 tool call 的 assistant 最终回复注入资源区，
-		// 让 LLM 知道用户之前说了什么、自己回了什么。
+		// 共享历史 loader：有合法 compaction → checkpoint + through 之后新消息；否则原窗口 / SkipHistory。
+		historyWindow := wr.Size
+		if historyWindow <= 0 {
+			historyWindow = cfg.Chat.HistoryRounds
+		}
+		loaded, lerr := orch.LoadHistory(c.Request.Context(), agent.HistoryLoadInput{
+			ConvID:       conv.ID,
+			SkipHistory:  wr.SkipHistory,
+			WindowRounds: historyWindow,
+		})
+		if lerr != nil {
+			log.Printf("[chat] LoadHistory error: %v", lerr)
+			view.JSONError(c, 500, "加载历史消息失败")
+			return
+		}
+		// 无 compaction 的断档新窗口首条：取最近几轮的 user + 非 tool call 的 assistant 最终回复，
+		// 注入当前 user XML 顶层 <recent>（有 compaction 时 checkpoint 优先，不查询/不注入）。
 		var recentUserMsgs []model.Message
-		if wr.SkipHistory && cfg.Chat.RecentUserMsgs > 0 {
+		if wr.SkipHistory && cfg.Chat.RecentUserMsgs > 0 && loaded.Compaction == nil {
 			recentRounds, rerr := msgRepo.ListRecentRounds(c.Request.Context(), conv.ID, cfg.Chat.RecentUserMsgs)
 			if rerr != nil {
 				log.Printf("[chat] ListRecentRounds (recent) error: %v", rerr)
@@ -301,22 +315,6 @@ func chat(orch *agent.Orchestrator, cfg *config.Config, convRepo *service.Conver
 				return
 			}
 			recentUserMsgs = agent.ReduceRecentRounds(recentRounds)
-		}
-		// 共享历史 loader：同 session 有合法 compaction → checkpoint + through 之后新消息；否则原窗口。
-		historyWindow := wr.Size
-		if historyWindow <= 0 {
-			historyWindow = cfg.Chat.HistoryRounds
-		}
-		loaded, lerr := orch.LoadHistory(c.Request.Context(), agent.HistoryLoadInput{
-			ConvID:            conv.ID,
-			SkipHistory:       wr.SkipHistory,
-			WindowRounds:      historyWindow,
-			SessionStartMsgID: wr.SessionStartMsgID,
-		})
-		if lerr != nil {
-			log.Printf("[chat] LoadHistory error: %v", lerr)
-			view.JSONError(c, 500, "加载历史消息失败")
-			return
 		}
 
 		w := c.Writer

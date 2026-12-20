@@ -95,8 +95,9 @@ MsgStatusHidden  = 3 // 隐藏：接力等控制轮
 **整理的是「当前窗口」，不是整段会话。** 接力轮走普通 `/api/chat`，历史量由 `controller/chat.go` 的 `computeWindowSize` 决定：
 
 - 距上一条 user 消息 < `session_gap_minutes`（生产 15 / dev 1 / test 3）：加载最近 `window` 轮（逐轮 +1 扩张，封顶 `max_window_rounds`，生产配 800）→ 约等于整个 session 窗口。
-- 间隔 ≥ 阈值（`IsNewSession`）：`SkipHistory=true` 不重放历史，仅把最近 `recent_user_msgs`（3）轮注入资源区。
-- 窗口之外依赖 system prompt 稳定区的画像 + 最多 `summary_attach_count`（1）条、`summary_attach_max_days`（3）天内的摘要。
+（2026-12-20 后续变更：以上为接力历史说明；现行主循环为 compaction 优先）有合法 compaction 时不受上述间隔/session 边界影响，直接加载最新合法 `checkpoint + tail + through 之后消息`，且不注入 recent / 旧摘要；无合法 compaction 时完整回落旧窗口逻辑——
+- 间隔 ≥ 阈值（`IsNewSession` / `SkipHistory=true`）：无 compaction 时不重放旧历史，当前 user 消息顶层 XML 注入最近 `recent_user_msgs`（3）轮 `<recent>`；若当前会话库里有存量 active `conversation_summaries`，再注入最新 1 条 `<summaries>`（在 `<recent>` 前，不限 3 天窗口；`SummaryWorker` 已下线、只读不写）。（2026-12-20 后续变更；`buildRecentUserPackets` 不再走资源区增量携带）
+- 无 compaction 断档首条之外：依赖 system prompt 稳定区的画像；存量旧摘要仅在上述断档首条只读复用（有 compaction checkpoint / 连续会话时不查询也不注入），不再按 `summary_attach_max_days`（3）天窗口附着。（2026-12-20 后续变更）
 
 即：连续使用、会话不长时基本等于全量；**停顿超过阈值再点接力，文档可能只覆盖最近 3 轮**。当前**有意不处理**（方案见 5.2）。
 
@@ -165,3 +166,10 @@ MsgStatusHidden  = 3 // 隐藏：接力等控制轮
 ### 2026-12-20 · 消息分享下线
 
 - 移除消息分享（`message_share_repo`、路由、客户端入口/选择态）；历史 `message_shares` 数据保留。`session-handoff` 的隐藏轮逻辑本身未改。详见 `docs/design/message-share-offline/design.md`。
+
+### 2026-12-20 · Compaction 历史优先 + 无压缩断档兜底（`feat/compaction-history-fallback`）
+
+- 主循环历史加载改为「有合法 compaction → 会话级 checkpoint + tail + through 之后消息（不受 `session_start_msg_id` / `SkipHistory` / 30 分钟断档/旧 session 边界影响）；无合法 compaction → 完整回落旧 session 窗口逻辑」。
+- 无 compaction 断档新 session 首条在当前 user XML 顶层注入最近 3 轮 `<recent>`（`envelope_v=1` 冻结重放，不写 `resource_inject`、不按 `resource_zone.enabled` 门控）；若库里有当前会话存量最新 active `conversation_summaries`，在 `<recent>` 前再注入 1 条 `<summaries>`（`DescFallbackSummary` 描述、不限 3 天窗口、只读不新增/不恢复写入）。
+- 有合法 compaction checkpoint 时 `<recent>` / 存量旧摘要都不查询也不注入；后处理、`session_end`、`DelayedTaskMeta`、`window_cost`、`window_size` / `session_start_msg_id` 写入与时间窗口口径全部不变。
+- 压缩改为会话级 `prev` / 首次资源扫描会话起点→through；高 `TokensAfter` 改用新增内容节流 `max(keep_tokens, autoThreshold/4)`；overflow 在已加载 checkpoint 时允许 `SkipHistory` 路径恢复。详见 `docs/design/compaction-history-fallback/design.md`。

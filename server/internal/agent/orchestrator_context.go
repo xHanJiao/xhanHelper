@@ -186,6 +186,7 @@ func (o *Orchestrator) buildStickyResourceXML(ctx context.Context, req *RunReque
 // buildUserMessage 构建当前 user 消息（缓存友好布局）：
 //   - system prompt 已承载 profile + 无条件 events；
 //   - 当前 user 只带自己的小资源区（hit/relevance/pin_delta，可能为空）+ datetime/notice/user_query；
+//   - 无 compaction 断档首条额外注入 <summaries>（存量 active 摘要，若有）→ <recent>（最近轮）；
 //   - XMLContext 发送时冻结，extra.resource_inject 为结构化事实源，extra.envelope_v=1 标记可原字节重放。
 func (o *Orchestrator) buildUserMessage(
 	ctx context.Context,
@@ -201,6 +202,42 @@ func (o *Orchestrator) buildUserMessage(
 	packets[ctxflow.TypeCurrentDatetime] = []retrieval.ContextPacket{ctxflow.DateTimePacket(now)}
 	if req.ModeNotice != "" {
 		packets[ctxflow.TypeNotice] = []retrieval.ContextPacket{ctxflow.NoticePacket(req.ModeNotice)}
+	}
+	// 无 compaction 的断档新窗口首条：注入最近几轮对话与（若有）存量旧摘要；有 checkpoint 时两者都不注入。
+	if !req.CompactionCheckpoint && req.Window.IsNewSession && len(req.RecentUserMessages) > 0 {
+		packets[ctxflow.TypeRecent] = buildRecentUserPackets(req.RecentUserMessages)
+	}
+	if !req.CompactionCheckpoint && req.Window.SkipHistory {
+		if o.summaryRepo == nil {
+			log.Printf("[orch] WARNING: summaryRepo is nil, skip fallback summary attachment (check wiring in appinit)")
+		} else {
+			s, serr := o.summaryRepo.GetLatest(ctx, req.ConversationID)
+			if serr != nil {
+				log.Printf("[orch] GetLatest for fallback summary error: %v", serr)
+			} else if s != nil && strings.TrimSpace(s.SummaryText) != "" {
+				parent := ""
+				if s.ParentSummaryID != nil {
+					parent = *s.ParentSummaryID
+				}
+				packets[ctxflow.TypeSummary] = []retrieval.ContextPacket{{
+					ID:    s.ID,
+					Type:  ctxflow.TypeSummary,
+					Text:  s.SummaryText,
+					Score: 1.0,
+					Meta: retrieval.SummaryMeta{
+						SummaryID:       s.ID,
+						SummaryText:     s.SummaryText,
+						ConversationID:  s.ConversationID,
+						CoverFromMsgID:  s.CoverFromMsgID,
+						CoverToMsgID:    s.CoverToMsgID,
+						ParentSummaryID: parent,
+						Topics:          s.Topics,
+						CreatedAt:       s.CreatedAt,
+						Description:     retrieval.DescFallbackSummary,
+					},
+				}}
+			}
+		}
 	}
 	formatter := o.contextFormatter
 	if formatter == nil {
@@ -423,7 +460,7 @@ func mkUserMsg(req *RunRequest) *model.Message {
 	return m
 }
 
-// buildRecentUserPackets 构建新窗口注入的 recent 资源区段 packets。
+// buildRecentUserPackets 构建新窗口 <recent> 块的 packets（注入当前 user XML 顶层）。
 // 输入为 ReduceRecentRounds 产出的时间正序 user/assistant 序列，每条消息一个 packet，
 // 按 role 分块渲染（不含工具调用过程）。单条截断 500 字防超长粘贴。
 // ponytail: 单条 500 字硬编码，需要更细粒度时提配置。

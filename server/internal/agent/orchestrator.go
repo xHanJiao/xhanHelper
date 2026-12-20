@@ -89,9 +89,9 @@ type RunRequest struct {
 	// 每轮无条件 full 注入；权威来源只在这里，不从上一轮 XML 推断。
 	PinnedEventIDs []string
 
-	// RecentUserMessages 新窗口（SkipHistory）时由 ReduceRecentRounds 压缩的最近对话，
+	// RecentUserMessages 无 compaction 断档新窗口首条由 ReduceRecentRounds 压缩的最近对话，
 	// 时间正序的 user / assistant 交替序列（assistant 仅最终文本回复，不含 tool call）。
-	// 渲染后注入资源区 recent 段，供 LLM 知晓上个窗口用户说了什么、自己回了什么。
+	// 渲染后注入当前 user XML 顶层 <recent> 块（envelope_v=1 冻结重放）。
 	RecentUserMessages []model.Message
 
 	// UserImages — 本轮用户消息携带的图片（已解析为 Files API file_id）

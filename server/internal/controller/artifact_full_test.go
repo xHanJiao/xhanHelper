@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -142,6 +143,50 @@ func TestArtifactHandler_FullFlow(t *testing.T) {
 	c.Writer.WriteHeaderNow()
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("分享图坏 token = %d", w.Code)
+	}
+
+	// 30 天过期：过期后公开页与分享图都 404；重新分享生成新 token，旧链接不复活。
+	if err := db.Model(&model.Artifact{}).Where("id = ?", "a3").
+		Update("share_token_expires_at", time.Now().Add(-time.Minute)).Error; err != nil {
+		t.Fatalf("backdate share expiry: %v", err)
+	}
+	oldToken := share.Data.Token
+	c, w = newCtrlContext(http.MethodGet, "/api/share/artifacts/"+oldToken, "", gin.Params{{Key: "token", Value: oldToken}})
+	h.ViewSharedArtifact(c)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("过期分享页应 404 = %d %s", w.Code, w.Body.String())
+	}
+	c, w = newCtrlContext(http.MethodGet, "/api/share/artifacts/"+oldToken+"/images/"+image.ID, "", gin.Params{{Key: "token", Value: oldToken}, {Key: "id", Value: image.ID}})
+	h.ServeShareImage(c)
+	c.Writer.WriteHeaderNow()
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("过期分享图应 404 = %d", w.Code)
+	}
+	c, w = newCtrlContext(http.MethodPost, "/api/artifacts/a3/share", "", gin.Params{{Key: "id", Value: "a3"}})
+	h.CreateArtifactShare(c)
+	if w.Code != http.StatusOK {
+		t.Fatalf("过期后重新分享 = %d %s", w.Code, w.Body.String())
+	}
+	var renewed struct {
+		Data struct {
+			Token string `json:"token"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &renewed); err != nil {
+		t.Fatal(err)
+	}
+	if renewed.Data.Token == "" || renewed.Data.Token == oldToken {
+		t.Fatalf("过期后重新分享应生成新 token，old=%s new=%s", oldToken, renewed.Data.Token)
+	}
+	c, w = newCtrlContext(http.MethodGet, "/api/share/artifacts/"+oldToken, "", gin.Params{{Key: "token", Value: oldToken}})
+	h.ViewSharedArtifact(c)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("重新分享后旧 token 仍应 404 = %d", w.Code)
+	}
+	c, w = newCtrlContext(http.MethodGet, "/api/share/artifacts/"+renewed.Data.Token, "", gin.Params{{Key: "token", Value: renewed.Data.Token}})
+	h.ViewSharedArtifact(c)
+	if w.Code != http.StatusOK {
+		t.Fatalf("新 token 应可访问 = %d %s", w.Code, w.Body.String())
 	}
 
 	c, w = newCtrlContext(http.MethodDelete, "/api/artifacts/a3/share", "", gin.Params{{Key: "id", Value: "a3"}})

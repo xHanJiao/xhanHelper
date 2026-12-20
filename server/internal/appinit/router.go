@@ -175,7 +175,6 @@ func InitRouter(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 	})
 	annotationHandler := controller.NewAnnotationHandler(repos.DocumentAnnotation, repos.Document, repos.DocumentAnnotationReply, annotationReplier)
 	documentShareHandler := controller.NewDocumentShareHandler(repos.DocumentShare)
-	messageShareHandler := controller.NewMessageShareHandler(repos.MessageShare, repos.Conversation)
 	profileHandler := controller.NewProfileHandler(repos.UserProfileFact)
 	reminderHandler := controller.NewReminderHandler(repos.Reminder, repos.Conversation, repos.Message)
 	eventHandler := controller.NewEventHandler(repos.Event, repos.Mem)
@@ -201,7 +200,6 @@ func InitRouter(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 		DocumentHandler:      docHandler,
 		AnnotationHandler:    annotationHandler,
 		DocumentShareHandler: documentShareHandler,
-		MessageShareHandler:  messageShareHandler,
 		ProfileHandler:       profileHandler,
 		ReminderHandler:      reminderHandler,
 		EventHandler:         eventHandler,

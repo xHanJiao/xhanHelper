@@ -75,6 +75,16 @@ func TestArtifactAutoMigrateAddsSourceHTMLOnExistingTable(t *testing.T) {
 	if a.Tags != "" {
 		t.Fatalf("旧行的 tags 应为空串，实际 %q", a.Tags)
 	}
+	if a.ShareTokenExpiresAt != nil {
+		t.Fatalf("旧行的 share_token_expires_at 应为空，实际 %v", a.ShareTokenExpiresAt)
+	}
+	// 旧行带 share_token 但无过期时间：按失效处理；新列必须已自动迁出。
+	if err := db.Model(&model.Artifact{ID: "old-1"}).Update("share_token", "tok-legacy").Error; err != nil {
+		t.Fatalf("seed legacy share_token: %v", err)
+	}
+	if _, err := NewArtifactRepo(db).GetByShareToken(context.Background(), "tok-legacy"); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("历史分享无过期时间应按失效处理，实际 err=%v", err)
+	}
 	if n, err := NewArtifactRepo(db).CountUntagged(context.Background(), "u1"); err != nil || n != 1 {
 		t.Fatalf("NULL tags 的老行也要算作未打标签，实际 n=%d err=%v", n, err)
 	}
@@ -236,39 +246,62 @@ func TestArtifactRepoDeleteAndShare(t *testing.T) {
 		t.Fatalf("别人的产物不该被删掉: %v", err)
 	}
 
-	// 分享：设置后可只取 token，也可按 token 取正文
-	if _, err := repo.SetShareToken(ctx, "u1", "b1", "tok-1"); err != nil {
+	// 分享：设置后可只取 token 与过期时间，也可按 token 取正文；过期/无过期时间的旧数据失效。
+	expires := time.Now().Add(ShareTokenTTL)
+	if _, err := repo.SetShareToken(ctx, "u1", "b1", "tok-1", expires); err != nil {
 		t.Fatalf("SetShareToken: %v", err)
 	}
-	if tok, err := repo.GetShareToken(ctx, "u1", "b1"); err != nil || tok != "tok-1" {
-		t.Fatalf("GetShareToken 应为 tok-1，实际 %q err=%v", tok, err)
+	if tok, exp, err := repo.GetShareState(ctx, "u1", "b1"); err != nil || tok != "tok-1" || exp == nil || !exp.After(time.Now()) {
+		t.Fatalf("GetShareState 应为 tok-1 + 未来过期时间，实际 %q %v err=%v", tok, exp, err)
 	}
 	if a, err := repo.GetByShareToken(ctx, "tok-1"); err != nil || a.ID != "b1" {
 		t.Fatalf("按 token 取不到产物: %v", err)
+	}
+
+	// 历史行（share_token 有值但过期时间为空）按失效处理。
+	if err := db.Create(&model.Artifact{
+		ID: "b3", UserID: "u1", ConversationID: "c1", Title: "旧分享", Summary: "s",
+		HTML: "<html>legacy</html>", ShareToken: "tok-legacy",
+	}).Error; err != nil {
+		t.Fatalf("seed legacy: %v", err)
+	}
+	if _, err := repo.GetByShareToken(ctx, "tok-legacy"); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("无过期时间的旧分享应失效，实际 %v", err)
 	}
 
 	// 删除自己的：列表、按 token 都取不到（软删过滤）
 	if rows, err := repo.Delete(ctx, "u1", "b1"); err != nil || rows != 1 {
 		t.Fatalf("删除应影响 1 行，实际 rows=%d err=%v", rows, err)
 	}
-	if _, total, err := repo.ListByUser(ctx, "u1", 10, 0); err != nil || total != 0 {
-		t.Fatalf("删除后列表应为空，实际 total=%d err=%v", total, err)
+	if _, total, err := repo.ListByUser(ctx, "u1", 10, 0); err != nil || total != 1 {
+		t.Fatalf("删除后列表应只剩旧分享那条，实际 total=%d err=%v", total, err)
 	}
 	if _, err := repo.GetByShareToken(ctx, "tok-1"); !errors.Is(err, gorm.ErrRecordNotFound) {
 		t.Fatalf("删除后分享链接应失效，实际 err=%v", err)
 	}
 
-	// 撤销分享：token 清空，旧 token 取不到
-	if _, err := repo.SetShareToken(ctx, "u2", "b2", "tok-2"); err != nil {
+	// 过期后按 token 取不到，但 owner 仍能读到状态以触发重新分享。
+	if _, err := repo.SetShareToken(ctx, "u2", "b2", "tok-2", time.Now().Add(-time.Minute)); err != nil {
 		t.Fatalf("SetShareToken b2: %v", err)
+	}
+	if _, err := repo.GetByShareToken(ctx, "tok-2"); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("过期分享应失效，实际 err=%v", err)
+	}
+	if tok, exp, err := repo.GetShareState(ctx, "u2", "b2"); err != nil || tok != "tok-2" || exp == nil {
+		t.Fatalf("owner 应仍可读到已过期状态: %q %v err=%v", tok, exp, err)
+	}
+
+	// 撤销分享：token 与过期时间一起清空，旧 token 取不到。
+	if _, err := repo.SetShareToken(ctx, "u2", "b2", "tok-2b", time.Now().Add(ShareTokenTTL)); err != nil {
+		t.Fatalf("SetShareToken b2b: %v", err)
 	}
 	if _, err := repo.ClearShareToken(ctx, "u2", "b2"); err != nil {
 		t.Fatalf("ClearShareToken: %v", err)
 	}
-	if tok, _ := repo.GetShareToken(ctx, "u2", "b2"); tok != "" {
-		t.Fatalf("撤销后 token 应为空，实际 %q", tok)
+	if tok, exp, err := repo.GetShareState(ctx, "u2", "b2"); err != nil || tok != "" || exp != nil {
+		t.Fatalf("撤销后 token 与过期时间应为空，实际 %q %v err=%v", tok, exp, err)
 	}
-	if _, err := repo.GetByShareToken(ctx, "tok-2"); !errors.Is(err, gorm.ErrRecordNotFound) {
+	if _, err := repo.GetByShareToken(ctx, "tok-2b"); !errors.Is(err, gorm.ErrRecordNotFound) {
 		t.Fatalf("撤销后旧 token 应失效，实际 err=%v", err)
 	}
 }

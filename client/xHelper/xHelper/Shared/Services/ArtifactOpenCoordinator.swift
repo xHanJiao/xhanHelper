@@ -283,7 +283,7 @@ final class ArtifactOpenCoordinator: ObservableObject {
         defer { sharingIDs.remove(id) }
         guard let url = await share(id: id) else { return }
         copyToPasteboard(url)
-        ToastCenter.shared.show("分享链接已复制，获得链接者无需登录即可查看")
+        ToastCenter.shared.show("分享链接已复制（30 天内有效，获得链接者无需登录即可查看）")
     }
 
     /// 撤销分享 → 把三种结果 toast 出来（灵阅卡片 `⋯` 入口）。`.none` 的失败已由 `unshare` toast。

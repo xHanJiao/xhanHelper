@@ -103,75 +103,6 @@ func TestCostHandler_All(t *testing.T) {
 	}
 }
 
-func TestMessageShareHandler(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	db := newCtrlTestDB(t, &model.Message{}, &model.MessageShare{}, &model.Conversation{})
-	msgRepo := service.NewMessageRepo(db)
-	convRepo := service.NewConversationRepo(db)
-	repo := service.NewMessageShareRepo(db, msgRepo)
-	h := NewMessageShareHandler(repo, convRepo)
-	ctx := context.Background()
-	conv := &model.Conversation{ID: "c1", UserID: "u1", Mode: model.ConvModeWork}
-	if err := convRepo.Create(ctx, conv); err != nil {
-		t.Fatal(err)
-	}
-	for i, m := range []model.Message{
-		{ID: "u1", UserID: "u1", ConversationID: "c1", Role: "user", Content: "问", Status: model.MsgStatusNormal, CreatedAt: time.Now()},
-		{ID: "a1", UserID: "u1", ConversationID: "c1", Role: "assistant", Content: "答", Status: model.MsgStatusNormal, CreatedAt: time.Now().Add(time.Second)},
-	} {
-		if err := msgRepo.Create(ctx, &m); err != nil {
-			t.Fatalf("seed %d: %v", i, err)
-		}
-	}
-
-	c, w := newCtrlContext(http.MethodPost, "/api/conversations/c1/share-messages", `{"user_message_ids":[]}`, gin.Params{{Key: "id", Value: "c1"}})
-	h.CreateMessageShare(c)
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("空 ids = %d", w.Code)
-	}
-	c, w = newCtrlContext(http.MethodPost, "/api/conversations/c1/share-messages", `{"user_message_ids":["u1"]}`, gin.Params{{Key: "id", Value: "c1"}})
-	h.CreateMessageShare(c)
-	if w.Code != http.StatusOK {
-		t.Fatalf("CreateMessageShare = %d %s", w.Code, w.Body.String())
-	}
-	var share struct {
-		Data struct {
-			Token string `json:"token"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &share); err != nil {
-		t.Fatal(err)
-	}
-
-	c, w = newCtrlContext(http.MethodGet, "/api/share/messages/"+share.Data.Token, "", gin.Params{{Key: "token", Value: share.Data.Token}})
-	h.ViewSharedMessages(c)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "问") {
-		t.Fatalf("ViewSharedMessages = %d %s", w.Code, w.Body.String())
-	}
-	c, w = newCtrlContext(http.MethodGet, "/api/share/messages/nope", "", gin.Params{{Key: "token", Value: "nope"}})
-	h.ViewSharedMessages(c)
-	if w.Code != http.StatusNotFound {
-		t.Fatalf("坏 token = %d", w.Code)
-	}
-
-	if err := convRepo.SaveExtra(ctx, "c1", &model.ConversationExtra{Ephemeral: true}); err != nil {
-		t.Fatal(err)
-	}
-	c, w = newCtrlContext(http.MethodPost, "/api/conversations/c1/share-messages", `{"user_message_ids":["u1"]}`, gin.Params{{Key: "id", Value: "c1"}})
-	h.CreateMessageShare(c)
-	if w.Code != http.StatusForbidden {
-		t.Fatalf("无痕分享 = %d", w.Code)
-	}
-	if err := convRepo.SaveExtra(ctx, "c1", nil); err != nil {
-		t.Fatal(err)
-	}
-	c, w = newCtrlContext(http.MethodPost, "/api/conversations/c1/share-messages", `{"user_message_ids":["a1"]}`, gin.Params{{Key: "id", Value: "c1"}})
-	h.CreateMessageShare(c)
-	if w.Code != http.StatusForbidden {
-		t.Fatalf("非 user 消息 = %d %s", w.Code, w.Body.String())
-	}
-}
-
 func TestDocumentShareHandler(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	db := newCtrlTestDB(t, &model.Document{}, &model.DocumentShare{})
@@ -220,6 +151,44 @@ func TestDocumentShareHandler(t *testing.T) {
 	NewDocumentShareHandler(service.NewDocumentShareRepo(db, docRepo)).GetShare(c)
 	if w.Code != http.StatusOK {
 		t.Fatalf("重复 GetShare = %d", w.Code)
+	}
+
+	// 30 天过期：过期后公开页与 owner 查询都按失效处理，重新分享生成新 token。
+	oldToken := share.Data.Token
+	if err := db.Model(&model.DocumentShare{}).Where("document_id = ?", "d1").
+		Update("expires_at", time.Now().Add(-time.Minute)).Error; err != nil {
+		t.Fatalf("backdate share expiry: %v", err)
+	}
+	c, w = newCtrlContext(http.MethodGet, "/api/share/"+oldToken, "", gin.Params{{Key: "token", Value: oldToken}})
+	h.ViewSharedDocument(c)
+	if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "已过期") {
+		t.Fatalf("过期分享页 = %d %s", w.Code, w.Body.String())
+	}
+	c, w = newCtrlContext(http.MethodGet, "/api/documents/d1/share", "", gin.Params{{Key: "id", Value: "d1"}})
+	h.GetShare(c)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("过期后 GetShare 应 404 = %d %s", w.Code, w.Body.String())
+	}
+	c, w = newCtrlContext(http.MethodPost, "/api/documents/d1/share", "", gin.Params{{Key: "id", Value: "d1"}})
+	h.CreateShare(c)
+	if w.Code != http.StatusOK {
+		t.Fatalf("过期后重新分享 = %d %s", w.Code, w.Body.String())
+	}
+	var renewed struct {
+		Data struct {
+			Token string `json:"token"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &renewed); err != nil {
+		t.Fatal(err)
+	}
+	if renewed.Data.Token == "" || renewed.Data.Token == oldToken {
+		t.Fatalf("过期后重新分享应生成新 token，old=%s new=%s", oldToken, renewed.Data.Token)
+	}
+	c, w = newCtrlContext(http.MethodGet, "/api/share/"+renewed.Data.Token, "", gin.Params{{Key: "token", Value: renewed.Data.Token}})
+	h.ViewSharedDocument(c)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "正文") {
+		t.Fatalf("新 token 应可访问 = %d %s", w.Code, w.Body.String())
 	}
 }
 

@@ -69,7 +69,7 @@ MsgStatusDeleted = 2 // 已删除
 MsgStatusHidden  = 3 // 隐藏：接力等控制轮
 ```
 
-**为什么复用 `Status` 而不是新增 bool 字段**：项目里**所有**消息读取路径都带 `status = MsgStatusNormal`（历史列表、游标分页、轮次组装、上下文窗口、检索、搜索、分享、后处理）。置 `3` 即「一处标记、处处隔离」，零查询改动、零迁移；新增字段则要在 ~25 个查询点逐个加过滤，漏一个就泄漏。已确认全库没有对 messages 的 `status != 2` / `status IN (...)` 查询，加 `3` 不误伤。
+**为什么复用 `Status` 而不是新增 bool 字段**：项目里**所有**消息读取路径都带 `status = MsgStatusNormal`（历史列表、游标分页、轮次组装、上下文窗口、检索、搜索、后处理）。置 `3` 即「一处标记、处处隔离」，零查询改动、零迁移；新增字段则要在 ~25 个查询点逐个加过滤，漏一个就泄漏。已确认全库没有对 messages 的 `status != 2` / `status IN (...)` 查询，加 `3` 不误伤。
 
 **为什么不用 `is_internal`**：它只在零散位置过滤（`ListByConversation` 并不过滤它），user-role 的 internal 消息会照常出现在历史里，不具备「整条不可见」语义。
 
@@ -88,7 +88,7 @@ MsgStatusHidden  = 3 // 隐藏：接力等控制轮
 | 会话历史浏览 / 分页 | `ListByConversation*`、`ListByConversationCursor*` |
 | 检索 / 搜索 | `GetByID(Cols)`、`GetByIDs`、`buildMessageFilterQuery`、`history_source` |
 | 后处理 | `post_chat_group.Process`（锚点 `GetByID` 直接查不到 → 空转）、`ListUserMessagesBetween`、`ListActiveSince`、`IsActiveSince`、用户统计 |
-| 分享 / 反思 | `message_share_repo`、`reflection.go` |
+| 反思 | `reflection.go`（`message_share_repo` 已于 2026-12-20 随消息分享下线删除） |
 
 ## 3. 已知边界
 
@@ -161,3 +161,7 @@ MsgStatusHidden  = 3 // 隐藏：接力等控制轮
 - `HandoffPill` 的 `visibility` 改为 `.hidden`（`Shared/Views/InputBarButtons.swift`），输入栏不再有接力按钮。
 - 本文描述的全链路（`beginHandoff` → 隐藏轮 → `onHandoffReady` → `ChatTabManager.startHandoffConversation`）**代码全部保留、零改动**，只是没有触发入口了；恢复只需把 `visibility` 改回 `.always`。
 - 服务端零改动（`hidden_round` / `MsgStatusHidden` / 文档 tag「接力」都还在，词云筛选照样有效）。
+
+### 2026-12-20 · 消息分享下线
+
+- 移除消息分享（`message_share_repo`、路由、客户端入口/选择态）；历史 `message_shares` 数据保留。`session-handoff` 的隐藏轮逻辑本身未改。详见 `docs/design/message-share-offline/design.md`。

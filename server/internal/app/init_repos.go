@@ -29,7 +29,6 @@ type Repos struct {
 	DocumentAnnotation      *service.DocumentAnnotationRepo
 	DocumentAnnotationReply *service.DocumentAnnotationReplyRepo
 	DocumentShare           *service.DocumentShareRepo
-	MessageShare            *service.MessageShareRepo
 	Version                 *service.VersionRepo
 	ConversationSummary     *service.ConversationSummaryRepo
 	ConversationPlan        *service.ConversationPlanRepo
@@ -70,7 +69,6 @@ func InitRepos(cfg *config.Config, db *gorm.DB) *Repos {
 		DocumentAnnotation:      service.NewDocumentAnnotationRepo(db),
 		DocumentAnnotationReply: service.NewDocumentAnnotationReplyRepo(db),
 		DocumentShare:           service.NewDocumentShareRepo(db, docRepo),
-		MessageShare:            service.NewMessageShareRepo(db, msgRepo),
 		Version:                 service.NewVersionRepo(db),
 		ConversationSummary:     service.NewConversationSummaryRepo(db),
 		ConversationPlan:        service.NewConversationPlanRepo(db),

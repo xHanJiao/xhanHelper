@@ -13,7 +13,7 @@
 | 下发 | `GET /conversations/:id/messages-v2` 响应含 `ephemeral` 字段，客户端各加载路径统一据此 seed 状态 |
 | 后处理 | 窗口结束（静默 `SessionGapMinutes`，默认 30 分钟）时**跳过全部 worker**（summary/memory/state/profile），改为销毁；**inline `record_memory` 也不写**（请求体隐藏该工具 + 执行层 `EphemeralChecker` 拒写） |
 | 手动删除 | `DELETE /api/conversations/:id` 对无痕会话走销毁；普通会话仍软删 |
-| 分享 | 无痕会话禁止创建消息分享（`403`） |
+| 分享 | 消息分享已于 2026-12-20 下线（创建/公开路由与客户端入口移除）；销毁仍清理历史 `message_shares` |
 | 销毁范围 | 会话域数据：自身 + `parent_id` 子会话的 messages、消息向量、summaries、plans、shares、会话行；**该会话写下的 memories**（按 `source_conv_id`，含 embeddings/chunks） |
 | 保留 | documents（用户产物）、notes/bills（工具副作用，无 conv 关联）、llm_cost、llm_call_io；**memories 不产生**（2026-11-18 起，见文末「后续变更」） |
 | 恢复 | 无 |
@@ -62,7 +62,7 @@ CronRunner `ScheduleRetry`（≤3 次，2 分钟退避）→ 重入 `RunPurge`�
 | `agent/vector_store.go` | `DeleteByMetadata` |
 | `controller/conversations.go` | create 参数/响应、list 响应、delete 销毁 |
 | `controller/chat.go` | 指定会话不存在 → 404（不静默新建） |
-| `controller/message_share.go` | 无痕会话禁止分享 |
+| ~~`controller/message_share.go`~~ | 已随 2026-12-20 消息分享下线删除（原：无痕会话禁止分享） |
 | `service/delayed_task_repo.go` | `StatsByType`（按类型聚合 pending） |
 | `client/.../SSEClient.swift` | HTTP 状态码检查（非 2xx 上报） |
 | `client/.../ChatViewModel.swift` | `onConversationGone` + 404 探测 |

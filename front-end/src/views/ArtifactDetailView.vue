@@ -99,7 +99,7 @@ async function share() {
     const res = await api.post(`/api/artifacts/${route.params.id}/share`, {})
     const url = window.location.origin + (res.url || '')
     await navigator.clipboard.writeText(url)
-    message.success('分享链接已复制')
+    message.success('分享链接已复制（30 天内有效）')
   } catch (e) {
     console.error('Failed to share artifact', e)
     message.error('创建分享链接失败')

@@ -570,10 +570,6 @@ class APIClient {
 
     // MARK: Share
 
-    func createMessageShare(conversationId: String, userMessageIds: [String]) async throws -> CreateShareToken {
-        return try await post("/api/conversations/\(conversationId)/share-messages", body: ["user_message_ids": userMessageIds])
-    }
-
     func getDocumentShare(docID: String) async throws -> DocumentShareResult {
         return try await get("/api/documents/\(docID)/share")
     }
@@ -1162,10 +1158,6 @@ struct ConversationUsage: Codable {
 }
 
 // MARK: Share
-
-struct CreateShareToken: Codable {
-    let token: String
-}
 
 struct DocumentShareResult: Codable {
     let id: String

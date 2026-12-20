@@ -2,7 +2,9 @@ package model
 
 import "time"
 
-// MessageShare 消息分享链接
+// MessageShare 消息分享链接。
+// 2026-12-20 起消息分享已下线（创建/公开路由、handler 与 repo 已移除）。
+// 表与历史数据保留，随会话级联/无痕销毁清理，便于日后恢复。
 type MessageShare struct {
 	ID             string     `gorm:"primaryKey;size:36" json:"id"`
 	Token          string     `gorm:"uniqueIndex;size:64;not null" json:"token"`

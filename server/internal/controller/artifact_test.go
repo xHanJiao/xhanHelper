@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/driver/sqlite"
@@ -414,9 +415,10 @@ func TestViewSharedArtifact_RewritesImages(t *testing.T) {
 		t.Fatalf("upload: %v", err)
 	}
 	page := `<html><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob: image:"></head><body><img src="image:` + asset.ID + `"></body></html>`
+	shareExpires := time.Now().Add(time.Hour)
 	if err := db.Create(&model.Artifact{
 		ID: "a1", UserID: "u1", ConversationID: "c1", Title: "一", Summary: "s",
-		HTML: page, ShareToken: "tok",
+		HTML: page, ShareToken: "tok", ShareTokenExpiresAt: &shareExpires,
 	}).Error; err != nil {
 		t.Fatalf("seed: %v", err)
 	}
@@ -469,9 +471,11 @@ func TestServeShareImage_OnlyOwnRefs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("upload other: %v", err)
 	}
+	shareExpires := time.Now().Add(time.Hour)
 	if err := db.Create(&model.Artifact{
 		ID: "a1", UserID: "u1", ConversationID: "c1", Title: "一", Summary: "s",
 		HTML: `<html><body><img src="image:` + owned.ID + `"></body></html>`, ShareToken: "tok",
+		ShareTokenExpiresAt: &shareExpires,
 	}).Error; err != nil {
 		t.Fatalf("seed: %v", err)
 	}

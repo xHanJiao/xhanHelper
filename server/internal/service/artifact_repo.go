@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"strings"
+	"time"
 
 	"gorm.io/gorm"
 
@@ -290,11 +291,11 @@ func (r *ArtifactRepo) DeleteMany(ctx context.Context, userID string, ids []stri
 	return res.RowsAffected, res.Error
 }
 
-// SetShareToken 设置分享 token（幂等：已有则原地覆盖）。返回受影响行数，0 表示不存在。
-func (r *ArtifactRepo) SetShareToken(ctx context.Context, userID, id, token string) (int64, error) {
+// SetShareToken 设置分享 token 与过期时间（幂等：已有则原地覆盖）。返回受影响行数，0 表示不存在。
+func (r *ArtifactRepo) SetShareToken(ctx context.Context, userID, id, token string, expiresAt time.Time) (int64, error) {
 	res := r.db.WithContext(ctx).Model(&model.Artifact{}).
 		Where("id = ? AND user_id = ?", id, userID).
-		Update("share_token", token)
+		Updates(map[string]any{"share_token": token, "share_token_expires_at": expiresAt})
 	return res.RowsAffected, res.Error
 }
 
@@ -302,26 +303,29 @@ func (r *ArtifactRepo) SetShareToken(ctx context.Context, userID, id, token stri
 func (r *ArtifactRepo) ClearShareToken(ctx context.Context, userID, id string) (int64, error) {
 	res := r.db.WithContext(ctx).Model(&model.Artifact{}).
 		Where("id = ? AND user_id = ?", id, userID).
-		Update("share_token", "")
+		Updates(map[string]any{"share_token": "", "share_token_expires_at": nil})
 	return res.RowsAffected, res.Error
 }
 
 // GetByShareToken 按 token 取一条（含正文，公开路由要用）。
-// 软删的行取不到（GORM 默认过滤）→ 删除后旧链接自动 404。
+// 软删的行取不到（GORM 默认过滤）→ 删除后旧链接自动 404；过期或历史无过期时间的行按失效处理。
 func (r *ArtifactRepo) GetByShareToken(ctx context.Context, token string) (*model.Artifact, error) {
 	var a model.Artifact
 	if err := r.db.WithContext(ctx).Where("share_token = ?", token).First(&a).Error; err != nil {
 		return nil, err
 	}
+	if ShareTokenExpired(a.ShareTokenExpiresAt, time.Now()) {
+		return nil, gorm.ErrRecordNotFound
+	}
 	return &a, nil
 }
 
-// GetShareToken 只取 token（不碰正文）。重复点「分享」时复用它，别把已发出去的旧链接作废。
-func (r *ArtifactRepo) GetShareToken(ctx context.Context, userID, id string) (string, error) {
+// GetShareState 只取分享 token 与过期时间（不碰正文）。重复点「分享」时据此决定复用还是重建。
+func (r *ArtifactRepo) GetShareState(ctx context.Context, userID, id string) (string, *time.Time, error) {
 	var a model.Artifact
-	if err := r.db.WithContext(ctx).Select("share_token").
+	if err := r.db.WithContext(ctx).Select("share_token", "share_token_expires_at").
 		Where("id = ? AND user_id = ?", id, userID).First(&a).Error; err != nil {
-		return "", err
+		return "", nil, err
 	}
-	return a.ShareToken, nil
+	return a.ShareToken, a.ShareTokenExpiresAt, nil
 }

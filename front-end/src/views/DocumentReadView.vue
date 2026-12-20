@@ -508,7 +508,7 @@ function onMenu(key) {
         <NInput :value="shareUrl" readonly />
         <NButton type="primary" size="small" @click="copyShare">复制</NButton>
       </div>
-      <div class="share-hint">链接长期有效</div>
+      <div class="share-hint">链接 30 天内有效，过期后可重新分享</div>
     </NModal>
 
     <ImageLightbox :src="previewSrc" :visible="!!previewSrc" @close="previewSrc = ''" />

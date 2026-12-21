@@ -78,7 +78,7 @@ func CleanCSS(s string) (string, int) {
 		case css.FunctionToken:
 			name := strings.ToLower(cssUnescape(strings.TrimSuffix(t.s, "(")))
 			switch name {
-			case "url", "expression", "image-set", "-webkit-image-set", "src":
+			case "url", "expression", "image-set", "-webkit-image-set", "src", "image":
 				start := i
 				i++
 				depth := 1

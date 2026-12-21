@@ -193,6 +193,24 @@ func TestMarkdownReferenceImagesAndInlineHTML(t *testing.T) {
 	}
 }
 
+func TestMarkdownCleanInlineHTMLBranches(t *testing.T) {
+	wc := newWarnCollector()
+	if got := mdCleanInlineHTML("plain alt", wc); got != "plain alt" {
+		t.Fatalf("无 < 应原样返回: %q", got)
+	}
+	if got := mdCleanInlineHTML("a < b", wc); got != "a < b" || len(wc.list()) != 0 {
+		t.Fatalf("未配对 < 应原样返回且不报 warning: %q %+v", got, wc.list())
+	}
+	out, warnings := CleanMarkdown("![a <notatag href=\"notclosed\"](https://evil/x.png) ok")
+	if strings.Contains(out, "![") || !strings.Contains(out, "a <notatag") || len(warnings) == 0 {
+		t.Fatalf("alt 里未闭合标签改写异常: %q %+v", out, warnings)
+	}
+	// CSS image() 外链函数也剥除
+	if got, n := CleanCSS(`a{background:image("https://evil/x.png")}`); strings.Contains(got, "evil") || n != 1 {
+		t.Fatalf("CSS image() 应剥除: %q n=%d", got, n)
+	}
+}
+
 func TestMarkdownIndentedLazyContinuation(t *testing.T) {
 	// 段落后的 4 空格是段落续行（CommonMark），不是代码块：其中原始 HTML 必须被转义
 	src := "段落第一行\n    <script>alert(1)</script> <img src=x onerror=y>\n\n    <b>真正缩进代码块</b>\n"

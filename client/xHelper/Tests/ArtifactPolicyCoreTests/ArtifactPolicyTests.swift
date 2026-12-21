@@ -45,6 +45,24 @@ final class ArtifactPolicyTests: XCTestCase {
         XCTAssertTrue(fresh.imageIDs.isEmpty)
     }
 
+    // P1 回归：viewIdentity 用整页摘要，同长度/同首尾/中间不同也必须不同
+    func testRenderSpecIdentityDetectsMiddleChange() {
+        let prefix = "<!doctype html><html><head><meta charset=\"utf-8\"/><meta http-equiv=\"Content-Security-Policy\" content=\"" + ArtifactCSP.v1 + "\"/></head><body>"
+        let suffix = "</body></html>"
+        let a = ArtifactRenderSpec(html: prefix + "color:#333;" + String(repeating: "x", count: 500) + suffix, policyVersion: 1, effectiveJS: false, imageIDs: [])
+        let b = ArtifactRenderSpec(html: prefix + "color:#444;" + String(repeating: "x", count: 500) + suffix, policyVersion: 1, effectiveJS: false, imageIDs: [])
+        XCTAssertEqual(a.html.count, b.html.count)
+        XCTAssertNotEqual(a.viewIdentity, b.viewIdentity)
+        XCTAssertEqual(a.contentDigest.count, 64)
+        let c = ArtifactRenderSpec(html: a.html, policyVersion: 1, effectiveJS: true, imageIDs: [])
+        XCTAssertNotEqual(a.viewIdentity, c.viewIdentity)
+        let d = ArtifactRenderSpec(html: a.html, policyVersion: 1, effectiveJS: false, imageIDs: ["123e4567-e89b-42d3-a456-426614174000"])
+        XCTAssertNotEqual(a.viewIdentity, d.viewIdentity)
+        // policy_version=0 时 effective_js 被压回 false
+        let v0 = ArtifactRenderSpec(html: "<p>x</p>", policyVersion: 0, effectiveJS: true, imageIDs: [])
+        XCTAssertFalse(v0.effectiveJS)
+    }
+
     // S-02：基线占位填充只替换占位，不误伤脚本里的 </head>
     func testBaselinePlaceholderFillOnly() {
         let html = #"<!doctype html><html><head><meta charset="utf-8"><style id="xh-baseline"></style><script>var s="</head>";</script></head><body><p>x</p></body></html>"#

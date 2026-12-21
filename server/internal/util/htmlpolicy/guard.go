@@ -30,4 +30,33 @@ const GuardMarkerAttr = "data-xh-policy-guard"
 
 // GuardScript — 内存 storage shim + Navigation API 导航守卫 + 文件选择拦截 + WebRTC/WebTransport 禁用。
 // best-effort 缓解（不是安全边界）；必须排在用户脚本之前。字符串在测试里被钉住，改它要同步测试。
-const guardScript = `(function(){try{var mem=Object.create(null);var mk=function(){return{getItem:function(k){k=String(k);return Object.prototype.hasOwnProperty.call(mem,k)?mem[k]:null},setItem:function(k,v){mem[String(k)]=String(v)},removeItem:function(k){delete mem[String(k)]},clear:function(){mem=Object.create(null)},key:function(i){var ks=Object.keys(mem);return i>=0&&i<ks.length?ks[i]:null},get length(){return Object.keys(mem).length}}};try{Object.defineProperty(window,'localStorage',{configurable:false,get:mk})}catch(e){}try{Object.defineProperty(window,'sessionStorage',{configurable:false,get:mk})}catch(e){}}catch(e){}try{if(window.navigation&&window.navigation.addEventListener){window.navigation.addEventListener('navigate',function(e){try{if(e.cancelable){e.preventDefault()}}catch(x){}})}}catch(e){}try{if(window.navigation){try{Object.defineProperty(window.navigation,'navigate',{value:function(){return Promise.reject(new Error('blocked'))},configurable:false})}catch(e){}}}catch(e){}try{var stop=function(e){var t=e.target;if(t&&t.tagName==='INPUT'&&String(t.type).toLowerCase()==='file'){e.preventDefault();e.stopImmediatePropagation()}};document.addEventListener('click',stop,true);document.addEventListener('change',stop,true);if(window.HTMLInputElement&&HTMLInputElement.prototype){try{Object.defineProperty(HTMLInputElement.prototype,'showPicker',{value:function(){throw new Error('blocked')},configurable:false})}catch(e){}try{var d=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'type');if(d&&d.set){Object.defineProperty(HTMLInputElement.prototype,'type',{configurable:false,get:d.get,set:function(v){if(String(v).toLowerCase()==='file'){throw new Error('blocked')}d.set.call(this,v)}})}catch(e){}}}}catch(e){}try{['RTCPeerConnection','webkitRTCPeerConnection','WebTransport'].forEach(function(n){try{if(window[n]){Object.defineProperty(window,n,{value:undefined,configurable:false,writable:false})}}catch(e){}})}catch(e){}try{document.cookie=''}catch(e){}})();`
+const guardScript = `(function(){
+function makeStorage(){
+var mem=Object.create(null);
+return {
+getItem:function(k){k=String(k);return Object.prototype.hasOwnProperty.call(mem,k)?mem[k]:null;},
+setItem:function(k,v){mem[String(k)]=String(v);},
+removeItem:function(k){delete mem[String(k)];},
+clear:function(){mem=Object.create(null);},
+key:function(i){var ks=Object.keys(mem);return i>=0&&i<ks.length?ks[i]:null;},
+get length(){return Object.keys(mem).length;}
+};
+}
+var localStore=makeStorage();
+var sessionStore=makeStorage();
+try{Object.defineProperty(window,'localStorage',{configurable:false,get:function(){return localStore;}});}catch(e){}
+try{Object.defineProperty(window,'sessionStorage',{configurable:false,get:function(){return sessionStore;}});}catch(e){}
+try{if(window.navigation&&window.navigation.addEventListener){window.navigation.addEventListener('navigate',function(e){try{if(e.cancelable){e.preventDefault();}}catch(x){}});}}catch(e){}
+try{if(window.navigation){try{Object.defineProperty(window.navigation,'navigate',{value:function(){return Promise.reject(new Error('blocked'));},configurable:false});}catch(e){}}}catch(e){}
+try{
+var stop=function(e){var t=e.target;if(t&&t.tagName==='INPUT'&&String(t.type).toLowerCase()==='file'){e.preventDefault();e.stopImmediatePropagation();}};
+document.addEventListener('click',stop,true);
+document.addEventListener('change',stop,true);
+if(window.HTMLInputElement&&HTMLInputElement.prototype){
+try{Object.defineProperty(HTMLInputElement.prototype,'showPicker',{value:function(){throw new Error('blocked');},configurable:false});}catch(e){}
+try{var d=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'type');if(d&&d.set){Object.defineProperty(HTMLInputElement.prototype,'type',{configurable:false,get:d.get,set:function(v){if(String(v).toLowerCase()==='file'){throw new Error('blocked');}d.set.call(this,v);}});}}catch(e){}
+}
+}catch(e){}
+try{['RTCPeerConnection','webkitRTCPeerConnection','WebTransport'].forEach(function(n){try{if(window[n]){Object.defineProperty(window,n,{value:undefined,configurable:false,writable:false});}}catch(e){}});}catch(e){}
+try{document.cookie='';}catch(e){}
+})();`

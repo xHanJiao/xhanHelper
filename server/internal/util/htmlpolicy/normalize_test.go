@@ -549,6 +549,37 @@ func TestFixedPointAndMXSSCorpus(t *testing.T) {
 	}
 }
 
+func TestInjectedHeadPrefixMatching(t *testing.T) {
+	res := mustNormalize(t, `<p>x</p>`)
+	doc := parseDoc(t, string(res.HTML))
+	if marks := injectedHeadPrefix(doc); len(marks) != 4 {
+		t.Fatalf("精确 canonical 前缀应豁免 4 个注入节点，实际 %d", len(marks))
+	}
+	cases := []struct {
+		name string
+		from string
+		to   string
+	}{
+		{"bad charset", `charset="utf-8"`, `charset="gbk"`},
+		{"bad csp", "script-src &#39;unsafe-inline&#39;", "script-src &#39;unsafe-eval&#39; &#39;unsafe-inline&#39;"},
+		{"nonempty baseline", `<style id="xh-baseline"></style>`, `<style id="xh-baseline">x{}</style>`},
+		{"guard wrong text", "RTCPeerConnection", "EvilApi"},
+		{"missing guard marker", `data-xh-policy-guard="1"`, `data-other="1"`},
+	}
+	for _, tc := range cases {
+		tampered := strings.Replace(string(res.HTML), tc.from, tc.to, 1)
+		if tampered == string(res.HTML) {
+			t.Fatalf("%s 构造失败", tc.name)
+		}
+		if marks := injectedHeadPrefix(parseDoc(t, tampered)); len(marks) != 0 {
+			t.Errorf("%s: 前缀不匹配不应豁免任何节点，实际 %d", tc.name, len(marks))
+		}
+	}
+	if marks := injectedHeadPrefix(parseDoc(t, "<p>no head</p>")); len(marks) != 0 {
+		t.Error("无 head 不应豁免")
+	}
+}
+
 func TestDOMLimits(t *testing.T) {
 	// 256 层嵌套通过（body 内 256 个 div），257 层拒绝
 	mk := func(depth int) string {

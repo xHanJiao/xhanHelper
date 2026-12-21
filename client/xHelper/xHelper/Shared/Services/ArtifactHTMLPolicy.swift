@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// 灵阅安全 HTML Profile v1 的客户端纯逻辑（不依赖 SwiftUI/WebKit，SwiftPM 可直接测）：
@@ -27,16 +28,25 @@ struct ArtifactRenderSpec: Equatable {
     /// 已按策略填好基线的 HTML（v1 填占位；v0 走旧注入）。
     let html: String
     let policyVersion: Int
-    var effectiveJS: Bool
+    let effectiveJS: Bool
     let imageIDs: [String]
+    /// 整页内容 SHA-256（构造时算一次；避免 SwiftUI body 每次比较 8MB 字符串，也避免只取首尾导致改版碰撞）。
+    let contentDigest: String
+
+    init(html: String, policyVersion: Int, effectiveJS: Bool, imageIDs: [String]) {
+        let pv = max(0, policyVersion)
+        self.html = html
+        self.policyVersion = pv
+        self.effectiveJS = pv >= 1 && effectiveJS
+        self.imageIDs = ArtifactHTMLPolicy.normalizedImageIDs(imageIDs)
+        self.contentDigest = ArtifactHTMLPolicy.contentDigest(html)
+    }
 
     var allowedImageIDs: Set<String> { Set(imageIDs.map { $0.lowercased() }) }
 
-    /// 轻量视图标识（避免 SwiftUI 每次 body 对 8MB html 整串做哈希）：长度 + 首尾片段 + 元数据。
+    /// 轻量视图标识：整页摘要 + 元数据（改版后同长度同首尾也能区分）。
     var viewIdentity: String {
-        let prefix = html.prefix(96)
-        let suffix = html.suffix(96)
-        return "\(policyVersion)|\(effectiveJS)|\(imageIDs.joined(separator: ","))|\(html.utf8.count)|\(prefix)|\(suffix)"
+        "\(contentDigest)|\(policyVersion)|\(effectiveJS)|\(imageIDs.joined(separator: ","))"
     }
 }
 
@@ -100,6 +110,11 @@ enum ArtifactHTMLPolicy {
     static let pageScheme = "xhan-artifact"
     static let pageURL = URL(string: "xhan-artifact://page/index.html")!
     static let baselinePlaceholder = "<style id=\"xh-baseline\"></style>"
+
+    /// 整页 SHA-256（hex）；用于渲染视图标识与缓存/改版判定。
+    static func contentDigest(_ html: String) -> String {
+        SHA256.hash(data: Data(html.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
 
     // MARK: 基线占位
 

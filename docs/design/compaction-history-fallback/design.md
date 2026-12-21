@@ -142,7 +142,7 @@ func (o *Orchestrator) LoadHistory(ctx, in HistoryLoadInput) (HistoryLoadResult,
 2. `server/internal/agent/orchestrator_context.go::buildUserMessage`：
    ```go
    if !req.CompactionCheckpoint && req.Window.IsNewSession && len(req.RecentUserMessages) > 0 {
-       packets[ctxflow.TypeRecent] = buildRecentUserPackets(req.RecentUserMessages)
+       packets[ctxflow.TypeRecent] = buildRecentUserPackets(req.RecentUserMessages, o.recentMaxChars)
    }
    if !req.CompactionCheckpoint && req.Window.SkipHistory {
        // 存量旧摘要兜底：见本节第 6 条（GetLatest active → TypeSummary；无/出错/未接线跳过）

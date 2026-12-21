@@ -99,6 +99,24 @@ func TestBuildUserMessage_RecentInjectionGating(t *testing.T) {
 		}
 	})
 
+	t.Run("orchestrator recentMaxChars overrides truncation", func(t *testing.T) {
+		o, _, _ := setupFallbackSummaryEnv(t)
+		o.recentMaxChars = 10
+		req := &RunRequest{
+			UserID: "u1", ConversationID: "c1", UserMessageContent: "当前问题",
+			ResourceNow:        now,
+			Window:             WindowResult{Size: 1, IsNewSession: true, SkipHistory: true},
+			RecentUserMessages: recent,
+		}
+		xml := derefXML(o.buildUserMessage(ctx, req, nil).XMLContext)
+		if !strings.Contains(xml, `id="ru2"`) || !strings.Contains(xml, strings.Repeat("长", 10)+"…") {
+			t.Errorf("recent ru2 should truncate to configured 10 runes:\n%s", xml)
+		}
+		if strings.Contains(xml, strings.Repeat("长", 11)) {
+			t.Errorf("recent ru2 must not keep more than configured 10 runes:\n%s", xml)
+		}
+	})
+
 	t.Run("checkpoint blocks recent", func(t *testing.T) {
 		o, _, _ := setupFallbackSummaryEnv(t)
 		req := &RunRequest{

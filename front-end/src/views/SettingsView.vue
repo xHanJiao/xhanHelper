@@ -7,6 +7,7 @@ import { useThemeStore } from '@/stores/theme'
 import { useConversationsStore } from '@/stores/conversations'
 import { useMobile } from '@/composables/useMobile'
 import { api } from '@/api/client'
+import { errorMessage } from '@/api/response'
 import { CHAT_FONT_OPTIONS, readChatFont, setChatFont } from '@/utils/chatFont'
 import { readVoiceSpeaker, setVoiceSpeaker, readVoiceNearField, setVoiceNearField } from '@/utils/voicePref'
 import { NEAR_FIELD_LEVELS } from '@/utils/nearFieldGate'
@@ -138,7 +139,7 @@ async function togglePreview() {
   } catch (e) {
     if (token !== previewToken) return
     console.error('Voice preview failed', e)
-    message.error(e?.message || '试听失败')
+    message.error(errorMessage(e, '试听失败'))
     stopPreview()
   }
 }
@@ -148,13 +149,13 @@ onBeforeUnmount(stopPreview)
 const archived = ref([])
 const archivedTotal = ref(0)
 const archivedLoading = ref(false)
-const archivedError = ref(false)
+const archivedError = ref('')
 const restoringId = ref('')
 
 async function loadArchived(offset = 0) {
   if (archivedLoading.value) return
   archivedLoading.value = true
-  archivedError.value = false
+  archivedError.value = ''
   try {
     const res = await convs.fetchArchived(offset)
     if (offset === 0) {
@@ -167,8 +168,9 @@ async function loadArchived(offset = 0) {
     archivedTotal.value = res.total
   } catch (e) {
     console.error('Failed to load archived conversations', e)
-    if (!archived.value.length) archivedError.value = true
-    message.error('归档会话加载失败')
+    const msg = errorMessage(e, '归档会话加载失败')
+    if (!archived.value.length) archivedError.value = msg
+    else message.error(msg)
   } finally {
     archivedLoading.value = false
   }
@@ -191,7 +193,7 @@ async function restore(conv) {
     if (!archived.value.length && archivedTotal.value > 0) loadArchived(0)
   } catch (e) {
     console.error('Failed to restore conversation', e)
-    message.error('恢复失败')
+    message.error(errorMessage(e, '恢复失败'))
   } finally {
     restoringId.value = ''
   }
@@ -222,7 +224,7 @@ async function changePassword() {
     newPassword.value = ''
     confirmPassword.value = ''
   } catch (e) {
-    message.error(e?.message || '修改失败，请检查旧密码是否正确')
+    message.error(errorMessage(e, '修改失败，请检查旧密码是否正确'))
   } finally {
     saving.value = false
   }
@@ -327,7 +329,7 @@ onMounted(() => {
           <div class="row"><span class="label">已归档会话</span><span class="value">{{ archivedError ? '—' : archivedTotal }}</span></div>
           <div v-if="archivedLoading && !archived.length" class="archived-empty">加载中…</div>
           <div v-else-if="archivedError" class="archived-empty">
-            加载失败<button type="button" class="archived-retry" @click="loadArchived(0)">重试</button>
+            {{ archivedError }}<button type="button" class="archived-retry" @click="loadArchived(0)">重试</button>
           </div>
           <div v-else-if="!archived.length" class="archived-empty">没有已归档会话</div>
           <div v-for="conv in archived" :key="conv.id" class="archived-row">

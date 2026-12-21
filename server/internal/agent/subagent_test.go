@@ -499,31 +499,53 @@ func TestWorkerGroupSpecs(t *testing.T) {
 	if len(workerGroupSpecs) != 4 {
 		t.Fatalf("应有 4 个工具组: %+v", workerGroupSpecs)
 	}
-	content := workerGroupSpecs[workerGroupContent]
-	for _, want := range []string{"document", "html", "web", "image"} {
-		if !slices.Contains(content.serverTools, want) {
-			t.Errorf("content 组应含 %s: %v", want, content.serverTools)
-		}
+	if !slices.Equal(tool.WorkerGroupOrder, []string{"content", "retrieval", "files", "browser"}) {
+		t.Fatalf("组顺序固定: %v", tool.WorkerGroupOrder)
 	}
-	ret := workerGroupSpecs[workerGroupRetrieval]
-	for _, want := range []string{"profile", "unified_search", "message_search", "get_summary", "event"} {
-		if !slices.Contains(ret.serverTools, want) {
-			t.Errorf("retrieval 组应含 %s: %v", want, ret.serverTools)
-		}
+	reg := tool.NewRegistry()
+	for _, tc := range []struct {
+		name   string
+		groups []string
+	}{
+		{"document", []string{tool.WorkerGroupContent}},
+		{"html", []string{tool.WorkerGroupContent}},
+		{"web", []string{tool.WorkerGroupContent, tool.WorkerGroupBrowser}},
+		{"image", []string{tool.WorkerGroupContent}},
+		{"profile", []string{tool.WorkerGroupRetrieval}},
+		{"unified_search", []string{tool.WorkerGroupRetrieval}},
+		{"message_search", []string{tool.WorkerGroupRetrieval}},
+		{"get_summary", []string{tool.WorkerGroupRetrieval}},
+		{"event", []string{tool.WorkerGroupRetrieval}},
+	} {
+		reg.Register(&ephemeralMockTool{
+			name: tc.name, fns: []string{"fn"},
+			catalog: &tool.CatalogEntry{ShortDesc: tc.name, Groups: tc.groups},
+		})
 	}
-	files := workerGroupSpecs[workerGroupFiles]
-	if !files.requiresClient {
+	if got, want := reg.WorkerToolsForGroups([]string{tool.WorkerGroupContent}), []string{"document", "html", "image", "web"}; !slices.Equal(got, want) {
+		t.Errorf("content 组推导工具不等: got %v want %v", got, want)
+	}
+	if got, want := reg.WorkerToolsForGroups([]string{tool.WorkerGroupRetrieval}), []string{"event", "get_summary", "message_search", "profile", "unified_search"}; !slices.Equal(got, want) {
+		t.Errorf("retrieval 组推导工具不等: got %v want %v", got, want)
+	}
+	files := tool.WorkerGroupMetas[tool.WorkerGroupFiles]
+	if !files.RequiresClient {
 		t.Error("files 组应 requiresClient")
 	}
-	if files.clientWhitelist["fs"] != nil || files.clientWhitelist["shell"] != nil {
-		t.Errorf("files 组 fs/shell 应整组放行: %+v", files.clientWhitelist)
+	if files.ClientWhitelist["fs"] != nil || files.ClientWhitelist["shell"] != nil {
+		t.Errorf("files 组 fs/shell 应整组放行: %+v", files.ClientWhitelist)
 	}
-	browser := workerGroupSpecs[workerGroupBrowser]
-	if !browser.requiresClient {
+	browser := tool.WorkerGroupMetas[tool.WorkerGroupBrowser]
+	if !browser.RequiresClient {
 		t.Error("browser 组应 requiresClient")
 	}
-	if _, ok := browser.clientWhitelist["ui"]; !ok {
+	if _, ok := browser.ClientWhitelist["ui"]; !ok {
 		t.Error("browser 组应含 ui")
+	}
+	for _, g := range []string{workerGroupContent, workerGroupRetrieval, workerGroupFiles, workerGroupBrowser} {
+		if workerGroupSpecs[g].playbook == "" {
+			t.Errorf("组 %s 缺 playbook", g)
+		}
 	}
 	if _, ok := workerGroupSpecs["logs"]; ok {
 		t.Error("logs 组已下线，不应注册")
@@ -1239,7 +1261,10 @@ func TestRunSubAgent_DynamicEnablePersists(t *testing.T) {
 	}
 	reg := tool.NewRegistry()
 	reg.Register(&fakeUnifiedSearchTool{})
-	reg.Register(&ephemeralMockTool{name: "document", fns: []string{"get_document"}})
+	reg.Register(&ephemeralMockTool{
+		name: "document", fns: []string{"get_document"},
+		catalog: &tool.CatalogEntry{ShortDesc: "文档", Groups: []string{tool.WorkerGroupContent}},
+	})
 
 	llm1 := &syncMockLLM{responses: []llm.Message{
 		{Content: "", ToolCalls: []llm.ToolCall{{

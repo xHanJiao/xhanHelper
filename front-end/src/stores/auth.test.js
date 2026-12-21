@@ -38,11 +38,19 @@ function makeWindow() {
   }
 }
 
-function resp(status, data = {}) {
+function headerBag(map = {}) {
+  const lower = Object.fromEntries(Object.entries(map).map(([k, v]) => [k.toLowerCase(), String(v)]))
+  return { get: (k) => lower[String(k).toLowerCase()] ?? null }
+}
+
+function resp(status, data = {}, headers = {}) {
   return {
     status,
     ok: status >= 200 && status < 300,
-    json: async () => data
+    headers: headerBag(headers),
+    json: async () => data,
+    text: async () => JSON.stringify(data),
+    clone: () => ({ json: async () => data })
   }
 }
 
@@ -251,4 +259,28 @@ test('store.restore：网络错误有缓存会话保持已登录，后续 401 �
   assert.equal(fetchFn.calls.length, 2)
   assert.equal(auth.authenticated, false)
   assert.equal(auth.sessionExpired, true)
+})
+
+test('store.restore：refresh 200 但响应版本过旧（X-API-Version: 0）归 server-error，保留缓存会话', async () => {
+  const user = { id: 'u1', username: 'alice' }
+  const auth = fresh({ [AUTH_STORAGE_KEY]: JSON.stringify({ user }) })
+  const fetchFn = installFetch(() => resp(200, { status: 'ok', errorCode: 0, data: { ok: true } }, { 'X-API-Version': '0' }))
+  assert.equal(await auth.restore(), true)
+  assert.equal(auth.authenticated, true)
+  assert.equal(auth.user.username, 'alice')
+  assert.equal(auth.sessionExpired, false)
+  assert.equal(fetchFn.calls.length, 1)
+  assert.equal(await auth.restore(), true)
+  assert.equal(fetchFn.calls.length, 1)
+})
+
+test('store.restore：401 且响应版本低仍按 401 清会话标失效', async () => {
+  const user = { id: 'u1', username: 'alice' }
+  const auth = fresh({ [AUTH_STORAGE_KEY]: JSON.stringify({ user }) })
+  const fetchFn = installFetch(() => resp(401, { status: 'error', errorCode: 401, errMsg: 'token expired' }, { 'X-API-Version': '0' }))
+  assert.equal(await auth.restore(), false)
+  assert.equal(auth.authenticated, false)
+  assert.equal(auth.sessionExpired, true)
+  assert.equal(globalThis.localStorage.getItem(AUTH_STORAGE_KEY), null)
+  assert.equal(fetchFn.calls.length, 1)
 })

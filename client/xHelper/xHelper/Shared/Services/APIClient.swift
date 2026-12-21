@@ -138,21 +138,19 @@ class APIClient {
     /// 整段回复转 mp3；失败时服务端返回统一错误包装，这里只取原始音频。
     /// speaker 为空时不传，服务端用配置默认音色。
     func synthesizeSpeech(text: String, speaker: String = "") async throws -> Data {
-        var req = URLRequest(url: try requestURL("/api/voice/tts"))
-        req.httpMethod = "POST"
-        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.timeoutInterval = 120
         var body: [String: Any] = ["text": text]
         if !speaker.isEmpty { body["speaker"] = speaker }
-        req.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let (data, resp) = try await URLSession.shared.data(for: req)
-        let statusCode = (resp as? HTTPURLResponse)?.statusCode ?? 500
+        let req = try APIRequest.makeRequest(
+            baseURL: baseURL, token: token, path: "/api/voice/tts", method: "POST",
+            body: try JSONSerialization.data(withJSONObject: body),
+            headers: ["Content-Type": "application/json"], timeout: 120)
+        let (data, resp) = try await APIRequest.send(req)
+        let statusCode = resp.statusCode
         if statusCode == 401 {
             throw unauthorizedError()
         }
         guard statusCode == 200 else {
-            let msg = String(data: data, encoding: .utf8) ?? "unknown"
+            let msg = APIRequest.apiErrorMessage(from: data, status: statusCode)
             throw NSError(domain: "APIClient", code: statusCode,
                 userInfo: [NSLocalizedDescriptionKey: "语音合成失败（HTTP \(statusCode)）：\(msg.prefix(200))"])
         }
@@ -202,29 +200,25 @@ class APIClient {
     }
 
     func uploadBillsCSV(_ csvText: String) async throws -> ImportResult {
-        let path = "/api/bills/import"
-        var req = URLRequest(url: try requestURL(path))
-        req.httpMethod = "POST"
-        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        req.setValue("text/plain", forHTTPHeaderField: "Content-Type")
-        req.httpBody = csvText.data(using: .utf8)
+        let req = try APIRequest.makeRequest(
+            baseURL: baseURL, token: token, path: "/api/bills/import", method: "POST",
+            body: csvText.data(using: .utf8), headers: ["Content-Type": "text/plain"])
         return try await doRequest(req)
     }
 
     func exportBillsCSV(startDate: String, endDate: String, categorys: [String] = [], keyword: String = "", owner: String = "") async throws -> String {
 		let q = billFilterQuery(categorys: categorys, keyword: keyword, owner: owner)
 		let path = "/api/bills/export?start_date=\(startDate)&end_date=\(endDate)" + (q.isEmpty ? "" : "&" + q)
-		var req = URLRequest(url: try requestURL(path))
-		req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-		let (data, resp) = try await URLSession.shared.data(for: req)
-		let statusCode = (resp as? HTTPURLResponse)?.statusCode ?? 500
+		let req = try APIRequest.makeRequest(baseURL: baseURL, token: token, path: path)
+		let (data, resp) = try await APIRequest.send(req)
+		let statusCode = resp.statusCode
 		if statusCode == 401 {
 			throw unauthorizedError()
 		}
 		// 非 2xx 时服务端返回的是错误 JSON，不能当成 CSV 写盘（否则用户拿到一个内容是
 		// {"status":"error"...} 的 bills.csv 还以为导出成功）。
 		guard statusCode == 200 else {
-			let msg = String(data: data, encoding: .utf8) ?? "unknown"
+			let msg = APIRequest.apiErrorMessage(from: data, status: statusCode)
 			throw NSError(domain: "APIClient", code: statusCode,
 				userInfo: [NSLocalizedDescriptionKey: "导出失败（HTTP \(statusCode)）：\(msg.prefix(200))"])
 		}
@@ -280,17 +274,15 @@ class APIClient {
 	/// 私有图字节（灵阅 `image:` scheme 用）。返回原始字节 + MIME，不解码。
 	/// `fit=1` 走服务端 1600/q85 压缩副本（灵阅页只需要屏幕尺寸）；灯箱走原图。
 	func imageBytes(id: String) async throws -> (Data, String) {
-		var req = URLRequest(url: try requestURL("/api/images/\(id)/file?fit=1"))
-		req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-		let (data, resp) = try await URLSession.shared.data(for: req)
-		let http = resp as? HTTPURLResponse
-		switch http?.statusCode ?? 500 {
+		let req = try APIRequest.makeRequest(baseURL: baseURL, token: token, path: "/api/images/\(id)/file?fit=1")
+		let (data, resp) = try await APIRequest.send(req)
+		switch resp.statusCode {
 		case 200:
 			return (data, resp.mimeType ?? "application/octet-stream")
 		case 401:
 			throw unauthorizedError()
 		default:
-			throw NSError(domain: "APIClient", code: http?.statusCode ?? 500,
+			throw NSError(domain: "APIClient", code: resp.statusCode,
 				userInfo: [NSLocalizedDescriptionKey: "读取图片失败"])
 		}
 	}
@@ -298,14 +290,12 @@ class APIClient {
 	/// 裸 HTML 正文（灵阅本地缓存用）。带 etag 时走 `If-None-Match`：
 	/// 304 → `notModified=true`，调用方直接用本地缓存；200 → 新正文 + 新 etag。
 	func fetchArtifactHTML(id: String, etag: String? = nil) async throws -> ArtifactHTMLResponse {
-		var req = URLRequest(url: try requestURL("/api/artifacts/\(id)/html"))
-		req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-		if let etag, !etag.isEmpty {
-			req.setValue(etag, forHTTPHeaderField: "If-None-Match")
-		}
-		let (data, resp) = try await URLSession.shared.data(for: req)
-		let http = resp as? HTTPURLResponse
-		switch http?.statusCode ?? 500 {
+		var headers: [String: String] = [:]
+		if let etag, !etag.isEmpty { headers["If-None-Match"] = etag }
+		let req = try APIRequest.makeRequest(
+			baseURL: baseURL, token: token, path: "/api/artifacts/\(id)/html", headers: headers)
+		let (data, resp) = try await APIRequest.send(req)
+		switch resp.statusCode {
 		case 304:
 			return ArtifactHTMLResponse(notModified: true, html: nil, etag: etag)
 		case 200:
@@ -314,12 +304,12 @@ class APIClient {
 					userInfo: [NSLocalizedDescriptionKey: "正文不是 UTF-8"])
 			}
 			return ArtifactHTMLResponse(notModified: false, html: html,
-				etag: http?.value(forHTTPHeaderField: "ETag"))
+				etag: resp.value(forHTTPHeaderField: "ETag"))
 		case 401:
 			throw unauthorizedError()
 		default:
-			let msg = String(data: data, encoding: .utf8) ?? "unknown"
-			throw NSError(domain: "APIClient", code: http?.statusCode ?? 500,
+			let msg = APIRequest.apiErrorMessage(from: data, status: resp.statusCode)
+			throw NSError(domain: "APIClient", code: resp.statusCode,
 				userInfo: [NSLocalizedDescriptionKey: msg])
 		}
 	}
@@ -562,9 +552,8 @@ class APIClient {
     // MARK: Auth
 
     func refreshToken() async throws {
-        var req = URLRequest(url: try requestURL("/api/auth/refresh"))
-        req.httpMethod = "POST"
-        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        let req = try APIRequest.makeRequest(
+            baseURL: baseURL, token: token, path: "/api/auth/refresh", method: "POST")
         let _: [String: Bool] = try await doRequest(req)
     }
 
@@ -590,11 +579,9 @@ class APIClient {
         body.append(data)
         body.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!)
 
-        var req = URLRequest(url: try requestURL("/api/images/upload"))
-        req.httpMethod = "POST"
-        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-        req.httpBody = body
+        let req = try APIRequest.makeRequest(
+            baseURL: baseURL, token: token, path: "/api/images/upload", method: "POST",
+            body: body, headers: ["Content-Type": "multipart/form-data; boundary=\(boundary)"])
         return try await doRequest(req)
     }
 
@@ -608,16 +595,16 @@ class APIClient {
         if fit { query.append("fit=1") }
         if thumb { query.append("thumb=1") }
         if !query.isEmpty { path += "?" + query.joined(separator: "&") }
-        var req = URLRequest(url: try requestURL(path))
-        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        let (data, resp) = try await URLSession.shared.data(for: req)
-        let statusCode = (resp as? HTTPURLResponse)?.statusCode ?? 500
+        let req = try APIRequest.makeRequest(baseURL: baseURL, token: token, path: path)
+        let (data, resp) = try await APIRequest.send(req)
+        let statusCode = resp.statusCode
         if statusCode == 401 {
             throw unauthorizedError()
         }
         guard statusCode == 200 else {
+            let msg = APIRequest.apiErrorMessage(from: data, status: statusCode)
             throw NSError(domain: "APIClient", code: statusCode,
-                userInfo: [NSLocalizedDescriptionKey: "load image failed (status \(statusCode))"])
+                userInfo: [NSLocalizedDescriptionKey: "load image failed (status \(statusCode)): \(msg.prefix(200))"])
         }
         return data
     }
@@ -650,75 +637,65 @@ class APIClient {
     }
 
     private func get<T: Decodable>(_ path: String) async throws -> T {
-        var req = URLRequest(url: try requestURL(path))
-        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        let req = try APIRequest.makeRequest(baseURL: baseURL, token: token, path: path)
         return try await doRequest(req)
     }
 
     private func patch(_ path: String, body: [String: Any]) async throws {
-        var req = URLRequest(url: try requestURL(path))
-        req.httpMethod = "PATCH"
-        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let req = try APIRequest.makeRequest(
+            baseURL: baseURL, token: token, path: path, method: "PATCH",
+            body: try JSONSerialization.data(withJSONObject: body),
+            headers: ["Content-Type": "application/json"])
         try await doRequestStatusOnly(req)
     }
 
     private func post<T: Decodable>(_ path: String, body: [String: Any], timeout: TimeInterval? = nil) async throws -> T {
-        var req = URLRequest(url: try requestURL(path))
-        req.httpMethod = "POST"
-        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try JSONSerialization.data(withJSONObject: body)
-        // 覆盖 URLSession.shared 默认 60s 请求超时（长任务：批注生成服务端预算 120s）
-        if let timeout { req.timeoutInterval = timeout }
+        // timeout 覆盖默认 60s 请求超时（长任务：批注生成服务端预算 120s）
+        let req = try APIRequest.makeRequest(
+            baseURL: baseURL, token: token, path: path, method: "POST",
+            body: try JSONSerialization.data(withJSONObject: body),
+            headers: ["Content-Type": "application/json"], timeout: timeout)
         return try await doRequest(req)
     }
 
     /// POST 但只校验统一包装，不解析 data 结构。
     private func post(_ path: String, body: [String: Any]) async throws {
-        var req = URLRequest(url: try requestURL(path))
-        req.httpMethod = "POST"
-        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let req = try APIRequest.makeRequest(
+            baseURL: baseURL, token: token, path: path, method: "POST",
+            body: try JSONSerialization.data(withJSONObject: body),
+            headers: ["Content-Type": "application/json"])
         try await doRequestStatusOnly(req)
     }
 
     private func patch<T: Decodable>(_ path: String, body: [String: Any]) async throws -> T {
-        var req = URLRequest(url: try requestURL(path))
-        req.httpMethod = "PATCH"
-        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let req = try APIRequest.makeRequest(
+            baseURL: baseURL, token: token, path: path, method: "PATCH",
+            body: try JSONSerialization.data(withJSONObject: body),
+            headers: ["Content-Type": "application/json"])
         return try await doRequest(req)
     }
 
     private func delete(_ path: String) async throws {
-        var req = URLRequest(url: try requestURL(path))
-        req.httpMethod = "DELETE"
-        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        let req = try APIRequest.makeRequest(baseURL: baseURL, token: token, path: path, method: "DELETE")
         try await doRequestStatusOnly(req)
     }
 
     /// DELETE 但要把 `data` 解析出来（撤销分享要知道是否真的撤销了）。
     private func deleteWithResponse<T: Decodable>(_ path: String) async throws -> T {
-        var req = URLRequest(url: try requestURL(path))
-        req.httpMethod = "DELETE"
-        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        let req = try APIRequest.makeRequest(baseURL: baseURL, token: token, path: path, method: "DELETE")
         return try await doRequest(req)
     }
 
     /// 只校验统一包装（HTTP 200 + status=="ok"），不解析 data 具体结构。
     /// 用于 DELETE 等 data 结构不确定、仅需确认成功的接口。
     private func doRequestStatusOnly(_ req: URLRequest) async throws {
-        let (data, resp) = try await URLSession.shared.data(for: req)
-        let statusCode = (resp as? HTTPURLResponse)?.statusCode ?? 500
+        let (data, resp) = try await APIRequest.send(req)
+        let statusCode = resp.statusCode
         if statusCode == 401 {
             throw unauthorizedError()
         }
         guard statusCode == 200 else {
-            let msg = String(data: data, encoding: .utf8) ?? "unknown"
+            let msg = APIRequest.apiErrorMessage(from: data, status: statusCode)
             throw NSError(domain: "APIClient", code: statusCode,
                 userInfo: [NSLocalizedDescriptionKey: msg])
         }
@@ -732,13 +709,13 @@ class APIClient {
 
     @discardableResult
     private func doRequest<T: Decodable>(_ req: URLRequest) async throws -> T {
-        let (data, resp) = try await URLSession.shared.data(for: req)
-        let statusCode = (resp as? HTTPURLResponse)?.statusCode ?? 500
+        let (data, resp) = try await APIRequest.send(req)
+        let statusCode = resp.statusCode
         if statusCode == 401 {
             throw unauthorizedError()
         }
         guard statusCode == 200 else {
-            let msg = String(data: data, encoding: .utf8) ?? "unknown"
+            let msg = APIRequest.apiErrorMessage(from: data, status: statusCode)
             throw NSError(domain: "APIClient", code: statusCode,
                 userInfo: [NSLocalizedDescriptionKey: msg])
         }
@@ -755,15 +732,6 @@ class APIClient {
         return value
     }
 
-    /// 构造请求 URL。用户填错服务地址（如 `127.0.0.1:8080`）时
-    /// `URL(string:)` 会返回 nil —— 这里抛可见错误，不用 `!` 崩掉整个 app。
-    private func requestURL(_ path: String) throws -> URL {
-        guard let url = URL(string: "\(baseURL)\(path)") else {
-            throw NSError(domain: "APIClient", code: -1000,
-                userInfo: [NSLocalizedDescriptionKey: "服务地址无效：\(baseURL)"])
-        }
-        return url
-    }
 }
 
 private struct APIResponse<T: Decodable>: Decodable {

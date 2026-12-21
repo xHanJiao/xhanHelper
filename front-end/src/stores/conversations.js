@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { api } from '@/api/client'
+import { errorMessage } from '@/api/response'
 
 export const useConversationsStore = defineStore('conversations', () => {
   const list = ref([])
@@ -85,7 +86,7 @@ export const useConversationsStore = defineStore('conversations', () => {
       return { success: true }
     } catch (e) {
       console.error('Failed to rename conversation', e)
-      return { success: false, message: '重命名失败' }
+      return { success: false, message: errorMessage(e, '重命名失败') }
     }
   }
 
@@ -98,7 +99,7 @@ export const useConversationsStore = defineStore('conversations', () => {
       return { success: true }
     } catch (e) {
       console.error('Failed to remove conversation', e)
-      return { success: false, message: '归档失败' }
+      return { success: false, message: errorMessage(e, '归档失败') }
     }
   }
 
@@ -116,7 +117,7 @@ export const useConversationsStore = defineStore('conversations', () => {
       return { success: true }
     } catch (e) {
       console.error('Failed to pin conversation', e)
-      return { success: false, message: '置顶失败' }
+      return { success: false, message: errorMessage(e, '置顶失败') }
     }
   }
 

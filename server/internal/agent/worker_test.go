@@ -99,6 +99,8 @@ func TestWorkerGroupsFromExtra(t *testing.T) {
 
 func TestBuildWorkerToolsetRetrieval(t *testing.T) {
 	reg := registryWithUnifiedSearch()
+	reg.Register(&tool.ProfileTool{})
+	reg.HideTool("profile")
 	ts, err := buildWorkerToolset([]string{"retrieval"}, nil, reg)
 	if err != nil {
 		t.Fatal(err)
@@ -106,11 +108,15 @@ func TestBuildWorkerToolsetRetrieval(t *testing.T) {
 	if ts.requiresClient {
 		t.Error("retrieval 不应依赖客户端")
 	}
-	if !containsToolName(ts.defs, "unified_search") || !containsToolName(ts.defs, "expose_tools") {
-		t.Errorf("retrieval 应有 unified_search + expose_tools: %+v", toolNames(ts.defs))
+	if !containsToolName(ts.defs, "unified_search") || !containsToolName(ts.defs, "profile") || !containsToolName(ts.defs, "expose_tools") {
+		t.Errorf("retrieval 应有 unified_search + profile + expose_tools: %+v", toolNames(ts.defs))
 	}
 	if _, ok := ts.allowed["profile"]; !ok {
-		t.Error("允许表应含 profile（即使 registry 未注册，也由白名单声明）")
+		t.Error("允许表应含 profile（由 CatalogEntry.Groups 推导，hidden 也可见）")
+	}
+	groups := reg.WorkerToolsForGroups([]string{"retrieval"})
+	if !slices.Contains(groups, "profile") || !slices.Contains(groups, "unified_search") {
+		t.Errorf("WorkerToolsForGroups should include profile/unified_search: %v", groups)
 	}
 }
 
@@ -186,7 +192,10 @@ func TestWorkerEnabler(t *testing.T) {
 func TestMiniReActEnableWorkerTools(t *testing.T) {
 	reg := tool.NewRegistry()
 	reg.Register(&fakeUnifiedSearchTool{})
-	reg.Register(&ephemeralMockTool{name: "document", fns: []string{"get_document"}})
+	reg.Register(&ephemeralMockTool{
+		name: "document", fns: []string{"get_document"},
+		catalog: &tool.CatalogEntry{ShortDesc: "文档", Groups: []string{tool.WorkerGroupContent}},
+	})
 
 	llmClient := &syncMockLLM{responses: []llm.Message{
 		{Content: "", ToolCalls: []llm.ToolCall{{
@@ -381,6 +390,120 @@ func TestMkLlmChatReq_WorkMode_FixedToolSet(t *testing.T) {
 				t.Errorf("fs 写函数不应进主循环: %s", f.Name)
 			}
 		}
+	}
+}
+
+func TestBuildWorkerToolset_DerivedFromCatalogGroups(t *testing.T) {
+	reg := tool.NewRegistry()
+	specs := []struct {
+		name   string
+		groups []string
+	}{
+		{"document", []string{tool.WorkerGroupContent}},
+		{"html", []string{tool.WorkerGroupContent}},
+		{"image", []string{tool.WorkerGroupContent}},
+		{"web", []string{tool.WorkerGroupContent, tool.WorkerGroupBrowser}},
+		{"profile", []string{tool.WorkerGroupRetrieval}},
+		{"unified_search", []string{tool.WorkerGroupRetrieval}},
+		{"message_search", []string{tool.WorkerGroupRetrieval}},
+		{"get_summary", []string{tool.WorkerGroupRetrieval}},
+		{"event", []string{tool.WorkerGroupRetrieval}},
+		{"datetime", nil},
+		{"calculator", nil},
+		{"raw_content", nil},
+	}
+	for _, sp := range specs {
+		reg.Register(&ephemeralMockTool{
+			name: sp.name, fns: []string{"fn"},
+			catalog: &tool.CatalogEntry{ShortDesc: sp.name, Funcs: []string{"fn"}, Groups: sp.groups},
+		})
+	}
+	reg.HideTool("profile")
+
+	ts, err := buildWorkerToolset([]string{"content"}, nil, reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ts.requiresClient {
+		t.Error("content should not require client")
+	}
+	for _, want := range []string{"document", "html", "image", "web", "datetime", "calculator", "raw_content", "expose_tools"} {
+		if !containsToolName(ts.defs, want) {
+			t.Errorf("content toolset missing %s: %v", want, toolNames(ts.defs))
+		}
+	}
+	for _, unwanted := range []string{"profile", "unified_search", "message_search", "get_summary", "event"} {
+		if containsToolName(ts.defs, unwanted) {
+			t.Errorf("content toolset should not contain %s: %v", unwanted, toolNames(ts.defs))
+		}
+	}
+
+	ts, err = buildWorkerToolset([]string{"retrieval"}, nil, reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"event", "get_summary", "message_search", "profile", "unified_search", "datetime", "calculator", "raw_content", "expose_tools"} {
+		if !containsToolName(ts.defs, want) {
+			t.Errorf("retrieval toolset missing %s: %v", want, toolNames(ts.defs))
+		}
+	}
+	if containsToolName(ts.defs, "document") || containsToolName(ts.defs, "html") {
+		t.Errorf("retrieval toolset leaked content tools: %v", toolNames(ts.defs))
+	}
+
+	clientTools := []ClientTool{
+		{ServerName: "fs", Name: "glob", IsReadOnly: true},
+		{ServerName: "fs", Name: "grep", IsReadOnly: true},
+		{ServerName: "fs", Name: "read", IsReadOnly: true},
+		{ServerName: "fs", Name: "write"},
+		{ServerName: "shell", Name: "run"},
+		{ServerName: "browser", Name: "agent_browser_open"},
+		{ServerName: "browser", Name: "agent_browser_read", IsReadOnly: true},
+	}
+	ts, err = buildWorkerToolset([]string{"browser"}, clientTools, reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ts.requiresClient {
+		t.Error("browser should require client")
+	}
+	for _, want := range []string{"web", "browser", "ui", "datetime", "calculator", "raw_content", "expose_tools"} {
+		if !containsToolName(ts.defs, want) {
+			t.Errorf("browser toolset missing %s: %v", want, toolNames(ts.defs))
+		}
+	}
+
+	ts, err = buildWorkerToolset([]string{"files"}, clientTools, reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ts.requiresClient || !containsToolName(ts.defs, "fs") || !containsToolName(ts.defs, "shell") {
+		t.Errorf("files toolset wrong: requiresClient=%v defs=%v", ts.requiresClient, toolNames(ts.defs))
+	}
+
+	all, err := buildWorkerToolset([]string{"content", "retrieval", "files", "browser"}, clientTools, reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if containsToolName(all.defs, "expose_tools") {
+		t.Errorf("all groups enabled should not include expose_tools: %v", toolNames(all.defs))
+	}
+	webCount := 0
+	for _, d := range all.defs {
+		if d.Name == "web" {
+			webCount++
+		}
+	}
+	if webCount != 1 {
+		t.Errorf("web should appear once across content+browser, got %d", webCount)
+	}
+	for _, want := range []string{"document", "html", "image", "web", "event", "profile", "unified_search", "fs", "shell", "browser", "ui", "datetime", "calculator", "raw_content"} {
+		if !containsToolName(all.defs, want) {
+			t.Errorf("all-groups toolset missing %s: %v", want, toolNames(all.defs))
+		}
+	}
+	if workerGroupsRequireClient([]string{"content", "retrieval"}) || !workerGroupsRequireClient([]string{"files"}) || !workerGroupsRequireClient([]string{"browser"}) {
+		t.Error("workerGroupsRequireClient should read tool.WorkerGroupMetas.RequiresClient")
 	}
 }
 

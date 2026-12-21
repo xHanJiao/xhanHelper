@@ -49,6 +49,14 @@ func (t *ProfileTool) Functions() []FuncSchema {
 	}}
 }
 
+func (t *ProfileTool) Catalog() (CatalogEntry, bool) {
+	return CatalogEntry{
+		ShortDesc: "用户画像。只读查询稳定层事实：称呼/出生日期/籍贯/职业/重要关系等。",
+		Funcs:     []string{"get"},
+		Groups:    []string{WorkerGroupRetrieval},
+	}, true
+}
+
 func (t *ProfileTool) ReadOnlyFuncs() map[string]bool { return AllReadOnly(t) }
 
 // profileArgs — get 函数参数。

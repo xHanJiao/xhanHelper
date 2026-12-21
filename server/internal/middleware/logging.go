@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/google/uuid"
 )
 
 // logBodyLimit — 请求体记入日志的字节上限
@@ -19,8 +18,8 @@ const logBodyLimit = 2000
 func RequestLogger(toolLogger *log.Logger) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		start := time.Now()
-		requestID := uuid.NewString()
-		c.Header("X-Request-ID", requestID)
+		meta := MetaFrom(c)
+		requestID := meta.RequestID
 
 		reqBody := peekBody(c)
 
@@ -28,13 +27,15 @@ func RequestLogger(toolLogger *log.Logger) gin.HandlerFunc {
 
 		duration := time.Since(start).Milliseconds()
 		status := c.Writer.Status()
+		api := metaLogAPIVersion(meta)
+		client := metaLogClient(meta)
 
 		if strings.Contains(c.Writer.Header().Get("Content-Type"), "text/event-stream") {
-			toolLogger.Printf("[sse] %s %s rid=%s status=%d duration=%dms body=%s",
-				c.Request.Method, c.Request.URL.Path, requestID, status, duration, reqBody)
+			toolLogger.Printf("[sse] %s %s rid=%s api=%s client=%s status=%d duration=%dms body=%s",
+				c.Request.Method, c.Request.URL.Path, requestID, api, client, status, duration, reqBody)
 		} else {
-			toolLogger.Printf("[http] %s %s rid=%s status=%d duration=%dms query=%q body=%s",
-				c.Request.Method, c.Request.URL.Path, requestID, status, duration, c.Request.URL.RawQuery, reqBody)
+			toolLogger.Printf("[http] %s %s rid=%s api=%s client=%s status=%d duration=%dms query=%q body=%s",
+				c.Request.Method, c.Request.URL.Path, requestID, api, client, status, duration, c.Request.URL.RawQuery, reqBody)
 		}
 	}
 }

@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createIdleWatchdog, createSSEParser } from './sse.js'
+import { createIdleWatchdog, createSSEParser, isNetworkError, classifyStreamError } from './sse.js'
+import { ApiError } from '../api/response.js'
 
 function collect() {
   const events = []
@@ -134,4 +135,16 @@ test('看门狗：冻结期间补触发的定时器在 resume 后不会再误报
   assert.equal(fired, 1)
   t.mock.timers.tick(1)
   assert.equal(fired, 2)
+})
+
+test('isNetworkError / classifyStreamError: 归一网络错与原生 TypeError 都判网络', () => {
+  const net = new ApiError(0, '网络连接失败，请检查网络后重试', 'network')
+  assert.equal(isNetworkError(net), true)
+  assert.equal(isNetworkError(new TypeError('Failed to fetch')), true)
+  assert.equal(isNetworkError(new ApiError(500, '服务暂时不可用，请稍后重试', 'http')), false)
+  assert.deepEqual(classifyStreamError(net), { message: '网络连接失败，请检查网络后重试', kind: 'network' })
+  assert.deepEqual(classifyStreamError(new TypeError('Failed to fetch')), { message: '网络连接失败，请检查网络后重试', kind: 'network' })
+  assert.deepEqual(classifyStreamError(new ApiError(413, '请求内容过大，请稍后重试', 'http')), { message: '请求内容过大，请稍后重试', kind: 'server' })
+  assert.deepEqual(classifyStreamError(new ApiError(400, '请检查请求参数', 'http')), { message: '请检查请求参数', kind: 'server' })
+  assert.deepEqual(classifyStreamError(new Error('boom')), { message: '服务暂时不可用，请重试', kind: 'server' })
 })

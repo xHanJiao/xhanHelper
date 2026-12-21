@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"xhan-helper/internal/llm"
+	"xhan-helper/internal/tool"
 )
 
 func TestAskUserDef_Structure(t *testing.T) {
@@ -84,10 +85,10 @@ func TestWorkerBrowserGroup_AskUserRules(t *testing.T) {
 			t.Errorf("browser playbook 应含规则 %q", want)
 		}
 	}
-	if _, ok := spec.clientWhitelist["ui"]; !ok {
+	if _, ok := tool.WorkerGroupMetas[tool.WorkerGroupBrowser].ClientWhitelist["ui"]; !ok {
 		t.Error("browser 组客户端白名单应含 ui")
 	}
-	if _, ok := workerGroupSpecs[workerGroupFiles].clientWhitelist["ui"]; ok {
+	if _, ok := tool.WorkerGroupMetas[tool.WorkerGroupFiles].ClientWhitelist["ui"]; ok {
 		t.Error("files 组不应含 ui（写文件不弹用户介入）")
 	}
 }

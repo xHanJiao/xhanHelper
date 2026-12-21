@@ -1,6 +1,8 @@
 <script setup>
 import { ref, onMounted } from 'vue'
 import { api } from '@/api/client'
+import { errorMessage } from '@/api/response'
+import DataState from '@/components/DataState.vue'
 import { useMobile } from '@/composables/useMobile'
 import {
   NButton,
@@ -11,7 +13,6 @@ import {
   NInput,
   NGi,
   NGrid,
-  NEmpty,
   useMessage
 } from 'naive-ui'
 import ListItemCard from '@/components/ListItemCard.vue'
@@ -22,6 +23,7 @@ const { isMobile } = useMobile()
 
 const prompts = ref([])
 const loading = ref(false)
+const loadError = ref('')
 const modalVisible = ref(false)
 const formValue = ref({ prompt_type: 'flash', system_prompt: '' })
 const submitting = ref(false)
@@ -43,9 +45,13 @@ async function fetchPrompts() {
     const res = await api.get('/api/prompts')
     if (my !== listSeq) return
     prompts.value = res.prompts || []
+    loadError.value = ''
   } catch (e) {
     if (my !== listSeq) return
-    message.error('加载 Prompt 列表失败')
+    console.error('Failed to load prompts', e)
+    const msg = errorMessage(e, '加载 Prompt 列表失败')
+    if (!prompts.value.length) loadError.value = msg
+    else message.error(msg)
   } finally {
     if (my === listSeq) loading.value = false
   }
@@ -64,7 +70,7 @@ async function handleSubmit() {
     modalVisible.value = false
     fetchPrompts()
   } catch (e) {
-    message.error('创建失败')
+    message.error(errorMessage(e, '创建失败'))
   } finally {
     submitting.value = false
   }
@@ -76,7 +82,7 @@ async function handleRollback(prompt) {
     message.success('已回滚到此版本')
     fetchPrompts()
   } catch (e) {
-    message.error('回滚失败')
+    message.error(errorMessage(e, '回滚失败'))
   }
 }
 
@@ -86,7 +92,7 @@ async function handleDelete(prompt) {
     message.success('删除成功')
     fetchPrompts()
   } catch (e) {
-    message.error('删除失败')
+    message.error(errorMessage(e, '删除失败'))
   }
 }
 
@@ -120,19 +126,26 @@ onMounted(fetchPrompts)
           </button>
         </template>
       </PageHeader>
-      <NGrid v-if="prompts.length > 0" :cols="isMobile ? 1 : 3" :x-gap="16" :y-gap="16">
-        <NGi v-for="p in prompts" :key="p.id">
-          <ListItemCard
-            :title="`Prompt #${p.id}`"
-            :content="p.system_prompt"
-            :tags="getCardTags(p)"
-            :metadata="new Date(p.created_at).toLocaleString()"
-            :actions="getCardActions(p)"
-            max-content-height="160px"
-          />
-        </NGi>
-      </NGrid>
-      <NEmpty v-else-if="!loading" description="还没有 System Prompt" />
+      <DataState
+        :loading="loading"
+        :error="loadError"
+        :empty="!prompts.length"
+        empty-text="还没有 System Prompt"
+        @retry="fetchPrompts"
+      >
+        <NGrid :cols="isMobile ? 1 : 3" :x-gap="16" :y-gap="16">
+          <NGi v-for="p in prompts" :key="p.id">
+            <ListItemCard
+              :title="`Prompt #${p.id}`"
+              :content="p.system_prompt"
+              :tags="getCardTags(p)"
+              :metadata="new Date(p.created_at).toLocaleString()"
+              :actions="getCardActions(p)"
+              max-content-height="160px"
+            />
+          </NGi>
+        </NGrid>
+      </DataState>
     </div>
 
     <NModal v-model:show="modalVisible" title="创建 System Prompt" preset="card" style="width: 560px;">

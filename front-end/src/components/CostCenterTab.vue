@@ -6,6 +6,7 @@ import {
 } from 'naive-ui'
 import { Chart, registerables } from 'chart.js'
 import { api } from '@/api/client'
+import { errorMessage } from '@/api/response'
 import {
   categoryLabel, scenarioLabel, chartPalette,
   fmtTokens, fmtCount, fmtMoney, fmtMs, fmtPercent
@@ -165,7 +166,7 @@ async function refresh() {
     renderCharts()
   } catch (e) {
     console.error('[cost] refresh:', e)
-    message.error(e.message || '成本数据加载失败')
+    message.error(errorMessage(e, '成本数据加载失败'))
   } finally {
     loading.value = false
   }
@@ -393,7 +394,7 @@ async function fetchPrices() {
     priceError.value = ''
   } catch (e) {
     console.error('[cost] prices:', e)
-    priceError.value = e.message || '定价加载失败'
+    priceError.value = errorMessage(e, '定价加载失败')
   }
 }
 
@@ -435,7 +436,7 @@ async function savePrice() {
     spend7.value = await fetchSpend7()
     renderCharts()
   } catch (e) {
-    message.error(e.message || '保存失败')
+    message.error(errorMessage(e, '保存失败'))
   } finally {
     priceSaving.value = false
   }
@@ -449,7 +450,7 @@ async function deletePrice(id) {
     spend7.value = await fetchSpend7()
     renderCharts()
   } catch (e) {
-    message.error(e.message || '删除失败')
+    message.error(errorMessage(e, '删除失败'))
   }
 }
 

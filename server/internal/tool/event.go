@@ -102,6 +102,7 @@ func (t *EventTool) Catalog() (CatalogEntry, bool) {
 		ShortDesc: "事件管理。查事件全文、关注、改名、删除、合并重复事件。",
 		Funcs:     []string{"list", "get", "search", "enable"},
 		Others:    "取消关注、改名/改摘要、删除、合并 等",
+		Groups:    []string{WorkerGroupRetrieval},
 	}, true
 }
 

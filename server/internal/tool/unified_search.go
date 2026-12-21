@@ -112,6 +112,7 @@ func (t *UnifiedSearchTool) Catalog() (CatalogEntry, bool) {
 	return CatalogEntry{
 		ShortDesc: "统一检索。语义/关键词搜记忆、笔记、摘要、事件、历史消息；history 关键词默认最近 90 天。",
 		Funcs:     []string{"semantic_search", "keyword_search"},
+		Groups:    []string{WorkerGroupRetrieval},
 	}, true
 }
 

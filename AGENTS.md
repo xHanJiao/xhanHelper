@@ -138,10 +138,10 @@ type Tool interface {
 }
 ```
 
-可选接口 `CatalogProvider`（工具短描述 + 高频函数，`ValidateCatalog` 校验）。
-`Registry` 在启动时强制校验：`ValidateNativeFC`（函数名禁 `__`）、`ValidateReadOnlyFuncs`（声明必须与 `Functions()` 一致）、`ValidateCatalog`（可见工具必须实现 CatalogProvider）——违规直接 panic。
+所有注册工具（含 hidden）必须实现 `CatalogProvider`（工具短描述 + 高频函数 + `Groups` 声明 worker 四组归属）；worker 组 server 成员由 registry 自动推导（组元数据 `workerGroupMeta` 持有 Label/RequiresClient/ClientWhitelist/ClientTools，不再维护第二份 `serverTools` 表）。
+`Registry` 在启动时强制校验：`ValidateNativeFC`（函数名禁 `__`）、`ValidateReadOnlyFuncs`（声明必须与 `Functions()` 一致）、`ValidateCatalog`（实现 CatalogProvider）与组/Groups 校验，统一走 `ValidateAll`（`InitTools` 末尾与 `InitAgents` 注册完晚注册的 `task` 后、启动后台 goroutine 前各调一次）——违规直接 panic。
 
-**主循环固定工具集 + worker 工具组**：主循环请求体只下发固定小工具集（`task`、`datetime`/`calculator`、`bookkeeping`、`reminder`、`record_memory`、`plan`、`image_gen`、`agent`、`raw_content`，加上客户端 `fs` 只读三函数、`shell.run`、`browser.list_tabs`）；plan/work 共用同一份定义字节（plan 只读限制在执行层）。重上下文工具收进 `task` 的 4 个工具组（content / retrieval / files / browser；旧会话持久化的 `logs` 组会被过滤），worker 运行中用组级 `expose_tools` 按需启用，已启用组持久化在 `ConversationExtra.WorkerTools`（同一 `task_id` 只增不减）。主循环执行层还有白名单，拒绝 document/html/web/检索/fs 写/browser 的越权调用。
+**主循环固定工具集 + worker 工具组**：主循环请求体只下发固定小工具集（`task`、`datetime`/`calculator`、`bookkeeping`、`reminder`、`record_memory`、`plan`、`image_gen`、`agent`、`raw_content`，加上客户端 `fs` 只读三函数、`shell.run`、`browser.list_tabs`）；plan/work 共用同一份定义字节（plan 只读限制在执行层）。重上下文工具收进 `task` 的 4 个工具组（content / retrieval / files / browser；旧会话持久化的 `logs` 组会被过滤），worker 运行中用组级 `expose_tools` 按需启用，已启用组持久化在 `ConversationExtra.WorkerTools`（同一 `task_id` 只增不减）。主循环 system prompt 的能力目录由 registry 生成（组 + 工具名 + `ShortDesc`，组内 client 先于 server、按字典序，`web` 跨组去重），工具能力变更只改工具自己的 `Catalog()`，不在 prompt/task 描述里维护第二份清单。主循环执行层还有白名单，拒绝 document/html/web/检索/fs 写/browser 的越权调用。
 
 | 工具 | 说明 |
 |------|------|
@@ -238,6 +238,8 @@ python3 scripts/dev-stats.py --selftest                      # 解析器自检
 | 公开（无认证） | `router.go` | `/api/share/:token`、`/api/share/messages/:token`、`/api/share/artifacts/:token`、`/images/:file`（仅 public） |
 | Admin | `admin_extra_routes.go` `cost.go` `llm_io_admin.go` `subagent_admin.go` `compact.go` | health、users、message debug、resource-lookup、`cost/*`、`llm-io`、`subagents`、`/api/admin/conversations/:id/compactions`（compaction 只读分页） |
 
+**接口契约版本（`X-API-Version`）**：`/api` 请求由统一入口带 `X-API-Version` / `X-Client-Platform` / `X-Client-Version`（前端 `api/client.js`、Swift `APIRequest.swift`，禁止裸 `URLRequest` 打自家后端；`publicGet` 公开分享不带头），客户端校验响应 `X-API-Version` 不低于自身契约号；服务端 `middleware.RequireAPIVersion` 仅接受正整数头（缺头按 1），非法 400、过旧/过新 426，豁免 `/api/health`、`/api/share/`、`/api/voice/asr`、`GET /api/images/:id/file`（及非 `/api` 的 `/images/*`）。仅不兼容变更才递增 `APIVersion`（`middleware.APIVersion` / 前端 `clientMeta.js` / Swift `APIRequest.swift` 同提交更新），默认保留旧版兼容窗口，`MinSupportedVersion` 不随 `APIVersion` 自动抬；规则详见 `docs/design/api-versioning/design.md`。
+
 ## 分支约定
 
 **唯一长期主干 `main`**，本地版与云端同处一条主干：
@@ -306,6 +308,8 @@ python3 scripts/dev-stats.py --selftest                      # 解析器自检
   要截交互态：把源码复制到 `/tmp` 并注入 `setTimeout` 脚本合成 `MouseEvent`/`click` 再截。事件必须派发到**具体元素**上——派发到 `document` 会让 `e.target.closest` 抛错。
   要对比多个形态：把候选做成控制条开关 + 支持 `?form=b&w=840&drawer=1` 这类 URL 预设，截图就不用注入点击（也就躲开了「过渡起始帧」那个坑）
 - **mockup 里加 JS 前先 `rg` 同名变量**：整个 `<script>` 是一个 IIFE、同一作用域，重名 `const`/`let` 直接 SyntaxError，**整个脚本静默不执行**（headless 不看控制台的话，症状只是「控件全都不生效、样式类没加上」）。诊断用 `--dump-dom` 看 `<html>`/`<body>` 的 class 有没有加上
+
+**Web 前端错误与数据状态**：API 层统一归一错误（`api/response.js` + `api/client.js`：中文 `errMsg` 优先、非 2xx 不误当数据、网络/解析错误分类、401 按路径决定是否清会话）；列表/详情页统一使用 `DataState`（`utils/dataState.js::resolveDataState`，`empty` 必填布尔），无内容失败显示错误 + 重试、旧数据刷新失败只 toast/日志；聊天流错误分类在 `utils/sse.js`（`isNetworkError` / `classifyStreamError`）。
 
 ### 原生 SwiftUI（macOS / iOS 客户端）
 
@@ -410,6 +414,8 @@ python3 scripts/dev-stats.py --selftest                      # 解析器自检
 - 体积/许可：framework 约 327MB（Debug app 约 444MB）；CEF 仅 arm64；codec 构建只自用、不分发（专利，D13）。
 
 ## 后端错误处理规范
+
+- controller 禁止裸 `gin.H{"error": ...}`：统一用 `view.JSONError`（中文安全文案，不透传 `err.Error()`），例如文档接口 10 处旧错误体已全部归一。
 
 - **严禁静默吞错误**：任何返回 `error` 的调用都必须处理，判定标准是「该 error 是否影响当前操作的契约（返回/产物是否正确）」
   - **影响流程** → 向上抛出：`fmt.Errorf("context: %w", err)` 逐层加语境、保留错误链，直到最顶层调用方记录一次并返回给调用方

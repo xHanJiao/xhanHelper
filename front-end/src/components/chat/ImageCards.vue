@@ -5,6 +5,7 @@ import AuthImage from '@/components/media/AuthImage.vue'
 import ImageLightbox from '@/components/media/ImageLightbox.vue'
 import ChatCardStrip from '@/components/chat/ChatCardStrip.vue'
 import { api } from '@/api/client'
+import { errorMessage } from '@/api/response'
 import { imageCardStatus } from '@/utils/imageCards'
 
 const props = defineProps({
@@ -53,7 +54,7 @@ async function download(card) {
     setTimeout(() => URL.revokeObjectURL(url), 1000)
   } catch (e) {
     console.error('Download generated image failed', e)
-    nMessage.error('下载失败，请稍后重试')
+    nMessage.error(errorMessage(e, '下载失败，请稍后重试'))
   }
 }
 </script>

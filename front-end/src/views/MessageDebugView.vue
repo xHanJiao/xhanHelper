@@ -1,11 +1,13 @@
 <script setup>
 import { ref, computed, watch, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
+import DataState from '@/components/DataState.vue'
 import PageTopBar from '@/components/PageTopBar.vue'
 import PromptViewer from '@/components/PromptViewer.vue'
 import PromptXmlBlocks from '@/components/PromptXmlBlocks.vue'
 import { isMacEmbedded } from '@/utils/embed'
 import { api } from '@/api/client'
+import { errorMessage } from '@/api/response'
 import { useThemeStore } from '@/stores/theme'
 // 统一用 html:false 的实例：这里渲染的是 LLM 原文和 system prompt（含用户笔记/网页内容），
 // 默认 MarkdownIt 会把其中的 HTML 当标签执行。
@@ -17,6 +19,7 @@ const themeStore = useThemeStore()
 
 const loading = ref(true)
 const error = ref('')
+const loaded = ref(false)
 const anchorMsg = ref(null)
 const roundMsgs = ref([])
 const expandedId = ref(null)
@@ -394,12 +397,16 @@ const selectedItems = (items) => items.filter(i => !i.discard_reason)
 const discardedItems = (items) => items.filter(i => i.discard_reason)
 
 async function loadRound() {
+  loading.value = true
+  error.value = ''
   try {
     const res = await api.get(`/api/admin/messages/${msgId}/debug`)
     anchorMsg.value = res.anchor_msg
     roundMsgs.value = res.round_messages || []
+    loaded.value = true
   } catch (e) {
-    error.value = '加载失败: ' + e.message
+    console.error('Failed to load message debug', e)
+    error.value = errorMessage(e, '加载失败')
   } finally {
     loading.value = false
   }
@@ -419,7 +426,8 @@ async function loadDetail(msgId) {
     detailData.value.request_json = rj.value
     detailData.value.extra = extra.value
   } catch (e) {
-    detailData.value.request_json = '加载失败: ' + e.message
+    console.error('Failed to load message debug detail', e)
+    detailData.value.request_json = errorMessage(e, '加载详情失败')
   } finally {
     detailLoading.value = false
   }
@@ -451,10 +459,7 @@ onMounted(loadRound)
     </PageTopBar>
 
     <div style="flex: 1; overflow-y: auto; padding: var(--space-lg);">
-      <div v-if="loading" style="text-align: center; padding: 60px 0; color: var(--color-text-muted);">加载中...</div>
-      <div v-else-if="error" style="text-align: center; padding: 60px 0; color: var(--color-error);">{{ error }}</div>
-
-      <template v-else>
+      <DataState :loading="loading" :error="error" :empty="!loaded" @retry="loadRound">
         <!-- 锚点消息 -->
         <div v-if="anchorMsg" style="margin-bottom: var(--space-xl);">
           <div style="font-size: 13px; color: var(--color-text-muted); margin-bottom: var(--space-sm);">锚点消息</div>
@@ -786,7 +791,7 @@ onMounted(loadRound)
             </template>
           </div>
         </div>
-      </template>
+      </DataState>
     </div>
   </div>
 </template>

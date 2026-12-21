@@ -2,6 +2,8 @@
 import { ref, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '@/api/client'
+import { errorMessage } from '@/api/response'
+import DataState from '@/components/DataState.vue'
 import { useConversationsStore } from '@/stores/conversations'
 import {
   NButton,
@@ -12,8 +14,6 @@ import {
   NSwitch,
   NGi,
   NGrid,
-  NEmpty,
-  NSpin,
   useMessage
 } from 'naive-ui'
 import { useMobile } from '@/composables/useMobile'
@@ -27,6 +27,7 @@ const convs = useConversationsStore()
 
 const agents = ref([])
 const loading = ref(false)
+const loadError = ref('')
 const modalVisible = ref(false)
 const editing = ref(null)
 const formValue = ref({ name: '', system_prompt: '', deep_mode: false, temperature: null, max_tokens: null, thinking: true })
@@ -42,9 +43,13 @@ async function fetchAgents() {
     const res = await api.get('/api/agents')
     if (my !== listSeq) return
     agents.value = res.agents || []
+    loadError.value = ''
   } catch (e) {
     if (my !== listSeq) return
-    message.error('加载智能体列表失败')
+    console.error('Failed to load agents', e)
+    const msg = errorMessage(e, '加载智能体列表失败')
+    if (!agents.value.length) loadError.value = msg
+    else message.error(msg)
   } finally {
     if (my === listSeq) loading.value = false
   }
@@ -116,7 +121,7 @@ async function handleSubmit() {
     modalVisible.value = false
     fetchAgents()
   } catch (e) {
-    message.error('操作失败')
+    message.error(errorMessage(e, '操作失败'))
   } finally {
     submitting.value = false
   }
@@ -128,7 +133,7 @@ async function handleDelete(agent) {
     message.success('删除成功')
     fetchAgents()
   } catch (e) {
-    message.error('删除失败')
+    message.error(errorMessage(e, '删除失败'))
   }
 }
 
@@ -138,7 +143,7 @@ async function handleStartChat(agent) {
     router.push(`/chat/${conv.id}`)
   } catch (e) {
     console.error('Failed to create conversation', e)
-    message.error('创建对话失败')
+    message.error(errorMessage(e, '创建对话失败'))
   }
 }
 
@@ -168,8 +173,14 @@ onMounted(fetchAgents)
           </button>
         </template>
       </PageHeader>
-      <NSpin :show="loading">
-        <NGrid v-if="agents.length > 0" :cols="isMobile ? 1 : 3" :x-gap="16" :y-gap="16">
+      <DataState
+        :loading="loading"
+        :error="loadError"
+        :empty="!agents.length"
+        empty-text="还没有智能体"
+        @retry="fetchAgents"
+      >
+        <NGrid :cols="isMobile ? 1 : 3" :x-gap="16" :y-gap="16">
           <NGi v-for="agent in agents" :key="agent.id">
             <ListItemCard
               :title="agent.name"
@@ -181,8 +192,7 @@ onMounted(fetchAgents)
             />
           </NGi>
         </NGrid>
-        <NEmpty v-else description="还没有智能体" />
-      </NSpin>
+      </DataState>
     </div>
 
     <NModal v-model:show="modalVisible" :title="editing ? '编辑智能体' : '创建智能体'" preset="card" style="width: 560px;">

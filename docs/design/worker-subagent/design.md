@@ -384,3 +384,10 @@ worker 协议影响 SSE `subagent` 事件与 task 卡片。用户在场 → 手�
 - `browserPlaybook` 改为：默认只操作本任务自己的标签（`list_tabs` 的 `ownerKind=mine`）；用户明确要求使用其标签或 `task_brief` 指定用户标签页 tabId 时直接用该 tabId（读免费、首次写/交互弹一次授权确认、同一对话内该标签免再确认、不关闭用户标签）；搜索/查资料先 `web.search` 再 `web.fetch`，只有需要 JS 渲染/登录态/交互才 `browser.open`，不默认打开搜索引擎结果页。
 - 主循环函数级白名单只放行只读 `browser.list_tabs`（用于取 `ownerKind=user` tabId 写进 `task.known_context`）；其余 browser 函数与写操作仍不可见/不可执行，plan 模式继续拦 `list_tabs`。
 - 用户标签写授权客户端缓存粒度改为 `(父对话 conversationId, tabId)` 对话级，首次确认仍 mandatory 优先 fullTrust。见 `docs/design/mac-apps/browser-user-tab/design.md`。
+
+## 17. 后续变更（2026-12-21）：主循环能力目录与 worker 组单一事实源
+
+- 主循环「工具使用」段改为注入由 registry 生成的层级能力目录（`### 通过 task 使用的工具组` → `#### 组（组说明）` → `- 工具：Catalog().ShortDesc`，无函数名/参数 schema），主循环请求体工具集仍固定；plan/work system prompt 字节一致。见 `docs/design/tool-capability-catalog/design.md`。
+- worker 组的 server 工具成员不再由 `workerGroupSpecs[].serverTools` 手写，改由 `tool.CatalogEntry.Groups` 推导（registry `WorkerToolsForGroups`）；`WorkerGroupMeta` 持有 Label / RequiresClient / ClientWhitelist / ClientTools，`workerGroupSpecs` 只留 playbook。新增/修改工具能力只改工具自身 `Catalog()`，启动校验（`ValidateAll`，含 `InitAgents` 注册 `task` 后二次校验）防漂移。
+- `browser` 组的 `web` 成员由 `web.Catalog().Groups = ["content","browser"]` 决定（原 §16 的 `serverTools` 描述已迁移到 `CatalogEntry.Groups`）。
+- `subagentPriorityRule` / `TaskTool.Description` 清理手写能力枚举；`profile` 补齐 `Catalog()`（hidden 但 worker 可见并在目录列出）。无 schema/配置/DB/执行语义变更。

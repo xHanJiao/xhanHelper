@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -12,6 +13,27 @@ import (
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 )
+
+type apiErrorBody struct {
+	Status    string          `json:"status"`
+	ErrorCode int             `json:"errorCode"`
+	ErrMsg    string          `json:"errMsg"`
+	Data      json.RawMessage `json:"data"`
+}
+
+func assertAPIError(t *testing.T, w *httptest.ResponseRecorder, code int, errMsg string) {
+	t.Helper()
+	if w.Code != code {
+		t.Fatalf("HTTP = %d, want %d; body=%s", w.Code, code, w.Body.String())
+	}
+	var body apiErrorBody
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode error body: %v; body=%s", err, w.Body.String())
+	}
+	if body.Status != "error" || body.ErrorCode != code || body.ErrMsg != errMsg || string(body.Data) != "null" {
+		t.Fatalf("error body = %+v (data=%s), want status=error code=%d errMsg=%q data=null", body, body.Data, code, errMsg)
+	}
+}
 
 func TestDocumentHandler_ListAndTags(t *testing.T) {
 	gin.SetMode(gin.TestMode)
@@ -55,9 +77,7 @@ func TestDocumentHandler_ListAndTags(t *testing.T) {
 
 	c, w = newCtrlContext(http.MethodGet, "/api/documents?audience=bad", "", nil)
 	h.ListDocuments(c)
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("非法 audience = %d", w.Code)
-	}
+	assertAPIError(t, w, http.StatusBadRequest, "audience 必须为 finished / internal / all")
 
 	c, w = newCtrlContext(http.MethodGet, "/api/documents/tags", "", nil)
 	h.ListDocumentTags(c)
@@ -78,9 +98,7 @@ func TestDocumentHandler_ListAndTags(t *testing.T) {
 
 	c, w = newCtrlContext(http.MethodGet, "/api/documents/tags?audience=bad", "", nil)
 	h.ListDocumentTags(c)
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("标签非法 audience = %d", w.Code)
-	}
+	assertAPIError(t, w, http.StatusBadRequest, "audience 必须为 finished / internal / all")
 }
 
 func TestDocumentHandler_GetAndTrash(t *testing.T) {
@@ -106,9 +124,7 @@ func TestDocumentHandler_GetAndTrash(t *testing.T) {
 	}
 	c, w = newCtrlContext(http.MethodGet, "/api/documents/nope", "", gin.Params{{Key: "id", Value: "nope"}})
 	h.GetDocument(c)
-	if w.Code != http.StatusNotFound {
-		t.Fatalf("GetDocument 不存在 = %d", w.Code)
-	}
+	assertAPIError(t, w, http.StatusNotFound, "文档不存在")
 
 	c, w = newCtrlContext(http.MethodDelete, "/api/documents/d1", "", gin.Params{{Key: "id", Value: "d1"}})
 	h.DeleteDocument(c)
@@ -117,9 +133,7 @@ func TestDocumentHandler_GetAndTrash(t *testing.T) {
 	}
 	c, w = newCtrlContext(http.MethodDelete, "/api/documents/d1", "", gin.Params{{Key: "id", Value: "d1"}})
 	h.DeleteDocument(c)
-	if w.Code != http.StatusNotFound {
-		t.Fatalf("重复删除 = %d", w.Code)
-	}
+	assertAPIError(t, w, http.StatusNotFound, "文档不存在")
 
 	c, w = newCtrlContext(http.MethodGet, "/api/documents/trash", "", nil)
 	h.ListTrashDocuments(c)
@@ -129,9 +143,7 @@ func TestDocumentHandler_GetAndTrash(t *testing.T) {
 
 	c, w = newCtrlContext(http.MethodPost, "/api/documents/nope/restore", "", gin.Params{{Key: "id", Value: "nope"}})
 	h.RestoreDocument(c)
-	if w.Code != http.StatusNotFound {
-		t.Fatalf("Restore 不存在 = %d", w.Code)
-	}
+	assertAPIError(t, w, http.StatusNotFound, "回收站里没有这篇文档")
 	c, w = newCtrlContext(http.MethodPost, "/api/documents/d1/restore", "", gin.Params{{Key: "id", Value: "d1"}})
 	h.RestoreDocument(c)
 	if w.Code != http.StatusOK {
@@ -161,6 +173,22 @@ func TestDocumentHandler_GetAndTrash(t *testing.T) {
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"purged":2`) {
 		t.Fatalf("PurgeAll = %d %s", w.Code, w.Body.String())
 	}
+}
+
+func TestDocumentHandler_ListDBErrorFormat(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := newCtrlTestDB(t, &model.Document{})
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sqlDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+	h := NewDocumentHandler(service.NewDocumentRepo(db))
+	c, w := newCtrlContext(http.MethodGet, "/api/documents?limit=10", "", nil)
+	h.ListDocuments(c)
+	assertAPIError(t, w, http.StatusInternalServerError, "查询文档列表失败")
 }
 
 func TestDocumentHelpers(t *testing.T) {

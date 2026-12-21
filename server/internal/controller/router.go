@@ -13,6 +13,7 @@ import (
 	"xhan-helper/internal/agent"
 	"xhan-helper/internal/backup"
 	"xhan-helper/internal/config"
+	"xhan-helper/internal/middleware"
 	"xhan-helper/internal/monitor"
 	"xhan-helper/internal/service"
 	"xhan-helper/internal/tips"
@@ -75,6 +76,8 @@ func NewRouter(rc *RouterConfig) *gin.Engine {
 	r.RedirectTrailingSlash = false
 	r.RedirectFixedPath = false
 	r.Use(gin.Logger(), gin.Recovery())
+	// 通参绑定放在 ExtraMiddleware（RequestLogger）之前，日志才能读到 rid/client/api。
+	r.Use(middleware.RequestMetaMiddleware())
 
 	for _, m := range rc.ExtraMiddleware {
 		r.Use(m)
@@ -83,10 +86,12 @@ func NewRouter(rc *RouterConfig) *gin.Engine {
 	r.Use(cors.New(cors.Config{
 		AllowOrigins:     []string{"*"},
 		AllowMethods:     []string{"GET", "POST", "PATCH", "DELETE", "OPTIONS"},
-		AllowHeaders:     []string{"Authorization", "Content-Type", "X-Request-ID"},
-		ExposeHeaders:    []string{"X-Request-ID"},
+		AllowHeaders:     []string{"Authorization", "Content-Type", "X-Request-ID", "X-API-Version", "X-Client-Platform", "X-Client-Version"},
+		ExposeHeaders:    []string{"X-Request-ID", "X-API-Version"},
 		AllowCredentials: false,
 	}))
+	// 放在 CORS 之后：预检已被 CORS 中间件直接 204，不会误拦。
+	r.Use(middleware.RequireAPIVersion())
 
 	// 无需认证 — 账号注册/登录（共享一个失败限流器，按 IP+用户名 计数）
 	authLimiter := newAuthFailureLimiter()

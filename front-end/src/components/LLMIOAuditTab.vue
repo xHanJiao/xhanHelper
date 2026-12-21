@@ -2,6 +2,8 @@
 import { ref, h, onMounted } from 'vue'
 import { NDataTable, NTag, NButton, NSelect, NInput, NSpace, NCollapse, NCollapseItem, NDrawer, NDrawerContent, NSkeleton, useMessage } from 'naive-ui'
 import { api } from '@/api/client'
+import { errorMessage } from '@/api/response'
+import DataState from '@/components/DataState.vue'
 
 const message = useMessage()
 
@@ -18,6 +20,7 @@ const categoryLabel = { post_chat: '后处理', admin: '管理', tool: '工具',
 const rows = ref([])
 const total = ref(0)
 const loading = ref(false)
+const loadError = ref('')
 const page = ref(1)
 const pageSize = 20
 const category = ref('')
@@ -32,8 +35,12 @@ async function fetchList() {
     const res = await api.get(`/api/admin/llm-io?limit=${pageSize}&offset=${offset}&category=${category.value}&conv_id=${convId.value}`)
     rows.value = res.data || []
     total.value = res.total || 0
+    loadError.value = ''
   } catch (e) {
-    message.error(`加载失败: ${e?.message || e}`)
+    console.error('[llm-io] fetchList:', e)
+    const msg = errorMessage(e, '加载调用记录失败')
+    if (!rows.value.length) loadError.value = msg
+    else message.error(msg)
   } finally {
     loading.value = false
   }
@@ -63,7 +70,8 @@ async function openDetail(row) {
   try {
     detail.value = await api.get(`/api/admin/llm-io/${row.id}`)
   } catch (e) {
-    message.error(`加载详情失败: ${e?.message || e}`)
+    console.error('[llm-io] openDetail:', e)
+    message.error(errorMessage(e, '加载详情失败'))
   } finally {
     detailLoading.value = false
   }
@@ -126,15 +134,23 @@ onMounted(fetchList)
       <span style="font-size: 12px; color: var(--color-text-muted);">共 {{ total }} 条 · 保留 7 天</span>
     </NSpace>
 
-    <NDataTable
-      :columns="columns"
-      :data="rows"
+    <DataState
       :loading="loading"
-      :row-key="r => r.id"
-      :pagination="{ page, pageSize, itemCount: total, onChange: p => { page = p; fetchList() } }"
-      :row-props="row => ({ style: 'cursor: pointer;', onClick: () => openDetail(row) })"
-      size="small"
-    />
+      :error="loadError"
+      :empty="!rows.length"
+      empty-text="暂无调用记录"
+      @retry="fetchList"
+    >
+      <NDataTable
+        :columns="columns"
+        :data="rows"
+        :loading="loading"
+        :row-key="r => r.id"
+        :pagination="{ page, pageSize, itemCount: total, onChange: p => { page = p; fetchList() } }"
+        :row-props="row => ({ style: 'cursor: pointer;', onClick: () => openDetail(row) })"
+        size="small"
+      />
+    </DataState>
 
     <NDrawer :show="!!detail" :width="720" placement="right" @update:show="v => { if (!v) detail = null }">
       <NDrawerContent v-if="detail" :title="`${detail.sub_category} · ${detail.model}`" closable>

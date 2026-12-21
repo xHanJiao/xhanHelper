@@ -14,11 +14,18 @@ type ephemeralMockTool struct {
 	name     string
 	fns      []string
 	readOnly map[string]bool
+	catalog  *tool.CatalogEntry
 }
 
 func (m *ephemeralMockTool) Name() string                   { return m.name }
 func (m *ephemeralMockTool) Description() string            { return "mock tool: " + m.name }
 func (m *ephemeralMockTool) ReadOnlyFuncs() map[string]bool { return m.readOnly }
+func (m *ephemeralMockTool) Catalog() (tool.CatalogEntry, bool) {
+	if m.catalog == nil {
+		return tool.CatalogEntry{}, false
+	}
+	return *m.catalog, true
+}
 func (m *ephemeralMockTool) Functions() []tool.FuncSchema {
 	out := make([]tool.FuncSchema, len(m.fns))
 	for i, f := range m.fns {

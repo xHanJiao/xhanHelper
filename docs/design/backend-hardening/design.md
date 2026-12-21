@@ -150,3 +150,4 @@ cd "$DEPLOY_PATH" && bash scripts/control-xhan-helper.sh
 - 2026-11-30：方案定稿，批次 1–3 实施；守护选 systemd（B），AutoMigrate 不换框架。
 - 2026-11-30：合入 `main` 后发现其已含 image-refs Release B，上线顺序补充为「回填 → 部署 → 再回填」；`make hooks` 改为复制到默认 hooks 目录，保留本机已有 `pre-commit`。
 - 2026-11-30：`activate-release.sh` 增加 activity 重建门禁（`-activity-status`）；activity 重算改为墙钟夜间窗口，见 `docs/bugs/079-activity-recompute-restart-storm.md`。
+- 2026-12-21：`X-Request-ID` 生成位置从 `RequestLogger` 迁到 `RequestMetaMiddleware`（`middleware/meta.go`），仍服务端生成、回写响应头并进访问日志，对外行为不变；详见 `docs/design/api-versioning/design.md`。

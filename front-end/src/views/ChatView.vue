@@ -76,6 +76,7 @@ import { useVoiceChat } from '@/composables/useVoiceChat'
 import { useScrollTopBar } from '@/composables/useScrollTopBar'
 import { useDevice } from '@/composables/useDevice'
 import { api } from '@/api/client'
+import { errorMessage } from '@/api/response'
 import {
   NButton,
   NTooltip,
@@ -655,7 +656,7 @@ async function loadHistory(convId, direction = 'before', cursor = null) {
   } catch (e) {
     if (isStale(seq, convId)) return false
     console.error('Failed to load history', e)
-    nMessage.error('加载历史消息失败')
+    nMessage.error(errorMessage(e, '加载历史消息失败'))
     return false
   } finally {
     // 这里只认序号：新对话分支会把 conversationId 置 null，若也按会话判过期，
@@ -1210,7 +1211,7 @@ async function toggleVoice() {
   try {
     await enterVoice()
   } catch (err) {
-    nMessage.error(`无法开始语音对话：${err?.message || '麦克风不可用'}`)
+    nMessage.error(`无法开始语音对话：${errorMessage(err, '麦克风不可用')}`)
   }
 }
 
@@ -1545,7 +1546,7 @@ async function uploadOne(item) {
   } catch (e) {
     console.error('Image upload failed', item.name, e)
     item.status = 'error'
-    item.error = e?.message || '上传失败'
+    item.error = errorMessage(e, '上传失败')
   }
 }
 
@@ -1638,7 +1639,7 @@ async function toggleMode() {
     nMessage.info(hint)
   } catch (e) {
     console.error('Failed to switch conversation mode', e)
-    nMessage.error(e?.message || '切换模式失败')
+    nMessage.error(errorMessage(e, '切换模式失败'))
   }
 }
 

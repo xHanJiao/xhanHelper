@@ -43,6 +43,7 @@ func (t *GetSummaryTool) Catalog() (CatalogEntry, bool) {
 	return CatalogEntry{
 		ShortDesc: "对话摘要。按时间/ID 查过去聊了什么。",
 		Funcs:     []string{"get_summary", "query_by_time"},
+		Groups:    []string{WorkerGroupRetrieval},
 	}, true
 }
 

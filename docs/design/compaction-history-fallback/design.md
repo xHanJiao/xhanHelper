@@ -428,3 +428,8 @@ func (o *Orchestrator) LoadHistory(ctx, in HistoryLoadInput) (HistoryLoadResult,
 ### 第 6 轮（reviewer 子智能体，2026-12-20 最终确认）：VERDICT: PASS
 
 复核第 5 轮 2 个 P3 修订后回报「未发现问题」，设计评审通过，无遗留问题。
+
+## 11. 后续变更（2026-12-21）：补齐「做 HTML 走灵阅工具」能力提示
+
+- 落实 §0.4 非目标中留待另开一轮的「做 HTML 应走灵阅 html 工具而非本地文件」：主循环「工具使用」段注入由 registry 生成的 worker 能力目录，含 `html` 工具 ShortDesc「灵阅…产出 artifact_id，不是本地 .html 文件」；`subagentPriorityRule` / `TaskTool.Description` 不再手写能力清单。见 `docs/design/tool-capability-catalog/design.md`。
+- 无 schema/配置/DB/历史加载/compaction 语义变更。

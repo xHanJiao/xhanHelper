@@ -3,6 +3,7 @@ import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { NCard, NSpin, NSelect, NTabs, NTabPane } from 'naive-ui'
 import { Chart, registerables } from 'chart.js'
 import { api } from '@/api/client'
+import { errorMessage } from '@/api/response'
 import PageTopBar from '@/components/PageTopBar.vue'
 import CostCenterTab from '@/components/CostCenterTab.vue'
 import LLMIOAuditTab from '@/components/LLMIOAuditTab.vue'
@@ -62,7 +63,7 @@ async function fetchHealth() {
     error.value = null
     lastUpdated.value = new Date().toLocaleTimeString('zh-CN', { hour12: false })
   } catch (e) {
-    error.value = e.message || '获取失败'
+    error.value = errorMessage(e, '获取失败')
   }
 }
 
@@ -89,7 +90,7 @@ async function fetchOverviewCost() {
     costError.value = ''
   } catch (e) {
     console.error('[admin] overview cost:', e)
-    costError.value = e.message || '获取失败'
+    costError.value = errorMessage(e, '获取失败')
   }
 }
 

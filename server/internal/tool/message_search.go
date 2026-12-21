@@ -56,6 +56,7 @@ func (t *MessageSearchTool) Catalog() (CatalogEntry, bool) {
 		ShortDesc: "历史消息。按时间/ID 精确查。语义/关键词检索走 unified_search。",
 		Funcs:     []string{"search_by_time", "search_by_range"},
 		Others:    "按ID查、统计数量 等",
+		Groups:    []string{WorkerGroupRetrieval},
 	}, true
 }
 

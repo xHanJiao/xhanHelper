@@ -2,6 +2,8 @@
 import { ref, computed, onMounted, h } from 'vue'
 import { NButton, NInput, NForm, NFormItem, NDataTable, NPagination, NCard, NSelect, NPopconfirm, NModal, useMessage } from 'naive-ui'
 import { api } from '@/api/client'
+import { errorMessage } from '@/api/response'
+import DataState from '@/components/DataState.vue'
 import PageTopBar from '@/components/PageTopBar.vue'
 
 const message = useMessage()
@@ -18,6 +20,7 @@ const total = ref(0)
 const page = ref(1)
 const pageSize = 20
 const loading = ref(false)
+const loadError = ref('')
 const statsDays = ref(3)
 const resetingId = ref('')
 const newPassword = ref('')
@@ -51,7 +54,7 @@ async function handleCreate() {
     page.value = 1
     fetchUsers()
   } catch (e) {
-    message.error(e?.message || '创建失败')
+    message.error(errorMessage(e, '创建失败'))
   } finally {
     creating.value = false
   }
@@ -64,8 +67,12 @@ async function fetchUsers() {
     const res = await api.get(`/api/admin/users?offset=${offset}&limit=${pageSize}&days=${statsDays.value}`)
     users.value = res.users || []
     total.value = res.total_count || 0
+    loadError.value = ''
   } catch (e) {
-    message.error(e?.message || '获取用户列表失败')
+    console.error('Failed to load users', e)
+    const msg = errorMessage(e, '获取用户列表失败')
+    if (!users.value.length) loadError.value = msg
+    else message.error(msg)
   } finally {
     loading.value = false
   }
@@ -78,7 +85,7 @@ async function handleResetPassword(row) {
     newPassword.value = res.new_password
     showPasswordModal.value = true
   } catch (e) {
-    message.error(e?.message || '重置失败')
+    message.error(errorMessage(e, '重置失败'))
   } finally {
     resetingId.value = ''
   }
@@ -183,13 +190,21 @@ const columns = computed(() => [
             />
           </div>
         </template>
-        <NDataTable
-          :columns="columns"
-          :data="users"
+        <DataState
           :loading="loading"
-          :bordered="false"
-          size="small"
-        />
+          :error="loadError"
+          :empty="!users.length"
+          empty-text="暂无用户"
+          @retry="fetchUsers"
+        >
+          <NDataTable
+            :columns="columns"
+            :data="users"
+            :loading="loading"
+            :bordered="false"
+            size="small"
+          />
+        </DataState>
         <div v-if="total > pageSize" style="margin-top: var(--space-md); display: flex; justify-content: center;">
           <NPagination
             :page="page"

@@ -92,6 +92,9 @@ func TestToolRulesPlacement(t *testing.T) {
 	if toolIdx < 0 {
 		t.Fatal("缺少工具使用章节")
 	}
+	if !strings.Contains(work.Prompt[toolIdx:], "### 通过 task 使用的工具组") {
+		t.Error("工具使用章节应包含生成的工具组能力目录")
+	}
 	for _, title := range []string{"## 子任务优先", "## 事件全貌", "## 用户信息深挖"} {
 		idx := strings.Index(work.Prompt, title)
 		if idx < 0 {
@@ -230,6 +233,9 @@ func (f *planBuildFakeTool) Functions() []tool.FuncSchema {
 	}
 }
 func (f *planBuildFakeTool) ReadOnlyFuncs() map[string]bool { return map[string]bool{"read_fn": true} }
+func (f *planBuildFakeTool) Catalog() (tool.CatalogEntry, bool) {
+	return tool.CatalogEntry{ShortDesc: "fake capability", Funcs: []string{"read_fn"}, Groups: []string{tool.WorkerGroupRetrieval}}, true
+}
 func (f *planBuildFakeTool) Execute(_ *tool.ExecuteContext, _ string, _ json.RawMessage) *tool.Result {
 	return &tool.Result{Success: true}
 }
@@ -246,6 +252,9 @@ func TestBuild_PlanAndWorkShareSamePromptBytes(t *testing.T) {
 	}
 	if !strings.Contains(work.Prompt, "## 工具使用") || !strings.Contains(work.Prompt, "task") || !strings.Contains(work.Prompt, "retrieval") {
 		t.Error("work 模式应提示固定工具集与 task 工具组")
+	}
+	if !strings.Contains(work.Prompt, "### 通过 task 使用的工具组") || !strings.Contains(work.Prompt, "- fake_tool：fake capability") {
+		t.Error("work 模式应包含由 registry 生成的能力目录")
 	}
 	if strings.Contains(work.Prompt, "read_fn") || strings.Contains(work.Prompt, "write_fn") {
 		t.Error("work 模式不应再注入完整工具目录")

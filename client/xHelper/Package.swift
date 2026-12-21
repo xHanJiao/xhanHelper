@@ -136,6 +136,7 @@ let package = Package(
                 "Services/SSELineDecoder.swift",
                 // SSE 连接层：正常关闭但没终帧时要回调 onComplete（断线兜底的判定在这里）。
                 "Services/SSEClient.swift",
+                "Services/APIRequest.swift",
             ]
         ),
         .testTarget(

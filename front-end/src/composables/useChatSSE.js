@@ -4,7 +4,7 @@ import { useConversationsStore } from '@/stores/conversations'
 import { useAuthStore } from '@/stores/auth'
 import { api } from '@/api/client'
 import { saveUnsentDraft } from '@/utils/unsentDraft'
-import { createIdleWatchdog, createSSEParser } from '@/utils/sse'
+import { createIdleWatchdog, createSSEParser, isNetworkError, classifyStreamError } from '@/utils/sse'
 import {
   applyImageCardEvent,
   applyImageToolResult,
@@ -42,19 +42,6 @@ function safeJSON(raw) {
     console.warn('parse tool args failed', e)
     return {}
   }
-}
-
-// 网络层失败的判定：fetch 被掐（iOS 挂起/断网）在 WebKit 是 TypeError + "Load failed"，
-// Chrome 是 "Failed to fetch"。这不是「服务出错」，不该把英文原文丢给用户。
-function isNetworkError(err) {
-  return err?.name === 'TypeError'
-}
-
-// 失败 → 给用户看的文案 + 错误类别（'network' 才能被「拉历史成功」清掉）
-function classifyError(err) {
-  if (isNetworkError(err)) return { message: '网络连接失败，请重试', kind: 'network' }
-  if (String(err?.message || '').startsWith('HTTP ')) return { message: '服务暂时不可用，请重试', kind: 'server' }
-  return { message: err?.message || '网络连接失败，请重试', kind: 'network' }
 }
 
 export function useChatSSE() {
@@ -233,15 +220,6 @@ export function useChatSSE() {
       }
       if (voiceMode) body.voice_mode = true
       const res = await api.stream('/api/chat', body, controller.signal)
-
-      if (!res.ok) {
-        if (res.status === 401) {
-          expireSession(message, attachments)
-          return
-        }
-        throw new Error(`HTTP ${res.status}`)
-      }
-
       await parseSSEStream(res, controller, watchdog)
     } catch (err) {
       // 用户点「停止」、看门狗超时、旧流被续流取代：都不该再碰当前状态
@@ -258,7 +236,7 @@ export function useChatSSE() {
         return
       }
       console.error('Chat error', err)
-      const { message: text, kind } = classifyError(err)
+      const { message: text, kind } = classifyStreamError(err)
       failStream(text, kind)
     } finally {
       watchdog.stop()
@@ -298,13 +276,12 @@ export function useChatSSE() {
       const path = `/api/chat/stream?conversation_id=${encodeURIComponent(conversationId)}` +
         `&turn=${encodeURIComponent(lastTurnId)}&from=${from}`
       const res = await api.streamGet(path, controller.signal)
-      // 旧后端没有续传能力：优雅降级成「拉历史」，不弹错
-      if (res.status === 404 || res.status === 501) return 'unsupported'
-      if (!res.ok) throw new Error(`HTTP ${res.status}`)
       await parseSSEStream(res, controller, watchdog)
       return streamOutcome || 'closed'
     } catch (err) {
       if (err.name === 'AbortError' || !isCurrent(controller)) return 'aborted'
+      // 旧后端没有续传能力：优雅降级成「拉历史」，不弹错
+      if (err?.name === 'ApiError' && (err.code === 404 || err.code === 501)) return 'unsupported'
       if (err.name === 'AuthError') {
         expireSession(null)
         return 'aborted'
@@ -316,7 +293,7 @@ export function useChatSSE() {
         return 'suspended'
       }
       // 半截内容不能因为续传失败就消失：收尾成普通消息，再露出可重试的错误
-      const { message: text, kind } = classifyError(err)
+      const { message: text, kind } = classifyStreamError(err)
       failStream(text, kind)
       return 'failed'
     } finally {

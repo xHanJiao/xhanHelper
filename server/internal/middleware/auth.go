@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"net/http"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -45,7 +44,7 @@ func Auth(userRepo *service.UserRepo, local LocalAuth, releaseMode bool) gin.Han
 			via = "cookie"
 		}
 		secure := CookieSecure(c, releaseMode)
-		if via == "cookie" && isMutatingMethod(c.Request.Method) && !sameOriginRequest(c) {
+		if via == "cookie" && !sameOriginRequest(c) {
 			view.JSONError(c, 403, "cross-origin request rejected")
 			return
 		}
@@ -103,13 +102,4 @@ func Auth(userRepo *service.UserRepo, local LocalAuth, releaseMode bool) gin.Han
 		c.Set(AuthViaKey, via)
 		c.Next()
 	}
-}
-
-// isMutatingMethod Cookie 认证下需要校验同源 Origin 的写方法。
-func isMutatingMethod(method string) bool {
-	switch method {
-	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
-		return true
-	}
-	return false
 }

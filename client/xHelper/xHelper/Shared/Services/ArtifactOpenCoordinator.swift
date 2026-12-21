@@ -5,11 +5,11 @@ import AppKit
 import UniformTypeIdentifiers
 #endif
 
-/// iOS sheet 的展示数据。`html` 已注入版式基线（`HTMLArtifactView` 不再自己注入）。
+/// iOS sheet 的展示数据。`spec` 已按页面策略准备好（基线占位已填、effectiveJS 已按在线/离线裁决）。
 struct OpenedArtifactPage: Identifiable {
     let id: String
     let title: String
-    let html: String
+    let spec: ArtifactRenderSpec
 }
 
 /// 打开一条 HTML 产物：拉正文 → 在右栏开 tab（macOS）/ sheet（iOS）。
@@ -111,36 +111,57 @@ final class ArtifactOpenCoordinator: ObservableObject {
             rs.activateTab(id: tabID, inRightPane: rs.splitTabIds.contains(tabID))
             return
         }
-        // 有缓存就先秒开（随后条件请求确认/更新）；没缓存才挂骨架
+        // 有缓存就先秒开（离线缓存一律禁 JS 静态展示）；随后条件请求确认/更新（在线以最新 API 为准）
         let cached = ArtifactHTMLCache.shared.load(id: id)
+        let cachedSpec = cached.map { Self.offlineSpec(from: $0) }
         rs.openTab(
             id: tabID,
             title: title,
             icon: "doc.richtext",
-            content: tabContent(id: id, title: title, html: cached.map { injectingBaseline($0.html) }),
+            content: tabContent(id: id, title: title, spec: cachedSpec),
             kind: .artifact
         )
         #else
-        // iOS：有缓存就先弹 sheet（无骨架），条件请求随后确认/更新
+        // iOS：有缓存就先弹 sheet（无骨架），离线一律禁 JS；在线以最新 API 为准
         let cached = ArtifactHTMLCache.shared.load(id: id)
         if let cached {
-            presented = OpenedArtifactPage(id: id, title: title, html: injectingBaseline(cached.html))
+            presented = OpenedArtifactPage(id: id, title: title, spec: Self.offlineSpec(from: cached))
         }
         #endif
         Task { await load(id: id, title: title, tabID: tabID, cached: cached) }
     }
 
+    private static func meta(from entry: ArtifactHTMLCache.Entry) -> ArtifactHTMLMeta {
+        ArtifactHTMLMeta(policyVersion: entry.policyVersion, effectiveJS: entry.effectiveJS,
+                         imageIDs: entry.imageIDs, etag: entry.etag)
+    }
+
+    /// 离线缓存：一律禁 JS（静态展示）；在线时由 load 用服务端最新元数据重建 spec。
+    private static func offlineSpec(from entry: ArtifactHTMLCache.Entry) -> ArtifactRenderSpec {
+        ArtifactHTMLPolicy.displaySpec(html: entry.html, meta: meta(from: entry), online: false)
+    }
+
     private func load(id: String, title: String, tabID: String, cached: ArtifactHTMLCache.Entry?) async {
         do {
-            let resp = try await api.fetchArtifactHTML(id: id, etag: cached?.etag)
-            if resp.notModified, cached != nil {
-                // 打开时已经把缓存画上去了；304 说明内容没变，不重建 WebView（免得白闪一下）
+            let cachedMeta = cached.map { Self.meta(from: $0) }
+            let resp = try await api.fetchArtifactHTML(id: id, etag: cached?.etag, cachedMeta: cachedMeta)
+            if resp.notModified, let cached {
+                let meta = resp.meta
+                do {
+                    try ArtifactHTMLCache.shared.store(id: id, html: cached.html, etag: meta.etag ?? cached.etag,
+                                                       policyVersion: meta.policyVersion, effectiveJS: meta.effectiveJS,
+                                                       imageIDs: meta.imageIDs)
+                } catch {
+                    LogBuffer.shared.error("ArtifactOpenCoordinator.cache(304) id=\(id): \(error)")
+                }
                 ArtifactHTMLCache.shared.touch(id: id)
+                let spec = ArtifactHTMLPolicy.displaySpec(html: cached.html, meta: meta, online: true)
+                show(id: id, title: title, tabID: tabID, spec: spec)
                 LogBuffer.shared.diag("[artifact] id=\(id) cache=hit etag=304")
                 return
             }
             var fresh: String
-            var etag = resp.etag
+            var meta = resp.meta
             if let html = resp.html {
                 fresh = html
                 let state = cached == nil ? "miss" : "stale"
@@ -153,16 +174,19 @@ final class ArtifactOpenCoordinator: ObservableObject {
                         userInfo: [NSLocalizedDescriptionKey: "正文为空"])
                 }
                 fresh = html
-                etag = full.etag
+                meta = full.meta
                 LogBuffer.shared.diag("[artifact] id=\(id) cache=refetch bytes=\(html.utf8.count)")
             }
             do {
-                try ArtifactHTMLCache.shared.store(id: id, html: fresh, etag: etag)
+                try ArtifactHTMLCache.shared.store(id: id, html: fresh, etag: meta.etag,
+                                                   policyVersion: meta.policyVersion, effectiveJS: meta.effectiveJS,
+                                                   imageIDs: meta.imageIDs)
             } catch {
                 // 缓存失败不影响本次展示，下次退回完整下载
                 LogBuffer.shared.error("ArtifactOpenCoordinator.cache id=\(id): \(error)")
             }
-            show(id: id, title: title, tabID: tabID, html: fresh)
+            let spec = ArtifactHTMLPolicy.displaySpec(html: fresh, meta: meta, online: true)
+            show(id: id, title: title, tabID: tabID, spec: spec)
         } catch {
             let ns = error as NSError
             if ns.code == 404 {
@@ -191,10 +215,10 @@ final class ArtifactOpenCoordinator: ObservableObject {
         }
     }
 
-    /// tab 内容（macOS）：必带左栏换篇（骨架态也一样，见 `ArtifactDetailView(html: nil)`）。
+    /// tab 内容（macOS）：必带左栏换篇（骨架态也一样，见 `ArtifactDetailView(spec: nil)`）。
     #if os(macOS)
-    private func tabContent(id: String, title: String, html: String?) -> AnyView {
-        AnyView(ArtifactDetailView(id: id, title: title, html: html, viewModel: requiredArtifactVM))
+    private func tabContent(id: String, title: String, spec: ArtifactRenderSpec?) -> AnyView {
+        AnyView(ArtifactDetailView(id: id, title: title, spec: spec, viewModel: requiredArtifactVM))
     }
 
     /// 必需依赖：`artifactVM` 与 `rightSidebar` 在同一处（`ContentView.onAppear`）注入，
@@ -207,17 +231,16 @@ final class ArtifactOpenCoordinator: ObservableObject {
     }
     #endif
 
-    /// 版式基线只在这里注入一次，视图拿到的就是最终要渲染的字符串。
-    private func show(id: String, title: String, tabID: String, html: String) {
-        let page = injectingBaseline(html)
+    /// spec 已经按策略填好基线占位 / 裁决好 effectiveJS，视图拿到的就是最终要渲染的内容。
+    private func show(id: String, title: String, tabID: String, spec: ArtifactRenderSpec) {
         #if os(macOS)
         rightSidebar?.updateTabTitle(id: tabID, title: title)
         rightSidebar?.updateTabContent(
             id: tabID,
-            content: tabContent(id: id, title: title, html: page)
+            content: tabContent(id: id, title: title, spec: spec)
         )
         #else
-        presented = OpenedArtifactPage(id: id, title: title, html: page)
+        presented = OpenedArtifactPage(id: id, title: title, spec: spec)
         #endif
     }
 
@@ -299,15 +322,13 @@ final class ArtifactOpenCoordinator: ObservableObject {
     }
 
     #if os(macOS)
-    /// 下载正文为 `.html` 单文件：列表接口不含正文，先按 id 拉。
-    /// 顺序是**先弹保存面板再拉正文**（对齐 `DocumentSelectionCoordinator.download`）：
-    /// 大页面（内联多图能到 8MB）先静默拉几秒再弹面板，看起来像点了没反应。
-    /// 落盘的内容走 `injectingBaseline`——与右栏同一份版式基线，否则 Safari 打开就是 Times + 零边距。
+    /// 下载正文为 `.html` 单文件：走 `?static=1` 无脚本静态变体（已填基线、内联图片、静态 CSP），
+    /// 不把可执行 V1 HTML 原样落到 file://。
     func downloadHTML(id: String, title: String) async {
         guard let url = saveURL(title: title, ext: "html", contentType: .html) else { return }
         do {
-            let html = try await api.getArtifact(id: id, inline: true).html
-            try injectingBaseline(html).write(to: url, atomically: true, encoding: .utf8)
+            let html = try await api.getArtifact(id: id, staticVariant: true).html
+            try html.write(to: url, atomically: true, encoding: .utf8)
             ToastCenter.shared.show("已下载 \(url.lastPathComponent)")
         } catch {
             LogBuffer.shared.error("ArtifactOpenCoordinator.downloadHTML id=\(id): \(error)")
@@ -315,14 +336,12 @@ final class ArtifactOpenCoordinator: ObservableObject {
         }
     }
 
-    /// 导出正文为排版 PDF：复用 `DocumentPDFExporter` 的打印分页（与文档导出同一条管线）。
-    /// 同样先面板后拉正文；`waitForImages` 让打印前等内联 base64 大图解码完（见 `exportHTML`）。
+    /// 导出正文为排版 PDF：同样走 `?static=1` 无脚本静态变体；PDF 离屏 WebView 禁 JS + 导航守卫。
     func exportPDF(id: String, title: String) async {
         guard let url = saveURL(title: title, ext: "pdf", contentType: .pdf) else { return }
         do {
-            let html = try await api.getArtifact(id: id, inline: true).html
-            // 与屏幕同一份版式基线，否则 PDF 和右栏观感不一致
-            try await DocumentPDFExporter.exportHTML(injectingBaseline(html), to: url)
+            let html = try await api.getArtifact(id: id, staticVariant: true).html
+            try await DocumentPDFExporter.exportHTML(html, to: url)
             ToastCenter.shared.show("已导出 \(url.lastPathComponent)")
         } catch {
             LogBuffer.shared.error("ArtifactOpenCoordinator.exportPDF id=\(id): \(error)")

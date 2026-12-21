@@ -76,6 +76,47 @@ final class ArtifactHTMLCacheTests: XCTestCase {
         XCTAssertEqual(cache.load(id: "a2")?.html, "<html>二</html>")
     }
 
+    // S-08：缓存 entry 存 policy_version / effective_js / image_ids；v0/缺省回退禁 JS。
+    func testStoreLoadPolicyMetadata() throws {
+        let cache = ArtifactHTMLCache(dir: dir)
+        let img = "123e4567-e89b-42d3-a456-426614174000"
+        try cache.store(id: "v1", html: "<html>v1</html>", etag: "\"e1\"",
+                        policyVersion: 1, effectiveJS: true, imageIDs: [img])
+        let e = try XCTUnwrap(cache.load(id: "v1"))
+        XCTAssertEqual(e.html, "<html>v1</html>")
+        XCTAssertEqual(e.etag, "\"e1\"")
+        XCTAssertEqual(e.policyVersion, 1)
+        XCTAssertTrue(e.effectiveJS)
+        XCTAssertEqual(e.imageIDs, [img])
+
+        // v0 写覆盖：元数据清理，即使传了 effectiveJS=true 也按禁 JS
+        try cache.store(id: "v1", html: "<html>v0</html>", etag: nil, policyVersion: 0, effectiveJS: true, imageIDs: [])
+        let e0 = try XCTUnwrap(cache.load(id: "v1"))
+        XCTAssertEqual(e0.policyVersion, 0)
+        XCTAssertFalse(e0.effectiveJS)
+        XCTAssertTrue(e0.imageIDs.isEmpty)
+        XCTAssertNil(e0.etag)
+
+        // 旧缓存（无 .meta）按 0/false/空处理
+        try "<html>legacy</html>".write(to: dir.appendingPathComponent("legacy.html"), atomically: true, encoding: .utf8)
+        let legacy = try XCTUnwrap(cache.load(id: "legacy"))
+        XCTAssertEqual(legacy.policyVersion, 0)
+        XCTAssertFalse(legacy.effectiveJS)
+        XCTAssertTrue(legacy.imageIDs.isEmpty)
+
+        // 坏 meta 安全降级（v0/禁 JS/空白名单）
+        try Data("not json".utf8).write(to: dir.appendingPathComponent("v1.meta"))
+        let broken = try XCTUnwrap(cache.load(id: "v1"))
+        XCTAssertEqual(broken.policyVersion, 0)
+        XCTAssertFalse(broken.effectiveJS)
+        XCTAssertTrue(broken.imageIDs.isEmpty)
+
+        // remove / touch 覆盖 meta 文件
+        cache.remove(ids: ["v1"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("v1.meta").path))
+        XCTAssertNil(cache.load(id: "v1"))
+    }
+
     func testRejectsUnsafeID() throws {
         let cache = ArtifactHTMLCache(dir: dir)
 

@@ -30,12 +30,13 @@ func RequestLogger(toolLogger *log.Logger) gin.HandlerFunc {
 		api := metaLogAPIVersion(meta)
 		client := metaLogClient(meta)
 
+		safePath, safeQuery := sanitizeLogRequest(c.Request.URL.Path, c.Request.URL.RawQuery)
 		if strings.Contains(c.Writer.Header().Get("Content-Type"), "text/event-stream") {
 			toolLogger.Printf("[sse] %s %s rid=%s api=%s client=%s status=%d duration=%dms body=%s",
-				c.Request.Method, c.Request.URL.Path, requestID, api, client, status, duration, reqBody)
+				c.Request.Method, safePath, requestID, api, client, status, duration, reqBody)
 		} else {
 			toolLogger.Printf("[http] %s %s rid=%s api=%s client=%s status=%d duration=%dms query=%q body=%s",
-				c.Request.Method, c.Request.URL.Path, requestID, api, client, status, duration, c.Request.URL.RawQuery, reqBody)
+				c.Request.Method, safePath, requestID, api, client, status, duration, safeQuery, reqBody)
 		}
 	}
 }
@@ -92,4 +93,28 @@ func isTextualContentType(ct string) bool {
 		}
 	}
 	return false
+}
+
+// sanitizeLogRequest — 日志脱敏（设计 I-16）：
+//   - 内容域端点 /a、/s：只记 $uri，不记 query（token 只在 query）
+//   - /api/share/*：路径里的 token 段打码，不记 query
+//   - 其它路径原样
+func sanitizeLogRequest(path, rawQuery string) (string, string) {
+	if path == "/a" || strings.HasPrefix(path, "/a/") || path == "/s" || strings.HasPrefix(path, "/s/") {
+		return path, ""
+	}
+	if strings.HasPrefix(path, "/api/share/") {
+		parts := strings.Split(path, "/")
+		// ["", "api", "share", ...]
+		if len(parts) >= 5 && parts[3] == "artifacts" && parts[4] != "" {
+			parts[4] = "<redacted>"
+			return strings.Join(parts, "/"), ""
+		}
+		if len(parts) >= 4 && parts[3] != "" {
+			parts[3] = "<redacted>"
+			return strings.Join(parts, "/"), ""
+		}
+		return path, ""
+	}
+	return path, rawQuery
 }

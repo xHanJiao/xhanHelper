@@ -154,3 +154,37 @@ func TestRouterMetaOrderingWithRequestLogger(t *testing.T) {
 		t.Fatalf("缺头日志不符: %q", reqLog.String())
 	}
 }
+
+// 新路由走统一 X-API-Version 闸门（非法 400 / 过新 426 / 缺头按 1 进认证）。
+func TestAPIVersionGateOnImportAndRenderURL(t *testing.T) {
+	r := NewRouter(routeTestConfig())
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, "/api/documents/import"},
+		{http.MethodPost, "/api/artifacts/import"},
+		{http.MethodGet, "/api/artifacts/a1/render-url"},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		req.Header.Set("X-API-Version", "abc")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("%s %s 非法版本应 400: %d %s", tc.method, tc.path, w.Code, w.Body.String())
+		}
+		req = httptest.NewRequest(tc.method, tc.path, nil)
+		req.Header.Set("X-API-Version", "99")
+		w = httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusUpgradeRequired {
+			t.Errorf("%s %s 过新版本应 426: %d", tc.method, tc.path, w.Code)
+		}
+		req = httptest.NewRequest(tc.method, tc.path, nil)
+		w = httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusUnauthorized {
+			t.Errorf("%s %s 缺头应按 1 放行到认证 401: %d", tc.method, tc.path, w.Code)
+		}
+	}
+}

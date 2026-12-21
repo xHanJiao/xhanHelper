@@ -103,7 +103,7 @@ struct ChatView: View {
         // iOS 没有右栏：产物用整屏 sheet 展示（同一个 HTMLArtifactView）
         .sheet(item: $artifactOpener.presented) { page in
             NavigationStack {
-                HTMLArtifactView(html: page.html)
+                HTMLArtifactView(spec: page.spec)
                     .ignoresSafeArea()
                     .navigationTitle(page.title)
                     .navigationBarTitleDisplayMode(.inline)

@@ -12,7 +12,7 @@ struct ArtifactDetailView: View {
     let id: String
     let title: String
     /// nil = 正文还在路上：页面区显示骨架，但侧栏已可用（能连续点下一篇，别等几秒的静默）
-    let html: String?
+    let spec: ArtifactRenderSpec?
     /// 与浏览面板共用的灵阅列表（`ContentView` 注入 coordinator 的那份）
     @ObservedObject var viewModel: ArtifactViewModel
 
@@ -46,8 +46,8 @@ struct ArtifactDetailView: View {
     /// （侧栏上方是 tab 条，多占一步就可能被压住）。
     @ViewBuilder
     private var page: some View {
-        if let html {
-            HTMLArtifactView(html: html)
+        if let spec {
+            HTMLArtifactView(spec: spec)
                 .ignoresSafeArea()
         } else {
             ArtifactLoadingView(title: title)

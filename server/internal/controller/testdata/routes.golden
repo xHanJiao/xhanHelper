@@ -10,6 +10,7 @@ DELETE /api/images/:id
 DELETE /api/memories/:id
 DELETE /api/profile/facts/:id
 DELETE /api/prompts/:id
+GET /a/:id
 GET /api/admin/health
 GET /api/admin/users
 GET /api/agents
@@ -19,6 +20,7 @@ GET /api/annotations/:id/replies
 GET /api/artifacts
 GET /api/artifacts/:id
 GET /api/artifacts/:id/html
+GET /api/artifacts/:id/render-url
 GET /api/artifacts/tags
 GET /api/bills
 GET /api/bills/categories
@@ -56,6 +58,7 @@ GET /api/tips
 GET /api/voice/asr
 GET /api/voice/config
 GET /images/:file
+GET /s
 PATCH /api/agents/:id
 PATCH /api/annotations/:id
 PATCH /api/conversations/:id
@@ -70,6 +73,7 @@ POST /api/annotations/:id/relocate
 POST /api/annotations/:id/reply
 POST /api/artifacts/:id/share
 POST /api/artifacts/batch-delete
+POST /api/artifacts/import
 POST /api/auth/change-password
 POST /api/auth/login
 POST /api/auth/logout
@@ -85,6 +89,7 @@ POST /api/conversations/:id/restore
 POST /api/documents/:id/annotations
 POST /api/documents/:id/restore
 POST /api/documents/:id/share
+POST /api/documents/import
 POST /api/documents/trash/restore
 POST /api/images/upload
 POST /api/memories/batch

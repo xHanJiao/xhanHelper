@@ -390,7 +390,7 @@ func TestHTMLArtifactPreparePageImageErrors(t *testing.T) {
 		if err := sqlDB.Close(); err != nil {
 			t.Fatalf("close: %v", err)
 		}
-		page := `<html><body><p>` + strings.Repeat("内容", 120) + `</p><img src="image:img1"></body></html>`
+		page := `<html><body><p>` + strings.Repeat("内容", 120) + `</p><img src="image:11111111-1111-4111-8111-111111111111"></body></html>`
 		res := tl.Execute(covArtifactCtx(), "create", artArgs("页", "摘要", page))
 		if res.Success || !strings.Contains(res.Error, "查图片记录") {
 			t.Fatalf("图片记录查询失败应报错, got %+v", res)
@@ -400,12 +400,12 @@ func TestHTMLArtifactPreparePageImageErrors(t *testing.T) {
 	t.Run("image file lost", func(t *testing.T) {
 		tl, db, _, cleanup := setupArtifactTool(t)
 		defer cleanup()
-		asset := model.ImageAsset{ID: "img-nofile", UserID: "u1", Ext: "png", Mime: "image/png",
+		asset := model.ImageAsset{ID: "22222222-2222-4222-8222-222222222222", UserID: "u1", Ext: "png", Mime: "image/png",
 			Bytes: 10, Visibility: "private", Source: "upload"}
 		if err := db.Create(&asset).Error; err != nil {
 			t.Fatalf("seed asset: %v", err)
 		}
-		page := `<html><body><p>` + strings.Repeat("内容", 120) + `</p><img src="image:img-nofile"></body></html>`
+		page := `<html><body><p>` + strings.Repeat("内容", 120) + `</p><img src="image:22222222-2222-4222-8222-222222222222"></body></html>`
 		res := tl.Execute(covArtifactCtx(), "create", artArgs("页", "摘要", page))
 		if res.Success || !strings.Contains(res.Error, "文件已丢失") {
 			t.Fatalf("文件丢失应报错, got %+v", res)
@@ -562,7 +562,7 @@ func TestHTMLArtifactPatchPreparePageError(t *testing.T) {
 		"artifact_id": id,
 		"insert": []map[string]string{{
 			"after": "t1", "hash": t1.Hash,
-			"html": `<p>新块 <img src="image:no-such-image"></p>`,
+			"html": `<p>新块 <img src="image:33333333-3333-4333-8333-333333333333"></p>`,
 		}},
 	}))
 	if res.Success || !strings.Contains(res.Error, "不可用") {

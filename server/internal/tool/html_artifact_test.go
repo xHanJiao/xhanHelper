@@ -488,8 +488,11 @@ func TestHTMLArtifactCreate(t *testing.T) {
 	if !strings.Contains(got.HTML, "Content-Security-Policy") {
 		t.Error("入库前应已注入 CSP")
 	}
-	if strings.Contains(got.HTML, "<script") {
-		t.Error("script 应被清掉")
+	if got.PolicyVersion != 1 {
+		t.Errorf("新页面应为 policy_version=1，实际 %d", got.PolicyVersion)
+	}
+	if !strings.Contains(got.HTML, "data-xh-policy-guard") {
+		t.Error("v1 canonical 应含注入守卫脚本")
 	}
 }
 
@@ -594,12 +597,12 @@ func TestHTMLArtifactMissingImageFails(t *testing.T) {
 	defer cleanup()
 	ec := &ExecuteContext{Ctx: context.Background(), UserID: "u1", ConvID: "c1", TurnID: "turn-miss"}
 
-	page := strings.Replace(samplePage, "</body>", `<img src="image:not-exist" alt="x"></body>`, 1)
+	page := strings.Replace(samplePage, "</body>", `<img src="image:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" alt="x"></body>`, 1)
 	res := tl.Execute(ec, "create", artArgs("t", "s", page))
 	if res.Success {
 		t.Fatal("引用不存在的图应失败")
 	}
-	if !strings.Contains(res.Error, "not-exist") {
+	if !strings.Contains(res.Error, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa") {
 		t.Fatalf("错误应点名 id: %s", res.Error)
 	}
 	if !strings.Contains(res.Error, "去掉") {
@@ -633,7 +636,7 @@ func TestHTMLArtifactRejectsTooManyImages(t *testing.T) {
 		}
 		ids = append(ids, a.ID)
 	}
-	ids = append(ids, "over-limit")
+	ids = append(ids, "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
 
 	var imgs strings.Builder
 	for _, id := range ids {

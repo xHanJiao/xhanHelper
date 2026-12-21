@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="warm">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="refresh" content="0;url=https://evil.example">
+<title>离线页面</title>
+<style>
+:root { --accent: #2F7D63; --pad: calc(8px + 1%); }
+body { font-family: -apple-system, "PingFang SC", sans-serif; color: #333; }
+@media (max-width: 600px) { .grid { display: block; } }
+@supports (display: grid) { .grid { display: grid; gap: 12px; } }
+@font-face { font-family: Demo; src: url(data:font/woff2;base64,AAAA); }
+.card[title="url("] { color: var(--accent); }
+</style>
+<script>window.__ready = true; document.addEventListener('click', function(){ window.__clicks = (window.__clicks||0)+1; });</script>
+</head>
+<body class="page" style="padding:16px" data-theme="warm">
+<h1>离线页面</h1>
+<p>这是一段文字，含 <span class="tag">标签</span>、<b onclick="window.__clicked=1">加粗</b> 与 <a href="#sec2">锚点</a>。</p>
+<table><thead><tr><th colspan="2">指标</th></tr></thead><tbody><tr><td>一</td><td>二</td></tr></tbody></table>
+<details open><summary>展开</summary><p>细节内容</p></details>
+<form action="/submit" method="post"><input type="text" name="q" value="查询"><select name="s"><option value="1">一</option></select><textarea name="t">多行</textarea><button type="button">按钮</button></form>
+<label><input type="checkbox" checked> 勾选</label>
+<svg width="100" height="40" viewBox="0 0 100 40"><defs><linearGradient id="g"><stop offset="0" stop-color="#2F7D63"></stop></linearGradient></defs><rect width="100" height="40" fill="url(#g)"></rect></svg>
+<h2 id="sec2">第二节</h2>
+</body>
+</html>

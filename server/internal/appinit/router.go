@@ -180,7 +180,7 @@ func InitRouter(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 	eventHandler := controller.NewEventHandler(repos.Event, repos.Mem)
 	messageDebugHandler := controller.NewMessageDebugHandler(repos.Message, repos.Mem, repos.Note)
 	imageHandler := controller.NewImageHandler(infra.ImageStore, repos.ImageRef)
-	artifactHandler := controller.NewArtifactHandler(repos.Artifact, infra.ImageStore, repos.ImageRef)
+	artifactHandler := controller.NewArtifactHandler(cfg, repos.Artifact, infra.ImageStore, repos.ImageRef)
 	voiceHandler := controller.NewVoiceHandler(&cfg.Voice)
 
 	router := controller.NewRouter(&controller.RouterConfig{

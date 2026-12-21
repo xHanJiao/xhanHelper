@@ -4,6 +4,8 @@ server:
   registration_enabled: false
   token_ttl_minutes: 2880 # token 过期时间（分钟），心跳续期保持登录态，关闭页面后快速过期
   max_tokens_per_user: 8 # 同一用户最多同时存在的 token 数，超出踢最老的；同设备重登只占一个
+  content_origin: "" # 灵阅内容域（/a /s）；release 必填 https 且与 web_origin 不同 host，非 release 留空用开发默认
+  web_origin: "" # Web 主站来源（分享 wrapper frame-ancestors / frame-src）；release 必填
   # --- 记录循环（inline record_memory 的逐候选决策循环）---
   record_loop_max_iterations: 8 # 决策循环轮数上限（含强制收敛轮）；留给「工具打回 + 补检索」余量
   memory_neighbor_top_k: 5 # 预检索近邻条数（每域）
@@ -90,6 +92,9 @@ image_gen:
 snowflake:
   node_id: 1
   datacenter_id: 1
+
+artifact:
+  allow_scripts: false # 灵阅 Profile v1 内联 JS 全局 kill switch（默认关；上线探针通过后开启，修改需重启生效）
 
 chat:
   history_rounds: 10

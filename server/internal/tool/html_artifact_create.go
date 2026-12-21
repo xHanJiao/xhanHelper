@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"xhan-helper/internal/model"
+	"xhan-helper/internal/util/htmlpolicy"
 )
 
 func (t *HTMLArtifactTool) create(ec *ExecuteContext, args json.RawMessage) *Result {
@@ -40,6 +41,7 @@ func (t *HTMLArtifactTool) create(ec *ExecuteContext, args json.RawMessage) *Res
 	// 改版：标题/摘要不传就沿用旧页——它们描述「这一页是什么」，不是「这次改了什么」。
 	// 先取旧值再校验长度，模型不用为沿用的旧值负责。
 	var oldTags string
+	oldPolicyVersion := htmlpolicy.PolicyV0
 	if revising {
 		old, err := t.repo.GetMeta(ec.Ctx, ec.UserID, req.ArtifactID)
 		if err != nil {
@@ -56,6 +58,7 @@ func (t *HTMLArtifactTool) create(ec *ExecuteContext, args json.RawMessage) *Res
 			req.Summary = old.Summary
 		}
 		oldTags = old.Tags
+		oldPolicyVersion = htmlpolicy.PolicyVersion(old.PolicyVersion)
 	}
 	// 标签：新建必填；改版不传＝沿用旧页，旧页本来没有标签时这次必须补（存量老页的补标签口）。
 	var tags string
@@ -91,7 +94,12 @@ func (t *HTMLArtifactTool) create(ec *ExecuteContext, args json.RawMessage) *Res
 
 	// 先校验、清洗，再扣配额：截断是最常见的失败（全链路没有 finish_reason 处理），
 	// 失败也扣次数会让模型连撞三次后整轮报废。
-	clean, imageIDs, err := t.preparePage(ec, req.HTML)
+	// 新页面固定 Profile v1；老页面（v0）整页改版保持 v0（不升级，旧 source_html 里的 script 不复活）。
+	policyVersion := htmlpolicy.PolicyV1
+	if revising {
+		policyVersion = oldPolicyVersion
+	}
+	clean, imageIDs, err := t.preparePageForPolicy(ec, req.HTML, policyVersion)
 	if err != nil {
 		return &Result{Success: false, Error: err.Error()}
 	}
@@ -113,7 +121,7 @@ func (t *HTMLArtifactTool) create(ec *ExecuteContext, args json.RawMessage) *Res
 	if revising {
 		// 「改这一版」：原地覆盖，不新建行（见 design §4.2）。
 		// 找不到就报错而不是偷偷新建：静默新建正是「改一次多一张」的来源。
-		ok, err := t.repo.Update(ec.Ctx, ec.UserID, id, req.Title, req.Summary, tags, clean, req.HTML)
+		ok, err := t.repo.UpdateCanonical(ec.Ctx, ec.UserID, id, req.Title, req.Summary, tags, clean, req.HTML)
 		if err != nil {
 			return &Result{Success: false, Error: fmt.Sprintf("保存页面失败: %v", err)}
 		}
@@ -128,10 +136,9 @@ func (t *HTMLArtifactTool) create(ec *ExecuteContext, args json.RawMessage) *Res
 			Title:          req.Title,
 			Summary:        req.Summary,
 			Tags:           tags,
-			HTML:           clean,
 			SourceHTML:     req.HTML,
 		}
-		if err := t.repo.Create(ec.Ctx, a); err != nil {
+		if err := t.repo.SaveCanonical(ec.Ctx, a, clean); err != nil {
 			return &Result{Success: false, Error: fmt.Sprintf("保存页面失败: %v", err)}
 		}
 	}

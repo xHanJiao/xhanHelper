@@ -1,6 +1,6 @@
 import Foundation
-import BeautifulMermaid
 #if os(macOS)
+import BeautifulMermaid
 import AppKit
 import WebKit
 
@@ -42,7 +42,9 @@ enum DocumentPDFExporter {
     /// `html` 需已含版式基线（调用方传 `injectingBaseline(...)`）；产物自包含，`baseURL` 传 nil。
     /// 打印前会等图片加载 + 解码（内联 base64 大图在 `didFinish` 后 350ms 内往往没好）。
     static func exportHTML(_ html: String, to url: URL, baseURL: URL? = nil) async throws {
-        let data = try await Self.renderPDF(html: html, baseURL: baseURL, waitForImages: true)
+        // 静态变体已经过服务端清洗（无 script/on*、静态 CSP、图片 data: 内联）：
+        // 离屏 WebView 显式禁 JS + 导航守卫，不执行任何脚本。
+        let data = try await Self.renderPDF(html: html, baseURL: baseURL, waitForImages: true, allowScripts: false)
         try data.write(to: url, options: .atomic)
     }
 
@@ -68,12 +70,14 @@ enum DocumentPDFExporter {
             }
         }
 
+        let nonce = UUID().uuidString.replacingOccurrences(of: "-", with: "")
         let titleHTML = MarkdownWebUtils.escapeHTML(title)
         let tagsHTML = MarkdownWebUtils.escapeHTML(tags)
         let mdLiteral = MarkdownWebUtils.jsString(mdParts.joined(separator: "\n\n"))
         let imagesLiteral = "[" + diagramURIs.map(MarkdownWebUtils.jsString).joined(separator: ",") + "]"
 
         return template
+            .replacingOccurrences(of: "__NONCE__", with: nonce)
             .replacingOccurrences(of: "__MARKED_JS__", with: markedJS)
             .replacingOccurrences(of: "__PAGE_W__", with: "\(Int(pageSize.width))")
             .replacingOccurrences(of: "__PAGE_H__", with: "\(Int(pageSize.height))")
@@ -135,7 +139,7 @@ enum DocumentPDFExporter {
     /// 注意：macOS 上打印/快照都要求 webView 在视图层级中（挂到隐藏 window）。
     /// `waitForImages`：打印前等所有图片 `complete` + `decode()`（灵阅的内联 base64 大图用；
     /// 文档导出保持 false，不吃网络图可能挂住的风险）。
-    private static func renderPDF(html: String, baseURL: URL?, waitForImages: Bool = false) async throws -> Data {
+    private static func renderPDF(html: String, baseURL: URL?, waitForImages: Bool = false, allowScripts: Bool = true) async throws -> Data {
         let loadWaiter = PDFLoadWaiter()
         let printWaiter = PDFPrintWaiter()
 
@@ -157,18 +161,29 @@ enum DocumentPDFExporter {
         // 时导出抓不到 → 裂图（符合预期，要跟阅读器表现一致就删掉这一行）。
         let pdfConfig = WKWebViewConfiguration()
         pdfConfig.websiteDataStore = .nonPersistent()
+        let prefs = WKWebpagePreferences()
+        prefs.allowsContentJavaScript = allowScripts
+        pdfConfig.defaultWebpagePreferences = prefs
+        pdfConfig.preferences.javaScriptCanOpenWindowsAutomatically = false
         // 打印默认**不印背景色**是 Safari 的老毛病（代码块/表头灰底会变白）。本机 WebKit 实测：
         // 打印管线这里默认就印（翻转这个开关、或去掉模板里那条 -webkit-print-color-adjust，
         // 产出 PDF 字节完全相同），所以它是**给将来 WebKit 改默认留的保险**，不是当前生效的那道。
         pdfConfig.preferences.shouldPrintBackgrounds = true
         let webView = WKWebView(frame: CGRect(origin: .zero, size: pageSize), configuration: pdfConfig)
+        let uiDelegate = ArtifactUIDelegate()
         window.contentView = webView
         webView.navigationDelegate = loadWaiter
+        webView.uiDelegate = uiDelegate
         webView.loadHTMLString(html, baseURL: baseURL)
         print("[PDFExport] webview attached to hidden window, waiting for didFinish")
         await loadWaiter.waitForLoad()
         if waitForImages {
-            await waitForImagesDecoded(in: webView)
+            if allowScripts {
+                await waitForImagesDecoded(in: webView)
+            } else {
+                // JS 关闭（静态导出）：无法用脚本等图片 decode，给内联 data 图留固定解码时间
+                try? await Task.sleep(nanoseconds: 700_000_000)
+            }
         }
         // 留给 marked 注入 innerHTML 后的排版/图片解码时间
         try? await Task.sleep(nanoseconds: 350_000_000)
@@ -279,6 +294,31 @@ private final class PDFPrintWaiter: NSObject {
 private final class PDFLoadWaiter: NSObject, WKNavigationDelegate {
     private var continuation: CheckedContinuation<Void, Never>?
     private var didFinish = false
+    private var allowedInitialNavigation = false
+
+    /// 只放行离屏加载的首次 main-frame 导航；后续链接/脚本跳转一律取消（防导出页被导航走）。
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        if navigationAction.shouldPerformDownload || navigationAction.targetFrame == nil {
+            decisionHandler(.cancel)
+            return
+        }
+        if !allowedInitialNavigation {
+            allowedInitialNavigation = true
+            decisionHandler(.allow)
+            return
+        }
+        decisionHandler(.cancel)
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse,
+                 decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        if navigationResponse.isForMainFrame && navigationResponse.canShowMIMEType {
+            decisionHandler(.allow)
+        } else {
+            decisionHandler(.cancel)
+        }
+    }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation?) {
         didFinish = true
@@ -325,6 +365,7 @@ private let template = """
 <html lang="zh">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data: blob:; style-src 'unsafe-inline'; script-src 'nonce-__NONCE__'; font-src data:; media-src 'self' data: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <title>文档</title>
 <style>
     /* 纸张与 DocumentPDFExporter.pageSize 一致（值由 buildHTML 注入，别在两处各写一个）。
@@ -392,19 +433,55 @@ private let template = """
     <div class="rule"></div>
     <div id="content">加载中…</div>
 </div>
-<script>
+<script nonce="__NONCE__">
 __MARKED_JS__
 </script>
-<script>
+<script nonce="__NONCE__">
     const md = __MD_JSON__;
     const images = __IMAGES_JSON__;
+    /* 内容加固：markdown 里的原始 HTML 不可信；CSP nonce 已挡住内联事件/脚本，这里再清 DOM。 */
+    function harden(root) {
+      function isScriptURL(v) {
+        return /^(javascript|vbscript):/i.test(String(v).replace(/[\\u0000-\\u0020\\u007f]/g, ''));
+      }
+      var kill = 'script, iframe, object, embed, link, meta, base, form, style';
+      [].forEach.call(root.querySelectorAll(kill), function (n) {
+        if (n.parentNode) n.parentNode.removeChild(n);
+      });
+      [].forEach.call(root.querySelectorAll('*'), function (el) {
+        [].slice.call(el.attributes).forEach(function (a) {
+          if (/^on/i.test(a.name)) {
+            el.removeAttribute(a.name);
+          } else if ((a.name === 'href' || a.name === 'src' || a.name === 'srcset' || a.name === 'xlink:href')
+                     && isScriptURL(a.value)) {
+            el.removeAttribute(a.name);
+          }
+        });
+      });
+    }
+    function markBlockedImages(root) {
+      [].forEach.call(root.querySelectorAll('img'), function (img) {
+        var src = img.getAttribute('src') || '';
+        if (!/^https?:/i.test(src)) return;
+        var same = false;
+        try { same = new URL(src, location.href).origin === location.origin; } catch (e) { same = false; }
+        if (same) return;
+        var span = document.createElement('span');
+        span.className = 'blocked-img';
+        span.textContent = '外链图片已阻止' + (img.getAttribute('alt') ? '：' + img.getAttribute('alt') : '');
+        if (img.parentNode) img.parentNode.replaceChild(span, img);
+      });
+    }
+    const content = document.getElementById("content");
     const html = marked.parse(md, { gfm: true, breaks: true });
-    document.getElementById("content").innerHTML = html.replace(
+    content.innerHTML = html.replace(
         /ZZMDIMG(\\d+)X/g,
         function (match, idx) {
             return '<div class="mermaid"><img src="' + images[Number(idx)] + '"></div>';
         }
     );
+    harden(content);
+    markBlockedImages(content);
 </script>
 </body>
 </html>

@@ -113,6 +113,23 @@ let package = Package(
             dependencies: ["ChatWireCore"],
             path: "Tests/SSELineDecoderCoreTests"
         ),
+        // ArtifactPolicyCore — 灵阅安全 HTML Profile v1 客户端纯逻辑（基线占位填充 / CSP 常量 /
+        // 响应头元数据解析 / 导航白名单 / image 白名单 / 导入分流队列 / 缓存展示模式）。
+        .target(
+            name: "ArtifactPolicyCore",
+            path: "xHelper/Shared",
+            sources: [
+                "Services/ArtifactHTMLPolicy.swift",
+                "Models/ArtifactRef.swift",
+                "Models/ImportModels.swift",
+                "Services/ImportQueue.swift",
+            ]
+        ),
+        .testTarget(
+            name: "ArtifactPolicyCoreTests",
+            dependencies: ["ArtifactPolicyCore"],
+            path: "Tests/ArtifactPolicyCoreTests"
+        ),
         // ArtifactHTMLCacheCore — 灵阅正文磁盘缓存（纯文件 IO，不依赖 SwiftUI/LogBuffer）。
         // 目录/上限/日志由调用方注入，测试用临时目录 + 小上限覆盖淘汰与清理。
         .target(

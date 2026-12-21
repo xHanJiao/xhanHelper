@@ -1,5 +1,7 @@
 server:
   mode: debug
+  content_origin: http://content.localhost:8080
+  web_origin: http://localhost:5173
   registration_enabled: true
   disable_background_tasks: false # 开启后台任务（会话后处理/归档/反思等）
   # 真实值放 server/.env（make dev 会 source）；漏注入会启动失败，不会静默 403。

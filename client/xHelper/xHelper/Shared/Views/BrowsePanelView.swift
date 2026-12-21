@@ -195,6 +195,9 @@ struct PanelTabView: View {
     @State private var isImportingImages = false
     @State private var isConfirmingArtifactBatchDelete = false
     @State private var trashBulkAction: TrashBulkAction?
+    @StateObject private var importVM = ImportViewModel()
+    @State private var isImportDropTargeted = false
+    @State private var lastImportKinds: Set<ImportKind> = []
     /// 本轮聊天结束后本面板可能有新数据（统一 pill；图片在顶部时直接合并，不置它）
     @State private var staleAfterChat = false
     /// 轮末撞上多选/上传/删除：等操作结束再补一次图片增量
@@ -368,6 +371,21 @@ struct PanelTabView: View {
                 LogBuffer.shared.error("PanelTabView.fileImporter: \(error)")
             }
         }
+        .sheet(isPresented: $importVM.showResult) {
+            ImportResultView(viewModel: importVM, onRetry: {
+                Task {
+                    _ = await importVM.retry(baseURL: baseURL, token: token)
+                    await refreshAfterImport(lastImportKinds)
+                }
+            }, onClose: {
+                importVM.showResult = false
+            })
+        }
+        #if os(macOS)
+        .onDrop(of: [UTType.fileURL.identifier], isTargeted: $isImportDropTargeted) { providers in
+            handleImportDrop(providers)
+        }
+        #endif
     }
 
     /// 当前面板的模式行是否有内容。图片/备忘/事件/智能体/监控看板/书架没有模式行控件，
@@ -409,6 +427,18 @@ struct PanelTabView: View {
                 Divider()
             }
             transientSearchPanel
+            if importVM.isRunning {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(importVM.progressText)
+                        .font(.system(size: 12))
+                        .foregroundColor(.secondary)
+                    Spacer()
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                Divider()
+            }
             panelContentWithFreshness
         }
         .onChange(of: artifactVM.mode) { _, _ in
@@ -1148,6 +1178,102 @@ struct PanelTabView: View {
             #if os(macOS)
             bookVM.presentImportPanel()
             #endif
+        case .importDocuments:
+            #if os(macOS)
+            presentImportPanel(kinds: [.document])
+            #endif
+        case .importArtifacts:
+            #if os(macOS)
+            presentImportPanel(kinds: [.artifact])
+            #endif
+        }
+    }
+
+    #if os(macOS)
+    /// 桌面导入 v1（macOS）：NSOpenPanel 多选 + 面板拖拽；文件按扩展名分流由 ImportPlanner 负责。
+    private func presentImportPanel(kinds: Set<ImportKind>) {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        if kinds == [.document] {
+            panel.title = "导入 Markdown"
+            panel.allowedContentTypes = [UTType(filenameExtension: "md"), UTType(filenameExtension: "markdown")].compactMap { $0 }
+        } else {
+            panel.title = "导入 HTML"
+            panel.allowedContentTypes = [.html]
+        }
+        if panel.runModal() == .OK {
+            runImport(panel.urls, kinds: kinds)
+        }
+    }
+
+    private func handleImportDrop(_ providers: [NSItemProvider]) -> Bool {
+        let kinds: Set<ImportKind>
+        switch panel {
+        case .documents: kinds = [.document]
+        case .artifacts: kinds = [.artifact]
+        default: return false
+        }
+        Task {
+            let urls = await Self.loadDroppedFileURLs(providers)
+            guard !urls.isEmpty else { return }
+            runImport(urls, kinds: kinds)
+        }
+        return true
+    }
+
+    private static func loadDroppedFileURLs(_ providers: [NSItemProvider]) async -> [URL] {
+        var urls: [URL] = []
+        for provider in providers {
+            guard provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) else { continue }
+            let url: URL? = await withCheckedContinuation { cont in
+                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                    if let url = item as? URL {
+                        cont.resume(returning: url)
+                    } else if let data = item as? Data, let str = String(data: data, encoding: .utf8), let u = URL(string: str) {
+                        cont.resume(returning: u)
+                    } else if let str = item as? String, let u = URL(string: str) {
+                        cont.resume(returning: u)
+                    } else {
+                        cont.resume(returning: nil)
+                    }
+                }
+            }
+            if let url { urls.append(url) }
+        }
+        return urls
+    }
+    #endif
+
+    private func runImport(_ urls: [URL], kinds: Set<ImportKind>) {
+        guard !importVM.isRunning else {
+            ToastCenter.shared.show("正在导入，请稍候")
+            return
+        }
+        guard !baseURL.isEmpty, !token.isEmpty else {
+            ToastCenter.shared.show("尚未连接服务端")
+            return
+        }
+        lastImportKinds = kinds
+        Task {
+            guard let result = await importVM.start(urls: urls, allowedKinds: kinds, baseURL: baseURL, token: token) else { return }
+            LogBuffer.shared.info("Import: \(result.summaryText)")
+            await refreshAfterImport(kinds)
+        }
+    }
+
+    private func refreshAfterImport(_ kinds: Set<ImportKind>) async {
+        if kinds.contains(.document) {
+            if documentVM.audienceView != .finished {
+                documentVM.audienceView = .finished
+            }
+            documentVM.invalidateCache()
+            await documentVM.load()
+        }
+        if kinds.contains(.artifact) {
+            artifactVM.invalidateCache()
+            await artifactVM.load()
         }
     }
 

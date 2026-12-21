@@ -21,10 +21,14 @@ var mdHTMLWhitelist = map[string]bool{
 //   - front matter / wikilink / CRLF 不改写
 func CleanMarkdown(src string) (string, []Warning) {
 	wc := newWarnCollector()
+	defs := mdCollectReferenceDefs(src)
 	var out strings.Builder
 	n := len(src)
 	i := 0
 	atLineStart := true
+	prevLineBlank := true
+	inIndentedCode := false
+	lineHasContent := false
 	for i < n {
 		// ---- 行首：围栏代码块 / 缩进代码 / 链接引用定义 ----
 		if atLineStart {
@@ -33,25 +37,36 @@ func CleanMarkdown(src string) (string, []Warning) {
 				out.WriteString(src[i:end])
 				i = end
 				atLineStart = true
+				prevLineBlank = true
+				inIndentedCode = false
+				lineHasContent = false
 				continue
 			}
-			if mdIndentedCodeLine(src, i) {
+			// 缩进代码块不能打断段落（CommonMark 懒续行）：只有空闲行之后/已在缩进代码块中才按代码整行保留。
+			if mdIndentedCodeLine(src, i) && (inIndentedCode || prevLineBlank) {
 				end := i
 				for end < n && src[end] != '\n' {
 					end++
 				}
+				lineText := src[i:end]
 				if end < n {
 					end++
 				}
 				out.WriteString(src[i:end])
 				i = end
 				atLineStart = true
+				prevLineBlank = strings.TrimSpace(strings.TrimRight(lineText, "\r")) == ""
+				inIndentedCode = true
+				lineHasContent = false
 				continue
 			}
 			if consumed, repl, handled := mdDefinitionLine(src, i, wc); handled {
 				out.WriteString(repl)
 				i += consumed
 				atLineStart = true
+				prevLineBlank = false
+				inIndentedCode = false
+				lineHasContent = false
 				continue
 			}
 		}
@@ -61,21 +76,18 @@ func CleanMarkdown(src string) (string, []Warning) {
 			out.WriteByte(c)
 			i++
 			atLineStart = true
+			prevLineBlank = !lineHasContent
+			lineHasContent = false
 			continue
 		}
 		if c == ' ' || c == '\t' {
 			out.WriteByte(c)
 			i++
-			// 行首空格保持 atLineStart 以便识别围栏（mdFenceOpen 自己会处理 ≤3 空格）
-			if i < n && src[i] == '\n' {
-				continue
-			}
-			if c == '\t' {
-				atLineStart = false
-			}
 			continue
 		}
 		atLineStart = false
+		inIndentedCode = false
+		lineHasContent = true
 
 		// 行内代码
 		if c == '`' {
@@ -93,9 +105,9 @@ func CleanMarkdown(src string) (string, []Warning) {
 			i = j
 			continue
 		}
-		// 图片 ![alt](dest)
+		// 图片 ![alt](dest) / 引用式图片 ![alt][ref]
 		if c == '!' && i+1 < n && src[i+1] == '[' {
-			if consumed, repl, handled := mdParseImage(src, i, wc); handled {
+			if consumed, repl, handled := mdParseImage(src, i, wc, defs); handled {
 				out.WriteString(repl)
 				i += consumed
 				continue
@@ -356,22 +368,209 @@ func mdUnescapeDest(s string) string {
 	return b.String()
 }
 
-func mdParseImage(src string, start int, wc *warnCollector) (consumed int, repl string, handled bool) {
+func mdParseImage(src string, start int, wc *warnCollector, defs map[string]string) (consumed int, repl string, handled bool) {
 	closeBracket := mdScanBracket(src, start+1)
-	if closeBracket < 0 || closeBracket+1 >= len(src) || src[closeBracket+1] != '(' {
-		return 0, "", false
-	}
-	end, destRaw, ok := mdScanParenDest(src, closeBracket+1)
-	if !ok {
+	if closeBracket < 0 || closeBracket+1 >= len(src) {
 		return 0, "", false
 	}
 	alt := src[start+2 : closeBracket]
-	dest := mdUnescapeDest(strings.TrimSpace(destRaw))
+	cleanAlt := mdCleanInlineHTML(alt, wc)
+	next := src[closeBracket+1]
+	if next == '(' {
+		end, destRaw, ok := mdScanParenDest(src, closeBracket+1)
+		if !ok {
+			return 0, "", false
+		}
+		dest := mdUnescapeDest(strings.TrimSpace(destRaw))
+		if mdAllowedImageDest(dest) {
+			return end - start, "![" + cleanAlt + "]" + src[closeBracket+1:end], true
+		}
+		wc.add("removed_external_image", "已移除外链/相对路径/不合规的 Markdown 图片（改写为 alt 文本）", 1)
+		return end - start, cleanAlt, true
+	}
+	// 引用式图片：![alt][ref] / ![alt][] / ![alt]
+	var end int
+	refLabel := ""
+	if next == '[' {
+		refEnd := mdScanRefLabel(src, closeBracket+1)
+		if refEnd < 0 {
+			return 0, "", false
+		}
+		refLabel = src[closeBracket+2 : refEnd]
+		if strings.TrimSpace(refLabel) == "" {
+			refLabel = alt
+		}
+		end = refEnd + 1
+	} else {
+		refLabel = alt
+		end = closeBracket + 1
+	}
+	dest, ok := defs[mdNormalizeRefLabel(refLabel)]
+	if !ok {
+		return 0, "", false
+	}
 	if mdAllowedImageDest(dest) {
-		return end - start, src[start:end], true
+		return end - start, "![" + cleanAlt + "]" + src[closeBracket+1:end], true
 	}
 	wc.add("removed_external_image", "已移除外链/相对路径/不合规的 Markdown 图片（改写为 alt 文本）", 1)
-	return end - start, alt, true
+	return end - start, cleanAlt, true
+}
+
+// mdScanRefLabel — 从 '[' 开始找引用标签的 ']'（不支持嵌套/换行，支持反斜杠转义）。
+func mdScanRefLabel(src string, open int) int {
+	if open >= len(src) || src[open] != '[' {
+		return -1
+	}
+	for i := open + 1; i < len(src); i++ {
+		switch src[i] {
+		case '\\':
+			i++
+		case '\n', '\r':
+			return -1
+		case ']':
+			return i
+		}
+	}
+	return -1
+}
+
+// mdCleanInlineHTML — 处理跳过的内联片段（图片 alt / 链接 label）里的原始 HTML：
+// 白名单标签保留（剥属性），其余 HTML 标签/注释转义为文本并计 warning。
+func mdCleanInlineHTML(s string, wc *warnCollector) string {
+	if !strings.Contains(s, "<") {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		if s[i] != '<' {
+			b.WriteByte(s[i])
+			i++
+			continue
+		}
+		if consumed, repl, handled := mdParseAngle(s, i, wc); handled {
+			b.WriteString(repl)
+			i += consumed
+			continue
+		}
+		b.WriteByte('<')
+		i++
+	}
+	return b.String()
+}
+
+// mdCollectReferenceDefs — 预扫全文的链接引用定义（[label]: dest），跳过围栏代码块；供引用式图片校验。
+func mdCollectReferenceDefs(src string) map[string]string {
+	defs := map[string]string{}
+	n := len(src)
+	i := 0
+	var fenceCh byte
+	fenceLen := 0
+	for i < n {
+		lineEnd := i
+		for lineEnd < n && src[lineEnd] != '\n' {
+			lineEnd++
+		}
+		line := strings.TrimRight(src[i:lineEnd], "\r")
+		if fenceCh != 0 {
+			if mdFenceCloseLine(line, fenceCh, fenceLen) {
+				fenceCh = 0
+				fenceLen = 0
+			}
+		} else if ch, l, ok := mdFenceOpen(line, 0); ok {
+			fenceCh, fenceLen = ch, l
+		} else if label, dest, ok := mdParseRefDefLine(line); ok {
+			defs[mdNormalizeRefLabel(label)] = dest
+		}
+		i = lineEnd
+		if i < n {
+			i++
+		}
+	}
+	return defs
+}
+
+func mdFenceCloseLine(line string, ch byte, length int) bool {
+	j := 0
+	spaces := 0
+	for j < len(line) && line[j] == ' ' && spaces < 4 {
+		j++
+		spaces++
+	}
+	if spaces > 3 || j >= len(line) || line[j] != ch {
+		return false
+	}
+	k := j
+	for k < len(line) && line[k] == ch {
+		k++
+	}
+	if k-j < length {
+		return false
+	}
+	return strings.TrimSpace(line[k:]) == ""
+}
+
+func mdParseRefDefLine(line string) (label, dest string, ok bool) {
+	j := 0
+	spaces := 0
+	for j < len(line) && line[j] == ' ' && spaces < 4 {
+		j++
+		spaces++
+	}
+	if spaces > 3 || j >= len(line) || line[j] != '[' {
+		return "", "", false
+	}
+	start := j + 1
+	k := start
+	for k < len(line) {
+		if line[k] == '\\' && k+1 < len(line) {
+			k += 2
+			continue
+		}
+		if line[k] == ']' {
+			break
+		}
+		k++
+	}
+	if k >= len(line) || k+1 >= len(line) || line[k+1] != ':' {
+		return "", "", false
+	}
+	label = line[start:k]
+	d := k + 2
+	for d < len(line) && (line[d] == ' ' || line[d] == '\t') {
+		d++
+	}
+	if d >= len(line) {
+		return "", "", false
+	}
+	if line[d] == '<' {
+		end := strings.IndexByte(line[d+1:], '>')
+		if end < 0 {
+			return "", "", false
+		}
+		dest = line[d+1 : d+1+end]
+		rest := strings.TrimSpace(line[d+2+end:])
+		if rest != "" && rest[0] != '"' && rest[0] != '\'' && rest[0] != '(' {
+			return "", "", false
+		}
+	} else {
+		e := d
+		for e < len(line) && line[e] != ' ' && line[e] != '\t' {
+			e++
+		}
+		dest = line[d:e]
+		rest := strings.TrimSpace(line[e:])
+		if rest != "" && rest[0] != '"' && rest[0] != '\'' && rest[0] != '(' {
+			return "", "", false
+		}
+	}
+	if strings.TrimSpace(label) == "" || dest == "" {
+		return "", "", false
+	}
+	return label, mdUnescapeDest(dest), true
+}
+
+func mdNormalizeRefLabel(label string) string {
+	return strings.ToLower(strings.Join(strings.Fields(label), " "))
 }
 
 func mdAllowedImageDest(dest string) bool {
@@ -449,15 +648,16 @@ func mdParseLink(src string, start int, wc *warnCollector) (consumed int, repl s
 		return 0, "", false
 	}
 	label := src[start+1 : closeBracket]
+	cleanLabel := mdCleanInlineHTML(label, wc)
 	dest := mdUnescapeDest(strings.TrimSpace(destRaw))
 	if mdDangerousLinkScheme(dest) {
 		wc.add("removed_unsafe_link", "已移除危险链接（javascript:/data: 等，改为纯文本）", 1)
-		return end - start, label, true
+		return end - start, cleanLabel, true
 	}
 	if mdExternalLink(dest) {
 		wc.add("external_link", "包含外部链接", 1)
 	}
-	return end - start, src[start:end], true
+	return end - start, "[" + cleanLabel + "]" + src[closeBracket+1:end], true
 }
 
 // mdDefinitionLine — 链接引用定义行 `[id]: dest`：危险 scheme 删除整行 + warning；外链保留 + warning。

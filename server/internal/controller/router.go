@@ -75,7 +75,9 @@ func NewRouter(rc *RouterConfig) *gin.Engine {
 	}
 	r.RedirectTrailingSlash = false
 	r.RedirectFixedPath = false
-	r.Use(gin.Logger(), gin.Recovery())
+	// 请求日志由 middleware.RequestLogger 统一输出（含 /a /s 不记 query、/api/share token 打码）；
+	// 不要挂 gin.Logger()：它默认把 RawQuery 原样写进 stdout（会泄漏内容域/分享 token）。
+	r.Use(gin.Recovery())
 	// 通参绑定放在 ExtraMiddleware（RequestLogger）之前，日志才能读到 rid/client/api。
 	r.Use(middleware.RequestMetaMiddleware())
 

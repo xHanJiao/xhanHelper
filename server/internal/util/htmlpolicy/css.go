@@ -130,7 +130,7 @@ func atDeclStart(toks []cssTok, idx int) bool {
 		switch toks[j].tt {
 		case css.WhitespaceToken:
 			continue
-		case css.LeftBraceToken, css.SemicolonToken, css.RightBraceToken:
+		case css.LeftBraceToken, css.SemicolonToken:
 			return true
 		default:
 			return false
@@ -343,16 +343,4 @@ func isAllowedImageRef(v string) (string, bool) {
 		return "", false
 	}
 	return "image:" + id, true
-}
-
-// trimURLProbe — 去掉前导空白与控制字符，用于 scheme 判定（防 "java\nscript:" 之类的绕过）。
-func trimURLProbe(v string) string {
-	var b strings.Builder
-	for _, r := range v {
-		if r <= 0x20 || r == 0x7f {
-			continue
-		}
-		b.WriteRune(r)
-	}
-	return strings.ToLower(b.String())
 }

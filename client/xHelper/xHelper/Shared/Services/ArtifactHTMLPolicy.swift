@@ -23,7 +23,7 @@ enum ArtifactCSP {
 }
 
 /// 一次渲染需要的全部输入（Equatable：内容没变不重载 WebView）。
-struct ArtifactRenderSpec: Equatable, Hashable {
+struct ArtifactRenderSpec: Equatable {
     /// 已按策略填好基线的 HTML（v1 填占位；v0 走旧注入）。
     let html: String
     let policyVersion: Int
@@ -31,6 +31,13 @@ struct ArtifactRenderSpec: Equatable, Hashable {
     let imageIDs: [String]
 
     var allowedImageIDs: Set<String> { Set(imageIDs.map { $0.lowercased() }) }
+
+    /// 轻量视图标识（避免 SwiftUI 每次 body 对 8MB html 整串做哈希）：长度 + 首尾片段 + 元数据。
+    var viewIdentity: String {
+        let prefix = html.prefix(96)
+        let suffix = html.suffix(96)
+        return "\(policyVersion)|\(effectiveJS)|\(imageIDs.joined(separator: ","))|\(html.utf8.count)|\(prefix)|\(suffix)"
+    }
 }
 
 /// 服务端 `/api/artifacts/:id/html` 响应头 / 缓存元数据。

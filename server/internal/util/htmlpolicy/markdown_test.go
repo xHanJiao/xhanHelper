@@ -160,3 +160,54 @@ func TestSanitizeImportFilename(t *testing.T) {
 		}
 	}
 }
+
+// 引用式图片 / label 内原始 HTML / 懒续行缩进 的清洗（reviewer P2）
+func TestMarkdownReferenceImagesAndInlineHTML(t *testing.T) {
+	src := "![外链][evil]\n\n![自有][ok]\n\n![捷径]\n\n![坏标签<script>alert(1)</script>](https://evil/x.png)\n\n[<img src=x onerror=alert(1)>](https://example.com)\n\n[危险<script>x()</script>](javascript:alert(1))\n\n[evil]: https://evil/x.png\n[ok]: /images/ok.png\n[捷径]: images/rel.png\n"
+	out, warnings := CleanMarkdown(src)
+	if strings.Contains(out, "![外链][evil]") || strings.Contains(out, "![捷径]") {
+		t.Fatalf("引用式外链/相对图应改写为 alt: %s", out)
+	}
+	if !strings.Contains(out, "![自有][ok]") {
+		t.Fatalf("引用式自有图应保留: %s", out)
+	}
+	for _, alt := range []string{"外链", "捷径", "坏标签", "危险"} {
+		if !strings.Contains(out, alt) {
+			t.Errorf("应保留 alt/文本 %q: %s", alt, out)
+		}
+	}
+	// label/alt 里的原始 HTML 必须转义（不落库成标签）
+	for _, raw := range []string{"<script>alert(1)</script>", "<img src=x onerror=alert(1)>", "<script>x()</script>"} {
+		if strings.Contains(out, raw) {
+			t.Errorf("内联片段原始 HTML 未转义 %q: %s", raw, out)
+		}
+	}
+	if !strings.Contains(out, "&lt;img src=x onerror=alert(1)&gt;") {
+		t.Fatalf("链接 label 原始 HTML 应转义: %s", out)
+	}
+	if w, ok := hasWarning(warnings, "removed_external_image"); !ok || w.Count < 3 {
+		t.Fatalf("引用式外链图应计 warning: %+v", warnings)
+	}
+	if w, ok := hasWarning(warnings, "escaped_raw_html"); !ok || w.Count < 3 {
+		t.Fatalf("label/alt 原始 HTML 应计 warning: %+v", warnings)
+	}
+}
+
+func TestMarkdownIndentedLazyContinuation(t *testing.T) {
+	// 段落后的 4 空格是段落续行（CommonMark），不是代码块：其中原始 HTML 必须被转义
+	src := "段落第一行\n    <script>alert(1)</script> <img src=x onerror=y>\n\n    <b>真正缩进代码块</b>\n"
+	out, warnings := CleanMarkdown(src)
+	if strings.Contains(out, "<script>alert(1)</script>") || strings.Contains(out, "<img src=x onerror=y>") {
+		t.Fatalf("懒续行里的原始 HTML 应转义: %s", out)
+	}
+	if !strings.Contains(out, "&lt;script&gt;alert(1)&lt;/script&gt;") {
+		t.Fatalf("懒续行应按文本清洗: %s", out)
+	}
+	// 空行后的缩进代码块保持原文（含 <b>）不改写、不报 warning
+	if !strings.Contains(out, "    <b>真正缩进代码块</b>") {
+		t.Fatalf("真正缩进代码块应原样保留: %s", out)
+	}
+	if _, ok := hasWarning(warnings, "escaped_raw_html"); !ok {
+		t.Fatalf("应只对懒续行计 escape warning: %+v", warnings)
+	}
+}

@@ -27,6 +27,9 @@ func RenderForContent(page string, effectiveJS bool, baselineCSS string, resolve
 	if !effectiveJS {
 		stripActiveContent(doc)
 		setCSPMeta(doc, CSPStatic)
+	} else {
+		// 可执行内容不重写已有 CSP meta（canonical 自带 CSPV1）；只在缺失时补，响应头另有硬编码 CSP。
+		ensureCSPMeta(doc, CSPV1)
 	}
 	return renderDocHTML(doc)
 }
@@ -194,6 +197,20 @@ func fillBaseline(doc *html.Node, baselineCSS string) {
 		head.AppendChild(style)
 	} else {
 		head.InsertBefore(style, anchor)
+	}
+}
+
+// ensureCSPMeta — 只在页面缺少 CSP meta 时补一个（已有则原样保留）。
+func ensureCSPMeta(doc *html.Node, csp string) {
+	found := false
+	walkElements(doc, func(n *html.Node) {
+		if n.Namespace == "" && strings.EqualFold(n.Data, "meta") &&
+			strings.EqualFold(strings.TrimSpace(attrValue(n, "http-equiv")), "Content-Security-Policy") {
+			found = true
+		}
+	})
+	if !found {
+		setCSPMeta(doc, csp)
 	}
 }
 

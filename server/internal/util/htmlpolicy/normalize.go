@@ -3,9 +3,7 @@ package htmlpolicy
 import (
 	"errors"
 	"fmt"
-	"sort"
 	"strings"
-	"unicode"
 
 	"golang.org/x/net/html"
 	"golang.org/x/text/unicode/norm"
@@ -223,7 +221,7 @@ func normalizeCore(src string, wc *warnCollector) (*html.Node, CanonicalHTML, []
 		}
 		return nil, "", nil, fmt.Errorf("HTML 解析失败：%w", err)
 	}
-	if err := checkDOMLimits(doc); err != nil {
+	if err := checkDOMLimits(doc, injectedHeadPrefix(doc)); err != nil {
 		return nil, "", nil, err
 	}
 	htmlNode := findElement(doc, "html", "")
@@ -282,7 +280,48 @@ func normalizeCore(src string, wc *warnCollector) (*html.Node, CanonicalHTML, []
 	return doc, CanonicalHTML(out), c.imgIDs, nil
 }
 
-func checkDOMLimits(doc *html.Node) error {
+// injectedHeadPrefix — 只把 head 最前部「精确匹配 canonical 固定前缀」的四个注入节点
+// （charset meta / CSP meta / 空基线占位 / 守卫脚本）排除出用户 DOM 节点计数/深度闸。
+// 用户伪造同名 meta/守卫脚本/Style 不计入豁免，仍受 200k 节点与 256 层限制。
+func injectedHeadPrefix(doc *html.Node) map[*html.Node]bool {
+	marks := map[*html.Node]bool{}
+	htmlNode := findElement(doc, "html", "")
+	if htmlNode == nil {
+		return marks
+	}
+	head := findElement(htmlNode, "head", "")
+	if head == nil {
+		return marks
+	}
+	var elems []*html.Node
+	for ch := head.FirstChild; ch != nil && len(elems) < 4; ch = ch.NextSibling {
+		if ch.Type == html.ElementNode {
+			elems = append(elems, ch)
+		}
+	}
+	if len(elems) < 4 {
+		return marks
+	}
+	m0, m1, st, sc := elems[0], elems[1], elems[2], elems[3]
+	if m0.Data != "meta" || len(m0.Attr) != 1 || attrValue(m0, "charset") != "utf-8" {
+		return marks
+	}
+	if m1.Data != "meta" || len(m1.Attr) != 2 || !strings.EqualFold(attrValue(m1, "http-equiv"), "Content-Security-Policy") || attrValue(m1, "content") != CSPV1 {
+		return marks
+	}
+	if st.Data != "style" || len(st.Attr) != 1 || attrValue(st, "id") != BaselineStyleID || hasElementChildren(st) || strings.TrimSpace(textContentRaw(st)) != "" {
+		return marks
+	}
+	if sc.Data != "script" || len(sc.Attr) != 1 || !hasAttr(sc, GuardMarkerAttr) || textContentRaw(sc) != guardScript {
+		return marks
+	}
+	for _, n := range elems {
+		marks[n] = true
+	}
+	return marks
+}
+
+func checkDOMLimits(doc *html.Node, injected map[*html.Node]bool) error {
 	type item struct {
 		n     *html.Node
 		depth int
@@ -300,15 +339,8 @@ func checkDOMLimits(doc *html.Node) error {
 			return ErrTooDeep
 		}
 		for ch := it.n.LastChild; ch != nil; ch = ch.PrevSibling {
-			if ch.Type == html.DoctypeNode {
+			if ch.Type == html.DoctypeNode || injected[ch] {
 				continue
-			}
-			// 跳过我方注入的固定节点（meta / 基线占位 / 守卫脚本及其文本），节点闸只数用户内容。
-			if ch.Type == html.ElementNode {
-				tag := strings.ToLower(ch.Data)
-				if tag == "meta" || hasAttr(ch, GuardMarkerAttr) || (tag == "style" && attrValue(ch, "id") == BaselineStyleID && !hasElementChildren(ch) && strings.TrimSpace(textContentRaw(ch)) == "") {
-					continue
-				}
 			}
 			d := it.depth
 			if ch.Type == html.ElementNode {
@@ -384,10 +416,12 @@ func (c *cleaner) processElement(parent, n *html.Node) {
 
 	// fixed point：丢掉自己上次注入的占位 style / 守卫脚本，再重建
 	if ns == "" && tag == "style" && attrValue(n, "id") == BaselineStyleID && !hasElementChildren(n) && strings.TrimSpace(textContentRaw(n)) == "" {
+		c.wc.add("removed_guard_marker", "已移除伪造/残留的注入占位（基线占位/守卫脚本），由服务端重新生成", 1)
 		parent.RemoveChild(n)
 		return
 	}
 	if ns == "" && tag == "script" && hasAttr(n, GuardMarkerAttr) {
+		c.wc.add("removed_guard_marker", "已移除伪造/残留的注入占位（基线占位/守卫脚本），由服务端重新生成", 1)
 		parent.RemoveChild(n)
 		return
 	}
@@ -947,27 +981,3 @@ func collectText(n *html.Node, b *strings.Builder) {
 }
 
 // ---------- 工具（供其它包用） ----------
-
-// HasSuspiciousJS — 暴露给测试/调用方：判断一段 JS 是否命中 lint 模式。
-func HasSuspiciousJS(js string) []string {
-	labels := make([]string, 0, 4)
-	for _, p := range jsLintPatterns {
-		if strings.Contains(js, p.needle) {
-			labels = append(labels, p.label)
-		}
-	}
-	sort.Strings(labels)
-	return labels
-}
-
-// CleanText — 清理控制字符/折叠空白/NFC（导入标题/文件名用）。
-func CleanText(s string) string {
-	var b strings.Builder
-	for _, r := range norm.NFC.String(s) {
-		if unicode.IsControl(r) {
-			continue
-		}
-		b.WriteRune(r)
-	}
-	return strings.TrimSpace(b.String())
-}

@@ -43,8 +43,6 @@ func (e *importUserError) Error() string {
 	return e.msg
 }
 
-func (e *importUserError) Unwrap() error { return e.cause }
-
 // readImportFile — 从 multipart 请求里流式读取单个 file 字段（不落临时文件），返回原始文件名与字节。
 func readImportFile(c *gin.Context) (string, []byte, error) {
 	ct, _, err := mime.ParseMediaType(c.GetHeader("Content-Type"))

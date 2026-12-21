@@ -526,3 +526,61 @@ func TestImportArtifact_ImportDoesNotTouchProductDB(t *testing.T) {
 		t.Fatal("软删后不应可读")
 	}
 }
+
+func TestImportErrorBranches(t *testing.T) {
+	// 图片查询失败 / 保存失败 / 文档保存失败 / 畸形 multipart / 超大请求体
+	t.Run("artifact query images error", func(t *testing.T) {
+		env := newImportEnv(t)
+		page := `<p>x</p><img src="image:123e4567-e89b-42d3-a456-426614174000">`
+		sqlDB, _ := env.db.DB()
+		_ = sqlDB.Close()
+		c, w := multipartCtx(t, "a.html", []byte(page))
+		env.ah.ImportArtifact(c)
+		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "查询图片失败") {
+			t.Fatalf("查图失败应 500: %d %s", w.Code, w.Body.String())
+		}
+	})
+	t.Run("artifact save error", func(t *testing.T) {
+		env := newImportEnv(t)
+		sqlDB, _ := env.db.DB()
+		_ = sqlDB.Close()
+		c, w := multipartCtx(t, "a.html", []byte("<p>无图页</p>"))
+		env.ah.ImportArtifact(c)
+		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "保存页面失败") {
+			t.Fatalf("保存失败应 500: %d %s", w.Code, w.Body.String())
+		}
+	})
+	t.Run("document save error", func(t *testing.T) {
+		env := newImportEnv(t)
+		sqlDB, _ := env.db.DB()
+		_ = sqlDB.Close()
+		c, w := multipartCtx(t, "a.md", []byte("# hi"))
+		env.dh.ImportDocument(c)
+		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "保存文档失败") {
+			t.Fatalf("文档保存失败应 500: %d %s", w.Code, w.Body.String())
+		}
+	})
+	t.Run("malformed multipart", func(t *testing.T) {
+		env := newImportEnv(t)
+		for _, ct := range []string{"multipart/form-data", "multipart/form-data; boundary=abc"} {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("not-a-valid-body"))
+			req.Header.Set("Content-Type", ct)
+			c.Request = req
+			c.Set("user_id", "u1")
+			env.dh.ImportDocument(c)
+			if w.Code != http.StatusBadRequest {
+				t.Errorf("畸形 multipart(%q) 应 400: %d %s", ct, w.Code, w.Body.String())
+			}
+		}
+	})
+	t.Run("request body too large", func(t *testing.T) {
+		env := newImportEnv(t)
+		c, w := multipartCtx(t, "big.md", bytes.Repeat([]byte("a"), htmlpolicy.MaxInputBytes+64<<10))
+		env.dh.ImportDocument(c)
+		if w.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("超大请求体应 413: %d %s", w.Code, w.Body.String())
+		}
+	})
+}

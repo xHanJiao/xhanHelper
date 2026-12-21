@@ -42,7 +42,8 @@ final class ImportViewModel: ObservableObject {
         total = 0
         defer { isRunning = false }
         let result = await body(runner)
-        completed = result.succeeded + result.failures.count
+        completed = result.records.count + result.rejections.count
+        total = completed
         lastResult = result
         showResult = true
         return result

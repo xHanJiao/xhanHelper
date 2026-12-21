@@ -684,3 +684,64 @@ func TestSizeBoundariesAndTitleTruncation(t *testing.T) {
 		t.Fatalf("81 字应截断: len=%d", utf8.RuneCountInString(got))
 	}
 }
+
+func TestDecodeEdgeBranches(t *testing.T) {
+	if _, err := DecodeHTML(nil); !errors.Is(err, ErrEmpty) {
+		t.Fatalf("空字节应 ErrEmpty: %v", err)
+	}
+	if _, err := DecodeHTML([]byte{0xEF, 0xBB, 0xBF, 0xFF}); !errors.Is(err, ErrBadEncoding) {
+		t.Fatalf("UTF-8 BOM + 非法字节应 ErrBadEncoding: %v", err)
+	}
+	if _, err := DecodeHTML([]byte(`<meta charset="x-unknown-charset"><p>x</p>`)); !errors.Is(err, ErrBadEncoding) {
+		t.Fatalf("不支持编码应 ErrBadEncoding: %v", err)
+	}
+	if _, err := DecodeHTML([]byte(`<meta charset="utf-8"><p>` + "中文" + `</p>`)); err != nil {
+		t.Fatalf("显式 utf-8 合法应通过: %v", err)
+	}
+	if _, err := DecodeHTML([]byte("<meta charset=\"utf-8\"><p>\xff\xfe</p>")); !errors.Is(err, ErrBadEncoding) {
+		t.Fatalf("显式 utf-8 非法字节应 ErrBadEncoding: %v", err)
+	}
+	// meta http-equiv content-type 声明
+	if s, err := DecodeHTML([]byte(`<meta http-equiv="Content-Type" content="text/html; charset=utf-8"><p>ok</p>`)); err != nil || !strings.Contains(s, "ok") {
+		t.Fatalf("http-equiv charset 声明: %q %v", s, err)
+	}
+	if _, err := DecodeMarkdown(nil); !errors.Is(err, ErrEmpty) {
+		t.Fatalf("空 Markdown 应 ErrEmpty: %v", err)
+	}
+	if _, err := DecodeMarkdown(bytes.Repeat([]byte("a"), MaxInputBytes+1)); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("超 2MB Markdown 应 ErrTooLarge: %v", err)
+	}
+	if _, err := DecodeMarkdown([]byte("a\x00b")); !errors.Is(err, ErrBinary) {
+		t.Fatalf("Markdown NUL 应 ErrBinary: %v", err)
+	}
+}
+
+func TestNormalizeBytesAndGuardMarker(t *testing.T) {
+	res, source, err := NormalizeBytes([]byte("<p>hi</p>"))
+	if err != nil || source != "<p>hi</p>" || !strings.Contains(string(res.HTML), "<p>hi</p>") {
+		t.Fatalf("NormalizeBytes: %v source=%q", err, source)
+	}
+	if _, _, err := NormalizeBytes([]byte{0xFF, 0xFE}); err == nil {
+		// 只有 BOM 没有内容：解码为空白 → ErrEmpty
+		t.Fatal("只有 BOM 应失败")
+	}
+	if _, _, err := NormalizeBytes([]byte("<p>\x00</p>")); !errors.Is(err, ErrBinary) {
+		t.Fatalf("NUL 应 ErrBinary: %v", err)
+	}
+	// 用户伪造守卫标记/基线占位：不静默吞，给 warning 并重新生成；内容不残留
+	res = mustNormalize(t, `<script data-xh-policy-guard="1">user_evil()</script><style id="xh-baseline"></style><p>x</p>`)
+	if strings.Contains(string(res.HTML), "user_evil") {
+		t.Fatalf("伪造守卫脚本内容不应残留: %s", res.HTML)
+	}
+	if w, ok := hasWarning(res.Warnings, "removed_guard_marker"); !ok || w.Count != 2 {
+		t.Fatalf("应警告移除伪造占位: %+v", res.Warnings)
+	}
+	// 伪造前缀后的海量 meta 仍受 200k 节点闸限制（跳过注入节点不能变成绕过口）
+	res = mustNormalize(t, `<p>x</p>`)
+	canonicalPrefix := string(res.HTML)
+	bodyStart := strings.Index(canonicalPrefix, "<body>") + len("<body>")
+	flood := canonicalPrefix[:bodyStart] + strings.Repeat("<i></i>", MaxDOMNodes+10) + canonicalPrefix[bodyStart:]
+	if _, err := Normalize(flood); !errors.Is(err, ErrTooManyNodes) {
+		t.Fatalf("伪造前缀后海量节点应触发 ErrTooManyNodes，实际 %v", err)
+	}
+}

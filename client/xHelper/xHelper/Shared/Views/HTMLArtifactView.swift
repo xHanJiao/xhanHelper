@@ -37,7 +37,7 @@ struct HTMLArtifactView: View {
                 .allowsHitTesting(false)
             }
         }
-        .onChange(of: spec) { _, _ in loadFailed = false }
+        .onChange(of: spec.viewIdentity) { _, _ in loadFailed = false }
     }
 }
 
@@ -187,9 +187,9 @@ private struct ArtifactWebView: View {
 
     var body: some View {
         #if os(macOS)
-        ArtifactNSView(spec: spec, onFail: onFail).id(spec)
+        ArtifactNSView(spec: spec, onFail: onFail).id(spec.viewIdentity)
         #else
-        ArtifactUIView(spec: spec, onFail: onFail).id(spec)
+        ArtifactUIView(spec: spec, onFail: onFail).id(spec.viewIdentity)
         #endif
     }
 }

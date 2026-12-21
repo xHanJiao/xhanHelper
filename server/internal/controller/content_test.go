@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -498,4 +499,121 @@ func TestShareWrapperContentAndValidation(t *testing.T) {
 	if !strings.Contains(w.Body.String(), "老页静态") {
 		t.Fatal("v0 内容丢失")
 	}
+}
+
+// 内容端点 / 分享 / render-url 的失败分支（错误处理与 8MB 闸）
+func TestContentEndpointErrorBranches(t *testing.T) {
+	env := newImportEnv(t)
+	env.cfg.Artifact.AllowScripts = true
+	ctx := context.Background()
+	img, err := env.images.Upload(ctx, "u1", model.ImageSourceChat, model.ImageVisibilityPrivate, uniquePNG(t, 7))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := `<p>内容</p><img src="image:` + img.ID + `">`
+	a, _ := seedCanonicalArtifact(t, env, "err1", "错误页", raw)
+	if err := env.refs.Sync(ctx, model.ImageOwnerArtifact, a.ID, []string{img.ID}); err != nil {
+		t.Fatal(err)
+	}
+	// 页内图文件丢失 → 内容端点渲染失败 500
+	if err := os.Remove(env.images.FilePath(img)); err != nil {
+		t.Fatal(err)
+	}
+	tok := env.ah.signRenderToken("u1", "err1", time.Now().Add(time.Minute))
+	c, w := newCtrlContext(http.MethodGet, "/a/err1?t="+url.QueryEscape(tok), "", gin.Params{{Key: "id", Value: "err1"}})
+	env.ah.ServeContent(c)
+	if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "页面渲染失败") {
+		t.Fatalf("图丢失渲染应 500: %d %s", w.Code, w.Body.String())
+	}
+	// render-url 正常但 /html?static=1 图片失败分支
+	c, w = newCtrlContext(http.MethodGet, "/api/artifacts/err1?inline=1", "", gin.Params{{Key: "id", Value: "err1"}})
+	env.ah.GetArtifact(c)
+	if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "页面图片读取失败") {
+		t.Fatalf("GetArtifact inline 图丢失应 500: %d %s", w.Code, w.Body.String())
+	}
+
+	// token 形态非法分支（长度 / exp 非数字 / uid base64 坏但签名正确）
+	for _, bad := range []string{"a.b", "x.y.z", "1." + "!!" + "." + env.ah.signRenderSig("1.!!", "err1")} {
+		c, w := newCtrlContext(http.MethodGet, "/a/err1?t="+url.QueryEscape(bad), "", gin.Params{{Key: "id", Value: "err1"}})
+		env.ah.ServeContent(c)
+		if w.Code != http.StatusNotFound {
+			t.Errorf("坏 token %q 应 404: %d", bad, w.Code)
+		}
+	}
+	// 空分享 token wrapper → 404
+	c, w = newCtrlContext(http.MethodGet, "/api/share/artifacts/", "", gin.Params{{Key: "token", Value: ""}})
+	env.ah.ViewSharedArtifact(c)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("空 token wrapper 应 404: %d", w.Code)
+	}
+
+	// 超过 8MB 的输出上限：直接种一个超大的 v0 页面（绕过写入口），走 /s 分享内容端点
+	env2 := newImportEnv(t)
+	bigHTML := "<html><body><p>" + strings.Repeat("a", htmlpolicy.MaxInlineBytes+1024) + "</p></body></html>"
+	if err := env2.db.Create(&model.Artifact{ID: "big1", UserID: "u1", ConversationID: "c", Title: "大", Summary: "s", Tags: "t", HTML: bigHTML, PolicyVersion: 0}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env2.repo.SetShareToken(context.Background(), "u1", "big1", "bigtok", time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	c, w = newCtrlContext(http.MethodGet, "/s?t=bigtok", "", nil)
+	env2.ah.ServeSharedContent(c)
+	if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "页面太大") {
+		t.Fatalf("超过 8MB 应 500 页面太大: %d %.100s", w.Code, w.Body.String())
+	}
+
+	// DB 故障：各个读/写分支都 500（不静默吞）
+	env3 := newImportEnv(t)
+	sqlDB, err := env3.db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sqlDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+	check500 := func(name string, call func(*gin.Context)) {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+		c.Set("user_id", "u1")
+		call(c)
+		if w.Code != http.StatusInternalServerError {
+			t.Errorf("%s: DB 故障应 500，实际 %d %s", name, w.Code, w.Body.String())
+		}
+	}
+	check500("ViewSharedArtifact db", func(c *gin.Context) {
+		c.Params = gin.Params{{Key: "token", Value: "tok"}}
+		env3.ah.ViewSharedArtifact(c)
+	})
+	check500("ServeSharedContent db", func(c *gin.Context) {
+		c.Request = httptest.NewRequest(http.MethodGet, "/s?t=tok", nil)
+		env3.ah.ServeSharedContent(c)
+	})
+	check500("RenderArtifactURL db", func(c *gin.Context) {
+		c.Params = gin.Params{{Key: "id", Value: "a1"}}
+		env3.ah.RenderArtifactURL(c)
+	})
+	check500("ServeContent db", func(c *gin.Context) {
+		tok := env3.ah.signRenderToken("u1", "a1", time.Now().Add(time.Minute))
+		c.Request = httptest.NewRequest(http.MethodGet, "/a/a1?t="+tok, nil)
+		c.Params = gin.Params{{Key: "id", Value: "a1"}}
+		env3.ah.ServeContent(c)
+	})
+	check500("CreateShare db", func(c *gin.Context) {
+		c.Params = gin.Params{{Key: "id", Value: "a1"}}
+		env3.ah.CreateArtifactShare(c)
+	})
+	check500("DeleteShare db", func(c *gin.Context) {
+		c.Params = gin.Params{{Key: "id", Value: "a1"}}
+		env3.ah.DeleteArtifactShare(c)
+	})
+	// 内容和 static 路径的 DB 故障
+	check500("ServeArtifactHTML db", func(c *gin.Context) {
+		c.Params = gin.Params{{Key: "id", Value: "a1"}}
+		env3.ah.ServeArtifactHTML(c)
+	})
+	check500("GetArtifact db", func(c *gin.Context) {
+		c.Params = gin.Params{{Key: "id", Value: "a1"}}
+		env3.ah.GetArtifact(c)
+	})
 }

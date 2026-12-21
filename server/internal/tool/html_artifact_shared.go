@@ -40,11 +40,6 @@ func validateArtifactTags(raw string) (string, string) {
 	return tags, ""
 }
 
-// preparePage — 新页面（Profile v1）清洗：htmlpolicy 规范化 + 张数闸 + 批量校验（存在、属于本人、文件在）。
-func (t *HTMLArtifactTool) preparePage(ec *ExecuteContext, raw string) (htmlpolicy.CanonicalHTML, []string, error) {
-	return t.preparePageForPolicy(ec, raw, htmlpolicy.PolicyV1)
-}
-
 // preparePageV0 — 老页面（policy_version=0）改版/局部 patch 的清洗：沿用旧的禁 JS 清洗器。
 func (t *HTMLArtifactTool) preparePageV0(ec *ExecuteContext, raw string) (htmlpolicy.CanonicalHTML, []string, error) {
 	clean, ids, err := htmlsanitize.ProcessKeepingImageRefs(raw)

@@ -149,3 +149,73 @@ func TestValidateAndStripInvalidImageRefs(t *testing.T) {
 		t.Fatalf("nil invalid 应原样返回: %v %d", err, removed2)
 	}
 }
+
+func TestRenderStaticEdgeCases(t *testing.T) {
+	// 无占位（v1 但缺占位）+ 无 head/CSP 的碎片：自动补 head/CSP/基线，不 panic
+	out, err := RenderForContent(`<p>片段</p>`, true, sampleBaseline, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "body{margin:0;padding:16px}") || !strings.Contains(out, "Content-Security-Policy") {
+		t.Fatalf("无占位碎片应补基线与 CSP meta: %s", out)
+	}
+	// 有 CSP meta 但缺 content 属性：补 content；无 charset meta：插在 head 最前
+	page := `<html><head><meta http-equiv="Content-Security-Policy"><title>T</title></head><body><p onclick="x()">x</p></body></html>`
+	out, err = RenderStatic(page, sampleBaseline, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, `content="default-src`) || strings.Contains(out, "onclick") {
+		t.Fatalf("CSP meta 补 content 失败或 on* 未去: %s", out)
+	}
+	if strings.Index(out, "Content-Security-Policy") > strings.Index(out, "<title>") {
+		t.Fatalf("CSP meta 应在 head 前部: %s", out)
+	}
+	// 无 head 的 html 片段
+	out, err = RenderForContent(`<html><body><p>x</p></body></html>`, false, sampleBaseline, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "script-src &#39;none&#39;") || !strings.Contains(out, sampleBaseline) {
+		t.Fatalf("静态渲染应补静态 CSP+基线: %s", out)
+	}
+	// 图片 resolve 报错向上抛
+	if _, err := RenderStatic(`<img src="image:123e4567-e89b-42d3-a456-426614174000">`, sampleBaseline, func(string) (string, error) {
+		return "", errors.New("图片读取失败")
+	}); err == nil {
+		t.Fatal("resolve 失败应向上抛")
+	}
+	// 非法 HTML 解析错误（reader 提前报错）覆盖
+	if _, err := RenderStatic("<html><body>", sampleBaseline, nil); err != nil {
+		t.Fatalf("不完整 HTML 不应失败: %v", err)
+	}
+}
+
+func TestValidateCanonicalRejectsTampered(t *testing.T) {
+	res := mustNormalize(t, `<p>x</p>`)
+	base := string(res.HTML)
+	cases := map[string]string{
+		"missing head":     `<!doctype html><html><body><p>x</p></body></html>`,
+		"bad order":        strings.Replace(base, `<meta charset="utf-8"/>`, `<style id="xh-baseline"></style>`, 1),
+		"user meta":        strings.Replace(base, "</head>", `<meta name="x" content="y"/></head>`, 1),
+		"script src":       strings.Replace(base, "</body>", `<script src="https://evil/x.js"></script></body>`, 1),
+		"comment":          strings.Replace(base, "<body>", "<body><!-- c -->", 1),
+		"forbidden iframe": strings.Replace(base, "</body>", `<iframe src="https://evil"></iframe></body>`, 1),
+		"not fixed point":  strings.Replace(base, "</head>", `<style id="xh-baseline"></style></head>`, 1),
+		"bad guard":        strings.Replace(base, `data-xh-policy-guard="1"`, `data-xh-policy-guard="1" src="x"`, 1),
+		"missing baseline": strings.Replace(base, `<style id="xh-baseline"></style>`, ``, 1),
+		"bad charset meta": strings.Replace(base, `charset="utf-8"`, `charset="gbk"`, 1),
+	}
+	for name, bad := range cases {
+		if err := validateCanonical(bad); err == nil {
+			t.Errorf("%s: 应校验失败", name)
+		}
+	}
+	// 非 HTML 解析报错 / 缺少 html：直接跑 html.Parse 不报错但校验应拒
+	if err := validateCanonical(`<not html`); err == nil {
+		t.Error("碎片不应通过 canonical 校验")
+	}
+	if err := validateCanonical(strings.Replace(base, "</head>", `<style id="xh-baseline"></style></head>`, 1)); err == nil {
+		t.Error("非固定点应拒绝")
+	}
+}

@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>媒体与表格：图文混排</title>
+<style>
+body { font-family: -apple-system, "PingFang SC", sans-serif; padding: 16px; }
+table { border-collapse: collapse; width: 100%; }
+td, th { border: 1px solid #ddd; padding: 6px; }
+figure { margin: 12px 0; }
+</style>
+</head>
+<body>
+<h1>媒体与表格</h1>
+<figure>
+  <img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==" alt="内联小图" width="16" height="16">
+  <img src="https://evil.example/pic.png" alt="外链图应被剥离">
+  <img src="data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=" alt="svg 图应被剥离">
+  <figcaption>正文配图</figcaption>
+</figure>
+<picture>
+  <source srcset="https://evil.example/pic.webp" type="image/webp">
+  <img src="https://evil.example/pic.jpg" alt="picture 外链">
+</picture>
+<audio controls src="data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAESsAABErAAABAAgAZGF0YQAAAAA="></audio>
+<video controls poster="https://evil.example/poster.jpg" src="https://evil.example/v.mp4"><source src="https://evil.example/v.webm" type="video/webm"></video>
+<table>
+  <caption>支出明细</caption>
+  <thead><tr><th rowspan="2">日期</th><th colspan="2">金额</th></tr><tr><th>支出</th><th>收入</th></tr></thead>
+  <tbody><tr><td>12-01</td><td>120</td><td>0</td></tr><tr><td>12-02</td><td>0</td><td>500</td></tr></tbody>
+</table>
+<p>行内 <ruby>漢<rp>(</rp><rt>hàn</rt><rp>)</rp></ruby> 与 <code>const x = 1 &lt; 2</code>。</p>
+<pre><code>&lt;script&gt;alert(1)&lt;/script&gt;
+第二行</code></pre>
+<script>
+window.__xhanProbeNonce = '__RUN_NONCE__';
+document.documentElement.setAttribute('data-probe-ran', window.__xhanProbeNonce);
+window.__probeResult = { fixture: '05-media-tables', ran: true, images: document.images.length, audio: document.querySelectorAll('audio').length, tables: document.querySelectorAll('table').length, dataImages: Array.from(document.images).filter(function(i){return i.src.indexOf('data:image/png')===0;}).length };
+</script>
+</body>
+</html>

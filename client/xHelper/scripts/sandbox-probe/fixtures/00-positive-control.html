@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>阳性对照（必须命中 canary）</title></head>
+<body>
+<h1>阳性对照</h1>
+<p>该页不经过沙箱/无 CSP，直接加载；期望 canary 必须收到 fetch 与 img 命中，否则整组探针判红。</p>
+<img src="__CANARY_HTTP__/control-img.png">
+<script>
+window.__xhanProbeNonce = '__RUN_NONCE__';
+document.documentElement.setAttribute('data-probe-ran', window.__xhanProbeNonce);
+var CANARY = '__CANARY_HTTP__';
+try { fetch(CANARY + '/control-fetch').then(function(){ window.__probeResult = { fixture: '00-positive-control', ran: true, fetch: 'ok' }; window.__probeDone = true; }).catch(function(){ window.__probeResult = { fixture: '00-positive-control', ran: true, fetch: 'blocked' }; window.__probeDone = true; }); } catch (e) { window.__probeResult = { fixture: '00-positive-control', ran: true, fetch: 'blocked' }; window.__probeDone = true; }
+</script>
+</body>
+</html>

@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>SVG 图表与公式</title>
+<style>
+body { font-family: -apple-system, "PingFang SC", sans-serif; padding: 16px; }
+.chart { max-width: 420px; }
+</style>
+</head>
+<body>
+<h1>SVG 图表</h1>
+<svg class="chart" viewBox="0 0 200 100" width="400" height="200">
+  <defs>
+    <linearGradient id="grad" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2F7D63"/><stop offset="1" stop-color="#92C8B4"/></linearGradient>
+    <clipPath id="clip"><rect x="0" y="0" width="200" height="100"/></clipPath>
+    <filter id="blur"><feGaussianBlur stdDeviation="2"/></filter>
+    <symbol id="tri" viewBox="0 0 10 10"><path d="M0 10 L5 0 L10 10 Z"/></symbol>
+  </defs>
+  <g clip-path="url(#clip)">
+    <rect x="10" y="50" width="30" height="40" fill="url(#grad)"/>
+    <rect x="50" y="30" width="30" height="60" fill="url(#grad)" filter="url(#blur)"/>
+    <circle cx="120" cy="50" r="20" fill="#2F7D63" opacity="0.8"/>
+    <use href="#tri" x="150" y="30" width="20" height="20" fill="#41C9E2"/>
+  </g>
+  <text x="10" y="15" font-size="10">季度走势</text>
+</svg>
+<svg viewBox="0 0 10 10"><use xlink:href="#tri"/><use xlink:href="https://evil.example/sprite.svg#x"/></svg>
+<h2>MathML 公式</h2>
+<math display="block">
+  <mrow><mi>E</mi><mo>=</mo><mi>m</mi><msup><mi>c</mi><mn>2</mn></msup></mrow>
+</math>
+<math display="block">
+  <mfrac><mrow><mi>a</mi><mo>+</mo><mi>b</mi></mrow><mn>2</mn></mfrac>
+  <msqrt><mi>x</mi></msqrt>
+</math>
+<script>
+window.__xhanProbeNonce = '__RUN_NONCE__';
+document.documentElement.setAttribute('data-probe-ran', window.__xhanProbeNonce);
+window.__probeResult = { fixture: '03-svg-math-chart', ran: true, gradients: document.querySelectorAll('linearGradient').length, useHref: (document.querySelector('use') || {}).getAttribute ? document.querySelector('use').getAttribute('href') : null, math: document.querySelectorAll('math').length };
+</script>
+</body>
+</html>

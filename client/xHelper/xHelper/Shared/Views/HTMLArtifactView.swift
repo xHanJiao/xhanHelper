@@ -111,11 +111,12 @@ final class ArtifactNavigationGuard: NSObject, WKNavigationDelegate {
     func webView(_ webView: WKWebView,
                  decidePolicyFor navigationResponse: WKNavigationResponse,
                  decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        // 注意：自定义 scheme 的响应在 WKNavigationResponse 里是 NSURLResponse（不是 HTTPURLResponse，
+        // 拿不到 statusCode；实测 macOS 27.3 WebKit）。只校验 main-frame、可展示类型、协议 scheme；
+        // 响应头（CSP/sandbox/Permissions-Policy）仍由 WKURLSchemeTask 的 HTTPURLResponse 生效。
         guard navigationResponse.isForMainFrame,
               navigationResponse.canShowMIMEType,
-              navigationResponse.response.url?.scheme?.lowercased() == ArtifactHTMLPolicy.pageScheme,
-              let http = navigationResponse.response as? HTTPURLResponse,
-              http.statusCode == 200 else {
+              navigationResponse.response.url?.scheme?.lowercased() == ArtifactHTMLPolicy.pageScheme else {
             decisionHandler(.cancel)
             return
         }
@@ -194,7 +195,7 @@ private struct ArtifactWebView: View {
     }
 }
 
-private final class ArtifactCoordinator {
+final class ArtifactCoordinator {
     let spec: ArtifactRenderSpec
     let navigationGuard = ArtifactNavigationGuard()
     let uiDelegate = ArtifactUIDelegate()
@@ -208,7 +209,7 @@ private final class ArtifactCoordinator {
 }
 
 @MainActor
-private func makeArtifactWebView(spec: ArtifactRenderSpec, coordinator: ArtifactCoordinator) -> WKWebView {
+func makeArtifactWebView(spec: ArtifactRenderSpec, coordinator: ArtifactCoordinator) -> WKWebView {
     let config = WKWebViewConfiguration()
     // 每个 WebView 独立内存数据存储：跨页/跨实例不残留 cookie/localStorage/IndexedDB
     config.websiteDataStore = .nonPersistent()

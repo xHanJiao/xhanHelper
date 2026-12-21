@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="warm">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="refresh" content="0;url=https://evil.example/refresh">
+<title>离线长文：山间笔记</title>
+<meta name="description" content="用户 meta 应被剥">
+<style>
+:root { --accent: #2F7D63; --pad: calc(8px + 1%); }
+body { font-family: -apple-system, "PingFang SC", sans-serif; color: #333; background: #faf8f2; }
+.grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--pad); }
+@media (max-width: 600px) { .grid { display: block; } }
+@supports (display: grid) { .card { border: 1px solid var(--accent); } }
+@font-face { font-family: Demo; src: url(data:font/woff2;base64,AAAA); }
+.card[title="url("] { padding: 12px; }
+#sec2:target { outline: 2px solid var(--accent); }
+</style>
+</head>
+<body class="page" data-theme="warm" style="padding:16px">
+<header>
+  <h1>离线长文：山间笔记</h1>
+  <p class="meta">含 <span class="tag">标签</span>、<b onclick="window.__boldClicked=1">加粗</b> 与 <a href="#sec2">跳到第二节</a>。</p>
+</header>
+<main>
+  <article class="grid">
+    <section class="card" title="url(">
+      <h2>一、出发</h2>
+      <p>清晨六点，山谷里还有薄雾。</p>
+      <details open><summary>装备清单</summary><ul><li>水壶</li><li>地图</li></ul></details>
+    </section>
+    <section class="card">
+      <h2 id="sec2">第二节：抵达</h2>
+      <table><thead><tr><th colspan="2">行程</th></tr></thead><tbody><tr><td>第一日</td><td>12 公里</td></tr><tr><td>第二日</td><td>8 公里</td></tr></tbody></table>
+    </section>
+  </article>
+  <figure>
+    <svg width="120" height="40" viewBox="0 0 120 40" role="img" aria-label="山形">
+      <defs><linearGradient id="g1"><stop offset="0" stop-color="#2F7D63"/><stop offset="1" stop-color="#92C8B4"/></linearGradient></defs>
+      <path d="M0 40 L30 10 L60 40 Z" fill="url(#g1)"/>
+      <path d="M50 40 L80 5 L120 40 Z" fill="url(#g1)"/>
+    </svg>
+    <figcaption>山形图标</figcaption>
+  </figure>
+</main>
+<script>
+window.__xhanProbeNonce = '__RUN_NONCE__';
+document.documentElement.setAttribute('data-probe-ran', window.__xhanProbeNonce);
+window.__probeResult = { fixture: '01-offline-article', ran: true, theme: document.documentElement.dataset.theme, anchor: !!document.getElementById('sec2'), detailsOpen: document.querySelector('details').open };
+</script>
+</body>
+</html>

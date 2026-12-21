@@ -37,3 +37,20 @@
 - 评审第 1 轮（`2e51c4d1`）：P1 ×2（gin.Logger raw query 泄漏、nginx 80 块 access_log）、P2 ×4（Markdown 引用式图片/alt+label 内 HTML/懒续行、DOM 节点闸豁免口、覆盖不足）已全部修复。
 - 评审第 2 轮（`568eca35`）：复核确认修复；提出 P1（`viewIdentity` 首尾+长度哈希碰撞导致改版后右屏不刷新）已改为整页 SHA-256 内容摘要 + 元数据并补碰撞单测；另 P3 CSS `image()` 已补剥除。
 - 自查发现并修复：canonical 守卫脚本存在语法错误（`catch` 前缺花括号）→ 重写守卫脚本并新增 node 语法/shim 回归测试；WK 探针复跑确认 storage shim/WebRTC 禁用生效。
+
+## 2026-12-21 追加：常驻探针资产 + iOS DEBUG 探针入口 + dev 开启 allow_scripts
+
+- `conf/config.dev.yaml` 打开 `artifact.allow_scripts: true`（base/prod 仍默认 false；重启生效），dev 测试服已重启并加载。
+- 新建 `client/xHelper/scripts/sandbox-probe/`：`fixtures/`（11 HTML + 4 MD + 1 阳性对照 + 7 个 invalid 失败样本）+ `fixtures/manifest.json`（sha256/kind/断言/warnings 期望/canary 参数）、`canary_server.py`（HTTP+UDP STUN canary + fixtures/canonical/sandbox/wrapper 托管）、`prepare_fixtures.py`、`probe-macos.swift` + `run-macos.sh`、`web/`（Playwright 1.66.1 pin + `run-web.mjs`）、`README.md`。
+- 新增 `server/cmd/sandbox-normalize`：离线复用 `htmlpolicy.NormalizeBytes` 生成探针 canonical（与导入同一入口）。
+- 新增 iOS DEBUG-only `SandboxProbeView`（`Shared/Views/SandboxProbeView.swift`，`xHelper/App.swift` 按 `-XHanSandboxProbe` / `XHAN_SANDBOX_PROBE=1` 切入），复用生产 `makeArtifactWebView` 沙箱接线，跑同一 fixtures 并输出 `gate-ios-wk.json`；`swiftc -typecheck`（iOS Simulator flags）通过，真机运行待用户在 Xcode 执行。
+- **探针发现并修复生产 bug**：`HTMLArtifactView` 的 `decidePolicyFor navigationResponse` 原先要求 `response as? HTTPURLResponse` 且 statusCode==200；实测 WKWebView 给自定义 scheme 的导航响应是 `NSURLResponse`（statusCode 不可得），导致所有页面被 cancel 成空白。已改为校验 main-frame + `canShowMIMEType` + scheme；`ArtifactPolicyTests` 源守卫加回归断言。
+- 实测：`prepare_fixtures.py` 通过；`./run-macos.sh` **12/12 PASS**（含阳性对照命中、strict 0 命中、H10 residual）；`web/run-web.mjs` Chromium 161 + WebKit 27.2 各 **12/12 PASS**（H10 residual `/meta-refresh` 命中 1 次，D13 记录）；H09 的动态 meta refresh 按 D13 归入 H10 residual。
+- 仍待你侧：iOS 真机/模拟器实跑探针、真实 Safari/iOS Safari/Android Chrome B-11 矩阵、可信 HTTPS canary/CA、线上 nginx/certbot 与 R-01/R-02 真实导入记录。
+
+## 2026-12-21 追加：B-11 桌面 Chrome 矩阵 + R-01/R-02 导入试跑
+
+- 新增 `client/xHelper/scripts/sandbox-probe/import_fixtures.py`（校验 sha256 → 替换 canary/nonce → 调导入 API → 对照 manifest 断言 → 可选建分享）与 `web/run-b11.mjs`（真实 Google Chrome `channel=chrome` 跑 H00 阳性对照、H01/H08/H09 分享 strict、H10 residual、B-07 直链、B-03 宿主隔离、B-05 Web 复位，输出 gate + 截图）。
+- dev 测试账号：4/4 MD + 11/11 HTML 导入成功（policy_version=1、effective_js=true、标签「导入」、空会话、warnings 含 manifest 期望项）；失败批次 7/7 400 中文安全文案。
+- B-11 桌面 Chrome（macOS 27.2.1 + Chrome 159.0.8154.108）**8/8 PASS**：阳性对照命中 2；H01/H08/H09 strict canary 0 命中；H10 residual iframe 自导航 chrome-error、父页未变、canary 0；B-07 直链 origin=null、cookie 不可读、响应头精确；B-03 iframe sandbox allow-scripts、宿主隔离、跨源 Cookie 请求 403/同源 200；B-05 二次 load 复位 + 重新打开重新取 render-url（2 次）。证据：`.opencode/html/desktop-import-probes/20261221-1/`（`matrix.md` / `chrome/gate-b11-chrome.json` / 截图 / `canary.log`）。
+- 范围：按用户要求只做桌面 Chrome；桌面 Safari、Android Chrome、iOS Safari 跳过未验。dev 为本地 HTTP，未验可信 HTTPS canary/CA 与线上 nginx/certbot。

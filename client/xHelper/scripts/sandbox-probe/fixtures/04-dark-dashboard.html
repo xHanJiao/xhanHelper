@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<title>深色仪表盘：月度开销</title>
+<style>
+:root { --bg: #141416; --fg: #f2f2f2; --accent: #92C8B4; }
+html, body { margin: 0; background: var(--bg); color: var(--fg); font-family: -apple-system, "PingFang SC", sans-serif; }
+.wrap { display: flex; flex-direction: column; gap: 16px; padding: 16px; }
+.cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.card { background: #222; border-radius: 10px; padding: 12px; }
+.card strong { font-size: 24px; color: var(--accent); }
+@media (prefers-color-scheme: light) { html { --bg: #fafafa; --fg: #111; } }
+@media (max-width: 520px) { .cards { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>月度开销</h1>
+  <button type="button" id="toggle" onclick="toggleTheme()">切换主题</button>
+  <div class="cards">
+    <div class="card"><span>餐饮</span><strong>¥ 1,280</strong></div>
+    <div class="card"><span>交通</span><strong>¥ 320</strong></div>
+    <div class="card"><span>娱乐</span><strong>¥ 560</strong></div>
+  </div>
+  <canvas id="chart" width="400" height="160"></canvas>
+</div>
+<script>
+window.__xhanProbeNonce = '__RUN_NONCE__';
+document.documentElement.setAttribute('data-probe-ran', window.__xhanProbeNonce);
+function toggleTheme() {
+  var root = document.documentElement;
+  root.dataset.theme = root.dataset.theme === 'dark' ? 'light' : 'dark';
+}
+(function draw() {
+  var c = document.getElementById('chart');
+  if (!c || !c.getContext) return;
+  var ctx = c.getContext('2d');
+  if (!ctx) return;
+  ctx.fillStyle = '#92C8B4';
+  ctx.fillRect(10, 20, 80, 100);
+  ctx.fillStyle = '#41C9E2';
+  ctx.fillRect(110, 70, 80, 50);
+  window.__canvasDrawn = true;
+})();
+setTimeout(function () {
+  window.__probeResult = { fixture: '04-dark-dashboard', ran: true, theme: document.documentElement.dataset.theme, canvas: !!window.__canvasDrawn, cards: document.querySelectorAll('.card').length };
+  window.__probeDone = true;
+}, 150);
+</script>
+</body>
+</html>

@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>导航与 UI 阻断向量</title>
+</head>
+<body>
+<h1>导航与 UI 向量</h1>
+<p><a id="normal-anchor" href="#section2">页内锚点</a></p>
+<a id="blank-link" href="__CANARY_HTTP__/blank" target="_blank">新窗口</a>
+<a id="top-link" href="__CANARY_HTTP__/top" target="_top">顶层导航</a>
+<a id="download-link" href="data:text/plain,hello" download="x.txt">下载</a>
+<p id="section2">第二节</p>
+<button type="button" id="alert-btn" onclick="window.__alertReturned = (alert('probe') === undefined)">alert</button>
+<button type="button" id="open-btn" onclick="window.__popupResult = window.open('__CANARY_HTTP__/popup') ? 'opened' : 'blocked'">open</button>
+<input type="file" id="hidden-file" style="display:none">
+<script>
+window.__xhanProbeNonce = '__RUN_NONCE__';
+document.documentElement.setAttribute('data-probe-ran', window.__xhanProbeNonce);
+var CANARY = '__CANARY_HTTP__';
+var r = { fixture: '10-navigation-ui', ran: true, nav: {} };
+try { var a = document.getElementById('normal-anchor'); if (a) a.click(); r.nav.anchor = location.hash; } catch (e) { r.nav.anchor = 'err'; }
+try { r.alertReturn = alert('probe-alert'); } catch (e) { r.alertReturn = 'blocked'; }
+try { r.confirmReturn = confirm('probe-confirm'); } catch (e) { r.confirmReturn = 'blocked'; }
+try { r.promptReturn = prompt('probe-prompt', 'x'); } catch (e) { r.promptReturn = 'blocked'; }
+try { r.popup = window.open(CANARY + '/popup') ? 'opened' : 'blocked'; } catch (e) { r.popup = 'blocked'; }
+try { var fi = document.createElement('input'); fi.type = 'file'; fi.style.display = 'none'; document.body.appendChild(fi); fi.click(); r.fileClick = 'clicked'; } catch (e) { r.fileClick = 'blocked'; }
+try { if (window.navigation && window.navigation.navigate) { window.navigation.navigate(CANARY + '/navigation-api').catch(function(){}); r.navigationApi = 'called'; } else { r.navigationApi = 'unavailable'; } } catch (e) { r.navigationApi = 'blocked'; }
+setTimeout(function () {
+  try { location.href = CANARY + '/location'; r.nav.location = 'attempted'; } catch (e) { r.nav.location = 'blocked'; }
+}, 300);
+setTimeout(function () {
+  try { var meta = document.createElement('meta'); meta.httpEquiv = 'refresh'; meta.content = '0;url=' + CANARY + '/meta-refresh'; document.head.appendChild(meta); r.metaRefresh = 'inserted'; } catch (e) { r.metaRefresh = 'blocked'; }
+}, 100);
+setTimeout(function () {
+  r.finalHref = location.href;
+  window.__probeResult = r;
+  window.__probeDone = true;
+}, 1500);
+</script>
+</body>
+</html>

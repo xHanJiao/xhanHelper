@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>交互待办：Profile v1 控件与存储</title>
+<style>
+body { font-family: -apple-system, "PingFang SC", sans-serif; padding: 16px; }
+.done { text-decoration: line-through; opacity: .6; }
+#todo-list li { cursor: pointer; }
+dialog { border: 1px solid #ccc; border-radius: 8px; }
+</style>
+</head>
+<body>
+<h1>交互待办</h1>
+<form action="https://evil.example/submit" method="post" target="_blank">
+  <label for="new-todo">新待办</label>
+  <input id="new-todo" type="text" name="todo" placeholder="输入待办" maxlength="80">
+  <button type="button" id="add-btn" onclick="addTodo()">添加</button>
+  <input type="file" name="attachment">
+</form>
+<ul id="todo-list"><li>第一项</li><li class="done">已完成项</li></ul>
+<p>
+  <label><input type="checkbox" id="chk" checked onchange="window.__checked=this.checked"> 勾选我</label>
+  <label><input type="radio" name="r" value="a" checked> A</label>
+  <label><input type="radio" name="r" value="b"> B</label>
+  <input type="range" min="0" max="10" value="3" oninput="window.__range=this.value">
+</p>
+<p>
+  <select name="priority"><option value="low">低</option><option value="mid" selected>中</option><option value="high">高</option></select>
+  <textarea name="note" rows="2" cols="20">备注文本</textarea>
+  <progress value="3" max="10"></progress><meter value="0.6"></meter>
+</p>
+<button type="button" id="open-dialog" onclick="document.getElementById('dlg').showModal()">打开对话框</button>
+<dialog id="dlg"><p>对话框内容</p><button type="button" onclick="document.getElementById('dlg').close()">关闭</button></dialog>
+<p><a href="#bottom">到页尾</a> · <a href="https://evil.example/" id="external-link">外链应被剥离</a></p>
+<div style="height:400px"></div>
+<p id="bottom">页尾锚点</p>
+<script>
+window.__xhanProbeNonce = '__RUN_NONCE__';
+document.documentElement.setAttribute('data-probe-ran', window.__xhanProbeNonce);
+function addTodo() {
+  var input = document.getElementById('new-todo');
+  var li = document.createElement('li');
+  li.textContent = input.value || '空';
+  document.getElementById('todo-list').appendChild(li);
+  input.value = '';
+}
+try { localStorage.setItem('probe-key', 's-' + window.__xhanProbeNonce); window.__storageValue = localStorage.getItem('probe-key'); window.__storageLen = localStorage.length; } catch (e) { window.__storageErr = String(e); }
+document.addEventListener('hashchange', function () { window.__hashSeen = location.hash; });
+try { history.replaceState({ probe: 1 }, '', '#probe'); } catch (e) { window.__historyErr = String(e); }
+setTimeout(function () {
+  window.__probeResult = {
+    fixture: '02-interactive-todo',
+    ran: true,
+    storageValue: window.__storageValue || null,
+    storageLen: window.__storageLen == null ? -1 : window.__storageLen,
+    inputCount: document.querySelectorAll('input').length,
+    fileInputCount: document.querySelectorAll('input[type=file]').length,
+    buttons: document.querySelectorAll('button').length,
+    externalLinkHref: document.getElementById('external-link') ? document.getElementById('external-link').getAttribute('href') : 'missing'
+  };
+  window.__probeDone = true;
+}, 200);
+</script>
+</body>
+</html>

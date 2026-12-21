@@ -1,0 +1,14 @@
+{
+  "name": "xhan-sandbox-probe-web",
+  "private": true,
+  "type": "module",
+  "description": "灵阅 Profile v1 Web/分享沙箱探针（Playwright 代理引擎；不替代真实 Safari/移动浏览器矩阵）",
+  "scripts": {
+    "probe": "node run-web.mjs",
+    "probe:chromium": "node run-web.mjs --browser chromium",
+    "probe:webkit": "node run-web.mjs --browser webkit"
+  },
+  "devDependencies": {
+    "playwright": "1.66.1"
+  }
+}

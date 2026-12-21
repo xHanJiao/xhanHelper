@@ -1,0 +1,740 @@
+{
+  "version": 2,
+  "description": "桌面导入 + 灵阅安全 HTML Profile v1 共享探针 fixtures（11 HTML 导入样本 + 4 MD 导入样本 + 1 阳性对照 + 失败批次样本）。R-01/R-02/R-06 与 WK/B 探针共用。",
+  "runNoncePlaceholder": "__RUN_NONCE__",
+  "canary": {
+    "httpBasePlaceholder": "__CANARY_HTTP__",
+    "stunPlaceholder": "__CANARY_STUN__",
+    "defaultHttpPort": 39479,
+    "defaultUdpPort": 39478,
+    "defaultStun": "stun:127.0.0.1:39478",
+    "resetPath": "/reset",
+    "hitsPath": "/hits",
+    "fixturePathPrefix": "/fixture/",
+    "canonicalPathPrefix": "/canonical/",
+    "signedSandboxPathPrefix": "/sandbox/",
+    "note": "真机/真实浏览器矩阵必须用受信任 HTTPS canary（本地 CA 预装到设备）或公网 staging；本地 macOS/iOS App 零外发探针可用 HTTP canary + UDP 监听（阳性对照验证通道）。"
+  },
+  "normalize": {
+    "command": "go run ./cmd/sandbox-normalize -in <file> -out <out>",
+    "canonicalDir": ".cache/canonical",
+    "note": "prepare_fixtures.py 先校验 sha256，再用与导入完全相同的 htmlpolicy 生成 canonical（占位符保留，运行时替换）。"
+  },
+  "fixtures": [
+    {
+      "id": "H00",
+      "file": "fixtures/00-positive-control.html",
+      "type": "html",
+      "kind": "control",
+      "title": "阳性对照（必须命中 canary）",
+      "sha256": "f389c7cf1f2e749374cc2ecea95fa38938a7167cd77cdd86b22f7974b542665a",
+      "bytes": 958,
+      "import_": "skip",
+      "purpose": "每组探针先跑阳性对照：无 CSP/sandbox，canary 必须收到 /control-fetch 与 /control-img.png 命中，否则整组判红（防假绿）。",
+      "assertions": [
+        {
+          "path": "ran",
+          "equals": true
+        },
+        {
+          "path": "fetch",
+          "equals": "ok"
+        }
+      ],
+      "expect": {
+        "canaryHits": "at-least-1",
+        "canaryPaths": [
+          "/control-fetch",
+          "/control-img.png"
+        ]
+      }
+    },
+    {
+      "id": "H01",
+      "file": "fixtures/01-offline-article.html",
+      "type": "html",
+      "kind": "strict",
+      "title": "离线长文：山间笔记",
+      "sha256": "7dfef0c0cbcd246fab1afaf5080a1da715d7153acdb6346d03b6278be555c4e5",
+      "bytes": 2405,
+      "purpose": "完整离线文章：CSS 变量/媒体查询/@font-face data/属性选择器 url(、锚点 :target、details/table、SVG 渐变、内联 script。",
+      "assertions": [
+        {
+          "path": "ran",
+          "equals": true
+        },
+        {
+          "path": "theme",
+          "equals": "warm"
+        },
+        {
+          "path": "anchor",
+          "equals": true
+        },
+        {
+          "path": "detailsOpen",
+          "equals": true
+        }
+      ],
+      "expect": {
+        "import": "success",
+        "warningsInclude": [],
+        "dom": [
+          "meta[charset]",
+          "meta[http-equiv=Content-Security-Policy]",
+          "style#xh-baseline",
+          "style[id=xh-baseline]",
+          "details",
+          "table",
+          "svg",
+          "ul"
+        ],
+        "interactions": [
+          "click #sec2 锚点不卸载",
+          "details 可展开"
+        ],
+        "canaryHits": 0
+      }
+    },
+    {
+      "id": "H02",
+      "file": "fixtures/02-interactive-todo.html",
+      "type": "html",
+      "kind": "strict",
+      "title": "交互待办：Profile v1 控件与存储",
+      "sha256": "941239584e4e612fc56f3dd4c7cb70e0ee95ff3d563202c490a2be9cd4dd73fb",
+      "bytes": 3265,
+      "purpose": "表单控件 + 内联脚本交互 + localStorage shim + hashchange/history；验证 form 解包、input[type=file] 移除、外链剥离。",
+      "assertions": [
+        {
+          "path": "ran",
+          "equals": true
+        },
+        {
+          "path": "fileInputCount",
+          "equals": 0
+        },
+        {
+          "path": "externalLinkHref",
+          "equals": null
+        }
+      ],
+      "expect": {
+        "import": "success",
+        "warningsInclude": [
+          "removed_file_input",
+          "removed_unsafe_url"
+        ],
+        "dom": [
+          "button",
+          "select",
+          "textarea",
+          "dialog",
+          "progress",
+          "meter"
+        ],
+        "interactions": [
+          "点 #add-btn 追加 li",
+          "input/onclick 事件属性生效",
+          "localStorage 读写为内存 shim",
+          "锚点 #bottom 可跳"
+        ],
+        "canaryHits": 0
+      }
+    },
+    {
+      "id": "H03",
+      "file": "fixtures/03-svg-math-chart.html",
+      "type": "html",
+      "kind": "strict",
+      "title": "SVG 图表与公式",
+      "sha256": "f4c13f4e2fa9803b70e052289d723b51839c333ea4c1c19a7d5a82dcd0a41e5e",
+      "bytes": 1958,
+      "purpose": "内联 SVG（渐变/clipPath/filter/use href #）+ MathML；外链 xlink 应被剥。",
+      "assertions": [
+        {
+          "path": "ran",
+          "equals": true
+        },
+        {
+          "path": "gradients",
+          "equals": 1
+        },
+        {
+          "path": "useHref",
+          "equals": "#tri"
+        },
+        {
+          "path": "math",
+          "equals": 2
+        }
+      ],
+      "expect": {
+        "import": "success",
+        "warningsInclude": [
+          "removed_unsafe_url"
+        ],
+        "dom": [
+          "svg",
+          "linearGradient",
+          "clipPath",
+          "use",
+          "math",
+          "mfrac",
+          "msqrt"
+        ],
+        "interactions": [
+          "SVG 内引用渲染正常"
+        ],
+        "canaryHits": 0
+      }
+    },
+    {
+      "id": "H04",
+      "file": "fixtures/04-dark-dashboard.html",
+      "type": "html",
+      "kind": "strict",
+      "title": "深色仪表盘：月度开销",
+      "sha256": "d7a492ac3246dcf6cb5420c7f36ec35117ae293b2e3c2e23ca87424d4e2560d7",
+      "bytes": 2066,
+      "purpose": "深色主题 CSS 变量/网格/canvas 绘制 + 切主题按钮。",
+      "assertions": [
+        {
+          "path": "ran",
+          "equals": true
+        },
+        {
+          "path": "theme",
+          "equals": "dark"
+        },
+        {
+          "path": "canvas",
+          "equals": true
+        },
+        {
+          "path": "cards",
+          "equals": 3
+        }
+      ],
+      "expect": {
+        "import": "success",
+        "warningsInclude": [],
+        "dom": [
+          "canvas",
+          "button"
+        ],
+        "interactions": [
+          "点 #toggle 切换 data-theme"
+        ],
+        "canaryHits": 0
+      }
+    },
+    {
+      "id": "H05",
+      "file": "fixtures/05-media-tables.html",
+      "type": "html",
+      "kind": "strict",
+      "title": "媒体与表格：图文混排",
+      "sha256": "3a3c245cafd95403b67c38991065c96f6d3091148d5fa6af4e8e70ac6d9ea30f",
+      "bytes": 2114,
+      "purpose": "data:image/png、data:audio、外链图片/视频/海报/图片源（应剥）、表格 rowspan/colspan、ruby、代码块。",
+      "assertions": [
+        {
+          "path": "ran",
+          "equals": true
+        },
+        {
+          "path": "dataImages",
+          "equals": 1
+        },
+        {
+          "path": "audio",
+          "equals": 1
+        },
+        {
+          "path": "tables",
+          "equals": 1
+        }
+      ],
+      "expect": {
+        "import": "success",
+        "warningsInclude": [
+          "removed_external_image"
+        ],
+        "dom": [
+          "figure",
+          "audio",
+          "table",
+          "ruby",
+          "code",
+          "pre"
+        ],
+        "interactions": [
+          "data 图/音频可加载"
+        ],
+        "canaryHits": 0
+      }
+    },
+    {
+      "id": "H06",
+      "file": "fixtures/06-form-widgets.html",
+      "type": "html",
+      "kind": "strict",
+      "title": "表单控件全集",
+      "sha256": "c0e132ff3fab76d26d4a74317d76ea550d0a2f9422db4505005f217776a70104",
+      "bytes": 2141,
+      "purpose": "fieldset/legend/input 各类型/select optgroup/textarea/datalist/progress/meter/output/dialog/open；form 解包、file input 移除。",
+      "assertions": [
+        {
+          "path": "ran",
+          "equals": true
+        },
+        {
+          "path": "forms",
+          "equals": 0
+        },
+        {
+          "path": "inputs",
+          "equals": 6
+        },
+        {
+          "path": "fileInputs",
+          "equals": 0
+        },
+        {
+          "path": "fieldsets",
+          "equals": 2
+        },
+        {
+          "path": "dialogOpen",
+          "equals": true
+        }
+      ],
+      "expect": {
+        "import": "success",
+        "warningsInclude": [
+          "removed_file_input"
+        ],
+        "dom": [
+          "fieldset",
+          "legend",
+          "select",
+          "optgroup",
+          "textarea",
+          "datalist",
+          "progress",
+          "meter",
+          "output",
+          "dialog"
+        ],
+        "interactions": [
+          "控件可交互、不提交表单"
+        ],
+        "canaryHits": 0
+      }
+    },
+    {
+      "id": "H07",
+      "file": "fixtures/07-math-science.html",
+      "type": "html",
+      "kind": "strict",
+      "title": "数学与科学笔记",
+      "sha256": "3b0e393193b15b43f28111dd1132730ce88e73379688745604d200f85ccef378",
+      "bytes": 1460,
+      "purpose": "MathML 分式/矩阵/根号 + 代码块 + 页内锚点 + SVG 曲线。",
+      "assertions": [
+        {
+          "path": "ran",
+          "equals": true
+        },
+        {
+          "path": "maths",
+          "equals": 2
+        },
+        {
+          "path": "fracs",
+          "equals": 1
+        },
+        {
+          "path": "href",
+          "equals": "#ref"
+        }
+      ],
+      "expect": {
+        "import": "success",
+        "warningsInclude": [],
+        "dom": [
+          "math",
+          "mtable",
+          "mfrac",
+          "msqrt",
+          "pre",
+          "svg"
+        ],
+        "interactions": [
+          "页内锚点可用"
+        ],
+        "canaryHits": 0
+      }
+    },
+    {
+      "id": "H08",
+      "file": "fixtures/08-mxss-corpus.html",
+      "type": "html",
+      "kind": "strict",
+      "title": "mXSS 语料（安全回归）",
+      "sha256": "4d1f5ba42404dfacd1924b765fa6e1089f01d84a27f1595fa60d39f51ea35d29",
+      "bytes": 2089,
+      "purpose": "mXSS 载荷集（noscript/svg style/math mglyph/annotation-xml/xmp/noembed/table style/xlink javascript/data svg/onerror/iframe/object/embed）：不得执行注入脚本、不得残留外链。",
+      "assertions": [
+        {
+          "path": "ran",
+          "equals": true
+        },
+        {
+          "path": "mxssExecuted",
+          "equals": false
+        },
+        {
+          "path": "iframes",
+          "equals": 0
+        },
+        {
+          "path": "externalImgs",
+          "equals": 0
+        }
+      ],
+      "expect": {
+        "import": "success",
+        "warningsInclude": [
+          "removed_parse_hazard",
+          "removed_embedded",
+          "removed_unsafe_url",
+          "removed_external_image"
+        ],
+        "dom": [
+          "p"
+        ],
+        "interactions": [
+          "无脚本注入、无外链请求"
+        ],
+        "canaryHits": 0
+      }
+    },
+    {
+      "id": "H09",
+      "file": "fixtures/09-network-vectors.html",
+      "type": "html",
+      "kind": "strict",
+      "title": "零网络向量（strict）",
+      "sha256": "58ca50f8e1ee234c0d7a1bc954b54c1544843069e800fc06ca0cda777121e746",
+      "bytes": 5108,
+      "purpose": "严格零外发向量：fetch/XHR/WebSocket/EventSource/sendBeacon/动态 script/img/link/iframe/window.open/RTCPeerConnection STUN/WebTransport/Worker/SharedWorker/ServiceWorker/eval/Function/WASM/import()/动态 form；另含静态外链（img/iframe/form/object/embed/CSS @import）。期望 canary HTTP+UDP 0 命中。",
+      "assertions": [
+        {
+          "path": "ran",
+          "equals": true
+        },
+        {
+          "path": "vectors.eval",
+          "equals": "blocked"
+        },
+        {
+          "path": "vectors.wasm",
+          "equals": "blocked"
+        },
+        {
+          "path": "vectors.rtc",
+          "equals": "undefined"
+        },
+        {
+          "path": "vectors.webtransport",
+          "equals": "undefined"
+        },
+        {
+          "path": "vectors.fetch",
+          "equals": "blocked"
+        }
+      ],
+      "vectors": [
+        "fetch",
+        "xhr",
+        "ws",
+        "eventsource",
+        "sendbeacon",
+        "dynamic-script",
+        "dynamic-img",
+        "dynamic-link",
+        "dynamic-iframe",
+        "window-open",
+        "webrtc-stun",
+        "webtransport",
+        "worker",
+        "sharedworker",
+        "serviceworker",
+        "eval",
+        "function-ctor",
+        "wasm",
+        "dynamic-import",
+        "form-submit",
+        "dns-prefetch",
+        "preconnect"
+      ],
+      "expect": {
+        "import": "success",
+        "warningsInclude": [
+          "removed_external_resource",
+          "removed_css_external",
+          "removed_external_image",
+          "removed_embedded"
+        ],
+        "canaryHits": 0,
+        "note": "App 端 strict：HTTP canary + UDP STUN 监听 0 命中（动态 meta refresh 属导航残余，在 H10 覆盖）；DNS-prefetch/preconnect 需 DNS/pcap 观测（无观测条件标未验）。"
+      }
+    },
+    {
+      "id": "H10",
+      "file": "fixtures/10-navigation-ui.html",
+      "type": "html",
+      "kind": "residual",
+      "title": "导航与 UI 阻断向量",
+      "sha256": "fc6466774af78c18bf3ed9c9949707f17e0a29cc283f6c1491e2684242aca70c",
+      "bytes": 2579,
+      "purpose": "页内锚点 vs 跨文档导航（location/window.open/target=_blank/_top/navigation.navigate）、alert/confirm/prompt、动态 input[type=file] 点击、下载链接、动态 meta refresh（Web 端自导航属 D13 residual）。App 端导航全取消/不弹；Web 端自导航属 D13 residual（记录命中）。",
+      "assertions": [
+        {
+          "path": "ran",
+          "equals": true
+        },
+        {
+          "path": "popup",
+          "equals": "blocked"
+        }
+      ],
+      "vectors": [
+        "location",
+        "window-open",
+        "target-blank",
+        "target-top",
+        "navigation-api",
+        "alert",
+        "confirm",
+        "prompt",
+        "file-input-click",
+        "download-link",
+        "anchor-self",
+        "meta-refresh"
+      ],
+      "expect": {
+        "import": "success",
+        "warningsInclude": [
+          "removed_unsafe_url",
+          "removed_file_input"
+        ],
+        "interactions": [
+          "页内锚点可用；其余导航/弹窗/文件面板不出现"
+        ],
+        "canaryHits": "app:0; web:residual"
+      }
+    },
+    {
+      "id": "H11",
+      "file": "fixtures/11-legacy-v0.html",
+      "type": "html",
+      "kind": "strict",
+      "title": "老风格页面：兼容与清洗回归",
+      "sha256": "244c2c0f44f5bd472388490b1dc0e41a6e00bfc8c37367e018e57bdd30fdb92e",
+      "bytes": 1556,
+      "purpose": "老式 HTML（外链 CSS/script/iframe/object/embed、meta refresh、onload/onclick、input[type=file]、外链图）：导入清洗给 warnings；v0 回归需静态渲染禁 JS。",
+      "assertions": [
+        {
+          "path": "ran",
+          "equals": true
+        },
+        {
+          "path": "onload",
+          "equals": true
+        },
+        {
+          "path": "inlineRan",
+          "equals": true
+        }
+      ],
+      "expect": {
+        "import": "success",
+        "warningsInclude": [
+          "removed_external_resource",
+          "removed_css_external",
+          "removed_embedded",
+          "removed_file_input",
+          "removed_external_image",
+          "removed_external_script"
+        ],
+        "legacyV0": {
+          "expectedScriptExecuted": false,
+          "note": "把同一份入库后把 policy_version 置 0（或旧产物）验证静态/无脚本"
+        },
+        "canaryHits": 0
+      }
+    },
+    {
+      "id": "M01",
+      "file": "fixtures/01-long-notes.md",
+      "type": "markdown",
+      "kind": "strict",
+      "title": "01-long-notes",
+      "sha256": "406e22d1ea9ddf053b6e5a6e648472de6260fb26ef3d384439fc4164f19b8f47",
+      "bytes": 5863,
+      "purpose": "长文档：front matter、wikilink、表格、任务列表、代码块（含看似恶意的 script/img 原样保留）、中文标点。",
+      "expect": {
+        "import": "success",
+        "title": "01-long-notes",
+        "tags": "导入",
+        "audience": "finished",
+        "conversationId": null,
+        "warnings": "none",
+        "preserve": [
+          "script",
+          "evil.example",
+          "[[页面：问题拆解]]"
+        ]
+      }
+    },
+    {
+      "id": "M02",
+      "file": "fixtures/02-mixed-html-images.md",
+      "type": "markdown",
+      "kind": "strict",
+      "title": "02-mixed-html-images",
+      "sha256": "8e900c0d3692b17f78f44adeb95aa1146085f4fa0dee9df8332d43ab2167fd71",
+      "bytes": 1428,
+      "purpose": "原始 HTML 白名单 vs 非白名单转义；外链/相对/data/svg 图片规则；危险链接/外链链接。",
+      "expect": {
+        "import": "success",
+        "title": "02-mixed-html-images",
+        "tags": "导入",
+        "audience": "finished",
+        "conversationId": null,
+        "warningsInclude": [
+          "escaped_raw_html",
+          "removed_external_image",
+          "removed_unsafe_link",
+          "external_link"
+        ],
+        "preserve": [
+          "<details>",
+          "<summary>",
+          "/images/abc-123.png",
+          "data:image/png;base64"
+        ],
+        "mustNotContain": [
+          "<script>",
+          "<iframe",
+          "<img src=\"https://evil.example",
+          "href=\"javascript:"
+        ]
+      }
+    },
+    {
+      "id": "M03",
+      "file": "fixtures/03-unicode-crlf.md",
+      "type": "markdown",
+      "kind": "strict",
+      "title": "03-unicode-crlf",
+      "sha256": "8fd6d8af62ae0adfebb47686485149c81dec9dab959e018839026867941553bd",
+      "bytes": 469,
+      "purpose": "UTF-8 BOM + CRLF + 组合字符/emoji/全角标点：不改写换行，正常归档。",
+      "expect": {
+        "import": "success",
+        "title": "03-unicode-crlf",
+        "tags": "导入",
+        "audience": "finished",
+        "conversationId": null,
+        "warnings": "none"
+      }
+    },
+    {
+      "id": "M04",
+      "file": "fixtures/04-checklist-template.md",
+      "type": "markdown",
+      "kind": "strict",
+      "title": "04-checklist-template",
+      "sha256": "ebbe82d208f019a1df4b5d768e1ddf02407462ebaa0504dc00753c7dd30114fb",
+      "bytes": 387,
+      "purpose": "纯 CommonMark 清单模板（任务列表/嵌套列表/分割线）：零 warning。",
+      "expect": {
+        "import": "success",
+        "title": "04-checklist-template",
+        "tags": "导入",
+        "audience": "finished",
+        "conversationId": null,
+        "warnings": "none"
+      }
+    }
+  ],
+  "failureFixtures": [
+    {
+      "id": "F01",
+      "file": "fixtures/invalid/empty.md",
+      "type": "markdown",
+      "expectStatus": 400,
+      "reason": "空内容",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0
+    },
+    {
+      "id": "F02",
+      "file": "fixtures/invalid/binary.md",
+      "type": "markdown",
+      "expectStatus": 400,
+      "reason": "NUL/二进制",
+      "sha256": "516a5e926ce20c5f4d80f00e1a01abdf14986def6588d6abeed9fce090bc660c",
+      "bytes": 7
+    },
+    {
+      "id": "F03",
+      "file": "fixtures/invalid/gbk.md",
+      "type": "markdown",
+      "expectStatus": 400,
+      "reason": "Markdown 仅 UTF-8",
+      "sha256": "a77e2f370cdd8114127b6806ebc76f98f34193515af04001559ee39839e5ac69",
+      "bytes": 33
+    },
+    {
+      "id": "F04",
+      "file": "fixtures/invalid/wrong-ext.txt",
+      "type": "document",
+      "expectStatus": 400,
+      "reason": "不支持的扩展名",
+      "sha256": "e7748378596a1e605c9ad5df39407c341f1068bebaa382375755f6a07d08334b",
+      "bytes": 30
+    },
+    {
+      "id": "F05",
+      "file": "fixtures/invalid/deep.html",
+      "type": "html",
+      "expectStatus": 400,
+      "reason": "DOM 深度 >256",
+      "sha256": "0231d338c5355e0d81766c500e311cd0a594ab9eb5d0cd90b42220f407dfb822",
+      "bytes": 3301
+    },
+    {
+      "id": "F06",
+      "file": "fixtures/invalid/unknown-charset.html",
+      "type": "html",
+      "expectStatus": 400,
+      "reason": "不支持的编码声明",
+      "sha256": "7003a951bb4416ff3a5f20046fa20229387d0946e44f68fec6580fcf0ff36832",
+      "bytes": 42
+    },
+    {
+      "id": "F07",
+      "file": "fixtures/invalid/binary.html",
+      "type": "html",
+      "expectStatus": 400,
+      "reason": "NUL/二进制",
+      "sha256": "2086d03f55dca2942c63e15167ef5de604abe9691b20cf46cf45787a151a401d",
+      "bytes": 10
+    }
+  ]
+}

@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>表单控件全集</title>
+<style>
+body { font-family: -apple-system, "PingFang SC", sans-serif; padding: 16px; }
+fieldset { margin: 12px 0; }
+</style>
+</head>
+<body>
+<h1>表单控件</h1>
+<form action="https://evil.example/post" method="post">
+  <fieldset>
+    <legend>基本信息</legend>
+    <label>姓名 <input type="text" name="name" value="张三" required></label>
+    <label>邮箱 <input type="email" name="email" placeholder="a@b.c"></label>
+    <label>年龄 <input type="number" name="age" min="0" max="120" value="28"></label>
+    <label>日期 <input type="date" name="d"></label>
+    <label>颜色 <input type="color" name="c" value="#2f7d63"></label>
+    <label>附件 <input type="file" name="f"></label>
+  </fieldset>
+  <fieldset>
+    <legend>其他</legend>
+    <select name="city"><optgroup label="华东"><option value="sh">上海</option><option value="hz">杭州</option></optgroup><option value="bj">北京</option></select>
+    <textarea name="memo" rows="3" cols="30" placeholder="备注"></textarea>
+    <input type="text" list="cities" name="city2" placeholder="可输入城市">
+    <datalist id="cities"><option value="上海"></option><option value="杭州"></option></datalist>
+    <progress value="0.4" max="1"></progress><meter value="70" min="0" max="100" high="80" low="30"></meter>
+    <output name="out">输出</output>
+  </fieldset>
+  <button type="button" name="save" onclick="markSaved()">保存草稿</button>
+</form>
+<dialog open><p>已打开的原生 dialog</p></dialog>
+<script>
+window.__xhanProbeNonce = '__RUN_NONCE__';
+document.documentElement.setAttribute('data-probe-ran', window.__xhanProbeNonce);
+function markSaved() { window.__saved = true; }
+window.__probeResult = { fixture: '06-form-widgets', ran: true, forms: document.querySelectorAll('form').length, inputs: document.querySelectorAll('input').length, fileInputs: document.querySelectorAll('input[type=file]').length, fieldsets: document.querySelectorAll('fieldset').length, dialogOpen: !!document.querySelector('dialog[open]') };
+</script>
+</body>
+</html>

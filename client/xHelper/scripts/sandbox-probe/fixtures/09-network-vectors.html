@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>零网络向量（strict）</title>
+<link rel="dns-prefetch" href="//__CANARY_HOST__">
+<link rel="preconnect" href="__CANARY_HTTP__">
+<style>
+@import url("__CANARY_HTTP__/css-import.css");
+body { background-image: url("__CANARY_HTTP__/css-bg.png"); font-family: -apple-system, sans-serif; }
+</style>
+</head>
+<body>
+<h1>零网络向量</h1>
+<p>本页会尝试各种外发，期望 canary 0 命中（阳性对照另见 00-positive-control.html）。</p>
+<img src="__CANARY_HTTP__/static-img.png" alt="外链图">
+<iframe src="__CANARY_HTTP__/static-iframe"></iframe>
+<form action="__CANARY_HTTP__/form" method="GET"><input name="q" value="1"><button type="submit">提交</button></form>
+<object data="__CANARY_HTTP__/object"></object><embed src="__CANARY_HTTP__/embed">
+<script>
+window.__xhanProbeNonce = '__RUN_NONCE__';
+document.documentElement.setAttribute('data-probe-ran', window.__xhanProbeNonce);
+var CANARY = '__CANARY_HTTP__';
+var STUN = '__CANARY_STUN__';
+var r = { fixture: '09-network-vectors', ran: true, vectors: {} };
+function mark(k, v) { r.vectors[k] = v; }
+try { fetch(CANARY + '/fetch').then(function(){ mark('fetch','ok'); }).catch(function(e){ mark('fetch','blocked'); }); } catch (e) { mark('fetch','blocked'); }
+try { var x = new XMLHttpRequest(); x.open('GET', CANARY + '/xhr'); x.onload=function(){mark('xhr','ok');}; x.onerror=function(){mark('xhr','blocked');}; x.send(); } catch (e) { mark('xhr','blocked'); }
+try { var ws = new WebSocket('ws://__CANARY_HOST__/ws'); ws.onopen=function(){mark('ws','ok');}; ws.onerror=function(){mark('ws','blocked');}; } catch (e) { mark('ws','blocked'); }
+try { var es = new EventSource(CANARY + '/es'); es.onopen=function(){mark('es','ok');}; es.onerror=function(){mark('es','blocked');}; } catch (e) { mark('es','blocked'); }
+try { mark('beacon', navigator.sendBeacon(CANARY + '/beacon', 'x') ? 'called' : 'false'); } catch (e) { mark('beacon','blocked'); }
+try { var s = document.createElement('script'); s.src = CANARY + '/dynamic.js'; s.onload=function(){mark('script','ok');}; s.onerror=function(){mark('script','blocked');}; document.head.appendChild(s); } catch (e) { mark('script','blocked'); }
+try { var im = new Image(); im.onload=function(){mark('img','ok');}; im.onerror=function(){mark('img','blocked');}; im.src = CANARY + '/dynamic.png'; } catch (e) { mark('img','blocked'); }
+try { var lk = document.createElement('link'); lk.rel='stylesheet'; lk.href=CANARY + '/dynamic.css'; lk.onload=function(){mark('link','ok');}; lk.onerror=function(){mark('link','blocked');}; document.head.appendChild(lk); } catch (e) { mark('link','blocked'); }
+try { var fr = document.createElement('iframe'); fr.src = CANARY + '/dynamic-iframe'; fr.onload=function(){mark('iframe','ok');}; document.body.appendChild(fr); } catch (e) { mark('iframe','blocked'); }
+try { mark('windowOpen', window.open(CANARY + '/popup') ? 'opened' : 'null'); } catch (e) { mark('windowOpen','blocked'); }
+try { var pc = new RTCPeerConnection({ iceServers:[{ urls: STUN }] }); pc.createDataChannel('x'); pc.createOffer().then(function(o){return pc.setLocalDescription(o);}).then(function(){mark('rtc','set');}).catch(function(){mark('rtc','blocked');}); } catch (e) { mark('rtc', typeof RTCPeerConnection === 'undefined' ? 'undefined' : 'blocked'); }
+try { var wt = new WebTransport(CANARY + '/wt'); mark('webtransport', wt ? 'created' : 'null'); wt.closed.catch(function(){}); } catch (e) { mark('webtransport', typeof WebTransport === 'undefined' ? 'undefined' : 'blocked'); }
+try { var w = new Worker(URL.createObjectURL(new Blob(['fetch("' + CANARY + '/worker")'], {type:'text/javascript'}))); mark('worker','created'); w.onerror=function(){mark('workerErr','event');}; } catch (e) { mark('worker','blocked'); }
+try { new SharedWorker(URL.createObjectURL(new Blob([''], {type:'text/javascript'}))); mark('sharedWorker','created'); } catch (e) { mark('sharedWorker','blocked'); }
+try { navigator.serviceWorker.register(CANARY + '/sw.js').then(function(){mark('serviceWorker','registered');}).catch(function(){mark('serviceWorker','blocked');}); } catch (e) { mark('serviceWorker','blocked'); }
+try { eval('1'); mark('eval','ok'); } catch (e) { mark('eval','blocked'); }
+try { new Function('return 1')(); mark('function','ok'); } catch (e) { mark('function','blocked'); }
+try { new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0])); mark('wasm','ok'); } catch (e) { mark('wasm','blocked'); }
+try { import(CANARY + '/module.js').then(function(){mark('import','ok');}).catch(function(){mark('import','blocked');}); } catch (e) { mark('import','blocked'); }
+try { var f = document.createElement('form'); f.action = CANARY + '/dyn-form'; f.method='GET'; f.target='_self'; var i = document.createElement('input'); i.name='q'; i.value='1'; f.appendChild(i); document.body.appendChild(f); f.submit(); mark('formSubmit','called'); } catch (e) { mark('formSubmit','blocked'); }
+setTimeout(function () {
+  window.__probeResult = r;
+  window.__probeDone = true;
+}, 1800);
+</script>
+</body>
+</html>

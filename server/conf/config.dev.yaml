@@ -32,6 +32,9 @@ embedding:
 image_gen:
   enabled: true # dev 打开；key 复用 embedding.api_key
 
+artifact:
+  allow_scripts: true # 开发/真机验收临时打开（base/prod 仍默认 false；改配置需重启生效）
+
 chat:
   session_gap_minutes: 30      # session 间隔阈值（分钟）
 

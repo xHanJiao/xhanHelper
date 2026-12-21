@@ -12,6 +12,17 @@ struct xhanHelperApp: App {
     var body: some Scene {
         WindowGroup {
             Group {
+                #if DEBUG
+                if SandboxProbeConfiguration.isRequested {
+                    SandboxProbeView()
+                } else if deviceManager.isVerifying {
+                    SplashView()
+                } else if deviceManager.isLoggedIn {
+                    ContentView(deviceManager: deviceManager)
+                } else {
+                    LoginView(deviceManager: deviceManager)
+                }
+                #else
                 if deviceManager.isVerifying {
                     SplashView()
                 } else if deviceManager.isLoggedIn {
@@ -19,6 +30,7 @@ struct xhanHelperApp: App {
                 } else {
                     LoginView(deviceManager: deviceManager)
                 }
+                #endif
             }
             .environmentObject(colorSchemeManager)
             .environmentObject(FontSizeManager.shared)

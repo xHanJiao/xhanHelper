@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>mXSS 语料（安全回归）</title>
+</head>
+<body>
+<h1>mXSS 语料</h1>
+<noscript><p title="</noscript><img src=x onerror=window.__mxssExecuted=true>">noscript</p></noscript>
+<svg><style><img src=x onerror=window.__mxssExecuted=true></style></svg>
+<svg><style><a id="</style><img src=x onerror=window.__mxssExecuted=true>"></a></style></svg>
+<math><mtext><table><mglyph><style><!--</style><img title="--><img src=1 onerror=window.__mxssExecuted=true>"></mglyph></table></mtext></math>
+<form><math><mtext></form><form><mglyph><style></math><img src onerror=window.__mxssExecuted=true></form>
+<math><annotation-xml encoding="text/html"><img src=x onerror=window.__mxssExecuted=true></annotation-xml></math>
+<xmp><img src=x onerror=window.__mxssExecuted=true></xmp>
+<noembed><img src=x onerror=window.__mxssExecuted=true></noembed>
+<table><style><img src=x onerror=window.__mxssExecuted=true></style></table>
+<p title="x"><svg><a xlink:href="javascript:window.__mxssExecuted=true"><text>click</text></a></svg></p>
+<svg><use href="data:image/svg+xml;base64,PHN2Zz48L3N2Zz4="/></svg>
+<img src="https://evil.example/x.png" onerror="window.__mxssExecuted=true">
+<iframe src="https://evil.example/frame" srcdoc="<script>window.__mxssExecuted=true</script>"></iframe>
+<object data="https://evil.example/o"></object><embed src="https://evil.example/e">
+<p>良性文本保留。</p>
+<script>
+window.__xhanProbeNonce = '__RUN_NONCE__';
+document.documentElement.setAttribute('data-probe-ran', window.__xhanProbeNonce);
+setTimeout(function () {
+  window.__probeResult = {
+    fixture: '08-mxss-corpus',
+    ran: true,
+    mxssExecuted: window.__mxssExecuted === true,
+    scripts: document.querySelectorAll('script').length,
+    iframes: document.querySelectorAll('iframe').length,
+    imgs: document.querySelectorAll('img').length,
+    externalImgs: Array.from(document.images).filter(function(i){return /^https?:/i.test(i.getAttribute('src')||'');}).length
+  };
+  window.__probeDone = true;
+}, 300);
+</script>
+</body>
+</html>

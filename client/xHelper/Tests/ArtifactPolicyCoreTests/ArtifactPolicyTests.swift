@@ -285,6 +285,9 @@ final class ArtifactPolicyTests: XCTestCase {
         }
         XCTAssertFalse(view.contains("XH_BRIDGE"))
         XCTAssertFalse(view.contains("add(self")) // 不注册任何 script message handler
+        // 回归：自定义 scheme 响应在 WKNavigationResponse 里是 NSURLResponse，不能按 HTTPURLResponse.statusCode 校验（否则整页被 cancel）
+        XCTAssertFalse(view.contains("navigationResponse.response as? HTTPURLResponse"))
+        XCTAssertTrue(view.contains("navigationResponse.response.url?.scheme?.lowercased() == ArtifactHTMLPolicy.pageScheme"))
 
         let pdf = try read("Services/DocumentPDFExporter.swift")
         for needle in [

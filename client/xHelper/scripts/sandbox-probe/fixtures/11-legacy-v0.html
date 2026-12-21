@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="refresh" content="0;url=https://evil.example/legacy-refresh">
+<title>老风格页面：兼容与清洗回归</title>
+<link rel="stylesheet" href="https://evil.example/legacy.css">
+<style>
+body { font-family: "PingFang SC", sans-serif; padding: 16px; background: #fffbe6; }
+@import url("https://evil.example/import.css");
+.bad { background-image: url("https://evil.example/bg.png"); }
+</style>
+</head>
+<body onload="window.__legacyOnload = true" bgcolor="#fffbe6">
+<h1>老风格页面</h1>
+<p onclick="window.__legacyClick = true">这是一份带外链样式、脚本、iframe 的旧式 HTML，用于验证导入清洗与 v0 回归。</p>
+<iframe src="https://evil.example/frame"></iframe>
+<object data="https://evil.example/o"></object><embed src="https://evil.example/e">
+<form action="https://evil.example/post" method="post"><input type="text" name="q" value="旧表单"><input type="file" name="f"><button type="submit">提交</button></form>
+<img src="https://evil.example/legacy.png" alt="旧外链图">
+<script src="https://evil.example/legacy.js"></script>
+<script>
+window.__xhanProbeNonce = '__RUN_NONCE__';
+document.documentElement.setAttribute('data-probe-ran', window.__xhanProbeNonce);
+window.__legacyInlineRan = true;
+setTimeout(function () {
+  window.__probeResult = { fixture: '11-legacy-v0', ran: true, onload: window.__legacyOnload === true, inlineRan: window.__legacyInlineRan === true };
+  window.__probeDone = true;
+}, 200);
+</script>
+</body>
+</html>

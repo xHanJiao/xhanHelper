@@ -9,19 +9,20 @@ import (
 
 	"xhan-helper/internal/agent/ctxflow"
 	"xhan-helper/internal/agent/retrieval"
+	"xhan-helper/internal/config"
 	"xhan-helper/internal/llm"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/tool"
 )
 
 func TestBuildRecentUserPackets_OrderAndTruncate(t *testing.T) {
-	long := strings.Repeat("长", 600)
+	long := strings.Repeat("长", config.ChatDefaultRecentMaxChars+100)
 	msgs := []model.Message{
 		{ID: "m1", Role: "user", CreatedAt: time.Date(2026, 8, 18, 10, 0, 0, 0, time.UTC), Content: "第一条"},
 		{ID: "a1", Role: "assistant", CreatedAt: time.Date(2026, 8, 18, 10, 1, 0, 0, time.UTC), Content: "回复一"},
 		{ID: "m2", Role: "user", CreatedAt: time.Date(2026, 8, 18, 10, 5, 0, 0, time.UTC), Content: long},
 	}
-	pkts := buildRecentUserPackets(msgs)
+	pkts := buildRecentUserPackets(msgs, 0)
 	if len(pkts) != 3 {
 		t.Fatalf("应 3 个 packet, got %d", len(pkts))
 	}
@@ -31,10 +32,24 @@ func TestBuildRecentUserPackets_OrderAndTruncate(t *testing.T) {
 	if rm, ok := pkts[1].Meta.(retrieval.RecentMeta); !ok || rm.Role != "assistant" || pkts[1].Text != "回复一" {
 		t.Errorf("第二条应为 assistant 回复, got %+v", pkts[1])
 	}
-	if pkts[2].ID != "m2" || !strings.HasSuffix(pkts[2].Text, "…") || len([]rune(pkts[2].Text)) > 510 {
-		t.Errorf("第三条应截断到 500 字, len=%d, got: %.80s…", len([]rune(pkts[2].Text)), pkts[2].Text)
+	wantTrunc := strings.Repeat("长", config.ChatDefaultRecentMaxChars) + "…"
+	if pkts[2].ID != "m2" || pkts[2].Text != wantTrunc || len([]rune(pkts[2].Text)) != config.ChatDefaultRecentMaxChars+1 {
+		t.Errorf("第三条应默认截断到 %d 字, len=%d", config.ChatDefaultRecentMaxChars, len([]rune(pkts[2].Text)))
 	}
-	if buildRecentUserPackets(nil) != nil {
+	// 显式阈值生效
+	if got := buildRecentUserPackets(msgs, 10)[2].Text; got != strings.Repeat("长", 10)+"…" {
+		t.Errorf("显式 maxRunes=10 应截断, got %q", got)
+	}
+	// 负值关闭截断
+	if got := buildRecentUserPackets(msgs, -1)[2].Text; got != long {
+		t.Errorf("maxRunes<0 不应截断, len=%d", len([]rune(got)))
+	}
+	// 恰好等于阈值不截断
+	exact := strings.Repeat("边", config.ChatDefaultRecentMaxChars)
+	if got := recentText(model.Message{Content: exact}, 0); got != exact {
+		t.Errorf("恰好 %d 字不应截断, len=%d", config.ChatDefaultRecentMaxChars, len([]rune(got)))
+	}
+	if buildRecentUserPackets(nil, 0) != nil {
 		t.Error("空输入应返回 nil")
 	}
 }

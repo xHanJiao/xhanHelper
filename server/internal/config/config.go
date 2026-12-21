@@ -61,6 +61,7 @@ type VectorConfig struct {
 type ChatConfig struct {
 	HistoryRounds           int      `yaml:"history_rounds"`             // 加载历史消息轮数，默认 10
 	RecentUserMsgs          int      `yaml:"recent_user_msgs"`           // 新窗口注入资源区的最近轮数（user + AI 最终回复），默认 3
+	RecentMaxChars          int      `yaml:"recent_max_chars"`           // <recent> 单条消息截断字数（rune）；0=默认 2000，<0 不裁剪
 	MaxWindowRounds         int      `yaml:"max_window_rounds"`          // 扩张窗口上限，默认 100
 	SessionGapMinutes       int      `yaml:"session_gap_minutes"`        // session 间隔阈值（分钟），默认 30；超过则重置窗口并触发 session_end 提取
 	SummaryAttachCount      int      `yaml:"summary_attach_count"`       // 摘要附着条数上限，默认 1
@@ -70,6 +71,9 @@ type ChatConfig struct {
 	SubAgentOnlyClientTools []string `yaml:"subagent_only_client_tools"` // 对主循环隐藏的客户端工具组（plan/work 共用同一工具集，开关对两者同样生效）；P3 起主循环固定 fs 只读 + shell.run + browser.list_tabs。填 [fs, shell] 可进一步隐藏
 	ImageReplayRounds       int      `yaml:"image_replay_rounds"`        // 历史消息重放图片的最近轮数，默认 10（图片 token 烧钱，不随文本缓存复用）
 }
+
+// ChatDefaultRecentMaxChars — <recent> 单条消息默认截断字数（rune）。
+const ChatDefaultRecentMaxChars = 2000
 
 // ArchiveConfig — 会话自动归档配置
 type ArchiveConfig struct {
@@ -680,6 +684,9 @@ func merge(dst, src *Config) {
 	if src.Chat.RecentUserMsgs != 0 {
 		dst.Chat.RecentUserMsgs = src.Chat.RecentUserMsgs
 	}
+	if src.Chat.RecentMaxChars != 0 {
+		dst.Chat.RecentMaxChars = src.Chat.RecentMaxChars
+	}
 	if src.Chat.MaxWindowRounds != 0 {
 		dst.Chat.MaxWindowRounds = src.Chat.MaxWindowRounds
 	}
@@ -1165,6 +1172,9 @@ func validate(cfg *Config) error {
 	}
 	if cfg.Chat.RecentUserMsgs == 0 {
 		cfg.Chat.RecentUserMsgs = 3
+	}
+	if cfg.Chat.RecentMaxChars == 0 {
+		cfg.Chat.RecentMaxChars = ChatDefaultRecentMaxChars
 	}
 	if cfg.Chat.MaxWindowRounds == 0 {
 		cfg.Chat.MaxWindowRounds = 100

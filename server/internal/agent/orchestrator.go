@@ -233,6 +233,7 @@ type Orchestrator struct {
 	summaryAttachCount    int
 	summaryAttachMaxDays  int
 	summaryDedupThreshold float64
+	recentMaxChars        int // <recent> 单条截断字数（rune）；0=默认 2000，<0 不裁剪
 
 	// 公共资源区控制
 	resourceZoneEnabled bool
@@ -282,6 +283,7 @@ type OrchestratorConfig struct {
 	SummaryAttachCount                int                            // 摘要附着条数上限，默认 10
 	SummaryAttachMaxDays              int                            // 摘要附着时间窗口（天），默认 3
 	SummaryDedupThreshold             float64                        // 摘要附着去重阈值，默认 0.85
+	RecentMaxChars                    int                            // <recent> 单条消息截断字数（rune）；0=默认 2000，<0 不裁剪
 	ResourceZoneEnabled               bool                           // 公共资源区开关
 	ResourceZoneBudget                int                            // 资源区总预算帽（chars）
 	ResourceZoneBudgets               ctxflow.ZoneBudgets            // 资源区每类型预算（chars）
@@ -329,6 +331,9 @@ func New(cfg *OrchestratorConfig) *Orchestrator {
 	}
 	if cfg.CompactionResourceExtraMaxChars == 0 {
 		cfg.CompactionResourceExtraMaxChars = 50000
+	}
+	if cfg.RecentMaxChars == 0 {
+		cfg.RecentMaxChars = config.ChatDefaultRecentMaxChars
 	}
 	if cfg.EventResources == nil {
 		if l, ok := cfg.EventLister.(EventResourceLoader); ok {
@@ -384,6 +389,7 @@ func New(cfg *OrchestratorConfig) *Orchestrator {
 		summaryAttachCount:          cfg.SummaryAttachCount,
 		summaryAttachMaxDays:        cfg.SummaryAttachMaxDays,
 		summaryDedupThreshold:       cfg.SummaryDedupThreshold,
+		recentMaxChars:              cfg.RecentMaxChars,
 		resourceZoneEnabled:         cfg.ResourceZoneEnabled,
 		resourceZoneBudget:          cfg.ResourceZoneBudget,
 		resourceZoneBudgets:         cfg.ResourceZoneBudgets,

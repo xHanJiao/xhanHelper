@@ -54,7 +54,7 @@ func seedFallbackSummary(t *testing.T, repo *service.ConversationSummaryRepo, s 
 func TestBuildUserMessage_RecentInjectionGating(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
-	long := strings.Repeat("长", 520)
+	long := strings.Repeat("长", 2100)
 	recent := []model.Message{
 		{ID: "ru1", Role: "user", Content: "上一轮问题", CreatedAt: now.Add(-10 * time.Minute)},
 		{ID: "ra1", Role: "assistant", Content: "上一轮回答", CreatedAt: now.Add(-9 * time.Minute)},
@@ -75,7 +75,7 @@ func TestBuildUserMessage_RecentInjectionGating(t *testing.T) {
 		for _, want := range []string{
 			"<recent ", "上一轮问题", "上一轮回答",
 			`id="ru1"`, `role="user"`, `id="ra1"`, `role="assistant"`,
-			strings.Repeat("长", 500) + "…",
+			strings.Repeat("长", 2000) + "…",
 			"<current_datetime>", "<user_query>当前问题</user_query>",
 		} {
 			if !strings.Contains(xml, want) {
@@ -83,7 +83,7 @@ func TestBuildUserMessage_RecentInjectionGating(t *testing.T) {
 			}
 		}
 		if strings.Contains(xml, long) {
-			t.Errorf("recent item should truncate to 500 runes:\n%s", xml)
+			t.Errorf("recent item should truncate to 2000 runes:\n%s", xml)
 		}
 		if strings.Index(xml, "<recent") > strings.Index(xml, "<current_datetime>") {
 			t.Errorf("<recent> must render before <current_datetime>:\n%s", xml)

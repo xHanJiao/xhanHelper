@@ -13,6 +13,7 @@ import (
 	"xhan-helper/internal/agent/ctxflow"
 	"xhan-helper/internal/agent/ctxresource"
 	"xhan-helper/internal/agent/retrieval"
+	"xhan-helper/internal/config"
 	"xhan-helper/internal/llm"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/monitor"
@@ -205,7 +206,7 @@ func (o *Orchestrator) buildUserMessage(
 	}
 	// 无 compaction 的断档新窗口首条：注入最近几轮对话与（若有）存量旧摘要；有 checkpoint 时两者都不注入。
 	if !req.CompactionCheckpoint && req.Window.IsNewSession && len(req.RecentUserMessages) > 0 {
-		packets[ctxflow.TypeRecent] = buildRecentUserPackets(req.RecentUserMessages)
+		packets[ctxflow.TypeRecent] = buildRecentUserPackets(req.RecentUserMessages, o.recentMaxChars)
 	}
 	if !req.CompactionCheckpoint && req.Window.SkipHistory {
 		if o.summaryRepo == nil {
@@ -462,9 +463,8 @@ func mkUserMsg(req *RunRequest) *model.Message {
 
 // buildRecentUserPackets 构建新窗口 <recent> 块的 packets（注入当前 user XML 顶层）。
 // 输入为 ReduceRecentRounds 产出的时间正序 user/assistant 序列，每条消息一个 packet，
-// 按 role 分块渲染（不含工具调用过程）。单条截断 500 字防超长粘贴。
-// ponytail: 单条 500 字硬编码，需要更细粒度时提配置。
-func buildRecentUserPackets(msgs []model.Message) []retrieval.ContextPacket {
+// 按 role 分块渲染（不含工具调用过程）。单条截断 maxRunes 字防超长粘贴（0=默认 2000，<0 不裁剪）。
+func buildRecentUserPackets(msgs []model.Message, maxRunes int) []retrieval.ContextPacket {
 	if len(msgs) == 0 {
 		return nil
 	}
@@ -474,19 +474,24 @@ func buildRecentUserPackets(msgs []model.Message) []retrieval.ContextPacket {
 		if role == "" {
 			role = "user"
 		}
-		pkts = append(pkts, ctxflow.RecentPacket(m.ID, m.CreatedAt, role, recentText(m)))
+		pkts = append(pkts, ctxflow.RecentPacket(m.ID, m.CreatedAt, role, recentText(m, maxRunes)))
 	}
 	return pkts
 }
 
-// recentText 取消息原文（优先 OriginalContent），单条截断 500 字。
-func recentText(m model.Message) string {
+// recentText 取消息原文（优先 OriginalContent），按 maxRunes 截断（0=默认 2000，<0 不裁剪）。
+func recentText(m model.Message, maxRunes int) string {
+	if maxRunes == 0 {
+		maxRunes = config.ChatDefaultRecentMaxChars
+	}
 	text := m.Content
 	if m.OriginalContent != nil && *m.OriginalContent != "" {
 		text = *m.OriginalContent
 	}
-	if r := []rune(text); len(r) > 500 {
-		text = string(r[:500]) + "…"
+	if maxRunes > 0 {
+		if r := []rune(text); len(r) > maxRunes {
+			text = string(r[:maxRunes]) + "…"
+		}
 	}
 	return text
 }

@@ -314,13 +314,19 @@ func TestOrchestrator_MkUserMsgKeepsOriginalAndImages(t *testing.T) {
 func TestBuildRecentUserPackets_RoleDefaultAndOriginalText(t *testing.T) {
 	orig := "原始输入"
 	msgs := []model.Message{{ID: "m1", Role: "", Content: "整理后", OriginalContent: &orig, CreatedAt: time.Now()}}
-	pkts := buildRecentUserPackets(msgs)
+	pkts := buildRecentUserPackets(msgs, 0)
 	if len(pkts) != 1 || pkts[0].Text != orig {
 		t.Fatalf("应优先取 OriginalContent, got %+v", pkts)
 	}
 	meta, ok := pkts[0].Meta.(retrieval.RecentMeta)
 	if !ok || meta.Role != "user" {
 		t.Fatalf("空 role 应回退 user, got %+v", pkts[0].Meta)
+	}
+	if o := New(&OrchestratorConfig{}); o.recentMaxChars != 2000 {
+		t.Errorf("默认 recentMaxChars=%d, want 2000", o.recentMaxChars)
+	}
+	if o := New(&OrchestratorConfig{RecentMaxChars: -1}); o.recentMaxChars != -1 {
+		t.Errorf("显式 -1 应保留, got %d", o.recentMaxChars)
 	}
 }
 

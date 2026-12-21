@@ -320,6 +320,44 @@ func TestValidate_ToolGovernanceDefaults(t *testing.T) {
 	}
 }
 
+func TestChatRecentMaxCharsDefaultAndMerge(t *testing.T) {
+	cfg := Config{
+		DB:  DBConfig{Driver: "sqlite", Database: "test.db"},
+		LLM: LLMConfig{Provider: "deepseek", APIKey: "sk-test"},
+	}
+	if err := validate(&cfg); err != nil {
+		t.Fatalf("validate: %v", err)
+	}
+	if cfg.Chat.RecentMaxChars != ChatDefaultRecentMaxChars || ChatDefaultRecentMaxChars != 2000 {
+		t.Errorf("chat.recent_max_chars default = %d, want 2000", cfg.Chat.RecentMaxChars)
+	}
+	neg := Config{
+		DB:  DBConfig{Driver: "sqlite", Database: "test.db"},
+		LLM: LLMConfig{Provider: "deepseek", APIKey: "sk-test"},
+	}
+	neg.Chat.RecentMaxChars = -1
+	if err := validate(&neg); err != nil {
+		t.Fatalf("validate negative: %v", err)
+	}
+	if neg.Chat.RecentMaxChars != -1 {
+		t.Errorf("显式 <0 应保留不裁剪语义, got %d", neg.Chat.RecentMaxChars)
+	}
+
+	dst := Config{}
+	merge(&dst, &Config{Chat: ChatConfig{RecentMaxChars: 3000}})
+	if dst.Chat.RecentMaxChars != 3000 {
+		t.Errorf("merge positive = %d, want 3000", dst.Chat.RecentMaxChars)
+	}
+	merge(&dst, &Config{Chat: ChatConfig{RecentMaxChars: -1}})
+	if dst.Chat.RecentMaxChars != -1 {
+		t.Errorf("merge negative = %d, want -1", dst.Chat.RecentMaxChars)
+	}
+	merge(&dst, &Config{})
+	if dst.Chat.RecentMaxChars != -1 {
+		t.Errorf("absent env must keep base, got %d", dst.Chat.RecentMaxChars)
+	}
+}
+
 func TestMerge_ToolGovernanceFields(t *testing.T) {
 	dst := Config{}
 	merge(&dst, &Config{

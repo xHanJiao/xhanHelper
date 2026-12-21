@@ -234,6 +234,7 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 		SummaryAttachCount:                cfg.Chat.SummaryAttachCount,
 		SummaryAttachMaxDays:              cfg.Chat.SummaryAttachMaxDays,
 		SummaryDedupThreshold:             cfg.Chat.SummaryDedupThreshold,
+		RecentMaxChars:                    cfg.Chat.RecentMaxChars,
 		ResourceZoneEnabled:               cfg.Retrieval.ResourceZone.Enabled,
 		ResourceZoneBudget:                cfg.Retrieval.ResourceZone.BudgetChars,
 		ResourceZoneBudgets: ctxflow.ZoneBudgets{

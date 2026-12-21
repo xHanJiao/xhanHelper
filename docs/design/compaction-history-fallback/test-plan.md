@@ -114,7 +114,7 @@
 | ID | 测试 | 关键断言 |
 |---|---|---|
 | T-RECENT-01 | `ctxflow.FormatUserMessage` 块顺序 | 同时传 `TypeSummary` + `TypeRecent` → `<summaries>` → `<recent>` → `<current_datetime>` → `<notice>`（若有）→ `<user_query>`；无数据不产生空块；`<recent description=...>` 与 `message` 项字段正确 |
-| T-RECENT-02 | recent 内容/截断 | `ReduceRecentRounds` 取 user 原文 + 该轮最后非 tool-call assistant（无 tool 中间消息）；单条 500 字截断；3 轮时间正序；转义正常 |
+| T-RECENT-02 | recent 内容/截断 | `ReduceRecentRounds` 取 user 原文 + 该轮最后非 tool-call assistant（无 tool 中间消息）；单条默认 2000 字截断（`chat.recent_max_chars` 可覆盖，<0 不裁剪）；3 轮时间正序；转义正常 |
 | T-RECENT-03 | `buildUserMessage` 注入门控 | `!CompactionCheckpoint && IsNewSession && len(RecentUserMessages)>0` → 当前 user 顶层 XML 含 `<recent>`；`CompactionCheckpoint=true` 不注入；`IsNewSession=false` 不注入；`IsNewSession=true, SkipHistory=false` 首条（recent 空）不注入空块 |
 | T-RECENT-04 | 冻结/资源区语义 | 当前 user `SetEnvelopeV(userMsg, 1)`、`msg.XMLContext` 含 `<recent>`、不写 `resource_inject`；`resource_zoneEnabled=false` 仍注入；下一轮 `BuildMessagesForFlash` 原字节重放；非新 session 轮次不 fresh 重复注入；system prompt/工具定义字节不变 |
 

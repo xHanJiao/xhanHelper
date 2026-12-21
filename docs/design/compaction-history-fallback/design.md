@@ -132,7 +132,7 @@ func (o *Orchestrator) LoadHistory(ctx, in HistoryLoadInput) (HistoryLoadResult,
 
 ### 2.2 无 compaction 回落时恢复 `<recent>` 注入 + 旧摘要兜底（修复 `6f7f4cc1` 回归）
 
-目标：无 compaction 的会话在 30 分钟断档（`IsNewSession=true, SkipHistory=true`）后的第一条消息，把 `RecentUserMessages`（`recent_user_msgs=3` 轮：user 原文 + 该轮最后一条非 tool-call assistant 最终文本，单条截断 500 字）重新注入当前 user 消息的 XML 上下文，**仅当 `!req.CompactionCheckpoint`**；同一场景（`!CompactionCheckpoint && IsNewSession && SkipHistory`）下若当前会话库里已有存量 active `ConversationSummary`，再注入最新 1 条老摘要（§2.2.6），与 `<recent>` 互补：老摘要给更早话题方向，recent 给最近几轮的原文细节。
+目标：无 compaction 的会话在 30 分钟断档（`IsNewSession=true, SkipHistory=true`）后的第一条消息，把 `RecentUserMessages`（`recent_user_msgs=3` 轮：user 原文 + 该轮最后一条非 tool-call assistant 最终文本，单条截断 `chat.recent_max_chars` 字，默认 2000，<0 不裁剪）重新注入当前 user 消息的 XML 上下文，**仅当 `!req.CompactionCheckpoint`**；同一场景（`!CompactionCheckpoint && IsNewSession && SkipHistory`）下若当前会话库里已有存量 active `ConversationSummary`，再注入最新 1 条老摘要（§2.2.6），与 `<recent>` 互补：老摘要给更早话题方向，recent 给最近几轮的原文细节。
 
 具体改动：
 
@@ -151,7 +151,7 @@ func (o *Orchestrator) LoadHistory(ctx, in HistoryLoadInput) (HistoryLoadResult,
    `FormatUserMessage` 会把 `<recent description="...">` 块按 `typeOrder` 渲染在 `<current_datetime>` / `<user_query>` 之前。
 3. 冻结与重放：当前 user 消息 `XMLContext` 照旧 `SetEnvelopeV(userMsg, 1)`，`<recent>` 随 `xml_context` 冻结保存并在后续同窗口历史中按 `envelope_v=1` 原字节重放；**不写入 `messages.extra.resource_inject`**。
    - 与 `6f7f4cc1` 前旧实现的差异：旧实现是把 recent 作为 `zoneFresh` 放进 `<resource_zone>`，随 `MergeResourceZone` 每轮增量携带，当时仅受 `resourceZoneEnabled` 开关门控（`BudgetResourceZone` 的 `zoneBudgetOf` / `budgetTypePriority` 不含 recent，不会被预算裁剪）；资源区改造后小资源区改为冻结 `resource_inject`，`buildUserMessage` 不再 merge 上一条 XML。本次恢复改为在**当前 user 顶层 XML**（与 `current_datetime` / `notice` / `user_query` 同级）由 `FormatUserMessage` 渲染，仅靠 `envelope_v=1` 冻结重放，不再有「资源区增量携带」。
-   - 不按 `resource_zone.enabled` 门控：该开关在 `6f7f4cc1` 后的资源区小注入路径已无消费者（`resourceZoneEnabled` 字段仅赋值不被读取；profile 已由 PromptBuilder system 资源前缀注入，summary 不再走资源区/sticky——仅 §2.2.6 无 compaction 断档首条顶层兜底注入存量旧摘要，`buildStickyResourceXML` 已无生产调用），因此 `resource_zone.enabled=false` 时 recent（及存量旧摘要）仍注入（recent 3 轮 × 500 字上限固定，量小）。
+   - 不按 `resource_zone.enabled` 门控：该开关在 `6f7f4cc1` 后的资源区小注入路径已无消费者（`resourceZoneEnabled` 字段仅赋值不被读取；profile 已由 PromptBuilder system 资源前缀注入，summary 不再走资源区/sticky——仅 §2.2.6 无 compaction 断档首条顶层兜底注入存量旧摘要，`buildStickyResourceXML` 已无生产调用），因此 `resource_zone.enabled=false` 时 recent（及存量旧摘要）仍注入（recent 3 轮 × `chat.recent_max_chars` 默认 2000 字上限，量小）。
    - `ctxflow.ParseResourceZone` 的 `zoneContainer` 仍含 `Recent` 字段，`orchestrator.go:442` 也仍会把上一条 user XML 解析进 `PrevZonePackets`；该字段当前无消费者，暂无功能影响（不属本轮清理范围）。
 4. 旧条件语义：
    - `IsNewSession=true` 且 `SkipHistory=false` 的「会话第一条消息」（无上一条 user 消息）`RecentUserMessages` 为空，不注入空 `<recent>`；
@@ -239,7 +239,7 @@ func (o *Orchestrator) LoadHistory(ctx, in HistoryLoadInput) (HistoryLoadResult,
 |---|---|---|---|---|
 | 有合法 compaction，间隔 ≤30m | checkpoint + tail + through 后消息 | 都不注入（`CompactionCheckpoint=true`） | 全会话最新合法 compaction；首次压缩扫描会话起点 | 字段照常写入；后处理/usage 仍用时间窗口 |
 | 有合法 compaction，间隔 >30m（`SkipHistory=true`） | **仍** checkpoint + tail + through 后消息（不再返回空） | 都不注入（checkpoint 优先，旧摘要也不读） | 同上 | 同上（本条 `window_size=1`、新 `session_start_msg_id`） |
-| 无 compaction，间隔 >30m | `SkipHistory=true` → 空历史 | **注入**最近 3 轮 user/最终 assistant（`<recent>`，500 字/条）；若库里有当前会话存量最新 active 旧摘要，再注入 1 条 `<summaries>`（在 `<recent>` 之前；无摘要/读失败则不注入） | 下次压缩 `prev=nil`，账号/资源扫描会话起点 | 字段照常写入 |
+| 无 compaction，间隔 >30m | `SkipHistory=true` → 空历史 | **注入**最近 3 轮 user/最终 assistant（`<recent>`，默认 2000 字/条，`chat.recent_max_chars` 可配）；若库里有当前会话存量最新 active 旧摘要，再注入 1 条 `<summaries>`（在 `<recent>` 之前；无摘要/读失败则不注入） | 下次压缩 `prev=nil`，账号/资源扫描会话起点 | 字段照常写入 |
 | 无 compaction，间隔 ≤30m | `ListRecentRounds(window_size)` 老逻辑（逐轮 +1，800 折半 400） | 都不注入（窗口已有真实历史） | 同上 | 同上 |
 | 最新 compaction 行损坏（through 缺失） | 往前找上一条合法行；**最近 5 条内均无合法行** → 回落无 compaction 老逻辑（含 SkipHistory/recent；第 6 条及更早不查找） | 仅在回落且 `SkipHistory=true` 时注入 `<recent>` +（若有）存量最新 active 旧摘要 | 压缩时同样跳过损坏行（5 条内） | 同上 |
 
@@ -249,7 +249,7 @@ func (o *Orchestrator) LoadHistory(ctx, in HistoryLoadInput) (HistoryLoadResult,
 
 1. **有 compaction + 断档 + `SkipHistory=true`**：loader 先查 compaction 再判 `SkipHistory`；`recentUserMsgs` 查询移后并限定 `loaded.Compaction == nil`；orchestrator 注入再受 `!req.CompactionCheckpoint` 门控，三重保证不误用旧窗口也不丢 checkpoint。
 2. **`FormatUserMessage` 静默丢 recent**：必须把 `TypeRecent` 加入 `typeOrder`（当前缺失），并加单测断言 `<recent>` 块真实出现在输出且位于 `<current_datetime>` 之前；`TypeSummary` 已存在，与老摘要同时注入时 `<summaries>` 位于 `<recent>` 之前。
-3. **旧 `<recent>` 的体积/截断**：沿用 `ReduceRecentRounds` 规则（user 原文 + 最后一条非 tool-call assistant；单条 `recentText` 500 字截断；无 tool 中间消息）；`recent_user_msgs=3` 不变。
+3. **旧 `<recent>` 的体积/截断**：沿用 `ReduceRecentRounds` 规则（user 原文 + 最后一条非 tool-call assistant；单条 `recentText` 按 `chat.recent_max_chars` 截断，默认 2000 字、`<0` 不裁剪；无 tool 中间消息）；`recent_user_msgs=3` 不变。
 4. **最近 5 条内没有合法 compaction 行**：loader 在 `ListRecentByConversation(..., 5)` 内跳过损坏行后仍无合法行 → 回落到无 compaction 老路径；后续压缩 `prev` 同样只在最近 5 条内跳过损坏行（找不到则 `prev=nil`），保持 loader 与 `executeCompaction` 选取口径一致（更早的第 6 条及以前不查找，维持既有 5 条上限）。
 5. **compaction 存在但相隔断档后的新 user 消息**：写入 `window_size=1` / 新 `session_start_msg_id` 不影响主循环（compaction 优先），也不影响后处理（时间窗口重置）和 usage（本窗口消费重新计）——这是保留时间窗口的既定语义。
 6. **overflow**：无 compaction 的 `SkipHistory` 首条仍按老逻辑不恢复；已加载 compaction checkpoint 的会话（即使 `SkipHistory=true`）允许 overflow 同步压缩并重试；重载 `LoadHistory` 会重新命中最新 compaction，并同步把 `req.CompactionCheckpoint` 置 true。
@@ -308,7 +308,7 @@ func (o *Orchestrator) LoadHistory(ctx, in HistoryLoadInput) (HistoryLoadResult,
    - 最新 through 缺失 → 选中上一条合法行；**最近 5 条内**全部损坏 → 回落无 compaction 路径（5 条上限与 executeCompaction 一致）。
 4. **recent 注入恢复**
    - `ctxflow.FormatUserMessage` 含 `TypeRecent` packets → 输出包含 `<recent description=...>` 与 `message` 项、位于 `<current_datetime>` 之前；
-   - `buildUserMessage` / orchestrator 级测试：`Window.IsNewSession=true` + `RecentUserMessages` 非空 + `CompactionCheckpoint=false` → 当前 user `xml_context` 含 `<recent>`（user/assistant role、时间、500 字截断）；`CompactionCheckpoint=true` → 不含 `<recent>`；非 `IsNewSession` → 不含；
+   - `buildUserMessage` / orchestrator 级测试：`Window.IsNewSession=true` + `RecentUserMessages` 非空 + `CompactionCheckpoint=false` → 当前 user `xml_context` 含 `<recent>`（user/assistant role、时间、默认 2000 字截断、`chat.recent_max_chars` 可覆盖/<0 不裁剪）；`CompactionCheckpoint=true` → 不含 `<recent>`；非 `IsNewSession` → 不含；
    - 无 compaction 断档首条（模拟 `SkipHistory=true`）注入且 `envelope_v=1` 冻结；下一条历史重放保留；有 compaction 断档首条不注入 recent；
    - 控制器级测试（复用 `compact_test.go` 的 `agent.New` 构造方式）：`SkipHistory=true` + compaction 存在 → 不查询/不传 recent；`SkipHistory=true` + 无 compaction → recent 注入到请求；`ListRecentRounds` 报错 → HTTP 500 + 日志。
 5. **压缩会话级选取与自动跳过节流**
@@ -359,7 +359,7 @@ func (o *Orchestrator) LoadHistory(ctx, in HistoryLoadInput) (HistoryLoadResult,
 ## 8. 风险与回滚
 
 - **老会话压缩触发依赖连续聊天**：若老会话每次消息间隔都 >30m，`window_size` 每次重置为 1，可能长期不触发 150k 自动压缩，继续保持老窗口/断档逻辑（用户已明确接受，不引入预压缩）。
-- **上下文注入体积**：`<recent>` 为最近 3 轮 × 每条 500 字截断；存量旧摘要最多 1 条（旧 SummaryWorker prompt 约 300 字）且仅无 compaction 断档首条出现，量小；无 compaction 断档首条若两者都无则用户 XML 照旧只有 datetime/notice/query。
+- **上下文注入体积**：`<recent>` 为最近 3 轮 × 每条默认 2000 字截断（`chat.recent_max_chars` 可配，最坏约 12000 字）；存量旧摘要最多 1 条（旧 SummaryWorker prompt 约 300 字）且仅无 compaction 断档首条出现，量小；无 compaction 断档首条若两者都无则用户 XML 照旧只有 datetime/notice/query。
 - **存量旧摘要质量/可用性**：`SummaryWorker` 已于 `6f7f4cc1` 下线，只读存量 active 摘要；可能缺失或滞后任意多轮（事故会话就没有），且仅含导航级话题方向、不含事实细节；读失败 WARNING/日志降级、不新增同步/异步生成、不阻塞主流程。有 checkpoint 的会话完全不受旧摘要影响。
 - **恢复 `TypeRecent` 到 `typeOrder`** 只影响显式传入 `TypeRecent` packets 的 user 消息格式化（当前仅恢复的断档首条路径），system prompt/工具定义字节不变；测试覆盖不会影响其他 block 顺序。
 - **现有旧 compaction 行**：当前主会话 0 条、worker 13 条；新语义直接兼容，无回填。已有 `conversation_summaries` 仅被只读兜底，无需迁移。
@@ -433,3 +433,10 @@ func (o *Orchestrator) LoadHistory(ctx, in HistoryLoadInput) (HistoryLoadResult,
 
 - 落实 §0.4 非目标中留待另开一轮的「做 HTML 应走灵阅 html 工具而非本地文件」：主循环「工具使用」段注入由 registry 生成的 worker 能力目录，含 `html` 工具 ShortDesc「灵阅…产出 artifact_id，不是本地 .html 文件」；`subagentPriorityRule` / `TaskTool.Description` 不再手写能力清单。见 `docs/design/tool-capability-catalog/design.md`。
 - 无 schema/配置/DB/历史加载/compaction 语义变更。
+
+## 12. 后续变更（2026-12-21）：`<recent>` 单条截断 500 → 默认 2000 + 可配置
+
+- 原 500 字硬编码（`agent/orchestrator_context.go::recentText`）对正常长文粘贴偏小：约 500 字的手账原文在 `<recent>` 里会被尾部截断。
+- 新增 `chat.recent_max_chars`（默认 2000 rune；`<0` 不裁剪，`0` 走默认），由 `appinit/agents.go` 传入 `OrchestratorConfig.RecentMaxChars` → `Orchestrator.recentMaxChars` → `buildRecentUserPackets(msgs, maxRunes)`。
+- 无 schema/DB/历史加载/compaction 语义变更；最坏注入体积 3 轮 × 2 条 × 2000 字。
+- 影响文件：`server/internal/config/config.go`、`server/conf/config.yaml`、`server/internal/appinit/agents.go`、`server/internal/agent/orchestrator.go`、`server/internal/agent/orchestrator_context.go`、对应单测与 `docs/design/compaction-history-fallback/test-plan.md`、`AGENTS.md`。

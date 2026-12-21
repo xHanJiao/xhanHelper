@@ -13,9 +13,10 @@
 # keepalive 是每个 worker 各自的空闲连接缓存上限，不是连接数上限。
 # 访问日志脱敏（docs/design/desktop-import §八）：分享路径 /api/share/* 里的 token 段打码，不落日志。
 # map/log_format 位于 http 上下文（sites-enabled 包含在 http 块里）。
+# 先匹配 artifacts（保留 /images/<id> 后缀便于排障），其余 /api/share/* 全部打码。
 map $uri $xhan_helper_log_uri {
     ~^/api/share/artifacts/([^/]+)(.*)$ /api/share/artifacts/<redacted>$2;
-    ~^/api/share/([^/]+)$ /api/share/<redacted>;
+    ~^/api/share/([^/]+).*$ /api/share/<redacted>;
     default $uri;
 }
 log_format xhan_helper_redacted '$remote_addr - $remote_user [$time_local] "$request_method $xhan_helper_log_uri $server_protocol" $status $body_bytes_sent "$http_referer" "$http_user_agent"';
@@ -129,7 +130,7 @@ server {
     client_max_body_size 40M;
 }
 
-# HTTP 重定向到 HTTPS
+# HTTP 重定向到 HTTPS：关闭访问日志，避免带分享 token 的 http 请求落默认 access.log
 server {
     if ($host = helper.example.com) {
         return 301 https://$host$request_uri;
@@ -137,5 +138,7 @@ server {
 
     listen 80;
     server_name helper.example.com;
+    access_log off;
+    error_log /var/log/nginx/helper-error.log crit;
     return 301 https://$host$request_uri;
 }

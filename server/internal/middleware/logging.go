@@ -111,8 +111,8 @@ func sanitizeLogRequest(path, rawQuery string) (string, string) {
 			return strings.Join(parts, "/"), ""
 		}
 		if len(parts) >= 4 && parts[3] != "" {
-			parts[3] = "<redacted>"
-			return strings.Join(parts, "/"), ""
+			// 非 artifacts 的 /api/share/* 路径未知，整段打码，避免多段路径把后段 token 带进日志。
+			return "/api/share/<redacted>", ""
 		}
 		return path, ""
 	}

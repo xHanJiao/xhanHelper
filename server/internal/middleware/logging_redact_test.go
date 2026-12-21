@@ -22,6 +22,7 @@ func TestRequestLoggerRedactsContentAndShareTokens(t *testing.T) {
 	r.GET("/api/share/artifacts/:token", ok)
 	r.GET("/api/share/artifacts/:token/images/:id", ok)
 	r.GET("/api/share/:token", ok)
+	r.GET("/api/share/extra/:token", ok)
 	r.GET("/api/health", ok)
 
 	fake := "faketoken-SECRET-123"
@@ -32,6 +33,7 @@ func TestRequestLoggerRedactsContentAndShareTokens(t *testing.T) {
 		"/api/share/artifacts/" + fake,
 		"/api/share/artifacts/" + fake + "/images/img1",
 		"/api/share/" + fake,
+		"/api/share/extra/" + fake,
 		"/api/health?debug=visible",
 	}
 	for _, p := range reqs {
@@ -46,9 +48,12 @@ func TestRequestLoggerRedactsContentAndShareTokens(t *testing.T) {
 		t.Fatalf("日志泄漏了假 token:\n%s", logs)
 	}
 	// 内容端点只记 $uri（query 为空）；share 路径 token 段打码；普通路径 query 保留
-	for _, want := range []string{`[http] GET /a/abc `, `query=""`, `[http] GET /s `, `[http] GET /api/share/artifacts/<redacted> `, `[http] GET /api/share/artifacts/<redacted>/images/img1 `, `[http] GET /api/share/<redacted> `, `query="debug=visible"`} {
+	for _, want := range []string{`[http] GET /a/abc `, `query=""`, `[http] GET /s `, `[http] GET /api/share/artifacts/<redacted> `, `[http] GET /api/share/artifacts/<redacted>/images/img1 `, `query="debug=visible"`} {
 		if !strings.Contains(logs, want) {
 			t.Errorf("日志缺 %q:\n%s", want, logs)
 		}
+	}
+	if strings.Count(logs, "[http] GET /api/share/<redacted> ") != 2 {
+		t.Errorf("两条 /api/share 路径应都打码为同一形式:\n%s", logs)
 	}
 }

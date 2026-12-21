@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { NInput, useMessage } from 'naive-ui'
+import { errorMessage } from '@/api/response'
 import { useConversationsStore } from '@/stores/conversations'
 import { useChatStore } from '@/stores/chat'
 import { useMobile } from '@/composables/useMobile'
@@ -70,7 +71,7 @@ async function createConversation() {
     router.push(`/chat/${conv.id}`)
   } catch (e) {
     console.error('Failed to create conversation', e)
-    message.error('创建对话失败')
+    message.error(errorMessage(e, '创建对话失败'))
   } finally {
     creating.value = false
   }

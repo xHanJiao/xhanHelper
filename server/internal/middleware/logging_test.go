@@ -27,7 +27,7 @@ func runLoggerAt(t *testing.T, path, contentType string, body string) (string, s
 	var handlerBody string
 
 	r := gin.New()
-	r.Use(RequestLogger(log.New(&buf, "", 0)))
+	r.Use(RequestMetaMiddleware(), RequestLogger(log.New(&buf, "", 0)))
 	r.POST(path, func(c *gin.Context) {
 		b, _ := io.ReadAll(c.Request.Body)
 		handlerBody = string(b)
@@ -96,7 +96,7 @@ func TestRequestLoggerSetsRequestID(t *testing.T) {
 
 	var buf bytes.Buffer
 	r := gin.New()
-	r.Use(RequestLogger(log.New(&buf, "", 0)))
+	r.Use(RequestMetaMiddleware(), RequestLogger(log.New(&buf, "", 0)))
 	r.GET("/ok", func(c *gin.Context) { c.Status(http.StatusOK) })
 
 	w := httptest.NewRecorder()
@@ -108,6 +108,30 @@ func TestRequestLoggerSetsRequestID(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "rid="+rid) {
 		t.Fatalf("日志缺少 X-Request-ID: %q", buf.String())
+	}
+}
+
+// 日志带通参字段：合法头放 api=1/client=...；缺头放 api=?/client=-
+func TestRequestLoggerIncludesClientMeta(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	var buf bytes.Buffer
+	r := gin.New()
+	r.Use(RequestMetaMiddleware(), RequestLogger(log.New(&buf, "", 0)))
+	r.GET("/api/x", func(c *gin.Context) { c.Status(http.StatusOK) })
+
+	req := httptest.NewRequest(http.MethodGet, "/api/x", nil)
+	req.Header.Set(HeaderAPIVersion, "1")
+	req.Header.Set(HeaderClientPlatform, "macos")
+	req.Header.Set(HeaderClientVersion, "1.0(1)")
+	r.ServeHTTP(httptest.NewRecorder(), req)
+	if got := buf.String(); !strings.Contains(got, "api=1") || !strings.Contains(got, "client=macos/1.0(1)") {
+		t.Fatalf("日志缺通参: %q", got)
+	}
+
+	buf.Reset()
+	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/x", nil))
+	if got := buf.String(); !strings.Contains(got, "api=?") || !strings.Contains(got, "client=-") {
+		t.Fatalf("缺头日志标记错误: %q", got)
 	}
 }
 

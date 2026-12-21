@@ -103,7 +103,7 @@ func (t *HTMLArtifactTool) Description() string {
 }
 
 func (t *HTMLArtifactTool) Catalog() (CatalogEntry, bool) {
-	return CatalogEntry{ShortDesc: "灵阅：生成/改/读/删右栏可打开的 HTML 页面（对比/时间线/总结），每页带 1–5 个标签", Funcs: []string{"create", "list", "get", "patch"}, Others: "删除页面、标签（list_tags）"}, true
+	return CatalogEntry{ShortDesc: "灵阅：生成/改/读/删右栏可打开的 HTML 页面（对比/时间线/总结），每页带 1–5 个标签；产出 artifact_id，不是本地 .html 文件", Funcs: []string{"create", "list", "get", "patch"}, Others: "删除页面、标签（list_tags）", Groups: []string{WorkerGroupContent}}, true
 }
 
 // ReadOnlyFuncs — `list` / `get` / `list_tags` 只读，plan 模式也能用；`create` / `patch` / `delete` 写库。

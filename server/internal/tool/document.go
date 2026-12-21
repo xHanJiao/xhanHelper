@@ -79,6 +79,7 @@ func (t *DocumentTool) Catalog() (CatalogEntry, bool) {
 		ShortDesc: "文档。写/查/改/删 Markdown 文档，看用户划的线和批注。逐日流水/台账归这里（有就追加、没有就建）；其余用户明确要求才用。创建时须声明 audience（finished=给用户读 / internal=给助手后续用）。",
 		Funcs:     []string{"get_document", "update_document", "list_annotations", "create_document"},
 		Others:    "删除、文档列表、标签 等",
+		Groups:    []string{WorkerGroupContent},
 	}, true
 }
 

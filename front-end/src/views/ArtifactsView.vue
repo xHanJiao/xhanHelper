@@ -1,8 +1,10 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { NButton, NPopconfirm, NSpin, useMessage } from 'naive-ui'
+import { NButton, NPopconfirm, useMessage } from 'naive-ui'
 import { api } from '@/api/client'
+import { errorMessage } from '@/api/response'
+import DataState from '@/components/DataState.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import { useVisibleRefresh } from '@/composables/useVisibleRefresh'
 
@@ -14,6 +16,7 @@ const message = useMessage()
 const items = ref([])
 const total = ref(0)
 const loading = ref(false)
+const loadError = ref('')
 const keyword = ref('')
 const pageSize = 20
 
@@ -49,12 +52,17 @@ async function fetchList(reset = true, { silent = false } = {}) {
     const list = res.items || []
     items.value = reset ? list : [...items.value, ...list]
     total.value = res.total || 0
+    loadError.value = ''
     return true
   } catch (e) {
     if (my !== listSeq) return false
     console.error('Failed to load artifacts', e)
     // 后台自动刷新失败（回前台短时无网）不弹 toast，留日志就够
-    if (!silent) message.error('加载灵阅列表失败')
+    if (!silent) {
+      const msg = errorMessage(e, '加载灵阅列表失败')
+      if (!items.value.length) loadError.value = msg
+      else message.error(msg)
+    }
     return false
   } finally {
     if (my === listSeq) loading.value = false
@@ -169,7 +177,7 @@ async function deleteSelected() {
     message.success(removed ? `已删除 ${removed} 条` : '没有可删除的条目')
   } catch (e) {
     console.error('Failed to delete artifacts', e)
-    message.error('删除失败，请重试')
+    message.error(errorMessage(e, '删除失败，请重试'))
   } finally {
     deleting.value = false
   }
@@ -278,43 +286,45 @@ onMounted(() => {
         </template>
       </PageHeader>
 
-      <div v-if="loading && !items.length" class="hint"><NSpin size="small" /></div>
-      <div v-else-if="!items.length" class="empty">
-        <template v-if="keyword.trim() || selectedTags.length">
-          <div class="empty-ico">✦</div>
-          <p>没有匹配的灵阅。</p>
-          <button type="button" class="btn" @click="resetFilters">清除筛选</button>
-        </template>
-        <template v-else>
-          <div class="empty-ico">✦</div>
-          <p>还没有灵阅。在对话里让模型做一页，就会出现在这里。</p>
-          <router-link to="/chat" class="btn">去对话</router-link>
-        </template>
-      </div>
-
-      <div v-else class="grid">
-        <button
-          v-for="a in items"
-          :key="a.id"
-          type="button"
-          class="card"
-          :class="{ picked: selecting && isSelected(a.id), selecting }"
-          :aria-pressed="selecting ? isSelected(a.id) : undefined"
-          @click="openCard(a)"
-        >
-          <span v-if="selecting" class="check" :class="{ on: isSelected(a.id) }">
-            <span v-if="isSelected(a.id)">✓</span>
-          </span>
-          <span class="title">{{ a.title || '未命名页面' }}</span>
-          <span v-if="a.summary" class="summary">{{ a.summary }}</span>
-          <span class="foot">
-            <span class="tags">
-              <span v-for="t in parseTags(a.tags)" :key="t" class="tag">{{ t }}</span>
+      <DataState :loading="loading" :error="loadError" :empty="!items.length" @retry="fetchList()">
+        <div class="grid">
+          <button
+            v-for="a in items"
+            :key="a.id"
+            type="button"
+            class="card"
+            :class="{ picked: selecting && isSelected(a.id), selecting }"
+            :aria-pressed="selecting ? isSelected(a.id) : undefined"
+            @click="openCard(a)"
+          >
+            <span v-if="selecting" class="check" :class="{ on: isSelected(a.id) }">
+              <span v-if="isSelected(a.id)">✓</span>
             </span>
-            <span class="date">{{ formatDate(a.created_at) }}</span>
-          </span>
-        </button>
-      </div>
+            <span class="title">{{ a.title || '未命名页面' }}</span>
+            <span v-if="a.summary" class="summary">{{ a.summary }}</span>
+            <span class="foot">
+              <span class="tags">
+                <span v-for="t in parseTags(a.tags)" :key="t" class="tag">{{ t }}</span>
+              </span>
+              <span class="date">{{ formatDate(a.created_at) }}</span>
+            </span>
+          </button>
+        </div>
+        <template #empty>
+          <div class="empty">
+            <template v-if="keyword.trim() || selectedTags.length">
+              <div class="empty-ico">✦</div>
+              <p>没有匹配的灵阅。</p>
+              <button type="button" class="btn" @click="resetFilters">清除筛选</button>
+            </template>
+            <template v-else>
+              <div class="empty-ico">✦</div>
+              <p>还没有灵阅。在对话里让模型做一页，就会出现在这里。</p>
+              <router-link to="/chat" class="btn">去对话</router-link>
+            </template>
+          </div>
+        </template>
+      </DataState>
 
       <div v-if="!selecting && items.length < total" class="more">
         <NButton size="small" :loading="loading" @click="fetchList(false)">加载更多</NButton>
@@ -326,7 +336,6 @@ onMounted(() => {
 <style scoped>
 .page { height: 100%; display: flex; flex-direction: column; min-height: 0; }
 
-.hint { display: grid; place-items: center; padding: 40px 0; }
 .empty { text-align: center; padding: 60px 12px; color: var(--color-text-secondary); }
 .empty-ico {
   width: 44px; height: 44px; margin: 0 auto 12px; border-radius: 14px;

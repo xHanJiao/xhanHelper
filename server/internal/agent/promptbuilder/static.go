@@ -2,6 +2,8 @@ package promptbuilder
 
 import (
 	"context"
+
+	"xhan-helper/internal/tool"
 )
 
 // ==================== Layer 1 — Static Providers ====================
@@ -33,9 +35,8 @@ func (p *corePrinciplesProvider) Render(ctx context.Context) string {
 // ==================== Layer 3 附加 — 工具规则 ====================
 
 // subagentPriorityRule — 主循环只做轻量操作，重内容一律派 worker（P3 上下文治理）。
-const subagentPriorityRule = `主循环只保留轻量工具；重内容一律派 worker（task），不要试图在主循环直接读文档/网页/长检索。
+const subagentPriorityRule = `主循环只保留轻量工具；重内容一律派 worker（task），不要试图在主循环直接读文档/网页/长检索。各工具组能力见上方「工具使用」目录，按任务选 task(tools=[...])。
 - 少量本地读取、一两条只读命令：直接用 fs（glob/grep/read）或 shell（run），主循环单条结果 8k 封顶；大范围探索、长输出、写文件走 task（tools=["files"]）。
-- 改文档 / 改 HTML / 联网调研：task（tools=["content"]）；查用户画像/记忆/历史深挖：task（tools=["retrieval"]）；事件查询/关注可直接用 event 工具（get/list/search/enable）；浏览器交互：task（tools=["browser"]）。
 - 用户要求使用其已打开的页面（如「用我打开的 tab 搜」「帮我操作我打开的这个页」）时：先调用 browser.list_tabs，取 ownerKind=user 的 tabId（或 activeTabId），把「用户当前标签页: tabId=…、url=…、title=…」写进 task 的 known_context 并注明「用户明确要求使用该标签页」，再派 task(tools=["browser"])；不要在 brief 里省略 tabId。
 - 一个 task 只做一件小粒度的事；多来源/多实体调研先拆「列清单 → 分批细查（每批 3–5 项，可并行）→ 汇总/写文档另起 task」，不要一个 worker 包办全部步骤；brief 写清 objective / constraints / known_context / must_return，known_context 只放 id/URL/关键数字。
 - 只有同一交付物（同一文档/HTML/文件）续改，或上次 task 超时/未完成需要接着跑时才带 task_id（工具组只增不减）；新阶段、新主题、新交付物不传 task_id 新建，否则旧上下文会整段重放。
@@ -150,15 +151,21 @@ func (p *voiceModeProvider) Render(ctx context.Context) string {
 	return voiceModeNotice
 }
 
-// toolCatalogProvider — 主循环固定工具集的短提示。
-// P3 起主循环不再渐进暴露，工具定义随请求体下发；完整工具目录（函数名/参数）是冗余的，
-// 这里只保留「重内容走 task」与「不要在文本里输出 JSON」两条模型必须知道的规则。
-type toolCatalogProvider struct{}
+// toolCatalogProvider — 主循环「工具使用」段：固定头尾 + 由 registry 生成的 worker 能力目录。
+// 目录只含工具组、工具名与 ShortDesc（无函数名/参数 schema），随注册元数据自动同步且字节稳定。
+type toolCatalogProvider struct {
+	registry *tool.Registry
+}
 
 func (p *toolCatalogProvider) Name() string         { return "tool_catalog" }
 func (p *toolCatalogProvider) SectionTitle() string { return "工具使用" }
 func (p *toolCatalogProvider) Render(ctx context.Context) string {
-	return `工具定义已随请求体（原生 function calling）下发，按定义直接调用。
-重内容工具不在主循环：document / html / web / unified_search / image 检索 / fs 写必须用 task 子任务（tools 指定 content / retrieval / files / browser）；事件查询/关注可直接用 event 工具。
+	const head = `工具定义已随请求体（原生 function calling）下发，按定义直接调用。`
+	const tail = `事件查询/关注可直接用 event 工具（需要多轮深挖时再派 task(tools=["retrieval"])）。
 回复时直接输出纯文本即可，**严禁在文本中输出 JSON 格式内容**。如需调用工具，必须使用函数调用接口。`
+	catalog := p.registry.WorkerCapabilityCatalog()
+	if catalog == "" {
+		return head + "\n" + tail
+	}
+	return head + "\n\n" + catalog + "\n\n" + tail
 }

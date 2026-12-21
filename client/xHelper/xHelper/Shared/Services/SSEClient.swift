@@ -10,7 +10,9 @@ final class SSEClient: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     /// 当前流的任务；delegate 只采纳它的回调（旧任务 cancel 后仍可能有已入队的回调）
     private var currentTask: URLSessionDataTask?
     private var httpStatusCode: Int?
-    /// 非 2xx 的响应体（服务端统一 JSON 错误）：只为把 err_msg 带出来，避免客户端只看到「HTTP 400」。
+    /// 2xx 但响应头 X-API-Version 低于本地契约号：丢弃流并在完成时上报可读错误。
+    private var responseVersionMismatch = false
+    /// 非 2xx 的响应体（服务端统一 JSON 错误）：只为把 errMsg 带出来，避免客户端只看到「HTTP 400」。
     private var errorBody = Data()
     private static let maxErrorBodyBytes = 8 * 1024
     private var eventAssembler = SSEEventAssembler()
@@ -48,17 +50,6 @@ final class SSEClient: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         // 上一轮未断开时先取消；cancel() 只是尽力而为，已入队的回调仍会执行，
         // 由下面三个 delegate 里的 task 身份守卫拦掉
         disconnect()
-        guard let url = URL(string: "\(baseURL)/api/chat") else {
-            // 用户填的服务地址不合法（如残留的 `127.0.0.1:8080` 未归一化）：报错而不是崩。
-            onError?(NSError(domain: "APIClient", code: -1000,
-                userInfo: [NSLocalizedDescriptionKey: "服务地址无效：\(baseURL)"]))
-            return
-        }
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-
         var body: [String: Any] = ["message": message]
         if let cid = conversationId { body["conversation_id"] = cid }
         if deepMode { body["deep_mode"] = true }
@@ -79,34 +70,50 @@ final class SSEClient: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         if !attachments.isEmpty { body["attachments"] = attachments }
         // 无痕：仅新建会话时生效（客户端空白 tab 开了无痕意图时随首条消息发）
         if ephemeral { body["ephemeral"] = true }
-        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
-        if req.httpBody == nil {
-            Self.log.error("failed to serialize request body")
+        let bodyData: Data?
+        do {
+            bodyData = try JSONSerialization.data(withJSONObject: body)
+        } catch {
+            Self.log.error("failed to serialize request body: \(error.localizedDescription, privacy: .public)")
+            bodyData = nil
         }
-
-        let newTask = session.dataTask(with: req)
-        start(newTask)
+        let req: URLRequest
+        do {
+            req = try APIRequest.makeRequest(
+                baseURL: baseURL, token: token, path: "/api/chat", method: "POST",
+                body: bodyData, headers: ["Content-Type": "application/json"])
+        } catch {
+            onError?(error)
+            return
+        }
+        start(session.dataTask(with: req))
     }
 
     /// 回前台续传：GET + `turn`/`from`，复用同一套 delegate / 任务身份守卫。
     /// 补发断点后的帧并继续跟流；服务端没有可续的轮次时返回一帧 `idle`。
     func resume(baseURL: String, token: String, conversationId: String, turn: String, from: Int64) {
         disconnect()
-        var comps = URLComponents(string: "\(baseURL)/api/chat/stream")
-        comps?.queryItems = [
+        var comps = URLComponents()
+        comps.path = "/api/chat/stream"
+        comps.queryItems = [
             URLQueryItem(name: "conversation_id", value: conversationId),
             URLQueryItem(name: "turn", value: turn),
             URLQueryItem(name: "from", value: String(from)),
         ]
-        guard let url = comps?.url else {
+        guard let path = comps.string else {
             onError?(NSError(domain: "APIClient", code: -1000,
                 userInfo: [NSLocalizedDescriptionKey: "服务地址无效：\(baseURL)"]))
             return
         }
-        var req = URLRequest(url: url)
-        req.httpMethod = "GET"
-        req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        let req: URLRequest
+        do {
+            req = try APIRequest.makeRequest(
+                baseURL: baseURL, token: token, path: path, method: "GET",
+                headers: ["Accept": "text/event-stream"])
+        } catch {
+            onError?(error)
+            return
+        }
         start(session.dataTask(with: req))
     }
 
@@ -116,6 +123,7 @@ final class SSEClient: NSObject, URLSessionDataDelegate, @unchecked Sendable {
             // resume() 在锁外、这之后，所以这里清一次就够，旧状态不会在中间回流。
             currentTask = newTask
             httpStatusCode = nil
+            responseVersionMismatch = false
             errorBody.removeAll(keepingCapacity: true)
             sawTerminal = false
             lineDecoder.reset()
@@ -148,7 +156,10 @@ final class SSEClient: NSObject, URLSessionDataDelegate, @unchecked Sendable {
             return
         }
         if let http = response as? HTTPURLResponse {
-            lock.withLock { httpStatusCode = http.statusCode }
+            lock.withLock {
+                httpStatusCode = http.statusCode
+                responseVersionMismatch = (200...299).contains(http.statusCode) && APIRequest.isServerOlder(http)
+            }
         }
         completionHandler(.allow)
     }
@@ -164,6 +175,7 @@ final class SSEClient: NSObject, URLSessionDataDelegate, @unchecked Sendable {
             }
             return
         }
+        if lock.withLock({ responseVersionMismatch }) { return }
         var invalidUTF8 = false
         lock.withLock {
             // 按字节缓冲到完整行再解码：块边界可能切在多字节字符中间，
@@ -195,9 +207,11 @@ final class SSEClient: NSObject, URLSessionDataDelegate, @unchecked Sendable {
             return
         }
         // 传输成功但 HTTP 非 2xx（无 error）：显式上报状态码，避免静默吞掉
-        let (status, body, terminal) = lock.withLock { (httpStatusCode, errorBody, sawTerminal) }
+        let (status, body, terminal, versionMismatch) = lock.withLock {
+            (httpStatusCode, errorBody, sawTerminal, responseVersionMismatch)
+        }
         if let status, !(200...299).contains(status) {
-            let msg = Self.errorMessage(from: body, status: status)
+            let msg = APIRequest.apiErrorMessage(from: body, status: status)
             let nsError = NSError(domain: "XHANHTTP", code: status, userInfo: [
                 NSLocalizedDescriptionKey: msg,
                 // 业务判定用这个键（文案契约在服务端 view.JSONError；不要用 localizedDescription 做包含匹配）。
@@ -206,19 +220,16 @@ final class SSEClient: NSObject, URLSessionDataDelegate, @unchecked Sendable {
             onError?(nsError)
             return
         }
+        if versionMismatch {
+            onError?(NSError(domain: "XHANHTTP", code: 0, userInfo: [
+                NSLocalizedDescriptionKey: APIRequest.staleServerMessage,
+            ]))
+            return
+        }
         // 2xx 正常关闭但没派发过终帧：半途断流（含续传错过终帧）。回调方负责收尾。
         if status != nil, !terminal {
             onComplete?()
         }
-    }
-
-    /// 优先用服务端的 err_msg（如「附件不存在」），解析不出再退回 HTTP 状态码。
-    private static func errorMessage(from body: Data, status: Int) -> String {
-        if let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
-           let msg = obj["err_msg"] as? String, !msg.isEmpty {
-            return msg
-        }
-        return "HTTP \(status)"
     }
 
     // MARK: Line parsing

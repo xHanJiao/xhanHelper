@@ -304,10 +304,9 @@ class DeviceManager: ObservableObject {
         sessionExpired = false
         if let t = token {
             do {
-                var req = URLRequest(url: try requestURL("/api/auth/logout"))
-                req.httpMethod = "POST"
-                req.setValue("Bearer \(t)", forHTTPHeaderField: "Authorization")
-                _ = try await URLSession.shared.data(for: req)
+                let req = try APIRequest.makeRequest(
+                    baseURL: baseURL, token: t, path: "/api/auth/logout", method: "POST")
+                _ = try await APIRequest.send(req)
             } catch {
                 // 登出是尽力而为：清本地态优先，失败只记录
                 LogBuffer.shared.warning("logout request failed: \(error.localizedDescription)")
@@ -316,27 +315,15 @@ class DeviceManager: ObservableObject {
         clearAuthState()
     }
 
-    /// 构造请求 URL；服务地址不合法时抛可见错误，不用 `!` 崩掉 app。
-    private func requestURL(_ path: String) throws -> URL {
-        guard let url = URL(string: "\(baseURL)\(path)") else {
-            throw NSError(domain: "APIClient", code: -1000,
-                userInfo: [NSLocalizedDescriptionKey: "服务地址无效：\(baseURL)"])
-        }
-        return url
-    }
-
     func login(username: String, password: String) async throws {
         let body = ["username": username, "password": password, "device_id": deviceID]
         let data = try JSONEncoder().encode(body)
-        var req = URLRequest(url: try requestURL("/api/auth/login"))
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = data
-
-        let (respData, resp) = try await URLSession.shared.data(for: req)
-        guard (resp as? HTTPURLResponse)?.statusCode == 200 else {
-            let raw = String(data: respData, encoding: .utf8) ?? "unknown"
-            let msg = parseAuthError(raw)
+        let req = try APIRequest.makeRequest(
+            baseURL: baseURL, token: nil, path: "/api/auth/login", method: "POST",
+            body: data, headers: ["Content-Type": "application/json"])
+        let (respData, resp) = try await APIRequest.send(req)
+        guard resp.statusCode == 200 else {
+            let msg = APIRequest.apiErrorMessage(from: respData, status: resp.statusCode)
             throw NSError(domain: "Auth", code: 401, userInfo: [NSLocalizedDescriptionKey: msg])
         }
         isVerifying = true
@@ -351,15 +338,12 @@ class DeviceManager: ObservableObject {
     func register(username: String, password: String) async throws {
         let body = ["username": username, "password": password, "device_id": deviceID]
         let data = try JSONEncoder().encode(body)
-        var req = URLRequest(url: try requestURL("/api/auth/register"))
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = data
-
-        let (respData, resp) = try await URLSession.shared.data(for: req)
-        guard (resp as? HTTPURLResponse)?.statusCode == 200 else {
-            let raw = String(data: respData, encoding: .utf8) ?? "unknown"
-            let msg = parseAuthError(raw)
+        let req = try APIRequest.makeRequest(
+            baseURL: baseURL, token: nil, path: "/api/auth/register", method: "POST",
+            body: data, headers: ["Content-Type": "application/json"])
+        let (respData, resp) = try await APIRequest.send(req)
+        guard resp.statusCode == 200 else {
+            let msg = APIRequest.apiErrorMessage(from: respData, status: resp.statusCode)
             throw NSError(domain: "Auth", code: 409, userInfo: [NSLocalizedDescriptionKey: msg])
         }
         isVerifying = true
@@ -404,21 +388,20 @@ class DeviceManager: ObservableObject {
     }
     
     private func getDefaultConversationInfo() async throws {
-        var req = URLRequest(url: try requestURL("/api/conversations/default"))
         guard let token = token else {
             throw URLError(.userAuthenticationRequired)
         }
-        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        req.httpMethod = "GET"
-        
-        let (respData, resp) = try await URLSession.shared.data(for: req)
-        let statusCode = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        let req = try APIRequest.makeRequest(
+            baseURL: baseURL, token: token, path: "/api/conversations/default")
+        let (respData, resp) = try await APIRequest.send(req)
+        let statusCode = resp.statusCode
         guard statusCode == 200 else {
             let body = String(data: respData, encoding: .utf8) ?? ""
             LogBuffer.shared.error("getDefaultConversationInfo failed: status=\(statusCode), body=\(body.prefix(200))")
+            let msg = APIRequest.apiErrorMessage(from: respData, status: statusCode)
             // 带上状态码：401 才是「会话失效」，其余（0 = 没连上、5xx）不能当成掉登录
             throw NSError(domain: "xhanHelper.http", code: statusCode,
-                          userInfo: [NSLocalizedDescriptionKey: body.prefix(200).description])
+                          userInfo: [NSLocalizedDescriptionKey: msg])
         }
         
         let conversation = try saveDefaultConversationInfo(respData)
@@ -466,13 +449,6 @@ class DeviceManager: ObservableObject {
     }
 }
 
-private func parseAuthError(_ raw: String) -> String {
-    guard let data = raw.data(using: .utf8),
-          let obj = try? JSONDecoder().decode([String: String].self, from: data),
-          let err = obj["error"]
-    else { return raw }
-    return err
-}
 
 struct AuthResponse: Codable {
     let token: String

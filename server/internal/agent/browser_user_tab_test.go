@@ -81,7 +81,10 @@ func TestMainLoopBrowserWhitelistOnlyListTabs(t *testing.T) {
 
 func TestWorkerBrowserGroupIncludesWebAndUI(t *testing.T) {
 	reg := tool.NewRegistry()
-	reg.Register(&ephemeralMockTool{name: "web", fns: []string{"search", "fetch"}})
+	reg.Register(&ephemeralMockTool{
+		name: "web", fns: []string{"search", "fetch"},
+		catalog: &tool.CatalogEntry{ShortDesc: "联网", Groups: []string{tool.WorkerGroupContent, tool.WorkerGroupBrowser}},
+	})
 	cs := clientToolsForTests(allBrowserToolNames)
 	ts, err := buildWorkerToolset([]string{"browser"}, cs, reg)
 	if err != nil {
@@ -157,9 +160,13 @@ func TestBrowserPlaybookMentionsSearchAndUserTabRules(t *testing.T) {
 			t.Errorf("browser playbook 应含 %q", want)
 		}
 	}
-	spec := workerGroupSpecs[workerGroupBrowser]
-	if !slices.Contains(spec.serverTools, "web") {
-		t.Errorf("browser 组 serverTools 应含 web: %v", spec.serverTools)
+	reg := tool.NewRegistry()
+	reg.Register(&ephemeralMockTool{
+		name: "web", fns: []string{"search", "fetch"},
+		catalog: &tool.CatalogEntry{ShortDesc: "联网", Groups: []string{tool.WorkerGroupContent, tool.WorkerGroupBrowser}},
+	})
+	if got := reg.WorkerGroupServerTools(tool.WorkerGroupBrowser); !slices.Contains(got, "web") {
+		t.Errorf("browser 组 WorkerGroupServerTools 应含 web: %v", got)
 	}
 }
 

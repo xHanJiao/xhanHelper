@@ -71,6 +71,13 @@ func (t *fakeUnifiedSearchTool) Functions() []tool.FuncSchema {
 		{Name: "keyword_search", Description: "关键词搜索", Parameters: map[string]interface{}{}},
 	}
 }
+func (t *fakeUnifiedSearchTool) Catalog() (tool.CatalogEntry, bool) {
+	return tool.CatalogEntry{
+		ShortDesc: "统一检索。语义/关键词搜记忆、笔记、摘要、事件、历史消息；history 关键词默认最近 90 天。",
+		Funcs:     []string{"semantic_search", "keyword_search"},
+		Groups:    []string{tool.WorkerGroupRetrieval},
+	}, true
+}
 func (t *fakeUnifiedSearchTool) ReadOnlyFuncs() map[string]bool { return nil }
 func (t *fakeUnifiedSearchTool) Execute(_ *tool.ExecuteContext, funcName string, args json.RawMessage) *tool.Result {
 	return &tool.Result{Success: true, Data: json.RawMessage(`{"result":"ok"}`)}

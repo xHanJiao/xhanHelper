@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { api, refreshSession } from '../api/client.js'
+import { errorMessage } from '../api/response.js'
 import { getDeviceId } from '../utils/deviceId.js'
 import {
   AUTH_STORAGE_KEY,
@@ -220,9 +221,15 @@ export const useAuthStore = defineStore('auth', () => {
       if (res.status === 401) kind = 'unauthorized'
       else if (!res.ok) kind = 'server-error'
     } catch (e) {
-      // 网络抖动不把人踢下线；保留旧存储，下次再试
-      console.error('[auth] session restore network error', e)
-      kind = 'network-error'
+      if (e?.name === 'ApiError') {
+        // 服务端明确拒绝（服务端版本过旧等）：按服务错误处理，不误判成断网重试
+        console.error('[auth] session restore rejected', e)
+        kind = 'server-error'
+      } else {
+        // 网络抖动不把人踢下线；保留旧存储，下次再试
+        console.error('[auth] session restore network error', e)
+        kind = 'network-error'
+      }
     }
     const decision = classifyRefreshResult(kind, hadSession)
     if (decision.clearSession) {
@@ -290,6 +297,8 @@ export const useAuthStore = defineStore('auth', () => {
       let message = '登录失败'
       if (err.status === 401) {
         message = '用户名或密码错误'
+      } else {
+        message = errorMessage(err, '登录失败')
       }
       return { success: false, message }
     } finally {
@@ -311,6 +320,8 @@ export const useAuthStore = defineStore('auth', () => {
         message = '用户名已存在'
       } else if (err.status === 400) {
         message = '密码需至少 10 个字符（最多 72 字节）'
+      } else {
+        message = errorMessage(err, '注册失败')
       }
       return { success: false, message }
     } finally {

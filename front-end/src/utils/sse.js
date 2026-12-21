@@ -1,3 +1,5 @@
+import { errorMessage } from '../api/response.js'
+
 // 增量 SSE 解析器（按规范）：data 可以有多行，空行才派发一个事件。
 // 后端 WriteSSE 会把裸文本里的换行拆成多条 data: 行，所以这里必须用 \n 拼回去，
 // 否则 thought_delta / error 里换行之后的内容会被当成未知字段丢掉。
@@ -93,4 +95,17 @@ export function createIdleWatchdog(ms, onIdle) {
       fired = true
     }
   }
+}
+
+// 网络层失败的判定：request 归一后的 ApiError(kind=network)，以及 reader.read() 直接抛出的
+// 原生 TypeError（WebKit "Load failed" / Chrome "Failed to fetch"）。
+// 它同时用于 SSE 挂起判断与错误分类，漏掉任一种会让后台断流立刻报错收尾。
+export function isNetworkError(err) {
+  return err?.kind === 'network' || err?.name === 'TypeError'
+}
+
+// 失败 → 给用户看的文案 + 错误类别（'network' 才能被「拉历史成功」清掉）
+export function classifyStreamError(err) {
+  if (isNetworkError(err)) return { message: '网络连接失败，请检查网络后重试', kind: 'network' }
+  return { message: errorMessage(err, '服务暂时不可用，请重试'), kind: 'server' }
 }

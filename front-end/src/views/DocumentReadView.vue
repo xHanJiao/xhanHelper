@@ -9,10 +9,11 @@ import {
   NInput,
   NModal,
   NPopover,
-  NSpin,
   useMessage
 } from 'naive-ui'
 import { api } from '@/api/client'
+import { ApiError, errorMessage } from '@/api/response'
+import DataState from '@/components/DataState.vue'
 import PageTopBar from '@/components/PageTopBar.vue'
 import TopBarBtn from '@/components/TopBarBtn.vue'
 import ImageLightbox from '@/components/media/ImageLightbox.vue'
@@ -152,8 +153,8 @@ async function load() {
   try {
     const data = await api.get(`/api/documents/${route.params.id}`)
     if (seq !== renderSeq) return
-    // 文档 404 是裸 {error}，unwrap 不会抛；没有 id 就当失败
-    if (!data?.id) throw new Error('文档不存在或已删除')
+    // 旧接口可能是裸 {error}：没有 id 就当失败（保留防御，文案可读）
+    if (!data?.id) throw new ApiError(404, '文档不存在或已删除')
     doc.value = data
     build()
     // 先把正文渲染出来，hydrateImages 才拿得到 DOM；补图失败不能把整篇文档打回错误页
@@ -167,7 +168,7 @@ async function load() {
     doc.value = null
     toc.value = []
     html.value = ''
-    failed.value = e?.message || '加载失败'
+    failed.value = errorMessage(e, '加载失败')
   } finally {
     if (seq === renderSeq) loading.value = false
   }
@@ -217,7 +218,7 @@ async function loadAnnotations(seq) {
   } catch (e) {
     if (seq !== renderSeq) return
     console.error('Failed to load annotations', e)
-    annoFailed.value = '批注加载失败'
+    annoFailed.value = errorMessage(e, '批注加载失败')
   } finally {
     if (seq === renderSeq) annoLoading.value = false
   }
@@ -348,7 +349,7 @@ async function share() {
     shareOpen.value = true
   } catch (e) {
     console.error('Failed to share document', e)
-    message.error('创建分享链接失败')
+    message.error(errorMessage(e, '创建分享链接失败'))
   } finally {
     sharing.value = false
   }
@@ -361,7 +362,7 @@ async function copyShare() {
     shareOpen.value = false
   } catch (e) {
     console.error('Failed to copy share url', e)
-    message.error('复制失败，请手动选择链接')
+    message.error(errorMessage(e, '复制失败，请手动选择链接'))
   }
 }
 
@@ -425,19 +426,16 @@ function onMenu(key) {
       </aside>
 
       <div class="scroll">
-        <div v-if="loading" class="center"><NSpin size="small" /></div>
-        <div v-else-if="failed" class="center">
-          <p class="err">{{ failed }}</p>
-          <NButton size="small" @click="load">重试</NButton>
-        </div>
-        <div v-else class="paper message-content" :style="{ '--doc-scale': scale / 100 }">
-          <h1 class="doc-title">{{ title }}</h1>
-          <div class="doc-meta">
-            <span v-if="doc?.updated_at">更新于 {{ new Date(doc.updated_at).toLocaleString() }}</span>
-            <span v-for="tag in tags" :key="tag" class="doc-tag">{{ tag }}</span>
+        <DataState :loading="loading" :error="failed" :empty="!doc" @retry="load">
+          <div class="paper message-content" :style="{ '--doc-scale': scale / 100 }">
+            <h1 class="doc-title">{{ title }}</h1>
+            <div class="doc-meta">
+              <span v-if="doc?.updated_at">更新于 {{ new Date(doc.updated_at).toLocaleString() }}</span>
+              <span v-for="tag in tags" :key="tag" class="doc-tag">{{ tag }}</span>
+            </div>
+            <article ref="paperRef" class="doc-body" v-html="html" @click="onPaperClick"></article>
           </div>
-          <article ref="paperRef" class="doc-body" v-html="html" @click="onPaperClick"></article>
-        </div>
+        </DataState>
       </div>
 
       <aside v-if="showAnno && wide" class="anno-side">
@@ -621,8 +619,6 @@ function onMenu(key) {
 .doc-body :deep(pre) { background: var(--color-input); padding: 12px; border-radius: var(--radius-md); overflow-x: auto; }
 .doc-body :deep(code) { background: var(--color-tool); padding: 2px 6px; border-radius: 6px; font-size: 0.9em; }
 .doc-body :deep(pre code) { background: none; padding: 0; }
-.center { display: grid; place-items: center; gap: 10px; padding: 60px 0; }
-.err { font-size: 12.5px; color: var(--color-text-secondary); margin: 0; }
 
 .icon-text {
   border: 0.5px solid var(--color-border);

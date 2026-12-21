@@ -2,6 +2,8 @@
 import { ref, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '@/api/client'
+import { errorMessage } from '@/api/response'
+import DataState from '@/components/DataState.vue'
 import {
   NButton,
   NInput,
@@ -31,6 +33,7 @@ const keyword = ref('')
 const selectedTag = ref(null)
 const docTags = ref([])
 const draftTag = ref(null)
+const loadError = ref('')
 
 const showShareModal = ref(false)
 const shareUrl = ref('')
@@ -41,7 +44,7 @@ async function handleShare(doc) {
     showShareModal.value = true
   } catch (e) {
     console.error('Failed to share document', e)
-    message.error('创建分享链接失败')
+    message.error(errorMessage(e, '创建分享链接失败'))
   }
 }
 
@@ -51,7 +54,7 @@ async function copyShareUrl() {
     message.success('已复制到剪贴板')
   } catch (e) {
     console.error('Failed to copy share url', e)
-    message.error('复制失败，请手动选择链接')
+    message.error(errorMessage(e, '复制失败，请手动选择链接'))
   }
 }
 
@@ -70,12 +73,17 @@ async function fetchDocuments({ silent = false } = {}) {
     if (my !== listSeq) return false
     documents.value = res.documents || []
     total.value = res.total || 0
+    loadError.value = ''
     return true
   } catch (e) {
     if (my !== listSeq) return false
     console.error('Failed to load documents', e)
     // 后台自动刷新失败（回前台短时无网）不弹 toast，留日志就够
-    if (!silent) message.error('加载文档列表失败')
+    if (!silent) {
+      const msg = errorMessage(e, '加载文档列表失败')
+      if (!documents.value.length) loadError.value = msg
+      else message.error(msg)
+    }
     return false
   } finally {
     if (my === listSeq) loading.value = false
@@ -93,7 +101,8 @@ async function handleDelete(doc) {
     fetchDocuments()
     fetchDocTags()
   } catch (e) {
-    message.error('删除失败')
+    console.error('Failed to delete document', e)
+    message.error(errorMessage(e, '删除失败'))
   }
 }
 
@@ -223,23 +232,27 @@ onMounted(() => {
       </PageHeader>
 
       <!-- 文档卡带正文预览，多列太挤，恒单列 -->
-      <NGrid v-if="documents.length > 0" :cols="1" :x-gap="16" :y-gap="16">
-        <NGi v-for="doc in documents" :key="doc.id">
-          <ListItemCard
-            :title="doc.title"
-            :content="doc.content"
-            :tags="parseTags(doc.tags)"
-            :metadata="'更新于 ' + new Date(doc.updated_at).toLocaleString()"
-            :actions="getCardActions(doc)"
-            content-type="markdown"
-            max-content-height="200px"
-          />
-        </NGi>
-      </NGrid>
-      <div v-else-if="!loading" class="empty">
-        <NEmpty :description="(selectedTag || keyword) ? '没有匹配的文档' : '还没有文档'" />
-        <button v-if="selectedTag || keyword" type="button" class="page-action" @click="resetFilters">清除筛选</button>
-      </div>
+      <DataState :loading="loading" :error="loadError" :empty="!documents.length" @retry="fetchDocuments">
+        <NGrid :cols="1" :x-gap="16" :y-gap="16">
+          <NGi v-for="doc in documents" :key="doc.id">
+            <ListItemCard
+              :title="doc.title"
+              :content="doc.content"
+              :tags="parseTags(doc.tags)"
+              :metadata="'更新于 ' + new Date(doc.updated_at).toLocaleString()"
+              :actions="getCardActions(doc)"
+              content-type="markdown"
+              max-content-height="200px"
+            />
+          </NGi>
+        </NGrid>
+        <template #empty>
+          <div class="empty">
+            <NEmpty :description="(selectedTag || keyword) ? '没有匹配的文档' : '还没有文档'" />
+            <button v-if="selectedTag || keyword" type="button" class="page-action" @click="resetFilters">清除筛选</button>
+          </div>
+        </template>
+      </DataState>
       <div v-if="total > pageSize" style="margin-top: var(--space-lg); display: flex; justify-content: center;">
         <NPagination
           v-model:page="page"

@@ -1,12 +1,13 @@
 <script setup>
 import { ref, onMounted } from 'vue'
 import { api } from '@/api/client'
+import { errorMessage } from '@/api/response'
+import DataState from '@/components/DataState.vue'
 import { useMobile } from '@/composables/useMobile'
 import {
   NPagination,
   NGrid,
   NGi,
-  NEmpty,
   useMessage
 } from 'naive-ui'
 import ListItemCard from '@/components/ListItemCard.vue'
@@ -17,6 +18,7 @@ const { isMobile } = useMobile()
 
 const memories = ref([])
 const loading = ref(false)
+const loadError = ref('')
 const page = ref(1)
 const pageSize = 12
 const total = ref(0)
@@ -37,9 +39,13 @@ async function fetchMemories() {
     if (my !== listSeq) return
     memories.value = res.memories || []
     total.value = res.total || 0
+    loadError.value = ''
   } catch (e) {
     if (my !== listSeq) return
-    message.error('加载记忆列表失败')
+    console.error('Failed to load memories', e)
+    const msg = errorMessage(e, '加载记忆列表失败')
+    if (!memories.value.length) loadError.value = msg
+    else message.error(msg)
   } finally {
     if (my === listSeq) loading.value = false
   }
@@ -51,7 +57,8 @@ async function handleDelete(mem) {
     message.success('删除成功')
     fetchMemories()
   } catch (e) {
-    message.error('删除失败')
+    console.error('Failed to delete memory', e)
+    message.error(errorMessage(e, '删除失败'))
   }
 }
 
@@ -87,19 +94,26 @@ onMounted(() => {
         @search="handleSearch"
       />
       <!-- 提取状态 -->
-      <NGrid v-if="memories.length > 0" :cols="isMobile ? 1 : 3" :x-gap="16" :y-gap="16">
-        <NGi v-for="mem in memories" :key="mem.id">
-          <ListItemCard
-            :title="mem.memory_key || '记忆'"
-            :content="mem.memory_value"
-            :tags="getCardTags(mem)"
-            :metadata="new Date(mem.created_at).toLocaleString()"
-            :actions="getCardActions(mem)"
-            max-content-height="160px"
-          />
-        </NGi>
-      </NGrid>
-      <NEmpty v-else-if="!loading" description="还没有记忆" />
+      <DataState
+        :loading="loading"
+        :error="loadError"
+        :empty="!memories.length"
+        :empty-text="keyword ? '没有匹配的记忆' : '还没有记忆'"
+        @retry="fetchMemories"
+      >
+        <NGrid :cols="isMobile ? 1 : 3" :x-gap="16" :y-gap="16">
+          <NGi v-for="mem in memories" :key="mem.id">
+            <ListItemCard
+              :title="mem.memory_key || '记忆'"
+              :content="mem.memory_value"
+              :tags="getCardTags(mem)"
+              :metadata="new Date(mem.created_at).toLocaleString()"
+              :actions="getCardActions(mem)"
+              max-content-height="160px"
+            />
+          </NGi>
+        </NGrid>
+      </DataState>
       <div v-if="total > pageSize" style="margin-top: var(--space-lg); display: flex; justify-content: center;">
         <NPagination
           v-model:page="page"

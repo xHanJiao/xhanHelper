@@ -1,6 +1,8 @@
 <script setup>
 import { ref, onMounted } from 'vue'
 import { api } from '@/api/client'
+import { errorMessage } from '@/api/response'
+import DataState from '@/components/DataState.vue'
 import {
   NDataTable,
   NSelect,
@@ -14,6 +16,7 @@ const message = useMessage()
 
 const bills = ref([])
 const loading = ref(false)
+const loadError = ref('')
 const page = ref(1)
 const pageSize = 20
 const total = ref(0)
@@ -80,9 +83,13 @@ async function fetchBills() {
     if (my !== listSeq) return
     bills.value = res.bills || []
     total.value = res.total || 0
+    loadError.value = ''
   } catch (e) {
     if (my !== listSeq) return
-    message.error('加载账单列表失败')
+    console.error('Failed to load bills', e)
+    const msg = errorMessage(e, '加载账单列表失败')
+    if (!bills.value.length) loadError.value = msg
+    else message.error(msg)
   } finally {
     if (my === listSeq) loading.value = false
   }
@@ -202,14 +209,22 @@ onMounted(fetchBills)
         </template>
       </PageHeader>
 
-      <NDataTable
-        :columns="columns"
-        :data="bills"
+      <DataState
         :loading="loading"
-        :row-key="rowKey"
-        size="small"
-        :scroll-x="800"
-      />
+        :error="loadError"
+        :empty="!bills.length"
+        empty-text="暂无账单"
+        @retry="fetchBills"
+      >
+        <NDataTable
+          :columns="columns"
+          :data="bills"
+          :loading="loading"
+          :row-key="rowKey"
+          size="small"
+          :scroll-x="800"
+        />
+      </DataState>
       <div v-if="total > pageSize" style="margin-top: var(--space-md); display: flex; justify-content: center;">
         <NPagination
           v-model:page="page"

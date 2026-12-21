@@ -3,6 +3,7 @@ import { ref, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { NSpin, NCard, NDivider, NButton } from 'naive-ui'
 import { api } from '@/api/client'
+import { errorMessage } from '@/api/response'
 import { useThemeStore } from '@/stores/theme'
 import md from '@/utils/markdown'
 
@@ -19,16 +20,23 @@ function parseTags(tags) {
   return tags.split(',').map(t => t.trim()).filter(Boolean)
 }
 
-onMounted(async () => {
+async function load() {
+  loading.value = true
+  error.value = null
+  doc.value = null
   try {
     const data = await api.publicGet('/api/share/' + token)
+    if (!data) throw new Error('empty shared document')
     doc.value = data
   } catch (e) {
-    error.value = e.message || '加载失败'
+    console.error('Failed to load shared document', e)
+    error.value = errorMessage(e, '加载失败')
   } finally {
     loading.value = false
   }
-})
+}
+
+onMounted(load)
 </script>
 
 <template>
@@ -39,6 +47,7 @@ onMounted(async () => {
           <div class="shared-error">
             <h2>无法查看此文档</h2>
             <p>{{ error }}</p>
+            <NButton size="small" @click="load">重试</NButton>
           </div>
         </NCard>
 

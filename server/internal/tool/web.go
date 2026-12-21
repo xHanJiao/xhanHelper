@@ -89,6 +89,7 @@ func (t *WebTool) Catalog() (CatalogEntry, bool) {
 	return CatalogEntry{
 		ShortDesc: "联网。搜索网页 / 抓取网页正文（DeepSeek 官方 Search/Fetch）。",
 		Funcs:     []string{"search", "fetch"},
+		Groups:    []string{WorkerGroupContent, WorkerGroupBrowser},
 	}, true
 }
 

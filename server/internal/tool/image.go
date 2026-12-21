@@ -56,6 +56,7 @@ func (t *ImageTool) Catalog() (CatalogEntry, bool) {
 	return CatalogEntry{
 		ShortDesc: "图片。浏览/搜索用户上传的图片（含描述），给文档或 HTML 页面配图时用来挑图。",
 		Funcs:     []string{"list_images", "search_images"},
+		Groups:    []string{WorkerGroupContent},
 	}, true
 }
 

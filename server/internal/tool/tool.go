@@ -110,16 +110,16 @@ type Tool interface {
 	ReadOnlyFuncs() map[string]bool
 }
 
-// CatalogEntry — 工具组在渐进式工具目录（ToolCatalog）中的展示信息。
-// 由工具自身提供，替代原 catalog.go 中的独立 map，新增工具不实现即启动 panic，杜绝"LLM 永远看不到"。
+// CatalogEntry — 工具能力元数据（主循环能力目录 + worker 工具组归属的单一事实源）。
+// 由工具自身提供；所有已注册工具（含 hidden）必须实现 CatalogProvider，启动校验失败直接 panic。
 type CatalogEntry struct {
-	ShortDesc string   // 组级 caveman 描述
+	ShortDesc string   // 能力短描述（主循环能力目录 + worker 文档）
 	Funcs     []string // 目录中透出的高频函数名（须与 Functions() 一致，ValidateCatalog 校验）
 	Others    string   // 未列出函数的概略描述，如 "删除、统计、导出、导入 等"
+	Groups    []string // worker 工具组归属；空 = 不经 worker 组暴露（主循环专属/基础工具）
 }
 
-// CatalogProvider — 可选接口：工具实现后，其目录条目（描述 + 高频函数过滤）由自身提供。
-// 不实现则回退到 Description() + 全部函数名（兼容 mock/未适配工具）。
+// CatalogProvider — 已注册工具必须实现的接口：能力描述与 worker 组归属由工具自身提供。
 type CatalogProvider interface {
 	Catalog() (CatalogEntry, bool)
 }

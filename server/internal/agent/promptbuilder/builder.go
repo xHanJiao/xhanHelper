@@ -22,9 +22,10 @@ type PromptBuilder struct {
 }
 
 // NewPromptBuilder 创建构建器。
+// registry 用于生成主循环的 worker 工具能力目录；nil 仅用于测试降级（只输出固定提示，无能力目录）。
 func NewPromptBuilder(
 	basePrompt string,
-	_ *tool.Registry,
+	registry *tool.Registry,
 	promptResolver PromptResolver,
 	enableUserContextTrigger bool,
 ) *PromptBuilder {
@@ -33,8 +34,8 @@ func NewPromptBuilder(
 	preRoleStatic = append(preRoleStatic, &replyFormProvider{})
 	// answer_length 排在最后，仍按 opts.BriefAnswer 条件注入
 	preRoleStatic = append(preRoleStatic, &answerLengthProvider{})
-	// 主聊天只走原生 FC：工具定义随请求体 tools 下发，prompt 只留固定短提示。
-	postRoleStatic := []StaticProvider{&toolCatalogProvider{}}
+	// 主聊天只走原生 FC：工具定义随请求体 tools 下发；prompt 注入由 registry 生成的能力目录（无 schema）。
+	postRoleStatic := []StaticProvider{&toolCatalogProvider{registry: registry}}
 
 	// 工具规则：跟着工具目录走，不再混进行为准则（人格 ≠ 工具操作）。
 	// plan/work 共用同一份 system prompt（字节稳定）；plan 限制在执行层。

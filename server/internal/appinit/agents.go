@@ -47,26 +47,7 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 	summarySource := retrieval.NewSummarySource(vs, repos.ConversationSummary, repos.Embedding, repos.Chunk, chunkBuilder, summaryDecayer, cfg.Vector.SummaryRetentionDays)
 
 	bgCtx, bgCancel := context.WithCancel(context.Background())
-
-	// 向量预热放后台：HTTP 先就绪（窗口秒开），预热完成后再置 ready。
-	// 顺序保持：先清理废弃向量（chunk 幂等），再 warmup。
-	// 空库 / 已全量嵌入的库预热很快；ready 前的检索会缺内存向量（已接受）。
 	ready := &atomic.Bool{}
-	go func() {
-		runVectorStartupCleanup(bgCtx, cfg, repos)
-
-		memSource.Warmup(bgCtx, infra.Embedder)
-		noteSource.Warmup(bgCtx, infra.Embedder)
-		historySource.Warmup(bgCtx, infra.Embedder)
-		summarySource.Warmup(bgCtx, infra.Embedder)
-
-		// 从 embedding 表加载向量到内存 store
-		agent.WarmupAll(bgCtx, infra.VectorStore, repos.Embedding, cfg.Vector.ChunkDisabledParents)
-		ready.Store(true)
-
-		// 图片描述向量：含外呼回填，放就绪之后，不绑 /api/health 的 starting 状态。
-		agent.WarmupImageEmbeddings(bgCtx, infra.VectorStore, infra.ImageStore.Repo(), repos.Embedding, infra.Embedder)
-	}()
 
 	// 统一搜索工具（语义搜索走 ContextSource，关键词搜索走 repo）。
 	// 检索统一入口：主对话与后台子系统共用。
@@ -200,12 +181,8 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 	// 客户端工具桥（Mac 本地 MCP 工具的 pending 路由）
 	clientBridge := agent.NewClientToolBridge()
 
-	// 调试 JSON 异步持久化（限频队列 + 保留清理）
-	debugJSONSink := InitDebugJSON(cfg, repos.Message, bgCtx)
-	// message.extra 检索 trace 滚动清理（独立于 debug_persist_json）
-	InitExtraTraceCleanup(cfg, repos.Message, bgCtx)
-	// raw_contents 两段清理（TTL 软删 → 宽限后硬删）
-	InitRawContentCleanup(cfg, repos.RawContent, bgCtx)
+	// 调试 JSON 异步持久化（限频队列 + 保留清理）：先只创建 sink，后台 goroutine 等工具校验通过后再启动。
+	debugJSONSink, startDebugJSON := NewDebugJSON(cfg, repos.Message)
 
 	compThreshold, clamped := cfg.EffectiveCompactionThreshold()
 	if clamped {
@@ -284,6 +261,39 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 		ImageStore:              infra.ImageStore,
 	})
 
+	// 二次注册 task 工具（依赖 Orchestrator 实现 SubAgentRunner，避免 tool → agent 循环依赖）
+	// 传入子 agent 预算：描述动态注入具体数字，主 LLM 据此判断任务拆解粒度。
+	// 在启动任何后台 goroutine/服务之前注册并校验晚注册工具（unified_search / event / task），
+	// 校验失败直接 panic、不产生任何后台副作用。
+	tools.Registry.Register(tool.NewLoggingWrapper(
+		tool.NewTaskTool(orch, cfg.SubAgent.ExploreMaxIterations, cfg.SubAgent.ExploreTimeoutSeconds), log.Default()))
+	tools.Registry.ValidateAll()
+
+	// 向量预热放后台：HTTP 先就绪（窗口秒开），预热完成后再置 ready。
+	// 顺序保持：先清理废弃向量（chunk 幂等），再 warmup。
+	// 空库 / 已全量嵌入的库预热很快；ready 前的检索会缺内存向量（已接受）。
+	go func() {
+		runVectorStartupCleanup(bgCtx, cfg, repos)
+
+		memSource.Warmup(bgCtx, infra.Embedder)
+		noteSource.Warmup(bgCtx, infra.Embedder)
+		historySource.Warmup(bgCtx, infra.Embedder)
+		summarySource.Warmup(bgCtx, infra.Embedder)
+
+		// 从 embedding 表加载向量到内存 store
+		agent.WarmupAll(bgCtx, infra.VectorStore, repos.Embedding, cfg.Vector.ChunkDisabledParents)
+		ready.Store(true)
+
+		// 图片描述向量：含外呼回填，放就绪之后，不绑 /api/health 的 starting 状态。
+		agent.WarmupImageEmbeddings(bgCtx, infra.VectorStore, infra.ImageStore.Repo(), repos.Embedding, infra.Embedder)
+	}()
+
+	startDebugJSON(bgCtx)
+	// message.extra 检索 trace 滚动清理（独立于 debug_persist_json）
+	InitExtraTraceCleanup(cfg, repos.Message, bgCtx)
+	// raw_contents 两段清理（TTL 软删 → 宽限后硬删）
+	InitRawContentCleanup(cfg, repos.RawContent, bgCtx)
+
 	if !cfg.Server.BackgroundTasksDisabled() {
 		go cronRunner.Start(bgCtx)
 	} else {
@@ -299,11 +309,6 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 	} else {
 		log.Printf("[appinit] profile startup migration disabled")
 	}
-
-	// 二次注册 task 工具（依赖 Orchestrator 实现 SubAgentRunner，避免 tool → agent 循环依赖）
-	// 传入子 agent 预算：描述动态注入具体数字，主 LLM 据此判断任务拆解粒度
-	tools.Registry.Register(tool.NewLoggingWrapper(
-		tool.NewTaskTool(orch, cfg.SubAgent.ExploreMaxIterations, cfg.SubAgent.ExploreTimeoutSeconds), log.Default()))
 
 	return &AgentBundle{
 		Orch:         orch,

@@ -10,6 +10,7 @@ import ArtifactCards from '@/components/chat/ArtifactCards.vue'
 import ImageCards from '@/components/chat/ImageCards.vue'
 import md from '@/utils/markdown'
 import { writeClipboard } from '@/utils/document'
+import { errorMessage } from '@/api/response'
 import { useAuthStore } from '@/stores/auth'
 import { useMobile } from '@/composables/useMobile'
 
@@ -145,7 +146,7 @@ function handleDropdownSelect(key) {
       .then(() => nMessage.success('已复制'))
       .catch((e) => {
         console.error('Copy message failed', e)
-        nMessage.error('复制失败')
+        nMessage.error(errorMessage(e, '复制失败'))
       })
   } else if (key === 'debug') {
     router.push(`/admin/message-debug/${props.message.id}`)

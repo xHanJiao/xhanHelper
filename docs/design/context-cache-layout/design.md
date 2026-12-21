@@ -506,3 +506,8 @@ JSON schema（v1，完整快照）：
 - 恢复无 compaction 断档首条注入：最近 `recent_user_msgs` 轮 `<recent>` +（若存在）当前会话存量最新 active `conversation_summaries` 1 条 `<summaries>`（`GetLatest`、不限 3 天窗口、专属 `DescFallbackSummary`、只读不写）；两者写入当前 user XML 顶层并通过 `envelope_v=1` 冻结重放，不写 `resource_inject`、不按 `resource_zone.enabled` 门控；有 checkpoint 时两者都不查询/不注入。
 - 压缩会话级化：删 `sessionStartID` / 同 session `prev` 过滤 / 首次资源扫描 session 起点限制；`prev.TokensAfter >= autoThreshold` 按 `(prev.through, through]` 新增可渲染内容估算 tokens，增长阈值 `max(keep_tokens, autoThreshold/4)` 才继续压；overflow 门禁改为 `SkipHistory && !CompactionCheckpoint` 并重载成功置 `CompactionCheckpoint=true`。
 - 不改表结构/字段/配置项/后处理/`window_cost`/`window_size` 写入；`SummaryWorker` 仍不注册不写入。详见 `docs/design/compaction-history-fallback/design.md`。
+
+### 2026-12-21 · 主循环能力目录（`feat/tool-capability-catalog`）
+
+- 主循环 system prompt「工具使用」段新增紧凑生成式能力目录：仅组 + 工具名 + `ShortDesc`（来自工具 `Catalog()`），不列函数名/参数 schema、不把 worker 工具 schema 放回请求体；目录静态字节稳定（DeepSeek 前缀缓存不变），plan/work 一致。
+- 组归属收进 `CatalogEntry.Groups`，worker 工具集由 registry 自动推导；`event` 仍在 retrieval 组且主循环可直接调用（目录导语/尾句明确）；`profile` hidden 仍列目录并被 retrieval worker 使用。详见 `docs/design/tool-capability-catalog/design.md`。

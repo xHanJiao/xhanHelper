@@ -1,5 +1,6 @@
 import { ref } from 'vue'
 import { api } from '@/api/client'
+import { errorMessage } from '@/api/response'
 import { cutSentences } from '@/utils/speech'
 import { readVoiceSpeaker, readVoiceNearField, readVoiceMode, setVoiceMode } from '@/utils/voicePref'
 import {
@@ -821,7 +822,7 @@ export function useVoiceChat({ onSentence, onHoldSentence, onPushToTalk, onError
     // 连续档要等 ticket + 建连才 active，这段里界面靠 switching 保持语音条不拆
     switching.value = true
     if (next === 'continuous') {
-      start().catch((err) => fail(err?.message || '无法开始语音对话'))
+      start().catch((err) => fail(errorMessage(err, '无法开始语音对话')))
       return
     }
     generation += 1

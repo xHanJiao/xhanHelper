@@ -16,53 +16,29 @@ import (
 // 通用 worker 的工具组。主循环只通过 task 工具选组；worker 内部可按需再启用其他组。
 // 组名是协议的一部分，改动需同步 task 工具 schema 与设计文档。
 const (
-	workerGroupContent   = "content"
-	workerGroupRetrieval = "retrieval"
-	workerGroupFiles     = "files"
-	workerGroupBrowser   = "browser"
+	workerGroupContent   = tool.WorkerGroupContent
+	workerGroupRetrieval = tool.WorkerGroupRetrieval
+	workerGroupFiles     = tool.WorkerGroupFiles
+	workerGroupBrowser   = tool.WorkerGroupBrowser
 )
 
 // workerGroupOrder — 规范化组顺序（system prompt / 工具定义字节稳定）。
-var workerGroupOrder = []string{
-	workerGroupContent,
-	workerGroupRetrieval,
-	workerGroupFiles,
-	workerGroupBrowser,
-}
+var workerGroupOrder = tool.WorkerGroupOrder
 
 // workerBaseServerTools — 所有 worker 常驻的轻量服务端工具，不算组。
 var workerBaseServerTools = []string{"datetime", "calculator", "raw_content"}
 
-// workerGroupSpec — 一个工具组的定义。
-// serverTools 是服务端 registry 工具名；clientWhitelist 是客户端 server_name → 允许函数
-// （nil = 该 server 全部函数放行）。
+// workerGroupSpec — 一个工具组的 agent 侧内容（playbook）。
+// 组 ID/顺序、server 成员（CatalogEntry.Groups 推导）与客户端白名单元数据统一在 tool 包维护。
 type workerGroupSpec struct {
-	serverTools     []string
-	clientWhitelist map[string][]string
-	requiresClient  bool
-	playbook        string
+	playbook string
 }
 
 var workerGroupSpecs = map[string]workerGroupSpec{
-	workerGroupContent: {
-		serverTools: []string{"document", "html", "web", "image"},
-		playbook:    contentPlaybook,
-	},
-	workerGroupRetrieval: {
-		serverTools: []string{"profile", "unified_search", "message_search", "get_summary", "event"},
-		playbook:    retrievalPlaybook,
-	},
-	workerGroupFiles: {
-		clientWhitelist: map[string][]string{"fs": nil, "shell": nil},
-		requiresClient:  true,
-		playbook:        filesPlaybook,
-	},
-	workerGroupBrowser: {
-		serverTools:     []string{"web"},
-		clientWhitelist: map[string][]string{"browser": nil, "ui": nil},
-		requiresClient:  true,
-		playbook:        browserPlaybook,
-	},
+	workerGroupContent:   {playbook: contentPlaybook},
+	workerGroupRetrieval: {playbook: retrievalPlaybook},
+	workerGroupFiles:     {playbook: filesPlaybook},
+	workerGroupBrowser:   {playbook: browserPlaybook},
 }
 
 const workerBasePrompt = `你是 xhanHelper 的 worker，在独立上下文中执行单一任务。
@@ -207,24 +183,26 @@ type workerToolset struct {
 // 客户端离线时只要请求了 files/browser 就报错；客户端在线但缺少该组工具也报错。
 func buildWorkerToolset(groups []string, clientTools []ClientTool, registry *tool.Registry) (*workerToolset, error) {
 	serverSet := make(map[string]bool)
+	for _, n := range workerBaseServerTools {
+		serverSet[n] = true
+	}
+	for _, n := range registry.WorkerToolsForGroups(groups) {
+		serverSet[n] = true
+	}
 	clientWL := make(map[string][]string)
 	requires := make([]string, 0, len(groups))
 	for _, g := range groups {
-		spec := workerGroupSpecs[g]
-		for _, n := range spec.serverTools {
-			serverSet[n] = true
-		}
-		for k, v := range spec.clientWhitelist {
+		meta := tool.WorkerGroupMetas[g]
+		for k, v := range meta.ClientWhitelist {
 			if _, ok := clientWL[k]; !ok {
 				clientWL[k] = v
 			}
 		}
-		if spec.requiresClient {
+		if meta.RequiresClient {
 			requires = append(requires, g)
 		}
 	}
-	server := make([]string, 0, len(serverSet)+len(workerBaseServerTools))
-	server = append(server, workerBaseServerTools...)
+	server := make([]string, 0, len(serverSet))
 	for n := range serverSet {
 		server = append(server, n)
 	}
@@ -251,7 +229,7 @@ func buildWorkerToolset(groups []string, clientTools []ClientTool, registry *too
 			present[c.ServerName] = true
 		}
 		for _, g := range requires {
-			for serverName := range workerGroupSpecs[g].clientWhitelist {
+			for serverName := range tool.WorkerGroupMetas[g].ClientWhitelist {
 				if serverName == "ui" {
 					continue
 				}
@@ -469,7 +447,7 @@ func requestedWorkerGroups(opts *tool.SubAgentRunOptions) ([]string, error) {
 // workerGroupsRequireClient 判断这些组里是否有依赖 macOS 客户端的。
 func workerGroupsRequireClient(groups []string) bool {
 	for _, g := range groups {
-		if workerGroupSpecs[g].requiresClient {
+		if tool.WorkerGroupMetas[g].RequiresClient {
 			return true
 		}
 	}

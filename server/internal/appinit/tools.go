@@ -90,11 +90,9 @@ func InitTools(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClient
 	reg.Register(tool.NewLoggingWrapper(
 		tool.NewPlanTool(repos.ConversationPlan), log.Default()))
 
-	reg.ValidateNativeFC()
-	// 校验 ReadOnlyFuncs 声明与 Functions() 一致（plan 模式只读拦截依赖，拼错直接 panic）
-	reg.ValidateReadOnlyFuncs()
-	// 校验所有可见工具实现了 CatalogProvider（渐进式目录依赖，缺省直接 panic）
-	reg.ValidateCatalog()
+	// 启动校验：NativeFC / ReadOnlyFuncs / Catalog（含 worker 组归属与组元数据），违规直接 panic。
+	// 晚注册的 unified_search / event / task 在 InitAgents 注册完 task 后再次 ValidateAll。
+	reg.ValidateAll()
 
 	return &ToolsBundle{
 		Registry:            reg,

@@ -1,8 +1,10 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { NButton, NSpin, useMessage } from 'naive-ui'
+import { NButton, useMessage } from 'naive-ui'
 import { api } from '@/api/client'
+import { errorMessage } from '@/api/response'
+import DataState from '@/components/DataState.vue'
 import PageTopBar from '@/components/PageTopBar.vue'
 
 // 灵阅详情：整页 HTML 放进 iframe，背景全透明交给纸张底。
@@ -75,20 +77,25 @@ async function load() {
   const seq = ++loadSeq
   loading.value = true
   failed.value = ''
+  // 起手清掉旧正文/iframe：切换 id 失败时不能把旧内容当 content 留在页面上
+  artifact.value = null
+  clearFrame()
   try {
     const res = await api.get(`/api/artifacts/${route.params.id}`)
-    artifact.value = res
     const page = await materializeImages(res.html || '')
     // 快速切换：旧请求晚到就丢弃，别覆盖新页（顺手把这次建好的 objectURL 撤掉）
     if (seq !== loadSeq) {
       for (const url of page.urls) URL.revokeObjectURL(url)
       return
     }
+    artifact.value = res
     setFrame(page.markup, page.urls)
   } catch (e) {
     if (seq !== loadSeq) return
     console.error('Failed to load artifact', e)
-    failed.value = e?.message || '加载失败'
+    artifact.value = null
+    clearFrame()
+    failed.value = errorMessage(e, '加载失败')
   } finally {
     if (seq === loadSeq) loading.value = false
   }
@@ -102,7 +109,7 @@ async function share() {
     message.success('分享链接已复制（30 天内有效）')
   } catch (e) {
     console.error('Failed to share artifact', e)
-    message.error('创建分享链接失败')
+    message.error(errorMessage(e, '创建分享链接失败'))
   }
 }
 
@@ -114,7 +121,7 @@ async function remove() {
     router.replace('/artifacts')
   } catch (e) {
     console.error('Failed to delete artifact', e)
-    message.error('删除失败')
+    message.error(errorMessage(e, '删除失败'))
   }
 }
 
@@ -137,19 +144,16 @@ onBeforeUnmount(() => {
     </PageTopBar>
 
     <div class="body">
-      <div v-if="loading" class="center"><NSpin size="small" /></div>
-      <div v-else-if="failed" class="center error">
-        <p>{{ failed }}</p>
-        <NButton size="small" @click="load">重试</NButton>
-      </div>
-      <iframe
-        v-else-if="frameSrc"
-        class="frame"
-        :src="frameSrc"
-        sandbox="allow-same-origin"
-        referrerpolicy="no-referrer"
-        :title="title"
-      ></iframe>
+      <DataState class="artifact-state" :loading="loading" :error="failed" :empty="!artifact" @retry="load">
+        <iframe
+          v-if="frameSrc"
+          class="frame"
+          :src="frameSrc"
+          sandbox="allow-same-origin"
+          referrerpolicy="no-referrer"
+          :title="title"
+        ></iframe>
+      </DataState>
     </div>
   </div>
 </template>
@@ -166,8 +170,8 @@ onBeforeUnmount(() => {
   box-shadow: var(--shadow-md);
 }
 [data-theme="dark"] .frame { background: #FBF6EC; }
-.center { flex: 1; display: grid; place-items: center; gap: 10px; }
-.error p { font-size: 12.5px; color: var(--color-text-secondary); margin: 0; }
+.artifact-state { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.artifact-state :deep(.state-center) { flex: 1; justify-content: center; }
 @media (max-width: 1099px) {
   .body { padding: 0 8px 8px; }
   .frame { border-radius: 10px; }

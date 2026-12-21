@@ -153,15 +153,32 @@ func TestAuth_CookieWriteCrossOriginRejected(t *testing.T) {
 	}
 }
 
-func TestAuth_CookieWriteGETAllowedEvenCrossOrigin(t *testing.T) {
+// Cookie 认证的跨源 Origin 校验覆盖所有方法（含 GET）：同站子域内容页（content.xhanx.cn）带 Cookie
+// 请求 helper 必须 403；无 Origin（curl/旧端）与同源请求不受影响。
+func TestAuth_CookieCrossOriginRejectedForAllMethods(t *testing.T) {
 	repo, _, token := createAuthTestUser(t, "get-user")
-	// 跨站 GET 不算 CSRF 写；SameSite=Lax 只放 top-level GET，业务 GET 只读。
-	w, _ := runAuthRequest(t, repo, LocalAuth{}, false, http.MethodGet, "/p", func(r *http.Request) {
-		r.Header.Set("Origin", "https://evil.example")
-		r.AddCookie(sessionCookie(token))
-	})
-	if w.Code != http.StatusOK {
-		t.Fatalf("GET with cookie should pass middleware CSRF gate, got %d", w.Code)
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		w, _ := runAuthRequest(t, repo, LocalAuth{}, false, method, "/p", func(r *http.Request) {
+			r.Header.Set("Origin", "https://content.xhanx.cn")
+			r.AddCookie(sessionCookie(token))
+		})
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("%s with cookie from cross-origin should be 403, got %d", method, w.Code)
+		}
+		w, _ = runAuthRequest(t, repo, LocalAuth{}, false, method, "/p", func(r *http.Request) {
+			r.Header.Set("Origin", "https://helper.xhanx.cn")
+			r.Host = "helper.xhanx.cn"
+			r.AddCookie(sessionCookie(token))
+		})
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s same-origin with cookie should pass, got %d", method, w.Code)
+		}
+		w, _ = runAuthRequest(t, repo, LocalAuth{}, false, method, "/p", func(r *http.Request) {
+			r.AddCookie(sessionCookie(token))
+		})
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s no Origin with cookie should pass, got %d", method, w.Code)
+		}
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"gorm.io/gorm"
 
 	"xhan-helper/internal/util/htmlpatch"
+	"xhan-helper/internal/util/htmlpolicy"
 	"xhan-helper/internal/util/htmlsanitize"
 )
 
@@ -144,7 +145,7 @@ func (t *HTMLArtifactTool) patch(ec *ExecuteContext, args json.RawMessage) *Resu
 				Hash: strings.TrimSpace(rm.Hash),
 			})
 		}
-		newSrc, changed, err = htmlpatch.ApplyEdit(newSrc, edit)
+		newSrc, changed, err = htmlpatch.ApplyEditWithPolicy(newSrc, edit, htmlpolicy.PolicyVersion(a.PolicyVersion))
 		if err != nil {
 			return &Result{Success: false, Error: patchErrorMessage(err)}
 		}
@@ -235,8 +236,8 @@ func (t *HTMLArtifactTool) patch(ec *ExecuteContext, args json.RawMessage) *Resu
 		return patchResult(tagsOut, len(src), false, tip)
 	}
 
-	// 重新清洗（保留 image:<id> 引用）：patch 改的是原文，成品也要跟着重算
-	clean, imageIDs, err := t.preparePage(ec, newSrc)
+	// 重新清洗（保留 image:<id> 引用）：patch 改的是原文，成品也要跟着重算；v0 老页保持 v0 清洗。
+	clean, imageIDs, err := t.preparePageForPolicy(ec, newSrc, htmlpolicy.PolicyVersion(a.PolicyVersion))
 	if err != nil {
 		if errors.Is(err, htmlsanitize.ErrTooShort) {
 			return &Result{Success: false, Error: "删完这页就空了（不足 200 字节）：至少留一块，或用 create 重建整页"}
@@ -251,7 +252,7 @@ func (t *HTMLArtifactTool) patch(ec *ExecuteContext, args json.RawMessage) *Resu
 
 	// 只有显式传了才把元数据并进这次 UPDATE；不传就完全不碰那一列，
 	// 避免把并发「只改元数据」的结果静默写回旧值。
-	ok, err := t.repo.UpdateIfSourceUnchanged(ec.Ctx, ec.UserID, id, src, clean, newSrc, titleParam, summaryParam, tagsArg)
+	ok, err := t.repo.UpdateCanonicalIfSourceUnchanged(ec.Ctx, ec.UserID, id, src, clean, newSrc, titleParam, summaryParam, tagsArg)
 	if err != nil {
 		log.Printf("[html] patch save id=%s user=%s: %v", id, ec.UserID, err)
 		return &Result{Success: false, Error: fmt.Sprintf("保存页面失败: %v", err)}

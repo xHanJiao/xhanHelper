@@ -1,5 +1,7 @@
 server:
   port: 8088
+  content_origin: https://content.xhanx.cn
+  web_origin: https://helper.xhanx.cn
   mode: release
   registration_enabled: false
   allowed_users: [your-username]

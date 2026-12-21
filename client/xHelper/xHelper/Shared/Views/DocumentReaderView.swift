@@ -2070,7 +2070,7 @@ var reader = (function () {
     function isScriptURL(v) {
       return /^(javascript|vbscript):/i.test(String(v).replace(/[\u0000-\u0020\u007f]/g, ''));
     }
-    var kill = 'script, iframe, object, embed, link, meta, base, form';
+    var kill = 'script, iframe, object, embed, link, meta, base, form, style';
     if (BOOK) kill += ', audio, video, track';
     [].forEach.call(root.querySelectorAll(kill), function (n) {
       if (n.parentNode) n.parentNode.removeChild(n);

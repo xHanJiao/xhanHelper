@@ -21,6 +21,7 @@ import (
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
+	"xhan-helper/internal/config"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 )
@@ -32,7 +33,10 @@ func newArtifactHandlerForTest(t *testing.T, db *gorm.DB) *ArtifactHandler {
 		t.Fatalf("migrate images: %v", err)
 	}
 	images := service.NewImageStore(filepath.Join(t.TempDir(), "images"), 1<<20, service.NewImageAssetRepo(db), nil)
-	return NewArtifactHandler(service.NewArtifactRepo(db), images, service.NewImageRefRepo(db))
+	cfg := &config.Config{}
+	cfg.Server.ContentOrigin = "https://content.test"
+	cfg.Server.WebOrigin = "https://web.test"
+	return NewArtifactHandler(cfg, service.NewArtifactRepo(db), images, service.NewImageRefRepo(db))
 }
 
 // tinyPNG — 真能解码的最小 PNG（导出 inline 会走 imgshrink，假图会被拒）。
@@ -399,8 +403,8 @@ func TestServeArtifactHTML_Inline(t *testing.T) {
 	}
 }
 
-// 分享页：引用换成 token 图 URL；响应头与 meta 都放行请求 origin。
-func TestViewSharedArtifact_RewritesImages(t *testing.T) {
+// 分享 wrapper：iframe 指向内容域 /s?t=token（sandbox allow-scripts、无脚本）；内容端点内联本页图片（v0 静态）。
+func TestViewSharedArtifact_WrapperAndContent(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "t.db")), &gorm.Config{})
 	if err != nil {
@@ -417,28 +421,52 @@ func TestViewSharedArtifact_RewritesImages(t *testing.T) {
 	page := `<html><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob: image:"></head><body><img src="image:` + asset.ID + `"></body></html>`
 	shareExpires := time.Now().Add(time.Hour)
 	if err := db.Create(&model.Artifact{
-		ID: "a1", UserID: "u1", ConversationID: "c1", Title: "一", Summary: "s",
+		ID: "a1", UserID: "u1", ConversationID: "c1", Title: `标题<script>alert(1)</script>`, Summary: "s",
 		HTML: page, ShareToken: "tok", ShareTokenExpiresAt: &shareExpires,
 	}).Error; err != nil {
 		t.Fatalf("seed: %v", err)
 	}
+	if err := h.refs.Sync(t.Context(), model.ImageOwnerArtifact, "a1", []string{asset.ID}); err != nil {
+		t.Fatalf("sync: %v", err)
+	}
 
 	r := gin.New()
 	r.GET("/api/share/artifacts/:token", h.ViewSharedArtifact)
+	r.GET("/s", h.ServeSharedContent)
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/share/artifacts/tok", nil))
 	if w.Code != http.StatusOK {
-		t.Fatalf("share: %d %s", w.Code, w.Body.String())
+		t.Fatalf("share wrapper: %d %s", w.Code, w.Body.String())
 	}
-	want := "/api/share/artifacts/tok/images/" + asset.ID
-	if !strings.Contains(w.Body.String(), want) || strings.Contains(w.Body.String(), "image:"+asset.ID) {
-		t.Fatalf("正文应换成 token 图 URL: %s", w.Body.String())
+	body := w.Body.String()
+	if !strings.Contains(body, `sandbox="allow-scripts"`) || !strings.Contains(body, `referrerpolicy="no-referrer"`) {
+		t.Fatalf("wrapper iframe 参数不对: %s", body)
 	}
-	if csp := w.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "http://example.com") {
-		t.Fatalf("响应头 CSP 应放行请求 origin: %q", csp)
+	if !strings.Contains(body, `https://content.test/s?t=tok`) {
+		t.Fatalf("iframe 应指向内容域 /s?t=: %s", body)
 	}
-	if !strings.Contains(w.Body.String(), "http://example.com") {
-		t.Fatalf("meta CSP 也应放行请求 origin: %s", w.Body.String())
+	if strings.Contains(body, "<script>alert(1)") || !strings.Contains(body, "&lt;script&gt;alert(1)&lt;/script&gt;") {
+		t.Fatalf("标题必须转义: %s", body)
+	}
+	if csp := w.Header().Get("Content-Security-Policy"); csp != "default-src 'none'; style-src 'unsafe-inline'; frame-src https://content.test; base-uri 'none'; form-action 'none'" {
+		t.Fatalf("wrapper CSP 不对: %q", csp)
+	}
+	if w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("X-Content-Type-Options") != "nosniff" || w.Header().Get("Referrer-Policy") != "no-referrer" {
+		t.Fatalf("wrapper 安全头不对: %v", w.Header())
+	}
+
+	// 内容端点：v0 + kill switch off → 静态不透明源，图片内联 data:。
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/s?t=tok", nil))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "data:image/") || strings.Contains(w.Body.String(), "image:"+asset.ID) {
+		t.Fatalf("分享内容端点应内联图片: %d %.200s", w.Code, w.Body.String())
+	}
+	csp := w.Header().Get("Content-Security-Policy")
+	if !strings.HasPrefix(csp, "sandbox; frame-ancestors https://web.test; ") || !strings.Contains(csp, "script-src 'none'") {
+		t.Fatalf("v0 内容 CSP 不对: %q", csp)
+	}
+	if w.Header().Get("Set-Cookie") != "" || w.Header().Get("X-Frame-Options") != "" {
+		t.Fatalf("内容端点不应设 Cookie/X-Frame-Options")
 	}
 
 	// 老页面（已是 data:）保持原样
@@ -446,9 +474,16 @@ func TestViewSharedArtifact_RewritesImages(t *testing.T) {
 		t.Fatalf("update: %v", err)
 	}
 	w = httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/share/artifacts/tok", nil))
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/s?t=tok", nil))
 	if !strings.Contains(w.Body.String(), "data:image/png;base64,AA") {
-		t.Fatalf("老页面应原样输出: %s", w.Body.String())
+		t.Fatalf("老页面应保留 data 图: %s", w.Body.String())
+	}
+
+	// 无效/过期分享 token 的内容端点 404
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/s?t=nope", nil))
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("坏 token 应 404，实际 %d", w.Code)
 	}
 }
 

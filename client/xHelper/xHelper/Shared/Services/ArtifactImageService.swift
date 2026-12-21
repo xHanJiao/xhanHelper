@@ -28,8 +28,9 @@ final class ArtifactImageService {
     }
 
     /// 每个 WKWebView 一个新 handler（避免多 web view 共用一个实例的兼容性问题）。
-    func makeHandler() -> ArtifactImageSchemeHandler {
-        ArtifactImageSchemeHandler(service: self)
+    /// allowedImageIDs 来自服务端 `image_ids`（本页白名单）；handler 先查白名单再查缓存。
+    func makeHandler(allowedImageIDs: Set<String>) -> ArtifactImageSchemeHandler {
+        ArtifactImageSchemeHandler(service: self, allowedImageIDs: allowedImageIDs)
     }
 
     fileprivate func image(id: String) async throws -> CachedImage {
@@ -70,7 +71,7 @@ final class CachedImage: NSObject {
 
 /// WKURLSchemeTask 调过 stop 之后不能再回调，否则 WebKit 抛 ObjC 异常；用 box 记状态。
 @MainActor
-private final class SchemeTaskBox {
+final class SchemeTaskBox {
     var stopped = false
 }
 
@@ -80,23 +81,19 @@ final class ArtifactImageSchemeHandler: NSObject, WKURLSchemeHandler {
     static let scheme = "image"
 
     private let service: ArtifactImageService
+    private let allowedImageIDs: Set<String>
     private var tasks: [ObjectIdentifier: SchemeTaskBox] = [:]
 
-    init(service: ArtifactImageService) {
+    init(service: ArtifactImageService, allowedImageIDs: Set<String> = []) {
         self.service = service
+        self.allowedImageIDs = Set(allowedImageIDs.map { $0.lowercased() })
         super.init()
     }
 
     func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
-        guard let url = urlSchemeTask.request.url else {
-            urlSchemeTask.didFailWithError(Self.badURL)
-            return
-        }
-        let prefix = Self.scheme + ":"
-        let raw = url.absoluteString
-        let id = raw.hasPrefix(prefix) ? String(raw.dropFirst(prefix.count)) : ""
-        guard !id.isEmpty else {
-            urlSchemeTask.didFailWithError(Self.badURL)
+        guard let url = urlSchemeTask.request.url,
+              let id = ArtifactHTMLPolicy.allowedImageID(from: url, whitelist: allowedImageIDs) else {
+            urlSchemeTask.didFailWithError(Self.notAllowed)
             return
         }
 
@@ -109,9 +106,14 @@ final class ArtifactImageSchemeHandler: NSObject, WKURLSchemeHandler {
             do {
                 let image = try await service.image(id: id)
                 guard !box.stopped else { return }
-                let response = URLResponse(url: url, mimeType: image.mime,
-                                           expectedContentLength: image.data.count,
-                                           textEncodingName: nil)
+                let headers = [
+                    "Content-Type": image.mime,
+                    "Content-Length": String(image.data.count),
+                    "X-Content-Type-Options": "nosniff",
+                    "Cache-Control": "no-store",
+                ]
+                let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: headers)
+                    ?? URLResponse(url: url, mimeType: image.mime, expectedContentLength: image.data.count, textEncodingName: nil)
                 urlSchemeTask.didReceive(response)
                 urlSchemeTask.didReceive(image.data)
                 urlSchemeTask.didFinish()
@@ -129,8 +131,8 @@ final class ArtifactImageSchemeHandler: NSObject, WKURLSchemeHandler {
         tasks[key] = nil
     }
 
-    private static var badURL: NSError {
-        NSError(domain: "ArtifactImage", code: -2,
-            userInfo: [NSLocalizedDescriptionKey: "图片引用不合法"])
+    private static var notAllowed: NSError {
+        NSError(domain: "ArtifactImage", code: -3,
+            userInfo: [NSLocalizedDescriptionKey: "图片不在本页白名单"])
     }
 }

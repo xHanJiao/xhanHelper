@@ -9,6 +9,7 @@ import (
 
 	"xhan-helper/internal/config"
 	"xhan-helper/internal/model"
+	"xhan-helper/internal/util/htmlpolicy"
 )
 
 func TestUserRepo_ListAndEnsure(t *testing.T) {
@@ -100,7 +101,7 @@ func TestArtifactRepo_ReadPaths(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 	a := &model.Artifact{ID: "a1", UserID: "u1", ConversationID: "c1", Title: "标题", Summary: "摘要", Tags: "Go,测试", HTML: "<html>body</html>", SourceHTML: "<html>raw</html>"}
-	if err := repo.Create(ctx, a); err != nil {
+	if err := repo.SaveCanonical(ctx, a, htmlpolicy.CanonicalHTML(a.HTML)); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := repo.GetHTML(ctx, "u1", "a1"); err != nil || got.HTML != a.HTML {

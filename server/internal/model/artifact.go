@@ -21,7 +21,10 @@ type Artifact struct {
 	// 必填 1–5 个的校验在工具层（tool/html_artifact.go）；老数据为空串。
 	// 不加 not null：SQLite 的 ALTER TABLE ADD COLUMN 不接受无默认值 NOT NULL（同 SourceHTML）。
 	Tags string `gorm:"size:500" json:"tags"`
-	HTML string `gorm:"type:longtext;not null" json:"-"`
+	// PolicyVersion — 页面策略版本：0 = 老产物（禁 JS），1 = 安全 HTML Profile v1（受沙箱约束的内联 JS）。
+	// 新页面（导入/模型新建）固定 1；老页面 patch/改版保持 0（不升级）。
+	PolicyVersion int    `gorm:"not null;default:0" json:"policy_version"`
+	HTML          string `gorm:"type:longtext;not null" json:"-"`
 	// SourceHTML — 模型给的原文（清洗前、图片仍是 `image:<id>` 引用）。
 	// 只给 `html.get` 读回用：模型要改版时得拿到整页 HTML，而 HTML 列里图片已内联成
 	// 几 MB 的 data: URI，塞进上下文既不现实也浪费（见 design §4.2 / §8.5）。

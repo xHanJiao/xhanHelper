@@ -39,4 +39,33 @@ md.renderer.rules.fence = (tokens, idx, options, env) => {
   return `<div class="code-block"><button type="button" class="code-copy" data-code-copy>复制</button>${code}</div>`
 }
 
+
+// 文档正文图片白名单（F-05）：只允许自有公开图 /images/<file>、历史私有图 /api/images/...、
+// 以及栅格 data:image base64；外链/相对路径/svg 不渲染成 img（占位 alt 文本），避免浏览器直接外链请求。
+export function isAllowedDocumentImageSrc(src) {
+  if (typeof src !== 'string') return false
+  const s = src.trim()
+  if (/^data:image\/(png|jpeg|jpg|gif|webp|avif);base64,[a-z0-9+/=\s]+$/i.test(s)) return true
+  if (s.startsWith('/images/')) {
+    const rest = s.slice('/images/'.length)
+    return rest.length > 0 && !rest.includes('..') && !rest.includes('/') && !rest.includes('\\') && /^[A-Za-z0-9._%-]+$/.test(rest)
+  }
+  if (s.startsWith('/api/images/')) {
+    return !s.includes('..') && !s.includes('\\') && !/\s/.test(s)
+  }
+  return false
+}
+
+const defaultImageRule = md.renderer.rules.image || ((tokens, idx, options, env, self) => self.renderToken(tokens, idx, options))
+
+md.renderer.rules.image = (tokens, idx, options, env, self) => {
+  const token = tokens[idx]
+  const src = token.attrGet('src') || ''
+  if (isAllowedDocumentImageSrc(src)) {
+    return defaultImageRule(tokens, idx, options, env, self)
+  }
+  const alt = token.content || (token.children || []).map((c) => c.content || '').join('')
+  return `<span class="img-blocked">${md.utils.escapeHtml(alt || '图片')}</span>`
+}
+
 export default md

@@ -261,3 +261,41 @@ final class APIRequestTests: XCTestCase {
         XCTAssertEqual(count("APIRequest.send(", in: deviceManager), 4, "DeviceManager 响应收口点数")
     }
 }
+
+// S-09：multipart 上传请求构造走统一 APIRequest（契约版本/平台/版本头 + boundary + 文件名/字节）
+final class APIRequestMultipartTests: XCTestCase {
+    func testMultipartRequestHeadersAndBody() throws {
+        let data = Data([0x3C, 0x70, 0x3E, 0xE4, 0xB8, 0xAD, 0x3C, 0x2F, 0x70, 0x3E])
+        let req = try APIRequest.makeMultipartFileRequest(
+            baseURL: "https://helper.example", token: "tok-1",
+            path: "/api/artifacts/import", fileName: "../../目录/页面 \"x\".html", fileData: data)
+        XCTAssertEqual(req.httpMethod, "POST")
+        XCTAssertEqual(req.url?.absoluteString, "https://helper.example/api/artifacts/import")
+        XCTAssertEqual(req.value(forHTTPHeaderField: "Authorization"), "Bearer tok-1")
+        XCTAssertEqual(req.value(forHTTPHeaderField: APIRequest.headerAPIVersion), String(APIRequest.apiVersion))
+        XCTAssertEqual(req.value(forHTTPHeaderField: APIRequest.headerClientPlatform), APIRequest.platform)
+        XCTAssertEqual(req.value(forHTTPHeaderField: APIRequest.headerClientVersion), APIRequest.clientVersion)
+        let ct = try XCTUnwrap(req.value(forHTTPHeaderField: "Content-Type"))
+        XCTAssertTrue(ct.hasPrefix("multipart/form-data; boundary="))
+        let boundary = String(ct.dropFirst("multipart/form-data; boundary=".count))
+        let body = try XCTUnwrap(req.httpBody)
+        let text = String(decoding: body, as: UTF8.self)
+        XCTAssertTrue(text.contains("--\(boundary)\r\n"))
+        XCTAssertTrue(text.contains("name=\"file\""))
+        // 文件名只取 basename，引号/换行被替换（不注入头）
+        XCTAssertTrue(text.contains("filename=\"页面 _x_.html\""))
+        XCTAssertFalse(text.contains("../../"))
+        XCTAssertTrue(text.contains("\r\n\r\n"))
+        XCTAssertTrue(text.hasSuffix("\r\n--\(boundary)--\r\n"))
+        // 字节原样（含 UTF-8 中文）
+        let range = try XCTUnwrap(body.range(of: data))
+        XCTAssertFalse(range.isEmpty)
+    }
+
+    func testMultipartBodyDeterministicWithBoundary() {
+        let built = APIRequest.multipartBody(fieldName: "file", fileName: "a.md", fileData: Data("hi".utf8), boundary: "B")
+        let expected = "--B\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.md\"\r\nContent-Type: application/octet-stream\r\n\r\nhi\r\n--B--\r\n"
+        XCTAssertEqual(built.body, Data(expected.utf8))
+        XCTAssertEqual(built.contentType, "multipart/form-data; boundary=B")
+    }
+}

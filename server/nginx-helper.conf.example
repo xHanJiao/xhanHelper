@@ -11,6 +11,15 @@
 # 上游连接池：REST 请求复用 loopback 连接，避免每请求新建/关闭在 127.0.0.1:8088 上堆 TIME_WAIT
 # （云监控 NON_ESTABLISHED 告警的根因）。详见 docs/bugs/035。
 # keepalive 是每个 worker 各自的空闲连接缓存上限，不是连接数上限。
+# 访问日志脱敏（docs/design/desktop-import §八）：分享路径 /api/share/* 里的 token 段打码，不落日志。
+# map/log_format 位于 http 上下文（sites-enabled 包含在 http 块里）。
+map $uri $xhan_helper_log_uri {
+    ~^/api/share/artifacts/([^/]+)(.*)$ /api/share/artifacts/<redacted>$2;
+    ~^/api/share/([^/]+)$ /api/share/<redacted>;
+    default $uri;
+}
+log_format xhan_helper_redacted '$remote_addr - $remote_user [$time_local] "$request_method $xhan_helper_log_uri $server_protocol" $status $body_bytes_sent "$http_referer" "$http_user_agent"';
+
 upstream xhan_helper_backend {
     server 127.0.0.1:8088;
     keepalive 32;
@@ -29,8 +38,9 @@ server {
     ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem;
 
     # 日志
-    access_log /var/log/nginx/helper-access.log;
-    error_log /var/log/nginx/helper-error.log;
+    access_log /var/log/nginx/helper-access.log xhan_helper_redacted;
+    # error_log 级别建议 crit（默认 error 级别的 upstream 错误可能回显带 token 的请求行）
+    error_log /var/log/nginx/helper-error.log crit;
 
     # 安全头
     server_tokens off;

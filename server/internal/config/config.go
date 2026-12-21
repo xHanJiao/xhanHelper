@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"log"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -45,6 +46,7 @@ type Config struct {
 	Snowflake         SnowflakeConfig         `yaml:"snowflake"`
 	Vector            VectorConfig            `yaml:"vector"`
 	Voice             VoiceConfig             `yaml:"voice"`
+	Artifact          ArtifactConfig          `yaml:"artifact"`
 	GlobalDefaultRole GlobalDefaultRoleConfig `yaml:"global_default_role"`
 }
 
@@ -302,6 +304,22 @@ type ServerConfig struct {
 	LocalUsername   string `yaml:"local_username"`    // 本地单用户的用户名（按它解析/创建，自动 admin）
 	LocalToken      string `yaml:"local_token"`       // 本地访问令牌（app 生成，经 ${XHAN_LOCAL_TOKEN} 注入）
 	LocalEnv        string `yaml:"local_env"`         // dev | prod：本环境标签，与 APP_ENV / 数据根 / token 前缀交叉断言（第 4 期）
+	// ContentOrigin — 低权限内容域（灵阅内容端点 /a /s 与分享 iframe 的来源），release 必须 https 且与 WebOrigin 不同 host。
+	ContentOrigin string `yaml:"content_origin"`
+	// WebOrigin — Web 登录态主站来源（helper 域）；分享 wrapper 的 frame-ancestors 与 wrapper CSP frame-src 用。
+	WebOrigin string `yaml:"web_origin"`
+}
+
+// ArtifactConfig — 灵阅安全 HTML Profile 配置。
+// AllowScripts 是全局 kill switch（默认 false，进程启动时读取，修改需重启生效）；
+// 有效 JS 模式 = AllowScripts && policy_version >= 1。
+type ArtifactConfig struct {
+	AllowScripts bool `yaml:"allow_scripts"`
+}
+
+// EffectiveJS — 某个策略版本在运行期是否允许内联 JS 执行。
+func (a ArtifactConfig) EffectiveJS(policyVersion int) bool {
+	return a.AllowScripts && policyVersion >= 1
 }
 
 // DBConfig — 数据库配置
@@ -547,6 +565,15 @@ func merge(dst, src *Config) {
 	}
 	if src.Server.TokenTTLMinutes != 0 {
 		dst.Server.TokenTTLMinutes = src.Server.TokenTTLMinutes
+	}
+	if src.Server.ContentOrigin != "" {
+		dst.Server.ContentOrigin = src.Server.ContentOrigin
+	}
+	if src.Server.WebOrigin != "" {
+		dst.Server.WebOrigin = src.Server.WebOrigin
+	}
+	if src.Artifact.AllowScripts {
+		dst.Artifact.AllowScripts = true
 	}
 	if src.Server.MaxTokensPerUser != 0 {
 		dst.Server.MaxTokensPerUser = src.Server.MaxTokensPerUser
@@ -1045,6 +1072,9 @@ func validate(cfg *Config) error {
 			return fmt.Errorf("server.admin_users 含空值（多半是 ${XHAN_HELPER_ADMIN} 等环境变量未注入）")
 		}
 	}
+	if err := validateOrigins(cfg); err != nil {
+		return err
+	}
 	// Voice 默认值；启用时必须有 API Key，否则启动即失败（别等到第一次说话才发现）
 	cfg.Voice.ApplyDefaults()
 	if cfg.Voice.Enabled && cfg.Voice.APIKey == "" {
@@ -1325,5 +1355,57 @@ func validate(cfg *Config) error {
 	if d.ExtraTraceRetentionDays == 0 {
 		d.ExtraTraceRetentionDays = 14
 	}
+	return nil
+}
+
+// validateOrigins — content_origin / web_origin 校验与默认值（设计 §4.5 / §8.3）。
+// 非 release：留空给开发默认值（content.localhost ≠ localhost，Cookie 不分端口所以必须 host 不同）；
+// release：必须显式配置、https、无路径/查询/用户信息，且两者 host 不同。
+func validateOrigins(cfg *Config) error {
+	if cfg.Server.ContentOrigin == "" {
+		if cfg.Server.Mode == "release" {
+			return fmt.Errorf("release 模式要求配置 server.content_origin 与 server.web_origin")
+		}
+		cfg.Server.ContentOrigin = "http://content.localhost:8080"
+	}
+	if cfg.Server.WebOrigin == "" {
+		if cfg.Server.Mode == "release" {
+			return fmt.Errorf("release 模式要求配置 server.content_origin 与 server.web_origin")
+		}
+		cfg.Server.WebOrigin = "http://localhost:5173"
+	}
+	check := func(key, raw string) (*url.URL, error) {
+		u, err := url.Parse(raw)
+		if err != nil || u == nil || u.Host == "" {
+			return nil, fmt.Errorf("server.%s 配置非法（需要形如 https://host 的绝对 URL）：%q", key, raw)
+		}
+		if u.Scheme != "https" && u.Scheme != "http" {
+			return nil, fmt.Errorf("server.%s 只支持 http/https：%q", key, raw)
+		}
+		if cfg.Server.Mode == "release" && u.Scheme != "https" {
+			return nil, fmt.Errorf("release 模式要求 server.%s 使用 https：%q", key, raw)
+		}
+		if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			return nil, fmt.Errorf("server.%s 不能带用户信息/查询/片段：%q", key, raw)
+		}
+		if u.Path != "" && u.Path != "/" {
+			return nil, fmt.Errorf("server.%s 不能带路径：%q", key, raw)
+		}
+		return u, nil
+	}
+	contentURL, err := check("content_origin", cfg.Server.ContentOrigin)
+	if err != nil {
+		return err
+	}
+	webURL, err := check("web_origin", cfg.Server.WebOrigin)
+	if err != nil {
+		return err
+	}
+	if strings.EqualFold(contentURL.Hostname(), webURL.Hostname()) {
+		return fmt.Errorf("server.content_origin 与 server.web_origin 不能同 host（Cookie 不分端口）：%q / %q", cfg.Server.ContentOrigin, cfg.Server.WebOrigin)
+	}
+	// 规范化：去掉尾部斜杠
+	cfg.Server.ContentOrigin = strings.TrimRight(cfg.Server.ContentOrigin, "/")
+	cfg.Server.WebOrigin = strings.TrimRight(cfg.Server.WebOrigin, "/")
 	return nil
 }

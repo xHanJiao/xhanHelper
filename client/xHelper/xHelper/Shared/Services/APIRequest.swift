@@ -65,6 +65,43 @@ nonisolated enum APIRequest {
         return req
     }
 
+    /// 构造 multipart/form-data 请求体（单文件字段 `file`）。边界随机，文件名只取 basename 并经 UTF-8 写入。
+    nonisolated static func multipartBody(
+        fieldName: String = "file",
+        fileName: String,
+        fileData: Data,
+        boundary: String = "xhan-\(UUID().uuidString)"
+    ) -> (body: Data, contentType: String) {
+        var body = Data()
+        let safeName = (fileName as NSString).lastPathComponent
+            .replacingOccurrences(of: "\"", with: "_")
+            .replacingOccurrences(of: "\r", with: "_")
+            .replacingOccurrences(of: "\n", with: "_")
+        func append(_ s: String) { body.append(Data(s.utf8)) }
+        append("--\(boundary)\r\n")
+        append("Content-Disposition: form-data; name=\"\(fieldName)\"; filename=\"\(safeName)\"\r\n")
+        append("Content-Type: application/octet-stream\r\n\r\n")
+        body.append(fileData)
+        append("\r\n--\(boundary)--\r\n")
+        return (body, "multipart/form-data; boundary=\(boundary)")
+    }
+
+    /// 上传单个导入文件：走统一工厂注入 X-API-Version / X-Client-Platform / X-Client-Version（S-09）。
+    nonisolated static func makeMultipartFileRequest(
+        baseURL: String,
+        token: String?,
+        path: String,
+        fieldName: String = "file",
+        fileName: String,
+        fileData: Data,
+        timeout: TimeInterval? = 60
+    ) throws -> URLRequest {
+        let built = multipartBody(fieldName: fieldName, fileName: fileName, fileData: fileData)
+        return try makeRequest(
+            baseURL: baseURL, token: token, path: path, method: "POST",
+            body: built.body, headers: ["Content-Type": built.contentType], timeout: timeout)
+    }
+
     /// 解析统一 JSON 包装的 errMsg（兼容 err_msg/error 旧键）；解析不出退回 HTTP 状态码。
     nonisolated static func apiErrorMessage(from data: Data, status: Int) -> String {
         if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {

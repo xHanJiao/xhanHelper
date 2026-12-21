@@ -2,12 +2,14 @@ package service
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
 	"gorm.io/gorm"
 
 	"xhan-helper/internal/model"
+	"xhan-helper/internal/util/htmlpolicy"
 )
 
 // ArtifactRepo — HTML 产物的 DB 操作。
@@ -22,7 +24,14 @@ func NewArtifactRepo(db *gorm.DB) *ArtifactRepo {
 	return &ArtifactRepo{db: db}
 }
 
-func (r *ArtifactRepo) Create(ctx context.Context, a *model.Artifact) error {
+// SaveCanonical — 新页面唯一写入口：正文必须是 htmlpolicy.Normalize 产出的 CanonicalHTML，
+// 编译期挡住任意字符串直写；新页面固定 policy_version=1（v0 只存在于历史行）。
+func (r *ArtifactRepo) SaveCanonical(ctx context.Context, a *model.Artifact, canonical htmlpolicy.CanonicalHTML) error {
+	if strings.TrimSpace(string(canonical)) == "" {
+		return errors.New("artifact: canonical HTML 为空")
+	}
+	a.HTML = string(canonical)
+	a.PolicyVersion = int(htmlpolicy.PolicyV1)
 	return r.db.WithContext(ctx).Create(a).Error
 }
 
@@ -38,7 +47,7 @@ func (r *ArtifactRepo) GetByID(ctx context.Context, userID, id string) (*model.A
 // GetHTML — 裸 HTML 出口用：只取 id/title/html，避开最大 8MB 的 source_html。
 func (r *ArtifactRepo) GetHTML(ctx context.Context, userID, id string) (*model.Artifact, error) {
 	var a model.Artifact
-	if err := r.db.WithContext(ctx).Select("id", "title", "html").
+	if err := r.db.WithContext(ctx).Select("id", "title", "html", "policy_version").
 		Where("id = ? AND user_id = ?", id, userID).First(&a).Error; err != nil {
 		return nil, err
 	}
@@ -50,7 +59,7 @@ func (r *ArtifactRepo) GetHTML(ctx context.Context, userID, id string) (*model.A
 func (r *ArtifactRepo) GetForRead(ctx context.Context, userID, id string) (*model.Artifact, error) {
 	var a model.Artifact
 	if err := r.db.WithContext(ctx).
-		Select("id", "title", "summary", "tags", "source_html").
+		Select("id", "title", "summary", "tags", "source_html", "policy_version").
 		Where("id = ? AND user_id = ?", id, userID).First(&a).Error; err != nil {
 		return nil, err
 	}
@@ -60,7 +69,7 @@ func (r *ArtifactRepo) GetForRead(ctx context.Context, userID, id string) (*mode
 // GetMeta — 只取 id/title/summary/tags（改版沿用旧标题摘要标签用，不碰正文）。
 func (r *ArtifactRepo) GetMeta(ctx context.Context, userID, id string) (*model.Artifact, error) {
 	var a model.Artifact
-	if err := r.db.WithContext(ctx).Select("id", "title", "summary", "tags").
+	if err := r.db.WithContext(ctx).Select("id", "title", "summary", "tags", "policy_version").
 		Where("id = ? AND user_id = ?", id, userID).First(&a).Error; err != nil {
 		return nil, err
 	}
@@ -123,7 +132,7 @@ func (r *ArtifactRepo) ListByTags(ctx context.Context, userID string, tags []str
 	}
 
 	var rows []model.Artifact
-	if err := q.Select("id", "title", "summary", "tags", "conversation_id", "created_at").
+	if err := q.Select("id", "title", "summary", "tags", "conversation_id", "policy_version", "created_at").
 		Order("created_at DESC").Order("id DESC").
 		Limit(limit).Offset(offset).
 		Find(&rows).Error; err != nil {
@@ -194,10 +203,14 @@ func (r *ArtifactRepo) Delete(ctx context.Context, userID, id string) (int64, er
 // 返回 false 表示不存在或不属于该用户。先直接 UPDATE，只有 0 行时才回查一次：
 // MySQL 在新值与原值相同时 RowsAffected 也是 0，不能单凭它判「不存在」。
 // 常见路径（内容真的变了）只走一条 SQL。
-func (r *ArtifactRepo) Update(ctx context.Context, userID, id, title, summary, tags, html, sourceHTML string) (bool, error) {
+func (r *ArtifactRepo) UpdateCanonical(ctx context.Context, userID, id, title, summary, tags string, canonical htmlpolicy.CanonicalHTML, sourceHTML string) (bool, error) {
+	if strings.TrimSpace(string(canonical)) == "" {
+		return false, errors.New("artifact: canonical HTML 为空")
+	}
+	// policy_version 不在这里改：老页面整页改版保持 v0（不升级）。
 	res := r.db.WithContext(ctx).Model(&model.Artifact{}).
 		Where("id = ? AND user_id = ?", id, userID).
-		Updates(map[string]any{"title": title, "summary": summary, "tags": tags, "html": html, "source_html": sourceHTML})
+		Updates(map[string]any{"title": title, "summary": summary, "tags": tags, "html": string(canonical), "source_html": sourceHTML})
 	if res.Error != nil {
 		return false, res.Error
 	}
@@ -258,8 +271,11 @@ func (r *ArtifactRepo) SetMeta(ctx context.Context, userID, id string, title, su
 // 半成功状态，模型重试又被乐观锁判成「页面已变」，人话就变成「不是我改的吗」。
 // 三者传 nil 表示「这次不动这一列」；不要把读到的旧值写回去，
 // 否则与「只改元数据」的并发 patch 会互相回滚。
-func (r *ArtifactRepo) UpdateIfSourceUnchanged(ctx context.Context, userID, id, oldSource, html, sourceHTML string, title, summary, tags *string) (bool, error) {
-	m := map[string]any{"html": html, "source_html": sourceHTML}
+func (r *ArtifactRepo) UpdateCanonicalIfSourceUnchanged(ctx context.Context, userID, id, oldSource string, canonical htmlpolicy.CanonicalHTML, sourceHTML string, title, summary, tags *string) (bool, error) {
+	if strings.TrimSpace(string(canonical)) == "" {
+		return false, errors.New("artifact: canonical HTML 为空")
+	}
+	m := map[string]any{"html": string(canonical), "source_html": sourceHTML}
 	// nil = 这次不动这一列。别把调用方读到的旧值写回去，否则并发改的元数据会被静默回滚。
 	if title != nil {
 		m["title"] = *title

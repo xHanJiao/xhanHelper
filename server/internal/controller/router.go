@@ -105,6 +105,9 @@ func NewRouter(rc *RouterConfig) *gin.Engine {
 	r.GET("/api/share/artifacts/:token", rc.ArtifactHandler.ViewSharedArtifact)
 	r.GET("/api/share/artifacts/:token/images/:id", rc.ArtifactHandler.ServeShareImage)
 	r.GET("/api/share/:token", rc.DocumentShareHandler.ViewSharedDocument)
+	// 内容域端点（content_origin 反代到这里；token 只在 query，日志脱敏）：登录态短时 token / 公开分享 token
+	r.GET("/a/:id", rc.ArtifactHandler.ServeContent)
+	r.GET("/s", rc.ArtifactHandler.ServeSharedContent)
 	// 图床公开读：仅服务 Visibility=public 的图（文档配图/分享页/PDF 导出；<img> 带不了请求头）
 	r.GET("/images/:file", rc.ImageHandler.ServePublic)
 	// 健康分级（无认证）：starting = HTTP 已就绪、后台向量预热中；ready = 预热完成。
@@ -176,6 +179,7 @@ func NewRouter(rc *RouterConfig) *gin.Engine {
 		auth.POST("/prompts", rc.PromptHandler.CreatePrompt)
 		auth.POST("/prompts/:id/rollback", rc.PromptHandler.RollbackPrompt)
 		auth.DELETE("/prompts/:id", rc.PromptHandler.DeletePrompt)
+		auth.POST("/documents/import", rc.DocumentHandler.ImportDocument)
 		auth.GET("/documents", rc.DocumentHandler.ListDocuments)
 		auth.GET("/documents/tags", rc.DocumentHandler.ListDocumentTags)
 		auth.GET("/documents/trash", rc.DocumentHandler.ListTrashDocuments)
@@ -210,10 +214,12 @@ func NewRouter(rc *RouterConfig) *gin.Engine {
 		r.GET("/api/voice/asr", rc.VoiceHandler.ASR)
 
 		// HTML 产物：正文出口（JSON / 裸 HTML + ETag；消息列表只带摘要，见 docs/design/html-artifact §4.1）
+		auth.POST("/artifacts/import", rc.ArtifactHandler.ImportArtifact)
 		auth.GET("/artifacts", rc.ArtifactHandler.ListArtifacts)
 		auth.GET("/artifacts/tags", rc.ArtifactHandler.ListArtifactTags)
 		auth.GET("/artifacts/:id", rc.ArtifactHandler.GetArtifact)
 		auth.GET("/artifacts/:id/html", rc.ArtifactHandler.ServeArtifactHTML)
+		auth.GET("/artifacts/:id/render-url", rc.ArtifactHandler.RenderArtifactURL)
 		auth.DELETE("/artifacts/:id", rc.ArtifactHandler.DeleteArtifact)
 		auth.POST("/artifacts/batch-delete", rc.ArtifactHandler.BatchDeleteArtifacts)
 		auth.POST("/artifacts/:id/share", rc.ArtifactHandler.CreateArtifactShare)

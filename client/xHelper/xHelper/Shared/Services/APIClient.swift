@@ -264,11 +264,32 @@ class APIClient {
 	}
 
 	/// HTML 产物正文（唯一的正文出口；消息列表只带 id/title/summary）。
-	/// inline=true 时服务端把 `image:<id>` 现算成 data:（下载 / PDF 用，离线也要有图）。
-	func getArtifact(id: String, inline: Bool = false) async throws -> ArtifactPayload {
+	/// staticVariant=true 时服务端返回无脚本静态变体并内联图片（下载 / PDF 用，隔离 V1 脚本）；
+	/// inline=true 是旧参数（`?inline=1` 同样恒为静态变体，兼容旧调用）。
+	func getArtifact(id: String, inline: Bool = false, staticVariant: Bool = false) async throws -> ArtifactPayload {
 		var path = "/api/artifacts/\(id)"
-		if inline { path += "?inline=1" }
+		if staticVariant {
+			path += "?static=1"
+		} else if inline {
+			path += "?inline=1"
+		}
 		return try await get(path)
+	}
+
+	/// 导入 Markdown（multipart file，单文件）。走统一 APIRequest（契约版本/平台/版本头齐全）。
+	func importDocument(fileName: String, data: Data) async throws -> DocumentImportResponse {
+		let req = try APIRequest.makeMultipartFileRequest(
+			baseURL: baseURL, token: token, path: "/api/documents/import",
+			fileName: fileName, fileData: data)
+		return try await doRequest(req)
+	}
+
+	/// 导入 HTML 为灵阅页面（multipart file，单文件；服务端强制 Profile v1 normalizer）。
+	func importArtifact(fileName: String, data: Data) async throws -> ArtifactImportResponse {
+		let req = try APIRequest.makeMultipartFileRequest(
+			baseURL: baseURL, token: token, path: "/api/artifacts/import",
+			fileName: fileName, fileData: data)
+		return try await doRequest(req)
 	}
 
 	/// 私有图字节（灵阅 `image:` scheme 用）。返回原始字节 + MIME，不解码。
@@ -289,22 +310,30 @@ class APIClient {
 
 	/// 裸 HTML 正文（灵阅本地缓存用）。带 etag 时走 `If-None-Match`：
 	/// 304 → `notModified=true`，调用方直接用本地缓存；200 → 新正文 + 新 etag。
-	func fetchArtifactHTML(id: String, etag: String? = nil) async throws -> ArtifactHTMLResponse {
+	func fetchArtifactHTML(id: String, etag: String? = nil, cachedMeta: ArtifactHTMLMeta? = nil) async throws -> ArtifactHTMLResponse {
 		var headers: [String: String] = [:]
 		if let etag, !etag.isEmpty { headers["If-None-Match"] = etag }
 		let req = try APIRequest.makeRequest(
 			baseURL: baseURL, token: token, path: "/api/artifacts/\(id)/html", headers: headers)
 		let (data, resp) = try await APIRequest.send(req)
+		let meta = ArtifactHTMLMeta.forResponse(
+			statusCode: resp.statusCode,
+			policyVersion: resp.value(forHTTPHeaderField: "X-Artifact-Policy-Version"),
+			effectiveJS: resp.value(forHTTPHeaderField: "X-Artifact-Effective-JS"),
+			imageIDs: resp.value(forHTTPHeaderField: "X-Artifact-Image-IDs"),
+			etag: resp.value(forHTTPHeaderField: "ETag") ?? etag,
+			cached: cachedMeta)
 		switch resp.statusCode {
 		case 304:
-			return ArtifactHTMLResponse(notModified: true, html: nil, etag: etag)
+			return ArtifactHTMLResponse(notModified: true, html: nil, etag: meta.etag ?? etag,
+				policyVersion: meta.policyVersion, effectiveJS: meta.effectiveJS, imageIDs: meta.imageIDs)
 		case 200:
 			guard let html = String(data: data, encoding: .utf8) else {
 				throw NSError(domain: "APIClient", code: 500,
 					userInfo: [NSLocalizedDescriptionKey: "正文不是 UTF-8"])
 			}
-			return ArtifactHTMLResponse(notModified: false, html: html,
-				etag: resp.value(forHTTPHeaderField: "ETag"))
+			return ArtifactHTMLResponse(notModified: false, html: html, etag: meta.etag,
+				policyVersion: meta.policyVersion, effectiveJS: meta.effectiveJS, imageIDs: meta.imageIDs)
 		case 401:
 			throw unauthorizedError()
 		default:
@@ -1264,3 +1293,10 @@ struct AppEventThreadDetail: Codable {
         case updatedAt = "updated_at"
     }
 }
+
+/// `GET /api/artifacts/tags` 的响应（复用文档词云的同款模型）。
+struct ArtifactTagListResponse: Codable {
+    let tags: [CloudTag]
+    let edges: [TagEdge]
+}
+

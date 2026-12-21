@@ -11,6 +11,7 @@ import (
 	"gorm.io/gorm"
 
 	"xhan-helper/internal/model"
+	"xhan-helper/internal/util/htmlpolicy"
 )
 
 func setupArtifactRepo(t *testing.T) (*ArtifactRepo, *gorm.DB, func()) {
@@ -158,7 +159,7 @@ func TestArtifactRepoUpdateInPlace(t *testing.T) {
 		}
 	}
 
-	ok, err := repo.Update(ctx, "u1", "c1", "新标题", "新摘要", "标签A,标签B", "<html>新</html>", "<html>源</html>")
+	ok, err := repo.UpdateCanonical(ctx, "u1", "c1", "新标题", "新摘要", "标签A,标签B", htmlpolicy.CanonicalHTML("<html>新</html>"), "<html>源</html>")
 	if err != nil || !ok {
 		t.Fatalf("Update 应成功，ok=%v err=%v", ok, err)
 	}
@@ -174,14 +175,14 @@ func TestArtifactRepoUpdateInPlace(t *testing.T) {
 	}
 
 	// 内容完全相同再改一次：MySQL 的 RowsAffected 会是 0，不能拿它判存在
-	if ok, err := repo.Update(ctx, "u1", "c1", "新标题", "新摘要", "标签A,标签B", "<html>新</html>", "<html>源</html>"); err != nil || !ok {
+	if ok, err := repo.UpdateCanonical(ctx, "u1", "c1", "新标题", "新摘要", "标签A,标签B", htmlpolicy.CanonicalHTML("<html>新</html>"), "<html>源</html>"); err != nil || !ok {
 		t.Fatalf("同值更新也应返回 true，ok=%v err=%v", ok, err)
 	}
 	// 越权 / 不存在
-	if ok, err := repo.Update(ctx, "u1", "c2", "t", "s", "t", "<html>y</html>", "<html>y</html>"); err != nil || ok {
+	if ok, err := repo.UpdateCanonical(ctx, "u1", "c2", "t", "s", "t", htmlpolicy.CanonicalHTML("<html>y</html>"), "<html>y</html>"); err != nil || ok {
 		t.Fatalf("越权更新应返回 false，ok=%v err=%v", ok, err)
 	}
-	if ok, err := repo.Update(ctx, "u1", "nope", "t", "s", "t", "<html>y</html>", "<html>y</html>"); err != nil || ok {
+	if ok, err := repo.UpdateCanonical(ctx, "u1", "nope", "t", "s", "t", htmlpolicy.CanonicalHTML("<html>y</html>"), "<html>y</html>"); err != nil || ok {
 		t.Fatalf("不存在应返回 false，ok=%v err=%v", ok, err)
 	}
 }
@@ -322,7 +323,7 @@ func TestArtifactRepoUpdateIfSourceUnchanged(t *testing.T) {
 
 	tags := "标签X"
 	newTitle, newSummary := "t2", "s2"
-	ok, err := repo.UpdateIfSourceUnchanged(ctx, "u1", "a1", "v1", "<html>v2</html>", "v2", &newTitle, &newSummary, &tags)
+	ok, err := repo.UpdateCanonicalIfSourceUnchanged(ctx, "u1", "a1", "v1", htmlpolicy.CanonicalHTML("<html>v2</html>"), "v2", &newTitle, &newSummary, &tags)
 	if err != nil || !ok {
 		t.Fatalf("原文匹配应写入: ok=%v err=%v", ok, err)
 	}
@@ -335,7 +336,7 @@ func TestArtifactRepoUpdateIfSourceUnchanged(t *testing.T) {
 	}
 
 	// 拿旧原文再写一次 → 拒绝，库不动
-	ok, err = repo.UpdateIfSourceUnchanged(ctx, "u1", "a1", "v1", "<html>v3</html>", "v3", nil, nil, &tags)
+	ok, err = repo.UpdateCanonicalIfSourceUnchanged(ctx, "u1", "a1", "v1", htmlpolicy.CanonicalHTML("<html>v3</html>"), "v3", nil, nil, &tags)
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}
@@ -504,7 +505,7 @@ func TestArtifactRepoUpdateIfSourceUnchangedKeepsTagsWhenNil(t *testing.T) {
 	}
 
 	// 正文 patch 不带 tags：照常按乐观锁写正文，但 tags 列必须原样保留
-	ok, err := repo.UpdateIfSourceUnchanged(ctx, "u1", "a1", "v1", "<html>v2</html>", "v2", nil, nil, nil)
+	ok, err := repo.UpdateCanonicalIfSourceUnchanged(ctx, "u1", "a1", "v1", htmlpolicy.CanonicalHTML("<html>v2</html>"), "v2", nil, nil, nil)
 	if err != nil || !ok {
 		t.Fatalf("正文写应成功: ok=%v err=%v", ok, err)
 	}

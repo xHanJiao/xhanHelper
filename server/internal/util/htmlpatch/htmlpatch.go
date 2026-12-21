@@ -19,6 +19,8 @@ import (
 
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
+
+	"xhan-helper/internal/util/htmlpolicy"
 )
 
 const (
@@ -279,6 +281,13 @@ type Edit struct {
 // 全部校验通过才动节点：任一 nid/hash 不符、片段不合法、同一块既改又删、
 // 同一批里外层替换与内层修改冲突，都直接返回错误，不做部分写入。
 func ApplyEdit(source string, edit Edit) (string, []string, error) {
+	return ApplyEditWithPolicy(source, edit, htmlpolicy.PolicyV0)
+}
+
+// ApplyEditWithPolicy — 按页面策略版本应用编辑：v0 保持旧拒绝（禁 script/表单控件/on* 片段）；
+// v1（Profile v1）允许内联 script 与表单控件（后续仍会经 htmlpolicy.Normalize 统一清洗）。
+func ApplyEditWithPolicy(source string, edit Edit, pv htmlpolicy.PolicyVersion) (string, []string, error) {
+	v1 := pv >= htmlpolicy.PolicyV1
 	if len(edit.Ops) == 0 && len(edit.Inserts) == 0 && len(edit.Removes) == 0 {
 		return "", nil, errors.New("没有任何修改")
 	}
@@ -324,7 +333,7 @@ func ApplyEdit(source string, edit Edit) (string, []string, error) {
 		if removed[op.NID] {
 			return "", nil, fmt.Errorf("%w: %s", ErrEditConflict, op.NID)
 		}
-		plan, err := prepareOp(b, op)
+		plan, err := prepareOp(b, op, v1)
 		if err != nil {
 			return "", nil, err
 		}
@@ -365,7 +374,7 @@ func ApplyEdit(source string, edit Edit) (string, []string, error) {
 			return "", nil, fmt.Errorf("%w: %s", ErrBadAnchor, ins.After)
 		}
 		// 片段按「将要落进去的父容器」解析：锚在 tr 上可插 tr，锚在 td 上可插 td。
-		nodes, err := parseInsertFragment(ins.HTML, target.Parent)
+		nodes, err := parseInsertFragment(ins.HTML, target.Parent, v1)
 		if err != nil {
 			return "", nil, fmt.Errorf("%s: %w", ins.After, err)
 		}
@@ -420,7 +429,7 @@ type opPlan struct {
 }
 
 // prepareOp — 单条替换的全部前置校验 + 片段解析（不碰文档）。
-func prepareOp(b *scanned, op Op) (*opPlan, error) {
+func prepareOp(b *scanned, op Op, v1 bool) (*opPlan, error) {
 	kinds := 0
 	for _, set := range []bool{op.Text != nil, op.Image != nil, op.HTML != nil, op.Outer != nil} {
 		if set {
@@ -470,7 +479,7 @@ func prepareOp(b *scanned, op Op) (*opPlan, error) {
 		if b.Tag == "img" {
 			return nil, fmt.Errorf("%w: %s 是图片块，换图用 image，换整个 <img> 用 outer", ErrNoInner, op.NID)
 		}
-		nodes, err := parseInnerFragment(*op.HTML, b.node)
+		nodes, err := parseInnerFragment(*op.HTML, b.node, v1)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", op.NID, err)
 		}
@@ -480,7 +489,7 @@ func prepareOp(b *scanned, op Op) (*opPlan, error) {
 		if b.node.Parent == nil {
 			return nil, fmt.Errorf("%w: %s", ErrBadAnchor, op.NID)
 		}
-		node, err := parseOuterFragment(*op.Outer, b.node.Parent)
+		node, err := parseOuterFragment(*op.Outer, b.node.Parent, v1)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", op.NID, err)
 		}
@@ -616,7 +625,7 @@ func scanFragmentShape(frag string) fragmentShape {
 }
 
 // checkFragmentTopTags — 片段顶层标签必须符合上下文（insert / outer 用）。
-func checkFragmentTopTags(shape fragmentShape, allowed map[string]bool, restricted bool, contextTag string) error {
+func checkFragmentTopTags(shape fragmentShape, allowed map[string]bool, restricted bool, contextTag string, v1 bool) error {
 	if shape.hasText {
 		return fmt.Errorf("%w: 片段顶层只能有标签，不能是散文本", ErrBadFragment)
 	}
@@ -627,7 +636,7 @@ func checkFragmentTopTags(shape fragmentShape, allowed map[string]bool, restrict
 			}
 			continue
 		}
-		if !insertTags[tag] {
+		if !(insertTags[tag] || (v1 && insertTagsV1[tag])) {
 			return fmt.Errorf("%w: 不允许插入 <%s>", ErrBadFragment, tag)
 		}
 	}
@@ -635,15 +644,15 @@ func checkFragmentTopTags(shape fragmentShape, allowed map[string]bool, restrict
 }
 
 // rejectNonPhrasing — p/h1–h6 的子树里也不能塞块级标签（解析器会把块挤出去）。
-func rejectNonPhrasing(n *html.Node) error {
+func rejectNonPhrasing(n *html.Node, v1 bool) error {
 	for c := n.FirstChild; c != nil; c = c.NextSibling {
 		if c.Type != html.ElementNode {
 			continue
 		}
-		if !inlineTags[c.Data] && c.Data != "br" && c.Data != "img" {
+		if !inlineTags[c.Data] && c.Data != "br" && c.Data != "img" && !(v1 && inlineTagsV1[c.Data]) {
 			return fmt.Errorf("%w: 内联内容里不能有 <%s>", ErrBadFragment, c.Data)
 		}
-		if err := rejectNonPhrasing(c); err != nil {
+		if err := rejectNonPhrasing(c, v1); err != nil {
 			return err
 		}
 	}
@@ -652,7 +661,7 @@ func rejectNonPhrasing(n *html.Node) error {
 
 // parseInnerFragment — 替换元素内层 HTML。允许文字/内联内容（富文本行、KPI），
 // 按目标元素的内容模型校验顶层标签（tr 里只能放 td/th，p 里不能放 div）。
-func parseInnerFragment(frag string, target *html.Node) ([]*html.Node, error) {
+func parseInnerFragment(frag string, target *html.Node, v1 bool) ([]*html.Node, error) {
 	if len(frag) > MaxFragmentBytes {
 		return nil, fmt.Errorf("%w: 超过 %d 字节", ErrBadFragment, MaxFragmentBytes)
 	}
@@ -699,14 +708,14 @@ func parseInnerFragment(frag string, target *html.Node) ([]*html.Node, error) {
 				return nil, fmt.Errorf("%w: 在 <%s> 里只能放 %s，不能是 <%s>", ErrBadFragment, target.Data, tagList(allowed), n.Data)
 			}
 			if phrasing {
-				if !inlineTags[n.Data] && n.Data != "br" && n.Data != "img" {
+				if !inlineTags[n.Data] && n.Data != "br" && n.Data != "img" && !(v1 && inlineTagsV1[n.Data]) {
 					return nil, fmt.Errorf("%w: <%s> 里只能放文字/内联标签，不能是 <%s>；整块换用 outer", ErrBadFragment, target.Data, n.Data)
 				}
-				if err := rejectNonPhrasing(n); err != nil {
+				if err := rejectNonPhrasing(n, v1); err != nil {
 					return nil, err
 				}
 			}
-			if err := rejectBadFragmentTags(n); err != nil {
+			if err := rejectBadFragmentTags(n, v1); err != nil {
 				return nil, err
 			}
 			out = append(out, n)
@@ -720,7 +729,7 @@ func parseInnerFragment(frag string, target *html.Node) ([]*html.Node, error) {
 
 // parseInsertFragment — 插入片段按落点父容器解析：tbody 里是 tr，tr 里是 td/th，
 // ul 里是 li；其它位置仍是块级标签。
-func parseInsertFragment(frag string, context *html.Node) ([]*html.Node, error) {
+func parseInsertFragment(frag string, context *html.Node, v1 bool) ([]*html.Node, error) {
 	if strings.TrimSpace(frag) == "" {
 		return nil, fmt.Errorf("%w: 片段为空", ErrBadFragment)
 	}
@@ -733,7 +742,7 @@ func parseInsertFragment(frag string, context *html.Node) ([]*html.Node, error) 
 			return nil, err
 		}
 	}
-	if err := checkFragmentTopTags(scanFragmentShape(frag), allowed, restricted, context.Data); err != nil {
+	if err := checkFragmentTopTags(scanFragmentShape(frag), allowed, restricted, context.Data, v1); err != nil {
 		return nil, err
 	}
 	nodes, err := html.ParseFragment(strings.NewReader(frag), context)
@@ -755,10 +764,10 @@ func parseInsertFragment(frag string, context *html.Node) ([]*html.Node, error) 
 				if !allowed[n.Data] {
 					return nil, fmt.Errorf("%w: 在 <%s> 里只能插 %s，不能是 <%s>", ErrBadFragment, context.Data, tagList(allowed), n.Data)
 				}
-			} else if !insertTags[n.Data] {
+			} else if !(insertTags[n.Data] || (v1 && insertTagsV1[n.Data])) {
 				return nil, fmt.Errorf("%w: 不允许插入 <%s>", ErrBadFragment, n.Data)
 			}
-			if err := rejectBadFragmentTags(n); err != nil {
+			if err := rejectBadFragmentTags(n, v1); err != nil {
 				return nil, err
 			}
 			out = append(out, n)
@@ -771,7 +780,7 @@ func parseInsertFragment(frag string, context *html.Node) ([]*html.Node, error) 
 }
 
 // parseOuterFragment — 换掉整个元素：片段必须正好一个元素，且符合父容器的子节点规则。
-func parseOuterFragment(frag string, parent *html.Node) (*html.Node, error) {
+func parseOuterFragment(frag string, parent *html.Node, v1 bool) (*html.Node, error) {
 	if strings.TrimSpace(frag) == "" {
 		return nil, fmt.Errorf("%w: 片段为空", ErrBadFragment)
 	}
@@ -788,7 +797,7 @@ func parseOuterFragment(frag string, parent *html.Node) (*html.Node, error) {
 	if len(shape.topTags) != 1 {
 		return nil, fmt.Errorf("%w: outer 必须正好一个元素", ErrBadFragment)
 	}
-	if err := checkFragmentTopTags(shape, allowed, restricted, parent.Data); err != nil {
+	if err := checkFragmentTopTags(shape, allowed, restricted, parent.Data, v1); err != nil {
 		return nil, err
 	}
 	nodes, err := html.ParseFragment(strings.NewReader(frag), parent)
@@ -812,10 +821,10 @@ func parseOuterFragment(frag string, parent *html.Node) (*html.Node, error) {
 				if !allowed[n.Data] {
 					return nil, fmt.Errorf("%w: 在 <%s> 里只能放 %s，不能是 <%s>", ErrBadFragment, parent.Data, tagList(allowed), n.Data)
 				}
-			} else if !insertTags[n.Data] {
+			} else if !(insertTags[n.Data] || (v1 && insertTagsV1[n.Data])) {
 				return nil, fmt.Errorf("%w: 不允许用 <%s> 替换", ErrBadFragment, n.Data)
 			}
-			if err := rejectBadFragmentTags(n); err != nil {
+			if err := rejectBadFragmentTags(n, v1); err != nil {
 				return nil, err
 			}
 			out = n
@@ -847,15 +856,39 @@ var dangerousTags = map[string]bool{
 	"form": true, "input": true, "button": true, "select": true, "textarea": true,
 }
 
+// dangerousTagsV1 — Profile v1 允许的内联 script 与表单控件；iframe/object/link/meta/base 等仍拒。
+var dangerousTagsV1 = map[string]bool{
+	"iframe": true, "object": true, "embed": true, "applet": true,
+	"frame": true, "frameset": true, "link": true, "meta": true, "base": true, "form": true,
+}
+
+// insertTagsV1 — v1 额外允许作为片段顶层插入的标签（内联脚本与表单控件）。
+var insertTagsV1 = map[string]bool{
+	"script": true, "input": true, "button": true, "select": true, "textarea": true,
+	"label": true, "audio": true, "video": true, "canvas": true, "details": true,
+	"summary": true, "meter": true, "progress": true, "output": true, "dialog": true,
+}
+
+// inlineTagsV1 — v1 在 p/h1–h6 里额外允许的内联级标签（均为 HTML5 phrasing content）。
+var inlineTagsV1 = map[string]bool{
+	"script": true, "input": true, "button": true, "select": true, "textarea": true,
+	"label": true, "audio": true, "video": true, "canvas": true, "output": true,
+	"meter": true, "progress": true,
+}
+
 // fragmentDeniedTags — 清洗不会删、但不该出现在局部片段里的文档级标签。
 var fragmentDeniedTags = map[string]bool{
 	"style": true, "title": true, "head": true, "body": true, "html": true,
 }
 
 // rejectBadFragmentTags — 片段子树里出现危险/文档级标签就报错（顶层由各上下文拦）。
-func rejectBadFragmentTags(n *html.Node) error {
+func rejectBadFragmentTags(n *html.Node, v1 bool) error {
 	if n.Type == html.ElementNode {
-		if dangerousTags[n.Data] {
+		denied := dangerousTags[n.Data]
+		if v1 {
+			denied = dangerousTagsV1[n.Data]
+		}
+		if denied {
 			return fmt.Errorf("%w: 片段里不能有 <%s>（会被安全清洗删掉）", ErrBadFragment, n.Data)
 		}
 		if fragmentDeniedTags[n.Data] {
@@ -863,7 +896,7 @@ func rejectBadFragmentTags(n *html.Node) error {
 		}
 	}
 	for c := n.FirstChild; c != nil; c = c.NextSibling {
-		if err := rejectBadFragmentTags(c); err != nil {
+		if err := rejectBadFragmentTags(c, v1); err != nil {
 			return err
 		}
 	}

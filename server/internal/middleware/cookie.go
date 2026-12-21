@@ -68,9 +68,9 @@ func SessionToken(c *gin.Context) string {
 	return ck.Value
 }
 
-// sameOriginRequest 校验 Cookie 认证的写请求来源：
+// sameOriginRequest 校验 Cookie 认证请求的来源（所有方法，含 GET）：
+// 同站跨源（如 content.xhanx.cn 内容页带 Cookie 请求 helper）必须拒绝；
 // 带 Origin/Referer 时其 host 必须等于请求 Host；两者都没有（curl/原生客户端）放行。
-// SameSite=Lax 阻断跨站写请求是第一层，这里兜底同站但跨源的情况。
 func sameOriginRequest(c *gin.Context) bool {
 	origin := c.GetHeader("Origin")
 	if origin == "" {

@@ -11,6 +11,8 @@ enum SidebarPanelAction: String {
     case upload
     case exportCSV
     case importBook
+    case importDocuments
+    case importArtifacts
 }
 
 struct SidebarPanelActionEvent {
@@ -87,6 +89,20 @@ enum RightSidebarTabActions {
         }
 
         #if os(macOS)
+        buttons.insert(TopBarButton(id: "tab-import-documents",
+                                    icon: { "square.and.arrow.down" },
+                                    enabled: { true },
+                                    action: { post(.importDocuments) },
+                                    help: { "导入 Markdown 文档（.md / .markdown，可多选或拖拽）" },
+                                    visible: { manager.activePanel == .documents && documentVM.mode == .list }),
+                       at: buttons.count - 1)
+        buttons.insert(TopBarButton(id: "tab-import-artifacts",
+                                    icon: { "square.and.arrow.down" },
+                                    enabled: { true },
+                                    action: { post(.importArtifacts) },
+                                    help: { "导入 HTML 为灵阅页面（.html / .htm，可多选或拖拽）" },
+                                    visible: { manager.activePanel == .artifacts && artifactVM.mode == .list }),
+                       at: buttons.count - 1)
         buttons.insert(TopBarButton(id: "tab-import-book",
                                     icon: { BookViewModel.shared.isImporting ? "hourglass" : "tray.and.arrow.down" },
                                     enabled: { !BookViewModel.shared.isImporting },

@@ -45,7 +45,7 @@ func Auth(userRepo *service.UserRepo, local LocalAuth, releaseMode bool) gin.Han
 			via = "cookie"
 		}
 		secure := CookieSecure(c, releaseMode)
-		if via == "cookie" && isMutatingMethod(c.Request.Method) && !sameOriginRequest(c) {
+		if via == "cookie" && !sameOriginRequest(c) {
 			view.JSONError(c, 403, "cross-origin request rejected")
 			return
 		}

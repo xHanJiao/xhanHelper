@@ -20,17 +20,17 @@ func TestArtifactHandler_FullFlow(t *testing.T) {
 	h := newArtifactHandlerForTest(t, db)
 	ctx := context.Background()
 
-	if err := h.repo.Create(ctx, &model.Artifact{ID: "a1", UserID: "u1", ConversationID: "c1", Title: "一", Summary: "摘要", Tags: "Go,测试", HTML: "<html>one</html>"}); err != nil {
+	if err := db.Create(&model.Artifact{ID: "a1", UserID: "u1", ConversationID: "c1", Title: "一", Summary: "摘要", Tags: "Go,测试", HTML: "<html>one</html>"}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := h.repo.Create(ctx, &model.Artifact{ID: "a2", UserID: "u2", ConversationID: "c2", Title: "别人的", HTML: "<html>two</html>"}); err != nil {
+	if err := db.Create(&model.Artifact{ID: "a2", UserID: "u2", ConversationID: "c2", Title: "别人的", HTML: "<html>two</html>"}).Error; err != nil {
 		t.Fatal(err)
 	}
 	image, err := h.images.Upload(ctx, "u1", model.ImageSourceDoc, model.ImageVisibilityPublic, tinyPNG(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := h.repo.Create(ctx, &model.Artifact{ID: "a3", UserID: "u1", ConversationID: "c1", Title: "带图", Tags: "Go", HTML: fmt.Sprintf(`<html><img src="image:%s"></html>`, image.ID)}); err != nil {
+	if err := db.Create(&model.Artifact{ID: "a3", UserID: "u1", ConversationID: "c1", Title: "带图", Tags: "Go", HTML: fmt.Sprintf(`<html><img src="image:%s"></html>`, image.ID)}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := h.refs.Sync(ctx, model.ImageOwnerArtifact, "a3", []string{image.ID}); err != nil {
@@ -115,10 +115,10 @@ func TestArtifactHandler_FullFlow(t *testing.T) {
 
 	c, w = newCtrlContext(http.MethodGet, "/api/share/artifacts/"+share.Data.Token, "", gin.Params{{Key: "token", Value: share.Data.Token}})
 	h.ViewSharedArtifact(c)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "/api/share/artifacts/"+share.Data.Token+"/images/"+image.ID) {
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "https://content.test/s?t="+share.Data.Token) || !strings.Contains(w.Body.String(), `sandbox="allow-scripts"`) {
 		t.Fatalf("ViewSharedArtifact = %d %s", w.Code, w.Body.String())
 	}
-	if csp := w.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "sandbox") {
+	if csp := w.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "frame-src https://content.test") {
 		t.Fatalf("CSP = %q", csp)
 	}
 	c, w = newCtrlContext(http.MethodGet, "/api/share/artifacts/nope", "", gin.Params{{Key: "token", Value: "nope"}})
@@ -216,10 +216,10 @@ func TestArtifactHandler_FullFlow(t *testing.T) {
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("重复删除 = %d", w.Code)
 	}
-	if err := h.repo.Create(ctx, &model.Artifact{ID: "a4", UserID: "u1", ConversationID: "c1", Title: "四", HTML: "<html>4</html>"}); err != nil {
+	if err := db.Create(&model.Artifact{ID: "a4", UserID: "u1", ConversationID: "c1", Title: "四", HTML: "<html>4</html>"}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := h.repo.Create(ctx, &model.Artifact{ID: "a5", UserID: "u1", ConversationID: "c1", Title: "五", HTML: "<html>5</html>"}); err != nil {
+	if err := db.Create(&model.Artifact{ID: "a5", UserID: "u1", ConversationID: "c1", Title: "五", HTML: "<html>5</html>"}).Error; err != nil {
 		t.Fatal(err)
 	}
 	for _, body := range []string{`not-json`, `{"ids":[]}`} {
@@ -254,13 +254,5 @@ func TestArtifactHandler_FullFlow(t *testing.T) {
 	}
 	if artifactETag("a") == artifactETag("b") {
 		t.Fatal("ETag 应随正文变化")
-	}
-	c, _ = newCtrlContext(http.MethodGet, "/api/x", "", nil)
-	c.Request.Header.Set("X-Forwarded-Host", "example.com")
-	if origins := requestOrigins(c); len(origins) != 2 || !strings.Contains(origins[0], "example.com") {
-		t.Fatalf("requestOrigins = %v", origins)
-	}
-	if csp := shareCSP([]string{"http://a"}); !strings.Contains(csp, "http://a") {
-		t.Fatalf("shareCSP = %q", csp)
 	}
 }

@@ -64,7 +64,6 @@ DEFAULT_RESOURCE_GUARD = {
 MEM_PRESSURE_RE = re.compile(r"memory free percentage:\s*(\d+(?:\.\d+)?)%", re.IGNORECASE)
 MEM_PERCENT_FALLBACK_RE = re.compile(r"(\d+(?:\.\d+)?)%")
 SWAPOUT_RE = re.compile(r"Swapouts:\s*(\d+)")
-IDLE_MIN = 5.0
 
 
 @dataclass

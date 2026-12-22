@@ -131,10 +131,17 @@
 - **一台 Mac 同时只跑一个 UI job**：3–4 个 worktree 各自起 2 个 App slot 会打爆 8GB 内存
   和物理输入。设备队列设计见 [`uitestd.md`](uitestd.md)；在落地前，人工保证
   “同一时间只有一个 `run_parallel.sh` 在跑”。
-- 人在场：跑中检测到硬件输入就把当前用例作废、等空闲后重跑同一条（不判红）；
-  `--deep` / `--regress` 开跑前最多等 30 分钟，被打断后最多等 2 小时（job 硬超时 4 小时）。
-  只读 `HIDIdleTime`（`drivers/user_idle.py`），测试自己的物理注入在注入窗口内被忽略，
-  不会把自己拖拽误判成用户。
+- **显式中止（2026-12-22 起）**：测试不再读取 `HIDIdleTime`，不检测用户活动，也不自动暂停/跳过/重跑；
+  侵入用例直接跑。要中止当前运行中的作业执行
+  `client/xHelper/scripts/uitest/uitestd stop`（不用查 id；SIGTERM 整个进程组并清理实例/后端，
+  状态 `canceled` rc=143）。侵入用例期间显示提示蒙版（副标题「中止：终端运行 uitestd stop」）。
+- 超时：默认单测超时 `regress`/`deep`/`targeted`/`ship`/`intrusive` = 300s，`safe`/`fast` = 180s
+  （`XHAN_UITEST_TEST_TIMEOUT` 可覆盖）；无用户活动重跑循环。
+- 非 UI 分层：标 `no_app` 的纯逻辑 / API 契约用例走现有 `api` worker
+  （`--no-app --fake-llm --own-server`），不占 App slot、不启动 App；`test_session.py` 的
+  API 用例是函数级 `no_app`，`test_ui_contracts.py` 的 2 条 AX/桥契约为真 UI 留 App 分片。
+  当前 `--fast` 只占 103 App（+ api 215 + meta 2），`--regress` App 分片 118 + exclusive 29
+  （+ api 215 + meta 2）；见 `docs/design/uitest-watchdog-tiering/design.md` 的后续变更。
 
 ## 6. 执行记录
 
@@ -156,3 +163,10 @@
    隔离不同）；已在该用例结尾恢复清空搜索，并把测试桥 `panels.artifacts.keyword` 改报真实
    `vm.keyword` 以便断言收敛。配对回归（分页 → 面板行）**2 passed / 26.7s**
    （`.opencode/html/uitest-p0b/20261215-b11-pair3/pytest.log`）；完整 fast 复跑留夜间/下次门。
+
+8. 实现记录（2026-12-21，bug 099）：看门狗抑制生命周期 + `osascript`/物理入口统一包裹、
+   每 attempt 重 arm 超时、按档位默认超时、`no_app` 标记与 `api` worker 路由已落代码；
+   真机 targeted（`job-20261222-102908-7bee`）：`deep_05` 257.6s / `confirm_sheet` 20.4s /
+   `document_delete` 41.3s 均 passed；一条 `no_app` 用例走 `api` worker passed（0.08s）。
+9. **后续变更（2026-12-22）**：看门狗被整体移除（见 bug 099「后续变更」）；`user_idle.py` /
+   `test_activity_guard.py` 删除，`conftest` 只保留侵入提示蒙版，新增 `uitestd stop`。

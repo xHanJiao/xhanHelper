@@ -11,6 +11,9 @@ import pytest
 from uitest.drivers import resource_guard as rg
 
 
+pytestmark = pytest.mark.no_app
+
+
 def sample(*, mem=40.0, swap=0.0, load=0.5, cores=8, disk=40.0, total=8192):
     return rg.SystemSample(mem_free_pct=mem, swapout_rate=swap, load1=load,
                            cores=cores, disk_free_gb=disk, total_ram_mb=total)

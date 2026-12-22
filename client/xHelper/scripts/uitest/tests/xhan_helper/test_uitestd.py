@@ -21,6 +21,9 @@ from uitest.drivers import locks, queue_store, resource_guard, uitestd
 from uitest.drivers.queue_store import QueueStore
 from uitest.targets.xhan_helper import config as target
 
+
+pytestmark = pytest.mark.no_app
+
 SCRIPTS_DIR = Path(__file__).resolve().parents[3]
 NOW = time.time()
 
@@ -806,7 +809,7 @@ class _FakeSampler:
         return 5.0
 
 
-def _inprocess_daemon(tmp_path, *, sample=None, hid_idle=100.0, screen_locked=False):
+def _inprocess_daemon(tmp_path, *, sample=None, screen_locked=False):
     env = _env(tmp_path)
     state = tmp_path / "state"
     state.mkdir(parents=True, exist_ok=True)
@@ -827,7 +830,6 @@ def _inprocess_daemon(tmp_path, *, sample=None, hid_idle=100.0, screen_locked=Fa
         disk_free_gb=50.0, total_ram_mb=16384))
     daemon.guard.sampler = sampler
     daemon.idle_fn = lambda: screen_locked
-    daemon.hid_idle_fn = lambda: hid_idle
     return daemon, store, sampler
 
 
@@ -977,9 +979,9 @@ def test_read_log_tail_from_offset_ignores_old_and_large_segment(tmp_path):
     assert uitestd._tests_phase_started(full)
 
 
-def test_scheduling_waiting_user_skip_screen_lock_and_resource_block(tmp_path):
-    """intrusive 队头等用户时标 waiting_user 后续 fast 可先跑；空闲后原队头优先；锁屏/red 不越过。"""
-    daemon, store, sampler = _inprocess_daemon(tmp_path, hid_idle=1.0)
+def test_scheduling_claims_intrusive_screen_lock_and_resource_block(tmp_path):
+    """侵入不再等用户空闲；锁屏/资源 red 时不抢占、不越过队头。"""
+    daemon, store, sampler = _inprocess_daemon(tmp_path)
     ran: list[tuple[str, str]] = []
 
     def fake_run_job(job, resolved_mode, decision):
@@ -997,14 +999,11 @@ def test_scheduling_waiting_user_skip_screen_lock_and_resource_block(tmp_path):
     fast = store.enqueue(worktree=str(wt_b), mode="fast", app_id=target.QUEUE_APP_ID,
                          runner="fake_runner.sh", now=2.0).id
     daemon.scan_and_claim()
-    assert ran == [(fast, "fast")], ran
-    assert store.get_job(intrusive)["status"] == "queued"
-    assert any(e["kind"] == "waiting_user" for e in store.job_events(intrusive))
-
-    daemon.hid_idle_fn = lambda: 100.0
+    assert ran == [(intrusive, "intrusive")], ran
     daemon.scan_and_claim()
-    assert ran[-1] == (intrusive, "intrusive")
+    assert ran == [(intrusive, "intrusive"), (fast, "fast")], ran
     assert store.get_job(intrusive)["status"] == "succeeded"
+    assert store.get_job(fast)["status"] == "succeeded"
 
     # 屏幕锁定：全部等待
     locked_job = store.enqueue(worktree=str(wt_c), mode="fast", app_id=target.QUEUE_APP_ID,
@@ -1019,7 +1018,6 @@ def test_scheduling_waiting_user_skip_screen_lock_and_resource_block(tmp_path):
 
     # resource red 不越过：队头 intrusive 被资源挡时，后面 fast 也不能跑
     daemon.idle_fn = lambda: False
-    daemon.hid_idle_fn = lambda: 100.0
     daemon.guard.enabled = True
     sampler.current = resource_guard.SystemSample(
         mem_free_pct=7.0, swapout_rate=0.0, load1=0.1, cores=8,
@@ -1038,6 +1036,43 @@ def test_scheduling_waiting_user_skip_screen_lock_and_resource_block(tmp_path):
     assert "red" in store.daemon_state()["resource_json"] or "memory" in store.daemon_state()["resource_json"]
     assert any(e["kind"] == "resource_deferred" for e in store.job_events(blocked_intrusive))
     store.close()
+
+
+def test_stop_cancels_running_without_id_and_errors_when_idle(tmp_path):
+    """uitestd stop：submit 提示中止命令；running 直接取消（JSON 形状/--force）；无 running rc=2。"""
+    env = _env(tmp_path)
+    state_dir = tmp_path / "state"
+    _write_fast_config(state_dir)
+    wt = make_worktree(tmp_path, name="wt-stop", sleep=5.0)
+    with daemon_running(env, tmp_path):
+        p = run_cli(env, "submit", "--worktree", str(wt), "--fast",
+                    "--out-root", str(tmp_path / "run-stop"))
+        assert "uitestd stop" in p.stderr
+        job_id = p.stdout.strip()
+        _wait_until(lambda: _job_cli(env, job_id)["status"] == "running")
+        stopped = run_cli(env, "stop", "--json")
+        assert stopped.returncode == 0, stopped.stderr
+        data = json.loads(stopped.stdout)["canceled"]
+        assert len(data) == 1 and data[0]["id"] == job_id
+        assert data[0]["cancel_requested"] is True and data[0]["force"] is False
+        assert run_cli(env, "wait", job_id).returncode == 3
+        assert _job_cli(env, job_id)["status"] == "canceled"
+        idle = run_cli(env, "stop")
+        assert idle.returncode == 2 and "没有运行中的 job" in idle.stderr
+        idle_json = run_cli(env, "stop", "--json")
+        assert idle_json.returncode == 2
+        assert json.loads(idle_json.stdout) == {"canceled": [], "error": "当前没有运行中的 job"}
+        # --force：同一事务里写 cancel_requested=2
+        p = run_cli(env, "submit", "--worktree", str(wt), "--fast",
+                    "--out-root", str(tmp_path / "run-stop-force"), "--json")
+        job_force = json.loads(p.stdout)["id"]
+        _wait_until(lambda: _job_cli(env, job_force)["status"] == "running")
+        forced = run_cli(env, "stop", "--force", "--json")
+        assert forced.returncode == 0, forced.stderr
+        forced_data = json.loads(forced.stdout)["canceled"]
+        assert forced_data[0]["id"] == job_force and forced_data[0]["force"] is True
+        assert run_cli(env, "wait", job_force).returncode == 3
+        assert _job_cli(env, job_force)["status"] == "canceled"
 
 
 def test_missing_worktree_auto_nightly_and_load_unknown_inprocess(tmp_path):

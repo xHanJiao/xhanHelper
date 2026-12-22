@@ -9,7 +9,6 @@ import time
 from pathlib import Path
 
 import pytest
-from _pytest.runner import runtestprotocol
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
@@ -23,7 +22,6 @@ from uitest.drivers import state as state_driver  # noqa: E402
 from uitest.drivers.api_client import APIClient  # noqa: E402
 from uitest.drivers.bridge_client import Bridge, wait_for  # noqa: E402
 from uitest.drivers.native import NativeDriver, NativeError, ownership_errors, tools_available  # noqa: E402
-from uitest.drivers.user_idle import UserActivityWatch, hid_idle_seconds, wait_until_idle  # noqa: E402
 from uitest.targets.xhan_helper import state_adapter  # noqa: E402
 
 SLUG = os.environ.get("XHAN_UITEST_SLUG", target.DEFAULT_SLUG)
@@ -60,36 +58,6 @@ _STATE_STATS = {
 # XHAN_UITEST_STATE_GATE=0 关闭；XHAN_UITEST_STATE_PROBE=0 时整体不启用。
 STATE_GATE = os.environ.get("XHAN_UITEST_STATE_GATE", "1") != "0"
 
-# 侵入用例（物理鼠标/键盘/前台）开跑前要求用户空闲；跳过后本轮剩下的直接跳过。
-IDLE_GUARD = os.environ.get("XHAN_UITEST_IDLE_GUARD", "1") != "0"
-IDLE_MIN = float(os.environ.get("XHAN_UITEST_IDLE_MIN", "5"))
-IDLE_WAIT = float(os.environ.get("XHAN_UITEST_IDLE_WAIT", "60"))
-# 跑中用户回来：丢弃这一次结果，等空闲后重跑同一条（不判红）。
-PAUSE_ON_USER = os.environ.get("XHAN_UITEST_PAUSE_ON_USER", "1") != "0"
-IDLE_LEAVE_WAIT = float(os.environ.get("XHAN_UITEST_IDLE_LEAVE_WAIT", "7200"))
-USER_RETURN_IDLE = float(os.environ.get("XHAN_UITEST_USER_RETURN_IDLE", "1.5"))
-MAX_USER_RERUNS = int(os.environ.get("XHAN_UITEST_USER_RERUNS", "5"))
-_intrusive_allowed = None
-
-# 自测开关：XHAN_UITEST_IDLE_FAKE=interrupt-once 让 watch 第一次采样返回 0.1s，
-# 用来验证「打断→等空闲→重跑」这条路径（不影响真实 idle 判定）。
-_IDLE_FAKE = os.environ.get("XHAN_UITEST_IDLE_FAKE", "")
-_fake_interrupted = False
-
-
-def _watch_idle_fn():
-    global _fake_interrupted
-    if _IDLE_FAKE != "interrupt-once":
-        return hid_idle_seconds
-
-    def fake():
-        global _fake_interrupted
-        if not _fake_interrupted:
-            _fake_interrupted = True
-            return 0.1
-        return 600.0
-
-    return fake
 # 仅侵入用例期间显示的提示蒙版（run_uitest.sh 预编译好，没有就不显示）。
 NOTICE_BIN = os.environ.get("XHAN_UITEST_NOTICE_BIN", "")
 _notice_proc = None  # type: subprocess.Popen | None
@@ -110,11 +78,6 @@ def _start_notice(title: str = "UI 测试进行中",
         )
     except OSError as exc:
         print(f"warning: 提示蒙版启动失败：{exc}", file=sys.stderr)
-
-
-def _restart_notice(title: str, subtitle: str) -> None:
-    _stop_notice()
-    _start_notice(title, subtitle)
 
 
 def _stop_notice() -> None:
@@ -388,107 +351,14 @@ def pytest_runtest_teardown(item):
 
 
 @pytest.fixture(autouse=True)
-def intrusive_idle_guard(request):
-    """侵入用例开跑前确认用户没在操作电脑；期间显示「别动键鼠」蒙版。
-
-    非侵入用例开始就撤掉蒙版：用户可以用电脑，只在这类用例需要独占输入时提示。
-    """
-    global _intrusive_allowed
+def intrusive_notice(request):
+    """侵入用例期间显示独占键鼠提示；中止方式见 README / uitestd stop。"""
     if request.node.get_closest_marker("intrusive") is None:
         _stop_notice()
         yield
         return
-    if not IDLE_GUARD:
-        yield
-        return
-    if _intrusive_allowed is False:
-        _stop_notice()
-        pytest.skip("用户正在使用电脑：本轮侵入用例已跳过")
-    _start_notice()
-    idle = hid_idle_seconds()
-    if idle is None:
-        print("warning: 读不到 HIDIdleTime，跳过空闲守卫", file=sys.stderr)
-        _intrusive_allowed = True
-        yield
-        return
-    wait = IDLE_WAIT if _intrusive_allowed is None else min(IDLE_WAIT, 10)
-    if idle < IDLE_MIN:
-        print(
-            f"==> 侵入用例需要电脑空闲 {IDLE_MIN:.0f}s（当前 {idle:.1f}s），"
-            f"最多等 {wait:.0f}s；请暂时别动鼠标键盘",
-            file=sys.stderr,
-        )
-        idle = wait_until_idle(IDLE_MIN, wait)
-        if idle is None:
-            _intrusive_allowed = False
-            _stop_notice()
-            pytest.skip(f"用户正在使用电脑（{wait:.0f}s 内没有 {IDLE_MIN:.0f}s 空闲）")
-    _intrusive_allowed = True
+    _start_notice("UI 测试进行中", "独占鼠标与键盘 · 中止：终端运行 uitestd stop")
     yield
-
-
-def _log_reports(item, reports) -> None:
-    for report in reports:
-        item.ihook.pytest_runtest_logreport(report=report)
-
-
-def _mark_unverified(item, reports, reason: str) -> None:
-    for report in reports:
-        if report.when == "call":
-            report.outcome = "skipped"
-            report.longrepr = (str(item.path), 0, reason)
-    _log_reports(item, reports)
-
-
-@pytest.hookimpl(tryfirst=True)
-def pytest_runtest_protocol(item, nextitem):
-    """侵入用例跑中用户回来：丢弃这次结果，等空闲后重跑同一条（不判红）。
-
-    只接管侵入用例。结果在最终那一次统一发报告，coordinator 不会把暂停算成 flaky。
-    teardown 用真实 nextitem，保持 pytest 的 setupstate 语义（跨 module 不能留栈）。
-    """
-    if not PAUSE_ON_USER or not IDLE_GUARD:
-        return None
-    if item.get_closest_marker("intrusive") is None:
-        return None
-
-    from uitest.drivers import native as native_driver
-
-    item.ihook.pytest_runtest_logstart(nodeid=item.nodeid, location=item.location)
-    attempt = 0
-    try:
-        while True:
-            watch = UserActivityWatch(threshold=USER_RETURN_IDLE, idle_fn=_watch_idle_fn())
-            native_driver.ACTIVITY_WATCH = watch
-            item._initrequest()
-            watch.start()
-            reports = runtestprotocol(item, nextitem=nextitem, log=False)
-            watch.stop()
-            setup_skipped = any(r.when == "setup" and r.outcome == "skipped" for r in reports)
-            if setup_skipped or not watch.interrupted:
-                _log_reports(item, reports)
-                break
-            attempt += 1
-            if attempt > MAX_USER_RERUNS:
-                print(f"warning: {item.name} 被用户操作打断 {attempt} 次，按未验跳过", file=sys.stderr)
-                _mark_unverified(item, reports, "用户持续操作，未验")
-                break
-            print(
-                f"==> 检测到用户操作（idle={watch.last_idle if watch.last_idle is None else round(watch.last_idle, 2)}s），"
-                f"暂停 {item.name}：等 {IDLE_MIN:.0f}s 空闲后重跑"
-                f"（{attempt}/{MAX_USER_RERUNS}，最长等 {IDLE_LEAVE_WAIT:.0f}s）",
-                file=sys.stderr,
-            )
-            _restart_notice("UI 测试已暂停", "检测到你在操作 · 离开后自动继续")
-            if wait_until_idle(IDLE_MIN, IDLE_LEAVE_WAIT) is None:
-                print(f"warning: 等用户离开超时，{item.name} 按未验跳过", file=sys.stderr)
-                _mark_unverified(item, reports, f"用户持续操作（{IDLE_LEAVE_WAIT:.0f}s 内没有空闲），未验")
-                break
-            _restart_notice("UI 测试进行中", "这条用例需要独占鼠标与键盘 · 请稍等")
-    finally:
-        native_driver.ACTIVITY_WATCH = None
-    item.ihook.pytest_runtest_logfinish(nodeid=item.nodeid, location=item.location)
-    return True
 
 
 def pytest_sessionfinish(session, exitstatus):

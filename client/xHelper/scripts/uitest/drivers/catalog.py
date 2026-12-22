@@ -38,6 +38,7 @@ GROUP_TITLES = {
     "test_protocol.py": "桥协议",
     "test_state.py": "状态基线",
     "test_surfaces.py": "原生面板",
+    "test_ui_contracts.py": "UI 契约",
     "test_window_chrome.py": "窗口 chrome",
 }
 
@@ -49,13 +50,14 @@ PREAMBLE = """## 怎么跑
   （自动只选相对 `main` 新增的 nodeid；改已有测试要显式列条目）
 - 指定一两条：`client/xHelper/scripts/uitest/uitestd submit --worktree . --only tests/xhan_helper/test_x.py::test_name --wait`（`--only` 可重复）
 - 日常快档（≤5 分钟，不碰鼠标/前台）：`client/xHelper/scripts/uitest/uitestd submit --worktree . --fast --wait`
-- 其它档位同形：`--safe` / `--intrusive`（需电脑空闲）/ `--deep`（夜间补差）/ `--regress`（完整回归）/ `--auto`（睡前）
+- 其它档位同形：`--safe` / `--intrusive`（独占键鼠）/ `--deep`（夜间补差）/ `--regress`（完整回归）/ `--auto`（睡前）
 - 新 worktree 缺 `server/.env` 先从主 worktree 复制一份（已 gitignore；至少含 `LLM_API_KEY` / `EMBEDDING_API_KEY`），否则自起后端报 `llm.api_key is required`
-- 标 `intrusive` 的用例要求电脑空闲；有人操作时会自动跳过。
+- 跑中要中止：`client/xHelper/scripts/uitest/uitestd stop`（取消当前运行中的 job，不用查 id）。
+- 标 `intrusive` 的用例会独占物理鼠标/键盘；测试不会检测用户活动或自动暂停，要停就显式执行 `uitestd stop`。
 """
 
 
-RUN_MARKERS = {"regress", "intrusive", "ship"}
+RUN_MARKERS = {"regress", "intrusive", "ship", "no_app"}
 
 
 @dataclass(frozen=True)

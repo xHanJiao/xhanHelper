@@ -357,16 +357,17 @@ python3 scripts/dev-stats.py --selftest                      # 解析器自检
 - **Web 认证凭据走 HttpOnly Cookie**：Web 前端不存/不读 token（旧 `localStorage` token 自动迁移），请求靠同源 Cookie；macOS 内嵌页（`/admin`、`/admin/message-debug/:id`）由 `XHWebView` 加载前经 `WKHTTPCookieStore` 种入 Cookie（`XHWebViewAuth`），`XH_BRIDGE` 不再注入 `token`；原生客户端 API 仍走 Bearer
 
 - **agent 不直接执行 `xcodebuild`**（避免与 Xcode 并发构建争 build database 锁），编译与运行验证由用户在 Xcode 完成。**例外**：UI 测试实例统一走 `client/xHelper/scripts/uitest/targets/xhan_helper/build_instance.sh`（自带 build 锁串行 + 独立 DerivedData/偏好域），不要手搓 xcodebuild 命令
-- **UI 改动验收（默认不跑全量，统一走设备队列）**：先判断我在不在电脑前——
-  `python3 client/xHelper/scripts/uitest/drivers/user_idle.py --now`（exit 0 = 已空闲 ≥10 分钟，视为离场；1 = 在场；2 = 读不到，按在场算；阈值用 `--min` 或 `XHAN_UITEST_PRESENCE_IDLE` 调）。
+- **UI 改动验收（默认不跑全量，统一走设备队列）**：
+  - **选例子集由 agent 负责**：按本次 diff 影响面从 `CASES.md` / 测试源码挑相关 `--only`（连同本次新增或修改的测试）；不把“选哪些”丢给用户。改到共享核心（启动、聊天 SSE、主布局、协议、队列等）或拿不准覆盖时，自动退到非侵入的 `--fast` 兜底。`--regress` / `--ship` 不自动跑，只在用户明确要求或 release/nightly 时使用。
   - **所有 UI 门统一走设备队列**（先定义 `UITESTD=client/xHelper/scripts/uitest/uitestd`；不要绕过队列直接跑旧入口）：
-    - **worktree 开发完成**：`$UITESTD submit --worktree . --new --wait --json` —— 自动只跑本 worktree 相对 `main` 新增的 nodeid（可 `--base <ref>`）；**改已有测试或指定条目**用 `$UITESTD submit --worktree . --only <nodeid> --wait --json`（`--only` 可重复；`--new` 不会自动选修改后的旧用例）。
-    - **日常 / 验收 / 总体回归**：同形 `$UITESTD submit --worktree . --<档位> --wait --json`：`--fast`（日常约 279 条）、`--ship`（验收门约 270 条）、`--regress`（release 汇总后总体回归约 323 条）；其它档位 `--safe` / `--intrusive` / `--deep` / `--auto` 同样提交。
-    - **查结果**：`$UITESTD status [--json]`；`$UITESTD wait <job-id> [--json]`；`$UITESTD logs <job-id> [--tail N]`；`$UITESTD report <job-id> [--open]`；`$UITESTD cancel <job-id>`。
+    - **worktree 开发完成**：`$UITESTD submit --worktree . --only <nodeid> --wait --json`（`--only` 可重复，可指定相关旧用例或修改后的用例）；只跑本 worktree 相对 `main` 新增的 nodeid 用 `$UITESTD submit --worktree . --new --wait --json`（`--new` 不会自动选修改后的旧用例）。
+    - **日常 / 验收 / 总体回归**：同形 `$UITESTD submit --worktree . --<档位> --wait --json`：`--fast`（日常 320 条）、`--ship`（验收门 311 条）、`--regress`（release 汇总后总体回归 364 条）；其它档位 `--safe` / `--intrusive`（29 条）/ `--deep`（44 条）/ `--auto` 同样提交。
+    - **查结果 / 中止**：`$UITESTD status [--json]`；`$UITESTD wait <job-id> [--json]`；`$UITESTD logs <job-id> [--tail N]`；`$UITESTD report <job-id> [--open]`；**中止运行中的作业**用 `$UITESTD stop`（不用查 id，取消当前 running job）；指定条目用 `$UITESTD cancel <job-id>`。
     - **新 worktree 前置**：worktree 需含 `QUEUE_CONTRACT.json`（从最新 `main` 切出即有；旧分支先合 `main`）；确认它有自己的 `server/.env`（daemon 不继承 shell env；没有就从主 worktree 复制一份，文件已 gitignore，至少含 `LLM_API_KEY` / `EMBEDDING_API_KEY`），否则自起后端会报 `llm.api_key is required`。
-  - **在场**：不跑 UI 套件，交付手工测试清单 +「UI 未验（你在场）」。
-  - **分层**：`--fast`（约 279 条）、`--ship`（约 270 条）、`--deep`（约 44 条）、`--intrusive`（约 29 条，需离场）、`--regress`（约 323 条 / 约 285 个测试函数）；精确清单与计数见 `client/xHelper/scripts/uitest/CASES.md` / `README.md`。脚本化 LLM 的 embedding 由 `XHAN_EMBEDDING_BASE_URL` / `XHAN_EMBEDDING_MODEL` / `XHAN_EMBEDDING_API_KEY` 环境变量覆盖。报告在 `.opencode/html/uitest-p0b/<时间戳>/report.html`。
-  - **release**：`--regress` 照跑，不因在场跳过；在场时提醒我离开几分钟或别动鼠标键盘，避免侵入用例被跳过。
+  - **侵入档 / 完整门触发**：只在用户明确说移交电脑（或明确要求跑侵入/完整门）后跑；测试不再检测用户活动、不会自动暂停/跳过/重跑，要中止由用户执行 `$UITESTD stop`。普通 `--fast` 仍可随时跑。
+  - **分层**：`--safe`（293 条）/ `--fast`（320 条）/ `--ship`（311 条）/ `--intrusive`（29 条）/ `--deep`（44 条）/ `--regress`（364 条，326 个测试函数）；精确清单与计数见 `client/xHelper/scripts/uitest/CASES.md` / `README.md`。脚本化 LLM 的 embedding 由 `XHAN_EMBEDDING_BASE_URL` / `XHAN_EMBEDDING_MODEL` / `XHAN_EMBEDDING_API_KEY` 环境变量覆盖。报告在 `.opencode/html/uitest-p0b/<时间戳>/report.html`。
+  - **release**：`--regress` 按用户明确信号跑；取消/跳过不靠用户活动检测。
+  - **交付汇报**：写明已跑哪些 `--only`/档位、未跑哪些及原因，未覆盖项列为风险，不需要用户逐条拍板选子集。
   - 我明确说「跑全量」时无条件跑。
 - `uitestd` 状态在 `~/Library/Application Support/xhanHelper-uitest/`（`queue.db` / `config.json` / `daemon.env` / `helper/`，`XHAN_UITEST_QUEUE_DIR` 可覆盖），worktree 需 `QUEUE_CONTRACT.json`；daemon 不继承调用者 shell 环境，自起后端所需 `LLM_API_KEY` / `EMBEDDING_API_KEY` 等须在 worktree `server/.env`（或 Keychain）。设计见 `docs/design/mac-apps/browser-uitest-harness/uitestd.md`。
 - 可用 `xcrun swiftc -typecheck` 自检，一个目标一批，**必须带项目真实设置**（`-default-isolation MainActor`、`-D DEBUG`、macOS 26.3 / iOS 26.0），漏了会假绿：

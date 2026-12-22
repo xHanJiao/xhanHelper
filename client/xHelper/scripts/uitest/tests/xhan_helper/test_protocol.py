@@ -12,6 +12,9 @@ from uitest.protocol import (
 )
 
 
+pytestmark = pytest.mark.no_app
+
+
 def test_health_accepts_current_version():
     """当前协议版本通过校验，并原样返回 payload。"""
     payload = {"ok": True, "protocol": PROTOCOL_VERSION}

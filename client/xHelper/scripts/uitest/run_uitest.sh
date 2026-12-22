@@ -21,7 +21,7 @@
 #   --            后面的参数原样传给 pytest（如 -k native_05；配 --ship/--regress 时不是完整门）
 #
 # 侵入用例（intrusive：物理拖拽/菜单/文件面板/键盘）默认不跑；--ship/--regress 才带上，
-# 且开跑前检查 HID 空闲（用户操作中会跳过）。安全档不碰鼠标/前台，可边用电脑边跑。
+# 会独占物理键鼠；要中止运行中的作业用 uitestd stop。安全档不碰鼠标/前台，可边用电脑边跑。
 #
 # 环境变量：XHAN_UITEST_DEV_SERVER 显式指定外部服务器（默认校验归属）。
 #
@@ -48,7 +48,7 @@ usage() {
   --keep        保留实例与自起后端（等价 XHAN_KEEP_INSTANCE=1）
   --doctor      只读列出本机 xhanHelper 进程的归属（prod / dev / uitest:<slug>）并退出
   --            后面的参数原样传给 pytest（如 -k native_05；配 --ship/--regress 时不是完整门）
-默认只跑安全档（不碰鼠标/前台）；--ship/--regress 才带侵入用例，且需要电脑空闲。
+默认只跑安全档（不碰鼠标/前台）；--ship/--regress 才带侵入用例；要中止运行中的作业用 uitestd stop。
 EOF
 }
 
@@ -216,7 +216,7 @@ python3 -c "import importlib.metadata as m, sys; sys.exit(0 if m.version('pytest
 }
 # 真实 LLM 旅程的单个 turn 就允许 150s，180s 太紧；其它档保持 180s。
 TEST_TIMEOUT="${XHAN_UITEST_TEST_TIMEOUT:-180}"
-if [ "$REGRESS" = "1" ] && [ -z "${XHAN_UITEST_TEST_TIMEOUT:-}" ]; then
+if [ "$SHIP" = "1" ] && [ -z "${XHAN_UITEST_TEST_TIMEOUT:-}" ]; then
   TEST_TIMEOUT=300
 fi
 case "$TEST_TIMEOUT" in
@@ -336,7 +336,7 @@ write_gate_report() {
     --out "$OUT/report.html"
 }
 
-# 全屏提示蒙版（仅侵入用例期间）：所有运行都预编译，pytest 的 intrusive_idle_guard 按需起停。
+# 全屏提示蒙版（仅侵入用例期间）：所有运行都预编译，pytest 的 intrusive_notice 按需起停。
 # 不能只在 --ship 编译：`--dev-server -- -m intrusive` 单跑侵入时同样需要提示。
 NOTICE_BIN=""
 if [ "$NO_APP" != "1" ] && [ "${XHAN_UITEST_NOTICE:-1}" != "0" ] && command -v swiftc >/dev/null 2>&1; then
@@ -774,9 +774,6 @@ if [ -n "$FAULT_PROXY_URL" ]; then
 fi
 if [ "$REGRESS" = "1" ]; then
   export XHAN_UITEST_FULL=1
-fi
-if [ "$SHIP" = "1" ]; then
-  echo "==> [ui] 侵入用例开跑前会等电脑空闲 ${XHAN_UITEST_IDLE_MIN:-5}s；用户操作中会跳过（XHAN_UITEST_IDLE_GUARD=0 关闭）"
 fi
 if [ "$SAFE" = "1" ]; then
   if [ ${#PYTEST_ARGS[@]} -gt 0 ]; then

@@ -21,6 +21,9 @@ from uitest.drivers.queue_store import (
 )
 
 
+pytestmark = pytest.mark.no_app
+
+
 def _enqueue(store: QueueStore, *, worktree="/w/a", mode="fast", app="xhanHelper",
              name="", now=100.0, allow_duplicate=False, request=None, resources=None):
     return store.enqueue(

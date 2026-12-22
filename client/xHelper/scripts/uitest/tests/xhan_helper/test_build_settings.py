@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import pytest
 from pathlib import Path
 
 from uitest.targets.xhan_helper import build_settings
+
+
+pytestmark = pytest.mark.no_app
 
 
 def _root(tmp_path: Path) -> Path:

@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import pytest
 import copy
 import json
 
 from uitest.drivers import report, state
-from uitest.drivers.bridge_client import wait_for
 from uitest.targets.xhan_helper import config as target
 from uitest.targets.xhan_helper import state_adapter
+
+
+pytestmark = pytest.mark.no_app
 
 
 def _raw_state():
@@ -195,22 +198,6 @@ def test_report_reads_state_leaks(tmp_path):
     metas = report.parse_state_meta(tmp_path)
     assert sorted(r["test"] for r in records) == ["job", "root"]
     assert metas == [{"probed": 3}]
-
-
-def test_state_bridge_fields(bridge):
-    """桥暴露状态基线所需的只读字段（panels / 草稿 / 分屏 / 计划）。"""
-
-    def ready():
-        current = bridge.state()
-        return current if "panels" in current else None
-
-    current = wait_for(ready, timeout=10, message="桥没有 panels 字段（ContentView 未 attach registry）")
-    assert "draft_text" in current["chat"]
-    assert "plan" in current["chat"]
-    assert "split" in current["sidebar"]
-    for panel in ("documents", "bills", "artifacts", "images", "memories"):
-        assert panel in current["panels"], current["panels"]
-    assert "keyword" in current["panels"]["documents"]
 
 
 # ---- Phase B：归位计划 / 派生字段 / 假桥闭环 -------------------------------

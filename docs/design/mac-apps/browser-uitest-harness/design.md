@@ -315,8 +315,9 @@ App 只需要遵守很小的 adapter 契约，不需要实现点击/截图/AX �
   `README.md`、`uitest-explained.md`、本文件。
 
 - 2026-12-12（timeout 安全网）：单测超时改用 `pytest-timeout==2.4.0`（用户级安装，和 pytest
-  同一方式）。`pytest.ini` 默认 180s；`--regress` / `--deep` 300s（`XHAN_UITEST_TEST_TIMEOUT`
-  可覆盖）。超时按失败算、不重跑，JUnit 保留 `<failure>`，报告加 timeout 卡片与 `⏱` 行标记。
+  同一方式）。`pytest.ini` 默认 180s；`--regress` / `--deep` / `--targeted` / `--ship` /
+  `--intrusive` 300s（`XHAN_UITEST_TEST_TIMEOUT` 可覆盖）。超时按失败算、不重跑，JUnit 保留 `<failure>`，
+  报告加 timeout 卡片与 `⏱` 行标记。
   `faulthandler_timeout` 比超时早 10s dump 所有线程栈（插件 signal 法只 dump 其他线程）。
   作业级 30 分钟硬上限（`--job-timeout`，默认 1800s）：协调器 SIGTERM→SIGKILL 整个进程组，
   覆盖插件管不了的 C 层/测试外卡死；作业超时 rc=1、不重跑。`run_uitest.sh` 缺插件直接报错
@@ -705,8 +706,8 @@ worktree 的后端代码**；即使合并回 main 也不解决——门验的是
 |---|---|---|
 | 固定起点 | `seed.py` | 每轮独立用户导入 1 条固定账单（CSV 公开写路径）；文档/灵阅/图片无创建 API（图片有上传接口但测试不额外造图），面板按「有数据断言行、无数据断空态」 |
 | 后端契约 | `server/internal/controller/routes_test.go` + `testdata/routes.golden` | `r.Routes()` 99 条快照；删/改路由必须显式更新 golden |
-| 接口契约 | `tests/xhan_helper/test_contracts.py` + `targets/xhan_helper/baseline/api-shapes.json` | 9 个热点 GET 的列表 key 仍在；无 token 401；未知路由 404 |
-| AX 契约 | `tests/xhan_helper/test_contracts.py` + `targets/xhan_helper/baseline/ax.json` | 主窗稳定 identifier 一个不少（新增不拦） |
+| 接口契约 | `tests/xhan_helper/test_contracts.py`（`no_app`，非 App worker）+ `targets/xhan_helper/baseline/api-shapes.json` | 9 个热点 GET 的列表 key 仍在；无 token 401；未知路由 404 |
+| AX / UI 契约 | `tests/xhan_helper/test_ui_contracts.py` + `targets/xhan_helper/baseline/ax.json` | 主窗稳定 identifier 一个不少（新增不拦）；桥状态基线字段齐全 |
 | 面薄片 | `tests/xhan_helper/test_surfaces.py` | 账单/书架/灵阅/文档/图片 5 个原生面板能打开、加载出真实数据或正确空态 |
 
 **B（本提交）**
@@ -1043,6 +1044,8 @@ client/xHelper/scripts/uitest/run_parallel.sh --plan-only    # 只打印作业�
   `xcodebuild -jobs`（≤12GB 减半，`XHAN_UITEST_XCODE_JOBS` 覆盖）。详见
   `docs/bugs/097-uitest-fast-tmpdir-memory-guard.md`。
 
+- 2026-12-21（看门狗误报修复 + 非 UI 用例分层，bug 099）：`UserActivityWatch` 增加「注入进行中」计数 + 锁（`begin_injection`/`end_injection(cooldown=3s)`，`_run` 先读 idle 再锁内复查抑制）；`native.py` 用 `_suppress_user_activity()` 包住 agent/peek 物理命令、`activate()` focus 与统一 `_run_system_events()` 的 Esc/退出全屏/Dock 点击；`conftest.py` 重试循环每个 attempt 重新 arm/cancel 超时；`coordinator.py` 默认超时 targeted/ship/intrusive/regress/deep=300s、safe/fast=180s。新增 `no_app` marker，204 条既有非 App 用例（加 21 条新增单测后实际 225）路由到 `api` worker（`--no-app --fake-llm --own-server`），`test_ui_contracts.py` 2 条（AX/bridge state）留 UI 分片；`--fast` 对 no_app 应用 slow 过滤。现套件 382（338 函数）：safe 311 / fast 338 / ship 329 / intrusive 29 / deep 44 / regress 382（app 118 + exclusive 29 + api 233 + meta 2）。详见 `docs/design/uitest-watchdog-tiering/design.md`。
+
 ## UI 覆盖路线图（2026-12-11，已拍板）
 
 P0/P1/P2 的缺口、批次、预算与验收标准见
@@ -1059,10 +1062,10 @@ P0/P1/P2 的缺口、批次、预算与验收标准见
 - 测试驱动：列表分页改 AX 语义滚动（`find --role scrollarea` 多候选 + Scroll），不再依赖物理滚轮/PiP；侵入档 43 条（菜单/确认框/设置/字号/a11y 等）。
 - 新增用例组：B7 破坏性操作/设置、B8 a11y/视觉、B9 100 条大数据/会话安全（`test_destructive/settings/a11y/visual/scale/session.py`）。
 - 分层门：`--fast`（非侵入、非 slow，2 slot，目标 ≤6 分钟）/ `--intrusive`（43 条）/
-  `--deep`（fast 差集：侵入 + slow）/ `run_nightly.sh`（等空闲 + 按 fast 结果选档）；
+  `--deep`（fast 差集：侵入 + slow）/ `run_nightly.sh`（按 fast 结果选档，不等空闲）；
   完整 `--regress` 只在夜间/发布前跑。
 - 触发口径：侵入档与完整门（`--ship` / `--regress`）只在用户给出明确信号后跑；修失败先跑受影响分片，不把完整门当调试循环。
-- release 收口时更新 `AGENTS.md` 里的 UI 套件条数（当前 `--fast` 225 / `--ship` 225 / `--regress` 278；安全档 205；侵入 40）。
+- release 收口时更新 `AGENTS.md` 里的 UI 套件条数（当前 `--fast` 320 / `--ship` 311 / `--regress` 364；安全档 293；侵入 29）。
 - 状态基线（Phase B）：teardown 按会话基线归位，残留按失败算；`XHAN_UITEST_STATE_GATE=0` 关闸、`XHAN_UITEST_STATE_PROBE=0` 整体关闭；字段语义见 `docs/design/mac-apps/browser-uitest-harness/state-map.md`。
 - 磁盘/构建缓存：`XHAN_UITEST_MIN_FREE_GB`（默认 15）、`make uitest-clean`、后端单份缓存
   `.opencode/uitest/cache/backend/xhan-helper`（`xhan-helper.key`）、per-worktree `.opencode/uitest/DerivedData`、
@@ -1070,3 +1073,11 @@ P0/P1/P2 的缺口、批次、预算与验收标准见
   CEF `code_sign_clone` 按测试实例生命周期由 `cleanup_slug` 清；`clean.sh` 默认不删共享缓存与 daemon locks。
 - 构建并发：`XHAN_UITEST_XCODE_JOBS`（≤12GB 默认核数减半）；资源守卫构建期忽略 swapout 抢占（仅
   `mem_free < 8%` 极端内存不足），worker 开跑后恢复原阈值；`terminate_group` 清整棵进程树。
+- 2026-12-21（看门狗 + 非 UI 分层）：`--fast`/`--safe`/`--ship`/`--regress` 计数更新为 338/311/329/382；
+  非 App 用例由 `api` worker（`--no-app --fake-llm --own-server`）执行，`no_app` 标记 + 看门狗冷却/超时口径
+  需在 release 收口同步。
+- 2026-12-22（移除 HIDIdleTime 看门狗与空闲门）：删除 `drivers/user_idle.py`、运行中暂停/重跑循环、
+  物理注入抑制、侵入开跑前空闲守卫、`uitestd` 的 `waiting_user` 门与 `run_nightly.sh` 等空闲；
+  测试不再检测用户活动，侵入用例直接跑。新增 `uitestd stop`（取消当前 running job，不用 id），
+  提示蒙版与 `submit` 提示中止命令。当前套件 364（326 函数）：safe 293 / fast 320 / ship 311 /
+  intrusive 29 / deep 44 / regress 364（app 118 + exclusive 29 + api 215 + meta 2）。

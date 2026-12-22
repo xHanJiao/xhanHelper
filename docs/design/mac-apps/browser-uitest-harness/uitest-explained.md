@@ -11,18 +11,22 @@
 
 它替代的是「每次改完手动把 App 点一遍」，不替代单元测试。
 
-## 当前规模（2026-12-15）
+## 当前规模（2026-12-22）
 
 | 口径 | 数量 |
 |---|---:|
-| 收集用例（pytest nodeid） | **278** |
-| 测试函数 | 240 |
-| 安全档（默认 / `--dev-server`） | 207 |
-| 日常快档 `--fast` | 234 |
-| 验收门 `--ship` | 225 |
+| 收集用例（pytest nodeid） | **364** |
+| 测试函数 | 326 |
+| 安全档（默认 / `--dev-server`） | 293（87 App + 206 非 App） |
+| 日常快档 `--fast` | 320（103 App + 215 非 App + 2 meta skip） |
+| 验收门 `--ship` | 311（87 App + 18 侵入独占 + 206 非 App） |
 | 只跑侵入 `--intrusive` | 29 |
 | 夜间补差 `--deep` | 44 |
-| 完整回归 `--regress` | 278 |
+| 完整回归 `--regress` | 364（118 App + 29 侵入独占 + 215 非 App + 2 meta skip） |
+
+- 非 App 用例（`no_app` 标记的纯逻辑 / API 契约，含 8 条 API 旅程）由 `api` worker
+  （`--no-app --fake-llm --own-server`）执行，不占 App slot；需要 App 的 UI 契约在
+  `test_ui_contracts.py`（2 条）仍留 App 分片。
 
 - 参数化展开：`test_api_requires_auth` 10、`test_api_shape` 9、
   `test_bug_034_topbar_clears_card` 6、`test_layout_width_matrix` 5。
@@ -95,10 +99,11 @@
 | 原生窗口与菜单 | 18 | `test_native_ui.py` 11、`test_deep_probe.py` 5、`test_window_chrome.py` 2 |
 | 浏览器与 CDP | 12 | `test_browser_bridge.py` |
 | 浏览器真实界面 | 6 | `test_browser_surfaces.py`（起始页快捷站 / 地址栏建议 / 收藏夹 / 历史 / 下载，1 条 intrusive） |
-| 接口契约 | 22 | `test_contracts.py` |
+| 接口契约 | 21 | `test_contracts.py`（`no_app`，非 App worker） |
+| UI 契约 | 2 | `test_ui_contracts.py`（AX identifier + 桥状态字段） |
 | 面板与图片 | 14 | `test_surfaces.py` 5、`test_images.py` 6、`test_panels.py` 3 |
 | 布局几何 | 19 | `test_layout.py` |
-| 用例护栏 | 74 | `test_manifest.py` 3、`test_protocol.py` 3、`test_catalog.py` 2、`test_layout_manifest.py` 1、`test_doctor.py` 6、`test_override_state.py` 5、`test_ownership.py` 11、`test_fault_proxy.py` 2、`test_fixtures.py` 2、`test_coordinator.py` 25、`test_nightly.py` 5、`test_build_settings.py` 2、`test_fake_llm.py` 7 |
+| 用例护栏 | 96 | `test_manifest.py` 4、`test_protocol.py` 3、`test_catalog.py` 3、`test_layout_manifest.py` 1、`test_doctor.py` 6、`test_override_state.py` 5、`test_ownership.py` 10、`test_fault_proxy.py` 2、`test_fixtures.py` 2、`test_coordinator.py` 44、`test_nightly.py` 3、`test_build_settings.py` 3、`test_fake_llm.py` 10 |
 | 面板状态矩阵 | 8 | `test_panel_states.py`（500 / 延迟 / 搜索空结果，`--regress` + 故障代理） |
 | 首页与书架 | 11 | `test_home.py` 9、`test_books.py` 2（数据工厂夹具） |
 | 账单列表 | 5 | `test_bills.py`（搜索 / 分类·owner 筛选 / 统计 / 分页，1 条 intrusive） |
@@ -115,8 +120,8 @@
    一次性测试用户、基线账单、本地假方舟；端口优先 8080–8089。
 3. 构建测试实例：独立 DerivedData；bundle id / 数据根 / 日志 / 偏好域 / CDP 端口
    全部带 slug；开测试桥，连第 2 步后端。
-4. 跑用例：`--ship` 跑 194 条（安全档 171 + 侵入 23；并行门会把安全档分到 2 个 slot）；
-   侵入用例开跑前要求电脑空闲 ≥5 秒，有人操作就跳过。
+4. 跑用例：`--ship` 跑 311 条（87 App 分片 + 18 侵入独占 + 206 非 App worker；并行门把 App 分片分到 2 个 slot）；
+   测试不检测用户活动/不自动暂停；要中止执行 `client/xHelper/scripts/uitest/uitestd stop`。
 5. CDP 自检：Playwright 连 CEF 验标题、点击、导航、清 cookie，证明网页真能渲染。
 6. 出报告并拆沙盘：`report.html` + 失败现场；`--keep` 可留实例手工点。
 
@@ -138,7 +143,8 @@
 - `--dev-server` 复用本 worktree 的 `make dev` 时才会写 dev 库；`--ship` / `--regress`
   永远自起独立 SQLite。
 - 安全档不点鼠标、不抢前台；侵入档才碰物理鼠标/键盘/前台。
-- 合成事件不会刷新 `HIDIdleTime`，测试不会把自己当成「有人在用」。
+- 测试不再读取 `HIDIdleTime`、不做用户活动暂停/跳过/重跑；侵入用例独占键鼠时显示提示蒙版，
+  显式中止用 `uitestd stop`（取消当前 running job，清理进程组/实例/后端）。
 - 构建 / 实例 / 焦点 / 鼠标各一把锁，多 worktree 并行不打架。
 
 ## 常用命令
@@ -151,9 +157,9 @@ client/xHelper/scripts/uitest/run_uitest.sh --regress          # 完整回归
 client/xHelper/scripts/uitest/run_uitest.sh --doctor           # 只读诊断进程归属
 client/xHelper/scripts/uitest/run_uitest.sh --dev-server -- -k <函数名>  # 单条
 client/xHelper/scripts/uitest/run_parallel.sh --fast           # 日常快档（约 5–6 分钟）
-client/xHelper/scripts/uitest/run_parallel.sh --intrusive      # 只跑侵入（需要电脑空闲）
+client/xHelper/scripts/uitest/run_parallel.sh --intrusive      # 只跑侵入（独占键鼠）
 client/xHelper/scripts/uitest/run_parallel.sh --deep           # 夜间补差：侵入 + slow
-client/xHelper/scripts/uitest/run_nightly.sh                   # 睡前后补（等空闲 + 自动选档）
+client/xHelper/scripts/uitest/run_nightly.sh                   # 睡前后补（按 fast 结果自动选档）
 ```
 
 报告在 `.opencode/html/uitest-p0b/<时间戳>-<slug>/report.html`。
@@ -164,13 +170,13 @@ client/xHelper/scripts/uitest/run_nightly.sh                   # 睡前后补（
 client/xHelper/scripts/uitest/
 ├── run_uitest.sh                 # 单实例入口：门 / 起后端 / 构建 / pytest / 报告
 ├── run_parallel.sh               # 并行门：协调器（一次构建 + N 个 App slot；fast / deep）
-├── run_nightly.sh                # 睡前入口：等空闲 + 按 fast 结果选档
+├── run_nightly.sh                # 睡前入口：按 fast 结果选档
 ├── uitest.json                   # app_slots / fast_app_slots / retry_failed 默认配置
 ├── protocol/                     # 桥协议版本与信封校验
 ├── drivers/                      # native / bridge / api / locks / artifacts / report / catalog
 │                                 #   + coordinator（调度）/ nightly（选档）/ inventory / settings
 ├── targets/xhan_helper/          # App 专有：常量、构建、克隆、测试用户、种子、假方舟、基线
-├── tests/xhan_helper/            # 278 条用例（240 个函数）
+├── tests/xhan_helper/            # 364 条用例（326 个函数）
 ├── CASES.md                      # 用例目录（由源码生成，test_manifest 校验）
 └── README.md
 ```
@@ -182,7 +188,8 @@ client/xHelper/scripts/uitest/
 - `--regress` 仍依赖真实 LLM 选工具；模型偶发选错会造成假红。
 - 失败重跑只用于诊断：首跑失败 + 重跑通过仍算 `flaky`（失败），JUnit 保留第一次失败；
   门不会因为重跑而变绿。
-- 超时：单测 180s（`--regress` / `--deep` 300s），作业 30 分钟硬上限；超时按失败算、
+- 超时：单测默认 180s（`--safe`/`--fast`）；`--regress`/`--deep`/`--targeted`/`--ship`/
+  `--intrusive` 300s（`XHAN_UITEST_TEST_TIMEOUT` 可覆盖），作业 30 分钟硬上限；超时按失败算、
   不重跑。`pytest-timeout` 的 signal 法只 dump 其他线程栈，主线程靠早 10s 的
   `faulthandler_timeout` 补。
 - `-k` / `-m` 过滤运行时跳过用例清单对账；只有完整门才校验 `suite.json`。

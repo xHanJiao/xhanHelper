@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import pytest
 from pathlib import Path
 
 from uitest.drivers.catalog import collect, problems, render
+
+
+pytestmark = pytest.mark.no_app
 
 
 def _write(path: Path, text: str) -> None:
@@ -28,6 +32,8 @@ def test_collect_titles_and_markers(tmp_path: Path):
     )
     _write(
         tmp_path / "test_b.py",
+        'import pytest\n'
+        '@pytest.mark.no_app\n'
         'def test_three():\n    """第三条。"""\n',
     )
 
@@ -39,6 +45,7 @@ def test_collect_titles_and_markers(tmp_path: Path):
     assert cases[1].markers == ("intrusive",)
     assert cases[1].title == ""
     assert cases[2].file == "test_b.py"
+    assert cases[2].markers == ("no_app",)
 
 
 def test_missing_intrusive_reason_fails_check(tmp_path: Path):

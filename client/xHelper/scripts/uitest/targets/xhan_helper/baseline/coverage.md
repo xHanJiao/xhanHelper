@@ -9,8 +9,8 @@
 | 浏览器真实界面 | `test_browser_surfaces.py`（6，1 条 intrusive） | 起始页标题 + ≥4 快捷站（CDP 读 DOM）；访问过的 host 出现在起始页、点 tile 发起到该 host 的导航；地址栏输历史 host 出现建议、↓ 选中 + Enter 打开历史 URL（真实键盘）；星标收藏 → 收藏栏与收藏夹面板行出现、面板删除后行与 store 都消失；历史面板清空 → 空态且 store 为空；下载面板空态/记录行 |
 | 窗口 chrome / 全局快捷键 | `test_window_chrome.py`（2，`--regress` + `intrusive`） | ⌘⇧B 开合右栏、⌘W 关当前 tab；双击标题栏缩放未自动化（`hiddenTitleBar` 下 topbar 覆盖标题区，2026-12-10 实测不触发系统缩放） |
 | 顶栏 5 入口 / 设置 / 会话切换 / 浏览器历史 / 帮助与引导 | `test_deep_probe.py`（5） | tab 开合、设置窗、Cmd+Shift+↑/↓、后退/前进/刷新、帮助四区（含小贴士卡静态/居中/Esc 关闭、模拟启动互斥与目录条目耗尽）与重看引导；卡片几何不压输入栏 |
-| 主窗 AX 契约 | `test_contracts.py::test_ax_inventory` | `targets/xhan_helper/baseline/ax.json` 里的 identifier 一个都不少 |
-| 后端热点接口字段 / 鉴权 | `test_contracts.py`（参数化） | 列表 key 仍在；无 token 401；未知路由 404 |
+| 主窗 AX / 桥字段契约 | `test_ui_contracts.py::test_ax_inventory`、`test_state_bridge_fields` | `targets/xhan_helper/baseline/ax.json` 里的 identifier 一个都不少；桥状态基线字段齐全（需 App，留 UI 分片） |
+| 后端热点接口字段 / 鉴权 | `test_contracts.py`（21，`no_app` 非 App worker） | 列表 key 仍在；无 token 401；未知路由 404 |
 | 原生 5 面板内容 | `test_surfaces.py`（5） | 账单有种子行；书架/灵阅/文档/图片有数据断言行、无数据断言空态 |
 | 首页 | `test_home.py`（9） | 问候/六张入口卡、最近条目上限 3 条、点卡开面板、点行开阅读器/灵阅/灯箱 |
 | 书架 | `test_books.py`（2） | 有书网格（书名/作者/未读/进度百分比）、点书卡开阅读器并渲染正文；空态由 `test_surfaces.py` 覆盖 |
@@ -34,19 +34,16 @@
 | 可访问性（B8） | `test_a11y.py`（4，2 条 intrusive） | 顶栏/图片删除/卡片更多/书架卡有 role+label；灯箱与删除确认框 Esc 可关；70%/150% 字号输入栏在窗内且不裁切。 |
 | 视觉/主题（B8） | `test_visual.py`（2，1 条 intrusive） | 浅/深色首页、聊天、文档列表截图留证（不存像素 golden）；窄窗+超长标题+150% 字号下标题/卡片/顶栏/输入栏不横向溢出。 |
 | 大数据量（B9） | `test_scale.py`（3，regress） | 100 文档 / 100 账单 / 100 图片：首屏渲染、语义滚动加载更多、已加载 id 不重复。 |
-| 会话/安全（B9） | `test_session.py`（2，1 条 intrusive） | 列表 500 时面板错误态、聊天草稿保留、清规则后重试恢复；私有图片公开 URL 404、私有接口无 token 401、带 token 200。 |
+| 会话/安全（B9） | `test_session.py`（2：UI 1 + `no_app` API 1） | 列表 500 时面板错误态、聊天草稿保留、清规则后重试恢复；私有图片公开 URL 404、私有接口无 token 401、带 token 200（API 用例走非 App worker）。 |
 | 布局几何（窗口底线 / 顶栏 / 右栏 / 分隔线） | `test_layout.py`（22，含 4 条 `regress`+`intrusive` 拖拽） | 卡片/右栏/右簇 rect 关系；033/014/034/025/032/085；宽度矩阵 5 档、PiP 进出、分隔线 424–1200 上下限；拖拽 Δcard ≈ −Δsidebar；拖窗口右边缘断言停在 `min_width`（侧栏开/关）；分隔线拖到 424 下限/有效上限，继续拖不再增长 |
 | 布局 bug 样例清单 | `test_layout_manifest.py`（`--regress`） | `targets/xhan_helper/baseline/layout-bugs.json` 的 automated 样例都被收集；带 `<!-- layout -->` 的 bug 文档必须登记 |
-| 用例清单完整性 | `test_manifest.py`（`--regress`）、`drivers/inventory.py` | 收集到的 nodeid 集合与 `targets/xhan_helper/baseline/suite.json` 一致；协调器开跑前用同一实现预检（diff ≤40 条），分片时标记 skip |
-| 并行门自身 | `test_coordinator.py`（25）、`test_build_settings.py`（2） | 按文件切片不拆模块、历史耗时配平、档位覆盖不重不漏、失败重跑只替换失败项并先清同 slug 实例、合并 JUnit 往返、配置覆盖顺序、`_env` 保留 base env、清单 diff 上限；基准 app slug 按 worktree 固定；构建设置缓存命中 / 产物消失自动失效 |
+| 用例清单完整性 | `test_manifest.py`（4，`no_app`）、`drivers/inventory.py` | 收集到的 nodeid 集合与 `targets/xhan_helper/baseline/suite.json` 一致；协调器开跑前用同一实现预检（diff ≤40 条），分片时标记 skip；`no_app` 用例 fixture 闭包不含 bridge/native/open_panel/open_home |
+| 并行门自身 | `test_coordinator.py`（44）、`test_build_settings.py`（3） | 按文件切片不拆模块、历史耗时配平、档位覆盖不重不漏、失败重跑只替换失败项并先清同 slug 实例、合并 JUnit 往返、配置覆盖顺序、`_env` 保留 base env、清单 diff 上限；基准 app slug 按 worktree 固定；构建设置缓存命中 / 产物消失自动失效 |
 | 假 LLM（API worker） | `test_fake_llm.py`（7） | 意图识别、`expose_tools → 目标工具 → 收尾` 回放、marker 取 `<user_query>` 末尾、topic namer 只看本条 `<memory>`、Ark embedding 响应形状 |
 | 多实例归属 / 构建残留 | `test_doctor.py`（6）、`test_override_state.py`（5）、`test_ownership.py`（11） | `uitest doctor` 的进程/bundle 归属判定；override 被 SIGKILL 后仍还原用户文件；桥/主窗 pid、bundle、slug 与实例清单一致；窗口永远全量清单 + pid 收窄，`agent()` 拒绝 `--app`，全仓扫描防回潮 |
 
-会碰物理鼠标/键盘/前台的 43 条标了 `intrusive`（native_02–10、deep_02–05、拖拽、窗口快捷键 2 条、
-账单搜索 1 条、面板搜索 2 条、文档/灵阅搜索 2 条、输入栏 Enter/会话下拉 2 条/悬停归档/⌘N、
-地址栏建议 1 条、B7 卡片菜单删除 3 条/设置持久化/字号快捷键、B8 灯箱与确认框 Esc/极端字号、
-B9 500 错误态草稿）：
-默认门不选；`--ship`/`--regress` 在电脑空闲时才跑，用户操作中会 skip（见 README）。
+会碰物理鼠标/键盘/前台的 29 条标了 `intrusive`（详见 `intrusive-tier.md`；批次 A–D 已把 14 条移 safe）：
+默认门不选；`--ship`/`--regress` 才跑；不再检测用户活动/自动跳过，中止用 `uitestd stop`（见 README）。
 
 子任务旅程用纯服务端的 `user_context`；`file_explore` / `web_explore` 需要客户端工具回传
 （API 层请求没有 `client_tools`），仍走手工联调。

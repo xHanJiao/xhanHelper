@@ -10,6 +10,9 @@ import pytest
 from uitest.targets.xhan_helper import fake_llm
 
 
+pytestmark = pytest.mark.no_app
+
+
 def _messages(*turns: tuple[str, object]) -> list[dict]:
     """turns = (role, content 或 tool_calls 列表)。"""
     out = []

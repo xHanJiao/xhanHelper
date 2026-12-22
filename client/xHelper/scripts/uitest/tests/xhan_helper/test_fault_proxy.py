@@ -16,6 +16,9 @@ import pytest
 from uitest.targets.xhan_helper import fault_proxy
 
 
+pytestmark = pytest.mark.no_app
+
+
 class _Upstream(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 

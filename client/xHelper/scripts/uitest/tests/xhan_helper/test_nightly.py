@@ -1,4 +1,4 @@
-"""夜间门纯逻辑：fast 标记、源码 mtime、等待空闲。
+"""夜间门纯逻辑：fast 标记、源码 mtime。
 
 不启动 App、不跑 xcodebuild。
 """
@@ -9,7 +9,10 @@ import os
 
 import pytest
 
-from uitest.drivers import nightly, user_idle
+from uitest.drivers import nightly
+
+
+pytestmark = pytest.mark.no_app
 
 
 def test_nightly_decide_modes():
@@ -48,17 +51,3 @@ def test_nightly_fast_marker_roundtrip(tmp_path):
     assert marker["rc"] == 0
     assert marker["commit"] == "abc"
     assert marker["report"] == str(report)
-
-
-def test_user_idle_wait_returns_when_reached(monkeypatch):
-    """等待空闲：达到阈值就返回当前 idle 秒数。"""
-    values = iter([0.0, 3.0, 5.0])
-    monkeypatch.setattr(user_idle, "hid_idle_seconds", lambda: next(values))
-    monkeypatch.setattr(user_idle.time, "sleep", lambda _: None)
-    assert user_idle.wait_until_idle(5, timeout=10) == 5.0
-
-
-def test_user_idle_wait_times_out(monkeypatch):
-    """等待空闲：超时返回 None，夜间入口据此不启动。"""
-    monkeypatch.setattr(user_idle, "hid_idle_seconds", lambda: 0.0)
-    assert user_idle.wait_until_idle(5, timeout=0) is None

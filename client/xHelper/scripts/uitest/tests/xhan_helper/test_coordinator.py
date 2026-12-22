@@ -21,6 +21,9 @@ from uitest.drivers.report import parse_junit
 from uitest.targets.xhan_helper import adapter
 
 
+pytestmark = pytest.mark.no_app
+
+
 def test_base_slug_is_stable_and_valid():
     """基准 app 的 slug 按 worktree 固定：源码不变时不再每次换 bundle id 重签。"""
     slug = coordinator.base_slug_for(Path("/tmp/wt-a"))
@@ -63,46 +66,72 @@ def test_split_by_file_uses_history_weights():
 
 
 def test_make_plan_covers_ship_and_regress():
-    """ship 只排 safe + intrusive；regress 把 API 和 meta 也排进去，且不重不漏。"""
+    """ship 排 safe + intrusive + no_app_safe；regress 加 API journeys、no_app_all 与 meta，不重不漏。"""
     safe = ["tests/a.py::a1", "tests/a.py::a2"]
     intrusive = ["tests/b.py::b1"]
     regress_ui = ["tests/c.py::c1"]
     api = ["tests/d.py::d1"]
     meta = ["tests/e.py::e1"]
-    all_nodeids = safe + intrusive + regress_ui + api + meta
+    no_app_all = ["tests/g.py::g1", "tests/g.py::g2"]
+    no_app_safe = ["tests/g.py::g1"]
+    all_nodeids = safe + intrusive + regress_ui + api + meta + no_app_all
 
-    ship = coordinator.make_plan("ship", safe, intrusive, regress_ui, api, meta, 2, all_nodeids)
+    ship = coordinator.make_plan(
+        "ship", safe, intrusive, regress_ui, api, meta, 2, all_nodeids,
+        no_app_all=no_app_all, no_app_safe=no_app_safe,
+    )
     assert {n for s in ship["app_shards"] for n in s} == set(safe)
     assert ship["exclusive"] == intrusive
-    assert ship["api"] == [] and ship["meta"] == []
+    assert ship["api"] == no_app_safe and ship["meta"] == []
 
-    regress = coordinator.make_plan("regress", safe, intrusive, regress_ui, api, meta, 2, all_nodeids)
+    regress = coordinator.make_plan(
+        "regress", safe, intrusive, regress_ui, api, meta, 2, all_nodeids,
+        no_app_all=no_app_all, no_app_safe=no_app_safe,
+    )
     got = set(regress["exclusive"]) | set(regress["api"]) | set(regress["meta"])
     for shard in regress["app_shards"]:
         got |= set(shard)
     assert got == set(all_nodeids)
     assert regress["exclusive"] == intrusive
-    assert regress["api"] == api
+    assert regress["api"] == api + no_app_all
+    assert regress["meta"] == meta
+
+
+def test_make_plan_safe_routes_no_app_safe_to_api_worker():
+    """safe 档把 no_app_safe 放 api worker，不占 App shard；meta 不跑。"""
+    safe = ["tests/a.py::a1"]
+    no_app_safe = ["tests/g.py::g1"]
+    all_nodeids = safe + no_app_safe
+    plan = coordinator.make_plan(
+        "safe", safe, [], [], [], [], 1, all_nodeids, no_app_safe=no_app_safe,
+    )
+    assert plan["app_shards"] == [safe]
+    assert plan["api"] == no_app_safe and plan["meta"] == [] and plan["exclusive"] == []
 
 
 def test_make_plan_fast_covers_non_intrusive_non_slow():
-    """fast 跑所有非侵入、非 slow 用例；侵入与 100 条大数据留给夜间/完整回归。"""
+    """fast 跑所有非侵入、非 slow 用例（含 no_app）；侵入与 slow 留给夜间/完整回归。"""
     safe = ["tests/a.py::a1", "tests/a.py::a2"]
     intrusive = ["tests/b.py::b1"]
-    slow = ["tests/f.py::f1"]
+    slow = ["tests/f.py::f1", "tests/g.py::g2"]
     regress_ui = ["tests/c.py::c1"]
     api = ["tests/d.py::d1"]
     meta = ["tests/e.py::e1"]
-    all_nodeids = safe + intrusive + slow + regress_ui + api + meta
+    no_app_all = ["tests/g.py::g1", "tests/g.py::g2"]
+    no_app_safe = ["tests/g.py::g1"]
+    all_nodeids = safe + intrusive + slow + regress_ui + api + meta + ["tests/g.py::g1"]
 
     plan = coordinator.make_plan(
-        "fast", safe, intrusive, regress_ui, api, meta, 3, all_nodeids, slow=slow)
+        "fast", safe, intrusive, regress_ui, api, meta, 3, all_nodeids,
+        slow=slow, no_app_all=no_app_all, no_app_safe=no_app_safe,
+    )
     got = set(plan["api"]) | set(plan["meta"])
     for shard in plan["app_shards"]:
         got |= set(shard)
     assert got == set(all_nodeids) - set(intrusive) - set(slow)
     assert plan["exclusive"] == []
-    assert plan["api"] == api and plan["meta"] == meta
+    assert plan["api"] == api + ["tests/g.py::g1"]
+    assert plan["meta"] == meta
 
 
 def test_make_plan_deep_covers_intrusive_and_slow():
@@ -135,22 +164,72 @@ def test_make_plan_fast_rejects_missing_case():
 
 
 def test_make_target_plan_splits_ui_api_meta():
-    """targeted 计划：只跑选中项，一个 UI shard + API/meta worker，不做全集覆盖断言。"""
+    """targeted 计划：优先级 meta > API_FILES > no_app > UI；no_app 走 api worker，不做全集覆盖断言。"""
+    meta_id = "tests/xhan_helper/test_manifest.py::test_suite_inventory"
+    journey = "tests/xhan_helper/test_agent_journeys.py::j1"
+    no_app = "tests/xhan_helper/test_nightly.py::test_x"
     nodeids = [
         "tests/xhan_helper/test_a.py::t1",
         "tests/xhan_helper/test_b.py::t2",
-        "tests/xhan_helper/test_agent_journeys.py::j1",
-        "tests/xhan_helper/test_manifest.py::test_suite_inventory",
+        journey,
+        meta_id,
+        no_app,
     ]
     plan = coordinator.make_target_plan(
         nodeids, api_files={"test_agent_journeys.py"},
-        meta_ids={"tests/xhan_helper/test_manifest.py::test_suite_inventory"},
+        meta_ids={meta_id},
+        no_app_ids={no_app, meta_id, journey},
     )
     assert plan["app_shards"] == [["tests/xhan_helper/test_a.py::t1",
                                    "tests/xhan_helper/test_b.py::t2"]]
-    assert plan["api"] == ["tests/xhan_helper/test_agent_journeys.py::j1"]
-    assert plan["meta"] == ["tests/xhan_helper/test_manifest.py::test_suite_inventory"]
+    assert plan["api"] == [journey, no_app]
+    assert plan["meta"] == [meta_id]
     assert plan["exclusive"] == []
+
+
+def test_collect_classes_keeps_no_app_out_of_regress_ui_and_api_wins_intersection(monkeypatch):
+    """no_app 不进 regress_ui；同时是 API_FILES 的节点只归 api，不重复进 no_app。"""
+    journey = "tests/xhan_helper/test_agent_journeys.py::j1"
+    meta = "tests/xhan_helper/test_manifest.py::test_suite_inventory"
+    ui = "tests/xhan_helper/test_ui.py::u1"
+    session_api = "tests/xhan_helper/test_session.py::test_private_image_not_exposed_by_public_url"
+    noapp = "tests/xhan_helper/test_nightly.py::test_x"
+
+    def fake_collect(tests_dir, markexpr=None):
+        return {
+            None: [ui, journey, meta, session_api, noapp],
+            "intrusive": [],
+            "intrusive and not regress": [],
+            "regress and not intrusive": [journey, ui, meta, session_api],
+            "no_app": [journey, noapp, meta, session_api],
+            "no_app and not regress": [journey, noapp],
+            "not regress and not intrusive and not no_app": [],
+        }[markexpr]
+
+    monkeypatch.setattr(coordinator.inventory, "collect", fake_collect)
+    safe, intrusive, regress_ui, api, metas, no_app_all, no_app_safe = \
+        coordinator.collect_classes("regress")
+
+    assert safe == [] and intrusive == []
+    assert api == [journey] and metas == [meta]
+    assert no_app_all == [noapp, session_api]
+    assert no_app_safe == [noapp]
+    assert regress_ui == [ui]
+
+
+def test_default_test_timeout_by_mode():
+    """regress/deep/targeted/ship/intrusive 默认 300s；safe/fast 180s；显式 env 优先。"""
+    for mode in ("regress", "deep", "targeted", "ship", "intrusive"):
+        env = {}
+        coordinator.apply_test_timeout(env, mode)
+        assert env["XHAN_UITEST_TEST_TIMEOUT"] == "300", mode
+    for mode in ("safe", "fast"):
+        env = {}
+        coordinator.apply_test_timeout(env, mode)
+        assert env["XHAN_UITEST_TEST_TIMEOUT"] == "180", mode
+    env = {"XHAN_UITEST_TEST_TIMEOUT": "42"}
+    coordinator.apply_test_timeout(env, "regress")
+    assert env["XHAN_UITEST_TEST_TIMEOUT"] == "42"
 
 
 def test_inventory_new_nodeids_and_only_validation(tmp_path):
@@ -265,6 +344,7 @@ def test_targeted_main_manifest_and_env(tmp_path, monkeypatch):
     assert coordinator.main() == 0
     assert (tmp_path / ".opencode/uitest/tmp").is_dir(), "应只重置隔离的 ROOT 临时目录"
     assert seen_env.get("XHAN_UITEST_TARGETED") == "1"
+    assert seen_env.get("XHAN_UITEST_TEST_TIMEOUT") == "300"
     run_dirs = list(out.glob("*-parallel"))
     assert len(run_dirs) == 1
     plan = json.loads((run_dirs[0] / "plan.json").read_text(encoding="utf-8"))

@@ -166,7 +166,7 @@ CREATE TABLE daemon_state (
   worktree       TEXT NOT NULL,
   started_at     REAL NOT NULL,
   version        INTEGER NOT NULL,
-  state          TEXT NOT NULL,     -- starting / waiting_gate / waiting_resource / waiting_user / idle / running / stopping
+  state          TEXT NOT NULL,     -- starting / waiting_gate / waiting_resource / idle / running / stopping
   current_job    TEXT NOT NULL DEFAULT '',
   resource_json  TEXT NOT NULL DEFAULT '',  -- 最近一次负载探针快照 + 阻塞原因
   updated_at     REAL NOT NULL DEFAULT 0,   -- 心跳（每 5s 更新，崩溃检测用）
@@ -202,7 +202,7 @@ CREATE INDEX idx_daemon_events_at ON daemon_events(at);
 | 组件 | 形态 / 生命周期 | 输入 → 输出 | 职责 |
 |---|---|---|---|
 | `uitestd`（wrapper） | 短命 shell 进程：每次 CLI 命令一个 | argv → `exec python3 -m uitest.drivers.uitestd` | 设 `PYTHONPATH` 到 `uitest/..`，不处理业务 |
-| `drivers/uitestd.py`（CLI 前端） | 短命 Python 进程 | 命令/参数 → stdout / exit code | 参数校验、daemon 活性探测、调 `queue_store` 或 `launchctl`；`submit/status/wait/cancel/daemon` |
+| `drivers/uitestd.py`（CLI 前端） | 短命 Python 进程 | 命令/参数 → stdout / exit code | 参数校验、daemon 活性探测、调 `queue_store` 或 `launchctl`；`submit/status/wait/stop/cancel/daemon` |
 | `drivers/queue_store.py` | 库（被 CLI 与 daemon 共同 import） | SQL + 参数 → 行/状态 | 唯一碰 SQLite 的地方：连接参数、建表/`user_version` 迁移、FIFO claim、状态转换、事件、裁剪、恢复 |
 | `drivers/resource_guard.py`（新） | 库（被 daemon import），纯逻辑可单测 | 系统采样 + job 声明 + 历史 profile → 准入决策/档位/slots | 采样内存压力、swapout 速率、load、磁盘；`admit(job, resolved_mode)` 算 `est_mem`、`avail`、`effective_slots`；运行中 red 检测；不自己跑进程 |
 | `queue.db`（SQLite，WAL） | 用户目录下的单文件 | — | 队列源真相：`jobs` / `job_events` / `job_metrics` / `resource_profiles` / `daemon_state`；多进程读写靠 WAL + `busy_timeout` |
@@ -478,13 +478,17 @@ uitestd wait job-... [--timeout SEC] [--json]
 - 退出码映射见上；`--json` 输出最终 job 对象（含 `result.report`）。
 - `submit --wait` 复用同一实现。
 
-### 3.4 `cancel`
+### 3.4 `cancel` / `stop`
 
 ```bash
+uitestd stop [--force]            # 不用查 id：取消当前运行中的 job（最多一个 running）
 uitestd cancel job-... [--force]
 ```
 
-- `queued`：事务内 `UPDATE status='canceled', finished_at=..., rc=143` + event，退出 0。
+- `stop`：`QueueStore.cancel_running()` 在单事务里查所有 running job 并写 `cancel_requested`（避免
+  查询/取消之间的终态竞态；`--force` 立即 SIGKILL）；无 running 时退出 2 并报
+  `error: 当前没有运行中的 job`；`--json` 固定输出 `{"canceled": [payload...]}`（无 running 时为
+  `{"canceled": [], "error": ...}`）。`submit` 的非 JSON 输出会在 stderr 提示 `uitestd stop`。
 - `running`：事务内 `UPDATE cancel_requested=1` + event；daemon 0.5s 轮询发现后向子进程组发
   `SIGTERM`，等 15s 仍未退则 `SIGKILL` 整组（`--force` 立即 SIGKILL）；结束后由 daemon 走
   清理钩子（§4.4），状态置 `canceled`。
@@ -558,9 +562,6 @@ while not stopping:
         stop.wait(1.0); continue
     job = None
     for cand in cands:
-        if needs_user_idle(cand.mode) and hid_idle_seconds() < IDLE_MIN:
-            mark_waiting_user(cand)           # 队头/侵入任务被用户在场挡住；不 claim，继续看后面
-            continue
         resolved_mode = cand.mode
         if cand.mode == "auto":               # auto 准入前解析：deep/regress 资源模板不同，skip 不占设备
             resolved_mode = resolve_nightly(cand.worktree)
@@ -573,7 +574,7 @@ while not stopping:
         job, job_decision = cand, decision
         break
     if job is None:
-        state_waiting(...)                    # waiting_user 或 waiting_resource；job 都保持 queued
+        state_waiting(...)                    # waiting_resource；job 保持 queued
         stop.wait(2.0); continue
     claimed = store.claim(job.id, resolved_mode=resolved_mode, decision=job_decision)
                                               # BEGIN IMMEDIATE + UPDATE ... WHERE status='queued' + event
@@ -871,9 +872,8 @@ for slots in candidates（从大到小）:
 
 #### 4.8.5 用户活动与配置
 
-- **用户活动**：安全档（fast/safe）后台可跑，不要求用户离开；用户开重任务导致内存/swap 进入
-  yellow/red 时自动降 slot 或等待/抢占让路。侵入档（exclusive）仍由现有 `HIDIdleTime` 守卫：
-  开跑前等空闲 5s、用户回来暂停并等空闲重跑同一条；ResourceGuard 是叠加的内存/CPU 保护。
+- **用户活动（2026-12-22 已移除）**：测试/daemon 不再读取 `HIDIdleTime`，不按用户活动等待、暂停、
+  跳过或重跑；侵入用例直接跑，要中止由用户显式执行 `uitestd stop`。ResourceGuard 只做内存/CPU/磁盘保护。
 - **coordinator 回报**：`<run_dir>/plan.json`（与 `slugs.json` 同时机写入，provision 前）记录
   `{"slots": effective_slots, "safe_shards": 2, "safe_cases": 224, "exclusive_cases": 0,
   "api_cases": 8, "nodeids": 234}`；daemon 记入 job metrics/events。v1 先整 job 峰值；以后要更细
@@ -890,7 +890,7 @@ for slots in candidates（从大到小）:
 ### 4.9 调度策略与公平性（2026-12-15 已拍）
 
 **默认严格 FIFO**：`ORDER BY created_at, id`，不按 worktree 轮流、不抢占、无 fast 快车道；
-排在前面的 job 永远先于后面的 job（除下面唯一的 `waiting_user` 例外）。
+排在前面的 job 永远先于后面的 job（已无 `waiting_user` 例外）。
 
 #### 4.9.1 queued 去重（3.2 A）
 - `submit` 在 `BEGIN IMMEDIATE` 里先查 `SELECT id FROM jobs WHERE worktree=? AND mode=?
@@ -900,31 +900,10 @@ for slots in candidates（从大到小）:
   - `running` 的 job 不参与去重（同一 worktree 代码改了可以再排一轮，等前面跑完）；不同 worktree
     或不同 mode 互不影响；`--auto` 与其他 mode 按原始 `mode` 字符串区分。
 
-#### 4.9.2 用户在场策略（3.3 A）
-- 不新增整单 `requires_idle` 拦截：`ship/regress` 照常认领，先跑 safe 分片（后台、不碰鼠标），
-  再 exclusive drain；exclusive 里的侵入用例继续走现有 `HIDIdleTime` 守卫（等空闲/暂停重跑/跳过）。
-- ResourceGuard 叠加保护内存/CPU；用户在场不构成全局禁止条件。
-
-#### 4.9.3 唯一例外：`waiting_user` 队头可被非侵入任务越过
-- `needs_user_idle(mode)`：`intrusive` = true、`deep` = true；`safe/fast/ship/regress` 在**队头认领阶段**
-  为 false（它们能先跑非侵入部分；内部 exclusive 的 idle 守卫不变）。
-- 调度器按 FIFO 扫描 queued 列表：
-  1. 候选需要用户空闲且 `HIDIdleTime < 5s`（`IDLE_MIN`，读不到 idle 时记 warning 并按现有 conftest
-     约定放行，避免饿死）→ 该候选标 `waiting_user`，**不 claim**，继续看后面的候选；
-  2. 后续候选不要求用户空闲（通常是其他 worktree 的 `fast/safe/ship/regress`）且通过 ResourceGuard
-     准入 → 可以 claim 执行；
-  3. 用户离开（idle ≥5s）后队头候选恢复 eligible；当前正在跑的非侵入 job 跑完后，下一轮从队头
-     重新扫描，**原队头优先**（不会因为被越过过就丢位置；也不会被连续提交的 fast 饿死）。
-- **例外边界**：
-  - ResourceGuard red / 磁盘不足 / load block 是系统级阻塞 → 整个队列等待，不做越过；
-  - 屏幕锁定（`screen_locked`）对所有 UI 作业都是阻塞 → 全部等待；
-  - 越过只改变「谁先占设备」，不改 job 顺序/`created_at`；`waiting_user` 等待不计入 job 超时；
-  - `status` 显示 `J-xxx queued waiting_user (idle 3s < 5s)`；进入等待写一次 `job_events`/日志，
-    不每 2s 刷屏；`daemon_state.state='waiting_user'` 时 `resource_json` 带原因。
-- **已知边界（v1 不改）**：`--ship/--regress` 跑到 exclusive 阶段时用户回来，现有 conftest 的
-  暂停/等待逻辑仍占着 gate（最长 2h），期间队列被堵；`--deep` 的 15 条 slow 非侵入与 29 条
-  intrusive 仍打包在一个 exclusive 作业里（整单 `deep` 按 needs_user_idle 等空闲）。以后有痛点
-  再把 exclusive 段拆成可释放设备的独立阶段 / 把 deep 的 slow 先单独跑。
+#### 4.9.2 用户在场 / 显式中止（2026-12-22 变更）
+- 不检测用户活动、不设 `waiting_user` 门；`intrusive/deep/ship/regress` 与其他 mode 一样按 FIFO 认领。
+- 用户在跑中要终止作业：`uitestd stop [--force]` 取消当前 running job（见 §3.4）；提醒用户提前
+  明确说是否移交电脑。屏幕锁定（`screen_locked`）仍是系统级等待条件。
 
 ### 4.10 失败与重试语义（2026-12-15 已拍）
 
@@ -940,14 +919,13 @@ for slots in candidates（从大到小）:
 | `safe` / `fast` | ~6m | **1800**（30 分钟） |
 | `ship` | ~8–10m | **3600**（1 小时） |
 | `intrusive` | ~15m | **3600**（1 小时） |
-| `deep` | ~16–17m（可能等/暂停用户回来，最长 2h） | **14400**（4 小时） |
-| `regress` | ~20–25m（同上） | **14400**（4 小时） |
+| `deep` | ~16–17m | **14400**（4 小时） |
+| `regress` | ~20–25m | **14400**（4 小时） |
 
 - 实现在 `<config>.timeout_seconds`（见 §4.11 配置边界，可改）；单 job `submit --timeout SEC` 覆盖；
   环境变量 `XHAN_UITEST_QUEUE_TIMEOUT` 作为测试/临时覆盖；优先级：`--timeout` > 环境变量 >
   `config.timeout_seconds[mode]` > 上表内置默认。
-- 超时从 **claim/`started_at`** 起算；`waiting_user` / `waiting_resource` 排队等待不计入；
-  job 内部 exclusive 等用户空闲/暂停仍计入（所以 deep/regress 留 4h）。
+- 超时从 **claim/`started_at`** 起算；`waiting_resource` 排队等待不计入；deep/regress 保留 4h 上限。
 - 超时到达走 §4.4 信号链杀进程组 + 清理，终态 `timeout`、`rc=1`（`wait` 退出 1）。
 
 #### 4.10.3 其余规则（4.3 ok）
@@ -1091,7 +1069,7 @@ app 专属 mode/超时/模板校验、官方 `supported_apps` 白名单放开。
 daemon: running  pid=12345  state=idle  code=feat/uitest@f1df0a53
 config: v1 ok   TCC: ok   preflight: ok   last_unclean_exit: none
 queue:
-  J-102  queued  waiting_user (idle 3s < 5s)   2m ago   fast @ feat-a
+  J-102  queued  (前面 1 个)                   2m ago   fast @ feat-a
   J-103  queued  (前面 1 个)                    1m ago   ship @ feat-b
 recent:
   J-101  succeeded  6m12s  fast @ main   report=.../report.html
@@ -1238,10 +1216,10 @@ daemon / ResourceGuard
 
 #### 4.14.3 上线前验收 Gate
 - `make ci` + 新增单测（`queue_store` / `resource_guard` / `uitestd` / `coordinator`）全绿；
-  fake runner 集成覆盖串行/取消/超时/抢占/重启恢复/去重/`waiting_user`；
+  fake runner 集成覆盖串行/取消/`stop`/超时/抢占/重启恢复/去重；
 - `daemon install` 前置检查全绿 + TCC 探针通过；launchd 重启/登录后自动拉起；
 - 真机 `submit --fast --wait` 通过并产出 report；`logs`/`report`/`status --json` 可用；
-- 连提两个 fast：第二个 queued、时间不重叠；`waiting_user` 越过、queued 去重/`--allow-duplicate` 验证；
+- 连提两个 fast：第二个 queued、时间不重叠；queued 去重/`--allow-duplicate` 验证；`uitestd stop` 取消当前 running job；
 - 运行中 `cancel`/超时 kill：`--doctor` 无残留，daemon 兜底删 slots + slug 数据根；
 - 旧 worktree 缺 `QUEUE_CONTRACT.json` 被 submit 拒绝；`uninstall` 后 direct 跑恢复；重装 queued 继续；
   `--purge` 非空拒绝/`--force` 清空；
@@ -1259,7 +1237,7 @@ daemon / ResourceGuard
 | `client/xHelper/scripts/uitest/uitestd`（新） | bash 包装：`PYTHONPATH=$SCRIPT_DIR/.. exec python3 -m uitest.drivers.uitestd "$@"` |
 | `drivers/queue_store.py`（新） | SQLite 队列仓储：建表 / `PRAGMA user_version` 迁移 / enqueue / claim / update / cancel / list / prune / recover / `job_metrics` / `resource_profiles` 读写；标准 SQL，无 daemon 依赖，可单测 |
 | `drivers/resource_guard.py`（新） | 资源模型：mode 模板合并、系统采样（memory_pressure/vm_stat/getloadavg/disk）、profile 估值、`admit()` 准入与 `effective_slots`、迟滞/red 检测；注入 sampler/clock 纯逻辑可单测 |
-| `drivers/uitestd.py`（新） | CLI 解析、submit（queued 去重）/status/wait/cancel/daemon 子命令、serve 循环（FIFO + `waiting_user` 越过）、子进程管理、plist 生成/launchctl 调用、日志解析、**环境白名单/`daemon.env`/前置检查/TCC 探针** |
+| `drivers/uitestd.py`（新） | CLI 解析、submit（queued 去重）/status/wait/stop/cancel/daemon 子命令、serve 循环（严格 FIFO）、子进程管理、plist 生成/launchctl 调用、日志解析、**环境白名单/`daemon.env`/前置检查/TCC 探针** |
 | `client/xHelper/scripts/uitest/QUEUE_CONTRACT.json`（新） | 纯 JSON 清单 `{contract:1, app_id, runner}`；`submit` 校验契约/支持 app/runner 路径（不执行 worktree 代码），并把 `app_id/runner` 快照进 job |
 | `run_parallel.sh` | 文件顶部守卫：非队列子进程且 daemon 存活 → 报错退出 2 并给 submit 提示；`--plan-only` 放行 |
 | `drivers/coordinator.py` | ① 见 `XHAN_UITEST_QUEUE_JOB` 时跳过 `gate` 获取（锁由 daemon 持有）；② 提前写 `<run_dir>/slugs.json` 与 `<run_dir>/plan.json`；③ 支持 daemon 传入的 `--slots`（effective_slots）；④ SIGTERM 处理器让 `finally` 清理跑完 |
@@ -1313,7 +1291,7 @@ daemon / ResourceGuard
 - plist 内容（label、ProgramArguments 绝对路径、日志路径、KeepAlive/RunAtLoad）；
 - wait 轮询退出码映射（succeeded=0 / failed=1 / canceled=3 / timeout=124）；
 - 失败/超时语义：mode 超时默认表与 `--timeout`/env/config 优先级；超时从 started_at 起算、
-  waiting_user/waiting_resource 不计；daemon 重启后 running 标 interrupted 且不自动重排、queued 保留；
+  waiting_resource 不计；daemon 重启后 running 标 interrupted 且不自动重排、queued 保留；
   测试失败/构建失败不自动重排；cleanup 失败写事件不改终态；终态 rc 约定（timeout=1/canceled=143/interrupted=3）；
 - 轮询/事件循环（注入短 poll 间隔 + fake runner）：空闲 1s 内认领新提交；运行中看到
   `cancel_requested` 后 0.5s 内发信号；总超时按 `started_at` 计（排队时间不计入）；
@@ -1331,9 +1309,8 @@ daemon / ResourceGuard
   `job_metrics`/`resource_profiles` 与 `jobs` 保留裁剪互不影响、coordinator `plan.json` 进入 metrics/events；
 - 调度策略（fake job/clock/idle）：严格 FIFO 顺序（无优先级/插队）；同 worktree+mode queued 去重
   返回原 id 且不 INSERT、`--allow-duplicate` 新建、running 不去重、不同 worktree/mode 不去重；
-  用户在场时 `intrusive/deep` 队头标 `waiting_user` 不 claim，后面的非侵入 job 可跑；用户空闲后
-  原队头在下一轮优先；resource red/disk/load 阻塞时不越过；屏幕锁全等；idle 读不到按 warning 放行；
-  `waiting_user` 不计超时、状态/事件只写一次；
+  无用户空闲检测、无 `waiting_user` 门；resource red/disk/load 阻塞时不越过；屏幕锁全等；
+  `uitestd stop` 无 running 退出 2、有 running 取消当前 job 并清理；
 - fake runner 集成：daemon 串行执行两个 sleep 作业（时间戳不重叠）、取消运行中进程组
   （含 coordinator 的 SIGTERM→finally 清理路径）、job 超时 kill、daemon 重启把 running
   标 interrupted 并保留 queued、第二 daemon 拒绝；
@@ -1377,8 +1354,8 @@ daemon / ResourceGuard
       `QUEUE_CONTRACT.json` 被 submit 拒绝并提示合并 main；未知 app_id/非法 runner 也被拒绝。
 - [ ] 超时按 mode 生效（例如 fast 超 30m 被杀为 timeout/rc=1）；daemon 重启中断的 job 显示
       `interrupted` 且不会自己再跑（queued 后面的照常继续）。
-- [ ] 用户在场时提交 `intrusive`/`deep` + 另一个 worktree 的 `fast`：intrusive/deep 显示
-      `waiting_user`，fast 先跑；用户离开/空闲后原队头优先执行；同 worktree+mode 重复 submit 返回同一个
+- [ ] 提交 `intrusive`/`deep` + 另一个 worktree 的 `fast`：按 FIFO 执行，无 `waiting_user`；
+      运行中 `uitestd stop` 取消当前 job 并清理；同 worktree+mode 重复 submit 返回同一个
       job id，`--allow-duplicate` 可再排一份。
 - [ ] `daemon install` 的前置检查在本机全绿（PATH 工具、签名身份、Aqua、屏幕、TCC）；从 launchd 起的
       daemon 实跑一条 AX 点击 + 截图 + System Events Esc 探针确认 TCC 权限归属；锁屏时队列等待解锁；
@@ -1429,8 +1406,8 @@ daemon / ResourceGuard
 
 3. **失败与重试语义（2026-12-15）**：daemon 中断标 `interrupted` 不自动重排；超时按 mode 收紧
    （fast/safe 30m、ship/intrusive 1h、deep/regress 4h，可由配置覆盖）；队列层不自动重跑测试失败。
-4. **调度策略（2026-12-15）**：严格 FIFO；queued 同 worktree+mode 去重；`waiting_user` 队头可被
-   非侵入任务越过的唯一例外；用户在场语义保持现状。
+4. **调度策略（2026-12-15）**：严格 FIFO；queued 同 worktree+mode 去重；2026-12-22 起已移除
+   `waiting_user` 与全部用户活动检测，显式中止走 `uitestd stop`。
 5. **配置边界与升级（2026-12-15）**：daemon 全局 `config.json`（按 `apps.xhanHelper` 分组；可 reload）
    + worktree `uitest.json` 执行参数（submit 快照 `slots`/`retry_failed`）；升级拒绝 running job
    （`--force` 取消后重启）；schema 迁移先备份、forward-only；worktree 需 `QUEUE_CONTRACT.json` 清单（contract/app_id/runner）；
@@ -1488,7 +1465,7 @@ daemon / ResourceGuard
       `uninstall --purge` 非空队列拒绝（exit 3）。
     - **未执行/未验的真机项**：`uninstall --purge --force` 会删 state 目录与 helper（丢 TCC 授权），
       破坏性路径只用 fake launchctl 单测覆盖，未在真机真实 state 上执行；Mac 重启后自动启动沿用 launchd
-      RunAtLoad/KeepAlive，由 kill -9 自动拉起间接验证（未真正 reboot）；`waiting_user` 越过、red 抢占、
+      RunAtLoad/KeepAlive，由 kill -9 自动拉起间接验证（未真正 reboot）；red 抢占、
       `run_nightly.sh --auto` 真机长任务未额外触发（分别由 fake sampler / fake runner / fake nightly 单测覆盖）。
     - **本地环境注意**：daemon 不继承调用者 shell 环境，`server/.env` 必须包含后端必需的
       `LLM_API_KEY` / `EMBEDDING_API_KEY`（按需 `DOUBAO_VOICE_API_KEY`）；本机这三个键原先只在 shell 环境里，
@@ -1511,8 +1488,8 @@ daemon / ResourceGuard
 - 运行环境：LaunchAgent 只带白名单 env（固定 PATH 含 `/opt/homebrew/bin`）+ 可选非敏感 `daemon.env`；
   密钥仅 worktree `server/.env`/Keychain；`daemon install` 做 PATH/签名/Aqua/锁屏/TCC 前置检查；
   TCC 授权归属（helper）实现前先真机探针。
-- 调度：严格 FIFO；同 worktree+mode queued 去重（`--allow-duplicate` 可绕过）；唯一例外是
-  `intrusive/deep` 队头等用户空闲时标 `waiting_user`，后面的非侵入 job 可先跑。
+- 调度：严格 FIFO；同 worktree+mode queued 去重（`--allow-duplicate` 可绕过）；无 `waiting_user` 门。
+  中止当前运行 job 用 `uitestd stop [--force]`（不用查 id）。
 - 失败/超时：中断不自动重排；队列超时按 mode（fast/safe 30m、ship/intrusive 1h、deep/regress 4h）；
 - 数据生命周期：job/日志 100、daemon_events 200、迁移备份 3、报告每 worktree 最新 1 份（`latest` 软链）；
   daemon 兜底删 `run_dir/slots`+slug 数据根/日志根/CEF 启动克隆/url_fetcher；每分支工作区默认 4G 预算
@@ -1559,3 +1536,8 @@ daemon / ResourceGuard
   子孙；`build_instance.sh` 调用 `xcodebuild -jobs`（≤12GB 并发减半，`XHAN_UITEST_XCODE_JOBS`）；
   `test_uitestd._env` 清理外层继承的队列/锁/模式标记，`test_targeted_main_manifest_and_env`
   隔离 `ROOT` 防清共享分支 tmp。详见 `docs/bugs/097-uitest-fast-tmpdir-memory-guard.md`。
+
+- 2026-12-22（移除 HIDIdleTime 看门狗与用户空闲门）：删除 `drivers/user_idle.py`、
+  `daemon.waiting_user` 门与 `hid_idle_fn`、`run_nightly.sh` 等空闲、conftest 的运行中暂停/跳过/重跑与
+  侵入开跑前空闲守卫；新增 `uitestd stop [--force]`（取消当前 running job，不用查 id，`--json` 与
+  无 running 退出 2），`submit` 非 JSON 输出 stderr 提示中止命令，测试提示蒙版副标题指向该命令。

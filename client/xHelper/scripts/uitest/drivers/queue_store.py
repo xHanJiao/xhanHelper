@@ -562,6 +562,27 @@ class QueueStore:
             out = conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
             return dict(out)
 
+    def cancel_running(self, *, force: bool = False, now: float | None = None) -> list[dict]:
+        """单事务给所有 running job 写 cancel_requested（stop 命令用，避免查询/取消竞态）。"""
+        ts = time.time() if now is None else float(now)
+        results: list[dict] = []
+        with self.transaction() as conn:
+            rows = conn.execute(
+                "SELECT * FROM jobs WHERE status='running' ORDER BY created_at, id"
+            ).fetchall()
+            for row in rows:
+                mark = 2 if force else max(1, int(row["cancel_requested"]))
+                conn.execute(
+                    "UPDATE jobs SET cancel_requested=? WHERE id=? AND status='running'",
+                    (mark, row["id"]),
+                )
+                self._event(conn, row["id"], "cancel_requested",
+                            "force" if force else "", at=ts)
+                out = conn.execute("SELECT * FROM jobs WHERE id=?", (row["id"],)).fetchone()
+                if out is not None:
+                    results.append(dict(out))
+        return results
+
     def finish(self, job_id: str, status: str, *, rc: int, error: str = "",
                run_dir: str | None = None, report: str | None = None,
                message: str = "", now: float | None = None) -> bool:

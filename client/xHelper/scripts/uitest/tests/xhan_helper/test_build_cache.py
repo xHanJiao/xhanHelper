@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import pytest
 import os
 import subprocess
 import time
 from pathlib import Path
 
 from uitest.targets.xhan_helper import build_cache
+
+
+pytestmark = pytest.mark.no_app
 
 
 def _repo(tmp_path: Path) -> Path:

@@ -1,6 +1,6 @@
 # 后台 UI 测试（P0a 探针 / P0a.5 多实例 / P0b bridge + CDP / P0c 原生 UI / P1 验收门 / P2 自起后端 / P2.2 基线回归 / 并行门）
 
-> **先看 [`CASES.md`](CASES.md)**：323 条用例的中文说明、标记和单跑命令。
+> **先看 [`CASES.md`](CASES.md)**：326 个用例函数（收集 364 条）的中文说明、标记和单跑命令。
 > 本 README 讲运行方式、安全边界和实现细节。
 >
 > **所有 UI 门统一走设备队列**：`client/xHelper/scripts/uitest/uitestd submit --worktree . --<档位> --wait`；
@@ -13,8 +13,8 @@ uitest/
 ├── run_uitest.sh            # 单实例验收门（CI/构建/起后端），未来独立时留在这里
 ├── run_parallel.sh          # 并行门入口（协调器）：一次构建 + N 个 App slot
 ├── queue_guard.sh           # 设备队列守卫（daemon 活跃时拒绝直接跑旧入口）
-├── run_nightly.sh           # 睡前手动入口：等空闲 + 按白天 fast 结果选档（daemon 活跃时提交队列）
-├── uitestd                  # 设备队列 CLI/daemon 薄入口（submit/status/wait/cancel/logs/report/daemon/serve）
+├── run_nightly.sh           # 睡前手动入口：按白天 fast 结果选档（daemon 活跃时提交队列）
+├── uitestd                  # 设备队列 CLI/daemon 薄入口（submit/status/wait/stop/cancel/logs/report/daemon/serve）
 ├── QUEUE_CONTRACT.json      # worktree 队列契约清单（contract=1 / app_id / runner）
 ├── uitest.json              # 并行门默认配置（app_slots / fast_app_slots / retry_failed）
 ├── protocol/                # 桥协议版本与信封校验
@@ -62,16 +62,21 @@ client/xHelper/scripts/uitest/uitestd submit --worktree . --fast --wait --json
   不要每个 worktree 各跑一遍。
 - **fast 不跑代码门**：它只构建 App + 跑 UI；`make ci` / `ci-frontend` / `swift test`
   由 pre-push 钩子或完整 `--regress` 守。
-- **夜间选档**：`run_nightly.sh` 等硬件空闲 5 分钟；如果最新 `--fast` 标记是绿且之后
-  源码没改，只跑 `--deep`（fast 不跑的侵入 + slow）；fast 红则跳过；没有标记/源码变了
+- **夜间选档**：`run_nightly.sh` 立即按最新 `--fast` 标记选档；标记绿且之后源码没改，
+  只跑 `--deep`（fast 不跑的侵入 + slow）；fast 红则跳过；没有标记/源码变了
   才跑完整 `--regress`。不装 cron，只有用户明确说“跑夜间回归”时才执行。
 - **构建一次**：基准 slug 构建 → `cp -Rc` 克隆到每个 slot → 改 `CFBundleIdentifier` →
   重签 → `--test-instance <slot>` 启动；每个 slot 有独立数据根、后端、SQLite、端口段。
 - **失败重跑**：JUnit 里的失败 nodeid 只在一个 slot 里重跑一次（`retry_failed`，`--retry 0`
   可关）。重跑只用于诊断：首跑失败、重跑通过仍记 `flaky`（按失败算），JUnit 保留第一次
   `<failure>`，门保持红；报告同时展示第一次失败和重跑结果。
-- **超时安全网**：单测 180s（`--regress` / `--deep` 300s，`XHAN_UITEST_TEST_TIMEOUT` 可覆盖）
-  由 `pytest-timeout` 兜底；超时按失败算、不重跑，JUnit 保留 `<failure>`，报告标 `timeout`。
+- **非 UI 用例不占 App slot**：标 `no_app` 的纯逻辑 / API 契约用例由 `api` worker
+  （`--no-app --fake-llm --own-server`）执行。当前 `--safe` / `--ship` api 206 条、
+  `--fast` / `--regress` api 215 条（含 8 条 API 旅程）；`test_ui_contracts.py` 2 条
+  AX/桥契约仍留 UI 分片。`--fast` 对 no_app 同样应用 slow 过滤。
+- **超时安全网**：单测 180s（`--regress` / `--deep` / `--targeted` / `--ship` /
+  `--intrusive` 300s，`XHAN_UITEST_TEST_TIMEOUT` 可覆盖）由 `pytest-timeout` 兜底；
+  超时按失败算、不重跑，JUnit 保留 `<failure>`，报告标 `timeout`。
   作业级 30 分钟硬上限（`--job-timeout`，默认 1800s）由协调器杀整个进程组，覆盖插件管不了的
   C 层/测试外卡死；作业超时 rc=1、同样不重跑。
 - **状态基线（Phase B：自动归位 + 闸）**：每条 UI 用例 setup 后 / call 结束各拍一次
@@ -121,6 +126,7 @@ $UITESTD submit --worktree . --fast  # 提交整档作业，立刻打印 job id�
 $UITESTD submit --worktree . --fast --wait --json
 $UITESTD status [JOB_ID] [--history N] [--json]
 $UITESTD wait JOB_ID [--timeout SEC] [--json]
+$UITESTD stop [--force]              # 取消当前运行中的 job（不用查 id）
 $UITESTD cancel JOB_ID [--force]
 $UITESTD logs JOB_ID [--tail N] [--follow]
 $UITESTD report JOB_ID [--open]
@@ -147,8 +153,8 @@ $UITESTD daemon uninstall [--force] [--purge]
   打印 helper 路径与系统设置链接：在「系统设置 → 隐私与安全性」给该 helper 一次性授予 **辅助功能**、
   **屏幕录制**，并在首次自动化弹窗/「自动化」里允许 **System Events**，然后重跑 `daemon install`。
   锁屏时队列等待 `waiting_resource: screen_locked`；每 job 由 `run_uitest.sh` 自起 `caffeinate`。
-- **调度/资源**：daemon 持 `daemon`+`gate` 锁；严格 FIFO；`intrusive/deep` 队头用户在用时标
-  `waiting_user`，后续 `fast/safe/ship/regress` 可先跑（用户空闲后原队头优先）；ResourceGuard 每 2s 采样
+- **调度/资源**：daemon 持 `daemon`+`gate` 锁；严格 FIFO（没有用户空闲门/跳过队头）；
+  要中止当前运行作业用 `uitestd stop`；ResourceGuard 每 2s 采样
   `memory_pressure -Q` / `vm_stat` swapout / load / disk，green/yellow/red 档位 + 历史 p90/recent_peak 做内存
   fit、yellow 降 1 slot、运行中 red 抢占重排（最多 3 次；抢占/准入原因写触发阈值与 mem/swap/load 样本）；
   构建期（worker 开跑前）忽略 swapout 抢占、仅 `mem_free < 8%` 极端不足判 red，worker 开跑后恢复全阈值；
@@ -182,11 +188,14 @@ $UITESTD daemon uninstall [--force] [--purge]
 
 ### 什么时候跑哪一档
 
-- **worktree 开发完成**：`client/xHelper/scripts/uitest/uitestd submit --worktree . --new --wait`
-  （或 `--only <nodeid>`；targeted 只支持 `--slots 1`）只跑本 worktree 新增/指定用例；合并到 release
-  分支后再用 `--regress` 做总体回归（即使只有一个 worktree 也建议先跑子集）。
+- **worktree 开发完成（agent 自动选相关子集，不跑全量）**：按本次 diff 的文件/功能从 `CASES.md`
+  和测试源码挑相关 `--only <nodeid>`（可重复；`--new` 只自动选相对 `main` 新增、不含修改后的旧用例），
+  连同本次新增/修改的测试一起跑；targeted 只支持 `--slots 1`。选子集是 agent 的责任，不要求用户拍板。
+  改到共享核心（启动、聊天 SSE、主布局、协议、队列等）或无法确定覆盖时，agent 自动跑非侵入的
+  `--fast` 兜底；`--regress` / `--ship` 不自动跑，只在用户明确要求或 release/nightly 时使用。
+  合并到 release 分支后再做总体回归（即使只有一个 worktree 也先跑子集）；交付时说明已跑/未跑及风险。
 - **日常 / 提交前**：`--fast`（约 5–6 分钟，安全档，不碰鼠标/前台，可边用电脑边跑）。
-- **需要侵入证据**：用户明确信号 + 离场后 `--intrusive`（约 15 分钟）。
+- **需要侵入证据**：用户明确移交电脑后 `--intrusive`（约 15 分钟）；中途要停用 `uitestd stop`。
 - **夜间补差**：`run_nightly.sh` 在 fast 绿后跑 `--deep`（侵入 + slow，实测约 16–17 分钟）。
 - **完整回归**：只在发布/B10 前、夜间 `run_nightly.sh` / `--regress`（约 25 分钟）；
   它是**设备任务**，进队列串行跑，不是每个 worktree 的日常门。不要把完整门当调试循环，
@@ -195,19 +204,10 @@ $UITESTD daemon uninstall [--force] [--purge]
   “safe 为什么测不了”，写成 `@pytest.mark.intrusive("…")`（`catalog --check` 强制，
   缺理由跑不了），并定期 review 有没有能移回 safe 的。清单、收益账和待执行批次见
   [`docs/design/mac-apps/browser-uitest-harness/intrusive-tier.md`](../../../../docs/design/mac-apps/browser-uitest-harness/intrusive-tier.md)。
-- 判断用户是否离场：
-
-```bash
-python3 client/xHelper/scripts/uitest/drivers/user_idle.py --now   # 0=离场 / 1=在场 / 2=读不到
-```
-
-阈值 `--min`（默认 600 秒）或 `XHAN_UITEST_PRESENCE_IDLE`。**agent 不得自行发起
-侵入档/完整门**；用户在场或没给信号时只跑 `--fast` 或指定分片。
-
-- **跑中用户回来**：侵入用例执行期间每秒检测硬件输入（测试自己的物理注入会先被忽略）；
-  检测到操作就丢弃这一次结果，等电脑空闲后重跑同一条，不判红。`--deep` / `--regress`
-  开跑前最多等 30 分钟、被打断后最多等 2 小时（job 硬超时 4 小时），所以可以边用电脑边跑。
-  `XHAN_UITEST_IDLE_FAKE=interrupt-once` 只用于自测这条路径。
+**agent 不得自行发起侵入档/完整门**；用户没明确移交电脑时只跑安全档、`--fast` 或 `--only` 相关分片；
+`--regress` / `--ship` 仅在用户明确要求或 release/nightly 使用。
+- **显式中止**：测试不再检测用户活动、不会自动暂停/跳过/重跑；跑中要停就执行
+  `client/xHelper/scripts/uitest/uitestd stop`（取消当前 running job，SIGTERM 进程组并清理实例/后端）。
 
 - `--ship` 从**当前 worktree** `go build` 并自起后端（独立 SQLite 测试库：`APP_ENV=test` +
   `XHAN_LOCAL_DATA_ROOT=<报告目录>/backend-data`，`XHAN_DISABLE_BACKGROUND_TASKS=1`）；
@@ -264,8 +264,10 @@ python3 client/xHelper/scripts/uitest/drivers/user_idle.py --now   # 0=离场 / 
 - `targets/xhan_helper/fault_proxy.py`：`--regress` 时 App 连接本地故障代理（测试 API 仍直连
   自起后端）。默认透传；控制口 `POST /__fault` 可按路径注入 500 / 延迟 / 401，`DELETE /__fault`
   清空。SSE 走流式透传，不整包缓冲。种子/故障失败 → exit 3（UI 未验）。
-- `tests/xhan_helper/test_contracts.py`：9 个热点 GET 的顶层字段（`targets/xhan_helper/baseline/api-shapes.json`）、
-  无 token 401、未知路由 404、主窗稳定 identifier（`targets/xhan_helper/baseline/ax.json`，只拦缺失，新增不拦）。
+- `tests/xhan_helper/test_contracts.py`（`no_app`，非 App worker）：9 个热点 GET 的顶层字段
+  （`targets/xhan_helper/baseline/api-shapes.json`）、无 token 401、未知路由 404。
+- `tests/xhan_helper/test_ui_contracts.py`（需要 App，留在 UI 分片）：主窗稳定 identifier
+  （`targets/xhan_helper/baseline/ax.json`，只拦缺失，新增不拦）与桥状态基线字段。
 - `tests/xhan_helper/test_surfaces.py`：账单/书架/灵阅/文档/图片 5 个原生面板各一条，断言真实数据或空态。
 - `tests/xhan_helper/test_images.py`：图片网格同一行的卡片顶边对齐（有描述 / 无描述混排，守护 docs/bugs/090）；
   来源筛选「全部 / AI 生成 / 上传」只显示对应来源（服务端过滤），并覆盖分桶空态 +「显示全部」。
@@ -324,18 +326,18 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 ## P0c：macOS 原生 UI 用例
 
 `tests/xhan_helper/test_native_ui.py` 共 11 条（其中 2 条全屏只在 `--regress`：页面 HTML5 与原生绿钮）；`tests/xhan_helper/test_deep_probe.py` 另加 5 条深度探针。
-`tests/xhan_helper/test_contracts.py` 22 条契约（鉴权/字段/AX）；`tests/xhan_helper/test_surfaces.py` 5 条面板薄片；
+`tests/xhan_helper/test_contracts.py` 21 条 API 契约（`no_app`，非 App worker）；`test_ui_contracts.py` 2 条 UI 契约（AX/桥字段）；`tests/xhan_helper/test_surfaces.py` 5 条面板薄片；
 `tests/xhan_helper/test_images.py` 6 条图片网格（布局、来源筛选、灯箱、单删、多选批删、分页）；
 `tests/xhan_helper/test_documents.py` 5 条文档面板、`test_artifacts.py` 3 条灵阅面板（数据工厂直写测试 SQLite）、
 `test_browser_surfaces.py` 6 条浏览器真实界面（起始页快捷站/地址栏建议/收藏夹/历史/下载）。
-`--ship` 一起跑（252 条安全档 + 18 条侵入，共 **270** 条），约 8–10 分钟（2 个安全 slot + 独占档）。
-默认（无 flag）和 `--dev-server` 只跑安全档：去掉 29 条侵入与 42 条 regress 独占用例，
-共 **252** 条（本地隔离模式下其中 4 条旅程 skip）。
-`--fast` 跑所有非侵入、非 slow 用例，共 **279** 条（269 app + 10 API/meta），目标 6 分钟内；
+`--ship` 一起跑（87 条安全 App 分片 + 18 条侵入独占 + 206 条非 App worker，共 **311** 条），约 8–10 分钟（2 个安全 slot + 独占档）。
+默认（无 flag）和 `--dev-server` 只跑安全档：87 条 App 分片 + 206 条非 App worker，
+共 **293** 条（本地隔离模式下其中 4 条旅程 skip）。
+`--fast` 跑所有非侵入、非 slow 用例，共 **320** 条（103 App + 215 非 App + 2 meta skip），目标 6 分钟内；
 `--intrusive` 只跑 **29** 条侵入，`--deep` 跑 fast 的差集 **44** 条（29 侵入 + 15 slow）。
 `--regress` 再跑 `regress` 标记的用例（API 工具旅程、右栏面板第二次点击、输入栏停止、
 两条全屏、窗口快捷键、拖拽、面板状态矩阵、文档/灵阅搜索、破坏性操作、设置、a11y/视觉、
-100 条大数据量、窗口缩放压力、会话/安全等；另含 B12 设备队列与 targeted 子集等纯逻辑单测），共 **323** 条（285 个测试函数），约 20–25 分钟；
+100 条大数据量、窗口缩放压力、会话/安全等；另含 B12 设备队列与 targeted 子集等纯逻辑单测），共 **364** 条（326 个测试函数：118 App 分片 + 29 侵入独占 + 215 非 App + 2 meta skip），约 20–25 分钟；
 同时启动故障代理。
 
 ### 用户在用电脑时：安全档 / 侵入档
@@ -370,14 +372,10 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 - `--fast` 用 `-m "not regress and not intrusive and not slow"`，再显式带上除 slow 外的
   regress UI；它不跑侵入、不弹蒙版，可边用电脑边跑。
 - `--intrusive` 只跑这 29 条；`--deep` 跑侵入 + slow；`--ship` / `--regress` 带侵入段。
-  每条开跑前读 `HIDIdleTime`：要求硬件空闲 ≥5s，第一条最多等 60s，之后每条最多等 10s；
-  仍有人操作就跳过，并跳过本轮剩余侵入用例，原因写进 pytest 报告（显示为 skip，不改变退出码）。
-- 侵入用例期间会显示全屏提示蒙版（「这条用例需要独占鼠标与键盘 · 请稍等」），
+  侵入用例会直接跑，不再检测用户活动/自动等待/跳过/暂停重跑；要中止运行中的作业执行
+  `client/xHelper/scripts/uitest/uitestd stop`（取消后清理实例与后端）。
+- 侵入用例期间会显示全屏提示蒙版（「独占鼠标与键盘 · 中止：终端运行 uitestd stop」），
   不抢焦点、忽略鼠标；非侵入用例一开始就撤掉，不挡你用电脑。`XHAN_UITEST_NOTICE=0` 关闭。
-- 合成事件（AX / 桥注入 / CGEvent）不刷新 `HIDIdleTime`，不会把测试自己当成用户。
-- 无人值守（VM/CI）用 `XHAN_UITEST_IDLE_GUARD=0` 关闭守卫；阈值用
-  `XHAN_UITEST_IDLE_MIN` / `XHAN_UITEST_IDLE_WAIT` 调。要跑侵入/完整门请空闲时跑，
-  或用 `run_nightly.sh`（先等 5 分钟空闲再开跑）。
 
 ### 布局几何（P0d）
 
@@ -388,7 +386,7 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 - `set_sidebar_width`、`set_pip` 是 DEBUG 桥命令，用来把宽度/PiP 状态设到断点，不靠拖拽；
   034 只看「功能按钮簇」的 rect，DEV 徽标是 debug chrome，不参与压卡片判定。
 - `test_bug_resize_seam_drag` 用 `native.drag_xy` 物理拖拽，标 `@pytest.mark.intrusive` +
-  `@pytest.mark.regress`；只有 `--ship`/`--regress` 且电脑空闲时才会跑。
+  `@pytest.mark.regress`；只有 `--ship`/`--regress` 才会跑。
 - `targets/xhan_helper/baseline/layout-bugs.json` + `test_layout_manifest.py`：每条带 `<!-- layout -->` 的 bug 文档
   必须有样例（自动 / 脚本 / 手工原因），automated 样例必须真的被收集。
 
@@ -428,7 +426,7 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
   `dock_items.swift`（AXURL + 是否运行），同一 app 路径的 dev / 测试实例不会点错。
 - 菜单/确认框/文件面板走 `focus` 锁；交互走 AX/键盘，结束后把前台还给原 App。
   后台用例（01/02/03）不抢前台、不动鼠标；其中 `native_02`/`native_03` 会断言前台/鼠标
-  不变，和菜单/键盘类一样属于侵入档（见上），需要电脑空闲才跑。
+  不变，和菜单/键盘类一样属于侵入档（见上）；跑中要停用 `uitestd stop`。
 - 文件面板是 app-modal：打开期间 bridge 会被 `runModal` 阻塞，所以面板打开前先激活实例，
   面板期间只用 agent-desktop 按窗口 id 交互，面板关闭后才回桥断言。默认目录固定为
   `<dataRoot>/uitest-open`（`LocalPaths.testOpenDirectory`），测试把 `local.html` 放进去，
@@ -562,9 +560,9 @@ python3 client/xHelper/scripts/uitest/drivers/locks.py self-test
   但 popup 不一定出现在这两个 surface 里，所以该对比是 info，不作为门槛。
 - P0b 的 `state` 能读侧栏/tab/窗口/modal 窗口；P0c 的菜单项断言走 Peekaboo `see`
   （agent-desktop 读不到这个 SwiftUI Menu popup）。WK 的 `file:` 链接拦截也没纳入（WK 未来会移除）。
-- `test_window_chrome.py` 的 2 条用真实键盘（⌘⇧B / ⌘W），属于侵入档，只在 `--regress` 且电脑空闲时跑。
+- `test_window_chrome.py` 的 2 条用真实键盘（⌘⇧B / ⌘W），属于侵入档，只在 `--regress` 跑。
 - `native_04` / `native_05` / `native_07` 是 focus 用例：会短暂抢前台（键盘/AX 交互，不动鼠标），属于
-  侵入档；只断言前台恢复。后台用例（01/02/03）里的 `02`/`03` 也要求电脑空闲。
+  侵入档；只断言前台恢复。后台用例（01/02/03）里的 `02`/`03` 也属于侵入档。
 - `native_06` 会切到全屏 Space 并发真实 Esc（只在 `--regress`）；失败时用 `close_all_tabs`
   兜底退全屏，实例是 disposable 的。
 - `native_08` / `native_09` 会关窗 / 最小化并点 Dock 唤回（真实系统窗口操作）；`native_10`

@@ -9,6 +9,9 @@ import pytest
 from uitest.targets.xhan_helper import fixtures
 
 
+pytestmark = pytest.mark.no_app
+
+
 def test_db_guard_rejects_non_uitest_paths():
     """路径里没有 uitest / 文件名或父目录不对，都拒绝。"""
     fixtures._guard_db(Path("/tmp/uitest-run/backend-data/xhan_helper.db"))

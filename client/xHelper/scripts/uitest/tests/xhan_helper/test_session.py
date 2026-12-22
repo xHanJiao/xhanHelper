@@ -34,7 +34,7 @@ def _connect_or_skip():
         pytest.skip(str(exc))
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture
 def _clear_draft(bridge):
     """失败也不把草稿留给下一条（字号/截图用例会看到）。"""
     yield
@@ -44,7 +44,7 @@ def _clear_draft(bridge):
         print(f"warning: 清理聊天草稿失败：{exc}")
 
 
-def test_panel_error_keeps_draft_and_retry(native, bridge, auth, open_panel):
+def test_panel_error_keeps_draft_and_retry(native, bridge, auth, open_panel, _clear_draft):
     """列表接口 500：面板显示错误态、聊天草稿不丢；清规则后重试恢复。
 
     401 会按产品设计强制登出并清本地会话，不能在同一条共享测试实例上注入；
@@ -84,6 +84,7 @@ def test_panel_error_keeps_draft_and_retry(native, bridge, auth, open_panel):
     bridge.set_draft_text("")
 
 
+@pytest.mark.no_app
 def test_private_image_not_exposed_by_public_url(api, auth):
     """私有图片：公开 URL 404，私有接口无 token 401、带 token 200。"""
     image_id = api.upload_image(make_png(291, 211))

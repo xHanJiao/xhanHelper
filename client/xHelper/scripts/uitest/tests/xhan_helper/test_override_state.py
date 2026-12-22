@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import pytest
 from pathlib import Path
 
 from uitest.targets.xhan_helper.override_state import begin, end, is_managed, managed_slug
+
+
+pytestmark = pytest.mark.no_app
 
 USER = 'XHAN_BUNDLE_SUFFIX = .my-own\n// 用户自己的设置\n'
 

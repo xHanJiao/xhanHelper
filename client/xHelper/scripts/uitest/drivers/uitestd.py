@@ -5,6 +5,7 @@
     uitestd submit --worktree . --fast [--wait] [--json]
     uitestd status [JOB_ID] [--history N] [--json]
     uitestd wait JOB_ID [--timeout SEC] [--json]
+    uitestd stop [--force]          # 取消当前运行中的 job（不用查 id）
     uitestd cancel JOB_ID [--force]
     uitestd logs JOB_ID [--tail N] [--follow]
     uitestd report JOB_ID [--open]
@@ -43,7 +44,6 @@ ALL_MODES = MODES + ("auto",)
 MANIFEST_REL = "client/xHelper/scripts/uitest/QUEUE_CONTRACT.json"
 POLL_WAIT_S = 0.25
 HEARTBEAT_S = 5.0
-IDLE_MIN = 5.0
 DEFAULT_QUEUE_CONFIG = {
     "poll_idle_s": 1.0,
     "poll_running_s": 0.5,
@@ -1027,6 +1027,7 @@ def cmd_submit(args) -> int:
                           file=sys.stderr)
                 print(result.id)
                 _print_wait_result(job, timed_out)
+                print(f"中止运行中的作业：{uitest_dir / 'uitestd'} stop", file=sys.stderr)
             return code
         if args.json:
             print(json.dumps({"id": result.id, "deduplicated": result.deduplicated},
@@ -1036,6 +1037,7 @@ def cmd_submit(args) -> int:
                 print(f"提示：已有相同 worktree+mode 的 queued job，复用 {result.id}（deduplicated）",
                       file=sys.stderr)
             print(result.id)
+            print(f"中止运行中的作业：{uitest_dir / 'uitestd'} stop", file=sys.stderr)
         return 0
     finally:
         store.close()
@@ -1382,6 +1384,39 @@ def cmd_status(args) -> int:
     finally:
         if store is not None:
             store.close()
+
+
+def cmd_stop(args) -> int:
+    """取消当前运行中的 job（不用先查 id）。"""
+    state_dir = _state_dir()
+    store = _existing_store(state_dir)
+    if store is None:
+        print("error: 队列库不存在", file=sys.stderr)
+        return 2
+    try:
+        running = store.cancel_running(force=bool(args.force))
+        if not running:
+            if args.json:
+                print(json.dumps({"canceled": [], "error": "当前没有运行中的 job"},
+                                 ensure_ascii=False))
+            else:
+                print("error: 当前没有运行中的 job", file=sys.stderr)
+            return 2
+        payloads = [{
+            "id": item["id"],
+            "status": item["status"],
+            "cancel_requested": True,
+            "force": bool(args.force),
+        } for item in running]
+        if args.json:
+            print(json.dumps({"canceled": payloads}, ensure_ascii=False))
+        else:
+            for item in payloads:
+                print(f"{item['id']} 运行中：已请求取消"
+                      + ("（--force 立即 SIGKILL）" if args.force else ""))
+        return 0
+    finally:
+        store.close()
 
 
 def cmd_cancel(args) -> int:
@@ -2069,14 +2104,11 @@ class Daemon:
         self.guard = resource_guard.ResourceGuard(
             app_config(config).get("resource_guard"), env=env, log=log)
         self.idle_fn = resource_guard.screen_is_locked
-        self.hid_idle_fn = None
         self._last_heartbeat = 0.0
         self._last_sample_mono = float("-inf")
-        self._waiting_user_announced: set[str] = set()
         self._deferred_announced: set[str] = set()
         self._last_wait_signature = ""
         self._last_state_signature = None
-        self._idle_unknown_warned = False
         self._unknown_announced = False
         self.last_heartbeat_wall = time.time()
         self.gate_fd: int | None = None
@@ -2342,7 +2374,6 @@ class Daemon:
                 except sqlite3.Error as exc:
                     self.log(f"[uitestd] warning: 写 load_unknown 失败：{exc}")
         chosen = None
-        waiting_user = False
         progressed = False
         deferred_state = None
         for cand in candidates:
@@ -2381,25 +2412,6 @@ class Daemon:
                     progressed = True
                     continue
                 resolved = result["mode"]
-            if resolved in ("intrusive", "deep") and self.hid_idle_fn is not None:
-                idle = self.hid_idle_fn()
-                if idle is None:
-                    if not self._idle_unknown_warned:
-                        self._idle_unknown_warned = True
-                        self.log("[uitestd] warning: 读不到 HIDIdleTime，按空闲放行")
-                elif idle < IDLE_MIN:
-                    waiting_user = True
-                    detail = f"idle {idle:.0f}s < {IDLE_MIN:.0f}s"
-                    if cand["id"] not in self._waiting_user_announced:
-                        self._waiting_user_announced.add(cand["id"])
-                        try:
-                            self.store.add_job_event(cand["id"], "waiting_user", detail)
-                        except sqlite3.Error as exc:
-                            self.log(f"[uitestd] warning: 写 waiting_user 失败：{exc}")
-                    self.set_state("waiting_user", "",
-                                   {"reason": "waiting_user", "detail": detail,
-                                    "job_id": cand["id"], "sample": self._sample_dict()})
-                    continue
             try:
                 request = json.loads(cand.get("request_json") or "{}")
                 resources = json.loads(cand.get("resources_json") or "{}")
@@ -2431,8 +2443,6 @@ class Daemon:
                     self.log(f"[uitestd] waiting_resource: {deferred_state['detail']}")
                 self.set_state("waiting_resource", "", deferred_state)
                 self.wait_stop(max(poll_idle, min(2.0, self.guard.sample_interval)))
-            elif waiting_user:
-                self.wait_stop(poll_idle)
             elif progressed:
                 return
             else:
@@ -2441,7 +2451,6 @@ class Daemon:
         if self.stopping.is_set():
             return
         cand, resolved, decision = chosen
-        self._waiting_user_announced.discard(cand["id"])
         self._deferred_announced.discard(cand["id"])
         claimed = self.store.claim(cand["id"], resolved_mode=resolved,
                                    effective_slots=decision.effective_slots,
@@ -2835,11 +2844,6 @@ def serve(state_dir: Path | None = None, *, log=_env_log) -> int:
             log(f"[uitestd] error: 写 daemon_state 失败：{exc}")
             return 3
         daemon = Daemon(state_dir, store, config, env, prev_state=prev_state, log=log)
-        try:
-            from . import user_idle
-            daemon.hid_idle_fn = user_idle.hid_idle_seconds
-        except Exception as exc:  # noqa: BLE001 - 读不到 idle 按放行并记录
-            log(f"[uitestd] warning: 加载 user_idle 失败：{exc}")
         for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
             with contextlib.suppress(ValueError, OSError):
                 signal.signal(signum, daemon.on_signal)
@@ -2903,6 +2907,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_wait.add_argument("--timeout", type=float, default=None)
     p_wait.add_argument("--json", action="store_true")
 
+    p_stop = sub.add_parser("stop", help="取消当前运行中的 job（不用查 id）")
+    p_stop.add_argument("--force", action="store_true")
+    p_stop.add_argument("--json", action="store_true")
+
     p_cancel = sub.add_parser("cancel", help="取消 queued/running job")
     p_cancel.add_argument("job_id")
     p_cancel.add_argument("--force", action="store_true")
@@ -2945,6 +2953,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_status(args)
     if command == "wait":
         return cmd_wait(args)
+    if command == "stop":
+        return cmd_stop(args)
     if command == "cancel":
         return cmd_cancel(args)
     if command == "logs":

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 from uitest.targets.xhan_helper.doctor import (
     APP_BUNDLE,
     DEV_BUNDLE,
@@ -12,6 +13,9 @@ from uitest.targets.xhan_helper.doctor import (
     parse_processes,
     review,
 )
+
+
+pytestmark = pytest.mark.no_app
 
 PS = """\
   20719 /Applications/xhanHelper.app/Contents/MacOS/xhanHelper

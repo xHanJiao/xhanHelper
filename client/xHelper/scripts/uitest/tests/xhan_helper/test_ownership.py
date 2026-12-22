@@ -9,6 +9,9 @@ import pytest
 
 from uitest.drivers.native import NativeDriver, NativeError, ownership_errors, pick_windows
 
+
+pytestmark = pytest.mark.no_app
+
 UITEST_DIR = Path(__file__).resolve().parents[2]
 
 INSTANCE = {

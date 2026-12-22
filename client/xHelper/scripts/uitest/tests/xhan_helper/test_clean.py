@@ -16,6 +16,9 @@ from uitest.drivers import uitestd
 from uitest.targets.xhan_helper import adapter, clean, config, workspace
 
 
+pytestmark = pytest.mark.no_app
+
+
 def _touch(path: Path, data: bytes = b"x") -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data)

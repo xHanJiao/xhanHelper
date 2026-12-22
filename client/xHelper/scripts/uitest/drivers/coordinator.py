@@ -39,10 +39,15 @@ TESTS_DIR = UITEST_DIR / "tests/xhan_helper"
 OUT_ROOT = ROOT / ".opencode/html/uitest-p0b"
 MODES = ("safe", "fast", "ship", "intrusive", "deep", "regress")
 DEFAULT_JOB_TIMEOUT = 1800.0  # 单个作业的硬上限；超时杀进程组，门按红算。
-# 侵入档允许"用户回来→暂停→离开→重跑"：最长等 2h，作业给到 4h（单条用例仍有 180s 硬超时）。
-EXCLUSIVE_JOB_TIMEOUT = 14400.0
-EXCLUSIVE_IDLE_WAIT = 1800.0
-EXCLUSIVE_IDLE_LEAVE_WAIT = 7200.0
+
+
+def apply_test_timeout(env: dict, mode_name: str) -> None:
+    """按档位给 XHAN_UITEST_TEST_TIMEOUT 默认值；显式环境变量优先。"""
+    env.setdefault(
+        "XHAN_UITEST_TEST_TIMEOUT",
+        "300" if mode_name in ("regress", "deep", "targeted", "ship", "intrusive")
+        else "180",
+    )
 
 
 def _target_config():
@@ -146,11 +151,15 @@ def load_weights(out_root: Path) -> dict[str, float]:
 def make_plan(mode: str, safe: list[str], intrusive: list[str], regress_ui: list[str],
               api: list[str], meta: list[str], slots: int, all_nodeids: list[str],
               weights: dict[str, float] | None = None,
-              slow: list[str] | None = None) -> dict:
+              slow: list[str] | None = None, *,
+              no_app_all: list[str] = (),
+              no_app_safe: list[str] = ()) -> dict:
     """按档位把用例分成作业包；覆盖不全直接报错，不跑到一半才发现漏测。"""
     if mode not in MODES:
         raise ValueError(f"未知档位：{mode}")
     slow = list(slow or [])
+    no_app_all = list(no_app_all)
+    no_app_safe = list(no_app_safe)
     if mode == "intrusive":
         plan = {"app_shards": [], "exclusive": list(intrusive), "api": [], "meta": []}
         expected = set(intrusive)
@@ -164,22 +173,37 @@ def make_plan(mode: str, safe: list[str], intrusive: list[str], regress_ui: list
             slow_set = set(slow)
             safe = [nodeid for nodeid in safe if nodeid not in slow_set]
             regress_ui = [nodeid for nodeid in regress_ui if nodeid not in slow_set]
+            api = [nodeid for nodeid in api if nodeid not in slow_set]
+            meta = [nodeid for nodeid in meta if nodeid not in slow_set]
+            no_app_all = [nodeid for nodeid in no_app_all if nodeid not in slow_set]
+            no_app_safe = [nodeid for nodeid in no_app_safe if nodeid not in slow_set]
         app = list(safe) + (list(regress_ui) if mode in ("regress", "fast") else [])
+        if mode in ("regress", "fast"):
+            api_plan = list(api) + no_app_all
+        elif mode in ("safe", "ship"):
+            api_plan = no_app_safe
+        else:
+            api_plan = []
         plan = {
             "app_shards": split_by_file(app, slots, weights),
             "exclusive": list(intrusive) if mode in ("ship", "regress") else [],
-            "api": list(api) if mode in ("regress", "fast") else [],
+            "api": api_plan,
             "meta": list(meta) if mode in ("regress", "fast") else [],
         }
         if mode == "fast":
             # fast 覆盖所有非侵入、非慢用例；slow 与 intrusive 留给夜间/完整回归。
-            expected = set(all_nodeids) - set(intrusive) - set(slow)
+            expected = (
+                set(safe) | set(regress_ui) | set(api) | set(meta) | set(no_app_all)
+            )
         elif mode == "regress":
-            expected = set(safe) | set(intrusive) | set(regress_ui) | set(api) | set(meta)
+            expected = (
+                set(safe) | set(intrusive) | set(regress_ui) | set(api)
+                | set(meta) | set(no_app_all)
+            )
         elif mode == "ship":
-            expected = set(safe) | set(intrusive)
+            expected = set(safe) | set(intrusive) | set(no_app_safe)
         else:
-            expected = set(safe)
+            expected = set(safe) | set(no_app_safe)
     got = set(plan["exclusive"]) | set(plan["api"]) | set(plan["meta"])
     for shard in plan["app_shards"]:
         got |= set(shard)
@@ -190,13 +214,22 @@ def make_plan(mode: str, safe: list[str], intrusive: list[str], regress_ui: list
             "作业包没有覆盖全集："
             f"缺 {inventory.diff_report(missing, [])}；多 {inventory.diff_report([], extra)}"
         )
+    if mode == "fast":
+        all_fast = set(all_nodeids) - set(intrusive) - set(slow)
+        if expected != all_fast:
+            missing = sorted(all_fast - got)
+            extra = sorted(got - all_fast)
+            raise ValueError(
+                "作业包没有覆盖全集："
+                f"缺 {inventory.diff_report(missing, [])}；多 {inventory.diff_report([], extra)}"
+            )
     if mode == "regress" and expected != set(all_nodeids):
         raise ValueError("regress 作业包与 pytest 全量收集不一致，检查 marks / API_FILES")
     return plan
 
 
 def make_target_plan(nodeids: list[str], *, api_files: set[str],
-                     meta_ids: set[str]) -> dict:
+                     meta_ids: set[str], no_app_ids: set[str] = frozenset()) -> dict:
     """子集门：选中的用例只排一个 UI shard（或 API/meta worker），不做全档覆盖断言。"""
     ui: list[str] = []
     api: list[str] = []
@@ -205,6 +238,8 @@ def make_target_plan(nodeids: list[str], *, api_files: set[str],
         if nodeid in meta_ids:
             meta.append(nodeid)
         elif Path(nodeid.split("::", 1)[0]).name in api_files:
+            api.append(nodeid)
+        elif nodeid in no_app_ids:
             api.append(nodeid)
         else:
             ui.append(nodeid)
@@ -427,16 +462,6 @@ def _relative(path: Path, root: Path) -> str:
 def run_job(job: Job, app: Path | None, env: dict,
             timeout: float = DEFAULT_JOB_TIMEOUT) -> JobResult:
     job.out.mkdir(parents=True, exist_ok=True)
-    if job.exclusive:
-        # conftest 的 PAUSE_ON_USER：开跑前等 30 分钟、被打断后等 2 小时再重跑同一条。
-        env = {
-            **env,
-            "XHAN_UITEST_IDLE_WAIT": env.get("XHAN_UITEST_IDLE_WAIT",
-                                             str(EXCLUSIVE_IDLE_WAIT)),
-            "XHAN_UITEST_IDLE_LEAVE_WAIT": env.get("XHAN_UITEST_IDLE_LEAVE_WAIT",
-                                                   str(EXCLUSIVE_IDLE_LEAVE_WAIT)),
-        }
-        timeout = max(timeout, EXCLUSIVE_JOB_TIMEOUT)
     env = _env(job, env)
     log = job.out / "pytest.log"
     start = time.time()
@@ -635,10 +660,12 @@ def collect_all() -> list[str]:
     return inventory.collect(TESTS_DIR)
 
 
-def collect_classes(mode: str) -> tuple[list[str], list[str], list[str], list[str], list[str]]:
+def collect_classes(mode: str) -> tuple[
+    list[str], list[str], list[str], list[str], list[str], list[str], list[str]
+]:
     if mode in ("intrusive", "deep"):
-        return [], inventory.collect(TESTS_DIR, "intrusive"), [], [], []
-    safe_expr = "not regress and not intrusive"
+        return [], inventory.collect(TESTS_DIR, "intrusive"), [], [], [], [], []
+    safe_expr = "not regress and not intrusive and not no_app"
     if mode == "fast":
         safe_expr += " and not slow"
     safe = inventory.collect(TESTS_DIR, safe_expr)
@@ -653,10 +680,26 @@ def collect_classes(mode: str) -> tuple[list[str], list[str], list[str], list[st
     target = importlib.import_module("uitest.targets.xhan_helper.adapter")
     api_files = set(target.API_FILES)
     meta_ids = set(target.META_NODEIDS)
-    api = [nodeid for nodeid in regress_plain if Path(nodeid.split("::")[0]).name in api_files]
+    api_set = {
+        nodeid for nodeid in regress_plain
+        if Path(nodeid.split("::")[0]).name in api_files
+    }
+    api = [nodeid for nodeid in regress_plain if nodeid in api_set]
     meta = [nodeid for nodeid in regress_plain if nodeid in meta_ids]
-    regress_ui = [nodeid for nodeid in regress_plain if nodeid not in api and nodeid not in meta]
-    return safe, intrusive, regress_ui, api, meta
+    no_app_all = [
+        nodeid for nodeid in inventory.collect(TESTS_DIR, "no_app")
+        if nodeid not in meta_ids and nodeid not in api_set
+    ]
+    no_app_safe = [
+        nodeid for nodeid in inventory.collect(TESTS_DIR, "no_app and not regress")
+        if nodeid not in meta_ids and nodeid not in api_set
+    ]
+    no_app_set = set(no_app_all)
+    regress_ui = [
+        nodeid for nodeid in regress_plain
+        if nodeid not in api_set and nodeid not in meta_ids and nodeid not in no_app_set
+    ]
+    return safe, intrusive, regress_ui, api, meta, no_app_all, no_app_safe
 
 
 def run_build(mode: str, base_slug: str, out: Path, env: dict) -> tuple[int, float, Path]:
@@ -921,8 +964,7 @@ def main() -> int:
     if mode_name == "targeted":
         env["XHAN_UITEST_TARGETED"] = "1"
     # fast 的作业也带 --regress 标记，超时值必须按档位显式给，不能靠 --regress 推断。
-    env.setdefault("XHAN_UITEST_TEST_TIMEOUT",
-                   "300" if mode_name in ("regress", "deep") else "180")
+    apply_test_timeout(env, mode_name)
     slugs: list[str] = []
     rc = 0
     api_proc = None
@@ -961,6 +1003,7 @@ def main() -> int:
                 selected,
                 api_files=set(target_adapter.API_FILES),
                 meta_ids=set(target_adapter.META_NODEIDS),
+                no_app_ids=set(inventory.collect(TESTS_DIR, "no_app")),
             )
             print(f"==> 子集门 targeted：{len(selected)} 条（{label}）")
             for nodeid in selected:
@@ -981,12 +1024,15 @@ def main() -> int:
                 print(f"error: {problem}", file=sys.stderr)
                 return 3
 
-            safe, intrusive, regress_ui, api, meta = collect_classes(mode_name)
+            safe, intrusive, regress_ui, api, meta, no_app_all, no_app_safe = collect_classes(mode_name)
             slow = inventory.collect(TESTS_DIR, "slow") if mode_name in ("fast", "deep") else []
             weights = load_weights(args.out_root)
             try:
-                plan = make_plan(mode_name, safe, intrusive, regress_ui, api, meta,
-                                 slots, all_nodeids, weights, slow=slow)
+                plan = make_plan(
+                    mode_name, safe, intrusive, regress_ui, api, meta,
+                    slots, all_nodeids, weights, slow=slow,
+                    no_app_all=no_app_all, no_app_safe=no_app_safe,
+                )
             except ValueError as exc:
                 print(f"error: {exc}", file=sys.stderr)
                 return 3

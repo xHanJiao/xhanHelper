@@ -4,7 +4,7 @@
 import AppKit
 
 let title = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "UI 测试进行中"
-let subtitle = CommandLine.arguments.count > 2 ? CommandLine.arguments[2] : "请勿操作鼠标与键盘"
+let subtitle = CommandLine.arguments.count > 2 ? CommandLine.arguments[2] : "独占鼠标与键盘 · 中止：uitestd stop"
 
 final class NoticeWindow: NSWindow {
     override var canBecomeKey: Bool { false }

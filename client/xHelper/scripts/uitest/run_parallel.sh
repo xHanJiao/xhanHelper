@@ -9,7 +9,7 @@
 #   scripts/uitest/run_parallel.sh --regress      # 完整回归（再加 API worker）
 #   scripts/uitest/run_parallel.sh --plan-only    # 只打印作业包，不构建/不跑
 #   scripts/uitest/run_parallel.sh --slots 2      # 覆盖 uitest.json / XHAN_UITEST_APP_SLOTS
-#   scripts/uitest/run_nightly.sh                 # 睡前手动入口（先等空闲，再选档）
+#   scripts/uitest/run_nightly.sh                 # 睡前手动入口（按 fast 结果选档）
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"

@@ -188,7 +188,7 @@
 
 - 必跑：`make ci`（build/vet/all tests/覆盖率 ≥80% + 本设计核心文件 ≥90% 报表）、`gofmt` 检查；
 - 若改前端：`make ci-frontend`（`npm test` + `vite build`）；
-- 若改 Swift：`swift test`；如涉及客户端 UI 且用户离场（`user_idle.py --now` exit 0），走 `uitestd submit --worktree . --fast/--only ... --wait --json` 设备队列；agent 不手搓 xcodebuild；
+- 若改 Swift：`swift test`；如涉及客户端 UI 且用户明确移交电脑（不再检测用户活动，跑中可用 `uitestd stop` 中止），走 `uitestd submit --worktree . --fast/--only ... --wait --json` 设备队列；agent 不手搓 xcodebuild；
 - release 收口：`python3 scripts/check-agents-md.py`（本次设计文档不直接改 AGENTS.md，功能完成后的 release 对账再更新新配置/工具/模型说明）；
 - **安全红线**：
   - 不写/不测 prod 本地 SQLite（`~/Library/Application Support/xhanHelper/xhan_helper.db`）；

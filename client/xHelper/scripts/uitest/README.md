@@ -315,7 +315,8 @@ node targets/xhan_helper/cef_check.cjs uitest-probe
 `~/Library/Application Support/xhanHelper-dev-<slug>/test-bridge.json`（0600），
 `--test-bridge` + 测试实例才启动，空闲 30 分钟自动停止。命令：
 `state / open_url / open_file / open_file_panel / clear_data / set_engine / select_tab /
-reset_engine_preferences / close_all_tabs / refresh_active_panel / resize_window / show_launch_tip / simulate_launch / logs / quit`；
+reset_engine_preferences / close_all_tabs / refresh_active_panel / refresh_conversations / reload_conversation / resize_window / show_launch_tip / simulate_launch / logs / quit`；
+`reload_conversation` 等价 scene 激活刷新（当前会话从服务端 + 本地卡片存储重载）；
 `open_file_panel` / `show_launch_tip` / `simulate_launch` 只给测试用（前者打开原生文件面板、面板内仍走原生交互；
 后两者分别按需唤起小贴士卡、按真实启动时序重放引导/小贴士，测试实例平时不自动弹）；不做任意 JS eval，WK 不接。
 

@@ -248,7 +248,7 @@ final class XHTestBridge {
     private static let commandNames = [
         "state", "browser_data", "open_url", "open_file", "clear_data", "set_engine", "browser_tool",
         "select_tab", "reset_engine_preferences", "close_all_tabs", "refresh_active_panel",
-        "refresh_home", "refresh_conversations",
+        "refresh_home", "refresh_conversations", "reload_conversation",
         "open_file_panel", "resize_window", "set_sidebar_open", "set_sidebar_width",
         "set_pip", "set_draft_attachments", "set_composer_overlays", "show_launch_tip",
         "simulate_launch",
@@ -300,6 +300,19 @@ final class XHTestBridge {
             // 测试用：数据工厂直写测试库 / API 改名后，让顶栏下拉重载列表。
             NotificationCenter.default.post(name: .conversationListNeedsRefresh, object: nil)
             return (200, ["ok": true, "result": ["refreshed": true]])
+
+        case "reload_conversation":
+            // 测试用：等价 scene 激活刷新，让当前会话从服务端 + 本地卡片存储重新加载。
+            guard let tab = ChatTabManager.current?.currentTab,
+                  let cid = tab.conversationId, !cid.isEmpty,
+                  !tab.viewModel.isTurnActive else {
+                return (409, ["ok": false, "error": "当前没有已落库且空闲的会话"])
+            }
+            await tab.viewModel.loadConversation(
+                id: cid, title: tab.title, mode: tab.viewModel.mode,
+                preserveTransientState: true
+            )
+            return (200, ["ok": true, "result": ["reloaded": cid]])
 
         case "browser_tool":
             // Debug-only：测试 owner 直接调用生产 BrowserToolProvider.execute(...)，不经 LLM；

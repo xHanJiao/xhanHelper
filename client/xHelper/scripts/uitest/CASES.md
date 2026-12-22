@@ -332,6 +332,11 @@
 | `test_journey_05_bill_and_memory_cards` | 账单/记忆卡片：真实写库 → 两张分栏卡 → 点账单开列表、点记忆弹详情。 | `regress` | — |
 | `test_journey_06_card_size_uniform` | 卡片尺寸不随一轮出卡数量变化；收起态卡面打开记录、卡背展开全部。 | `regress`、`intrusive` | 卡片边缘/卡背物理命中区（mouse-click --headed） |
 | `test_journey_07_artifact_card` | 灵阅卡：聊天生成 HTML 页面 → 消息里的卡片渲染 → 点开右栏阅读器。 | `regress` | — |
+| `test_journey_08_push_document_and_artifact_cards` | push_card：已有文档/灵阅只读推送 → 卡片渲染、字段正确、点击打开、记录不被修改。 | `regress` | — |
+| `test_journey_09_push_bill_and_memory_cards` | push_card：已有账单/记忆只读推送 → 两张卡展示权威字段、可点进账单列表与记忆详情。 | `regress` | — |
+| `test_journey_10_push_worker_and_plan_mode` | push_card：task(content) 子任务出卡、plan 模式只读出卡且不写库。 | `regress` | — |
+| `test_journey_11_push_card_guardrails` | push_card：普通查询不刷卡；推不存在的 id 工具失败、不出卡、不崩溃。 | `regress` | — |
+| `test_journey_12_push_cards_survive_reload` | push_card：同轮四类卡推完重载会话 → 卡片全部仍在（本地卡 + artifacts_json）。 | `regress` | — |
 
 ## 布局几何（`test_layout.py`）
 

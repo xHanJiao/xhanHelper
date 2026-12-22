@@ -223,6 +223,33 @@ def seed_artifacts(
     return rows
 
 
+# ---------------------------------------------------------------- 记忆
+
+
+def seed_memories(conn: sqlite3.Connection, user_id: str, *, count: int = 1) -> list[dict]:
+    """普通记忆：正文以 UITEST 开头，供 push_card 卡片断言与 cleanup 识别。"""
+    stamp = uuid.uuid4().hex[:8]
+    rows: list[dict] = []
+    for i in range(count):
+        uid = str(uuid.uuid4())
+        topic = f"主题{i + 1}{stamp[:4]}"
+        content = f"UITEST 记忆正文 {stamp}-{i}：喜欢周末整理旅行手账。"
+        when = _now_iso(timedelta(minutes=-(i + 1)))
+        conn.execute(
+            """
+            INSERT INTO user_memories
+              (id, user_id, memory_key, content_hash, memory_value, topic, tags,
+               source, rating, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'conversation', 0, ?, ?)
+            """,
+            (uid, user_id, topic, uuid.uuid4().hex, content, topic,
+             f"{MARKER.lower()},fixture", when, when),
+        )
+        rows.append({"id": uid, "topic": topic, "content": content})
+    conn.commit()
+    return rows
+
+
 # ---------------------------------------------------------------- 备忘
 
 
@@ -378,6 +405,7 @@ def cleanup(conn: sqlite3.Connection, user_id: str) -> dict:
         "documents": ("title",),
         "artifacts": ("title",),
         "bills": ("item",),
+        "user_memories": ("memory_value",),
         "reminders": ("content",),
     }
     for table, (column,) in tables.items():

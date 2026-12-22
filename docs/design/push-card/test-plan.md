@@ -1,7 +1,7 @@
 # 测试方案：聊天卡片主动推送（push-card）
 
 > 2026-12-22 · 配套设计：`docs/design/push-card/design.md`
-> 状态：**已实现，评审通过，L1–L4 通过（L5 真机待用户）**（方案 3 轮评审 PASS；实现评审 2 轮 PASS）
+> 状态：**已实现，评审通过，L1–L4 通过，L5 自动化 UI 测试 09–12 通过（08 点击步骤待复跑）**（方案 3 轮评审 PASS；实现评审 2 轮 PASS）
 > 硬门禁：核心改动函数与改动行单测覆盖率 ≥90%；`make ci` 总覆盖率 ≥ `COVER_MIN`（80%）；新增分支/错误处理全部有确定性测试；`make ci`、`swift test`、macOS/iOS typecheck 全绿；L4/L5 真实模型与真机冒烟不可用/未执行必须写「未验 + 原因」，不得伪造通过。
 
 ---
@@ -253,7 +253,10 @@
 - **T-SMOKE-03 通过**：请求派 content 组子任务推已有文档与灵阅 → 父 `task.run` `tool_result.writes` 含 2 条 `action:"pushed"`（document `smoke-doc-1` 含 tags/preview，html `smoke-art-1` 含 summary），`done.artifacts` 含 html 引用；父 `artifacts_json` 落库；日志无越权/解析报错。
 - 证据：以上为本次会话实际 curl SSE 解析输出与服务端日志摘要（临时环境清理后无独立日志文件留存）。
 
-### 6.5 L5 macOS 真机冒烟（未验）
+### 6.5 L5 macOS 真机冒烟（自动化 UI 测试部分覆盖）
 
-- **未验 + 原因**：L5 需用户在 Xcode 构建最新 macOS 客户端并连接测试环境人工点击（agent 不执行 xcodebuild），本轮未执行 T-SMOKE-04..08。
-- 待用户按交付清单手工验证：四类卡片出现/可点/重载仍在、worker task push、plan 模式推卡、普通查询不重复出卡、日志无报错。若真机发现偏差，按 L5 步骤回填本节。
+- **自动化 UI 测试（uitest 设备队列，2026-12-22）**：新增 `test_journey_08..12`（`regress` + `slow`，仅跑这 5 条与受影响样例，未跑全量回归）。
+  - 通过：`test_journey_09`（账单卡/记忆卡推送与点击）、`10`（worker 推卡 + plan 只读推卡）、`11`（普通查询/创建不误推、推不存在 id 失败不出卡、日志无越权/panic）、`12`（同轮四类卡重载后仍在）；`test_journey_06_card_size_uniform`、`test_browser_bridge.py::test_01_health_capabilities_state`（新桥命令 `reload_conversation`）也通过。
+  - 未通过：`test_journey_08`——文档卡已渲染且字段断言通过，但测试驱动点文档卡被 `agent-desktop` 交互策略 `POLICY_DENIED`（focus_steal）；已按 `journey_02` 顺序改为先开右栏切面板再点卡，尚未重跑验证。对应 T-SMOKE-04 的「点击打开」仍属未验。
+- 人工真机（用户在 Xcode 构建并连接测试环境）尚未执行 T-SMOKE-04..08 的完整手工清单；若真机发现偏差，按 L5 步骤回填本节。
+- 本轮部署的环境是云端（prod）；自动化 UI 测试只验证 dev 测试实例，未对 prod 做写操作冒烟。

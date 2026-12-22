@@ -257,7 +257,7 @@ App 只需要遵守很小的 adapter 契约，不需要实现点击/截图/AX �
 
 1. **Debug-only bridge**：`state` / `open_url` / `open_file` / `open_file_panel` / `clear_data` /
    `set_engine` / `select_tab` / `reset_engine_preferences` / `close_all_tabs` / `resize_window` /
-   `show_launch_tip` / `logs` / `quit`；`/capabilities` 返回协议版本与命令列表；
+   `reload_conversation`（等价 scene 激活刷新）/ `show_launch_tip` / `logs` / `quit`；`/capabilities` 返回协议版本与命令列表；
 2. **稳定标识**：关键控件有 `.accessibilityIdentifier`，tab/面板有稳定 id；
 3. **测试模式开关**：CEF 开 `remote_debugging_port`；bridge 只绑 `127.0.0.1` + token。
 

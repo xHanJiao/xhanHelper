@@ -15,7 +15,7 @@
 | 首页 | `test_home.py`（9） | 问候/六张入口卡、最近条目上限 3 条、点卡开面板、点行开阅读器/灵阅/灯箱 |
 | 书架 | `test_books.py`（2） | 有书网格（书名/作者/未读/进度百分比）、点书卡开阅读器并渲染正文；空态由 `test_surfaces.py` 覆盖 |
 | 账单列表 | `test_bills.py`（5，1 条 intrusive） | 搜索匹配/清空、分类与 owner 筛选、统计笔数/合计=接口全集、滚动加载更多（追加不替换） |
-| 聊天 SSE + 客户端渲染 | `test_journeys.py`（7，1 条 intrusive） | 真实 LLM、消息落库、文档建好并能从列表/聊天卡两处打开阅读器、灵阅卡渲染并打开、生图/图生图卡片与私有原图鉴权、账单/记忆卡片、卡片尺寸一致 |
+| 聊天 SSE + 客户端渲染 | `test_journeys.py`（12，1 条 intrusive） | 真实 LLM、消息落库、文档建好并能从列表/聊天卡两处打开阅读器、灵阅卡渲染并打开、生图/图生图卡片与私有原图鉴权、账单/记忆卡片、卡片尺寸一致；push-card 四类主动推卡、worker/plan、防误推与错误、重载后仍在 |
 | 生图（聊天卡片） | `test_journeys.py::test_journey_03_image_gen_card`（`--ship`） | 假方舟出图；卡片 identifier/标题、消息 `image_cards`、私有原图 200/401 |
 | 图生图（聊天卡片） | `test_journeys.py::test_journey_04_image_edit_card`（`--ship`） | 生成→`edit_image` 两张卡、`tool_calls_json` 带参考图 id、假方舟日志第二次请求带 `image` |
 | 账单/记忆卡片 | `test_journeys.py::test_journey_05_bill_and_memory_cards`（`--regress`） | 真实写库；两张卡文案、点账单开列表、点记忆开详情 |

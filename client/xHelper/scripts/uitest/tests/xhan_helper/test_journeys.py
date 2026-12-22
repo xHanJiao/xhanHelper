@@ -21,6 +21,7 @@ import pytest
 
 from uitest.drivers.bridge_client import wait_for
 from uitest.drivers.native import NativeDriver, NativeError
+from uitest.targets.xhan_helper import fixtures
 
 REMOTE = os.environ.get("XHAN_UITEST_REMOTE_SERVER") == "1"
 SERVER = os.environ.get("XHAN_UITEST_DEV_SERVER", "http://localhost:8080")
@@ -498,7 +499,7 @@ def _ensure_sidebar(native: NativeDriver, bridge, open_: bool) -> None:
 
     if is_open() == open_:
         return
-    native.click_button_retry("topbar.sidebar")
+    bridge.set_sidebar_open(open_)
     wait_for(
         lambda: is_open() == open_,
         timeout=10,
@@ -686,3 +687,482 @@ def test_journey_07_artifact_card(native, bridge, auth):
     native.wait_native(f"browser.tab.artifact:{art['id']}", timeout=30)
     _wait_sidebar_active(bridge, f"artifact:{art['id']}")
     native.wait_text(title, timeout=30)
+
+
+# ===== push-card 主动推送已有卡片（docs/design/push-card） =====
+
+
+def _seed_push_fixtures(auth: dict, *, doc: bool = False, artifact: bool = False,
+                        bill: bool = False, memory: bool = False) -> dict:
+    """往自起测试 SQLite 种 push-card 要推的记录（外部后端无本地库时 skip）。"""
+    try:
+        conn = fixtures.connect()
+    except fixtures.FixtureGuardError as exc:
+        pytest.skip(str(exc))
+    try:
+        out: dict = {}
+        if doc:
+            out["doc"] = fixtures.seed_documents(
+                conn, auth["user_id"], finished=1, internal=0, trash=0
+            )[0]
+        if artifact:
+            out["artifact"] = fixtures.seed_artifacts(conn, auth["user_id"], count=1)[0]
+        if bill:
+            out["bill"] = fixtures.seed_bills(conn, auth["user_id"], count=1)[0]
+        if memory:
+            out["memory"] = fixtures.seed_memories(conn, auth["user_id"], count=1)[0]
+        return out
+    finally:
+        conn.close()
+
+
+def _find_all_soft(native: NativeDriver, native_id: str) -> list[dict]:
+    try:
+        return native.find_all_native(native_id)
+    except NativeError:
+        return []
+
+
+def _wait_card_name(native: NativeDriver, native_id: str, needles: list[str],
+                    timeout: float = TURN_TIMEOUT) -> dict:
+    """等指定 identifier 的卡片出现且 AX name 含所有关键字段。"""
+    deadline = time.time() + timeout
+    last: list[str] = []
+    while time.time() < deadline:
+        matches = _find_all_soft(native, native_id)
+        last = [m.get("name") or "" for m in matches]
+        for match in matches:
+            name = match.get("name") or ""
+            if all(needle in name for needle in needles):
+                return match
+        time.sleep(0.4)
+    pytest.fail(f"等不到卡片 {native_id} 包含 {needles}（{timeout}s，最后：{last}）")
+
+
+def _result_payload(result):
+    if isinstance(result, str):
+        try:
+            result = json.loads(result)
+        except json.JSONDecodeError:
+            return result
+    if isinstance(result, dict):
+        if result.get("untrusted") and "content" in result:
+            return _result_payload(result.get("content"))
+        if "success" not in result and isinstance(result.get("result"), str):
+            return _result_payload(result.get("result"))
+    return result
+
+
+def _call_success(call: dict) -> bool | None:
+    payload = _result_payload(call.get("result"))
+    if isinstance(payload, dict) and isinstance(payload.get("success"), bool):
+        return payload["success"]
+    return None
+
+
+def _calls_in_conversation(auth: dict, cid: str) -> list[dict]:
+    calls: list[dict] = []
+    for msg in _api(auth, "GET", f"/api/conversations/{cid}/messages") or []:
+        raw = msg.get("tool_calls_json")
+        if not raw:
+            continue
+        try:
+            items = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        for item in items or []:
+            fn = item.get("function") or {}
+            args = fn.get("arguments") or "{}"
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except json.JSONDecodeError:
+                    pass
+            calls.append({
+                "name": fn.get("name") or "",
+                "args": args,
+                "result": item.get("result"),
+            })
+    return calls
+
+
+def _wait_tool_call(auth: dict, cid: str, name: str, *, predicate=None,
+                    timeout: float = 30) -> dict:
+    deadline = time.time() + timeout
+    last: list[str] = []
+    while time.time() < deadline:
+        calls = _calls_in_conversation(auth, cid)
+        last = [call["name"] for call in calls]
+        for call in calls:
+            if call["name"] == name and (predicate is None or predicate(call)):
+                return call
+        time.sleep(0.5)
+    pytest.fail(f"会话 {cid} 等不到工具调用 {name}（{timeout}s，最后：{last}）")
+
+
+def _row_by_id(rows, row_id: str):
+    return next((row for row in rows or [] if row.get("id") == row_id), None)
+
+
+def _bill_row(auth: dict, bill_id: str) -> dict:
+    data = _api(auth, "GET", "/api/bills?limit=100") or {}
+    return _row_by_id(data.get("bills"), bill_id) or {}
+
+
+def _memory_row(auth: dict, mem_id: str) -> dict:
+    data = _api(auth, "GET", "/api/memories?limit=100") or {}
+    return _row_by_id(data.get("memories"), mem_id) or {}
+
+
+def _doc_row(auth: dict, doc_id: str) -> dict:
+    return _api(auth, "GET", f"/api/documents/{doc_id}") or {}
+
+
+def _artifact_row(auth: dict, artifact_id: str) -> dict:
+    return _api(auth, "GET", f"/api/artifacts/{artifact_id}") or {}
+
+
+def _wait_conversation_id(bridge, timeout: float = 20) -> str:
+    deadline = time.time() + timeout
+    last = ""
+    while time.time() < deadline:
+        last = str((bridge.state().get("chat") or {}).get("conversation_id") or "")
+        if last:
+            return last
+        time.sleep(0.3)
+    pytest.fail(f"当前聊天没有 conversation_id（{timeout}s）")
+
+
+def _wait_bridge_idle(bridge, timeout: float = 30) -> None:
+    deadline = time.time() + timeout
+    last = ""
+    while time.time() < deadline:
+        chat = bridge.state().get("chat") or {}
+        last = f"streaming={chat.get('streaming')} turn_active={chat.get('turn_active')}"
+        if not chat.get("streaming") and not chat.get("turn_active"):
+            return
+        time.sleep(0.3)
+    pytest.fail(f"聊天没有回到空闲（{timeout}s，{last}）")
+
+
+def _activate_for_click(native: NativeDriver) -> None:
+    # 卡片是 SwiftUI Button：即使 App 已在最前，只要不是主窗持 key，agent-desktop 也会按
+    # 抢焦点拒绝安全档点击；按 pid + window-id 把主窗拉成 key。
+    native.activate()
+
+
+def _visible_card_matches(native: NativeDriver, specs: list[tuple[str, str, str]]) -> dict:
+    found: dict = {}
+    for key, identifier, needle in specs:
+        for match in _find_all_soft(native, identifier):
+            if needle in (match.get("name") or ""):
+                found[key] = match
+                break
+    return found
+
+
+def _reveal_cards(native: NativeDriver, specs: list[tuple[str, str, str]],
+                  timeout: float = TURN_TIMEOUT) -> dict:
+    """等本轮卡片全部可见；收起态隐藏的卡通过点击卡背热区展开。"""
+    deadline = time.time() + timeout
+    last = ""
+    while time.time() < deadline:
+        found = _visible_card_matches(native, specs)
+        if len(found) == len(specs):
+            return found
+        visible = []
+        for _, identifier, _ in specs:
+            visible.extend(_find_all_soft(native, identifier))
+        decks = _find_all_soft(native, "chat.card-strip.deck")
+        if visible and decks:
+            try:
+                face = native.bounds_of(visible[0])
+                face_mid = face["y"] + face["height"] / 2
+                deck = None
+                for candidate in decks:
+                    bounds = native.bounds_of(candidate)
+                    if abs((bounds["y"] + bounds["height"] / 2) - face_mid) <= 12:
+                        deck = candidate
+                        break
+                if deck is not None:
+                    native.click_ref(native.require_ref(deck, "卡片卡背"))
+                    time.sleep(0.4)
+                    expanded = _visible_card_matches(native, specs)
+                    if len(expanded) == len(specs):
+                        return expanded
+                    last = f"展开后命中 {sorted(expanded)}"
+                else:
+                    last = f"卡面/卡背不同行，命中 {sorted(found)}"
+            except NativeError as exc:
+                last = str(exc)
+        else:
+            last = f"命中 {sorted(found)}，卡面 {len(visible)}，卡背 {len(decks)}"
+        time.sleep(0.4)
+    pytest.fail(f"等不到卡片 {[key for key, _, _ in specs]}（{timeout}s，最后：{last}）")
+
+
+@pytest.mark.regress
+@pytest.mark.slow
+def test_journey_08_push_document_and_artifact_cards(native, bridge, auth):
+    """push_card：已有文档/灵阅只读推送 → 卡片渲染、字段正确、点击打开、记录不被修改。"""
+    seeded = _seed_push_fixtures(auth, doc=True, artifact=True)
+    doc, art = seeded["doc"], seeded["artifact"]
+    doc_before = _doc_row(auth, doc["id"])
+    art_before = _artifact_row(auth, art["id"])
+    assert doc_before and art_before, "夹具记录没有出现在接口里"
+
+    native.resize(1379, 870)
+    _ensure_sidebar(native, bridge, False)
+
+    _fresh_conversation(native, bridge)
+    _send(
+        native,
+        f"请调用 document 的 push_card 工具（参数 id=\"{doc['id']}\"），"
+        "把这篇已有文档的卡片推给我；不要新建、修改或查询其它记录。推完只回复 DONE。",
+    )
+    doc_card_id = f"chat.document-card.{doc['id']}"
+    _wait_card_name(native, doc_card_id, [doc["title"], doc["body_marker"]])
+    doc_cid = _wait_conversation_id(bridge)
+    _wait_tool_call(auth, doc_cid, "document__push_card",
+                    predicate=lambda call: _call_success(call) is True)
+    _wait_bridge_idle(bridge)
+    # 与 journey_02 同序：右栏开着并切过面板再点卡片；右栏全关时点文档卡，agent-desktop 会按抢焦点拒点。
+    _ensure_sidebar(native, bridge, True)
+    _activate_for_click(native)
+    native.click_native("topbar.open-账单")
+    _wait_sidebar_active(bridge, "panel:账单")
+    native.click_native(doc_card_id)
+    native.wait_native(f"browser.tab.document:{doc['id']}", timeout=30)
+    _wait_sidebar_active(bridge, f"document:{doc['id']}")
+    native.wait_text(doc["body_marker"], timeout=30)
+    assert _doc_row(auth, doc["id"]) == doc_before, "push_card 修改了文档记录"
+
+    _ensure_sidebar(native, bridge, False)
+    _fresh_conversation(native, bridge)
+    _send(
+        native,
+        f"请调用 html 的 push_card 工具（参数 artifact_id=\"{art['id']}\"），"
+        "把已有灵阅页面的卡片推给我；不要新建、修改或查询其它页面。推完只回复 DONE。",
+    )
+    art_card_id = f"chat.artifact-card.{art['id']}"
+    _wait_card_name(native, art_card_id, [art["title"], art["summary"]])
+    art_cid = _wait_conversation_id(bridge)
+    _wait_tool_call(auth, art_cid, "html__push_card",
+                    predicate=lambda call: _call_success(call) is True)
+    ref = _wait_artifact(auth, art["title"])
+    assert ref["id"] == art["id"], f"消息 artifacts 引用不对：{ref}"
+    _wait_bridge_idle(bridge)
+    _activate_for_click(native)
+    native.click_native("topbar.open-账单")
+    _wait_sidebar_active(bridge, "panel:账单")
+    native.click_native(art_card_id)
+    native.wait_native(f"browser.tab.artifact:{art['id']}", timeout=30)
+    _wait_sidebar_active(bridge, f"artifact:{art['id']}")
+    native.wait_text(art["title"], timeout=30)
+    assert _artifact_row(auth, art["id"]) == art_before, "push_card 修改了灵阅记录"
+
+
+@pytest.mark.regress
+@pytest.mark.slow
+def test_journey_09_push_bill_and_memory_cards(native, bridge, auth):
+    """push_card：已有账单/记忆只读推送 → 两张卡展示权威字段、可点进账单列表与记忆详情。"""
+    seeded = _seed_push_fixtures(auth, bill=True, memory=True)
+    bill_fx, mem_fx = seeded["bill"], seeded["memory"]
+    bill_before = _bill_row(auth, bill_fx["id"])
+    mem_before = _memory_row(auth, mem_fx["id"])
+    assert bill_before and mem_before, "夹具记录没有出现在接口里"
+    item = bill_before["item"]
+
+    native.resize(1379, 870)
+    _ensure_sidebar(native, bridge, False)
+    _fresh_conversation(native, bridge)
+    _send(
+        native,
+        "请在同一轮里依次调用两个只读工具，把已有记录的卡片推给我（不要新建、修改或查询其它记录）：\n"
+        f"1) bookkeeping.push_card，参数 id=\"{bill_fx['id']}\"\n"
+        f"2) record_memory.push_card，参数 id=\"{mem_fx['id']}\"\n"
+        "两张都推完后只回复 DONE。",
+    )
+    specs = [
+        ("bill", "chat.bill-card", item),
+        ("memory", "chat.memory-card", mem_fx["content"]),
+    ]
+    _reveal_cards(native, specs)
+    _wait_card_name(native, "chat.bill-card", [item, bill_before["category1"], "¥8"], timeout=20)
+    _wait_card_name(native, "chat.memory-card", [mem_fx["topic"], mem_fx["content"]], timeout=20)
+    cid = _wait_conversation_id(bridge)
+    _wait_tool_call(auth, cid, "bookkeeping__push_card",
+                    predicate=lambda call: _call_success(call) is True)
+    _wait_tool_call(auth, cid, "record_memory__push_card",
+                    predicate=lambda call: _call_success(call) is True)
+    _wait_bridge_idle(bridge)
+
+    _activate_for_click(native)
+    native.click_native("chat.bill-card")
+    _wait_sidebar_active(bridge, "panel:账单")
+    native.wait_text(item, timeout=30)
+
+    _reveal_cards(native, [
+        ("bill", "chat.bill-card", item),
+        ("memory", "chat.memory-card", mem_fx["content"]),
+    ], timeout=30)
+    _activate_for_click(native)
+    native.click_native("chat.memory-card")
+    _wait_sidebar_active(bridge, "panel:记忆")
+    native.wait_native("memory.detail", timeout=30)
+    assert _bill_row(auth, bill_fx["id"]) == bill_before, "push_card 修改了账单记录"
+    assert _memory_row(auth, mem_fx["id"]) == mem_before, "push_card 修改了记忆记录"
+
+
+@pytest.mark.regress
+@pytest.mark.slow
+def test_journey_10_push_worker_and_plan_mode(native, bridge, auth):
+    """push_card：task(content) 子任务出卡、plan 模式只读出卡且不写库。"""
+    seeded = _seed_push_fixtures(auth, doc=True, artifact=True)
+    doc, art = seeded["doc"], seeded["artifact"]
+    doc_before = _doc_row(auth, doc["id"])
+    art_before = _artifact_row(auth, art["id"])
+
+    native.resize(1379, 870)
+    _ensure_sidebar(native, bridge, False)
+    _fresh_conversation(native, bridge)
+    _send(
+        native,
+        "请调用 task 工具（tools=[\"content\"]）派一个子任务，把已有文档与已有灵阅页面的卡片推给我：\n"
+        f"- 文档《{doc['title']}》id=\"{doc['id']}\"，子任务调用 document.push_card\n"
+        f"- 灵阅《{art['title']}》artifact_id=\"{art['id']}\"，子任务调用 html.push_card\n"
+        "不要新建或修改任何内容；你自己不要直接调用 push_card，交给子任务做。子任务完成后只回复 DONE。",
+    )
+    specs = [
+        ("doc", f"chat.document-card.{doc['id']}", doc["title"]),
+        ("artifact", f"chat.artifact-card.{art['id']}", art["title"]),
+    ]
+    _reveal_cards(native, specs)
+    cid = _wait_conversation_id(bridge)
+    _wait_tool_call(auth, cid, "task__run",
+                    predicate=lambda call: _call_success(call) is True, timeout=60)
+    ref = _wait_artifact(auth, art["title"])
+    assert ref["id"] == art["id"], f"worker push 没进消息 artifacts：{ref}"
+    _wait_bridge_idle(bridge)
+    assert _doc_row(auth, doc["id"]) == doc_before, "worker push 修改了文档记录"
+    assert _artifact_row(auth, art["id"]) == art_before, "worker push 修改了灵阅记录"
+
+    _ensure_sidebar(native, bridge, False)
+    _fresh_conversation(native, bridge)
+    def chat_mode() -> str:
+        return ((bridge.state().get("chat") or {}).get("mode") or "")
+    if chat_mode() == "plan":
+        native.click_button_retry("chat.mode")
+        wait_for(lambda: chat_mode() == "work", timeout=10, message="没切回 work 模式")
+    native.click_button_retry("chat.mode")
+    wait_for(lambda: chat_mode() == "plan", timeout=10, message="没切到 plan 模式")
+    try:
+        _send(
+            native,
+            f"当前是计划模式（只读）。请调用 document 的 push_card 工具（参数 id=\"{doc['id']}\"），"
+            "把这篇已有文档的卡片推给我；不要调用任何写工具，也不要新建或修改记录。推完只回复 DONE。",
+        )
+        _wait_card_name(native, f"chat.document-card.{doc['id']}",
+                        [doc["title"], doc["body_marker"]])
+        plan_cid = _wait_conversation_id(bridge)
+        _wait_tool_call(auth, plan_cid, "document__push_card",
+                        predicate=lambda call: _call_success(call) is True)
+        _wait_bridge_idle(bridge)
+        assert chat_mode() == "plan", "推卡后不应自动退出计划模式"
+        assert _doc_row(auth, doc["id"]) == doc_before, "plan 模式 push_card 修改了文档记录"
+    finally:
+        if chat_mode() == "plan":
+            native.click_button_retry("chat.mode")
+            wait_for(lambda: chat_mode() == "work", timeout=10, message="收尾没切回 work 模式")
+
+
+@pytest.mark.regress
+@pytest.mark.slow
+def test_journey_11_push_card_guardrails(native, bridge, auth):
+    """push_card：普通查询不刷卡；推不存在的 id 工具失败、不出卡、不崩溃。"""
+    seeded = _seed_push_fixtures(auth, doc=True)
+    doc = seeded["doc"]
+    doc_before = _doc_row(auth, doc["id"])
+
+    native.resize(1379, 870)
+    _ensure_sidebar(native, bridge, False)
+
+    _fresh_conversation(native, bridge)
+    marker = f"UITEST_NOABUSE_{uuid.uuid4().hex[:8]}"
+    _send(
+        native,
+        f"请读一下《{doc['title']}》（id=\"{doc['id']}\"）并概括一两句；这只是普通查询，不要推送卡片。"
+        f"最后原样写上 {marker}。",
+    )
+    conv, _ = _wait_message(auth, marker, role="assistant", timeout=TURN_TIMEOUT)
+    _wait_bridge_idle(bridge)
+    names = [call["name"] for call in _calls_in_conversation(auth, conv["id"])]
+    assert not any(name.endswith("__push_card") for name in names), f"普通查询误调了 push_card：{names}"
+    assert not _find_all_soft(native, f"chat.document-card.{doc['id']}"), "普通查询不应出卡片"
+    assert _doc_row(auth, doc["id"]) == doc_before
+
+    _fresh_conversation(native, bridge)
+    bogus = f"uitest-missing-{uuid.uuid4().hex[:8]}"
+    err_marker = f"UITEST_PUSH_MISSING_{uuid.uuid4().hex[:8]}"
+    _send(
+        native,
+        f"请实际调用 document 的 push_card 工具，参数 id 填 \"{bogus}\"。只调用这一个工具；"
+        f"如果工具失败，不要重试其它工具，只回复 {err_marker}。",
+    )
+    err_conv, _ = _wait_message(auth, err_marker, role="assistant", timeout=TURN_TIMEOUT)
+    _wait_bridge_idle(bridge)
+    call = _wait_tool_call(auth, err_conv["id"], "document__push_card",
+                           predicate=lambda c: _call_success(c) is False)
+    assert bogus in json.dumps(call.get("args"), ensure_ascii=False), f"工具参数不对：{call}"
+    assert not _find_all_soft(native, f"chat.document-card.{bogus}"), "失败调用不应出卡片"
+    assert (bridge.state().get("ui_ready") is True), "失败调用后 App 不处于就绪态"
+
+    log_path = os.path.join(os.environ.get("XHAN_UITEST_OUT", ""), "dev-server.log")
+    if os.path.isfile(log_path):
+        with open(log_path, encoding="utf-8", errors="replace") as fh:
+            log = fh.read()
+        assert "panic:" not in log, "服务端日志出现 panic"
+        assert "main-loop tool guard" not in log, "出现主循环越权误报"
+
+
+@pytest.mark.regress
+@pytest.mark.slow
+def test_journey_12_push_cards_survive_reload(native, bridge, auth):
+    """push_card：同轮四类卡推完重载会话 → 卡片全部仍在（本地卡 + artifacts_json）。"""
+    seeded = _seed_push_fixtures(auth, doc=True, artifact=True, bill=True, memory=True)
+    doc, art = seeded["doc"], seeded["artifact"]
+    bill = _bill_row(auth, seeded["bill"]["id"])
+    mem = _memory_row(auth, seeded["memory"]["id"])
+    assert bill and mem, "夹具记录没有出现在接口里"
+
+    native.resize(1379, 870)
+    _ensure_sidebar(native, bridge, False)
+    _fresh_conversation(native, bridge)
+    _send(
+        native,
+        "请在同一轮里依次调用以下四个只读工具，把已有记录的卡片推给我（不要新建、修改或查询其它记录）：\n"
+        f"1) document.push_card，参数 id=\"{doc['id']}\"\n"
+        f"2) html.push_card，参数 artifact_id=\"{art['id']}\"\n"
+        f"3) bookkeeping.push_card，参数 id=\"{bill['id']}\"\n"
+        f"4) record_memory.push_card，参数 id=\"{mem['id']}\"\n"
+        "四个都推完后只回复 DONE。",
+    )
+    specs = [
+        ("doc", f"chat.document-card.{doc['id']}", doc["title"]),
+        ("artifact", f"chat.artifact-card.{art['id']}", art["title"]),
+        ("bill", "chat.bill-card", bill["item"]),
+        ("memory", "chat.memory-card", mem["memory_value"]),
+    ]
+    for tool in ("document__push_card", "html__push_card",
+                 "bookkeeping__push_card", "record_memory__push_card"):
+        _wait_tool_call(auth, _wait_conversation_id(bridge), tool,
+                        predicate=lambda call: _call_success(call) is True, timeout=TURN_TIMEOUT)
+    cid = _wait_conversation_id(bridge)
+    _wait_bridge_idle(bridge)
+    before = _reveal_cards(native, specs, timeout=TURN_TIMEOUT)
+    assert set(before) == {key for key, _, _ in specs}, f"重载前卡片不全：{sorted(before)}"
+
+    bridge.call("reload_conversation")
+    after = _reveal_cards(native, specs, timeout=TURN_TIMEOUT)
+    assert set(after) == {key for key, _, _ in specs}, f"重载后卡片丢失：{sorted(after)}"
+    assert _wait_conversation_id(bridge) == cid, "重载后会话 id 变了"

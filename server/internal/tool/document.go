@@ -52,6 +52,9 @@ const docWindowHint = "文档较长，仅返回部分内容。继续读请传 ch
 // id 必须真实存在（先查再写），编造的 id 点开只会报错。
 const docLinkHint = "正文中引用其他文档时，写成 [文档标题](xhanhelper://document/<文档id>)；id 必须先用 query_documents 或 list_documents 查到，禁止编造。"
 
+// pushCardDesc 四个工具 push_card 共用：写明只在用户要卡片/可点入口时调用，避免每次提到记录都推卡。
+const pushCardDesc = "把一条已有记录以卡片形式推到当前聊天（只读，不改数据）。只在用户明确要看某条内容的卡片/可点入口，或模型确实要在回复里给出可点入口时调用；普通查询、刚创建/修改（已有自动出卡）都不必再 push；不知道 id 时先用列表/检索函数找；不要为了出卡去修改或新建记录。"
+
 // DocumentTool — 文档管理工具。仅在用户明确要求时使用，不要主动创建。
 type DocumentTool struct {
 	docRepo   *service.DocumentRepo
@@ -206,10 +209,22 @@ func (t *DocumentTool) Functions() []FuncSchema {
 				"required": []string{"id"},
 			},
 		},
+		{
+			Name:        "push_card",
+			Display:     "推送卡片",
+			Description: pushCardDesc,
+			Parameters: map[string]interface{}{
+				"type": "object",
+				"properties": map[string]interface{}{
+					"id": map[string]interface{}{"type": "string", "description": "文档 ID（先用 query_documents / list_documents 查到）"},
+				},
+				"required": []string{"id"},
+			},
+		},
 	}
 }
 
-// ReadOnlyFuncs — 查看/查询/标签类只读，增删改为写（plan 模式拦截）
+// ReadOnlyFuncs — 查看/查询/标签/push_card 只读，增删改为写（plan 模式拦截）
 func (t *DocumentTool) ReadOnlyFuncs() map[string]bool {
 	return map[string]bool{
 		"get_document":     true,
@@ -217,6 +232,7 @@ func (t *DocumentTool) ReadOnlyFuncs() map[string]bool {
 		"query_documents":  true,
 		"list_documents":   true,
 		"list_tags":        true,
+		"push_card":        true,
 	}
 }
 
@@ -240,6 +256,8 @@ func (t *DocumentTool) Execute(ec *ExecuteContext, funcName string, args json.Ra
 		return t.listDocuments(ec, args)
 	case "list_tags":
 		return t.listTags(ec, args)
+	case "push_card":
+		return t.pushDocumentCard(ec, args)
 	default:
 		return &Result{Success: false, Error: "unknown function: " + funcName}
 	}

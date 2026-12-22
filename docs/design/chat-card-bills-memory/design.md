@@ -140,3 +140,7 @@
 
 - 「Tool 系统」：`record_memory` 返回字段新增 `topic`/`memory_value`（行为契约变化，release 统一对账）。
 - 「客户端」：新增 `Shared/Services/SidebarEntryCoordinator.swift`（非目录级变化，暂不触发目录树对账）。
+
+### 2026-12-22 · push_card 主动推送账单/记忆卡
+
+- `bookkeeping.push_card` 返回 `{id,category1,category2,item,amount}`，`record_memory.push_card` 返回 `{id,topic,memory_value}`（复用无痕闸口）；客户端 `BillArtifactProducer.ref`、`MemoryArtifactProducer.ref(function:args:data:)` 识别 `push_card` 出卡。详见 `docs/design/push-card/design.md`。

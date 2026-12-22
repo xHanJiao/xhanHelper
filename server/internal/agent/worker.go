@@ -63,6 +63,7 @@ const contentPlaybook = `## content
 - 改 HTML 页面按改动大小选 patch：文字/图片用 text/image，整行/整块用 html/inner/outer，插入/删除用 insert/remove；不要为改一句读回整页再整页重传。
 - 联网先用 web.search，再 web.fetch；JS 渲染页或需要点击交互时，如果本组没有 browser，enable browser 组。
 - 配图先用 image.list_images / search_images 拿 image id。
+- 展示已有文档/灵阅页面卡片用 document.push_card / html.push_card，不要为了出卡去修改内容或新建页面。
 - 返回 doc_id / artifact_id + changes；不要抄大段正文。`
 
 const retrievalPlaybook = `## retrieval

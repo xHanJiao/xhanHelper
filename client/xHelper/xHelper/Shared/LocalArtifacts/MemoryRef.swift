@@ -10,11 +10,19 @@ struct MemoryRef: Identifiable, Equatable, Codable, Hashable {
     var title: String { topic.isEmpty ? "记忆" : topic }
 }
 
-/// `record_memory` 结果 → MemoryRef。
-/// 只认 add / update；data 里的最终 topic / memory_value 优先，旧服务端退回入参。
+/// `record_memory` / `push_card` 结果 → MemoryRef。
+/// record_memory 只认 add / update（data 里的最终 topic / memory_value 优先，旧服务端退回入参）；
+/// push_card 从 data 取 id / topic / memory_value（不依赖 action，不读 args）。
 enum MemoryArtifactProducer {
-    static func ref(args: [String: Any], data: [String: Any]?) -> MemoryRef? {
-        guard let action = data?["action"] as? String,
+    static func ref(function: String, args: [String: Any], data: [String: Any]?) -> MemoryRef? {
+        if function == "push_card" {
+            guard let id = data?["id"] as? String, !id.isEmpty else { return nil }
+            let topic = (data?["topic"] as? String) ?? ""
+            guard let content = data?["memory_value"] as? String, !content.isEmpty else { return nil }
+            return MemoryRef(id: id, topic: topic, content: content)
+        }
+        guard function == "record_memory",
+              let action = data?["action"] as? String,
               action == "add" || action == "update"
         else { return nil }
         guard let id = data?["id"] as? String, !id.isEmpty else { return nil }

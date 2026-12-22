@@ -60,6 +60,19 @@ final class DocumentRefMergeTests: XCTestCase {
         XCTAssertEqual(ref.tags, [])
     }
 
+    func testPushCardPatchMergesIntoExistingAndClearsTags() {
+        let base = DocumentRef(id: "d", title: "旧标题", tags: ["旧"], preview: "旧摘要")
+        let push = DocumentArtifactProducer.patch(
+            function: "push_card",
+            args: ["id": "d"],
+            data: ["id": "d", "title": "服务端标题", "tags": "", "preview": "新摘要\n多行"]
+        )
+        let merged = base.merged(with: push!)
+        XCTAssertEqual(merged.title, "服务端标题")
+        XCTAssertEqual(merged.tags, [], "push 空 tags = 清空旧标签")
+        XCTAssertEqual(merged.preview, "新摘要 多行")
+    }
+
     func testMakeThenMergeDoesNotResetId() {
         let merged = DocumentRef.make(from: patch("d", tags: nil)).merged(with: patch("d", tags: ["x"]))
         XCTAssertEqual(merged.id, "d")

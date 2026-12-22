@@ -27,8 +27,8 @@ func newRequestCatalogRegistry() *tool.Registry {
 		groups []string
 		fns    []string
 	}{
-		{"document", "文档。写/查/改/删 Markdown 文档。", []string{tool.WorkerGroupContent}, []string{"get_document", "query_documents", "list_documents", "list_tags"}},
-		{"html", "灵阅：生成/改/读/删右栏可打开的 HTML 页面；产出 artifact_id，不是本地 .html 文件", []string{tool.WorkerGroupContent}, []string{"create", "patch", "list", "list_tags"}},
+		{"document", "文档。写/查/改/删 Markdown 文档。", []string{tool.WorkerGroupContent}, []string{"get_document", "query_documents", "list_documents", "list_tags", "push_card"}},
+		{"html", "灵阅：生成/改/读/删右栏可打开的 HTML 页面；产出 artifact_id，不是本地 .html 文件", []string{tool.WorkerGroupContent}, []string{"create", "patch", "list", "list_tags", "push_card"}},
 		{"image", "图片。浏览/搜索用户上传的图片。", []string{tool.WorkerGroupContent}, []string{"list_images", "search_images"}},
 		{"web", "联网。搜索网页 / 抓取网页正文。", []string{tool.WorkerGroupContent, tool.WorkerGroupBrowser}, []string{"search", "fetch"}},
 		{"profile", "用户画像。只读查询稳定层事实。", []string{tool.WorkerGroupRetrieval}, []string{"get"}},
@@ -46,6 +46,17 @@ func newRequestCatalogRegistry() *tool.Registry {
 			catalog: &tool.CatalogEntry{ShortDesc: sp.desc, Funcs: sp.fns, Groups: sp.groups},
 		})
 	}
+	// 主循环整工具下发的 bookkeeping / record_memory 也带 push_card。
+	reg.Register(&ephemeralMockTool{
+		name: "bookkeeping", fns: []string{"create_bill", "update_bill", "query_bills", "get_bill_by_id", "push_card"},
+		readOnly: map[string]bool{"query_bills": true, "get_bill_by_id": true, "push_card": true},
+		catalog:  &tool.CatalogEntry{ShortDesc: "记账。", Funcs: []string{"create_bill", "update_bill", "query_bills"}},
+	})
+	reg.Register(&ephemeralMockTool{
+		name: "record_memory", fns: []string{"record_memory", "push_card"},
+		readOnly: map[string]bool{"push_card": true},
+		catalog:  &tool.CatalogEntry{ShortDesc: "记录长期记忆。", Funcs: []string{"record_memory"}},
+	})
 	reg.HideTool("profile")
 	return reg
 }
@@ -95,7 +106,7 @@ func TestPromptBuilderToChatRequest_CatalogAndToolBoundary(t *testing.T) {
 			t.Errorf("main-loop request must not contain worker tool %s: %v", heavy, names)
 		}
 	}
-	for _, want := range []string{"task", "datetime", "event", "document", "html", "image", "fs", "shell", "browser"} {
+	for _, want := range []string{"task", "datetime", "event", "document", "html", "image", "bookkeeping", "record_memory", "fs", "shell", "browser"} {
 		if !slices.Contains(names, want) {
 			t.Errorf("main-loop request should contain %s: %v", want, names)
 		}
@@ -106,10 +117,13 @@ func TestPromptBuilderToChatRequest_CatalogAndToolBoundary(t *testing.T) {
 			t.Errorf("request tools leaked %s: %s", banned, defsJSON)
 		}
 	}
-	for _, want := range []string{`"query_documents"`, `"list_documents"`, `"list_tags"`, `"list"`, `"list_images"`, `"search_images"`} {
+	for _, want := range []string{`"query_documents"`, `"list_documents"`, `"list_tags"`, `"list"`, `"list_images"`, `"search_images"`, `"push_card"`} {
 		if !strings.Contains(defsJSON, want) {
 			t.Errorf("request tools missing partial function %s", want)
 		}
+	}
+	if n := strings.Count(defsJSON, `"Name":"push_card"`); n != 4 {
+		t.Errorf("request tools should expose push_card on 4 tools (document/html/bookkeeping/record_memory), got %d: %s", n, defsJSON)
 	}
 
 	planReq := &RunRequest{UserID: "u1", Mode: model.ConvModePlan, ClientTools: clientTools}

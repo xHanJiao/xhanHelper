@@ -254,3 +254,8 @@ tools = append(tools, filterToolDefs(clientDefs, excludes)...)
 - 设计评审：4 轮，最终 `VERDICT: PASS`（记录见 `docs/code-review/main-loop-list-tools/2026-12-22.md`）。
 - 未验：真机/真 LLM 冒烟（需用户执行）。
 - 实现评审：1 轮 MINOR（2 P3：状态/§4 补新测试文件；`tool_excludes` 部分工具断言），已修复。
+
+## 9. 后续变更（2026-12-22）：push_card 加入主循环部分函数
+
+- 主循环部分白名单追加 `document.push_card`、`html.push_card`（`tool.MainLoopPartialFuncs`）；`PartialMainLoopToolDefs` 工具描述改为通用措辞「主循环仅开放只读函数，正文读写与其余操作通过 task 工具组调用」。
+- 能力目录「主循环已直接下发」行自动派生两个新函数；请求体/执行层/校验沿用同一 helper，plan/work tools 字节仍一致。详见 `docs/design/push-card/design.md`。

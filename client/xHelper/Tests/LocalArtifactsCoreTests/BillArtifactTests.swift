@@ -51,8 +51,38 @@ final class BillArtifactTests: XCTestCase {
 
     func testNonWriteAndMissingIDReturnNil() {
         XCTAssertNil(BillArtifactProducer.ref(function: "query_bills", args: [:], data: ["id": "b"]))
+        XCTAssertNil(BillArtifactProducer.ref(function: "get_bill_by_id", args: [:], data: ["id": "b"]))
         XCTAssertNil(BillArtifactProducer.ref(function: "create_bill", args: ["item": "x"], data: [:]))
         XCTAssertNil(BillArtifactProducer.ref(function: "create_bill", args: [:], data: ["id": ""]))
+    }
+
+    func testPushCardUsesLightweightData() {
+        let ref = BillArtifactProducer.ref(
+            function: "push_card",
+            args: ["id": "bill-arg"],
+            data: [
+                "id": "bill-1", "category1": "餐饮", "category2": "啤酒",
+                "item": "精酿啤酒", "amount": 80.5,
+            ]
+        )
+        XCTAssertEqual(ref?.id, "bill-1")
+        XCTAssertEqual(ref?.category, "餐饮/啤酒")
+        XCTAssertEqual(ref?.item, "精酿啤酒")
+        XCTAssertEqual(ref?.amount, 80.5)
+        XCTAssertEqual(ref?.subtitle, "精酿啤酒 · ¥80.5")
+    }
+
+    func testPushCardRequiresDataID() {
+        XCTAssertNil(BillArtifactProducer.ref(
+            function: "push_card",
+            args: ["id": "bill-arg", "item": "入参", "amount": 1],
+            data: nil
+        ))
+        XCTAssertNil(BillArtifactProducer.ref(
+            function: "push_card",
+            args: [:],
+            data: ["id": ""]
+        ))
     }
 
     func testAmountTextKeepsCentsAndTrimsZeros() {

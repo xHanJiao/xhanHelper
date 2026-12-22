@@ -2,8 +2,12 @@ package tool
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
+	"strings"
+
+	"gorm.io/gorm"
 
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
@@ -105,6 +109,34 @@ func (t *BookkeepingTool) queryBills(ec *ExecuteContext, args json.RawMessage) *
 	}
 	data, _ := json.Marshal(result)
 	return &Result{Success: true, Data: data}
+}
+
+func (t *BookkeepingTool) pushBillCard(ec *ExecuteContext, args json.RawMessage) *Result {
+	var req struct {
+		ID string `json:"id"`
+	}
+	if err := decodeArgs(args, &req); err != nil {
+		return &Result{Success: false, Error: err.Error()}
+	}
+	req.ID = strings.TrimSpace(req.ID)
+	if req.ID == "" {
+		return &Result{Success: false, Error: "id 必填"}
+	}
+	bill, err := t.billRepo.GetBill(ec.Ctx, ec.UserID, req.ID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return &Result{Success: false, Error: "账单不存在"}
+		}
+		log.Printf("[bookkeeping] push_card user=%s id=%s: %v", ec.UserID, req.ID, err)
+		return &Result{Success: false, Error: "读取账单失败"}
+	}
+	return resultJSON(map[string]any{
+		"id":        bill.ID,
+		"category1": bill.Category1,
+		"category2": bill.Category2,
+		"item":      bill.Item,
+		"amount":    bill.Amount,
+	})
 }
 
 func (t *BookkeepingTool) getBillByID(ec *ExecuteContext, args json.RawMessage) *Result {

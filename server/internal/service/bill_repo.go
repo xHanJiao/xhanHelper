@@ -247,7 +247,7 @@ func (r *BillRepo) GetBill(ctx context.Context, userID, id string) (*model.Bill,
 		Where("id = ? AND user_id = ? AND status = ?", id, userID, model.BillStatusNormal).
 		First(&b).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, fmt.Errorf("bill not found: %s", id)
+		return nil, fmt.Errorf("bill not found: %s: %w", id, gorm.ErrRecordNotFound)
 	}
 	return &b, err
 }

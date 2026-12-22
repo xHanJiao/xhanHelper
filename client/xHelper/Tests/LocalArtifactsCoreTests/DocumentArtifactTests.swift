@@ -127,6 +127,48 @@ final class DocumentArtifactTests: XCTestCase {
         }
     }
 
+    func testPushCardUsesAuthoritativeDataFields() {
+        let patch = DocumentArtifactProducer.patch(
+            function: "push_card",
+            args: ["id": "doc-1", "title": "入参标题", "content": "入参正文"],
+            data: [
+                "id": "doc-1", "title": "旧文档", "tags": "技术，Go",
+                "preview": "摘要\n内容",
+            ]
+        )
+        XCTAssertEqual(patch?.id, "doc-1")
+        XCTAssertEqual(patch?.title, "旧文档")
+        XCTAssertEqual(patch?.tags, ["技术", "Go"])
+        XCTAssertEqual(patch?.preview, "摘要 内容")
+    }
+
+    func testPushCardEmptyTagsMeansEmptyArray() {
+        let patch = DocumentArtifactProducer.patch(
+            function: "push_card",
+            args: ["id": "doc-1", "tags": "入参标签"],
+            data: ["id": "doc-1", "title": "无标签", "tags": "", "preview": "摘要"]
+        )
+        XCTAssertEqual(patch?.tags, [], "空 tags 串 = 空数组（区别于 nil）")
+    }
+
+    func testPushCardMissingDataFieldsStayNilAndNeverUseArgs() {
+        let patch = DocumentArtifactProducer.patch(
+            function: "push_card",
+            args: ["id": "doc-1", "title": "入参标题", "content": "入参正文", "tags": "入参标签"],
+            data: ["id": "doc-1"]
+        )
+        XCTAssertEqual(patch?.id, "doc-1")
+        XCTAssertNil(patch?.title)
+        XCTAssertNil(patch?.tags)
+        XCTAssertNil(patch?.preview, "不从 args 回退内容")
+    }
+
+    func testPushCardMissingOrEmptyIDReturnsNil() {
+        XCTAssertNil(DocumentArtifactProducer.patch(function: "push_card", args: [:], data: ["title": "x"]))
+        XCTAssertNil(DocumentArtifactProducer.patch(function: "push_card", args: ["id": "d"], data: ["id": "", "title": "x"]))
+        XCTAssertNil(DocumentArtifactProducer.patch(function: "push_card", args: ["id": "d"], data: nil))
+    }
+
     func testPreviewTruncatedToMaxLenWithEllipsis() {
         let long = String(repeating: "字", count: DocumentArtifactProducer.previewMaxLen + 50)
         let preview = DocumentArtifactProducer.makePreview(long)

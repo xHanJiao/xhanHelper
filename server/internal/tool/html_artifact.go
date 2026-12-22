@@ -106,9 +106,9 @@ func (t *HTMLArtifactTool) Catalog() (CatalogEntry, bool) {
 	return CatalogEntry{ShortDesc: "灵阅：生成/改/读/删右栏可打开的 HTML 页面（对比/时间线/总结），每页带 1–5 个标签；产出 artifact_id，不是本地 .html 文件", Funcs: []string{"create", "list", "get", "patch"}, Others: "删除页面、标签（list_tags）", Groups: []string{WorkerGroupContent}}, true
 }
 
-// ReadOnlyFuncs — `list` / `get` / `list_tags` 只读，plan 模式也能用；`create` / `patch` / `delete` 写库。
+// ReadOnlyFuncs — `list` / `get` / `list_tags` / `push_card` 只读，plan 模式也能用；`create` / `patch` / `delete` 写库。
 func (t *HTMLArtifactTool) ReadOnlyFuncs() map[string]bool {
-	return map[string]bool{"list": true, "get": true, "list_tags": true}
+	return map[string]bool{"list": true, "get": true, "list_tags": true, "push_card": true}
 }
 
 func (t *HTMLArtifactTool) Functions() []FuncSchema {
@@ -334,6 +334,17 @@ func (t *HTMLArtifactTool) Functions() []FuncSchema {
 			},
 			"required": []string{"artifact_ids"},
 		},
+	}, {
+		Name:        "push_card",
+		Display:     "推送卡片",
+		Description: pushCardDesc,
+		Parameters: map[string]interface{}{
+			"type": "object",
+			"properties": map[string]interface{}{
+				"artifact_id": map[string]interface{}{"type": "string", "description": "页面 ID（先用 html.list 查到）"},
+			},
+			"required": []string{"artifact_id"},
+		},
 	}}
 }
 
@@ -351,6 +362,8 @@ func (t *HTMLArtifactTool) Execute(ec *ExecuteContext, funcName string, args jso
 		return t.listTags(ec, args)
 	case "delete":
 		return t.delete(ec, args)
+	case "push_card":
+		return t.pushHTMLCard(ec, args)
 	default:
 		return &Result{Success: false, Error: fmt.Sprintf("未知函数: %s", funcName)}
 	}

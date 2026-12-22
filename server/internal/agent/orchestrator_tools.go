@@ -32,6 +32,28 @@ func filterToolDefs(defs []llm.ToolDefinition, excludes []string) []llm.ToolDefi
 	return kept
 }
 
+// stripToolsPushCard 从工具定义里剔除 push_card 函数（及过滤后为空的整条工具）。
+// 批注回复只读工具集不该出现推卡函数；不修改入参切片/元素，幂等。
+func stripToolsPushCard(defs []llm.ToolDefinition) []llm.ToolDefinition {
+	out := make([]llm.ToolDefinition, 0, len(defs))
+	for _, d := range defs {
+		funcs := make([]llm.FuncDef, 0, len(d.Functions))
+		for _, f := range d.Functions {
+			if f.Name == "push_card" {
+				continue
+			}
+			funcs = append(funcs, f)
+		}
+		if len(funcs) == 0 {
+			continue
+		}
+		nd := d
+		nd.Functions = funcs
+		out = append(out, nd)
+	}
+	return out
+}
+
 // collectToolResultsNative 原生 FC 路径：工具结果以 role=tool 保存，关联真实 tool_call_id。
 func (o *Orchestrator) collectToolResultsNative(ctx context.Context, internalTCs []tool.ToolCall, nativeTCs []llm.ToolCall, toolCallResults []toolExecResult, events chan<- *llm.StreamEvent, convID string, userID string, msgs []llm.Message) []llm.Message {
 	for i := range internalTCs {

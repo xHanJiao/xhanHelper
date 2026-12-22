@@ -21,8 +21,10 @@ func TestMainLoopAllowsServerFunc(t *testing.T) {
 		{"document", "query_documents"},
 		{"document", "list_documents"},
 		{"document", "list_tags"},
+		{"document", "push_card"},
 		{"html", "list"},
 		{"html", "list_tags"},
+		{"html", "push_card"},
 		{"image", "list_images"},
 		{"image", "search_images"},
 	}
@@ -56,7 +58,7 @@ func TestPartialMainLoopToolDefs(t *testing.T) {
 	if want := []string{"document", "html", "image"}; !slices.Equal(gotNames, want) {
 		t.Fatalf("partial tool names = %v, want %v", gotNames, want)
 	}
-	if len(defs[0].Functions) != 3 || len(defs[1].Functions) != 2 || len(defs[2].Functions) != 2 {
+	if len(defs[0].Functions) != 4 || len(defs[1].Functions) != 3 || len(defs[2].Functions) != 2 {
 		t.Fatalf("partial func counts = %d/%d/%d", len(defs[0].Functions), len(defs[1].Functions), len(defs[2].Functions))
 	}
 	for i, d := range defs {
@@ -68,8 +70,11 @@ func TestPartialMainLoopToolDefs(t *testing.T) {
 			t.Errorf("%s funcs = %v, want %v", d.Name, funcs, want)
 		}
 		entry := mustCatalogEntry(t, reg.tools[d.Name])
-		if !strings.HasPrefix(d.Description, entry.ShortDesc) || !strings.Contains(d.Description, "主循环仅开放列表/查询函数") {
+		if !strings.HasPrefix(d.Description, entry.ShortDesc) || !strings.Contains(d.Description, "主循环仅开放只读函数，正文读写与其余操作通过 task 工具组调用") {
 			t.Errorf("%s description = %q", d.Name, d.Description)
+		}
+		if strings.Contains(d.Description, "列表/查询函数") {
+			t.Errorf("%s description still has old wording: %q", d.Name, d.Description)
 		}
 		_ = i
 	}
@@ -88,6 +93,13 @@ func TestPartialMainLoopToolDefs(t *testing.T) {
 		if strings.Contains(string(j1), banned) {
 			t.Errorf("partial defs leaked non-whitelisted function %s", banned)
 		}
+	}
+	if strings.Count(string(j1), `"push_card"`) != 2 {
+		t.Errorf("partial defs should include exactly two push_card functions: %s", j1)
+	}
+	// 参数名契约：document 用 id，html 用 artifact_id。
+	if !strings.Contains(string(j1), `"required":["id"]`) || !strings.Contains(string(j1), `"required":["artifact_id"]`) {
+		t.Errorf("partial defs push_card required params missing: %s", j1)
 	}
 
 	// 未注册工具跳过
@@ -160,7 +172,7 @@ func TestMainLoopPartialEntriesNilRegistry(t *testing.T) {
 func TestWorkerCapabilityCatalog_DirectLineFromRealTools(t *testing.T) {
 	reg := realPartialRegistry()
 	line := mainLoopDirectCallLine(reg)
-	want := "主循环已直接下发（可直接调用，不必派 task）：document.query_documents、document.list_documents、document.list_tags；html.list、html.list_tags；image.list_images、image.search_images"
+	want := "主循环已直接下发（可直接调用，不必派 task）：document.query_documents、document.list_documents、document.list_tags、document.push_card；html.list、html.list_tags、html.push_card；image.list_images、image.search_images"
 	if line != want {
 		t.Fatalf("direct line = %q\nwant %q", line, want)
 	}
@@ -195,6 +207,24 @@ func TestValidateMainLoopPartialFuncs(t *testing.T) {
 			catalog: &CatalogEntry{ShortDesc: "html"},
 		})
 		expectPanicContains(t, reg.ValidateMainLoopPartialFuncs, "must be read-only: html.list_tags")
+	})
+	t.Run("missing push_card panics", func(t *testing.T) {
+		reg := NewRegistry()
+		reg.Register(&governanceStubTool{
+			name: "document", fns: stubSchema("query_documents", "list_documents", "list_tags"),
+			ro:      map[string]bool{"query_documents": true, "list_documents": true, "list_tags": true},
+			catalog: &CatalogEntry{ShortDesc: "doc"},
+		})
+		expectPanicContains(t, reg.ValidateMainLoopPartialFuncs, "references undefined function: document.push_card")
+	})
+	t.Run("push_card not read-only panics", func(t *testing.T) {
+		reg := NewRegistry()
+		reg.Register(&governanceStubTool{
+			name: "html", fns: stubSchema("list", "list_tags", "push_card"),
+			ro:      map[string]bool{"list": true, "list_tags": true},
+			catalog: &CatalogEntry{ShortDesc: "html"},
+		})
+		expectPanicContains(t, reg.ValidateMainLoopPartialFuncs, "must be read-only: html.push_card")
 	})
 	t.Run("ValidateAll includes partial validation", func(t *testing.T) {
 		reg := NewRegistry()

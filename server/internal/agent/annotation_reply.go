@@ -136,8 +136,9 @@ func (r *AnnotationReplier) Generate(ctx context.Context, userID, annotationID, 
 	prompt := r.buildUserMessage(ctx, userID, doc, anno, thread, userContent)
 
 	// 只读工具（AR-10）：取「全部可见工具的只读函数」，与 plan 模式同一套（同套 tool_excludes），写函数不下发。
+	// push_card 只给主聊天按需出卡，批注回复过滤掉（否则多 4 个函数，且 record_memory 会从不可见变可见）。
 	// ponytail: 只读全量会让每轮请求体的 tools 变大（工具越多越大）；实测伤性能再给 MiniReAct 加渐进暴露。
-	tools := filterToolDefs(r.registry.ReadOnlyToolDefinitions(), r.toolExcludes)
+	tools := stripToolsPushCard(filterToolDefs(r.registry.ReadOnlyToolDefinitions(), r.toolExcludes))
 	// 按过滤结果派生 AllowedTools 跑期 guard：即便模型幻觉出写函数也被拦（防御性，AR-10）。
 	allowed := make(map[string][]string, len(tools))
 	for _, d := range tools {

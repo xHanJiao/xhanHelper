@@ -172,9 +172,9 @@ func artifactRefsFromResults(results []toolExecResult) []model.ArtifactRef {
 		if len(r.result.Data) == 0 {
 			continue
 		}
-		// 只认「写页面」：get 的 outline / block / full 也带 artifact_id，
+		// 只认「出卡」：get 的 outline / block / full 也带 artifact_id，
 		// 但只是读一下不该在聊天里多挂一张卡。
-		if r.tc.Tool != "html" || (r.tc.Function != "create" && r.tc.Function != "patch") {
+		if r.tc.Tool != "html" || (r.tc.Function != "create" && r.tc.Function != "patch" && r.tc.Function != "push_card") {
 			continue
 		}
 		var d struct {

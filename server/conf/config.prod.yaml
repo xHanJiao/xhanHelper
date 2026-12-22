@@ -23,3 +23,6 @@ image_gen:
 # 语音聊天（豆包 TTS + 流式 ASR）：云端必须设置 DOUBAO_VOICE_API_KEY
 voice:
   enabled: true
+
+artifact:
+  allow_scripts: true # 灵阅 Profile v1 内联 JS 全局 kill switch（D1 后开启；改回 false 需重启生效）

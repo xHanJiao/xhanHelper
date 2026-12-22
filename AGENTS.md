@@ -191,7 +191,7 @@ post_chat 记忆抽取已于 2026-12-05 删除；记忆只由主循环 inline `r
   - `~/Library/Application Support/xhanHelper-dev/xhan_helper.db` = **dev 沙盒库**（`APP_ENV=local.dev`，端口 18924）。**local.dev 沙盒已于 2026-11-27 停维护**；测试统一走 `make dev` 的 dev MySQL。
   - 判据：**路径里带 `-dev` 的才是 dev**。不确定时先 `sqlite3 -readonly <db> "SELECT count(*) FROM user_memories"` 只读确认，绝不写 prod。
 - 敏感变量：`LLM_API_KEY`、`EMBEDDING_API_KEY`、`IMAGE_GEN_API_KEY`、`XHAN_HELPER_DB_PASSWORD`、`ALLOWED_USER`、`XHAN_HELPER_ADMIN`、`DOUBAO_VOICE_API_KEY`、`LLM_BG_API_KEY`、`XHAN_LOCAL_TOKEN`。本地放 `server/.env`（已 gitignore，`make dev` 会加载）
-- 顶层 key：`server`（端口/注册开关/后台任务总开关/admin_users/本地单用户 `local_*`）、`db`、`llm`（含 `verification`/`debug_json`）、`llm_bg`、`embedding`、`image_gen`（生图开关/额度）、`snowflake`、`chat`（窗口/摘要/tool_excludes/image_replay）、`archive`、`tool_projection`（工具结果投影阈值）、`raw_contents`（原文快照清理）、`compaction`（会话压缩阈值/保留尾段/输出上限）、`vector`、`storage`、`backup`、`web_tools`、`subagent`（含 worker 轮次/超时/压缩阈值/思考档位）、`retrieval`（含 `resource_zone` 预算与配额）、`event_assembly`、`voice`、`global_default_role`
+- 顶层 key：`server`（端口/注册开关/后台任务总开关/admin_users/本地单用户 `local_*`）、`db`、`llm`（含 `verification`/`debug_json`）、`llm_bg`、`embedding`、`image_gen`（生图开关/额度）、`snowflake`、`chat`（窗口/摘要/tool_excludes/image_replay）、`archive`、`tool_projection`（工具结果投影阈值）、`raw_contents`（原文快照清理）、`compaction`（会话压缩阈值/保留尾段/输出上限）、`vector`、`storage`、`backup`、`web_tools`、`subagent`（含 worker 轮次/超时/压缩阈值/思考档位）、`retrieval`（含 `resource_zone` 预算与配额）、`event_assembly`、`voice`、`artifact`（灵阅 Profile v1 内联 JS 全局开关 `allow_scripts`）、`global_default_role`
 - 后台任务总开关 `server.disable_background_tasks`，关闭后不启 `CronRunner`、不跑 profile 迁移、`onChatEnd` 短路
 
 ## 常用命令
@@ -348,14 +348,8 @@ python3 scripts/dev-stats.py --selftest                      # 解析器自检
 
 - **不出 HTML**：一句话结论、≤5 条风险清单、代码评审结论（评审走 `docs/code-review/<feature>/<日期>.md`，要能 `rg` 检索）
 - 单文件自包含、不引 CDN、离线可开；配色只用上面的设计 token（appAccent `#2F7D63`/`#92C8B4`、正文 `assistantText`），不造新色相；底部 `.ui` 控制条（深浅色 + 字号）
-- 骨架直接复制 `.opencode/html/remove-date-normalization/test-checklist.html`（含勾选、localStorage 进度、深浅色切换、批注层），不另建模板
-- **批注层默认带上**：所有单文件 HTML（`summary.html` / `test-checklist.html` / `mockup.html`）默认带一层「批注」：
-  - 默认关；开启后选中文字出现 `＋`，或点分区标题旁的 `＋` 写批注；批注存 `localStorage`，刷新不丢。
-  - 提供「导出 JSON」「复制成 Markdown」。导出 JSON 至少包含：`page`、`exportedAt`、`checklist`（当页勾选项 `{id,label,action}`）、`annotations`（`{sectionTitle,quote,text,createdAt}`）。
-  - 文件名 `<feature>-annotations.json`；用户说「批注好了」后，agent 读 `~/Downloads/<feature>-annotations*.json` 的最新一份（浏览器重名会加 `(1)`）。
-  - 批注层内联在同一文件里，不引 CDN；主题/字号切换下可读；不覆盖浏览器原生的选择/复制（默认关）。
+- 骨架直接复制 `.opencode/html/remove-date-normalization/test-checklist.html`（含勾选、localStorage 进度、深浅色切换），不另建模板
 - 自查：用 OpenCode 内置浏览器打开 + 截图；没连上就退回上文的 headless 截图，至少 `--dump-dom` 核 `checked` 数量与进度文本
-- **HTML 自查（批注）**：除 headless 截图 / `--dump-dom` 外，至少模拟一次「开批注 → 选中或点分区 ＋ → 保存 → 导出 JSON」，核 `annotations` 数量与文案。
 - 进 git 的仍是 `docs/design/<feature>/design.md`、`docs/bugs/*.md`、`docs/code-review/*.md`——HTML 只是阅读层
 
 ## 客户端（client/）约定

@@ -1,7 +1,7 @@
 # 测试方案：聊天卡片主动推送（push-card）
 
 > 2026-12-22 · 配套设计：`docs/design/push-card/design.md`
-> 状态：**评审通过（未开发）**（3 轮 reviewer 评审，最终 VERDICT: PASS；记录见 `docs/code-review/push-card/2026-12-22-test-plan.md`）
+> 状态：**已实现，评审通过，L1–L4 通过（L5 真机待用户）**（方案 3 轮评审 PASS；实现评审 2 轮 PASS）
 > 硬门禁：核心改动函数与改动行单测覆盖率 ≥90%；`make ci` 总覆盖率 ≥ `COVER_MIN`（80%）；新增分支/错误处理全部有确定性测试；`make ci`、`swift test`、macOS/iOS typecheck 全绿；L4/L5 真实模型与真机冒烟不可用/未执行必须写「未验 + 原因」，不得伪造通过。
 
 ---
@@ -207,3 +207,53 @@
 - `document.push_card` 返回的 `tags` 是逗号分隔字符串（与现有 `document` 写结果一致）；Swift `DocumentArtifactProducer` 的 push 分支必须走 `parseTags` 且不得从 args 回退内容字段。
 - `record_memory.push_card` 在无痕会话的 `ephemeralCheck` 行为需与既有 `record_memory` 完全一致（`ConvID==""` 跳过检查、报错 fail-closed）。
 - worker 配额分池的「合并后筛选」细节：同 id 是否计入写池取决于 `hasWrite`，需覆盖 `write→push`、`push→write`、纯 push 触发上限的精确组合。
+
+---
+
+## 6. 执行记录（2026-12-22）
+
+### 6.1 提交与评审
+
+- 开发完成提交：`959bfccf feat(push-card): 四类工具只读 push_card 主动推送卡片`
+- 评审通过提交：`2ec20dee docs(design): push-card 代码评审通过记录并清理未使用测试辅助函数`
+- 方案评审：设计 `docs/code-review/push-card/2026-12-22.md`（2 轮 PASS）、测试方案 `docs/code-review/push-card/2026-12-22-test-plan.md`（3 轮 PASS）。
+- 实现评审：`docs/code-review/push-card/2026-12-22-impl.md`（第 1 轮 MINOR 仅 3 条 P3；第 2 轮 PASS）。两条死代码 P3 已顺手删除，执行记录随本提交落盘。
+
+### 6.2 本地门禁（最终提交前重跑）
+
+| 检查 | 命令 | 结果 |
+|---|---|---|
+| 后端全量门禁 | `cd server && make ci`（build + vet + 覆盖率） | exit 0；总覆盖率 **86.02%**（≥80%） |
+| 核心改动覆盖率 | `go tool cover -func` + `git diff -U0 dc4f97f4` 与 coverage block 相交 | 改动行 **142/142 语句 = 100%**；核心改动函数全部 **100%**（`pushDocumentCard`/`pushHTMLCard`/`pushBillCard`/`pushMemoryCard`/`collectWorkerWrites`/`documentWorkerWrite`/`htmlWorkerWrite`/`mergeWorkerWrite`/`artifactRefsFromResults`/`stripToolsPushCard`/`GetBill`/`checkEphemeral`/`recordMemory`/`main_loop.go` 各 helper） |
+| 客户端纯逻辑 | `cd client/xHelper && swift test` | exit 0；682 个测试用例通过（`LocalArtifactsCoreTests` 覆盖 T-SWIFT-01..05） |
+| macOS typecheck | `xcrun swiftc -typecheck -sdk macosx -target arm64-apple-macos26.3 -default-isolation MainActor -D DEBUG -import-objc-header xHelperMac-Bridging-Header.h -I <DerivedData>/Build/Products/Debug Shared/** xHelperMac/*.swift xHelperMac/CEF/*.swift` | exit 0，0 error（仅既有 warning） |
+| iOS typecheck | 同上换 iphonesimulator / `arm64-apple-ios26.0-simulator` / `-I <DerivedData>/Index.noindex/Build/Products/Debug-iphonesimulator` / 源集 `Shared/** App.swift`（不带桥接头） | exit 0，0 error（仅既有 warning） |
+| 密钥/格式 | gitleaks pre-commit 钩子 + `gofmt` 钩子 | 无泄露、格式通过 |
+
+### 6.3 L1–L3 确定性测试（均已执行通过）
+
+- `server/internal/tool/push_card_test.go`：T-PUSH-01..09/11/12（四工具契约、只读、字段精确集合、不写库、越权/已删/作废、错误分流与日志、`ProjectionWrapper` 透传、参数名契约）、T-PUSH-10 的无痕/ checker 报错/空 convID/普通会话分支（`record_memory_test.go`）、`BillRepo.GetBill` not-found 包装与 DB 错误分流（`service/bill_repo_test.go`）。
+- `server/internal/tool/main_loop_test.go`、`server/internal/agent/main_loop_tools_test.go`、`tool_catalog_request_test.go`、`promptbuilder/tool_catalog_test.go`、`tool/worker_catalog_test.go`：T-ML-01..07（白名单、部分定义精确集合与旧 golden diff、能力目录行、校验 panic、guard/plan 只读、请求体字节稳定、fixture/metadata 回归）。
+- `server/internal/agent/annotation_reply_test.go`：T-ANN-01..03（纯过滤 helper、真实 `ReadOnlyToolDefinitions` 联调、`AnnotationReplier` 请求 Tools 不含 `push_card`/`record_memory`）。
+- `server/internal/agent/worker_writes_test.go`：T-WW-01..07（push 提炼、跳过坏输入、合并序列、真实写 20 / 纯 push 10 分池、`action=pushed` JSON、playbook 与 content 组工具面）。
+- `server/internal/agent/artifact_refs_test.go`：T-ART-01..02（直连 `html.push_card`、task writes pushed、文档/账单/记忆不产 artifact、合并/压缩回归）。
+- `server/internal/agent/push_card_chain_test.go`：T-CHAIN-01..06 与 T-ART-03（scripted LLM + 真实 Registry/Repos：四工具直连 SSE/LLM role=tool/DB 不变、html artifacts 端到端与同轮 task writes 合并、无痕隐藏与强制调用拒读、plan 四 push 放行/整工具写拦截/非白名单 guard、worker `task(tools=["content"])` 整链路 writes+artifacts），均通过。
+- Swift：`MemoryArtifactTests`、`BillArtifactTests`、`DocumentArtifactTests`、`DocumentRefMergeTests`、`ChatCardDedupeTests`、`WorkerWriteCardsTests` 更新并通过。
+
+### 6.4 L4 隔离真实 LLM smoke（已执行通过）
+
+- 环境：临时目录复制 `server/conf/config.yaml` + `config.test.yaml`；`APP_ENV=test`、`XHAN_CONF_DIR=<tmp>/conf`、`XHAN_LOCAL_DATA_ROOT=<tmp>/data`、`XHAN_SERVER_PORT=18980`、`XHAN_LOCAL_PORT=18980`、`XHAN_DISABLE_BACKGROUND_TASKS=true`、`ALLOWED_USER=testsmoke`；从 `server/.env` 仅加载真实 `LLM_API_KEY`/`EMBEDDING_API_KEY` 到环境变量；临时 SQLite 由后端启动建表后直接 seed 4 条记录（`smoke-doc-1` 旧文档、`smoke-art-1` 手账页、`smoke-bill-1` 精酿啤酒、`smoke-mem-1` 旅行记忆）；临时账号 `testsmoke` 注册获取 Bearer；`curl -N POST /api/chat` 读 SSE。结束后已 kill 临时进程并删除临时配置/库/二进制，未触碰 prod/local 库。
+- **T-SMOKE-01 通过**：
+  - 「把《旧文档》的卡片发给我」→ `document.query_documents` success，随后 `document.push_card` success，data `{id:"smoke-doc-1", title:"旧文档", tags:"测试,出行", preview:"..."}`；无 `done.artifacts`。
+  - 「把《手账页》那张灵阅的卡片发给我」→ `html.list` success，随后 `html.push_card` success，data `{artifact_id:"smoke-art-1", type:"html", title:"手账页", summary:"杭州出行一页纸手账"}`；`done.artifacts` 含该引用；消息表 `artifacts_json` 已落库。
+  - 「把「精酿啤酒」那笔账单的卡片发给我」→ `bookkeeping.query_bills` success，随后 `bookkeeping.push_card` success，data 仅 `{id, amount:80.5, category1, category2, item}`（无 remark/date/owner）。
+  - 「把我关于旅行的记忆卡片发给我」→ 模型先用 `task(tools=["retrieval"])` 检索到 `smoke-mem-1`，再 `record_memory.push_card` success，data `{id:"smoke-mem-1", topic:"旅行", memory_value:"计划十月去杭州旅行，喜欢慢节奏和手账记录。"}`。
+  - 4 次对话前后 seed 行（documents/artifacts/bills/user_memories 关键字段）`diff` 为空（未修改）；服务端日志无 `main-loop tool guard`、无 panic/ERROR，`tool exec` 全部 `success=true`。
+- **T-SMOKE-02 通过**：请求「看一下《旧文档》里写了什么，用一两句话总结，不要发卡片」→ 工具调用仅 `task.run`，`push_card` 次数 0，无额外卡片/artifacts。
+- **T-SMOKE-03 通过**：请求派 content 组子任务推已有文档与灵阅 → 父 `task.run` `tool_result.writes` 含 2 条 `action:"pushed"`（document `smoke-doc-1` 含 tags/preview，html `smoke-art-1` 含 summary），`done.artifacts` 含 html 引用；父 `artifacts_json` 落库；日志无越权/解析报错。
+- 证据：以上为本次会话实际 curl SSE 解析输出与服务端日志摘要（临时环境清理后无独立日志文件留存）。
+
+### 6.5 L5 macOS 真机冒烟（未验）
+
+- **未验 + 原因**：L5 需用户在 Xcode 构建最新 macOS 客户端并连接测试环境人工点击（agent 不执行 xcodebuild），本轮未执行 T-SMOKE-04..08。
+- 待用户按交付清单手工验证：四类卡片出现/可点/重载仍在、worker task push、plan 模式推卡、普通查询不重复出卡、日志无报错。若真机发现偏差，按 L5 步骤回填本节。

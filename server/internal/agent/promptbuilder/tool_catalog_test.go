@@ -15,6 +15,7 @@ type catalogFakeTool struct {
 	shortDesc string
 	groups    []string
 	fns       []string
+	ro        map[string]bool
 }
 
 func (f *catalogFakeTool) Name() string        { return f.name }
@@ -35,7 +36,7 @@ func (f *catalogFakeTool) Functions() []tool.FuncSchema {
 	}
 	return out
 }
-func (f *catalogFakeTool) ReadOnlyFuncs() map[string]bool { return nil }
+func (f *catalogFakeTool) ReadOnlyFuncs() map[string]bool { return f.ro }
 func (f *catalogFakeTool) Execute(_ *tool.ExecuteContext, _ string, _ json.RawMessage) *tool.Result {
 	return &tool.Result{Success: true}
 }
@@ -49,9 +50,9 @@ func newCatalogTestRegistry(order []string) *tool.Registry {
 		groups []string
 		fns    []string
 	}{
-		"document":       {"doc capability", []string{tool.WorkerGroupContent}, []string{"get_document", "update_document"}},
-		"html":           {"html capability", []string{tool.WorkerGroupContent}, []string{"create", "patch"}},
-		"image":          {"image capability", []string{tool.WorkerGroupContent}, []string{"list_images"}},
+		"document":       {"doc capability", []string{tool.WorkerGroupContent}, []string{"get_document", "update_document", "query_documents", "list_documents", "list_tags"}},
+		"html":           {"html capability", []string{tool.WorkerGroupContent}, []string{"create", "patch", "list", "list_tags"}},
+		"image":          {"image capability", []string{tool.WorkerGroupContent}, []string{"list_images", "search_images"}},
 		"web":            {"web capability", []string{tool.WorkerGroupContent, tool.WorkerGroupBrowser}, []string{"search", "fetch"}},
 		"profile":        {"profile capability", []string{tool.WorkerGroupRetrieval}, []string{"get"}},
 		"unified_search": {"search capability", []string{tool.WorkerGroupRetrieval}, []string{"semantic_search"}},
@@ -62,7 +63,11 @@ func newCatalogTestRegistry(order []string) *tool.Registry {
 	reg := tool.NewRegistry()
 	for _, name := range order {
 		sp := specs[name]
-		reg.Register(&catalogFakeTool{name: name, shortDesc: sp.desc, groups: sp.groups, fns: sp.fns})
+		ro := make(map[string]bool)
+		for _, fn := range tool.MainLoopPartialFuncs[name] {
+			ro[fn] = true
+		}
+		reg.Register(&catalogFakeTool{name: name, shortDesc: sp.desc, groups: sp.groups, fns: sp.fns, ro: ro})
 	}
 	return reg
 }
@@ -76,6 +81,8 @@ func expectedToolSection() string {
 		"### 通过 task 使用的工具组",
 		"",
 		"以下列出的工具可通过 `task` 的 `tools` 参数按指定工具组调用：brief 写清目标、要用的工具与期望产出（如 html 页面 → artifact_id）。主循环请求体里已直接提供的工具（如 event）可直接调用，不必派 task。",
+		"",
+		"主循环已直接下发（可直接调用，不必派 task）：document.query_documents、document.list_documents、document.list_tags；html.list、html.list_tags；image.list_images、image.search_images",
 		"",
 		"#### content（文档 / HTML / 联网 / 找图）",
 		"",

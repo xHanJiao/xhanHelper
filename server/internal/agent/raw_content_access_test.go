@@ -18,7 +18,7 @@ func (rawAccessReader) Get(context.Context, string, string) (*model.RawContent, 
 // raw_content 必须同时进主循环固定工具集与所有 worker 的基础工具（否则拿到 raw_id 读不回来），
 // 并在 plan 模式按只读放行。
 func TestRawContentTool_AvailableEverywhere(t *testing.T) {
-	if !mainLoopAllowsServerTool("raw_content") {
+	if !mainLoopAllowsServerTool("raw_content", "read") {
 		t.Fatal("mainLoopServerTools should include raw_content")
 	}
 	if !containsString(workerBaseServerTools, "raw_content") {

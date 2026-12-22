@@ -1,6 +1,10 @@
 package agent
 
-import "slices"
+import (
+	"slices"
+
+	"xhan-helper/internal/tool"
+)
 
 // 主循环固定工具集（work 模式）。重内容工具全部移到 worker，防止 P3 回潮。
 // 新增主循环工具时改这里 + 设计文档 + 结构回归测试。
@@ -27,10 +31,11 @@ var mainLoopClientWhitelist = map[string][]string{
 	"browser": {"agent_browser_list_tabs"},
 }
 
-// mainLoopAllowsServerTool — 主循环执行级白名单。work 模式下 LLM 只能执行固定集里的服务端工具；
-// 请求体不可见是展示层，这里才是执行层兜底（防幻觉/旧历史工具调用绕过）。
-func mainLoopAllowsServerTool(name string) bool {
-	return slices.Contains(mainLoopServerTools, name)
+// mainLoopAllowsServerTool — 主循环执行级白名单。work 模式下 LLM 只能执行固定集里的服务端工具，
+// 或 MainLoopPartialFuncs 里开放给主循环的只读函数；请求体不可见是展示层，这里才是执行层兜底
+// （防幻觉/旧历史工具调用绕过）。
+func mainLoopAllowsServerTool(name, function string) bool {
+	return slices.Contains(mainLoopServerTools, name) || tool.MainLoopAllowsServerFunc(name, function)
 }
 
 // mainLoopAllowsClientTool — 主循环客户端函数级白名单（执行层）。

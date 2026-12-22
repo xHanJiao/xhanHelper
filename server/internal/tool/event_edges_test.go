@@ -10,6 +10,13 @@ import (
 	"xhan-helper/internal/llm"
 )
 
+type mockNoteEmbedder struct{}
+
+func (m *mockNoteEmbedder) Embed(_ context.Context, _ string) ([]float64, error) {
+	return []float64{0.1}, nil
+}
+func (m *mockNoteEmbedder) ModelName() string { return "mock-embedder" }
+
 type eventSourceStub struct {
 	packets []retrieval.ContextPacket
 	err     error

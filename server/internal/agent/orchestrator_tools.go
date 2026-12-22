@@ -127,7 +127,7 @@ func (o *Orchestrator) executeConcurrently(ctx context.Context, events chan<- *l
 
 		// 主循环执行级白名单：请求体收窄之外再兜一层，防止幻觉/旧历史调用 document/html/web 等重工具。
 		// plan/work 共用工具定义，plan 的只读性由 Registry.ExecuteByName 的计划模式只读校验兜底。
-		if o.enforceMainLoopTools && !mainLoopAllowsServerTool(tc.Tool) {
+		if o.enforceMainLoopTools && !mainLoopAllowsServerTool(tc.Tool, tc.Function) {
 			log.Printf("[orch] main-loop tool guard: %s.%s not allowed", tc.Tool, tc.Function)
 			results[i] = toolExecResult{tc: tc, result: &tool.Result{Success: false, Error: fmt.Sprintf("主循环无权调用工具 '%s__%s'（重内容工具必须通过 task worker）", tc.Tool, tc.Function)}}
 			continue

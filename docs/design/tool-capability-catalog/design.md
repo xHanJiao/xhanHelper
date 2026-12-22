@@ -435,3 +435,8 @@ func (r *Registry) WorkerCapabilityCatalog() string
 - §1 现状表测试行改为 `subagent_test.go` / `browser_user_tab_test.go` 断言 `serverTools`（`worker_test.go` 无该断言）。
 - §2.5/§2.6 明确把 `task` 二次注册前移到 `orch := agent.New(...)` 之后、任何后台 goroutine/服务启动之前，再调 `ValidateAll()`（避免校验失败时后台已启动/迁移已有副作用）。
 - §2.6.1 明确 agent 保留旧常量名别名指向 `tool.WorkerGroup*` 与 `workerGroupOrder = tool.WorkerGroupOrder`（不复制字面量）。
+
+## 后续变更（2026-12-22）：能力目录追加「主循环已直接下发」行
+
+- 主循环新增函数级白名单（`document` / `html` / `image` 的 7 个只读列表函数，见 `docs/design/main-loop-list-tools/design.md`）；`WorkerCapabilityCatalog` 在介绍句后追加一行由 `MainLoopPartialFuncs` + 注册状态派生的直接调用函数清单（`mainLoopPartialEntries` 同一 helper 产出，工具按名排序、函数按白名单顺序；无可用条目不输出）。
+- 目录既有组内工具行不变（仍列全量工具与 `ShortDesc`）；`toolCatalogProvider` 测试 golden 同步更新。

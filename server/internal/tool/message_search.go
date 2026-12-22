@@ -15,6 +15,8 @@ import (
 const (
 	assistantTruncateChars = 100
 	messageSearchThreshold = 0.55
+	defaultQueryLimit      = 20
+	maxQueryLimit          = 50
 )
 
 // ToolMessageOutput — 结构化 JSON 中的单条消息

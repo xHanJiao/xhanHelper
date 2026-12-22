@@ -20,16 +20,16 @@ func newRequestCatalogRegistry() *tool.Registry {
 		name: "event", fns: []string{"get"},
 		catalog: &tool.CatalogEntry{ShortDesc: "事件管理。查事件全文、关注、改名、删除、合并重复事件。", Funcs: []string{"get"}, Groups: []string{tool.WorkerGroupRetrieval}},
 	})
-	// 仅 worker 可见的重工具
+	// 仅 worker 可见的重工具（document/html/image 的主循环白名单函数也在 stub 里，带只读声明）
 	workerSpecs := []struct {
 		name   string
 		desc   string
 		groups []string
 		fns    []string
 	}{
-		{"document", "文档。写/查/改/删 Markdown 文档。", []string{tool.WorkerGroupContent}, []string{"get_document"}},
-		{"html", "灵阅：生成/改/读/删右栏可打开的 HTML 页面；产出 artifact_id，不是本地 .html 文件", []string{tool.WorkerGroupContent}, []string{"create", "patch"}},
-		{"image", "图片。浏览/搜索用户上传的图片。", []string{tool.WorkerGroupContent}, []string{"list_images"}},
+		{"document", "文档。写/查/改/删 Markdown 文档。", []string{tool.WorkerGroupContent}, []string{"get_document", "query_documents", "list_documents", "list_tags"}},
+		{"html", "灵阅：生成/改/读/删右栏可打开的 HTML 页面；产出 artifact_id，不是本地 .html 文件", []string{tool.WorkerGroupContent}, []string{"create", "patch", "list", "list_tags"}},
+		{"image", "图片。浏览/搜索用户上传的图片。", []string{tool.WorkerGroupContent}, []string{"list_images", "search_images"}},
 		{"web", "联网。搜索网页 / 抓取网页正文。", []string{tool.WorkerGroupContent, tool.WorkerGroupBrowser}, []string{"search", "fetch"}},
 		{"profile", "用户画像。只读查询稳定层事实。", []string{tool.WorkerGroupRetrieval}, []string{"get"}},
 		{"unified_search", "统一检索。语义/关键词搜记忆、笔记、摘要、事件、历史消息。", []string{tool.WorkerGroupRetrieval}, []string{"semantic_search"}},
@@ -37,8 +37,12 @@ func newRequestCatalogRegistry() *tool.Registry {
 		{"get_summary", "对话摘要。按时间/ID 查过去聊了什么。", []string{tool.WorkerGroupRetrieval}, []string{"get_summary"}},
 	}
 	for _, sp := range workerSpecs {
+		ro := make(map[string]bool)
+		for _, fn := range tool.MainLoopPartialFuncs[sp.name] {
+			ro[fn] = true
+		}
 		reg.Register(&ephemeralMockTool{
-			name: sp.name, fns: sp.fns,
+			name: sp.name, fns: sp.fns, readOnly: ro,
 			catalog: &tool.CatalogEntry{ShortDesc: sp.desc, Funcs: sp.fns, Groups: sp.groups},
 		})
 	}
@@ -86,20 +90,25 @@ func TestPromptBuilderToChatRequest_CatalogAndToolBoundary(t *testing.T) {
 		}
 	}
 	names := toolNames(outWork.Tools)
-	for _, heavy := range []string{"document", "html", "web", "unified_search", "message_search", "get_summary", "image", "profile", "expose_tools"} {
+	for _, heavy := range []string{"web", "unified_search", "message_search", "get_summary", "profile", "expose_tools"} {
 		if slices.Contains(names, heavy) {
 			t.Errorf("main-loop request must not contain worker tool %s: %v", heavy, names)
 		}
 	}
-	for _, want := range []string{"task", "datetime", "event", "fs", "shell", "browser"} {
+	for _, want := range []string{"task", "datetime", "event", "document", "html", "image", "fs", "shell", "browser"} {
 		if !slices.Contains(names, want) {
 			t.Errorf("main-loop request should contain %s: %v", want, names)
 		}
 	}
 	defsJSON := toolDefsJSON(t, outWork)
-	for _, banned := range []string{`"html"`, `"document"`, `"unified_search"`, `"profile"`, `"create"`, `"get_document"`, `"expose_tools"`} {
+	for _, banned := range []string{`"unified_search"`, `"profile"`, `"get_document"`, `"create"`, `"patch"`, `"expose_tools"`} {
 		if strings.Contains(defsJSON, banned) {
 			t.Errorf("request tools leaked %s: %s", banned, defsJSON)
+		}
+	}
+	for _, want := range []string{`"query_documents"`, `"list_documents"`, `"list_tags"`, `"list"`, `"list_images"`, `"search_images"`} {
+		if !strings.Contains(defsJSON, want) {
+			t.Errorf("request tools missing partial function %s", want)
 		}
 	}
 
@@ -120,5 +129,16 @@ func TestPromptBuilderToChatRequest_CatalogAndToolBoundary(t *testing.T) {
 	}
 	if !strings.Contains(outEx.SystemPrompt, "- event：事件管理。") {
 		t.Error("tool_excludes must not remove tool from worker capability catalog")
+	}
+	exPartial := &Orchestrator{registry: reg, toolExcludes: []string{"document"}}
+	outExPartial := exPartial.mkLlmChatReq(workReq, builtWork.Prompt, &reactState{})
+	exNames := toolNames(outExPartial.Tools)
+	if slices.Contains(exNames, "document") {
+		t.Errorf("tool_excludes should filter partial tool document: %v", exNames)
+	}
+	for _, want := range []string{"html", "image"} {
+		if !slices.Contains(exNames, want) {
+			t.Errorf("tool_excludes document must keep partial tool %s: %v", want, exNames)
+		}
 	}
 }

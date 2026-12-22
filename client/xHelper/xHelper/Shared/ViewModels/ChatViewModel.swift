@@ -1986,7 +1986,8 @@ class ChatViewModel: ObservableObject {
                 // HTML 产物：卡片立刻挂到当前这条回复上（服务端字段要等重载才有）。
                 // create（新建/整页覆盖）与 patch（局部改）都要挂：patch 后同 id 的卡
                 // 按「只留最新」收敛到本轮，右栏 tab 也要静默重拉。
-                if pending.tool == "html", pending.function == "create" || pending.function == "patch", tr.success,
+                let isHTMLCard = pending.function == "create" || pending.function == "patch" || pending.function == "push_card"
+                if pending.tool == "html", isHTMLCard, tr.success,
                    let aid = tr.data?["artifact_id"] as? String {
                     let title = tr.data?["title"] as? String ?? ""
                     appendArtifactRef(ArtifactRef(
@@ -1997,7 +1998,10 @@ class ChatViewModel: ObservableObject {
                     ))
                     // 原地覆盖 / 局部修改都不产生新 id：若这页正开在右栏，静默重拉一次，
                     // 否则用户看到的是旧版、以为没改成。新建时 tab 不存在，天然 no-op。
-                    ArtifactOpenCoordinator.shared.reloadIfOpen(id: aid, title: title)
+                    // push_card 内容未变，不需要重拉。
+                    if pending.function != "push_card" {
+                        ArtifactOpenCoordinator.shared.reloadIfOpen(id: aid, title: title)
+                    }
                 }
                 if pending.tool == "document", tr.success,
                    let patch = DocumentArtifactProducer.patch(function: pending.function,
@@ -2032,9 +2036,9 @@ class ChatViewModel: ObservableObject {
                                                       data: tr.data) {
                     insertLocalArtifact(.bill(ref))
                 }
-                // 记忆卡：record_memory 只认 add/update；旧服务端没有 topic/memory_value 时回退入参。
+                // 记忆卡：record_memory 只认 add/update；push_card 走 data；旧服务端没有 topic/memory_value 时回退入参。
                 if pending.tool == "record_memory", tr.success,
-                   let ref = MemoryArtifactProducer.ref(args: pending.args, data: tr.data) {
+                   let ref = MemoryArtifactProducer.ref(function: pending.function, args: pending.args, data: tr.data) {
                     insertLocalArtifact(.memory(ref))
                 }
                 let summary = tr.success ? "✅ \(display) 已完成" : "❌ \(display): \(tr.error ?? "失败")"

@@ -37,7 +37,7 @@ type SubAgentRunOptions struct {
 type WorkerWrite struct {
 	Kind    string  `json:"kind"`   // document | html
 	ID      string  `json:"id"`     // 文档 id / artifact id
-	Action  string  `json:"action"` // created | updated
+	Action  string  `json:"action"` // created | updated | pushed
 	Title   string  `json:"title,omitempty"`
 	Tags    *string `json:"tags,omitempty"`    // 逗号串；nil=本次没带，指向空串=显式清空
 	Preview string  `json:"preview,omitempty"` // 文档摘要，≤200 字

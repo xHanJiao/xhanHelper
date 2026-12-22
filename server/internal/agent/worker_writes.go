@@ -17,15 +17,19 @@ const (
 
 	workerWriteActionCreated = "created"
 	workerWriteActionUpdated = "updated"
+	workerWriteActionPushed  = "pushed"
 
-	workerWriteMax        = 20  // 单任务最多带 20 个目标（远超一屏卡片）
+	workerWriteMax        = 20  // 单任务最多带 20 个真实写目标（远超一屏卡片）
+	workerPushMax         = 10  // 纯 push_card 单独配额：防止 20 次推卡挤掉真实写
 	workerWritePreviewMax = 200 // 与客户端 DocumentArtifactProducer 的摘要上限一致
 )
 
-// workerWriteDraft — 收集期中间态：tagsSet 区分「显式清空标签」与「本次没带标签」。
+// workerWriteDraft — 收集期中间态：tagsSet 区分「显式清空标签」与「本次没带标签」；
+// hasWrite 标记该目标是否经过真实写（create/update），用于真实写与纯 push 分池配额。
 type workerWriteDraft struct {
-	write   tool.WorkerWrite
-	tagsSet bool
+	write    tool.WorkerWrite
+	tagsSet  bool
+	hasWrite bool
 }
 
 // collectWorkerWrites 从子任务真实工具日志里提炼用户可见副作用。
@@ -49,19 +53,30 @@ func collectWorkerWrites(logs []ToolCallLog) []tool.WorkerWrite {
 			mergeWorkerWrite(&drafts[i], d)
 			continue
 		}
-		if len(drafts) >= workerWriteMax {
-			log.Printf("[worker] writes cap reached (%d), drop %s:%s", workerWriteMax, d.write.Kind, d.write.ID)
-			continue
-		}
 		idx[key] = len(drafts)
 		drafts = append(drafts, d)
 	}
 	if len(drafts) == 0 {
 		return nil
 	}
-	out := make([]tool.WorkerWrite, len(drafts))
-	for i, d := range drafts {
-		out[i] = d.write
+	// 先合并全量日志再按池筛配额：真实写优先保留（20），纯 push 单独上限（10）。
+	out := make([]tool.WorkerWrite, 0, len(drafts))
+	writesUsed, pushesUsed := 0, 0
+	for _, d := range drafts {
+		if d.hasWrite {
+			if writesUsed >= workerWriteMax {
+				log.Printf("[worker] writes cap reached (%d), drop %s:%s", workerWriteMax, d.write.Kind, d.write.ID)
+				continue
+			}
+			writesUsed++
+		} else {
+			if pushesUsed >= workerPushMax {
+				log.Printf("[worker] push cap reached (%d), drop %s:%s", workerPushMax, d.write.Kind, d.write.ID)
+				continue
+			}
+			pushesUsed++
+		}
+		out = append(out, d.write)
 	}
 	return out
 }
@@ -100,7 +115,7 @@ func documentWorkerWrite(l ToolCallLog) (workerWriteDraft, bool) {
 		if data.ID == "" {
 			return workerWriteDraft{}, false
 		}
-		d := workerWriteDraft{write: tool.WorkerWrite{
+		d := workerWriteDraft{hasWrite: true, write: tool.WorkerWrite{
 			Kind:    workerWriteKindDocument,
 			ID:      data.ID,
 			Action:  workerWriteActionCreated,
@@ -128,7 +143,7 @@ func documentWorkerWrite(l ToolCallLog) (workerWriteDraft, bool) {
 		if data.ID == "" {
 			return workerWriteDraft{}, false
 		}
-		d := workerWriteDraft{write: tool.WorkerWrite{
+		d := workerWriteDraft{hasWrite: true, write: tool.WorkerWrite{
 			Kind:   workerWriteKindDocument,
 			ID:     data.ID,
 			Action: workerWriteActionUpdated,
@@ -145,17 +160,49 @@ func documentWorkerWrite(l ToolCallLog) (workerWriteDraft, bool) {
 			d.write.Preview = workerPreview(*data.Preview)
 		}
 		return d, true
+
+	case "push_card":
+		var data struct {
+			ID      string `json:"id"`
+			Title   string `json:"title"`
+			Tags    string `json:"tags"`
+			Preview string `json:"preview"`
+		}
+		if err := json.Unmarshal(l.Result.Data, &data); err != nil {
+			log.Printf("[worker] parse document.push_card result: %v", err)
+			return workerWriteDraft{}, false
+		}
+		if data.ID == "" {
+			return workerWriteDraft{}, false
+		}
+		tags := strings.TrimSpace(data.Tags)
+		return workerWriteDraft{
+			tagsSet: true,
+			write: tool.WorkerWrite{
+				Kind:    workerWriteKindDocument,
+				ID:      data.ID,
+				Action:  workerWriteActionPushed,
+				Title:   data.Title,
+				Tags:    &tags,
+				Preview: workerPreview(data.Preview),
+			},
+		}, true
 	}
 	return workerWriteDraft{}, false
 }
 
 func htmlWorkerWrite(l ToolCallLog) (workerWriteDraft, bool) {
 	action := ""
+	hasWrite := false
 	switch l.Function {
 	case "create":
 		action = workerWriteActionCreated
+		hasWrite = true
 	case "patch":
 		action = workerWriteActionUpdated
+		hasWrite = true
+	case "push_card":
+		action = workerWriteActionPushed
 	default:
 		return workerWriteDraft{}, false
 	}
@@ -171,7 +218,7 @@ func htmlWorkerWrite(l ToolCallLog) (workerWriteDraft, bool) {
 	if data.ArtifactID == "" {
 		return workerWriteDraft{}, false
 	}
-	return workerWriteDraft{write: tool.WorkerWrite{
+	return workerWriteDraft{hasWrite: hasWrite, write: tool.WorkerWrite{
 		Kind:    workerWriteKindHTML,
 		ID:      data.ArtifactID,
 		Action:  action,
@@ -182,6 +229,7 @@ func htmlWorkerWrite(l ToolCallLog) (workerWriteDraft, bool) {
 
 // mergeWorkerWrite 同目标后写覆盖：action 以后写为准，非空字段更新；tags 带过即覆盖（含显式清空）。
 func mergeWorkerWrite(dst *workerWriteDraft, src workerWriteDraft) {
+	dst.hasWrite = dst.hasWrite || src.hasWrite
 	dst.write.Action = src.write.Action
 	if src.write.Title != "" {
 		dst.write.Title = src.write.Title

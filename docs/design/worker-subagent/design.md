@@ -398,3 +398,7 @@ worker 协议影响 SSE `subagent` 事件与 task 卡片。用户在场 → 手�
 - 单一事实源在 `tool.MainLoopPartialFuncs`（`tool/main_loop.go`）：请求体 `PartialMainLoopToolDefs()`、执行层 `MainLoopAllowsServerFunc`、能力目录直接调用行共用同一 helper；`ValidateAll` 增加 `ValidateMainLoopPartialFuncs`（函数存在且只读，违规 panic）。
 - 执行层 guard `mainLoopAllowsServerTool(tool, func)` 支持部分函数；显式传参的测试调用点同步更新。worker 工具集 / playbook / `expose_tools` 不变。
 - 同步下线已退役的 `note` 工具（删 `appinit/tools.go` 注册与 `tool/note*.go`，清理 `tool_excludes: [note]`）；`unified_search` 的 note 检索域与 `record_memory` 不变。
+
+## 19. 后续变更（2026-12-22）：worker push_card 出卡与 action=pushed
+
+- `WorkerWrite.Action` 契约扩展 `created | updated | pushed`；`collectWorkerWrites` 认 `document.push_card` / `html.push_card`（权威 title/tags/preview、title/summary），纯 push 与真实写分池上限（真实写 20、纯 push 10），合并后再筛选；`contentPlaybook` 增加已有文档/灵阅推卡引导。详见 `docs/design/push-card/design.md`。

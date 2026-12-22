@@ -11,8 +11,8 @@ import (
 // MainLoopPartialFuncs — 主循环直接下发、但只开放部分函数的工具（工具仍属 worker 组）。
 // 函数顺序以本表为准（请求体定义与 prompt 能力目录行共用）；值必须都是该工具的只读函数。
 var MainLoopPartialFuncs = map[string][]string{
-	"document": {"query_documents", "list_documents", "list_tags"},
-	"html":     {"list", "list_tags"},
+	"document": {"query_documents", "list_documents", "list_tags", "push_card"},
+	"html":     {"list", "list_tags", "push_card"},
 	"image":    {"list_images", "search_images"},
 }
 
@@ -116,7 +116,7 @@ func (r *Registry) PartialMainLoopToolDefs() []llm.ToolDefinition {
 		}
 		defs = append(defs, llm.ToolDefinition{
 			Name:        e.name,
-			Description: e.entry.ShortDesc + "（主循环仅开放列表/查询函数，正文读写与其余操作通过 task 工具组调用）",
+			Description: e.entry.ShortDesc + "（主循环仅开放只读函数，正文读写与其余操作通过 task 工具组调用）",
 			Functions:   funcs,
 		})
 	}

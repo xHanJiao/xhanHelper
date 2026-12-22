@@ -40,6 +40,27 @@ final class WorkerWriteCardsTests: XCTestCase {
         XCTAssertNil(patch?.preview)             // 无摘要 = 保留旧值
     }
 
+    func testPushedActionMapsToCards() {
+        let html = WorkerWriteCards.parse([
+            "kind": "html", "id": "a1", "action": "pushed",
+            "title": "旧页面", "summary": "摘要"
+        ])
+        let card = html.flatMap(WorkerWriteCards.htmlCard)
+        XCTAssertEqual(card?.id, "a1")
+        XCTAssertEqual(card?.title, "旧页面")
+        XCTAssertEqual(card?.summary, "摘要")
+
+        let doc = WorkerWriteCards.parse([
+            "kind": "document", "id": "d1", "action": "pushed",
+            "title": "旧文档", "tags": "", "preview": "正文"
+        ])
+        let patch = doc.flatMap(WorkerWriteCards.documentPatch)
+        XCTAssertEqual(patch?.id, "d1")
+        XCTAssertEqual(patch?.title, "旧文档")
+        XCTAssertEqual(patch?.tags, [], "空 tags 串 = 显式清空")
+        XCTAssertEqual(patch?.preview, "正文")
+    }
+
     func testInvalidWritesSkipped() {
         XCTAssertNil(WorkerWriteCards.parse(["kind": "html"]))
         XCTAssertNil(WorkerWriteCards.parse(["id": "a1"]))

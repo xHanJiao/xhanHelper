@@ -1,6 +1,7 @@
 # 聊天卡片主动推送（push-card）
 
-> 2026-12-22 · 状态：**设计评审中（未开发）**
+> 2026-12-22 · 状态：**已实现，待代码评审与真机/L4 测试**
+> 配套测试方案（详细用例/夹具/覆盖率口径）：[`test-plan.md`](test-plan.md)
 > 关联：`docs/design/main-loop-list-tools/design.md`（主循环只读函数级白名单）、`docs/design/local-artifacts/design.md`（文档卡本地管线）、`docs/design/chat-card-bills-memory/design.md`（账单/记忆卡）、`docs/design/html-artifact/design.md`（灵阅卡与 `artifacts_json`）、`docs/design/worker-subagent/design.md`（`task.writes` 协议）、`docs/design/plan-mode-readonly.md`
 
 估算（开工）：7 面 / 1 缝（真 LLM 是否克制调用、不刷屏）/ 1 次真机往返 / 1 个待拍决定 · ~3–5h
@@ -34,7 +35,7 @@ macOS 现有 5 类聊天卡片，全部只在**创建/修改落库**时被动产
 
 ### 2.1 新增的 4 个只读函数
 
-函数名统一为 `push_card`，按工具命名空间区分（`document.push_card` / `html.push_card` / `bookkeeping.push_card` / `record_memory.push_card`），展示名统一「推送卡片」。参数只收一个必填 id（空串/缺字段报错），一次推一张；多张由模型并行/多次调用，复用现有卡片槽聚合。
+函数名统一为 `push_card`，按工具命名空间区分（`document.push_card` / `html.push_card` / `bookkeeping.push_card` / `record_memory.push_card`），展示名统一「推送卡片」。单必填参数：`document` / `bookkeeping` / `record_memory` 为 `id`，`html` 为 `artifact_id`（空串/缺字段报错），一次推一张；多张由模型并行/多次调用，复用现有卡片槽聚合。
 
 | 函数 | 入参 | 服务端读取（用户隔离 + 有效状态） | 返回 `data`（仅卡片元数据） |
 |---|---|---|---|
@@ -44,7 +45,7 @@ macOS 现有 5 类聊天卡片，全部只在**创建/修改落库**时被动产
 | `record_memory.push_card` | `id` | `UserMemoryRepo.FindByID(userID, id)` | `{id, topic, memory_value}`（`memory_value` 即卡片正文，长度沿用既有记忆正文；不返 facts/raw_json） |
 
 - 全部加入各自工具的 `ReadOnlyFuncs()`，因此 plan 模式放行（不写库、不改数据）；不加入 `Catalog().Funcs`（保持现有三工具 `Catalog().Funcs` 与镜像/golden 不变，主循环可见性由 `MainLoopPartialFuncs` + schema 负责）。
-- 只返回卡片展示所需的最小字段：文档不返 `content`（preview ≤100 字）、灵阅不返 HTML、账单不返 remark/日期、记忆不返 facts/raw_json；`memory_value` 是既有记忆卡正文，原 `record_memory` add/update 已整段返回，不新增暴露面。
+- 只返回卡片展示所需的最小字段：文档不返 `content`（`preview = util.TruncateContent(content, 100)`，超长时取前 100 字 + `...`）、灵阅不返 HTML、账单不返 remark/日期、记忆不返 facts/raw_json；`memory_value` 是既有记忆卡正文，原 `record_memory` add/update 已整段返回，不新增暴露面。
 - **无痕闸口**：`record_memory.push_card` 必须复用 `record_memory` 现有的 `ephemeralCheck`（`ConvID != ""` 时检查）：无痕返回「无痕会话不展示记忆」；`ephemeralCheck` 报错 fail-closed 拒读并 `log.Printf` 一次。只靠 `ephemeralToolExcludes`（只隐藏请求体工具定义，执行层 `mainLoopServerTools` 仍放行 `record_memory`）挡不住历史 tool_call/幻觉调用，所以必须在 `push_card` 分支同样拦截。
 - 失败口径：缺 id → 校验错误；记录不存在/已删/不属于当前用户 → 中文错误（「文档不存在或已移入回收站」/「页面不存在或已被删除」/「账单不存在」/「记忆不存在或已删除」）；DB 报错 → 顶层工具处 `log.Printf` 一次并返回可读错误，不静默吞。
   - 为使「不存在」与 DB 错误可区分：`DocumentRepo.GetByID` / `ArtifactRepo.GetMeta` 已返回可 `errors.Is(gorm.ErrRecordNotFound)` 的底层错误，直接据此分流；`BillRepo.GetBill` 现把 not-found 拍平成 `fmt.Errorf("bill not found: %s", id)`，改为 `fmt.Errorf("bill not found: %s: %w", id, gorm.ErrRecordNotFound)`（字符串仍含 `bill not found`，兼容既有断言），`push_card` 用 `errors.Is` 分流；`UserMemoryRepo.FindByID` 不存在返回 `(nil, nil)`，单独判断。
@@ -181,6 +182,8 @@ worker 调 document.push_card / html.push_card
 
 ## 5. 测试计划
 
+详细测试方案（分层、用例 ID、夹具、覆盖率口径、真机 smoke）见 [`test-plan.md`](test-plan.md)，本节只列摘要。
+
 | 层 | 断言 |
 |---|---|
 | 工具单测 | 4 个 `push_card`：有效记录返回权威卡片字段（文档含 title/tags/preview；灵阅含 artifact_id/type/title/summary；账单只含 id/category1/category2/item/amount；记忆含 topic/memory_value）；缺 id / 不存在 / 他人记录 / 已删除/回收站 → 错误；DB 报错路径有日志且不吞；调用前后 DB 记录不被修改；`ReadOnlyFuncs()["push_card"] == true`；`NewRecordMemoryTool` 传 nil memRepo panic；**无痕会话 / ephemeralCheck 报错时 `record_memory.push_card` 拒读且不查记忆**（更新 `record_memory_test.go` 现有 5 处构造调用并补用例）；`BillRepo.GetBill` not-found 仍含 `bill not found` 且 `errors.Is(..., gorm.ErrRecordNotFound)` 成立 |
@@ -190,7 +193,7 @@ worker 调 document.push_card / html.push_card
 | 执行层 guard | 伪造 `document.push_card` / `html.push_card` 通过；`document.create_document` / `html.get` 仍被主循环拒绝；plan 模式下 push_card 只读放行 |
 | worker writes | `worker_writes_test`：document push_card 提炼（权威 title/tags 空串保留/preview 截断）、html push_card 提炼、`action=pushed`；create→push、push→update、push→patch 合并；失败/坏 JSON/空 id 跳过；20 次 update 仍截 20；**20 张 push + 1 条真实写：真实写保留、push 截到 10**；write→push 同 id 计入写配额 |
 | artifacts | `artifact_refs_test`：直连 `html.push_card` 产 ref；task writes（含 `action=pushed`）产 ref；`document.push_card` 不产 artifact |
-| 客户端纯逻辑 | Swift `LocalArtifactsCoreTests`：`DocumentArtifactProducer.patch` 接受 push_card（含空 tags）；`BillArtifactProducer.ref` 接受 push_card 且仍拒绝查询函数；`MemoryArtifactProducer.ref(function:function:)` push_card 走 data、record_memory 仍只认 add/update；`WorkerWriteCards` 对 `action=pushed` 正常出卡 |
+| 客户端纯逻辑 | Swift `LocalArtifactsCoreTests`：`DocumentArtifactProducer.patch` 接受 push_card（含空 tags）；`BillArtifactProducer.ref` 接受 push_card 且仍拒绝查询函数；`MemoryArtifactProducer.ref(function:args:data:)` push_card 走 data、record_memory 仍只认 add/update；`WorkerWriteCards` 对 `action=pushed` 正常出卡 |
 | 构建/门禁 | `cd server && make ci` 全绿；`cd client/xHelper && swift test` 全绿；macOS / iOS `swiftc -typecheck` 通过 |
 | 真机冒烟 | ① 用户说「把上次那篇 XX 的卡片发我」→ 主循环直接调 `document.push_card` → 文档卡出现、点击开文档、重载仍在；② 「把那个手账的卡片给我」→ `html.push_card` → 灵阅卡出现、点击开右栏、重载仍在；③ 「把 XX 那笔账单的卡片发我」「把关于 XX 的记忆卡给我」→ 对应卡出现可点；④ 派 `task(tools=["content"])` 让 worker 推送已有文档/灵阅 → 主对话出现卡片且重载仍在；⑤ 普通查询/创建后不出现多余重复卡片；日志无越权/解析报错 |
 

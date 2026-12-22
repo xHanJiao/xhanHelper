@@ -1,7 +1,7 @@
 import Foundation
 
 /// 一笔账单在聊天卡片里的轻量引用（只存展示需要的字段，可本地落盘）。
-/// 由 `BillArtifactProducer` 从 `bookkeeping.create_bill` / `update_bill` 的 tool_result 构造。
+/// 由 `BillArtifactProducer` 从 `bookkeeping.create_bill` / `update_bill` / `push_card` 的 tool_result 构造。
 struct BillRef: Identifiable, Equatable, Codable, Hashable {
     let id: String
     /// 一级/二级拼好的分类；两级都空时为空串。
@@ -30,11 +30,11 @@ struct BillRef: Identifiable, Equatable, Codable, Hashable {
     }
 }
 
-/// `bookkeeping.create_bill` / `update_bill` 结果 → BillRef。
-/// 只认写操作；data（服务端完整 Bill）优先，args 兜底。
+/// `bookkeeping.create_bill` / `update_bill` / `push_card` 结果 → BillRef。
+/// 只认写操作与主动推送；data（服务端卡片字段）优先，args 兜底。
 enum BillArtifactProducer {
     static func ref(function: String, args: [String: Any], data: [String: Any]?) -> BillRef? {
-        guard function == "create_bill" || function == "update_bill" else { return nil }
+        guard function == "create_bill" || function == "update_bill" || function == "push_card" else { return nil }
         guard let id = data?["id"] as? String, !id.isEmpty else { return nil }
 
         let category1 = string(data?["category1"]) ?? string(args["category1"]) ?? ""

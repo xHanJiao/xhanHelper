@@ -2,9 +2,12 @@ package tool
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
+
+	"gorm.io/gorm"
 
 	"xhan-helper/internal/config"
 	"xhan-helper/internal/model"
@@ -58,6 +61,34 @@ func (t *HTMLArtifactTool) list(ec *ExecuteContext, args json.RawMessage) *Resul
 		out["untagged"] = n
 	}
 	return resultJSON(out)
+}
+
+// pushHTMLCard — 把已有页面以卡片形式推到当前聊天（只读）。
+func (t *HTMLArtifactTool) pushHTMLCard(ec *ExecuteContext, args json.RawMessage) *Result {
+	var req struct {
+		ArtifactID string `json:"artifact_id"`
+	}
+	if err := decodeArgs(args, &req); err != nil {
+		return &Result{Success: false, Error: err.Error()}
+	}
+	req.ArtifactID = strings.TrimSpace(req.ArtifactID)
+	if req.ArtifactID == "" {
+		return &Result{Success: false, Error: "artifact_id 必填"}
+	}
+	a, err := t.repo.GetMeta(ec.Ctx, ec.UserID, req.ArtifactID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return &Result{Success: false, Error: "页面不存在或已被删除"}
+		}
+		log.Printf("[html] push_card user=%s artifact=%s: %v", ec.UserID, req.ArtifactID, err)
+		return &Result{Success: false, Error: "读取页面失败"}
+	}
+	return resultJSON(map[string]any{
+		"artifact_id": a.ID,
+		"type":        model.ArtifactTypeHTML,
+		"title":       a.Title,
+		"summary":     a.Summary,
+	})
 }
 
 // listTags — 灵阅用过的标签（按次数降序），避免模型造同义词。

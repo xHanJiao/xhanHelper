@@ -2,7 +2,11 @@ package tool
 
 import (
 	"encoding/json"
+	"errors"
+	"log"
 	"strings"
+
+	"gorm.io/gorm"
 
 	"xhan-helper/internal/util"
 )
@@ -118,6 +122,33 @@ func (t *DocumentTool) listDocuments(ec *ExecuteContext, args json.RawMessage) *
 	}
 	data, _ := json.Marshal(out)
 	return &Result{Success: true, Data: data}
+}
+
+func (t *DocumentTool) pushDocumentCard(ec *ExecuteContext, args json.RawMessage) *Result {
+	var req struct {
+		ID string `json:"id"`
+	}
+	if err := decodeArgs(args, &req); err != nil {
+		return &Result{Success: false, Error: err.Error()}
+	}
+	req.ID = strings.TrimSpace(req.ID)
+	if req.ID == "" {
+		return &Result{Success: false, Error: "id 必填"}
+	}
+	doc, err := t.docRepo.GetByID(ec.Ctx, req.ID, ec.UserID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return &Result{Success: false, Error: "文档不存在或已移入回收站"}
+		}
+		log.Printf("[document] push_card user=%s id=%s: %v", ec.UserID, req.ID, err)
+		return &Result{Success: false, Error: "读取文档失败"}
+	}
+	return resultJSON(map[string]any{
+		"id":      doc.ID,
+		"title":   doc.Title,
+		"tags":    doc.Tags,
+		"preview": util.TruncateContent(doc.Content, docPreviewLen),
+	})
 }
 
 func (t *DocumentTool) listTags(ec *ExecuteContext, args json.RawMessage) *Result {

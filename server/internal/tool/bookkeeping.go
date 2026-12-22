@@ -217,6 +217,18 @@ func (t *BookkeepingTool) Functions() []FuncSchema {
 				"properties": map[string]interface{}{},
 			},
 		},
+		{
+			Name:        "push_card",
+			Display:     "推送卡片",
+			Description: pushCardDesc,
+			Parameters: map[string]interface{}{
+				"type": "object",
+				"properties": map[string]interface{}{
+					"id": map[string]interface{}{"type": "string", "description": "账单 ID（先用 query_bills / get_bill_by_id 查到）"},
+				},
+				"required": []string{"id"},
+			},
+		},
 	}
 }
 
@@ -231,6 +243,7 @@ func (t *BookkeepingTool) ReadOnlyFuncs() map[string]bool {
 		"get_category_stats":   true,
 		"get_category_options": true,
 		"get_owner_options":    true,
+		"push_card":            true,
 	}
 }
 
@@ -256,6 +269,8 @@ func (t *BookkeepingTool) Execute(ec *ExecuteContext, funcName string, args json
 		return t.getCategoryOptions(ec, args)
 	case "get_owner_options":
 		return t.getOwnerOptions(ec, args)
+	case "push_card":
+		return t.pushBillCard(ec, args)
 	default:
 		return &Result{Success: false, Error: fmt.Sprintf("bookkeeping: unknown function %s", funcName)}
 	}

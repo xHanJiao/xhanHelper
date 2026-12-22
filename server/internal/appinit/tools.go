@@ -67,7 +67,7 @@ func InitTools(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClient
 
 	// 主循环写入工具 record_memory。runner（决策循环）在 InitAgents 建好后回填；
 	// ephemeralCheck 必须在这里给（无痕会话不写记忆，见 docs/design/ephemeral-conversation.md）。
-	recordMemoryTool := tool.NewRecordMemoryTool(nil, repos.Conversation.IsEphemeral)
+	recordMemoryTool := tool.NewRecordMemoryTool(nil, repos.Mem, repos.Conversation.IsEphemeral)
 	reg.Register(tool.NewLoggingWrapper(recordMemoryTool, log.Default()))
 
 	// --- 搜索工具注册到主 Registry ---

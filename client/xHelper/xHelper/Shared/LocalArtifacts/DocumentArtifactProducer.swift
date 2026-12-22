@@ -1,6 +1,6 @@
 import Foundation
 
-/// 服务端 `document` 工具结果 → `DocumentRefPatch` 的纯逻辑（只 create/update 出卡片）。
+/// 服务端 `document` 工具结果 → `DocumentRefPatch` 的纯逻辑（create/update/push_card 出卡片）。
 ///
 /// 为什么只认 create/update 不认 get：卡片是「agent 操作过的文档」的入口。若把读也算进来，
 /// 同轮「先 get（读到改前旧值）再 update（改后新值）」会让卡片刻在过期快照上。去掉 get 后，
@@ -14,7 +14,7 @@ enum DocumentArtifactProducer {
     /// 正常不触发。**展示截断交给布局**（`lineLimit(3)`），不在这里按固定字数砍。
     static let previewMaxLen = 200
 
-    /// `create_document` / `update_document` 的结果 + 入参 → 增量 patch。
+    /// `create_document` / `update_document` / `push_card` 的结果 + 入参 → 增量 patch。
     /// query / list / get / delete 等一律返回 nil（不出卡片）。
     static func patch(function: String, args: [String: Any], data: [String: Any]?) -> DocumentRefPatch? {
         guard let id = data?["id"] as? String, !id.isEmpty else { return nil }
@@ -37,6 +37,14 @@ enum DocumentArtifactProducer {
                 title: (data?["title"] as? String) ?? (args["title"] as? String),
                 tags: dataTags ?? (args["tags"] != nil ? parseTags(args["tags"] as? String) : nil),
                 preview: makePreview(data?["preview"] as? String) ?? makePreview(args["content"] as? String)
+            )
+        case "push_card":
+            // 服务端返回权威卡片字段；不从 args 回退内容。
+            return DocumentRefPatch(
+                id: id,
+                title: data?["title"] as? String,
+                tags: (data?["tags"] as? String).map { parseTags($0) },
+                preview: makePreview(data?["preview"] as? String)
             )
         default:
             return nil

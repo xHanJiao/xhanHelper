@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -223,7 +224,13 @@ func TestGetBillNotFound(t *testing.T) {
 
 	_, err := repo.GetBill(context.Background(), "u1", "nonexistent")
 	if err == nil {
-		t.Error("expected error for nonexistent bill")
+		t.Fatal("expected error for nonexistent bill")
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Errorf("not-found must wrap gorm.ErrRecordNotFound: %v", err)
+	}
+	if !strings.Contains(err.Error(), "bill not found") {
+		t.Errorf("message must keep bill not found: %v", err)
 	}
 }
 
@@ -234,7 +241,35 @@ func TestGetBillWrongUser(t *testing.T) {
 
 	_, err := repo.GetBill(context.Background(), "u2", "b1")
 	if err == nil {
-		t.Error("expected error for wrong user")
+		t.Fatal("expected error for wrong user")
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Errorf("wrong user must wrap gorm.ErrRecordNotFound: %v", err)
+	}
+	if !strings.Contains(err.Error(), "bill not found") {
+		t.Errorf("message must keep bill not found: %v", err)
+	}
+}
+
+func TestGetBillDBErrorNotRecordNotFound(t *testing.T) {
+	repo, cleanup := setupBillRepo(t)
+	defer cleanup()
+	sqlDB, err := repo.db.DB()
+	if err != nil {
+		t.Fatalf("underlying db: %v", err)
+	}
+	if err := sqlDB.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	_, err = repo.GetBill(context.Background(), "u1", "b1")
+	if err == nil {
+		t.Fatal("expected db error")
+	}
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Errorf("db error must not satisfy ErrRecordNotFound: %v", err)
+	}
+	if strings.Contains(err.Error(), "bill not found") {
+		t.Errorf("db error should not be rewritten as bill not found: %v", err)
 	}
 }
 
@@ -436,7 +471,13 @@ func TestGetBillExcludesCancelled(t *testing.T) {
 
 	_, err := repo.GetBill(context.Background(), "u1", "b6")
 	if err == nil {
-		t.Error("cancelled bill b6 should not be retrievable")
+		t.Fatal("cancelled bill b6 should not be retrievable")
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Errorf("cancelled bill must wrap gorm.ErrRecordNotFound: %v", err)
+	}
+	if !strings.Contains(err.Error(), "bill not found") {
+		t.Errorf("message must keep bill not found: %v", err)
 	}
 }
 

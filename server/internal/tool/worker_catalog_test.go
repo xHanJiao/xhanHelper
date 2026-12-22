@@ -136,7 +136,7 @@ func expectedWorkerCatalogGolden() string {
 		"",
 		"以下列出的工具可通过 `task` 的 `tools` 参数按指定工具组调用：brief 写清目标、要用的工具与期望产出（如 html 页面 → artifact_id）。主循环请求体里已直接提供的工具（如 event）可直接调用，不必派 task。",
 		"",
-		"主循环已直接下发（可直接调用，不必派 task）：document.query_documents、document.list_documents、document.list_tags；html.list、html.list_tags；image.list_images、image.search_images",
+		"主循环已直接下发（可直接调用，不必派 task）：document.query_documents、document.list_documents、document.list_tags、document.push_card；html.list、html.list_tags、html.push_card；image.list_images、image.search_images",
 		"",
 		"#### content（文档 / HTML / 联网 / 找图）",
 		"",

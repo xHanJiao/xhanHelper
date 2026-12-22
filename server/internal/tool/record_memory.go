@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"strings"
+
+	"xhan-helper/internal/service"
 )
 
 // RecordMemoryRunner — 主循环 record_memory 工具的执行接口，由 agent 层实现。
@@ -27,6 +30,7 @@ type RecordMemoryInstaller interface {
 // 取代退役的 note.record_note：主 LLM 只表达「我要记这条」，去重/改删由循环判。
 type RecordMemoryTool struct {
 	runner         RecordMemoryRunner
+	memRepo        *service.UserMemoryRepo
 	ephemeralCheck EphemeralChecker
 }
 
@@ -34,12 +38,16 @@ type RecordMemoryTool struct {
 // （消息/摘要/计划/分享），写进 user_memories 的行会永留（见 docs/design/ephemeral-conversation.md）。
 type EphemeralChecker func(ctx context.Context, convID string) (bool, error)
 
-func NewRecordMemoryTool(runner RecordMemoryRunner, ephemeralCheck EphemeralChecker) *RecordMemoryTool {
+func NewRecordMemoryTool(runner RecordMemoryRunner, memRepo *service.UserMemoryRepo, ephemeralCheck EphemeralChecker) *RecordMemoryTool {
+	if memRepo == nil {
+		// 必需依赖：push_card 需要读记忆；漏接线炸在明处。
+		panic("record_memory: memRepo is nil (wiring bug)")
+	}
 	if ephemeralCheck == nil {
 		// 必需依赖：漏接线就意味着无痕会话继续落记忆，炸在明处。
 		panic("record_memory: ephemeralCheck is nil (wiring bug)")
 	}
-	return &RecordMemoryTool{runner: runner, ephemeralCheck: ephemeralCheck}
+	return &RecordMemoryTool{runner: runner, memRepo: memRepo, ephemeralCheck: ephemeralCheck}
 }
 
 // SetRunner 回填决策循环（InitAgents 时调用）。
@@ -74,30 +82,60 @@ func (t *RecordMemoryTool) Functions() []FuncSchema {
 			},
 			"required": []string{"topic", "summary"},
 		},
+	}, {
+		Name:        "push_card",
+		Display:     "推送卡片",
+		Description: pushCardDesc,
+		Parameters: map[string]interface{}{
+			"type": "object",
+			"properties": map[string]interface{}{
+				"id": map[string]interface{}{"type": "string", "description": "记忆 ID（先用 unified_search 检索记忆拿到）"},
+			},
+			"required": []string{"id"},
+		},
 	}}
 }
 
-// ReadOnlyFuncs — nil = 全可写（plan 模式下被拦截）。
-func (t *RecordMemoryTool) ReadOnlyFuncs() map[string]bool { return nil }
+// ReadOnlyFuncs — 仅 push_card 只读；record_memory 写记忆（plan 模式拦截）。
+func (t *RecordMemoryTool) ReadOnlyFuncs() map[string]bool {
+	return map[string]bool{"push_card": true}
+}
+
+// checkEphemeral — 无痕闸口：无痕会话拒写/拒读记忆，查询失效 fail-closed。
+// 返回非 nil 表示已拦截（错误文案按动作区分）。
+func (t *RecordMemoryTool) checkEphemeral(ec *ExecuteContext, denyMsg, logTag string) *Result {
+	// shortcut: convID 为空（replay/eval 无会话上下文）时不查，按非无痕处理。
+	if ec.ConvID == "" {
+		return nil
+	}
+	eph, err := t.ephemeralCheck(ec.Ctx, ec.ConvID)
+	if err != nil {
+		// 查询报错就拒绝：隐私侧宁可不出，也不能读出一个可能是无痕的会话的记忆。
+		// （会话行不存在时 IsEphemeral 返回 (false,nil)，按非无痕放行——不存在的会话也没有 chat 入口。）
+		log.Printf("[record_memory] %s ephemeral check failed: conv=%s err=%v", logTag, ec.ConvID, err)
+		return &Result{Success: false, Error: "无法确认会话类型，已跳过"}
+	}
+	if eph {
+		log.Printf("[record_memory] %s blocked: ephemeral conv=%s", logTag, ec.ConvID)
+		return &Result{Success: false, Error: denyMsg}
+	}
+	return nil
+}
 
 func (t *RecordMemoryTool) Execute(ec *ExecuteContext, funcName string, args json.RawMessage) *Result {
-	if funcName != "record_memory" {
+	switch funcName {
+	case "record_memory":
+		return t.recordMemory(ec, args)
+	case "push_card":
+		return t.pushMemoryCard(ec, args)
+	default:
 		return &Result{Success: false, Error: fmt.Sprintf("unknown function: %s", funcName)}
 	}
-	// 无痕会话不写记忆（请求体已隐藏本工具，这里是真正闸口）。
-	// shortcut: convID 为空（replay/eval 无会话上下文）时不查，按非无痕处理。
-	if ec.ConvID != "" {
-		eph, err := t.ephemeralCheck(ec.Ctx, ec.ConvID)
-		if err != nil {
-			// 查询报错就拒写：隐私侧宁可不记，也不能写进一个可能是无痕的会话。
-			// （会话行不存在时 IsEphemeral 返回 (false,nil)，按非无痕放行——不存在的会话也没有 chat 入口。）
-			log.Printf("[record_memory] ephemeral check failed: conv=%s err=%v", ec.ConvID, err)
-			return &Result{Success: false, Error: "无法确认会话类型，已跳过记录"}
-		}
-		if eph {
-			log.Printf("[record_memory] blocked: ephemeral conv=%s", ec.ConvID)
-			return &Result{Success: false, Error: "无痕会话不写记忆"}
-		}
+}
+
+func (t *RecordMemoryTool) recordMemory(ec *ExecuteContext, args json.RawMessage) *Result {
+	if blocked := t.checkEphemeral(ec, "无痕会话不写记忆", "record_memory"); blocked != nil {
+		return blocked
 	}
 	var a struct {
 		Topic   string   `json:"topic"`
@@ -115,4 +153,33 @@ func (t *RecordMemoryTool) Execute(ec *ExecuteContext, funcName string, args jso
 		return &Result{Success: false, Error: err.Error()}
 	}
 	return &Result{Success: true, Data: data}
+}
+
+func (t *RecordMemoryTool) pushMemoryCard(ec *ExecuteContext, args json.RawMessage) *Result {
+	var req struct {
+		ID string `json:"id"`
+	}
+	if err := decodeArgs(args, &req); err != nil {
+		return &Result{Success: false, Error: err.Error()}
+	}
+	req.ID = strings.TrimSpace(req.ID)
+	if req.ID == "" {
+		return &Result{Success: false, Error: "id 必填"}
+	}
+	if blocked := t.checkEphemeral(ec, "无痕会话不展示记忆", "push_card"); blocked != nil {
+		return blocked
+	}
+	m, err := t.memRepo.FindByID(ec.Ctx, ec.UserID, req.ID)
+	if err != nil {
+		log.Printf("[record_memory] push_card user=%s id=%s: %v", ec.UserID, req.ID, err)
+		return &Result{Success: false, Error: "读取记忆失败"}
+	}
+	if m == nil {
+		return &Result{Success: false, Error: "记忆不存在或已删除"}
+	}
+	return resultJSON(map[string]any{
+		"id":           m.ID,
+		"topic":        m.Topic,
+		"memory_value": m.MemoryValue,
+	})
 }

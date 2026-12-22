@@ -344,8 +344,8 @@ func TestMainLoopToolSet(t *testing.T) {
 	// 部分白名单表结构回归：键集固定，每个函数都在该工具只读声明里。
 	keys := make([]string, 0, len(tool.MainLoopPartialFuncs))
 	wantFns := map[string][]string{
-		"document": {"query_documents", "list_documents", "list_tags"},
-		"html":     {"list", "list_tags"},
+		"document": {"query_documents", "list_documents", "list_tags", "push_card"},
+		"html":     {"list", "list_tags", "push_card"},
 		"image":    {"list_images", "search_images"},
 	}
 	for name, fns := range tool.MainLoopPartialFuncs {

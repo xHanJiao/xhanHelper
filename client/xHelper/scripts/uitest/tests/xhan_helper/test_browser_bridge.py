@@ -49,8 +49,8 @@ def _assert_background_unchanged(bridge, action):
     # 「后台点击不动鼠标」，这里不把外部移动误判成测试失败。
 
 
-def test_01_health_capabilities_state(bridge):
-    """测试桥：/health 协议版本、/capabilities 命令集、state 就绪与回环绑定。"""
+def test_01_health_capabilities_state(bridge, web):
+    """测试桥：/health、/capabilities、state 与回环绑定，以及 logs/拒绝/401/clear_data smoke。"""
     assert bridge.health()["protocol"] == 1
     caps = bridge.capabilities()
     assert set(caps["commands"]) == {
@@ -68,6 +68,35 @@ def test_01_health_capabilities_state(bridge):
     assert state["test_instance"]
     # P1 回归：桥必须只绑回环
     assert state["bridge_bound"].startswith("127.0.0.1:"), state["bridge_bound"]
+
+    def panels_ready():
+        current = bridge.state()
+        return current if "panels" in current else None
+
+    current = wait_for(panels_ready, timeout=10, message="桥没有 panels 字段（ContentView 未 attach registry）")
+    assert "draft_text" in current["chat"]
+    assert "plan" in current["chat"]
+    assert "split" in current["sidebar"]
+    for panel in ("documents", "bills", "artifacts", "images", "memories"):
+        assert panel in current["panels"], current["panels"]
+    assert "keyword" in current["panels"]["documents"]
+
+    entries = bridge.logs(limit=20)["entries"]
+    assert isinstance(entries, list) and entries
+    assert {"time", "level", "message"} <= set(entries[-1])
+
+    with pytest.raises(BridgeError):
+        bridge.open_url((web["root"] / "local.html").as_uri())
+    with pytest.raises(BridgeError):
+        bridge.call("no_such_command")
+    with pytest.raises(BridgeError):
+        bridge.open_file(web["root"] / "missing.html")
+
+    with pytest.raises(urllib.error.HTTPError) as exc:
+        urllib.request.urlopen(bridge.base + "/command", timeout=10)
+    assert exc.value.code == 401
+
+    assert bridge.clear_data()["cleared"] is True
 
 
 def test_02_open_url_uses_cef_and_does_not_steal_foreground(bridge, web):
@@ -91,22 +120,19 @@ def test_02_open_url_uses_cef_and_does_not_steal_foreground(bridge, web):
 
 
 def test_03_open_file_html_uses_compat(bridge, web):
-    """本地 HTML 文件走兼容引擎，标题与加载状态就绪。"""
-    path = web["root"] / "local.html"
-    result = bridge.open_file(path)
+    """本地 HTML / PDF 文件都走兼容引擎；HTML 标题/加载就绪，PDF 不卡 loading。"""
+    html = web["root"] / "local.html"
+    result = bridge.open_file(html)
     assert result["engine"] == "compat"
     tab = wait_for(_tab_for(bridge, "local.html", lambda t: t["title"] == "Local File" and not t["loading"]),
                    timeout=20, message="本地 HTML 没有打开或标题没就绪")
     assert tab["engine"] == "compat"
 
-
-def test_04_open_file_pdf_uses_compat(bridge, web):
-    """本地 PDF 文件走兼容引擎，不卡在 loading。"""
-    path = web["root"] / "sample.pdf"
-    bridge.open_file(path)
-    tab = wait_for(_tab_for(bridge, "sample.pdf", lambda t: not t["loading"]),
-                   timeout=20, message="本地 PDF 没有打开或一直 loading")
-    assert tab["engine"] == "compat"
+    pdf = web["root"] / "sample.pdf"
+    bridge.open_file(pdf)
+    pdf_tab = wait_for(_tab_for(bridge, "sample.pdf", lambda t: not t["loading"]),
+                       timeout=20, message="本地 PDF 没有打开或一直 loading")
+    assert pdf_tab["engine"] == "compat"
 
 
 def test_05_set_engine_opens_same_url_in_compat(bridge, web):
@@ -200,35 +226,6 @@ def test_07b_resize_across_topbar_threshold(bridge, web):
     )
     assert abs(after["content_width"] - before["content_width"]) < 4, after
     assert after["content_min_width"] >= after["min_width"] - 2, after
-
-
-def test_08_clear_data_completes(bridge):
-    """clear_data 命令返回 cleared=true。"""
-    assert bridge.clear_data()["cleared"] is True
-
-
-def test_09_logs_are_readable(bridge):
-    """logs 返回可读条目（time/level/message）。"""
-    entries = bridge.logs(limit=20)["entries"]
-    assert isinstance(entries, list) and entries
-    assert {"time", "level", "message"} <= set(entries[-1])
-
-
-def test_10_rejects_non_http_and_unknown(bridge, web):
-    """非 http(s) URL、未知命令、不存在的文件都必须报错。"""
-    with pytest.raises(BridgeError):
-        bridge.open_url((web["root"] / "local.html").as_uri())
-    with pytest.raises(BridgeError):
-        bridge.call("no_such_command")
-    with pytest.raises(BridgeError):
-        bridge.open_file(web["root"] / "missing.html")
-
-
-def test_11_unauthorized_returns_401(bridge):
-    """无 token 直接请求 /command 必须 401。"""
-    with pytest.raises(urllib.error.HTTPError) as exc:
-        urllib.request.urlopen(bridge.base + "/command", timeout=10)
-    assert exc.value.code == 401
 
 
 def test_12_token_file_is_private(slug):

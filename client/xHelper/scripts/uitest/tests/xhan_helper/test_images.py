@@ -87,8 +87,8 @@ def test_images_row_top_aligned(native, bridge, api):
     assert abs(a["y"] - b["y"]) <= 1.0, f"同行卡片顶边不齐：{a} vs {b}"
 
 
-def test_image_lightbox_opens_and_closes(native, bridge, api):
-    """点图 → 大图浮层 → 关闭按钮 → 回网格。"""
+def test_image_lightbox_and_unreferenced_delete(native, bridge, api):
+    """点图 → 大图浮层 → 关闭回网格；未引用图点删除直接消失，接口也不再返回。"""
     image_id = api.upload_image(make_png(320, 240))
     _open_images(native, bridge)
     native.wait_native(f"image.tile.{image_id}", timeout=20)
@@ -98,13 +98,6 @@ def test_image_lightbox_opens_and_closes(native, bridge, api):
     native.click_button_retry("image.lightbox.close")
     _wait_gone(native, "image.lightbox.close", timeout=10)
     native.wait_native(f"image.tile.{image_id}", timeout=10)
-
-
-def test_image_delete_unreferenced(native, bridge, api):
-    """聊天来源、未被引用的图：点删除直接消失，接口也不再返回。"""
-    image_id = api.upload_image(make_png(280, 200))
-    _open_images(native, bridge)
-    native.wait_native(f"image.tile.{image_id}", timeout=20)
 
     native.click_button_retry(f"image.delete.{image_id}")
     _wait_gone(native, f"image.tile.{image_id}")

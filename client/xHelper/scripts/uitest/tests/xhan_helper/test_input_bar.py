@@ -36,19 +36,6 @@ def _wait_gone(native: NativeDriver, native_id: str, timeout: float = 10) -> Non
     raise AssertionError(f"{native_id} 过了 {timeout}s 还在")
 
 
-def test_input_mode_toggle(native, bridge):
-    """计划模式胶囊：点一下切 plan、再点回 work，状态以桥为准。"""
-    native.resize(1379, 870)
-    if _chat(bridge).get("mode") == "plan":
-        native.click_button_retry("chat.mode")
-        _wait_mode(bridge, "work")
-
-    native.click_button_retry("chat.mode")
-    _wait_mode(bridge, "plan")
-    native.click_button_retry("chat.mode")
-    _wait_mode(bridge, "work")
-
-
 def test_input_expanded_composer(native, bridge):
     """全屏输入：打开、写草稿、收起后草稿留在普通输入框。"""
     native.resize(1379, 870)
@@ -122,8 +109,16 @@ def test_input_trust_confirm(native, bridge):
 
 
 def test_input_ephemeral_toggle(native, bridge):
-    """空白会话开无痕 → 待生效 → 再点取消；状态以桥 chat.ephemeral 为准。"""
+    """计划模式胶囊 plan/work；空白会话开无痕 → 待生效 → 再点取消。"""
     native.resize(1379, 870)
+    if _chat(bridge).get("mode") == "plan":
+        native.click_button_retry("chat.mode")
+        _wait_mode(bridge, "work")
+    native.click_button_retry("chat.mode")
+    _wait_mode(bridge, "plan")
+    native.click_button_retry("chat.mode")
+    _wait_mode(bridge, "work")
+
     if _chat(bridge).get("conversation_id"):
         native.click_button_retry("conversation.new")
         wait_for(lambda: not _chat(bridge).get("conversation_id"),
@@ -145,9 +140,17 @@ def test_input_ephemeral_toggle(native, bridge):
 
 
 def test_input_attachments_tray(native, bridge):
-    """桥注入两张草稿图：托盘出现、只发图也能发；清空后托盘消失、发送禁用。"""
+    """发送键跟随草稿/附件：空输入禁用→输入启用→清空禁用；桥注入两张草稿图后托盘出现、只发图也能发；清空后托盘消失、发送禁用。"""
     native.resize(1379, 870)
     native.clear_native("chat.input")
+    wait_for(lambda: _enabled(native, "chat.send") is False,
+             timeout=10, message="空输入时发送键应禁用")
+    native.type_native("chat.input", "UITEST_SEND_GATE")
+    wait_for(lambda: _enabled(native, "chat.send") is True,
+             timeout=10, message="输入文字后发送键应可用")
+    native.clear_native("chat.input")
+    wait_for(lambda: _enabled(native, "chat.send") is False,
+             timeout=10, message="清空输入后发送键应重新禁用")
     try:
         bridge.set_draft_attachments(True)
         wait_for(lambda: _chat(bridge).get("draft_attachments") == 2,
@@ -168,22 +171,6 @@ def test_input_attachments_tray(native, bridge):
                  timeout=10, message="既有附件已清空、输入又为空，发送键应禁用")
     finally:
         bridge.set_draft_attachments(False)
-
-
-def test_input_send_disabled(native, bridge):
-    """发送键跟随草稿：空输入禁用、输入后可发、再清空又禁用（不真发送）。"""
-    native.resize(1379, 870)
-    native.clear_native("chat.input")
-    wait_for(lambda: _enabled(native, "chat.send") is False,
-             timeout=10, message="空输入时发送键应禁用")
-
-    native.type_native("chat.input", "UITEST_SEND_GATE")
-    wait_for(lambda: _enabled(native, "chat.send") is True,
-             timeout=10, message="输入文字后发送键应可用")
-
-    native.clear_native("chat.input")
-    wait_for(lambda: _enabled(native, "chat.send") is False,
-             timeout=10, message="清空输入后发送键应重新禁用")
 
 
 @pytest.mark.intrusive("Enter vs Shift+Enter（物理键盘）")

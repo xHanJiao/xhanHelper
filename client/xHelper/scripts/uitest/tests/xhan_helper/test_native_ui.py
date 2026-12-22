@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from uitest.drivers.bridge_client import browser_tab_by_url, wait_for, wait_tab_loaded
-from uitest.drivers.native import NativeDriver, NativeError
+from uitest.drivers.native import NativeDriver
 from uitest.targets.xhan_helper.config import CEF_FULLSCREEN_SCRIPT
 
 
@@ -81,52 +81,32 @@ def _require_background(native: NativeDriver) -> dict:
     return state
 
 
-def test_native_00_topbar_identifiers(native, bridge, web):
-    """关键顶栏控件必须通过 accessibilityIdentifier 找到（不靠坐标/位置）。"""
-    native.resize(1379, 870)
-    _open_tab(bridge, web, "00")
-    for identifier in (
-        "topbar.open-browser",
-        "topbar.open-文档",
-        "topbar.sidebar",
-        "topbar.settings",
-        "chat.mode",
-        "chat.fullscreen",
-    ):
-        native.find_native(identifier)
-
-    # 浏览器操作组在窄窗会整体收进「更多」；它必须也有稳定标识。
-    native.resize(900, 800)
-    native.find_native("topbar.overflow")
-
-
-def test_native_01_engine_is_cef_only(native, bridge, web):
-    """2026-12-06 起不再给用户切内核：不传 engine 也默认 CEF，地址栏没有 engineSwitch。"""
-    native.resize(1379, 870)
-    url = web["url"]("index.html?native=01")
-    bridge.open_url(url)  # 不指定 engine，走默认解析（不是测试显式传 cef）
-    tab = wait_tab_loaded(bridge, url)
-    assert tab.get("engine") == "cef", tab
-
-    with pytest.raises(NativeError):
-        native.find_native("browser.engineSwitch")
-
-
 def test_native_02_close_tab_in_background(native, bridge, web):
-    """后台点 tab 的 × 关闭标签页：不抢前台、不动鼠标。"""
+    """顶栏 5 个入口开 tab 后全部关闭回首页；后台点 tab × 关闭不抢前台、不动鼠标。"""
     native.resize(1379, 870)
+    sidebar_open_before = bool((bridge.state().get("sidebar") or {}).get("open"))
     # 桥的 close_all_tabs 已全量清 tab；这里保留 UI 兜底，防止残留面板 tab
     # 把新 tab 的 × 挤出可视区。
     bridge.call("close_all_tabs")
-    if any(t["id"] != "home" for t in bridge.state()["sidebar"]["tabs"]):
+    time.sleep(0.6)  # 关 tab 后 SwiftUI 还在重排，立刻点顶栏按钮会撞过渡帧
+    if not (bridge.state().get("sidebar") or {}).get("open"):
         bridge.set_sidebar_open(True)
-        native.click_button_retry("browser.closeAll")
+        wait_for(lambda: bridge.state()["sidebar"]["open"], timeout=10, message="右栏没有打开")
+    for panel in ("账单", "书架", "灵阅", "文档", "图片"):
+        native.click_button_retry(f"topbar.open-{panel}")
         wait_for(
-            lambda: [t["id"] for t in bridge.state()["sidebar"]["tabs"]] == ["home"],
+            lambda p=panel: any(t["id"] == f"panel:{p}" for t in bridge.state()["sidebar"]["tabs"]),
             timeout=10,
-            message="全部关闭后侧栏没有回到首页",
+            message=f"侧栏没有出现「{panel}」tab",
         )
-        time.sleep(0.3)
+    native.click_button_retry("browser.closeAll")
+    wait_for(
+        lambda: [t["id"] for t in bridge.state()["sidebar"]["tabs"]] == ["home"]
+        and bridge.state()["sidebar"]["active_tab_id"] == "home",
+        timeout=10,
+        message="全部关闭后侧栏没有回到首页",
+    )
+    time.sleep(0.3)
     tab = _open_tab(bridge, web, "02")
 
     before = _require_background(native)
@@ -138,13 +118,20 @@ def test_native_02_close_tab_in_background(native, bridge, web):
         message="tab 没有关闭",
     )
     _assert_unchanged(before, native.state())
+    if bool((bridge.state().get("sidebar") or {}).get("open")) != sidebar_open_before:
+        bridge.set_sidebar_open(sidebar_open_before)
+        wait_for(
+            lambda: bool((bridge.state().get("sidebar") or {}).get("open")) == sidebar_open_before,
+            timeout=10,
+            message="结束后右栏开合状态没有还原",
+        )
 
 
-@pytest.mark.intrusive("NSMenu 溢出菜单")
-def test_native_03_overflow_menu(native, bridge, web):
-    """窄窗「更多」菜单能打开（含打开文件/清除数据），关闭后前台不变。"""
+@pytest.mark.intrusive("NSMenu 溢出菜单 + 确认框")
+def test_native_04_clear_data_alert(native, bridge, web):
+    """窄窗「更多」菜单打开并含打开文件/清除数据，关闭后前台不变；清除数据确认框文案正确、取消关闭后复原。"""
     native.resize(900, 800)
-    _open_tab(bridge, web, "03")
+    _open_tab(bridge, web, "04")
 
     before = _require_background(native)
     # 菜单用 Peekaboo 后台打开，不需要 focus 锁；这样前台断言才不是空断言。
@@ -161,14 +148,6 @@ def test_native_03_overflow_menu(native, bridge, web):
     )
     _assert_unchanged(before, native.state())
 
-
-@pytest.mark.intrusive("菜单 + 确认框")
-def test_native_04_clear_data_alert(native, bridge, web):
-    """清除浏览数据确认框：文案正确，点取消关闭，前台复原。"""
-    native.resize(900, 800)
-    _open_tab(bridge, web, "04")
-
-    before = _require_background(native)
     with native.focus():
         try:
             native.open_overflow_menu()
@@ -193,6 +172,7 @@ def test_native_04_clear_data_alert(native, bridge, web):
 
 
 @pytest.mark.intrusive("NSOpenPanel")
+@pytest.mark.regress
 def test_native_05_open_file_panel(native, bridge, web):
     """文件面板选本地 HTML：打开为兼容引擎 tab，前台复原。"""
     native.resize(900, 800)
@@ -369,6 +349,8 @@ def test_native_08_close_reopen(native, bridge, web):
             message="唤回后最小化再 reopen 不恢复",
         )
         assert state["visible"] and not state["minimized"], state
+        time.sleep(0.8)
+        assert len(native.main_windows()) == 1, f"最小化恢复出现多个主窗口：{native.main_windows()}"
 
         native.click_traffic_light("Close")
         wait_for(
@@ -379,29 +361,6 @@ def test_native_08_close_reopen(native, bridge, web):
         # 收尾把窗口叫回来，别把关闭状态留给下一条用例
         native.click_dock_icon()
         wait_for(native.main_window_state, timeout=10, message="收尾 reopen 没有唤回主窗口")
-
-
-@pytest.mark.intrusive("黄灯最小化 + Dock")
-def test_native_09_minimize_reopen(native, bridge, web):
-    """黄灯最小化后点 Dock 唤回（092）：1×1 停车窗不挡住 deminiaturize。"""
-    _prepare_parking_window(native, bridge, web, "09")
-
-    with native.focus():
-        native.activate()
-        native.click_traffic_light("Minimize")
-        wait_for(
-            lambda: _main_window_minimized(native),
-            timeout=10,
-            message="黄灯没有最小化主窗口",
-        )
-        native.click_dock_icon()
-        state = wait_for(
-            native.main_window_state,
-            timeout=10,
-            message="最小化后 reopen 没有唤回主窗口",
-        )
-        assert state["visible"] and not state["minimized"], state
-        assert len(native.main_windows()) == 1, f"出现多个主窗口：{native.main_windows()}"
 
 
 @pytest.mark.intrusive("绿钮 + 全屏 Space")

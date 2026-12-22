@@ -126,7 +126,7 @@ def test_document_audience_filter(native, open_panel, docs_data):
 
 
 def test_document_search_filters_and_clears(native, bridge, open_panel, docs_data):
-    """按标题搜索只剩命中那篇；清空后同批其它文档回来。"""
+    """按标题搜索只剩命中那篇；清空后同批其它文档回来；无结果断空态并清除恢复。"""
     hit, other = docs_data["finished"][0], docs_data["finished"][1]
     open_panel("文档")
     _to_list(native, hit["id"])
@@ -137,6 +137,12 @@ def test_document_search_filters_and_clears(native, bridge, open_panel, docs_dat
     with pytest.raises(NativeError):
         native.find_native(f"document.row.{other['id']}")
 
+    _clear_search(native)
+    native.wait_native(f"document.row.{other['id']}", timeout=20)
+
+    # 搜索无结果（原 test_panel_states::test_documents_search_empty_and_clear）。
+    _search(bridge, "UITEST_NO_SUCH_DOC")
+    native.wait_text("未找到匹配的文档", timeout=20)
     _clear_search(native)
     native.wait_native(f"document.row.{other['id']}", timeout=20)
 

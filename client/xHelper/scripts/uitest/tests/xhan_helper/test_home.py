@@ -111,43 +111,43 @@ def test_home_greeting_and_cards(native, bridge, open_panel, open_home, home_dat
         )
 
 
-@pytest.mark.parametrize("panel", ["账单", "书架", "灵阅", "文档", "图片"])
-def test_home_card_opens_panel(panel, native, bridge, open_home, home_data):
-    """点首页卡主体 → 对应面板 tab 成为 active。"""
-    open_home()
-    native.click_button_retry(f"home.card.{panel}")
-    wait_for(
-        lambda: _active_tab(bridge) == f"panel:{panel}",
-        timeout=15,
-        message=f"首页卡没有打开面板 {panel}",
-    )
+def test_home_card_opens_panel(native, bridge, open_home, home_data):
+    """点首页卡主体 → 对应面板 tab 成为 active（五个入口循环）。"""
+    for panel in ["账单", "书架", "灵阅", "文档", "图片"]:
+        open_home()
+        native.click_button_retry(f"home.card.{panel}")
+        wait_for(
+            lambda: _active_tab(bridge) == f"panel:{panel}",
+            timeout=15,
+            message=f"首页卡没有打开面板 {panel}",
+        )
 
 
-@pytest.mark.parametrize("kind", ["文档", "灵阅", "图片"])
-def test_home_recent_row_opens_detail(kind, native, bridge, open_home, home_data):
-    """点首页最近条目 → 文档/灵阅打开对应 tab，图片打开灯箱。"""
-    open_home()
-    if kind == "文档":
-        item = home_data["文档"][0]
-        native.wait_native(f"home.row.document:{item['id']}", timeout=20)
-        native.click_native(f"home.row.document:{item['id']}")
-        wait_for(lambda: _active_tab(bridge) == f"document:{item['id']}",
-                 timeout=15, message="文档阅读器没有打开")
-        native.wait_text(item["body_marker"], timeout=20)
-    elif kind == "灵阅":
-        item = home_data["灵阅"][0]
-        native.wait_native(f"home.row.artifact:{item['id']}", timeout=20)
-        native.click_native(f"home.row.artifact:{item['id']}")
-        wait_for(lambda: _active_tab(bridge) == f"artifact:{item['id']}",
-                 timeout=15, message="灵阅详情没有打开")
-    else:
-        item = home_data["图片"][-1]
-        native.wait_native(f"home.row.image:{item}", timeout=20)
-        native.click_native(f"home.row.image:{item}")
-        # 关闭按钮在大图从网络加载完才出现（加载中是 ProgressView）。
-        native.wait_native("image.lightbox.close", timeout=20)
-        native.click_button_retry("image.lightbox.close")
-        wait_for(lambda: not _lightbox_open(native), timeout=10, message="灯箱没有关闭")
+def test_home_recent_row_opens_detail(native, bridge, open_home, home_data):
+    """点首页最近条目 → 文档/灵阅打开对应 tab，图片打开灯箱（三类循环）。"""
+    for kind in ("文档", "灵阅", "图片"):
+        open_home()
+        if kind == "文档":
+            item = home_data["文档"][0]
+            native.wait_native(f"home.row.document:{item['id']}", timeout=20)
+            native.click_native(f"home.row.document:{item['id']}")
+            wait_for(lambda: _active_tab(bridge) == f"document:{item['id']}",
+                     timeout=15, message="文档阅读器没有打开")
+            native.wait_text(item["body_marker"], timeout=20)
+        elif kind == "灵阅":
+            item = home_data["灵阅"][0]
+            native.wait_native(f"home.row.artifact:{item['id']}", timeout=20)
+            native.click_native(f"home.row.artifact:{item['id']}")
+            wait_for(lambda: _active_tab(bridge) == f"artifact:{item['id']}",
+                     timeout=15, message="灵阅详情没有打开")
+        else:
+            item = home_data["图片"][-1]
+            native.wait_native(f"home.row.image:{item}", timeout=20)
+            native.click_native(f"home.row.image:{item}")
+            # 关闭按钮在大图从网络加载完才出现（加载中是 ProgressView）。
+            native.wait_native("image.lightbox.close", timeout=20)
+            native.click_button_retry("image.lightbox.close")
+            wait_for(lambda: not _lightbox_open(native), timeout=10, message="灯箱没有关闭")
 
 
 def _lightbox_open(native: NativeDriver) -> bool:

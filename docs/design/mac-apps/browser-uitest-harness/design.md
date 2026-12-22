@@ -1065,7 +1065,7 @@ P0/P1/P2 的缺口、批次、预算与验收标准见
   `--deep`（fast 差集：侵入 + slow）/ `run_nightly.sh`（按 fast 结果选档，不等空闲）；
   完整 `--regress` 只在夜间/发布前跑。
 - 触发口径：侵入档与完整门（`--ship` / `--regress`）只在用户给出明确信号后跑；修失败先跑受影响分片，不把完整门当调试循环。
-- release 收口时更新 `AGENTS.md` 里的 UI 套件条数（当前 `--fast` 324 / `--ship` 315 / `--regress` 373；安全档 297；侵入 29；deep 49）。
+- release 收口时更新 `AGENTS.md` 里的 UI 套件条数（当前 `--fast` 287 / `--ship` 276 / `--regress` 320；安全档 263；侵入 24；deep 33）。
 - 状态基线（Phase B）：teardown 按会话基线归位，残留按失败算；`XHAN_UITEST_STATE_GATE=0` 关闸、`XHAN_UITEST_STATE_PROBE=0` 整体关闭；字段语义见 `docs/design/mac-apps/browser-uitest-harness/state-map.md`。
 - 磁盘/构建缓存：`XHAN_UITEST_MIN_FREE_GB`（默认 15）、`make uitest-clean`、后端单份缓存
   `.opencode/uitest/cache/backend/xhan-helper`（`xhan-helper.key`）、per-worktree `.opencode/uitest/DerivedData`、
@@ -1091,8 +1091,8 @@ P0/P1/P2 的缺口、批次、预算与验收标准见
   `uitest.local.json` 的 `retry_failed` > 模式默认（targeted=0，其它取 `uitest.json`，默认 1）；
   `coordinator` 直接入口与 `uitestd submit` 快照同口径，`mode=targeted` 在无显式覆盖时默认 0。
   按改前一轮 53s 构建 / 失败重跑 ~57s 估算，同代码重复提交与失败调试各可省掉这部分等待
-  （本机复跑实测待在屏幕解锁后补）。当前套件 373（335 函数）：safe 297 / fast 324 / ship 315 /
-  intrusive 29 / deep 49 / regress 373（app 123 + exclusive 29 + api 219 + meta 2）。影响文件：
+  （本机复跑实测待在屏幕解锁后补）。合并 Tier A/B 后当前套件 320（294 函数）：safe 263 / fast 287 / ship 276 /
+  intrusive 24 / deep 33 / regress 320（app 75 + exclusive 24 + api 219 + meta 2）。影响文件：
   `drivers/{coordinator,uitestd,settings}.py`、`targets/xhan_helper/config.py`、
   `tests/xhan_helper/{test_coordinator,test_uitestd}.py`、`README.md`、`CASES.md`、
   `suite.json`、`coverage.md`、本文件。
@@ -1101,3 +1101,20 @@ P0/P1/P2 的缺口、批次、预算与验收标准见
   测试不再检测用户活动，侵入用例直接跑。新增 `uitestd stop`（取消当前 running job，不用 id），
   提示蒙版与 `submit` 提示中止命令。当时套件 364（326 函数）：safe 293 / fast 320 / ship 311 /
   intrusive 29 / deep 44 / regress 364（app 118 + exclusive 29 + api 215 + meta 2）。
+
+- 2026-12-22（UI 用例精简 Tier A）：按只读逐条审计合并/删除 45 条真 App/UI 用例（152→107）：
+  - 首页参数化收口：`test_home_card_opens_panel` 5→1 循环、`test_home_recent_row_opens_detail` 3→1 循环（省 6）；
+  - `test_surfaces.py` 只留书架 1 条（省 4）；删除 `test_scale.py` 3 条 100 条大数据量（分页追加由 `test_documents`/`test_bills`/`test_images` 分页用例覆盖）；
+  - `test_layout.py` 宽度矩阵 5 档并入 `test_bug_034_topbar_clears_card`（并补 1036×424，共 7 参数），删除 `test_layout_sidebar_width_limits`（测桥入参）；
+  - `test_browser_bridge.py` PDF 的 `open_file` 并入 HTML 兼容引擎用例；`08/09/10/11` 与 `test_ui_contracts.py::test_state_bridge_fields` 并入 `test_01`；`test_ax_inventory` 吸收 `native_00`（`ax.json` 补 `chat.mode`/`chat.fullscreen`，并断无 `engineSwitch`）；`native_01`/`native_09` 删除、`native_03` 并入 `native_04`；
+  - 小合并：`chrome_sidebar`→`chrome_close_tab`、`deep_01`→`native_02`（补顶栏 5 入口 + `browser.closeAll`）、`deep_02`→`settings appearance`（补后台打开/加载/关闭前台断言）、`deep_03`→`conversation_dropdown_switches`（⌘⇧↑/↓ 用种子会话替代真实 LLM）、`input_mode`→`ephemeral`、`input_send_disabled`→`attachments_tray`、`bills_owner`+`panel_bill_filter`→`bills_filters`、`book_opens`→`bookshelf`、`page_tiles`→`tile_navigates`、`downloads_empty`→`history_panel_clear`、`topbar_color_scheme`→`settings appearance`；`panel_states` error_retry 4→2（账单/图片）、loading 2→1（账单）、账单/文档搜索空态并入各自搜索用例。
+  Tier A 时套件 324（298 函数）：safe 261（55 App + 206 api）/ fast 287（70 App + 215 api + 2 meta）/ ship 276（55 App + 15 exclusive + 206 api）/ intrusive 25 / deep 37 / regress 324（82 App + 25 exclusive + 215 api + 2 meta）。
+  影响文件：`tests/xhan_helper/{test_home,test_surfaces,test_scale,test_layout,test_browser_bridge,test_ui_contracts,test_native_ui,test_window_chrome,test_deep_probe,test_input_bar,test_bills,test_panels,test_books,test_browser_surfaces,test_settings,test_panel_states,test_documents,test_conversations}.py`、`targets/xhan_helper/baseline/{ax,layout-bugs,suite}.json`、`coverage.md`、`CASES.md`、`README.md`。验证与 reviewer 记录见交付（只跑受影响 targeted）。
+
+- 2026-12-22（UI 用例精简 Tier B）：第二刀精简残留真 App/UI 用例与侵入档：
+  - `test_visual.py` 整文件删除（2 条：浅/深色三页截图留证 + 窄窗长标题大字号不溢出；外观切换/持久化已由 `test_settings.py` 覆盖，字号/几何底线由 `test_a11y.py` / `test_layout.py` 覆盖）。
+  - `test_images.py`：`test_image_lightbox_opens_and_closes` + `test_image_delete_unreferenced` 合并为 `test_image_lightbox_and_unreferenced_delete`（6 → 5）。
+  - `test_journeys.py`：删除旧文档创建打开、图生图、灵阅卡 3 条；push-card 旧 5 条（08–12）合并为 3 条——`test_journey_08_push_all_card_types_and_reload`（四类卡字段/只读/点击 + 重载保留）、`test_journey_09_push_worker_and_plan_mode`、`test_journey_10_push_card_guardrails`（12 → 7，L5 push-card 覆盖不降）。
+  - 侵入降级：`test_deep_04_browser_history_and_reload` 移 safe（去掉 intrusive 与物理剪贴板/键盘 `_navigate`，改 `browser_tool` + `select_tab` + `agent_browser_click` 点 `#next`/`#reload`，`conftest.py` 的 `page2.html` 补 `#reload` 链接）；`test_native_05_open_file_panel` 保留 intrusive 但加 `@pytest.mark.regress`：不进 `--ship`（`--regress`、`--deep`、`--intrusive` 会跑）。
+  - Tier B + 合入基准 app 缓存/定向 retry 后当前套件 **320**（294 函数）：safe 263（53 App + 210 api）/ fast 287（66 App + 219 api + 2 meta）/ ship 276（53 App + 13 exclusive + 210 api）/ intrusive 24 / deep 33（24 侵入 + 9 slow）/ regress 320（75 App + 24 exclusive + 219 api + 2 meta）。
+  影响文件：`tests/xhan_helper/{test_visual.py（删除）,test_images.py,test_journeys.py,test_deep_probe.py,test_native_ui.py,conftest.py}`、`targets/xhan_helper/baseline/{suite.json,coverage.md}`、`CASES.md`、`README.md`、`docs/design/mac-apps/browser-uitest-harness/{uitest-explained.md,intrusive-tier.md,design.md,ui-coverage-roadmap.md}`、`docs/design/image-generation/design.md`、`docs/design/push-card/test-plan.md`。仅做静态/collect 校验（`py_compile` / `pytest --collect-only` / `catalog --check` / `inventory check --regress` / `git diff --check`），未跑 App/UI 作业。

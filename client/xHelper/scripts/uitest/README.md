@@ -1,6 +1,6 @@
 # 后台 UI 测试（P0a 探针 / P0a.5 多实例 / P0b bridge + CDP / P0c 原生 UI / P1 验收门 / P2 自起后端 / P2.2 基线回归 / 并行门）
 
-> **先看 [`CASES.md`](CASES.md)**：335 个用例函数（收集 373 条）的中文说明、标记和单跑命令。
+> **先看 [`CASES.md`](CASES.md)**：294 个用例函数（收集 320 条）的中文说明、标记和单跑命令。
 > 本 README 讲运行方式、安全边界和实现细节。
 >
 > **所有 UI 门统一走设备队列**：`client/xHelper/scripts/uitest/uitestd submit --worktree . --<档位> --wait`；
@@ -77,9 +77,9 @@ client/xHelper/scripts/uitest/uitestd submit --worktree . --fast --wait --json
   其它取 `uitest.json`；默认 1）。重跑只用于诊断：首跑失败、重跑通过仍记 `flaky`（按失败算），
   JUnit 保留第一次 `<failure>`，门保持红；报告同时展示第一次失败和重跑结果。
 - **非 UI 用例不占 App slot**：标 `no_app` 的纯逻辑 / API 契约用例由 `api` worker
-  （`--no-app --fake-llm --own-server`）执行。当前 `--safe` / `--ship` api 206 条、
-  `--fast` / `--regress` api 215 条（含 8 条 API 旅程）；`test_ui_contracts.py` 2 条
-  AX/桥契约仍留 UI 分片。`--fast` 对 no_app 同样应用 slow 过滤。
+  （`--no-app --fake-llm --own-server`）执行。当前 `--safe` / `--ship` api 210 条、
+  `--fast` / `--regress` api 219 条（含 8 条 API 旅程）；`test_ui_contracts.py` 1 条
+  AX identifier 契约仍留 UI 分片。`--fast` 对 no_app 同样应用 slow 过滤。
 - **超时安全网**：单测 180s（`--regress` / `--deep` / `--targeted` / `--ship` /
   `--intrusive` 300s，`XHAN_UITEST_TEST_TIMEOUT` 可覆盖）由 `pytest-timeout` 兜底；
   超时按失败算、不重跑，JUnit 保留 `<failure>`，报告标 `timeout`。
@@ -224,7 +224,7 @@ $UITESTD daemon uninstall [--force] [--purge]
   内核端口；启动后核对监听 PID 是自己（抢不到就 exit 3，不静默验别人的后端）。后端日志在
   报告目录的 `dev-server.log`，pid 在 `dev-server.pid`（跑完自动停）。自起同时拉一个本地
   假方舟（`fake_ark.py`，端口写 `fake-ark.port`、日志 `fake-ark.log`、请求形状写
-  `fake-ark.requests.jsonl`），生图/图生图旅程用。
+  `fake-ark.requests.jsonl`），生图旅程用。
 - 启动用 `server/.env`：当前 worktree 优先；没有就只读借用主 worktree 的（`git worktree list`
   第一项）。两处都没有 → exit 3。
 - `--dev-server` 优先复用**本 worktree** 的 :8080（按监听进程 cwd 判断），否则也自起
@@ -239,16 +239,16 @@ $UITESTD daemon uninstall [--force] [--purge]
   测试实例自己的偏好域 `xhanx.cn.xHelperMac.dev.<slug>`；不碰正常 dev/prod App 的登录态。
   跑完（非 `--keep`）清掉这些键；自起后端的数据跟报告一起留在 `backend-data/`（复用
   `make dev` 时才进 dev 库）。
-- 真实旅程在 `tests/xhan_helper/test_journeys.py`（只有远程模式才跑，普通 `run_uitest.sh` 会 skip）：
+- 真实旅程在 `tests/xhan_helper/test_journeys.py`（7 条；只有远程模式才跑，普通 `run_uitest.sh` 会 skip）：
   - `journey_01`：输入框 → 发送键 → 真实 SSE/LLM → 气泡出现回复 → API 里消息已落库。
-  - `journey_02`：聊天触发 `document` 工具 → 文档写入测试库 → 右栏「文档」列表出现卡片 →
-    点开阅读器 tab → 正文文本出现在 AX 树。
   - `journey_03`：聊天触发 `image_gen.generate_image` → 本地假方舟返回 PNG → Swift 卡片渲染 →
     消息 `image_cards` 落库 → 私有原图带 token 200、裸链 401。只在自起后端时跑
     （`--ship` 或 `--dev-server` 自起；复用 `make dev` 会打真实 Ark，自动 skip）。
-  - `journey_04`：同一轮先生成、再用 `image_gen.edit_image` 改刚生成的图 →
-    两张卡与落库、`tool_calls_json` 带参考图 id、假方舟请求日志里第二次请求带 `image`。
-    同样只在自起后端时跑。
+  - `journey_05`：账单/记忆卡片真实写库 → 两张分栏卡文案 → 点账单开列表、点记忆开详情（`--regress`）。
+  - `journey_06`：卡片尺寸一致、叠卡层数与物理点卡展开（`--regress` + `intrusive`）。
+  - `journey_08`：同会话两轮（每轮两张：文档+灵阅 / 账单+记忆）四类 push_card 字段/只读/点击打开 + 重载后卡片仍在（`--regress`）。
+  - `journey_09`：`task(content)` worker 出 push 卡、plan 模式只读出卡且不写库（`--regress`）。
+  - `journey_10`：普通查询不刷卡、推不存在 id 失败不出卡、日志无 panic/越权（`--regress`）。
 - **API 旅程默认假 LLM**：`--fake-llm`（需 `--own-server` 或 `--ship`）起本地脚本化 LLM，
   注入 `XHAN_LLM_BASE_URL` / `XHAN_EMBEDDING_*`；`test_agent_journeys.py` 的 8 条按提示词
   回放 `expose_tools → 目标工具 → 收尾`，全跑约 0.2 秒（真实模型约 14 分钟）。并行门只对
@@ -276,10 +276,11 @@ $UITESTD daemon uninstall [--force] [--purge]
 - `tests/xhan_helper/test_contracts.py`（`no_app`，非 App worker）：9 个热点 GET 的顶层字段
   （`targets/xhan_helper/baseline/api-shapes.json`）、无 token 401、未知路由 404。
 - `tests/xhan_helper/test_ui_contracts.py`（需要 App，留在 UI 分片）：主窗稳定 identifier
-  （`targets/xhan_helper/baseline/ax.json`，只拦缺失，新增不拦）与桥状态基线字段。
-- `tests/xhan_helper/test_surfaces.py`：账单/书架/灵阅/文档/图片 5 个原生面板各一条，断言真实数据或空态。
-- `tests/xhan_helper/test_images.py`：图片网格同一行的卡片顶边对齐（有描述 / 无描述混排，守护 docs/bugs/090）；
-  来源筛选「全部 / AI 生成 / 上传」只显示对应来源（服务端过滤），并覆盖分桶空态 +「显示全部」。
+  （`targets/xhan_helper/baseline/ax.json`，只拦缺失，新增不拦；桥状态字段并入 `test_browser_bridge::test_01`）。
+- `tests/xhan_helper/test_surfaces.py`：书架原生面板薄片 1 条（有书断卡片/无书断空态）；账单/文档/灵阅/图片的行渲染由各自域用例覆盖，全空态不再单独占 UI 槽。
+- `tests/xhan_helper/test_images.py`（5 条）：图片网格同一行的卡片顶边对齐（有描述 / 无描述混排，守护 docs/bugs/090）；
+  来源筛选「全部 / AI 生成 / 上传」只显示对应来源（服务端过滤），并覆盖分桶空态 +「显示全部」；
+  灯箱开关→关闭回网格与未引用图单删合并为同条（删除后接口也不再返回）。
 - `server/internal/controller/routes_test.go`：把 `r.Routes()` 快照进
   `testdata/routes.golden`（99 条）；改路由必须显式更新：
   `cd server && go test ./internal/controller -run TestRouteInventory -update-routes`。
@@ -335,44 +336,41 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 
 ## P0c：macOS 原生 UI 用例
 
-`tests/xhan_helper/test_native_ui.py` 共 11 条（其中 2 条全屏只在 `--regress`：页面 HTML5 与原生绿钮）；`tests/xhan_helper/test_deep_probe.py` 另加 5 条深度探针。
-`tests/xhan_helper/test_contracts.py` 21 条 API 契约（`no_app`，非 App worker）；`test_ui_contracts.py` 2 条 UI 契约（AX/桥字段）；`tests/xhan_helper/test_surfaces.py` 5 条面板薄片；
-`tests/xhan_helper/test_images.py` 6 条图片网格（布局、来源筛选、灯箱、单删、多选批删、分页）；
+`tests/xhan_helper/test_native_ui.py` 共 7 条（其中 3 条——文件面板 `native_05` 与两条全屏——标了 `--regress`，不进 `--ship`（`--regress`、`--deep`、`--intrusive` 会跑））；`tests/xhan_helper/test_deep_probe.py` 另加 2 条深度探针（浏览器历史/刷新走 `browser_tool` + `select_tab` 的桥/CDP 导航，safe；帮助与重看引导，intrusive）。
+`tests/xhan_helper/test_contracts.py` 21 条 API 契约（`no_app`，非 App worker）；`test_ui_contracts.py` 1 条 UI 契约（AX identifier；桥状态字段并入 `test_browser_bridge::test_01`）；`tests/xhan_helper/test_surfaces.py` 1 条书架面板薄片；
+`tests/xhan_helper/test_images.py` 5 条图片网格（布局、来源筛选、灯箱+单删、多选批删、分页）；
 `tests/xhan_helper/test_documents.py` 5 条文档面板、`test_artifacts.py` 3 条灵阅面板（数据工厂直写测试 SQLite）、
-`test_browser_surfaces.py` 6 条浏览器真实界面（起始页快捷站/地址栏建议/收藏夹/历史/下载）。
-`--ship` 一起跑（87 条安全 App 分片 + 18 条侵入独占 + 210 条非 App worker，共 **315** 条），约 8–10 分钟（2 个安全 slot + 独占档）。
-默认（无 flag）和 `--dev-server` 只跑安全档：87 条 App 分片 + 210 条非 App worker，
-共 **297** 条（本地隔离模式下其中 4 条旅程 skip）。
-`--fast` 跑所有非侵入、非 slow 用例，共 **324** 条（103 App + 219 非 App + 2 meta skip），目标 6 分钟内；
-`--intrusive` 只跑 **29** 条侵入，`--deep` 跑 fast 的差集 **49** 条（29 侵入 + 20 slow）。
+`test_browser_surfaces.py` 4 条浏览器真实界面（起始页/地址栏建议/收藏夹/历史与下载面板）。
+`--ship` 一起跑（53 条安全 App 分片 + 13 条侵入独占 + 210 条非 App worker，共 **276** 条），约 8–10 分钟（2 个安全 slot + 独占档）。
+默认（无 flag）和 `--dev-server` 只跑安全档：53 条 App 分片 + 210 条非 App worker，
+共 **263** 条（本地隔离模式下其中 2 条旅程 skip）。
+`--fast` 跑所有非侵入、非 slow 用例，共 **287** 条（66 App + 219 非 App + 2 meta skip），目标 6 分钟内；
+`--intrusive` 只跑 **24** 条侵入，`--deep` 跑 fast 的差集 **33** 条（24 侵入 + 9 slow）。
 `--regress` 再跑 `regress` 标记的用例（API 工具旅程、右栏面板第二次点击、输入栏停止、
-两条全屏、窗口快捷键、拖拽、面板状态矩阵、文档/灵阅搜索、破坏性操作、设置、a11y/视觉、
-100 条大数据量、窗口缩放压力、会话/安全等；另含 B12 设备队列与 targeted 子集等纯逻辑单测），共 **373** 条（335 个测试函数：123 App 分片 + 29 侵入独占 + 219 非 App + 2 meta skip），约 20–25 分钟；
+文件面板与两条全屏、窗口快捷键、拖拽、面板状态矩阵、文档/灵阅搜索、破坏性操作、设置、a11y、
+窗口缩放压力、会话/安全等；另含 B12 设备队列与 targeted 子集等纯逻辑单测），共 **320** 条（294 个测试函数：75 App 分片 + 24 侵入独占 + 219 非 App + 2 meta skip），约 20–25 分钟；
 同时启动故障代理。
 
 ### 用户在用电脑时：安全档 / 侵入档
 
 大部分用例走桥状态注入 + AX 语义点击，不移动光标、不抢前台（安全档），可以边用电脑边跑。
-标了 `@pytest.mark.intrusive` 的有 29 条：
+标了 `@pytest.mark.intrusive` 的有 24 条：
 
 - **agent 不得自行发起侵入档/完整门**：`--ship` / `--regress` 含侵入，必须等用户明确信号；
   用户在场或没给信号时只跑安全档，或按 `-k` / nodeid 跑受影响分片。
 - 修失败先跑受影响分片验证，不要每修一条就重跑完整门（一轮 `--regress` 约 25 分钟）。
 
-- `native_03` / `native_04` / `native_05`：菜单、确认框、文件面板
-- `native_06`：页面 HTML5 全屏进入原生全屏 Space，再发真实 Esc 退出（只在 `--regress`）
+- `native_04` / `native_05`：溢出菜单 + 清除数据确认框、文件面板；`native_05` 不进 `--ship`（`--regress`、`--deep`、`--intrusive` 会跑）
+- `native_06`：页面 HTML5 全屏进入原生全屏 Space，再发真实 Esc 退出；不进 `--ship`（`--regress`、`--deep`、`--intrusive` 会跑）
 - `native_07`：真实键盘 ↑/↓ 召回发送历史（输入框需前台焦点）
 - `native_08`：红 X 关窗 → 点 Dock 唤回（两轮 + 已可见再点一次守双开），再点黄/红验证唤回后红绿灯仍可用
-- `native_09`：黄灯最小化 → 点 Dock 恢复
-- `native_10`：绿钮原生全屏 → 菜单「退出全屏幕」→ 回原尺寸（只在 `--regress`）
-- `deep_03` / `deep_04`：真实键盘输入（会话切换、地址栏导航）
+- `native_10`：绿钮原生全屏 → 菜单「退出全屏幕」→ 回原尺寸；不进 `--ship`（`--regress`、`--deep`、`--intrusive` 会跑）
 - `deep_05`：⇧⌘/ 打开帮助、7 步轮播（圆形箭头/左右方向键/跳步）、更多页 7 项、小贴士分区（开关 + 三组文案、删掉的说明行不再出现）、Esc 关帮助；测试桥唤起小贴士卡（单条静态、整窗居中、Esc/点卡片外/✕ 直接关闭）；模拟启动断自动弹出（引导优先互斥、逐条不重复出满即止）；重看引导浮层（自动前进/点卡片外退出/Esc 退出/退出提示）；真实键盘 + 布局几何断言
 - `test_bug_resize_seam_drag`：物理拖拽
 - `test_document_delete_confirm` / `test_artifact_delete_confirm` / `test_book_delete_confirm`：卡片菜单与确认框（菜单会抢前台）
 - `test_font_scale_shortcuts`：Cmd+= / Cmd+- 真实键盘
 - `test_image_lightbox_escape_closes` / `test_confirm_sheet_buttons_and_escape`：灯箱/确认框全局 Esc
-- `test_chrome_sidebar_shortcut`：真实 ⌘⇧B 开合右栏
-- `test_chrome_close_tab_shortcut`：真实 ⌘W 关右栏当前 tab
+- `test_chrome_close_tab_shortcut`：真实 ⌘⇧B 开合右栏 + ⌘W 关右栏当前 tab
 - `test_input_enter_send_and_newline`：真实 Enter 发送 / Shift+Enter 换行
 - `test_conversation_dropdown_switches`：点下拉行会抢前台（`--headed` 点击）
 - `test_conversation_archive_on_hover`：真实指针悬停出归档键
@@ -381,7 +379,7 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 - 默认（无 flag）和 `--dev-server` 用 `-m "not regress and not intrusive"`，完全不碰这些。
 - `--fast` 用 `-m "not regress and not intrusive and not slow"`，再显式带上除 slow 外的
   regress UI；它不跑侵入、不弹蒙版，可边用电脑边跑。
-- `--intrusive` 只跑这 29 条；`--deep` 跑侵入 + slow；`--ship` / `--regress` 带侵入段。
+- `--intrusive` 只跑这 24 条；`--deep` 跑侵入 + slow；`--ship` / `--regress` 带侵入段。
   侵入用例会直接跑，不再检测用户活动/自动等待/跳过/暂停重跑；要中止运行中的作业执行
   `client/xHelper/scripts/uitest/uitestd stop`（取消后清理实例与后端）。
 - 侵入用例期间会显示全屏提示蒙版（「独占鼠标与键盘 · 中止：终端运行 uitestd stop」），
@@ -402,26 +400,19 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 
 | 用例 | 验证 |
 |---|---|
-| `native_00` | `topbar.*` / `browser.*` 的 accessibilityIdentifier 能从 AX 找到 |
-| `native_01` | 默认 CEF；地址栏没有 `browser.engineSwitch`（负向 AX） |
-| `native_02` | 后台点 tab 关闭；前台 App / 鼠标坐标不变 |
-| `native_03` | 窄窗 `⋯` 菜单：Peekaboo 后台打开，断言菜单项，Escape 关闭；前台/鼠标不变 |
-| `native_04` | 清数据确认框：focus 锁下打开、点「取消」、前台恢复 |
-| `native_05` | 打开文件面板：先激活实例，bridge 领域命令开面板；agent-desktop 按窗口 id 找 `local.html` 并 AXOpen，面板关闭后才回桥断言 `file://` + compat tab |
-| `native_06` | 页面全屏（只在 `--regress`）：CDP 点击触发 `requestFullscreen` → 窗口铺满屏幕 → 真实 Esc（Peekaboo `--foreground` 全局按键，全屏窗在 AX 里不可见）退出并回原尺寸、页面 `fullscreenElement` 清空（087/088） |
+| `native_02` | 顶栏 5 个入口开 panel tab → `browser.closeAll` 回首页；后台点 tab 关闭；前台 App / 鼠标坐标不变 |
+| `native_04` | 窄窗 `⋯` 菜单（Peekaboo 后台打开，断言菜单项，Escape 关闭，前台/鼠标不变）→ 清数据确认框（focus 锁下打开、点「取消」、前台恢复） |
+| `native_05` | 打开文件面板；不进 `--ship`（`--regress`、`--deep`、`--intrusive` 会跑）：先激活实例，bridge 领域命令开面板；agent-desktop 按窗口 id 找 `local.html` 并 AXOpen，面板关闭后才回桥断言 `file://` + compat tab |
+| `native_06` | 页面全屏；不进 `--ship`（`--regress`、`--deep`、`--intrusive` 会跑）：CDP 点击触发 `requestFullscreen` → 窗口铺满屏幕 → 真实 Esc（Peekaboo `--foreground` 全局按键，全屏窗在 AX 里不可见）退出并回原尺寸、页面 `fullscreenElement` 清空（087/088） |
 | `native_07` | 发送一条唯一标记 → 清空 → 真键盘 ↑ 召回 → ↓ 回空草稿（发送历史） |
-| `native_08` | 有 CEF 停车窗时红 X 关窗 → **真实点 Dock 图标**唤回（`open -a` / `open -b` / `NSRunningApplication.activate` 都不触发 `applicationShouldHandleReopen`）；两轮 + 已可见再点一次守双开；唤回后黄/红仍可用（092） |
-| `native_09` | 有停车窗时黄灯最小化 → 点 Dock 恢复，且只有一个主窗（092） |
-| `native_10` | 绿钮原生全屏（只在 `--regress`）：窗口铺满屏幕 → 菜单「显示 > 退出全屏幕」→ 回原尺寸；Esc / Ctrl+Cmd+F 会被 CEF 吃掉；往返后停车窗仍在（092） |
+| `native_08` | 有 CEF 停车窗时红 X 关窗 → **真实点 Dock 图标**唤回（`open -a` / `open -b` / `NSRunningApplication.activate` 都不触发 `applicationShouldHandleReopen`）；两轮 + 已可见再点一次守双开；唤回后黄灯最小化→Dock 恢复、红灯仍可用（092） |
+| `native_10` | 绿钮原生全屏；不进 `--ship`（`--regress`、`--deep`、`--intrusive` 会跑）：窗口铺满屏幕 → 菜单「显示 > 退出全屏幕」→ 回原尺寸；Esc / Ctrl+Cmd+F 会被 CEF 吃掉；往返后停车窗仍在（092） |
 
 深度探针（`tests/xhan_helper/test_deep_probe.py`，同样只用测试实例）：
 
 | 用例 | 验证 |
 |---|---|
-| `deep_01` | 顶栏 5 个首页入口（账单/书架/灵阅/文档/图片）各开 tab；`browser.closeAll` 回首页 |
-| `deep_02` | 设置窗后台打开、加载出内容、关窗；前台不变 |
-| `deep_03` | 新会话 → 两轮真实对话 → Cmd+Shift+↑/↓ 切回旧会话再切回，消息不串台 |
-| `deep_04` | 地址栏导航 → 后退/前进 → 刷新（sessionStorage 计数证明真的重载） |
+| `deep_04` | 桥/CDP 点链接导航（`browser_tool` + `select_tab`）→ 顶栏后退/前进 → 点击 `#reload` → 刷新（sessionStorage 计数证明真的重载，safe） |
 | `deep_05` | ⇧⌘/ 打开帮助 → 快速上手 7 步轮播（圆形箭头/左右方向键/点进度）→ 更多页 7 项且无监控看板/诊断日志 → 小贴士分区（开关 + 语音/界面/内容、删掉的说明行不再出现）→ Esc 关帮助 → 测试桥唤起小贴士卡（单条静态、整窗居中、Esc/点卡片外/✕ 直接关闭）→ 模拟启动：引导优先互斥、逐条不重复且出满即止、出满后不再弹 → 重看引导浮层（20 秒自动前进、点卡片外/Esc 退出、退出提示）→ 卡片在 1379×870 / 1180×800 / 900×400 都不横向溢出 |
 
 - 原生驱动在 `native.py`：agent-desktop 主、Peekaboo 兜底；窗口按实例 `pid` 选，不按坐标猜。
@@ -431,12 +422,12 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
   当前 Space 一次（随后立刻还原用户前台），不会误判成「窗口不存在」。
   `activate()` 会把测试主窗带回当前 Space 并聚焦——多实例/跨 Space 时只 `open -b` 激活 App
   不够，物理拖拽会落到别的窗口上。
-- Dock 唤回用例（`native_08` / `native_09`）用 System Events 点 Dock 图标；首次运行若弹
+- Dock 唤回用例（`native_08`）用 System Events 点 Dock 图标；首次运行若弹
   「自动化」权限，允许终端 / OpenCode 控制 System Events。Dock 项定位走
   `dock_items.swift`（AXURL + 是否运行），同一 app 路径的 dev / 测试实例不会点错。
 - 菜单/确认框/文件面板走 `focus` 锁；交互走 AX/键盘，结束后把前台还给原 App。
-  后台用例（01/02/03）不抢前台、不动鼠标；其中 `native_02`/`native_03` 会断言前台/鼠标
-  不变，和菜单/键盘类一样属于侵入档（见上）；跑中要停用 `uitestd stop`。
+  后台用例 `native_02` 不抢前台、不动鼠标并断言前台/鼠标不变；`native_04` 的菜单段也是
+  后台打开、断言前台/鼠标不变，随后的确认框属于侵入档（见上）；跑中要停用 `uitestd stop`。
 - 文件面板是 app-modal：打开期间 bridge 会被 `runModal` 阻塞，所以面板打开前先激活实例，
   面板期间只用 agent-desktop 按窗口 id 交互，面板关闭后才回桥断言。默认目录固定为
   `<dataRoot>/uitest-open`（`LocalPaths.testOpenDirectory`），测试把 `local.html` 放进去，
@@ -570,11 +561,11 @@ python3 client/xHelper/scripts/uitest/drivers/locks.py self-test
   但 popup 不一定出现在这两个 surface 里，所以该对比是 info，不作为门槛。
 - P0b 的 `state` 能读侧栏/tab/窗口/modal 窗口；P0c 的菜单项断言走 Peekaboo `see`
   （agent-desktop 读不到这个 SwiftUI Menu popup）。WK 的 `file:` 链接拦截也没纳入（WK 未来会移除）。
-- `test_window_chrome.py` 的 2 条用真实键盘（⌘⇧B / ⌘W），属于侵入档，只在 `--regress` 跑。
+- `test_window_chrome.py` 的 1 条用真实键盘（⌘⇧B / ⌘W），属于侵入档，不进 `--ship`（`--regress`、`--deep`、`--intrusive` 会跑）。
 - `native_04` / `native_05` / `native_07` 是 focus 用例：会短暂抢前台（键盘/AX 交互，不动鼠标），属于
-  侵入档；只断言前台恢复。后台用例（01/02/03）里的 `02`/`03` 也属于侵入档。
-- `native_06` 会切到全屏 Space 并发真实 Esc（只在 `--regress`）；失败时用 `close_all_tabs`
+  侵入档；只断言前台恢复。`native_02` 与 `native_04` 的菜单段后台打开且不抢前台；`native_04` 随后的确认框会短暂抢前台，整体属于侵入档。
+- `native_06` 会切到全屏 Space 并发真实 Esc，不进 `--ship`（`--regress`、`--deep`、`--intrusive` 会跑）；失败时用 `close_all_tabs`
   兜底退全屏，实例是 disposable 的。
-- `native_08` / `native_09` 会关窗 / 最小化并点 Dock 唤回（真实系统窗口操作）；`native_10`
+- `native_08` 会关窗 / 最小化并点 Dock 唤回（真实系统窗口操作）；`native_10`
   进原生全屏 Space 后走菜单退出（Esc / Ctrl+Cmd+F 会被 CEF 消费，不能用来收尾）；失败时
   实例可能留在全屏 Space，重跑 `build_instance.sh` 即可。

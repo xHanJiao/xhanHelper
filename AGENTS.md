@@ -148,7 +148,6 @@ type Tool interface {
 | `bookkeeping` | 记账增改删查 + 分类/月度统计 + 分类/owner 选项 |
 | `datetime` / `calculator` | 当前时间 / 安全表达式求值 |
 | `record_memory` | 记录长期记忆（决定/结论/洞察/偏好/状态/关系），一条一个 topic；日常流水走 `document` |
-| `note` | **旧笔记检索（只读）+ 作废**；写路径已退役，新记录走 `record_memory` |
 | `document` | Markdown 文档 CRUD + 标签 + 窗口读（`char_offset`/`char_limit`，大文档回 outline，标题/正文有长度上限）+ 查看/回复用户划线批注；无版本/回滚 |
 | `image` | 浏览/搜索用户上传的图片（含描述），给文档或 HTML 页面配图 |
 | `image_gen` | 生图/图生图：`generate_image` 文生图；`edit_image` 基于用户已有图片改图/多图融合（先调 `image` 拿 id）；默认 1K；仅 `image_gen.enabled` 且 key 可用时注册，每日额度 `image_gen.daily_limit` |

@@ -52,9 +52,8 @@
 
 | 用例 | 验证什么 | 标记 | 侵入理由（safe 为什么测不了） |
 |---|---|---|---|
-| `test_bills_search_filters_and_clears` | 搜「早餐豆浆」只剩匹配行；清空后种子行回来。 | — | — |
-| `test_bills_category_filter_applies` | 勾「餐饮」并应用：餐饮行在，交通/居住行不在。 | — | — |
-| `test_bills_owner_filter_applies` | 选「配偶」并应用：配偶的行在，uitest 的行不在。 | — | — |
+| `test_bills_search_filters_and_clears` | 搜「早餐豆浆」只剩匹配行；清空后种子行回来；搜索无结果断空态并清除恢复。 | — | — |
+| `test_bills_filters_apply_and_clear` | 表头筛选层开合；分类与 owner 筛选各自生效并清除。 | — | — |
 | `test_bills_stats_total` | 统计面板的笔数/合计 = 接口当前账单全集。 | — | — |
 | `test_bills_pagination_loads_more` | 滚到底触发加载更多：第二页的行出现，第一页末尾的行还在（追加不是替换）。 | — | — |
 
@@ -62,8 +61,7 @@
 
 | 用例 | 验证什么 | 标记 | 侵入理由（safe 为什么测不了） |
 |---|---|---|---|
-| `test_bookshelf_renders_books` | 两本书都渲染：书名/作者/进度文本（未读 + 百分比）。 | — | — |
-| `test_book_opens_reader` | 点书卡 → 书 tab → 正文标记可见。 | — | — |
+| `test_bookshelf_renders_books` | 两本书都渲染（书名/作者/进度）；点第一本打开阅读器并渲染正文。 | — | — |
 
 ## test_browser_agent_tools（`test_browser_agent_tools.py`）
 
@@ -77,30 +75,23 @@
 
 | 用例 | 验证什么 | 标记 | 侵入理由（safe 为什么测不了） |
 |---|---|---|---|
-| `test_01_health_capabilities_state` | 测试桥：/health 协议版本、/capabilities 命令集、state 就绪与回环绑定。 | — | — |
+| `test_01_health_capabilities_state` | 测试桥：/health、/capabilities、state 与回环绑定，以及 logs/拒绝/401/clear_data smoke。 | — | — |
 | `test_02_open_url_uses_cef_and_does_not_steal_foreground` | 打开 http URL 走 CEF、不抢前台，且一个 tab 只建一个 CDP page。 | — | — |
-| `test_03_open_file_html_uses_compat` | 本地 HTML 文件走兼容引擎，标题与加载状态就绪。 | — | — |
-| `test_04_open_file_pdf_uses_compat` | 本地 PDF 文件走兼容引擎，不卡在 loading。 | — | — |
+| `test_03_open_file_html_uses_compat` | 本地 HTML / PDF 文件都走兼容引擎；HTML 标题/加载就绪，PDF 不卡 loading。 | — | — |
 | `test_05_set_engine_opens_same_url_in_compat` | set_engine("compat") 用兼容引擎重开同一 URL；失败也复原站点偏好。 | — | — |
 | `test_06_select_tab` | select_tab 切换活动 tab，浏览器与右栏状态同步。 | — | — |
 | `test_07_resize_window` | resize_window 改窗口内容尺寸（误差 <4pt），结束后还原。 | — | — |
 | `test_07b_resize_across_topbar_threshold` | 跨顶栏降级阈值反复缩放：锁住 AppKit 约束更新重入崩溃（docs/bugs/093）。 | `regress` | — |
-| `test_08_clear_data_completes` | clear_data 命令返回 cleared=true。 | — | — |
-| `test_09_logs_are_readable` | logs 返回可读条目（time/level/message）。 | — | — |
-| `test_10_rejects_non_http_and_unknown` | 非 http(s) URL、未知命令、不存在的文件都必须报错。 | — | — |
-| `test_11_unauthorized_returns_401` | 无 token 直接请求 /command 必须 401。 | — | — |
 | `test_12_token_file_is_private` | test-bridge.json 权限 0600，且带 pid/token。 | — | — |
 
 ## test_browser_surfaces（`test_browser_surfaces.py`）
 
 | 用例 | 验证什么 | 标记 | 侵入理由（safe 为什么测不了） |
 |---|---|---|---|
-| `test_new_tab_page_tiles` | 进入浏览器（无 tab）：起始页标题 + 至少 4 个快捷站。 | — | — |
-| `test_new_tab_tile_navigates` | 访问过的 host 出现在起始页；点 tile 后 tab 导航到该 host（不访问真实外网）。 | — | — |
+| `test_new_tab_tile_navigates` | 无 tab 起始页标题 + ≥4 快捷站；访问过的 host 出现在起始页，点 tile 导航到该 host。 | — | — |
 | `test_address_bar_suggestion` | 地址栏输历史 host：建议列表出现；↓ 选中 → Enter 打开历史 URL（真实键盘）。 | `intrusive` | 地址栏键入 + ↓/Enter 选建议 |
 | `test_bookmark_bar_and_panel` | 星标收藏 → 收藏栏出现 → 收藏夹面板行出现；面板删除后行与 store 都消失。 | — | — |
-| `test_history_panel_clear` | 访问后历史面板有行；点清空后空态且 store 为空。 | — | — |
-| `test_downloads_panel_empty` | 下载面板能打开：无记录显示空态，有记录显示对应行（两者都断真实渲染）。 | — | — |
+| `test_history_panel_clear` | 访问后历史面板有行；点清空后空态且 store 为空；顺带验证下载面板空态/记录行。 | — | — |
 
 ## 构建缓存（`test_build_cache.py`）
 
@@ -165,7 +156,7 @@
 
 | 用例 | 验证什么 | 标记 | 侵入理由（safe 为什么测不了） |
 |---|---|---|---|
-| `test_conversation_dropdown_switches` | 点顶栏会话胶囊选另一个会话：当前会话 id 与消息内容都跟着切换。 | `intrusive` | popover 行点击必须 headed（否则关弹层） |
+| `test_conversation_dropdown_switches` | 点顶栏会话胶囊选另一个会话；⌘⇧↑/↓ 也能切回且消息不串台。 | `intrusive` | popover 行点击必须 headed（否则关弹层） |
 | `test_conversation_new_chat` | 从已有会话点 +：新空白 tab、tab 数 +1；空白态再点 + 复用空 tab 不叠加。 | — | — |
 | `test_conversation_rename_refreshes` | API 改名 + 桥刷新后，下拉里显示新标题。 | — | — |
 | `test_conversation_archive_on_hover` | hover 会话行出现归档键：点掉后行消失、API 列表也不再返回（真实指针，需前台）。 | `intrusive` | 真实 hover 才出现归档键 |
@@ -228,10 +219,7 @@
 
 | 用例 | 验证什么 | 标记 | 侵入理由（safe 为什么测不了） |
 |---|---|---|---|
-| `test_deep_01_sidebar_tabs_and_close_all` | 顶栏 5 个首页入口各自开 tab；全部关闭回首页。 | — | — |
-| `test_deep_02_settings_window` | 设置窗能打开、加载内容、关闭；全程不抢前台。 | — | — |
-| `test_deep_03_conversation_switch` | 新会话 → 两轮真实对话 → 切回旧会话 → 消息不串台。 | `intrusive` | ⌘⇧↑/↓ 切换会话 |
-| `test_deep_04_browser_history_and_reload` | 地址栏导航 → 后退/前进 → 刷新；URL 与页面状态一起变。 | `intrusive` | 地址栏剪贴板 + ⌘A/⌘V/Enter |
+| `test_deep_04_browser_history_and_reload` | 桥/CDP 点链接导航 → 后退/前进 → 重载；URL 与页面状态一起变。 | — | — |
 | `test_deep_05_help_and_replay` | ⇧⌘/ 帮助：7 步轮播（箭头/方向键/跳步）→ 更多 7 项 → 重看浮层（自动前进/点外部退出/seen）。 | `intrusive` | ⇧⌘/ 帮助 + 方向键 |
 
 ## test_destructive（`test_destructive.py`）
@@ -260,7 +248,7 @@
 |---|---|---|---|
 | `test_document_modes_switch` | 列表 → 词云 → 回收站 → 列表：每档标题与内容都切换。 | `regress` | — |
 | `test_document_audience_filter` | 成品 → 底稿 → 全部 → 成品：行集合随读者层级变化。 | `regress` | — |
-| `test_document_search_filters_and_clears` | 按标题搜索只剩命中那篇；清空后同批其它文档回来。 | `regress` | — |
+| `test_document_search_filters_and_clears` | 按标题搜索只剩命中那篇；清空后同批其它文档回来；无结果断空态并清除恢复。 | `regress` | — |
 | `test_document_trash_restore` | 回收站点「恢复」：回收站行消失，回列表后同一篇重新出现。 | `regress` | — |
 | `test_document_pagination_loads_more` | 检索 30 篇后滚到底：第二页文档出现，第一页末尾仍在（追加不是替换）。 | `regress` | — |
 
@@ -298,16 +286,15 @@
 | 用例 | 验证什么 | 标记 | 侵入理由（safe 为什么测不了） |
 |---|---|---|---|
 | `test_home_greeting_and_cards` | 问候行 + 六张卡都在；首页行来自真实数据，最近条目最多 3 条。 | — | — |
-| `test_home_card_opens_panel` | 点首页卡主体 → 对应面板 tab 成为 active。 | — | — |
-| `test_home_recent_row_opens_detail` | 点首页最近条目 → 文档/灵阅打开对应 tab，图片打开灯箱。 | — | — |
+| `test_home_card_opens_panel` | 点首页卡主体 → 对应面板 tab 成为 active（五个入口循环）。 | — | — |
+| `test_home_recent_row_opens_detail` | 点首页最近条目 → 文档/灵阅打开对应 tab，图片打开灯箱（三类循环）。 | — | — |
 
 ## 图片库（`test_images.py`）
 
 | 用例 | 验证什么 | 标记 | 侵入理由（safe 为什么测不了） |
 |---|---|---|---|
 | `test_images_row_top_aligned` | 图片网格同行卡片顶边对齐：有描述/无描述混排仍齐（090 回归）。 | — | — |
-| `test_image_lightbox_opens_and_closes` | 点图 → 大图浮层 → 关闭按钮 → 回网格。 | — | — |
-| `test_image_delete_unreferenced` | 聊天来源、未被引用的图：点删除直接消失，接口也不再返回。 | — | — |
+| `test_image_lightbox_and_unreferenced_delete` | 点图 → 大图浮层 → 关闭回网格；未引用图点删除直接消失，接口也不再返回。 | — | — |
 | `test_image_multi_select_delete` | 多选两张 → 批量删除 → 确认框 → 两张都消失。 | — | — |
 | `test_image_pagination_loads_more` | 超过 50 张后滚到底：第一页之外的旧图出现（每页 50）。 | — | — |
 | `test_images_source_filter` | 来源筛选：上传桶 / AI 生成桶互斥，切换后只显示对应来源（服务端过滤）。 | — | — |
@@ -316,12 +303,10 @@
 
 | 用例 | 验证什么 | 标记 | 侵入理由（safe 为什么测不了） |
 |---|---|---|---|
-| `test_input_mode_toggle` | 计划模式胶囊：点一下切 plan、再点回 work，状态以桥为准。 | — | — |
 | `test_input_expanded_composer` | 全屏输入：打开、写草稿、收起后草稿留在普通输入框。 | — | — |
 | `test_input_trust_confirm` | 完全信任：取消不改状态；确认后开启；再点一次直接关闭。 | — | — |
-| `test_input_ephemeral_toggle` | 空白会话开无痕 → 待生效 → 再点取消；状态以桥 chat.ephemeral 为准。 | — | — |
-| `test_input_attachments_tray` | 桥注入两张草稿图：托盘出现、只发图也能发；清空后托盘消失、发送禁用。 | — | — |
-| `test_input_send_disabled` | 发送键跟随草稿：空输入禁用、输入后可发、再清空又禁用（不真发送）。 | — | — |
+| `test_input_ephemeral_toggle` | 计划模式胶囊 plan/work；空白会话开无痕 → 待生效 → 再点取消。 | — | — |
+| `test_input_attachments_tray` | 发送键跟随草稿/附件：空输入禁用→输入启用→清空禁用；桥注入两张草稿图后托盘出现、只发图也能发；清空后托盘消失、发送禁用。 | — | — |
 | `test_input_enter_send_and_newline` | Shift+Enter 换行不发送；Enter 真正落一条 user 消息（真实键盘，需前台）。 | `intrusive` | Enter vs Shift+Enter（物理键盘） |
 | `test_input_stop_generation` | 流式中点停止键：后端还在生成时 UI 能立刻停下（流式状态转 false）。 | `regress` | — |
 
@@ -330,17 +315,12 @@
 | 用例 | 验证什么 | 标记 | 侵入理由（safe 为什么测不了） |
 |---|---|---|---|
 | `test_journey_01_chat_stream_and_persist` | 聊天：输入 → 真实 SSE 流式 → 气泡回显 → 消息落库。 | — | — |
-| `test_journey_02_document_create_and_open` | 文档 + 灵阅：task(content) worker 写两种产物 → 文档卡/消息 artifacts → 右栏列表与阅读器。 | — | — |
 | `test_journey_03_image_gen_card` | 生图：UI → image_gen 工具 → 假方舟出图 → 卡片渲染 + 消息落库 + 私有原图鉴权。 | — | — |
-| `test_journey_04_image_edit_card` | 图生图：先生成 → edit_image 基于刚生成的图改风格 → 第二张卡 + 参考图进请求。 | — | — |
 | `test_journey_05_bill_and_memory_cards` | 账单/记忆卡片：真实写库 → 两张分栏卡 → 点账单开列表、点记忆弹详情。 | `regress` | — |
 | `test_journey_06_card_size_uniform` | 卡片尺寸不随一轮出卡数量变化；收起态卡面打开记录、卡背展开全部。 | `regress`、`intrusive` | 卡片边缘/卡背物理命中区（mouse-click --headed） |
-| `test_journey_07_artifact_card` | 灵阅卡：聊天生成 HTML 页面 → 消息里的卡片渲染 → 点开右栏阅读器。 | `regress` | — |
-| `test_journey_08_push_document_and_artifact_cards` | push_card：已有文档/灵阅只读推送 → 卡片渲染、字段正确、点击打开、记录不被修改。 | `regress` | — |
-| `test_journey_09_push_bill_and_memory_cards` | push_card：已有账单/记忆只读推送 → 两张卡展示权威字段、可点进账单列表与记忆详情。 | `regress` | — |
-| `test_journey_10_push_worker_and_plan_mode` | push_card：task(content) 子任务出卡、plan 模式只读出卡且不写库。 | `regress` | — |
-| `test_journey_11_push_card_guardrails` | push_card：普通查询不刷卡；推不存在的 id 工具失败、不出卡、不崩溃。 | `regress` | — |
-| `test_journey_12_push_cards_survive_reload` | push_card：同轮四类卡推完重载会话 → 卡片全部仍在（本地卡 + artifacts_json）。 | `regress` | — |
+| `test_journey_08_push_all_card_types_and_reload` | push_card：同会话两轮（每轮两张）四类卡只读推送 → 字段正确、可点、记录不改；重载后四卡仍在。 | `regress` | — |
+| `test_journey_09_push_worker_and_plan_mode` | push_card：task(content) 子任务出卡、plan 模式只读出卡且不写库。 | `regress` | — |
+| `test_journey_10_push_card_guardrails` | push_card：普通查询不刷卡；推不存在的 id 工具失败、不出卡、不崩溃。 | `regress` | — |
 
 ## 布局几何（`test_layout.py`）
 
@@ -349,15 +329,13 @@
 | `test_bug_033_window_min_width` | 窗口底线来自 WindowMinWidthStore，且必须落到 AppKit 的 contentMinSize。 | — | — |
 | `test_bug_033_window_min_width_by_drag` | 拖窗口右边缘缩到最小：只对用户拖拽生效的 windowWillResize 也要守住底线。 | `intrusive`、`regress` | 窗口边框拖拽（windowWillResize） |
 | `test_bug_014_pip_floor` | PiP 下窗口底线仍然成立，右栏卡片不能出窗。 | — | — |
-| `test_bug_034_topbar_clears_card` | 034：功能按钮簇左缘必须落在中栏卡片右缘的右侧（DEV 徽标不参与）。 | — | — |
+| `test_bug_034_topbar_clears_card` | 034：功能按钮簇左缘落中栏卡片右缘右侧；424 档同时守住中栏/右栏几何不重叠。 | — | — |
 | `test_bug_025_tab_switch_keeps_sidebar_width` | 025：切右栏功能（浏览器 ⇄ 文档）不能改宽度。 | — | — |
 | `test_bug_032_composer_stack` | 032：计划便签在子任务面板上方，展开面板不压输入栏、不超封顶。 | — | — |
 | `test_bug_085_tray_cells` | 085：上传态角标不能把格子撑宽，角标必须落在缩略图里。 | — | — |
 | `test_bug_resize_seam_drag` | 右栏分隔线：拖 120pt，卡片宽反向变化 ≈120，且两张卡片不重叠。 | `intrusive`、`regress` | SwiftUI DragGesture 分隔线命中区 |
 | `test_bug_resize_seam_drag_limits` | 右栏分隔线拖到极限：右拖停在 424，左拖停在上限且继续拖不再增长。 | `intrusive`、`regress` | SwiftUI DragGesture 分隔线命中区 |
-| `test_layout_width_matrix` | 宽度矩阵：各档开右栏（最小宽 424）时中栏和右栏都在窗内、互不重叠。 | — | — |
 | `test_layout_pip_roundtrip` | PiP 进出：进 PiP 右栏占满、中栏让位；退出后宽度恢复且中栏回来。 | — | — |
-| `test_layout_sidebar_width_limits` | 分隔线上下限：424 以下 / 1200 以上由桥拒绝，边界值可用。 | — | — |
 
 ## 布局样例清单（`test_layout_manifest.py`）
 
@@ -378,16 +356,12 @@
 
 | 用例 | 验证什么 | 标记 | 侵入理由（safe 为什么测不了） |
 |---|---|---|---|
-| `test_native_00_topbar_identifiers` | 关键顶栏控件必须通过 accessibilityIdentifier 找到（不靠坐标/位置）。 | — | — |
-| `test_native_01_engine_is_cef_only` | 2026-12-06 起不再给用户切内核：不传 engine 也默认 CEF，地址栏没有 engineSwitch。 | — | — |
-| `test_native_02_close_tab_in_background` | 后台点 tab 的 × 关闭标签页：不抢前台、不动鼠标。 | — | — |
-| `test_native_03_overflow_menu` | 窄窗「更多」菜单能打开（含打开文件/清除数据），关闭后前台不变。 | `intrusive` | NSMenu 溢出菜单 |
-| `test_native_04_clear_data_alert` | 清除浏览数据确认框：文案正确，点取消关闭，前台复原。 | `intrusive` | 菜单 + 确认框 |
-| `test_native_05_open_file_panel` | 文件面板选本地 HTML：打开为兼容引擎 tab，前台复原。 | `intrusive` | NSOpenPanel |
+| `test_native_02_close_tab_in_background` | 顶栏 5 个入口开 tab 后全部关闭回首页；后台点 tab × 关闭不抢前台、不动鼠标。 | — | — |
+| `test_native_04_clear_data_alert` | 窄窗「更多」菜单打开并含打开文件/清除数据，关闭后前台不变；清除数据确认框文案正确、取消关闭后复原。 | `intrusive` | NSMenu 溢出菜单 + 确认框 |
+| `test_native_05_open_file_panel` | 文件面板选本地 HTML：打开为兼容引擎 tab，前台复原。 | `intrusive`、`regress` | NSOpenPanel |
 | `test_native_06_page_fullscreen` | 页面 HTML5 全屏：进原生全屏 Space，真实 Esc 退出并回原尺寸（087/088 回归）。 | `intrusive`、`regress` | 原生全屏 Space + CEF 消费 Esc |
 | `test_native_07_prompt_history` | 输入框 ↑ 召回刚发出的那条；↓ 回到空草稿（键盘投递需要前台）。 | `intrusive` | ↑/↓ 召回历史 |
 | `test_native_08_close_reopen` | 红 X 关窗后点 Dock 唤回主窗口（092）：有 CEF 停车窗也不丢，且不双开。 | `intrusive` | 关窗 + Dock 唤回 |
-| `test_native_09_minimize_reopen` | 黄灯最小化后点 Dock 唤回（092）：1×1 停车窗不挡住 deminiaturize。 | `intrusive` | 黄灯最小化 + Dock |
 | `test_native_10_native_fullscreen_roundtrip` | 绿钮进原生全屏，菜单退出回原尺寸；全程有 CEF 停车窗（092 现场）。 | `intrusive`、`regress` | 绿钮 + 全屏 Space |
 
 ## test_nightly（`test_nightly.py`）
@@ -428,9 +402,7 @@
 | 用例 | 验证什么 | 标记 | 侵入理由（safe 为什么测不了） |
 |---|---|---|---|
 | `test_panel_error_retry` | 列表接口 500：显示错误 + 重试；清掉故障后点重试恢复真实数据。 | `regress` | — |
-| `test_panel_loading` | 列表接口延迟 4s：先出 loading，再出数据（不是白屏）。 | `regress` | — |
-| `test_bills_search_empty_and_clear` | 账单搜索无结果：显示空结果提示，「清除筛选」恢复种子行。 | `regress` | — |
-| `test_documents_search_empty_and_clear` | 文档搜索无结果：空态文案正确，清空搜索后文档行回来。 | `regress` | — |
+| `test_panel_loading` | 账单列表接口延迟 4s：先出 loading，再出数据（不是白屏）。 | `regress` | — |
 
 ## 右栏面板（`test_panels.py`）
 
@@ -438,7 +410,6 @@
 |---|---|---|---|
 | `test_panel_document_row_opens_reader` | 文档面板：点一行真的进阅读器（正文 AX 文本 + active tab）。 | `regress` | — |
 | `test_panel_artifact_row_opens_reader` | 灵阅面板：点一条真的打开产物 tab（不是只渲染卡片）。 | `regress` | — |
-| `test_panel_bill_filter_opens_and_closes` | 账单面板：表头筛选按钮打开筛选层，再点一次收起（第二次点击真的生效）。 | `regress` | — |
 
 ## 桥协议（`test_protocol.py`）
 
@@ -480,14 +451,6 @@
 | `test_admit_unknown_metrics_passes_with_flag` | 全部指标读不到：按 green 放行但 decision.unknown=True（daemon 写 load_unknown 事件）。 | `no_app` | — |
 | `test_screen_is_locked_parses_ioreg_plist` | 屏幕锁定检查解析 IOConsoleUsers.CGSSessionScreenIsLocked。 | `no_app` | — |
 
-## test_scale（`test_scale.py`）
-
-| 用例 | 验证什么 | 标记 | 侵入理由（safe 为什么测不了） |
-|---|---|---|---|
-| `test_scale_documents_100` | 100 篇文档：首屏渲染，滚动后出现第一页之后的文档。 | `regress` | — |
-| `test_scale_bills_100` | 100 条账单：首屏有行，滚动后出现第一页之后的账单。 | `regress` | — |
-| `test_scale_images_100` | 100 张图片：首屏加载，滚动后出现第一页之后的图片。 | `regress` | — |
-
 ## test_session（`test_session.py`）
 
 | 用例 | 验证什么 | 标记 | 侵入理由（safe 为什么测不了） |
@@ -499,8 +462,7 @@
 
 | 用例 | 验证什么 | 标记 | 侵入理由（safe 为什么测不了） |
 |---|---|---|---|
-| `test_settings_appearance_persists` | 设置页切「深色」→ 关闭重开仍是深色；最后恢复「跟随系统」。 | — | — |
-| `test_topbar_color_scheme_toggle` | 顶栏深浅色按钮：每点一次在 light/dark 之间切换，两次回到起点。 | — | — |
+| `test_settings_appearance_persists` | 后台打开设置窗（加载/关闭不抢前台）→ 深色持久化；顶栏深浅色按钮切换往返；恢复跟随系统。 | — | — |
 | `test_font_scale_shortcuts` | Cmd+= / Cmd+-：桥 font_scale 变、输入栏高度跟着变，回到原字号后高度复原。 | `intrusive` | ⌘=/⌘- 全局快捷键调字号 |
 
 ## 状态基线（`test_state.py`）
@@ -528,18 +490,13 @@
 
 | 用例 | 验证什么 | 标记 | 侵入理由（safe 为什么测不了） |
 |---|---|---|---|
-| `test_surface_bills` | 账单面板打开，种子账单那一行能渲染。 | — | — |
 | `test_surface_books` | 书架面板打开：有书断卡片，无书断空态（不依赖用例执行顺序）。 | — | — |
-| `test_surface_artifacts` | 灵阅面板打开：有产物断标题，无产物断空态。 | — | — |
-| `test_surface_documents` | 文档面板打开：有文档断行，无文档断空态。 | — | — |
-| `test_surface_images` | 图片面板打开：有图断来源/描述，无图断空态。 | — | — |
 
 ## UI 契约（`test_ui_contracts.py`）
 
 | 用例 | 验证什么 | 标记 | 侵入理由（safe 为什么测不了） |
 |---|---|---|---|
 | `test_ax_inventory` | 主窗稳定 identifier 一个都不能少；新增不拦（增量不该让基线红）。 | — | — |
-| `test_state_bridge_fields` | 桥暴露状态基线所需的只读字段（panels / 草稿 / 分屏 / 计划）。 | — | — |
 
 ## 设备队列 CLI/daemon（`test_uitestd.py`）
 
@@ -574,16 +531,8 @@
 | `test_run_uitest_direct_run_calls_workspace_enforce` | 直接跑（已过实例锁）走分支预算 enforce；不要把该钩子漏出测试假 python。 | `no_app` | — |
 | `test_targeted_submit_daemon_argv_and_resources` | --new/--only 提交为 targeted 模式：1 slot、资源模板、daemon argv 透传选择参数。 | `no_app` | — |
 
-## test_visual（`test_visual.py`）
-
-| 用例 | 验证什么 | 标记 | 侵入理由（safe 为什么测不了） |
-|---|---|---|---|
-| `test_theme_screens_render` | 浅/深色下首页、聊天、文档列表都能渲染，并各留一张截图证据。 | `regress` | — |
-| `test_narrow_long_title_large_font_no_overflow` | 窄窗 + 超长标题 + 150% 字号：卡片/顶栏/输入栏都留在窗内，标题不横向溢出。 | `regress` | — |
-
 ## 窗口 chrome（`test_window_chrome.py`）
 
 | 用例 | 验证什么 | 标记 | 侵入理由（safe 为什么测不了） |
 |---|---|---|---|
-| `test_chrome_sidebar_shortcut` | ⌘⇧B：真实键盘开合右侧栏，再按一次回原状态。 | `intrusive`、`regress` | 窗口 chrome 快捷键（⌘W / ⌘\） |
-| `test_chrome_close_tab_shortcut` | ⌘W：关闭右栏当前 tab（只关眼前这个，不影响别的）。 | `intrusive`、`regress` | 窗口 chrome 快捷键（⌘W / ⌘\） |
+| `test_chrome_close_tab_shortcut` | ⌘⇧B 开合右侧栏并回原状态；⌘W 关闭右栏当前 tab（只关眼前这个，不影响别的）。 | `intrusive`、`regress` | 窗口 chrome 快捷键（⌘W / ⌘\） |

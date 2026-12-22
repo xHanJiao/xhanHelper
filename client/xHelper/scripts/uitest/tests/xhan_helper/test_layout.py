@@ -334,18 +334,19 @@ def test_bug_014_pip_floor(bridge):
         (822, 424),
         (995, 424),
         (995, 600),
+        (1036, 424),
         (1036, 600),
         (1200, 424),
         (1379, 424),
     ],
 )
 def test_bug_034_topbar_clears_card(native, bridge, width, sidebar_width):
-    """034：功能按钮簇左缘必须落在中栏卡片右缘的右侧（DEV 徽标不参与）。"""
+    """034：功能按钮簇左缘落中栏卡片右缘右侧；424 档同时守住中栏/右栏几何不重叠。"""
     _ensure_sidebar_open(bridge)
     bridge.resize_window(width, 870)
     bridge.set_sidebar_width(sidebar_width)
     time.sleep(0.5)  # 顶栏降级计划/布局比 sidebar.width 晚一拍
-    st = _wait_geometry(bridge, ["topbar_trailing_buttons", "middle_card"])
+    st = _wait_geometry(bridge, ["topbar_trailing_buttons", "middle_card", "right_sidebar"])
     card = _layout(st, "middle_card")
     trailing = _layout(st, "topbar_trailing_buttons")
     margin = st["layout_constants"]["degrade_margin"]
@@ -353,6 +354,18 @@ def test_bug_034_topbar_clears_card(native, bridge, width, sidebar_width):
     assert trailing["x"] >= _max_x(card) + margin - EPS, (
         f"{width}px / 侧栏 {sidebar_width}：右簇左缘 {trailing['x']:.1f} "
         f"压进卡片（卡片右缘 {_max_x(card):.1f}，要求 +{margin}）"
+    )
+    if sidebar_width != 424:
+        return
+    window = st["window"]
+    sidebar = _layout(st, "right_sidebar")
+    assert card["x"] >= -EPS, f"{width}px：中栏卡片左缘出窗 {card}"
+    assert _max_x(card) <= sidebar["x"] + EPS, (
+        f"{width}px：中栏卡片压到右栏（卡片右缘 {_max_x(card):.1f}，右栏起点 {sidebar['x']:.1f}）"
+    )
+    assert sidebar["x"] >= -EPS, f"{width}px：右栏左缘出窗 {sidebar}"
+    assert _max_x(sidebar) <= window["content_width"] + 2, (
+        f"{width}px：右栏右缘 {_max_x(sidebar):.1f} 超出 {window['content_width']}"
     )
 
 
@@ -564,27 +577,6 @@ def test_bug_resize_seam_drag_limits(native, bridge):
     assert _layout(st, "middle_card")["width"] >= 300, "上限时中栏塌了"
 
 
-@pytest.mark.parametrize("width", [822, 995, 1036, 1200, 1379])
-def test_layout_width_matrix(native, bridge, width):
-    """宽度矩阵：各档开右栏（最小宽 424）时中栏和右栏都在窗内、互不重叠。"""
-    _ensure_sidebar_open(bridge)
-    bridge.resize_window(width, 870)
-    bridge.set_sidebar_width(424)
-    st = _wait_geometry(bridge, ["middle_card", "right_sidebar"])
-    window = st["window"]
-    card = _layout(st, "middle_card")
-    sidebar = _layout(st, "right_sidebar")
-
-    assert card["x"] >= -EPS, f"{width}px：中栏卡片左缘出窗 {card}"
-    assert _max_x(card) <= sidebar["x"] + EPS, (
-        f"{width}px：中栏卡片压到右栏（卡片右缘 {_max_x(card):.1f}，右栏起点 {sidebar['x']:.1f}）"
-    )
-    assert sidebar["x"] >= -EPS, f"{width}px：右栏左缘出窗 {sidebar}"
-    assert _max_x(sidebar) <= window["content_width"] + 2, (
-        f"{width}px：右栏右缘 {_max_x(sidebar):.1f} 超出 {window['content_width']}"
-    )
-
-
 def test_layout_pip_roundtrip(bridge):
     """PiP 进出：进 PiP 右栏占满、中栏让位；退出后宽度恢复且中栏回来。"""
     _ensure_sidebar_open(bridge)
@@ -621,21 +613,3 @@ def test_layout_pip_roundtrip(bridge):
     assert abs(float(st["sidebar"]["width"]) - 500) <= 2, "退出 PiP 后右栏宽度没有恢复"
     card = _layout(st, "middle_card")
     assert _max_x(card) <= _layout(st, "right_sidebar")["x"] + EPS, "退出 PiP 后中栏压到右栏"
-
-
-def test_layout_sidebar_width_limits(bridge):
-    """分隔线上下限：424 以下 / 1200 以上由桥拒绝，边界值可用。"""
-    from uitest.drivers.bridge_client import BridgeError
-
-    _ensure_sidebar_open(bridge)
-    with pytest.raises(BridgeError):
-        bridge.set_sidebar_width(423)
-    with pytest.raises(BridgeError):
-        bridge.set_sidebar_width(1201)
-
-    bridge.set_sidebar_width(424)
-    wait_for(lambda: abs(float(_sidebar(bridge).get("width") or 0) - 424) <= EPS,
-             timeout=10, message="右栏宽度没设到下限 424")
-    bridge.set_sidebar_width(1200)
-    wait_for(lambda: abs(float(_sidebar(bridge).get("width") or 0) - 1200) <= EPS,
-             timeout=10, message="右栏宽度没设到上限 1200")

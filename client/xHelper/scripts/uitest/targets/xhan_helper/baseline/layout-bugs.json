@@ -27,7 +27,7 @@
   "docs/bugs/034-topbar-center-group-pressed-on-card.md": {
     "status": "automated",
     "sample": "tests/xhan_helper/test_layout.py::test_bug_034_topbar_clears_card",
-    "note": "参数化 822 / 995 / 1036 / 1200 × 侧栏宽。"
+    "note": "参数化 5 档宽度（822 / 995 / 1036 / 1200 / 1379）× 424 + 995 / 1036 × 600；424 档同时断中栏/右栏几何不重叠。"
   },
   "docs/bugs/036-macos-reader-scroll-lost-on-width-change.md": {
     "status": "script",

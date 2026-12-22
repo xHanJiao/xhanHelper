@@ -115,7 +115,7 @@ def clean_tabs(bridge):
 
 @pytest.mark.intrusive("popover 行点击必须 headed（否则关弹层）")
 def test_conversation_dropdown_switches(native, bridge, auth):
-    """点顶栏会话胶囊选另一个会话：当前会话 id 与消息内容都跟着切换。"""
+    """点顶栏会话胶囊选另一个会话；⌘⇧↑/↓ 也能切回且消息不串台。"""
     native.resize(1379, 870)
     rows = _seed(auth, bridge, count=2)
 
@@ -124,6 +124,37 @@ def test_conversation_dropdown_switches(native, bridge, auth):
 
     _switch_to(native, bridge, rows[1]["id"])
     native.wait_text(_message(rows, 1), timeout=15)
+
+    # 键盘快捷键（原 deep_03）：上下方向键切会话，用种子会话替代真实 LLM 两轮对话。
+    with native.focus():
+        native.activate()
+        native._peek_press("cmd+shift+up")
+    wait_for(
+        lambda: _chat(bridge).get("conversation_id") == rows[0]["id"],
+        timeout=20,
+        message="⌘⇧↑ 没有切到较新会话",
+    )
+    native.wait_text(_message(rows, 0), timeout=15)
+    stale = native.agent(
+        "find", "--window-id", native.main_window_id(),
+        "--role", "statictext", "--text", _message(rows, 1),
+    )
+    assert not ((stale.get("data") or {}).get("matches") or []), "切回旧会话后仍显示新会话的消息"
+
+    with native.focus():
+        native.activate()
+        native._peek_press("cmd+shift+down")
+    wait_for(
+        lambda: _chat(bridge).get("conversation_id") == rows[1]["id"],
+        timeout=20,
+        message="⌘⇧↓ 没有切到较旧会话",
+    )
+    native.wait_text(_message(rows, 1), timeout=15)
+    stale = native.agent(
+        "find", "--window-id", native.main_window_id(),
+        "--role", "statictext", "--text", _message(rows, 0),
+    )
+    assert not ((stale.get("data") or {}).get("matches") or []), "切到旧会话后仍显示新会话的消息"
 
 
 def test_conversation_new_chat(native, bridge, auth):

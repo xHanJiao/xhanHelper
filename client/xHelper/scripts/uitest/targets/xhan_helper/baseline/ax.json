@@ -11,6 +11,8 @@
     "topbar.color-scheme",
     "chat.input",
     "chat.send",
+    "chat.mode",
+    "chat.fullscreen",
     "browser.back",
     "browser.forward",
     "browser.reload",

@@ -91,8 +91,8 @@ def _wait_gone(native: NativeDriver, native_id: str, timeout: float = 10) -> Non
     raise AssertionError(f"{native_id} 过了 {timeout}s 还在")
 
 
-def test_new_tab_page_tiles(native, bridge):
-    """进入浏览器（无 tab）：起始页标题 + 至少 4 个快捷站。"""
+def test_new_tab_tile_navigates(native, bridge, web):
+    """无 tab 起始页标题 + ≥4 快捷站；访问过的 host 出现在起始页，点 tile 导航到该 host。"""
     _enter_browser(native, bridge)
     wait_for(
         lambda: any(t.get("title") == "新标签页" for t in bridge.state()["browser"]["tabs"]),
@@ -104,9 +104,6 @@ def test_new_tab_page_tiles(native, bridge):
     assert data["heading"] == "打开网址开始浏览", data
     assert len(data["tiles"]) >= 4, data
 
-
-def test_new_tab_tile_navigates(native, bridge, web):
-    """访问过的 host 出现在起始页；点 tile 后 tab 导航到该 host（不访问真实外网）。"""
     url = web["url"]("index.html?case=b6-tile")
     bridge.open_url(url)
     wait_tab_loaded(bridge, url)
@@ -223,10 +220,10 @@ def test_bookmark_bar_and_panel(native, bridge, web):
 
 
 def test_history_panel_clear(native, bridge, web):
-    """访问后历史面板有行；点清空后空态且 store 为空。"""
+    """访问后历史面板有行；点清空后空态且 store 为空；顺带验证下载面板空态/记录行。"""
     url = web["url"]("index.html?case=b6-history")
     bridge.open_url(url)
-    wait_tab_loaded(bridge, url)
+    tab = wait_tab_loaded(bridge, url)
     entry = wait_for(
         lambda: next(
             (e for e in bridge.browser_data()["history"] if e["url"] == url),
@@ -247,12 +244,14 @@ def test_history_panel_clear(native, bridge, web):
     wait_for(lambda: not bridge.browser_data()["history"], timeout=10, message="清空后历史还在 store 里")
     native.wait_text("暂无历史", timeout=10)
 
-
-def test_downloads_panel_empty(native, bridge, web):
-    """下载面板能打开：无记录显示空态，有记录显示对应行（两者都断真实渲染）。"""
-    url = web["url"]("index.html?case=b6-downloads")
-    bridge.open_url(url)
-    wait_tab_loaded(bridge, url)
+    # 下载面板空态/记录行（原 test_downloads_panel_empty）：先切回浏览器 tab，
+    # 顶栏的下载按钮只在浏览器 tab 激活时显示。
+    bridge.select_tab(tab["id"])
+    wait_for(
+        lambda: _sidebar(bridge).get("active_tab_id") == tab["id"],
+        timeout=10,
+        message="没有切回浏览器 tab",
+    )
     native.click_button_retry("topbar.downloads")
     wait_for(
         lambda: _sidebar(bridge).get("active_tab_id") == "downloads",

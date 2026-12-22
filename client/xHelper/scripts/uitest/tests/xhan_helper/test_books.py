@@ -20,8 +20,8 @@ def _wide(native):
     native.resize(1379, 870)
 
 
-def test_bookshelf_renders_books(native, open_panel, books):
-    """两本书都渲染：书名/作者/进度文本（未读 + 百分比）。"""
+def test_bookshelf_renders_books(native, bridge, open_panel, books):
+    """两本书都渲染（书名/作者/进度）；点第一本打开阅读器并渲染正文。"""
     open_panel("书架")
     for book in books:
         native.wait_native(f"book.row.{book['id']}", timeout=20)
@@ -30,14 +30,8 @@ def test_bookshelf_renders_books(native, open_panel, books):
     native.wait_text("未读", timeout=15)
     native.wait_text(f"{books[1]['percent']}%", timeout=15)
 
-
-def test_book_opens_reader(native, bridge, open_panel, books):
-    """点书卡 → 书 tab → 正文标记可见。"""
-    open_panel("书架")
     book = books[0]
-    native.wait_native(f"book.row.{book['id']}", timeout=20)
     native.click_native(f"book.row.{book['id']}")
-
     wait_for(
         lambda: (bridge.state().get("sidebar") or {}).get("active_tab_id") == f"book:{book['id']}",
         timeout=20,

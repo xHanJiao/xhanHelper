@@ -234,6 +234,7 @@
 
 - `test_image_lightbox_opens_and_closes`：点图 → 灯箱 → Esc/关闭 → 回网格。
 - `test_image_delete_unreferenced`：点删除 → 卡片消失。
+- （2026-12-22 Tier B：以上两条已合并为 `test_image_lightbox_and_unreferenced_delete`，见 §11。）
 - `test_image_multi_select_delete`：多选 2 张 → 批量删除 → 消失。
 - `test_image_pagination`：25 张，滚动加载更多，无重复。
 
@@ -315,7 +316,7 @@
 
 ### P2-2 视觉/主题（3 条）
 
-新增 `test_visual.py`：
+新增 `test_visual.py`（2026-12-22 Tier B 已整文件删除：外观切换/持久化归 `test_settings.py`，字号与几何底线归 `test_a11y.py` / `test_layout.py`；以下为当时计划）：
 
 - 浅色/深色模式下首页、聊天、一个列表页各截一张图，失败时作为证据；
   **不引入像素基线**（保持现有“不存 golden”的决策）。
@@ -324,7 +325,7 @@
 
 ### P2-3 大数据量与性能 smoke（3 条）
 
-新增 `test_scale.py`：
+新增 `test_scale.py`（2026-12-22 Tier A 已删除：分页追加并入了 `test_documents`、`test_bills`、`test_images` 三条用例）：
 
 - 100 篇文档：首屏 20 条，滚动加载更多，无重复、无空窗。
 - 100 张图片：首屏加载，滚动加载更多，缩略图占位不塌。
@@ -423,3 +424,7 @@
 - 2026-12-12 最后一次提交后：套件 246，fast 191（旧 192 的子集，证据仍成立）、
   deep 55（新增拖拽 3 条已定向绿，`journey_06` 转 intrusive 后未跑）；发布前补 fresh
   `--deep` + 完整 `--regress`。
+- 2026-12-22（Tier B 精简）：本路线图的 `test_visual.py` 已删除（外观/几何底线由同套件
+  `test_settings.py` / `test_a11y.py` / `test_layout.py` 覆盖）；`test_images.py` 的灯箱与
+  未引用单删合并为 `test_image_lightbox_and_unreferenced_delete`；当前套件与档位计数以
+  `targets/xhan_helper/baseline/suite.json`、`coverage.md` 与 `design.md` 尾部后续变更为准。

@@ -1,7 +1,7 @@
 # 测试方案：聊天卡片主动推送（push-card）
 
 > 2026-12-22 · 配套设计：`docs/design/push-card/design.md`
-> 状态：**已实现，评审通过，L1–L4 通过，L5 自动化 UI 测试 09–12 通过（08 点击步骤待复跑）**（方案 3 轮评审 PASS；实现评审 2 轮 PASS）
+> 状态：**已实现，评审通过，L1–L4 通过，L5 自动化 UI 测试合并为 3 条（08–10，2026-12-22 Tier B；08 定向复跑通过、09/10 已通过；历史执行记录见 §6.5/§7）**（方案 3 轮评审 PASS；实现评审 2 轮 PASS）
 > 硬门禁：核心改动函数与改动行单测覆盖率 ≥90%；`make ci` 总覆盖率 ≥ `COVER_MIN`（80%）；新增分支/错误处理全部有确定性测试；`make ci`、`swift test`、macOS/iOS typecheck 全绿；L4/L5 真实模型与真机冒烟不可用/未执行必须写「未验 + 原因」，不得伪造通过。
 
 ---
@@ -260,3 +260,23 @@
   - 未通过：`test_journey_08`——文档卡已渲染且字段断言通过，但测试驱动点文档卡被 `agent-desktop` 交互策略 `POLICY_DENIED`（focus_steal）；已按 `journey_02` 顺序改为先开右栏切面板再点卡，尚未重跑验证。对应 T-SMOKE-04 的「点击打开」仍属未验。
 - 人工真机（用户在 Xcode 构建并连接测试环境）尚未执行 T-SMOKE-04..08 的完整手工清单；若真机发现偏差，按 L5 步骤回填本节。
 - 本轮部署的环境是云端（prod）；自动化 UI 测试只验证 dev 测试实例，未对 prod 做写操作冒烟。
+
+---
+
+## 7. 后续变更（2026-12-22 Tier B 精简）
+
+push-card UI 自动化从 5 条合并为 3 条，L5 覆盖不变（旧 08–12 与合并后 08–10 的对应）：
+
+- `test_journey_08_push_all_card_types_and_reload` ← 旧 08（文档卡/灵阅卡推送、字段、点击打开、记录不改）+ 旧 09（账单/记忆卡推送、字段、可点进列表/详情）+ 旧 12（同轮四类卡重载后仍在、会话 id 不变）。现为同一会话两轮、每轮 2 张（第 1 轮文档+灵阅、第 2 轮账单+记忆，避免四张卡同条横向溢出）：断言四张卡字段/点击/只读不改库，以及 `reload_conversation` 后四张卡仍在。
+- `test_journey_09_push_worker_and_plan_mode` ← 旧 10（覆盖不变：`task(content)` 子任务出 push 卡、plan 模式只读出卡且不写库）。
+- `test_journey_10_push_card_guardrails` ← 旧 11（覆盖不变：普通查询不刷卡、推不存在 id 失败不出卡、日志无 panic/主循环越权误报）。
+
+§6.5 的历史执行记录按旧 08–12 编号保留；后续跑 UI 自动化按新 08 / 09 / 10 三条。
+
+- Tier B targeted 记录（合并后编号）：
+  - 首轮 5 条 targeted：`test_journey_09`、`test_journey_10`、`test_deep_04_browser_history_and_reload`、图片合并用例 4 条通过；`test_journey_08` 的创卡/字段/记录不变与前序 `topbar.open-账单` 通过。首次失败是点文档卡被 `agent-desktop` safe click 策略以 `POLICY_DENIED`（`opens_dialog`/`focus_steal`）拒绝，未执行后续灵阅/账单/记忆点击与对应面板断言。
+  - 加 Peekaboo AX 兜底后第二次复跑：文档卡点击通过；随后点 `chat.artifact-card` 因四张卡同条横向在 `ScrollView` 视口外失败（`agent-desktop` 报 `ACTION_FAILED` / `Target is not actionable: live offscreen state is true`）。四类卡点击尚未全部通过，L5 仍未全部通过。
+  - 现已改为同一会话两轮、每轮 ≤2 张卡（文档+灵阅 / 账单+记忆），并给 `_click_card` 的 Peekaboo 点击补异常轮询与 verify 未生效时重试一次（仍保持 safe，不动光标/不抢前台）；待 targeted 复跑确认 08 点击段与重载四卡。
+  - 第三次 targeted：两轮推卡、四类卡点击、对应面板/阅读器与四类 DB 行断言均通过；仅 `reload_conversation` 后两条卡片条各自收起，`_reveal_cards` 只按首张可见卡面匹配 deck，展开了第一条（round1）却永远找不到第二条（round2）的 deck，导致缺 memory 超时。已修 `_reveal_cards` 逐个可见卡面按同一行匹配并展开对应 deck（每次循环只点一个，单 deck 行为不变），待 targeted 复跑确认重载后四卡全部仍在。
+  - 第四次 targeted：两轮点击与 DB 断言仍通过；reload 后两个卡片条（round1 deck y=206、round2 deck y=586）都收起，多 deck 展开仍未在 AX 命中 memory（最后 `展开后命中 ['artifact', 'bill', 'doc']`）——根因是窄窗（右栏开，middle=574，卡条可用宽 ~474 放不下两张）下每轮 2 张也收起，与多 deck/自动收起时序耦合，非卡片持久化问题（deck 文案 items.count=2）。改为 reload 前后各调用一次 `_ensure_sidebar(native, bridge, False)` 收起右栏（幂等，防 reload 恢复右栏打开），让宽窗下两轮各 2 张都不再收起，reload 后仍用 `_reveal_cards` 校验四卡；保留 `_reveal_cards` 多 deck 修复。
+  - 第五次 targeted 复跑通过：`job-20261222-181050-b0ea`，`test_journey_08_push_all_card_types_and_reload` passed（rc=0，用例 80.243s，真实执行非 skip；pytest 0 failed / 0 skipped）。Tier B 合并后 08 点击与重载四卡验证完成；其余 4 条受影响用例此前已通过，未跑全量/回归。

@@ -373,7 +373,7 @@ ImageCards     []ImageCard `gorm:"-" json:"image_cards,omitempty"`
 
 ### macOS UI 回归
 
-- `run_uitest.sh --ship` 的 `test_journey_04_image_edit_card`：同一轮先 `generate_image` 再 `edit_image`；断言两张卡落库、`tool_calls_json` 含两个函数、edit 的 `image_ids` 是第一张卡 id、假方舟请求日志里第二次请求带 `image`。零成本，不调真实 Ark。
+- 原 `run_uitest.sh --ship` 的 `test_journey_04_image_edit_card`（同一轮 `generate_image` → `edit_image`，断言两张卡落库、`tool_calls_json` 含两个函数、edit 的 `image_ids` 是第一张卡 id、假方舟日志第二次请求带 `image`）已删除（2026-12-22 Tier B 精简）；`edit_image` 的工具契约/参考图请求由 `server/internal/tool/image_gen_test.go` 覆盖，UI 剩余生图卡片旅程为 `test_journey_03_image_gen_card`（零成本，不调真实 Ark）。
 
 ## 十二、涉及文件
 

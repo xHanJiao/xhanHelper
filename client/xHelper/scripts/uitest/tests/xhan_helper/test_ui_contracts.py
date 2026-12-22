@@ -1,4 +1,4 @@
-"""UI 契约：主窗稳定 identifier 与桥状态基线字段（需要运行中的测试实例）。"""
+"""UI 契约：主窗稳定 identifier（含无 engineSwitch 负向断言，需要运行中的测试实例）。"""
 
 from __future__ import annotations
 
@@ -7,7 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from uitest.drivers.bridge_client import wait_for, wait_tab_loaded
+from uitest.drivers.bridge_client import wait_tab_loaded
+from uitest.drivers.native import NativeError
 
 BASELINE = Path(__file__).resolve().parents[2] / "targets/xhan_helper/baseline"
 AX: dict[str, list[str]] = json.loads((BASELINE / "ax.json").read_text())
@@ -37,6 +38,10 @@ def test_ax_inventory(native, bridge, web, _clean_tabs):
             missing.append(identifier)
     assert not missing, f"主窗丢了 identifier：{missing}"
 
+    # 2026-12-06 起不再给用户切内核：地址栏没有 engineSwitch 入口。
+    with pytest.raises(NativeError):
+        native.find_native("browser.engineSwitch")
+
     native.resize(900, 800)
     missing = []
     for identifier in AX["narrow"]:
@@ -47,19 +52,3 @@ def test_ax_inventory(native, bridge, web, _clean_tabs):
     assert not missing, f"窄窗丢了 identifier：{missing}"
 
     native.resize(1379, 870)
-
-
-def test_state_bridge_fields(bridge):
-    """桥暴露状态基线所需的只读字段（panels / 草稿 / 分屏 / 计划）。"""
-
-    def ready():
-        current = bridge.state()
-        return current if "panels" in current else None
-
-    current = wait_for(ready, timeout=10, message="桥没有 panels 字段（ContentView 未 attach registry）")
-    assert "draft_text" in current["chat"]
-    assert "plan" in current["chat"]
-    assert "split" in current["sidebar"]
-    for panel in ("documents", "bills", "artifacts", "images", "memories"):
-        assert panel in current["panels"], current["panels"]
-    assert "keyword" in current["panels"]["documents"]

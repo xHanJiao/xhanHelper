@@ -100,38 +100,41 @@ def _cleanup_settings(native, bridge):
 
 
 def test_settings_appearance_persists(native, bridge):
-    """设置页切「深色」→ 关闭重开仍是深色；最后恢复「跟随系统」。"""
+    """后台打开设置窗（加载/关闭不抢前台）→ 深色持久化；顶栏深浅色按钮切换往返；恢复跟随系统。"""
     native.resize(1180, 800)
+    front_before = native.ensure_user_front()["frontmost"]
+    assert front_before != native.bundle_id, "测试实例在前台，无法验证后台打开设置"
+
     settings = _settings_window(native)
+    wait_for(
+        lambda: native.agent(
+            "find", "--window-id", settings["id"],
+            "--role", "statictext", "--name", "提示音",
+        )["ok"],
+        timeout=15,
+        message="设置窗没有加载出内容",
+    )
+    assert native.state()["frontmost"] == front_before, "打开设置抢了前台"
+
     native.click_radio("深色", window_id=settings["id"])
     wait_for(lambda: _appearance(bridge) == "dark", timeout=10, message="外观没有切到深色")
     _close_settings(native, settings["id"])
+    assert native.state()["frontmost"] == front_before, "关闭设置抢了前台"
 
     settings = _settings_window(native)
     wait_for(lambda: _appearance(bridge) == "dark", timeout=10, message="重开设置后深色没有保留")
+    _close_settings(native, settings["id"])
+
+    # 顶栏深浅色按钮（原 test_topbar_color_scheme_toggle）：两次点击回到深色。
+    native.click_button_retry("topbar.color-scheme")
+    wait_for(lambda: _appearance(bridge) != "dark", timeout=10, message="第一次点击没有切换外观")
+    native.click_button_retry("topbar.color-scheme")
+    wait_for(lambda: _appearance(bridge) == "dark", timeout=10, message="第二次点击没有回到原外观")
+
+    settings = _settings_window(native)
     native.click_radio("跟随系统", window_id=settings["id"])
     wait_for(lambda: _appearance(bridge) == "system", timeout=10, message="没有恢复跟随系统")
     _close_settings(native, settings["id"])
-
-
-def test_topbar_color_scheme_toggle(native, bridge):
-    """顶栏深浅色按钮：每点一次在 light/dark 之间切换，两次回到起点。"""
-    native.resize(1180, 800)
-    before = _appearance(bridge)
-    if before == "system":
-        native.click_button_retry("topbar.color-scheme")
-        base = wait_for(
-            lambda: _appearance(bridge) if _appearance(bridge) != "system" else None,
-            timeout=10,
-            message="顶栏深浅色没有从跟随系统切到显式模式",
-        )
-    else:
-        base = before
-
-    native.click_button_retry("topbar.color-scheme")
-    wait_for(lambda: _appearance(bridge) != base, timeout=10, message="第一次点击没有切换外观")
-    native.click_button_retry("topbar.color-scheme")
-    wait_for(lambda: _appearance(bridge) == base, timeout=10, message="第二次点击没有回到原外观")
 
 
 def _set_scale(native: NativeDriver, bridge, target: float) -> None:

@@ -15,22 +15,22 @@
 
 | 口径 | 数量 |
 |---|---:|
-| 收集用例（pytest nodeid） | **364** |
-| 测试函数 | 326 |
-| 安全档（默认 / `--dev-server`） | 293（87 App + 206 非 App） |
-| 日常快档 `--fast` | 320（103 App + 215 非 App + 2 meta skip） |
-| 验收门 `--ship` | 311（87 App + 18 侵入独占 + 206 非 App） |
-| 只跑侵入 `--intrusive` | 29 |
-| 夜间补差 `--deep` | 44 |
-| 完整回归 `--regress` | 364（118 App + 29 侵入独占 + 215 非 App + 2 meta skip） |
+| 收集用例（pytest nodeid） | **320** |
+| 测试函数 | 294 |
+| 安全档（默认 / `--dev-server`） | 263（53 App + 210 非 App） |
+| 日常快档 `--fast` | 287（66 App + 219 非 App + 2 meta skip） |
+| 验收门 `--ship` | 276（53 App + 13 侵入独占 + 210 非 App） |
+| 只跑侵入 `--intrusive` | 24 |
+| 夜间补差 `--deep` | 33 |
+| 完整回归 `--regress` | 320（75 App + 24 侵入独占 + 219 非 App + 2 meta skip） |
 
 - 非 App 用例（`no_app` 标记的纯逻辑 / API 契约，含 8 条 API 旅程）由 `api` worker
   （`--no-app --fake-llm --own-server`）执行，不占 App slot；需要 App 的 UI 契约在
-  `test_ui_contracts.py`（2 条）仍留 App 分片。
+  `test_ui_contracts.py`（1 条）仍留 App 分片。
 
 - 参数化展开：`test_api_requires_auth` 10、`test_api_shape` 9、
-  `test_bug_034_topbar_clears_card` 6、`test_layout_width_matrix` 5。
-- 侵入用例分布：`--ship` 比安全档多 18 条；`--regress` 另有 11 条（菜单/确认框、全屏、拖拽、a11y 等）。
+  `test_bug_034_topbar_clears_card` 7。
+- 侵入用例分布：`--ship` 比安全档多 13 条；`--regress` 另有 11 条（菜单/确认框、文件面板、全屏、拖拽、a11y 等）。
 - 最近一次并行 `--safe`（B9 时 162 条）：2026-12-12 **162 passed / 0 failed / 0 skipped**，两 slot
   235s / 238s（含构建 17s，报告 `.opencode/html/uitest-p0b/20261212-102143-parallel/report.html`）。
 - 最近一次 `--ship`（B9，当时 185 条）：**全绿**（安全档 162：208s / 233s；exclusive 23 条 560s，
@@ -94,19 +94,19 @@
 
 | 区 | 条数 | 主要文件 |
 |---|---:|---|
-| 真实对话旅程 | 23 | `test_journeys.py` 7、`test_agent_journeys.py` 8、`test_input_bar.py` 8 |
+| 真实对话旅程 | 21 | `test_journeys.py` 7、`test_agent_journeys.py` 8、`test_input_bar.py` 6 |
 | 会话切换 | 5 | `test_conversations.py`（下拉切换 / 新建 / 改名刷新 / 悬停归档 / ⌘N） |
-| 原生窗口与菜单 | 18 | `test_native_ui.py` 11、`test_deep_probe.py` 5、`test_window_chrome.py` 2 |
-| 浏览器与 CDP | 12 | `test_browser_bridge.py` |
-| 浏览器真实界面 | 6 | `test_browser_surfaces.py`（起始页快捷站 / 地址栏建议 / 收藏夹 / 历史 / 下载，1 条 intrusive） |
+| 原生窗口与菜单 | 10 | `test_native_ui.py` 7（`native_05` 不进 `--ship`；`--regress`、`--deep`、`--intrusive` 会跑）、`test_deep_probe.py` 2（`deep_04` 已移 safe）、`test_window_chrome.py` 1 |
+| 浏览器与 CDP | 8 | `test_browser_bridge.py` |
+| 浏览器真实界面 | 4 | `test_browser_surfaces.py`（起始页快捷站 / 地址栏建议 / 收藏夹 / 历史与下载，1 条 intrusive） |
 | 接口契约 | 21 | `test_contracts.py`（`no_app`，非 App worker） |
-| UI 契约 | 2 | `test_ui_contracts.py`（AX identifier + 桥状态字段） |
-| 面板与图片 | 14 | `test_surfaces.py` 5、`test_images.py` 6、`test_panels.py` 3 |
-| 布局几何 | 19 | `test_layout.py` |
-| 用例护栏 | 96 | `test_manifest.py` 4、`test_protocol.py` 3、`test_catalog.py` 3、`test_layout_manifest.py` 1、`test_doctor.py` 6、`test_override_state.py` 5、`test_ownership.py` 10、`test_fault_proxy.py` 2、`test_fixtures.py` 2、`test_coordinator.py` 44、`test_nightly.py` 3、`test_build_settings.py` 3、`test_fake_llm.py` 10 |
-| 面板状态矩阵 | 8 | `test_panel_states.py`（500 / 延迟 / 搜索空结果，`--regress` + 故障代理） |
-| 首页与书架 | 11 | `test_home.py` 9、`test_books.py` 2（数据工厂夹具） |
-| 账单列表 | 5 | `test_bills.py`（搜索 / 分类·owner 筛选 / 统计 / 分页，1 条 intrusive） |
+| UI 契约 | 1 | `test_ui_contracts.py`（AX identifier 含无 engineSwitch 负向断言） |
+| 面板与图片 | 8 | `test_surfaces.py` 1、`test_images.py` 5、`test_panels.py` 2 |
+| 布局几何 | 17 | `test_layout.py` |
+| 用例护栏 | 97 | `test_manifest.py` 4、`test_protocol.py` 3、`test_catalog.py` 3、`test_layout_manifest.py` 1、`test_doctor.py` 6、`test_override_state.py` 5、`test_ownership.py` 11、`test_fault_proxy.py` 2、`test_fixtures.py` 2、`test_coordinator.py` 44、`test_nightly.py` 3、`test_build_settings.py` 3、`test_fake_llm.py` 10 |
+| 面板状态矩阵 | 3 | `test_panel_states.py`（500 / 延迟，`--regress` + 故障代理） |
+| 首页与书架 | 4 | `test_home.py` 3、`test_books.py` 1（数据工厂夹具） |
+| 账单列表 | 4 | `test_bills.py`（搜索 / 分类·owner 筛选 / 统计 / 分页） |
 | 文档面板 | 5 | `test_documents.py`（模式 / 读者层级 / 搜索 / 回收站恢复 / 分页，`--regress`） |
 | 灵阅面板 | 3 | `test_artifacts.py`（模式 / 搜索 / 分页，`--regress`） |
 
@@ -120,7 +120,7 @@
    一次性测试用户、基线账单、本地假方舟；端口优先 8080–8089。
 3. 构建测试实例：独立 DerivedData；bundle id / 数据根 / 日志 / 偏好域 / CDP 端口
    全部带 slug；开测试桥，连第 2 步后端。
-4. 跑用例：`--ship` 跑 311 条（87 App 分片 + 18 侵入独占 + 206 非 App worker；并行门把 App 分片分到 2 个 slot）；
+4. 跑用例：`--ship` 跑 276 条（53 App 分片 + 13 侵入独占 + 210 非 App worker；并行门把 App 分片分到 2 个 slot）；
    测试不检测用户活动/不自动暂停；要中止执行 `client/xHelper/scripts/uitest/uitestd stop`。
 5. CDP 自检：Playwright 连 CEF 验标题、点击、导航、清 cookie，证明网页真能渲染。
 6. 出报告并拆沙盘：`report.html` + 失败现场；`--keep` 可留实例手工点。
@@ -176,7 +176,7 @@ client/xHelper/scripts/uitest/
 ├── drivers/                      # native / bridge / api / locks / artifacts / report / catalog
 │                                 #   + coordinator（调度）/ nightly（选档）/ inventory / settings
 ├── targets/xhan_helper/          # App 专有：常量、构建、克隆、测试用户、种子、假方舟、基线
-├── tests/xhan_helper/            # 364 条用例（326 个函数）
+├── tests/xhan_helper/            # 320 条用例（294 个函数）
 ├── CASES.md                      # 用例目录（由源码生成，test_manifest 校验）
 └── README.md
 ```

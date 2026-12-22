@@ -57,32 +57,6 @@ def _active_tab(bridge) -> str:
     return str((bridge.state().get("sidebar") or {}).get("active_tab_id") or "")
 
 
-def _find_button(native: NativeDriver, name: str) -> bool:
-    payload = native.agent(
-        "find", "--window-id", native.main_window_id(),
-        "--role", "button", "--name", name, "--limit", "0",
-    )
-    return bool((payload.get("data") or {}).get("matches"))
-
-
-def _wait_button(native: NativeDriver, name: str, timeout: float = 10) -> None:
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        if _find_button(native, name):
-            return
-        time.sleep(0.3)
-    raise AssertionError(f"按钮 {name!r} 过了 {timeout}s 还没出现")
-
-
-def _wait_button_gone(native: NativeDriver, name: str, timeout: float = 10) -> None:
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        if not _find_button(native, name):
-            return
-        time.sleep(0.3)
-    raise AssertionError(f"按钮 {name!r} 过了 {timeout}s 还在")
-
-
 def test_panel_document_row_opens_reader(native, bridge, panel_seed):
     """文档面板：点一行真的进阅读器（正文 AX 文本 + active tab）。"""
     doc = panel_seed["doc"]
@@ -106,13 +80,3 @@ def test_panel_artifact_row_opens_reader(native, bridge, panel_seed):
     native.wait_native(f"browser.tab.artifact:{art['id']}", timeout=30)
     wait_for(lambda: _active_tab(bridge) == f"artifact:{art['id']}",
              timeout=15, message="灵阅详情没有成为右栏 active tab")
-
-
-def test_panel_bill_filter_opens_and_closes(native, bridge):
-    """账单面板：表头筛选按钮打开筛选层，再点一次收起（第二次点击真的生效）。"""
-    _open_panel(native, bridge, "账单")
-    native.click_button_retry("bill.filter.date")
-    _wait_button(native, "应用")
-
-    native.click_button_retry("bill.filter.date")
-    _wait_button_gone(native, "应用")

@@ -1,7 +1,7 @@
 # 侵入档（intrusive）：准入、复审与收益账
 
 - 日期：2026-12-15
-- 状态：**批次 A/B/C/D 已执行**（29 条用例 / 28 个测试函数）；保留 29 条侵入
+- 状态：**批次 A/B/C/D 已执行**（29 条用例 / 28 个测试函数）；**Tier A 后 25 条、Tier B 后保留 24 条侵入**（见 §7/§8）
 - 关联：[`design.md`](design.md)、[`state-map.md`](state-map.md)、
   [`README.md`](../../../../client/xHelper/scripts/uitest/README.md)、
   [`docs/bugs/094`](../../../bugs/094-macos-sidebar-resize-handle-stale-position.md)
@@ -139,9 +139,9 @@
   （`XHAN_UITEST_TEST_TIMEOUT` 可覆盖）；无用户活动重跑循环。
 - 非 UI 分层：标 `no_app` 的纯逻辑 / API 契约用例走现有 `api` worker
   （`--no-app --fake-llm --own-server`），不占 App slot、不启动 App；`test_session.py` 的
-  API 用例是函数级 `no_app`，`test_ui_contracts.py` 的 2 条 AX/桥契约为真 UI 留 App 分片。
-  当前 `--fast` 只占 103 App（+ api 215 + meta 2），`--regress` App 分片 118 + exclusive 29
-  （+ api 215 + meta 2）；见 `docs/design/uitest-watchdog-tiering/design.md` 的后续变更。
+  API 用例是函数级 `no_app`，`test_ui_contracts.py` 的 1 条 AX 契约为真 UI 留 App 分片。
+  Tier B + 合入基准 app 缓存/定向 retry 后 `--fast` 只占 66 App（+ api 219 + meta 2），`--regress` App 分片 75 + exclusive 24
+  （+ api 219 + meta 2）；见 `docs/design/uitest-watchdog-tiering/design.md` 与 `design.md` 的后续变更。
 
 ## 6. 执行记录
 
@@ -170,3 +170,31 @@
    `document_delete` 41.3s 均 passed；一条 `no_app` 用例走 `api` worker passed（0.08s）。
 9. **后续变更（2026-12-22）**：看门狗被整体移除（见 bug 099「后续变更」）；`user_idle.py` /
    `test_activity_guard.py` 删除，`conftest` 只保留侵入提示蒙版，新增 `uitestd stop`。
+
+## 7. 后续变更（2026-12-22 Tier A 精简）
+
+- 侵入用例 29 → **25**：`native_03_overflow_menu` 并入 `native_04_clear_data_alert`；
+  `native_09_minimize_reopen` 删除（`native_08` 已覆盖黄灯最小化→Dock 恢复）；
+  `deep_03_conversation_switch` 并入 `test_conversation_dropdown_switches`（种子会话 + ⌘⇧↑/↓）；
+  `test_chrome_sidebar_shortcut` 并入 `test_chrome_close_tab_shortcut`（⌘⇧B + ⌘W）。
+- 非侵入合并/降级：账单/文档搜索空态并入各自搜索用例；`test_panels` 账单筛选开合并入
+  `test_bills`；`test_home` 参数化收口；其余见 `design.md` 2026-12-22（Tier A）。
+  Tier A 时 `--regress` 324（82 App + 25 exclusive + 215 api + 2 meta），`--fast` 287，
+  `--ship` 276，安全档 261，`--deep` 37；套件共 298 个测试函数（Tier B 后见 §8）。
+
+## 8. 后续变更（2026-12-22 Tier B）
+
+- 侵入用例 25 → **24**：`test_deep_04_browser_history_and_reload` 移 safe——去掉
+  `@pytest.mark.intrusive(...)` 标记和物理剪贴板/键盘的 `_navigate` helper，改用 Debug 测试桥
+  `browser_tool`（`agent_browser_open(background=false)` 拿 `tabId`）+ `select_tab` 翻成用户 tab，
+  由 `agent_browser_click` 点 `#next` / `#reload` 链接驱动导航；后续后退/前进/刷新仍点顶栏按钮；
+  `conftest.py` 的 `page2` fixture 补 `#reload` 链接。docstring 同步改为桥/CDP 导航。
+- `test_native_05_open_file_panel`（NSOpenPanel，仍侵入）加 `@pytest.mark.regress`：不进
+  `--ship`（`--regress`、`--deep`、`--intrusive` 会跑）；`--ship` 侵入独占 13 条、`--regress` 独占 24 条。
+- 非侵入侧同步精简（这些不计入侵入数）：`test_visual.py` 2 条删除（外观切换/持久化由
+  `test_settings.py` 覆盖，截图无 pixel golden）；`test_images.py` 灯箱 + 未引用单删合并为一条；
+  `test_journeys.py` 删 3 条旧文档/灵阅/图生图旅程，push-card 5 条合并为 3 条。
+- Tier B + 合入基准 app 缓存/定向 retry 后当前套件 **320**（294 个测试函数）：`--safe` 263（53 App + 210 api）、`--fast` 287
+  （66 App + 219 api + 2 meta）、`--ship` 276（53 App + 13 exclusive + 210 api）、
+  `--intrusive` 24、`--deep` 33（24 侵入 + 9 slow）、`--regress` 320
+  （75 App + 24 exclusive + 219 api + 2 meta）。

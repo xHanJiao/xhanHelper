@@ -152,7 +152,7 @@ INDEX_HTML = """<!doctype html>
 
 PAGE2_HTML = """<!doctype html>
 <html><head><meta charset="utf-8"><title>UI Test Page 2</title></head>
-<body><h1 id="h">page two</h1></body></html>
+<body><h1 id="h">page two</h1><a id="reload" href="reload.html">reload</a></body></html>
 """
 
 COOKIE_HTML = """<!doctype html>

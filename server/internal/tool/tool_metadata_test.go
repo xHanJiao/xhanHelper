@@ -9,7 +9,7 @@ func TestToolMetadataContracts(t *testing.T) {
 		&AgentTool{}, &BookkeepingTool{}, NewCalculatorTool(), NewDatetimeTool(),
 		&DocumentTool{}, &EventTool{}, &GetSummaryTool{},
 		&HTMLArtifactTool{}, &ImageGenTool{}, &ImageTool{}, &MessageSearchTool{},
-		&NoteTool{}, &PlanTool{}, &ProfileTool{}, &RecordMemoryTool{},
+		&PlanTool{}, &ProfileTool{}, &RecordMemoryTool{},
 		&ReminderTool{}, &TaskTool{}, &UnifiedSearchTool{},
 		&WebTool{},
 	}

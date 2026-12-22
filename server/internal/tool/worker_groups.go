@@ -120,6 +120,10 @@ func (r *Registry) WorkerCapabilityCatalog() string {
 	var b strings.Builder
 	b.WriteString("### 通过 task 使用的工具组\n\n")
 	b.WriteString("以下列出的工具可通过 `task` 的 `tools` 参数按指定工具组调用：brief 写清目标、要用的工具与期望产出（如 html 页面 → artifact_id）。主循环请求体里已直接提供的工具（如 event）可直接调用，不必派 task。")
+	if direct := mainLoopDirectCallLine(r); direct != "" {
+		b.WriteString("\n\n")
+		b.WriteString(direct)
+	}
 	firstGroup := make(map[string]string)
 	for _, group := range WorkerGroupOrder {
 		meta, ok := WorkerGroupMetas[group]

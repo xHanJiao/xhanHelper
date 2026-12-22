@@ -110,9 +110,20 @@ func productionLikeRegistry(order []string) *Registry {
 	reg := NewRegistry()
 	for _, name := range order {
 		entry := entries[name]
+		// stub 的 Functions() = CatalogEntry.Funcs + 主循环部分白名单函数（后者只读）；
+		// expectedProductionEntries 保持与真实 Catalog().Funcs 的等值镜像。
+		fns := append([]string(nil), entry.Funcs...)
+		ro := make(map[string]bool)
+		for _, fn := range MainLoopPartialFuncs[name] {
+			if !slices.Contains(fns, fn) {
+				fns = append(fns, fn)
+			}
+			ro[fn] = true
+		}
 		reg.Register(&governanceStubTool{
 			name:    name,
-			fns:     stubSchema(entry.Funcs...),
+			fns:     stubSchema(fns...),
+			ro:      ro,
 			catalog: &entry,
 		})
 	}
@@ -124,6 +135,8 @@ func expectedWorkerCatalogGolden() string {
 		"### 通过 task 使用的工具组",
 		"",
 		"以下列出的工具可通过 `task` 的 `tools` 参数按指定工具组调用：brief 写清目标、要用的工具与期望产出（如 html 页面 → artifact_id）。主循环请求体里已直接提供的工具（如 event）可直接调用，不必派 task。",
+		"",
+		"主循环已直接下发（可直接调用，不必派 task）：document.query_documents、document.list_documents、document.list_tags；html.list、html.list_tags；image.list_images、image.search_images",
 		"",
 		"#### content（文档 / HTML / 联网 / 找图）",
 		"",
@@ -190,7 +203,6 @@ func TestRealToolCatalogWorkerGroups(t *testing.T) {
 		t.Errorf("profile Catalog = %+v", profileEntry)
 	}
 	for name, tl := range map[string]Tool{
-		"note":        &NoteTool{},
 		"datetime":    NewDatetimeTool(),
 		"calculator":  NewCalculatorTool(),
 		"raw_content": &RawContentTool{},

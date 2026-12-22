@@ -188,7 +188,7 @@ func TestEventRuleAndTaskPredeclareText(t *testing.T) {
 }
 
 func TestEventToolInMainLoopAndPlanReadOnly(t *testing.T) {
-	if !mainLoopAllowsServerTool("event") {
+	if !mainLoopAllowsServerTool("event", "get") {
 		t.Fatal("main loop server tools must include event")
 	}
 	et := &tool.EventTool{}

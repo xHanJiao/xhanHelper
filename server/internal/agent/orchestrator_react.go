@@ -250,6 +250,7 @@ func (o *Orchestrator) mkLlmChatReq(req *RunRequest, systemPrompt string, state 
 		// P3 / Part 3：plan/work 共用同一份 tools 定义字节（主循环固定工具集 + 客户端主循环白名单），
 		// plan 的只读限制放在执行层（Registry plan 校验 + executeConcurrently 客户端拦截）。
 		tools = filterToolDefs(o.registry.GetLLMToolsFiltered(mainLoopServerTools), excludes)
+		tools = append(tools, filterToolDefs(o.registry.PartialMainLoopToolDefs(), excludes)...)
 		mainClient := mainLoopClientTools(nil, o.subAgentOnlyClientTools)
 		clientDefs := buildClientToolDefs(mainClient, o.registry)
 		tools = append(tools, filterToolDefs(clientDefs, excludes)...)

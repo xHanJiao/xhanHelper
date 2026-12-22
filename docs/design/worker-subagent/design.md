@@ -391,3 +391,10 @@ worker 协议影响 SSE `subagent` 事件与 task 卡片。用户在场 → 手�
 - worker 组的 server 工具成员不再由 `workerGroupSpecs[].serverTools` 手写，改由 `tool.CatalogEntry.Groups` 推导（registry `WorkerToolsForGroups`）；`WorkerGroupMeta` 持有 Label / RequiresClient / ClientWhitelist / ClientTools，`workerGroupSpecs` 只留 playbook。新增/修改工具能力只改工具自身 `Catalog()`，启动校验（`ValidateAll`，含 `InitAgents` 注册 `task` 后二次校验）防漂移。
 - `browser` 组的 `web` 成员由 `web.Catalog().Groups = ["content","browser"]` 决定（原 §16 的 `serverTools` 描述已迁移到 `CatalogEntry.Groups`）。
 - `subagentPriorityRule` / `TaskTool.Description` 清理手写能力枚举；`profile` 补齐 `Catalog()`（hidden 但 worker 可见并在目录列出）。无 schema/配置/DB/执行语义变更。
+
+## 18. 后续变更（2026-12-22）：主循环函数级白名单（列表/查目录函数回迁）
+
+- 主循环请求体在固定 11 工具之外，直接下发 `document`（`query_documents` / `list_documents` / `list_tags`）、`html`（`list` / `list_tags`）、`image`（`list_images` / `search_images`）的函数级白名单；正文读取与写函数、`web`、检索类仍只在 worker。见 `docs/design/main-loop-list-tools/design.md`。
+- 单一事实源在 `tool.MainLoopPartialFuncs`（`tool/main_loop.go`）：请求体 `PartialMainLoopToolDefs()`、执行层 `MainLoopAllowsServerFunc`、能力目录直接调用行共用同一 helper；`ValidateAll` 增加 `ValidateMainLoopPartialFuncs`（函数存在且只读，违规 panic）。
+- 执行层 guard `mainLoopAllowsServerTool(tool, func)` 支持部分函数；显式传参的测试调用点同步更新。worker 工具集 / playbook / `expose_tools` 不变。
+- 同步下线已退役的 `note` 工具（删 `appinit/tools.go` 注册与 `tool/note*.go`，清理 `tool_excludes: [note]`）；`unified_search` 的 note 检索域与 `record_memory` 不变。

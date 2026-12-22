@@ -341,6 +341,34 @@ func TestMainLoopToolSet(t *testing.T) {
 	if got := mainLoopClientWhitelist["shell"]; !slices.Equal(got, []string{"run"}) {
 		t.Errorf("主循环 shell 只应 run: %v", got)
 	}
+	// 部分白名单表结构回归：键集固定，每个函数都在该工具只读声明里。
+	keys := make([]string, 0, len(tool.MainLoopPartialFuncs))
+	wantFns := map[string][]string{
+		"document": {"query_documents", "list_documents", "list_tags"},
+		"html":     {"list", "list_tags"},
+		"image":    {"list_images", "search_images"},
+	}
+	for name, fns := range tool.MainLoopPartialFuncs {
+		keys = append(keys, name)
+		if !slices.Equal(fns, wantFns[name]) {
+			t.Errorf("MainLoopPartialFuncs[%s] = %v, want %v", name, fns, wantFns[name])
+		}
+	}
+	if len(keys) != len(wantFns) {
+		t.Errorf("MainLoopPartialFuncs keys = %v, want %v", keys, wantFns)
+	}
+	for name, tl := range map[string]tool.Tool{
+		"document": &tool.DocumentTool{},
+		"html":     &tool.HTMLArtifactTool{},
+		"image":    &tool.ImageTool{},
+	} {
+		ro := tl.ReadOnlyFuncs()
+		for _, fn := range tool.MainLoopPartialFuncs[name] {
+			if !ro[fn] {
+				t.Errorf("MainLoopPartialFuncs %s.%s 必须只读", name, fn)
+			}
+		}
+	}
 
 }
 
@@ -355,10 +383,21 @@ func toolNames(defs []llm.ToolDefinition) []string {
 func TestMkLlmChatReq_WorkMode_FixedToolSet(t *testing.T) {
 	reg := tool.NewRegistry()
 	for _, name := range []string{
-		"document", "html", "web", "unified_search", "message_search", "get_summary", "event", "image", "expose_tools",
+		"web", "unified_search", "message_search", "get_summary", "event", "expose_tools",
 		"task", "datetime", "calculator", "bookkeeping", "reminder", "record_memory", "plan", "image_gen", "agent",
 	} {
 		reg.Register(&ephemeralMockTool{name: name, fns: []string{"fn"}})
+	}
+	for _, name := range []string{"document", "html", "image"} {
+		fns := append([]string{"fn"}, tool.MainLoopPartialFuncs[name]...)
+		ro := make(map[string]bool)
+		for _, fn := range tool.MainLoopPartialFuncs[name] {
+			ro[fn] = true
+		}
+		reg.Register(&ephemeralMockTool{
+			name: name, fns: fns, readOnly: ro,
+			catalog: &tool.CatalogEntry{ShortDesc: name + " capability", Funcs: fns, Groups: []string{tool.WorkerGroupContent}},
+		})
 	}
 	o := &Orchestrator{registry: reg}
 	clientTools := []ClientTool{
@@ -371,15 +410,33 @@ func TestMkLlmChatReq_WorkMode_FixedToolSet(t *testing.T) {
 	req := &RunRequest{UserID: "u1", Mode: model.ConvModeWork, ClientTools: clientTools}
 	out := o.mkLlmChatReq(req, "sys", &reactState{})
 	names := toolNames(out.Tools)
-	for _, heavy := range []string{"document", "html", "web", "unified_search", "message_search", "get_summary", "image", "expose_tools"} {
+	for _, heavy := range []string{"web", "unified_search", "message_search", "get_summary", "expose_tools"} {
 		if slices.Contains(names, heavy) {
 			t.Errorf("work 请求体不应包含 %s: %v", heavy, names)
 		}
 	}
-	for _, want := range []string{"task", "datetime", "agent", "event", "fs", "shell", "browser"} {
+	for _, want := range []string{"task", "datetime", "agent", "event", "document", "html", "image", "fs", "shell", "browser"} {
 		if !slices.Contains(names, want) {
 			t.Errorf("work 请求体应包含 %s: %v", want, names)
 		}
+	}
+	for _, d := range out.Tools {
+		if d.Name != "document" && d.Name != "html" && d.Name != "image" {
+			continue
+		}
+		got := make([]string, len(d.Functions))
+		for i, f := range d.Functions {
+			got[i] = f.Name
+		}
+		want := tool.MainLoopPartialFuncs[d.Name]
+		if !slices.Equal(got, want) {
+			t.Errorf("%s 主循环函数应恰为白名单 %v，实际 %v", d.Name, want, got)
+		}
+	}
+	// 顺序：固定服务端工具 → 部分工具（document/html/image）→ client 工具
+	idx := func(name string) int { return slices.Index(names, name) }
+	if idx("document") < idx("task") || idx("html") < idx("document") || idx("image") < idx("html") || idx("fs") < idx("image") {
+		t.Errorf("tools order should be server → partial → client: %v", names)
 	}
 	for _, d := range out.Tools {
 		if d.Name != "fs" {

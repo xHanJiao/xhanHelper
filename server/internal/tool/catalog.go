@@ -5,12 +5,13 @@ import (
 	"strings"
 )
 
-// ValidateAll 依次执行三项启动校验：NativeFC / ReadOnlyFuncs / Catalog（含 worker 组元数据）。
+// ValidateAll 依次执行启动校验：NativeFC / ReadOnlyFuncs / Catalog（含 worker 组元数据）/ 主循环部分白名单。
 // 在 Register 完成后调用；晚注册工具后需再次调用（见 appinit.InitAgents）。
 func (r *Registry) ValidateAll() {
 	r.ValidateNativeFC()
 	r.ValidateReadOnlyFuncs()
 	r.ValidateCatalog()
+	r.ValidateMainLoopPartialFuncs()
 }
 
 // ValidateCatalog 校验所有已注册工具（含 hidden，expose_tools 除外）：

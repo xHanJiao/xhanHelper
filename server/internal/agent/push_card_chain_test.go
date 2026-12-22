@@ -253,12 +253,6 @@ func decodeArtifactRefs(t *testing.T, raw json.RawMessage) []model.ArtifactRef {
 	return refs
 }
 
-func toolCallEvent(id, name, args string) *llm.StreamEvent {
-	return &llm.StreamEvent{Type: "done", ToolCalls: []llm.ToolCall{{
-		ID: id, Function: llm.ToolCallFunction{Name: name, Arguments: args},
-	}}}
-}
-
 func toolCallEvents(calls ...llm.ToolCall) []*llm.StreamEvent {
 	return []*llm.StreamEvent{{Type: "done", ToolCalls: calls}}
 }

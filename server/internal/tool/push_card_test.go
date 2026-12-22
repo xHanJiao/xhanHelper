@@ -91,15 +91,6 @@ func TestPushCardSchemaContract(t *testing.T) {
 	assertPushCardSchema(t, mem, "id", []string{"record_memory"})
 }
 
-func pushCardCaptureLog(t *testing.T) *strings.Builder {
-	t.Helper()
-	var buf strings.Builder
-	old := log.Writer()
-	log.SetOutput(&buf)
-	t.Cleanup(func() { log.SetOutput(old) })
-	return &buf
-}
-
 func seedPushDoc(t *testing.T, db *gorm.DB, id, userID, title, tags, content string, status int) {
 	t.Helper()
 	doc := &model.Document{

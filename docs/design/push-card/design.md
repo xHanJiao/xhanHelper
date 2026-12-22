@@ -1,7 +1,8 @@
 # 聊天卡片主动推送（push-card）
 
-> 2026-12-22 · 状态：**已实现，待代码评审与真机/L4 测试**
+> 2026-12-22 · 状态：**代码评审通过（2 轮，VERDICT: PASS）；待真机/L4 测试**
 > 配套测试方案（详细用例/夹具/覆盖率口径）：[`test-plan.md`](test-plan.md)
+> 实现评审记录：[`docs/code-review/push-card/2026-12-22-impl.md`](../../code-review/push-card/2026-12-22-impl.md)
 > 关联：`docs/design/main-loop-list-tools/design.md`（主循环只读函数级白名单）、`docs/design/local-artifacts/design.md`（文档卡本地管线）、`docs/design/chat-card-bills-memory/design.md`（账单/记忆卡）、`docs/design/html-artifact/design.md`（灵阅卡与 `artifacts_json`）、`docs/design/worker-subagent/design.md`（`task.writes` 协议）、`docs/design/plan-mode-readonly.md`
 
 估算（开工）：7 面 / 1 缝（真 LLM 是否克制调用、不刷屏）/ 1 次真机往返 / 1 个待拍决定 · ~3–5h

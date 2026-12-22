@@ -1,6 +1,6 @@
 # 后台 UI 测试（P0a 探针 / P0a.5 多实例 / P0b bridge + CDP / P0c 原生 UI / P1 验收门 / P2 自起后端 / P2.2 基线回归 / 并行门）
 
-> **先看 [`CASES.md`](CASES.md)**：326 个用例函数（收集 364 条）的中文说明、标记和单跑命令。
+> **先看 [`CASES.md`](CASES.md)**：335 个用例函数（收集 373 条）的中文说明、标记和单跑命令。
 > 本 README 讲运行方式、安全边界和实现细节。
 >
 > **所有 UI 门统一走设备队列**：`client/xHelper/scripts/uitest/uitestd submit --worktree . --<档位> --wait`；
@@ -67,9 +67,15 @@ client/xHelper/scripts/uitest/uitestd submit --worktree . --fast --wait --json
   才跑完整 `--regress`。不装 cron，只有用户明确说“跑夜间回归”时才执行。
 - **构建一次**：基准 slug 构建 → `cp -Rc` 克隆到每个 slot → 改 `CFBundleIdentifier` →
   重签 → `--test-instance <slot>` 启动；每个 slot 有独立数据根、后端、SQLite、端口段。
+  基准 app 按构建输入指纹（`targets/xhan_helper/config.py::APP_BUILD_INPUTS`：Swift/资源/工程与
+  scheme/CEF 版本/构建脚本/本地 SwiftPM 包 + `xcodebuild -version`）缓存：指纹没变且清单与产物
+  仍在就**跳过 xcodebuild** 直接复用上次基准 app（`XHAN_UITEST_FORCE_BUILD=1` 强制重建；构建失败
+  会清掉缓存）。**`--ship` / `--regress` 不跳过**（每次跑代码门 + 真实构建，避免只凭旧 app 假绿）。
 - **失败重跑**：JUnit 里的失败 nodeid 只在一个 slot 里重跑一次（`retry_failed`，`--retry 0`
-  可关）。重跑只用于诊断：首跑失败、重跑通过仍记 `flaky`（按失败算），JUnit 保留第一次
-  `<failure>`，门保持红；报告同时展示第一次失败和重跑结果。
+  可关）。**定向 `--only` / `--new`（targeted）默认 0 不自动重跑**；优先级 `--retry` >
+  `XHAN_UITEST_RETRY_FAILED` / `uitest.local.json` 的 `retry_failed` > 模式默认（targeted=0，
+  其它取 `uitest.json`；默认 1）。重跑只用于诊断：首跑失败、重跑通过仍记 `flaky`（按失败算），
+  JUnit 保留第一次 `<failure>`，门保持红；报告同时展示第一次失败和重跑结果。
 - **非 UI 用例不占 App slot**：标 `no_app` 的纯逻辑 / API 契约用例由 `api` worker
   （`--no-app --fake-llm --own-server`）执行。当前 `--safe` / `--ship` api 206 条、
   `--fast` / `--regress` api 215 条（含 8 条 API 旅程）；`test_ui_contracts.py` 2 条
@@ -90,6 +96,9 @@ client/xHelper/scripts/uitest/uitestd submit --worktree . --fast --wait --json
 - **磁盘与构建缓存**：分支固定工作区（每分支默认 **4G 预算**，`uitest.json`/`uitest.local.json`
   的 `branch_budget_gb` 或环境变量 `XHAN_UITEST_BRANCH_BUDGET_GB` 可改；`uitestd status --disk`
   查看各 worktree 占用/预算/分项）：
+  - 基准 app 构建缓存 `.opencode/uitest/cache/base-build.json` 记输入指纹（清单与工具链在
+    `targets/xhan_helper/config.py`）；命中且实例清单/app 可执行文件/资源完好时跳过 xcodebuild
+    （`--ship`/`--regress` 仍每次跑代码门 + 构建；`XHAN_UITEST_FORCE_BUILD=1` 强制重建，构建失败先清缓存）；
   - 后端二进制固定单份覆盖 `.opencode/uitest/cache/backend/xhan-helper`（`xhan-helper.key` 记源码
     key，源码变了才重编；旧的多份 `<key>/` 目录由 clean 清掉，不再按 key 堆多份）；
   - App DerivedData 固定 `.opencode/uitest/DerivedData`（原地增量复用）；`xcodebuild -jobs`
@@ -331,14 +340,14 @@ Playwright 必须用 `browser.contexts()[0].pages()` 里的现存页面，不能
 `tests/xhan_helper/test_images.py` 6 条图片网格（布局、来源筛选、灯箱、单删、多选批删、分页）；
 `tests/xhan_helper/test_documents.py` 5 条文档面板、`test_artifacts.py` 3 条灵阅面板（数据工厂直写测试 SQLite）、
 `test_browser_surfaces.py` 6 条浏览器真实界面（起始页快捷站/地址栏建议/收藏夹/历史/下载）。
-`--ship` 一起跑（87 条安全 App 分片 + 18 条侵入独占 + 206 条非 App worker，共 **311** 条），约 8–10 分钟（2 个安全 slot + 独占档）。
-默认（无 flag）和 `--dev-server` 只跑安全档：87 条 App 分片 + 206 条非 App worker，
-共 **293** 条（本地隔离模式下其中 4 条旅程 skip）。
-`--fast` 跑所有非侵入、非 slow 用例，共 **320** 条（103 App + 215 非 App + 2 meta skip），目标 6 分钟内；
-`--intrusive` 只跑 **29** 条侵入，`--deep` 跑 fast 的差集 **44** 条（29 侵入 + 15 slow）。
+`--ship` 一起跑（87 条安全 App 分片 + 18 条侵入独占 + 210 条非 App worker，共 **315** 条），约 8–10 分钟（2 个安全 slot + 独占档）。
+默认（无 flag）和 `--dev-server` 只跑安全档：87 条 App 分片 + 210 条非 App worker，
+共 **297** 条（本地隔离模式下其中 4 条旅程 skip）。
+`--fast` 跑所有非侵入、非 slow 用例，共 **324** 条（103 App + 219 非 App + 2 meta skip），目标 6 分钟内；
+`--intrusive` 只跑 **29** 条侵入，`--deep` 跑 fast 的差集 **49** 条（29 侵入 + 20 slow）。
 `--regress` 再跑 `regress` 标记的用例（API 工具旅程、右栏面板第二次点击、输入栏停止、
 两条全屏、窗口快捷键、拖拽、面板状态矩阵、文档/灵阅搜索、破坏性操作、设置、a11y/视觉、
-100 条大数据量、窗口缩放压力、会话/安全等；另含 B12 设备队列与 targeted 子集等纯逻辑单测），共 **364** 条（326 个测试函数：118 App 分片 + 29 侵入独占 + 215 非 App + 2 meta skip），约 20–25 分钟；
+100 条大数据量、窗口缩放压力、会话/安全等；另含 B12 设备队列与 targeted 子集等纯逻辑单测），共 **373** 条（335 个测试函数：123 App 分片 + 29 侵入独占 + 219 非 App + 2 meta skip），约 20–25 分钟；
 同时启动故障代理。
 
 ### 用户在用电脑时：安全档 / 侵入档

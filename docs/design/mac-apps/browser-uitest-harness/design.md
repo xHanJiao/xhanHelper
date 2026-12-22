@@ -1065,7 +1065,7 @@ P0/P1/P2 的缺口、批次、预算与验收标准见
   `--deep`（fast 差集：侵入 + slow）/ `run_nightly.sh`（按 fast 结果选档，不等空闲）；
   完整 `--regress` 只在夜间/发布前跑。
 - 触发口径：侵入档与完整门（`--ship` / `--regress`）只在用户给出明确信号后跑；修失败先跑受影响分片，不把完整门当调试循环。
-- release 收口时更新 `AGENTS.md` 里的 UI 套件条数（当前 `--fast` 320 / `--ship` 311 / `--regress` 364；安全档 293；侵入 29）。
+- release 收口时更新 `AGENTS.md` 里的 UI 套件条数（当前 `--fast` 324 / `--ship` 315 / `--regress` 373；安全档 297；侵入 29；deep 49）。
 - 状态基线（Phase B）：teardown 按会话基线归位，残留按失败算；`XHAN_UITEST_STATE_GATE=0` 关闸、`XHAN_UITEST_STATE_PROBE=0` 整体关闭；字段语义见 `docs/design/mac-apps/browser-uitest-harness/state-map.md`。
 - 磁盘/构建缓存：`XHAN_UITEST_MIN_FREE_GB`（默认 15）、`make uitest-clean`、后端单份缓存
   `.opencode/uitest/cache/backend/xhan-helper`（`xhan-helper.key`）、per-worktree `.opencode/uitest/DerivedData`、
@@ -1076,8 +1076,28 @@ P0/P1/P2 的缺口、批次、预算与验收标准见
 - 2026-12-21（看门狗 + 非 UI 分层）：`--fast`/`--safe`/`--ship`/`--regress` 计数更新为 338/311/329/382；
   非 App 用例由 `api` worker（`--no-app --fake-llm --own-server`）执行，`no_app` 标记 + 看门狗冷却/超时口径
   需在 release 收口同步。
+- 2026-12-22（基准 app 按指纹复用 + 定向默认不自动重跑）：`coordinator.run_build` 按
+  `targets/xhan_helper/config.py::APP_BUILD_INPUTS`（xHelper/Shared、xHelperMac、CEF、pbxproj、
+  workspace/Package.resolved、xHelperMac.xcscheme、Local.xcconfig、CEF 版本三件套、
+  fetch-cef/check-cef-version/run_uitest/build_instance 脚本、本地 beautiful-mermaid 的
+  Package.swift/Sources）内容 + `xcodebuild -version` 与 `DEVELOPER_DIR` 计算构建指纹，命中
+  `.opencode/uitest/cache/base-build.json` 且实例清单、worktree（绝对路径且一致）、app 可执行
+  权限、Info.plist bundle id（含损坏 XML）、CEF framework 二进制与 Helper 可执行文件都通过校验时
+  跳过 `run_build`（写跳过日志与空 `gate.json`；`XHAN_UITEST_FORCE_BUILD=1` 强制重建；构建前清
+  缓存、失败不留指纹；复用旧 app 时刷新清单 `commit`/`reused_at`；缓存损坏/清单坏/plist 坏/git
+  读 HEAD 失败均打日志并降级）。`--ship`/`--regress` 始终走完整代码门 + 构建，不凭缓存跳过，
+  避免跳过代码门假绿。
+  retry 优先级在 `settings.resolve` 统一为 `--retry` > `XHAN_UITEST_RETRY_FAILED` /
+  `uitest.local.json` 的 `retry_failed` > 模式默认（targeted=0，其它取 `uitest.json`，默认 1）；
+  `coordinator` 直接入口与 `uitestd submit` 快照同口径，`mode=targeted` 在无显式覆盖时默认 0。
+  按改前一轮 53s 构建 / 失败重跑 ~57s 估算，同代码重复提交与失败调试各可省掉这部分等待
+  （本机复跑实测待在屏幕解锁后补）。当前套件 373（335 函数）：safe 297 / fast 324 / ship 315 /
+  intrusive 29 / deep 49 / regress 373（app 123 + exclusive 29 + api 219 + meta 2）。影响文件：
+  `drivers/{coordinator,uitestd,settings}.py`、`targets/xhan_helper/config.py`、
+  `tests/xhan_helper/{test_coordinator,test_uitestd}.py`、`README.md`、`CASES.md`、
+  `suite.json`、`coverage.md`、本文件。
 - 2026-12-22（移除 HIDIdleTime 看门狗与空闲门）：删除 `drivers/user_idle.py`、运行中暂停/重跑循环、
   物理注入抑制、侵入开跑前空闲守卫、`uitestd` 的 `waiting_user` 门与 `run_nightly.sh` 等空闲；
   测试不再检测用户活动，侵入用例直接跑。新增 `uitestd stop`（取消当前 running job，不用 id），
-  提示蒙版与 `submit` 提示中止命令。当前套件 364（326 函数）：safe 293 / fast 320 / ship 311 /
+  提示蒙版与 `submit` 提示中止命令。当时套件 364（326 函数）：safe 293 / fast 320 / ship 311 /
   intrusive 29 / deep 44 / regress 364（app 118 + exclusive 29 + api 215 + meta 2）。

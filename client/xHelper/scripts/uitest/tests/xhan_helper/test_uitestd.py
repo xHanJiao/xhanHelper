@@ -1427,6 +1427,8 @@ def test_targeted_submit_daemon_argv_and_resources(tmp_path):
         assert req["select"] == {"kind": "only", "nodeids": [nodeid,
                                                               "tests/xhan_helper/test_a.py::test_two"]}
         assert req["slots"] == 1 and res["slots"] == 1
+        assert req["retry"] == 0, "定向模式默认不自动重跑"
+        assert "--retry 0" in logs, "targeted 默认快照 retry=0 传给 daemon"
         assert data["metrics"] and data["metrics"][0]["effective_slots"] == 1
 
         run_new = tmp_path / "run-new"
@@ -1445,3 +1447,19 @@ def test_targeted_submit_daemon_argv_and_resources(tmp_path):
         finally:
             store.close()
         assert req2["select"] == {"kind": "new", "base": "main"}
+        assert req2["retry"] == 0
+
+        p3 = run_cli(env, "submit", "--worktree", str(wt), "--only", nodeid,
+                     "--retry", "1", "--json")
+        assert p3.returncode == 0, p3.stderr
+        job3 = json.loads(p3.stdout)["id"]
+        w3 = run_cli(env, "wait", job3, "--json")
+        assert w3.returncode == 0, w3.stderr
+        logs3 = run_cli(env, "logs", job3, "--tail", "50").stdout
+        assert "--retry 1" in logs3
+        store = QueueStore.open_existing(queue_store.db_path_for(state))
+        try:
+            req3 = json.loads(store.get_job(job3)["request_json"])
+        finally:
+            store.close()
+        assert req3["retry"] == 1, "显式 --retry 1 覆盖 targeted 默认"

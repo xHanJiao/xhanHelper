@@ -190,6 +190,9 @@
 | `test_inventory_new_nodeids_and_only_validation` | --new 相对 main merge-base 的基线 suite.json 取新增；--only 校验当前收集集合。 | `no_app` | — |
 | `test_targeted_arg_validation_rejects_bad_combo` | --new/--only/--base/--slots 只允许与 --targeted 正确搭配；plan-only 目标解析成功/失败分支。 | `no_app` | — |
 | `test_targeted_main_manifest_and_env` | coordinator main targeted：plan.json 记录选中数与 select，worker env 带 XHAN_UITEST_TARGETED=1。 | `no_app` | — |
+| `test_app_build_fingerprint_covers_app_inputs_only` | 指纹只跟 App 构建输入走：新增/修改源码与 CEF 版本会变，Tests 改动不影响。 | `no_app` | — |
+| `test_run_build_reuses_cached_base_app` | 指纹命中跳过 xcodebuild 并复用基准 app；源码变/产物缺失/强制重建才真构建，失败清缓存。 | `no_app` | — |
+| `test_reusable_base_app_rejects_bad_manifest_or_bundle` | 缓存/清单/plist 损坏或不匹配一律按不可复用，不抛异常。 | `no_app` | — |
 | `test_make_plan_rejects_regress_collection_mismatch` | regress 的作业包必须等于 pytest 全量收集；不一致直接拒绝开跑。 | `no_app` | — |
 | `test_case_nodeid_roundtrip_shape` | JUnit 的 classname + name 能还原成 pytest nodeid（重跑只喂失败项）。 | `no_app` | — |
 | `test_merge_retry_keeps_first_failure_and_marks_flaky` | 重跑只作附注：首跑失败保留为主结果；重跑通过标 flaky，但仍算失败。 | `no_app` | — |
@@ -203,6 +206,7 @@
 | `test_cef_ok_uses_worker_failure_format` | worker 失败写的是 `FAIL: ...`（不含 cef_check）；最后一行不是 PASS 就必须红。 | `no_app` | — |
 | `test_env_marks_sharded_only_for_regress_jobs` | 分片标记只给 regress 作业；worker TMPDIR 指向分支 tmp，原系统临时根保留给清理。 | `no_app` | — |
 | `test_settings_precedence_and_retry_zero` | 配置覆盖顺序 CLI > 环境变量 > local > base；retry=0 合法（关闭重跑）。 | `no_app` | — |
+| `test_settings_targeted_retry_default_and_override_order` | targeted 默认 retry=0；local/env/CLI 可显式覆盖，正式档位仍吃 uitest.json 的 1。 | `no_app` | — |
 | `test_inventory_diff_report_is_bounded` | 清单 diff 最多列 40 条，余下只报总数（失败信息不刷屏）。 | `no_app` | — |
 | `test_inventory_reads_collected_nodeids` | collect-only 输出只取 nodeid 行，忽略统计尾行与空行。 | `no_app` | — |
 | `test_suite_problems_uses_bounded_diff` | suite_problems 的失败信息沿用 ≤40 条 diff，不整表打印。 | `no_app` | — |

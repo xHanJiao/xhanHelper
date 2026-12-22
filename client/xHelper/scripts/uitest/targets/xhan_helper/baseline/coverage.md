@@ -38,7 +38,7 @@
 | 布局几何（窗口底线 / 顶栏 / 右栏 / 分隔线） | `test_layout.py`（22，含 4 条 `regress`+`intrusive` 拖拽） | 卡片/右栏/右簇 rect 关系；033/014/034/025/032/085；宽度矩阵 5 档、PiP 进出、分隔线 424–1200 上下限；拖拽 Δcard ≈ −Δsidebar；拖窗口右边缘断言停在 `min_width`（侧栏开/关）；分隔线拖到 424 下限/有效上限，继续拖不再增长 |
 | 布局 bug 样例清单 | `test_layout_manifest.py`（`--regress`） | `targets/xhan_helper/baseline/layout-bugs.json` 的 automated 样例都被收集；带 `<!-- layout -->` 的 bug 文档必须登记 |
 | 用例清单完整性 | `test_manifest.py`（4，`no_app`）、`drivers/inventory.py` | 收集到的 nodeid 集合与 `targets/xhan_helper/baseline/suite.json` 一致；协调器开跑前用同一实现预检（diff ≤40 条），分片时标记 skip；`no_app` 用例 fixture 闭包不含 bridge/native/open_panel/open_home |
-| 并行门自身 | `test_coordinator.py`（44）、`test_build_settings.py`（3） | 按文件切片不拆模块、历史耗时配平、档位覆盖不重不漏、失败重跑只替换失败项并先清同 slug 实例、合并 JUnit 往返、配置覆盖顺序、`_env` 保留 base env、清单 diff 上限；基准 app slug 按 worktree 固定；构建设置缓存命中 / 产物消失自动失效 |
+| 并行门自身 | `test_coordinator.py`（48）、`test_build_settings.py`（3） | 按文件切片不拆模块、历史耗时配平、档位覆盖不重不漏、失败重跑只替换失败项并先清同 slug 实例、合并 JUnit 往返、配置覆盖顺序、`_env` 保留 base env、清单 diff 上限；基准 app slug 按 worktree 固定；构建设置缓存命中 / 产物消失自动失效；构建输入指纹命中跳过 xcodebuild / 源码·构建脚本·CEF 变、清单/plist/产物缺失、缓存损坏、强制重建、ship/regress 不跳过；定向 retry 默认 0 与 local/env/CLI 覆盖顺序 |
 | 假 LLM（API worker） | `test_fake_llm.py`（7） | 意图识别、`expose_tools → 目标工具 → 收尾` 回放、marker 取 `<user_query>` 末尾、topic namer 只看本条 `<memory>`、Ark embedding 响应形状 |
 | 多实例归属 / 构建残留 | `test_doctor.py`（6）、`test_override_state.py`（5）、`test_ownership.py`（11） | `uitest doctor` 的进程/bundle 归属判定；override 被 SIGKILL 后仍还原用户文件；桥/主窗 pid、bundle、slug 与实例清单一致；窗口永远全量清单 + pid 收窄，`agent()` 拒绝 `--app`，全仓扫描防回潮 |
 

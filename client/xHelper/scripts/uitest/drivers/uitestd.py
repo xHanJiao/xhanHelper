@@ -968,7 +968,8 @@ def cmd_submit(args) -> int:
         base = _read_json_object(uitest_dir / "uitest.json")
         local = _read_json_object(uitest_dir / "uitest.local.json")
         cli_retry = args.retry
-        cfg = settings_mod.resolve(base, local, {}, None, cli_retry)
+        cfg = settings_mod.resolve(base, local, settings_mod.env_overrides(),
+                                   None, cli_retry, mode=mode)
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         print(f"error: 读取 worktree 配置失败：{exc}", file=sys.stderr)
         return 2
@@ -983,7 +984,7 @@ def cmd_submit(args) -> int:
         slots = 1
     else:
         slots = cfg.app_slots
-    retry = cfg.retry_failed if cli_retry is None else int(cli_retry)
+    retry = cfg.retry_failed
     config, warnings, errors = load_config_file(
         state_dir, create=False, log=lambda msg: print(msg, file=sys.stderr))
     if errors or config is None:

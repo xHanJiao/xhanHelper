@@ -338,10 +338,18 @@ def test_targeted_main_manifest_and_env(tmp_path, monkeypatch):
     monkeypatch.setattr(coordinator, "run_pool", lambda *args, **kwargs: [])
     monkeypatch.setattr(coordinator, "aggregate", fake_aggregate)
     monkeypatch.setattr(coordinator, "cleanup", lambda *args, **kwargs: None)
+    seen_retry = []
+
+    def fake_load(cli_slots=None, cli_retry=None, mode=None, **kwargs):
+        seen_retry.append((cli_retry, mode))
+        return coordinator.settings_mod.resolve({}, {}, {}, cli_slots, cli_retry, mode=mode)
+
+    monkeypatch.setattr(coordinator.settings_mod, "load", fake_load)
     monkeypatch.setattr(sys, "argv", [
         "coordinator", "--targeted", "--only", nodeid, "--out-root", str(out),
     ])
     assert coordinator.main() == 0
+    assert seen_retry == [(None, "targeted")], "定向入口要把 mode=targeted 交给 settings 解析默认 retry"
     assert (tmp_path / ".opencode/uitest/tmp").is_dir(), "应只重置隔离的 ROOT 临时目录"
     assert seen_env.get("XHAN_UITEST_TARGETED") == "1"
     assert seen_env.get("XHAN_UITEST_TEST_TIMEOUT") == "300"
@@ -351,6 +359,227 @@ def test_targeted_main_manifest_and_env(tmp_path, monkeypatch):
     assert plan["mode"] == "targeted"
     assert plan["nodeids"] == 1 and plan["safe_cases"] == 1
     assert plan["select"] == {"kind": "only", "nodeids": [nodeid]}
+
+
+def test_app_build_fingerprint_covers_app_inputs_only(tmp_path):
+    """指纹只跟 App 构建输入走：新增/修改源码与 CEF 版本会变，Tests 改动不影响。"""
+    def write(rel: str, text: str) -> None:
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    write("client/xHelper/xHelper/Shared/A.swift", "a")
+    write("client/xHelper/CEF_VERSION", "v1")
+    write("tests/xhan_helper/test_a.py", "old")
+    base = coordinator.app_build_fingerprint(tmp_path)
+    assert coordinator.app_build_fingerprint(tmp_path) == base
+
+    write("tests/xhan_helper/test_a.py", "changed")
+    assert coordinator.app_build_fingerprint(tmp_path) == base, "Tests 改动不该触发重建"
+
+    write("client/xHelper/xHelper/Shared/New.swift", "new")
+    added = coordinator.app_build_fingerprint(tmp_path)
+    assert added != base, "新增未跟踪 Swift 文件必须失效"
+
+    write("client/xHelper/xHelper/Shared/A.swift", "b")
+    edited = coordinator.app_build_fingerprint(tmp_path)
+    assert edited != added, "源码改动必须失效"
+
+    write("client/xHelper/scripts/uitest/targets/xhan_helper/build_instance.sh", "echo x")
+    assert coordinator.app_build_fingerprint(tmp_path) != edited, "构建脚本改动必须失效"
+
+    write("client/xHelper/CEF_VERSION", "v2")
+    assert coordinator.app_build_fingerprint(tmp_path) != edited, "CEF 版本改动必须失效"
+
+
+def test_run_build_reuses_cached_base_app(tmp_path, monkeypatch):
+    """指纹命中跳过 xcodebuild 并复用基准 app；源码变/产物缺失/强制重建才真构建，失败清缓存。"""
+    root = tmp_path / "root"
+    (root / "client/xHelper/xHelper/Shared").mkdir(parents=True)
+    source = root / "client/xHelper/xHelper/Shared/A.swift"
+    source.write_text("a", encoding="utf-8")
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=root, check=True)
+    subprocess.run(["git", "config", "user.name", "t"], cwd=root, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+    subprocess.run(["git", "commit", "-qm", "init"], cwd=root, check=True)
+    calls = tmp_path / "calls.log"
+    app = tmp_path / "base.app"
+    script = tmp_path / "fake_run_uitest.sh"
+    script.write_text(
+        "#!/bin/bash\n"
+        "set -e\n"
+        'echo "$*" >> "$XHAN_FAKE_BUILD_CALLS"\n'
+        'if [ "${XHAN_FAKE_FAIL:-0}" = 1 ]; then exit 1; fi\n'
+        "out=''; slug=''\n"
+        "while [ $# -gt 0 ]; do\n"
+        '  case "$1" in\n'
+        '    --out) out="$2"; shift 2 ;;\n'
+        "    -*) shift ;;\n"
+        '    *) slug="$1"; shift ;;\n'
+        "  esac\n"
+        "done\n"
+        'mkdir -p "$out"; echo build > "$out/build.log"\n'
+        'mkdir -p "$XHAN_FAKE_APP/Contents/MacOS"\n'
+        'touch "$XHAN_FAKE_APP/Contents/MacOS/xhanHelper"\n'
+        'chmod +x "$XHAN_FAKE_APP/Contents/MacOS/xhanHelper"\n'
+        'mkdir -p "$XHAN_FAKE_APP/Contents/Frameworks/Chromium Embedded Framework.framework"\n'
+        'touch "$XHAN_FAKE_APP/Contents/Frameworks/Chromium Embedded Framework.framework/Chromium Embedded Framework"\n'
+        'chmod +x "$XHAN_FAKE_APP/Contents/Frameworks/Chromium Embedded Framework.framework/Chromium Embedded Framework"\n'
+        'mkdir -p "$XHAN_FAKE_APP/Contents/Frameworks/xhanHelper Helper.app/Contents/MacOS"\n'
+        'touch "$XHAN_FAKE_APP/Contents/Frameworks/xhanHelper Helper.app/Contents/MacOS/xhanHelper Helper"\n'
+        'chmod +x "$XHAN_FAKE_APP/Contents/Frameworks/xhanHelper Helper.app/Contents/MacOS/xhanHelper Helper"\n'
+        'python3 - "$XHAN_FAKE_ROOT" "$slug" "$XHAN_FAKE_APP" <<\'PY\'\n'
+        "import json, plistlib, sys\n"
+        "from pathlib import Path\n"
+        "root, slug, app = sys.argv[1:4]\n"
+        "app = Path(app)\n"
+        "(app / 'Contents/Info.plist').write_bytes(plistlib.dumps(\n"
+        "    {'CFBundleIdentifier': 'xhanx.cn.xHelperMac.dev.' + slug}, fmt=plistlib.FMT_XML))\n"
+        "path = Path(root) / '.opencode/uitest/instances' / f'{slug}.json'\n"
+        "path.parent.mkdir(parents=True, exist_ok=True)\n"
+        "path.write_text(json.dumps({'slug': slug, 'worktree': root, 'app': str(app), 'commit': 'old'}), encoding='utf-8')\n"
+        "PY\n",
+        encoding="utf-8",
+    )
+    os.chmod(script, 0o755)
+    monkeypatch.setattr(coordinator, "ROOT", root)
+    monkeypatch.setattr(coordinator, "RUN_UITEST", script)
+    env = {**os.environ, "XHAN_FAKE_BUILD_CALLS": str(calls),
+           "XHAN_FAKE_ROOT": str(root), "XHAN_FAKE_APP": str(app)}
+    slug = "uitest-base-12345678"
+    manifest = root / f".opencode/uitest/instances/{slug}.json"
+
+    def count() -> int:
+        return len(calls.read_text(encoding="utf-8").splitlines()) if calls.is_file() else 0
+
+    for i in range(2):
+        rc, _, log = coordinator.run_build("targeted", slug, tmp_path / f"out{i}", env)
+        assert rc == 0
+    assert count() == 1, "第二次同指纹应跳过构建"
+    assert "指纹命中" in log.read_text(encoding="utf-8")
+
+    # 不碰构建输入的新提交：复用时要把清单 commit 刷成当前 HEAD。
+    (root / "docs").mkdir()
+    (root / "docs/note.md").write_text("note", encoding="utf-8")
+    subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+    subprocess.run(["git", "commit", "-qm", "docs"], cwd=root, check=True)
+    head = subprocess.check_output(["git", "-C", str(root), "rev-parse", "--short", "HEAD"],
+                                   text=True).strip()
+    rc, _, _ = coordinator.run_build("targeted", slug, tmp_path / "out-reuse", env)
+    assert rc == 0 and count() == 1
+    meta = json.loads(manifest.read_text(encoding="utf-8"))
+    assert meta["commit"] == head and "reused_at" in meta
+
+    source.write_text("changed", encoding="utf-8")
+    rc, _, _ = coordinator.run_build("targeted", slug, tmp_path / "out2", env)
+    assert rc == 0 and count() == 2, "源码改动必须重新构建"
+
+    (app / "Contents/MacOS/xhanHelper").unlink()
+    rc, _, _ = coordinator.run_build("targeted", slug, tmp_path / "out3", env)
+    assert rc == 0 and count() == 3, "基准 app 缺失必须重新构建"
+
+    rc, _, _ = coordinator.run_build("targeted", slug, tmp_path / "out4",
+                                     {**env, "XHAN_UITEST_FORCE_BUILD": "1"})
+    assert rc == 0 and count() == 4, "XHAN_UITEST_FORCE_BUILD=1 必须重新构建"
+
+    manifest.unlink()
+    rc, _, _ = coordinator.run_build("targeted", slug, tmp_path / "out4b", env)
+    assert rc == 0 and count() == 5, "实例清单缺失必须重新构建"
+
+    cache = root / coordinator.BASE_BUILD_CACHE
+    cache.write_text("{broken", encoding="utf-8")
+    rc, _, _ = coordinator.run_build("targeted", slug, tmp_path / "out4c", env)
+    assert rc == 0 and count() == 6, "缓存损坏必须重新构建"
+
+    source.write_text("again", encoding="utf-8")
+    rc, _, _ = coordinator.run_build("targeted", slug, tmp_path / "out5",
+                                     {**env, "XHAN_FAKE_FAIL": "1"})
+    assert rc != 0
+    assert not cache.exists(), "构建失败不能留旧缓存"
+    rc, _, _ = coordinator.run_build("targeted", slug, tmp_path / "out6", env)
+    assert rc == 0 and count() == 8
+
+    # 完整门（ship/regress）每次都走真构建 + 代码门，不因缓存命中跳过。
+    for mode in ("ship", "regress"):
+        rc, _, log = coordinator.run_build(mode, slug, tmp_path / f"out-{mode}", env)
+        assert rc == 0
+    assert count() == 10
+    assert "--ship" in calls.read_text(encoding="utf-8")
+
+
+def test_reusable_base_app_rejects_bad_manifest_or_bundle(tmp_path):
+    """缓存/清单/plist 损坏或不匹配一律按不可复用，不抛异常。"""
+    root = tmp_path / "root"
+    slug = "uitest-base-12345678"
+    app = tmp_path / "base.app"
+    (app / "Contents/MacOS").mkdir(parents=True)
+    fw_dir = app / "Contents/Frameworks/Chromium Embedded Framework.framework"
+    fw_dir.mkdir(parents=True)
+    helper_bin = app / "Contents/Frameworks/xhanHelper Helper.app/Contents/MacOS/xhanHelper Helper"
+    helper_bin.parent.mkdir(parents=True)
+    helper_bin.write_text("x", encoding="utf-8")
+    os.chmod(helper_bin, 0o755)
+    exe = app / "Contents/MacOS/xhanHelper"
+    exe.write_text("x", encoding="utf-8")
+    os.chmod(exe, 0o755)
+    fw_bin = fw_dir / "Chromium Embedded Framework"
+    fw_bin.write_text("x", encoding="utf-8")
+    os.chmod(fw_bin, 0o755)
+    manifest = root / f".opencode/uitest/instances/{slug}.json"
+    manifest.parent.mkdir(parents=True)
+    cache = root / coordinator.BASE_BUILD_CACHE
+    cache.parent.mkdir(parents=True)
+    fp = "fp"
+    cache.write_text(json.dumps({"base_slug": slug, "fingerprint": fp}), encoding="utf-8")
+    meta = {"slug": slug, "worktree": str(root), "app": str(app)}
+    manifest.write_text(json.dumps(meta), encoding="utf-8")
+
+    ok, _, reason = coordinator.reusable_base_app(root, slug, fp)
+    assert not ok and reason == "bad-plist"
+    import plistlib
+    (app / "Contents/Info.plist").write_bytes(b"<plist><dict>")
+    ok, _, reason = coordinator.reusable_base_app(root, slug, fp)
+    assert not ok and reason == "bad-plist", "损坏 XML 应降级重建而不是抛异常"
+    (app / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "wrong"}))
+    ok, _, reason = coordinator.reusable_base_app(root, slug, fp)
+    assert not ok and reason == "bundle-id-mismatch"
+    (app / "Contents/Info.plist").write_bytes(plistlib.dumps(
+        {"CFBundleIdentifier": f"xhanx.cn.xHelperMac.dev.{slug}"}))
+    ok, _, reason = coordinator.reusable_base_app(root, slug, fp)
+    assert ok and reason == "ok"
+    ok, _, reason = coordinator.reusable_base_app(root, "uitest-base-other", fp)
+    assert not ok and reason == "slug-changed"
+    helper_bin.unlink()
+    ok, _, reason = coordinator.reusable_base_app(root, slug, fp)
+    assert not ok and reason == "app-incomplete", "缺 Helper 可执行文件不能复用"
+    helper_bin.write_text("x", encoding="utf-8")
+    os.chmod(helper_bin, 0o755)
+    fw_bin.unlink()
+    ok, _, reason = coordinator.reusable_base_app(root, slug, fp)
+    assert not ok and reason == "app-incomplete", "缺 CEF framework 二进制不能复用"
+    fw_bin.write_text("x", encoding="utf-8")
+    os.chmod(fw_bin, 0o755)
+    manifest.unlink()
+    ok, _, reason = coordinator.reusable_base_app(root, slug, fp)
+    assert not ok and reason == "no-manifest"
+    manifest.write_text("[]", encoding="utf-8")
+    ok, _, reason = coordinator.reusable_base_app(root, slug, fp)
+    assert not ok and reason == "bad-manifest"
+    manifest.write_text(json.dumps(meta), encoding="utf-8")
+    meta["worktree"] = "relative/path"
+    manifest.write_text(json.dumps(meta), encoding="utf-8")
+    ok, _, reason = coordinator.reusable_base_app(root, slug, fp)
+    assert not ok and reason == "bad-manifest", "空/相对 worktree 不能落回当前目录"
+    meta["worktree"] = "/elsewhere"
+    manifest.write_text(json.dumps(meta), encoding="utf-8")
+    ok, _, reason = coordinator.reusable_base_app(root, slug, fp)
+    assert not ok and reason == "worktree-mismatch"
+    meta["worktree"] = str(root)
+    manifest.write_text(json.dumps(meta), encoding="utf-8")
+    os.chmod(exe, 0o644)
+    ok, _, reason = coordinator.reusable_base_app(root, slug, fp)
+    assert not ok and reason == "app-missing"
 
 
 def test_make_plan_rejects_regress_collection_mismatch():
@@ -571,6 +800,21 @@ def test_settings_precedence_and_retry_zero():
         settings.resolve({"app_slots": 0}, {}, {})
     with pytest.raises(ValueError, match="fast_app_slots"):
         settings.resolve({"app_slots": 2, "fast_app_slots": 0}, {}, {})
+
+
+def test_settings_targeted_retry_default_and_override_order():
+    """targeted 默认 retry=0；local/env/CLI 可显式覆盖，正式档位仍吃 uitest.json 的 1。"""
+    base = {"retry_failed": 1}
+    assert settings.resolve(base, {}, {}).retry_failed == 1
+    assert settings.resolve(base, {}, {}, mode="fast").retry_failed == 1
+    assert settings.resolve(base, {}, {}, mode="targeted").retry_failed == 0
+    assert settings.resolve(base, {"retry_failed": 2}, {}, mode="targeted").retry_failed == 2
+    assert settings.resolve(base, {"retry_failed": 2}, {}, mode="fast").retry_failed == 2
+    assert settings.resolve(base, {"retry_failed": 2}, {"retry_failed": "1"},
+                            mode="targeted").retry_failed == 1
+    assert settings.resolve(base, {"retry_failed": 2}, {"retry_failed": "1"},
+                            mode="targeted", cli_retry=3).retry_failed == 3
+    assert settings.resolve(base, {}, {}, mode="targeted", cli_retry=0).retry_failed == 0
 
 
 def test_inventory_diff_report_is_bounded():

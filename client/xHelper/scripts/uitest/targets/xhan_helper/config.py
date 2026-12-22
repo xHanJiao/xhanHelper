@@ -19,6 +19,29 @@ LOCK_DIR = Path.home() / "Library/Caches/xhanHelper-uitest/locks"
 BRIDGE_INFO_FILE = "test-bridge.json"
 WORKSPACE_MODULE = "uitest.targets.xhan_helper.workspace"
 
+# 基准 app 构建输入（xHelperMac xcodebuild 真正会读的文件）：这些内容 + 工具链版本没变
+# 且上次产物还在时，coordinator 可跳过 xcodebuild 复用基准 app。
+APP_BUILD_INPUTS = (
+    "client/xHelper/xHelper",
+    "client/xHelper/xHelperMac",
+    "client/xHelper/CEF",
+    "client/xHelper/xHelper.xcodeproj/project.pbxproj",
+    "client/xHelper/xHelper.xcodeproj/project.xcworkspace/contents.xcworkspacedata",
+    "client/xHelper/xHelper.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved",
+    "client/xHelper/xHelper.xcodeproj/xcshareddata/xcschemes/xHelperMac.xcscheme",
+    "client/xHelper/Local.xcconfig",
+    "client/xHelper/CEF_VERSION",
+    "client/xHelper/CEF_VARIANT",
+    "client/xHelper/CEF_CODECS_SHA256",
+    "client/xHelper/CEF_VERSION_AT",
+    "client/xHelper/scripts/fetch-cef.sh",
+    "client/xHelper/scripts/check-cef-version.sh",
+    "client/xHelper/scripts/uitest/run_uitest.sh",
+    "client/xHelper/scripts/uitest/targets/xhan_helper/build_instance.sh",
+    "client/packages/beautiful-mermaid-swift-main/Package.swift",
+    "client/packages/beautiful-mermaid-swift-main/Sources",
+)
+
 # 设备队列（uitestd）目标常量：drivers/ 不写 App 标识/路径，需要时从这里注入。
 QUEUE_APP_ID = APP_NAME
 QUEUE_STATE_DIR = Path.home() / "Library/Application Support" / f"{APP_NAME}-uitest"

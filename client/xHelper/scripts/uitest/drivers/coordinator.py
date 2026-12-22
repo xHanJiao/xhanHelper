@@ -19,12 +19,14 @@ import importlib
 import json
 import math
 import os
+import plistlib
 import shutil
 import signal
 import subprocess
 import sys
 import time
 import xml.etree.ElementTree as ET
+import xml.parsers.expat
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -702,20 +704,182 @@ def collect_classes(mode: str) -> tuple[
     return safe, intrusive, regress_ui, api, meta, no_app_all, no_app_safe
 
 
+# 基准 app 构建缓存（输入清单在 targets/xhan_helper/config.py::APP_BUILD_INPUTS）。
+BASE_BUILD_CACHE = Path(".opencode/uitest/cache/base-build.json")
+GATE_MODES = ("ship", "regress")  # 这两个档位每次都跑代码门 + 构建，不能只凭旧 app 跳过
+
+
+def _toolchain_signature() -> str:
+    """Xcode/SDK 工具链版本；读不到只警告（指纹缺这一项，不挡构建）。"""
+    parts = [os.environ.get("DEVELOPER_DIR", "")]
+    try:
+        parts.append(subprocess.check_output(
+            ["xcodebuild", "-version"], text=True, stderr=subprocess.DEVNULL, timeout=10).strip())
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"warning: 读不到 xcodebuild 版本（构建指纹不含工具链）：{exc}", file=sys.stderr)
+        parts.append("unavailable")
+    return "\0".join(parts)
+
+
+def app_build_fingerprint(root: Path) -> str:
+    """基准 app 构建输入的内容指纹（目录递归按路径排序，跳过 Finder 的 .DS_Store）。"""
+    target = _target_config()
+    digest = hashlib.sha256()
+    for rel in target.APP_BUILD_INPUTS:
+        path = root / rel
+        if path.is_file():
+            entries = [(rel, path)]
+        elif path.is_dir():
+            entries = [
+                (p.relative_to(root).as_posix(), p)
+                for p in sorted(path.rglob("*"))
+                if p.is_file() and p.name != ".DS_Store"
+            ]
+        else:
+            digest.update(f"missing:{rel}\0".encode())
+            continue
+        for rel_file, file in entries:
+            digest.update(rel_file.encode())
+            digest.update(b"\0")
+            if file.is_symlink():
+                digest.update(os.readlink(file).encode())
+            else:
+                digest.update(file.read_bytes())
+            digest.update(b"\0")
+    digest.update(b"toolchain\0")
+    digest.update(_toolchain_signature().encode())
+    return digest.hexdigest()[:16]
+
+
+def _read_base_build_cache(root: Path) -> tuple[dict | None, str]:
+    path = root / BASE_BUILD_CACHE
+    if not path.is_file():
+        return None, "no-cache"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        print(f"warning: 基准 app 构建缓存不可读（{path}）：{exc}；将重新构建", file=sys.stderr)
+        return None, "corrupt-cache"
+    if not isinstance(data, dict):
+        print(f"warning: 基准 app 构建缓存格式不对（{path}）；将重新构建", file=sys.stderr)
+        return None, "corrupt-cache"
+    return data, "ok"
+
+
+def _write_base_build_cache(root: Path, base_slug: str, fingerprint: str) -> None:
+    try:
+        write_json_atomic(root / BASE_BUILD_CACHE,
+                          {"base_slug": base_slug, "fingerprint": fingerprint,
+                           "built_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")})
+    except OSError as exc:
+        print(f"warning: 写构建缓存失败（下次会重新构建）：{exc}", file=sys.stderr)
+
+
+def reusable_base_app(root: Path, base_slug: str, fingerprint: str) -> tuple[bool, dict, str]:
+    """上次成功构建的基准 app 是否还能用；返回 (可复用, 实例清单, 原因)。"""
+    cache, cache_problem = _read_base_build_cache(root)
+    if cache is None:
+        return False, {}, cache_problem
+    if cache.get("fingerprint") != fingerprint:
+        return False, {}, "fingerprint-changed"
+    if cache.get("base_slug") != base_slug:
+        return False, {}, "slug-changed"
+    target = _target_config()
+    manifest_path = target.instance_path(root, base_slug)
+    try:
+        meta = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False, {}, "no-manifest"
+    if not isinstance(meta, dict):
+        return False, {}, "bad-manifest"
+    worktree_raw = meta.get("worktree")
+    if not isinstance(worktree_raw, str) or not worktree_raw or not Path(worktree_raw).is_absolute():
+        return False, {}, "bad-manifest"
+    try:
+        if Path(worktree_raw).resolve() != root.resolve():
+            return False, {}, "worktree-mismatch"
+    except OSError:
+        return False, {}, "bad-manifest"
+    app = Path(str(meta.get("app") or ""))
+    executable = app / "Contents/MacOS" / target.APP_NAME
+    if not executable.is_file() or not os.access(executable, os.X_OK):
+        return False, {}, "app-missing"
+    try:
+        info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+    except (OSError, ValueError, plistlib.InvalidFileException,
+            xml.parsers.expat.ExpatError):
+        return False, {}, "bad-plist"
+    if not isinstance(info, dict):
+        return False, {}, "bad-plist"
+    if info.get("CFBundleIdentifier") != target.instance_bundle_id(base_slug):
+        return False, {}, "bundle-id-mismatch"
+    framework_bin = (app / "Contents/Frameworks/Chromium Embedded Framework.framework"
+                     / "Chromium Embedded Framework")
+    helper_bin = (app / f"Contents/Frameworks/{target.APP_NAME} Helper.app"
+                  / f"Contents/MacOS/{target.APP_NAME} Helper")
+    for path in (framework_bin, helper_bin):
+        if not path.is_file() or not os.access(path, os.X_OK):
+            return False, {}, "app-incomplete"
+    return True, meta, "ok"
+
+
+def _refresh_manifest_commit(root: Path, base_slug: str, meta: dict) -> None:
+    """复用旧构建时把实例清单里的 commit 刷成当前 HEAD（app 来自旧提交但输入等价）。"""
+    try:
+        commit = subprocess.check_output(
+            ["git", "-C", str(root), "rev-parse", "--short", "HEAD"],
+            text=True, stderr=subprocess.DEVNULL).strip()
+    except (OSError, subprocess.CalledProcessError) as exc:
+        print(f"warning: 读不到当前 HEAD 提交（{exc}）；实例清单 commit 保留旧值", file=sys.stderr)
+        return
+    target = _target_config()
+    try:
+        write_json_atomic(target.instance_path(root, base_slug),
+                          {**meta, "commit": commit,
+                           "reused_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")})
+    except OSError as exc:
+        print(f"warning: 刷新实例清单 commit 失败（不影响本次运行）：{exc}", file=sys.stderr)
+
+
 def run_build(mode: str, base_slug: str, out: Path, env: dict) -> tuple[int, float, Path]:
     out.mkdir(parents=True, exist_ok=True)
+    log = out / "build.log"
+    fingerprint = app_build_fingerprint(ROOT)
+    reason = "force" if env.get("XHAN_UITEST_FORCE_BUILD") == "1" else "gate-mode"
+    if env.get("XHAN_UITEST_FORCE_BUILD") != "1" and mode not in GATE_MODES:
+        reusable, meta, reason = reusable_base_app(ROOT, base_slug, fingerprint)
+        if reusable:
+            _refresh_manifest_commit(ROOT, base_slug, meta)
+            log.write_text(
+                f"==> [build] 构建指纹命中（{fingerprint}），跳过构建，复用基准 app：{meta.get('app')}\n",
+                encoding="utf-8",
+            )
+            write_json_atomic(out / "gate.json", [])
+            print(f"==> [build] 跳过（构建指纹命中 {fingerprint}，复用基准 app）")
+            return 0, 0.0, log
+    # 先清缓存再构建：中途失败/半截产物不会在下次被指纹命中复用。
+    cache_path = ROOT / BASE_BUILD_CACHE
+    try:
+        cache_path.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        print(f"warning: 清旧构建缓存失败（{cache_path}）：{exc}", file=sys.stderr)
     cmd = [str(RUN_UITEST), "--build-only", "--out", str(out), base_slug]
-    if mode in ("ship", "regress"):
+    if mode in GATE_MODES:
         cmd.insert(1, "--ship")
     else:
         cmd.insert(1, "--dev-server")
-    log = out / "build.log"
     start = time.time()
     print(f"==> [build] 构建基准 app（{mode}）")
+    if reason != "ok":
+        print(f"    info: {reason}")
     with log.open("w", encoding="utf-8") as fh:
         rc = subprocess.run(cmd, cwd=UITEST_DIR, env=env, stdout=fh,
                             stderr=subprocess.STDOUT).returncode
     seconds = time.time() - start
+    if rc == 0:
+        _write_base_build_cache(ROOT, base_slug, fingerprint)
     print(f"==> [build] {'✓' if rc == 0 else '✕'} {seconds:.0f}s（{log}）")
     return rc, seconds, log
 
@@ -918,7 +1082,7 @@ def main() -> int:
         return 2
 
     try:
-        cfg = settings_mod.load(args.slots, args.retry)
+        cfg = settings_mod.load(args.slots, args.retry, mode=mode_name)
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         print(f"error: 读配置失败：{exc}", file=sys.stderr)
         return 2

@@ -55,9 +55,24 @@ def _read(path: Path) -> dict:
     return data
 
 
+def env_overrides(environ=None) -> dict:
+    """环境变量 → 配置键（CLI > env > local > base）。"""
+    source = os.environ if environ is None else environ
+    mapping = {
+        "XHAN_UITEST_APP_SLOTS": "app_slots",
+        "XHAN_UITEST_FAST_APP_SLOTS": "fast_app_slots",
+        "XHAN_UITEST_RETRY_FAILED": "retry_failed",
+    }
+    return {mapping[key]: source[key] for key in mapping if key in source}
+
+
 def resolve(base: dict, local: dict, env: dict, cli_slots: int | None = None,
-            cli_retry: int | None = None) -> Settings:
-    """纯函数：四层覆盖顺序，便于单测。"""
+            cli_retry: int | None = None, mode: str | None = None) -> Settings:
+    """纯函数：四层覆盖顺序，便于单测。
+
+    retry_failed：CLI > 环境变量 > uitest.local.json > 模式默认（targeted=0，其它=uitest.json/1）。
+    targeted 不吃 uitest.json 的全局 retry_failed（那是正式档位挡 flaky 的默认值）。
+    """
     merged = {**base, **local}
     if "app_slots" in env:
         merged["app_slots"] = env["app_slots"]
@@ -65,6 +80,8 @@ def resolve(base: dict, local: dict, env: dict, cli_slots: int | None = None,
         merged["fast_app_slots"] = env["fast_app_slots"]
     if "retry_failed" in env:
         merged["retry_failed"] = env["retry_failed"]
+    if mode == "targeted" and "retry_failed" not in local and "retry_failed" not in env:
+        merged["retry_failed"] = 0
     if cli_slots is not None:
         merged["app_slots"] = cli_slots
         merged["fast_app_slots"] = cli_slots
@@ -79,18 +96,7 @@ def resolve(base: dict, local: dict, env: dict, cli_slots: int | None = None,
 
 
 def load(cli_slots: int | None = None, cli_retry: int | None = None,
-         base_file: Path = DEFAULT_FILE, local_file: Path = LOCAL_FILE) -> Settings:
-    env = {
-        key: os.environ[key]
-        for key in ("XHAN_UITEST_APP_SLOTS", "XHAN_UITEST_FAST_APP_SLOTS", "XHAN_UITEST_RETRY_FAILED")
-        if key in os.environ
-    }
-    env = {
-        {
-            "XHAN_UITEST_APP_SLOTS": "app_slots",
-            "XHAN_UITEST_FAST_APP_SLOTS": "fast_app_slots",
-            "XHAN_UITEST_RETRY_FAILED": "retry_failed",
-        }[key]: value
-        for key, value in env.items()
-    }
-    return resolve(_read(base_file), _read(local_file), env, cli_slots, cli_retry)
+         base_file: Path = DEFAULT_FILE, local_file: Path = LOCAL_FILE,
+         mode: str | None = None) -> Settings:
+    return resolve(_read(base_file), _read(local_file), env_overrides(),
+                   cli_slots, cli_retry, mode=mode)

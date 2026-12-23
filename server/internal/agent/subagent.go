@@ -387,7 +387,7 @@ func (o *Orchestrator) RunSubAgent(ctx context.Context, opts *tool.SubAgentRunOp
 	// 历史（含系统提示/工具定义）仍超 worker 阈值时先同步压缩，避免整段重放。
 	var initialMsgs []llm.Message
 	if reused {
-		loaded, lerr := o.LoadHistory(subCtx, HistoryLoadInput{ConvID: subConv.ID, AllNormal: true})
+		loaded, lerr := o.LoadHistory(subCtx, HistoryLoadInput{ConvID: subConv.ID})
 		if lerr != nil {
 			log.Printf("[worker] load sub-conversation history error (conv=%s): %v", subConv.ID, lerr)
 			return &tool.SubAgentRunResult{Success: false, Error: fmt.Sprintf("加载子会话历史失败: %v", lerr)}

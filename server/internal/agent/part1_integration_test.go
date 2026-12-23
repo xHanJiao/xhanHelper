@@ -218,7 +218,7 @@ func TestProfileWorker_ColdStartIncludesRawContent(t *testing.T) {
 	reg.Register(tool.NewRawContentTool(rawAccessReader{}))
 	llmClient := &syncMockLLM{responses: []llm.Message{{Content: `{"籍贯":["河南焦作"]}`}}}
 	w := &UserProfileWorker{flashClient: llmClient, registry: reg, profileRepo: legacyRepo, factRepo: factRepo}
-	if err := w.runColdStartReAct(context.Background(), "user-1"); err != nil {
+	if err := w.runColdStartReAct(context.Background(), "user-1", "conv-1"); err != nil {
 		t.Fatalf("runColdStartReAct: %v", err)
 	}
 	if len(llmClient.reqs) == 0 {

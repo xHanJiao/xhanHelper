@@ -51,7 +51,7 @@ func TestUpdateConversationEphemeral_NonOwnerForbidden(t *testing.T) {
 	if err := repo.Create(t.Context(), &model.Conversation{ID: "c1", UserID: "u1"}); err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	h := updateConversationEphemeral(repo, func(_, _, _ string) {})
+	h := updateConversationEphemeral(repo, func(_, _ string) {})
 	w := patchEphemeral(t, h, "c1", "u2", `{"ephemeral":true}`)
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("expected 403, got %d: %s", w.Code, w.Body.String())
@@ -66,7 +66,7 @@ func TestUpdateConversationEphemeral_DefaultConversationRejected(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 	called := false
-	h := updateConversationEphemeral(repo, func(_, _, _ string) { called = true })
+	h := updateConversationEphemeral(repo, func(_, _ string) { called = true })
 	w := patchEphemeral(t, h, "c-def", "u1", `{"ephemeral":true}`)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for default conversation, got %d: %s", w.Code, w.Body.String())
@@ -85,19 +85,19 @@ func TestUpdateConversationEphemeral_EnableSchedulesDestroy(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 
-	var gotUser, gotConv, gotMsg string
+	var gotUser, gotConv string
 	calls := 0
-	h := updateConversationEphemeral(repo, func(u, c, m string) {
+	h := updateConversationEphemeral(repo, func(u, c string) {
 		calls++
-		gotUser, gotConv, gotMsg = u, c, m
+		gotUser, gotConv = u, c
 	})
 
 	w := patchEphemeral(t, h, "c1", "u1", `{"ephemeral":true}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
 	}
-	if calls != 1 || gotUser != "u1" || gotConv != "c1" || gotMsg != "" {
-		t.Errorf("补挂任务参数错误: calls=%d user=%q conv=%q msg=%q", calls, gotUser, gotConv, gotMsg)
+	if calls != 1 || gotUser != "u1" || gotConv != "c1" {
+		t.Errorf("补挂任务参数错误: calls=%d user=%q conv=%q", calls, gotUser, gotConv)
 	}
 	extra, err := repo.GetExtra(ctx, "c1")
 	if err != nil {

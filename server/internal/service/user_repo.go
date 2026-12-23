@@ -226,6 +226,20 @@ func (r *UserRepo) ListAll(ctx context.Context) ([]model.User, error) {
 	return users, err
 }
 
+// ListIDsAfter 按 id ASC 游标分页列出用户 ID（启动迁移 Phase B 用）。
+func (r *UserRepo) ListIDsAfter(ctx context.Context, afterID string, limit int) ([]string, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	q := r.db.WithContext(ctx).Model(&model.User{})
+	if afterID != "" {
+		q = q.Where("id > ?", afterID)
+	}
+	var ids []string
+	err := q.Order("id ASC").Limit(limit).Pluck("id", &ids).Error
+	return ids, err
+}
+
 // ListActiveSince 返回最近 since 以来有过正常用户消息（排除子 agent 消息）的用户。
 // 用作后台定时任务（反思等）的活跃度门控：用户重新使用后自动恢复。
 func (r *UserRepo) ListActiveSince(ctx context.Context, since time.Time) ([]model.User, error) {

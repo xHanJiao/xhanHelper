@@ -11,14 +11,10 @@ import (
 )
 
 // HistoryLoadInput — 共享历史 loader 输入（主循环 controller 与 worker 续跑共用）。
+// 历史边界只认 compaction 检查点：有合法 checkpoint → checkpoint + through 之后全部正常消息；
+// 否则 → 全部正常可渲染消息。
 type HistoryLoadInput struct {
 	ConvID string
-	// SkipHistory — 无合法 compaction 时跳过历史（返回空）；有合法 compaction 时仍优先返回 checkpoint。
-	SkipHistory bool
-	// WindowRounds — 主循环无 compaction 时的原窗口轮数（沿用 ListRecentRounds）。
-	WindowRounds int
-	// AllNormal — worker 无 compaction 时的回退：全部正常可渲染消息（不受窗口/旧 100 条/40k 截断）。
-	AllNormal bool
 }
 
 // HistoryLoadResult — loader 输出。
@@ -28,10 +24,9 @@ type HistoryLoadResult struct {
 }
 
 // LoadHistory 共享历史加载：
-//   - 有合法 compaction → checkpoint user 消息 + through 之后全部正常消息（会话级，不受 SkipHistory / 旧 session 约束）；
-//   - 最新 5 条 compaction 中 through 行物理不存在视为损坏，往前找合法行；
-//   - 无合法 compaction 且 SkipHistory → 空历史；
-//   - 否则回退原窗口 loader（主循环 ListRecentRounds / worker 全部正常消息）。
+//   - 最新 5 条 compaction 中 through 行物理存在视为合法（软删仍有效），取最新合法行：
+//     checkpoint user 消息（summary + resource_extra + keep_from..through 尾段）+ through 之后全部 status=1 可渲染消息；
+//   - 无合法 compaction → 该会话全部 status=1 可渲染消息（按 (created_at, id) 全序）。
 func (o *Orchestrator) LoadHistory(ctx context.Context, in HistoryLoadInput) (HistoryLoadResult, error) {
 	if o.compRepo != nil && o.subMsgRepo != nil {
 		if res, ok, err := o.tryLoadCompactionHistory(ctx, in); err != nil {
@@ -40,57 +35,38 @@ func (o *Orchestrator) LoadHistory(ctx context.Context, in HistoryLoadInput) (Hi
 			return res, nil
 		}
 	}
-	if in.SkipHistory {
+	if o.subMsgRepo == nil {
 		return HistoryLoadResult{}, nil
 	}
-	msgs, err := o.loadFallbackHistory(ctx, in)
+	rows, err := o.subMsgRepo.ListRenderableMessages(ctx, in.ConvID)
 	if err != nil {
-		return HistoryLoadResult{}, err
+		return HistoryLoadResult{}, fmt.Errorf("list renderable messages: %w", err)
 	}
-	return HistoryLoadResult{Messages: msgs}, nil
+	return HistoryLoadResult{Messages: BuildMessagesForFlash(filterRenderableMessages(rows), true)}, nil
 }
 
 func (o *Orchestrator) tryLoadCompactionHistory(ctx context.Context, in HistoryLoadInput) (HistoryLoadResult, bool, error) {
-	comps, err := o.compRepo.ListRecentByConversation(ctx, in.ConvID, 5)
+	comp, throughRow, err := o.compRepo.LatestValid(ctx, in.ConvID, o.subMsgRepo)
 	if err != nil {
-		return HistoryLoadResult{}, false, fmt.Errorf("load recent compactions: %w", err)
+		return HistoryLoadResult{}, false, fmt.Errorf("load valid compaction: %w", err)
 	}
-	if len(comps) == 0 {
+	if comp == nil || throughRow == nil {
 		return HistoryLoadResult{}, false, nil
 	}
-	// 一次批量取最多 5 条 compaction 的 through 行（不带 status，软删仍有效；不逐条 N+1）
-	throughIDs := make([]string, 0, len(comps))
-	for i := range comps {
-		throughIDs = append(throughIDs, comps[i].ThroughMsgID)
-	}
-	throughByID, err := o.subMsgRepo.GetByIDsAnyStatus(ctx, throughIDs)
+	tail, err := o.loadCompactionTail(ctx, comp, throughRow)
 	if err != nil {
-		return HistoryLoadResult{}, false, fmt.Errorf("load compaction through messages: %w", err)
+		return HistoryLoadResult{}, false, err
 	}
-	for i := range comps {
-		comp := &comps[i]
-		throughRow := throughByID[comp.ThroughMsgID]
-		if throughRow == nil {
-			log.Printf("[compaction] loader: compaction %s through message %s missing, skip (conv=%s)",
-				comp.ID, comp.ThroughMsgID, in.ConvID)
-			continue
-		}
-		tail, err := o.loadCompactionTail(ctx, comp, throughRow)
-		if err != nil {
-			return HistoryLoadResult{}, false, err
-		}
-		checkpoint := buildCheckpointMessage(comp, tail)
-		after, err := o.subMsgRepo.ListRenderableMessagesAfterCoord(ctx, in.ConvID, throughRow.CreatedAt, throughRow.ID)
-		if err != nil {
-			return HistoryLoadResult{}, false, fmt.Errorf("load messages after compaction boundary: %w", err)
-		}
-		replayed := BuildMessagesForFlash(filterRenderableMessages(after), true)
-		msgs := make([]llm.Message, 0, 1+len(replayed))
-		msgs = append(msgs, checkpoint)
-		msgs = append(msgs, replayed...)
-		return HistoryLoadResult{Messages: msgs, Compaction: comp}, true, nil
+	checkpoint := buildCheckpointMessage(comp, tail)
+	after, err := o.subMsgRepo.ListRenderableMessagesAfterCoord(ctx, in.ConvID, throughRow.CreatedAt, throughRow.ID)
+	if err != nil {
+		return HistoryLoadResult{}, false, fmt.Errorf("load messages after compaction boundary: %w", err)
 	}
-	return HistoryLoadResult{}, false, nil
+	replayed := BuildMessagesForFlash(filterRenderableMessages(after), true)
+	msgs := make([]llm.Message, 0, 1+len(replayed))
+	msgs = append(msgs, checkpoint)
+	msgs = append(msgs, replayed...)
+	return HistoryLoadResult{Messages: msgs, Compaction: comp}, true, nil
 }
 
 // loadCompactionTail 按 keep_from..through 范围重建尾段原始消息（status=1、全序）。
@@ -116,32 +92,6 @@ func (o *Orchestrator) loadCompactionTail(ctx context.Context, comp *model.Conve
 		return nil, fmt.Errorf("load compaction tail: %w", err)
 	}
 	return filterRenderableMessages(rows), nil
-}
-
-func (o *Orchestrator) loadFallbackHistory(ctx context.Context, in HistoryLoadInput) ([]llm.Message, error) {
-	if o.subMsgRepo == nil {
-		return nil, nil
-	}
-	if in.AllNormal {
-		rows, err := o.subMsgRepo.ListRenderableMessages(ctx, in.ConvID)
-		if err != nil {
-			return nil, err
-		}
-		return BuildMessagesForFlash(filterRenderableMessages(rows), true), nil
-	}
-	n := in.WindowRounds
-	if n <= 0 {
-		n = 1
-	}
-	rounds, err := o.subMsgRepo.ListRecentRounds(ctx, in.ConvID, n)
-	if err != nil {
-		return nil, fmt.Errorf("list recent rounds: %w", err)
-	}
-	var history []model.Message
-	for _, round := range rounds {
-		history = append(history, FlattenRound(round)...)
-	}
-	return BuildMessagesForFlash(history, true), nil
 }
 
 // msgCoordAfter 判断 (t1,id1) 是否严格晚于 (t2,id2)（统一全序 created_at ASC, id ASC）。

@@ -35,8 +35,7 @@ image_gen:
 artifact:
   allow_scripts: true # 开发/真机验收临时打开（base/prod 仍默认 false；改配置需重启生效）
 
-chat:
-  session_gap_minutes: 30      # session 间隔阈值（分钟）
+# 旧 chat.session_gap_minutes 键已移除（仅保留为旧配置回退键）
 
 # dev 走查测试用：调小压缩阈值/保留尾段，几轮短对话就能触发手动/自动压缩（prod 默认 150000 / 15000）
 compaction:

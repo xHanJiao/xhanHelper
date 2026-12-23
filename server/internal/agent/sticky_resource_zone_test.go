@@ -43,14 +43,11 @@ func setupStickyTestOrchestrator(t *testing.T) (*Orchestrator, *gorm.DB) {
 	provider := NewPromptResourceProvider(profileRepo, nil)
 	pb.SetResourceProvider(provider)
 	o := &Orchestrator{
-		systemPromptBuilder:  pb,
-		resourceProvider:     provider,
-		summaryRepo:          service.NewConversationSummaryRepo(db),
-		profileFactRepo:      profileRepo,
-		vectorStore:          NewVectorStore(),
-		summaryAttachCount:   10,
-		summaryAttachMaxDays: 3,
-		contextFormatter:     ctxflow.NewXMLFormatter(),
+		systemPromptBuilder: pb,
+		resourceProvider:    provider,
+		profileFactRepo:     profileRepo,
+		vectorStore:         NewVectorStore(),
+		contextFormatter:    ctxflow.NewXMLFormatter(),
 	}
 	return o, db
 }

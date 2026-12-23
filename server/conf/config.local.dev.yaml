@@ -28,5 +28,4 @@ llm:
   debug_persist_json: true # 非本地化项，与 prod 对齐
 
 
-chat:
-  session_gap_minutes: 30 # session 间隔阈值（分钟）
+# 旧 chat.session_gap_minutes 键已移除（仅保留为旧配置回退键）

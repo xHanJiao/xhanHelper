@@ -18,17 +18,9 @@ import (
 )
 
 func TestMsgExtraSettersGetters(t *testing.T) {
-	msg := &model.Message{ID: "msg00001"}
-	SetWindowSize(msg, 6)
+	msg := &model.Message{ID: "msg00001", Extra: strPtr(`{"window_size":6,"session_start_msg_id":"msg00000"}`)}
 	SetUsage(msg, &llm.Usage{PromptTokens: 10, CompletionTokens: 5})
-	SetSessionStart(msg, "msg00000")
 	SetNoMerge(msg)
-	if GetWindowSize(msg) != 6 {
-		t.Errorf("WindowSize = %d", GetWindowSize(msg))
-	}
-	if GetSessionStart(msg) != "msg00000" {
-		t.Errorf("SessionStart = %q", GetSessionStart(msg))
-	}
 	if !GetNoMerge(msg) {
 		t.Error("NoMerge should be true")
 	}
@@ -36,17 +28,14 @@ func TestMsgExtraSettersGetters(t *testing.T) {
 	if err := json.Unmarshal([]byte(*msg.Extra), &extra); err != nil || extra.Usage == nil || extra.Usage.PromptTokens != 10 {
 		t.Fatalf("extra not merged: %+v %v", extra, err)
 	}
-
-	// 已有 extra 再合并，不能丢字段。
-	SetWindowSize(msg, 9)
-	if GetWindowSize(msg) != 9 || !GetNoMerge(msg) {
-		t.Errorf("merge lost existing fields: %s", *msg.Extra)
+	if extra.WindowSize != 6 || extra.SessionStartMsgID != "msg00000" {
+		t.Fatalf("legacy window fields should be preserved through merge: %+v", extra)
 	}
 
 	// 坏 JSON：getter 返回零值；setter 拒绝覆盖（避免静默清空 unknown/旧字段）。
 	bad := "not-json"
 	msg.Extra = &bad
-	if GetWindowSize(msg) != 0 || GetSessionStart(msg) != "" || GetNoMerge(msg) {
+	if GetNoMerge(msg) {
 		t.Error("bad extra should read as zero values")
 	}
 	SetNoMerge(msg)
@@ -56,7 +45,7 @@ func TestMsgExtraSettersGetters(t *testing.T) {
 
 	// nil extra getters。
 	empty := &model.Message{ID: "msg00002"}
-	if GetWindowSize(empty) != 0 || GetSessionStart(empty) != "" || GetNoMerge(empty) {
+	if GetNoMerge(empty) {
 		t.Error("nil extra should read as zero values")
 	}
 }

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
@@ -127,6 +128,40 @@ func (r *ConversationCompactionRepo) ListRecentByConversation(ctx context.Contex
 		return nil, fmt.Errorf("list recent conversation compactions: %w", err)
 	}
 	return rows, nil
+}
+
+// LatestValid 取最近 5 条内最新合法 compaction（through 消息物理存在即合法，任意 status/软删仍有效）。
+// loader 与 /usage 共用同一口径；无合法行返回 (nil, nil, nil)。
+func (r *ConversationCompactionRepo) LatestValid(ctx context.Context, convID string, msgRepo *MessageRepo) (*model.ConversationCompaction, *model.Message, error) {
+	if msgRepo == nil {
+		return nil, nil, fmt.Errorf("latest valid compaction: message repo is nil")
+	}
+	comps, err := r.ListRecentByConversation(ctx, convID, 5)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(comps) == 0 {
+		return nil, nil, nil
+	}
+	throughIDs := make([]string, 0, len(comps))
+	for i := range comps {
+		throughIDs = append(throughIDs, comps[i].ThroughMsgID)
+	}
+	throughByID, err := msgRepo.GetByIDsAnyStatus(ctx, throughIDs)
+	if err != nil {
+		return nil, nil, fmt.Errorf("load compaction through messages: %w", err)
+	}
+	for i := range comps {
+		comp := &comps[i]
+		throughRow := throughByID[comp.ThroughMsgID]
+		if throughRow == nil {
+			log.Printf("[compaction] compaction %s through message %s missing, skip (conv=%s)",
+				comp.ID, comp.ThroughMsgID, convID)
+			continue
+		}
+		return comp, throughRow, nil
+	}
+	return nil, nil, nil
 }
 
 // ListByConversation admin 分页列表（created_at DESC, id DESC）。

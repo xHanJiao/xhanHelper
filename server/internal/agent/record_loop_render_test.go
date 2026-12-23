@@ -90,3 +90,5 @@ func TestRecordLoopSystemPrompt_HasInstruction(t *testing.T) {
 		t.Error("topic 上限必须按实现写 5 字（文档里的 20 字是旧的）")
 	}
 }
+
+func containsStr(s, sub string) bool { return strings.Contains(s, sub) }

@@ -287,34 +287,12 @@ func chat(orch *agent.Orchestrator, cfg *config.Config, convRepo *service.Conver
 		if pc.ForceDeepMode {
 			req.DeepMode = true
 		}
-		// 计算扩张窗口和 session 状态
-		wr := computeWindowSize(c.Request.Context(), msgRepo, conv.ID, cfg)
-		// 共享历史 loader：有合法 compaction → checkpoint + through 之后新消息；否则原窗口 / SkipHistory。
-		historyWindow := wr.Size
-		if historyWindow <= 0 {
-			historyWindow = cfg.Chat.HistoryRounds
-		}
-		loaded, lerr := orch.LoadHistory(c.Request.Context(), agent.HistoryLoadInput{
-			ConvID:       conv.ID,
-			SkipHistory:  wr.SkipHistory,
-			WindowRounds: historyWindow,
-		})
+		// 共享历史 loader：有合法 compaction → checkpoint + through 之后新消息；否则全部正常可渲染消息。
+		loaded, lerr := orch.LoadHistory(c.Request.Context(), agent.HistoryLoadInput{ConvID: conv.ID})
 		if lerr != nil {
 			log.Printf("[chat] LoadHistory error: %v", lerr)
 			view.JSONError(c, 500, "加载历史消息失败")
 			return
-		}
-		// 无 compaction 的断档新窗口首条：取最近几轮的 user + 非 tool call 的 assistant 最终回复，
-		// 注入当前 user XML 顶层 <recent>（有 compaction 时 checkpoint 优先，不查询/不注入）。
-		var recentUserMsgs []model.Message
-		if wr.SkipHistory && cfg.Chat.RecentUserMsgs > 0 && loaded.Compaction == nil {
-			recentRounds, rerr := msgRepo.ListRecentRounds(c.Request.Context(), conv.ID, cfg.Chat.RecentUserMsgs)
-			if rerr != nil {
-				log.Printf("[chat] ListRecentRounds (recent) error: %v", rerr)
-				view.JSONError(c, 500, "加载历史消息失败")
-				return
-			}
-			recentUserMsgs = agent.ReduceRecentRounds(recentRounds)
 		}
 
 		w := c.Writer
@@ -390,8 +368,6 @@ func chat(orch *agent.Orchestrator, cfg *config.Config, convRepo *service.Conver
 			AgentID:                 agentID,
 			Memory:                  req.Memory,
 			SkipRetrieval:           pc.SkipRetrieval,
-			Window:                  wr,
-			RecentUserMessages:      recentUserMsgs,
 			CompactionCheckpoint:    loaded.Compaction != nil,
 			CompactionResourceExtra: compactionResourceExtra,
 			ClientTools:             req.ClientTools,
@@ -724,15 +700,6 @@ func pinnedEventIDsFromExtra(extraJSON string) []string {
 	return extra.EventFocus.Enabled
 }
 
-// computeWindowSize 计算扩张窗口和 session 状态。
-//
-// 规则：
-//  1. 查同会话最近一条 user 消息的 created_at 和 Extra
-//  2. gap > SessionGapMinutes → 新 session，重置窗口
-//  3. gap ≤ SessionGapMinutes → 同一 session，窗口扩张，继承 SessionStartMsgID
-//  4. lastWindow ≥ MaxWindowRounds → 折半
-//  5. 没有上一条消息 → 新 session
-//
 // containsPlanNotice 判断会话最近一条 user 消息的 XMLContext 是否含计划模式提示标记。
 // 用于"退出计划模式后首条消息"注入退出提示（仅一次）：上一条是计划提示 → 注入退出；
 // 上一条已是退出提示（或更早）→ 不再注入。
@@ -746,47 +713,4 @@ func containsPlanNotice(ctx context.Context, msgRepo *service.MessageRepo, convI
 	}
 	x := *msgs[0].XMLContext
 	return strings.Contains(x, planNoticeMarker)
-}
-
-func computeWindowSize(ctx context.Context, msgRepo *service.MessageRepo, convID string, cfg *config.Config) agent.WindowResult {
-	defaultSize := cfg.Chat.HistoryRounds
-	gapMinutes := cfg.Chat.SessionGapMinutes
-
-	// 查最近一条 user 消息
-	lastUserMsgs, err := msgRepo.ListRecentUserMessages(ctx, convID, 1)
-	if err != nil || len(lastUserMsgs) == 0 {
-		return agent.WindowResult{Size: 3, IsNewSession: true}
-	}
-	lastUserMsg := &lastUserMsgs[0]
-
-	lastWindow := defaultSize
-	if ws := agent.GetWindowSize(lastUserMsg); ws > 0 {
-		lastWindow = ws
-	}
-
-	prevXML := ""
-	if lastUserMsg.XMLContext != nil {
-		prevXML = *lastUserMsg.XMLContext
-	}
-
-	gap := time.Since(lastUserMsg.CreatedAt)
-	if gap > time.Duration(gapMinutes)*time.Minute {
-		// 新窗口：不重放旧轮（tool 调用 token 贵），改为最近用户消息注入 system prompt；
-		// Size 记 1 供下一条窗口扩张。
-		// 事件层仍要看上一条 XML（跨窗口 carried），所以 PrevEventXML 照常带。
-		return agent.WindowResult{Size: 1, IsNewSession: true, SkipHistory: true, PrevEventXML: prevXML}
-	}
-
-	maxRounds := cfg.Chat.MaxWindowRounds
-	newWindow := lastWindow + 1
-	if newWindow >= maxRounds {
-		newWindow = maxRounds / 2
-	}
-	return agent.WindowResult{
-		Size:              newWindow,
-		IsNewSession:      false,
-		SessionStartMsgID: agent.GetSessionStart(lastUserMsg),
-		PrevUserXML:       prevXML,
-		PrevEventXML:      prevXML,
-	}
 }

@@ -86,6 +86,7 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 		ProfileRepo:  repos.UserProfile,
 		FactRepo:     repos.UserProfileFact,
 		UserRepo:     repos.User,
+		MsgRepo:      repos.Message,
 	})
 	// 记录循环：主循环 record_memory（inline）逐候选决策。
 	// 检索源复用上面已建的 memSource / noteSource（与统一检索同源）。
@@ -111,14 +112,34 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 	eventAssembler := BuildEventAssembler(cfg, repos, infra, llmClients, unifiedSearch, eventTool)
 	// 无痕会话销毁器：Stage A 由后处理/在线删除触发，Stage B 由 cron 轮询执行
 	ephemeralDestroyer := agent.NewEphemeralDestroyer(repos.Conversation, repos.Mem, tools.EntityPurger, vs, repos.DelayedTask)
-	// ConversationSummary 已下线（不再创建/注入）；compaction 摘要是唯一摘要来源。
-	sessionEndGroup := agent.NewPostChatWorkerGroup([]agent.PostChatWorker{
-		agent.NewEventWorker(&agent.EventWorkerConfig{
-			MemRepo:   repos.Mem,
-			Assembler: eventAssembler,
-		}),
-		profileWorker,
-	}, repos.Message, ephemeralDestroyer)
+	// 通用后处理：consumer 注册表 + runner（水位落 postprocess_states，调度由 conversation_idle 任务驱动）。
+	eventWorker := agent.NewEventWorker(&agent.EventWorkerConfig{
+		MemRepo:   repos.Mem,
+		Assembler: eventAssembler,
+	})
+	postProcessRegistry := agent.NewPostProcessRegistry(profileWorker, eventWorker)
+	postProcessRunner := agent.NewPostProcessRunner(&agent.PostProcessRunnerConfig{
+		ConvRepo:  repos.Conversation,
+		StateRepo: repos.PostProcessState,
+		Registry:  postProcessRegistry,
+		Purge:     ephemeralDestroyer,
+	})
+
+	// 启动迁移（Phase A/B/C）：同步执行，失败 log.Fatalf 拒绝带病启动 cron；后台任务关闭也执行。
+	if err := runStartupMigration(bgCtx, func(ctx context.Context) error {
+		return agent.MigratePostProcessingV1(ctx, &agent.PostProcessMigrationConfig{
+			ConvRepo:        repos.Conversation,
+			UserRepo:        repos.User,
+			MsgRepo:         repos.Message,
+			MemRepo:         repos.Mem,
+			DelayedTaskRepo: repos.DelayedTask,
+			StateRepo:       repos.PostProcessState,
+			Registry:        postProcessRegistry,
+		})
+	}, log.Fatalf); err != nil {
+		bgCancel()
+		return nil // log.Fatalf 已触发；仅测试注入非退出 onFatal 时会走到这里
+	}
 
 	// 画像每周整合重写：把「事件 → 记忆 → 现有画像」重新压缩一遍（增量提取负责及时，它负责收敛）。
 	profileRewriter := agent.NewProfileConsolidator(&agent.ProfileConsolidatorConfig{
@@ -134,28 +155,29 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 	})
 
 	cronRunner := agent.NewCronRunner(&agent.CronRunnerConfig{
-		UserRepo:          repos.User,
-		DelayedTaskRepo:   repos.DelayedTask,
-		SessionEndGroup:   sessionEndGroup,
-		EphemeralPurger:   ephemeralDestroyer,
-		SessionGapMinutes: cfg.Chat.SessionGapMinutes,
-		ConvRepo:          repos.Conversation,
-		ArchiveAfterDays:  cfg.Archive.AfterDays,
-		ArchiveInterval:   time.Duration(cfg.Archive.IntervalMinutes) * time.Minute,
-		ImageStore:        infra.ImageStore,
-		ImageRefRepo:      repos.ImageRef,
-		ImageTTLDays:      cfg.Storage.ImageTTLDays,
-		ImageOrphanDays:   cfg.Storage.ImageOrphanTTLDays,
-		ImageCleanupEvery: time.Duration(cfg.Storage.ImageCleanupIntervalMin) * time.Minute,
-		EmbeddingRepo:     repos.Embedding,
-		VectorStore:       vs,
-		MsgRetentionDays:  cfg.Vector.MessageRetentionDays,
-		SumRetentionDays:  cfg.Vector.SummaryRetentionDays,
-		EvictInterval:     time.Duration(cfg.Vector.EvictIntervalHours) * time.Hour,
-		DB:                repos.DB,
-		VacuumThreshold:   int64(cfg.Vector.VacuumFreeThresholdMB) << 20,
-		DocRepo:           repos.Document,
-		ProfileRewriter:   profileRewriter,
+		UserRepo:                repos.User,
+		DelayedTaskRepo:         repos.DelayedTask,
+		IdleProcessor:           postProcessRunner,
+		EphemeralPurger:         ephemeralDestroyer,
+		IdlePostprocessMinutes:  cfg.Chat.IdlePostprocessMinutes,
+		BackgroundTasksDisabled: cfg.Server.BackgroundTasksDisabled(),
+		ConvRepo:                repos.Conversation,
+		ArchiveAfterDays:        cfg.Archive.AfterDays,
+		ArchiveInterval:         time.Duration(cfg.Archive.IntervalMinutes) * time.Minute,
+		ImageStore:              infra.ImageStore,
+		ImageRefRepo:            repos.ImageRef,
+		ImageTTLDays:            cfg.Storage.ImageTTLDays,
+		ImageOrphanDays:         cfg.Storage.ImageOrphanTTLDays,
+		ImageCleanupEvery:       time.Duration(cfg.Storage.ImageCleanupIntervalMin) * time.Minute,
+		EmbeddingRepo:           repos.Embedding,
+		VectorStore:             vs,
+		MsgRetentionDays:        cfg.Vector.MessageRetentionDays,
+		SumRetentionDays:        cfg.Vector.SummaryRetentionDays,
+		EvictInterval:           time.Duration(cfg.Vector.EvictIntervalHours) * time.Hour,
+		DB:                      repos.DB,
+		VacuumThreshold:         int64(cfg.Vector.VacuumFreeThresholdMB) << 20,
+		DocRepo:                 repos.Document,
+		ProfileRewriter:         profileRewriter,
 	})
 
 	// --- Orchestrator ---
@@ -191,27 +213,22 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 			cfg.Compaction.EffectiveThresholdTokens(), compThreshold)
 	}
 	orch := agent.New(&agent.OrchestratorConfig{
-		FlashClient:         llmClients.Flash,
-		Registry:            tools.Registry,
-		ProClient:           llmClients.Strong,
-		PromptBuilder:       pb,
-		MsgRepo:             repos.Message,
-		ConvRepo:            repos.Conversation,
-		Embedder:            infra.Embedder,
-		VectorStore:         vs,
-		EmbeddingRepo:       repos.Embedding,
-		MaxIterations:       cfg.LLM.MaxIterations,
-		Temperature:         cfg.LLM.DefaultTemperature,
-		MaxTokens:           cfg.LLM.DefaultMaxTokens,
-		ContextWindow:       cfg.LLM.ContextWindow,
-		StrongContextWindow: cfg.LLM.StrongContextWindow,
-		ToolMaxConcurrency:  cfg.LLM.ToolMaxConcurrency,
-		OnChatEnd: func(userID, convID, userMsgID string) {
-			if cfg.Server.BackgroundTasksDisabled() {
-				return
-			}
-			cronRunner.NotifySessionEnd(userID, convID, userMsgID)
-		},
+		FlashClient:                       llmClients.Flash,
+		Registry:                          tools.Registry,
+		ProClient:                         llmClients.Strong,
+		PromptBuilder:                     pb,
+		MsgRepo:                           repos.Message,
+		ConvRepo:                          repos.Conversation,
+		Embedder:                          infra.Embedder,
+		VectorStore:                       vs,
+		EmbeddingRepo:                     repos.Embedding,
+		MaxIterations:                     cfg.LLM.MaxIterations,
+		Temperature:                       cfg.LLM.DefaultTemperature,
+		MaxTokens:                         cfg.LLM.DefaultMaxTokens,
+		ContextWindow:                     cfg.LLM.ContextWindow,
+		StrongContextWindow:               cfg.LLM.StrongContextWindow,
+		ToolMaxConcurrency:                cfg.LLM.ToolMaxConcurrency,
+		OnChatEnd:                         conversationIdleNotifier(cfg, cronRunner),
 		VerifyEnabled:                     cfg.LLM.Verification.Enabled,
 		VerifyMaxRetries:                  cfg.LLM.Verification.MaxRetries,
 		VerifyModel:                       cfg.LLM.Verification.Model,
@@ -228,17 +245,12 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 		SubAgentMaxIterationsLimit:        cfg.SubAgent.MaxIterationsLimit,
 		SubAgentTimeoutSecondsLimit:       cfg.SubAgent.TimeoutSecondsLimit,
 		WorkerRoleRepo:                    repos.WorkerRole,
-		SummaryRepo:                       repos.ConversationSummary,
 		MemRepo:                           repos.Mem,
 		ContextRetriever:                  retriever,
 		EventLister:                       eventSource,
 		EventResources:                    eventSource,
 		ResourceProvider:                  resourceProvider,
 		ContextFormatter:                  formatter,
-		SummaryAttachCount:                cfg.Chat.SummaryAttachCount,
-		SummaryAttachMaxDays:              cfg.Chat.SummaryAttachMaxDays,
-		SummaryDedupThreshold:             cfg.Chat.SummaryDedupThreshold,
-		RecentMaxChars:                    cfg.Chat.RecentMaxChars,
 		ResourceZoneEnabled:               cfg.Retrieval.ResourceZone.Enabled,
 		ResourceZoneBudget:                cfg.Retrieval.ResourceZone.BudgetChars,
 		ResourceZoneBudgets: ctxflow.ZoneBudgets{
@@ -325,6 +337,21 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 		BGCancel:     bgCancel,
 		Ready:        ready,
 	}
+}
+
+// runStartupMigration 同步执行启动迁移；失败调用 onFatal 并返回 error。
+// 抽成可注入 onFatal 的 helper 便于单测断言 fatal 分支（生产传 log.Fatalf 直接退出）。
+func runStartupMigration(ctx context.Context, migrate func(context.Context) error, onFatal func(string, ...any)) error {
+	if migrate == nil {
+		return nil
+	}
+	if err := migrate(ctx); err != nil {
+		if onFatal != nil {
+			onFatal("[postprocess] migrate postprocessing v1 failed (refusing to start): %v", err)
+		}
+		return err
+	}
+	return nil
 }
 
 // runVectorStartupCleanup 启动时清理废弃向量：短文本 chunk（幂等，每次启动）。

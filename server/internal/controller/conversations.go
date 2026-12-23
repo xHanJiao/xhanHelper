@@ -2,11 +2,13 @@ package controller
 
 import (
 	"encoding/json"
+	"errors"
 	"log"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 
 	"xhan-helper/internal/agent"
 	"xhan-helper/internal/model"
@@ -407,10 +409,12 @@ func updateConversationMode(convRepo *service.ConversationRepo) gin.HandlerFunc 
 }
 
 // updateConversationEphemeral — 切换已有会话的无痕标记。
-// 置 true 时经 notifySessionEnd 补挂 session_end 销毁任务（否则闲置老会话会「标了却不销毁」，
-// 现有 debounce/销毁链路靠该任务接管）；默认会话禁止无痕（400，避免默认会话被自动销毁）。
+// 置 true 时经 notifyIdle 重置空闲后处理任务（否则闲置老会话会「标了却不销毁」）；
+// 默认会话禁止无痕（400，避免默认会话被自动销毁）。
+// 切换走 ConversationRepo.UpdateEphemeral（与 BeginPurge 共用 extraLock + 事务条件更新）：
+// 已被销毁/隐藏的会话返回 404 不复活；PATCH false 与 BeginPurge 竞争时串行化。
 func updateConversationEphemeral(convRepo *service.ConversationRepo,
-	notifySessionEnd func(userID, convID, userMsgID string)) gin.HandlerFunc {
+	notifyIdle func(userID, convID string)) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		convID := c.Param("id")
 		conv, ok := requireConversationOwner(c, convRepo, convID)
@@ -429,15 +433,17 @@ func updateConversationEphemeral(convRepo *service.ConversationRepo,
 			view.JSONError(c, 400, "默认会话不能设为无痕")
 			return
 		}
-		if err := convRepo.UpdateExtraField(c.Request.Context(), convID, func(extra *model.ConversationExtra) {
-			extra.Ephemeral = req.Ephemeral
-		}); err != nil {
-			log.Printf("[conv] SetEphemeral error: id=%s err=%v", convID, err)
+		if err := convRepo.UpdateEphemeral(c.Request.Context(), convID, req.Ephemeral); err != nil {
+			log.Printf("[conv] UpdateEphemeral error: id=%s err=%v", convID, err)
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				view.JSONError(c, 404, "conversation not found")
+				return
+			}
 			view.JSONError(c, 500, "update ephemeral failed")
 			return
 		}
-		if req.Ephemeral {
-			notifySessionEnd(userID, convID, "")
+		if req.Ephemeral && notifyIdle != nil {
+			notifyIdle(userID, convID)
 		}
 		log.Printf("[conv] ephemeral switched: conv=%s ephemeral=%v (user=%s)", convID, req.Ephemeral, userID)
 		view.JSONOK(c, gin.H{"id": convID, "ephemeral": req.Ephemeral})

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"time"
 	"unicode/utf8"
 
 	"gorm.io/driver/sqlite"
@@ -378,12 +377,7 @@ func TestEventWorker_SuccessPath(t *testing.T) {
 	seedMemory(t, db, "u1", "m1", "开始打包")
 
 	w := NewEventWorker(&EventWorkerConfig{MemRepo: service.NewUserMemoryRepo(db), Assembler: a})
-	sess := &SessionSnapshot{
-		ConvID: "c1",
-		UserID: "u1",
-		msgs:   []model.Message{{CreatedAt: time.Now().Add(-time.Hour)}},
-	}
-	if err := w.Process(context.Background(), sess); err != nil {
+	if _, err := w.Run(context.Background(), PostProcessRun{Scope: PostProcessScope{Type: ScopeUser, ID: "u1"}, TriggerConvID: "c1"}); err != nil {
 		t.Fatalf("process: %v", err)
 	}
 	if got := loadMemoryByID(t, db, "m1").EventID; got == nil || *got != e.ID {
@@ -402,13 +396,8 @@ func TestEventWorker_ProcessesInlineMemory(t *testing.T) {
 	mock.responses[0].Content = strings.ReplaceAll(mock.responses[0].Content, "EVENT_ID", e.ID)
 	seedMemory(t, db, "u1", "m1", "开始打包")
 
-	sess := &SessionSnapshot{
-		ConvID: "c1",
-		UserID: "u1",
-		msgs:   []model.Message{{Role: "user", CreatedAt: time.Now().Add(-time.Hour)}},
-	}
 	w := NewEventWorker(&EventWorkerConfig{MemRepo: service.NewUserMemoryRepo(db), Assembler: a})
-	if err := w.Process(context.Background(), sess); err != nil {
+	if _, err := w.Run(context.Background(), PostProcessRun{Scope: PostProcessScope{Type: ScopeUser, ID: "u1"}, TriggerConvID: "c1"}); err != nil {
 		t.Fatalf("event worker: %v", err)
 	}
 	if got := loadMemoryByID(t, db, "m1").EventID; got == nil || *got != e.ID {

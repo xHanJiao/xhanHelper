@@ -148,7 +148,6 @@ func TestBuildUserMessage_ListsEventsWithoutRetrieval(t *testing.T) {
 		UserID:             "u1",
 		ConversationID:     "c1",
 		UserMessageContent: "继续",
-		Window:             WindowResult{IsNewSession: true},
 	}
 
 	msg := o.buildUserMessage(context.Background(), req, nil)

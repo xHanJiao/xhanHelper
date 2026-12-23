@@ -65,45 +65,6 @@ func TestOrchestrator_TryEmbedContent(t *testing.T) {
 	}
 }
 
-func summaryFixture(t *testing.T) (*Orchestrator, *service.ConversationSummaryRepo) {
-	t.Helper()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("open db: %v", err)
-	}
-	if err := db.AutoMigrate(&model.Embedding{}, &model.ConversationSummary{}); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-	o := &Orchestrator{
-		embedder:      testEmbeddingServer(t, false),
-		vectorStore:   NewVectorStore(),
-		embeddingRepo: service.NewEmbeddingRepo(db),
-	}
-	return o, service.NewConversationSummaryRepo(db)
-}
-
-func TestOrchestrator_GetOrEmbedSummary(t *testing.T) {
-	o, _ := summaryFixture(t)
-	summary := &model.ConversationSummary{ID: "summary0001", UserID: "u1", SummaryText: "最近聊了旅行"}
-	vec := o.getOrEmbedSummary(context.Background(), summary)
-	if len(vec) == 0 {
-		t.Fatal("expected embedding")
-	}
-	if v, ok := o.vectorStore.GetVector(model.VectorPrefixSummary + summary.ID); !ok || len(v) != 2 {
-		t.Fatal("summary vector must be cached in store")
-	}
-	// 缓存命中：换失败 embedder 仍应返回。
-	o.embedder = testEmbeddingServer(t, true)
-	if v := o.getOrEmbedSummary(context.Background(), summary); len(v) == 0 {
-		t.Fatal("cached summary vector must be reused")
-	}
-	// 未缓存 + embed 失败 → nil。
-	missing := &model.ConversationSummary{ID: "summary0002", UserID: "u1", SummaryText: "另一段"}
-	if v := o.getOrEmbedSummary(context.Background(), missing); v != nil {
-		t.Fatalf("embed error should return nil, got %v", v)
-	}
-}
-
 func TestOrchestrator_SelectInjectedMemoryIDs(t *testing.T) {
 	fresh := map[string]bool{"m1": true, "m2": true}
 	zone := []retrieval.ContextPacket{
@@ -175,51 +136,6 @@ func TestOrchestrator_GenerateTitle(t *testing.T) {
 	}
 }
 
-func TestOrchestrator_BuildProfilePackets(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("open db: %v", err)
-	}
-	if err := db.AutoMigrate(&model.UserProfileFact{}); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-	repo := service.NewUserProfileFactRepo(db)
-	facts := []model.UserProfileFact{
-		{ID: "f1", UserID: "u1", Field: "称呼", Value: "小明", Status: model.FactStatusActive},
-		{ID: "f2", UserID: "u1", Field: "称呼", Value: "明明", Status: model.FactStatusActive},
-		{ID: "f3", UserID: "u1", Field: "not_a_field", Value: "脏数据", Status: model.FactStatusActive},
-	}
-	if err := db.Create(&facts).Error; err != nil {
-		t.Fatalf("seed facts: %v", err)
-	}
-	o := &Orchestrator{profileFactRepo: repo}
-	packets := o.buildProfilePackets(context.Background(), "u1")
-	if len(packets) != 1 {
-		t.Fatalf("only whitelist field should be injected, got %+v", packets)
-	}
-	if packets[0].ID != "称呼" {
-		t.Fatalf("unexpected field packet: %+v", packets[0])
-	}
-	closed, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("open closed db: %v", err)
-	}
-	if err := closed.AutoMigrate(&model.UserProfileFact{}); err != nil {
-		t.Fatalf("migrate closed db: %v", err)
-	}
-	sqlDB, err := closed.DB()
-	if err != nil {
-		t.Fatalf("underlying db: %v", err)
-	}
-	if err := sqlDB.Close(); err != nil {
-		t.Fatalf("close: %v", err)
-	}
-	o.profileFactRepo = service.NewUserProfileFactRepo(closed)
-	if o.buildProfilePackets(context.Background(), "u1") != nil {
-		t.Fatal("repo error should degrade to nil")
-	}
-}
-
 func testDBPath(t *testing.T) string {
 	t.Helper()
 	return filepath.Join(t.TempDir(), "test.db")
@@ -234,7 +150,6 @@ func TestRun_HappyPathLaunchesLoop(t *testing.T) {
 	req := &RunRequest{
 		ConversationID: "conv-1", UserID: "user-1", UserMessageContent: "hi",
 		SkipRetrieval: true,
-		Window:        WindowResult{PrevEventXML: "<resource_zone></resource_zone>"},
 	}
 	events, err := o.Run(context.Background(), req)
 	if err != nil {

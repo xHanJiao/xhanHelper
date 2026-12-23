@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
+	"strings"
 	"sync"
 	"time"
 
@@ -196,17 +198,31 @@ func (r *ConversationRepo) ListScopeIDs(ctx context.Context, convID string) ([]s
 	return append([]string{convID}, subs...), nil
 }
 
-// BeginPurge 无痕销毁 Stage A：立即隐藏会话及其消息，并清理会话域副表。
-// 单事务。found=false 表示会话不存在（幂等 no-op）。
+// BeginPurge 无痕销毁 Stage A：立即隐藏会话及其消息，并清理会话域副表（含 postprocess_states）。
+// 与 PATCH ephemeral 共用 extraLock，并在事务内复查 extra.ephemeral 仍为 true 才执行。
+// found=false 表示会话不存在或已切回普通会话（幂等 no-op，不隐藏/不删副表）。
 // 返回被纳入销毁的会话 ID（自身+子会话），供调用方清理内存向量。
 func (r *ConversationRepo) BeginPurge(ctx context.Context, convID string) (scope []string, found bool, err error) {
+	unlock := r.extraLock(convID)
+	defer unlock()
 	err = r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var c model.Conversation
-		if e := tx.Where("id = ?", convID).First(&c).Error; e != nil {
+		if e := lockRows(tx).Where("id = ?", convID).First(&c).Error; e != nil {
 			if errors.Is(e, gorm.ErrRecordNotFound) {
 				return nil
 			}
 			return e
+		}
+		ephemeral := false
+		if strings.TrimSpace(c.Extra) != "" && strings.TrimSpace(c.Extra) != "{}" {
+			var extra model.ConversationExtra
+			if e := json.Unmarshal([]byte(c.Extra), &extra); e != nil {
+				return fmt.Errorf("parse conversation extra: %w", e)
+			}
+			ephemeral = extra.Ephemeral
+		}
+		if !ephemeral {
+			return nil
 		}
 		found = true
 		var subs []string
@@ -240,6 +256,9 @@ func (r *ConversationRepo) BeginPurge(ctx context.Context, convID string) (scope
 			return e
 		}
 		if e := purgeCompactionsByScope(tx, scope); e != nil {
+			return e
+		}
+		if e := purgeConversationPostProcessStates(tx, scope); e != nil {
 			return e
 		}
 		return nil
@@ -295,8 +314,20 @@ func (r *ConversationRepo) FinishPurge(ctx context.Context, scope []string) erro
 		if e := purgeCompactionsByScope(tx, scope); e != nil {
 			return e
 		}
+		if e := purgeConversationPostProcessStates(tx, scope); e != nil {
+			return e
+		}
 		return tx.Where("id IN ?", scope).Delete(&model.Conversation{}).Error
 	})
+}
+
+// purgeConversationPostProcessStates 无痕销毁时幂等清理会话域后处理水位（用户级 event 水位保留）。
+func purgeConversationPostProcessStates(tx *gorm.DB, scope []string) error {
+	if len(scope) == 0 {
+		return nil
+	}
+	return tx.Where("scope_type = ? AND scope_id IN ?", "conversation", scope).
+		Delete(&model.PostProcessState{}).Error
 }
 
 // purgeRawContentsByScope 无痕/物理删除：按 ref_type=conversation + scope 硬删原文（隐私要求不留软删残卷）。
@@ -421,6 +452,132 @@ func (r *ConversationRepo) ListSubConversations(ctx context.Context, limit, offs
 		rows = rows[:limit]
 	}
 	return rows, hasMore, nil
+}
+
+// UpdateEphemeral 切换会话无痕标记：与 BeginPurge 共用 extraLock + 事务内条件更新（WHERE is_deleted=false），
+// 保证「已销毁/隐藏的会话不会被 PATCH 复活」以及「PATCH false 与 BeginPurge 竞争时要么普通会话存活且水位保留、
+// 要么已销毁」两条结果之一。会话不存在或已隐藏返回 gorm.ErrRecordNotFound。
+func (r *ConversationRepo) UpdateEphemeral(ctx context.Context, convID string, ephemeral bool) error {
+	unlock := r.extraLock(convID)
+	defer unlock()
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var c model.Conversation
+		if err := lockRows(tx).Where("id = ? AND is_deleted = ?", convID, false).First(&c).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return gorm.ErrRecordNotFound
+			}
+			return err
+		}
+		var extra model.ConversationExtra
+		if strings.TrimSpace(c.Extra) != "" && strings.TrimSpace(c.Extra) != "{}" {
+			if err := json.Unmarshal([]byte(c.Extra), &extra); err != nil {
+				return fmt.Errorf("parse conversation extra: %w", err)
+			}
+		}
+		extra.Ephemeral = ephemeral
+		b, err := json.Marshal(&extra)
+		if err != nil {
+			return err
+		}
+		res := tx.Model(&model.Conversation{}).
+			Where("id = ? AND is_deleted = ?", convID, false).
+			Update("extra", string(b))
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return gorm.ErrRecordNotFound
+		}
+		return nil
+	})
+}
+
+// ConversationRef — 迁移扫描用顶层会话引用（不加载其它大字段）。
+type ConversationRef struct {
+	ID     string
+	UserID string
+	Extra  string
+}
+
+// ListScopeRefsAfter 按 id ASC 游标分页扫描顶层会话（parent_id IS NULL，包含 is_deleted=true 归档可恢复会话）。
+// Go 侧解析 extra 过滤无痕（解析失败记日志并按非无痕保守保留）；过滤后不足 limit 继续翻页凑满批。
+func (r *ConversationRepo) ListScopeRefsAfter(ctx context.Context, afterID string, limit int) ([]ConversationRef, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	var out []ConversationRef
+	cursor := afterID
+	pageSize := limit * 2
+	if pageSize < 200 {
+		pageSize = 200
+	}
+	for len(out) < limit {
+		var rows []ConversationRef
+		q := r.db.WithContext(ctx).Table("conversations").
+			Select("id, user_id, extra").
+			Where("parent_id IS NULL")
+		if cursor != "" {
+			q = q.Where("id > ?", cursor)
+		}
+		if err := q.Order("id ASC").Limit(pageSize).Scan(&rows).Error; err != nil {
+			return nil, fmt.Errorf("list conversation scope refs: %w", err)
+		}
+		if len(rows) == 0 {
+			break
+		}
+		cursor = rows[len(rows)-1].ID
+		for _, row := range rows {
+			if conversationExtraIsEphemeral(row.Extra) {
+				continue
+			}
+			out = append(out, row)
+			if len(out) >= limit {
+				return out, nil
+			}
+		}
+		if len(rows) < pageSize {
+			break
+		}
+	}
+	return out, nil
+}
+
+// conversationExtraIsEphemeral 解析 extra 判断无痕；空/损坏按非无痕保守保留。
+func conversationExtraIsEphemeral(extraJSON string) bool {
+	if strings.TrimSpace(extraJSON) == "" || strings.TrimSpace(extraJSON) == "{}" {
+		return false
+	}
+	var extra model.ConversationExtra
+	if err := json.Unmarshal([]byte(extraJSON), &extra); err != nil {
+		log.Printf("[conversation] parse extra failed, treat as non-ephemeral: %v", err)
+		return false
+	}
+	return extra.Ephemeral
+}
+
+// ListRefsByIDs 批量取会话引用（Phase A 一次性取任务对应会话的 user/extra）。
+func (r *ConversationRepo) ListRefsByIDs(ctx context.Context, ids []string) ([]ConversationRef, error) {
+	return r.listRefsByIDs(r.db.WithContext(ctx), ids)
+}
+
+// ListRefsByIDsTx 事务内版本（Phase A）。
+func (r *ConversationRepo) ListRefsByIDsTx(tx *gorm.DB, ids []string) ([]ConversationRef, error) {
+	return r.listRefsByIDs(tx, ids)
+}
+
+func (r *ConversationRepo) listRefsByIDs(q *gorm.DB, ids []string) ([]ConversationRef, error) {
+	var out []ConversationRef
+	const chunkSize = 200
+	for start := 0; start < len(ids); start += chunkSize {
+		end := min(start+chunkSize, len(ids))
+		var rows []ConversationRef
+		if err := q.Table("conversations").Select("id, user_id, extra").
+			Where("id IN ?", ids[start:end]).Scan(&rows).Error; err != nil {
+			return nil, fmt.Errorf("list conversation refs by ids: %w", err)
+		}
+		out = append(out, rows...)
+	}
+	return out, nil
 }
 
 // purgeCompactionsByScope 无痕/物理删除：按会话 scope 硬删 compaction 记录（普通软删/归档保留）。

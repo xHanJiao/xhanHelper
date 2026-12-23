@@ -43,6 +43,7 @@ type Repos struct {
 	ImageRef                *service.ImageRefRepo
 	RawContent              *service.RawContentRepo
 	Compaction              *service.ConversationCompactionRepo
+	PostProcessState        *service.PostProcessStateRepo
 }
 
 // InitRepos 创建所有 repo 实例
@@ -84,5 +85,6 @@ func InitRepos(cfg *config.Config, db *gorm.DB) *Repos {
 		ImageRef:                service.NewImageRefRepo(db),
 		RawContent:              service.NewRawContentRepo(db),
 		Compaction:              service.NewConversationCompactionRepo(db),
+		PostProcessState:        service.NewPostProcessStateRepo(db),
 	}
 }

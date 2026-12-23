@@ -27,8 +27,7 @@ embedding:
   base_url: https://ark.cn-beijing.volces.com
   model: doubao-embedding-vision-251215
 
-chat:
-  session_gap_minutes: 30
+# 旧 chat.session_gap_minutes 键已移除（仅保留为旧配置回退键）
 
 storage:
   image_dir: data/images

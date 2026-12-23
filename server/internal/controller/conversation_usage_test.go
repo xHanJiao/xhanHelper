@@ -24,12 +24,13 @@ func TestGetConversationUsage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AutoMigrate(&model.Conversation{}, &model.Message{}, &model.LlmCostDetail{}, &model.LlmModelPrice{}); err != nil {
+	if err := db.AutoMigrate(&model.Conversation{}, &model.Message{}, &model.ConversationCompaction{}, &model.LlmCostDetail{}, &model.LlmModelPrice{}); err != nil {
 		t.Fatal(err)
 	}
 
 	convRepo := service.NewConversationRepo(db)
 	msgRepo := service.NewMessageRepo(db)
+	compRepo := service.NewConversationCompactionRepo(db)
 	costRepo := service.NewLlmCostRepo(db)
 	priceRepo := service.NewLlmPriceRepo(db)
 	ctx := context.Background()
@@ -44,18 +45,22 @@ func TestGetConversationUsage(t *testing.T) {
 	}
 
 	startAt := time.Date(2026, 8, 10, 11, 0, 0, 0, config.BJ)
-	startExtra := `{"window_size":1}`
-	userExtra := `{"window_size":3,"session_start_msg_id":"m-start"}`
 	assistantExtra := `{"usage":{"prompt_tokens":12345,"completion_tokens":100,"total_tokens":12445}}`
 	msgs := []*model.Message{
-		{ID: "m-start", UserID: "u1", ConversationID: "c1", Role: "user", Content: "start", Extra: &startExtra, CreatedAt: startAt},
-		{ID: "m-user", UserID: "u1", ConversationID: "c1", Role: "user", Content: "hi", Extra: &userExtra, CreatedAt: startAt.Add(time.Minute)},
+		{ID: "m-start", UserID: "u1", ConversationID: "c1", Role: "user", Content: "start", CreatedAt: startAt},
 		{ID: "m-assist", UserID: "u1", ConversationID: "c1", Role: "assistant", Content: "hello", Extra: &assistantExtra, CreatedAt: startAt.Add(2 * time.Minute)},
 	}
 	for _, m := range msgs {
 		if err := msgRepo.Create(ctx, m); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// 窗口起点 = 最新合法 compaction 的 through 消息时间（startAt）
+	if err := compRepo.Create(ctx, &model.ConversationCompaction{
+		ID: "cmp-usage", ConversationID: "c1", Summary: "S", ThroughMsgID: "m-start",
+		TriggerMode: model.CompactionTriggerAuto, Model: "m", CreatedAt: startAt,
+	}); err != nil {
+		t.Fatal(err)
 	}
 
 	// 窗口前 1M + 窗口内 2M（单价 1 元/1M）
@@ -92,7 +97,7 @@ func TestGetConversationUsage(t *testing.T) {
 	r := gin.New()
 	r.GET("/api/conversations/:id/usage", func(c *gin.Context) {
 		c.Set("user_id", "u1")
-		getConversationUsage(convRepo, msgRepo, costRepo, priceRepo, cfg)(c)
+		getConversationUsage(convRepo, msgRepo, compRepo, costRepo, priceRepo, cfg)(c)
 	})
 
 	w := httptest.NewRecorder()

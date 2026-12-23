@@ -112,12 +112,12 @@ func newTestProfileWorker(llmClient llm.LLMClient, legacyRepo *service.UserProfi
 	}
 }
 
-func testSess(msgs ...string) *SessionSnapshot {
+func testMsgs(msgs ...string) []model.Message {
 	out := make([]model.Message, 0, len(msgs))
 	for i, c := range msgs {
 		out = append(out, model.Message{ID: string(rune('a' + i)), Role: "user", Content: c})
 	}
-	return &SessionSnapshot{ConvID: "conv-1", UserID: "user-1", msgs: out}
+	return out
 }
 
 // ---- buildExtractionXML 测试 ----
@@ -130,7 +130,7 @@ func TestBuildExtractionXML_FactMode(t *testing.T) {
 	}
 	w := newTestProfileWorker(nil, nil, factRepo)
 
-	xmlStr, err := w.buildExtractionXML(ctx, testSess("我老家是河南焦作的"), false)
+	xmlStr, err := w.buildExtractionXML(ctx, "user-1", testMsgs("我老家是河南焦作的"), false)
 	if err != nil {
 		t.Fatalf("buildExtractionXML: %v", err)
 	}
@@ -161,7 +161,7 @@ func TestBuildExtractionXML_LegacyMode(t *testing.T) {
 	}
 	w := newTestProfileWorker(nil, legacyRepo, nil)
 
-	xmlStr, err := w.buildExtractionXML(ctx, testSess("你好"), true)
+	xmlStr, err := w.buildExtractionXML(ctx, "user-1", testMsgs("你好"), true)
 	if err != nil {
 		t.Fatalf("buildExtractionXML: %v", err)
 	}
@@ -180,7 +180,7 @@ func TestBuildExtractionXML_LegacyMode(t *testing.T) {
 func TestBuildExtractionXML_NoExisting(t *testing.T) {
 	_, factRepo := setupProfileRepos(t)
 	w := newTestProfileWorker(nil, nil, factRepo)
-	xmlStr, err := w.buildExtractionXML(context.Background(), testSess("你好"), false)
+	xmlStr, err := w.buildExtractionXML(context.Background(), "user-1", testMsgs("你好"), false)
 	if err != nil {
 		t.Fatalf("buildExtractionXML: %v", err)
 	}
@@ -199,7 +199,7 @@ func TestProfileWorker_NormalExtraction_WritesFacts(t *testing.T) {
 	}}
 	w := newTestProfileWorker(llmClient, legacyRepo, factRepo)
 
-	if err := w.extractNormal(context.Background(), testSess("我5年Go后端，现在gap期求职中，我在面试"), false); err != nil {
+	if err := w.extractNormal(context.Background(), "user-1", "conv-1", testMsgs("我5年Go后端，现在gap期求职中，我在面试"), false); err != nil {
 		t.Fatalf("extractNormal: %v", err)
 	}
 	facts, err := factRepo.GetActiveByField(context.Background(), "user-1", "职业阶段")
@@ -228,7 +228,7 @@ func TestProfileWorker_NormalExtraction_SingleStringValue(t *testing.T) {
 	}}
 	w := newTestProfileWorker(llmClient, nil, factRepo)
 
-	if err := w.extractNormal(context.Background(), testSess("我老家河南焦作的"), false); err != nil {
+	if err := w.extractNormal(context.Background(), "user-1", "conv-1", testMsgs("我老家河南焦作的"), false); err != nil {
 		t.Fatalf("extractNormal: %v", err)
 	}
 	facts, err := factRepo.GetActiveByField(context.Background(), "user-1", "籍贯")
@@ -252,7 +252,7 @@ func TestProfileWorker_NormalExtraction_NoChangeSkip(t *testing.T) {
 	}}
 	w := newTestProfileWorker(llmClient, nil, factRepo)
 
-	if err := w.extractNormal(ctx, testSess("我老家河南焦作的"), false); err != nil {
+	if err := w.extractNormal(ctx, "user-1", "conv-1", testMsgs("我老家河南焦作的"), false); err != nil {
 		t.Fatalf("extractNormal: %v", err)
 	}
 	facts, err := factRepo.GetActiveByField(ctx, "user-1", "籍贯")
@@ -277,7 +277,7 @@ func TestProfileWorker_NormalExtraction_QuotaRetry(t *testing.T) {
 	}}
 	w := newTestProfileWorker(llmClient, nil, factRepo)
 
-	if err := w.extractNormal(context.Background(), testSess("我是后端，5年Go后端"), false); err != nil {
+	if err := w.extractNormal(context.Background(), "user-1", "conv-1", testMsgs("我是后端，5年Go后端"), false); err != nil {
 		t.Fatalf("extractNormal: %v", err)
 	}
 	if llmClient.callCount != 2 {
@@ -313,7 +313,7 @@ func TestProfileWorker_NormalExtraction_QuotaRetryExhausted_TruncateFallback(t *
 	w := newTestProfileWorker(llmClient, nil, factRepo)
 
 	// 用户原话里确实说过这段（截断后仍是子串）→ 判为用户自陈，落 active
-	if err := w.extractNormal(context.Background(), testSess("我是后端，"+strings.Repeat("超", 50)), false); err != nil {
+	if err := w.extractNormal(context.Background(), "user-1", "conv-1", testMsgs("我是后端，"+strings.Repeat("超", 50)), false); err != nil {
 		t.Fatalf("extractNormal: %v", err)
 	}
 	facts, err := factRepo.GetActiveByField(context.Background(), "user-1", "职业阶段")
@@ -344,7 +344,7 @@ func TestProfileWorker_NormalExtraction_MaxFactsTruncate(t *testing.T) {
 	}}
 	w := newTestProfileWorker(llmClient, nil, factRepo)
 
-	if err := w.extractNormal(context.Background(), testSess("我的偏好：偏好a偏好b偏好c偏好d偏好e偏好f偏好g"), false); err != nil {
+	if err := w.extractNormal(context.Background(), "user-1", "conv-1", testMsgs("我的偏好：偏好a偏好b偏好c偏好d偏好e偏好f偏好g"), false); err != nil {
 		t.Fatalf("extractNormal: %v", err)
 	}
 	got, err := factRepo.GetActiveByField(context.Background(), "user-1", "协作偏好")
@@ -369,7 +369,7 @@ func TestProfileWorker_NormalExtraction_EmptyArrayClearsField(t *testing.T) {
 	}}
 	w := newTestProfileWorker(llmClient, nil, factRepo)
 
-	if err := w.extractNormal(ctx, testSess("目标都完成了"), false); err != nil {
+	if err := w.extractNormal(ctx, "user-1", "conv-1", testMsgs("目标都完成了"), false); err != nil {
 		t.Fatalf("extractNormal: %v", err)
 	}
 	facts, err := factRepo.GetActiveByField(ctx, "user-1", "长期目标")
@@ -401,7 +401,7 @@ func TestProfileWorker_NormalExtraction_PlaceholderOnly_NotClearing(t *testing.T
 	}}
 	w := newTestProfileWorker(llmClient, nil, factRepo)
 
-	if err := w.extractNormal(ctx, testSess("你好"), false); err != nil {
+	if err := w.extractNormal(ctx, "user-1", "conv-1", testMsgs("你好"), false); err != nil {
 		t.Fatalf("extractNormal: %v", err)
 	}
 	facts, err := factRepo.GetActiveByField(ctx, "user-1", "称呼")
@@ -428,7 +428,7 @@ func TestProfileWorker_LegacyMigration_SplitsToFacts(t *testing.T) {
 	}}
 	w := newTestProfileWorker(llmClient, legacyRepo, factRepo)
 
-	if err := w.extractNormal(ctx, testSess("我5年Go后端，现在gap期求职中，我在面试"), true); err != nil {
+	if err := w.extractNormal(ctx, "user-1", "conv-1", testMsgs("我5年Go后端，现在gap期求职中，我在面试"), true); err != nil {
 		t.Fatalf("extractNormal legacy: %v", err)
 	}
 	// LLM 看到的 existing 应含旧表整段值
@@ -480,7 +480,7 @@ func TestProfileWorker_ColdStart_WritesFacts(t *testing.T) {
 		factRepo:    factRepo,
 	}
 
-	if err := w.runColdStartReAct(context.Background(), "user-1"); err != nil {
+	if err := w.runColdStartReAct(context.Background(), "user-1", "conv-1"); err != nil {
 		t.Fatalf("runColdStartReAct: %v", err)
 	}
 	if len(llmClient.reqs) < 2 {
@@ -506,7 +506,7 @@ func TestProfileWorker_ColdStart_DirectJSON(t *testing.T) {
 	}}
 	w := newTestProfileWorker(llmClient, legacyRepo, factRepo)
 
-	if err := w.runColdStartReAct(context.Background(), "user-1"); err != nil {
+	if err := w.runColdStartReAct(context.Background(), "user-1", "conv-1"); err != nil {
 		t.Fatalf("runColdStartReAct: %v", err)
 	}
 	facts, _ := factRepo.GetActiveByField(context.Background(), "user-1", "籍贯")
@@ -532,7 +532,7 @@ func TestProfileWorker_ColdStart_DeepModeUsesStrongClient(t *testing.T) {
 		factRepo:     factRepo,
 	}
 
-	if err := w.runColdStartReAct(context.Background(), "user-1"); err != nil {
+	if err := w.runColdStartReAct(context.Background(), "user-1", "conv-1"); err != nil {
 		t.Fatalf("runColdStartReAct: %v", err)
 	}
 	if strongClient.callCount != 1 {
@@ -558,8 +558,8 @@ func TestProfileWorker_ColdStart_MaxIterations_NoWrite(t *testing.T) {
 	}
 	w := newTestProfileWorker(llmClient, legacyRepo, factRepo)
 
-	if err := w.runColdStartReAct(context.Background(), "user-1"); err != nil {
-		t.Fatalf("runColdStartReAct: %v", err)
+	if err := w.runColdStartReAct(context.Background(), "user-1", "conv-1"); err == nil {
+		t.Fatal("runColdStartReAct should return error when final JSON unavailable")
 	}
 	hasAny, _ := factRepo.HasActive(context.Background(), "user-1")
 	if hasAny {
@@ -576,7 +576,7 @@ func TestProfileWorker_Process_Routing(t *testing.T) {
 	// 1. 无 facts 无 legacy → 冷启动
 	llmCold := &syncMockLLM{responses: []llm.Message{{Content: `{"籍贯":["河南焦作"]}`}}}
 	w := newTestProfileWorker(llmCold, legacyRepo, factRepo)
-	if err := w.Process(ctx, testSess("你好")); err != nil {
+	if err := w.ProcessMessages(ctx, "user-1", "conv-1", testMsgs("你好")); err != nil {
 		t.Fatalf("Process (cold): %v", err)
 	}
 	if !strings.Contains(llmCold.reqs[0].SystemPrompt, "用户画像提取助手") {
@@ -589,7 +589,7 @@ func TestProfileWorker_Process_Routing(t *testing.T) {
 	}
 	llmLagacy := &syncMockLLM{responses: []llm.Message{{Content: `{}`}}}
 	w2 := newTestProfileWorker(llmLagacy, legacyRepo, factRepo)
-	if err := w2.Process(ctx, &SessionSnapshot{ConvID: "conv-1", UserID: "user-2", msgs: []model.Message{{ID: "m1", Role: "user", Content: "你好"}}}); err != nil {
+	if err := w2.ProcessMessages(ctx, "user-2", "conv-1", []model.Message{{ID: "m1", Role: "user", Content: "你好"}}); err != nil {
 		t.Fatalf("Process (legacy): %v", err)
 	}
 	if llmLagacy.reqs[0].SystemPrompt != postChatSharedSystemPrompt {
@@ -602,7 +602,7 @@ func TestProfileWorker_Process_Routing(t *testing.T) {
 	// 3. facts 有值 → 正常增量
 	llmNormal := &syncMockLLM{responses: []llm.Message{{Content: `{}`}}}
 	w3 := newTestProfileWorker(llmNormal, legacyRepo, factRepo)
-	if err := w3.Process(ctx, testSess("你好")); err != nil {
+	if err := w3.ProcessMessages(ctx, "user-1", "conv-1", testMsgs("你好")); err != nil {
 		t.Fatalf("Process (normal): %v", err)
 	}
 	if llmNormal.reqs[0].SystemPrompt != postChatSharedSystemPrompt {
@@ -807,7 +807,7 @@ func TestProfileWorker_TimeInMsg(t *testing.T) {
 		{ID: "m1", Role: "user", Content: "我老家是河南焦作的", CreatedAt: time.Date(2026, 8, 8, 7, 30, 0, 0, time.UTC)},
 	}
 	w := newTestProfileWorker(nil, nil, factRepo)
-	xmlStr, err := w.buildExtractionXML(context.Background(), &SessionSnapshot{ConvID: "c", UserID: "u", msgs: msgs}, false)
+	xmlStr, err := w.buildExtractionXML(context.Background(), "u", msgs, false)
 	if err != nil {
 		t.Fatalf("buildExtractionXML: %v", err)
 	}
@@ -827,7 +827,7 @@ func TestNewUserProfileWorker_PanicsAndName(t *testing.T) {
 
 func TestUserProfileWorker_Name(t *testing.T) {
 	w := &UserProfileWorker{}
-	if w.Name() != "profile" {
+	if w.Name() != profileConsumerName {
 		t.Fatalf("unexpected name: %q", w.Name())
 	}
 }

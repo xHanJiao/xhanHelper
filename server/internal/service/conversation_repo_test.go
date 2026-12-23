@@ -28,7 +28,7 @@ func setupPurgeRepo(t *testing.T) (*ConversationRepo, *gorm.DB, func()) {
 	if err := db.AutoMigrate(
 		&model.Conversation{}, &model.Message{}, &model.Embedding{},
 		&model.ConversationSummary{}, &model.ConversationPlan{}, &model.MessageShare{}, &model.Artifact{},
-		&model.RawContent{}, &model.ConversationCompaction{},
+		&model.RawContent{}, &model.ConversationCompaction{}, &model.PostProcessState{},
 	); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -407,8 +407,9 @@ func TestBeginPurge_HidesAndCleansSideTables(t *testing.T) {
 	ctx := context.Background()
 
 	parent := "conv-main"
-	db.Create(&model.Conversation{ID: "conv-main", UserID: "u1"})
-	db.Create(&model.Conversation{ID: "conv-sub", UserID: "u1", ParentID: &parent})
+	ephExtra, _ := json.Marshal(&model.ConversationExtra{Ephemeral: true})
+	db.Create(&model.Conversation{ID: "conv-main", UserID: "u1", Extra: string(ephExtra)})
+	db.Create(&model.Conversation{ID: "conv-sub", UserID: "u1", ParentID: &parent, Extra: string(ephExtra)})
 	db.Create(&model.Conversation{ID: "conv-other", UserID: "u1"})
 
 	db.Create(&model.Message{ID: "m1", ConversationID: "conv-main", UserID: "u1", Role: "user", Content: "a", Status: 1})

@@ -41,7 +41,7 @@ func seedMsg(t *testing.T, repo *service.MessageRepo, m model.Message) {
 	}
 }
 
-func TestLoadHistory_FallbackWindowAndWorkerAllNormal(t *testing.T) {
+func TestLoadHistory_NoCompactionLoadsAllNormal(t *testing.T) {
 	o, msgRepo, _, _ := setupHistoryLoader(t)
 	ctx := context.Background()
 	conv := "c-fallback"
@@ -53,29 +53,23 @@ func TestLoadHistory_FallbackWindowAndWorkerAllNormal(t *testing.T) {
 	tcs := `[{"id":"call_1","type":"function","function":{"name":"fs__read","arguments":"{}"}}]`
 	seedMsg(t, msgRepo, model.Message{ID: "atc", ConversationID: conv, Role: "assistant", ToolCallsJSON: &tcs, CreatedAt: base.Add(4 * time.Second)})
 	seedMsg(t, msgRepo, model.Message{ID: "t1", ConversationID: conv, Role: "tool", Content: `{"ok":1}`, IsInternal: true, ToolCallID: strPtr("call_1"), CreatedAt: base.Add(5 * time.Second)})
-	seedMsg(t, msgRepo, model.Message{ID: "u2", ConversationID: conv, Role: "user", Content: "q2", CreatedAt: base.Add(10 * time.Second)})
+	seedMsg(t, msgRepo, model.Message{ID: "u2", ConversationID: conv, Role: "user", Content: "q2", CreatedAt: base.Add(10 * time.Second), Extra: strPtr(`{"window_size":3,"session_start_msg_id":"u1"}`)})
 	seedMsg(t, msgRepo, model.Message{ID: "a2", ConversationID: conv, Role: "assistant", Content: "r2", CreatedAt: base.Add(11 * time.Second)})
 	seedMsg(t, msgRepo, model.Message{ID: "del", ConversationID: conv, Role: "user", Content: "deleted", Status: model.MsgStatusDeleted, CreatedAt: base.Add(12 * time.Second)})
 	seedMsg(t, msgRepo, model.Message{ID: "legacy", ConversationID: conv, Role: "user", Content: "legacy hidden", Status: model.MsgStatusHidden, CreatedAt: base.Add(13 * time.Second)})
 
-	res, err := o.LoadHistory(ctx, HistoryLoadInput{ConvID: conv, WindowRounds: 1})
+	res, err := o.LoadHistory(ctx, HistoryLoadInput{ConvID: conv})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if res.Compaction != nil {
 		t.Fatal("no compaction expected")
 	}
-	if len(res.Messages) != 2 || res.Messages[0].Content != "q2" || res.Messages[1].Content != "r2" {
-		t.Fatalf("window=1 should load last round only: %+v", res.Messages)
-	}
-
-	// worker AllNormal：全部正常消息（过滤 system / internal assistant，保留 internal tool）
-	res, err = o.LoadHistory(ctx, HistoryLoadInput{ConvID: conv, AllNormal: true})
-	if err != nil {
-		t.Fatal(err)
-	}
 	if len(res.Messages) != 6 {
-		t.Fatalf("AllNormal expected 6 messages (u1,a1,atc,t1,u2,a2), got %d: %+v", len(res.Messages), res.Messages)
+		t.Fatalf("expected 6 messages (u1,a1,atc,t1,u2,a2), got %d: %+v", len(res.Messages), res.Messages)
+	}
+	if res.Messages[0].Content != "q1" || res.Messages[len(res.Messages)-1].Content != "r2" {
+		t.Fatalf("expected full history in order, got %+v", res.Messages)
 	}
 	var toolMsg *llm.Message
 	for i := range res.Messages {
@@ -91,16 +85,16 @@ func TestLoadHistory_FallbackWindowAndWorkerAllNormal(t *testing.T) {
 			t.Fatalf("non-renderable message leaked: %+v", m)
 		}
 	}
-
-	// SkipHistory：空，不加载历史/checkpoint
-	res, err = o.LoadHistory(ctx, HistoryLoadInput{ConvID: conv, SkipHistory: true, WindowRounds: 1})
-	if err != nil || len(res.Messages) != 0 || res.Compaction != nil {
-		t.Fatalf("SkipHistory should return empty: %+v err=%v", res, err)
+	// 旧窗口字段不参与加载/不报错
+	for _, m := range res.Messages {
+		if strings.Contains(m.Content, "q2") && m.Content != "q2" {
+			t.Fatalf("old extra should be ignored: %+v", m)
+		}
 	}
 }
 
 func TestLoadHistory_CompactionCheckpointTailAndNewMessages(t *testing.T) {
-	o, msgRepo, compRepo, db := setupHistoryLoader(t)
+	o, msgRepo, compRepo, _ := setupHistoryLoader(t)
 	ctx := context.Background()
 	conv := "c-compact"
 	// 同毫秒多条：靠 (created_at, id) 全序
@@ -121,7 +115,7 @@ func TestLoadHistory_CompactionCheckpointTailAndNewMessages(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	res, err := o.LoadHistory(ctx, HistoryLoadInput{ConvID: conv, WindowRounds: 1})
+	res, err := o.LoadHistory(ctx, HistoryLoadInput{ConvID: conv})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,12 +135,10 @@ func TestLoadHistory_CompactionCheckpointTailAndNewMessages(t *testing.T) {
 		t.Fatalf("new messages wrong: %+v", res.Messages[1:])
 	}
 	// 确定性：两次加载字节相同
-	res2, _ := o.LoadHistory(ctx, HistoryLoadInput{ConvID: conv, WindowRounds: 1})
+	res2, _ := o.LoadHistory(ctx, HistoryLoadInput{ConvID: conv})
 	if res2.Messages[0].Content != cp.Content {
 		t.Fatal("checkpoint bytes must be deterministic")
 	}
-
-	_ = db
 }
 
 func TestLoadHistory_SoftDeletedThroughAndKeepFrom(t *testing.T) {
@@ -170,7 +162,7 @@ func TestLoadHistory_SoftDeletedThroughAndKeepFrom(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	res, err := o.LoadHistory(ctx, HistoryLoadInput{ConvID: conv, AllNormal: true})
+	res, err := o.LoadHistory(ctx, HistoryLoadInput{ConvID: conv})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,15 +180,13 @@ func TestLoadHistory_SoftDeletedThroughAndKeepFrom(t *testing.T) {
 
 	// keep_from 行物理不存在 → 空尾段固定格式
 	db.Unscoped().Where("id = ?", "u1").Delete(&model.Message{})
-	before := res.Messages[1].Content
-	_ = before
 	if err := compRepo.Create(ctx, &model.ConversationCompaction{
 		ID: "cmp-keep-missing", ConversationID: conv, Summary: "S2", KeepFromMsgID: &keep, ThroughMsgID: "a2",
 		TriggerMode: model.CompactionTriggerAuto, Model: "m", CreatedAt: t0.Add(10 * time.Minute),
 	}); err != nil {
 		t.Fatal(err)
 	}
-	res, err = o.LoadHistory(ctx, HistoryLoadInput{ConvID: conv, AllNormal: true})
+	res, err = o.LoadHistory(ctx, HistoryLoadInput{ConvID: conv})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +198,7 @@ func TestLoadHistory_SoftDeletedThroughAndKeepFrom(t *testing.T) {
 	}
 }
 
-func TestLoadHistory_BrokenThroughFallsBackToPreviousOrWindow(t *testing.T) {
+func TestLoadHistory_BrokenThroughFallsBackToPreviousOrAllNormal(t *testing.T) {
 	o, msgRepo, compRepo, db := setupHistoryLoader(t)
 	ctx := context.Background()
 	conv := "c-broken"
@@ -217,7 +207,6 @@ func TestLoadHistory_BrokenThroughFallsBackToPreviousOrWindow(t *testing.T) {
 	seedMsg(t, msgRepo, model.Message{ID: "a1", ConversationID: conv, Role: "assistant", Content: "a1", CreatedAt: t0.Add(time.Second)})
 	seedMsg(t, msgRepo, model.Message{ID: "u2", ConversationID: conv, Role: "user", Content: "q2", CreatedAt: t0.Add(2 * time.Second)})
 	seedMsg(t, msgRepo, model.Message{ID: "a2", ConversationID: conv, Role: "assistant", Content: "a2", CreatedAt: t0.Add(3 * time.Second)})
-	// older valid compaction
 	keep := "u2"
 	if err := compRepo.Create(ctx, &model.ConversationCompaction{
 		ID: "cmp-old", ConversationID: conv, Summary: "OLD", KeepFromMsgID: &keep, ThroughMsgID: "a2",
@@ -225,14 +214,13 @@ func TestLoadHistory_BrokenThroughFallsBackToPreviousOrWindow(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// newer broken compaction: through row physically missing
 	if err := compRepo.Create(ctx, &model.ConversationCompaction{
 		ID: "cmp-broken", ConversationID: conv, Summary: "BROKEN", ThroughMsgID: "gone-row",
 		TriggerMode: model.CompactionTriggerAuto, Model: "m", CreatedAt: t0.Add(time.Minute),
 	}); err != nil {
 		t.Fatal(err)
 	}
-	res, err := o.LoadHistory(ctx, HistoryLoadInput{ConvID: conv, WindowRounds: 1})
+	res, err := o.LoadHistory(ctx, HistoryLoadInput{ConvID: conv})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,50 +230,17 @@ func TestLoadHistory_BrokenThroughFallsBackToPreviousOrWindow(t *testing.T) {
 	if !strings.Contains(res.Messages[0].Content, "OLD") || strings.Contains(res.Messages[0].Content, "BROKEN") {
 		t.Fatalf("wrong checkpoint used: %s", res.Messages[0].Content)
 	}
-	// 全部损坏 → 回退原窗口 loader
+	// 全部损坏 → 无 compaction 规则：全部正常可渲染消息
 	_ = db.Model(&model.ConversationCompaction{}).Where("id = ?", "cmp-old").Update("through_msg_id", "also-gone").Error
-	res, err = o.LoadHistory(ctx, HistoryLoadInput{ConvID: conv, WindowRounds: 1})
+	res, err = o.LoadHistory(ctx, HistoryLoadInput{ConvID: conv})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if res.Compaction != nil {
-		t.Fatalf("all broken should fall back window, got %+v", res.Compaction)
+		t.Fatalf("all broken should fall back all-normal, got %+v", res.Compaction)
 	}
-	if len(res.Messages) != 2 || res.Messages[0].Content != "q2" {
-		t.Fatalf("window fallback wrong: %+v", res.Messages)
-	}
-}
-
-func TestLoadHistory_SessionBoundary(t *testing.T) {
-	o, msgRepo, compRepo, _ := setupHistoryLoader(t)
-	ctx := context.Background()
-	conv := "c-session"
-	t0 := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
-	seedMsg(t, msgRepo, model.Message{ID: "s0", ConversationID: conv, Role: "user", Content: "session old", CreatedAt: t0})
-	seedMsg(t, msgRepo, model.Message{ID: "u1", ConversationID: conv, Role: "user", Content: "q1", CreatedAt: t0.Add(time.Minute)})
-	seedMsg(t, msgRepo, model.Message{ID: "a1", ConversationID: conv, Role: "assistant", Content: "a1", CreatedAt: t0.Add(time.Minute + time.Second)})
-	seedMsg(t, msgRepo, model.Message{ID: "u2", ConversationID: conv, Role: "user", Content: "q2", CreatedAt: t0.Add(2 * time.Minute)})
-	if err := compRepo.Create(ctx, &model.ConversationCompaction{
-		ID: "cmp", ConversationID: conv, Summary: "S", ThroughMsgID: "a1",
-		TriggerMode: model.CompactionTriggerAuto, Model: "m",
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	// 合法 compaction 为会话级：即使新 session 起点/断档 SkipHistory 仍优先使用 checkpoint + through 后消息。
-	for _, skip := range []bool{false, true} {
-		res, err := o.LoadHistory(ctx, HistoryLoadInput{ConvID: conv, SkipHistory: skip, WindowRounds: 1})
-		if err != nil || res.Compaction == nil || res.Compaction.ID != "cmp" {
-			t.Fatalf("compaction should win across session boundary (skip=%v): %+v err=%v", skip, res.Compaction, err)
-		}
-		if len(res.Messages) != 2 || res.Messages[1].Content != "q2" {
-			t.Fatalf("compaction should yield checkpoint + after-through message (skip=%v): %+v", skip, res.Messages)
-		}
-	}
-	// worker AllNormal 同样优先 compaction。
-	res, err := o.LoadHistory(ctx, HistoryLoadInput{ConvID: conv, AllNormal: true})
-	if err != nil || res.Compaction == nil || len(res.Messages) != 2 {
-		t.Fatalf("worker should use compaction: %+v err=%v", res, err)
+	if len(res.Messages) != 4 || res.Messages[0].Content != "q1" || res.Messages[3].Content != "a2" {
+		t.Fatalf("all-normal fallback wrong: %+v", res.Messages)
 	}
 }
 
@@ -293,8 +248,8 @@ func TestHistoryLoader_EdgeAndErrorPaths(t *testing.T) {
 	ctx := context.Background()
 	// nil subMsgRepo fallback
 	oNil := &Orchestrator{}
-	if msgs, err := oNil.loadFallbackHistory(ctx, HistoryLoadInput{ConvID: "c"}); err != nil || msgs != nil {
-		t.Fatalf("nil repo fallback should be empty: %+v %v", msgs, err)
+	if res, err := oNil.LoadHistory(ctx, HistoryLoadInput{ConvID: "c"}); err != nil || len(res.Messages) != 0 {
+		t.Fatalf("nil repo should yield empty history: %+v %v", res, err)
 	}
 	// keep_from after through -> empty tail
 	o, msgRepo, compRepo, db := setupHistoryLoader(t)
@@ -307,7 +262,6 @@ func TestHistoryLoader_EdgeAndErrorPaths(t *testing.T) {
 	if tail, err := o.loadCompactionTail(ctx, comp, through); err != nil || tail != nil {
 		t.Fatalf("keep_from after through should yield empty tail: %+v %v", tail, err)
 	}
-	// 旧 session 的 compaction 仍会话级生效：返回 checkpoint + 之后新消息（即使 SkipHistory）。
 	keep := "m1"
 	if err := compRepo.Create(ctx, &model.ConversationCompaction{
 		ID: "cmp-old", ConversationID: "c-tail", Summary: "S", KeepFromMsgID: &keep, ThroughMsgID: "m1",
@@ -316,10 +270,10 @@ func TestHistoryLoader_EdgeAndErrorPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	seedMsg(t, msgRepo, model.Message{ID: "u-new", ConversationID: "c-tail", Role: "user", Content: "new", CreatedAt: t0.Add(time.Minute)})
-	res, err := o.LoadHistory(ctx, HistoryLoadInput{ConvID: "c-tail", SkipHistory: true, WindowRounds: 1})
+	res, err := o.LoadHistory(ctx, HistoryLoadInput{ConvID: "c-tail"})
 	if err != nil || res.Compaction == nil || len(res.Messages) != 3 ||
 		!strings.HasPrefix(res.Messages[0].Content, checkpointOpenTag) || res.Messages[len(res.Messages)-1].Content != "new" {
-		t.Fatalf("older compaction should still apply across session boundary: %+v err=%v", res, err)
+		t.Fatalf("older compaction should still apply: %+v err=%v", res, err)
 	}
 
 	// compaction table only DB: ListRecent succeeds but messages table missing -> error wrap paths
@@ -339,7 +293,7 @@ func TestHistoryLoader_EdgeAndErrorPaths(t *testing.T) {
 	if _, err := o2.LoadHistory(ctx, HistoryLoadInput{ConvID: "c-x"}); err == nil || !strings.Contains(err.Error(), "load compaction through messages") {
 		t.Fatalf("missing messages table should surface through-message load error: %v", err)
 	}
-	// 最近 5 条上限：最新 5 条损坏、第 6 条更早的合法行不参与查找 → 回落无 compaction
+	// 最近 5 条上限：最新 5 条损坏、第 6 条更早的合法行不参与查找 → 回落全部正常消息
 	dbLimit, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
 		t.Fatal(err)
@@ -367,7 +321,7 @@ func TestHistoryLoader_EdgeAndErrorPaths(t *testing.T) {
 		}
 	}
 	oLimit := &Orchestrator{subMsgRepo: msgRepoL, compRepo: compRepoL}
-	resLimit, err := oLimit.LoadHistory(ctx, HistoryLoadInput{ConvID: "c-limit", WindowRounds: 1})
+	resLimit, err := oLimit.LoadHistory(ctx, HistoryLoadInput{ConvID: "c-limit"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -378,19 +332,19 @@ func TestHistoryLoader_EdgeAndErrorPaths(t *testing.T) {
 	if err := dbLimit.Model(&model.ConversationCompaction{}).Where("id = ?", "cmp-broken-5").Update("through_msg_id", "m1").Error; err != nil {
 		t.Fatal(err)
 	}
-	resLimit, err = oLimit.LoadHistory(ctx, HistoryLoadInput{ConvID: "c-limit", WindowRounds: 1})
+	resLimit, err = oLimit.LoadHistory(ctx, HistoryLoadInput{ConvID: "c-limit"})
 	if err != nil || resLimit.Compaction == nil || resLimit.Compaction.ID != "cmp-broken-5" {
 		t.Fatalf("valid row within recent 5 should be picked: %+v err=%v", resLimit.Compaction, err)
 	}
 
-	// compRepo nil + subMsgRepo 非 nil：无 compaction 直接回落窗口
+	// compRepo nil + subMsgRepo 非 nil：无 compaction 直接加载全部正常消息
 	oNoComp := &Orchestrator{subMsgRepo: msgRepoL}
-	resNoComp, err := oNoComp.LoadHistory(ctx, HistoryLoadInput{ConvID: "c-limit", WindowRounds: 1})
+	resNoComp, err := oNoComp.LoadHistory(ctx, HistoryLoadInput{ConvID: "c-limit"})
 	if err != nil || resNoComp.Compaction != nil || len(resNoComp.Messages) != 2 {
-		t.Fatalf("nil compRepo should fall back to window: %+v err=%v", resNoComp, err)
+		t.Fatalf("nil compRepo should fall back to all normal: %+v err=%v", resNoComp, err)
 	}
 
-	// ListRecentByConversation 报错带语境
+	// 缺少 compaction 表时错误带语境
 	dbErr, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
 		t.Fatal(err)
@@ -399,7 +353,7 @@ func TestHistoryLoader_EdgeAndErrorPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	oErr := &Orchestrator{subMsgRepo: service.NewMessageRepo(dbErr), compRepo: service.NewConversationCompactionRepo(dbErr)}
-	if _, err := oErr.LoadHistory(ctx, HistoryLoadInput{ConvID: "c-err"}); err == nil || !strings.Contains(err.Error(), "load recent compactions") {
+	if _, err := oErr.LoadHistory(ctx, HistoryLoadInput{ConvID: "c-err"}); err == nil || !strings.Contains(err.Error(), "load valid compaction") {
 		t.Fatalf("compactions table missing should surface list error: %v", err)
 	}
 
@@ -408,12 +362,6 @@ func TestHistoryLoader_EdgeAndErrorPaths(t *testing.T) {
 	_ = sqlDB.Close()
 	if _, err := o.LoadHistory(ctx, HistoryLoadInput{ConvID: "c-tail"}); err == nil {
 		t.Fatal("closed db LoadHistory should error")
-	}
-	if _, err := o.loadFallbackHistory(ctx, HistoryLoadInput{ConvID: "c-tail", AllNormal: true}); err == nil {
-		t.Fatal("closed db AllNormal fallback should error")
-	}
-	if _, err := o.loadFallbackHistory(ctx, HistoryLoadInput{ConvID: "c-tail", WindowRounds: 1}); err == nil {
-		t.Fatal("closed db rounds fallback should error")
 	}
 	if _, err := o.loadCompactionTail(ctx, comp, through); err == nil {
 		t.Fatal("closed db loadCompactionTail should error")

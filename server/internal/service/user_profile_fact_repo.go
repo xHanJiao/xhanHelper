@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -44,6 +46,36 @@ func normFact(s string) string {
 //
 // 字段内的读/写全部按集合批处理，不逐条查库。
 func (r *UserProfileFactRepo) ReconcileFieldFacts(ctx context.Context, userID, field string, inputs []FactInput, batchID string) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		return r.reconcileFieldFactsTx(tx, userID, field, inputs, batchID, time.Now())
+	})
+}
+
+// ReconcileFieldsAtomic 单事务对多个字段做增量对账：任一字段失败整体回滚，
+// 避免后处理重试时出现「部分字段已写/evidence_count 重复 +1」。
+// map value 为 nil/空切片表示清空该字段（与 ReconcileFieldFacts 的 input 语义一致）。
+func (r *UserProfileFactRepo) ReconcileFieldsAtomic(ctx context.Context, userID string, fields map[string][]FactInput, batchID string) error {
+	if len(fields) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(fields))
+	for field := range fields {
+		keys = append(keys, field)
+	}
+	sort.Strings(keys)
+	now := time.Now()
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		for _, field := range keys {
+			if err := r.reconcileFieldFactsTx(tx, userID, field, fields[field], batchID, now); err != nil {
+				return fmt.Errorf("reconcile profile field %s: %w", field, err)
+			}
+		}
+		return nil
+	})
+}
+
+// reconcileFieldFactsTx 单字段对账（在事务内执行，不自行开事务）。
+func (r *UserProfileFactRepo) reconcileFieldFactsTx(tx *gorm.DB, userID, field string, inputs []FactInput, batchID string, now time.Time) error {
 	// 归一化 + 去重（同文本只保留首个 UserStated=true 的判定）
 	seen := make(map[string]struct{}, len(inputs))
 	normed := make([]FactInput, 0, len(inputs))
@@ -60,119 +92,116 @@ func (r *UserProfileFactRepo) ReconcileFieldFacts(ctx context.Context, userID, f
 		normed = append(normed, FactInput{Value: v, UserStated: in.UserStated})
 	}
 
-	now := time.Now()
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var rows []model.UserProfileFact
-		if err := tx.Where("user_id = ? AND field = ? AND status IN ?", userID, field,
-			[]string{model.FactStatusActive, model.FactStatusPending, model.FactStatusRejected}).
-			Find(&rows).Error; err != nil {
+	var rows []model.UserProfileFact
+	if err := tx.Where("user_id = ? AND field = ? AND status IN ?", userID, field,
+		[]string{model.FactStatusActive, model.FactStatusPending, model.FactStatusRejected}).
+		Find(&rows).Error; err != nil {
+		return err
+	}
+
+	byNorm := make(map[string]*model.UserProfileFact, len(rows))
+	userNorms := make(map[string]struct{}, len(rows))
+	rejectedNorms := make(map[string]struct{}, len(rows))
+	for i := range rows {
+		n := normFact(rows[i].Value)
+		switch {
+		case rows[i].Status == model.FactStatusRejected:
+			rejectedNorms[n] = struct{}{}
+			continue // 被删的行不参与匹配，否则会盖住用户后来重新加的同一文本
+		case rows[i].Source == model.FactSourceUser:
+			userNorms[n] = struct{}{}
+		}
+		byNorm[n] = &rows[i]
+	}
+
+	var toOutdate, toReaffirm, toPromote []string
+	var toInsert []model.UserProfileFact
+	matched := make(map[string]struct{}, len(normed))
+
+	for _, in := range normed {
+		n := normFact(in.Value)
+		matched[n] = struct{}{}
+		if _, isUser := userNorms[n]; isUser {
+			continue // 用户行原样保留，不重复插入
+		}
+		row, ok := byNorm[n]
+		if !ok {
+			if _, bad := rejectedNorms[n]; bad {
+				continue // 用户删过的，永不复活
+			}
+			fact := model.UserProfileFact{
+				ID:            idgen.Next(),
+				UserID:        userID,
+				Field:         field,
+				Value:         in.Value,
+				Status:        model.FactStatusPending,
+				BatchID:       batchID,
+				ObservedAt:    &now,
+				LastSeenAt:    &now,
+				EvidenceCount: 1,
+				Source:        model.FactSourceInferred,
+			}
+			if in.UserStated {
+				fact.Status = model.FactStatusActive
+				fact.Source = model.FactSourceUserStated
+			}
+			toInsert = append(toInsert, fact)
+			continue
+		}
+		if row.Status == model.FactStatusPending && row.EvidenceCount+1 >= 2 {
+			toPromote = append(toPromote, row.ID) // 观察够了 → 晋升 active
+		} else {
+			toReaffirm = append(toReaffirm, row.ID) // 仍在/再次出现 → 续命 +1 证据
+		}
+	}
+
+	// 输出里消失的行 → 过时（用户行不动）
+	for i := range rows {
+		if rows[i].Source == model.FactSourceUser || rows[i].Status == model.FactStatusRejected {
+			continue
+		}
+		if _, ok := matched[normFact(rows[i].Value)]; ok {
+			continue
+		}
+		toOutdate = append(toOutdate, rows[i].ID)
+	}
+
+	if len(toOutdate) > 0 {
+		if err := tx.Model(&model.UserProfileFact{}).Where("id IN ?", toOutdate).
+			Updates(map[string]any{
+				"status":         model.FactStatusOutdated,
+				"batch_id":       batchID,
+				"invalidated_at": now,
+			}).Error; err != nil {
 			return err
 		}
-
-		byNorm := make(map[string]*model.UserProfileFact, len(rows))
-		userNorms := make(map[string]struct{}, len(rows))
-		rejectedNorms := make(map[string]struct{}, len(rows))
-		for i := range rows {
-			n := normFact(rows[i].Value)
-			switch {
-			case rows[i].Status == model.FactStatusRejected:
-				rejectedNorms[n] = struct{}{}
-				continue // 被删的行不参与匹配，否则会盖住用户后来重新加的同一文本
-			case rows[i].Source == model.FactSourceUser:
-				userNorms[n] = struct{}{}
-			}
-			byNorm[n] = &rows[i]
+	}
+	if len(toReaffirm) > 0 {
+		// 仍在 / 再次出现：续命 + 证据 +1；status 不动（active 仍 active，pending 未达门槛仍 pending）
+		if err := tx.Model(&model.UserProfileFact{}).Where("id IN ?", toReaffirm).
+			Updates(map[string]any{
+				"evidence_count": gorm.Expr("evidence_count + 1"),
+				"last_seen_at":   now,
+			}).Error; err != nil {
+			return err
 		}
-
-		var toOutdate, toReaffirm, toPromote []string
-		var toInsert []model.UserProfileFact
-		matched := make(map[string]struct{}, len(normed))
-
-		for _, in := range normed {
-			n := normFact(in.Value)
-			matched[n] = struct{}{}
-			if _, isUser := userNorms[n]; isUser {
-				continue // 用户行原样保留，不重复插入
-			}
-			row, ok := byNorm[n]
-			if !ok {
-				if _, bad := rejectedNorms[n]; bad {
-					continue // 用户删过的，永不复活
-				}
-				fact := model.UserProfileFact{
-					ID:            idgen.Next(),
-					UserID:        userID,
-					Field:         field,
-					Value:         in.Value,
-					Status:        model.FactStatusPending,
-					BatchID:       batchID,
-					ObservedAt:    &now,
-					LastSeenAt:    &now,
-					EvidenceCount: 1,
-					Source:        model.FactSourceInferred,
-				}
-				if in.UserStated {
-					fact.Status = model.FactStatusActive
-					fact.Source = model.FactSourceUserStated
-				}
-				toInsert = append(toInsert, fact)
-				continue
-			}
-			if row.Status == model.FactStatusPending && row.EvidenceCount+1 >= 2 {
-				toPromote = append(toPromote, row.ID) // 观察够了 → 晋升 active
-			} else {
-				toReaffirm = append(toReaffirm, row.ID) // 仍在/再次出现 → 续命 +1 证据
-			}
+	}
+	if len(toPromote) > 0 {
+		if err := tx.Model(&model.UserProfileFact{}).Where("id IN ?", toPromote).
+			Updates(map[string]any{
+				"evidence_count": gorm.Expr("evidence_count + 1"),
+				"last_seen_at":   now,
+				"status":         model.FactStatusActive,
+			}).Error; err != nil {
+			return err
 		}
-
-		// 输出里消失的行 → 过时（用户行不动）
-		for i := range rows {
-			if rows[i].Source == model.FactSourceUser || rows[i].Status == model.FactStatusRejected {
-				continue
-			}
-			if _, ok := matched[normFact(rows[i].Value)]; ok {
-				continue
-			}
-			toOutdate = append(toOutdate, rows[i].ID)
+	}
+	if len(toInsert) > 0 {
+		if err := tx.Create(&toInsert).Error; err != nil {
+			return err
 		}
-
-		if len(toOutdate) > 0 {
-			if err := tx.Model(&model.UserProfileFact{}).Where("id IN ?", toOutdate).
-				Updates(map[string]any{
-					"status":         model.FactStatusOutdated,
-					"batch_id":       batchID,
-					"invalidated_at": now,
-				}).Error; err != nil {
-				return err
-			}
-		}
-		if len(toReaffirm) > 0 {
-			// 仍在 / 再次出现：续命 + 证据 +1；status 不动（active 仍 active，pending 未达门槛仍 pending）
-			if err := tx.Model(&model.UserProfileFact{}).Where("id IN ?", toReaffirm).
-				Updates(map[string]any{
-					"evidence_count": gorm.Expr("evidence_count + 1"),
-					"last_seen_at":   now,
-				}).Error; err != nil {
-				return err
-			}
-		}
-		if len(toPromote) > 0 {
-			if err := tx.Model(&model.UserProfileFact{}).Where("id IN ?", toPromote).
-				Updates(map[string]any{
-					"evidence_count": gorm.Expr("evidence_count + 1"),
-					"last_seen_at":   now,
-					"status":         model.FactStatusActive,
-				}).Error; err != nil {
-				return err
-			}
-		}
-		if len(toInsert) > 0 {
-			if err := tx.Create(&toInsert).Error; err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+	}
+	return nil
 }
 
 // ReplaceFieldFacts 全量替换某字段的事实集（种子/迁移用；生产写入走 ReconcileFieldFacts）。

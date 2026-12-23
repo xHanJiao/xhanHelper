@@ -844,3 +844,177 @@ func (r *MessageRepo) ListRenderableMessagesBetweenCoords(ctx context.Context, c
 	}
 	return list, nil
 }
+
+// —— 后处理水位查询（profile_extract / event_assemble）——
+
+// MessageCoord — 消息全序坐标 (created_at, id)。
+type MessageCoord struct {
+	Time time.Time
+	ID   string
+}
+
+// messageCursorJSON — profile_extract 水位游标 JSON 形态：{"t":"RFC3339Nano","id":"<msgID>"}。
+type messageCursorJSON struct {
+	T  string `json:"t"`
+	ID string `json:"id"`
+}
+
+// EncodeMessageCursor 把消息坐标编码为 profile_extract 水位字符串；空坐标编码为空串。
+func EncodeMessageCursor(t time.Time, id string) string {
+	if t.IsZero() || id == "" {
+		return ""
+	}
+	b, err := json.Marshal(messageCursorJSON{T: t.Format(time.RFC3339Nano), ID: id})
+	if err != nil {
+		// 只含 string 字段，Marshal 不会失败；仍显式处理避免静默吞错。
+		log.Printf("[message_repo] encode message cursor error: %v", err)
+		return ""
+	}
+	return string(b)
+}
+
+// DecodeMessageCursor 解析 profile_extract 水位；空串返回零坐标。损坏/时间非法返回 error（不静默从头重抽）。
+func DecodeMessageCursor(cursor string) (MessageCoord, error) {
+	if strings.TrimSpace(cursor) == "" {
+		return MessageCoord{}, nil
+	}
+	var raw messageCursorJSON
+	if err := json.Unmarshal([]byte(cursor), &raw); err != nil {
+		return MessageCoord{}, fmt.Errorf("decode message cursor: %w", err)
+	}
+	if raw.T == "" || raw.ID == "" {
+		return MessageCoord{}, fmt.Errorf("decode message cursor: missing t/id")
+	}
+	t, err := time.Parse(time.RFC3339Nano, raw.T)
+	if err != nil {
+		return MessageCoord{}, fmt.Errorf("decode message cursor time: %w", err)
+	}
+	return MessageCoord{Time: t, ID: raw.ID}, nil
+}
+
+// ListUserMessagesAfterCoord 取会话内坐标严格大于 (t, id) 的原始 user 消息（role=user,status=1,is_internal=0,is_sub_agent=0），
+// 按 (created_at, id) 升序全量返回。坐标为零值时即从第一条 user 消息开始。
+func (r *MessageRepo) ListUserMessagesAfterCoord(ctx context.Context, convID string, t time.Time, id string) ([]model.Message, error) {
+	var list []model.Message
+	q := r.db.WithContext(ctx).
+		Select("id, conversation_id, user_id, role, content, original_content, created_at, status, is_internal, is_sub_agent").
+		Where("conversation_id = ? AND role = 'user' AND status = ? AND is_internal = 0 AND is_sub_agent = 0", convID, model.MsgStatusNormal)
+	if !t.IsZero() || id != "" {
+		q = q.Where("(created_at > ? OR (created_at = ? AND id > ?))", t, t, id)
+	}
+	if err := q.Order("created_at ASC, id ASC").Find(&list).Error; err != nil {
+		return nil, fmt.Errorf("list user messages after coord: %w", err)
+	}
+	return list, nil
+}
+
+// LatestUserMessageCoords 批量取各会话最后一条同口径 user 消息坐标（编码后的游标字符串）；
+// 无 user 消息的会话不出现在 map 中（调用方按空串处理）。按 200 会话分块，单块一条 SQL（窗口函数取每组第一条）。
+func (r *MessageRepo) LatestUserMessageCoords(ctx context.Context, convIDs []string) (map[string]string, error) {
+	out := make(map[string]string, len(convIDs))
+	const chunkSize = 200
+	for start := 0; start < len(convIDs); start += chunkSize {
+		end := min(start+chunkSize, len(convIDs))
+		chunk := convIDs[start:end]
+		var rows []struct {
+			ConversationID string
+			ID             string
+			CreatedAt      time.Time
+		}
+		err := r.db.WithContext(ctx).Raw(`
+			SELECT conversation_id, id, created_at FROM (
+				SELECT conversation_id, id, created_at,
+					ROW_NUMBER() OVER (PARTITION BY conversation_id ORDER BY created_at DESC, id DESC) AS rn
+				FROM messages
+				WHERE conversation_id IN ? AND role = 'user' AND status = ? AND is_internal = 0 AND is_sub_agent = 0
+			) t WHERE rn = 1`, chunk, model.MsgStatusNormal).Scan(&rows).Error
+		if err != nil {
+			return nil, fmt.Errorf("latest user message coords: %w", err)
+		}
+		for _, row := range rows {
+			out[row.ConversationID] = EncodeMessageCursor(row.CreatedAt, row.ID)
+		}
+	}
+	return out, nil
+}
+
+// PreviousUserMessageCoordsBefore 批量取各会话「起点坐标之前」的最后一条同口径 user 消息坐标（编码游标；
+// 不存在则为空串）。starts 为会话 ID → 起点坐标；同毫秒按 (created_at, id) 严格小于。
+func (r *MessageRepo) PreviousUserMessageCoordsBefore(ctx context.Context, starts map[string]MessageCoord) (map[string]string, error) {
+	return r.previousUserMessageCoordsBefore(r.db.WithContext(ctx), starts)
+}
+
+// PreviousUserMessageCoordsBeforeTx 事务内版本（启动迁移 Phase A 用）。
+func (r *MessageRepo) PreviousUserMessageCoordsBeforeTx(tx *gorm.DB, starts map[string]MessageCoord) (map[string]string, error) {
+	return r.previousUserMessageCoordsBefore(tx, starts)
+}
+
+func (r *MessageRepo) previousUserMessageCoordsBefore(q *gorm.DB, starts map[string]MessageCoord) (map[string]string, error) {
+	out := make(map[string]string, len(starts))
+	if len(starts) == 0 {
+		return out, nil
+	}
+	type kv struct {
+		convID string
+		coord  MessageCoord
+	}
+	items := make([]kv, 0, len(starts))
+	for convID, c := range starts {
+		if convID == "" {
+			continue
+		}
+		items = append(items, kv{convID: convID, coord: c})
+		out[convID] = ""
+	}
+	const chunkSize = 100
+	for start := 0; start < len(items); start += chunkSize {
+		end := min(start+chunkSize, len(items))
+		chunk := items[start:end]
+		convIDs := make([]string, 0, len(chunk))
+		var args []any
+		var conds []string
+		for _, it := range chunk {
+			convIDs = append(convIDs, it.convID)
+			conds = append(conds, "(conversation_id = ? AND created_at <= ? AND (created_at < ? OR id < ?))")
+			args = append(args, it.convID, it.coord.Time, it.coord.Time, it.coord.ID)
+		}
+		var rows []struct {
+			ConversationID string
+			ID             string
+			CreatedAt      time.Time
+		}
+		query := fmt.Sprintf(`
+			SELECT conversation_id, id, created_at FROM (
+				SELECT conversation_id, id, created_at,
+					ROW_NUMBER() OVER (PARTITION BY conversation_id ORDER BY created_at DESC, id DESC) AS rn
+				FROM messages
+				WHERE conversation_id IN ? AND role = 'user' AND status = ? AND is_internal = 0 AND is_sub_agent = 0
+					AND (%s)
+			) t WHERE rn = 1`, strings.Join(conds, " OR "))
+		allArgs := append([]any{convIDs, model.MsgStatusNormal}, args...)
+		if err := q.Raw(query, allArgs...).Scan(&rows).Error; err != nil {
+			return nil, fmt.Errorf("previous user message coords before: %w", err)
+		}
+		for _, row := range rows {
+			out[row.ConversationID] = EncodeMessageCursor(row.CreatedAt, row.ID)
+		}
+	}
+	return out, nil
+}
+
+// GetByIDsAnyStatusTx 事务内批量按 ID 查消息（不带 status 过滤）。
+func (r *MessageRepo) GetByIDsAnyStatusTx(tx *gorm.DB, ids []string) (map[string]*model.Message, error) {
+	out := make(map[string]*model.Message, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	var list []model.Message
+	if err := tx.Select(compactionMessageCols).Where("id IN ?", ids).Find(&list).Error; err != nil {
+		return nil, fmt.Errorf("get messages by ids any status (tx): %w", err)
+	}
+	for i := range list {
+		m := list[i]
+		out[m.ID] = &m
+	}
+	return out, nil
+}

@@ -18,6 +18,7 @@ import (
 func getConversationUsage(
 	convRepo *service.ConversationRepo,
 	msgRepo *service.MessageRepo,
+	compRepo *service.ConversationCompactionRepo,
 	costRepo *service.LlmCostRepo,
 	priceRepo *service.LlmPriceRepo,
 	cfg *config.Config,
@@ -46,19 +47,14 @@ func getConversationUsage(
 			}
 		}
 
-		// 窗口起点：最新 user 消息的 session_start_msg_id 对应消息时间；缺失回退到该 user 消息自身。
+		// 窗口起点：最新合法 compaction（through 消息物理存在）的 through 消息时间；无合法 compaction 用零值（整会话成本）。
 		var windowStart time.Time
-		if users, err := msgRepo.ListRecentUserMessages(ctx, convID, 1); err != nil {
-			log.Printf("[conv] usage ListRecentUserMessages error: %v", err)
-		} else if len(users) > 0 {
-			windowStart = users[0].CreatedAt
-			if startID := agent.GetSessionStart(&users[0]); startID != "" {
-				if startMsg, err := msgRepo.GetByIDCols(ctx, startID, "id", "created_at"); err != nil {
-					log.Printf("[conv] usage GetByIDCols error: %v", err)
-				} else if startMsg != nil {
-					windowStart = startMsg.CreatedAt
-				}
-			}
+		if compRepo == nil {
+			log.Printf("[conv] usage compaction repo not configured, falling back to full conversation cost")
+		} else if comp, throughRow, err := compRepo.LatestValid(ctx, convID, msgRepo); err != nil {
+			log.Printf("[conv] usage LatestValid compaction error: %v", err)
+		} else if comp != nil && throughRow != nil {
+			windowStart = throughRow.CreatedAt
 		}
 
 		prices, err := priceRepo.List(ctx)

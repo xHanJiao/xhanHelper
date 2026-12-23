@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -123,9 +124,9 @@ func (r *UserMemoryRepo) ListAllUsersMemoriesPaginated(ctx context.Context, limi
 	return list, err
 }
 
-// ListUpdatedSince 返回 since 之后创建或改写的记忆（事件拼装输入）。
-// updated_at 是「记忆内容变了」的唯一时间信号：创建、Update、BatchUpdateConfirm 都会刷新它；
-// 事件归组本身用 UpdateColumn，不会刷新（否则同一 session 重试会重复进入拼装）。
+// ListUpdatedSince 返回 since 之后创建或改写的记忆（旧查询，保留给其它既有调用/测试）。
+// updated_at 是「记忆内容变了」的唯一时间信号：创建与内容 Update 会刷新它；
+// 确认计数/评分/event_id 回写走 UpdateColumn(s)，不会刷新。新 event_assemble 用 ListChangedAfter。
 func (r *UserMemoryRepo) ListUpdatedSince(ctx context.Context, userID string, since time.Time) ([]model.UserMemory, error) {
 	var list []model.UserMemory
 	err := r.db.WithContext(ctx).
@@ -188,27 +189,102 @@ func (r *UserMemoryRepo) Update(ctx context.Context, id, topic, memoryValue stri
 		}).Error
 }
 
-// BatchUpdateConfirm 批量更新确认计数（口径 B：被当轮新召回且注入最终上下文）
+// BatchUpdateConfirm 批量更新确认计数（口径 B：被当轮新召回且注入最终上下文）。
+// 非内容更新：用 UpdateColumns 避免刷新 updated_at（event_assemble 的水位时间信号只认内容变更）。
 func (r *UserMemoryRepo) BatchUpdateConfirm(ctx context.Context, ids []string) error {
 	if len(ids) == 0 {
 		return nil
 	}
 	return r.db.WithContext(ctx).Model(&model.UserMemory{}).
 		Where("id IN ?", ids).
-		Updates(map[string]interface{}{
+		UpdateColumns(map[string]interface{}{
 			"confirm_count":     gorm.Expr("confirm_count + 1"),
 			"last_confirmed_at": gorm.Expr("CURRENT_TIMESTAMP"),
 		}).Error
 }
 
 // SetRating 设置用户对某条记忆的反馈（0 未评 / 1 有用 / -1 没用）。按 user 归属更新，主键进 Model。
+// 非内容更新：UpdateColumn 不刷新 updated_at。
 func (r *UserMemoryRepo) SetRating(ctx context.Context, userID, id string, rating int) error {
 	if id == "" {
 		return errors.New("memory id 为空")
 	}
 	return r.db.WithContext(ctx).Model(&model.UserMemory{ID: id}).
 		Where("user_id = ?", userID).
-		Update("rating", rating).Error
+		UpdateColumn("rating", rating).Error
+}
+
+// ListChangedAfter 按 (updated_at, id) 游标取内容变更过的记忆（事件拼装输入）。
+//   - t 为零值 / 无已处理游标：不按时间截断，从头按 (updated_at, id) 升序返回；
+//   - ids 为空：更新迟于或等于 t 的行（同时间戳迟到的新行也能查到）；
+//   - ids 非空：updated_at > t 或 (updated_at = t 且 id 不在 ids 内)。
+//
+// 结果按 updated_at ASC, id ASC，单次最多 limit 条（limit<=0 默认 200）。
+func (r *UserMemoryRepo) ListChangedAfter(ctx context.Context, userID string, t time.Time, ids []string, limit int) ([]model.UserMemory, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	q := r.db.WithContext(ctx).Where("user_id = ?", userID)
+	if !t.IsZero() {
+		if len(ids) == 0 {
+			q = q.Where("updated_at >= ?", t)
+		} else {
+			q = q.Where("(updated_at > ? OR (updated_at = ? AND id NOT IN ?))", t, t, ids)
+		}
+	}
+	var list []model.UserMemory
+	if err := q.Order("updated_at ASC, id ASC").Limit(limit).Find(&list).Error; err != nil {
+		return nil, fmt.Errorf("list changed memories after: %w", err)
+	}
+	return list, nil
+}
+
+// MemoryUpdatedAt — 某用户最新记忆更新时间 + 同刻全部记忆 ID（event 水位初始化用）。
+type MemoryUpdatedAt struct {
+	UpdatedAt time.Time
+	IDs       []string
+}
+
+// LatestMemoryUpdatesByUsers 一次查询取各用户 MAX(updated_at) 以及同刻全部记忆 ID（窗口函数，按用户分块）。
+// 无记忆的用户不出现在 map 中。
+func (r *UserMemoryRepo) LatestMemoryUpdatesByUsers(ctx context.Context, userIDs []string) (map[string]MemoryUpdatedAt, error) {
+	return r.latestMemoryUpdatesByUsers(r.db.WithContext(ctx), userIDs)
+}
+
+// LatestMemoryUpdatesByUsersTx 事务内版本（启动迁移 Phase A 用）。
+func (r *UserMemoryRepo) LatestMemoryUpdatesByUsersTx(tx *gorm.DB, userIDs []string) (map[string]MemoryUpdatedAt, error) {
+	return r.latestMemoryUpdatesByUsers(tx, userIDs)
+}
+
+func (r *UserMemoryRepo) latestMemoryUpdatesByUsers(q *gorm.DB, userIDs []string) (map[string]MemoryUpdatedAt, error) {
+	out := make(map[string]MemoryUpdatedAt, len(userIDs))
+	const chunkSize = 200
+	for start := 0; start < len(userIDs); start += chunkSize {
+		end := min(start+chunkSize, len(userIDs))
+		chunk := userIDs[start:end]
+		var rows []struct {
+			UserID    string
+			ID        string
+			UpdatedAt time.Time
+		}
+		err := q.Raw(`
+			SELECT user_id, id, updated_at FROM (
+				SELECT user_id, id, updated_at,
+					RANK() OVER (PARTITION BY user_id ORDER BY updated_at DESC) AS rk
+				FROM user_memories
+				WHERE user_id IN ?
+			) t WHERE rk = 1 ORDER BY user_id ASC, id ASC`, chunk).Scan(&rows).Error
+		if err != nil {
+			return nil, fmt.Errorf("latest memory updates by users: %w", err)
+		}
+		for _, row := range rows {
+			cur := out[row.UserID]
+			cur.UpdatedAt = row.UpdatedAt
+			cur.IDs = append(cur.IDs, row.ID)
+			out[row.UserID] = cur
+		}
+	}
+	return out, nil
 }
 
 // TopicCount — topic + 计数结果

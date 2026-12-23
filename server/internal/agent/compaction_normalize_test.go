@@ -110,13 +110,7 @@ func TestCompactionSummaryInput_AutoAndManualAligned(t *testing.T) {
 	o.systemPromptBuilder = promptbuilder.NewPromptBuilder("base", o.registry, nil, false)
 	seedCompactionConv(t, db, "c-align")
 	// 接上画像/摘要仓库并种数据：若 manual 路径重新拼 stable context，system prompt 断言必须能抓到。
-	if err := db.AutoMigrate(&model.ConversationSummary{}, &model.UserProfileFact{}); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Create(&model.ConversationSummary{
-		ID: "sum-align", UserID: "u1", ConversationID: "c-align",
-		SummaryText: "测试摘要文本", CreatedAt: time.Now(),
-	}).Error; err != nil {
+	if err := db.AutoMigrate(&model.UserProfileFact{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Create(&model.UserProfileFact{
@@ -125,11 +119,8 @@ func TestCompactionSummaryInput_AutoAndManualAligned(t *testing.T) {
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
-	o.summaryRepo = service.NewConversationSummaryRepo(db)
 	o.profileFactRepo = service.NewUserProfileFactRepo(db)
 	o.vectorStore = NewVectorStore()
-	o.summaryAttachCount = 10
-	o.summaryAttachMaxDays = 3
 	t0 := time.Date(2026, 12, 18, 1, 52, 0, 0, time.UTC)
 	u1XML := "<events>旧事件</events><user_query>旧问题</user_query>"
 	u2XML := "<profile>旧画像</profile><events>旧事件</events><user_query>真实问题</user_query>"

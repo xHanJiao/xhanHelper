@@ -33,48 +33,27 @@ const defaultMaxIterations = 8
 const finalRoundPrompt = `[系统] 本轮已达本任务的最大步数限制，请不要再调用任何工具，直接输出最终回复。
 第一句给结论；如仍有未完成的部分，用一行说明。不要罗列过程。`
 
-// WindowResult 是扩张窗口计算的结果，描述本次请求的窗口大小和 session 状态。
-type WindowResult struct {
-	Size              int    // 本次窗口轮数
-	IsNewSession      bool   // 本条消息开启了新 session
-	SkipHistory       bool   // 新窗口首条不重放旧消息（Size 仍记录，供下一条窗口扩张）
-	SessionStartMsgID string // 当前 session 的起始消息 ID（新 session 为空，orchestrator 用本条 msgID 填充）
-	PrevUserXML       string // 上一条 user 消息的 XMLContext（资源区增量来源，空=无上一条）
-	// PrevEventXML 上一条 user 消息的 XMLContext（事件层专用）。
-	// 资源区在新 session 会重置（PrevUserXML 置空），但事件的粘滞/跨窗口延续要跨 session 读取，
-	// 所以单独保留一份（设计 §6.10）。
-	PrevEventXML string
-}
-
 // RunRequest — Orchestrator 输入
 type RunRequest struct {
 	UserID             string
 	ConversationID     string
 	Messages           []llm.Message
 	DeepMode           bool
-	UserMessageContent string   // 本轮用户原文（嵌入 / 检索 / prompt 共用）
-	RawUserMessage     string   // 本轮用户原文（embedding 与事件注入优先用它）
-	AgentSystemPrompt  string   // 为空则用默认
-	AgentID            string   // 关联的智能体 ID
-	SkipRetrieval      bool     // 跳过记忆检索（短输入等场景）
-	Temperature        *float64 // LLM 采样温度，nil 用配置默认
-	MaxTokens          *int     // LLM 最大输出 token，nil 用配置默认
-	MaxIterations      int      // ReAct 最大轮次，0 用配置默认
-	Thinking           *bool    // 思考模式：nil=不传，true=开启，false=关闭
-	Window             WindowResult
+	UserMessageContent string       // 本轮用户原文（嵌入 / 检索 / prompt 共用）
+	RawUserMessage     string       // 本轮用户原文（embedding 与事件注入优先用它）
+	AgentSystemPrompt  string       // 为空则用默认
+	AgentID            string       // 关联的智能体 ID
+	SkipRetrieval      bool         // 跳过记忆检索（短输入等场景）
+	Temperature        *float64     // LLM 采样温度，nil 用配置默认
+	MaxTokens          *int         // LLM 最大输出 token，nil 用配置默认
+	MaxIterations      int          // ReAct 最大轮次，0 用配置默认
+	Thinking           *bool        // 思考模式：nil=不传，true=开启，false=关闭
 	ClientTools        []ClientTool // 客户端（Mac App）上报的本地 MCP 工具，可为空
 	Mode               string       // 会话模式：ConvModeWork（默认）| ConvModePlan（只读）
 	ModeNotice         string       // 模式提示（注入当前 user 消息 XMLContext 的 notice 块，仅 LLM 可见，用户不可见）
 	BriefAnswer        bool         // 本轮要求精简回答（注入 system prompt 的输出长度约束，≤500 字）
 	VoiceMode          bool         // 本轮是语音对话（注入口语化/短回答约束，回答会被朗读）
 	VerifyEnabled      *bool        // 响应检验开关覆盖：nil=跟随全局配置，true/false=强制覆盖
-
-	// 资源区方案：上一条 user 消息的 XMLContext（增量资源区来源，零额外 DB 读）。
-	// 历史消息不再重放完整 XML；注入资源收敛到当前消息的公共资源区。
-	PreviousUserXMLContext string
-
-	// PrevZonePackets 在 Run 内从 Window.PrevEventXML 解析一次，供资源区复用（避免同一条 XML 解析两遍）。
-	PrevZonePackets []retrieval.ContextPacket
 
 	// CompactionCheckpoint 本轮历史已加载 compaction checkpoint（controller 按 LoadHistory 结果传入）。
 	CompactionCheckpoint bool
@@ -89,11 +68,6 @@ type RunRequest struct {
 	// PinnedEventIDs — 用户 event.enable 关注的事件（Conversation.Extra.EventFocus.Enabled）。
 	// 每轮无条件 full 注入；权威来源只在这里，不从上一轮 XML 推断。
 	PinnedEventIDs []string
-
-	// RecentUserMessages 无 compaction 断档新窗口首条由 ReduceRecentRounds 压缩的最近对话，
-	// 时间正序的 user / assistant 交替序列（assistant 仅最终文本回复，不含 tool call）。
-	// 渲染后注入当前 user XML 顶层 <recent> 块（envelope_v=1 冻结重放）。
-	RecentUserMessages []model.Message
 
 	// UserImages — 本轮用户消息携带的图片（已解析为 Files API file_id）
 	UserImages []llm.ImageRef
@@ -201,7 +175,7 @@ type Orchestrator struct {
 	contextWindow               int // 弱模型上下文窗口 token 上限
 	strongContextWindow         int // 强模型上下文窗口 token 上限
 	maxConcurrency              int
-	onChatEnd                   func(userID, convID, userMsgID string)
+	onChatEnd                   func(userID, convID string)
 	verifyEnabled               bool
 	verifyMaxRetries            int
 	verifyModel                 string   // "flash" | "pro"
@@ -214,14 +188,13 @@ type Orchestrator struct {
 	clientToolTimeout           time.Duration
 	subAgentMaxIterations       int
 	subAgentTimeout             time.Duration
-	subAgentCompactionThreshold int             // worker 续跑前同步压缩阈值（<=0 回退主 compactionThreshold）
-	subAgentReasoningEffort     string          // 通用 worker thinking 档位（none|low|high|max，空值按默认 low）；角色 worker 不继承
-	subAgentMaxIterationsLimit  int             // task/role 预算硬上限（max_iterations）
-	subAgentTimeoutLimit        int             // task/role 预算硬上限（timeout_seconds）
-	workerRoleRepo              workerRoleStore // worker 角色查询（主循环清单 + task role 解析）
-	subAgentCleanupTimeout      time.Duration   // 子任务结束标签清理单 tab 超时，默认 10s
-	subAgentLocks               sync.Map        // 子会话执行互斥（按 convID，续跑串行化防并发写乱序）
-	summaryRepo                 *service.ConversationSummaryRepo
+	subAgentCompactionThreshold int                       // worker 续跑前同步压缩阈值（<=0 回退主 compactionThreshold）
+	subAgentReasoningEffort     string                    // 通用 worker thinking 档位（none|low|high|max，空值按默认 low）；角色 worker 不继承
+	subAgentMaxIterationsLimit  int                       // task/role 预算硬上限（max_iterations）
+	subAgentTimeoutLimit        int                       // task/role 预算硬上限（timeout_seconds）
+	workerRoleRepo              workerRoleStore           // worker 角色查询（主循环清单 + task role 解析）
+	subAgentCleanupTimeout      time.Duration             // 子任务结束标签清理单 tab 超时，默认 10s
+	subAgentLocks               sync.Map                  // 子会话执行互斥（按 convID，续跑串行化防并发写乱序）
 	memRepo                     *service.UserMemoryRepo   // 记忆 confirm_count 计数（口径 B，见 buildUserMessage）
 	contextRetriever            *ctxflow.ContextRetriever // 上下文检索
 	contextFormatter            ctxflow.ContextFormatter  // 上下文格式化（接口）
@@ -243,12 +216,6 @@ type Orchestrator struct {
 	compactionFailMu            sync.Mutex
 	compactionFailUntil         map[string]time.Time
 	compactionFailCooldown      time.Duration // 自动压缩失败冷却；<=0 用默认 10 分钟
-
-	// 摘要附着控制
-	summaryAttachCount    int
-	summaryAttachMaxDays  int
-	summaryDedupThreshold float64
-	recentMaxChars        int // <recent> 单条截断字数（rune）；0=默认 2000，<0 不裁剪
 
 	// 公共资源区控制
 	resourceZoneEnabled bool
@@ -274,34 +241,29 @@ type OrchestratorConfig struct {
 	ContextWindow                     int // 弱模型上下文窗口 token 上限（UI 展示用，0=未配置）
 	StrongContextWindow               int // 强模型上下文窗口 token 上限
 	ToolMaxConcurrency                int
-	OnChatEnd                         func(userID, convID, userMsgID string)
+	OnChatEnd                         func(userID, convID string)
 	VerifyEnabled                     bool
 	VerifyMaxRetries                  int
-	VerifyModel                       string            // "flash" | "pro"，默认 flash
-	ToolExcludes                      []string          // 对 LLM 隐藏的工具名列表（控 token 成本）
-	SubAgentOnlyClientTools           []string          // work 模式下对主循环隐藏的客户端工具组，默认空 = 不限制（2026-12-02 起 fs / shell 也回主循环）；plan 模式仍固定放行 fs 只读三函数
-	DebugPersistJSON                  bool              // 是否持久化完整 LLM 请求 JSON（异步限频写入，配 debug_json 控制频率与保留）
-	DebugJSONSink                     DebugJSONSink     // request_json 异步落库 sink，DebugPersistJSON 开启时必填
-	ClientBridge                      *ClientToolBridge // 客户端工具桥（客户端工具调用的 pending 路由）
-	ClientToolTimeoutSecs             int               // 客户端工具执行超时秒数，默认 240
-	SubAgentMaxIterations             int               // 子 agent 最大轮次（含强制收敛轮），默认 15（14 轮工具 + 1 轮强制收敛）
-	SubAgentTimeoutSecs               int               // 子 agent 执行超时秒数，默认 300（真实预算）
-	SubAgentCompactionThresholdTokens int               // worker 续跑前同步压缩阈值，默认 50000
-	SubAgentReasoningEffort           string            // 通用 worker thinking 档位：none|low|high|max，空值默认 low；主循环不读取
-	SubAgentMaxIterationsLimit        int               // task/role max_iterations 硬上限（默认 40）
-	SubAgentTimeoutSecondsLimit       int               // task/role timeout_seconds 硬上限（默认 1800）
-	WorkerRoleRepo                    workerRoleStore   // worker 角色查询（必需；生产为 *service.WorkerRoleRepo）
-	SummaryRepo                       *service.ConversationSummaryRepo
+	VerifyModel                       string                         // "flash" | "pro"，默认 flash
+	ToolExcludes                      []string                       // 对 LLM 隐藏的工具名列表（控 token 成本）
+	SubAgentOnlyClientTools           []string                       // work 模式下对主循环隐藏的客户端工具组，默认空 = 不限制（2026-12-02 起 fs / shell 也回主循环）；plan 模式仍固定放行 fs 只读三函数
+	DebugPersistJSON                  bool                           // 是否持久化完整 LLM 请求 JSON（异步限频写入，配 debug_json 控制频率与保留）
+	DebugJSONSink                     DebugJSONSink                  // request_json 异步落库 sink，DebugPersistJSON 开启时必填
+	ClientBridge                      *ClientToolBridge              // 客户端工具桥（客户端工具调用的 pending 路由）
+	ClientToolTimeoutSecs             int                            // 客户端工具执行超时秒数，默认 240
+	SubAgentMaxIterations             int                            // 子 agent 最大轮次（含强制收敛轮），默认 15（14 轮工具 + 1 轮强制收敛）
+	SubAgentTimeoutSecs               int                            // 子 agent 执行超时秒数，默认 300（真实预算）
+	SubAgentCompactionThresholdTokens int                            // worker 续跑前同步压缩阈值，默认 50000
+	SubAgentReasoningEffort           string                         // 通用 worker thinking 档位：none|low|high|max，空值默认 low；主循环不读取
+	SubAgentMaxIterationsLimit        int                            // task/role max_iterations 硬上限（默认 40）
+	SubAgentTimeoutSecondsLimit       int                            // task/role timeout_seconds 硬上限（默认 1800）
+	WorkerRoleRepo                    workerRoleStore                // worker 角色查询（必需；生产为 *service.WorkerRoleRepo）
 	MemRepo                           *service.UserMemoryRepo        // 记忆 confirm_count 计数（可选；nil = 不计数）
 	ContextRetriever                  *ctxflow.ContextRetriever      // 上下文检索
 	ContextFormatter                  ctxflow.ContextFormatter       // 上下文格式化
 	EventLister                       EventLister                    // 事件全量列表（短输入/检索失败兜底）
 	EventResources                    EventResourceLoader            // 默认事件资源 + pinned 记忆（可选）
 	ResourceProvider                  promptbuilder.ResourceProvider // 系统提示资源 provider（可选）
-	SummaryAttachCount                int                            // 摘要附着条数上限，默认 10
-	SummaryAttachMaxDays              int                            // 摘要附着时间窗口（天），默认 3
-	SummaryDedupThreshold             float64                        // 摘要附着去重阈值，默认 0.85
-	RecentMaxChars                    int                            // <recent> 单条消息截断字数（rune）；0=默认 2000，<0 不裁剪
 	ResourceZoneEnabled               bool                           // 公共资源区开关
 	ResourceZoneBudget                int                            // 资源区总预算帽（chars）
 	ResourceZoneBudgets               ctxflow.ZoneBudgets            // 资源区每类型预算（chars）
@@ -359,9 +321,6 @@ func New(cfg *OrchestratorConfig) *Orchestrator {
 	if cfg.CompactionResourceExtraMaxChars == 0 {
 		cfg.CompactionResourceExtraMaxChars = 50000
 	}
-	if cfg.RecentMaxChars == 0 {
-		cfg.RecentMaxChars = config.ChatDefaultRecentMaxChars
-	}
 	if cfg.EventResources == nil {
 		if l, ok := cfg.EventLister.(EventResourceLoader); ok {
 			cfg.EventResources = l
@@ -409,17 +368,12 @@ func New(cfg *OrchestratorConfig) *Orchestrator {
 		subAgentTimeoutLimit:        cfg.SubAgentTimeoutSecondsLimit,
 		workerRoleRepo:              cfg.WorkerRoleRepo,
 		subAgentCleanupTimeout:      10 * time.Second,
-		summaryRepo:                 cfg.SummaryRepo,
 		memRepo:                     cfg.MemRepo,
 		contextRetriever:            cfg.ContextRetriever,
 		contextFormatter:            cfg.ContextFormatter,
 		eventLister:                 cfg.EventLister,
 		eventResources:              cfg.EventResources,
 		resourceProvider:            cfg.ResourceProvider,
-		summaryAttachCount:          cfg.SummaryAttachCount,
-		summaryAttachMaxDays:        cfg.SummaryAttachMaxDays,
-		summaryDedupThreshold:       cfg.SummaryDedupThreshold,
-		recentMaxChars:              cfg.RecentMaxChars,
 		resourceZoneEnabled:         cfg.ResourceZoneEnabled,
 		resourceZoneBudget:          cfg.ResourceZoneBudget,
 		resourceZoneBudgets:         cfg.ResourceZoneBudgets,
@@ -471,12 +425,7 @@ func (o *Orchestrator) Run(ctx context.Context, req *RunRequest) (<-chan *llm.St
 		return nil, fmt.Errorf("conversation id is required")
 	}
 
-	// 资源区增量来源：上一条 user 消息的 XMLContext（computeWindowSize 已查，零额外 DB 读）
-	req.PreviousUserXMLContext = req.Window.PrevUserXML
-	// 同一条 XML 只解析一次，资源区在字符串相同时直接复用。
-	if req.Window.PrevEventXML != "" {
-		req.PrevZonePackets = ctxflow.ParseResourceZone(req.Window.PrevEventXML)
-	}
+	// 资源区不再依赖上一条 user XML：从 checkpoint resource_extra + 历史 message extra 推导。
 
 	var queryVec []float64
 	if o.embedder != nil && !req.SkipRetrieval {

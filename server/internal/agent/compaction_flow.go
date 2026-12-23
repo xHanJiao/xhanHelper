@@ -101,8 +101,7 @@ func (o *Orchestrator) manualCompactionPromptAndTools(ctx context.Context, userI
 // [新 checkpoint] + 当前轮原始内存消息，返回 true 让调用方重发一次（不递归）。
 func (o *Orchestrator) recoverMainOverflow(ctx context.Context, req *RunRequest, state *reactState, systemPrompt string, client llm.LLMClient) bool {
 	// 无 compaction 的 SkipHistory 首条不压旧上下文；已加载 checkpoint（甚至断档新 session）允许同步压缩重试。
-	if o.compRepo == nil || o.subMsgRepo == nil || state == nil || state.overflowRetries > 0 ||
-		(req.Window.SkipHistory && !req.CompactionCheckpoint) {
+	if o.compRepo == nil || o.subMsgRepo == nil || state == nil || state.overflowRetries > 0 {
 		return false
 	}
 	state.overflowRetries++
@@ -159,13 +158,16 @@ func (o *Orchestrator) recoverMainOverflow(ctx context.Context, req *RunRequest,
 	currentTurn := append([]llm.Message(nil), state.msgs[state.turnStartIdx:]...)
 	// 有历史可压：重载 checkpoint + （through 之后、当前轮之前的尾部消息，防异常非安全边界残留丢失）+ 当前轮内存消息。
 	// 若本次没有产生新 compaction（如首轮/当前轮自身过大），保留原 state.msgs 仅对本次重试做降级。
-	loaded, lerr := o.LoadHistory(ctx, HistoryLoadInput{
-		ConvID:       req.ConversationID,
-		SkipHistory:  req.Window.SkipHistory,
-		WindowRounds: req.Window.Size,
-	})
+	loaded, lerr := o.LoadHistory(ctx, HistoryLoadInput{ConvID: req.ConversationID})
 	if lerr != nil {
 		log.Printf("[compaction] overflow reload failed: conv=%s err=%v", req.ConversationID, lerr)
+	}
+	if lerr == nil && loaded.Compaction != nil {
+		if loaded.Compaction.ResourceExtra != nil {
+			req.CompactionResourceExtra = *loaded.Compaction.ResourceExtra
+		} else {
+			req.CompactionResourceExtra = ""
+		}
 	}
 	if lerr == nil && len(loaded.Messages) > 0 && strings.HasPrefix(loaded.Messages[0].Content, checkpointOpenTag) {
 		prefix := []llm.Message{loaded.Messages[0]}

@@ -61,20 +61,28 @@ type VectorConfig struct {
 
 // ChatConfig — 对话配置
 type ChatConfig struct {
-	HistoryRounds           int      `yaml:"history_rounds"`             // 加载历史消息轮数，默认 10
-	RecentUserMsgs          int      `yaml:"recent_user_msgs"`           // 新窗口注入资源区的最近轮数（user + AI 最终回复），默认 3
-	RecentMaxChars          int      `yaml:"recent_max_chars"`           // <recent> 单条消息截断字数（rune）；0=默认 2000，<0 不裁剪
-	MaxWindowRounds         int      `yaml:"max_window_rounds"`          // 扩张窗口上限，默认 100
-	SessionGapMinutes       int      `yaml:"session_gap_minutes"`        // session 间隔阈值（分钟），默认 30；超过则重置窗口并触发 session_end 提取
-	SummaryAttachCount      int      `yaml:"summary_attach_count"`       // 摘要附着条数上限，默认 1
-	SummaryAttachMaxDays    int      `yaml:"summary_attach_max_days"`    // 摘要附着时间窗口（天），默认 3
-	SummaryDedupThreshold   float64  `yaml:"summary_dedup_threshold"`    // 摘要附着去重余弦相似度阈值（相邻摘要更相似则丢弃较旧者），默认 0.85
+	// IdlePostprocessMinutes — 会话空闲后处理防抖时长（分钟），默认 30。
+	// 未配置（<=0）时回退旧 session_gap_minutes（>0 时打一次 deprecated 日志），否则 30。
+	IdlePostprocessMinutes int `yaml:"idle_postprocess_minutes"`
+	// Deprecated: 旧 session 间隔键，仅作为 idle_postprocess_minutes 的兼容回退，不再新写。
+	SessionGapMinutes int `yaml:"session_gap_minutes"`
+	// Deprecated: 历史窗口/摘要附着键（不再读取；保留字段与配置解析兼容旧 config.yaml）。
+	HistoryRounds           int      `yaml:"history_rounds"`
+	RecentUserMsgs          int      `yaml:"recent_user_msgs"`
+	RecentMaxChars          int      `yaml:"recent_max_chars"`
+	MaxWindowRounds         int      `yaml:"max_window_rounds"`
+	SummaryAttachCount      int      `yaml:"summary_attach_count"`
+	SummaryAttachMaxDays    int      `yaml:"summary_attach_max_days"`
+	SummaryDedupThreshold   float64  `yaml:"summary_dedup_threshold"`
 	ToolExcludes            []string `yaml:"tool_excludes"`              // 对 LLM 隐藏的工具名列表（控 token 成本），默认空
 	SubAgentOnlyClientTools []string `yaml:"subagent_only_client_tools"` // 对主循环隐藏的客户端工具组（plan/work 共用同一工具集，开关对两者同样生效）；P3 起主循环固定 fs 只读 + shell.run + browser.list_tabs。填 [fs, shell] 可进一步隐藏
 	ImageReplayRounds       int      `yaml:"image_replay_rounds"`        // 历史消息重放图片的最近轮数，默认 10（图片 token 烧钱，不随文本缓存复用）
 }
 
-// ChatDefaultRecentMaxChars — <recent> 单条消息默认截断字数（rune）。
+// ChatDefaultIdlePostprocessMinutes — 会话空闲后处理默认防抖时长（分钟）。
+const ChatDefaultIdlePostprocessMinutes = 30
+
+// ChatDefaultRecentMaxChars — Deprecated: 旧 <recent> 单条消息默认截断字数（保留常量供旧配置默认填充兼容）。
 const ChatDefaultRecentMaxChars = 2000
 
 // ArchiveConfig — 会话自动归档配置
@@ -721,6 +729,9 @@ func merge(dst, src *Config) {
 	if src.Chat.MaxWindowRounds != 0 {
 		dst.Chat.MaxWindowRounds = src.Chat.MaxWindowRounds
 	}
+	if src.Chat.IdlePostprocessMinutes != 0 {
+		dst.Chat.IdlePostprocessMinutes = src.Chat.IdlePostprocessMinutes
+	}
 	if src.Chat.SessionGapMinutes != 0 {
 		dst.Chat.SessionGapMinutes = src.Chat.SessionGapMinutes
 	}
@@ -1207,6 +1218,20 @@ func validate(cfg *Config) error {
 	if cfg.LLM.ExtractMsgLimit == 0 {
 		cfg.LLM.ExtractMsgLimit = 50
 	}
+	// 会话空闲后处理防抖：先判回退（idle_postprocess_minutes > 0 优先；否则旧 session_gap_minutes > 0 回退并打一次
+	// deprecated 日志；否则默认 30），两个字段的默认值填充都放在回退判断之后（默认值不触发 deprecated 日志）。
+	if cfg.Chat.IdlePostprocessMinutes <= 0 {
+		if cfg.Chat.SessionGapMinutes > 0 {
+			cfg.Chat.IdlePostprocessMinutes = cfg.Chat.SessionGapMinutes
+			log.Printf("[config] chat.session_gap_minutes is deprecated; falling back to %d minutes, please configure chat.idle_postprocess_minutes",
+				cfg.Chat.SessionGapMinutes)
+		} else {
+			cfg.Chat.IdlePostprocessMinutes = ChatDefaultIdlePostprocessMinutes
+		}
+	}
+	if cfg.Chat.SessionGapMinutes <= 0 {
+		cfg.Chat.SessionGapMinutes = ChatDefaultIdlePostprocessMinutes
+	}
 	if cfg.Chat.HistoryRounds == 0 {
 		cfg.Chat.HistoryRounds = 10
 	}
@@ -1218,9 +1243,6 @@ func validate(cfg *Config) error {
 	}
 	if cfg.Chat.MaxWindowRounds == 0 {
 		cfg.Chat.MaxWindowRounds = 100
-	}
-	if cfg.Chat.SessionGapMinutes == 0 {
-		cfg.Chat.SessionGapMinutes = 30
 	}
 	if cfg.Chat.SummaryAttachCount == 0 {
 		cfg.Chat.SummaryAttachCount = 1

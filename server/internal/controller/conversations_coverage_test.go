@@ -84,9 +84,9 @@ func TestConversationHandlers_NonOwnerGuard(t *testing.T) {
 		{"delete", deleteConversation(convRepo, nil), http.MethodDelete, "", params},
 		{"restore", restoreConversation(convRepo), http.MethodPost, "", params},
 		{"mode", updateConversationMode(convRepo), http.MethodPatch, `{"mode":"plan"}`, params},
-		{"ephemeral", updateConversationEphemeral(convRepo, func(string, string, string) {}), http.MethodPatch, `{"ephemeral":false}`, params},
+		{"ephemeral", updateConversationEphemeral(convRepo, func(string, string) {}), http.MethodPatch, `{"ephemeral":false}`, params},
 		{"plan", getConversationPlan(convRepo, nil), http.MethodGet, "", params},
-		{"usage", getConversationUsage(convRepo, nil, nil, nil, nil), http.MethodGet, "", params},
+		{"usage", getConversationUsage(convRepo, nil, nil, nil, nil, nil), http.MethodGet, "", params},
 		{"messages-cursor", getMessagesCursor(nil, convRepo, nil, nil), http.MethodGet, "", params},
 		{"delete-message", deleteMessage(nil, convRepo), http.MethodDelete, "", params},
 	}
@@ -443,11 +443,11 @@ func TestConversationHandlers_DBErrorBranches(t *testing.T) {
 		failConversationWrites(db, "cov:fail_ephemeral")
 		logs := captureCtrlLog(t)
 		c, w := newCtrlContext(http.MethodPatch, "/api/conversations/conv-eph/ephemeral", `{"ephemeral":true}`, gin.Params{{Key: "id", Value: "conv-eph"}})
-		updateConversationEphemeral(service.NewConversationRepo(db), func(string, string, string) {})(c)
+		updateConversationEphemeral(service.NewConversationRepo(db), func(string, string) {})(c)
 		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "update ephemeral failed") {
 			t.Fatalf("无痕切换失败应 500, got %d %s", w.Code, w.Body.String())
 		}
-		if !strings.Contains(logs.String(), "SetEphemeral error") {
+		if !strings.Contains(logs.String(), "UpdateEphemeral error") {
 			t.Fatalf("失败应留痕, got:\n%s", logs.String())
 		}
 	})
@@ -477,7 +477,7 @@ var ephemeralModels = []any{
 	&model.Conversation{}, &model.Message{}, &model.ConversationSummary{},
 	&model.ConversationPlan{}, &model.MessageShare{}, &model.Artifact{},
 	&model.DelayedTask{}, &model.UserMemory{}, &model.Embedding{},
-	&model.EmbeddingChunk{}, &model.ContentVersion{}, &model.RawContent{}, &model.ConversationCompaction{},
+	&model.EmbeddingChunk{}, &model.ContentVersion{}, &model.RawContent{}, &model.ConversationCompaction{}, &model.PostProcessState{},
 }
 
 func newCtrlDestroyer(db *gorm.DB) *agent.EphemeralDestroyer {
@@ -633,23 +633,29 @@ func TestConversationHistory_EdgeBranches(t *testing.T) {
 func TestGetConversationUsage_DegradeBranches(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
-	setup := func(t *testing.T) (*gorm.DB, *service.ConversationRepo, *service.MessageRepo, *service.LlmCostRepo, *service.LlmPriceRepo) {
+	setup := func(t *testing.T) (*gorm.DB, *service.ConversationRepo, *service.MessageRepo, *service.ConversationCompactionRepo, *service.LlmCostRepo, *service.LlmPriceRepo) {
 		t.Helper()
-		db := newCtrlTestDB(t, &model.Conversation{}, &model.Message{}, &model.LlmCostDetail{}, &model.LlmModelPrice{})
+		db := newCtrlTestDB(t, &model.Conversation{}, &model.Message{}, &model.ConversationCompaction{}, &model.LlmCostDetail{}, &model.LlmModelPrice{})
 		seedCtrlConversation(t, db, "usage-conv", "u1", "")
-		return db, service.NewConversationRepo(db), service.NewMessageRepo(db), service.NewLlmCostRepo(db), service.NewLlmPriceRepo(db)
+		return db, service.NewConversationRepo(db), service.NewMessageRepo(db), service.NewConversationCompactionRepo(db), service.NewLlmCostRepo(db), service.NewLlmPriceRepo(db)
 	}
-	call := func(convRepo *service.ConversationRepo, msgRepo *service.MessageRepo,
+	call := func(convRepo *service.ConversationRepo, msgRepo *service.MessageRepo, compRepo *service.ConversationCompactionRepo,
 		costRepo *service.LlmCostRepo, priceRepo *service.LlmPriceRepo) (*gin.Context, int, string) {
 		c, w := newCtrlContext(http.MethodGet, "/api/conversations/usage-conv/usage", "", gin.Params{{Key: "id", Value: "usage-conv"}})
-		getConversationUsage(convRepo, msgRepo, costRepo, priceRepo, nil)(c)
+		getConversationUsage(convRepo, msgRepo, compRepo, costRepo, priceRepo, nil)(c)
 		return c, w.Code, w.Body.String()
 	}
 
 	t.Run("message queries degrade", func(t *testing.T) {
-		db, convRepo, msgRepo, costRepo, priceRepo := setup(t)
+		db, convRepo, msgRepo, compRepo, costRepo, priceRepo := setup(t)
 		if err := db.Create(&model.Message{ID: "m1", UserID: "u1", ConversationID: "usage-conv", Role: "user", Content: "hi"}).Error; err != nil {
 			t.Fatalf("seed msg: %v", err)
+		}
+		if err := compRepo.Create(context.Background(), &model.ConversationCompaction{
+			ID: "cmp-deg", ConversationID: "usage-conv", Summary: "s", ThroughMsgID: "m1",
+			TriggerMode: model.CompactionTriggerAuto, Model: "m",
+		}); err != nil {
+			t.Fatalf("seed compaction: %v", err)
 		}
 		db.Callback().Query().Before("gorm:query").Register("cov:fail_messages", func(tx *gorm.DB) {
 			if tx.Statement.Table == "messages" {
@@ -657,49 +663,47 @@ func TestGetConversationUsage_DegradeBranches(t *testing.T) {
 			}
 		})
 		logs := captureCtrlLog(t)
-		_, code, body := call(convRepo, msgRepo, costRepo, priceRepo)
+		_, code, body := call(convRepo, msgRepo, compRepo, costRepo, priceRepo)
 		if code != http.StatusOK {
 			t.Fatalf("消息查询失败应降级为 200, got %d %s", code, body)
 		}
 		if !strings.Contains(logs.String(), "usage ListByConversationRecent error") ||
-			!strings.Contains(logs.String(), "usage ListRecentUserMessages error") {
+			!strings.Contains(logs.String(), "usage LatestValid compaction error") {
 			t.Fatalf("降级应留痕, got:\n%s", logs.String())
 		}
 	})
 
-	t.Run("session start lookup degrades", func(t *testing.T) {
-		db, convRepo, msgRepo, costRepo, priceRepo := setup(t)
-		userExtra := `{"session_start_msg_id":"m-start"}`
-		msgs := []model.Message{
-			{ID: "m-start", UserID: "u1", ConversationID: "usage-conv", Role: "user", Content: "start"},
-			{ID: "m-user", UserID: "u1", ConversationID: "usage-conv", Role: "user", Content: "hi", Extra: &userExtra},
-		}
-		for i := range msgs {
-			if err := db.Create(&msgs[i]).Error; err != nil {
-				t.Fatalf("seed msg: %v", err)
-			}
-		}
-		queries := 0
-		db.Callback().Query().Before("gorm:query").Register("cov:fail_get_by_id", func(tx *gorm.DB) {
-			if tx.Statement.Table == "messages" {
-				queries++
-				if queries == 3 {
-					tx.AddError(errors.New("forced get by id failure"))
-				}
+	t.Run("compaction lookup error degrades", func(t *testing.T) {
+		db, convRepo, msgRepo, compRepo, costRepo, priceRepo := setup(t)
+		db.Callback().Query().Before("gorm:query").Register("cov:fail_compactions", func(tx *gorm.DB) {
+			if tx.Statement.Table == "conversation_compactions" {
+				tx.AddError(errors.New("forced compactions failure"))
 			}
 		})
 		logs := captureCtrlLog(t)
-		_, code, body := call(convRepo, msgRepo, costRepo, priceRepo)
+		_, code, body := call(convRepo, msgRepo, compRepo, costRepo, priceRepo)
 		if code != http.StatusOK {
 			t.Fatalf("起点查询失败应降级为 200, got %d %s", code, body)
 		}
-		if !strings.Contains(logs.String(), "usage GetByIDCols error") {
+		if !strings.Contains(logs.String(), "usage LatestValid compaction error") {
 			t.Fatalf("降级应留痕, got:\n%s", logs.String())
+		}
+	})
+
+	t.Run("nil compaction repo degrades to full conversation cost", func(t *testing.T) {
+		_, convRepo, msgRepo, _, costRepo, priceRepo := setup(t)
+		logs := captureCtrlLog(t)
+		_, code, body := call(convRepo, msgRepo, nil, costRepo, priceRepo)
+		if code != http.StatusOK {
+			t.Fatalf("nil compRepo 应降级 200, got %d %s", code, body)
+		}
+		if !strings.Contains(logs.String(), "compaction repo not configured") {
+			t.Fatalf("nil compRepo 应留痕, got:\n%s", logs.String())
 		}
 	})
 
 	t.Run("skips messages without usage", func(t *testing.T) {
-		db, convRepo, msgRepo, costRepo, priceRepo := setup(t)
+		db, convRepo, msgRepo, compRepo, costRepo, priceRepo := setup(t)
 		usageExtra := `{"usage":{"prompt_tokens":12345}}`
 		base := time.Now().Add(-3 * time.Minute)
 		msgs := []model.Message{
@@ -712,7 +716,7 @@ func TestGetConversationUsage_DegradeBranches(t *testing.T) {
 				t.Fatalf("seed msg: %v", err)
 			}
 		}
-		_, code, body := call(convRepo, msgRepo, costRepo, priceRepo)
+		_, code, body := call(convRepo, msgRepo, compRepo, costRepo, priceRepo)
 		if code != http.StatusOK {
 			t.Fatalf("status=%d body=%s", code, body)
 		}
@@ -730,14 +734,14 @@ func TestGetConversationUsage_DegradeBranches(t *testing.T) {
 	})
 
 	t.Run("price list error", func(t *testing.T) {
-		db, convRepo, msgRepo, costRepo, priceRepo := setup(t)
+		db, convRepo, msgRepo, compRepo, costRepo, priceRepo := setup(t)
 		db.Callback().Query().Before("gorm:query").Register("cov:fail_prices", func(tx *gorm.DB) {
 			if tx.Statement.Table == "llm_model_prices" {
 				tx.AddError(errors.New("forced prices failure"))
 			}
 		})
 		logs := captureCtrlLog(t)
-		_, code, body := call(convRepo, msgRepo, costRepo, priceRepo)
+		_, code, body := call(convRepo, msgRepo, compRepo, costRepo, priceRepo)
 		if code != http.StatusInternalServerError || !strings.Contains(body, "query model prices failed") {
 			t.Fatalf("价格查询失败应 500, got %d %s", code, body)
 		}
@@ -747,14 +751,14 @@ func TestGetConversationUsage_DegradeBranches(t *testing.T) {
 	})
 
 	t.Run("conversation cost error", func(t *testing.T) {
-		db, convRepo, msgRepo, costRepo, priceRepo := setup(t)
+		db, convRepo, msgRepo, compRepo, costRepo, priceRepo := setup(t)
 		db.Callback().Row().Before("gorm:row").Register("cov:fail_cost", func(tx *gorm.DB) {
 			if tx.Statement.Table == "llm_cost_details" {
 				tx.AddError(errors.New("forced cost failure"))
 			}
 		})
 		logs := captureCtrlLog(t)
-		_, code, body := call(convRepo, msgRepo, costRepo, priceRepo)
+		_, code, body := call(convRepo, msgRepo, compRepo, costRepo, priceRepo)
 		if code != http.StatusInternalServerError || !strings.Contains(body, "query conversation cost failed") {
 			t.Fatalf("成本查询失败应 500, got %d %s", code, body)
 		}
@@ -764,7 +768,7 @@ func TestGetConversationUsage_DegradeBranches(t *testing.T) {
 	})
 
 	t.Run("sub conversation ids error degrades", func(t *testing.T) {
-		db, convRepo, msgRepo, costRepo, priceRepo := setup(t)
+		db, convRepo, msgRepo, compRepo, costRepo, priceRepo := setup(t)
 		queries := 0
 		db.Callback().Query().Before("gorm:query").Register("cov:fail_sub_ids", func(tx *gorm.DB) {
 			if tx.Statement.Table == "conversations" {
@@ -775,7 +779,7 @@ func TestGetConversationUsage_DegradeBranches(t *testing.T) {
 			}
 		})
 		logs := captureCtrlLog(t)
-		_, code, body := call(convRepo, msgRepo, costRepo, priceRepo)
+		_, code, body := call(convRepo, msgRepo, compRepo, costRepo, priceRepo)
 		if code != http.StatusOK {
 			t.Fatalf("子会话查询失败应降级为 200, got %d %s", code, body)
 		}
@@ -785,7 +789,7 @@ func TestGetConversationUsage_DegradeBranches(t *testing.T) {
 	})
 
 	t.Run("subagent cost error degrades", func(t *testing.T) {
-		db, convRepo, msgRepo, costRepo, priceRepo := setup(t)
+		db, convRepo, msgRepo, compRepo, costRepo, priceRepo := setup(t)
 		parentID := "usage-conv"
 		if err := db.Create(&model.Conversation{ID: "usage-sub", UserID: "u1", ParentID: &parentID}).Error; err != nil {
 			t.Fatalf("seed sub conv: %v", err)
@@ -800,7 +804,7 @@ func TestGetConversationUsage_DegradeBranches(t *testing.T) {
 			}
 		})
 		logs := captureCtrlLog(t)
-		_, code, body := call(convRepo, msgRepo, costRepo, priceRepo)
+		_, code, body := call(convRepo, msgRepo, compRepo, costRepo, priceRepo)
 		if code != http.StatusOK {
 			t.Fatalf("子会话成本失败应降级为 200, got %d %s", code, body)
 		}

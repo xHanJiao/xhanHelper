@@ -57,6 +57,7 @@ func AllModels() []any {
 		&model.ImageRef{},
 		&model.RawContent{},
 		&model.ConversationCompaction{},
+		&model.PostProcessState{},
 	}
 }
 

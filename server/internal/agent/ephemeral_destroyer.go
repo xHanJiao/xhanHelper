@@ -66,6 +66,12 @@ func (d *EphemeralDestroyer) BeginDestroy(ctx context.Context, convID, userID st
 	if err := d.purgeMemories(ctx, scope); err != nil {
 		log.Printf("[ephemeral] purge memories failed (scope=%v, Stage B 会重试): %v", scope, err)
 	}
+	return d.SchedulePurge(ctx, userID, convID)
+}
+
+// SchedulePurge 入队一条 ephemeral_purge 延迟任务（同 user+conv 已有 pending 则去重）。
+// 导出供 cron 在 conversation_idle 重试耗尽且会话仍无痕时转投 Stage B 兜底销毁。
+func (d *EphemeralDestroyer) SchedulePurge(ctx context.Context, userID, convID string) error {
 	return d.enqueuePurge(ctx, userID, convID)
 }
 
@@ -125,6 +131,10 @@ func (d *EphemeralDestroyer) RunPurge(ctx context.Context, convID string) error 
 	scope, err := d.convRepo.ListScopeIDs(ctx, convID)
 	if err != nil {
 		return fmt.Errorf("list scope: %w", err)
+	}
+	// 幂等清内存向量：兜住 Stage A 未清（重启前）或重试耗尽转投 Stage B 的残留。
+	for _, id := range scope {
+		d.vectorStore.DeleteByMetadata("conv_id", id)
 	}
 	total := 0
 	for {

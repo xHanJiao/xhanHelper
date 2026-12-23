@@ -256,7 +256,7 @@ func TestConversationHandlers_ModePlanAndLifecycle(t *testing.T) {
 	}
 
 	var notified bool
-	ephemeral := updateConversationEphemeral(convRepo, func(string, string, string) { notified = true })
+	ephemeral := updateConversationEphemeral(convRepo, func(string, string) { notified = true })
 	c, w = newCtrlContext(http.MethodPatch, "/api/conversations/c1/ephemeral", `not-json`, gin.Params{{Key: "id", Value: "c1"}})
 	ephemeral(c)
 	if w.Code != http.StatusBadRequest {

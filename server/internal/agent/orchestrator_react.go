@@ -56,9 +56,9 @@ func (o *Orchestrator) runReActLoop(
 		}
 	}
 
-	// 在整个 ReAct 循环结束后通知外部（用于入队延迟任务：post_chat + summary）。
+	// 在整个 ReAct 循环结束后通知外部（用于重置会话空闲后处理任务）。
 	if o.onChatEnd != nil {
-		defer o.onChatEnd(req.UserID, req.ConversationID, userMsg.ID)
+		defer o.onChatEnd(req.UserID, req.ConversationID)
 	}
 
 	state = newReActState(req, userMsg)

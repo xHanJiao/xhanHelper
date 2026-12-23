@@ -103,7 +103,8 @@ type UserProfileWorker struct {
 	registry     *tool.Registry
 	profileRepo  *service.UserProfileRepo // 旧表（延迟迁移读取）
 	factRepo     *service.UserProfileFactRepo
-	userRepo     *service.UserRepo // 启动迁移遍历用户
+	userRepo     *service.UserRepo    // 启动迁移遍历用户
+	msgRepo      *service.MessageRepo // 会话水位查询（profile_extract consumer）
 }
 
 // UserProfileWorkerConfig — UserProfileWorker 依赖配置。
@@ -113,12 +114,13 @@ type UserProfileWorkerConfig struct {
 	Registry     *tool.Registry
 	ProfileRepo  *service.UserProfileRepo
 	FactRepo     *service.UserProfileFactRepo
-	UserRepo     *service.UserRepo // 启动迁移遍历用户；nil 时 RunStartupMigration 直接返回
+	UserRepo     *service.UserRepo    // 启动迁移遍历用户；nil 时 RunStartupMigration 直接返回
+	MsgRepo      *service.MessageRepo // profile_extract 水位查询；必需
 }
 
 // NewUserProfileWorker 创建画像提取 worker。必需依赖为 nil 时 panic（接线 bug 暴露在明处）。
 func NewUserProfileWorker(cfg *UserProfileWorkerConfig) *UserProfileWorker {
-	if cfg.FlashClient == nil || cfg.Registry == nil || cfg.ProfileRepo == nil || cfg.FactRepo == nil {
+	if cfg.FlashClient == nil || cfg.Registry == nil || cfg.ProfileRepo == nil || cfg.FactRepo == nil || cfg.MsgRepo == nil {
 		panic("profile worker: required dependency nil (wiring bug)")
 	}
 	return &UserProfileWorker{
@@ -128,37 +130,101 @@ func NewUserProfileWorker(cfg *UserProfileWorkerConfig) *UserProfileWorker {
 		profileRepo:  cfg.ProfileRepo,
 		factRepo:     cfg.FactRepo,
 		userRepo:     cfg.UserRepo,
+		msgRepo:      cfg.MsgRepo,
 	}
 }
 
-// Name 实现 PostChatWorker。
-func (w *UserProfileWorker) Name() string { return "profile" }
+// profileConsumerName — profile_extract consumer 名（postprocess_states.consumer）。
+const profileConsumerName = "profile_extract"
 
-// Process 实现 PostChatWorker。按画像是否存在分流冷启动 / 正常增量。
-func (w *UserProfileWorker) Process(ctx context.Context, sess *SessionSnapshot) error {
+// Name 实现 PostProcessConsumer。
+func (w *UserProfileWorker) Name() string { return profileConsumerName }
+
+// Scope 实现 PostProcessConsumer：画像水位按会话记录。
+func (w *UserProfileWorker) Scope() PostProcessScopeType { return ScopeConversation }
+
+// Run 实现 PostProcessConsumer：从 cursor 之后取会话原始 user 消息，提取并写入画像事实。
+// 解析/冷启动/写库失败返回原 cursor + error（不推进水位）；成功后返回最后一条已处理消息坐标。
+func (w *UserProfileWorker) Run(ctx context.Context, run PostProcessRun) (string, error) {
+	if run.Scope.Type != ScopeConversation || run.Scope.ID == "" {
+		return run.Cursor, fmt.Errorf("profile_extract: invalid scope %s/%s", run.Scope.Type, run.Scope.ID)
+	}
+	if run.UserID == "" {
+		return run.Cursor, fmt.Errorf("profile_extract: missing user id for conv %s", run.Scope.ID)
+	}
+	coord, err := service.DecodeMessageCursor(run.Cursor)
+	if err != nil {
+		return run.Cursor, fmt.Errorf("profile_extract decode cursor: %w", err)
+	}
+	msgs, err := w.msgRepo.ListUserMessagesAfterCoord(ctx, run.Scope.ID, coord.Time, coord.ID)
+	if err != nil {
+		return run.Cursor, fmt.Errorf("profile_extract list user messages: %w", err)
+	}
+	if len(msgs) == 0 {
+		return run.Cursor, nil
+	}
+	if err := w.ProcessMessages(ctx, run.UserID, run.Scope.ID, msgs); err != nil {
+		return run.Cursor, err
+	}
+	last := msgs[len(msgs)-1]
+	return service.EncodeMessageCursor(last.CreatedAt, last.ID), nil
+}
+
+// InitCursor 实现 PostProcessConsumer：会话迁移初始水位 = 最后一条同口径 user 消息坐标（无消息为空串）。
+func (w *UserProfileWorker) InitCursor(ctx context.Context, scope PostProcessScope) (string, error) {
+	coords, err := w.msgRepo.LatestUserMessageCoords(ctx, []string{scope.ID})
+	if err != nil {
+		return "", fmt.Errorf("profile_extract init cursor: %w", err)
+	}
+	return coords[scope.ID], nil
+}
+
+// InitCursors 实现 PostProcessBatchInitConsumer：按 200 会话分块批量取会话最后一条 user 消息坐标。
+func (w *UserProfileWorker) InitCursors(ctx context.Context, scopes []PostProcessScope) (map[string]string, error) {
+	out := make(map[string]string, len(scopes))
+	const chunkSize = 200
+	for start := 0; start < len(scopes); start += chunkSize {
+		end := min(start+chunkSize, len(scopes))
+		ids := make([]string, 0, end-start)
+		for _, sc := range scopes[start:end] {
+			ids = append(ids, sc.ID)
+		}
+		coords, err := w.msgRepo.LatestUserMessageCoords(ctx, ids)
+		if err != nil {
+			return nil, fmt.Errorf("profile_extract init cursors: %w", err)
+		}
+		for _, id := range ids {
+			out[id] = coords[id]
+		}
+	}
+	return out, nil
+}
+
+// ProcessMessages 按画像是否存在分流冷启动 / 正常增量。
+func (w *UserProfileWorker) ProcessMessages(ctx context.Context, userID, convID string, userMsgs []model.Message) error {
 	ctx = llmcost.WithScenario(ctx, llmcost.Scenario{
 		Category:    llmcost.CategoryPostChat,
 		SubCategory: llmcost.SubProfileExtract,
-		UserID:      sess.UserID,
-		ConvID:      sess.ConvID,
+		UserID:      userID,
+		ConvID:      convID,
 	})
-	hasFacts, err := w.factRepo.HasActive(ctx, sess.UserID)
+	hasFacts, err := w.factRepo.HasActive(ctx, userID)
 	if err != nil {
 		return fmt.Errorf("profile: HasActive: %w", err)
 	}
 	if hasFacts {
-		return w.extractNormal(ctx, sess, false)
+		return w.extractNormal(ctx, userID, convID, userMsgs, false)
 	}
-	hasLegacy, err := w.profileRepo.HasAny(ctx, sess.UserID)
+	hasLegacy, err := w.profileRepo.HasAny(ctx, userID)
 	if err != nil {
 		return fmt.Errorf("profile: HasAny(legacy): %w", err)
 	}
 	if !hasLegacy {
-		log.Printf("[profile] cold start: user=%s conv=%s", sess.UserID, sess.ConvID[:min(8, len(sess.ConvID))])
-		return w.runColdStartReAct(ctx, sess.UserID)
+		log.Printf("[profile] cold start: user=%s conv=%s", userID, shortConvID(convID))
+		return w.runColdStartReAct(ctx, userID, convID)
 	}
-	log.Printf("[profile] legacy migration: user=%s conv=%s", sess.UserID, sess.ConvID[:min(8, len(sess.ConvID))])
-	return w.extractNormal(ctx, sess, true)
+	log.Printf("[profile] legacy migration: user=%s conv=%s", userID, shortConvID(convID))
+	return w.extractNormal(ctx, userID, convID, userMsgs, true)
 }
 
 // ==================== 冷启动：mini ReAct ====================
@@ -205,12 +271,13 @@ func coldStartSystemPrompt() string {
 }
 
 // runColdStartReAct 冷启动：LLM 用 unified_search 自主搜集信息，输出画像 JSON 后写入 facts 表。
-// 使用通用 MiniReAct 组件执行循环。
-func (w *UserProfileWorker) runColdStartReAct(ctx context.Context, userID string) error {
+// 使用通用 MiniReAct 组件执行循环。失败（终止早/空内容/解析失败/写库失败）返回 error，不推进水位。
+func (w *UserProfileWorker) runColdStartReAct(ctx context.Context, userID, convID string) error {
 	ctx = llmcost.WithScenario(ctx, llmcost.Scenario{
 		Category:    llmcost.CategoryPostChat,
 		SubCategory: llmcost.SubProfileColdStart,
 		UserID:      userID,
+		ConvID:      convID,
 	})
 	tools := w.registry.GetLLMToolsFiltered([]string{coldStartTools, "raw_content"}) // unified_search 超阈值投影成 raw_id 后可续读
 
@@ -240,47 +307,48 @@ func (w *UserProfileWorker) runColdStartReAct(ctx context.Context, userID string
 		return fmt.Errorf("profile: cold start: %w", err)
 	}
 	if result.TerminatedEarly || result.FinalContent == "" {
-		log.Printf("[profile] cold start: ended without final JSON (iterations=%d), skip", result.Iterations)
-		return nil
+		log.Printf("[profile] cold start: ended without final JSON (iterations=%d)", result.Iterations)
+		return fmt.Errorf("profile: cold start ended without final JSON (iterations=%d)", result.Iterations)
 	}
 
 	// 无工具调用 → 解析最终画像 JSON
 	extracted, err := parseExtractedFacts(result.FinalContent)
 	if err != nil {
 		log.Printf("[profile] cold start: final JSON parse error: %v, raw=%s", err, truncateStr(result.FinalContent, 200))
-		return nil // 不重试，下次 session_end 自然重跑
+		return fmt.Errorf("profile: cold start parse: %w", err)
 	}
 	log.Printf("[profile] cold start: extracted %d fields, iterations=%d", len(extracted), result.Iterations)
 	// 冷启动的事实来自历史记忆（用户过去确实说过），不是本轮推断 → 全部按用户自陈落 active
-	w.applyExtracted(ctx, userID, extracted, "")
+	if err := w.applyExtracted(ctx, userID, extracted, ""); err != nil {
+		return fmt.Errorf("profile: cold start apply: %w", err)
+	}
 	return nil
 }
 
 // ==================== 正常增量提取 ====================
 
-// extractNormal 正常增量：加载已有画像 + session user 消息编码为 XML，单次 Flash 提取新事实。
+// extractNormal 正常增量：加载已有画像 + 本轮 session user 消息编码为 XML，单次 Flash 提取新事实。
 // legacy=true 时（facts 空 + 旧表有值）走延迟迁移：existing 用旧表整段值，LLM 拆分为事实列表。
 // 配额校验失败时反馈 LLM 重新生成（最多 quotaRetryMax 次），仍失败则截断兜底。
-func (w *UserProfileWorker) extractNormal(ctx context.Context, sess *SessionSnapshot, legacy bool) error {
-	if len(sess.GetUserMessages()) == 0 {
+func (w *UserProfileWorker) extractNormal(ctx context.Context, userID, convID string, userMsgs []model.Message, legacy bool) error {
+	if len(userMsgs) == 0 {
 		return nil
 	}
 
-	userMsg, err := w.buildExtractionXML(ctx, sess, legacy)
+	userMsg, err := w.buildExtractionXML(ctx, userID, userMsgs, legacy)
 	if err != nil {
 		return err
 	}
 
-	extracted, err := w.chatExtractWithQuotaRetry(ctx, sess.UserID, userMsg)
+	extracted, err := w.chatExtractWithQuotaRetry(ctx, userID, userMsg)
 	if err != nil {
 		return err
 	}
 	if len(extracted) == 0 {
 		return nil
 	}
-	log.Printf("[profile] normal: extracted %d fields, conv=%s", len(extracted), sess.ConvID[:min(8, len(sess.ConvID))])
-	w.applyExtracted(ctx, sess.UserID, extracted, joinUserMessageText(sess.GetUserMessages()))
-	return nil
+	log.Printf("[profile] normal: extracted %d fields, conv=%s", len(extracted), shortConvID(convID))
+	return w.applyExtracted(ctx, userID, extracted, joinUserMessageText(userMsgs))
 }
 
 // chatExtractWithQuotaRetry 公共提取调用：ChatSync → parse → 配额校验，违规反馈 LLM 重新生成
@@ -301,7 +369,7 @@ func (w *UserProfileWorker) chatExtractWithQuotaRetry(ctx context.Context, userI
 		parsed, err := parseExtractedFacts(resp.Content)
 		if err != nil {
 			log.Printf("[profile] extract: JSON parse error: %v, raw=%s", err, truncateStr(resp.Content, 200))
-			return nil, nil
+			return nil, fmt.Errorf("profile: extract parse: %w", err)
 		}
 		violations := w.validateQuota(ctx, userID, parsed)
 		if len(violations) == 0 {
@@ -381,15 +449,16 @@ func buildQuotaFeedback(violations []string) string {
 	return "以下输出不满足约束：\n" + strings.Join(violations, "\n") + "\n请精简/拆分/删除违规内容后，按原格式重新输出完整 JSON（不要用 markdown 代码块包裹）。"
 }
 
-// applyExtracted 按白名单过滤并写入 facts 表。
-// 每字段走 ReconcileFieldFacts（对账语义）：仍在输出里的续命、消失的置过时、新增的按证据分档。
+// applyExtracted 按白名单过滤并以单事务原子写入 facts 表（任何字段写库失败整体回滚并返回 error）。
+// 每字段走 ReconcileFieldsAtomic 内的对账语义：仍在输出里的续命、消失的置过时、新增的按证据分档。
 // evidenceText 是本 session 用户消息的原文：事实能在里面找到 → 判定用户自陈，直接 active；
 // 找不到（LLM 改写或推断）→ 先进 pending，下次再被提及才晋升。
 // evidenceText 为空（冷启动 / 启动迁移）视为全部用户自陈 —— 那些事实来自历史记忆，不是本轮推断。
 // 超限兜底：单条 rune 截断、条数截取前 N（重试耗尽后的降级路径）。
-func (w *UserProfileWorker) applyExtracted(ctx context.Context, userID string, extracted map[string][]string, evidenceText string) {
+func (w *UserProfileWorker) applyExtracted(ctx context.Context, userID string, extracted map[string][]string, evidenceText string) error {
 	batchID := idgen.Next()
 	normEvidence := normFactText(evidenceText)
+	fieldInputs := make(map[string][]service.FactInput, len(extracted))
 
 	for field, facts := range extracted {
 		if !profilefield.InProfileWhitelist(field) {
@@ -399,11 +468,7 @@ func (w *UserProfileWorker) applyExtracted(ctx context.Context, userID string, e
 		def := profilefield.ProfileFieldDesc(field)
 		// 空数组 = 清空意图（LLM 判定该字段所有事实均已过时；用户手写行不受影响）
 		if len(facts) == 0 {
-			if err := w.factRepo.ReconcileFieldFacts(ctx, userID, field, nil, batchID); err != nil {
-				log.Printf("[profile] ReconcileFieldFacts field %s error: %v", field, err)
-				continue
-			}
-			log.Printf("[profile] cleared field %s", field)
+			fieldInputs[field] = nil
 			continue
 		}
 		facts = filterFacts(facts, def)
@@ -421,19 +486,21 @@ func (w *UserProfileWorker) applyExtracted(ctx context.Context, userID string, e
 			}
 			inputs = append(inputs, service.FactInput{Value: f, UserStated: isStated})
 		}
-		if err := w.factRepo.ReconcileFieldFacts(ctx, userID, field, inputs, batchID); err != nil {
-			log.Printf("[profile] ReconcileFieldFacts field %s error: %v", field, err)
-			continue
-		}
-		log.Printf("[profile] reconciled field %s: %d facts (stated=%d inferred=%d)", field, len(facts), stated, inferred)
+		fieldInputs[field] = inputs
+		log.Printf("[profile] reconcile field %s: %d facts (stated=%d inferred=%d)", field, len(facts), stated, inferred)
 	}
 
-	// outdated 审计保留最近 N 批，更旧物理清理
+	if err := w.factRepo.ReconcileFieldsAtomic(ctx, userID, fieldInputs, batchID); err != nil {
+		return fmt.Errorf("profile: reconcile fields: %w", err)
+	}
+
+	// outdated 审计保留最近 N 批，更旧物理清理（失败仅日志，不阻塞水位推进）
 	if n, err := w.factRepo.CleanupOutdated(ctx, userID, cleanOutdatedKeepBatches); err != nil {
 		log.Printf("[profile] CleanupOutdated error: %v", err)
 	} else if n > 0 {
 		log.Printf("[profile] cleaned %d outdated facts (user=%s)", n, userID)
 	}
+	return nil
 }
 
 // normFactText 归一化用于「是否在本轮对话里说过」的判断：去空白、统一小写。
@@ -545,7 +612,9 @@ func (w *UserProfileWorker) RunStartupMigration(ctx context.Context) {
 			continue
 		}
 		log.Printf("[profile] startup migration: user=%s extracted %d fields", u.ID[:min(8, len(u.ID))], len(extracted))
-		w.applyExtracted(ctx, u.ID, extracted, "")
+		if err := w.applyExtracted(ctx, u.ID, extracted, ""); err != nil {
+			log.Printf("[profile] startup migration: apply error: %v", err)
+		}
 	}
 	log.Printf("[profile] startup migration: done")
 }
@@ -609,17 +678,17 @@ type profileMsgXML struct {
 
 // buildExtractionXML 构建增量提取的 user message XML。
 // 优先用 facts 表 active 事实；legacy=true 时用旧表整段值（延迟迁移拆分）。
-func (w *UserProfileWorker) buildExtractionXML(ctx context.Context, sess *SessionSnapshot, legacy bool) (string, error) {
+func (w *UserProfileWorker) buildExtractionXML(ctx context.Context, userID string, userMsgs []model.Message, legacy bool) (string, error) {
 	doc := profileExtractionXML{
 		Fields:       profilefield.ProfileExtractFieldTextBrief(),
-		Messages:     buildProfileMsgs(sess.GetUserMessages()),
+		Messages:     buildProfileMsgs(userMsgs),
 		Rules:        profileRules,
 		OutputFormat: profileOutputFormat,
 	}
 
 	if legacy {
 		doc.Task = profileLegacyTask
-		existing, err := w.profileRepo.GetByUser(ctx, sess.UserID)
+		existing, err := w.profileRepo.GetByUser(ctx, userID)
 		if err != nil {
 			return "", fmt.Errorf("profile: GetByUser(legacy): %w", err)
 		}
@@ -635,7 +704,7 @@ func (w *UserProfileWorker) buildExtractionXML(ctx context.Context, sess *Sessio
 		}
 	} else {
 		doc.Task = "从以下对话记录中提取用户新画像信息"
-		existing, err := w.factRepo.GetActiveByUser(ctx, sess.UserID)
+		existing, err := w.factRepo.GetActiveByUser(ctx, userID)
 		if err != nil {
 			return "", fmt.Errorf("profile: GetActiveByUser: %w", err)
 		}

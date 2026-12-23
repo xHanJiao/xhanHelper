@@ -210,16 +210,12 @@ func InitRouter(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 		Destroyer:            agents.Destroyer,
 		LlmCostRepo:          repos.LlmCost,
 		LlmPriceRepo:         repos.LlmPrice,
+		CompactionRepo:       repos.Compaction,
 		ExtraMiddleware:      []gin.HandlerFunc{middleware.RequestLogger(log.Default())},
 		Ready:                agents.Ready,
 		AuthMiddleware:       authMW,
 		BackupService:        backupSvc,
-		NotifySessionEnd: func(userID, convID, userMsgID string) {
-			if cfg.Server.BackgroundTasksDisabled() {
-				return
-			}
-			agents.CronRunner.NotifySessionEnd(userID, convID, userMsgID)
-		},
+		NotifySessionEnd:     conversationIdleNotifier(cfg, agents.CronRunner),
 	})
 
 	controller.RegisterAdminExtraRoutes(&controller.AdminExtraRoutesConfig{

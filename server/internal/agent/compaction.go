@@ -145,11 +145,7 @@ func (o *Orchestrator) maybeTriggerAutoCompactionForTurn(ctx context.Context, re
 	}
 	measured := usageTotalTokens(state.finalUsage)
 	if measured <= 0 {
-		measured = o.estimateEffectiveHistoryTokens(context.Background(), HistoryLoadInput{
-			ConvID:       req.ConversationID,
-			SkipHistory:  req.Window.SkipHistory,
-			WindowRounds: req.Window.Size,
-		})
+		measured = o.estimateEffectiveHistoryTokens(context.Background(), HistoryLoadInput{ConvID: req.ConversationID})
 	}
 	o.triggerAutoCompactionIfNeeded(req.UserID, req.ConversationID, measured, state.lastMainSnapshot, state.finalAssistant, state.lastAssistantMsgID)
 }
@@ -278,7 +274,7 @@ func (o *Orchestrator) maybeCompactWorkerResumeHistory(ctx context.Context, user
 }
 
 func (o *Orchestrator) reloadWorkerHistory(ctx context.Context, convID string, fallback HistoryLoadResult) HistoryLoadResult {
-	res, err := o.LoadHistory(ctx, HistoryLoadInput{ConvID: convID, AllNormal: true})
+	res, err := o.LoadHistory(ctx, HistoryLoadInput{ConvID: convID})
 	if err != nil {
 		log.Printf("[compaction] worker resume reload history failed: conv=%s err=%v", convID, err)
 		return fallback

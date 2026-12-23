@@ -726,7 +726,7 @@ func TestMaybeCompactWorkerResumeHistory_WaitsForLockAndCompacts(t *testing.T) {
 		o.compactionLocks.release("c-resume-wait")
 	}()
 
-	loaded, err := o.LoadHistory(context.Background(), HistoryLoadInput{ConvID: "c-resume-wait", AllNormal: true})
+	loaded, err := o.LoadHistory(context.Background(), HistoryLoadInput{ConvID: "c-resume-wait"})
 	if err != nil || len(loaded.Messages) == 0 {
 		t.Fatalf("seed history: %v msgs=%d", err, len(loaded.Messages))
 	}
@@ -832,7 +832,7 @@ func TestRecoverMainOverflow(t *testing.T) {
 		turnStartIdx:     2,
 		lastMainSnapshot: &compactionSnapshot{Client: mock, Tools: []llm.ToolDefinition{{Name: "web"}}},
 	}
-	req := &RunRequest{UserID: "u1", ConversationID: "c-rec", Mode: "work", Window: WindowResult{Size: 5, SessionStartMsgID: "old-u"}}
+	req := &RunRequest{UserID: "u1", ConversationID: "c-rec", Mode: "work"}
 	if !o.recoverMainOverflow(context.Background(), req, state, "SYS", mock) {
 		t.Fatal("recoverMainOverflow should succeed")
 	}
@@ -1084,7 +1084,7 @@ func TestMaybeTriggerAutoCompactionForTurn_FullPath(t *testing.T) {
 	t.Run("non qualifying turns do not trigger", func(t *testing.T) {
 		mock := &compactMockLLM{}
 		o, _, _, _ := setup(t, mock, "c-turn-neg")
-		req := &RunRequest{UserID: "u1", ConversationID: "c-turn-neg", Window: WindowResult{Size: 5, SessionStartMsgID: "u1"}}
+		req := &RunRequest{UserID: "u1", ConversationID: "c-turn-neg"}
 
 		// failed outcome（回退估算本身 > 阈值 10，只差 failed 拦截）
 		st := mkState(mock)
@@ -1096,11 +1096,6 @@ func TestMaybeTriggerAutoCompactionForTurn_FullPath(t *testing.T) {
 		canceled, cancel := context.WithCancel(context.Background())
 		cancel()
 		o.maybeTriggerAutoCompactionForTurn(canceled, req, st2)
-
-		// SkipHistory（新 session 首条）：即使旧 session 历史估算 > 阈值也不触发
-		st3 := mkState(mock)
-		reqSkip := &RunRequest{UserID: "u1", ConversationID: "c-turn-neg", Window: WindowResult{Size: 1, IsNewSession: true, SkipHistory: true}}
-		o.maybeTriggerAutoCompactionForTurn(context.Background(), reqSkip, st3)
 
 		// 本轮 usage 低于阈值（9 < 10）
 		st4 := mkState(mock)
@@ -1132,7 +1127,7 @@ func TestMaybeTriggerAutoCompactionForTurn_FullPath(t *testing.T) {
 		o, _, compRepo, _ := setup(t, mock, "c-turn2")
 		st := mkState(mock)
 		st.finalUsage = nil // 缺失 → 回退估算（有效历史渲染 > 10）
-		req := &RunRequest{UserID: "u1", ConversationID: "c-turn2", Window: WindowResult{Size: 5, SessionStartMsgID: "u1"}}
+		req := &RunRequest{UserID: "u1", ConversationID: "c-turn2"}
 		callerCtx, cancelCaller := context.WithCancel(context.Background())
 		o.maybeTriggerAutoCompactionForTurn(callerCtx, req, st)
 		// 同一 Run 第二次调用（取消调用方 ctx 之前）必须被 autoCompactChecked 拦截
@@ -1189,7 +1184,7 @@ func TestExecuteCompaction_ConcurrentNewMessagesNotSwallowed(t *testing.T) {
 		t.Fatalf("through must stay pinned to a2 (not swallow concurrent u3/a3), got %s", latest.ThroughMsgID)
 	}
 	// 下一轮 loader：checkpoint + 并发落库的 u3/a3 正常重放（不被吞）
-	res, err := o.LoadHistory(context.Background(), HistoryLoadInput{ConvID: "c-slow", AllNormal: true})
+	res, err := o.LoadHistory(context.Background(), HistoryLoadInput{ConvID: "c-slow"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1300,7 +1295,7 @@ func TestRecoverMainOverflow_PreservesResidualTailMessages(t *testing.T) {
 		turnStartIdx:     2,
 		lastMainSnapshot: &compactionSnapshot{Client: mock},
 	}
-	req := &RunRequest{UserID: "u1", ConversationID: "c-res", Mode: "work", Window: WindowResult{Size: 5, SessionStartMsgID: "old-u"}}
+	req := &RunRequest{UserID: "u1", ConversationID: "c-res", Mode: "work"}
 	if !o.recoverMainOverflow(context.Background(), req, state, "SYS", mock) {
 		t.Fatal("recover should succeed")
 	}
@@ -1667,7 +1662,7 @@ func TestMaybeCompactWorkerResumeHistory_RechecksCooldownAfterLock(t *testing.T)
 	o.compactionKeepTokens = 5
 	o.initCompactionRuntime()
 
-	loaded, err := o.LoadHistory(context.Background(), HistoryLoadInput{ConvID: "c-resume-cd", AllNormal: true})
+	loaded, err := o.LoadHistory(context.Background(), HistoryLoadInput{ConvID: "c-resume-cd"})
 	if err != nil || len(loaded.Messages) == 0 {
 		t.Fatalf("seed history: %v msgs=%d", err, len(loaded.Messages))
 	}

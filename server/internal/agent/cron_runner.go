@@ -38,28 +38,29 @@ const profileRewriteEvery = 24 * time.Hour
 
 // CronRunner — 后台任务调度器（会话后处理、归档、清理、画像重写等）
 type CronRunner struct {
-	userRepo          *service.UserRepo
-	delayedTaskRepo   *service.DelayedTaskRepo
-	sessionEndGroup   *PostChatWorkerGroup      // 对话后处理组（摘要/记忆/事件）
-	ephemeralPurger   EphemeralPurger           // 无痕会话物理销毁器（Stage B）
-	sessionGapMinutes int                       // session 间隔阈值（分钟）
-	convRepo          *service.ConversationRepo // 会话自动归档
-	archiveAfterDays  int                       // 无活动天数超过则自动归档；<=0 关闭
-	archiveInterval   time.Duration             // 归档扫描间隔
-	imageStore        *service.ImageStore       // 图床（按保留期清理过期图片 + 文件缺失自愈）
-	imageRefRepo      *service.ImageRefRepo     // 作品引用（pin）对账
-	imageTTLDays      int                       // 被引用过的图保留天数；<0 关闭该类过期清理
-	imageOrphanDays   int                       // 孤儿图保留天数；<0 关闭该类过期清理
-	imageCleanupEvery time.Duration             // 图片清理扫描间隔
-	embeddingRepo     *service.EmbeddingRepo    // 向量逐出（按保留窗移除内存中的旧向量）
-	vectorStore       *VectorStore
-	msgRetentionDays  int                   // message 向量保留天数；<=0 关闭
-	sumRetentionDays  int                   // summary 向量保留天数；<=0 关闭
-	evictInterval     time.Duration         // 向量逐出扫描间隔
-	db                *gorm.DB              // VACUUM 用（SQLite 空闲页回收）
-	vacuumThreshold   int64                 // 空闲页超此字节才 VACUUM；<=0 关闭
-	docRepo           *service.DocumentRepo // 回收站过期文档物理清理
-	profileRewriter   *ProfileConsolidator  // 画像每周整合重写；nil = 不启用
+	userRepo                *service.UserRepo
+	delayedTaskRepo         *service.DelayedTaskRepo
+	idleProcessor           ConversationIdleProcessor // conversation_idle 执行器（PostProcessRunner）
+	ephemeralPurger         EphemeralPurger           // 无痕会话物理销毁器（Stage B）
+	idleMinutes             int                       // 会话空闲防抖时长（分钟）
+	backgroundTasksDisabled bool                      // 后台任务关闭标记（调度防御性短路）
+	convRepo                *service.ConversationRepo // 会话自动归档
+	archiveAfterDays        int                       // 无活动天数超过则自动归档；<=0 关闭
+	archiveInterval         time.Duration             // 归档扫描间隔
+	imageStore              *service.ImageStore       // 图床（按保留期清理过期图片 + 文件缺失自愈）
+	imageRefRepo            *service.ImageRefRepo     // 作品引用（pin）对账
+	imageTTLDays            int                       // 被引用过的图保留天数；<0 关闭该类过期清理
+	imageOrphanDays         int                       // 孤儿图保留天数；<0 关闭该类过期清理
+	imageCleanupEvery       time.Duration             // 图片清理扫描间隔
+	embeddingRepo           *service.EmbeddingRepo    // 向量逐出（按保留窗移除内存中的旧向量）
+	vectorStore             *VectorStore
+	msgRetentionDays        int                   // message 向量保留天数；<=0 关闭
+	sumRetentionDays        int                   // summary 向量保留天数；<=0 关闭
+	evictInterval           time.Duration         // 向量逐出扫描间隔
+	db                      *gorm.DB              // VACUUM 用（SQLite 空闲页回收）
+	vacuumThreshold         int64                 // 空闲页超此字节才 VACUUM；<=0 关闭
+	docRepo                 *service.DocumentRepo // 回收站过期文档物理清理
+	profileRewriter         *ProfileConsolidator  // 画像每周整合重写；nil = 不启用
 
 	// 钩子状态追踪
 	mu                    sync.Mutex
@@ -75,28 +76,29 @@ type CronRunner struct {
 
 // CronRunnerConfig — 调度器依赖配置
 type CronRunnerConfig struct {
-	UserRepo          *service.UserRepo
-	DelayedTaskRepo   *service.DelayedTaskRepo
-	SessionEndGroup   *PostChatWorkerGroup
-	EphemeralPurger   EphemeralPurger
-	SessionGapMinutes int // session 间隔阈值（分钟），用于 session_end 任务延迟
-	ConvRepo          *service.ConversationRepo
-	ArchiveAfterDays  int           // 无活动天数超过则自动归档；<=0 关闭
-	ArchiveInterval   time.Duration // 归档扫描间隔；<=0 默认 24h
-	ImageStore        *service.ImageStore
-	ImageRefRepo      *service.ImageRefRepo // 作品引用（pin）；nil = 不做引用对账
-	ImageTTLDays      int                   // 被引用过的图保留天数；<0 关闭该类过期清理（自愈恒开）
-	ImageOrphanDays   int                   // 孤儿图保留天数；<0 关闭该类过期清理（自愈恒开）
-	ImageCleanupEvery time.Duration         // 图片清理扫描间隔；<=0 默认 12h
-	EmbeddingRepo     *service.EmbeddingRepo
-	VectorStore       *VectorStore
-	MsgRetentionDays  int                   // message 向量保留天数；<=0 关闭
-	SumRetentionDays  int                   // summary 向量保留天数；<=0 关闭
-	EvictInterval     time.Duration         // 向量逐出扫描间隔；<=0 默认 24h
-	DB                *gorm.DB              // VACUUM 用；nil = 不回收
-	VacuumThreshold   int64                 // 空闲页超此字节才 VACUUM；<=0 关闭
-	DocRepo           *service.DocumentRepo // 回收站过期文档物理清理
-	ProfileRewriter   *ProfileConsolidator  // 画像每周整合重写；nil = 不启用
+	UserRepo                *service.UserRepo
+	DelayedTaskRepo         *service.DelayedTaskRepo
+	IdleProcessor           ConversationIdleProcessor
+	EphemeralPurger         EphemeralPurger
+	IdlePostprocessMinutes  int  // 会话空闲防抖时长（分钟），默认 30
+	BackgroundTasksDisabled bool // 后台任务总开关关闭时 ScheduleConversationIdle 防御性短路
+	ConvRepo                *service.ConversationRepo
+	ArchiveAfterDays        int           // 无活动天数超过则自动归档；<=0 关闭
+	ArchiveInterval         time.Duration // 归档扫描间隔；<=0 默认 24h
+	ImageStore              *service.ImageStore
+	ImageRefRepo            *service.ImageRefRepo // 作品引用（pin）；nil = 不做引用对账
+	ImageTTLDays            int                   // 被引用过的图保留天数；<0 关闭该类过期清理（自愈恒开）
+	ImageOrphanDays         int                   // 孤儿图保留天数；<0 关闭该类过期清理（自愈恒开）
+	ImageCleanupEvery       time.Duration         // 图片清理扫描间隔；<=0 默认 12h
+	EmbeddingRepo           *service.EmbeddingRepo
+	VectorStore             *VectorStore
+	MsgRetentionDays        int                   // message 向量保留天数；<=0 关闭
+	SumRetentionDays        int                   // summary 向量保留天数；<=0 关闭
+	EvictInterval           time.Duration         // 向量逐出扫描间隔；<=0 默认 24h
+	DB                      *gorm.DB              // VACUUM 用；nil = 不回收
+	VacuumThreshold         int64                 // 空闲页超此字节才 VACUUM；<=0 关闭
+	DocRepo                 *service.DocumentRepo // 回收站过期文档物理清理
+	ProfileRewriter         *ProfileConsolidator  // 画像每周整合重写；nil = 不启用
 }
 
 // NewCronRunner 创建调度器
@@ -110,29 +112,33 @@ func NewCronRunner(cfg *CronRunnerConfig) *CronRunner {
 	if cfg.EvictInterval <= 0 {
 		cfg.EvictInterval = 24 * time.Hour
 	}
+	if cfg.IdlePostprocessMinutes <= 0 {
+		cfg.IdlePostprocessMinutes = 30
+	}
 	return &CronRunner{
-		userRepo:          cfg.UserRepo,
-		delayedTaskRepo:   cfg.DelayedTaskRepo,
-		sessionEndGroup:   cfg.SessionEndGroup,
-		ephemeralPurger:   cfg.EphemeralPurger,
-		sessionGapMinutes: cfg.SessionGapMinutes,
-		convRepo:          cfg.ConvRepo,
-		archiveAfterDays:  cfg.ArchiveAfterDays,
-		archiveInterval:   cfg.ArchiveInterval,
-		imageStore:        cfg.ImageStore,
-		imageRefRepo:      cfg.ImageRefRepo,
-		imageTTLDays:      cfg.ImageTTLDays,
-		imageOrphanDays:   cfg.ImageOrphanDays,
-		imageCleanupEvery: cfg.ImageCleanupEvery,
-		embeddingRepo:     cfg.EmbeddingRepo,
-		vectorStore:       cfg.VectorStore,
-		msgRetentionDays:  cfg.MsgRetentionDays,
-		sumRetentionDays:  cfg.SumRetentionDays,
-		evictInterval:     cfg.EvictInterval,
-		db:                cfg.DB,
-		vacuumThreshold:   cfg.VacuumThreshold,
-		docRepo:           cfg.DocRepo,
-		profileRewriter:   cfg.ProfileRewriter,
+		userRepo:                cfg.UserRepo,
+		delayedTaskRepo:         cfg.DelayedTaskRepo,
+		idleProcessor:           cfg.IdleProcessor,
+		ephemeralPurger:         cfg.EphemeralPurger,
+		idleMinutes:             cfg.IdlePostprocessMinutes,
+		backgroundTasksDisabled: cfg.BackgroundTasksDisabled,
+		convRepo:                cfg.ConvRepo,
+		archiveAfterDays:        cfg.ArchiveAfterDays,
+		archiveInterval:         cfg.ArchiveInterval,
+		imageStore:              cfg.ImageStore,
+		imageRefRepo:            cfg.ImageRefRepo,
+		imageTTLDays:            cfg.ImageTTLDays,
+		imageOrphanDays:         cfg.ImageOrphanDays,
+		imageCleanupEvery:       cfg.ImageCleanupEvery,
+		embeddingRepo:           cfg.EmbeddingRepo,
+		vectorStore:             cfg.VectorStore,
+		msgRetentionDays:        cfg.MsgRetentionDays,
+		sumRetentionDays:        cfg.SumRetentionDays,
+		evictInterval:           cfg.EvictInterval,
+		db:                      cfg.DB,
+		vacuumThreshold:         cfg.VacuumThreshold,
+		docRepo:                 cfg.DocRepo,
+		profileRewriter:         cfg.ProfileRewriter,
 	}
 }
 
@@ -216,8 +222,7 @@ func intervalLabel(d time.Duration) string {
 	return d.String()
 }
 
-// shortID 取前 8 字符用于日志。转无痕补挂 session_end 时无新消息，userMsgID 可能为空，
-// 直接 [:8] 会越界 panic。
+// shortID 取前 8 字符用于日志
 func shortID(s string) string {
 	if len(s) > 8 {
 		return s[:8]
@@ -225,84 +230,71 @@ func shortID(s string) string {
 	return s
 }
 
-// NotifySessionEnd 对话结束时入队 session_end 后处理任务。
-// 每次 chat 结束都调——enqueue 内部的去重 + 延迟重置保证不重复处理。
-func (cr *CronRunner) NotifySessionEnd(userID, convID, userMsgID string) {
-	cr.enqueueSessionEndTask(userID, convID, userMsgID)
+// ScheduleConversationIdle 重置会话空闲后处理任务（每轮 chat 结束 / 转无痕时调用）。
+// 同 user+conv 已有 pending 任务 → 仅后移 process_at 并刷新 meta；否则新建 pending 任务。
+func (cr *CronRunner) ScheduleConversationIdle(userID, convID string) {
+	if cr.backgroundTasksDisabled {
+		return
+	}
+	cr.enqueueConversationIdleTask(userID, convID)
 }
 
-// enqueueSessionEndTask 入队一条 session_end 任务，暂存 userMsgID 防止竞态，带去重（同 conv 的 pending 任务推迟 process_at）。
-func (cr *CronRunner) enqueueSessionEndTask(userID, convID, userMsgID string) {
-	// 去重：查同 user+type 的 pending 任务
-	pending, err := cr.delayedTaskRepo.FindPendingByUserAndType(context.Background(), userID, "session_end")
-	// 查重是优化——出错时不 return，直接走 insert 分支。
-	// 最坏情况多做一条 insert，seen map 在 processSessionEndTasks 里兜底去重。
+// enqueueConversationIdleTask 入队/防抖 conversation_idle 任务。
+func (cr *CronRunner) enqueueConversationIdleTask(userID, convID string) {
+	pending, err := cr.delayedTaskRepo.FindPendingByUserAndType(context.Background(), userID, model.DelayedTaskTypeConversationIdle)
 	if err != nil {
-		log.Printf("[cron] FindPendingByUserAndType session_end error: %v, fallback to insert", err)
+		// 查重是优化——出错时不 return，直接走 insert 分支；cron 侧 seen map 兜底去重。
+		log.Printf("[cron] FindPendingByUserAndType conversation_idle error: %v, fallback to insert", err)
 	} else {
 		for _, t := range pending {
-			meta, err := t.ParseMeta()
-			if err == nil && meta.ConvID == convID {
-				cr.debounceSessionEndTask(&t, convID, userMsgID)
+			meta, perr := t.ParseMeta()
+			if perr == nil && meta.ConvID == convID {
+				cr.debounceConversationIdleTask(&t, convID)
 				return
 			}
 		}
 	}
-
-	cr.createSessionEndTask(userID, convID, userMsgID)
+	cr.createConversationIdleTask(userID, convID)
 }
 
-// debounceSessionEndTask 推迟已有 pending task，更新 LastMsgID。
-func (cr *CronRunner) debounceSessionEndTask(t *model.DelayedTask, convID, userMsgID string) {
-	gapDuration := time.Duration(cr.sessionGapMinutes) * time.Minute
-
-	now := time.Now().In(config.BJ) // 统一使用北京时间
-	newTime := now.Add(gapDuration)
-
-	// 转无痕补挂任务没有新消息（userMsgID 为空）：保留原 LastMsgID，
-	// 否则用户随后取消无痕时，后处理拿不到锚点消息。
-	lastMsgID := userMsgID
-	if userMsgID == "" {
-		if meta, err := t.ParseMeta(); err == nil {
-			lastMsgID = meta.LastMsgID
-		}
-	}
-
-	newMeta, err := json.Marshal(model.DelayedTaskMeta{ConvID: convID, LastMsgID: lastMsgID})
+// debounceConversationIdleTask 推迟已有 pending task 的 process_at，meta 仅保留 conv_id。
+func (cr *CronRunner) debounceConversationIdleTask(t *model.DelayedTask, convID string) {
+	d := time.Duration(cr.idleMinutes) * time.Minute
+	newTime := time.Now().In(config.BJ).Add(d)
+	newMeta, err := json.Marshal(model.DelayedTaskMeta{ConvID: convID})
 	if err != nil {
-		log.Printf("[cron] debounceSessionEndTask marshal error: %v", err)
+		log.Printf("[cron] debounceConversationIdleTask marshal error: %v", err)
 		return
 	}
 	if err := cr.delayedTaskRepo.UpdateProcessAtAndMeta(context.Background(), t.ID, newTime, string(newMeta)); err != nil {
-		log.Printf("[cron] debounceSessionEndTask error: %v", err)
+		log.Printf("[cron] debounceConversationIdleTask error: %v", err)
 		return
 	}
-	log.Printf("[cron] session_end task debounced: id=%s new_process_at=%s last_msg=%s",
-		t.ID[:8], newTime.In(config.BJ).Format("15:04:05"), shortID(userMsgID))
+	log.Printf("[cron] conversation_idle task debounced: id=%s new_process_at=%s conv=%s",
+		shortID(t.ID), newTime.In(config.BJ).Format("15:04:05"), shortID(convID))
 }
 
-// createSessionEndTask 新建一条 session_end 延迟任务。
-func (cr *CronRunner) createSessionEndTask(userID, convID, userMsgID string) {
-	gapDuration := time.Duration(cr.sessionGapMinutes) * time.Minute
-	now := time.Now().In(config.BJ) // 统一使用北京时间
-	processAt := now.Add(gapDuration)
+// createConversationIdleTask 新建一条 conversation_idle 延迟任务。
+func (cr *CronRunner) createConversationIdleTask(userID, convID string) {
+	d := time.Duration(cr.idleMinutes) * time.Minute
+	processAt := time.Now().In(config.BJ).Add(d)
 	job := &model.DelayedTask{
 		ID:        uuid.New().String(),
 		UserID:    userID,
-		TaskType:  "session_end",
+		TaskType:  model.DelayedTaskTypeConversationIdle,
 		Status:    "pending",
 		ProcessAt: processAt,
 	}
-	if err := job.SetMeta(model.DelayedTaskMeta{ConvID: convID, LastMsgID: userMsgID}); err != nil {
-		log.Printf("[cron] createSessionEndTask SetMeta error: %v", err)
+	if err := job.SetMeta(model.DelayedTaskMeta{ConvID: convID}); err != nil {
+		log.Printf("[cron] createConversationIdleTask SetMeta error: %v", err)
 		return
 	}
 	if err := cr.delayedTaskRepo.Create(context.Background(), job); err != nil {
-		log.Printf("[cron] createSessionEndTask error: %v", err)
+		log.Printf("[cron] createConversationIdleTask error: %v", err)
 		return
 	}
-	log.Printf("[cron] session_end task created: id=%s conv=%s process_at=%s last_msg=%s",
-		job.ID[:8], convID[:8], job.ProcessAt.In(config.BJ).Format("15:04:05"), shortID(userMsgID))
+	log.Printf("[cron] conversation_idle task created: id=%s conv=%s process_at=%s",
+		shortID(job.ID), shortID(convID), job.ProcessAt.In(config.BJ).Format("15:04:05"))
 }
 
 // Start 启动调度循环（阻塞，用 goroutine 调用）
@@ -388,7 +380,7 @@ func (cr *CronRunner) Start(ctx context.Context) {
 			cr.sessionEndRunning = true
 			cr.mu.Unlock()
 			go func() {
-				cr.processSessionEndTasks(ctx)
+				cr.processConversationIdleTasks(ctx)
 				cr.processPurgeTasks(ctx)
 				cr.mu.Lock()
 				cr.sessionEndRunning = false
@@ -574,61 +566,69 @@ func (cr *CronRunner) vacuumIfNeeded(reason string) {
 	}
 }
 
-// processSessionEndTasks 扫延迟任务表中到期的 session_end 任务并执行。
-// 任务级拉取失败才触发重试；worker 内部失败不重试（独立失败不回滚）。
-func (cr *CronRunner) processSessionEndTasks(ctx context.Context) {
-	if cr.delayedTaskRepo == nil || cr.sessionEndGroup == nil {
+// processConversationIdleTasks 扫延迟任务表中到期的 conversation_idle 任务并执行。
+// 任务失败走 ScheduleRetry（最多 3 次）后 MarkFailed；重试耗尽且会话仍无痕 → 转投 ephemeral_purge 兜底销毁。
+// 成功用 MarkDoneIfUnchanged 条件完成，消除处理期间 debounce 与 MarkDone 的 TOCTOU。
+func (cr *CronRunner) processConversationIdleTasks(ctx context.Context) {
+	if cr.delayedTaskRepo == nil || cr.idleProcessor == nil {
 		return
 	}
-	tasks, err := cr.delayedTaskRepo.ListDue(ctx, "session_end", 20)
+	tasks, err := cr.delayedTaskRepo.ListDue(ctx, model.DelayedTaskTypeConversationIdle, 20)
 	if err != nil {
-		log.Printf("[cron] ListDue session_end error: %v", err)
+		log.Printf("[cron] ListDue conversation_idle error: %v", err)
 		return
 	}
 	seen := map[string]bool{}
 	for _, t := range tasks {
 		meta, err := t.ParseMeta()
 		if err != nil || meta.ConvID == "" {
-			log.Printf("[cron] bad session_end task meta for %s, marking done", t.ID[:8])
-			if err := cr.delayedTaskRepo.MarkDone(ctx, t.ID); err != nil {
-				log.Printf("[cron] MarkDone session_end error: %v", err)
+			log.Printf("[cron] bad conversation_idle task meta for %s, marking done", shortID(t.ID))
+			if merr := cr.delayedTaskRepo.MarkDone(ctx, t.ID); merr != nil {
+				log.Printf("[cron] MarkDone conversation_idle error: %v", merr)
 			}
 			continue
 		}
 		key := t.UserID + "|" + meta.ConvID
 		if seen[key] {
-			log.Printf("[cron] session_end duplicate skipped: user=%s conv=%s task=%s", t.UserID[:8], meta.ConvID[:8], t.ID[:8])
-			if err := cr.delayedTaskRepo.MarkDone(ctx, t.ID); err != nil {
-				log.Printf("[cron] MarkDone session_end error: %v", err)
+			log.Printf("[cron] conversation_idle duplicate skipped: user=%s conv=%s task=%s", shortID(t.UserID), shortID(meta.ConvID), shortID(t.ID))
+			if merr := cr.delayedTaskRepo.MarkDone(ctx, t.ID); merr != nil {
+				log.Printf("[cron] MarkDone conversation_idle error: %v", merr)
 			}
 			continue
 		}
 		seen[key] = true
-		log.Printf("[cron] session_end task: user=%s conv=%s", t.UserID[:8], meta.ConvID[:8])
+		log.Printf("[cron] conversation_idle task: user=%s conv=%s", shortID(t.UserID), shortID(meta.ConvID))
 
-		if err := cr.sessionEndGroup.Process(ctx, meta.ConvID, t.UserID, meta.LastMsgID); err != nil {
-			log.Printf("[cron] session_end group error: conv=%s err=%v", meta.ConvID[:8], err)
+		if err := cr.idleProcessor.ProcessConversationIdle(ctx, meta.ConvID, t.UserID); err != nil {
+			log.Printf("[cron] conversation_idle process error: conv=%s err=%v", shortID(meta.ConvID), err)
 			if t.RetryCount < 3 {
-				if err := cr.delayedTaskRepo.ScheduleRetry(ctx, t.ID, t.RetryCount, 2*time.Minute); err != nil {
-					log.Printf("[cron] ScheduleRetry task %s error: %v", t.ID[:8], err)
+				if rerr := cr.delayedTaskRepo.ScheduleRetry(ctx, t.ID, t.RetryCount, 2*time.Minute); rerr != nil {
+					log.Printf("[cron] ScheduleRetry task %s error: %v", shortID(t.ID), rerr)
 				}
-			} else if err := cr.delayedTaskRepo.MarkFailed(ctx, t.ID, t.RetryCount); err != nil {
-				log.Printf("[cron] MarkFailed task %s error: %v", t.ID[:8], err)
+				continue
+			}
+			if ferr := cr.delayedTaskRepo.MarkFailed(ctx, t.ID, t.RetryCount); ferr != nil {
+				log.Printf("[cron] MarkFailed task %s error: %v", shortID(t.ID), ferr)
+				continue
+			}
+			if cr.ephemeralPurger != nil {
+				ephemeral, ierr := cr.ephemeralPurger.IsEphemeral(ctx, meta.ConvID)
+				if ierr != nil {
+					log.Printf("[cron] conversation_idle failed-final check ephemeral error: conv=%s err=%v", shortID(meta.ConvID), ierr)
+				} else if ephemeral {
+					if serr := cr.ephemeralPurger.SchedulePurge(ctx, t.UserID, meta.ConvID); serr != nil {
+						log.Printf("[cron] conversation_idle failed-final schedule purge error: conv=%s err=%v", shortID(meta.ConvID), serr)
+					}
+				}
 			}
 			continue
 		}
 
-		// 处理期间可能有新对话结束触发了 debounce（ProcessAt 被推到未来、
-		// LastMsgID 被更新）。若直接 MarkDone 会丢掉新的 LastMsgID，导致该范围
-		// 永不处理。检测到被推迟就跳过 MarkDone，下轮轮询会用新 LastMsgID 重处理。
-		if current, err := cr.delayedTaskRepo.FindByID(ctx, t.ID); err != nil {
-			log.Printf("[cron] session_end FindByID error: %v, still marking done", err)
-		} else if current != nil && current.ProcessAt.After(t.ProcessAt) {
-			log.Printf("[cron] session_end task %s debounced while processing, skipping MarkDone", t.ID[:8])
-			continue
-		}
-		if err := cr.delayedTaskRepo.MarkDone(ctx, t.ID); err != nil {
-			log.Printf("[cron] MarkDone session_end error: %v", err)
+		affected, merr := cr.delayedTaskRepo.MarkDoneIfUnchanged(ctx, t.ID, t.ProcessAt)
+		if merr != nil {
+			log.Printf("[cron] MarkDoneIfUnchanged conversation_idle error: %v", merr)
+		} else if affected == 0 {
+			log.Printf("[cron] conversation_idle task %s debounced while processing, skipping MarkDone", shortID(t.ID))
 		}
 	}
 }

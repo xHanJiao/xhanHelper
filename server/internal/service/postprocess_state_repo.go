@@ -1,0 +1,181 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+
+	"xhan-helper/internal/model"
+)
+
+// PostProcessLastErrorMaxRunes — LastError 列可容纳的最大字符数（按 rune 截断，列宽 512）。
+const PostProcessLastErrorMaxRunes = 512
+
+// PostProcessStateRepo — postprocess_states 水位副表数据访问。
+type PostProcessStateRepo struct {
+	db *gorm.DB
+}
+
+// NewPostProcessStateRepo 创建 PostProcessStateRepo。
+func NewPostProcessStateRepo(db *gorm.DB) *PostProcessStateRepo {
+	return &PostProcessStateRepo{db: db}
+}
+
+// Get 读取一个水位行；不存在返回 (nil, nil)。
+func (r *PostProcessStateRepo) Get(ctx context.Context, consumer, scopeType, scopeID string) (*model.PostProcessState, error) {
+	var st model.PostProcessState
+	err := r.db.WithContext(ctx).
+		Where("consumer = ? AND scope_type = ? AND scope_id = ?", consumer, scopeType, scopeID).
+		First(&st).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get postprocess state: %w", err)
+	}
+	return &st, nil
+}
+
+// SaveSuccess 写入/覆盖水位（成功）：推进 cursor、清 LastError、记 LastRunAt。
+func (r *PostProcessStateRepo) SaveSuccess(ctx context.Context, consumer, scopeType, scopeID, cursor string, at time.Time) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		return r.SaveSuccessTx(tx, consumer, scopeType, scopeID, cursor, at)
+	})
+}
+
+// SaveSuccessTx 事务内版本（启动迁移 Phase A 用）。
+func (r *PostProcessStateRepo) SaveSuccessTx(tx *gorm.DB, consumer, scopeType, scopeID, cursor string, at time.Time) error {
+	now := time.Now()
+	st := &model.PostProcessState{
+		Consumer:  consumer,
+		ScopeType: scopeType,
+		ScopeID:   scopeID,
+		Cursor:    cursor,
+		LastRunAt: &at,
+		LastError: "",
+		UpdatedAt: now,
+	}
+	err := tx.Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "consumer"}, {Name: "scope_type"}, {Name: "scope_id"}},
+		DoUpdates: clause.Assignments(map[string]any{
+			"cursor":      cursor,
+			"last_run_at": at,
+			"last_error":  "",
+			"updated_at":  now,
+		}),
+	}).Create(st).Error
+	if err != nil {
+		return fmt.Errorf("save postprocess success: %w", err)
+	}
+	return nil
+}
+
+// SaveError 记录失败：保留已有 cursor 不动，写 LastError（按 rune 截断）与 LastRunAt；首次失败也建行。
+func (r *PostProcessStateRepo) SaveError(ctx context.Context, consumer, scopeType, scopeID, errMsg string, at time.Time) error {
+	truncated := truncateRunes(errMsg, PostProcessLastErrorMaxRunes)
+	now := time.Now()
+	st := &model.PostProcessState{
+		Consumer:  consumer,
+		ScopeType: scopeType,
+		ScopeID:   scopeID,
+		Cursor:    "",
+		LastRunAt: &at,
+		LastError: truncated,
+		UpdatedAt: now,
+	}
+	err := r.db.WithContext(ctx).Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "consumer"}, {Name: "scope_type"}, {Name: "scope_id"}},
+		DoUpdates: clause.Assignments(map[string]any{
+			"last_run_at": at,
+			"last_error":  truncated,
+			"updated_at":  now,
+		}),
+	}).Create(st).Error
+	if err != nil {
+		return fmt.Errorf("save postprocess error: %w", err)
+	}
+	return nil
+}
+
+// DeleteByScope 幂等删除一个作用域的全部 consumer 水位。
+func (r *PostProcessStateRepo) DeleteByScope(ctx context.Context, scopeType, scopeID string) error {
+	return r.DeleteByScopeTx(r.db.WithContext(ctx), scopeType, scopeID)
+}
+
+// DeleteByScopeTx 事务内删除一个作用域的全部 consumer 水位。
+func (r *PostProcessStateRepo) DeleteByScopeTx(tx *gorm.DB, scopeType, scopeID string) error {
+	if err := tx.Where("scope_type = ? AND scope_id = ?", scopeType, scopeID).
+		Delete(&model.PostProcessState{}).Error; err != nil {
+		return fmt.Errorf("delete postprocess state by scope: %w", err)
+	}
+	return nil
+}
+
+// ListByConsumer 列出某 consumer 的全部水位行（迁移/排查用）。
+func (r *PostProcessStateRepo) ListByConsumer(ctx context.Context, consumer string) ([]model.PostProcessState, error) {
+	var list []model.PostProcessState
+	if err := r.db.WithContext(ctx).Where("consumer = ?", consumer).
+		Order("scope_type ASC, scope_id ASC").Find(&list).Error; err != nil {
+		return nil, fmt.Errorf("list postprocess states by consumer: %w", err)
+	}
+	return list, nil
+}
+
+// ExistingScopeIDs 批量查某 consumer 在某 scope_type 下已存在水位行的 scope_id 集合。
+func (r *PostProcessStateRepo) ExistingScopeIDs(ctx context.Context, consumer, scopeType string, scopeIDs []string) (map[string]bool, error) {
+	out := make(map[string]bool, len(scopeIDs))
+	if len(scopeIDs) == 0 {
+		return out, nil
+	}
+	var ids []string
+	if err := r.db.WithContext(ctx).Model(&model.PostProcessState{}).
+		Where("consumer = ? AND scope_type = ? AND scope_id IN ?", consumer, scopeType, scopeIDs).
+		Pluck("scope_id", &ids).Error; err != nil {
+		return nil, fmt.Errorf("existing postprocess scope ids: %w", err)
+	}
+	for _, id := range ids {
+		out[id] = true
+	}
+	return out, nil
+}
+
+// PostProcessSuccessWrite — 批量写入水位的一项。
+type PostProcessSuccessWrite struct {
+	Consumer  string
+	ScopeType string
+	ScopeID   string
+	Cursor    string
+}
+
+// SaveSuccessBatchTx 事务内批量 upsert 多条水位（Phase B 每批一个事务）。
+func (r *PostProcessStateRepo) SaveSuccessBatchTx(tx *gorm.DB, writes []PostProcessSuccessWrite, at time.Time) error {
+	for _, w := range writes {
+		if err := r.SaveSuccessTx(tx, w.Consumer, w.ScopeType, w.ScopeID, w.Cursor, at); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SaveSuccessBatch 独立事务批量 upsert 多条水位（启动迁移 Phase B 每批用）。
+func (r *PostProcessStateRepo) SaveSuccessBatch(ctx context.Context, writes []PostProcessSuccessWrite, at time.Time) error {
+	if len(writes) == 0 {
+		return nil
+	}
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		return r.SaveSuccessBatchTx(tx, writes, at)
+	})
+}
+
+// truncateRunes 按 rune 截断字符串到最多 n 个字符。
+func truncateRunes(s string, n int) string {
+	runes := []rune(s)
+	if len(runes) <= n {
+		return s
+	}
+	return string(runes[:n])
+}

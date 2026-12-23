@@ -2,18 +2,34 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
+	"strings"
+	"time"
 
 	"xhan-helper/internal/llmcost"
+	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 )
 
-// EventWorker — 事件拼装子任务（PostChatWorker）。
+// eventAssembleBatchLimit — event_assemble 单次 ListChangedAfter 取批上限（Run 内循环直到取空）。
+const eventAssembleBatchLimit = 200
+
+// eventConsumerName — event_assemble consumer 名（postprocess_states.consumer）。
+const eventConsumerName = "event_assemble"
+
+// eventCursor — event_assemble 水位游标 JSON 形态：{"t":"RFC3339Nano","ids":["<memoryID>",...]}。
+type eventCursor struct {
+	T   string   `json:"t"`
+	IDs []string `json:"ids"`
+}
+
+// EventWorker — 事件拼装 consumer（PostProcessConsumer）。
 //
-// 输入是 session 起点之后 updated_at 有变化的记忆（含主循环 inline record_memory 写入的），
-// 不设条数上限（EventAssembler 内部按 batch_size 分批，仍然全部处理）。
-// 失败只记日志：记忆照旧留在普通池注入，事件只是增强层。
+// 输入是用户级记忆内容变更水位之后的记忆（按 (updated_at, id) 游标），Run 内循环分批直到取空。
+// 失败语义：Assembler 硬错误 / stats.Failed>0 → 返回原 cursor + error（不推进）；
+// stats.Unparsed>0 → 记日志并推进（避免同一批不可解析内容无限重试）。
 type EventWorker struct {
 	memRepo   *service.UserMemoryRepo
 	assembler *EventAssembler
@@ -33,37 +49,154 @@ func NewEventWorker(cfg *EventWorkerConfig) *EventWorker {
 	return &EventWorker{memRepo: cfg.MemRepo, assembler: cfg.Assembler}
 }
 
-// Name 实现 PostChatWorker。
-func (w *EventWorker) Name() string { return "event" }
+// Name 实现 PostProcessConsumer。
+func (w *EventWorker) Name() string { return eventConsumerName }
 
-// Process 拼装本 session 新增/变更的记忆。
-func (w *EventWorker) Process(ctx context.Context, sess *SessionSnapshot) error {
-	if len(sess.msgs) == 0 {
-		return nil
+// Scope 实现 PostProcessConsumer：事件水位按用户记录。
+func (w *EventWorker) Scope() PostProcessScopeType { return ScopeUser }
+
+// Run 实现 PostProcessConsumer。
+func (w *EventWorker) Run(ctx context.Context, run PostProcessRun) (string, error) {
+	if run.Scope.Type != ScopeUser || run.Scope.ID == "" {
+		return run.Cursor, fmt.Errorf("event_assemble: invalid scope %s/%s", run.Scope.Type, run.Scope.ID)
 	}
-	since := sess.msgs[0].CreatedAt
-	memories, err := w.memRepo.ListUpdatedSince(ctx, sess.UserID, since)
+	userID := run.Scope.ID
+	curT, curIDs, err := decodeEventCursor(run.Cursor)
 	if err != nil {
-		return fmt.Errorf("list memories updated since %s: %w", since.Format("2006-01-02 15:04:05"), err)
+		return run.Cursor, fmt.Errorf("event_assemble decode cursor: %w", err)
 	}
-	if len(memories) == 0 {
-		return nil
-	}
-
 	ctx = llmcost.WithScenario(ctx, llmcost.Scenario{
 		Category:    llmcost.CategoryPostChat,
 		SubCategory: llmcost.SubEventAssemble,
-		UserID:      sess.UserID,
-		ConvID:      sess.ConvID,
+		UserID:      userID,
+		ConvID:      run.TriggerConvID,
 	})
-	stats, err := w.assembler.Assemble(ctx, sess.UserID, memories)
-	if err != nil {
-		return fmt.Errorf("assemble events: %w", err)
+
+	for {
+		memories, err := w.memRepo.ListChangedAfter(ctx, userID, curT, curIDs, eventAssembleBatchLimit)
+		if err != nil {
+			return run.Cursor, fmt.Errorf("event_assemble list changed memories: %w", err)
+		}
+		if len(memories) == 0 {
+			break
+		}
+		stats, err := w.assembler.Assemble(ctx, userID, memories)
+		if err != nil {
+			return run.Cursor, fmt.Errorf("event_assemble: %w", err)
+		}
+		if stats.Failed > 0 {
+			return run.Cursor, fmt.Errorf("event_assemble: %d write failures in batch", stats.Failed)
+		}
+		if stats.Unparsed > 0 {
+			log.Printf("[event] assemble: unparsed batches=%d (best-effort advance) user=%s conv=%s",
+				stats.Unparsed, shortConvID(userID), shortConvID(run.TriggerConvID))
+		}
+		curT, curIDs = advanceEventCursor(curT, curIDs, memories)
+		if len(memories) < eventAssembleBatchLimit {
+			break
+		}
 	}
-	log.Printf("[event] assemble done: conv=%s memories=%d batches=%d created=%d assigned=%d updated=%d merged=%d rejected=%d failed=%d unparsed=%d",
-		shortConvID(sess.ConvID), stats.Memories, stats.Batches, stats.Created,
-		stats.Assigned, stats.Updated, stats.Merged, stats.Rejected, stats.Failed, stats.Unparsed)
-	return nil
+	return encodeEventCursor(curT, curIDs), nil
+}
+
+// InitCursor 实现 PostProcessConsumer：用户已有记忆 → MAX(updated_at)+同刻全部 ID；无记忆 → 空串。
+func (w *EventWorker) InitCursor(ctx context.Context, scope PostProcessScope) (string, error) {
+	updates, err := w.memRepo.LatestMemoryUpdatesByUsers(ctx, []string{scope.ID})
+	if err != nil {
+		return "", fmt.Errorf("event_assemble init cursor: %w", err)
+	}
+	u, ok := updates[scope.ID]
+	if !ok {
+		return "", nil
+	}
+	return encodeEventCursor(u.UpdatedAt, u.IDs), nil
+}
+
+// InitCursors 实现 PostProcessBatchInitConsumer：批量（GROUP BY/窗口函数）取各用户最新记忆水位。
+func (w *EventWorker) InitCursors(ctx context.Context, scopes []PostProcessScope) (map[string]string, error) {
+	ids := make([]string, 0, len(scopes))
+	for _, sc := range scopes {
+		ids = append(ids, sc.ID)
+	}
+	updates, err := w.memRepo.LatestMemoryUpdatesByUsers(ctx, ids)
+	if err != nil {
+		return nil, fmt.Errorf("event_assemble init cursors: %w", err)
+	}
+	out := make(map[string]string, len(scopes))
+	for _, id := range ids {
+		if u, ok := updates[id]; ok {
+			out[id] = encodeEventCursor(u.UpdatedAt, u.IDs)
+		} else {
+			out[id] = ""
+		}
+	}
+	return out, nil
+}
+
+// decodeEventCursor 解析 event 水位；空串返回零值。损坏/时间非法返回 error（不静默重放全部）。
+func decodeEventCursor(cursor string) (time.Time, []string, error) {
+	if strings.TrimSpace(cursor) == "" {
+		return time.Time{}, nil, nil
+	}
+	var raw eventCursor
+	if err := json.Unmarshal([]byte(cursor), &raw); err != nil {
+		return time.Time{}, nil, fmt.Errorf("decode event cursor: %w", err)
+	}
+	if raw.T == "" {
+		if len(raw.IDs) == 0 {
+			return time.Time{}, nil, nil
+		}
+		return time.Time{}, nil, fmt.Errorf("decode event cursor: ids without t")
+	}
+	t, err := time.Parse(time.RFC3339Nano, raw.T)
+	if err != nil {
+		return time.Time{}, nil, fmt.Errorf("decode event cursor time: %w", err)
+	}
+	return t, raw.IDs, nil
+}
+
+func encodeEventCursor(t time.Time, ids []string) string {
+	if t.IsZero() {
+		return ""
+	}
+	if ids == nil {
+		ids = []string{}
+	}
+	b, err := json.Marshal(eventCursor{T: t.Format(time.RFC3339Nano), IDs: ids})
+	if err != nil {
+		log.Printf("[event] encode cursor error: %v", err)
+		return ""
+	}
+	return string(b)
+}
+
+// advanceEventCursor 根据本次处理完的批更新内存游标：取最大 updated_at 及同刻全部 ID。
+func advanceEventCursor(curT time.Time, curIDs []string, batch []model.UserMemory) (time.Time, []string) {
+	if len(batch) == 0 {
+		return curT, curIDs
+	}
+	maxT := curT
+	for _, m := range batch {
+		if m.UpdatedAt.After(maxT) {
+			maxT = m.UpdatedAt
+		}
+	}
+	ids := curIDs
+	if !maxT.Equal(curT) {
+		ids = nil
+	}
+	seen := make(map[string]bool, len(ids)+len(batch))
+	for _, id := range ids {
+		seen[id] = true
+	}
+	out := append([]string(nil), ids...)
+	for _, m := range batch {
+		if m.UpdatedAt.Equal(maxT) && !seen[m.ID] {
+			seen[m.ID] = true
+			out = append(out, m.ID)
+		}
+	}
+	return maxT, out
 }
 
 func shortConvID(id string) string {

@@ -40,6 +40,46 @@ func (r *DelayedTaskRepo) MarkDone(ctx context.Context, id string) error {
 		Update("status", "done").Error
 }
 
+// MarkDoneIfUnchanged 条件完成任务：仅当任务仍 pending 且 process_at 等于读取时值才置 done。
+// 处理期间被 debounce（process_at 后移）时返回 RowsAffected=0，调用方跳过本轮、下轮按新时间重跑。
+func (r *DelayedTaskRepo) MarkDoneIfUnchanged(ctx context.Context, id string, processAt time.Time) (int64, error) {
+	res := r.db.WithContext(ctx).Model(&model.DelayedTask{}).
+		Where("id = ? AND status = ? AND process_at = ?", id, "pending", processAt).
+		Update("status", "done")
+	if res.Error != nil {
+		return 0, res.Error
+	}
+	return res.RowsAffected, nil
+}
+
+// ListByTypeAfter 按 id ASC 游标分页列出指定类型/状态的任务（启动迁移扫描旧 session_end 用）。
+func (r *DelayedTaskRepo) ListByTypeAfter(ctx context.Context, taskType string, statuses []string, afterID string, limit int) ([]model.DelayedTask, error) {
+	return r.listByTypeAfter(r.db.WithContext(ctx), taskType, statuses, afterID, limit)
+}
+
+// ListByTypeAfterTx 事务内版本（启动迁移 Phase A）。
+func (r *DelayedTaskRepo) ListByTypeAfterTx(tx *gorm.DB, taskType string, statuses []string, afterID string, limit int) ([]model.DelayedTask, error) {
+	return r.listByTypeAfter(tx, taskType, statuses, afterID, limit)
+}
+
+func (r *DelayedTaskRepo) listByTypeAfter(q *gorm.DB, taskType string, statuses []string, afterID string, limit int) ([]model.DelayedTask, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	q = q.Where("task_type = ? AND status IN ?", taskType, statuses)
+	if afterID != "" {
+		q = q.Where("id > ?", afterID)
+	}
+	var list []model.DelayedTask
+	err := q.Order("id ASC").Limit(limit).Find(&list).Error
+	return list, err
+}
+
+// UpdateFieldsTx 事务内按 id 更新任务字段（启动迁移 Phase A 转换任务用）。
+func (r *DelayedTaskRepo) UpdateFieldsTx(tx *gorm.DB, id string, updates map[string]any) error {
+	return tx.Model(&model.DelayedTask{}).Where("id = ?", id).Updates(updates).Error
+}
+
 // FindByID 按 ID 查任务，未找到返回 (nil, nil)
 func (r *DelayedTaskRepo) FindByID(ctx context.Context, id string) (*model.DelayedTask, error) {
 	var t model.DelayedTask

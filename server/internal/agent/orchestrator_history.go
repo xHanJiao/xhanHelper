@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"strings"
 
 	"xhan-helper/internal/config"
 	"xhan-helper/internal/llm"
@@ -20,57 +19,6 @@ func SimpleUserContent(m *model.Message) string {
 		text = *m.OriginalContent
 	}
 	return fmt.Sprintf("[%s] %s", m.CreatedAt.In(config.BJ).Format("2006-01-02 15:04"), text)
-}
-
-// ReduceRecentRounds 将新窗口加载的最近几轮压缩为「user + 非 tool call 的 assistant 最终回复」
-// 的时间正序扁平序列（供无 compaction 断档首条注入 <recent>）。跳过 system、verify 内部草稿、工具调用中间
-// assistant 及 tool 结果；某轮没有最终文本回复时只保留该轮 user。
-func ReduceRecentRounds(rounds [][]model.Message) []model.Message {
-	var out []model.Message
-	for _, round := range rounds {
-		flat := FlattenRound(round)
-		var user *model.Message
-		for i := range flat {
-			if flat[i].Role == "user" {
-				user = &flat[i]
-				break
-			}
-		}
-		if user == nil {
-			continue
-		}
-		out = append(out, *user)
-		// 逆序取该轮最后一条「非 tool call」assistant 作为最终回复
-		for i := len(flat) - 1; i >= 0; i-- {
-			m := flat[i]
-			tc := m.ToolCallsJSON != nil && *m.ToolCallsJSON != ""
-			content := strings.TrimSpace(m.Content)
-			if m.Role != "assistant" || tc || content == "" || strings.HasPrefix(content, "{") {
-				continue
-			}
-			out = append(out, m)
-			break
-		}
-	}
-	return out
-}
-
-// FlattenRound 裁剪一轮消息为 LLM 上下文格式。
-// 保留完整的 user → assistant(tool_calls) → tool(result) → assistant(final) 链路，
-// 过滤 system 消息和内部 assistant（verify 草稿），但保留 tool 消息（含 IsInternal 的）。
-func FlattenRound(round []model.Message) []model.Message {
-	var out []model.Message
-	for _, m := range round {
-		if m.Role == "system" {
-			continue
-		}
-		// 跳过 verify 的内部 assistant 草稿，但保留 tool 结果
-		if m.IsInternal && m.Role == "assistant" {
-			continue
-		}
-		out = append(out, m)
-	}
-	return out
 }
 
 // isNativeToolCallID 判断 tool_call_id 是否为 LLM 原生 FC 返回的真实 ID。

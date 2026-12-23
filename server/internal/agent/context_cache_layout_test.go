@@ -145,9 +145,8 @@ func TestPromptResourceProviderBuildDefaultAndErrors(t *testing.T) {
 }
 
 func TestMsgExtraResourceInjectSchemaAndStrictRead(t *testing.T) {
-	msg := &model.Message{ID: "msg-1"}
-	SetWindowSize(msg, 6)
-	SetSessionStart(msg, "start")
+	legacyExtra := `{"window_size":6,"session_start_msg_id":"start"}`
+	msg := &model.Message{ID: "msg-1", Extra: &legacyExtra}
 	SetNoMerge(msg)
 	SetEnvelopeV(msg, 1)
 	SetResourceInject(msg, &ctxresource.Inject{V: 1, Entries: []ctxresource.InjectEntry{
@@ -212,8 +211,6 @@ func TestMsgExtraResourceInjectSchemaAndStrictRead(t *testing.T) {
 }
 
 func readCorruptGetter(m *model.Message) (int, error) {
-	_ = GetWindowSize(m)
-	_ = GetSessionStart(m)
 	_ = GetNoMerge(m)
 	return 0, errors.New("expected corrupt")
 }
@@ -317,7 +314,7 @@ func TestResourceLayout_EndToEndBuildPersistReload(t *testing.T) {
 	}
 	// seed assistant final so round looks complete（时间晚于刚落库的 user）
 	seedMsg(t, msgRepo, model.Message{ID: "a1", ConversationID: "c1", Role: "assistant", Content: "回答", CreatedAt: time.Now().Add(time.Hour)})
-	res, err := o.LoadHistory(context.Background(), HistoryLoadInput{ConvID: "c1", AllNormal: true})
+	res, err := o.LoadHistory(context.Background(), HistoryLoadInput{ConvID: "c1"})
 	if err != nil || len(res.Messages) != 2 {
 		t.Fatalf("history load: %+v err=%v", res.Messages, err)
 	}
@@ -325,7 +322,7 @@ func TestResourceLayout_EndToEndBuildPersistReload(t *testing.T) {
 		t.Fatalf("reloaded frozen user content changed:\n%s", res.Messages[0].Content)
 	}
 	// LoadHistory 两次字节一致
-	res2, _ := o.LoadHistory(context.Background(), HistoryLoadInput{ConvID: "c1", AllNormal: true})
+	res2, _ := o.LoadHistory(context.Background(), HistoryLoadInput{ConvID: "c1"})
 	if len(res2.Messages) != 2 || res2.Messages[0].Content != res.Messages[0].Content {
 		t.Fatal("reload not byte stable")
 	}

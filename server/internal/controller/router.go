@@ -53,13 +53,14 @@ type RouterConfig struct {
 	Destroyer            *agent.EphemeralDestroyer
 	LlmCostRepo          *service.LlmCostRepo
 	LlmPriceRepo         *service.LlmPriceRepo
+	CompactionRepo       *service.ConversationCompactionRepo
 	ExtraMiddleware      []gin.HandlerFunc
 	Ready                *atomic.Bool    // 后台向量预热完成标志；nil 视为已就绪
 	AuthMiddleware       gin.HandlerFunc // Bearer 认证（含本地单用户直通），由装配层构造一次
 	BackupService        *backup.Service // 仅本地模式创建；nil 则不注册备份路由
-	// NotifySessionEnd 补挂 session_end 后处理任务（会话转无痕时用，令现有销毁链路接管）。
+	// NotifySessionEnd 重置会话空闲后处理任务（PATCH 转无痕时用，令空闲任务到期后接管销毁）。
 	// 由装配层注入，含后台任务开关守卫（关闭后台任务时短路）。
-	NotifySessionEnd func(userID, convID, userMsgID string)
+	NotifySessionEnd func(userID, convID string)
 }
 
 // NewRouter 注册所有路由
@@ -149,7 +150,7 @@ func NewRouter(rc *RouterConfig) *gin.Engine {
 		auth.PATCH("/conversations/:id/mode", updateConversationMode(rc.ConvRepo))
 		auth.PATCH("/conversations/:id/ephemeral", updateConversationEphemeral(rc.ConvRepo, rc.NotifySessionEnd))
 		auth.GET("/conversations/:id/plans", getConversationPlan(rc.ConvRepo, rc.PlanRepo))
-		auth.GET("/conversations/:id/usage", getConversationUsage(rc.ConvRepo, rc.MsgRepo, rc.LlmCostRepo, rc.LlmPriceRepo, rc.Cfg))
+		auth.GET("/conversations/:id/usage", getConversationUsage(rc.ConvRepo, rc.MsgRepo, rc.CompactionRepo, rc.LlmCostRepo, rc.LlmPriceRepo, rc.Cfg))
 		auth.DELETE("/conversations/:id", deleteConversation(rc.ConvRepo, rc.Destroyer))
 		auth.POST("/conversations/:id/restore", restoreConversation(rc.ConvRepo))
 		auth.POST("/conversations/:id/compact", compactConversation(rc.Orch, rc.ConvRepo, rc.AgentRepo))

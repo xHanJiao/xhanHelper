@@ -276,28 +276,6 @@ func TestOrchestrator_EventZonePacketsDegrades(t *testing.T) {
 	}
 }
 
-func TestOrchestrator_PrepareUserMsgWindowFields(t *testing.T) {
-	o := &Orchestrator{}
-	msg := o.prepareUserMsg(&RunRequest{
-		ConversationID: "c", UserID: "u", UserMessageContent: "hi",
-		Window: WindowResult{Size: 5, IsNewSession: true},
-	})
-	if GetWindowSize(msg) != 5 {
-		t.Fatalf("window size = %d", GetWindowSize(msg))
-	}
-	if got := GetSessionStart(msg); got != msg.ID {
-		t.Fatalf("新 session 起点应为当前消息 id, got %q", got)
-	}
-
-	msg = o.prepareUserMsg(&RunRequest{
-		ConversationID: "c", UserID: "u", UserMessageContent: "hi",
-		Window: WindowResult{SessionStartMsgID: "start-1"},
-	})
-	if got := GetSessionStart(msg); got != "start-1" {
-		t.Fatalf("应沿用小 session 起点, got %q", got)
-	}
-}
-
 func TestOrchestrator_MkUserMsgKeepsOriginalAndImages(t *testing.T) {
 	msg := mkUserMsg(&RunRequest{
 		ConversationID: "c", UserID: "u", UserMessageContent: "整理后的输入",
@@ -309,88 +287,6 @@ func TestOrchestrator_MkUserMsgKeepsOriginalAndImages(t *testing.T) {
 	ids := GetImageIDs(msg)
 	if len(ids) != 1 || ids[0] != "img1" {
 		t.Fatalf("图片 id 未写入: %+v", ids)
-	}
-}
-
-func TestBuildRecentUserPackets_RoleDefaultAndOriginalText(t *testing.T) {
-	orig := "原始输入"
-	msgs := []model.Message{{ID: "m1", Role: "", Content: "整理后", OriginalContent: &orig, CreatedAt: time.Now()}}
-	pkts := buildRecentUserPackets(msgs, 0)
-	if len(pkts) != 1 || pkts[0].Text != orig {
-		t.Fatalf("应优先取 OriginalContent, got %+v", pkts)
-	}
-	meta, ok := pkts[0].Meta.(retrieval.RecentMeta)
-	if !ok || meta.Role != "user" {
-		t.Fatalf("空 role 应回退 user, got %+v", pkts[0].Meta)
-	}
-	if o := New(&OrchestratorConfig{WorkerRoleRepo: noopWorkerRoleStore{}}); o.recentMaxChars != 2000 {
-		t.Errorf("默认 recentMaxChars=%d, want 2000", o.recentMaxChars)
-	}
-	if o := New(&OrchestratorConfig{RecentMaxChars: -1, WorkerRoleRepo: noopWorkerRoleStore{}}); o.recentMaxChars != -1 {
-		t.Errorf("显式 -1 应保留, got %d", o.recentMaxChars)
-	}
-}
-
-func TestOrchestrator_BuildSummaryPacketsBranches(t *testing.T) {
-	req := &RunRequest{UserID: "u1", ConversationID: "c1"}
-
-	if got := (&Orchestrator{}).buildSummaryPackets(context.Background(), req); got != nil {
-		t.Fatalf("summaryRepo 为 nil 应降级 nil, got %+v", got)
-	}
-
-	o, repo, _ := covSummaryEnv(t)
-	o.summaryRepo = repo
-	if got := o.buildSummaryPackets(context.Background(), req); got != nil {
-		t.Fatalf("空摘要应返回 nil, got %+v", got)
-	}
-
-	parent := "sum00000"
-	if err := repo.Create(context.Background(), &model.ConversationSummary{
-		ID: "sum00001", ConversationID: "c1", UserID: "u1", SummaryText: "最近聊了旅行",
-		Status: "active", ParentSummaryID: &parent,
-	}); err != nil {
-		t.Fatalf("seed summary: %v", err)
-	}
-	// count/days 为 0 → 走默认值分支
-	got := o.buildSummaryPackets(context.Background(), req)
-	if len(got) != 1 {
-		t.Fatalf("应附着 1 条摘要, got %+v", got)
-	}
-	meta, ok := got[0].Meta.(retrieval.SummaryMeta)
-	if !ok || meta.ParentSummaryID != parent {
-		t.Fatalf("ParentSummaryID 未透传: %+v", got[0].Meta)
-	}
-
-	// repo 报错：关库后降级 nil。
-	_, repo2, db2 := covSummaryEnv(t)
-	sqlDB, err := db2.DB()
-	if err != nil {
-		t.Fatalf("underlying db: %v", err)
-	}
-	if err := sqlDB.Close(); err != nil {
-		t.Fatalf("close db: %v", err)
-	}
-	o2 := &Orchestrator{summaryRepo: repo2}
-	if got := o2.buildSummaryPackets(context.Background(), req); got != nil {
-		t.Fatalf("repo 报错应降级 nil, got %+v", got)
-	}
-}
-
-func TestOrchestrator_GetOrEmbedSummaryDBErrorDegrades(t *testing.T) {
-	o, _, db := covSummaryEnv(t)
-	sqlDB, err := db.DB()
-	if err != nil {
-		t.Fatalf("underlying db: %v", err)
-	}
-	if err := sqlDB.Close(); err != nil {
-		t.Fatalf("close db: %v", err)
-	}
-	vec := o.getOrEmbedSummary(context.Background(), &model.ConversationSummary{ID: "sum00001", UserID: "u1", SummaryText: "x"})
-	if len(vec) == 0 {
-		t.Fatal("embed 成功但 DB 写失败时应仍返回向量")
-	}
-	if _, ok := o.vectorStore.GetVector(model.VectorPrefixSummary + "sum00001"); !ok {
-		t.Fatal("DB 写失败不应影响内存缓存")
 	}
 }
 
@@ -412,9 +308,8 @@ func TestOrchestrator_BuildUserMessageNoticePreviousZoneAndHistory(t *testing.T)
 		}})
 		req := &RunRequest{
 			UserID: "u1", ConversationID: "c1", UserMessageContent: "继续",
-			PreviousUserXMLContext: prev,
-			Window:                 WindowResult{PrevEventXML: "<another/>"},
 		}
+		_ = prev
 		rr := &ctxflow.RetrieveResult{
 			Packets: map[string][]retrieval.ContextPacket{
 				ctxflow.TypeEvent: {listedEventPacket()},
@@ -442,47 +337,31 @@ func TestOrchestrator_BuildUserMessageNoticePreviousZoneAndHistory(t *testing.T)
 	})
 }
 
+func TestOrchestrator_MkUserMsgNoWindowFields(t *testing.T) {
+	o := &Orchestrator{}
+	msg := mkUserMsg(&RunRequest{ConversationID: "c", UserID: "u", UserMessageContent: "hi"})
+	if msg.Extra != nil {
+		t.Fatalf("mkUserMsg must not write window/session fields: %s", *msg.Extra)
+	}
+	userMsg := o.buildUserMessage(context.Background(), &RunRequest{ConversationID: "c", UserID: "u", UserMessageContent: "hi"}, nil)
+	extra, err := ReadMsgExtra(userMsg)
+	if err != nil {
+		t.Fatalf("read extra: %v", err)
+	}
+	if extra.WindowSize != 0 || extra.SessionStartMsgID != "" {
+		t.Fatalf("window/session fields must not be written: %+v", extra)
+	}
+	if extra.EnvelopeV != 1 {
+		t.Fatalf("envelope_v should be set: %+v", extra)
+	}
+}
+
 func derefXML(p *string) string {
 	if p == nil {
 		return ""
 	}
 	return *p
 }
-
-func TestOrchestrator_BuildProfilePacketsTimestampsAndOrder(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("open db: %v", err)
-	}
-	if err := db.AutoMigrate(&model.UserProfileFact{}); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-	observed := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	lastSeen := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
-	facts := []model.UserProfileFact{
-		{ID: "f1", UserID: "u1", Field: "职业阶段", Value: "后端工程师", Status: model.FactStatusActive, ObservedAt: &observed},
-		{ID: "f2", UserID: "u1", Field: "称呼", Value: "小明", Status: model.FactStatusActive},
-		{ID: "f3", UserID: "u1", Field: "性别", Value: "男", Status: model.FactStatusActive, LastSeenAt: &lastSeen},
-	}
-	if err := db.Create(&facts).Error; err != nil {
-		t.Fatalf("seed facts: %v", err)
-	}
-	o := &Orchestrator{profileFactRepo: service.NewUserProfileFactRepo(db)}
-	pkts := o.buildProfilePackets(context.Background(), "u1")
-	if len(pkts) != 3 {
-		t.Fatalf("应 3 个字段 packet, got %+v", pkts)
-	}
-	// 身份层在前、骨架层在后：称呼/性别应在职业阶段之前。
-	idx := map[string]int{}
-	for i, p := range pkts {
-		idx[p.ID] = i
-	}
-	if idx["称呼"] > idx["职业阶段"] {
-		t.Fatalf("分层排序错误: %+v", pkts)
-	}
-}
-
-// —— orchestrator_verify.go ——
 
 func TestOrchestrator_VerifyAndMaybeRetryUsesProClient(t *testing.T) {
 	o := &Orchestrator{
@@ -686,7 +565,7 @@ func TestOrchestrator_RunReActLoopTouchErrorAndOnChatEnd(t *testing.T) {
 	o := newTestOrchestrator(&mockMsgRepo{}, conv)
 	o.flashClient = &mockLLMClient{responses: []mockLLMResponse{{events: append(makeTextDeltas("ok"), makeDone())}}}
 	chatEnd := make(chan struct{}, 1)
-	o.onChatEnd = func(userID, convID, userMsgID string) { chatEnd <- struct{}{} }
+	o.onChatEnd = func(userID, convID string) { chatEnd <- struct{}{} }
 
 	events := make(chan *llm.StreamEvent, 64)
 	o.runReActLoop(context.Background(), events, "sys", nil, nil, &RunRequest{
@@ -958,13 +837,6 @@ func TestBuildMessagesForFlashRemainingBranches(t *testing.T) {
 	}
 	if len(msgs[3].ToolCalls) != 0 {
 		t.Fatalf("坏 JSON 不应产出 tool calls: %+v", msgs[3].ToolCalls)
-	}
-}
-
-func TestReduceRecentRoundsSkipsRoundWithoutUser(t *testing.T) {
-	got := ReduceRecentRounds([][]model.Message{{{Role: "assistant", Content: "没有 user 的轮次"}}})
-	if len(got) != 0 {
-		t.Fatalf("无 user 的轮次应整轮跳过, got %+v", got)
 	}
 }
 

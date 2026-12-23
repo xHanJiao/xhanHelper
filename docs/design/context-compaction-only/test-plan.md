@@ -1,7 +1,7 @@
 # 测试计划：去时间窗口（只留压缩检查点）+ 通用后处理水位
 
 > 日期：2026-12-23 · 配套设计：`docs/design/context-compaction-only/design.md`
-> 状态：已实施；L1/L2/L3 通过（`make ci` 总覆盖 87.08%、vs main 改动块 92.5%；L3 PASS=63 FAIL=0），L4 MySQL 未验（`XHAN_MYSQL_TEST_DSN` 未设置）· 范围：后端上下文加载/压缩恢复/会话空闲后处理/水位/无痕销毁/启动迁移/配置兼容
+> 状态：已实施；L1/L2/L3/L4 通过（`make ci` 总覆盖 87.08%、vs main 改动块 92.5%；L3 PASS=63 FAIL=0；L4 dev MySQL 本地验证 PASS）· 范围：后端上下文加载/压缩恢复/会话空闲后处理/水位/无痕销毁/启动迁移/配置兼容
 > 硬门禁：`make ci` 全绿且总覆盖率 ≥ `COVER_MIN`；**改动核心逻辑与新增/改动函数覆盖率 ≥ 90%**；断言钉返回值/落库行/请求字节/日志，禁止「调用一下不报错」。
 
 ---
@@ -299,6 +299,22 @@
   7. 大表 `ListScopeRefsAfter`/`ListByTypeAfter` 分页无 N+1（query 数或耗时观察）。
 - 清理测试数据；不写 prod、不部署。
 
+### 7.1 执行结果（2026-12-23，本地 dev MySQL `xhan_helper_test`）
+
+- 环境：本机 MySQL 9.6（`xhan_helper_test`，`XHAN_MYSQL_TEST_DSN='xhan:<pwd>@tcp(127.0.0.1:3306)/xhan_helper_test?charset=utf8mb4&parseTime=true&loc=Local'`）；测试只创建唯一前缀 `l4pp*` / `l4pt_*` 行并全部清理，不碰线上服务器/线上库。
+- 新增门控测试（未设置 `XHAN_MYSQL_TEST_DSN` 时 `t.Skip`，`make ci` 不依赖外部 MySQL）：
+  - `server/internal/service/postprocess_mysql_l4_test.go`：
+    - `TestL4MySQL_PostProcessStateStrictWriteAndTruncate`：`postprocess_states` AutoMigrate 建表列型（`last_error varchar(512)`、`last_run_at/updated_at datetime(3)`）、严格模式下 600 中文字符错误截断 512 rune 写库成功、成功推进/失败保留 cursor；
+    - `TestL4MySQL_UserMemoryCursorDatetime3AndRank`：`updated_at datetime(3)` 同毫秒多行、`ids=[]` 走 `>=`、`ids` 非空走 `NOT IN`（迟到同毫秒新 ID 不丢 + 排序）、`RANK()` 取 `MAX(updated_at)` 同刻全部 ID；
+    - `TestL4MySQL_DelayedTaskConditionalUpdatesConcurrent`：多连接并发 `ScheduleRetryIfUnchanged` 仅 1 个命中旧 `process_at`；debounce 后 `ScheduleRetryIfUnchanged` / `MarkFailedIfUnchanged` 不覆写新 `process_at`/不改状态；`MarkDoneIfUnchanged` 条件完成；
+    - `TestL4MySQL_ConversationBeginPurgeAndPatchSerial`：`BeginPurge` 隐藏会话/软删消息/清会话域水位、PATCH false 在隐藏后 `ErrRecordNotFound`、`PurgeMessageBatch` 先删消息再 `FinishPurge` 满足 MySQL FK 且 `FinishPurge` 幂等；两个 repo 实例并发 `BeginPurge` vs `UpdateEphemeral(false)` 靠行锁事务复查保持一致；
+    - `TestL4MySQL_GetByIDsAnyStatusAndWindowQueries`：`GetByIDsAnyStatusTx` 取软删消息；`LatestUserMessageCoords` 同毫秒按 `id DESC`、`PreviousUserMessageCoordsBefore` 同毫秒按 `(created_at,id)` 严格更早；
+    - `TestL4MySQL_PaginationQueryCountAndBatchUpsert`：`ListByTypeAfter` 游标分页每页 1 条查询、`ListScopeRefsAfter` 单页 1 条查询（`gorm:query`/`gorm:row` 计数，无 N+1）、`SaveSuccessBatch` 二次运行幂等 + 事务回滚不留行。
+  - `server/internal/agent/postprocess_mysql_l4_test.go`：
+    - `TestL4MySQL_MigratePostProcessingV1Idempotent`：dev 库 `postprocess_states` 为空时快照旧 pending/failed `session_end` 任务 → 运行完整 `MigratePostProcessingV1` Phase A/B/C（实际 profile/event consumer 初始化水位；校验 marker、profile/event 水位行数与用户数）→ 二次启动幂等（行数不变）→ 恢复旧任务原字段并清空 `postprocess_states`。
+- 复跑结果：`go test ./internal/service -run TestL4MySQL_ -count=1` 6 项全 PASS；`go test ./internal/agent -run TestL4MySQL_ -count=1` PASS。
+- 清理核对：`l4pp*`/`l4pt_*` 行数为 0；`postprocess_states` 为 0 行（空表保留，符合新 schema）；旧 `session_end` pending 任务字段与测试前完全一致（任务数仍为 1）。
+
 ---
 
 ## 8. 通过标准与命令
@@ -334,3 +350,23 @@
   - `service/message_repo.go::EncodeMessageCursor` 71.4% 与 `agent/event_worker.go::encodeEventCursor` 77.8%：唯一未覆盖块是 `json.Marshal` 错误分支（输入仅 string/[]string，不可达）；保留显式错误处理避免静默吞错，记豁免。
   - `agent/profile_worker.go::RunStartupMigration` 63.9%：存量启动迁移函数（本次仅改 `applyExtracted` 错误日志分支），不在本次核心改动清单。
 - **有意保留的异常旧任务**：Phase A 对 `task_meta` 损坏/缺 `conv_id` 的旧 `session_end` 仅记日志跳过且保持原样（由 `TestMigratePostProcessingV1_BadMetaAndCorruptAnchors` 锁定），属有意避免静默丢弃异常任务，记入风险。
+
+---
+
+## 10. 最终验证记录（2026-12-23，基于 `6bde4f9c`）
+
+- L1/L2：`cd server && make ci`（`go build ./...` + `go vet ./...` + 全量 `go test ./... -count=1 -coverprofile=data/coverage.out`）全绿；总覆盖率 **87.08%**（23337/26798，阈值 80%）。
+- 核心改动覆盖：`go tool cover -func=data/coverage.out` 核对关键新增/改动函数（`processConversationIdleTasks` / `BeginPurge` / `FinishPurge` / `PurgeMessageBatch` / `BeginDestroy` / `purgeMemories` / `extractNormal` / `parseExtractedFacts` / `InitCursor` / `InitCursors` / `reloadWorkerHistory` / `estimateEffectiveHistoryTokens` 等 100%，`buildExtractionXML` 96.6%、`LatestValid` 95.2%、`enqueuePurge` 92.3%、`RunPurge` 90.5%、`retryOnSQLiteBusy` 91.7%）；相对 `main` 改动块覆盖率 **92.5%**（1127/1218）；不可达 Marshal 错误分支按 §9 豁免。
+- L3：`cd server && bash scripts/api-test-context-compaction.sh` 通过，**PASS=63 FAIL=0**（最终复跑；修复前连续两次同结果）；临时配置/二进制/SQLite/mock/日志已清理，未触碰 prod 本地 SQLite。
+- L4 MySQL：**通过**（2026-12-23 补验，本地 dev MySQL `xhan_helper_test`，见 §7.1 与下文补验记录）；测试行已清理，旧任务快照恢复，未改线上/服务器。
+- 提交策略：`89f0cb31` 实现；`6bde4f9c` review 修复（reviewer 复审 `VERDICT: PASS`）；本记录随第 3 次测试通过提交。
+
+---
+
+## 11. L4 补验记录（2026-12-23）
+
+- 触发：用户指出本地已有 MySQL（dev 配置 `xhan_helper_test`）应完成 L4，不应记未验。
+- 新增测试文件：`server/internal/service/postprocess_mysql_l4_test.go`（6 项）、`server/internal/agent/postprocess_mysql_l4_test.go`（1 项），均由 `XHAN_MYSQL_TEST_DSN` 门控，未设置时 skip，不影响 `make ci`。
+- 结果：service 6/6 PASS、agent 1/1 PASS（本地 MySQL 9.6 / `xhan_helper_test`）；`make ci` 仍全绿（87.08%）；L3 `PASS=63 FAIL=0`。
+- 数据清理：唯一前缀测试行全部删除；`postprocess_states` 清空（保留 AutoMigrate 新建空表）；旧 pending `session_end` 任务已恢复原 `task_type/task_meta/status/retry_count/process_at`。
+- 安全边界：只连接本机 dev 库 `xhan_helper_test`；未触碰线上服务/线上库/远端部署。

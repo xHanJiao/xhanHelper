@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -107,15 +108,9 @@ func (s *subAgentMsgSink) SaveToolMsg(toolCallID, content string) {
 	})
 }
 
-// RunSubAgent 实现 tool.SubAgentRunner：创建/复用子会话 → 通用 worker 循环 →
+// RunSubAgent 实现 tool.SubAgentRunner：创建/复用子会话 → 通用/角色 worker 循环 →
 // 结果（含超时/失败的部分成果）格式化为 <worker_result> 返回给 task 工具。
 func (o *Orchestrator) RunSubAgent(ctx context.Context, opts *tool.SubAgentRunOptions) *tool.SubAgentRunResult {
-	// 步骤 0 — 工具组来源：新参数 tools 优先；旧 subagent_type 走别名。
-	groups, err := requestedWorkerGroups(opts)
-	if err != nil {
-		return &tool.SubAgentRunResult{Success: false, Error: err.Error()}
-	}
-
 	// 步骤 1 — 深度检查（写死 ≤1 层：主会话可派子会话，子会话不可再派）
 	depth := 0
 	currentID := opts.ParentConvID
@@ -149,36 +144,93 @@ func (o *Orchestrator) RunSubAgent(ctx context.Context, opts *tool.SubAgentRunOp
 		}
 	}()
 
-	// 步骤 3 — 复用子会话（task_id 续跑）或先校验可复用性。
-	// 校验失败（不存在/跨用户/跨主会话/无工具组）→ 报错，不静默新建：
-	// 静默新建会让「看似续跑实则重启」的误用无声发生。
-	var subConv *model.Conversation
-	storedGroups := []string(nil)
-	reused := false
+	// 步骤 3 — 解析工具面 / 角色快照 / 预算：
+	//   - 续跑（task_id）：先恢复子会话快照（角色）或旧 WorkerTools/SubAgentType（通用），再校验；
+	//   - 新建：role 走角色解析与快照，否则 tools/legacy subagent_type 走通用。
+	var (
+		subConv        *model.Conversation
+		reused         bool
+		storedExtra    *model.ConversationExtra
+		groups         []string
+		roleSnapshot   *model.WorkerRoleSnapshot
+		workerRoleName string
+		budget         model.WorkerBudget
+		timeoutDur     time.Duration
+	)
 	if opts.TaskID != "" {
 		unlockSub = o.lockSubAgent(opts.TaskID)
-		sub, err := o.subConvRepo.FindByID(ctx, opts.TaskID)
-		if err != nil {
-			log.Printf("[worker] task_id=%q 查询子会话失败: %v", opts.TaskID, err)
-			return &tool.SubAgentRunResult{Success: false, Error: fmt.Sprintf("查询子会话 %q 失败: %v", opts.TaskID, err)}
+		sub, ferr := o.subConvRepo.FindByID(ctx, opts.TaskID)
+		if ferr != nil {
+			log.Printf("[worker] task_id=%q 查询子会话失败: %v", opts.TaskID, ferr)
+			return &tool.SubAgentRunResult{Success: false, Error: fmt.Sprintf("查询子会话 %q 失败: %v", opts.TaskID, ferr)}
 		}
-		if sub != nil {
-			extra, err := o.subConvRepo.GetExtra(ctx, sub.ID)
-			if err != nil {
-				log.Printf("[worker] task_id=%q 读取子会话扩展失败: %v", opts.TaskID, err)
-				return &tool.SubAgentRunResult{Success: false, Error: fmt.Sprintf("读取子会话 %q 的扩展信息失败: %v", opts.TaskID, err)}
+		if sub != nil && sub.UserID == userID && sub.ParentID != nil && *sub.ParentID == opts.ParentConvID {
+			extra, eerr := o.subConvRepo.GetExtra(ctx, sub.ID)
+			if eerr != nil {
+				log.Printf("[worker] task_id=%q 读取子会话扩展失败: %v", opts.TaskID, eerr)
+				return &tool.SubAgentRunResult{Success: false, Error: fmt.Sprintf("读取子会话 %q 的扩展信息失败: %v", opts.TaskID, eerr)}
 			}
-			if sub.UserID == userID && sub.ParentID != nil && *sub.ParentID == opts.ParentConvID {
-				stored, gerr := workerGroupsFromExtra(extra)
-				if gerr == nil {
-					merged, merr := workerGroupsUnion(stored, groups)
-					if merr == nil {
-						subConv = sub
-						storedGroups = stored
-						groups = merged
-						reused = true
-					}
+			if extra.WorkerRoleSnapshot != nil {
+				snap := *extra.WorkerRoleSnapshot
+				normGroups, normWL, verr := tool.ValidateRoleTooling(o.registry, snap.Groups, snap.Whitelist)
+				if verr != nil {
+					return &tool.SubAgentRunResult{Success: false, Error: fmt.Sprintf("角色配置已过期（快照引用的工具/函数已不可用，请用 worker_role.update_role 修复后重新发起新任务）: %v", verr)}
 				}
+				if opts.Role != "" && opts.Role != snap.Name {
+					return &tool.SubAgentRunResult{Success: false, Error: fmt.Sprintf("续跑不能更换角色（原角色 %q，传入 %q）", snap.Name, opts.Role)}
+				}
+				if len(opts.Tools) > 0 {
+					return &tool.SubAgentRunResult{Success: false, Error: "角色任务续跑不能传 tools（角色工具面由快照固定）"}
+				}
+				b, dur, berr := o.resolveResumeBudget(opts, extra)
+				if berr != nil {
+					return &tool.SubAgentRunResult{Success: false, Error: berr.Error()}
+				}
+				snap.Groups = append([]string{}, normGroups...)
+				snap.Whitelist = cloneWhitelist(normWL)
+				if strings.TrimSpace(snap.ReasoningEffort) == "" {
+					snap.ReasoningEffort = model.WorkerRoleEffortDefault
+				}
+				roleSnapshot = &snap
+				workerRoleName = snap.Name
+				groups = normGroups
+				budget = b
+				timeoutDur = dur
+				subConv = sub
+				storedExtra = extra
+				reused = true
+			} else {
+				if opts.Role != "" {
+					return &tool.SubAgentRunResult{Success: false, Error: "该子会话不是角色任务，不能改为角色续跑（请去掉 task_id 重新发起新任务）"}
+				}
+				stored, gerr := workerGroupsFromExtra(extra)
+				if gerr != nil {
+					log.Printf("[worker] task_id=%q 缺少工具组信息: %v", opts.TaskID, gerr)
+					return &tool.SubAgentRunResult{Success: false, Error: fmt.Sprintf("task_id=%q 不可复用：子会话缺少工具组信息（%v）", opts.TaskID, gerr)}
+				}
+				var requested []string
+				if len(opts.Tools) > 0 {
+					requested, gerr = normalizeWorkerGroups(opts.Tools)
+				} else if opts.SubAgentType != "" {
+					requested, gerr = legacyWorkerGroups(opts.SubAgentType)
+				}
+				if gerr != nil {
+					return &tool.SubAgentRunResult{Success: false, Error: gerr.Error()}
+				}
+				merged, merr := workerGroupsUnion(stored, requested)
+				if merr != nil {
+					return &tool.SubAgentRunResult{Success: false, Error: merr.Error()}
+				}
+				b, dur, berr := o.resolveResumeBudget(opts, extra)
+				if berr != nil {
+					return &tool.SubAgentRunResult{Success: false, Error: berr.Error()}
+				}
+				groups = merged
+				budget = b
+				timeoutDur = dur
+				subConv = sub
+				storedExtra = extra
+				reused = true
 			}
 		}
 		if subConv == nil {
@@ -188,29 +240,94 @@ func (o *Orchestrator) RunSubAgent(ctx context.Context, opts *tool.SubAgentRunOp
 				Error:   fmt.Sprintf("task_id=%q 不可复用（不存在、不属于当前会话，或没有可用工具组），请去掉 task_id 重新发起新任务", opts.TaskID),
 			}
 		}
+	} else if opts.Role != "" {
+		if len(opts.Tools) > 0 {
+			return &tool.SubAgentRunResult{Success: false, Error: "role 与 tools 互斥，请只选其一（传 role 时省略 tools）"}
+		}
+		if opts.SubAgentType != "" {
+			return &tool.SubAgentRunResult{Success: false, Error: "subagent_type（旧类型）只能走通用 worker，不能与 role 同时使用"}
+		}
+		role, rerr := o.findEnabledWorkerRole(ctx, userID, opts.Role)
+		if rerr != nil {
+			return &tool.SubAgentRunResult{Success: false, Error: rerr.Error()}
+		}
+		roleGroups, perr := role.RoleGroups()
+		if perr != nil {
+			return &tool.SubAgentRunResult{Success: false, Error: perr.Error()}
+		}
+		roleWL, perr := role.RoleWhitelist()
+		if perr != nil {
+			return &tool.SubAgentRunResult{Success: false, Error: perr.Error()}
+		}
+		normGroups, normWL, verr := tool.ValidateRoleTooling(o.registry, roleGroups, roleWL)
+		if verr != nil {
+			return &tool.SubAgentRunResult{Success: false, Error: fmt.Sprintf("角色配置已过期，请用 worker_role.update_role 修复: %v", verr)}
+		}
+		b, dur, berr := o.resolveNewWorkerBudget(opts, role)
+		if berr != nil {
+			return &tool.SubAgentRunResult{Success: false, Error: berr.Error()}
+		}
+		effort := strings.TrimSpace(role.ReasoningEffort)
+		if effort == "" {
+			effort = model.WorkerRoleEffortDefault
+		}
+		roleSnapshot = &model.WorkerRoleSnapshot{
+			Name:            role.Name,
+			Playbook:        role.Playbook,
+			Groups:          append([]string{}, normGroups...),
+			Whitelist:       cloneWhitelist(normWL),
+			ReasoningEffort: effort,
+		}
+		workerRoleName = role.Name
+		groups = normGroups
+		budget = b
+		timeoutDur = dur
+	} else {
+		g, gerr := requestedWorkerGroups(opts)
+		if gerr != nil {
+			return &tool.SubAgentRunResult{Success: false, Error: gerr.Error()}
+		}
+		b, dur, berr := o.resolveNewWorkerBudget(opts, nil)
+		if berr != nil {
+			return &tool.SubAgentRunResult{Success: false, Error: berr.Error()}
+		}
+		groups = g
+		budget = b
+		timeoutDur = dur
 	}
 
 	// 步骤 4 — 客户端与工具定义（在创建子会话之前做完，避免错误路径留下孤儿会话）。
 	agentClientTools := toClientTools(opts.ClientTools)
-	if workerGroupsRequireClient(groups) && o.clientBridge == nil {
-		return &tool.SubAgentRunResult{Success: false, Error: "客户端工具桥未就绪（接线错误），子任务无法执行。请稍后重试。"}
-	}
-	if workerGroupsRequireClient(groups) && len(agentClientTools) == 0 {
+	if roleSnapshot == nil && workerGroupsRequireClient(groups) && len(agentClientTools) == 0 {
 		return &tool.SubAgentRunResult{
 			Success: false,
 			Error:   "任务需要 macOS 客户端（files/browser 组），当前请求未携带客户端工具。请先打开 Mac 客户端再发起该任务。",
 		}
 	}
-	ts, err := buildWorkerToolset(groups, agentClientTools, o.registry)
-	if err != nil {
-		return &tool.SubAgentRunResult{Success: false, Error: err.Error()}
+	var roleWhitelist map[string][]string
+	if roleSnapshot != nil {
+		roleWhitelist = roleSnapshot.Whitelist
+	}
+	ts, terr := buildWorkerToolset(groups, roleWhitelist, agentClientTools, o.registry, roleSnapshot == nil)
+	if terr != nil {
+		return &tool.SubAgentRunResult{Success: false, Error: terr.Error()}
+	}
+	if ts.requiresClient && o.clientBridge == nil {
+		return &tool.SubAgentRunResult{Success: false, Error: "客户端工具桥未就绪（接线错误），子任务无法执行。请稍后重试。"}
 	}
 
-	// 步骤 5 — 新建或更新子会话的工具组（只增不减）。
+	// 步骤 5 — 新建或更新子会话的工具组/快照/预算。
+	budgetCopy := budget
 	if subConv == nil {
-		extraJSON, err := json.Marshal(&model.ConversationExtra{SubAgentType: "worker", WorkerTools: groups})
-		if err != nil {
-			return &tool.SubAgentRunResult{Success: false, Error: fmt.Sprintf("序列化子会话扩展失败: %v", err)}
+		extraJSON, merr := json.Marshal(&model.ConversationExtra{
+			SubAgentType:       "worker",
+			WorkerTools:        groups,
+			WorkerRole:         workerRoleName,
+			WorkerRoleSnapshot: roleSnapshot,
+			WorkerBudget:       &budgetCopy,
+		})
+		if merr != nil {
+			return &tool.SubAgentRunResult{Success: false, Error: fmt.Sprintf("序列化子会话扩展失败: %v", merr)}
 		}
 		subConv = &model.Conversation{
 			ID:       uuid.New().String(),
@@ -220,31 +337,50 @@ func (o *Orchestrator) RunSubAgent(ctx context.Context, opts *tool.SubAgentRunOp
 			Extra:    string(extraJSON),
 			Mode:     model.ConvModeWork,
 		}
-		if err := o.subConvRepo.Create(ctx, subConv); err != nil {
-			return &tool.SubAgentRunResult{Success: false, Error: fmt.Sprintf("创建子会话失败: %v", err)}
+		if cerr := o.subConvRepo.Create(ctx, subConv); cerr != nil {
+			return &tool.SubAgentRunResult{Success: false, Error: fmt.Sprintf("创建子会话失败: %v", cerr)}
 		}
 		unlockSub = o.lockSubAgent(subConv.ID)
-	} else if !slices.Equal(storedGroups, groups) {
-		if err := o.subConvRepo.UpdateExtraField(ctx, subConv.ID, func(extra *model.ConversationExtra) {
-			extra.SubAgentType = "worker"
-			extra.WorkerTools = groups
-		}); err != nil {
-			return &tool.SubAgentRunResult{Success: false, Error: fmt.Sprintf("更新子会话工具组失败: %v", err)}
+	} else if roleSnapshot == nil {
+		needUpdate := storedExtra == nil || !slices.Equal(storedExtra.WorkerTools, groups) ||
+			storedExtra.WorkerBudget == nil ||
+			storedExtra.WorkerBudget.MaxIterations != budget.MaxIterations ||
+			storedExtra.WorkerBudget.TimeoutSeconds != budget.TimeoutSeconds
+		if needUpdate {
+			b := budget
+			if uerr := o.subConvRepo.UpdateExtraField(ctx, subConv.ID, func(extra *model.ConversationExtra) {
+				extra.SubAgentType = "worker"
+				extra.WorkerTools = groups
+				extra.WorkerBudget = &b
+			}); uerr != nil {
+				return &tool.SubAgentRunResult{Success: false, Error: fmt.Sprintf("更新子会话工具组失败: %v", uerr)}
+			}
 		}
 	}
 
-	// 步骤 6 — 构造 worker 循环（MiniReAct，静态初始组 + 运行中 enable 新组）。
-	maxIter := o.subAgentMaxIterations
+	// 步骤 6 — 构造 worker 循环（MiniReAct）：角色 worker 固定工具面、不下发 expose_tools。
+	maxIter := budget.MaxIterations
+	if maxIter <= 0 {
+		maxIter = o.subAgentMaxIterations
+	}
 	if maxIter <= 0 {
 		maxIter = config.SubAgentDefaultMaxIterations
 	}
-	timeout := o.subAgentTimeout
-	if timeout <= 0 {
-		timeout = config.SubAgentDefaultTimeoutSeconds * time.Second
+	timeoutSecs := budget.TimeoutSeconds
+	if timeoutSecs <= 0 {
+		timeoutSecs = config.SubAgentDefaultTimeoutSeconds
 	}
-	workerSystemPrompt := buildWorkerSystemPrompt(groups, maxIter, int(timeout.Seconds()))
+	if timeoutDur <= 0 {
+		timeoutDur = time.Duration(timeoutSecs) * time.Second
+	}
+	var workerSystemPrompt string
+	if roleSnapshot != nil {
+		workerSystemPrompt = buildWorkerRoleSystemPrompt(roleSnapshot.Playbook, groups, maxIter, timeoutSecs)
+	} else {
+		workerSystemPrompt = buildWorkerSystemPrompt(groups, maxIter, timeoutSecs)
+	}
 	// worker 总预算从续跑前同步压缩就开始计时（等锁/压缩都计入 timeout）。
-	subCtx, cancel := context.WithTimeout(ctx, timeout)
+	subCtx, cancel := context.WithTimeout(ctx, timeoutDur)
 	defer cancel()
 
 	// 续跑时走共享历史 loader（compaction checkpoint + 之后消息；无 compaction 用全部正常消息）；
@@ -258,25 +394,38 @@ func (o *Orchestrator) RunSubAgent(ctx context.Context, opts *tool.SubAgentRunOp
 		}
 		loaded = o.maybeCompactWorkerResumeHistory(subCtx, userID, subConv.ID, workerSystemPrompt, ts.defs, loaded)
 		initialMsgs = loaded.Messages
-		log.Printf("[worker] resume sub-conversation %s groups=%v (history=%d msgs compaction=%v)", subConv.ID, groups, len(initialMsgs), loaded.Compaction != nil)
+		log.Printf("[worker] resume sub-conversation %s groups=%v role=%q (history=%d msgs compaction=%v)", subConv.ID, groups, workerRoleName, len(initialMsgs), loaded.Compaction != nil)
 	}
-	enabler := newWorkerEnabler(groups, agentClientTools, o.registry)
-	enabler.onEnabled = func(newGroups []string) error {
-		merged, err := workerGroupsUnion(groups, newGroups)
-		if err != nil {
-			return err
+	var enabler *workerEnabler
+	if roleSnapshot == nil {
+		enabler = newWorkerEnabler(groups, agentClientTools, o.registry)
+		enabler.onEnabled = func(newGroups []string) error {
+			merged, uerr := workerGroupsUnion(groups, newGroups)
+			if uerr != nil {
+				return uerr
+			}
+			if uerr := o.subConvRepo.UpdateExtraField(ctx, subConv.ID, func(extra *model.ConversationExtra) {
+				extra.SubAgentType = "worker"
+				extra.WorkerTools = merged
+			}); uerr != nil {
+				return fmt.Errorf("持久化 worker 工具组: %w", uerr)
+			}
+			groups = merged
+			return nil
 		}
-		if err := o.subConvRepo.UpdateExtraField(ctx, subConv.ID, func(extra *model.ConversationExtra) {
-			extra.SubAgentType = "worker"
-			extra.WorkerTools = merged
-		}); err != nil {
-			return fmt.Errorf("持久化 worker 工具组: %w", err)
-		}
-		groups = merged
-		return nil
 	}
 	msgSink := &subAgentMsgSink{msgRepo: o.subMsgRepo, convID: subConv.ID, userID: userID, debugPersistJSON: o.debugPersistJSON, debugSink: o.debugJSONSink}
-	workerThinking, workerEffort := o.workerThinkingConfig()
+	var workerThinking *bool
+	var workerEffort string
+	if roleSnapshot != nil {
+		workerThinking, workerEffort = workerThinkingConfig(roleSnapshot.ReasoningEffort)
+	} else {
+		workerThinking, workerEffort = o.workerThinkingConfig()
+	}
+	var enableFn func(groups []string) (*workerToolEnable, error)
+	if enabler != nil {
+		enableFn = enabler.Enable
+	}
 	react := NewMiniReAct(&MiniReActConfig{
 		Client:           o.flashClient, // worker 固定 Flash
 		Tools:            ts.defs,
@@ -298,7 +447,7 @@ func (o *Orchestrator) RunSubAgent(ctx context.Context, opts *tool.SubAgentRunOp
 			TurnID:            opts.TurnID,
 			AllowedTools:      ts.allowed,
 			MsgSink:           msgSink,
-			EnableWorkerTools: enabler.Enable,
+			EnableWorkerTools: enableFn,
 		},
 		OnEvent: o.makeSubAgentForwarder(opts.MainEvents, subConv.ID, opts.Description),
 	})
@@ -377,6 +526,138 @@ func (o *Orchestrator) RunSubAgent(ctx context.Context, opts *tool.SubAgentRunOp
 		Untrusted: workerLogUsedUntrusted(result.ToolCallLog),
 		Writes:    collectWorkerWrites(result.ToolCallLog),
 	}
+}
+
+// findEnabledWorkerRole 按 name 查当前用户启用角色；不存在/禁用报错并列出可用角色名。
+func (o *Orchestrator) findEnabledWorkerRole(ctx context.Context, userID, name string) (*model.WorkerRole, error) {
+	if o.workerRoleRepo == nil {
+		panic("[worker] workerRoleRepo is nil (wiring bug)")
+	}
+	role, err := o.workerRoleRepo.FindByName(ctx, userID, name)
+	if err != nil {
+		log.Printf("[worker] find role %q failed: %v", name, err)
+		return nil, err
+	}
+	if role != nil && role.Enabled {
+		return role, nil
+	}
+	enabled, lerr := o.workerRoleRepo.ListEnabledByUser(ctx, userID)
+	if lerr != nil {
+		log.Printf("[worker] list enabled roles failed: %v", lerr)
+		return nil, fmt.Errorf("角色 %q 不存在或已禁用", name)
+	}
+	names := make([]string, 0, len(enabled))
+	for _, r := range enabled {
+		names = append(names, r.Name)
+	}
+	hint := strings.Join(names, " / ")
+	if hint == "" {
+		hint = "无启用角色（可用 worker_role.create_role 创建）"
+	}
+	return nil, fmt.Errorf("角色 %q 不存在或已禁用（可用：%s）", name, hint)
+}
+
+// resolveNewWorkerBudget 解析新建任务的预算：task 显式 > 角色默认 > 全局默认；显式/角色值按硬上限校验。
+// 返回预算快照（秒/轮次）与实际 timeout duration（全局默认可能为测试注入的亚秒 duration）。
+func (o *Orchestrator) resolveNewWorkerBudget(opts *tool.SubAgentRunOptions, role *model.WorkerRole) (model.WorkerBudget, time.Duration, error) {
+	maxIterLimit := o.subAgentMaxIterationsLimit
+	if maxIterLimit <= 0 {
+		maxIterLimit = config.SubAgentDefaultMaxIterationsLimit
+	}
+	timeoutLimit := o.subAgentTimeoutLimit
+	if timeoutLimit <= 0 {
+		timeoutLimit = config.SubAgentDefaultTimeoutSecondsLimit
+	}
+	globalMax := o.subAgentMaxIterations
+	if globalMax <= 0 {
+		globalMax = config.SubAgentDefaultMaxIterations
+	}
+	globalDur := o.subAgentTimeout
+	if globalDur <= 0 {
+		globalDur = config.SubAgentDefaultTimeoutSeconds * time.Second
+	}
+	globalSecs := int(math.Ceil(globalDur.Seconds()))
+	if globalSecs <= 0 {
+		globalSecs = config.SubAgentDefaultTimeoutSeconds
+	}
+	if role != nil {
+		if role.MaxIterations > 0 {
+			if err := model.ValidateWorkerRoleBudget(role.MaxIterations, 0, maxIterLimit, timeoutLimit); err != nil {
+				return model.WorkerBudget{}, 0, fmt.Errorf("角色默认预算无效: %w", err)
+			}
+		}
+		if role.TimeoutSeconds > 0 {
+			if err := model.ValidateWorkerRoleBudget(0, role.TimeoutSeconds, maxIterLimit, timeoutLimit); err != nil {
+				return model.WorkerBudget{}, 0, fmt.Errorf("角色默认预算无效: %w", err)
+			}
+		}
+	}
+	if opts.MaxIterations > 0 {
+		if err := model.ValidateWorkerRoleBudget(opts.MaxIterations, 0, maxIterLimit, timeoutLimit); err != nil {
+			return model.WorkerBudget{}, 0, err
+		}
+	}
+	if opts.TimeoutSeconds > 0 {
+		if err := model.ValidateWorkerRoleBudget(0, opts.TimeoutSeconds, maxIterLimit, timeoutLimit); err != nil {
+			return model.WorkerBudget{}, 0, err
+		}
+	}
+	budget := model.WorkerBudget{MaxIterations: globalMax, TimeoutSeconds: globalSecs}
+	dur := globalDur
+	if role != nil {
+		if role.MaxIterations > 0 {
+			budget.MaxIterations = role.MaxIterations
+		}
+		if role.TimeoutSeconds > 0 {
+			budget.TimeoutSeconds = role.TimeoutSeconds
+			dur = time.Duration(role.TimeoutSeconds) * time.Second
+		}
+	}
+	if opts.MaxIterations > 0 {
+		budget.MaxIterations = opts.MaxIterations
+	}
+	if opts.TimeoutSeconds > 0 {
+		budget.TimeoutSeconds = opts.TimeoutSeconds
+		dur = time.Duration(opts.TimeoutSeconds) * time.Second
+	}
+	return budget, dur, nil
+}
+
+// resolveResumeBudget 解析续跑预算：已有 WorkerBudget 快照则沿用（不同非零入参报错），
+// 旧子会话无快照时按全局默认/task 显式解析（由调用方写入快照）。
+func (o *Orchestrator) resolveResumeBudget(opts *tool.SubAgentRunOptions, extra *model.ConversationExtra) (model.WorkerBudget, time.Duration, error) {
+	if extra != nil && extra.WorkerBudget != nil {
+		b := *extra.WorkerBudget
+		if opts.MaxIterations > 0 && opts.MaxIterations != b.MaxIterations {
+			return model.WorkerBudget{}, 0, fmt.Errorf("续跑沿用原预算 max_iterations=%d，不能改为 %d", b.MaxIterations, opts.MaxIterations)
+		}
+		if opts.TimeoutSeconds > 0 && opts.TimeoutSeconds != b.TimeoutSeconds {
+			return model.WorkerBudget{}, 0, fmt.Errorf("续跑沿用原预算 timeout_seconds=%d，不能改为 %d", b.TimeoutSeconds, opts.TimeoutSeconds)
+		}
+		if b.MaxIterations <= 0 {
+			b.MaxIterations = config.SubAgentDefaultMaxIterations
+		}
+		if b.TimeoutSeconds <= 0 {
+			b.TimeoutSeconds = config.SubAgentDefaultTimeoutSeconds
+		}
+		return b, time.Duration(b.TimeoutSeconds) * time.Second, nil
+	}
+	return o.resolveNewWorkerBudget(opts, nil)
+}
+
+func cloneWhitelist(wl map[string][]string) map[string][]string {
+	if wl == nil {
+		return nil
+	}
+	out := make(map[string][]string, len(wl))
+	for k, v := range wl {
+		if v == nil {
+			out[k] = nil
+			continue
+		}
+		out[k] = append([]string{}, v...)
+	}
+	return out
 }
 
 // lockSubAgent 获取指定子会话的执行互斥锁并返回解锁函数。

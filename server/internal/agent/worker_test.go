@@ -101,7 +101,7 @@ func TestBuildWorkerToolsetRetrieval(t *testing.T) {
 	reg := registryWithUnifiedSearch()
 	reg.Register(&tool.ProfileTool{})
 	reg.HideTool("profile")
-	ts, err := buildWorkerToolset([]string{"retrieval"}, nil, reg)
+	ts, err := buildWorkerToolset([]string{"retrieval"}, nil, nil, reg, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +125,7 @@ func TestBuildWorkerToolsetBrowser(t *testing.T) {
 		{ServerName: "browser", Name: "navigate"},
 		{ServerName: "browser", Name: "snapshot"},
 	}
-	ts, err := buildWorkerToolset([]string{"browser"}, client, tool.NewRegistry())
+	ts, err := buildWorkerToolset([]string{"browser"}, nil, client, tool.NewRegistry(), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,11 +144,11 @@ func TestBuildWorkerToolsetBrowser(t *testing.T) {
 }
 
 func TestBuildWorkerToolsetRequiresClient(t *testing.T) {
-	if _, err := buildWorkerToolset([]string{"files"}, nil, tool.NewRegistry()); err == nil || !strings.Contains(err.Error(), "需要 macOS 客户端") {
+	if _, err := buildWorkerToolset([]string{"files"}, nil, nil, tool.NewRegistry(), true); err == nil || !strings.Contains(err.Error(), "需要 macOS 客户端") {
 		t.Errorf("files 无客户端应报错: %v", err)
 	}
 	onlyBrowser := []ClientTool{{ServerName: "browser", Name: "navigate"}}
-	if _, err := buildWorkerToolset([]string{"files"}, onlyBrowser, tool.NewRegistry()); err == nil || !strings.Contains(err.Error(), "files 组") {
+	if _, err := buildWorkerToolset([]string{"files"}, nil, onlyBrowser, tool.NewRegistry(), true); err == nil || !strings.Contains(err.Error(), "files 组") {
 		t.Errorf("files 缺 fs 应报错: %v", err)
 	}
 }
@@ -330,10 +330,13 @@ func TestMainLoopToolSet(t *testing.T) {
 			t.Errorf("主循环不应保留重工具 %s", heavy)
 		}
 	}
-	for _, want := range []string{"task", "datetime", "calculator", "bookkeeping", "reminder", "record_memory", "plan", "image_gen", "agent", "raw_content", "event"} {
+	for _, want := range []string{"task", "datetime", "calculator", "bookkeeping", "reminder", "record_memory", "plan", "image_gen", "agent", "worker_role", "raw_content", "event"} {
 		if !slices.Contains(mainLoopServerTools, want) {
 			t.Errorf("主循环缺 %s", want)
 		}
+	}
+	if !mainLoopAllowsServerTool("worker_role", "list_roles") {
+		t.Error("主循环执行层应放行 worker_role（plan 写函数由 Registry 拦截）")
 	}
 	if got := mainLoopClientWhitelist["fs"]; !slices.Equal(got, []string{"glob", "grep", "read"}) {
 		t.Errorf("主循环 fs 只应只读: %v", got)
@@ -477,7 +480,7 @@ func TestBuildWorkerToolset_DerivedFromCatalogGroups(t *testing.T) {
 	}
 	reg.HideTool("profile")
 
-	ts, err := buildWorkerToolset([]string{"content"}, nil, reg)
+	ts, err := buildWorkerToolset([]string{"content"}, nil, nil, reg, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -495,7 +498,7 @@ func TestBuildWorkerToolset_DerivedFromCatalogGroups(t *testing.T) {
 		}
 	}
 
-	ts, err = buildWorkerToolset([]string{"retrieval"}, nil, reg)
+	ts, err = buildWorkerToolset([]string{"retrieval"}, nil, nil, reg, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -517,7 +520,7 @@ func TestBuildWorkerToolset_DerivedFromCatalogGroups(t *testing.T) {
 		{ServerName: "browser", Name: "agent_browser_open"},
 		{ServerName: "browser", Name: "agent_browser_read", IsReadOnly: true},
 	}
-	ts, err = buildWorkerToolset([]string{"browser"}, clientTools, reg)
+	ts, err = buildWorkerToolset([]string{"browser"}, nil, clientTools, reg, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -530,7 +533,7 @@ func TestBuildWorkerToolset_DerivedFromCatalogGroups(t *testing.T) {
 		}
 	}
 
-	ts, err = buildWorkerToolset([]string{"files"}, clientTools, reg)
+	ts, err = buildWorkerToolset([]string{"files"}, nil, clientTools, reg, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -538,7 +541,7 @@ func TestBuildWorkerToolset_DerivedFromCatalogGroups(t *testing.T) {
 		t.Errorf("files toolset wrong: requiresClient=%v defs=%v", ts.requiresClient, toolNames(ts.defs))
 	}
 
-	all, err := buildWorkerToolset([]string{"content", "retrieval", "files", "browser"}, clientTools, reg)
+	all, err := buildWorkerToolset([]string{"content", "retrieval", "files", "browser", "bookkeeping"}, nil, clientTools, reg, true)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -148,7 +148,7 @@ func TestNew_PanicsWhenDebugPersistJSONWithoutSink(t *testing.T) {
 			t.Fatal("DebugPersistJSON 开启但 sink 为 nil 必须 panic（接线 bug）")
 		}
 	}()
-	New(&OrchestratorConfig{DebugPersistJSON: true})
+	New(&OrchestratorConfig{DebugPersistJSON: true, WorkerRoleRepo: noopWorkerRoleStore{}})
 }
 
 func TestOrchestrator_SendEventDropsWhenChannelFull(t *testing.T) {
@@ -229,6 +229,7 @@ func TestOrchestrator_RunEmbedsRawMessageAndRetrieves(t *testing.T) {
 				msgRepo:             &mockMsgRepo{},
 				convRepo:            &mockConvRepo{},
 				registry:            tool.NewRegistry(),
+				workerRoleRepo:      noopWorkerRoleStore{},
 			}
 			req := &RunRequest{
 				ConversationID:     "conv",
@@ -322,10 +323,10 @@ func TestBuildRecentUserPackets_RoleDefaultAndOriginalText(t *testing.T) {
 	if !ok || meta.Role != "user" {
 		t.Fatalf("空 role 应回退 user, got %+v", pkts[0].Meta)
 	}
-	if o := New(&OrchestratorConfig{}); o.recentMaxChars != 2000 {
+	if o := New(&OrchestratorConfig{WorkerRoleRepo: noopWorkerRoleStore{}}); o.recentMaxChars != 2000 {
 		t.Errorf("默认 recentMaxChars=%d, want 2000", o.recentMaxChars)
 	}
-	if o := New(&OrchestratorConfig{RecentMaxChars: -1}); o.recentMaxChars != -1 {
+	if o := New(&OrchestratorConfig{RecentMaxChars: -1, WorkerRoleRepo: noopWorkerRoleStore{}}); o.recentMaxChars != -1 {
 		t.Errorf("显式 -1 应保留, got %d", o.recentMaxChars)
 	}
 }

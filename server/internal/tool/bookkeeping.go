@@ -25,9 +25,10 @@ func (t *BookkeepingTool) Description() string {
 
 func (t *BookkeepingTool) Catalog() (CatalogEntry, bool) {
 	return CatalogEntry{
-		ShortDesc: "记账。加/改/查/删账单，月/分类统计，分类选项。",
-		Funcs:     []string{"create_bill", "update_bill", "query_bills"},
-		Others:    "批量改、取消账单、月度/分类统计、分类/归属选项 等",
+		ShortDesc: "只读账单查询与统计（worker 组仅只读；写账单仅主循环）。查账单、月/分类统计、分类/归属选项。",
+		Funcs:     []string{"query_bills", "get_monthly_stats", "get_bill_by_id"},
+		Others:    "分类统计、分类/归属选项、推送卡片（worker 组仅只读；新增/修改/取消/批量改账单仅主循环）",
+		Groups:    []string{WorkerGroupBookkeeping},
 	}, true
 }
 

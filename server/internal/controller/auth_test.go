@@ -21,7 +21,7 @@ func newAuthTestRepo(t *testing.T) (*service.UserRepo, *gorm.DB, func()) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	if err := db.AutoMigrate(&model.User{}, &model.UserToken{}); err != nil {
+	if err := db.AutoMigrate(&model.User{}, &model.UserToken{}, &model.WorkerRole{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	sqlDB, err := db.DB()

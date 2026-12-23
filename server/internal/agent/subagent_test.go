@@ -131,11 +131,11 @@ func TestWorkerThinkingConfig(t *testing.T) {
 }
 
 func TestOrchestrator_NewWorkerReasoningEffortDefault(t *testing.T) {
-	o := New(&OrchestratorConfig{})
+	o := New(&OrchestratorConfig{WorkerRoleRepo: noopWorkerRoleStore{}})
 	if o.subAgentReasoningEffort != "low" {
 		t.Fatalf("default worker reasoning effort=%q want low", o.subAgentReasoningEffort)
 	}
-	o2 := New(&OrchestratorConfig{SubAgentReasoningEffort: "high"})
+	o2 := New(&OrchestratorConfig{SubAgentReasoningEffort: "high", WorkerRoleRepo: noopWorkerRoleStore{}})
 	if o2.subAgentReasoningEffort != "high" {
 		t.Fatalf("configured worker reasoning effort=%q want high", o2.subAgentReasoningEffort)
 	}
@@ -496,10 +496,10 @@ func TestBuildWorkerSystemPrompt(t *testing.T) {
 }
 
 func TestWorkerGroupSpecs(t *testing.T) {
-	if len(workerGroupSpecs) != 4 {
-		t.Fatalf("应有 4 个工具组: %+v", workerGroupSpecs)
+	if len(workerGroupSpecs) != 5 {
+		t.Fatalf("应有 5 个工具组: %+v", workerGroupSpecs)
 	}
-	if !slices.Equal(tool.WorkerGroupOrder, []string{"content", "retrieval", "files", "browser"}) {
+	if !slices.Equal(tool.WorkerGroupOrder, []string{"content", "retrieval", "files", "browser", "bookkeeping"}) {
 		t.Fatalf("组顺序固定: %v", tool.WorkerGroupOrder)
 	}
 	reg := tool.NewRegistry()
@@ -542,7 +542,7 @@ func TestWorkerGroupSpecs(t *testing.T) {
 	if _, ok := browser.ClientWhitelist["ui"]; !ok {
 		t.Error("browser 组应含 ui")
 	}
-	for _, g := range []string{workerGroupContent, workerGroupRetrieval, workerGroupFiles, workerGroupBrowser} {
+	for _, g := range []string{workerGroupContent, workerGroupRetrieval, workerGroupFiles, workerGroupBrowser, workerGroupBookkeeping} {
 		if workerGroupSpecs[g].playbook == "" {
 			t.Errorf("组 %s 缺 playbook", g)
 		}
@@ -1381,6 +1381,8 @@ func TestRunSubAgent_ResumeCompactionCountsAgainstWorkerTimeout(t *testing.T) {
 	orch1 := newSubAgentOrchestrator(&syncMockLLM{responses: []llm.Message{
 		{Content: `<worker_result><summary>首跑结论</summary></worker_result>`},
 	}}, convRepo, msgRepo)
+	// 首跑解析并写入预算快照（300ms → 快照按秒向上取整为 1s），续跑沿用快照预算而非 orch2 的新配置。
+	orch1.subAgentTimeout = 300 * time.Millisecond
 	res1 := orch1.RunSubAgent(ctx, &tool.SubAgentRunOptions{
 		Tools: []string{"browser"}, Description: "调研", Objective: "首跑任务", ParentConvID: "main-1", ClientTools: testClientToolOpts(),
 	})
@@ -1394,8 +1396,8 @@ func TestRunSubAgent_ResumeCompactionCountsAgainstWorkerTimeout(t *testing.T) {
 	orch2.compactionThreshold = 100000
 	orch2.subAgentCompactionThreshold = 100 // system prompt + tools 估算已远超 100
 	orch2.compactionKeepTokens = 5
-	orch2.compactionTimeout = 5 * time.Second      // 若压缩不并入 worker 预算，会拿到约 5s
-	orch2.subAgentTimeout = 300 * time.Millisecond // worker 总预算
+	orch2.compactionTimeout = 5 * time.Second // 若压缩不并入 worker 预算，会拿到约 5s
+	orch2.subAgentTimeout = 5 * time.Second   // 续跑应沿用快照预算（~1s），忽略本次 orch 默认
 	start := time.Now()
 	res2 := orch2.RunSubAgent(ctx, &tool.SubAgentRunOptions{
 		Tools: []string{"browser"}, Description: "续跑", Objective: "继续调研", ParentConvID: "main-1", ClientTools: testClientToolOpts(), TaskID: res1.ConvID,
@@ -1408,8 +1410,8 @@ func TestRunSubAgent_ResumeCompactionCountsAgainstWorkerTimeout(t *testing.T) {
 	if len(remainings) == 0 {
 		t.Fatal("续跑前压缩应发起 LLM 请求并带截止时间")
 	}
-	if r := remainings[0]; r <= 0 || r > time.Second {
-		t.Fatalf("续跑前压缩入口剩余预算应受 worker timeout(~300ms)约束，实际 %v", r)
+	if r := remainings[0]; r <= 0 || r > 1200*time.Millisecond {
+		t.Fatalf("续跑前压缩入口剩余预算应受快照预算(~1s)约束，实际 %v", r)
 	}
 	if elapsed > 2*time.Second {
 		t.Fatalf("worker 总耗时应被 worker timeout 限制（~300ms），实际 %v", elapsed)

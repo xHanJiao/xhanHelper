@@ -19,6 +19,7 @@ import (
 
 // InitAgents 创建 Retrieval Sources、Orchestrator、CronRunner
 func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClients *app.LLMClients, tools *ToolsBundle, vs *agent.VectorStore) *AgentBundle {
+	agent.ValidateWorkerGroupSpecs()
 	// --- Retrieval Sources ---
 	memDecayer := retrieval.NewTimeDecay(cfg.Retrieval.Memory.FreshnessDecay)
 	noteDecayer := retrieval.NewTimeDecay(cfg.Retrieval.Note.FreshnessDecay)
@@ -224,6 +225,9 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 		SubAgentTimeoutSecs:               cfg.SubAgent.ExploreTimeoutSeconds,
 		SubAgentCompactionThresholdTokens: cfg.SubAgent.EffectiveCompactionThresholdTokens(),
 		SubAgentReasoningEffort:           cfg.SubAgent.ReasoningEffort,
+		SubAgentMaxIterationsLimit:        cfg.SubAgent.MaxIterationsLimit,
+		SubAgentTimeoutSecondsLimit:       cfg.SubAgent.TimeoutSecondsLimit,
+		WorkerRoleRepo:                    repos.WorkerRole,
 		SummaryRepo:                       repos.ConversationSummary,
 		MemRepo:                           repos.Mem,
 		ContextRetriever:                  retriever,
@@ -267,7 +271,8 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 	// 在启动任何后台 goroutine/服务之前注册并校验晚注册工具（unified_search / event / task），
 	// 校验失败直接 panic、不产生任何后台副作用。
 	tools.Registry.Register(tool.NewLoggingWrapper(
-		tool.NewTaskTool(orch, cfg.SubAgent.ExploreMaxIterations, cfg.SubAgent.ExploreTimeoutSeconds), log.Default()))
+		tool.NewTaskTool(orch, cfg.SubAgent.ExploreMaxIterations, cfg.SubAgent.ExploreTimeoutSeconds,
+			cfg.SubAgent.MaxIterationsLimit, cfg.SubAgent.TimeoutSecondsLimit), log.Default()))
 	tools.Registry.ValidateAll()
 
 	// 向量预热放后台：HTTP 先就绪（窗口秒开），预热完成后再置 ready。

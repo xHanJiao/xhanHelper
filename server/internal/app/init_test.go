@@ -50,7 +50,7 @@ func TestInitDB(t *testing.T) {
 	}
 	defer sqlDB.Close()
 
-	for _, table := range []string{"users", "conversations", "messages", "notes", "bills"} {
+	for _, table := range []string{"users", "conversations", "messages", "notes", "bills", "worker_roles"} {
 		var count int64
 		if err := db.Raw("SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?", table).Scan(&count).Error; err != nil {
 			t.Errorf("check table %s: %v", table, err)
@@ -93,6 +93,7 @@ func TestInitRepos(t *testing.T) {
 		"DelayedTask":  repos.DelayedTask != nil,
 		"Document":     repos.Document != nil,
 		"Version":      repos.Version != nil,
+		"WorkerRole":   repos.WorkerRole != nil,
 	}
 	for name, ok := range checks {
 		if !ok {

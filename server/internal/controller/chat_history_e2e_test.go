@@ -183,7 +183,7 @@ func newHistoryHarness(t *testing.T, opts historyHarnessOpts) *historyHarness {
 	}
 	sqlDB.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = sqlDB.Close() })
-	if err := db.AutoMigrate(&model.Conversation{}, &model.Message{}, &model.ConversationCompaction{}, &model.ConversationSummary{}); err != nil {
+	if err := db.AutoMigrate(&model.Conversation{}, &model.Message{}, &model.ConversationCompaction{}, &model.ConversationSummary{}, &model.WorkerRole{}); err != nil {
 		t.Fatalf("migrate history db: %v", err)
 	}
 	convRepo := service.NewConversationRepo(db)
@@ -223,6 +223,7 @@ func newHistoryHarness(t *testing.T, opts historyHarnessOpts) *historyHarness {
 		CompactionKeepTokens:      keepTokens,
 		CompactionMaxOutputTokens: maxOutput,
 		BackgroundTasksDisabled:   true,
+		WorkerRoleRepo:            service.NewWorkerRoleRepo(db),
 	})
 	cfg := &config.Config{
 		Chat: config.ChatConfig{

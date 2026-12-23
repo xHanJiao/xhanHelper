@@ -466,7 +466,7 @@ func TestWorkerPushCardGuidanceAndToolSurface(t *testing.T) {
 		name: "record_memory", fns: []string{"record_memory", "push_card"},
 		catalog: &tool.CatalogEntry{ShortDesc: "mem"},
 	})
-	ts, err := buildWorkerToolset([]string{tool.WorkerGroupContent}, nil, reg)
+	ts, err := buildWorkerToolset([]string{tool.WorkerGroupContent}, nil, nil, reg, true)
 	if err != nil {
 		t.Fatalf("buildWorkerToolset: %v", err)
 	}

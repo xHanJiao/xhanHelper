@@ -30,6 +30,7 @@ func AllModels() []any {
 		&model.UserMemory{},
 		&model.Note{},
 		&model.Agent{},
+		&model.WorkerRole{},
 		&model.UserPrompt{},
 		&model.Embedding{},
 		&model.Event{},

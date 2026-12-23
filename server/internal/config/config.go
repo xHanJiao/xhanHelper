@@ -233,16 +233,20 @@ func (c *ImageGenConfig) IsEnabled() bool {
 }
 
 const (
-	SubAgentDefaultMaxIterations             = 15
-	SubAgentDefaultTimeoutSeconds            = 300
+	SubAgentDefaultMaxIterations             = 20
+	SubAgentDefaultTimeoutSeconds            = 600
+	SubAgentDefaultMaxIterationsLimit        = 40
+	SubAgentDefaultTimeoutSecondsLimit       = 1800
 	SubAgentDefaultCompactionThresholdTokens = 50000
 	SubAgentDefaultReasoningEffort           = "low"
 )
 
 // SubAgentConfig — 子 agent（task 工具）配置
 type SubAgentConfig struct {
-	ExploreMaxIterations      int    `yaml:"explore_max_iterations"`      // worker 最大轮次（含强制收敛轮），默认 15（14 轮工具 + 1 轮强制收敛）
-	ExploreTimeoutSeconds     int    `yaml:"explore_timeout_seconds"`     // worker 执行超时秒数，默认 300
+	ExploreMaxIterations      int    `yaml:"explore_max_iterations"`      // worker 最大轮次（含强制收敛轮），默认 20（19 轮工具 + 1 轮强制收敛）
+	ExploreTimeoutSeconds     int    `yaml:"explore_timeout_seconds"`     // worker 执行超时秒数，默认 600
+	MaxIterationsLimit        int    `yaml:"max_iterations_limit"`        // 单任务 max_iterations 硬上限，默认 40
+	TimeoutSecondsLimit       int    `yaml:"timeout_seconds_limit"`       // 单任务 timeout_seconds 硬上限，默认 1800
 	CompactionThresholdTokens int    `yaml:"compaction_threshold_tokens"` // worker 续跑前同步压缩阈值，默认 50000
 	ReasoningEffort           string `yaml:"reasoning_effort"`            // worker thinking 档位：none|low|high|max，默认 low（none 关闭思考）
 	UserContextEnabled        *bool  `yaml:"user_context_enabled"`        // 是否向主 LLM 注入 retrieval worker 触发规则（纯 prompt 引导的保险丝）；nil=未显式配置，沿用 base
@@ -743,6 +747,12 @@ func merge(dst, src *Config) {
 	}
 	if src.SubAgent.ExploreTimeoutSeconds != 0 {
 		dst.SubAgent.ExploreTimeoutSeconds = src.SubAgent.ExploreTimeoutSeconds
+	}
+	if src.SubAgent.MaxIterationsLimit != 0 {
+		dst.SubAgent.MaxIterationsLimit = src.SubAgent.MaxIterationsLimit
+	}
+	if src.SubAgent.TimeoutSecondsLimit != 0 {
+		dst.SubAgent.TimeoutSecondsLimit = src.SubAgent.TimeoutSecondsLimit
 	}
 	if src.SubAgent.CompactionThresholdTokens != 0 {
 		dst.SubAgent.CompactionThresholdTokens = src.SubAgent.CompactionThresholdTokens
@@ -1270,11 +1280,35 @@ func validate(cfg *Config) error {
 	if cfg.WebTools.SearchMaxChars == 0 {
 		cfg.WebTools.SearchMaxChars = 3500
 	}
-	if cfg.SubAgent.ExploreMaxIterations <= 0 {
+	if cfg.SubAgent.ExploreMaxIterations < 0 {
+		return fmt.Errorf("subagent.explore_max_iterations 非法: %d（必须 >= 0；0 回退默认 %d）", cfg.SubAgent.ExploreMaxIterations, SubAgentDefaultMaxIterations)
+	}
+	if cfg.SubAgent.ExploreMaxIterations == 0 {
 		cfg.SubAgent.ExploreMaxIterations = SubAgentDefaultMaxIterations
 	}
-	if cfg.SubAgent.ExploreTimeoutSeconds <= 0 {
+	if cfg.SubAgent.ExploreTimeoutSeconds < 0 {
+		return fmt.Errorf("subagent.explore_timeout_seconds 非法: %d（必须 >= 0；0 回退默认 %d）", cfg.SubAgent.ExploreTimeoutSeconds, SubAgentDefaultTimeoutSeconds)
+	}
+	if cfg.SubAgent.ExploreTimeoutSeconds == 0 {
 		cfg.SubAgent.ExploreTimeoutSeconds = SubAgentDefaultTimeoutSeconds
+	}
+	if cfg.SubAgent.MaxIterationsLimit < 0 {
+		return fmt.Errorf("subagent.max_iterations_limit 非法: %d（必须 >= 0；0 回退默认 %d）", cfg.SubAgent.MaxIterationsLimit, SubAgentDefaultMaxIterationsLimit)
+	}
+	if cfg.SubAgent.MaxIterationsLimit == 0 {
+		cfg.SubAgent.MaxIterationsLimit = SubAgentDefaultMaxIterationsLimit
+	}
+	if cfg.SubAgent.MaxIterationsLimit < cfg.SubAgent.ExploreMaxIterations {
+		return fmt.Errorf("subagent.max_iterations_limit=%d 小于默认 explore_max_iterations=%d（上下界要求 limit >= default 且 > 0）", cfg.SubAgent.MaxIterationsLimit, cfg.SubAgent.ExploreMaxIterations)
+	}
+	if cfg.SubAgent.TimeoutSecondsLimit < 0 {
+		return fmt.Errorf("subagent.timeout_seconds_limit 非法: %d（必须 >= 0；0 回退默认 %d）", cfg.SubAgent.TimeoutSecondsLimit, SubAgentDefaultTimeoutSecondsLimit)
+	}
+	if cfg.SubAgent.TimeoutSecondsLimit == 0 {
+		cfg.SubAgent.TimeoutSecondsLimit = SubAgentDefaultTimeoutSecondsLimit
+	}
+	if cfg.SubAgent.TimeoutSecondsLimit < cfg.SubAgent.ExploreTimeoutSeconds {
+		return fmt.Errorf("subagent.timeout_seconds_limit=%d 小于默认 explore_timeout_seconds=%d（上下界要求 limit >= default 且 > 0）", cfg.SubAgent.TimeoutSecondsLimit, cfg.SubAgent.ExploreTimeoutSeconds)
 	}
 	if cfg.SubAgent.CompactionThresholdTokens <= 0 {
 		cfg.SubAgent.CompactionThresholdTokens = SubAgentDefaultCompactionThresholdTokens

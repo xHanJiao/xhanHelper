@@ -59,6 +59,9 @@ func InitTools(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClient
 	}
 
 	reg.Register(tool.NewLoggingWrapper(tool.NewAgentTool(repos.Agent, repos.Version, repos.Conversation), log.Default()))
+	// worker_role：LLM 管理 worker 角色（CRUD）+ inspect_tools 查 worker 工具组/函数定义。
+	reg.Register(tool.NewLoggingWrapper(
+		tool.NewWorkerRoleTool(repos.WorkerRole, reg, cfg.SubAgent.MaxIterationsLimit, cfg.SubAgent.TimeoutSecondsLimit), log.Default()))
 
 	// --- Phase 6: 检索工具 ---
 	conceptEmbedService := agent.NewConceptEmbedService(infra, repos.ConceptEmbed, repos.Embedding)

@@ -566,7 +566,7 @@ func TestPushCardChain_WorkerTaskWrites(t *testing.T) {
 		},
 	}
 
-	taskTool := tool.NewTaskTool(nil, 15, 300)
+	taskTool := tool.NewTaskTool(nil, 15, 300, 40, 1800)
 	o := &Orchestrator{
 		contextFormatter:      &mockFormatter{},
 		msgRepo:               msgRepo,
@@ -582,7 +582,7 @@ func TestPushCardChain_WorkerTaskWrites(t *testing.T) {
 		subAgentMaxIterations: 6,
 	}
 	// TaskTool runner 回填为同一个 Orchestrator（与 appinit 接线一致）。
-	taskTool = tool.NewTaskTool(o, 15, 300)
+	taskTool = tool.NewTaskTool(o, 15, 300, 40, 1800)
 	env.reg.Register(taskTool)
 
 	events := runPushChain(t, o, &RunRequest{ConversationID: "main-1", UserID: "u1", UserMessageContent: "让子任务推卡片", SkipRetrieval: true, Mode: model.ConvModeWork})

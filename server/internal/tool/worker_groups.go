@@ -4,18 +4,22 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"xhan-helper/internal/model"
 )
 
 // worker 工具组 ID（协议的一部分，改动需同步 task 工具 schema 与设计文档）。
+// 规范列表在 model.WorkerRoleGroupOrder（角色校验也用它，避免 tool ↔ model 循环依赖）。
 const (
-	WorkerGroupContent   = "content"
-	WorkerGroupRetrieval = "retrieval"
-	WorkerGroupFiles     = "files"
-	WorkerGroupBrowser   = "browser"
+	WorkerGroupContent     = model.WorkerRoleGroupContent
+	WorkerGroupRetrieval   = model.WorkerRoleGroupRetrieval
+	WorkerGroupFiles       = model.WorkerRoleGroupFiles
+	WorkerGroupBrowser     = model.WorkerRoleGroupBrowser
+	WorkerGroupBookkeeping = model.WorkerRoleGroupBookkeeping
 )
 
 // WorkerGroupOrder — 固定组顺序（目录输出 + worker 规范化共用，字节稳定）。
-var WorkerGroupOrder = []string{WorkerGroupContent, WorkerGroupRetrieval, WorkerGroupFiles, WorkerGroupBrowser}
+var WorkerGroupOrder = model.WorkerRoleGroupOrder
 
 // WorkerClientToolMeta — 客户端工具组的静态展示条目（客户端工具不在服务端 registry）。
 type WorkerClientToolMeta struct {
@@ -33,9 +37,14 @@ type WorkerGroupMeta struct {
 	RequiresClient  bool                   // 需 Mac 客户端在线（静态备注；须与 ClientWhitelist 非空一致）
 	ClientWhitelist map[string][]string    // server_name → 允许函数（nil=整组放行），仅 files/browser 非空
 	ClientTools     []WorkerClientToolMeta // 展示条目，须覆盖 ClientWhitelist 的每个 server_name
+	// ServerFuncWhitelist — 组级 server 函数白名单（fail-closed）：
+	//   - nil map = 组内工具函数全量；
+	//   - 非 nil map = allowlist 模式：组内每个已注册 server 工具都必须有非空条目，
+	//     缺 key / 空数组 / 函数不存在 / 非只读函数 / 工具不属于该组 → ValidateCatalog 启动 panic。
+	ServerFuncWhitelist map[string][]string
 }
 
-// WorkerGroupMetas — 四组 worker 元数据（展示标题 / 客户端依赖 / 客户端白名单与展示条目）。
+// WorkerGroupMetas — 五组 worker 元数据（展示标题 / 客户端依赖 / 客户端白名单与展示条目 / 组级 server 白名单）。
 var WorkerGroupMetas = map[string]WorkerGroupMeta{
 	WorkerGroupContent: {
 		ID:    WorkerGroupContent,
@@ -65,6 +74,62 @@ var WorkerGroupMetas = map[string]WorkerGroupMeta{
 			{ServerName: "ui", Name: "ui.ask_user", ShortDesc: "验证码/登录墙等用户介入"},
 		},
 	},
+	WorkerGroupBookkeeping: {
+		ID:    WorkerGroupBookkeeping,
+		Label: "bookkeeping（只读账单查询与统计）",
+		ServerFuncWhitelist: map[string][]string{
+			"bookkeeping": {
+				"query_bills",
+				"get_bill_by_id",
+				"get_monthly_stats",
+				"get_category_stats",
+				"get_category_options",
+				"get_owner_options",
+				"push_card",
+			},
+		},
+	},
+}
+
+// WorkerGroupServerFuncWhitelist 返回所选组对某 server 工具的组级函数白名单（nil = 全量）。
+// 多组都限制时取交集（顺序按首个限制组）；供 worker toolset 构建与角色校验共用。
+func WorkerGroupServerFuncWhitelist(groups []string, toolName string) []string {
+	var out []string
+	restricted := false
+	for _, g := range groups {
+		meta, ok := WorkerGroupMetas[g]
+		if !ok || meta.ServerFuncWhitelist == nil {
+			continue
+		}
+		allow, ok := meta.ServerFuncWhitelist[toolName]
+		if !ok {
+			// fail-closed：组声明了白名单但缺该工具 key → 视为拒绝（启动校验已拦，这里防御）。
+			return []string{}
+		}
+		if !restricted {
+			out = append([]string(nil), allow...)
+			restricted = true
+			continue
+		}
+		prev := make(map[string]bool, len(out))
+		for _, fn := range out {
+			prev[fn] = true
+		}
+		var inter []string
+		for _, fn := range allow {
+			if prev[fn] {
+				inter = append(inter, fn)
+			}
+		}
+		out = inter
+	}
+	if !restricted {
+		return nil
+	}
+	if out == nil {
+		out = []string{}
+	}
+	return out
 }
 
 // WorkerToolsForGroups 返回这些 worker 组可用的已注册 server 工具名

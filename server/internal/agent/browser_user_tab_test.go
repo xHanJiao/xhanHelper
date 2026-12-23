@@ -86,7 +86,7 @@ func TestWorkerBrowserGroupIncludesWebAndUI(t *testing.T) {
 		catalog: &tool.CatalogEntry{ShortDesc: "联网", Groups: []string{tool.WorkerGroupContent, tool.WorkerGroupBrowser}},
 	})
 	cs := clientToolsForTests(allBrowserToolNames)
-	ts, err := buildWorkerToolset([]string{"browser"}, cs, reg)
+	ts, err := buildWorkerToolset([]string{"browser"}, nil, cs, reg, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,14 +120,14 @@ func TestWorkerBrowserGroupIncludesWebAndUI(t *testing.T) {
 	}
 
 	// content 组仍含 web；content + browser 同开时 web 只出现一份
-	contentTS, err := buildWorkerToolset([]string{"content"}, nil, reg)
+	contentTS, err := buildWorkerToolset([]string{"content"}, nil, nil, reg, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if findToolDef(contentTS.defs, "web") == nil {
 		t.Error("content 组应保持含 web")
 	}
-	both, err := buildWorkerToolset([]string{"content", "browser"}, cs, reg)
+	both, err := buildWorkerToolset([]string{"content", "browser"}, nil, cs, reg, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,11 +140,11 @@ func TestWorkerBrowserGroupIncludesWebAndUI(t *testing.T) {
 	if webCount != 1 {
 		t.Errorf("content+browser 同开时 web 应只出现一份，got %d", webCount)
 	}
-	if len(workerGroupOrder) != 4 {
-		t.Errorf("仍是 4 个工具组: %v", workerGroupOrder)
+	if len(workerGroupOrder) != 5 {
+		t.Errorf("应为 5 个工具组: %v", workerGroupOrder)
 	}
-	if len(workerGroupSpecs) != 4 {
-		t.Errorf("workerGroupSpecs 仍是 4 组: %d", len(workerGroupSpecs))
+	if len(workerGroupSpecs) != 5 {
+		t.Errorf("workerGroupSpecs 应为 5 组: %d", len(workerGroupSpecs))
 	}
 }
 

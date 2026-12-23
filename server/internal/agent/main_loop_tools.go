@@ -18,6 +18,7 @@ var mainLoopServerTools = []string{
 	"plan",
 	"image_gen",
 	"agent",
+	"worker_role",
 	"raw_content",
 	"event",
 }

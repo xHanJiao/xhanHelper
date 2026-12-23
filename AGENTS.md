@@ -73,7 +73,7 @@ POST /api/chat
  → controller/chat.go              解析参数、经共享 history_loader 载入历史（合法 compaction → checkpoint + 后续消息）、plan 模式提示、注册 chat stop channel
  → agent/pipeline                  ShortInputCheckStep（短输入跳检索）
  → agent/orchestrator.go::Run      embed「原始消息」→ promptbuilder.Build → ctxflow.Retrieve
- → agent/promptbuilder             分层拼静态 system prompt（行为准则 / 角色定义 / 主循环工具定义 / 工具规则；plan/work 同一份字节）
+ → agent/promptbuilder             分层拼静态 system prompt（行为准则 / 角色定义 / 主循环工具定义 / 工具规则；「工具使用」段含用户启用 worker 角色清单；plan/work 同一份字节）
  → agent/ctxflow                   各 ContextSource 并发检索 → 格式化为 XMLContext，注入「当前 user 消息」（profile/events 经 PromptBuilder 资源前缀进 system prompt）
  → llm.Chat（流式）                主聊天只走原生 function calling（文本一律按 markdown 原文，不再解析文本 JSON）；上下文超限时同步 compaction 后重试一次
  → 工具执行                        服务端工具并发（tool_max_concurrency）、客户端工具串行
@@ -96,14 +96,14 @@ POST /api/chat
 - **会话压缩 compaction**：`ConversationCompaction`（`conversation_compactions`，只存成功行，原 messages 不删不改）。每轮结束按 `compaction.threshold_tokens`（默认 150000）后台自动压缩，尾段保留 `keep_tokens`（默认 15000），摘要输出上限 `max_output_tokens`（默认 32000）；自动失败写入 per-conv 10 分钟冷却（手动/overflow 不受限）。自动/手动/overflow 的 `prev` 取最近 5 条内最新 `through_msg_id` 物理存在的合法行；首次压缩 `resource_extra` 从会话起点扫描；高 `TokensAfter` 时按 `(prev.through, through]` 新增可渲染消息估算 tokens，达到 `max(keep_tokens, autoThreshold/4)` 才继续自动压缩。主请求遇上下文超限时同步压缩当前轮之前的历史并重试一次（已加载 checkpoint 时 `SkipHistory` 路径也允许恢复）；`POST /api/conversations/:id/compact` 手动同步压缩。历史由共享 `history_loader` 加载：会话级存在最新合法 compaction（`through_msg_id` 物理存在，最近 5 条内跳过损坏行）→ `<conversation-checkpoint>`（摘要 + 尾段保留消息）+ through 之后新消息，不受 `session_start_msg_id` / `SkipHistory` / 30 分钟断档约束；否则完整回落旧窗口逻辑（`computeWindowSize` + `window_size` 扩张 + `SkipHistory`，worker 全量正常消息）。摘要输入只总结实际对话（当前 user 归一化 `[时间] 原文`，不抄注入资料），自动/手动/overflow 口径一致。
 - **存量摘要兜底 / 资源区**：`ConversationSummary` 已停写（`SummaryWorker` 不注册），只在无 compaction 断档新 session 首条消息的当前 user 顶层 XML 注入存量最新 1 条 active `<summaries>`（不限时间、只读，有 checkpoint 或连续会话不查询不注入；空白跳过、查询失败日志降级）；同场景注入 `<recent>`（最近 3 轮原文，单条默认 2000 字截断，`chat.recent_max_chars` 可配、`<0` 不裁剪）。两者随 `envelope_v=1` 冻结重放，不写 `resource_inject`，不按 `resource_zone.enabled` 门控。profile/events 资源快照由 PromptBuilder 资源前缀注入；`budget_profile` / `budget_summary` / `quota_summary` 已删除。
 - **plan/work 缓存一致**：plan 与 work 共用同一份 system prompt 与请求体 `tools` 定义字节，模式提示由 `ModeNotice` 注入当前 user 消息；plan 只读限制全部收在执行层（执行级白名单 + Registry 只读校验 + 客户端 `planAllowsClientTool`），plan 不可直连重内容工具（只在 worker 中）。
-- **worker 成本控制**：`subagent.explore_max_iterations=15` / `explore_timeout_seconds=300` / `compaction_threshold_tokens=50000`（仅 worker 带 `task_id` 续跑前同步压缩阈值）/ `reasoning_effort=low`（`none|low|high|max`，`none` 关闭思考；worker 请求带映射后的 `thinking`/`reasoning_effort`，主循环不读取该配置、保持不传）；worker 完成后不再自动压缩，仅续跑前同步压缩（`maybeCompactWorkerResumeHistory`）；续跑等锁 + 同步压缩计入 worker 300s 总预算，同步压缩与后台自动压缩抢锁后复查失败冷却。`task` 描述要求多来源调研拆小 task，`task_id` 仅同一交付物续改 / 上次超时未完成时复用。
+- **worker 成本控制**：`subagent.explore_max_iterations=20` / `explore_timeout_seconds=600`（硬上限 `max_iterations_limit=40` / `timeout_seconds_limit=1800`；`task.run` 可选 `max_iterations`/`timeout_seconds` 覆盖，优先级 task 显式 > 角色默认 > 全局默认，超限报错）/ `compaction_threshold_tokens=50000`（仅 worker 带 `task_id` 续跑前同步压缩阈值）/ `reasoning_effort=low`（`none|low|high|max`，`none` 关闭思考；通用 worker 请求带映射后的 `thinking`/`reasoning_effort`，角色 worker 用角色配置、空则 low 且不继承全局；主循环不读取该配置、保持不传）；worker 完成后不再自动压缩，仅续跑前同步压缩（`maybeCompactWorkerResumeHistory`）；续跑等锁 + 同步压缩计入 worker 总预算，同步压缩与后台自动压缩抢锁后复查失败冷却。`task` 描述要求多来源调研拆小 task，`task_id` 仅同一交付物续改 / 上次超时未完成时复用；续跑沿用子会话预算快照（不能在续跑时改预算）。
 
 ## 数据模型（`server/internal/model/`，按域分组）
 
 - 认证：`User`、`UserToken`
-- 对话：`Conversation`（含 parent_id 子会话、mode `work|plan`、`extra.worker_tools` 已启用工具组）、`Message`（reasoning_content / tool_calls_json / request_json / response_json / image_cards_json / Embedding / Status）、`ConversationSummary`、`ConversationCompaction`（compaction 成功行：摘要 / 尾段保留 / through 边界 / trigger_mode `auto|manual` / tokens / model）、`ConversationPlan` + `PlanStep`、`ContentVersion`、`Artifact`、`MessageShare`、`DocumentShare`
+- 对话：`Conversation`（含 parent_id 子会话、mode `work|plan`、`extra.worker_tools` 已启用工具组、`extra.worker_role` / `worker_role_snapshot` / `worker_budget` 子会话角色与预算快照，续跑只读快照）、`Message`（reasoning_content / tool_calls_json / request_json / response_json / image_cards_json / Embedding / Status）、`ConversationSummary`、`ConversationCompaction`（compaction 成功行：摘要 / 尾段保留 / through 边界 / trigger_mode `auto|manual` / tokens / model）、`ConversationPlan` + `PlanStep`、`ContentVersion`、`Artifact`、`MessageShare`、`DocumentShare`
 - 内容：`Bill`、`Note`（写路径已退役）、`Document`、`DocumentAnnotation` + `DocumentAnnotationReply`、`ImageRef`（图片被作品引用，免 TTL）、`Reminder`、`Agent`
-- 用户层：`UserMemory`、`UserProfile`、`UserProfileFact`、`ProfileRewriteState`、`UserPrompt`、`ImageAsset`
+- 用户层：`UserMemory`、`UserProfile`、`UserProfileFact`、`ProfileRewriteState`、`UserPrompt`、`ImageAsset`、`WorkerRole`（`worker_roles` 表，按用户隔离；新用户事务/启动 seed 内置 `researcher` / `ledger_keeper` / `doc_builder` / `bookkeeping_review`；LLM 通过 `worker_role` 工具维护）
 - 事件：`Event`（event-threads）
 - 向量：`Embedding`、`EmbeddingChunk`、`ConceptEmbedding`
 - 基建：`SearchUsage`、`LlmCostDetail`、`LlmModelPrice`、`LLMCallIO`、`DelayedTask`、`RawContent`（`raw_contents` 工具结果完整原文快照，含 untrusted / 泛型 ref / 软删）
@@ -138,14 +138,14 @@ type Tool interface {
 }
 ```
 
-所有注册工具（含 hidden）必须实现 `CatalogProvider`（工具短描述 + 高频函数 + `Groups` 声明 worker 四组归属）；worker 组 server 成员由 registry 自动推导（组元数据 `workerGroupMeta` 持有 Label/RequiresClient/ClientWhitelist/ClientTools，不再维护第二份 `serverTools` 表）。
+所有注册工具（含 hidden）必须实现 `CatalogProvider`（工具短描述 + 高频函数 + `Groups` 声明 worker 五组归属）；worker 组 server 成员由 registry 自动推导（组元数据 `workerGroupMeta` 持有 Label/RequiresClient/ClientWhitelist/ClientTools/ServerFuncWhitelist，不再维护第二份 `serverTools` 表）；组级 `ServerFuncWhitelist` 为 fail-closed 白名单（`bookkeeping` 组只放 7 个只读函数，写账单仅主循环）。
 `Registry` 在启动时强制校验：`ValidateNativeFC`（函数名禁 `__`）、`ValidateReadOnlyFuncs`（声明必须与 `Functions()` 一致）、`ValidateCatalog`（实现 CatalogProvider）与组/Groups 校验，统一走 `ValidateAll`（`InitTools` 末尾与 `InitAgents` 注册完晚注册的 `task` 后、启动后台 goroutine 前各调一次）——违规直接 panic。
 
-**主循环固定工具集 + worker 工具组**：主循环请求体只下发固定小工具集（`task`、`datetime`/`calculator`、`bookkeeping`、`reminder`、`record_memory`、`plan`、`image_gen`、`agent`、`raw_content`，加上客户端 `fs` 只读三函数、`shell.run`、`browser.list_tabs`）；plan/work 共用同一份定义字节（plan 只读限制在执行层）。重上下文工具收进 `task` 的 4 个工具组（content / retrieval / files / browser；旧会话持久化的 `logs` 组会被过滤），worker 运行中用组级 `expose_tools` 按需启用，已启用组持久化在 `ConversationExtra.WorkerTools`（同一 `task_id` 只增不减）。主循环 system prompt 的能力目录由 registry 生成（组 + 工具名 + `ShortDesc`，组内 client 先于 server、按字典序，`web` 跨组去重），工具能力变更只改工具自己的 `Catalog()`，不在 prompt/task 描述里维护第二份清单。主循环执行层还有白名单，拒绝 document/html/web/检索/fs 写/browser 的越权调用。
+**主循环固定工具集 + worker 工具组**：主循环请求体只下发固定小工具集（`task`、`datetime`/`calculator`、`bookkeeping`、`reminder`、`record_memory`、`plan`、`image_gen`、`agent`、`worker_role`、`raw_content`，加上客户端 `fs` 只读三函数、`shell.run`、`browser.list_tabs`）；plan/work 共用同一份定义字节（plan 只读限制在执行层）。重上下文工具收进 `task` 的 5 个工具组（content / retrieval / files / browser / bookkeeping（只读）；旧会话持久化的 `logs` 组会被过滤），通用 worker 运行中用组级 `expose_tools` 按需启用，已启用组持久化在 `ConversationExtra.WorkerTools`（同一 `task_id` 只增不减）；角色 worker 工具面/白名单由角色快照固定、不下发 `expose_tools`。主循环 system prompt 的能力目录由 registry 生成（组 + 工具名 + `ShortDesc`，组内 client 先于 server、按字典序，`web` 跨组去重），工具能力变更只改工具自己的 `Catalog()`，不在 prompt/task 描述里维护第二份清单。主循环执行层还有白名单，拒绝 document/html/web/检索/fs 写/browser 的越权调用。
 
 | 工具 | 说明 |
 |------|------|
-| `bookkeeping` | 记账增改删查 + 分类/月度统计 + 分类/owner 选项 |
+| `bookkeeping` | 记账增改删查 + 分类/月度统计 + 分类/owner 选项；worker 组仅暴露 7 个只读函数（写账单仅主循环） |
 | `datetime` / `calculator` | 当前时间 / 安全表达式求值 |
 | `record_memory` | 记录长期记忆（决定/结论/洞察/偏好/状态/关系），一条一个 topic；日常流水走 `document` |
 | `document` | Markdown 文档 CRUD + 标签 + 窗口读（`char_offset`/`char_limit`，大文档回 outline，标题/正文有长度上限）+ 查看/回复用户划线批注；无版本/回滚 |
@@ -154,12 +154,13 @@ type Tool interface {
 | `html` | 灵阅：生成/改/读/删右栏可打开的 HTML 页面（改版走 nid/hash + patch：文字/图片/内层/整块/插入/删除/样式，不重传整页），每页 1–5 个标签 |
 | `event` | 事件管理：查事件全文、关注、改名、删除、合并重复事件 |
 | `agent` | 自定义智能体管理 + 会话绑定 |
+| `worker_role` | 用户级 worker 角色管理：`list_roles`/`get_role`/`create_role`/`update_role`/`delete_role` + 只读 `inspect_tools`（按组/工具查看函数 summary 或 full schema）；plan 只放行只读函数；角色模型固定 Flash，仅 `reasoning_effort` 与预算可配，`role` 与 `task.tools` 互斥 |
 | `unified_search` | **统一检索入口**：语义/关键词搜索，覆盖 memory / note / summary / event / history 五域 |
 | `message_search` | 历史消息按时间范围 / ID / 数量精确查（语义检索走 `unified_search`） |
 | `get_summary` | 对话摘要按时间 / ID 查 |
 | `reminder` | 待办提醒创建/查询/取消/提及标记 |
 | `plan` | 会话执行计划（todo）管理 |
-| `task` | 通用 worker 子任务：4 个工具组（content/retrieval/files/browser）+ 结构化 brief（objective/constraints/known_context/must_return/tools/task_id）；多来源调研要求拆小 task，`task_id` 仅同一交付物续改 / 上次超时未完成时复用；结果固定 `<worker_result>` envelope（≤4k，完整内容留在子会话）；旧类型别名 `web_explore`/`file_explore`/`file_edit`/`user_context` 保留 |
+| `task` | 通用 / 角色 worker 子任务：5 个工具组（content/retrieval/files/browser/bookkeeping 只读）+ 结构化 brief（objective/constraints/known_context/must_return/tools/task_id）+ 可选 `role`（与 `tools` 互斥）/`max_iterations`/`timeout_seconds`；角色与预算解析后写入子会话快照（续跑只读快照）；多来源调研要求拆小 task，`task_id` 仅同一交付物续改 / 上次超时未完成时复用；结果固定 `<worker_result>` envelope（≤4k，完整内容留在子会话）；旧类型别名 `web_explore`/`file_explore`/`file_edit`/`user_context` 保留 |
 | `raw_content` | 按 `raw_id` 分页读取 `raw_contents` 完整原文快照（`read`，默认 4000 / 上限 8000 字符）；主循环只读可用 + worker 基础工具 |
 | `web` | 联网：`search`（搜索网页，支持 site:/after:/lang: 等语法）+ `fetch`（抓取网页正文，Markdown）。worker content 组；`web_tools.enabled` 控制，每日额度 `web_tools.daily_limit`；正文/结果按 `max_content_chars`/`search_max_chars` 投影，超出存 `raw_contents` |
 | `profile` | 画像稳定层只读查询。**HideTool，仅 worker retrieval 组可见**（画像已每轮注入主循环） |
@@ -190,7 +191,7 @@ post_chat 记忆抽取已于 2026-12-05 删除；记忆只由主循环 inline `r
   - `~/Library/Application Support/xhanHelper-dev/xhan_helper.db` = **dev 沙盒库**（`APP_ENV=local.dev`，端口 18924）。**local.dev 沙盒已于 2026-11-27 停维护**；测试统一走 `make dev` 的 dev MySQL。
   - 判据：**路径里带 `-dev` 的才是 dev**。不确定时先 `sqlite3 -readonly <db> "SELECT count(*) FROM user_memories"` 只读确认，绝不写 prod。
 - 敏感变量：`LLM_API_KEY`、`EMBEDDING_API_KEY`、`IMAGE_GEN_API_KEY`、`XHAN_HELPER_DB_PASSWORD`、`ALLOWED_USER`、`XHAN_HELPER_ADMIN`、`DOUBAO_VOICE_API_KEY`、`LLM_BG_API_KEY`、`XHAN_LOCAL_TOKEN`。本地放 `server/.env`（已 gitignore，`make dev` 会加载）
-- 顶层 key：`server`（端口/注册开关/后台任务总开关/admin_users/本地单用户 `local_*`）、`db`、`llm`（含 `verification`/`debug_json`）、`llm_bg`、`embedding`、`image_gen`（生图开关/额度）、`snowflake`、`chat`（窗口/摘要/tool_excludes/image_replay）、`archive`、`tool_projection`（工具结果投影阈值）、`raw_contents`（原文快照清理）、`compaction`（会话压缩阈值/保留尾段/输出上限）、`vector`、`storage`、`backup`、`web_tools`、`subagent`（含 worker 轮次/超时/压缩阈值/思考档位）、`retrieval`（含 `resource_zone` 预算与配额）、`event_assembly`、`voice`、`artifact`（灵阅 Profile v1 内联 JS 全局开关 `allow_scripts`）、`global_default_role`
+- 顶层 key：`server`（端口/注册开关/后台任务总开关/admin_users/本地单用户 `local_*`）、`db`、`llm`（含 `verification`/`debug_json`）、`llm_bg`、`embedding`、`image_gen`（生图开关/额度）、`snowflake`、`chat`（窗口/摘要/tool_excludes/image_replay）、`archive`、`tool_projection`（工具结果投影阈值）、`raw_contents`（原文快照清理）、`compaction`（会话压缩阈值/保留尾段/输出上限）、`vector`、`storage`、`backup`、`web_tools`、`subagent`（含 worker 轮次/超时/上限/压缩阈值/思考档位）、`retrieval`（含 `resource_zone` 预算与配额）、`event_assembly`、`voice`、`artifact`（灵阅 Profile v1 内联 JS 全局开关 `allow_scripts`）、`global_default_role`
 - 后台任务总开关 `server.disable_background_tasks`，关闭后不启 `CronRunner`、不跑 profile 迁移、`onChatEnd` 短路
 
 ## 常用命令

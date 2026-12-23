@@ -167,8 +167,10 @@ web_tools:
   daily_limit: 1000 # 每日 search+fetch 合计上限；<0 不限制。按请求预扣，失败也占额度
 
 subagent:
-  explore_max_iterations: 15 # 14 轮工具 + 第 15 轮强制收敛；单 task 保持小粒度，超出交主循环拆下一个 task
-  explore_timeout_seconds: 300
+  explore_max_iterations: 20 # 19 轮工具 + 第 20 轮强制收敛；单 task 保持小粒度，超出交主循环拆下一个 task
+  explore_timeout_seconds: 600
+  max_iterations_limit: 40 # 单任务 max_iterations 硬上限（task/role 可配上限）
+  timeout_seconds_limit: 1800 # 单任务 timeout_seconds 硬上限（task/role 可配上限）
   compaction_threshold_tokens: 50000 # worker 续跑前同步压缩阈值（低于主循环 compaction.threshold_tokens）
   reasoning_effort: low # worker thinking 档位：none|low|high|max（none 关闭思考，默认 low）；主循环不读取
   user_context_enabled: true # 向主 LLM 注入 retrieval worker 触发规则（纯 prompt 引导的成本保险丝）；默认关闭

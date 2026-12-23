@@ -402,3 +402,12 @@ worker 协议影响 SSE `subagent` 事件与 task 卡片。用户在场 → 手�
 ## 19. 后续变更（2026-12-22）：worker push_card 出卡与 action=pushed
 
 - `WorkerWrite.Action` 契约扩展 `created | updated | pushed`；`collectWorkerWrites` 认 `document.push_card` / `html.push_card`（权威 title/tags/preview、title/summary），纯 push 与真实写分池上限（真实写 20、纯 push 10），合并后再筛选；`contentPlaybook` 增加已有文档/灵阅推卡引导。详见 `docs/design/push-card/design.md`。
+
+## 20. 后续变更（2026-12-23）：worker 角色 / 只读 bookkeeping 组 / 预算参数化
+
+- 新增 `worker_roles` 表（`model.WorkerRole`，按用户隔离；内置 `researcher` / `ledger_keeper` / `doc_builder` / `bookkeeping_review` 由用户创建事务与启动 `SeedBuiltinRoles` 补齐）；LLM 通过主循环固定工具 `worker_role`（`list_roles/get_role/create_role/update_role/delete_role` + 只读 `inspect_tools`）管理角色，plan 模式只放行只读函数。详见 `docs/design/worker-roles/design.md`。
+- worker 工具组从 4 组扩为 5 组：末尾新增只读 `bookkeeping` 组（组级 `ServerFuncWhitelist` fail-closed，仅 7 个只读函数；`BookkeepingTool.ShortDesc` 标注 worker 只读、写账单仅主循环）；通用 worker 的 `expose_tools` 也只能拿到只读子集。
+- `task.run` 新增 `role`（与 `tools` 互斥）、可选 `max_iterations` / `timeout_seconds`；schema `required` 改为 `["description","objective"]`；新建/续跑解析后的角色配置与预算写入子会话 `ConversationExtra`（`WorkerRole` / `WorkerRoleSnapshot` / `WorkerBudget`），续跑只读快照不查角色表；角色 worker 使用角色版 base prompt、不下发 `expose_tools`、模型固定 Flash、`reasoning_effort` 角色默认 low 且不继承全局。
+- 预算配置默认 `explore_max_iterations=20` / `explore_timeout_seconds=600`，新增硬上限 `max_iterations_limit=40` / `timeout_seconds_limit=1800`（`config.yaml` 与 `config.dev.yaml` 同步）；优先级 task 显式 > 角色默认 > 全局默认，超限报错不截断。
+- 主循环 system prompt「工具使用」段新增用户启用角色清单（`BuildOptions.WorkerRoles`，按 name 排序、单行描述、plan/work 字节一致）；`Orchestrator` 新增必需依赖 `WorkerRoleRepo`（每轮 Run 查询一次，失败 log 降级无角色节）。
+- `workerExposeDef` 描述/enum 由 `WorkerGroupOrder` 生成；`ValidateWorkerGroupSpecs` 断言各组 playbook 非空。

@@ -117,7 +117,7 @@ func (b *PromptBuilder) Build(ctx context.Context, opts BuildOptions) (*BuildRes
 	// plan/work 共用同一份 system prompt（字节稳定，前缀缓存友好）；plan 限制放执行层，
 	// 模式提示由 controller 经 ModeNotice 注入当前 user 消息。
 	for _, sp := range b.postRoleStatic {
-		section := sp.Render(ctx)
+		section := renderStaticWithOptions(ctx, sp, opts)
 		if section == "" {
 			continue
 		}
@@ -192,6 +192,14 @@ func (b *PromptBuilder) Build(ctx context.Context, opts BuildOptions) (*BuildRes
 	}
 
 	return &BuildResult{Prompt: sb.String(), ResourceSnapshot: resourceSnap}, nil
+}
+
+// renderStaticWithOptions 优先调用 OptionsStaticProvider.RenderWithOptions（拿到 BuildOptions），否则回落 Render。
+func renderStaticWithOptions(ctx context.Context, sp StaticProvider, opts BuildOptions) string {
+	if p, ok := sp.(OptionsStaticProvider); ok {
+		return p.RenderWithOptions(ctx, opts)
+	}
+	return sp.Render(ctx)
 }
 
 // resolveRolePrompt — 角色定义解析。优先级: AgentPrompt > UserPrompt > basePrompt。

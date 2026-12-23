@@ -44,7 +44,7 @@ compaction:
   keep_tokens: 300           # 手动压缩/尾段保留预算（短对话即可手动压）
 
 subagent:
-  explore_max_iterations: 15 # 14 轮工具 + 第 15 轮强制收敛（与 base config.yaml 一致）
+  explore_max_iterations: 20 # 19 轮工具 + 第 20 轮强制收敛（与 base config.yaml 一致）
   user_context_enabled: true # 与 base config.yaml 一致
 
 # 语音聊天（豆包 TTS + 流式 ASR）：终端环境已配置 DOUBAO_VOICE_API_KEY

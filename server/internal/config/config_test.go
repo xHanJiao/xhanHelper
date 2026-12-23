@@ -308,7 +308,8 @@ func TestValidate_ToolGovernanceDefaults(t *testing.T) {
 		cfg.WebTools.SearchMaxChars != 3500 || cfg.WebTools.SearchSummaryMaxChars != 500 {
 		t.Errorf("web defaults = %+v", cfg.WebTools)
 	}
-	if cfg.SubAgent.ExploreMaxIterations != 15 || cfg.SubAgent.ExploreTimeoutSeconds != 300 ||
+	if cfg.SubAgent.ExploreMaxIterations != 20 || cfg.SubAgent.ExploreTimeoutSeconds != 600 ||
+		cfg.SubAgent.MaxIterationsLimit != 40 || cfg.SubAgent.TimeoutSecondsLimit != 1800 ||
 		cfg.SubAgent.CompactionThresholdTokens != 50000 || cfg.SubAgent.ReasoningEffort != "low" {
 		t.Errorf("subagent defaults = %+v", cfg.SubAgent)
 	}
@@ -510,3 +511,109 @@ func TestEffectiveCompactionThreshold_Clamp(t *testing.T) {
 }
 
 var zeroInt = 0
+
+func baseSubAgentCfg() *Config {
+	cfg := &Config{
+		DB:  DBConfig{Driver: "sqlite", Database: "test.db"},
+		LLM: LLMConfig{Provider: "deepseek", APIKey: "sk-test"},
+	}
+	return cfg
+}
+
+func TestValidate_SubAgentBudgetLimits(t *testing.T) {
+	t.Run("省略/0 取默认", func(t *testing.T) {
+		cfg := baseSubAgentCfg()
+		if err := validate(cfg); err != nil {
+			t.Fatalf("validate: %v", err)
+		}
+		if cfg.SubAgent.ExploreMaxIterations != 20 || cfg.SubAgent.ExploreTimeoutSeconds != 600 ||
+			cfg.SubAgent.MaxIterationsLimit != 40 || cfg.SubAgent.TimeoutSecondsLimit != 1800 {
+			t.Fatalf("defaults = %+v", cfg.SubAgent)
+		}
+	})
+	t.Run("显式更大 limit 接受", func(t *testing.T) {
+		cfg := baseSubAgentCfg()
+		cfg.SubAgent.MaxIterationsLimit = 60
+		cfg.SubAgent.TimeoutSecondsLimit = 3600
+		if err := validate(cfg); err != nil {
+			t.Fatalf("validate: %v", err)
+		}
+		if cfg.SubAgent.MaxIterationsLimit != 60 || cfg.SubAgent.TimeoutSecondsLimit != 3600 {
+			t.Fatalf("limits = %+v", cfg.SubAgent)
+		}
+	})
+	for _, tc := range []struct {
+		name    string
+		mutate  func(c *SubAgentConfig)
+		wantSub string
+	}{
+		{"explore_max_iterations 负值", func(c *SubAgentConfig) { c.ExploreMaxIterations = -1 }, "explore_max_iterations"},
+		{"explore_timeout_seconds 负值", func(c *SubAgentConfig) { c.ExploreTimeoutSeconds = -1 }, "explore_timeout_seconds"},
+		{"max_iterations_limit 负值", func(c *SubAgentConfig) { c.MaxIterationsLimit = -1 }, "max_iterations_limit"},
+		{"timeout_seconds_limit 负值", func(c *SubAgentConfig) { c.TimeoutSecondsLimit = -1 }, "timeout_seconds_limit"},
+		{"max_iterations_limit 小于默认值", func(c *SubAgentConfig) { c.ExploreMaxIterations = 20; c.MaxIterationsLimit = 19 }, "max_iterations_limit"},
+		{"timeout_seconds_limit 小于默认值", func(c *SubAgentConfig) { c.ExploreTimeoutSeconds = 600; c.TimeoutSecondsLimit = 599 }, "timeout_seconds_limit"},
+		{"默认值大于 limit", func(c *SubAgentConfig) { c.ExploreMaxIterations = 50; c.MaxIterationsLimit = 40 }, "max_iterations_limit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := baseSubAgentCfg()
+			tc.mutate(&cfg.SubAgent)
+			err := validate(cfg)
+			if err == nil || !strings.Contains(err.Error(), tc.wantSub) || !strings.Contains(err.Error(), "limit") && !strings.Contains(err.Error(), "非法") {
+				t.Fatalf("want error containing %q, got %v", tc.wantSub, err)
+			}
+		})
+	}
+}
+
+func TestMerge_SubAgentBudgetLimits(t *testing.T) {
+	dst := Config{SubAgent: SubAgentConfig{ExploreMaxIterations: 20, MaxIterationsLimit: 40, TimeoutSecondsLimit: 1800}}
+	merge(&dst, &Config{SubAgent: SubAgentConfig{MaxIterationsLimit: 50, TimeoutSecondsLimit: 2400}})
+	if dst.SubAgent.MaxIterationsLimit != 50 || dst.SubAgent.TimeoutSecondsLimit != 2400 {
+		t.Fatalf("limits merge = %+v", dst.SubAgent)
+	}
+	merge(&dst, &Config{SubAgent: SubAgentConfig{MaxIterationsLimit: 0, TimeoutSecondsLimit: 0}})
+	if dst.SubAgent.MaxIterationsLimit != 50 || dst.SubAgent.TimeoutSecondsLimit != 2400 {
+		t.Fatalf("absent limits should keep dst: %+v", dst.SubAgent)
+	}
+}
+
+func TestShippedConfig_SubAgentDefaultsAndDevOverride(t *testing.T) {
+	t.Setenv("XHAN_CONF_DIR", "../../conf")
+	t.Setenv("APP_ENV", "dev")
+	for _, kv := range [][2]string{
+		{"LLM_API_KEY", "sk-test"},
+		{"EMBEDDING_API_KEY", "emb-test"},
+		{"DOUBAO_VOICE_API_KEY", "voice-test"},
+		{"XHAN_HELPER_DB_PASSWORD", "pw"},
+		{"ALLOWED_USER", "alice"},
+		{"XHAN_HELPER_ADMIN", "admin"},
+	} {
+		t.Setenv(kv[0], kv[1])
+	}
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("load shipped config: %v", err)
+	}
+	sa := cfg.SubAgent
+	if sa.ExploreMaxIterations != 20 || sa.ExploreTimeoutSeconds != 600 ||
+		sa.MaxIterationsLimit != 40 || sa.TimeoutSecondsLimit != 1800 {
+		t.Fatalf("shipped base+dev subagent = %+v", sa)
+	}
+	// 直接读 conf/config.yaml（不经 dev 覆盖）也应是新默认。
+	baseCfg, err := loadFile("config.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if baseCfg.SubAgent.ExploreMaxIterations != 20 || baseCfg.SubAgent.ExploreTimeoutSeconds != 600 ||
+		baseCfg.SubAgent.MaxIterationsLimit != 40 || baseCfg.SubAgent.TimeoutSecondsLimit != 1800 {
+		t.Fatalf("shipped base subagent = %+v", baseCfg.SubAgent)
+	}
+	devCfg, err := loadFile("config.dev.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if devCfg.SubAgent.ExploreMaxIterations != 0 && devCfg.SubAgent.ExploreMaxIterations != 20 {
+		t.Fatalf("config.dev.yaml explore_max_iterations = %d（应删覆盖或改为 20）", devCfg.SubAgent.ExploreMaxIterations)
+	}
+}

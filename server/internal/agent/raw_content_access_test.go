@@ -28,7 +28,7 @@ func TestRawContentTool_AvailableEverywhere(t *testing.T) {
 	reg.Register(tool.NewRawContentTool(rawAccessReader{}))
 
 	// retrieval 组（不依赖客户端）也常驻 raw_content
-	ts, err := buildWorkerToolset([]string{"retrieval"}, nil, reg)
+	ts, err := buildWorkerToolset([]string{"retrieval"}, nil, nil, reg, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,10 +40,10 @@ func TestRawContentTool_AvailableEverywhere(t *testing.T) {
 	}
 
 	// files 组（fs/shell 客户端结果会被默认投影成 raw_id）同样常驻并可调 raw_content.read
-	filesTS, err := buildWorkerToolset([]string{"files"}, []ClientTool{
+	filesTS, err := buildWorkerToolset([]string{"files"}, nil, []ClientTool{
 		{ServerName: "fs", Name: "read"}, {ServerName: "fs", Name: "glob"}, {ServerName: "fs", Name: "grep"},
 		{ServerName: "shell", Name: "run"},
-	}, reg)
+	}, reg, true)
 	if err != nil {
 		t.Fatalf("files worker toolset: %v", err)
 	}

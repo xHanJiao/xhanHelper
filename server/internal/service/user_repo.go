@@ -74,6 +74,9 @@ func (r *UserRepo) Create(ctx context.Context, username, password, deviceID stri
 		if err := tx.Create(user).Error; err != nil {
 			return err
 		}
+		if err := seedBuiltinWorkerRolesTx(ctx, tx, user.ID); err != nil {
+			return err
+		}
 		var issueErr error
 		token, issueErr = issueTokenTx(tx, user.ID, r.tokenTTLMinutes, deviceID)
 		return issueErr
@@ -99,7 +102,13 @@ func (r *UserRepo) EnsureByUsername(ctx context.Context, username string) (*mode
 		return nil, err
 	}
 	user = model.User{ID: uuid.New().String(), Username: username, PasswordHash: string(hash)}
-	if err := r.db.WithContext(ctx).Create(&user).Error; err != nil {
+	err = r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&user).Error; err != nil {
+			return err
+		}
+		return seedBuiltinWorkerRolesTx(ctx, tx, user.ID)
+	})
+	if err != nil {
 		return nil, err
 	}
 	return &user, nil

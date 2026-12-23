@@ -85,7 +85,7 @@ func TestPushCardSchemaContract(t *testing.T) {
 	assertPushCardSchema(t, htmlTool, "artifact_id", []string{"create", "list", "get", "patch"})
 
 	bk, _ := setupBookkeepingWithDB(t)
-	assertPushCardSchema(t, bk, "id", []string{"create_bill", "update_bill", "query_bills"})
+	assertPushCardSchema(t, bk, "id", []string{"query_bills", "get_monthly_stats", "get_bill_by_id"})
 
 	mem := NewRecordMemoryTool(nil, service.NewUserMemoryRepo(nil), func(context.Context, string) (bool, error) { return false, nil })
 	assertPushCardSchema(t, mem, "id", []string{"record_memory"})

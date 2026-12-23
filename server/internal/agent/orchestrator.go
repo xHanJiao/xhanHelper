@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -170,6 +171,17 @@ type promptBuilder interface {
 	Build(ctx context.Context, opts promptbuilder.BuildOptions) (*promptbuilder.BuildResult, error)
 }
 
+// workerRoleLister — 主循环角色清单查询能力（*service.WorkerRoleRepo 自动满足）。
+type workerRoleLister interface {
+	ListEnabledByUser(ctx context.Context, userID string) ([]model.WorkerRole, error)
+}
+
+// workerRoleStore — 子任务角色解析 + 主循环角色清单（*service.WorkerRoleRepo 自动满足）。
+type workerRoleStore interface {
+	workerRoleLister
+	FindByName(ctx context.Context, userID, name string) (*model.WorkerRole, error)
+}
+
 // Orchestrator — ReAct 循环编排器
 type Orchestrator struct {
 	flashClient                 llm.LLMClient
@@ -202,10 +214,13 @@ type Orchestrator struct {
 	clientToolTimeout           time.Duration
 	subAgentMaxIterations       int
 	subAgentTimeout             time.Duration
-	subAgentCompactionThreshold int           // worker 续跑前同步压缩阈值（<=0 回退主 compactionThreshold）
-	subAgentReasoningEffort     string        // worker thinking 档位（none|low|high|max，空值按默认 low）
-	subAgentCleanupTimeout      time.Duration // 子任务结束标签清理单 tab 超时，默认 10s
-	subAgentLocks               sync.Map      // 子会话执行互斥（按 convID，续跑串行化防并发写乱序）
+	subAgentCompactionThreshold int             // worker 续跑前同步压缩阈值（<=0 回退主 compactionThreshold）
+	subAgentReasoningEffort     string          // 通用 worker thinking 档位（none|low|high|max，空值按默认 low）；角色 worker 不继承
+	subAgentMaxIterationsLimit  int             // task/role 预算硬上限（max_iterations）
+	subAgentTimeoutLimit        int             // task/role 预算硬上限（timeout_seconds）
+	workerRoleRepo              workerRoleStore // worker 角色查询（主循环清单 + task role 解析）
+	subAgentCleanupTimeout      time.Duration   // 子任务结束标签清理单 tab 超时，默认 10s
+	subAgentLocks               sync.Map        // 子会话执行互斥（按 convID，续跑串行化防并发写乱序）
 	summaryRepo                 *service.ConversationSummaryRepo
 	memRepo                     *service.UserMemoryRepo   // 记忆 confirm_count 计数（口径 B，见 buildUserMessage）
 	contextRetriever            *ctxflow.ContextRetriever // 上下文检索
@@ -272,7 +287,10 @@ type OrchestratorConfig struct {
 	SubAgentMaxIterations             int               // 子 agent 最大轮次（含强制收敛轮），默认 15（14 轮工具 + 1 轮强制收敛）
 	SubAgentTimeoutSecs               int               // 子 agent 执行超时秒数，默认 300（真实预算）
 	SubAgentCompactionThresholdTokens int               // worker 续跑前同步压缩阈值，默认 50000
-	SubAgentReasoningEffort           string            // worker thinking 档位：none|low|high|max，空值默认 low；主循环不读取
+	SubAgentReasoningEffort           string            // 通用 worker thinking 档位：none|low|high|max，空值默认 low；主循环不读取
+	SubAgentMaxIterationsLimit        int               // task/role max_iterations 硬上限（默认 40）
+	SubAgentTimeoutSecondsLimit       int               // task/role timeout_seconds 硬上限（默认 1800）
+	WorkerRoleRepo                    workerRoleStore   // worker 角色查询（必需；生产为 *service.WorkerRoleRepo）
 	SummaryRepo                       *service.ConversationSummaryRepo
 	MemRepo                           *service.UserMemoryRepo        // 记忆 confirm_count 计数（可选；nil = 不计数）
 	ContextRetriever                  *ctxflow.ContextRetriever      // 上下文检索
@@ -326,6 +344,15 @@ func New(cfg *OrchestratorConfig) *Orchestrator {
 	if strings.TrimSpace(cfg.SubAgentReasoningEffort) == "" {
 		cfg.SubAgentReasoningEffort = config.SubAgentDefaultReasoningEffort
 	}
+	if cfg.SubAgentMaxIterationsLimit <= 0 {
+		cfg.SubAgentMaxIterationsLimit = config.SubAgentDefaultMaxIterationsLimit
+	}
+	if cfg.SubAgentTimeoutSecondsLimit <= 0 {
+		cfg.SubAgentTimeoutSecondsLimit = config.SubAgentDefaultTimeoutSecondsLimit
+	}
+	if cfg.WorkerRoleRepo == nil {
+		panic("[orch] WorkerRoleRepo is required (wiring bug)")
+	}
 	if cfg.DebugPersistJSON && cfg.DebugJSONSink == nil {
 		panic("[orch] debug_persist_json 开启但 DebugJSONSink 为 nil（接线 bug）")
 	}
@@ -378,6 +405,9 @@ func New(cfg *OrchestratorConfig) *Orchestrator {
 		subAgentTimeout:             time.Duration(cfg.SubAgentTimeoutSecs) * time.Second,
 		subAgentCompactionThreshold: cfg.SubAgentCompactionThresholdTokens,
 		subAgentReasoningEffort:     cfg.SubAgentReasoningEffort,
+		subAgentMaxIterationsLimit:  cfg.SubAgentMaxIterationsLimit,
+		subAgentTimeoutLimit:        cfg.SubAgentTimeoutSecondsLimit,
+		workerRoleRepo:              cfg.WorkerRoleRepo,
 		subAgentCleanupTimeout:      10 * time.Second,
 		summaryRepo:                 cfg.SummaryRepo,
 		memRepo:                     cfg.MemRepo,
@@ -460,7 +490,8 @@ func (o *Orchestrator) Run(ctx context.Context, req *RunRequest) (<-chan *llm.St
 
 	log.Printf("[orch] run start: model=%s, msgs=%d, client_tools=%d", o.pickClient(req).ModelName(), len(req.Messages), len(req.ClientTools))
 
-	// 1. system prompt：静态规则 + 资源前缀（profile/events，可合并 checkpoint resource_extra）
+	// 1. system prompt：静态规则 + 资源前缀（profile/events，可合并 checkpoint resource_extra）+ 启用角色清单
+	workerRoles := o.loadWorkerRoleSummaries(ctx, req.UserID)
 	result, err := o.systemPromptBuilder.Build(ctx, promptbuilder.BuildOptions{
 		UserID:                  req.UserID,
 		AgentPrompt:             req.AgentSystemPrompt,
@@ -471,6 +502,7 @@ func (o *Orchestrator) Run(ctx context.Context, req *RunRequest) (<-chan *llm.St
 		PinnedEventIDs:          req.PinnedEventIDs,
 		CheckpointResourceExtra: req.CompactionResourceExtra,
 		ResourceNow:             req.ResourceNow,
+		WorkerRoles:             workerRoles,
 	})
 	if err != nil {
 		log.Printf("[orch] prompt build error: %v", err)
@@ -492,6 +524,40 @@ func (o *Orchestrator) Run(ctx context.Context, req *RunRequest) (<-chan *llm.St
 	events := make(chan *llm.StreamEvent, 512)
 	go o.runReActLoop(ctx, events, result.Prompt, retrieveResult, queryVec, req)
 	return events, nil
+}
+
+// loadWorkerRoleSummaries 查询用户启用的角色并转换为主循环角色清单（每轮 Run 恰好一次）。
+// 查询失败按有意降级处理：记录一次日志并继续无角色清单的对话。
+func (o *Orchestrator) loadWorkerRoleSummaries(ctx context.Context, userID string) []promptbuilder.WorkerRoleSummary {
+	if o.workerRoleRepo == nil {
+		panic("[orch] workerRoleRepo is nil (wiring bug)")
+	}
+	roles, err := o.workerRoleRepo.ListEnabledByUser(ctx, userID)
+	if err != nil {
+		log.Printf("[orch] list worker roles failed (degrade: no role section) user=%s: %v", userID, err)
+		return nil
+	}
+	out := make([]promptbuilder.WorkerRoleSummary, 0, len(roles))
+	for i := range roles {
+		r := &roles[i]
+		groups, gerr := r.RoleGroups()
+		if gerr != nil {
+			log.Printf("[orch] skip invalid worker role %q in catalog: %v", r.Name, gerr)
+			continue
+		}
+		effort := strings.TrimSpace(r.ReasoningEffort)
+		if effort == "" {
+			effort = model.WorkerRoleEffortDefault
+		}
+		out = append(out, promptbuilder.WorkerRoleSummary{
+			Name:            r.Name,
+			Description:     r.Description,
+			Groups:          groups,
+			ReasoningEffort: effort,
+		})
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
 }
 
 func (o *Orchestrator) pickClient(req *RunRequest) llm.LLMClient {

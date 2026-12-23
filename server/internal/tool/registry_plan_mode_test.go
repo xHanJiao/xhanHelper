@@ -78,7 +78,7 @@ func TestModeRestrictsTools(t *testing.T) {
 
 func TestTaskTool_ReadOnlyFuncsNil(t *testing.T) {
 	// task 触发子 agent，可能间接写：声明为 nil，plan 模式全拦
-	if ro := NewTaskTool(nil, 0, 0).ReadOnlyFuncs(); len(ro) != 0 {
+	if ro := NewTaskTool(nil, 0, 0, 40, 1800).ReadOnlyFuncs(); len(ro) != 0 {
 		t.Errorf("task.ReadOnlyFuncs 应为 nil/空（plan 模式全拦）, got: %v", ro)
 	}
 }

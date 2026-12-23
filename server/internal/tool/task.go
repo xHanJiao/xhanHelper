@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"strings"
 	"unicode/utf8"
+
+	"xhan-helper/internal/config"
+	"xhan-helper/internal/model"
 )
 
 // TaskTool — 启动通用 worker 独立完成任务的工具（opencode task 机制）。
@@ -14,10 +17,25 @@ type TaskTool struct {
 	// worker 预算（描述动态注入，主 LLM 据此判断任务该不该拆）：
 	maxIterations int // 含强制收敛轮的最大轮次，0 = 用默认 20
 	timeoutSecs   int // 执行超时秒数，0 = 默认 600
+	// task 显式 max_iterations / timeout_seconds 的硬上限（来自 subagent.*_limit 配置）。
+	maxIterationsLimit  int
+	timeoutSecondsLimit int
 }
 
-func NewTaskTool(runner SubAgentRunner, maxIterations, timeoutSecs int) *TaskTool {
-	return &TaskTool{runner: runner, maxIterations: maxIterations, timeoutSecs: timeoutSecs}
+func NewTaskTool(runner SubAgentRunner, maxIterations, timeoutSecs, maxIterationsLimit, timeoutSecondsLimit int) *TaskTool {
+	if maxIterationsLimit <= 0 {
+		maxIterationsLimit = config.SubAgentDefaultMaxIterationsLimit
+	}
+	if timeoutSecondsLimit <= 0 {
+		timeoutSecondsLimit = config.SubAgentDefaultTimeoutSecondsLimit
+	}
+	return &TaskTool{
+		runner:              runner,
+		maxIterations:       maxIterations,
+		timeoutSecs:         timeoutSecs,
+		maxIterationsLimit:  maxIterationsLimit,
+		timeoutSecondsLimit: timeoutSecondsLimit,
+	}
 }
 
 func (t *TaskTool) Name() string { return "task" }
@@ -34,19 +52,22 @@ func (t *TaskTool) Description() string {
 	if timeout <= 0 {
 		timeout = 600
 	}
-	return fmt.Sprintf(`启动一个通用 worker 独立完成单一目标的小粒度任务，执行完毕后返回 ≤4000 字符的结构化结论。
+	return fmt.Sprintf(`启动一个 worker 独立完成单一目标的小粒度任务，执行完毕后返回 ≤4000 字符的结构化结论。
+优先用系统提示「可用子代理角色」里的角色派任务（role 参数，工具面/playbook/预算由角色固定）；没有合适角色时再用 tools 派通用 worker。
 
-核心原则：一个 task 只做一件小粒度的事，只选必要的工具组；大任务拆成多个 task 并行，不要塞进一个 task。
+核心原则：一个 task 只做一件小粒度的事，只选必要的工具；大任务拆成多个 task 并行，不要塞进一个 task。
 
 拆分范式（多来源/多实体调研默认拆，不要一个 worker 从头包办）：
 1. 列清单：先派 task 列项目/来源清单（产出项目名、链接、id、关键标识）；
 2. 分批细查：每个 task 只查 3–5 项或一个子问题，可并行，产出数字与来源；
 3. 汇总/写文档或 HTML：新开 task，known_context 只带前两步的 id / URL / 关键数字，不贴原文。
 
-工具组（tools 参数，1–4 个）：content / retrieval / files / browser。各组的工具与能力见系统提示「工具使用」目录。
+角色与工具组（role 与 tools 互斥，只能选其一）：
+- 角色：传 role（系统提示「可用子代理角色」里的 name）；角色 worker 不下发 expose_tools。
+- 通用 worker：tools 参数 1–5 个组：content / retrieval / files / browser / bookkeeping（只读账单查询与统计）。各组能力见系统提示「工具使用」目录。
 files / browser 需要 macOS 客户端在线；其余纯服务端。
 
-worker 预算：最多执行 %d 轮工具调用（第 %d 轮为强制收敛轮），总时长约 %d 秒。预计接近或超过预算的任务必须拆成多个 task。
+worker 预算：全局默认最多执行 %d 轮工具调用（第 %d 轮为强制收敛轮）、总时长约 %d 秒；可用 max_iterations / timeout_seconds 覆盖（角色也可配默认，优先级 task > 角色 > 全局；超限直接报错）。预计接近或超过预算的任务必须拆成多个 task。
 
 何时用：
 - 需要多轮工具调用、独立上下文或可并行拆分的任务
@@ -70,7 +91,7 @@ brief 写法：
 
 func (t *TaskTool) Catalog() (CatalogEntry, bool) {
 	return CatalogEntry{
-		ShortDesc: "子任务。派通用 worker 独立干活，按工具组隔离重内容：content / retrieval / files / browser。",
+		ShortDesc: "子任务。优先按角色（role）派 worker；无合适角色再用 tools 派通用 worker（content / retrieval / files / browser / bookkeeping 只读）。",
 		Funcs:     []string{"run"},
 	}, true
 }
@@ -106,20 +127,32 @@ func (t *TaskTool) Functions() []FuncSchema {
 					"description": "期望返回的重点（≤10 条，每条 ≤200 字符）；不填用默认契约",
 					"items":       map[string]string{"type": "string"},
 				},
+				"role": map[string]interface{}{
+					"type":        "string",
+					"description": "角色名（系统提示「可用子代理角色」里的 name）。与 tools 互斥；传 role 时第工具面/playbook/预算由角色固定。",
+				},
 				"tools": map[string]interface{}{
 					"type":        "array",
-					"description": "worker 工具组，1–4 个；能预见的组一次声明完整（如 [\"content\",\"files\",\"retrieval\"]），减少运行中 expose_tools",
+					"description": "通用 worker 工具组（1–5 个，未传 role 时必填；与 role 互斥）；能预见的组一次声明完整（如 [\"content\",\"files\",\"retrieval\"]），减少运行中 expose_tools",
 					"items": map[string]interface{}{
 						"type": "string",
-						"enum": []string{"content", "retrieval", "files", "browser"},
+						"enum": []string{"content", "retrieval", "files", "browser", "bookkeeping"},
 					},
+				},
+				"max_iterations": map[string]interface{}{
+					"type":        "integer",
+					"description": "可选。worker 最大轮次（含强制收敛轮），省略/0 用默认；2..上限，超限报错",
+				},
+				"timeout_seconds": map[string]interface{}{
+					"type":        "integer",
+					"description": "可选。worker 超时秒数，省略/0 用默认；30..上限，超限报错",
 				},
 				"task_id": map[string]interface{}{
 					"type":        "string",
 					"description": "可选。仅当本次是对同一交付物（同一文档/HTML/文件）的续改，或上次 task 超时/未完成需要接着跑时传（复用同一 worker 上下文）；新阶段、新主题、新交付物一律不传（新建 task），避免旧上下文整段重放。",
 				},
 			},
-			"required": []interface{}{"description", "objective", "tools"},
+			"required": []interface{}{"description", "objective"},
 		},
 	}}
 }
@@ -131,30 +164,34 @@ const (
 	taskConstraintMax  = 200
 	taskContextMax     = 500
 	taskMustReturnMax  = 200
-	taskToolsMax       = 4
+	taskToolsMax       = 5
 )
 
 var taskWorkerGroups = map[string]bool{
-	"content":   true,
-	"retrieval": true,
-	"files":     true,
-	"browser":   true,
+	model.WorkerRoleGroupContent:     true,
+	model.WorkerRoleGroupRetrieval:   true,
+	model.WorkerRoleGroupFiles:       true,
+	model.WorkerRoleGroupBrowser:     true,
+	model.WorkerRoleGroupBookkeeping: true,
 }
 
 type taskRunParams struct {
-	Description  string   `json:"description"`
-	Objective    string   `json:"objective"`
-	Constraints  []string `json:"constraints"`
-	KnownContext []string `json:"known_context"`
-	MustReturn   []string `json:"must_return"`
-	Tools        []string `json:"tools"`
-	TaskID       string   `json:"task_id"`
+	Description    string   `json:"description"`
+	Objective      string   `json:"objective"`
+	Constraints    []string `json:"constraints"`
+	KnownContext   []string `json:"known_context"`
+	MustReturn     []string `json:"must_return"`
+	Tools          []string `json:"tools"`
+	Role           string   `json:"role"`
+	MaxIterations  int      `json:"max_iterations"`
+	TimeoutSeconds int      `json:"timeout_seconds"`
+	TaskID         string   `json:"task_id"`
 	// 兼容旧调用：新 schema 不再下发这两个字段，但历史/旧客户端可能带。
 	SubAgentType string `json:"subagent_type,omitempty"`
 	Prompt       string `json:"prompt,omitempty"`
 }
 
-func (p *taskRunParams) validate() error {
+func (p *taskRunParams) validate(maxIterationsLimit, timeoutSecondsLimit int) error {
 	p.Description = strings.TrimSpace(p.Description)
 	if p.Description == "" {
 		return fmt.Errorf("description 必填（3-5 词，≤%d 字符）", taskDescriptionMax)
@@ -185,19 +222,37 @@ func (p *taskRunParams) validate() error {
 		return err
 	}
 
+	p.TaskID = strings.TrimSpace(p.TaskID)
+	if rawRole := strings.TrimSpace(p.Role); rawRole != "" {
+		name, err := model.NormalizeWorkerRoleName(rawRole)
+		if err != nil {
+			return err
+		}
+		p.Role = name
+	} else {
+		p.Role = ""
+	}
 	p.Tools = dedupeStrings(p.Tools)
-	if len(p.Tools) == 0 && p.SubAgentType == "" {
-		return fmt.Errorf("tools 必填（1–4 个组：content / retrieval / files / browser）")
+	if p.Role != "" && len(p.Tools) > 0 {
+		return fmt.Errorf("role 与 tools 互斥，请只选其一（传 role 时省略 tools）")
+	}
+	if p.SubAgentType != "" && p.Role != "" {
+		return fmt.Errorf("subagent_type（旧类型）只能走通用 worker，不能与 role 同时使用")
+	}
+	if p.TaskID == "" && p.Role == "" && len(p.Tools) == 0 && p.SubAgentType == "" {
+		return fmt.Errorf("tools 必填（未传 role 时；role 与 tools 互斥）：通用 worker 选 1–5 个组：%s", strings.Join(model.WorkerRoleGroupOrder, " / "))
 	}
 	if len(p.Tools) > taskToolsMax {
 		return fmt.Errorf("tools 最多 %d 个组，当前 %d 个", taskToolsMax, len(p.Tools))
 	}
 	for _, g := range p.Tools {
 		if !taskWorkerGroups[g] {
-			return fmt.Errorf("未知工具组 %q（可选：content / retrieval / files / browser）", g)
+			return fmt.Errorf("未知工具组 %q（可选：%s）", g, strings.Join(model.WorkerRoleGroupOrder, " / "))
 		}
 	}
-	p.TaskID = strings.TrimSpace(p.TaskID)
+	if err := model.ValidateWorkerRoleBudget(p.MaxIterations, p.TimeoutSeconds, maxIterationsLimit, timeoutSecondsLimit); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -247,24 +302,27 @@ func (t *TaskTool) Execute(ec *ExecuteContext, funcName string, args json.RawMes
 	if err := json.Unmarshal(args, &params); err != nil {
 		return &Result{Success: false, Error: fmt.Sprintf("参数解析失败: %v", err)}
 	}
-	if err := params.validate(); err != nil {
+	if err := params.validate(t.maxIterationsLimit, t.timeoutSecondsLimit); err != nil {
 		return &Result{Success: false, Error: err.Error()}
 	}
 
 	opts := &SubAgentRunOptions{
-		SubAgentType: params.SubAgentType,
-		Description:  params.Description,
-		Objective:    params.Objective,
-		Constraints:  params.Constraints,
-		KnownContext: params.KnownContext,
-		MustReturn:   params.MustReturn,
-		Tools:        params.Tools,
-		Prompt:       params.Prompt,
-		TaskID:       params.TaskID,
-		ParentConvID: ec.ConvID,
-		TurnID:       ec.TurnID,
-		ClientTools:  ec.ClientTools,
-		MainEvents:   ec.Events,
+		SubAgentType:   params.SubAgentType,
+		Description:    params.Description,
+		Objective:      params.Objective,
+		Constraints:    params.Constraints,
+		KnownContext:   params.KnownContext,
+		MustReturn:     params.MustReturn,
+		Tools:          params.Tools,
+		Role:           params.Role,
+		MaxIterations:  params.MaxIterations,
+		TimeoutSeconds: params.TimeoutSeconds,
+		Prompt:         params.Prompt,
+		TaskID:         params.TaskID,
+		ParentConvID:   ec.ConvID,
+		TurnID:         ec.TurnID,
+		ClientTools:    ec.ClientTools,
+		MainEvents:     ec.Events,
 	}
 	result := t.runner.RunSubAgent(ec.Ctx, opts)
 

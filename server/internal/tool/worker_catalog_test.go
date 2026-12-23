@@ -218,20 +218,21 @@ func TestRealToolCatalogWorkerGroups(t *testing.T) {
 }
 
 func TestWorkerGroupMetasContract(t *testing.T) {
-	if !slices.Equal(WorkerGroupOrder, []string{"content", "retrieval", "files", "browser"}) {
+	if !slices.Equal(WorkerGroupOrder, []string{"content", "retrieval", "files", "browser", "bookkeeping"}) {
 		t.Fatalf("WorkerGroupOrder = %v", WorkerGroupOrder)
 	}
-	if len(WorkerGroupMetas) != 4 {
+	if len(WorkerGroupMetas) != 5 {
 		t.Fatalf("len(WorkerGroupMetas) = %d", len(WorkerGroupMetas))
 	}
 	if err := validateWorkerGroupMetas(WorkerGroupOrder, WorkerGroupMetas); err != nil {
 		t.Fatalf("valid metas failed validation: %v", err)
 	}
 	wantLabels := map[string]string{
-		WorkerGroupContent:   "content（文档 / HTML / 联网 / 找图）",
-		WorkerGroupRetrieval: "retrieval（画像 / 记忆 / 历史 / 事件检索）",
-		WorkerGroupFiles:     "files（本地文件与命令，需 Mac 客户端在线）",
-		WorkerGroupBrowser:   "browser（网页交互与用户介入，需 Mac 客户端在线）",
+		WorkerGroupContent:     "content（文档 / HTML / 联网 / 找图）",
+		WorkerGroupRetrieval:   "retrieval（画像 / 记忆 / 历史 / 事件检索）",
+		WorkerGroupFiles:       "files（本地文件与命令，需 Mac 客户端在线）",
+		WorkerGroupBrowser:     "browser（网页交互与用户介入，需 Mac 客户端在线）",
+		WorkerGroupBookkeeping: "bookkeeping（只读账单查询与统计）",
 	}
 	for g, label := range wantLabels {
 		meta, ok := WorkerGroupMetas[g]
@@ -266,6 +267,12 @@ func cloneWorkerGroupMetas() map[string]WorkerGroupMeta {
 			}
 		}
 		cp.ClientTools = append([]WorkerClientToolMeta(nil), v.ClientTools...)
+		if v.ServerFuncWhitelist != nil {
+			cp.ServerFuncWhitelist = make(map[string][]string, len(v.ServerFuncWhitelist))
+			for wk, wv := range v.ServerFuncWhitelist {
+				cp.ServerFuncWhitelist[wk] = append([]string(nil), wv...)
+			}
+		}
 		out[k] = cp
 	}
 	return out

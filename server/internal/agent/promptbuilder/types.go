@@ -26,6 +26,20 @@ type StaticProvider interface {
 	Render(ctx context.Context) string
 }
 
+// OptionsStaticProvider — 需要 BuildOptions 的静态 provider（可选接口；Build 优先调用它，未实现回落 Render）。
+type OptionsStaticProvider interface {
+	StaticProvider
+	RenderWithOptions(ctx context.Context, opts BuildOptions) string
+}
+
+// WorkerRoleSummary — 主循环角色清单条目（来自 worker_roles 启用角色，按 name 排序）。
+type WorkerRoleSummary struct {
+	Name            string
+	Description     string
+	Groups          []string
+	ReasoningEffort string
+}
+
 // ==================== Build ====================
 
 // BuildOptions — Build() 的入参，只含静态 prompt 所需字段。
@@ -44,6 +58,8 @@ type BuildOptions struct {
 	PinnedEventIDs          []string
 	CheckpointResourceExtra string
 	ResourceNow             time.Time
+	// WorkerRoles — 用户启用的子代理角色清单（空=不渲染角色节）。
+	WorkerRoles []WorkerRoleSummary
 }
 
 // BuildResult — Build() 的返回值。

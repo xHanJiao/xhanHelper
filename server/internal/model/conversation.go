@@ -64,6 +64,26 @@ type ConversationExtra struct {
 	SubAgentResult *SubAgentResult `json:"sub_agent_result,omitempty"` // 子任务最近一次执行结果（Admin 子任务列表展示），空=未记录（改动前旧数据）
 	ToolExposure   *ToolExposure   `json:"tool_exposure,omitempty"`    // Deprecated: P3 起主循环不再渐进暴露，仅保留旧数据 JSON 兼容
 	EventFocus     *EventFocus     `json:"event_focus,omitempty"`      // 用户 event.enable 关注的事件（跨窗口保留）
+
+	// worker 角色与预算快照（创建子会话时解析一次；续跑只读这里，不查 worker_roles）。
+	WorkerRole         string              `json:"worker_role,omitempty"`
+	WorkerRoleSnapshot *WorkerRoleSnapshot `json:"worker_role_snapshot,omitempty"`
+	WorkerBudget       *WorkerBudget       `json:"worker_budget,omitempty"`
+}
+
+// WorkerRoleSnapshot — 子会话解析后的角色配置快照（角色之后修改/删除/禁用不影响旧 task_id 续跑）。
+type WorkerRoleSnapshot struct {
+	Name            string              `json:"name"`
+	Playbook        string              `json:"playbook"`
+	Groups          []string            `json:"groups"`
+	Whitelist       map[string][]string `json:"whitelist,omitempty"`
+	ReasoningEffort string              `json:"reasoning_effort,omitempty"`
+}
+
+// WorkerBudget — 子会话解析后的预算快照（所有 worker：角色或通用）。
+type WorkerBudget struct {
+	MaxIterations  int `json:"max_iterations"`
+	TimeoutSeconds int `json:"timeout_seconds"`
 }
 
 // EventFocus — 会话级事件关注（设计 §6.6）。

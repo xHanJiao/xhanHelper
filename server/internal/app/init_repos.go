@@ -18,6 +18,7 @@ type Repos struct {
 	Mem                     *service.UserMemoryRepo
 	Note                    *service.NoteRepo
 	Agent                   *service.AgentRepo
+	WorkerRole              *service.WorkerRoleRepo
 	Prompt                  *service.UserPromptRepo
 	Embedding               *service.EmbeddingRepo
 	Event                   *service.EventRepo
@@ -58,6 +59,7 @@ func InitRepos(cfg *config.Config, db *gorm.DB) *Repos {
 		Mem:                     service.NewUserMemoryRepo(db),
 		Note:                    service.NewNoteRepo(db),
 		Agent:                   service.NewAgentRepo(db),
+		WorkerRole:              service.NewWorkerRoleRepo(db),
 		Prompt:                  service.NewUserPromptRepo(db),
 		Embedding:               service.NewEmbeddingRepo(db),
 		Event:                   service.NewEventRepo(db),

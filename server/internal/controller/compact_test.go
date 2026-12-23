@@ -70,7 +70,7 @@ func setupCompactCtrl(t *testing.T, mock *compactCtrlLLM, convID string, msgs ..
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AutoMigrate(&model.Conversation{}, &model.Message{}, &model.ConversationCompaction{}); err != nil {
+	if err := db.AutoMigrate(&model.Conversation{}, &model.Message{}, &model.ConversationCompaction{}, &model.WorkerRole{}); err != nil {
 		t.Fatal(err)
 	}
 	convRepo := service.NewConversationRepo(db)
@@ -101,6 +101,7 @@ func setupCompactCtrl(t *testing.T, mock *compactCtrlLLM, convID string, msgs ..
 		CompactionThresholdTokens: 100,
 		CompactionKeepTokens:      20,
 		CompactionMaxOutputTokens: 2048,
+		WorkerRoleRepo:            service.NewWorkerRoleRepo(db),
 	})
 	return orch, convRepo, compRepo, db
 }

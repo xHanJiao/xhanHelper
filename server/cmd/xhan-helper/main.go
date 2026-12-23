@@ -66,6 +66,9 @@ func main() {
 	infra := app.InitInfra(cfg, db, func(apiKey, baseURL, model string) *llm.Embedder { return embedder }, vsAdapter)
 
 	repos := app.InitRepos(cfg, db)
+	if err := repos.WorkerRole.SeedBuiltinRoles(context.Background()); err != nil {
+		log.Fatalf("[db] seed builtin worker roles failed: %v", err)
+	}
 	localUserID, err := appinit.EnsureLocalUser(cfg, repos.User)
 	if err != nil {
 		log.Fatalf("[local] %v", err)

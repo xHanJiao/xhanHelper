@@ -13,7 +13,7 @@ import (
 )
 
 func TestUserRepo_ListAndEnsure(t *testing.T) {
-	db := newSvcTestDB(t, &model.User{}, &model.UserToken{}, &model.Message{}, &model.Note{}, &model.UserMemory{}, &model.Document{})
+	db := newSvcTestDB(t, &model.User{}, &model.UserToken{}, &model.Message{}, &model.Note{}, &model.UserMemory{}, &model.Document{}, &model.WorkerRole{})
 	repo := NewUserRepo(db, 5, 4)
 	ctx := context.Background()
 
@@ -63,7 +63,7 @@ func TestUserRepo_ListAndEnsure(t *testing.T) {
 }
 
 func TestUserRepo_RefreshToken(t *testing.T) {
-	db := newSvcTestDB(t, &model.User{}, &model.UserToken{})
+	db := newSvcTestDB(t, &model.User{}, &model.UserToken{}, &model.WorkerRole{})
 	repo := NewUserRepo(db, 5, 5)
 	ctx := context.Background()
 	user, err := repo.EnsureByUsername(ctx, "u")

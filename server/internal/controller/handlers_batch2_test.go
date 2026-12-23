@@ -168,7 +168,7 @@ func TestSubAgentAdminHandler(t *testing.T) {
 
 func TestAdminUserHandlers(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	db := newCtrlTestDB(t, &model.User{}, &model.UserToken{}, &model.Message{}, &model.Note{}, &model.UserMemory{}, &model.Document{})
+	db := newCtrlTestDB(t, &model.User{}, &model.UserToken{}, &model.Message{}, &model.Note{}, &model.UserMemory{}, &model.Document{}, &model.WorkerRole{})
 	repo := service.NewUserRepo(db, 5, 5)
 
 	create := createUserByAdmin(repo)

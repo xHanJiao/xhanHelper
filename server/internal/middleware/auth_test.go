@@ -21,7 +21,7 @@ func newAuthTestRepo(t *testing.T) (*service.UserRepo, *gorm.DB) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AutoMigrate(&model.User{}, &model.UserToken{}); err != nil {
+	if err := db.AutoMigrate(&model.User{}, &model.UserToken{}, &model.WorkerRole{}); err != nil {
 		t.Fatal(err)
 	}
 	return service.NewUserRepo(db, 60, 4), db

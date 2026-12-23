@@ -270,7 +270,7 @@ func TestSubagentPriorityRuleDelegatesCapabilitiesToCatalog(t *testing.T) {
 			t.Errorf("subagentPriorityRule missing operational rule %q", want)
 		}
 	}
-	taskTool := tool.NewTaskTool(nil, 20, 600)
+	taskTool := tool.NewTaskTool(nil, 20, 600, 40, 1800)
 	desc := taskTool.Description()
 	for _, want := range []string{"content / retrieval / files / browser", "「工具使用」目录", "需要 macOS 客户端在线", "预声明工具组", "一次声明"} {
 		if !strings.Contains(desc, want) {

@@ -43,6 +43,7 @@ func setupOrchForVerify(t *testing.T) (*Orchestrator, *service.MessageRepo, func
 		VerifyModel:      "flash",
 		DebugPersistJSON: true, // 测试检验 request_json 持久化
 		DebugJSONSink:    &syncDebugJSONSink{repo: msgRepo},
+		WorkerRoleRepo:   noopWorkerRoleStore{},
 	})
 	return orch, msgRepo, func() {}
 }

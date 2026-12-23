@@ -174,7 +174,7 @@ func TestEventRuleAndTaskPredeclareText(t *testing.T) {
 	if !strings.Contains(res.Prompt, "预声明") && !strings.Contains(res.Prompt, "一次写进 tools") {
 		t.Error("prompt should include task predeclare tool groups guidance")
 	}
-	taskTool := tool.NewTaskTool(nil, 15, 300)
+	taskTool := tool.NewTaskTool(nil, 15, 300, 40, 1800)
 	if desc := taskTool.Description(); !strings.Contains(desc, "预声明工具组") || !strings.Contains(desc, "一次声明") {
 		t.Error("task description missing predeclare rule")
 	}

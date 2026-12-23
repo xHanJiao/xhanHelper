@@ -23,7 +23,7 @@ func newUserRepoTestDB(t *testing.T) *gorm.DB {
 		t.Fatal(err)
 	}
 	sqlDB.SetMaxOpenConns(1)
-	if err := db.AutoMigrate(&model.User{}, &model.UserToken{}, &model.Message{}); err != nil {
+	if err := db.AutoMigrate(&model.User{}, &model.UserToken{}, &model.Message{}, &model.WorkerRole{}); err != nil {
 		t.Fatal(err)
 	}
 	return db

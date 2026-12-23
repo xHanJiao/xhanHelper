@@ -23,7 +23,7 @@ func newLocalTestRepo(t *testing.T) *service.UserRepo {
 		t.Fatal(err)
 	}
 	sqlDB.SetMaxOpenConns(1)
-	if err := db.AutoMigrate(&model.User{}); err != nil {
+	if err := db.AutoMigrate(&model.User{}, &model.WorkerRole{}); err != nil {
 		t.Fatal(err)
 	}
 	return service.NewUserRepo(db, 60, 4)
@@ -186,5 +186,39 @@ func TestAssertLocalEnv(t *testing.T) {
 				t.Fatal("期望报错，实际放行")
 			}
 		})
+	}
+}
+
+func TestEnsureLocalUser_SeedsBuiltinWorkerRoles(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	if err := db.AutoMigrate(&model.User{}, &model.WorkerRole{}); err != nil {
+		t.Fatal(err)
+	}
+	repo := service.NewUserRepo(db, 60, 4)
+	cfg := localCfg(t)
+	id, err := EnsureLocalUser(cfg, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roles, err := service.NewWorkerRoleRepo(db).ListByUser(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(roles) != 4 {
+		t.Fatalf("本地用户应 seed 4 条内置角色, got %d", len(roles))
+	}
+	for _, r := range roles {
+		if !r.IsBuiltin || !r.Enabled {
+			t.Fatalf("内置角色字段不符: %+v", r)
+		}
 	}
 }

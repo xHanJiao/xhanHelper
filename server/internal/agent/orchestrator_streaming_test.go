@@ -132,6 +132,7 @@ func newTestOrchestrator(msgRepo msgCreator, convRepo convToucher) *Orchestrator
 		profileFactRepo:  &mockUserProfileFactRepo{},
 		registry:         tool.NewRegistry(),
 		maxIterations:    3,
+		workerRoleRepo:   noopWorkerRoleStore{},
 	}
 }
 
@@ -541,6 +542,7 @@ func TestRun_PromptBuildError(t *testing.T) {
 		contextFormatter:    &mockFormatter{},
 		flashClient:         &mockLLMClient{},
 		systemPromptBuilder: &mockPromptBuilder{buildErr: fmt.Errorf("theme state query failed")},
+		workerRoleRepo:      noopWorkerRoleStore{},
 	}
 
 	ctx := context.Background()

@@ -60,6 +60,9 @@ func (r *Registry) ValidateCatalog() {
 	if err := validateWorkerGroupMetas(WorkerGroupOrder, WorkerGroupMetas); err != nil {
 		panic(fmt.Sprintf("[tool] invalid worker group metadata: %v", err))
 	}
+	if err := validateWorkerGroupServerWhitelists(r.tools, WorkerGroupOrder, WorkerGroupMetas); err != nil {
+		panic(fmt.Sprintf("[tool] invalid worker group server func whitelist: %v", err))
+	}
 }
 
 // validateWorkerGroupMetas 校验 worker 组元数据表（纯函数，便于单测坏表不污染全局）。
@@ -97,6 +100,92 @@ func validateWorkerGroupMetas(order []string, metas map[string]WorkerGroupMeta) 
 			}
 		} else if len(meta.ClientTools) > 0 {
 			return fmt.Errorf("group %q has client tools without a client whitelist", g)
+		}
+		if meta.ServerFuncWhitelist != nil {
+			for toolName, fns := range meta.ServerFuncWhitelist {
+				if strings.TrimSpace(toolName) == "" {
+					return fmt.Errorf("group %q server func whitelist has empty tool name", g)
+				}
+				if len(fns) == 0 {
+					return fmt.Errorf("group %q server func whitelist[%q] is empty (fail-closed: 必须列出允许的函数)", g, toolName)
+				}
+				seen := make(map[string]bool, len(fns))
+				for _, fn := range fns {
+					if strings.TrimSpace(fn) == "" {
+						return fmt.Errorf("group %q server func whitelist[%q] has empty function name", g, toolName)
+					}
+					if seen[fn] {
+						return fmt.Errorf("group %q server func whitelist[%q] has duplicate function %q", g, toolName, fn)
+					}
+					seen[fn] = true
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// validateWorkerGroupServerWhitelists 校验组级 server 函数白名单（fail-closed，注册表相关部分）：
+//   - 非 nil map = allowlist：组内每个已注册 server 工具必须有非空白名单（缺 key / 空数组 panic）；
+//   - 白名单里函数必须存在于该工具 Functions() 且 ReadOnlyFuncs()==true；
+//   - 白名单 key 指向的已注册工具必须属于该组（组外工具 panic）；未注册的可选工具跳过（与既有 web 可选口径一致）。
+func validateWorkerGroupServerWhitelists(tools map[string]Tool, order []string, metas map[string]WorkerGroupMeta) error {
+	type toolInfo struct {
+		funcs    map[string]bool
+		readOnly map[string]bool
+		groups   map[string]bool
+	}
+	infos := make(map[string]toolInfo, len(tools))
+	for name, t := range tools {
+		if name == "expose_tools" {
+			continue
+		}
+		info := toolInfo{funcs: map[string]bool{}, readOnly: t.ReadOnlyFuncs(), groups: map[string]bool{}}
+		for _, f := range t.Functions() {
+			info.funcs[f.Name] = true
+		}
+		if p, ok := t.(CatalogProvider); ok {
+			entry, _ := p.Catalog()
+			for _, g := range entry.Groups {
+				info.groups[g] = true
+			}
+		}
+		infos[name] = info
+	}
+	for _, g := range order {
+		meta, ok := metas[g]
+		if !ok || meta.ServerFuncWhitelist == nil {
+			continue
+		}
+		// 组内已注册工具缺 key → panic（fail-closed，禁止回落全量）。
+		for name, info := range infos {
+			if !info.groups[g] {
+				continue
+			}
+			fns, ok := meta.ServerFuncWhitelist[name]
+			if !ok {
+				return fmt.Errorf("group %q server func whitelist missing registered tool %q (fail-closed)", g, name)
+			}
+			if len(fns) == 0 {
+				return fmt.Errorf("group %q server func whitelist[%q] is empty (fail-closed)", g, name)
+			}
+		}
+		for toolName, fns := range meta.ServerFuncWhitelist {
+			info, ok := infos[toolName]
+			if !ok {
+				continue // 未注册的可选工具（如 web 未启用）跳过
+			}
+			if !info.groups[g] {
+				return fmt.Errorf("group %q server func whitelist tool %q does not belong to group", g, toolName)
+			}
+			for _, fn := range fns {
+				if !info.funcs[fn] {
+					return fmt.Errorf("group %q server func whitelist[%q] references undefined function %q", g, toolName, fn)
+				}
+				if !info.readOnly[fn] {
+					return fmt.Errorf("group %q server func whitelist[%q] function %q must be read-only", g, toolName, fn)
+				}
+			}
 		}
 	}
 	return nil

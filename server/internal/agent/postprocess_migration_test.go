@@ -859,3 +859,55 @@ func TestMigratePostProcessingV1_PhaseBQueryAndSaveErrors(t *testing.T) {
 		t.Fatalf("phase B save cursors error = %v", err)
 	}
 }
+
+func TestMigratePostProcessingV1_OldestStartAcrossPagesAndTieBreak(t *testing.T) {
+	env := newMigrationEnv(t)
+	ctx := context.Background()
+	base := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	env.seedConv(t, "cX", "u1", "", nil, false)
+	env.seedConv(t, "cY", "u1", "", nil, false)
+	env.seedMsg(t, "old-start", "cX", "u1", "user", "最旧起点", base, `{"session_start_msg_id":"old-start"}`)
+	env.seedMsg(t, "new-start", "cX", "u1", "user", "较新起点", base.Add(10*time.Minute), `{"session_start_msg_id":"new-start"}`)
+	// 同毫秒两条起点：msg-tie-a 的 (created_at,id) 更旧，应被选中；若错选 msg-tie-b，previous 会指向 msg-tie-a
+	env.seedMsg(t, "msg-tie-a", "cY", "u1", "user", "同刻A", base.Add(time.Hour), `{"session_start_msg_id":"msg-tie-a"}`)
+	env.seedMsg(t, "msg-tie-b", "cY", "u1", "user", "同刻B", base.Add(time.Hour), `{"session_start_msg_id":"msg-tie-b"}`)
+
+	// page1（前 100 条）里放 cX 的新起点任务；page2 放 cX 的旧起点任务与 cY 两条同毫秒任务
+	tasks := make([]model.DelayedTask, 0, 103)
+	for i := 0; i < 100; i++ {
+		task := model.DelayedTask{ID: "t" + pad3(i), UserID: "u1", TaskType: model.DelayedTaskTypeSessionEndLegacy,
+			Status: "pending", ProcessAt: base, TaskMeta: `{"conv_id":"missing-c"}`}
+		if i == 50 {
+			task.TaskMeta = `{"conv_id":"cX","last_msg_id":"new-start"}`
+		}
+		tasks = append(tasks, task)
+	}
+	tasks = append(tasks,
+		model.DelayedTask{ID: "t100", UserID: "u1", TaskType: model.DelayedTaskTypeSessionEndLegacy,
+			Status: "pending", ProcessAt: base, TaskMeta: `{"conv_id":"cX","last_msg_id":"old-start"}`},
+		model.DelayedTask{ID: "t101", UserID: "u1", TaskType: model.DelayedTaskTypeSessionEndLegacy,
+			Status: "pending", ProcessAt: base, TaskMeta: `{"conv_id":"cY","last_msg_id":"msg-tie-b"}`},
+		model.DelayedTask{ID: "t102", UserID: "u1", TaskType: model.DelayedTaskTypeSessionEndLegacy,
+			Status: "pending", ProcessAt: base, TaskMeta: `{"conv_id":"cY","last_msg_id":"msg-tie-a"}`},
+	)
+	if err := env.db.Create(&tasks).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := MigratePostProcessingV1(ctx, env.cfg); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	// cX 必须取 page2 的更旧起点 old-start → 其前面没有 user 消息 → cursor 空串
+	if p := env.state(t, profileConsumerName, scopeTypeConversation, "cX"); p == nil || p.Cursor != "" {
+		t.Fatalf("cX must use oldest start across pages (empty cursor), got %+v", p)
+	}
+	// cY 同毫秒按 id 取 msg-tie-a → 前面没有 user → cursor 空串
+	if p := env.state(t, profileConsumerName, scopeTypeConversation, "cY"); p == nil || p.Cursor != "" {
+		t.Fatalf("cY must tie-break to msg-tie-a (empty cursor), got %+v", p)
+	}
+	// event 用户水位取最旧起点 base
+	if ev := env.state(t, eventConsumerName, scopeTypeUser, "u1"); ev == nil {
+		t.Fatal("event state missing")
+	} else if gotT, _ := decodeEventCursorForTest(t, ev.Cursor); !gotT.Equal(base) {
+		t.Fatalf("event cursor start should be oldest base, got %v", gotT)
+	}
+}

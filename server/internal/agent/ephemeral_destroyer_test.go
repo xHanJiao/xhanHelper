@@ -3,9 +3,11 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"gorm.io/driver/sqlite"
@@ -214,4 +216,213 @@ func TestRunPurge_AlsoPurgesMemories(t *testing.T) {
 	if n != 0 {
 		t.Errorf("Stage B 应清掉本会话的记忆")
 	}
+}
+
+func failDestroyerGorm(db *gorm.DB, name, op, table string) {
+	holder := func(tx *gorm.DB) {
+		if tx.Statement.Table == table {
+			tx.AddError(errors.New("forced " + op + " boom on " + table))
+		}
+	}
+	switch op {
+	case "query":
+		_ = db.Callback().Query().Before("gorm:query").Register(name, holder)
+	case "update":
+		_ = db.Callback().Update().Before("gorm:update").Register(name, holder)
+	case "delete":
+		_ = db.Callback().Delete().Before("gorm:delete").Register(name, holder)
+	case "create":
+		_ = db.Callback().Create().Before("gorm:create").Register(name, holder)
+	}
+}
+
+func removeDestroyerGorm(db *gorm.DB, name, op string) {
+	switch op {
+	case "query":
+		db.Callback().Query().Remove(name)
+	case "update":
+		db.Callback().Update().Remove(name)
+	case "delete":
+		db.Callback().Delete().Remove(name)
+	case "create":
+		db.Callback().Create().Remove(name)
+	}
+}
+
+func TestNewEphemeralDestroyer_PanicsOnNilDependency(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Fatal("nil dependency must panic")
+		}
+	}()
+	NewEphemeralDestroyer(nil, nil, nil, nil, nil)
+}
+
+func TestEphemeralDestroyer_ErrorBranches(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("begin_destroy_begin_purge_error", func(t *testing.T) {
+		d, _, db, cleanup := setupDestroyer(t)
+		defer cleanup()
+		db.Create(&model.Conversation{ID: "c-err", UserID: "u1", Extra: `{"ephemeral":true}`})
+		failDestroyerGorm(db, "eph_bd_q", "query", "conversations")
+		err := d.BeginDestroy(ctx, "c-err", "u1")
+		removeDestroyerGorm(db, "eph_bd_q", "query")
+		if err == nil || !strings.Contains(err.Error(), "begin purge") {
+			t.Fatalf("BeginDestroy error = %v", err)
+		}
+	})
+
+	t.Run("begin_destroy_purge_memories_degrade", func(t *testing.T) {
+		d, taskRepo, db, cleanup := setupDestroyer(t)
+		defer cleanup()
+		db.Create(&model.Conversation{ID: "c-memerr", UserID: "u1", Extra: `{"ephemeral":true}`})
+		mine := "c-memerr"
+		db.Create(&model.UserMemory{ID: "mem-deg", UserID: "u1", MemoryKey: "k", ContentHash: "h",
+			MemoryValue: "v", Source: model.MemorySourceInline, SourceConvID: &mine})
+		failDestroyerGorm(db, "eph_mem_q", "query", "user_memories")
+		err := d.BeginDestroy(ctx, "c-memerr", "u1")
+		removeDestroyerGorm(db, "eph_mem_q", "query")
+		if err != nil {
+			t.Fatalf("memory purge failure must degrade, got %v", err)
+		}
+		tasks, _ := taskRepo.FindPendingByUserAndType(ctx, "u1", TaskTypeEphemeralPurge)
+		if len(tasks) != 1 {
+			t.Fatalf("purge task should still be enqueued, got %d", len(tasks))
+		}
+	})
+
+	t.Run("purge_memories_list_purge_delete_errors", func(t *testing.T) {
+		d, _, db, cleanup := setupDestroyer(t)
+		defer cleanup()
+		// list error
+		failDestroyerGorm(db, "eph_list_q", "query", "user_memories")
+		if err := d.purgeMemories(ctx, []string{"c1"}); err == nil || !strings.Contains(err.Error(), "list memories") {
+			t.Fatalf("list memories error = %v", err)
+		}
+		removeDestroyerGorm(db, "eph_list_q", "query")
+		// seed memory for purge/delete errors
+		c := "c1"
+		db.Create(&model.UserMemory{ID: "mem-x", UserID: "u1", MemoryKey: "k", ContentHash: "h",
+			MemoryValue: "v", Source: model.MemorySourceInline, SourceConvID: &c})
+		// PurgeMany error via chunk query
+		failDestroyerGorm(db, "eph_purge_q", "query", "embedding_chunks")
+		if err := d.purgeMemories(ctx, []string{"c1"}); err == nil || !strings.Contains(err.Error(), "purge memory derivations") {
+			t.Fatalf("purge derivation error = %v", err)
+		}
+		removeDestroyerGorm(db, "eph_purge_q", "query")
+		// DeleteIDs error
+		failDestroyerGorm(db, "eph_del_d", "delete", "user_memories")
+		if err := d.purgeMemories(ctx, []string{"c1"}); err == nil || !strings.Contains(err.Error(), "delete memories") {
+			t.Fatalf("delete memories error = %v", err)
+		}
+		removeDestroyerGorm(db, "eph_del_d", "delete")
+		// empty source memories no-op
+		if err := d.purgeMemories(ctx, []string{"no-such-conv"}); err != nil {
+			t.Fatalf("no memories should be no-op: %v", err)
+		}
+	})
+
+	t.Run("enqueue_purge_query_fallback_and_create_error", func(t *testing.T) {
+		d, taskRepo, db, cleanup := setupDestroyer(t)
+		defer cleanup()
+		failDestroyerGorm(db, "eph_enum_q", "query", "delayed_tasks")
+		if err := d.SchedulePurge(ctx, "u1", "c-fallback"); err != nil {
+			t.Fatalf("query error should fallback to insert: %v", err)
+		}
+		removeDestroyerGorm(db, "eph_enum_q", "query")
+		tasks, _ := taskRepo.FindPendingByUserAndType(ctx, "u1", TaskTypeEphemeralPurge)
+		if len(tasks) != 1 {
+			t.Fatalf("fallback should create task, got %d", len(tasks))
+		}
+		failDestroyerGorm(db, "eph_enum_c", "create", "delayed_tasks")
+		if err := d.SchedulePurge(ctx, "u1", "c-create-err"); err == nil || !strings.Contains(err.Error(), "boom") {
+			t.Fatalf("create error = %v", err)
+		}
+		removeDestroyerGorm(db, "eph_enum_c", "create")
+	})
+
+	t.Run("run_purge_error_branches", func(t *testing.T) {
+		d, _, db, cleanup := setupDestroyer(t)
+		defer cleanup()
+		db.Create(&model.Conversation{ID: "c-rp", UserID: "u1"})
+		// ListScopeIDs error
+		failDestroyerGorm(db, "eph_rp_scope", "query", "conversations")
+		if err := d.RunPurge(ctx, "c-rp"); err == nil || !strings.Contains(err.Error(), "list scope") {
+			t.Fatalf("ListScopeIDs error = %v", err)
+		}
+		removeDestroyerGorm(db, "eph_rp_scope", "query")
+		// PurgeMessageBatch query error
+		failDestroyerGorm(db, "eph_rp_msg", "query", "messages")
+		if err := d.RunPurge(ctx, "c-rp"); err == nil || !strings.Contains(err.Error(), "purge batch") {
+			t.Fatalf("PurgeMessageBatch error = %v", err)
+		}
+		removeDestroyerGorm(db, "eph_rp_msg", "query")
+		// purgeMemories error
+		failDestroyerGorm(db, "eph_rp_mem", "query", "user_memories")
+		if err := d.RunPurge(ctx, "c-rp"); err == nil || !strings.Contains(err.Error(), "purge memories") {
+			t.Fatalf("RunPurge memory error = %v", err)
+		}
+		removeDestroyerGorm(db, "eph_rp_mem", "query")
+		// FinishPurge error
+		failDestroyerGorm(db, "eph_rp_fin", "delete", "conversations")
+		if err := d.RunPurge(ctx, "c-rp"); err == nil || !strings.Contains(err.Error(), "finish purge") {
+			t.Fatalf("RunPurge finish error = %v", err)
+		}
+		removeDestroyerGorm(db, "eph_rp_fin", "delete")
+	})
+
+	t.Run("run_purge_cancel_during_batch_pause", func(t *testing.T) {
+		d, _, db, cleanup := setupDestroyer(t)
+		defer cleanup()
+		db.Create(&model.Conversation{ID: "c-batch", UserID: "u1"})
+		msgs := make([]model.Message, 0, purgeBatchSize)
+		for i := 0; i < purgeBatchSize; i++ {
+			msgs = append(msgs, model.Message{ID: fmt.Sprintf("bm-%04d", i), ConversationID: "c-batch", UserID: "u1", Role: "user", Content: "x", Status: model.MsgStatusDeleted})
+		}
+		if err := db.Create(&msgs).Error; err != nil {
+			t.Fatal(err)
+		}
+		cctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		_ = db.Callback().Query().After("gorm:query").Register("eph_cancel_after_msgs", func(tx *gorm.DB) {
+			if tx.Statement.Table == "messages" {
+				cancel()
+			}
+		})
+		err := d.RunPurge(cctx, "c-batch")
+		db.Callback().Query().Remove("eph_cancel_after_msgs")
+		if err == nil || !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context canceled, got %v", err)
+		}
+	})
+
+	t.Run("run_purge_clears_vectors_for_parent_and_child_scope", func(t *testing.T) {
+		d, _, db, cleanup := setupDestroyer(t)
+		defer cleanup()
+		parent := "c-parent"
+		db.Create(&model.Conversation{ID: "c-parent", UserID: "u1", IsDeleted: true})
+		db.Create(&model.Conversation{ID: "c-child", UserID: "u1", ParentID: &parent, IsDeleted: true})
+		db.Create(&model.Conversation{ID: "c-other", UserID: "u1"})
+		d.vectorStore.Upsert("v1", []float64{1, 0}, map[string]string{"conv_id": "c-parent"})
+		d.vectorStore.Upsert("v2", []float64{1, 0}, map[string]string{"conv_id": "c-child"})
+		d.vectorStore.Upsert("v3", []float64{1, 0}, map[string]string{"conv_id": "c-other"})
+		if err := d.RunPurge(ctx, "c-parent"); err != nil {
+			t.Fatalf("RunPurge: %v", err)
+		}
+		if _, ok := d.vectorStore.GetVector("v1"); ok {
+			t.Error("parent vector should be cleared")
+		}
+		if _, ok := d.vectorStore.GetVector("v2"); ok {
+			t.Error("child vector should be cleared")
+		}
+		if _, ok := d.vectorStore.GetVector("v3"); !ok {
+			t.Error("unrelated vector must remain")
+		}
+		var n int64
+		db.Model(&model.Conversation{}).Where("id IN ?", []string{"c-parent", "c-child"}).Count(&n)
+		if n != 0 {
+			t.Fatalf("parent/child conversations should be hard-deleted, left %d", n)
+		}
+	})
 }

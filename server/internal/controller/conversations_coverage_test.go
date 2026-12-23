@@ -675,6 +675,23 @@ func TestGetConversationUsage_DegradeBranches(t *testing.T) {
 
 	t.Run("compaction lookup error degrades", func(t *testing.T) {
 		db, convRepo, msgRepo, compRepo, costRepo, priceRepo := setup(t)
+		segs, err := service.NormalizePeakSegments("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := priceRepo.Save(context.Background(), &model.LlmModelPrice{
+			Model: "flash", EffectiveDate: "2026-08-01", PeakSegments: segs,
+			PriceHit: 1, PriceMiss: 1, PriceOutput: 1, PriceHitOff: 1, PriceMissOff: 1, PriceOutputOff: 1,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		now := time.Now()
+		if err := costRepo.Insert(context.Background(), &model.LlmCostDetail{
+			Date: "2026-08-10", UserID: "u1", Category: "main_chat", Model: "flash", ConvID: "usage-conv",
+			CreatedAt: now, PromptCacheHitTokens: 1_000_000,
+		}); err != nil {
+			t.Fatal(err)
+		}
 		db.Callback().Query().Before("gorm:query").Register("cov:fail_compactions", func(tx *gorm.DB) {
 			if tx.Statement.Table == "conversation_compactions" {
 				tx.AddError(errors.New("forced compactions failure"))
@@ -687,6 +704,13 @@ func TestGetConversationUsage_DegradeBranches(t *testing.T) {
 		}
 		if !strings.Contains(logs.String(), "usage LatestValid compaction error") {
 			t.Fatalf("降级应留痕, got:\n%s", logs.String())
+		}
+		var out usageResp
+		if err := json.Unmarshal([]byte(body), &out); err != nil {
+			t.Fatal(err)
+		}
+		if out.Data.WindowCost != out.Data.ConversationCost || out.Data.ConversationCost < 0.99 || out.Data.ConversationCost > 1.01 {
+			t.Fatalf("LatestValid 出错应降级为整会话成本: %+v", out.Data)
 		}
 	})
 

@@ -64,13 +64,17 @@ func (r *UserProfileFactRepo) ReconcileFieldsAtomic(ctx context.Context, userID 
 	}
 	sort.Strings(keys)
 	now := time.Now()
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		for _, field := range keys {
-			if err := r.reconcileFieldFactsTx(tx, userID, field, fields[field], batchID, now); err != nil {
-				return fmt.Errorf("reconcile profile field %s: %w", field, err)
+	// SQLite 下事务先读后写，并发写（成本/向量落库、其它 consumer）会让快照升级立即
+	// 返回 SQLITE_BUSY（busy_timeout 不重试该错误）；事务已整体回滚，有限重试是安全的。
+	return retryOnSQLiteBusy(ctx, func() error {
+		return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			for _, field := range keys {
+				if err := r.reconcileFieldFactsTx(tx, userID, field, fields[field], batchID, now); err != nil {
+					return fmt.Errorf("reconcile profile field %s: %w", field, err)
+				}
 			}
-		}
-		return nil
+			return nil
+		})
 	})
 }
 

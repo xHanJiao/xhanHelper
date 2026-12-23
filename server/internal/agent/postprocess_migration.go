@@ -71,11 +71,22 @@ func MigratePostProcessingV1(ctx context.Context, cfg *PostProcessMigrationConfi
 	return nil
 }
 
+// phaseAAccumulator 跨分页累积 Phase A 补跑起点：同一会话/用户可能有多条旧任务跨页，
+// 必须汇总全部页后取最旧起点，避免后一页较新起点覆盖前一页更旧的 cursor。
+type phaseAAccumulator struct {
+	convStarts map[string]service.MessageCoord
+	userStarts map[string]time.Time
+}
+
 // migratePostProcessPhaseA 单事务转换旧任务并回写补跑 cursor。崩溃整体回滚；重跑仍能匹配原 session_end 任务。
 func migratePostProcessPhaseA(ctx context.Context, cfg *PostProcessMigrationConfig) error {
 	return cfg.ConvRepo.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		afterID := ""
 		now := time.Now()
+		acc := phaseAAccumulator{
+			convStarts: map[string]service.MessageCoord{},
+			userStarts: map[string]time.Time{},
+		}
 		for {
 			tasks, err := cfg.DelayedTaskRepo.ListByTypeAfterTx(tx, model.DelayedTaskTypeSessionEndLegacy,
 				[]string{"pending", "failed"}, afterID, postProcessMigrationPageSize)
@@ -83,17 +94,18 @@ func migratePostProcessPhaseA(ctx context.Context, cfg *PostProcessMigrationConf
 				return fmt.Errorf("postprocess migration phase A list tasks: %w", err)
 			}
 			if len(tasks) == 0 {
-				return nil
+				break
 			}
 			afterID = tasks[len(tasks)-1].ID
-			if err := migratePostProcessPhaseABatch(ctx, cfg, tx, tasks, now); err != nil {
+			if err := migratePostProcessPhaseABatch(ctx, cfg, tx, tasks, now, &acc); err != nil {
 				return err
 			}
 		}
+		return savePhaseACursorsTx(cfg, tx, &acc, now)
 	})
 }
 
-func migratePostProcessPhaseABatch(ctx context.Context, cfg *PostProcessMigrationConfig, tx *gorm.DB, tasks []model.DelayedTask, now time.Time) error {
+func migratePostProcessPhaseABatch(ctx context.Context, cfg *PostProcessMigrationConfig, tx *gorm.DB, tasks []model.DelayedTask, now time.Time, acc *phaseAAccumulator) error {
 	type parsedTask struct {
 		task  model.DelayedTask
 		meta  model.DelayedTaskMeta
@@ -228,9 +240,7 @@ func migratePostProcessPhaseABatch(ctx context.Context, cfg *PostProcessMigratio
 	if err != nil {
 		return fmt.Errorf("postprocess migration phase A load start messages: %w", err)
 	}
-	// 多个普通任务同一会话/用户时取最旧起点
-	convStarts := map[string]service.MessageCoord{}
-	userStarts := map[string]time.Time{}
+	// 多个普通任务同一会话/用户时取最旧起点（跨页累积到 acc）
 	for _, sc := range starts {
 		startMsg := startMsgs[sc.startID]
 		if startMsg == nil {
@@ -238,21 +248,25 @@ func migratePostProcessPhaseABatch(ctx context.Context, cfg *PostProcessMigratio
 			continue
 		}
 		coord := service.MessageCoord{Time: startMsg.CreatedAt, ID: startMsg.ID}
-		if old, ok := convStarts[sc.convID]; !ok || coordOlder(coord, old) {
-			convStarts[sc.convID] = coord
+		if old, ok := acc.convStarts[sc.convID]; !ok || coordOlder(coord, old) {
+			acc.convStarts[sc.convID] = coord
 		}
-		if old, ok := userStarts[sc.userID]; !ok || coord.Time.Before(old) {
-			userStarts[sc.userID] = coord.Time
+		if old, ok := acc.userStarts[sc.userID]; !ok || coord.Time.Before(old) {
+			acc.userStarts[sc.userID] = coord.Time
 		}
 	}
+	return nil
+}
 
-	if len(convStarts) > 0 {
-		prev, err := cfg.MsgRepo.PreviousUserMessageCoordsBeforeTx(tx, convStarts)
+// savePhaseACursorsTx 在 Phase A 同一事务内，为所有页累积出的最旧起点批量计算并写入补跑 cursor。
+func savePhaseACursorsTx(cfg *PostProcessMigrationConfig, tx *gorm.DB, acc *phaseAAccumulator, now time.Time) error {
+	if len(acc.convStarts) > 0 {
+		prev, err := cfg.MsgRepo.PreviousUserMessageCoordsBeforeTx(tx, acc.convStarts)
 		if err != nil {
 			return fmt.Errorf("postprocess migration phase A previous user coords: %w", err)
 		}
-		convIDs := make([]string, 0, len(convStarts))
-		for convID := range convStarts {
+		convIDs := make([]string, 0, len(acc.convStarts))
+		for convID := range acc.convStarts {
 			convIDs = append(convIDs, convID)
 		}
 		sort.Strings(convIDs)
@@ -262,9 +276,9 @@ func migratePostProcessPhaseABatch(ctx context.Context, cfg *PostProcessMigratio
 			}
 		}
 	}
-	if len(userStarts) > 0 {
-		userIDs := make([]string, 0, len(userStarts))
-		for userID := range userStarts {
+	if len(acc.userStarts) > 0 {
+		userIDs := make([]string, 0, len(acc.userStarts))
+		for userID := range acc.userStarts {
 			userIDs = append(userIDs, userID)
 		}
 		sort.Strings(userIDs)
@@ -273,7 +287,7 @@ func migratePostProcessPhaseABatch(ctx context.Context, cfg *PostProcessMigratio
 			return fmt.Errorf("postprocess migration phase A load memory watermarks: %w", err)
 		}
 		for _, userID := range userIDs {
-			oldStart := userStarts[userID]
+			oldStart := acc.userStarts[userID]
 			var cursor string
 			if u, ok := latest[userID]; !ok {
 				cursor = encodeEventCursor(oldStart, nil)

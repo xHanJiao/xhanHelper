@@ -385,3 +385,23 @@ type PostProcessConsumer interface {
 - event 水位按用户、profile 水位按会话；`UserMemory.UpdatedAt` 仅代表内容变更；event 游标使用 `{t, ids}`，InitCursor 用 MAX(updated_at)+ids 不用 now；profile/event 解析及写库失败返回 error 不推进水位；event `Failed` 不推进、`Unparsed` best-effort 推进。
 - 旧 pending/failed(无痕) `session_end` 启动迁移为 `conversation_idle`；Phase A 事务处理任务转换+特殊 cursor，Phase B 分批幂等默认水位，Phase C 写 marker；旧数据水位按“跳过历史 + 最后未处理旧 session 补跑”初始化；`BeginPurge` 事务内删会话域水位并复查 ephemeral。
 - 不删旧表/旧列/旧摘要；`ConversationSummary` 退出主上下文但仍可读。
+
+## AGENTS.md 影响
+
+> 功能分支不改 `AGENTS.md`；release 收口时按本节更新（与实现一致）：
+
+- 目录/文件：`agent/post_chat_group.go`、`agent/summary_worker.go` 已删除；新增 `agent/postprocess.go`（Scope/Consumer/Registry/PostProcessRunner）、`agent/postprocess_migration.go`（Phase A/B/C）、`model/postprocess_state.go`、`service/postprocess_state_repo.go`。`agent/history_loader.go` 只认 compaction 检查点。
+- 数据模型：新增 `PostProcessState`（`postprocess_states`：consumer/scope_type/scope_id/cursor/last_run_at/last_error，成功才推进）。
+- 后台处理流水线：原 `PostChatWorkerGroup`/`session_end` 已替换为 `conversation_idle` 延迟任务（配置 `chat.idle_postprocess_minutes` 默认 30，回退旧 `chat.session_gap_minutes`）→ `PostProcessRunner` → consumer 注册表（`profile_extract` 会话域 / `event_assemble` 用户域）。摘要 worker 停写/删除；存量 `ConversationSummary` 只读不注入。启动迁移 `MigratePostProcessingV1` 写 marker `_migration/global/postprocess_v1`。
+- 聊天链路/上下文：无时间窗口与 `<recent>/<summaries>` 注入，新消息不再写 `window_size/session_start_msg_id`；`OnChatEnd` 回调签名改为 `func(userID, convID string)`；`/api/conversations/:id/usage` 窗口成本起点改为最新合法 compaction 的 through 消息时间；`getConversationUsage` 依赖新增 `CompactionRepo`。
+- 配置：`chat.idle_postprocess_minutes` 为新增项；旧 `session_gap_minutes` 与 `history_rounds`/`max_window_rounds`/`recent_user_msgs`/`recent_max_chars`/`summary_attach_*` 标为 Deprecated（仅解析/回退兼容，不再读写），base 与各 env yaml 不含 `session_gap_minutes` 键行。
+- 测试/脚本：新增 `server/scripts/api-test-context-compaction.sh`；退役 `server/scripts/api-test-history-fallback.sh`（T-LEGACY-01 选退役，compaction/checkpoint 场景由新脚本覆盖）。
+
+
+## 后续变更
+
+- 2026-12-23（review 修复）：
+  - `conversation_idle` 失败/重试耗尽改用条件更新 `DelayedTaskRepo.ScheduleRetryIfUnchanged` / `MarkFailedIfUnchanged`（仅 `status='pending' AND process_at=?` 命中时更新）；处理期间被 debounce（`process_at` 已后移）时 `RowsAffected=0`，跳过本轮重试/MarkFailed 与无痕 `SchedulePurge`，保留新空闲时间，避免覆盖 debounce 或提前销毁。影响 `server/internal/agent/cron_runner.go`、`server/internal/service/delayed_task_repo.go` 及测试。
+  - Phase A 跨分页累积最旧起点：`phaseAAccumulator` 跨批累积 `convStarts/userStarts`，全部页扫描完成后由 `savePhaseACursorsTx` 在同一事务内统一写 cursor，避免同会话/用户多条旧任务跨页时较新起点覆盖更旧起点；同毫秒起点按 `(created_at,id)` 取更旧。影响 `server/internal/agent/postprocess_migration.go` 及测试。
+  - SQLite 写锁重试：`service/db.go` 新增 `retryOnSQLiteBusy`（5 次退避，重跑事务已回滚），用于 `UserProfileFactRepo.ReconcileFieldsAtomic`、`ConversationRepo.BeginPurge` / `PurgeMessageBatch` / `FinishPurge`，解决后台异步写入并发时快照升级 `SQLITE_BUSY` 导致空闲处理/无痕销毁进入 2 分钟重试的偶发失败。影响 `server/internal/service/db.go`、`user_profile_fact_repo.go`、`conversation_repo.go` 及测试。
+- 2026-12-23（测试收口）：L1/L2 `make ci` 总覆盖率 87.08%（≥80%），相对 `main` 改动块覆盖率 92.5%（1127/1218），核心改动函数按 `go tool cover -func` 逐项核对；L3 `api-test-context-compaction.sh` 连续两次 PASS=63 FAIL=0；L4 MySQL 仍因 `XHAN_MYSQL_TEST_DSN` 未设置记未验。

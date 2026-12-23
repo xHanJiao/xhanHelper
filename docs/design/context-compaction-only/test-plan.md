@@ -1,7 +1,7 @@
 # 测试计划：去时间窗口（只留压缩检查点）+ 通用后处理水位
 
 > 日期：2026-12-23 · 配套设计：`docs/design/context-compaction-only/design.md`
-> 状态：测试计划初稿（待 reviewer 评审）· 范围：后端上下文加载/压缩恢复/会话空闲后处理/水位/无痕销毁/启动迁移/配置兼容
+> 状态：已实施；L1/L2/L3 通过（`make ci` 总覆盖 87.08%、vs main 改动块 92.5%；L3 PASS=63 FAIL=0），L4 MySQL 未验（`XHAN_MYSQL_TEST_DSN` 未设置）· 范围：后端上下文加载/压缩恢复/会话空闲后处理/水位/无痕销毁/启动迁移/配置兼容
 > 硬门禁：`make ci` 全绿且总覆盖率 ≥ `COVER_MIN`；**改动核心逻辑与新增/改动函数覆盖率 ≥ 90%**；断言钉返回值/落库行/请求字节/日志，禁止「调用一下不报错」。
 
 ---
@@ -282,6 +282,7 @@
 > - **T-LEGACY-01**：更新该脚本（删除旧窗口/旧摘要断言，保留并扩展 checkpoint/手动压缩/overflow 断言）；或
 > - 退役该脚本，由新 `api-test-context-compaction.sh` 覆盖其仍有价值的 compaction 场景，并在交付说明中注明。
 > 两种做法都不允许放任其失败或将就跳过。
+> **T-LEGACY-01 处理结果**：本实现选择**退役** `server/scripts/api-test-history-fallback.sh`，由新增 `server/scripts/api-test-context-compaction.sh` 覆盖 compaction/checkpoint 等场景。
 
 ---
 
@@ -328,3 +329,8 @@
   - 保留并回归：资源区/缓存布局/压缩阈值/`/usage`/路由等既有不相关断言不得削弱；旧消息 `extra` 含窗口字段的反序列化/输出兼容用例保留。
   - 既有脚本 `server/scripts/api-test-history-fallback.sh` 大量断言 `<recent>`/`<summaries>`/旧 `window_size/session_start_msg_id` 与旧摘要兜底，本次会整体变红：必须同步更新（删除旧窗口/旧摘要断言，保留并扩展 checkpoint/compaction 断言）或退役并由新脚本覆盖，列入验收（T-LEGACY-01）。
 - **并发测试**：SQLite 并发能力不等价 MySQL；`T-EPH-06`/`T-RUN-05` 用文件库 + 多连接，MySQL L4 再补一次真锁验证。
+
+- **覆盖豁免（测试计划 §2 允许的不可达防御分支）**：
+  - `service/message_repo.go::EncodeMessageCursor` 71.4% 与 `agent/event_worker.go::encodeEventCursor` 77.8%：唯一未覆盖块是 `json.Marshal` 错误分支（输入仅 string/[]string，不可达）；保留显式错误处理避免静默吞错，记豁免。
+  - `agent/profile_worker.go::RunStartupMigration` 63.9%：存量启动迁移函数（本次仅改 `applyExtracted` 错误日志分支），不在本次核心改动清单。
+- **有意保留的异常旧任务**：Phase A 对 `task_meta` 损坏/缺 `conv_id` 的旧 `session_end` 仅记日志跳过且保持原样（由 `TestMigratePostProcessingV1_BadMetaAndCorruptAnchors` 锁定），属有意避免静默丢弃异常任务，记入风险。

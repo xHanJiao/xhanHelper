@@ -135,3 +135,93 @@ func TestDelayedTaskRepo_ListByTypeAfterAndUpdateFieldsTx(t *testing.T) {
 		t.Fatal("closed db ListByTypeAfter should error")
 	}
 }
+
+func TestDelayedTaskRepo_ConditionalRetryAndMarkFailed(t *testing.T) {
+	repo, _ := setupDelayedTaskPostProcessRepo(t)
+	ctx := context.Background()
+	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	job := &model.DelayedTask{ID: "retry1", UserID: "u1", TaskType: model.DelayedTaskTypeConversationIdle, Status: "pending", ProcessAt: at}
+	if err := repo.Create(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	// 不匹配 processAt → 不更新
+	affected, err := repo.ScheduleRetryIfUnchanged(ctx, "retry1", 0, at.Add(time.Second), 2*time.Minute)
+	if err != nil || affected != 0 {
+		t.Fatalf("mismatched ScheduleRetryIfUnchanged affected=%d err=%v", affected, err)
+	}
+	// 匹配 → retry_count+1 且 process_at 更新
+	affected, err = repo.ScheduleRetryIfUnchanged(ctx, "retry1", 0, at, 2*time.Minute)
+	if err != nil || affected != 1 {
+		t.Fatalf("matching ScheduleRetryIfUnchanged affected=%d err=%v", affected, err)
+	}
+	got, _ := repo.FindByID(ctx, "retry1")
+	if got.Status != "pending" || got.RetryCount != 1 || !got.ProcessAt.After(at) {
+		t.Fatalf("retry update wrong: %+v", got)
+	}
+	// MarkFailedIfUnchanged：不匹配不动
+	affected, err = repo.MarkFailedIfUnchanged(ctx, "retry1", 1, at)
+	if err != nil || affected != 0 {
+		t.Fatalf("mismatched MarkFailedIfUnchanged affected=%d err=%v", affected, err)
+	}
+	affected, err = repo.MarkFailedIfUnchanged(ctx, "retry1", 1, got.ProcessAt)
+	if err != nil || affected != 1 {
+		t.Fatalf("matching MarkFailedIfUnchanged affected=%d err=%v", affected, err)
+	}
+	got, _ = repo.FindByID(ctx, "retry1")
+	if got.Status != "failed" || got.RetryCount != 2 {
+		t.Fatalf("failed update wrong: %+v", got)
+	}
+	// 错误路径
+	closedRepo, db := setupDelayedTaskPostProcessRepo(t)
+	sqlDB, _ := db.DB()
+	_ = sqlDB.Close()
+	if _, err := closedRepo.ScheduleRetryIfUnchanged(ctx, "x", 0, at, time.Minute); err == nil {
+		t.Fatal("closed db ScheduleRetryIfUnchanged should error")
+	}
+	if _, err := closedRepo.MarkFailedIfUnchanged(ctx, "x", 0, at); err == nil {
+		t.Fatal("closed db MarkFailedIfUnchanged should error")
+	}
+}
+
+func TestDelayedTaskRepo_ListByTypeAfterDefaultsAndFilters(t *testing.T) {
+	repo, db := setupDelayedTaskPostProcessRepo(t)
+	ctx := context.Background()
+	at := time.Now()
+	rows := []model.DelayedTask{
+		{ID: "a", UserID: "u1", TaskType: model.DelayedTaskTypeSessionEndLegacy, Status: "pending", ProcessAt: at},
+		{ID: "b", UserID: "u1", TaskType: model.DelayedTaskTypeSessionEndLegacy, Status: "failed", ProcessAt: at},
+		{ID: "c", UserID: "u1", TaskType: model.DelayedTaskTypeSessionEndLegacy, Status: "done", ProcessAt: at},
+		{ID: "d", UserID: "u1", TaskType: model.DelayedTaskTypeConversationIdle, Status: "pending", ProcessAt: at},
+	}
+	if err := db.Create(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	// statuses 过滤：只返回 pending/failed
+	all, err := repo.ListByTypeAfter(ctx, model.DelayedTaskTypeSessionEndLegacy, []string{"pending", "failed"}, "", 0)
+	if err != nil || len(all) != 2 || all[0].ID != "a" || all[1].ID != "b" {
+		t.Fatalf("filter/default limit wrong: %+v err=%v", all, err)
+	}
+	// afterID 边界
+	after, err := repo.ListByTypeAfter(ctx, model.DelayedTaskTypeSessionEndLegacy, []string{"pending", "failed"}, "a", 10)
+	if err != nil || len(after) != 1 || after[0].ID != "b" {
+		t.Fatalf("afterID wrong: %+v err=%v", after, err)
+	}
+	// 不匹配状态 → 空
+	none, err := repo.ListByTypeAfter(ctx, model.DelayedTaskTypeSessionEndLegacy, []string{"done"}, "", 10)
+	if err != nil || len(none) != 1 || none[0].ID != "c" {
+		t.Fatalf("status filter wrong: %+v err=%v", none, err)
+	}
+}
+
+func TestDelayedTaskRepo_FindByIDErrorAndMissing(t *testing.T) {
+	repo, db := setupDelayedTaskPostProcessRepo(t)
+	ctx := context.Background()
+	if got, err := repo.FindByID(ctx, "missing"); err != nil || got != nil {
+		t.Fatalf("missing should return nil,nil: %+v err=%v", got, err)
+	}
+	sqlDB, _ := db.DB()
+	_ = sqlDB.Close()
+	if _, err := repo.FindByID(ctx, "x"); err == nil {
+		t.Fatal("closed db FindByID should error")
+	}
+}

@@ -68,6 +68,9 @@ func TestEventConsumer_CursorCodecAndAdvance(t *testing.T) {
 	if _, _, err := decodeEventCursor("   "); err != nil {
 		t.Fatalf("blank cursor should be zero: %v", err)
 	}
+	if gotT, gotIDs, err := decodeEventCursor("{}"); err != nil || !gotT.IsZero() || len(gotIDs) != 0 {
+		t.Fatalf("empty object cursor should be zero: t=%v ids=%v err=%v", gotT, gotIDs, err)
+	}
 	if _, _, err := decodeEventCursor("not-json"); err == nil {
 		t.Fatal("invalid JSON should error")
 	}
@@ -256,6 +259,13 @@ func TestEventConsumer_InitCursorsTiesAndBoundary(t *testing.T) {
 	single, err := env.worker.InitCursor(ctx, PostProcessScope{Type: ScopeUser, ID: "u3"})
 	if err != nil || single != "" {
 		t.Fatalf("no-memory InitCursor should be empty: %q err=%v", single, err)
+	}
+	singleU1, err := env.worker.InitCursor(ctx, PostProcessScope{Type: ScopeUser, ID: "u1"})
+	if err != nil {
+		t.Fatalf("u1 InitCursor: %v", err)
+	}
+	if singleT, singleIDs, derr := decodeEventCursor(singleU1); derr != nil || !singleT.Equal(base.Add(time.Minute)) || len(singleIDs) != 2 {
+		t.Fatalf("u1 InitCursor wrong: t=%v ids=%v err=%v", singleT, singleIDs, derr)
 	}
 	out, err := env.worker.InitCursors(ctx, []PostProcessScope{
 		{Type: ScopeUser, ID: "u1"}, {Type: ScopeUser, ID: "u2"}, {Type: ScopeUser, ID: "u3"},

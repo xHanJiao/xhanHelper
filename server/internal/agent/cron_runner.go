@@ -567,7 +567,8 @@ func (cr *CronRunner) vacuumIfNeeded(reason string) {
 }
 
 // processConversationIdleTasks 扫延迟任务表中到期的 conversation_idle 任务并执行。
-// 任务失败走 ScheduleRetry（最多 3 次）后 MarkFailed；重试耗尽且会话仍无痕 → 转投 ephemeral_purge 兜底销毁。
+// 任务失败走条件重试（最多 3 次）后条件 MarkFailed；处理期间被 debounce 时保留新 process_at 跳过本轮。
+// 重试耗尽且会话仍无痕 → 转投 ephemeral_purge 兜底销毁。
 // 成功用 MarkDoneIfUnchanged 条件完成，消除处理期间 debounce 与 MarkDone 的 TOCTOU。
 func (cr *CronRunner) processConversationIdleTasks(ctx context.Context) {
 	if cr.delayedTaskRepo == nil || cr.idleProcessor == nil {
@@ -602,13 +603,21 @@ func (cr *CronRunner) processConversationIdleTasks(ctx context.Context) {
 		if err := cr.idleProcessor.ProcessConversationIdle(ctx, meta.ConvID, t.UserID); err != nil {
 			log.Printf("[cron] conversation_idle process error: conv=%s err=%v", shortID(meta.ConvID), err)
 			if t.RetryCount < 3 {
-				if rerr := cr.delayedTaskRepo.ScheduleRetry(ctx, t.ID, t.RetryCount, 2*time.Minute); rerr != nil {
+				affected, rerr := cr.delayedTaskRepo.ScheduleRetryIfUnchanged(ctx, t.ID, t.RetryCount, t.ProcessAt, 2*time.Minute)
+				if rerr != nil {
 					log.Printf("[cron] ScheduleRetry task %s error: %v", shortID(t.ID), rerr)
+				} else if affected == 0 {
+					log.Printf("[cron] conversation_idle task %s debounced while processing, skipping retry", shortID(t.ID))
 				}
 				continue
 			}
-			if ferr := cr.delayedTaskRepo.MarkFailed(ctx, t.ID, t.RetryCount); ferr != nil {
+			affected, ferr := cr.delayedTaskRepo.MarkFailedIfUnchanged(ctx, t.ID, t.RetryCount, t.ProcessAt)
+			if ferr != nil {
 				log.Printf("[cron] MarkFailed task %s error: %v", shortID(t.ID), ferr)
+				continue
+			}
+			if affected == 0 {
+				log.Printf("[cron] conversation_idle task %s debounced while processing, skipping MarkFailed", shortID(t.ID))
 				continue
 			}
 			if cr.ephemeralPurger != nil {

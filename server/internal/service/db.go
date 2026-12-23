@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"time"
@@ -74,4 +75,31 @@ func VacuumIfFreeBytesAbove(db *gorm.DB, thresholdBytes int64) (bool, error) {
 		return false, fmt.Errorf("vacuum: %w", err)
 	}
 	return true, nil
+}
+
+// sqliteBusyRetryAttempts — SQLite 快照升级失败（SQLITE_BUSY）有限重试上限。
+const sqliteBusyRetryAttempts = 5
+
+// retryOnSQLiteBusy 对 SQLite 写锁竞争执行有限退避重试；fn 必须可安全重跑
+// （事务内失败已整体回滚）。非 busy 错误与 ctx 取消立即返回。
+func retryOnSQLiteBusy(ctx context.Context, fn func() error) error {
+	var lastErr error
+	for attempt := 0; attempt < sqliteBusyRetryAttempts; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(time.Duration(attempt) * 20 * time.Millisecond):
+			}
+		}
+		err := fn()
+		if err == nil {
+			return nil
+		}
+		if !isSQLiteBusyError(err) {
+			return err
+		}
+		lastErr = err
+	}
+	return lastErr
 }

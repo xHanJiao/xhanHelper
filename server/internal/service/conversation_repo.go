@@ -205,63 +205,67 @@ func (r *ConversationRepo) ListScopeIDs(ctx context.Context, convID string) ([]s
 func (r *ConversationRepo) BeginPurge(ctx context.Context, convID string) (scope []string, found bool, err error) {
 	unlock := r.extraLock(convID)
 	defer unlock()
-	err = r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var c model.Conversation
-		if e := lockRows(tx).Where("id = ?", convID).First(&c).Error; e != nil {
-			if errors.Is(e, gorm.ErrRecordNotFound) {
+	err = retryOnSQLiteBusy(ctx, func() error {
+		found = false
+		scope = nil
+		return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			var c model.Conversation
+			if e := lockRows(tx).Where("id = ?", convID).First(&c).Error; e != nil {
+				if errors.Is(e, gorm.ErrRecordNotFound) {
+					return nil
+				}
+				return e
+			}
+			ephemeral := false
+			if strings.TrimSpace(c.Extra) != "" && strings.TrimSpace(c.Extra) != "{}" {
+				var extra model.ConversationExtra
+				if e := json.Unmarshal([]byte(c.Extra), &extra); e != nil {
+					return fmt.Errorf("parse conversation extra: %w", e)
+				}
+				ephemeral = extra.Ephemeral
+			}
+			if !ephemeral {
 				return nil
 			}
-			return e
-		}
-		ephemeral := false
-		if strings.TrimSpace(c.Extra) != "" && strings.TrimSpace(c.Extra) != "{}" {
-			var extra model.ConversationExtra
-			if e := json.Unmarshal([]byte(c.Extra), &extra); e != nil {
-				return fmt.Errorf("parse conversation extra: %w", e)
+			found = true
+			var subs []string
+			if e := tx.Model(&model.Conversation{}).Where("parent_id = ?", convID).Pluck("id", &subs).Error; e != nil {
+				return e
 			}
-			ephemeral = extra.Ephemeral
-		}
-		if !ephemeral {
+			scope = append([]string{convID}, subs...)
+			if e := tx.Model(&model.Conversation{}).Where("id IN ?", scope).
+				Update("is_deleted", true).Error; e != nil {
+				return e
+			}
+			if e := tx.Model(&model.Message{}).Where("conversation_id IN ?", scope).
+				Update("status", model.MsgStatusDeleted).Error; e != nil {
+				return e
+			}
+			if e := tx.Where("conversation_id IN ?", scope).Delete(&model.ConversationSummary{}).Error; e != nil {
+				return e
+			}
+			if e := tx.Where("conversation_id IN ?", scope).Delete(&model.ConversationPlan{}).Error; e != nil {
+				return e
+			}
+			if e := tx.Where("conversation_id IN ?", scope).Delete(&model.MessageShare{}).Error; e != nil {
+				return e
+			}
+			// HTML 产物跟着会话走（软删只改 deleted_at，不重写正文，几乎零 IO）。
+			// 文档是用户级资产，不在这里清——别照文档的逻辑处理（docs/design/html-artifact §十一）。
+			if e := tx.Where("conversation_id IN ?", scope).Delete(&model.Artifact{}).Error; e != nil {
+				return e
+			}
+			if e := purgeRawContentsByScope(tx, scope); e != nil {
+				return e
+			}
+			if e := purgeCompactionsByScope(tx, scope); e != nil {
+				return e
+			}
+			if e := purgeConversationPostProcessStates(tx, scope); e != nil {
+				return e
+			}
 			return nil
-		}
-		found = true
-		var subs []string
-		if e := tx.Model(&model.Conversation{}).Where("parent_id = ?", convID).Pluck("id", &subs).Error; e != nil {
-			return e
-		}
-		scope = append([]string{convID}, subs...)
-		if e := tx.Model(&model.Conversation{}).Where("id IN ?", scope).
-			Update("is_deleted", true).Error; e != nil {
-			return e
-		}
-		if e := tx.Model(&model.Message{}).Where("conversation_id IN ?", scope).
-			Update("status", model.MsgStatusDeleted).Error; e != nil {
-			return e
-		}
-		if e := tx.Where("conversation_id IN ?", scope).Delete(&model.ConversationSummary{}).Error; e != nil {
-			return e
-		}
-		if e := tx.Where("conversation_id IN ?", scope).Delete(&model.ConversationPlan{}).Error; e != nil {
-			return e
-		}
-		if e := tx.Where("conversation_id IN ?", scope).Delete(&model.MessageShare{}).Error; e != nil {
-			return e
-		}
-		// HTML 产物跟着会话走（软删只改 deleted_at，不重写正文，几乎零 IO）。
-		// 文档是用户级资产，不在这里清——别照文档的逻辑处理（docs/design/html-artifact §十一）。
-		if e := tx.Where("conversation_id IN ?", scope).Delete(&model.Artifact{}).Error; e != nil {
-			return e
-		}
-		if e := purgeRawContentsByScope(tx, scope); e != nil {
-			return e
-		}
-		if e := purgeCompactionsByScope(tx, scope); e != nil {
-			return e
-		}
-		if e := purgeConversationPostProcessStates(tx, scope); e != nil {
-			return e
-		}
-		return nil
+		})
 	})
 	return
 }
@@ -276,24 +280,27 @@ func (r *ConversationRepo) PurgeMessageBatch(ctx context.Context, scope []string
 		limit = 300
 	}
 	var count int
-	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var ids []string
-		if e := tx.Model(&model.Message{}).Where("conversation_id IN ?", scope).
-			Order("created_at ASC").Limit(limit).Pluck("id", &ids).Error; e != nil {
-			return e
-		}
-		if len(ids) == 0 {
+	err := retryOnSQLiteBusy(ctx, func() error {
+		count = 0
+		return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			var ids []string
+			if e := tx.Model(&model.Message{}).Where("conversation_id IN ?", scope).
+				Order("created_at ASC").Limit(limit).Pluck("id", &ids).Error; e != nil {
+				return e
+			}
+			if len(ids) == 0 {
+				return nil
+			}
+			if e := tx.Where("entity_type = ? AND entity_id IN ?", model.EntityTypeMessage, ids).
+				Delete(&model.Embedding{}).Error; e != nil {
+				return e
+			}
+			if e := tx.Where("id IN ?", ids).Delete(&model.Message{}).Error; e != nil {
+				return e
+			}
+			count = len(ids)
 			return nil
-		}
-		if e := tx.Where("entity_type = ? AND entity_id IN ?", model.EntityTypeMessage, ids).
-			Delete(&model.Embedding{}).Error; e != nil {
-			return e
-		}
-		if e := tx.Where("id IN ?", ids).Delete(&model.Message{}).Error; e != nil {
-			return e
-		}
-		count = len(ids)
-		return nil
+		})
 	})
 	return count, err
 }
@@ -303,21 +310,23 @@ func (r *ConversationRepo) FinishPurge(ctx context.Context, scope []string) erro
 	if len(scope) == 0 {
 		return nil
 	}
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// 产物随会话一起物理删（一条按 conversation 的批删，不逐条）。
-		if e := tx.Unscoped().Where("conversation_id IN ?", scope).Delete(&model.Artifact{}).Error; e != nil {
-			return e
-		}
-		if e := purgeRawContentsByScope(tx, scope); e != nil {
-			return e
-		}
-		if e := purgeCompactionsByScope(tx, scope); e != nil {
-			return e
-		}
-		if e := purgeConversationPostProcessStates(tx, scope); e != nil {
-			return e
-		}
-		return tx.Where("id IN ?", scope).Delete(&model.Conversation{}).Error
+	return retryOnSQLiteBusy(ctx, func() error {
+		return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			// 产物随会话一起物理删（一条按 conversation 的批删，不逐条）。
+			if e := tx.Unscoped().Where("conversation_id IN ?", scope).Delete(&model.Artifact{}).Error; e != nil {
+				return e
+			}
+			if e := purgeRawContentsByScope(tx, scope); e != nil {
+				return e
+			}
+			if e := purgeCompactionsByScope(tx, scope); e != nil {
+				return e
+			}
+			if e := purgeConversationPostProcessStates(tx, scope); e != nil {
+				return e
+			}
+			return tx.Where("id IN ?", scope).Delete(&model.Conversation{}).Error
+		})
 	})
 }
 

@@ -364,3 +364,84 @@ func TestProfileConsumer_RunnerSaveSuccessFailureAtLeastOnce(t *testing.T) {
 		t.Fatalf("final state should advance: %+v", st)
 	}
 }
+
+func TestProfileConsumer_ColdStartApplyErrorKeepsCursor(t *testing.T) {
+	env := newProfileConsumerEnv(t)
+	ctx := context.Background()
+	base := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	seedConsumerMsg(t, env.db, model.Message{ID: "m1", ConversationID: "c1", UserID: "u1", Role: "user", Content: "我是小明", CreatedAt: base})
+	if err := env.db.Exec(`CREATE TRIGGER fail_cold_insert BEFORE INSERT ON user_profile_facts
+		BEGIN SELECT RAISE(ABORT, 'cold apply boom'); END;`).Error; err != nil {
+		t.Fatal(err)
+	}
+	env.mock.responses = []llm.Message{{Content: `{"籍贯":["河南焦作"]}`}}
+	cur, err := env.worker.Run(ctx, PostProcessRun{Scope: PostProcessScope{Type: ScopeConversation, ID: "c1"}, Cursor: "", UserID: "u1", TriggerConvID: "c1"})
+	if err == nil || !strings.Contains(err.Error(), "cold start apply") || cur != "" {
+		t.Fatalf("cold start apply failure should error and keep cursor: cur=%q err=%v", cur, err)
+	}
+}
+
+func TestProfileConsumer_ParseExtractedFactsSkipsInvalidValues(t *testing.T) {
+	got, err := parseExtractedFacts(`{"称呼":123,"籍贯":["河南"],"职业阶段":"工程师","偏好":{"a":1}}`)
+	if err != nil {
+		t.Fatalf("parseExtractedFacts: %v", err)
+	}
+	if _, ok := got["称呼"]; ok {
+		t.Fatalf("non-string/non-array field should be skipped: %+v", got)
+	}
+	if _, ok := got["偏好"]; ok {
+		t.Fatalf("object field should be skipped: %+v", got)
+	}
+	if len(got["籍贯"]) != 1 || got["籍贯"][0] != "河南" {
+		t.Fatalf("array field wrong: %+v", got)
+	}
+	if len(got["职业阶段"]) != 1 || got["职业阶段"][0] != "工程师" {
+		t.Fatalf("string field wrong: %+v", got)
+	}
+	if _, err := parseExtractedFacts("{not-json"); err == nil {
+		t.Fatal("invalid json should error")
+	}
+}
+
+func TestProfileConsumer_ExtractNormalAndXMLBranches(t *testing.T) {
+	ctx := context.Background()
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&model.UserProfile{}, &model.UserProfileFact{}); err != nil {
+		t.Fatal(err)
+	}
+	legacyRepo := service.NewUserProfileRepo(db)
+	factRepo := service.NewUserProfileFactRepo(db)
+	mock := &syncMockLLM{responses: []llm.Message{{Content: `{}`}}}
+	w := newTestProfileWorker(mock, legacyRepo, factRepo)
+
+	// 空消息直接 no-op
+	if err := w.extractNormal(ctx, "u1", "c1", nil, false); err != nil {
+		t.Fatalf("empty messages should no-op: %v", err)
+	}
+	if mock.callCount != 0 {
+		t.Fatalf("empty messages should not call LLM, calls=%d", mock.callCount)
+	}
+	// 同一 DB 无法分别删两张表且保留另一张：先测 legacy 表缺失
+	if err := db.Migrator().DropTable(&model.UserProfile{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.extractNormal(ctx, "u1", "c1", testMsgs("你好"), true); err == nil || !strings.Contains(err.Error(), "GetByUser(legacy)") {
+		t.Fatalf("legacy GetByUser error = %v", err)
+	}
+	if _, err := w.buildExtractionXML(ctx, "u1", testMsgs("你好"), true); err == nil || !strings.Contains(err.Error(), "GetByUser(legacy)") {
+		t.Fatalf("buildExtractionXML legacy error = %v", err)
+	}
+	// 再测 fact 表缺失
+	if err := db.Migrator().DropTable(&model.UserProfileFact{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.extractNormal(ctx, "u1", "c1", testMsgs("你好"), false); err == nil || !strings.Contains(err.Error(), "GetActiveByUser") {
+		t.Fatalf("fact GetActiveByUser error = %v", err)
+	}
+	if _, err := w.buildExtractionXML(ctx, "u1", testMsgs("你好"), false); err == nil || !strings.Contains(err.Error(), "GetActiveByUser") {
+		t.Fatalf("buildExtractionXML fact error = %v", err)
+	}
+}

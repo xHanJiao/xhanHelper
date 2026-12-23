@@ -103,6 +103,21 @@ func (r *DelayedTaskRepo) MarkFailed(ctx context.Context, id string, retryCount 
 		}).Error
 }
 
+// MarkFailedIfUnchanged 条件标记失败：仅当任务仍 pending 且 process_at 未变（未被 debounce）。
+func (r *DelayedTaskRepo) MarkFailedIfUnchanged(ctx context.Context, id string, retryCount int, processAt time.Time) (int64, error) {
+	res := r.db.WithContext(ctx).Model(&model.DelayedTask{}).
+		Where("id = ? AND status = ? AND process_at = ?", id, "pending", processAt).
+		Updates(map[string]interface{}{
+			"status":      "failed",
+			"retry_count": retryCount + 1,
+			"process_at":  time.Now().Add(10 * time.Minute),
+		})
+	if res.Error != nil {
+		return 0, res.Error
+	}
+	return res.RowsAffected, nil
+}
+
 // EarliestPending 返回最早到期 pending 任务的 process_at（无任务时返回零值）
 func (r *DelayedTaskRepo) EarliestPending(ctx context.Context) (time.Time, error) {
 	var t model.DelayedTask
@@ -133,6 +148,21 @@ func (r *DelayedTaskRepo) ScheduleRetry(ctx context.Context, id string, retryCou
 			"retry_count": retryCount + 1,
 			"process_at":  time.Now().Add(delay),
 		}).Error
+}
+
+// ScheduleRetryIfUnchanged 条件重试：仅当任务仍 pending 且 process_at 未变（未被 debounce）
+// 时更新 retry_count/process_at；被 debounce 时 RowsAffected=0，调用方跳过本轮以保留新的空闲时间。
+func (r *DelayedTaskRepo) ScheduleRetryIfUnchanged(ctx context.Context, id string, retryCount int, processAt time.Time, delay time.Duration) (int64, error) {
+	res := r.db.WithContext(ctx).Model(&model.DelayedTask{}).
+		Where("id = ? AND status = ? AND process_at = ?", id, "pending", processAt).
+		Updates(map[string]interface{}{
+			"retry_count": retryCount + 1,
+			"process_at":  time.Now().Add(delay),
+		})
+	if res.Error != nil {
+		return 0, res.Error
+	}
+	return res.RowsAffected, nil
 }
 
 // UpdateProcessAtAndMeta 更新任务的处理时间和 TaskMeta（用于 debounce 时同步更新 LastMsgID）

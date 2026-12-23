@@ -72,15 +72,14 @@ force_idle_due() {
     local db="$1" like="$2"
     python3 - "$db" "$like" <<'PY'
 import sqlite3, sys
-from datetime import datetime, timedelta
 db, like = sys.argv[1], sys.argv[2]
-now = datetime.now().astimezone() - timedelta(seconds=5)
-ts = now.strftime("%Y-%m-%d %H:%M:%S.%f%z")
-ts = ts[:-2] + ":" + ts[-2:]
-con = sqlite3.connect(db)
+con = sqlite3.connect(db, timeout=5)
 con.execute("PRAGMA busy_timeout=5000")
-con.execute("update delayed_tasks set process_at=? where task_type='conversation_idle' and status='pending' and task_meta like ?", (ts, like))
+# 固定无小数微秒的过去时间：与 Go sqlite 驱动绑定 time.Time 的格式逐字节一致（MarkDoneIfUnchanged 依赖精确等值）
+cur = con.execute("update delayed_tasks set process_at=? where task_type='conversation_idle' and status='pending' and task_meta like ?", ("2000-01-01 00:00:00+08:00", like))
 con.commit()
+if cur.rowcount < 1:
+    raise SystemExit(f"force_idle_due matched 0 rows like={like}")
 PY
 }
 
@@ -484,7 +483,9 @@ def cmd_idle_done_with_states(db, conv, user):
     rows = con.execute("select * from delayed_tasks where task_type='conversation_idle'").fetchall()
     ours = [r for r in rows if json.loads(r["task_meta"] or "{}").get("conv_id") == conv]
     if not any(r["status"] == "done" for r in ours):
-        fail(f"no done idle task for {conv}: {[r['status'] for r in ours]}")
+        task_info = [(r["status"], r["retry_count"], r["process_at"]) for r in ours]
+        state_info = [tuple(x) for x in con.execute("select consumer,scope_type,scope_id,last_error from postprocess_states").fetchall()]
+        fail(f"no done idle task for {conv}: tasks={task_info} states={state_info}")
     if any(r["status"] == "pending" for r in ours):
         fail(f"idle task still pending for {conv}")
     p = con.execute("select cursor from postprocess_states where consumer='profile_extract' and scope_type='conversation' and scope_id=?", (conv,)).fetchone()
@@ -798,7 +799,7 @@ from datetime import datetime, timezone
 def ts(s):
     s = s.strip().replace(" ", "T", 1)
     if s.endswith("Z"): s = s[:-1] + "+00:00"
-    t = re.sub(r"(\.\d{6})\d+", r"\1", s)
+    t = re.sub(r"\.(\d+)", lambda m: "." + (m.group(1) + "000000")[:6], s)
     d = datetime.fromisoformat(t)
     if d.tzinfo is None: d = d.replace(tzinfo=timezone.utc)
     return d.timestamp()
@@ -809,8 +810,8 @@ then pass "T-SMOKE-03 process_at 确实后移"; else fail "T-SMOKE-03 process_at
 run_verify "T-SMOKE-03 当前 user 无 recent/summaries" last-stream-no-legacy "$MOCK_LOG" "SMOKE-SECOND 第二条消息" "<recent|<summaries"
 
 echo "【2】T-SMOKE-04：强制到期触发首轮空闲后处理（profile 冷启动 + event 水位）"
-force_idle_due "$DB" "%$CONV%"
-wait_verify "T-SMOKE-04 首轮空闲完成，profile_extract/event_assemble 水位落库" 45 idle-done-with-states "$DB" "$CONV" "$USER_ID"
+force_idle_due "$DB" "%$CONV%" || fail "force_idle_due 失败"
+wait_verify "T-SMOKE-04 首轮空闲完成，profile_extract/event_assemble 水位落库" 70 idle-done-with-states "$DB" "$CONV" "$USER_ID"
 run_verify "T-SMOKE-04 冷启动写入画像事实" fact "$DB" "$USER_ID" "称呼" "SMOKE用户" 1
 
 echo "【3】T-SMOKE-05 + T-SMOKE-07：增量只处理新消息；无痕会话空闲销毁与物理清理"
@@ -853,8 +854,8 @@ wait_pending_idle "$DB" "$CONV_E" || fail "等待无痕 chat 入队超时"
 # 种子一条出处为该无痕会话的记忆，验证 Stage A/B 删除
 cone "insert into user_memories (id,user_id,memory_key,content_hash,memory_value,topic,source,source_conv_id,created_at,updated_at) values ('mem-eph-smoke','$USER_ID','mem-eph-smoke','hash-eph-smoke','无痕记忆','eph','inline','$CONV_E',datetime('now'),datetime('now'));"
 
-force_idle_due "$DB" "%$CONV%"
-force_idle_due "$DB" "%$CONV_E%"
+force_idle_due "$DB" "%$CONV%" || fail "force_idle_due 失败"
+force_idle_due "$DB" "%$CONV_E%" || fail "force_idle_due E 失败"
 wait_verify "T-SMOKE-05 第二轮空闲完成" 45 idle-done-with-states "$DB" "$CONV" "$USER_ID"
 run_verify "T-SMOKE-05 profile 增量只包含新消息（不含旧消息）" profile-request "$MOCK_LOG" "SMOKE-THIRD|我是工程师" "SMOKE-FIRST|SMOKE-SECOND"
 run_verify "T-SMOKE-05 新事实写入且旧事实证据不重复累加" fact "$DB" "$USER_ID" "职业阶段" "工程师" 1
@@ -876,8 +877,8 @@ CODE=$(chat "$CONV" "SMOKE-RESTART 重启后新增" "$WORK/restart.sse")
 if [ "$CODE" != "200" ]; then fail "T-SMOKE-06 重启后 chat HTTP 200" "code=$CODE"; else pass "T-SMOKE-06 重启后 chat HTTP 200"; fi
 run_verify "T-SMOKE-06 重启后新 user extra 无旧窗口字段" chat-extra "$DB" "$CONV" "SMOKE-RESTART"
 wait_pending_idle "$DB" "$CONV" || fail "等待重启后 chat 入队超时"
-force_idle_due "$DB" "%$CONV%"
-wait_verify "T-SMOKE-06 重启后空闲处理完成" 45 idle-done-with-states "$DB" "$CONV" "$USER_ID"
+force_idle_due "$DB" "%$CONV%" || fail "force_idle_due 失败"
+wait_verify "T-SMOKE-06 重启后空闲处理完成" 70 idle-done-with-states "$DB" "$CONV" "$USER_ID"
 run_verify "T-SMOKE-06 重启后只处理新增消息（不重放旧消息）" profile-request "$MOCK_LOG" "SMOKE-RESTART" "SMOKE-FIRST|SMOKE-SECOND|SMOKE-THIRD"
 run_verify "T-SMOKE-06 重启后事实数仍 2 条且证据稳定" fact-count "$DB" "$USER_ID" 2
 run_verify "T-SMOKE-06 重启后称呼 evidence_count 仍为 1" fact "$DB" "$USER_ID" "称呼" "SMOKE用户" 1

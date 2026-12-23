@@ -1686,3 +1686,46 @@ func TestMaybeCompactWorkerResumeHistory_RechecksCooldownAfterLock(t *testing.T)
 		t.Fatal("lock must be released after cooldown skip")
 	}
 }
+
+func TestCompaction_ReloadFallbackEstimateAndNilClient(t *testing.T) {
+	ctx := context.Background()
+	fallback := HistoryLoadResult{Messages: []llm.Message{{Role: "user", Content: "fallback"}}}
+
+	// 正常 reload
+	db, o, msgRepo, _ := setupHistoryErrorDB(t)
+	base := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	if err := msgRepo.Create(ctx, &model.Message{ID: "h1", ConversationID: "c1", UserID: "u1", Role: "user", Content: "hi", Status: 1, CreatedAt: base}); err != nil {
+		t.Fatal(err)
+	}
+	got := o.reloadWorkerHistory(ctx, "c1", fallback)
+	if len(got.Messages) != 1 || got.Messages[0].Content != "hi" {
+		t.Fatalf("reload success wrong: %+v", got.Messages)
+	}
+	// 估算成功路径
+	if n := o.estimateEffectiveHistoryTokens(ctx, HistoryLoadInput{ConvID: "c1"}); n <= 0 {
+		t.Fatalf("estimate should be >0, got %d", n)
+	}
+	// 错误路径：messages 表缺失 → reload 返回 fallback，估算返回 0
+	if err := db.Migrator().DropTable(&model.Message{}); err != nil {
+		t.Fatal(err)
+	}
+	gotErr := o.reloadWorkerHistory(ctx, "c1", fallback)
+	if len(gotErr.Messages) != 1 || gotErr.Messages[0].Content != "fallback" {
+		t.Fatalf("reload failure should return fallback: %+v", gotErr.Messages)
+	}
+	if n := o.estimateEffectiveHistoryTokens(ctx, HistoryLoadInput{ConvID: "c1"}); n != 0 {
+		t.Fatalf("estimate failure should return 0, got %d", n)
+	}
+	// render 覆盖 tool_calls 分支
+	rendered := renderLLMMessagesForEstimate([]llm.Message{{
+		Role: "assistant", Content: "answer",
+		ToolCalls: []llm.ToolCall{{Function: llm.ToolCallFunction{Name: "toolA", Arguments: `{"k":1}`}}},
+	}})
+	if !strings.Contains(rendered, "toolA") || !strings.Contains(rendered, `{"k":1}`) {
+		t.Fatalf("render tool_calls wrong: %q", rendered)
+	}
+	// generateCompactionSummary：无 client 报错
+	if _, _, err := (&Orchestrator{}).generateCompactionSummary(ctx, compactionJob{}, nil, nil); err == nil || !strings.Contains(err.Error(), "summary client not configured") {
+		t.Fatalf("nil client error = %v", err)
+	}
+}

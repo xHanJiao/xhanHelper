@@ -525,3 +525,45 @@ func TestConversationIdle_ProcessNilDepsNoPanic(t *testing.T) {
 	defer cleanup()
 	(&CronRunner{delayedTaskRepo: repo}).processConversationIdleTasks(ctx)
 }
+
+func TestConversationIdle_FailureDoesNotOverwriteDebounce(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().Add(-time.Minute)
+
+	// 重试路径：处理期间被 debounce → ScheduleRetryIfUnchanged 不覆盖新 process_at
+	repo, cleanup := setupTestDelayedTaskRepo(t)
+	defer cleanup()
+	insertIdleTask(t, repo, "task-deb-retry", "u1", "c-deb", `{"conv_id":"c-deb"}`, 0, now)
+	debouncedAt := time.Now().Add(30 * time.Minute)
+	proc := &fakeIdleProcessor{fail: true, onCall: func(_, _ string) {
+		if err := repo.UpdateProcessAtAndMeta(ctx, "task-deb-retry", debouncedAt, `{"conv_id":"c-deb"}`); err != nil {
+			t.Errorf("simulate debounce: %v", err)
+		}
+	}}
+	cr := &CronRunner{delayedTaskRepo: repo, idleProcessor: proc}
+	cr.processConversationIdleTasks(ctx)
+	got, _ := repo.FindByID(ctx, "task-deb-retry")
+	if got == nil || got.Status != "pending" || got.RetryCount != 0 || !got.ProcessAt.Equal(debouncedAt) {
+		t.Fatalf("debounced task must keep new process_at and retry_count: %+v", got)
+	}
+
+	// 耗尽路径：处理期间被 debounce → 不 MarkFailed、不提前入队无痕销毁
+	repo2, cleanup2 := setupTestDelayedTaskRepo(t)
+	defer cleanup2()
+	insertIdleTask(t, repo2, "task-deb-failed", "u1", "c-deb2", `{"conv_id":"c-deb2"}`, 3, now)
+	fp := &fakePurger{ephemeral: true}
+	proc2 := &fakeIdleProcessor{fail: true, onCall: func(_, _ string) {
+		if err := repo2.UpdateProcessAtAndMeta(ctx, "task-deb-failed", debouncedAt, `{"conv_id":"c-deb2"}`); err != nil {
+			t.Errorf("simulate debounce: %v", err)
+		}
+	}}
+	cr2 := &CronRunner{delayedTaskRepo: repo2, idleProcessor: proc2, ephemeralPurger: fp}
+	cr2.processConversationIdleTasks(ctx)
+	got2, _ := repo2.FindByID(ctx, "task-deb-failed")
+	if got2 == nil || got2.Status != "pending" || !got2.ProcessAt.Equal(debouncedAt) {
+		t.Fatalf("debounced exhausted task must stay pending at debounced time: %+v", got2)
+	}
+	if fp.scheduleCalls != 0 {
+		t.Fatalf("debounced task must not schedule purge early, calls=%d", fp.scheduleCalls)
+	}
+}

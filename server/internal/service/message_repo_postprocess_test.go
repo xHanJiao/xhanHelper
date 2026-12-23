@@ -201,3 +201,28 @@ func TestMessageRepo_LatestAndPreviousCoords(t *testing.T) {
 		t.Fatal("PreviousUserMessageCoordsBefore closed db should error")
 	}
 }
+
+func TestMessageRepo_GetByIDsAnyStatusTxEmptyAndError(t *testing.T) {
+	repo, db := setupPostProcessMessageRepo(t)
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		got, err := repo.GetByIDsAnyStatusTx(tx, nil)
+		if err != nil || len(got) != 0 {
+			t.Fatalf("empty ids should return empty map: %+v err=%v", got, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Migrator().DropTable(&model.Message{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		_, err := repo.GetByIDsAnyStatusTx(tx, []string{"m1"})
+		if err == nil || !strings.Contains(err.Error(), "get messages by ids any status (tx)") {
+			t.Fatalf("query error = %v", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}

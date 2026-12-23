@@ -563,7 +563,7 @@ func truncateRunes(s string, n int) string {
 
 // RunStartupMigration 启动时异步迁移旧画像：对 facts 表为空但旧表有数据的用户，
 // 用专用 prompt 全量拆分旧值写入 facts 表。幂等（HasActive 已迁则跳过），
-// 失败只打日志不阻塞（下次启动或 session_end legacy 兜底重试）。
+// 失败只打日志不阻塞（下次启动重试；空闲任务 profile_extract 的 legacy 分支也会走拆分提取）。
 // 单用户场景配置开关控制，迁移完成后可关闭。
 func (w *UserProfileWorker) RunStartupMigration(ctx context.Context) {
 	if w.userRepo == nil {

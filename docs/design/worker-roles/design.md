@@ -1,6 +1,6 @@
 # Worker 角色与可配置能力（只读工具面 / 预算参数化 / DB 角色）
 
-> 2026-12-23 · 状态：**已实现（待代码评审/测试）**（设计评审记录见 `docs/code-review/worker-roles/2026-12-23.md`）
+> 2026-12-23 · 状态：**已实现并通过代码评审与测试（待部署/真机验收）**（设计评审记录见 `docs/code-review/worker-roles/2026-12-23.md`）
 > 关联：`docs/design/worker-subagent/design.md`、`docs/design/tool-capability-catalog/design.md`、`docs/design/main-loop-list-tools/design.md`、`docs/design/worker-thinking-compaction/design.md`
 > 数据依据：2026-11-01 ~ 2026-12-21 本地 dump（344 个主会话 / 179 个子会话）中提炼的 worker 任务族：联网调研（~58%）、文档/灵阅生成（~17%）、台账/看板/手账维护（~15%）、本地文件调查与检索回忆（~7%）；预算决算类会话约 8 个、主循环 `bookkeeping` 调用 841 次。
 

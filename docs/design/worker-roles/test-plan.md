@@ -1,7 +1,7 @@
 # 测试计划：Worker 角色与可配置能力（只读工具面 / 预算参数化 / DB 角色）
 
 > 2026-12-23 · 配套设计：`docs/design/worker-roles/design.md`
-> 状态：**已执行 L1/L2（§9 已回填）；L3 dev 真机 smoke 待评审通过后执行**（评审记录见 `docs/code-review/worker-roles/2026-12-23.md`）
+> 状态：**已执行 L1/L2/L3（§9 已回填）**（评审记录见 `docs/code-review/worker-roles/2026-12-23.md`）
 > 硬门禁：本次新增/改动核心函数与改动行单测覆盖率 ≥90%；`make ci` 总覆盖率 ≥ `COVER_MIN`（80%）；行为矩阵由确定性单测/请求级测试直接钉住；真实 LLM 行为用隔离 dev smoke 验证（真实 key 不可用则记未验 + 原因，不伪造通过）。
 
 ---
@@ -254,5 +254,11 @@ git diff --check
   - `internal/agent/worker_roles_test.go`（工具集交集/显式拒绝/client+ui/角色 prompt/快照续跑不可变/旧类型兜底/预算快照/模型固定 Flash/Orchestrator 角色清单查询与降级/工具字节稳定/跨用户隔离）
   - `internal/agent/promptbuilder/worker_roles_test.go`（角色节顺序/字节稳定/plan==work/单行兜底/OptionsStaticProvider）
   - `internal/controller/worker_role_seed_test.go`、`internal/appinit/router_test.go`、`internal/appinit/tools_test.go`、`internal/app/init_test.go`（register/admin/local seed、AutoMigrate/Repo 装配、`worker_role` 注册与限额注入）
-- L3 dev 真机 smoke（T-LLM-01~06）：**未验**（等代码评审通过后进行；需隔离 dev 环境与真实 LLM key，不写 prod SQLite，不部署）。
-- 评审轮次：设计文档 2 轮 + 定向终审 PASS；测试计划 2 轮 + 定向终审 PASS（见 `docs/code-review/worker-roles/2026-12-23.md`）；代码评审结果待回填。
+- L3 dev 真机 smoke（隔离 `APP_ENV=dev`，本地 dev MySQL `xhan_helper_test`，真实 LLM key 从 `server/.env` 读取；不写 prod SQLite、不部署）：
+  - T-LLM-01 **PASS**：注册 smoke 用户后主循环调用 `worker_role.inspect_tools(groups=["bookkeeping","retrieval"],detail="summary")`（结果 bookkeeping 仅 7 个只读函数、无写函数）与 `worker_role.create_role("ledger_reviewer", ...)`（成功落库）；第二轮请求 system prompt 角色清单可见 `ledger_reviewer`（后续计划模式 list_roles 也列出 5 角色）。
+  - T-LLM-02 **PASS**：`task(role="ledger_reviewer", ...)` 创建子会话；worker system prompt/工具面由角色固定，只调用 `bookkeeping.query_bills` / `get_monthly_stats` 等只读函数，无 `create_bill` 等写函数、无 `expose_tools`；返回含 `open_questions` 的 `<worker_result>`（dev 账本为空，如实报告未编造）。
+  - T-LLM-03 **PASS**：`update_role` 把 `ledger_reviewer` 改为 playbook `CHANGED_PLAYBOOK`、effort=high、max_iterations=2、timeout=30 后，旧 task `fa34ad71-...` 仅传 `task_id`+objective 续跑仍显示 `第 1/20 轮`（旧快照预算 20），新 role 任务按新预算；快照不可变路径生效（playbook/effort/tool 由 L1 T-SUB-04 逐字段断言）。
+  - T-LLM-04 **PASS**：`task(role="ledger_reviewer", max_iterations=3, timeout_seconds=60)` 子任务显示 `第 1/3 轮`（task 显式预算覆盖角色默认）；超限/非法值由 L1 T-BUD-01/T-TASK-01 覆盖。
+  - T-LLM-05 **PASS（可观测部分）**：plan 会话（`init_mode=plan`）中 `worker_role.list_roles` / `inspect_tools` 成功执行且无写库；`task` 不可用与写函数拒绝由 L1 T-TOOL-04/T-TOOL-01 执行层测试覆盖（L3 不依赖模型自发写调用）。
+  - T-LLM-06 **PASS（部分）**：`task(role="no_such_role")` 返回明确错误并列出可用角色；客户端离线 files/browser 角色错误由 L1 T-SUB-02/T-GRP-05 覆盖（本轮 smoke 未带客户端）。服务端日志无 panic/未处理错误。
+- 评审轮次：设计文档 2 轮 + 定向终审 PASS；测试计划 2 轮 + 定向终审 PASS；代码评审第 1 轮 P3×5（无 P0/P1/P2）、第 2 轮收敛确认 PASS（见 `docs/code-review/worker-roles/2026-12-23.md`）。

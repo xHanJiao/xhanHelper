@@ -216,3 +216,54 @@ func TestAnchorCost_NullableMetaAndConvColumns(t *testing.T) {
 		t.Errorf("NULL 列应降级为空串: %+v", res.Groups)
 	}
 }
+
+func TestAnchorCost_TieBreakOrder(t *testing.T) {
+	db := newCostTestDB(t)
+	repo := NewLlmCostRepo(db)
+	at := time.Date(2026, 8, 10, 10, 0, 0, 0, config.BJ)
+	rows := []model.LlmCostDetail{
+		{Date: "2026-08-10", AnchorMsgID: "m-tie", Category: "tool", SubCategory: "reminder_gen", ConvID: "b", Model: "flash", CreatedAt: at,
+			PromptCacheHitTokens: 100_000, PromptTokens: 100_000, TotalTokens: 100_000},
+		{Date: "2026-08-10", AnchorMsgID: "m-tie", Category: "main_chat", SubCategory: "verify", ConvID: "z", Model: "flash", CreatedAt: at,
+			PromptCacheHitTokens: 100_000, PromptTokens: 100_000, TotalTokens: 100_000},
+		{Date: "2026-08-10", AnchorMsgID: "m-tie", Category: "main_chat", SubCategory: "verify", ConvID: "a", Model: "flash", CreatedAt: at,
+			PromptCacheHitTokens: 100_000, PromptTokens: 100_000, TotalTokens: 100_000},
+		{Date: "2026-08-10", AnchorMsgID: "m-tie", Category: "main_chat", SubCategory: "re_act_loop", ConvID: "m", Model: "flash", CreatedAt: at,
+			PromptCacheHitTokens: 100_000, PromptTokens: 100_000, TotalTokens: 100_000},
+	}
+	if err := db.Create(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	prices := []model.LlmModelPrice{{Model: "flash", EffectiveDate: "2026-08-01", PriceHit: 1, PriceHitOff: 1}}
+	res, err := repo.AnchorCost(context.Background(), "m-tie", prices)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []struct{ cat, sub, conv string }{
+		{"main_chat", "re_act_loop", "m"},
+		{"main_chat", "verify", "a"},
+		{"main_chat", "verify", "z"},
+		{"tool", "reminder_gen", "b"},
+	}
+	if len(res.Groups) != len(want) {
+		t.Fatalf("Groups len = %d, want %d: %+v", len(res.Groups), len(want), res.Groups)
+	}
+	for i, w := range want {
+		g := res.Groups[i]
+		if g.Category != w.cat || g.SubCategory != w.sub || g.ConvID != w.conv {
+			t.Errorf("Groups[%d] = (%s,%s,%s), want (%s,%s,%s)", i, g.Category, g.SubCategory, g.ConvID, w.cat, w.sub, w.conv)
+		}
+	}
+}
+
+func TestAnchorCost_ScanErrorWrapped(t *testing.T) {
+	db := newCostTestDB(t)
+	repo := NewLlmCostRepo(db)
+	if err := db.Migrator().DropTable(&model.LlmCostDetail{}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := repo.AnchorCost(context.Background(), "m-any", nil)
+	if err == nil || !strings.Contains(err.Error(), "anchor cost:") {
+		t.Fatalf("err = %v, want wrapped with 'anchor cost:'", err)
+	}
+}

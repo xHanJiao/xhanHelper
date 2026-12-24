@@ -2,6 +2,7 @@ package tool
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -92,14 +93,21 @@ var WorkerGroupMetas = map[string]WorkerGroupMeta{
 }
 
 // WorkerGroupServerFuncWhitelist 返回所选组对某 server 工具的组级函数白名单（nil = 全量）。
+// 白名单只作用于真正包含该工具的组：不包含该工具的白名单组跳过，避免不同组组合时误杀。
 // 多组都限制时取交集（顺序按首个限制组）；供 worker toolset 构建与角色校验共用。
-func WorkerGroupServerFuncWhitelist(groups []string, toolName string) []string {
+func WorkerGroupServerFuncWhitelist(reg *Registry, groups []string, toolName string) []string {
+	if reg == nil {
+		panic("[tool] nil Registry in WorkerGroupServerFuncWhitelist (wiring bug)")
+	}
 	var out []string
 	restricted := false
 	for _, g := range groups {
 		meta, ok := WorkerGroupMetas[g]
 		if !ok || meta.ServerFuncWhitelist == nil {
 			continue
+		}
+		if !slices.Contains(reg.WorkerToolsForGroups([]string{g}), toolName) {
+			continue // 该工具不属于这个白名单组，由它所属的组决定
 		}
 		allow, ok := meta.ServerFuncWhitelist[toolName]
 		if !ok {

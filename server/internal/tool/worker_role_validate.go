@@ -63,7 +63,7 @@ func ValidateRoleTooling(reg *Registry, groups []string, whitelist map[string][]
 			for _, f := range t.Functions() {
 				defined[f.Name] = true
 			}
-			base := WorkerGroupServerFuncWhitelist(normGroups, key)
+			base := WorkerGroupServerFuncWhitelist(reg, normGroups, key)
 			baseSet := make(map[string]bool, len(base))
 			for _, fn := range base {
 				baseSet[fn] = true

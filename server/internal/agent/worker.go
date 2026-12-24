@@ -224,7 +224,7 @@ func buildWorkerToolset(groups []string, roleWhitelist map[string][]string, clie
 	effectiveServer := make(map[string][]string) // non-nil = 仅这些函数
 	deniedServer := make(map[string]bool)
 	for _, n := range groupServerTools {
-		base := tool.WorkerGroupServerFuncWhitelist(groups, n)
+		base := tool.WorkerGroupServerFuncWhitelist(registry, groups, n)
 		role, hasRole := roleWhitelist[n]
 		baseAllowed := func() []string { return base }
 		switch {

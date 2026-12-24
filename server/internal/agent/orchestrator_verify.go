@@ -126,7 +126,7 @@ func (o *Orchestrator) verifyAndMaybeRetry(
 
 	feedback := o.buildVerifyFeedback(vr)
 	o.saveVerifyFeedback(ctx, req.ConversationID, req.UserID, feedback, systemPrompt, verifyInstructions+"\n\n"+verifyPrompt)
-	state.msgs = append(state.msgs, llm.Message{Role: "assistant", Content: msg.Content})
+	state.msgs = append(state.msgs, llm.Message{Role: "assistant", Content: msg.Content, ReasoningContent: msg.ReasoningContent, EncryptedContent: msg.EncryptedContent})
 	state.msgs = append(state.msgs, llm.Message{
 		Role:    "user",
 		Content: feedback,

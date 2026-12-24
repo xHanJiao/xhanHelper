@@ -16,19 +16,20 @@ enum ForkRewindCore {
     static let toastForkOK = "已分叉到新会话"
     static let toastRewindOK = "已回退到此消息"
 
-    /// 分叉标题：源标题为空用「新对话」；先按 (200 - 后缀字符数) 截源标题再拼后缀。
+    /// 分叉标题：源标题为空用「新对话」；按 unicode scalar（后端 rune 口径）截断再拼后缀。
     static func forkTitle(sourceTitle: String?) -> String {
         let trimmed = (sourceTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let source = trimmed.isEmpty ? "新对话" : trimmed
-        let limit = maxTitleRunes - forkSuffix.count
-        return String(source.prefix(max(0, limit))) + forkSuffix
+        let limit = max(0, maxTitleRunes - forkSuffix.unicodeScalars.count)
+        return String(source.unicodeScalars.prefix(limit)) + forkSuffix
     }
 
-    /// 临时/本地消息 ID 不可作为边界（纯数字时间戳 / local- / pending- / temp-）。
+    /// 临时/本地消息 ID 不可作为边界（纯数字、__streaming__、local_/local-/pending-/temp-/voice-）。
     static func isRealMessageID(_ id: String?) -> Bool {
         guard let raw = id?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return false }
         if raw.allSatisfy({ $0.isNumber }) { return false }
-        return !(raw.hasPrefix("local-") || raw.hasPrefix("pending-") || raw.hasPrefix("temp-"))
+        let blockedPrefixes = ["local_", "local-", "pending-", "temp-", "voice-", "__streaming__"]
+        return !blockedPrefixes.contains { raw.hasPrefix($0) }
     }
 
     struct MenuState: Equatable {
@@ -43,12 +44,11 @@ enum ForkRewindCore {
         id: String?,
         isHistory: Bool,
         isEphemeral: Bool,
-        isArchived: Bool,
         isTurnActive: Bool,
         isCompacting: Bool,
         isBusy: Bool
     ) -> MenuState {
-        guard role == "user", isHistory, !isArchived, isRealMessageID(id) else {
+        guard role == "user", isHistory, isRealMessageID(id) else {
             return MenuState(showFork: false, showRewind: false, disabled: false)
         }
         let disabled = isTurnActive || isCompacting || isBusy

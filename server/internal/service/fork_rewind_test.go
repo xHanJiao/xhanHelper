@@ -37,7 +37,7 @@ func setupFR(t *testing.T) *frFixture {
 		&model.ConversationCompaction{}, &model.ConversationPlan{},
 		&model.PostProcessState{}, &model.Artifact{}, &model.RawContent{},
 		&model.ConversationSummary{}, &model.MessageShare{}, &model.Reminder{},
-		&model.ContentVersion{}, &model.DelayedTask{},
+		&model.ContentVersion{}, &model.DelayedTask{}, &model.LlmCostDetail{},
 	); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -243,6 +243,16 @@ func TestForkConversation_CopiesVisiblePrefixAndMatrix(t *testing.T) {
 		if err := f.db.Create(&e).Error; err != nil {
 			t.Fatal(err)
 		}
+	}
+
+	// 源附带 raw_contents / 费用行：fork 不复制到子会话，也不改动源行。
+	if err := f.db.Create(&model.RawContent{ID: "raw-src", UserID: "u1", MimeType: "text/plain", Content: "full", SizeBytes: 4,
+		RefType: model.RawContentRefConversation, RefID: "src", CreatedAt: base.Add(time.Second)}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.Create(&model.LlmCostDetail{Date: "2026-12-24", UserID: "u1", Category: "main_chat", SubCategory: "",
+		Model: "m", ConvID: "src", PromptTokens: 10, TotalTokens: 10, Status: "ok", CreatedAt: base.Add(time.Second)}).Error; err != nil {
+		t.Fatal(err)
 	}
 
 	// 源会话的附属行（plans/reminders/summaries/shares/artifacts/worker 子会话）不得被 fork 复制
@@ -454,6 +464,14 @@ func TestForkConversation_CopiesVisiblePrefixAndMatrix(t *testing.T) {
 	f.db.Model(&model.DelayedTask{}).Count(&taskCount)
 	if taskCount != 0 {
 		t.Fatalf("fork must not create delayed tasks: %d", taskCount)
+	}
+	var childRaw, srcRaw, childCost, srcCost int64
+	f.db.Model(&model.RawContent{}).Where("user_id = ? AND ref_type = ? AND ref_id = ?", "u1", model.RawContentRefConversation, conv.ID).Count(&childRaw)
+	f.db.Model(&model.RawContent{}).Where("user_id = ? AND ref_type = ? AND ref_id = ?", "u1", model.RawContentRefConversation, "src").Count(&srcRaw)
+	f.db.Model(&model.LlmCostDetail{}).Where("conv_id = ?", conv.ID).Count(&childCost)
+	f.db.Model(&model.LlmCostDetail{}).Where("conv_id = ?", "src").Count(&srcCost)
+	if childRaw != 0 || childCost != 0 || srcRaw != 1 || srcCost != 1 {
+		t.Fatalf("fork raw_contents/cost isolation wrong: childRaw=%d childCost=%d srcRaw=%d srcCost=%d", childRaw, childCost, srcRaw, srcCost)
 	}
 
 	// 源会话与源消息不变
@@ -694,7 +712,8 @@ func TestForkConversation_CompactionCopy(t *testing.T) {
 		t.Fatalf("should skip broken compaction and copy next legal one: %+v", c2Comps)
 	}
 
-	// 边界早于 compaction through（不复制）与 through=status2（不复制）。
+	// 边界早于 through（不复制）；latest 合法行 through=status2 且坐标 ≤ 边界 → 映射缺失跳过（不复制）。
+	// c3a：边界 c3m1 早于 through（c3-keep through c3m2、c3-del through c3del）→ 不复制。
 	f.seedConv(model.Conversation{ID: "c3", UserID: "u1", Title: "c3", Extra: "{}"})
 	f.seedMsg(model.Message{ID: "c3m1", ConversationID: "c3", UserID: "u1", Role: "user", Content: "1", CreatedAt: base})
 	f.seedMsg(model.Message{ID: "c3m2", ConversationID: "c3", UserID: "u1", Role: "assistant", Content: "2", CreatedAt: base.Add(time.Second)})
@@ -710,6 +729,25 @@ func TestForkConversation_CompactionCopy(t *testing.T) {
 	f.db.Where("conversation_id = ?", c3.ID).Find(&c3Comps)
 	if len(c3Comps) != 0 {
 		t.Fatalf("compaction beyond boundary or through=deleted must not be copied: %+v", c3Comps)
+	}
+
+	// c3b：边界晚于 through，但最新合法 compaction 的 through=status2（≤ 边界、未复制）→ 映射缺失跳过。
+	f.seedConv(model.Conversation{ID: "c3b", UserID: "u1", Title: "c3b", Extra: "{}"})
+	f.seedMsg(model.Message{ID: "c3bm1", ConversationID: "c3b", UserID: "u1", Role: "user", Content: "1", CreatedAt: base})
+	f.seedMsg(model.Message{ID: "c3bm2", ConversationID: "c3b", UserID: "u1", Role: "assistant", Content: "2", CreatedAt: base.Add(time.Second)})
+	f.seedMsg(model.Message{ID: "c3bm3", ConversationID: "c3b", UserID: "u1", Role: "user", Content: "3", CreatedAt: base.Add(2 * time.Second)})
+	f.seedMsg(model.Message{ID: "c3bdel", ConversationID: "c3b", UserID: "u1", Role: "assistant", Content: "4", Status: model.MsgStatusDeleted, CreatedAt: base.Add(2500 * time.Millisecond)})
+	f.seedMsg(model.Message{ID: "c3bm4", ConversationID: "c3b", UserID: "u1", Role: "user", Content: "5", CreatedAt: base.Add(4 * time.Second)})
+	f.db.Create(&model.ConversationCompaction{ID: "c3b-del", ConversationID: "c3b", Summary: "del", ThroughMsgID: "c3bdel", TriggerMode: "auto", Model: "m", CreatedAt: base.Add(3 * time.Second)})
+	f.db.Create(&model.ConversationCompaction{ID: "c3b-keep", ConversationID: "c3b", Summary: "m2", ThroughMsgID: "c3bm2", TriggerMode: "auto", Model: "m", CreatedAt: base})
+	c3b, err := f.convRepo.ForkConversation(f.ctx, ForkInput{UserID: "u1", ConversationID: "c3b", MessageID: "c3bm4"})
+	if err != nil {
+		t.Fatalf("fork c3b: %v", err)
+	}
+	var c3bComps []model.ConversationCompaction
+	f.db.Where("conversation_id = ?", c3b.ID).Find(&c3bComps)
+	if len(c3bComps) != 0 {
+		t.Fatalf("latest valid compaction whose through is status=2 within boundary must skip copy: %+v", c3bComps)
 	}
 
 	// keep_from 未被复制（边界之外）→ 跳过该 compaction。

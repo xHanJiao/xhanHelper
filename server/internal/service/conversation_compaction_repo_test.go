@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -101,9 +102,19 @@ func TestConversationCompactionRepo_CreateIfConversationActive(t *testing.T) {
 	if err != nil || ok {
 		t.Fatalf("missing conv should not insert: ok=%v err=%v", ok, err)
 	}
+	keep := "m"
+	ok, err = repo.CreateIfConversationActive(ctx, &model.ConversationCompaction{ConversationID: "active", Summary: "s-keep", ThroughMsgID: "m", KeepFromMsgID: &keep, TriggerMode: "auto", Model: "m"})
+	if err != nil || !ok {
+		t.Fatalf("valid keep_from should insert: ok=%v err=%v", ok, err)
+	}
+	missingKeep := "missing-keep"
+	ok, err = repo.CreateIfConversationActive(ctx, &model.ConversationCompaction{ConversationID: "active", Summary: "s-bad-keep", ThroughMsgID: "m", KeepFromMsgID: &missingKeep, TriggerMode: "auto", Model: "m"})
+	if ok || !errors.Is(err, ErrCompactionBoundaryStale) {
+		t.Fatalf("missing keep_from should be stale: ok=%v err=%v", ok, err)
+	}
 	var count int64
 	db.Model(&model.ConversationCompaction{}).Count(&count)
-	if count != 1 {
-		t.Fatalf("expected exactly 1 row, got %d", count)
+	if count != 2 {
+		t.Fatalf("expected exactly 2 rows, got %d", count)
 	}
 }

@@ -108,6 +108,35 @@ final class LocalToolResultStoreTests: XCTestCase {
         XCTAssertEqual(entries.first?.payload, data("D"))
     }
 
+    func testPruneAfterRewindRemovesHiddenTailArtifacts() async throws {
+        let store = LocalToolResultStore(baseURL: dir)
+        try await store.upsert(type: .chart, payload: data("keep1"), id: "card-keep-1",
+                               createdAt: "2026-09-19T10:00:00Z", conversationId: "c1", anchorUserID: "u1")
+        try await store.upsert(type: .chart, payload: data("hide1"), id: "card-hide-anchor",
+                               createdAt: "2026-09-19T10:06:00Z", conversationId: "c1", anchorUserID: "u2")
+        try await store.upsert(type: .chart, payload: data("hide2"), id: "card-hidden-id",
+                               createdAt: "2026-09-19T10:00:00Z", conversationId: "c1", anchorUserID: "u1")
+        try await store.upsert(type: .chart, payload: data("hidenil"), id: "card-hide-legacy",
+                               createdAt: "2026-09-19T10:05:00Z", conversationId: "c1")
+        try await store.upsert(type: .chart, payload: data("keepnil"), id: "card-keep-legacy",
+                               createdAt: "2026-09-19T09:59:00Z", conversationId: "c1")
+        try await store.upsert(type: .chart, payload: data("keep2"), id: "card-keep-2",
+                               createdAt: "2026-09-19T10:07:00Z", conversationId: "c1", anchorUserID: "u3")
+
+        let removed = try await store.pruneAfterRewind(
+            conversationId: "c1",
+            hiddenIDs: ["u2", "card-hidden-id"],
+            hiddenSince: "2026-09-19T10:05:00Z"
+        )
+        XCTAssertEqual(removed, 3)
+        let entries = try await store.allEntries(for: "c1")
+        XCTAssertEqual(Set(entries.map(\.id)), ["card-keep-1", "card-keep-legacy", "card-keep-2"])
+        // 持久化也删除（新实例读回一致）
+        let reader = LocalToolResultStore(baseURL: dir)
+        let reloaded = try await reader.allEntries(for: "c1")
+        XCTAssertEqual(Set(reloaded.map(\.id)), ["card-keep-1", "card-keep-legacy", "card-keep-2"])
+    }
+
     func testRemoveConversationWipesDiskAndCache() async throws {
         let store = LocalToolResultStore(baseURL: dir)
         try await store.upsert(type: .chart, payload: data("A"), id: "m1", createdAt: "2026-09-19T10:00:00Z", conversationId: "")

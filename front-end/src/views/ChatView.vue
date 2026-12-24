@@ -102,7 +102,9 @@ import {
   TOAST_REWIND_OK,
   createComposerStash,
   chatPath,
+  disposeComposerStash,
   forkTitle,
+  isRealMessageId,
   restoreComposerStash
 } from '@/utils/forkRewind'
 import { useAuthStore } from '@/stores/auth'
@@ -579,7 +581,8 @@ async function handleSelectAgent(agentId) {
 }
 
 const currentConversation = computed(() => convs.list.find(c => c.id === chat.conversationId) || null)
-const currentIsEphemeral = computed(() => currentConversation.value?.ephemeral === true)
+// 无痕态优先取 messages-v2 响应（list 只加载前 50 条，深链/旧会话可能不在里面）。
+const currentIsEphemeral = computed(() => chat.isEphemeral || currentConversation.value?.ephemeral === true)
 
 const currentAgentName = computed(() => {
   const conv = convs.list.find(c => c.id === chat.conversationId)
@@ -622,6 +625,8 @@ function isStale(seq, convId) {
 
 async function loadHistory(convId, direction = 'before', cursor = null) {
   if (!convId) return false
+  // 入口先校验会话匹配再自增序号：已切走的旧调用不能顶掉当前会话在途的 loadSeq。
+  if (convId !== chat.conversationId) return false
   const seq = ++loadSeq
   isLoadingHistory.value = true
   try {
@@ -634,6 +639,7 @@ async function loadHistory(convId, direction = 'before', cursor = null) {
     // chat.reset()），那种情况不会自增 loadSeq，只靠 seq 拦不住在途请求写回旧会话消息。
     if (isStale(seq, convId)) return false
     if (res) {
+      chat.isEphemeral = res.ephemeral === true
       const msgs = (res.messages || []).flatMap(normalizeMessage)
       if (direction === 'before' && cursor) {
         const scrollContainer = messagesContainerRef.value
@@ -1051,6 +1057,7 @@ onBeforeUnmount(() => {
   cancelPushToTalk()
   cancelVoice()
   stopSpeaking()
+  for (const cid of [...stashedComposer.keys()]) releaseStashedComposer(cid)
   chat.clearPendingSends()
   if (chat.isStreaming) cancel()
 })
@@ -1172,44 +1179,68 @@ function clearPendingWithNotice() {
 const messageActionBusy = ref(false)
 const showRewindConfirm = ref(false)
 const rewindTarget = ref(null)
+const rewindOpenConvId = ref(null)
 // 分叉离开源会话时暂存源会话未发内容；回到源会话时恢复（新会话保持空输入）。
 const stashedComposer = new Map()
 
-function stashComposer(convId) {
-  if (!convId) return
-  const stash = createComposerStash({
-    text: inputValue.value,
-    images: draftImages.value,
-    pendingSends: chat.pendingSends,
-    queuePaused: chat.queuePaused
-  })
-  if (stash) stashedComposer.set(convId, stash)
+function releaseStashedComposer(convId) {
+  const st = stashedComposer.get(convId)
+  if (!st) return
+  stashedComposer.delete(convId)
+  disposeComposerStash(st, (preview) => URL.revokeObjectURL(preview))
+  // 移除尚未开始上传的排队项；进行中的上传继续更新同一 reactive item 状态，供恢复后使用。
+  for (const item of st.images) {
+    const idx = uploadQueue.indexOf(item)
+    if (idx >= 0) uploadQueue.splice(idx, 1)
+  }
 }
 
 function restoreStashedComposer(convId) {
   const st = restoreComposerStash(stashedComposer.get(convId))
   if (!st) return
+  // 只在当前输入为空时恢复，避免覆盖用户切回前刚输入的内容。
+  if (inputValue.value || draftImages.value.length) return
   stashedComposer.delete(convId)
   inputValue.value = st.text
   draftImages.value = st.images
   if (st.pendingSends.length) {
     chat.pendingSends = st.pendingSends
     chat.queuePaused = st.queuePaused
+    if (!chat.isStreaming && !chat.error && !chat.queuePaused) {
+      nextTick(() => {
+        if (chat.conversationId === convId && !chat.isStreaming && !chat.error) drainQueue()
+      })
+    }
   }
 }
 
 async function handleForkMessage(message) {
-  if (messageActionBusy.value || chat.isStreaming || !message?.id) return
+  if (messageActionBusy.value || chat.isStreaming || !isRealMessageId(message?.id)) return
   const convId = chat.conversationId
   if (!convId) return
   const conv = convs.list.find(c => c.id === convId)
-  if (conv?.ephemeral) return
+  if (conv?.ephemeral || chat.isEphemeral) return
+  const title = conv?.title ? forkTitle(conv.title) : undefined
+  // await 前快照源会话输入，避免在途切到其它会话后误清/误存当前输入。
+  const stash = createComposerStash({
+    text: inputValue.value,
+    images: draftImages.value,
+    pendingSends: chat.pendingSends,
+    queuePaused: chat.queuePaused
+  })
   messageActionBusy.value = true
   try {
-    const newConv = await convs.fork(convId, message.id, forkTitle(conv?.title || ''))
-    stashComposer(convId)
-    inputValue.value = ''
-    draftImages.value = []
+    const newConv = await convs.fork(convId, message.id, title)
+    if (stash) {
+      releaseStashedComposer(convId)
+      stashedComposer.set(convId, stash)
+    }
+    if (chat.conversationId === convId) {
+      inputValue.value = ''
+      // 图片所有权随 stash 移交：不 revoke preview、不清 uploadQueue，恢复后仍可用。
+      draftImages.value = []
+      chat.clearPendingSends()
+    }
     nMessage.success(TOAST_FORK_OK)
     await router.push(chatPath(newConv.id))
   } catch (e) {
@@ -1221,7 +1252,8 @@ async function handleForkMessage(message) {
 }
 
 function handleRewindMessage(message) {
-  if (messageActionBusy.value || chat.isStreaming || !message?.id || !chat.conversationId) return
+  if (messageActionBusy.value || chat.isStreaming || !isRealMessageId(message?.id) || !chat.conversationId) return
+  rewindOpenConvId.value = chat.conversationId
   rewindTarget.value = message
   showRewindConfirm.value = true
 }
@@ -1229,23 +1261,29 @@ function handleRewindMessage(message) {
 function cancelRewindConfirm() {
   showRewindConfirm.value = false
   rewindTarget.value = null
+  rewindOpenConvId.value = null
 }
 
 async function confirmRewind() {
   const target = rewindTarget.value
   const convId = chat.conversationId
+  const openConvId = rewindOpenConvId.value
   showRewindConfirm.value = false
-  if (!target || !convId || messageActionBusy.value) {
+  if (!target || !convId || convId !== openConvId || chat.isStreaming || messageActionBusy.value) {
     rewindTarget.value = null
+    rewindOpenConvId.value = null
     return
   }
   messageActionBusy.value = true
   try {
     await convs.rewind(convId, target.id)
+    // 在途切走会话：不回写/不重载旧会话（loadHistory 入口也会拦截旧会话）。
+    if (chat.conversationId !== convId) return
     chat.resetAfterRewind()
     stickToBottom = true
     lastScrollTop = 0
     const ok = await loadHistory(convId)
+    if (chat.conversationId !== convId) return
     await nextTick()
     requestAnimationFrame(() => pinToBottom())
     if (ok) nMessage.success(TOAST_REWIND_OK)
@@ -1255,8 +1293,14 @@ async function confirmRewind() {
   } finally {
     messageActionBusy.value = false
     rewindTarget.value = null
+    rewindOpenConvId.value = null
   }
 }
+
+// 路由切走后关闭残留确认框，避免对旧会话提交。
+watch(() => route.params.id, () => {
+  if (showRewindConfirm.value) cancelRewindConfirm()
+})
 
 function resumePending() {
   if (chat.isStreaming) return
@@ -1282,6 +1326,8 @@ watch(() => chat.isStreaming, (streaming) => {
 })
 
 async function handleSend() {
+  // fork/rewind 请求/确认框在途时冻结发送，避免切会话或重载历史中途又起新一轮。
+  if (messageActionBusy.value || showRewindConfirm.value) return
   const outgoing = collectOutgoing()
   if (!outgoing) return
   // 手机屏幕小：发完就把输入卡收起来、退掉键盘，把整屏还给对话流（重新点「发消息」再展开）。
@@ -1365,6 +1411,7 @@ async function takeVoiceImages({ wait = false } = {}) {
 
 // 连续对话：一条判停分句 = 一轮。上一轮还在跑就先停本地流，避免两个 loop 交叉写库。
 async function submitVoiceSentence(text) {
+  if (messageActionBusy.value || showRewindConfirm.value) return
   const content = String(text || '').trim()
   if (!content) return
   // 语音轮要立刻接一轮：先挂起自动出队，别让排队消息抢在它前面（见 drainQueue 的说明）
@@ -1402,6 +1449,7 @@ async function submitVoiceSentence(text) {
 
 // 长按说话：一次松手 = 一轮。与连续档的区别是**不挂 TTS 回调**，回复只进气泡不朗读。
 async function submitHoldSentence(text) {
+  if (messageActionBusy.value || showRewindConfirm.value) return
   const content = String(text || '').trim()
   if (!content) return
   // 同连续档：先挂起自动出队，语音轮自己占这一轮

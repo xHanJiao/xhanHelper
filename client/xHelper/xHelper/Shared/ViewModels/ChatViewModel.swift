@@ -920,6 +920,8 @@ class ChatViewModel: ObservableObject {
     private var voiceObserver: AnyCancellable?
     /// 草稿落盘的防抖订阅（见 DraftAutosaveStore）
     private var draftAutosave: AnyCancellable?
+    /// 分叉切会话时程序化清空草稿：吞掉这次空串落盘（按源会话 key 匹配），避免覆盖刚 flush 的源草稿。
+    private var suppressDraftSaveFor: String?
 
     init(apiClient: APIClient) {
         self.apiClient = apiClient
@@ -939,7 +941,14 @@ class ChatViewModel: ObservableObject {
             }
             .removeDuplicates { $0 == $1 }
             .debounce(for: .milliseconds(400), scheduler: DispatchQueue.main)
-            .sink { item in
+            .sink { [weak self] item in
+                if let skip = self?.suppressDraftSaveFor, item.key == skip, item.text.isEmpty {
+                    self?.suppressDraftSaveFor = nil
+                    return
+                }
+                if self?.suppressDraftSaveFor == item.key {
+                    self?.suppressDraftSaveFor = nil
+                }
                 if !DraftAutosaveStore.save(item.text, for: item.key) {
                     LogBuffer.shared.warning("DraftAutosaveStore: 草稿超过长度上限，未保存 key=\(item.key)")
                 }
@@ -964,6 +973,20 @@ class ChatViewModel: ObservableObject {
     func flushDraft() {
         if !DraftAutosaveStore.save(draftText, for: draftKey) {
             LogBuffer.shared.warning("DraftAutosaveStore: 草稿超过长度上限，未保存 key=\(draftKey)")
+        }
+    }
+
+    /// fork 成功切到新会话前调用：先把源草稿落盘到源会话键，再清空内存草稿且不让这次空串覆盖源草稿。
+    func discardDraftAfterFork() {
+        let sourceKey = draftKey
+        flushDraft()
+        suppressDraftSaveFor = sourceKey
+        draftText = ""
+        draftAttachments = []
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            if self?.suppressDraftSaveFor == sourceKey {
+                self?.suppressDraftSaveFor = nil
+            }
         }
     }
 
@@ -1094,6 +1117,7 @@ class ChatViewModel: ObservableObject {
         defer { isMessageActionBusy = false }
         do {
             _ = try await apiClient.rewindConversation(conversationId: cid, messageId: message.id)
+            await pruneLocalToolResultsForRewind(conversationId: cid, targetMessageID: message.id)
             clearPendingQueue()
             errorMessage = nil
             planGoal = ""
@@ -1237,6 +1261,7 @@ class ChatViewModel: ObservableObject {
 
     /// 发送草稿：有正在进行的轮次先入队；空闲时立刻出乐观气泡。压缩上下文期间禁发（不排队、保留草稿）。
     func sendDraft(baseURL: String, token: String, agentId: String?) {
+        if isMessageActionBusy { return }
         if isCompacting {
             ToastCenter.shared.show("正在压缩上下文…")
             return
@@ -1625,6 +1650,7 @@ class ChatViewModel: ObservableObject {
     }
 
     func sendMessage(_ text: String, baseURL: String, token: String, agentId: String? = nil, attachmentIds: [String] = [], localImages: [PlatformImage] = [], speakReply: Bool = false, voiceMode: Bool? = nil) {
+        if isMessageActionBusy { return }
         // 压缩中统一禁发（语音/热键等直接入口也走这里；不排队、保留草稿）。
         if isCompacting {
             ToastCenter.shared.show("正在压缩上下文…")
@@ -2732,8 +2758,27 @@ class ChatViewModel: ObservableObject {
         }
     }
 
-    private func mergeLocalToolResults(from: String) async {
-        let existingIDs = Set(messages.lazy.filter { $0.role == "local_tool_result" }.map { $0.id })
+    /// rewind 成功后清掉已隐藏尾部的本地产物缓存（锚点/卡片 id 命中隐藏消息），避免重载时
+    /// `mergeLocalToolResults` 按时间兜底把旧轮卡片重新插回。失败只记日志（好消息：重载历史仍继续）。
+    private func pruneLocalToolResultsForRewind(conversationId cid: String, targetMessageID: String) async {
+        guard let targetIdx = messages.firstIndex(where: { $0.id == targetMessageID }),
+              targetIdx + 1 < messages.count else { return }
+        let tail = messages[(targetIdx + 1)...]
+        let hiddenIDs = Set(tail.map(\.id))
+        let hiddenSince = tail.first?.createdAt
+        guard !hiddenIDs.isEmpty || hiddenSince != nil else { return }
+        do {
+            let removed = try await LocalToolResultStore.shared.pruneAfterRewind(
+                conversationId: cid, hiddenIDs: hiddenIDs, hiddenSince: hiddenSince)
+            if removed > 0 {
+                LogBuffer.shared.info("rewind pruned \(removed) local artifact entries (cid=\(cid))")
+            }
+        } catch {
+            LogBuffer.shared.error("pruneLocalToolResultsForRewind: \(error)")
+        }
+    }
+
+    private func mergeLocalToolResults(from: String) async {        let existingIDs = Set(messages.lazy.filter { $0.role == "local_tool_result" }.map { $0.id })
 
         let entries: [LocalToolResultStore.Entry]
         do {

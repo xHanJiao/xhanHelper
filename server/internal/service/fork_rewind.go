@@ -423,7 +423,7 @@ func copyLatestCompactionTx(tx *gorm.DB, srcConvID, newConvID string, targetTime
 	for i := range comps {
 		throughIDs = append(throughIDs, comps[i].ThroughMsgID)
 	}
-	throughByID, err := messageRowsByIDsAnyStatusTx(tx, throughIDs)
+	throughByID, err := messageRowsByIDsAnyStatusTx(tx, srcConvID, throughIDs)
 	if err != nil {
 		return fmt.Errorf("load source compaction through messages: %w", err)
 	}
@@ -545,7 +545,7 @@ func copyForkEmbeddingsTx(tx *gorm.DB, oldToNew map[string]string, newConvID str
 	return hot, nil
 }
 
-func messageRowsByIDsAnyStatusTx(tx *gorm.DB, ids []string) (map[string]*model.Message, error) {
+func messageRowsByIDsAnyStatusTx(tx *gorm.DB, convID string, ids []string) (map[string]*model.Message, error) {
 	out := make(map[string]*model.Message, len(ids))
 	if len(ids) == 0 {
 		return out, nil
@@ -555,7 +555,7 @@ func messageRowsByIDsAnyStatusTx(tx *gorm.DB, ids []string) (map[string]*model.M
 		end := min(start+chunkSize, len(ids))
 		var list []model.Message
 		if err := tx.Select("id, conversation_id, created_at, status").
-			Where("id IN ?", ids[start:end]).Find(&list).Error; err != nil {
+			Where("conversation_id = ? AND id IN ?", convID, ids[start:end]).Find(&list).Error; err != nil {
 			return nil, fmt.Errorf("load messages by ids: %w", err)
 		}
 		for i := range list {
@@ -631,7 +631,7 @@ func (r *ConversationRepo) RewindConversation(ctx context.Context, in RewindInpu
 				for i := range comps {
 					throughIDs = append(throughIDs, comps[i].ThroughMsgID)
 				}
-				throughByID, err := messageRowsByIDsAnyStatusTx(tx, throughIDs)
+				throughByID, err := messageRowsByIDsAnyStatusTx(tx, conv.ID, throughIDs)
 				if err != nil {
 					return fmt.Errorf("load compaction through messages for rewind: %w", err)
 				}

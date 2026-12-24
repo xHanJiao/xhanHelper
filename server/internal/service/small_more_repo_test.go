@@ -55,6 +55,34 @@ func TestMessageRepo_CursorSameTimestampBoundary(t *testing.T) {
 	}
 }
 
+func TestMessageRepo_ConversationIDsAndRoundsByUserMsgIDs(t *testing.T) {
+	db := newSvcTestDB(t, &model.Message{})
+	repo := NewMessageRepo(db, NewConversationRuntime())
+	ctx := context.Background()
+	base := time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
+	msgs := []model.Message{
+		{ID: "m1", UserID: "u1", ConversationID: "c1", Role: "user", Content: "q1", Status: model.MsgStatusNormal, CreatedAt: base},
+		{ID: "m2", UserID: "u1", ConversationID: "c1", Role: "assistant", Content: "a1", Status: model.MsgStatusNormal, CreatedAt: base.Add(time.Second)},
+		{ID: "m3", UserID: "u1", ConversationID: "c2", Role: "user", Content: "q2", Status: model.MsgStatusNormal, CreatedAt: base.Add(2 * time.Second)},
+	}
+	for i := range msgs {
+		if err := repo.Create(ctx, &msgs[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := repo.ConversationIDsByMessageIDs(ctx, []string{"m1", "m3", "missing"})
+	if err != nil || got["m1"] != "c1" || got["m3"] != "c2" || len(got) != 2 {
+		t.Fatalf("ConversationIDsByMessageIDs = %+v err=%v", got, err)
+	}
+	rounds, err := repo.GetRoundsByUserMsgIDs(ctx, []string{"m1", "m3", "missing"})
+	if err != nil || len(rounds) != 2 {
+		t.Fatalf("GetRoundsByUserMsgIDs = %+v err=%v", rounds, err)
+	}
+	if r, err := repo.GetRoundsByUserMsgIDs(ctx, nil); err != nil || r != nil {
+		t.Fatalf("empty rounds = %+v err=%v", r, err)
+	}
+}
+
 func TestDocumentAnnotationRepo_Extra(t *testing.T) {
 	db := newSvcTestDB(t, &model.DocumentAnnotation{})
 	repo := NewDocumentAnnotationRepo(db)

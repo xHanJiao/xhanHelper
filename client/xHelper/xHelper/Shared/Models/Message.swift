@@ -59,7 +59,7 @@ struct Message: Identifiable, Codable {
     /// 本地构建 user 消息（未入库前）
     static func localUser(text: String, conversationId: String, imageIds: [String] = [], localImages: [PlatformImage] = []) -> Message {
         var msg = Message(
-            id: UUID().uuidString,
+            id: "local_" + UUID().uuidString,
             conversationId: conversationId,
             role: "user",
             content: text,

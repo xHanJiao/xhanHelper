@@ -576,6 +576,14 @@ func TestForkRewindEmbeddingRetentionWarmupAndEvict(t *testing.T) {
 			t.Errorf("recent embedding %s should be warmed", id)
 		}
 	}
+	for id, wantConv := range map[string]string{"new": "src", newChildID: child.ID} {
+		matches := vs.Search([]float64{1, 0}, 100, func(e retrieval.Entry) bool {
+			return e.ID == model.VectorPrefixMessage+id
+		})
+		if len(matches) != 1 || matches[0].Metadata["conv_id"] != wantConv {
+			t.Fatalf("warmup vector %s must carry conv_id=%q metadata, got %+v", id, wantConv, matches)
+		}
+	}
 
 	// 模拟旧向量仍在内存：cron 逐出应同时清旧源/旧 fork 复制向量与 DB 行，保留近期行。
 	vs.Upsert(model.VectorPrefixMessage+"old", []float64{1, 0}, map[string]string{"type": model.VectorTypeMessage, "conv_id": "src"})

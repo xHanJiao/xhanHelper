@@ -38,6 +38,7 @@ def _cleanup(conv_id: str) -> None:
     except fixtures.FixtureGuardError:
         return
     try:
+        conn.execute("DELETE FROM postprocess_states WHERE scope_type = 'conversation' AND scope_id = ?", (conv_id,))
         conn.execute("DELETE FROM messages WHERE conversation_id = ?", (conv_id,))
         conn.execute("DELETE FROM conversations WHERE id = ?", (conv_id,))
         conn.commit()

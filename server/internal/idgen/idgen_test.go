@@ -69,3 +69,30 @@ func TestNewMessageID_FormatAndMonotonic(t *testing.T) {
 		t.Fatalf("forward clock id wrong: %q (prev %q)", after, next)
 	}
 }
+
+func TestNewMessageID_SequenceOverflowBorrowsNextMillisecond(t *testing.T) {
+	orig := msgIDNow
+	defer func() { msgIDNow = orig }()
+	msgIDMu.Lock()
+	oldMs, oldSeq := msgLastMs, msgSequence
+	msgLastMs = 1_000_000
+	msgSequence = maxMsgSequence
+	msgIDMu.Unlock()
+	defer func() {
+		msgIDMu.Lock()
+		msgLastMs, msgSequence = oldMs, oldSeq
+		msgIDMu.Unlock()
+	}()
+	now := time.UnixMilli(1_000_000).UTC()
+	msgIDNow = func() time.Time { return now }
+	id := NewMessageID()
+	full := strings.ReplaceAll(id, "-", "")
+	gotMs, err := strconv.ParseUint(full[:16], 16, 64)
+	if err != nil || gotMs != 1_000_001 {
+		t.Fatalf("overflow should borrow next ms: got=%x err=%v id=%s", gotMs, err, id)
+	}
+	gotSeq, err := strconv.ParseUint(full[16:], 16, 64)
+	if err != nil || gotSeq != 0 {
+		t.Fatalf("overflow should reset sequence: got=%d err=%v", gotSeq, err)
+	}
+}

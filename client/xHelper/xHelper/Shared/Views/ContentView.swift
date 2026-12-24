@@ -603,8 +603,10 @@ struct ContentView: View {
             ArtifactOpenCoordinator.shared.open(id: id, title: title)
         }
         // 分叉成功：iOS 无 tab，切当前会话到新会话并更新默认会话（源会话仍可从列表切回）。
+        // 源草稿先 flush 到源会话键下，再清空 VM 草稿，避免新分叉会话继承源输入；加载只走 defaultConversation 的 .task(id:)。
         vm.onForkedConversation = { [weak vm, weak deviceManager] conv in
             guard let vm, let deviceManager else { return }
+            vm.discardDraftAfterFork()
             deviceManager.defaultConversation = ConversationData(
                 agentId: conv.agentId,
                 agentName: conv.agentName,
@@ -615,9 +617,6 @@ struct ContentView: View {
                 updatedAt: conv.updatedAt,
                 mode: conv.mode
             )
-            Task { @MainActor in
-                await vm.loadConversation(id: conv.id, title: conv.title, mode: conv.mode)
-            }
         }
         _chatViewModel = StateObject(wrappedValue: vm)
     }

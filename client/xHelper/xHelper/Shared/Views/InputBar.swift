@@ -22,6 +22,8 @@ struct InputBar<StatusRow: View, StatusRowExtras: View, TrailingActions: View, B
     var hasAttachments: Bool = false
     /// 手动压缩上下文进行中：输入区让位给占位提示（不可编辑），草稿暂存，完成后恢复。
     var isCompacting: Bool = false
+    /// fork/rewind 请求在途：冻结发送（VM 层也会拦截）。
+    var isMessageActionBusy: Bool = false
     /// 输入框聚焦变化回调：⌘V 粘贴要在共享同一 VM 的主视图/PiP 两个 ChatView 之间
     /// 认出"是谁在输入"，所以焦点态除了全局标记还要往上传一份。
     var onFocusChange: ((Bool) -> Void)? = nil
@@ -97,6 +99,7 @@ struct InputBar<StatusRow: View, StatusRowExtras: View, TrailingActions: View, B
         containerTint: Color = Color("appAccent"),
         hasAttachments: Bool = false,
         isCompacting: Bool = false,
+        isMessageActionBusy: Bool = false,
         onFocusChange: ((Bool) -> Void)? = nil,
         onClearAll: (() -> Void)? = nil,
         onHistoryNavigate: ((_ up: Bool, _ atDocumentStart: Bool) -> Bool)? = nil,
@@ -119,6 +122,7 @@ struct InputBar<StatusRow: View, StatusRowExtras: View, TrailingActions: View, B
         self.containerTint = containerTint
         self.hasAttachments = hasAttachments
         self.isCompacting = isCompacting
+        self.isMessageActionBusy = isMessageActionBusy
         self.onFocusChange = onFocusChange
         self.onClearAll = onClearAll
         self.onHistoryNavigate = onHistoryNavigate
@@ -147,7 +151,7 @@ struct InputBar<StatusRow: View, StatusRowExtras: View, TrailingActions: View, B
     }
 
     private var canSendNow: Bool {
-        !isCompacting && (hasText || hasAttachments)
+        !isCompacting && !isMessageActionBusy && (hasText || hasAttachments)
     }
 
     private var context: InputBarContext {

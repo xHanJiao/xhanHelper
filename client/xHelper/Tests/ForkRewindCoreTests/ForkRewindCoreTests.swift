@@ -2,19 +2,25 @@ import XCTest
 @testable import ForkRewindCore
 
 final class ForkRewindCoreTests: XCTestCase {
-    func testForkTitleTruncatesTo200Characters() {
+    func testForkTitleTruncatesTo200Scalars() {
         XCTAssertEqual(ForkRewindCore.forkTitle(sourceTitle: "原会话"), "原会话（分叉）")
         XCTAssertEqual(ForkRewindCore.forkTitle(sourceTitle: "   "), "新对话（分叉）")
         XCTAssertEqual(ForkRewindCore.forkTitle(sourceTitle: nil), "新对话（分叉）")
         for n in [198, 199, 200, 201] {
             let out = ForkRewindCore.forkTitle(sourceTitle: String(repeating: "中", count: n))
-            XCTAssertEqual(out.count, 200, "source=\(n)")
+            XCTAssertEqual(out.unicodeScalars.count, 200, "source=\(n)")
             XCTAssertTrue(out.hasSuffix(ForkRewindCore.forkSuffix))
         }
         let emoji = String(repeating: "😀", count: 220)
         let out = ForkRewindCore.forkTitle(sourceTitle: emoji)
-        XCTAssertEqual(out.count, 200)
+        XCTAssertEqual(out.unicodeScalars.count, 200)
         XCTAssertTrue(out.hasSuffix(ForkRewindCore.forkSuffix))
+        // 组合 emoji（多 scalar）按 unicodeScalars 截断，后端 rune/200 校验不能超。
+        let family = String(repeating: "👨‍👩‍👧‍👦", count: 60)
+        let familyOut = ForkRewindCore.forkTitle(sourceTitle: family)
+        XCTAssertLessThanOrEqual(familyOut.unicodeScalars.count, 200)
+        XCTAssertEqual(familyOut.unicodeScalars.count, 200)
+        XCTAssertTrue(familyOut.hasSuffix(ForkRewindCore.forkSuffix))
     }
 
     func testRealMessageID() {
@@ -23,42 +29,47 @@ final class ForkRewindCoreTests: XCTestCase {
         XCTAssertFalse(ForkRewindCore.isRealMessageID(nil))
         XCTAssertFalse(ForkRewindCore.isRealMessageID("1700000000000"))
         XCTAssertFalse(ForkRewindCore.isRealMessageID("local-1"))
+        XCTAssertFalse(ForkRewindCore.isRealMessageID("local_1"))
         XCTAssertFalse(ForkRewindCore.isRealMessageID("pending-2"))
         XCTAssertFalse(ForkRewindCore.isRealMessageID("temp-3"))
+        XCTAssertFalse(ForkRewindCore.isRealMessageID("voice-4"))
+        XCTAssertFalse(ForkRewindCore.isRealMessageID("__streaming__"))
     }
 
     func testMenuState() {
         let normal = ForkRewindCore.menuState(
             role: "user", id: "m1", isHistory: true, isEphemeral: false,
-            isArchived: false, isTurnActive: false, isCompacting: false, isBusy: false)
+            isTurnActive: false, isCompacting: false, isBusy: false)
         XCTAssertEqual(normal, ForkRewindCore.MenuState(showFork: true, showRewind: true, disabled: false))
 
         let ephemeral = ForkRewindCore.menuState(
             role: "user", id: "m1", isHistory: true, isEphemeral: true,
-            isArchived: false, isTurnActive: false, isCompacting: false, isBusy: false)
+            isTurnActive: false, isCompacting: false, isBusy: false)
         XCTAssertEqual(ephemeral, ForkRewindCore.MenuState(showFork: false, showRewind: true, disabled: false))
-
-        let archived = ForkRewindCore.menuState(
-            role: "user", id: "m1", isHistory: true, isEphemeral: false,
-            isArchived: true, isTurnActive: false, isCompacting: false, isBusy: false)
-        XCTAssertEqual(archived, ForkRewindCore.MenuState(showFork: false, showRewind: false, disabled: false))
 
         for busyArgs in [(true, false, false), (false, true, false), (false, false, true)] {
             let busy = ForkRewindCore.menuState(
                 role: "user", id: "m1", isHistory: true, isEphemeral: false,
-                isArchived: false, isTurnActive: busyArgs.0, isCompacting: busyArgs.1, isBusy: busyArgs.2)
+                isTurnActive: busyArgs.0, isCompacting: busyArgs.1, isBusy: busyArgs.2)
             XCTAssertEqual(busy, ForkRewindCore.MenuState(showFork: true, showRewind: true, disabled: true))
         }
         for role in ["assistant", "tool"] {
             let state = ForkRewindCore.menuState(
                 role: role, id: "m1", isHistory: true, isEphemeral: false,
-                isArchived: false, isTurnActive: false, isCompacting: false, isBusy: false)
+                isTurnActive: false, isCompacting: false, isBusy: false)
             XCTAssertFalse(state.showFork || state.showRewind)
         }
         let local = ForkRewindCore.menuState(
             role: "user", id: "local-x", isHistory: false, isEphemeral: false,
-            isArchived: false, isTurnActive: false, isCompacting: false, isBusy: false)
+            isTurnActive: false, isCompacting: false, isBusy: false)
         XCTAssertFalse(local.showFork || local.showRewind)
+        // 本地乐观/流式/语音临时 ID 即使标成历史消息也不可 fork/rewind。
+        for tempID in ["local_1", "local-2", "voice-3", "pending-4", "__streaming__"] {
+            let state = ForkRewindCore.menuState(
+                role: "user", id: tempID, isHistory: true, isEphemeral: false,
+                isTurnActive: false, isCompacting: false, isBusy: false)
+            XCTAssertFalse(state.showFork || state.showRewind, tempID)
+        }
     }
 
     func testRequestPathsAndBodies() {

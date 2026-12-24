@@ -259,7 +259,6 @@ final class ChatTabManager: ObservableObject {
         vm.onForkedConversation = { [weak self] conv in
             Task { @MainActor in
                 guard let self else { return }
-                NotificationCenter.default.post(name: .conversationListNeedsRefresh, object: nil)
                 await self.openConversation(id: conv.id, title: conv.title, pushHistory: false,
                                             mode: conv.mode, ephemeral: conv.ephemeral == true)
             }

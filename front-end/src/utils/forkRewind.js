@@ -19,7 +19,7 @@ export const REWIND_CONFIRM_OK = '回退'
 export const REWIND_CONFIRM_CANCEL = '取消'
 export const TOAST_FORK_OK = '已分叉到新会话'
 export const TOAST_REWIND_OK = '已回退到此消息'
-export const ERROR_RUNNING = '正在生成，请先停止后再操作'
+export const ERROR_RUNNING = '正在生成，请先停止'
 
 export function runeLen(text) {
   return Array.from(String(text ?? '')).length
@@ -98,13 +98,23 @@ export function restoreComposerStash(stash) {
   }
 }
 
-// 临时/本地消息 ID（未落库或流式临时项）不能作为 fork/rewind 边界。
+// 只有 stash 被丢弃（覆盖/卸载）时才释放图片预览 URL；分叉转移所有权时不得提前 revoke。
+export function disposeComposerStash(stash, revoke) {
+  if (!stash) return
+  for (const item of stash.images || []) {
+    if (item?.preview && typeof revoke === 'function') revoke(item.preview)
+  }
+}
+
+// 临时/本地消息 ID（未落库、流式临时项或语音临时项）不能作为 fork/rewind 边界。
 export function isRealMessageId(id) {
   if (typeof id !== 'string') return false
   const v = id.trim()
   if (!v) return false
   if (/^\d+$/.test(v)) return false
-  return !(v.startsWith('local-') || v.startsWith('pending-') || v.startsWith('temp-'))
+  if (/^(local|pending|temp|voice)[_-]/.test(v)) return false
+  if (v === '__streaming__') return false
+  return true
 }
 
 // 构造用户消息右键/长按菜单选项（顺序/文案/禁用态与 Swift 端一致）。
@@ -114,7 +124,6 @@ export function buildMessageMenuItems({
   isMobile = false,
   isHistory = true,
   isEphemeral = false,
-  isArchived = false,
   isStreaming = false,
   busy = false
 } = {}) {
@@ -124,7 +133,7 @@ export function buildMessageMenuItems({
   if (isUser && isAdmin && !isMobile) {
     options.push({ label: LABEL_DEBUG, key: KEY_DEBUG })
   }
-  if (!isUser || !isHistory || isArchived || !isRealMessageId(message.id)) {
+  if (!isUser || !isHistory || !isRealMessageId(message.id)) {
     return options
   }
   const disabled = !!isStreaming || !!busy

@@ -17,6 +17,8 @@ export const useChatStore = defineStore('chat', () => {
   const planNodes = ref({})
   const planEdges = ref([])
   const isStreaming = ref(false)
+  // 当前会话无痕态：以 messages-v2 响应（含深链不在分页列表里的会话）为准，列表字段兜底。
+  const isEphemeral = ref(false)
   const error = ref(null)
   const statusMessage = ref(null)
   const needsRefetch = ref(false)
@@ -35,6 +37,7 @@ export const useChatStore = defineStore('chat', () => {
     planNodes.value = {}
     planEdges.value = []
     error.value = null
+    isEphemeral.value = false
     oldestCursor.value = null
     hasMoreBefore.value = false
   }
@@ -110,6 +113,7 @@ export const useChatStore = defineStore('chat', () => {
     planNodes.value = {}
     planEdges.value = []
     isStreaming.value = false
+    isEphemeral.value = false
     error.value = null
     statusMessage.value = null
     needsRefetch.value = false
@@ -131,6 +135,7 @@ export const useChatStore = defineStore('chat', () => {
     planNodes,
     planEdges,
     isStreaming,
+    isEphemeral,
     error,
     statusMessage,
     oldestCursor,

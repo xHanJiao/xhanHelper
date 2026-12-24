@@ -6,7 +6,7 @@
 # 手动压缩 stale 409 与成功、rewind 后 /usage 仍含截断尾部费用、idle 到期空跑。
 # 不碰 prod/local 真实库、不读 server/.env、不依赖外网；trap 清理临时目录与进程。
 # 用法: cd server && bash scripts/api-test-fork-rewind.sh
-set -u
+set -euo pipefail
 cd "$(dirname "$0")/.." || exit 1
 
 PORT=18087
@@ -23,15 +23,25 @@ SERVER_LOG="$WORK/server.log"
 SERVER_PID=""
 MOCK_PID=""
 
+stop_pid() {
+    local pid="$1"
+    [ -n "$pid" ] || return 0
+    kill -0 "$pid" 2>/dev/null || return 0
+    kill "$pid" 2>/dev/null || true
+    local i=0
+    while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 30 ]; do
+        sleep 0.1
+        i=$((i + 1))
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+        kill -9 "$pid" 2>/dev/null || true
+    fi
+    wait "$pid" 2>/dev/null || true
+}
+
 cleanup() {
-    if [ -n "$SERVER_PID" ] && kill -0 "$SERVER_PID" 2>/dev/null; then
-        kill "$SERVER_PID" 2>/dev/null
-        wait "$SERVER_PID" 2>/dev/null
-    fi
-    if [ -n "$MOCK_PID" ] && kill -0 "$MOCK_PID" 2>/dev/null; then
-        kill "$MOCK_PID" 2>/dev/null
-        wait "$MOCK_PID" 2>/dev/null
-    fi
+    stop_pid "$SERVER_PID"
+    stop_pid "$MOCK_PID"
     rm -rf "$WORK"
     echo ""
     echo "清理：临时配置 / 二进制 / SQLite / mock 进程 / 请求日志已删除"
@@ -209,6 +219,12 @@ PY
 
 python3 "$MOCK_SCRIPT" "$MOCK_PORT" "$MOCK_LOG" "$WORK" > "$WORK/mock.log" 2>&1 &
 MOCK_PID=$!
+sleep 0.3
+if ! kill -0 "$MOCK_PID" 2>/dev/null; then
+    echo "mock LLM 启动失败：" >&2
+    cat "$WORK/mock.log" >&2 || true
+    exit 1
+fi
 export LLM_API_KEY=placeholder-llm-key
 export EMBEDDING_API_KEY=placeholder-embedding-key
 export ALLOWED_USER=l3user
@@ -422,6 +438,9 @@ con.execute("insert into delayed_tasks (id,user_id,task_type,task_meta,status,re
 con.commit()
 con.close()
 
+st_idle0, res_idle0 = api("POST", "/api/conversations/C-idle/rewind", {"message_id": "C-idle-u1"}, token)
+check("C-idle 先 rewind 到 u1（隐藏尾部，供 idle 到期空跑）", st_idle0 == 200, f"{st_idle0} {res_idle0}")
+
 print("【1】Fork 主链路与复制语义（B1）")
 st_src0, usage_src0 = api("GET", "/api/conversations/A/usage", token=token)
 src_usage_before = (usage_src0 or {}).get("data") or {}
@@ -575,7 +594,8 @@ check("无 fork 后代的子会话自身可切无痕 200", st == 200, f"leaf={le
 st, res = api("PATCH", "/api/conversations/A-archived/ephemeral", {"ephemeral": True}, token)
 check("非 fork 归档会话切无痕 404", st == 404, f"{st} {res}")
 # 源归档后仍 409（A 此刻活跃；归档 F1 后 A 已有 fork 子会话，再归档 A 测试）
-st, _ = api("DELETE", f"/api/conversations/{F1}", token=token)
+st, del_res = api("DELETE", f"/api/conversations/{F1}", token=token)
+check("归档 fork 子会话 F1 200", st == 200, f"{st} {del_res}")
 st_arch_guard, res_arch_guard = api("PATCH", "/api/conversations/A/ephemeral", {"ephemeral": True}, token)
 check("归档 fork 子会话后源仍 409", st_arch_guard == 409 and "该会话已有分叉" in json.dumps(res_arch_guard, ensure_ascii=False), f"del={st} {st_arch_guard} {res_arch_guard}")
 st, lst = api("GET", "/api/conversations?archived=true&limit=50", token=token)
@@ -656,8 +676,10 @@ while time.time() < deadline:
 check("到期 conversation_idle 任务完成（done）", done)
 c2 = db()
 st_row = c2.execute("select cursor, revision from postprocess_states where consumer='profile_extract' and scope_type='conversation' and scope_id='C-idle'").fetchone()
+hidden_a1 = c2.execute("select status from messages where id='C-idle-a1'").fetchone()
 c2.close()
-check("idle 空跑不兜底重抽旧消息（游标不变指向 idle-u1，revision 推进）", st_row and "C-idle-u1" in (st_row["cursor"] or "") and st_row["revision"] >= 3, str(dict(st_row) if st_row else None))
+# 初始 revision=3 → rewind +1=4 → idle runner CAS 成功 +1=5；游标保持 C-idle-u1 且隐藏的 a1 不参与抽取
+check("idle 空跑不兜底重抽旧消息（游标不变指向 idle-u1，revision 严格 +1）", st_row and "C-idle-u1" in (st_row["cursor"] or "") and st_row["revision"] == 5 and hidden_a1 and hidden_a1["status"] == 2, f"{dict(st_row) if st_row else None} hidden={dict(hidden_a1) if hidden_a1 else None}")
 con.close()
 
 print("")
@@ -665,8 +687,8 @@ print(f"RESULT PASS={PASS} FAIL={FAIL}")
 sys.exit(1 if FAIL else 0)
 PY
 
-python3 "$TEST_SCRIPT" "$DB" "$WORK"
-RC=$?
+RC=0
+python3 "$TEST_SCRIPT" "$DB" "$WORK" || RC=$?
 if [ "$RC" -ne 0 ]; then
     echo "服务端日志尾部："
     tail -80 "$SERVER_LOG"

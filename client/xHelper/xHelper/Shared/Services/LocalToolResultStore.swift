@@ -87,6 +87,29 @@ actor LocalToolResultStore {
         try persist(convID: conversationId, entries: entries)
     }
 
+    /// rewind 后清掉已隐藏尾部的本地产物：按锚点/本地卡片 id 命中隐藏消息，或旧数据无锚点但时间落在 hiddenSince 之后。
+    /// 返回删除条数；剩余为空时仍持久化为空数组（避免下次旧数据复活）。
+    @discardableResult
+    func pruneAfterRewind(conversationId: String, hiddenIDs: Set<String>, hiddenSince: String?) throws -> Int {
+        var entries = try loadAll(for: conversationId)
+        let before = entries.count
+        entries.removeAll { entry in
+            if hiddenIDs.contains(entry.id) { return true }
+            if let anchor = entry.anchorUserID {
+                return hiddenIDs.contains(anchor)
+            }
+            if let hiddenSince, LocalArtifactTime.isOnOrAfter(entry.createdAt, from: hiddenSince) {
+                return true
+            }
+            return false
+        }
+        let removed = before - entries.count
+        guard removed > 0 else { return 0 }
+        cache[conversationId] = entries
+        try persist(convID: conversationId, entries: entries)
+        return removed
+    }
+
     func removeConversation(_ convID: String) throws {
         cache[convID] = nil
         let url = fileURL(for: convID)

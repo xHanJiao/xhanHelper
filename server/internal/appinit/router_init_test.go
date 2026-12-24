@@ -11,7 +11,24 @@ import (
 	"xhan-helper/internal/app"
 	"xhan-helper/internal/config"
 	"xhan-helper/internal/llm"
+	"xhan-helper/internal/model"
 )
+
+func TestVectorIndexer_UpsertMessage(t *testing.T) {
+	vs := agent.NewVectorStore()
+	idx := &vectorIndexer{vs: vs}
+	if err := idx.UpsertMessage("m1", "u1", "c1", []float64{1, 0}); err != nil {
+		t.Fatalf("UpsertMessage: %v", err)
+	}
+	matches := vs.Search([]float64{1, 0}, 5, nil)
+	if len(matches) != 1 || matches[0].ID != "msg:m1" || matches[0].Metadata["conv_id"] != "c1" ||
+		matches[0].Metadata["user_id"] != "u1" || matches[0].Metadata["type"] != model.VectorTypeMessage {
+		t.Fatalf("indexed message vector wrong: %+v", matches)
+	}
+	if err := (&vectorIndexer{}).UpsertMessage("m2", "u1", "c2", []float64{1, 0}); err == nil {
+		t.Fatal("nil vector store should return error")
+	}
+}
 
 // TestInitRouter_WiresForkRewindRoutes 确认启动装配真的注册了 fork/rewind 路由且依赖齐全。
 func TestInitRouter_WiresForkRewindRoutes(t *testing.T) {

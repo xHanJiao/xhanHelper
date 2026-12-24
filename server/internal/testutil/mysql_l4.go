@@ -46,6 +46,7 @@ func OpenL4MySQL(t testing.TB) *gorm.DB {
 	if err := sqlDB.Ping(); err != nil {
 		t.Fatalf("ping mysql: %v", err)
 	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
 	sqlDB.SetMaxOpenConns(10)
 	var name string
 	if err := db.Raw("SELECT DATABASE()").Scan(&name).Error; err != nil {

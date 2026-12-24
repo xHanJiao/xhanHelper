@@ -99,6 +99,14 @@ func decodeFRResp(t *testing.T, body []byte) map[string]any {
 	return top.Data
 }
 
+func TestWriteForkRewindError_ConversationNotFound(t *testing.T) {
+	c, w := newFRContext(http.MethodPost, "/api/conversations/missing/fork", "missing", "u1", "{}")
+	writeForkRewindError(c, service.ErrConversationNotFound, true)
+	if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "conversation not found") {
+		t.Fatalf("ErrConversationNotFound mapping = %d %s", w.Code, w.Body.String())
+	}
+}
+
 func TestForkConversationHandler_SuccessFieldsAndList(t *testing.T) {
 	f := setupFRCtrl(t)
 	base := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
@@ -350,7 +358,7 @@ func TestUpdateConversationEphemeral_ForkChildren409(t *testing.T) {
 	f := setupFRCtrl(t)
 	f.seedConv(model.Conversation{ID: "src", UserID: "u1", Title: "源"})
 	parent := "src"
-	f.seedConv(model.Conversation{ID: "child", UserID: "u1", Title: "子", ParentID: &parent, ForkedFromConvID: &parent})
+	f.seedConv(model.Conversation{ID: "child", UserID: "u1", Title: "fork 子会话", ForkedFromConvID: &parent})
 	f.seedConv(model.Conversation{ID: "default-conv", UserID: "u1", Title: "默认", IsDefault: true})
 	h := updateConversationEphemeral(f.convRepo, nil)
 

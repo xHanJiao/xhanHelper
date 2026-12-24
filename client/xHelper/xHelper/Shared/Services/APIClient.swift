@@ -98,13 +98,13 @@ class APIClient {
     /// 从某条用户消息分叉出新会话（完整可见历史复制，源会话不变）。返回新会话摘要。
     func forkConversation(conversationId: String, messageId: String, title: String? = nil) async throws -> Conversation {
         try await post(ForkRewindCore.forkPath(conversationId),
-                       body: ForkRewindCore.forkBody(messageId: messageId, title: title))
+                       body: ForkRewindCore.forkBody(messageId: messageId, title: title), timeout: 150)
     }
 
     /// 回退当前会话到某条用户消息（隐藏其后消息；计划清空；不可撤销）。
     func rewindConversation(conversationId: String, messageId: String) async throws -> RewindResponse {
         try await post(ForkRewindCore.rewindPath(conversationId),
-                       body: ForkRewindCore.rewindBody(messageId: messageId))
+                       body: ForkRewindCore.rewindBody(messageId: messageId), timeout: 150)
     }
 
     /// 手动压缩会话上下文（同步等待摘要完成，服务端超时 120s）。返回 status=ok/nothing_to_compact。

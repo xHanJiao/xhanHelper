@@ -15,6 +15,7 @@ import {
   applyRewindReset,
   buildMessageMenuItems,
   createComposerStash,
+  disposeComposerStash,
   forkListEntry,
   forkPath,
   forkRequestBody,
@@ -60,6 +61,9 @@ test('isRealMessageId rejects temporary/local ids and accepts server ids', () =>
   assert.equal(isRealMessageId('local-123'), false)
   assert.equal(isRealMessageId('pending-1'), false)
   assert.equal(isRealMessageId('temp-1'), false)
+  assert.equal(isRealMessageId('voice-123'), false)
+  assert.equal(isRealMessageId('local_123'), false)
+  assert.equal(isRealMessageId('__streaming__'), false)
 })
 
 test('menu: normal user message has copy + divider + fork + rewind in order', () => {
@@ -109,10 +113,7 @@ test('menu: ephemeral hides fork but keeps rewind', () => {
   assert.equal(items.some(i => i.key === KEY_FORK), false)
 })
 
-test('menu: archived hides both fork and rewind; last visible message still shows rewind', () => {
-  const archived = buildMessageMenuItems({ message: { role: 'user', id: 'm-1' }, isArchived: true })
-  assert.deepEqual(labels(archived), [LABEL_COPY])
-  // 已是最后一条可见消息不改变菜单（后端 rewind 成功 no-op）
+test('menu: last visible message still shows rewind (archive hidden relies on API 409)', () => {
   const last = buildMessageMenuItems({ message: { role: 'user', id: 'm-last' }, isLast: true })
   assert.deepEqual(labels(last), [LABEL_COPY, 'divider', LABEL_FORK, LABEL_REWIND])
 })
@@ -202,10 +203,10 @@ test('request path/body and fork list entry', () => {
 
 test('error mapping keeps backend Chinese errMsg and falls back safely', () => {
   const cases = [
-    [409, '正在生成，请先停止后再操作'],
+    [409, '正在生成，请先停止'],
     [409, '该会话已有分叉，不能切换为无痕'],
-    [409, '该会话已归档，无法操作'],
-    [400, 'title 超过 200 字符'],
+    [409, '归档会话需先恢复'],
+    [400, '标题不能超过 200 字'],
     [403, '无权操作该会话'],
     [404, '会话不存在']
   ]
@@ -244,4 +245,25 @@ test('composer stash: empty yields null, non-empty clones and restores', () => {
   assert.deepEqual(restored, stash)
   assert.notEqual(restored.images, stash.images)
   assert.equal(restoreComposerStash(null), null)
+})
+
+test('composer stash keeps image ownership and uploads alive until restored/disposed', () => {
+  const img = { id: 1, preview: 'blob:img-1', status: 'uploading', imageId: null }
+  const images = [img]
+  const stash = createComposerStash({ text: '带图草稿', images, pendingSends: [] })
+  assert.equal(stash.images.length, 1)
+  // 模拟分叉后原会话清空 draftImages（所有权移交 stash）：item 对象继续被上传流程更新。
+  images.length = 0
+  img.status = 'done'
+  img.imageId = 'img-server-1'
+  assert.equal(stash.images[0].status, 'done')
+  assert.equal(stash.images[0].imageId, 'img-server-1')
+  const restored = restoreComposerStash(stash)
+  assert.equal(restored.images[0], img)
+  assert.equal(restored.images[0].preview, 'blob:img-1')
+
+  const revoked = []
+  disposeComposerStash(stash, (url) => revoked.push(url))
+  assert.deepEqual(revoked, ['blob:img-1'])
+  disposeComposerStash(null, () => { throw new Error('must not revoke') })
 })

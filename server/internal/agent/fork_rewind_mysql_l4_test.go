@@ -53,12 +53,12 @@ func TestL4MySQL_ForkRewindPostProcessCAS(t *testing.T) {
 	if err != nil || st == nil || st.Revision != 1 || st.Cursor != cursorFor("first") {
 		t.Fatalf("first MySQL CAS state wrong: %+v err=%v", st, err)
 	}
-	// 模拟 rewind：回退游标并递增 revision
+	// 模拟 rewind 到早于当前游标的目标：回退游标并递增 revision
 	tx := db.Begin()
 	if tx.Error != nil {
 		t.Fatal(tx.Error)
 	}
-	if err := stateRepo.SaveRewindProfileStateTx(tx, convID, cursorFor("rewound"), time.Date(2026, 12, 24, 11, 0, 0, 0, time.UTC), "t", time.Now()); err != nil {
+	if err := stateRepo.SaveRewindProfileStateTx(tx, convID, cursorFor("rewound"), time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC), "t", time.Now()); err != nil {
 		tx.Rollback()
 		t.Fatal(err)
 	}

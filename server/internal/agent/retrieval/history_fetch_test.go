@@ -212,6 +212,7 @@ func TestHistorySource_WarmupLoadsPersistedVectors(t *testing.T) {
 		{ID: "e1", EntityType: model.EntityTypeMessage, EntityID: "m1", UserID: "u1", Embedding: &valid, CreatedAt: now},
 		{ID: "e2", EntityType: model.EntityTypeMessage, EntityID: "m2", UserID: "u1", Embedding: nil, CreatedAt: now},
 		{ID: "e3", EntityType: model.EntityTypeMessage, EntityID: "m3", UserID: "u1", Embedding: &bad, CreatedAt: now},
+		{ID: "e4", EntityType: model.EntityTypeMessage, EntityID: "missing-msg", UserID: "u1", Embedding: &valid, CreatedAt: now},
 	}
 	if err := f.db.Create(&rows).Error; err != nil {
 		t.Fatalf("seed embeddings: %v", err)
@@ -236,6 +237,21 @@ func TestHistorySource_WarmupLoadsPersistedVectors(t *testing.T) {
 	f.src.Warmup(ctx, nil)
 	if len(f.mock.upserts) != 1 {
 		t.Fatalf("retention warmup should still load recent row, got %+v", f.mock.upserts)
+	}
+}
+
+func TestHistorySource_WarmupSkipsPageOnConversationLookupError(t *testing.T) {
+	f := setupHistorySource(t)
+	valid := llm.EmbeddingToString([]float64{0.1, 0.2})
+	if err := f.db.Create(&model.Embedding{ID: "e1", EntityType: model.EntityTypeMessage, EntityID: "m1", UserID: "u1", Embedding: &valid, CreatedAt: time.Now()}).Error; err != nil {
+		t.Fatalf("seed embedding: %v", err)
+	}
+	if err := f.db.Migrator().DropTable(&model.Message{}); err != nil {
+		t.Fatalf("drop messages: %v", err)
+	}
+	f.src.Warmup(context.Background(), nil) // 查归属失败：只跳过本页，不 panic、不 Upsert
+	if len(f.mock.upserts) != 0 {
+		t.Fatalf("conversation lookup error should skip page, got upserts=%+v", f.mock.upserts)
 	}
 }
 

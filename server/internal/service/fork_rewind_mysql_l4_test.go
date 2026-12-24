@@ -28,24 +28,48 @@ type frL4Cleanup struct {
 func (c *frL4Cleanup) run(t *testing.T) {
 	t.Helper()
 	t.Logf("[l4 cleanup dry-run] convs=%d msgs=%d costs=%d users=%d", len(c.convIDs), len(c.msgIDs), len(c.costIDs), len(c.userIDs))
-	if len(c.msgIDs) > 0 {
-		var embIDs []string
-		c.db.Model(&model.Embedding{}).Where("entity_type = ? AND entity_id IN ?", model.EntityTypeMessage, c.msgIDs).Pluck("entity_id", &embIDs)
-		t.Logf("[l4 cleanup dry-run] embeddings=%d", len(embIDs))
-		c.db.Where("entity_type = ? AND entity_id IN ?", model.EntityTypeMessage, c.msgIDs).Delete(&model.Embedding{})
+	allMsgSet := map[string]bool{}
+	for _, id := range c.msgIDs {
+		allMsgSet[id] = true
 	}
 	if len(c.convIDs) > 0 {
-		c.db.Where("conversation_id IN ?", c.convIDs).Delete(&model.Message{})
-		c.db.Where("conversation_id IN ?", c.convIDs).Delete(&model.ConversationCompaction{})
-		c.db.Where("conversation_id IN ?", c.convIDs).Delete(&model.ConversationPlan{})
-		c.db.Where("scope_type = ? AND scope_id IN ?", "conversation", c.convIDs).Delete(&model.PostProcessState{})
-		c.db.Where("id IN ?", c.convIDs).Delete(&model.Conversation{})
+		var convMsgIDs []string
+		if err := c.db.Model(&model.Message{}).Where("conversation_id IN ?", c.convIDs).Pluck("id", &convMsgIDs).Error; err != nil {
+			t.Fatalf("cleanup load message ids: %v", err)
+		}
+		for _, id := range convMsgIDs {
+			allMsgSet[id] = true
+			c.msgIDs = append(c.msgIDs, id)
+		}
+	}
+	allMsgIDs := make([]string, 0, len(allMsgSet))
+	for id := range allMsgSet {
+		allMsgIDs = append(allMsgIDs, id)
+	}
+	exec := func(label string, q *gorm.DB) {
+		if err := q.Error; err != nil {
+			t.Fatalf("cleanup %s: %v", label, err)
+		}
+	}
+	if len(allMsgIDs) > 0 {
+		var embIDs []string
+		exec("pluck embeddings", c.db.Model(&model.Embedding{}).
+			Where("entity_type = ? AND entity_id IN ?", model.EntityTypeMessage, allMsgIDs).Pluck("entity_id", &embIDs))
+		t.Logf("[l4 cleanup dry-run] embeddings=%d", len(embIDs))
+		exec("delete embeddings", c.db.Where("entity_type = ? AND entity_id IN ?", model.EntityTypeMessage, allMsgIDs).Delete(&model.Embedding{}))
+	}
+	if len(c.convIDs) > 0 {
+		exec("delete messages", c.db.Where("conversation_id IN ?", c.convIDs).Delete(&model.Message{}))
+		exec("delete compactions", c.db.Where("conversation_id IN ?", c.convIDs).Delete(&model.ConversationCompaction{}))
+		exec("delete plans", c.db.Where("conversation_id IN ?", c.convIDs).Delete(&model.ConversationPlan{}))
+		exec("delete conversation states", c.db.Where("scope_type = ? AND scope_id IN ?", "conversation", c.convIDs).Delete(&model.PostProcessState{}))
+		exec("delete conversations", c.db.Where("id IN ?", c.convIDs).Delete(&model.Conversation{}))
 	}
 	if len(c.costIDs) > 0 {
-		c.db.Where("id IN ?", c.costIDs).Delete(&model.LlmCostDetail{})
+		exec("delete costs", c.db.Where("id IN ?", c.costIDs).Delete(&model.LlmCostDetail{}))
 	}
 	if len(c.userIDs) > 0 {
-		c.db.Where("user_id IN ?", c.userIDs).Delete(&model.PostProcessState{})
+		exec("delete user states", c.db.Where("scope_type = ? AND scope_id IN ?", "user", c.userIDs).Delete(&model.PostProcessState{}))
 	}
 	// 残留断言 0
 	for name, q := range map[string]*gorm.DB{
@@ -54,10 +78,14 @@ func (c *frL4Cleanup) run(t *testing.T) {
 		"plans":       c.db.Model(&model.ConversationPlan{}).Where("conversation_id IN ?", c.convIDs),
 		"convs":       c.db.Model(&model.Conversation{}).Where("id IN ?", c.convIDs),
 		"states":      c.db.Model(&model.PostProcessState{}).Where("scope_id IN ?", c.convIDs),
-		"embeddings":  c.db.Model(&model.Embedding{}).Where("entity_type = ? AND entity_id IN ?", model.EntityTypeMessage, c.msgIDs),
+		"embeddings":  c.db.Model(&model.Embedding{}).Where("entity_type = ? AND entity_id IN ?", model.EntityTypeMessage, allMsgIDs),
 		"costs":       c.db.Model(&model.LlmCostDetail{}).Where("id IN ?", c.costIDs),
+		"user_states": c.db.Model(&model.PostProcessState{}).Where("scope_type = ? AND scope_id IN ?", "user", c.userIDs),
 	} {
-		if len(c.convIDs) == 0 && name != "costs" {
+		if len(c.convIDs) == 0 && len(c.costIDs) == 0 && len(c.userIDs) == 0 {
+			continue
+		}
+		if len(c.convIDs) == 0 && name != "costs" && name != "user_states" {
 			continue
 		}
 		var n int64
@@ -423,20 +451,41 @@ func TestL4MySQL_ForkRewindStateCASAndConcurrency(t *testing.T) {
 			t.Fatalf("concurrent UpdateEphemeral(true) want ErrHasForkChildren, got %v", err)
 		}
 	}
-	// CreateIfConversationActive 并发 with 行锁：仅校验不报错、各自插入
-	done := make(chan error, 2)
+	// CreateIfConversationActive 并发 with 行锁：两个都插入成功，行数为 2
+	done := make(chan struct {
+		ok  bool
+		err error
+	}, 2)
 	for i := 0; i < 2; i++ {
 		go func(i int) {
-			_, err := compRepo.CreateIfConversationActive(ctx, &model.ConversationCompaction{
+			ok, err := compRepo.CreateIfConversationActive(ctx, &model.ConversationCompaction{
 				ConversationID: convID, Summary: fmt.Sprintf("s%d", i), ThroughMsgID: msg.ID,
 				TriggerMode: model.CompactionTriggerAuto, Model: "m",
 			})
-			done <- err
+			done <- struct {
+				ok  bool
+				err error
+			}{ok, err}
 		}(i)
 	}
+	insertedCount := 0
 	for i := 0; i < 2; i++ {
-		if err := <-done; err != nil {
-			t.Fatalf("concurrent CreateIfConversationActive: %v", err)
+		r := <-done
+		if r.err != nil {
+			t.Fatalf("concurrent CreateIfConversationActive: %v", r.err)
 		}
+		if r.ok {
+			insertedCount++
+		}
+	}
+	if insertedCount != 2 {
+		t.Fatalf("concurrent CreateIfConversationActive inserted=%d, want 2", insertedCount)
+	}
+	var compCount int64
+	if err := db.Model(&model.ConversationCompaction{}).Where("conversation_id = ?", convID).Count(&compCount).Error; err != nil {
+		t.Fatal(err)
+	}
+	if compCount != 2 {
+		t.Fatalf("concurrent CreateIfConversationActive rows=%d, want 2", compCount)
 	}
 }

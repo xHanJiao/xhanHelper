@@ -28,7 +28,6 @@ const props = defineProps({
   speech: { type: Object, default: null },
   // Fork / Rewind 可用性（由 ChatView 统一计算，动作与 API 都在视图层）
   isEphemeral: { type: Boolean, default: false },
-  isArchived: { type: Boolean, default: false },
   isStreaming: { type: Boolean, default: false },
   actionBusy: { type: Boolean, default: false }
 })
@@ -117,7 +116,6 @@ const dropdownOptions = computed(() => buildMessageMenuItems({
   isMobile: isMobile.value,
   isHistory: props.isHistory,
   isEphemeral: props.isEphemeral,
-  isArchived: props.isArchived,
   isStreaming: props.isStreaming,
   busy: props.actionBusy
 }))
@@ -168,10 +166,10 @@ function handleDropdownSelect(key) {
   } else if (key === KEY_DEBUG) {
     router.push(`/admin/message-debug/${props.message.id}`)
   } else if (key === KEY_FORK) {
-    if (props.isEphemeral || props.isArchived || props.isStreaming || props.actionBusy) return
+    if (props.isEphemeral || props.isStreaming || props.actionBusy) return
     emit('fork-message', props.message)
   } else if (key === KEY_REWIND) {
-    if (props.isArchived || props.isStreaming || props.actionBusy) return
+    if (props.isStreaming || props.actionBusy) return
     emit('rewind-message', props.message)
   }
 }

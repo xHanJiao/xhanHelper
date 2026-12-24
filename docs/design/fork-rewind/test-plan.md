@@ -44,9 +44,9 @@
     - `message_search.search_by_time` 不带 `conversation_id` 返回源 + 子全部 user 消息（4 条），带 `conversation_id=子会话` 只返回子会话 2 条；
     - 子会话 rewind 到目标消息后，隐藏消息 ID 不再出现在 keyword/semantic/message_search 结果（keyword 剩源唯一 1 条、semantic 剩源 2 + 子目标 1 条、message_search 不带 conv 剩 3 条 / 带子会话 conv 只剩目标 1 条）；源会话不受影响；
     - 无 embedding 的 assistant 消息 fork 成功不报错（本测试来源数据仅 user 有 embedding，另由 service 矩阵与 L3 覆盖缺失条）。
-- **L3 可重复脚本**（`server/scripts/api-test-fork-rewind.sh`，独立临时 SQLite + 本地 mock LLM/Embedding + 真实二进制；`PASS/FAIL` 汇总 + 非零退出；当前实测 PASS=81 FAIL=0）：
+- **L3 可重复脚本**（`server/scripts/api-test-fork-rewind.sh`，独立临时 SQLite + 本地 mock LLM/Embedding + 真实二进制；`PASS/FAIL` 汇总 + 非零退出；`set -euo pipefail`；当前实测 PASS=83 FAIL=0）：
   - 确定性 fixture：临时用户 + 固定会话/消息（含 legacy/frozen XML、extra、tool 轮、compaction、计划/摘要/分享/提醒/产物/费用、embedding、无痕/归档/worker 子会话、运行中/ idle 会话），不依赖外网/真实数据。
-  - 实际覆盖（与脚本 `check()` 清单一致）：fork 复制边界/裁列/XML 三态与 extra 白名单/compaction 重映射/embedding 复制/`profile_extract` 初始游标、`/usage` 隔离与 `context_tokens`/`window_cost`/源 usage 不变；省略 title 与显式 title、空白 title；边界 400/403/404/409 文案；fork 子会话再 fork（链式）、源 rewind 不影响子会话、重复 rewind 幂等与 revision 递增；rewind 清计划/保留提醒/产物/摘要/费用；无痕 fork 409 / 无痕 rewind 200 / 源切无痕 409（含归档子会话后源仍 409）/ 无痕子会话可切 / 非 fork 归档会话 404；手动压缩慢请求期间 rewind 不被阻塞且完成后边界 stale 409、正常手动压缩 200；rewind 后 `/usage` 仍计入被截断尾部费用；流式慢 chat 中 fork/rewind 409、`/api/chat/stop` 200、结束后 token 注销；`conversation_idle` 到期空跑。不在此脚本断言搜索/续聊/XML 重放（分别由 tool 单测 / 代跑 P5 / agent `BuildMessagesForFlash` 单测覆盖）。
+  - 实际覆盖（与脚本 `check()` 清单一致）：fork 复制边界/裁列/XML 三态与 extra 白名单/compaction 重映射/embedding 复制/`profile_extract` 初始游标、`/usage` 隔离与 `context_tokens`/`window_cost`/源 usage 不变；省略 title 与显式 title、空白 title；边界 400/403/404/409 文案；fork 子会话再 fork（链式）、源 rewind 不影响子会话、重复 rewind 幂等与 revision 递增；rewind 清计划/保留提醒/产物/摘要/费用；无痕 fork 409 / 无痕 rewind 200 / 源切无痕 409（含归档子会话后源仍 409、归档 F1 断言 200）/ 无痕子会话可切 / 非 fork 归档会话 404；手动压缩慢请求期间 rewind 不被阻塞且完成后边界 stale 409、正常手动压缩 200；rewind 后 `/usage` 仍计入被截断尾部费用；流式慢 chat 中 fork/rewind 409、`/api/chat/stop` 200、结束后 token 注销；C-idle 先 rewind 隐藏尾部后 `conversation_idle` 到期空跑（初始 revision=3 → rewind 4 → CAS 5 严格 +1，隐藏 a1 不参与抽取）。不在此脚本断言搜索/续聊/XML 重放（分别由 tool 单测 / 代跑 P5 / agent `BuildMessagesForFlash` 单测覆盖）。
 - **L4 本地 dev MySQL 门控**（仅 `XHAN_MYSQL_TEST_DSN` 设置时运行，未设置 `t.Skip`；**未设置 DSN 时自动跳过，但一旦 shell 导出 DSN，`make ci` / `go test ./...` 也会执行并操作共享 dev 库** —— 跑 L4 时用定向命令，勿同时跑完整 `make ci`/`make dev`）：
   - **安全守卫**：把 L4 MySQL 打开+守卫抽到跨包可复用包 `server/internal/testutil`（`OpenL4MySQL(t)`：仅 `XHAN_MYSQL_TEST_DSN` 设置时打开，未设置 `t.Skip`；查询 `SELECT DATABASE()`，**白名单只允许 `xhan_helper_test`**，空/`prod`/`xhan_helper`/`xhan_helper_dev` 等其他库一律 `t.Fatalf`；`TestValidateL4MySQLDBName` 覆盖同名库拒绝负例），service/agent L4 测试统一复用；测试用户/会话/行用唯一前缀（如 `frl4_<ts>`）；只创建/清理自己的前缀行，禁止整表清空；先 dry-run 计数，清理后断言残留 0。**L4 与 `make dev`/Playwright 代跑不要并发**（共享 `xhan_helper_test`）；跑 L4 时停掉自己的 dev 实例，或确保目标库是另一 MySQL 实例/端口且库名仍为白名单 `xhan_helper_test`。定向命令（`server/` 下执行，精确匹配新增 3 个用例，不带会匹配全部 `TestL4MySQL_*` 的通配）：`XHAN_MYSQL_TEST_DSN='...xhan_helper_test...' TZ=UTC go test ./internal/service ./internal/agent -run 'TestL4MySQL_ForkRewind(Core|StateCASAndConcurrency|PostProcessCAS)' -count=1`（落点：`internal/service/fork_rewind_mysql_l4_test.go` 的 `TestL4MySQL_ForkRewindCore` / `TestL4MySQL_ForkRewindStateCASAndConcurrency`、`internal/agent/fork_rewind_mysql_l4_test.go` 的 `TestL4MySQL_ForkRewindPostProcessCAS`）。
   - 实际覆盖：AutoMigrate 加列；MySQL `datetime(3)` 下同毫秒复制/rewind 尾部隐藏边界与 compaction 复制/删除/保留；`CreateIfConversationActive` 边界校验（通用 through 合法、删除 through stale、会话不存在 `(false,nil)`、跨会话 keep_from stale、软删 keep_from≤through 允许、keep_from>through stale）与并发插入；revision CAS 多连接并发仅一成功、agent runner stale rewind CAS no-op 不覆盖；无痕守卫：源有 fork 子会话后 `UpdateEphemeral(true)` 并发均返回 `ErrHasForkChildren`、fork 子会话自身切无痕成功；fork 复制 embedding 且 `ConversationIDsByMessageIDs` 归属正确；fork/rewind 后 `profile_extract` 游标、计划清理、费用不复制且 rewind 后 `ConversationCost`/最新模型仍可读；清理 dry-run + 残留断言 0。不覆盖 Warmup/批量回滚/并发 fork（Warmup 由 SQLite 单测 `TestForkRewindEmbeddingRetentionWarmupAndEvict` 覆盖）。
@@ -56,7 +56,7 @@
 ### 2.2 Web 前端基线（`front-end`，`node --test` + `make ci-frontend`）
 
 - 纯逻辑 helper 测试（`front-end/src/utils/forkRewind.test.js`，按现有 `front-end/src/**/*.test.js` 风格）：
-  - 菜单项状态矩阵：非 user 角色；临时 ID（纯数字/`local-*`/流式无 ID）；生成中；动作 busy；无痕（Fork 隐藏、Rewind 可用）；归档（两项隐藏）；**已是最后一条可见消息（Rewind 仍显示）**；**非管理员/移动端不出现调试项** → 显示/禁用/顺序/文案/破坏性标记；
+  - 菜单项状态矩阵：非 user 角色；临时 ID（纯数字/`local-*`/`local_*`/`voice-*`/流式无 ID）；生成中；动作 busy；无痕（Fork 隐藏、Rewind 可用）；**已是最后一条可见消息（Rewind 仍显示）**；**非管理员/移动端不出现调试项** → 显示/禁用/顺序/文案/破坏性标记；归档会话在聊天页不可达，归档场景由后端 API 409 覆盖（前端不留死隐藏分支）；
   - Fork 标题生成：先按 `200 - runeLen('（分叉）')` 截断 trim 后的源标题，再拼 `（分叉）` 保证后缀完整且总长 ≤200 rune，空标题兜底；与后端「省略 title 保留源标题」区分测试；覆盖源标题 198–201 rune 边界与 emoji 代理对；
   - 请求载荷/路径/列表归约纯函数：`forkPath`/`rewindPath`、`forkRequestBody`（可选 `title` 省略空值）/`rewindRequestBody`、`chatPath` 导航目标、`forkListEntry`（默认标题/mode/ephemeral/来源字段）；`conversations.fork` 用 `forkListEntry` 喂既有 `prepend`（去重由 store 既有逻辑 + 代跑 P2 断言新项出现在列表）；
   - 错误归一：用 `parseApiError` + `errorMessage` 断言后端中文 `errMsg` 原样展示（409 运行中/无痕/归档、400 title 超长、403/404 样例），英文/未知错误走兜底，网络 `Error` 走调用方 fallback；错误分类在既有 `api/response.test.js` / `api/client.test.js` 覆盖；
@@ -69,7 +69,7 @@
 - **纯逻辑 SwiftPM 测试**（沿用 `client/xHelper/Package.swift` + `Tests/`；建议新增/扩展纯逻辑 target 如 `ForkRewindCore`，包含 API 请求/响应模型与菜单状态纯函数）：
   - `Conversation` 新增 `forked_from_conversation_id` / `forked_from_message_id` 为 Optional `var` + `CodingKeys`：含字段、缺字段（旧响应）、`null`、`omitempty` 缺失均可解码，既有字段不回归；
   - fork/rewind 请求路径/方法/body（`message_id`、可选 `title`）/响应解码（`RewindResponse`）；标题生成（保留 `（分叉）` 后缀，先截源标题至 200-后缀长度，总量 ≤200 rune；覆盖 198–201 边界）；
-  - 菜单状态决策纯函数：user/真实 ID、临时/本地消息、生成中、busy、无痕隐藏 Fork、归档隐藏两项、已是最后一条仍显示 Rewind、非管理员无调试项；
+  - 菜单状态决策纯函数：user/真实 ID、临时/本地消息（`local_*`/`local-*`/`pending-*`/`temp-*`/`voice-*`/`__streaming__`）、生成中、busy、无痕隐藏 Fork、已是最后一条仍显示 Rewind、非管理员无调试项；归档会话不在聊天页可达（仅 API 409）；
   - 错误映射：本功能不新增 Swift 错误映射纯逻辑测试；错误透传沿用既有 `apiErrorMessage`（后端中文 `errMsg`），归入人工/后续补测边界，不在交付里冒充已验；
   - 文件放置：新文件放 `Shared/` 下，Xcode 工程用 `PBXFileSystemSynchronizedRootGroup` 自动纳入 `xHelper/Shared`（无需改 `.xcodeproj` 成员）；需同步加入 `Package.swift` 纯逻辑 target 的源文件列表并补 `Tests/ForkRewindCoreTests/`。
 - **静态检查（不是编译通过）**：
@@ -92,7 +92,7 @@
 | B4 | fork 子会话再 fork/rewind；worker 子会话（`parent_id!=nil`）fork/rewind | 子会话操作只影响自身；worker 子会话 fork/rewind 409；父 rewind 保留既有 worker 子会话/费用 | Go service/controller、L3、L4 |
 | B5 | 边界矩阵：user / 无 tool_calls assistant / tool_calls assistant / 内部消息 / status 2/3 / 跨会话 / 不存在 / title>200 rune / 已是最后一条 rewind | user/安全 assistant 成功（assistant 边界 fork/rewind 均验）；带 tool_calls assistant 400；不可见/非法 400；不存在/跨会话 404；title 超长 400；最后一条 rewind 成功 no-op/仅清计划 | Go service/controller、L3、Web/Swift 逻辑、macOS UI |
 | B6 | 无痕/归档/并发：无痕 fork、无痕 rewind、fork 源切无痕、归档操作、运行中 chat 操作、重叠 chat 多 token | 无痕 fork 409、无痕 rewind 200；fork 源切无痕 409 且不改 extra（含源归档后仍 409）；fork 子会话可切无痕，子会话销毁后源才可切无痕且销毁不删源数据/源向量；归档 fork/rewind 409；运行中操作 409；`Stop` 关闭全部且 `IsRunning` 持续到旧 handler Unregister | Go service/controller/agent、L3、L4、Web/Swift 逻辑、代跑 |
-| B7 | 菜单不可用态矩阵（临时 ID/流式/无痕/归档/busy/非 admin/移动端/已是最后一条） | 按 UX 定稿隐藏/禁用，顺序文案一致；复制/调试不回归；非 admin/移动端无调试项；最后一条仍显示 Rewind | Web 纯逻辑、Swift 纯逻辑、代跑、macOS UI |
+| B7 | 菜单不可用态矩阵（临时 ID/流式/无痕/busy/非 admin/移动端/已是最后一条） | 按 UX 定稿隐藏/禁用，顺序文案一致；复制/调试不回归；非 admin/移动端无调试项；最后一条仍显示 Rewind | Web 纯逻辑、Swift 纯逻辑、代跑、macOS UI |
 | B8 | 检索重复契约：fork 后跨会话 `unified_search`/`message_search` | keyword 搜源/子各唯一词各命中 1；semantic 经复制 embedding 命中源/子副本各 2（两者 history 域均无 conversation_id 过滤）；`message_search` 不带 conv 4 条、带 child conv 只 2 条；子 rewind 后隐藏消息三种搜索都不返回；复制 embedding 可检索；缺 embedding assistant fork 成功（缺该项不报错）；超保留窗旧复制向量 Warmup 不恢复、cron 逐出 | Go tool/service/agent（`fork_rewind_search_test.go`、`fork_rewind_agent_test.go`）、L3、L4（embedding 复制/删除；Warmup 由 SQLite 单测，不做检索性能） |
 | B9 | 数据兼容：老会话无 compaction/有 compaction/`mode=strict`/status=2/3/缺 `postprocess_states`/extra NULL/空白/非法 JSON | 按设计 §4.10 展示/跳过/保留，不报错、不丢正文；XML/extra 矩阵与 B1 同断言 | Go service/agent、L3、L4 |
 | B10 | 并发与限制契约：ListByConversationCursor 同毫秒跨页、rewind 费用、fork 缺失 embedding | 限制有显式断言/现状锁定（`TestMessageRepo_CursorSameTimestampBoundary` 锁定同毫秒 before/after 跳过；rewind 后 `/usage` 仍计入尾部费用且 L3 断言 A1 仅自身费用；缺失 embedding fork 成功且不补算） | Go service/controller、L3 usage、L4、Web 归约 |
@@ -127,7 +127,7 @@
 | P5 | 在 fork 会话继续发一条消息并等待完成 | 新消息追加在复制历史之后、跨刷新保持；源会话不受影响 | 截图 + 接口/顺序断言 |
 | P6 | 用**新建独立会话**（不复用已有 fork 子会话的源会话）：Web 无无痕 UI 入口，用测试账号登录态 `PATCH /api/conversations/:id/ephemeral` `{"ephemeral":true}`（再刷新会话列表取 `ephemeral=true`，并确认后端返回 200）；打开 user 消息菜单 | `从此消息分叉` 隐藏；`回退到此消息` 可用并能完成 rewind；无 409 报错 | 截图 + DOM + PATCH 响应 + 列表 `ephemeral` 字段 |
 | P7 | 对**独立 fixture 会话**用 mock/长 prompt 稳定延长流式时窗：流式中右键最新临时 user 消息；右键更早的已落库 user 消息；API 直调 fork/rewind；流结束再查一次 | **最新临时/流式用户消息不显示两项**；已落库旧 user 消息两项可见但 `disabled` 不可点；API 直调（运行中）返回 409 且会话不变；流结束恢复可用（提供确定性长流方法/重试，失败保留当次状态） | 截屏 + DOM 属性 + 响应状态 |
-| P8 | 错误注入：Playwright `route` 拦截 fork/rewind 返回 409/500；用同一测试账号请求不存在/不属于该账号的会话验证 404（**不新建第二账号**，避免清理残留）；403 非属主由 L1 controller 单测（及 L3 双用户夹具，如需要则在独立测试库且纳入清理）覆盖 | toast 友好归一文案；无跳转；控件恢复；console 有记录但无未捕获异常；**归档入口不在可进入的聊天页（Web 归档列表只有恢复按钮），归档两项隐藏只由纯逻辑/API 409 覆盖，代跑标未验** | 截图 + 响应/console |
+| P8 | 错误注入：Playwright `route` 拦截 fork/rewind 返回 409/500；用同一测试账号请求不存在/不属于该账号的会话验证 404（**不新建第二账号**，避免清理残留）；403 非属主由 L1 controller 单测（及 L3 双用户夹具，如需要则在独立测试库且纳入清理）覆盖 | toast 友好归一文案；无跳转；控件恢复；console 有记录但无未捕获异常；**归档入口不在可进入的聊天页（Web 归档列表只有恢复按钮），归档场景仅由 API 409/后端测试覆盖，代跑标未验** | 截图 + 响应/console |
 | P9 | 移动端 390×844 touch：长按独立会话第 1 个 user 消息 | 菜单在触点处出现、两项可见可点；执行 fork 或 rewind 成功；系统文本菜单不干扰 | 截图 |
 | P10 | 回归：右键/长按 copy 正常；非 admin 无调试项 | copy 内容正确；调试入口不出现（admin 既有行为由既有测试/代码逻辑回归，不用 admin 账号在 dev 实测） | 截图/剪贴板断言 |
 
@@ -141,7 +141,7 @@
 - **不可代跑（未验 + 原因）**：
   - **真实 Xcode 构建**：agent 不直接跑 `xcodebuild`（并发锁约定），需用户在 Xcode 重编验收；typecheck 复现不了 `import Combine`/`@main` 入口/真机编译问题。
   - **iOS 真机/Simulator UI**：无 iOS UI 设备队列，agent 不跑 xcodebuild 启动 Simulator；iOS 长按多行菜单、确认 dialog、切换默认会话到 fork、rewind 后计划清空/滚动/草稿保留列入手工验收清单，由用户在 Xcode/真机完成（给步骤与预期）。
-  - **归档会话菜单隐藏**：Web/Swift 归档列表无进入聊天页路径，只覆盖逻辑 helper/API 409，UI 不可代跑（标未验）。
+  - **归档会话菜单隐藏**：Web/Swift 归档列表无进入聊天页路径，只覆盖 API 409/后端测试，UI 不可代跑（标未验）。
 - macOS 代跑与 Web 一致性：同一文案/顺序/确认正文/成功提示/错误提示对照表核对。
 
 ### 3.4 交付与通过标准

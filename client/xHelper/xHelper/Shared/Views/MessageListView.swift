@@ -17,7 +17,6 @@ struct MessageListView: View {
     let isTurnActive: Bool
     /// Fork / Rewind 菜单可用性与动作（视图不发请求，交由 ChatViewModel）
     let isEphemeral: Bool
-    let isArchived: Bool
     let isMessageActionBusy: Bool
     let isCompacting: Bool
     let onForkMessage: (Message) -> Void
@@ -494,7 +493,6 @@ struct MessageListView: View {
             id: msg.id,
             isHistory: msg.id != "__streaming__" && !isLocalOptimisticUserMessage(msg),
             isEphemeral: isEphemeral,
-            isArchived: isArchived,
             isTurnActive: isTurnActive,
             isCompacting: isCompacting,
             isBusy: isMessageActionBusy
@@ -562,27 +560,33 @@ struct MessageListView: View {
             .simultaneousGesture(
                 LongPressGesture(minimumDuration: 0.5)
                     .onEnded { _ in
-                        if !msg.content.isEmpty {
-                            if menuMessageId == msg.id {
-                                dismissMenu()
-                                return
-                            }
-                            if let frame = menuFrames[msg.id], viewHeight > 0 {
-                                let screenW = UIScreen.main.bounds.width
-                                let menuX = min(max(frame.midX, 80), screenW - 80)
-                                let gap: CGFloat = 8
-                                if frame.midY > viewHeight * 0.5 {
-                                    menuPoint = CGPoint(x: menuX, y: max(frame.minY - gap, 50))
-                                } else {
-                                    menuPoint = CGPoint(x: menuX, y: min(frame.maxY + gap, viewHeight - 50))
-                                }
-                            } else {
-                                menuPoint = CGPoint(x: UIScreen.main.bounds.midX, y: viewHeight * 0.35)
-                            }
-                            menuShownAt = Date()
-                            menuMessageId = msg.id
-                            startMenuDismissTimer()
+                        if menuMessageId == msg.id {
+                            dismissMenu()
+                            return
                         }
+                        // 不按 content 门控：纯图片 user 消息（content 为空）也要能拿到分叉/回退菜单。
+                        let state = menuState(for: msg)
+                        let rowCount = 1 + (state.showFork ? 1 : 0) + (state.showRewind ? 1 : 0)
+                        let hasExtra = state.showFork || state.showRewind
+                        let menuHeight = CGFloat(rowCount) * 40 + (hasExtra ? 1 : 0) + 8
+                        let halfHeight = menuHeight / 2
+                        let gap: CGFloat = 8
+                        if let frame = menuFrames[msg.id], viewHeight > 0 {
+                            let screenW = UIScreen.main.bounds.width
+                            let menuX = min(max(frame.midX, 90), screenW - 90)
+                            if frame.midY > viewHeight * 0.5 {
+                                menuPoint = CGPoint(x: menuX,
+                                                    y: max(frame.minY - gap - halfHeight, halfHeight + 8))
+                            } else {
+                                menuPoint = CGPoint(x: menuX,
+                                                    y: min(frame.maxY + gap + halfHeight, viewHeight - halfHeight - 8))
+                            }
+                        } else {
+                            menuPoint = CGPoint(x: UIScreen.main.bounds.midX, y: viewHeight * 0.35)
+                        }
+                        menuShownAt = Date()
+                        menuMessageId = msg.id
+                        startMenuDismissTimer()
                     }
             )
         #endif

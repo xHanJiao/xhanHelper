@@ -176,7 +176,6 @@ struct ChatView: View {
                 isStreaming: viewModel.isStreaming,
                 isTurnActive: viewModel.isTurnActive,
                 isEphemeral: viewModel.isEphemeral,
-                isArchived: false,
                 isMessageActionBusy: viewModel.isMessageActionBusy,
                 isCompacting: viewModel.isCompacting,
                 onForkMessage: { msg in Task { await viewModel.forkFromMessage(msg) } },
@@ -603,7 +602,7 @@ struct ChatView: View {
     /// 文字和图片同一帧一起清掉（图片只在上传期间不可能留下、避免「文字先走、图片后走」的时差）；
     /// 上传失败时两者一起还原。
     private func sendDraft() {
-        guard !viewModel.isCompacting else { return }
+        guard !viewModel.isCompacting, !viewModel.isMessageActionBusy else { return }
         let hasText = !viewModel.draftText.trimmingCharacters(in: .whitespaces).isEmpty
         guard hasText || !viewModel.draftAttachments.isEmpty else { return }
 
@@ -636,7 +635,7 @@ struct ChatView: View {
 
     /// 有字或有图且未在压缩上下文时才可发（与普通输入栏同一口径）。
     private var canSendDraft: Bool {
-        !viewModel.isCompacting
+        !viewModel.isCompacting && !viewModel.isMessageActionBusy
             && (!viewModel.draftText.trimmingCharacters(in: .whitespaces).isEmpty
                 || !viewModel.draftAttachments.isEmpty)
     }
@@ -725,6 +724,7 @@ struct ChatView: View {
             containerTint: inputBarTint,
             hasAttachments: !viewModel.draftAttachments.isEmpty,
             isCompacting: viewModel.isCompacting,
+            isMessageActionBusy: viewModel.isMessageActionBusy,
             onFocusChange: setInputBarFocused,
             onClearAll: clearDraft,
             onHistoryNavigate: navigatePromptHistory,

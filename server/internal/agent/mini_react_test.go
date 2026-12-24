@@ -158,16 +158,165 @@ func TestMiniReAct_FinalRound_CustomPrompt(t *testing.T) {
 	if len(llmClient.reqs) != 2 {
 		t.Fatalf("expected 2 requests, got %d", len(llmClient.reqs))
 	}
-	// 强制轮请求中应包含自定义指令（作为 assistant 消息追加）
+	// 强制轮请求中应包含自定义指令（作为 user 消息追加，避免 thinking 下无 reasoning 的 assistant 消息）
 	foundCustom := false
 	for _, msg := range llmClient.reqs[1].Messages {
-		if msg.Content == custom {
+		if msg.Content == custom && msg.Role == "user" {
 			foundCustom = true
 		}
 	}
 	if !foundCustom {
-		t.Errorf("final round should append custom prompt, got messages: %+v", llmClient.reqs[1].Messages)
+		t.Errorf("final round should append custom prompt as user, got messages: %+v", llmClient.reqs[1].Messages)
 	}
+}
+
+// thinkingEnforcingMockLLM 模拟 thinking 模式约束：
+// thinking 开启时，请求里任何 assistant 消息都必须回传 reasoning_content 与 encrypted_content。
+type thinkingEnforcingMockLLM struct {
+	syncMockLLM
+}
+
+func (m *thinkingEnforcingMockLLM) ChatSync(ctx context.Context, req *llm.ChatRequest) (llm.Message, error) {
+	if req.Thinking != nil && *req.Thinking {
+		for _, msg := range req.Messages {
+			if msg.Role != "assistant" {
+				continue
+			}
+			if msg.ReasoningContent == "" {
+				return llm.Message{}, errors.New("status 400: The `reasoning_content` in the thinking mode must be passed back to the API.")
+			}
+			if msg.EncryptedContent == "" {
+				return llm.Message{}, errors.New("status 400: The `encrypted_content` in the thinking mode must be passed back to the API.")
+			}
+		}
+	}
+	return m.syncMockLLM.ChatSync(ctx, req)
+}
+
+func TestMiniReAct_ThinkingFinalRoundPassesReasoningContent(t *testing.T) {
+	enabled := true
+	reg := registryWithUnifiedSearch()
+	tools := reg.GetLLMToolsFiltered([]string{"unified_search"})
+
+	t.Run("fresh run final convergence", func(t *testing.T) {
+		client := &thinkingEnforcingMockLLM{syncMockLLM: syncMockLLM{responses: []llm.Message{
+			{ReasoningContent: "think-1", EncryptedContent: "enc-1", ToolCalls: []llm.ToolCall{{ID: "c1", Function: llm.ToolCallFunction{Name: "unified_search__semantic_search", Arguments: `{"query":"x"}`}}}},
+			{ReasoningContent: "think-2", EncryptedContent: "enc-2", ToolCalls: []llm.ToolCall{{ID: "c2", Function: llm.ToolCallFunction{Name: "unified_search__semantic_search", Arguments: `{"query":"y"}`}}}},
+			{ReasoningContent: "think-final", EncryptedContent: "enc-final", Content: "最终结果"},
+		}}}
+		sink := &recordingMsgSink{}
+		m := NewMiniReAct(&MiniReActConfig{
+			Client: client, Tools: tools, ToolRegistry: reg,
+			SystemPrompt: "sys", UserID: "u1", MaxIterations: 3, Caller: "test",
+			Thinking: &enabled, Effort: "low",
+			SubAgent: SubAgentExt{MsgSink: sink},
+		})
+		res, err := m.Run(context.Background(), "任务")
+		if err != nil {
+			t.Fatalf("thinking final round should succeed: %v", err)
+		}
+		if res.FinalContent != "最终结果" || res.Iterations != 3 {
+			t.Fatalf("result=%+v", res)
+		}
+		if len(client.reqs) != 3 {
+			t.Fatalf("expected 3 requests, got %d", len(client.reqs))
+		}
+		// 第 2 次请求中的 assistant tool_calls 必须带 reasoning_content 与 encrypted_content
+		var toolMsg *llm.Message
+		for i := range client.reqs[1].Messages {
+			if client.reqs[1].Messages[i].Role == "assistant" {
+				toolMsg = &client.reqs[1].Messages[i]
+			}
+		}
+		if toolMsg == nil || toolMsg.ReasoningContent != "think-1" || toolMsg.EncryptedContent != "enc-1" || len(toolMsg.ToolCalls) != 1 {
+			t.Fatalf("assistant tool_calls message missing thinking fields: %+v", toolMsg)
+		}
+		// 最终收敛请求：历史 assistant 都带 thinking 字段，末尾收敛提示是 user，tools 字节不变
+		finalMsgs := client.reqs[2].Messages
+		if last := finalMsgs[len(finalMsgs)-1]; last.Role != "user" || last.Content != genericFinalRoundPrompt {
+			t.Fatalf("final convergence message = %+v", last)
+		}
+		assistantSeen := 0
+		for _, msg := range finalMsgs {
+			if msg.Role == "assistant" {
+				assistantSeen++
+				if msg.ReasoningContent == "" || msg.EncryptedContent == "" {
+					t.Fatalf("assistant message missing thinking fields: %+v", msg)
+				}
+			}
+		}
+		if assistantSeen != 2 {
+			t.Fatalf("assistant messages in final request = %d, want 2", assistantSeen)
+		}
+		// 落库的 assistant 消息（含续跑恢复用）也必须保留两字段
+		if len(sink.asst) != 3 {
+			t.Fatalf("saved assistant messages = %d, want 3", len(sink.asst))
+		}
+		for i, msg := range sink.asst {
+			if msg.ReasoningContent == "" || msg.EncryptedContent == "" {
+				t.Fatalf("saved assistant[%d] missing thinking fields: %+v", i, msg)
+			}
+		}
+		a, _ := json.Marshal(client.reqs[1].Tools)
+		b, _ := json.Marshal(client.reqs[2].Tools)
+		if string(a) != string(b) {
+			t.Fatalf("tools bytes changed across final round")
+		}
+	})
+
+	t.Run("resume history keeps reasoning_content then converges", func(t *testing.T) {
+		client := &thinkingEnforcingMockLLM{syncMockLLM: syncMockLLM{responses: []llm.Message{
+			{ReasoningContent: "resume-think", EncryptedContent: "resume-enc", ToolCalls: []llm.ToolCall{{ID: "c1", Function: llm.ToolCallFunction{Name: "unified_search__semantic_search", Arguments: `{"query":"x"}`}}}},
+			{ReasoningContent: "resume-final", EncryptedContent: "resume-final-enc", Content: "续跑结果"},
+		}}}
+		m := NewMiniReAct(&MiniReActConfig{
+			Client: client, Tools: tools, ToolRegistry: reg,
+			SystemPrompt: "sys", UserID: "u1", MaxIterations: 2, Caller: "test",
+			Thinking: &enabled, Effort: "low",
+			InitialMessages: []llm.Message{
+				{Role: "user", Content: "旧任务"},
+				{Role: "assistant", Content: "旧回复", ReasoningContent: "old-think", EncryptedContent: "old-enc"},
+			},
+		})
+		res, err := m.Run(context.Background(), "新任务")
+		if err != nil {
+			t.Fatalf("resume thinking final round should succeed: %v", err)
+		}
+		if res.FinalContent != "续跑结果" || len(client.reqs) != 2 {
+			t.Fatalf("result=%+v reqs=%d", res, len(client.reqs))
+		}
+		for _, msg := range client.reqs[1].Messages {
+			if msg.Role == "assistant" && (msg.ReasoningContent == "" || msg.EncryptedContent == "") {
+				t.Fatalf("resume assistant missing thinking fields: %+v", msg)
+			}
+		}
+	})
+
+	t.Run("forced final retry with thinking", func(t *testing.T) {
+		client := &thinkingEnforcingMockLLM{syncMockLLM: syncMockLLM{responses: []llm.Message{
+			{ReasoningContent: "think-1", EncryptedContent: "enc-1", ToolCalls: []llm.ToolCall{{ID: "c1", Function: llm.ToolCallFunction{Name: "unified_search__semantic_search", Arguments: `{"query":"x"}`}}}},
+			{ReasoningContent: "think-spurious", EncryptedContent: "enc-spurious", ToolCalls: []llm.ToolCall{{ID: "c2", Function: llm.ToolCallFunction{Name: "unified_search__semantic_search", Arguments: `{"query":"y"}`}}}},
+			{ReasoningContent: "think-retry", EncryptedContent: "enc-retry", Content: "重试结果"},
+		}}}
+		m := NewMiniReAct(&MiniReActConfig{
+			Client: client, Tools: tools, ToolRegistry: reg,
+			SystemPrompt: "sys", UserID: "u1", MaxIterations: 2, Caller: "test",
+			Thinking: &enabled, Effort: "low",
+		})
+		res, err := m.Run(context.Background(), "任务")
+		if err != nil {
+			t.Fatalf("forced final retry should succeed: %v", err)
+		}
+		if res.FinalContent != "重试结果" || len(client.reqs) != 3 {
+			t.Fatalf("result=%+v reqs=%d", res, len(client.reqs))
+		}
+		// 重试请求最后是 user 提醒，历史 assistant 均有 thinking 字段
+		for _, msg := range client.reqs[2].Messages {
+			if msg.Role == "assistant" && (msg.ReasoningContent == "" || msg.EncryptedContent == "") {
+				t.Fatalf("retry assistant missing thinking fields: %+v", msg)
+			}
+		}
+	})
 }
 
 func TestMiniReAct_FinalRound_LLMError(t *testing.T) {

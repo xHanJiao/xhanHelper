@@ -251,6 +251,57 @@ func TestBuildWorkerToolset_BookkeepingReadOnlyAndAllowExpose(t *testing.T) {
 	}
 }
 
+func TestBuildWorkerToolset_BookkeepingWithOtherGroups(t *testing.T) {
+	reg := roleRegistry()
+	// retrieval + bookkeeping：bookkeeping 组白名单不能误杀 retrieval 工具。
+	ts, err := buildWorkerToolset([]string{"retrieval", "bookkeeping"}, nil, nil, reg, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := funcsOfDef(ts.defs, "unified_search"); !slices.Equal(got, []string{"semantic_search", "keyword_search"}) {
+		t.Fatalf("unified_search 定义应完整: %v", got)
+	}
+	if got := funcsOfDef(ts.defs, "bookkeeping"); !slices.Equal(got, bookkeepingReadOnlyNames) {
+		t.Fatalf("bookkeeping 仍应只读: %v", got)
+	}
+	if v, ok := ts.allowed["unified_search"]; !ok || v != nil {
+		t.Fatalf("unified_search allowed = (%v,%v), want (nil,true)", v, ok)
+	}
+	if !slices.Equal(ts.allowed["bookkeeping"], bookkeepingReadOnlyNames) {
+		t.Fatalf("bookkeeping allowed = %v", ts.allowed["bookkeeping"])
+	}
+
+	// content + bookkeeping：document 工具完整保留，bookkeeping 仍只读。
+	ts2, err := buildWorkerToolset([]string{"content", "bookkeeping"}, nil, nil, reg, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := funcsOfDef(ts2.defs, "document"); !slices.Equal(got, []string{"get_document", "update_document"}) {
+		t.Fatalf("document 定义应完整: %v", got)
+	}
+	if got := funcsOfDef(ts2.defs, "bookkeeping"); !slices.Equal(got, bookkeepingReadOnlyNames) {
+		t.Fatalf("bookkeeping 仍应只读: %v", got)
+	}
+
+	// 角色 whitelist 限制 retrieval 工具 + bookkeeping 只读兜底。
+	ts3, err := buildWorkerToolset([]string{"retrieval", "bookkeeping"}, map[string][]string{"unified_search": {"keyword_search"}}, nil, reg, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := funcsOfDef(ts3.defs, "unified_search"); !slices.Equal(got, []string{"keyword_search"}) {
+		t.Fatalf("角色 retrieval 白名单 = %v", got)
+	}
+	if !slices.Equal(ts3.allowed["unified_search"], []string{"keyword_search"}) {
+		t.Fatalf("allowed[unified_search] = %v", ts3.allowed["unified_search"])
+	}
+	if got := funcsOfDef(ts3.defs, "bookkeeping"); !slices.Equal(got, bookkeepingReadOnlyNames) {
+		t.Fatalf("组合组 bookkeeping 仍应只读: %v", got)
+	}
+	if _, ok := ts3.allowed["expose_tools"]; ok || containsToolName(ts3.defs, "expose_tools") {
+		t.Fatal("角色 worker 不应下发 expose_tools")
+	}
+}
+
 func TestBuildWorkerToolset_ClientWhitelistUIAndFilesDeny(t *testing.T) {
 	reg := roleRegistry()
 	client := []ClientTool{

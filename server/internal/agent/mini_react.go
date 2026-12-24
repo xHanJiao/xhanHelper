@@ -239,13 +239,13 @@ func (m *MiniReAct) Run(ctx context.Context, userMessage string) (*MiniReActResu
 		}
 
 		if m.subAgent.MsgSink != nil {
-			m.subAgent.MsgSink.SaveAssistantMsg(llm.Message{Role: "assistant", Content: resp.Content, ReasoningContent: resp.ReasoningContent, ToolCalls: resp.ToolCalls, Usage: resp.Usage, RequestJSON: resp.RequestJSON})
+			m.subAgent.MsgSink.SaveAssistantMsg(llm.Message{Role: "assistant", Content: resp.Content, ReasoningContent: resp.ReasoningContent, EncryptedContent: resp.EncryptedContent, ToolCalls: resp.ToolCalls, Usage: resp.Usage, RequestJSON: resp.RequestJSON})
 		}
 
 		if len(resp.ToolCalls) > 0 {
 			log.Printf("mini_react[%s] iter=%d/%d: tool_calls=%d", m.caller, iter+1, m.maxIterations, len(resp.ToolCalls))
 			result.ToolCalls += len(resp.ToolCalls)
-			msgs = append(msgs, llm.Message{Role: "assistant", Content: resp.Content, ToolCalls: resp.ToolCalls})
+			msgs = append(msgs, llm.Message{Role: "assistant", Content: resp.Content, ReasoningContent: resp.ReasoningContent, EncryptedContent: resp.EncryptedContent, ToolCalls: resp.ToolCalls})
 			msgs = m.executeToolCalls(ctx, msgs, resp.ToolCalls)
 			continue
 		}
@@ -265,7 +265,9 @@ func (m *MiniReAct) Run(ctx context.Context, userMessage string) (*MiniReActResu
 		Content: fmt.Sprintf("第 %d/%d 轮（强制收敛）", m.maxIterations, m.maxIterations),
 	})
 
-	msgs = append(msgs, llm.Message{Role: "assistant", Content: m.finalRoundPrompt})
+	// 收敛指令用 user 消息追加：thinking 模式下 assistant 消息必须带 reasoning_content，
+	// 合成的 assistant 指令没有 reasoning，会被 API 400 拒绝；tools 字节仍保持不变。
+	msgs = append(msgs, llm.Message{Role: "user", Content: m.finalRoundPrompt})
 	// 强制收敛轮保持 tools 字节不变（不再 Tools:nil，避免前缀缓存断裂），
 	// 只靠末尾收敛指令 + 执行层「不执行工具调用、只逼最终文本」实现收束。
 	finalReq := &llm.ChatRequest{
@@ -310,7 +312,7 @@ func (m *MiniReAct) Run(ctx context.Context, userMessage string) (*MiniReActResu
 		}
 	}
 	if m.subAgent.MsgSink != nil {
-		m.subAgent.MsgSink.SaveAssistantMsg(llm.Message{Role: "assistant", Content: resp.Content, ReasoningContent: resp.ReasoningContent, Usage: resp.Usage, RequestJSON: resp.RequestJSON})
+		m.subAgent.MsgSink.SaveAssistantMsg(llm.Message{Role: "assistant", Content: resp.Content, ReasoningContent: resp.ReasoningContent, EncryptedContent: resp.EncryptedContent, Usage: resp.Usage, RequestJSON: resp.RequestJSON})
 	}
 
 	result.FinalContent = resp.Content

@@ -384,6 +384,43 @@ func TestOrchestrator_VerifyAndMaybeRetryUsesProClient(t *testing.T) {
 	}
 }
 
+func TestOrchestrator_VerifyRetryInjectsReasoningContent(t *testing.T) {
+	o := &Orchestrator{
+		verifyEnabled:    true,
+		verifyMaxRetries: 2,
+		verifyModel:      "flash",
+		flashClient:      &syncMockLLM{responses: []llm.Message{{Content: `{"complete":false,"missing_aspects":["x"]}`}}},
+		proClient:        &syncMockLLM{},
+		msgRepo:          &mockMsgRepo{},
+		contextFormatter: &mockFormatter{},
+		registry:         tool.NewRegistry(),
+	}
+	state := &reactState{}
+	events := make(chan *llm.StreamEvent, 8)
+	done := o.verifyAndMaybeRetry(context.Background(), events,
+		llm.Message{Content: "draft", ReasoningContent: "draft-think", EncryptedContent: "draft-enc"},
+		&RunRequest{ConversationID: "c1", UserID: "u1", DeepMode: true}, "sys", nil, state)
+	if done {
+		t.Fatal("verify 不通过应重试而非结束本轮")
+	}
+	if len(state.msgs) < 2 || state.msgs[len(state.msgs)-2].Role != "assistant" {
+		t.Fatalf("verify retry 应注入 assistant 草稿历史: %+v", state.msgs)
+	}
+	injected := state.msgs[len(state.msgs)-2]
+	if injected.ReasoningContent != "draft-think" || injected.EncryptedContent != "draft-enc" {
+		t.Fatalf("verify retry 草稿应保留 reasoning/encrypted: %+v", injected)
+	}
+	next := o.mkLlmChatReq(&RunRequest{ConversationID: "c1", UserID: "u1", DeepMode: true}, "sys", state)
+	if next.Thinking == nil || !*next.Thinking {
+		t.Fatal("deep mode 下一轮应开启 thinking")
+	}
+	for _, msg := range next.Messages {
+		if msg.Role == "assistant" && msg.ReasoningContent == "" {
+			t.Fatalf("thinking 下一轮请求含无 reasoning_content 的 assistant: %+v", next.Messages)
+		}
+	}
+}
+
 func TestOrchestrator_SaveVerifyFeedbackSkipsAndHandlesCreateError(t *testing.T) {
 	// msgRepo nil：无落库可断言，只要不 panic。
 	(&Orchestrator{}).saveVerifyFeedback(context.Background(), "c1", "u1", "fb", "sys", "user")

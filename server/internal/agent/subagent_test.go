@@ -256,6 +256,62 @@ func TestRunSubAgent_Completes(t *testing.T) {
 	}
 }
 
+// cancelOnChatLLM — 首次 ChatSync 时触发父 ctx 取消，模拟用户中断/停止当前轮。
+type cancelOnChatLLM struct {
+	cancel context.CancelFunc
+}
+
+func (m *cancelOnChatLLM) ChatSync(ctx context.Context, req *llm.ChatRequest) (llm.Message, error) {
+	m.cancel()
+	return llm.Message{}, ctx.Err()
+}
+func (m *cancelOnChatLLM) Chat(ctx context.Context, req *llm.ChatRequest) (<-chan *llm.StreamEvent, error) {
+	return nil, errors.New("not implemented")
+}
+func (m *cancelOnChatLLM) ChatWithRawJSON(ctx context.Context, requestBody json.RawMessage) (llm.Message, error) {
+	return llm.Message{}, errors.New("not implemented")
+}
+func (m *cancelOnChatLLM) BuildSystemPrompt(base string, tools []llm.ToolDefinition) string {
+	return base
+}
+func (m *cancelOnChatLLM) ModelName() string { return "cancel" }
+
+func TestRunSubAgent_PersistsResultOnParentCancel(t *testing.T) {
+	convRepo, msgRepo, _, cleanup := setupSubAgentRepos(t)
+	defer cleanup()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	mainID := "main-1"
+	if err := convRepo.Create(context.Background(), &model.Conversation{ID: mainID, UserID: "u1"}); err != nil {
+		t.Fatal(err)
+	}
+	orch := newSubAgentOrchestrator(&cancelOnChatLLM{cancel: cancel}, convRepo, msgRepo)
+	res := orch.RunSubAgent(ctx, &tool.SubAgentRunOptions{
+		Description: "取消测试", Objective: "p", Tools: []string{"retrieval"}, ParentConvID: mainID,
+	})
+	if res.Success {
+		t.Fatal("canceled worker should fail")
+	}
+	if res.State != "failed" || res.ConvID == "" {
+		t.Fatalf("result should be failed with sub conv id: %+v", res)
+	}
+	// 用全新的 ctx 读回：父 ctx 已取消，仍必须能看到终态落库
+	extra, err := convRepo.GetExtra(context.Background(), res.ConvID)
+	if err != nil || extra == nil {
+		t.Fatalf("GetExtra: %v %+v", err, extra)
+	}
+	if extra.SubAgentResult == nil {
+		t.Fatal("SubAgentResult should be persisted even when parent ctx canceled")
+	}
+	if extra.SubAgentResult.State != "failed" || !strings.Contains(extra.SubAgentResult.Error, "context canceled") {
+		t.Fatalf("SubAgentResult = %+v, want failed/context canceled", extra.SubAgentResult)
+	}
+	if extra.SubAgentResult.EndedAt.IsZero() {
+		t.Fatal("EndedAt should be set")
+	}
+}
+
 func TestRunSubAgent_TimeoutSalvagesPartial(t *testing.T) {
 	convRepo, msgRepo, _, cleanup := setupSubAgentRepos(t)
 	defer cleanup()

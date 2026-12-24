@@ -123,7 +123,9 @@ func (o *Orchestrator) runFinalRound(
 	iter int,
 ) {
 	state.finalRound = true
-	state.msgs = append(state.msgs, llm.Message{Role: "assistant", Content: finalRoundPrompt})
+	// 收尾指令用 user 消息追加：deep mode thinking 下 assistant 消息必须带 reasoning_content，
+	// 合成 assistant 指令没有 reasoning，会被 API 400 拒绝。
+	state.msgs = append(state.msgs, llm.Message{Role: "user", Content: finalRoundPrompt})
 	log.Printf("[orch] final round: max iterations reached, forcing summary (msgs=%d)", len(state.msgs))
 
 	done := o.runOneRound(ctx, events, o.pickClient(req), req, systemPrompt, retrieveResult, state, iter)

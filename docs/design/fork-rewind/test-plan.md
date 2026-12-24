@@ -166,5 +166,6 @@
 - **Web Playwright P1–P10**：连续两次完整通过（`run-1798102537097`、`run-1798102600809`，每次 16 张截图、pageErrors=0；P8 注入 409/500 的 4 条 console error 为预期错误日志）。测试账号 `fr-uitest-1798102537097`（`fa0069f6-...`）与 `fr-uitest-1798102600809`（`c1a8b912-...`）各清理 58 行，逐表残留 0，全局 `fr-uitest-%` 账号及孤儿消息/会话均为 0。
 - **macOS UI 基线**：`test_fork_rewind_message_menu` 设备队列通过（`job-20261224-114206-4779`，`.opencode/html/uitest-p0b/20261224-114208-parallel/report.html`）。
 - **基线**：`make ci` 87.15%；改动块覆盖率 90.68%（1849/2039）；L3 `PASS=83 FAIL=0`；Web 183 项 + build；`swift test` 全绿；macOS/iOS typecheck 0。
-- **未验**：L4 MySQL（缺 `XHAN_MYSQL_TEST_DSN`）；真实 Xcode 重编；iOS 真机/模拟器交互；归档会话聊天页 UI（仅 API 409 覆盖）；admin 调试菜单（非 admin 无调试项已验）。
+- **L4 MySQL**：用 dev 配置的本机 MySQL `xhan_helper_test` DSN 定向运行 3 条用例全部 PASS（`TestL4MySQL_ForkRewindCore` / `TestL4MySQL_ForkRewindStateCASAndConcurrency` / `TestL4MySQL_ForkRewindPostProcessCAS`，`TZ=UTC -count=1`；测试自建前缀行已清理，残留 0）。
+- **未验**：真实 Xcode 重编；iOS 真机/模拟器交互；归档会话聊天页 UI（仅 API 409 覆盖）；admin 调试菜单（非 admin 无调试项已验）。
 - 交付报告：`.opencode/fork-rewind-test-report.md`（未入 git）；本次 `make dev` 进程组已停止、端口已释放。

@@ -33,29 +33,6 @@ enum ForkRewindCore {
         return !blockedPrefixes.contains { raw.hasPrefix($0) }
     }
 
-    struct MenuState: Equatable {
-        let showFork: Bool
-        let showRewind: Bool
-        let disabled: Bool
-    }
-
-    /// 消息菜单两项的显示/禁用（与 Web `buildMessageMenuItems` 同口径）。
-    static func menuState(
-        role: String?,
-        id: String?,
-        isHistory: Bool,
-        isEphemeral: Bool,
-        isTurnActive: Bool,
-        isCompacting: Bool,
-        isBusy: Bool
-    ) -> MenuState {
-        guard role == "user", isHistory, isRealMessageID(id) else {
-            return MenuState(showFork: false, showRewind: false, disabled: false)
-        }
-        let disabled = isTurnActive || isCompacting || isBusy
-        return MenuState(showFork: !isEphemeral, showRewind: true, disabled: disabled)
-    }
-
     struct UserActionState: Equatable {
         let showCopy: Bool
         let showFork: Bool
@@ -79,7 +56,7 @@ enum ForkRewindCore {
         let isUser = role == "user"
         let realID = isHistory && isRealMessageID(id)
         let disabled = isTurnActive || isCompacting || isBusy
-        let hasContent = !(content ?? "").isEmpty
+        let hasContent = !(content ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return UserActionState(
             showCopy: hasContent,
             showFork: isUser && realID && !isEphemeral,

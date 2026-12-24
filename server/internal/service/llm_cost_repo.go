@@ -759,10 +759,10 @@ type anchorCostRow struct {
 // fetchAnchorCostRows 共享取行：只按 anchor_msg_id 查（与 AnchorCost 口径一致，越权由消息归属校验兜住）。
 // withGroups=false 时不读 category/sub_category/conv_id/meta_json，控制消息列表路径的读放大。
 func (r *LlmCostRepo) fetchAnchorCostRows(ctx context.Context, anchorIDs []string, withGroups bool) ([]anchorCostRow, error) {
-	fields := "anchor_msg_id, id, date, model, created_at, " +
+	fields := "anchor_msg_id, date, model, created_at, " +
 		"prompt_cache_hit_tokens as hit, prompt_cache_miss_tokens as miss, completion_tokens as output"
 	if withGroups {
-		fields += ", category, sub_category, coalesce(conv_id,'') as conv_id, coalesce(meta_json,'') as meta_json"
+		fields += ", id, category, sub_category, coalesce(conv_id,'') as conv_id, coalesce(meta_json,'') as meta_json"
 	}
 	var rows []anchorCostRow
 	if err := r.db.WithContext(ctx).Model(&model.LlmCostDetail{}).
@@ -771,12 +771,15 @@ func (r *LlmCostRepo) fetchAnchorCostRows(ctx context.Context, anchorIDs []strin
 		Scan(&rows).Error; err != nil {
 		return nil, err
 	}
-	sort.Slice(rows, func(i, j int) bool {
-		if !rows[i].CreatedAt.Equal(rows[j].CreatedAt) {
-			return rows[i].CreatedAt.Before(rows[j].CreatedAt)
-		}
-		return rows[i].ID < rows[j].ID
-	})
+	// 只有分组路径依赖行序（子任务描述取首条）；摘要聚合与顺序无关，省掉排序。
+	if withGroups {
+		sort.Slice(rows, func(i, j int) bool {
+			if !rows[i].CreatedAt.Equal(rows[j].CreatedAt) {
+				return rows[i].CreatedAt.Before(rows[j].CreatedAt)
+			}
+			return rows[i].ID < rows[j].ID
+		})
+	}
 	return rows, nil
 }
 

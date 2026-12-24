@@ -3,16 +3,6 @@
 
 export const FORK_SUFFIX = '（分叉）'
 export const MAX_TITLE_RUNES = 200
-export const KEY_COPY = 'copy'
-export const KEY_DEBUG = 'debug'
-export const KEY_FORK = 'fork'
-export const KEY_REWIND = 'rewind'
-export const KEY_DIVIDER = 'fork-rewind-divider'
-
-export const LABEL_COPY = '复制内容'
-export const LABEL_DEBUG = '调试此消息'
-export const LABEL_FORK = '从此消息分叉'
-export const LABEL_REWIND = '回退到此消息'
 export const REWIND_CONFIRM_TITLE = '回退到此消息？'
 export const REWIND_CONFIRM_BODY = '将隐藏这条消息及之后的内容；当前会话的计划会被清空。此操作无法撤销。'
 export const REWIND_CONFIRM_OK = '回退'
@@ -216,7 +206,7 @@ export function buildUserActions({
   const content = typeof message.content === 'string' ? message.content : ''
   const disabled = !!isStreaming || !!busy
   return {
-    copy: { visible: content.length > 0, disabled: false },
+    copy: { visible: content.trim().length > 0, disabled: false },
     fork: { visible: isUser && realId && !isEphemeral, disabled },
     rewind: { visible: isUser && realId, disabled },
     debug: { visible: isUser && realId && isAdmin, disabled: false }

@@ -62,7 +62,6 @@ struct MessageListView: View {
     @State private var autoDismissTask: Task<Void, Never>? = nil
     /// iOS 点用户气泡展开的操作栏消息 id（独立于 assistant 时间显示；不自动收起）
     @State private var activeActionMessageId: String? = nil
-    @State private var actionShownAt: Date = .distantPast
     /// macOS hover 中的用户消息 id
     @State private var hoveredMessageId: String? = nil
     /// 展开了的横向卡片条（键＝该组第一条消息 id）
@@ -266,6 +265,14 @@ struct MessageListView: View {
                     .scaleEffect(y: -1)
             }
             .padding(.vertical)
+            #if os(iOS)
+            // 点空白关闭操作栏（并收键盘）：子视图的气泡手势/按钮优先，不抢操作栏与附件条点击。
+            .contentShape(Rectangle())
+            .onTapGesture {
+                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                dismissActions()
+            }
+            #endif
         }
         .scaleEffect(y: -1)
         .defaultScrollAnchor(.top)
@@ -274,10 +281,6 @@ struct MessageListView: View {
         .onScrollPhaseChange { _, newPhase in
             if newPhase != .idle { dismissActions() }
         }
-        .simultaneousGesture(TapGesture().onEnded {
-            if Date().timeIntervalSince(actionShownAt) < 0.5 { return }
-            dismissActions()
-        })
         .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentOffset.y }, action: { _, newY in
             if isStreaming {
                 // 流式期间只灭不亮：消息动态增长导致 contentOffset 有短暂抖动，
@@ -431,18 +434,6 @@ struct MessageListView: View {
     private func isLocalOptimisticUserMessage(_ msg: Message) -> Bool {
         guard msg.role == "user", isTurnActive else { return false }
         return messages.last(where: { $0.role == "user" })?.id == msg.id
-    }
-
-    private func menuState(for msg: Message) -> ForkRewindCore.MenuState {
-        ForkRewindCore.menuState(
-            role: msg.role,
-            id: msg.id,
-            isHistory: msg.id != "__streaming__" && !isLocalOptimisticUserMessage(msg),
-            isEphemeral: isEphemeral,
-            isTurnActive: isTurnActive,
-            isCompacting: isCompacting,
-            isBusy: isMessageActionBusy
-        )
     }
 
     /// 单条消息一行：macOS 用户消息 hover 显示操作栏；iOS 点气泡在内容里切换。
@@ -649,12 +640,16 @@ struct MessageListView: View {
                 }
                 if textShown {
                     ChatBubble(text: msg.content, isUser: true, messageId: msg.id, createdAt: msg.createdAt)
-                        #if os(iOS)
-                        .contentShape(Rectangle())
-                        .onTapGesture { toggleUserActions(msg.id) }
-                        #endif
                 }
             }
+            #if os(iOS)
+            // 整条用户消息行（含附件条容器）切换操作栏；纯图片消息操作栏常显，不切换。
+            .contentShape(Rectangle())
+            .onTapGesture {
+                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                if textShown { toggleUserActions(msg.id) }
+            }
+            #endif
             MessageActionBar(
                 message: msg,
                 cost: messageCosts[msg.id],
@@ -685,12 +680,7 @@ struct MessageListView: View {
     }
 
     private func toggleUserActions(_ msgId: String) {
-        if activeActionMessageId == msgId {
-            activeActionMessageId = nil
-        } else {
-            activeActionMessageId = msgId
-            actionShownAt = Date()
-        }
+        activeActionMessageId = activeActionMessageId == msgId ? nil : msgId
     }
 
     private func dismissActions() {

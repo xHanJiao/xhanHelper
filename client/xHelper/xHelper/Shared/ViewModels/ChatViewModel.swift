@@ -1277,7 +1277,7 @@ class ChatViewModel: ObservableObject {
     }
 
     func fetchMessageCosts(conversationID: String, messageIDs: [String]) async {
-        guard !conversationID.isEmpty,
+        guard conversationId == conversationID,
               ForkRewindCore.messageCostsPath(conversationId: conversationID, messageIDs: messageIDs) != nil else { return }
         do {
             let costs = try await apiClient.getMessageCosts(conversationId: conversationID, messageIDs: messageIDs)

@@ -36,42 +36,6 @@ final class ForkRewindCoreTests: XCTestCase {
         XCTAssertFalse(ForkRewindCore.isRealMessageID("__streaming__"))
     }
 
-    func testMenuState() {
-        let normal = ForkRewindCore.menuState(
-            role: "user", id: "m1", isHistory: true, isEphemeral: false,
-            isTurnActive: false, isCompacting: false, isBusy: false)
-        XCTAssertEqual(normal, ForkRewindCore.MenuState(showFork: true, showRewind: true, disabled: false))
-
-        let ephemeral = ForkRewindCore.menuState(
-            role: "user", id: "m1", isHistory: true, isEphemeral: true,
-            isTurnActive: false, isCompacting: false, isBusy: false)
-        XCTAssertEqual(ephemeral, ForkRewindCore.MenuState(showFork: false, showRewind: true, disabled: false))
-
-        for busyArgs in [(true, false, false), (false, true, false), (false, false, true)] {
-            let busy = ForkRewindCore.menuState(
-                role: "user", id: "m1", isHistory: true, isEphemeral: false,
-                isTurnActive: busyArgs.0, isCompacting: busyArgs.1, isBusy: busyArgs.2)
-            XCTAssertEqual(busy, ForkRewindCore.MenuState(showFork: true, showRewind: true, disabled: true))
-        }
-        for role in ["assistant", "tool"] {
-            let state = ForkRewindCore.menuState(
-                role: role, id: "m1", isHistory: true, isEphemeral: false,
-                isTurnActive: false, isCompacting: false, isBusy: false)
-            XCTAssertFalse(state.showFork || state.showRewind)
-        }
-        let local = ForkRewindCore.menuState(
-            role: "user", id: "local-x", isHistory: false, isEphemeral: false,
-            isTurnActive: false, isCompacting: false, isBusy: false)
-        XCTAssertFalse(local.showFork || local.showRewind)
-        // 本地乐观/流式/语音临时 ID 即使标成历史消息也不可 fork/rewind。
-        for tempID in ["local_1", "local-2", "voice-3", "pending-4", "__streaming__"] {
-            let state = ForkRewindCore.menuState(
-                role: "user", id: tempID, isHistory: true, isEphemeral: false,
-                isTurnActive: false, isCompacting: false, isBusy: false)
-            XCTAssertFalse(state.showFork || state.showRewind, tempID)
-        }
-    }
-
     func testRequestPathsAndBodies() {
         XCTAssertEqual(ForkRewindCore.forkPath("c1"), "/api/conversations/c1/fork")
         XCTAssertEqual(ForkRewindCore.rewindPath("c1"), "/api/conversations/c1/rewind")
@@ -192,6 +156,10 @@ extension ForkRewindCoreTests {
             isAdmin: false, isTurnActive: false, isCompacting: false, isBusy: false)
         XCTAssertFalse(imageOnly.showCopy)
         XCTAssertTrue(imageOnly.showFork)
+        let blank = ForkRewindCore.actionState(
+            role: "user", id: "m1", content: "  \n ", isHistory: true, isEphemeral: false,
+            isAdmin: false, isTurnActive: false, isCompacting: false, isBusy: false)
+        XCTAssertFalse(blank.showCopy)
 
         let local = ForkRewindCore.actionState(
             role: "user", id: "local-1", content: "问", isHistory: true, isEphemeral: false,

@@ -361,11 +361,17 @@ function costTitle() {
   pointer-events: none;
   transition: opacity 0.2s;
 }
-.msg-wrapper:hover .user-action-bar,
-.msg-wrapper:focus-within .user-action-bar,
 .user-action-bar.open {
   opacity: 1;
   pointer-events: auto;
+}
+/* hover 显示只对真正能 hover 的精细指针生效，避免触屏 sticky hover / 焦点压过 .open */
+@media (hover: hover) and (pointer: fine) {
+  .msg-wrapper:hover .user-action-bar,
+  .msg-wrapper:focus-within .user-action-bar {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 .action-btn {
   display: inline-flex;
@@ -466,11 +472,6 @@ function costTitle() {
 }
 
 @media (hover: none), (pointer: coarse) {
-  .msg-wrapper:hover .user-action-bar,
-  .msg-wrapper:focus-within .user-action-bar {
-    opacity: 0;
-    pointer-events: none;
-  }
   .user-action-bar {
     min-height: 32px;
     gap: 2px;

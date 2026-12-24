@@ -786,14 +786,19 @@ func TestRunSubAgent_ResumeCompactsLargeHistoryBeforeReplay(t *testing.T) {
 	}
 
 	// 首跑：无 compRepo，不触发后台压缩，留下 user+assistant 两条历史
-	orch1 := newSubAgentOrchestrator(&syncMockLLM{responses: []llm.Message{
+	llm1 := &syncMockLLM{responses: []llm.Message{
 		{Content: `<worker_result><summary>首跑结论</summary></worker_result>`},
-	}}, convRepo, msgRepo)
-	res1 := orch1.RunSubAgent(ctx, &tool.SubAgentRunOptions{
+	}}
+	orch1 := newSubAgentOrchestrator(llm1, convRepo, msgRepo)
+	firstCtx := llmcost.WithTurnAnchor(ctx, "anchor-first")
+	res1 := orch1.RunSubAgent(firstCtx, &tool.SubAgentRunOptions{
 		Tools: []string{"browser"}, Description: "调研", Objective: "首跑任务", ParentConvID: "main-1", ClientTools: testClientToolOpts(),
 	})
 	if !res1.Success {
 		t.Fatalf("首跑应成功: %+v", res1)
+	}
+	if len(llm1.anchors) != 1 || llm1.anchors[0] != "anchor-first" {
+		t.Fatalf("首跑 worker 锚点应为 anchor-first: %v", llm1.anchors)
 	}
 
 	// 续跑：worker 阈值很低 → 先同步压缩（第 1 次 ChatSync），再带 checkpoint 跑 worker（第 2 次 ChatSync）

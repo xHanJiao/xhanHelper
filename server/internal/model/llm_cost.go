@@ -2,6 +2,9 @@ package model
 
 import "time"
 
+// LlmCostSubAgentRun 子 agent（task 工具）内部循环的子场景值（与 llmcost.SubSubAgentRun 共享）。
+const LlmCostSubAgentRun = "sub_agent_run"
+
 // LlmCostDetail 单次 LLM 调用 token 消耗明细。
 // 每个 Chat/ChatSync 调用写入一条记录。
 type LlmCostDetail struct {

@@ -757,7 +757,7 @@ func (r *LlmCostRepo) AnchorCost(ctx context.Context, anchorMsgID string, prices
 		Output      int64
 	}
 	if err := r.db.WithContext(ctx).Model(&model.LlmCostDetail{}).
-		Select("id, date, model, category, sub_category, conv_id, created_at, meta_json,"+
+		Select("id, date, model, category, sub_category, coalesce(conv_id,'') as conv_id, created_at, coalesce(meta_json,'') as meta_json,"+
 			"prompt_cache_hit_tokens as hit, prompt_cache_miss_tokens as miss, completion_tokens as output").
 		Where("anchor_msg_id = ?", anchorMsgID).
 		Scan(&rows).Error; err != nil {
@@ -813,7 +813,7 @@ func (r *LlmCostRepo) AnchorCost(ctx context.Context, anchorMsgID string, prices
 		}
 		g.Calls++
 		g.Cost += cost
-		if g.Description == "" && row.SubCategory == "sub_agent_run" && row.MetaJSON != "" {
+		if g.Description == "" && row.SubCategory == model.LlmCostSubAgentRun && row.MetaJSON != "" {
 			var meta struct {
 				Description string `json:"description"`
 			}

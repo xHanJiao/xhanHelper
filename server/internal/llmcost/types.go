@@ -5,6 +5,7 @@ import (
 	"log"
 	"sync/atomic"
 
+	"xhan-helper/internal/model"
 	"xhan-helper/internal/monitor"
 )
 
@@ -29,9 +30,9 @@ const (
 	SubReActLoop       = "re_act_loop"
 	SubVerify          = "verify"
 	SubTitle           = "title"
-	SubSubAgentRun     = "sub_agent_run"    // 子 agent（task 工具）内部循环
-	SubAnnotationReply = "annotation_reply" // 文档批注 AI 回复（MiniReAct）
-	SubCompaction      = "compaction"       // 会话上下文压缩摘要（compaction）
+	SubSubAgentRun     = model.LlmCostSubAgentRun // 子 agent（task 工具）内部循环
+	SubAnnotationReply = "annotation_reply"       // 文档批注 AI 回复（MiniReAct）
+	SubCompaction      = "compaction"             // 会话上下文压缩摘要（compaction）
 
 	// post_chat
 	SubEventAssemble    = "event_assemble"

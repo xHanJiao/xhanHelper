@@ -85,11 +85,14 @@ func TestVerifyAndMaybeRetry_AnchorAndScenario(t *testing.T) {
 	})
 
 	t.Run("fallback fills user/conv without scenario or anchor", func(t *testing.T) {
+		llmcost.ResetScenarioAnomalyCounts()
+		defer llmcost.ResetScenarioAnomalyCounts()
 		orch, _, cleanup := setupOrchForVerify(t)
 		defer cleanup()
 		orch.verifyMaxRetries = 2
-		mock := &syncMockLLM{responses: []llm.Message{{Content: pass}}}
-		orch.flashClient = mock
+		mock := &syncMockLLM{responses: []llm.Message{{Content: pass, Usage: &llm.Usage{PromptTokens: 3, CompletionTokens: 2}}}}
+		sink := &captureCostRecorder{ch: make(chan llmcost.UsageRecord, 1)}
+		orch.flashClient = llmcost.WrapLLMClient(mock, sink)
 		events := make(chan *llm.StreamEvent, 8)
 		orch.verifyAndMaybeRetry(context.Background(), events, llm.Message{Content: "草稿"},
 			&RunRequest{ConversationID: "c1", UserID: "u1"}, "sys", nil, &reactState{})
@@ -103,7 +106,28 @@ func TestVerifyAndMaybeRetry_AnchorAndScenario(t *testing.T) {
 		if len(mock.anchors) != 1 || mock.anchors[0] != "" {
 			t.Errorf("fallback verify anchor = %v, want empty", mock.anchors)
 		}
+		var rec llmcost.UsageRecord
+		select {
+		case rec = <-sink.ch:
+		case <-time.After(2 * time.Second):
+			t.Fatal("wait record timeout")
+		}
+		if rec.AnchorMsgID != "" || rec.SubCategory != llmcost.SubVerify {
+			t.Errorf("record = %+v, want verify with empty anchor", rec)
+		}
+		missing, unexpected, unregistered := llmcost.ScenarioAnomalyCounts()
+		if missing != 1 || unexpected != 0 || unregistered != 0 {
+			t.Errorf("anomaly counts = (%d,%d,%d), want (1,0,0)", missing, unexpected, unregistered)
+		}
 	})
+}
+
+type captureCostRecorder struct {
+	ch chan llmcost.UsageRecord
+}
+
+func (r *captureCostRecorder) Record(rec llmcost.UsageRecord) {
+	r.ch <- rec
 }
 
 func TestRecordInline_OverridesScenarioKeepsAnchor(t *testing.T) {

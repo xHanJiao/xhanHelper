@@ -28,13 +28,25 @@ func TestScenarioRegistry_CompleteAndConsistent(t *testing.T) {
 			t.Errorf("scenarioRegistry has unlisted sub category: %q", sub)
 		}
 	}
-	// TurnScoped 显式声明（本轮归属场景 true，排除/后台场景 false）
+	// TurnScoped 显式声明（本轮归属场景 true，排除/后台场景 false）：覆盖全部登记场景
 	turnScoped := map[string]bool{
 		SubReActLoop: true, SubVerify: true, SubSubAgentRun: true, SubReminderGen: true, SubRecordMemory: true,
-		SubCompaction: false, SubTitle: false, SubAnnotationReply: false, SubEventAssemble: false,
-		SubProfileExtract: false, SubSummary: false, SubAgentSummary: false,
+		SubTitle: false, SubAnnotationReply: false, SubCompaction: false, SubEventAssemble: false,
+		SubProfileExtract: false, SubProfileColdStart: false, SubProfileRewrite: false,
+		SubSummary: false, SubImageDescribe: false,
+		SubThemeDiscoverConv: false, SubThemeDiscoverStats: false, SubThemeAnalyze: false,
+		SubStateVerify: false, SubStateUpdate: false,
+		SubAgentSummary: false, SubEvalPreLabel: false,
 	}
-	for sub, want := range turnScoped {
+	if len(turnScoped) != len(AllSubCategories) {
+		t.Fatalf("turnScoped has %d entries, AllSubCategories has %d", len(turnScoped), len(AllSubCategories))
+	}
+	for _, sub := range AllSubCategories {
+		want, ok := turnScoped[sub]
+		if !ok {
+			t.Errorf("turnScoped missing sub category %q", sub)
+			continue
+		}
 		if got := scenarioRegistry[sub].TurnScoped; got != want {
 			t.Errorf("TurnScoped(%q) = %v, want %v", sub, got, want)
 		}

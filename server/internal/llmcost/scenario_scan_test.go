@@ -8,9 +8,58 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 )
+
+// llmcostLocalNames 返回该文件引用 llmcost 包时使用的本地名（含别名导入/包内未限定调用 ""）。
+func llmcostLocalNames(file *ast.File) (map[string]bool, error) {
+	names := map[string]bool{}
+	if file.Name.Name == "llmcost" {
+		names[""] = true
+	}
+	for _, imp := range file.Imports {
+		p, err := strconv.Unquote(imp.Path.Value)
+		if err != nil {
+			return nil, err
+		}
+		if p != "xhan-helper/internal/llmcost" {
+			continue
+		}
+		if imp.Name != nil {
+			switch imp.Name.Name {
+			case "_":
+				continue
+			case ".":
+				names[""] = true
+			default:
+				names[imp.Name.Name] = true
+			}
+			continue
+		}
+		names["llmcost"] = true
+	}
+	return names, nil
+}
+
+// subConstArg 解析 WithScenario 第二参为 llmcost.Sub* 常量名（兼容别名导入与包内未限定写法）。
+func subConstArg(arg ast.Expr, names map[string]bool) (string, bool) {
+	switch a := arg.(type) {
+	case *ast.SelectorExpr:
+		id, ok := a.X.(*ast.Ident)
+		if !ok || id.Name == "" || !names[id.Name] {
+			return "", false
+		}
+		return a.Sel.Name, true
+	case *ast.Ident:
+		if !names[""] {
+			return "", false
+		}
+		return a.Name, true
+	}
+	return "", false
+}
 
 // subConsts 子场景常量标识符 → 值（与 types.go 的 AllSubCategories 一一对应）。
 var subConsts = map[string]string{
@@ -123,57 +172,74 @@ func TestScenarioStaticScan(t *testing.T) {
 			t.Fatal(relErr)
 		}
 		rel = filepath.ToSlash(rel)
-
-		for _, decl := range file.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Body == nil {
-				continue
-			}
-			funcName := fn.Name.Name
-			ast.Inspect(fn.Body, func(n ast.Node) bool {
+		localNames, namesErr := llmcostLocalNames(file)
+		if namesErr != nil {
+			t.Fatalf("resolve imports %s: %v", rel, namesErr)
+		}
+		scan := func(node ast.Node, funcName string) {
+			ast.Inspect(node, func(n ast.Node) bool {
 				call, ok := n.(*ast.CallExpr)
 				if !ok {
 					return true
 				}
-				sel, ok := call.Fun.(*ast.SelectorExpr)
-				if !ok {
+				sel, isSel := call.Fun.(*ast.SelectorExpr)
+				if isSel {
+					switch sel.Sel.Name {
+					case "Chat", "ChatSync", "ChatWithRawJSON":
+						key := rel + "|" + funcName + "|" + sel.Sel.Name
+						actual[key]++
+					}
+				}
+				callName := ""
+				isLLMCostCall := false
+				if isSel {
+					callName = sel.Sel.Name
+					if id, ok := sel.X.(*ast.Ident); ok && id.Name != "" && localNames[id.Name] {
+						isLLMCostCall = true
+					}
+				} else if id, ok := call.Fun.(*ast.Ident); ok && localNames[""] {
+					callName = id.Name
+					isLLMCostCall = true
+				}
+				if !isLLMCostCall {
 					return true
 				}
-				switch sel.Sel.Name {
-				case "Chat", "ChatSync", "ChatWithRawJSON":
-					key := rel + "|" + funcName + "|" + sel.Sel.Name
-					actual[key]++
+				switch callName {
 				case "WithScenario":
-					if ident, ok := sel.X.(*ast.Ident); ok && ident.Name == "llmcost" {
-						if len(call.Args) != 3 {
-							withScenarioBad = append(withScenarioBad, rel+":"+funcName+" args != 3")
-							return true
-						}
-						argSel, ok := call.Args[1].(*ast.SelectorExpr)
-						if !ok || argSel.Sel.Name == "" {
-							withScenarioBad = append(withScenarioBad, rel+":"+funcName+" second arg is not a sub const")
-							return true
-						}
-						if x, ok := argSel.X.(*ast.Ident); !ok || x.Name != "llmcost" {
-							withScenarioBad = append(withScenarioBad, rel+":"+funcName+" second arg not llmcost.SubX: "+argSel.Sel.Name)
-							return true
-						}
-						val, ok := subConsts[argSel.Sel.Name]
-						if !ok {
-							withScenarioBad = append(withScenarioBad, rel+":"+funcName+" unregistered sub const: "+argSel.Sel.Name)
-							return true
-						}
-						if _, ok := scenarioRegistry[val]; !ok {
-							withScenarioBad = append(withScenarioBad, rel+":"+funcName+" const not in registry: "+argSel.Sel.Name)
-							return true
-						}
-						withScenarioSubs = append(withScenarioSubs, val)
+					if len(call.Args) != 3 {
+						withScenarioBad = append(withScenarioBad, rel+":"+funcName+" args != 3")
+						return true
 					}
+					constName, ok := subConstArg(call.Args[1], localNames)
+					if !ok {
+						withScenarioBad = append(withScenarioBad, rel+":"+funcName+" second arg is not a llmcost sub const")
+						return true
+					}
+					val, ok := subConsts[constName]
+					if !ok {
+						withScenarioBad = append(withScenarioBad, rel+":"+funcName+" unregistered sub const: "+constName)
+						return true
+					}
+					if _, ok := scenarioRegistry[val]; !ok {
+						withScenarioBad = append(withScenarioBad, rel+":"+funcName+" const not in registry: "+constName)
+						return true
+					}
+					withScenarioSubs = append(withScenarioSubs, val)
 				case "DetachTurnAnchor":
 					detachFiles[rel] = true
 				}
 				return true
 			})
+		}
+		for _, decl := range file.Decls {
+			if fn, ok := decl.(*ast.FuncDecl); ok {
+				if fn.Body != nil {
+					scan(fn.Body, fn.Name.Name)
+				}
+				continue
+			}
+			// 包级变量初始化等非函数声明中的调用也要纳入扫描
+			scan(decl, "<package>")
 		}
 	}
 
@@ -248,5 +314,54 @@ func TestScenarioStaticScan(t *testing.T) {
 	sort.Strings(wantUnused)
 	if strings.Join(unused, ",") != strings.Join(wantUnused, ",") {
 		t.Errorf("未使用场景列表 = %v，期望 %v（新增/移除场景请确认）", unused, wantUnused)
+	}
+}
+
+func TestScenarioScan_AliasImportAndSubConstArg(t *testing.T) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "x.go", `package p
+import lc "xhan-helper/internal/llmcost"
+import other "example.com/other"
+func f() {
+	_ = lc.WithScenario(nil, lc.SubVerify, lc.ScenarioSpec{})
+	_ = other.WithScenario(nil, other.SubVerify, nil)
+}`, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names, err := llmcostLocalNames(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !names["lc"] || names["llmcost"] || names["other"] {
+		t.Fatalf("local names = %v, want only alias lc", names)
+	}
+	calls := 0
+	checkedOther := false
+	ast.Inspect(file, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok || sel.Sel.Name != "WithScenario" || len(call.Args) != 3 {
+			return true
+		}
+		id, _ := sel.X.(*ast.Ident)
+		if id != nil && id.Name == "lc" {
+			calls++
+			if got, ok := subConstArg(call.Args[1], names); !ok || got != "SubVerify" {
+				t.Errorf("lc.SubVerify resolved = %q ok=%v", got, ok)
+			}
+		} else if id != nil && id.Name == "other" {
+			checkedOther = true
+			if _, ok := subConstArg(call.Args[1], names); ok {
+				t.Error("other.SubVerify must not resolve as llmcost sub const")
+			}
+		}
+		return true
+	})
+	if calls != 1 || !checkedOther {
+		t.Fatalf("alias calls=%d checkedOther=%v", calls, checkedOther)
 	}
 }

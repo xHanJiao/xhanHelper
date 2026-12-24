@@ -187,3 +187,32 @@ func TestAnchorCost_AllUnpricedAndMetaDegrade(t *testing.T) {
 		t.Errorf("日志应汇总坏行数: %s", out)
 	}
 }
+
+func TestAnchorCost_NullableMetaAndConvColumns(t *testing.T) {
+	db := newCostTestDB(t)
+	repo := NewLlmCostRepo(db)
+	at := time.Date(2026, 8, 10, 10, 0, 0, 0, config.BJ)
+	row := model.LlmCostDetail{
+		Date: "2026-08-10", AnchorMsgID: "m-null", Category: "main_chat", SubCategory: "sub_agent_run",
+		ConvID: "c1", Model: "flash", CreatedAt: at, MetaJSON: `{"description":"会被置空"}`,
+		PromptCacheHitTokens: 1_000_000, PromptTokens: 1_000_000, TotalTokens: 1_000_000,
+	}
+	if err := db.Create(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	// 历史/手工行可能 meta_json、conv_id 为 NULL：查询应降级而非整条失败
+	if err := db.Exec("UPDATE llm_cost_details SET meta_json = NULL, conv_id = NULL WHERE id = ?", row.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	prices := []model.LlmModelPrice{{Model: "flash", EffectiveDate: "2026-08-01", PriceHit: 1, PriceHitOff: 1}}
+	res, err := repo.AnchorCost(context.Background(), "m-null", prices)
+	if err != nil {
+		t.Fatalf("NULL 列不应导致查询失败: %v", err)
+	}
+	if res.Calls != 1 || absFloat(res.Total-1) > 1e-9 {
+		t.Errorf("NULL 列行应正常计价: %+v", res)
+	}
+	if len(res.Groups) != 1 || res.Groups[0].ConvID != "" || res.Groups[0].Description != "" {
+		t.Errorf("NULL 列应降级为空串: %+v", res.Groups)
+	}
+}

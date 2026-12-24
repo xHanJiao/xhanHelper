@@ -49,6 +49,7 @@ xhanHelper/
 │       ├── tips/        # 客户端小贴士目录（内嵌 tips.json + 校验；GET /api/tips）
 │       ├── web/         # 内嵌 front-end/dist（本地版）
 │       ├── entitygc/            # 维护工具库
+│       ├── testutil/            # L4 MySQL 测试公共守卫（OpenL4MySQL；白名单库校验）
 │       ├── async/ idgen/ util/ view/
 ├── front-end/                          # Vue 3
 │   └── src/{views,components,layouts,composables,stores,api,router,utils,assets}

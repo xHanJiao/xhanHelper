@@ -32,11 +32,11 @@
 
 | 顺序 | 元素 | 内容 | 可见条件 |
 |---|---|---|---|
-| 1 | 复制 | 图标（Web 内联 SVG / Swift `doc.on.doc`），点击复制正文 | 始终 |
-| 2 | 分叉 | 图标（`arrow.triangle.branch`） | 真实历史消息且非无痕；无痕隐藏（与现菜单一致） |
-| 3 | 回退 | 图标（`arrow.uturn.backward`），hover/按压时错误色 | 真实历史消息 |
-| 4 | 金额 | 文本，如 `¥0.0123` / `¥1.20` / `未定价` | 有成本数据时；无记录隐藏 |
-| 5 | 时间 | 文本，如 `今天，21:06`（今天 / 昨天用相对日，更早 `MM-DD HH:mm`，跨年 `YYYY-MM-DD HH:mm`） | 有 `created_at` 时 |
+| 1 | 金额 | 文本，如 `¥0.0123` / `¥1.20` / `未定价` | 有成本数据时；无记录隐藏 |
+| 2 | 时间 | 文本，如 `今天，21:06`（今天 / 昨天用相对日，更早 `MM-DD HH:mm`，跨年 `YYYY-MM-DD HH:mm`） | 有 `created_at` 时 |
+| 3 | 复制 | 图标（Web 内联 SVG / Swift `doc.on.doc`），点击复制正文 | 始终 |
+| 4 | 分叉 | 图标（`arrow.triangle.branch`） | 真实历史消息且非无痕；无痕隐藏（与现菜单一致） |
+| 5 | 回退 | 图标（`arrow.uturn.backward`），hover/按压时错误色 | 真实历史消息 |
 | 6 | 调试 | 图标（`ladybug.fill`） | 仅管理员 + 真实消息 ID |
 
 - 文案/可用性沿用 `ForkRewindCore` / `utils/forkRewind.js` 的既有判定：生成中或动作进行中，分叉/回退禁用；无痕隐藏分叉；本地乐观 ID / `__streaming__` 等临时消息只显示复制与时间（不显示分叉/回退/调试/金额）。
@@ -175,3 +175,9 @@
   - SwiftUI hover 容器必须包住操作栏本身，否则鼠标从气泡移到图标会闪隐；iOS 点气泡与图片/链接点击的冒泡顺序、倒序列表下点空白关闭不吞卡片/附件条点击需真机回归。
   - iOS 首次启用 `MessageDebugPanelView`（原先仅 macOS），`minWidth: 700` 已按平台放开，但 iPhone sheet 实际宽高与 WKWebView 渲染需真机核对。
   - 成本接口读放大受单轮调用数影响（已只读最小摘要列、不读 `meta_json`、批量一次查询）；极端多 worker 轮次的延迟仅影响金额出现，不阻塞聊天。
+
+## 后续变更
+
+- 2026-12-25：操作栏顺序改为「金额、时间在左，图标统一在右」（复制/分叉/回退/调试），避免金额晚到加载后图标位置跳动。影响文件：`front-end/src/components/MessageBubble.vue`、`client/xHelper/xHelper/Shared/Views/MessageActionBar.swift`。
+- 2026-12-25：操作栏文字与图标尺寸对齐：macOS 文字 13pt、图标 12pt；iOS 文字 13pt、图标 13pt（触控热区不变）。Web 保持 11px 文字 + 15px SVG 不变。影响文件：`client/xHelper/xHelper/Shared/Views/MessageActionBar.swift`。
+- 2026-12-25：macOS 操作栏图标组内间距改为 0（按钮热区保持 22×22），让「文字→图标」与「图标→图标」视觉间距一致；iOS / Web 不变。影响文件：`client/xHelper/xHelper/Shared/Views/MessageActionBar.swift`。

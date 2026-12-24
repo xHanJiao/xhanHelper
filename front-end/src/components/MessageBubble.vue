@@ -206,6 +206,13 @@ function costTitle() {
           class="user-action-bar"
           :class="{ open: actionsOpen, 'image-only': isImageOnly }"
         >
+          <span
+            v-if="costInfo"
+            class="action-cost"
+            :title="costTitle()"
+            :aria-label="costTitle()"
+          >{{ costInfo.text }}</span>
+          <span v-if="userTimeText" class="action-time">{{ userTimeText }}</span>
           <button
             v-if="userActions.copy.visible"
             type="button"
@@ -238,13 +245,6 @@ function costTitle() {
           >
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg>
           </button>
-          <span
-            v-if="costInfo"
-            class="action-cost"
-            :title="costTitle()"
-            :aria-label="costTitle()"
-          >{{ costInfo.text }}</span>
-          <span v-if="userTimeText" class="action-time">{{ userTimeText }}</span>
           <button
             v-if="userActions.debug.visible"
             type="button"

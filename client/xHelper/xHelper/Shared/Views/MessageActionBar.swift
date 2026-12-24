@@ -20,11 +20,17 @@ struct MessageActionBar: View {
     #if os(iOS)
     private let controlHeight: CGFloat = 36
     private let buttonSize: CGFloat = 36
-    private let iconSize: CGFloat = 15
+    private let iconSize: CGFloat = 13
+    private let textSize: CGFloat = 13
+    private let iconSpacing: CGFloat = 4
     #else
     private let controlHeight: CGFloat = 22
     private let buttonSize: CGFloat = 22
-    private let iconSize: CGFloat = 14
+    private let iconSize: CGFloat = 12
+    private let textSize: CGFloat = 13
+    // 图标按钮自身有 22×22 热区（左右各留白约 5px），图标之间不再额外加 4px，
+    // 使「文字→图标」和「图标→图标」的视觉间距都约 9–10px。
+    private let iconSpacing: CGFloat = 0
     #endif
 
     var body: some View {
@@ -45,32 +51,37 @@ struct MessageActionBar: View {
         let timeText = ForkRewindCore.formatMessageTime(iso: message.createdAt)
 
         HStack(spacing: 4) {
-            if state.showCopy {
-                actionButton("doc.on.doc", label: ForkRewindCore.labelCopy, id: "copy", action: onCopy)
-            }
-            if state.showFork {
-                actionButton("arrow.triangle.branch", label: ForkRewindCore.labelFork, id: "fork",
-                             disabled: state.disabled, action: onFork)
-            }
-            if state.showRewind {
-                actionButton("arrow.uturn.backward", label: ForkRewindCore.labelRewind, id: "rewind",
-                             disabled: state.disabled, action: onRewind)
-            }
+            // 文字在前、图标统一放右侧：金额晚到只会让文字左移，图标位置不跳动。
             if let costText {
                 Text(costText)
-                    .font(.caption2)
+                    .font(.system(size: textSize))
                     .foregroundColor(.secondary)
                     .lineLimit(1)
                     .accessibilityLabel(costAccessibilityLabel(costText))
             }
             if !timeText.isEmpty {
                 Text(timeText)
-                    .font(.caption2)
+                    .font(.system(size: textSize))
                     .foregroundColor(.secondary)
                     .lineLimit(1)
             }
-            if state.showDebug {
-                actionButton("ladybug.fill", label: ForkRewindCore.labelDebug, id: "debug", action: onDebug)
+            if state.showCopy || state.showFork || state.showRewind || state.showDebug {
+                HStack(spacing: iconSpacing) {
+                    if state.showCopy {
+                        actionButton("doc.on.doc", label: ForkRewindCore.labelCopy, id: "copy", action: onCopy)
+                    }
+                    if state.showFork {
+                        actionButton("arrow.triangle.branch", label: ForkRewindCore.labelFork, id: "fork",
+                                     disabled: state.disabled, action: onFork)
+                    }
+                    if state.showRewind {
+                        actionButton("arrow.uturn.backward", label: ForkRewindCore.labelRewind, id: "rewind",
+                                     disabled: state.disabled, action: onRewind)
+                    }
+                    if state.showDebug {
+                        actionButton("ladybug.fill", label: ForkRewindCore.labelDebug, id: "debug", action: onDebug)
+                    }
+                }
             }
         }
         .frame(height: controlHeight)

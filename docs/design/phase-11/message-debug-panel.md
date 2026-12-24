@@ -140,3 +140,8 @@ retrieval:
 6. 主题 trace bug 修复
 7. Debug API 端点
 8. 前端面板页面
+
+
+## 后续变更
+
+- 2026-12-24：消息调试入口从用户消息右键/长按菜单移到 hover / 点气泡操作栏的调试图标（仅管理员显示）；iOS 也支持打开调试 sheet。详见 `docs/design/message-action-bar/design.md`。

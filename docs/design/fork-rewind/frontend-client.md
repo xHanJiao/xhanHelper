@@ -157,3 +157,8 @@
 - Swift `loadConversation` 在 `isTurnActive` 时会跳过，fork/rewind 必须在运行态结束后调用；`loadPlanTodo`/`refreshUsage` 失败仅降级打日志，需要显式触发验证。
 - Fork 输入框预填与路由/tab 切换存在竞态：Web 需在 `loadHistory`/`restoreStashedComposer` 后应用种子且不覆盖用户输入，离开新会话必须清空种子归属以免污染源 stash/其它会话；Swift 需在源草稿 flush 后、新会话 `conversationId` 设置完成再按新会话 id 写入种子并避免 400ms 防抖空串覆盖源草稿；iOS 切离种子会话时先 flush 种子文字到新会话 key 并清内存，防止泄漏进源会话。图片附件复用已上传 `imageId`，不重新上传；Swift `DraftAttachment` 必须带 `data/image`，字节拉取失败/404 逐条记日志并跳过、空文本且全失败轻 toast，不静默吞错。
 - Fork 长事务/长历史时请求可能较慢，busy 态与重复点击保护必须覆盖。
+
+
+## 9. 后续变更
+
+- 2026-12-24（`message-action-bar`）：用户消息右键菜单 / iOS 长按菜单已替换为气泡下方操作栏（复制、分叉、回退、金额、时间、管理员调试）；Web 桌面 / macOS hover，Web 手机 / iOS 点气泡展开（纯图片消息触屏常显）；管理员调试图标按 `is_admin` 显示（iOS 首次启用 `MessageDebugPanelView`）。UI 用例 `test_fork_rewind_message_menu` 改为 hover + `message.action.*` 标识。详见 `docs/design/message-action-bar/design.md`。

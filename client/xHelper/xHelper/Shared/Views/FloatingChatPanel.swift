@@ -16,6 +16,7 @@ struct FloatingChatPanel: View {
     let loadError: String?
     let baseURL: String
     let token: String
+    let isAdmin: Bool
     let containerSize: CGSize
     let onExit: () -> Void
 
@@ -276,6 +277,7 @@ struct FloatingChatPanel: View {
                 loadError: loadError,
                 baseURL: baseURL,
                 token: token,
+                isAdmin: isAdmin,
                 compactFont: compactFont
             )
         }
@@ -382,10 +384,11 @@ private struct PipChatContent: View {
     let loadError: String?
     let baseURL: String
     let token: String
+    let isAdmin: Bool
     let compactFont: FontSizeManager
 
     var body: some View {
-        ChatPage(chatViewModel: viewModel, loadError: loadError, baseURL: baseURL, token: token)
+        ChatPage(chatViewModel: viewModel, loadError: loadError, baseURL: baseURL, token: token, isAdmin: isAdmin)
             .environmentObject(compactFont)
     }
 }

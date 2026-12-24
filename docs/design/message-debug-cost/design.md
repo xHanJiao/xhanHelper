@@ -241,3 +241,8 @@ func (r *LlmCostRepo) AnchorCost(ctx context.Context, anchorMsgID string, prices
 - LLM 调用约定：新增 LLM 调用点必须用 `llmcost.WithScenario(ctx, llmcost.SubX, spec)` 登记子场景（注册表在 `llmcost/types.go`）；turn 内锚点由 `llmcost.WithTurnAnchor` 自动继承，排除路径必须 `llmcost.DetachTurnAnchor`；静态扫描测试会要求新调用点归类。
 - 接口：`GET /api/admin/messages/:id/debug` 响应新增可选 `cost` 字段（金额口径同现有成本中心）。
 - 无新增包、配置 key、Tool、SSE 事件；`check-agents-md.py` 预期 0 退出。release 收口时统一落笔。
+
+
+## 后续变更
+
+- 2026-12-24（`message-action-bar`）：新增 `GET /api/conversations/:id/message-costs?ids=...` 批量返回会话内 user 消息的轻量消耗摘要（只读最小列、不读 `meta_json`，与 `AnchorCost` 共用取行与计价 helper）；消息列表用户操作栏显示金额/未定价；`/api/auth/refresh` 补发 `is_admin`。详见 `docs/design/message-action-bar/design.md`。

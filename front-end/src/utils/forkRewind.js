@@ -201,33 +201,26 @@ export function isRealMessageId(id) {
   return true
 }
 
-// 构造用户消息右键/长按菜单选项（顺序/文案/禁用态与 Swift 端一致）。
-export function buildMessageMenuItems({
+// 构造用户消息操作栏动作可用性（顺序/文案/禁用态与 Swift 端一致）。
+// 返回 { copy, fork, rewind, debug }，每项 { visible, disabled }。
+export function buildUserActions({
   message = {},
   isAdmin = false,
-  isMobile = false,
   isHistory = true,
   isEphemeral = false,
   isStreaming = false,
   busy = false
 } = {}) {
-  const options = [{ label: LABEL_COPY, key: KEY_COPY }]
   const isUser = message.role === 'user'
-  // 既有调试入口：仅用户消息 + 管理员 + 非移动端
-  if (isUser && isAdmin && !isMobile) {
-    options.push({ label: LABEL_DEBUG, key: KEY_DEBUG })
-  }
-  if (!isUser || !isHistory || !isRealMessageId(message.id)) {
-    return options
-  }
+  const realId = isHistory && isRealMessageId(message.id)
+  const content = typeof message.content === 'string' ? message.content : ''
   const disabled = !!isStreaming || !!busy
-  const showFork = !isEphemeral
-  options.push({ type: 'divider', key: KEY_DIVIDER })
-  if (showFork) {
-    options.push({ label: LABEL_FORK, key: KEY_FORK, disabled })
+  return {
+    copy: { visible: content.length > 0, disabled: false },
+    fork: { visible: isUser && realId && !isEphemeral, disabled },
+    rewind: { visible: isUser && realId, disabled },
+    debug: { visible: isUser && realId && isAdmin, disabled: false }
   }
-  options.push({ label: LABEL_REWIND, key: KEY_REWIND, disabled, danger: true })
-  return options
 }
 
 // Rewind 成功后的本地状态归约（输入框草稿由调用方保留，不在此对象内）。

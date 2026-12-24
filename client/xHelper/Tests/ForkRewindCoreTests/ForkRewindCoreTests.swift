@@ -166,3 +166,75 @@ final class ForkRewindCoreTests: XCTestCase {
         XCTAssertEqual(conv.title, "t（分叉）")
     }
 }
+
+extension ForkRewindCoreTests {
+    func testUserActionState() {
+        let normal = ForkRewindCore.actionState(
+            role: "user", id: "m1", content: "问", isHistory: true, isEphemeral: false,
+            isAdmin: false, isTurnActive: false, isCompacting: false, isBusy: false)
+        XCTAssertEqual(normal, ForkRewindCore.UserActionState(
+            showCopy: true, showFork: true, showRewind: true, showDebug: false, disabled: false))
+
+        let admin = ForkRewindCore.actionState(
+            role: "user", id: "m1", content: "问", isHistory: true, isEphemeral: false,
+            isAdmin: true, isTurnActive: false, isCompacting: false, isBusy: false)
+        XCTAssertTrue(admin.showDebug)
+
+        let ephemeral = ForkRewindCore.actionState(
+            role: "user", id: "m1", content: "问", isHistory: true, isEphemeral: true,
+            isAdmin: false, isTurnActive: true, isCompacting: false, isBusy: false)
+        XCTAssertFalse(ephemeral.showFork)
+        XCTAssertTrue(ephemeral.showRewind)
+        XCTAssertTrue(ephemeral.disabled)
+
+        let imageOnly = ForkRewindCore.actionState(
+            role: "user", id: "m1", content: "", isHistory: true, isEphemeral: false,
+            isAdmin: false, isTurnActive: false, isCompacting: false, isBusy: false)
+        XCTAssertFalse(imageOnly.showCopy)
+        XCTAssertTrue(imageOnly.showFork)
+
+        let local = ForkRewindCore.actionState(
+            role: "user", id: "local-1", content: "问", isHistory: true, isEphemeral: false,
+            isAdmin: true, isTurnActive: false, isCompacting: false, isBusy: false)
+        XCTAssertFalse(local.showFork || local.showRewind || local.showDebug)
+        XCTAssertTrue(local.showCopy)
+
+        let assistant = ForkRewindCore.actionState(
+            role: "assistant", id: "m2", content: "答", isHistory: true, isEphemeral: false,
+            isAdmin: true, isTurnActive: false, isCompacting: false, isBusy: false)
+        XCTAssertFalse(assistant.showFork || assistant.showRewind || assistant.showDebug)
+    }
+
+    func testFormatMessageCostAndMoney() {
+        XCTAssertNil(ForkRewindCore.formatMessageCost(total: 0, calls: 0, unpricedModels: []))
+        XCTAssertEqual(ForkRewindCore.formatMessageCost(total: 0.01234, calls: 2, unpricedModels: []), "¥0.0123")
+        XCTAssertEqual(ForkRewindCore.formatMessageCost(total: 0.00001, calls: 1, unpricedModels: []), "<¥0.0001")
+        XCTAssertEqual(ForkRewindCore.formatMessageCost(total: 1.5, calls: 1, unpricedModels: []), "¥1.50")
+        XCTAssertEqual(ForkRewindCore.formatMessageCost(total: 0, calls: 0, unpricedModels: ["ghost"]), "未定价")
+        XCTAssertEqual(ForkRewindCore.formatMessageCost(total: 0.5, calls: 1, unpricedModels: ["ghost"]), "¥0.5000")
+    }
+
+    func testFormatMessageTime() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let now = ForkRewindCore.parseISODate("2026-12-24T21:30:00Z")!
+        XCTAssertEqual(ForkRewindCore.formatMessageTime(iso: "2026-12-24T21:06:00Z", now: now, calendar: cal), "今天，21:06")
+        XCTAssertEqual(ForkRewindCore.formatMessageTime(iso: "2026-12-23T08:05:00Z", now: now, calendar: cal), "昨天，08:05")
+        XCTAssertEqual(ForkRewindCore.formatMessageTime(iso: "2026-08-10T09:00:00Z", now: now, calendar: cal), "08-10 09:00")
+        XCTAssertEqual(ForkRewindCore.formatMessageTime(iso: "2025-12-31T23:59:00Z", now: now, calendar: cal), "2025-12-31 23:59")
+        XCTAssertEqual(ForkRewindCore.formatMessageTime(iso: "", now: now, calendar: cal), "")
+        XCTAssertEqual(ForkRewindCore.formatMessageTime(iso: "not-a-date", now: now, calendar: cal), "")
+    }
+
+    func testMessageCostsPathAndDecode() {
+        XCTAssertNil(ForkRewindCore.messageCostsPath(conversationId: "", messageIDs: ["m1"]))
+        XCTAssertNil(ForkRewindCore.messageCostsPath(conversationId: "c1", messageIDs: []))
+        XCTAssertNil(ForkRewindCore.messageCostsPath(conversationId: "c1", messageIDs: ["local-1", "123", "__streaming__"]))
+        XCTAssertEqual(
+            ForkRewindCore.messageCostsPath(conversationId: "c1", messageIDs: ["m1", "m1", "local-1", "m2"]),
+            "/api/conversations/c1/message-costs?ids=m1,m2")
+        let json = #"{"costs":{"m1":{"total":0.0123,"calls":2,"unpriced_models":["ghost"]}}}"#
+        let decoded = try? JSONDecoder().decode(MessageCostsResponse.self, from: Data(json.utf8))
+        XCTAssertEqual(decoded?.costs["m1"], MessageCostSummary(total: 0.0123, calls: 2, unpricedModels: ["ghost"]))
+    }
+}

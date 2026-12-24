@@ -773,6 +773,21 @@ func (r *MessageRepo) GetByIDs(ctx context.Context, ids []string, userID string)
 	return list, nil
 }
 
+// GetUserConversationMessagesByIDs 批量取某用户在某会话内的正常 user 消息（用于锚点成本归属校验，静默跳过不存在的）。
+func (r *MessageRepo) GetUserConversationMessagesByIDs(ctx context.Context, convID, userID string, ids []string) ([]model.Message, error) {
+	if len(ids) == 0 || convID == "" || userID == "" {
+		return nil, nil
+	}
+	var list []model.Message
+	if err := r.db.WithContext(ctx).
+		Where("id IN ? AND conversation_id = ? AND user_id = ? AND role = ? AND status = ?",
+			ids, convID, userID, "user", model.MsgStatusNormal).
+		Find(&list).Error; err != nil {
+		return nil, err
+	}
+	return list, nil
+}
+
 // ConversationIDsByMessageIDs 批量查消息所属会话 ID（Warmup 补 conv_id metadata 用；不按 status 过滤）。
 func (r *MessageRepo) ConversationIDsByMessageIDs(ctx context.Context, ids []string) (map[string]string, error) {
 	out := make(map[string]string, len(ids))

@@ -14,6 +14,8 @@ import {
   classifyRefreshResult
 } from '../utils/authSession.js'
 
+const AUTH_ADMIN_KEY = 'xhanhelper_is_admin'
+
 // 心跳间隔：每 30 分钟续期一次（token TTL=2880min，不需要频繁刷新）
 const HEARTBEAT_INTERVAL = 30 * 60 * 1000
 // 回前台校验节流：被踢后不必等到下一次心跳
@@ -21,6 +23,8 @@ const FOREGROUND_CHECK_INTERVAL = 5 * 60 * 1000
 
 export const useAuthStore = defineStore('auth', () => {
   const user = ref(null)
+  // 管理员标记独立于 user：仅 Cookie 恢复 / 本地单用户时 user 可能为 null。
+  const isAdmin = ref(false)
   // 凭据在 HttpOnly Cookie 里，JS 看不到 token；authenticated 只是「当前页认为已登录」的 UI 状态。
   const authenticated = ref(false)
   const loading = ref(false)
@@ -64,6 +68,40 @@ export const useAuthStore = defineStore('auth', () => {
       localStorage.removeItem(AUTH_STORAGE_KEY)
     } catch (e) {
       console.error('[auth] failed to clear auth storage', e)
+    }
+  }
+
+  function readStoredIsAdmin() {
+    if (typeof localStorage === 'undefined') return false
+    try {
+      const raw = localStorage.getItem(AUTH_ADMIN_KEY)
+      if (raw === '1') return true
+      if (raw === '0') return false
+      return readStored().user?.isAdmin === true
+    } catch (e) {
+      console.error('[auth] failed to read admin flag', e)
+      return false
+    }
+  }
+
+  function setAdminFlag(flag) {
+    const next = flag === true
+    isAdmin.value = next
+    if (typeof localStorage === 'undefined') return
+    try {
+      localStorage.setItem(AUTH_ADMIN_KEY, next ? '1' : '0')
+    } catch (e) {
+      console.error('[auth] failed to save admin flag', e)
+    }
+  }
+
+  function clearAdminFlag() {
+    isAdmin.value = false
+    if (typeof localStorage === 'undefined') return
+    try {
+      localStorage.removeItem(AUTH_ADMIN_KEY)
+    } catch (e) {
+      console.error('[auth] failed to clear admin flag', e)
     }
   }
 
@@ -146,6 +184,7 @@ export const useAuthStore = defineStore('auth', () => {
     stopHeartbeat()
     user.value = null
     authenticated.value = false
+    clearAdminFlag()
   }
 
   // 只清前端状态（不请求后端）；401 / 跨标签登出 / 主动登出共用。
@@ -168,7 +207,8 @@ export const useAuthStore = defineStore('auth', () => {
   async function doHeartbeat() {
     if (!authenticated.value) return
     try {
-      await api.post('/api/auth/refresh', {})
+      const res = await api.post('/api/auth/refresh', {})
+      if (res && typeof res.is_admin === 'boolean') setAdminFlag(res.is_admin)
     } catch (err) {
       // 仅真正过期（401）时登出；网络抖动/500 忽略，下次心跳重试
       if (err.status === 401) {
@@ -215,11 +255,21 @@ export const useAuthStore = defineStore('auth', () => {
       restored = true
       return false
     }
+    isAdmin.value = readStoredIsAdmin()
     let kind = 'ok'
     try {
       const res = await refreshSession(legacyToken)
       if (res.status === 401) kind = 'unauthorized'
       else if (!res.ok) kind = 'server-error'
+      else {
+        try {
+          const body = await res.clone().json()
+          const flag = body?.data?.is_admin
+          if (typeof flag === 'boolean') setAdminFlag(flag)
+        } catch (e) {
+          console.error('[auth] failed to parse refresh is_admin', e)
+        }
+      }
     } catch (e) {
       if (e?.name === 'ApiError') {
         // 服务端明确拒绝（服务端版本过旧等）：按服务错误处理，不误判成断网重试
@@ -278,6 +328,7 @@ export const useAuthStore = defineStore('auth', () => {
   function applyLoggedIn(userInfo) {
     clearLoggedOutMarker()
     user.value = userInfo
+    setAdminFlag(userInfo?.isAdmin === true)
     authenticated.value = true
     restored = true
     sessionExpired.value = false
@@ -359,6 +410,7 @@ export const useAuthStore = defineStore('auth', () => {
 
   return {
     user,
+    isAdmin,
     authenticated,
     loading,
     sessionExpired,

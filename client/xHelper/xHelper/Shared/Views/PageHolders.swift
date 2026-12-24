@@ -9,6 +9,8 @@ struct ChatPage: View {
     let loadError: String?
     let baseURL: String
     let token: String
+    /// 管理员：决定用户消息操作栏是否显示调试图标
+    var isAdmin: Bool = false
     /// 只有当前会话 tab 响应空格按住；PiP 副本传 false
     var isCurrentTab: Bool = false
 
@@ -20,7 +22,7 @@ struct ChatPage: View {
                 }
             } else {
                 ChatView(viewModel: chatViewModel, agentId: nil,
-                         baseURL: baseURL, token: token, isCurrentTab: isCurrentTab)
+                         baseURL: baseURL, token: token, isAdmin: isAdmin, isCurrentTab: isCurrentTab)
             }
         }
     }

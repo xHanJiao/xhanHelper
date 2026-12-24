@@ -202,26 +202,27 @@ struct ChatBubble: View {
                 if !isUser { Spacer() }
             }
 
-            // macOS：始终占位、只切透明度，保住行高 → 消息间距不随显示/隐藏变化。
-            // iOS：保持原样（按需出现，出现时撑开行高）。
-            #if os(macOS)
-            if let time = createdAt { timeRow(time) }
-            #else
-            if let time = createdAt, showTime { timeRow(time) }
-            #endif
+            // 用户消息时间已移入 MessageActionBar；这里只保留 assistant 时间显示。
+            if !isUser, let time = createdAt {
+                #if os(macOS)
+                timeRow(time)
+                #else
+                if showTime { timeRow(time) }
+                #endif
+            }
         }
         .padding(.horizontal, Layout.chatHorizontalPadding)
         // iOS：点气泡显示时间（顺带收键盘）。macOS：用 simultaneousGesture，普通 onTapGesture
         // 会抢在 MarkdownUI 内链之前吃掉点击；simultaneous 让内链照常打开、同时切时间。
         #if os(iOS)
         .onTapGesture {
-            guard createdAt != nil else { return }
+            guard !isUser, createdAt != nil else { return }
             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
             onTapToShowTime?()
         }
         #else
         .simultaneousGesture(TapGesture().onEnded {
-            guard createdAt != nil else { return }
+            guard !isUser, createdAt != nil else { return }
             onTapToShowTime?()
         })
         #endif

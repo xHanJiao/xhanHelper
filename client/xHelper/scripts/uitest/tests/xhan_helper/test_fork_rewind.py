@@ -1,7 +1,7 @@
-"""Fork & Rewind：macOS 用户消息右键菜单、确认框与 rewind 落库/界面刷新基线。
+"""Fork & Rewind：macOS 用户消息 hover 操作栏、确认框与 rewind 落库/界面刷新基线。
 
-数据工厂直写自起测试 SQLite（两轮 + 内部 tool 轮）；交互走真实右键菜单与
-确认 dialog（intrusive，会抢焦点）；只断言菜单/确认/结果，不依赖真实 LLM。
+数据工厂直写自起测试 SQLite（两轮 + 内部 tool 轮）；交互走真实 hover 操作栏与
+确认 dialog（intrusive，会抢焦点）；只断言操作栏/确认/结果，不依赖真实 LLM。
 """
 
 from __future__ import annotations
@@ -116,23 +116,36 @@ def _switch_to(native: NativeDriver, bridge, cid: str) -> None:
     )
 
 
-def _wait_user_menu(native: NativeDriver) -> list[str]:
-    def labels() -> list[str] | None:
-        got = native.menu_label_list()
-        return got if "从此消息分叉" in got and "回退到此消息" in got else None
-
-    return wait_for(labels, timeout=10, message="user 消息右键菜单没有出现两项")
-
-
-def _choose_menu_item(native: NativeDriver, item: str) -> None:
-    match, snapshot = native.wait_menu_item(item)
-    native.peek_click(snapshot, match["id"])
+def _hover_actions(native: NativeDriver, row_id: str) -> None:
+    with native.focus():
+        native.activate()
+        native.hover_native(f"message.row.{row_id}")
+    wait_for(
+        lambda: _has_native(native, "message.action.rewind") and _has_native(native, "message.action.fork"),
+        timeout=10,
+        message="hover 用户消息后操作栏没有出现",
+    )
 
 
-@pytest.mark.intrusive("右键菜单 + 确认框")
+def _has_native(native: NativeDriver, native_id: str) -> bool:
+    try:
+        native.find_native(native_id)
+        return True
+    except NativeError:
+        return False
+
+
+def _click_action(native: NativeDriver, row_id: str, action: str) -> None:
+    _hover_actions(native, row_id)
+    with native.focus():
+        native.activate()
+        native.click_native(f"message.action.{action}")
+
+
+@pytest.mark.intrusive("hover 操作栏 + 确认框")
 def test_fork_rewind_message_menu(native, bridge, auth, api):
-    """用户消息右键有分叉/回退且顺序正确；非 user 无两项；回退确认取消不变、
-    确认后隐藏目标 user 消息本身及之后尾部（保留更早历史）；
+    """用户消息 hover 操作栏有复制/分叉/回退/调试按钮；非 user 无分叉/回退；
+    回退确认取消不变、确认后隐藏目标 user 消息本身及之后尾部（保留更早历史）；
     fork 到 user 消息后新 tab 打开且历史不含目标 user 消息、输入框预填目标文字。"""
     native.resize(1379, 870)
     fixture = _seed(auth, bridge)
@@ -144,62 +157,33 @@ def test_fork_rewind_message_menu(native, bridge, auth, api):
         native.wait_native(f"message.row.{ids['user1']}", timeout=20)
         native.wait_native(f"message.row.{ids['assistant2']}", timeout=20)
 
-        # 1) 用户消息菜单：文案/顺序（复制、调试、分叉、回退），关闭菜单。
-        with native.focus():
-            native.activate()
-            native.right_click_native(f"message.row.{ids['user1']}")
-            labels = _wait_user_menu(native)
-            for wanted in ("复制内容", "调试此消息", "从此消息分叉", "回退到此消息"):
-                assert wanted in labels, f"菜单缺少 {wanted!r}：{labels}"
-            order = [labels.index(x) for x in
-                     ("复制内容", "调试此消息", "从此消息分叉", "回退到此消息")]
-            assert order == sorted(order), f"菜单顺序不对：{labels}"
-            native.close_menu()
-            wait_for(
-                lambda: "从此消息分叉" not in native.menu_labels(),
-                timeout=8,
-                message="右键菜单没有关闭",
-            )
+        # 1) 用户消息 hover 操作栏：复制/分叉/回退/调试按钮出现（管理员测试账号可见调试）。
+        _hover_actions(native, ids["user1"])
+        for action in ("copy", "fork", "rewind", "debug"):
+            assert _has_native(native, f"message.action.{action}"), f"操作栏缺少 {action}"
 
-        # 2) 非 user 消息行右键不出现分叉/回退（assistant1 位于 user1 之后）。
+        # 2) 非 user 消息行 hover 不出现分叉/回退操作栏。
         with native.focus():
             native.activate()
-            try:
-                native.right_click_native(f"message.row.{ids['assistant1']}")
-            except NativeError as exc:
-                # 没有 contextMenu 的行可能无法 AXShowMenu：只要没弹出我们的菜单即可。
-                print(f"info: assistant 行右键未弹出菜单：{exc}")
-            time.sleep(0.4)
-            labels = native.menu_label_list()
-            assert "从此消息分叉" not in labels and "回退到此消息" not in labels, labels
-            try:
-                native.close_menu()
-            except NativeError as exc:
-                print(f"info: 关闭 assistant 菜单失败：{exc}")
-            wait_for(
-                lambda: "从此消息分叉" not in native.menu_labels(),
-                timeout=5,
-                message="assistant 行菜单残留",
-            )
+            native.hover_native(f"message.row.{ids['assistant1']}")
+        time.sleep(0.4)
+        assert not _has_native(native, "message.action.fork"), "assistant 行不应出现分叉按钮"
+        assert not _has_native(native, "message.action.rewind"), "assistant 行不应出现回退按钮"
 
         # 3) 回退 → 确认框取消：消息与库不变。
-        with native.focus():
-            native.activate()
-            native.right_click_native(f"message.row.{ids['user1']}")
-            _wait_user_menu(native)
-            _choose_menu_item(native, "回退到此消息")
-            wait_for(
-                lambda: native.peek_has_button("取消") and native.peek_has_button("回退"),
-                timeout=12,
-                message="回退确认框没有出现",
-            )
-            assert "回退到此消息？" in native.menu_labels(), native.menu_labels()
-            native.click_named_button("取消", surface="sheet")
-            wait_for(
-                lambda: not native.peek_has_button("取消"),
-                timeout=10,
-                message="确认框没有关闭",
-            )
+        _click_action(native, ids["user1"], "rewind")
+        wait_for(
+            lambda: native.peek_has_button("取消") and native.peek_has_button("回退"),
+            timeout=12,
+            message="回退确认框没有出现",
+        )
+        assert "回退到此消息？" in native.menu_labels(), native.menu_labels()
+        native.click_named_button("取消", surface="sheet")
+        wait_for(
+            lambda: not native.peek_has_button("取消"),
+            timeout=10,
+            message="确认框没有关闭",
+        )
         for key in ("user1", "assistant1", "user2", "assistant2"):
             native.wait_native(f"message.row.{ids[key]}", timeout=5)
         assert [m["id"] for m in api.messages(cid)] == [
@@ -207,18 +191,14 @@ def test_fork_rewind_message_menu(native, bridge, auth, api):
         ], "取消回退后消息不应变化"
 
         # 4) 回退 → 确认：目标 user2 自身与其后 assistant2 隐藏，更早的 user1/assistant1 保留。
-        with native.focus():
-            native.activate()
-            native.right_click_native(f"message.row.{ids['user2']}")
-            _wait_user_menu(native)
-            _choose_menu_item(native, "回退到此消息")
-            wait_for(lambda: native.peek_has_button("回退"), timeout=12, message="回退确认框没有出现")
-            native.click_named_button("回退", surface="sheet")
-            wait_for(
-                lambda: not native.peek_has_button("回退"),
-                timeout=12,
-                message="确认回退后确认框没有关闭",
-            )
+        _click_action(native, ids["user2"], "rewind")
+        wait_for(lambda: native.peek_has_button("回退"), timeout=12, message="回退确认框没有出现")
+        native.click_named_button("回退", surface="sheet")
+        wait_for(
+            lambda: not native.peek_has_button("回退"),
+            timeout=12,
+            message="确认回退后确认框没有关闭",
+        )
         wait_for(
             lambda: [m["id"] for m in api.messages(cid)] == [ids["user1"], ids["assistant1"]],
             timeout=15,
@@ -246,11 +226,7 @@ def test_fork_rewind_message_menu(native, bridge, auth, api):
 
         # 5) fork 到 user1（rewind 后仍在的 user 消息）：新 tab 打开、历史不含目标 user 消息、
         #    输入框预填目标文字（目标消息 exclusive；异步图片字节构造不在 UI 队列断言范围）。
-        with native.focus():
-            native.activate()
-            native.right_click_native(f"message.row.{ids['user1']}")
-            _wait_user_menu(native)
-            _choose_menu_item(native, "从此消息分叉")
+        _click_action(native, ids["user1"], "fork")
         wait_for(
             lambda: _chat(bridge).get("conversation_id") not in ("", cid),
             timeout=20,

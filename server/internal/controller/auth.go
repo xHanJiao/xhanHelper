@@ -153,12 +153,12 @@ func isAdmin(userID string, adminUsers []string) bool {
 	return false
 }
 
-func refreshToken(userRepo *service.UserRepo, cookieCfg authCookieConfig) gin.HandlerFunc {
+func refreshToken(userRepo *service.UserRepo, adminUsers []string, cookieCfg authCookieConfig) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		// 本地单用户 token 无过期概念、也不在 user_tokens 表里 → 直接续期成功，
-		// 否则前端 30 分钟心跳拿到 401 会主动登出。
+		// 否则前端 30 分钟心跳拿到 401 会主动登出。本地单用户视为管理员。
 		if c.GetBool("local_auth") {
-			view.JSONOK(c, gin.H{"ok": true})
+			view.JSONOK(c, gin.H{"ok": true, "is_admin": true})
 			return
 		}
 		token := c.GetString("bearer_token")
@@ -178,7 +178,7 @@ func refreshToken(userRepo *service.UserRepo, cookieCfg authCookieConfig) gin.Ha
 		// 续期成功同步刷新 Cookie 的 Max-Age；Bearer（旧前端/Swift）也下发给浏览器，
 		// 这样旧端本地 token 也能平滑迁移到 Cookie。
 		middleware.SetSessionCookie(c, token, cookieCfg.ttlMinutes, cookieCfg.secure(c))
-		view.JSONOK(c, gin.H{"ok": true})
+		view.JSONOK(c, gin.H{"ok": true, "is_admin": isAdmin(c.GetString("user_id"), adminUsers)})
 	}
 }
 

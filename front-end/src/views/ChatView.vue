@@ -112,6 +112,7 @@ import {
   revokeBlobPreview,
   shouldClearForkSeedComposer
 } from '@/utils/forkRewind'
+import { buildMessageCostsPath } from '@/utils/messageAction'
 import { useAuthStore } from '@/stores/auth'
 import { bootReady } from '@/boot'
 
@@ -394,6 +395,10 @@ const inputComposing = ref(false)
 const messagesEndRef = ref(null)
 const messagesContainerRef = ref(null)
 const messagesColumnRef = ref(null)
+const messageCosts = ref({})
+const activeActionMessageId = ref(null)
+let costReqSeq = 0
+let turnCostTimer = null
 const isLoadingHistory = ref(false)
 const isFirstLoad = ref(true)
 const mobileInputRef = ref(null)
@@ -631,6 +636,39 @@ function isStale(seq, convId) {
   return seq !== loadSeq || convId !== chat.conversationId
 }
 
+async function fetchMessageCosts(convId, messages) {
+  const path = buildMessageCostsPath(convId, messages)
+  if (!path) return
+  const seq = costReqSeq
+  try {
+    const res = await api.get(path)
+    if (seq !== costReqSeq || convId !== chat.conversationId) return
+    const costs = res?.costs || {}
+    if (costs && typeof costs === 'object') {
+      messageCosts.value = { ...messageCosts.value, ...costs }
+    }
+  } catch (e) {
+    // 成本只是辅助信息：失败降级为不显示金额，不打断消息加载
+    console.error('Failed to load message costs', e)
+  }
+}
+
+function toggleMessageActions(id) {
+  activeActionMessageId.value = activeActionMessageId.value === id ? null : id
+}
+
+function scheduleTurnCostRefresh() {
+  clearTimeout(turnCostTimer)
+  const convId = chat.conversationId
+  if (!convId) return
+  turnCostTimer = setTimeout(() => {
+    turnCostTimer = null
+    if (chat.conversationId !== convId) return
+    const userMsg = [...chat.messages].reverse().find((m) => m.role === 'user' && isRealMessageId(m.id))
+    if (userMsg) void fetchMessageCosts(convId, [userMsg])
+  }, 1500)
+}
+
 async function loadHistory(convId, direction = 'before', cursor = null) {
   if (!convId) return false
   // 入口先校验会话匹配再自增序号：已切走的旧调用不能顶掉当前会话在途的 loadSeq。
@@ -672,6 +710,9 @@ async function loadHistory(convId, direction = 'before', cursor = null) {
           })
         })
       } else {
+        messageCosts.value = {}
+        activeActionMessageId.value = null
+        costReqSeq++
         chat.setMessages(msgs)
       }
       // 上面可能有 await（前置历史要等 DOM 重排），期间又切了会话就到此为止
@@ -680,6 +721,7 @@ async function loadHistory(convId, direction = 'before', cursor = null) {
       chat.hasMoreBefore = res.has_more_before
       // 批量获取关联记忆详情
       await fetchAssociatedMemories()
+      void fetchMessageCosts(convId, msgs)
       return true
     }
     return false
@@ -1058,6 +1100,7 @@ onBeforeUnmount(() => {
   // SSE 401 分支已经存过就不覆盖，避免空输入冲掉刚存的那条。
   if (auth.sessionExpired) saveUnsentBeforeUnmount()
   clearTimeout(hideCooldownTimer)
+  clearTimeout(turnCostTimer)
   clearTimeout(pttHintTimer)
   clearTimeout(layoutIdleTimer)
   composerObserver?.disconnect()
@@ -1344,6 +1387,13 @@ watch(() => route.params.id, () => {
   if (showRewindConfirm.value) cancelRewindConfirm()
 })
 
+// 切会话立即清空成本与展开态，避免旧会话数据串到新会话
+watch(() => chat.conversationId, () => {
+  messageCosts.value = {}
+  activeActionMessageId.value = null
+  costReqSeq++
+})
+
 function resumePending() {
   if (chat.isStreaming) return
   chat.queuePaused = false
@@ -1353,6 +1403,7 @@ function resumePending() {
 // 当前轮结束自动出队；失败则暂停，保留队列等用户继续/手动发送
 watch(() => chat.isStreaming, (streaming) => {
   if (streaming) return
+  scheduleTurnCostRefresh()
   if (chat.error) {
     if (chat.pendingSends.length) chat.queuePaused = true
     return
@@ -1841,6 +1892,7 @@ async function toggleMode() {
 }
 
 function handleScroll(e) {
+  if (activeActionMessageId.value) activeActionMessageId.value = null
   const container = e.target
   const dist = container.scrollHeight - container.scrollTop - container.clientHeight
   // 先认「已在底部」：键盘弹出 / 输入卡变高 / 缩窗口会让视口变小，浏览器把 scrollTop 夹小，
@@ -1860,6 +1912,9 @@ function handleScroll(e) {
 }
 
 function handleContainerClick(e) {
+  if (!e.target?.closest?.('.user-bubble, .user-action-bar, button, a')) {
+    activeActionMessageId.value = null
+  }
   if (!isIOS) return
 
   const container = messagesContainerRef.value
@@ -1915,9 +1970,12 @@ function handleContainerClick(e) {
           :is-ephemeral="currentIsEphemeral"
           :is-streaming="chat.isStreaming"
           :action-busy="messageActionBusy"
+          :actions-open="activeActionMessageId === msg.id"
+          :cost="messageCosts[msg.id] || null"
           :speech="!chat.streamingMessage && voiceSpeech && msg.id === lastAssistantId ? voiceSpeech : null"
           @fork-message="handleForkMessage"
           @rewind-message="handleRewindMessage"
+          @toggle-actions="toggleMessageActions"
         />
         <div style="position: relative;">
           <div v-if="chat.streamingMessage">

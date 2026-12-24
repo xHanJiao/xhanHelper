@@ -115,7 +115,7 @@ func doRefresh(t *testing.T, repo *service.UserRepo, token string) int {
 	c, _ := gin.CreateTestContext(w)
 	c.Request = httptest.NewRequest(http.MethodPost, "/api/auth/refresh", nil)
 	c.Set("bearer_token", token)
-	refreshToken(repo, authCookieConfig{})(c)
+	refreshToken(repo, nil, authCookieConfig{})(c)
 	return w.Code
 }
 
@@ -129,5 +129,47 @@ func TestRefreshTokenErrors(t *testing.T) {
 	closeDB()
 	if code := doRefresh(t, repo, "any-token"); code != http.StatusInternalServerError {
 		t.Fatalf("DB 故障应 500, got %d", code)
+	}
+}
+
+// 心跳续期响应补 is_admin（客户端据此决定是否显示调试图标）；本地单用户视为管理员。
+func TestRefreshTokenReturnsIsAdmin(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	repo, db, closeDB := newAuthTestRepo(t)
+	defer closeDB()
+	_, token, err := repo.Create(t.Context(), "alice", "password-123", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var userID string
+	if err := db.Raw("SELECT user_id FROM user_tokens LIMIT 1").Scan(&userID).Error; err != nil || userID == "" {
+		t.Fatalf("load user_id: %v (%q)", err, userID)
+	}
+
+	call := func(adminUsers []string, local bool) string {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/api/auth/refresh", nil)
+		c.Set("bearer_token", token)
+		if local {
+			c.Set("local_auth", true)
+		} else {
+			c.Set("user_id", userID)
+		}
+		refreshToken(repo, adminUsers, authCookieConfig{})(c)
+		if w.Code != http.StatusOK {
+			t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+		}
+		return w.Body.String()
+	}
+
+	if body := call(nil, false); !strings.Contains(body, `"is_admin":false`) {
+		t.Errorf("普通用户应 is_admin=false: %s", body)
+	}
+	if body := call([]string{userID}, false); !strings.Contains(body, `"is_admin":true`) {
+		t.Errorf("管理员应 is_admin=true: %s", body)
+	}
+	if body := call(nil, true); !strings.Contains(body, `"is_admin":true`) {
+		t.Errorf("本地单用户应 is_admin=true: %s", body)
 	}
 }

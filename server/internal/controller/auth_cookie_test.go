@@ -113,7 +113,7 @@ func TestRefreshRefreshesCookie(t *testing.T) {
 	c.Request = httptest.NewRequest(http.MethodPost, "/api/auth/refresh", nil)
 	c.Set("bearer_token", token)
 	c.Set(middleware.AuthViaKey, "cookie")
-	refreshToken(repo, authCookieConfig{ttlMinutes: 120, releaseMode: true})(c)
+	refreshToken(repo, nil, authCookieConfig{ttlMinutes: 120, releaseMode: true})(c)
 	if w.Code != http.StatusOK {
 		t.Fatalf("refresh status=%d body=%s", w.Code, w.Body.String())
 	}
@@ -136,7 +136,7 @@ func TestRefreshWithBearerSetsCookie(t *testing.T) {
 	c.Request = httptest.NewRequest(http.MethodPost, "/api/auth/refresh", nil)
 	c.Set("bearer_token", token)
 	c.Set(middleware.AuthViaKey, "bearer")
-	refreshToken(repo, authCookieConfig{ttlMinutes: 90, releaseMode: true})(c)
+	refreshToken(repo, nil, authCookieConfig{ttlMinutes: 90, releaseMode: true})(c)
 	if w.Code != http.StatusOK {
 		t.Fatalf("refresh status=%d body=%s", w.Code, w.Body.String())
 	}
@@ -155,7 +155,7 @@ func TestRefreshCookieFailureClearsCookie(t *testing.T) {
 	c.Request = httptest.NewRequest(http.MethodPost, "/api/auth/refresh", nil)
 	c.Set("bearer_token", "invalid-token")
 	c.Set(middleware.AuthViaKey, "cookie")
-	refreshToken(repo, authCookieConfig{ttlMinutes: 60, releaseMode: true})(c)
+	refreshToken(repo, nil, authCookieConfig{ttlMinutes: 60, releaseMode: true})(c)
 	if w.Code != http.StatusUnauthorized {
 		t.Fatalf("refresh invalid status=%d", w.Code)
 	}

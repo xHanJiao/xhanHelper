@@ -284,3 +284,26 @@ test('store.restore：401 且响应版本低仍按 401 清会话标失效', asyn
   assert.equal(globalThis.localStorage.getItem(AUTH_STORAGE_KEY), null)
   assert.equal(fetchFn.calls.length, 1)
 })
+
+test('store.isAdmin：登录写入、仅 Cookie 恢复从 refresh 响应读取、清会话清掉', async () => {
+  const auth = fresh()
+  installFetch((url) => {
+    if (url.includes('/api/auth/login')) {
+      return resp(200, { status: 'ok', errorCode: 0, data: { user_id: 'u1', token: 't', is_admin: true } })
+    }
+    return resp(200, { status: 'ok', errorCode: 0, data: { ok: true } })
+  })
+  assert.equal((await auth.login('admin', 'password-123')).success, true)
+  assert.equal(auth.isAdmin, true)
+  assert.equal(globalThis.localStorage.getItem('xhanhelper_is_admin'), '1')
+  auth.clearSession({ broadcast: false })
+  assert.equal(auth.isAdmin, false)
+  assert.equal(globalThis.localStorage.getItem('xhanhelper_is_admin'), null)
+
+  // 仅 Cookie 恢复：stored.user 为 null，也要从 refresh 响应拿到 is_admin
+  const restored = fresh()
+  installFetch(() => resp(200, { status: 'ok', errorCode: 0, data: { ok: true, is_admin: true } }))
+  assert.equal(await restored.restore(), true)
+  assert.equal(restored.user, null)
+  assert.equal(restored.isAdmin, true)
+})

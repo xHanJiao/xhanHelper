@@ -1,7 +1,7 @@
 <script setup>
-import { computed, ref, inject, onBeforeUnmount, h } from 'vue'
+import { computed, ref, inject } from 'vue'
 import { useRouter } from 'vue-router'
-import { NDropdown, useMessage } from 'naive-ui'
+import { useMessage } from 'naive-ui'
 import ThinkingBlock from '@/components/ThinkingBlock.vue'
 import WaitingAnimation from '@/components/WaitingAnimation.vue'
 import AuthImage from '@/components/media/AuthImage.vue'
@@ -10,15 +10,14 @@ import ArtifactCards from '@/components/chat/ArtifactCards.vue'
 import ImageCards from '@/components/chat/ImageCards.vue'
 import md from '@/utils/markdown'
 import { writeClipboard } from '@/utils/document'
-import { KEY_COPY, KEY_DEBUG, KEY_FORK, KEY_REWIND, buildMessageMenuItems } from '@/utils/forkRewind'
+import { buildUserActions } from '@/utils/forkRewind'
+import { formatMessageTime, formatMessageCost } from '@/utils/messageAction'
 import { errorMessage } from '@/api/response'
 import { useAuthStore } from '@/stores/auth'
-import { useMobile } from '@/composables/useMobile'
 
 const router = useRouter()
 const auth = useAuthStore()
-const { isMobile } = useMobile()
-const isAdmin = computed(() => auth.user?.isAdmin === true)
+const isAdmin = computed(() => auth.isAdmin === true)
 const nMessage = useMessage()
 
 const props = defineProps({
@@ -29,10 +28,12 @@ const props = defineProps({
   // Fork / Rewind 可用性（由 ChatView 统一计算，动作与 API 都在视图层）
   isEphemeral: { type: Boolean, default: false },
   isStreaming: { type: Boolean, default: false },
-  actionBusy: { type: Boolean, default: false }
+  actionBusy: { type: Boolean, default: false },
+  actionsOpen: { type: Boolean, default: false },
+  cost: { type: Object, default: null }
 })
 
-const emit = defineEmits(['fork-message', 'rewind-message'])
+const emit = defineEmits(['fork-message', 'rewind-message', 'toggle-actions'])
 
 const stopChatStream = inject('stopChatStream', () => {})
 
@@ -73,10 +74,11 @@ const imageCards = computed(() => {
   return Array.isArray(raw) ? raw : []
 })
 
-const timeText = computed(() => {
+const assistantTimeText = computed(() => {
   if (!props.message.created_at) return ''
   return new Date(props.message.created_at).toLocaleString()
 })
+const userTimeText = computed(() => formatMessageTime(props.message.created_at))
 
 function handleBubbleClick(e) {
   // 正文里的内链（xhanhelper://document/<id>）走应用内跳转，不做整页刷新
@@ -103,113 +105,78 @@ const associatedMemories = computed(() => {
   return hasMemories.value ? props.message.associatedMemories : []
 })
 
-// --- Right-click / long-press context menu ---
-const showDropdown = ref(false)
-const dropX = ref(0)
-const dropY = ref(0)
+// --- 用户消息操作栏（桌面 hover / 触屏点气泡切换） ---
+const isImageOnly = computed(() => isUser.value && !String(props.message.content || '').trim())
 
-let longPressTimer = null
-
-const dropdownOptions = computed(() => buildMessageMenuItems({
+const userActions = computed(() => buildUserActions({
   message: props.message,
   isAdmin: isAdmin.value,
-  isMobile: isMobile.value,
   isHistory: props.isHistory,
   isEphemeral: props.isEphemeral,
   isStreaming: props.isStreaming,
   busy: props.actionBusy
 }))
 
-function renderDropdownLabel(option) {
-  if (option.key === KEY_REWIND) {
-    return h('span', { style: { color: 'var(--color-danger)' } }, option.label)
-  }
-  return option.label
+const costInfo = computed(() => formatMessageCost(props.cost))
+
+function isCoarsePointer() {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false
+  return window.matchMedia('(hover: none), (pointer: coarse)').matches
 }
 
-function openDropdown(x, y) {
-  dropX.value = x
-  dropY.value = y
-  showDropdown.value = true
+function onUserBubbleClick(e) {
+  if (!isCoarsePointer()) return
+  if (isImageOnly.value) return
+  const target = e?.target
+  if (target?.closest?.('a, button, img, .mem-toggle')) return
+  const sel = typeof window !== 'undefined' ? window.getSelection?.() : null
+  if (sel && !sel.isCollapsed) return
+  emit('toggle-actions', props.message.id)
 }
 
-function onContextMenu(e) {
-  e.preventDefault()
-  openDropdown(e.clientX, e.clientY)
+function copyContent() {
+  // 局域网 http 或权限被拒时 clipboard API 不可用，utils/document 里有 execCommand 兜底
+  writeClipboard(props.message.content || '')
+    .then(() => nMessage.success('已复制'))
+    .catch((e) => {
+      console.error('Copy message failed', e)
+      nMessage.error(errorMessage(e, '复制失败'))
+    })
 }
 
-function onTouchStart(e) {
-  longPressTimer = setTimeout(() => {
-    const touch = e.touches[0]
-    openDropdown(touch.clientX, touch.clientY)
-  }, 500)
+function onFork() {
+  if (!userActions.value.fork.visible || userActions.value.fork.disabled) return
+  emit('fork-message', props.message)
 }
 
-function onTouchEnd() {
-  clearTimeout(longPressTimer)
+function onRewind() {
+  if (!userActions.value.rewind.visible || userActions.value.rewind.disabled) return
+  emit('rewind-message', props.message)
 }
 
-function onTouchMove() {
-  clearTimeout(longPressTimer)
+function openDebug() {
+  if (!userActions.value.debug.visible) return
+  router.push(`/admin/message-debug/${props.message.id}`)
 }
 
-function handleDropdownSelect(key) {
-  showDropdown.value = false
-  if (key === KEY_COPY) {
-    // 局域网 http 或权限被拒时 clipboard API 不可用，utils/document 里有 execCommand 兜底
-    writeClipboard(props.message.content || '')
-      .then(() => nMessage.success('已复制'))
-      .catch((e) => {
-        console.error('Copy message failed', e)
-        nMessage.error(errorMessage(e, '复制失败'))
-      })
-  } else if (key === KEY_DEBUG) {
-    router.push(`/admin/message-debug/${props.message.id}`)
-  } else if (key === KEY_FORK) {
-    if (props.isEphemeral || props.isStreaming || props.actionBusy) return
-    emit('fork-message', props.message)
-  } else if (key === KEY_REWIND) {
-    if (props.isStreaming || props.actionBusy) return
-    emit('rewind-message', props.message)
-  }
+function costTitle() {
+  if (!costInfo.value) return ''
+  if (costInfo.value.unpricedModels.length) return `含未定价模型：${costInfo.value.unpricedModels.join('、')}`
+  return '本条消息消耗'
 }
-
-function onClickOutside() {
-  showDropdown.value = false
-}
-
-onBeforeUnmount(() => {
-  clearTimeout(longPressTimer)
-})
 </script>
 
 <template>
   <div
     class="msg-wrapper"
     :style="{ display: 'flex', marginBottom: isTool ? '0' : 'var(--space-md)' }"
-    @contextmenu="onContextMenu"
-    @touchstart.passive="onTouchStart"
-    @touchend="onTouchEnd"
-    @touchmove.passive="onTouchMove"
     @click="handleBubbleClick"
   >
-    <!-- Context menu dropdown -->
-    <NDropdown
-      placement="bottom-start"
-      trigger="manual"
-      :show="showDropdown"
-      :options="dropdownOptions"
-      :x="dropX"
-      :y="dropY"
-      :render-label="renderDropdownLabel"
-      @select="handleDropdownSelect"
-      @clickoutside="onClickOutside"
-    />
 
     <!-- 用户消息 -->
     <div v-if="isUser" style="width: 100%; display: flex; justify-content: flex-end;">
       <div style="display: flex; flex-direction: column; align-items: flex-end; max-width: 85%;">
-        <div class="user-bubble" style="border-radius: 16px 16px 4px 16px; padding: 10px 14px; font-size: var(--chat-font-size); line-height: 1.6; position: relative;">
+        <div class="user-bubble" style="border-radius: 16px 16px 4px 16px; padding: 10px 14px; font-size: var(--chat-font-size); line-height: 1.6; position: relative;" @click="onUserBubbleClick">
           <div v-if="imageIds.length" class="user-images" :class="{ single: imageIds.length === 1 }">
             <button
               v-for="(id, i) in imageIds"
@@ -235,7 +202,60 @@ onBeforeUnmount(() => {
             </div>
           </div>
         </div>
-        <div v-if="timeText" class="msg-time user-time">{{ timeText }}</div>
+        <div
+          class="user-action-bar"
+          :class="{ open: actionsOpen, 'image-only': isImageOnly }"
+        >
+          <button
+            v-if="userActions.copy.visible"
+            type="button"
+            class="action-btn"
+            aria-label="复制内容"
+            title="复制内容"
+            @click.stop="copyContent"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>
+          </button>
+          <button
+            v-if="userActions.fork.visible"
+            type="button"
+            class="action-btn"
+            aria-label="从此消息分叉"
+            title="从此消息分叉"
+            :disabled="userActions.fork.disabled"
+            @click.stop="onFork"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4v10a4 4 0 0 0 4 4h8"/><path d="M14 14l4 4-4 4"/></svg>
+          </button>
+          <button
+            v-if="userActions.rewind.visible"
+            type="button"
+            class="action-btn danger"
+            aria-label="回退到此消息"
+            title="回退到此消息"
+            :disabled="userActions.rewind.disabled"
+            @click.stop="onRewind"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg>
+          </button>
+          <span
+            v-if="costInfo"
+            class="action-cost"
+            :title="costTitle()"
+            :aria-label="costTitle()"
+          >{{ costInfo.text }}</span>
+          <span v-if="userTimeText" class="action-time">{{ userTimeText }}</span>
+          <button
+            v-if="userActions.debug.visible"
+            type="button"
+            class="action-btn"
+            aria-label="调试此消息"
+            title="调试此消息"
+            @click.stop="openDebug"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 8a4 4 0 0 1 8 0v6a4 4 0 0 1-8 0z"/><path d="M4 10h4M16 10h4M4 15h4M16 15h4M12 4V2"/></svg>
+          </button>
+        </div>
       </div>
     </div>
 
@@ -265,7 +285,7 @@ onBeforeUnmount(() => {
         <ImageCards v-if="imageCards.length" :items="imageCards" @stop="stopChatStream" />
         <WaitingAnimation v-if="showCat" class="bubble-cat" />
         <ThinkingBlock :reasoning="message.reasoning" :done="message.reasoningDone" :is-history="isHistory" :has-content="!!(message.content)" />
-        <div v-if="timeText" class="msg-time assistant-time">{{ timeText }}</div>
+        <div v-if="assistantTimeText" class="msg-time assistant-time">{{ assistantTimeText }}</div>
       </div>
     </div>
 
@@ -327,7 +347,45 @@ onBeforeUnmount(() => {
   transition: opacity 0.2s;
 }
 .msg-wrapper:hover .msg-time { opacity: 1; }
-.user-time { margin-right: 2px; }
+
+.user-action-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+  margin-right: 2px;
+  min-height: 18px;
+  color: var(--color-text-muted);
+  font-size: 11px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s;
+}
+.msg-wrapper:hover .user-action-bar,
+.msg-wrapper:focus-within .user-action-bar,
+.user-action-bar.open {
+  opacity: 1;
+  pointer-events: auto;
+}
+.action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.action-btn svg { width: 15px; height: 15px; }
+.action-btn:hover:not(:disabled) { color: var(--color-text); background: var(--color-surface); }
+.action-btn.danger:hover:not(:disabled) { color: var(--color-danger); }
+.action-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.action-cost, .action-time { white-space: nowrap; line-height: 1; }
+.action-cost { color: var(--color-text-muted); }
 
 .bubble-cat {
   width: 34px;
@@ -407,12 +465,24 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
 }
 
-/* 触摸设备上禁用文本选中，避免长按弹出菜单时文字进入选中态 */
-@media (hover: none) and (pointer: coarse) {
-  .user-bubble {
-    user-select: none;
-    -webkit-user-select: none;
-    -webkit-touch-callout: none;
+@media (hover: none), (pointer: coarse) {
+  .msg-wrapper:hover .user-action-bar,
+  .msg-wrapper:focus-within .user-action-bar {
+    opacity: 0;
+    pointer-events: none;
+  }
+  .user-action-bar {
+    min-height: 32px;
+    gap: 2px;
+  }
+  .user-action-bar.open,
+  .user-action-bar.image-only {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .action-btn {
+    width: 32px;
+    height: 32px;
   }
 }
 </style>

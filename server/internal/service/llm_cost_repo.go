@@ -734,6 +734,85 @@ type AnchorCostResult struct {
 	UnpricedModels []string          `json:"unpriced_models"`
 }
 
+// AnchorCostSummary 消息列表用的轻量摘要（不读 meta_json / 分组列）。
+type AnchorCostSummary struct {
+	Total          float64  `json:"total"`
+	Calls          int64    `json:"calls"`
+	UnpricedModels []string `json:"unpriced_models"`
+}
+
+type anchorCostRow struct {
+	AnchorMsgID string
+	ID          uint
+	Date        string
+	Model       string
+	Category    string
+	SubCategory string
+	ConvID      string
+	CreatedAt   time.Time
+	MetaJSON    string
+	Hit         int64
+	Miss        int64
+	Output      int64
+}
+
+// fetchAnchorCostRows 共享取行：只按 anchor_msg_id 查（与 AnchorCost 口径一致，越权由消息归属校验兜住）。
+// withGroups=false 时不读 category/sub_category/conv_id/meta_json，控制消息列表路径的读放大。
+func (r *LlmCostRepo) fetchAnchorCostRows(ctx context.Context, anchorIDs []string, withGroups bool) ([]anchorCostRow, error) {
+	fields := "anchor_msg_id, id, date, model, created_at, " +
+		"prompt_cache_hit_tokens as hit, prompt_cache_miss_tokens as miss, completion_tokens as output"
+	if withGroups {
+		fields += ", category, sub_category, coalesce(conv_id,'') as conv_id, coalesce(meta_json,'') as meta_json"
+	}
+	var rows []anchorCostRow
+	if err := r.db.WithContext(ctx).Model(&model.LlmCostDetail{}).
+		Select(fields).
+		Where("anchor_msg_id IN ?", anchorIDs).
+		Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		if !rows[i].CreatedAt.Equal(rows[j].CreatedAt) {
+			return rows[i].CreatedAt.Before(rows[j].CreatedAt)
+		}
+		return rows[i].ID < rows[j].ID
+	})
+	return rows, nil
+}
+
+type anchorPriceBucketKey struct{ date, model, hm string }
+type anchorPriceBucket struct {
+	ps priceSet
+	ok bool
+}
+
+// anchorPricer 共享计价器：按生效日/模型/北京时分查价并折算金额。
+type anchorPricer struct {
+	byModel map[string][]model.LlmModelPrice
+	buckets map[anchorPriceBucketKey]anchorPriceBucket
+}
+
+func newAnchorPricer(prices []model.LlmModelPrice) *anchorPricer {
+	return &anchorPricer{
+		byModel: groupPricesByModel(prices),
+		buckets: make(map[anchorPriceBucketKey]anchorPriceBucket),
+	}
+}
+
+func (p *anchorPricer) cost(row anchorCostRow) (float64, bool) {
+	bk := anchorPriceBucketKey{normalizeDateKey(row.Date), row.Model, row.CreatedAt.In(config.BJ).Format("15:04")}
+	b, ok := p.buckets[bk]
+	if !ok {
+		ps, _, pok := priceAt(p.byModel[row.Model], bk.date, bk.hm)
+		b = anchorPriceBucket{ps: ps, ok: pok}
+		p.buckets[bk] = b
+	}
+	if !b.ok {
+		return 0, false
+	}
+	return float64(row.Hit)/1e6*b.ps.hit + float64(row.Miss)/1e6*b.ps.miss + float64(row.Output)/1e6*b.ps.output, true
+}
+
 // AnchorCost 计算挂在一条 user 消息上的 LLM 调用消耗（元），口径与 ExpenseQuery 一致：
 // 价格表按模型分组 + effective_date 升序；逐行按生效日/模型/北京时分查价。
 func (r *LlmCostRepo) AnchorCost(ctx context.Context, anchorMsgID string, prices []model.LlmModelPrice) (*AnchorCostResult, error) {
@@ -741,45 +820,15 @@ func (r *LlmCostRepo) AnchorCost(ctx context.Context, anchorMsgID string, prices
 	if anchorMsgID == "" {
 		return res, nil
 	}
-	byModel := groupPricesByModel(prices)
-
-	var rows []struct {
-		ID          uint
-		Date        string
-		Model       string
-		Category    string
-		SubCategory string
-		ConvID      string
-		CreatedAt   time.Time
-		MetaJSON    string
-		Hit         int64
-		Miss        int64
-		Output      int64
-	}
-	if err := r.db.WithContext(ctx).Model(&model.LlmCostDetail{}).
-		Select("id, date, model, category, sub_category, coalesce(conv_id,'') as conv_id, created_at, coalesce(meta_json,'') as meta_json,"+
-			"prompt_cache_hit_tokens as hit, prompt_cache_miss_tokens as miss, completion_tokens as output").
-		Where("anchor_msg_id = ?", anchorMsgID).
-		Scan(&rows).Error; err != nil {
+	rows, err := r.fetchAnchorCostRows(ctx, []string{anchorMsgID}, true)
+	if err != nil {
 		return nil, fmt.Errorf("anchor cost: %w", err)
 	}
 	if len(rows) == 0 {
 		return res, nil
 	}
-	// 先按 (created_at, id) 排序，保证同组 description 取自确定的首行。
-	sort.Slice(rows, func(i, j int) bool {
-		if !rows[i].CreatedAt.Equal(rows[j].CreatedAt) {
-			return rows[i].CreatedAt.Before(rows[j].CreatedAt)
-		}
-		return rows[i].ID < rows[j].ID
-	})
 
-	type priceBucketKey struct{ date, model, hm string }
-	type priceBucket struct {
-		ps priceSet
-		ok bool
-	}
-	buckets := make(map[priceBucketKey]priceBucket)
+	pricer := newAnchorPricer(prices)
 	type groupKey struct{ category, subCategory, convID string }
 	groups := make(map[groupKey]*AnchorCostGroup)
 	unpriced := make(map[string]bool)
@@ -790,18 +839,11 @@ func (r *LlmCostRepo) AnchorCost(ctx context.Context, anchorMsgID string, prices
 		if row.Hit+row.Miss+row.Output == 0 {
 			continue // 零 token 行不计调用与金额
 		}
-		bk := priceBucketKey{normalizeDateKey(row.Date), row.Model, row.CreatedAt.In(config.BJ).Format("15:04")}
-		b, ok := buckets[bk]
+		cost, ok := pricer.cost(row)
 		if !ok {
-			ps, _, pok := priceAt(byModel[row.Model], bk.date, bk.hm)
-			b = priceBucket{ps: ps, ok: pok}
-			buckets[bk] = b
-		}
-		if !b.ok {
 			unpriced[row.Model] = true
 			continue
 		}
-		cost := float64(row.Hit)/1e6*b.ps.hit + float64(row.Miss)/1e6*b.ps.miss + float64(row.Output)/1e6*b.ps.output
 		res.Total += cost
 		res.Calls++
 
@@ -852,6 +894,58 @@ func (r *LlmCostRepo) AnchorCost(ctx context.Context, anchorMsgID string, prices
 		return a.ConvID < b.ConvID
 	})
 	return res, nil
+}
+
+// AnchorCostSummaries 批量计算多条 user 消息的轻量消耗摘要（消息列表用）。
+// 只读最小列（不读 meta_json / 分组列），口径与 AnchorCost 共用取行与计价 helper。
+func (r *LlmCostRepo) AnchorCostSummaries(ctx context.Context, anchorIDs []string, prices []model.LlmModelPrice) (map[string]AnchorCostSummary, error) {
+	out := make(map[string]AnchorCostSummary)
+	if len(anchorIDs) == 0 {
+		return out, nil
+	}
+	rows, err := r.fetchAnchorCostRows(ctx, anchorIDs, false)
+	if err != nil {
+		return nil, fmt.Errorf("anchor cost summaries: %w", err)
+	}
+	if len(rows) == 0 {
+		return out, nil
+	}
+	type acc struct {
+		total    float64
+		calls    int64
+		unpriced map[string]bool
+	}
+	accs := make(map[string]*acc)
+	pricer := newAnchorPricer(prices)
+	for _, row := range rows {
+		if row.Hit+row.Miss+row.Output == 0 {
+			continue
+		}
+		a := accs[row.AnchorMsgID]
+		if a == nil {
+			a = &acc{unpriced: make(map[string]bool)}
+			accs[row.AnchorMsgID] = a
+		}
+		cost, ok := pricer.cost(row)
+		if !ok {
+			a.unpriced[row.Model] = true
+			continue
+		}
+		a.total += cost
+		a.calls++
+	}
+	for id, a := range accs {
+		if a.calls == 0 && len(a.unpriced) == 0 {
+			continue
+		}
+		models := make([]string, 0, len(a.unpriced))
+		for m := range a.unpriced {
+			models = append(models, m)
+		}
+		sort.Strings(models)
+		out[id] = AnchorCostSummary{Total: a.total, Calls: a.calls, UnpricedModels: models}
+	}
+	return out, nil
 }
 
 // ListModels 列出有成本记录的模型名（去重，供定价表单下拉选择）。

@@ -56,6 +56,104 @@ enum ForkRewindCore {
         return MenuState(showFork: !isEphemeral, showRewind: true, disabled: disabled)
     }
 
+    struct UserActionState: Equatable {
+        let showCopy: Bool
+        let showFork: Bool
+        let showRewind: Bool
+        let showDebug: Bool
+        let disabled: Bool
+    }
+
+    /// 用户消息操作栏动作可用性（与 Web `buildUserActions` 同口径）。
+    static func actionState(
+        role: String?,
+        id: String?,
+        content: String?,
+        isHistory: Bool,
+        isEphemeral: Bool,
+        isAdmin: Bool,
+        isTurnActive: Bool,
+        isCompacting: Bool,
+        isBusy: Bool
+    ) -> UserActionState {
+        let isUser = role == "user"
+        let realID = isHistory && isRealMessageID(id)
+        let disabled = isTurnActive || isCompacting || isBusy
+        let hasContent = !(content ?? "").isEmpty
+        return UserActionState(
+            showCopy: hasContent,
+            showFork: isUser && realID && !isEphemeral,
+            showRewind: isUser && realID,
+            showDebug: isUser && realID && isAdmin,
+            disabled: disabled
+        )
+    }
+
+    /// 单条消息消耗摘要 -> 操作栏文案：有计价显示金额；只有未定价显示「未定价」；无记录返回 nil。
+    static func formatMessageCost(total: Double, calls: Int, unpricedModels: [String]) -> String? {
+        if calls > 0 {
+            return formatMoneyPrecise(total)
+        }
+        if !unpricedModels.isEmpty {
+            return "未定价"
+        }
+        return nil
+    }
+
+    static func formatMoneyPrecise(_ value: Double) -> String {
+        guard value.isFinite, value > 0 else { return "¥0" }
+        if value < 0.0001 { return "<¥0.0001" }
+        if value < 0.99995 { return String(format: "¥%.4f", value) }
+        return String(format: "¥%.2f", value)
+    }
+
+    /// 解析服务端 ISO8601 时间（带/不带小数秒）。
+    static func parseISODate(_ iso: String) -> Date? {
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = fractional.date(from: iso) { return d }
+        return ISO8601DateFormatter().date(from: iso)
+    }
+
+    /// 用户消息时间格式：今天/昨天相对日，同年 MM-dd HH:mm，跨年 yyyy-MM-dd HH:mm。
+    static func formatMessageTime(iso: String, now: Date = Date(), calendar: Calendar = .current) -> String {
+        guard let date = parseISODate(iso) else { return "" }
+        let fmt = DateFormatter()
+        fmt.calendar = calendar
+        fmt.timeZone = calendar.timeZone
+        fmt.locale = Locale(identifier: "en_US_POSIX")
+        fmt.dateFormat = "HH:mm"
+        let hm = fmt.string(from: date)
+        let cal = calendar
+        if cal.isDate(date, inSameDayAs: now) {
+            return "今天，\(hm)"
+        }
+        if let yesterday = cal.date(byAdding: .day, value: -1, to: now),
+           cal.isDate(date, inSameDayAs: yesterday) {
+            return "昨天，\(hm)"
+        }
+        fmt.dateFormat = cal.component(.year, from: date) == cal.component(.year, from: now)
+            ? "MM-dd HH:mm" : "yyyy-MM-dd HH:mm"
+        return fmt.string(from: date)
+    }
+
+    /// 批量成本请求路径：过滤真实 user 消息 ID 并去重；无有效 ID 返回 nil。
+    static func messageCostsPath(conversationId: String, messageIDs: [String]) -> String? {
+        guard !conversationId.isEmpty else { return nil }
+        var seen = Set<String>()
+        var ids: [String] = []
+        for raw in messageIDs {
+            let id = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard isRealMessageID(id), seen.insert(id).inserted else { continue }
+            ids.append(id)
+        }
+        guard !ids.isEmpty else { return nil }
+        let encodedConv = conversationId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? conversationId
+        let joined = ids.joined(separator: ",")
+        let encodedIDs = joined.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? joined
+        return "/api/conversations/\(encodedConv)/message-costs?ids=\(encodedIDs)"
+    }
+
     static func forkPath(_ conversationId: String) -> String {
         "/api/conversations/\(conversationId)/fork"
     }
@@ -136,4 +234,22 @@ struct RewindResponse: Decodable, Equatable {
         case conversationId = "conversation_id"
         case messageId = "message_id"
     }
+}
+
+
+/// GET /api/conversations/:id/message-costs 响应 data.costs 的单条摘要。
+struct MessageCostSummary: Codable, Equatable {
+    let total: Double
+    let calls: Int
+    let unpricedModels: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case total
+        case calls
+        case unpricedModels = "unpriced_models"
+    }
+}
+
+struct MessageCostsResponse: Codable, Equatable {
+    let costs: [String: MessageCostSummary]
 }

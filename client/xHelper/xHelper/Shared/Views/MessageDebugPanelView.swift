@@ -77,6 +77,10 @@ struct MessageDebugPanelView: View {
                                allowedOrigins: allowedOrigins, cookies: cookies)
             }
         }
+        #if os(macOS)
         .frame(minWidth: 700, idealWidth: 900, minHeight: 500, idealHeight: 720)
+        #else
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        #endif
     }
 }

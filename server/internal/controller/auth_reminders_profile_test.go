@@ -81,19 +81,19 @@ func TestAuthHandlers_Extra(t *testing.T) {
 	} else {
 		c, w = newCtrlContext(http.MethodPost, "/api/auth/refresh", "", nil)
 		c.Set("bearer_token", token)
-		refreshToken(repo, authCookieConfig{})(c)
+		refreshToken(repo, nil, authCookieConfig{})(c)
 		if w.Code != http.StatusOK {
 			t.Fatalf("refresh = %d %s", w.Code, w.Body.String())
 		}
 		c, w = newCtrlContext(http.MethodPost, "/api/auth/refresh", "", nil)
 		c.Set("bearer_token", "bad")
-		refreshToken(repo, authCookieConfig{})(c)
+		refreshToken(repo, nil, authCookieConfig{})(c)
 		if w.Code != http.StatusUnauthorized {
 			t.Fatalf("refresh 坏 token = %d", w.Code)
 		}
 		c, w = newCtrlContext(http.MethodPost, "/api/auth/refresh", "", nil)
 		c.Set("local_auth", true)
-		refreshToken(repo, authCookieConfig{})(c)
+		refreshToken(repo, nil, authCookieConfig{})(c)
 		if w.Code != http.StatusOK {
 			t.Fatalf("local refresh = %d", w.Code)
 		}

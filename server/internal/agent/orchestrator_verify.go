@@ -76,15 +76,11 @@ func (o *Orchestrator) verifyAndMaybeRetry(
 	verifyMsgs = append(verifyMsgs, state.msgs...)
 	verifyMsgs = append(verifyMsgs, llm.Message{Role: "user", Content: verifyInstructions + "\n\n" + verifyPrompt})
 
-	// 保存检验请求到 DB（调试页可见）
-	if _, ok := llmcost.ScenarioFromContext(ctx); !ok {
-		ctx = llmcost.WithScenario(ctx, llmcost.Scenario{
-			Category:    llmcost.CategoryMainChat,
-			SubCategory: llmcost.SubVerify,
-			UserID:      req.UserID,
-			ConvID:      req.ConversationID,
-		})
-	}
+	// 保存检验请求到 DB（调试页可见）；无条件覆盖，保留无上游场景时的 UserID/ConvID 兜底。
+	ctx = llmcost.WithScenario(ctx, llmcost.SubVerify, llmcost.ScenarioSpec{
+		UserID: req.UserID,
+		ConvID: req.ConversationID,
+	})
 	verifyMsg, err := client.ChatSync(ctx, &llm.ChatRequest{
 		SystemPrompt: systemPrompt,
 		Messages:     verifyMsgs,

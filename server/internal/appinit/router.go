@@ -178,7 +178,7 @@ func InitRouter(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 	profileHandler := controller.NewProfileHandler(repos.UserProfileFact)
 	reminderHandler := controller.NewReminderHandler(repos.Reminder, repos.Conversation, repos.Message)
 	eventHandler := controller.NewEventHandler(repos.Event, repos.Mem)
-	messageDebugHandler := controller.NewMessageDebugHandler(repos.Message, repos.Mem, repos.Note)
+	messageDebugHandler := controller.NewMessageDebugHandler(repos.Message, repos.Mem, repos.Note, repos.LlmCost, repos.LlmPrice)
 	imageHandler := controller.NewImageHandler(infra.ImageStore, repos.ImageRef)
 	artifactHandler := controller.NewArtifactHandler(cfg, repos.Artifact, infra.ImageStore, repos.ImageRef)
 	voiceHandler := controller.NewVoiceHandler(&cfg.Voice)

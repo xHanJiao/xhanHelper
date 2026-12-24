@@ -37,6 +37,8 @@ func (o *Orchestrator) runReActLoop(
 		o.sendEvent(events, &llm.StreamEvent{Type: "error", Error: UserErrorMessage(ErrInternal)})
 		return
 	}
+	// 本轮消耗归属锚点：其后所有派生 ctx（工具执行/verify/subagent/reminder 等）自动继承。
+	ctx = llmcost.WithTurnAnchor(ctx, userMsg.ID)
 
 	// 本轮 turn id：仍下发给客户端工具 payload 做归组（协议字段保留）；活动埋点下线后不再挂事件。
 	req.TurnID = uuid.NewString()
@@ -156,14 +158,11 @@ func (o *Orchestrator) runOneRound(
 	}
 
 	state.nativeFCTextDeferred = o.shouldVerify(req, state)
-	if _, ok := llmcost.ScenarioFromContext(ctx); !ok {
-		ctx = llmcost.WithScenario(ctx, llmcost.Scenario{
-			Category:    llmcost.CategoryMainChat,
-			SubCategory: llmcost.SubReActLoop,
-			UserID:      req.UserID,
-			ConvID:      req.ConversationID,
-		})
-	}
+	// 无条件覆盖：避免上游残留 Scenario（如工具内循环）沿用错误子场景。
+	ctx = llmcost.WithScenario(ctx, llmcost.SubReActLoop, llmcost.ScenarioSpec{
+		UserID: req.UserID,
+		ConvID: req.ConversationID,
+	})
 	chatReq := o.mkLlmChatReq(req, systemPrompt, state)
 	if snap := newCompactionSnapshot(client, chatReq); snap != nil {
 		snap.CurrentUserIdx = state.turnStartIdx

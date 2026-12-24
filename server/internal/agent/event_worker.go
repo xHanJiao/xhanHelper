@@ -65,11 +65,9 @@ func (w *EventWorker) Run(ctx context.Context, run PostProcessRun) (string, erro
 	if err != nil {
 		return run.Cursor, fmt.Errorf("event_assemble decode cursor: %w", err)
 	}
-	ctx = llmcost.WithScenario(ctx, llmcost.Scenario{
-		Category:    llmcost.CategoryPostChat,
-		SubCategory: llmcost.SubEventAssemble,
-		UserID:      userID,
-		ConvID:      run.TriggerConvID,
+	ctx = llmcost.WithScenario(ctx, llmcost.SubEventAssemble, llmcost.ScenarioSpec{
+		UserID: userID,
+		ConvID: run.TriggerConvID,
 	})
 
 	for {

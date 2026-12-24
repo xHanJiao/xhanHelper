@@ -18,6 +18,7 @@ type UsageRecord struct {
 	SubCategory           string
 	Model                 string
 	ConvID                string
+	AnchorMsgID           string // 本轮锚点 user 消息 ID（空=不属于任何消息）
 	RefType               string
 	RefID                 string
 	PromptTokens          int

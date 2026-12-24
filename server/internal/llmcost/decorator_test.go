@@ -88,11 +88,9 @@ func TestChat_RecordsUsageFromDoneEvent(t *testing.T) {
 	}
 	tracker := WrapLLMClient(inner, rec).(*CostTracker)
 
-	ctx := WithScenario(context.Background(), Scenario{
-		Category:    CategoryMainChat,
-		SubCategory: SubReActLoop,
-		ConvID:      "conv-1",
-		UserID:      "user-1",
+	ctx := WithScenario(context.Background(), SubReActLoop, ScenarioSpec{
+		ConvID: "conv-1",
+		UserID: "user-1",
 	})
 	ch, err := tracker.Chat(ctx, &llm.ChatRequest{})
 	if err != nil {
@@ -171,10 +169,7 @@ func TestChatSync_RecordsUsage(t *testing.T) {
 	}
 	tracker := WrapLLMClient(inner, rec).(*CostTracker)
 
-	ctx := WithScenario(context.Background(), Scenario{
-		Category:    CategoryPostChat,
-		SubCategory: SubEventAssemble,
-	})
+	ctx := WithScenario(context.Background(), SubEventAssemble, ScenarioSpec{})
 	if _, err := tracker.ChatSync(ctx, &llm.ChatRequest{UserID: "user-9"}); err != nil {
 		t.Fatal(err)
 	}
@@ -406,4 +401,168 @@ func TestChatSync_NoScenario_SkipsRecordButKeepsUserFallback(t *testing.T) {
 	if rec.records[0].UserID != "u" {
 		t.Errorf("user fallback mismatch: %s", rec.records[0].UserID)
 	}
+}
+
+func TestRecord_CarriesAnchorMsgID(t *testing.T) {
+	t.Run("chat done", func(t *testing.T) {
+		rec := &mockRecorder{}
+		inner := &mockClient{
+			modelName: "flash",
+			chatFn: func(ctx context.Context, req *llm.ChatRequest) (<-chan *llm.StreamEvent, error) {
+				ch := make(chan *llm.StreamEvent, 1)
+				ch <- &llm.StreamEvent{Type: "done", Usage: &llm.Usage{TotalTokens: 1}}
+				close(ch)
+				return ch, nil
+			},
+		}
+		tracker := WrapLLMClient(inner, rec).(*CostTracker)
+		ctx := WithTurnAnchor(context.Background(), "msg-chat")
+		ctx = WithScenario(ctx, SubReActLoop, ScenarioSpec{UserID: "u1", ConvID: "c1"})
+		ch, err := tracker.Chat(ctx, &llm.ChatRequest{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range ch {
+		}
+		if !waitRecords(rec, 1) {
+			t.Fatal("record not reported")
+		}
+		if rec.records[0].AnchorMsgID != "msg-chat" {
+			t.Errorf("AnchorMsgID = %q, want msg-chat", rec.records[0].AnchorMsgID)
+		}
+	})
+	t.Run("chat error", func(t *testing.T) {
+		rec := &mockRecorder{}
+		inner := &mockClient{
+			modelName: "flash",
+			chatFn: func(ctx context.Context, req *llm.ChatRequest) (<-chan *llm.StreamEvent, error) {
+				return nil, errors.New("boom")
+			},
+		}
+		tracker := WrapLLMClient(inner, rec).(*CostTracker)
+		ctx := WithTurnAnchor(context.Background(), "msg-err")
+		ctx = WithScenario(ctx, SubVerify, ScenarioSpec{UserID: "u1"})
+		if _, err := tracker.Chat(ctx, &llm.ChatRequest{}); err == nil {
+			t.Fatal("expected error")
+		}
+		if !waitRecords(rec, 1) {
+			t.Fatal("error record not reported")
+		}
+		if rec.records[0].AnchorMsgID != "msg-err" || rec.records[0].Status != StatusError {
+			t.Errorf("record = %+v", rec.records[0])
+		}
+	})
+	t.Run("chat cancel", func(t *testing.T) {
+		rec := &mockRecorder{}
+		inner := &mockClient{
+			modelName: "flash",
+			chatFn: func(ctx context.Context, req *llm.ChatRequest) (<-chan *llm.StreamEvent, error) {
+				ch := make(chan *llm.StreamEvent)
+				close(ch)
+				return ch, nil
+			},
+		}
+		tracker := WrapLLMClient(inner, rec).(*CostTracker)
+		parent, cancel := context.WithCancel(context.Background())
+		ctx := WithTurnAnchor(parent, "msg-cancel")
+		ctx = WithScenario(ctx, SubSubAgentRun, ScenarioSpec{UserID: "u1"})
+		cancel()
+		ch, err := tracker.Chat(ctx, &llm.ChatRequest{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range ch {
+		}
+		if !waitRecords(rec, 1) {
+			t.Fatal("cancel record not reported")
+		}
+		if rec.records[0].AnchorMsgID != "msg-cancel" || rec.records[0].Status != StatusCancel {
+			t.Errorf("record = %+v", rec.records[0])
+		}
+	})
+	t.Run("chat sync error", func(t *testing.T) {
+		rec := &mockRecorder{}
+		inner := &mockClient{
+			modelName: "flash",
+			chatSyncFn: func(ctx context.Context, req *llm.ChatRequest) (llm.Message, error) {
+				return llm.Message{}, errors.New("sync boom")
+			},
+		}
+		tracker := WrapLLMClient(inner, rec).(*CostTracker)
+		ctx := WithTurnAnchor(context.Background(), "msg-sync")
+		ctx = WithScenario(ctx, SubReminderGen, ScenarioSpec{UserID: "u1"})
+		if _, err := tracker.ChatSync(ctx, &llm.ChatRequest{}); err == nil {
+			t.Fatal("expected error")
+		}
+		if !waitRecords(rec, 1) {
+			t.Fatal("sync error record not reported")
+		}
+		if rec.records[0].AnchorMsgID != "msg-sync" {
+			t.Errorf("AnchorMsgID = %q, want msg-sync", rec.records[0].AnchorMsgID)
+		}
+	})
+}
+
+func TestRecord_ScenarioAnchorAnomalies(t *testing.T) {
+	newTracker := func() (*CostTracker, *mockRecorder) {
+		rec := &mockRecorder{}
+		inner := &mockClient{
+			modelName: "flash",
+			chatSyncFn: func(ctx context.Context, req *llm.ChatRequest) (llm.Message, error) {
+				return llm.Message{Usage: &llm.Usage{TotalTokens: 1}}, nil
+			},
+		}
+		return WrapLLMClient(inner, rec).(*CostTracker), rec
+	}
+
+	t.Run("missing anchor counted but recorded", func(t *testing.T) {
+		ResetScenarioAnomalyCounts()
+		tracker, rec := newTracker()
+		ctx := WithScenario(context.Background(), SubReActLoop, ScenarioSpec{UserID: "u1"})
+		if _, err := tracker.ChatSync(ctx, &llm.ChatRequest{}); err != nil {
+			t.Fatal(err)
+		}
+		if !waitRecords(rec, 1) {
+			t.Fatal("record not reported")
+		}
+		missing, unexpected, unregistered := ScenarioAnomalyCounts()
+		if missing != 1 || unexpected != 0 || unregistered != 0 {
+			t.Errorf("counts = %d/%d/%d, want 1/0/0", missing, unexpected, unregistered)
+		}
+		if rec.records[0].AnchorMsgID != "" || rec.records[0].SubCategory != SubReActLoop {
+			t.Errorf("record = %+v", rec.records[0])
+		}
+	})
+
+	t.Run("unexpected anchor counted", func(t *testing.T) {
+		ResetScenarioAnomalyCounts()
+		tracker, rec := newTracker()
+		ctx := WithTurnAnchor(context.Background(), "msg-1")
+		ctx = WithScenario(ctx, SubCompaction, ScenarioSpec{UserID: "u1"})
+		if _, err := tracker.ChatSync(ctx, &llm.ChatRequest{}); err != nil {
+			t.Fatal(err)
+		}
+		if !waitRecords(rec, 1) {
+			t.Fatal("record not reported")
+		}
+		missing, unexpected, unregistered := ScenarioAnomalyCounts()
+		if missing != 0 || unexpected != 1 || unregistered != 0 {
+			t.Errorf("counts = %d/%d/%d, want 0/1/0", missing, unexpected, unregistered)
+		}
+	})
+
+	t.Run("unregistered scenario counted", func(t *testing.T) {
+		ResetScenarioAnomalyCounts()
+		tracker, rec := newTracker()
+		if _, err := tracker.ChatSync(context.Background(), &llm.ChatRequest{}); err != nil {
+			t.Fatal(err)
+		}
+		if !waitRecords(rec, 1) {
+			t.Fatal("record not reported")
+		}
+		missing, unexpected, unregistered := ScenarioAnomalyCounts()
+		if missing != 0 || unexpected != 0 || unregistered != 1 {
+			t.Errorf("counts = %d/%d/%d, want 0/0/1", missing, unexpected, unregistered)
+		}
+	})
 }

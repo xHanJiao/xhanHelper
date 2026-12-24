@@ -261,7 +261,7 @@ func TestReminderGenerateContent(t *testing.T) {
 		Content: `{"notification_body":"三点开会别忘了","trigger_message":"三点开会，准备得怎么样了？"}`,
 	}}}
 	tl.llmClient = mock
-	tl.generateContent("reminder-0001", "u1", content, deadline)
+	tl.generateContent(context.Background(), "reminder-0001", "u1", content, deadline)
 	if mock.calls != 1 {
 		t.Fatalf("expected 1 LLM call, got %d", mock.calls)
 	}
@@ -273,7 +273,7 @@ func TestReminderGenerateContent(t *testing.T) {
 	// nil client → 兜底文案。
 	newReminder("reminder-0002")
 	tl.llmClient = nil
-	tl.generateContent("reminder-0002", "u1", content, deadline)
+	tl.generateContent(context.Background(), "reminder-0002", "u1", content, deadline)
 	r, err = tl.reminderRepo.FindByID(ctx, "u1", "reminder-0002")
 	if err != nil || r == nil || r.NotificationBody != "别忘了: "+content || r.Status != model.ReminderStatusPending {
 		t.Fatalf("fallback not persisted: %+v %v", r, err)

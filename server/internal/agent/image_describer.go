@@ -35,10 +35,7 @@ func (d *ImageDescriber) Describe(ctx context.Context, fileID string) (string, e
 	if fileID == "" {
 		return "", fmt.Errorf("describe image: empty file id")
 	}
-	ctx = llmcost.WithScenario(ctx, llmcost.Scenario{
-		Category:    llmcost.CategoryPostChat,
-		SubCategory: llmcost.SubImageDescribe,
-	})
+	ctx = llmcost.WithScenario(ctx, llmcost.SubImageDescribe, llmcost.ScenarioSpec{})
 	msg, err := d.client.ChatSync(ctx, &llm.ChatRequest{
 		SystemPrompt: imageDescribeSystemPrompt,
 		Messages: []llm.Message{{

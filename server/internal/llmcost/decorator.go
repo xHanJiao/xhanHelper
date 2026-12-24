@@ -106,6 +106,8 @@ func statusForError(ctx context.Context, err error) string {
 // record 构造 UsageRecord 并上报。异步执行，不阻塞 LLM 响应。
 func (t *CostTracker) record(ctx context.Context, req *llm.ChatRequest, usage *llm.Usage, latency time.Duration, status string) {
 	scenario, _ := ScenarioFromContext(ctx)
+	anchorMsgID := TurnAnchorFromContext(ctx)
+	validateScenarioAnchor(scenario, anchorMsgID)
 	rec := UsageRecord{
 		Date:        time.Now(),
 		UserID:      scenario.UserID,
@@ -113,6 +115,7 @@ func (t *CostTracker) record(ctx context.Context, req *llm.ChatRequest, usage *l
 		SubCategory: scenario.SubCategory,
 		Model:       t.inner.ModelName(),
 		ConvID:      scenario.ConvID,
+		AnchorMsgID: anchorMsgID,
 		RefType:     scenario.RefType,
 		RefID:       scenario.RefID,
 		LatencyMs:   latency.Milliseconds(),

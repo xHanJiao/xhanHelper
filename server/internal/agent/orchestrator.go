@@ -15,6 +15,7 @@ import (
 	"xhan-helper/internal/agent/retrieval"
 	"xhan-helper/internal/config"
 	"xhan-helper/internal/llm"
+	"xhan-helper/internal/llmcost"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 	"xhan-helper/internal/tool"
@@ -576,7 +577,12 @@ func (o *Orchestrator) contextWindowFor(isStrong bool) int {
 
 // —— 工具函数 ——
 
-func (o *Orchestrator) GenerateTitle(ctx context.Context, userMessage string) string {
+func (o *Orchestrator) GenerateTitle(ctx context.Context, userID, convID, userMessage string) string {
+	ctx = llmcost.DetachTurnAnchor(ctx)
+	ctx = llmcost.WithScenario(ctx, llmcost.SubTitle, llmcost.ScenarioSpec{
+		UserID: userID,
+		ConvID: convID,
+	})
 	msg, err := o.flashClient.ChatSync(ctx, &llm.ChatRequest{
 		SystemPrompt: "你是一个标题生成器，根据用户的消息内容生成一个 10 字以内的简短标题，只输出标题本身，不要加任何标点或引号。",
 		Messages:     []llm.Message{{Role: "user", Content: userMessage}},

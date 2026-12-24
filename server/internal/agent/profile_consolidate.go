@@ -315,11 +315,7 @@ func (c *ProfileConsolidator) collectInput(ctx context.Context, userID string, n
 
 // callLLM 组装输入并调用模型，返回字段 → 事实列表。配额在 factInputsFromValues 里按上限截断。
 func (c *ProfileConsolidator) callLLM(ctx context.Context, userID string, facts []model.UserProfileFact, events []model.Event, memories []model.UserMemory) (map[string][]string, error) {
-	ctx = llmcost.WithScenario(ctx, llmcost.Scenario{
-		Category:    llmcost.CategoryPostChat,
-		SubCategory: llmcost.SubProfileRewrite,
-		UserID:      userID,
-	})
+	ctx = llmcost.WithScenario(ctx, llmcost.SubProfileRewrite, llmcost.ScenarioSpec{UserID: userID})
 	prompt := buildRewritePrompt(facts, events, memories)
 	resp, err := c.client.ChatSync(ctx, &llm.ChatRequest{
 		SystemPrompt: rewriteSystemPrompt,

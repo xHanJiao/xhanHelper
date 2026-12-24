@@ -6,15 +6,70 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
+	"xhan-helper/internal/llm"
+	"xhan-helper/internal/llmcost"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 )
+
+type reminderRecordingLLM struct {
+	mu        sync.Mutex
+	responses []llm.Message
+	anchors   []string
+	scenarios []llmcost.Scenario
+}
+
+func (m *reminderRecordingLLM) ChatSync(ctx context.Context, req *llm.ChatRequest) (llm.Message, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.anchors = append(m.anchors, llmcost.TurnAnchorFromContext(ctx))
+	if sc, ok := llmcost.ScenarioFromContext(ctx); ok {
+		m.scenarios = append(m.scenarios, sc)
+	}
+	idx := len(m.anchors) - 1
+	if idx < len(m.responses) {
+		return m.responses[idx], nil
+	}
+	return m.responses[len(m.responses)-1], nil
+}
+
+func (m *reminderRecordingLLM) Chat(context.Context, *llm.ChatRequest) (<-chan *llm.StreamEvent, error) {
+	return nil, nil
+}
+func (m *reminderRecordingLLM) ChatWithRawJSON(context.Context, json.RawMessage) (llm.Message, error) {
+	return llm.Message{}, nil
+}
+func (m *reminderRecordingLLM) BuildSystemPrompt(base string, _ []llm.ToolDefinition) string {
+	return base
+}
+func (m *reminderRecordingLLM) ModelName() string { return "mock-reminder" }
+
+func (m *reminderRecordingLLM) snapshot() ([]string, []llmcost.Scenario) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]string(nil), m.anchors...), append([]llmcost.Scenario(nil), m.scenarios...)
+}
+
+func waitReminderGenerated(t *testing.T, tl *ReminderTool, userID, id string) *model.Reminder {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		r, err := tl.reminderRepo.FindByID(context.Background(), userID, id)
+		if err == nil && r != nil && r.Status != model.ReminderStatusGenerating && r.NotificationBody != "" {
+			return r
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("reminder generated content not persisted within timeout")
+	return nil
+}
 
 func setupReminderTool(t *testing.T) (*ReminderTool, func()) {
 	t.Helper()
@@ -429,5 +484,91 @@ func TestReminderTool_CreateReminder_Boundary120_Accepted(t *testing.T) {
 	result := tool.Execute(ec, "create_reminder", args)
 	if !result.Success {
 		t.Fatalf("boundary 120 content should be accepted: %s", result.Error)
+	}
+}
+
+func TestCreateReminder_GoroutineInheritsAnchor(t *testing.T) {
+	tl, cleanup := setupReminderTool(t)
+	defer cleanup()
+	fake := &reminderRecordingLLM{responses: []llm.Message{{Content: `{"notification_body":"三点开会别忘了","trigger_message":"三点开会，准备好了吗？"}`}}}
+	tl.llmClient = fake
+
+	parent, cancel := context.WithCancel(context.Background())
+	ctx := llmcost.WithTurnAnchor(parent, "anchor-rem")
+	deadline := time.Now().Add(1 * time.Hour)
+	res := tl.Execute(&ExecuteContext{Ctx: ctx, UserID: "u1"}, "create_reminder", a(map[string]string{
+		"content": "三点开会", "deadline": deadline.Format(time.RFC3339),
+	}))
+	if !res.Success {
+		t.Fatalf("create_reminder failed: %s", res.Error)
+	}
+	var data struct{ ID string }
+	if err := json.Unmarshal(res.Data, &data); err != nil {
+		t.Fatal(err)
+	}
+	cancel() // 请求取消不应影响 go generateContent（WithoutCancel 保留锚点）
+	waitReminderGenerated(t, tl, "u1", data.ID)
+
+	anchors, scenarios := fake.snapshot()
+	if len(anchors) != 1 || anchors[0] != "anchor-rem" {
+		t.Fatalf("reminder llm anchors = %v, want [anchor-rem]", anchors)
+	}
+	if len(scenarios) != 1 || scenarios[0].Category != llmcost.CategoryTool || scenarios[0].SubCategory != llmcost.SubReminderGen ||
+		scenarios[0].UserID != "u1" || scenarios[0].RefType != "reminder" || scenarios[0].RefID != data.ID {
+		t.Fatalf("reminder scenario = %+v", scenarios)
+	}
+}
+
+func TestCreateReminder_NilCtxNoPanic(t *testing.T) {
+	tl, cleanup := setupReminderTool(t)
+	defer cleanup()
+	fake := &reminderRecordingLLM{responses: []llm.Message{{Content: `{"notification_body":"三点开会别忘了","trigger_message":"三点开会，准备好了吗？"}`}}}
+	tl.llmClient = fake
+	deadline := time.Now().Add(1 * time.Hour)
+	res := tl.Execute(&ExecuteContext{Ctx: nil, UserID: "u1"}, "create_reminder", a(map[string]string{
+		"content": "三点开会", "deadline": deadline.Format(time.RFC3339),
+	}))
+	if !res.Success {
+		t.Fatalf("create_reminder with nil ctx failed: %s", res.Error)
+	}
+	var data struct{ ID string }
+	if err := json.Unmarshal(res.Data, &data); err != nil {
+		t.Fatal(err)
+	}
+	waitReminderGenerated(t, tl, "u1", data.ID)
+	anchors, _ := fake.snapshot()
+	if len(anchors) != 1 || anchors[0] != "" {
+		t.Fatalf("nil ctx anchor = %v, want empty", anchors)
+	}
+}
+
+func TestCreateReminder_RetryKeepsAnchor(t *testing.T) {
+	tl, cleanup := setupReminderTool(t)
+	defer cleanup()
+	fake := &reminderRecordingLLM{responses: []llm.Message{
+		{Content: `not-json`},
+		{Content: `{"notification_body":"三点开会别忘了","trigger_message":"三点开会，准备好了吗？"}`},
+	}}
+	tl.llmClient = fake
+	ctx := llmcost.WithTurnAnchor(context.Background(), "anchor-retry")
+	res := tl.Execute(&ExecuteContext{Ctx: ctx, UserID: "u1"}, "create_reminder", a(map[string]string{
+		"content": "三点开会", "deadline": time.Now().Add(1 * time.Hour).Format(time.RFC3339),
+	}))
+	if !res.Success {
+		t.Fatalf("create_reminder failed: %s", res.Error)
+	}
+	var data struct{ ID string }
+	if err := json.Unmarshal(res.Data, &data); err != nil {
+		t.Fatal(err)
+	}
+	waitReminderGenerated(t, tl, "u1", data.ID)
+	anchors, scenarios := fake.snapshot()
+	if len(anchors) != 2 || anchors[0] != "anchor-retry" || anchors[1] != "anchor-retry" {
+		t.Fatalf("retry anchors = %v, want both anchor-retry", anchors)
+	}
+	for i, sc := range scenarios {
+		if sc.SubCategory != llmcost.SubReminderGen || sc.Category != llmcost.CategoryTool {
+			t.Errorf("retry scenario[%d] = %+v", i, sc)
+		}
 	}
 }

@@ -154,11 +154,10 @@ func (r *AnnotationReplier) Generate(ctx context.Context, userID, annotationID, 
 	if doc.ConversationID != nil {
 		convID = *doc.ConversationID
 	}
-	runCtx = llmcost.WithScenario(runCtx, llmcost.Scenario{
-		Category:    llmcost.CategoryMainChat,
-		SubCategory: llmcost.SubAnnotationReply,
-		UserID:      userID,
-		ConvID:      convID,
+	runCtx = llmcost.DetachTurnAnchor(runCtx)
+	runCtx = llmcost.WithScenario(runCtx, llmcost.SubAnnotationReply, llmcost.ScenarioSpec{
+		UserID: userID,
+		ConvID: convID,
 	})
 	react := NewMiniReAct(&MiniReActConfig{
 		Client:        r.client,

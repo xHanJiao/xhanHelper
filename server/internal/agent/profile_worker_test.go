@@ -27,10 +27,12 @@ type syncMockLLM struct {
 	callCount int
 	reqs      []*llm.ChatRequest // 记录每次请求，便于断言
 	scenarios []llmcost.Scenario // 记录每次调用的场景标注，便于断言
+	anchors   []string           // 记录每次调用的本轮锚点
 }
 
 func (m *syncMockLLM) ChatSync(ctx context.Context, req *llm.ChatRequest) (llm.Message, error) {
 	m.reqs = append(m.reqs, req)
+	m.anchors = append(m.anchors, llmcost.TurnAnchorFromContext(ctx))
 	if s, ok := llmcost.ScenarioFromContext(ctx); ok {
 		m.scenarios = append(m.scenarios, s)
 	} else {

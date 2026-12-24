@@ -36,11 +36,10 @@ func (o *Orchestrator) CompactConversationNow(userID, convID string, opts Manual
 
 	ctx, cancel := context.WithTimeout(context.Background(), o.compactionTimeoutOr())
 	defer cancel()
-	ctx = llmcost.WithScenario(ctx, llmcost.Scenario{
-		Category:    llmcost.CategoryMainChat,
-		SubCategory: llmcost.SubCompaction,
-		UserID:      userID,
-		ConvID:      convID,
+	ctx = llmcost.DetachTurnAnchor(ctx)
+	ctx = llmcost.WithScenario(ctx, llmcost.SubCompaction, llmcost.ScenarioSpec{
+		UserID: userID,
+		ConvID: convID,
 	})
 	select {
 	case o.compactionSem <- struct{}{}:
@@ -122,13 +121,12 @@ func (o *Orchestrator) recoverMainOverflow(ctx context.Context, req *RunRequest,
 	}
 	defer func() { <-o.compactionSem }()
 
-	runCtx, cancel := context.WithTimeout(context.Background(), o.compactionTimeoutOr())
+	runCtx := context.Background()
+	runCtx, cancel := context.WithTimeout(runCtx, o.compactionTimeoutOr())
 	defer cancel()
-	runCtx = llmcost.WithScenario(runCtx, llmcost.Scenario{
-		Category:    llmcost.CategoryMainChat,
-		SubCategory: llmcost.SubCompaction,
-		UserID:      req.UserID,
-		ConvID:      req.ConversationID,
+	runCtx = llmcost.WithScenario(runCtx, llmcost.SubCompaction, llmcost.ScenarioSpec{
+		UserID: req.UserID,
+		ConvID: req.ConversationID,
 	})
 	job := compactionJob{
 		userID:         req.UserID,

@@ -12,6 +12,7 @@ type LlmCostDetail struct {
 	SubCategory           string    `gorm:"type:varchar(50);not null" json:"sub_category"`
 	Model                 string    `gorm:"type:varchar(50);not null" json:"model"`
 	ConvID                string    `gorm:"size:36;index" json:"conv_id,omitempty"`
+	AnchorMsgID           string    `gorm:"size:36;index;not null;default:''" json:"anchor_msg_id,omitempty"` // 本轮锚点 user 消息 ID（空=不属于任何消息）
 	RefType               string    `gorm:"type:varchar(30);index:idx_ref_type_ref_id,priority:1" json:"ref_type,omitempty"`
 	RefID                 string    `gorm:"size:36;index:idx_ref_type_ref_id,priority:2;index" json:"ref_id,omitempty"`
 	PromptTokens          int64     `gorm:"not null;default:0" json:"prompt_tokens"`

@@ -105,6 +105,15 @@ export function fmtMoney(n) {
   return '¥' + (Number(n) || 0).toFixed(2)
 }
 
+// 单条消息消耗金额：极小值给下限提示，1 元内保留 4 位，≥1 元保留 2 位。
+export function fmtMoneyPrecise(n) {
+  const v = Number(n)
+  if (!Number.isFinite(v) || v <= 0) return '¥0'
+  if (v < 0.0001) return '<¥0.0001'
+  if (v < 0.99995) return '¥' + v.toFixed(4)
+  return '¥' + v.toFixed(2)
+}
+
 export function fmtMs(ms) {
   const v = Number(ms) || 0
   if (v >= 1000) return (v / 1000).toFixed(1) + 's'

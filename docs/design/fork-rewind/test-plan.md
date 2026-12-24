@@ -160,3 +160,11 @@
 - Web 基线：`front-end/src/utils/forkRewind.js` + `front-end/src/utils/forkRewind.test.js`（纯逻辑/契约样例）+ `make ci-frontend`。
 - Swift 基线：`client/xHelper/Package.swift` 纯逻辑 target + `Tests/ForkRewindCoreTests/`（新 Shared 文件自动入 Xcode，同步入 Package.swift）；macOS UI 用例 `client/xHelper/scripts/uitest/tests/xhan_helper/test_fork_rewind.py` 并刷新 `CASES.md`/`suite.json`。
 - 代跑（不入库）：`.opencode/` 下 Playwright 脚本/截图/报告；文档 `docs/design/fork-rewind/test-plan.md` 入 git。
+
+## 5. 代跑执行记录（2026-12-24，代码提交 `a3512f68`）
+
+- **Web Playwright P1–P10**：连续两次完整通过（`run-1798102537097`、`run-1798102600809`，每次 16 张截图、pageErrors=0；P8 注入 409/500 的 4 条 console error 为预期错误日志）。测试账号 `fr-uitest-1798102537097`（`fa0069f6-...`）与 `fr-uitest-1798102600809`（`c1a8b912-...`）各清理 58 行，逐表残留 0，全局 `fr-uitest-%` 账号及孤儿消息/会话均为 0。
+- **macOS UI 基线**：`test_fork_rewind_message_menu` 设备队列通过（`job-20261224-114206-4779`，`.opencode/html/uitest-p0b/20261224-114208-parallel/report.html`）。
+- **基线**：`make ci` 87.15%；改动块覆盖率 90.68%（1849/2039）；L3 `PASS=83 FAIL=0`；Web 183 项 + build；`swift test` 全绿；macOS/iOS typecheck 0。
+- **未验**：L4 MySQL（缺 `XHAN_MYSQL_TEST_DSN`）；真实 Xcode 重编；iOS 真机/模拟器交互；归档会话聊天页 UI（仅 API 409 覆盖）；admin 调试菜单（非 admin 无调试项已验）。
+- 交付报告：`.opencode/fork-rewind-test-report.md`（未入 git）；本次 `make dev` 进程组已停止、端口已释放。

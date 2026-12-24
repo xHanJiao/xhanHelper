@@ -229,14 +229,13 @@ func (o *Orchestrator) maybeCompactWorkerResumeHistory(ctx context.Context, user
 		log.Printf("[compaction] worker resume skip: conv=%s cooldown (after lock)", convID)
 		return loaded
 	}
-	runCtx, cancelRun := context.WithTimeout(ctx, o.compactionTimeoutOr())
+	runCtx := llmcost.DetachTurnAnchor(ctx)
+	runCtx, cancelRun := context.WithTimeout(runCtx, o.compactionTimeoutOr())
 	defer cancelRun()
 	// 父 ctx 可能已带主循环的 re_act_loop scenario；显式覆盖为 compaction + 子会话费用归属。
-	runCtx = llmcost.WithScenario(runCtx, llmcost.Scenario{
-		Category:    llmcost.CategoryMainChat,
-		SubCategory: llmcost.SubCompaction,
-		UserID:      userID,
-		ConvID:      convID,
+	runCtx = llmcost.WithScenario(runCtx, llmcost.SubCompaction, llmcost.ScenarioSpec{
+		UserID: userID,
+		ConvID: convID,
 	})
 	select {
 	case o.compactionSem <- struct{}{}:
@@ -353,11 +352,10 @@ func (o *Orchestrator) startAutoCompaction(userID, convID string, measuredTokens
 		defer func() { <-o.compactionSem }()
 		ctx, cancel := context.WithTimeout(context.Background(), o.compactionTimeoutOr())
 		defer cancel()
-		ctx = llmcost.WithScenario(ctx, llmcost.Scenario{
-			Category:    llmcost.CategoryMainChat,
-			SubCategory: llmcost.SubCompaction,
-			UserID:      userID,
-			ConvID:      convID,
+		ctx = llmcost.DetachTurnAnchor(ctx)
+		ctx = llmcost.WithScenario(ctx, llmcost.SubCompaction, llmcost.ScenarioSpec{
+			UserID: userID,
+			ConvID: convID,
 		})
 		start := time.Now()
 		job := compactionJob{
@@ -447,14 +445,12 @@ func (o *Orchestrator) executeCompaction(ctx context.Context, job compactionJob)
 		return nil, errors.New("compaction: repo not configured (wiring bug)")
 	}
 	o.initCompactionRuntime()
-	if _, ok := llmcost.ScenarioFromContext(ctx); !ok {
-		ctx = llmcost.WithScenario(ctx, llmcost.Scenario{
-			Category:    llmcost.CategoryMainChat,
-			SubCategory: llmcost.SubCompaction,
-			UserID:      job.userID,
-			ConvID:      job.conversationID,
-		})
-	}
+	// compaction 唯一汇点：所有入口/直接 LLM 调用前统一脱钩本轮锚点并无条件覆盖场景。
+	ctx = llmcost.DetachTurnAnchor(ctx)
+	ctx = llmcost.WithScenario(ctx, llmcost.SubCompaction, llmcost.ScenarioSpec{
+		UserID: job.userID,
+		ConvID: job.conversationID,
+	})
 
 	rawMsgs, err := o.subMsgRepo.ListRenderableMessages(ctx, job.conversationID)
 	if err != nil {

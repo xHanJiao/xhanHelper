@@ -202,11 +202,9 @@ func (w *UserProfileWorker) InitCursors(ctx context.Context, scopes []PostProces
 
 // ProcessMessages 按画像是否存在分流冷启动 / 正常增量。
 func (w *UserProfileWorker) ProcessMessages(ctx context.Context, userID, convID string, userMsgs []model.Message) error {
-	ctx = llmcost.WithScenario(ctx, llmcost.Scenario{
-		Category:    llmcost.CategoryPostChat,
-		SubCategory: llmcost.SubProfileExtract,
-		UserID:      userID,
-		ConvID:      convID,
+	ctx = llmcost.WithScenario(ctx, llmcost.SubProfileExtract, llmcost.ScenarioSpec{
+		UserID: userID,
+		ConvID: convID,
 	})
 	hasFacts, err := w.factRepo.HasActive(ctx, userID)
 	if err != nil {
@@ -273,11 +271,9 @@ func coldStartSystemPrompt() string {
 // runColdStartReAct 冷启动：LLM 用 unified_search 自主搜集信息，输出画像 JSON 后写入 facts 表。
 // 使用通用 MiniReAct 组件执行循环。失败（终止早/空内容/解析失败/写库失败）返回 error，不推进水位。
 func (w *UserProfileWorker) runColdStartReAct(ctx context.Context, userID, convID string) error {
-	ctx = llmcost.WithScenario(ctx, llmcost.Scenario{
-		Category:    llmcost.CategoryPostChat,
-		SubCategory: llmcost.SubProfileColdStart,
-		UserID:      userID,
-		ConvID:      convID,
+	ctx = llmcost.WithScenario(ctx, llmcost.SubProfileColdStart, llmcost.ScenarioSpec{
+		UserID: userID,
+		ConvID: convID,
 	})
 	tools := w.registry.GetLLMToolsFiltered([]string{coldStartTools, "raw_content"}) // unified_search 超阈值投影成 raw_id 后可续读
 
@@ -593,10 +589,8 @@ func (w *UserProfileWorker) RunStartupMigration(ctx context.Context) {
 			continue
 		}
 		log.Printf("[profile] startup migration: user=%s legacy_fields=%d", u.ID[:min(8, len(u.ID))], len(legacy))
-		ctx = llmcost.WithScenario(ctx, llmcost.Scenario{
-			Category:    llmcost.CategoryPostChat,
-			SubCategory: llmcost.SubProfileExtract,
-			UserID:      u.ID,
+		ctx = llmcost.WithScenario(ctx, llmcost.SubProfileExtract, llmcost.ScenarioSpec{
+			UserID: u.ID,
 		})
 		userMsg, err := w.buildMigrationXML(ctx, legacy)
 		if err != nil {

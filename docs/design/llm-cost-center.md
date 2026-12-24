@@ -20,10 +20,11 @@
 
 | 子类 | 文件:行 | 方法 | 模型 | 触发 |
 |------|---------|------|------|------|
-| re_act_loop | `agent/orchestrator.go:682` | Chat（流式） | Flash/Pro | 用户每次发消息 |
-| verify | `agent/orchestrator.go:977` | ChatSync | Flash/Pro | ReAct 结束后幻觉验证 |
-| title | `agent/orchestrator.go:1775` | ChatSync | Flash | 新会话首条消息后 |
+| re_act_loop | `agent/orchestrator_react.go`（runOneRound） | Chat（流式） | Flash/Pro | 用户每次发消息 |
+| verify | `agent/orchestrator_verify.go`（verifyAndMaybeRetry） | ChatSync | Flash/Pro | ReAct 结束后幻觉验证 |
+| title | `agent/orchestrator.go`（GenerateTitle） | ChatSync | Flash | 新会话首条消息后 |
 | sub_agent_run | `agent/subagent.go`（RunSubAgent） | ChatSync | Flash | task 工具派生子 agent，子循环每轮 |
+| compaction | `agent/compaction.go`（generateCompactionSummary） | ChatSync | Flash/Pro | 会话上下文压缩 |
 
 ### 对话后处理（post_chat）
 
@@ -54,13 +55,13 @@
 
 | 子类 | 文件:行 | 方法 | 模型 | 触发 |
 |------|---------|------|------|------|
-| reminder_gen | `tool/reminder.go:338` | ChatSync | Flash | 定时提醒触发 |
+| reminder_gen | `tool/reminder.go`（generateContent） | ChatSync | Flash | 创建提醒后异步生成通知文案 |
 
 ### 管理与评估（admin）
 
 | 子类 | 文件:行 | 方法 | 模型 | 触发 |
 |------|---------|------|------|------|
-| agent_summary | `controller/agent.go:32` | ChatSync | Flash | 创建/修改自定义 Agent |
+| agent_summary | `controller/agent.go`（generateSummary） | ChatSync | Flash | 创建/修改自定义 Agent |
 | replay | `agent/replay/runner.go` | Chat（流式） | Flash/Pro | Admin 重放工具 |
 
 ### 特殊说明
@@ -73,7 +74,7 @@
 
 ```
 server/internal/llmcost/
-├── types.go        ← Scenario 结构体 + Context 传播（WithScenario / ScenarioFromContext）
+├── types.go        ← Scenario / ScenarioSpec + 子场景注册表 + 锚点 ctx key（WithScenario / WithTurnAnchor / DetachTurnAnchor）
 ├── decorator.go    ← CostTracker 装饰器，实现 llm.LLMClient 接口
 ├── recorder.go     ← Recorder 接口 + UsageRecord 结构体
 └── db_recorder.go  ← DB 实现（异步写入）
@@ -101,6 +102,7 @@ type LlmCostDetail struct {
     SubCategory          string    `gorm:"type:varchar(50);not null"`
     Model                string    `gorm:"type:varchar(50);not null"`
     ConvID               string    `gorm:"size:36;index"`
+    AnchorMsgID          string    `gorm:"size:36;index;not null;default:''"` // 本轮锚点 user 消息 ID（空=不属于任何消息）
     RefType              string    `gorm:"type:varchar(30);index"`
     RefID                string    `gorm:"size:36;index"`
     PromptTokens         int64     `gorm:"not null;default:0"`
@@ -125,6 +127,7 @@ type LlmCostDetail struct {
 | SubCategory | 子类 | re_act_loop / verify / memory_extract / ... |
 | Model | 模型名 | deepseek-v4-flash / deepseek-v4-pro |
 | ConvID | 会话 ID | main_chat / post_chat 场景填充 |
+| AnchorMsgID | 本轮锚点 user 消息 ID | 独立锚点 ctx key 写入；仅 turn 归属场景（re_act_loop / verify / sub_agent_run / record_memory / reminder_gen）有值，旧行与排除场景为空串 |
 | RefType | 引用类型 | finding / theme / mission_disc / mission / reminder / agent |
 | RefID | 引用 ID | 对应类型的实体 ID |
 | PromptTokens | prompt 总 token | = hit + miss |
@@ -146,6 +149,8 @@ type LlmCostDetail struct {
 | main_chat | verify | ✓ | — | — |
 | main_chat | title | ✓ | — | — |
 | main_chat | annotation_reply | ✓ | — | — |
+| main_chat | sub_agent_run | ✓（子会话） | — | — |
+| main_chat | compaction | ✓ | — | — |
 | post_chat | memory_extract（历史） | ✓ | — | — |
 | post_chat | profile_extract | ✓ | — | — |
 | post_chat | profile_cold_start | ✓ | — | — |
@@ -163,12 +168,14 @@ type LlmCostDetail struct {
 | reflection | mission_rank | — | mission | mission_id |
 | reflection | mission_run | — | mission | mission_id |
 | tool | reminder_gen | — | reminder | reminder_id |
+| tool | record_memory | ✓ | — | — |
 | admin | agent_summary | — | agent | agent_id |
 | admin | replay（历史） | ✓ | — | — |
 | admin | eval_prelabel | — | — | — |
 
 ### 索引策略
 
+- `anchor_msg_id` — 按单条 user 消息查本轮消耗（`AnchorCost`）
 - `date` — 时间范围过滤 + GROUP BY date
 - `user_id` — 按用户筛选
 - `category` — 按大类筛选 + GROUP BY category（饼图）
@@ -183,22 +190,37 @@ type LlmCostDetail struct {
 ### 接口
 
 ```go
-// Scenario 场景标注，通过 context 传播
+// Scenario 场景标注，通过 context 传播（Category 由注册表推出）
 type Scenario struct {
     Category    string                 // main_chat / post_chat / reflection / tool / admin
     SubCategory string                 // re_act_loop / verify / ...
+    UserID      string
     ConvID      string                 // 可选，会话 ID
     RefType     string                 // 可选，引用类型
     RefID       string                 // 可选，引用 ID
     Meta        map[string]interface{} // 其余扩展信息 → MetaJSON
 }
 
-// WithScenario 将场景标注注入 context
-func WithScenario(ctx context.Context, s Scenario) context.Context
+// ScenarioSpec 调用方入参（不含 Category / SubCategory）
+type ScenarioSpec struct {
+    UserID, ConvID, RefType, RefID string
+    Meta                           map[string]interface{}
+}
+
+// WithScenario 按已登记子场景写入 Scenario（未知子场景 panic）
+func WithScenario(ctx context.Context, sub string, spec ScenarioSpec) context.Context
 
 // ScenarioFromContext 从 context 提取场景标注
 func ScenarioFromContext(ctx context.Context) (Scenario, bool)
+
+// 独立锚点 ctx key：默认继承，与 Scenario 替换无关；排除路径显式 Detach
+func WithTurnAnchor(ctx context.Context, anchorMsgID string) context.Context
+func TurnAnchorFromContext(ctx context.Context) string
+func DetachTurnAnchor(ctx context.Context) context.Context
 ```
+
+子场景注册表（`scenarioRegistry`，唯一子场景表）：每个 `Sub*` 登记 `Category` 与 `TurnScoped`；`TurnScoped=true`（re_act_loop / verify / sub_agent_run / record_memory / reminder_gen）必须带锚点，false（compaction / title / annotation_reply / post_chat / reflection / admin / 历史）不得带锚点。`CostTracker.record` 校验异常写日志 + monitor 计数（missing_anchor / unexpected_anchor / unregistered），不 panic。
+主循环落完 user 消息后 `WithTurnAnchor(ctx, userMsg.ID)`；compaction（`executeCompaction` 顶部）、title（`GenerateTitle`）、`annotation_reply` 显式 `DetachTurnAnchor`；后台 worker 用自身 ctx 天然无锚点。
 
 ### CostTracker 装饰器
 
@@ -245,6 +267,8 @@ CostTracker.Chat(ctx, req)
 ```go
 func (t *CostTracker) record(ctx context.Context, req *llm.ChatRequest, usage *llm.Usage) {
     scenario, _ := ScenarioFromContext(ctx)
+    anchorMsgID := TurnAnchorFromContext(ctx)
+    validateScenarioAnchor(scenario, anchorMsgID)
 
     record := UsageRecord{
         Date:                 time.Now(),
@@ -253,6 +277,7 @@ func (t *CostTracker) record(ctx context.Context, req *llm.ChatRequest, usage *l
         SubCategory:          scenario.SubCategory,
         Model:                t.inner.ModelName(),
         ConvID:               scenario.ConvID,
+        AnchorMsgID:          anchorMsgID,
         RefType:              scenario.RefType,
         RefID:                scenario.RefID,
         PromptTokens:         usage.PromptTokens,
@@ -285,6 +310,7 @@ type UsageRecord struct {
     SubCategory          string
     Model                string
     ConvID               string
+    AnchorMsgID          string
     RefType              string
     RefID                string
     PromptTokens         int
@@ -375,10 +401,9 @@ func InitLLM(cfg *config.Config,
 resp, err := client.ChatSync(ctx, req)
 
 // 改后
-ctx = llmcost.WithScenario(ctx, llmcost.Scenario{
-    Category:    "post_chat",
-    SubCategory: "memory_extract",
-    ConvID:      convID,
+ctx = llmcost.WithScenario(ctx, llmcost.SubProfileExtract, llmcost.ScenarioSpec{
+    UserID: userID,
+    ConvID: convID,
 })
 resp, err := client.ChatSync(ctx, req)
 ```
@@ -389,11 +414,11 @@ resp, err := client.ChatSync(ctx, req)
 // 改前
 stream, err := client.Chat(ctx, req)
 
-// 改后
-ctx = llmcost.WithScenario(ctx, llmcost.Scenario{
-    Category:    "main_chat",
-    SubCategory: "re_act_loop",
-    ConvID:      convID,
+// 改后（主循环落完 userMsg 后先挂锚点，再在 runOneRound 无条件覆盖场景）
+ctx = llmcost.WithTurnAnchor(ctx, userMsg.ID)
+ctx = llmcost.WithScenario(ctx, llmcost.SubReActLoop, llmcost.ScenarioSpec{
+    UserID: req.UserID,
+    ConvID: req.ConversationID,
 })
 stream, err := client.Chat(ctx, req)
 ```
@@ -404,11 +429,9 @@ ReactLoop 和 MiniReAct 内部调用 `ChatSync`，标注应在调用者入口处
 
 ```go
 // theme_analyst.go — 调用者
-ctx = llmcost.WithScenario(ctx, llmcost.Scenario{
-    Category: "reflection",
-    SubCategory: "theme_analyze",
-    RefType:  "theme",
-    RefID:    themeID,
+ctx = llmcost.WithScenario(ctx, llmcost.SubThemeAnalyze, llmcost.ScenarioSpec{
+    RefType: "theme",
+    RefID:   themeID,
 })
 result, err := loop.Run(ctx) // ReactLoop 内部 ChatSync 自动继承 ctx 中的 Scenario
 ```
@@ -427,12 +450,10 @@ func (h *AgentHandler) CreateAgent(c *gin.Context) {
         // ...
     }
     // agent.ID 已生成，可填入 RefID
-    ctx := llmcost.WithScenario(c.Request.Context(), llmcost.Scenario{
-        Category:    "admin",
-        SubCategory: "agent_summary",
-        UserID:      userID,
-        RefType:     "agent",
-        RefID:       agent.ID,
+    ctx := llmcost.WithScenario(c.Request.Context(), llmcost.SubAgentSummary, llmcost.ScenarioSpec{
+        UserID:  userID,
+        RefType: "agent",
+        RefID:   agent.ID,
     })
     agent.Summary = h.generateSummary(ctx, req.SystemPrompt)
 }
@@ -444,11 +465,9 @@ func (h *AgentHandler) CreateAgent(c *gin.Context) {
 
 ```go
 // MemoryWorker.Process()
-ctx = llmcost.WithScenario(ctx, llmcost.Scenario{
-    Category:    "post_chat",
-    SubCategory: "memory_extract",
-    ConvID:      sess.ConvID,
-    UserID:      sess.UserID, // 从 SessionSnapshot 获取
+ctx = llmcost.WithScenario(ctx, llmcost.SubEventAssemble, llmcost.ScenarioSpec{
+    ConvID: sess.ConvID,
+    UserID: sess.UserID, // 从 SessionSnapshot 获取
 })
 ```
 
@@ -664,3 +683,5 @@ ctx = llmcost.WithScenario(ctx, llmcost.Scenario{
 
 - 2026-12-05：`memory_extract` 子类随 post_chat 记忆抽取删除，不再产生新成本行；存量行保留。
 - 2026-12-05：`llm_cost_details` 增加 `latency_ms` / `status`，`CostTracker` 对成功 / 失败 / 取消都记录；`TokenTotal` 增加 `avg_latency_ms` / `error_count` / `error_rate`，`ExpenseResult` 增加 `sub_categories`。新增 `main_chat/annotation_reply` 场景。monitor 不再统计 LLM 调用 / token / 延迟，页面统一读成本中心。影响文件：`internal/model/llm_cost.go`、`internal/llmcost/*`、`internal/service/llm_cost_repo.go`、`internal/agent/annotation_reply.go`、`front-end/src/components/CostCenterTab.vue`。
+
+- 2026-12-24：`verify` 从 `re_act_loop` 拆出独立子场景（此前 verify 调用因「有 Scenario 就不再补」被记进 `re_act_loop`，子场景拆分变化、总金额不变）；新增 `anchor_msg_id` 列与 `AnchorCost` 查询（消息调试页显示单条 user 消息消耗）。场景写入改用 `WithScenario(ctx, sub, ScenarioSpec)` + 注册表，锚点独立 ctx key `WithTurnAnchor` / `TurnAnchorFromContext` / `DetachTurnAnchor`，compaction / title / annotation_reply 显式脱钩。影响文件：`internal/llmcost/types.go`、`internal/llmcost/decorator.go`、`internal/model/llm_cost.go`、`internal/service/llm_cost_repo.go`、`internal/agent/{orchestrator_react,orchestrator_verify,record_loop,compaction,compaction_flow,orchestrator,subagent,annotation_reply}.go`、`internal/tool/reminder.go`、`internal/controller/{chat,agent,message_debug_handler}.go`。

@@ -72,6 +72,7 @@ func (r *DBRecorder) worker() {
 			SubCategory:           record.SubCategory,
 			Model:                 record.Model,
 			ConvID:                record.ConvID,
+			AnchorMsgID:           record.AnchorMsgID,
 			RefType:               record.RefType,
 			RefID:                 record.RefID,
 			PromptTokens:          int64(record.PromptTokens),

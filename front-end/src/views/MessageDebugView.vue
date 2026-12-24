@@ -9,6 +9,7 @@ import { isMacEmbedded } from '@/utils/embed'
 import { api } from '@/api/client'
 import { errorMessage } from '@/api/response'
 import { useThemeStore } from '@/stores/theme'
+import { fmtMoneyPrecise, scenarioLabel } from '@/utils/costLabels'
 // 统一用 html:false 的实例：这里渲染的是 LLM 原文和 system prompt（含用户笔记/网页内容），
 // 默认 MarkdownIt 会把其中的 HTML 当标签执行。
 import md from '@/utils/markdown'
@@ -22,6 +23,7 @@ const error = ref('')
 const loaded = ref(false)
 const anchorMsg = ref(null)
 const roundMsgs = ref([])
+const cost = ref(null)
 const expandedId = ref(null)
 const detailLoading = ref(false)
 const activeTab = ref('prompt')
@@ -403,6 +405,7 @@ async function loadRound() {
     const res = await api.get(`/api/admin/messages/${msgId}/debug`)
     anchorMsg.value = res.anchor_msg
     roundMsgs.value = res.round_messages || []
+    cost.value = res.cost ?? null
     loaded.value = true
   } catch (e) {
     console.error('Failed to load message debug', e)
@@ -465,6 +468,39 @@ onMounted(loadRound)
           <div style="font-size: 13px; color: var(--color-text-muted); margin-bottom: var(--space-sm);">锚点消息</div>
           <div style="background: var(--color-primary); color: #fff; border-radius: var(--radius-lg); padding: 12px 18px; font-size: 15px; line-height: 1.6;">
             {{ anchorMsg.content }}
+          </div>
+          <!-- 本条 user 消息直接引起的 LLM 消耗 -->
+          <div v-if="cost && (cost.calls > 0 || cost.unpriced_models?.length)"
+            style="margin-top: 10px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-md); padding: 10px 14px;">
+            <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px;">
+              <span style="font-size: 14px; font-weight: 600; color: var(--color-text);">
+                {{ fmtMoneyPrecise(cost.total) }} · {{ cost.calls }} 次调用
+              </span>
+              <span v-if="cost.unpriced_models?.length" style="font-size: 12px; color: var(--color-warning);">
+                含未定价模型：{{ cost.unpriced_models.join('、') }}（未计入金额）
+              </span>
+            </div>
+            <details v-if="cost.groups?.length" style="margin-top: 6px;">
+              <summary style="cursor: pointer; font-size: 12px; color: var(--color-primary);">分组明细（{{ cost.groups.length }}）</summary>
+              <table style="width: 100%; font-size: 12px; border-collapse: collapse; margin-top: 6px;">
+                <thead>
+                  <tr style="border-bottom: 1px solid var(--color-border); text-align: left;">
+                    <th style="padding: 4px 8px;">场景</th>
+                    <th style="padding: 4px 8px;">子任务 / 会话</th>
+                    <th style="padding: 4px 8px;">次数</th>
+                    <th style="padding: 4px 8px; text-align: right;">金额</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="(g, gi) in cost.groups" :key="gi" style="border-bottom: 1px solid var(--color-border);">
+                    <td style="padding: 4px 8px; color: var(--color-text);">{{ scenarioLabel(g.sub_category) }}</td>
+                    <td style="padding: 4px 8px; color: var(--color-text-muted);">{{ g.description || (g.conv_id ? g.conv_id.slice(0, 8) : '-') }}</td>
+                    <td style="padding: 4px 8px; color: var(--color-text);">{{ g.calls }}</td>
+                    <td style="padding: 4px 8px; text-align: right; color: var(--color-text);">{{ fmtMoneyPrecise(g.cost) }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </details>
           </div>
         </div>
 

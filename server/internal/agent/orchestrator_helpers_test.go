@@ -119,7 +119,7 @@ func TestOrchestrator_RecordInjectedMemories(t *testing.T) {
 
 func TestOrchestrator_GenerateTitle(t *testing.T) {
 	o := &Orchestrator{flashClient: &syncMockLLM{responses: []llm.Message{{Content: "  旅行计划  "}}}}
-	if got := o.GenerateTitle(context.Background(), "随便"); got != "旅行计划" {
+	if got := o.GenerateTitle(context.Background(), "u1", "c1", "随便"); got != "旅行计划" {
 		t.Fatalf("unexpected title: %q", got)
 	}
 	long := ""
@@ -127,11 +127,11 @@ func TestOrchestrator_GenerateTitle(t *testing.T) {
 		long += "字"
 	}
 	o.flashClient = &syncMockLLM{responses: []llm.Message{{Content: long}}}
-	if got := o.GenerateTitle(context.Background(), "x"); len([]rune(got)) != 20 {
+	if got := o.GenerateTitle(context.Background(), "u1", "c1", "x"); len([]rune(got)) != 20 {
 		t.Fatalf("title should be capped to 20 runes, got %d", len([]rune(got)))
 	}
 	o.flashClient = &syncMockLLM{responses: nil}
-	if got := o.GenerateTitle(context.Background(), "x"); got != "" {
+	if got := o.GenerateTitle(context.Background(), "u1", "c1", "x"); got != "" {
 		t.Fatalf("LLM error should return empty title, got %q", got)
 	}
 }

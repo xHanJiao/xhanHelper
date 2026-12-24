@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"sort"
@@ -227,15 +228,7 @@ func (r *LlmCostRepo) SumCostByConvIDs(ctx context.Context, convIDs []string, wi
 // 与 ExpenseQuery 同口径：先按 (date, model, 北京时分, 是否在窗口内) 分桶，
 // 再逐桶匹配价格，避免逐行解析峰谷 JSON。
 func (r *LlmCostRepo) costByConvIDs(ctx context.Context, convIDs []string, windowStart time.Time, prices []model.LlmModelPrice) (total, window float64, latestModel string, err error) {
-	byModel := make(map[string][]model.LlmModelPrice)
-	for _, p := range prices {
-		byModel[p.Model] = append(byModel[p.Model], p)
-	}
-	for m := range byModel {
-		sort.Slice(byModel[m], func(i, j int) bool {
-			return byModel[m][i].EffectiveDate < byModel[m][j].EffectiveDate
-		})
-	}
+	byModel := groupPricesByModel(prices)
 
 	var rows []ExpenseRow
 	if err := r.db.WithContext(ctx).Model(&model.LlmCostDetail{}).
@@ -284,6 +277,20 @@ func (r *LlmCostRepo) costByConvIDs(ctx context.Context, convIDs []string, windo
 		}
 	}
 	return total, window, latestModel, nil
+}
+
+// groupPricesByModel 按模型分组价格表并按 effective_date 升序（供 priceAt 倒序取生效价）。
+func groupPricesByModel(prices []model.LlmModelPrice) map[string][]model.LlmModelPrice {
+	byModel := make(map[string][]model.LlmModelPrice)
+	for _, p := range prices {
+		byModel[p.Model] = append(byModel[p.Model], p)
+	}
+	for m := range byModel {
+		sort.Slice(byModel[m], func(i, j int) bool {
+			return byModel[m][i].EffectiveDate < byModel[m][j].EffectiveDate
+		})
+	}
+	return byModel
 }
 
 // normalizeDateKey SQLite 驱动可能把 date 列读回 RFC3339（"2026-08-11T00:00:00Z"），
@@ -466,15 +473,7 @@ func priceAt(schedule []model.LlmModelPrice, date, hm string) (priceSet, bool, b
 // prices 为 llm_model_prices 全量记录（由 controller 拉取后传入），内存按模型+日期+北京时刻匹配。
 func (r *LlmCostRepo) ExpenseQuery(ctx context.Context, params QueryParams, prices []model.LlmModelPrice) (*ExpenseResult, error) {
 	// 按模型分组、按生效日期升序的价格表
-	byModel := make(map[string][]model.LlmModelPrice)
-	for _, p := range prices {
-		byModel[p.Model] = append(byModel[p.Model], p)
-	}
-	for m := range byModel {
-		sort.Slice(byModel[m], func(i, j int) bool {
-			return byModel[m][i].EffectiveDate < byModel[m][j].EffectiveDate
-		})
-	}
+	byModel := groupPricesByModel(prices)
 
 	q := r.db.WithContext(ctx).Model(&model.LlmCostDetail{})
 	if params.Start != "" {
@@ -631,15 +630,7 @@ type HourlyResult struct {
 // HourlyQuery 计算指定日期的分时（24 小时）token 与花销。
 // 逐行按真实分钟判峰谷（分钟精度不受小时桶影响），再聚到小时桶。
 func (r *LlmCostRepo) HourlyQuery(ctx context.Context, date string, params QueryParams, prices []model.LlmModelPrice) (*HourlyResult, error) {
-	byModel := make(map[string][]model.LlmModelPrice)
-	for _, p := range prices {
-		byModel[p.Model] = append(byModel[p.Model], p)
-	}
-	for m := range byModel {
-		sort.Slice(byModel[m], func(i, j int) bool {
-			return byModel[m][i].EffectiveDate < byModel[m][j].EffectiveDate
-		})
-	}
+	byModel := groupPricesByModel(prices)
 
 	q := r.db.WithContext(ctx).Model(&model.LlmCostDetail{}).Where("date = ?", date)
 	if len(params.UserIDs) > 0 {
@@ -723,6 +714,144 @@ type UserCostSummary struct {
 	UserID      string `json:"user_id"`
 	TotalTokens int64  `json:"total_tokens"`
 	CallCount   int64  `json:"call_count"`
+}
+
+// AnchorCostGroup 单条锚点消息下按 (category, sub_category, conv_id) 聚合的分组。
+type AnchorCostGroup struct {
+	Category    string  `json:"category"`
+	SubCategory string  `json:"sub_category"`
+	ConvID      string  `json:"conv_id,omitempty"`
+	Description string  `json:"description,omitempty"` // 子任务取 meta_json.description
+	Calls       int64   `json:"calls"`                 // 仅计计入金额的调用
+	Cost        float64 `json:"cost"`
+}
+
+// AnchorCostResult 一条 user 消息（anchor_msg_id）直接引起的 LLM 消耗汇总。
+type AnchorCostResult struct {
+	Total          float64           `json:"total"`
+	Calls          int64             `json:"calls"`
+	Groups         []AnchorCostGroup `json:"groups"`
+	UnpricedModels []string          `json:"unpriced_models"`
+}
+
+// AnchorCost 计算挂在一条 user 消息上的 LLM 调用消耗（元），口径与 ExpenseQuery 一致：
+// 价格表按模型分组 + effective_date 升序；逐行按生效日/模型/北京时分查价。
+func (r *LlmCostRepo) AnchorCost(ctx context.Context, anchorMsgID string, prices []model.LlmModelPrice) (*AnchorCostResult, error) {
+	res := &AnchorCostResult{Groups: []AnchorCostGroup{}, UnpricedModels: []string{}}
+	if anchorMsgID == "" {
+		return res, nil
+	}
+	byModel := groupPricesByModel(prices)
+
+	var rows []struct {
+		ID          uint
+		Date        string
+		Model       string
+		Category    string
+		SubCategory string
+		ConvID      string
+		CreatedAt   time.Time
+		MetaJSON    string
+		Hit         int64
+		Miss        int64
+		Output      int64
+	}
+	if err := r.db.WithContext(ctx).Model(&model.LlmCostDetail{}).
+		Select("id, date, model, category, sub_category, coalesce(conv_id,'') as conv_id, created_at, coalesce(meta_json,'') as meta_json,"+
+			"prompt_cache_hit_tokens as hit, prompt_cache_miss_tokens as miss, completion_tokens as output").
+		Where("anchor_msg_id = ?", anchorMsgID).
+		Scan(&rows).Error; err != nil {
+		return nil, fmt.Errorf("anchor cost: %w", err)
+	}
+	if len(rows) == 0 {
+		return res, nil
+	}
+	// 先按 (created_at, id) 排序，保证同组 description 取自确定的首行。
+	sort.Slice(rows, func(i, j int) bool {
+		if !rows[i].CreatedAt.Equal(rows[j].CreatedAt) {
+			return rows[i].CreatedAt.Before(rows[j].CreatedAt)
+		}
+		return rows[i].ID < rows[j].ID
+	})
+
+	type priceBucketKey struct{ date, model, hm string }
+	type priceBucket struct {
+		ps priceSet
+		ok bool
+	}
+	buckets := make(map[priceBucketKey]priceBucket)
+	type groupKey struct{ category, subCategory, convID string }
+	groups := make(map[groupKey]*AnchorCostGroup)
+	unpriced := make(map[string]bool)
+	badMeta := 0
+	var metaErrSample error
+
+	for _, row := range rows {
+		if row.Hit+row.Miss+row.Output == 0 {
+			continue // 零 token 行不计调用与金额
+		}
+		bk := priceBucketKey{normalizeDateKey(row.Date), row.Model, row.CreatedAt.In(config.BJ).Format("15:04")}
+		b, ok := buckets[bk]
+		if !ok {
+			ps, _, pok := priceAt(byModel[row.Model], bk.date, bk.hm)
+			b = priceBucket{ps: ps, ok: pok}
+			buckets[bk] = b
+		}
+		if !b.ok {
+			unpriced[row.Model] = true
+			continue
+		}
+		cost := float64(row.Hit)/1e6*b.ps.hit + float64(row.Miss)/1e6*b.ps.miss + float64(row.Output)/1e6*b.ps.output
+		res.Total += cost
+		res.Calls++
+
+		gk := groupKey{row.Category, row.SubCategory, row.ConvID}
+		g := groups[gk]
+		if g == nil {
+			g = &AnchorCostGroup{Category: row.Category, SubCategory: row.SubCategory, ConvID: row.ConvID}
+			groups[gk] = g
+		}
+		g.Calls++
+		g.Cost += cost
+		if g.Description == "" && row.SubCategory == model.LlmCostSubAgentRun && row.MetaJSON != "" {
+			var meta struct {
+				Description string `json:"description"`
+			}
+			if err := json.Unmarshal([]byte(row.MetaJSON), &meta); err != nil {
+				badMeta++
+				if metaErrSample == nil {
+					metaErrSample = err
+				}
+			} else if meta.Description != "" {
+				g.Description = meta.Description
+			}
+		}
+	}
+	if badMeta > 0 {
+		log.Printf("[cost] anchor %s: %d rows meta_json parse failed (e.g. %v); description degraded", anchorMsgID, badMeta, metaErrSample)
+	}
+
+	for m := range unpriced {
+		res.UnpricedModels = append(res.UnpricedModels, m)
+	}
+	sort.Strings(res.UnpricedModels)
+	for _, g := range groups {
+		res.Groups = append(res.Groups, *g)
+	}
+	sort.Slice(res.Groups, func(i, j int) bool {
+		a, b := res.Groups[i], res.Groups[j]
+		if a.Cost != b.Cost {
+			return a.Cost > b.Cost
+		}
+		if a.Category != b.Category {
+			return a.Category < b.Category
+		}
+		if a.SubCategory != b.SubCategory {
+			return a.SubCategory < b.SubCategory
+		}
+		return a.ConvID < b.ConvID
+	})
+	return res, nil
 }
 
 // ListModels 列出有成本记录的模型名（去重，供定价表单下拉选择）。

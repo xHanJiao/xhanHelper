@@ -44,3 +44,41 @@ func TestPurgeLegacyPlaintextTokens(t *testing.T) {
 		t.Fatalf("只应保留新 token, got %+v", left)
 	}
 }
+
+// legacyLlmCostDetail — 迁移前旧表结构（无 anchor_msg_id 列）。
+type legacyLlmCostDetail struct {
+	ID           uint   `gorm:"primaryKey"`
+	Date         string `gorm:"type:date;not null;index"`
+	UserID       string `gorm:"size:36;not null;default:''"`
+	Category     string `gorm:"type:varchar(30);not null"`
+	SubCategory  string `gorm:"type:varchar(50);not null"`
+	Model        string `gorm:"type:varchar(50);not null"`
+	ConvID       string `gorm:"size:36"`
+	PromptTokens int64  `gorm:"not null;default:0"`
+	TotalTokens  int64  `gorm:"not null;default:0"`
+	CreatedAt    time.Time
+}
+
+func (legacyLlmCostDetail) TableName() string { return "llm_cost_details" }
+
+func TestAutoMigrate_AddsAnchorMsgIDColumnAndIndex(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "migrate.db")), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	if err := db.AutoMigrate(&legacyLlmCostDetail{}); err != nil {
+		t.Fatalf("migrate legacy: %v", err)
+	}
+	if db.Migrator().HasColumn(&legacyLlmCostDetail{}, "anchor_msg_id") {
+		t.Fatal("legacy table should not have anchor_msg_id before migrate")
+	}
+	if err := db.AutoMigrate(&model.LlmCostDetail{}); err != nil {
+		t.Fatalf("migrate new: %v", err)
+	}
+	if !db.Migrator().HasColumn(&model.LlmCostDetail{}, "anchor_msg_id") {
+		t.Fatal("anchor_msg_id column missing after AutoMigrate")
+	}
+	if !db.Migrator().HasIndex(&model.LlmCostDetail{}, "idx_llm_cost_details_anchor_msg_id") {
+		t.Fatal("anchor_msg_id index missing after AutoMigrate")
+	}
+}

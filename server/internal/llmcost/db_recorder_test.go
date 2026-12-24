@@ -136,3 +136,29 @@ func TestDBRecorder_InsertEmptyMeta(t *testing.T) {
 		t.Errorf("meta should be empty: %s", detail.MetaJSON)
 	}
 }
+
+func TestDBRecorder_AnchorMsgID(t *testing.T) {
+	db := newTestDB(t)
+	rec := NewDBRecorder(service.NewLlmCostRepo(db))
+
+	rec.Record(UsageRecord{Date: time.Now(), AnchorMsgID: "msg-anchor-1", TotalTokens: 1})
+	rec.Record(UsageRecord{Date: time.Now(), AnchorMsgID: "", TotalTokens: 2})
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && rec.Stats()["written"] != int64(2) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if rec.Stats()["written"] != int64(2) {
+		t.Fatalf("rows not written: %+v", rec.Stats())
+	}
+	var rows []model.LlmCostDetail
+	if err := db.Order("id asc").Find(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("expected 2 rows, got %d", len(rows))
+	}
+	if rows[0].AnchorMsgID != "msg-anchor-1" || rows[1].AnchorMsgID != "" {
+		t.Errorf("anchor mismatch: %q / %q", rows[0].AnchorMsgID, rows[1].AnchorMsgID)
+	}
+}

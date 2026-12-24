@@ -55,13 +55,13 @@ func setupAuditRepo(t *testing.T) *service.LLMCallIORepo {
 	return service.NewLLMCallIORepo(db)
 }
 
-func runAuditedChatSync(t *testing.T, repo *service.LLMCallIORepo, scenario Scenario, mockErr bool) (context.Context, *service.LLMCallIORepo) {
+func runAuditedChatSync(t *testing.T, repo *service.LLMCallIORepo, sub string, spec ScenarioSpec, mockErr bool) (context.Context, *service.LLMCallIORepo) {
 	t.Helper()
 	mock := &auditMockLLM{resp: llm.Message{Content: `{"职业领域":["5年Go后端"]}`, Usage: &llm.Usage{PromptTokens: 10, CompletionTokens: 5}}, withErr: mockErr}
 	w := WrapIOAudit(mock, repo)
 	ctx := context.Background()
-	if scenario.Category != "" {
-		ctx = WithScenario(ctx, scenario)
+	if sub != "" {
+		ctx = WithScenario(ctx, sub, spec)
 	}
 	_, _ = w.ChatSync(ctx, &llm.ChatRequest{
 		SystemPrompt: "sys",
@@ -115,10 +115,7 @@ func TestShouldAudit(t *testing.T) {
 
 func TestIOAuditWrapper_WritesFullContent(t *testing.T) {
 	repo := setupAuditRepo(t)
-	runAuditedChatSync(t, repo, Scenario{
-		Category: CategoryPostChat, SubCategory: SubProfileExtract,
-		UserID: "u1", ConvID: "c1",
-	}, false)
+	runAuditedChatSync(t, repo, SubProfileExtract, ScenarioSpec{UserID: "u1", ConvID: "c1"}, false)
 
 	rows := waitForRows(t, repo)
 	if len(rows) != 1 {
@@ -158,8 +155,8 @@ func TestIOAuditWrapper_WritesFullContent(t *testing.T) {
 
 func TestIOAuditWrapper_SkipsWhitelistExcluded(t *testing.T) {
 	repo := setupAuditRepo(t)
-	runAuditedChatSync(t, repo, Scenario{Category: CategoryReflection, SubCategory: SubThemeAnalyze}, false)
-	runAuditedChatSync(t, repo, Scenario{Category: CategoryMainChat, SubCategory: SubReActLoop}, false)
+	runAuditedChatSync(t, repo, SubThemeAnalyze, ScenarioSpec{}, false)
+	runAuditedChatSync(t, repo, SubReActLoop, ScenarioSpec{}, false)
 	time.Sleep(50 * time.Millisecond)
 	rows, total, err := repo.List(context.Background(), service.LLMIOListParams{Limit: 100})
 	if err != nil {
@@ -172,7 +169,7 @@ func TestIOAuditWrapper_SkipsWhitelistExcluded(t *testing.T) {
 
 func TestIOAuditWrapper_RecordsError(t *testing.T) {
 	repo := setupAuditRepo(t)
-	runAuditedChatSync(t, repo, Scenario{Category: CategoryPostChat, SubCategory: SubSummary}, true)
+	runAuditedChatSync(t, repo, SubSummary, ScenarioSpec{}, true)
 
 	rows := waitForRows(t, repo)
 	r := rows[0]
@@ -186,7 +183,7 @@ func TestIOAuditWrapper_RecordsError(t *testing.T) {
 
 func TestIOAuditWrapper_UncategorizedFallback(t *testing.T) {
 	repo := setupAuditRepo(t)
-	runAuditedChatSync(t, repo, Scenario{}, false) // 无 scenario
+	runAuditedChatSync(t, repo, "", ScenarioSpec{}, false) // 无 scenario
 
 	rows := waitForRows(t, repo)
 	if rows[0].Category != "" || rows[0].SubCategory != "" {

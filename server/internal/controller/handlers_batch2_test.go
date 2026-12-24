@@ -18,11 +18,13 @@ import (
 
 func TestMessageDebugHandler(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	db := newCtrlTestDB(t, &model.Message{}, &model.UserMemory{}, &model.Note{})
+	db := newCtrlTestDB(t, &model.Message{}, &model.UserMemory{}, &model.Note{}, &model.LlmCostDetail{}, &model.LlmModelPrice{})
 	msgRepo := service.NewMessageRepo(db, service.NewConversationRuntime())
 	memRepo := service.NewUserMemoryRepo(db)
 	noteRepo := service.NewNoteRepo(db)
-	h := NewMessageDebugHandler(msgRepo, memRepo, noteRepo)
+	costRepo := service.NewLlmCostRepo(db)
+	priceRepo := service.NewLlmPriceRepo(db)
+	h := NewMessageDebugHandler(msgRepo, memRepo, noteRepo, costRepo, priceRepo)
 	ctx := context.Background()
 	base := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
 	reqJSON := `{"model":"x"}`

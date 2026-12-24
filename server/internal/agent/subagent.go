@@ -383,6 +383,16 @@ func (o *Orchestrator) RunSubAgent(ctx context.Context, opts *tool.SubAgentRunOp
 	// worker 总预算从续跑前同步压缩就开始计时（等锁/压缩都计入 timeout）。
 	subCtx, cancel := context.WithTimeout(ctx, timeoutDur)
 	defer cancel()
+	// 成本中心场景先于加载/续跑压缩历史设置（worker 调用记 main_chat/sub_agent_run，锚点由父 ctx 继承）。
+	subCtx = llmcost.WithScenario(subCtx, llmcost.SubSubAgentRun, llmcost.ScenarioSpec{
+		UserID: userID,
+		ConvID: subConv.ID,
+		Meta: map[string]interface{}{
+			"subagent_type": "worker",
+			"worker_groups": strings.Join(groups, ","),
+			"description":   opts.Description,
+		},
+	})
 
 	// 续跑时走共享历史 loader（compaction checkpoint + 之后消息；无 compaction 用全部正常消息）；
 	// 历史（含系统提示/工具定义）仍超 worker 阈值时先同步压缩，避免整段重放。
@@ -457,19 +467,6 @@ func (o *Orchestrator) RunSubAgent(ctx context.Context, opts *tool.SubAgentRunOp
 	if opts.MainEvents != nil {
 		o.sendEvent(opts.MainEvents, &llm.StreamEvent{Type: "subagent", Content: subAgentEventJSON(subConv.ID, opts.Description, "start", "", "started")})
 	}
-
-	// 步骤 7 — 执行（成本中心：worker LLM 调用记 main_chat/sub_agent_run）
-	subCtx = llmcost.WithScenario(subCtx, llmcost.Scenario{
-		Category:    llmcost.CategoryMainChat,
-		SubCategory: llmcost.SubSubAgentRun,
-		UserID:      userID,
-		ConvID:      subConv.ID,
-		Meta: map[string]interface{}{
-			"subagent_type": "worker",
-			"worker_groups": strings.Join(groups, ","),
-			"description":   opts.Description,
-		},
-	})
 
 	// 子任务结束（completed/timeout/failed 三态）：
 	// 1) 发 end 事件；2) 关闭本次循环打开的全部浏览器标签；3) 执行结果写回子会话 Extra。

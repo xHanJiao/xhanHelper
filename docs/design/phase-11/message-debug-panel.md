@@ -39,9 +39,20 @@
   "round_messages": [
     { "id": "...", "role": "assistant", "content": "...", "tool_calls_json": "...", "created_at": "..." },
     { "id": "...", "role": "tool", "content": "...", "tool_call_id": "...", "created_at": "..." }
-  ]
+  ],
+  "cost": {
+    "total": 0.0123,
+    "calls": 7,
+    "groups": [
+      { "category": "main_chat", "sub_category": "re_act_loop", "conv_id": "main-conv", "calls": 3, "cost": 0.009 },
+      { "category": "main_chat", "sub_category": "sub_agent_run", "conv_id": "sub-conv", "description": "查资料", "calls": 4, "cost": 0.0033 }
+    ],
+    "unpriced_models": []
+  }
 }
 ```
+
+`cost` 为可选字段（2026-12-24 新增）：以锚点 user 消息为归属（`llm_cost_details.anchor_msg_id`），按成本中心同一价格表口径折算本条消息直接引起的 LLM 调用金额（主循环 / verify / record_memory 内循环 / reminder_gen / sub_agent_run worker）；不含 compaction、title、post_chat、annotation_reply、admin 与 embedding/image_gen。旧消息无锚点成本行：`calls=0`、`groups=[]`、`unpriced_models=[]`，前端不显示成本区；存在未定价模型时仍显示提示并列出 `unpriced_models`。查询失败返回 500（不降级为 0）。前端在锚点消息下方显示 `¥总额 · N 次调用`，展开 `<details>` 看分组表（场景 / 子任务描述或 conv_id 前 8 位 / 次数 / 金额）。
 
 ### `GET /api/admin/messages/:id/debug-detail?field=request_json|extra`
 

@@ -17,15 +17,20 @@ import (
 // 对一条候选跑决策循环，返回 `{action,id,summary}` JSON 供主 LLM 知晓发生了什么。
 // facts 先过逐字校验：只留用户在本会话里真说过的原话（见 verifyVerbatimFacts）。
 func (d *RecordDecisionLoop) RecordInline(ctx context.Context, userID, convID, topic, summary string, facts []string) ([]byte, error) {
-	// 主聊天 inline 调用：补审计场景（决策循环内含 LLM 调用），保留上游 UserID/ConvID。
+	// 主聊天 inline 调用：覆盖为工具子场景（决策循环内含 LLM 调用），保留上游 UserID/ConvID/Ref/Meta。
 	// 不这样做就会丢场景 → 审计记成空 category（前端「未标注」）。
 	sc, _ := llmcost.ScenarioFromContext(ctx)
-	sc.Category = llmcost.CategoryTool
-	sc.SubCategory = llmcost.SubRecordMemory
-	if sc.UserID == "" {
-		sc.UserID = userID
+	spec := llmcost.ScenarioSpec{
+		UserID:  sc.UserID,
+		ConvID:  sc.ConvID,
+		RefType: sc.RefType,
+		RefID:   sc.RefID,
+		Meta:    sc.Meta,
 	}
-	ctx = llmcost.WithScenario(ctx, sc)
+	if spec.UserID == "" {
+		spec.UserID = userID
+	}
+	ctx = llmcost.WithScenario(ctx, llmcost.SubRecordMemory, spec)
 
 	kept, dropped := d.verifyInlineFacts(ctx, userID, convID, facts)
 	if dropped > 0 {

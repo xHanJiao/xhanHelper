@@ -76,12 +76,10 @@ func (h *AgentHandler) CreateAgent(c *gin.Context) {
 		Model:        req.Model,
 		ParamsJSON:   req.ParamsJSON,
 	}
-	ctx := llmcost.WithScenario(c.Request.Context(), llmcost.Scenario{
-		Category:    llmcost.CategoryAdmin,
-		SubCategory: llmcost.SubAgentSummary,
-		UserID:      userID,
-		RefType:     "agent",
-		RefID:       agent.ID,
+	ctx := llmcost.WithScenario(c.Request.Context(), llmcost.SubAgentSummary, llmcost.ScenarioSpec{
+		UserID:  userID,
+		RefType: "agent",
+		RefID:   agent.ID,
 	})
 	agent.Summary = h.generateSummary(ctx, req.SystemPrompt)
 	if err := h.agentRepo.Create(c.Request.Context(), agent); err != nil {
@@ -217,12 +215,10 @@ func (h *AgentHandler) UpdateAgent(c *gin.Context) {
 			return
 		}
 		existing.SystemPrompt = *req.SystemPrompt
-		ctx := llmcost.WithScenario(c.Request.Context(), llmcost.Scenario{
-			Category:    llmcost.CategoryAdmin,
-			SubCategory: llmcost.SubAgentSummary,
-			UserID:      c.GetString("user_id"),
-			RefType:     "agent",
-			RefID:       existing.ID,
+		ctx := llmcost.WithScenario(c.Request.Context(), llmcost.SubAgentSummary, llmcost.ScenarioSpec{
+			UserID:  c.GetString("user_id"),
+			RefType: "agent",
+			RefID:   existing.ID,
 		})
 		existing.Summary = h.generateSummary(ctx, *req.SystemPrompt)
 	}

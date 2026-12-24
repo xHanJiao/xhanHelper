@@ -125,6 +125,10 @@ func (t *ReminderTool) Execute(ec *ExecuteContext, funcName string, args json.Ra
 }
 
 func (t *ReminderTool) createReminder(ec *ExecuteContext, args json.RawMessage) *Result {
+	ownerCtx := ec.Ctx
+	if ownerCtx == nil {
+		ownerCtx = context.Background()
+	}
 	var req struct {
 		Content        string               `json:"content"`
 		Deadline       string               `json:"deadline"`
@@ -168,7 +172,7 @@ func (t *ReminderTool) createReminder(ec *ExecuteContext, args json.RawMessage) 
 		rem.RecurrenceRule = string(ruleJSON)
 	}
 
-	if err := t.reminderRepo.Create(ec.Ctx, rem); err != nil {
+	if err := t.reminderRepo.Create(ownerCtx, rem); err != nil {
 		log.Printf("[reminder] create error: %v", err)
 		return &Result{Success: false, Error: fmt.Sprintf("创建提醒失败: %v", err)}
 	}
@@ -181,7 +185,9 @@ func (t *ReminderTool) createReminder(ec *ExecuteContext, args json.RawMessage) 
 		}
 	}
 
-	go t.generateContent(rem.ID, ec.UserID, req.Content, deadline)
+	// 脱离请求取消（用户停止/断线不该丢通知文案），但保留 ownerCtx 上的本轮锚点。
+	base := context.WithoutCancel(ownerCtx)
+	go t.generateContent(base, rem.ID, ec.UserID, req.Content, deadline)
 
 	log.Printf("[reminder] created: %s deadline=%v", rem.ID[:8], deadline)
 	data, _ := json.Marshal(map[string]interface{}{
@@ -288,7 +294,7 @@ func (t *ReminderTool) searchReminders(ec *ExecuteContext, args json.RawMessage)
 
 // generateContent 异步调用 LLM 生成 notification_body 和 trigger_message，
 // 校验不与 content 重复且彼此不同，失败重试最多 3 次，最终兜底。
-func (t *ReminderTool) generateContent(id, userID, content string, deadline time.Time) {
+func (t *ReminderTool) generateContent(base context.Context, id, userID, content string, deadline time.Time) {
 	if t.llmClient == nil {
 		t.fallbackGenerate(id, content)
 		return
@@ -314,13 +320,11 @@ func (t *ReminderTool) generateContent(id, userID, content string, deadline time
 	userMsg := fmt.Sprintf("提醒内容：%s\n提醒时间：%s", content, deadlineStr)
 
 	for attempt := 1; attempt <= 2; attempt++ {
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-		ctx = llmcost.WithScenario(ctx, llmcost.Scenario{
-			Category:    llmcost.CategoryTool,
-			SubCategory: llmcost.SubReminderGen,
-			UserID:      userID,
-			RefType:     "reminder",
-			RefID:       id,
+		ctx, cancel := context.WithTimeout(base, 60*time.Second)
+		ctx = llmcost.WithScenario(ctx, llmcost.SubReminderGen, llmcost.ScenarioSpec{
+			UserID:  userID,
+			RefType: "reminder",
+			RefID:   id,
 		})
 
 		resp, err := t.llmClient.ChatSync(ctx, &llm.ChatRequest{

@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   categoryLabel, scenarioLabel, scenarioCategory, isHistoricalSub,
-  fmtTokens, fmtCount, fmtMoney, fmtMs, fmtPercent, mergeScenarioRows
+  fmtTokens, fmtCount, fmtMoney, fmtMoneyPrecise, fmtMs, fmtPercent, mergeScenarioRows
 } from './costLabels.js'
 
 test('label maps known and historical scenarios', () => {
@@ -58,4 +58,18 @@ test('mergeScenarioRows matches by key and keeps missing costs at 0', () => {
   assert.equal(extra.length, 1)
   assert.equal(extra[0].call_count, 1)
   assert.equal(mergeScenarioRows([], null).length, 0)
+})
+
+test('fmtMoneyPrecise handles tiny and rounding boundaries', () => {
+  for (const bad of [0, -1, NaN, Infinity, -Infinity, '', null, undefined, 'abc']) {
+    assert.equal(fmtMoneyPrecise(bad), '¥0')
+  }
+  assert.equal(fmtMoneyPrecise(0.0000999), '<¥0.0001')
+  assert.equal(fmtMoneyPrecise(0.0001), '¥0.0001')
+  assert.equal(fmtMoneyPrecise(0.00423), '¥0.0042')
+  assert.equal(fmtMoneyPrecise(0.99994), '¥0.9999')
+  assert.equal(fmtMoneyPrecise(0.99996), '¥1.00')
+  assert.equal(fmtMoneyPrecise(1), '¥1.00')
+  assert.equal(fmtMoneyPrecise('0.5'), '¥0.5000')
+  assert.equal(fmtMoneyPrecise(12.345), '¥12.35')
 })

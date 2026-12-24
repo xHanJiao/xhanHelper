@@ -2,6 +2,9 @@ package model
 
 import "time"
 
+// LlmCostSubAgentRun 子 agent（task 工具）内部循环的子场景值（与 llmcost.SubSubAgentRun 共享）。
+const LlmCostSubAgentRun = "sub_agent_run"
+
 // LlmCostDetail 单次 LLM 调用 token 消耗明细。
 // 每个 Chat/ChatSync 调用写入一条记录。
 type LlmCostDetail struct {
@@ -12,6 +15,7 @@ type LlmCostDetail struct {
 	SubCategory           string    `gorm:"type:varchar(50);not null" json:"sub_category"`
 	Model                 string    `gorm:"type:varchar(50);not null" json:"model"`
 	ConvID                string    `gorm:"size:36;index" json:"conv_id,omitempty"`
+	AnchorMsgID           string    `gorm:"size:36;index;not null;default:''" json:"anchor_msg_id,omitempty"` // 本轮锚点 user 消息 ID（空=不属于任何消息）
 	RefType               string    `gorm:"type:varchar(30);index:idx_ref_type_ref_id,priority:1" json:"ref_type,omitempty"`
 	RefID                 string    `gorm:"size:36;index:idx_ref_type_ref_id,priority:2;index" json:"ref_id,omitempty"`
 	PromptTokens          int64     `gorm:"not null;default:0" json:"prompt_tokens"`

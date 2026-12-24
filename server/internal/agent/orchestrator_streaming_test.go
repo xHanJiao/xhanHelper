@@ -11,6 +11,7 @@ import (
 	"xhan-helper/internal/agent/promptbuilder"
 	"xhan-helper/internal/agent/retrieval"
 	"xhan-helper/internal/llm"
+	"xhan-helper/internal/llmcost"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/tool"
 )
@@ -86,12 +87,25 @@ type mockLLMResponse struct {
 	err    error
 }
 
+type llmCallCtx struct {
+	Anchor      string
+	Scenario    llmcost.Scenario
+	HasScenario bool
+}
+
 type mockLLMClient struct {
 	responses []mockLLMResponse
 	callCount int
+	callCtxs  []llmCallCtx
+}
+
+func recordCallCtx(ctx context.Context) llmCallCtx {
+	sc, ok := llmcost.ScenarioFromContext(ctx)
+	return llmCallCtx{Anchor: llmcost.TurnAnchorFromContext(ctx), Scenario: sc, HasScenario: ok}
 }
 
 func (m *mockLLMClient) Chat(ctx context.Context, req *llm.ChatRequest) (<-chan *llm.StreamEvent, error) {
+	m.callCtxs = append(m.callCtxs, recordCallCtx(ctx))
 	if m.callCount >= len(m.responses) {
 		return nil, fmt.Errorf("mock: no more responses")
 	}
@@ -109,6 +123,7 @@ func (m *mockLLMClient) Chat(ctx context.Context, req *llm.ChatRequest) (<-chan 
 }
 
 func (m *mockLLMClient) ChatSync(ctx context.Context, req *llm.ChatRequest) (llm.Message, error) {
+	m.callCtxs = append(m.callCtxs, recordCallCtx(ctx))
 	return llm.Message{}, nil
 }
 

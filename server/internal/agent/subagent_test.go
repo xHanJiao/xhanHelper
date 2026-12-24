@@ -786,14 +786,19 @@ func TestRunSubAgent_ResumeCompactsLargeHistoryBeforeReplay(t *testing.T) {
 	}
 
 	// 首跑：无 compRepo，不触发后台压缩，留下 user+assistant 两条历史
-	orch1 := newSubAgentOrchestrator(&syncMockLLM{responses: []llm.Message{
+	llm1 := &syncMockLLM{responses: []llm.Message{
 		{Content: `<worker_result><summary>首跑结论</summary></worker_result>`},
-	}}, convRepo, msgRepo)
-	res1 := orch1.RunSubAgent(ctx, &tool.SubAgentRunOptions{
+	}}
+	orch1 := newSubAgentOrchestrator(llm1, convRepo, msgRepo)
+	firstCtx := llmcost.WithTurnAnchor(ctx, "anchor-first")
+	res1 := orch1.RunSubAgent(firstCtx, &tool.SubAgentRunOptions{
 		Tools: []string{"browser"}, Description: "调研", Objective: "首跑任务", ParentConvID: "main-1", ClientTools: testClientToolOpts(),
 	})
 	if !res1.Success {
 		t.Fatalf("首跑应成功: %+v", res1)
+	}
+	if len(llm1.anchors) != 1 || llm1.anchors[0] != "anchor-first" {
+		t.Fatalf("首跑 worker 锚点应为 anchor-first: %v", llm1.anchors)
 	}
 
 	// 续跑：worker 阈值很低 → 先同步压缩（第 1 次 ChatSync），再带 checkpoint 跑 worker（第 2 次 ChatSync）
@@ -807,12 +812,11 @@ func TestRunSubAgent_ResumeCompactsLargeHistoryBeforeReplay(t *testing.T) {
 	orch2.subAgentCompactionThreshold = 100 // system prompt + tools 估算已远超 100
 	orch2.compactionKeepTokens = 5
 	defer orch2.waitCompactions()
-	// 模拟主循环调用上下文：父 ctx 已挂 main_chat/re_act_loop scenario，验证续跑压缩显式覆盖
-	runCtx := llmcost.WithScenario(ctx, llmcost.Scenario{
-		Category:    llmcost.CategoryMainChat,
-		SubCategory: llmcost.SubReActLoop,
-		UserID:      "u1",
-		ConvID:      "main-1",
+	// 模拟主循环调用上下文：父 ctx 已挂锚点 + main_chat/re_act_loop scenario，验证续跑压缩显式脱钩覆盖
+	runCtx := llmcost.WithTurnAnchor(ctx, "anchor-resume")
+	runCtx = llmcost.WithScenario(runCtx, llmcost.SubReActLoop, llmcost.ScenarioSpec{
+		UserID: "u1",
+		ConvID: "main-1",
 	})
 	res2 := orch2.RunSubAgent(runCtx, &tool.SubAgentRunOptions{
 		Tools: []string{"browser"}, Description: "续跑", Objective: "继续调研", ParentConvID: "main-1", ClientTools: testClientToolOpts(), TaskID: res1.ConvID,
@@ -836,6 +840,12 @@ func TestRunSubAgent_ResumeCompactsLargeHistoryBeforeReplay(t *testing.T) {
 	if sc.Category != llmcost.CategoryMainChat || sc.SubCategory != llmcost.SubCompaction ||
 		sc.UserID != "u1" || sc.ConvID != res1.ConvID {
 		t.Fatalf("续跑前压缩应覆盖为 compaction + 子会话: %+v", sc)
+	}
+	if len(llm2.anchors) != 2 || llm2.anchors[0] != "" || llm2.anchors[1] != "anchor-resume" {
+		t.Fatalf("续跑压缩应脱钩锚点、worker 调用继承当前轮锚点: %v", llm2.anchors)
+	}
+	if len(llm2.scenarios) < 2 || llm2.scenarios[1].SubCategory != llmcost.SubSubAgentRun || llm2.scenarios[1].ConvID != res1.ConvID {
+		t.Fatalf("worker 调用场景应为 sub_agent_run + 子会话: %+v", llm2.scenarios)
 	}
 	// 第 1 次：压缩摘要请求（worker 静态 system prompt + 摘要指令，不含新 brief）
 	if !strings.Contains(llm2.reqs[0].SystemPrompt, "你是 xhanHelper 的 worker") {

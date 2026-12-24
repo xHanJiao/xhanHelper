@@ -15,13 +15,15 @@ import (
 
 // MessageDebugHandler — 消息调试查询（管理端）
 type MessageDebugHandler struct {
-	msgRepo  *service.MessageRepo
-	memRepo  *service.UserMemoryRepo
-	noteRepo *service.NoteRepo
+	msgRepo   *service.MessageRepo
+	memRepo   *service.UserMemoryRepo
+	noteRepo  *service.NoteRepo
+	costRepo  *service.LlmCostRepo
+	priceRepo *service.LlmPriceRepo
 }
 
-func NewMessageDebugHandler(msgRepo *service.MessageRepo, memRepo *service.UserMemoryRepo, noteRepo *service.NoteRepo) *MessageDebugHandler {
-	return &MessageDebugHandler{msgRepo: msgRepo, memRepo: memRepo, noteRepo: noteRepo}
+func NewMessageDebugHandler(msgRepo *service.MessageRepo, memRepo *service.UserMemoryRepo, noteRepo *service.NoteRepo, costRepo *service.LlmCostRepo, priceRepo *service.LlmPriceRepo) *MessageDebugHandler {
+	return &MessageDebugHandler{msgRepo: msgRepo, memRepo: memRepo, noteRepo: noteRepo, costRepo: costRepo, priceRepo: priceRepo}
 }
 
 // GetMessageDebug 返回以指定用户消息为锚点的一轮完整消息（不含重量级字段）。
@@ -58,9 +60,24 @@ func (h *MessageDebugHandler) GetMessageDebug(c *gin.Context) {
 	// 截取到下一个 user 消息之前
 	roundMsgs := cutRound(msgs, msgID)
 
+	// 本条 user 消息直接引起的 LLM 消耗（元）；查价/聚合失败显式 500，不降级返回 0。
+	prices, err := h.priceRepo.List(c.Request.Context())
+	if err != nil {
+		log.Printf("[debug] message cost prices msg=%s err=%v", msgID, err)
+		view.JSONError(c, 500, "查询消息消耗失败")
+		return
+	}
+	cost, err := h.costRepo.AnchorCost(c.Request.Context(), msgID, prices)
+	if err != nil {
+		log.Printf("[debug] message cost msg=%s err=%v", msgID, err)
+		view.JSONError(c, 500, "查询消息消耗失败")
+		return
+	}
+
 	view.JSONOK(c, gin.H{
 		"anchor_msg":     cleanForDebug(anchor),
 		"round_messages": cleanForDebugList(roundMsgs),
+		"cost":           cost,
 	})
 }
 

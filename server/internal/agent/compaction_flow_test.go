@@ -21,13 +21,15 @@ import (
 )
 
 type compactMockLLM struct {
-	steps []func(ctx context.Context, req *llm.ChatRequest) (llm.Message, error)
-	reqs  []*llm.ChatRequest
-	ctxs  []llmcost.Scenario
+	steps   []func(ctx context.Context, req *llm.ChatRequest) (llm.Message, error)
+	reqs    []*llm.ChatRequest
+	ctxs    []llmcost.Scenario
+	anchors []string
 }
 
 func (m *compactMockLLM) ChatSync(ctx context.Context, req *llm.ChatRequest) (llm.Message, error) {
 	m.reqs = append(m.reqs, req)
+	m.anchors = append(m.anchors, llmcost.TurnAnchorFromContext(ctx))
 	if sc, ok := llmcost.ScenarioFromContext(ctx); ok {
 		m.ctxs = append(m.ctxs, sc)
 	}

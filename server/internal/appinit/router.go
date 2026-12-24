@@ -216,6 +216,7 @@ func InitRouter(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 		AuthMiddleware:       authMW,
 		BackupService:        backupSvc,
 		NotifySessionEnd:     conversationIdleNotifier(cfg, agents.CronRunner),
+		Runtime:              repos.Runtime,
 	})
 
 	controller.RegisterAdminExtraRoutes(&controller.AdminExtraRoutesConfig{

@@ -39,7 +39,7 @@ func setupPurgeRepo(t *testing.T) (*ConversationRepo, *gorm.DB, func()) {
 		}
 		os.RemoveAll(tmpDir)
 	}
-	return NewConversationRepo(db), db, cleanup
+	return NewConversationRepo(db, NewConversationRuntime()), db, cleanup
 }
 
 func setupConversationRepo(t *testing.T) (*ConversationRepo, func()) {
@@ -60,7 +60,7 @@ func setupConversationRepo(t *testing.T) (*ConversationRepo, func()) {
 		}
 		os.RemoveAll(tmpDir)
 	}
-	return NewConversationRepo(db), cleanup
+	return NewConversationRepo(db, NewConversationRuntime()), cleanup
 }
 
 func TestSoftDelete_AllowsDefaultConversation(t *testing.T) {
@@ -331,7 +331,7 @@ func TestListSubConversations(t *testing.T) {
 		sqlDB.Close()
 		os.RemoveAll(tmpDir)
 	}()
-	repo := NewConversationRepo(db)
+	repo := NewConversationRepo(db, NewConversationRuntime())
 	ctx := context.Background()
 
 	parentID := "main-conv"

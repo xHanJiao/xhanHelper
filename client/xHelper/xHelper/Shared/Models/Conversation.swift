@@ -15,6 +15,10 @@ struct Conversation: Identifiable, Codable {
     var ephemeral: Bool? = nil
     /// 是否置顶（服务端 pinned_at 非空）。列表已按置顶优先返回。
     var pinned: Bool? = nil
+    /// Fork 来源（仅审计/展示）：源会话 ID 与边界消息 ID；旧响应缺失时 nil。
+    /// var + Optional：不让缺 key 的旧响应解码失败。
+    var forkedFromConversationId: String? = nil
+    var forkedFromMessageId: String? = nil
     let createdAt: String
     let updatedAt: String
 
@@ -29,6 +33,8 @@ struct Conversation: Identifiable, Codable {
         case mode
         case ephemeral
         case pinned
+        case forkedFromConversationId = "forked_from_conversation_id"
+        case forkedFromMessageId = "forked_from_message_id"
         case createdAt = "created_at"
         case updatedAt = "updated_at"
     }

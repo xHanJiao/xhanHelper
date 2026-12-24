@@ -8,10 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
-
 	"xhan-helper/internal/agent/ctxflow"
 	"xhan-helper/internal/agent/ctxresource"
+	"xhan-helper/internal/idgen"
 	"xhan-helper/internal/llm"
 	"xhan-helper/internal/model"
 )
@@ -78,7 +77,7 @@ func (o *Orchestrator) saveAssistantMsgWithFlags(ctx context.Context, convID, us
 	if o.msgRepo == nil || convID == "" {
 		return ""
 	}
-	mid := uuid.New().String()
+	mid := idgen.NewMessageID()
 	modelMsg := &model.Message{
 		ID:             mid,
 		UserID:         userID,
@@ -302,7 +301,7 @@ func (o *Orchestrator) saveToolMsgWithInject(ctx context.Context, convID, userID
 		return
 	}
 	tcid := toolCallID
-	msgID := uuid.New().String()
+	msgID := idgen.NewMessageID()
 	msg := &model.Message{
 		UserID:         userID,
 		ID:             msgID,

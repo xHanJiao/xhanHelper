@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -12,42 +11,17 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 
 	"xhan-helper/internal/model"
+	"xhan-helper/internal/testutil"
 )
 
 // L4 MySQL 兼容验证（docs/design/context-compaction-only/test-plan.md §7）。
-// 通过 XHAN_MYSQL_TEST_DSN 在 dev MySQL 测试库运行，未设置时跳过；所有测试行用唯一前缀创建并清理。
+// 通过 XHAN_MYSQL_TEST_DSN 在白名单 dev MySQL 测试库运行，未设置时跳过；所有测试行用唯一前缀创建并清理。
 func setupL4MySQLDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	dsn := os.Getenv("XHAN_MYSQL_TEST_DSN")
-	if dsn == "" {
-		t.Skip("XHAN_MYSQL_TEST_DSN 未设置，跳过 L4 MySQL 验证")
-	}
-	db, err := gorm.Open(mysql.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
-	if err != nil {
-		t.Fatalf("open mysql: %v", err)
-	}
-	sqlDB, err := db.DB()
-	if err != nil {
-		t.Fatalf("mysql sql.DB: %v", err)
-	}
-	if err := sqlDB.Ping(); err != nil {
-		t.Fatalf("ping mysql: %v", err)
-	}
-	sqlDB.SetMaxOpenConns(10)
-	var name string
-	if err := db.Raw("SELECT DATABASE()").Scan(&name).Error; err != nil {
-		t.Fatalf("select database(): %v", err)
-	}
-	lower := strings.ToLower(name)
-	if name == "" || strings.Contains(lower, "prod") || name == "xhan_helper" {
-		t.Fatalf("refuse non-dev MySQL database %q（L4 只允许 dev 测试库）", name)
-	}
-	return db
+	return testutil.OpenL4MySQL(t)
 }
 
 func l4Uniq() string { return fmt.Sprintf("l4pp%d", time.Now().UnixNano()) }
@@ -342,7 +316,7 @@ func TestL4MySQL_ConversationBeginPurgeAndPatchSerial(t *testing.T) {
 
 	// 串行：BeginPurge 隐藏会话 + 删消息域水位；PATCH false 在已隐藏后返回 not found；FinishPurge 硬删会话行且幂等。
 	convID, msgID := seed("1")
-	repo := NewConversationRepo(db)
+	repo := NewConversationRepo(db, NewConversationRuntime())
 	scope, found, err := repo.BeginPurge(ctx, convID)
 	if err != nil || !found || len(scope) != 1 || scope[0] != convID {
 		t.Fatalf("BeginPurge: scope=%v found=%v err=%v", scope, found, err)
@@ -378,7 +352,7 @@ func TestL4MySQL_ConversationBeginPurgeAndPatchSerial(t *testing.T) {
 
 	// 并发：BeginPurge 与 PATCH false 用两个 repo 实例（独立 extraLock）竞争，靠 DB 行锁/事务复查保一致。
 	convID2, msgID2 := seed("2")
-	repoA, repoB := NewConversationRepo(db), NewConversationRepo(db)
+	repoA, repoB := NewConversationRepo(db, NewConversationRuntime()), NewConversationRepo(db, NewConversationRuntime())
 	var wg sync.WaitGroup
 	var scope2 []string
 	var found2 bool
@@ -462,7 +436,7 @@ func TestL4MySQL_GetByIDsAnyStatusAndWindowQueries(t *testing.T) {
 	deletedID := uniq + "_del"
 	insertMsg(deletedID, "user", model.MsgStatusDeleted, "2026-01-02 03:04:05.123")
 
-	msgRepo := NewMessageRepo(db)
+	msgRepo := NewMessageRepo(db, NewConversationRuntime())
 	if err := db.Transaction(func(tx *gorm.DB) error {
 		got, err := msgRepo.GetByIDsAnyStatusTx(tx, []string{deletedID})
 		if err != nil {
@@ -576,7 +550,7 @@ func TestL4MySQL_PaginationQueryCountAndBatchUpsert(t *testing.T) {
 
 	// ListScopeRefsAfter 批量扫描：limit=5 应单页 1 条查询，结果 ID 严格递增且不含无痕。
 	atomic.StoreInt64(&queries, 0)
-	refs, err := NewConversationRepo(db).ListScopeRefsAfter(ctx, "", 5)
+	refs, err := NewConversationRepo(db, NewConversationRuntime()).ListScopeRefsAfter(ctx, "", 5)
 	if err != nil {
 		t.Fatalf("ListScopeRefsAfter: %v", err)
 	}

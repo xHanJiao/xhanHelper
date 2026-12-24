@@ -132,15 +132,16 @@ const planExitNotice = `[系统] 用户已退出计划模式（只读讨论结�
 
 // planNoticeMarker / planExitNoticeMarker — 注入检测标记（子串匹配）。
 const (
-	planNoticeMarker     = "当前处于计划模式（只读讨论状态）"
-	planExitNoticeMarker = "用户已退出计划模式（只读讨论结束）"
+	planNoticeMarker     = service.PlanNoticeMarker
+	planExitNoticeMarker = service.PlanExitNoticeMarker
 )
 
 // maxChatBodyBytes — /api/chat 请求体上限。正常消息 + 客户端工具定义远小于此，只挡超大 body。
 const maxChatBodyBytes = 4 << 20
 
 func chat(orch *agent.Orchestrator, cfg *config.Config, convRepo *service.ConversationRepo,
-	msgRepo *service.MessageRepo, agentRepo *service.AgentRepo, imageStore *service.ImageStore) gin.HandlerFunc {
+	msgRepo *service.MessageRepo, agentRepo *service.AgentRepo, imageStore *service.ImageStore,
+	runtime *service.ConversationRuntime) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxChatBodyBytes)
 		var req struct {
@@ -255,14 +256,6 @@ func chat(orch *agent.Orchestrator, cfg *config.Config, convRepo *service.Conver
 		// NormalizeConvMode 同时兜住空值与历史 strict 档（库里的旧行）——必须在下方
 		// ModeRestrictsTools 判定与 RunRequest 之前归一，否则旧严格会话会被当成不受限模式。
 		convMode := model.NormalizeConvMode(conv.Mode)
-		// 模式提示（注入当前 user 消息 XMLContext，仅 LLM 可见）：
-		//   plan 模式 → 每轮注入提示；work 模式且上一条 user 消息是计划提示 → 注入退出提示（一次）
-		modeNotice := ""
-		if convMode == model.ConvModePlan {
-			modeNotice = planModeNotice
-		} else if containsPlanNotice(c.Request.Context(), msgRepo, conv.ID) {
-			modeNotice = planExitNotice
-		}
 
 		// —— 预处理管线 ——
 		userSpecifiedAgent := req.AgentID != nil && *req.AgentID != ""
@@ -287,8 +280,32 @@ func chat(orch *agent.Orchestrator, cfg *config.Config, convRepo *service.Conver
 		if pc.ForceDeepMode {
 			req.DeepMode = true
 		}
+
+		// 会话 opLock 内先登记运行 token，再读取模式提示与历史：
+		// fork/rewind 见到活跃 token 返回 409；若先执行完则本轮读取其最新历史。
+		unlockChat := runtime.Lock(conv.ID)
+		chatLocked := true
+		defer func() {
+			if chatLocked {
+				unlockChat()
+			}
+		}()
+		stopCh := runtime.Register(conv.ID)
+		defer runtime.Unregister(conv.ID, stopCh)
+
+		// 模式提示（注入当前 user 消息 XMLContext，仅 LLM 可见）：
+		//   plan 模式 → 每轮注入提示；work 模式且上一条 user 消息是计划提示 → 注入退出提示（一次）
+		modeNotice := ""
+		if convMode == model.ConvModePlan {
+			modeNotice = planModeNotice
+		} else if containsPlanNotice(c.Request.Context(), msgRepo, conv.ID) {
+			modeNotice = planExitNotice
+		}
+
 		// 共享历史 loader：有合法 compaction → checkpoint + through 之后新消息；否则全部正常可渲染消息。
 		loaded, lerr := orch.LoadHistory(c.Request.Context(), agent.HistoryLoadInput{ConvID: conv.ID})
+		unlockChat()
+		chatLocked = false
 		if lerr != nil {
 			log.Printf("[chat] LoadHistory error: %v", lerr)
 			view.JSONError(c, 500, "加载历史消息失败")
@@ -323,11 +340,8 @@ func chat(orch *agent.Orchestrator, cfg *config.Config, convRepo *service.Conver
 			return
 		}
 
-		// 注册终止信号：显式停止接口（/api/chat/stop）通过关闭 channel 取消 ReAct 循环。
+		// 终止信号停用 channel 已在上方 opLock 内注册（/api/chat/stop 通过关闭它取消 ReAct 循环）。
 		// 使用独立于 Request.Context 的运行 ctx——网络波动（SSE 断开）不会误终止正常执行。
-		stopCh := chatStops.Register(conv.ID)
-		defer chatStops.Unregister(conv.ID, stopCh)
-
 		runCtx, cancelRun := context.WithCancel(context.Background())
 		defer cancelRun()
 		go func() {

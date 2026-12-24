@@ -27,7 +27,7 @@ func TestListConversations_ReturnsMode(t *testing.T) {
 	if err := db.AutoMigrate(&model.Conversation{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	convRepo := service.NewConversationRepo(db)
+	convRepo := service.NewConversationRepo(db, service.NewConversationRuntime())
 	ctx := t.Context()
 
 	if err := convRepo.Create(ctx, &model.Conversation{ID: "c-plan", UserID: "u1", Title: "p"}); err != nil {

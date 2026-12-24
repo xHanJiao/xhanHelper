@@ -306,6 +306,10 @@ class ChatViewModel: ObservableObject {
 
     /// 新建会话成功（空 tab 转正）时回调：(conversationId, title)
     var onConversationCreated: ((String, String?) -> Void)?
+    /// 分叉成功回调：由 ChatTabManager（macOS 新 tab）或 ContentView（iOS 切当前会话）接线。
+    var onForkedConversation: ((Conversation) -> Void)?
+    /// 消息菜单的 fork/rewind 动作进行中（防重复提交；菜单项禁用）。
+    @Published var isMessageActionBusy = false
 
     /// 会话在服务端已不存在（如无痕会话被销毁）时回调：(conversationId)。
     /// 由 ChatTabManager / ContentView 接线，用于关闭 tab、清理列表、提示用户。
@@ -1055,6 +1059,55 @@ class ChatViewModel: ObservableObject {
             errorMessage = "加载消息失败"
         }
         await refreshUsage()
+    }
+
+    // MARK: - Fork / Rewind（消息菜单动作）
+
+    /// 从某条用户消息分叉出新会话；成功后交由上层切换（不修改当前源会话状态）。
+    func forkFromMessage(_ message: Message) async {
+        guard !isTurnActive, !isCompacting, !isMessageActionBusy,
+              let cid = conversationId, !cid.isEmpty,
+              ForkRewindCore.isRealMessageID(message.id) else { return }
+        isMessageActionBusy = true
+        defer { isMessageActionBusy = false }
+        do {
+            let conv = try await apiClient.forkConversation(
+                conversationId: cid,
+                messageId: message.id,
+                title: ForkRewindCore.forkTitle(sourceTitle: conversationTitle)
+            )
+            NotificationCenter.default.post(name: .conversationListNeedsRefresh, object: nil)
+            ToastCenter.shared.show(ForkRewindCore.toastForkOK)
+            onForkedConversation?(conv)
+        } catch {
+            LogBuffer.shared.error("ChatViewModel.forkFromMessage: \(error)")
+            ToastCenter.shared.show(ToastCenter.friendlyErrorText(error, action: "分叉"))
+        }
+    }
+
+    /// 回退当前会话到某条用户消息：清理本地队列/错误/计划后重载历史并滚底，保留输入框草稿。
+    func rewindToMessage(_ message: Message) async {
+        guard !isTurnActive, !isCompacting, !isMessageActionBusy,
+              let cid = conversationId, !cid.isEmpty,
+              ForkRewindCore.isRealMessageID(message.id) else { return }
+        isMessageActionBusy = true
+        defer { isMessageActionBusy = false }
+        do {
+            _ = try await apiClient.rewindConversation(conversationId: cid, messageId: message.id)
+            clearPendingQueue()
+            errorMessage = nil
+            planGoal = ""
+            planTodo = []
+            planState = .none
+            planDismissed = false
+            await loadConversation(id: cid, title: conversationTitle ?? "新对话", mode: mode)
+            scrollToBottomRequested = true
+            NotificationCenter.default.post(name: .conversationListNeedsRefresh, object: nil)
+            ToastCenter.shared.show(ForkRewindCore.toastRewindOK)
+        } catch {
+            LogBuffer.shared.error("ChatViewModel.rewindToMessage: \(error)")
+            ToastCenter.shared.show(ToastCenter.friendlyErrorText(error, action: "回退"))
+        }
     }
 
     /// 拉取会话消耗金额（慢更新）。上下文 token 由 done 事件即时提供，这里主要补金额。

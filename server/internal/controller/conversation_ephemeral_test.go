@@ -29,7 +29,7 @@ func setupEphemeralTest(t *testing.T) (*service.ConversationRepo, func()) {
 			sqlDB.Close()
 		}
 	}
-	return service.NewConversationRepo(db), cleanup
+	return service.NewConversationRepo(db, service.NewConversationRuntime()), cleanup
 }
 
 func patchEphemeral(t *testing.T, h gin.HandlerFunc, convID, userID, body string) *httptest.ResponseRecorder {

@@ -37,6 +37,8 @@ struct ChatView: View {
     @State private var dismissKeyboardToken: UUID?
     @State private var scrollPosition = ScrollPosition(edge: .top)
     @State private var showScrollToBottom = false
+    @State private var rewindTarget: Message?
+    @State private var showRewindConfirm = false
     let agentId: String?
 
     /// 输入栏智能体选择器状态：当前选中 / 分页列表 / 加载进度
@@ -173,6 +175,15 @@ struct ChatView: View {
                 onResumePending: { viewModel.resumePendingQueue() },
                 isStreaming: viewModel.isStreaming,
                 isTurnActive: viewModel.isTurnActive,
+                isEphemeral: viewModel.isEphemeral,
+                isArchived: false,
+                isMessageActionBusy: viewModel.isMessageActionBusy,
+                isCompacting: viewModel.isCompacting,
+                onForkMessage: { msg in Task { await viewModel.forkFromMessage(msg) } },
+                onRewindMessage: { msg in
+                    rewindTarget = msg
+                    showRewindConfirm = true
+                },
                 isInitialLoading: viewModel.isInitialLoading,
                 errorMessage: viewModel.errorMessage,
                 conversationId: viewModel.conversationId,
@@ -200,6 +211,18 @@ struct ChatView: View {
                 scrollPosition: $scrollPosition,
                 showScrollToBottom: $showScrollToBottom
             )
+            .confirmationDialog(ForkRewindCore.rewindConfirmTitle, isPresented: $showRewindConfirm, titleVisibility: .visible) {
+                Button(ForkRewindCore.rewindConfirmOK, role: .destructive) {
+                    guard let target = rewindTarget else { return }
+                    rewindTarget = nil
+                    Task { await viewModel.rewindToMessage(target) }
+                }
+                Button(ForkRewindCore.rewindConfirmCancel, role: .cancel) {
+                    rewindTarget = nil
+                }
+            } message: {
+                Text(ForkRewindCore.rewindConfirmBody)
+            }
             if showScrollToBottom && !viewModel.messages.isEmpty {
                 Button {
                     withAnimation(.easeOut(duration: 0.3)) {

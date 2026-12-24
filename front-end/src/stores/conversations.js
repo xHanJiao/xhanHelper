@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { api } from '@/api/client'
 import { errorMessage } from '@/api/response'
+import { forkListEntry, forkPath, forkRequestBody, rewindPath, rewindRequestBody } from '@/utils/forkRewind'
 
 export const useConversationsStore = defineStore('conversations', () => {
   const list = ref([])
@@ -121,6 +122,18 @@ export const useConversationsStore = defineStore('conversations', () => {
     }
   }
 
+  // 从某条消息分叉：创建新会话并前插列表；错误向上抛给视图层归一 toast。
+  async function fork(conversationId, messageId, title) {
+    const res = await api.post(forkPath(conversationId), forkRequestBody(messageId, title))
+    prepend(forkListEntry(res))
+    return res
+  }
+
+  // 回退当前会话到某条消息（不改变会话列表；错误向上抛给视图层）。
+  async function rewind(conversationId, messageId) {
+    return api.post(rewindPath(conversationId), rewindRequestBody(messageId))
+  }
+
   // 已归档会话（设置页用）
   async function fetchArchived(offset = 0) {
     loading.value = true
@@ -146,6 +159,8 @@ export const useConversationsStore = defineStore('conversations', () => {
     rename,
     remove,
     togglePin,
-    fetchArchived
+    fetchArchived,
+    fork,
+    rewind
   }
 })

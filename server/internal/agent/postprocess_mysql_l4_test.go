@@ -2,44 +2,17 @@ package agent
 
 import (
 	"context"
-	"os"
-	"strings"
 	"testing"
-
-	"gorm.io/driver/mysql"
-	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
+	"xhan-helper/internal/testutil"
 )
 
 // TestL4MySQL_MigratePostProcessingV1Idempotent 在 dev MySQL 上验证启动迁移 Phase A/B/C 与二次启动幂等。
 // 仅当 XHAN_MYSQL_TEST_DSN 指向 dev 测试库、postprocess_states 为空时运行；结束后恢复旧任务行并清空该表。
 func TestL4MySQL_MigratePostProcessingV1Idempotent(t *testing.T) {
-	dsn := os.Getenv("XHAN_MYSQL_TEST_DSN")
-	if dsn == "" {
-		t.Skip("XHAN_MYSQL_TEST_DSN 未设置，跳过 L4 MySQL 迁移验证")
-	}
-	db, err := gorm.Open(mysql.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
-	if err != nil {
-		t.Fatalf("open mysql: %v", err)
-	}
-	sqlDB, err := db.DB()
-	if err != nil {
-		t.Fatalf("mysql sql.DB: %v", err)
-	}
-	if err := sqlDB.Ping(); err != nil {
-		t.Fatalf("ping mysql: %v", err)
-	}
-	var dbName string
-	if err := db.Raw("SELECT DATABASE()").Scan(&dbName).Error; err != nil {
-		t.Fatalf("select database(): %v", err)
-	}
-	lower := strings.ToLower(dbName)
-	if dbName == "" || strings.Contains(lower, "prod") || dbName == "xhan_helper" {
-		t.Fatalf("refuse non-dev MySQL database %q", dbName)
-	}
+	db := testutil.OpenL4MySQL(t)
 	ctx := context.Background()
 	if err := db.AutoMigrate(&model.PostProcessState{}); err != nil {
 		t.Fatalf("automigrate postprocess_states: %v", err)
@@ -81,9 +54,9 @@ func TestL4MySQL_MigratePostProcessingV1Idempotent(t *testing.T) {
 	}
 	t.Cleanup(restore)
 
-	convRepo := service.NewConversationRepo(db)
+	convRepo := service.NewConversationRepo(db, service.NewConversationRuntime())
 	userRepo := service.NewUserRepo(db, 0, 0)
-	msgRepo := service.NewMessageRepo(db)
+	msgRepo := service.NewMessageRepo(db, service.NewConversationRuntime())
 	memRepo := service.NewUserMemoryRepo(db)
 	taskRepo := service.NewDelayedTaskRepo(db)
 	stateRepo := service.NewPostProcessStateRepo(db)

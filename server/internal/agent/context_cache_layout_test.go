@@ -278,7 +278,7 @@ func TestResourceLayout_EndToEndBuildPersistReload(t *testing.T) {
 	if err := db.AutoMigrate(&model.Message{}, &model.Conversation{}, &model.ConversationCompaction{}); err != nil {
 		t.Fatal(err)
 	}
-	msgRepo := service.NewMessageRepo(db)
+	msgRepo := service.NewMessageRepo(db, service.NewConversationRuntime())
 	o := &Orchestrator{contextFormatter: ctxflow.NewXMLFormatter(), subMsgRepo: msgRepo}
 	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
 	req := &RunRequest{
@@ -400,7 +400,7 @@ func TestBuildResourceInjectFallbackAndPinnedDelta(t *testing.T) {
 	if err := db.AutoMigrate(&model.Message{}); err != nil {
 		t.Fatal(err)
 	}
-	msgRepo := service.NewMessageRepo(db)
+	msgRepo := service.NewMessageRepo(db, service.NewConversationRuntime())
 	now := time.Now()
 	// 历史消息 extra 已投递 m1
 	old := &model.Message{ID: "old-msg", ConversationID: "c1", UserID: "u1", Role: "tool", Content: "x", Status: model.MsgStatusNormal, CreatedAt: now.Add(-time.Hour)}
@@ -653,7 +653,7 @@ func TestSaveToolMsgWithInjectAndEventGetFlow(t *testing.T) {
 	if err := db.AutoMigrate(&model.Message{}); err != nil {
 		t.Fatal(err)
 	}
-	msgRepo := service.NewMessageRepo(db)
+	msgRepo := service.NewMessageRepo(db, service.NewConversationRuntime())
 	o := &Orchestrator{msgRepo: msgRepo, subMsgRepo: msgRepo, contextFormatter: ctxflow.NewXMLFormatter()}
 	inj := &ctxresource.Inject{V: 1, Entries: []ctxresource.InjectEntry{
 		{Kind: ctxresource.KindEvent, Reason: ctxresource.ReasonEventGet, EventID: "e1", Title: "事件", Summary: "摘要", Memories: []ctxresource.Memory{{ID: "m1", Text: "记忆"}}},
@@ -744,7 +744,7 @@ func TestCollectToolResultsNativePersistsResourceInject(t *testing.T) {
 	if err := db.AutoMigrate(&model.Message{}); err != nil {
 		t.Fatal(err)
 	}
-	msgRepo := service.NewMessageRepo(db)
+	msgRepo := service.NewMessageRepo(db, service.NewConversationRuntime())
 	o := &Orchestrator{msgRepo: msgRepo}
 	inj := &ctxresource.Inject{V: 1, Entries: []ctxresource.InjectEntry{
 		{Kind: ctxresource.KindEvent, Reason: ctxresource.ReasonEventGet, EventID: "e1", Title: "事件", Summary: "摘要", Memories: []ctxresource.Memory{{ID: "m1", Text: "记忆"}}},

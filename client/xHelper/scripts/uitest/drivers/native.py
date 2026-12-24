@@ -631,6 +631,37 @@ end tell
             raise NativeError(f"点击 {native_id} 失败：{payload.get('error')}")
         return payload
 
+    def right_click_native(self, native_id: str, surface: str | None = None) -> dict:
+        """右键元素打开上下文菜单：agent-desktop 语义 right-click 优先，Peekaboo --right 兜底。"""
+        errors: list[str] = []
+        try:
+            element = self.find_native(native_id, surface)
+            ref = element.get("ref_id")
+            if not ref:
+                raise NativeError(f"元素没有 ref_id：{element}")
+            payload = self.agent("right-click", ref)
+            if payload.get("ok"):
+                return payload
+            errors.append(f"agent-desktop：{payload.get('error')}")
+        except NativeError as exc:
+            errors.append(f"agent-desktop：{exc}")
+        try:
+            payload = self.peek_see_window()
+            data = payload.get("data") or {}
+            match = next(
+                (e for e in data.get("ui_elements") or []
+                 if str(e.get("identifier") or "") == native_id),
+                None,
+            )
+            if not match:
+                raise NativeError(f"窗口树里找不到 identifier={native_id}")
+            return self.peek_click(
+                data.get("snapshot_id", ""), match["id"], self.peek_window_id(), right=True
+            )
+        except NativeError as exc:
+            errors.append(f"Peekaboo：{exc}")
+        raise NativeError(f"右键 {native_id} 失败：" + "；".join(errors))
+
     def mouse_wheel(self, x: float, y: float, dy: int = -10) -> dict:
         """在屏幕坐标投物理滚轮（分页/长列表用；要求目标 App 在前台）。"""
         payload = self.agent(
@@ -723,12 +754,15 @@ end tell
             time.sleep(0.3)
         return False
 
-    def peek_click(self, snapshot_id: str, element_id: str, window_id: int | None = None) -> dict:
+    def peek_click(self, snapshot_id: str, element_id: str, window_id: int | None = None,
+                   right: bool = False) -> dict:
         args = [
             "click", "--on", element_id, "--snapshot", snapshot_id, "--pid", str(self.pid),
         ]
         if window_id is not None:
             args += ["--window-id", str(window_id)]
+        if right:
+            args.append("--right")
         payload = self.peek(*args, "--json")
         if not payload.get("success"):
             raise NativeError(f"Peekaboo 点击 {element_id} 失败：{payload.get('error')}")
@@ -800,13 +834,20 @@ end tell
         self.peek_click(found["snapshot_id"], found["element"]["id"])
         return True
 
-    def menu_labels(self) -> set[str]:
+    def menu_entries(self) -> list[dict]:
+        """当前菜单条目的 Peekaboo 元素（按 AX 顺序；角色随系统可能为 other/menuitem）。"""
         payload = self.peek_see_app()
-        return {
-            str(e.get("label") or e.get("title"))
-            for e in (payload.get("data") or {}).get("ui_elements") or []
-            if e.get("role") == "other" and (e.get("label") or e.get("title"))
-        }
+        return [
+            e for e in (payload.get("data") or {}).get("ui_elements") or []
+            if e.get("role") in ("other", "menuitem", "menu_item")
+            and (e.get("label") or e.get("title"))
+        ]
+
+    def menu_label_list(self) -> list[str]:
+        return [str(e.get("label") or e.get("title")) for e in self.menu_entries()]
+
+    def menu_labels(self) -> set[str]:
+        return set(self.menu_label_list())
 
     # ---------- 状态 / 前台 ----------
 

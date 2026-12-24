@@ -348,5 +348,16 @@ let package = Package(
             dependencies: ["CloudTokenStoreCore"],
             path: "Tests/CloudTokenStoreCoreTests"
         ),
+        // ForkRewindCore — Fork/Rewind 纯逻辑（标题/菜单可用性、请求路径/body、响应与 Conversation 扩展字段解码）。
+        .target(
+            name: "ForkRewindCore",
+            path: "xHelper/Shared",
+            sources: ["Models/ForkRewindCore.swift", "Models/Conversation.swift"]
+        ),
+        .testTarget(
+            name: "ForkRewindCoreTests",
+            dependencies: ["ForkRewindCore"],
+            path: "Tests/ForkRewindCoreTests"
+        ),
     ]
 )

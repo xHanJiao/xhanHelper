@@ -105,7 +105,7 @@ func TestCronRunner_StartStopsOnCanceledContext(t *testing.T) {
 	cancel()
 	cr := &CronRunner{
 		archiveAfterDays: 1, archiveInterval: time.Hour,
-		convRepo: service.NewConversationRepo(db),
+		convRepo: service.NewConversationRepo(db, service.NewConversationRuntime()),
 	}
 	done := make(chan struct{})
 	go func() {

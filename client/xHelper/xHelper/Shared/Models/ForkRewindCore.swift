@@ -1,0 +1,88 @@
+import Foundation
+
+// Fork & Rewind 纯逻辑（与 Web `utils/forkRewind.js` 同一套文案/规则；SwiftPM 单测覆盖）。
+enum ForkRewindCore {
+    static let forkSuffix = "（分叉）"
+    static let maxTitleRunes = 200
+
+    static let labelCopy = "复制内容"
+    static let labelDebug = "调试此消息"
+    static let labelFork = "从此消息分叉"
+    static let labelRewind = "回退到此消息"
+    static let rewindConfirmTitle = "回退到此消息？"
+    static let rewindConfirmBody = "将保留这条消息及之前的内容，之后的消息会被隐藏；当前会话的计划会被清空。此操作无法撤销。"
+    static let rewindConfirmOK = "回退"
+    static let rewindConfirmCancel = "取消"
+    static let toastForkOK = "已分叉到新会话"
+    static let toastRewindOK = "已回退到此消息"
+
+    /// 分叉标题：源标题为空用「新对话」；先按 (200 - 后缀字符数) 截源标题再拼后缀。
+    static func forkTitle(sourceTitle: String?) -> String {
+        let trimmed = (sourceTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let source = trimmed.isEmpty ? "新对话" : trimmed
+        let limit = maxTitleRunes - forkSuffix.count
+        return String(source.prefix(max(0, limit))) + forkSuffix
+    }
+
+    /// 临时/本地消息 ID 不可作为边界（纯数字时间戳 / local- / pending- / temp-）。
+    static func isRealMessageID(_ id: String?) -> Bool {
+        guard let raw = id?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return false }
+        if raw.allSatisfy({ $0.isNumber }) { return false }
+        return !(raw.hasPrefix("local-") || raw.hasPrefix("pending-") || raw.hasPrefix("temp-"))
+    }
+
+    struct MenuState: Equatable {
+        let showFork: Bool
+        let showRewind: Bool
+        let disabled: Bool
+    }
+
+    /// 消息菜单两项的显示/禁用（与 Web `buildMessageMenuItems` 同口径）。
+    static func menuState(
+        role: String?,
+        id: String?,
+        isHistory: Bool,
+        isEphemeral: Bool,
+        isArchived: Bool,
+        isTurnActive: Bool,
+        isCompacting: Bool,
+        isBusy: Bool
+    ) -> MenuState {
+        guard role == "user", isHistory, !isArchived, isRealMessageID(id) else {
+            return MenuState(showFork: false, showRewind: false, disabled: false)
+        }
+        let disabled = isTurnActive || isCompacting || isBusy
+        return MenuState(showFork: !isEphemeral, showRewind: true, disabled: disabled)
+    }
+
+    static func forkPath(_ conversationId: String) -> String {
+        "/api/conversations/\(conversationId)/fork"
+    }
+
+    static func rewindPath(_ conversationId: String) -> String {
+        "/api/conversations/\(conversationId)/rewind"
+    }
+
+    static func forkBody(messageId: String, title: String?) -> [String: Any] {
+        var body: [String: Any] = ["message_id": messageId]
+        if let title, !title.isEmpty { body["title"] = title }
+        return body
+    }
+
+    static func rewindBody(messageId: String) -> [String: Any] {
+        ["message_id": messageId]
+    }
+}
+
+/// POST /api/conversations/:id/rewind 响应 data。
+struct RewindResponse: Decodable, Equatable {
+    let status: String
+    let conversationId: String
+    let messageId: String
+
+    enum CodingKeys: String, CodingKey {
+        case status
+        case conversationId = "conversation_id"
+        case messageId = "message_id"
+    }
+}

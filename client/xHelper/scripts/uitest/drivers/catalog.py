@@ -26,6 +26,7 @@ GROUP_TITLES = {
     "test_resource_guard.py": "资源保护与准入",
     "test_uitestd.py": "设备队列 CLI/daemon",
     "test_images.py": "图片库",
+    "test_fork_rewind.py": "分叉与回退",
     "test_input_bar.py": "输入栏",
     "test_override_state.py": "构建残留",
     "test_journeys.py": "聊天旅程",

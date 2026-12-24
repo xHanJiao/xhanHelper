@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log"
 	"strings"
-	"sync"
 	"time"
 
 	"gorm.io/gorm"
@@ -17,24 +16,17 @@ import (
 
 // ConversationRepo — 会话数据访问
 type ConversationRepo struct {
-	db *gorm.DB
-	// extraMu 按会话 ID 串行化 Extra 的「读→改→写」。
-	// 行锁只在 MySQL 生效（SQLite 跳过），本地版跑 SQLite，需要进程内锁兜底。
-	extraMu sync.Map // convID -> *sync.Mutex
+	db            *gorm.DB
+	runtime       *ConversationRuntime
+	vectorIndexer MessageVectorIndexer
 }
 
-// NewConversationRepo 创建 ConversationRepo
-func NewConversationRepo(db *gorm.DB) *ConversationRepo {
-	return &ConversationRepo{db: db}
-}
-
-func (r *ConversationRepo) extraLock(convID string) func() {
-	// shortcut: convID 锁条目永不回收，个人尺度（几千会话）可忽略；
-	// 会话量级上去后换引用计数的 keyed mutex。
-	v, _ := r.extraMu.LoadOrStore(convID, &sync.Mutex{})
-	m := v.(*sync.Mutex)
-	m.Lock()
-	return m.Unlock
+// NewConversationRepo 创建 ConversationRepo（runtime 必需：唯一实例由装配层注入）。
+func NewConversationRepo(db *gorm.DB, runtime *ConversationRuntime) *ConversationRepo {
+	if runtime == nil {
+		panic("conversation_repo: runtime is required (wiring bug)")
+	}
+	return &ConversationRepo{db: db, runtime: runtime}
 }
 
 // DB 暴露底层 gorm.DB
@@ -203,7 +195,7 @@ func (r *ConversationRepo) ListScopeIDs(ctx context.Context, convID string) ([]s
 // found=false 表示会话不存在或已切回普通会话（幂等 no-op，不隐藏/不删副表）。
 // 返回被纳入销毁的会话 ID（自身+子会话），供调用方清理内存向量。
 func (r *ConversationRepo) BeginPurge(ctx context.Context, convID string) (scope []string, found bool, err error) {
-	unlock := r.extraLock(convID)
+	unlock := r.runtime.Lock(convID)
 	defer unlock()
 	err = retryOnSQLiteBusy(ctx, func() error {
 		found = false
@@ -310,6 +302,8 @@ func (r *ConversationRepo) FinishPurge(ctx context.Context, scope []string) erro
 	if len(scope) == 0 {
 		return nil
 	}
+	unlock := r.runtime.LockIDs(scope)
+	defer unlock()
 	return retryOnSQLiteBusy(ctx, func() error {
 		return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 			// 产物随会话一起物理删（一条按 conversation 的批删，不逐条）。
@@ -392,7 +386,7 @@ func (r *ConversationRepo) SaveExtra(ctx context.Context, convID string, extra *
 // 读-改-写在单事务内完成，避免并发写入覆盖其它字段（对齐 mergeMsgExtra 的单字段合并语义）。
 // fn 内只改自己关心的字段，其它字段原样保留。
 func (r *ConversationRepo) UpdateExtraField(ctx context.Context, convID string, fn func(extra *model.ConversationExtra)) error {
-	unlock := r.extraLock(convID)
+	unlock := r.runtime.Lock(convID)
 	defer unlock()
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var c model.Conversation
@@ -467,9 +461,19 @@ func (r *ConversationRepo) ListSubConversations(ctx context.Context, limit, offs
 // 保证「已销毁/隐藏的会话不会被 PATCH 复活」以及「PATCH false 与 BeginPurge 竞争时要么普通会话存活且水位保留、
 // 要么已销毁」两条结果之一。会话不存在或已隐藏返回 gorm.ErrRecordNotFound。
 func (r *ConversationRepo) UpdateEphemeral(ctx context.Context, convID string, ephemeral bool) error {
-	unlock := r.extraLock(convID)
+	unlock := r.runtime.Lock(convID)
 	defer unlock()
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// 被 fork 过的源禁止切无痕（含已归档源与归档的直接 fork 子会话，否则子会话引用会悬空）。
+		if ephemeral {
+			var forkChildren int64
+			if err := tx.Model(&model.Conversation{}).Where("forked_from_conv_id = ?", convID).Count(&forkChildren).Error; err != nil {
+				return fmt.Errorf("check fork children: %w", err)
+			}
+			if forkChildren > 0 {
+				return ErrHasForkChildren
+			}
+		}
 		var c model.Conversation
 		if err := lockRows(tx).Where("id = ? AND is_deleted = ?", convID, false).First(&c).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {

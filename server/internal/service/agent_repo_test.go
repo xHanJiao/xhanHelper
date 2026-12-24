@@ -30,7 +30,7 @@ func setupAgentRepo(t *testing.T) (*AgentRepo, *ConversationRepo, func()) {
 		}
 		os.RemoveAll(tmpDir)
 	}
-	return NewAgentRepo(db), NewConversationRepo(db), cleanup
+	return NewAgentRepo(db), NewConversationRepo(db, NewConversationRuntime()), cleanup
 }
 
 func ptrStr(s string) *string { return &s }

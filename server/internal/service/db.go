@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"gorm.io/driver/mysql"
@@ -75,6 +76,17 @@ func VacuumIfFreeBytesAbove(db *gorm.DB, thresholdBytes int64) (bool, error) {
 		return false, fmt.Errorf("vacuum: %w", err)
 	}
 	return true, nil
+}
+
+// isSQLiteBusyError 判断是否 SQLite 写锁竞争（busy_timeout 不会重试快照升级失败）。
+func isSQLiteBusyError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "database is locked") ||
+		strings.Contains(msg, "database table is locked") ||
+		strings.Contains(msg, "sqlite_busy")
 }
 
 // sqliteBusyRetryAttempts — SQLite 快照升级失败（SQLITE_BUSY）有限重试上限。

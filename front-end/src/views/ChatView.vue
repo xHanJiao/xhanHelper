@@ -79,6 +79,7 @@ import { api } from '@/api/client'
 import { errorMessage } from '@/api/response'
 import {
   NButton,
+  NModal,
   NTooltip,
   useMessage
 } from 'naive-ui'
@@ -92,6 +93,18 @@ import { readPttHintSeen, setPttHintSeen } from '@/utils/voicePref'
 import { shouldDrainQueue } from '@/utils/promptQueue'
 import { peekUnsentDraft, saveUnsentDraft, takeUnsentDraft } from '@/utils/unsentDraft'
 import { markGeneratingAsError } from '@/utils/imageCards'
+import {
+  REWIND_CONFIRM_BODY,
+  REWIND_CONFIRM_CANCEL,
+  REWIND_CONFIRM_OK,
+  REWIND_CONFIRM_TITLE,
+  TOAST_FORK_OK,
+  TOAST_REWIND_OK,
+  createComposerStash,
+  chatPath,
+  forkTitle,
+  restoreComposerStash
+} from '@/utils/forkRewind'
 import { useAuthStore } from '@/stores/auth'
 import { bootReady } from '@/boot'
 
@@ -565,6 +578,9 @@ async function handleSelectAgent(agentId) {
   }
 }
 
+const currentConversation = computed(() => convs.list.find(c => c.id === chat.conversationId) || null)
+const currentIsEphemeral = computed(() => currentConversation.value?.ephemeral === true)
+
 const currentAgentName = computed(() => {
   const conv = convs.list.find(c => c.id === chat.conversationId)
   return conv?.agent_name || chat.agentName || ''
@@ -896,6 +912,7 @@ watch(() => route.params.id, async (newId) => {
     chat.needsRefetch = false
     await loadHistory(newId)
     if (seq !== routeSeq) return
+    restoreStashedComposer(newId)
 
     // ② 等 DOM 渲染完新消息后，把滚动条直接定位到底部（最新消息处）
     stickToBottom = true
@@ -1149,6 +1166,96 @@ async function drainQueue() {
 function clearPendingWithNotice() {
   const n = chat.clearPendingSends()
   if (n) nMessage.info(`已清空 ${n} 条排队消息`)
+}
+
+// —— Fork / Rewind ——
+const messageActionBusy = ref(false)
+const showRewindConfirm = ref(false)
+const rewindTarget = ref(null)
+// 分叉离开源会话时暂存源会话未发内容；回到源会话时恢复（新会话保持空输入）。
+const stashedComposer = new Map()
+
+function stashComposer(convId) {
+  if (!convId) return
+  const stash = createComposerStash({
+    text: inputValue.value,
+    images: draftImages.value,
+    pendingSends: chat.pendingSends,
+    queuePaused: chat.queuePaused
+  })
+  if (stash) stashedComposer.set(convId, stash)
+}
+
+function restoreStashedComposer(convId) {
+  const st = restoreComposerStash(stashedComposer.get(convId))
+  if (!st) return
+  stashedComposer.delete(convId)
+  inputValue.value = st.text
+  draftImages.value = st.images
+  if (st.pendingSends.length) {
+    chat.pendingSends = st.pendingSends
+    chat.queuePaused = st.queuePaused
+  }
+}
+
+async function handleForkMessage(message) {
+  if (messageActionBusy.value || chat.isStreaming || !message?.id) return
+  const convId = chat.conversationId
+  if (!convId) return
+  const conv = convs.list.find(c => c.id === convId)
+  if (conv?.ephemeral) return
+  messageActionBusy.value = true
+  try {
+    const newConv = await convs.fork(convId, message.id, forkTitle(conv?.title || ''))
+    stashComposer(convId)
+    inputValue.value = ''
+    draftImages.value = []
+    nMessage.success(TOAST_FORK_OK)
+    await router.push(chatPath(newConv.id))
+  } catch (e) {
+    console.error('Fork conversation failed', e)
+    nMessage.error(errorMessage(e, '分叉失败，请稍后重试'))
+  } finally {
+    messageActionBusy.value = false
+  }
+}
+
+function handleRewindMessage(message) {
+  if (messageActionBusy.value || chat.isStreaming || !message?.id || !chat.conversationId) return
+  rewindTarget.value = message
+  showRewindConfirm.value = true
+}
+
+function cancelRewindConfirm() {
+  showRewindConfirm.value = false
+  rewindTarget.value = null
+}
+
+async function confirmRewind() {
+  const target = rewindTarget.value
+  const convId = chat.conversationId
+  showRewindConfirm.value = false
+  if (!target || !convId || messageActionBusy.value) {
+    rewindTarget.value = null
+    return
+  }
+  messageActionBusy.value = true
+  try {
+    await convs.rewind(convId, target.id)
+    chat.resetAfterRewind()
+    stickToBottom = true
+    lastScrollTop = 0
+    const ok = await loadHistory(convId)
+    await nextTick()
+    requestAnimationFrame(() => pinToBottom())
+    if (ok) nMessage.success(TOAST_REWIND_OK)
+  } catch (e) {
+    console.error('Rewind conversation failed', e)
+    nMessage.error(errorMessage(e, '回退失败，请稍后重试'))
+  } finally {
+    messageActionBusy.value = false
+    rewindTarget.value = null
+  }
 }
 
 function resumePending() {
@@ -1715,13 +1822,21 @@ function handleContainerClick(e) {
           :key="msg.id"
           :message="msg"
           :is-history="true"
+          :is-ephemeral="currentIsEphemeral"
+          :is-streaming="chat.isStreaming"
+          :action-busy="messageActionBusy"
           :speech="!chat.streamingMessage && voiceSpeech && msg.id === lastAssistantId ? voiceSpeech : null"
+          @fork-message="handleForkMessage"
+          @rewind-message="handleRewindMessage"
         />
         <div style="position: relative;">
           <div v-if="chat.streamingMessage">
             <MessageBubble
               :message="chat.streamingMessage"
               :is-history="false"
+              :is-ephemeral="currentIsEphemeral"
+              :is-streaming="chat.isStreaming"
+              :action-busy="messageActionBusy"
               :speech="voiceSpeech"
             />
           </div>
@@ -2108,6 +2223,24 @@ function handleContainerClick(e) {
         发消息
       </button>
     </div>
+
+    <NModal
+      v-model:show="showRewindConfirm"
+      preset="card"
+      :title="REWIND_CONFIRM_TITLE"
+      :bordered="false"
+      style="width: min(440px, 92vw);"
+      @mask-click="cancelRewindConfirm"
+      @close="cancelRewindConfirm"
+    >
+      <div style="line-height: 1.7; color: var(--color-text); font-size: 14px;">{{ REWIND_CONFIRM_BODY }}</div>
+      <template #footer>
+        <div style="display: flex; justify-content: flex-end; gap: 8px;">
+          <NButton size="small" @click="cancelRewindConfirm">{{ REWIND_CONFIRM_CANCEL }}</NButton>
+          <NButton size="small" type="error" :loading="messageActionBusy" @click="confirmRewind">{{ REWIND_CONFIRM_OK }}</NButton>
+        </div>
+      </template>
+    </NModal>
   </div>
 </template>
 

@@ -173,7 +173,7 @@ func TestUnifiedSearchCoverage_KeywordEdges(t *testing.T) {
 		t.Fatalf("事件降级应留痕, got:\n%s", logs.String())
 	}
 
-	closedMsg := NewUnifiedSearchTool(nil, nil, service.NewMessageRepo(closedUnifiedDB(t)),
+	closedMsg := NewUnifiedSearchTool(nil, nil, service.NewMessageRepo(closedUnifiedDB(t), service.NewConversationRuntime()),
 		repos.mem, repos.note, repos.summary, repos.event)
 	logs.Reset()
 	res = closedMsg.Execute(ec, "keyword_search", mustMarshal(t, map[string]any{
@@ -262,7 +262,7 @@ func TestUnifiedSearchCoverage_HistoryFallbackError(t *testing.T) {
 			}
 		}
 	})
-	tool := NewUnifiedSearchTool(nil, nil, service.NewMessageRepo(db), nil, nil, nil, nil)
+	tool := NewUnifiedSearchTool(nil, nil, service.NewMessageRepo(db, service.NewConversationRuntime()), nil, nil, nil, nil)
 	logs := captureUnifiedLog(t)
 	pkts, days, err := tool.searchHistoryByKeyword(unifiedTestCtx(), []string{"x"}, 5)
 	if err == nil || len(pkts) != 0 {

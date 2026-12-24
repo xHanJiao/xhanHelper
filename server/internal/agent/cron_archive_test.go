@@ -27,7 +27,7 @@ func setupTestConversationRepo(t *testing.T) (*service.ConversationRepo, *gorm.D
 			sqlDB.Close()
 		}
 	}
-	return service.NewConversationRepo(db), db, cleanup
+	return service.NewConversationRepo(db, service.NewConversationRuntime()), db, cleanup
 }
 
 func TestArchiveStale_DisabledIsNoop(t *testing.T) {

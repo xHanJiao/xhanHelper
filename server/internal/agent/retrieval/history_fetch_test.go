@@ -31,7 +31,7 @@ func setupHistorySource(t *testing.T) *historyFixture {
 	if err := db.AutoMigrate(&model.Message{}, &model.Embedding{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	msgRepo := service.NewMessageRepo(db)
+	msgRepo := service.NewMessageRepo(db, service.NewConversationRuntime())
 	embRepo := service.NewEmbeddingRepo(db)
 	mock := &mockVectorStore{}
 	return &historyFixture{
@@ -217,10 +217,17 @@ func TestHistorySource_WarmupLoadsPersistedVectors(t *testing.T) {
 		t.Fatalf("seed embeddings: %v", err)
 	}
 
+	// 归属查询需要消息存在：m1 存在、m3 存在但向量损坏；m2 无消息（其 embedding 为 nil）。
+	f.seedMessage(t, model.Message{ID: "m1", ConversationID: "c1", UserID: "u1", Role: "user", Content: "x"})
+	f.seedMessage(t, model.Message{ID: "m3", ConversationID: "c1", UserID: "u1", Role: "user", Content: "x"})
+
 	// retentionDays=0 → ListByType 路径。
 	f.src.Warmup(ctx, nil)
 	if len(f.mock.upserts) != 1 || f.mock.upserts[0] != model.VectorPrefixMessage+"m1" {
-		t.Fatalf("warmup should load only the valid embedding, got %+v", f.mock.upserts)
+		t.Fatalf("warmup should load only the valid embedding, got %+v", f.mock.metas)
+	}
+	if f.mock.metas[0]["conv_id"] != "c1" {
+		t.Fatalf("warmup must attach conv_id metadata, got %+v", f.mock.metas[0])
 	}
 
 	// retentionDays>0 → ListByTypeSince 路径。

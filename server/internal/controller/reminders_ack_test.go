@@ -22,9 +22,9 @@ import (
 func TestAckReminder_WritesIntoSourceConversation(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	db := openReminderTestDB(t)
-	convRepo := service.NewConversationRepo(db)
+	convRepo := service.NewConversationRepo(db, service.NewConversationRuntime())
 	reminderRepo := service.NewReminderRepo(db)
-	msgRepo := service.NewMessageRepo(db)
+	msgRepo := service.NewMessageRepo(db, service.NewConversationRuntime())
 	h := NewReminderHandler(reminderRepo, convRepo, msgRepo)
 	ctx := t.Context()
 
@@ -60,8 +60,8 @@ func TestAckReminder_WritesIntoSourceConversation(t *testing.T) {
 func TestAckReminder_NoSourceConversationDoesNotCreateOne(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	db := openReminderTestDB(t)
-	convRepo := service.NewConversationRepo(db)
-	h := NewReminderHandler(service.NewReminderRepo(db), convRepo, service.NewMessageRepo(db))
+	convRepo := service.NewConversationRepo(db, service.NewConversationRuntime())
+	h := NewReminderHandler(service.NewReminderRepo(db), convRepo, service.NewMessageRepo(db, service.NewConversationRuntime()))
 
 	// 秘书 / 反思自动生成的提醒：没有来源会话
 	seedReminder(t, db, &model.Reminder{
@@ -118,14 +118,14 @@ func TestAckReminder_RejectsUnusableConversations(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			db := openReminderTestDB(t)
-			convRepo := service.NewConversationRepo(db)
+			convRepo := service.NewConversationRepo(db, service.NewConversationRuntime())
 			if err := convRepo.Create(t.Context(), &model.Conversation{ID: "c-src", UserID: "u1", Title: "来源"}); err != nil {
 				t.Fatalf("create parent conv: %v", err)
 			}
 			if err := convRepo.Create(t.Context(), tc.conv); err != nil {
 				t.Fatalf("create conv: %v", err)
 			}
-			h := NewReminderHandler(service.NewReminderRepo(db), convRepo, service.NewMessageRepo(db))
+			h := NewReminderHandler(service.NewReminderRepo(db), convRepo, service.NewMessageRepo(db, service.NewConversationRuntime()))
 			seedReminder(t, db, &model.Reminder{
 				ID: "r1", UserID: "u1", ConversationID: tc.conv.ID,
 				Content: "交房租", TriggerMessage: "该交房租了", Status: model.ReminderStatusPending,
@@ -150,8 +150,8 @@ func TestAckReminder_RejectsUnusableConversations(t *testing.T) {
 func TestAckReminder_RepeatTapIsIdempotent(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	db := openReminderTestDB(t)
-	convRepo := service.NewConversationRepo(db)
-	h := NewReminderHandler(service.NewReminderRepo(db), convRepo, service.NewMessageRepo(db))
+	convRepo := service.NewConversationRepo(db, service.NewConversationRuntime())
+	h := NewReminderHandler(service.NewReminderRepo(db), convRepo, service.NewMessageRepo(db, service.NewConversationRuntime()))
 	if err := convRepo.Create(t.Context(), &model.Conversation{ID: "c-src", UserID: "u1", Title: "来源"}); err != nil {
 		t.Fatalf("create conv: %v", err)
 	}

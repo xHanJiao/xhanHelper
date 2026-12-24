@@ -7,9 +7,8 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/google/uuid"
-
 	"xhan-helper/internal/agent"
+	"xhan-helper/internal/idgen"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 	"xhan-helper/internal/view"
@@ -90,7 +89,7 @@ func (h *ReminderHandler) AckReminder(c *gin.Context) {
 	conv := ackTargetConversation(c.Request.Context(), h, userID, rem.ConversationID)
 	if conv != nil {
 		msg := &model.Message{
-			ID:             uuid.New().String(),
+			ID:             idgen.NewMessageID(),
 			ConversationID: conv.ID,
 			UserID:         userID,
 			Role:           "assistant",

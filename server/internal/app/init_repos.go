@@ -9,7 +9,8 @@ import (
 
 // Repos 聚合全部 DB 级别的 repo，按需传入下游
 type Repos struct {
-	DB                      *gorm.DB // 底层连接（VACUUM 等运维操作用）
+	DB                      *gorm.DB                     // 底层连接（VACUUM 等运维操作用）
+	Runtime                 *service.ConversationRuntime // 全局唯一会话运行时协调器（opLock + chat 活跃登记）
 	User                    *service.UserRepo
 	Conversation            *service.ConversationRepo
 	Message                 *service.MessageRepo
@@ -49,11 +50,13 @@ type Repos struct {
 // InitRepos 创建所有 repo 实例
 func InitRepos(cfg *config.Config, db *gorm.DB) *Repos {
 	docRepo := service.NewDocumentRepo(db)
-	msgRepo := service.NewMessageRepo(db)
+	runtime := service.NewConversationRuntime()
+	msgRepo := service.NewMessageRepo(db, runtime)
 	return &Repos{
 		DB:                      db,
+		Runtime:                 runtime,
 		User:                    service.NewUserRepo(db, cfg.Server.TokenTTLMinutes, cfg.Server.MaxTokensPerUser),
-		Conversation:            service.NewConversationRepo(db),
+		Conversation:            service.NewConversationRepo(db, runtime),
 		Message:                 msgRepo,
 		Artifact:                service.NewArtifactRepo(db),
 		Bill:                    service.NewBillRepo(db),
@@ -84,7 +87,7 @@ func InitRepos(cfg *config.Config, db *gorm.DB) *Repos {
 		SearchUsage:             service.NewSearchUsageRepo(db),
 		ImageRef:                service.NewImageRefRepo(db),
 		RawContent:              service.NewRawContentRepo(db),
-		Compaction:              service.NewConversationCompactionRepo(db),
+		Compaction:              service.NewConversationCompactionRepo(db, runtime),
 		PostProcessState:        service.NewPostProcessStateRepo(db),
 	}
 }

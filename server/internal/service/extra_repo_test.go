@@ -103,7 +103,7 @@ func TestAgentRepo_CRUD(t *testing.T) {
 		t.Fatalf("Update 后 = %+v", got)
 	}
 
-	convRepo := NewConversationRepo(db)
+	convRepo := NewConversationRepo(db, NewConversationRuntime())
 	noAgent := &model.Conversation{ID: "c1", UserID: "u1"}
 	withAgent := &model.Conversation{ID: "c2", UserID: "u1", AgentID: &agent.ID}
 	for _, c := range []*model.Conversation{noAgent, withAgent} {
@@ -193,7 +193,7 @@ func TestBillRepo_Extra(t *testing.T) {
 
 func TestConversationRepo_Extra(t *testing.T) {
 	db := newSvcTestDB(t, &model.Conversation{})
-	repo := NewConversationRepo(db)
+	repo := NewConversationRepo(db, NewConversationRuntime())
 	ctx := context.Background()
 	agentID := "a1"
 	rows := []model.Conversation{
@@ -277,7 +277,7 @@ func TestConversationRepo_Extra(t *testing.T) {
 
 func TestConversationRepo_CountActiveError(t *testing.T) {
 	db := newSvcTestDB(t, &model.Conversation{})
-	repo := NewConversationRepo(db)
+	repo := NewConversationRepo(db, NewConversationRuntime())
 	sqlDB, err := db.DB()
 	if err != nil {
 		t.Fatal(err)

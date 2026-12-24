@@ -23,8 +23,8 @@ func setupHistoryLoader(t *testing.T) (*Orchestrator, *service.MessageRepo, *ser
 	if err := db.AutoMigrate(&model.Conversation{}, &model.Message{}, &model.ConversationCompaction{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	msgRepo := service.NewMessageRepo(db)
-	compRepo := service.NewConversationCompactionRepo(db)
+	msgRepo := service.NewMessageRepo(db, service.NewConversationRuntime())
+	compRepo := service.NewConversationCompactionRepo(db, service.NewConversationRuntime())
 	return &Orchestrator{subMsgRepo: msgRepo, compRepo: compRepo}, msgRepo, compRepo, db
 }
 
@@ -289,7 +289,7 @@ func TestHistoryLoader_EdgeAndErrorPaths(t *testing.T) {
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
-	o2 := &Orchestrator{subMsgRepo: service.NewMessageRepo(db2), compRepo: service.NewConversationCompactionRepo(db2)}
+	o2 := &Orchestrator{subMsgRepo: service.NewMessageRepo(db2, service.NewConversationRuntime()), compRepo: service.NewConversationCompactionRepo(db2, service.NewConversationRuntime())}
 	if _, err := o2.LoadHistory(ctx, HistoryLoadInput{ConvID: "c-x"}); err == nil || !strings.Contains(err.Error(), "load compaction through messages") {
 		t.Fatalf("missing messages table should surface through-message load error: %v", err)
 	}
@@ -301,8 +301,8 @@ func TestHistoryLoader_EdgeAndErrorPaths(t *testing.T) {
 	if err := dbLimit.AutoMigrate(&model.Conversation{}, &model.Message{}, &model.ConversationCompaction{}); err != nil {
 		t.Fatal(err)
 	}
-	msgRepoL := service.NewMessageRepo(dbLimit)
-	compRepoL := service.NewConversationCompactionRepo(dbLimit)
+	msgRepoL := service.NewMessageRepo(dbLimit, service.NewConversationRuntime())
+	compRepoL := service.NewConversationCompactionRepo(dbLimit, service.NewConversationRuntime())
 	seedMsg(t, msgRepoL, model.Message{ID: "m1", ConversationID: "c-limit", Role: "user", Content: "target q", CreatedAt: t0})
 	seedMsg(t, msgRepoL, model.Message{ID: "m2", ConversationID: "c-limit", Role: "assistant", Content: "target a", CreatedAt: t0.Add(time.Second)})
 	if err := compRepoL.Create(ctx, &model.ConversationCompaction{
@@ -352,7 +352,7 @@ func TestHistoryLoader_EdgeAndErrorPaths(t *testing.T) {
 	if err := dbErr.AutoMigrate(&model.Message{}); err != nil {
 		t.Fatal(err)
 	}
-	oErr := &Orchestrator{subMsgRepo: service.NewMessageRepo(dbErr), compRepo: service.NewConversationCompactionRepo(dbErr)}
+	oErr := &Orchestrator{subMsgRepo: service.NewMessageRepo(dbErr, service.NewConversationRuntime()), compRepo: service.NewConversationCompactionRepo(dbErr, service.NewConversationRuntime())}
 	if _, err := oErr.LoadHistory(ctx, HistoryLoadInput{ConvID: "c-err"}); err == nil || !strings.Contains(err.Error(), "load valid compaction") {
 		t.Fatalf("compactions table missing should surface list error: %v", err)
 	}

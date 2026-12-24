@@ -8,6 +8,7 @@ import (
 	"xhan-helper/internal/config"
 	"xhan-helper/internal/llm"
 	"xhan-helper/internal/model"
+	"xhan-helper/internal/service"
 )
 
 // SimpleUserContent 生成历史 user 消息的简化内容：原文 + 时间戳（资源区方案）。
@@ -70,7 +71,8 @@ func buildMessagesForFlash(history []model.Message, useNativeFC bool, replayFroz
 			}
 		} else {
 			content := m.Content
-			if m.Role == "user" && m.XMLContext != nil && *m.XMLContext != "" {
+			hasXML := m.XMLContext != nil && *m.XMLContext != ""
+			if m.Role == "user" && hasXML {
 				if !replayFrozen {
 					content = SimpleUserContent(&m)
 				} else {
@@ -87,6 +89,9 @@ func buildMessagesForFlash(history []model.Message, useNativeFC bool, replayFroz
 						content = SimpleUserContent(&m)
 					}
 				}
+			} else if m.Role == "user" && service.GetForkLegacyReplay(&m) {
+				// fork 复制的 legacy user 消息已裁掉 XML 并写入显式标记：回退 SimpleUserContent 重放。
+				content = SimpleUserContent(&m)
 			}
 			msg := llm.Message{ID: m.ID, Role: m.Role, Content: content}
 			if m.Role == "user" {

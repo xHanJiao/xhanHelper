@@ -164,7 +164,7 @@ func TestProfileConsolidatorPanicsOnMissingDeps(t *testing.T) {
 		return &ProfileConsolidatorConfig{
 			Client: &syncMockLLM{}, FactRepo: service.NewUserProfileFactRepo(db),
 			EventRepo: service.NewEventRepo(db), MemRepo: service.NewUserMemoryRepo(db),
-			ConvRepo: service.NewConversationRepo(db), UserRepo: service.NewUserRepo(db, 60, 8),
+			ConvRepo: service.NewConversationRepo(db, service.NewConversationRuntime()), UserRepo: service.NewUserRepo(db, 60, 8),
 			StateRepo: service.NewProfileRewriteStateRepo(db),
 		}
 	}

@@ -179,6 +179,12 @@ func listConversations(convRepo *service.ConversationRepo, agentRepo *service.Ag
 			if conv.AgentID != nil && *conv.AgentID != "" {
 				m["agent_name"] = agentNames[*conv.AgentID]
 			}
+			if conv.ForkedFromConvID != nil && *conv.ForkedFromConvID != "" {
+				m["forked_from_conversation_id"] = *conv.ForkedFromConvID
+			}
+			if conv.ForkedFromMsgID != nil && *conv.ForkedFromMsgID != "" {
+				m["forked_from_message_id"] = *conv.ForkedFromMsgID
+			}
 			// 解析无痕标记
 			if conv.Extra != "" {
 				var extra model.ConversationExtra
@@ -307,20 +313,21 @@ func renameConversation(convRepo *service.ConversationRepo, agentRepo *service.A
 }
 
 // stopChat 显式终止运行中的 chat（ReAct 循环）。
-// 通过关闭 chatStops 注册的 channel 传播终止信号；需会话归属校验。
-func stopChat(convRepo *service.ConversationRepo) gin.HandlerFunc {
+// 通过 ConversationRuntime.Stop 关闭该会话全部活跃 token；需会话归属校验。
+func stopChat(convRepo *service.ConversationRepo, runtime *service.ConversationRuntime) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var req struct {
 			ConversationID string `json:"conversation_id"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil || req.ConversationID == "" {
+			log.Printf("[chat] stop invalid request: %v", err)
 			view.JSONError(c, 400, "conversation_id is required")
 			return
 		}
 		if _, ok := requireConversationOwner(c, convRepo, req.ConversationID); !ok {
 			return
 		}
-		if chatStops.Stop(req.ConversationID) {
+		if runtime.Stop(req.ConversationID) {
 			log.Printf("[chat] stop signal sent: conv=%s", req.ConversationID)
 			view.JSONOK(c, gin.H{"stopped": true})
 			return
@@ -435,6 +442,10 @@ func updateConversationEphemeral(convRepo *service.ConversationRepo,
 		}
 		if err := convRepo.UpdateEphemeral(c.Request.Context(), convID, req.Ephemeral); err != nil {
 			log.Printf("[conv] UpdateEphemeral error: id=%s err=%v", convID, err)
+			if errors.Is(err, service.ErrHasForkChildren) {
+				view.JSONError(c, 409, "该会话已有分叉，不能切换为无痕")
+				return
+			}
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				view.JSONError(c, 404, "conversation not found")
 				return

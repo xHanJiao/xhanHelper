@@ -113,6 +113,7 @@ type PostProcessRunner struct {
 	stateRepo *service.PostProcessStateRepo
 	registry  *PostProcessRegistry
 	purge     EphemeralPurger
+	runtime   *service.ConversationRuntime
 }
 
 // PostProcessRunnerConfig — PostProcessRunner 依赖配置（必需依赖为 nil 时 panic）。
@@ -121,11 +122,12 @@ type PostProcessRunnerConfig struct {
 	StateRepo *service.PostProcessStateRepo
 	Registry  *PostProcessRegistry
 	Purge     EphemeralPurger
+	Runtime   *service.ConversationRuntime
 }
 
 // NewPostProcessRunner 创建执行器。
 func NewPostProcessRunner(cfg *PostProcessRunnerConfig) *PostProcessRunner {
-	if cfg == nil || cfg.ConvRepo == nil || cfg.StateRepo == nil || cfg.Registry == nil || cfg.Purge == nil {
+	if cfg == nil || cfg.ConvRepo == nil || cfg.StateRepo == nil || cfg.Registry == nil || cfg.Purge == nil || cfg.Runtime == nil {
 		panic("postprocess: nil dependency (wiring bug)")
 	}
 	return &PostProcessRunner{
@@ -133,6 +135,7 @@ func NewPostProcessRunner(cfg *PostProcessRunnerConfig) *PostProcessRunner {
 		stateRepo: cfg.StateRepo,
 		registry:  cfg.Registry,
 		purge:     cfg.Purge,
+		runtime:   cfg.Runtime,
 	}
 }
 
@@ -174,14 +177,10 @@ func (r *PostProcessRunner) ProcessConversationIdle(ctx context.Context, convID,
 		} else {
 			scope.ID = convID
 		}
-		st, gerr := r.stateRepo.Get(ctx, c.Name(), string(scope.Type), scope.ID)
+		snapshot, cursor, gerr := r.readStateSnapshot(ctx, c.Name(), scope)
 		if gerr != nil {
-			errs = append(errs, fmt.Errorf("%s get state: %w", c.Name(), gerr))
+			errs = append(errs, fmt.Errorf("%s %w", c.Name(), gerr))
 			continue
-		}
-		cursor := ""
-		if st != nil {
-			cursor = st.Cursor
 		}
 		next, runErr := c.Run(ctx, PostProcessRun{
 			Scope:         scope,
@@ -191,17 +190,68 @@ func (r *PostProcessRunner) ProcessConversationIdle(ctx context.Context, convID,
 		})
 		now := time.Now()
 		if runErr != nil {
-			if serr := r.stateRepo.SaveError(ctx, c.Name(), string(scope.Type), scope.ID, runErr.Error(), now); serr != nil {
+			saved, serr := r.saveErrorCAS(ctx, c.Name(), scope, snapshot, runErr.Error(), now)
+			if serr != nil {
 				errs = append(errs, fmt.Errorf("%s save error: %w", c.Name(), serr))
+				errs = append(errs, fmt.Errorf("%s: %w", c.Name(), runErr))
+				continue
 			}
-			errs = append(errs, fmt.Errorf("%s: %w", c.Name(), runErr))
+			if saved {
+				errs = append(errs, fmt.Errorf("%s: %w", c.Name(), runErr))
+			} else {
+				log.Printf("[postprocess] %s save error no-op: state changed during run (conv=%s scope=%s/%s) err=%v",
+					c.Name(), convID, scope.Type, scope.ID, runErr)
+			}
 			continue
 		}
-		if serr := r.stateRepo.SaveSuccess(ctx, c.Name(), string(scope.Type), scope.ID, next, now); serr != nil {
+		saved, serr := r.saveSuccessCAS(ctx, c.Name(), scope, snapshot, next, now)
+		if serr != nil {
 			errs = append(errs, fmt.Errorf("%s save success: %w", c.Name(), serr))
+			continue
+		}
+		if !saved {
+			log.Printf("[postprocess] %s save success no-op: state changed during run (conv=%s scope=%s/%s)",
+				c.Name(), convID, scope.Type, scope.ID)
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// readStateSnapshot 在 opLock 内读取 consumer 水位快照（conversation-scope 持会话锁）。
+func (r *PostProcessRunner) readStateSnapshot(ctx context.Context, consumer string, scope PostProcessScope) (service.PostProcessStateSnapshot, string, error) {
+	unlock := func() {}
+	if scope.Type == ScopeConversation {
+		unlock = r.runtime.Lock(scope.ID)
+	}
+	st, err := r.stateRepo.Get(ctx, consumer, string(scope.Type), scope.ID)
+	unlock()
+	if err != nil {
+		return service.PostProcessStateSnapshot{}, "", fmt.Errorf("get state: %w", err)
+	}
+	if st == nil {
+		return service.PostProcessStateSnapshot{Exists: false}, "", nil
+	}
+	return service.PostProcessStateSnapshot{Exists: true, Revision: st.Revision}, st.Cursor, nil
+}
+
+// saveSuccessCAS 在 opLock 内按 revision CAS 保存成功水位；返回 false = no-op（状态已被并发修改）。
+func (r *PostProcessRunner) saveSuccessCAS(ctx context.Context, consumer string, scope PostProcessScope, snapshot service.PostProcessStateSnapshot, nextCursor string, at time.Time) (bool, error) {
+	unlock := func() {}
+	if scope.Type == ScopeConversation {
+		unlock = r.runtime.Lock(scope.ID)
+	}
+	defer unlock()
+	return r.stateRepo.SaveSuccessIfRevision(ctx, consumer, string(scope.Type), scope.ID, snapshot, nextCursor, at)
+}
+
+// saveErrorCAS 在 opLock 内按 revision CAS 保存失败水位；返回 false = no-op。
+func (r *PostProcessRunner) saveErrorCAS(ctx context.Context, consumer string, scope PostProcessScope, snapshot service.PostProcessStateSnapshot, errMsg string, at time.Time) (bool, error) {
+	unlock := func() {}
+	if scope.Type == ScopeConversation {
+		unlock = r.runtime.Lock(scope.ID)
+	}
+	defer unlock()
+	return r.stateRepo.SaveErrorIfRevision(ctx, consumer, string(scope.Type), scope.ID, snapshot, errMsg, at)
 }
 
 // 编译期断言：runner 实现 ConversationIdleProcessor。

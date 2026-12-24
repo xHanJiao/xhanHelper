@@ -71,7 +71,7 @@ func setupRecordLoopIO(t *testing.T) *recordLoopIOFixture {
 		vectorStore:   NewVectorSearchAdapter(store),
 	}
 	deps := &RecordDeps{
-		MemRepo: memRepo, NoteRepo: noteRepo, MsgRepo: service.NewMessageRepo(db),
+		MemRepo: memRepo, NoteRepo: noteRepo, MsgRepo: service.NewMessageRepo(db, service.NewConversationRuntime()),
 		VectorStore: store, Embedder: embedder, EmbeddingRepo: embRepo,
 		ChunkRepo: chunkRepo, ChunkBuilder: cb, ConceptEmbed: conceptSvc,
 		EntityPurger: service.NewEntityPurger(embRepo, chunkRepo, service.NewVersionRepo(db), NewVectorSearchAdapter(store)),

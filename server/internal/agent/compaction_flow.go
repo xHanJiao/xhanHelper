@@ -13,6 +13,7 @@ import (
 	"xhan-helper/internal/llm"
 	"xhan-helper/internal/llmcost"
 	"xhan-helper/internal/model"
+	"xhan-helper/internal/service"
 )
 
 // ManualCompactionOptions — 手动压缩的会话上下文（由 controller 提供已解析的 system 提示相关字段）。
@@ -98,11 +99,12 @@ func (o *Orchestrator) manualCompactionPromptAndTools(ctx context.Context, userI
 
 // recoverMainOverflow 主请求被 provider 报上下文超限时的同步恢复：
 // 压缩当前轮 user 之前的安全边界历史（当前轮不进摘要），成功后把 state.msgs 换成
-// [新 checkpoint] + 当前轮原始内存消息，返回 true 让调用方重发一次（不递归）。
-func (o *Orchestrator) recoverMainOverflow(ctx context.Context, req *RunRequest, state *reactState, systemPrompt string, client llm.LLMClient) bool {
+// [新 checkpoint] + 当前轮原始内存消息，返回 (true, nil) 让调用方重发一次（不递归）。
+// 边界失效/会话不可用返回 (false, err) 供调用方向客户端发送可读错误且不重试。
+func (o *Orchestrator) recoverMainOverflow(ctx context.Context, req *RunRequest, state *reactState, systemPrompt string, client llm.LLMClient) (bool, error) {
 	// 无 compaction 的 SkipHistory 首条不压旧上下文；已加载 checkpoint（甚至断档新 session）允许同步压缩重试。
 	if o.compRepo == nil || o.subMsgRepo == nil || state == nil || state.overflowRetries > 0 {
-		return false
+		return false, nil
 	}
 	state.overflowRetries++
 	o.initCompactionRuntime()
@@ -110,13 +112,13 @@ func (o *Orchestrator) recoverMainOverflow(ctx context.Context, req *RunRequest,
 	defer cancelLock()
 	if !o.compactionLocks.acquireBlocking(lockCtx, req.ConversationID) {
 		log.Printf("[compaction] overflow skip: conv=%s compaction lock busy", req.ConversationID)
-		return false
+		return false, nil
 	}
 	defer o.compactionLocks.release(req.ConversationID)
 	select {
 	case o.compactionSem <- struct{}{}:
 	case <-ctx.Done():
-		return false
+		return false, nil
 	}
 	defer func() { <-o.compactionSem }()
 
@@ -146,14 +148,17 @@ func (o *Orchestrator) recoverMainOverflow(ctx context.Context, req *RunRequest,
 	comp, err := o.executeCompaction(runCtx, job)
 	if err != nil && !errors.Is(err, ErrNothingToCompact) {
 		log.Printf("[compaction] overflow failed: conv=%s elapsed=%v err=%v", req.ConversationID, time.Since(start), err)
-		return false
+		if errors.Is(err, service.ErrCompactionBoundaryStale) || errors.Is(err, ErrConversationInactive) {
+			return false, err
+		}
+		return false, nil
 	}
 	if err == nil && comp != nil {
 		o.clearAutoCompactionFailure(req.ConversationID)
 		log.Printf("[compaction] overflow ok: conv=%s id=%s tokens_after=%d elapsed=%v", req.ConversationID, comp.ID, comp.TokensAfter, time.Since(start))
 	}
 	if state.turnStartIdx < 0 || state.turnStartIdx > len(state.msgs) {
-		return false
+		return false, nil
 	}
 	currentTurn := append([]llm.Message(nil), state.msgs[state.turnStartIdx:]...)
 	// 有历史可压：重载 checkpoint + （through 之后、当前轮之前的尾部消息，防异常非安全边界残留丢失）+ 当前轮内存消息。
@@ -190,7 +195,7 @@ func (o *Orchestrator) recoverMainOverflow(ctx context.Context, req *RunRequest,
 	if state.turnStartIdx > len(state.msgs) {
 		state.turnStartIdx = len(state.msgs)
 	}
-	return true
+	return true, nil
 }
 
 // degradeMainRetryMessages 主请求 overflow 重试只用的内存降级：检查点保留不动，

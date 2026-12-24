@@ -179,8 +179,16 @@ func (o *Orchestrator) runOneRound(
 			return true
 		}
 		// 上下文超限：同步压缩当前轮之前的历史后重发一次（不递归，只一次）
-		if llm.IsContextOverflowError(err) && o.recoverMainOverflow(ctx, req, state, systemPrompt, client) {
-			return o.runOneRound(ctx, events, client, req, systemPrompt, retrieveResult, state, round)
+		if llm.IsContextOverflowError(err) {
+			recovered, rerr := o.recoverMainOverflow(ctx, req, state, systemPrompt, client)
+			if recovered {
+				return o.runOneRound(ctx, events, client, req, systemPrompt, retrieveResult, state, round)
+			}
+			if rerr != nil {
+				o.sendEvent(events, &llm.StreamEvent{Type: "error", Error: UserErrorMessage(rerr)})
+				state.failed = true
+				return true
+			}
 		}
 		o.sendEvent(events, &llm.StreamEvent{Type: "error", Error: UserErrorMessage(ErrLLMApi)})
 		state.failed = true
@@ -210,12 +218,20 @@ func (o *Orchestrator) runOneRound(
 				round+1, streamContent.Len(), streamReasoning.Len(), len(se.ToolCalls), req.VoiceMode)
 			return o.finalizeRound(ctx, events, se, streamContent.String(), streamReasoning.String(), req, systemPrompt, retrieveResult, state)
 		case "error":
-			if ctx.Err() == nil && llm.IsContextOverflowText(se.Error) && o.recoverMainOverflow(ctx, req, state, systemPrompt, client) {
-				go func(ch <-chan *llm.StreamEvent) {
-					for range ch {
-					}
-				}(streamEvents)
-				return o.runOneRound(ctx, events, client, req, systemPrompt, retrieveResult, state, round)
+			if ctx.Err() == nil && llm.IsContextOverflowText(se.Error) {
+				recovered, rerr := o.recoverMainOverflow(ctx, req, state, systemPrompt, client)
+				if recovered {
+					go func(ch <-chan *llm.StreamEvent) {
+						for range ch {
+						}
+					}(streamEvents)
+					return o.runOneRound(ctx, events, client, req, systemPrompt, retrieveResult, state, round)
+				}
+				if rerr != nil {
+					state.failed = true
+					o.sendEvent(events, &llm.StreamEvent{Type: "error", Error: UserErrorMessage(rerr)})
+					return true
+				}
 			}
 			state.failed = true
 			o.sendEvent(events, se)

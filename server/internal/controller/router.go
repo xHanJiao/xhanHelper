@@ -29,6 +29,7 @@ var trustedProxyCIDRs = []string{"127.0.0.1", "::1"}
 type RouterConfig struct {
 	Cfg                  *config.Config
 	Orch                 *agent.Orchestrator
+	Runtime              *service.ConversationRuntime
 	UserRepo             *service.UserRepo
 	ConvRepo             *service.ConversationRepo
 	PlanRepo             *service.ConversationPlanRepo
@@ -133,10 +134,10 @@ func NewRouter(rc *RouterConfig) *gin.Engine {
 		auth.POST("/auth/refresh", refreshToken(rc.UserRepo, cookieCfg))
 		auth.POST("/auth/logout", logoutUser(rc.UserRepo, cookieCfg))
 		auth.POST("/auth/change-password", changePassword(rc.UserRepo))
-		auth.POST("/chat", chat(rc.Orch, rc.Cfg, rc.ConvRepo, rc.MsgRepo, rc.AgentRepo, rc.ImageHandler.Store()))
+		auth.POST("/chat", chat(rc.Orch, rc.Cfg, rc.ConvRepo, rc.MsgRepo, rc.AgentRepo, rc.ImageHandler.Store(), rc.Runtime))
 		auth.GET("/chat/stream", chatStream(rc.ConvRepo))
 		auth.POST("/chat/tool-result", chatToolResult(rc.ClientBridge))
-		auth.POST("/chat/stop", stopChat(rc.ConvRepo))
+		auth.POST("/chat/stop", stopChat(rc.ConvRepo, rc.Runtime))
 		auth.GET("/llm-config", llmConfig(rc.Cfg, rc.AgentRepo))
 		// 小贴士目录：随二进制内嵌，客户端整份缓存（docs/design/tips-remote/design.md）
 		auth.GET("/tips", func(c *gin.Context) { view.JSONOK(c, tips.Bundled()) })
@@ -153,7 +154,9 @@ func NewRouter(rc *RouterConfig) *gin.Engine {
 		auth.GET("/conversations/:id/usage", getConversationUsage(rc.ConvRepo, rc.MsgRepo, rc.CompactionRepo, rc.LlmCostRepo, rc.LlmPriceRepo, rc.Cfg))
 		auth.DELETE("/conversations/:id", deleteConversation(rc.ConvRepo, rc.Destroyer))
 		auth.POST("/conversations/:id/restore", restoreConversation(rc.ConvRepo))
-		auth.POST("/conversations/:id/compact", compactConversation(rc.Orch, rc.ConvRepo, rc.AgentRepo))
+		auth.POST("/conversations/:id/compact", compactConversation(rc.Orch, rc.ConvRepo, rc.AgentRepo, rc.Runtime))
+		auth.POST("/conversations/:id/fork", forkConversation(rc.ConvRepo, rc.AgentRepo))
+		auth.POST("/conversations/:id/rewind", rewindConversation(rc.ConvRepo))
 		auth.GET("/bills", rc.BillHandler.ListBills)
 		auth.GET("/bills/stats", rc.BillHandler.StatsBills)
 		auth.GET("/bills/owners", rc.BillHandler.OwnersBills)

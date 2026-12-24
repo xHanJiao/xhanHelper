@@ -67,7 +67,7 @@ func failConversationWrites(db *gorm.DB, name string) {
 func TestConversationHandlers_NonOwnerGuard(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	db := newCtrlTestDB(t, &model.Conversation{})
-	convRepo := service.NewConversationRepo(db)
+	convRepo := service.NewConversationRepo(db, service.NewConversationRuntime())
 	if err := db.Create(&model.Conversation{ID: "conv-other-user", UserID: "u2"}).Error; err != nil {
 		t.Fatalf("seed: %v", err)
 	}
@@ -80,7 +80,7 @@ func TestConversationHandlers_NonOwnerGuard(t *testing.T) {
 		params gin.Params
 	}{
 		{"rename", renameConversation(convRepo, nil), http.MethodPatch, `{"title":"t"}`, params},
-		{"stop", stopChat(convRepo), http.MethodPost, `{"conversation_id":"conv-other-user"}`, nil},
+		{"stop", stopChat(convRepo, service.NewConversationRuntime()), http.MethodPost, `{"conversation_id":"conv-other-user"}`, nil},
 		{"delete", deleteConversation(convRepo, nil), http.MethodDelete, "", params},
 		{"restore", restoreConversation(convRepo), http.MethodPost, "", params},
 		{"mode", updateConversationMode(convRepo), http.MethodPatch, `{"mode":"plan"}`, params},
@@ -107,7 +107,7 @@ func TestConversationHandlers_DBErrorBranches(t *testing.T) {
 	t.Run("default find error only logs", func(t *testing.T) {
 		// FindDefaultByUser 出错时仍返回非 nil 空会话，handler 只记日志后继续（既有行为，拆分未改）。
 		db := newCtrlTestDB(t, &model.Conversation{})
-		convRepo := service.NewConversationRepo(db)
+		convRepo := service.NewConversationRepo(db, service.NewConversationRuntime())
 		sqlDB, err := db.DB()
 		if err != nil {
 			t.Fatalf("underlying: %v", err)
@@ -135,7 +135,7 @@ func TestConversationHandlers_DBErrorBranches(t *testing.T) {
 		})
 		logs := captureCtrlLog(t)
 		c, w := newCtrlContext(http.MethodGet, "/api/conversations/default", "", nil)
-		getDefaultConversation(service.NewConversationRepo(db), nil)(c)
+		getDefaultConversation(service.NewConversationRepo(db, service.NewConversationRuntime()), nil)(c)
 		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "create default conversation failed") {
 			t.Fatalf("默认会话落库失败应 500, got %d %s", w.Code, w.Body.String())
 		}
@@ -146,7 +146,7 @@ func TestConversationHandlers_DBErrorBranches(t *testing.T) {
 
 	t.Run("default agent lookup error degrades", func(t *testing.T) {
 		db := newCtrlTestDB(t, &model.Conversation{}, &model.Agent{})
-		convRepo := service.NewConversationRepo(db)
+		convRepo := service.NewConversationRepo(db, service.NewConversationRuntime())
 		agentRepo := service.NewAgentRepo(db)
 		agentID := "agent-0001"
 		if err := db.Create(&model.Conversation{ID: "conv-default", UserID: "u1", IsDefault: true, AgentID: &agentID}).Error; err != nil {
@@ -182,7 +182,7 @@ func TestConversationHandlers_DBErrorBranches(t *testing.T) {
 		}
 		logs := captureCtrlLog(t)
 		c, w := newCtrlContext(http.MethodPost, "/api/conversations", `{}`, nil)
-		createConversation(service.NewConversationRepo(db), nil)(c)
+		createConversation(service.NewConversationRepo(db, service.NewConversationRuntime()), nil)(c)
 		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "create conversation failed") {
 			t.Fatalf("创建失败应 500, got %d %s", w.Code, w.Body.String())
 		}
@@ -207,7 +207,7 @@ func TestConversationHandlers_DBErrorBranches(t *testing.T) {
 		})
 		logs := captureCtrlLog(t)
 		c, w := newCtrlContext(http.MethodPost, "/api/conversations", `{"agent_id":"agent-0001"}`, nil)
-		createConversation(service.NewConversationRepo(db), service.NewAgentRepo(db))(c)
+		createConversation(service.NewConversationRepo(db, service.NewConversationRuntime()), service.NewAgentRepo(db))(c)
 		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"agent_name":""`) {
 			t.Fatalf("第二次查询失败应降级空名字, got %d %s", w.Code, w.Body.String())
 		}
@@ -227,7 +227,7 @@ func TestConversationHandlers_DBErrorBranches(t *testing.T) {
 		}
 		logs := captureCtrlLog(t)
 		c, w := newCtrlContext(http.MethodGet, "/api/conversations", "", nil)
-		listConversations(service.NewConversationRepo(db), nil)(c)
+		listConversations(service.NewConversationRepo(db, service.NewConversationRuntime()), nil)(c)
 		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "query conversations failed") {
 			t.Fatalf("列表失败应 500, got %d %s", w.Code, w.Body.String())
 		}
@@ -253,7 +253,7 @@ func TestConversationHandlers_DBErrorBranches(t *testing.T) {
 		})
 		logs := captureCtrlLog(t)
 		c, w := newCtrlContext(http.MethodGet, "/api/conversations", "", nil)
-		listConversations(service.NewConversationRepo(db), service.NewAgentRepo(db))(c)
+		listConversations(service.NewConversationRepo(db, service.NewConversationRuntime()), service.NewAgentRepo(db))(c)
 		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"agent_name":""`) {
 			t.Fatalf("agent 批量查询失败应降级, got %d %s", w.Code, w.Body.String())
 		}
@@ -266,7 +266,7 @@ func TestConversationHandlers_DBErrorBranches(t *testing.T) {
 		db := newCtrlTestDB(t, &model.Conversation{})
 		seedCtrlConversation(t, db, "conv-eph", "u1", `{"ephemeral":true}`)
 		c, w := newCtrlContext(http.MethodGet, "/api/conversations", "", nil)
-		listConversations(service.NewConversationRepo(db), nil)(c)
+		listConversations(service.NewConversationRepo(db, service.NewConversationRuntime()), nil)(c)
 		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"ephemeral":true`) {
 			t.Fatalf("列表应解析无痕标记, got %d %s", w.Code, w.Body.String())
 		}
@@ -277,7 +277,7 @@ func TestConversationHandlers_DBErrorBranches(t *testing.T) {
 		seedCtrlConversation(t, db, "conv-rename", "u1", "")
 		failConversationWrites(db, "cov:fail_pinned")
 		c, w := newCtrlContext(http.MethodPatch, "/api/conversations/conv-rename", `{"pinned":true}`, gin.Params{{Key: "id", Value: "conv-rename"}})
-		renameConversation(service.NewConversationRepo(db), nil)(c)
+		renameConversation(service.NewConversationRepo(db, service.NewConversationRuntime()), nil)(c)
 		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "update pinned failed") {
 			t.Fatalf("置顶失败应 500, got %d %s", w.Code, w.Body.String())
 		}
@@ -288,7 +288,7 @@ func TestConversationHandlers_DBErrorBranches(t *testing.T) {
 		seedCtrlConversation(t, db, "conv-rename", "u1", "")
 		failConversationWrites(db, "cov:fail_unbind")
 		c, w := newCtrlContext(http.MethodPatch, "/api/conversations/conv-rename", `{"agent_id":null}`, gin.Params{{Key: "id", Value: "conv-rename"}})
-		renameConversation(service.NewConversationRepo(db), service.NewAgentRepo(db))(c)
+		renameConversation(service.NewConversationRepo(db, service.NewConversationRuntime()), service.NewAgentRepo(db))(c)
 		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "update agent_id failed") {
 			t.Fatalf("解绑失败应 500, got %d %s", w.Code, w.Body.String())
 		}
@@ -301,7 +301,7 @@ func TestConversationHandlers_DBErrorBranches(t *testing.T) {
 			t.Fatalf("seed agent: %v", err)
 		}
 		c, w := newCtrlContext(http.MethodPatch, "/api/conversations/conv-rename", `{"agent_id":"agent-other"}`, gin.Params{{Key: "id", Value: "conv-rename"}})
-		renameConversation(service.NewConversationRepo(db), service.NewAgentRepo(db))(c)
+		renameConversation(service.NewConversationRepo(db, service.NewConversationRuntime()), service.NewAgentRepo(db))(c)
 		if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "access denied") {
 			t.Fatalf("绑定别人的 agent 应 403, got %d %s", w.Code, w.Body.String())
 		}
@@ -315,7 +315,7 @@ func TestConversationHandlers_DBErrorBranches(t *testing.T) {
 		}
 		failConversationWrites(db, "cov:fail_bind")
 		c, w := newCtrlContext(http.MethodPatch, "/api/conversations/conv-rename", `{"agent_id":"agent-0001"}`, gin.Params{{Key: "id", Value: "conv-rename"}})
-		renameConversation(service.NewConversationRepo(db), service.NewAgentRepo(db))(c)
+		renameConversation(service.NewConversationRepo(db, service.NewConversationRuntime()), service.NewAgentRepo(db))(c)
 		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "update agent_id failed") {
 			t.Fatalf("绑定落库失败应 500, got %d %s", w.Code, w.Body.String())
 		}
@@ -326,7 +326,7 @@ func TestConversationHandlers_DBErrorBranches(t *testing.T) {
 		seedCtrlConversation(t, db, "conv-rename", "u1", "")
 		failConversationWrites(db, "cov:fail_title")
 		c, w := newCtrlContext(http.MethodPatch, "/api/conversations/conv-rename", `{"title":"新"}`, gin.Params{{Key: "id", Value: "conv-rename"}})
-		renameConversation(service.NewConversationRepo(db), nil)(c)
+		renameConversation(service.NewConversationRepo(db, service.NewConversationRuntime()), nil)(c)
 		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "rename failed") {
 			t.Fatalf("改名失败应 500, got %d %s", w.Code, w.Body.String())
 		}
@@ -335,10 +335,11 @@ func TestConversationHandlers_DBErrorBranches(t *testing.T) {
 	t.Run("stop running chat", func(t *testing.T) {
 		db := newCtrlTestDB(t, &model.Conversation{})
 		seedCtrlConversation(t, db, "conv-stop", "u1", "")
-		ch := chatStops.Register("conv-stop")
-		defer chatStops.Unregister("conv-stop", ch)
+		runtime := service.NewConversationRuntime()
+		ch := runtime.Register("conv-stop")
+		defer runtime.Unregister("conv-stop", ch)
 		c, w := newCtrlContext(http.MethodPost, "/api/chat/stop", `{"conversation_id":"conv-stop"}`, nil)
-		stopChat(service.NewConversationRepo(db))(c)
+		stopChat(service.NewConversationRepo(db, runtime), runtime)(c)
 		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"stopped":true`) {
 			t.Fatalf("有运行中 chat 应 stopped=true, got %d %s", w.Code, w.Body.String())
 		}
@@ -358,7 +359,7 @@ func TestConversationHandlers_DBErrorBranches(t *testing.T) {
 		})
 		logs := captureCtrlLog(t)
 		c, w := newCtrlContext(http.MethodDelete, "/api/conversations/conv-del", "", gin.Params{{Key: "id", Value: "conv-del"}})
-		deleteConversation(service.NewConversationRepo(db), newCtrlDestroyer(db))(c)
+		deleteConversation(service.NewConversationRepo(db, service.NewConversationRuntime()), newCtrlDestroyer(db))(c)
 		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "query conversation failed") {
 			t.Fatalf("无痕判定失败应 500, got %d %s", w.Code, w.Body.String())
 		}
@@ -373,7 +374,7 @@ func TestConversationHandlers_DBErrorBranches(t *testing.T) {
 		failConversationWrites(db, "cov:fail_begin_destroy")
 		logs := captureCtrlLog(t)
 		c, w := newCtrlContext(http.MethodDelete, "/api/conversations/conv-del", "", gin.Params{{Key: "id", Value: "conv-del"}})
-		deleteConversation(service.NewConversationRepo(db), newCtrlDestroyer(db))(c)
+		deleteConversation(service.NewConversationRepo(db, service.NewConversationRuntime()), newCtrlDestroyer(db))(c)
 		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "destroy failed") {
 			t.Fatalf("无痕销毁失败应 500, got %d %s", w.Code, w.Body.String())
 		}
@@ -386,7 +387,7 @@ func TestConversationHandlers_DBErrorBranches(t *testing.T) {
 		db := newCtrlTestDB(t, ephemeralModels...)
 		seedCtrlConversation(t, db, "conv-del", "u1", `{"ephemeral":true}`)
 		c, w := newCtrlContext(http.MethodDelete, "/api/conversations/conv-del", "", gin.Params{{Key: "id", Value: "conv-del"}})
-		deleteConversation(service.NewConversationRepo(db), newCtrlDestroyer(db))(c)
+		deleteConversation(service.NewConversationRepo(db, service.NewConversationRuntime()), newCtrlDestroyer(db))(c)
 		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"status":"purge_scheduled"`) {
 			t.Fatalf("无痕删除应入队销毁, got %d %s", w.Code, w.Body.String())
 		}
@@ -398,7 +399,7 @@ func TestConversationHandlers_DBErrorBranches(t *testing.T) {
 		failConversationWrites(db, "cov:fail_soft_delete")
 		logs := captureCtrlLog(t)
 		c, w := newCtrlContext(http.MethodDelete, "/api/conversations/conv-del", "", gin.Params{{Key: "id", Value: "conv-del"}})
-		deleteConversation(service.NewConversationRepo(db), newCtrlDestroyer(db))(c)
+		deleteConversation(service.NewConversationRepo(db, service.NewConversationRuntime()), newCtrlDestroyer(db))(c)
 		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "delete failed") {
 			t.Fatalf("软删失败应 500, got %d %s", w.Code, w.Body.String())
 		}
@@ -413,7 +414,7 @@ func TestConversationHandlers_DBErrorBranches(t *testing.T) {
 		failConversationWrites(db, "cov:fail_restore")
 		logs := captureCtrlLog(t)
 		c, w := newCtrlContext(http.MethodPost, "/api/conversations/conv-restore/restore", "", gin.Params{{Key: "id", Value: "conv-restore"}})
-		restoreConversation(service.NewConversationRepo(db))(c)
+		restoreConversation(service.NewConversationRepo(db, service.NewConversationRuntime()))(c)
 		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "restore failed") {
 			t.Fatalf("恢复失败应 500, got %d %s", w.Code, w.Body.String())
 		}
@@ -428,7 +429,7 @@ func TestConversationHandlers_DBErrorBranches(t *testing.T) {
 		failConversationWrites(db, "cov:fail_mode")
 		logs := captureCtrlLog(t)
 		c, w := newCtrlContext(http.MethodPatch, "/api/conversations/conv-mode-01/mode", `{"mode":"plan"}`, gin.Params{{Key: "id", Value: "conv-mode-01"}})
-		updateConversationMode(service.NewConversationRepo(db))(c)
+		updateConversationMode(service.NewConversationRepo(db, service.NewConversationRuntime()))(c)
 		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "update mode failed") {
 			t.Fatalf("模式切换失败应 500, got %d %s", w.Code, w.Body.String())
 		}
@@ -443,7 +444,7 @@ func TestConversationHandlers_DBErrorBranches(t *testing.T) {
 		failConversationWrites(db, "cov:fail_ephemeral")
 		logs := captureCtrlLog(t)
 		c, w := newCtrlContext(http.MethodPatch, "/api/conversations/conv-eph/ephemeral", `{"ephemeral":true}`, gin.Params{{Key: "id", Value: "conv-eph"}})
-		updateConversationEphemeral(service.NewConversationRepo(db), func(string, string) {})(c)
+		updateConversationEphemeral(service.NewConversationRepo(db, service.NewConversationRuntime()), func(string, string) {})(c)
 		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "update ephemeral failed") {
 			t.Fatalf("无痕切换失败应 500, got %d %s", w.Code, w.Body.String())
 		}
@@ -462,7 +463,7 @@ func TestConversationHandlers_DBErrorBranches(t *testing.T) {
 		})
 		logs := captureCtrlLog(t)
 		c, w := newCtrlContext(http.MethodGet, "/api/conversations/conv-plan/plans", "", gin.Params{{Key: "id", Value: "conv-plan"}})
-		getConversationPlan(service.NewConversationRepo(db), service.NewConversationPlanRepo(db))(c)
+		getConversationPlan(service.NewConversationRepo(db, service.NewConversationRuntime()), service.NewConversationPlanRepo(db))(c)
 		if w.Code != http.StatusInternalServerError {
 			t.Fatalf("计划读取失败应 500, got %d %s", w.Code, w.Body.String())
 		}
@@ -483,7 +484,7 @@ var ephemeralModels = []any{
 func newCtrlDestroyer(db *gorm.DB) *agent.EphemeralDestroyer {
 	purger := service.NewEntityPurger(service.NewEmbeddingRepo(db), service.NewEmbeddingChunkRepo(db),
 		service.NewVersionRepo(db), noopVectorDeleter{})
-	return agent.NewEphemeralDestroyer(service.NewConversationRepo(db), service.NewUserMemoryRepo(db),
+	return agent.NewEphemeralDestroyer(service.NewConversationRepo(db, service.NewConversationRuntime()), service.NewUserMemoryRepo(db),
 		purger, &agent.VectorStore{}, service.NewDelayedTaskRepo(db))
 }
 
@@ -555,7 +556,7 @@ func TestConversationMessages_DegradeBranches(t *testing.T) {
 		seedCtrlConversation(t, db, "conv-msg", "u1", "")
 		logs := captureCtrlLog(t)
 		c, w := newCtrlContext(http.MethodGet, "/api/conversations/conv-msg/messages", "", gin.Params{{Key: "id", Value: "conv-msg"}})
-		getMessages(service.NewConversationRepo(db), service.NewMessageRepo(closedCtrlDB(t)), nil, nil)(c)
+		getMessages(service.NewConversationRepo(db, service.NewConversationRuntime()), service.NewMessageRepo(closedCtrlDB(t), service.NewConversationRuntime()), nil, nil)(c)
 		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "query messages failed") {
 			t.Fatalf("消息查询失败应 500, got %d %s", w.Code, w.Body.String())
 		}
@@ -569,7 +570,7 @@ func TestConversationMessages_DegradeBranches(t *testing.T) {
 		seedCtrlConversation(t, db, "conv-msg", "u1", "")
 		logs := captureCtrlLog(t)
 		c, w := newCtrlContext(http.MethodGet, "/api/conversations/conv-msg/messages-v2", "", gin.Params{{Key: "id", Value: "conv-msg"}})
-		getMessagesCursor(service.NewMessageRepo(closedCtrlDB(t)), service.NewConversationRepo(db), nil, nil)(c)
+		getMessagesCursor(service.NewMessageRepo(closedCtrlDB(t), service.NewConversationRuntime()), service.NewConversationRepo(db, service.NewConversationRuntime()), nil, nil)(c)
 		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "query messages failed") {
 			t.Fatalf("游标查询失败应 500, got %d %s", w.Code, w.Body.String())
 		}
@@ -584,7 +585,7 @@ func TestConversationMessages_DegradeBranches(t *testing.T) {
 		logs := captureCtrlLog(t)
 		c, w := newCtrlContext(http.MethodDelete, "/api/conversations/conv-msg/messages/m1", "",
 			gin.Params{{Key: "id", Value: "conv-msg"}, {Key: "msgId", Value: "m1"}})
-		deleteMessage(service.NewMessageRepo(closedCtrlDB(t)), service.NewConversationRepo(db))(c)
+		deleteMessage(service.NewMessageRepo(closedCtrlDB(t), service.NewConversationRuntime()), service.NewConversationRepo(db, service.NewConversationRuntime()))(c)
 		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "delete message failed") {
 			t.Fatalf("删除消息失败应 500, got %d %s", w.Code, w.Body.String())
 		}
@@ -637,7 +638,7 @@ func TestGetConversationUsage_DegradeBranches(t *testing.T) {
 		t.Helper()
 		db := newCtrlTestDB(t, &model.Conversation{}, &model.Message{}, &model.ConversationCompaction{}, &model.LlmCostDetail{}, &model.LlmModelPrice{})
 		seedCtrlConversation(t, db, "usage-conv", "u1", "")
-		return db, service.NewConversationRepo(db), service.NewMessageRepo(db), service.NewConversationCompactionRepo(db), service.NewLlmCostRepo(db), service.NewLlmPriceRepo(db)
+		return db, service.NewConversationRepo(db, service.NewConversationRuntime()), service.NewMessageRepo(db, service.NewConversationRuntime()), service.NewConversationCompactionRepo(db, service.NewConversationRuntime()), service.NewLlmCostRepo(db), service.NewLlmPriceRepo(db)
 	}
 	call := func(convRepo *service.ConversationRepo, msgRepo *service.MessageRepo, compRepo *service.ConversationCompactionRepo,
 		costRepo *service.LlmCostRepo, priceRepo *service.LlmPriceRepo) (*gin.Context, int, string) {

@@ -20,16 +20,22 @@ const DefaultCursorRounds = 7
 
 // MessageRepo — 消息数据访问
 type MessageRepo struct {
-	db *gorm.DB
+	db      *gorm.DB
+	runtime *ConversationRuntime
 }
 
-// NewMessageRepo 创建 MessageRepo
-func NewMessageRepo(db *gorm.DB) *MessageRepo {
-	return &MessageRepo{db: db}
+// NewMessageRepo 创建 MessageRepo（runtime 必需：唯一实例由装配层注入）。
+func NewMessageRepo(db *gorm.DB, runtime *ConversationRuntime) *MessageRepo {
+	if runtime == nil {
+		panic("message_repo: runtime is required (wiring bug)")
+	}
+	return &MessageRepo{db: db, runtime: runtime}
 }
 
-// Create 创建新消息
+// Create 创建新消息（持会话 opLock，与 fork/rewind/压缩写入串行）。
 func (r *MessageRepo) Create(ctx context.Context, m *model.Message) error {
+	unlock := r.runtime.Lock(m.ConversationID)
+	defer unlock()
 	return r.db.WithContext(ctx).Create(m).Error
 }
 
@@ -162,8 +168,19 @@ func (r *MessageRepo) ClearExtraDebugRange(ctx context.Context, after, before ti
 	return cleared, err
 }
 
-// SoftDelete 软删除消息（标记 status=2）
+// SoftDelete 软删除消息（标记 status=2；持所属会话 opLock）。
 func (r *MessageRepo) SoftDelete(ctx context.Context, id, userID string) error {
+	var row model.Message
+	err := r.db.WithContext(ctx).Select("conversation_id").
+		Where("id = ? AND user_id = ?", id, userID).First(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("load message conversation for soft delete: %w", err)
+	}
+	unlock := r.runtime.Lock(row.ConversationID)
+	defer unlock()
 	return r.db.WithContext(ctx).
 		Model(&model.Message{}).
 		Where("id = ? AND user_id = ? AND status = ?", id, userID, 1).
@@ -208,7 +225,7 @@ func (r *MessageRepo) ListByConversation(ctx context.Context, convID string, lim
 	var list []model.Message
 	err := r.db.WithContext(ctx).
 		Where("conversation_id = ? AND status = ?", convID, model.MsgStatusNormal).
-		Order("created_at ASC").Limit(limit).
+		Order("created_at ASC, id ASC").Limit(limit).
 		Find(&list).Error
 	return list, err
 }
@@ -218,7 +235,7 @@ func (r *MessageRepo) ListByConversationRecent(ctx context.Context, convID strin
 	var list []model.Message
 	err := r.db.WithContext(ctx).
 		Where("conversation_id = ? AND status = ?", convID, model.MsgStatusNormal).
-		Order("created_at DESC").Limit(limit).
+		Order("created_at DESC, id DESC").Limit(limit).
 		Find(&list).Error
 	if err != nil {
 		return nil, err
@@ -286,7 +303,7 @@ func (r *MessageRepo) loadBefore(ctx context.Context, convID string, anchor *tim
 	}
 	// 取最近的 N 条较旧消息，先倒序再正过来
 	var temp []model.Message
-	err := q.Order("created_at DESC").Limit(limit).Find(&temp).Error
+	err := q.Order("created_at DESC, id DESC").Limit(limit).Find(&temp).Error
 	if err != nil {
 		return nil, err
 	}
@@ -301,7 +318,7 @@ func (r *MessageRepo) loadAfter(ctx context.Context, convID string, anchor time.
 	var list []model.Message
 	err := r.db.WithContext(ctx).
 		Where("conversation_id = ? AND created_at > ?", convID, anchor).
-		Order("created_at ASC").Limit(limit).
+		Order("created_at ASC, id ASC").Limit(limit).
 		Find(&list).Error
 	return list, err
 }
@@ -425,7 +442,7 @@ func (r *MessageRepo) loadMessagesInRange(ctx context.Context, convID string, fr
 		q = q.Where("created_at < ?", *to)
 	}
 	var msgs []model.Message
-	err := q.Order("created_at ASC").Limit(limit).Find(&msgs).Error
+	err := q.Order("created_at ASC, id ASC").Limit(limit).Find(&msgs).Error
 	return msgs, err
 }
 
@@ -437,7 +454,7 @@ func (r *MessageRepo) loadUserMessagesBefore(ctx context.Context, convID string,
 		q = q.Where("created_at < ?", *anchor)
 	}
 	var temp []model.Message
-	err := q.Order("created_at DESC").Limit(limit).Find(&temp).Error
+	err := q.Order("created_at DESC, id DESC").Limit(limit).Find(&temp).Error
 	if err != nil {
 		return nil, err
 	}
@@ -471,7 +488,7 @@ func (r *MessageRepo) ListRecentRounds(ctx context.Context, convID string, n int
 	var userMsgs []model.Message
 	err := r.db.WithContext(ctx).
 		Where("conversation_id = ? AND role = 'user' AND status = ?", convID, model.MsgStatusNormal).
-		Order("created_at DESC").Limit(n).
+		Order("created_at DESC, id DESC").Limit(n).
 		Find(&userMsgs).Error
 	if err != nil || len(userMsgs) == 0 {
 		return nil, err
@@ -493,7 +510,7 @@ func (r *MessageRepo) GetRoundsByUserMsgIDs(ctx context.Context, userMsgIDs []st
 	var userMsgs []model.Message
 	err := r.db.WithContext(ctx).
 		Where("id IN ? AND status = ?", userMsgIDs, model.MsgStatusNormal).
-		Order("created_at ASC").
+		Order("created_at ASC, id ASC").
 		Find(&userMsgs).Error
 	if err != nil {
 		return nil, err
@@ -532,7 +549,7 @@ func (r *MessageRepo) buildRoundsFromUserMsgs(ctx context.Context, userMsgs []mo
 			// 无 Limit：每轮查询已有 created_at 紧上界（< 下一条 user 消息），
 			// 拉取的是该轮真实消息数（巨型 ReAct 轮可达 150+ 条）——这是 LLM 后续推理必需的数据，
 			// 设上限会截断轮尾（孤儿 tool_call、后续对话丢失该轮内容）。
-			err := q.Order("created_at ASC").Find(&msgs).Error
+			err := q.Order("created_at ASC, id ASC").Find(&msgs).Error
 			return msgs, err
 		}
 	}
@@ -548,7 +565,7 @@ func (r *MessageRepo) GetMessagesSince(ctx context.Context, convID string, since
 	var list []model.Message
 	err := r.db.WithContext(ctx).
 		Where("conversation_id = ? AND created_at >= ? AND status = ?", convID, since, 1).
-		Order("created_at ASC").Limit(limit).
+		Order("created_at ASC, id ASC").Limit(limit).
 		Find(&list).Error
 	return list, err
 }
@@ -558,7 +575,7 @@ func (r *MessageRepo) ListRecentUserMessages(ctx context.Context, convID string,
 	var list []model.Message
 	err := r.db.WithContext(ctx).
 		Where("conversation_id = ? AND role = 'user' AND status = ?", convID, model.MsgStatusNormal).
-		Order("created_at DESC").Limit(limit).
+		Order("created_at DESC, id DESC").Limit(limit).
 		Find(&list).Error
 	return list, err
 }
@@ -570,7 +587,7 @@ func (r *MessageRepo) ListRecentUserMessageContents(ctx context.Context, convID 
 	var out []string
 	err := r.db.WithContext(ctx).Model(&model.Message{}).
 		Where("conversation_id = ? AND role = 'user' AND status = ?", convID, model.MsgStatusNormal).
-		Order("created_at DESC").Limit(limit).
+		Order("created_at DESC, id DESC").Limit(limit).
 		Pluck("content", &out).Error
 	return out, err
 }
@@ -585,7 +602,7 @@ func (r *MessageRepo) ListUserMessagesBefore(ctx context.Context, convID string,
 	err := r.db.WithContext(ctx).
 		Where("conversation_id = ? AND role = 'user' AND created_at < ? AND status = ?",
 			convID, before, model.MsgStatusNormal).
-		Order("created_at DESC").Limit(limit).
+		Order("created_at DESC, id DESC").Limit(limit).
 		Find(&list).Error
 	if err != nil {
 		return nil, err
@@ -605,7 +622,7 @@ func (r *MessageRepo) ListUserMessagesBetween(ctx context.Context, convID string
 	q := r.db.WithContext(ctx).
 		Where("conversation_id = ? AND role = 'user' AND created_at >= ? AND created_at <= ? AND status = ?",
 			convID, after, before, model.MsgStatusNormal).
-		Order("created_at ASC")
+		Order("created_at ASC, id ASC")
 	if limit > 0 {
 		q = q.Limit(limit)
 	}
@@ -624,7 +641,7 @@ func (r *MessageRepo) ListChatMessagesBetween(ctx context.Context, convID string
 	q := r.db.WithContext(ctx).
 		Where("conversation_id = ? AND role IN ('user','assistant') AND is_internal = 0 AND created_at >= ? AND created_at <= ? AND status = ?",
 			convID, after, before, model.MsgStatusNormal).
-		Order("created_at ASC")
+		Order("created_at ASC, id ASC")
 	if limit > 0 {
 		q = q.Limit(limit)
 	}
@@ -699,9 +716,9 @@ func (r *MessageRepo) searchMessages(ctx context.Context, userID string, keyword
 	}
 
 	if isAsc {
-		q = q.Order("created_at ASC")
+		q = q.Order("created_at ASC, id ASC")
 	} else {
-		q = q.Order("created_at DESC")
+		q = q.Order("created_at DESC, id DESC")
 	}
 
 	// limit+1 detect hasMore
@@ -749,11 +766,36 @@ func (r *MessageRepo) GetByIDs(ctx context.Context, ids []string, userID string)
 	var list []model.Message
 	if err := r.db.WithContext(ctx).
 		Where("id IN ? AND user_id = ? AND status = ?", ids, userID, model.MsgStatusNormal).
-		Order("created_at ASC").
+		Order("created_at ASC, id ASC").
 		Find(&list).Error; err != nil {
 		return nil, err
 	}
 	return list, nil
+}
+
+// ConversationIDsByMessageIDs 批量查消息所属会话 ID（Warmup 补 conv_id metadata 用；不按 status 过滤）。
+func (r *MessageRepo) ConversationIDsByMessageIDs(ctx context.Context, ids []string) (map[string]string, error) {
+	out := make(map[string]string, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	const chunkSize = 500
+	for start := 0; start < len(ids); start += chunkSize {
+		end := min(start+chunkSize, len(ids))
+		var rows []struct {
+			ID             string
+			ConversationID string
+		}
+		if err := r.db.WithContext(ctx).Table("messages").
+			Select("id, conversation_id").
+			Where("id IN ?", ids[start:end]).Scan(&rows).Error; err != nil {
+			return nil, fmt.Errorf("conversation ids by message ids: %w", err)
+		}
+		for _, row := range rows {
+			out[row.ID] = row.ConversationID
+		}
+	}
+	return out, nil
 }
 
 // —— compaction 历史加载/快照查询（统一 (created_at ASC, id ASC) 全序）——

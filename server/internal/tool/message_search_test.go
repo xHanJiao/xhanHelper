@@ -32,8 +32,8 @@ func setupMessageSearchTool(t *testing.T) (*MessageSearchTool, func()) {
 	if err := db.AutoMigrate(&model.Conversation{}, &model.Message{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	msgRepo := service.NewMessageRepo(db)
-	convRepo := service.NewConversationRepo(db)
+	msgRepo := service.NewMessageRepo(db, service.NewConversationRuntime())
+	convRepo := service.NewConversationRepo(db, service.NewConversationRuntime())
 	return NewMessageSearchTool(msgRepo, convRepo, &mockEmbedder{}, &mockMsgVS{}), func() {}
 }
 

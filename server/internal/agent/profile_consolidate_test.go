@@ -44,7 +44,7 @@ func setupConsolidator(t *testing.T, llmClient llm.LLMClient) *consolidateTestEn
 		FactRepo:  factRepo,
 		EventRepo: service.NewEventRepo(db),
 		MemRepo:   service.NewUserMemoryRepo(db),
-		ConvRepo:  service.NewConversationRepo(db),
+		ConvRepo:  service.NewConversationRepo(db, service.NewConversationRuntime()),
 		UserRepo:  service.NewUserRepo(db, 60, 8),
 		StateRepo: stateRepo,
 		BackupDir: backupDir,

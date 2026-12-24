@@ -42,13 +42,16 @@ func TestCreateIfConversationActive_RetriesSQLiteBusy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AutoMigrate(&model.Conversation{}, &model.ConversationCompaction{}); err != nil {
+	if err := db.AutoMigrate(&model.Conversation{}, &model.Message{}, &model.ConversationCompaction{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Create(&model.Conversation{ID: "conv-retry", UserID: "u1"}).Error; err != nil {
 		t.Fatal(err)
 	}
-	repo := NewConversationCompactionRepo(db)
+	if err := db.Create(&model.Message{ID: "m1", ConversationID: "conv-retry", UserID: "u1", Role: "user", Content: "x", Status: model.MsgStatusNormal}).Error; err != nil {
+		t.Fatal(err)
+	}
+	repo := NewConversationCompactionRepo(db, NewConversationRuntime())
 
 	// 第二个连接短暂持有写锁，模拟异步成本/向量落库并发写。
 	other, err := sql.Open("sqlite3", dbPath)
@@ -97,7 +100,7 @@ func TestCreateIfConversationActive_NonBusyAndCancel(t *testing.T) {
 	if err := db.AutoMigrate(&model.Conversation{}, &model.ConversationCompaction{}); err != nil {
 		t.Fatal(err)
 	}
-	repo := NewConversationCompactionRepo(db)
+	repo := NewConversationCompactionRepo(db, NewConversationRuntime())
 	sqlDB, _ := db.DB()
 	_ = sqlDB.Close()
 	if _, err := repo.CreateIfConversationActive(ctx, &model.ConversationCompaction{
@@ -112,13 +115,16 @@ func TestCreateIfConversationActive_NonBusyAndCancel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db2.AutoMigrate(&model.Conversation{}, &model.ConversationCompaction{}); err != nil {
+	if err := db2.AutoMigrate(&model.Conversation{}, &model.Message{}, &model.ConversationCompaction{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := db2.Create(&model.Conversation{ID: "conv-cancel", UserID: "u1"}).Error; err != nil {
 		t.Fatal(err)
 	}
-	repo2 := NewConversationCompactionRepo(db2)
+	if err := db2.Create(&model.Message{ID: "m", ConversationID: "conv-cancel", UserID: "u1", Role: "user", Content: "x", Status: model.MsgStatusNormal}).Error; err != nil {
+		t.Fatal(err)
+	}
+	repo2 := NewConversationCompactionRepo(db2, NewConversationRuntime())
 	other, err := sql.Open("sqlite3", db2Path)
 	if err != nil {
 		t.Fatal(err)

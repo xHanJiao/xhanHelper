@@ -11,7 +11,9 @@ type PostProcessState struct {
 	Cursor    string     `gorm:"type:text" json:"cursor"`
 	LastRunAt *time.Time `json:"last_run_at,omitempty"`
 	LastError string     `gorm:"size:512" json:"last_error,omitempty"`
-	UpdatedAt time.Time  `gorm:"autoUpdateTime" json:"updated_at"`
+	// Revision — 乐观并发版本：后处理 runner 按 revision CAS 写入，rewind 递增以作废旧执行。
+	Revision  int64     `gorm:"not null;default:0" json:"revision"`
+	UpdatedAt time.Time `gorm:"autoUpdateTime" json:"updated_at"`
 }
 
 // TableName 固定表名 postprocess_states。

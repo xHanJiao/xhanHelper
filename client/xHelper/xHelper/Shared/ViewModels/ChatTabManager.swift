@@ -106,6 +106,7 @@ final class ChatTabManager: ObservableObject {
             return
         }
         let vm = makeViewModel()
+        wireForkHandler(vm)
         let tab = ChatTab(id: UUID().uuidString, conversationId: nil, title: "新对话", viewModel: vm)
         vm.onEphemeralChanged = { [weak tab] in tab?.isEphemeral = $0 }
         vm.onConversationCreated = { [weak self, weak tab] cid, title in
@@ -145,6 +146,7 @@ final class ChatTabManager: ObservableObject {
         }
         closeBlankTab()
         let vm = makeViewModel()
+        wireForkHandler(vm)
         let tab = ChatTab(id: id, conversationId: id, title: title, viewModel: vm, isEphemeral: ephemeral ?? false)
         vm.onConversationCreated = { [weak self, weak tab] cid, title in
             self?.handleConversationCreated(cid: cid, title: title, on: tab)
@@ -250,6 +252,18 @@ final class ChatTabManager: ObservableObject {
         tab.viewModel.stopStreaming()
         tab.viewModel.flushDraft() // 别丢最后 0.4s 的字；空白 tab 的草稿下次开新对话时回填
         tabs.remove(at: idx)
+    }
+
+    /// 分叉成功：打开新会话 tab（保留源 tab；列表刷新走通知）。
+    private func wireForkHandler(_ vm: ChatViewModel) {
+        vm.onForkedConversation = { [weak self] conv in
+            Task { @MainActor in
+                guard let self else { return }
+                NotificationCenter.default.post(name: .conversationListNeedsRefresh, object: nil)
+                await self.openConversation(id: conv.id, title: conv.title, pushHistory: false,
+                                            mode: conv.mode, ephemeral: conv.ephemeral == true)
+            }
+        }
     }
 
     private func handleConversationCreated(cid: String, title: String?, on tab: ChatTab?) {

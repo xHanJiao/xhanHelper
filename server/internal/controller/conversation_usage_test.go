@@ -28,9 +28,9 @@ func TestGetConversationUsage(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	convRepo := service.NewConversationRepo(db)
-	msgRepo := service.NewMessageRepo(db)
-	compRepo := service.NewConversationCompactionRepo(db)
+	convRepo := service.NewConversationRepo(db, service.NewConversationRuntime())
+	msgRepo := service.NewMessageRepo(db, service.NewConversationRuntime())
+	compRepo := service.NewConversationCompactionRepo(db, service.NewConversationRuntime())
 	costRepo := service.NewLlmCostRepo(db)
 	priceRepo := service.NewLlmPriceRepo(db)
 	ctx := context.Background()

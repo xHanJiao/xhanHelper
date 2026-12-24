@@ -28,9 +28,9 @@ func setupUsageHandler(t *testing.T) (*gin.Engine, *service.MessageRepo, *servic
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	convRepo := service.NewConversationRepo(db)
-	msgRepo := service.NewMessageRepo(db)
-	compRepo := service.NewConversationCompactionRepo(db)
+	convRepo := service.NewConversationRepo(db, service.NewConversationRuntime())
+	msgRepo := service.NewMessageRepo(db, service.NewConversationRuntime())
+	compRepo := service.NewConversationCompactionRepo(db, service.NewConversationRuntime())
 	costRepo := service.NewLlmCostRepo(db)
 	priceRepo := service.NewLlmPriceRepo(db)
 	if err := convRepo.Create(ctx, &model.Conversation{ID: "c1", UserID: "u1", Title: "t"}); err != nil {
@@ -134,8 +134,8 @@ func TestGetConversationUsage_CompactionRepoNilDegrades(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	convRepo := service.NewConversationRepo(db)
-	msgRepo := service.NewMessageRepo(db)
+	convRepo := service.NewConversationRepo(db, service.NewConversationRuntime())
+	msgRepo := service.NewMessageRepo(db, service.NewConversationRuntime())
 	costRepo := service.NewLlmCostRepo(db)
 	priceRepo := service.NewLlmPriceRepo(db)
 	if err := convRepo.Create(ctx, &model.Conversation{ID: "c1", UserID: "u1"}); err != nil {

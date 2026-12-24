@@ -35,9 +35,9 @@ func newMigrationEnv(t *testing.T) *migrationEnv {
 	); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	convRepo := service.NewConversationRepo(db)
+	convRepo := service.NewConversationRepo(db, service.NewConversationRuntime())
 	userRepo := service.NewUserRepo(db, 60, 8)
-	msgRepo := service.NewMessageRepo(db)
+	msgRepo := service.NewMessageRepo(db, service.NewConversationRuntime())
 	memRepo := service.NewUserMemoryRepo(db)
 	taskRepo := service.NewDelayedTaskRepo(db)
 	stateRepo := service.NewPostProcessStateRepo(db)

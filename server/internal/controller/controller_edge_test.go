@@ -19,7 +19,7 @@ func TestUpdateEphemeral_DeletedConversation404(t *testing.T) {
 	}
 	called := false
 	c, w := newCtrlContext(http.MethodPatch, "/api/conversations/conv-deleted/ephemeral", `{"ephemeral":true}`, gin.Params{{Key: "id", Value: "conv-deleted"}})
-	updateConversationEphemeral(service.NewConversationRepo(db), func(string, string) { called = true })(c)
+	updateConversationEphemeral(service.NewConversationRepo(db, service.NewConversationRuntime()), func(string, string) { called = true })(c)
 	if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "conversation not found") {
 		t.Fatalf("deleted conv PATCH should 404: status=%d body=%s", w.Code, w.Body.String())
 	}

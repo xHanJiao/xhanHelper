@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"time"
 
 	"gorm.io/gorm"
@@ -38,6 +39,148 @@ func (r *PostProcessStateRepo) Get(ctx context.Context, consumer, scopeType, sco
 		return nil, fmt.Errorf("get postprocess state: %w", err)
 	}
 	return &st, nil
+}
+
+// PostProcessStateSnapshot — runner 读取的水位快照（用于 CAS 保存）。
+type PostProcessStateSnapshot struct {
+	Exists   bool
+	Revision int64
+}
+
+// SaveSuccessIfRevision 按 revision 条件保存成功水位（runner CAS）。
+// 行存在：WHERE revision=expected 条件更新 cursor/last_run_at/last_error 并 revision+1；
+// 行不存在：INSERT ON CONFLICT DO NOTHING（revision=1）。返回是否写入（false=CAS 失败/no-op）。
+func (r *PostProcessStateRepo) SaveSuccessIfRevision(ctx context.Context, consumer, scopeType, scopeID string, snapshot PostProcessStateSnapshot, nextCursor string, at time.Time) (bool, error) {
+	now := time.Now()
+	if snapshot.Exists {
+		res := r.db.WithContext(ctx).Model(&model.PostProcessState{}).
+			Where("consumer = ? AND scope_type = ? AND scope_id = ? AND revision = ?", consumer, scopeType, scopeID, snapshot.Revision).
+			Updates(map[string]any{
+				"cursor":      nextCursor,
+				"last_error":  "",
+				"last_run_at": at,
+				"revision":    gorm.Expr("revision + 1"),
+				"updated_at":  now,
+			})
+		if res.Error != nil {
+			return false, fmt.Errorf("save postprocess success if revision: %w", res.Error)
+		}
+		return res.RowsAffected == 1, nil
+	}
+	st := &model.PostProcessState{
+		Consumer:  consumer,
+		ScopeType: scopeType,
+		ScopeID:   scopeID,
+		Cursor:    nextCursor,
+		LastRunAt: &at,
+		LastError: "",
+		Revision:  1,
+		UpdatedAt: now,
+	}
+	res := r.db.WithContext(ctx).Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "consumer"}, {Name: "scope_type"}, {Name: "scope_id"}},
+		DoNothing: true,
+	}).Create(st)
+	if res.Error != nil {
+		return false, fmt.Errorf("insert postprocess success if revision: %w", res.Error)
+	}
+	return res.RowsAffected == 1, nil
+}
+
+// SaveErrorIfRevision 按 revision 条件保存失败（不改 cursor，仅写 last_error/last_run_at 并 revision+1）；
+// 行不存在按 ON CONFLICT DO NOTHING 建行（cursor="", revision=1）。返回是否写入。
+func (r *PostProcessStateRepo) SaveErrorIfRevision(ctx context.Context, consumer, scopeType, scopeID string, snapshot PostProcessStateSnapshot, errMsg string, at time.Time) (bool, error) {
+	truncated := truncateRunes(errMsg, PostProcessLastErrorMaxRunes)
+	now := time.Now()
+	if snapshot.Exists {
+		res := r.db.WithContext(ctx).Model(&model.PostProcessState{}).
+			Where("consumer = ? AND scope_type = ? AND scope_id = ? AND revision = ?", consumer, scopeType, scopeID, snapshot.Revision).
+			Updates(map[string]any{
+				"last_run_at": at,
+				"last_error":  truncated,
+				"revision":    gorm.Expr("revision + 1"),
+				"updated_at":  now,
+			})
+		if res.Error != nil {
+			return false, fmt.Errorf("save postprocess error if revision: %w", res.Error)
+		}
+		return res.RowsAffected == 1, nil
+	}
+	st := &model.PostProcessState{
+		Consumer:  consumer,
+		ScopeType: scopeType,
+		ScopeID:   scopeID,
+		Cursor:    "",
+		LastRunAt: &at,
+		LastError: truncated,
+		Revision:  1,
+		UpdatedAt: now,
+	}
+	res := r.db.WithContext(ctx).Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "consumer"}, {Name: "scope_type"}, {Name: "scope_id"}},
+		DoNothing: true,
+	}).Create(st)
+	if res.Error != nil {
+		return false, fmt.Errorf("insert postprocess error if revision: %w", res.Error)
+	}
+	return res.RowsAffected == 1, nil
+}
+
+// SaveRewindProfileStateTx 事务内 rewind 游标回退/建行（专用写方法，禁止复用无条件 SaveSuccessTx）：
+// 缺失建行 revision=1；存在行损坏或坐标 > 目标则回退到目标安全游标，否则保持；无论是否变化 revision+1。
+func (r *PostProcessStateRepo) SaveRewindProfileStateTx(tx *gorm.DB, convID, targetCursor string, targetTime time.Time, targetID string, at time.Time) error {
+	return saveRewindProfileStateTx(tx, convID, targetCursor, targetTime, targetID, at)
+}
+
+func saveRewindProfileStateTx(tx *gorm.DB, convID, targetCursor string, targetTime time.Time, targetID string, at time.Time) error {
+	const consumer = "profile_extract"
+	const scopeType = "conversation"
+	var st model.PostProcessState
+	err := lockRows(tx).Where("consumer = ? AND scope_type = ? AND scope_id = ?", consumer, scopeType, convID).First(&st).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		row := &model.PostProcessState{
+			Consumer:  consumer,
+			ScopeType: scopeType,
+			ScopeID:   convID,
+			Cursor:    targetCursor,
+			Revision:  1,
+			UpdatedAt: at,
+		}
+		if cerr := tx.Create(row).Error; cerr != nil {
+			return fmt.Errorf("ensure rewind profile_extract state: %w", cerr)
+		}
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("load rewind profile_extract state: %w", err)
+	}
+	newCursor := st.Cursor
+	coord, decErr := DecodeMessageCursor(st.Cursor)
+	switch {
+	case decErr != nil:
+		log.Printf("[fork_rewind] repair corrupt profile_extract cursor conv=%s: %v", convID, decErr)
+		newCursor = targetCursor
+	case coord.Time.IsZero() && coord.ID == "":
+		// 空游标：保持在起点（≤ 目标）
+	default:
+		if messageCoordAfter(coord.Time, coord.ID, targetTime, targetID) {
+			newCursor = targetCursor
+		}
+	}
+	res := tx.Model(&model.PostProcessState{}).
+		Where("consumer = ? AND scope_type = ? AND scope_id = ?", consumer, scopeType, convID).
+		Updates(map[string]any{
+			"cursor":     newCursor,
+			"revision":   gorm.Expr("revision + 1"),
+			"updated_at": at,
+		})
+	if res.Error != nil {
+		return fmt.Errorf("bump rewind profile_extract state: %w", res.Error)
+	}
+	if res.RowsAffected == 0 {
+		return fmt.Errorf("bump rewind profile_extract state: no row updated")
+	}
+	return nil
 }
 
 // SaveSuccess 写入/覆盖水位（成功）：推进 cursor、清 LastError、记 LastRunAt。

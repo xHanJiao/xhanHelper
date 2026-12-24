@@ -25,7 +25,7 @@ func setupConversationPostProcessRepo(t *testing.T) (*ConversationRepo, *gorm.DB
 		&model.ConversationCompaction{}, &model.PostProcessState{}, &model.UserMemory{}, &model.Embedding{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	return NewConversationRepo(db), db
+	return NewConversationRepo(db, NewConversationRuntime()), db
 }
 
 func TestConversationRepo_ListScopeRefsAfterAndListRefsByIDs(t *testing.T) {

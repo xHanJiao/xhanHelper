@@ -1,0 +1,247 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  FORK_SUFFIX,
+  KEY_COPY,
+  KEY_DEBUG,
+  KEY_DIVIDER,
+  KEY_FORK,
+  KEY_REWIND,
+  LABEL_COPY,
+  LABEL_DEBUG,
+  LABEL_FORK,
+  LABEL_REWIND,
+  MAX_TITLE_RUNES,
+  applyRewindReset,
+  buildMessageMenuItems,
+  createComposerStash,
+  forkListEntry,
+  forkPath,
+  forkRequestBody,
+  forkTitle,
+  chatPath,
+  isRealMessageId,
+  restoreComposerStash,
+  rewindPath,
+  rewindRequestBody,
+  runeLen
+} from './forkRewind.js'
+import { errorMessage, parseApiError } from '../api/response.js'
+
+const labels = (items) => items.map((i) => i.label || i.type || i.key)
+
+test('forkTitle appends suffix and truncates source to 200 runes', () => {
+  assert.equal(forkTitle('原会话'), '原会话（分叉）')
+  assert.equal(forkTitle('   '), '新对话（分叉）')
+  assert.equal(forkTitle(''), '新对话（分叉）')
+  // 边界：198/199/200/201 rune 源标题都保持后缀完整且总长 ≤ 200
+  for (const n of [198, 199, 200, 201]) {
+    const source = '中'.repeat(n)
+    const out = forkTitle(source)
+    assert.equal(runeLen(out), MAX_TITLE_RUNES, `source runes=${n}`)
+    assert.ok(out.endsWith(FORK_SUFFIX))
+    assert.equal(runeLen(out), 200)
+  }
+  // 含代理对字符按 code point 截断，不劈开字符
+  const emoji = '😀'.repeat(220)
+  const out = forkTitle(emoji)
+  assert.equal(runeLen(out), 200)
+  assert.ok(out.endsWith(FORK_SUFFIX))
+  assert.ok(!out.includes('\uFFFD'))
+})
+
+test('isRealMessageId rejects temporary/local ids and accepts server ids', () => {
+  assert.equal(isRealMessageId('8f0c1e2a-0001-4000-8000-000000000001'), true)
+  assert.equal(isRealMessageId('000001a2-a5fe-8c20-0000-000000000000'), true)
+  assert.equal(isRealMessageId(''), false)
+  assert.equal(isRealMessageId(null), false)
+  assert.equal(isRealMessageId(123), false)
+  assert.equal(isRealMessageId('1700000000000'), false)
+  assert.equal(isRealMessageId('local-123'), false)
+  assert.equal(isRealMessageId('pending-1'), false)
+  assert.equal(isRealMessageId('temp-1'), false)
+})
+
+test('menu: normal user message has copy + divider + fork + rewind in order', () => {
+  const items = buildMessageMenuItems({ message: { role: 'user', id: 'm-1' } })
+  assert.deepEqual(labels(items), [LABEL_COPY, 'divider', LABEL_FORK, LABEL_REWIND])
+  assert.equal(items[0].key, KEY_COPY)
+  assert.equal(items[1].type, 'divider')
+  assert.equal(items[1].key, KEY_DIVIDER)
+  assert.equal(items[2].key, KEY_FORK)
+  assert.equal(items[2].disabled, false)
+  assert.equal(items[3].key, KEY_REWIND)
+  assert.equal(items[3].disabled, false)
+  assert.equal(items[3].danger, true)
+})
+
+test('menu: non-user or temporary/streaming message hides fork/rewind', () => {
+  for (const msg of [
+    { role: 'assistant', id: 'm-a' },
+    { role: 'tool', id: 'm-t' },
+    { role: 'user', id: 'm-u' }
+  ]) {
+    const items = buildMessageMenuItems({
+      message: msg,
+      isHistory: msg.role === 'user' ? false : true
+    })
+    assert.equal(items.some(i => i.key === KEY_FORK || i.key === KEY_REWIND), false)
+    assert.equal(items.some(i => i.type === 'divider'), false)
+  }
+  for (const id of ['', '1700000000000', 'local-1', 'pending-2', 'temp-3', undefined]) {
+    const items = buildMessageMenuItems({ message: { role: 'user', id } })
+    assert.equal(items.some(i => i.key === KEY_FORK || i.key === KEY_REWIND), false, `id=${id}`)
+  }
+})
+
+test('menu: streaming or busy disables both actions, keeps them visible', () => {
+  const streaming = buildMessageMenuItems({ message: { role: 'user', id: 'm-1' }, isStreaming: true })
+  assert.equal(streaming.find(i => i.key === KEY_FORK).disabled, true)
+  assert.equal(streaming.find(i => i.key === KEY_REWIND).disabled, true)
+  const busy = buildMessageMenuItems({ message: { role: 'user', id: 'm-1' }, busy: true })
+  assert.equal(busy.find(i => i.key === KEY_FORK).disabled, true)
+  assert.equal(busy.find(i => i.key === KEY_REWIND).disabled, true)
+})
+
+test('menu: ephemeral hides fork but keeps rewind', () => {
+  const items = buildMessageMenuItems({ message: { role: 'user', id: 'm-1' }, isEphemeral: true })
+  assert.deepEqual(labels(items), [LABEL_COPY, 'divider', LABEL_REWIND])
+  assert.equal(items.some(i => i.key === KEY_FORK), false)
+})
+
+test('menu: archived hides both fork and rewind; last visible message still shows rewind', () => {
+  const archived = buildMessageMenuItems({ message: { role: 'user', id: 'm-1' }, isArchived: true })
+  assert.deepEqual(labels(archived), [LABEL_COPY])
+  // 已是最后一条可见消息不改变菜单（后端 rewind 成功 no-op）
+  const last = buildMessageMenuItems({ message: { role: 'user', id: 'm-last' }, isLast: true })
+  assert.deepEqual(labels(last), [LABEL_COPY, 'divider', LABEL_FORK, LABEL_REWIND])
+})
+
+test('menu: admin debug item only for user message on desktop; mobile never shows debug', () => {
+  const adminDesktop = buildMessageMenuItems({ message: { role: 'user', id: 'm-1' }, isAdmin: true })
+  assert.deepEqual(labels(adminDesktop), [LABEL_COPY, LABEL_DEBUG, 'divider', LABEL_FORK, LABEL_REWIND])
+  assert.equal(adminDesktop[1].key, KEY_DEBUG)
+  const adminMobile = buildMessageMenuItems({ message: { role: 'user', id: 'm-1' }, isAdmin: true, isMobile: true })
+  assert.deepEqual(labels(adminMobile), [LABEL_COPY, 'divider', LABEL_FORK, LABEL_REWIND])
+  const assistantAdmin = buildMessageMenuItems({ message: { role: 'assistant', id: 'm-a' }, isAdmin: true })
+  assert.deepEqual(labels(assistantAdmin), [LABEL_COPY])
+})
+
+test('applyRewindReset clears queue/error/plans and keeps unrelated draft state', () => {
+  const before = {
+    pendingSends: [{ id: 'p1' }],
+    queuePaused: true,
+    error: 'boom',
+    planNodes: { n1: {} },
+    planEdges: [{ id: 'e1' }],
+    draftText: '未输入文本',
+    conversationId: 'c1'
+  }
+  const after = applyRewindReset(before)
+  assert.deepEqual(after.pendingSends, [])
+  assert.equal(after.queuePaused, false)
+  assert.equal(after.error, null)
+  assert.deepEqual(after.planNodes, {})
+  assert.deepEqual(after.planEdges, [])
+  assert.equal(after.draftText, '未输入文本')
+  assert.equal(after.conversationId, 'c1')
+  assert.notEqual(after, before)
+  // 未传参也不崩
+  assert.deepEqual(applyRewindReset(), {
+    pendingSends: [],
+    queuePaused: false,
+    error: null,
+    planNodes: {},
+    planEdges: []
+  })
+})
+
+test('request path/body and fork list entry', () => {
+  assert.equal(forkPath('c-1'), '/api/conversations/c-1/fork')
+  assert.equal(rewindPath('c-1'), '/api/conversations/c-1/rewind')
+  assert.equal(chatPath('c-new'), '/chat/c-new')
+  assert.deepEqual(forkRequestBody('m-1'), { message_id: 'm-1' })
+  assert.deepEqual(forkRequestBody('m-1', '标题（分叉）'), { message_id: 'm-1', title: '标题（分叉）' })
+  assert.deepEqual(forkRequestBody('m-1', ''), { message_id: 'm-1' })
+  assert.deepEqual(rewindRequestBody('m-1'), { message_id: 'm-1' })
+
+  const entry = forkListEntry({
+    id: 'c-new',
+    title: '',
+    mode: 'plan',
+    agent_id: 'a1',
+    agent_name: '助手',
+    ephemeral: true,
+    is_default: true,
+    forked_from_conversation_id: 'c-src',
+    forked_from_message_id: 'm-2',
+    created_at: '2026-12-24T10:00:00+08:00',
+    updated_at: '2026-12-24T10:00:01+08:00'
+  })
+  assert.deepEqual(entry, {
+    id: 'c-new',
+    title: '新对话',
+    mode: 'plan',
+    agent_id: 'a1',
+    agent_name: '助手',
+    ephemeral: true,
+    is_default: true,
+    forked_from_conversation_id: 'c-src',
+    forked_from_message_id: 'm-2',
+    created_at: '2026-12-24T10:00:00+08:00',
+    updated_at: '2026-12-24T10:00:01+08:00'
+  })
+  const defaults = forkListEntry({ id: 'c2' })
+  assert.equal(defaults.title, '新对话')
+  assert.equal(defaults.mode, 'work')
+  assert.equal(defaults.ephemeral, false)
+  assert.equal(defaults.is_default, false)
+  assert.equal(defaults.agent_id, null)
+  assert.equal(defaults.agent_name, '')
+})
+
+test('error mapping keeps backend Chinese errMsg and falls back safely', () => {
+  const cases = [
+    [409, '正在生成，请先停止后再操作'],
+    [409, '该会话已有分叉，不能切换为无痕'],
+    [409, '该会话已归档，无法操作'],
+    [400, 'title 超过 200 字符'],
+    [403, '无权操作该会话'],
+    [404, '会话不存在']
+  ]
+  for (const [status, msg] of cases) {
+    const err = parseApiError(status, JSON.stringify({ status: 'error', errMsg: msg }))
+    assert.equal(errorMessage(err, '分叉失败，请稍后重试'), msg, `status=${status}`)
+  }
+  const english = parseApiError(409, JSON.stringify({ errMsg: 'conversation running' }))
+  assert.equal(errorMessage(english, '回退失败，请稍后重试'), '请求失败，请稍后重试')
+  assert.equal(errorMessage(new Error('network down'), '分叉失败，请稍后重试'), '分叉失败，请稍后重试')
+})
+
+test('composer stash: empty yields null, non-empty clones and restores', () => {
+  assert.equal(createComposerStash({ text: '', images: [], pendingSends: [] }), null)
+  const pending = [{ id: 'p1', text: '排队消息' }]
+  const images = [{ id: 'img1' }]
+  const stash = createComposerStash({
+    text: '草稿',
+    images,
+    pendingSends: pending,
+    queuePaused: true
+  })
+  assert.deepEqual(stash, {
+    text: '草稿',
+    images: [{ id: 'img1' }],
+    pendingSends: [{ id: 'p1', text: '排队消息' }],
+    queuePaused: true
+  })
+  // 克隆：外部修改不污染 stash
+  pending[0].text = '改了'
+  images.push({ id: 'img2' })
+  assert.equal(stash.pendingSends[0].text, '排队消息')
+  assert.equal(stash.images.length, 1)
+
+  const restored = restoreComposerStash(stash)
+  assert.deepEqual(restored, stash)
+  assert.notEqual(restored.images, stash.images)
+  assert.equal(restoreComposerStash(null), null)
+})

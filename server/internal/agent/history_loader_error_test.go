@@ -24,8 +24,8 @@ func setupHistoryErrorDB(t *testing.T) (*gorm.DB, *Orchestrator, *service.Messag
 	if err := db.AutoMigrate(&model.Message{}, &model.ConversationCompaction{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	msgRepo := service.NewMessageRepo(db)
-	compRepo := service.NewConversationCompactionRepo(db)
+	msgRepo := service.NewMessageRepo(db, service.NewConversationRuntime())
+	compRepo := service.NewConversationCompactionRepo(db, service.NewConversationRuntime())
 	return db, &Orchestrator{subMsgRepo: msgRepo, compRepo: compRepo}, msgRepo, compRepo
 }
 
@@ -62,7 +62,7 @@ func TestHistoryLoader_RemainingErrorPaths(t *testing.T) {
 	if err := dbNoMsg.AutoMigrate(&model.ConversationCompaction{}); err != nil {
 		t.Fatal(err)
 	}
-	oNoMsg := &Orchestrator{subMsgRepo: service.NewMessageRepo(dbNoMsg), compRepo: service.NewConversationCompactionRepo(dbNoMsg)}
+	oNoMsg := &Orchestrator{subMsgRepo: service.NewMessageRepo(dbNoMsg, service.NewConversationRuntime()), compRepo: service.NewConversationCompactionRepo(dbNoMsg, service.NewConversationRuntime())}
 	if _, err := oNoMsg.LoadHistory(ctx, HistoryLoadInput{ConvID: "c1"}); err == nil || !strings.Contains(err.Error(), "list renderable messages") {
 		t.Fatalf("missing messages table fallback error = %v", err)
 	}

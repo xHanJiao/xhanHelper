@@ -10,7 +10,7 @@ import (
 
 func TestMessageRepo_CursorAfter(t *testing.T) {
 	db := newSvcTestDB(t, &model.Message{})
-	repo := NewMessageRepo(db)
+	repo := NewMessageRepo(db, NewConversationRuntime())
 	ctx := context.Background()
 	base := time.Date(2026, 12, 8, 9, 0, 0, 0, time.UTC)
 	for i, id := range []string{"m1", "m2", "m3"} {
@@ -25,6 +25,33 @@ func TestMessageRepo_CursorAfter(t *testing.T) {
 	}
 	if !res.HasMoreBefore || res.HasMoreAfter {
 		t.Fatalf("after 游标标记 = %+v", res)
+	}
+}
+
+// ListByConversationCursor 以消息 created_at 为锚点（不按 id tie-break）：
+// 同毫秒消息在 before/after 边界被跳过是已知现状契约，测试锁定该限制而非假装全序分页。
+func TestMessageRepo_CursorSameTimestampBoundary(t *testing.T) {
+	db := newSvcTestDB(t, &model.Message{})
+	repo := NewMessageRepo(db, NewConversationRuntime())
+	ctx := context.Background()
+	same := time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
+	for _, id := range []string{"ms-1", "ms-2", "ms-3"} {
+		if err := repo.Create(ctx, &model.Message{ID: id, UserID: "u1", ConversationID: "c-same", Role: "user", Content: id, Status: model.MsgStatusNormal, CreatedAt: same}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	all, err := repo.ListByConversationCursor(ctx, "c-same", "", "before", 10)
+	if err != nil || len(all.Messages) != 3 ||
+		all.Messages[0].ID != "ms-1" || all.Messages[1].ID != "ms-2" || all.Messages[2].ID != "ms-3" {
+		t.Fatalf("same-ms no cursor order = %+v, %v", all, err)
+	}
+	before, err := repo.ListByConversationCursor(ctx, "c-same", "ms-2", "before", 10)
+	if err != nil || len(before.Messages) != 0 {
+		t.Fatalf("same-ms before anchor must exclude equal timestamp (current limitation): %+v, %v", before, err)
+	}
+	after, err := repo.ListByConversationCursor(ctx, "c-same", "ms-2", "after", 10)
+	if err != nil || len(after.Messages) != 0 {
+		t.Fatalf("same-ms after anchor must exclude equal timestamp (current limitation): %+v, %v", after, err)
 	}
 }
 

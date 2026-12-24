@@ -15,6 +15,13 @@ struct MessageListView: View {
     let isStreaming: Bool
     /// 本轮忙碌（准备中/流式中）：消息菜单操作随之收起。
     let isTurnActive: Bool
+    /// Fork / Rewind 菜单可用性与动作（视图不发请求，交由 ChatViewModel）
+    let isEphemeral: Bool
+    let isArchived: Bool
+    let isMessageActionBusy: Bool
+    let isCompacting: Bool
+    let onForkMessage: (Message) -> Void
+    let onRewindMessage: (Message) -> Void
     let isInitialLoading: Bool
     let errorMessage: String?
     let conversationId: String?
@@ -148,23 +155,36 @@ struct MessageListView: View {
 
     private var menuOverlay: some View {
         Group {
-            if let menuId = menuMessageId {
+            if let menuId = menuMessageId, let msg = messages.first(where: { $0.id == menuId }) {
                 GeometryReader { overlayGeo in
                     let origin = overlayGeo.frame(in: .global).origin
                     let localX = menuPoint.x - origin.x
                     let localY = menuPoint.y - origin.y
+                    let state = menuState(for: msg)
                     VStack(spacing: 0) {
-                        Button {
-                            if let msg = messages.first(where: { $0.id == menuId }) {
-                                copyToPasteboard(msg.content)
-                            }
+                        menuButton(ForkRewindCore.labelCopy, systemImage: "doc.on.doc") {
+                            copyToPasteboard(msg.content)
                             dismissMenu()
-                        } label: {
-                            Label("拷贝", systemImage: "doc.on.doc")
-                                .font(.subheadline)
                         }
-                        .buttonStyle(.plain)
-                        .padding(.horizontal, 14).padding(.vertical, 10)
+                        if state.showFork || state.showRewind {
+                            Divider()
+                            if state.showFork {
+                                menuButton(ForkRewindCore.labelFork, systemImage: "arrow.triangle.branch",
+                                           disabled: state.disabled, identifier: "message.menu.fork") {
+                                    guard !state.disabled else { return }
+                                    onForkMessage(msg)
+                                    dismissMenu()
+                                }
+                            }
+                            if state.showRewind {
+                                menuButton(ForkRewindCore.labelRewind, systemImage: "arrow.uturn.backward",
+                                           tint: .red, disabled: state.disabled, identifier: "message.menu.rewind") {
+                                    guard !state.disabled else { return }
+                                    onRewindMessage(msg)
+                                    dismissMenu()
+                                }
+                            }
+                        }
                     }
                     .fixedSize(horizontal: true, vertical: false)
                     .background(.regularMaterial)
@@ -174,6 +194,20 @@ struct MessageListView: View {
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private func menuButton(_ title: String, systemImage: String, tint: Color? = nil, disabled: Bool = false,
+                            identifier: String? = nil, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: systemImage)
+                .font(.subheadline)
+                .foregroundColor(disabled ? .secondary : (tint ?? .primary))
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .accessibilityIdentifier(identifier ?? "message.menu.\(title)")
     }
 
     // MARK: Pending queue
@@ -448,10 +482,30 @@ struct MessageListView: View {
         #endif
     }
 
+    /// 当前轮的最新 user 消息（本地乐观 ID，尚未被 done 换成服务端 ID）不提供 fork/rewind。
+    private func isLocalOptimisticUserMessage(_ msg: Message) -> Bool {
+        guard msg.role == "user", isTurnActive else { return false }
+        return messages.last(where: { $0.role == "user" })?.id == msg.id
+    }
+
+    private func menuState(for msg: Message) -> ForkRewindCore.MenuState {
+        ForkRewindCore.menuState(
+            role: msg.role,
+            id: msg.id,
+            isHistory: msg.id != "__streaming__" && !isLocalOptimisticUserMessage(msg),
+            isEphemeral: isEphemeral,
+            isArchived: isArchived,
+            isTurnActive: isTurnActive,
+            isCompacting: isCompacting,
+            isBusy: isMessageActionBusy
+        )
+    }
+
     /// 单条消息一行：各端各自的菜单手势（原样，从滚动区里提出来）
     @ViewBuilder
     private func messageRowWithGestures(_ msg: Message) -> some View {
         let base = messageRowContent(msg)
+            .accessibilityIdentifier("message.row.\(msg.id)")
             .scaleEffect(y: -1)
 
         #if os(macOS)
@@ -459,16 +513,34 @@ struct MessageListView: View {
         // 助手消息：纯原生划词 + 原生编辑菜单，不挂右键菜单（见 ChatBubble）
         if msg.role == "user" {
             base.contextMenu {
-                if !msg.content.isEmpty {
-                    Button {
-                        debugTarget = MessageDebugTarget(id: msg.id)
-                    } label: {
-                        Label("调试", systemImage: "ladybug.fill")
+                let state = menuState(for: msg)
+                Button {
+                    copyToPasteboard(msg.content)
+                } label: {
+                    Label(ForkRewindCore.labelCopy, systemImage: "doc.on.doc")
+                }
+                Button {
+                    debugTarget = MessageDebugTarget(id: msg.id)
+                } label: {
+                    Label(ForkRewindCore.labelDebug, systemImage: "ladybug.fill")
+                }
+                if state.showFork || state.showRewind {
+                    Divider()
+                    if state.showFork {
+                        Button {
+                            onForkMessage(msg)
+                        } label: {
+                            Label(ForkRewindCore.labelFork, systemImage: "arrow.triangle.branch")
+                        }
+                        .disabled(state.disabled)
                     }
-                    Button {
-                        copyToPasteboard(msg.content)
-                    } label: {
-                        Label("拷贝", systemImage: "doc.on.doc")
+                    if state.showRewind {
+                        Button(role: .destructive) {
+                            onRewindMessage(msg)
+                        } label: {
+                            Label(ForkRewindCore.labelRewind, systemImage: "arrow.uturn.backward")
+                        }
+                        .disabled(state.disabled)
                     }
                 }
             }

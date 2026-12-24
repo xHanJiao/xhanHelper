@@ -31,7 +31,7 @@ func newConvModeTestDB(t *testing.T) (*ConversationRepo, func()) {
 		}
 		os.RemoveAll(tmpDir)
 	}
-	return NewConversationRepo(db), cleanup
+	return NewConversationRepo(db, NewConversationRuntime()), cleanup
 }
 
 func TestConversationRepo_SetMode(t *testing.T) {

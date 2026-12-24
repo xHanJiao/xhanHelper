@@ -321,7 +321,7 @@ func TestRecoverMainOverflow_SkipHistoryGateAndCheckpointAllow(t *testing.T) {
 		req := &RunRequest{
 			UserID: "u1", ConversationID: "c-ovf-gate", Mode: "work",
 		}
-		if !o.recoverMainOverflow(context.Background(), req, state, "SYS", mock) {
+		if ok, _ := o.recoverMainOverflow(context.Background(), req, state, "SYS", mock); !ok {
 			t.Fatal("no checkpoint should still recover via sync compaction")
 		}
 		if state.overflowRetries != 1 {
@@ -340,15 +340,15 @@ func TestRecoverMainOverflow_SkipHistoryGateAndCheckpointAllow(t *testing.T) {
 	})
 
 	t.Run("missing deps or bad state rejected", func(t *testing.T) {
-		if (&Orchestrator{}).recoverMainOverflow(context.Background(), &RunRequest{}, &reactState{}, "SYS", &compactMockLLM{}) {
+		if ok, _ := (&Orchestrator{}).recoverMainOverflow(context.Background(), &RunRequest{}, &reactState{}, "SYS", &compactMockLLM{}); ok {
 			t.Fatal("nil repos must reject")
 		}
 		o, _, _, _ := setupCompactionEnv(t, &compactMockLLM{})
 		req := &RunRequest{UserID: "u1", ConversationID: "c"}
-		if o.recoverMainOverflow(context.Background(), req, nil, "SYS", &compactMockLLM{}) {
+		if ok, _ := o.recoverMainOverflow(context.Background(), req, nil, "SYS", &compactMockLLM{}); ok {
 			t.Fatal("nil state must reject")
 		}
-		if o.recoverMainOverflow(context.Background(), req, &reactState{overflowRetries: 1}, "SYS", &compactMockLLM{}) {
+		if ok, _ := o.recoverMainOverflow(context.Background(), req, &reactState{overflowRetries: 1}, "SYS", &compactMockLLM{}); ok {
 			t.Fatal("retry exhausted must reject")
 		}
 	})
@@ -384,7 +384,7 @@ func TestRecoverMainOverflow_SkipHistoryGateAndCheckpointAllow(t *testing.T) {
 
 			CompactionCheckpoint: true,
 		}
-		if !o.recoverMainOverflow(context.Background(), req, state, "SYS", mock) {
+		if ok, _ := o.recoverMainOverflow(context.Background(), req, state, "SYS", mock); !ok {
 			t.Fatal("SkipHistory with checkpoint must allow overflow recovery")
 		}
 		if state.overflowRetries != 1 {
@@ -408,7 +408,7 @@ func TestRecoverMainOverflow_SkipHistoryGateAndCheckpointAllow(t *testing.T) {
 				t.Fatalf("current turn user leaked into overflow summary: %+v", m)
 			}
 		}
-		if o.recoverMainOverflow(context.Background(), req, state, "SYS", mock) {
+		if ok, _ := o.recoverMainOverflow(context.Background(), req, state, "SYS", mock); ok {
 			t.Fatal("second recovery call must be rejected (no recursion)")
 		}
 	})
@@ -434,7 +434,7 @@ func TestRecoverMainOverflow_SkipHistoryGateAndCheckpointAllow(t *testing.T) {
 
 			CompactionCheckpoint: false,
 		}
-		if !o.recoverMainOverflow(context.Background(), req, state, "SYS", mock) {
+		if ok, _ := o.recoverMainOverflow(context.Background(), req, state, "SYS", mock); !ok {
 			t.Fatal("continuous overflow recovery should succeed")
 		}
 		if !req.CompactionCheckpoint {
@@ -479,7 +479,7 @@ func TestRecoverMainOverflow_SkipHistoryGateAndCheckpointAllow(t *testing.T) {
 
 			CompactionCheckpoint: true,
 		}
-		if !o.recoverMainOverflow(context.Background(), req, state, "SYS", mock) {
+		if ok, _ := o.recoverMainOverflow(context.Background(), req, state, "SYS", mock); !ok {
 			t.Fatal("ErrNothingToCompact should still reload checkpoint and allow retry")
 		}
 		if len(mock.reqs) != 0 {
@@ -503,7 +503,7 @@ func TestRecoverMainOverflow_SkipHistoryGateAndCheckpointAllow(t *testing.T) {
 		seedConvMsg(t, msgRepo, "c-ovf-idx", "cur-u", "user", "当前问题", base.Add(2*time.Second))
 		state := &reactState{msgs: []llm.Message{{Role: "user", Content: "X"}}, userMsgID: "cur-u", turnStartIdx: -1}
 		req := &RunRequest{UserID: "u1", ConversationID: "c-ovf-idx", Mode: "work"}
-		if o.recoverMainOverflow(context.Background(), req, state, "SYS", mock) {
+		if ok, _ := o.recoverMainOverflow(context.Background(), req, state, "SYS", mock); ok {
 			t.Fatal("invalid turnStartIdx must return false")
 		}
 		if len(mock.reqs) != 1 {
@@ -530,7 +530,7 @@ func TestRecoverMainOverflow_SkipHistoryGateAndCheckpointAllow(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 		state := &reactState{msgs: []llm.Message{{Role: "user", Content: "CUR"}}, userMsgID: "cur-u", turnStartIdx: 0}
 		req := &RunRequest{UserID: "u1", ConversationID: "c-ovf-fail", Mode: "work"}
-		if o.recoverMainOverflow(ctx, req, state, "SYS", mock) {
+		if ok, _ := o.recoverMainOverflow(ctx, req, state, "SYS", mock); ok {
 			cancel()
 			t.Fatal("lock busy should return false")
 		}
@@ -540,7 +540,7 @@ func TestRecoverMainOverflow_SkipHistoryGateAndCheckpointAllow(t *testing.T) {
 		// 摘要失败：只记日志并返回 false，不写行、不替换 state（换新 state 避免上次重试计数拦截）
 		state = &reactState{msgs: []llm.Message{{Role: "user", Content: "CUR"}}, userMsgID: "cur-u", turnStartIdx: 0}
 		beforeMsgs := append([]llm.Message(nil), state.msgs...)
-		if o.recoverMainOverflow(context.Background(), req, state, "SYS", mock) {
+		if ok, _ := o.recoverMainOverflow(context.Background(), req, state, "SYS", mock); ok {
 			t.Fatal("summary failure should return false")
 		}
 		if len(mock.reqs) != 1 {

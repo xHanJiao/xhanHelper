@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"xhan-helper/internal/config"
+	"xhan-helper/internal/idgen"
 	"xhan-helper/internal/llm"
 	"xhan-helper/internal/llmcost"
 	"xhan-helper/internal/model"
@@ -50,7 +51,7 @@ func (s *subAgentMsgSink) create(m *model.Message) error {
 
 func (s *subAgentMsgSink) SaveUserMsg(content string) {
 	s.create(&model.Message{
-		ID:             uuid.New().String(),
+		ID:             idgen.NewMessageID(),
 		ConversationID: s.convID,
 		UserID:         s.userID,
 		Role:           "user",
@@ -60,7 +61,7 @@ func (s *subAgentMsgSink) SaveUserMsg(content string) {
 
 func (s *subAgentMsgSink) SaveAssistantMsg(msg llm.Message) {
 	m := &model.Message{
-		ID:             uuid.New().String(),
+		ID:             idgen.NewMessageID(),
 		ConversationID: s.convID,
 		UserID:         s.userID,
 		Role:           "assistant",
@@ -98,7 +99,7 @@ func (s *subAgentMsgSink) SaveAssistantMsg(msg llm.Message) {
 func (s *subAgentMsgSink) SaveToolMsg(toolCallID, content string) {
 	tcid := toolCallID
 	s.create(&model.Message{
-		ID:             uuid.New().String(),
+		ID:             idgen.NewMessageID(),
 		ConversationID: s.convID,
 		UserID:         s.userID,
 		Role:           "tool",

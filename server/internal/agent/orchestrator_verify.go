@@ -7,9 +7,8 @@ import (
 	"log"
 	"strings"
 
-	"github.com/google/uuid"
-
 	"xhan-helper/internal/agent/ctxflow"
+	"xhan-helper/internal/idgen"
 	"xhan-helper/internal/llm"
 	"xhan-helper/internal/llmcost"
 	"xhan-helper/internal/model"
@@ -185,7 +184,7 @@ func (o *Orchestrator) saveVerifyFeedback(ctx context.Context, convID, userID, f
 	}
 	reqStr := string(reqJSON)
 	msg := &model.Message{
-		ID:             uuid.New().String(),
+		ID:             idgen.NewMessageID(),
 		UserID:         userID,
 		ConversationID: convID,
 		Role:           "system",

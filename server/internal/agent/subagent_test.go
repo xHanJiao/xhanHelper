@@ -77,8 +77,8 @@ func setupSubAgentRepos(t *testing.T) (*service.ConversationRepo, *service.Messa
 	if err := db.AutoMigrate(&model.Conversation{}, &model.Message{}, &model.ConversationCompaction{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	convRepo := service.NewConversationRepo(db)
-	msgRepo := service.NewMessageRepo(db)
+	convRepo := service.NewConversationRepo(db, service.NewConversationRuntime())
+	msgRepo := service.NewMessageRepo(db, service.NewConversationRuntime())
 	cleanup := func() {
 		sqlDB, _ := db.DB()
 		if sqlDB != nil {
@@ -802,7 +802,7 @@ func TestRunSubAgent_ResumeCompactsLargeHistoryBeforeReplay(t *testing.T) {
 		{Content: `<worker_result><summary>续跑结论</summary></worker_result>`, Usage: &llm.Usage{PromptTokens: 10, CompletionTokens: 10}},
 	}}
 	orch2 := newSubAgentOrchestrator(llm2, convRepo, msgRepo)
-	orch2.compRepo = service.NewConversationCompactionRepo(db)
+	orch2.compRepo = service.NewConversationCompactionRepo(db, service.NewConversationRuntime())
 	orch2.compactionThreshold = 100000
 	orch2.subAgentCompactionThreshold = 100 // system prompt + tools 估算已远超 100
 	orch2.compactionKeepTokens = 5
@@ -895,7 +895,7 @@ func TestRunSubAgent_ResumeCompactionReasoningEffortVariants(t *testing.T) {
 				{Content: `<worker_result><summary>续跑结论</summary></worker_result>`, Usage: &llm.Usage{PromptTokens: 10, CompletionTokens: 10}},
 			}}
 			orch2 := newSubAgentOrchestrator(llm2, convRepo, msgRepo)
-			orch2.compRepo = service.NewConversationCompactionRepo(db)
+			orch2.compRepo = service.NewConversationCompactionRepo(db, service.NewConversationRuntime())
 			orch2.compactionThreshold = 100000
 			orch2.subAgentCompactionThreshold = 100
 			orch2.compactionKeepTokens = 5
@@ -1448,7 +1448,7 @@ func TestRunSubAgent_ResumeCompactionCountsAgainstWorkerTimeout(t *testing.T) {
 
 	llm2 := &deadlineRecordingLLM{}
 	orch2 := newSubAgentOrchestrator(llm2, convRepo, msgRepo)
-	orch2.compRepo = service.NewConversationCompactionRepo(db)
+	orch2.compRepo = service.NewConversationCompactionRepo(db, service.NewConversationRuntime())
 	orch2.compactionThreshold = 100000
 	orch2.subAgentCompactionThreshold = 100 // system prompt + tools 估算已远超 100
 	orch2.compactionKeepTokens = 5
@@ -1472,7 +1472,7 @@ func TestRunSubAgent_ResumeCompactionCountsAgainstWorkerTimeout(t *testing.T) {
 	if elapsed > 2*time.Second {
 		t.Fatalf("worker 总耗时应被 worker timeout 限制（~300ms），实际 %v", elapsed)
 	}
-	if comp, err := service.NewConversationCompactionRepo(db).LatestByConversation(ctx, res1.ConvID); err != nil || comp != nil {
+	if comp, err := service.NewConversationCompactionRepo(db, service.NewConversationRuntime()).LatestByConversation(ctx, res1.ConvID); err != nil || comp != nil {
 		t.Fatalf("被 worker 预算取消的压缩不应落行: comp=%+v err=%v", comp, err)
 	}
 }

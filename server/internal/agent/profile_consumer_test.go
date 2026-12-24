@@ -39,7 +39,7 @@ func newProfileConsumerEnv(t *testing.T) *profileConsumerEnv {
 		t.Fatalf("migrate: %v", err)
 	}
 	mock := &syncMockLLM{}
-	msgRepo := service.NewMessageRepo(db)
+	msgRepo := service.NewMessageRepo(db, service.NewConversationRuntime())
 	factRepo := service.NewUserProfileFactRepo(db)
 	legacyRepo := service.NewUserProfileRepo(db)
 	worker := &UserProfileWorker{
@@ -50,7 +50,7 @@ func newProfileConsumerEnv(t *testing.T) *profileConsumerEnv {
 		msgRepo:     msgRepo,
 	}
 	return &profileConsumerEnv{
-		db: db, conv: service.NewConversationRepo(db), msg: msgRepo, facts: factRepo,
+		db: db, conv: service.NewConversationRepo(db, service.NewConversationRuntime()), msg: msgRepo, facts: factRepo,
 		legacy: legacyRepo, state: service.NewPostProcessStateRepo(db), worker: worker, mock: mock,
 	}
 }
@@ -316,6 +316,7 @@ func TestProfileConsumer_RunnerSaveSuccessFailureAtLeastOnce(t *testing.T) {
 	}
 	env.mock.responses = []llm.Message{{Content: `{"称呼":["小明"]}`}, {Content: `{"称呼":["小明"]}`}}
 	runner := NewPostProcessRunner(&PostProcessRunnerConfig{
+		Runtime:  service.NewConversationRuntime(),
 		ConvRepo: env.conv, StateRepo: env.state,
 		Registry: NewPostProcessRegistry(env.worker),
 		Purge:    &fakePurger{ephemeral: false},

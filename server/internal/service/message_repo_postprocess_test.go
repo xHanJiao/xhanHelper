@@ -22,7 +22,7 @@ func setupPostProcessMessageRepo(t *testing.T) (*MessageRepo, *gorm.DB) {
 	if err := db.AutoMigrate(&model.Message{}, &model.ConversationCompaction{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	return NewMessageRepo(db), db
+	return NewMessageRepo(db, NewConversationRuntime()), db
 }
 
 func seedPostProcessMessage(t *testing.T, db *gorm.DB, m model.Message) {

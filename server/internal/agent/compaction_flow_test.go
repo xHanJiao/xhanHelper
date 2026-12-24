@@ -68,15 +68,15 @@ func setupCompactionEnv(t *testing.T, mock *compactMockLLM) (*Orchestrator, *ser
 	if err := db.AutoMigrate(&model.Conversation{}, &model.Message{}, &model.ConversationCompaction{}); err != nil {
 		t.Fatal(err)
 	}
-	msgRepo := service.NewMessageRepo(db)
-	compRepo := service.NewConversationCompactionRepo(db)
+	msgRepo := service.NewMessageRepo(db, service.NewConversationRuntime())
+	compRepo := service.NewConversationCompactionRepo(db, service.NewConversationRuntime())
 	reg := tool.NewRegistry()
 	reg.Register(tool.NewDatetimeTool())
 	o := &Orchestrator{
 		flashClient:          mock,
 		registry:             reg,
 		subMsgRepo:           msgRepo,
-		subConvRepo:          service.NewConversationRepo(db),
+		subConvRepo:          service.NewConversationRepo(db, service.NewConversationRuntime()),
 		compRepo:             compRepo,
 		compactionThreshold:  100,
 		compactionKeepTokens: 15000,
@@ -833,7 +833,7 @@ func TestRecoverMainOverflow(t *testing.T) {
 		lastMainSnapshot: &compactionSnapshot{Client: mock, Tools: []llm.ToolDefinition{{Name: "web"}}},
 	}
 	req := &RunRequest{UserID: "u1", ConversationID: "c-rec", Mode: "work"}
-	if !o.recoverMainOverflow(context.Background(), req, state, "SYS", mock) {
+	if ok, _ := o.recoverMainOverflow(context.Background(), req, state, "SYS", mock); !ok {
 		t.Fatal("recoverMainOverflow should succeed")
 	}
 	if len(state.msgs) != 3 || state.turnStartIdx != 1 {
@@ -850,7 +850,7 @@ func TestRecoverMainOverflow(t *testing.T) {
 		t.Fatalf("overflow compaction row wrong: %+v", latest)
 	}
 	// 只重试一次
-	if o.recoverMainOverflow(context.Background(), req, state, "SYS", mock) {
+	if ok, _ := o.recoverMainOverflow(context.Background(), req, state, "SYS", mock); ok {
 		t.Fatal("second recover must be refused")
 	}
 }
@@ -921,7 +921,7 @@ func TestRunSubAgent_CompletedSkipsWorkerCompaction(t *testing.T) {
 	if err := convRepo.Create(ctx, &model.Conversation{ID: "main-1", UserID: "u1"}); err != nil {
 		t.Fatal(err)
 	}
-	compRepo := service.NewConversationCompactionRepo(db)
+	compRepo := service.NewConversationCompactionRepo(db, service.NewConversationRuntime())
 	mock := &syncMockLLM{responses: []llm.Message{
 		{Content: `<worker_result><summary>完成了</summary></worker_result>`, Usage: &llm.Usage{PromptTokens: 90000, CompletionTokens: 20000}},
 	}}
@@ -1014,7 +1014,7 @@ func TestRunSubAgent_FailedOrTimeoutDoesNotTriggerCompaction(t *testing.T) {
 		defer cleanup()
 		ctx := context.Background()
 		convRepo.Create(ctx, &model.Conversation{ID: "main-1", UserID: "u1"})
-		compRepo := service.NewConversationCompactionRepo(db)
+		compRepo := service.NewConversationCompactionRepo(db, service.NewConversationRuntime())
 		mock := &syncMockLLM{} // 无响应 → ChatSync 返回错误 → worker failed
 		orch := newSubAgentOrchestrator(mock, convRepo, msgRepo)
 		orch.compRepo = compRepo
@@ -1041,7 +1041,7 @@ func TestRunSubAgent_FailedOrTimeoutDoesNotTriggerCompaction(t *testing.T) {
 		defer cleanup()
 		ctx := context.Background()
 		convRepo.Create(ctx, &model.Conversation{ID: "main-1", UserID: "u1"})
-		compRepo := service.NewConversationCompactionRepo(db)
+		compRepo := service.NewConversationCompactionRepo(db, service.NewConversationRuntime())
 		orch := newSubAgentOrchestrator(&blockingLLM{}, convRepo, msgRepo)
 		orch.subAgentTimeout = 50 * time.Millisecond
 		orch.compRepo = compRepo
@@ -1296,7 +1296,7 @@ func TestRecoverMainOverflow_PreservesResidualTailMessages(t *testing.T) {
 		lastMainSnapshot: &compactionSnapshot{Client: mock},
 	}
 	req := &RunRequest{UserID: "u1", ConversationID: "c-res", Mode: "work"}
-	if !o.recoverMainOverflow(context.Background(), req, state, "SYS", mock) {
+	if ok, _ := o.recoverMainOverflow(context.Background(), req, state, "SYS", mock); !ok {
 		t.Fatal("recover should succeed")
 	}
 	// 结果应为 [checkpoint, 残留 assistant(tool_calls), 残留 tool, 当前轮 user...]

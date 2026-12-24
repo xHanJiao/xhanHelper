@@ -194,9 +194,9 @@ func newHistoryHarness(t *testing.T, opts historyHarnessOpts) *historyHarness {
 		&model.ConversationSummary{}, &model.WorkerRole{}, &model.DelayedTask{}, &model.PostProcessState{}); err != nil {
 		t.Fatalf("migrate history db: %v", err)
 	}
-	convRepo := service.NewConversationRepo(db)
-	msgRepo := service.NewMessageRepo(db)
-	compRepo := service.NewConversationCompactionRepo(db)
+	convRepo := service.NewConversationRepo(db, service.NewConversationRuntime())
+	msgRepo := service.NewMessageRepo(db, service.NewConversationRuntime())
+	compRepo := service.NewConversationCompactionRepo(db, service.NewConversationRuntime())
 	summaryRepo := service.NewConversationSummaryRepo(db)
 	taskRepo := service.NewDelayedTaskRepo(db)
 	stateRepo := service.NewPostProcessStateRepo(db)
@@ -270,8 +270,9 @@ func newHistoryHarness(t *testing.T, opts historyHarnessOpts) *historyHarness {
 		c.Set("user_id", "u1")
 		c.Next()
 	})
-	r.POST("/api/chat", chat(orch, cfg, convRepo, msgRepo, nil, nil))
-	r.POST("/api/conversations/:id/compact", compactConversation(orch, convRepo, nil))
+	runtime := service.NewConversationRuntime()
+	r.POST("/api/chat", chat(orch, cfg, convRepo, msgRepo, nil, nil, runtime))
+	r.POST("/api/conversations/:id/compact", compactConversation(orch, convRepo, nil, runtime))
 	r.PATCH("/api/conversations/:id/ephemeral", updateConversationEphemeral(convRepo, func(userID, convID string) {
 		if opts.patchNotify != nil {
 			opts.patchNotify(userID, convID)

@@ -17,10 +17,10 @@ func setupCompactionRepo(t *testing.T) (*ConversationCompactionRepo, *gorm.DB) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	if err := db.AutoMigrate(&model.Conversation{}, &model.ConversationCompaction{}); err != nil {
+	if err := db.AutoMigrate(&model.Conversation{}, &model.Message{}, &model.ConversationCompaction{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	return NewConversationCompactionRepo(db), db
+	return NewConversationCompactionRepo(db, NewConversationRuntime()), db
 }
 
 func TestConversationCompactionRepo_LatestOrderAndPaging(t *testing.T) {
@@ -87,6 +87,7 @@ func TestConversationCompactionRepo_CreateIfConversationActive(t *testing.T) {
 	ctx := context.Background()
 	db.Create(&model.Conversation{ID: "active", UserID: "u1"})
 	db.Create(&model.Conversation{ID: "deleted", UserID: "u1", IsDeleted: true})
+	db.Create(&model.Message{ID: "m", ConversationID: "active", UserID: "u1", Role: "user", Content: "x", Status: model.MsgStatusNormal})
 
 	ok, err := repo.CreateIfConversationActive(ctx, &model.ConversationCompaction{ConversationID: "active", Summary: "s", ThroughMsgID: "m", TriggerMode: "auto", Model: "m"})
 	if err != nil || !ok {

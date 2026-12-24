@@ -147,7 +147,7 @@ func TestAgentHandler_CRUD(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	db := newCtrlTestDB(t, &model.Agent{}, &model.Conversation{})
 	repo := service.NewAgentRepo(db)
-	convRepo := service.NewConversationRepo(db)
+	convRepo := service.NewConversationRepo(db, service.NewConversationRuntime())
 	h := NewAgentHandler(repo, nil)
 	ctx := context.Background()
 

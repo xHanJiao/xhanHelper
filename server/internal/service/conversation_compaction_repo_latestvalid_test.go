@@ -22,7 +22,7 @@ func setupCompactionLatestValid(t *testing.T) (*ConversationCompactionRepo, *Mes
 	if err := db.AutoMigrate(&model.Message{}, &model.ConversationCompaction{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	return NewConversationCompactionRepo(db), NewMessageRepo(db), db
+	return NewConversationCompactionRepo(db, NewConversationRuntime()), NewMessageRepo(db, NewConversationRuntime()), db
 }
 
 func TestConversationCompactionRepo_LatestValid(t *testing.T) {

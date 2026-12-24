@@ -57,17 +57,37 @@ func (s *HistorySource) Warmup(ctx context.Context, embedder *llm.Embedder) {
 		if len(embeddings) == 0 {
 			break
 		}
+		msgIDs := make([]string, 0, len(embeddings))
+		for _, emb := range embeddings {
+			msgIDs = append(msgIDs, emb.EntityID)
+		}
+		convByMsgID, cerr := s.msgRepo.ConversationIDsByMessageIDs(ctx, msgIDs)
+		if cerr != nil {
+			// 历史向量是增强项：查不到归属只跳过本页，不拖垮整个 warmup。
+			log.Printf("[vector] history warmup: load message conversation ids error (skip page): %v", cerr)
+			if len(embeddings) < pageSize {
+				break
+			}
+			continue
+		}
 		for _, emb := range embeddings {
 			if emb.Embedding == nil {
 				continue
 			}
+			convID := convByMsgID[emb.EntityID]
+			if convID == "" {
+				log.Printf("[vector] history warmup: message %s not found, skip vector", emb.EntityID)
+				continue
+			}
 			vec, err := llm.StringToEmbedding(*emb.Embedding)
 			if err != nil || len(vec) == 0 {
+				log.Printf("[vector] history warmup: parse embedding %s failed: %v", emb.EntityID, err)
 				continue
 			}
 			s.vectorStore.Upsert(model.VectorPrefixMessage+emb.EntityID, vec, map[string]string{
 				"type":    model.VectorTypeMessage,
 				"user_id": emb.UserID,
+				"conv_id": convID,
 			})
 			loaded++
 		}

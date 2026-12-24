@@ -19,7 +19,7 @@ import (
 func TestMessageDebugHandler(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	db := newCtrlTestDB(t, &model.Message{}, &model.UserMemory{}, &model.Note{})
-	msgRepo := service.NewMessageRepo(db)
+	msgRepo := service.NewMessageRepo(db, service.NewConversationRuntime())
 	memRepo := service.NewUserMemoryRepo(db)
 	noteRepo := service.NewNoteRepo(db)
 	h := NewMessageDebugHandler(msgRepo, memRepo, noteRepo)
@@ -114,8 +114,8 @@ func TestMessageDebugHandler(t *testing.T) {
 func TestSubAgentAdminHandler(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	db := newCtrlTestDB(t, &model.Conversation{}, &model.Message{}, &model.LlmCostDetail{})
-	convRepo := service.NewConversationRepo(db)
-	msgRepo := service.NewMessageRepo(db)
+	convRepo := service.NewConversationRepo(db, service.NewConversationRuntime())
+	msgRepo := service.NewMessageRepo(db, service.NewConversationRuntime())
 	costRepo := service.NewLlmCostRepo(db)
 	h := NewSubAgentAdminHandler(convRepo, msgRepo, costRepo)
 	ctx := context.Background()

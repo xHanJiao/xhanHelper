@@ -56,7 +56,7 @@ func TestCompactionResource_FirstBaselineAndScan(t *testing.T) {
 	mock := makeCompactionSummaryMock("first")
 	o, msgRepo, compRepo, db := setupCompactionEnv(t, mock)
 	o.compactionKeepTokens = 1
-	o.subConvRepo = service.NewConversationRepo(db)
+	o.subConvRepo = service.NewConversationRepo(db, service.NewConversationRuntime())
 	seedCompactionConv(t, db, "c-first")
 	// 默认基线：e1 + 默认记忆 m0；profile 由 provider 提供。
 	m0 := layoutMemory("m0", "默认记忆", time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
@@ -169,7 +169,7 @@ func TestCompactionResource_InheritPrevAndTail(t *testing.T) {
 	mock := makeCompactionSummaryMock("second")
 	o, msgRepo, compRepo, db := setupCompactionEnv(t, mock)
 	o.compactionKeepTokens = 1
-	o.subConvRepo = service.NewConversationRepo(db)
+	o.subConvRepo = service.NewConversationRepo(db, service.NewConversationRuntime())
 	seedCompactionConv(t, db, "c-second")
 	o.compactionKeepTokens = 10000
 	o.resourceProvider = defaultProviderForEvents()
@@ -354,7 +354,7 @@ func TestCompactionResource_DefaultBaselineWithoutProviderAndPinnedNotBackfilled
 	// pinned 事件只在 message extra 出现才进 snapshot，不查 DB 补。
 	o2, msgRepo2, _, db2 := setupCompactionEnv(t, makeCompactionSummaryMock("ok2"))
 	o2.compactionKeepTokens = 1
-	o2.subConvRepo = service.NewConversationRepo(db2)
+	o2.subConvRepo = service.NewConversationRepo(db2, service.NewConversationRuntime())
 	seedCompactionConv(t, db2, "c-pin")
 	if err := db2.Model(&model.Conversation{ID: "c-pin"}).Update("extra", `{"event_focus":{"enabled":["e-pin"]}}`).Error; err != nil {
 		t.Fatal(err)
@@ -382,7 +382,7 @@ func TestCompactionResource_DefaultBaselineWithoutProviderAndPinnedNotBackfilled
 	if _, err := o3.conversationPinnedEventIDs(context.Background(), "c"); err == nil || !strings.Contains(err.Error(), "conversation repo not configured") {
 		t.Fatalf("nil conv repo must error: %v", err)
 	}
-	o3.subConvRepo = service.NewConversationRepo(db2)
+	o3.subConvRepo = service.NewConversationRepo(db2, service.NewConversationRuntime())
 	if _, err := o3.conversationPinnedEventIDs(context.Background(), ""); err == nil || !strings.Contains(err.Error(), "conversation id is empty") {
 		t.Fatalf("empty conv must error: %v", err)
 	}
@@ -525,7 +525,7 @@ func TestCompactionResource_SubConversationSkipsProviderBaseline(t *testing.T) {
 	if _, err := o.isSubConversation(context.Background(), "c"); err == nil || !strings.Contains(err.Error(), "conversation repo not configured") {
 		t.Fatalf("nil conv repo must error: %v", err)
 	}
-	o.subConvRepo = service.NewConversationRepo(db)
+	o.subConvRepo = service.NewConversationRepo(db, service.NewConversationRuntime())
 	if _, err := o.isSubConversation(context.Background(), "missing"); err == nil || !strings.Contains(err.Error(), "not found") {
 		t.Fatalf("missing conversation must error: %v", err)
 	}
@@ -551,7 +551,7 @@ func TestCompactionResource_SubConversationSkipsProviderBaseline(t *testing.T) {
 	// 子会话首次 compaction：provider 不应被调用，resource_extra 为空快照。
 	o2, msgRepo, _, db2 := setupCompactionEnv(t, makeCompactionSummaryMock("sub"))
 	o2.compactionKeepTokens = 1
-	o2.subConvRepo = service.NewConversationRepo(db2)
+	o2.subConvRepo = service.NewConversationRepo(db2, service.NewConversationRuntime())
 	parent2 := "parent"
 	if err := db2.Create(&model.Conversation{ID: "sub2", UserID: "u1", ParentID: &parent2}).Error; err != nil {
 		t.Fatal(err)

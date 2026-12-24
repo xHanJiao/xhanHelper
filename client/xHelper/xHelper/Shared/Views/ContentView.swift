@@ -602,6 +602,23 @@ struct ContentView: View {
         vm.onOpenArtifact = { id, title in
             ArtifactOpenCoordinator.shared.open(id: id, title: title)
         }
+        // 分叉成功：iOS 无 tab，切当前会话到新会话并更新默认会话（源会话仍可从列表切回）。
+        vm.onForkedConversation = { [weak vm, weak deviceManager] conv in
+            guard let vm, let deviceManager else { return }
+            deviceManager.defaultConversation = ConversationData(
+                agentId: conv.agentId,
+                agentName: conv.agentName,
+                createdAt: conv.createdAt,
+                id: conv.id,
+                isDefault: false,
+                title: conv.title,
+                updatedAt: conv.updatedAt,
+                mode: conv.mode
+            )
+            Task { @MainActor in
+                await vm.loadConversation(id: conv.id, title: conv.title, mode: conv.mode)
+            }
+        }
         _chatViewModel = StateObject(wrappedValue: vm)
     }
     #endif

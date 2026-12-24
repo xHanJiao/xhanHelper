@@ -14,6 +14,7 @@ import (
 	"xhan-helper/internal/llm"
 	"xhan-helper/internal/llmcost"
 	"xhan-helper/internal/model"
+	"xhan-helper/internal/service"
 )
 
 var (
@@ -259,6 +260,10 @@ func (o *Orchestrator) maybeCompactWorkerResumeHistory(ctx context.Context, user
 	}
 	comp, err := o.executeCompaction(runCtx, job)
 	if err != nil {
+		if errors.Is(err, service.ErrCompactionBoundaryStale) || errors.Is(err, ErrConversationInactive) {
+			log.Printf("[compaction] worker resume skip: conv=%s reason=%v", convID, err)
+			return loaded
+		}
 		if errors.Is(err, ErrNothingToCompact) || errors.Is(err, ErrAutoCompactionSkip) {
 			log.Printf("[compaction] worker resume skip: conv=%s reason=%v", convID, err)
 			return o.reloadWorkerHistory(ctx, convID, loaded)
@@ -368,7 +373,8 @@ func (o *Orchestrator) startAutoCompaction(userID, convID string, measuredTokens
 		}
 		comp, err := o.executeCompaction(ctx, job)
 		switch {
-		case errors.Is(err, ErrNothingToCompact), errors.Is(err, ErrAutoCompactionSkip):
+		case errors.Is(err, ErrNothingToCompact), errors.Is(err, ErrAutoCompactionSkip),
+			errors.Is(err, service.ErrCompactionBoundaryStale), errors.Is(err, ErrConversationInactive):
 			log.Printf("[compaction] auto skip: conv=%s reason=%v", convID, err)
 		case err != nil:
 			o.markAutoCompactionFailed(convID)
@@ -658,25 +664,11 @@ func (o *Orchestrator) executeCompaction(ctx context.Context, job compactionJob)
 	return row, nil
 }
 
-// safeBoundaryIndex 从后往前找安全消息边界：无 tool_calls 的 assistant 或 user（tool / 半截 tool_calls 不安全）。
+// safeBoundaryIndex 从后往前找安全消息边界（与 service.IsSafeMessageBoundary 共享同一规则）。
 func safeBoundaryIndex(msgs []model.Message) int {
 	for i := len(msgs) - 1; i >= 0; i-- {
-		m := msgs[i]
-		switch m.Role {
-		case "user":
+		if service.IsSafeMessageBoundary(&msgs[i]) {
 			return i
-		case "assistant":
-			if m.ToolCallsJSON == nil || strings.TrimSpace(*m.ToolCallsJSON) == "" {
-				return i
-			}
-			var tcs []llm.ToolCall
-			if err := json.Unmarshal([]byte(*m.ToolCallsJSON), &tcs); err != nil {
-				log.Printf("[compaction] tool_calls_json parse failed (msg=%.8s): %v", m.ID, err)
-				return i
-			}
-			if len(tcs) == 0 {
-				return i
-			}
 		}
 	}
 	return -1

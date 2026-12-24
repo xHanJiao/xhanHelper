@@ -1,8 +1,11 @@
 package idgen
 
 import (
+	"regexp"
 	"strconv"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestInitAndNext(t *testing.T) {
@@ -31,4 +34,38 @@ func TestNextPanicsWithoutInit(t *testing.T) {
 		}
 	}()
 	Next()
+}
+
+var msgIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+func TestNewMessageID_FormatAndMonotonic(t *testing.T) {
+	t1 := time.Date(2026, 12, 24, 10, 0, 0, 123_000_000, time.UTC)
+	t2 := t1.Add(time.Millisecond)
+	prev := ""
+	for i := 0; i < 100; i++ {
+		id := newMessageIDAt(t1)
+		if !msgIDPattern.MatchString(id) || len(id) != 36 {
+			t.Fatalf("bad message id format: %q", id)
+		}
+		if id <= prev {
+			t.Fatalf("message id not strictly increasing within same ms: %q <= %q", id, prev)
+		}
+		prev = id
+	}
+	// 时间戳编码在去掉连字符后的前 16 位。
+	full := strings.ReplaceAll(prev, "-", "")
+	gotMs, err := strconv.ParseUint(full[:16], 16, 64)
+	if err != nil || gotMs != uint64(t1.UnixMilli()) {
+		t.Fatalf("encoded ms wrong: got=%x want=%x err=%v", gotMs, t1.UnixMilli(), err)
+	}
+	// 时钟回拨仍严格递增。
+	next := newMessageIDAt(t1.Add(-time.Hour))
+	if next <= prev {
+		t.Fatalf("clock rollback must still increase: %q <= %q", next, prev)
+	}
+	// 时钟前进后按新毫秒重新起算。
+	after := newMessageIDAt(t2.Add(time.Second))
+	if !msgIDPattern.MatchString(after) || after <= next {
+		t.Fatalf("forward clock id wrong: %q (prev %q)", after, next)
+	}
 }

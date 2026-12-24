@@ -317,6 +317,77 @@ def seed_conversations(conn: sqlite3.Connection, user_id: str, *, count: int = 2
     return rows
 
 
+def seed_fork_rewind_conversation(conn: sqlite3.Connection, user_id: str) -> dict:
+    """两轮对话 + tool 轮：供消息菜单（fork/rewind）UI 基线断言。
+
+    消息顺序固定（created_at 递增）：user1 → assistant1(tool_calls) → tool1 →
+    user2 → assistant2；返回会话与各消息 id。直写测试库，仅用于 UI 测试实例。
+    """
+    stamp = uuid.uuid4().hex[:8]
+    cid = str(uuid.uuid4())
+    title = f"{MARKER}-分叉会话-{stamp}"
+
+    def when(seconds_offset: int) -> str:
+        return _now_iso(timedelta(seconds=seconds_offset))
+
+    user1 = f"{MARKER} 第 1 轮用户问 {stamp}"
+    assistant1 = f"{MARKER} 第 1 轮助手答 {stamp}"
+    tool1 = f"{MARKER} 第 1 轮工具结果 {stamp}"
+    user2 = f"{MARKER} 第 2 轮用户问 {stamp}"
+    assistant2 = f"{MARKER} 第 2 轮助手答 {stamp}"
+    created = when(-300)
+    updated = when(-196)
+    conn.execute(
+        """
+        INSERT INTO conversations
+          (id, user_id, title, is_deleted, is_default, last_extracted_msg_id,
+           last_extracted_at, agent_id, parent_id, mode, extra, pinned_at,
+           created_at, updated_at)
+        VALUES (?, ?, ?, 0, 0, NULL, NULL, NULL, NULL, 'work',
+                '{"used_tool_ids":[]}', NULL, ?, ?)
+        """,
+        (cid, user_id, title, created, updated),
+    )
+    # 单轮 tool 调用：assistant1 带 tool_calls_json，tool1 是对应内部工具结果
+    # （前端分页排除 role=tool；rewind 后均因 status=2 不再返回）。
+    call_id = f"call_{stamp}"
+    calls = f'[{{"id":"{call_id}","type":"function","function":{{"name":"datetime__now","arguments":"{{}}"}}}}]'
+    rows = [
+        (str(uuid.uuid4()), "user", user1, -300, None, None, 0),
+        (str(uuid.uuid4()), "assistant", assistant1, -298, calls, None, 0),
+        (str(uuid.uuid4()), "tool", tool1, -297, None, call_id, 1),
+        (str(uuid.uuid4()), "user", user2, -200, None, None, 0),
+        (str(uuid.uuid4()), "assistant", assistant2, -198, None, None, 0),
+    ]
+    for msg_id, role, content, offset, tool_calls, tool_call_id, is_internal in rows:
+        conn.execute(
+            """
+            INSERT INTO messages
+              (id, conversation_id, user_id, role, content, tool_calls_json,
+               tool_call_id, is_internal, is_sub_agent, status, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 1, ?)
+            """,
+            (msg_id, cid, user_id, role, content, tool_calls, tool_call_id,
+             is_internal, when(offset)),
+        )
+    # 按位置命名（role 有重复 user/assistant）
+    labels = ("user1", "assistant1", "tool1", "user2", "assistant2")
+    out = {label: row[0] for label, row in zip(labels, rows)}
+    conn.commit()
+    return {
+        "id": cid,
+        "title": title,
+        "message_ids": out,
+        "texts": {
+            "user1": user1,
+            "assistant1": assistant1,
+            "tool1": tool1,
+            "user2": user2,
+            "assistant2": assistant2,
+        },
+    }
+
+
 # ---------------------------------------------------------------- 书架（本地）
 
 

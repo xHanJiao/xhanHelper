@@ -540,7 +540,7 @@ func setupUnifiedSearchDB(t *testing.T) (*UnifiedSearchTool, *appReposForTest, f
 		note:    service.NewNoteRepo(db),
 		summary: service.NewConversationSummaryRepo(db),
 		event:   service.NewEventRepo(db),
-		msg:     service.NewMessageRepo(db),
+		msg:     service.NewMessageRepo(db, service.NewConversationRuntime()),
 	}
 
 	tool := NewUnifiedSearchTool(

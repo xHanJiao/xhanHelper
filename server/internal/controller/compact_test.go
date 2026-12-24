@@ -64,7 +64,7 @@ func (m *compactCtrlLLM) ChatWithRawJSON(context.Context, json.RawMessage) (llm.
 func (m *compactCtrlLLM) BuildSystemPrompt(base string, _ []llm.ToolDefinition) string { return base }
 func (m *compactCtrlLLM) ModelName() string                                            { return "mock-flash" }
 
-func setupCompactCtrl(t *testing.T, mock *compactCtrlLLM, convID string, msgs ...model.Message) (*agent.Orchestrator, *service.ConversationRepo, *service.ConversationCompactionRepo, *gorm.DB) {
+func setupCompactCtrl(t *testing.T, mock *compactCtrlLLM, convID string, msgs ...model.Message) (*agent.Orchestrator, *service.ConversationRepo, *service.ConversationCompactionRepo, *service.ConversationRuntime, *gorm.DB) {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
@@ -73,9 +73,10 @@ func setupCompactCtrl(t *testing.T, mock *compactCtrlLLM, convID string, msgs ..
 	if err := db.AutoMigrate(&model.Conversation{}, &model.Message{}, &model.ConversationCompaction{}, &model.WorkerRole{}); err != nil {
 		t.Fatal(err)
 	}
-	convRepo := service.NewConversationRepo(db)
-	msgRepo := service.NewMessageRepo(db)
-	compRepo := service.NewConversationCompactionRepo(db)
+	runtime := service.NewConversationRuntime()
+	convRepo := service.NewConversationRepo(db, runtime)
+	msgRepo := service.NewMessageRepo(db, runtime)
+	compRepo := service.NewConversationCompactionRepo(db, runtime)
 	db.Create(&model.Conversation{ID: convID, UserID: "u1", Mode: "work"})
 	for i := range msgs {
 		m := msgs[i]
@@ -103,7 +104,7 @@ func setupCompactCtrl(t *testing.T, mock *compactCtrlLLM, convID string, msgs ..
 		CompactionMaxOutputTokens: 2048,
 		WorkerRoleRepo:            service.NewWorkerRoleRepo(db),
 	})
-	return orch, convRepo, compRepo, db
+	return orch, convRepo, compRepo, runtime, db
 }
 
 func newCompactRequest(t *testing.T, method, target, convID, userID, body string) (*gin.Context, *httptest.ResponseRecorder) {
@@ -129,8 +130,8 @@ func TestCompactConversationHandler_SuccessNothingAndErrors(t *testing.T) {
 		{ID: "a2", Role: "assistant", Content: "新回答", CreatedAt: base.Add(3 * time.Second)},
 	}
 	mock := &compactCtrlLLM{}
-	orch, convRepo, compRepo, _ := setupCompactCtrl(t, mock, "c1", msgs...)
-	h := compactConversation(orch, convRepo, nil)
+	orch, convRepo, compRepo, runtime, _ := setupCompactCtrl(t, mock, "c1", msgs...)
+	h := compactConversation(orch, convRepo, nil, runtime)
 
 	// 非 owner → 403
 	c, w := newCompactRequest(t, http.MethodPost, "/api/conversations/c1/compact", "c1", "u2", "")
@@ -145,10 +146,10 @@ func TestCompactConversationHandler_SuccessNothingAndErrors(t *testing.T) {
 		t.Fatalf("missing conv should 404, got %d", w.Code)
 	}
 	// 流式中 → 409 正在生成
-	ch := chatStops.Register("c1")
+	ch := runtime.Register("c1")
 	c, w = newCompactRequest(t, http.MethodPost, "/api/conversations/c1/compact", "c1", "u1", "")
 	h(c)
-	chatStops.Unregister("c1", ch)
+	runtime.Unregister("c1", ch)
 	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "正在生成") {
 		t.Fatalf("streaming should 409 正在生成, got %d %s", w.Code, w.Body.String())
 	}
@@ -198,8 +199,8 @@ func TestCompactConversationHandler_Compacting409AndFailure500(t *testing.T) {
 		{ID: "a1", Role: "assistant", Content: "a " + strings.Repeat("长", 60), CreatedAt: base.Add(time.Second)},
 	}
 	blockMock := &compactCtrlLLM{block: true, started: make(chan struct{}, 1), release: make(chan struct{})}
-	orch, convRepo, _, _ := setupCompactCtrl(t, blockMock, "c-busy", msgs...)
-	h := compactConversation(orch, convRepo, nil)
+	orch, convRepo, _, runtime, _ := setupCompactCtrl(t, blockMock, "c-busy", msgs...)
+	h := compactConversation(orch, convRepo, nil, runtime)
 	done := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		c, w := newCompactRequest(t, http.MethodPost, "/api/conversations/c-busy/compact", "c-busy", "u1", "")
@@ -224,8 +225,8 @@ func TestCompactConversationHandler_Compacting409AndFailure500(t *testing.T) {
 	failMock := &compactCtrlLLM{reply: func(*llm.ChatRequest) (llm.Message, error) {
 		return llm.Message{Content: "bad summary"}, nil
 	}}
-	orch2, convRepo2, _, _ := setupCompactCtrl(t, failMock, "c-fail", msgs...)
-	h2 := compactConversation(orch2, convRepo2, nil)
+	orch2, convRepo2, _, runtime2, _ := setupCompactCtrl(t, failMock, "c-fail", msgs...)
+	h2 := compactConversation(orch2, convRepo2, nil, runtime2)
 	var buf bytes.Buffer
 	old := log.Writer()
 	log.SetOutput(&buf)
@@ -248,7 +249,7 @@ func TestListConversationCompactionsHandler(t *testing.T) {
 	if err := db.AutoMigrate(&model.ConversationCompaction{}); err != nil {
 		t.Fatal(err)
 	}
-	repo := service.NewConversationCompactionRepo(db)
+	repo := service.NewConversationCompactionRepo(db, service.NewConversationRuntime())
 	base := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
 	for i, id := range []string{"c-a", "c-b", "c-c"} {
 		if err := repo.Create(context.Background(), &model.ConversationCompaction{

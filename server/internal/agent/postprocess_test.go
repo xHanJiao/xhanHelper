@@ -69,7 +69,7 @@ func setupRunnerDB(t *testing.T) (*gorm.DB, *service.ConversationRepo, *service.
 		&model.RawContent{}, &model.ConversationCompaction{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	return db, service.NewConversationRepo(db), service.NewPostProcessStateRepo(db), service.NewDelayedTaskRepo(db)
+	return db, service.NewConversationRepo(db, service.NewConversationRuntime()), service.NewPostProcessStateRepo(db), service.NewDelayedTaskRepo(db)
 }
 
 func TestPostProcessRunner_NormalAndConsumerIsolation(t *testing.T) {
@@ -92,6 +92,7 @@ func TestPostProcessRunner_NormalAndConsumerIsolation(t *testing.T) {
 	}}
 	purge := &fakePurger{ephemeral: false}
 	runner := NewPostProcessRunner(&PostProcessRunnerConfig{
+		Runtime:  service.NewConversationRuntime(),
 		ConvRepo: convRepo, StateRepo: stateRepo,
 		Registry: NewPostProcessRegistry(profile, event), Purge: purge,
 	})
@@ -141,6 +142,7 @@ func TestPostProcessRunner_NormalAndConsumerIsolation(t *testing.T) {
 		return "b-new", nil
 	}}
 	runnerAB := NewPostProcessRunner(&PostProcessRunnerConfig{
+		Runtime:  service.NewConversationRuntime(),
 		ConvRepo: convRepo, StateRepo: stateRepo,
 		Registry: NewPostProcessRegistry(a, b), Purge: purge,
 	})
@@ -184,6 +186,7 @@ func TestPostProcessRunner_NormalAndConsumerIsolation(t *testing.T) {
 		return "", nil
 	}}
 	runnerSkip := NewPostProcessRunner(&PostProcessRunnerConfig{
+		Runtime:  service.NewConversationRuntime(),
 		ConvRepo: convRepo, StateRepo: stateRepo,
 		Registry: NewPostProcessRegistry(counting), Purge: purge,
 	})
@@ -201,6 +204,7 @@ func TestPostProcessRunner_NormalAndConsumerIsolation(t *testing.T) {
 	sqlDB, _ := dbClosed.DB()
 	_ = sqlDB.Close()
 	runnerErr := NewPostProcessRunner(&PostProcessRunnerConfig{
+		Runtime:  service.NewConversationRuntime(),
 		ConvRepo: convRepoClosed, StateRepo: stateRepoClosed,
 		Registry: NewPostProcessRegistry(counting), Purge: purge,
 	})
@@ -224,6 +228,7 @@ func TestPostProcessRunner_EphemeralBranchAndRaceSeam(t *testing.T) {
 	}}
 	purge := &fakePurger{ephemeral: true}
 	runner := NewPostProcessRunner(&PostProcessRunnerConfig{
+		Runtime:  service.NewConversationRuntime(),
 		ConvRepo: convRepo, StateRepo: stateRepo,
 		Registry: NewPostProcessRegistry(never), Purge: purge,
 	})
@@ -240,6 +245,7 @@ func TestPostProcessRunner_EphemeralBranchAndRaceSeam(t *testing.T) {
 	// BeginDestroy 报错传播触发重试
 	purgeErr := &fakePurger{ephemeral: true, destroyErr: errors.New("destroy boom")}
 	runnerErr := NewPostProcessRunner(&PostProcessRunnerConfig{
+		Runtime:  service.NewConversationRuntime(),
 		ConvRepo: convRepo, StateRepo: stateRepo,
 		Registry: NewPostProcessRegistry(never), Purge: purgeErr,
 	})
@@ -261,6 +267,7 @@ func TestPostProcessRunner_EphemeralBranchAndRaceSeam(t *testing.T) {
 	racePurger := &flipOnIsEphemeralPurger{inner: destroyer, convRepo: convRepo2}
 	raceCalled := false
 	raceRunner := NewPostProcessRunner(&PostProcessRunnerConfig{
+		Runtime:  service.NewConversationRuntime(),
 		ConvRepo: convRepo2, StateRepo: stateRepo2,
 		Registry: NewPostProcessRegistry(&testPostProcessConsumer{name: "never2", scope: ScopeConversation, run: func(ctx context.Context, run PostProcessRun) (string, error) {
 			raceCalled = true
@@ -347,6 +354,7 @@ func TestPostProcessRunner_ErrorBranches(t *testing.T) {
 
 	// IsEphemeral 错误上抛
 	runner := NewPostProcessRunner(&PostProcessRunnerConfig{
+		Runtime:  service.NewConversationRuntime(),
 		ConvRepo: convRepo, StateRepo: stateRepo,
 		Registry: NewPostProcessRegistry(ok), Purge: &fakePurger{checkErr: errors.New("eph check boom")},
 	})
@@ -356,6 +364,7 @@ func TestPostProcessRunner_ErrorBranches(t *testing.T) {
 
 	// Get state 错误（postprocess_states 查询注入失败）
 	runner = NewPostProcessRunner(&PostProcessRunnerConfig{
+		Runtime:  service.NewConversationRuntime(),
 		ConvRepo: convRepo, StateRepo: stateRepo,
 		Registry: NewPostProcessRegistry(ok), Purge: &fakePurger{},
 	})
@@ -376,6 +385,7 @@ func TestPostProcessRunner_ErrorBranches(t *testing.T) {
 		return run.Cursor, errors.New("consumer boom")
 	}}
 	runnerFail := NewPostProcessRunner(&PostProcessRunnerConfig{
+		Runtime:  service.NewConversationRuntime(),
 		ConvRepo: convRepo, StateRepo: stateRepo,
 		Registry: NewPostProcessRegistry(failConsumer), Purge: &fakePurger{},
 	})

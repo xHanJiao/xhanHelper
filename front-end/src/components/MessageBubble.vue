@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, inject, onBeforeUnmount } from 'vue'
+import { computed, ref, inject, onBeforeUnmount, h } from 'vue'
 import { useRouter } from 'vue-router'
 import { NDropdown, useMessage } from 'naive-ui'
 import ThinkingBlock from '@/components/ThinkingBlock.vue'
@@ -10,6 +10,7 @@ import ArtifactCards from '@/components/chat/ArtifactCards.vue'
 import ImageCards from '@/components/chat/ImageCards.vue'
 import md from '@/utils/markdown'
 import { writeClipboard } from '@/utils/document'
+import { KEY_COPY, KEY_DEBUG, KEY_FORK, KEY_REWIND, buildMessageMenuItems } from '@/utils/forkRewind'
 import { errorMessage } from '@/api/response'
 import { useAuthStore } from '@/stores/auth'
 import { useMobile } from '@/composables/useMobile'
@@ -25,7 +26,14 @@ const props = defineProps({
   isHistory: { type: Boolean, default: true },
   // 句级朗读进度：{ sentences: string[], index: number }；只由正在念的那条消息传入
   speech: { type: Object, default: null },
+  // Fork / Rewind 可用性（由 ChatView 统一计算，动作与 API 都在视图层）
+  isEphemeral: { type: Boolean, default: false },
+  isArchived: { type: Boolean, default: false },
+  isStreaming: { type: Boolean, default: false },
+  actionBusy: { type: Boolean, default: false }
 })
+
+const emit = defineEmits(['fork-message', 'rewind-message'])
 
 const stopChatStream = inject('stopChatStream', () => {})
 
@@ -103,14 +111,23 @@ const dropY = ref(0)
 
 let longPressTimer = null
 
-const dropdownOptions = computed(() => {
-  const options = [{ label: '复制内容', key: 'copy' }]
-  // 与 macOS 一致：只在用户消息上给管理员留调试入口；手机端后台不可进，不显示
-  if (isUser.value && isAdmin && !isMobile.value) {
-    options.push({ label: '调试此消息', key: 'debug' })
+const dropdownOptions = computed(() => buildMessageMenuItems({
+  message: props.message,
+  isAdmin: isAdmin.value,
+  isMobile: isMobile.value,
+  isHistory: props.isHistory,
+  isEphemeral: props.isEphemeral,
+  isArchived: props.isArchived,
+  isStreaming: props.isStreaming,
+  busy: props.actionBusy
+}))
+
+function renderDropdownLabel(option) {
+  if (option.key === KEY_REWIND) {
+    return h('span', { style: { color: 'var(--color-danger)' } }, option.label)
   }
-  return options
-})
+  return option.label
+}
 
 function openDropdown(x, y) {
   dropX.value = x
@@ -140,7 +157,7 @@ function onTouchMove() {
 
 function handleDropdownSelect(key) {
   showDropdown.value = false
-  if (key === 'copy') {
+  if (key === KEY_COPY) {
     // 局域网 http 或权限被拒时 clipboard API 不可用，utils/document 里有 execCommand 兜底
     writeClipboard(props.message.content || '')
       .then(() => nMessage.success('已复制'))
@@ -148,8 +165,14 @@ function handleDropdownSelect(key) {
         console.error('Copy message failed', e)
         nMessage.error(errorMessage(e, '复制失败'))
       })
-  } else if (key === 'debug') {
+  } else if (key === KEY_DEBUG) {
     router.push(`/admin/message-debug/${props.message.id}`)
+  } else if (key === KEY_FORK) {
+    if (props.isEphemeral || props.isArchived || props.isStreaming || props.actionBusy) return
+    emit('fork-message', props.message)
+  } else if (key === KEY_REWIND) {
+    if (props.isArchived || props.isStreaming || props.actionBusy) return
+    emit('rewind-message', props.message)
   }
 }
 
@@ -180,6 +203,7 @@ onBeforeUnmount(() => {
       :options="dropdownOptions"
       :x="dropX"
       :y="dropY"
+      :render-label="renderDropdownLabel"
       @select="handleDropdownSelect"
       @clickoutside="onClickOutside"
     />

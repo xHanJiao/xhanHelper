@@ -27,12 +27,12 @@ func TestChatRejectsForeignConversation(t *testing.T) {
 	if err := db.AutoMigrate(&model.Conversation{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	convRepo := service.NewConversationRepo(db)
+	convRepo := service.NewConversationRepo(db, service.NewConversationRuntime())
 	if err := convRepo.Create(context.Background(), &model.Conversation{ID: "conv-victim", UserID: "user-victim"}); err != nil {
 		t.Fatalf("seed conversation: %v", err)
 	}
 
-	h := chat(nil, nil, convRepo, nil, nil, nil)
+	h := chat(nil, nil, convRepo, nil, nil, nil, nil)
 	newCtx := func(convID, userID string) (*gin.Context, *httptest.ResponseRecorder) {
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
@@ -81,7 +81,7 @@ func TestChatConversationLookupDBErrorIsNot404(t *testing.T) {
 		t.Fatalf("close db: %v", err)
 	}
 
-	h := chat(nil, nil, service.NewConversationRepo(db), nil, nil, nil)
+	h := chat(nil, nil, service.NewConversationRepo(db, service.NewConversationRuntime()), nil, nil, nil, nil)
 	newCtx := func(body string) (*gin.Context, *httptest.ResponseRecorder) {
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
@@ -109,7 +109,7 @@ func TestChatConversationLookupDBErrorIsNot404(t *testing.T) {
 // /api/chat 请求体上限：超限直接 413，且不会走到会话/编排层（依赖可传 nil）。
 func TestChatRejectsOversizeBody(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	h := chat(nil, nil, nil, nil, nil, nil)
+	h := chat(nil, nil, nil, nil, nil, nil, nil)
 
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)

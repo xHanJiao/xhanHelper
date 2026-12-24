@@ -35,7 +35,7 @@ func setupMessageRepo(t *testing.T) (*MessageRepo, func()) {
 		}
 		os.RemoveAll(tmpDir)
 	}
-	return NewMessageRepo(db), cleanup
+	return NewMessageRepo(db, NewConversationRuntime()), cleanup
 }
 
 // TestMessageSchema_HasCreatedRoleIndex 钉住慢查询治理依赖的索引：
@@ -1041,7 +1041,7 @@ func TestSearchMessages_ExcludesSubConversation(t *testing.T) {
 	ctx := context.Background()
 
 	parentID := "parent-1"
-	convRepo := NewConversationRepo(repo.db)
+	convRepo := NewConversationRepo(repo.db, NewConversationRuntime())
 	convRepo.Create(ctx, &model.Conversation{ID: "conv-main", UserID: "u1"})
 	convRepo.Create(ctx, &model.Conversation{ID: "conv-sub", UserID: "u1", ParentID: &parentID})
 

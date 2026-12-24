@@ -6,11 +6,10 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/google/uuid"
-
 	"xhan-helper/internal/agent/ctxflow"
 	"xhan-helper/internal/agent/ctxresource"
 	"xhan-helper/internal/agent/retrieval"
+	"xhan-helper/internal/idgen"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/monitor"
 )
@@ -204,7 +203,7 @@ func selectInjectedMemoryIDs(
 
 func mkUserMsg(req *RunRequest) *model.Message {
 	m := &model.Message{
-		ID:             uuid.New().String(),
+		ID:             idgen.NewMessageID(),
 		ConversationID: req.ConversationID,
 		UserID:         req.UserID,
 		Role:           "user",

@@ -15,14 +15,14 @@ import (
 )
 
 // compactConversation POST /api/conversations/:id/compact — 手动压缩（同步等待摘要完成）。
-func compactConversation(orch *agent.Orchestrator, convRepo *service.ConversationRepo, agentRepo *service.AgentRepo) gin.HandlerFunc {
+func compactConversation(orch *agent.Orchestrator, convRepo *service.ConversationRepo, agentRepo *service.AgentRepo, runtime *service.ConversationRuntime) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		convID := c.Param("id")
 		conv, ok := requireConversationOwner(c, convRepo, convID)
 		if !ok {
 			return
 		}
-		if chatStops.IsRunning(convID) {
+		if runtime.IsRunning(convID) {
 			view.JSONError(c, http.StatusConflict, "正在生成，稍后再试")
 			return
 		}
@@ -42,6 +42,9 @@ func compactConversation(orch *agent.Orchestrator, convRepo *service.Conversatio
 				view.JSONOK(c, gin.H{"status": "nothing_to_compact"})
 			case errors.Is(err, agent.ErrCompactionInProgress):
 				view.JSONError(c, http.StatusConflict, "正在压缩")
+			case errors.Is(err, service.ErrCompactionBoundaryStale):
+				log.Printf("[compact] manual compaction boundary stale: conv=%s err=%v", convID, err)
+				view.JSONError(c, http.StatusConflict, "会话内容已变化，请重新压缩")
 			case errors.Is(err, agent.ErrConversationInactive):
 				view.JSONError(c, http.StatusNotFound, "conversation not found")
 			default:

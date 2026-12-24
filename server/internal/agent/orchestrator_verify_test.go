@@ -35,7 +35,7 @@ func setupOrchForVerify(t *testing.T) (*Orchestrator, *service.MessageRepo, func
 	if err := db.AutoMigrate(&model.Message{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	msgRepo := service.NewMessageRepo(db)
+	msgRepo := service.NewMessageRepo(db, service.NewConversationRuntime())
 	orch := New(&OrchestratorConfig{
 		MsgRepo:          msgRepo,
 		VerifyEnabled:    true,
@@ -452,7 +452,7 @@ func TestBuildVerifyPrompt_RealData_BadReply_WithHallucination(t *testing.T) {
 func TestSaveVerifyFeedback_StoresRequestJSON(t *testing.T) {
 	db, _ := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	db.AutoMigrate(&model.Message{})
-	msgRepo := service.NewMessageRepo(db)
+	msgRepo := service.NewMessageRepo(db, service.NewConversationRuntime())
 
 	orch := &Orchestrator{msgRepo: msgRepo, debugPersistJSON: true, debugJSONSink: &syncDebugJSONSink{repo: msgRepo}}
 	orch.saveVerifyFeedback(context.Background(), "c1", "u1",

@@ -37,7 +37,7 @@ func setupEventToolDB(t *testing.T) *eventTestEnv {
 		db:     db,
 		event:  service.NewEventRepo(db),
 		mem:    service.NewUserMemoryRepo(db),
-		conv:   service.NewConversationRepo(db),
+		conv:   service.NewConversationRepo(db, service.NewConversationRuntime()),
 		convID: "conv-1",
 		userID: "user-1",
 	}

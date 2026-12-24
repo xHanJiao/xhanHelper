@@ -25,7 +25,7 @@ func setupAgentTool(t *testing.T) *AgentTool {
 	sqlDB, _ := db.DB()
 	sqlDB.SetMaxOpenConns(1)
 
-	return NewAgentTool(service.NewAgentRepo(db), service.NewVersionRepo(db), service.NewConversationRepo(db))
+	return NewAgentTool(service.NewAgentRepo(db), service.NewVersionRepo(db), service.NewConversationRepo(db, service.NewConversationRuntime()))
 }
 
 func seedAgent(t *testing.T, at *AgentTool, id, userID, name, summary string) {

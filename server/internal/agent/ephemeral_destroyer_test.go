@@ -34,7 +34,7 @@ func setupDestroyer(t *testing.T) (*EphemeralDestroyer, *service.DelayedTaskRepo
 	); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	convRepo := service.NewConversationRepo(db)
+	convRepo := service.NewConversationRepo(db, service.NewConversationRuntime())
 	memRepo := service.NewUserMemoryRepo(db)
 	taskRepo := service.NewDelayedTaskRepo(db)
 	vs := NewVectorStore()

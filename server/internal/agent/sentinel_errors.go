@@ -1,6 +1,10 @@
 package agent
 
-import "errors"
+import (
+	"errors"
+
+	"xhan-helper/internal/service"
+)
 
 // 预定义错误，调用方用 fmt.Errorf("...: %w", ErrXxx) 包裹后返回。
 // chat.go 通过 UserErrorMessage(err) 将错误转为用户友好文案。
@@ -27,6 +31,10 @@ func UserErrorMessage(err error) string {
 		return "请求已取消"
 	case errors.Is(err, ErrPlanModeBlocked):
 		return "计划模式下禁止执行写操作"
+	case errors.Is(err, service.ErrCompactionBoundaryStale):
+		return "会话内容已变化，请重试"
+	case errors.Is(err, ErrConversationInactive):
+		return "会话已不可用，请刷新后重试"
 	default:
 		return "服务繁忙，请重试"
 	}

@@ -16,6 +16,7 @@ import (
 type mockVectorStore struct {
 	results []SearchResult
 	upserts []string
+	metas   []map[string]string
 }
 
 func (m *mockVectorStore) Search(query []float64, topK int, filter func(Entry) bool) []SearchResult {
@@ -37,6 +38,7 @@ func (m *mockVectorStore) Search(query []float64, topK int, filter func(Entry) b
 
 func (m *mockVectorStore) Upsert(id string, vec []float64, metadata map[string]string) {
 	m.upserts = append(m.upserts, id)
+	m.metas = append(m.metas, metadata)
 }
 func (m *mockVectorStore) Size() int { return len(m.upserts) }
 

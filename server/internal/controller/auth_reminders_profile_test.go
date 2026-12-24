@@ -109,7 +109,7 @@ func TestAuthHandlers_Extra(t *testing.T) {
 func TestReminderHandler_ListAndCancel(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	db := openReminderTestDB(t)
-	h := NewReminderHandler(service.NewReminderRepo(db), service.NewConversationRepo(db), service.NewMessageRepo(db))
+	h := NewReminderHandler(service.NewReminderRepo(db), service.NewConversationRepo(db, service.NewConversationRuntime()), service.NewMessageRepo(db, service.NewConversationRuntime()))
 	for _, rem := range []*model.Reminder{
 		{ID: "r-pending", UserID: "u1", Content: "待办", Status: model.ReminderStatusPending},
 		{ID: "r-ack", UserID: "u1", Content: "已确认", Status: model.ReminderStatusAcknowledged},

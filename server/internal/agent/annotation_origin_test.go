@@ -22,7 +22,7 @@ func TestAnnotationReplier_BuildUserMessageAndOrigin(t *testing.T) {
 		t.Fatalf("migrate: %v", err)
 	}
 	summaryRepo := service.NewConversationSummaryRepo(db)
-	msgRepo := service.NewMessageRepo(db)
+	msgRepo := service.NewMessageRepo(db, service.NewConversationRuntime())
 	convID := "conv-1"
 	if err := db.Create(&model.ConversationSummary{
 		ID: "sum00001", ConversationID: convID, UserID: "u1", SummaryText: "之前聊过装修", Status: "active", CreatedAt: time.Now(),

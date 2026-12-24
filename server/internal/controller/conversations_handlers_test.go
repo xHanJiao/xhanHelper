@@ -18,7 +18,7 @@ import (
 func TestConversationHandlers_DefaultAndCreate(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	db := newCtrlTestDB(t, &model.Conversation{}, &model.Agent{})
-	convRepo := service.NewConversationRepo(db)
+	convRepo := service.NewConversationRepo(db, service.NewConversationRuntime())
 	agentRepo := service.NewAgentRepo(db)
 
 	def := getDefaultConversation(convRepo, agentRepo)
@@ -80,9 +80,9 @@ func TestConversationHandlers_DefaultAndCreate(t *testing.T) {
 func TestConversationHandlers_ListMessagesAndRename(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	db := newCtrlTestDB(t, &model.Conversation{}, &model.Agent{}, &model.Message{}, &model.Artifact{}, &model.ImageAsset{})
-	convRepo := service.NewConversationRepo(db)
+	convRepo := service.NewConversationRepo(db, service.NewConversationRuntime())
 	agentRepo := service.NewAgentRepo(db)
-	msgRepo := service.NewMessageRepo(db)
+	msgRepo := service.NewMessageRepo(db, service.NewConversationRuntime())
 	artifactRepo := service.NewArtifactRepo(db)
 	imageRepo := service.NewImageAssetRepo(db)
 	ctx := context.Background()
@@ -207,8 +207,8 @@ func TestConversationHandlers_ListMessagesAndRename(t *testing.T) {
 func TestConversationHandlers_ModePlanAndLifecycle(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	db := newCtrlTestDB(t, &model.Conversation{}, &model.Message{}, &model.ConversationPlan{}, &model.DelayedTask{}, &model.UserMemory{}, &model.Embedding{}, &model.EmbeddingChunk{}, &model.ContentVersion{})
-	convRepo := service.NewConversationRepo(db)
-	msgRepo := service.NewMessageRepo(db)
+	convRepo := service.NewConversationRepo(db, service.NewConversationRuntime())
+	msgRepo := service.NewMessageRepo(db, service.NewConversationRuntime())
 	planRepo := service.NewConversationPlanRepo(db)
 	purger := service.NewEntityPurger(service.NewEmbeddingRepo(db), service.NewEmbeddingChunkRepo(db), service.NewVersionRepo(db), noopVectorDeleter{})
 	destroyer := agent.NewEphemeralDestroyer(convRepo, service.NewUserMemoryRepo(db), purger, &agent.VectorStore{}, service.NewDelayedTaskRepo(db))
@@ -277,7 +277,7 @@ func TestConversationHandlers_ModePlanAndLifecycle(t *testing.T) {
 		t.Fatalf("默认会话设无痕 = %d", w.Code)
 	}
 
-	stop := stopChat(convRepo)
+	stop := stopChat(convRepo, service.NewConversationRuntime())
 	c, w = newCtrlContext(http.MethodPost, "/api/chat/stop", `{}`, nil)
 	stop(c)
 	if w.Code != http.StatusBadRequest {

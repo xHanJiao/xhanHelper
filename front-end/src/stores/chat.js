@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
+import { applyRewindReset } from '@/utils/forkRewind'
 
 export const useChatStore = defineStore('chat', () => {
   const conversationId = ref(null)
@@ -79,6 +80,22 @@ export const useChatStore = defineStore('chat', () => {
     messages.value = [...msgs, ...messages.value]
   }
 
+  // Rewind 成功后清理当前会话本地展示状态（保留输入框草稿）。
+  function resetAfterRewind() {
+    const next = applyRewindReset({
+      pendingSends: pendingSends.value,
+      queuePaused: queuePaused.value,
+      error: error.value,
+      planNodes: planNodes.value,
+      planEdges: planEdges.value
+    })
+    pendingSends.value = next.pendingSends
+    queuePaused.value = next.queuePaused
+    error.value = next.error
+    planNodes.value = next.planNodes
+    planEdges.value = next.planEdges
+  }
+
   // 清空
   function reset() {
     conversationId.value = null
@@ -128,6 +145,7 @@ export const useChatStore = defineStore('chat', () => {
     removePendingSend,
     takeNextPendingSend,
     clearPendingSends,
+    resetAfterRewind,
     reset
   }
 })

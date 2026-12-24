@@ -281,6 +281,12 @@
 | `test_db_guard_rejects_non_uitest_paths` | 路径里没有 uitest / 文件名或父目录不对，都拒绝。 | `no_app` | — |
 | `test_books_dir_rejects_non_uitest_slug` | 书架只写 xhanHelper-dev-uitest-*；prod/dev slug 直接拒绝。 | `no_app` | — |
 
+## 分叉与回退（`test_fork_rewind.py`）
+
+| 用例 | 验证什么 | 标记 | 侵入理由（safe 为什么测不了） |
+|---|---|---|---|
+| `test_fork_rewind_message_menu` | 用户消息右键有分叉/回退且顺序正确；非 user 无两项；回退确认取消不变、确认后旧尾部隐藏。 | `intrusive` | 右键菜单 + 确认框 |
+
 ## test_home（`test_home.py`）
 
 | 用例 | 验证什么 | 标记 | 侵入理由（safe 为什么测不了） |

@@ -115,7 +115,7 @@ func TestAgentHandler_GenerateSummary(t *testing.T) {
 func TestChatStreamHandler(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	db := newCtrlTestDB(t, &model.Conversation{})
-	convRepo := service.NewConversationRepo(db)
+	convRepo := service.NewConversationRepo(db, service.NewConversationRuntime())
 	ctx := context.Background()
 	for _, conv := range []model.Conversation{
 		{ID: "conv-stream-1", UserID: "u1"},

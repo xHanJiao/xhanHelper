@@ -144,7 +144,7 @@ func TestVerifyInlineFacts(t *testing.T) {
 	if err := db.AutoMigrate(&model.Message{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	repo := service.NewMessageRepo(db)
+	repo := service.NewMessageRepo(db, service.NewConversationRuntime())
 	for _, m := range []model.Message{
 		{ID: "m1", ConversationID: "c1", UserID: "u1", Role: "user", Content: "我本来的节奏是11.25离开北京", Status: model.MsgStatusNormal},
 		{ID: "m2", ConversationID: "c1", UserID: "u1", Role: "assistant", Content: "建议先考完科目三", Status: model.MsgStatusNormal},
@@ -178,7 +178,7 @@ func TestVerifyInlineFacts(t *testing.T) {
 	if err := fileDB.AutoMigrate(&model.Message{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	broken := NewRecordDecisionLoop(&RecordDeps{MsgRepo: service.NewMessageRepo(fileDB)}, RecordLoopConfig{}, "inline")
+	broken := NewRecordDecisionLoop(&RecordDeps{MsgRepo: service.NewMessageRepo(fileDB, service.NewConversationRuntime())}, RecordLoopConfig{}, "inline")
 	if sqlDB, err := fileDB.DB(); err == nil {
 		sqlDB.Close()
 	}

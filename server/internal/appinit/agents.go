@@ -2,6 +2,7 @@ package appinit
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"sync/atomic"
 	"time"
@@ -18,8 +19,24 @@ import (
 )
 
 // InitAgents 创建 Retrieval Sources、Orchestrator、CronRunner
+// vectorIndexer — service.MessageVectorIndexer 实现：fork 提交后把复制消息向量热加载进内存。
+type vectorIndexer struct{ vs *agent.VectorStore }
+
+func (v *vectorIndexer) UpsertMessage(msgID, userID, convID string, vec []float64) error {
+	if v == nil || v.vs == nil {
+		return fmt.Errorf("vector store unavailable")
+	}
+	v.vs.Upsert(model.VectorPrefixMessage+msgID, vec, map[string]string{
+		"type":    model.VectorTypeMessage,
+		"user_id": userID,
+		"conv_id": convID,
+	})
+	return nil
+}
+
 func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClients *app.LLMClients, tools *ToolsBundle, vs *agent.VectorStore) *AgentBundle {
 	agent.ValidateWorkerGroupSpecs()
+	repos.Conversation.SetMessageVectorIndexer(&vectorIndexer{vs: vs})
 	// --- Retrieval Sources ---
 	memDecayer := retrieval.NewTimeDecay(cfg.Retrieval.Memory.FreshnessDecay)
 	noteDecayer := retrieval.NewTimeDecay(cfg.Retrieval.Note.FreshnessDecay)
@@ -123,6 +140,7 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 		StateRepo: repos.PostProcessState,
 		Registry:  postProcessRegistry,
 		Purge:     ephemeralDestroyer,
+		Runtime:   repos.Runtime,
 	})
 
 	// 启动迁移（Phase A/B/C）：同步执行，失败 log.Fatalf 拒绝带病启动 cron；后台任务关闭也执行。

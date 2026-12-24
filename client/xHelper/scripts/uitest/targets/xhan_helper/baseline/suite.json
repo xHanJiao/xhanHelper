@@ -169,6 +169,7 @@
   "tests/xhan_helper/test_fault_proxy.py::test_fault_proxy_delay_and_sse_streaming",
   "tests/xhan_helper/test_fixtures.py::test_db_guard_rejects_non_uitest_paths",
   "tests/xhan_helper/test_fixtures.py::test_books_dir_rejects_non_uitest_slug",
+  "tests/xhan_helper/test_fork_rewind.py::test_fork_rewind_message_menu",
   "tests/xhan_helper/test_home.py::test_home_greeting_and_cards",
   "tests/xhan_helper/test_home.py::test_home_card_opens_panel",
   "tests/xhan_helper/test_home.py::test_home_recent_row_opens_detail",

@@ -1447,3 +1447,50 @@ func TestExistsBeforeAfter_IgnoresHidden(t *testing.T) {
 		t.Error("可见消息之后仅有隐藏消息，hasAfter 应为 false")
 	}
 }
+
+func TestGetUserConversationMessagesByIDs_FiltersOwnNormalUserMessages(t *testing.T) {
+	repo, cleanup := setupMessageRepo(t)
+	defer cleanup()
+	ctx := context.Background()
+	base := time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
+	rows := []model.Message{
+		{ID: "u-ok", ConversationID: "c1", UserID: "u1", Role: "user", Content: "本人", Status: model.MsgStatusNormal, CreatedAt: base},
+		{ID: "u-other-user", ConversationID: "c1", UserID: "u2", Role: "user", Content: "他人", Status: model.MsgStatusNormal, CreatedAt: base.Add(time.Second)},
+		{ID: "u-other-conv", ConversationID: "c2", UserID: "u1", Role: "user", Content: "别会话", Status: model.MsgStatusNormal, CreatedAt: base.Add(2 * time.Second)},
+		{ID: "assistant", ConversationID: "c1", UserID: "u1", Role: "assistant", Content: "答", Status: model.MsgStatusNormal, CreatedAt: base.Add(3 * time.Second)},
+		{ID: "deleted", ConversationID: "c1", UserID: "u1", Role: "user", Content: "删", Status: model.MsgStatusDeleted, CreatedAt: base.Add(4 * time.Second)},
+	}
+	for i := range rows {
+		if err := repo.Create(ctx, &rows[i]); err != nil {
+			t.Fatalf("create %s: %v", rows[i].ID, err)
+		}
+	}
+	allIDs := []string{"u-ok", "u-other-user", "u-other-conv", "assistant", "deleted", "nope"}
+
+	for _, tc := range []struct {
+		name   string
+		convID string
+		userID string
+		ids    []string
+	}{
+		{"empty ids", "c1", "u1", nil},
+		{"empty conv", "", "u1", allIDs},
+		{"empty user", "c1", "", allIDs},
+	} {
+		got, err := repo.GetUserConversationMessagesByIDs(ctx, tc.convID, tc.userID, tc.ids)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if len(got) != 0 {
+			t.Errorf("%s: got %d rows, want 0", tc.name, len(got))
+		}
+	}
+
+	got, err := repo.GetUserConversationMessagesByIDs(ctx, "c1", "u1", allIDs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].ID != "u-ok" {
+		t.Fatalf("got %+v, want only u-ok", got)
+	}
+}

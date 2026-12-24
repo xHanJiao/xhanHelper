@@ -29,6 +29,7 @@ GET /api/bills/owners
 GET /api/bills/stats
 GET /api/chat/stream
 GET /api/conversations
+GET /api/conversations/:id/message-costs
 GET /api/conversations/:id/messages
 GET /api/conversations/:id/messages-v2
 GET /api/conversations/:id/plans

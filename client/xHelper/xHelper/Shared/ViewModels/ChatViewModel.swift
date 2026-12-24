@@ -893,6 +893,8 @@ class ChatViewModel: ObservableObject {
     @Published var isInitialLoading = true
     @Published var loadMoreError: String?
     @Published var scrollToBottomRequested = false
+    /// 单条 user 消息的 LLM 消耗摘要（消息操作栏用；按消息 id 索引）
+    @Published var messageCosts: [String: MessageCostSummary] = [:]
 
     let apiClient: APIClient // 扩展（ChatViewModel+ClientTools）需要访问
     private let sseClient = SSEClient()
@@ -1166,6 +1168,11 @@ class ChatViewModel: ObservableObject {
                 return false
             }
             messages = result.messages.flatMap { $0.withoutToolCalls() }
+            messageCosts = [:]
+            let costIDs = realUserMessageIDs(messages)
+            if !costIDs.isEmpty {
+                Task { await self.fetchMessageCosts(conversationID: id, messageIDs: costIDs) }
+            }
             if oldLastId != nil, oldLastId != messages.last?.id {
                 scrollToBottomRequested = true
             }
@@ -1260,6 +1267,35 @@ class ChatViewModel: ObservableObject {
         }
     }
 
+    private func realUserMessageIDs(_ msgs: [Message]) -> [String] {
+        var seen = Set<String>()
+        var ids: [String] = []
+        for m in msgs where m.role == "user" && ForkRewindCore.isRealMessageID(m.id) {
+            if seen.insert(m.id).inserted { ids.append(m.id) }
+        }
+        return ids
+    }
+
+    func fetchMessageCosts(conversationID: String, messageIDs: [String]) async {
+        guard conversationId == conversationID,
+              ForkRewindCore.messageCostsPath(conversationId: conversationID, messageIDs: messageIDs) != nil else { return }
+        do {
+            let costs = try await apiClient.getMessageCosts(conversationId: conversationID, messageIDs: messageIDs)
+            guard conversationId == conversationID else { return }
+            messageCosts.merge(costs) { _, new in new }
+        } catch {
+            // 成本只是辅助信息：失败降级为不显示金额，不打断消息加载
+            LogBuffer.shared.warning("ChatViewModel.fetchMessageCosts: \(error)")
+        }
+    }
+
+    private func refreshTurnMessageCost(conversationID: String, userMessageID: String) {
+        Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            await self.fetchMessageCosts(conversationID: conversationID, messageIDs: [userMessageID])
+        }
+    }
+
     func loadMore(direction: String = "before") async {
         guard !isLoadingMore else { return }
         guard let cid = conversationId, !cid.isEmpty else { return }
@@ -1275,6 +1311,10 @@ class ChatViewModel: ObservableObject {
             if direction == "before" {
                 let newMsgs = result.messages.flatMap { $0.withoutToolCalls() }
                 messages = newMsgs + messages
+                let costIDs = realUserMessageIDs(newMsgs)
+                if !costIDs.isEmpty {
+                    Task { await self.fetchMessageCosts(conversationID: cid, messageIDs: costIDs) }
+                }
                 oldestCursor = result.oldestCursor
                 let stillHasMore = result.hasMoreBefore
                 DispatchQueue.main.async {
@@ -1284,7 +1324,12 @@ class ChatViewModel: ObservableObject {
                     Task { await mergeLocalToolResults(from: first.createdAt) }
                 }
             } else {
-                messages = messages + result.messages.flatMap { $0.withoutToolCalls() }
+                let newMsgs = result.messages.flatMap { $0.withoutToolCalls() }
+                messages = messages + newMsgs
+                let costIDs = realUserMessageIDs(newMsgs)
+                if !costIDs.isEmpty {
+                    Task { await self.fetchMessageCosts(conversationID: cid, messageIDs: costIDs) }
+                }
                 newestCursor = result.newestCursor
                 hasMoreAfter = result.hasMoreAfter
             }
@@ -1317,6 +1362,7 @@ class ChatViewModel: ObservableObject {
         draftUploadTasks.removeAll()
         draftResolvedIDs.removeAll()
         messages = []
+        messageCosts = [:]
         isStreaming = false
         thoughtMessage = nil
         thoughtDone = false
@@ -2326,6 +2372,9 @@ class ChatViewModel: ObservableObject {
                 replaceUserMessageID(with: userMsgID)
                 // 卡片锚点跟着换成服务端 id，重载后按 id 归位（不靠两个时钟比大小）
                 reattachLocalArtifactAnchors(from: oldUserID, to: userMsgID)
+                if let cid = conversationId, !cid.isEmpty {
+                    refreshTurnMessageCost(conversationID: cid, userMessageID: userMsgID)
+                }
             }
             // 空白 tab 首轮：卡片此前只留内存（那时还没有会话 id），现在 id 与 user id 都齐了再补落盘，
             // 这样落下的锚点直接就是服务端 user id。

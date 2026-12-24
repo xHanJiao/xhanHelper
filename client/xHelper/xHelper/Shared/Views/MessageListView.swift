@@ -19,6 +19,10 @@ struct MessageListView: View {
     let isEphemeral: Bool
     let isMessageActionBusy: Bool
     let isCompacting: Bool
+    /// 管理员：仅管理员显示用户消息操作栏的调试图标
+    let isAdmin: Bool
+    /// 单条 user 消息的 LLM 消耗摘要（按消息 id）
+    let messageCosts: [String: MessageCostSummary]
     let onForkMessage: (Message) -> Void
     let onRewindMessage: (Message) -> Void
     let isInitialLoading: Bool
@@ -56,11 +60,10 @@ struct MessageListView: View {
     @State private var initialLoadDone = false
     @State private var activeTimeBubbleId: String? = nil
     @State private var autoDismissTask: Task<Void, Never>? = nil
-    @State private var menuMessageId: String? = nil
-    @State private var menuPoint: CGPoint = .zero
-    @State private var menuFrames: [String: CGRect] = [:]
-    @State private var menuDismissTask: Task<Void, Never>? = nil
-    @State private var menuShownAt: Date = .distantPast
+    /// iOS 点用户气泡展开的操作栏消息 id（独立于 assistant 时间显示；不自动收起）
+    @State private var activeActionMessageId: String? = nil
+    /// macOS hover 中的用户消息 id
+    @State private var hoveredMessageId: String? = nil
     /// 展开了的横向卡片条（键＝该组第一条消息 id）
     @State private var expandedCardStrips: Set<String> = []
     @State private var viewHeight: CGFloat = 0
@@ -134,6 +137,8 @@ struct MessageListView: View {
         .onChange(of: conversationId) { _, _ in
             initialLoadDone = false
             expandedCardStrips.removeAll()
+            activeActionMessageId = nil
+            hoveredMessageId = nil
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                 initialLoadDone = true
             }
@@ -142,71 +147,11 @@ struct MessageListView: View {
             #if os(macOS)
             if !messages.isEmpty { launchTips.consume() }
             #endif
-            if !isTurnActive { dismissMenu() }
+            if !isTurnActive { dismissActions() }
         }
-        .overlay { menuOverlay }
         .sheet(item: $debugTarget) { target in
             MessageDebugPanelView(baseURL: baseURL, token: token, messageID: target.id, onClose: { debugTarget = nil })
         }
-    }
-
-    // MARK: Menu overlay
-
-    private var menuOverlay: some View {
-        Group {
-            if let menuId = menuMessageId, let msg = messages.first(where: { $0.id == menuId }) {
-                GeometryReader { overlayGeo in
-                    let origin = overlayGeo.frame(in: .global).origin
-                    let localX = menuPoint.x - origin.x
-                    let localY = menuPoint.y - origin.y
-                    let state = menuState(for: msg)
-                    VStack(spacing: 0) {
-                        menuButton(ForkRewindCore.labelCopy, systemImage: "doc.on.doc") {
-                            copyToPasteboard(msg.content)
-                            dismissMenu()
-                        }
-                        if state.showFork || state.showRewind {
-                            Divider()
-                            if state.showFork {
-                                menuButton(ForkRewindCore.labelFork, systemImage: "arrow.triangle.branch",
-                                           disabled: state.disabled, identifier: "message.menu.fork") {
-                                    guard !state.disabled else { return }
-                                    onForkMessage(msg)
-                                    dismissMenu()
-                                }
-                            }
-                            if state.showRewind {
-                                menuButton(ForkRewindCore.labelRewind, systemImage: "arrow.uturn.backward",
-                                           tint: .red, disabled: state.disabled, identifier: "message.menu.rewind") {
-                                    guard !state.disabled else { return }
-                                    onRewindMessage(msg)
-                                    dismissMenu()
-                                }
-                            }
-                        }
-                    }
-                    .fixedSize(horizontal: true, vertical: false)
-                    .background(.regularMaterial)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                    .shadow(color: .black.opacity(0.15), radius: 8, y: 4)
-                    .position(x: localX, y: localY)
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func menuButton(_ title: String, systemImage: String, tint: Color? = nil, disabled: Bool = false,
-                            identifier: String? = nil, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Label(title, systemImage: systemImage)
-                .font(.subheadline)
-                .foregroundColor(disabled ? .secondary : (tint ?? .primary))
-        }
-        .buttonStyle(.plain)
-        .disabled(disabled)
-        .padding(.horizontal, 14).padding(.vertical, 10)
-        .accessibilityIdentifier(identifier ?? "message.menu.\(title)")
     }
 
     // MARK: Pending queue
@@ -320,18 +265,22 @@ struct MessageListView: View {
                     .scaleEffect(y: -1)
             }
             .padding(.vertical)
+            #if os(iOS)
+            // 点空白关闭操作栏（并收键盘）：子视图的气泡手势/按钮优先，不抢操作栏与附件条点击。
+            .contentShape(Rectangle())
+            .onTapGesture {
+                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                dismissActions()
+            }
+            #endif
         }
         .scaleEffect(y: -1)
         .defaultScrollAnchor(.top)
         .scrollPosition($scrollPosition)
         .dismissKeyboardOnTap()
         .onScrollPhaseChange { _, newPhase in
-            if newPhase != .idle { dismissMenu() }
+            if newPhase != .idle { dismissActions() }
         }
-        .simultaneousGesture(TapGesture().onEnded {
-            if Date().timeIntervalSince(menuShownAt) < 0.5 { return }
-            dismissMenu()
-        })
         .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentOffset.y }, action: { _, newY in
             if isStreaming {
                 // 流式期间只灭不亮：消息动态增长导致 contentOffset 有短暂抖动，
@@ -487,19 +436,7 @@ struct MessageListView: View {
         return messages.last(where: { $0.role == "user" })?.id == msg.id
     }
 
-    private func menuState(for msg: Message) -> ForkRewindCore.MenuState {
-        ForkRewindCore.menuState(
-            role: msg.role,
-            id: msg.id,
-            isHistory: msg.id != "__streaming__" && !isLocalOptimisticUserMessage(msg),
-            isEphemeral: isEphemeral,
-            isTurnActive: isTurnActive,
-            isCompacting: isCompacting,
-            isBusy: isMessageActionBusy
-        )
-    }
-
-    /// 单条消息一行：各端各自的菜单手势（原样，从滚动区里提出来）
+    /// 单条消息一行：macOS 用户消息 hover 显示操作栏；iOS 点气泡在内容里切换。
     @ViewBuilder
     private func messageRowWithGestures(_ msg: Message) -> some View {
         let base = messageRowContent(msg)
@@ -507,39 +444,12 @@ struct MessageListView: View {
             .scaleEffect(y: -1)
 
         #if os(macOS)
-        // 用户消息：无划词（无 NSTextView），右键整行任意位置弹我们的菜单；
-        // 助手消息：纯原生划词 + 原生编辑菜单，不挂右键菜单（见 ChatBubble）
         if msg.role == "user" {
-            base.contextMenu {
-                let state = menuState(for: msg)
-                Button {
-                    copyToPasteboard(msg.content)
-                } label: {
-                    Label(ForkRewindCore.labelCopy, systemImage: "doc.on.doc")
-                }
-                Button {
-                    debugTarget = MessageDebugTarget(id: msg.id)
-                } label: {
-                    Label(ForkRewindCore.labelDebug, systemImage: "ladybug.fill")
-                }
-                if state.showFork || state.showRewind {
-                    Divider()
-                    if state.showFork {
-                        Button {
-                            onForkMessage(msg)
-                        } label: {
-                            Label(ForkRewindCore.labelFork, systemImage: "arrow.triangle.branch")
-                        }
-                        .disabled(state.disabled)
-                    }
-                    if state.showRewind {
-                        Button(role: .destructive) {
-                            onRewindMessage(msg)
-                        } label: {
-                            Label(ForkRewindCore.labelRewind, systemImage: "arrow.uturn.backward")
-                        }
-                        .disabled(state.disabled)
-                    }
+            base.onHover { hovering in
+                if hovering {
+                    hoveredMessageId = msg.id
+                } else if hoveredMessageId == msg.id {
+                    hoveredMessageId = nil
                 }
             }
         } else {
@@ -547,48 +457,6 @@ struct MessageListView: View {
         }
         #else
         base
-            .background(
-                GeometryReader { geo in
-                    Color.clear.onAppear {
-                        menuFrames[msg.id] = geo.frame(in: .global)
-                    }
-                    .onChange(of: geo.frame(in: .global)) { _, f in
-                        menuFrames[msg.id] = f
-                    }
-                }
-            )
-            .simultaneousGesture(
-                LongPressGesture(minimumDuration: 0.5)
-                    .onEnded { _ in
-                        if menuMessageId == msg.id {
-                            dismissMenu()
-                            return
-                        }
-                        // 不按 content 门控：纯图片 user 消息（content 为空）也要能拿到分叉/回退菜单。
-                        let state = menuState(for: msg)
-                        let rowCount = 1 + (state.showFork ? 1 : 0) + (state.showRewind ? 1 : 0)
-                        let hasExtra = state.showFork || state.showRewind
-                        let menuHeight = CGFloat(rowCount) * 40 + (hasExtra ? 1 : 0) + 8
-                        let halfHeight = menuHeight / 2
-                        let gap: CGFloat = 8
-                        if let frame = menuFrames[msg.id], viewHeight > 0 {
-                            let screenW = UIScreen.main.bounds.width
-                            let menuX = min(max(frame.midX, 90), screenW - 90)
-                            if frame.midY > viewHeight * 0.5 {
-                                menuPoint = CGPoint(x: menuX,
-                                                    y: max(frame.minY - gap - halfHeight, halfHeight + 8))
-                            } else {
-                                menuPoint = CGPoint(x: menuX,
-                                                    y: min(frame.maxY + gap + halfHeight, viewHeight - halfHeight - 8))
-                            }
-                        } else {
-                            menuPoint = CGPoint(x: UIScreen.main.bounds.midX, y: viewHeight * 0.35)
-                        }
-                        menuShownAt = Date()
-                        menuMessageId = msg.id
-                        startMenuDismissTimer()
-                    }
-            )
         #endif
     }
 
@@ -735,6 +603,21 @@ struct MessageListView: View {
             if let artifact = msg.localArtifact {
                 localArtifactView(artifact)
             } else if msg.role == "user" {
+                userMessageRow(msg)
+            } else {
+                ChatBubble(text: msg.content, isUser: false, messageId: msg.id, createdAt: msg.createdAt,
+                           showTime: activeTimeBubbleId == msg.id,
+                           onTapToShowTime: { toggleTimeBubble(msg.id) },
+                           speech: msg.id == messages.last?.id ? speech : nil)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func userMessageRow(_ msg: Message) -> some View {
+        let textShown = hasVisibleContent(msg)
+        VStack(alignment: .trailing, spacing: 4) {
+            VStack(alignment: .trailing, spacing: 12) {
                 // 附件图片：气泡上方，点开看大图
                 if !msg.imageIds.isEmpty {
                     MessageAttachmentStrip(
@@ -755,18 +638,53 @@ struct MessageListView: View {
                     .padding(.horizontal, Layout.chatHorizontalPadding + 14)
                     .frame(maxWidth: .infinity, alignment: .trailing)
                 }
-                if hasVisibleContent(msg) {
-                    ChatBubble(text: msg.content, isUser: true, messageId: msg.id, createdAt: msg.createdAt,
-                               showTime: activeTimeBubbleId == msg.id,
-                               onTapToShowTime: { toggleTimeBubble(msg.id) })
+                if textShown {
+                    ChatBubble(text: msg.content, isUser: true, messageId: msg.id, createdAt: msg.createdAt)
                 }
-            } else {
-                ChatBubble(text: msg.content, isUser: false, messageId: msg.id, createdAt: msg.createdAt,
-                           showTime: activeTimeBubbleId == msg.id,
-                           onTapToShowTime: { toggleTimeBubble(msg.id) },
-                           speech: msg.id == messages.last?.id ? speech : nil)
             }
+            #if os(iOS)
+            // 整条用户消息行（含附件条容器）切换操作栏；纯图片消息操作栏常显，不切换。
+            .contentShape(Rectangle())
+            .onTapGesture {
+                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                if textShown { toggleUserActions(msg.id) }
+            }
+            #endif
+            MessageActionBar(
+                message: msg,
+                cost: messageCosts[msg.id],
+                isAdmin: isAdmin,
+                isHistory: msg.id != "__streaming__" && !isLocalOptimisticUserMessage(msg),
+                isEphemeral: isEphemeral,
+                isTurnActive: isTurnActive,
+                isCompacting: isCompacting,
+                isBusy: isMessageActionBusy,
+                isShown: userActionsShown(msg),
+                onCopy: { copyToPasteboard(msg.content) },
+                onFork: { onForkMessage(msg) },
+                onRewind: { onRewindMessage(msg) },
+                onDebug: { debugTarget = MessageDebugTarget(id: msg.id) }
+            )
+            .padding(.horizontal, Layout.chatHorizontalPadding + 14)
+            .frame(maxWidth: .infinity, alignment: .trailing)
         }
+    }
+
+    private func userActionsShown(_ msg: Message) -> Bool {
+        #if os(macOS)
+        return hoveredMessageId == msg.id || activeActionMessageId == msg.id
+        #else
+        // 纯图片 user 消息无文字气泡可点：iOS 操作栏常显
+        return activeActionMessageId == msg.id || !hasVisibleContent(msg)
+        #endif
+    }
+
+    private func toggleUserActions(_ msgId: String) {
+        activeActionMessageId = activeActionMessageId == msgId ? nil : msgId
+    }
+
+    private func dismissActions() {
+        activeActionMessageId = nil
     }
 
     /// 本地产物渲染分发：新增类型在这里加一个 case（编译器穷尽检查）。
@@ -806,10 +724,6 @@ struct MessageListView: View {
     // MARK: Existing helpers
 
     private func toggleTimeBubble(_ msgId: String) {
-        if menuMessageId != nil {
-            dismissMenu()
-            return
-        }
         autoDismissTask?.cancel()
         autoDismissTask = nil
 
@@ -835,22 +749,7 @@ struct MessageListView: View {
         }
     }
 
-    private func dismissMenu() {
-        menuDismissTask?.cancel()
-        menuDismissTask = nil
-        menuMessageId = nil
-    }
 
-    private func startMenuDismissTimer() {
-        menuDismissTask?.cancel()
-        menuDismissTask = Task {
-            try? await Task.sleep(nanoseconds: 20_000_000_000)
-            guard !Task.isCancelled else { return }
-            await MainActor.run {
-                menuMessageId = nil
-            }
-        }
-    }
 
     @ViewBuilder
     private var loadMoreHeader: some View {

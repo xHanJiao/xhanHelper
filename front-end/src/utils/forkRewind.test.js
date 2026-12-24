@@ -2,20 +2,11 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   FORK_SUFFIX,
-  KEY_COPY,
-  KEY_DEBUG,
-  KEY_DIVIDER,
-  KEY_FORK,
-  KEY_REWIND,
-  LABEL_COPY,
-  LABEL_DEBUG,
-  LABEL_FORK,
-  LABEL_REWIND,
   MAX_TITLE_RUNES,
   REWIND_CONFIRM_BODY,
   applyRewindReset,
   buildForkSeedDraftImages,
-  buildMessageMenuItems,
+  buildUserActions,
   consumeForkSeed,
   createComposerStash,
   disposeComposerStash,
@@ -72,66 +63,53 @@ test('isRealMessageId rejects temporary/local ids and accepts server ids', () =>
   assert.equal(isRealMessageId('__streaming__'), false)
 })
 
-test('menu: normal user message has copy + divider + fork + rewind in order', () => {
-  const items = buildMessageMenuItems({ message: { role: 'user', id: 'm-1' } })
-  assert.deepEqual(labels(items), [LABEL_COPY, 'divider', LABEL_FORK, LABEL_REWIND])
-  assert.equal(items[0].key, KEY_COPY)
-  assert.equal(items[1].type, 'divider')
-  assert.equal(items[1].key, KEY_DIVIDER)
-  assert.equal(items[2].key, KEY_FORK)
-  assert.equal(items[2].disabled, false)
-  assert.equal(items[3].key, KEY_REWIND)
-  assert.equal(items[3].disabled, false)
-  assert.equal(items[3].danger, true)
+test('user actions: normal user message shows copy/fork/rewind, debug only admin', () => {
+  const normal = buildUserActions({ message: { role: 'user', id: 'm-1', content: '问' } })
+  assert.deepEqual(normal.copy, { visible: true, disabled: false })
+  assert.deepEqual(normal.fork, { visible: true, disabled: false })
+  assert.deepEqual(normal.rewind, { visible: true, disabled: false })
+  assert.deepEqual(normal.debug, { visible: false, disabled: false })
+  const admin = buildUserActions({ message: { role: 'user', id: 'm-1', content: '问' }, isAdmin: true })
+  assert.deepEqual(admin.debug, { visible: true, disabled: false })
 })
 
-test('menu: non-user or temporary/streaming message hides fork/rewind', () => {
+test('user actions: non-user or temporary/streaming message hides fork/rewind/debug', () => {
   for (const msg of [
-    { role: 'assistant', id: 'm-a' },
-    { role: 'tool', id: 'm-t' },
-    { role: 'user', id: 'm-u' }
+    { role: 'assistant', id: 'm-a', content: '答' },
+    { role: 'tool', id: 'm-t', content: '工具' },
+    { role: 'user', id: 'm-u', content: '问' }
   ]) {
-    const items = buildMessageMenuItems({
-      message: msg,
-      isHistory: msg.role === 'user' ? false : true
-    })
-    assert.equal(items.some(i => i.key === KEY_FORK || i.key === KEY_REWIND), false)
-    assert.equal(items.some(i => i.type === 'divider'), false)
+    const a = buildUserActions({ message: msg, isAdmin: true, isHistory: msg.role === 'user' ? false : true })
+    assert.equal(a.fork.visible, false)
+    assert.equal(a.rewind.visible, false)
+    assert.equal(a.debug.visible, false)
   }
   for (const id of ['', '1700000000000', 'local-1', 'pending-2', 'temp-3', undefined]) {
-    const items = buildMessageMenuItems({ message: { role: 'user', id } })
-    assert.equal(items.some(i => i.key === KEY_FORK || i.key === KEY_REWIND), false, `id=${id}`)
+    const a = buildUserActions({ message: { role: 'user', id, content: '问' }, isAdmin: true })
+    assert.equal(a.fork.visible, false, `id=${id}`)
+    assert.equal(a.rewind.visible, false, `id=${id}`)
+    assert.equal(a.debug.visible, false, `id=${id}`)
+    assert.equal(a.copy.visible, true, `id=${id}`)
   }
 })
 
-test('menu: streaming or busy disables both actions, keeps them visible', () => {
-  const streaming = buildMessageMenuItems({ message: { role: 'user', id: 'm-1' }, isStreaming: true })
-  assert.equal(streaming.find(i => i.key === KEY_FORK).disabled, true)
-  assert.equal(streaming.find(i => i.key === KEY_REWIND).disabled, true)
-  const busy = buildMessageMenuItems({ message: { role: 'user', id: 'm-1' }, busy: true })
-  assert.equal(busy.find(i => i.key === KEY_FORK).disabled, true)
-  assert.equal(busy.find(i => i.key === KEY_REWIND).disabled, true)
+test('user actions: streaming or busy disables fork/rewind, keeps visible; ephemeral hides fork', () => {
+  const streaming = buildUserActions({ message: { role: 'user', id: 'm-1', content: '问' }, isStreaming: true })
+  assert.deepEqual(streaming.fork, { visible: true, disabled: true })
+  assert.deepEqual(streaming.rewind, { visible: true, disabled: true })
+  const busy = buildUserActions({ message: { role: 'user', id: 'm-1', content: '问' }, busy: true })
+  assert.deepEqual(busy.fork, { visible: true, disabled: true })
+  assert.deepEqual(busy.rewind, { visible: true, disabled: true })
+  const eph = buildUserActions({ message: { role: 'user', id: 'm-1', content: '问' }, isEphemeral: true })
+  assert.equal(eph.fork.visible, false)
+  assert.deepEqual(eph.rewind, { visible: true, disabled: false })
 })
 
-test('menu: ephemeral hides fork but keeps rewind', () => {
-  const items = buildMessageMenuItems({ message: { role: 'user', id: 'm-1' }, isEphemeral: true })
-  assert.deepEqual(labels(items), [LABEL_COPY, 'divider', LABEL_REWIND])
-  assert.equal(items.some(i => i.key === KEY_FORK), false)
-})
-
-test('menu: last visible message still shows rewind (archive hidden relies on API 409)', () => {
-  const last = buildMessageMenuItems({ message: { role: 'user', id: 'm-last' }, isLast: true })
-  assert.deepEqual(labels(last), [LABEL_COPY, 'divider', LABEL_FORK, LABEL_REWIND])
-})
-
-test('menu: admin debug item only for user message on desktop; mobile never shows debug', () => {
-  const adminDesktop = buildMessageMenuItems({ message: { role: 'user', id: 'm-1' }, isAdmin: true })
-  assert.deepEqual(labels(adminDesktop), [LABEL_COPY, LABEL_DEBUG, 'divider', LABEL_FORK, LABEL_REWIND])
-  assert.equal(adminDesktop[1].key, KEY_DEBUG)
-  const adminMobile = buildMessageMenuItems({ message: { role: 'user', id: 'm-1' }, isAdmin: true, isMobile: true })
-  assert.deepEqual(labels(adminMobile), [LABEL_COPY, 'divider', LABEL_FORK, LABEL_REWIND])
-  const assistantAdmin = buildMessageMenuItems({ message: { role: 'assistant', id: 'm-a' }, isAdmin: true })
-  assert.deepEqual(labels(assistantAdmin), [LABEL_COPY])
+test('user actions: empty content hides copy (pure image message)', () => {
+  const a = buildUserActions({ message: { role: 'user', id: 'm-1', content: '' } })
+  assert.deepEqual(a.copy, { visible: false, disabled: false })
+  assert.deepEqual(a.fork, { visible: true, disabled: false })
+  assert.deepEqual(a.rewind, { visible: true, disabled: false })
 })
 
 test('rewind confirm body matches user-exclusive contract (hides target itself, no backfill)', () => {

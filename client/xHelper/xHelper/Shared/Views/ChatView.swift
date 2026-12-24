@@ -82,6 +82,8 @@ struct ChatView: View {
 
     let baseURL: String
     let token: String
+    /// 管理员：决定用户消息操作栏是否显示调试图标
+    var isAdmin: Bool = false
     /// 是否当前会话 tab：空格按住只让当前 tab 响应（主窗口 true，PiP 副本 false）
     var isCurrentTab: Bool = true
     /// 是否正在「退出语音」触发的 flush：这一轮按普通消息提交，不朗读
@@ -178,6 +180,8 @@ struct ChatView: View {
                 isEphemeral: viewModel.isEphemeral,
                 isMessageActionBusy: viewModel.isMessageActionBusy,
                 isCompacting: viewModel.isCompacting,
+                isAdmin: isAdmin,
+                messageCosts: viewModel.messageCosts,
                 onForkMessage: { msg in Task { await viewModel.forkFromMessage(msg) } },
                 onRewindMessage: { msg in
                     rewindTarget = msg

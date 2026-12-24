@@ -22,7 +22,7 @@ const message = useMessage()
 const { isDesktop, isMobile } = useMobile()
 const envMode = import.meta.env.MODE
 
-const isAdmin = computed(() => auth.user?.isAdmin === true)
+const isAdmin = computed(() => auth.isAdmin === true)
 const username = computed(() => auth.user?.username || 'xhanHelper')
 const fontScale = ref(readChatFont())
 const appVersion = __APP_VERSION__

@@ -202,29 +202,25 @@ struct ChatBubble: View {
                 if !isUser { Spacer() }
             }
 
-            // macOS：始终占位、只切透明度，保住行高 → 消息间距不随显示/隐藏变化。
-            // iOS：保持原样（按需出现，出现时撑开行高）。
-            #if os(macOS)
-            if let time = createdAt { timeRow(time) }
-            #else
-            if let time = createdAt, showTime { timeRow(time) }
-            #endif
+            // 用户消息时间已移入 MessageActionBar；这里只保留 assistant 时间显示。
+            if !isUser, let time = createdAt {
+                #if os(macOS)
+                timeRow(time)
+                #else
+                if showTime { timeRow(time) }
+                #endif
+            }
         }
         .padding(.horizontal, Layout.chatHorizontalPadding)
-        // iOS：点气泡显示时间（顺带收键盘）。macOS：用 simultaneousGesture，普通 onTapGesture
+        // 用户气泡的点击交给 MessageListView 切换操作栏；这里只给 assistant 挂显示时间手势。
+        // iOS 点气泡显示时间（顺带收键盘）。macOS：用 simultaneousGesture，普通 onTapGesture
         // 会抢在 MarkdownUI 内链之前吃掉点击；simultaneous 让内链照常打开、同时切时间。
-        #if os(iOS)
-        .onTapGesture {
-            guard createdAt != nil else { return }
+        .modifier(BubbleTapModifier(enabled: !isUser && createdAt != nil) {
+            #if os(iOS)
             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-            onTapToShowTime?()
-        }
-        #else
-        .simultaneousGesture(TapGesture().onEnded {
-            guard createdAt != nil else { return }
+            #endif
             onTapToShowTime?()
         })
-        #endif
     }
 
     private func speechText(_ progress: SpeechProgress) -> Text {
@@ -281,5 +277,24 @@ private struct DotView: View {
             .scaleEffect(animating ? 1.3 : 0.7)
             .animation(.easeInOut(duration: 0.6).repeatForever().delay(delay), value: animating)
             .onAppear { animating = true }
+    }
+}
+
+/// 条件挂载点击手势：禁用的修饰器完全不参与手势，避免子视图把父级点击吃掉。
+private struct BubbleTapModifier: ViewModifier {
+    let enabled: Bool
+    let action: () -> Void
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if enabled {
+            #if os(iOS)
+            content.onTapGesture(perform: action)
+            #else
+            content.simultaneousGesture(TapGesture().onEnded { action() })
+            #endif
+        } else {
+            content
+        }
     }
 }

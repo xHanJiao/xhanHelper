@@ -7,6 +7,7 @@ class DeviceManager: ObservableObject {
     @Published var token: String?
     @Published var userId: String?
     @Published var username: String?
+    @Published var isAdmin = false
     @Published var isLoggedIn = false
     /// 被动失效（401）标记：登录页据此提示；手动退出不置位。
     @Published var sessionExpired = false
@@ -27,6 +28,7 @@ class DeviceManager: ObservableObject {
     private var tokenLoadRetryable = false
     private let userIdKey = "xhan_user_id"
     private let usernameKey = "xhan_username"
+    private let isAdminKey = "xhan_is_admin"
     private let knownUsernamesKey = "xhan_known_usernames"
     private let deviceIDKey = "xhan_device_id"
     private let maxKnownUsernames = 10
@@ -123,6 +125,7 @@ class DeviceManager: ObservableObject {
         self.tokenLoadRetryable = tokenOutcome.retryable
         self.userId = UserDefaults.standard.string(forKey: userIdKey)
         self.username = UserDefaults.standard.string(forKey: usernameKey)
+        self.isAdmin = UserDefaults.standard.bool(forKey: isAdminKey)
         self.knownUsernames = UserDefaults.standard.stringArray(forKey: knownUsernamesKey) ?? []
         if let current = self.username, !self.knownUsernames.contains(current) {
             self.knownUsernames.insert(current, at: 0)
@@ -269,6 +272,8 @@ class DeviceManager: ObservableObject {
         }
         do {
             try await getDefaultConversationInfo()
+            isAdmin = true
+            UserDefaults.standard.set(true, forKey: isAdminKey)
             isLoggedIn = true
             LogBuffer.shared.info("local backend ready: default conversation loaded")
         } catch {
@@ -287,9 +292,11 @@ class DeviceManager: ObservableObject {
         UserDefaults.standard.removeObject(forKey: userIdKey)
         UserDefaults.standard.removeObject(forKey: usernameKey)
         UserDefaults.standard.removeObject(forKey: defaultConvKey)
+        UserDefaults.standard.removeObject(forKey: isAdminKey)
         token = nil
         userId = nil
         username = nil
+        isAdmin = false
         isLoggedIn = false
         defaultConversation = nil
     }
@@ -367,6 +374,9 @@ class DeviceManager: ObservableObject {
         self.token = result.token
         self.userId = result.userId
         self.username = username
+        let admin = result.isAdmin ?? false
+        self.isAdmin = admin
+        UserDefaults.standard.set(admin, forKey: isAdminKey)
         self.isLoggedIn = true
         self.sessionExpired = false
         tokenStore.save(result.token)
@@ -436,7 +446,10 @@ class DeviceManager: ObservableObject {
         guard let token = token else { return }
         let api = APIClient(baseURL: baseURL, token: token)
         do {
-            try await api.refreshToken()
+            if let flag = try await api.refreshToken() {
+                isAdmin = flag
+                UserDefaults.standard.set(flag, forKey: isAdminKey)
+            }
             LogBuffer.shared.info("token refreshed ok")
         } catch let error as NSError where error.code == 401 {
             LogBuffer.shared.error("token refresh rejected (401), logging out")
@@ -453,10 +466,12 @@ class DeviceManager: ObservableObject {
 struct AuthResponse: Codable {
     let token: String
     let userId: String
+    let isAdmin: Bool?
 
     enum CodingKeys: String, CodingKey {
         case token
         case userId = "user_id"
+        case isAdmin = "is_admin"
     }
 }
 

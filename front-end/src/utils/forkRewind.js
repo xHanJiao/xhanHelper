@@ -3,16 +3,6 @@
 
 export const FORK_SUFFIX = '（分叉）'
 export const MAX_TITLE_RUNES = 200
-export const KEY_COPY = 'copy'
-export const KEY_DEBUG = 'debug'
-export const KEY_FORK = 'fork'
-export const KEY_REWIND = 'rewind'
-export const KEY_DIVIDER = 'fork-rewind-divider'
-
-export const LABEL_COPY = '复制内容'
-export const LABEL_DEBUG = '调试此消息'
-export const LABEL_FORK = '从此消息分叉'
-export const LABEL_REWIND = '回退到此消息'
 export const REWIND_CONFIRM_TITLE = '回退到此消息？'
 export const REWIND_CONFIRM_BODY = '将隐藏这条消息及之后的内容；当前会话的计划会被清空。此操作无法撤销。'
 export const REWIND_CONFIRM_OK = '回退'
@@ -201,33 +191,26 @@ export function isRealMessageId(id) {
   return true
 }
 
-// 构造用户消息右键/长按菜单选项（顺序/文案/禁用态与 Swift 端一致）。
-export function buildMessageMenuItems({
+// 构造用户消息操作栏动作可用性（顺序/文案/禁用态与 Swift 端一致）。
+// 返回 { copy, fork, rewind, debug }，每项 { visible, disabled }。
+export function buildUserActions({
   message = {},
   isAdmin = false,
-  isMobile = false,
   isHistory = true,
   isEphemeral = false,
   isStreaming = false,
   busy = false
 } = {}) {
-  const options = [{ label: LABEL_COPY, key: KEY_COPY }]
   const isUser = message.role === 'user'
-  // 既有调试入口：仅用户消息 + 管理员 + 非移动端
-  if (isUser && isAdmin && !isMobile) {
-    options.push({ label: LABEL_DEBUG, key: KEY_DEBUG })
-  }
-  if (!isUser || !isHistory || !isRealMessageId(message.id)) {
-    return options
-  }
+  const realId = isHistory && isRealMessageId(message.id)
+  const content = typeof message.content === 'string' ? message.content : ''
   const disabled = !!isStreaming || !!busy
-  const showFork = !isEphemeral
-  options.push({ type: 'divider', key: KEY_DIVIDER })
-  if (showFork) {
-    options.push({ label: LABEL_FORK, key: KEY_FORK, disabled })
+  return {
+    copy: { visible: content.trim().length > 0, disabled: false },
+    fork: { visible: isUser && realId && !isEphemeral, disabled },
+    rewind: { visible: isUser && realId, disabled },
+    debug: { visible: isUser && realId && isAdmin, disabled: false }
   }
-  options.push({ label: LABEL_REWIND, key: KEY_REWIND, disabled, danger: true })
-  return options
 }
 
 // Rewind 成功后的本地状态归约（输入框草稿由调用方保留，不在此对象内）。

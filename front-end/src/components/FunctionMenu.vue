@@ -7,7 +7,7 @@ const router = useRouter()
 const auth = useAuthStore()
 const open = ref(false)
 const rootRef = ref(null)
-const isAdmin = computed(() => auth.user?.isAdmin === true)
+const isAdmin = computed(() => auth.isAdmin === true)
 
 const groups = computed(() => {
   const main = [

@@ -8,7 +8,7 @@ import PageHeader from '@/components/PageHeader.vue'
 const router = useRouter()
 const auth = useAuthStore()
 const { isDesktop } = useMobile()
-const isAdmin = computed(() => auth.user?.isAdmin === true)
+const isAdmin = computed(() => auth.isAdmin === true)
 const name = computed(() => auth.user?.username || 'xhanHelper')
 
 const items = [

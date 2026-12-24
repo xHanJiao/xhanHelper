@@ -131,7 +131,7 @@ func NewRouter(rc *RouterConfig) *gin.Engine {
 		if rc.Cfg.Server.LocalSingleUser && rc.BackupService != nil {
 			auth.POST("/local/backup", localBackupTrigger(rc.Cfg, rc.BackupService))
 		}
-		auth.POST("/auth/refresh", refreshToken(rc.UserRepo, cookieCfg))
+		auth.POST("/auth/refresh", refreshToken(rc.UserRepo, rc.Cfg.Server.AdminUsers, cookieCfg))
 		auth.POST("/auth/logout", logoutUser(rc.UserRepo, cookieCfg))
 		auth.POST("/auth/change-password", changePassword(rc.UserRepo))
 		auth.POST("/chat", chat(rc.Orch, rc.Cfg, rc.ConvRepo, rc.MsgRepo, rc.AgentRepo, rc.ImageHandler.Store(), rc.Runtime))
@@ -146,6 +146,7 @@ func NewRouter(rc *RouterConfig) *gin.Engine {
 		auth.GET("/conversations/default", getDefaultConversation(rc.ConvRepo, rc.AgentRepo))
 		auth.GET("/conversations/:id/messages", getMessages(rc.ConvRepo, rc.MsgRepo, rc.ArtifactRepo, rc.ImageRepo))
 		auth.GET("/conversations/:id/messages-v2", getMessagesCursor(rc.MsgRepo, rc.ConvRepo, rc.ArtifactRepo, rc.ImageRepo))
+		auth.GET("/conversations/:id/message-costs", getMessageCosts(rc.MsgRepo, rc.ConvRepo, rc.LlmCostRepo, rc.LlmPriceRepo))
 		auth.DELETE("/conversations/:id/messages/:msgId", deleteMessage(rc.MsgRepo, rc.ConvRepo))
 		auth.PATCH("/conversations/:id", renameConversation(rc.ConvRepo, rc.AgentRepo))
 		auth.PATCH("/conversations/:id/mode", updateConversationMode(rc.ConvRepo))

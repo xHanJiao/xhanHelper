@@ -726,6 +726,7 @@ struct ContentView: View {
                                     loadError: conversationLoadError,
                                     baseURL: deviceManager.baseURL,
                                     token: deviceManager.token ?? "",
+                                    isAdmin: deviceManager.isAdmin,
                                     containerSize: geo.size,
                                     onExit: { autoExitPip(reason: "userExit") }
                                 )
@@ -1059,6 +1060,7 @@ struct ContentView: View {
                     loadError: conversationLoadError,
                     baseURL: deviceManager.baseURL,
                     token: deviceManager.token ?? "",
+                    isAdmin: deviceManager.isAdmin,
                     isCurrentTab: true
                 )
             } else {
@@ -1206,7 +1208,7 @@ struct ConversationListContentView: View {
                     Text(msg).foregroundColor(.secondary)
                 }
             } else {
-                ChatView(viewModel: chatViewModel, agentId: nil, baseURL: deviceManager.baseURL, token: deviceManager.token ?? "")
+                ChatView(viewModel: chatViewModel, agentId: nil, baseURL: deviceManager.baseURL, token: deviceManager.token ?? "", isAdmin: deviceManager.isAdmin)
                     .onAppear { isInChat = true }
                     .onDisappear { isInChat = false }
             }

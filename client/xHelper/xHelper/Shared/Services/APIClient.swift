@@ -39,6 +39,15 @@ class APIClient {
         return try await get(path)
     }
 
+    /// 批量查询会话内 user 消息的 LLM 消耗摘要（消息操作栏用）。
+    func getMessageCosts(conversationId: String, messageIDs: [String]) async throws -> [String: MessageCostSummary] {
+        guard let path = ForkRewindCore.messageCostsPath(conversationId: conversationId, messageIDs: messageIDs) else {
+            return [:]
+        }
+        let res: MessageCostsResponse = try await get(path)
+        return res.costs
+    }
+
     func deleteMessage(conversationId: String, messageId: String) async throws {
         try await delete("/api/conversations/\(conversationId)/messages/\(messageId)")
     }
@@ -592,10 +601,12 @@ class APIClient {
 
     // MARK: Auth
 
-    func refreshToken() async throws {
+    /// 续期并返回服务端下发的 is_admin（旧服务端无该字段时返回 nil）。
+    func refreshToken() async throws -> Bool? {
         let req = try APIRequest.makeRequest(
             baseURL: baseURL, token: token, path: "/api/auth/refresh", method: "POST")
-        let _: [String: Bool] = try await doRequest(req)
+        let res: RefreshTokenResult = try await doRequest(req)
+        return res.isAdmin
     }
 
     // MARK: Share
@@ -1114,6 +1125,16 @@ struct PlanStep: Identifiable, Codable {
     let content: String
     let status: String
     var id: String { content + status }
+}
+
+struct RefreshTokenResult: Codable {
+    let ok: Bool?
+    let isAdmin: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case ok
+        case isAdmin = "is_admin"
+    }
 }
 
 struct CursorMessages: Codable {

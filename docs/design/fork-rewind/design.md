@@ -1,13 +1,13 @@
 # 会话 Fork & Rewind（后端，方案 A：完整历史复制）— 设计方案
 
-> 日期：2026-12-24 · 状态：已按两轮 reviewer 评审修订（最新：方案 A 二轮评审 2026-12-24），待实现 · 范围：仅后端（数据模型 / service / agent / controller / 迁移与测试），不含前端与客户端实现
+> 日期：2026-12-24 · 状态：已按两轮 reviewer 评审修订并落地（含 2026-12-24 user 分叉/回退 exclusive 契约变更）· 范围：仅后端（数据模型 / service / agent / controller / 迁移与测试），不含前端与客户端实现
 
 ## 1. 目标与已定语义
 
 给会话增加两个能力：
 
 - **Fork**：从会话 A 的某条可见边界消息 M 分叉出新会话 A1。**目标为 user 消息（客户端唯一入口）**：A1 的历史 = A 在 M **之前**的完整可见消息（严格早于 M，M 不复制；若 M 之前没有任何可见消息则为空历史），M 的文字与图片附件由客户端预填到 A1 输入框、编辑后再发送；**目标为 assistant 消息（仅 API 兼容路径，UI 不暴露）**：A1 的历史 = A 在 M 及之前的完整可见消息。A1 独立继续聊。
-- **Rewind**：把会话 A 退回（截断）到某条可见消息 R，R 之后的消息在 A 中不再可见；A 可从 R 继续聊出新分支。
+- **Rewind**：把会话 A 回退到某条可见消息 R。**目标为 user 消息（客户端唯一入口）**：R 本身及其后的消息在 A 中不再可见（exclusive，等价于把历史截到 R 之前；R 是可见首条时回退后为空历史），不回填输入框；**目标为 assistant 消息（仅 API 兼容路径，UI 不暴露）**：R 及之前的消息保留、只隐藏其后的消息（inclusive）。回退后 A 可从保留下来的最新可见消息继续聊出新分支。
 
 已拍板的核心决策（2026-12-24 讨论结果）：
 
@@ -16,7 +16,7 @@
 3. **禁止从无痕会话 fork**。并且**被 fork 过的会话（存在 `forked_from_conv_id = 源` 的直接子会话）禁止切换为无痕**：子会话复制出的消息仍引用源会话的 `artifacts`（HTML 产物）与 `raw_contents`（工具原文），阻止源无痕销毁即可保住这些引用；源会话仍可正常归档（软删，不删附属数据）。
 4. **Fork 时源会话尚未被空闲后处理消费的存量消息归源游标负责**；A1 的 `profile_extract` 游标初始化在已复制集合的最后一条 user 消息（用复制后的新消息 ID；user 边界不含 M；无已复制 user 时为空串），不重抽历史画像。
 5. 用户级派生资产（画像事实、事件、记忆、账单、文档、笔记、图片资产、费用记录）不复制、不随 rewind 回滚；compaction 检查点只复制最新合法的一条并做消息 ID 重映射。
-6. Rewind 只影响当前会话：尾部消息置 `status=2`（沿用现有软删语义，不物理删）、删除越界 compaction、回退 `profile_extract` 游标、清空当前会话计划（`conversation_plans`）；不删费用/产物/原文/用户级数据。
+6. Rewind 只影响当前会话：user 目标隐藏目标本身及其后、assistant 目标隐藏目标之后的消息（均置 `status=2`，沿用现有软删语义，不物理删）；删除越界 compaction（user 目标按 `through >= 目标`、assistant 目标按 `through > 目标`）、回退 `profile_extract` 游标（user 目标严格早于目标，assistant 目标含目标）、清空当前会话计划（`conversation_plans`）；不删费用/产物/原文/用户级数据。
 
 非目标：
 
@@ -127,26 +127,30 @@ Revision int64 `gorm:"not null;default:0"`
 
 ### 4.3 Rewind
 
-接口：`POST /api/conversations/:id/rewind`，body `{"message_id":"<保留到的目标消息>"}` → 200 `{"status":"rewound","conversation_id":"...","message_id":"..."}`。
+接口：`POST /api/conversations/:id/rewind`，body `{"message_id":"<回退目标消息>"}` → 200 `{"status":"rewound","conversation_id":"...","message_id":"..."}`。
 
 前置校验：会话存在、属主、`is_deleted=false`、**`parent_id == nil`**（worker 子会话不支持 rewind，返回 409）；目标消息在当前会话内且为**安全可见边界**（同 §4.2 共享 helper：`status=1`、`is_internal=0`、`role=="user"` 或 `role=="assistant"` 且 `tool_calls_json` 为空/解析 len==0；带 tool_calls 的 assistant 400；非法 JSON 记日志按安全放行）；无运行中 chat；获取会话 opLock。
 
 事务（锁会话行 FOR UPDATE）：
 
 1. 复查条件；取目标坐标 `(target.CreatedAt, target.ID)`。
-2. **软删尾部消息**：本会话内坐标 `> 目标` 且 `status=1` 的消息全部置 `status=2`（只改状态列；不物理删；同 `created_at` 用 `(created_at > ? OR (created_at = ? AND id > ?))` 严格比较；不触碰其他会话）。
+2. **软删目标/尾部消息**：本会话内 `status=1` 的消息按目标角色隐藏：
+   - `target.Role == "user"`（exclusive）：坐标 `>= 目标`（`created_at > ? OR (created_at = ? AND id >= ?)`）的消息置 `status=2`，**目标本身也隐藏**，只保留严格早于目标的可见历史；
+   - `target.Role == "assistant"`（仅 API 兼容，inclusive）：坐标 `> 目标`（`created_at > ? OR (created_at = ? AND id > ?)`）的消息置 `status=2`，保留目标；
+   - 只改状态列、不物理删、不触碰其他会话。
    - 不删 embeddings（检索按 `status=1` 过滤；向量逐出沿用既有 retention）；不删 artifacts / raw_contents / 用户级数据；不删文件。
-3. **删除越界 compaction**：本会话 `conversation_compactions` 中 `through` 消息坐标 `> 目标` 的行删除；`through <= 目标` 保留。`through` 行物理不存在的损坏行一并清理。消息 IDs 未变，无需重映射。
+3. **删除越界 compaction**：user 目标删除本会话 `conversation_compactions` 中 `through` 坐标 `>= 目标` 的行（指向已隐藏目标也删），`through < 目标` 保留；assistant 目标删除 `through > 目标` 的行，`through <= 目标` 保留。`through` 行物理不存在的损坏行一并清理。消息 IDs 未变，无需重映射。
 4. **清空当前会话计划**：删除本会话 `conversation_plans` 行（计划是会话域 TODO，rewind 后再显示旧计划步骤属于可见状态不一致）。明确**不清理**：`conversation_summaries`（已停写只读遗留）、`message_shares`（已下线遗留）、`reminders`（到点仍应生效）、`artifacts`（用户可见资产，既有单条删除也不删产物），也**不处理既有 worker 子会话**（其消息/行/费用保留，`/usage` 子会话汇总不变；父时间线本来不含子会话消息）。这些保留项写入契约并有测试说明。
    - Rewind 不删 `llm_cost_details`；`/usage` 的窗口费用仍按保留的最新合法 compaction through 起算（或整会话），被软删尾部消息对应的调用费用仍可能计入 `conversation_cost/window_cost`（不按消息状态回滚费用，接受该口径并写入测试/§4.5）。
 5. **回退并确保 `profile_extract` 水位**（本会话 scope；**评审修正：缺失/损坏也建行**）：
    - 读取状态行（内容/游标/revision）。
-   - 计算目标安全游标：当前会话中 `status=1`、坐标 `<= 目标`（含目标本身，用含端点 helper）的最后一条同口径 user 消息坐标（新 `(created_at,id)`；无则空串）。
+   - 计算目标安全游标：当前会话中 `status=1`、同口径 user 消息且坐标**严格早于 user 目标**（无则空串）；assistant 目标保持坐标 `<= 目标`（含端点）的最后一条同口径 user 消息坐标（新 `(created_at,id)`）。user 目标已隐藏，游标不会指向目标本身。
    - 规则：
      - 行**缺失**：插入一条新行，cursor = 上述目标安全游标，`revision=1`（使 rewind 前启动、按「行不存在」读取的 runner 无法再 INSERT 成功）；
-     - 行存在：若游标解码失败（损坏）或解码坐标 `> 目标` → 更新为上述目标安全游标；若游标 `<= 目标` 或为空 → 保持原游标；**无论游标是否变化，`revision = revision + 1`**；
+     - 行存在：若游标解码失败（损坏）、或 user 目标下旧游标坐标 `>= 目标` / 指向目标本身、或 assistant 目标下坐标 `> 目标` → 更新为上述目标安全游标；否则/空游标 → 保持原游标；**无论游标是否变化，`revision = revision + 1`**；
      - 不删除行、不保留损坏游标；记录日志（修复损坏游标时）。
-   - **实现约束**：必须在事务内用专用 helper（§5 `SaveRewindProfileStateTx`/raw UPDATE）写 cursor+`revision=revision+1` 与缺失行 insert `revision=1`；**禁止复用无条件 `SaveSuccessTx`**（其 upsert 不写/不递增 revision，会破坏 CAS 保护）。
+   - **实现约束**：必须在事务内用专用 helper（§5 `SaveRewindProfileStateTx`/内部 boundary 变体，raw UPDATE）写 cursor+`revision=revision+1` 与缺失行 insert `revision=1`；**禁止复用无条件 `SaveSuccessTx`**（其 upsert 不写/不递增 revision，会破坏 CAS 保护）。
+   - **user 目标重复 rewind**：目标已不可见 → 前置校验返回 400 边界错误，不再幂等成功/递增 revision；assistant 目标仍可重复 rewind（保留目标，revision 每次 +1）。
    - 其他 conversation-scope consumer 目前只有 `profile_extract`；`event_assemble` 是用户域不动。未来新增会话域坐标 consumer 需实现同样 rewind 回退钩子。
 6. 提交。不取消已有的 `conversation_idle` 延迟任务：到期后按新可见消息 + 回退后的游标执行，无新消息即空跑；新消息照常触发防抖入队。
 
@@ -236,6 +240,7 @@ Revision int64 `gorm:"not null;default:0"`
 - **`POST /api/chat/stop`**：请求/响应不变；多 token 下 `Stop` 按 §4.8 关闭全部并返回 true；`stopped` 语义不变。
 - 同步更新 `internal/controller/testdata/routes.golden`（两条新路由）与路由注册测试。
 - **Fork user 边界语义（2026-12-24 变更）**：目标为 user 消息时，响应与列表字段不变（`forked_from_message_id` 仍为 M），新会话消息集合不含 M、可为 0 条（仅当 M 之前无可见消息）；被选中的 M 由客户端放进新会话输入框。assistant 目标保持 inclusive。详见 §4.2。
+- **Rewind user 边界语义（2026-12-24 变更）**：目标为 user 消息时，目标本身及其后可见消息置 `status=2`（exclusive），只保留严格早于目标的可见历史；不回填输入框，客户端仅重载历史。compaction 删除 `through >= 目标`、`profile_extract` 游标严格早于目标；重复 rewind 同一 user 目标返回 400（目标已不可见）。assistant 目标保持 inclusive（保留目标）。详见 §4.3。
 - **检索重复契约（评审明确）**：fork 复制消息与 message embeddings 后，跨会话检索（`unified_search` 的 history/simple_history 按 user 过滤、`message_search` 未指定 conversation_id 的搜索/计数）会同时命中源会话与 A1 的同内容消息（不同消息 ID/会话）。**本次接受该重复**（每个会话是独立历史副本，按消息各计一次；会话内检索只命中当前会话）；在测试里断言 fork 后源/子各一条，并记录为已知语义，不做跨会话去重（未来若需要可加会话偏好/去重）。`deleteMessage` 接口不改。
 - `DELETE /api/conversations/:id/messages/:msgId` 不改动（§4.4）。
 
@@ -279,8 +284,8 @@ Revision int64 `gorm:"not null;default:0"`
   - `service` 侧定义最小向量接口 `MessageVectorIndexer`（`UpsertMessage(msgID,userID,convID,vec)` 等），由 app wiring 用 `agent.VectorStore` 实现；fork 提交后调用。
 - 新增 service（建议 `service/fork_rewind.go` 或 `conversation_fork_repo.go`）：
   - `ForkConversation(ctx, ForkInput) (*model.Conversation, error)`：opLock → 事务锁源行 → 校验（安全边界/非无痕/非归档/非子会话/title）→ 建会话 → 按边界包含规则（user 边界严格早于 M，assistant 边界 inclusive）选出消息、按原全序生成新 ID 并批量复制消息（裁 request_json/response_json；xml 按 §4.2 规则；extra 标记）→ 复制并重映射最新 compaction → 插入 profile 初始水位 → 复制 message embeddings → 提交 → 事务外通过 `MessageVectorIndexer` 热注册（失败日志降级）。
-  - `RewindConversation(ctx, RewindInput) error`：opLock → 事务锁会话行 → 校验（顶层会话/安全边界）→ 软删尾部 `status=1` → 删越界 compaction → 删 `conversation_plans` → ensure/回退 `profile_extract` 游标并 bump revision（缺失建行 `revision=1`、存在专用 UPDATE `revision=revision+1`，含损坏修复）→ 提交。
-  - 公共 helper：`NewMessageID` 调用、`copyMessageRows`（列清单/批量）、`copyLatestCompaction`、`copyMessageEmbeddings`、`ensureProfileExtractStateTx`/`resetProfileCursorTx`/`SaveRewindProfileStateTx`（不得复用无条件 `SaveSuccessTx`）、`lastUserMessageCoordAtOrBefore`（含端点，基于 `messages` 查询，**仅供 rewind 目标安全游标使用**；fork 初始游标不得调用该 helper 取端点，必须从已复制消息集合/新 ID 映射中取最后一条同口径 user 消息，无则空串）。
+  - `RewindConversation(ctx, RewindInput) error`：opLock → 事务锁会话行 → 校验（顶层会话/安全边界；user 目标已隐藏时 400）→ user 目标软删 `status=1` 坐标 `>= 目标`（含目标本身）、assistant 目标软删 `> 目标` → 删越界 compaction（user `through >= 目标`、assistant `through > 目标`）→ 删 `conversation_plans` → ensure/回退 `profile_extract` 游标并 bump revision（user 目标严格早于目标的可见 user，缺失建行 `revision=1`、存在专用 UPDATE `revision=revision+1`，含损坏修复与等于目标的旧游标回退）→ 提交。
+  - 公共 helper：`NewMessageID` 调用、`copyMessageRows`（列清单/批量）、`copyLatestCompaction`、`copyMessageEmbeddings`、`ensureProfileExtractStateTx`/`resetProfileCursorTx`/`SaveRewindProfileStateTx`（不得复用无条件 `SaveSuccessTx`）、`lastUserMessageCoordTx`（按目标角色支持严格早于/含端点，基于 `messages` 查询，**仅供 rewind 目标安全游标使用**；fork 初始游标不得调用该 helper 取端点，必须从已复制消息集合/新 ID 映射中取最后一条同口径 user 消息，无则空串）。
 - `service/message_repo.go`：消息创建处接受调用方传入的新 ID（不再包内生成）；`Create/SoftDelete` 加入 runtime opLock；补齐时间序查询 `id` tie-break（`ListByConversation`、`ListByConversationRecent`、`loadBefore`、`loadAfter`、`loadMessagesInRange`、`buildRoundsFromUserMsgs`、`ListRecentRounds` 等，方向与 `created_at` 一致）；新增 `ConversationIDsByMessageIDs` 批量查询供 Warmup 补 `conv_id`。
 - `service/postprocess_state_repo.go`：保持 `Get` 签名；新增 `SaveSuccessIfRevision` / `SaveErrorIfRevision`（存在按 revision 条件 UPDATE；缺失按 ON CONFLICT DO NOTHING INSERT revision=1；返回是否写入）；新增 rewind 专用事务写方法（存在行按 revision 无条件 bump/cursor 更新、缺失 insert revision=1）；无条件旧方法只留给迁移与 fork 新行（revision=0）。
 - `agent/postprocess.go`：runner 用 `st != nil` 判 exists，记录 revision，读取快照与 CAS 保存两段持 runtime opLock（不持锁跑 consumer）；保存走条件方法；false 记日志按 no-op 成功不重试；错误保存亦条件化。
@@ -299,7 +304,7 @@ Revision int64 `gorm:"not null;default:0"`
     - Fork 复制：列正确（`request_json/response_json/xml_context` 按规则；其余列/`status=1`/`created_at`/`is_internal` 保留）；只复制 `status=1` 且满足边界包含规则（user 边界严格早于 M、不含 M、目标之前无可见消息时可 0 条；assistant 边界 `<= M`；含 system/tool/internal 行，不含 status 2/3）；`forked_from_msg_id` 仍记目标 M；user 边界 fork 响应不内联/不要求 M 被复制；新消息 ID 按原顺序单调且全局生成器在 fork 后同毫秒续聊仍排在边界之后（含 `mkUserMsg` 等全部创建点走 `idgen.NewMessageID`）；旧→新映射；事务失败全回滚；新会话标题/mode 归一/extra 白名单/来源字段/`title` 超 200 rune 400、空白 title 沿用源标题；`xml_context` 三态矩阵（envelope_v>=1 保留；legacy 清空+`fork_legacy_replay`；legacy 含 planNotice marker 保留；extra NULL/空串/空白按空对象清 XML 写 marker；非空非法 JSON 保留 XML 不写 marker）；`BuildMessagesForFlash` 对源与 fork 复制消息输出字节一致（legacy/frozen/plan notice）。
     - 时间序：`MessageRepo.ListByConversation`/`ListByConversationRecent`/轮次/loader 对同毫秒消息按 `(created_at,id)` 确定排序；`ListByConversationCursor` 同毫秒跨页限制写入文档/测试用例不假装保证。
     - Compaction 复制：最新合法行复制并重映射 through/keep_from；边界早于 checkpoint/through 为 status2/through 指向被排除的 user 边界时跳过；`CreateIfConversationActive` 接受 status 0/1、拒绝 status2/3/跨会话/不存在 through（返回 `ErrCompactionBoundaryStale`）、接受软删 keep_from、拒绝 keep_from 晚于 through、会话缺失/已删返回 inserted=false/ErrConversationInactive；自动 stale/inactive 不写冷却；worker 续跑 stale/inactive 不写冷却；overflow stale 返回可读错误且不重试；手动 stale 409、inactive 404。
-    - Rewind：尾部 `status=2`（含同毫秒严格比较、保留目标）；只影响本会话；越界 compaction 删除/边界内保留；`conversation_plans` 删除且 summaries/shares/reminders/artifacts 保留；父 rewind 保留既有 worker 子会话/费用，worker 子会话 rewind 拒绝（409）；profile 游标回退规则（>目标回退含目标本身、≤目标保持、缺失建行 revision=1、损坏修复、每次 bump revision；使用专用 tx 写方法，不能用无条件 SaveSuccessTx 覆盖/漏 bump）；幂等重复 rewind；安全边界（带 tool_calls assistant 拒绝、非法 JSON 放行）；归档/无痕/权限校验；rewind 后 usage 仍含被截断尾部费用（接受口径测试）。
+    - Rewind：user 目标 exclusive（目标本身及其后 `status=2`，更早保留；目标为可见首条时 0 条可见；不回填输入框；重复 rewind 同目标 400 且状态不变）；assistant 目标（仅 API 兼容）inclusive（含目标，只隐藏其后，重复 rewind 仍 200/bump revision）；同毫秒按 `(created_at,id)` 全序比较（同毫秒 id 更小保留、目标及更大隐藏）；只影响本会话；越界 compaction 删除（user through>=目标含目标、assistant through>目标）/边界内保留；`conversation_plans` 删除且 summaries/shares/reminders/artifacts 保留；父 rewind 保留既有 worker 子会话/费用，worker 子会话 rewind 拒绝（409）；profile 游标回退规则（user 目标严格早于目标、缺失/损坏/坐标>=目标/指向目标回退，assistant >目标回退含目标、≤目标保持、空游标保持、缺失建行 revision=1、损坏修复、每次 bump revision；使用专用 tx 写方法，不能用无条件 SaveSuccessTx 覆盖/漏 bump）；安全边界（带 tool_calls assistant 拒绝、非法 JSON 放行）；归档/无痕/权限校验；rewind 后 usage 仍含被截断尾部费用（接受口径测试）。
     - 无痕守卫：fork 无痕拒绝；有 fork 子会话的源 `UpdateEphemeral(true)` 返回 `ErrHasForkChildren`（含归档子会话）、handler 映 409 中文；子会话可切无痕；子会话无痕销毁不碰源；源归档后仍阻止切无痕；子会话销毁后源可切无痕；fork 子会话带 worker 子会话时按既有 scope 一并销毁。
     - 后处理 CAS：行存在条件更新；行不存在首次保存 INSERT 成功并建立 revision=1；行不存在并发两 runner 仅一个成功；`SaveErrorIfRevision` 首错建行；rewind 建行/坏游标后旧 runner CAS 失败 no-op 成功不重试；缺失行不会每次重跑全历史（回归 reviewer P0）；`Get` 签名保持 `(*PostProcessState, error)`（nil,nil）。
     - Embedding：复制行新 ID/内容一致；`MessageVectorIndexer` metadata 含 conv_id；Warmup 按消息批量补 conv_id 后可删除（无痕销毁内存向量测试）；源 user embedding 尚未写入时 fork 成功（缺该条 embedding，不报错，已知限制测试）；超保留窗旧 created_at 的复制 embedding 不随 warmup 恢复/被逐出（接受口径）。
@@ -308,8 +313,8 @@ Revision int64 `gorm:"not null;default:0"`
   - `controller`：fork/rewind 鉴权 403/404/400/409、成功返回 200 结构与 `forked_from_*` 出现在列表（含 archived）/fork 响应、`createConversation`/`getDefaultConversation` 字段不回归、默认标题、title 超长 400；`routes.golden` 更新；`DELETE message` 回归不变；手动压缩 `ErrCompactionBoundaryStale` 映射 409、inactive 404；无痕守卫 `ErrHasForkChildren` 409 中文文案；stop API stopped 语义回归。
   - `tool`/检索契约：fork 后 `unified_search history`/`message_search` 源与子各一条（接受重复）；会话内搜索只命中当前会话；rewind 后隐藏消息不返回；复制 embedding 生效（立即检索与重启后）。
   - 覆盖率：相对 `main` 改动块覆盖率 ≥90%，总覆盖率不低于 `COVER_MIN`（80%）。
-- **L3 脚本**（扩展 `scripts/api-test-context-compaction.sh` 或新增 `scripts/api-test-fork-rewind.sh`，本地 SQLite + mock）：fork → A1 完整历史/继续聊/usage/搜索 → A rewind 到 fork 点前 → A1 不变；A1 rewind 不影响 A；安全边界拒绝；title 超长 400；worker 子会话 rewind 409；无痕守卫（fork 拒绝/源切无痕 409）；重叠 chat running 时 fork/rewind 409；rewind 清计划保留提醒/产物；rewind 后 idle 空跑；XML legacy/frozen/空 extra/坏 extra 重放一致。
-- **L4 本地 dev MySQL**（`XHAN_MYSQL_TEST_DSN` 门控，dev 库 `xhan_helper_test`，测试后清行）：AutoMigrate 加列；同毫秒多消息复制与 fork 后同毫秒续聊顺序（`datetime(3)` + 有序 ID + collation + 时间序查询 tie-break）；大批量复制事务/批量 insert/回滚；rewind 同毫秒范围更新；`CreateIfConversationActive` 并发与状态校验（opLock/SQLite 与行锁/MySQL 双跑）；revision CAS 多连接并发；无痕守卫并发 `UpdateEphemeral`/fork；embedding 复制/删除；Warmup conv_id 查询。
+- **L3 脚本**（扩展 `scripts/api-test-context-compaction.sh` 或新增 `scripts/api-test-fork-rewind.sh`，本地 SQLite + mock）：fork → A1 完整历史/继续聊/usage/搜索 → A rewind 到 fork 点前（user 目标 exclusive：目标与尾部隐藏、更早保留、compaction through>=目标删、游标严格早于目标、重复 400）→ A1 不变；A1 rewind 不影响 A；安全边界拒绝；title 超长 400；worker 子会话 rewind 409；无痕守卫（fork 拒绝/源切无痕 409）；重叠 chat running 时 fork/rewind 409；rewind 清计划保留提醒/产物；rewind 后 idle 空跑；XML legacy/frozen/空 extra/坏 extra 重放一致。
+- **L4 本地 dev MySQL**（`XHAN_MYSQL_TEST_DSN` 门控，dev 库 `xhan_helper_test`，测试后清行）：AutoMigrate 加列；同毫秒多消息复制与 fork 后同毫秒续聊顺序（`datetime(3)` + 有序 ID + collation + 时间序查询 tie-break）；大批量复制事务/批量 insert/回滚；rewind 同毫秒范围更新（user 目标 exclusive 同毫秒 id 严格比较、compaction through>=目标删除、游标严格早于且等于目标的旧游标回退、重复 400）；`CreateIfConversationActive` 并发与状态校验（opLock/SQLite 与行锁/MySQL 双跑）；revision CAS 多连接并发；无痕守卫并发 `UpdateEphemeral`/fork；embedding 复制/删除；Warmup conv_id 查询。
 - **手工/慢速验收**：真实会话 fork/rewind 隔离、fork 长会话耗时、无痕守卫错误提示、`/usage`、语义搜索、前端/客户端联调阶段另列。
 
 ## 7. 风险与已知限制
@@ -320,7 +325,7 @@ Revision int64 `gorm:"not null;default:0"`
 4. **资产引用**：fork 消息仍按 ID 引用源会话 `artifacts/raw_contents`；通过「有 fork 子会话的源会话禁止切无痕」保护。用户手动删产物/TTL 清理仍按既有共享资产语义影响所有引用；源会话永久不能切无痕（除非子会话被物理销毁且无后代），需产品/文案知晓。
 5. **检索重复**：源与 fork 复制消息/embedding 会在跨会话检索中各命中一条；本次接受并写入测试/契约（§4.9）。`message_search` 计数也各计一次。
 6. **Embedding 复制、Warmup 与异步竞态**：Warmup 固定批量补 `conv_id` 修复无痕销毁内存向量残留（既有缺陷一并修）；复制行/向量热加载失败只降级到重启 warmup；源 user 消息 embedding 异步落库，fork 紧邻发送时可能缺失且无回填（A1 语义检索缺该条，消息/keyword 仍可见）；复制保留源 `created_at`，超保留窗旧消息向量不随 warmup 恢复且被 cron 逐出；复制量随源 user 消息数增长（未计入文本统计）。
-7. **Rewind 是软删与费用口径**：被截断消息保留 `status=2` 在库中（同现有单条删除语义），不是物理删除/隐私删除；隐私删除走无痕会话（注意源会话无痕守卫）。Rewind 清空 plan 为破坏性但符合分支回退语义；旧摘要/分享/提醒/产物/worker 子会话保留需在 UI/文档告知；费用不删，被截断尾部调用费用仍计入 usage 窗口/会话成本（接受）。
+7. **Rewind 是软删与费用口径**：被隐藏目标/尾部消息保留 `status=2` 在库中（同现有单条删除语义），不是物理删除/隐私删除；隐私删除走无痕会话（注意源会话无痕守卫）。user 目标本身也隐藏且不回填输入框，重复 rewind 该目标返回 400；Rewind 清空 plan 为破坏性但符合分支回退语义；旧摘要/分享/提醒/产物/worker 子会话保留需在 UI/文档告知；费用不删，被截断尾部调用费用仍计入 usage 窗口/会话成本（接受）。
 8. **Compaction 新写入校验**：`CreateIfConversationActive` 只约束新行；旧 checkpoint 软删 through 仍可读。sentinel 固定为 `service.ErrCompactionBoundaryStale`；自动/worker 续跑 stale/inactive 不写冷却、overflow 返回可读错误不重试、手动 409、inactive 保持 404；现有 repo 测试夹具改为真实 through 消息。
 9. **并发锁前提**：opLock/CAS/chat 多 token 登记依赖单实例；多实例需升级为 DB 会话锁/版本号。`ConversationRuntime` 必须由 `app.InitRepos` 单例注入 repo/router/runner/controller（禁止各自 new）；长 fork 事务期间源会话操作等待；SQLite 下所有会话级写路径必须持有同一 opLock（已列代码落点）。
 10. **旧二进制回滚**：数据兼容；缺「fork 源禁无痕」守卫 + 不识别 `fork_legacy_replay`（legacy XML 重放丢时间戳）+ 随机 ID 生成（同毫秒顺序）/无新接口（§4.11）。回滚前停用相关操作，不要销毁有 fork 子会话的源会话。
@@ -335,7 +340,7 @@ Revision int64 `gorm:"not null;default:0"`
 | D3 | 无痕限制 | 禁止从无痕会话 fork；被 fork 过的源会话禁止切无痕（保护 artifacts/raw_contents 引用）；其他会话正常 |
 | D4 | Fork 前未后处理存量 | 归源会话游标负责；A1 游标初始化在已复制集合最后一条 user 消息（复制后新 ID；user 边界不含 M，无已复制 user 时为空串；assistant 边界仍为含端点语义），不重抽历史画像 |
 | D5 | 安全边界 | fork/rewind 边界/目标必须是 `status=1,is_internal=0` 且 user 或无 tool_calls 的 assistant（抽共享 helper，非法 tool_calls JSON 记日志按安全放行）；带 tool_calls assistant 400 |
-| D6 | Rewind 语义 | 保留目标（inclusive），仅顶层会话；其后 `status=1` 消息置 `status=2`；删除越界 compaction；清 `conversation_plans`；保留旧摘要/分享/提醒/产物/worker 子会话与费用；回退并确保 profile 状态行 + bump revision |
+| D6 | Rewind 语义 | **user 目标 exclusive**（客户端唯一入口）：目标本身及其后 `status=1` 消息置 `status=2`，仅保留严格早于目标的可见历史；不回填输入框；compaction 删 through>=目标；profile 游标严格早于目标；重复 rewind 返回 400。**assistant 目标 inclusive（仅 API 兼容）**：保留目标，只隐藏其后消息，compaction 删 through>目标，profile 游标含目标，可重复 rewind bump revision。仅顶层会话；清 `conversation_plans`；保留旧摘要/分享/提醒/产物/worker 子会话与费用 |
 | D7 | 复制的 compaction | 只复制最新合法一条，重映射 `through_msg_id/keep_from_msg_id` 为新消息 ID；不满足则跳过；`CreateIfConversationActive` 新写入要求 through 在本会话且 `status IN (0,1)`、keep_from 属本会话且 ≤through；失败返回 `ErrCompactionBoundaryStale` |
 | D8 | 消息顺序与 ID 生成 | 所有新消息（`mkUserMsg`/persist/verify/subagent/提醒 + 复制）统一 `idgen.NewMessageID` 单调 36 字符小写 hex UUID 形式；复制按原全序；同毫秒有序，SQLite/MySQL 测试；时间序查询补 `id` tie-break（cursor 锚点仍 created_at，已知限制） |
 | D9 | Embedding | 复制 message embedding 行（新消息 ID，保留源 created_at）；Upsert metadata `{type,user_id,conv_id=新会话}`；Warmup 固定按消息批量补 `conv_id`；热加载失败日志降级；异步落库竞态/保留窗逐出列为已知限制 |
@@ -346,6 +351,7 @@ Revision int64 `gorm:"not null;default:0"`
 | D14 | API/错误 | 非属主 403、不存在/不在本会话 404、参数/不可见/类型/安全边界/title 超长非法 400、状态冲突 409；fork 成功 200；`forked_from_*` 显式加入 `listConversations`（含 archived）与 fork 响应，`createConversation`/`getDefaultConversation` 不加；`UpdateEphemeral` 遇 fork 子会话 409；更新 routes.golden；deleteMessage 不改 |
 | D15 | 数据迁移 | 仅 AutoMigrate 加 `Conversation.ForkedFrom*` 与 `PostProcessState.Revision`；零回填、无新表 |
 | D16 | Fork 用户消息边界（2026-12-24 变更） | 目标为 user 消息时不复制目标消息：A1 历史只含严格早于目标的可见消息（目标之前无可见消息时可为 0 条，常见于源首条 user 且无前置行）；目标文字与图片附件由客户端预填到 A1 输入框编辑后发送；`profile_extract` 游标按已复制集合；`forked_from_msg_id` 仍记目标源 ID；assistant 边界仅 API 兼容保持 inclusive；向量/compaction 只基于已复制消息 |
+| D17 | Rewind 用户消息边界（2026-12-24 变更） | 目标为 user 消息时隐藏目标本身及其后全部可见消息（exclusive），保留严格早于目标的可见历史；不回填输入框；compaction 删除 through>=目标；`profile_extract` 游标严格早于目标（无则空串，等于目标的旧游标回退）；重复 rewind 同一 user 目标 400；assistant 目标保持 inclusive |
 
 ## AGENTS.md 影响
 
@@ -354,7 +360,7 @@ Revision int64 `gorm:"not null;default:0"`
 - 数据模型：`Conversation` 新增 `ForkedFromConvID/ForkedFromMsgID`；`PostProcessState` 新增 `Revision`；无新表；消息仍单会话归属。
 - 消息 ID：所有新消息使用统一单调 36 字符小写 hex UUID 形式 ID 生成器（`idgen.NewMessageID`；旧 UUIDv4 不改写）；时间序消息查询补齐 `id` tie-break（cursor 锚点仍 created_at）。
 - API：新增 `POST /api/conversations/:id/fork`、`POST /api/conversations/:id/rewind`；会话列表（含 archived）与 fork 响应返回 `forked_from_*`；错误码口径见设计 §4.9；`PATCH /api/conversations/:id/ephemeral` 有 fork 子会话时 409；消息删除接口行为不变；更新 routes.golden。
-- 行为契约：fork 按目标角色复制可见历史（user 边界严格早于目标、不含目标、目标之前无可见消息时可 0 条；assistant 边界 inclusive；目标 user 消息由客户端预填输入框；`forked_from_msg_id` 仍记目标；裁 request_json/response_json 与 legacy xml_context 并打 `fork_legacy_replay` 标记；保留 envelope_v>=1/planNotice XML；extra 空按空对象/非空非法 JSON 保守保留；重排新 ID；复制最新合法 compaction 并重映射；复制 message embedding 并热注册（源异步缺失为已知限制）；初始化 profile 游标）；rewind 仅顶层会话、软删本会话尾部、删越界 compaction/计划、回退并确保 profile 游标 + 递增 revision；无痕禁止 fork；被 fork 过的源会话禁止切无痕（`ErrHasForkChildren` → 409）；`CreateIfConversationActive` 校验 through 属于本会话且 `status IN (0,1)`、keep_from 属本会话且 ≤through，失败 `ErrCompactionBoundaryStale`（auto 不冷却 / overflow 可读错误 / 手动词 409）；chat 活跃登记改多 token（`Stop` 关闭全部返回 true）且 Register 早于 LoadHistory；统一单例 `ConversationRuntime` 的 per-conv opLock 注入 repo/router/runner/controller（SQLite 下靠它串行）。
+- 行为契约：fork 按目标角色复制可见历史（user 边界严格早于目标、不含目标、目标之前无可见消息时可 0 条；assistant 边界 inclusive；目标 user 消息由客户端预填输入框；`forked_from_msg_id` 仍记目标；裁 request_json/response_json 与 legacy xml_context 并打 `fork_legacy_replay` 标记；保留 envelope_v>=1/planNotice XML；extra 空按空对象/非空非法 JSON 保守保留；重排新 ID；复制最新合法 compaction 并重映射；复制 message embedding 并热注册（源异步缺失为已知限制）；初始化 profile 游标）；rewind 按目标角色（user 目标 exclusive：目标本身及其后隐藏、不回填输入框、重复 400；assistant 目标 inclusive：保留目标）、仅顶层会话、删越界 compaction（user through>=目标、assistant through>目标）/计划、回退并确保 profile 游标（user 严格早于目标、assistant 含目标）+ 递增 revision；无痕禁止 fork；被 fork 过的源会话禁止切无痕（`ErrHasForkChildren` → 409）；`CreateIfConversationActive` 校验 through 属于本会话且 `status IN (0,1)`、keep_from 属本会话且 ≤through，失败 `ErrCompactionBoundaryStale`（auto 不冷却 / overflow 可读错误 / 手动词 409）；chat 活跃登记改多 token（`Stop` 关闭全部返回 true）且 Register 早于 LoadHistory；统一单例 `ConversationRuntime` 的 per-conv opLock 注入 repo/router/runner/controller（SQLite 下靠它串行）。
 - 启动迁移：只 AutoMigrate 加列，无回填/无新表。
 
 ## 讨论与评审记录
@@ -391,4 +397,5 @@ Revision int64 `gorm:"not null;default:0"`
 
 ## 后续变更
 
-- 2026-12-24（用户验收意见）：**Fork 用户消息边界改为 exclusive + 客户端输入框预填**。此前设计为「A1 含 M 及之前全部可见消息」（inclusive）；现改为目标 `user` 消息不进入 A1 历史，A1 只复制严格早于 M 的可见消息（M 之前无可见消息时可为 0 条，常见于 M 为源首条 user 且无前置行），M 的文字与 `image_ids` 由 Web/Swift 客户端预填到 A1 输入框（可编辑后发送，图片复用已有 imageId 不重传）。`forked_from_message_id` 仍记 M，标题与响应字段不变；assistant 边界（仅 API，不暴露 UI）保持原 inclusive 语义；`profile_extract` 初始游标改为已复制集合最后一条 user 消息（user 边界不含 M，无则空串）；compaction/embedding 仅基于实际复制消息。影响文件（待实现同步）：`server/internal/service/fork_rewind.go` 及基线测试/L3/L4、`front-end/src/views/ChatView.vue`/`utils/forkRewind.js`、`client/xHelper/.../ChatViewModel.swift`/`ChatTabManager.swift`/`ContentView.swift`、`docs/design/fork-rewind/{frontend-client,test-plan}.md`。
+- 2026-12-24（用户验收意见）：**Fork 用户消息边界改为 exclusive + 客户端输入框预填**。此前设计为「A1 含 M 及之前全部可见消息」（inclusive）；现改为目标 `user` 消息不进入 A1 历史，A1 只复制严格早于 M 的可见消息（M 之前无可见消息时可为 0 条，常见于 M 为源首条 user 且无前置行），M 的文字与 `image_ids` 由 Web/Swift 客户端预填到 A1 输入框（可编辑后发送，图片复用已有 imageId 不重传）。`forked_from_message_id` 仍记 M，标题与响应字段不变；assistant 边界（仅 API，不暴露 UI）保持原 inclusive 语义；`profile_extract` 初始游标改为已复制集合最后一条 user 消息（user 边界不含 M，无则空串）；compaction/embedding 仅基于实际复制消息。影响文件：`server/internal/service/fork_rewind.go` 及基线测试/L3/L4、`front-end/src/views/ChatView.vue`/`utils/forkRewind.js`、`client/xHelper/.../ChatViewModel.swift`/`ChatTabManager.swift`/`ContentView.swift`、`docs/design/fork-rewind/{frontend-client,test-plan}.md`。
+- 2026-12-24（用户验收意见）：**Rewind 用户消息边界改为 exclusive（隐藏目标本身）+ 不回填输入框**。此前设计为「保留目标及之前内容」（inclusive）；现 user 目标本身及其后全部可见消息置 `status=2`，只保留严格早于目标的可见历史（目标为可见首条时回退后为空历史），不回填输入框，客户端仅重载历史并保留原草稿；assistant 目标（仅 API 兼容）保持 inclusive。联动：compaction 删除 `through >= 目标`（指向已隐藏目标也删）；`profile_extract` 游标严格早于目标（无则空串，旧游标等于目标时回退）；重复 rewind 同一 user 目标因目标不可见返回 400（不再幂等成功/递增 revision）。影响文件：`server/internal/service/{fork_rewind,postprocess_state_repo}.go` 及单测/L3/L4、`front-end/src/utils/forkRewind.{js,test.js}`（确认文案）、`client/xHelper/.../ForkRewindCore.swift`、`ChatViewModel.swift`（本地卡片裁剪包含目标）、`client/xHelper/scripts/uitest/tests/xhan_helper/test_fork_rewind.py`、`docs/design/fork-rewind/{frontend-client,test-plan}.md`。

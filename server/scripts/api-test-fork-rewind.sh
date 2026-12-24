@@ -436,6 +436,16 @@ con.execute("insert into postprocess_states (consumer,scope_type,scope_id,cursor
             ("profile_extract", "conversation", "C-idle", idle_cursor, 3, f(now)))
 con.execute("insert into delayed_tasks (id,user_id,task_type,task_meta,status,retry_count,process_at,created_at) values (?,?,?,?,?,?,?,?)",
             ("idle-task-1", uid, "conversation_idle", json.dumps({"conv_id": "C-idle"}), "pending", 0, f(now - timedelta(seconds=5)), f(now)))
+# assistant 目标（仅 API 兼容，inclusive）：保留目标、只隐藏其后；through==目标 compaction 保留
+seed_conv("C-asst", "C-asst")
+seed_msg("C-asst-u1", "C-asst", "user", "asst 问题1", base + timedelta(minutes=35))
+seed_msg("C-asst-a1", "C-asst", "assistant", "asst 回答1", base + timedelta(minutes=35, seconds=1))
+seed_msg("C-asst-u2", "C-asst", "user", "asst 问题2", base + timedelta(minutes=35, seconds=2))
+seed_msg("C-asst-a2", "C-asst", "assistant", "asst 回答2", base + timedelta(minutes=35, seconds=3))
+con.execute("insert into conversation_compactions (id,conversation_id,summary,resource_extra,keep_from_msg_id,through_msg_id,trigger_mode,tokens_before,tokens_after,model,created_at) values (?,?,?,?,?,?,?,?,?,?,?)",
+            ("C-asst-cp-keep", "C-asst", "KEEP", None, None, "C-asst-a1", "auto", 100, 10, "mock-flash", f(base + timedelta(minutes=35, seconds=5))))
+con.execute("insert into conversation_compactions (id,conversation_id,summary,resource_extra,keep_from_msg_id,through_msg_id,trigger_mode,tokens_before,tokens_after,model,created_at) values (?,?,?,?,?,?,?,?,?,?,?)",
+            ("C-asst-cp-out", "C-asst", "OUT", None, None, "C-asst-u2", "auto", 100, 10, "mock-flash", f(base + timedelta(minutes=35, seconds=6))))
 con.commit()
 con.close()
 
@@ -538,32 +548,59 @@ F2 = ((res or {}).get("data") or {}).get("id")
 con = db()
 f2_cnt = con.execute("select count(*) from messages where conversation_id=?", (F2,)).fetchone()[0] if F2 else -1
 check("F1 再 fork 到 user 副本成功（严格早于目标 2 条历史）", st == 200 and F2 and f2_cnt == 2, f"{st} {res} cnt={f2_cnt}")
-st, res = api("POST", "/api/conversations/A/rewind", {"message_id": "A-u1"}, token)
+st, res = api("POST", "/api/conversations/A/rewind", {"message_id": "A-u2"}, token)
 d = (res or {}).get("data") or {}
-check("源 A rewind 到 user1 200 且响应字段正确", st == 200 and d.get("status") == "rewound" and d.get("conversation_id") == "A" and d.get("message_id") == "A-u1", f"{st} {res}")
+check("源 A rewind 到 user2 200 且响应字段正确", st == 200 and d.get("status") == "rewound" and d.get("conversation_id") == "A" and d.get("message_id") == "A-u2", f"{st} {res}")
 if st == 200:
-    vis = con.execute("select id from messages where conversation_id='A' and status=1 order by created_at asc").fetchall()
-    check("A 仅剩 u1 可见，其后 assistant/tool/user 全部 status=2", [r["id"] for r in vis] == ["A-u1"] and con.execute("select count(*) from messages where conversation_id='A' and status=2").fetchone()[0] == 8, str([dict(r) for r in vis]))
+    vis = con.execute("select id from messages where conversation_id='A' and status=1 order by created_at asc, id asc").fetchall()
+    check("user 目标 exclusive：A 仅剩严格早于 u2 的 u1/a1/xf，目标 u2 及其后全部 status=2", [r["id"] for r in vis] == ["A-u1", "A-a1", "A-xf"] and con.execute("select count(*) from messages where conversation_id='A' and status=2").fetchone()[0] == 6 and con.execute("select status from messages where id='A-u2'").fetchone()[0] == 2, str([r["id"] for r in vis]))
     check("A 计划清空", con.execute("select count(*) from conversation_plans where conversation_id='A'").fetchone()[0] == 0)
     comps = [r["id"] for r in con.execute("select id from conversation_compactions where conversation_id='A' order by id").fetchall()]
-    check("越界 compaction 删除/边界内保留", comps == ["A-cp-keep"], str(comps))
+    check("越界 compaction 删除/边界内（through u1 < u2）保留", comps == ["A-cp-keep"], str(comps))
     for table, idcol, wid in (("conversation_summaries", "id", "A-sum"), ("message_shares", "id", "A-share"), ("reminders", "id", "A-rem"), ("artifacts", "id", "A-art")):
         cnt = con.execute(f"select count(*) from {table} where {idcol}=?", (wid,)).fetchone()[0]
         check(f"rewind 保留 {table}", cnt == 1, f"count={cnt}")
     check("rewind 保留 A 费用行", con.execute("select count(*) from llm_cost_details where conv_id='A'").fetchone()[0] == 1)
     stt = con.execute("select cursor, revision from postprocess_states where consumer='profile_extract' and scope_type='conversation' and scope_id='A'").fetchone()
-    check("rewind 确保 profile_extract 游标行且 revision=1", stt and stt["revision"] == 1 and "A-u1" in (stt["cursor"] or ""), str(dict(stt) if stt else None))
+    try:
+        cur_mid = json.loads(stt["cursor"]) if stt and stt["cursor"] else {}
+    except Exception:
+        cur_mid = {}
+    check("rewind 后 profile_extract 游标严格早于 u2（指向 xf）且 revision=1", stt and stt["revision"] == 1 and cur_mid.get("id") == "A-xf", str(dict(stt) if stt else None))
     f1_rows = con.execute("select content from messages where conversation_id=? order by created_at asc, id asc", (F1,)).fetchall()
     f2_rows = con.execute("select content from messages where conversation_id=? order by created_at asc, id asc", (F2,)).fetchall() if F2 else []
     check("A rewind 不影响 F1/F2 内容与顺序", [r["content"] for r in f1_rows] == ["L3A-Q1", "L3A-A1", "L3A-QX"] and [r["content"] for r in f2_rows] == ["L3A-Q1", "L3A-A1"], f"F1={[r['content'] for r in f1_rows]} F2={[r['content'] for r in f2_rows]}")
-    # 重复 rewind 幂等（消息/计划/compaction 不变，revision 每次 +1）
-    st2, res2 = api("POST", "/api/conversations/A/rewind", {"message_id": "A-u1"}, token)
+    # 重复 rewind 同一 user 目标：目标已不可见 → 400 边界错误，不改消息/游标/revision
+    st2, res2 = api("POST", "/api/conversations/A/rewind", {"message_id": "A-u2"}, token)
     stt2 = con.execute("select cursor, revision from postprocess_states where consumer='profile_extract' and scope_type='conversation' and scope_id='A'").fetchone()
-    check("重复 rewind 幂等且 revision 再 +1", st2 == 200 and stt2["revision"] == 2 and stt2["cursor"] == stt["cursor"] and con.execute("select count(*) from messages where conversation_id='A' and status=1").fetchone()[0] == 1, f"{st2} {dict(stt2)}")
+    check("重复 user rewind 400 边界错误且状态不变", st2 == 400 and "该消息不能作为回退目标" in json.dumps(res2, ensure_ascii=False) and stt2["revision"] == 1 and stt2["cursor"] == stt["cursor"] and con.execute("select count(*) from messages where conversation_id='A' and status=1").fetchone()[0] == 3, f"{st2} {res2} {dict(stt2)}")
+    # 再 rewind 到更早的 user1：隐藏 u1/a1/xf（0 条可见），through==目标 u1 的 compaction 一并删除，游标空串
+    st3, res3 = api("POST", "/api/conversations/A/rewind", {"message_id": "A-u1"}, token)
+    stt3 = con.execute("select cursor, revision from postprocess_states where consumer='profile_extract' and scope_type='conversation' and scope_id='A'").fetchone()
+    comps3 = [r["id"] for r in con.execute("select id from conversation_compactions where conversation_id='A' order by id").fetchall()]
+    check("再 rewind 到 user1：0 条可见、compaction through 目标删除、游标空串、revision=2", st3 == 200 and con.execute("select count(*) from messages where conversation_id='A' and status=1").fetchone()[0] == 0 and comps3 == [] and stt3["revision"] == 2 and (stt3["cursor"] or "") == "", f"{st3} {res3} {dict(stt3)} comps={comps3}")
+    st4, res4 = api("POST", "/api/conversations/A/rewind", {"message_id": "A-u1"}, token)
+    check("重复 rewind user1 仍 400 且状态不变", st4 == 400 and "该消息不能作为回退目标" in json.dumps(res4, ensure_ascii=False), f"{st4} {res4}")
+
+print("【3b】assistant 目标 inclusive 兼容（仅 API）")
+st_as, res_as = api("POST", "/api/conversations/C-asst/rewind", {"message_id": "C-asst-a1"}, token)
+vis_as = [r["id"] for r in con.execute("select id from messages where conversation_id='C-asst' and status=1 order by created_at asc, id asc").fetchall()]
+comps_as = [r["id"] for r in con.execute("select id from conversation_compactions where conversation_id='C-asst' order by id").fetchall()]
+stt_as = con.execute("select cursor, revision from postprocess_states where consumer='profile_extract' and scope_type='conversation' and scope_id='C-asst'").fetchone()
+try:
+    as_cur = json.loads(stt_as["cursor"]) if stt_as and stt_as["cursor"] else {}
+except Exception:
+    as_cur = {}
+check("assistant 目标保留自身且只隐藏其后消息", st_as == 200 and vis_as == ["C-asst-u1", "C-asst-a1"] and con.execute("select count(*) from messages where conversation_id='C-asst' and status=2").fetchone()[0] == 2, f"{st_as} {res_as} vis={vis_as}")
+check("assistant 目标 through==目标 compaction 保留、through>目标删除", comps_as == ["C-asst-cp-keep"], str(comps_as))
+check("assistant 目标 profile 游标含端点（u1）且 revision=1", stt_as and stt_as["revision"] == 1 and as_cur.get("id") == "C-asst-u1", str(dict(stt_as) if stt_as else None))
+st_as2, res_as2 = api("POST", "/api/conversations/C-asst/rewind", {"message_id": "C-asst-a1"}, token)
+stt_as2 = con.execute("select cursor, revision from postprocess_states where consumer='profile_extract' and scope_type='conversation' and scope_id='C-asst'").fetchone()
+check("重复 rewind 同一 assistant 目标仍 200 且 revision+1、可见不变", st_as2 == 200 and stt_as2["revision"] == 2 and stt_as2["cursor"] == stt_as["cursor"] and [r["id"] for r in con.execute("select id from messages where conversation_id='C-asst' and status=1 order by created_at asc, id asc").fetchall()] == ["C-asst-u1", "C-asst-a1"], f"{st_as2} {res_as2} {dict(stt_as2)}")
 
 print("【4】Rewind 错误映射与无痕 rewind（B5/B6）")
 st, res = api("POST", "/api/conversations/A-eph/rewind", {"message_id": "A-eph-u1"}, token)
-check("无痕会话 rewind 允许 200", st == 200 and con.execute("select count(*) from messages where conversation_id='A-eph' and status=1").fetchone()[0] == 1, f"{st} {res}")
+check("无痕会话 rewind 允许 200 且 user 目标自身隐藏（0 条可见）", st == 200 and con.execute("select count(*) from messages where conversation_id='A-eph' and status=1").fetchone()[0] == 0, f"{st} {res}")
 err_cases = [
     ("缺失 message_id 400", "A", {"message_id": ""}, 400, ""),
     ("归档会话 rewind 409", "A-archived", {"message_id": "A-arch-u1"}, 409, "归档会话需先恢复"),
@@ -679,10 +716,12 @@ while time.time() < deadline:
 check("到期 conversation_idle 任务完成（done）", done)
 c2 = db()
 st_row = c2.execute("select cursor, revision from postprocess_states where consumer='profile_extract' and scope_type='conversation' and scope_id='C-idle'").fetchone()
+hidden_u1 = c2.execute("select status from messages where id='C-idle-u1'").fetchone()
 hidden_a1 = c2.execute("select status from messages where id='C-idle-a1'").fetchone()
 c2.close()
-# 初始 revision=3 → rewind +1=4 → idle runner CAS 成功 +1=5；游标保持 C-idle-u1 且隐藏的 a1 不参与抽取
-check("idle 空跑不兜底重抽旧消息（游标不变指向 idle-u1，revision 严格 +1）", st_row and "C-idle-u1" in (st_row["cursor"] or "") and st_row["revision"] == 5 and hidden_a1 and hidden_a1["status"] == 2, f"{dict(st_row) if st_row else None} hidden={dict(hidden_a1) if hidden_a1 else None}")
+# 初始 revision=3 → rewind（旧游标=目标 u1 → 严格早于目标无 user → 空串）+1=4 → idle runner CAS 成功 +1=5；
+# 目标 u1 与其后 a1 全部隐藏，空游标+无可见消息不兜底重抽旧消息
+check("idle 空跑不兜底重抽旧消息（游标为空、revision 严格 +1、目标与尾部均 status=2）", st_row and (st_row["cursor"] or "") == "" and st_row["revision"] == 5 and hidden_u1 and hidden_u1["status"] == 2 and hidden_a1 and hidden_a1["status"] == 2, f"{dict(st_row) if st_row else None} hidden_u1={dict(hidden_u1) if hidden_u1 else None} hidden={dict(hidden_a1) if hidden_a1 else None}")
 con.close()
 
 print("")

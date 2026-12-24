@@ -285,7 +285,7 @@
 
 | 用例 | 验证什么 | 标记 | 侵入理由（safe 为什么测不了） |
 |---|---|---|---|
-| `test_fork_rewind_message_menu` | 用户消息右键有分叉/回退且顺序正确；非 user 无两项；回退确认取消不变、确认后旧尾部隐藏；fork 到 user 消息后新 tab 打开、历史不含目标 user 消息、输入框预填目标文字。 | `intrusive` | 右键菜单 + 确认框 |
+| `test_fork_rewind_message_menu` | 用户消息右键有分叉/回退且顺序正确；非 user 无两项；回退确认取消不变、确认后隐藏目标 user 消息本身及其后消息（保留更早历史）；fork 到 user 消息后新 tab 打开、历史不含目标 user 消息、输入框预填目标文字。 | `intrusive` | 右键菜单 + 确认框 |
 
 ## test_home（`test_home.py`）
 

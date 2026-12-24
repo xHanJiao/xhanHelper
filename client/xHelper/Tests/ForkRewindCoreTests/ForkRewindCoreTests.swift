@@ -106,6 +106,39 @@ final class ForkRewindCoreTests: XCTestCase {
                        ForkDraftSeed(text: "保留正文", imageIds: []))
     }
 
+    func testRewindConfirmBodyMatchesExclusiveContract() {
+        XCTAssertEqual(
+            ForkRewindCore.rewindConfirmBody,
+            "将隐藏这条消息及之后的内容；当前会话的计划会被清空。此操作无法撤销。"
+        )
+        XCTAssertFalse(ForkRewindCore.rewindConfirmBody.contains("保留"))
+    }
+
+    func testRewindHiddenRangeIncludesTargetAndAnchoredCards() {
+        let messages = [
+            (id: "u1", createdAt: "2026-12-24T10:00:00Z"),
+            (id: "a1", createdAt: "2026-12-24T10:00:01Z"),
+            (id: "u2", createdAt: "2026-12-24T10:00:02Z"),
+            (id: "a2", createdAt: "2026-12-24T10:00:03Z"),
+        ]
+        // user 目标 exclusive：目标自身（锚点卡片）与之后的消息都进入裁剪范围，更早消息保留。
+        let middle = ForkRewindCore.rewindHiddenRange(messages: messages, targetMessageID: "u2")
+        XCTAssertEqual(middle, ForkRewindCore.RewindHiddenRange(ids: ["u2", "a2"], since: "2026-12-24T10:00:02Z"))
+        XCTAssertFalse(middle.ids.contains("u1"))
+        XCTAssertFalse(middle.ids.contains("a1"))
+
+        let first = ForkRewindCore.rewindHiddenRange(messages: messages, targetMessageID: "u1")
+        XCTAssertEqual(first.ids, ["u1", "a1", "u2", "a2"])
+        XCTAssertEqual(first.since, "2026-12-24T10:00:00Z")
+
+        let last = ForkRewindCore.rewindHiddenRange(messages: messages, targetMessageID: "a2")
+        XCTAssertEqual(last.ids, ["a2"])
+        XCTAssertEqual(last.since, "2026-12-24T10:00:03Z")
+
+        let missing = ForkRewindCore.rewindHiddenRange(messages: messages, targetMessageID: "nope")
+        XCTAssertEqual(missing, ForkRewindCore.RewindHiddenRange(ids: [], since: nil))
+    }
+
     func testRewindResponseDecoding() throws {
         let json = #"{"status":"rewound","conversation_id":"c1","message_id":"m1"}"#
         let resp = try JSONDecoder().decode(RewindResponse.self, from: Data(json.utf8))

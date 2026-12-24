@@ -404,6 +404,84 @@ func TestL4MySQL_ForkRewindCore(t *testing.T) {
 	}); !errors.Is(err, ErrCompactionBoundaryStale) {
 		t.Fatalf("keep_from > through want stale, got %v", err)
 	}
+
+	// user 目标 exclusive（MySQL datetime(3) 同毫秒）：目标本身隐藏，严格早于目标保留；
+	// compaction through >= 目标删除、< 目标保留；profile 游标严格早于目标（含同毫秒 id 比较），等于目标的旧游标回退；重复 rewind 400。
+	ruID := uniq + "_ru"
+	fix.convIDs = append(fix.convIDs, ruID)
+	ruBase := time.Date(2026, 12, 24, 11, 0, 0, 0, time.UTC)
+	ruSame := ruBase.Add(time.Second)
+	if err := db.Create(&model.Conversation{ID: ruID, UserID: userID, Title: "user-rewind", Extra: "{}"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	ruMsgs := []model.Message{
+		{ID: ruID + "_m0", ConversationID: ruID, UserID: userID, Role: "user", Content: "ru0", Status: model.MsgStatusNormal, CreatedAt: ruBase},
+		{ID: ruID + "_a", ConversationID: ruID, UserID: userID, Role: "user", Content: "ru-keep-same-ms", Status: model.MsgStatusNormal, CreatedAt: ruSame},
+		{ID: ruID + "_m", ConversationID: ruID, UserID: userID, Role: "user", Content: "ru-target", Status: model.MsgStatusNormal, CreatedAt: ruSame},
+		{ID: ruID + "_z", ConversationID: ruID, UserID: userID, Role: "assistant", Content: "ru-after", Status: model.MsgStatusNormal, CreatedAt: ruSame},
+	}
+	if err := db.Create(&ruMsgs).Error; err != nil {
+		t.Fatal(err)
+	}
+	ruKeepThrough := ruID + "_m0"
+	ruComps := []model.ConversationCompaction{
+		{ID: ruID + "_c1", ConversationID: ruID, Summary: "keep-before", KeepFromMsgID: &ruKeepThrough, ThroughMsgID: ruKeepThrough, TriggerMode: model.CompactionTriggerAuto, Model: "m", CreatedAt: ruSame},
+		{ID: ruID + "_c2", ConversationID: ruID, Summary: "drop-target", ThroughMsgID: ruID + "_m", TriggerMode: model.CompactionTriggerAuto, Model: "m", CreatedAt: ruSame},
+		{ID: ruID + "_c3", ConversationID: ruID, Summary: "drop-after", ThroughMsgID: ruID + "_z", TriggerMode: model.CompactionTriggerAuto, Model: "m", CreatedAt: ruSame},
+	}
+	if err := db.Create(&ruComps).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.ConversationPlan{ID: ruID + "_plan", UserID: userID, ConversationID: ruID, Goal: "g"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.PostProcessState{Consumer: "profile_extract", ScopeType: "conversation", ScopeID: ruID,
+		Cursor: EncodeMessageCursor(ruSame, ruID+"_m"), Revision: 3}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := convRepo.RewindConversation(ctx, RewindInput{UserID: userID, ConversationID: ruID, MessageID: ruID + "_m"}); err != nil {
+		t.Fatalf("user rewind: %v", err)
+	}
+	var ruVisible []model.Message
+	if err := db.Where("conversation_id = ? AND status = ?", ruID, model.MsgStatusNormal).Order("created_at ASC, id ASC").Find(&ruVisible).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(ruVisible) != 2 || ruVisible[0].ID != ruID+"_m0" || ruVisible[1].ID != ruID+"_a" {
+		t.Fatalf("user rewind visible = %+v, want m0 + same-ms strictly-before a", ruVisible)
+	}
+	for _, id := range []string{ruID + "_m", ruID + "_z"} {
+		var m model.Message
+		if err := db.Where("id = ?", id).First(&m).Error; err != nil || m.Status != model.MsgStatusDeleted {
+			t.Fatalf("user rewind hidden %s wrong: %+v err=%v", id, m, err)
+		}
+	}
+	var ruAfterComps []model.ConversationCompaction
+	if err := db.Where("conversation_id = ?", ruID).Find(&ruAfterComps).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(ruAfterComps) != 1 || ruAfterComps[0].ID != ruID+"_c1" {
+		t.Fatalf("user rewind compactions = %+v, want only through < target kept", ruAfterComps)
+	}
+	var ruPlanCount int64
+	db.Model(&model.ConversationPlan{}).Where("conversation_id = ?", ruID).Count(&ruPlanCount)
+	if ruPlanCount != 0 {
+		t.Fatalf("user rewind plans not cleared: %d", ruPlanCount)
+	}
+	ruState, err := stateRepo.Get(ctx, "profile_extract", "conversation", ruID)
+	if err != nil || ruState == nil {
+		t.Fatalf("user rewind state missing: %+v err=%v", ruState, err)
+	}
+	ruCoord, err := DecodeMessageCursor(ruState.Cursor)
+	if err != nil || ruState.Revision != 4 || ruCoord.ID != ruID+"_a" || !ruCoord.Time.Equal(ruSame) {
+		t.Fatalf("user rewind cursor/rev wrong: state=%+v coord=%+v err=%v", ruState, ruCoord, err)
+	}
+	if err := convRepo.RewindConversation(ctx, RewindInput{UserID: userID, ConversationID: ruID, MessageID: ruID + "_m"}); !errors.Is(err, ErrMessageBoundary) {
+		t.Fatalf("repeat user rewind want ErrMessageBoundary, got %v", err)
+	}
+	ruStateAfter, _ := stateRepo.Get(ctx, "profile_extract", "conversation", ruID)
+	if ruStateAfter == nil || ruStateAfter.Revision != 4 || ruStateAfter.Cursor != ruState.Cursor {
+		t.Fatalf("repeat user rewind mutated state: %+v", ruStateAfter)
+	}
 }
 
 func copyMsgsForTest(t *testing.T, db *gorm.DB, convID string) []model.Message {

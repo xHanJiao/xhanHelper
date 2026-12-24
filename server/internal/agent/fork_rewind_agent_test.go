@@ -486,7 +486,8 @@ func TestProfileConsumer_ForkInitialCursorAndRewindHidden(t *testing.T) {
 		t.Fatalf("fork initial cursor must skip copied history: %s", xml)
 	}
 
-	// 源会话 rewind 到 u1：a1/u2 隐藏，游标回退到 u1；worker 不得再读隐藏尾部。
+	// 源会话 rewind 到 u1：user 目标本身也隐藏（a1/u2/u1 全部 status=2），无更早可见 user → 游标空串；
+	// worker 不得再读隐藏尾部，空游标+无可见消息也只空跑推进 revision。
 	if err := env.conv.RewindConversation(ctx, service.RewindInput{UserID: "u1", ConversationID: "src", MessageID: "u1"}); err != nil {
 		t.Fatalf("rewind src: %v", err)
 	}
@@ -494,9 +495,11 @@ func TestProfileConsumer_ForkInitialCursorAndRewindHidden(t *testing.T) {
 	if err != nil || rst == nil {
 		t.Fatalf("rewind state missing: %+v err=%v", rst, err)
 	}
-	coord, err := service.DecodeMessageCursor(rst.Cursor)
-	if err != nil || coord.ID != "u1" {
-		t.Fatalf("rewind cursor = %q coord=%+v err=%v", rst.Cursor, coord, err)
+	if rst.Cursor != "" {
+		t.Fatalf("rewind cursor = %q, want empty (no visible user strictly before target u1)", rst.Cursor)
+	}
+	if vis, verr := env.msg.ListByConversation(ctx, "src", 10); verr != nil || len(vis) != 0 {
+		t.Fatalf("rewind visible messages = %+v err=%v, want none", vis, verr)
 	}
 	callsBefore := env.mock.callCount
 	next2, err := env.worker.Run(ctx, PostProcessRun{
@@ -505,7 +508,7 @@ func TestProfileConsumer_ForkInitialCursorAndRewindHidden(t *testing.T) {
 	if err != nil {
 		t.Fatalf("rewind profile run: %v", err)
 	}
-	if next2 != rst.Cursor || env.mock.callCount != callsBefore {
+	if next2 != "" || env.mock.callCount != callsBefore {
 		t.Fatalf("rewind hidden tail must not be extracted: next=%q cursor=%q calls=%d->%d", next2, rst.Cursor, callsBefore, env.mock.callCount)
 	}
 }

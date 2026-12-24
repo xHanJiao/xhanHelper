@@ -11,7 +11,7 @@ enum ForkRewindCore {
     static let labelFork = "从此消息分叉"
     static let labelRewind = "回退到此消息"
     static let rewindConfirmTitle = "回退到此消息？"
-    static let rewindConfirmBody = "将保留这条消息及之前的内容，之后的消息会被隐藏；当前会话的计划会被清空。此操作无法撤销。"
+    static let rewindConfirmBody = "将隐藏这条消息及之后的内容；当前会话的计划会被清空。此操作无法撤销。"
     static let rewindConfirmOK = "回退"
     static let rewindConfirmCancel = "取消"
     static let toastForkOK = "已分叉到新会话"
@@ -75,6 +75,23 @@ enum ForkRewindCore {
     }
 
     private static let seedLog = Logger(subsystem: "com.xhan.xhanHelper", category: "fork-seed")
+
+    struct RewindHiddenRange: Equatable {
+        let ids: [String]
+        let since: String?
+    }
+
+    /// Rewind（user 目标 exclusive）后需从本地卡片缓存裁剪的范围：目标消息自身及其后全部消息。
+    static func rewindHiddenRange(
+        messages: [(id: String, createdAt: String)],
+        targetMessageID: String
+    ) -> RewindHiddenRange {
+        guard let targetIdx = messages.firstIndex(where: { $0.id == targetMessageID }) else {
+            return RewindHiddenRange(ids: [], since: nil)
+        }
+        let hidden = messages[targetIdx...]
+        return RewindHiddenRange(ids: hidden.map(\.id), since: hidden.first?.createdAt)
+    }
 
     /// Fork 输入框种子：目标 user 消息正文 + 已上传 imageIds（不重新上传，字节由 VM 加载新会话后异步取）。
     /// `imageIdsJSON` 非法/解码失败记日志按空图降级，不丢正文。

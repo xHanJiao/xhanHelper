@@ -12,6 +12,7 @@ import {
   LABEL_FORK,
   LABEL_REWIND,
   MAX_TITLE_RUNES,
+  REWIND_CONFIRM_BODY,
   applyRewindReset,
   buildForkSeedDraftImages,
   buildMessageMenuItems,
@@ -131,6 +132,11 @@ test('menu: admin debug item only for user message on desktop; mobile never show
   assert.deepEqual(labels(adminMobile), [LABEL_COPY, 'divider', LABEL_FORK, LABEL_REWIND])
   const assistantAdmin = buildMessageMenuItems({ message: { role: 'assistant', id: 'm-a' }, isAdmin: true })
   assert.deepEqual(labels(assistantAdmin), [LABEL_COPY])
+})
+
+test('rewind confirm body matches user-exclusive contract (hides target itself, no backfill)', () => {
+  assert.equal(REWIND_CONFIRM_BODY, '将隐藏这条消息及之后的内容；当前会话的计划会被清空。此操作无法撤销。')
+  assert.ok(!REWIND_CONFIRM_BODY.includes('保留'))
 })
 
 test('applyRewindReset clears queue/error/plans and keeps unrelated draft state', () => {

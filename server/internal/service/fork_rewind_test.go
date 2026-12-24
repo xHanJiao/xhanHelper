@@ -860,6 +860,7 @@ func TestRewindConversation_SoftDeletesTailCleansAndKeeps(t *testing.T) {
 		{ID: "a2", ConversationID: "c1", UserID: "u1", Role: "assistant", Content: "4", CreatedAt: base.Add(3 * time.Second)},
 		{ID: "u2", ConversationID: "c1", UserID: "u1", Role: "user", Content: "5", CreatedAt: targetTime},
 		{ID: "z-a3", ConversationID: "c1", UserID: "u1", Role: "assistant", Content: "6", CreatedAt: targetTime},
+		{ID: "a-same", ConversationID: "c1", UserID: "u1", Role: "assistant", Content: "同毫秒早于目标", CreatedAt: targetTime},
 		{ID: "old-del", ConversationID: "c1", UserID: "u1", Role: "user", Content: "旧删", Status: model.MsgStatusDeleted, CreatedAt: base.Add(2500 * time.Millisecond)},
 		{ID: "c2m1", ConversationID: "c2", UserID: "u1", Role: "user", Content: "other", CreatedAt: base.Add(10 * time.Second)},
 		{ID: "w1", ConversationID: "worker-child", UserID: "u1", Role: "user", Content: "worker", CreatedAt: base.Add(10 * time.Second)},
@@ -915,13 +916,15 @@ func TestRewindConversation_SoftDeletesTailCleansAndKeeps(t *testing.T) {
 	if len(vis) != 5 {
 		t.Fatalf("visible after rewind = %d: %+v", len(vis), vis)
 	}
-	for i, want := range []string{"u1", "a1", "tool1", "a2", "u2"} {
+	for i, want := range []string{"u1", "a1", "tool1", "a2", "a-same"} {
 		if vis[i].ID != want {
 			t.Fatalf("visible[%d]=%s want %s", i, vis[i].ID, want)
 		}
 	}
-	if m, _ := f.msgRepo.GetByIDAnyStatus(f.ctx, "z-a3"); m == nil || m.Status != model.MsgStatusDeleted {
-		t.Fatalf("tail message should be status=2: %+v", m)
+	for _, id := range []string{"u2", "z-a3"} {
+		if m, _ := f.msgRepo.GetByIDAnyStatus(f.ctx, id); m == nil || m.Status != model.MsgStatusDeleted {
+			t.Fatalf("target/tail message %s should be status=2: %+v", id, m)
+		}
 	}
 	if m, _ := f.msgRepo.GetByIDAnyStatus(f.ctx, "old-del"); m == nil || m.Status != model.MsgStatusDeleted {
 		t.Fatal("already deleted message status mutated")
@@ -931,8 +934,8 @@ func TestRewindConversation_SoftDeletesTailCleansAndKeeps(t *testing.T) {
 	}
 	var c1Comps []model.ConversationCompaction
 	f.db.Where("conversation_id = ?", "c1").Order("id ASC").Find(&c1Comps)
-	if len(c1Comps) != 2 || c1Comps[0].ID != "keep1" || c1Comps[1].ID != "keep2" {
-		t.Fatalf("compactions after rewind wrong: %+v", c1Comps)
+	if len(c1Comps) != 1 || c1Comps[0].ID != "keep1" {
+		t.Fatalf("compactions after user rewind wrong (through >= target deleted): %+v", c1Comps)
 	}
 	if got, _ := f.compRepo.LatestByConversation(f.ctx, "c2"); got == nil || got.ID != "c2comp" {
 		t.Fatal("other conversation compaction must remain")
@@ -947,7 +950,7 @@ func TestRewindConversation_SoftDeletesTailCleansAndKeeps(t *testing.T) {
 	if err := f.db.Where("consumer = ? AND scope_type = ? AND scope_id = ?", "profile_extract", "conversation", "c1").First(&stAfter).Error; err != nil {
 		t.Fatal(err)
 	}
-	wantCursor := EncodeMessageCursor(targetTime, "u2")
+	wantCursor := EncodeMessageCursor(base, "u1")
 	if stAfter.Cursor != wantCursor || stAfter.Revision != 1 {
 		t.Fatalf("rewind state wrong: cursor=%q want=%q rev=%d", stAfter.Cursor, wantCursor, stAfter.Revision)
 	}
@@ -966,22 +969,22 @@ func TestRewindConversation_SoftDeletesTailCleansAndKeeps(t *testing.T) {
 		t.Fatal("worker child message must remain normal")
 	}
 
-	// 重复 rewind 同目标：幂等（消息/计划/compaction 不再变化，游标保持，revision 每次 bump）。
-	if err := f.convRepo.RewindConversation(f.ctx, RewindInput{UserID: "u1", ConversationID: "c1", MessageID: "u2"}); err != nil {
-		t.Fatalf("second rewind: %v", err)
+	// user 目标重复 rewind：目标已不可见 → 400 边界错误，不再幂等成功/revision 递增。
+	if err := f.convRepo.RewindConversation(f.ctx, RewindInput{UserID: "u1", ConversationID: "c1", MessageID: "u2"}); !errors.Is(err, ErrMessageBoundary) {
+		t.Fatalf("repeat rewind hidden user target want ErrMessageBoundary, got %v", err)
 	}
 	if got := f.visibleMessages("c1"); len(got) != 5 {
-		t.Fatalf("second rewind changed visible count: %d", len(got))
+		t.Fatalf("repeat rewind changed visible count: %d", len(got))
 	}
 	var c1Comps2 []model.ConversationCompaction
 	f.db.Where("conversation_id = ?", "c1").Find(&c1Comps2)
-	if len(c1Comps2) != 2 {
-		t.Fatalf("second rewind changed compactions: %+v", c1Comps2)
+	if len(c1Comps2) != 1 {
+		t.Fatalf("repeat rewind changed compactions: %+v", c1Comps2)
 	}
 	var stAfter2 model.PostProcessState
 	f.db.Where("consumer = ? AND scope_type = ? AND scope_id = ?", "profile_extract", "conversation", "c1").First(&stAfter2)
-	if stAfter2.Cursor != wantCursor || stAfter2.Revision != 2 {
-		t.Fatalf("repeat rewind state wrong: cursor=%q rev=%d", stAfter2.Cursor, stAfter2.Revision)
+	if stAfter2.Cursor != wantCursor || stAfter2.Revision != 1 {
+		t.Fatalf("repeat rewind must not mutate state: cursor=%q rev=%d", stAfter2.Cursor, stAfter2.Revision)
 	}
 }
 
@@ -1012,8 +1015,17 @@ func TestRewindConversation_CursorRulesAndBoundaries(t *testing.T) {
 		return st
 	}
 
-	// 1) 缺失建行 revision=1；目标为 assistant 安全边界也可 rewind，游标指向 ≤ 目标最后一条 user（u1）。
+	// 1) 缺失建行 revision=1；目标为 assistant（仅 API 兼容）保持 inclusive：保留目标、隐藏其后；游标指向 ≤ 目标最后一条 user（u1）。
 	setupConv("c-missing", "")
+	for _, cp := range []model.ConversationCompaction{
+		{ID: "c-missing-cp-keep", ConversationID: "c-missing", Summary: "before", ThroughMsgID: "c-missing-u1", TriggerMode: model.CompactionTriggerAuto, Model: "m", CreatedAt: base},
+		{ID: "c-missing-cp-target", ConversationID: "c-missing", Summary: "target", ThroughMsgID: "c-missing-a1", TriggerMode: model.CompactionTriggerAuto, Model: "m", CreatedAt: base.Add(time.Second)},
+		{ID: "c-missing-cp-after", ConversationID: "c-missing", Summary: "after", ThroughMsgID: "c-missing-u2", TriggerMode: model.CompactionTriggerAuto, Model: "m", CreatedAt: base.Add(2 * time.Second)},
+	} {
+		if err := f.db.Create(&cp).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
 	wantA1 := EncodeMessageCursor(base, "c-missing-u1")
 	if err := f.convRepo.RewindConversation(f.ctx, RewindInput{UserID: "u1", ConversationID: "c-missing", MessageID: "c-missing-a1"}); err != nil {
 		t.Fatalf("rewind missing state: %v", err)
@@ -1021,33 +1033,48 @@ func TestRewindConversation_CursorRulesAndBoundaries(t *testing.T) {
 	if st := loadState("c-missing"); st.Cursor != wantA1 || st.Revision != 1 {
 		t.Fatalf("missing state rewind wrong: %+v want cursor=%q", st, wantA1)
 	}
-	if vis := f.visibleMessages("c-missing"); len(vis) != 2 {
-		t.Fatalf("rewind at assistant should hide later messages, visible=%d", len(vis))
+	if vis := f.visibleMessages("c-missing"); len(vis) != 2 || vis[1].ID != "c-missing-a1" {
+		t.Fatalf("rewind at assistant should keep target and hide later messages, visible=%+v", vis)
+	}
+	var assistantComps []model.ConversationCompaction
+	f.db.Where("conversation_id = ?", "c-missing").Order("id ASC").Find(&assistantComps)
+	if len(assistantComps) != 2 || assistantComps[0].ID != "c-missing-cp-keep" || assistantComps[1].ID != "c-missing-cp-target" {
+		t.Fatalf("assistant rewind compaction boundary wrong (through==target kept, >target deleted): %+v", assistantComps)
+	}
+	// 重复 rewind 同一 assistant 目标仍可成功（目标仍可见），revision 继续 bump。
+	if err := f.convRepo.RewindConversation(f.ctx, RewindInput{UserID: "u1", ConversationID: "c-missing", MessageID: "c-missing-a1"}); err != nil {
+		t.Fatalf("repeat assistant rewind should succeed: %v", err)
+	}
+	if st := loadState("c-missing"); st.Cursor != wantA1 || st.Revision != 2 {
+		t.Fatalf("repeat assistant rewind state wrong: %+v", st)
 	}
 
-	// 2) 损坏游标修复 + revision+1
+	// 2) 损坏游标修复 + revision+1；user 目标 exclusive，游标严格早于目标（u1，不含目标 u2）。
 	setupConv("c-corrupt", "")
 	seedState("c-corrupt", "not-a-cursor", 7)
 	if err := f.convRepo.RewindConversation(f.ctx, RewindInput{UserID: "u1", ConversationID: "c-corrupt", MessageID: "c-corrupt-u2"}); err != nil {
 		t.Fatal(err)
 	}
-	wantU2 := EncodeMessageCursor(base.Add(2*time.Second), "c-corrupt-u2")
-	if st := loadState("c-corrupt"); st.Cursor != wantU2 || st.Revision != 8 {
+	wantBeforeU2 := EncodeMessageCursor(base, "c-corrupt-u1")
+	if st := loadState("c-corrupt"); st.Cursor != wantBeforeU2 || st.Revision != 8 {
 		t.Fatalf("corrupt cursor repair wrong: %+v", st)
 	}
+	if vis := f.visibleMessages("c-corrupt"); len(vis) != 2 || vis[0].ID != "c-corrupt-u1" || vis[1].ID != "c-corrupt-a1" {
+		t.Fatalf("user rewind should hide target and tail: %+v", vis)
+	}
 
-	// 3) 游标 > 目标 → 回退到目标安全游标（含目标 user），revision+1
+	// 3) 游标 > 目标 → 回退到目标安全游标（user 目标严格早于目标），revision+1
 	setupConv("c-after", "")
 	seedState("c-after", EncodeMessageCursor(base.Add(3*time.Second), "c-after-u3"), 3)
 	if err := f.convRepo.RewindConversation(f.ctx, RewindInput{UserID: "u1", ConversationID: "c-after", MessageID: "c-after-u2"}); err != nil {
 		t.Fatal(err)
 	}
-	wantAfter := EncodeMessageCursor(base.Add(2*time.Second), "c-after-u2")
+	wantAfter := EncodeMessageCursor(base, "c-after-u1")
 	if st := loadState("c-after"); st.Cursor != wantAfter || st.Revision != 4 {
 		t.Fatalf("after-target cursor fallback wrong: %+v", st)
 	}
 
-	// 4) 游标 <= 目标 → 保持原游标，仍 bump revision
+	// 4) 游标严格早于 user 目标 → 保持原游标，仍 bump revision
 	setupConv("c-before", "")
 	keepCursor := EncodeMessageCursor(base, "c-before-u1")
 	seedState("c-before", keepCursor, 5)
@@ -1068,25 +1095,47 @@ func TestRewindConversation_CursorRulesAndBoundaries(t *testing.T) {
 		t.Fatalf("empty cursor should stay empty and bump: %+v", st)
 	}
 
-	// 6) 无痕会话允许 rewind
+	// 6) 无痕会话允许 rewind；user 目标自身也隐藏
 	setupConv("c-eph", `{"ephemeral":true}`)
 	if err := f.convRepo.RewindConversation(f.ctx, RewindInput{UserID: "u1", ConversationID: "c-eph", MessageID: "c-eph-u2"}); err != nil {
 		t.Fatalf("ephemeral rewind should be allowed: %v", err)
 	}
-	if vis := f.visibleMessages("c-eph"); len(vis) != 3 {
-		t.Fatalf("ephemeral rewind visible = %d, want 3", len(vis))
+	if vis := f.visibleMessages("c-eph"); len(vis) != 2 || vis[1].ID != "c-eph-a1" {
+		t.Fatalf("ephemeral user rewind visible = %+v, want u1+a1", vis)
 	}
 
-	// 7) 已经是最后一条可见消息：成功 no-op（仅游标/revision）
+	// 7) user 目标为最后一条可见消息：隐藏目标本身，保留更早历史；游标严格早于目标（u2）。
 	setupConv("c-last", "")
 	if err := f.convRepo.RewindConversation(f.ctx, RewindInput{UserID: "u1", ConversationID: "c-last", MessageID: "c-last-u3"}); err != nil {
-		t.Fatalf("last-message rewind should succeed: %v", err)
+		t.Fatalf("last-message user rewind should succeed: %v", err)
 	}
-	if vis := f.visibleMessages("c-last"); len(vis) != 4 {
-		t.Fatalf("last-message rewind changed messages: %d", len(vis))
+	if vis := f.visibleMessages("c-last"); len(vis) != 3 || vis[2].ID != "c-last-u2" {
+		t.Fatalf("last-message user rewind visible wrong: %+v", vis)
 	}
-	if st := loadState("c-last"); st.Cursor != EncodeMessageCursor(base.Add(3*time.Second), "c-last-u3") || st.Revision != 1 {
-		t.Fatalf("last-message rewind state wrong: %+v", st)
+	if st := loadState("c-last"); st.Cursor != EncodeMessageCursor(base.Add(2*time.Second), "c-last-u2") || st.Revision != 1 {
+		t.Fatalf("last-message user rewind state wrong: %+v", st)
+	}
+
+	// 8) 旧游标恰好等于 user 目标 → 指向已隐藏目标，必须回退到严格早于目标的 u1。
+	setupConv("c-equal", "")
+	seedState("c-equal", EncodeMessageCursor(base.Add(2*time.Second), "c-equal-u2"), 2)
+	if err := f.convRepo.RewindConversation(f.ctx, RewindInput{UserID: "u1", ConversationID: "c-equal", MessageID: "c-equal-u2"}); err != nil {
+		t.Fatal(err)
+	}
+	if st := loadState("c-equal"); st.Cursor != EncodeMessageCursor(base, "c-equal-u1") || st.Revision != 3 {
+		t.Fatalf("cursor equal user target should fall back before target: %+v", st)
+	}
+
+	// 9) 目标是首条 user 消息：隐藏后 0 条可见，profile 游标为空串。
+	setupConv("c-first", "")
+	if err := f.convRepo.RewindConversation(f.ctx, RewindInput{UserID: "u1", ConversationID: "c-first", MessageID: "c-first-u1"}); err != nil {
+		t.Fatal(err)
+	}
+	if vis := f.visibleMessages("c-first"); len(vis) != 0 {
+		t.Fatalf("rewind to first user should leave 0 visible, got %+v", vis)
+	}
+	if st := loadState("c-first"); st.Cursor != "" || st.Revision != 1 {
+		t.Fatalf("first-user rewind cursor should be empty: %+v", st)
 	}
 }
 

@@ -105,7 +105,7 @@ func forkConversation(convRepo *service.ConversationRepo, agentRepo *service.Age
 	}
 }
 
-// rewindConversation POST /api/conversations/:id/rewind — 会话回退到边界消息（隐藏其后消息）。
+// rewindConversation POST /api/conversations/:id/rewind — 会话回退（user 目标隐藏目标本身及其后消息；assistant 目标保留目标、隐藏其后）。
 func rewindConversation(convRepo *service.ConversationRepo) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		convID := c.Param("id")

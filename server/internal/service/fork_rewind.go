@@ -127,6 +127,14 @@ func stringPtr(s string) *string {
 	return &s
 }
 
+// messageCoordBefore 判断 (t1,id1) 是否严格早于 (t2,id2)（全序 created_at ASC, id ASC）。
+func messageCoordBefore(t1 time.Time, id1 string, t2 time.Time, id2 string) bool {
+	if !t1.Equal(t2) {
+		return t1.Before(t2)
+	}
+	return id1 < id2
+}
+
 // messageCoordAfter 判断 (t1,id1) 是否严格晚于 (t2,id2)（全序 created_at ASC, id ASC）。
 func messageCoordAfter(t1 time.Time, id1 string, t2 time.Time, id2 string) bool {
 	if !t1.Equal(t2) {
@@ -570,7 +578,8 @@ func messageRowsByIDsAnyStatusTx(tx *gorm.DB, convID string, ids []string) (map[
 	return out, nil
 }
 
-// RewindConversation — 截断顶层会话到目标消息：尾部 status=1 → status=2，删越界 compaction/计划，
+// RewindConversation — 截断顶层会话到目标消息：目标为 user 时隐藏目标本身及之后（exclusive），
+// 目标为 assistant（仅 API 兼容）时保留目标、隐藏其后（inclusive）；删越界 compaction/计划，
 // 回退并确保 profile_extract 游标且递增 revision；不删费用/产物/提醒/分享/摘要/worker 子会话。
 func (r *ConversationRepo) RewindConversation(ctx context.Context, in RewindInput) error {
 	if in.ConversationID == "" || in.UserID == "" {
@@ -617,15 +626,21 @@ func (r *ConversationRepo) RewindConversation(ctx context.Context, in RewindInpu
 				return ErrMessageBoundary
 			}
 
-			// 尾部 status=1 行（全序严格大于目标）→ status=2（含其后的 assistant/tool/system 行）。
+			// user 目标：隐藏目标本身及全序在其之后的行（同毫秒 id >= 目标）；
+			// assistant 目标（仅 API 兼容）：保留目标，只隐藏严格晚于目标的行。
+			softDeleteWhere := "(created_at > ? OR (created_at = ? AND id > ?))"
+			if target.Role == "user" {
+				softDeleteWhere = "(created_at > ? OR (created_at = ? AND id >= ?))"
+			}
 			if err := tx.Model(&model.Message{}).
 				Where("conversation_id = ? AND status = ?", conv.ID, model.MsgStatusNormal).
-				Where("(created_at > ? OR (created_at = ? AND id > ?))", target.CreatedAt, target.CreatedAt, target.ID).
+				Where(softDeleteWhere, target.CreatedAt, target.CreatedAt, target.ID).
 				Update("status", model.MsgStatusDeleted).Error; err != nil {
 				return fmt.Errorf("rewind soft delete tail: %w", err)
 			}
 
 			// 删越界 compaction；through 物理不存在的损坏行一并清理。
+			// user 目标隐藏目标自身，through >= 目标即越界；assistant 目标保留 through == 目标。
 			var comps []model.ConversationCompaction
 			if err := tx.Where("conversation_id = ?", conv.ID).Find(&comps).Error; err != nil {
 				return fmt.Errorf("load compactions for rewind: %w", err)
@@ -642,7 +657,15 @@ func (r *ConversationRepo) RewindConversation(ctx context.Context, in RewindInpu
 				var delIDs []string
 				for i := range comps {
 					row := throughByID[comps[i].ThroughMsgID]
-					if row == nil || messageCoordAfter(row.CreatedAt, row.ID, target.CreatedAt, target.ID) {
+					stale := row == nil
+					if !stale {
+						if target.Role == "user" {
+							stale = !messageCoordBefore(row.CreatedAt, row.ID, target.CreatedAt, target.ID)
+						} else {
+							stale = messageCoordAfter(row.CreatedAt, row.ID, target.CreatedAt, target.ID)
+						}
+					}
+					if stale {
 						delIDs = append(delIDs, comps[i].ID)
 					}
 				}
@@ -657,12 +680,13 @@ func (r *ConversationRepo) RewindConversation(ctx context.Context, in RewindInpu
 				return fmt.Errorf("clear conversation plans: %w", err)
 			}
 
-			coord, err := lastUserMessageCoordAtOrBeforeTx(tx, conv.ID, target.CreatedAt, target.ID)
+			// user 目标本身已隐藏，游标只能指向严格早于目标的可见 user 消息；assistant 目标保持含端点。
+			coord, err := lastUserMessageCoordTx(tx, conv.ID, target.CreatedAt, target.ID, target.Role != "user")
 			if err != nil {
 				return err
 			}
 			targetCursor := EncodeMessageCursor(coord.Time, coord.ID)
-			if err := saveRewindProfileStateTx(tx, conv.ID, targetCursor, target.CreatedAt, target.ID, time.Now()); err != nil {
+			if err := saveRewindProfileStateTxBoundary(tx, conv.ID, targetCursor, target.CreatedAt, target.ID, time.Now(), target.Role == "user"); err != nil {
 				return err
 			}
 			return nil
@@ -670,20 +694,24 @@ func (r *ConversationRepo) RewindConversation(ctx context.Context, in RewindInpu
 	})
 }
 
-func lastUserMessageCoordAtOrBeforeTx(tx *gorm.DB, convID string, at time.Time, id string) (MessageCoord, error) {
+func lastUserMessageCoordTx(tx *gorm.DB, convID string, at time.Time, id string, inclusive bool) (MessageCoord, error) {
 	var rows []struct {
 		ID        string
 		CreatedAt time.Time
 	}
-	if err := tx.Table("messages").
+	q := tx.Table("messages").
 		Select("id, created_at").
 		Where("conversation_id = ? AND role = 'user' AND status = ? AND is_internal = 0 AND is_sub_agent = 0",
-			convID, model.MsgStatusNormal).
-		Where("(created_at < ? OR (created_at = ? AND id <= ?))", at, at, id).
-		Order("created_at DESC, id DESC").
+			convID, model.MsgStatusNormal)
+	if inclusive {
+		q = q.Where("(created_at < ? OR (created_at = ? AND id <= ?))", at, at, id)
+	} else {
+		q = q.Where("(created_at < ? OR (created_at = ? AND id < ?))", at, at, id)
+	}
+	if err := q.Order("created_at DESC, id DESC").
 		Limit(1).
 		Scan(&rows).Error; err != nil {
-		return MessageCoord{}, fmt.Errorf("last user message coord at or before: %w", err)
+		return MessageCoord{}, fmt.Errorf("last user message coord before target: %w", err)
 	}
 	if len(rows) == 0 {
 		return MessageCoord{}, nil

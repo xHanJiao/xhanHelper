@@ -230,17 +230,18 @@ func TestForkRewindSearch_UnifiedAndMessageSearch(t *testing.T) {
 		t.Fatalf("message_search with conversation_id = %+v, want only childU1=%s", onlyChild, childU1)
 	}
 
-	// 子会话 rewind 到 childU1：复制来的 assistant 隐藏，搜索不再返回隐藏消息；源不受影响。
+	// 子会话 rewind 到 childU1（user 目标 exclusive）：目标本身与复制来的 assistant 都隐藏，子会话无可见消息；
+	// 搜索不再返回隐藏消息；源不受影响。
 	if err := convRepo.RewindConversation(ctx, service.RewindInput{UserID: "u1", ConversationID: child.ID, MessageID: childU1}); err != nil {
 		t.Fatalf("rewind child: %v", err)
 	}
 	childAfter, err := msgRepo.ListByConversation(ctx, child.ID, 10)
-	if err != nil || len(childAfter) != 1 || childAfter[0].ID != childU1 {
-		t.Fatalf("child visible after rewind = %+v err=%v, want childU1 only", childAfter, err)
+	if err != nil || len(childAfter) != 0 {
+		t.Fatalf("child visible after rewind = %+v err=%v, want none (user target exclusive)", childAfter, err)
 	}
 	kwAfter := unifiedKeyword("FORKKEY")
-	if len(kwAfter) != 2 || conversations(kwAfter)["src"] != 1 || conversations(kwAfter)[child.ID] != 1 {
-		t.Fatalf("keyword FORKKEY after child rewind = %+v, want src + childU1", kwAfter)
+	if len(kwAfter) != 1 || kwAfter[0].ConversationID != "src" || kwAfter[0].ID != "src-u1" {
+		t.Fatalf("keyword FORKKEY after child rewind = %+v, want source src-u1 only", kwAfter)
 	}
 	kwTargetAfter := unifiedKeyword("SECONDKEY")
 	if len(kwTargetAfter) != 1 || kwTargetAfter[0].ConversationID != "src" {
@@ -251,15 +252,15 @@ func TestForkRewindSearch_UnifiedAndMessageSearch(t *testing.T) {
 	for _, it := range semAfter {
 		semAfterIDs[it.ID] = true
 	}
-	if len(semAfter) != 3 || !semAfterIDs["src-u1"] || !semAfterIDs["src-u2"] || !semAfterIDs[childU1] {
-		t.Fatalf("semantic after child rewind = %+v, want src 2 + childU1", semAfter)
+	if len(semAfter) != 2 || !semAfterIDs["src-u1"] || !semAfterIDs["src-u2"] {
+		t.Fatalf("semantic after child rewind = %+v, want source src-u1+src-u2 only", semAfter)
 	}
 	noConvAfter := messageSearchByTime("")
-	if len(noConvAfter) != 3 {
-		t.Fatalf("message_search after rewind = %+v, want 3 visible", noConvAfter)
+	if len(noConvAfter) != 2 || msgConversations(noConvAfter)["src"] != 2 || msgConversations(noConvAfter)[child.ID] != 0 {
+		t.Fatalf("message_search after rewind = %+v, want source 2 only", noConvAfter)
 	}
 	onlyChildAfter := messageSearchByTime(child.ID)
-	if len(onlyChildAfter) != 1 || onlyChildAfter[0].ID != childU1 {
-		t.Fatalf("message_search child after rewind = %+v, want only childU1=%s", onlyChildAfter, childU1)
+	if len(onlyChildAfter) != 0 {
+		t.Fatalf("message_search child after rewind = %+v, want none", onlyChildAfter)
 	}
 }

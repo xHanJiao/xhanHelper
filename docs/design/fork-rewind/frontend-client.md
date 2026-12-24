@@ -1,13 +1,13 @@
 # Fork & Rewind — 前端 / Swift 客户端 UX 与实现方案（草稿）
 
-> 日期：2026-12-24 · 状态：UX 已定稿（2026-12-24 按推荐确认），2026-12-24 更新 user 分叉语义（exclusive + 输入框预填），待实现 · 依赖：后端 `docs/design/fork-rewind/design.md` 的 `POST /api/conversations/:id/fork` / `rewind`
+> 日期：2026-12-24 · 状态：UX 已定稿（2026-12-24 按推荐确认），2026-12-24 更新 user 分叉语义（exclusive + 输入框预填）与 user 回退语义（exclusive：隐藏目标本身及其后消息，不回填输入框）· 依赖：后端 `docs/design/fork-rewind/design.md` 的 `POST /api/conversations/:id/fork` / `rewind`
 
 ## 1. 范围
 
 在 Web 前端（Vue 3）与 Swift 客户端（macOS / iOS）**现有用户消息唤出菜单**里增加两项：
 
 - **从此消息分叉**（Fork）：以当前用户消息为边界创建新会话；新会话历史只包含**这条消息之前**的完整可见消息（这条消息之前无可见消息时分叉出空历史会话，常见于第一条 user 且无前置行），被分叉的这条用户消息不进入历史，而是预填到新会话输入框（文字 + 图片附件，用户可编辑后再发送）；源会话不变。
-- **回退到此消息**（Rewind）：当前会话保留这条用户消息及之前的可见历史，隐藏其后的消息；清空当前会话计划；不可撤销。
+- **回退到此消息**（Rewind）：当前会话隐藏这条用户消息本身及其之后的全部可见历史，只保留严格早于这条消息的可见消息（目标为更早的 user 消息时即截到它的前一条；目标为可见首条时回退后为空历史）；清空当前会话计划；不回填输入框；不可撤销。
 
 不在范围：后端接口实现（另一份设计）、跨会话合并/撤销 UI、会话列表显示分叉关系树、消息编辑/删除、分叉时选择标题弹窗（除非拍板改）。
 
@@ -25,14 +25,14 @@
 | 4 | 从此消息分叉 | 普通 | 非破坏性，无二次确认 |
 | 5 | 回退到此消息 | 破坏性（错误色/红） | 点击先弹确认；确认按钮为破坏性样式 |
 
-- **语义提示**：文案避免裸 "Fork/Rewind"；"从此消息分叉"把所选 user 消息移出历史、作为新会话的下一条待发输入（exclusive）；"回退到此消息"保留所选消息本身，隐藏其后消息。
+- **语义提示**：文案避免裸 "Fork/Rewind"；"从此消息分叉"把所选 user 消息移出历史、作为新会话的下一条待发输入（exclusive）；"回退到此消息"隐藏所选消息本身及其后消息（exclusive，不回填输入框）。
 - 不可用态：
   - **生成中/忙碌**（Web `chat.isStreaming`；Swift `isTurnActive` 或正在压缩/已有动作请求）：两项都**禁用**。后端要求无运行中 chat；不让点击去撞 409，也不在菜单点击时偷偷停止生成。
   - **动作进行中**（正在 fork/rewind）：两项禁用，关闭菜单并显示轻量 busy 反馈（toast/loading 状态），防止重复提交。
   - **无痕会话**：`从此消息分叉` **隐藏**（后端 409 禁止）；`回退到此消息` 保留可用（后端支持）。
   - **归档会话**：归档列表只有恢复按钮、不进入聊天页；若 API 直接打归档会话由后端 409 兜底（前端不保留不可达的 archived 分支）。
   - **worker 子会话**：列表/聊天 UI 本来不展示，无需额外处理。
-  - **已是最后一条可见消息**：`回退到此消息` 仍显示；确认后成功为合法 no-op/仅清理计划（前端不猜测后端状态，避免误隐藏）。
+  - **已是最后一条可见消息**：`回退到此消息` 仍显示；确认后目标本身被隐藏，保留更早的可见历史（若目标已是首条可见消息则回退后为空历史），不是 no-op。
 - 已有菜单能力不改：复制内容、调试此消息的可用性与行为保持原样；管理员调试项优先级不变。
 
 ### 2.2 Fork 交互
@@ -53,13 +53,13 @@
 
 1. 点击 `回退到此消息` → 关闭菜单，弹确认框（破坏性操作）：
    - 标题：`回退到此消息？`
-   - 正文：`将保留这条消息及之前的内容，之后的消息会被隐藏；当前会话的计划会被清空。此操作无法撤销。`
+   - 正文：`将隐藏这条消息及之后的内容；当前会话的计划会被清空。此操作无法撤销。`
    - 按钮：`取消`（默认焦点）/ `回退`（破坏性色）。
    - Web：轻量确认弹窗（项目内一致的 Naive UI `NModal`/确认组件，破坏性按钮，不用 `window.confirm`）；macOS / iOS：SwiftUI 原生 `.confirmationDialog`（复用 `ChatView.swift` 既有确认模式）配 `Button("回退", role: .destructive)` + `Button("取消", role: .cancel)`；三端标题/正文/按钮文案一致。
 2. 确认后请求 `POST /api/conversations/:id/rewind`，body `{"message_id": <selected user msg id>}`：关闭确认框，进入 busy 态。
 3. 成功：
-   - 刷新当前会话：Web 清空 `pendingSends`/错误/旧 `planNodes/planEdges` 后重新 `loadHistory(conversationId)`（复用 `loadSeq` 防串），滚到底部（目标消息现在是最后一条）；Swift 重新 `loadConversation`（含消息与状态重置）并重拉 `loadPlanTodo`、刷新 usage。
-   - 清空本地待发送队列（避免旧队列在截断后的历史里自动发出）；输入框草稿建议保留（未发送文本不丢），用户可自行修改。
+   - 刷新当前会话：Web 清空 `pendingSends`/错误/旧 `planNodes/planEdges` 后重新 `loadHistory(conversationId)`（复用 `loadSeq` 防串），滚到底部（目标消息已随其后消息隐藏，最后一条为更早的可见消息；若目标为可见首条则列表为空）；Swift 重新 `loadConversation`（含消息与状态重置）并重拉 `loadPlanTodo`、刷新 usage。
+   - 清空本地待发送队列（避免旧队列在截断后的历史里自动发出）；输入框草稿保留（未发送文本不丢，也不回填目标消息文字/图片），用户可自行修改。
    - 轻提示 `已回退到此消息`。
    - 计划区不再显示旧计划步骤（后端已删 `conversation_plans`，前端必须同步清本地展示状态）。
 4. 取消：无变化，不发请求。
@@ -107,7 +107,7 @@
   - **iOS** 保留现有 500ms 长按 + 自绘 `menuOverlay`（`:149-177`）交互壳，扩展为多行菜单（复制/从此消息分叉/回退到此消息），支持 destructive 红色、分隔线、动态高度/宽度与 `menuFrames` 定位；不可用项置灰不触发；20s 自动收起、滚动/切消息关闭逻辑保留。**不改成系统 `.contextMenu`**，避免改动既有长按/浮层行为与 UI 测试假设。
 - `Shared/ViewModels/ChatViewModel.swift`
   - 新增 `@Published isMessageActionBusy`/`isForking`/`isRewinding`（或统一枚举状态），动作前检查 `!isTurnActive`；`forkFromMessage(_ message: Message, ...)`：生成标题、调 API；在请求前捕获目标消息的 `content`/`imageIds` 作为 `ForkDraftSeed { text, imageIds }`，成功回调扩展为 `onForkedConversation(Conversation, ForkDraftSeed)` 交给 tab/根视图切换并预填新会话输入框（不直接依赖导航）；失败 `ToastCenter` 报错并恢复状态。种子纯逻辑只产出 `{text, imageIds}`（不携带 `DraftAttachment`）；附件字节在 VM 加载新会话后异步取图才能构造。
-  - `rewindToMessage(_ message: Message)`：调 API → 成功后重载当前会话（`loadConversation(id:title:mode:preserveTransientState:)`，确保清空 `pendingSends`/本地错误/旧消息与 `mergeLocalToolResults` 缓存）→ `loadPlanTodo` → `refreshUsage` → 滚到底部；保留输入框草稿；失败 toast 且消息不变。
+  - `rewindToMessage(_ message: Message)`：调 API → 成功后重载当前会话（`loadConversation(id:title:mode:preserveTransientState:)`，确保清空 `pendingSends`/本地错误/旧消息与 `mergeLocalToolResults` 缓存；本地产物裁剪范围包含被隐藏的目标 user 消息自身及其后消息）→ `loadPlanTodo` → `refreshUsage` → 滚到底部；保留输入框草稿、不回填目标消息；失败 toast 且消息不变。
   - 运行态闸门：`turnPhase != .idle`/`isCompacting` 时菜单项禁用，与后端 409 语义一致。
 - `ChatTabManager.swift`（macOS）/ `ContentView.swift`（iOS）
   - macOS：fork 成功后用 `openConversation(id: new.id, title: new.title, pushHistory: false, mode: new.mode, ephemeral: false, forkSeed: seed)` 打开新 tab：新 tab 先 `await vm.loadConversation(id: new.id, ...)`（设置 `conversationId`），随后在仍为同一会话且输入框为空时应用种子：`seed.text` 写入 `draftText`（此时 `draftKey` 已是新会话 id，防抖落 `DraftAutosaveStore`）；对每个 `imageId` 异步 `APIClient.fetchImageData(id:)` → `PlatformImage(data:)`，成功后构造 `DraftAttachment(data:image:filename:"\(imageId).png", imageId:imageId, uploadState:.uploaded)` 追加到 `draftAttachments`（复用已有 `imageId`，不重传；不从 `draftText` 同步阶段阻塞历史加载）。取图 404/网络/解码失败逐条记 `LogBuffer` 日志并跳过该图；若 `seed.text` 为空且所有图片都失败，轻 toast 提示（如 `分叉消息的图片未能加载`），不静默丢。源 tab 及其草稿保持不动；刷新会话列表（`ConversationListViewModel.load` 或通知 `.conversationListNeedsRefresh`）。
@@ -134,8 +134,8 @@
 
 ## 6. 测试与验收
 
-- **Web**：纯逻辑 `node --test`（菜单状态/标题/错误映射/种子提取与图片项构造/种子归属转移）+ `make ci-frontend`；手工/浏览器验证右键、移动端长按、确认框取消/确认、流式中禁用、无痕隐藏 Fork、Fork 后路由切换与源会话不变且新会话历史不含目标消息/输入框预填目标文字与图片、切回源会话恢复源草稿且种子不泄漏、Rewind 后历史/计划/待发送队列清理。
-- **Swift**：`swift test`（解码/请求/纯逻辑/种子提取）+ `swiftc -typecheck`（macOS/iOS 分目标）+ UI 设备队列相关用例（`uitestd`）+ 真机人工验证 macOS 右键/iOS 长按菜单、确认框、Fork tab/会话切换且新会话历史不含目标消息/输入框预填目标文字与图片（异步取图失败降级日志）、源会话草稿保持、Rewind 计划清空与滚动。
+- **Web**：纯逻辑 `node --test`（菜单状态/标题/错误映射/确认文案/种子提取与图片项构造/种子归属转移）+ `make ci-frontend`；手工/浏览器验证右键、移动端长按、确认框取消/确认、流式中禁用、无痕隐藏 Fork、Fork 后路由切换与源会话不变且新会话历史不含目标消息/输入框预填目标文字与图片、切回源会话恢复源草稿且种子不泄漏、Rewind 后目标 user 消息及其后消息隐藏（更早历史保留、首条 user 回退为空）/计划/待发送队列清理且不回填输入框。
+- **Swift**：`swift test`（解码/请求/纯逻辑/确认文案/种子提取）+ `swiftc -typecheck`（macOS/iOS 分目标）+ UI 设备队列相关用例（`uitestd`）+ 真机人工验证 macOS 右键/iOS 长按菜单、确认框、Fork tab/会话切换且新会话历史不含目标消息/输入框预填目标文字与图片（异步取图失败降级日志）、源会话草稿保持、Rewind 目标消息消失/保留更早历史/计划清空与滚动。
 - **跨端一致性**：菜单文案、顺序、破坏性色、确认正文、成功 toast 文案一致；错误映射一致。
 - **依赖顺序**：先后端实现并部署 fork/rewind API（当前设计未实现），再 Web/Swift 联调；在 API 未上线前不发布前端/客户端菜单（或隐藏入口，默认不做 feature flag 开关）。
 

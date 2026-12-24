@@ -2873,14 +2873,15 @@ class ChatViewModel: ObservableObject {
         }
     }
 
-    /// rewind 成功后清掉已隐藏尾部的本地产物缓存（锚点/卡片 id 命中隐藏消息），避免重载时
-    /// `mergeLocalToolResults` 按时间兜底把旧轮卡片重新插回。失败只记日志（好消息：重载历史仍继续）。
+    /// rewind 成功后清掉已隐藏部分的本地产物缓存（user 目标自身及其后消息都隐藏；锚点/卡片 id 命中隐藏消息），
+    /// 避免重载时 `mergeLocalToolResults` 按时间兜底把旧轮卡片重新插回。失败只记日志（重载历史仍继续）。
     private func pruneLocalToolResultsForRewind(conversationId cid: String, targetMessageID: String) async {
-        guard let targetIdx = messages.firstIndex(where: { $0.id == targetMessageID }),
-              targetIdx + 1 < messages.count else { return }
-        let tail = messages[(targetIdx + 1)...]
-        let hiddenIDs = Set(tail.map(\.id))
-        let hiddenSince = tail.first?.createdAt
+        let range = ForkRewindCore.rewindHiddenRange(
+            messages: messages.map { (id: $0.id, createdAt: $0.createdAt) },
+            targetMessageID: targetMessageID
+        )
+        let hiddenIDs = Set(range.ids)
+        let hiddenSince = range.since
         guard !hiddenIDs.isEmpty || hiddenSince != nil else { return }
         do {
             let removed = try await LocalToolResultStore.shared.pruneAfterRewind(

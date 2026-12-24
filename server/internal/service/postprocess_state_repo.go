@@ -127,12 +127,18 @@ func (r *PostProcessStateRepo) SaveErrorIfRevision(ctx context.Context, consumer
 }
 
 // SaveRewindProfileStateTx 事务内 rewind 游标回退/建行（专用写方法，禁止复用无条件 SaveSuccessTx）：
-// 缺失建行 revision=1；存在行损坏或坐标 > 目标则回退到目标安全游标，否则保持；无论是否变化 revision+1。
+// 目标仍可见（assistant 兼容）时按含端点口径，缺失建行 revision=1；存在行损坏或坐标 > 目标则回退到目标安全游标，否则保持；无论是否变化 revision+1。
 func (r *PostProcessStateRepo) SaveRewindProfileStateTx(tx *gorm.DB, convID, targetCursor string, targetTime time.Time, targetID string, at time.Time) error {
 	return saveRewindProfileStateTx(tx, convID, targetCursor, targetTime, targetID, at)
 }
 
 func saveRewindProfileStateTx(tx *gorm.DB, convID, targetCursor string, targetTime time.Time, targetID string, at time.Time) error {
+	return saveRewindProfileStateTxBoundary(tx, convID, targetCursor, targetTime, targetID, at, false)
+}
+
+// saveRewindProfileStateTxBoundary：targetHidden=true 用于 user 目标（exclusive），
+// 此时坐标 >= 目标（含等于目标）的旧游标都指向已隐藏消息，必须回退到严格早于目标的 targetCursor。
+func saveRewindProfileStateTxBoundary(tx *gorm.DB, convID, targetCursor string, targetTime time.Time, targetID string, at time.Time, targetHidden bool) error {
 	const consumer = "profile_extract"
 	const scopeType = "conversation"
 	var st model.PostProcessState
@@ -163,7 +169,12 @@ func saveRewindProfileStateTx(tx *gorm.DB, convID, targetCursor string, targetTi
 	case coord.Time.IsZero() && coord.ID == "":
 		// 空游标：保持在起点（≤ 目标）
 	default:
-		if messageCoordAfter(coord.Time, coord.ID, targetTime, targetID) {
+		stale := messageCoordAfter(coord.Time, coord.ID, targetTime, targetID)
+		if targetHidden && !stale {
+			// 目标被隐藏时，旧游标即使坐标精度/时间略异，只要 ID 就是目标也视为指向已隐藏消息。
+			stale = coord.ID == targetID
+		}
+		if stale {
 			newCursor = targetCursor
 		}
 	}

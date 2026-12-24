@@ -131,7 +131,8 @@ def _choose_menu_item(native: NativeDriver, item: str) -> None:
 
 @pytest.mark.intrusive("右键菜单 + 确认框")
 def test_fork_rewind_message_menu(native, bridge, auth, api):
-    """用户消息右键有分叉/回退且顺序正确；非 user 无两项；回退确认取消不变、确认后旧尾部隐藏；
+    """用户消息右键有分叉/回退且顺序正确；非 user 无两项；回退确认取消不变、
+    确认后隐藏目标 user 消息本身及之后尾部（保留更早历史）；
     fork 到 user 消息后新 tab 打开且历史不含目标 user 消息、输入框预填目标文字。"""
     native.resize(1379, 870)
     fixture = _seed(auth, bridge)
@@ -205,10 +206,10 @@ def test_fork_rewind_message_menu(native, bridge, auth, api):
             ids["user1"], ids["assistant1"], ids["user2"], ids["assistant2"]
         ], "取消回退后消息不应变化"
 
-        # 4) 回退 → 确认：只剩目标 user1，旧尾部 assistant/tool/user 隐藏。
+        # 4) 回退 → 确认：目标 user2 自身与其后 assistant2 隐藏，更早的 user1/assistant1 保留。
         with native.focus():
             native.activate()
-            native.right_click_native(f"message.row.{ids['user1']}")
+            native.right_click_native(f"message.row.{ids['user2']}")
             _wait_user_menu(native)
             _choose_menu_item(native, "回退到此消息")
             wait_for(lambda: native.peek_has_button("回退"), timeout=12, message="回退确认框没有出现")
@@ -219,30 +220,31 @@ def test_fork_rewind_message_menu(native, bridge, auth, api):
                 message="确认回退后确认框没有关闭",
             )
         wait_for(
-            lambda: [m["id"] for m in api.messages(cid)] == [ids["user1"]],
+            lambda: [m["id"] for m in api.messages(cid)] == [ids["user1"], ids["assistant1"]],
             timeout=15,
-            message="回退后后端消息没有只剩目标 user1",
+            message="回退后后端消息没有只剩更早的 user1+assistant1（目标 user2 自身隐藏）",
         )
-        for key in ("assistant1", "user2", "assistant2"):
+        for key in ("user2", "assistant2"):
             _wait_gone(native, f"message.row.{ids[key]}")
         native.wait_native(f"message.row.{ids['user1']}", timeout=5)
-        for key in ("assistant1", "user2", "assistant2"):
+        native.wait_native(f"message.row.{ids['assistant1']}", timeout=5)
+        for key in ("user2", "assistant2"):
             stale = native.agent(
                 "find", "--window-id", native.main_window_id(),
                 "--role", "statictext", "--text", fixture["texts"][key],
             )
-            assert not ((stale.get("data") or {}).get("matches") or []), f"回退后旧消息仍显示：{key}"
-        # 底层 tool 行也应被标记隐藏（status=2）。
+            assert not ((stale.get("data") or {}).get("matches") or []), f"回退后目标/旧尾部仍显示：{key}"
+        # 底层更早的 tool 行仍在目标 user2 之前，应保持可见（status=1；前端分页不展示 tool 行）。
         conn = fixtures.connect()
         try:
             row = conn.execute(
                 "SELECT status FROM messages WHERE id = ?", (ids["tool1"],)
             ).fetchone()
-            assert row and int(row[0]) == 2, f"tool 行未隐藏：{dict(row) if row else None}"
+            assert row and int(row[0]) == 1, f"更早的 tool 行不应被隐藏：{dict(row) if row else None}"
         finally:
             conn.close()
 
-        # 5) fork 到 user1（rewind 后当前仅剩的 user 消息）：新 tab 打开、历史不含目标 user 消息、
+        # 5) fork 到 user1（rewind 后仍在的 user 消息）：新 tab 打开、历史不含目标 user 消息、
         #    输入框预填目标文字（目标消息 exclusive；异步图片字节构造不在 UI 队列断言范围）。
         with native.focus():
             native.activate()
@@ -263,8 +265,8 @@ def test_fork_rewind_message_menu(native, bridge, auth, api):
         )
         assert api.messages(fork_cid) == [], f"fork 新会话历史不应包含目标 user 消息：{api.messages(fork_cid)}"
         _wait_gone(native, f"message.row.{ids['user1']}")
-        # 源会话在另一个 tab 保留目标消息（切回确认服务端仍只有 1 条）。
-        assert [m["id"] for m in api.messages(cid)] == [ids["user1"]], "fork 不应修改源会话"
+        # 源会话在另一个 tab 保留此前的可见历史（user1+assistant1），fork 不应修改源会话。
+        assert [m["id"] for m in api.messages(cid)] == [ids["user1"], ids["assistant1"]], "fork 不应修改源会话"
         _switch_to(native, bridge, cid)
     finally:
         if fork_cid:

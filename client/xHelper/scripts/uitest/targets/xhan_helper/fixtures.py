@@ -349,7 +349,7 @@ def seed_fork_rewind_conversation(conn: sqlite3.Connection, user_id: str) -> dic
         (cid, user_id, title, created, updated),
     )
     # 单轮 tool 调用：assistant1 带 tool_calls_json，tool1 是对应内部工具结果
-    # （前端分页排除 role=tool；rewind 后均因 status=2 不再返回）。
+    # （前端分页排除 role=tool；对 user2 做 exclusive rewind 时更早的 tool1 保持 status=1）。
     call_id = f"call_{stamp}"
     calls = f'[{{"id":"{call_id}","type":"function","function":{{"name":"datetime__now","arguments":"{{}}"}}}}]'
     rows = [

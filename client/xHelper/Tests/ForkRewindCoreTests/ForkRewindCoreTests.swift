@@ -85,6 +85,27 @@ final class ForkRewindCoreTests: XCTestCase {
         XCTAssertNil(rewindBody["title"])
     }
 
+    func testForkDraftSeed() {
+        let full = ForkRewindCore.draftSeed(text: "目标问题", imageIdsJSON: #"["img-1","img-2","img-1","  "]"#)
+        XCTAssertEqual(full, ForkDraftSeed(text: "目标问题", imageIds: ["img-1", "img-2"]))
+
+        // 空文本带图仍保留 imageIds
+        let imageOnly = ForkRewindCore.draftSeed(text: "", imageIdsJSON: #"["img-9"]"#)
+        XCTAssertEqual(imageOnly, ForkDraftSeed(text: "", imageIds: ["img-9"]))
+
+        // nil / 空串 / 空白无图
+        XCTAssertEqual(ForkRewindCore.draftSeed(text: "纯文字", imageIdsJSON: nil),
+                       ForkDraftSeed(text: "纯文字", imageIds: []))
+        XCTAssertEqual(ForkRewindCore.draftSeed(text: "纯文字", imageIdsJSON: "  "),
+                       ForkDraftSeed(text: "纯文字", imageIds: []))
+
+        // 非法 JSON / 非字符串数组：正文保留、按空图降级
+        XCTAssertEqual(ForkRewindCore.draftSeed(text: "保留正文", imageIdsJSON: "{bad"),
+                       ForkDraftSeed(text: "保留正文", imageIds: []))
+        XCTAssertEqual(ForkRewindCore.draftSeed(text: "保留正文", imageIdsJSON: #"[1,2]"#),
+                       ForkDraftSeed(text: "保留正文", imageIds: []))
+    }
+
     func testRewindResponseDecoding() throws {
         let json = #"{"status":"rewound","conversation_id":"c1","message_id":"m1"}"#
         let resp = try JSONDecoder().decode(RewindResponse.self, from: Data(json.utf8))

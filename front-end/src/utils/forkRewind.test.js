@@ -13,10 +13,15 @@ import {
   LABEL_REWIND,
   MAX_TITLE_RUNES,
   applyRewindReset,
+  buildForkSeedDraftImages,
   buildMessageMenuItems,
+  consumeForkSeed,
   createComposerStash,
   disposeComposerStash,
   forkListEntry,
+  forkSeedFromMessage,
+  revokeBlobPreview,
+  shouldClearForkSeedComposer,
   forkPath,
   forkRequestBody,
   forkTitle,
@@ -266,4 +271,114 @@ test('composer stash keeps image ownership and uploads alive until restored/disp
   disposeComposerStash(stash, (url) => revoked.push(url))
   assert.deepEqual(revoked, ['blob:img-1'])
   disposeComposerStash(null, () => { throw new Error('must not revoke') })
+
+  // 同源 http 预览不是 objectURL：跳过 revoke；blob: 才回收。
+  const mixed = [
+    { preview: 'blob:img-2' },
+    { preview: '/api/images/img-1/file' },
+    { preview: 'http://example.test/a.png' }
+  ]
+  const revokedMixed = []
+  disposeComposerStash({ images: mixed }, (url) => revokedMixed.push(url))
+  assert.deepEqual(revokedMixed, ['blob:img-2'])
+  assert.equal(revokeBlobPreview('/api/images/x/file', () => { throw new Error('skip') }), false)
+  assert.equal(revokeBlobPreview('blob:ok', (u) => revokedMixed.push(u)), true)
+  assert.deepEqual(revokedMixed, ['blob:img-2', 'blob:ok'])
+})
+
+test('fork seed: extracts target user text and uploaded imageIds', () => {
+  assert.deepEqual(forkSeedFromMessage({
+    role: 'user',
+    content: '目标问题',
+    imageIds: ['img-1', 'img-2', 'img-1', '  ', 3]
+  }), { text: '目标问题', imageIds: ['img-1', 'img-2'] })
+
+  // 历史消息可能是 image_ids JSON 字符串
+  assert.deepEqual(forkSeedFromMessage({
+    content: '带图',
+    image_ids: '["img-9","img-9","img-8"]'
+  }), { text: '带图', imageIds: ['img-9', 'img-8'] })
+
+  // 空文本带图
+  assert.deepEqual(forkSeedFromMessage({ content: '', imageIds: ['img-1'] }), { text: '', imageIds: ['img-1'] })
+
+  // 非法 JSON / 非数组安全降级为空图并记日志
+  const errors = []
+  const origError = console.error
+  console.error = (...args) => errors.push(args)
+  try {
+    assert.deepEqual(forkSeedFromMessage({ content: 'x', image_ids: '{bad' }), { text: 'x', imageIds: [] })
+    assert.deepEqual(forkSeedFromMessage({ content: 'x', imageIds: { a: 1 } }), { text: 'x', imageIds: [] })
+    assert.equal(errors.length, 1)
+  } finally {
+    console.error = origError
+  }
+  // 空/缺失内容
+  assert.deepEqual(forkSeedFromMessage({}), { text: '', imageIds: [] })
+  assert.deepEqual(forkSeedFromMessage(null), { text: '', imageIds: [] })
+})
+
+test('fork seed draft images: fixed field shape, seq and dedupe, no blob/upload', () => {
+  const items = buildForkSeedDraftImages(['img-1', 'img-2', 'img-1'], 5)
+  assert.deepEqual(items, [
+    {
+      id: 6,
+      key: 'image:img-1',
+      name: 'img-1.png',
+      preview: '/api/images/img-1/file',
+      status: 'done',
+      imageId: 'img-1',
+      error: '',
+      notified: false
+    },
+    {
+      id: 7,
+      key: 'image:img-2',
+      name: 'img-2.png',
+      preview: '/api/images/img-2/file',
+      status: 'done',
+      imageId: 'img-2',
+      error: '',
+      notified: false
+    }
+  ])
+  for (const item of items) {
+    assert.equal('blob' in item, false)
+    assert.equal(item.preview.startsWith('/api/images/'), true)
+  }
+  assert.deepEqual(buildForkSeedDraftImages([], 3), [])
+  assert.deepEqual(buildForkSeedDraftImages(null, 3), [])
+})
+
+test('fork seed ownership: consume once only for matching conv and empty input', () => {
+  const pending = new Map([
+    ['c-new', { text: '目标问题', imageIds: ['img-1'] }],
+    ['c-other', { text: '其它', imageIds: [] }]
+  ])
+  // 不同会话不消费、不应用
+  assert.deepEqual(consumeForkSeed(pending, 'c-miss', { hasInput: false }), { seed: null, applied: false })
+  assert.equal(pending.size, 2)
+
+  // 非空输入：不覆盖、丢弃该会话种子
+  const logs = []
+  assert.deepEqual(
+    consumeForkSeed(pending, 'c-other', { hasInput: true, log: (...a) => logs.push(a) }),
+    { seed: null, applied: false }
+  )
+  assert.equal(logs.length, 1)
+  assert.equal(pending.has('c-other'), false)
+  assert.equal(pending.has('c-new'), true)
+
+  // 匹配且空输入：应用一次后从 pending 移除
+  const first = consumeForkSeed(pending, 'c-new', { hasInput: false })
+  assert.equal(first.applied, true)
+  assert.deepEqual(first.seed, { text: '目标问题', imageIds: ['img-1'] })
+  assert.equal(pending.size, 0)
+  assert.deepEqual(consumeForkSeed(pending, 'c-new', { hasInput: false }), { seed: null, applied: false })
+
+  // 离开种子会话的清理判定
+  assert.equal(shouldClearForkSeedComposer('c-new', 'c-src'), true)
+  assert.equal(shouldClearForkSeedComposer('c-new', undefined), true)
+  assert.equal(shouldClearForkSeedComposer('c-new', 'c-new'), false)
+  assert.equal(shouldClearForkSeedComposer(null, 'c-src'), false)
 })

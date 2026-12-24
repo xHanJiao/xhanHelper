@@ -126,12 +126,19 @@ func TestPostProcessRunner_CASStaleNoOpSuccessAndError(t *testing.T) {
 	if err := db.Create(&model.Conversation{ID: "c1", UserID: "u1", Extra: "{}"}).Error; err != nil {
 		t.Fatal(err)
 	}
+	at := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	cursor1 := service.EncodeMessageCursor(at, "rewound-1")
+	cursor2 := service.EncodeMessageCursor(at, "rewound-0") // 早于 cursor1：rewind 回退到更早游标
 	rewindState := func(convID, cursor string) {
+		coord, err := service.DecodeMessageCursor(cursor)
+		if err != nil {
+			t.Fatal(err)
+		}
 		tx := db.Begin()
 		if tx.Error != nil {
 			t.Fatal(tx.Error)
 		}
-		if err := stateRepo.SaveRewindProfileStateTx(tx, convID, cursor, time.Now(), "m-target", time.Now()); err != nil {
+		if err := stateRepo.SaveRewindProfileStateTx(tx, convID, cursor, coord.Time, coord.ID, time.Now()); err != nil {
 			tx.Rollback()
 			t.Fatal(err)
 		}
@@ -139,9 +146,6 @@ func TestPostProcessRunner_CASStaleNoOpSuccessAndError(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	at := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
-	cursor1 := service.EncodeMessageCursor(at, "rewound-1")
-	cursor2 := service.EncodeMessageCursor(at, "rewound-2")
 	if err := db.Create(&model.PostProcessState{
 		Consumer: "profile_extract", ScopeType: "conversation", ScopeID: "c1", Cursor: "old", Revision: 1,
 	}).Error; err != nil {
@@ -401,6 +405,7 @@ func TestLoadHistory_ForkCopiedCompactionRemap(t *testing.T) {
 		{ID: "u2", ConversationID: "src", UserID: "u1", Role: "user", Content: "尾问题", Status: model.MsgStatusNormal, CreatedAt: base.Add(2 * time.Second)},
 		{ID: "a2", ConversationID: "src", UserID: "u1", Role: "assistant", Content: "尾回答", Status: model.MsgStatusNormal, CreatedAt: base.Add(3 * time.Second)},
 		{ID: "u3", ConversationID: "src", UserID: "u1", Role: "user", Content: "新问题", Status: model.MsgStatusNormal, CreatedAt: base.Add(4 * time.Second)},
+		{ID: "a3", ConversationID: "src", UserID: "u1", Role: "assistant", Content: "新回答", Status: model.MsgStatusNormal, CreatedAt: base.Add(5 * time.Second)},
 	}
 	if err := db.Create(&msgs).Error; err != nil {
 		t.Fatal(err)
@@ -413,7 +418,8 @@ func TestLoadHistory_ForkCopiedCompactionRemap(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	child, err := convRepo.ForkConversation(ctx, service.ForkInput{UserID: "u1", ConversationID: "src", MessageID: "u3"})
+	// assistant 边界（API 兼容）保持 inclusive：包含 a3 及之前，checkpoint through a2 后剩 u3 尾段。
+	child, err := convRepo.ForkConversation(ctx, service.ForkInput{UserID: "u1", ConversationID: "src", MessageID: "a3"})
 	if err != nil {
 		t.Fatalf("fork: %v", err)
 	}
@@ -424,8 +430,8 @@ func TestLoadHistory_ForkCopiedCompactionRemap(t *testing.T) {
 	if res.Compaction == nil {
 		t.Fatal("fork history must retain remapped compaction")
 	}
-	if len(res.Messages) != 2 {
-		t.Fatalf("fork history messages = %d, want checkpoint + new user: %+v", len(res.Messages), res.Messages)
+	if len(res.Messages) != 3 {
+		t.Fatalf("fork history messages = %d, want checkpoint + u3 + a3: %+v", len(res.Messages), res.Messages)
 	}
 	cp := res.Messages[0].Content
 	if res.Messages[0].Role != "user" || !strings.HasPrefix(cp, "<conversation-checkpoint>") ||
@@ -433,8 +439,8 @@ func TestLoadHistory_ForkCopiedCompactionRemap(t *testing.T) {
 		strings.Contains(cp, "旧问题1") {
 		t.Fatalf("fork checkpoint content wrong: %s", cp)
 	}
-	if res.Messages[1].Content != "新问题" {
-		t.Fatalf("post-checkpoint message wrong: %+v", res.Messages[1])
+	if res.Messages[1].Content != "新问题" || res.Messages[2].Content != "新回答" {
+		t.Fatalf("post-checkpoint messages wrong: %+v", res.Messages[1:])
 	}
 }
 
@@ -527,6 +533,7 @@ func TestForkRewindEmbeddingRetentionWarmupAndEvict(t *testing.T) {
 	msgs := []model.Message{
 		{ID: "old", ConversationID: "src", UserID: "u1", Role: "user", Content: "旧消息", Status: model.MsgStatusNormal, CreatedAt: oldAt},
 		{ID: "new", ConversationID: "src", UserID: "u1", Role: "user", Content: "新消息", Status: model.MsgStatusNormal, CreatedAt: newAt},
+		{ID: "tail", ConversationID: "src", UserID: "u1", Role: "assistant", Content: "尾回答", Status: model.MsgStatusNormal, CreatedAt: newAt.Add(time.Second)},
 	}
 	if err := db.Create(&msgs).Error; err != nil {
 		t.Fatal(err)
@@ -539,12 +546,13 @@ func TestForkRewindEmbeddingRetentionWarmupAndEvict(t *testing.T) {
 	if err := db.Create(&embs).Error; err != nil {
 		t.Fatal(err)
 	}
-	child, err := convRepo.ForkConversation(ctx, service.ForkInput{UserID: "u1", ConversationID: "src", MessageID: "new"})
+	// assistant 边界 inclusive：复制 old/new/tail 三条，覆盖旧（超保留窗）与新 embedding。
+	child, err := convRepo.ForkConversation(ctx, service.ForkInput{UserID: "u1", ConversationID: "src", MessageID: "tail"})
 	if err != nil {
 		t.Fatalf("fork: %v", err)
 	}
 	childMsgs, err := msgRepo.ListByConversation(ctx, child.ID, 10)
-	if err != nil || len(childMsgs) != 2 {
+	if err != nil || len(childMsgs) != 3 {
 		t.Fatalf("child messages = %+v err=%v", childMsgs, err)
 	}
 	oldChildID, newChildID := "", ""

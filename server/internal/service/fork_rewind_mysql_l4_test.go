@@ -250,6 +250,49 @@ func TestL4MySQL_ForkRewindCore(t *testing.T) {
 		t.Fatalf("fork copied plan rows: %d", count)
 	}
 
+	// user 边界 exclusive：fork 到同毫秒 user（b3）只复制严格早于目标的 m1,m2（不含 b3/c4），
+	// compaction through=b3 未被复制 → 跳过；profile 游标=已复制集合最后 user（m1 副本）；embedding 仅 m1。
+	userFork, err := convRepo.ForkConversation(ctx, ForkInput{UserID: userID, ConversationID: srcID, MessageID: uniq + "_b3"})
+	if err != nil {
+		t.Fatalf("fork at user boundary: %v", err)
+	}
+	fix.convIDs = append(fix.convIDs, userFork.ID)
+	if userFork.ForkedFromMsgID == nil || *userFork.ForkedFromMsgID != uniq+"_b3" {
+		t.Fatalf("user fork must record target message id: %+v", userFork)
+	}
+	copiedUser := copyMsgsForTest(t, db, userFork.ID)
+	if len(copiedUser) != 2 {
+		t.Fatalf("user-boundary copied = %d, want 2 (strictly before b3): %+v", len(copiedUser), copiedUser)
+	}
+	for i := range copiedUser {
+		fix.msgIDs = append(fix.msgIDs, copiedUser[i].ID)
+	}
+	if copiedUser[0].Content != "q1" || copiedUser[1].Content != "a1" {
+		t.Fatalf("user-boundary copy contents wrong: %+v", copiedUser)
+	}
+	var userComps []model.ConversationCompaction
+	if err := db.Where("conversation_id = ?", userFork.ID).Find(&userComps).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(userComps) != 0 {
+		t.Fatalf("compaction through excluded user target must be skipped: %+v", userComps)
+	}
+	var userEmbs []model.Embedding
+	if err := db.Where("entity_type = ? AND entity_id = ?", model.EntityTypeMessage, copiedUser[0].ID).Find(&userEmbs).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(userEmbs) != 1 {
+		t.Fatalf("user-boundary copied embeddings = %d, want 1 (m1 copy only)", len(userEmbs))
+	}
+	userState, err := stateRepo.Get(ctx, "profile_extract", "conversation", userFork.ID)
+	if err != nil || userState == nil {
+		t.Fatalf("user fork profile state missing: %+v err=%v", userState, err)
+	}
+	userCoord, err := DecodeMessageCursor(userState.Cursor)
+	if err != nil || userCoord.ID != copiedUser[0].ID || userState.Revision != 0 {
+		t.Fatalf("user fork profile cursor wrong: %q coord=%+v rev=%d err=%v", userState.Cursor, userCoord, userState.Revision, err)
+	}
+
 	// 无痕守卫：源有 fork 子会话时拒绝切无痕
 	if err := convRepo.UpdateEphemeral(ctx, srcID, true); !errors.Is(err, ErrHasForkChildren) {
 		t.Fatalf("source with fork child ephemeral want ErrHasForkChildren, got %v", err)

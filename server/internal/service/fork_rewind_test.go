@@ -621,12 +621,13 @@ func TestForkConversation_TitleAndErrors(t *testing.T) {
 	f.seedConv(model.Conversation{ID: "src-badmsgextra", UserID: "u1", Title: "坏消息", Extra: "{}"})
 	f.seedMsg(model.Message{ID: "bme", ConversationID: "src-badmsgextra", UserID: "u1", Role: "user", Content: "x", CreatedAt: base,
 		XMLContext: strPtrFR("<keep/>"), Extra: strPtrFR("{oops")})
-	c4, err := f.convRepo.ForkConversation(f.ctx, ForkInput{UserID: "u1", ConversationID: "src-badmsgextra", MessageID: "bme"})
+	f.seedMsg(model.Message{ID: "bm-a", ConversationID: "src-badmsgextra", UserID: "u1", Role: "assistant", Content: "ok", CreatedAt: base.Add(time.Second)})
+	c4, err := f.convRepo.ForkConversation(f.ctx, ForkInput{UserID: "u1", ConversationID: "src-badmsgextra", MessageID: "bm-a"})
 	if err != nil {
 		t.Fatalf("fork invalid message extra should succeed: %v", err)
 	}
 	cp := f.visibleMessages(c4.ID)
-	if len(cp) != 1 || cp[0].XMLContext == nil || *cp[0].XMLContext != "<keep/>" || cp[0].Extra == nil || *cp[0].Extra != "{oops" {
+	if len(cp) != 2 || cp[0].XMLContext == nil || *cp[0].XMLContext != "<keep/>" || cp[0].Extra == nil || *cp[0].Extra != "{oops" {
 		t.Fatalf("invalid message extra copy wrong: %+v", cp)
 	}
 }
@@ -641,6 +642,7 @@ func TestForkConversation_CompactionCopy(t *testing.T) {
 		{ID: "m3", ConversationID: "c1", UserID: "u1", Role: "user", Content: "3", CreatedAt: base.Add(2 * time.Second)},
 		{ID: "m4", ConversationID: "c1", UserID: "u1", Role: "assistant", Content: "4", CreatedAt: base.Add(3 * time.Second)},
 		{ID: "m5", ConversationID: "c1", UserID: "u1", Role: "user", Content: "5", CreatedAt: base.Add(4 * time.Second)},
+		{ID: "m6", ConversationID: "c1", UserID: "u1", Role: "assistant", Content: "6", CreatedAt: base.Add(5 * time.Second)},
 	}
 	for _, m := range msgs {
 		f.seedMsg(m)
@@ -658,17 +660,39 @@ func TestForkConversation_CompactionCopy(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	conv, err := f.convRepo.ForkConversation(f.ctx, ForkInput{UserID: "u1", ConversationID: "c1", MessageID: "m5"})
+	conv, err := f.convRepo.ForkConversation(f.ctx, ForkInput{UserID: "u1", ConversationID: "c1", MessageID: "m6"})
 	if err != nil {
 		t.Fatalf("fork: %v", err)
 	}
 	copied := f.messages(conv.ID)
-	if len(copied) != 5 {
+	if len(copied) != 6 {
 		t.Fatalf("copied count = %d", len(copied))
 	}
 	idMap := map[string]string{}
-	for i, old := range []string{"m1", "m2", "m3", "m4", "m5"} {
+	for i, old := range []string{"m1", "m2", "m3", "m4", "m5", "m6"} {
 		idMap[old] = copied[i].ID
+	}
+	// user 边界严格早于目标：fork 到 m5 只复制 m1-m4（不含 m5），compaction 重映射仍有效。
+	convUser, err := f.convRepo.ForkConversation(f.ctx, ForkInput{UserID: "u1", ConversationID: "c1", MessageID: "m5"})
+	if err != nil {
+		t.Fatalf("fork at user boundary: %v", err)
+	}
+	userCopied := f.messages(convUser.ID)
+	if len(userCopied) != 4 {
+		t.Fatalf("user-boundary fork copied count = %d, want 4", len(userCopied))
+	}
+	for i, old := range []string{"m1", "m2", "m3", "m4"} {
+		if userCopied[i].Content != msgs[i].Content {
+			t.Fatalf("user-boundary copy order wrong at %d: %+v", i, userCopied[i])
+		}
+		_ = old
+	}
+	var userComps []model.ConversationCompaction
+	if err := f.db.Where("conversation_id = ?", convUser.ID).Find(&userComps).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(userComps) != 1 || userComps[0].ThroughMsgID != userCopied[3].ID || userComps[0].KeepFromMsgID == nil || *userComps[0].KeepFromMsgID != userCopied[2].ID {
+		t.Fatalf("user-boundary compaction remap wrong: %+v", userComps)
 	}
 	var newComps []model.ConversationCompaction
 	if err := f.db.Where("conversation_id = ?", conv.ID).Find(&newComps).Error; err != nil {
@@ -1373,12 +1397,13 @@ func TestForkConversation_LegacyEmptyXMLKeepsEmptyWithoutMarker(t *testing.T) {
 	emptyXML := ""
 	f.seedMsg(model.Message{ID: "u1", ConversationID: "src", UserID: "u1", Role: "user", Content: "q", XMLContext: &emptyXML, Extra: strPtrFR("{}"), CreatedAt: base})
 	f.seedMsg(model.Message{ID: "u2", ConversationID: "src", UserID: "u1", Role: "user", Content: "q2", XMLContext: nil, Extra: nil, CreatedAt: base.Add(time.Second)})
-	conv, err := f.convRepo.ForkConversation(f.ctx, ForkInput{UserID: "u1", ConversationID: "src", MessageID: "u2"})
+	f.seedMsg(model.Message{ID: "a3", ConversationID: "src", UserID: "u1", Role: "assistant", Content: "ok", CreatedAt: base.Add(2 * time.Second)})
+	conv, err := f.convRepo.ForkConversation(f.ctx, ForkInput{UserID: "u1", ConversationID: "src", MessageID: "a3"})
 	if err != nil {
 		t.Fatalf("fork: %v", err)
 	}
 	cp := f.messages(conv.ID)
-	if len(cp) != 2 {
+	if len(cp) != 3 {
 		t.Fatalf("copied count = %d", len(cp))
 	}
 	// 原 XML 为空（空串或 NULL）：保持空、不写 marker、extra 原样
@@ -1390,5 +1415,97 @@ func TestForkConversation_LegacyEmptyXMLKeepsEmptyWithoutMarker(t *testing.T) {
 	}
 	if cp[1].XMLContext != nil || cp[1].Extra != nil {
 		t.Fatalf("nil XML/extra should stay nil: xml=%v extra=%v", cp[1].XMLContext, cp[1].Extra)
+	}
+}
+
+func TestForkConversation_UserBoundaryExclusive(t *testing.T) {
+	f := setupFR(t)
+	base := time.Date(2026, 12, 24, 19, 0, 0, 0, time.UTC)
+
+	// 用例 1：user2 边界只复制严格早于 user2 的可见消息，不含 user2/assistant2。
+	f.seedConv(model.Conversation{ID: "src", UserID: "u1", Title: "源", Extra: "{}"})
+	for _, m := range []model.Message{
+		{ID: "u1", ConversationID: "src", UserID: "u1", Role: "user", Content: "问1", CreatedAt: base},
+		{ID: "a1", ConversationID: "src", UserID: "u1", Role: "assistant", Content: "答1", CreatedAt: base.Add(time.Second)},
+		{ID: "u2", ConversationID: "src", UserID: "u1", Role: "user", Content: "问2", CreatedAt: base.Add(2 * time.Second)},
+		{ID: "a2", ConversationID: "src", UserID: "u1", Role: "assistant", Content: "答2", CreatedAt: base.Add(3 * time.Second)},
+	} {
+		f.seedMsg(m)
+	}
+	conv, err := f.convRepo.ForkConversation(f.ctx, ForkInput{UserID: "u1", ConversationID: "src", MessageID: "u2"})
+	if err != nil {
+		t.Fatalf("fork at user2: %v", err)
+	}
+	if conv.ForkedFromMsgID == nil || *conv.ForkedFromMsgID != "u2" {
+		t.Fatalf("forked_from_message_id must record target: %+v", conv)
+	}
+	cp := f.messages(conv.ID)
+	if len(cp) != 2 || cp[0].Content != "问1" || cp[1].Content != "答1" {
+		t.Fatalf("user boundary copy wrong: %+v", cp)
+	}
+	for _, m := range cp {
+		if m.ID == "u2" || m.ID == "a2" || m.Content == "问2" || m.Content == "答2" {
+			t.Fatalf("target user message or later must not be copied: %+v", m)
+		}
+	}
+	st, err := f.stateRepo.Get(f.ctx, "profile_extract", "conversation", conv.ID)
+	if err != nil || st == nil {
+		t.Fatalf("profile state missing: %+v err=%v", st, err)
+	}
+	coord, err := DecodeMessageCursor(st.Cursor)
+	if err != nil || coord.ID != cp[0].ID || !coord.Time.Equal(base) {
+		t.Fatalf("profile cursor should point to copied user1: %q coord=%+v err=%v", st.Cursor, coord, err)
+	}
+
+	// 用例 2：目标为源首条 user 且之前无任何消息 → 0 条消息空会话，profile 游标空串。
+	f.seedConv(model.Conversation{ID: "first", UserID: "u1", Title: "首条", Extra: "{}"})
+	f.seedMsg(model.Message{ID: "f-u1", ConversationID: "first", UserID: "u1", Role: "user", Content: "第一条", CreatedAt: base})
+	f.seedMsg(model.Message{ID: "f-a1", ConversationID: "first", UserID: "u1", Role: "assistant", Content: "回答", CreatedAt: base.Add(time.Second)})
+	empty, err := f.convRepo.ForkConversation(f.ctx, ForkInput{UserID: "u1", ConversationID: "first", MessageID: "f-u1"})
+	if err != nil {
+		t.Fatalf("fork first user: %v", err)
+	}
+	if got := f.messages(empty.ID); len(got) != 0 {
+		t.Fatalf("first user fork should have 0 messages, got %d: %+v", len(got), got)
+	}
+	st2, err := f.stateRepo.Get(f.ctx, "profile_extract", "conversation", empty.ID)
+	if err != nil || st2 == nil || st2.Cursor != "" || st2.Revision != 0 {
+		t.Fatalf("empty fork profile state wrong: %+v err=%v", st2, err)
+	}
+
+	// 用例 3：目标 user 之前有 system/internal 等前置可见行 → 仍复制这些行（0 条仅在之前无任何可见消息时成立）。
+	f.seedConv(model.Conversation{ID: "pre", UserID: "u1", Title: "前置", Extra: "{}"})
+	f.seedMsg(model.Message{ID: "p-sys", ConversationID: "pre", UserID: "u1", Role: "system", Content: "sys", CreatedAt: base})
+	f.seedMsg(model.Message{ID: "p-int", ConversationID: "pre", UserID: "u1", Role: "assistant", Content: "int", IsInternal: true, CreatedAt: base.Add(time.Millisecond)})
+	f.seedMsg(model.Message{ID: "p-u1", ConversationID: "pre", UserID: "u1", Role: "user", Content: "问", CreatedAt: base.Add(2 * time.Millisecond)})
+	pre, err := f.convRepo.ForkConversation(f.ctx, ForkInput{UserID: "u1", ConversationID: "pre", MessageID: "p-u1"})
+	if err != nil {
+		t.Fatalf("fork with prefix rows: %v", err)
+	}
+	preCP := f.messages(pre.ID)
+	if len(preCP) != 2 || preCP[0].Content != "sys" || preCP[1].Content != "int" {
+		t.Fatalf("prefix rows before target user must be copied: %+v", preCP)
+	}
+	st3, err := f.stateRepo.Get(f.ctx, "profile_extract", "conversation", pre.ID)
+	if err != nil || st3 == nil || st3.Cursor != "" {
+		t.Fatalf("no copied user → empty profile cursor, got %+v err=%v", st3, err)
+	}
+
+	// 用例 4：user 边界下 compaction through 指向目标 user → 跳过复制。
+	f.seedConv(model.Conversation{ID: "cp", UserID: "u1", Title: "压缩", Extra: "{}"})
+	f.seedMsg(model.Message{ID: "cp-1", ConversationID: "cp", UserID: "u1", Role: "user", Content: "1", CreatedAt: base})
+	f.seedMsg(model.Message{ID: "cp-2", ConversationID: "cp", UserID: "u1", Role: "assistant", Content: "2", CreatedAt: base.Add(time.Second)})
+	f.seedMsg(model.Message{ID: "cp-3", ConversationID: "cp", UserID: "u1", Role: "user", Content: "3", CreatedAt: base.Add(2 * time.Second)})
+	if err := f.db.Create(&model.ConversationCompaction{ID: "cp-c", ConversationID: "cp", Summary: "s", ThroughMsgID: "cp-3", TriggerMode: "manual", Model: "m", CreatedAt: base.Add(3 * time.Second)}).Error; err != nil {
+		t.Fatal(err)
+	}
+	cpConv, err := f.convRepo.ForkConversation(f.ctx, ForkInput{UserID: "u1", ConversationID: "cp", MessageID: "cp-3"})
+	if err != nil {
+		t.Fatalf("fork cp: %v", err)
+	}
+	var cpComps []model.ConversationCompaction
+	f.db.Where("conversation_id = ?", cpConv.ID).Find(&cpComps)
+	if len(cpComps) != 0 {
+		t.Fatalf("compaction through target user must be skipped: %+v", cpComps)
 	}
 }

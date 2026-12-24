@@ -98,12 +98,96 @@ export function restoreComposerStash(stash) {
   }
 }
 
+// 仅 blob: 本地预览需要 revoke；同源 /api/images/<id>/file 跳过（无害 no-op，不依赖调用方）。
+export function revokeBlobPreview(preview, revoke = URL.revokeObjectURL) {
+  if (typeof preview !== 'string' || !preview.startsWith('blob:')) return false
+  if (typeof revoke === 'function') revoke(preview)
+  return true
+}
+
 // 只有 stash 被丢弃（覆盖/卸载）时才释放图片预览 URL；分叉转移所有权时不得提前 revoke。
 export function disposeComposerStash(stash, revoke) {
   if (!stash) return
   for (const item of stash.images || []) {
-    if (item?.preview && typeof revoke === 'function') revoke(item.preview)
+    revokeBlobPreview(item?.preview, revoke)
   }
+}
+
+// Fork 种子：目标 user 消息的正文 + 已上传 image_ids（数组或 JSON 字符串；非法 JSON 记日志按空图处理）。
+export function forkSeedFromMessage(message = {}) {
+  const text = typeof message?.content === 'string'
+    ? message.content
+    : (message?.content == null ? '' : String(message.content))
+  let raw = message?.imageIds ?? message?.image_ids
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim()
+    if (!trimmed) {
+      raw = []
+    } else {
+      try {
+        raw = JSON.parse(trimmed)
+      } catch (e) {
+        console.error('Failed to parse fork seed image_ids', e)
+        raw = []
+      }
+    }
+  }
+  const seen = new Set()
+  const imageIds = []
+  if (Array.isArray(raw)) {
+    for (const value of raw) {
+      if (typeof value !== 'string') continue
+      const id = value.trim()
+      if (!id || seen.has(id)) continue
+      seen.add(id)
+      imageIds.push(id)
+    }
+  }
+  return { text, imageIds }
+}
+
+// Fork 种子图片项：复用已有 imageId（status done、同源预览 URL），不创建 blob、不入 uploadQueue。
+export function buildForkSeedDraftImages(imageIds = [], startSeq = 0) {
+  const items = []
+  const seen = new Set()
+  let seq = Number.isFinite(startSeq) ? startSeq : 0
+  for (const value of Array.isArray(imageIds) ? imageIds : []) {
+    if (typeof value !== 'string') continue
+    const imageId = value.trim()
+    if (!imageId) continue
+    const key = `image:${imageId}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    seq += 1
+    items.push({
+      id: seq,
+      key,
+      name: `${imageId}.png`,
+      preview: `/api/images/${imageId}/file`,
+      status: 'done',
+      imageId,
+      error: '',
+      notified: false
+    })
+  }
+  return items
+}
+
+// 离开当前会话去往 nextConvId 时，种子 composer 需清空（active 非空且目标不是它）。
+export function shouldClearForkSeedComposer(activeSeedConvId, nextConvId) {
+  return !!activeSeedConvId && activeSeedConvId !== nextConvId
+}
+
+// 消费目标会话的 pending 种子：只在输入为空时应用；消费一次，非空输入丢弃不覆盖。
+export function consumeForkSeed(pendingSeeds, convId, { hasInput = false, log = console.warn } = {}) {
+  if (!pendingSeeds || !convId || !pendingSeeds.has(convId)) return { seed: null, applied: false }
+  const seed = pendingSeeds.get(convId)
+  pendingSeeds.delete(convId)
+  if (hasInput) {
+    if (typeof log === 'function') log('[fork] discard seed because composer is not empty', convId)
+    return { seed: null, applied: false }
+  }
+  return { seed, applied: true }
 }
 
 // 临时/本地消息 ID（未落库、流式临时项或语音临时项）不能作为 fork/rewind 边界。

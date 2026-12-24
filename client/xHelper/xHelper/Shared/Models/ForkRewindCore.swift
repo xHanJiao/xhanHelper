@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 // Fork & Rewind 纯逻辑（与 Web `utils/forkRewind.js` 同一套文案/规则；SwiftPM 单测覆盖）。
 enum ForkRewindCore {
@@ -72,6 +73,39 @@ enum ForkRewindCore {
     static func rewindBody(messageId: String) -> [String: Any] {
         ["message_id": messageId]
     }
+
+    private static let seedLog = Logger(subsystem: "com.xhan.xhanHelper", category: "fork-seed")
+
+    /// Fork 输入框种子：目标 user 消息正文 + 已上传 imageIds（不重新上传，字节由 VM 加载新会话后异步取）。
+    /// `imageIdsJSON` 非法/解码失败记日志按空图降级，不丢正文。
+    static func draftSeed(text: String, imageIdsJSON: String?) -> ForkDraftSeed {
+        let json = imageIdsJSON?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !json.isEmpty else { return ForkDraftSeed(text: text, imageIds: []) }
+        guard let data = json.data(using: .utf8) else {
+            seedLog.error("fork seed image_ids encode failed, treat as empty")
+            return ForkDraftSeed(text: text, imageIds: [])
+        }
+        do {
+            let ids = try JSONDecoder().decode([String].self, from: data)
+            var seen = Set<String>()
+            var out: [String] = []
+            for raw in ids {
+                let id = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !id.isEmpty, seen.insert(id).inserted else { continue }
+                out.append(id)
+            }
+            return ForkDraftSeed(text: text, imageIds: out)
+        } catch {
+            seedLog.error("fork seed image_ids decode failed: \(String(describing: error))")
+            return ForkDraftSeed(text: text, imageIds: [])
+        }
+    }
+}
+
+/// Fork 输入框种子（纯逻辑不携带 DraftAttachment；图片字节在 VM 加载新会话后异步获取）。
+struct ForkDraftSeed: Equatable {
+    let text: String
+    let imageIds: [String]
 }
 
 /// POST /api/conversations/:id/rewind 响应 data。

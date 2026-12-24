@@ -320,8 +320,12 @@ func (r *ConversationRepo) ForkConversation(ctx context.Context, in ForkInput) (
 			}
 
 			var srcMsgs []model.Message
-			if err := tx.Where("conversation_id = ? AND status = ?", src.ID, model.MsgStatusNormal).
-				Where("(created_at < ? OR (created_at = ? AND id <= ?))", target.CreatedAt, target.CreatedAt, target.ID).
+			// user 边界严格早于目标（不复制目标本身）；assistant 边界保持 inclusive（仅 API 兼容）。
+			coordQuery := "conversation_id = ? AND status = ? AND (created_at < ? OR (created_at = ? AND id <= ?))"
+			if target.Role == "user" {
+				coordQuery = "conversation_id = ? AND status = ? AND (created_at < ? OR (created_at = ? AND id < ?))"
+			}
+			if err := tx.Where(coordQuery, src.ID, model.MsgStatusNormal, target.CreatedAt, target.CreatedAt, target.ID).
 				Order("created_at ASC, id ASC").
 				Find(&srcMsgs).Error; err != nil {
 				return fmt.Errorf("load source messages for fork: %w", err)

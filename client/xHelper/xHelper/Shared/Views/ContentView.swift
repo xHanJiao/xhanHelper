@@ -603,10 +603,12 @@ struct ContentView: View {
             ArtifactOpenCoordinator.shared.open(id: id, title: title)
         }
         // 分叉成功：iOS 无 tab，切当前会话到新会话并更新默认会话（源会话仍可从列表切回）。
-        // 源草稿先 flush 到源会话键下，再清空 VM 草稿，避免新分叉会话继承源输入；加载只走 defaultConversation 的 .task(id:)。
-        vm.onForkedConversation = { [weak vm, weak deviceManager] conv in
+        // 源草稿先 flush 到源会话键下，再清空 VM 草稿，避免新分叉会话继承源输入；种子按新会话 id 暂存，
+        // 等 defaultConversation 的 .task(id:) 加载成功后再消费预填输入框。
+        vm.onForkedConversation = { [weak vm, weak deviceManager] conv, seed in
             guard let vm, let deviceManager else { return }
             vm.discardDraftAfterFork()
+            vm.stagePendingForkSeed(seed, for: conv.id)
             deviceManager.defaultConversation = ConversationData(
                 agentId: conv.agentId,
                 agentName: conv.agentName,
@@ -916,14 +918,25 @@ struct ContentView: View {
                     restoredConversationOverride = nil
                     restoredConversationTitle = nil
                     if deviceManager.defaultConversation?.id != override {
-                        await chatViewModel.loadConversation(id: override, title: title)
+                        let loaded = await chatViewModel.loadConversation(id: override, title: title)
+                        if loaded {
+                            await chatViewModel.consumePendingForkSeed(for: override)
+                        } else {
+                            chatViewModel.discardPendingForkSeed(for: override)
+                        }
                         return
                     }
                 }
                 if let conv = deviceManager.defaultConversation {
                     LogBuffer.shared.debug("loading conversation \(conv.id)")
-                    await chatViewModel.loadConversation(id: conv.id, title: conv.title, mode: conv.mode)
+                    let loaded = await chatViewModel.loadConversation(id: conv.id, title: conv.title, mode: conv.mode)
+                    if loaded {
+                        await chatViewModel.consumePendingForkSeed(for: conv.id)
+                    } else {
+                        chatViewModel.discardPendingForkSeed(for: conv.id)
+                    }
                 } else {
+                    chatViewModel.discardAllPendingForkSeeds()
                     chatViewModel.isInitialLoading = false
                 }
                 await restoreUnsentDraftIfAny()

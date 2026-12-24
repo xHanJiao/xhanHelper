@@ -137,11 +137,15 @@ final class ChatTabManager: ObservableObject {
 
     /// 打开会话：缓存命中则切换恢复；未命中则新建 tab 并加载。切换时会销毁空 tab。
     /// pushHistory=true 表示用户主动切换，写入会话历史（< > 导航）；程序性切换（启动/提醒/回退驱动）传 false。
-    func openConversation(id: String, title: String, pushHistory: Bool = false, mode: String? = nil, ephemeral: Bool? = nil) async {
+    /// forkSeed：fork 新会话时在加载成功后预填新 tab 输入框（文字 + 异步取图的已上传附件）。
+    func openConversation(id: String, title: String, pushHistory: Bool = false, mode: String? = nil, ephemeral: Bool? = nil, forkSeed: ForkDraftSeed? = nil) async {
         if let existing = tabs.first(where: { $0.conversationId == id }) {
             if let ephemeral { existing.viewModel.seedEphemeral(ephemeral) }
             activate(existing)
             if pushHistory { pushHistoryEntry(id) }
+            if let forkSeed {
+                await existing.viewModel.applyForkDraftSeed(forkSeed, for: id)
+            }
             return
         }
         closeBlankTab()
@@ -171,7 +175,10 @@ final class ChatTabManager: ObservableObject {
         activate(tab)
         if pushHistory { pushHistoryEntry(id) }
         vm.seedEphemeral(ephemeral ?? false)
-        await vm.loadConversation(id: id, title: title, mode: mode)
+        let loaded = await vm.loadConversation(id: id, title: title, mode: mode)
+        if loaded, let forkSeed {
+            await vm.applyForkDraftSeed(forkSeed, for: id)
+        }
         enforceCacheLimit()
     }
 
@@ -254,13 +261,14 @@ final class ChatTabManager: ObservableObject {
         tabs.remove(at: idx)
     }
 
-    /// 分叉成功：打开新会话 tab（保留源 tab；列表刷新走通知）。
+    /// 分叉成功：打开新会话 tab（保留源 tab；列表刷新走通知），加载成功后预填输入框种子。
     private func wireForkHandler(_ vm: ChatViewModel) {
-        vm.onForkedConversation = { [weak self] conv in
+        vm.onForkedConversation = { [weak self] conv, seed in
             Task { @MainActor in
                 guard let self else { return }
                 await self.openConversation(id: conv.id, title: conv.title, pushHistory: false,
-                                            mode: conv.mode, ephemeral: conv.ephemeral == true)
+                                            mode: conv.mode, ephemeral: conv.ephemeral == true,
+                                            forkSeed: seed)
             }
         }
     }

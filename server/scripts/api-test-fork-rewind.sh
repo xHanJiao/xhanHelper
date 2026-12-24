@@ -367,6 +367,7 @@ def seed_msg(mid, cid, role, content, at, extra=None, status=1, xml=None, tc=Non
 seed_conv("A", "L3-A 源标题", extra='{"used_tool_ids":["calc"],"worker_tools":["content"]}')
 seed_msg("A-u1", "A", "user", "L3A-Q1", base, extra="{}", xml="<legacy-q1/>", req='{"req":1}', resp='{"resp":1}')
 seed_msg("A-a1", "A", "assistant", "L3A-A1", base + timedelta(seconds=1), extra='{"usage":{"prompt_tokens":777,"completion_tokens":11,"total_tokens":788}}', xml="<assistant-xml/>")
+seed_msg("A-xf", "A", "user", "L3A-QX", base + timedelta(milliseconds=1500), extra='{"envelope_v":1}', xml="<frozen-qx/>")
 seed_msg("A-u2", "A", "user", "L3A-Q2", base + timedelta(seconds=2), extra='{"envelope_v":1}', xml="<frozen-q2/>")
 seed_msg("A-a2", "A", "assistant", "L3A-A2", base + timedelta(seconds=3), tc='[{"id":"call1"}]')
 seed_msg("A-t1", "A", "tool", "tool-result", base + timedelta(seconds=4))
@@ -452,14 +453,15 @@ check("fork user2 200 且返回新会话/来源字段", st == 200 and F1 and dat
 if F1:
     con = db()
     rows = con.execute("select * from messages where conversation_id=? order by created_at asc, id asc", (F1,)).fetchall()
-    check("F1 只复制边界内 3 条可见消息且顺序正确", [r["content"] for r in rows] == ["L3A-Q1", "L3A-A1", "L3A-Q2"], str([(r["id"], r["content"]) for r in rows]))
+    check("F1 只复制严格早于 user2 目标的 3 条可见消息（不含目标）且顺序正确", [r["content"] for r in rows] == ["L3A-Q1", "L3A-A1", "L3A-QX"], str([(r["id"], r["content"]) for r in rows]))
     m = {r["content"]: r for r in rows}
     check("复制行裁掉 request_json/response_json/status=1 且新 ID 单调", all(r["request_json"] is None and r["response_json"] is None and r["status"] == 1 for r in rows) and rows[0]["id"] < rows[1]["id"] < rows[2]["id"], str([(r["id"], r["request_json"], r["response_json"], r["status"]) for r in rows]))
     q1 = m.get("L3A-Q1")
-    q2 = m.get("L3A-Q2")
+    qx = m.get("L3A-QX")
     ex1 = json.loads(q1["extra"] or "{}") if q1 else {}
     check("legacy XML 清空并写 fork_legacy_replay", q1 and q1["xml_context"] is None and ex1.get("fork_legacy_replay") is True, f"{q1['xml_context'] if q1 else None} {q1['extra'] if q1 else None}")
-    check("envelope_v>=1 保留 frozen XML", q2 and q2["xml_context"] == "<frozen-q2/>" and "fork_legacy_replay" not in json.loads(q2["extra"] or "{}"), f"{q2['xml_context'] if q2 else None} {q2['extra'] if q2 else None}")
+    check("envelope_v>=1 保留 frozen XML", qx and qx["xml_context"] == "<frozen-qx/>" and "fork_legacy_replay" not in json.loads(qx["extra"] or "{}"), f"{qx['xml_context'] if qx else None} {qx['extra'] if qx else None}")
+    check("目标 user2 未被复制且后续消息不在集合", "L3A-Q2" not in m and "L3A-A2" not in m, str(list(m.keys())))
     a1 = m.get("L3A-A1")
     check("非 user XML 置空", a1 and a1["xml_context"] is None, str(a1["xml_context"] if a1 else None))
     fextra = con.execute("select extra from conversations where id=?", (F1,)).fetchone()
@@ -467,13 +469,14 @@ if F1:
     check("会话 extra 白名单复制（无 worker_tools/ephemeral）", fex.get("used_tool_ids") == ["calc"] and "worker_tools" not in fex and "ephemeral" not in fex, str(fextra["extra"] if fextra else None))
     comps = con.execute("select * from conversation_compactions where conversation_id=?", (F1,)).fetchall()
     check("compaction 复制且 through/keep_from 重映射到新 ID", len(comps) == 1 and comps[0]["summary"] == "L3A-KEEP" and comps[0]["through_msg_id"] == q1["id"] and comps[0]["keep_from_msg_id"] == q1["id"], str([dict(c) for c in comps]))
-    map_u2 = q2["id"]
+    map_xf = qx["id"]
+    map_a1 = a1["id"]
     stt = con.execute("select cursor, revision from postprocess_states where consumer='profile_extract' and scope_type='conversation' and scope_id=?", (F1,)).fetchone()
     try:
         cur = json.loads(stt["cursor"]) if stt else {}
     except Exception:
         cur = {}
-    check("profile_extract 初始游标指向映射后的最后 user（含端点）", stt and cur.get("id") == map_u2 and stt["revision"] == 0, str(dict(stt) if stt else None))
+    check("profile_extract 初始游标指向已复制集合最后一条 user 副本（不含目标）", stt and cur.get("id") == map_xf and stt["revision"] == 0, str(dict(stt) if stt else None))
     embs = con.execute("select * from embeddings where entity_type='message' and entity_id=?", (q1["id"],)).fetchone()
     check("embedding 复制到新消息 ID 且保留向量", embs and embs["embedding"] == "[0.1,0.2]" and embs["user_id"] == uid, str(dict(embs) if embs else None))
     for table in ("conversation_plans", "conversation_summaries", "message_shares", "artifacts", "reminders"):
@@ -497,7 +500,7 @@ if F1:
     check("fork 后源会话 /usage 不受影响", st_src1 == 200 and src_usage_after == src_usage_before, f"{st_src1} before={src_usage_before} after={src_usage_after}")
     # 源会话未变
     src_cnt = con.execute("select count(*) from messages where conversation_id='A'").fetchone()[0]
-    check("源会话消息不变（8 条）", src_cnt == 8, f"count={src_cnt}")
+    check("源会话消息不变（9 条）", src_cnt == 9, f"count={src_cnt}")
     # 列表包含 forked_from_*
     st_l, lst = api("GET", "/api/conversations?limit=50", token=token)
     convs = (lst or {}).get("data", {}).get("conversations") or []
@@ -530,17 +533,17 @@ for name, cid, body, want, frag in err_cases:
     check(name, ok, f"{st} {res}")
 
 print("【3】Fork 子会话再 fork + 源 rewind 互不影响（B2/B3/B4）")
-st, res = api("POST", f"/api/conversations/{F1}/fork", {"message_id": map_u2}, token)
+st, res = api("POST", f"/api/conversations/{F1}/fork", {"message_id": map_xf}, token)
 F2 = ((res or {}).get("data") or {}).get("id")
 con = db()
 f2_cnt = con.execute("select count(*) from messages where conversation_id=?", (F2,)).fetchone()[0] if F2 else -1
-check("F1 再 fork 成功（3 条历史）", st == 200 and F2 and f2_cnt == 3, f"{st} {res} cnt={f2_cnt}")
+check("F1 再 fork 到 user 副本成功（严格早于目标 2 条历史）", st == 200 and F2 and f2_cnt == 2, f"{st} {res} cnt={f2_cnt}")
 st, res = api("POST", "/api/conversations/A/rewind", {"message_id": "A-u1"}, token)
 d = (res or {}).get("data") or {}
 check("源 A rewind 到 user1 200 且响应字段正确", st == 200 and d.get("status") == "rewound" and d.get("conversation_id") == "A" and d.get("message_id") == "A-u1", f"{st} {res}")
 if st == 200:
     vis = con.execute("select id from messages where conversation_id='A' and status=1 order by created_at asc").fetchall()
-    check("A 仅剩 u1 可见，其后 assistant/tool/user 全部 status=2", [r["id"] for r in vis] == ["A-u1"] and con.execute("select count(*) from messages where conversation_id='A' and status=2").fetchone()[0] == 7, str([dict(r) for r in vis]))
+    check("A 仅剩 u1 可见，其后 assistant/tool/user 全部 status=2", [r["id"] for r in vis] == ["A-u1"] and con.execute("select count(*) from messages where conversation_id='A' and status=2").fetchone()[0] == 8, str([dict(r) for r in vis]))
     check("A 计划清空", con.execute("select count(*) from conversation_plans where conversation_id='A'").fetchone()[0] == 0)
     comps = [r["id"] for r in con.execute("select id from conversation_compactions where conversation_id='A' order by id").fetchall()]
     check("越界 compaction 删除/边界内保留", comps == ["A-cp-keep"], str(comps))
@@ -552,7 +555,7 @@ if st == 200:
     check("rewind 确保 profile_extract 游标行且 revision=1", stt and stt["revision"] == 1 and "A-u1" in (stt["cursor"] or ""), str(dict(stt) if stt else None))
     f1_rows = con.execute("select content from messages where conversation_id=? order by created_at asc, id asc", (F1,)).fetchall()
     f2_rows = con.execute("select content from messages where conversation_id=? order by created_at asc, id asc", (F2,)).fetchall() if F2 else []
-    check("A rewind 不影响 F1/F2 内容与顺序", [r["content"] for r in f1_rows] == ["L3A-Q1", "L3A-A1", "L3A-Q2"] and [r["content"] for r in f2_rows] == ["L3A-Q1", "L3A-A1", "L3A-Q2"], f"F1={[r['content'] for r in f1_rows]} F2={[r['content'] for r in f2_rows]}")
+    check("A rewind 不影响 F1/F2 内容与顺序", [r["content"] for r in f1_rows] == ["L3A-Q1", "L3A-A1", "L3A-QX"] and [r["content"] for r in f2_rows] == ["L3A-Q1", "L3A-A1"], f"F1={[r['content'] for r in f1_rows]} F2={[r['content'] for r in f2_rows]}")
     # 重复 rewind 幂等（消息/计划/compaction 不变，revision 每次 +1）
     st2, res2 = api("POST", "/api/conversations/A/rewind", {"message_id": "A-u1"}, token)
     stt2 = con.execute("select cursor, revision from postprocess_states where consumer='profile_extract' and scope_type='conversation' and scope_id='A'").fetchone()

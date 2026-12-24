@@ -131,11 +131,13 @@ def _choose_menu_item(native: NativeDriver, item: str) -> None:
 
 @pytest.mark.intrusive("右键菜单 + 确认框")
 def test_fork_rewind_message_menu(native, bridge, auth, api):
-    """用户消息右键有分叉/回退且顺序正确；非 user 无两项；回退确认取消不变、确认后旧尾部隐藏。"""
+    """用户消息右键有分叉/回退且顺序正确；非 user 无两项；回退确认取消不变、确认后旧尾部隐藏；
+    fork 到 user 消息后新 tab 打开且历史不含目标 user 消息、输入框预填目标文字。"""
     native.resize(1379, 870)
     fixture = _seed(auth, bridge)
     cid = fixture["id"]
     ids = fixture["message_ids"]
+    fork_cid = None
     try:
         _switch_to(native, bridge, cid)
         native.wait_native(f"message.row.{ids['user1']}", timeout=20)
@@ -239,9 +241,36 @@ def test_fork_rewind_message_menu(native, bridge, auth, api):
             assert row and int(row[0]) == 2, f"tool 行未隐藏：{dict(row) if row else None}"
         finally:
             conn.close()
+
+        # 5) fork 到 user1（rewind 后当前仅剩的 user 消息）：新 tab 打开、历史不含目标 user 消息、
+        #    输入框预填目标文字（目标消息 exclusive；异步图片字节构造不在 UI 队列断言范围）。
+        with native.focus():
+            native.activate()
+            native.right_click_native(f"message.row.{ids['user1']}")
+            _wait_user_menu(native)
+            _choose_menu_item(native, "从此消息分叉")
+        wait_for(
+            lambda: _chat(bridge).get("conversation_id") not in ("", cid),
+            timeout=20,
+            message="fork 后没有切到新会话 tab",
+        )
+        fork_cid = _chat(bridge).get("conversation_id")
+        assert fork_cid and fork_cid != cid, f"fork 新会话 id 异常：{fork_cid!r}"
+        wait_for(
+            lambda: _chat(bridge).get("draft_text") == fixture["texts"]["user1"],
+            timeout=15,
+            message=f"fork 新会话输入框未预填目标 user1 文本（实际 {_chat(bridge).get('draft_text')!r}）",
+        )
+        assert api.messages(fork_cid) == [], f"fork 新会话历史不应包含目标 user 消息：{api.messages(fork_cid)}"
+        _wait_gone(native, f"message.row.{ids['user1']}")
+        # 源会话在另一个 tab 保留目标消息（切回确认服务端仍只有 1 条）。
+        assert [m["id"] for m in api.messages(cid)] == [ids["user1"]], "fork 不应修改源会话"
+        _switch_to(native, bridge, cid)
     finally:
+        if fork_cid:
+            _cleanup(fork_cid)
         _cleanup(cid)
         try:
             bridge.refresh_conversations()
-        except Exception as exc:  # noqa: BLE001 — 清理后的列表刷新失败不掩盖原失败
+        except Exception as exc:  # noqa: BLE001 — 清理后的刷新失败不掩盖原失败
             print(f"warning: 清理后刷新会话列表失败：{exc}")

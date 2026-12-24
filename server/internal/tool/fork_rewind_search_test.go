@@ -105,10 +105,11 @@ func TestForkRewindSearch_UnifiedAndMessageSearch(t *testing.T) {
 	if err := db.Where("conversation_id = ?", child.ID).Order("created_at ASC, id ASC").Find(&childMsgs).Error; err != nil {
 		t.Fatal(err)
 	}
-	if len(childMsgs) != 3 {
-		t.Fatalf("child messages = %d, want 3", len(childMsgs))
+	// user2 边界严格早于目标：子会话只复制 src-u1 + src-a1（不含目标 src-u2 / 其后 src-a2）。
+	if len(childMsgs) != 2 || childMsgs[0].Role != "user" || childMsgs[1].Role != "assistant" {
+		t.Fatalf("child messages = %d, want 2 (u1+a1): %+v", len(childMsgs), childMsgs)
 	}
-	childU1, childU2 := "", ""
+	childU1 := ""
 	for _, m := range childMsgs {
 		if m.Role != "user" {
 			continue
@@ -116,11 +117,11 @@ func TestForkRewindSearch_UnifiedAndMessageSearch(t *testing.T) {
 		if strings.Contains(m.Content, "FORKKEY") {
 			childU1 = m.ID
 		} else if strings.Contains(m.Content, "SECONDKEY") {
-			childU2 = m.ID
+			t.Fatalf("target user2 must not be copied: %+v", m)
 		}
 	}
-	if childU1 == "" || childU2 == "" {
-		t.Fatalf("child user ids missing: %+v", childMsgs)
+	if childU1 == "" {
+		t.Fatalf("child copied user1 id missing: %+v", childMsgs)
 	}
 
 	vs := newForkRewindSearchVS()
@@ -197,48 +198,61 @@ func TestForkRewindSearch_UnifiedAndMessageSearch(t *testing.T) {
 		return m
 	}
 
-	// fork 后：keyword/semantic 都能在源与子会话各命中（unified_search history 没有 conversation_id 过滤）。
+	// fork 后：keyword FORKKEY 源 + 子各 1（子命中复制副本 childU1）；SECONDKEY 只命中源 1（子不含目标）。
 	kw := unifiedKeyword("FORKKEY")
 	if len(kw) != 2 || conversations(kw)["src"] != 1 || conversations(kw)[child.ID] != 1 {
 		t.Fatalf("keyword fork hits = %+v, want one each in src/child", kw)
 	}
+	kwTarget := unifiedKeyword("SECONDKEY")
+	if len(kwTarget) != 1 || kwTarget[0].ConversationID != "src" || kwTarget[0].ID != "src-u2" {
+		t.Fatalf("keyword target hits = %+v, want source src-u2 only", kwTarget)
+	}
+	// semantic：源 2（src-u1/src-u2）+ 子副本 1（childU1）= 3；不含目标副本。
 	sem := unifiedSemantic("苹果")
 	semIDs := map[string]bool{}
 	for _, it := range sem {
 		semIDs[it.ID] = true
 	}
-	if len(sem) != 4 || !semIDs["src-u1"] || !semIDs["src-u2"] || !semIDs[childU1] || !semIDs[childU2] {
-		t.Fatalf("semantic fork hits = %+v, want src and child copied IDs", sem)
+	if len(sem) != 3 || !semIDs["src-u1"] || !semIDs["src-u2"] || !semIDs[childU1] {
+		t.Fatalf("semantic fork hits = %+v, want src 2 + childU1", sem)
+	}
+	for _, it := range sem {
+		if it.ConversationID == child.ID && it.ID != childU1 {
+			t.Fatalf("child semantic hit should only be childU1: %+v", it)
+		}
 	}
 	noConv := messageSearchByTime("")
-	if len(noConv) != 4 || msgConversations(noConv)["src"] != 2 || msgConversations(noConv)[child.ID] != 2 {
-		t.Fatalf("message_search without conversation_id = %+v, want both conversations", noConv)
+	if len(noConv) != 3 || msgConversations(noConv)["src"] != 2 || msgConversations(noConv)[child.ID] != 1 {
+		t.Fatalf("message_search without conversation_id = %+v, want src 2 + child 1", noConv)
 	}
 	onlyChild := messageSearchByTime(child.ID)
-	if len(onlyChild) != 2 || msgConversations(onlyChild)[child.ID] != 2 {
-		t.Fatalf("message_search with conversation_id = %+v, want only child", onlyChild)
+	if len(onlyChild) != 1 || onlyChild[0].ID != childU1 || msgConversations(onlyChild)[child.ID] != 1 {
+		t.Fatalf("message_search with conversation_id = %+v, want only childU1=%s", onlyChild, childU1)
 	}
 
-	// 子会话 rewind 到 childU1：childU2 隐藏，搜索不再返回；源不受影响。
+	// 子会话 rewind 到 childU1：复制来的 assistant 隐藏，搜索不再返回隐藏消息；源不受影响。
 	if err := convRepo.RewindConversation(ctx, service.RewindInput{UserID: "u1", ConversationID: child.ID, MessageID: childU1}); err != nil {
 		t.Fatalf("rewind child: %v", err)
 	}
-	kwAfter := unifiedKeyword("SECONDKEY")
-	if len(kwAfter) != 1 || kwAfter[0].ConversationID != "src" {
-		t.Fatalf("keyword after child rewind = %+v, want source only", kwAfter)
+	childAfter, err := msgRepo.ListByConversation(ctx, child.ID, 10)
+	if err != nil || len(childAfter) != 1 || childAfter[0].ID != childU1 {
+		t.Fatalf("child visible after rewind = %+v err=%v, want childU1 only", childAfter, err)
+	}
+	kwAfter := unifiedKeyword("FORKKEY")
+	if len(kwAfter) != 2 || conversations(kwAfter)["src"] != 1 || conversations(kwAfter)[child.ID] != 1 {
+		t.Fatalf("keyword FORKKEY after child rewind = %+v, want src + childU1", kwAfter)
+	}
+	kwTargetAfter := unifiedKeyword("SECONDKEY")
+	if len(kwTargetAfter) != 1 || kwTargetAfter[0].ConversationID != "src" {
+		t.Fatalf("keyword SECONDKEY after child rewind = %+v, want source only", kwTargetAfter)
 	}
 	semAfter := unifiedSemantic("苹果")
 	semAfterIDs := map[string]bool{}
 	for _, it := range semAfter {
 		semAfterIDs[it.ID] = true
 	}
-	if len(semAfter) != 3 || !semAfterIDs["src-u1"] || !semAfterIDs["src-u2"] || !semAfterIDs[childU1] || semAfterIDs[childU2] {
-		t.Fatalf("semantic after child rewind = %+v, want src + childU1 only", semAfter)
-	}
-	for _, it := range semAfter {
-		if it.ID == childU2 {
-			t.Fatalf("hidden child message returned by semantic search: %+v", it)
-		}
+	if len(semAfter) != 3 || !semAfterIDs["src-u1"] || !semAfterIDs["src-u2"] || !semAfterIDs[childU1] {
+		t.Fatalf("semantic after child rewind = %+v, want src 2 + childU1", semAfter)
 	}
 	noConvAfter := messageSearchByTime("")
 	if len(noConvAfter) != 3 {

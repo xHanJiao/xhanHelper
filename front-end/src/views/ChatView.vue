@@ -100,12 +100,17 @@ import {
   REWIND_CONFIRM_TITLE,
   TOAST_FORK_OK,
   TOAST_REWIND_OK,
+  buildForkSeedDraftImages,
+  consumeForkSeed,
   createComposerStash,
   chatPath,
   disposeComposerStash,
+  forkSeedFromMessage,
   forkTitle,
   isRealMessageId,
-  restoreComposerStash
+  restoreComposerStash,
+  revokeBlobPreview,
+  shouldClearForkSeedComposer
 } from '@/utils/forkRewind'
 import { useAuthStore } from '@/stores/auth'
 import { bootReady } from '@/boot'
@@ -380,6 +385,9 @@ onMounted(() => {
 })
 
 const inputValue = ref('')
+// Fork 种子按新会话 id 暂存（首次加载消费一次）；activeForkSeedConvId 跟踪当前输入归属的种子会话。
+const pendingForkSeed = new Map()
+const activeForkSeedConvId = ref(null)
 const composerRef = ref(null)
 // 拼音/日文等输入法的「组合输入中」标记：组合期间不量高度、不动消息列表滚动（见 docs/bugs/073）
 const inputComposing = ref(false)
@@ -888,6 +896,11 @@ watch(() => route.params.id, async (newId) => {
   coldStartPending = false
   const seq = ++routeSeq
 
+  // 离开种子归属会话（去其它会话 / 落到无 id）时清空种子输入，避免泄漏到下一个会话。
+  if (shouldClearForkSeedComposer(activeForkSeedConvId.value, newId)) {
+    clearForkSeedComposer()
+  }
+
   // --- 离开旧会话时，取消正在进行的 SSE 流 ---
   // 避免旧会话的流式响应继续污染新会话的消息列表。
   // 判据是「目标会话 != 当前会话」，不能看 isStreaming：
@@ -919,6 +932,7 @@ watch(() => route.params.id, async (newId) => {
     await loadHistory(newId)
     if (seq !== routeSeq) return
     restoreStashedComposer(newId)
+    applyForkSeedIfAny(newId)
 
     // ② 等 DOM 渲染完新消息后，把滚动条直接定位到底部（最新消息处）
     stickToBottom = true
@@ -1092,6 +1106,7 @@ function collectOutgoing() {
 
 function clearComposer() {
   inputValue.value = ''
+  activeForkSeedConvId.value = null
   // 预览 URL 在这里回收：消息里的图改走鉴权接口读，不依赖本地 objectURL
   clearDrafts()
 }
@@ -1182,6 +1197,28 @@ const rewindTarget = ref(null)
 const rewindOpenConvId = ref(null)
 // 分叉离开源会话时暂存源会话未发内容；回到源会话时恢复（新会话保持空输入）。
 const stashedComposer = new Map()
+function clearForkSeedComposer() {
+  inputValue.value = ''
+  clearDrafts()
+  activeForkSeedConvId.value = null
+}
+
+function applyForkSeedIfAny(convId) {
+  if (chat.conversationId !== convId) return
+  const hasInput = !!inputValue.value || draftImages.value.length > 0
+  const { seed, applied } = consumeForkSeed(pendingForkSeed, convId, { hasInput })
+  if (!applied || !seed) {
+    if (activeForkSeedConvId.value === convId) activeForkSeedConvId.value = null
+    return
+  }
+  inputValue.value = seed.text
+  const images = buildForkSeedDraftImages(seed.imageIds, draftSeq)
+  if (images.length) {
+    draftSeq = Math.max(draftSeq, ...images.map(i => i.id))
+    draftImages.value = images
+  }
+  activeForkSeedConvId.value = convId
+}
 
 function releaseStashedComposer(convId) {
   const st = stashedComposer.get(convId)
@@ -1201,6 +1238,7 @@ function restoreStashedComposer(convId) {
   // 只在当前输入为空时恢复，避免覆盖用户切回前刚输入的内容。
   if (inputValue.value || draftImages.value.length) return
   stashedComposer.delete(convId)
+  activeForkSeedConvId.value = null
   inputValue.value = st.text
   draftImages.value = st.images
   if (st.pendingSends.length) {
@@ -1221,6 +1259,8 @@ async function handleForkMessage(message) {
   const conv = convs.list.find(c => c.id === convId)
   if (conv?.ephemeral || chat.isEphemeral) return
   const title = conv?.title ? forkTitle(conv.title) : undefined
+  // 目标 user 消息不进新会话历史：await 前捕获文字与已上传 imageIds 作为输入框种子。
+  const seed = forkSeedFromMessage(message)
   // await 前快照源会话输入，避免在途切到其它会话后误清/误存当前输入。
   const stash = createComposerStash({
     text: inputValue.value,
@@ -1241,6 +1281,8 @@ async function handleForkMessage(message) {
       draftImages.value = []
       chat.clearPendingSends()
     }
+    pendingForkSeed.set(newConv.id, seed)
+    activeForkSeedConvId.value = newConv.id
     nMessage.success(TOAST_FORK_OK)
     await router.push(chatPath(newConv.id))
   } catch (e) {
@@ -1711,12 +1753,12 @@ function retryDraft(item) {
 }
 
 function removeDraft(item) {
-  URL.revokeObjectURL(item.preview)
+  revokeBlobPreview(item.preview)
   draftImages.value = draftImages.value.filter(d => d.id !== item.id)
 }
 
 function clearDrafts() {
-  for (const item of draftImages.value) URL.revokeObjectURL(item.preview)
+  for (const item of draftImages.value) revokeBlobPreview(item.preview)
   draftImages.value = []
   uploadQueue.length = 0
 }

@@ -306,8 +306,8 @@ class ChatViewModel: ObservableObject {
 
     /// 新建会话成功（空 tab 转正）时回调：(conversationId, title)
     var onConversationCreated: ((String, String?) -> Void)?
-    /// 分叉成功回调：由 ChatTabManager（macOS 新 tab）或 ContentView（iOS 切当前会话）接线。
-    var onForkedConversation: ((Conversation) -> Void)?
+    /// 分叉成功回调（带目标 user 消息的输入框种子）：由 ChatTabManager（macOS 新 tab）或 ContentView（iOS 切当前会话）接线。
+    var onForkedConversation: ((Conversation, ForkDraftSeed) -> Void)?
     /// 消息菜单的 fork/rewind 动作进行中（防重复提交；菜单项禁用）。
     @Published var isMessageActionBusy = false
 
@@ -922,6 +922,10 @@ class ChatViewModel: ObservableObject {
     private var draftAutosave: AnyCancellable?
     /// 分叉切会话时程序化清空草稿：吞掉这次空串落盘（按源会话 key 匹配），避免覆盖刚 flush 的源草稿。
     private var suppressDraftSaveFor: String?
+    /// 当前 composer 归属的 fork 种子会话（iOS 切离时先 flush 文字再清空，复位归属）。
+    private var forkSeedOwnedConversationId: String?
+    /// iOS fork 后暂存的待消费种子（按新会话 id；loadConversation 成功后应用一次）。
+    private var pendingForkSeeds: [String: ForkDraftSeed] = [:]
 
     init(apiClient: APIClient) {
         self.apiClient = apiClient
@@ -981,6 +985,7 @@ class ChatViewModel: ObservableObject {
         let sourceKey = draftKey
         flushDraft()
         suppressDraftSaveFor = sourceKey
+        forkSeedOwnedConversationId = nil
         draftText = ""
         draftAttachments = []
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
@@ -990,24 +995,126 @@ class ChatViewModel: ObservableObject {
         }
     }
 
+    // MARK: Fork 种子（输入框预填）
+
+    /// iOS fork 成功后按新会话 id 暂存种子，等 `.task(id:)` 加载成功后再消费。
+    func stagePendingForkSeed(_ seed: ForkDraftSeed, for conversationId: String) {
+        pendingForkSeeds[conversationId] = seed
+    }
+
+    func discardPendingForkSeed(for conversationId: String) {
+        pendingForkSeeds.removeValue(forKey: conversationId)
+    }
+
+    func discardAllPendingForkSeeds() {
+        pendingForkSeeds.removeAll()
+    }
+
+    private func discardPendingForkSeeds(except conversationId: String) {
+        for key in Array(pendingForkSeeds.keys) where key != conversationId {
+            pendingForkSeeds.removeValue(forKey: key)
+            LogBuffer.shared.info("ChatViewModel: discard fork seed for switched conversation cid=\(key)")
+        }
+    }
+
+    /// 消费 iOS pending 种子：仅当前会话匹配且 composer 为空时应用；失败/切走/非空丢弃不重试。
+    func consumePendingForkSeed(for conversationId: String) async {
+        guard let seed = pendingForkSeeds.removeValue(forKey: conversationId) else { return }
+        guard self.conversationId == conversationId else {
+            LogBuffer.shared.info("ChatViewModel.consumePendingForkSeed: discarded (switched cid=\(conversationId))")
+            return
+        }
+        await applyForkDraftSeed(seed, for: conversationId)
+    }
+
+    /// 应用 fork 种子：文字写入 `draftText`（新会话 id 落盘），图片异步取字节构造 `.uploaded` 附件。
+    /// 失败逐条记日志跳过；空文本且所有图片失败轻 toast；不静默吞错。
+    func applyForkDraftSeed(_ seed: ForkDraftSeed, for conversationId: String) async {
+        guard self.conversationId == conversationId else {
+            LogBuffer.shared.info("ChatViewModel.applyForkDraftSeed: discarded (switched cid=\(conversationId))")
+            return
+        }
+        guard draftText.isEmpty, draftAttachments.isEmpty else {
+            LogBuffer.shared.info("ChatViewModel.applyForkDraftSeed: skipped (composer not empty cid=\(conversationId))")
+            return
+        }
+        forkSeedOwnedConversationId = conversationId
+        if !seed.text.isEmpty {
+            draftText = seed.text
+            if !DraftAutosaveStore.save(seed.text, for: draftKey) {
+                LogBuffer.shared.warning("DraftAutosaveStore: fork 种子文字超长未保存 key=\(draftKey)")
+            }
+        }
+        guard !seed.imageIds.isEmpty else { return }
+        var loadedCount = 0
+        for imageId in seed.imageIds {
+            guard self.conversationId == conversationId, forkSeedOwnedConversationId == conversationId else {
+                LogBuffer.shared.info("ChatViewModel.applyForkDraftSeed: stop image load after switch cid=\(conversationId)")
+                return
+            }
+            do {
+                let data = try await apiClient.fetchImageData(id: imageId)
+                guard self.conversationId == conversationId, forkSeedOwnedConversationId == conversationId else {
+                    LogBuffer.shared.info("ChatViewModel.applyForkDraftSeed: drop fetched image after switch imageId=\(imageId)")
+                    return
+                }
+                guard let image = PlatformImage(data: data) else {
+                    LogBuffer.shared.warning("ChatViewModel.applyForkDraftSeed: image decode failed imageId=\(imageId)")
+                    continue
+                }
+                guard !draftAttachments.contains(where: { $0.imageId == imageId }) else { continue }
+                draftAttachments.append(DraftAttachment(
+                    data: data, image: image, filename: "\(imageId).png",
+                    imageId: imageId, uploadState: .uploaded))
+                AttachmentImageLoader.shared.seed(id: imageId, image: image)
+                loadedCount += 1
+            } catch {
+                LogBuffer.shared.warning("ChatViewModel.applyForkDraftSeed: fetch image failed imageId=\(imageId): \(error)")
+            }
+        }
+        if seed.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, loadedCount == 0 {
+            ToastCenter.shared.show("分叉消息的图片未能加载")
+        }
+    }
+
     // MARK: Load
 
     /// 加载会话。mode 从会话数据带入（服务端权威）；思考态/子任务面板等临时 UI 状态仅"切换会话"时重置，
     /// 同一会话刷新（scene 激活/重试/手动刷新）传 preserveTransientState=true 保持。
-    func loadConversation(id: String, title: String, mode: String? = nil, preserveTransientState: Bool = false) async {
+    @discardableResult
+    func loadConversation(id: String, title: String, mode: String? = nil, preserveTransientState: Bool = false) async -> Bool {
         // 准备期/流式期不接受重载：晚回来的历史会把乐观气泡冲掉。
         guard !isTurnActive else {
             LogBuffer.shared.warning("ChatViewModel.loadConversation skipped: turn active (cid=\(id))")
-            return
+            return false
         }
         // 在途加载代次：即使发送发生在请求之后，晚到的结果也必须丢弃。
         loadGeneration &+= 1
         let generation = loadGeneration
         sseClient.disconnect()
         isStreaming = false
+        discardPendingForkSeeds(except: id)
         // 切会话 = 清排队（与网页端一致），避免把上一个会话的待发消息发进新会话；
         // 同会话重试/刷新不清，排队消息还能继续。
         if conversationId != id {
+            // iOS 切离 fork 种子会话：先把种子文字 flush 到该会话 key，再清内存并复位归属，
+            // 避免空串防抖覆盖或种子泄漏进源会话。
+            let previousId = conversationId ?? ""
+            if forkSeedOwnedConversationId == previousId, !previousId.isEmpty {
+                let leavingKey = draftKey
+                flushDraft()
+                if !draftText.isEmpty {
+                    suppressDraftSaveFor = leavingKey
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+                        if self?.suppressDraftSaveFor == leavingKey {
+                            self?.suppressDraftSaveFor = nil
+                        }
+                    }
+                }
+                draftText = ""
+                draftAttachments = []
+                forkSeedOwnedConversationId = nil
+            }
             clearPendingQueue()
         }
         conversationId = id
@@ -1056,7 +1163,7 @@ class ChatViewModel: ObservableObject {
             let result = try await apiClient.getMessagesCursor(conversationId: id)
             guard generation == loadGeneration, conversationId == id else {
                 LogBuffer.shared.info("ChatViewModel.loadConversation: discard stale result (cid=\(id))")
-                return
+                return false
             }
             messages = result.messages.flatMap { $0.withoutToolCalls() }
             if oldLastId != nil, oldLastId != messages.last?.id {
@@ -1077,11 +1184,14 @@ class ChatViewModel: ObservableObject {
             // 会话不存在（如无痕会话已销毁）→ 通知上层关闭 tab，不再显示"加载失败"
             if (error as NSError).code == 404 {
                 onConversationGone?(id)
-                return
+                return false
             }
             errorMessage = "加载消息失败"
+            await refreshUsage()
+            return false
         }
         await refreshUsage()
+        return true
     }
 
     // MARK: - Fork / Rewind（消息菜单动作）
@@ -1093,6 +1203,8 @@ class ChatViewModel: ObservableObject {
               ForkRewindCore.isRealMessageID(message.id) else { return }
         isMessageActionBusy = true
         defer { isMessageActionBusy = false }
+        // 目标 user 消息不进新会话历史：捕获文字 + 已上传 imageIds 作为输入框种子。
+        let seed = ForkRewindCore.draftSeed(text: message.content, imageIdsJSON: message.imageIdsJSON)
         do {
             let conv = try await apiClient.forkConversation(
                 conversationId: cid,
@@ -1101,7 +1213,7 @@ class ChatViewModel: ObservableObject {
             )
             NotificationCenter.default.post(name: .conversationListNeedsRefresh, object: nil)
             ToastCenter.shared.show(ForkRewindCore.toastForkOK)
-            onForkedConversation?(conv)
+            onForkedConversation?(conv, seed)
         } catch {
             LogBuffer.shared.error("ChatViewModel.forkFromMessage: \(error)")
             ToastCenter.shared.show(ToastCenter.friendlyErrorText(error, action: "分叉"))
@@ -1193,6 +1305,8 @@ class ChatViewModel: ObservableObject {
     /// 使 SSE 携带 conversation_id="" 由后端创建非默认新会话）
     func resetForNewChat() {
         stopStreaming()
+        forkSeedOwnedConversationId = nil
+        discardAllPendingForkSeeds()
         // 新对话是全新上下文：在途上传/准备任务一律取消。
         activeTurnTask?.cancel()
         activeTurnTask = nil
@@ -1279,6 +1393,7 @@ class ChatViewModel: ObservableObject {
         #endif
         // 立刻删掉落盘草稿：空白 tab 发完首条后 conversationId 很快变成新会话 id，
         // 等防抖任务（0.4s）再删就会删错 key，把已发内容留成下一条草稿。
+        forkSeedOwnedConversationId = nil
         DraftAutosaveStore.remove(for: draftKey)
         draftText = ""
         draftAttachments = []

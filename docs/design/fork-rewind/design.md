@@ -6,15 +6,15 @@
 
 给会话增加两个能力：
 
-- **Fork**：从会话 A 的某条可见消息 M 分叉出新会话 A1，A1 的历史 = A 在 M 及之前的完整可见消息；A1 独立继续聊。
+- **Fork**：从会话 A 的某条可见边界消息 M 分叉出新会话 A1。**目标为 user 消息（客户端唯一入口）**：A1 的历史 = A 在 M **之前**的完整可见消息（严格早于 M，M 不复制；若 M 之前没有任何可见消息则为空历史），M 的文字与图片附件由客户端预填到 A1 输入框、编辑后再发送；**目标为 assistant 消息（仅 API 兼容路径，UI 不暴露）**：A1 的历史 = A 在 M 及之前的完整可见消息。A1 独立继续聊。
 - **Rewind**：把会话 A 退回（截断）到某条可见消息 R，R 之后的消息在 A 中不再可见；A 可从 R 继续聊出新分支。
 
 已拍板的核心决策（2026-12-24 讨论结果）：
 
-1. **采用方案 A：复制完整历史 + 裁掉调试大列**。Fork 在事务内把边界内可见消息行复制到新会话（新消息 ID），不共享消息行、不建关系表、不做启动回填、不维护双读模式。
+1. **采用方案 A：复制完整历史 + 裁掉调试大列**。Fork 在事务内把边界内可见消息行复制到新会话（新消息 ID），不共享消息行、不建关系表、不做启动回填、不维护双读模式。复制边界按目标角色：user 边界严格早于 M（不含 M；M 之前无可见消息时可为 0 条），assistant 边界 `<= M`（inclusive，仅 API 兼容）。
 2. **A fork 出 A1 后，A rewind 到比 fork 点更早的位置，A1 不受任何影响**；反之 A1 的任何操作也不影响 A。每条消息永远只属于一个会话。
 3. **禁止从无痕会话 fork**。并且**被 fork 过的会话（存在 `forked_from_conv_id = 源` 的直接子会话）禁止切换为无痕**：子会话复制出的消息仍引用源会话的 `artifacts`（HTML 产物）与 `raw_contents`（工具原文），阻止源无痕销毁即可保住这些引用；源会话仍可正常归档（软删，不删附属数据）。
-4. **Fork 时源会话尚未被空闲后处理消费的存量消息归源游标负责**；A1 的 `profile_extract` 游标初始化在分叉点（用复制后的新消息 ID），不重抽历史画像。
+4. **Fork 时源会话尚未被空闲后处理消费的存量消息归源游标负责**；A1 的 `profile_extract` 游标初始化在已复制集合的最后一条 user 消息（用复制后的新消息 ID；user 边界不含 M；无已复制 user 时为空串），不重抽历史画像。
 5. 用户级派生资产（画像事实、事件、记忆、账单、文档、笔记、图片资产、费用记录）不复制、不随 rewind 回滚；compaction 检查点只复制最新合法的一条并做消息 ID 重映射。
 6. Rewind 只影响当前会话：尾部消息置 `status=2`（沿用现有软删语义，不物理删）、删除越界 compaction、回退 `profile_extract` 游标、清空当前会话计划（`conversation_plans`）；不删费用/产物/原文/用户级数据。
 
@@ -86,12 +86,17 @@ Revision int64 `gorm:"not null;default:0"`
 - `title` 可选：`strings.TrimSpace(title)` 为空则沿用源标题；非空时按 rune 数不得 >200（`varchar(200)` 上限），超限返回 400。
 - 源会话无运行中的 chat（共享活动登记见 §4.8，在 opLock 内检查）；获取会话 opLock。
 
+**边界包含规则（2026-12-24 变更）**：
+- `M.role == "user"`（客户端消息菜单只在 user 消息上提供 `从此消息分叉`）：A1 只复制严格早于 M 的可见消息，**M 本身不复制**。仅当源会话没有任何严格早于 M 的可见消息时（例如 M 是源会话第一条消息/第一条 user 且之前无 system/internal 等前置可见行），A1 复制集合为空（0 条消息）。M 的文字与 `image_ids` 由客户端放进 A1 输入框（不落库、不重传图片，详见 `frontend-client.md`）；`fork` 响应不新增消息载荷字段。
+- `M.role == "assistant"`（仅 API 兼容，UI 不提供入口）：保持原 inclusive 语义，复制坐标 `<= M` 的可见消息（含 M 本身）。
+- `forked_from_msg_id` 始终记录 M 的源消息 ID（即使 user 边界下 M 不复制）；标题语义不变。
+
 事务（锁源会话行 FOR UPDATE；顺序见 §4.8）：
 
 1. 锁内复查上述条件（重读源会话 extra/状态）。
 2. 创建新会话：新 UUID、`user_id` 同源、`title = trim(title) 非空 ? trim(title) : 源 title`、`mode = NormalizeConvMode(源 mode)`（旧 `strict` 归一 `plan`）、`agent_id` 复制源、`is_default=false`、`pinned_at=NULL`、`parent_id=NULL`、`forked_from_conv_id=源ID`、`forked_from_msg_id=边界消息ID`；`extra` 白名单复制 `used_tool_ids` / `event_focus`，不复制 `ephemeral`（强制 false）、`subagent_*`/`worker_*`/`tool_exposure`/`sub_agent_result`/`worker_budget`。
 3. **复制消息（新 ID、裁调试列）**：
-   - 选出源会话 `status=1` 且坐标 `<= 边界` 的全部消息，按 `(created_at ASC, id ASC)` 原全序排序（包含 `is_internal`、`tool`、`system`、`assistant` 行，保持展示/上下文的完整工具结果配对）。不复制 `status=2/3` 的消息。
+   - 选出源会话 `status=1` 且满足边界包含规则的全部消息：user 边界按严格早于 M（`created_at < M.created_at OR (created_at = M.created_at AND id < M.id)`），assistant 边界按 `<= M`（`created_at < M.created_at OR (created_at = M.created_at AND id <= M.id)`；ID 为原有排序坐标，遵守 `(created_at, id)` 比较）。按 `(created_at ASC, id ASC)` 原全序排序（包含 `is_internal`、`tool`、`system`、`assistant` 行，保持展示/上下文的完整工具结果配对）。不复制 `status=2/3` 的消息。user 边界仅当源会话无任何严格早于 M 的可见消息时复制集合为空（0 条消息；如 M 是源首条消息/首条 user 且无前置 system/internal 行）。
    - 复制列：`user_id, role, content, original_content, reasoning_content, encrypted_content, tool_calls_json, tool_call_id, memory_ids, image_ids, extra, artifacts_json, image_cards_json, is_internal, is_sub_agent, created_at`、`conversation_id=新ID`、`status=1`、`id=新消息ID`；**置空** `request_json / response_json`。
    - **`xml_context` 的处理（评审修正，不能一刀切）**：`BuildMessagesForFlash` 对 user 消息的 `XMLContext` 有三态：非空 + `envelope_v>=1` → 原字节重放冻结信封；非空 + `envelope_v<1`/未设置 → `SimpleUserContent`；**空 → 直接使用原始 `Content`（不是 SimpleUserContent）**。所以复制按以下规则：
      - user 消息 `extra.envelope_v >= 1`：`xml_context` 原样复制（冻结信封必须保留，采样仅 0.1MB）；
@@ -107,9 +112,9 @@ Revision int64 `gorm:"not null;default:0"`
      - **读排序 tie-break**：`LoadHistory` / compaction / 游标坐标 helper 已使用 `(created_at,id)`；`MessageRepo` 中以时间为序的消息查询（`ListByConversation`、`ListByConversationRecent`、`loadBefore`、`loadAfter`、`loadMessagesInRange`、`buildRoundsFromUserMsgs`、`ListRecentRounds` 以及其余 `ORDER BY created_at` 的同类查询）补齐 `id ASC/DESC` tie-break，保证展示与轮次顺序确定；`ListByConversationCursor` 的锚点协议仍以 `created_at` 为界（既有游标协议不变，同毫秒跨页边界不保证——列入已知限制，依赖 `(created_at,id)` 的 loader/compaction/后处理游标不受影响）。
    - 维护 `oldMsgID → newMsgID` 映射（用于 compaction 重映射、postprocess 初始游标）。
    - 分批 `CreateInBatches`（每批约 200–500 行）写入 `messages`，全部在同一个事务内；按消息大小/批上限控制包大小。
-4. **复制 compaction（仅最新合法一条）**：在源会话中取最新合法 compaction（沿用 `LatestValid` 的「最近 5 条中 through 行存在」语义；`through` 坐标 `<= 边界`），且其 `through_msg_id`（及非空 `keep_from_msg_id`）都在刚复制的消息映射中。满足则新建一行：新 UUID、`conversation_id=新会话`、`summary/resource_extra/trigger_mode/tokens_before/tokens_after/model/created_at` 原样复制、`through_msg_id=新ID`、`keep_from_msg_id=新ID（空则 NULL）`。不满足（边界早于 checkpoint、through/keep_from 为历史 `status=2` 未被复制）则**不复制 compaction**，A1 历史加载回退为全部可见原始消息（正确但可能上下文更长；保守兼容）。不复制更早 compaction、旧 `ConversationSummary`、plans、reminders、share、费用记录。
+4. **复制 compaction（仅最新合法一条）**：在源会话中取最新合法 compaction（沿用 `LatestValid` 的「最近 5 条中 through 行存在」语义；`through` 坐标须与复制包含规则一致：user 边界严格早于 M、assistant 边界 `<= M`），且其 `through_msg_id`（及非空 `keep_from_msg_id`）都在刚复制的消息映射中；user 边界的 M 未被复制，through/keep_from 指向 M 时跳过复制。满足则新建一行：新 UUID、`conversation_id=新会话`、`summary/resource_extra/trigger_mode/tokens_before/tokens_after/model/created_at` 原样复制、`through_msg_id=新ID`、`keep_from_msg_id=新ID（空则 NULL）`。不满足（边界早于 checkpoint、through/keep_from 为历史 `status=2` 未被复制）则**不复制 compaction**，A1 历史加载回退为全部可见原始消息（正确但可能上下文更长；保守兼容）。不复制更早 compaction、旧 `ConversationSummary`、plans、reminders、share、费用记录。
    - 理由：复制消息换了新 ID，compaction 的 `through/keep_from` 必须重映射；只保留最新一条即可满足历史加载/usage/后续压缩的 `prev` 推导与 header 展示。
-5. **初始化 `profile_extract` 水位**：在同一事务写入 `postprocess_states(consumer='profile_extract', scope_type='conversation', scope_id=新会话ID)`，cursor = 本次复制消息中坐标 `<= 边界`（含边界本身）的最后一条同口径 user 消息（`role=user,status=1,is_internal=0,is_sub_agent=0`）的**新消息坐标**（`created_at` 原值 + 新 ID；无则空串），`revision=0`。不复制源游标、不建 `conversation_idle` 任务、不碰用户级 `event_assemble` 水位。含端点查询用独立 helper（不能复用严格小于的 `PreviousUserMessageCoordsBefore`，否则边界本身是 user 消息会被重复抽取）。
+5. **初始化 `profile_extract` 水位**：在同一事务写入 `postprocess_states(consumer='profile_extract', scope_type='conversation', scope_id=新会话ID)`，cursor = 本次**已复制消息**中最后一条同口径 user 消息（`role=user,status=1,is_internal=0,is_sub_agent=0`）的**新消息坐标**（`created_at` 原值 + 新 ID；已复制集合无 user 消息则空串）。user 边界下 M 不复制，故游标不会指向 M；assistant 边界下若 M 不是 user 消息则仍取已复制集合中最后一条 user 消息，与含端点语义一致。`revision=0`；不复制源游标、不建 `conversation_idle` 任务、不碰用户级 `event_assemble` 水位。
 6. **复制 message embeddings 与内存向量**：
    - 对复制出来且源消息在事务快照中存在 `entity_type='message'` embedding 行的消息，插入新行：`ID=新消息ID, entity_type='message', entity_id=新消息ID, user_id/model/embedding/created_at` 原样复制（事务内）。
    - 提交后通过注入的 `service` 侧向量接口（`MessageVectorIndexer`，由 app/agent 实现 VectorStore 适配，避免 service 直接依赖 agent/controller）调用内存 `Upsert("msg:"+新ID, vec, metadata{"type":"msg","user_id":userID,"conv_id":新会话ID})`。**metadata 必须同时带 `type`、`user_id`、`conv_id=新会话ID`**：检索按 `type/user_id` 过滤，无痕销毁按 `conv_id` 删内存向量。Upsert 失败只记日志降级（DB 行已在，重启 Warmup 可恢复）。
@@ -230,6 +235,7 @@ Revision int64 `gorm:"not null;default:0"`
 - **`UpdateEphemeral` 新错误映射**：`service.ErrHasForkChildren` → 409 中文文案（§4.7）；`gorm.ErrRecordNotFound` 仍 404；service 写入 `controller/conversations.go` 落点。
 - **`POST /api/chat/stop`**：请求/响应不变；多 token 下 `Stop` 按 §4.8 关闭全部并返回 true；`stopped` 语义不变。
 - 同步更新 `internal/controller/testdata/routes.golden`（两条新路由）与路由注册测试。
+- **Fork user 边界语义（2026-12-24 变更）**：目标为 user 消息时，响应与列表字段不变（`forked_from_message_id` 仍为 M），新会话消息集合不含 M、可为 0 条（仅当 M 之前无可见消息）；被选中的 M 由客户端放进新会话输入框。assistant 目标保持 inclusive。详见 §4.2。
 - **检索重复契约（评审明确）**：fork 复制消息与 message embeddings 后，跨会话检索（`unified_search` 的 history/simple_history 按 user 过滤、`message_search` 未指定 conversation_id 的搜索/计数）会同时命中源会话与 A1 的同内容消息（不同消息 ID/会话）。**本次接受该重复**（每个会话是独立历史副本，按消息各计一次；会话内检索只命中当前会话）；在测试里断言 fork 后源/子各一条，并记录为已知语义，不做跨会话去重（未来若需要可加会话偏好/去重）。`deleteMessage` 接口不改。
 - `DELETE /api/conversations/:id/messages/:msgId` 不改动（§4.4）。
 
@@ -237,7 +243,7 @@ Revision int64 `gorm:"not null;default:0"`
 
 | 场景 | 兼容性 | 依据 / 注意点 |
 |---|---|---|
-| 老会话从未压缩 | 可用 | 无需回填；fork 直接复制 `status=1` 消息（≤边界），compaction 空集；A1 `LoadHistory` 走「无合法 compaction → 全部可见消息」；rewind 软删尾部、无越界 compaction 可删。 |
+| 老会话从未压缩 | 可用 | 无需回填；fork 直接复制 `status=1` 消息（user 边界严格早于 M；assistant 边界 ≤M），compaction 空集；A1 `LoadHistory` 走「无合法 compaction → 全部可见消息」；rewind 软删尾部、无越界 compaction 可删。 |
 | 老会话已有 compaction | 可用 | 消息 ID 重映射后复制最新合法 compaction；若 `through/keep_from` 对应消息是历史 `status=2` 未被复制，则跳过 compaction 复制，A1 回退为原始可见消息（保守正确）。 |
 | 老消息 `status=2/3` | 兼容 | 不复制；`LatestValid`/展示过滤行为不变。 |
 | 老 user 消息 `xml_context`（legacy） | 兼容 | extra 为 NULL/空串/纯空白视作空对象；非空且合法 JSON 的 legacy 消息 XML 置空并写 `fork_legacy_replay` 标记，`BuildMessagesForFlash` 回退 `SimpleUserContent` 与源重放一致；含 planNotice marker 的保留；`envelope_v>=1` 原样保留；非空且非法 JSON 的 extra 保留原 XML 不写 marker。 |
@@ -272,9 +278,9 @@ Revision int64 `gorm:"not null;default:0"`
   - `fork_legacy_replay` extra 标记读写 helper + `planNoticeMarker` 共享常量放到 service/model 可被 agent/controller 共同引用的包（解除 controller→service→controller 依赖）。
   - `service` 侧定义最小向量接口 `MessageVectorIndexer`（`UpsertMessage(msgID,userID,convID,vec)` 等），由 app wiring 用 `agent.VectorStore` 实现；fork 提交后调用。
 - 新增 service（建议 `service/fork_rewind.go` 或 `conversation_fork_repo.go`）：
-  - `ForkConversation(ctx, ForkInput) (*model.Conversation, error)`：opLock → 事务锁源行 → 校验（安全边界/非无痕/非归档/非子会话/title）→ 建会话 → 按原全序生成新 ID 并批量复制消息（裁 request_json/response_json；xml 按 §4.2 规则；extra 标记）→ 复制并重映射最新 compaction → 插入 profile 初始水位 → 复制 message embeddings → 提交 → 事务外通过 `MessageVectorIndexer` 热注册（失败日志降级）。
+  - `ForkConversation(ctx, ForkInput) (*model.Conversation, error)`：opLock → 事务锁源行 → 校验（安全边界/非无痕/非归档/非子会话/title）→ 建会话 → 按边界包含规则（user 边界严格早于 M，assistant 边界 inclusive）选出消息、按原全序生成新 ID 并批量复制消息（裁 request_json/response_json；xml 按 §4.2 规则；extra 标记）→ 复制并重映射最新 compaction → 插入 profile 初始水位 → 复制 message embeddings → 提交 → 事务外通过 `MessageVectorIndexer` 热注册（失败日志降级）。
   - `RewindConversation(ctx, RewindInput) error`：opLock → 事务锁会话行 → 校验（顶层会话/安全边界）→ 软删尾部 `status=1` → 删越界 compaction → 删 `conversation_plans` → ensure/回退 `profile_extract` 游标并 bump revision（缺失建行 `revision=1`、存在专用 UPDATE `revision=revision+1`，含损坏修复）→ 提交。
-  - 公共 helper：`NewMessageID` 调用、`copyMessageRows`（列清单/批量）、`copyLatestCompaction`、`copyMessageEmbeddings`、`ensureProfileExtractStateTx`/`resetProfileCursorTx`/`SaveRewindProfileStateTx`（不得复用无条件 `SaveSuccessTx`）、`lastUserMessageCoordAtOrBefore`（含端点，基于 `messages` 查询）。
+  - 公共 helper：`NewMessageID` 调用、`copyMessageRows`（列清单/批量）、`copyLatestCompaction`、`copyMessageEmbeddings`、`ensureProfileExtractStateTx`/`resetProfileCursorTx`/`SaveRewindProfileStateTx`（不得复用无条件 `SaveSuccessTx`）、`lastUserMessageCoordAtOrBefore`（含端点，基于 `messages` 查询，**仅供 rewind 目标安全游标使用**；fork 初始游标不得调用该 helper 取端点，必须从已复制消息集合/新 ID 映射中取最后一条同口径 user 消息，无则空串）。
 - `service/message_repo.go`：消息创建处接受调用方传入的新 ID（不再包内生成）；`Create/SoftDelete` 加入 runtime opLock；补齐时间序查询 `id` tie-break（`ListByConversation`、`ListByConversationRecent`、`loadBefore`、`loadAfter`、`loadMessagesInRange`、`buildRoundsFromUserMsgs`、`ListRecentRounds` 等，方向与 `created_at` 一致）；新增 `ConversationIDsByMessageIDs` 批量查询供 Warmup 补 `conv_id`。
 - `service/postprocess_state_repo.go`：保持 `Get` 签名；新增 `SaveSuccessIfRevision` / `SaveErrorIfRevision`（存在按 revision 条件 UPDATE；缺失按 ON CONFLICT DO NOTHING INSERT revision=1；返回是否写入）；新增 rewind 专用事务写方法（存在行按 revision 无条件 bump/cursor 更新、缺失 insert revision=1）；无条件旧方法只留给迁移与 fork 新行（revision=0）。
 - `agent/postprocess.go`：runner 用 `st != nil` 判 exists，记录 revision，读取快照与 CAS 保存两段持 runtime opLock（不持锁跑 consumer）；保存走条件方法；false 记日志按 no-op 成功不重试；错误保存亦条件化。
@@ -290,9 +296,9 @@ Revision int64 `gorm:"not null;default:0"`
 
 - **L1/L2（默认测试）**：
   - `service`：
-    - Fork 复制：列正确（`request_json/response_json/xml_context` 按规则；其余列/`status=1`/`created_at`/`is_internal` 保留）；只复制 `status=1` 且 `<= 边界`（含 system/tool/internal 行，不含 status 2/3）；新消息 ID 按原顺序单调且全局生成器在 fork 后同毫秒续聊仍排在边界之后（含 `mkUserMsg` 等全部创建点走 `idgen.NewMessageID`）；旧→新映射；事务失败全回滚；新会话标题/mode 归一/extra 白名单/来源字段/`title` 超 200 rune 400、空白 title 沿用源标题；`xml_context` 三态矩阵（envelope_v>=1 保留；legacy 清空+`fork_legacy_replay`；legacy 含 planNotice marker 保留；extra NULL/空串/空白按空对象清 XML 写 marker；非空非法 JSON 保留 XML 不写 marker）；`BuildMessagesForFlash` 对源与 fork 复制消息输出字节一致（legacy/frozen/plan notice）。
+    - Fork 复制：列正确（`request_json/response_json/xml_context` 按规则；其余列/`status=1`/`created_at`/`is_internal` 保留）；只复制 `status=1` 且满足边界包含规则（user 边界严格早于 M、不含 M、目标之前无可见消息时可 0 条；assistant 边界 `<= M`；含 system/tool/internal 行，不含 status 2/3）；`forked_from_msg_id` 仍记目标 M；user 边界 fork 响应不内联/不要求 M 被复制；新消息 ID 按原顺序单调且全局生成器在 fork 后同毫秒续聊仍排在边界之后（含 `mkUserMsg` 等全部创建点走 `idgen.NewMessageID`）；旧→新映射；事务失败全回滚；新会话标题/mode 归一/extra 白名单/来源字段/`title` 超 200 rune 400、空白 title 沿用源标题；`xml_context` 三态矩阵（envelope_v>=1 保留；legacy 清空+`fork_legacy_replay`；legacy 含 planNotice marker 保留；extra NULL/空串/空白按空对象清 XML 写 marker；非空非法 JSON 保留 XML 不写 marker）；`BuildMessagesForFlash` 对源与 fork 复制消息输出字节一致（legacy/frozen/plan notice）。
     - 时间序：`MessageRepo.ListByConversation`/`ListByConversationRecent`/轮次/loader 对同毫秒消息按 `(created_at,id)` 确定排序；`ListByConversationCursor` 同毫秒跨页限制写入文档/测试用例不假装保证。
-    - Compaction 复制：最新合法行复制并重映射 through/keep_from；边界早于 checkpoint/through 为 status2 时跳过；`CreateIfConversationActive` 接受 status 0/1、拒绝 status2/3/跨会话/不存在 through（返回 `ErrCompactionBoundaryStale`）、接受软删 keep_from、拒绝 keep_from 晚于 through、会话缺失/已删返回 inserted=false/ErrConversationInactive；自动 stale/inactive 不写冷却；worker 续跑 stale/inactive 不写冷却；overflow stale 返回可读错误且不重试；手动 stale 409、inactive 404。
+    - Compaction 复制：最新合法行复制并重映射 through/keep_from；边界早于 checkpoint/through 为 status2/through 指向被排除的 user 边界时跳过；`CreateIfConversationActive` 接受 status 0/1、拒绝 status2/3/跨会话/不存在 through（返回 `ErrCompactionBoundaryStale`）、接受软删 keep_from、拒绝 keep_from 晚于 through、会话缺失/已删返回 inserted=false/ErrConversationInactive；自动 stale/inactive 不写冷却；worker 续跑 stale/inactive 不写冷却；overflow stale 返回可读错误且不重试；手动 stale 409、inactive 404。
     - Rewind：尾部 `status=2`（含同毫秒严格比较、保留目标）；只影响本会话；越界 compaction 删除/边界内保留；`conversation_plans` 删除且 summaries/shares/reminders/artifacts 保留；父 rewind 保留既有 worker 子会话/费用，worker 子会话 rewind 拒绝（409）；profile 游标回退规则（>目标回退含目标本身、≤目标保持、缺失建行 revision=1、损坏修复、每次 bump revision；使用专用 tx 写方法，不能用无条件 SaveSuccessTx 覆盖/漏 bump）；幂等重复 rewind；安全边界（带 tool_calls assistant 拒绝、非法 JSON 放行）；归档/无痕/权限校验；rewind 后 usage 仍含被截断尾部费用（接受口径测试）。
     - 无痕守卫：fork 无痕拒绝；有 fork 子会话的源 `UpdateEphemeral(true)` 返回 `ErrHasForkChildren`（含归档子会话）、handler 映 409 中文；子会话可切无痕；子会话无痕销毁不碰源；源归档后仍阻止切无痕；子会话销毁后源可切无痕；fork 子会话带 worker 子会话时按既有 scope 一并销毁。
     - 后处理 CAS：行存在条件更新；行不存在首次保存 INSERT 成功并建立 revision=1；行不存在并发两 runner 仅一个成功；`SaveErrorIfRevision` 首错建行；rewind 建行/坏游标后旧 runner CAS 失败 no-op 成功不重试；缺失行不会每次重跑全历史（回归 reviewer P0）；`Get` 签名保持 `(*PostProcessState, error)`（nil,nil）。
@@ -327,7 +333,7 @@ Revision int64 `gorm:"not null;default:0"`
 | D1 | Fork 实现形态 | **方案 A**：完整历史复制（新消息 ID、裁 `request_json/response_json` 与 legacy `xml_context`、批量复制）；不建关系表、不共享消息、不维护双读模式、不做启动回填（用户 2026-12-24 确认） |
 | D2 | 隔离语义 | A1 与 A 完全独立；A 任意 rewind 不影响 A1，反之亦然 |
 | D3 | 无痕限制 | 禁止从无痕会话 fork；被 fork 过的源会话禁止切无痕（保护 artifacts/raw_contents 引用）；其他会话正常 |
-| D4 | Fork 前未后处理存量 | 归源会话游标负责；A1 游标初始化在分叉点（复制后新 ID），含端点不重复抽取 |
+| D4 | Fork 前未后处理存量 | 归源会话游标负责；A1 游标初始化在已复制集合最后一条 user 消息（复制后新 ID；user 边界不含 M，无已复制 user 时为空串；assistant 边界仍为含端点语义），不重抽历史画像 |
 | D5 | 安全边界 | fork/rewind 边界/目标必须是 `status=1,is_internal=0` 且 user 或无 tool_calls 的 assistant（抽共享 helper，非法 tool_calls JSON 记日志按安全放行）；带 tool_calls assistant 400 |
 | D6 | Rewind 语义 | 保留目标（inclusive），仅顶层会话；其后 `status=1` 消息置 `status=2`；删除越界 compaction；清 `conversation_plans`；保留旧摘要/分享/提醒/产物/worker 子会话与费用；回退并确保 profile 状态行 + bump revision |
 | D7 | 复制的 compaction | 只复制最新合法一条，重映射 `through_msg_id/keep_from_msg_id` 为新消息 ID；不满足则跳过；`CreateIfConversationActive` 新写入要求 through 在本会话且 `status IN (0,1)`、keep_from 属本会话且 ≤through；失败返回 `ErrCompactionBoundaryStale` |
@@ -339,6 +345,7 @@ Revision int64 `gorm:"not null;default:0"`
 | D13 | 检索重复契约 | 接受源/子跨会话检索各命中一条；不做跨会话去重；会话内检索隔离；补测试 |
 | D14 | API/错误 | 非属主 403、不存在/不在本会话 404、参数/不可见/类型/安全边界/title 超长非法 400、状态冲突 409；fork 成功 200；`forked_from_*` 显式加入 `listConversations`（含 archived）与 fork 响应，`createConversation`/`getDefaultConversation` 不加；`UpdateEphemeral` 遇 fork 子会话 409；更新 routes.golden；deleteMessage 不改 |
 | D15 | 数据迁移 | 仅 AutoMigrate 加 `Conversation.ForkedFrom*` 与 `PostProcessState.Revision`；零回填、无新表 |
+| D16 | Fork 用户消息边界（2026-12-24 变更） | 目标为 user 消息时不复制目标消息：A1 历史只含严格早于目标的可见消息（目标之前无可见消息时可为 0 条，常见于源首条 user 且无前置行）；目标文字与图片附件由客户端预填到 A1 输入框编辑后发送；`profile_extract` 游标按已复制集合；`forked_from_msg_id` 仍记目标源 ID；assistant 边界仅 API 兼容保持 inclusive；向量/compaction 只基于已复制消息 |
 
 ## AGENTS.md 影响
 
@@ -347,7 +354,7 @@ Revision int64 `gorm:"not null;default:0"`
 - 数据模型：`Conversation` 新增 `ForkedFromConvID/ForkedFromMsgID`；`PostProcessState` 新增 `Revision`；无新表；消息仍单会话归属。
 - 消息 ID：所有新消息使用统一单调 36 字符小写 hex UUID 形式 ID 生成器（`idgen.NewMessageID`；旧 UUIDv4 不改写）；时间序消息查询补齐 `id` tie-break（cursor 锚点仍 created_at）。
 - API：新增 `POST /api/conversations/:id/fork`、`POST /api/conversations/:id/rewind`；会话列表（含 archived）与 fork 响应返回 `forked_from_*`；错误码口径见设计 §4.9；`PATCH /api/conversations/:id/ephemeral` 有 fork 子会话时 409；消息删除接口行为不变；更新 routes.golden。
-- 行为契约：fork 复制边界内完整可见历史（裁 request_json/response_json 与 legacy xml_context 并打 `fork_legacy_replay` 标记；保留 envelope_v>=1/planNotice XML；extra 空按空对象/非空非法 JSON 保守保留；重排新 ID；复制最新合法 compaction 并重映射；复制 message embedding 并热注册（源异步缺失为已知限制）；初始化 profile 游标）；rewind 仅顶层会话、软删本会话尾部、删越界 compaction/计划、回退并确保 profile 游标 + 递增 revision；无痕禁止 fork；被 fork 过的源会话禁止切无痕（`ErrHasForkChildren` → 409）；`CreateIfConversationActive` 校验 through 属于本会话且 `status IN (0,1)`、keep_from 属本会话且 ≤through，失败 `ErrCompactionBoundaryStale`（auto 不冷却 / overflow 可读错误 / 手动词 409）；chat 活跃登记改多 token（`Stop` 关闭全部返回 true）且 Register 早于 LoadHistory；统一单例 `ConversationRuntime` 的 per-conv opLock 注入 repo/router/runner/controller（SQLite 下靠它串行）。
+- 行为契约：fork 按目标角色复制可见历史（user 边界严格早于目标、不含目标、目标之前无可见消息时可 0 条；assistant 边界 inclusive；目标 user 消息由客户端预填输入框；`forked_from_msg_id` 仍记目标；裁 request_json/response_json 与 legacy xml_context 并打 `fork_legacy_replay` 标记；保留 envelope_v>=1/planNotice XML；extra 空按空对象/非空非法 JSON 保守保留；重排新 ID；复制最新合法 compaction 并重映射；复制 message embedding 并热注册（源异步缺失为已知限制）；初始化 profile 游标）；rewind 仅顶层会话、软删本会话尾部、删越界 compaction/计划、回退并确保 profile 游标 + 递增 revision；无痕禁止 fork；被 fork 过的源会话禁止切无痕（`ErrHasForkChildren` → 409）；`CreateIfConversationActive` 校验 through 属于本会话且 `status IN (0,1)`、keep_from 属本会话且 ≤through，失败 `ErrCompactionBoundaryStale`（auto 不冷却 / overflow 可读错误 / 手动词 409）；chat 活跃登记改多 token（`Stop` 关闭全部返回 true）且 Register 早于 LoadHistory；统一单例 `ConversationRuntime` 的 per-conv opLock 注入 repo/router/runner/controller（SQLite 下靠它串行）。
 - 启动迁移：只 AutoMigrate 加列，无回填/无新表。
 
 ## 讨论与评审记录
@@ -381,3 +388,7 @@ Revision int64 `gorm:"not null;default:0"`
   12. **P2 `Get` 签名不变**：保持 `(*PostProcessState, error)`，`exists := st != nil`（§4.6、§5、D10）。
   13. **P2 `Stop` 多 token 契约**：关闭全部 token channel，集合非空返回 true（§4.8、§4.9、§7、D11）。
   14. **P3 其它**：明确无会话详情接口，仅 `listConversations`（含 archived）/fork 响应加字段，`createConversation`/`getDefaultConversation` 不动；usage 费用不随 rewind 回滚的边界写入契约/测试；fork title 校验 ≤200 rune；非法 tool_calls JSON 记日志放行并抽共享边界 helper（§4.2、§4.3、§4.5、§4.9、§5、§6、D5/D14）。
+
+## 后续变更
+
+- 2026-12-24（用户验收意见）：**Fork 用户消息边界改为 exclusive + 客户端输入框预填**。此前设计为「A1 含 M 及之前全部可见消息」（inclusive）；现改为目标 `user` 消息不进入 A1 历史，A1 只复制严格早于 M 的可见消息（M 之前无可见消息时可为 0 条，常见于 M 为源首条 user 且无前置行），M 的文字与 `image_ids` 由 Web/Swift 客户端预填到 A1 输入框（可编辑后发送，图片复用已有 imageId 不重传）。`forked_from_message_id` 仍记 M，标题与响应字段不变；assistant 边界（仅 API，不暴露 UI）保持原 inclusive 语义；`profile_extract` 初始游标改为已复制集合最后一条 user 消息（user 边界不含 M，无则空串）；compaction/embedding 仅基于实际复制消息。影响文件（待实现同步）：`server/internal/service/fork_rewind.go` 及基线测试/L3/L4、`front-end/src/views/ChatView.vue`/`utils/forkRewind.js`、`client/xHelper/.../ChatViewModel.swift`/`ChatTabManager.swift`/`ContentView.swift`、`docs/design/fork-rewind/{frontend-client,test-plan}.md`。

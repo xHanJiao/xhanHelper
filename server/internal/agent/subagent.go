@@ -486,7 +486,10 @@ func (o *Orchestrator) RunSubAgent(ctx context.Context, opts *tool.SubAgentRunOp
 		if err != nil {
 			errMsg = err.Error()
 		}
-		if uerr := o.subConvRepo.UpdateExtraField(ctx, subConv.ID, func(extra *model.ConversationExtra) {
+		// 父 ctx 取消时仍要写回终态：脱离取消信号，但保留 5s 上限避免永久挂起。
+		persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer persistCancel()
+		if uerr := o.subConvRepo.UpdateExtraField(persistCtx, subConv.ID, func(extra *model.ConversationExtra) {
 			extra.SubAgentResult = &model.SubAgentResult{State: endState, Error: errMsg, EndedAt: time.Now()}
 		}); uerr != nil {
 			log.Printf("[worker] persist result state error (conv=%s): %v", subConv.ID[:8], uerr)

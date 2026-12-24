@@ -105,7 +105,7 @@ func TestRunReActLoop_FinalRound_ForcesSummary(t *testing.T) {
 	}
 	// 5. 收尾指令不落库：保存的消息中没有任何一条 content 等于 finalRoundPrompt
 	for _, m := range msgRepo.saved {
-		if m.Role == "assistant" && m.Content == finalRoundPrompt {
+		if m.Content == finalRoundPrompt {
 			t.Error("finalRoundPrompt 不应落库（会污染历史前缀缓存）")
 		}
 	}
@@ -191,8 +191,57 @@ func TestRunReActLoop_FinalRound_StateMsgsCarryInstruction(t *testing.T) {
 		t.Fatal("expected final round request captured")
 	}
 	last := captured.Messages[len(captured.Messages)-1]
-	if last.Role != "assistant" || last.Content != finalRoundPrompt {
-		t.Errorf("收尾轮请求最后一条消息应为收尾指令, got role=%s content=%q", last.Role, last.Content)
+	if last.Role != "user" || last.Content != finalRoundPrompt {
+		t.Errorf("收尾轮请求最后一条消息应为 user 收尾指令, got role=%s content=%q", last.Role, last.Content)
+	}
+}
+
+func TestRunReActLoop_FinalRound_DeepModeThinkingValidHistory(t *testing.T) {
+	msgRepo := &mockMsgRepo{}
+	convRepo := &mockConvRepo{}
+	o := newFinalRoundTestOrchestrator(msgRepo, convRepo)
+
+	var reqs []*llm.ChatRequest
+	pro := &capturingLLMClient{
+		responses: []mockLLMResponse{
+			{events: []*llm.StreamEvent{
+				{Type: "thought_delta", Content: "思考-1"},
+				{Type: "done", Usage: &llm.Usage{PromptTokens: 10, CompletionTokens: 5}, ToolCalls: []llm.ToolCall{{ID: "call_nonexistent", Function: llm.ToolCallFunction{Name: "nonexistent__nope", Arguments: "{}"}}}},
+			}},
+			{events: append(makeTextDeltas("收尾总结"), makeDone())},
+		},
+		capture: func(req *llm.ChatRequest) {
+			reqs = append(reqs, req)
+			if req.Thinking != nil && *req.Thinking {
+				for _, msg := range req.Messages {
+					if msg.Role == "assistant" && msg.ReasoningContent == "" {
+						t.Fatalf("thinking 请求含无 reasoning_content 的 assistant 消息: %+v", req.Messages)
+					}
+				}
+			}
+		},
+	}
+	o.proClient = pro
+
+	events := make(chan *llm.StreamEvent, 256)
+	req := &RunRequest{
+		ConversationID: "conv-1", UserID: "user-1", UserMessageContent: "任务",
+		DeepMode: true, MaxIterations: 1,
+	}
+	go o.runReActLoop(context.Background(), events, "test prompt", nil, nil, req)
+	for range events {
+	}
+	if len(reqs) != 2 {
+		t.Fatalf("expected 2 requests (1 round + final), got %d", len(reqs))
+	}
+	for i, r := range reqs {
+		if r.Thinking == nil || !*r.Thinking {
+			t.Fatalf("req[%d] deep mode should enable thinking", i)
+		}
+	}
+	last := reqs[1].Messages[len(reqs[1].Messages)-1]
+	if last.Role != "user" || last.Content != finalRoundPrompt {
+		t.Fatalf("final convergence message should be user, got %+v", last)
 	}
 }
 

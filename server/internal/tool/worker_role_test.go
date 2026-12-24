@@ -546,11 +546,18 @@ func TestWorkerGroupBookkeepingAndWhitelistFailClosed(t *testing.T) {
 			t.Fatalf("whitelist order = %v want %v", wl, want)
 		}
 	}
-	if got := WorkerGroupServerFuncWhitelist([]string{"bookkeeping"}, "bookkeeping"); len(got) != len(want) {
+	reg := newRoleTestRegistry()
+	if got := WorkerGroupServerFuncWhitelist(reg, []string{"bookkeeping"}, "bookkeeping"); len(got) != len(want) {
 		t.Fatalf("WorkerGroupServerFuncWhitelist = %v", got)
 	}
-	if got := WorkerGroupServerFuncWhitelist([]string{"content"}, "document"); got != nil {
+	if got := WorkerGroupServerFuncWhitelist(reg, []string{"content"}, "document"); got != nil {
 		t.Fatalf("无白名单组应返回 nil: %v", got)
+	}
+	if got := WorkerGroupServerFuncWhitelist(reg, []string{"bookkeeping", "retrieval"}, "unified_search"); got != nil {
+		t.Fatalf("bookkeeping 不应误杀其他组工具 unified_search: %#v", got)
+	}
+	if got := WorkerGroupServerFuncWhitelist(reg, []string{"bookkeeping", "retrieval"}, "bookkeeping"); len(got) != len(want) {
+		t.Fatalf("组合组 bookkeeping 白名单 = %v", got)
 	}
 	// 真实 BookkeepingTool Catalog / ShortDesc / 写函数仍存在（主循环全量）
 	bk := &BookkeepingTool{}
@@ -662,8 +669,7 @@ func TestWorkerGroupBookkeepingAndWhitelistFailClosed(t *testing.T) {
 	if err := validateWorkerGroupMetas(WorkerGroupOrder, badStruct); err == nil || !strings.Contains(err.Error(), "empty") {
 		t.Fatalf("空白名单应结构报错: %v", err)
 	}
-	// 目录输出：注册真实 bookkeeping 后出现只读组
-	reg := newRoleTestRegistry()
+	// 继承上一段 reg 目录输出：注册真实 bookkeeping 后出现只读组
 	cat := reg.WorkerCapabilityCatalog()
 	if !strings.Contains(cat, "#### bookkeeping（只读账单查询与统计）") {
 		t.Fatalf("目录缺少 bookkeeping 组:\n%s", cat)
@@ -903,26 +909,63 @@ func TestWorkerRoleTool_ErrorBranchesAndDefaults(t *testing.T) {
 }
 
 func TestWorkerGroupServerFuncWhitelistEdges(t *testing.T) {
-	// 临时注入两个带组白名单的测试组验证交集/缺 key/disjoint 分支（测试结束恢复全局表）
+	// 临时注入带组白名单的测试组验证交集/缺 key/disjoint/跨组跳过（测试结束恢复全局表）
 	orig := WorkerGroupMetas
 	metas := cloneWorkerGroupMetas()
 	metas["ta"] = WorkerGroupMeta{ID: "ta", Label: "ta", ServerFuncWhitelist: map[string][]string{"x": {"a", "b"}}}
 	metas["tb"] = WorkerGroupMeta{ID: "tb", Label: "tb", ServerFuncWhitelist: map[string][]string{"x": {"b", "c"}}}
+	metas["tc"] = WorkerGroupMeta{ID: "tc", Label: "tc", ServerFuncWhitelist: map[string][]string{"x": {"z"}}}
+	metas["plain"] = WorkerGroupMeta{ID: "plain", Label: "plain"}
 	WorkerGroupMetas = metas
 	defer func() { WorkerGroupMetas = orig }()
-	if got := WorkerGroupServerFuncWhitelist([]string{"ta", "tb"}, "x"); len(got) != 1 || got[0] != "b" {
+	reg := NewRegistry()
+	stub := func(name string, groups []string) *governanceStubTool {
+		return &governanceStubTool{
+			name: name, fns: stubSchema("f"), ro: map[string]bool{"f": true},
+			catalog: &CatalogEntry{ShortDesc: "x", Funcs: []string{"f"}, Groups: groups},
+		}
+	}
+	reg.Register(stub("x", []string{"ta", "tb", "tc"}))
+	reg.Register(stub("y", []string{"ta"}))
+	reg.Register(stub("plain_tool", []string{"plain"}))
+	if got := WorkerGroupServerFuncWhitelist(reg, []string{"ta", "tb"}, "x"); len(got) != 1 || got[0] != "b" {
 		t.Fatalf("多组白名单交集 = %v, want [b]", got)
 	}
-	if got := WorkerGroupServerFuncWhitelist([]string{"ta", "tb"}, "missing"); got == nil || len(got) != 0 {
-		t.Fatalf("缺 key 应 fail-closed 返回空（非 nil）: %#v", got)
+	if got := WorkerGroupServerFuncWhitelist(reg, []string{"ta", "tb"}, "y"); got == nil || len(got) != 0 {
+		t.Fatalf("组内工具缺 key 应 fail-closed 返回空（非 nil）: %#v", got)
 	}
 	// 不相交 → 空切片（非 nil）
-	metas["tc"] = WorkerGroupMeta{ID: "tc", Label: "tc", ServerFuncWhitelist: map[string][]string{"x": {"z"}}}
-	if got := WorkerGroupServerFuncWhitelist([]string{"ta", "tc"}, "x"); got == nil || len(got) != 0 {
+	if got := WorkerGroupServerFuncWhitelist(reg, []string{"ta", "tc"}, "x"); got == nil || len(got) != 0 {
 		t.Fatalf("不相交交集应返回空切片: %#v", got)
 	}
-	if got := WorkerGroupServerFuncWhitelist([]string{"unknown"}, "x"); got != nil {
+	// 白名单组 + 无白名单组：无白名单组的工具不受限制
+	if got := WorkerGroupServerFuncWhitelist(reg, []string{"ta", "plain"}, "plain_tool"); got != nil {
+		t.Fatalf("无白名单组工具不应被误杀: %#v", got)
+	}
+	if got := WorkerGroupServerFuncWhitelist(reg, []string{"unknown"}, "x"); got != nil {
 		t.Fatalf("未知组应返回 nil: %#v", got)
+	}
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("nil registry should panic (wiring bug)")
+			}
+		}()
+		WorkerGroupServerFuncWhitelist(nil, []string{"ta"}, "x")
+	}()
+}
+
+func TestValidateRoleTooling_BookkeepingWithOtherGroups(t *testing.T) {
+	reg := newRoleTestRegistry()
+	groups, wl, err := ValidateRoleTooling(reg, []string{"bookkeeping", "retrieval"}, map[string][]string{"unified_search": {"keyword_search"}})
+	if err != nil {
+		t.Fatalf("bookkeeping+retrieval 白名单应通过: %v", err)
+	}
+	if len(groups) != 2 || groups[0] != WorkerGroupRetrieval || groups[1] != WorkerGroupBookkeeping {
+		t.Fatalf("规范化 groups = %v", groups)
+	}
+	if len(wl["unified_search"]) != 1 || wl["unified_search"][0] != "keyword_search" {
+		t.Fatalf("unified_search whitelist = %v", wl["unified_search"])
 	}
 }
 

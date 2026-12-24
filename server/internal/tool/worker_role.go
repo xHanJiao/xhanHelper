@@ -632,7 +632,7 @@ func (t *WorkerRoleTool) inspectTools(ec *ExecuteContext, args json.RawMessage) 
 			if detail == "full" {
 				toolEntry.ShortDesc = cat.ShortDesc
 			}
-			base := WorkerGroupServerFuncWhitelist([]string{g}, name)
+			base := WorkerGroupServerFuncWhitelist(t.registry, []string{g}, name)
 			allow := make(map[string]bool, len(base))
 			for _, fn := range base {
 				allow[fn] = true

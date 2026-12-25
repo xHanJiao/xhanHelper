@@ -471,7 +471,7 @@ nonisolated final class MCPServer: @unchecked Sendable {
                 if let c {
                     c.resume(throwing: err)
                 } else {
-                    MCPLog.error("[MCP] \(self.config.name) 请求写入失败（请求已超时或被停止）：\(err.message)")
+                    MCPLog.info("[MCP] \(self.config.name) 请求写入失败（请求已超时或已停止，忽略）：\(err.message)")
                 }
             }
         }

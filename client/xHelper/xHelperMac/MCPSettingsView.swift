@@ -1486,6 +1486,7 @@ final class MCPSettingsModel: ObservableObject {
     @discardableResult
     func redetect(_ name: String) async -> MCPProbeResult {
         let outcome = await manager.redetect(name)
+        transientBanner = nil
         await refresh()
         switch outcome {
         case .success(let count): return .success(toolCount: count)
@@ -1515,9 +1516,11 @@ final class MCPSettingsModel: ObservableObject {
             await refresh()
         } catch {
             MCPLog.error("[MCPSettingsModel] .bak 恢复失败: \(error.localizedDescription)")
+            transientBanner = nil
+            await refresh()
             transientBanner = MCPBannerData(kind: .error, title: "恢复失败", detail: MCPConfigStore.describe(error),
                                             actionTitle: status.hasBackup ? "用 .bak 恢复" : nil)
-            await refresh()
+            banner = transientBanner
         }
     }
 

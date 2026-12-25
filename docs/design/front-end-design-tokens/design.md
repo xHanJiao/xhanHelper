@@ -191,6 +191,7 @@
   - 启动色按 headless 实测回填 `webOnly.pwaTopColor = #9EBED5/#2C3D4A`、`bottomChrome = #F6F0E2/#232325`，22 张 splash 同步重生成（静态二进制，不入门禁）。
   - `DocumentsView` 修复原有缺失变量 `--color-text-tertiary` → `--color-text-muted`；设置页近场行允许换行（`.nearfield-row`），`FunctionMenu` 页脚仅留快捷键提示；删除无引用的 `.filter-hint` 规则。
   - UI 用例：未新增。macOS 可见变化仅为颜色渲染（`targets/xhan_helper/baseline/coverage.md` 明确截图/像素不在 harness 覆盖），小字清理仅 Web（harness 不覆盖 Web）；由 `designTokens.test.js`、`--check`、headless 截图与用户 ⌘B 覆盖。
+  - 评审修订：`MeView` 行尾箭头恢复右贴；生成器严格校验 `consumer`/`webOnly`/`print`/`palettes`，`--write` 清理多余 colorset、`--check` 拒绝未登记 colorset（详见 `docs/code-review/front-end-design-tokens/2026-12-25.md`）。
 - 影响文件：`design-tokens/tokens.json`、`scripts/design-tokens.mjs`、`front-end/src/**`、`front-end/public/splash/*`、`client/xHelper/**/Assets.xcassets`、`DesignTokens.swift`、`AppBackdrop.swift`、`server/Makefile`、`.github/workflows/ci.yml`。
 
 ## AGENTS.md 影响

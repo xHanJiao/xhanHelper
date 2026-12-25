@@ -257,7 +257,7 @@
   - 新增回归：分享 token（controller 过期/不存在/DB 错 + service `IncrementVisitCount`）、请求日志（`/s/<token>`、`/s/messages/<token>`、`/api/admin/users`）、auth 环境不匹配、Embedder/Doubao/StatusError 凭据与正文、`LoggingWrapper` INPUT/大 payload、正文 sentinel（reminder / mini_react / topic_namer / record_loop / profile_worker / event_assembler / orchestrator_verify / unified_search）。
   - 30 个测试文件迁移到 `logtest.Capture`/`logtest.New`/`NewWithBuffer`；原 `log.SetOutput(&buf)` 捕获语义保留。
 - 本地验证（2026-12-25）：
-  - `make ci` 全绿；总覆盖率 **87.34%**（≥80%，阈值 `COVER_MIN`）；`internal/logging` **96.4%**、`internal/logging/logtest` **100%**。
+  - `make ci` 全绿；总覆盖率 **87.38%**（≥80%，阈值 `COVER_MIN`）；`internal/logging` **96.4%**、`internal/logging/logtest` **100%**。
   - `go test -race ./internal/logging/...` 通过。
   - `make ci-frontend` 通过（本 worktree 无 `front-end/node_modules`，临时软链主工作区 `node_modules` 后跑通，测试后已移除软链；无前端源码改动）。
   - `swift test` 通过（0 failures）；`uitest` `pytest --collect-only` 收集 323 条通过。

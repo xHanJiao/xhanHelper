@@ -29,7 +29,7 @@ func TestTaskTool_SchemaRoleAndBudgetStatic(t *testing.T) {
 	}
 	toolsProp := props["tools"].(map[string]interface{})
 	items := toolsProp["items"].(map[string]interface{})
-	if !slices.Equal(items["enum"].([]string), []string{"content", "retrieval", "files", "browser", "bookkeeping"}) {
+	if !slices.Equal(items["enum"].([]string), []string{"content", "retrieval", "files", "browser", "bookkeeping", "mcp"}) {
 		t.Fatalf("tools enum = %#v", items["enum"])
 	}
 	if !strings.Contains(toolsProp["description"].(string), "未传 role") {
@@ -101,7 +101,7 @@ func TestTaskTool_RoleValidationMatrix(t *testing.T) {
 		{"role 换行", base(map[string]interface{}{"role": "a\nb"}), "空白"},
 		{"role 控制字符", base(map[string]interface{}{"role": "a\x01b"}), "空白"},
 		{"role 超长", base(map[string]interface{}{"role": strings.Repeat("a", 51)}), "超长"},
-		{"tools 6 个", base(map[string]interface{}{"tools": []string{"content", "retrieval", "files", "browser", "bookkeeping", "logs"}}), "最多"},
+		{"tools 7 个", base(map[string]interface{}{"tools": []string{"content", "retrieval", "files", "browser", "bookkeeping", "mcp", "logs"}}), "最多"},
 		{"未知工具组", base(map[string]interface{}{"tools": []string{"logs"}}), "未知工具组"},
 		{"max_iterations 1", base(map[string]interface{}{"role": "r", "max_iterations": 1}), "max_iterations"},
 		{"max_iterations 41", base(map[string]interface{}{"role": "r", "max_iterations": 41}), "max_iterations"},

@@ -343,7 +343,7 @@ struct HomeMoreMenu: View {
     @State private var activeSheet: MoreSheet?
 
     private enum MoreSheet: String, Identifiable {
-        case archived, diagnostics, shortcuts, profile
+        case archived, diagnostics, shortcuts, profile, mcp
 
         var id: String { rawValue }
 
@@ -353,6 +353,7 @@ struct HomeMoreMenu: View {
             case .diagnostics: return CGSize(width: 560, height: 640)
             case .shortcuts: return CGSize(width: 560, height: 640)
             case .profile: return CGSize(width: 640, height: 640)
+            case .mcp: return CGSize(width: 620, height: 640)
             }
         }
     }
@@ -402,6 +403,9 @@ struct HomeMoreMenu: View {
                     }
                     Button { present(.profile) } label: {
                         Label("我的画像", systemImage: "person.text.rectangle")
+                    }
+                    Button { present(.mcp) } label: {
+                        Label("MCP 服务", systemImage: "puzzlepiece.extension")
                     }
                     Button { present(.diagnostics) } label: {
                         Label("诊断日志", systemImage: "exclamationmark.bubble")
@@ -460,6 +464,8 @@ struct HomeMoreMenu: View {
             ShortcutGuideView()
         case .profile:
             ProfileSettingsView(apiClient: apiClient)
+        case .mcp:
+            MCPSettingsSheet()
         }
     }
 }

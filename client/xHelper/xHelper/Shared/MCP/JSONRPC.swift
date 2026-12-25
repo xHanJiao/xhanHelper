@@ -6,7 +6,7 @@
 // payload（params/result/inputSchema）是任意嵌套 JSON，统一用 JSONSerialization 透传，
 // 不引入 AnyCodable。注意不能用 Codable + Data 字段——JSONEncoder 会把 Data 编成 base64。
 
-enum JSONRPC {
+nonisolated enum JSONRPC {
     // 构造一行 newline-delimited 请求
     nonisolated static func requestData(id: Int64, method: String, params: [String: Any]? = nil) throws -> Data {
         var obj: [String: Any] = ["jsonrpc": "2.0", "id": id, "method": method]
@@ -27,7 +27,7 @@ enum JSONRPC {
 }
 
 // JSON-RPC 2.0 响应（解析自 stdout 的一行）
-struct JSONRPCResponse: @unchecked Sendable {
+nonisolated struct JSONRPCResponse: @unchecked Sendable {
     let id: Int64?
     nonisolated(unsafe) let result: [String: Any]?
     let errorCode: Int?
@@ -40,6 +40,10 @@ struct JSONRPCResponse: @unchecked Sendable {
         guard let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else {
             return nil
         }
+        return parse(object: obj)
+    }
+
+    nonisolated static func parse(object obj: [String: Any]) -> JSONRPCResponse? {
         let id = (obj["id"] as? NSNumber)?.int64Value
         let result = obj["result"] as? [String: Any]
         let error = obj["error"] as? [String: Any]
@@ -56,7 +60,7 @@ struct JSONRPCResponse: @unchecked Sendable {
 }
 
 // MCP tools/list 返回的工具定义
-struct MCPToolDef: @unchecked Sendable {
+nonisolated struct MCPToolDef: @unchecked Sendable {
     let name: String
     let description: String
     nonisolated(unsafe) let inputSchema: [String: Any]?
@@ -65,7 +69,7 @@ struct MCPToolDef: @unchecked Sendable {
     nonisolated static func parseList(from result: [String: Any]?) -> [MCPToolDef] {
         guard let tools = result?["tools"] as? [[String: Any]] else { return [] }
         return tools.compactMap { t in
-            guard let name = t["name"] as? String else { return nil }
+            guard let name = t["name"] as? String, !name.isEmpty else { return nil }
             return MCPToolDef(
                 name: name,
                 description: t["description"] as? String ?? "",
@@ -75,19 +79,57 @@ struct MCPToolDef: @unchecked Sendable {
     }
 }
 
-// MCP 协议错误
-struct MCPError: LocalizedError {
+// MCP 协议错误（kind 用于 manager 映射业务错误码）
+nonisolated struct MCPError: LocalizedError {
+    enum Kind: Equatable, Sendable {
+        case generic
+        case timeout
+        case removed
+        case configurationChanged
+        case disabled
+        case cooldown
+        case exited
+        case notRunning
+    }
+
     let message: String
+    let kind: Kind
+
+    init(message: String, kind: Kind = .generic) {
+        self.message = message
+        self.kind = kind
+    }
+
     nonisolated var errorDescription: String? { message }
 }
 
-// MCP 模块日志转发（LogBuffer 是 @MainActor，MCP 代码跑在 actor/后台线程）
-enum MCPLog {
-    nonisolated static func info(_ msg: String) {
-        Task { @MainActor in LogBuffer.shared.info(msg) }
+// MCP 模块日志转发（默认 stderr/no-op；App 启动注入写 LogBuffer，SwiftPM 测试注入捕获）。
+// 严禁写 env/密钥值。
+nonisolated enum MCPLog {
+    typealias Sink = @Sendable (_ message: String, _ isError: Bool) -> Void
+
+    private nonisolated(unsafe) static var sink: Sink?
+    private static let lock = NSLock()
+
+    nonisolated static func setSink(_ newSink: Sink?) {
+        lock.withLock { sink = newSink }
     }
+
+    nonisolated static func info(_ msg: String) {
+        emit(msg, isError: false)
+    }
+
     nonisolated static func error(_ msg: String) {
-        Task { @MainActor in LogBuffer.shared.error(msg) }
+        emit(msg, isError: true)
+    }
+
+    private nonisolated static func emit(_ msg: String, isError: Bool) {
+        let current = lock.withLock { sink }
+        if let current {
+            current(msg, isError)
+        } else if isError {
+            FileHandle.standardError.write(Data((msg + "\n").utf8))
+        }
     }
 }
 #endif

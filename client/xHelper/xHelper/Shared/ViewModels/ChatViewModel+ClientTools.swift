@@ -138,12 +138,23 @@ extension ChatViewModel {
                         .filter { !DirectoryAuthorizationManager.shared.isAuthorized($0) }
                     : []
 
+                // 第三方 MCP 工具的确认策略：未信任/解析不出 → mandatory 优先于全局完全信任；
+                // 已信任 → L2 免确认（level 由 LocalToolRegistry 经 MCPRiskPolicy 定级）。
+                var mcpMandatory = false
+                #if os(macOS)
+                if toolName == "mcp__call_tool" {
+                    let server = args["server"] as? String
+                    let trusted: Bool? = server.flatMap { MCPTrustMirror.snapshot[$0] }
+                    mcpMandatory = MCPRiskPolicy.requiresMandatory(trusted: trusted)
+                }
+                #endif
+
                 let need = ToolConfirmPolicy.requirement(
                     level: level,
                     isFileSystemTool: isFS,
                     forcedL3: forcedL3,
                     fullTrust: fullTrust,
-                    mandatory: needsUserTabGrant
+                    mandatory: needsUserTabGrant || mcpMandatory
                 )
                 if need != .none {
                     // shell：生成人话解释（用户不读原始命令，只看这句判断意图）

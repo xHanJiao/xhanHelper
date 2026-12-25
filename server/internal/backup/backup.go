@@ -286,6 +286,10 @@ func copyTree(root, staging string) error {
 		if err != nil {
 			return err
 		}
+		// 本机 MCP 配置（数据根下 mcp/ 目录，含环境变量明文）不进归档；不按 basename 误伤同名文件。
+		if d.IsDir() && filepath.ToSlash(rel) == "mcp" {
+			return filepath.SkipDir
+		}
 		if excluded(rel) {
 			if d.IsDir() {
 				return filepath.SkipDir

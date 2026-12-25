@@ -639,8 +639,19 @@ class ChatViewModel: ObservableObject {
         securityNote: String? = nil
     ) async -> Bool {
         // 浏览器工具走人话摘要（ref→元素文本、密码脱敏、来源等），其余保留原始参数
+        // MCP 元工具：标题 `MCP · server · tool` + 递归打码的键值摘要（委托 MCPConfirmSummary）
+        var mcpTitle: String?
         let argsSummary: String
-        if toolName.hasPrefix("shell") {
+        if toolName == "mcp__call_tool" {
+            #if os(macOS)
+            let server = arguments["server"] as? String ?? "?"
+            let tool = arguments["tool"] as? String ?? "?"
+            mcpTitle = MCPConfirmSummary.title(server: server, tool: tool)
+            argsSummary = MCPConfirmSummary.summary(arguments: arguments)
+            #else
+            argsSummary = "(无参数)"
+            #endif
+        } else if toolName.hasPrefix("shell") {
             // shell 危险命令必须完整展示，不复用 prefix(80) 截断
             argsSummary = (arguments["command"] as? String) ?? "(无命令)"
         } else if toolName.hasPrefix("calendar__") {
@@ -670,7 +681,7 @@ class ChatViewModel: ObservableObject {
                 : String(arguments.map { "\($0.key)=\($0.value)" }.joined(separator: ", ").prefix(80))
             #endif
         }
-        let displayName = LocalToolRegistry.shared.displayName(for: toolName)
+        let displayName = mcpTitle ?? LocalToolRegistry.shared.displayName(for: toolName)
         return await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
             let isNewHead = pendingToolConfirmations.isEmpty
             pendingToolConfirmations.append(ToolConfirmation(

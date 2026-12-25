@@ -1,5 +1,6 @@
 #if os(macOS)
 import SwiftUI
+import Combine
 
 // MARK: - 展示数据（由 MCPSettingsModel 从 MCPManager 快照映射；视图不直接驱动进程）
 
@@ -613,6 +614,18 @@ private struct MCPExpandedDetails: View {
 
 // MARK: - 添加 / 编辑表单（sheet 内 sheet，520×480）
 
+/// 表单保存时回传的草稿（由 MCPSettingsModel 校验并落盘）。
+struct MCPFormDraft {
+    let name: String
+    let command: String
+    let argsText: String
+    let env: [MCPEnvEntry]
+    let summary: String
+    let trusted: Bool
+    let allowedTools: Set<String>
+    let allToolNames: Set<String>
+}
+
 struct MCPServerFormView: View {
     enum Mode: Equatable {
         case add
@@ -638,10 +651,13 @@ struct MCPServerFormView: View {
     let mode: Mode
     private let tools: [MCPToolItem]
     var nameError: String?
+    var commandError: String?
+    var envError: String?
+    var validationMessage: String?
     var busy: Bool
     var result: MCPProbeResult?
     var onCancel: () -> Void
-    var onSave: () -> Void
+    var onSave: (MCPFormDraft) -> Void
     var onImportJSON: (() -> Void)?
 
     @State private var name: String
@@ -658,16 +674,22 @@ struct MCPServerFormView: View {
         mode: Mode,
         seed: Seed = Seed(),
         nameError: String? = nil,
+        commandError: String? = nil,
+        envError: String? = nil,
+        validationMessage: String? = nil,
         busy: Bool = false,
         result: MCPProbeResult? = nil,
         advancedExpanded: Bool = false,
         onCancel: @escaping () -> Void = {},
-        onSave: @escaping () -> Void = {},
+        onSave: @escaping (MCPFormDraft) -> Void = { _ in },
         onImportJSON: (() -> Void)? = nil
     ) {
         self.mode = mode
         self.tools = seed.tools
         self.nameError = nameError
+        self.commandError = commandError
+        self.envError = envError
+        self.validationMessage = validationMessage
         self.busy = busy
         self.result = result
         self.onCancel = onCancel
@@ -724,6 +746,14 @@ struct MCPServerFormView: View {
 
                     SettingsCard(icon: "key", title: "环境变量", hint: "明文 · 仅本机") {
                         envRows
+                        if let envError {
+                            Label(envError, systemImage: "exclamationmark.circle.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.red)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.horizontal, 14)
+                                .padding(.bottom, 8)
+                        }
                     }
 
                     SettingsCard(icon: "checkmark.shield", title: "信任与工具", hint: nil) {
@@ -742,6 +772,17 @@ struct MCPServerFormView: View {
         }
         .navigationTitle(mode.title)
         .tint(Color("appAccent"))
+        .onChange(of: toolNamesKey) { _, _ in
+            // 新增服务首次检测成功后才拿到工具列表：默认全选
+            let all = Set(tools.map(\.name))
+            if allowedTools.isEmpty, !all.isEmpty {
+                allowedTools = all
+            }
+        }
+    }
+
+    private var toolNamesKey: String {
+        tools.map(\.name).joined(separator: ",")
     }
 
     private var nameRow: some View {
@@ -785,6 +826,12 @@ struct MCPServerFormView: View {
             TextField("可执行文件或命令，如 npx", text: $command)
                 .textFieldStyle(.roundedBorder)
                 .font(.system(size: 12, design: .monospaced))
+            if let commandError {
+                Label(commandError, systemImage: "exclamationmark.circle.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
@@ -1010,7 +1057,7 @@ struct MCPServerFormView: View {
             Button("取消") { onCancel() }
                 .keyboardShortcut(.cancelAction)
             Button {
-                onSave()
+                onSave(draft())
             } label: {
                 HStack(spacing: 6) {
                     if busy {
@@ -1028,9 +1075,28 @@ struct MCPServerFormView: View {
         .padding(.vertical, 10)
     }
 
+    private func draft() -> MCPFormDraft {
+        MCPFormDraft(
+            name: name,
+            command: command,
+            argsText: argsText,
+            env: env,
+            summary: summary,
+            trusted: trusted,
+            allowedTools: allowedTools,
+            allToolNames: Set(tools.map(\.name))
+        )
+    }
+
     @ViewBuilder
     private var resultView: some View {
-        if let result {
+        if let validationMessage {
+            Label(validationMessage, systemImage: "exclamationmark.circle.fill")
+                .font(.system(size: 12))
+                .foregroundStyle(.red)
+                .lineLimit(2)
+                .help(validationMessage)
+        } else if let result {
             switch result {
             case .success(let count):
                 Label("可用 · \(count) 个工具", systemImage: "checkmark.circle.fill")
@@ -1287,6 +1353,463 @@ struct MCPImportView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
+    }
+}
+// MARK: - App 运行时共享 store
+
+extension MCPConfigStore {
+    /// ~/Library/Application Support/<ToolsDataRoot.name>/mcp/
+    static let appStore = MCPConfigStore(rootDirectory: appStoreRootDirectory)
+
+    static var appStoreRootDirectory: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support", isDirectory: true)
+        return base
+            .appendingPathComponent(ToolsDataRoot.name, isDirectory: true)
+            .appendingPathComponent("mcp", isDirectory: true)
+    }
+}
+
+// MARK: - 面板 / 表单 / 导入 数据模型
+
+enum MCPFormSaveOutcome {
+    case nameError(String)
+    case fieldError(String)
+    case saved(result: MCPProbeResult, tools: [MCPToolItem])
+    case failed(String)
+}
+
+@MainActor
+final class MCPSettingsModel: ObservableObject {
+    @Published private(set) var services: [MCPServiceRowData] = []
+    @Published private(set) var banner: MCPBannerData?
+    @Published private(set) var readOnly = false
+
+    private let store: MCPConfigStore
+    private let manager: MCPManager
+    private var entries: [MCPServerEntry] = []
+    private var snapshots: [MCPServiceSnapshot] = []
+    private var status: MCPLoadStatus = .empty
+
+    init(store: MCPConfigStore = .appStore, manager: MCPManager = .shared) {
+        self.store = store
+        self.manager = manager
+    }
+
+    func load() async {
+        status = await store.loadStatus()
+        entries = await store.currentEntries()
+        await refresh()
+    }
+
+    func refresh() async {
+        snapshots = await manager.snapshots()
+        status = await store.loadStatus()
+        entries = await store.currentEntries()
+        readOnly = status.readOnly
+        services = makeRows()
+        banner = makeBanner()
+    }
+
+    private func makeRows() -> [MCPServiceRowData] {
+        snapshots.map { snap in
+            let envEntries = snap.env.keys.sorted().map { MCPEnvEntry(key: $0, value: snap.env[$0] ?? "") }
+            let runtime: MCPRuntimeState
+            if !snap.enabled {
+                runtime = .idle
+            } else {
+                switch snap.state {
+                case .ready: runtime = .ready
+                case .idle: runtime = .idle
+                case .starting: runtime = .starting
+                case .error: runtime = .error
+                case .disabled: runtime = .idle
+                }
+            }
+            return MCPServiceRowData(
+                name: snap.name,
+                enabled: snap.enabled,
+                trusted: snap.trusted,
+                descriptionText: snap.description,
+                command: snap.command,
+                args: snap.args,
+                env: envEntries,
+                state: runtime,
+                toolCount: snap.toolCount,
+                tools: snap.tools.map { MCPToolItem(name: $0.name, desc: MCPMetaTools.itemDescription($0.description)) },
+                toolAllowlist: snap.toolAllowlist,
+                lastError: snap.lastError,
+                stderrTail: snap.stderrTail
+            )
+        }
+    }
+
+    private func makeBanner() -> MCPBannerData? {
+        if let loadError = status.loadError {
+            let detail = loadError + (status.hasBackup ? "可用 .bak 恢复上一份可用配置。" : "没有可用的 .bak 备份。")
+            return MCPBannerData(kind: .error, title: "配置读取失败", detail: detail,
+                                 actionTitle: status.hasBackup ? "用 .bak 恢复" : nil)
+        }
+        if status.readOnly {
+            return MCPBannerData(kind: .warning, title: "配置由更高版本写入（version \(status.version)）",
+                                 detail: "当前版本仅可查看；请升级 App 后再编辑。", actionTitle: nil)
+        }
+        if !status.invalidEntries.isEmpty {
+            let shown = status.invalidEntries.prefix(3).map { "\($0.name)：\($0.reason)" }.joined(separator: "；")
+            let more = status.invalidEntries.count > 3 ? " 等 \(status.invalidEntries.count) 条" : ""
+            return MCPBannerData(kind: .warning, title: "已跳过 \(status.invalidEntries.count) 条非法配置",
+                                 detail: "\(shown)\(more)。已跳过，本次保存会移除这些条目。", actionTitle: nil)
+        }
+        return nil
+    }
+
+    func setEnabled(_ name: String, _ enabled: Bool) async {
+        guard !readOnly else { return }
+        do {
+            let updated = try await store.setEnabled(name, enabled)
+            _ = await manager.reload(entries: updated)
+            await refresh()
+        } catch {
+            MCPLog.error("[MCPSettingsModel] 切换启用失败 \(name): \(error.localizedDescription)")
+            await refresh()
+            banner = MCPBannerData(kind: .error, title: "保存失败", detail: MCPConfigStore.describe(error), actionTitle: nil)
+        }
+    }
+
+    @discardableResult
+    func redetect(_ name: String) async -> MCPProbeResult {
+        let outcome = await manager.redetect(name)
+        await refresh()
+        switch outcome {
+        case .success(let count): return .success(toolCount: count)
+        case .failure(let reason): return .failure(reason)
+        }
+    }
+
+    func remove(_ name: String) async {
+        guard !readOnly else { return }
+        do {
+            let updated = try await store.remove(name)
+            _ = await manager.reload(entries: updated)
+            await refresh()
+        } catch {
+            MCPLog.error("[MCPSettingsModel] 移除失败 \(name): \(error.localizedDescription)")
+            await refresh()
+            banner = MCPBannerData(kind: .error, title: "移除失败", detail: MCPConfigStore.describe(error), actionTitle: nil)
+        }
+    }
+
+    func recoverBackup() async {
+        do {
+            let updated = try await store.recoverFromBackup()
+            _ = await manager.reload(entries: updated)
+            await refresh()
+        } catch {
+            MCPLog.error("[MCPSettingsModel] .bak 恢复失败: \(error.localizedDescription)")
+            await refresh()
+            banner = MCPBannerData(kind: .error, title: "恢复失败", detail: MCPConfigStore.describe(error),
+                                   actionTitle: status.hasBackup ? "用 .bak 恢复" : nil)
+        }
+    }
+
+    // MARK: 表单
+
+    func formSeed(for name: String) -> MCPServerFormView.Seed {
+        guard let snap = snapshots.first(where: { $0.name == name }) else {
+            let entry = entries.first(where: { $0.name == name })
+            return MCPServerFormView.Seed(name: name, command: entry?.command ?? "")
+        }
+        return MCPServerFormView.Seed(
+            name: snap.name,
+            command: snap.command,
+            argsText: snap.args.joined(separator: "\n"),
+            env: snap.env.keys.sorted().map { MCPEnvEntry(key: $0, value: snap.env[$0] ?? "") },
+            summary: snap.description,
+            trusted: snap.trusted,
+            tools: snap.tools.map { MCPToolItem(name: $0.name, desc: MCPMetaTools.itemDescription($0.description)) },
+            toolAllowlist: snap.toolAllowlist
+        )
+    }
+
+    func save(mode: MCPServerFormView.Mode, originalName: String?, draft: MCPFormDraft) async -> MCPFormSaveOutcome {
+        if readOnly {
+            return .failed(MCPConfigStoreError.readOnlyVersion(status.version).errorDescription ?? "只读")
+        }
+        let name = mode == .add
+            ? draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            : (originalName ?? draft.name.trimmingCharacters(in: .whitespacesAndNewlines))
+        let existing = Set(entries.map(\.name))
+        if let err = MCPConfigValidation.validateName(name, existing: existing, allowSelf: mode == .edit, selfName: originalName) {
+            return .nameError(err)
+        }
+        let command = draft.command.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let err = MCPConfigValidation.validateCommand(command) {
+            return .fieldError(err)
+        }
+        var env: [String: String] = [:]
+        for item in draft.env {
+            let key = item.key.trimmingCharacters(in: .whitespacesAndNewlines)
+            if key.isEmpty {
+                if item.value.isEmpty { continue }
+                return .fieldError("环境变量：键不能为空")
+            }
+            if env[key] != nil {
+                return .fieldError("环境变量键重复：\(key)")
+            }
+            env[key] = item.value
+        }
+        let args = draft.argsText
+            .split(whereSeparator: { $0 == "\n" || $0 == "\r" })
+            .map { String($0).trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        let description = MCPConfigValidation.normalizeDescription(draft.summary)
+
+        let allTools = draft.allToolNames
+        let allowlist: Set<String>?
+        if allTools.isEmpty {
+            allowlist = nil
+        } else if draft.allowedTools.isEmpty {
+            return .fieldError("工具白名单至少保留一个工具（全部允许请全选）")
+        } else if draft.allowedTools == allTools {
+            allowlist = nil
+        } else {
+            allowlist = draft.allowedTools
+        }
+
+        let oldEnabled = entries.first(where: { $0.name == name })?.enabled ?? true
+        let entry = MCPServerEntry(
+            name: name,
+            command: command,
+            args: args,
+            env: env,
+            description: description,
+            enabled: oldEnabled,
+            trusted: draft.trusted,
+            toolAllowlist: allowlist
+        )
+        do {
+            let updated: [MCPServerEntry]
+            if mode == .edit, let originalName {
+                updated = try await store.upsert(entry, originalName: originalName)
+            } else {
+                updated = try await store.upsert(entry)
+            }
+            let outcomes = await manager.reload(entries: updated)
+            let outcome = outcomes[name]
+            await refresh()
+            let result: MCPProbeResult
+            switch outcome {
+            case .success(let count)?:
+                result = .success(toolCount: count)
+            case .failure(let reason)?:
+                result = .failure(reason)
+            case nil:
+                let snap = snapshots.first(where: { $0.name == name })
+                if let lastError = snap?.lastError, snap?.state == .error {
+                    result = .failure(lastError)
+                } else {
+                    result = .success(toolCount: snap?.toolCount ?? 0)
+                }
+            }
+            let tools = (snapshots.first(where: { $0.name == name })?.tools ?? []).map {
+                MCPToolItem(name: $0.name, desc: MCPMetaTools.itemDescription($0.description))
+            }
+            return .saved(result: result, tools: tools)
+        } catch {
+            MCPLog.error("[MCPSettingsModel] 保存失败 \(name): \(error.localizedDescription)")
+            await refresh()
+            return .failed(MCPConfigStore.describe(error))
+        }
+    }
+
+    // MARK: 导入
+
+    func parseImport(_ text: String) -> (candidates: [MCPImportCandidate], drafts: [MCPImportDraft]) {
+        let drafts = MCPConfigStore.parseImport(text, existingNames: Set(entries.map(\.name)))
+        let candidates = drafts.map { draft -> MCPImportCandidate in
+            let status: MCPImportCandidate.Status
+            if let error = draft.error {
+                status = .invalid(error)
+            } else if draft.alreadyExists {
+                status = .exists
+            } else {
+                status = .importable
+            }
+            return MCPImportCandidate(name: draft.name, commandPreview: draft.commandPreview, status: status)
+        }
+        return (candidates, drafts)
+    }
+
+    @discardableResult
+    func importEntries(_ drafts: [MCPImportDraft]) async -> Int {
+        guard !readOnly else { return 0 }
+        let entriesToAdd = drafts.compactMap { $0.alreadyExists ? nil : $0.entry }
+        guard !entriesToAdd.isEmpty else { return 0 }
+        do {
+            let added = try await store.importEntries(entriesToAdd)
+            guard !added.isEmpty else { return 0 }
+            let updated = await store.currentEntries()
+            _ = await manager.reload(entries: updated)
+            await refresh()
+            return added.count
+        } catch {
+            MCPLog.error("[MCPSettingsModel] 导入失败: \(error.localizedDescription)")
+            await refresh()
+            banner = MCPBannerData(kind: .error, title: "导入失败", detail: MCPConfigStore.describe(error), actionTitle: nil)
+            return 0
+        }
+    }
+}
+
+// MARK: - 面板容器（列表 + 表单/导入 子 sheet）
+
+struct MCPSettingsSheet: View {
+    @StateObject private var model = MCPSettingsModel()
+    @State private var formRoute: FormRoute?
+    @State private var importPresented = false
+
+    private enum FormRoute: Identifiable {
+        case add(UUID)
+        case edit(String)
+
+        var id: String {
+            switch self {
+            case .add(let id): return "add-\(id.uuidString)"
+            case .edit(let name): return "edit-\(name)"
+            }
+        }
+    }
+
+    var body: some View {
+        MCPSettingsView(
+            services: model.services,
+            banner: model.banner,
+            readOnly: model.readOnly,
+            onSetEnabled: { name, on in Task { await model.setEnabled(name, on) } },
+            onRedetect: { name in Task { _ = await model.redetect(name) } },
+            onEdit: { name in formRoute = .edit(name) },
+            onRemove: { name in Task { await model.remove(name) } },
+            onAdd: { formRoute = .add(UUID()) },
+            onImportJSON: { importPresented = true },
+            onRecoverBackup: { Task { await model.recoverBackup() } }
+        )
+        .task {
+            await model.load()
+        }
+        .sheet(item: $formRoute) { route in
+            switch route {
+            case .add:
+                MCPServerFormSheet(model: model, mode: .add, originalName: nil,
+                                   initialSeed: MCPServerFormView.Seed())
+            case .edit(let name):
+                MCPServerFormSheet(model: model, mode: .edit, originalName: name,
+                                   initialSeed: model.formSeed(for: name))
+            }
+        }
+        .sheet(isPresented: $importPresented) {
+            MCPImportSheet(model: model)
+        }
+    }
+}
+
+struct MCPServerFormSheet: View {
+    let model: MCPSettingsModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var mode: MCPServerFormView.Mode
+    @State private var originalName: String?
+    @State private var seed: MCPServerFormView.Seed
+    @State private var busy = false
+    @State private var result: MCPProbeResult?
+    @State private var nameError: String?
+    @State private var commandError: String?
+    @State private var envError: String?
+    @State private var validationMessage: String?
+
+    init(model: MCPSettingsModel, mode: MCPServerFormView.Mode, originalName: String?,
+         initialSeed: MCPServerFormView.Seed) {
+        self.model = model
+        self.originalName = originalName
+        _mode = State(initialValue: mode)
+        _seed = State(initialValue: initialSeed)
+    }
+
+    var body: some View {
+        MCPServerFormView(
+            mode: mode,
+            seed: seed,
+            nameError: nameError,
+            commandError: commandError,
+            envError: envError,
+            validationMessage: validationMessage,
+            busy: busy,
+            result: result,
+            onCancel: { dismiss() },
+            onSave: { draft in save(draft) },
+            onImportJSON: nil
+        )
+        .frame(width: 520, height: 480)
+    }
+
+    private func save(_ draft: MCPFormDraft) {
+        guard !busy else { return }
+        busy = true
+        nameError = nil
+        commandError = nil
+        envError = nil
+        validationMessage = nil
+        result = nil
+        let saveMode = mode
+        let saveOriginal = originalName
+        Task {
+            let outcome = await model.save(mode: saveMode, originalName: saveOriginal, draft: draft)
+            switch outcome {
+            case .nameError(let msg):
+                nameError = msg
+            case .fieldError(let msg):
+                if msg.hasPrefix("环境变量") {
+                    envError = msg
+                } else if msg.contains("命令") {
+                    commandError = msg
+                } else {
+                    validationMessage = msg
+                }
+            case .saved(let probeResult, let tools):
+                result = probeResult
+                seed.tools = tools
+                if saveMode == .add {
+                    mode = .edit
+                    originalName = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+            case .failed(let msg):
+                validationMessage = msg
+            }
+            busy = false
+        }
+    }
+}
+
+struct MCPImportSheet: View {
+    let model: MCPSettingsModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var drafts: [MCPImportDraft] = []
+
+    var body: some View {
+        MCPImportView(
+            initialText: "",
+            initialCandidates: [],
+            onCancel: { dismiss() },
+            onParse: { text in
+                let parsed = model.parseImport(text)
+                drafts = parsed.drafts
+                return parsed.candidates
+            },
+            onImport: { selected in
+                let chosen = drafts.filter { selected.contains($0.name) }
+                dismiss()
+                Task { _ = await model.importEntries(chosen) }
+            }
+        )
+        .frame(width: 520, height: 560)
     }
 }
 #endif

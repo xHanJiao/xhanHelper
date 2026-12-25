@@ -97,4 +97,43 @@ final class LocalBackupIsolationTests: XCTestCase {
         XCTAssertNotEqual(first.path, second.path)
         XCTAssertTrue(second.lastPathComponent.hasPrefix(first.lastPathComponent))
     }
+    // MARK: - 恢复时保留本机 mcp/（不进归档，旧归档不覆盖）
+
+    func testRestoreKeepsCurrentMCPDirectoryAndIgnoresArchivedMCP() throws {
+        let fm = FileManager.default
+        let parent = fm.temporaryDirectory.appendingPathComponent("restore-mcp-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: parent) }
+
+        // 归档：只含 db + 旧归档自带的 mcp/（旧归档不应覆盖当前配置）
+        let archiveSrc = parent.appendingPathComponent("archive-src", isDirectory: true)
+        try fm.createDirectory(at: archiveSrc.appendingPathComponent("mcp", isDirectory: true), withIntermediateDirectories: true)
+        try Data("NEWDB".utf8).write(to: archiveSrc.appendingPathComponent("xhan_helper.db"))
+        try Data("OLD-CONFIG".utf8).write(to: archiveSrc.appendingPathComponent("mcp/servers.json"))
+        let archive = parent.appendingPathComponent("xhanHelper-dev-20260101-000000.tar.gz")
+        let packed = try LocalBackup.runProcess("/usr/bin/tar", ["-czf", archive.path, "-C", archiveSrc.path, "xhan_helper.db", "mcp"])
+        XCTAssertEqual(packed.status, 0, packed.stderr)
+
+        // 当前数据根：db + 本机 mcp/（配置与缓存）
+        let root = parent.appendingPathComponent("xhanHelper-dev", isDirectory: true)
+        try fm.createDirectory(at: root.appendingPathComponent("mcp/cache", isDirectory: true), withIntermediateDirectories: true)
+        try Data("OLDB".utf8).write(to: root.appendingPathComponent("xhan_helper.db"))
+        try Data("current-config".utf8).write(to: root.appendingPathComponent("mcp/servers.json"))
+        try Data("cache-a".utf8).write(to: root.appendingPathComponent("mcp/cache/a.json"))
+
+        let safety = try LocalBackup.restore(archive: archive, dataRoot: root)
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("xhan_helper.db"), encoding: .utf8), "NEWDB")
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("mcp/servers.json"), encoding: .utf8), "current-config")
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("mcp/cache/a.json"), encoding: .utf8), "cache-a")
+        // 安全副本保留当前配置
+        XCTAssertEqual(try String(contentsOf: safety.appendingPathComponent("mcp/servers.json"), encoding: .utf8), "current-config")
+
+        // 当前没有 mcp/：旧归档自带的 mcp/ 不得被恢复进来
+        let root2 = parent.appendingPathComponent("xhanHelper-dev-2", isDirectory: true)
+        try fm.createDirectory(at: root2, withIntermediateDirectories: true)
+        try Data("OLDB".utf8).write(to: root2.appendingPathComponent("xhan_helper.db"))
+        _ = try LocalBackup.restore(archive: archive, dataRoot: root2)
+        XCTAssertEqual(try String(contentsOf: root2.appendingPathComponent("xhan_helper.db"), encoding: .utf8), "NEWDB")
+        XCTAssertFalse(fm.fileExists(atPath: root2.appendingPathComponent("mcp").path), "旧归档的 mcp/ 不应覆盖/引入")
+    }
 }

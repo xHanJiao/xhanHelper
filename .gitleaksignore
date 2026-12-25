@@ -1,0 +1,5 @@
+# 误报：vendored SQLite 合并源码里的标识符（非密钥）
+client/xHelper/third_party/sqlite/3.54.0/sqlite3.c:generic-api-key:143338
+client/xHelper/third_party/sqlite/3.54.0/sqlite3.c:generic-api-key:143494
+client/xHelper/third_party/sqlite/3.54.0/sqlite3.c:generic-api-key:143586
+client/xHelper/third_party/sqlite/3.54.0/sqlite3.c:generic-api-key:260997

@@ -359,5 +359,46 @@ let package = Package(
             dependencies: ["ForkRewindCore"],
             path: "Tests/ForkRewindCoreTests"
         ),
+        // SQLiteFTS — vendored SQLite amalgamation（固定版本，开 FTS5；不链系统 libsqlite3）。
+        .target(
+            name: "SQLiteFTS",
+            path: "third_party/sqlite/3.54.0",
+            exclude: ["SQLITE_VERSION"],
+            sources: ["sqlite3.c"],
+            publicHeadersPath: ".",
+            cSettings: [
+                .define("SQLITE_ENABLE_FTS5"),
+                .define("SQLITE_THREADSAFE", to: "1"),
+                .define("SQLITE_OMIT_LOAD_EXTENSION"),
+            ]
+        ),
+        // MCPCore — 客户端 MCP 纯逻辑（配置/索引/生命周期/元工具），Foundation-only。
+        .target(
+            name: "MCPCore",
+            dependencies: ["SQLiteFTS"],
+            path: "xHelper/Shared",
+            sources: [
+                "MCP/JSONRPC.swift",
+                "MCP/MCPConfig.swift",
+                "MCP/MCPServer.swift",
+                "MCP/MCPManager.swift",
+                "MCP/MCPConfigStore.swift",
+                "MCP/MCPToolIndex.swift",
+                "MCP/MCPMetaTools.swift",
+                "MCP/MCPMetaToolProvider.swift",
+                "Tools/LocalToolProvider.swift",
+                "Tools/MCPRiskPolicy.swift",
+            ]
+        ),
+        .executableTarget(
+            name: "FakeMCP",
+            path: "Tests/FakeMCP"
+        ),
+        .testTarget(
+            name: "MCPCoreTests",
+            dependencies: ["MCPCore", "FakeMCP", "SQLiteFTS"],
+            path: "Tests/MCPCoreTests",
+            resources: [.copy("Fixtures")]
+        ),
     ]
 )

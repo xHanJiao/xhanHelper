@@ -284,7 +284,8 @@ class DeviceManager: ObservableObject {
     }
     #endif
 
-    private func clearAuthState() {
+    @discardableResult
+    private func clearAuthState() -> Task<Void, Never> {
         stopTokenRefresh()
         Task { @MainActor in await XHWebViewAuth.clearAuthCookies() }
         tokenStore.clear()
@@ -299,12 +300,20 @@ class DeviceManager: ObservableObject {
         isAdmin = false
         isLoggedIn = false
         defaultConversation = nil
+        #if os(macOS)
+        // 登出 / 401 / 会话失效共用入口：停掉所有用户 MCP 进程（幂等）。
+        // logout() 会 await 该 Task；后台 401 路径 fire-and-forget 不阻塞。
+        return Task { await MCPManager.shared.shutdown(closeExternal: false) }
+        #else
+        return Task {}
+        #endif
     }
 
     func logout() async {
         #if os(macOS)
         if LocalBackendManager.isActive {
-            // 本地模式没有登出概念；访问门由 Touch ID 管（2B-4）。
+            // 本地模式没有登出概念；访问门由 Touch ID 管（2B-4）。仍走同一清理入口停 MCP 进程。
+            await MCPManager.shared.shutdown(closeExternal: false)
             return
         }
         #endif
@@ -319,7 +328,8 @@ class DeviceManager: ObservableObject {
                 LogBuffer.shared.warning("logout request failed: \(error.localizedDescription)")
             }
         }
-        clearAuthState()
+        let shutdownTask = clearAuthState()
+        await shutdownTask.value
     }
 
     func login(username: String, password: String) async throws {

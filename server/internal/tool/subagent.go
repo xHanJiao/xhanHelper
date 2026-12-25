@@ -23,7 +23,7 @@ type SubAgentRunOptions struct {
 	Constraints    []string                // 约束（≤10 条 × 200 字符）
 	KnownContext   []string                // 已知上下文（≤10 条 × 500 字符）
 	MustReturn     []string                // 期望返回项（≤10 条 × 200 字符）
-	Tools          []string                // worker 工具组：content / retrieval / files / browser / bookkeeping
+	Tools          []string                // worker 工具组：content / retrieval / files / browser / bookkeeping / mcp
 	Role           string                  // 角色名（与 Tools 互斥；空=通用 worker）
 	MaxIterations  int                     // 可选覆盖预算：最大轮次（含强制收敛轮），0=用下层默认
 	TimeoutSeconds int                     // 可选覆盖预算：超时秒数，0=用下层默认

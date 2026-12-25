@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		FC0000000000000000000001 /* sqlite3.c in Sources */ = {isa = PBXBuildFile; fileRef = FC0000000000000000000002 /* sqlite3.c */; settings = {COMPILER_FLAGS = "-DSQLITE_ENABLE_FTS5 -DSQLITE_THREADSAFE=1 -DSQLITE_OMIT_LOAD_EXTENSION"; }; };
 		BB05871A3013517C00D3DF15 /* BeautifulMermaid in Frameworks */ = {isa = PBXBuildFile; productRef = BB0587193013517C00D3DF15 /* BeautifulMermaid */; };
 		BB121FB43014964E00374F84 /* BeautifulMermaid in Frameworks */ = {isa = PBXBuildFile; productRef = BB121FB33014964E00374F84 /* BeautifulMermaid */; };
 		BB79374A2FA5B8190062C582 /* MarkdownUI in Frameworks */ = {isa = PBXBuildFile; productRef = BB7937492FA5B8190062C582 /* MarkdownUI */; };
@@ -17,6 +18,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		FC0000000000000000000002 /* sqlite3.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = third_party/sqlite/3.54.0/sqlite3.c; sourceTree = "<group>"; };
 		BB0A7E612FA4138E007BD7D6 /* xHelper-test.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "xHelper-test.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		BB0A7E982FA41490007BD7D6 /* xhanHelper.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = xhanHelper.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		BB0A7EC12FA41493007BD7D6 /* Local.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Local.xcconfig; sourceTree = "<group>"; };
@@ -301,6 +303,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				FC0000000000000000000001 /* sqlite3.c in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

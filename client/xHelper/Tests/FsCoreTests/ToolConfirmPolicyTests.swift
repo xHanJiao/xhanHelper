@@ -146,4 +146,17 @@ final class ToolConfirmPolicyTests: XCTestCase {
                 level: 4, isFileSystemTool: false, fullTrust: true, mandatory: true),
             .hardened)
     }
+    // MARK: 第三方 MCP 工具（mandatory 压过 fullTrust；已信任跳过）
+
+    func testMCPMandatoryOverridesFullTrustAndTrustedSkips() {
+        XCTAssertEqual(
+            ToolConfirmPolicy.requirement(level: 4, isFileSystemTool: false, fullTrust: true, mandatory: true),
+            .hardened)
+        XCTAssertEqual(
+            ToolConfirmPolicy.requirement(level: 4, isFileSystemTool: false, fullTrust: true, mandatory: false),
+            .none)
+        XCTAssertEqual(
+            ToolConfirmPolicy.requirement(level: 2, isFileSystemTool: false, fullTrust: false, mandatory: false),
+            .none)
+    }
 }

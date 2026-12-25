@@ -272,6 +272,16 @@ extension LocalBackup {
             guard fm.fileExists(atPath: dataRoot.appendingPathComponent("xhan_helper.db").path) else {
                 throw LocalBackupRestoreError.archiveMissingDB
             }
+            // 本机 MCP 配置（mcp/）不进归档：恢复时用安全副本里的当前 mcp/ 覆盖回去，
+            // 既不让恢复清空本机 MCP 配置，也不让旧归档自带的 mcp/ 覆盖当前配置。
+            let safetyMCP = safety.appendingPathComponent("mcp", isDirectory: true)
+            let targetMCP = dataRoot.appendingPathComponent("mcp", isDirectory: true)
+            if fm.fileExists(atPath: targetMCP.path) {
+                try fm.removeItem(at: targetMCP)
+            }
+            if fm.fileExists(atPath: safetyMCP.path) {
+                try fm.copyItem(at: safetyMCP, to: targetMCP)
+            }
         } catch {
             try? fm.removeItem(at: dataRoot)
             if hadRoot, fm.fileExists(atPath: safety.path) {

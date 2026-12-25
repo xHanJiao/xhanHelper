@@ -519,6 +519,11 @@ func TestBuildWorkerToolset_DerivedFromCatalogGroups(t *testing.T) {
 		{ServerName: "shell", Name: "run"},
 		{ServerName: "browser", Name: "agent_browser_open"},
 		{ServerName: "browser", Name: "agent_browser_read", IsReadOnly: true},
+		{ServerName: "mcp", Name: "list_tools", IsReadOnly: true},
+		{ServerName: "mcp", Name: "search_tools", IsReadOnly: true},
+		{ServerName: "mcp", Name: "describe_tool", IsReadOnly: true},
+		{ServerName: "mcp", Name: "call_tool"},
+		{ServerName: "mcp", Name: "result_read_more"},
 	}
 	ts, err = buildWorkerToolset([]string{"browser"}, nil, clientTools, reg, true)
 	if err != nil {
@@ -541,7 +546,7 @@ func TestBuildWorkerToolset_DerivedFromCatalogGroups(t *testing.T) {
 		t.Errorf("files toolset wrong: requiresClient=%v defs=%v", ts.requiresClient, toolNames(ts.defs))
 	}
 
-	all, err := buildWorkerToolset([]string{"content", "retrieval", "files", "browser", "bookkeeping"}, nil, clientTools, reg, true)
+	all, err := buildWorkerToolset([]string{"content", "retrieval", "files", "browser", "bookkeeping", "mcp"}, nil, clientTools, reg, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -557,7 +562,7 @@ func TestBuildWorkerToolset_DerivedFromCatalogGroups(t *testing.T) {
 	if webCount != 1 {
 		t.Errorf("web should appear once across content+browser, got %d", webCount)
 	}
-	for _, want := range []string{"document", "html", "image", "web", "event", "profile", "unified_search", "fs", "shell", "browser", "ui", "datetime", "calculator", "raw_content"} {
+	for _, want := range []string{"document", "html", "image", "web", "event", "profile", "unified_search", "fs", "shell", "browser", "ui", "mcp", "datetime", "calculator", "raw_content"} {
 		if !containsToolName(all.defs, want) {
 			t.Errorf("all-groups toolset missing %s: %v", want, toolNames(all.defs))
 		}

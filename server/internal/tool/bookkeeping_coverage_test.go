@@ -5,13 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"strings"
 	"testing"
 
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
+	"xhan-helper/internal/logging/logtest"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 )
@@ -53,13 +53,9 @@ func billTestCtx() *ExecuteContext {
 	return &ExecuteContext{Ctx: context.Background(), UserID: "u1"}
 }
 
-func captureBookkeepingLog(t *testing.T) *strings.Builder {
+func captureBookkeepingLog(t *testing.T) *logtest.Buffer {
 	t.Helper()
-	var buf strings.Builder
-	old := log.Writer()
-	log.SetOutput(&buf)
-	t.Cleanup(func() { log.SetOutput(old) })
-	return &buf
+	return logtest.Capture(t)
 }
 
 func TestBookkeepingExecuteUnknown(t *testing.T) {
@@ -224,7 +220,7 @@ func TestBookkeepingParseAndLimitEdges(t *testing.T) {
 	if !res.Success {
 		t.Fatalf("坏参数应降级继续查询, got %+v", res)
 	}
-	if !strings.Contains(logs.String(), "parse args error") {
+	if !strings.Contains(logs.String(), "parse args") {
 		t.Fatalf("坏参数应留痕, got:\n%s", logs.String())
 	}
 
@@ -284,7 +280,7 @@ func TestBookkeepingParseAndLimitEdges(t *testing.T) {
 	if !res.Success {
 		t.Fatalf("月度统计坏参数应降级继续, got %+v", res)
 	}
-	if !strings.Contains(logs.String(), "parse args error") {
+	if !strings.Contains(logs.String(), "parse args") {
 		t.Fatalf("坏参数应留痕, got:\n%s", logs.String())
 	}
 
@@ -293,7 +289,7 @@ func TestBookkeepingParseAndLimitEdges(t *testing.T) {
 	if !res.Success {
 		t.Fatalf("分类统计坏参数应降级继续, got %+v", res)
 	}
-	if !strings.Contains(logs.String(), "parse args error") {
+	if !strings.Contains(logs.String(), "parse args") {
 		t.Fatalf("坏参数应留痕, got:\n%s", logs.String())
 	}
 }

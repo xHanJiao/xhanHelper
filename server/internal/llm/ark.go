@@ -7,12 +7,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"strings"
 	"time"
 
+	"go.uber.org/zap"
+
 	"xhan-helper/internal/config"
+	"xhan-helper/internal/logging"
 )
 
 // ArkClient — 火山方舟 OpenAI 兼容客户端（托管 DeepSeek 等模型）。
@@ -231,13 +233,10 @@ func (c *ArkClient) Chat(ctx context.Context, req *ChatRequest) (<-chan *StreamE
 	c.setHeaders(httpReq)
 	httpReq.Header.Set("Accept", "text/event-stream")
 
-	lastMsg := ""
-	if len(req.Messages) > 0 {
-		lm := req.Messages[len(req.Messages)-1]
-		lastMsg = lm.Content[:min(500, len(lm.Content))]
-	}
-	log.Printf("[ark] stream request: model=%s msgs=%d tools=%d last_msg=%s",
-		c.model, len(req.Messages)+1, len(req.Tools), lastMsg)
+	logging.L().Info("[ark] stream request",
+		zap.String("model", c.model),
+		zap.Int("msgs", len(req.Messages)+1),
+		zap.Int("tools", len(req.Tools)))
 
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
@@ -334,7 +333,7 @@ func (c *ArkClient) readSSEStream(ctx context.Context, body io.ReadCloser, event
 	}
 
 	if err := scanner.Err(); err != nil {
-		log.Printf("[ark] stream scanner error: %v", err)
+		logging.L().Error("[ark] stream scanner error", zap.Error(err))
 	}
 
 	toolCalls := make([]ToolCall, 0, len(tcMap))
@@ -343,8 +342,11 @@ func (c *ArkClient) readSSEStream(ctx context.Context, body io.ReadCloser, event
 			toolCalls = append(toolCalls, *tc)
 		}
 	}
-	log.Printf("[ark] stream finished: content=%d, reasoning=%d, encrypted=%d, tool_calls=%d",
-		content.Len(), reasoning.Len(), encrypted.Len(), len(toolCalls))
+	logging.L().Info("[ark] stream finished",
+		zap.Int("content_bytes", content.Len()),
+		zap.Int("reasoning_bytes", reasoning.Len()),
+		zap.Int("encrypted_bytes", encrypted.Len()),
+		zap.Int("tool_calls", len(toolCalls)))
 
 	respJSONStr := strings.Join(respChunks, "\n")
 	sendStreamEvent(events, &StreamEvent{

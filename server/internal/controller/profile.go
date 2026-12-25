@@ -2,7 +2,6 @@ package controller
 
 import (
 	"errors"
-	"log"
 	"strconv"
 	"strings"
 	"time"
@@ -10,6 +9,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	"go.uber.org/zap"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/profilefield"
 	"xhan-helper/internal/service"
 	"xhan-helper/internal/view"
@@ -55,7 +56,7 @@ func (h *ProfileHandler) GetProfile(c *gin.Context) {
 	userID := c.GetString("user_id")
 	facts, err := h.factRepo.GetActiveByUser(c.Request.Context(), userID)
 	if err != nil {
-		log.Printf("[profile] GetActiveByUser error: %v", err)
+		logging.L().Error("[profile] GetActiveByUser", zap.Error(err))
 		view.JSONError(c, 500, "query profile failed")
 		return
 	}
@@ -127,7 +128,7 @@ func (h *ProfileHandler) CreateFact(c *gin.Context) {
 	// 同内容已在 → 直接告诉用户，别报成"条数超限"
 	existing, err := h.factRepo.GetActiveByField(c.Request.Context(), userID, def.Field)
 	if err != nil {
-		log.Printf("[profile] GetActiveByField error: %v", err)
+		logging.L().Error("[profile] GetActiveByField", zap.Error(err))
 		view.JSONError(c, 500, "add fact failed")
 		return
 	}
@@ -139,7 +140,7 @@ func (h *ProfileHandler) CreateFact(c *gin.Context) {
 	}
 	count, err := h.factRepo.CountActiveByField(c.Request.Context(), userID, def.Field)
 	if err != nil {
-		log.Printf("[profile] CountActiveByField error: %v", err)
+		logging.L().Error("[profile] CountActiveByField", zap.Error(err))
 		view.JSONError(c, 500, "add fact failed")
 		return
 	}
@@ -149,7 +150,7 @@ func (h *ProfileHandler) CreateFact(c *gin.Context) {
 	}
 	fact, err := h.factRepo.CreateUserFact(c.Request.Context(), userID, def.Field, value)
 	if err != nil {
-		log.Printf("[profile] CreateUserFact error: %v", err)
+		logging.L().Error("[profile] CreateUserFact", zap.Error(err))
 		view.JSONError(c, 500, "add fact failed")
 		return
 	}
@@ -184,7 +185,7 @@ func (h *ProfileHandler) UpdateFact(c *gin.Context) {
 			view.JSONError(c, 404, "fact not found")
 			return
 		}
-		log.Printf("[profile] GetByID error: %v", err)
+		logging.L().Error("[profile] GetByID", zap.Error(err))
 		view.JSONError(c, 500, "update fact failed")
 		return
 	}
@@ -198,7 +199,7 @@ func (h *ProfileHandler) UpdateFact(c *gin.Context) {
 		return
 	}
 	if err := h.factRepo.UpdateUserFactValue(c.Request.Context(), userID, fact.ID, value, def.MaxLen); err != nil {
-		log.Printf("[profile] UpdateUserFactValue error: %v", err)
+		logging.L().Error("[profile] UpdateUserFactValue", zap.Error(err))
 		view.JSONError(c, 500, "update fact failed")
 		return
 	}
@@ -213,7 +214,7 @@ func (h *ProfileHandler) DeleteFact(c *gin.Context) {
 			view.JSONError(c, 404, "fact not found")
 			return
 		}
-		log.Printf("[profile] RejectFact error: %v", err)
+		logging.L().Error("[profile] RejectFact", zap.Error(err))
 		view.JSONError(c, 500, "delete fact failed")
 		return
 	}

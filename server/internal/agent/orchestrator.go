@@ -3,12 +3,12 @@ package agent
 import (
 	"context"
 	"fmt"
-	"log"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"go.uber.org/zap"
 	"xhan-helper/internal/agent/ctxflow"
 	"xhan-helper/internal/agent/ctxresource"
 	"xhan-helper/internal/agent/promptbuilder"
@@ -16,6 +16,7 @@ import (
 	"xhan-helper/internal/config"
 	"xhan-helper/internal/llm"
 	"xhan-helper/internal/llmcost"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 	"xhan-helper/internal/tool"
@@ -438,7 +439,7 @@ func (o *Orchestrator) Run(ctx context.Context, req *RunRequest) (<-chan *llm.St
 		queryVec = o.tryEmbedContent(ctx, rawMsg)
 	}
 
-	log.Printf("[orch] run start: model=%s, msgs=%d, client_tools=%d", o.pickClient(req).ModelName(), len(req.Messages), len(req.ClientTools))
+	logging.S().Infof("[orch] run start: model=%s, msgs=%d, client_tools=%d", o.pickClient(req).ModelName(), len(req.Messages), len(req.ClientTools))
 
 	// 1. system prompt：静态规则 + 资源前缀（profile/events，可合并 checkpoint resource_extra）+ 启用角色清单
 	workerRoles := o.loadWorkerRoleSummaries(ctx, req.UserID)
@@ -455,7 +456,7 @@ func (o *Orchestrator) Run(ctx context.Context, req *RunRequest) (<-chan *llm.St
 		WorkerRoles:             workerRoles,
 	})
 	if err != nil {
-		log.Printf("[orch] prompt build error: %v", err)
+		logging.L().Error("[orch] prompt build", zap.Error(err))
 		return nil, err
 	}
 	if result != nil {
@@ -467,7 +468,7 @@ func (o *Orchestrator) Run(ctx context.Context, req *RunRequest) (<-chan *llm.St
 	if !req.SkipRetrieval && len(queryVec) > 0 {
 		retrieveResult, err = o.contextRetriever.Retrieve(ctx, mkSearchOptions(req, queryVec))
 		if err != nil {
-			log.Printf("[orch] retrieve error: %v", err)
+			logging.L().Error("[orch] retrieve", zap.Error(err))
 		}
 	}
 
@@ -484,7 +485,7 @@ func (o *Orchestrator) loadWorkerRoleSummaries(ctx context.Context, userID strin
 	}
 	roles, err := o.workerRoleRepo.ListEnabledByUser(ctx, userID)
 	if err != nil {
-		log.Printf("[orch] list worker roles failed (degrade: no role section) user=%s: %v", userID, err)
+		logging.L().Error(fmt.Sprintf("[orch] list worker roles failed (degrade: no role section) user=%s", userID), zap.Error(err))
 		return nil
 	}
 	out := make([]promptbuilder.WorkerRoleSummary, 0, len(roles))
@@ -492,7 +493,7 @@ func (o *Orchestrator) loadWorkerRoleSummaries(ctx context.Context, userID strin
 		r := &roles[i]
 		groups, gerr := r.RoleGroups()
 		if gerr != nil {
-			log.Printf("[orch] skip invalid worker role %q in catalog: %v", r.Name, gerr)
+			logging.L().Warn(fmt.Sprintf("[orch] skip invalid worker role %q in catalog", r.Name), zap.Error(gerr))
 			continue
 		}
 		effort := strings.TrimSpace(r.ReasoningEffort)

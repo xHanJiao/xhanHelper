@@ -3,11 +3,12 @@ package controller
 import (
 	"context"
 	"fmt"
-	"log"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
 
+	"go.uber.org/zap"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 	"xhan-helper/internal/view"
@@ -36,7 +37,7 @@ func (h *MessageDebugHandler) GetMessageDebug(c *gin.Context) {
 
 	anchor, err := h.msgRepo.GetByID(c.Request.Context(), msgID)
 	if err != nil || anchor == nil {
-		log.Printf("[debug] get anchor msg %s error: %v", msgID, err)
+		logging.L().Error(fmt.Sprintf("[debug] get anchor msg %s", msgID), zap.Error(err))
 		view.JSONError(c, 404, "消息不存在")
 		return
 	}
@@ -52,7 +53,7 @@ func (h *MessageDebugHandler) GetMessageDebug(c *gin.Context) {
 	}
 	msgs, err := h.msgRepo.GetMessagesSince(c.Request.Context(), anchor.ConversationID, anchor.CreatedAt, limit)
 	if err != nil {
-		log.Printf("[debug] GetMessagesSince error: %v", err)
+		logging.L().Error("[debug] GetMessagesSince", zap.Error(err))
 		view.JSONError(c, 500, "查询消息失败")
 		return
 	}
@@ -63,13 +64,13 @@ func (h *MessageDebugHandler) GetMessageDebug(c *gin.Context) {
 	// 本条 user 消息直接引起的 LLM 消耗（元）；查价/聚合失败显式 500，不降级返回 0。
 	prices, err := h.priceRepo.List(c.Request.Context())
 	if err != nil {
-		log.Printf("[debug] message cost prices msg=%s err=%v", msgID, err)
+		logging.L().Error(fmt.Sprintf("[debug] message cost prices msg=%s", msgID), zap.Error(err))
 		view.JSONError(c, 500, "查询消息消耗失败")
 		return
 	}
 	cost, err := h.costRepo.AnchorCost(c.Request.Context(), msgID, prices)
 	if err != nil {
-		log.Printf("[debug] message cost msg=%s err=%v", msgID, err)
+		logging.L().Error(fmt.Sprintf("[debug] message cost msg=%s", msgID), zap.Error(err))
 		view.JSONError(c, 500, "查询消息消耗失败")
 		return
 	}
@@ -92,7 +93,7 @@ func (h *MessageDebugHandler) GetMessageDebugDetail(c *gin.Context) {
 
 	msg, err := h.msgRepo.GetByID(c.Request.Context(), msgID)
 	if err != nil || msg == nil {
-		log.Printf("[debug] get msg %s error: %v", msgID, err)
+		logging.L().Error(fmt.Sprintf("[debug] get msg %s", msgID), zap.Error(err))
 		view.JSONError(c, 404, "消息不存在")
 		return
 	}

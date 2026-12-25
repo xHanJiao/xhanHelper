@@ -3,11 +3,13 @@ package controller
 import (
 	"context"
 	"encoding/json"
-	"log"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
 
+	"fmt"
+	"go.uber.org/zap"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 	"xhan-helper/internal/view"
@@ -23,7 +25,7 @@ func getMessages(convRepo *service.ConversationRepo,
 		}
 		msgs, err := msgRepo.ListByConversationRecent(c.Request.Context(), convID, 100)
 		if err != nil {
-			log.Printf("[conv] GetMessages error: %v", err)
+			logging.L().Error("[conv] GetMessages", zap.Error(err))
 			view.JSONError(c, 500, "query messages failed")
 			return
 		}
@@ -45,7 +47,7 @@ func attachArtifacts(ctx context.Context, repo *service.ArtifactRepo, msgs []mod
 		}
 		var refs []model.ArtifactRef
 		if err := json.Unmarshal([]byte(*msgs[i].ArtifactsJSON), &refs); err != nil {
-			log.Printf("[conv] parse artifacts_json msg=%s: %v", msgs[i].ID, err)
+			logging.L().Warn(fmt.Sprintf("[conv] parse artifacts_json msg=%s", msgs[i].ID), zap.Error(err))
 			continue
 		}
 		parsed[i] = refs
@@ -58,7 +60,7 @@ func attachArtifacts(ctx context.Context, repo *service.ArtifactRepo, msgs []mod
 	}
 	detail, err := repo.FindRefsByIDs(ctx, ids)
 	if err != nil {
-		log.Printf("[conv] expand artifacts: %v", err)
+		logging.L().Warn("[conv] expand artifacts", zap.Error(err))
 		return
 	}
 	for i, refs := range parsed {
@@ -93,7 +95,7 @@ func attachImageCards(ctx context.Context, repo *service.ImageAssetRepo, msgs []
 		}
 		var refs []model.ImageCardRef
 		if err := json.Unmarshal([]byte(*msgs[i].ImageCardsJSON), &refs); err != nil {
-			log.Printf("[conv] parse image_cards_json msg=%s: %v", msgs[i].ID, err)
+			logging.L().Warn(fmt.Sprintf("[conv] parse image_cards_json msg=%s", msgs[i].ID), zap.Error(err))
 			continue
 		}
 		parsed[i] = refs
@@ -106,7 +108,7 @@ func attachImageCards(ctx context.Context, repo *service.ImageAssetRepo, msgs []
 	}
 	assets, err := repo.GetByIDsAndUser(ctx, ids, userID)
 	if err != nil {
-		log.Printf("[conv] expand image_cards: %v", err)
+		logging.L().Warn("[conv] expand image_cards", zap.Error(err))
 		return
 	}
 	byID := make(map[string]model.ImageAsset, len(assets))
@@ -150,7 +152,7 @@ func getMessagesCursor(msgRepo *service.MessageRepo, convRepo *service.Conversat
 
 		result, err := msgRepo.ListByConversationCursorByRounds(c.Request.Context(), convID, cursor, direction, limit)
 		if err != nil {
-			log.Printf("[conv] GetMessagesCursor error: %v", err)
+			logging.L().Error("[conv] GetMessagesCursor", zap.Error(err))
 			view.JSONError(c, 500, "query messages failed")
 			return
 		}
@@ -177,7 +179,7 @@ func convExtraEphemeral(conv *model.Conversation) bool {
 	}
 	var extra model.ConversationExtra
 	if err := json.Unmarshal([]byte(conv.Extra), &extra); err != nil {
-		log.Printf("[conv] parse extra error: id=%s err=%v", conv.ID, err)
+		logging.L().Error(fmt.Sprintf("[conv] parse extra id=%s", conv.ID), zap.Error(err))
 		return false
 	}
 	return extra.Ephemeral
@@ -191,7 +193,7 @@ func deleteMessage(msgRepo *service.MessageRepo, convRepo *service.ConversationR
 		}
 		userID := c.GetString("user_id")
 		if err := msgRepo.SoftDelete(c.Request.Context(), msgID, userID); err != nil {
-			log.Printf("[conv] DeleteMessage error: %v", err)
+			logging.L().Error("[conv] DeleteMessage", zap.Error(err))
 			view.JSONError(c, 500, "delete message failed")
 			return
 		}

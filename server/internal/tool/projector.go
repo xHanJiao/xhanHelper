@@ -4,11 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"log"
 	"sort"
 	"strings"
 	"unicode/utf8"
 
+	"go.uber.org/zap"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 )
 
@@ -80,8 +81,7 @@ func (p *Projector) ProjectResult(ec *ExecuteContext, tc ToolCall, res *Result, 
 	rawID, err := p.store.Store(ec.Ctx, ec.UserID, "application/json", string(res.Data),
 		model.RawContentRefConversation, ec.ConvID, IsUntrustedToolResult(tc, res))
 	if err != nil {
-		log.Printf("[tool] default projection raw store failed (tool=%s.%s user=%s conv=%s): %v",
-			tc.Tool, tc.Function, ec.UserID, ec.ConvID, err)
+		logging.L().Error(fmt.Sprintf("[tool] default projection raw store failed (tool=%s.%s user=%s conv=%s)", tc.Tool, tc.Function, ec.UserID, ec.ConvID), zap.Error(err))
 		if readonly {
 			return &Result{Success: false, Error: "工具结果过大且完整原文保存失败（服务端错误，已记录日志）；请稍后重试", ResourceInject: res.ResourceInject}
 		}
@@ -140,7 +140,7 @@ func extractProjectedMeta(data json.RawMessage) projectedMeta {
 	}
 	if err := json.Unmarshal(data, &known); err != nil {
 		// 元数据字段类型异常时降级（仍继续保留其它可识别的小标量），不是流程性错误。
-		log.Printf("[tool] projection metadata decode failed: %v", err)
+		logging.L().Error("[tool] projection metadata decode failed", zap.Error(err))
 	}
 	meta := projectedMeta{
 		untrusted:    known.Untrusted,
@@ -239,7 +239,7 @@ func projectionMustMarshal(v any) json.RawMessage {
 	b, err := json.Marshal(v)
 	if err != nil {
 		// 这些结构都是纯标量/字符串，Marshal 不会失败；真失败也不能 panic 打断会话。
-		log.Printf("[tool] marshal projection result failed: %v", err)
+		logging.L().Error("[tool] marshal projection result failed", zap.Error(err))
 		return json.RawMessage(`{"truncated":true}`)
 	}
 	return b

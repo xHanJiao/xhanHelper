@@ -6,14 +6,16 @@ import (
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
-	"log"
 	"strings"
 	"unicode/utf8"
+
+	"go.uber.org/zap"
 
 	"xhan-helper/internal/config"
 	"xhan-helper/internal/idgen"
 	"xhan-helper/internal/llm"
 	"xhan-helper/internal/llmcost"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/profilefield"
 	"xhan-helper/internal/service"
@@ -218,10 +220,10 @@ func (w *UserProfileWorker) ProcessMessages(ctx context.Context, userID, convID 
 		return fmt.Errorf("profile: HasAny(legacy): %w", err)
 	}
 	if !hasLegacy {
-		log.Printf("[profile] cold start: user=%s conv=%s", userID, shortConvID(convID))
+		logging.L().Info("[profile] cold start", zap.String("user_id", userID), zap.String("conv_id", shortConvID(convID)))
 		return w.runColdStartReAct(ctx, userID, convID)
 	}
-	log.Printf("[profile] legacy migration: user=%s conv=%s", userID, shortConvID(convID))
+	logging.L().Info("[profile] legacy migration", zap.String("user_id", userID), zap.String("conv_id", shortConvID(convID)))
 	return w.extractNormal(ctx, userID, convID, userMsgs, true)
 }
 
@@ -297,23 +299,29 @@ func (w *UserProfileWorker) runColdStartReAct(ctx context.Context, userID, convI
 		MaxIterations:    coldStartMaxIterations,
 		Caller:           "profile-coldstart",
 	})
-	log.Printf("[profile] cold start: model=%s max_iter=%d", client.ModelName(), coldStartMaxIterations)
+	logging.L().Info("[profile] cold start",
+		zap.String("model", client.ModelName()),
+		zap.Int("max_iter", coldStartMaxIterations))
 	result, err := react.Run(ctx, coldStartUserMessage)
 	if err != nil {
 		return fmt.Errorf("profile: cold start: %w", err)
 	}
 	if result.TerminatedEarly || result.FinalContent == "" {
-		log.Printf("[profile] cold start: ended without final JSON (iterations=%d)", result.Iterations)
+		logging.L().Error("[profile] cold start ended without final JSON", zap.Int("iterations", result.Iterations))
 		return fmt.Errorf("profile: cold start ended without final JSON (iterations=%d)", result.Iterations)
 	}
 
 	// 无工具调用 → 解析最终画像 JSON
 	extracted, err := parseExtractedFacts(result.FinalContent)
 	if err != nil {
-		log.Printf("[profile] cold start: final JSON parse error: %v, raw=%s", err, truncateStr(result.FinalContent, 200))
+		logging.L().Error("[profile] cold start final JSON parse error",
+			zap.Int("content_chars", utf8.RuneCountInString(result.FinalContent)),
+			zap.Error(err))
 		return fmt.Errorf("profile: cold start parse: %w", err)
 	}
-	log.Printf("[profile] cold start: extracted %d fields, iterations=%d", len(extracted), result.Iterations)
+	logging.L().Info("[profile] cold start extracted",
+		zap.Int("fields", len(extracted)),
+		zap.Int("iterations", result.Iterations))
 	// 冷启动的事实来自历史记忆（用户过去确实说过），不是本轮推断 → 全部按用户自陈落 active
 	if err := w.applyExtracted(ctx, userID, extracted, ""); err != nil {
 		return fmt.Errorf("profile: cold start apply: %w", err)
@@ -343,7 +351,9 @@ func (w *UserProfileWorker) extractNormal(ctx context.Context, userID, convID st
 	if len(extracted) == 0 {
 		return nil
 	}
-	log.Printf("[profile] normal: extracted %d fields, conv=%s", len(extracted), shortConvID(convID))
+	logging.L().Info("[profile] normal extracted",
+		zap.Int("fields", len(extracted)),
+		zap.String("conv_id", shortConvID(convID)))
 	return w.applyExtracted(ctx, userID, extracted, joinUserMessageText(userMsgs))
 }
 
@@ -364,7 +374,9 @@ func (w *UserProfileWorker) chatExtractWithQuotaRetry(ctx context.Context, userI
 		}
 		parsed, err := parseExtractedFacts(resp.Content)
 		if err != nil {
-			log.Printf("[profile] extract: JSON parse error: %v, raw=%s", err, truncateStr(resp.Content, 200))
+			logging.L().Error("[profile] extract JSON parse error",
+				zap.Int("content_chars", utf8.RuneCountInString(resp.Content)),
+				zap.Error(err))
 			return nil, fmt.Errorf("profile: extract parse: %w", err)
 		}
 		violations := w.validateQuota(ctx, userID, parsed)
@@ -374,11 +386,14 @@ func (w *UserProfileWorker) chatExtractWithQuotaRetry(ctx context.Context, userI
 		}
 		if attempt >= quotaRetryMax {
 			// 重试仍超限（极罕见）→ 截断兜底 + log，保留信息主体
-			log.Printf("[profile] extract: quota retries exhausted (%d), truncate fallback: %s",
-				quotaRetryMax, strings.Join(violations, "; "))
+			logging.L().Warn("[profile] extract quota retries exhausted, truncate fallback",
+				zap.Int("retries", quotaRetryMax),
+				zap.String("violations", strings.Join(violations, "; ")))
 			return parsed, nil
 		}
-		log.Printf("[profile] extract: quota violation (attempt %d): %s", attempt+1, strings.Join(violations, "; "))
+		logging.L().Warn("[profile] extract quota violation",
+			zap.Int("attempt", attempt+1),
+			zap.String("violations", strings.Join(violations, "; ")))
 		messages = append(messages,
 			llm.Message{Role: "assistant", Content: resp.Content},
 			llm.Message{Role: "user", Content: buildQuotaFeedback(violations)},
@@ -404,7 +419,9 @@ func parseExtractedFacts(content string) (map[string][]string, error) {
 		}
 		var arr []string
 		if err := json.Unmarshal(r, &arr); err != nil {
-			log.Printf("[profile] field %q value not string or []string: %s", field, truncateStr(string(r), 80))
+			logging.L().Warn("[profile] field value not string or []string",
+				zap.String("field", field),
+				zap.Int("value_bytes", len(r)))
 			continue
 		}
 		out[field] = arr
@@ -458,7 +475,7 @@ func (w *UserProfileWorker) applyExtracted(ctx context.Context, userID string, e
 
 	for field, facts := range extracted {
 		if !profilefield.InProfileWhitelist(field) {
-			log.Printf("[profile] field %q not in whitelist, drop", field)
+			logging.L().Warn("[profile] field not in whitelist, drop", zap.Int("field_chars", utf8.RuneCountInString(field)))
 			continue
 		}
 		def := profilefield.ProfileFieldDesc(field)
@@ -483,7 +500,11 @@ func (w *UserProfileWorker) applyExtracted(ctx context.Context, userID string, e
 			inputs = append(inputs, service.FactInput{Value: f, UserStated: isStated})
 		}
 		fieldInputs[field] = inputs
-		log.Printf("[profile] reconcile field %s: %d facts (stated=%d inferred=%d)", field, len(facts), stated, inferred)
+		logging.L().Info("[profile] reconcile field",
+			zap.String("field", field),
+			zap.Int("facts", len(facts)),
+			zap.Int("stated", stated),
+			zap.Int("inferred", inferred))
 	}
 
 	if err := w.factRepo.ReconcileFieldsAtomic(ctx, userID, fieldInputs, batchID); err != nil {
@@ -492,9 +513,9 @@ func (w *UserProfileWorker) applyExtracted(ctx context.Context, userID string, e
 
 	// outdated 审计保留最近 N 批，更旧物理清理（失败仅日志，不阻塞水位推进）
 	if n, err := w.factRepo.CleanupOutdated(ctx, userID, cleanOutdatedKeepBatches); err != nil {
-		log.Printf("[profile] CleanupOutdated error: %v", err)
+		logging.L().Warn("[profile] CleanupOutdated error", zap.Error(err))
 	} else if n > 0 {
-		log.Printf("[profile] cleaned %d outdated facts (user=%s)", n, userID)
+		logging.L().Info("[profile] cleaned outdated facts", zap.Int64("facts", n), zap.String("user_id", userID))
 	}
 	return nil
 }
@@ -513,15 +534,19 @@ func filterFacts(facts []string, def *profilefield.ProfileFieldDef) []string {
 			continue
 		}
 		if utf8.RuneCountInString(f) > def.MaxLen {
-			log.Printf("[profile] fact too long (field=%s, %d>%d), truncate: %s",
-				def.Field, utf8.RuneCountInString(f), def.MaxLen, truncateStr(f, 60))
+			logging.L().Warn("[profile] fact too long, truncate",
+				zap.String("field", def.Field),
+				zap.Int("chars", utf8.RuneCountInString(f)),
+				zap.Int("max_chars", def.MaxLen))
 			f = truncateRunes(f, def.MaxLen)
 		}
 		out = append(out, f)
 	}
 	if len(out) > def.MaxFacts {
-		log.Printf("[profile] too many facts (field=%s, %d>%d), keep first %d",
-			def.Field, len(out), def.MaxFacts, def.MaxFacts)
+		logging.L().Warn("[profile] too many facts, keep first",
+			zap.String("field", def.Field),
+			zap.Int("facts", len(out)),
+			zap.Int("max_facts", def.MaxFacts))
 		out = out[:def.MaxFacts]
 	}
 	return out
@@ -563,18 +588,18 @@ func truncateRunes(s string, n int) string {
 // 单用户场景配置开关控制，迁移完成后可关闭。
 func (w *UserProfileWorker) RunStartupMigration(ctx context.Context) {
 	if w.userRepo == nil {
-		log.Printf("[profile] startup migration: userRepo nil, skip")
+		logging.L().Warn("[profile] startup migration: userRepo nil, skip")
 		return
 	}
 	users, err := w.userRepo.ListAll(ctx)
 	if err != nil {
-		log.Printf("[profile] startup migration: ListAll error: %v", err)
+		logging.L().Error("[profile] startup migration: ListAll error", zap.Error(err))
 		return
 	}
 	for _, u := range users {
 		hasFacts, err := w.factRepo.HasActive(ctx, u.ID)
 		if err != nil {
-			log.Printf("[profile] startup migration: HasActive error: %v", err)
+			logging.L().Error("[profile] startup migration: HasActive error", zap.String("user_id", shortID(u.ID)), zap.Error(err))
 			continue
 		}
 		if hasFacts {
@@ -582,35 +607,39 @@ func (w *UserProfileWorker) RunStartupMigration(ctx context.Context) {
 		}
 		legacy, err := w.profileRepo.GetByUser(ctx, u.ID)
 		if err != nil {
-			log.Printf("[profile] startup migration: GetByUser error: %v", err)
+			logging.L().Error("[profile] startup migration: GetByUser error", zap.String("user_id", shortID(u.ID)), zap.Error(err))
 			continue
 		}
 		if len(legacy) == 0 {
 			continue
 		}
-		log.Printf("[profile] startup migration: user=%s legacy_fields=%d", u.ID[:min(8, len(u.ID))], len(legacy))
+		logging.L().Info("[profile] startup migration",
+			zap.String("user_id", shortID(u.ID)),
+			zap.Int("legacy_fields", len(legacy)))
 		ctx = llmcost.WithScenario(ctx, llmcost.SubProfileExtract, llmcost.ScenarioSpec{
 			UserID: u.ID,
 		})
 		userMsg, err := w.buildMigrationXML(ctx, legacy)
 		if err != nil {
-			log.Printf("[profile] startup migration: build XML error: %v", err)
+			logging.L().Error("[profile] startup migration: build XML error", zap.String("user_id", shortID(u.ID)), zap.Error(err))
 			continue
 		}
 		extracted, err := w.chatExtractWithQuotaRetry(ctx, u.ID, userMsg)
 		if err != nil {
-			log.Printf("[profile] startup migration: chat error: %v", err)
+			logging.L().Error("[profile] startup migration: chat error", zap.String("user_id", shortID(u.ID)), zap.Error(err))
 			continue
 		}
 		if len(extracted) == 0 {
 			continue
 		}
-		log.Printf("[profile] startup migration: user=%s extracted %d fields", u.ID[:min(8, len(u.ID))], len(extracted))
+		logging.L().Info("[profile] startup migration extracted",
+			zap.String("user_id", shortID(u.ID)),
+			zap.Int("fields", len(extracted)))
 		if err := w.applyExtracted(ctx, u.ID, extracted, ""); err != nil {
-			log.Printf("[profile] startup migration: apply error: %v", err)
+			logging.L().Error("[profile] startup migration: apply error", zap.String("user_id", shortID(u.ID)), zap.Error(err))
 		}
 	}
-	log.Printf("[profile] startup migration: done")
+	logging.L().Info("[profile] startup migration: done")
 }
 
 // buildMigrationXML 构造启动迁移的 user message XML（existing = 旧表全部字段，无 messages）。

@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log"
 	"math/rand"
 	"net"
 	"net/url"
 	"strconv"
 	"time"
+
+	"go.uber.org/zap"
+
+	"xhan-helper/internal/logging"
 )
 
 // RetryConfig — 重试参数。硬编码默认值，需要可调时再接入配置。
@@ -66,8 +69,12 @@ func (r *RetryLLMClient) ChatSync(ctx context.Context, req *ChatRequest) (Messag
 			return msg, err
 		}
 		d := r.backoff(attempt)
-		log.Printf("[llm] ChatSync %s attempt %d/%d failed, retrying in %s: %v",
-			r.inner.ModelName(), attempt, r.cfg.MaxAttempts, d, err)
+		logging.L().Warn("[llm] ChatSync attempt failed, retrying",
+			zap.String("model", r.inner.ModelName()),
+			zap.Int("attempt", attempt),
+			zap.Int("max_attempts", r.cfg.MaxAttempts),
+			zap.String("delay", d.String()),
+			zap.Error(err))
 		if !sleepCtx(ctx, d) {
 			return msg, err
 		}
@@ -106,7 +113,7 @@ type StatusError struct {
 }
 
 func (e *StatusError) Error() string {
-	return "status " + strconv.Itoa(e.Code) + ": " + e.Body
+	return "status " + strconv.Itoa(e.Code)
 }
 
 // isRetryableError 判断错误是否值得重试：

@@ -1,11 +1,9 @@
 package controller
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"log"
 	"net/http"
 	"strings"
 	"testing"
@@ -16,18 +14,15 @@ import (
 	"gorm.io/gorm"
 
 	"xhan-helper/internal/agent"
+	"xhan-helper/internal/logging/logtest"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 )
 
 // captureCtrlLog 捕获控制器日志，断言降级分支真的留痕。
-func captureCtrlLog(t *testing.T) *bytes.Buffer {
+func captureCtrlLog(t *testing.T) *logtest.Buffer {
 	t.Helper()
-	var buf bytes.Buffer
-	old := log.Writer()
-	log.SetOutput(&buf)
-	t.Cleanup(func() { log.SetOutput(old) })
-	return &buf
+	return logtest.Capture(t)
 }
 
 // closedCtrlDB 返回一个已关闭的 gorm.DB，用来稳定触发「读/写库失败」分支。
@@ -121,7 +116,7 @@ func TestConversationHandlers_DBErrorBranches(t *testing.T) {
 		if w.Code != http.StatusOK {
 			t.Fatalf("查询失败只降级, got %d %s", w.Code, w.Body.String())
 		}
-		if !strings.Contains(logs.String(), "FindDefaultByUser error") {
+		if !strings.Contains(logs.String(), "FindDefaultByUser") {
 			t.Fatalf("查询失败应留痕, got:\n%s", logs.String())
 		}
 	})
@@ -139,12 +134,12 @@ func TestConversationHandlers_DBErrorBranches(t *testing.T) {
 		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "create default conversation failed") {
 			t.Fatalf("默认会话落库失败应 500, got %d %s", w.Code, w.Body.String())
 		}
-		if !strings.Contains(logs.String(), "CreateDefault error") {
+		if !strings.Contains(logs.String(), "CreateDefault") {
 			t.Fatalf("落库失败应留痕, got:\n%s", logs.String())
 		}
 	})
 
-	t.Run("default agent lookup error degrades", func(t *testing.T) {
+	t.Run("default agent lookup degrades", func(t *testing.T) {
 		db := newCtrlTestDB(t, &model.Conversation{}, &model.Agent{})
 		convRepo := service.NewConversationRepo(db, service.NewConversationRuntime())
 		agentRepo := service.NewAgentRepo(db)
@@ -166,7 +161,7 @@ func TestConversationHandlers_DBErrorBranches(t *testing.T) {
 		if w.Code != http.StatusOK || strings.Contains(w.Body.String(), "agent_name") {
 			t.Fatalf("agent 查询失败应降级不带名字, got %d %s", w.Code, w.Body.String())
 		}
-		if !strings.Contains(logs.String(), "default conv agent lookup error") {
+		if !strings.Contains(logs.String(), "default conv agent lookup") {
 			t.Fatalf("降级应留痕, got:\n%s", logs.String())
 		}
 	})
@@ -186,12 +181,12 @@ func TestConversationHandlers_DBErrorBranches(t *testing.T) {
 		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "create conversation failed") {
 			t.Fatalf("创建失败应 500, got %d %s", w.Code, w.Body.String())
 		}
-		if !strings.Contains(logs.String(), "CreateConversation error") {
+		if !strings.Contains(logs.String(), "CreateConversation") {
 			t.Fatalf("创建失败应留痕, got:\n%s", logs.String())
 		}
 	})
 
-	t.Run("create second agent lookup error degrades", func(t *testing.T) {
+	t.Run("create second agent lookup degrades", func(t *testing.T) {
 		db := newCtrlTestDB(t, &model.Conversation{}, &model.Agent{})
 		if err := db.Create(&model.Agent{ID: "agent-0001", UserID: "u1", Name: "助手", SystemPrompt: "p"}).Error; err != nil {
 			t.Fatalf("seed agent: %v", err)
@@ -211,7 +206,7 @@ func TestConversationHandlers_DBErrorBranches(t *testing.T) {
 		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"agent_name":""`) {
 			t.Fatalf("第二次查询失败应降级空名字, got %d %s", w.Code, w.Body.String())
 		}
-		if !strings.Contains(logs.String(), "agent lookup error") {
+		if !strings.Contains(logs.String(), "agent lookup") {
 			t.Fatalf("降级应留痕, got:\n%s", logs.String())
 		}
 	})
@@ -231,7 +226,7 @@ func TestConversationHandlers_DBErrorBranches(t *testing.T) {
 		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "query conversations failed") {
 			t.Fatalf("列表失败应 500, got %d %s", w.Code, w.Body.String())
 		}
-		if !strings.Contains(logs.String(), "[conv] List error") {
+		if !strings.Contains(logs.String(), "[conv] List") {
 			t.Fatalf("列表失败应留痕, got:\n%s", logs.String())
 		}
 	})
@@ -257,7 +252,7 @@ func TestConversationHandlers_DBErrorBranches(t *testing.T) {
 		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"agent_name":""`) {
 			t.Fatalf("agent 批量查询失败应降级, got %d %s", w.Code, w.Body.String())
 		}
-		if !strings.Contains(logs.String(), "FindByIDs error") {
+		if !strings.Contains(logs.String(), "FindByIDs") {
 			t.Fatalf("降级应留痕, got:\n%s", logs.String())
 		}
 	})
@@ -363,12 +358,12 @@ func TestConversationHandlers_DBErrorBranches(t *testing.T) {
 		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "query conversation failed") {
 			t.Fatalf("无痕判定失败应 500, got %d %s", w.Code, w.Body.String())
 		}
-		if !strings.Contains(logs.String(), "IsEphemeral error") {
+		if !strings.Contains(logs.String(), "IsEphemeral") {
 			t.Fatalf("失败应留痕, got:\n%s", logs.String())
 		}
 	})
 
-	t.Run("delete ephemeral destroy error", func(t *testing.T) {
+	t.Run("delete ephemeral destroy", func(t *testing.T) {
 		db := newCtrlTestDB(t, ephemeralModels...)
 		seedCtrlConversation(t, db, "conv-del", "u1", `{"ephemeral":true}`)
 		failConversationWrites(db, "cov:fail_begin_destroy")
@@ -378,7 +373,7 @@ func TestConversationHandlers_DBErrorBranches(t *testing.T) {
 		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "destroy failed") {
 			t.Fatalf("无痕销毁失败应 500, got %d %s", w.Code, w.Body.String())
 		}
-		if !strings.Contains(logs.String(), "ephemeral destroy error") {
+		if !strings.Contains(logs.String(), "ephemeral destroy") {
 			t.Fatalf("失败应留痕, got:\n%s", logs.String())
 		}
 	})
@@ -403,7 +398,7 @@ func TestConversationHandlers_DBErrorBranches(t *testing.T) {
 		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "delete failed") {
 			t.Fatalf("软删失败应 500, got %d %s", w.Code, w.Body.String())
 		}
-		if !strings.Contains(logs.String(), "[conv] Delete error") {
+		if !strings.Contains(logs.String(), "[conv] Delete") {
 			t.Fatalf("失败应留痕, got:\n%s", logs.String())
 		}
 	})
@@ -418,7 +413,7 @@ func TestConversationHandlers_DBErrorBranches(t *testing.T) {
 		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "restore failed") {
 			t.Fatalf("恢复失败应 500, got %d %s", w.Code, w.Body.String())
 		}
-		if !strings.Contains(logs.String(), "Restore error") {
+		if !strings.Contains(logs.String(), "Restore") {
 			t.Fatalf("失败应留痕, got:\n%s", logs.String())
 		}
 	})
@@ -433,7 +428,7 @@ func TestConversationHandlers_DBErrorBranches(t *testing.T) {
 		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "update mode failed") {
 			t.Fatalf("模式切换失败应 500, got %d %s", w.Code, w.Body.String())
 		}
-		if !strings.Contains(logs.String(), "SetMode error") {
+		if !strings.Contains(logs.String(), "SetMode") {
 			t.Fatalf("失败应留痕, got:\n%s", logs.String())
 		}
 	})
@@ -448,7 +443,7 @@ func TestConversationHandlers_DBErrorBranches(t *testing.T) {
 		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "update ephemeral failed") {
 			t.Fatalf("无痕切换失败应 500, got %d %s", w.Code, w.Body.String())
 		}
-		if !strings.Contains(logs.String(), "UpdateEphemeral error") {
+		if !strings.Contains(logs.String(), "UpdateEphemeral") {
 			t.Fatalf("失败应留痕, got:\n%s", logs.String())
 		}
 	})
@@ -467,7 +462,7 @@ func TestConversationHandlers_DBErrorBranches(t *testing.T) {
 		if w.Code != http.StatusInternalServerError {
 			t.Fatalf("计划读取失败应 500, got %d %s", w.Code, w.Body.String())
 		}
-		if !strings.Contains(logs.String(), "[plan] get error") {
+		if !strings.Contains(logs.String(), "[plan] get") {
 			t.Fatalf("失败应留痕, got:\n%s", logs.String())
 		}
 	})
@@ -560,7 +555,7 @@ func TestConversationMessages_DegradeBranches(t *testing.T) {
 		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "query messages failed") {
 			t.Fatalf("消息查询失败应 500, got %d %s", w.Code, w.Body.String())
 		}
-		if !strings.Contains(logs.String(), "GetMessages error") {
+		if !strings.Contains(logs.String(), "GetMessages") {
 			t.Fatalf("失败应留痕, got:\n%s", logs.String())
 		}
 	})
@@ -574,7 +569,7 @@ func TestConversationMessages_DegradeBranches(t *testing.T) {
 		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "query messages failed") {
 			t.Fatalf("游标查询失败应 500, got %d %s", w.Code, w.Body.String())
 		}
-		if !strings.Contains(logs.String(), "GetMessagesCursor error") {
+		if !strings.Contains(logs.String(), "GetMessagesCursor") {
 			t.Fatalf("失败应留痕, got:\n%s", logs.String())
 		}
 	})
@@ -589,7 +584,7 @@ func TestConversationMessages_DegradeBranches(t *testing.T) {
 		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "delete message failed") {
 			t.Fatalf("删除消息失败应 500, got %d %s", w.Code, w.Body.String())
 		}
-		if !strings.Contains(logs.String(), "DeleteMessage error") {
+		if !strings.Contains(logs.String(), "DeleteMessage") {
 			t.Fatalf("失败应留痕, got:\n%s", logs.String())
 		}
 	})
@@ -599,7 +594,7 @@ func TestConversationMessages_DegradeBranches(t *testing.T) {
 		if got := convExtraEphemeral(&model.Conversation{ID: "conv-bad", Extra: `{bad`}); got {
 			t.Fatalf("坏 extra 应视为非无痕")
 		}
-		if !strings.Contains(logs.String(), "parse extra error") {
+		if !strings.Contains(logs.String(), "parse extra") {
 			t.Fatalf("解析失败应留痕, got:\n%s", logs.String())
 		}
 	})
@@ -668,8 +663,8 @@ func TestGetConversationUsage_DegradeBranches(t *testing.T) {
 		if code != http.StatusOK {
 			t.Fatalf("消息查询失败应降级为 200, got %d %s", code, body)
 		}
-		if !strings.Contains(logs.String(), "usage ListByConversationRecent error") ||
-			!strings.Contains(logs.String(), "usage LatestValid compaction error") {
+		if !strings.Contains(logs.String(), "usage ListByConversationRecent") ||
+			!strings.Contains(logs.String(), "usage LatestValid compaction") {
 			t.Fatalf("降级应留痕, got:\n%s", logs.String())
 		}
 	})
@@ -703,7 +698,7 @@ func TestGetConversationUsage_DegradeBranches(t *testing.T) {
 		if code != http.StatusOK {
 			t.Fatalf("起点查询失败应降级为 200, got %d %s", code, body)
 		}
-		if !strings.Contains(logs.String(), "usage LatestValid compaction error") {
+		if !strings.Contains(logs.String(), "usage LatestValid compaction") {
 			t.Fatalf("降级应留痕, got:\n%s", logs.String())
 		}
 		var out usageResp
@@ -770,7 +765,7 @@ func TestGetConversationUsage_DegradeBranches(t *testing.T) {
 		if code != http.StatusInternalServerError || !strings.Contains(body, "query model prices failed") {
 			t.Fatalf("价格查询失败应 500, got %d %s", code, body)
 		}
-		if !strings.Contains(logs.String(), "usage prices error") {
+		if !strings.Contains(logs.String(), "usage prices") {
 			t.Fatalf("失败应留痕, got:\n%s", logs.String())
 		}
 	})
@@ -787,7 +782,7 @@ func TestGetConversationUsage_DegradeBranches(t *testing.T) {
 		if code != http.StatusInternalServerError || !strings.Contains(body, "query conversation cost failed") {
 			t.Fatalf("成本查询失败应 500, got %d %s", code, body)
 		}
-		if !strings.Contains(logs.String(), "usage cost error") {
+		if !strings.Contains(logs.String(), "usage cost") {
 			t.Fatalf("失败应留痕, got:\n%s", logs.String())
 		}
 	})
@@ -808,7 +803,7 @@ func TestGetConversationUsage_DegradeBranches(t *testing.T) {
 		if code != http.StatusOK {
 			t.Fatalf("子会话查询失败应降级为 200, got %d %s", code, body)
 		}
-		if !strings.Contains(logs.String(), "usage ListSubConversationIDs error") {
+		if !strings.Contains(logs.String(), "usage ListSubConversationIDs") {
 			t.Fatalf("降级应留痕, got:\n%s", logs.String())
 		}
 	})
@@ -833,7 +828,7 @@ func TestGetConversationUsage_DegradeBranches(t *testing.T) {
 		if code != http.StatusOK {
 			t.Fatalf("子会话成本失败应降级为 200, got %d %s", code, body)
 		}
-		if !strings.Contains(logs.String(), "usage subagent cost error") {
+		if !strings.Contains(logs.String(), "usage subagent cost") {
 			t.Fatalf("降级应留痕, got:\n%s", logs.String())
 		}
 	})

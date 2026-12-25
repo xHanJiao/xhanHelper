@@ -1,15 +1,14 @@
 package middleware
 
 import (
-	"bytes"
 	"encoding/json"
-	"log"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"xhan-helper/internal/logging/logtest"
 )
 
 func metaTestRouter() *gin.Engine {
@@ -279,10 +278,7 @@ func TestRequireAPIVersionExemptionsAndBoundaries(t *testing.T) {
 }
 
 func TestRequireAPIVersionLogsRejectLine(t *testing.T) {
-	orig := log.Writer()
-	var buf bytes.Buffer
-	log.SetOutput(&buf)
-	defer log.SetOutput(orig)
+	buf := logtest.Capture(t)
 
 	r := metaTestRouter()
 	req := httptest.NewRequest(http.MethodGet, "/api/ping", nil)

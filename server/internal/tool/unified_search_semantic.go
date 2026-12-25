@@ -2,9 +2,11 @@ package tool
 
 import (
 	"encoding/json"
-	"log"
+
+	"go.uber.org/zap"
 
 	"xhan-helper/internal/agent/retrieval"
+	"xhan-helper/internal/logging"
 )
 
 // ==================== 语义搜索 ====================
@@ -41,7 +43,7 @@ func (t *UnifiedSearchTool) semanticSearch(ec *ExecuteContext, args json.RawMess
 	if len(subQueries) == 1 {
 		emb, err := t.embedder.Embed(ec.Ctx, subQueries[0])
 		if err != nil {
-			log.Printf("[unified_search] embed error: %v", err)
+			logging.L().Error("[unified_search] embed error", zap.Error(err))
 			return &Result{Success: false, Error: "embed query failed"}
 		}
 		opts := t.buildSearchOptions(ec.UserID, subQueries[0], emb, a.TopK)
@@ -51,7 +53,9 @@ func (t *UnifiedSearchTool) semanticSearch(ec *ExecuteContext, args json.RawMess
 		for _, sub := range subQueries {
 			emb, err := t.embedder.Embed(ec.Ctx, sub)
 			if err != nil {
-				log.Printf("[unified_search] embed sub-query %q: %v", sub, err)
+				logging.L().Warn("[unified_search] embed sub-query failed",
+					zap.Int("sub_query_chars", len(sub)),
+					zap.Error(err))
 				continue
 			}
 			opts := t.buildSearchOptions(ec.UserID, sub, emb, a.TopK)

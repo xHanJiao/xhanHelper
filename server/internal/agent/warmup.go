@@ -2,10 +2,12 @@ package agent
 
 import (
 	"context"
-	"log"
 
+	"fmt"
+	"go.uber.org/zap"
 	"xhan-helper/internal/app"
 	"xhan-helper/internal/llm"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 )
@@ -26,7 +28,7 @@ func warmupChunkEmbeddings(ctx context.Context, embeddingRepo *service.Embedding
 	for offset := 0; ; offset += pageSize {
 		embeddings, err := embeddingRepo.ListByType(ctx, model.EntityTypeChunk, pageSize, offset)
 		if err != nil {
-			log.Printf("[warmup] chunk embeddings ListByType error: %v", err)
+			logging.L().Error("[warmup] chunk embeddings ListByType", zap.Error(err))
 			break
 		}
 		if len(embeddings) == 0 {
@@ -57,7 +59,7 @@ func warmupChunkEmbeddings(ctx context.Context, embeddingRepo *service.Embedding
 			break
 		}
 	}
-	log.Printf("[warmup] chunk embeddings: %d loaded into vector store (skipped %d disabled parents)", loaded, skipped)
+	logging.S().Warnf("[warmup] chunk embeddings: %d loaded into vector store (skipped %d disabled parents)", loaded, skipped)
 }
 
 // WarmupImageEmbeddings 加载图片描述向量、清孤儿、回填「有描述但没向量」的老图。
@@ -75,7 +77,7 @@ func WarmupImageEmbeddings(ctx context.Context, vs app.VectorStore, imageRepo *s
 	for offset := 0; ; offset += pageSize {
 		embeddings, err := embeddingRepo.ListByType(ctx, model.EntityTypeImage, pageSize, offset)
 		if err != nil {
-			log.Printf("[warmup] image embeddings ListByType error: %v", err)
+			logging.L().Error("[warmup] image embeddings ListByType", zap.Error(err))
 			break
 		}
 		if len(embeddings) == 0 {
@@ -109,7 +111,7 @@ func WarmupImageEmbeddings(ctx context.Context, vs app.VectorStore, imageRepo *s
 		batch := allIDs[start:end]
 		existing, err := imageRepo.ExistingIDs(ctx, batch)
 		if err != nil {
-			log.Printf("[warmup] image embeddings ExistingIDs error: %v", err)
+			logging.L().Error("[warmup] image embeddings ExistingIDs", zap.Error(err))
 			continue
 		}
 		exists := make(map[string]bool, len(existing))
@@ -126,7 +128,7 @@ func WarmupImageEmbeddings(ctx context.Context, vs app.VectorStore, imageRepo *s
 			continue
 		}
 		if _, err := embeddingRepo.DeleteByEntities(ctx, model.EntityTypeImage, stale); err != nil {
-			log.Printf("[warmup] delete stale image embeddings error: %v", err)
+			logging.L().Error("[warmup] delete stale image embeddings", zap.Error(err))
 			continue
 		}
 		for _, id := range stale {
@@ -142,7 +144,7 @@ func WarmupImageEmbeddings(ctx context.Context, vs app.VectorStore, imageRepo *s
 	for {
 		images, err := imageRepo.ListDescribedAfter(ctx, afterID, pageSize)
 		if err != nil {
-			log.Printf("[warmup] image backfill ListDescribedAfter error: %v", err)
+			logging.L().Error("[warmup] image backfill ListDescribedAfter", zap.Error(err))
 			break
 		}
 		if len(images) == 0 {
@@ -155,7 +157,7 @@ func WarmupImageEmbeddings(ctx context.Context, vs app.VectorStore, imageRepo *s
 				continue
 			}
 			if err := indexer.IndexImage(ctx, a.UserID, a.ID, a.Description); err != nil {
-				log.Printf("[warmup] image backfill %s error: %v", shortID(a.ID), err)
+				logging.L().Error(fmt.Sprintf("[warmup] image backfill %s", shortID(a.ID)), zap.Error(err))
 				continue
 			}
 			backfilled++
@@ -165,5 +167,5 @@ func WarmupImageEmbeddings(ctx context.Context, vs app.VectorStore, imageRepo *s
 		}
 	}
 
-	log.Printf("[warmup] image embeddings: %d loaded, %d backfilled, %d stale pruned", loaded, backfilled, pruned)
+	logging.S().Infof("[warmup] image embeddings: %d loaded, %d backfilled, %d stale pruned", loaded, backfilled, pruned)
 }

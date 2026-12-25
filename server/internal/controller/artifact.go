@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
-	"log"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -21,7 +20,9 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
+	"go.uber.org/zap"
 	"xhan-helper/internal/config"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 	"xhan-helper/internal/util/htmlpolicy"
@@ -96,7 +97,7 @@ func (h *ArtifactHandler) GetArtifact(c *gin.Context) {
 			view.JSONError(c, http.StatusNotFound, "artifact not found")
 			return
 		}
-		log.Printf("[artifact] GetArtifact id=%s user=%s: %v", c.Param("id"), userID, err)
+		logging.L().Error(fmt.Sprintf("[artifact] GetArtifact id=%s user=%s", c.Param("id"), userID), zap.Error(err))
 		view.JSONError(c, http.StatusInternalServerError, "query artifact failed")
 		return
 	}
@@ -104,7 +105,7 @@ func (h *ArtifactHandler) GetArtifact(c *gin.Context) {
 	if c.Query("inline") == "1" || c.Query("static") == "1" {
 		htmlOut, err = h.renderStatic(c.Request.Context(), userID, a.HTML)
 		if err != nil {
-			log.Printf("[artifact] GetArtifact static id=%s user=%s: %v", c.Param("id"), userID, err)
+			logging.L().Error(fmt.Sprintf("[artifact] GetArtifact static id=%s user=%s", c.Param("id"), userID), zap.Error(err))
 			view.JSONError(c, http.StatusInternalServerError, "页面图片读取失败")
 			return
 		}
@@ -149,7 +150,7 @@ func writeHTML(c *gin.Context, html string) {
 	c.Header("Content-Length", strconv.Itoa(len(html)))
 	c.Status(http.StatusOK)
 	if _, err := c.Writer.WriteString(html); err != nil {
-		log.Printf("[artifact] write html bytes=%d: %v", len(html), err)
+		logging.L().Warn(fmt.Sprintf("[artifact] write html bytes=%d", len(html)), zap.Error(err))
 	}
 }
 
@@ -167,7 +168,7 @@ func (h *ArtifactHandler) ServeArtifactHTML(c *gin.Context) {
 			view.JSONError(c, http.StatusNotFound, "artifact not found")
 			return
 		}
-		log.Printf("[artifact] ServeHTML id=%s user=%s: %v", id, userID, err)
+		logging.L().Error(fmt.Sprintf("[artifact] ServeHTML id=%s user=%s", id, userID), zap.Error(err))
 		view.JSONError(c, http.StatusInternalServerError, "query artifact failed")
 		return
 	}
@@ -177,7 +178,7 @@ func (h *ArtifactHandler) ServeArtifactHTML(c *gin.Context) {
 	if static {
 		htmlOut, err = h.renderStatic(c.Request.Context(), userID, a.HTML)
 		if err != nil {
-			log.Printf("[artifact] ServeHTML static id=%s user=%s: %v", id, userID, err)
+			logging.L().Error(fmt.Sprintf("[artifact] ServeHTML static id=%s user=%s", id, userID), zap.Error(err))
 			view.JSONError(c, http.StatusInternalServerError, "页面图片读取失败")
 			return
 		}
@@ -253,7 +254,7 @@ func (h *ArtifactHandler) ListArtifacts(c *gin.Context) {
 
 	items, total, err := h.repo.ListByTags(c.Request.Context(), userID, tags, strings.TrimSpace(c.Query("keyword")), limit, offset)
 	if err != nil {
-		log.Printf("[artifact] ListArtifacts user=%s: %v", userID, err)
+		logging.L().Error(fmt.Sprintf("[artifact] ListArtifacts user=%s", userID), zap.Error(err))
 		view.JSONError(c, http.StatusInternalServerError, "query artifacts failed")
 		return
 	}
@@ -280,7 +281,7 @@ func (h *ArtifactHandler) ListArtifactTags(c *gin.Context) {
 	userID := c.GetString("user_id")
 	tags, edges, err := h.repo.TagGraph(c.Request.Context(), userID)
 	if err != nil {
-		log.Printf("[artifact] ListArtifactTags user=%s: %v", userID, err)
+		logging.L().Error(fmt.Sprintf("[artifact] ListArtifactTags user=%s", userID), zap.Error(err))
 		view.JSONError(c, http.StatusInternalServerError, "query artifact tags failed")
 		return
 	}
@@ -299,7 +300,7 @@ func (h *ArtifactHandler) DeleteArtifact(c *gin.Context) {
 	id := c.Param("id")
 	rows, err := h.repo.Delete(c.Request.Context(), userID, id)
 	if err != nil {
-		log.Printf("[artifact] DeleteArtifact id=%s user=%s: %v", id, userID, err)
+		logging.L().Error(fmt.Sprintf("[artifact] DeleteArtifact id=%s user=%s", id, userID), zap.Error(err))
 		view.JSONError(c, http.StatusInternalServerError, "delete artifact failed")
 		return
 	}
@@ -308,7 +309,7 @@ func (h *ArtifactHandler) DeleteArtifact(c *gin.Context) {
 		return
 	}
 	if err := h.refs.Unpin(c.Request.Context(), model.ImageOwnerArtifact, []string{id}); err != nil {
-		log.Printf("[artifact] DeleteArtifact unpin id=%s: %v", id, err)
+		logging.L().Warn(fmt.Sprintf("[artifact] DeleteArtifact unpin id=%s", id), zap.Error(err))
 	}
 	view.JSONOK(c, gin.H{"deleted": true})
 }
@@ -345,18 +346,18 @@ func (h *ArtifactHandler) BatchDeleteArtifacts(c *gin.Context) {
 	}
 	owned, err := h.repo.ExistingIDs(c.Request.Context(), userID, ids)
 	if err != nil {
-		log.Printf("[artifact] BatchDelete existing user=%s: %v", userID, err)
+		logging.L().Error(fmt.Sprintf("[artifact] BatchDelete existing user=%s", userID), zap.Error(err))
 		view.JSONError(c, http.StatusInternalServerError, "delete artifacts failed")
 		return
 	}
 	rows, err := h.repo.DeleteMany(c.Request.Context(), userID, owned)
 	if err != nil {
-		log.Printf("[artifact] BatchDelete user=%s n=%d: %v", userID, len(ids), err)
+		logging.L().Error(fmt.Sprintf("[artifact] BatchDelete user=%s n=%d", userID, len(ids)), zap.Error(err))
 		view.JSONError(c, http.StatusInternalServerError, "delete artifacts failed")
 		return
 	}
 	if err := h.refs.Unpin(c.Request.Context(), model.ImageOwnerArtifact, owned); err != nil {
-		log.Printf("[artifact] BatchDelete unpin user=%s n=%d: %v", userID, len(owned), err)
+		logging.L().Warn(fmt.Sprintf("[artifact] BatchDelete unpin user=%s n=%d", userID, len(owned)), zap.Error(err))
 	}
 	view.JSONOK(c, gin.H{"deleted": rows})
 }
@@ -373,12 +374,12 @@ func (h *ArtifactHandler) CreateArtifactShare(c *gin.Context) {
 			view.JSONError(c, http.StatusNotFound, "artifact not found")
 			return
 		}
-		log.Printf("[artifact] CreateShare load id=%s user=%s: %v", id, userID, err)
+		logging.L().Error(fmt.Sprintf("[artifact] CreateShare load id=%s user=%s", id, userID), zap.Error(err))
 		view.JSONError(c, http.StatusInternalServerError, "query artifact failed")
 		return
 	}
 	if err := htmlpolicy.ValidateForPolicy(a.HTML, htmlpolicy.PolicyVersion(a.PolicyVersion)); err != nil {
-		log.Printf("[artifact] CreateShare validate id=%s user=%s pv=%d: %v", id, userID, a.PolicyVersion, err)
+		logging.L().Warn(fmt.Sprintf("[artifact] CreateShare validate id=%s user=%s pv=%d", id, userID, a.PolicyVersion), zap.Error(err))
 		view.JSONError(c, http.StatusBadRequest, "页面内容不合规，无法分享")
 		return
 	}
@@ -389,7 +390,7 @@ func (h *ArtifactHandler) CreateArtifactShare(c *gin.Context) {
 			view.JSONError(c, http.StatusNotFound, "artifact not found")
 			return
 		}
-		log.Printf("[artifact] CreateShare get id=%s user=%s: %v", id, userID, err)
+		logging.L().Error(fmt.Sprintf("[artifact] CreateShare get id=%s user=%s", id, userID), zap.Error(err))
 		view.JSONError(c, http.StatusInternalServerError, "query artifact failed")
 		return
 	}
@@ -397,7 +398,7 @@ func (h *ArtifactHandler) CreateArtifactShare(c *gin.Context) {
 		token = uuid.NewString()
 		rows, err := h.repo.SetShareToken(c.Request.Context(), userID, id, token, time.Now().Add(service.ShareTokenTTL))
 		if err != nil {
-			log.Printf("[artifact] CreateShare set id=%s user=%s: %v", id, userID, err)
+			logging.L().Error(fmt.Sprintf("[artifact] CreateShare set id=%s user=%s", id, userID), zap.Error(err))
 			view.JSONError(c, http.StatusInternalServerError, "share artifact failed")
 			return
 		}
@@ -420,12 +421,12 @@ func (h *ArtifactHandler) DeleteArtifactShare(c *gin.Context) {
 			view.JSONError(c, http.StatusNotFound, "artifact not found")
 			return
 		}
-		log.Printf("[artifact] RevokeShare get id=%s user=%s: %v", id, userID, err)
+		logging.L().Error(fmt.Sprintf("[artifact] RevokeShare get id=%s user=%s", id, userID), zap.Error(err))
 		view.JSONError(c, http.StatusInternalServerError, "query artifact failed")
 		return
 	}
 	if _, err := h.repo.ClearShareToken(c.Request.Context(), userID, id); err != nil {
-		log.Printf("[artifact] RevokeShare clear id=%s user=%s: %v", id, userID, err)
+		logging.L().Error(fmt.Sprintf("[artifact] RevokeShare clear id=%s user=%s", id, userID), zap.Error(err))
 		view.JSONError(c, http.StatusInternalServerError, "revoke share failed")
 		return
 	}
@@ -481,7 +482,7 @@ func (h *ArtifactHandler) RenderArtifactURL(c *gin.Context) {
 			view.JSONError(c, http.StatusNotFound, "artifact not found")
 			return
 		}
-		log.Printf("[artifact] RenderURL id=%s user=%s: %v", id, userID, err)
+		logging.L().Error(fmt.Sprintf("[artifact] RenderURL id=%s user=%s", id, userID), zap.Error(err))
 		view.JSONError(c, http.StatusInternalServerError, "query artifact failed")
 		return
 	}
@@ -535,13 +536,13 @@ func (h *ArtifactHandler) serveArtifactContent(c *gin.Context, a *model.Artifact
 	resolve := h.makeContentImageResolver(c.Request.Context(), a)
 	page, err := htmlpolicy.RenderForContent(a.HTML, effective, artifactBaselineCSS, resolve)
 	if err != nil {
-		log.Printf("[artifact] content render id=%s pv=%d: %v", a.ID, a.PolicyVersion, err)
+		logging.L().Error(fmt.Sprintf("[artifact] content render id=%s pv=%d", a.ID, a.PolicyVersion), zap.Error(err))
 		c.Header("Cache-Control", "no-store")
 		c.String(http.StatusInternalServerError, "页面渲染失败")
 		return
 	}
 	if len(page) > htmlpolicy.MaxInlineBytes {
-		log.Printf("[artifact] content too large id=%s bytes=%d", a.ID, len(page))
+		logging.S().Infof("[artifact] content too large id=%s bytes=%d", a.ID, len(page))
 		c.Header("Cache-Control", "no-store")
 		c.String(http.StatusInternalServerError, "页面太大")
 		return
@@ -571,7 +572,7 @@ func (h *ArtifactHandler) ServeContent(c *gin.Context) {
 			contentNotFound(c)
 			return
 		}
-		log.Printf("[artifact] content load id=%s user=%s: %v", id, userID, err)
+		logging.L().Error(fmt.Sprintf("[artifact] content load id=%s user=%s", id, userID), zap.Error(err))
 		c.Header("Cache-Control", "no-store")
 		c.String(http.StatusInternalServerError, "页面加载失败")
 		return
@@ -592,7 +593,7 @@ func (h *ArtifactHandler) ServeSharedContent(c *gin.Context) {
 			contentNotFound(c)
 			return
 		}
-		log.Printf("[artifact] share content load: %v", err)
+		logging.L().Error("[artifact] share content load", zap.Error(err))
 		c.Header("Cache-Control", "no-store")
 		c.String(http.StatusInternalServerError, "页面加载失败")
 		return
@@ -657,7 +658,7 @@ func (h *ArtifactHandler) ViewSharedArtifact(c *gin.Context) {
 			h.renderShareNotFound(c)
 			return
 		}
-		log.Printf("[artifact] ViewShared load: %v", err)
+		logging.L().Error("[artifact] ViewShared load", zap.Error(err))
 		c.Header("Cache-Control", "no-store")
 		c.String(http.StatusInternalServerError, "分享页加载失败")
 		return
@@ -665,7 +666,7 @@ func (h *ArtifactHandler) ViewSharedArtifact(c *gin.Context) {
 	frameURL := h.cfg.Server.ContentOrigin + "/s?t=" + url.QueryEscape(token)
 	var buf strings.Builder
 	if err := shareWrapperTpl.Execute(&buf, shareWrapperData{Title: a.Title, FrameURL: frameURL}); err != nil {
-		log.Printf("[artifact] ViewShared render: %v", err)
+		logging.L().Error("[artifact] ViewShared render", zap.Error(err))
 		c.Header("Cache-Control", "no-store")
 		c.String(http.StatusInternalServerError, "分享页渲染失败")
 		return
@@ -687,13 +688,13 @@ func (h *ArtifactHandler) ServeShareImage(c *gin.Context) {
 			c.Status(http.StatusNotFound)
 			return
 		}
-		log.Printf("[artifact] ServeShareImage load: %v", err)
+		logging.L().Error("[artifact] ServeShareImage load", zap.Error(err))
 		c.Status(http.StatusInternalServerError)
 		return
 	}
 	ok, err := h.refs.HasOwnerRef(c.Request.Context(), model.ImageOwnerArtifact, a.ID, id)
 	if err != nil {
-		log.Printf("[artifact] ServeShareImage ref artifact=%s id=%s: %v", a.ID, id, err)
+		logging.L().Error(fmt.Sprintf("[artifact] ServeShareImage ref artifact=%s id=%s", a.ID, id), zap.Error(err))
 		c.Status(http.StatusInternalServerError)
 		return
 	}
@@ -704,7 +705,7 @@ func (h *ArtifactHandler) ServeShareImage(c *gin.Context) {
 	asset, err := h.images.Repo().GetByIDAndUser(c.Request.Context(), id, a.UserID)
 	if err != nil {
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
-			log.Printf("[artifact] ServeShareImage asset artifact=%s id=%s: %v", a.ID, id, err)
+			logging.L().Error(fmt.Sprintf("[artifact] ServeShareImage asset artifact=%s id=%s", a.ID, id), zap.Error(err))
 			c.Status(http.StatusInternalServerError)
 			return
 		}
@@ -713,7 +714,7 @@ func (h *ArtifactHandler) ServeShareImage(c *gin.Context) {
 	}
 	data, mime, err := h.images.FitBytes(c.Request.Context(), a.UserID, asset.ID)
 	if err != nil {
-		log.Printf("[artifact] ServeShareImage fit artifact=%s id=%s: %v", a.ID, id, err)
+		logging.L().Warn(fmt.Sprintf("[artifact] ServeShareImage fit artifact=%s id=%s", a.ID, id), zap.Error(err))
 		c.Status(http.StatusNotFound)
 		return
 	}

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log"
 	"reflect"
 	"strings"
 	"sync"
@@ -13,6 +12,7 @@ import (
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
+	"xhan-helper/internal/logging/logtest"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 )
@@ -344,10 +344,7 @@ func TestRecordMemoryPushCard_Errors(t *testing.T) {
 	}
 
 	// DB 报错：可读错误 + 顶层日志一次，不吞原始原因。
-	var buf strings.Builder
-	old := log.Writer()
-	log.SetOutput(&buf)
-	t.Cleanup(func() { log.SetOutput(old) })
+	buf := logtest.Capture(t)
 	if err := env.db.Migrator().DropTable(&model.UserMemory{}); err != nil {
 		t.Fatalf("drop table: %v", err)
 	}
@@ -369,10 +366,7 @@ func TestRecordMemoryPushCard_EphemeralGate(t *testing.T) {
 		seedTestMemory(t, env.repo, "m1", "u1", "旅行", "正文")
 		env.spy.tables = nil
 
-		var buf strings.Builder
-		old := log.Writer()
-		log.SetOutput(&buf)
-		t.Cleanup(func() { log.SetOutput(old) })
+		buf := logtest.Capture(t)
 
 		res := execPushMemory(env.tool, "u1", "conv-ephemeral", `{"id":"m1"}`)
 		if res.Success || !strings.Contains(res.Error, "无痕会话不展示记忆") {
@@ -396,10 +390,7 @@ func TestRecordMemoryPushCard_EphemeralGate(t *testing.T) {
 		seedTestMemory(t, env.repo, "m1", "u1", "旅行", "正文")
 		env.spy.tables = nil
 
-		var buf strings.Builder
-		old := log.Writer()
-		log.SetOutput(&buf)
-		t.Cleanup(func() { log.SetOutput(old) })
+		buf := logtest.Capture(t)
 
 		res := execPushMemory(env.tool, "u1", "conv-unknown", `{"id":"m1"}`)
 		if res.Success || !strings.Contains(res.Error, "无法确认会话类型") {

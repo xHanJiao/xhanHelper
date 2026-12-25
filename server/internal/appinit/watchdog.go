@@ -1,10 +1,11 @@
 package appinit
 
 import (
-	"log"
+	"go.uber.org/zap"
 	"os"
 	"syscall"
 	"time"
+	"xhan-helper/internal/logging"
 )
 
 // startPPID 在包初始化时记录（≈ 进程启动那一刻的父进程 PID）。
@@ -25,18 +26,18 @@ func WatchParent(localMode bool, interval time.Duration) {
 		interval = 5 * time.Second // time.NewTicker 对 <=0 会 panic，兜底
 	}
 	if startPPID <= 1 {
-		log.Printf("[watchdog] 启动时无真实父进程（ppid=%d），不启用父进程看门狗", startPPID)
+		logging.S().Infof("[watchdog] 启动时无真实父进程（ppid=%d），不启用父进程看门狗", startPPID)
 		return
 	}
-	log.Printf("[watchdog] 已启用父进程看门狗（ppid=%d，每 %s 检查一次）", startPPID, interval)
+	logging.S().Infof("[watchdog] 已启用父进程看门狗（ppid=%d，每 %s 检查一次）", startPPID, interval)
 	go func() {
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for range ticker.C {
 			if ppid := os.Getppid(); shouldExit(startPPID, ppid) {
-				log.Printf("[watchdog] 父进程已退出（ppid %d → %d），本地后端随之退出", startPPID, ppid)
+				logging.S().Infof("[watchdog] 父进程已退出（ppid %d → %d），本地后端随之退出", startPPID, ppid)
 				if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
-					log.Printf("[watchdog] 发送 SIGTERM 失败，直接退出：%v", err)
+					logging.L().Error("[watchdog] 发送 SIGTERM 失败，直接退出", zap.Error(err))
 					os.Exit(1)
 				}
 				return

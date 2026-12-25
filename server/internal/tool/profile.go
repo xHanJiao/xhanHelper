@@ -3,9 +3,10 @@ package tool
 import (
 	"encoding/json"
 	"fmt"
-	"log"
 	"strings"
 
+	"go.uber.org/zap"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/profilefield"
 	"xhan-helper/internal/service"
 )
@@ -90,7 +91,7 @@ func (t *ProfileTool) Execute(ec *ExecuteContext, funcName string, args json.Raw
 
 	facts, err := t.factRepo.GetActiveByUser(ec.Ctx, ec.UserID)
 	if err != nil {
-		log.Printf("[profile] GetActiveByUser error (user=%s): %v", ec.UserID, err)
+		logging.L().Error(fmt.Sprintf("[profile] GetActiveByUser error (user=%s)", ec.UserID), zap.Error(err))
 		return &Result{Success: false, Error: "查询用户画像失败"}
 	}
 

@@ -1,11 +1,9 @@
 package tool
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"log"
 	"strconv"
 	"strings"
 	"testing"
@@ -13,6 +11,7 @@ import (
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
+	"xhan-helper/internal/logging/logtest"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 )
@@ -164,10 +163,7 @@ func TestDocumentUpdateErrorBranches(t *testing.T) {
 				tx.AddError(errors.New("forced relocate failure"))
 			}
 		})
-		var buf bytes.Buffer
-		oldOut := log.Writer()
-		log.SetOutput(&buf)
-		defer log.SetOutput(oldOut)
+		buf := logtest.Capture(t)
 
 		res := tl.Execute(docTestCtx(), "update_document", mustMarshal(t, map[string]any{"id": "d1", "content": "new body"}))
 		if !res.Success {
@@ -299,10 +295,7 @@ func TestDocumentPendingAnnotationBranches(t *testing.T) {
 		if err := db.Create(&rows).Error; err != nil {
 			t.Fatalf("seed annos: %v", err)
 		}
-		var buf bytes.Buffer
-		oldOut := log.Writer()
-		log.SetOutput(&buf)
-		defer log.SetOutput(oldOut)
+		buf := logtest.Capture(t)
 		res := tl.Execute(docTestCtx(), "list_annotations", mustMarshal(t, map[string]any{"document_id": "d1", "pending": true}))
 		if !res.Success {
 			t.Fatalf("扫描达上限应降级成功, got %+v", res)
@@ -518,10 +511,7 @@ func TestDocumentSyncImagesErrorsDegrade(t *testing.T) {
 		tl := NewDocumentTool(service.NewDocumentRepo(db), service.NewDocumentAnnotationRepo(db),
 			service.NewDocumentAnnotationReplyRepo(db), service.NewImageAssetRepo(closedDB(t)),
 			service.NewImageRefRepo(db))
-		var buf bytes.Buffer
-		oldOut := log.Writer()
-		log.SetOutput(&buf)
-		defer log.SetOutput(oldOut)
+		buf := logtest.Capture(t)
 
 		res := tl.Execute(docTestCtx(), "create_document", mustMarshal(t, map[string]any{
 			"title": "配图", "audience": model.DocumentAudienceFinished,
@@ -540,10 +530,7 @@ func TestDocumentSyncImagesErrorsDegrade(t *testing.T) {
 		tl := NewDocumentTool(service.NewDocumentRepo(db), service.NewDocumentAnnotationRepo(db),
 			service.NewDocumentAnnotationReplyRepo(db), service.NewImageAssetRepo(db),
 			service.NewImageRefRepo(closedDB(t)))
-		var buf bytes.Buffer
-		oldOut := log.Writer()
-		log.SetOutput(&buf)
-		defer log.SetOutput(oldOut)
+		buf := logtest.Capture(t)
 
 		res := tl.Execute(docTestCtx(), "create_document", mustMarshal(t, map[string]any{
 			"title": "无图", "content": "body", "audience": model.DocumentAudienceFinished,

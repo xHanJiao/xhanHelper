@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -22,7 +21,9 @@ import (
 
 	"gorm.io/gorm"
 
+	"go.uber.org/zap"
 	"xhan-helper/internal/config"
+	"xhan-helper/internal/logging"
 )
 
 const (
@@ -222,11 +223,11 @@ func (s *Service) Create(ctx context.Context, opts Options) (Archive, error) {
 
 	// 5) 剪枝：留最新 dailyKeep + 1 份 ≥7 天前的；失败不影响本次备份结果
 	if err := prune(opts.Dest, opts.Env, opts.DailyKeep, opts.WeeklyKeep, time.Now()); err != nil {
-		log.Printf("[backup] 剪枝失败（本次备份已成功）：%v", err)
+		logging.L().Warn("[backup] 剪枝失败（本次备份已成功）", zap.Error(err))
 	}
 
 	s.record(nil)
-	log.Printf("[backup] 完成 %s（%.1f MB）", ar.Name, float64(ar.Bytes)/1024/1024)
+	logging.S().Infof("[backup] 完成 %s（%.1f MB）", ar.Name, float64(ar.Bytes)/1024/1024)
 	return ar, nil
 }
 
@@ -255,7 +256,7 @@ func (s *Service) snapshot(ctx context.Context, dst string) error {
 		_ = os.Remove(dst)
 		if _, err := conn.ExecContext(ctx, q); err != nil {
 			lastErr = err
-			log.Printf("[backup] VACUUM INTO 第 %d/%d 次失败：%v", attempt, snapshotAttempts, err)
+			logging.L().Error(fmt.Sprintf("[backup] VACUUM INTO 第 %d/%d 次失败", attempt, snapshotAttempts), zap.Error(err))
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
@@ -490,14 +491,14 @@ func prune(dest, env string, dailyKeep, weeklyKeep int, now time.Time) error {
 			continue
 		}
 		if err := os.Remove(a.Path); err != nil && !os.IsNotExist(err) {
-			log.Printf("[backup] 剪枝删除 %s 失败：%v", a.Name, err)
+			logging.L().Error(fmt.Sprintf("[backup] 剪枝删除 %s 失败", a.Name), zap.Error(err))
 		}
 	}
 	// 顺手清掉本 env 的半成品
 	if matches, err := filepath.Glob(filepath.Join(dest, ".tmp-"+archivePrefix+"-"+env+"-*")); err == nil {
 		for _, m := range matches {
 			if err := os.Remove(m); err != nil && !os.IsNotExist(err) {
-				log.Printf("[backup] 清理临时归档 %s 失败：%v", m, err)
+				logging.L().Error(fmt.Sprintf("[backup] 清理临时归档 %s 失败", m), zap.Error(err))
 			}
 		}
 	}

@@ -88,11 +88,7 @@ func (c *FilesClient) Upload(ctx context.Context, filename string, data []byte) 
 		return "", fmt.Errorf("files: decode response (status %d): %w", resp.StatusCode, err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		msg := string(body)
-		if out.Error != nil && out.Error.Message != "" {
-			msg = out.Error.Message
-		}
-		return "", fmt.Errorf("files: upload failed (status %d): %s", resp.StatusCode, msg)
+		return "", fmt.Errorf("files: upload failed (status %d, body_len=%d)", resp.StatusCode, len(body))
 	}
 	if out.ID == "" {
 		return "", fmt.Errorf("files: empty file id in response")

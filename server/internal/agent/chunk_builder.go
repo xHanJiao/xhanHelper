@@ -3,14 +3,15 @@ package agent
 import (
 	"context"
 	"fmt"
-	"log"
 	"regexp"
 	"strings"
 
 	"github.com/google/uuid"
 
+	"go.uber.org/zap"
 	"xhan-helper/internal/app"
 	"xhan-helper/internal/llm"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 )
@@ -102,7 +103,7 @@ func (b *ChunkBuilder) BuildChunks(ctx context.Context, userID, parentType, pare
 		chunkID := model.ChunkVectorKey(parentType, parentID, i)
 		vec, err := b.embedder.Embed(ctx, s)
 		if err != nil {
-			log.Printf("[chunk] embed %s/%s[%d] error: %v", parentType, parentID[:8], i, err)
+			logging.L().Error(fmt.Sprintf("[chunk] embed %s/%s[%d]", parentType, parentID[:8], i), zap.Error(err))
 			return len(chunks), fmt.Errorf("embed chunk %d: %w", i, err)
 		}
 
@@ -129,15 +130,15 @@ func (b *ChunkBuilder) BuildChunks(ctx context.Context, userID, parentType, pare
 	}
 
 	if err := b.chunkRepo.BatchCreate(ctx, chunks); err != nil {
-		log.Printf("[chunk] batch create chunks for %s/%s error: %v", parentType, parentID[:8], err)
+		logging.L().Error(fmt.Sprintf("[chunk] batch create chunks for %s/%s", parentType, parentID[:8]), zap.Error(err))
 		return 0, err
 	}
 
 	if err := b.embeddingRepo.BatchUpsert(ctx, embeddings); err != nil {
-		log.Printf("[chunk] batch upsert embeddings for %s/%s error: %v", parentType, parentID[:8], err)
+		logging.L().Error(fmt.Sprintf("[chunk] batch upsert embeddings for %s/%s", parentType, parentID[:8]), zap.Error(err))
 		return 0, err
 	}
 
-	log.Printf("[chunk] built %d chunks for %s/%s", len(chunks), parentType, parentID[:8])
+	logging.S().Infof("[chunk] built %d chunks for %s/%s", len(chunks), parentType, parentID[:8])
 	return len(chunks), nil
 }

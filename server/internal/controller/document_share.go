@@ -3,12 +3,13 @@ package controller
 import (
 	"context"
 	"errors"
-	"log"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/service"
 	"xhan-helper/internal/view"
 )
@@ -30,11 +31,12 @@ func (h *DocumentShareHandler) CreateShare(c *gin.Context) {
 
 	share, err := h.repo.Create(c.Request.Context(), docID, userID)
 	if err != nil {
-		log.Printf("[share] create share failed: docID=%s err=%v", docID, err)
 		if err.Error() == "文档不存在" {
+			logging.L().Warn("[share] create share: document not found", zap.String("doc_id", docID), zap.Error(err))
 			view.JSONError(c, http.StatusNotFound, "文档不存在")
 			return
 		}
+		logging.L().Error("[share] create share failed", zap.String("doc_id", docID), zap.Error(err))
 		view.JSONError(c, http.StatusInternalServerError, "创建分享失败")
 		return
 	}
@@ -57,7 +59,7 @@ func (h *DocumentShareHandler) GetShare(c *gin.Context) {
 			view.JSONError(c, http.StatusNotFound, "该文档暂未分享")
 			return
 		}
-		log.Printf("[share] get share failed: docID=%s err=%v", docID, err)
+		logging.L().Error("[share] get share failed", zap.String("doc_id", docID), zap.Error(err))
 		view.JSONError(c, http.StatusNotFound, "文档不存在")
 		return
 	}
@@ -75,7 +77,11 @@ func (h *DocumentShareHandler) ViewSharedDocument(c *gin.Context) {
 
 	_, doc, err := h.repo.GetByToken(c.Request.Context(), token)
 	if err != nil {
-		log.Printf("[share] view shared failed: token=%s err=%v", token, err)
+		if errors.Is(err, service.ErrShareExpired) || errors.Is(err, gorm.ErrRecordNotFound) {
+			logging.L().Info("[share] view shared not available", zap.Error(err))
+		} else {
+			logging.L().Error("[share] view shared failed", zap.Error(err))
+		}
 		if errors.Is(err, service.ErrShareExpired) {
 			view.JSONError(c, http.StatusNotFound, "分享链接已过期")
 			return

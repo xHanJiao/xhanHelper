@@ -1,11 +1,9 @@
 package controller
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"net/http"
 	"strings"
 	"sync"
@@ -16,6 +14,7 @@ import (
 
 	"xhan-helper/internal/llm"
 	"xhan-helper/internal/llmcost"
+	"xhan-helper/internal/logging/logtest"
 )
 
 type capturingLLM struct {
@@ -266,21 +265,12 @@ func TestParseShellExplainResponse_TruncatesAndSanitizes(t *testing.T) {
 	}
 }
 
-func captureShellExplainLog(t *testing.T) *bytes.Buffer {
+func captureShellExplainLog(t *testing.T) *logtest.Buffer {
 	t.Helper()
-	var buf bytes.Buffer
-	oldOut := log.Writer()
-	oldFlags := log.Flags()
-	log.SetOutput(&buf)
-	log.SetFlags(0)
-	t.Cleanup(func() {
-		log.SetOutput(oldOut)
-		log.SetFlags(oldFlags)
-	})
-	return &buf
+	return logtest.Capture(t)
 }
 
-func logLineCount(buf *bytes.Buffer) int {
+func logLineCount(buf *logtest.Buffer) int {
 	trimmed := strings.TrimSpace(buf.String())
 	if trimmed == "" {
 		return 0

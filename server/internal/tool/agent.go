@@ -4,10 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 
 	"github.com/google/uuid"
 
+	"go.uber.org/zap"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 )
@@ -316,7 +317,7 @@ func (t *AgentTool) updateAgent(ec *ExecuteContext, args json.RawMessage) *Resul
 		"model":         current.Model,
 		"params_json":   current.ParamsJSON,
 	}); err != nil {
-		log.Printf("[agent] create snapshot before update %s: %v", req.ID, err)
+		logging.L().Warn(fmt.Sprintf("[agent] create snapshot before update %s", req.ID), zap.Error(err))
 	}
 
 	// 构建更新

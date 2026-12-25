@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"math"
 	"slices"
 	"strings"
@@ -14,10 +13,12 @@ import (
 
 	"github.com/google/uuid"
 
+	"go.uber.org/zap"
 	"xhan-helper/internal/config"
 	"xhan-helper/internal/idgen"
 	"xhan-helper/internal/llm"
 	"xhan-helper/internal/llmcost"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 	"xhan-helper/internal/tool"
@@ -43,7 +44,7 @@ type subAgentMsgSink struct {
 func (s *subAgentMsgSink) create(m *model.Message) error {
 	m.IsSubAgent = true // 子会话消息标记：按用户扫描的后台统计/检索聚合统一排除（见 message_repo.go subConversationExclusion）
 	if err := s.msgRepo.Create(context.Background(), m); err != nil {
-		log.Printf("[subagent] save msg error (conv=%s): %v", s.convID[:8], err)
+		logging.L().Error(fmt.Sprintf("[subagent] save msg error (conv=%s)", s.convID[:8]), zap.Error(err))
 		return err
 	}
 	return nil
@@ -162,13 +163,13 @@ func (o *Orchestrator) RunSubAgent(ctx context.Context, opts *tool.SubAgentRunOp
 		unlockSub = o.lockSubAgent(opts.TaskID)
 		sub, ferr := o.subConvRepo.FindByID(ctx, opts.TaskID)
 		if ferr != nil {
-			log.Printf("[worker] task_id=%q 查询子会话失败: %v", opts.TaskID, ferr)
+			logging.L().Error(fmt.Sprintf("[worker] task_id=%q 查询子会话失败", opts.TaskID), zap.Error(ferr))
 			return &tool.SubAgentRunResult{Success: false, Error: fmt.Sprintf("查询子会话 %q 失败: %v", opts.TaskID, ferr)}
 		}
 		if sub != nil && sub.UserID == userID && sub.ParentID != nil && *sub.ParentID == opts.ParentConvID {
 			extra, eerr := o.subConvRepo.GetExtra(ctx, sub.ID)
 			if eerr != nil {
-				log.Printf("[worker] task_id=%q 读取子会话扩展失败: %v", opts.TaskID, eerr)
+				logging.L().Error(fmt.Sprintf("[worker] task_id=%q 读取子会话扩展失败", opts.TaskID), zap.Error(eerr))
 				return &tool.SubAgentRunResult{Success: false, Error: fmt.Sprintf("读取子会话 %q 的扩展信息失败: %v", opts.TaskID, eerr)}
 			}
 			if extra.WorkerRoleSnapshot != nil {
@@ -206,7 +207,7 @@ func (o *Orchestrator) RunSubAgent(ctx context.Context, opts *tool.SubAgentRunOp
 				}
 				stored, gerr := workerGroupsFromExtra(extra)
 				if gerr != nil {
-					log.Printf("[worker] task_id=%q 缺少工具组信息: %v", opts.TaskID, gerr)
+					logging.L().Warn(fmt.Sprintf("[worker] task_id=%q 缺少工具组信息", opts.TaskID), zap.Error(gerr))
 					return &tool.SubAgentRunResult{Success: false, Error: fmt.Sprintf("task_id=%q 不可复用：子会话缺少工具组信息（%v）", opts.TaskID, gerr)}
 				}
 				var requested []string
@@ -235,7 +236,7 @@ func (o *Orchestrator) RunSubAgent(ctx context.Context, opts *tool.SubAgentRunOp
 			}
 		}
 		if subConv == nil {
-			log.Printf("[worker] task_id=%q 不可复用（不存在/越权/无工具组），报错返回", opts.TaskID)
+			logging.S().Warnf("[worker] task_id=%q 不可复用（不存在/越权/无工具组），报错返回", opts.TaskID)
 			return &tool.SubAgentRunResult{
 				Success: false,
 				Error:   fmt.Sprintf("task_id=%q 不可复用（不存在、不属于当前会话，或没有可用工具组），请去掉 task_id 重新发起新任务", opts.TaskID),
@@ -400,12 +401,17 @@ func (o *Orchestrator) RunSubAgent(ctx context.Context, opts *tool.SubAgentRunOp
 	if reused {
 		loaded, lerr := o.LoadHistory(subCtx, HistoryLoadInput{ConvID: subConv.ID})
 		if lerr != nil {
-			log.Printf("[worker] load sub-conversation history error (conv=%s): %v", subConv.ID, lerr)
+			logging.L().Error(fmt.Sprintf("[worker] load sub-conversation history error (conv=%s)", subConv.ID), zap.Error(lerr))
 			return &tool.SubAgentRunResult{Success: false, Error: fmt.Sprintf("加载子会话历史失败: %v", lerr)}
 		}
 		loaded = o.maybeCompactWorkerResumeHistory(subCtx, userID, subConv.ID, workerSystemPrompt, ts.defs, loaded)
 		initialMsgs = loaded.Messages
-		log.Printf("[worker] resume sub-conversation %s groups=%v role=%q (history=%d msgs compaction=%v)", subConv.ID, groups, workerRoleName, len(initialMsgs), loaded.Compaction != nil)
+		logging.L().Info("[worker] resume sub-conversation",
+			zap.String("conv_id", subConv.ID),
+			zap.Strings("groups", groups),
+			zap.String("role", workerRoleName),
+			zap.Int("history_msgs", len(initialMsgs)),
+			zap.Bool("compaction", loaded.Compaction != nil))
 	}
 	var enabler *workerEnabler
 	if roleSnapshot == nil {
@@ -490,7 +496,7 @@ func (o *Orchestrator) RunSubAgent(ctx context.Context, opts *tool.SubAgentRunOp
 		if uerr := o.subConvRepo.UpdateExtraField(persistCtx, subConv.ID, func(extra *model.ConversationExtra) {
 			extra.SubAgentResult = &model.SubAgentResult{State: endState, Error: errMsg, EndedAt: time.Now()}
 		}); uerr != nil {
-			log.Printf("[worker] persist result state error (conv=%s): %v", subConv.ID[:8], uerr)
+			logging.L().Error(fmt.Sprintf("[worker] persist result state error (conv=%s)", subConv.ID[:8]), zap.Error(uerr))
 		}
 	}()
 
@@ -536,7 +542,7 @@ func (o *Orchestrator) findEnabledWorkerRole(ctx context.Context, userID, name s
 	}
 	role, err := o.workerRoleRepo.FindByName(ctx, userID, name)
 	if err != nil {
-		log.Printf("[worker] find role %q failed: %v", name, err)
+		logging.L().Error(fmt.Sprintf("[worker] find role %q failed", name), zap.Error(err))
 		return nil, err
 	}
 	if role != nil && role.Enabled {
@@ -544,7 +550,7 @@ func (o *Orchestrator) findEnabledWorkerRole(ctx context.Context, userID, name s
 	}
 	enabled, lerr := o.workerRoleRepo.ListEnabledByUser(ctx, userID)
 	if lerr != nil {
-		log.Printf("[worker] list enabled roles failed: %v", lerr)
+		logging.L().Error("[worker] list enabled roles failed", zap.Error(lerr))
 		return nil, fmt.Errorf("角色 %q 不存在或已禁用", name)
 	}
 	names := make([]string, 0, len(enabled))
@@ -708,7 +714,7 @@ func (o *Orchestrator) makeSubAgentForwarder(mainEvents chan<- *llm.StreamEvent,
 			case mainEvents <- evt:
 				return true
 			case <-time.After(5 * time.Second):
-				log.Printf("[subagent] client_tool_call forward timeout (main SSE full?)")
+				logging.S().Infof("[subagent] client_tool_call forward timeout (main SSE full?)")
 				return false
 			}
 		case "status", "tool_call", "tool_result":
@@ -794,7 +800,7 @@ func (o *Orchestrator) cleanupSubAgentTabs(mainEvents chan<- *llm.StreamEvent, u
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	log.Printf("[subagent] cleanup: closing tabs by owner subagent:%s", convID)
+	logging.S().Infof("[subagent] cleanup: closing tabs by owner subagent:%s", convID)
 	args, _ := json.Marshal(map[string]string{})
 	_, _ = o.executeClientTool(ctx, mainEvents, userID, turnConvID, turnID,
 		tool.ToolCall{Tool: "browser", Function: "agent_browser_close", Args: args}, model.ConvModeWork, "subagent:"+convID)

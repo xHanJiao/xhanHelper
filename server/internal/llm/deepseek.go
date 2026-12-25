@@ -7,12 +7,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"strings"
 	"time"
 
+	"go.uber.org/zap"
+
 	"xhan-helper/internal/config"
+	"xhan-helper/internal/logging"
 )
 
 // ——— base client ———
@@ -136,11 +138,6 @@ func (c *baseClient) callStreamAPI(ctx context.Context, req *ChatRequest, model 
 	c.setHeaders(httpReq)
 	httpReq.Header.Set("Accept", "text/event-stream")
 
-	lastMsg := ""
-	if len(req.Messages) > 0 {
-		lm := req.Messages[len(req.Messages)-1]
-		lastMsg = lm.Content[:min(500, len(lm.Content))]
-	}
 	var params []string
 	if req.Temperature != nil {
 		params = append(params, fmt.Sprintf("temp=%.1f", *req.Temperature))
@@ -155,8 +152,11 @@ func (c *baseClient) callStreamAPI(ctx context.Context, req *ChatRequest, model 
 	if len(params) > 0 {
 		paramsStr = " " + strings.Join(params, " ")
 	}
-	log.Printf("[%s] stream request: msgs=%d tools=%d%s last_msg=%s",
-		model, len(req.Messages)+1, len(req.Tools), paramsStr, lastMsg)
+	logging.L().Info("[llm] stream request",
+		zap.String("model", model),
+		zap.Int("msgs", len(req.Messages)+1),
+		zap.Int("tools", len(req.Tools)),
+		zap.String("params", paramsStr))
 
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
@@ -257,7 +257,7 @@ func (c *baseClient) readSSEStream(ctx context.Context, body io.ReadCloser, even
 	}
 
 	if err := scanner.Err(); err != nil {
-		log.Printf("[%s] stream scanner error: %v", model, err)
+		logging.L().Error("[llm] stream scanner error", zap.String("model", model), zap.Error(err))
 	}
 
 	toolCalls := make([]ToolCall, 0, len(tcMap))
@@ -268,18 +268,24 @@ func (c *baseClient) readSSEStream(ctx context.Context, body io.ReadCloser, even
 	}
 
 	if len(toolCalls) > 0 {
-		tcJSON, _ := json.Marshal(toolCalls)
-		log.Printf("[%s] stream finished: content=%d, reasoning=%d, tool_calls=%d -> %s",
-			model, content.Len(), reasoning.Len(), len(toolCalls),
-			string(tcJSON)[:min(500, len(tcJSON))])
+		logging.L().Info("[llm] stream finished",
+			zap.String("model", model),
+			zap.Int("content_bytes", content.Len()),
+			zap.Int("reasoning_bytes", reasoning.Len()),
+			zap.Int("tool_calls", len(toolCalls)))
 	} else {
-		text := content.String()
-		log.Printf("[%s] stream finished: content=%d, reasoning=%d, tool_calls=0, text=%s",
-			model, content.Len(), reasoning.Len(), text[:min(500, len(text))])
+		logging.L().Info("[llm] stream finished",
+			zap.String("model", model),
+			zap.Int("content_bytes", content.Len()),
+			zap.Int("reasoning_bytes", reasoning.Len()),
+			zap.Int("tool_calls", 0))
 	}
 	if usage != nil {
-		log.Printf("[%s] usage: prompt=%d, completion=%d, total=%d",
-			model, usage.PromptTokens, usage.CompletionTokens, usage.TotalTokens)
+		logging.L().Info("[llm] stream usage",
+			zap.String("model", model),
+			zap.Int("prompt_tokens", usage.PromptTokens),
+			zap.Int("completion_tokens", usage.CompletionTokens),
+			zap.Int("total_tokens", usage.TotalTokens))
 	}
 
 	// 构建完整响应 JSON（用数组包含所有 chunks）

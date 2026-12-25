@@ -4,13 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
 
+	"go.uber.org/zap"
 	"xhan-helper/internal/config"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 )
@@ -214,14 +215,14 @@ func roleToView(role *model.WorkerRole) (*roleView, error) {
 func (t *WorkerRoleTool) listRoles(ec *ExecuteContext, _ json.RawMessage) *Result {
 	roles, err := t.roleRepo.ListByUser(context.Background(), ec.UserID)
 	if err != nil {
-		log.Printf("[worker_role] list_roles user=%s repo error: %v", ec.UserID, err)
+		logging.L().Error(fmt.Sprintf("[worker_role] list_roles user=%s repo", ec.UserID), zap.Error(err))
 		return &Result{Success: false, Error: err.Error()}
 	}
 	views := make([]*roleView, 0, len(roles))
 	for i := range roles {
 		v, verr := roleToView(&roles[i])
 		if verr != nil {
-			log.Printf("[worker_role] list_roles role=%q parse error: %v", roles[i].Name, verr)
+			logging.L().Error(fmt.Sprintf("[worker_role] list_roles role=%q parse", roles[i].Name), zap.Error(verr))
 			return &Result{Success: false, Error: verr.Error()}
 		}
 		// 摘要列表不带 playbook 全文，控制主上下文体积。
@@ -248,7 +249,7 @@ func (t *WorkerRoleTool) getRole(ec *ExecuteContext, args json.RawMessage) *Resu
 	}
 	role, err := t.roleRepo.FindByName(context.Background(), ec.UserID, name)
 	if err != nil {
-		log.Printf("[worker_role] get_role name=%s repo error: %v", name, err)
+		logging.L().Error(fmt.Sprintf("[worker_role] get_role name=%s repo", name), zap.Error(err))
 		return &Result{Success: false, Error: err.Error()}
 	}
 	if role == nil {
@@ -316,7 +317,7 @@ func (t *WorkerRoleTool) createRole(ec *ExecuteContext, args json.RawMessage) *R
 	// 预查重名（友好报错）；并发仍由唯一索引兜底。
 	existing, err := t.roleRepo.FindByName(context.Background(), ec.UserID, name)
 	if err != nil {
-		log.Printf("[worker_role] create_role name=%s repo error: %v", name, err)
+		logging.L().Error(fmt.Sprintf("[worker_role] create_role name=%s repo", name), zap.Error(err))
 		return &Result{Success: false, Error: err.Error()}
 	}
 	if existing != nil {
@@ -340,10 +341,10 @@ func (t *WorkerRoleTool) createRole(ec *ExecuteContext, args json.RawMessage) *R
 	}
 	role.SetRoleConfig(groups, wl)
 	if err := t.roleRepo.Create(context.Background(), role); err != nil {
-		log.Printf("[worker_role] create_role name=%s repo error: %v", name, err)
+		logging.L().Error(fmt.Sprintf("[worker_role] create_role name=%s repo", name), zap.Error(err))
 		return &Result{Success: false, Error: err.Error()}
 	}
-	log.Printf("[worker_role] create_role user=%s name=%s", ec.UserID, name)
+	logging.S().Infof("[worker_role] create_role user=%s name=%s", ec.UserID, name)
 	v, err := roleToView(role)
 	if err != nil {
 		return &Result{Success: false, Error: err.Error()}
@@ -378,7 +379,7 @@ func (t *WorkerRoleTool) updateRole(ec *ExecuteContext, args json.RawMessage) *R
 	}
 	current, err := t.roleRepo.FindByName(context.Background(), ec.UserID, name)
 	if err != nil {
-		log.Printf("[worker_role] update_role name=%s repo error: %v", name, err)
+		logging.L().Error(fmt.Sprintf("[worker_role] update_role name=%s repo", name), zap.Error(err))
 		return &Result{Success: false, Error: err.Error()}
 	}
 	if current == nil {
@@ -449,10 +450,10 @@ func (t *WorkerRoleTool) updateRole(ec *ExecuteContext, args json.RawMessage) *R
 	updated.Enabled = enabled
 	updated.SetRoleConfig(groups, wl)
 	if err := t.roleRepo.Update(context.Background(), &updated); err != nil {
-		log.Printf("[worker_role] update_role name=%s repo error: %v", name, err)
+		logging.L().Error(fmt.Sprintf("[worker_role] update_role name=%s repo", name), zap.Error(err))
 		return &Result{Success: false, Error: err.Error()}
 	}
-	log.Printf("[worker_role] update_role user=%s name=%s", ec.UserID, name)
+	logging.S().Infof("[worker_role] update_role user=%s name=%s", ec.UserID, name)
 	v, err := roleToView(&updated)
 	if err != nil {
 		return &Result{Success: false, Error: err.Error()}
@@ -476,10 +477,10 @@ func (t *WorkerRoleTool) deleteRole(ec *ExecuteContext, args json.RawMessage) *R
 		return &Result{Success: false, Error: err.Error()}
 	}
 	if err := t.roleRepo.Delete(context.Background(), ec.UserID, name); err != nil {
-		log.Printf("[worker_role] delete_role name=%s error: %v", name, err)
+		logging.L().Error(fmt.Sprintf("[worker_role] delete_role name=%s", name), zap.Error(err))
 		return &Result{Success: false, Error: err.Error()}
 	}
-	log.Printf("[worker_role] delete_role user=%s name=%s", ec.UserID, name)
+	logging.S().Infof("[worker_role] delete_role user=%s name=%s", ec.UserID, name)
 	data, _ := json.Marshal(map[string]interface{}{"name": name, "message": "角色已删除"})
 	return &Result{Success: true, Data: data}
 }
@@ -487,7 +488,7 @@ func (t *WorkerRoleTool) deleteRole(ec *ExecuteContext, args json.RawMessage) *R
 func (t *WorkerRoleTool) roleNotFoundError(ec *ExecuteContext, name string) string {
 	roles, err := t.roleRepo.ListByUser(context.Background(), ec.UserID)
 	if err != nil {
-		log.Printf("[worker_role] list roles for error hint failed: %v", err)
+		logging.L().Error("[worker_role] list roles for error hint failed", zap.Error(err))
 		return fmt.Sprintf("角色 %q 不存在", name)
 	}
 	names := make([]string, 0, len(roles))

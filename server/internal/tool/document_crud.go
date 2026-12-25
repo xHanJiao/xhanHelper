@@ -3,12 +3,13 @@ package tool
 import (
 	"encoding/json"
 	"fmt"
-	"log"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
 
+	"go.uber.org/zap"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 	"xhan-helper/internal/util"
@@ -276,7 +277,7 @@ func (t *DocumentTool) updateDocument(ec *ExecuteContext, args json.RawMessage) 
 		affected, orphaned, err := t.annoRepo.RelocateAll(ec.Ctx, req.ID, ec.UserID, newContent)
 		if err != nil {
 			// 不影响正文已更新的结果，就地记日志
-			log.Printf("[document] RelocateAll doc=%s user=%s: %v", req.ID, ec.UserID, err)
+			logging.L().Warn(fmt.Sprintf("[document] RelocateAll doc=%s user=%s", req.ID, ec.UserID), zap.Error(err))
 		} else if affected > 0 {
 			out["annotations_affected"] = affected
 			out["annotations_orphaned"] = orphaned

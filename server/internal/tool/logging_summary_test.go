@@ -3,9 +3,9 @@ package tool
 import (
 	"bytes"
 	"encoding/json"
-	"log"
 	"strings"
 	"testing"
+	"xhan-helper/internal/logging/logtest"
 )
 
 func TestLoggingWrapper_SummaryOnlyNoBody(t *testing.T) {
@@ -21,7 +21,7 @@ func TestLoggingWrapper_SummaryOnlyNoBody(t *testing.T) {
 		},
 	}
 	var buf bytes.Buffer
-	w := NewLoggingWrapper(inner, log.New(&buf, "", 0))
+	w := NewLoggingWrapper(inner, logtest.New(t, &buf))
 	res := w.Execute(&ExecuteContext{}, "fetch", json.RawMessage(`{"url":"https://e.com"}`))
 	if !res.Success {
 		t.Fatal("expected success")
@@ -29,7 +29,7 @@ func TestLoggingWrapper_SummaryOnlyNoBody(t *testing.T) {
 	out := buf.String()
 	for _, want := range []string{
 		"web.fetch", "INPUT", "OUTPUT",
-		"success=true", "data_bytes=", "data_runes=", "raw_id=raw-42", "writes=1", `error=""`,
+		`"success": true`, `"data_bytes":`, `"data_runes":`, `"raw_id": "raw-42"`, `"writes": 1`, `"error": ""`,
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("log missing %q:\n%s", want, out)
@@ -47,8 +47,8 @@ func TestLoggingWrapper_SummaryOnlyNoBody(t *testing.T) {
 		},
 	}
 	buf.Reset()
-	NewLoggingWrapper(failInner, log.New(&buf, "", 0)).Execute(&ExecuteContext{}, "f", nil)
-	if !strings.Contains(buf.String(), "success=false") || !strings.Contains(buf.String(), `error="boom_`) {
+	NewLoggingWrapper(failInner, logtest.New(t, &buf)).Execute(&ExecuteContext{}, "f", nil)
+	if !strings.Contains(buf.String(), `"success": false`) || !strings.Contains(buf.String(), `"error": "boom_`) {
 		t.Errorf("failure summary wrong: %s", buf.String())
 	}
 
@@ -60,12 +60,9 @@ func TestLoggingWrapper_SummaryOnlyNoBody(t *testing.T) {
 			return &Result{Success: true, Data: json.RawMessage(`[1,2,3]`)}
 		},
 	}
-	NewLoggingWrapper(plainInner, log.New(&buf, "", 0)).Execute(&ExecuteContext{}, "f", nil)
-	if !strings.Contains(buf.String(), "raw_id= ") && !strings.Contains(buf.String(), "raw_id=\n") && !strings.Contains(buf.String(), "raw_id= ") {
-		// 格式里是 raw_id=%s writes=...，空串会紧跟空格
-		if !strings.Contains(buf.String(), "raw_id= writes=") {
-			t.Errorf("non-object data should yield empty raw_id: %s", buf.String())
-		}
+	NewLoggingWrapper(plainInner, logtest.New(t, &buf)).Execute(&ExecuteContext{}, "f", nil)
+	if !strings.Contains(buf.String(), `"raw_id": ""`) {
+		t.Errorf("non-object data should yield empty raw_id: %s", buf.String())
 	}
 
 	// 坏 JSON（以 { 开头）：记录 probe 失败日志，但不影响返回结果
@@ -76,7 +73,7 @@ func TestLoggingWrapper_SummaryOnlyNoBody(t *testing.T) {
 			return &Result{Success: true, Data: json.RawMessage(`{bad`)}
 		},
 	}
-	res = NewLoggingWrapper(badInner, log.New(&buf, "", 0)).Execute(&ExecuteContext{}, "f", nil)
+	res = NewLoggingWrapper(badInner, logtest.New(t, &buf)).Execute(&ExecuteContext{}, "f", nil)
 	if !res.Success {
 		t.Fatal("bad data shape should not fail business call")
 	}

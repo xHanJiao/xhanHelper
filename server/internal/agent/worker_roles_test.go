@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"log"
 	"slices"
 	"strings"
 	"sync"
@@ -13,6 +12,7 @@ import (
 
 	"xhan-helper/internal/agent/promptbuilder"
 	"xhan-helper/internal/llm"
+	"xhan-helper/internal/logging/logtest"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/tool"
 )
@@ -900,11 +900,8 @@ func TestOrchestrator_WorkerRolesQueryPassAndDegrade(t *testing.T) {
 	capPB2 := &captureBuildOptionsPB{}
 	o2.systemPromptBuilder = capPB2
 	o2.flashClient = &mockLLMClient{responses: []mockLLMResponse{{events: append(makeTextDeltas("ok"), makeDone())}}}
-	var buf bytes.Buffer
-	old := log.Writer()
-	log.SetOutput(&buf)
+	buf := logtest.Capture(t)
 	events2, err := o2.Run(context.Background(), &RunRequest{ConversationID: "c2", UserID: "u1", UserMessageContent: "hi", SkipRetrieval: true})
-	log.SetOutput(old)
 	if err != nil {
 		t.Fatalf("角色查询失败不应阻断聊天: %v", err)
 	}
@@ -924,9 +921,7 @@ func TestOrchestrator_WorkerRolesQueryPassAndDegrade(t *testing.T) {
 	o3.systemPromptBuilder = capPB3
 	o3.flashClient = &mockLLMClient{responses: []mockLLMResponse{{events: append(makeTextDeltas("ok"), makeDone())}}}
 	buf.Reset()
-	log.SetOutput(&buf)
 	events3, _ := o3.Run(context.Background(), &RunRequest{ConversationID: "c3", UserID: "u1", UserMessageContent: "hi", SkipRetrieval: true})
-	log.SetOutput(old)
 	for range events3 {
 	}
 	if len(capPB3.opts.WorkerRoles) != 0 || strings.Contains(buf.String(), "list worker roles failed") {

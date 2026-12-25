@@ -2,13 +2,14 @@ package controller
 
 import (
 	"encoding/json"
-	"log"
 	"sort"
 	"strconv"
 	"time"
 
 	"github.com/gin-gonic/gin"
 
+	"go.uber.org/zap"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/service"
 	"xhan-helper/internal/view"
 )
@@ -56,13 +57,13 @@ func (h *EventHandler) ListEvents(c *gin.Context) {
 
 	events, err := h.eventRepo.List(ctx, userID, false, limit, offset)
 	if err != nil {
-		log.Printf("[event] List error: %v", err)
+		logging.L().Error("[event] List", zap.Error(err))
 		view.JSONError(c, 500, "查询事件失败")
 		return
 	}
 	total, err := h.eventRepo.Count(ctx, userID, false)
 	if err != nil {
-		log.Printf("[event] Count error: %v", err)
+		logging.L().Error("[event] Count", zap.Error(err))
 		view.JSONError(c, 500, "查询事件失败")
 		return
 	}
@@ -73,7 +74,7 @@ func (h *EventHandler) ListEvents(c *gin.Context) {
 	}
 	counts, err := h.memRepo.CountByEventIDs(ctx, userID, ids)
 	if err != nil {
-		log.Printf("[event] CountByEventIDs error: %v", err)
+		logging.L().Error("[event] CountByEventIDs", zap.Error(err))
 		view.JSONError(c, 500, "查询事件失败")
 		return
 	}
@@ -98,7 +99,7 @@ func (h *EventHandler) GetEvent(c *gin.Context) {
 
 	e, err := h.eventRepo.GetByID(ctx, userID, id)
 	if err != nil {
-		log.Printf("[event] GetByID error: %v", err)
+		logging.L().Error("[event] GetByID", zap.Error(err))
 		view.JSONError(c, 500, "查询事件失败")
 		return
 	}
@@ -114,7 +115,7 @@ func (h *EventHandler) GetEvent(c *gin.Context) {
 
 	memories, err := h.memRepo.ListByEventIDs(ctx, userID, []string{e.ID})
 	if err != nil {
-		log.Printf("[event] ListByEventIDs error: %v", err)
+		logging.L().Error("[event] ListByEventIDs", zap.Error(err))
 		view.JSONError(c, 500, "查询事件失败")
 		return
 	}
@@ -146,7 +147,7 @@ func parseMemoryFacts(raw *string) []string {
 	}
 	var facts []string
 	if err := json.Unmarshal([]byte(*raw), &facts); err != nil {
-		log.Printf("[event] parse memory facts error: %v", err)
+		logging.L().Error("[event] parse memory facts", zap.Error(err))
 		return nil
 	}
 	return facts

@@ -3,9 +3,11 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
-	"log"
+
+	"go.uber.org/zap"
 
 	"xhan-helper/internal/llm"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/tool"
 )
 
@@ -106,7 +108,9 @@ func extractResultID(r *tool.Result) string {
 		ID string `json:"id"`
 	}
 	if err := json.Unmarshal(r.Data, &v); err != nil {
-		log.Printf("[record_loop] parse tool result id error: %v (raw %.80s)", err, r.Data)
+		logging.L().Warn("[record_loop] parse tool result id failed",
+			zap.Int("data_bytes", len(r.Data)),
+			zap.Error(err))
 		return ""
 	}
 	return v.ID

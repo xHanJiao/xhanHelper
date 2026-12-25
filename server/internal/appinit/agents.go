@@ -3,10 +3,10 @@ package appinit
 import (
 	"context"
 	"fmt"
-	"log"
 	"sync/atomic"
 	"time"
 
+	"go.uber.org/zap"
 	"xhan-helper/internal/agent"
 	"xhan-helper/internal/agent/ctxflow"
 	"xhan-helper/internal/agent/promptbuilder"
@@ -14,6 +14,7 @@ import (
 	"xhan-helper/internal/app"
 	"xhan-helper/internal/config"
 	"xhan-helper/internal/controller"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/tool"
 )
@@ -84,7 +85,7 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 		repos.ConversationSummary,
 		repos.Event,
 	)
-	tools.Registry.Register(tool.NewLoggingWrapper(unifiedSearch, log.Default()))
+	tools.Registry.Register(tool.NewLoggingWrapper(unifiedSearch, logging.L()))
 
 	// 事件工具组：查询 / 钉住 / 改名 / 删除 / 合并（设计 §7.1）。
 	eventTool := tool.NewEventTool(
@@ -93,7 +94,7 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 		tool.WithEventPinLimits(cfg.Retrieval.ResourceZone.EventRecentWindowDays, cfg.Retrieval.ResourceZone.EventMemories),
 		tool.WithEventPinRecentMemories(cfg.Retrieval.ResourceZone.EventRecentMemories),
 	)
-	tools.Registry.Register(tool.NewLoggingWrapper(eventTool, log.Default()))
+	tools.Registry.Register(tool.NewLoggingWrapper(eventTool, logging.L()))
 
 	// --- 对话后处理组（session_end）：摘要 + 记忆提取 + 主题状态更新 + 用户画像 ---
 	profileWorker := agent.NewUserProfileWorker(&agent.UserProfileWorkerConfig{
@@ -154,7 +155,9 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 			StateRepo:       repos.PostProcessState,
 			Registry:        postProcessRegistry,
 		})
-	}, log.Fatalf); err != nil {
+	}, func(format string, args ...any) {
+		logging.S().Fatalf(format, args...)
+	}); err != nil {
 		bgCancel()
 		return nil // log.Fatalf 已触发；仅测试注入非退出 onFatal 时会走到这里
 	}
@@ -227,8 +230,7 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 
 	compThreshold, clamped := cfg.EffectiveCompactionThreshold()
 	if clamped {
-		log.Printf("[compaction] WARNING threshold_tokens=%d exceeds model window; clamped to %d",
-			cfg.Compaction.EffectiveThresholdTokens(), compThreshold)
+		logging.S().Warnf("[compaction] WARNING threshold_tokens=%d exceeds model window; clamped to %d", cfg.Compaction.EffectiveThresholdTokens(), compThreshold)
 	}
 	orch := agent.New(&agent.OrchestratorConfig{
 		FlashClient:                       llmClients.Flash,
@@ -302,7 +304,7 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 	// 校验失败直接 panic、不产生任何后台副作用。
 	tools.Registry.Register(tool.NewLoggingWrapper(
 		tool.NewTaskTool(orch, cfg.SubAgent.ExploreMaxIterations, cfg.SubAgent.ExploreTimeoutSeconds,
-			cfg.SubAgent.MaxIterationsLimit, cfg.SubAgent.TimeoutSecondsLimit), log.Default()))
+			cfg.SubAgent.MaxIterationsLimit, cfg.SubAgent.TimeoutSecondsLimit), logging.L()))
 	tools.Registry.ValidateAll()
 
 	// 向量预热放后台：HTTP 先就绪（窗口秒开），预热完成后再置 ready。
@@ -333,7 +335,7 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 	if !cfg.Server.BackgroundTasksDisabled() {
 		go cronRunner.Start(bgCtx)
 	} else {
-		log.Printf("[appinit] background tasks disabled, skip cronRunner")
+		logging.S().Warnf("[appinit] background tasks disabled, skip cronRunner")
 	}
 
 	// 续传 buffer 的 TTL 回收（只清已结束的轮，活轮永不回收）
@@ -343,7 +345,7 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 	if cfg.Server.ProfileStartupMigration && !cfg.Server.BackgroundTasksDisabled() {
 		go profileWorker.RunStartupMigration(bgCtx)
 	} else {
-		log.Printf("[appinit] profile startup migration disabled")
+		logging.S().Warnf("[appinit] profile startup migration disabled")
 	}
 
 	return &AgentBundle{
@@ -377,24 +379,24 @@ func runStartupMigration(ctx context.Context, migrate func(context.Context) erro
 func runVectorStartupCleanup(ctx context.Context, cfg *config.Config, repos *app.Repos) {
 	for _, parent := range cfg.Vector.ChunkDisabledParents {
 		if n, err := repos.Chunk.DeleteAllByType(ctx, parent); err != nil {
-			log.Printf("[vector-cleanup] delete %s chunks error: %v", parent, err)
+			logging.L().Error(fmt.Sprintf("[vector-cleanup] delete %s chunks", parent), zap.Error(err))
 		} else if n > 0 {
-			log.Printf("[vector-cleanup] deleted %d %s chunk rows", n, parent)
+			logging.S().Infof("[vector-cleanup] deleted %d %s chunk rows", n, parent)
 		}
 		if n, err := repos.Embedding.DeleteChunksByParentType(ctx, parent); err != nil {
-			log.Printf("[vector-cleanup] delete %s chunk embeddings error: %v", parent, err)
+			logging.L().Error(fmt.Sprintf("[vector-cleanup] delete %s chunk embeddings", parent), zap.Error(err))
 		} else if n > 0 {
-			log.Printf("[vector-cleanup] deleted %d %s chunk embedding rows", n, parent)
+			logging.S().Infof("[vector-cleanup] deleted %d %s chunk embedding rows", n, parent)
 		}
 	}
 	// tag 的 concept/embedding 已无消费者，一次性（幂等）清掉
 	if ids, err := repos.ConceptEmbed.DeleteByType(ctx, "tag"); err != nil {
-		log.Printf("[vector-cleanup] delete tag concepts error: %v", err)
+		logging.L().Error("[vector-cleanup] delete tag concepts", zap.Error(err))
 	} else if len(ids) > 0 {
 		if n, err := repos.Embedding.DeleteByEntities(ctx, model.EntityTypeConcept, ids); err != nil {
-			log.Printf("[vector-cleanup] delete tag concept embeddings error: %v", err)
+			logging.L().Error("[vector-cleanup] delete tag concept embeddings", zap.Error(err))
 		} else {
-			log.Printf("[vector-cleanup] deleted %d tag concepts + %d embeddings", len(ids), n)
+			logging.S().Infof("[vector-cleanup] deleted %d tag concepts + %d embeddings", len(ids), n)
 		}
 	}
 }

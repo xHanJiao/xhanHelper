@@ -2,14 +2,16 @@ package controller
 
 import (
 	"errors"
-	"log"
 	"strconv"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	"fmt"
+	"go.uber.org/zap"
 	"xhan-helper/internal/config"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/service"
 	"xhan-helper/internal/view"
 )
@@ -35,7 +37,7 @@ func createUserByAdmin(userRepo *service.UserRepo) gin.HandlerFunc {
 				view.JSONError(c, 409, "用户名已存在")
 				return
 			}
-			log.Printf("[admin] create user error: user=%s err=%v", req.Username, err)
+			logging.L().Error(fmt.Sprintf("[admin] create user user=%s", req.Username), zap.Error(err))
 			view.JSONError(c, 500, "创建用户失败")
 			return
 		}
@@ -49,7 +51,7 @@ func resetUserPassword(userRepo *service.UserRepo) gin.HandlerFunc {
 		userID := c.Param("id")
 		newPassword, err := randomPassword()
 		if err != nil {
-			log.Printf("[admin] generate reset password error: %v", err)
+			logging.L().Error("[admin] generate reset password", zap.Error(err))
 			view.JSONError(c, 500, "reset password failed")
 			return
 		}
@@ -58,7 +60,7 @@ func resetUserPassword(userRepo *service.UserRepo) gin.HandlerFunc {
 				view.JSONError(c, 404, "重置失败：用户不存在")
 				return
 			}
-			log.Printf("[admin] reset password error user=%s: %v", userID, err)
+			logging.L().Error(fmt.Sprintf("[admin] reset password error user=%s", userID), zap.Error(err))
 			view.JSONError(c, 500, "重置失败")
 			return
 		}
@@ -80,7 +82,7 @@ func listUsers(userRepo *service.UserRepo) gin.HandlerFunc {
 		}
 		result, err := userRepo.List(c.Request.Context(), offset, limit)
 		if err != nil {
-			log.Printf("[admin] list users error: %v", err)
+			logging.L().Error("[admin] list users", zap.Error(err))
 			view.JSONError(c, 500, "获取用户列表失败")
 			return
 		}
@@ -93,7 +95,7 @@ func listUsers(userRepo *service.UserRepo) gin.HandlerFunc {
 		since := time.Now().Add(-time.Duration(days) * 24 * time.Hour)
 		statsMap, err := userRepo.GetUserStats(c.Request.Context(), userIDs, since)
 		if err != nil {
-			log.Printf("[admin] get user stats error: %v", err)
+			logging.L().Error("[admin] get user stats", zap.Error(err))
 		}
 
 		type userDTO struct {

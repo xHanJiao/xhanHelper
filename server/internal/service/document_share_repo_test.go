@@ -3,11 +3,13 @@ package service
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"gorm.io/gorm"
 
+	"xhan-helper/internal/logging/logtest"
 	"xhan-helper/internal/model"
 )
 
@@ -110,5 +112,24 @@ func TestDocumentShareRepo_Expiry(t *testing.T) {
 	}
 	if _, err := repo.GetByDocumentID(ctx, "d2", "u1"); !errors.Is(err, gorm.ErrRecordNotFound) {
 		t.Fatalf("无过期时间的旧数据 owner 查询应按未分享处理，实际 %v", err)
+	}
+}
+
+// 访问计数更新失败只记录 Warn，且日志不含分享 token。
+func TestIncrementVisitCountLogsWithoutToken(t *testing.T) {
+	docRepo, db, cleanup := setupDocumentRepo(t)
+	defer cleanup()
+	repo := NewDocumentShareRepo(db, docRepo)
+	if err := db.Migrator().DropTable(&model.DocumentShare{}); err != nil {
+		t.Fatal(err)
+	}
+	const fake = "faketoken-visitcount-SECRET"
+	logs := logtest.Capture(t)
+	repo.IncrementVisitCount(context.Background(), fake)
+	if !strings.Contains(logs.String(), "[share] increment visit count failed") {
+		t.Fatalf("应记录访问计数失败: %s", logs.String())
+	}
+	if strings.Contains(logs.String(), fake) {
+		t.Fatalf("日志泄漏 token: %s", logs.String())
 	}
 }

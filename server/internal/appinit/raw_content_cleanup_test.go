@@ -1,10 +1,8 @@
 package appinit
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"log"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +11,7 @@ import (
 	"gorm.io/gorm"
 
 	"xhan-helper/internal/config"
+	"xhan-helper/internal/logging/logtest"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 )
@@ -97,10 +96,7 @@ func TestRunRawContentCleanupOnce_CanceledContext(t *testing.T) {
 
 func TestInitRawContentCleanup_DisabledAndFallbackWarnings(t *testing.T) {
 	repo, _ := setupRawRepo(t)
-	var buf bytes.Buffer
-	old := log.Writer()
-	log.SetOutput(&buf)
-	t.Cleanup(func() { log.SetOutput(old) })
+	buf := logtest.Capture(t)
 
 	disabled := true
 	closedBg := func() context.Context {

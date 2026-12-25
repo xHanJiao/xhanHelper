@@ -3,11 +3,12 @@ package agent
 import (
 	"context"
 	"fmt"
-	"log"
 	"time"
 
 	"github.com/google/uuid"
 
+	"go.uber.org/zap"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 )
@@ -64,7 +65,7 @@ func (d *EphemeralDestroyer) BeginDestroy(ctx context.Context, convID, userID st
 	// docs/design/ephemeral-conversation.md）。这里失败不阻断销毁——Stage B（RunPurge）
 	// 会在删会话行之前重试一次，那时出处键还在；两次都失败才会永久残留（有日志）。
 	if err := d.purgeMemories(ctx, scope); err != nil {
-		log.Printf("[ephemeral] purge memories failed (scope=%v, Stage B 会重试): %v", scope, err)
+		logging.L().Warn(fmt.Sprintf("[ephemeral] purge memories failed (scope=%v, Stage B 会重试)", scope), zap.Error(err))
 	}
 	return d.SchedulePurge(ctx, userID, convID)
 }
@@ -92,7 +93,7 @@ func (d *EphemeralDestroyer) purgeMemories(ctx context.Context, scope []string) 
 	if _, err := d.memRepo.DeleteIDs(ctx, ids); err != nil {
 		return fmt.Errorf("delete memories: %w", err)
 	}
-	log.Printf("[ephemeral] purged %d memories (scope=%v)", len(ids), scope)
+	logging.S().Infof("[ephemeral] purged %d memories (scope=%v)", len(ids), scope)
 	return nil
 }
 
@@ -101,7 +102,7 @@ func (d *EphemeralDestroyer) enqueuePurge(ctx context.Context, userID, convID st
 	pending, err := d.delayedTaskRepo.FindPendingByUserAndType(ctx, userID, TaskTypeEphemeralPurge)
 	if err != nil {
 		// 查重是优化——出错时不 return，直接走 insert 分支。
-		log.Printf("[ephemeral] FindPendingByUserAndType error: %v, fallback to insert", err)
+		logging.L().Warn("[ephemeral] FindPendingByUserAndType , fallback to insert", zap.Error(err))
 	} else {
 		for _, t := range pending {
 			if m, e := t.ParseMeta(); e == nil && m.ConvID == convID {
@@ -122,7 +123,7 @@ func (d *EphemeralDestroyer) enqueuePurge(ctx context.Context, userID, convID st
 	if err := d.delayedTaskRepo.Create(ctx, job); err != nil {
 		return err
 	}
-	log.Printf("[ephemeral] purge scheduled: conv=%s task=%s", convID[:8], job.ID[:8])
+	logging.S().Infof("[ephemeral] purge scheduled: conv=%s task=%s", convID[:8], job.ID[:8])
 	return nil
 }
 
@@ -160,6 +161,6 @@ func (d *EphemeralDestroyer) RunPurge(ctx context.Context, convID string) error 
 	if err := d.convRepo.FinishPurge(ctx, scope); err != nil {
 		return fmt.Errorf("finish purge: %w", err)
 	}
-	log.Printf("[ephemeral] purged conv=%s scope=%d msgs=%d", convID[:8], len(scope), total)
+	logging.S().Infof("[ephemeral] purged conv=%s scope=%d msgs=%d", convID[:8], len(scope), total)
 	return nil
 }

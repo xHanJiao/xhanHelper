@@ -1,7 +1,6 @@
 package app
 
 import (
-	"log"
 	"os"
 	"strings"
 
@@ -9,7 +8,10 @@ import (
 	"xhan-helper/internal/llm"
 	"xhan-helper/internal/service"
 
+	"fmt"
+	"go.uber.org/zap"
 	"gorm.io/gorm"
+	"xhan-helper/internal/logging"
 )
 
 // EmbedderFactory 用于创建向量嵌入器，可注入 mock 测试
@@ -35,11 +37,9 @@ func initImageStore(cfg *config.Config, db *gorm.DB) *service.ImageStore {
 		uploader = llm.NewFilesClient(cfg.LLM.APIKey, cfg.LLM.BaseURL)
 	}
 	if err := os.MkdirAll(cfg.Storage.ImageDir, 0o755); err != nil {
-		log.Printf("[image] create dir %s failed: %v", cfg.Storage.ImageDir, err)
+		logging.L().Error(fmt.Sprintf("[image] create dir %s failed", cfg.Storage.ImageDir), zap.Error(err))
 	}
-	log.Printf("[image] store dir=%s max_bytes=%d ttl=%dd orphan_ttl=%dd uploader=%v",
-		cfg.Storage.ImageDir, cfg.Storage.MaxImageBytes,
-		cfg.Storage.ImageTTLDays, cfg.Storage.ImageOrphanTTLDays, uploader != nil)
+	logging.S().Infof("[image] store dir=%s max_bytes=%d ttl=%dd orphan_ttl=%dd uploader=%v", cfg.Storage.ImageDir, cfg.Storage.MaxImageBytes, cfg.Storage.ImageTTLDays, cfg.Storage.ImageOrphanTTLDays, uploader != nil)
 	store := service.NewImageStore(cfg.Storage.ImageDir, cfg.Storage.MaxImageBytes, service.NewImageAssetRepo(db), uploader)
 	store.StartFitWarm()
 	return store

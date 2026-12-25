@@ -1,10 +1,10 @@
 package tool
 
 import (
-	"log"
 	"slices"
 	"strings"
 	"testing"
+	"xhan-helper/internal/logging/logtest"
 )
 
 func mustCatalogEntry(t *testing.T, tl Tool) CatalogEntry {
@@ -655,7 +655,7 @@ func TestWrappersPreserveWorkerGroups(t *testing.T) {
 		name string
 		w    Tool
 	}{
-		{"logging", NewLoggingWrapper(inner, log.Default())},
+		{"logging", NewLoggingWrapper(inner, logtest.New(t))},
 		{"projection", NewProjectionWrapper(inner, nil)},
 		{"raw_content", NewRawContentWrapper(inner, newFakeRawStore(), nil)},
 	}

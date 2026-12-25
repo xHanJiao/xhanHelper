@@ -3,15 +3,17 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"log"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
+	"fmt"
+	"go.uber.org/zap"
 	"xhan-helper/internal/agent/ctxflow"
 	"xhan-helper/internal/llm"
 	"xhan-helper/internal/llmcost"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/monitor"
 	"xhan-helper/internal/util"
@@ -33,7 +35,7 @@ func (o *Orchestrator) runReActLoop(
 	userMsg := o.buildUserMessage(ctx, req, retrieveResult)
 
 	if err := o.msgRepo.Create(ctx, userMsg); err != nil {
-		log.Printf("[orch] save user msg error: %v", err)
+		logging.L().Error("[orch] save user msg", zap.Error(err))
 		o.sendEvent(events, &llm.StreamEvent{Type: "error", Error: UserErrorMessage(ErrInternal)})
 		return
 	}
@@ -46,7 +48,7 @@ func (o *Orchestrator) runReActLoop(
 
 	util.SafeGo(func() {
 		if err := o.convRepo.Touch(ctx, req.ConversationID); err != nil {
-			log.Printf("[orch] touch conversation error: conv=%s err=%v", req.ConversationID, err)
+			logging.L().Error(fmt.Sprintf("[orch] touch conversation conv=%s", req.ConversationID), zap.Error(err))
 		}
 	})
 	util.SafeGo(func() { o.saveUserMsgEmbedding(userMsg.ID, queryVec, req.UserID, req.ConversationID) })
@@ -54,7 +56,7 @@ func (o *Orchestrator) runReActLoop(
 	// 图片已挂到消息上 → 标记为"被引用"，驱动清理保留期（未被引用的孤儿图短窗口就删）
 	if o.imageStore != nil && len(req.UserImageIDs) > 0 {
 		if err := o.imageStore.Repo().MarkReferenced(ctx, req.UserImageIDs, req.UserID); err != nil {
-			log.Printf("[orch] mark images referenced error: %v", err)
+			logging.L().Error("[orch] mark images referenced", zap.Error(err))
 		}
 	}
 
@@ -74,11 +76,11 @@ func (o *Orchestrator) runReActLoop(
 		}
 		b, err := json.Marshal(compactArtifactRefs(state.artifactRefs))
 		if err != nil {
-			log.Printf("[orch] marshal artifacts error: %v", err)
+			logging.L().Error("[orch] marshal artifacts", zap.Error(err))
 			return
 		}
 		if err := o.msgRepo.SetArtifactsJSON(context.WithoutCancel(ctx), state.lastAssistantMsgID, string(b)); err != nil {
-			log.Printf("[orch] save artifacts_json error: %v", err)
+			logging.L().Error("[orch] save artifacts_json", zap.Error(err))
 		}
 	}()
 	// 生图卡片同样挂到最后一条 assistant 消息：只存引用，读时由 attachImageCards 展开。
@@ -89,11 +91,11 @@ func (o *Orchestrator) runReActLoop(
 		}
 		b, err := json.Marshal(compactImageCardRefs(state.imageCards))
 		if err != nil {
-			log.Printf("[orch] marshal image_cards error: %v", err)
+			logging.L().Error("[orch] marshal image_cards", zap.Error(err))
 			return
 		}
 		if err := o.msgRepo.SetImageCardsJSON(context.WithoutCancel(ctx), state.lastAssistantMsgID, string(b)); err != nil {
-			log.Printf("[orch] save image_cards_json error: %v", err)
+			logging.L().Error("[orch] save image_cards_json", zap.Error(err))
 		}
 	}()
 
@@ -128,7 +130,7 @@ func (o *Orchestrator) runFinalRound(
 	// 收尾指令用 user 消息追加：deep mode thinking 下 assistant 消息必须带 reasoning_content，
 	// 合成 assistant 指令没有 reasoning，会被 API 400 拒绝。
 	state.msgs = append(state.msgs, llm.Message{Role: "user", Content: finalRoundPrompt})
-	log.Printf("[orch] final round: max iterations reached, forcing summary (msgs=%d)", len(state.msgs))
+	logging.S().Infof("[orch] final round: max iterations reached, forcing summary (msgs=%d)", len(state.msgs))
 
 	done := o.runOneRound(ctx, events, o.pickClient(req), req, systemPrompt, retrieveResult, state, iter)
 	if !done {
@@ -151,7 +153,7 @@ func (o *Orchestrator) runOneRound(
 	round int,
 ) bool {
 	if ctx.Err() != nil {
-		log.Printf("[orch] context cancelled: %v", ctx.Err())
+		logging.L().Warn("[orch] context cancelled", zap.Error(ctx.Err()))
 		o.sendEvent(events, &llm.StreamEvent{Type: "error", Error: UserErrorMessage(ErrContextCancelled)})
 		o.sendEvent(events, &llm.StreamEvent{Type: "done"})
 		return true
@@ -171,7 +173,7 @@ func (o *Orchestrator) runOneRound(
 	}
 	streamEvents, err := client.Chat(ctx, chatReq)
 	if err != nil {
-		log.Printf("[orch] round %d LLM error: %v", round+1, err)
+		logging.L().Error(fmt.Sprintf("[orch] round %d LLM", round+1), zap.Error(err))
 		// 主动取消/停止（runCtx 被取消）：静默退出，不向用户报"服务出错"
 		if ctx.Err() != nil {
 			o.sendEvent(events, &llm.StreamEvent{Type: "done"})
@@ -213,8 +215,7 @@ func (o *Orchestrator) runOneRound(
 			if se.Usage != nil && se.Usage.PromptTokens > state.maxPromptTokens {
 				state.maxPromptTokens = se.Usage.PromptTokens
 			}
-			log.Printf("[orch] round %d response: content=%d, reasoning=%d, tool_calls=%d, voice=%v",
-				round+1, streamContent.Len(), streamReasoning.Len(), len(se.ToolCalls), req.VoiceMode)
+			logging.S().Infof("[orch] round %d response: content=%d, reasoning=%d, tool_calls=%d, voice=%v", round+1, streamContent.Len(), streamReasoning.Len(), len(se.ToolCalls), req.VoiceMode)
 			return o.finalizeRound(ctx, events, se, streamContent.String(), streamReasoning.String(), req, systemPrompt, retrieveResult, state)
 		case "error":
 			if ctx.Err() == nil && llm.IsContextOverflowText(se.Error) {

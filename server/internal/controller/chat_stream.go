@@ -3,7 +3,6 @@ package controller
 import (
 	"context"
 	"encoding/json"
-	"log"
 	"net/http"
 	"strconv"
 	"sync"
@@ -11,6 +10,9 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"fmt"
+	"go.uber.org/zap"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/monitor"
 	"xhan-helper/internal/service"
 	"xhan-helper/internal/view"
@@ -87,7 +89,7 @@ func (h *turnHub) Begin(convID string) *TurnStream {
 	b, err := json.Marshal(map[string]string{"turn_id": t.turnID, "conversation_id": convID})
 	if err != nil {
 		// 编码固定两个字符串不会失败；真失败了也别丢整轮，只是客户端续传不了
-		log.Printf("[chat_stream] marshal meta error: conv=%s err=%v", convID, err)
+		logging.L().Error(fmt.Sprintf("[chat_stream] marshal meta conv=%s", convID), zap.Error(err))
 	} else {
 		t.publish("meta", string(b))
 	}
@@ -230,7 +232,7 @@ func newDeadlineSetter(w http.ResponseWriter, convID string) func() {
 		}
 		if err := view.SetWriteTimeout(w, streamWriteTimeout); err != nil {
 			broken = true
-			log.Printf("[chat_stream] set write deadline failed: conv=%s err=%v", convID, err)
+			logging.L().Error(fmt.Sprintf("[chat_stream] set write deadline failed: conv=%s", convID), zap.Error(err))
 		}
 	}
 }
@@ -257,7 +259,7 @@ func chatStream(convRepo *service.ConversationRepo) gin.HandlerFunc {
 		w.Header().Set("Connection", "keep-alive")
 		flusher, ok := w.(http.Flusher)
 		if !ok {
-			log.Printf("[chat_stream] streaming not supported: conv=%s", convID)
+			logging.S().Infof("[chat_stream] streaming not supported: conv=%s", convID)
 			view.JSONError(c, 500, "streaming not supported")
 			return
 		}
@@ -265,7 +267,7 @@ func chatStream(convRepo *service.ConversationRepo) gin.HandlerFunc {
 		turn := chatStreams.Get(convID)
 		if turn == nil {
 			if werr := view.WriteSSE(w, flusher, "idle", `{"reason":"no running turn"}`); werr != nil {
-				log.Printf("[chat_stream] idle write failed: conv=%s err=%v", convID, werr)
+				logging.L().Error(fmt.Sprintf("[chat_stream] idle write failed: conv=%s", convID), zap.Error(werr))
 			}
 			return
 		}
@@ -273,12 +275,12 @@ func chatStream(convRepo *service.ConversationRepo) gin.HandlerFunc {
 		switch state {
 		case subIdle:
 			if werr := view.WriteSSE(w, flusher, "idle", `{"reason":"no running turn"}`); werr != nil {
-				log.Printf("[chat_stream] idle write failed: conv=%s err=%v", convID, werr)
+				logging.L().Error(fmt.Sprintf("[chat_stream] idle write failed: conv=%s", convID), zap.Error(werr))
 			}
 			return
 		case subReset:
 			if werr := view.WriteSSE(w, flusher, "reset", `{"reason":"continuity lost"}`); werr != nil {
-				log.Printf("[chat_stream] reset write failed: conv=%s err=%v", convID, werr)
+				logging.L().Error(fmt.Sprintf("[chat_stream] reset write failed: conv=%s", convID), zap.Error(werr))
 			}
 			return
 		}

@@ -1,11 +1,13 @@
 package controller
 
 import (
-	"log"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
 
+	"fmt"
+	"go.uber.org/zap"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 	"xhan-helper/internal/view"
@@ -31,7 +33,7 @@ func (h *MemoryHandler) ListMemories(c *gin.Context) {
 	memories, total, err := h.memRepo.ListByUser(c.Request.Context(), userID,
 		c.Query("keyword"), c.Query("source"), c.Query("topic"), limit, offset)
 	if err != nil {
-		log.Printf("[memory] List error: %v", err)
+		logging.L().Error("[memory] List", zap.Error(err))
 		view.JSONError(c, 500, "query memories failed")
 		return
 	}
@@ -44,7 +46,7 @@ func (h *MemoryHandler) ListMemoryTopics(c *gin.Context) {
 
 	topics, err := h.memRepo.DistinctTopics(c.Request.Context(), userID)
 	if err != nil {
-		log.Printf("[memory] ListTopics error: %v", err)
+		logging.L().Error("[memory] ListTopics", zap.Error(err))
 		view.JSONError(c, 500, "query memory topics failed")
 		return
 	}
@@ -65,7 +67,7 @@ func (h *MemoryHandler) DeleteMemory(c *gin.Context) {
 
 	m, err := h.memRepo.FindByID(c.Request.Context(), userID, id)
 	if err != nil {
-		log.Printf("[memory] Get error: %v", err)
+		logging.L().Error("[memory] Get", zap.Error(err))
 		view.JSONError(c, 500, "query memory failed")
 		return
 	}
@@ -75,14 +77,14 @@ func (h *MemoryHandler) DeleteMemory(c *gin.Context) {
 	}
 
 	if err := h.memRepo.Delete(c.Request.Context(), id); err != nil {
-		log.Printf("[memory] Delete error: %v", err)
+		logging.L().Error("[memory] Delete", zap.Error(err))
 		view.JSONError(c, 500, "delete memory failed")
 		return
 	}
 
 	// 清理派生数据（向量行/chunk/内存向量）。记忆已删，清理失败只记日志、不翻转结果。
 	if err := h.purger.Purge(c.Request.Context(), model.EntityTypeMemory, id); err != nil {
-		log.Printf("[memory] purge derived data for %s error: %v", id, err)
+		logging.L().Error(fmt.Sprintf("[memory] purge derived data for %s", id), zap.Error(err))
 	}
 
 	view.JSONOK(c, gin.H{"deleted": true})
@@ -101,7 +103,7 @@ func (h *MemoryHandler) BatchDeleteMemories(c *gin.Context) {
 	}
 
 	if err := h.memRepo.BatchDelete(c.Request.Context(), req.IDs, userID); err != nil {
-		log.Printf("[memory] BatchDelete error: %v", err)
+		logging.L().Error("[memory] BatchDelete", zap.Error(err))
 		view.JSONError(c, 500, "batch delete failed")
 		return
 	}
@@ -109,7 +111,7 @@ func (h *MemoryHandler) BatchDeleteMemories(c *gin.Context) {
 	// 清理派生数据（逐条，幂等）。记忆已删，清理失败只记日志、不翻转结果。
 	for _, id := range req.IDs {
 		if err := h.purger.Purge(c.Request.Context(), model.EntityTypeMemory, id); err != nil {
-			log.Printf("[memory] purge derived data for %s error: %v", id, err)
+			logging.L().Error(fmt.Sprintf("[memory] purge derived data for %s", id), zap.Error(err))
 		}
 	}
 
@@ -130,7 +132,7 @@ func (h *MemoryHandler) BatchGetMemories(c *gin.Context) {
 
 	memories, err := h.memRepo.GetByIDsAndUser(c.Request.Context(), req.IDs, userID)
 	if err != nil {
-		log.Printf("[memory] BatchGet error: %v", err)
+		logging.L().Error("[memory] BatchGet", zap.Error(err))
 		view.JSONError(c, 500, "query memories failed")
 		return
 	}
@@ -159,7 +161,7 @@ func (h *MemoryHandler) SetMemoryRating(c *gin.Context) {
 	// MySQL 对 no-op 更新（值未变）返回 0 行，会把「取消赞」误判成 404。
 	m, err := h.memRepo.FindByID(c.Request.Context(), userID, id)
 	if err != nil {
-		log.Printf("[memory] Get error: %v", err)
+		logging.L().Error("[memory] Get", zap.Error(err))
 		view.JSONError(c, 500, "query memory failed")
 		return
 	}
@@ -169,7 +171,7 @@ func (h *MemoryHandler) SetMemoryRating(c *gin.Context) {
 	}
 
 	if err := h.memRepo.SetRating(c.Request.Context(), userID, id, req.Rating); err != nil {
-		log.Printf("[memory] SetRating error: %v", err)
+		logging.L().Error("[memory] SetRating", zap.Error(err))
 		view.JSONError(c, 500, "set rating failed")
 		return
 	}

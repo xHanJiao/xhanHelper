@@ -4,13 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"sort"
 	"time"
 
 	"gorm.io/gorm"
 
+	"go.uber.org/zap"
 	"xhan-helper/internal/config"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 )
 
@@ -456,7 +457,7 @@ func priceAt(schedule []model.LlmModelPrice, date, hm string) (priceSet, bool, b
 	}
 	segs, err := parsePeakSegmentsJSON(cur.PeakSegments)
 	if err != nil {
-		log.Printf("[cost] invalid peak segments for %s@%s: %v", cur.Model, cur.EffectiveDate, err)
+		logging.L().Warn(fmt.Sprintf("[cost] invalid peak segments for %s@%s", cur.Model, cur.EffectiveDate), zap.Error(err))
 		segs = nil
 	}
 	peak := isPeak(hm, segs)
@@ -873,7 +874,7 @@ func (r *LlmCostRepo) AnchorCost(ctx context.Context, anchorMsgID string, prices
 		}
 	}
 	if badMeta > 0 {
-		log.Printf("[cost] anchor %s: %d rows meta_json parse failed (e.g. %v); description degraded", anchorMsgID, badMeta, metaErrSample)
+		logging.L().Error(fmt.Sprintf("[cost] anchor %s: %d rows meta_json parse failed; description degraded", anchorMsgID, badMeta), zap.Error(metaErrSample))
 	}
 
 	for m := range unpriced {

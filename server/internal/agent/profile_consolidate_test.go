@@ -13,7 +13,9 @@ import (
 
 	"xhan-helper/internal/config"
 	"xhan-helper/internal/llm"
+	"xhan-helper/internal/logging/logtest"
 	"xhan-helper/internal/model"
+	"xhan-helper/internal/profilefield"
 	"xhan-helper/internal/service"
 )
 
@@ -407,5 +409,22 @@ func TestProfileBackupDir(t *testing.T) {
 	}
 	if got := ProfileBackupDir(&config.Config{DB: config.DBConfig{Driver: "mysql"}}); got != "data" {
 		t.Fatalf("mysql backup dir = %q", got)
+	}
+}
+
+// factInputsFromValues 超长截断日志只记长度，不含用户事实正文。
+func TestFactInputsFromValuesLogsNoContent(t *testing.T) {
+	def := &profilefield.ProfileFieldDef{Field: "测试字段", MaxLen: 4, MaxFacts: 1}
+	logs := logtest.Capture(t)
+	inputs := factInputsFromValues([]string{"SECRET_PROFILE_FACT_TOO_LONG"}, def)
+	if len(inputs) != 1 || inputs[0].Value != "SECR" {
+		t.Fatalf("truncate result = %+v", inputs)
+	}
+	out := logs.String()
+	if strings.Contains(out, "SECRET_PROFILE_FACT") {
+		t.Fatalf("factInputsFromValues 日志泄漏事实正文: %s", out)
+	}
+	if !strings.Contains(out, "fact too long") {
+		t.Fatalf("应记录截断日志: %s", out)
 	}
 }

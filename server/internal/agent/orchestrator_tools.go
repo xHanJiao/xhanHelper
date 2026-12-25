@@ -4,12 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"strings"
 	"sync"
 	"time"
 
+	"go.uber.org/zap"
 	"xhan-helper/internal/llm"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/tool"
 )
@@ -63,11 +64,11 @@ func (o *Orchestrator) collectToolResultsNative(ctx context.Context, internalTCs
 		eventJSON := resJSON
 		if err != nil {
 			// 只记一次：事件里同样塞不进 id（同一根因），客户端退回 FIFO 配对。
-			log.Printf("[orch] tool result marshal error: %v", err)
+			logging.L().Error("[orch] tool result marshal", zap.Error(err))
 			resJSON = marshalFailedResultJSON(res.Error)
 			eventJSON = resJSON
 		} else if b, eventErr := json.Marshal(toolResultEvent{Result: *res, ToolCallID: nativeTCs[i].ID, Writes: res.Writes}); eventErr != nil {
-			log.Printf("[orch] tool result event marshal error: %v", eventErr)
+			logging.L().Error("[orch] tool result event marshal", zap.Error(eventErr))
 		} else {
 			eventJSON = b
 		}
@@ -103,7 +104,7 @@ func marshalFailedResultJSON(errText string) json.RawMessage {
 		Error   string `json:"error"`
 	}{Success: false, Error: "marshal failed: " + errText})
 	if err != nil {
-		log.Printf("[orch] marshal failed-result JSON: %v", err)
+		logging.L().Error("[orch] marshal failed-result JSON", zap.Error(err))
 		return json.RawMessage(`{"success":false,"error":"marshal failed"}`)
 	}
 	return b
@@ -126,7 +127,7 @@ func (o *Orchestrator) executeConcurrently(ctx context.Context, events chan<- *l
 		limit = len(toolCalls) // 不限制
 	}
 	if len(toolCalls) >= 2 {
-		log.Printf("[orch] concurrent exec %d tools (limit=%d)", len(toolCalls), limit)
+		logging.S().Infof("[orch] concurrent exec %d tools (limit=%d)", len(toolCalls), limit)
 	}
 
 	sem := make(chan struct{}, limit)
@@ -150,7 +151,7 @@ func (o *Orchestrator) executeConcurrently(ctx context.Context, events chan<- *l
 		// 主循环执行级白名单：请求体收窄之外再兜一层，防止幻觉/旧历史调用 document/html/web 等重工具。
 		// plan/work 共用工具定义，plan 的只读性由 Registry.ExecuteByName 的计划模式只读校验兜底。
 		if o.enforceMainLoopTools && !mainLoopAllowsServerTool(tc.Tool, tc.Function) {
-			log.Printf("[orch] main-loop tool guard: %s.%s not allowed", tc.Tool, tc.Function)
+			logging.S().Infof("[orch] main-loop tool guard: %s.%s not allowed", tc.Tool, tc.Function)
 			results[i] = toolExecResult{tc: tc, result: &tool.Result{Success: false, Error: fmt.Sprintf("主循环无权调用工具 '%s__%s'（重内容工具必须通过 task worker）", tc.Tool, tc.Function)}}
 			continue
 		}
@@ -165,7 +166,7 @@ func (o *Orchestrator) executeConcurrently(ctx context.Context, events chan<- *l
 			func() {
 				defer func() {
 					if p := recover(); p != nil {
-						log.Printf("[orch] tool exec panic: %s.%s panic=%v", call.Tool, call.Function, p)
+						logging.S().Errorf("[orch] tool exec panic: %s.%s panic=%v", call.Tool, call.Function, p)
 						r = &tool.Result{Success: false, Error: fmt.Sprintf("工具执行异常: %v", p)}
 					}
 				}()
@@ -173,7 +174,7 @@ func (o *Orchestrator) executeConcurrently(ctx context.Context, events chan<- *l
 				r = registry.ExecuteByName(ec, call.Tool, call.Function, call.Args)
 			}()
 
-			log.Printf("[orch] tool exec: %s.%s success=%v", call.Tool, call.Function, r.Success)
+			logging.S().Infof("[orch] tool exec: %s.%s success=%v", call.Tool, call.Function, r.Success)
 			results[idx] = toolExecResult{tc: call, result: r}
 		}(i, tc)
 	}
@@ -198,7 +199,7 @@ func (o *Orchestrator) executeConcurrently(ctx context.Context, events chan<- *l
 			continue
 		}
 		if !model.ModeRestrictsTools(mode) && o.enforceMainLoopTools && !mainLoopAllowsClientToolFor(tc.Tool, tc.Function, o.subAgentOnlyClientTools) {
-			log.Printf("[orch] main-loop client guard: %s.%s not allowed", tc.Tool, tc.Function)
+			logging.S().Infof("[orch] main-loop client guard: %s.%s not allowed", tc.Tool, tc.Function)
 			results[idx] = toolExecResult{tc: tc, result: &tool.Result{Success: false,
 				Error: fmt.Sprintf("主循环无权调用客户端工具 '%s__%s'（写操作/浏览器必须通过 task worker）", tc.Tool, tc.Function)}}
 			continue

@@ -3,10 +3,11 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
-	"log"
 
+	"go.uber.org/zap"
 	"xhan-helper/internal/config"
 	"xhan-helper/internal/llm"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 )
@@ -81,7 +82,7 @@ func buildMessagesForFlash(history []model.Message, useNativeFC bool, replayFroz
 					v, err := GetEnvelopeV(&m)
 					switch {
 					case err != nil:
-						log.Printf("[orch] envelope_v parse failed msg=%s, fallback legacy: %v", m.ID, err)
+						logging.L().Warn(fmt.Sprintf("[orch] envelope_v parse failed msg=%s, fallback legacy", m.ID), zap.Error(err))
 						content = SimpleUserContent(&m)
 					case v >= 1:
 						content = *m.XMLContext
@@ -114,7 +115,7 @@ func buildMessagesForFlash(history []model.Message, useNativeFC bool, replayFroz
 			if m.ToolCallsJSON != nil && *m.ToolCallsJSON != "" {
 				var tcs []llm.ToolCall
 				if err := json.Unmarshal([]byte(*m.ToolCallsJSON), &tcs); err != nil {
-					log.Printf("[orch] parse tool_calls for history replay failed: msg=%s err=%v", m.ID, err)
+					logging.L().Error(fmt.Sprintf("[orch] parse tool_calls for history replay failed: msg=%s", m.ID), zap.Error(err))
 				} else if useNativeFC {
 					msg.ToolCalls = tcs
 				}
@@ -165,7 +166,7 @@ func sanitizeOrphanToolMsgs(msgs []llm.Message) []llm.Message {
 			break
 		}
 		if !matched {
-			log.Printf("[orch] sanitize: degrading orphan tool result (no matching preceding tool_calls), tool_call_id=%s → role=tool becomes user", msgs[i].ToolCallID)
+			logging.S().Infof("[orch] sanitize: degrading orphan tool result (no matching preceding tool_calls), tool_call_id=%s → role=tool becomes user", msgs[i].ToolCallID)
 			msgs[i].Role = "user"
 			// tool_call_id 仅对 role=tool 合法，降级后必须清掉
 			msgs[i].ToolCallID = ""
@@ -198,7 +199,7 @@ func sanitizeOrphanToolCalls(msgs []llm.Message) {
 			if seen[tc.ID] {
 				kept = append(kept, tc)
 			} else {
-				log.Printf("[orch] sanitize: dropping orphan tool_call id=%s func=%s — no matching tool result in history", tc.ID, tc.Function.Name)
+				logging.S().Warnf("[orch] sanitize: dropping orphan tool_call id=%s func=%s — no matching tool result in history", tc.ID, tc.Function.Name)
 			}
 		}
 		if len(kept) != len(msgs[i].ToolCalls) {

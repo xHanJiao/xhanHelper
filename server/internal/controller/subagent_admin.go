@@ -2,12 +2,14 @@ package controller
 
 import (
 	"encoding/json"
-	"log"
 	"net/http"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
 
+	"fmt"
+	"go.uber.org/zap"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 	"xhan-helper/internal/view"
@@ -49,7 +51,7 @@ func (h *SubAgentAdminHandler) List(c *gin.Context) {
 	offset, _ := strconv.Atoi(c.DefaultQuery("offset", "0"))
 	rows, hasMore, err := h.convRepo.ListSubConversations(c.Request.Context(), limit, offset)
 	if err != nil {
-		log.Printf("[subagent_admin] list error: %v", err)
+		logging.L().Error("[subagent_admin] list", zap.Error(err))
 		view.JSONError(c, http.StatusInternalServerError, "list sub agents failed")
 		return
 	}
@@ -60,7 +62,7 @@ func (h *SubAgentAdminHandler) List(c *gin.Context) {
 	}
 	costs, err := h.costRepo.TotalsByConversations(c.Request.Context(), convIDs)
 	if err != nil {
-		log.Printf("[subagent_admin] cost totals error: %v", err)
+		logging.L().Error("[subagent_admin] cost totals", zap.Error(err))
 	}
 
 	items := make([]gin.H, 0, len(rows))
@@ -69,7 +71,7 @@ func (h *SubAgentAdminHandler) List(c *gin.Context) {
 		var extra model.ConversationExtra
 		if row.Extra != "" {
 			if err := json.Unmarshal([]byte(row.Extra), &extra); err != nil {
-				log.Printf("[subagent_admin] unmarshal extra: conv=%s err=%v", row.ID, err)
+				logging.L().Warn(fmt.Sprintf("[subagent_admin] unmarshal extra: conv=%s", row.ID), zap.Error(err))
 			}
 		}
 		item := gin.H{
@@ -99,7 +101,7 @@ func (h *SubAgentAdminHandler) Messages(c *gin.Context) {
 	convID := c.Param("id")
 	conv, err := h.convRepo.FindByID(c.Request.Context(), convID)
 	if err != nil || conv == nil || conv.ParentID == nil {
-		log.Printf("[subagent_admin] messages: conv %s not found or not a sub-conversation (err=%v)", convID, err)
+		logging.L().Info(fmt.Sprintf("[subagent_admin] messages: conv %s not found or not a sub-conversation", convID), zap.Error(err))
 		view.JSONError(c, http.StatusNotFound, "子会话不存在")
 		return
 	}
@@ -109,7 +111,7 @@ func (h *SubAgentAdminHandler) Messages(c *gin.Context) {
 	}
 	msgs, err := h.msgRepo.ListByConversation(c.Request.Context(), convID, limit)
 	if err != nil {
-		log.Printf("[subagent_admin] list messages error (conv=%s): %v", convID, err)
+		logging.L().Error(fmt.Sprintf("[subagent_admin] list messages error (conv=%s)", convID), zap.Error(err))
 		view.JSONError(c, http.StatusInternalServerError, "list messages failed")
 		return
 	}

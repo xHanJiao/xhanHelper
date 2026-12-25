@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"html"
-	"log"
 	"net/http"
 	"strings"
 	"sync"
@@ -15,11 +14,13 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	"go.uber.org/zap"
 	"xhan-helper/internal/agent"
 	"xhan-helper/internal/agent/pipeline"
 	"xhan-helper/internal/agent/retrieval"
 	"xhan-helper/internal/config"
 	"xhan-helper/internal/llm"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/monitor"
 	"xhan-helper/internal/service"
@@ -34,14 +35,14 @@ func resolveAttachments(c *gin.Context, store *service.ImageStore, userID string
 		return nil, nil, true
 	}
 	if store == nil {
-		log.Printf("[chat] attachments provided but image store unavailable (user=%s)", userID)
+		logging.S().Infof("[chat] attachments provided but image store unavailable (user=%s)", userID)
 		view.JSONError(c, 500, "服务端未启用图片存储")
 		return nil, nil, false
 	}
 
 	assets, err := store.Repo().GetByIDsAndUser(c.Request.Context(), ids, userID)
 	if err != nil {
-		log.Printf("[chat] load attachments error (user=%s, %d ids): %v", userID, len(ids), err)
+		logging.L().Error(fmt.Sprintf("[chat] load attachments error (user=%s, %d ids)", userID, len(ids)), zap.Error(err))
 		view.JSONError(c, 500, "加载附件失败")
 		return nil, nil, false
 	}
@@ -57,7 +58,7 @@ func resolveAttachments(c *gin.Context, store *service.ImageStore, userID string
 			continue
 		}
 		if byID[id] == nil {
-			log.Printf("[chat] attachment not found or not owned (user=%s, id=%s)", userID, id)
+			logging.S().Infof("[chat] attachment not found or not owned (user=%s, id=%s)", userID, id)
 			view.JSONError(c, 400, "附件不存在")
 			return nil, nil, false
 		}
@@ -80,7 +81,7 @@ func resolveAttachments(c *gin.Context, store *service.ImageStore, userID string
 			fileID, err := store.EnsureFileID(ctx, a)
 			if err != nil {
 				// 单张图送不出去不该阻断整轮对话：跳过并继续
-				log.Printf("[chat] ensure file_id for %s failed: %v", id, err)
+				logging.L().Error(fmt.Sprintf("[chat] ensure file_id for %s failed", id), zap.Error(err))
 				return
 			}
 			fileIDs[i] = fileID
@@ -193,7 +194,7 @@ func buildShellAuthorizationsNotice(raw json.RawMessage) string {
 	}
 	var items []json.RawMessage
 	if err := json.Unmarshal(raw, &items); err != nil {
-		log.Printf("[chat] shell_authorizations ignored: invalid list (%v)", err)
+		logging.L().Warn("[chat] shell_authorizations ignored: invalid list", zap.Error(err))
 		return ""
 	}
 	var lines []string
@@ -223,7 +224,7 @@ func buildShellAuthorizationsNotice(raw json.RawMessage) string {
 		lines = append(lines, line)
 	}
 	if invalid > 0 || overLimit > 0 {
-		log.Printf("[chat] shell_authorizations skipped: invalid=%d over_limit=%d", invalid, overLimit)
+		logging.S().Warnf("[chat] shell_authorizations skipped: invalid=%d over_limit=%d", invalid, overLimit)
 	}
 	if len(lines) == 0 {
 		return ""
@@ -298,7 +299,7 @@ func chat(orch *agent.Orchestrator, cfg *config.Config, convRepo *service.Conver
 			conv, err = convRepo.FindDefaultByUser(c.Request.Context(), userID)
 			if err != nil {
 				// DB 故障不能当成"没有默认会话"：否则会新建会话，用户以为历史丢了。
-				log.Printf("[chat] FindDefaultByUser error: user=%s err=%v", userID, err)
+				logging.L().Error(fmt.Sprintf("[chat] FindDefaultByUser user=%s", userID), zap.Error(err))
 				view.JSONError(c, 500, "query conversation failed")
 				return
 			}
@@ -320,13 +321,13 @@ func chat(orch *agent.Orchestrator, cfg *config.Config, convRepo *service.Conver
 			// 无痕：仅新建非默认会话时落库（默认会话禁止无痕，静默忽略）。
 			if req.Ephemeral && !conv.IsDefault {
 				if b, err := json.Marshal(model.ConversationExtra{Ephemeral: true}); err != nil {
-					log.Printf("[chat] marshal ephemeral extra error: %v", err)
+					logging.L().Error("[chat] marshal ephemeral extra", zap.Error(err))
 				} else {
 					conv.Extra = string(b)
 				}
 			}
 			if err := convRepo.Create(c.Request.Context(), conv); err != nil {
-				log.Printf("[chat] CreateConversation error: %v", err)
+				logging.L().Error("[chat] CreateConversation", zap.Error(err))
 				view.JSONError(c, 500, "create conversation failed")
 				return
 			}
@@ -338,7 +339,7 @@ func chat(orch *agent.Orchestrator, cfg *config.Config, convRepo *service.Conver
 		if conv.AgentID != nil && *conv.AgentID != "" && agentRepo != nil {
 			a, err := agentRepo.FindByID(c.Request.Context(), *conv.AgentID, userID)
 			if err != nil {
-				log.Printf("[chat] FindByID agent error: %v", err)
+				logging.L().Error("[chat] FindByID agent", zap.Error(err))
 			} else if a != nil {
 				agentSystemPrompt = a.SystemPrompt
 				agentID = a.ID
@@ -365,10 +366,10 @@ func chat(orch *agent.Orchestrator, cfg *config.Config, convRepo *service.Conver
 			pipeline.NewShortInputCheckStep(),
 		)
 		if err != nil {
-			log.Printf("[chat] pipeline init error: %v", err)
+			logging.L().Error("[chat] pipeline init", zap.Error(err))
 		}
 		if _, pipeErr := pl.Run(pipelineCtx); pipeErr != nil {
-			log.Printf("[chat] pipeline run error: %v", pipeErr)
+			logging.L().Error("[chat] pipeline run", zap.Error(pipeErr))
 		}
 
 		// 读取管线结果
@@ -402,7 +403,7 @@ func chat(orch *agent.Orchestrator, cfg *config.Config, convRepo *service.Conver
 		unlockChat()
 		chatLocked = false
 		if lerr != nil {
-			log.Printf("[chat] LoadHistory error: %v", lerr)
+			logging.L().Error("[chat] LoadHistory", zap.Error(lerr))
 			view.JSONError(c, 500, "加载历史消息失败")
 			return
 		}
@@ -414,7 +415,7 @@ func chat(orch *agent.Orchestrator, cfg *config.Config, convRepo *service.Conver
 
 		flusher, ok := w.(http.Flusher)
 		if !ok {
-			log.Printf("[chat] streaming not supported: ResponseWriter does not implement http.Flusher")
+			logging.S().Infof("[chat] streaming not supported: ResponseWriter does not implement http.Flusher")
 			view.JSONError(c, 500, "streaming not supported")
 			return
 		}
@@ -462,7 +463,7 @@ func chat(orch *agent.Orchestrator, cfg *config.Config, convRepo *service.Conver
 			setDeadline()
 			if werr := view.WriteSSEID(w, flusher, meta.Seq, meta.Event, meta.Data); werr != nil {
 				clientGone = true
-				log.Printf("[chat] meta write failed, client gone: conv=%s err=%v", conv.ID, werr)
+				logging.L().Error(fmt.Sprintf("[chat] meta write failed, client gone: conv=%s", conv.ID), zap.Error(werr))
 			}
 		}
 
@@ -491,12 +492,12 @@ func chat(orch *agent.Orchestrator, cfg *config.Config, convRepo *service.Conver
 			PinnedEventIDs:          pinnedEventIDs,
 		})
 		if err != nil {
-			log.Printf("[chat] orch run error: %v", err)
+			logging.L().Error("[chat] orch run", zap.Error(err))
 			msg := agent.UserErrorMessage(err)
 			// 同样留档：回前台的连接要能拿到这条错误，而不是空等
 			frame := turn.Publish("error", msg)
 			if werr := view.WriteSSEID(w, flusher, frame.Seq, frame.Event, frame.Data); werr != nil {
-				log.Printf("[chat] run error write failed, client gone: conv=%s err=%v", conv.ID, werr)
+				logging.L().Error(fmt.Sprintf("[chat] run error write failed, client gone: conv=%s", conv.ID), zap.Error(werr))
 			}
 			return
 		}
@@ -521,7 +522,7 @@ func chat(orch *agent.Orchestrator, cfg *config.Config, convRepo *service.Conver
 			case <-requestDone:
 				requestDone = nil
 				clientGone = true
-				log.Printf("[chat] client disconnected, keep running: conv=%s", conv.ID)
+				logging.S().Infof("[chat] client disconnected, keep running: conv=%s", conv.ID)
 				continue
 			case <-ticker.C:
 				// 心跳让客户端能区分「静默但活着」与「半死」。clientGone 后不再写。
@@ -531,7 +532,7 @@ func chat(orch *agent.Orchestrator, cfg *config.Config, convRepo *service.Conver
 				setDeadline()
 				if werr := view.WriteComment(w, flusher, "ping"); werr != nil {
 					clientGone = true
-					log.Printf("[chat] heartbeat write failed, client gone: conv=%s err=%v", conv.ID, werr)
+					logging.L().Error(fmt.Sprintf("[chat] heartbeat write failed, client gone: conv=%s", conv.ID), zap.Error(werr))
 				}
 				continue
 			}
@@ -569,7 +570,7 @@ func chat(orch *agent.Orchestrator, cfg *config.Config, convRepo *service.Conver
 			setDeadline()
 			if werr := view.WriteSSEID(w, flusher, frame.Seq, frame.Event, frame.Data); werr != nil {
 				clientGone = true
-				log.Printf("[chat] stream write failed, client gone: conv=%s err=%v", conv.ID, werr)
+				logging.L().Error(fmt.Sprintf("[chat] stream write failed, client gone: conv=%s", conv.ID), zap.Error(werr))
 			}
 		}
 	}
@@ -601,7 +602,7 @@ func chatToolResult(bridge *agent.ClientToolBridge) gin.HandlerFunc {
 			if err := bridge.OnResult(req.CallID, userID, agent.ClientToolResult{
 				Error: fmt.Sprintf("客户端工具结果过大（%d 字节，上限 %d 字节），已被服务端拒绝", len(req.Result), maxClientToolResultBytes),
 			}); err != nil {
-				log.Printf("[chat] oversize tool-result, wake pending failed: %v", err)
+				logging.L().Error("[chat] oversize tool-result, wake pending failed", zap.Error(err))
 			}
 			view.JSONError(c, 413, "result too large")
 			return
@@ -611,7 +612,7 @@ func chatToolResult(bridge *agent.ClientToolBridge) gin.HandlerFunc {
 			Error:  req.Error,
 		}); err != nil {
 			// unknown call_id / user mismatch 统一 404，避免探测
-			log.Printf("[chat] tool-result rejected: %v", err)
+			logging.L().Warn("[chat] tool-result rejected", zap.Error(err))
 			view.JSONError(c, 404, "call not found")
 			return
 		}
@@ -628,7 +629,7 @@ func mergeTitle(ctx context.Context, orch *agent.Orchestrator, convRepo *service
 		return doneContent
 	}
 	if err := convRepo.Rename(ctx, conv.ID, t); err != nil {
-		log.Printf("[chat] rename conversation error: conv=%s err=%v", conv.ID, err)
+		logging.L().Error(fmt.Sprintf("[chat] rename conversation conv=%s", conv.ID), zap.Error(err))
 		return doneContent // 改名没落库就不回新标题，免得客户端显示一个库里没有的标题
 	}
 	conv.Title = t
@@ -686,7 +687,7 @@ func llmConfig(cfg *config.Config, agentRepo *service.AgentRepo) gin.HandlerFunc
 		if agentID != "" && agentRepo != nil {
 			a, err := agentRepo.FindByID(c.Request.Context(), agentID, userID)
 			if err != nil {
-				log.Printf("[llm-config] find agent error: %v", err)
+				logging.L().Error("[llm-config] find agent", zap.Error(err))
 			} else if a != nil && a.ParamsJSON != "" {
 				var params struct {
 					Temperature *float64 `json:"temperature"`
@@ -695,7 +696,7 @@ func llmConfig(cfg *config.Config, agentRepo *service.AgentRepo) gin.HandlerFunc
 					DeepMode    *bool    `json:"deep_mode"`
 				}
 				if err := json.Unmarshal([]byte(a.ParamsJSON), &params); err != nil {
-					log.Printf("[llm-config] parse agent params error: %v", err)
+					logging.L().Error("[llm-config] parse agent params", zap.Error(err))
 				} else {
 					if params.Temperature != nil {
 						resp["temperature"] = *params.Temperature
@@ -794,7 +795,7 @@ func pinnedEventIDsFromExtra(extraJSON string) []string {
 	}
 	var extra model.ConversationExtra
 	if err := json.Unmarshal([]byte(extraJSON), &extra); err != nil {
-		log.Printf("[chat] parse conversation extra error: %v", err)
+		logging.L().Error("[chat] parse conversation extra", zap.Error(err))
 		return nil
 	}
 	if extra.EventFocus == nil {

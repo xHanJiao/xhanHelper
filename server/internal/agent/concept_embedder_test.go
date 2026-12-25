@@ -2,12 +2,14 @@ package agent
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
 	"xhan-helper/internal/llm"
+	"xhan-helper/internal/logging/logtest"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 )
@@ -301,5 +303,89 @@ func TestEnsureTagsEmbedded_Noop(t *testing.T) {
 	list, err := conceptRepo.ListByType(context.Background(), "tag", "u1")
 	if err != nil || len(list) != 0 {
 		t.Fatalf("tags path must stay retired: %v %v", list, err)
+	}
+}
+
+// concept 日志只记 value 长度，不含 topic/tag 正文。
+func TestConceptEmbedLogsNoValue(t *testing.T) {
+	ctx := context.Background()
+	conceptRepo, embeddingRepo, _ := conceptFixture(t)
+	svc := &ConceptEmbedService{conceptRepo: conceptRepo, embeddingRepo: embeddingRepo, embedder: &mockEmbedderForChunk{}}
+
+	logs := logtest.Capture(t)
+	if _, err := svc.GetOrEmbed(ctx, "topic", "SECRET_CONCEPT_NEW", "u1"); err != nil {
+		t.Fatalf("get-or-embed: %v", err)
+	}
+	if strings.Contains(logs.String(), "SECRET_CONCEPT") {
+		t.Fatalf("GetOrEmbed 日志泄漏概念正文: %s", logs.String())
+	}
+
+	// 孤儿概念行补嵌路径
+	if err := conceptRepo.Create(ctx, &model.ConceptEmbedding{ID: "c2", Type: "topic", Value: "SECRET_CONCEPT_ORPHAN", UserID: "u1"}); err != nil {
+		t.Fatalf("create concept: %v", err)
+	}
+	logs.Reset()
+	if _, err := svc.GetOrEmbed(ctx, "topic", "SECRET_CONCEPT_ORPHAN", "u1"); err != nil {
+		t.Fatalf("heal: %v", err)
+	}
+	if strings.Contains(logs.String(), "SECRET_CONCEPT") {
+		t.Fatalf("补嵌日志泄漏概念正文: %s", logs.String())
+	}
+
+	// 嵌入失败 / 空向量路径
+	if err := conceptRepo.Create(ctx, &model.ConceptEmbedding{ID: "c3", Type: "topic", Value: "SECRET_CONCEPT_CORRUPT", UserID: "u1"}); err != nil {
+		t.Fatalf("create concept: %v", err)
+	}
+	bad := "not-an-embedding"
+	if err := embeddingRepo.Upsert(ctx, &model.Embedding{
+		ID: "c3", EntityType: model.EntityTypeConcept, EntityID: "c3", UserID: "u1", Embedding: &bad,
+	}); err != nil {
+		t.Fatalf("seed embedding: %v", err)
+	}
+	svc.embedder = failingEmbedder{}
+	logs.Reset()
+	if _, err := svc.GetOrEmbed(ctx, "topic", "SECRET_CONCEPT_CORRUPT", "u1"); err == nil {
+		t.Fatal("failing embedder 应报错")
+	}
+	if strings.Contains(logs.String(), "SECRET_CONCEPT") {
+		t.Fatalf("嵌入失败日志泄漏概念正文: %s", logs.String())
+	}
+
+	svc.embedder = emptyEmbedder{}
+	logs.Reset()
+	if _, err := svc.GetOrEmbed(ctx, "topic", "SECRET_CONCEPT_EMPTY", "u1"); err == nil {
+		t.Fatal("空向量应报错")
+	} else if strings.Contains(err.Error(), "SECRET_CONCEPT_EMPTY") {
+		t.Fatalf("空向量错误值泄漏概念正文: %v", err)
+	}
+	if strings.Contains(logs.String(), "SECRET_CONCEPT") {
+		t.Fatalf("空向量日志泄漏概念正文: %s", logs.String())
+	}
+}
+
+// ensureEmbedded 路径（成功 / 空向量 / 嵌入失败）日志只记长度，不含 topic 正文。
+func TestEnsureTopicEmbeddedLogsNoValue(t *testing.T) {
+	ctx := context.Background()
+	conceptRepo, embeddingRepo, _ := conceptFixture(t)
+	svc := &ConceptEmbedService{conceptRepo: conceptRepo, embeddingRepo: embeddingRepo, embedder: &mockEmbedderForChunk{}}
+	logs := logtest.Capture(t)
+
+	svc.EnsureTopicEmbedded(ctx, "u1", "SECRET_ENSURE_OK", model.EntityTypeMemory, "m1")
+	if strings.Contains(logs.String(), "SECRET_ENSURE") {
+		t.Fatalf("成功补嵌日志泄漏正文: %s", logs.String())
+	}
+
+	svc.embedder = emptyEmbedder{}
+	logs.Reset()
+	svc.EnsureTopicEmbedded(ctx, "u1", "SECRET_ENSURE_EMPTY", model.EntityTypeMemory, "m1")
+	if strings.Contains(logs.String(), "SECRET_ENSURE") {
+		t.Fatalf("空向量日志泄漏正文: %s", logs.String())
+	}
+
+	svc.embedder = failingEmbedder{}
+	logs.Reset()
+	svc.EnsureTopicEmbedded(ctx, "u1", "SECRET_ENSURE_FAIL", model.EntityTypeMemory, "m1")
+	if strings.Contains(logs.String(), "SECRET_ENSURE") {
+		t.Fatalf("嵌入失败日志泄漏正文: %s", logs.String())
 	}
 }

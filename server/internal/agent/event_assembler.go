@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"html"
-	"log"
 	"sort"
 	"strings"
 	"sync"
@@ -12,10 +11,13 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"go.uber.org/zap"
+
 	"xhan-helper/internal/agent/retrieval"
 	"xhan-helper/internal/app"
 	"xhan-helper/internal/config"
 	"xhan-helper/internal/llm"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 	"xhan-helper/internal/tool"
@@ -168,13 +170,15 @@ func (a *EventAssembler) assembleBatch(ctx context.Context, userID string, batch
 		return AssemblyStats{}, err
 	}
 	if result.TerminatedEarly || strings.TrimSpace(result.FinalContent) == "" {
-		log.Printf("[event] assemble: no final JSON (iterations=%d), skip batch", result.Iterations)
+		logging.L().Warn("[event] assemble: no final JSON, skip batch", zap.Int("iterations", result.Iterations))
 		return AssemblyStats{Unparsed: 1}, nil
 	}
 	var plan assemblyPlan
 	// ParseFlashJSON 找不到 "{" 时返回 nil（历史行为），这里显式当成没产出计划。
 	if _, err := ParseFlashJSON(result.FinalContent, &plan); err != nil || !strings.Contains(result.FinalContent, "{") {
-		log.Printf("[event] assemble: final JSON missing/parse error: %v, raw=%s", err, truncateStr(result.FinalContent, 200))
+		logging.L().Warn("[event] assemble: final JSON missing/parse error",
+			zap.Int("content_chars", utf8.RuneCountInString(result.FinalContent)),
+			zap.Error(err))
 		return AssemblyStats{Unparsed: 1}, nil // 不写库，记忆留在普通池
 	}
 
@@ -219,11 +223,11 @@ func (a *EventAssembler) buildCandidates(ctx context.Context, userID string, bat
 	}
 	newVecs, err := a.loadVectors(ctx, newIDs)
 	if err != nil {
-		log.Printf("[event] load new memory vectors error (fallback to recency): %v", err)
+		logging.L().Warn("[event] load new memory vectors error (fallback to recency)", zap.Error(err))
 	}
 	eventVecs, err := a.loadVectors(ctx, allMemIDs)
 	if err != nil {
-		log.Printf("[event] load event memory vectors error (fallback to recency): %v", err)
+		logging.L().Warn("[event] load event memory vectors error (fallback to recency)", zap.Error(err))
 		eventVecs = nil
 	}
 
@@ -295,7 +299,7 @@ func (a *EventAssembler) loadVectors(ctx context.Context, memoryIDs []string) (m
 		}
 		vec, err := llm.StringToEmbedding(*row.Embedding)
 		if err != nil {
-			log.Printf("[event] parse memory vector %s error: %v", row.EntityID, err)
+			logging.L().Warn("[event] parse memory vector error", zap.String("memory_id", row.EntityID), zap.Error(err))
 			continue
 		}
 		out[row.EntityID] = vec
@@ -386,7 +390,8 @@ func (a *EventAssembler) applyMerges(ctx context.Context, userID string, merges 
 	}
 	for _, m := range merges {
 		if from := strings.TrimSpace(m.From); from != "" && targets[from] {
-			log.Printf("[event] merge rejected: chain in batch (%s is also a target), skip all merges", from)
+			logging.L().Warn("[event] merge rejected: chain in batch (also a target), skip all merges",
+				zap.String("event_id", from))
 			return aliases
 		}
 	}
@@ -399,11 +404,16 @@ func (a *EventAssembler) applyMerges(ctx context.Context, userID string, merges 
 			continue
 		}
 		if active[from] == nil || active[into] == nil {
-			log.Printf("[event] merge skipped (unknown event): %s → %s", from, into)
+			logging.L().Warn("[event] merge skipped (unknown event)",
+				zap.String("from", from),
+				zap.String("into", into))
 			continue
 		}
 		if err := a.eventRepo.Merge(ctx, userID, from, into); err != nil {
-			log.Printf("[event] merge %s → %s error: %v", from, into, err)
+			logging.L().Error("[event] merge failed",
+				zap.String("from", from),
+				zap.String("into", into),
+				zap.Error(err))
 			stats.Failed++
 			continue
 		}
@@ -434,27 +444,34 @@ func (a *EventAssembler) applyNewEvents(ctx context.Context, userID string, newE
 				continue
 			}
 			if owner := claimed[id]; owner != "" {
-				log.Printf("[event] new event %q: memory %s already claimed by %s, skip", name, id, owner)
+				logging.L().Warn("[event] new event memory already claimed, skip",
+					zap.Int("name_chars", utf8.RuneCountInString(name)),
+					zap.String("memory_id", id),
+					zap.String("owner", owner))
 				continue
 			}
 			seen[id] = true
 			ids = append(ids, id)
 		}
 		if len(ids) == 0 {
-			log.Printf("[event] new event %q rejected: no unclaimed batch memory", name)
+			logging.L().Warn("[event] new event rejected: no unclaimed batch memory",
+				zap.Int("name_chars", utf8.RuneCountInString(name)))
 			stats.Rejected++
 			continue
 		}
 		// 单条记忆不建事件：一次性的决策/选型/产出常被模型当成「事件」，
 		// 它们留在普通记忆池即可（等后续同批出现 ≥2 条相关记忆再建）。
 		if len(ids) < 2 {
-			log.Printf("[event] new event %q rejected: needs at least 2 unclaimed memories (got %d)", name, len(ids))
+			logging.L().Warn("[event] new event rejected: not enough unclaimed memories",
+				zap.Int("name_chars", utf8.RuneCountInString(name)),
+				zap.Int("memories", len(ids)))
 			stats.Rejected++
 			continue
 		}
 		norm := normalizeEventName(name)
 		if names[norm] {
-			log.Printf("[event] new event %q rejected: duplicate name", name)
+			logging.L().Warn("[event] new event rejected: duplicate name",
+				zap.Int("name_chars", utf8.RuneCountInString(name)))
 			stats.Rejected++
 			continue
 		}
@@ -462,19 +479,25 @@ func (a *EventAssembler) applyNewEvents(ctx context.Context, userID string, newE
 		if embedErr != nil {
 			// fail-closed：语义查重失效时宁可不建（记忆留普通池下轮重试），
 			// 也不冒「同义不同名长出两个事件」的险。
-			log.Printf("[event] new event %q rejected: dedupe embed failed: %v", name, embedErr)
+			logging.L().Warn("[event] new event rejected: dedupe embed failed",
+				zap.Int("name_chars", utf8.RuneCountInString(name)),
+				zap.Error(embedErr))
 			stats.Rejected++
 			continue
 		}
 		if dup != "" {
-			log.Printf("[event] new event %q rejected: summary similar to %q", name, active[dup].Name)
+			logging.L().Warn("[event] new event rejected: summary similar to existing",
+				zap.Int("name_chars", utf8.RuneCountInString(name)),
+				zap.Int("similar_name_chars", utf8.RuneCountInString(active[dup].Name)))
 			stats.Rejected++
 			continue
 		}
 
 		e := &model.Event{UserID: userID, Name: name, Summary: truncateRunes(strings.TrimSpace(ne.Summary), service.MaxEventSummaryRunes)}
 		if err := a.eventRepo.CreateWithMemories(ctx, e, ids); err != nil {
-			log.Printf("[event] create event %q error: %v", name, err)
+			logging.L().Error("[event] create event failed",
+				zap.Int("name_chars", utf8.RuneCountInString(name)),
+				zap.Error(err))
 			stats.Failed++
 			continue
 		}
@@ -500,7 +523,9 @@ func (a *EventAssembler) applyAssignments(ctx context.Context, userID string, as
 		}
 		// 一条记忆只归一个事件：new_events 已认领的跳过；assignments 内重复以第一条为准。
 		if owner := claimed[memID]; owner != "" {
-			log.Printf("[event] assignment skipped: memory %s already claimed by %s", memID, owner)
+			logging.L().Warn("[event] assignment skipped: memory already claimed",
+				zap.String("memory_id", memID),
+				zap.String("owner", owner))
 			continue
 		}
 		if seen[memID] {
@@ -508,7 +533,9 @@ func (a *EventAssembler) applyAssignments(ctx context.Context, userID string, as
 		}
 		eid := resolve(strings.TrimSpace(as.EventID))
 		if active[eid] == nil {
-			log.Printf("[event] assignment skipped: memory %s → unknown event %s", memID, as.EventID)
+			logging.L().Warn("[event] assignment skipped: unknown event",
+				zap.String("memory_id", memID),
+				zap.String("event_id", as.EventID))
 			continue
 		}
 		seen[memID] = true
@@ -516,7 +543,10 @@ func (a *EventAssembler) applyAssignments(ctx context.Context, userID string, as
 	}
 	for eid, ids := range grouped {
 		if err := a.eventRepo.AssignMemories(ctx, userID, eid, ids); err != nil {
-			log.Printf("[event] assign %d memories → %s error: %v", len(ids), eid, err)
+			logging.L().Error("[event] assign memories failed",
+				zap.Int("memories", len(ids)),
+				zap.String("event_id", eid),
+				zap.Error(err))
 			stats.Failed++
 			continue
 		}
@@ -537,11 +567,13 @@ func (a *EventAssembler) applyEventUpdates(ctx context.Context, userID string, u
 		name := strings.TrimSpace(up.Name)
 		if utf8.RuneCountInString(name) > eventNameMaxRunes {
 			// name 超长不该拖累 summary：丢掉 name，只写 summary。
-			log.Printf("[event] update %s: name over %d runes, drop name", eid, eventNameMaxRunes)
+			logging.L().Warn("[event] update: name over max runes, drop name",
+				zap.String("event_id", eid),
+				zap.Int("max_runes", eventNameMaxRunes))
 			name = ""
 		}
 		if err := a.eventRepo.UpdateSummary(ctx, userID, eid, name, truncateRunes(up.Summary, service.MaxEventSummaryRunes)); err != nil {
-			log.Printf("[event] update summary %s error: %v", eid, err)
+			logging.L().Error("[event] update summary failed", zap.String("event_id", eid), zap.Error(err))
 			stats.Failed++
 			continue
 		}

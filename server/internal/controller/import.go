@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"mime"
 	"net/http"
 	"path"
@@ -15,6 +14,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	"go.uber.org/zap"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/util/htmlpolicy"
 	"xhan-helper/internal/view"
@@ -139,7 +140,11 @@ func importErrorStatus(err error) (int, string) {
 
 func respondImportError(c *gin.Context, kind, userID, safeName string, err error) {
 	status, msg := importErrorStatus(err)
-	log.Printf("[import] reject kind=%s user=%s file=%q: %v", kind, userID, safeName, err)
+	if status >= http.StatusInternalServerError {
+		logging.L().Error(fmt.Sprintf("[import] reject kind=%s user=%s file=%q", kind, userID, safeName), zap.Error(err))
+	} else {
+		logging.L().Warn(fmt.Sprintf("[import] reject kind=%s user=%s file=%q", kind, userID, safeName), zap.Error(err))
+	}
 	view.JSONError(c, status, msg)
 }
 
@@ -187,7 +192,7 @@ func (h *DocumentHandler) ImportDocument(c *gin.Context) {
 		Audience: model.DocumentAudienceFinished,
 	}
 	if err := h.docRepo.Create(c.Request.Context(), doc); err != nil {
-		log.Printf("[import] save document user=%s: %v", userID, err)
+		logging.L().Error(fmt.Sprintf("[import] save document user=%s", userID), zap.Error(err))
 		view.JSONError(c, http.StatusInternalServerError, "保存文档失败")
 		return
 	}
@@ -262,7 +267,7 @@ func (h *ArtifactHandler) ImportArtifact(c *gin.Context) {
 	if len(ids) > 0 {
 		assets, err := h.images.Repo().GetByIDsAndUser(c.Request.Context(), ids, userID)
 		if err != nil {
-			log.Printf("[import] artifact query images user=%s: %v", userID, err)
+			logging.L().Error(fmt.Sprintf("[import] artifact query images user=%s", userID), zap.Error(err))
 			view.JSONError(c, http.StatusInternalServerError, "查询图片失败")
 			return
 		}
@@ -311,17 +316,17 @@ func (h *ArtifactHandler) ImportArtifact(c *gin.Context) {
 		SourceHTML:     source,
 	}
 	if err := h.repo.SaveCanonical(c.Request.Context(), a, canonical); err != nil {
-		log.Printf("[import] save artifact user=%s: %v", userID, err)
+		logging.L().Error(fmt.Sprintf("[import] save artifact user=%s", userID), zap.Error(err))
 		view.JSONError(c, http.StatusInternalServerError, "保存页面失败")
 		return
 	}
 	// pin 图片引用：失败只降级记日志（页面已可用，图片有 MarkReferenced 的 15 天 TTL 兜底）。
 	if len(validIDs) > 0 {
 		if err := h.refs.Sync(c.Request.Context(), model.ImageOwnerArtifact, a.ID, validIDs); err != nil {
-			log.Printf("[import] artifact sync image refs id=%s: %v", a.ID, err)
+			logging.L().Warn(fmt.Sprintf("[import] artifact sync image refs id=%s", a.ID), zap.Error(err))
 		}
 		if err := h.images.Repo().MarkReferenced(c.Request.Context(), validIDs, userID); err != nil {
-			log.Printf("[import] artifact mark referenced id=%s: %v", a.ID, err)
+			logging.L().Warn(fmt.Sprintf("[import] artifact mark referenced id=%s", a.ID), zap.Error(err))
 		}
 	}
 	view.JSONOK(c, gin.H{

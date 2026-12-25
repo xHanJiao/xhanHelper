@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +15,7 @@ import (
 	"xhan-helper/internal/agent/retrieval"
 	"xhan-helper/internal/app"
 	"xhan-helper/internal/llm"
+	"xhan-helper/internal/logging/logtest"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 )
@@ -67,13 +67,9 @@ func closedUnifiedDB(t *testing.T) *gorm.DB {
 	return db
 }
 
-func captureUnifiedLog(t *testing.T) *strings.Builder {
+func captureUnifiedLog(t *testing.T) *logtest.Buffer {
 	t.Helper()
-	var buf strings.Builder
-	old := log.Writer()
-	log.SetOutput(&buf)
-	t.Cleanup(func() { log.SetOutput(old) })
-	return &buf
+	return logtest.Capture(t)
 }
 
 func unifiedTestCtx() *ExecuteContext {

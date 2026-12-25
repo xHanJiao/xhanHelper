@@ -2,11 +2,13 @@ package promptbuilder
 
 import (
 	"context"
-	"log"
 	"strings"
 	"time"
 
+	"fmt"
+	"go.uber.org/zap"
 	"xhan-helper/internal/agent/ctxresource"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/tool"
 )
 
@@ -154,24 +156,24 @@ func (b *PromptBuilder) Build(ctx context.Context, opts BuildOptions) (*BuildRes
 	if b.resourceProvider != nil {
 		snap, err := b.resourceProvider.BuildDefault(ctx, resourceBuildOptions(opts))
 		if err != nil {
-			log.Printf("[promptbuilder] WARNING: build default resources failed (degrade: skip resources) conv=%s: %v", opts.ConversationID, err)
+			logging.L().Warn(fmt.Sprintf("[promptbuilder] WARNING: build default resources failed (degrade: skip resources) conv=%s", opts.ConversationID), zap.Error(err))
 		} else {
 			if opts.CheckpointResourceExtra != "" {
 				cp, perr := ctxresource.ParseSnapshot(opts.CheckpointResourceExtra)
 				if perr != nil {
-					log.Printf("[promptbuilder] WARNING: invalid checkpoint resource_extra (degrade: ignore checkpoint) conv=%s: %v", opts.ConversationID, perr)
+					logging.L().Warn(fmt.Sprintf("[promptbuilder] WARNING: invalid checkpoint resource_extra (degrade: ignore checkpoint) conv=%s", opts.ConversationID), zap.Error(perr))
 				} else {
 					snap = ctxresource.MergeSnapshotsForSystem(snap, cp, opts.PinnedEventIDs)
 				}
 			}
 			rendered, rerr := b.resourceProvider.Render(ctx, snap)
 			if rerr != nil {
-				log.Printf("[promptbuilder] WARNING: render resources failed (degrade: skip resource prefix) conv=%s: %v", opts.ConversationID, rerr)
+				logging.L().Warn(fmt.Sprintf("[promptbuilder] WARNING: render resources failed (degrade: skip resource prefix) conv=%s", opts.ConversationID), zap.Error(rerr))
 			} else {
 				// 只有 render 成功才把快照视为「system 实际可见资源」；渲染失败置 nil，避免 pin_delta 误判已投递。
 				resourceSnap = snap
 				if rendered != "" {
-					log.Printf("[promptbuilder] resource_prefix: conv=%s runes=%d bytes=%d", opts.ConversationID, len([]rune(rendered)), len(rendered))
+					logging.S().Infof("[promptbuilder] resource_prefix: conv=%s runes=%d bytes=%d", opts.ConversationID, len([]rune(rendered)), len(rendered))
 					sb.WriteString("\n")
 					sb.WriteString(rendered)
 					sb.WriteString("\n")

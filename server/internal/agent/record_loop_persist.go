@@ -4,13 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"slices"
 	"strings"
 
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 
 	"xhan-helper/internal/llm"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/tool"
 	"xhan-helper/internal/util"
@@ -50,7 +51,7 @@ func (s *recordLoopState) persist(ctx context.Context, m *model.UserMemory, isNe
 	s.deps.ConceptEmbed.EnsureTopicEmbedded(ctx, m.UserID, m.Topic, model.EntityTypeMemory, m.ID)
 	vec, err := s.deps.Embedder.Embed(ctx, m.MemoryValue)
 	if err != nil {
-		log.Printf("[record_loop] embed memory %.8s error: %v", m.ID, err)
+		logging.L().Warn("[record_loop] embed memory error", zap.String("id", shortID(m.ID)), zap.Error(err))
 		return nil
 	}
 	s.deps.VectorStore.Upsert(model.VectorPrefixMemory+m.ID, vec, map[string]string{
@@ -61,11 +62,11 @@ func (s *recordLoopState) persist(ctx context.Context, m *model.UserMemory, isNe
 		ID: m.ID, EntityType: model.EntityTypeMemory, EntityID: m.ID,
 		UserID: m.UserID, Model: s.deps.Embedder.ModelName(), Embedding: &embStr,
 	}); err != nil {
-		log.Printf("[record_loop] upsert embedding %.8s error: %v", m.ID, err)
+		logging.L().Warn("[record_loop] upsert embedding error", zap.String("id", shortID(m.ID)), zap.Error(err))
 	}
 	if s.deps.ChunkBuilder != nil {
 		if _, err := s.deps.ChunkBuilder.BuildChunks(ctx, m.UserID, model.EntityTypeMemory, m.ID, m.MemoryValue, map[string]string{"topic": m.Topic}); err != nil {
-			log.Printf("[record_loop] chunk memory %.8s error: %v", m.ID, err)
+			logging.L().Warn("[record_loop] chunk memory error", zap.String("id", shortID(m.ID)), zap.Error(err))
 		}
 	}
 	return nil
@@ -77,14 +78,14 @@ func (s *recordLoopState) purge(ctx context.Context, typ, id string) {
 		return
 	}
 	if err := s.deps.EntityPurger.Purge(ctx, typ, id); err != nil {
-		log.Printf("[record_loop] purge %s %.8s error: %v", typ, id, err)
+		logging.L().Warn("[record_loop] purge error", zap.String("type", typ), zap.String("id", shortID(id)), zap.Error(err))
 	}
 }
 
 func actionJSON(action, id string) json.RawMessage {
 	b, err := json.Marshal(map[string]string{"action": action, "id": id})
 	if err != nil {
-		log.Printf("[record_loop] marshal action error: %v", err)
+		logging.L().Warn("[record_loop] marshal action error", zap.Error(err))
 		return json.RawMessage(`{}`)
 	}
 	return b
@@ -104,7 +105,7 @@ func (s *recordLoopState) reuseTopic(ctx context.Context, topic string) string {
 	}
 	candidates, err := s.deps.distinctTopics(ctx, s.userID)
 	if err != nil {
-		log.Printf("[record_loop] list distinct topics error: %v (using new topic)", err)
+		logging.L().Warn("[record_loop] list distinct topics error (using new topic)", zap.Error(err))
 		return topic
 	}
 	candidates = slices.DeleteFunc(candidates, func(t string) bool { return t == topic })
@@ -113,11 +114,14 @@ func (s *recordLoopState) reuseTopic(ctx context.Context, topic string) string {
 	}
 	vec, err := s.deps.ConceptEmbed.GetOrEmbed(ctx, "topic", topic, s.userID)
 	if err != nil {
-		log.Printf("[record_loop] embed topic %q error: %v (using new topic)", topic, err)
+		logging.L().Warn("[record_loop] embed topic error (using new topic)",
+			zap.Int("topic_bytes", len(topic)),
+			zap.Error(err))
 		return topic
 	}
 	if len(vec) == 0 {
-		log.Printf("[record_loop] embed topic %q 返回空向量 (using new topic)", topic)
+		logging.L().Warn("[record_loop] embed topic returned empty vector (using new topic)",
+			zap.Int("topic_bytes", len(topic)))
 		return topic
 	}
 
@@ -125,11 +129,14 @@ func (s *recordLoopState) reuseTopic(ctx context.Context, topic string) string {
 	for _, c := range candidates {
 		cv, err := s.deps.ConceptEmbed.GetOrEmbed(ctx, "topic", c, s.userID)
 		if err != nil {
-			log.Printf("[record_loop] embed existing topic %q error: %v (skip)", c, err)
+			logging.L().Warn("[record_loop] embed existing topic error (skip)",
+				zap.Int("topic_bytes", len(c)),
+				zap.Error(err))
 			continue
 		}
 		if len(cv) == 0 {
-			log.Printf("[record_loop] embed existing topic %q 返回空向量 (skip)", c)
+			logging.L().Warn("[record_loop] embed existing topic returned empty vector (skip)",
+				zap.Int("topic_bytes", len(c)))
 			continue
 		}
 		if score := util.CosineSimilarity(vec, cv); score > bestScore {
@@ -137,7 +144,10 @@ func (s *recordLoopState) reuseTopic(ctx context.Context, topic string) string {
 		}
 	}
 	if best != "" && bestScore >= s.cfg.TopicReuseThresh {
-		log.Printf("[record_loop] topic reuse: %q → %q (score=%.3f)", topic, best, bestScore)
+		logging.L().Info("[record_loop] topic reuse",
+			zap.Int("topic_bytes", len(topic)),
+			zap.Int("reused_topic_bytes", len(best)),
+			zap.Float64("score", bestScore))
 		return best
 	}
 	return topic

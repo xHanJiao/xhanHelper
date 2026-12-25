@@ -1,7 +1,6 @@
 package middleware
 
 import (
-	"log"
 	"net/http"
 	"net/textproto"
 	"strconv"
@@ -10,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/view"
 )
 
@@ -97,8 +97,7 @@ func RequireAPIVersion() gin.HandlerFunc {
 		meta := MetaFrom(c)
 		status, msg := apiVersionReject(meta, MinSupportedVersion, APIVersion)
 		if status != 0 {
-			log.Printf("[api-version] reject %s %s rid=%s api=%s status=%d",
-				c.Request.Method, p, meta.RequestID, metaLogAPIVersion(meta), status)
+			logging.S().Infof("[api-version] reject %s %s rid=%s api=%s status=%d", c.Request.Method, p, meta.RequestID, metaLogAPIVersion(meta), status)
 			view.JSONError(c, status, msg)
 			return
 		}

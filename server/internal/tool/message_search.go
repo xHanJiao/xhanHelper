@@ -4,10 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"time"
 
+	"go.uber.org/zap"
 	"xhan-helper/internal/app"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 )
@@ -204,13 +205,13 @@ func (t *MessageSearchTool) searchByTime(ec *ExecuteContext, args json.RawMessag
 
 	msgs, hasMore, err := t.msgRepo.SearchMessagesByTimeCursor(ec.Ctx, ec.UserID, a.Role, a.ConversationID, after, before, cursorTime, a.Order, a.Limit)
 	if err != nil {
-		log.Printf("[message_search] search_by_time error: %v", err)
+		logging.L().Error("[message_search] search_by_time", zap.Error(err))
 		return &Result{Success: false, Error: fmt.Sprintf("时间范围搜索失败: %v", err)}
 	}
 
 	total, err := t.msgRepo.CountMessages(ec.Ctx, ec.UserID, nil, a.Role, a.ConversationID, after, before)
 	if err != nil {
-		log.Printf("[message_search] count error: %v", err)
+		logging.L().Error("[message_search] count", zap.Error(err))
 		total = int64(len(msgs))
 	}
 
@@ -274,7 +275,7 @@ func (t *MessageSearchTool) countMessages(ec *ExecuteContext, args json.RawMessa
 
 	count, err := t.msgRepo.CountMessages(ec.Ctx, ec.UserID, keywords, a.Role, a.ConversationID, after, before)
 	if err != nil {
-		log.Printf("[message_search] count_messages error: %v", err)
+		logging.L().Error("[message_search] count_messages", zap.Error(err))
 		return &Result{Success: false, Error: fmt.Sprintf("统计失败: %v", err)}
 	}
 
@@ -300,7 +301,7 @@ func (t *MessageSearchTool) getByIDs(ec *ExecuteContext, args json.RawMessage) *
 
 	msgs, err := t.msgRepo.GetByIDs(ec.Ctx, a.IDs, ec.UserID)
 	if err != nil {
-		log.Printf("[message_search] get_by_ids error: %v", err)
+		logging.L().Error("[message_search] get_by_ids", zap.Error(err))
 		return &Result{Success: false, Error: fmt.Sprintf("获取消息失败: %v", err)}
 	}
 
@@ -348,7 +349,7 @@ func (t *MessageSearchTool) searchByRange(ec *ExecuteContext, args json.RawMessa
 
 	msgs, err := t.msgRepo.ListUserMessagesBetween(ec.Ctx, startMsg.ConversationID, after, before, 0)
 	if err != nil {
-		log.Printf("[message_search] search_by_range error: %v", err)
+		logging.L().Error("[message_search] search_by_range", zap.Error(err))
 		return &Result{Success: false, Error: fmt.Sprintf("范围查询失败: %v", err)}
 	}
 
@@ -385,7 +386,7 @@ func (t *MessageSearchTool) formatMessage(m model.Message, matchedKeywords []str
 func (t *MessageSearchTool) getRoundMessages(ctx context.Context, matched model.Message) []ToolMessageOutput {
 	msgs, err := t.msgRepo.GetMessagesSince(ctx, matched.ConversationID, matched.CreatedAt, 100)
 	if err != nil {
-		log.Printf("[message_search] getRoundMessages error: %v", err)
+		logging.L().Error("[message_search] getRoundMessages", zap.Error(err))
 		return nil
 	}
 

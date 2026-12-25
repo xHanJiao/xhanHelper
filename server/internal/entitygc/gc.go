@@ -14,10 +14,10 @@ package entitygc
 import (
 	"context"
 	"fmt"
-	"log"
 
 	"gorm.io/gorm"
 
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 )
@@ -76,8 +76,7 @@ func Run(db *gorm.DB, opts Options) (*Summary, error) {
 			return nil, fmt.Errorf("统计笔记版本快照: %w", err)
 		}
 		sum.NoteVersions = n
-		log.Printf("[entity-gc] (dry-run) 软删笔记 %d，笔记孤儿向量 %d，记忆孤儿向量 %d，笔记孤儿版本快照 %d",
-			sum.SoftDeletedNotes, sum.NoteEmbeddings, sum.MemoryEmbeddings, sum.NoteVersions)
+		logging.S().Infof("[entity-gc] (dry-run) 软删笔记 %d，笔记孤儿向量 %d，记忆孤儿向量 %d，笔记孤儿版本快照 %d", sum.SoftDeletedNotes, sum.NoteEmbeddings, sum.MemoryEmbeddings, sum.NoteVersions)
 		return sum, nil
 	}
 
@@ -93,8 +92,7 @@ func Run(db *gorm.DB, opts Options) (*Summary, error) {
 		return nil, fmt.Errorf("删笔记孤儿版本快照: %w", err)
 	}
 	sum.NoteVersions = n
-	log.Printf("[entity-gc] 已清理：笔记孤儿向量 %d，记忆孤儿向量 %d，笔记孤儿版本快照 %d",
-		sum.NoteEmbeddings, sum.MemoryEmbeddings, sum.NoteVersions)
+	logging.S().Infof("[entity-gc] 已清理：笔记孤儿向量 %d，记忆孤儿向量 %d，笔记孤儿版本快照 %d", sum.NoteEmbeddings, sum.MemoryEmbeddings, sum.NoteVersions)
 	return sum, nil
 }
 
@@ -196,8 +194,7 @@ func PurgeLegacyThemes(db *gorm.DB, opts Options) (*ThemePurgeSummary, error) {
 		}
 	}
 	if !opts.Write {
-		log.Printf("[entity-gc] (dry-run) 旧主题残留：theme_states %d，全文向量 %d，chunk 向量 %d，chunk 行 %d，concept %d",
-			sum.Themes, sum.ThemeVectors, sum.ChunkVectors, sum.ChunkRows, sum.Concepts)
+		logging.S().Infof("[entity-gc] (dry-run) 旧主题残留：theme_states %d，全文向量 %d，chunk 向量 %d，chunk 行 %d，concept %d", sum.Themes, sum.ThemeVectors, sum.ChunkVectors, sum.ChunkRows, sum.Concepts)
 		return sum, nil
 	}
 
@@ -228,8 +225,7 @@ func PurgeLegacyThemes(db *gorm.DB, opts Options) (*ThemePurgeSummary, error) {
 	if err != nil {
 		return nil, fmt.Errorf("清理旧主题残留（事务已回滚）: %w", err)
 	}
-	log.Printf("[entity-gc] 已清理旧主题：theme_states %d，全文向量 %d，chunk 向量 %d，chunk 行 %d，concept %d",
-		sum.Themes, sum.ThemeVectors, sum.ChunkVectors, sum.ChunkRows, sum.Concepts)
+	logging.S().Infof("[entity-gc] 已清理旧主题：theme_states %d，全文向量 %d，chunk 向量 %d，chunk 行 %d，concept %d", sum.Themes, sum.ThemeVectors, sum.ChunkVectors, sum.ChunkRows, sum.Concepts)
 	return sum, nil
 }
 

@@ -3,11 +3,12 @@ package ctxflow
 import (
 	"context"
 	"fmt"
-	"log"
 	"sort"
 	"sync"
 
+	"go.uber.org/zap"
 	"xhan-helper/internal/agent/retrieval"
+	"xhan-helper/internal/logging"
 )
 
 // ContextRetriever 并发运行所有 ContextSource，返回按 type 分组的结果。
@@ -53,7 +54,7 @@ func (r *ContextRetriever) Retrieve(ctx context.Context, opts retrieval.SearchOp
 			defer wg.Done()
 			defer func() {
 				if p := recover(); p != nil {
-					log.Printf("[retriever] %s panic: %v", src.Name(), p)
+					logging.S().Errorf("[retriever] %s panic: %v", src.Name(), p)
 					slots[i] = slot{
 						name: src.Name(),
 						err:  fmt.Errorf("panic: %v", p),
@@ -77,7 +78,7 @@ func (r *ContextRetriever) Retrieve(ctx context.Context, opts retrieval.SearchOp
 
 	for _, s := range slots {
 		if s.err != nil {
-			log.Printf("[retriever] %s error: %v", s.name, s.err)
+			logging.L().Error(fmt.Sprintf("[retriever] %s", s.name), zap.Error(s.err))
 			trace.Providers = append(trace.Providers, ProviderTrace{
 				Name:  s.name,
 				Type:  "search",

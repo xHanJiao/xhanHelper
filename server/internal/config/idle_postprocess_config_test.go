@@ -1,13 +1,12 @@
 package config
 
 import (
-	"bytes"
-	"log"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+	"xhan-helper/internal/logging/logtest"
 )
 
 const idleMinimalBase = `
@@ -33,15 +32,7 @@ func loadIdleTestConfig(t *testing.T, envChat string) (*Config, string) {
 	t.Setenv("XHAN_CONF_DIR", dir)
 	t.Setenv("APP_ENV", "dev")
 
-	var buf bytes.Buffer
-	prevOut := log.Writer()
-	prevFlags := log.Flags()
-	log.SetOutput(&buf)
-	log.SetFlags(0)
-	t.Cleanup(func() {
-		log.SetOutput(prevOut)
-		log.SetFlags(prevFlags)
-	})
+	buf := logtest.Capture(t)
 	cfg, err := Load()
 	if err != nil {
 		t.Fatalf("Load: %v", err)
@@ -147,10 +138,7 @@ func TestIdlePostprocessConfig_ShippedLoadNoDeprecatedLog(t *testing.T) {
 	} {
 		t.Setenv(kv[0], kv[1])
 	}
-	var buf bytes.Buffer
-	prevOut := log.Writer()
-	log.SetOutput(&buf)
-	t.Cleanup(func() { log.SetOutput(prevOut) })
+	buf := logtest.Capture(t)
 	cfg, err := Load()
 	if err != nil {
 		t.Fatalf("load shipped config: %v", err)

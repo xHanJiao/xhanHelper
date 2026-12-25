@@ -1,11 +1,9 @@
 package tool
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"log"
 	"strings"
 	"testing"
 
@@ -13,6 +11,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
+	"xhan-helper/internal/logging/logtest"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 )
@@ -115,7 +114,7 @@ func TestWorkerRoleTool_Contract(t *testing.T) {
 		}
 	}
 	// plan 模式：只读放行、写拦截（走 Registry 执行层）。
-	reg.Register(NewLoggingWrapper(tl, log.New(bytes.NewBuffer(nil), "", 0)))
+	reg.Register(NewLoggingWrapper(tl, logtest.New(t)))
 	reg.ValidateAll()
 	planEC := &ExecuteContext{Ctx: context.Background(), UserID: "u1", Mode: model.ConvModePlan}
 	if res := reg.ExecuteByName(planEC, "worker_role", "list_roles", json.RawMessage(`{}`)); !res.Success {
@@ -353,10 +352,7 @@ func TestWorkerRoleTool_WhitelistExplicitDenyAndClientKeys(t *testing.T) {
 
 func TestWorkerRoleTool_LoggingRedactionAndRepoErrors(t *testing.T) {
 	tl, _, _, db := newWorkerRoleTestTool(t)
-	var buf bytes.Buffer
-	old := log.Writer()
-	log.SetOutput(&buf)
-	defer log.SetOutput(old)
+	buf := logtest.Capture(t)
 	roleResultView(t, execWorkerRole(t, tl, "u1", "create_role", map[string]interface{}{
 		"name": "secret_role", "description": "d", "playbook": "PLAYBOOK_SECRET_CONTENT", "groups": []string{"content"},
 	}))
@@ -516,7 +512,7 @@ func TestWorkerRoleTool_InspectSummarySizeAndProjection(t *testing.T) {
 	// 投影：真实 registry + projector(阈值调小触发原文外置)
 	store := newFakeRawStore()
 	reg.SetProjector(NewProjector(store, 500))
-	reg.Register(NewLoggingWrapper(tl, log.New(bytes.NewBuffer(nil), "", 0)))
+	reg.Register(NewLoggingWrapper(tl, logtest.New(t)))
 	ec := &ExecuteContext{Ctx: context.Background(), UserID: "u1", ConvID: "conv-1"}
 	proj := reg.ExecuteByName(ec, "worker_role", "inspect_tools", json.RawMessage(`{"detail":"full"}`))
 	if !proj.Success {

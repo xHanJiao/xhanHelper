@@ -2,14 +2,15 @@ package controller
 
 import (
 	"context"
-	"log"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	"go.uber.org/zap"
 	"xhan-helper/internal/llm"
 	"xhan-helper/internal/llmcost"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 	"xhan-helper/internal/view"
@@ -35,7 +36,7 @@ func (h *AgentHandler) generateSummary(ctx context.Context, sp string) string {
 		Messages:     []llm.Message{{Role: "user", Content: "请概括: " + sp}},
 	})
 	if err != nil {
-		log.Printf("[agent] generateSummary error: %v", err)
+		logging.L().Error("[agent] generateSummary", zap.Error(err))
 		return ""
 	}
 	s := msg.Content
@@ -83,7 +84,7 @@ func (h *AgentHandler) CreateAgent(c *gin.Context) {
 	})
 	agent.Summary = h.generateSummary(ctx, req.SystemPrompt)
 	if err := h.agentRepo.Create(c.Request.Context(), agent); err != nil {
-		log.Printf("[agent] Create error: %v", err)
+		logging.L().Error("[agent] Create", zap.Error(err))
 		view.JSONError(c, 500, "create agent failed")
 		return
 	}
@@ -98,7 +99,7 @@ func (h *AgentHandler) ListAgents(c *gin.Context) {
 
 	agents, total, err := h.agentRepo.ListByUser(c.Request.Context(), userID, limit, offset)
 	if err != nil {
-		log.Printf("[agent] List error: %v", err)
+		logging.L().Error("[agent] List", zap.Error(err))
 		view.JSONError(c, 500, "query agents failed")
 		return
 	}
@@ -122,7 +123,7 @@ func (h *AgentHandler) ListAgentsForInputBar(c *gin.Context) {
 		// 如果没有会话ID，绑定了之后，后续再进列表，如何保证视图一致呢？那只能绑定就创建会话了。
 		agents, err = h.agentRepo.ListByCursor(ctx, userID, cursor)
 		if err != nil {
-			log.Printf("[agent] List agent error: %v", err)
+			logging.L().Error("[agent] List agent", zap.Error(err))
 			view.JSONError(c, 500, "query agents failed")
 			return
 		}
@@ -131,7 +132,7 @@ func (h *AgentHandler) ListAgentsForInputBar(c *gin.Context) {
 		// 如果是第一页，则需要把当前智能体拼接到首页。
 		activeAgent, err = h.agentRepo.GetActiveAgent(ctx, userID, convID)
 		if err != nil {
-			log.Printf("[agent] get active agent error: %v", err)
+			logging.L().Error("[agent] get active agent", zap.Error(err))
 			view.JSONError(c, 500, "query agents failed")
 			return
 		}
@@ -141,7 +142,7 @@ func (h *AgentHandler) ListAgentsForInputBar(c *gin.Context) {
 		}
 		agents, err = h.agentRepo.ListByCursorWithActiveSetTop(ctx, userID, activeID, cursor)
 		if err != nil {
-			log.Printf("[agent] ListByCursorWithActiveSetTop error: %v", err)
+			logging.L().Error("[agent] ListByCursorWithActiveSetTop", zap.Error(err))
 			view.JSONError(c, 500, "query agents failed")
 			return
 		}
@@ -151,11 +152,11 @@ func (h *AgentHandler) ListAgentsForInputBar(c *gin.Context) {
 		}
 	}
 	if err != nil {
-		log.Printf("[agent] List with active set top error: %v", err)
+		logging.L().Error("[agent] List with active set top", zap.Error(err))
 		view.JSONError(c, 500, "query agents failed")
 		return
 	}
-	log.Printf("[agent] ListAgentsForInputBar conv_id=%q cursor=%d count=%d", convID, cursor, len(agents))
+	logging.S().Infof("[agent] ListAgentsForInputBar conv_id=%q cursor=%d count=%d", convID, cursor, len(agents))
 	view.JSONOK(c, gin.H{"agents": agents, "page_size": service.InputBarPageSize})
 }
 
@@ -164,7 +165,7 @@ func (h *AgentHandler) GetAgent(c *gin.Context) {
 	userID := c.GetString("user_id")
 	a, err := h.agentRepo.FindByID(c.Request.Context(), c.Param("id"), userID)
 	if err != nil {
-		log.Printf("[agent] Get error: %v", err)
+		logging.L().Error("[agent] Get", zap.Error(err))
 		view.JSONError(c, 500, "query agent failed")
 		return
 	}
@@ -182,7 +183,7 @@ func (h *AgentHandler) UpdateAgent(c *gin.Context) {
 
 	existing, err := h.agentRepo.FindByID(c.Request.Context(), id, userID)
 	if err != nil {
-		log.Printf("[agent] Update FindByID error: %v", err)
+		logging.L().Error("[agent] Update FindByID", zap.Error(err))
 		view.JSONError(c, 500, "query agent failed")
 		return
 	}
@@ -230,7 +231,7 @@ func (h *AgentHandler) UpdateAgent(c *gin.Context) {
 	}
 
 	if err := h.agentRepo.Update(c.Request.Context(), existing); err != nil {
-		log.Printf("[agent] Update error: %v", err)
+		logging.L().Error("[agent] Update", zap.Error(err))
 		view.JSONError(c, 500, "update agent failed")
 		return
 	}
@@ -241,7 +242,7 @@ func (h *AgentHandler) UpdateAgent(c *gin.Context) {
 func (h *AgentHandler) DeleteAgent(c *gin.Context) {
 	userID := c.GetString("user_id")
 	if err := h.agentRepo.Delete(c.Request.Context(), c.Param("id"), userID); err != nil {
-		log.Printf("[agent] Delete error: %v", err)
+		logging.L().Error("[agent] Delete", zap.Error(err))
 		view.JSONError(c, 500, "delete agent failed")
 		return
 	}

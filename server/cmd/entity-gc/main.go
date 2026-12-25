@@ -14,16 +14,21 @@ package main
 import (
 	"flag"
 	"fmt"
-	"log"
 	"os"
+
+	"go.uber.org/zap"
 
 	"xhan-helper/internal/app"
 	"xhan-helper/internal/config"
 	"xhan-helper/internal/entitygc"
+	"xhan-helper/internal/logging"
 )
 
 func main() {
-	log.SetFlags(log.LstdFlags | log.Lshortfile)
+	if err := logging.Init(); err != nil {
+		fmt.Fprintln(os.Stderr, "init logging:", err)
+		os.Exit(1)
+	}
 
 	write := flag.Bool("write", false, "真正删除（默认只统计）")
 	purgeCancelled := flag.Bool("purge-cancelled", false, "硬删所有取消态笔记及其派生数据（chunk/向量/版本）")
@@ -52,7 +57,7 @@ Flags:
 
 	cfg, err := config.Load()
 	if err != nil {
-		log.Fatalf("load config: %v", err)
+		logging.L().Fatal("load config", zap.Error(err))
 	}
 
 	db := app.InitDB(cfg)
@@ -65,38 +70,47 @@ Flags:
 	if *purgeLegacyThemes {
 		sum, err := entitygc.PurgeLegacyThemes(db, entitygc.Options{Write: *write})
 		if err != nil {
-			log.Fatalf("entity-gc purge-legacy-themes: %v", err)
+			logging.L().Fatal("entity-gc purge-legacy-themes", zap.Error(err))
 		}
 		mode := "dry-run（未落库）"
 		if *write {
 			mode = "已落库"
 		}
-		log.Printf("[entity-gc] %s 完成：旧主题 theme_states %d，全文向量 %d，chunk 向量 %d，chunk 行 %d，concept %d",
-			mode, sum.Themes, sum.ThemeVectors, sum.ChunkVectors, sum.ChunkRows, sum.Concepts)
+		logging.L().Info("[entity-gc] 完成",
+			zap.String("mode", mode),
+			zap.Int64("themes", sum.Themes),
+			zap.Int64("theme_vectors", sum.ThemeVectors),
+			zap.Int64("chunk_vectors", sum.ChunkVectors),
+			zap.Int64("chunk_rows", sum.ChunkRows),
+			zap.Int64("concepts", sum.Concepts))
 		return
 	}
 
 	if *purgeCancelled {
 		n, err := entitygc.PurgeCancelledNotes(db, entitygc.Options{Write: *write})
 		if err != nil {
-			log.Fatalf("entity-gc purge-cancelled: %v", err)
+			logging.L().Fatal("entity-gc purge-cancelled", zap.Error(err))
 		}
 		mode := "dry-run（未落库）"
 		if *write {
 			mode = "已落库"
 		}
-		log.Printf("[entity-gc] %s 完成：取消态笔记 %d 条", mode, n)
+		logging.L().Info("[entity-gc] 完成", zap.String("mode", mode), zap.Int("cancelled_notes", n))
 		return
 	}
 
 	sum, err := entitygc.Run(db, entitygc.Options{Write: *write})
 	if err != nil {
-		log.Fatalf("entity-gc: %v", err)
+		logging.L().Fatal("entity-gc", zap.Error(err))
 	}
 	mode := "dry-run（未落库）"
 	if *write {
 		mode = "已落库"
 	}
-	log.Printf("[entity-gc] %s 完成：软删笔记 %d，笔记孤儿向量 %d，记忆孤儿向量 %d，笔记孤儿版本快照 %d",
-		mode, sum.SoftDeletedNotes, sum.NoteEmbeddings, sum.MemoryEmbeddings, sum.NoteVersions)
+	logging.L().Info("[entity-gc] 完成",
+		zap.String("mode", mode),
+		zap.Int("soft_deleted_notes", sum.SoftDeletedNotes),
+		zap.Int("note_embeddings", sum.NoteEmbeddings),
+		zap.Int("memory_embeddings", sum.MemoryEmbeddings),
+		zap.Int64("note_versions", sum.NoteVersions))
 }

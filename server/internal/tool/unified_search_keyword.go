@@ -3,9 +3,10 @@ package tool
 import (
 	"encoding/json"
 	"fmt"
-	"log"
 
+	"go.uber.org/zap"
 	"xhan-helper/internal/agent/retrieval"
+	"xhan-helper/internal/logging"
 )
 
 // ==================== 关键词搜索 ====================
@@ -64,7 +65,7 @@ func (t *UnifiedSearchTool) keywordSearch(ec *ExecuteContext, args json.RawMessa
 		case "event":
 			hits, err := searchEventsByKeyword(ec.Ctx, t.eventRepo, t.memRepo, ec.UserID, keywords, a.TopK)
 			if err != nil {
-				log.Printf("[unified_search] event keyword: %v", err)
+				logging.L().Warn("[unified_search] event keyword", zap.Error(err))
 			} else if len(hits) > 0 {
 				eventHits = hits
 			}

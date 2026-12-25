@@ -3,11 +3,12 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
-	"log"
 	"strings"
 	"unicode/utf8"
 
+	"go.uber.org/zap"
 	"xhan-helper/internal/llm"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 )
 
@@ -94,7 +95,7 @@ func renderRecentMessage(m *model.Message) string {
 		if m.ToolCallsJSON != nil && strings.TrimSpace(*m.ToolCallsJSON) != "" {
 			var tcs []llm.ToolCall
 			if err := json.Unmarshal([]byte(*m.ToolCallsJSON), &tcs); err != nil {
-				log.Printf("[compaction] tool_calls_json parse failed (msg=%.8s): %v", m.ID, err)
+				logging.L().Error(fmt.Sprintf("[compaction] tool_calls_json parse failed (msg=%.8s)", m.ID), zap.Error(err))
 			} else {
 				for _, tc := range tcs {
 					parts = append(parts, fmt.Sprintf("[Assistant tool call]: %s(%s)", tc.Function.Name, tc.Function.Arguments))
@@ -116,7 +117,7 @@ func userImageMarker(m *model.Message) string {
 	}
 	var ids []string
 	if err := json.Unmarshal([]byte(*m.ImageIDs), &ids); err != nil {
-		log.Printf("[compaction] image_ids parse failed (msg=%.8s): %v", m.ID, err)
+		logging.L().Error(fmt.Sprintf("[compaction] image_ids parse failed (msg=%.8s)", m.ID), zap.Error(err))
 		return "[image omitted: invalid metadata]"
 	}
 	if len(ids) == 0 {

@@ -2,12 +2,14 @@ package controller
 
 import (
 	"errors"
-	"log"
 	"net/http"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 
+	"fmt"
+	"go.uber.org/zap"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 	"xhan-helper/internal/view"
@@ -20,34 +22,34 @@ func writeForkRewindError(c *gin.Context, err error, fork bool) {
 	}
 	switch {
 	case errors.Is(err, service.ErrTitleTooLong):
-		log.Printf("[fork_rewind] title too long: conv=%s err=%v", c.Param("id"), err)
+		logging.L().Warn(fmt.Sprintf("[fork_rewind] title too long: conv=%s", c.Param("id")), zap.Error(err))
 		view.JSONError(c, http.StatusBadRequest, "标题不能超过 200 字")
 	case errors.Is(err, service.ErrMessageBoundary):
-		log.Printf("[fork_rewind] invalid message boundary: conv=%s err=%v", c.Param("id"), err)
+		logging.L().Warn(fmt.Sprintf("[fork_rewind] invalid message boundary: conv=%s", c.Param("id")), zap.Error(err))
 		view.JSONError(c, http.StatusBadRequest, boundaryMsg)
 	case errors.Is(err, service.ErrMessageNotFound):
-		log.Printf("[fork_rewind] message not found: conv=%s err=%v", c.Param("id"), err)
+		logging.L().Info(fmt.Sprintf("[fork_rewind] message not found: conv=%s", c.Param("id")), zap.Error(err))
 		view.JSONError(c, http.StatusNotFound, "message not found")
 	case errors.Is(err, service.ErrConversationNotFound):
-		log.Printf("[fork_rewind] conversation not found: conv=%s err=%v", c.Param("id"), err)
+		logging.L().Info(fmt.Sprintf("[fork_rewind] conversation not found: conv=%s", c.Param("id")), zap.Error(err))
 		view.JSONError(c, http.StatusNotFound, "conversation not found")
 	case errors.Is(err, service.ErrConversationForbidden):
-		log.Printf("[fork_rewind] forbidden: conv=%s err=%v", c.Param("id"), err)
+		logging.L().Warn(fmt.Sprintf("[fork_rewind] forbidden: conv=%s", c.Param("id")), zap.Error(err))
 		view.JSONError(c, http.StatusForbidden, "access denied")
 	case errors.Is(err, service.ErrConversationArchived):
-		log.Printf("[fork_rewind] archived conversation: conv=%s err=%v", c.Param("id"), err)
+		logging.L().Warn(fmt.Sprintf("[fork_rewind] archived conversation: conv=%s", c.Param("id")), zap.Error(err))
 		view.JSONError(c, http.StatusConflict, "归档会话需先恢复")
 	case errors.Is(err, service.ErrConversationNotTopLevel):
-		log.Printf("[fork_rewind] non-top-level conversation: conv=%s err=%v", c.Param("id"), err)
+		logging.L().Warn(fmt.Sprintf("[fork_rewind] non-top-level conversation: conv=%s", c.Param("id")), zap.Error(err))
 		view.JSONError(c, http.StatusConflict, "子会话不支持该操作")
 	case errors.Is(err, service.ErrForkEphemeralForbidden):
-		log.Printf("[fork_rewind] ephemeral fork forbidden: conv=%s err=%v", c.Param("id"), err)
+		logging.L().Warn(fmt.Sprintf("[fork_rewind] ephemeral fork forbidden: conv=%s", c.Param("id")), zap.Error(err))
 		view.JSONError(c, http.StatusConflict, "无痕会话不支持分叉")
 	case errors.Is(err, service.ErrConversationRunning):
-		log.Printf("[fork_rewind] conversation chat running: conv=%s err=%v", c.Param("id"), err)
+		logging.L().Warn(fmt.Sprintf("[fork_rewind] conversation chat running: conv=%s", c.Param("id")), zap.Error(err))
 		view.JSONError(c, http.StatusConflict, "正在生成，请先停止")
 	default:
-		log.Printf("[fork_rewind] unexpected error (fork=%v): conv=%s err=%v", fork, c.Param("id"), err)
+		logging.L().Error(fmt.Sprintf("[fork_rewind] unexpected error (fork=%v): conv=%s", fork, c.Param("id")), zap.Error(err))
 		view.JSONError(c, http.StatusInternalServerError, "操作失败，请稍后重试")
 	}
 }
@@ -64,7 +66,7 @@ func forkConversation(convRepo *service.ConversationRepo, agentRepo *service.Age
 			Title     string `json:"title"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.MessageID) == "" {
-			log.Printf("[fork_rewind] invalid fork request: conv=%s err=%v", convID, err)
+			logging.L().Warn(fmt.Sprintf("[fork_rewind] invalid fork request: conv=%s", convID), zap.Error(err))
 			view.JSONError(c, http.StatusBadRequest, "invalid request")
 			return
 		}
@@ -83,7 +85,7 @@ func forkConversation(convRepo *service.ConversationRepo, agentRepo *service.Age
 		if conv.AgentID != nil && *conv.AgentID != "" && agentRepo != nil {
 			a, aerr := agentRepo.FindByID(c.Request.Context(), *conv.AgentID, userID)
 			if aerr != nil {
-				log.Printf("[fork_rewind] lookup agent error: conv=%s agent=%s err=%v", conv.ID, *conv.AgentID, aerr)
+				logging.L().Error(fmt.Sprintf("[fork_rewind] lookup agent conv=%s agent=%s", conv.ID, *conv.AgentID), zap.Error(aerr))
 			} else if a != nil {
 				agentName = a.Name
 			}
@@ -116,7 +118,7 @@ func rewindConversation(convRepo *service.ConversationRepo) gin.HandlerFunc {
 			MessageID string `json:"message_id"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.MessageID) == "" {
-			log.Printf("[fork_rewind] invalid rewind request: conv=%s err=%v", convID, err)
+			logging.L().Warn(fmt.Sprintf("[fork_rewind] invalid rewind request: conv=%s", convID), zap.Error(err))
 			view.JSONError(c, http.StatusBadRequest, "invalid request")
 			return
 		}

@@ -5,11 +5,9 @@ package tool
 // 对应防御分支不硬造输入（见交付说明）。
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"log"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -20,6 +18,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"xhan-helper/internal/logging/logtest"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 )
@@ -428,10 +427,7 @@ func TestHTMLArtifactSyncImageRefsErrorsDegrade(t *testing.T) {
 	images := service.NewImageStore(t.TempDir(), 1<<20, service.NewImageAssetRepo(closed), nil)
 	tl := NewHTMLArtifactTool(service.NewArtifactRepo(closed), images, service.NewImageRefRepo(closed))
 
-	var buf bytes.Buffer
-	oldOut := log.Writer()
-	log.SetOutput(&buf)
-	defer log.SetOutput(oldOut)
+	buf := logtest.Capture(t)
 	// refs.Sync 与 MarkReferenced 都失败：两条都要降级成日志，不影响调用方。
 	tl.syncImageRefs(covArtifactCtx(), "p1", []string{"img1"})
 	logs := buf.String()

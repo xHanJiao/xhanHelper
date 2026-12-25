@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"strings"
 	"time"
 
+	"go.uber.org/zap"
+
 	"xhan-helper/internal/config"
+	"xhan-helper/internal/logging"
 )
 
 const defaultSystemPrompt = `你是 xhanHelper，一个个人 AI 助手。
@@ -88,32 +90,39 @@ func (c *DoubaoClient) callChatAPI(ctx context.Context, req *ChatRequest) (Messa
 	}
 	c.setHeaders(httpReq)
 
-	log.Printf("[llm] request: model=%s, msgs=%d, url=%s", c.model, len(req.Messages)+1, url)
+	logging.L().Info("[llm] request",
+		zap.String("model", c.model),
+		zap.Int("msgs", len(req.Messages)+1),
+		zap.String("url", url))
 
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
-		log.Printf("[llm] http error: %v", err)
+		logging.L().Error("[llm] http error", zap.Error(err))
 		return Message{}, fmt.Errorf("llm request: %w", err)
 	}
 	defer resp.Body.Close()
 
 	respBytes, err := io.ReadAll(resp.Body)
 	if err != nil {
-		log.Printf("[llm] read body error: %v", err)
+		logging.L().Error("[llm] read body error", zap.Error(err))
 		return Message{}, err
 	}
 
 	if resp.StatusCode != 200 {
-		log.Printf("[llm] status %d: %s", resp.StatusCode, string(respBytes))
-		return Message{}, fmt.Errorf("llm status %d: %s", resp.StatusCode, string(respBytes))
+		logging.L().Error("[llm] non-200 response",
+			zap.Int("status", resp.StatusCode),
+			zap.Int("body_len", len(respBytes)))
+		return Message{}, fmt.Errorf("llm status %d (body_len=%d)", resp.StatusCode, len(respBytes))
 	}
 
 	content, err := parseChatResponse(respBytes)
 	if err != nil {
-		log.Printf("[llm] parse error: %v, body=%s", err, string(respBytes))
+		logging.L().Error("[llm] parse response error",
+			zap.Error(err),
+			zap.Int("body_len", len(respBytes)))
 		return Message{}, err
 	}
-	log.Printf("[llm] response: len=%d", len(content))
+	logging.L().Info("[llm] response", zap.Int("len", len(content)))
 
 	reqJSONStr := string(reqBytes)
 	respJSONStr := string(respBytes)

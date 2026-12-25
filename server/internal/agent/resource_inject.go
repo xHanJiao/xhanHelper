@@ -2,13 +2,15 @@ package agent
 
 import (
 	"context"
-	"log"
 	"slices"
 	"strings"
 
+	"fmt"
+	"go.uber.org/zap"
 	"xhan-helper/internal/agent/ctxflow"
 	"xhan-helper/internal/agent/ctxresource"
 	"xhan-helper/internal/agent/retrieval"
+	"xhan-helper/internal/logging"
 )
 
 // resourceInjectFromPackets 把事件/自由记忆检索结果转成当前 user 小资源区条目：
@@ -85,7 +87,7 @@ func (o *Orchestrator) eventPacketsForInject(ctx context.Context, req *RunReques
 	}
 	pkts, err := o.eventLister.ListForInjection(ctx, req.UserID, req.RawUserMessage, req.PinnedEventIDs)
 	if err != nil {
-		log.Printf("[orch] event list fallback error: %v", err)
+		logging.L().Warn("[orch] event list fallback", zap.Error(err))
 		return nil
 	}
 	return pkts
@@ -180,7 +182,7 @@ func (o *Orchestrator) buildPinnedDeltaEntries(ctx context.Context, req *RunRequ
 	}
 	pkts, err := o.eventResources.PinnedMemories(ctx, req.UserID, req.PinnedEventIDs, 0)
 	if err != nil {
-		log.Printf("[orch] pinned delta: list pinned memories error (conv=%s): %v", req.ConversationID, err)
+		logging.L().Error(fmt.Sprintf("[orch] pinned delta: list pinned memories error (conv=%s)", req.ConversationID), zap.Error(err))
 		return nil
 	}
 	var out []ctxresource.InjectEntry
@@ -225,7 +227,7 @@ func (o *Orchestrator) deliveredMemoryIDs(ctx context.Context, req *RunRequest) 
 				}
 			}
 		} else {
-			log.Printf("[orch] pinned delta: parse checkpoint resource_extra error (conv=%s): %v", req.ConversationID, err)
+			logging.L().Error(fmt.Sprintf("[orch] pinned delta: parse checkpoint resource_extra error (conv=%s)", req.ConversationID), zap.Error(err))
 		}
 	}
 	if o.subMsgRepo == nil {
@@ -233,13 +235,13 @@ func (o *Orchestrator) deliveredMemoryIDs(ctx context.Context, req *RunRequest) 
 	}
 	msgs, err := o.subMsgRepo.ListRenderableExtras(ctx, req.ConversationID)
 	if err != nil {
-		log.Printf("[orch] pinned delta: list message extras error (conv=%s): %v", req.ConversationID, err)
+		logging.L().Error(fmt.Sprintf("[orch] pinned delta: list message extras error (conv=%s)", req.ConversationID), zap.Error(err))
 		return out
 	}
 	for i := range msgs {
 		inj, err := GetResourceInject(&msgs[i])
 		if err != nil {
-			log.Printf("[orch] pinned delta: skip corrupt message extra msg=%s: %v", msgDebugID(&msgs[i]), err)
+			logging.L().Warn(fmt.Sprintf("[orch] pinned delta: skip corrupt message extra msg=%s", msgDebugID(&msgs[i])), zap.Error(err))
 			continue
 		}
 		if inj == nil {
@@ -285,7 +287,7 @@ func (o *Orchestrator) recordResourceInjectMemories(inj *ctxresource.Inject) {
 	}
 	go func() {
 		if err := o.memRepo.BatchUpdateConfirm(context.Background(), ids); err != nil {
-			log.Printf("[orch] record injected memories error: %v", err)
+			logging.L().Error("[orch] record injected memories", zap.Error(err))
 		}
 	}()
 }

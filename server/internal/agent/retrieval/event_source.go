@@ -3,13 +3,13 @@ package retrieval
 import (
 	"context"
 	"fmt"
-	"log"
 	"math"
 	"sort"
 	"strings"
 	"time"
 
 	"xhan-helper/internal/llm"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 )
@@ -422,8 +422,7 @@ func (s *EventSource) build(
 		})
 	}
 
-	log.Printf("[event] inject: user=%s active=%d eligible=%d hit=%d selected=%d",
-		userID, len(active), len(eligible), len(hitIDs), len(packets))
+	logging.S().Infof("[event] inject: user=%s active=%d eligible=%d hit=%d selected=%d", userID, len(active), len(eligible), len(hitIDs), len(packets))
 	return packets, nearMiss, nil
 }
 

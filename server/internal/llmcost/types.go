@@ -2,9 +2,9 @@ package llmcost
 
 import (
 	"context"
-	"log"
 	"sync/atomic"
 
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/monitor"
 )
@@ -206,15 +206,15 @@ func validateScenarioAnchor(s Scenario, anchor string) {
 	meta, ok := scenarioRegistry[s.SubCategory]
 	if !ok {
 		anomalyUnregistered.Add(1)
-		log.Printf("[llmcost] unregistered scenario: sub=%q category=%q anchor=%q", s.SubCategory, s.Category, anchor)
+		logging.S().Infof("[llmcost] unregistered scenario: sub=%q category=%q anchor=%q", s.SubCategory, s.Category, anchor)
 		return
 	}
 	if meta.TurnScoped && anchor == "" {
 		anomalyMissingAnchor.Add(1)
-		log.Printf("[llmcost] turn-scoped scenario missing anchor: sub=%s", s.SubCategory)
+		logging.S().Infof("[llmcost] turn-scoped scenario missing anchor: sub=%s", s.SubCategory)
 	} else if !meta.TurnScoped && anchor != "" {
 		anomalyUnexpectedAnchor.Add(1)
-		log.Printf("[llmcost] non-turn scenario has anchor: sub=%s anchor=%s", s.SubCategory, anchor)
+		logging.S().Infof("[llmcost] non-turn scenario has anchor: sub=%s anchor=%s", s.SubCategory, anchor)
 	}
 }
 

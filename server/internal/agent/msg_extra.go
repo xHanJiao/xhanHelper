@@ -4,12 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"strings"
 
+	"go.uber.org/zap"
 	"xhan-helper/internal/agent/ctxflow"
 	"xhan-helper/internal/agent/ctxresource"
 	"xhan-helper/internal/llm"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 )
 
@@ -66,14 +67,14 @@ func mergeMsgExtra(msg *model.Message, fn func(extra *MsgExtra)) {
 	var extra MsgExtra
 	if msg.Extra != nil && strings.TrimSpace(*msg.Extra) != "" {
 		if err := json.Unmarshal([]byte(*msg.Extra), &extra); err != nil {
-			log.Printf("[msg_extra] unmarshal error for msg %s (refuse overwrite): %v", msgDebugID(msg), err)
+			logging.L().Error(fmt.Sprintf("[msg_extra] unmarshal error for msg %s (refuse overwrite)", msgDebugID(msg)), zap.Error(err))
 			return
 		}
 	}
 	fn(&extra)
 	b, err := json.Marshal(extra)
 	if err != nil {
-		log.Printf("[msg_extra] marshal error for msg %s: %v", msgDebugID(msg), err)
+		logging.L().Error(fmt.Sprintf("[msg_extra] marshal error for msg %s", msgDebugID(msg)), zap.Error(err))
 		return
 	}
 	s := string(b)
@@ -116,7 +117,7 @@ func SetResourceInject(msg *model.Message, inj *ctxresource.Inject) {
 		return
 	}
 	if err := ctxresource.ValidateInject(inj); err != nil {
-		log.Printf("[msg_extra] refuse invalid resource_inject for msg %s: %v", msgDebugID(msg), err)
+		logging.L().Warn(fmt.Sprintf("[msg_extra] refuse invalid resource_inject for msg %s", msgDebugID(msg)), zap.Error(err))
 		return
 	}
 	norm := ctxresource.NormalizeInject(inj)
@@ -168,7 +169,7 @@ func GetNoMerge(msg *model.Message) bool {
 	}
 	extra, err := ReadMsgExtra(msg)
 	if err != nil {
-		log.Printf("[msg_extra] read no_merge error: %v", err)
+		logging.L().Error("[msg_extra] read no_merge", zap.Error(err))
 		return false
 	}
 	return extra.NoMerge

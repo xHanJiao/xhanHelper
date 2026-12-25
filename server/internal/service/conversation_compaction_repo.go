@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 )
 
@@ -160,8 +160,7 @@ func (r *ConversationCompactionRepo) LatestValid(ctx context.Context, convID str
 		comp := &comps[i]
 		throughRow := throughByID[comp.ThroughMsgID]
 		if throughRow == nil {
-			log.Printf("[compaction] compaction %s through message %s missing, skip (conv=%s)",
-				comp.ID, comp.ThroughMsgID, convID)
+			logging.S().Warnf("[compaction] compaction %s through message %s missing, skip (conv=%s)", comp.ID, comp.ThroughMsgID, convID)
 			continue
 		}
 		return comp, throughRow, nil

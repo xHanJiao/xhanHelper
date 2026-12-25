@@ -4,14 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"strings"
 	"time"
 
+	"go.uber.org/zap"
 	"xhan-helper/internal/agent/ctxflow"
 	"xhan-helper/internal/agent/ctxresource"
 	"xhan-helper/internal/idgen"
 	"xhan-helper/internal/llm"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 )
 
@@ -108,14 +109,14 @@ func (o *Orchestrator) saveAssistantMsgWithFlags(ctx context.Context, convID, us
 	if len(msg.ToolCalls) > 0 {
 		b, err := json.Marshal(msg.ToolCalls)
 		if err != nil {
-			log.Printf("[orch] marshal tool_calls error: %v", err)
+			logging.L().Error("[orch] marshal tool_calls", zap.Error(err))
 		} else {
 			s := string(b)
 			modelMsg.ToolCallsJSON = &s
 		}
 	}
 	if err := o.msgRepo.Create(ctx, modelMsg); err != nil {
-		log.Printf("[orch] save assistant msg error: %v", err)
+		logging.L().Error("[orch] save assistant msg", zap.Error(err))
 		return ""
 	}
 	// 消息落库成功后才异步刷 request_json（避免对不存在的行做无效 UPDATE）
@@ -183,7 +184,7 @@ func artifactRefsFromResults(results []toolExecResult) []model.ArtifactRef {
 			Summary    string `json:"summary"`
 		}
 		if err := json.Unmarshal(r.result.Data, &d); err != nil {
-			log.Printf("[orch] parse artifact ref: %v", err)
+			logging.L().Warn("[orch] parse artifact ref", zap.Error(err))
 			continue
 		}
 		if d.ArtifactID == "" {
@@ -243,7 +244,7 @@ func imageCardsFromResults(results []toolExecResult) []model.ImageCard {
 			ImageCards []model.ImageCard `json:"image_cards"`
 		}
 		if err := json.Unmarshal(r.result.Data, &d); err != nil {
-			log.Printf("[orch] parse image cards: %v", err)
+			logging.L().Warn("[orch] parse image cards", zap.Error(err))
 			continue
 		}
 		for _, c := range d.ImageCards {
@@ -316,10 +317,10 @@ func (o *Orchestrator) saveToolMsgWithInject(ctx context.Context, convID, userID
 		SetResourceInject(msg, inject)
 	}
 	if err := o.msgRepo.Create(ctx, msg); err != nil {
-		log.Printf("[orch] save tool msg error: %v", err)
+		logging.L().Error("[orch] save tool msg", zap.Error(err))
 		return
 	}
-	log.Printf("[orch] saved tool message: id=%s tool_call_id=%s", msgID, toolCallID)
+	logging.S().Infof("[orch] saved tool message: id=%s tool_call_id=%s", msgID, toolCallID)
 }
 
 func (o *Orchestrator) saveUserMsgEmbedding(userMsgID string, vec []float64, userID, convID string) {
@@ -343,7 +344,7 @@ func (o *Orchestrator) saveUserMsgEmbedding(userMsgID string, vec []float64, use
 		Embedding:  &embStr,
 	})
 	if err != nil {
-		log.Printf("[orch] save message embedding error: %v", err)
+		logging.L().Error("[orch] save message embedding", zap.Error(err))
 	}
 }
 
@@ -375,7 +376,7 @@ func (o *Orchestrator) emitDone(events chan<- *llm.StreamEvent, convID, assistan
 		if b, err := json.Marshal(artifacts); err == nil {
 			parts = append(parts, `"artifacts":`+string(b))
 		} else {
-			log.Printf("[orch] marshal done artifacts: %v", err)
+			logging.L().Warn("[orch] marshal done artifacts", zap.Error(err))
 		}
 	}
 	// 本轮生成的图片卡（权威列表）：流一结束就能渲染，不用再拉一次消息列表。
@@ -383,14 +384,14 @@ func (o *Orchestrator) emitDone(events chan<- *llm.StreamEvent, convID, assistan
 		if b, err := json.Marshal(images); err == nil {
 			parts = append(parts, `"image_cards":`+string(b))
 		} else {
-			log.Printf("[orch] marshal done image_cards: %v", err)
+			logging.L().Warn("[orch] marshal done image_cards", zap.Error(err))
 		}
 	}
 	if errStr != "" {
 		// 错误文案可能带引号/换行，手拼 JSON 会产出非法载荷，前端 JSON.parse 失败就丢掉整个 done
 		b, err := json.Marshal(errStr)
 		if err != nil {
-			log.Printf("[orch] marshal done error: %v", err)
+			logging.L().Error("[orch] marshal done", zap.Error(err))
 		} else {
 			parts = append(parts, `"error":`+string(b))
 		}

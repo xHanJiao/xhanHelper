@@ -2,10 +2,12 @@ package service
 
 import (
 	"context"
-	"log"
 
 	"gorm.io/gorm"
 
+	"fmt"
+	"go.uber.org/zap"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 )
 
@@ -76,9 +78,9 @@ func (r *EmbeddingChunkRepo) DeleteByParents(ctx context.Context, parentType str
 func (r *EmbeddingChunkRepo) DeleteAllByType(ctx context.Context, parentType string) (int64, error) {
 	result := r.db.WithContext(ctx).Where("parent_type = ?", parentType).Delete(&model.EmbeddingChunk{})
 	if result.Error != nil {
-		log.Printf("[chunk] DeleteAllByType %s error: %v", parentType, result.Error)
+		logging.L().Error(fmt.Sprintf("[chunk] DeleteAllByType %s", parentType), zap.Error(result.Error))
 		return 0, result.Error
 	}
-	log.Printf("[chunk] deleted %d chunks for type=%s", result.RowsAffected, parentType)
+	logging.S().Infof("[chunk] deleted %d chunks for type=%s", result.RowsAffected, parentType)
 	return result.RowsAffected, nil
 }

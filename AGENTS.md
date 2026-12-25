@@ -31,6 +31,7 @@ xhanHelper/
 │       ├── service/     # DB Repo 层（每个模型一个 *_repo.go）
 │       ├── controller/  # Gin handler + 路由（router.go 为主，另有 admin_extra/cost/llm_io/subagent 分组注册器）
 │       ├── middleware/   # Bearer + HttpOnly Cookie 认证 + 请求日志
+│       ├── logging/     # zap 默认 logger（L()/S()/Init，LOG_LEVEL）+ GORM logger 适配 + logtest 捕获助手
 │       ├── agent/       # 核心：orchestrator、两套 ReAct 循环、后台 worker、检索源、prompt 构建
 │       │   ├── pipeline/       # 预处理管线（短输入检测）
 │       │   ├── promptbuilder/  # System Prompt 分层构建
@@ -192,7 +193,7 @@ post_chat 记忆抽取已于 2026-12-05 删除；记忆只由主循环 inline `r
   - `~/Library/Application Support/xhanHelper/xhan_helper.db` = **prod 库**（`APP_ENV=local`，由 app 启动）。**这是真实数据，绝对禁止在里面测试、写脏数据、跑清洗/迁移等破坏性操作。**
   - `~/Library/Application Support/xhanHelper-dev/xhan_helper.db` = **dev 沙盒库**（`APP_ENV=local.dev`，端口 18924）。**local.dev 沙盒已于 2026-11-27 停维护**；测试统一走 `make dev` 的 dev MySQL。
   - 判据：**路径里带 `-dev` 的才是 dev**。不确定时先 `sqlite3 -readonly <db> "SELECT count(*) FROM user_memories"` 只读确认，绝不写 prod。
-- 敏感变量：`LLM_API_KEY`、`EMBEDDING_API_KEY`、`IMAGE_GEN_API_KEY`、`XHAN_HELPER_DB_PASSWORD`、`ALLOWED_USER`、`XHAN_HELPER_ADMIN`、`DOUBAO_VOICE_API_KEY`、`LLM_BG_API_KEY`、`XHAN_LOCAL_TOKEN`。本地放 `server/.env`（已 gitignore，`make dev` 会加载）
+- 敏感变量：`LLM_API_KEY`、`EMBEDDING_API_KEY`、`IMAGE_GEN_API_KEY`、`XHAN_HELPER_DB_PASSWORD`、`ALLOWED_USER`、`XHAN_HELPER_ADMIN`、`DOUBAO_VOICE_API_KEY`、`LLM_BG_API_KEY`、`XHAN_LOCAL_TOKEN`。本地放 `server/.env`（已 gitignore，`make dev` 会加载）；`LOG_LEVEL`（`debug|info|warn|error`，默认 `info`，非敏感）控制服务端日志级别，非法值启动失败
 - Mac 客户端 MCP：本机配置/缓存位于 `~/Library/Application Support/<ToolsDataRoot>/mcp/`（`servers.json` 0600、目录 0700、含用户 env 明文；不进日志）；本地备份归档跳过数据根下 `mcp/`，恢复时保留当前 `mcp/`。MCP 子进程只继承最小宿主环境白名单 + 用户显式 env；登出/401/App 退出调 `MCPManager.shared.shutdown()` 停全部进程（SIGTERM→SIGKILL 进程组/后代）。
 - 顶层 key：`server`（端口/注册开关/后台任务总开关/admin_users/本地单用户 `local_*`）、`db`、`llm`（含 `verification`/`debug_json`）、`llm_bg`、`embedding`、`image_gen`（生图开关/额度）、`snowflake`、`chat`（窗口/摘要/tool_excludes/image_replay）、`archive`、`tool_projection`（工具结果投影阈值）、`raw_contents`（原文快照清理）、`compaction`（会话压缩阈值/保留尾段/输出上限）、`vector`、`storage`、`backup`、`web_tools`、`subagent`（含 worker 轮次/超时/上限/压缩阈值/思考档位）、`retrieval`（含 `resource_zone` 预算与配额）、`event_assembly`、`voice`、`artifact`（灵阅 Profile v1 内联 JS 全局开关 `allow_scripts`）、`global_default_role`
 - 后台任务总开关 `server.disable_background_tasks`，关闭后不启 `CronRunner`、不跑 profile 迁移、`onChatEnd` 短路
@@ -417,14 +418,16 @@ python3 scripts/dev-stats.py --selftest                      # 解析器自检
 
 - **严禁静默吞错误**：任何返回 `error` 的调用都必须处理，判定标准是「该 error 是否影响当前操作的契约（返回/产物是否正确）」
   - **影响流程** → 向上抛出：`fmt.Errorf("context: %w", err)` 逐层加语境、保留错误链，直到最顶层调用方记录一次并返回给调用方
-  - **不影响流程（可降级）** → 就地 `log.Printf` 说明原因后继续，让"继续"是有意为之
+  - **不影响流程（可降级）** → 就地 `logging.L().Warn/Info`（或 `logging.S()`）说明原因后继续，让"继续"是有意为之
   - **「静默吞」的判定（一律禁止）**：`_ = f()` / 不接收返回值；忽略 `json.Unmarshal`、`Decode` 等解析错误；`err != nil` 却照样用零值/半解状态继续；`if err != nil { return nil }` 抹掉原因；`recover()` 后不记录；明知失败却当没发生
   - 核心一句：**没有"允许忽略"的错误，只有"已记录的有意降级"**
 - **所有 error 必须打日志**，严禁 500 或其他错误状态下不记录原因
 - **一个 error 只打一次日志**，禁止同一 error 在多层重复打印
-- 不打断流程的 error（可降级继续）：就地 `log.Printf` 后继续执行
-- 需向上抛出的 error：`fmt.Errorf("context: %w", err)` 附加信息后返回，在调用链最顶层 `log.Printf` 一次
-- 所有 `view.JSONError(c, 500, ...)` 前必须有 `log.Printf` 记录原始 error
+- 不打断流程的 error（可降级继续）：就地 `logging.L().Warn/Info`（或 `logging.S()`）后继续执行
+- 需向上抛出的 error：`fmt.Errorf("context: %w", err)` 附加信息后返回，在调用链最顶层 `logging.L().Error(...)` 一次
+- 所有 `view.JSONError(c, 500, ...)` 前必须有日志记录原始 error
+- **服务端日志统一走 `uber-go/zap`**（`internal/logging` 的 `L()/S()`，入口调 `logging.Init()`；Console 无色格式保留 `[模块]` 前缀，Error 及以上带栈）；`internal`/`cmd` 全部 `.go`（含测试）禁止 import 标准库 `log`（守卫 `internal/logging/log_guard_test.go`）；测试捕获用 `internal/logging/logtest`（`Capture`/`New`/`NewWithBuffer`）；GORM 日志走 `logging.GormLogger`（SQL 只留 `?` 占位符、跳过 `ErrRecordNotFound`）
+- **日志不得写入凭据或正文全文**：token/密码/API Key、用户输入、模型输出、文档/记忆正文只记计数或长度；`RequestLogger` 对 `/s/<token>`、`/s/messages/<token>`、`/api/share/*` 路径打码并清空 query，`/api/admin/users` 请求体记 `<redacted:auth>`
 
 ## AGENTS.md 的维护（release 收口）
 

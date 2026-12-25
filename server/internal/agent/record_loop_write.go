@@ -3,8 +3,8 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
-	"log"
 
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/tool"
 )
@@ -21,7 +21,7 @@ func (s *recordLoopState) filterWrittenFacts(facts []string) []string {
 	}
 	kept, dropped := verifyVerbatimFacts(facts, s.candFacts)
 	if dropped > 0 {
-		log.Printf("[record_loop] %s facts 写入校验：丢弃 %d 条非候选原话片段", s.source, dropped)
+		logging.S().Warnf("[record_loop] %s facts 写入校验：丢弃 %d 条非候选原话片段", s.source, dropped)
 	}
 	return kept
 }
@@ -75,7 +75,7 @@ func (s *recordLoopState) updateMemory(ec *tool.ExecuteContext, args json.RawMes
 	}
 	if old == nil {
 		// 被并发删除：不算失败，记日志即可。
-		log.Printf("[record_loop] update target %.8s not found, skip", a.TargetID)
+		logging.S().Warnf("[record_loop] update target %.8s not found, skip", a.TargetID)
 		return &tool.Result{Success: false, Error: "目标记忆不存在"}
 	}
 	// facts 整体覆盖：不再是「与旧值去重合并」——旧做法只按精确字符串去重，

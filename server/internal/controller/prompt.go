@@ -1,12 +1,13 @@
 package controller
 
 import (
-	"log"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	"go.uber.org/zap"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 	"xhan-helper/internal/view"
@@ -29,7 +30,7 @@ func (h *PromptHandler) ListPrompts(c *gin.Context) {
 	offset, _ := strconv.Atoi(c.DefaultQuery("offset", "0"))
 	list, total, err := h.promptRepo.ListByUser(c.Request.Context(), userID, c.Query("type"), c.Query("status"), limit, offset)
 	if err != nil {
-		log.Printf("[prompt] List error: %v", err)
+		logging.L().Error("[prompt] List", zap.Error(err))
 		view.JSONError(c, 500, "query prompts failed")
 		return
 	}
@@ -65,7 +66,7 @@ func (h *PromptHandler) CreatePrompt(c *gin.Context) {
 		Status:       "active",
 	}
 	if err := h.promptRepo.Create(c.Request.Context(), p); err != nil {
-		log.Printf("[prompt] Create error: %v", err)
+		logging.L().Error("[prompt] Create", zap.Error(err))
 		view.JSONError(c, 500, "create prompt failed")
 		return
 	}
@@ -79,7 +80,7 @@ func (h *PromptHandler) RollbackPrompt(c *gin.Context) {
 
 	existing, _, err := h.promptRepo.ListByUser(c.Request.Context(), userID, "", "", 1000, 0)
 	if err != nil {
-		log.Printf("[prompt] Rollback List error: %v", err)
+		logging.L().Error("[prompt] Rollback List", zap.Error(err))
 		view.JSONError(c, 500, "query failed")
 		return
 	}
@@ -96,7 +97,7 @@ func (h *PromptHandler) RollbackPrompt(c *gin.Context) {
 	}
 
 	if err := h.promptRepo.Rollback(c.Request.Context(), id, userID, target.PromptType); err != nil {
-		log.Printf("[prompt] Rollback error: %v", err)
+		logging.L().Error("[prompt] Rollback", zap.Error(err))
 		view.JSONError(c, 500, "rollback failed")
 		return
 	}
@@ -107,7 +108,7 @@ func (h *PromptHandler) RollbackPrompt(c *gin.Context) {
 func (h *PromptHandler) DeletePrompt(c *gin.Context) {
 	userID := c.GetString("user_id")
 	if err := h.promptRepo.Delete(c.Request.Context(), c.Param("id"), userID); err != nil {
-		log.Printf("[prompt] Delete error: %v", err)
+		logging.L().Error("[prompt] Delete", zap.Error(err))
 		view.JSONError(c, 500, "delete failed")
 		return
 	}

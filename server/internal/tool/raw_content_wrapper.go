@@ -3,9 +3,11 @@ package tool
 import (
 	"context"
 	"encoding/json"
-	"log"
 	"unicode/utf8"
 
+	"fmt"
+	"go.uber.org/zap"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 )
 
@@ -69,7 +71,7 @@ func (w *RawContentWrapper) Execute(ec *ExecuteContext, funcName string, args js
 	raw, need, err := rule.Extract(res.Data)
 	if err != nil {
 		// 提取失败说明规则与工具返回不匹配：fail closed，绝不把可能超限的原文直接交给 LLM。
-		log.Printf("[tool] %s.%s raw extract failed: %v", w.Name(), funcName, err)
+		logging.L().Error(fmt.Sprintf("[tool] %s.%s raw extract failed", w.Name(), funcName), zap.Error(err))
 		return &Result{Success: false, Error: "结果过大且解析失败（服务端错误，已记录日志）；请稍后重试"}
 	}
 	if !need {
@@ -85,12 +87,12 @@ func (w *RawContentWrapper) Execute(ec *ExecuteContext, funcName string, args js
 	}
 	rawID, err := w.store.Store(ec.Ctx, ec.UserID, mime, raw, model.RawContentRefConversation, ec.ConvID, rule.Untrusted)
 	if err != nil {
-		log.Printf("[tool] %s.%s raw store failed (user=%s conv=%s): %v", w.Name(), funcName, ec.UserID, ec.ConvID, err)
+		logging.L().Error(fmt.Sprintf("[tool] %s.%s raw store failed (user=%s conv=%s)", w.Name(), funcName, ec.UserID, ec.ConvID), zap.Error(err))
 		return &Result{Success: false, Error: "结果过大且完整原文保存失败（服务端错误，已记录日志）；请稍后重试"}
 	}
 	projected, err := rule.Project(res.Data, rawID, totalChars)
 	if err != nil {
-		log.Printf("[tool] %s.%s raw project failed (raw_id=%s): %v", w.Name(), funcName, rawID, err)
+		logging.L().Error(fmt.Sprintf("[tool] %s.%s raw project failed (raw_id=%s)", w.Name(), funcName, rawID), zap.Error(err))
 		return &Result{Success: false, Error: "结果投影失败（服务端错误，已记录日志）；请稍后重试"}
 	}
 	res.Data = projected

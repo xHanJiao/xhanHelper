@@ -4,18 +4,18 @@ import (
 	"bytes"
 	"fmt"
 	"io"
-	"log"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
 )
 
 // logBodyLimit — 请求体记入日志的字节上限
 const logBodyLimit = 2000
 
 // RequestLogger — HTTP/SSE 请求日志中间件
-func RequestLogger(toolLogger *log.Logger) gin.HandlerFunc {
+func RequestLogger(toolLogger *zap.Logger) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		start := time.Now()
 		meta := MetaFrom(c)
@@ -31,12 +31,19 @@ func RequestLogger(toolLogger *log.Logger) gin.HandlerFunc {
 		client := metaLogClient(meta)
 
 		safePath, safeQuery := sanitizeLogRequest(c.Request.URL.Path, c.Request.URL.RawQuery)
+		fields := []zap.Field{
+			zap.String("rid", requestID),
+			zap.String("api", api),
+			zap.String("client", client),
+			zap.Int("status", status),
+			zap.Int64("duration_ms", duration),
+		}
 		if strings.Contains(c.Writer.Header().Get("Content-Type"), "text/event-stream") {
-			toolLogger.Printf("[sse] %s %s rid=%s api=%s client=%s status=%d duration=%dms body=%s",
-				c.Request.Method, safePath, requestID, api, client, status, duration, reqBody)
+			fields = append(fields, zap.String("body", reqBody))
+			toolLogger.Info(fmt.Sprintf("[sse] %s %s", c.Request.Method, safePath), fields...)
 		} else {
-			toolLogger.Printf("[http] %s %s rid=%s api=%s client=%s status=%d duration=%dms query=%q body=%s",
-				c.Request.Method, safePath, requestID, api, client, status, duration, safeQuery, reqBody)
+			fields = append(fields, zap.String("query", safeQuery), zap.String("body", reqBody))
+			toolLogger.Info(fmt.Sprintf("[http] %s %s", c.Request.Method, safePath), fields...)
 		}
 	}
 }
@@ -46,6 +53,7 @@ var redactedBodyPaths = map[string]bool{
 	"/api/auth/login":           true,
 	"/api/auth/register":        true,
 	"/api/auth/change-password": true,
+	"/api/admin/users":          true,
 }
 
 // lengthOnlyBodyPaths — 对话正文可能包含隐私内容，只记长度，不记内容。
@@ -100,7 +108,16 @@ func isTextualContentType(ct string) bool {
 //   - /api/share/*：路径里的 token 段打码，不记 query
 //   - 其它路径原样
 func sanitizeLogRequest(path, rawQuery string) (string, string) {
-	if path == "/a" || strings.HasPrefix(path, "/a/") || path == "/s" || strings.HasPrefix(path, "/s/") {
+	if path == "/s" {
+		return path, ""
+	}
+	if strings.HasPrefix(path, "/s/") {
+		if strings.HasPrefix(path, "/s/messages/") {
+			return "/s/messages/<redacted>", ""
+		}
+		return "/s/<redacted>", ""
+	}
+	if path == "/a" || strings.HasPrefix(path, "/a/") {
 		return path, ""
 	}
 	if strings.HasPrefix(path, "/api/share/") {

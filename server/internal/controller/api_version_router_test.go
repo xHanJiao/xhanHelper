@@ -1,8 +1,6 @@
 package controller
 
 import (
-	"bytes"
-	"log"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,6 +8,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"xhan-helper/internal/logging/logtest"
 	"xhan-helper/internal/middleware"
 )
 
@@ -99,14 +98,11 @@ func TestExemptImageReadReachesAuth(t *testing.T) {
 }
 
 func TestRouterMetaOrderingWithRequestLogger(t *testing.T) {
-	origLog := log.Writer()
-	var gateLog bytes.Buffer
-	log.SetOutput(&gateLog)
-	defer log.SetOutput(origLog)
+	gateLog := logtest.Capture(t)
 
-	var reqLog bytes.Buffer
+	reqLog := &logtest.Buffer{}
 	cfg := routeTestConfig()
-	cfg.ExtraMiddleware = []gin.HandlerFunc{middleware.RequestLogger(log.New(&reqLog, "", 0))}
+	cfg.ExtraMiddleware = []gin.HandlerFunc{middleware.RequestLogger(logtest.New(t, reqLog))}
 	r := NewRouter(cfg)
 
 	// 1) 正常请求：响应 X-Request-ID 与日志 rid 一致，且带 api/client 字段
@@ -120,8 +116,9 @@ func TestRouterMetaOrderingWithRequestLogger(t *testing.T) {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 	}
 	rid := w.Header().Get("X-Request-ID")
-	if rid == "" || !strings.Contains(reqLog.String(), "rid="+rid) ||
-		!strings.Contains(reqLog.String(), "api=1 client=web/x") {
+	if rid == "" || !strings.Contains(reqLog.String(), `"rid": "`+rid+`"`) ||
+		!strings.Contains(reqLog.String(), `"api": "1"`) ||
+		!strings.Contains(reqLog.String(), `"client": "web/x"`) {
 		t.Fatalf("请求日志缺 rid/api/client: rid=%q log=%q", rid, reqLog.String())
 	}
 
@@ -138,8 +135,8 @@ func TestRouterMetaOrderingWithRequestLogger(t *testing.T) {
 	rid = w.Header().Get("X-Request-ID")
 	if rid == "" ||
 		!strings.Contains(gateLog.String(), "[api-version] reject POST /api/chat rid="+rid+" api=! status=400") ||
-		!strings.Contains(reqLog.String(), "rid="+rid) ||
-		!strings.Contains(reqLog.String(), "status=400") {
+		!strings.Contains(reqLog.String(), `"rid": "`+rid+`"`) ||
+		!strings.Contains(reqLog.String(), `"status": 400`) {
 		t.Fatalf("400 rid 不一致: rid=%q gate=%q req=%q", rid, gateLog.String(), reqLog.String())
 	}
 
@@ -150,7 +147,7 @@ func TestRouterMetaOrderingWithRequestLogger(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("health status=%d", w.Code)
 	}
-	if !strings.Contains(reqLog.String(), "api=?") || !strings.Contains(reqLog.String(), "client=-") {
+	if !strings.Contains(reqLog.String(), `"api": "?"`) || !strings.Contains(reqLog.String(), `"client": "-"`) {
 		t.Fatalf("缺头日志不符: %q", reqLog.String())
 	}
 }

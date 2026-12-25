@@ -5,12 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"strings"
 	"time"
 
 	"gorm.io/gorm"
 
+	"go.uber.org/zap"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/util"
 )
@@ -139,7 +140,7 @@ func (r *MessageRepo) ClearExtraDebugRange(ctx context.Context, after, before ti
 			}
 			var fields map[string]json.RawMessage
 			if err := json.Unmarshal([]byte(*row.Extra), &fields); err != nil {
-				log.Printf("[extra_retention] msg %s extra unmarshal error: %v", row.ID, err)
+				logging.L().Error(fmt.Sprintf("[extra_retention] msg %s extra unmarshal", row.ID), zap.Error(err))
 				continue
 			}
 			changed := false
@@ -154,7 +155,7 @@ func (r *MessageRepo) ClearExtraDebugRange(ctx context.Context, after, before ti
 			}
 			b, err := json.Marshal(fields)
 			if err != nil {
-				log.Printf("[extra_retention] msg %s extra marshal error: %v", row.ID, err)
+				logging.L().Error(fmt.Sprintf("[extra_retention] msg %s extra marshal", row.ID), zap.Error(err))
 				continue
 			}
 			s := string(b)
@@ -924,7 +925,7 @@ func EncodeMessageCursor(t time.Time, id string) string {
 	b, err := json.Marshal(messageCursorJSON{T: t.Format(time.RFC3339Nano), ID: id})
 	if err != nil {
 		// 只含 string 字段，Marshal 不会失败；仍显式处理避免静默吞错。
-		log.Printf("[message_repo] encode message cursor error: %v", err)
+		logging.L().Error("[message_repo] encode message cursor", zap.Error(err))
 		return ""
 	}
 	return string(b)

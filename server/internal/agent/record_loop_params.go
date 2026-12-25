@@ -3,10 +3,11 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
-	"log"
 	"math"
 	"strings"
 
+	"go.uber.org/zap"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/util"
 )
 
@@ -122,7 +123,7 @@ func factsPtr(facts []string) *string {
 	}
 	b, err := json.Marshal(facts)
 	if err != nil {
-		log.Printf("[record_loop] marshal facts error: %v", err)
+		logging.L().Error("[record_loop] marshal facts", zap.Error(err))
 		return nil
 	}
 	s := string(b)

@@ -6,13 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go.uber.org/zap"
 	"io"
-	"log"
 	"net"
 	"net/http"
 	"regexp"
 	"strings"
 	"time"
+	"xhan-helper/internal/logging"
 )
 
 // ---------- HTTP ----------
@@ -24,7 +25,7 @@ var webRequestIDRe = regexp.MustCompile(`\s*\(request_id:\s*([0-9a-zA-Z-]+)\)`)
 func (t *WebTool) post(ctx context.Context, path string, payload interface{}) ([]byte, error) {
 	body, err := json.Marshal(payload)
 	if err != nil {
-		log.Printf("[web] 请求序列化失败: %v", err)
+		logging.L().Error("[web] 请求序列化失败", zap.Error(err))
 		return nil, &webUpstreamError{Stage: "local", Reason: "bad_request", Message: err.Error()}
 	}
 
@@ -38,14 +39,14 @@ func (t *WebTool) post(ctx context.Context, path string, payload interface{}) ([
 		status, data, err = t.doOnce(ctx, path, body)
 	}
 	if err != nil {
-		log.Printf("[web] %s 请求失败: %v", path, err)
+		logging.L().Error(fmt.Sprintf("[web] %s 请求失败", path), zap.Error(err))
 		return nil, wrapWebNetworkError(err)
 	}
 	if status == http.StatusOK {
 		return data, nil
 	}
 
-	log.Printf("[web] %s HTTP %d: %s", path, status, strings.TrimSpace(string(data)))
+	logging.L().Warn("[web] 上游返回非 200", zap.String("path", path), zap.Int("status", status), zap.Int("body_len", len(data)))
 	ue := &webUpstreamError{Stage: "api", Status: status, Reason: webReasonForStatus(status)}
 	var e struct {
 		Error struct {

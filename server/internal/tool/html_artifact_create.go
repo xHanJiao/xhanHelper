@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -13,6 +12,8 @@ import (
 
 	"github.com/google/uuid"
 
+	"go.uber.org/zap"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/util/htmlpolicy"
 )
@@ -48,7 +49,7 @@ func (t *HTMLArtifactTool) create(ec *ExecuteContext, args json.RawMessage) *Res
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return &Result{Success: false, Error: fmt.Sprintf("要改的页面 %s 不存在（可能已被删除）；如果要做新的一页，就别传 artifact_id", req.ArtifactID)}
 			}
-			log.Printf("[html] get meta id=%s user=%s: %v", req.ArtifactID, ec.UserID, err)
+			logging.L().Error(fmt.Sprintf("[html] get meta id=%s user=%s", req.ArtifactID, ec.UserID), zap.Error(err))
 			return &Result{Success: false, Error: fmt.Sprintf("查页面失败: %v", err)}
 		}
 		if req.Title == "" {

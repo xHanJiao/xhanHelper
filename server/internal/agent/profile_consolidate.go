@@ -4,17 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"go.uber.org/zap"
 	"xhan-helper/internal/config"
 	"xhan-helper/internal/idgen"
 	"xhan-helper/internal/llm"
 	"xhan-helper/internal/llmcost"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/profilefield"
 	"xhan-helper/internal/service"
@@ -118,21 +119,20 @@ func NewProfileConsolidator(cfg *ProfileConsolidatorConfig) *ProfileConsolidator
 func (c *ProfileConsolidator) Run(ctx context.Context) {
 	users, err := c.userRepo.ListAll(ctx)
 	if err != nil {
-		log.Printf("[profile-rewrite] list users error: %v", err)
+		logging.L().Error("[profile-rewrite] list users", zap.Error(err))
 		return
 	}
 	for _, u := range users {
 		res, err := c.Rewrite(ctx, u.ID, RewriteOptions{})
 		if err != nil {
-			log.Printf("[profile-rewrite] user=%s failed: %v", shortID(u.ID), err)
+			logging.L().Error(fmt.Sprintf("[profile-rewrite] user=%s failed", shortID(u.ID)), zap.Error(err))
 			continue
 		}
 		if res.Skipped != "" {
-			log.Printf("[profile-rewrite] user=%s skipped: %s", shortID(u.ID), res.Skipped)
+			logging.S().Warnf("[profile-rewrite] user=%s skipped: %s", shortID(u.ID), res.Skipped)
 			continue
 		}
-		log.Printf("[profile-rewrite] user=%s done: fields=%d changed=%d facts=%d events=%d sessions=%d backup=%s",
-			shortID(u.ID), res.AppliedFields, res.ChangedFields, res.FactCount, res.EventCount, res.SessionCount, res.BackupPath)
+		logging.S().Infof("[profile-rewrite] user=%s done: fields=%d changed=%d facts=%d events=%d sessions=%d backup=%s", shortID(u.ID), res.AppliedFields, res.ChangedFields, res.FactCount, res.EventCount, res.SessionCount, res.BackupPath)
 	}
 }
 
@@ -238,14 +238,14 @@ func (c *ProfileConsolidator) Rewrite(ctx context.Context, userID string, opts R
 		return res, fmt.Errorf("profile rewrite: mark batch source: %w", err)
 	}
 	if n, err := c.factRepo.CleanupOutdated(ctx, userID, cleanOutdatedKeepBatches); err != nil {
-		log.Printf("[profile-rewrite] cleanup outdated error: %v", err)
+		logging.L().Error("[profile-rewrite] cleanup outdated", zap.Error(err))
 	} else if n > 0 {
-		log.Printf("[profile-rewrite] cleaned %d outdated facts", n)
+		logging.S().Infof("[profile-rewrite] cleaned %d outdated facts", n)
 	}
 
 	after, err := c.factRepo.ListAllByUser(ctx, userID)
 	if err != nil {
-		log.Printf("[profile-rewrite] recount facts error: %v（last_fact_count 按重写前记录）", err)
+		logging.L().Error("[profile-rewrite] recount facts （last_fact_count 按重写前记录）", zap.Error(err))
 		res.FactCount = countActiveFacts(all)
 	} else {
 		res.FactCount = countActiveFacts(after)
@@ -327,11 +327,11 @@ func (c *ProfileConsolidator) callLLM(ctx context.Context, userID string, facts 
 	}
 	rebuilt, err := parseExtractedFacts(resp.Content)
 	if err != nil {
-		return nil, fmt.Errorf("profile rewrite: parse output: %w (raw=%s)", err, truncateRunes(resp.Content, 200))
+		return nil, fmt.Errorf("profile rewrite: parse output (content_chars=%d): %w", len([]rune(resp.Content)), err)
 	}
 	if len(rebuilt) == 0 {
 		// 压缩输出的契约是「所有字段都出现」；空对象等于模型没干活，按失败处理而不是静默当无事发生。
-		return nil, fmt.Errorf("profile rewrite: LLM 输出没有可解析字段（raw=%s）", truncateRunes(resp.Content, 200))
+		return nil, fmt.Errorf("profile rewrite: LLM 输出没有可解析字段（content_chars=%d）", len([]rune(resp.Content)))
 	}
 	return rebuilt, nil
 }
@@ -367,7 +367,7 @@ func (c *ProfileConsolidator) recordError(ctx context.Context, userID string, pr
 
 func (c *ProfileConsolidator) saveState(ctx context.Context, s *model.ProfileRewriteState) {
 	if err := c.stateRepo.Save(ctx, s); err != nil {
-		log.Printf("[profile-rewrite] save state (user=%s, status=%s) error: %v", shortID(s.UserID), s.LastStatus, err)
+		logging.L().Error(fmt.Sprintf("[profile-rewrite] save state (user=%s, status=%s)", shortID(s.UserID), s.LastStatus), zap.Error(err))
 	}
 }
 
@@ -394,7 +394,7 @@ func (c *ProfileConsolidator) writeBackup(userID string, facts []model.UserProfi
 	}
 	abs, err := filepath.Abs(path)
 	if err != nil {
-		log.Printf("[profile-rewrite] resolve backup path: %v（按相对路径继续）", err)
+		logging.L().Warn("[profile-rewrite] resolve backup path: （按相对路径继续）", zap.Error(err))
 		return path, nil
 	}
 	return abs, nil
@@ -443,8 +443,7 @@ func factInputsFromValues(values []string, def *profilefield.ProfileFieldDef) []
 			continue
 		}
 		if utf8.RuneCountInString(v) > def.MaxLen {
-			log.Printf("[profile-rewrite] fact too long (field=%s, %d>%d), truncate: %s",
-				def.Field, utf8.RuneCountInString(v), def.MaxLen, truncateRunes(v, 60))
+			logging.S().Infof("[profile-rewrite] fact too long (field=%s, %d>%d), truncate", def.Field, utf8.RuneCountInString(v), def.MaxLen)
 			v = truncateRunes(v, def.MaxLen)
 		}
 		inputs = append(inputs, service.FactInput{Value: v, UserStated: true})

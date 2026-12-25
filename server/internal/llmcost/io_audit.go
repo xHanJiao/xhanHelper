@@ -3,11 +3,12 @@ package llmcost
 import (
 	"context"
 	"encoding/json"
-	"log"
 	"time"
 
+	"go.uber.org/zap"
 	"xhan-helper/internal/idgen"
 	"xhan-helper/internal/llm"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 )
@@ -94,7 +95,7 @@ func (w *IOAuditWrapper) ChatSync(ctx context.Context, req *llm.ChatRequest) (ll
 	}
 	messagesJSON, mErr := json.Marshal(req.Messages)
 	if mErr != nil {
-		log.Printf("[llm_audit] marshal messages error: %v", mErr)
+		logging.L().Error("[llm_audit] marshal messages", zap.Error(mErr))
 		messagesJSON = nil
 	}
 	audit := IOAudit{
@@ -142,6 +143,6 @@ func (w *IOAuditWrapper) persist(audit IOAudit) {
 		ErrorMsg:         audit.ErrorMsg,
 	}
 	if err := w.repo.Create(context.Background(), row); err != nil {
-		log.Printf("[llm_audit] insert error: %v", err)
+		logging.L().Error("[llm_audit] insert", zap.Error(err))
 	}
 }

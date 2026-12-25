@@ -2,9 +2,9 @@ package async
 
 import (
 	"context"
-	"log"
 	"sync/atomic"
 	"time"
+	"xhan-helper/internal/logging"
 )
 
 // IntervalRunner — 周期任务调度器：ticker 驱动 + single-flight 防重叠
@@ -53,11 +53,11 @@ func (r *IntervalRunner) Start(ctx context.Context) {
 
 func (r *IntervalRunner) runOnce(ctx context.Context) {
 	if !r.running.CompareAndSwap(false, true) {
-		log.Printf("[async] %s skip: previous run still in progress", r.name)
+		logging.S().Warnf("[async] %s skip: previous run still in progress", r.name)
 		return
 	}
 	defer r.running.Store(false)
-	log.Printf("[async] %s run start", r.name)
+	logging.S().Infof("[async] %s run start", r.name)
 	r.fn(ctx)
-	log.Printf("[async] %s run done", r.name)
+	logging.S().Infof("[async] %s run done", r.name)
 }

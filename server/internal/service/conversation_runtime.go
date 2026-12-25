@@ -1,9 +1,9 @@
 package service
 
 import (
-	"log"
 	"sort"
 	"sync"
+	"xhan-helper/internal/logging"
 )
 
 // ConversationRuntime — 会话级运行时协调器（单实例由 app.InitRepos 创建并注入所有使用方）：
@@ -75,7 +75,7 @@ func (r *ConversationRuntime) Register(convID string) chan struct{} {
 	if len(set) > 0 {
 		for old := range set {
 			if closeChanIdempotent(old) {
-				log.Printf("[chat_stop] replacing running chat for conv %s (old loop cancelled)", convID)
+				logging.S().Infof("[chat_stop] replacing running chat for conv %s (old loop cancelled)", convID)
 			}
 		}
 	}

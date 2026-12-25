@@ -1,12 +1,13 @@
 package controller
 
 import (
-	"log"
 	"net/http"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
 
+	"go.uber.org/zap"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/service"
 	"xhan-helper/internal/view"
 )
@@ -50,7 +51,7 @@ func (h *LLMIOAuditHandler) List(c *gin.Context) {
 		Offset:      offset,
 	})
 	if err != nil {
-		log.Printf("[llm_io] List error: %v", err)
+		logging.L().Error("[llm_io] List", zap.Error(err))
 		view.JSONError(c, http.StatusInternalServerError, "list llm io failed")
 		return
 	}
@@ -61,7 +62,7 @@ func (h *LLMIOAuditHandler) List(c *gin.Context) {
 func (h *LLMIOAuditHandler) Get(c *gin.Context) {
 	row, err := h.repo.GetByID(c.Request.Context(), c.Param("id"))
 	if err != nil {
-		log.Printf("[llm_io] GetByID error: %v", err)
+		logging.L().Error("[llm_io] GetByID", zap.Error(err))
 		view.JSONError(c, http.StatusInternalServerError, "get llm io failed")
 		return
 	}

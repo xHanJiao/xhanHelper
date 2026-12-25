@@ -4,13 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"go.uber.org/zap"
+
 	"xhan-helper/internal/llm"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/tool"
 )
@@ -243,7 +245,11 @@ func (m *MiniReAct) Run(ctx context.Context, userMessage string) (*MiniReActResu
 		}
 
 		if len(resp.ToolCalls) > 0 {
-			log.Printf("mini_react[%s] iter=%d/%d: tool_calls=%d", m.caller, iter+1, m.maxIterations, len(resp.ToolCalls))
+			logging.L().Info("mini_react iteration",
+				zap.String("caller", m.caller),
+				zap.Int("iter", iter+1),
+				zap.Int("max_iter", m.maxIterations),
+				zap.Int("tool_calls", len(resp.ToolCalls)))
 			result.ToolCalls += len(resp.ToolCalls)
 			msgs = append(msgs, llm.Message{Role: "assistant", Content: resp.Content, ReasoningContent: resp.ReasoningContent, EncryptedContent: resp.EncryptedContent, ToolCalls: resp.ToolCalls})
 			msgs = m.executeToolCalls(ctx, msgs, resp.ToolCalls)
@@ -251,7 +257,12 @@ func (m *MiniReAct) Run(ctx context.Context, userMessage string) (*MiniReActResu
 		}
 
 		// 无工具调用 → 视为完成
-		log.Printf("mini_react[%s] iter=%d/%d: no tool_calls, final content len=%d", m.caller, iter+1, m.maxIterations, len(resp.Content))
+		logging.L().Info("mini_react iteration",
+			zap.String("caller", m.caller),
+			zap.Int("iter", iter+1),
+			zap.Int("max_iter", m.maxIterations),
+			zap.Int("tool_calls", 0),
+			zap.Int("content_bytes", len(resp.Content)))
 		result.FinalContent = resp.Content
 		result.ToolCallLog = m.toolCallLog
 		m.emitDone(result)
@@ -259,7 +270,9 @@ func (m *MiniReAct) Run(ctx context.Context, userMessage string) (*MiniReActResu
 	}
 
 	// 主循环耗尽 → 强制收敛轮（计入 maxIterations）
-	log.Printf("mini_react[%s] iter=%d/%d: max search rounds reached, forcing final round", m.caller, m.maxIterations, m.maxIterations)
+	logging.L().Info("mini_react max iterations reached, forcing final round",
+		zap.String("caller", m.caller),
+		zap.Int("max_iter", m.maxIterations))
 	m.emit(&llm.StreamEvent{
 		Type:    MiniReactEventStatus,
 		Content: fmt.Sprintf("第 %d/%d 轮（强制收敛）", m.maxIterations, m.maxIterations),
@@ -290,7 +303,9 @@ func (m *MiniReAct) Run(ctx context.Context, userMessage string) (*MiniReActResu
 	}
 	// 模型无视收敛指令仍发起工具调用 / 空内容：不执行工具（不写工具结果进上下文），追加收敛提醒再试一次。
 	if len(resp.ToolCalls) > 0 || strings.TrimSpace(resp.Content) == "" {
-		log.Printf("mini_react[%s] final round tried tool_calls=%d or empty content; re-prompting without tools", m.caller, len(resp.ToolCalls))
+		logging.L().Warn("mini_react final round needs retry",
+			zap.String("caller", m.caller),
+			zap.Int("tool_calls", len(resp.ToolCalls)))
 		// 不把带 tool_calls 的 assistant 响应写回上下文（没有 tool 结果会形成非法消息序列），
 		// 也不执行工具；直接在末尾追加收敛提醒重试。
 		retryMsgs := cloneMessages(finalReq.Messages)
@@ -308,7 +323,9 @@ func (m *MiniReAct) Run(ctx context.Context, userMessage string) (*MiniReActResu
 		}
 		finalReq = retryReq
 		if len(resp.ToolCalls) > 0 {
-			log.Printf("mini_react[%s] final round retry still returned %d tool_calls; ignoring tool calls", m.caller, len(resp.ToolCalls))
+			logging.L().Warn("mini_react final round retry still returned tool_calls; ignoring",
+				zap.String("caller", m.caller),
+				zap.Int("tool_calls", len(resp.ToolCalls)))
 		}
 	}
 	if m.subAgent.MsgSink != nil {
@@ -317,7 +334,9 @@ func (m *MiniReAct) Run(ctx context.Context, userMessage string) (*MiniReActResu
 
 	result.FinalContent = resp.Content
 	result.ToolCallLog = m.toolCallLog
-	log.Printf("mini_react[%s] final round done, content len=%d", m.caller, len(resp.Content))
+	logging.L().Info("mini_react final round done",
+		zap.String("caller", m.caller),
+		zap.Int("content_bytes", len(resp.Content)))
 	m.emitDone(result)
 	return result, nil
 }
@@ -325,16 +344,24 @@ func (m *MiniReAct) Run(ctx context.Context, userMessage string) (*MiniReActResu
 // logToolCallLog 打印工具调用历史摘要（出错/提前结束时调用，便于诊断）。
 func (m *MiniReAct) logToolCallLog(logs []ToolCallLog) {
 	if len(logs) == 0 {
-		log.Printf("mini_react[%s] terminated, tool_calls=0", m.caller)
+		logging.L().Warn("mini_react terminated without tool calls", zap.String("caller", m.caller))
 		return
 	}
-	log.Printf("mini_react[%s] terminated, tool_calls=%d, log:", m.caller, len(logs))
+	logging.L().Warn("mini_react terminated",
+		zap.String("caller", m.caller),
+		zap.Int("tool_calls", len(logs)))
 	for i, tc := range logs {
 		ok := "fail"
 		if tc.Result != nil && tc.Result.Success {
 			ok = "success"
 		}
-		log.Printf("mini_react[%s]   [%d] %s.%s args=%s result=%s", m.caller, i+1, tc.Tool, tc.Function, truncateStr(string(tc.Args), 120), ok)
+		logging.L().Info("mini_react tool call",
+			zap.String("caller", m.caller),
+			zap.Int("index", i+1),
+			zap.String("tool", tc.Tool),
+			zap.String("function", tc.Function),
+			zap.Int("args_bytes", len(tc.Args)),
+			zap.String("result", ok))
 	}
 }
 
@@ -350,7 +377,7 @@ func (m *MiniReAct) emitDone(result *MiniReActResult) {
 		ToolCallLog: result.ToolCallLog,
 	})
 	if err != nil {
-		log.Printf("mini_react[%s] marshal done event: %v", m.caller, err)
+		logging.L().Error("mini_react marshal done event error", zap.String("caller", m.caller), zap.Error(err))
 		return
 	}
 	m.emit(&llm.StreamEvent{Type: MiniReactEventDone, Content: string(b)})
@@ -375,7 +402,10 @@ func (m *MiniReAct) executeToolCalls(ctx context.Context, msgs []llm.Message, na
 			// key 不存在 → 拒绝；value nil → 该 server 全部函数放行；value 非 nil → 函数级过滤
 			funcs, restricted := m.subAgent.AllowedTools[tc.Tool]
 			if !restricted || (funcs != nil && !slices.Contains(funcs, tc.Function)) {
-				log.Printf("mini_react[%s] whitelist guard: %s.%s not allowed", m.caller, tc.Tool, tc.Function)
+				logging.L().Warn("mini_react whitelist guard rejected tool call",
+					zap.String("caller", m.caller),
+					zap.String("tool", tc.Tool),
+					zap.String("function", tc.Function))
 				result = &tool.Result{Success: false, Error: fmt.Sprintf("子任务无权调用工具 '%s__%s'（不在白名单中）", tc.Tool, tc.Function)}
 			}
 		}
@@ -387,7 +417,12 @@ func (m *MiniReAct) executeToolCalls(ctx context.Context, msgs []llm.Message, na
 			func() {
 				defer func() {
 					if p := recover(); p != nil {
-						log.Printf("mini_react[%s] tool exec panic: %s.%s panic=%v", m.caller, tc.Tool, tc.Function, p)
+						logging.L().Error("mini_react tool exec panic",
+							zap.String("caller", m.caller),
+							zap.String("tool", tc.Tool),
+							zap.String("function", tc.Function),
+							zap.String("panic_type", fmt.Sprintf("%T", p)),
+							zap.Int("panic_chars", utf8.RuneCountInString(fmt.Sprint(p))))
 						result = &tool.Result{Success: false, Error: fmt.Sprintf("工具执行异常: %v", p)}
 					}
 				}()
@@ -405,7 +440,11 @@ func (m *MiniReAct) executeToolCalls(ctx context.Context, msgs []llm.Message, na
 
 		resJSON, err := json.Marshal(result)
 		if err != nil {
-			log.Printf("mini_react[%s] tool result marshal error: %v", m.caller, err)
+			logging.L().Error("mini_react tool result marshal error",
+				zap.String("caller", m.caller),
+				zap.String("tool", tc.Tool),
+				zap.String("function", tc.Function),
+				zap.Error(err))
 			resJSON = marshalFailedResultJSON(result.Error)
 		}
 		// 客户端展示/子事件用原始结果；LLM 上下文与落库用带来源信封的版本。
@@ -413,7 +452,12 @@ func (m *MiniReAct) executeToolCalls(ctx context.Context, msgs []llm.Message, na
 		if m.subAgent.MsgSink != nil {
 			m.subAgent.MsgSink.SaveToolMsg(nativeTCs[i].ID, string(llmJSON))
 		}
-		log.Printf("mini_react[%s]   exec %s.%s success=%v result_bytes=%d", m.caller, tc.Tool, tc.Function, result.Success, len(resJSON))
+		logging.L().Info("mini_react tool executed",
+			zap.String("caller", m.caller),
+			zap.String("tool", tc.Tool),
+			zap.String("function", tc.Function),
+			zap.Bool("success", result.Success),
+			zap.Int("result_bytes", len(resJSON)))
 		m.emit(&llm.StreamEvent{Type: MiniReactEventToolResult, Content: string(resJSON)})
 		msgs = append(msgs, llm.Message{Role: "tool", Content: string(llmJSON), ToolCallID: nativeTCs[i].ID})
 	}
@@ -444,7 +488,10 @@ func (m *MiniReAct) enableWorkerTools(tc tool.ToolCall) *tool.Result {
 	if err != nil {
 		return &tool.Result{Success: false, Error: "expose_tools 结果序列化失败: " + err.Error()}
 	}
-	log.Printf("mini_react[%s] expose_tools enabled: groups=%v new_defs=%d", m.caller, a.Groups, len(add.defs))
+	logging.L().Info("mini_react expose_tools enabled",
+		zap.String("caller", m.caller),
+		zap.Strings("groups", a.Groups),
+		zap.Int("new_defs", len(add.defs)))
 	return &tool.Result{Success: true, Data: data}
 }
 

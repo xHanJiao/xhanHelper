@@ -4,15 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 
 	"xhan-helper/internal/llm"
 	"xhan-helper/internal/llmcost"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 )
@@ -173,7 +174,7 @@ func (t *ReminderTool) createReminder(ec *ExecuteContext, args json.RawMessage) 
 	}
 
 	if err := t.reminderRepo.Create(ownerCtx, rem); err != nil {
-		log.Printf("[reminder] create error: %v", err)
+		logging.L().Error("[reminder] create failed", zap.Error(err))
 		return &Result{Success: false, Error: fmt.Sprintf("创建提醒失败: %v", err)}
 	}
 
@@ -189,7 +190,7 @@ func (t *ReminderTool) createReminder(ec *ExecuteContext, args json.RawMessage) 
 	base := context.WithoutCancel(ownerCtx)
 	go t.generateContent(base, rem.ID, ec.UserID, req.Content, deadline)
 
-	log.Printf("[reminder] created: %s deadline=%v", rem.ID[:8], deadline)
+	logging.L().Info("[reminder] created", zap.String("id", rem.ID[:8]), zap.Time("deadline", deadline))
 	data, _ := json.Marshal(map[string]interface{}{
 		"id":       rem.ID,
 		"content":  rem.Content,
@@ -212,7 +213,7 @@ func (t *ReminderTool) cancelReminder(ec *ExecuteContext, args json.RawMessage) 
 
 	rem, err := t.reminderRepo.FindByID(ec.Ctx, ec.UserID, req.ID)
 	if err != nil {
-		log.Printf("[reminder] cancel find error: %v", err)
+		logging.L().Warn("[reminder] cancel find failed", zap.Error(err))
 		return &Result{Success: false, Error: "提醒不存在"}
 	}
 	if rem.Status != model.ReminderStatusPending && rem.Status != model.ReminderStatusGenerating {
@@ -220,11 +221,11 @@ func (t *ReminderTool) cancelReminder(ec *ExecuteContext, args json.RawMessage) 
 	}
 
 	if err := t.reminderRepo.Cancel(ec.Ctx, ec.UserID, req.ID); err != nil {
-		log.Printf("[reminder] cancel error: %v", err)
+		logging.L().Error("[reminder] cancel failed", zap.Error(err))
 		return &Result{Success: false, Error: fmt.Sprintf("取消提醒失败: %v", err)}
 	}
 
-	log.Printf("[reminder] cancelled: %s", req.ID[:8])
+	logging.L().Info("[reminder] cancelled", zap.String("id", req.ID[:8]))
 	data, _ := json.Marshal(map[string]interface{}{
 		"id":     req.ID,
 		"status": model.ReminderStatusCancelled,
@@ -249,7 +250,7 @@ func (t *ReminderTool) listReminders(ec *ExecuteContext, args json.RawMessage) *
 
 	list, total, err := t.reminderRepo.List(ec.Ctx, ec.UserID, req.Status, req.Limit, req.Offset)
 	if err != nil {
-		log.Printf("[reminder] list error: %v", err)
+		logging.L().Error("[reminder] list failed", zap.Error(err))
 		return &Result{Success: false, Error: fmt.Sprintf("查询提醒失败: %v", err)}
 	}
 
@@ -281,7 +282,7 @@ func (t *ReminderTool) searchReminders(ec *ExecuteContext, args json.RawMessage)
 
 	list, total, err := t.reminderRepo.Search(ec.Ctx, ec.UserID, req.Query, req.Status, req.Limit, req.Offset)
 	if err != nil {
-		log.Printf("[reminder] search error: %v", err)
+		logging.L().Error("[reminder] search failed", zap.Error(err))
 		return &Result{Success: false, Error: fmt.Sprintf("搜索提醒失败: %v", err)}
 	}
 
@@ -334,7 +335,9 @@ func (t *ReminderTool) generateContent(base context.Context, id, userID, content
 		cancel()
 
 		if err != nil {
-			log.Printf("[reminder] generate attempt %d LLM error: %v", attempt, err)
+			logging.L().Warn("[reminder] generate LLM error",
+				zap.Int("attempt", attempt),
+				zap.Error(err))
 			time.Sleep(time.Duration(attempt) * time.Second)
 			continue
 		}
@@ -344,7 +347,10 @@ func (t *ReminderTool) generateContent(base context.Context, id, userID, content
 			TriggerMessage   string `json:"trigger_message"`
 		}
 		if err := json.Unmarshal([]byte(resp.Content), &gen); err != nil {
-			log.Printf("[reminder] generate attempt %d parse error: %v, content=%s", attempt, err, resp.Content)
+			logging.L().Warn("[reminder] generate parse error",
+				zap.Int("attempt", attempt),
+				zap.Int("content_chars", utf8.RuneCountInString(resp.Content)),
+				zap.Error(err))
 			time.Sleep(time.Duration(attempt) * time.Second)
 			continue
 		}
@@ -353,20 +359,27 @@ func (t *ReminderTool) generateContent(base context.Context, id, userID, content
 		trigger := strings.TrimSpace(gen.TriggerMessage)
 
 		if body == "" || trigger == "" {
-			log.Printf("[reminder] generate attempt %d empty fields: body=%q trigger=%q", attempt, body, trigger)
+			logging.L().Warn("[reminder] generate empty fields",
+				zap.Int("attempt", attempt),
+				zap.Int("body_chars", utf8.RuneCountInString(body)),
+				zap.Int("trigger_chars", utf8.RuneCountInString(trigger)))
 			time.Sleep(time.Duration(attempt) * time.Second)
 			continue
 		}
 		if body == content || trigger == content || body == trigger {
-			log.Printf("[reminder] generate attempt %d duplicate: body=%q trigger=%q content=%q", attempt, body, trigger, content)
+			logging.L().Warn("[reminder] generate duplicate",
+				zap.Int("attempt", attempt),
+				zap.Int("body_chars", utf8.RuneCountInString(body)),
+				zap.Int("trigger_chars", utf8.RuneCountInString(trigger)),
+				zap.Int("content_chars", utf8.RuneCountInString(content)))
 			time.Sleep(time.Duration(attempt) * time.Second)
 			continue
 		}
 
 		if err := t.reminderRepo.UpdateGeneratedContent(context.Background(), id, body, trigger); err != nil {
-			log.Printf("[reminder] update generated content error: %v", err)
+			logging.L().Error("[reminder] update generated content failed", zap.String("id", id[:8]), zap.Error(err))
 		}
-		log.Printf("[reminder] generated content for %s", id[:8])
+		logging.L().Info("[reminder] generated content", zap.String("id", id[:8]))
 		return
 	}
 
@@ -377,9 +390,9 @@ func (t *ReminderTool) fallbackGenerate(id, content string) {
 	body := fmt.Sprintf("别忘了: %s", content)
 	trigger := fmt.Sprintf("到时间啦：%s，搞定了吗？", content)
 	if err := t.reminderRepo.UpdateGeneratedContent(context.Background(), id, body, trigger); err != nil {
-		log.Printf("[reminder] fallback update error: %v", err)
+		logging.L().Error("[reminder] fallback update failed", zap.String("id", id[:8]), zap.Error(err))
 	}
-	log.Printf("[reminder] fallback content for %s", id[:8])
+	logging.L().Info("[reminder] fallback content", zap.String("id", id[:8]))
 }
 
 type recurrenceRuleInput struct {

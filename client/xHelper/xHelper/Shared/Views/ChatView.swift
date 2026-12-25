@@ -1602,19 +1602,11 @@ struct ChatView: View {
                     .foregroundColor(conf.hardened ? .red : .primary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            // 完整原始命令：等宽、可滚动、不截断、纯文本（Text(verbatim:)）
-            ScrollView(.vertical) {
-                Text(verbatim: conf.argsSummary)
-                    .font(.system(.caption, design: .monospaced))
-                    .foregroundColor(conf.hardened ? .red : .primary)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .frame(maxHeight: 140)
-            .padding(6)
-            .background(Color.primary.opacity(0.04))
-            .cornerRadius(6)
+            // 完整原始命令：等宽、纯文本（Text(verbatim:)）；高度贴合内容，超过 140pt 才内部滚动
+            ShellCommandBox(text: conf.argsSummary, color: conf.hardened ? .red : .primary)
+                .padding(6)
+                .background(Color.primary.opacity(0.04))
+                .cornerRadius(6)
             if let exe = conf.executablePath, !exe.isEmpty {
                 Text(verbatim: "可执行文件：\(exe)")
                     .font(.system(.caption2, design: .monospaced))
@@ -1654,6 +1646,28 @@ struct ChatView: View {
         .padding(.horizontal, Layout.chatHorizontalPadding)
         .padding(.vertical, 6)
         .frame(maxWidth: 720, alignment: .center)
+    }
+
+    /// 确认条原始命令块：按内容定高（短命令不占空），超过 140pt 才滚动。
+    private struct ShellCommandBox: View {
+        let text: String
+        let color: Color
+        @State private var contentHeight: CGFloat = 0
+        private static let maxHeight: CGFloat = 140
+
+        var body: some View {
+            ScrollView(.vertical) {
+                Text(verbatim: text)
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundColor(color)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+            }
+            .frame(height: min(max(contentHeight, 14), Self.maxHeight))
+            .scrollDisabled(contentHeight <= Self.maxHeight)
+        }
     }
 
     @ViewBuilder

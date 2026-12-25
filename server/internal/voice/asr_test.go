@@ -313,3 +313,39 @@ func TestDialASRFailureOmitsBody(t *testing.T) {
 		t.Fatalf("错误应记 body_len: %v", err)
 	}
 }
+
+// 帧解析失败错误只带首 4 字节帧头，不把原始帧正文带进错误日志。
+func TestASRDecodeFailureErrorOmitsFrameBody(t *testing.T) {
+	upgrader := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_, _, _ = conn.ReadMessage()
+		_ = conn.WriteMessage(websocket.BinaryMessage, []byte("SECRET_ASR_FRAME_BODY"))
+		time.Sleep(50 * time.Millisecond)
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	client, err := DialASR(ctx, config.VoiceASRConfig{
+		Endpoint: "ws" + strings.TrimPrefix(server.URL, "http"), ResourceID: "volc.seedasr.sauc.duration",
+		Language: "zh-CN", MaxSeconds: 10, TimeoutSeconds: 5,
+	}, "test-key", "u1")
+	if err != nil {
+		t.Fatalf("DialASR: %v", err)
+	}
+	defer client.Close()
+	err = client.Read(ctx, func(ASRResult) {})
+	if err == nil {
+		t.Fatal("非法帧应返回解码错误")
+	}
+	if strings.Contains(err.Error(), "SECRET_ASR_FRAME") {
+		t.Fatalf("错误值泄漏帧正文: %v", err)
+	}
+	if !strings.Contains(err.Error(), "head4=") {
+		t.Fatalf("错误应带首 4 字节帧头用于诊断: %v", err)
+	}
+}

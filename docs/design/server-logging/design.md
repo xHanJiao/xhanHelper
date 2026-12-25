@@ -262,6 +262,10 @@
   - `make ci-frontend` 通过（本 worktree 无 `front-end/node_modules`，临时软链主工作区 `node_modules` 后跑通，测试后已移除软链；无前端源码改动）。
   - `swift test` 通过（0 failures）；`uitest` `pytest --collect-only` 收集 323 条通过。
   - 未跑 UI 套件（本 worktree 仅后端改动，UI 用例留待 release `--regress` 集中运行）。
+- 实现评审修复（2026-12-25，`975c7c82` + 第 2 轮 P3 收尾）：
+  - P1 `profile_consolidate.go`：`factInputsFromValues` 超长截断日志去正文/`truncateRunes(v,60)`，只留字段名与长度（`TestFactInputsFromValuesLogsNoContent`）。
+  - P2 `concept_embedder.go`：全部日志与空向量错误值改为 `concept_type`/`value_chars`/`concept_id`（`TestConceptEmbedLogsNoValue` + `TestEnsureTopicEmbeddedLogsNoValue`）；`llm/files.go` 上传失败错误只留状态码+`body_len`（`TestFilesClient` 断言更新）；`voice/asr.go` 握手失败错误只留状态码+`body_len`（`TestDialASRFailureOmitsBody`）；`tool/web_http.go` 非 200 日志改 Warn 且只记 path/status/body_len（`TestWebCoverage_Non200LogsNoBody`）。
+  - P3：`compaction_resource.go` 正常未裁剪改 Info；`backup.go` 剪枝失败改 Warn；`llm_cost_repo.go` 文案去 `(e.g. )`；`voice/asr.go` 帧解析失败错误改为仅带首 4 字节帧头（`head4`，`TestASRDecodeFailureErrorOmitsFrameBody`）；`log_guard_test.go` 增补 `truncate:`、`[concept]` 禁止模式。
 
 ## AGENTS.md 影响（release 收口用，功能分支不直接改 AGENTS.md）
 

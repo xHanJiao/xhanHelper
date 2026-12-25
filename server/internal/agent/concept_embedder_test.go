@@ -362,3 +362,30 @@ func TestConceptEmbedLogsNoValue(t *testing.T) {
 		t.Fatalf("空向量日志泄漏概念正文: %s", logs.String())
 	}
 }
+
+// ensureEmbedded 路径（成功 / 空向量 / 嵌入失败）日志只记长度，不含 topic 正文。
+func TestEnsureTopicEmbeddedLogsNoValue(t *testing.T) {
+	ctx := context.Background()
+	conceptRepo, embeddingRepo, _ := conceptFixture(t)
+	svc := &ConceptEmbedService{conceptRepo: conceptRepo, embeddingRepo: embeddingRepo, embedder: &mockEmbedderForChunk{}}
+	logs := logtest.Capture(t)
+
+	svc.EnsureTopicEmbedded(ctx, "u1", "SECRET_ENSURE_OK", model.EntityTypeMemory, "m1")
+	if strings.Contains(logs.String(), "SECRET_ENSURE") {
+		t.Fatalf("成功补嵌日志泄漏正文: %s", logs.String())
+	}
+
+	svc.embedder = emptyEmbedder{}
+	logs.Reset()
+	svc.EnsureTopicEmbedded(ctx, "u1", "SECRET_ENSURE_EMPTY", model.EntityTypeMemory, "m1")
+	if strings.Contains(logs.String(), "SECRET_ENSURE") {
+		t.Fatalf("空向量日志泄漏正文: %s", logs.String())
+	}
+
+	svc.embedder = failingEmbedder{}
+	logs.Reset()
+	svc.EnsureTopicEmbedded(ctx, "u1", "SECRET_ENSURE_FAIL", model.EntityTypeMemory, "m1")
+	if strings.Contains(logs.String(), "SECRET_ENSURE") {
+		t.Fatalf("嵌入失败日志泄漏正文: %s", logs.String())
+	}
+}

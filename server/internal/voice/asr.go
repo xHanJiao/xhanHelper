@@ -278,10 +278,14 @@ func (c *ASRClient) Read(ctx context.Context, onResult func(ASRResult)) error {
 		}
 		f, err := decodeFrame(data)
 		if err != nil {
-			// 帧解析失败时带上 ws 消息类型和帧头：区分「服务端发了文本帧/事件帧」
-			// 与「真正的二进制帧字段错位」，只看错误字符串分不出来。
-			return fmt.Errorf("decode asr frame (ws_type=%d, len=%d, head=%x): %w",
-				mt, len(data), headHex(data, 32), err)
+			// 帧解析失败时带上 ws 消息类型和首 4 字节帧头：区分「服务端发了文本帧/事件帧」
+			// 与「真正的二进制帧字段错位」，又不把用户帧正文写进错误日志。
+			head := data
+			if len(head) > 4 {
+				head = head[:4]
+			}
+			return fmt.Errorf("decode asr frame (ws_type=%d, len=%d, head4=%x): %w",
+				mt, len(data), head, err)
 		}
 		if f.Type == msgErrorResponse {
 			return fmt.Errorf("doubao asr error %d", f.ErrorCode)
@@ -376,12 +380,4 @@ func lastDefiniteEndTime(utterances []ASRUtterance) int64 {
 		}
 	}
 	return end
-}
-
-// headHex 取帧头前 n 字节的十六进制，用于解析失败的诊断日志。
-func headHex(data []byte, n int) []byte {
-	if len(data) > n {
-		return data[:n]
-	}
-	return data
 }

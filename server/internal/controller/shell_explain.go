@@ -19,6 +19,8 @@ import (
 	"xhan-helper/internal/view"
 )
 
+// 128KB 请求体上限：覆盖常规 command（≤4000 字）+ scripts 原文（≤32KB）+ 元数据；
+// shortcut: 纯控制字符组成的 32KB 脚本经 JSON 转义可达 ~196KB 会被 413（客户端隐藏 AI 区块，不阻断执行）
 const (
 	shellExplainMaxBodyBytes   = 128 << 10
 	shellExplainMaxCommandRune = 4000
@@ -40,7 +42,8 @@ const shellExplainSystemPrompt = `你是一个用于 macOS 本地 shell 命令�
 - low：只读、无破坏、无网络外传、无系统修改；
 - medium：会写文件/安装包/访问网络/运行未知程序，但可逆或范围常见；
 - high：大范围删除或覆盖、修改系统/权限/启动项/磁盘、外传敏感信息、下载并执行远程代码、执行无法看清的脚本、或存在未纳入分析的脚本。
-只要疑似高风险就判 high，不要因为命令看起来像正常工具调用就降级。`
+只要疑似高风险就判 high，不要因为命令看起来像正常工具调用就降级。
+若 uninspected_scripts > 0：risk 必须为 high，并必须在 reasons 中写明「另有 N 个脚本未分析」（N 为 uninspected_scripts 的值）。`
 
 var ansiEscapeRe = regexp.MustCompile(`\x1b\[[0-9;?]*[A-Za-z]`)
 
@@ -84,7 +87,7 @@ func (h *ShellExplainHandler) Explain(c *gin.Context) {
 		view.JSONError(c, http.StatusUnauthorized, "未登录")
 		return
 	}
-	if h.limiter != nil && !h.limiter.allow(userID) {
+	if !h.limiter.allow(userID) {
 		log.Printf("[shell_explain] rate limited user=%s", userID)
 		view.JSONError(c, http.StatusTooManyRequests, "请求过于频繁，请稍后再试")
 		return
@@ -107,12 +110,6 @@ func (h *ShellExplainHandler) Explain(c *gin.Context) {
 		view.JSONError(c, http.StatusBadRequest, reason)
 		return
 	}
-	if h.flashClient == nil {
-		log.Printf("[shell_explain] flash client not configured")
-		view.JSONError(c, http.StatusInternalServerError, "分析服务未配置")
-		return
-	}
-
 	inputJSON, err := json.Marshal(struct {
 		Command            string               `json:"command"`
 		Workdir            string               `json:"workdir"`

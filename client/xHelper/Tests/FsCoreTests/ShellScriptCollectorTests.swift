@@ -1,5 +1,8 @@
 #if os(macOS)
 import XCTest
+#if canImport(Darwin)
+import Darwin
+#endif
 @testable import FsCore
 
 final class ShellScriptCollectorTests: XCTestCase {
@@ -147,6 +150,15 @@ final class ShellScriptCollectorTests: XCTestCase {
         ])
         XCTAssertTrue(res.scripts.isEmpty)
         XCTAssertEqual(res.uninspectedScripts, 4)
+    }
+
+    func testNonRegularScriptFileCountedNotRead() {
+        // FIFO（特殊文件）若直接打开会阻塞/挂起 plan：必须按普通文件检查后计入未分析
+        let fifo = (workdir as NSString).appendingPathComponent("pipe.py")
+        XCTAssertEqual(mkfifo(fifo, 0o600), 0, "mkfifo failed")
+        let res = collect([stage("/fake/python3", ["pipe.py"])])
+        XCTAssertTrue(res.scripts.isEmpty)
+        XCTAssertEqual(res.uninspectedScripts, 1)
     }
 
     func testClampUninspected() {

@@ -41,10 +41,11 @@ nonisolated enum ShellScriptCollector {
             if seen.contains(resolved) { continue }
             seen.insert(resolved)
 
-            // 敏感文件 / 未授权目录 / 不存在 / 目录：不读，计入未分析
+            // 敏感文件 / 未授权目录 / 不存在 / 非普通文件（FIFO 等）：不读，计入未分析
             guard environment.sensitiveCheck(resolved) == nil,
                   environment.fileExists(resolved),
                   !environment.isDirectory(resolved),
+                  environment.isRegularFile(resolved),
                   fullTrust || environment.isAuthorized(resolved) else {
                 uninspected += 1
                 continue

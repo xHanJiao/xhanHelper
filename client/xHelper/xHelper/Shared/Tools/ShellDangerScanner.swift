@@ -67,10 +67,10 @@ nonisolated enum ShellDangerScanner {
     private static func dangerousReason(inNormalized text: String) -> String? {
         let lower = text.lowercased()
 
-        // 1) 递归强制删除灾难目标（rm -rf /、rm -r -f /、rm --recursive --force /）
+        // 1) 递归/强制删除灾难目标（rm -r /、rm -f /、rm --recursive /、rm -rf /）
         for args in rmArgumentRuns(in: lower) {
-            if isRecursiveForcedRm(args), let target = catastrophicTarget(in: args) {
-                return "命中灾难脚本模式：递归强制删除（\(target)），已拒绝；如为误报请改写命令"
+            if isDestructiveRm(args), let target = catastrophicTarget(in: args) {
+                return "命中灾难脚本模式：删除灾难目录（\(target)），已拒绝；如为误报请改写命令"
             }
         }
 
@@ -124,20 +124,20 @@ nonisolated enum ShellDangerScanner {
         }
     }
 
-    private static func isRecursiveForcedRm(_ args: String) -> Bool {
+    private static func isDestructiveRm(_ args: String) -> Bool {
         let tokens = shellWords(args)
         var recursive = false
         var force = false
         for t in tokens {
             if t == "--recursive" { recursive = true }
-            if t == "--force" || t == "--no-preserve-root" { if t == "--force" { force = true } }
+            if t == "--force" { force = true }
             if t.hasPrefix("-"), !t.hasPrefix("--"), t.count > 1 {
                 let flags = t.dropFirst()
                 if flags.contains("r") || flags.contains("R") { recursive = true }
                 if flags.contains("f") { force = true }
             }
         }
-        return recursive && force
+        return recursive || force
     }
 
     private static func catastrophicTarget(in args: String) -> String? {

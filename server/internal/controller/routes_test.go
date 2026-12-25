@@ -26,7 +26,7 @@ func routeTestConfig() *RouterConfig {
 		Cfg:                 &config.Config{},
 		AuthMiddleware:      func(c *gin.Context) { c.AbortWithStatus(http.StatusUnauthorized) },
 		ImageHandler:        &ImageHandler{},
-		ShellExplainHandler: NewShellExplainHandler(nil),
+		ShellExplainHandler: NewShellExplainHandler(&capturingLLM{}),
 	}
 }
 

@@ -57,7 +57,7 @@ struct CommandAuthorizationView: View {
                 set: { if !$0 { pendingRemoval = nil } }
             )
         ) {
-            Button("移除", role: .destructive) {
+            Button("确认移除", role: .destructive) {
                 if let entry = pendingRemoval, store.remove(path: entry.path) {
                     ToastCenter.shared.show("已移除授权：\(entry.name)")
                     refresh()
@@ -128,12 +128,14 @@ private struct CommandAuthorizationContent: View {
                             .font(.system(size: 12))
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
-                        HStack {
-                            Spacer()
-                            Button(action: onAdd) {
-                                Label("添加命令", systemImage: "plus")
+                        if !entries.isEmpty {
+                            HStack {
+                                Spacer()
+                                Button(action: onAdd) {
+                                    Label("添加命令", systemImage: "plus")
+                                }
+                                .controlSize(.small)
                             }
-                            .controlSize(.small)
                         }
                     }
                     .padding(.horizontal, 14)
@@ -274,6 +276,7 @@ struct CommandAuthorizationEditorSheet: View {
                     TextField("/绝对路径/到/可执行文件", text: $path)
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: 12, design: .monospaced))
+                        .accessibilityIdentifier("commandAuth.path")
                     Button("选择文件…", action: chooseFile)
                         .controlSize(.small)
                 }
@@ -286,9 +289,11 @@ struct CommandAuthorizationEditorSheet: View {
             }
             TextField("显示名称（可选，≤50 字）", text: $name)
                 .textFieldStyle(.roundedBorder)
+                .accessibilityIdentifier("commandAuth.name")
             TextField("用法说明（可选，≤500 字，展示给模型参考）", text: $usage, axis: .vertical)
                 .lineLimit(2...4)
                 .textFieldStyle(.roundedBorder)
+                .accessibilityIdentifier("commandAuth.usage")
             if let errorText {
                 HStack(alignment: .top, spacing: 6) {
                     Image(systemName: "exclamationmark.triangle.fill")
@@ -302,9 +307,11 @@ struct CommandAuthorizationEditorSheet: View {
                 Spacer()
                 Button("取消") { dismiss() }
                     .keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier("commandAuth.cancel")
                 Button(isEdit ? "保存" : "添加", action: save)
                     .keyboardShortcut(.defaultAction)
                     .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("commandAuth.save")
             }
         }
         .padding(20)

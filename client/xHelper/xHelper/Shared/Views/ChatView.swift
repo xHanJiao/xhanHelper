@@ -1642,11 +1642,13 @@ struct ChatView: View {
                     .controlSize(.small)
                     .tint(accent)
                     .accessibilityLabel("允许执行命令")
+                    .accessibilityIdentifier("shellConfirm.allow")
                 Button("拒绝") { viewModel.resolveToolConfirmation(id: conf.id, allow: false) }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .tint(accent)
                     .accessibilityLabel("拒绝执行命令")
+                    .accessibilityIdentifier("shellConfirm.reject")
             }
         }
         .padding(.horizontal, Layout.chatHorizontalPadding)

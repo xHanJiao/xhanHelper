@@ -274,6 +274,7 @@
   "tests/xhan_helper/test_settings.py::test_settings_appearance_persists",
   "tests/xhan_helper/test_settings.py::test_font_scale_shortcuts",
   "tests/xhan_helper/test_shell_authorization.py::test_command_authorization_sheet",
+  "tests/xhan_helper/test_shell_authorization.py::test_shell_confirmation_bar",
   "tests/xhan_helper/test_state.py::test_normalize_tabs_are_stable_maps",
   "tests/xhan_helper/test_state.py::test_drop_ignored_removes_volatile_paths",
   "tests/xhan_helper/test_state.py::test_diff_catches_nested_changes_and_ignores_noise",

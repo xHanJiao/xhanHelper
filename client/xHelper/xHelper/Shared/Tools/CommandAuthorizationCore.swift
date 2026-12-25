@@ -105,19 +105,30 @@ nonisolated enum CommandAuthorizationCore {
 
     // MARK: - 规范化 / 哈希
 
+    /// 剥 ANSI/控制字符、把换行/制表符转空格、trim（与服务端 `sanitizeShellAuthField` 同口径）。
+    static func sanitizeControlText(_ raw: String) -> String {
+        var s = raw
+        if let re = try? NSRegularExpression(pattern: "\u{1B}\\[[0-9;?]*[ -/]*[@-~]") {
+            s = re.stringByReplacingMatches(
+                in: s, range: NSRange(location: 0, length: (s as NSString).length), withTemplate: "")
+        }
+        let scalars = s.unicodeScalars.compactMap { scalar -> UnicodeScalar? in
+            if scalar == "\n" || scalar == "\r" || scalar == "\t" { return " " }
+            if scalar.value < 0x20 || scalar.value == 0x7f { return nil }
+            return scalar
+        }
+        return String(String.UnicodeScalarView(scalars)).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     static func normalizeName(_ raw: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = sanitizeControlText(raw)
         let runes = Array(trimmed)
         return runes.count > nameMaxRunes ? String(runes.prefix(nameMaxRunes)) : trimmed
     }
 
-    /// 用法说明：换行/制表符压成空格，trim，并截断到 ≤500 字符。
+    /// 用法说明：剥 ANSI/控制字符，换行/制表符转空格，trim，并截断到 ≤500 字符。
     static func normalizeUsage(_ raw: String) -> String {
-        var s = raw.replacingOccurrences(of: "\r\n", with: " ")
-        s = s.replacingOccurrences(of: "\r", with: " ")
-        s = s.replacingOccurrences(of: "\n", with: " ")
-        s = s.replacingOccurrences(of: "\t", with: " ")
-        s = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        let s = sanitizeControlText(raw)
         let runes = Array(s)
         return runes.count > usageMaxRunes ? String(runes.prefix(usageMaxRunes)) : s
     }
@@ -177,35 +188,63 @@ nonisolated enum CommandAuthorizationCore {
         return nil
     }
 
-    /// shebang 解释器路径：`#!/usr/bin/python3` 或 `#!/usr/bin/env python3`（env 后在固定 PATH 查找）。
-    static func shebangInterpreterPath(ofFileAt path: String) -> String? {
-        guard let head = boundedRead(path: path, maxBytes: 256),
-              let text = String(data: head, encoding: .utf8), text.hasPrefix("#!") else {
-            return nil
+    /// shebang 解析结果：无 shebang / 解析到解释器 / shebang 存在但无法解析（缺失解释器等）。
+    enum ShebangResolution: Equatable, Sendable {
+        case none
+        case interpreter(String)
+        case unresolved(String)
+    }
+
+    /// shebang 解释器解析：`#!/usr/bin/python3` 或 `#!/usr/bin/env python3`（env 后在固定 PATH 查找）。
+    static func shebangResolution(ofFileAt path: String) -> ShebangResolution {
+        guard let head = boundedRead(path: path, maxBytes: 256) else {
+            return .unresolved("无法读取脚本头")
+        }
+        guard let text = String(data: head, encoding: .utf8), text.hasPrefix("#!") else {
+            return .none
         }
         let line = text.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? text
         let parts = line.dropFirst(2).split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
-        guard let first = parts.first, !first.isEmpty else { return nil }
+        guard let first = parts.first, !first.isEmpty else {
+            return .unresolved("shebang 解释器为空")
+        }
         if (first as NSString).lastPathComponent == "env" {
+            guard !parts.dropFirst().isEmpty else {
+                return .unresolved("shebang env 缺少解释器")
+            }
             for p in parts.dropFirst() {
                 if p.hasPrefix("-") || p.contains("=") { continue }
                 for dir in ShellCommandParser.trustedPathDirs {
                     let cand = (dir as NSString).appendingPathComponent(p)
-                    if FileManager.default.isExecutableFile(atPath: cand) { return FsPath.resolve(cand) }
+                    if FileManager.default.isExecutableFile(atPath: cand) { return .interpreter(FsPath.resolve(cand)) }
                 }
-                return nil
+                return .unresolved("无法解析脚本解释器：\(p)")
             }
-            return nil
+            return .unresolved("shebang env 缺少解释器")
         }
-        return first
+        return .interpreter(first)
+    }
+
+    /// 兼容查询：解析到解释器时返回其路径。
+    static func shebangInterpreterPath(ofFileAt path: String) -> String? {
+        if case .interpreter(let interpreter) = shebangResolution(ofFileAt: path) {
+            return interpreter
+        }
+        return nil
     }
 
     static func shebangError(ofFileAt path: String) -> String? {
-        guard let interpreter = shebangInterpreterPath(ofFileAt: path) else { return nil }
-        if let err = executablePermissionError(interpreter) {
-            return "脚本解释器不可信（\(err)）"
+        switch shebangResolution(ofFileAt: path) {
+        case .none:
+            return nil
+        case .unresolved(let detail):
+            return "脚本解释器不可信（\(detail)）"
+        case .interpreter(let interpreter):
+            if let err = executablePermissionError(interpreter) {
+                return "脚本解释器不可信（\(err)）"
+            }
+            return nil
         }
-        return nil
     }
 
     /// 有界读取：最多读 `maxBytes` 字节（实际读到的字节数决定，不依赖 stat 预判）。
@@ -347,14 +386,19 @@ nonisolated enum CommandAuthorizationCore {
 
     /// 加载时校验条目结构；不合格返回 nil（调用方丢弃并记录）。
     static func sanitizeLoadedEntry(_ entry: CommandAuthorizationEntry) -> CommandAuthorizationEntry? {
-        guard entry.path.hasPrefix("/"), !entry.path.isEmpty else { return nil }
+        let rawPath = entry.path
+        guard rawPath.hasPrefix("/"), !rawPath.isEmpty else { return nil }
+        if rawPath.contains(where: { $0 == "\n" || $0 == "\r" || $0 == "\t"
+            || ($0.unicodeScalars.first.map { $0.value < 0x20 || $0.value == 0x7f } ?? false) }) {
+            return nil
+        }
         guard isValidSHA256(entry.sha256) else { return nil }
-        let base = (entry.path as NSString).lastPathComponent
+        let base = (rawPath as NSString).lastPathComponent
         if ShellCommandParser.isHighRiskBasename(base) { return nil }
         if ShellCommandParser.isWhitelistedName(base) { return nil }
         let name = normalizeName(entry.name)
         guard !name.isEmpty else { return nil }
-        let resolvedPath = FsPath.resolve(entry.path)
+        let resolvedPath = FsPath.resolve(rawPath)
         return CommandAuthorizationEntry(
             name: name,
             path: resolvedPath,

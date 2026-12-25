@@ -104,24 +104,7 @@ final class ShellToolProvider: @unchecked Sendable {
 
     /// 执行前一次性复验全部 stage（任一失败 → 整条拒，不启动任何子进程）。
     nonisolated static func preflightFailure(_ plan: ShellCallPlan) -> String? {
-        for stage in plan.stages {
-            if let err = CommandAuthorizationCore.executablePermissionError(stage.executablePath) {
-                return "命令执行前校验失败：\(err)"
-            }
-            if stage.classification == .authorized {
-                guard let expected = stage.expectedSHA256,
-                      let actual = try? CommandAuthorizationCore.sha256Hex(fileAt: stage.executablePath) else {
-                    return "授权命令已变更或缺失，请在「本地命令授权」重新授权：\(stage.executablePath)"
-                }
-                if actual.lowercased() != expected.lowercased() {
-                    return "授权命令已变更或缺失，请在「本地命令授权」重新授权：\(stage.executablePath)"
-                }
-                if CommandAuthorizationCore.shebangError(ofFileAt: stage.executablePath) != nil {
-                    return "授权命令已变更或缺失，请在「本地命令授权」重新授权：\(stage.executablePath)"
-                }
-            }
-        }
-        return nil
+        ShellPreflight.failure(stages: plan.stages)
     }
 
     private func run(stages: [ShellStagePlan], workdir: String, timeout: TimeInterval, budget: Int) async -> LocalToolResult {

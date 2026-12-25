@@ -1,9 +1,11 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 	"sync"
@@ -109,6 +111,10 @@ func TestShellExplain_ValidRequestAndResponseEnvelope(t *testing.T) {
 	}
 	if req.UserID != "u1" || len(req.Messages) != 1 || !strings.Contains(req.Messages[0].Content, "<untrusted_input_json>") {
 		t.Fatalf("bad request: %+v", req)
+	}
+	if !strings.Contains(req.SystemPrompt, "uninspected_scripts > 0") ||
+		!strings.Contains(req.SystemPrompt, "另有 N 个脚本未分析") {
+		t.Fatalf("system prompt missing uninspected-scripts requirement: %s", req.SystemPrompt)
 	}
 	if !client.hasScen || client.scenario.Category != llmcost.CategoryTool ||
 		client.scenario.SubCategory != llmcost.SubShellExplain || client.scenario.UserID != "u1" {
@@ -257,5 +263,97 @@ func TestParseShellExplainResponse_TruncatesAndSanitizes(t *testing.T) {
 	}
 	if len(r.Reasons) != 3 || len([]rune(r.Reasons[0])) != 80 || r.Reasons[1] != "a b" || r.Reasons[2] != "c d" {
 		t.Fatalf("reasons = %#v", r.Reasons)
+	}
+}
+
+func captureShellExplainLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	oldOut := log.Writer()
+	oldFlags := log.Flags()
+	log.SetOutput(&buf)
+	log.SetFlags(0)
+	t.Cleanup(func() {
+		log.SetOutput(oldOut)
+		log.SetFlags(oldFlags)
+	})
+	return &buf
+}
+
+func logLineCount(buf *bytes.Buffer) int {
+	trimmed := strings.TrimSpace(buf.String())
+	if trimmed == "" {
+		return 0
+	}
+	return strings.Count(trimmed, "\n") + 1
+}
+
+func TestShellExplain_LogsOnceAndNeverIncludesBody(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const sentinel = "SHELL_SENTINEL_DO_NOT_LOG"
+	cases := []struct {
+		name       string
+		body       string
+		client     *capturingLLM
+		timeout    time.Duration
+		wantStatus int
+	}{
+		{
+			name:       "invalid json",
+			body:       `{"command":"` + sentinel,
+			client:     &capturingLLM{content: `{"summary":"s","risk":"low","reasons":[]}`},
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "validation failure",
+			body:       `{"command":"echo ` + sentinel + `","workdir":"` + strings.Repeat("w", 1025) + `"}`,
+			client:     &capturingLLM{content: `{"summary":"s","risk":"low","reasons":[]}`},
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "body too large",
+			body:       `{"command":"` + strings.Repeat(sentinel, 8000) + `"}`,
+			client:     &capturingLLM{content: `{"summary":"s","risk":"low","reasons":[]}`},
+			wantStatus: http.StatusRequestEntityTooLarge,
+		},
+		{
+			name:       "llm error",
+			body:       `{"command":"echo ` + sentinel + `"}`,
+			client:     &capturingLLM{err: fmt.Errorf("upstream boom")},
+			wantStatus: http.StatusBadGateway,
+		},
+		{
+			name:       "bad model output",
+			body:       `{"command":"echo ` + sentinel + `"}`,
+			client:     &capturingLLM{content: "not-json"},
+			wantStatus: http.StatusBadGateway,
+		},
+		{
+			name:       "timeout",
+			body:       `{"command":"echo ` + sentinel + `"}`,
+			client:     &capturingLLM{content: `{}`, delay: 200 * time.Millisecond},
+			timeout:    10 * time.Millisecond,
+			wantStatus: http.StatusGatewayTimeout,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			buf := captureShellExplainLog(t)
+			h := NewShellExplainHandler(tc.client)
+			if tc.timeout > 0 {
+				h.timeout = tc.timeout
+			}
+			c, w := newCtrlContext(http.MethodPost, "/api/shell/explain", tc.body, nil)
+			h.Explain(c)
+			if w.Code != tc.wantStatus {
+				t.Fatalf("status = %d want %d body=%s", w.Code, tc.wantStatus, w.Body.String())
+			}
+			if got := logLineCount(buf); got != 1 {
+				t.Fatalf("log lines = %d, want 1: %q", got, buf.String())
+			}
+			if strings.Contains(buf.String(), sentinel) {
+				t.Fatalf("log leaked request body/command: %q", buf.String())
+			}
+		})
 	}
 }

@@ -51,8 +51,10 @@ nonisolated enum ShellToolSchemaCore {
         guard !authorizations.isEmpty else { return "" }
         let sorted = authorizations.sorted { $0.path < $1.path }
         let lines = sorted.map { entry -> String in
-            var line = "- \(escapeXML(entry.name)) (`\(escapeXML(entry.path))`)"
-            let usage = entry.usage.trimmingCharacters(in: .whitespacesAndNewlines)
+            let name = CommandAuthorizationCore.normalizeName(entry.name)
+            let path = CommandAuthorizationCore.sanitizeControlText(entry.path)
+            var line = "- \(escapeXML(name)) (`\(escapeXML(path))`)"
+            let usage = CommandAuthorizationCore.normalizeUsage(entry.usage)
             if !usage.isEmpty {
                 line += "：\(escapeXML(usage))"
             }

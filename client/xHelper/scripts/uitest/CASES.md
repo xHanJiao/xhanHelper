@@ -475,7 +475,8 @@
 
 | 用例 | 验证什么 | 标记 | 侵入理由（safe 为什么测不了） |
 |---|---|---|---|
-| `test_command_authorization_sheet` | 「更多」→ 本地命令授权：空态 → 打开添加编辑 sheet 再取消 → 关闭返回首页。 | `intrusive` | 首页「更多」NSMenu（物理点击菜单项） |
+| `test_command_authorization_sheet` | 「更多」→ 本地命令授权：空态 → 添加（真实键入路径/说明）→ 改文件失效 → 更新授权 → 移除 → 关闭。 | `intrusive` | 首页「更多」NSMenu + 系统文件输入（物理键入） |
+| `test_shell_confirmation_bar` | 高危命令确认条：完整命令、可执行路径、workdir、未分析脚本提示、超时提示、允许/拒绝可用。 | `intrusive` | 物理点击确认条按钮；测试桥注入 client_tool_call 驱动确认条 |
 
 ## 状态基线（`test_state.py`）
 

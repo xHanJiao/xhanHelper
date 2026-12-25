@@ -76,6 +76,7 @@ nonisolated struct ShellPlanEnvironment: Sendable {
     var resolve: @Sendable (String) -> String
     var fileExists: @Sendable (String) -> Bool
     var isDirectory: @Sendable (String) -> Bool
+    var isRegularFile: @Sendable (String) -> Bool
     var isExecutableFile: @Sendable (String) -> Bool
     /// 忽略全局全信任的目录授权判定；全信任由 `makePlan(fullTrust:)` 的入参统一决定。
     var isAuthorized: @Sendable (String) -> Bool
@@ -91,6 +92,10 @@ nonisolated struct ShellPlanEnvironment: Sendable {
         isDirectory: { path in
             var isDir: ObjCBool = false
             return FileManager.default.fileExists(atPath: path, isDirectory: &isDir) && isDir.boolValue
+        },
+        isRegularFile: { path in
+            guard let attrs = try? FileManager.default.attributesOfItem(atPath: path) else { return false }
+            return (attrs[.type] as? FileAttributeType) == .typeRegular
         },
         isExecutableFile: { FileManager.default.isExecutableFile(atPath: $0) },
         isAuthorized: { DirectoryAuthorizationManager.shared.isAuthorizedIgnoringFullTrust($0) },
@@ -343,6 +348,31 @@ nonisolated enum ShellCommandPolicy {
 
     private static func unauthorizedMessage(_ target: String) -> String {
         "未授权命令：\(target)（如需长期使用，请在首页「更多 → 工具 → 本地命令授权」添加该可执行文件）"
+    }
+}
+
+/// 执行前全 stage 最终复验（存在/属主/权限；授权档重算 hash 并复查 shebang 解释器）。
+/// 纯逻辑放这里（FsCore 可测）；`ShellToolProvider.perform` 在启动任何子进程前调用。
+nonisolated enum ShellPreflight {
+    static func failure(stages: [ShellStagePlan]) -> String? {
+        for stage in stages {
+            if let err = CommandAuthorizationCore.executablePermissionError(stage.executablePath) {
+                return "命令执行前校验失败：\(err)"
+            }
+            if stage.classification == .authorized {
+                guard let expected = stage.expectedSHA256,
+                      let actual = try? CommandAuthorizationCore.sha256Hex(fileAt: stage.executablePath) else {
+                    return "授权命令已变更或缺失，请在「本地命令授权」重新授权：\(stage.executablePath)"
+                }
+                if actual.lowercased() != expected.lowercased() {
+                    return "授权命令已变更或缺失，请在「本地命令授权」重新授权：\(stage.executablePath)"
+                }
+                if CommandAuthorizationCore.shebangError(ofFileAt: stage.executablePath) != nil {
+                    return "授权命令已变更或缺失，请在「本地命令授权」重新授权：\(stage.executablePath)"
+                }
+            }
+        }
+        return nil
     }
 }
 #endif

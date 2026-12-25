@@ -387,6 +387,87 @@ final class ShellCommandPolicyTests: XCTestCase {
         XCTAssertEqual(counter.value, afterBuild, "读 plan 字段不应再次解析/评估")
     }
 
+    // MARK: - 执行前复验（ShellPreflight）
+
+    func testPreflightValidAuthorizedStagePasses() throws {
+        let tool = makeExecutable("vault-extract", content: "#!/bin/sh\necho v1\n")
+        let entry = makeEntry(tool)
+        let plan = plan("\(tool) --help", snapshot: [entry])
+        XCTAssertNil(plan.blockedReason)
+        XCTAssertNil(ShellPreflight.failure(stages: plan.stages))
+
+        // 防护：执行前文件被篡改 → 任一失败整条拒（调用方在 spawn 之前返回，不会启动任何 stage）
+        try Data("#!/bin/sh\necho tampered\n".utf8).write(to: URL(fileURLWithPath: tool))
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool)
+        let failure = ShellPreflight.failure(stages: plan.stages)
+        XCTAssertTrue(failure?.contains("授权命令已变更或缺失") == true, "got \(failure ?? "nil")")
+        XCTAssertTrue(failure?.contains("重新授权") == true)
+    }
+
+    func testPreflightMissingExpectedHashAndPermissionUnsafeFail() {
+        let tool = makeExecutable("vault-extract")
+        // 缺少 expectedSHA256（构造异常/旧计划）必须拒，不能跳过 hash 校验
+        let noHash = ShellCallPlan(
+            command: tool, workdir: workdir, scope: .full,
+            stages: [ShellStagePlan(argv: [tool], connector: .first, executablePath: tool,
+                                    classification: .authorized, expectedSHA256: nil)],
+            blockedReason: nil, riskLevel: 2, mandatory: false, riskFloor: .low,
+            scripts: [], uninspectedScripts: 0)
+        XCTAssertTrue(ShellPreflight.failure(stages: noHash.stages)?.contains("授权命令已变更或缺失") == true)
+
+        // group/other 可写（权限不安全）→ 拒
+        let entry = makeEntry(tool)
+        let validStage = ShellStagePlan(argv: [tool], connector: .first, executablePath: tool,
+                                        classification: .authorized, expectedSHA256: entry.sha256)
+        XCTAssertNil(ShellPreflight.failure(stages: [validStage]))
+        try? FileManager.default.setAttributes([.posixPermissions: 0o775], ofItemAtPath: tool)
+        XCTAssertTrue(ShellPreflight.failure(stages: [validStage])?.contains("命令执行前校验失败") == true)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool)
+
+        // 多阶段：首段正常、第二段授权文件变更 → 整条拒（启动前统一复验）
+        let second = makeExecutable("second-tool", content: "#!/bin/sh\necho s\n")
+        let secondEntry = makeEntry(second)
+        let firstStage = ShellStagePlan(argv: [tool], connector: .first, executablePath: tool,
+                                        classification: .authorized, expectedSHA256: entry.sha256)
+        let secondStage = ShellStagePlan(argv: [second], connector: .and, executablePath: second,
+                                         classification: .authorized, expectedSHA256: secondEntry.sha256)
+        XCTAssertNil(ShellPreflight.failure(stages: [firstStage, secondStage]))
+        try? Data("#!/bin/sh\necho changed\n".utf8).write(to: URL(fileURLWithPath: second))
+        try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: second)
+        let multiFailure = ShellPreflight.failure(stages: [firstStage, secondStage])
+        XCTAssertTrue(multiFailure?.contains(second) == true, "应定位到第二段：\(multiFailure ?? "nil")")
+    }
+
+    func testSingleEvaluationAuthorizedValidationCountedOnce() {
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var n = 0
+            func bump() { lock.lock(); n += 1; lock.unlock() }
+            var value: Int { lock.lock(); defer { lock.unlock() }; return n }
+        }
+        let counter = Counter()
+        let tool = makeExecutable("vault-extract")
+        let entry = makeEntry(tool)
+        var env = ShellPlanEnvironment.live
+        let baseValidate = env.validateAuthorizedEntry
+        env.validateAuthorizedEntry = { entry in
+            counter.bump()
+            return baseValidate(entry)
+        }
+        let p = ShellCommandPolicy.makePlan(
+            command: "\(tool) && \(tool)", workdir: workdir, fullTrust: false,
+            authorizationSnapshot: [entry], scope: .full, environment: env)
+        XCTAssertNil(p.blockedReason)
+        XCTAssertEqual(counter.value, 2, "两段各校验一次")
+        for _ in 0..<10 {
+            _ = p.blockedReason
+            _ = p.riskLevel
+            _ = p.riskContext
+            _ = p.rawStages
+        }
+        XCTAssertEqual(counter.value, 2, "读取计划字段不应重新评估/重新校验")
+    }
+
     func testDirectoryAuthorizationComponentBoundaryAndSymlink() throws {
         let base = NSTemporaryDirectory() + "dirauth-\(UUID().uuidString)"
         let docs = (base as NSString).appendingPathComponent("Documents")

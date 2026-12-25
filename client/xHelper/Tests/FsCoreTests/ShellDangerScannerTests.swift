@@ -10,6 +10,9 @@ final class ShellDangerScannerTests: XCTestCase {
 
     func testCatastrophicRmVariantsHit() {
         XCTAssertTrue(hit("rm -rf /"))
+        XCTAssertTrue(hit("rm -r /"), "递归删除也算灾难（不要求同时 -f）")
+        XCTAssertTrue(hit("rm --recursive /"))
+        XCTAssertTrue(hit("rm -f /"))
         XCTAssertTrue(hit("rm -r -f /"))
         XCTAssertTrue(hit("rm --recursive --force /"))
         XCTAssertTrue(hit("rm -fr /*"))

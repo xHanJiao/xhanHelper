@@ -79,6 +79,15 @@ final class CommandAuthorizationCoreTests: XCTestCase {
         // 解释器缺失
         let badScript = makeExecutable("bad-script", content: "#!/no/such/interpreter\necho hi\n")
         XCTAssertNotNil(CommandAuthorizationCore.shebangError(ofFileAt: badScript))
+        // env 解释器缺失 / 空 env：不能 fail-open 跳过解释器校验
+        let envMissing = makeExecutable("env-missing", content: "#!/usr/bin/env xhan-no-such-interp\necho hi\n")
+        XCTAssertEqual(CommandAuthorizationCore.shebangResolution(ofFileAt: envMissing),
+                       .unresolved("无法解析脚本解释器：xhan-no-such-interp"))
+        XCTAssertNotNil(CommandAuthorizationCore.shebangError(ofFileAt: envMissing))
+        let envSh = makeExecutable("env-sh", content: "#!/usr/bin/env sh\necho hi\n")
+        XCTAssertNil(CommandAuthorizationCore.shebangError(ofFileAt: envSh))
+        let envEmpty = makeExecutable("env-empty", content: "#!/usr/bin/env\n")
+        XCTAssertNotNil(CommandAuthorizationCore.shebangError(ofFileAt: envEmpty))
         // 非 shebang 文件无解释器
         let plain = makeExecutable("plain", content: "echo hi\n")
         XCTAssertNil(CommandAuthorizationCore.shebangError(ofFileAt: plain))
@@ -102,6 +111,14 @@ final class CommandAuthorizationCoreTests: XCTestCase {
             path: tool, name: longName, usage: longUsage, existing: [])
         XCTAssertEqual(entry2.name.count, CommandAuthorizationCore.nameMaxRunes)
         XCTAssertEqual(entry2.usage.count, CommandAuthorizationCore.usageMaxRunes)
+
+        // 控制字符 / ANSI 转义不能进入名称或说明（会进模型 schema / notice）
+        let entry3 = try CommandAuthorizationCore.makeEntry(
+            path: tool, name: "bad\u{1B}[31m\nname\u{1B}[0m", usage: "a\u{1B}[32mb\nc\td\u{07}", existing: [])
+        XCTAssertEqual(entry3.name, "bad name")
+        XCTAssertEqual(entry3.usage, "ab c d")
+        XCTAssertFalse(entry3.name.contains("\u{1B}") || entry3.name.contains("\n"))
+        XCTAssertFalse(entry3.usage.contains("\u{1B}") || entry3.usage.contains("\u{07}") || entry3.usage.contains("\n"))
     }
 
     func testMakeEntryResolvesSymlinkToRealPath() throws {
@@ -157,12 +174,17 @@ final class CommandAuthorizationCoreTests: XCTestCase {
 
     func testLoadedEntrySanitize() {
         let valid = CommandAuthorizationEntry(
-            name: " tool ", path: "/tmp/mytool", usage: "a\nb",
+            name: " tool\u{1B}[31m\nx ", path: "/tmp/mytool", usage: "a\nb\u{1B}[0m",
             sha256: String(repeating: "A", count: 64), createdAt: "t")
         let sanitized = CommandAuthorizationCore.sanitizeLoadedEntry(valid)
-        XCTAssertEqual(sanitized?.name, "tool")
+        XCTAssertEqual(sanitized?.name, "tool x")
         XCTAssertEqual(sanitized?.usage, "a b")
         XCTAssertEqual(sanitized?.sha256, String(repeating: "a", count: 64))
+        // 路径含控制字符/换行：手工改配置也不能注入
+        let badPath = CommandAuthorizationEntry(
+            name: "x", path: "/tmp/my\ntool", usage: "",
+            sha256: String(repeating: "a", count: 64), createdAt: "t")
+        XCTAssertNil(CommandAuthorizationCore.sanitizeLoadedEntry(badPath))
 
         let high = CommandAuthorizationEntry(
             name: "py", path: "/tmp/python3", usage: "",

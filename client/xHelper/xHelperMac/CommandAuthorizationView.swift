@@ -40,7 +40,7 @@ struct CommandAuthorizationView: View {
             onRemove: { pendingRemoval = $0 }
         )
         .navigationTitle("本地命令授权")
-        .tint(Color("appAccent"))
+        .tint(XHColor.appAccent)
         .onAppear(perform: refresh)
         .sheet(item: $editorRoute) { route in
             switch route {
@@ -226,7 +226,7 @@ private struct CommandAuthorizationContent: View {
 
     private func statusColor(_ status: CommandAuthorizationEntryStatus) -> Color {
         switch status {
-        case .valid: return Color("appAccent")
+        case .valid: return XHColor.appAccent
         case .changed, .missing: return .orange
         case .permissionUnsafe: return .red
         }

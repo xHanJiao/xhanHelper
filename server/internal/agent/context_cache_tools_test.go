@@ -30,15 +30,19 @@ func TestClientToolsCanonicalBytesStableAcrossClientState(t *testing.T) {
 	msgs := []llm.Message{{Role: "user", Content: "hi"}}
 
 	offline := o.mkLlmChatReq(&RunRequest{UserID: "u1", Mode: model.ConvModeWork}, "sys", &reactState{msgs: msgs})
-	online := o.mkLlmChatReq(&RunRequest{UserID: "u1", Mode: model.ConvModeWork, ClientTools: []ClientTool{
-		{ServerName: "fs", Name: "read", Description: "v1", Parameters: map[string]interface{}{"type": "object", "properties": map[string]interface{}{"filePath": map[string]interface{}{"type": "string", "description": "dynamic dirs"}}}},
-		{ServerName: "browser", Name: "agent_browser_list_tabs"},
-		{ServerName: "shell", Name: "run"},
-	}}, "sys", &reactState{msgs: msgs})
-	reordered := o.mkLlmChatReq(&RunRequest{UserID: "u1", Mode: model.ConvModeWork, ClientTools: []ClientTool{
-		{ServerName: "shell", Name: "run", Description: "changed"},
-		{ServerName: "fs", Name: "glob"}, {ServerName: "fs", Name: "write"},
-	}}, "sys", &reactState{msgs: msgs})
+	online := o.mkLlmChatReq(&RunRequest{UserID: "u1", Mode: model.ConvModeWork,
+		ModeNotice: "<shell_authorized_commands>\n- tool (`/opt/tool`)\n</shell_authorized_commands>",
+		ClientTools: []ClientTool{
+			{ServerName: "fs", Name: "read", Description: "v1", Parameters: map[string]interface{}{"type": "object", "properties": map[string]interface{}{"filePath": map[string]interface{}{"type": "string", "description": "dynamic dirs"}}}},
+			{ServerName: "browser", Name: "agent_browser_list_tabs"},
+			{ServerName: "shell", Name: "run"},
+		}}, "sys", &reactState{msgs: msgs})
+	reordered := o.mkLlmChatReq(&RunRequest{UserID: "u1", Mode: model.ConvModeWork,
+		ModeNotice: "another notice",
+		ClientTools: []ClientTool{
+			{ServerName: "shell", Name: "run", Description: "changed"},
+			{ServerName: "fs", Name: "glob"}, {ServerName: "fs", Name: "write"},
+		}}, "sys", &reactState{msgs: msgs})
 	plan := o.mkLlmChatReq(&RunRequest{UserID: "u1", Mode: model.ConvModePlan, ClientTools: nil}, "sys", &reactState{msgs: msgs})
 	noClientToolsList := o.mkLlmChatReq(&RunRequest{UserID: "u1", Mode: model.ConvModeWork, ClientTools: []ClientTool{}}, "sys", &reactState{msgs: msgs})
 
@@ -73,6 +77,14 @@ func TestClientToolsCanonicalBytesStableAcrossClientState(t *testing.T) {
 	}
 	if len(shellDef.Functions) != 1 || shellDef.Functions[0].Name != "run" {
 		t.Fatalf("shell funcs wrong: %+v", shellDef.Functions)
+	}
+	// 漂移防护：canonical shell.run 描述必须与客户端高危表代表例子同步（每次执行都会确认）
+	shellDesc := shellDef.Functions[0].Description
+	for _, needle := range []string{"python3", "node", "npx", "uv", "curl", "sh", "osascript",
+		"每次执行都会由用户确认", "<shell_authorized_commands>"} {
+		if !strings.Contains(shellDesc, needle) {
+			t.Fatalf("canonical shell.run description missing %q: %s", needle, shellDesc)
+		}
 	}
 	if len(browserDef.Functions) != 1 || browserDef.Functions[0].Name != "agent_browser_list_tabs" {
 		t.Fatalf("browser funcs wrong: %+v", browserDef.Functions)

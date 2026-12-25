@@ -28,6 +28,15 @@ final class ShellCommandParserTests: XCTestCase {
         }
     }
 
+    /// 在 workdir 下创建可执行文件（用于高危/未授权测试，避免依赖机器上固定 PATH 装了哪些工具）。
+    @discardableResult
+    private func makeExecutable(_ name: String) -> String {
+        let path = (workdir as NSString).appendingPathComponent(name)
+        FileManager.default.createFile(atPath: path, contents: Data("#!/bin/sh\nexit 0\n".utf8), attributes: nil)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path)
+        return FsPath.resolve(path)
+    }
+
     // MARK: - allow（只读，且在授权目录内）
 
     func testAllowReadOnlyCommands() {
@@ -137,12 +146,30 @@ final class ShellCommandParserTests: XCTestCase {
         XCTAssertEqual(risk("head \"\(url.path)\""), "deny")
     }
 
-    // MARK: - deny：未收命令
+    // MARK: - 高危命令（可执行但每次确认 → L4）
 
-    func testCurlIsDenied() {
-        // curl 已移出白名单（联网交给浏览器），解析层直接拒绝
-        XCTAssertEqual(risk("curl https://example.com"), "deny")
-        XCTAssertEqual(risk("curl -s https://example.com | head -20"), "deny")
+    func testHighRiskCommandsAreL4() {
+        // 固定 PATH 内的真实高危命令（系统自带）
+        XCTAssertEqual(risk("/usr/bin/curl https://example.com"), "l4")
+        XCTAssertEqual(risk("/usr/bin/curl -s https://example.com | head -20"), "l4")
+        // 自定义路径（如 venv/homebrew）同样按 resolved basename 判高危
+        for name in ["curl", "wget", "ssh", "scp", "sftp", "nc", "kill", "pkill", "killall",
+                     "open", "osascript", "docker", "kubectl", "gh", "python3", "node",
+                     "npx", "npm", "uv", "uvx", "make", "sudo", "go", "cargo", "xcodebuild",
+                     "perl", "rsync", "tar", "zip", "unzip"] {
+            let path = makeExecutable(name)
+            XCTAssertEqual(risk("\(path) --version"), "l4", "expected high-risk l4: \(name)")
+        }
+        XCTAssertEqual(risk("\(makeExecutable("python3")) -c \"print(123)\""), "l4")
+        XCTAssertEqual(risk("\(makeExecutable("xargs")) rm"), "l4")
+        XCTAssertEqual(risk("\(makeExecutable("node")) -e 1"), "l4")
+    }
+
+    func testHighRiskSkillRejectsObviousDisasters() {
+        let py = makeExecutable("python3")
+        XCTAssertEqual(risk("\(py) -c \"import shutil; shutil.rmtree('/')\""), "deny")
+        XCTAssertEqual(risk("sh -c 'rm -rf /'"), "deny")
+        XCTAssertEqual(risk("\(makeExecutable("python3")) -c \"print('hi')\""), "l4")
     }
 
     // MARK: - 递归命令 + 硬性拦截路径（防 `grep -r x ~` 把 .ssh 私钥打印出来）
@@ -233,10 +260,13 @@ final class ShellCommandParserTests: XCTestCase {
         XCTAssertEqual(risk("awk '$1 > 2 {print}' f"), "l4", "比较符 > 不应误杀")
     }
 
-    func testArchiveCommandsStillDenied() {
-        for command in ["rsync -a a/ b/", "tar czf a.tgz d", "zip a.zip f", "unzip a.zip", "gzip f"] {
-            XCTAssertEqual(risk(command), "deny", "expected deny: \(command)")
+    func testArchiveCommandsHighRiskOrDenied() {
+        for name in ["rsync", "tar", "zip", "unzip"] {
+            XCTAssertEqual(risk("\(makeExecutable(name)) -x"), "l4", "expected high-risk l4: \(name)")
         }
+        // gzip 不在高危表也不是内置 → 未授权拒绝
+        XCTAssertEqual(risk("\(makeExecutable("gzip")) f"), "deny")
+        XCTAssertEqual(risk("gzip f"), "deny")
     }
 
     // MARK: - 人话解释（确认条）
@@ -253,24 +283,15 @@ final class ShellCommandParserTests: XCTestCase {
         XCTAssertTrue(d("ls | head").contains("|"))
     }
 
-    // MARK: - deny：脚本语言 / 构建链 / 未命中
+    // MARK: - 未授权普通命令仍 deny（高危走 L4 确认）
 
-    func testDenyScriptAndBuildChains() {
-        for command in ["sed -i s/a/b/ f", "perl -e 1", "xargs rm",
-                        "node -e 1", "python3 x.py", "go run .",
-                        "npm install", "npx foo", "brew install x", "make", "cargo build",
-                        "xcodebuild", "sudo ls", "cat file.txt"] {
-            XCTAssertEqual(risk(command), "deny", "expected deny: \(command)")
-        }
-        XCTAssertEqual(risk("node --version"), "deny")
-    }
-
-    func testDenyNetworkAndProcessCommands() {
-        for command in ["wget https://example.com", "ssh host", "scp a b", "sftp host",
-                        "nc -l 1234", "kill 123", "pkill x", "killall x", "open .",
-                        "osascript -e 1", "docker ps", "kubectl get pods", "gh pr list"] {
-            XCTAssertEqual(risk(command), "deny", "expected deny: \(command)")
-        }
+    func testDenyUnknownCommands() {
+        XCTAssertEqual(risk("sed -i s/a/b/ f"), "deny")
+        XCTAssertEqual(risk("cat file.txt"), "deny")
+        XCTAssertEqual(risk("\(makeExecutable("gzip")) f"), "deny")
+        XCTAssertEqual(risk("\(makeExecutable("some-tool"))"), "deny")
+        // node --version 等高危命令：能解析到可执行文件 → L4 必确认（不再静默 deny）
+        XCTAssertEqual(risk("\(makeExecutable("node")) --version"), "l4")
     }
 
     func testGitNetworkAndConfigStillDenied() {
@@ -306,6 +327,23 @@ final class ShellCommandParserTests: XCTestCase {
         XCTAssertEqual(risk("/tmp/evil/git status"), "deny")
         XCTAssertEqual(risk("/bin/ls"), "allow")
         XCTAssertEqual(risk("./script.sh"), "deny")
+        // trusted 目录外的同名可执行文件不能冒充内置命令
+        let fakeLS = makeExecutable("ls")
+        let fakeGit = makeExecutable("git")
+        let fakeRM = makeExecutable("rm")
+        XCTAssertEqual(risk("\(fakeLS) -la"), "deny")
+        XCTAssertEqual(risk("\(fakeLS) --version"), "deny")
+        XCTAssertEqual(risk("\(fakeGit) status"), "deny")
+        XCTAssertEqual(risk("\(fakeRM) -rf x"), "deny")
+    }
+
+    func testPeekRejectsExternalSameNameAndHighRisk() {
+        let fakeLS = makeExecutable("ls")
+        XCTAssertEqual(riskPeek("\(fakeLS) -la"), "deny", "trusted 外的 ls 不能冒充内置 peek")
+        XCTAssertEqual(riskPeek("\(fakeLS) --version"), "deny")
+        let py = makeExecutable("python3")
+        XCTAssertEqual(riskPeek("\(py) --version"), "deny", "peek 不走高危确认，直接拒")
+        XCTAssertEqual(riskPeek("/bin/ls -la"), "allow")
     }
 
     // MARK: - 敏感路径

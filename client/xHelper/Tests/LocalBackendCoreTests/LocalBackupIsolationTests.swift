@@ -136,4 +136,41 @@ final class LocalBackupIsolationTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: root2.appendingPathComponent("xhan_helper.db"), encoding: .utf8), "NEWDB")
         XCTAssertFalse(fm.fileExists(atPath: root2.appendingPathComponent("mcp").path), "旧归档的 mcp/ 不应覆盖/引入")
     }
+
+    // MARK: - 恢复时保留本机 shell/（命令授权表；不进归档，旧归档不覆盖）
+
+    func testRestoreKeepsCurrentShellDirectoryAndIgnoresArchivedShell() throws {
+        let fm = FileManager.default
+        let parent = fm.temporaryDirectory.appendingPathComponent("restore-shell-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: parent) }
+
+        // 归档：db + 旧归档自带的 shell/（不应覆盖当前授权表）
+        let archiveSrc = parent.appendingPathComponent("archive-src", isDirectory: true)
+        try fm.createDirectory(at: archiveSrc.appendingPathComponent("shell", isDirectory: true), withIntermediateDirectories: true)
+        try Data("NEWDB".utf8).write(to: archiveSrc.appendingPathComponent("xhan_helper.db"))
+        try Data("OLD-AUTH".utf8).write(to: archiveSrc.appendingPathComponent("shell/commands.json"))
+        let archive = parent.appendingPathComponent("xhanHelper-dev-20260101-000001.tar.gz")
+        let packed = try LocalBackup.runProcess("/usr/bin/tar", ["-czf", archive.path, "-C", archiveSrc.path, "xhan_helper.db", "shell"])
+        XCTAssertEqual(packed.status, 0, packed.stderr)
+
+        // 当前数据根：db + 本机 shell/
+        let root = parent.appendingPathComponent("xhanHelper-dev", isDirectory: true)
+        try fm.createDirectory(at: root.appendingPathComponent("shell", isDirectory: true), withIntermediateDirectories: true)
+        try Data("OLDB".utf8).write(to: root.appendingPathComponent("xhan_helper.db"))
+        try Data("current-auth".utf8).write(to: root.appendingPathComponent("shell/commands.json"))
+
+        let safety = try LocalBackup.restore(archive: archive, dataRoot: root)
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("xhan_helper.db"), encoding: .utf8), "NEWDB")
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("shell/commands.json"), encoding: .utf8), "current-auth")
+        XCTAssertEqual(try String(contentsOf: safety.appendingPathComponent("shell/commands.json"), encoding: .utf8), "current-auth")
+
+        // 当前没有 shell/：旧归档自带的 shell/ 不得被恢复进来
+        let root2 = parent.appendingPathComponent("xhanHelper-dev-2", isDirectory: true)
+        try fm.createDirectory(at: root2, withIntermediateDirectories: true)
+        try Data("OLDB".utf8).write(to: root2.appendingPathComponent("xhan_helper.db"))
+        _ = try LocalBackup.restore(archive: archive, dataRoot: root2)
+        XCTAssertEqual(try String(contentsOf: root2.appendingPathComponent("xhan_helper.db"), encoding: .utf8), "NEWDB")
+        XCTAssertFalse(fm.fileExists(atPath: root2.appendingPathComponent("shell").path), "旧归档的 shell/ 不应覆盖/引入")
+    }
 }

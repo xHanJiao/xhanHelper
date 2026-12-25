@@ -160,3 +160,4 @@
 ## 八、后续变更
 
 - **2026-12-02**：`chat.subagent_only_client_tools` 默认改为 `[]`，完整 `shell` 组也回主循环；`shell_peek` 继续作为「输出天然有界」的轻量入口（模型可自行选择）。本文 §二「只放只读探查、完整 shell 仍只在子任务」的描述自此不再成立，保留作历史。见 `../client-tool-exposure.md` 的 2026-12-02 条。
+- **2026-12-25**：新增本地命令授权/高危确认/Flash 风险提示（见 `command-authorization.md`）；`shell_peek` 白名单与只读判档不变，仅补强「路径必须位于 trustedPathDirs 内」（`/tmp/ls` 等 external 同名程序不能冒充内置，`--version` 捷径同此）。

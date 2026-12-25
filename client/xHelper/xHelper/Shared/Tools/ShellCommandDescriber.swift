@@ -13,6 +13,12 @@ nonisolated enum ShellCommandDescriber {
         return stages.map { describeStage($0.argv) }.joined(separator: "  |  ")
     }
 
+    /// 高危命令的固定说明（不再走 default「执行：<base> <args>」；完整命令在确认条原文区展示）。
+    static func highRiskExplanation(executablePath: String) -> String {
+        let base = (executablePath as NSString).lastPathComponent
+        return "调用高危程序：\(base.isEmpty ? "未知命令" : base)（经用户确认）"
+    }
+
     private static func describeStage(_ argv: [String]) -> String {
         guard let raw = argv.first, !raw.isEmpty else { return "(空)" }
         let base = (raw as NSString).lastPathComponent

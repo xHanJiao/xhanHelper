@@ -290,6 +290,10 @@ func copyTree(root, staging string) error {
 		if d.IsDir() && filepath.ToSlash(rel) == "mcp" {
 			return filepath.SkipDir
 		}
+		// 本机命令授权表（数据根下 shell/）与机器相关且需恢复时保留当前本机配置，不进归档。
+		if d.IsDir() && filepath.ToSlash(rel) == "shell" {
+			return filepath.SkipDir
+		}
 		if excluded(rel) {
 			if d.IsDir() {
 				return filepath.SkipDir

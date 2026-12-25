@@ -20,8 +20,7 @@ final class LocalToolRegistry {
             return MCPRiskPolicy.level(trusted: trusted)
         }
         if let scope = ShellToolProvider.scope(forFlatName: flatName) {
-            // 只读（full 的 allow / peek 全部）→ L2（免确认）。写/执行 → L4。
-            // 未命中白名单已由 shellBlockedReason 前置拒绝。
+            // 薄包装（主路径已改用 ShellCallPlan.riskLevel）
             return ShellToolProvider.shellLevel(arguments: arguments, scope: scope)
         }
         if flatName.hasPrefix("fs__") {
@@ -46,11 +45,28 @@ final class LocalToolRegistry {
         return nil
     }
 
-    /// shell / shell_peek 的硬阻断（命令缺失 / workdir 未授权 / 语法不支持 / 未命中白名单）。
-    /// 返回 nil 表示可继续（allow 自动执行，l4 走人工确认）。
+    /// shell / shell_peek 硬阻断原因（薄包装；主路径直接读 `ShellCallPlan.blockedReason`）。
     func shellBlockedReason(flatName: String, arguments: [String: Any]) -> String? {
         guard let scope = ShellToolProvider.scope(forFlatName: flatName) else { return nil }
         return ShellToolProvider.blockedReason(arguments: arguments, scope: scope)
+    }
+
+    /// 单次评估构造 shell 执行计划：在后台线程完成 hash/权限/文件读取/脚本收集（不占主线程）。
+    /// MainActor 薄包装：只同步取 Sendable 的命令/工作目录/授权快照，然后交 detached 纯函数。
+    func shellPlan(flatName: String, arguments: [String: Any], fullTrust: Bool) async -> ShellCallPlan? {
+        guard let scope = ShellToolProvider.scope(forFlatName: flatName) else { return nil }
+        let command = (arguments["command"] as? String) ?? ""
+        let workdir = arguments["workdir"] as? String
+        let snapshot = CommandAuthorizationStore.shared.snapshot()
+        return await Task.detached(priority: .userInitiated) {
+            ShellCommandPolicy.makePlan(
+                command: command,
+                workdir: workdir,
+                fullTrust: fullTrust,
+                authorizationSnapshot: snapshot,
+                scope: scope
+            )
+        }.value
     }
     #endif
 

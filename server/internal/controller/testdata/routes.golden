@@ -102,5 +102,6 @@ POST /api/prompts
 POST /api/prompts/:id/rollback
 POST /api/reminders/:id/ack
 POST /api/reminders/:id/cancel
+POST /api/shell/explain
 POST /api/voice/asr-ticket
 POST /api/voice/tts

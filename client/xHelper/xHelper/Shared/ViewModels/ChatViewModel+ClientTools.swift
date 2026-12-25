@@ -16,6 +16,16 @@ extension ChatViewModel {
         #endif
     }
 
+    // 收集已授权免确认命令清单，供 /api/chat 请求体 shell_authorizations 字段（主循环模型发现通道）
+    static func collectShellAuthorizations() -> [[String: Any]]? {
+        #if os(macOS)
+        let list = CommandAuthorizationCore.shareList(CommandAuthorizationStore.shared.snapshot())
+        return list.isEmpty ? nil : list
+        #else
+        return nil
+        #endif
+    }
+
     // 处理服务端下发的 client_tool_call 事件。
     // data: {"call_id":"...","tool_name":"serverName__toolName","arguments":{...}}
     func handleClientToolCall(_ data: String) {
@@ -75,26 +85,41 @@ extension ChatViewModel {
                     }
                 }
 
-                // shell / shell_peek：未命中白名单 / workdir 未授权 / 语法不支持 → 直接拒绝（不弹确认）
+                // 完全信任快照：后面的 shell 计划、用户标签授权、目录判定与确认判定共用同一份。
+                let fullTrust = ToolTrustStore.shared.fullTrust
+
+                // shell / shell_peek：单次评估整条命令（后台线程 hash/权限/脚本收集），任一段被拒整条拒（不弹确认）
                 let shellScope = ShellToolProvider.scope(forFlatName: toolName)
                 let isShell = shellScope != nil
+                var shellPlan: ShellCallPlan?
                 if isShell {
-                    if let blocked = LocalToolRegistry.shared.shellBlockedReason(flatName: toolName, arguments: args) {
+                    guard let plan = await LocalToolRegistry.shared.shellPlan(
+                        flatName: toolName, arguments: args, fullTrust: fullTrust) else {
+                        LogBuffer.shared.error("clientToolCall: \(toolName) plan unavailable")
+                        try await api.submitToolResult(callId: callID, resultJSON: nil, error: "无法评估命令")
+                        return
+                    }
+                    if let blocked = plan.blockedReason {
                         LogBuffer.shared.warning("clientToolCall: \(toolName) blocked: \(blocked)")
                         try await api.submitToolResult(callId: callID, resultJSON: nil, error: blocked)
                         return
                     }
+                    shellPlan = plan
                 }
-
-                // 完全信任快照：后面的用户标签授权、目录判定与确认判定共用同一份。
-                let fullTrust = ToolTrustStore.shared.fullTrust
 
                 // 工具分级：要不要弹确认条由等级决定，规则集中在 `ToolConfirmPolicy`（别在这里加判据）——
                 // L4 高危必弹红色（shell 写/执行、browser 写盘与注入系统事件）、fs 的 L3（写文件 / 读未授权路径）必弹，
                 // 其余 L3（如 browser open）与 L2 免确认直接执行。
                 // S2/G6：交互工具在高敏域或 http 明文页上动态升 L3（防注入诱导自动操作账户）。
                 // forcedL3 标记"敏感上下文升的级"，防注入最后一道；完全信任下由 ToolConfirmPolicy 统一跳过。
-                var level = LocalToolRegistry.shared.riskLevel(for: toolName, arguments: args)
+                var level: Int
+                var shellMandatory = false
+                if let plan = shellPlan {
+                    level = plan.riskLevel
+                    shellMandatory = plan.mandatory
+                } else {
+                    level = LocalToolRegistry.shared.riskLevel(for: toolName, arguments: args)
+                }
                 var forcedL3 = false
                 if level < 3, isBrowser, BrowserToolProvider.shared.shouldElevateToL3(flatName: toolName, arguments: args) {
                     level = 3
@@ -154,15 +179,28 @@ extension ChatViewModel {
                     isFileSystemTool: isFS,
                     forcedL3: forcedL3,
                     fullTrust: fullTrust,
-                    mandatory: needsUserTabGrant || mcpMandatory
+                    mandatory: needsUserTabGrant || mcpMandatory || shellMandatory
                 )
                 if need != .none {
-                    // shell：生成人话解释（用户不读原始命令，只看这句判断意图）
+                    // shell：高危命令用固定一行说明（不再走 default「执行：<base> <args>」）；
+                    // 内置 l4 保持人话解释。完整命令原文与 Flash 摘要由确认条展示。
                     var shellExplain: String?
-                    if shellScope == .full, let cmd = args["command"] as? String {
-                        let wd = ShellToolProvider.resolveWorkdir(args["workdir"] as? String)
-                        let stages = ShellCommandParser.evaluate(command: cmd, workdir: wd).stages
-                        if !stages.isEmpty { shellExplain = ShellCommandDescriber.describe(stages: stages) }
+                    var shellExecutablePath: String?
+                    var shellWorkdir: String?
+                    var shellRiskContext: ShellRiskContext?
+                    if let plan = shellPlan {
+                        shellExecutablePath = plan.executableForDisplay
+                        shellWorkdir = plan.workdir
+                        shellRiskContext = plan.riskContext
+                        if plan.isHighRisk {
+                            if let exe = plan.highRiskExecutables.first {
+                                shellExplain = ShellCommandDescriber.highRiskExplanation(executablePath: exe)
+                            } else {
+                                shellExplain = "调用高危程序（经用户确认）"
+                            }
+                        } else if !plan.rawStages.isEmpty {
+                            shellExplain = ShellCommandDescriber.describe(stages: plan.rawStages)
+                        }
                     }
                     // fs 写/编辑工具：确认前预演 diff（不落盘），确认条展示。大文件全量读放后台执行。
                     var diffText: String?
@@ -203,7 +241,10 @@ extension ChatViewModel {
                         deletions: deletions,
                         filePath: fsPath,
                         explanation: shellExplain,
-                        securityNote: securityNote
+                        securityNote: securityNote,
+                        executablePath: shellExecutablePath,
+                        workdir: shellWorkdir,
+                        shellRiskContext: shellRiskContext
                     )
                     guard confirmed else {
                         LogBuffer.shared.warning("clientToolCall: \(toolName) rejected by user")
@@ -242,7 +283,7 @@ extension ChatViewModel {
                 }
                 let context = ExecuteContext(
                     budgetBytes: budgetBytes, deadlineSecs: execDeadline, owner: owner,
-                    conversationId: conversationID)
+                    conversationId: conversationID, shellPlan: shellPlan)
                 let result = try await LocalToolRegistry.shared.execute(
                     flatName: toolName,
                     arguments: args,

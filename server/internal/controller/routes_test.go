@@ -23,9 +23,10 @@ var updateRoutes = flag.Bool("update-routes", false, "更新 testdata/routes.gol
 func routeTestConfig() *RouterConfig {
 	gin.SetMode(gin.TestMode)
 	return &RouterConfig{
-		Cfg:            &config.Config{},
-		AuthMiddleware: func(c *gin.Context) { c.AbortWithStatus(http.StatusUnauthorized) },
-		ImageHandler:   &ImageHandler{},
+		Cfg:                 &config.Config{},
+		AuthMiddleware:      func(c *gin.Context) { c.AbortWithStatus(http.StatusUnauthorized) },
+		ImageHandler:        &ImageHandler{},
+		ShellExplainHandler: NewShellExplainHandler(&capturingLLM{}),
 	}
 }
 

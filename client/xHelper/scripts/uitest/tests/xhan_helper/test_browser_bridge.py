@@ -59,7 +59,8 @@ def test_01_health_capabilities_state(bridge, web):
         "refresh_home", "refresh_conversations", "reload_conversation", "open_file_panel", "resize_window",
         "set_sidebar_open", "set_sidebar_width", "set_pip",
         "set_draft_attachments", "set_composer_overlays", "show_launch_tip", "simulate_launch",
-        "set_panel_search", "set_font_scale", "set_draft_text", "logs", "quit",
+        "set_panel_search", "set_font_scale", "set_draft_text",
+        "simulate_client_tool_call", "logs", "quit",
     }
     state = bridge.state()
     assert state["ui_ready"] is True

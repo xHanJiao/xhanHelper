@@ -43,7 +43,7 @@ func canonicalMainLoopClientTools(subAgentOnlyGroups []string) []ClientTool {
 		{
 			ServerName:        "shell",
 			Name:              "run",
-			Description:       "在用户 Mac 上执行一条终端命令（如 git status、ls、grep、只读文本处理、工作区内文件增删改、git 写操作）。按风险分级执行：只读免确认，写/删/移动作需用户确认；不支持解释器/构建链/网络/系统类命令、变量展开、通配符、重定向、cd、后台。支持管道与串联；用 workdir 切换目录。输出上限 2MB，注入约 20KB，超过自动落盘并返回 output_path（用 fs 工具续读）。",
+			Description:       "在用户 Mac 上执行一条终端命令（macOS 本机 shell.run）。内置只读命令免确认，内置写/删命令（rm/mv/cp/git 写等）每次红色确认。高危命令（python3、node、npx、uv、curl、sh、wget、osascript 等）无需预先授权，可直接请求，但每次执行都会由用户确认；被拒绝后不要原样重试。用户已授权免确认的本地命令列在当前用户消息的 <shell_authorized_commands> 中（用绝对路径调用）。参数里的文件路径必须在用户已授权目录内；裸名只在固定 PATH 查找，自定义安装路径用绝对路径。支持管道与串联（| && || ;）；不支持变量展开、通配符、重定向、cd、后台。输出上限 2MB，注入约 20KB，超过自动落盘并返回 output_path（用 fs 工具续读）。",
 			Parameters:        map[string]interface{}{"type": "object", "properties": map[string]interface{}{"command": map[string]interface{}{"type": "string", "description": "要执行的命令，如 git status 或 ls -la | head -20"}, "workdir": map[string]interface{}{"type": "string", "description": "工作目录绝对路径（可选，默认 Agent 工作区）"}, "timeout_secs": map[string]interface{}{"type": "integer", "description": "超时秒数（可选，默认 60，上限 100）"}}, "required": []interface{}{"command"}},
 			IsReadOnly:        false,
 			ServerDescription: "Mac 客户端本地 shell 工具",

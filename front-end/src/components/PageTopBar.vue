@@ -189,7 +189,12 @@ function handleUnbind() {
 }
 .back-btn:hover { background: var(--color-primary-soft); color: var(--color-primary); }
 .back-btn svg { width: 15px; height: 15px; }
-.agent-popover { min-width: 180px; }
+.agent-popover {
+  min-width: 180px;
+  max-height: min(420px, 60dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
 .agent-popover-header { font-size: 12px; color: var(--color-text-muted); padding: 4px 12px; margin-bottom: 4px; }
 .agent-popover-item {
   padding: 6px 12px;

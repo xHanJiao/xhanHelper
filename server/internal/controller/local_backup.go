@@ -1,12 +1,12 @@
 package controller
 
 import (
-	"log"
-
 	"github.com/gin-gonic/gin"
 
+	"go.uber.org/zap"
 	"xhan-helper/internal/backup"
 	"xhan-helper/internal/config"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/view"
 )
 
@@ -19,7 +19,7 @@ func localBackupTrigger(cfg *config.Config, svc *backup.Service) gin.HandlerFunc
 		}
 		ar, err := svc.Create(c.Request.Context(), backup.OptionsFromConfig(cfg))
 		if err != nil {
-			log.Printf("[local_backup] 备份失败：%v", err)
+			logging.L().Error("[local_backup] 备份失败", zap.Error(err))
 			view.JSONError(c, 500, "备份失败："+err.Error())
 			return
 		}

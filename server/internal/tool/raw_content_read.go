@@ -5,12 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"strings"
 	"unicode/utf8"
 
 	"gorm.io/gorm"
 
+	"go.uber.org/zap"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 )
 
@@ -121,7 +122,7 @@ func (t *RawContentTool) Execute(ec *ExecuteContext, funcName string, args json.
 			// 不存在/已删/已过期/别人的 raw_id 用同一句错误，不泄漏存在性。
 			return &Result{Success: false, Error: "读不到该 raw_id 对应的原文（不存在、已过期或不属于当前用户）；请重新调用原工具获取新结果。"}
 		}
-		log.Printf("[raw_content] read raw_id=%s user=%s: %v", rawID, ec.UserID, err)
+		logging.L().Error(fmt.Sprintf("[raw_content] read raw_id=%s user=%s", rawID, ec.UserID), zap.Error(err))
 		return &Result{Success: false, Error: "读取原文失败（服务端错误，已记录日志）；请稍后重试"}
 	}
 
@@ -157,7 +158,7 @@ func (t *RawContentTool) Execute(ec *ExecuteContext, funcName string, args json.
 	}
 	data, err := json.Marshal(out)
 	if err != nil {
-		log.Printf("[raw_content] marshal result raw_id=%s: %v", rawID, err)
+		logging.L().Error(fmt.Sprintf("[raw_content] marshal result raw_id=%s", rawID), zap.Error(err))
 		return &Result{Success: false, Error: "读取结果序列化失败（已记录日志）"}
 	}
 	return &Result{Success: true, Data: data, Projected: true}

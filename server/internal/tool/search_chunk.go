@@ -4,11 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"strings"
 
+	"go.uber.org/zap"
 	"xhan-helper/internal/app"
 	"xhan-helper/internal/llm"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 )
 
@@ -16,7 +17,7 @@ import (
 func searchChunks(ctx context.Context, vs app.VectorStore, embedder *llm.Embedder, userID, query, parentType string, topK int) []string {
 	vec, err := embedder.Embed(ctx, query)
 	if err != nil {
-		log.Printf("[search_chunk] embed error: %v", err)
+		logging.L().Error("[search_chunk] embed", zap.Error(err))
 		return nil
 	}
 

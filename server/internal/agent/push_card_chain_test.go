@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -14,6 +13,7 @@ import (
 	"gorm.io/gorm"
 
 	"xhan-helper/internal/llm"
+	"xhan-helper/internal/logging/logtest"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 	"xhan-helper/internal/tool"
@@ -469,10 +469,7 @@ func TestPushCardChain_Ephemeral(t *testing.T) {
 		)},
 		finalTextResponse("完成"),
 	}
-	var buf strings.Builder
-	old := log.Writer()
-	log.SetOutput(&buf)
-	t.Cleanup(func() { log.SetOutput(old) })
+	buf := logtest.Capture(t)
 
 	events := runPushChain(t, o, &RunRequest{ConversationID: "conv-ephemeral", UserID: "u1", UserMessageContent: "发我", SkipRetrieval: true, Mode: model.ConvModeWork, Ephemeral: true})
 	results := parsePushToolResults(t, events)

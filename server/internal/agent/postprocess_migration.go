@@ -4,12 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"sort"
 	"time"
 
 	"gorm.io/gorm"
 
+	"go.uber.org/zap"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 )
@@ -67,7 +68,7 @@ func MigratePostProcessingV1(ctx context.Context, cfg *PostProcessMigrationConfi
 	if err := cfg.StateRepo.SaveSuccess(ctx, postProcessMigrationConsumer, postProcessMigrationScopeType, postProcessMigrationScopeID, "", time.Now()); err != nil {
 		return fmt.Errorf("postprocess migration: write marker: %w", err)
 	}
-	log.Printf("[postprocess] migration v1 done (phase A/B/C)")
+	logging.S().Infof("[postprocess] migration v1 done (phase A/B/C)")
 	return nil
 }
 
@@ -118,7 +119,7 @@ func migratePostProcessPhaseABatch(ctx context.Context, cfg *PostProcessMigratio
 	for _, task := range tasks {
 		meta, err := task.ParseMeta()
 		if err != nil || meta.ConvID == "" {
-			log.Printf("[postprocess] migration phase A: bad session_end meta task=%s, skip", task.ID)
+			logging.S().Warnf("[postprocess] migration phase A: bad session_end meta task=%s, skip", task.ID)
 			continue
 		}
 		if !convIDSet[meta.ConvID] {
@@ -149,17 +150,16 @@ func migratePostProcessPhaseABatch(ctx context.Context, cfg *PostProcessMigratio
 		pt := &parsed[i]
 		conv, ok := convMap[pt.meta.ConvID]
 		if !ok {
-			log.Printf("[postprocess] migration phase A: task %s conv %s missing, keep unchecked", pt.task.ID, pt.meta.ConvID)
+			logging.S().Infof("[postprocess] migration phase A: task %s conv %s missing, keep unchecked", pt.task.ID, pt.meta.ConvID)
 			continue
 		}
 		if conv.UserID != pt.task.UserID {
-			log.Printf("[postprocess] migration phase A: task %s conv %s user mismatch (task=%s conv=%s), keep unchecked",
-				pt.task.ID, pt.meta.ConvID, pt.task.UserID, conv.UserID)
+			logging.S().Infof("[postprocess] migration phase A: task %s conv %s user mismatch (task=%s conv=%s), keep unchecked", pt.task.ID, pt.meta.ConvID, pt.task.UserID, conv.UserID)
 			continue
 		}
 		ephemeral := extraIsEphemeralForMigration(conv.Extra, pt.meta.ConvID)
 		if pt.task.Status == "failed" && !ephemeral {
-			log.Printf("[postprocess] migration phase A: failed non-ephemeral session_end task=%s left as-is", pt.task.ID)
+			logging.S().Errorf("[postprocess] migration phase A: failed non-ephemeral session_end task=%s left as-is", pt.task.ID)
 			continue
 		}
 		metaJSON, err := json.Marshal(model.DelayedTaskMeta{ConvID: pt.meta.ConvID})
@@ -185,7 +185,7 @@ func migratePostProcessPhaseABatch(ctx context.Context, cfg *PostProcessMigratio
 		if pt.meta.LastMsgID != "" {
 			backfill = append(backfill, backfillItem{convID: pt.meta.ConvID, userID: pt.task.UserID, lastMsgID: pt.meta.LastMsgID})
 		} else {
-			log.Printf("[postprocess] migration phase A: task %s missing last_msg_id, skip cursor backfill", pt.task.ID)
+			logging.S().Warnf("[postprocess] migration phase A: task %s missing last_msg_id, skip cursor backfill", pt.task.ID)
 		}
 	}
 
@@ -215,16 +215,16 @@ func migratePostProcessPhaseABatch(ctx context.Context, cfg *PostProcessMigratio
 	for _, b := range backfill {
 		lastMsg := lastMsgs[b.lastMsgID]
 		if lastMsg == nil {
-			log.Printf("[postprocess] migration phase A: conv %s last_msg %s missing, skip cursor backfill", b.convID, b.lastMsgID)
+			logging.S().Warnf("[postprocess] migration phase A: conv %s last_msg %s missing, skip cursor backfill", b.convID, b.lastMsgID)
 			continue
 		}
 		extra, err := ReadMsgExtra(lastMsg)
 		if err != nil {
-			log.Printf("[postprocess] migration phase A: conv %s last_msg %s extra corrupt, skip backfill: %v", b.convID, b.lastMsgID, err)
+			logging.L().Warn(fmt.Sprintf("[postprocess] migration phase A: conv %s last_msg %s extra corrupt, skip backfill", b.convID, b.lastMsgID), zap.Error(err))
 			continue
 		}
 		if extra.SessionStartMsgID == "" {
-			log.Printf("[postprocess] migration phase A: conv %s last_msg %s missing session_start_msg_id, skip backfill", b.convID, b.lastMsgID)
+			logging.S().Warnf("[postprocess] migration phase A: conv %s last_msg %s missing session_start_msg_id, skip backfill", b.convID, b.lastMsgID)
 			continue
 		}
 		starts = append(starts, startCandidate{convID: b.convID, userID: b.userID, startID: extra.SessionStartMsgID})
@@ -244,7 +244,7 @@ func migratePostProcessPhaseABatch(ctx context.Context, cfg *PostProcessMigratio
 	for _, sc := range starts {
 		startMsg := startMsgs[sc.startID]
 		if startMsg == nil {
-			log.Printf("[postprocess] migration phase A: conv %s session_start %s missing, skip cursor backfill", sc.convID, sc.startID)
+			logging.S().Warnf("[postprocess] migration phase A: conv %s session_start %s missing, skip cursor backfill", sc.convID, sc.startID)
 			continue
 		}
 		coord := service.MessageCoord{Time: startMsg.CreatedAt, ID: startMsg.ID}
@@ -317,7 +317,7 @@ func extraIsEphemeralForMigration(extraJSON, convID string) bool {
 	}
 	var extra model.ConversationExtra
 	if err := json.Unmarshal([]byte(extraJSON), &extra); err != nil {
-		log.Printf("[postprocess] migration: conv %s extra parse error, treat as non-ephemeral: %v", convID, err)
+		logging.L().Error(fmt.Sprintf("[postprocess] migration: conv %s extra parse error, treat as non-ephemeral", convID), zap.Error(err))
 		return false
 	}
 	return extra.Ephemeral

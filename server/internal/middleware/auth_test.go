@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
+	"xhan-helper/internal/logging/logtest"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 )
@@ -115,11 +117,15 @@ func TestAuth_DBErrorIs500(t *testing.T) {
 	}
 }
 
-// env 前缀不匹配 → 403（dev 的 token 打 prod 后端）
+// env 前缀不匹配 → 403（dev 的 token 打 prod 后端），日志不带 token 片段
 func TestAuth_LocalEnvMismatchRejected(t *testing.T) {
-	w, _ := runAuth(t, LocalAuth{Enabled: true, UserID: "u1", Token: "prod:secret", Env: "prod"}, "dev:secret")
+	logs := logtest.Capture(t)
+	w, _ := runAuth(t, LocalAuth{Enabled: true, UserID: "u1", Token: "prod:secret", Env: "prod"}, "dev:secret-fragment")
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("env mismatch: want 403, got %d", w.Code)
+	}
+	if strings.Contains(logs.String(), "dev:secret") {
+		t.Fatalf("env mismatch 日志泄漏 token: %s", logs.String())
 	}
 }
 

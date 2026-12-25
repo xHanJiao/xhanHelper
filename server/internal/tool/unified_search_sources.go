@@ -1,10 +1,11 @@
 package tool
 
 import (
-	"log"
 	"time"
 
+	"go.uber.org/zap"
 	"xhan-helper/internal/agent/retrieval"
+	"xhan-helper/internal/logging"
 )
 
 // ==================== 各域关键词搜索（直调 repo） ====================
@@ -12,7 +13,7 @@ import (
 func (t *UnifiedSearchTool) searchMemoriesByKeyword(ec *ExecuteContext, keywords []string, topic string, limit int) []retrieval.ContextPacket {
 	msgs, _, err := t.memRepo.SearchMemoriesByCursor(ec.Ctx, ec.UserID, keywords, topic, nil, nil, nil, limit)
 	if err != nil {
-		log.Printf("[unified_search] memory keyword: %v", err)
+		logging.L().Warn("[unified_search] memory keyword", zap.Error(err))
 		return nil
 	}
 	pkts := make([]retrieval.ContextPacket, len(msgs))
@@ -29,7 +30,7 @@ func (t *UnifiedSearchTool) searchMemoriesByKeyword(ec *ExecuteContext, keywords
 func (t *UnifiedSearchTool) searchNotesByKeyword(ec *ExecuteContext, keywords []string, topic string, limit int) []retrieval.ContextPacket {
 	notes, _, err := t.noteRepo.SearchNotesByCursor(ec.Ctx, ec.UserID, keywords, topic, nil, nil, nil, limit)
 	if err != nil {
-		log.Printf("[unified_search] note keyword: %v", err)
+		logging.L().Warn("[unified_search] note keyword", zap.Error(err))
 		return nil
 	}
 	pkts := make([]retrieval.ContextPacket, len(notes))
@@ -46,7 +47,7 @@ func (t *UnifiedSearchTool) searchNotesByKeyword(ec *ExecuteContext, keywords []
 func (t *UnifiedSearchTool) searchSummariesByKeyword(ec *ExecuteContext, keywords []string, limit int) []retrieval.ContextPacket {
 	summaries, err := t.summaryRepo.SearchByKeyword(ec.Ctx, ec.UserID, keywords, limit)
 	if err != nil {
-		log.Printf("[unified_search] summary keyword: %v", err)
+		logging.L().Warn("[unified_search] summary keyword", zap.Error(err))
 		return nil
 	}
 	pkts := make([]retrieval.ContextPacket, 0, len(summaries))
@@ -77,7 +78,7 @@ func (t *UnifiedSearchTool) searchSummariesByKeyword(ec *ExecuteContext, keyword
 func (t *UnifiedSearchTool) searchHistoryByKeyword(ec *ExecuteContext, keywords []string, limit int) ([]retrieval.ContextPacket, int, error) {
 	pkts, err := t.searchHistoryByKeywordWithin(ec, keywords, limit, keywordHistoryWindowDays)
 	if err != nil {
-		log.Printf("[unified_search] history keyword: %v", err)
+		logging.L().Warn("[unified_search] history keyword", zap.Error(err))
 		return nil, keywordHistoryWindowDays, err
 	}
 	if len(pkts) > 0 {
@@ -85,7 +86,7 @@ func (t *UnifiedSearchTool) searchHistoryByKeyword(ec *ExecuteContext, keywords 
 	}
 	pkts, err = t.searchHistoryByKeywordWithin(ec, keywords, limit, keywordHistoryFallbackDays)
 	if err != nil {
-		log.Printf("[unified_search] history keyword fallback: %v", err)
+		logging.L().Warn("[unified_search] history keyword fallback", zap.Error(err))
 		return nil, keywordHistoryFallbackDays, err
 	}
 	return pkts, keywordHistoryFallbackDays, nil

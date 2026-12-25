@@ -4,11 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"strings"
 	"time"
 
+	"go.uber.org/zap"
 	"xhan-helper/internal/agent/ctxresource"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 )
 
@@ -101,7 +102,7 @@ func (o *Orchestrator) buildCompactionResourceSnapshot(
 		inj, err := GetResourceInject(msg)
 		if err != nil {
 			skippedCorrupt++
-			log.Printf("[compaction] resource_inject invalid msg=%s conv=%s (skip): %v", msgDebugID(msg), job.conversationID, err)
+			logging.L().Warn(fmt.Sprintf("[compaction] resource_inject invalid msg=%s conv=%s (skip)", msgDebugID(msg), job.conversationID), zap.Error(err))
 			continue
 		}
 		if inj == nil {
@@ -115,11 +116,9 @@ func (o *Orchestrator) buildCompactionResourceSnapshot(
 	}
 	capped, rendered, stats := ctxresource.CapSnapshot(base, pinnedIDs, extraMemories, ctxresource.CapConfig{MaxRunes: maxRunes})
 	if stats.Trimmed {
-		log.Printf("[compaction] resource_extra trimmed conv=%s events_dropped=%d event_memories_dropped=%d free_memories_dropped=%d summaries_cleared=%d profile_dropped=%d runes_before=%d runes_after=%d",
-			job.conversationID, stats.EventsDropped, stats.EventMemoriesDropped, stats.FreeMemoriesDropped, stats.EventSummariesCleared, stats.ProfileDropped, stats.RunesBefore, stats.RunesAfter)
+		logging.S().Warnf("[compaction] resource_extra trimmed conv=%s events_dropped=%d event_memories_dropped=%d free_memories_dropped=%d summaries_cleared=%d profile_dropped=%d runes_before=%d runes_after=%d", job.conversationID, stats.EventsDropped, stats.EventMemoriesDropped, stats.FreeMemoriesDropped, stats.EventSummariesCleared, stats.ProfileDropped, stats.RunesBefore, stats.RunesAfter)
 	} else {
-		log.Printf("[compaction] resource_extra conv=%s runes=%d events=%d memories=%d skipped_corrupt=%d",
-			job.conversationID, stats.RunesAfter, len(capped.Events), len(capped.Memories), skippedCorrupt)
+		logging.S().Warnf("[compaction] resource_extra conv=%s runes=%d events=%d memories=%d skipped_corrupt=%d", job.conversationID, stats.RunesAfter, len(capped.Events), len(capped.Memories), skippedCorrupt)
 	}
 	return capped, rendered, nil
 }

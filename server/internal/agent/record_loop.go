@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"strings"
+	"unicode/utf8"
+
+	"go.uber.org/zap"
 
 	"xhan-helper/internal/agent/retrieval"
 	"xhan-helper/internal/llmcost"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/tool"
 )
@@ -34,7 +37,7 @@ func (d *RecordDecisionLoop) RecordInline(ctx context.Context, userID, convID, t
 
 	kept, dropped := d.verifyInlineFacts(ctx, userID, convID, facts)
 	if dropped > 0 {
-		log.Printf("[record_loop] inline facts 逐字校验：丢弃 %d 条非用户原话片段", dropped)
+		logging.L().Warn("[record_loop] inline facts 逐字校验：丢弃非用户原话片段", zap.Int("dropped", dropped))
 	}
 	facts = kept
 
@@ -54,9 +57,9 @@ func (d *RecordDecisionLoop) addCardFields(ctx context.Context, userID string, r
 		return
 	}
 	if m, err := d.deps.MemRepo.FindByID(ctx, userID, res.ID); err != nil {
-		log.Printf("[record_loop] inline 回查记忆失败（卡片字段降级）: id=%.8s err=%v", res.ID, err)
+		logging.L().Warn("[record_loop] inline 回查记忆失败（卡片字段降级）", zap.String("id", shortID(res.ID)), zap.Error(err))
 	} else if m == nil {
-		log.Printf("[record_loop] inline 回查记忆不存在（卡片字段降级）: id=%.8s", res.ID)
+		logging.L().Warn("[record_loop] inline 回查记忆不存在（卡片字段降级）", zap.String("id", shortID(res.ID)))
 	} else {
 		out["topic"] = m.Topic
 		out["memory_value"] = m.MemoryValue
@@ -71,12 +74,16 @@ func (d *RecordDecisionLoop) verifyInlineFacts(ctx context.Context, userID, conv
 		return nil, 0
 	}
 	if convID == "" {
-		log.Printf("[record_loop] inline facts 校验跳过：convID 为空，丢弃 %d 条 facts（user=%.8s）", len(facts), userID)
+		logging.L().Warn("[record_loop] inline facts 校验跳过：convID 为空",
+			zap.Int("facts", len(facts)),
+			zap.String("user", shortID(userID)))
 		return nil, len(facts)
 	}
 	contents, err := d.deps.MsgRepo.ListRecentUserMessageContents(ctx, convID, inlineFactVerifyMsgLimit)
 	if err != nil {
-		log.Printf("[record_loop] inline facts 校验取消息失败（丢弃 %d 条 facts）: %v", len(facts), err)
+		logging.L().Warn("[record_loop] inline facts 校验取消息失败",
+			zap.Int("facts", len(facts)),
+			zap.Error(err))
 		return nil, len(facts)
 	}
 	return verifyVerbatimFacts(facts, contents)
@@ -116,7 +123,7 @@ func (d *RecordDecisionLoop) Decide(ctx context.Context, userID, convID string, 
 	// 默认投影收口 + raw_content.read：搜索结果超阈值时存 raw 返回指针，模型可续读（取代旧 MaxToolResult 截断）。
 	// RawContent 是必需依赖：缺失说明接线 bug，让 NewProjector/NewRawContentTool panic 炸在明处。
 	registry.SetProjector(tool.NewProjector(d.deps.RawContent, 0))
-	registry.Register(tool.NewLoggingWrapper(tool.NewRawContentTool(d.deps.RawContent), log.Default()))
+	registry.Register(tool.NewLoggingWrapper(tool.NewRawContentTool(d.deps.RawContent), logging.L()))
 	tools = append(tools, registry.GetLLMToolsFiltered([]string{"raw_content"})...)
 	llmClient := d.deps.FlashLLM
 	if d.deps.LLMBG != nil {
@@ -162,8 +169,12 @@ func (d *RecordDecisionLoop) Decide(ctx context.Context, userID, convID string, 
 			out.ID = id
 		}
 	}
-	log.Printf("[record_loop] user=%.8s source=%s action=%s id=%.8s cand=%.40s",
-		userID, d.source, out.Action, out.ID, cand.Summary)
+	logging.L().Info("[record_loop] decision",
+		zap.String("user", shortID(userID)),
+		zap.String("source", d.source),
+		zap.String("action", out.Action),
+		zap.String("id", shortID(out.ID)),
+		zap.Int("cand_chars", utf8.RuneCountInString(cand.Summary)))
 	return out, nil
 }
 
@@ -225,7 +236,9 @@ func (d *RecordDecisionLoop) sameTopicRecords(ctx context.Context, userID, topic
 	}
 	list, total, err := d.deps.MemRepo.ListByUser(ctx, userID, "", "", topic, d.cfg.TopicNeighborLimit, 0)
 	if err != nil {
-		log.Printf("[record_loop] same-topic fetch failed (topic=%s): %v", topic, err)
+		logging.L().Warn("[record_loop] same-topic fetch failed",
+			zap.Int("topic_chars", utf8.RuneCountInString(topic)),
+			zap.Error(err))
 		return nil, 0
 	}
 	out := make([]recordNeighbor, 0, len(list))

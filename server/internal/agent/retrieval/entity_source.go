@@ -3,13 +3,14 @@ package retrieval
 import (
 	"context"
 	"fmt"
-	"log"
 	"sort"
 	"strings"
 	"time"
 
+	"go.uber.org/zap"
 	"xhan-helper/internal/app"
 	"xhan-helper/internal/llm"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 	"xhan-helper/internal/util"
@@ -239,10 +240,10 @@ func (s *EntitySource[T]) Fetch(ctx context.Context, opts SearchOptions) ([]Cont
 
 func (s *EntitySource[T]) Warmup(ctx context.Context, embedder *llm.Embedder) {
 	if s.vs == nil || embedder == nil || s.embeddingRepo == nil {
-		log.Printf("[vector] %s warmup: skipped (no config)", s.name)
+		logging.S().Warnf("[vector] %s warmup: skipped (no config)", s.name)
 		return
 	}
-	log.Printf("[vector] %s warmup: loading existing entries...", s.name)
+	logging.S().Infof("[vector] %s warmup: loading existing entries...", s.name)
 
 	const pageSize = 100
 	loaded, embedded, chunked := 0, 0, 0
@@ -261,7 +262,7 @@ func (s *EntitySource[T]) Warmup(ctx context.Context, embedder *llm.Embedder) {
 			embeddings, err = s.embeddingRepo.ListByTypeSince(ctx, s.entityType, since, pageSize, offset)
 		}
 		if err != nil {
-			log.Printf("[vector] %s warmup: list embeddings error: %v", s.name, err)
+			logging.L().Error(fmt.Sprintf("[vector] %s warmup: list embeddings", s.name), zap.Error(err))
 			break
 		}
 		if len(embeddings) == 0 {
@@ -284,7 +285,7 @@ func (s *EntitySource[T]) Warmup(ctx context.Context, embedder *llm.Embedder) {
 	for offset := 0; ; offset += pageSize {
 		entities, err := s.listAll(ctx, since, pageSize, offset)
 		if err != nil {
-			log.Printf("[vector] %s warmup: list error: %v", s.name, err)
+			logging.L().Error(fmt.Sprintf("[vector] %s warmup: list", s.name), zap.Error(err))
 			break
 		}
 		if len(entities) == 0 {
@@ -299,7 +300,7 @@ func (s *EntitySource[T]) Warmup(ctx context.Context, embedder *llm.Embedder) {
 		existingChunks, chunkErr := s.chunkRepo.BatchGetByParentIDs(ctx, s.entityType, ids)
 		if chunkErr != nil {
 			// 查询失败不能当成「没有 chunk」，否则会给已有 chunk 的实体重复建一份。
-			log.Printf("[vector] %s warmup: batch get chunks error (skip chunk backfill for this page): %v", s.name, chunkErr)
+			logging.L().Warn(fmt.Sprintf("[vector] %s warmup: batch get chunks error (skip chunk backfill for this page)", s.name), zap.Error(chunkErr))
 		}
 		hasChunks := make(map[string]bool)
 		for _, c := range existingChunks {
@@ -309,12 +310,12 @@ func (s *EntitySource[T]) Warmup(ctx context.Context, embedder *llm.Embedder) {
 		for _, e := range entities {
 			existingEmb, err := s.embeddingRepo.GetByEntity(ctx, s.entityType, e.GetID())
 			if err != nil {
-				log.Printf("[vector] %s warmup: GetByEntity error for %.8s: %v", s.name, e.GetID(), err)
+				logging.L().Error(fmt.Sprintf("[vector] %s warmup: GetByEntity error for %.8s", s.name, e.GetID()), zap.Error(err))
 			}
 			if existingEmb == nil || existingEmb.Embedding == nil {
 				vec, err := embedder.Embed(ctx, e.GetContent())
 				if err != nil {
-					log.Printf("[vector] %s warmup: embed %.8s error: %v", s.name, e.GetID()[:8], err)
+					logging.L().Error(fmt.Sprintf("[vector] %s warmup: embed %.8s", s.name, e.GetID()[:8]), zap.Error(err))
 					continue
 				}
 				s.vs.Upsert(s.idPrefix+e.GetID(), vec, map[string]string{"type": s.fullType, "user_id": e.GetUserID(), "topic": e.GetTopic()})
@@ -328,7 +329,7 @@ func (s *EntitySource[T]) Warmup(ctx context.Context, embedder *llm.Embedder) {
 
 			if chunkErr == nil && !hasChunks[e.GetID()] && s.chunkBuilder != nil {
 				if cnt, err := s.chunkBuilder.BuildChunks(ctx, e.GetUserID(), s.entityType, e.GetID(), e.GetContent(), map[string]string{"topic": e.GetTopic()}); err != nil {
-					log.Printf("[vector] %s warmup: chunk build %.8s error: %v", s.name, e.GetID()[:8], err)
+					logging.L().Error(fmt.Sprintf("[vector] %s warmup: chunk build %.8s", s.name, e.GetID()[:8]), zap.Error(err))
 				} else if cnt > 0 {
 					chunked++
 				}
@@ -339,8 +340,7 @@ func (s *EntitySource[T]) Warmup(ctx context.Context, embedder *llm.Embedder) {
 		}
 	}
 
-	log.Printf("[vector] %s warmup: %d from persisted, %d new, %d chunked, total=%d in store",
-		s.name, loaded, embedded, chunked, s.vs.Size())
+	logging.S().Infof("[vector] %s warmup: %d from persisted, %d new, %d chunked, total=%d in store", s.name, loaded, embedded, chunked, s.vs.Size())
 }
 
 // ===== helpers =====

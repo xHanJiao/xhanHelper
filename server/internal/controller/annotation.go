@@ -2,7 +2,6 @@ package controller
 
 import (
 	"errors"
-	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -11,7 +10,10 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	"fmt"
+	"go.uber.org/zap"
 	"xhan-helper/internal/agent"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 	"xhan-helper/internal/view"
@@ -58,7 +60,7 @@ func (h *AnnotationHandler) ListAnnotations(c *gin.Context) {
 
 	list, total, err := h.annoRepo.List(c.Request.Context(), docID, userID, limit, offset)
 	if err != nil {
-		log.Printf("ListAnnotations: list doc=%s user=%s: %v", docID, userID, err)
+		logging.L().Error(fmt.Sprintf("ListAnnotations: list doc=%s user=%s", docID, userID), zap.Error(err))
 		view.JSONError(c, http.StatusInternalServerError, "查询划线与批注失败")
 		return
 	}
@@ -73,13 +75,13 @@ func (h *AnnotationHandler) ListAnnotations(c *gin.Context) {
 	}
 	counts, err := h.replyRepo.CountsByAnnotationIDs(c.Request.Context(), ids, userID)
 	if err != nil {
-		log.Printf("ListAnnotations: count replies doc=%s user=%s: %v", docID, userID, err)
+		logging.L().Error(fmt.Sprintf("ListAnnotations: count replies doc=%s user=%s", docID, userID), zap.Error(err))
 		view.JSONError(c, http.StatusInternalServerError, "查询划线与批注失败")
 		return
 	}
 	latest, err := h.replyRepo.LatestByAnnotationIDs(c.Request.Context(), ids, userID)
 	if err != nil {
-		log.Printf("ListAnnotations: latest replies doc=%s user=%s: %v", docID, userID, err)
+		logging.L().Error(fmt.Sprintf("ListAnnotations: latest replies doc=%s user=%s", docID, userID), zap.Error(err))
 		view.JSONError(c, http.StatusInternalServerError, "查询划线与批注失败")
 		return
 	}
@@ -110,7 +112,7 @@ func (h *AnnotationHandler) ListReplies(c *gin.Context) {
 	}
 	list, total, err := h.replyRepo.ListByAnnotationID(c.Request.Context(), id, userID, limit, offset)
 	if err != nil {
-		log.Printf("ListReplies: list annotation=%s user=%s: %v", id, userID, err)
+		logging.L().Error(fmt.Sprintf("ListReplies: list annotation=%s user=%s", id, userID), zap.Error(err))
 		view.JSONError(c, http.StatusInternalServerError, "查询回复失败")
 		return
 	}
@@ -148,10 +150,10 @@ func (h *AnnotationHandler) ReplyAnnotation(c *gin.Context) {
 		case errors.Is(err, agent.ErrAnnotationReplyLimit):
 			view.JSONError(c, http.StatusBadRequest, "该批注回复数量已达上限")
 		case errors.Is(err, agent.ErrAnnotationReplySave):
-			log.Printf("ReplyAnnotation: save annotation=%s user=%s: %v", id, userID, err)
+			logging.L().Error(fmt.Sprintf("ReplyAnnotation: save annotation=%s user=%s", id, userID), zap.Error(err))
 			view.JSONError(c, http.StatusInternalServerError, "保存回复失败")
 		default:
-			log.Printf("ReplyAnnotation: generate annotation=%s user=%s: %v", id, userID, err)
+			logging.L().Error(fmt.Sprintf("ReplyAnnotation: generate annotation=%s user=%s", id, userID), zap.Error(err))
 			view.JSONError(c, http.StatusBadGateway, "生成回复失败")
 		}
 		return
@@ -201,7 +203,7 @@ func (h *AnnotationHandler) CreateAnnotation(c *gin.Context) {
 
 	n, err := h.annoRepo.CountByDocument(c.Request.Context(), docID, userID)
 	if err != nil {
-		log.Printf("CreateAnnotation: count doc=%s user=%s: %v", docID, userID, err)
+		logging.L().Error(fmt.Sprintf("CreateAnnotation: count doc=%s user=%s", docID, userID), zap.Error(err))
 		view.JSONError(c, http.StatusInternalServerError, "创建失败")
 		return
 	}
@@ -230,7 +232,7 @@ func (h *AnnotationHandler) CreateAnnotation(c *gin.Context) {
 	}
 
 	if err := h.annoRepo.Create(c.Request.Context(), a); err != nil {
-		log.Printf("CreateAnnotation: create doc=%s user=%s: %v", docID, userID, err)
+		logging.L().Error(fmt.Sprintf("CreateAnnotation: create doc=%s user=%s", docID, userID), zap.Error(err))
 		view.JSONError(c, http.StatusInternalServerError, "创建失败")
 		return
 	}
@@ -260,7 +262,7 @@ func (h *AnnotationHandler) UpdateAnnotation(c *gin.Context) {
 
 	rows, err := h.annoRepo.UpdateNote(c.Request.Context(), id, userID, *req.Note)
 	if err != nil {
-		log.Printf("UpdateAnnotation: update id=%s user=%s: %v", id, userID, err)
+		logging.L().Error(fmt.Sprintf("UpdateAnnotation: update id=%s user=%s", id, userID), zap.Error(err))
 		view.JSONError(c, http.StatusInternalServerError, "更新失败")
 		return
 	}
@@ -278,7 +280,7 @@ func (h *AnnotationHandler) DeleteAnnotation(c *gin.Context) {
 
 	rows, err := h.annoRepo.Delete(c.Request.Context(), id, userID)
 	if err != nil {
-		log.Printf("DeleteAnnotation: delete id=%s user=%s: %v", id, userID, err)
+		logging.L().Error(fmt.Sprintf("DeleteAnnotation: delete id=%s user=%s", id, userID), zap.Error(err))
 		view.JSONError(c, http.StatusInternalServerError, "删除失败")
 		return
 	}
@@ -289,7 +291,7 @@ func (h *AnnotationHandler) DeleteAnnotation(c *gin.Context) {
 
 	// 级联删该批注的回复线程。降级：回复残留不影响删除语义，失败只记日志。
 	if _, err := h.replyRepo.DeleteByAnnotation(c.Request.Context(), id, userID); err != nil {
-		log.Printf("DeleteAnnotation: delete replies annotation=%s user=%s: %v", id, userID, err)
+		logging.L().Warn(fmt.Sprintf("DeleteAnnotation: delete replies annotation=%s user=%s", id, userID), zap.Error(err))
 	}
 	view.JSONOK(c, gin.H{"deleted": true})
 }
@@ -342,7 +344,7 @@ func (h *AnnotationHandler) RelocateAnnotation(c *gin.Context) {
 	anchor := service.Anchor{Quote: sp.Quote, Prefix: pfx, Suffix: sfx, Start: sp.Start}
 	rows, err := h.annoRepo.UpdateAnchor(c.Request.Context(), id, userID, anchor, sp.End)
 	if err != nil {
-		log.Printf("RelocateAnnotation: update id=%s user=%s: %v", id, userID, err)
+		logging.L().Error(fmt.Sprintf("RelocateAnnotation: update id=%s user=%s", id, userID), zap.Error(err))
 		view.JSONError(c, http.StatusInternalServerError, "重新定位失败")
 		return
 	}

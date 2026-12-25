@@ -1,9 +1,9 @@
 package util
 
 import (
-	"log"
 	"runtime/debug"
 	"strings"
+	"xhan-helper/internal/logging"
 )
 
 // PanicHandler 如果非 nil，SafeGo 在 recover 到 panic 后会回调，用于监控采集。
@@ -15,7 +15,7 @@ func SafeGo(fn func()) {
 		defer func() {
 			if r := recover(); r != nil {
 				stack := string(debug.Stack())
-				log.Printf("[SafeGo] panic recovered: %v\n%s", r, stack)
+				logging.S().Errorf("[SafeGo] panic recovered: %v\n%s", r, stack)
 				if PanicHandler != nil {
 					PanicHandler(extractPanicLocation(stack))
 				}

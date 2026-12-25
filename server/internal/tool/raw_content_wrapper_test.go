@@ -4,12 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
 	"xhan-helper/internal/config"
+	"xhan-helper/internal/logging/logtest"
 	"xhan-helper/internal/model"
 )
 
@@ -137,10 +137,7 @@ func TestRawContentWrapper_ExtractAndProjectErrors(t *testing.T) {
 	inner := &governanceStubTool{name: "demo", run: func(*ExecuteContext, string, json.RawMessage) *Result {
 		return &Result{Success: true, Data: json.RawMessage(`{"content":"123456789012345"}`)}
 	}}
-	var buf strings.Builder
-	old := log.Writer()
-	log.SetOutput(&buf)
-	t.Cleanup(func() { log.SetOutput(old) })
+	buf := logtest.Capture(t)
 
 	extractFail := NewRawContentWrapper(inner, store, map[string]RawOverflowRule{
 		"f": {

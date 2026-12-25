@@ -1,13 +1,16 @@
 package controller
 
 import (
-	"log"
+	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
-
+	"go.uber.org/zap"
+	"gorm.io/gorm"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 	"xhan-helper/internal/view"
@@ -46,7 +49,7 @@ func (h *DocumentHandler) ListDocuments(c *gin.Context) {
 
 	list, total, err := h.docRepo.ListByAllTags(c.Request.Context(), userID, tags, keyword, fields, audience, limit, offset)
 	if err != nil {
-		log.Printf("ListDocuments: list user=%s tags=%v keyword=%q fields=%v audience=%q: %v", userID, tags, keyword, fields, audience, err)
+		logging.L().Error(fmt.Sprintf("ListDocuments: list user=%s tags=%v fields=%v audience=%q", userID, tags, fields, audience), zap.Error(err))
 		view.JSONError(c, http.StatusInternalServerError, "查询文档列表失败")
 		return
 	}
@@ -98,7 +101,7 @@ func (h *DocumentHandler) ListDocumentTags(c *gin.Context) {
 
 	tags, edges, err := h.docRepo.TagGraph(c.Request.Context(), userID, audience)
 	if err != nil {
-		log.Printf("ListDocumentTags: user=%s: %v", userID, err)
+		logging.L().Error(fmt.Sprintf("ListDocumentTags: user=%s", userID), zap.Error(err))
 		view.JSONError(c, http.StatusInternalServerError, "查询文档标签失败")
 		return
 	}
@@ -119,7 +122,11 @@ func (h *DocumentHandler) GetDocument(c *gin.Context) {
 
 	doc, err := h.docRepo.GetByID(c.Request.Context(), id, userID)
 	if err != nil {
-		log.Printf("GetDocument: id=%s user=%s: %v", id, userID, err)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			logging.L().Info(fmt.Sprintf("GetDocument: not found id=%s user=%s", id, userID), zap.Error(err))
+		} else {
+			logging.L().Error(fmt.Sprintf("GetDocument: get id=%s user=%s", id, userID), zap.Error(err))
+		}
 		view.JSONError(c, http.StatusNotFound, "文档不存在")
 		return
 	}
@@ -134,7 +141,7 @@ func (h *DocumentHandler) DeleteDocument(c *gin.Context) {
 
 	rows, err := h.docRepo.Delete(c.Request.Context(), id, userID)
 	if err != nil {
-		log.Printf("DeleteDocument: delete id=%s user=%s: %v", id, userID, err)
+		logging.L().Error(fmt.Sprintf("DeleteDocument: delete id=%s user=%s", id, userID), zap.Error(err))
 		view.JSONError(c, http.StatusInternalServerError, "删除文档失败")
 		return
 	}
@@ -155,7 +162,7 @@ func (h *DocumentHandler) ListTrashDocuments(c *gin.Context) {
 
 	list, total, err := h.docRepo.ListTrash(c.Request.Context(), userID, limit, offset)
 	if err != nil {
-		log.Printf("ListTrashDocuments: user=%s: %v", userID, err)
+		logging.L().Error(fmt.Sprintf("ListTrashDocuments: user=%s", userID), zap.Error(err))
 		view.JSONError(c, http.StatusInternalServerError, "查询回收站失败")
 		return
 	}
@@ -176,7 +183,7 @@ func (h *DocumentHandler) RestoreDocument(c *gin.Context) {
 
 	rows, err := h.docRepo.Restore(c.Request.Context(), id, userID)
 	if err != nil {
-		log.Printf("RestoreDocument: restore id=%s user=%s: %v", id, userID, err)
+		logging.L().Error(fmt.Sprintf("RestoreDocument: restore id=%s user=%s", id, userID), zap.Error(err))
 		view.JSONError(c, http.StatusInternalServerError, "恢复文档失败")
 		return
 	}
@@ -194,7 +201,7 @@ func (h *DocumentHandler) RestoreAllTrashDocuments(c *gin.Context) {
 
 	n, err := h.docRepo.RestoreAll(c.Request.Context(), userID)
 	if err != nil {
-		log.Printf("RestoreAllTrashDocuments: user=%s: %v", userID, err)
+		logging.L().Error(fmt.Sprintf("RestoreAllTrashDocuments: user=%s", userID), zap.Error(err))
 		view.JSONError(c, http.StatusInternalServerError, "恢复全部文档失败")
 		return
 	}
@@ -208,7 +215,7 @@ func (h *DocumentHandler) PurgeAllTrashDocuments(c *gin.Context) {
 
 	n, err := h.docRepo.PurgeAll(c.Request.Context(), userID)
 	if err != nil {
-		log.Printf("PurgeAllTrashDocuments: user=%s: %v", userID, err)
+		logging.L().Error(fmt.Sprintf("PurgeAllTrashDocuments: user=%s", userID), zap.Error(err))
 		view.JSONError(c, http.StatusInternalServerError, "清空回收站失败")
 		return
 	}

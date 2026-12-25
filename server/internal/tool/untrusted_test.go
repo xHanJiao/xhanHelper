@@ -1,18 +1,14 @@
 package tool
 
 import (
-	"bytes"
 	"encoding/json"
-	"log"
 	"strings"
 	"testing"
+	"xhan-helper/internal/logging/logtest"
 )
 
 func TestResultBoolFlag_LogsParseFailure(t *testing.T) {
-	var buf bytes.Buffer
-	old := log.Writer()
-	log.SetOutput(&buf)
-	t.Cleanup(func() { log.SetOutput(old) })
+	buf := logtest.Capture(t)
 
 	if ResultBoolFlag(&Result{Success: true, Data: json.RawMessage(`{"untrusted":true}`)}, "untrusted") != true {
 		t.Fatal("true flag should parse")
@@ -39,10 +35,7 @@ func TestResultBoolFlag_LogsParseFailure(t *testing.T) {
 }
 
 func TestUntrustedContentSource_BadTaskArgsLogged(t *testing.T) {
-	var buf bytes.Buffer
-	old := log.Writer()
-	log.SetOutput(&buf)
-	t.Cleanup(func() { log.SetOutput(old) })
+	buf := logtest.Capture(t)
 
 	if UntrustedContentSource(ToolCall{Tool: "task", Function: "run", Args: json.RawMessage(`{bad`)}) {
 		t.Fatal("bad args must not be treated as untrusted source")

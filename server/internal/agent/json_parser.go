@@ -36,5 +36,5 @@ func ParseFlashJSON(raw string, target interface{}) (prefix string, err error) {
 			return prefix, nil
 		}
 	}
-	return "", fmt.Errorf("parse: invalid JSON, excerpt: %s", cleaned[start:min(start+80, len(cleaned))])
+	return "", fmt.Errorf("parse: invalid JSON")
 }

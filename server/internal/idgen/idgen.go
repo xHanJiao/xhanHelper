@@ -2,11 +2,12 @@ package idgen
 
 import (
 	"fmt"
-	"log"
 	"sync"
 	"time"
 
 	"github.com/bwmarrin/snowflake"
+	"go.uber.org/zap"
+	"xhan-helper/internal/logging"
 )
 
 var (
@@ -20,10 +21,10 @@ func Init(nodeID int64) error {
 	once.Do(func() {
 		node, err = snowflake.NewNode(nodeID)
 		if err != nil {
-			log.Printf("[idgen] init failed: node=%d err=%v", nodeID, err)
+			logging.L().Error(fmt.Sprintf("[idgen] init failed: node=%d", nodeID), zap.Error(err))
 			return
 		}
-		log.Printf("[idgen] initialized: node=%d", nodeID)
+		logging.S().Infof("[idgen] initialized: node=%d", nodeID)
 	})
 	return err
 }
@@ -31,7 +32,7 @@ func Init(nodeID int64) error {
 // Next 生成下一个 ID
 func Next() string {
 	if node == nil {
-		log.Printf("[idgen] warning: not initialized")
+		logging.S().Warnf("[idgen] warning: not initialized")
 		panic("idgen not initialized")
 	}
 	return node.Generate().String()

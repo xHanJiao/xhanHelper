@@ -2,10 +2,12 @@ package agent
 
 import (
 	"encoding/json"
-	"log"
 	"strings"
 	"unicode/utf8"
 
+	"fmt"
+	"go.uber.org/zap"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/tool"
 )
 
@@ -65,13 +67,13 @@ func collectWorkerWrites(logs []ToolCallLog) []tool.WorkerWrite {
 	for _, d := range drafts {
 		if d.hasWrite {
 			if writesUsed >= workerWriteMax {
-				log.Printf("[worker] writes cap reached (%d), drop %s:%s", workerWriteMax, d.write.Kind, d.write.ID)
+				logging.S().Warnf("[worker] writes cap reached (%d), drop %s:%s", workerWriteMax, d.write.Kind, d.write.ID)
 				continue
 			}
 			writesUsed++
 		} else {
 			if pushesUsed >= workerPushMax {
-				log.Printf("[worker] push cap reached (%d), drop %s:%s", workerPushMax, d.write.Kind, d.write.ID)
+				logging.S().Warnf("[worker] push cap reached (%d), drop %s:%s", workerPushMax, d.write.Kind, d.write.ID)
 				continue
 			}
 			pushesUsed++
@@ -106,10 +108,10 @@ func documentWorkerWrite(l ToolCallLog) (workerWriteDraft, bool) {
 		}
 		if err := json.Unmarshal(l.Args, &args); err != nil {
 			// 入参解析失败只丢 preview/tags；data 的 id/title 仍是权威，卡片不该整张丢。
-			log.Printf("[worker] parse document.create args: %v", err)
+			logging.L().Warn("[worker] parse document.create args", zap.Error(err))
 		}
 		if err := json.Unmarshal(l.Result.Data, &data); err != nil {
-			log.Printf("[worker] parse document.create result: %v", err)
+			logging.L().Warn("[worker] parse document.create result", zap.Error(err))
 			return workerWriteDraft{}, false
 		}
 		if data.ID == "" {
@@ -137,7 +139,7 @@ func documentWorkerWrite(l ToolCallLog) (workerWriteDraft, bool) {
 			Preview *string `json:"preview"`
 		}
 		if err := json.Unmarshal(l.Result.Data, &data); err != nil {
-			log.Printf("[worker] parse document.update result: %v", err)
+			logging.L().Warn("[worker] parse document.update result", zap.Error(err))
 			return workerWriteDraft{}, false
 		}
 		if data.ID == "" {
@@ -169,7 +171,7 @@ func documentWorkerWrite(l ToolCallLog) (workerWriteDraft, bool) {
 			Preview string `json:"preview"`
 		}
 		if err := json.Unmarshal(l.Result.Data, &data); err != nil {
-			log.Printf("[worker] parse document.push_card result: %v", err)
+			logging.L().Warn("[worker] parse document.push_card result", zap.Error(err))
 			return workerWriteDraft{}, false
 		}
 		if data.ID == "" {
@@ -212,7 +214,7 @@ func htmlWorkerWrite(l ToolCallLog) (workerWriteDraft, bool) {
 		Summary    string `json:"summary"`
 	}
 	if err := json.Unmarshal(l.Result.Data, &data); err != nil {
-		log.Printf("[worker] parse html.%s result: %v", l.Function, err)
+		logging.L().Warn(fmt.Sprintf("[worker] parse html.%s result", l.Function), zap.Error(err))
 		return workerWriteDraft{}, false
 	}
 	if data.ArtifactID == "" {

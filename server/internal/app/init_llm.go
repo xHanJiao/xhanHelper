@@ -1,11 +1,12 @@
 package app
 
 import (
-	"log"
+	"go.uber.org/zap"
 
 	"xhan-helper/internal/config"
 	"xhan-helper/internal/llm"
 	"xhan-helper/internal/llmcost"
+	"xhan-helper/internal/logging"
 )
 
 // LLMClientFactory 用于创建 LLM 客户端，可注入 mock 测试
@@ -17,13 +18,13 @@ type LLMClientFactory func(cfg config.LLMConfig) (llm.LLMClient, error)
 func InitLLM(cfg *config.Config, newClient, newStrongClient LLMClientFactory, costRecorder llmcost.Recorder) *LLMClients {
 	llmClient, err := newClient(cfg.LLM)
 	if err != nil {
-		log.Fatal("create llm client:", err)
+		logging.L().Fatal("create llm client", zap.Error(err))
 	}
 	llmClient = llmcost.WrapLLMClient(llmClient, costRecorder)
 
 	strongClient, _ := newStrongClient(cfg.LLM)
 	if strongClient != nil {
-		log.Printf("[llm] strong model available: %s", cfg.LLM.StrongModel)
+		logging.L().Info("[llm] strong model available", zap.String("model", cfg.LLM.StrongModel))
 		strongClient = llmcost.WrapLLMClient(strongClient, costRecorder)
 	}
 
@@ -32,7 +33,7 @@ func InitLLM(cfg *config.Config, newClient, newStrongClient LLMClientFactory, co
 	if cfg.LLMBg.Model != "" {
 		bgClient, err := newClient(cfg.LLMBg)
 		if err != nil {
-			log.Fatal("create bg llm client:", err)
+			logging.L().Fatal("create bg llm client", zap.Error(err))
 		}
 		bgFlash = llmcost.WrapLLMClient(bgClient, costRecorder)
 		bgFlash = llm.WrapRetry(bgFlash)

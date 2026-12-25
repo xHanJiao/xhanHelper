@@ -215,3 +215,7 @@ WKWebView 探针（macOS 离屏自动脚本 + **iOS DEBUG probe/XCUITest 设施�
 | S5 发布 | 开启 `allow_scripts`（重启）+ 手机真机清单 + release 回归 + 报告归档 | O-07 后半、R 全套、真机清单 | 报告 `.opencode/html/desktop-import-probes/<ts>/` |
 
 **失败处理**：任一 strict 项失败 → 不开启 `allow_scripts`（或重新关闭并重启）；iOS 设施/通过项缺失 → iOS 保持禁 JS；residual 仅按 §6 矩阵记录。
+
+## 10. 后续变更
+
+- 2026-12-25：日志脱敏范围补 `/s/<token>`、`/s/messages/<token>` 路径打码与 `/api/admin/users` 请求体 `<redacted:auth>`；服务端日志格式迁 zap（详见 `docs/design/server-logging/design.md`），O-04 的 grep 断言口径不变。

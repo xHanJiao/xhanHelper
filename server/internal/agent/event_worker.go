@@ -4,11 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"strings"
 	"time"
 
+	"go.uber.org/zap"
 	"xhan-helper/internal/llmcost"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 )
@@ -86,8 +87,7 @@ func (w *EventWorker) Run(ctx context.Context, run PostProcessRun) (string, erro
 			return run.Cursor, fmt.Errorf("event_assemble: %d write failures in batch", stats.Failed)
 		}
 		if stats.Unparsed > 0 {
-			log.Printf("[event] assemble: unparsed batches=%d (best-effort advance) user=%s conv=%s",
-				stats.Unparsed, shortConvID(userID), shortConvID(run.TriggerConvID))
+			logging.S().Infof("[event] assemble: unparsed batches=%d (best-effort advance) user=%s conv=%s", stats.Unparsed, shortConvID(userID), shortConvID(run.TriggerConvID))
 		}
 		curT, curIDs = advanceEventCursor(curT, curIDs, memories)
 		if len(memories) < eventAssembleBatchLimit {
@@ -162,7 +162,7 @@ func encodeEventCursor(t time.Time, ids []string) string {
 	}
 	b, err := json.Marshal(eventCursor{T: t.Format(time.RFC3339Nano), IDs: ids})
 	if err != nil {
-		log.Printf("[event] encode cursor error: %v", err)
+		logging.L().Error("[event] encode cursor", zap.Error(err))
 		return ""
 	}
 	return string(b)

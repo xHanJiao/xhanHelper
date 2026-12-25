@@ -1,13 +1,13 @@
 package middleware
 
 import (
-	"log"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"xhan-helper/internal/logging"
 )
 
 const (
@@ -81,7 +81,7 @@ func sameOriginRequest(c *gin.Context) bool {
 	}
 	u, err := url.Parse(origin)
 	if err != nil || u.Host == "" {
-		log.Printf("[auth] reject cookie write with malformed origin=%q path=%s", origin, c.Request.URL.Path)
+		logging.S().Infof("[auth] reject cookie write with malformed origin=%q path=%s", origin, c.Request.URL.Path)
 		return false
 	}
 	return strings.EqualFold(u.Host, c.Request.Host)

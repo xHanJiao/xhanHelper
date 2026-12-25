@@ -4,14 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"strings"
 	"sync"
 	"time"
 
+	"go.uber.org/zap"
 	"xhan-helper/internal/idgen"
 	"xhan-helper/internal/llm"
 	"xhan-helper/internal/llmcost"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 	"xhan-helper/internal/tool"
@@ -178,7 +179,7 @@ func (r *AnnotationReplier) Generate(ctx context.Context, userID, annotationID, 
 		return nil, fmt.Errorf("annotation reply: generate empty content (iterations=%d)", result.Iterations)
 	}
 	// 成本/轮数观测：只读工具全量 + 轮数上限下，iterations 触顶（=用掉强制收敛轮）即「工具太多/轮数不够」的信号。
-	log.Printf("annotation_reply: run done annotation=%s iterations=%d/%d tools=%d", annotationID, result.Iterations, annotationReplyMaxIterations, len(tools))
+	logging.S().Infof("annotation_reply: run done annotation=%s iterations=%d/%d tools=%d", annotationID, result.Iterations, annotationReplyMaxIterations, len(tools))
 	content = truncateRunes(content, annotationReplyMaxContentLen)
 
 	// ID 用雪花（时间有序）：追问是 [user, assistant] 同批落库，created_at 被 GORM 取同一个 now
@@ -269,13 +270,13 @@ func (r *AnnotationReplier) loadOriginContext(ctx context.Context, doc *model.Do
 
 	// 摘要 / 近期轮均为可选增强：读失败按降级处理（打日志后继续），不影响主流程。
 	if summary, err := r.summaryRepo.GetLatest(ctx, convID); err != nil {
-		log.Printf("annotation_reply: load origin summary conv=%s: %v", convID, err)
+		logging.L().Warn(fmt.Sprintf("annotation_reply: load origin summary conv=%s", convID), zap.Error(err))
 	} else if summary != nil && strings.TrimSpace(summary.SummaryText) != "" {
 		fmt.Fprintf(&body, "摘要：%s\n", summary.SummaryText)
 	}
 
 	if rounds, err := r.msgRepo.ListRecentRounds(ctx, convID, annotationReplyOriginRounds); err != nil {
-		log.Printf("annotation_reply: load origin rounds conv=%s: %v", convID, err)
+		logging.L().Warn(fmt.Sprintf("annotation_reply: load origin rounds conv=%s", convID), zap.Error(err))
 	} else {
 		for _, round := range rounds {
 			for _, m := range round {

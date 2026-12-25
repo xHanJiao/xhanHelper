@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -20,6 +19,8 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
+	"go.uber.org/zap"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/util/imgshrink"
 )
@@ -202,7 +203,7 @@ func (s *ImageStore) Upload(ctx context.Context, userID, source, visibility stri
 			if err := os.WriteFile(path, data, 0o644); err != nil {
 				return nil, fmt.Errorf("restore image file: %w", err)
 			}
-			log.Printf("[image] restored missing file for %s", shortID(existing.ID))
+			logging.S().Infof("[image] restored missing file for %s", shortID(existing.ID))
 		}
 		// 老图（本功能上线前入库）没有描述，补齐一次
 		if existing.DescriptionAt == nil {
@@ -253,7 +254,7 @@ func (s *ImageStore) UploadGenerated(ctx context.Context, userID, visibility str
 	}
 	desc := truncateImageDescription(prompt)
 	if err := s.repo.SetDescription(ctx, asset.ID, desc); err != nil {
-		log.Printf("[image] set generated description %s failed: %v", shortID(asset.ID), err)
+		logging.L().Error(fmt.Sprintf("[image] set generated description %s failed", shortID(asset.ID)), zap.Error(err))
 		return asset, nil
 	}
 	s.indexDescription(ctx, asset.UserID, asset.ID, desc)
@@ -278,7 +279,7 @@ func (s *ImageStore) indexDescription(ctx context.Context, userID, imageID, desc
 	idxCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
 	defer cancel()
 	if err := s.indexer.IndexImage(idxCtx, userID, imageID, desc); err != nil {
-		log.Printf("[image] index description %s failed: %v", shortID(imageID), err)
+		logging.L().Error(fmt.Sprintf("[image] index description %s failed", shortID(imageID)), zap.Error(err))
 	}
 }
 
@@ -312,7 +313,7 @@ func (s *ImageStore) describeAsync(asset model.ImageAsset) {
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
 		if err := s.describe(ctx, &asset); err != nil {
-			log.Printf("[image] describe %s failed: %v", asset.ID[:8], err)
+			logging.L().Error(fmt.Sprintf("[image] describe %s failed", asset.ID[:8]), zap.Error(err))
 		}
 	}()
 }
@@ -328,7 +329,7 @@ func (s *ImageStore) warmFitAsync(a model.ImageAsset) {
 	select {
 	case s.warmCh <- a:
 	default:
-		log.Printf("[image] fit warm queue full, skip %s", shortID(a.ID))
+		logging.S().Warnf("[image] fit warm queue full, skip %s", shortID(a.ID))
 	}
 }
 
@@ -352,10 +353,10 @@ func (s *ImageStore) warmFit(a model.ImageAsset) {
 	defer cancel()
 	start := time.Now()
 	if _, _, err := s.fitOnce(ctx, &a); err != nil {
-		log.Printf("[image] warm fit %s failed: %v", shortID(a.ID), err)
+		logging.L().Error(fmt.Sprintf("[image] warm fit %s failed", shortID(a.ID)), zap.Error(err))
 		return
 	}
-	log.Printf("[image] warm fit %s in %s", shortID(a.ID), time.Since(start).Round(time.Millisecond))
+	logging.S().Infof("[image] warm fit %s in %s", shortID(a.ID), time.Since(start).Round(time.Millisecond))
 }
 
 // describe 生成并回写描述；失败时记录一次尝试时间，避免无限重试。
@@ -376,14 +377,14 @@ func (s *ImageStore) describe(ctx context.Context, a *model.ImageAsset) error {
 	}
 	// 描述已落库；向量索引失败只影响语义搜索（下次启动 warmup 会补），不打断描述生成。
 	s.indexDescription(ctx, a.UserID, a.ID, desc)
-	log.Printf("[image] described %s (user=%s)", a.ID[:8], a.UserID)
+	logging.S().Infof("[image] described %s (user=%s)", a.ID[:8], a.UserID)
 	return nil
 }
 
 // noteDescribed 记录一次失败尝试（写入失败不影响已完成的失败判定）。
 func (s *ImageStore) noteDescribed(id string) {
 	if err := s.repo.MarkDescriptionAttempted(context.Background(), id); err != nil {
-		log.Printf("[image] mark description attempted %s failed: %v", id[:8], err)
+		logging.L().Error(fmt.Sprintf("[image] mark description attempted %s failed", id[:8]), zap.Error(err))
 	}
 }
 
@@ -437,7 +438,7 @@ func (s *ImageStore) thumbCache(id string) (path, mime string, ok bool) {
 func (s *ImageStore) removeCache(dir, id string) {
 	for _, ext := range []string{"jpg", "png"} {
 		if err := os.Remove(filepath.Join(dir, id+"."+ext)); err != nil && !os.IsNotExist(err) {
-			log.Printf("[image] remove cache %s/%s failed: %v", filepath.Base(dir), shortID(id), err)
+			logging.L().Error(fmt.Sprintf("[image] remove cache %s/%s failed", filepath.Base(dir), shortID(id)), zap.Error(err))
 		}
 	}
 }
@@ -571,7 +572,7 @@ func (s *ImageStore) thumbOnce(ctx context.Context, a *model.ImageAsset) (data [
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("thumb 解码异常: %v", r)
-			log.Printf("[image] thumb %s panic: %v\n%s", shortID(a.ID), r, debug.Stack())
+			logging.S().Errorf("[image] thumb %s panic: %v\n%s", shortID(a.ID), r, debug.Stack())
 		}
 		s.thumbMu.Lock()
 		call.data, call.mime, call.err = data, mime, err
@@ -592,7 +593,7 @@ func (s *ImageStore) thumbAndCache(ctx context.Context, a *model.ImageAsset) ([]
 		if data, err := os.ReadFile(p); err == nil {
 			return data, mime, nil
 		} else {
-			log.Printf("[image] read thumb cache %s failed: %v", shortID(a.ID), err)
+			logging.L().Error(fmt.Sprintf("[image] read thumb cache %s failed", shortID(a.ID)), zap.Error(err))
 		}
 	}
 	src, err := os.ReadFile(s.FilePath(a))
@@ -619,7 +620,7 @@ func (s *ImageStore) thumbAndCache(ctx context.Context, a *model.ImageAsset) ([]
 	}
 	if err := s.writeCache(s.thumbCacheDir(), a.ID, mime, out); err != nil {
 		// 写不进缓存不影响本次结果，下次再压一遍而已
-		log.Printf("[image] write thumb cache %s failed: %v", shortID(a.ID), err)
+		logging.L().Error(fmt.Sprintf("[image] write thumb cache %s failed", shortID(a.ID)), zap.Error(err))
 	}
 	return out, mime, nil
 }
@@ -644,7 +645,7 @@ func (s *ImageStore) fitOnce(ctx context.Context, a *model.ImageAsset) (data []b
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("fit 解码异常: %v", r)
-			log.Printf("[image] fit %s panic: %v\n%s", shortID(a.ID), r, debug.Stack())
+			logging.S().Errorf("[image] fit %s panic: %v\n%s", shortID(a.ID), r, debug.Stack())
 		}
 		s.fitMu.Lock()
 		call.data, call.mime, call.err = data, mime, err
@@ -666,7 +667,7 @@ func (s *ImageStore) fitAndCache(ctx context.Context, a *model.ImageAsset) ([]by
 		if data, err := os.ReadFile(p); err == nil {
 			return data, mime, nil
 		} else {
-			log.Printf("[image] read inline cache %s failed: %v", shortID(a.ID), err)
+			logging.L().Error(fmt.Sprintf("[image] read inline cache %s failed", shortID(a.ID)), zap.Error(err))
 		}
 	}
 	src, err := os.ReadFile(s.FilePath(a))
@@ -692,7 +693,7 @@ func (s *ImageStore) fitAndCache(ctx context.Context, a *model.ImageAsset) ([]by
 	}
 	if err := s.writeCache(s.inlineCacheDir(), a.ID, mime, out); err != nil {
 		// 写不进缓存不影响本次结果，下次再压一遍而已
-		log.Printf("[image] write inline cache %s failed: %v", shortID(a.ID), err)
+		logging.L().Error(fmt.Sprintf("[image] write inline cache %s failed", shortID(a.ID)), zap.Error(err))
 	}
 	return out, mime, nil
 }
@@ -764,7 +765,7 @@ func (s *ImageStore) uploadFileID(parent context.Context, a *model.ImageAsset) (
 	}
 	if err := s.repo.SetDeepSeekFileID(ctx, a.ID, fileID); err != nil {
 		// 回填失败不影响本次使用，只是下次会重复上传
-		log.Printf("[image] backfill file_id for %s failed: %v", shortID(a.ID), err)
+		logging.L().Error(fmt.Sprintf("[image] backfill file_id for %s failed", shortID(a.ID)), zap.Error(err))
 	}
 	return fileID, nil
 }
@@ -790,7 +791,7 @@ func (s *ImageStore) removeVectors(ctx context.Context, ids []string) {
 		return
 	}
 	if err := s.indexer.RemoveImages(ctx, ids); err != nil {
-		log.Printf("[image] remove vectors (%d ids) failed: %v", len(ids), err)
+		logging.L().Error(fmt.Sprintf("[image] remove vectors (%d ids) failed", len(ids)), zap.Error(err))
 	}
 }
 
@@ -859,7 +860,7 @@ func (s *ImageStore) purgeMissingFiles(ctx context.Context) (int, error) {
 	var sample []string
 	defer func() {
 		if total > 0 {
-			log.Printf("[image_cleanup] purged %d broken records (file missing), sample=%v", total, sample)
+			logging.S().Infof("[image_cleanup] purged %d broken records (file missing), sample=%v", total, sample)
 		}
 	}()
 	for {
@@ -884,7 +885,7 @@ func (s *ImageStore) purgeMissingFiles(ctx context.Context) (int, error) {
 				}
 			} else if statErr != nil {
 				// 权限/IO/网络盘未挂等：保守跳过，绝不误删有效记录
-				log.Printf("[image_cleanup] stat %s failed, skip: %v", a.ID[:8], statErr)
+				logging.L().Warn(fmt.Sprintf("[image_cleanup] stat %s failed, skip", a.ID[:8]), zap.Error(statErr))
 			}
 		}
 		if len(missing) > 0 {
@@ -923,7 +924,7 @@ func (s *ImageStore) purge(ctx context.Context, cutoff time.Time, list staleList
 			a := &rows[i]
 			if err := os.Remove(s.FilePath(a)); err != nil && !os.IsNotExist(err) {
 				// 文件删不掉不阻断记录清理：留着记录只会反复重试，反而更糟
-				log.Printf("[image_cleanup] remove file %s failed: %v", shortID(a.ID), err)
+				logging.L().Error(fmt.Sprintf("[image_cleanup] remove file %s failed", shortID(a.ID)), zap.Error(err))
 			}
 			s.removeInlineCache(a.ID)
 			s.removeThumbCache(a.ID)
@@ -939,7 +940,7 @@ func (s *ImageStore) purge(ctx context.Context, cutoff time.Time, list staleList
 		}
 		// 删除没生效时必须退出，否则下一轮会取到同一批（死循环）
 		if int(n) < len(ids) {
-			log.Printf("[image_cleanup] delete affected %d of %d rows, stopping to avoid a loop", n, len(ids))
+			logging.S().Infof("[image_cleanup] delete affected %d of %d rows, stopping to avoid a loop", n, len(ids))
 			return total, nil
 		}
 	}

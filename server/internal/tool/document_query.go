@@ -3,11 +3,13 @@ package tool
 import (
 	"encoding/json"
 	"errors"
-	"log"
 	"strings"
 
 	"gorm.io/gorm"
 
+	"fmt"
+	"go.uber.org/zap"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/util"
 )
 
@@ -140,7 +142,7 @@ func (t *DocumentTool) pushDocumentCard(ec *ExecuteContext, args json.RawMessage
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return &Result{Success: false, Error: "文档不存在或已移入回收站"}
 		}
-		log.Printf("[document] push_card user=%s id=%s: %v", ec.UserID, req.ID, err)
+		logging.L().Error(fmt.Sprintf("[document] push_card user=%s id=%s", ec.UserID, req.ID), zap.Error(err))
 		return &Result{Success: false, Error: "读取文档失败"}
 	}
 	return resultJSON(map[string]any{

@@ -3,11 +3,12 @@ package tool
 import (
 	"encoding/json"
 	"fmt"
-	"log"
 	"time"
 
+	"go.uber.org/zap"
 	"xhan-helper/internal/app"
 	"xhan-helper/internal/config"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/service"
 )
 
@@ -103,7 +104,7 @@ func (t *GetSummaryTool) getSummary(ec *ExecuteContext, args json.RawMessage) *R
 
 	summary, err := t.summaryRepo.GetByID(ec.Ctx, a.SummaryID, ec.UserID)
 	if err != nil {
-		log.Printf("[get_summary] GetByID error: %v", err)
+		logging.L().Error("[get_summary] GetByID", zap.Error(err))
 		return &Result{Success: false, Error: fmt.Sprintf("获取摘要失败: %v", err)}
 	}
 	if summary == nil {
@@ -164,7 +165,7 @@ func (t *GetSummaryTool) queryByTime(ec *ExecuteContext, args json.RawMessage) *
 
 	summaries, err := t.summaryRepo.ListByTimeRange(ec.Ctx, ec.UserID, "", start, end, a.Limit)
 	if err != nil {
-		log.Printf("[get_summary] query_by_time error: %v", err)
+		logging.L().Error("[get_summary] query_by_time", zap.Error(err))
 		return &Result{Success: false, Error: fmt.Sprintf("查询摘要失败: %v", err)}
 	}
 

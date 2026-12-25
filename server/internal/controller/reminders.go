@@ -2,13 +2,15 @@ package controller
 
 import (
 	"context"
-	"log"
 	"strconv"
 	"time"
 
+	"fmt"
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
 	"xhan-helper/internal/agent"
 	"xhan-helper/internal/idgen"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 	"xhan-helper/internal/view"
@@ -37,7 +39,7 @@ func (h *ReminderHandler) ListReminders(c *gin.Context) {
 
 	list, total, err := h.reminderRepo.List(c.Request.Context(), userID, status, limit, offset)
 	if err != nil {
-		log.Printf("[reminders] List error: %v", err)
+		logging.L().Error("[reminders] List", zap.Error(err))
 		view.JSONError(c, 500, "query reminders failed")
 		return
 	}
@@ -56,7 +58,7 @@ func (h *ReminderHandler) AckReminder(c *gin.Context) {
 
 	rem, err := h.reminderRepo.FindByID(c.Request.Context(), userID, id)
 	if err != nil {
-		log.Printf("[reminders] ack find error: %v", err)
+		logging.L().Error("[reminders] ack find", zap.Error(err))
 		view.JSONError(c, 404, "reminder not found")
 		return
 	}
@@ -98,7 +100,7 @@ func (h *ReminderHandler) AckReminder(c *gin.Context) {
 		}
 		agent.SetNoMerge(msg)
 		if err := h.msgRepo.Create(c.Request.Context(), msg); err != nil {
-			log.Printf("[reminders] create message error: %v", err)
+			logging.L().Error("[reminders] create message", zap.Error(err))
 			view.JSONError(c, 500, "insert trigger message failed")
 			return
 		}
@@ -106,13 +108,13 @@ func (h *ReminderHandler) AckReminder(c *gin.Context) {
 	}
 
 	if err := h.reminderRepo.Ack(c.Request.Context(), userID, id, msgID); err != nil {
-		log.Printf("[reminders] ack error: %v", err)
+		logging.L().Error("[reminders] ack", zap.Error(err))
 		view.JSONError(c, 500, "ack reminder failed")
 		return
 	}
 
 	now := time.Now()
-	log.Printf("[reminders] ack'd: %s msg=%q conv=%q", id, msgID, rem.ConversationID)
+	logging.S().Infof("[reminders] ack'd: %s msg=%q conv=%q", id, msgID, rem.ConversationID)
 	view.JSONOK(c, ackPayload(rem, model.ReminderStatusAcknowledged, now, triggerMsg, msgID, conv))
 }
 
@@ -124,7 +126,7 @@ func ackTargetConversation(ctx context.Context, h *ReminderHandler, userID, conv
 	}
 	conv, err := h.convRepo.FindByID(ctx, convID)
 	if err != nil {
-		log.Printf("[reminders] ack find conv %s error: %v", convID, err)
+		logging.L().Error(fmt.Sprintf("[reminders] ack find conv %s", convID), zap.Error(err))
 		return nil
 	}
 	// 子会话（subAgent）不在用户的会话列表里（列表按 parent_id IS NULL 过滤），
@@ -160,7 +162,7 @@ func (h *ReminderHandler) CancelReminder(c *gin.Context) {
 
 	rem, err := h.reminderRepo.FindByID(c.Request.Context(), userID, id)
 	if err != nil {
-		log.Printf("[reminders] cancel find error: %v", err)
+		logging.L().Error("[reminders] cancel find", zap.Error(err))
 		view.JSONError(c, 404, "reminder not found")
 		return
 	}
@@ -171,11 +173,11 @@ func (h *ReminderHandler) CancelReminder(c *gin.Context) {
 	}
 
 	if err := h.reminderRepo.Cancel(c.Request.Context(), userID, id); err != nil {
-		log.Printf("[reminders] cancel error: %v", err)
+		logging.L().Error("[reminders] cancel", zap.Error(err))
 		view.JSONError(c, 500, "cancel reminder failed")
 		return
 	}
 
-	log.Printf("[reminders] cancelled: %s", id[:8])
+	logging.S().Infof("[reminders] cancelled: %s", id[:8])
 	view.JSONOK(c, gin.H{"id": id, "status": model.ReminderStatusCancelled})
 }

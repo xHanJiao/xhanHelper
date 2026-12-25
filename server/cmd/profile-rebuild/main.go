@@ -19,9 +19,10 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"log"
 	"os"
 	"strings"
+
+	"go.uber.org/zap"
 
 	"xhan-helper/internal/agent"
 	"xhan-helper/internal/app"
@@ -30,10 +31,14 @@ import (
 	"xhan-helper/internal/idgen"
 	"xhan-helper/internal/llm"
 	"xhan-helper/internal/llmcost"
+	"xhan-helper/internal/logging"
 )
 
 func main() {
-	log.SetFlags(log.LstdFlags | log.Lshortfile)
+	if err := logging.Init(); err != nil {
+		fmt.Fprintln(os.Stderr, "init logging:", err)
+		os.Exit(1)
+	}
 
 	write := flag.Bool("write", false, "真正落库（默认只打印 diff；落库前自动备份）")
 	userFlag := flag.String("user", "", "user_id（默认：本地单用户 / 库里唯一用户）")
@@ -57,10 +62,10 @@ Flags:
 
 	cfg, err := config.Load()
 	if err != nil {
-		log.Fatalf("load config: %v", err)
+		logging.L().Fatal("load config", zap.Error(err))
 	}
 	if err := idgen.Init(cfg.Snowflake.NodeID); err != nil {
-		log.Fatalf("init idgen: %v", err)
+		logging.L().Fatal("init idgen", zap.Error(err))
 	}
 	ctx := context.Background()
 	db := app.InitDB(cfg)
@@ -68,7 +73,7 @@ Flags:
 
 	userID, err := resolveUser(ctx, cfg, repos, *userFlag)
 	if err != nil {
-		log.Fatalf("resolve user: %v", err)
+		logging.L().Fatal("resolve user", zap.Error(err))
 	}
 	if *write {
 		config.GuardProdWrite(cfg.DB.Database)
@@ -89,10 +94,10 @@ Flags:
 
 	res, err := rewriter.Rewrite(ctx, userID, agent.RewriteOptions{DryRun: !*write, Force: true})
 	if err != nil {
-		log.Fatalf("rewrite: %v", err)
+		logging.L().Fatal("rewrite", zap.Error(err))
 	}
 	if res.Skipped != "" {
-		log.Fatalf("rewrite skipped: %s", res.Skipped)
+		logging.L().Fatal("rewrite skipped", zap.String("reason", res.Skipped))
 	}
 
 	fmt.Printf("\n================ 画像重建 diff ================\n")
@@ -105,10 +110,13 @@ Flags:
 		res.ChangedFields, res.EventCount)
 
 	if !*write {
-		log.Printf("[rebuild] dry-run 完成，未落库")
+		logging.L().Info("[rebuild] dry-run 完成，未落库")
 		return
 	}
-	log.Printf("[rebuild] 已落库 %d 个字段，生效事实 %d 条；备份：%s", res.AppliedFields, res.FactCount, res.BackupPath)
+	logging.L().Info("[rebuild] 已落库",
+		zap.Int("applied_fields", res.AppliedFields),
+		zap.Int("facts", res.FactCount),
+		zap.String("backup_path", res.BackupPath))
 }
 
 // resolveUser 与运维工具同口径：显式 --user → 本地单用户 → 库里唯一用户。

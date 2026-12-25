@@ -2,10 +2,11 @@ package retrieval
 
 import (
 	"context"
-	"log"
 	"strings"
 
+	"go.uber.org/zap"
 	"xhan-helper/internal/llm"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 )
@@ -82,7 +83,7 @@ func (s *SimpleHistorySource) Fetch(ctx context.Context, opts SearchOptions) ([]
 
 	msgs, err := s.msgRepo.GetByIDs(ctx, ids, opts.UserID)
 	if err != nil {
-		log.Printf("[simple_history] GetByIDs error: %v", err)
+		logging.L().Error("[simple_history] GetByIDs", zap.Error(err))
 		return nil, nearMiss, nil
 	}
 

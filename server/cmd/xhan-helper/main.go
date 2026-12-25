@@ -4,10 +4,11 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"log"
+	"os"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 
 	"xhan-helper/internal/agent"
@@ -19,12 +20,16 @@ import (
 	"xhan-helper/internal/idgen"
 	"xhan-helper/internal/llm"
 	"xhan-helper/internal/llmcost"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/monitor"
 	"xhan-helper/internal/util"
 )
 
 func main() {
-	log.SetFlags(log.LstdFlags | log.Lshortfile)
+	if err := logging.Init(); err != nil {
+		fmt.Fprintln(os.Stderr, "init logging:", err)
+		os.Exit(1)
+	}
 
 	// 部署/重启前预检：只加载并校验配置，不碰 DB、不启动服务。
 	// 控制脚本靠它在 kill 旧进程之前拦住「新配置起不来」的情况。
@@ -33,7 +38,7 @@ func main() {
 
 	cfg, err := config.Load()
 	if err != nil {
-		log.Fatal("load config:", err)
+		logging.L().Fatal("load config", zap.Error(err))
 	}
 	if *checkOnly {
 		fmt.Println("config ok")
@@ -42,10 +47,10 @@ func main() {
 	// 本地环境四者配套（local_env / APP_ENV / 数据根 / token 前缀）必须在碰 DB 之前校验：
 	// XHAN_LOCAL_DATA_ROOT 可把库指到任意根，配错时不能先建库/AutoMigrate 再报错。
 	if err := appinit.AssertLocalEnv(cfg); err != nil {
-		log.Fatalf("[local] %v", err)
+		logging.L().Fatal("[local]", zap.Error(err))
 	}
 	if err := idgen.Init(cfg.Snowflake.NodeID); err != nil {
-		log.Fatal("init idgen:", err)
+		logging.L().Fatal("init idgen", zap.Error(err))
 	}
 
 	util.PanicHandler = monitor.RecordPanic
@@ -67,11 +72,11 @@ func main() {
 
 	repos := app.InitRepos(cfg, db)
 	if err := repos.WorkerRole.SeedBuiltinRoles(context.Background()); err != nil {
-		log.Fatalf("[db] seed builtin worker roles failed: %v", err)
+		logging.L().Fatal("[db] seed builtin worker roles failed", zap.Error(err))
 	}
 	localUserID, err := appinit.EnsureLocalUser(cfg, repos.User)
 	if err != nil {
-		log.Fatalf("[local] %v", err)
+		logging.L().Fatal("[local]", zap.Error(err))
 	}
 	costRecorder := llmcost.NewDBRecorder(repos.LlmCost)
 	monitor.Register("llm_cost_queue", func() any { return costRecorder.Stats() })
@@ -100,7 +105,7 @@ func main() {
 			for {
 				n, err := repos.LLMCallIO.CleanupBefore(ctx, cutoff, 500)
 				if err != nil {
-					log.Printf("[llm_audit] retention cleanup error: %v", err)
+					logging.L().Error("[llm_audit] retention cleanup error", zap.Error(err))
 					return
 				}
 				if n < 500 {
@@ -129,26 +134,29 @@ func setupLocalBackup(cfg *config.Config, db *gorm.DB, bgCtx context.Context) *b
 	}
 	svc := backup.New(db)
 	if !cfg.Backup.Enabled {
-		log.Printf("[backup] 未启用（可在设置页开启并选择备份位置）")
+		logging.L().Info("[backup] 未启用（可在设置页开启并选择备份位置）")
 		return svc
 	}
 	opts := backup.OptionsFromConfig(cfg)
-	log.Printf("[backup] 已启用：dest=%s interval=%d天 保留=%d+%d",
-		opts.Dest, opts.IntervalDays, opts.DailyKeep, opts.WeeklyKeep)
+	logging.L().Info("[backup] 已启用",
+		zap.String("dest", opts.Dest),
+		zap.Int("interval_days", opts.IntervalDays),
+		zap.Int("daily_keep", opts.DailyKeep),
+		zap.Int("weekly_keep", opts.WeeklyKeep))
 	fn := func(ctx context.Context) {
 		// IntervalRunner 不 recover：数据安全任务 panic 不能让它静默停摆。
 		defer func() {
 			if r := recover(); r != nil {
-				log.Printf("[backup] panic: %v", r)
+				logging.L().Error("[backup] panic", zap.Any("panic", r))
 			}
 		}()
 		ar, err := svc.RunIfDue(ctx, opts)
 		if err != nil {
-			log.Printf("[backup] 定时备份失败：%v", err)
+			logging.L().Error("[backup] 定时备份失败", zap.Error(err))
 			return
 		}
 		if ar != nil {
-			log.Printf("[backup] 定时备份完成：%s", ar.Name)
+			logging.L().Info("[backup] 定时备份完成", zap.String("name", ar.Name))
 		}
 	}
 	go async.NewIntervalRunner("local_backup", time.Hour, fn).RunImmediately().Start(bgCtx)

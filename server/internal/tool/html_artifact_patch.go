@@ -4,12 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"strings"
 	"unicode/utf8"
 
 	"gorm.io/gorm"
 
+	"go.uber.org/zap"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/util/htmlpatch"
 	"xhan-helper/internal/util/htmlpolicy"
 	"xhan-helper/internal/util/htmlsanitize"
@@ -93,7 +94,7 @@ func (t *HTMLArtifactTool) patch(ec *ExecuteContext, args json.RawMessage) *Resu
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return &Result{Success: false, Error: fmt.Sprintf("读不到页面 %s（可能已被删除）；先用 html.list 看看还有哪些", id)}
 		}
-		log.Printf("[html] patch id=%s user=%s: %v", id, ec.UserID, err)
+		logging.L().Error(fmt.Sprintf("[html] patch id=%s user=%s", id, ec.UserID), zap.Error(err))
 		return &Result{Success: false, Error: fmt.Sprintf("读页面失败: %v", err)}
 	}
 	src := a.SourceHTML
@@ -212,7 +213,7 @@ func (t *HTMLArtifactTool) patch(ec *ExecuteContext, args json.RawMessage) *Resu
 		}
 		ok, err := t.repo.SetMeta(ec.Ctx, ec.UserID, id, titleParam, summaryParam, tagsArg)
 		if err != nil {
-			log.Printf("[html] patch meta id=%s user=%s: %v", id, ec.UserID, err)
+			logging.L().Error(fmt.Sprintf("[html] patch meta id=%s user=%s", id, ec.UserID), zap.Error(err))
 			return &Result{Success: false, Error: fmt.Sprintf("保存标题/摘要/标签失败: %v", err)}
 		}
 		if !ok {
@@ -254,7 +255,7 @@ func (t *HTMLArtifactTool) patch(ec *ExecuteContext, args json.RawMessage) *Resu
 	// 避免把并发「只改元数据」的结果静默写回旧值。
 	ok, err := t.repo.UpdateCanonicalIfSourceUnchanged(ec.Ctx, ec.UserID, id, src, clean, newSrc, titleParam, summaryParam, tagsArg)
 	if err != nil {
-		log.Printf("[html] patch save id=%s user=%s: %v", id, ec.UserID, err)
+		logging.L().Error(fmt.Sprintf("[html] patch save id=%s user=%s", id, ec.UserID), zap.Error(err))
 		return &Result{Success: false, Error: fmt.Sprintf("保存页面失败: %v", err)}
 	}
 	if !ok {

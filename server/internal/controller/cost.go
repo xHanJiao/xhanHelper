@@ -1,13 +1,14 @@
 package controller
 
 import (
-	"log"
 	"strconv"
 	"time"
 
 	"github.com/gin-gonic/gin"
 
+	"go.uber.org/zap"
 	"xhan-helper/internal/llmcost"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 	"xhan-helper/internal/view"
@@ -85,7 +86,7 @@ func (h *CostHandler) Stats(c *gin.Context) {
 		GroupBy:  groupBy,
 	})
 	if err != nil {
-		log.Printf("[cost] stats error: %v", err)
+		logging.L().Error("[cost] stats", zap.Error(err))
 		view.JSONError(c, 500, "query cost stats failed")
 		return
 	}
@@ -104,19 +105,19 @@ func (h *CostHandler) Summary(c *gin.Context) {
 
 	todayTotal, err := h.repo.Summary(ctx, today, today, userIDs, models, category)
 	if err != nil {
-		log.Printf("[cost] summary today error: %v", err)
+		logging.L().Error("[cost] summary today", zap.Error(err))
 		view.JSONError(c, 500, "query cost summary failed")
 		return
 	}
 	yesterdayTotal, err := h.repo.Summary(ctx, yesterday, yesterday, userIDs, models, category)
 	if err != nil {
-		log.Printf("[cost] summary yesterday error: %v", err)
+		logging.L().Error("[cost] summary yesterday", zap.Error(err))
 		view.JSONError(c, 500, "query cost summary failed")
 		return
 	}
 	monthTotal, err := h.repo.Summary(ctx, firstOfMonth, today, userIDs, models, category)
 	if err != nil {
-		log.Printf("[cost] summary month error: %v", err)
+		logging.L().Error("[cost] summary month", zap.Error(err))
 		view.JSONError(c, 500, "query cost summary failed")
 		return
 	}
@@ -142,7 +143,7 @@ func (h *CostHandler) Details(c *gin.Context) {
 		Date:     c.Query("date"),
 	}, page, pageSize)
 	if err != nil {
-		log.Printf("[cost] details error: %v", err)
+		logging.L().Error("[cost] details", zap.Error(err))
 		view.JSONError(c, 500, "query cost details failed")
 		return
 	}
@@ -164,7 +165,7 @@ func (h *CostHandler) Categories(c *gin.Context) {
 func (h *CostHandler) Users(c *gin.Context) {
 	users, err := h.repo.ListUsers(c.Request.Context(), c.Query("start"), c.Query("end"))
 	if err != nil {
-		log.Printf("[cost] users error: %v", err)
+		logging.L().Error("[cost] users", zap.Error(err))
 		view.JSONError(c, 500, "query cost users failed")
 		return
 	}
@@ -178,7 +179,7 @@ func (h *CostHandler) Users(c *gin.Context) {
 func (h *CostHandler) Models(c *gin.Context) {
 	models, err := h.repo.ListModels(c.Request.Context())
 	if err != nil {
-		log.Printf("[cost] models error: %v", err)
+		logging.L().Error("[cost] models", zap.Error(err))
 		view.JSONError(c, 500, "query cost models failed")
 		return
 	}
@@ -189,7 +190,7 @@ func (h *CostHandler) Models(c *gin.Context) {
 func (h *CostHandler) Expense(c *gin.Context) {
 	prices, err := h.priceRepo.List(c.Request.Context())
 	if err != nil {
-		log.Printf("[cost] expense prices error: %v", err)
+		logging.L().Error("[cost] expense prices", zap.Error(err))
 		view.JSONError(c, 500, "query model prices failed")
 		return
 	}
@@ -201,7 +202,7 @@ func (h *CostHandler) Expense(c *gin.Context) {
 		Models:   queryModels(c),
 	}, prices)
 	if err != nil {
-		log.Printf("[cost] expense error: %v", err)
+		logging.L().Error("[cost] expense", zap.Error(err))
 		view.JSONError(c, 500, "query cost expense failed")
 		return
 	}
@@ -217,7 +218,7 @@ func (h *CostHandler) Hourly(c *gin.Context) {
 	}
 	prices, err := h.priceRepo.List(c.Request.Context())
 	if err != nil {
-		log.Printf("[cost] hourly prices error: %v", err)
+		logging.L().Error("[cost] hourly prices", zap.Error(err))
 		view.JSONError(c, 500, "query model prices failed")
 		return
 	}
@@ -227,7 +228,7 @@ func (h *CostHandler) Hourly(c *gin.Context) {
 		Models:   queryModels(c),
 	}, prices)
 	if err != nil {
-		log.Printf("[cost] hourly error: %v", err)
+		logging.L().Error("[cost] hourly", zap.Error(err))
 		view.JSONError(c, 500, "query cost hourly failed")
 		return
 	}
@@ -238,7 +239,7 @@ func (h *CostHandler) Hourly(c *gin.Context) {
 func (h *CostHandler) Prices(c *gin.Context) {
 	rows, err := h.priceRepo.List(c.Request.Context())
 	if err != nil {
-		log.Printf("[cost] prices error: %v", err)
+		logging.L().Error("[cost] prices", zap.Error(err))
 		view.JSONError(c, 500, "query model prices failed")
 		return
 	}
@@ -272,7 +273,7 @@ func (h *CostHandler) SavePrice(c *gin.Context) {
 	}
 	p.PeakSegments = norm
 	if err := h.priceRepo.Save(c.Request.Context(), &p); err != nil {
-		log.Printf("[cost] save price error: %v", err)
+		logging.L().Error("[cost] save price", zap.Error(err))
 		view.JSONError(c, 500, "save model price failed")
 		return
 	}
@@ -287,7 +288,7 @@ func (h *CostHandler) DeletePrice(c *gin.Context) {
 		return
 	}
 	if err := h.priceRepo.Delete(c.Request.Context(), uint(id)); err != nil {
-		log.Printf("[cost] delete price error: %v", err)
+		logging.L().Error("[cost] delete price", zap.Error(err))
 		view.JSONError(c, 500, "delete model price failed")
 		return
 	}

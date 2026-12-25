@@ -2,13 +2,15 @@ package controller
 
 import (
 	"errors"
-	"log"
 	"net/http"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
 
+	"fmt"
+	"go.uber.org/zap"
 	"xhan-helper/internal/agent"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 	"xhan-helper/internal/view"
@@ -30,7 +32,7 @@ func compactConversation(orch *agent.Orchestrator, convRepo *service.Conversatio
 		opts := agent.ManualCompactionOptions{Mode: model.NormalizeConvMode(conv.Mode)}
 		if conv.AgentID != nil && *conv.AgentID != "" && agentRepo != nil {
 			if a, err := agentRepo.FindByID(c.Request.Context(), *conv.AgentID, userID); err != nil {
-				log.Printf("[compact] load agent error (degraded to default prompt): conv=%s err=%v", convID, err)
+				logging.L().Warn(fmt.Sprintf("[compact] load agent error (degraded to default prompt): conv=%s", convID), zap.Error(err))
 			} else if a != nil {
 				opts.AgentPrompt = a.SystemPrompt
 			}
@@ -43,12 +45,12 @@ func compactConversation(orch *agent.Orchestrator, convRepo *service.Conversatio
 			case errors.Is(err, agent.ErrCompactionInProgress):
 				view.JSONError(c, http.StatusConflict, "正在压缩")
 			case errors.Is(err, service.ErrCompactionBoundaryStale):
-				log.Printf("[compact] manual compaction boundary stale: conv=%s err=%v", convID, err)
+				logging.L().Warn(fmt.Sprintf("[compact] manual compaction boundary stale: conv=%s", convID), zap.Error(err))
 				view.JSONError(c, http.StatusConflict, "会话内容已变化，请重新压缩")
 			case errors.Is(err, agent.ErrConversationInactive):
 				view.JSONError(c, http.StatusNotFound, "conversation not found")
 			default:
-				log.Printf("[compact] manual compaction failed: conv=%s err=%v", convID, err)
+				logging.L().Error(fmt.Sprintf("[compact] manual compaction failed: conv=%s", convID), zap.Error(err))
 				view.JSONError(c, http.StatusInternalServerError, "压缩失败，请稍后重试")
 			}
 			return
@@ -90,7 +92,7 @@ func listConversationCompactions(repo *service.ConversationCompactionRepo) gin.H
 		}
 		rows, total, err := repo.ListByConversation(c.Request.Context(), convID, limit, offset)
 		if err != nil {
-			log.Printf("[compaction] admin list failed: conv=%s err=%v", convID, err)
+			logging.L().Error(fmt.Sprintf("[compaction] admin list failed: conv=%s", convID), zap.Error(err))
 			view.JSONError(c, http.StatusInternalServerError, "query compactions failed")
 			return
 		}

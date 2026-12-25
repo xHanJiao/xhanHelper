@@ -4,9 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"time"
 
+	"go.uber.org/zap"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 )
@@ -149,11 +150,11 @@ func (r *PostProcessRunner) ProcessConversationIdle(ctx context.Context, convID,
 		return fmt.Errorf("postprocess: find conversation %s: %w", convID, err)
 	}
 	if conv == nil {
-		log.Printf("[postprocess] conversation %s not found, skip idle task", convID)
+		logging.S().Warnf("[postprocess] conversation %s not found, skip idle task", convID)
 		return nil
 	}
 	if conv.UserID != userID {
-		log.Printf("[postprocess] conversation %s user mismatch (task user=%s conv user=%s), skip", convID, userID, conv.UserID)
+		logging.S().Warnf("[postprocess] conversation %s user mismatch (task user=%s conv user=%s), skip", convID, userID, conv.UserID)
 		return nil
 	}
 
@@ -162,7 +163,7 @@ func (r *PostProcessRunner) ProcessConversationIdle(ctx context.Context, convID,
 		return fmt.Errorf("postprocess: check ephemeral %s: %w", convID, err)
 	}
 	if ephemeral {
-		log.Printf("[postprocess] ephemeral conv=%s → destroy (skip all consumers)", shortConvID(convID))
+		logging.S().Warnf("[postprocess] ephemeral conv=%s → destroy (skip all consumers)", shortConvID(convID))
 		if err := r.purge.BeginDestroy(ctx, convID, userID); err != nil {
 			return fmt.Errorf("postprocess: destroy ephemeral %s: %w", convID, err)
 		}
@@ -199,8 +200,7 @@ func (r *PostProcessRunner) ProcessConversationIdle(ctx context.Context, convID,
 			if saved {
 				errs = append(errs, fmt.Errorf("%s: %w", c.Name(), runErr))
 			} else {
-				log.Printf("[postprocess] %s save error no-op: state changed during run (conv=%s scope=%s/%s) err=%v",
-					c.Name(), convID, scope.Type, scope.ID, runErr)
+				logging.L().Error(fmt.Sprintf("[postprocess] %s save error no-op: state changed during run (conv=%s scope=%s/%s)", c.Name(), convID, scope.Type, scope.ID), zap.Error(runErr))
 			}
 			continue
 		}
@@ -210,8 +210,7 @@ func (r *PostProcessRunner) ProcessConversationIdle(ctx context.Context, convID,
 			continue
 		}
 		if !saved {
-			log.Printf("[postprocess] %s save success no-op: state changed during run (conv=%s scope=%s/%s)",
-				c.Name(), convID, scope.Type, scope.ID)
+			logging.S().Infof("[postprocess] %s save success no-op: state changed during run (conv=%s scope=%s/%s)", c.Name(), convID, scope.Type, scope.ID)
 		}
 	}
 	return errors.Join(errs...)

@@ -2,14 +2,15 @@ package app
 
 import (
 	"context"
-	"log"
 	"os"
 	"path/filepath"
 	"regexp"
 
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 
 	"xhan-helper/internal/config"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 )
@@ -63,24 +64,35 @@ func AllModels() []any {
 
 // InitDB 创建并迁移数据库
 func InitDB(cfg *config.Config) *gorm.DB {
-	log.Printf("[config] env=%s server.port=%d server.mode=%s",
-		os.Getenv("APP_ENV"), cfg.Server.Port, cfg.Server.Mode)
+	logging.L().Info("[config] server settings",
+		zap.String("env", os.Getenv("APP_ENV")),
+		zap.Int("port", cfg.Server.Port),
+		zap.String("mode", cfg.Server.Mode))
 	// 不打完整 DSN：mysql 的 DSN 里带数据库密码，日志会流向文件/部署日志。
 	if cfg.DB.Driver == "sqlite" {
-		log.Printf("[config] db.driver=sqlite db.database=%s", cfg.DB.Database)
+		logging.L().Info("[config] db settings",
+			zap.String("driver", "sqlite"),
+			zap.String("database", cfg.DB.Database))
 	} else {
-		log.Printf("[config] db.driver=%s db.address=%s:%d db.name=%s db.user=%s",
-			cfg.DB.Driver, cfg.DB.Host, cfg.DB.Port, cfg.DB.Database, cfg.DB.User)
+		logging.L().Info("[config] db settings",
+			zap.String("driver", cfg.DB.Driver),
+			zap.String("host", cfg.DB.Host),
+			zap.Int("port", cfg.DB.Port),
+			zap.String("database", cfg.DB.Database),
+			zap.String("user", cfg.DB.User))
 	}
-	log.Printf("[config] llm.provider=%s llm.model=%s llm.strong_model=%s llm.key=%s...",
-		cfg.LLM.Provider, cfg.LLM.Model, cfg.LLM.StrongModel, cfg.LLM.APIKey[:min(8, len(cfg.LLM.APIKey))])
-	log.Printf("[config] embedding.model=%s embedding.key=%s... embedding.base_url=%s",
-		cfg.Embedding.Model, cfg.Embedding.APIKey[:min(8, len(cfg.Embedding.APIKey))], cfg.Embedding.BaseURL)
+	logging.L().Info("[config] llm settings",
+		zap.String("provider", cfg.LLM.Provider),
+		zap.String("model", cfg.LLM.Model),
+		zap.String("strong_model", cfg.LLM.StrongModel))
+	logging.L().Info("[config] embedding settings",
+		zap.String("model", cfg.Embedding.Model),
+		zap.String("base_url", cfg.Embedding.BaseURL))
 
 	if cfg.DB.Driver == "sqlite" {
 		if dir := filepath.Dir(cfg.DB.Database); dir != "" && dir != "." {
 			if err := os.MkdirAll(dir, 0o755); err != nil {
-				log.Fatalf("[db] create sqlite dir %s: %v", dir, err)
+				logging.L().Fatal("[db] create sqlite dir failed", zap.String("dir", dir), zap.Error(err))
 			}
 		}
 	}
@@ -89,31 +101,31 @@ func InitDB(cfg *config.Config) *gorm.DB {
 
 	if err := db.AutoMigrate(AllModels()...); err != nil {
 		// schema 与代码不一致时带病运行只会在运行时炸（且可能写坏数据），所有环境都拒绝启动。
-		log.Fatalf("[db] AutoMigrate failed (refusing to start): %v", err)
+		logging.L().Fatal("[db] AutoMigrate failed (refusing to start)", zap.Error(err))
 	}
 
 	// AutoMigrate 新建的表可能和历史表不是同一 collation，跨表 id 子查询会 Illegal mix（见函数注释）。
 	alignImageRefsCollation(db)
 
 	if n, err := purgeLegacyPlaintextTokens(db); err != nil {
-		log.Fatalf("[db] purge legacy plaintext tokens failed (refusing to start): %v", err)
+		logging.L().Fatal("[db] purge legacy plaintext tokens failed (refusing to start)", zap.Error(err))
 	} else if n > 0 {
-		log.Printf("[db] purged %d legacy plaintext tokens; affected clients must log in again", n)
+		logging.L().Info("[db] purged legacy plaintext tokens; affected clients must log in again", zap.Int64("rows", n))
 	}
 
 	// 画像 v2 字段搬家（幂等）：旧字段名 → 新字段名、非白名单字段置过时、按新配额收敛。
 	// 必须与代码里的字段白名单同步上线，否则旧字段名会继续注入而新字段永远为空。
 	profileRepo := service.NewUserProfileFactRepo(db)
 	if renamed, retired, err := profileRepo.MigrateLegacyFields(context.Background()); err != nil {
-		log.Fatalf("[db] migrate profile fields failed (refusing to start): %v", err)
+		logging.L().Fatal("[db] migrate profile fields failed (refusing to start)", zap.Error(err))
 	} else if renamed+retired > 0 {
-		log.Printf("[db] profile fields migrated: renamed=%d retired=%d", renamed, retired)
+		logging.L().Info("[db] profile fields migrated", zap.Int64("renamed", renamed), zap.Int64("retired", retired))
 	}
 	// v2 时间列回填（幂等）：老行没有 observed_at/last_seen_at，用 created_at 近似。
 	if n, err := profileRepo.BackfillFactTimestamps(context.Background()); err != nil {
-		log.Fatalf("[db] backfill profile fact timestamps failed (refusing to start): %v", err)
+		logging.L().Fatal("[db] backfill profile fact timestamps failed (refusing to start)", zap.Error(err))
 	} else if n > 0 {
-		log.Printf("[db] profile fact timestamps backfilled: %d rows", n)
+		logging.L().Info("[db] profile fact timestamps backfilled", zap.Int64("rows", n))
 	}
 
 	return db
@@ -141,22 +153,22 @@ func alignImageRefsCollation(db *gorm.DB) {
 	}
 	var want, got string
 	if err := db.Raw(`SELECT table_collation FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'image_assets'`).Scan(&want).Error; err != nil {
-		log.Printf("[db] read image_assets collation failed: %v", err)
+		logging.L().Warn("[db] read image_assets collation failed", zap.Error(err))
 		return
 	}
 	if want == "" || !collationNameRe.MatchString(want) {
 		return
 	}
 	if err := db.Raw(`SELECT table_collation FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'image_refs'`).Scan(&got).Error; err != nil {
-		log.Printf("[db] read image_refs collation failed: %v", err)
+		logging.L().Warn("[db] read image_refs collation failed", zap.Error(err))
 		return
 	}
 	if got == want {
 		return
 	}
 	if err := db.Exec("ALTER TABLE image_refs CONVERT TO CHARACTER SET utf8mb4 COLLATE " + want).Error; err != nil {
-		log.Printf("[db] align image_refs collation to %s failed: %v", want, err)
+		logging.L().Warn("[db] align image_refs collation failed", zap.String("want", want), zap.Error(err))
 		return
 	}
-	log.Printf("[db] image_refs collation aligned: %s -> %s", got, want)
+	logging.L().Info("[db] image_refs collation aligned", zap.String("from", got), zap.String("to", want))
 }

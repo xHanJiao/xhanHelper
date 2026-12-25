@@ -3,10 +3,11 @@ package tool
 import (
 	"encoding/json"
 	"fmt"
-	"log"
 	"time"
 
+	"go.uber.org/zap"
 	"xhan-helper/internal/config"
+	"xhan-helper/internal/logging"
 )
 
 type statsArgs struct {
@@ -19,7 +20,7 @@ type statsArgs struct {
 func (t *BookkeepingTool) getMonthlyStats(ec *ExecuteContext, args json.RawMessage) *Result {
 	var a statsArgs
 	if err := json.Unmarshal(args, &a); err != nil {
-		log.Printf("[bookkeeping] parse args error: %v", err)
+		logging.L().Error("[bookkeeping] parse args", zap.Error(err))
 	}
 	if a.Year == 0 {
 		a.Year = time.Now().In(config.BJ).Year()
@@ -72,7 +73,7 @@ type dateRangeArgs struct {
 func (t *BookkeepingTool) getCategoryStats(ec *ExecuteContext, args json.RawMessage) *Result {
 	var a dateRangeArgs
 	if err := json.Unmarshal(args, &a); err != nil {
-		log.Printf("[bookkeeping] parse args error: %v", err)
+		logging.L().Error("[bookkeeping] parse args", zap.Error(err))
 	}
 
 	rows, err := t.billRepo.CategoryStats(ec.Ctx, ec.UserID, a.StartDate, a.EndDate, a.Owner)

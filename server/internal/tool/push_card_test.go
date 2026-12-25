@@ -3,13 +3,13 @@ package tool
 import (
 	"context"
 	"encoding/json"
-	"log"
 	"reflect"
 	"strings"
 	"testing"
 
 	"gorm.io/gorm"
 
+	"xhan-helper/internal/logging/logtest"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 	"xhan-helper/internal/util"
@@ -232,10 +232,7 @@ func TestDocumentPushCard(t *testing.T) {
 		})
 	}
 
-	var buf strings.Builder
-	old := log.Writer()
-	log.SetOutput(&buf)
-	defer log.SetOutput(old)
+	buf := logtest.Capture(t)
 	if err := db.Migrator().DropTable(&model.Document{}); err != nil {
 		t.Fatalf("drop table: %v", err)
 	}
@@ -365,10 +362,7 @@ func TestHTMLPushCard(t *testing.T) {
 		})
 	}
 
-	var buf strings.Builder
-	old := log.Writer()
-	log.SetOutput(&buf)
-	defer log.SetOutput(old)
+	buf := logtest.Capture(t)
 	if err := db.Migrator().DropTable(&model.Artifact{}); err != nil {
 		t.Fatalf("drop table: %v", err)
 	}
@@ -489,10 +483,7 @@ func TestBookkeepingPushCard(t *testing.T) {
 		})
 	}
 
-	var buf strings.Builder
-	old := log.Writer()
-	log.SetOutput(&buf)
-	defer log.SetOutput(old)
+	buf := logtest.Capture(t)
 	if err := db.Migrator().DropTable(&model.Bill{}); err != nil {
 		t.Fatalf("drop table: %v", err)
 	}

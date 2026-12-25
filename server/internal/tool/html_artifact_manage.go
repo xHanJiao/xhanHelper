@@ -4,12 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"strings"
 
 	"gorm.io/gorm"
 
+	"go.uber.org/zap"
 	"xhan-helper/internal/config"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 )
 
@@ -56,7 +57,7 @@ func (t *HTMLArtifactTool) list(ec *ExecuteContext, args json.RawMessage) *Resul
 	out := map[string]any{"items": items, "total": total}
 	// 必填规则上线前生成的老页：提醒模型改到它们时补标签（查不到不影响列表）
 	if n, err := t.repo.CountUntagged(ec.Ctx, ec.UserID); err != nil {
-		log.Printf("[html] list count untagged user=%s: %v", ec.UserID, err)
+		logging.L().Warn(fmt.Sprintf("[html] list count untagged user=%s", ec.UserID), zap.Error(err))
 	} else if n > 0 {
 		out["untagged"] = n
 	}
@@ -80,7 +81,7 @@ func (t *HTMLArtifactTool) pushHTMLCard(ec *ExecuteContext, args json.RawMessage
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return &Result{Success: false, Error: "页面不存在或已被删除"}
 		}
-		log.Printf("[html] push_card user=%s artifact=%s: %v", ec.UserID, req.ArtifactID, err)
+		logging.L().Error(fmt.Sprintf("[html] push_card user=%s artifact=%s", ec.UserID, req.ArtifactID), zap.Error(err))
 		return &Result{Success: false, Error: "读取页面失败"}
 	}
 	return resultJSON(map[string]any{
@@ -98,7 +99,7 @@ func (t *HTMLArtifactTool) listTags(ec *ExecuteContext, args json.RawMessage) *R
 	}
 	tags, err := t.repo.ListTags(ec.Ctx, ec.UserID)
 	if err != nil {
-		log.Printf("[html] list_tags user=%s: %v", ec.UserID, err)
+		logging.L().Error(fmt.Sprintf("[html] list_tags user=%s", ec.UserID), zap.Error(err))
 		return &Result{Success: false, Error: fmt.Sprintf("查标签失败: %v", err)}
 	}
 	return resultJSON(map[string]any{"tags": tags})
@@ -132,7 +133,7 @@ func (t *HTMLArtifactTool) delete(ec *ExecuteContext, args json.RawMessage) *Res
 	// 越权/已删的 id 只进 missing，不会被算成「删成功」。
 	existing, err := t.repo.ExistingIDs(ec.Ctx, ec.UserID, ids)
 	if err != nil {
-		log.Printf("[html] delete existing ids user=%s: %v", ec.UserID, err)
+		logging.L().Error(fmt.Sprintf("[html] delete existing ids user=%s", ec.UserID), zap.Error(err))
 		return &Result{Success: false, Error: fmt.Sprintf("查页面失败: %v", err)}
 	}
 	alive := make(map[string]bool, len(existing))
@@ -148,12 +149,12 @@ func (t *HTMLArtifactTool) delete(ec *ExecuteContext, args json.RawMessage) *Res
 
 	n, err := t.repo.DeleteMany(ec.Ctx, ec.UserID, existing)
 	if err != nil {
-		log.Printf("[html] delete user=%s: %v", ec.UserID, err)
+		logging.L().Error(fmt.Sprintf("[html] delete user=%s", ec.UserID), zap.Error(err))
 		return &Result{Success: false, Error: fmt.Sprintf("删除页面失败: %v", err)}
 	}
 	// 灵阅无回收站：软删即终态，引用直接解绑（漏掉的由下一轮图片清理的 Prune 对账）
 	if err := t.refs.Unpin(ec.Ctx, model.ImageOwnerArtifact, existing); err != nil {
-		log.Printf("[html] unpin image refs user=%s: %v", ec.UserID, err)
+		logging.L().Warn(fmt.Sprintf("[html] unpin image refs user=%s", ec.UserID), zap.Error(err))
 	}
 	out := map[string]any{"deleted": n}
 	if len(missing) > 0 {

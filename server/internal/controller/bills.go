@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"sort"
 	"strconv"
@@ -13,7 +12,9 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 	"xhan-helper/internal/config"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 	"xhan-helper/internal/view"
@@ -51,7 +52,7 @@ func (h *BillHandler) ListBills(c *gin.Context) {
 
 	bills, total, err := h.billRepo.ListFiltered(c.Request.Context(), userID, billFilterFromQuery(c), limit, offset)
 	if err != nil {
-		log.Printf("[bills] List error: %v", err)
+		logging.L().Error("[bills] List", zap.Error(err))
 		view.JSONError(c, 500, "query bills failed")
 		return
 	}
@@ -64,7 +65,7 @@ func (h *BillHandler) StatsBills(c *gin.Context) {
 
 	count, sum, err := h.billRepo.Stats(c.Request.Context(), userID, billFilterFromQuery(c))
 	if err != nil {
-		log.Printf("[bills] Stats error: %v", err)
+		logging.L().Error("[bills] Stats", zap.Error(err))
 		view.JSONError(c, 500, "query bill stats failed")
 		return
 	}
@@ -77,7 +78,7 @@ func (h *BillHandler) OwnersBills(c *gin.Context) {
 
 	owners, err := h.billRepo.DistinctOwners(c.Request.Context(), userID)
 	if err != nil {
-		log.Printf("[bills] DistinctOwners error: %v", err)
+		logging.L().Error("[bills] DistinctOwners", zap.Error(err))
 		view.JSONError(c, 500, "query bill owners failed")
 		return
 	}
@@ -90,7 +91,7 @@ func (h *BillHandler) CategoriesBills(c *gin.Context) {
 
 	cats, err := h.billRepo.CategoryOptions(c.Request.Context(), userID)
 	if err != nil {
-		log.Printf("[bills] CategoryOptions error: %v", err)
+		logging.L().Error("[bills] CategoryOptions", zap.Error(err))
 		view.JSONError(c, 500, "query bill categories failed")
 		return
 	}
@@ -105,7 +106,7 @@ func (h *BillHandler) ImportBills(c *gin.Context) {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxBillsImportBodyBytes)
 	body, err := io.ReadAll(c.Request.Body)
 	if err != nil {
-		log.Printf("[bills] Import read body error: %v", err)
+		logging.L().Error("[bills] Import read body", zap.Error(err))
 		view.JSONError(c, 400, "read body failed or too large")
 		return
 	}
@@ -183,14 +184,14 @@ func (h *BillHandler) ImportBills(c *gin.Context) {
 		})
 	}
 	if err := scanner.Err(); err != nil {
-		log.Printf("[bills] Import scan error: %v", err)
+		logging.L().Error("[bills] Import scan", zap.Error(err))
 		view.JSONError(c, 400, "read csv failed")
 		return
 	}
 
 	// 校验通过的行一次性批量插入：不再逐行访问数据库。
 	if err := h.billRepo.CreateBatch(c.Request.Context(), valid); err != nil {
-		log.Printf("[bills] Import batch create error: user=%s rows=%d err=%v", userID, len(valid), err)
+		logging.L().Error(fmt.Sprintf("[bills] Import batch create user=%s rows=%d", userID, len(valid)), zap.Error(err))
 		view.JSONError(c, 500, "import bills failed")
 		return
 	}
@@ -217,7 +218,7 @@ func (h *BillHandler) ExportBills(c *gin.Context) {
 
 	bills, _, err := h.billRepo.ListFiltered(c.Request.Context(), userID, f, 10000, 0)
 	if err != nil {
-		log.Printf("[bills] Export error: %v", err)
+		logging.L().Error("[bills] Export", zap.Error(err))
 		view.JSONError(c, 500, "query bills failed")
 		return
 	}

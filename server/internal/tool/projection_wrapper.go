@@ -3,8 +3,10 @@ package tool
 import (
 	"bytes"
 	"encoding/json"
-	"log"
+	"fmt"
+	"go.uber.org/zap"
 	"unicode/utf8"
+	"xhan-helper/internal/logging"
 )
 
 // ProjectionRule — 一个函数的稳定投影规则（原文已在别处持久化，只换 stub/截断，不碰 raw_contents）。
@@ -59,7 +61,7 @@ func (w *ProjectionWrapper) Execute(ec *ExecuteContext, funcName string, args js
 	out, err := rule.Project(res.Data, totalChars)
 	if err != nil {
 		// 投影失败保留原始结果（不产生截断残片，也不丢结果）。
-		log.Printf("[tool] %s.%s projection failed: %v", w.Name(), funcName, err)
+		logging.L().Error(fmt.Sprintf("[tool] %s.%s projection failed", w.Name(), funcName), zap.Error(err))
 		return res
 	}
 	if bytes.Equal(out, res.Data) {

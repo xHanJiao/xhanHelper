@@ -787,3 +787,6 @@ Vue 侧也会收到 `artifacts` 字段，v1 最低要求是**不炸 + 能看**�
 - **2026-12-22 · `note` 工具下线**：已退役的 `note` 工具删除注册与实现（`server/internal/tool/note*.go`），`conf/config.yaml` 的 `chat.tool_excludes: [note]` 清理为 `[]`（历史上用于隐藏 note）。`html` 的 `list` / `list_tags` 同时进入主循环函数级白名单（见 `docs/design/main-loop-list-tools/design.md`）；`Note` 数据模型、`/api/notes` 与 `unified_search` 的 note 检索域不变。
 
 - **2026-12-22 · `html.push_card` 主动推送已有页面卡片**：只读函数，按 `artifact_id` 经 `ArtifactRepo.GetMeta` 返回 `{artifact_id,type,title,summary}`（不读 HTML 正文、不写库）；主循环部分白名单与 worker content 组均可用，直连与 `task.writes` 都进 `done.artifacts` / `artifacts_json`，客户端 `ChatViewModel` 识别 `push_card` 挂灵阅卡（不触发 `reloadIfOpen`）。详见 `docs/design/push-card/design.md`。
+- **2026-12-25 · 请求日志路径打码补强 + 服务端日志迁 zap**：
+  - 决定：Go `RequestLogger` 对 `/s/<token>`、`/s/messages/<token>` 路径打码、query 一律清空（`/s` 原样），`/api/admin/users` 请求体记 `<redacted:auth>`；`server/nginx-helper.conf.example` map `$uri` 补 `/s/messages/<any>`、`/s/<any>` 规则（线上 `nginx-helper.conf` 需手工同步安装/reload）；后端日志全量迁 `uber-go/zap`（无色 ConsoleEncoder，保留 `[模块]` 前缀），`LOG_LEVEL` 控级。
+  - 影响文件：`server/internal/middleware/logging.go`、`server/internal/middleware/auth.go`、`server/internal/logging/**`、`server/internal/tool/logging.go`、`server/internal/service/db.go`、`server/nginx-helper.conf.example` 及各日志调用点（详见 `docs/design/server-logging/design.md`）。

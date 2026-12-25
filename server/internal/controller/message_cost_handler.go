@@ -1,11 +1,13 @@
 package controller
 
 import (
-	"log"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 
+	"fmt"
+	"go.uber.org/zap"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/service"
 	"xhan-helper/internal/view"
 )
@@ -33,7 +35,7 @@ func getMessageCosts(msgRepo *service.MessageRepo, convRepo *service.Conversatio
 		userID := c.GetString("user_id")
 		msgs, err := msgRepo.GetUserConversationMessagesByIDs(ctx, convID, userID, ids)
 		if err != nil {
-			log.Printf("[message-cost] query messages conv=%s err=%v", convID, err)
+			logging.L().Error(fmt.Sprintf("[message-cost] query messages conv=%s", convID), zap.Error(err))
 			view.JSONError(c, 500, "查询消息消耗失败")
 			return
 		}
@@ -47,13 +49,13 @@ func getMessageCosts(msgRepo *service.MessageRepo, convRepo *service.Conversatio
 		}
 		prices, err := priceRepo.List(ctx)
 		if err != nil {
-			log.Printf("[message-cost] list prices conv=%s err=%v", convID, err)
+			logging.L().Error(fmt.Sprintf("[message-cost] list prices conv=%s", convID), zap.Error(err))
 			view.JSONError(c, 500, "查询消息消耗失败")
 			return
 		}
 		costs, err := costRepo.AnchorCostSummaries(ctx, allowed, prices)
 		if err != nil {
-			log.Printf("[message-cost] anchor summaries conv=%s err=%v", convID, err)
+			logging.L().Error(fmt.Sprintf("[message-cost] anchor summaries conv=%s", convID), zap.Error(err))
 			view.JSONError(c, 500, "查询消息消耗失败")
 			return
 		}

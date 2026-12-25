@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"sort"
 	"strings"
 	"time"
@@ -14,8 +13,10 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
+	"go.uber.org/zap"
 	"xhan-helper/internal/idgen"
 	"xhan-helper/internal/llm"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 )
 
@@ -84,7 +85,7 @@ func IsSafeMessageBoundary(m *model.Message) bool {
 		}
 		var tcs []json.RawMessage
 		if err := json.Unmarshal([]byte(*m.ToolCallsJSON), &tcs); err != nil {
-			log.Printf("[fork_rewind] tool_calls_json parse failed (msg=%s), treat assistant as safe boundary: %v", m.ID, err)
+			logging.L().Error(fmt.Sprintf("[fork_rewind] tool_calls_json parse failed (msg=%s), treat assistant as safe boundary", m.ID), zap.Error(err))
 			return true
 		}
 		return len(tcs) == 0
@@ -100,7 +101,7 @@ func GetForkLegacyReplay(m *model.Message) bool {
 	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(*m.Extra), &fields); err != nil {
-		log.Printf("[fork_rewind] parse message extra failed (msg=%s): %v", m.ID, err)
+		logging.L().Error(fmt.Sprintf("[fork_rewind] parse message extra failed (msg=%s)", m.ID), zap.Error(err))
 		return false
 	}
 	raw, ok := fields[forkLegacyReplayKey]
@@ -109,7 +110,7 @@ func GetForkLegacyReplay(m *model.Message) bool {
 	}
 	var v bool
 	if err := json.Unmarshal(raw, &v); err != nil {
-		log.Printf("[fork_rewind] parse %s flag failed (msg=%s): %v", forkLegacyReplayKey, m.ID, err)
+		logging.L().Error(fmt.Sprintf("[fork_rewind] parse %s flag failed (msg=%s)", forkLegacyReplayKey, m.ID), zap.Error(err))
 		return false
 	}
 	return v
@@ -233,7 +234,7 @@ func buildForkMessageCopy(src *model.Message, newID, newConvID string) *model.Me
 	b, err := json.Marshal(extraFields)
 	if err != nil {
 		// map[string]json.RawMessage 中原值来自合法 JSON，marshal 不会失败；仍显式处理。
-		log.Printf("[fork_rewind] marshal fork legacy extra failed (msg=%s): %v", src.ID, err)
+		logging.L().Error(fmt.Sprintf("[fork_rewind] marshal fork legacy extra failed (msg=%s)", src.ID), zap.Error(err))
 		cp.Extra = nil
 		return cp
 	}
@@ -408,13 +409,13 @@ func (r *ConversationRepo) ForkConversation(ctx context.Context, in ForkInput) (
 	}
 	if r.vectorIndexer == nil {
 		if len(hotVectors) > 0 {
-			log.Printf("[fork] message vector indexer not configured, skip hot upsert conv=%s count=%d", result.ID, len(hotVectors))
+			logging.S().Warnf("[fork] message vector indexer not configured, skip hot upsert conv=%s count=%d", result.ID, len(hotVectors))
 		}
 		return result, nil
 	}
 	for _, hv := range hotVectors {
 		if err := r.vectorIndexer.UpsertMessage(hv.msgID, hv.userID, hv.convID, hv.vec); err != nil {
-			log.Printf("[fork] hot upsert message vector failed (msg=%s conv=%s): %v", hv.msgID, hv.convID, err)
+			logging.L().Error(fmt.Sprintf("[fork] hot upsert message vector failed (msg=%s conv=%s)", hv.msgID, hv.convID), zap.Error(err))
 		}
 	}
 	return result, nil
@@ -444,7 +445,7 @@ func copyLatestCompactionTx(tx *gorm.DB, srcConvID, newConvID string, targetTime
 	for i := range comps {
 		row := throughByID[comps[i].ThroughMsgID]
 		if row == nil {
-			log.Printf("[fork] compaction %s through message %s missing, skip", comps[i].ID, comps[i].ThroughMsgID)
+			logging.S().Warnf("[fork] compaction %s through message %s missing, skip", comps[i].ID, comps[i].ThroughMsgID)
 			continue
 		}
 		chosen = &comps[i]
@@ -459,14 +460,14 @@ func copyLatestCompactionTx(tx *gorm.DB, srcConvID, newConvID string, targetTime
 	}
 	newThrough, ok := mapping[chosen.ThroughMsgID]
 	if !ok {
-		log.Printf("[fork] compaction %s through %s not copied (hidden/deleted), skip copy", chosen.ID, chosen.ThroughMsgID)
+		logging.S().Warnf("[fork] compaction %s through %s not copied (hidden/deleted), skip copy", chosen.ID, chosen.ThroughMsgID)
 		return nil
 	}
 	var newKeep *string
 	if chosen.KeepFromMsgID != nil && *chosen.KeepFromMsgID != "" {
 		nk, ok := mapping[*chosen.KeepFromMsgID]
 		if !ok {
-			log.Printf("[fork] compaction %s keep_from %s not copied, skip copy", chosen.ID, *chosen.KeepFromMsgID)
+			logging.S().Warnf("[fork] compaction %s keep_from %s not copied, skip copy", chosen.ID, *chosen.KeepFromMsgID)
 			return nil
 		}
 		newKeep = &nk
@@ -544,7 +545,7 @@ func copyForkEmbeddingsTx(tx *gorm.DB, oldToNew map[string]string, newConvID str
 		}
 		vec, err := llm.StringToEmbedding(*e.Embedding)
 		if err != nil || len(vec) == 0 {
-			log.Printf("[fork] parse source message embedding failed (entity=%s): %v", e.EntityID, err)
+			logging.L().Error(fmt.Sprintf("[fork] parse source message embedding failed (entity=%s)", e.EntityID), zap.Error(err))
 			continue
 		}
 		hot = append(hot, hotMessageVector{msgID: newMsgID, userID: e.UserID, convID: newConvID, vec: vec})

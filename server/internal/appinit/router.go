@@ -3,7 +3,6 @@ package appinit
 import (
 	"context"
 	"fmt"
-	"log"
 	"net"
 	"net/http"
 	"os"
@@ -16,11 +15,13 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"go.uber.org/zap"
 	"xhan-helper/internal/agent"
 	"xhan-helper/internal/app"
 	"xhan-helper/internal/backup"
 	"xhan-helper/internal/config"
 	"xhan-helper/internal/controller"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/middleware"
 	"xhan-helper/internal/monitor"
 	"xhan-helper/internal/service"
@@ -78,7 +79,7 @@ func AssertLocalEnv(cfg *config.Config) error {
 	if !strings.HasPrefix(cfg.Server.LocalToken, prefix) {
 		return fmt.Errorf("local_env=%s 要求 local_token 以 %q 开头（app 注入形如 %s<random>）", env, prefix, prefix)
 	}
-	log.Printf("[local] env=%s app_env=%s db=%s", env, wantAppEnv, cfg.DB.Database)
+	logging.S().Infof("[local] env=%s app_env=%s db=%s", env, wantAppEnv, cfg.DB.Database)
 	return nil
 }
 
@@ -137,7 +138,7 @@ func EnsureLocalUser(cfg *config.Config, userRepo *service.UserRepo) (string, er
 			return "", fmt.Errorf("create local user %q: %w", name, err)
 		}
 		userID, username = u.ID, u.Username
-		log.Printf("[local] empty db, created local user %q", username)
+		logging.S().Warnf("[local] empty db, created local user %q", username)
 	case 1:
 		userID, username = users[0].ID, users[0].Username
 	default:
@@ -145,7 +146,7 @@ func EnsureLocalUser(cfg *config.Config, userRepo *service.UserRepo) (string, er
 	}
 
 	cfg.Server.AdminUsers = append(cfg.Server.AdminUsers, userID)
-	log.Printf("[local] single-user mode: username=%s user_id=%s (auto admin)", username, userID)
+	logging.S().Infof("[local] single-user mode: username=%s user_id=%s (auto admin)", username, userID)
 	return userID, nil
 }
 
@@ -213,7 +214,7 @@ func InitRouter(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 		LlmCostRepo:          repos.LlmCost,
 		LlmPriceRepo:         repos.LlmPrice,
 		CompactionRepo:       repos.Compaction,
-		ExtraMiddleware:      []gin.HandlerFunc{middleware.RequestLogger(log.Default())},
+		ExtraMiddleware:      []gin.HandlerFunc{middleware.RequestLogger(logging.L())},
 		Ready:                agents.Ready,
 		AuthMiddleware:       authMW,
 		BackupService:        backupSvc,
@@ -271,9 +272,9 @@ func Serve(cfg *config.Config, router *gin.Engine, bgCancel context.CancelFunc) 
 	}
 
 	go func() {
-		log.Printf("server starting on %s (mode: %s)", addr, cfg.Server.Mode)
+		logging.S().Infof("server starting on %s (mode: %s)", addr, cfg.Server.Mode)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			log.Fatal("server error:", err)
+			logging.L().Fatal("server error", zap.Error(err))
 		}
 	}()
 
@@ -282,14 +283,14 @@ func Serve(cfg *config.Config, router *gin.Engine, bgCancel context.CancelFunc) 
 	// 父进程（app）崩溃时自退，避免孤儿进程占端口（仅本地模式）。
 	WatchParent(cfg.Server.LocalSingleUser, 5*time.Second)
 	<-quit
-	log.Println("shutting down...")
+	logging.S().Info("shutting down...")
 
 	bgCancel()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	srv.Shutdown(ctx)
-	log.Println("server stopped")
+	logging.S().Info("server stopped")
 }
 
 // snapshotProvider 提供监控看板的快照数据
@@ -311,7 +312,7 @@ func (p *snapshotProvider) ActiveConversations() any {
 	}
 	n, err := p.convRepo.CountActive(context.Background(), time.Hour)
 	if err != nil {
-		log.Printf("[monitor] active conversations: %v", err)
+		logging.L().Warn("[monitor] active conversations", zap.Error(err))
 		return nil
 	}
 	return n

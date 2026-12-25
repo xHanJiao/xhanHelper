@@ -3,7 +3,6 @@ package tool
 import (
 	"encoding/json"
 	"fmt"
-	"log"
 	"sort"
 	"strings"
 	"time"
@@ -11,6 +10,7 @@ import (
 
 	"xhan-helper/internal/config"
 	"xhan-helper/internal/idgen"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 )
 
@@ -136,7 +136,7 @@ func (t *DocumentTool) pendingAnnotations(ec *ExecuteContext, docID string, limi
 	// 扫描达到上限说明批注数已越过配额（历史/导入数据，或配额被上调），待回复清单会漏项。
 	// 这里是有意降级，但必须留痕，不能静默截断。
 	if totalAll > int64(len(all)) {
-		log.Printf("pendingAnnotations: 扫描达上限 doc=%s user=%s scanned=%d total=%d，待回复清单可能漏项", docID, ec.UserID, len(all), totalAll)
+		logging.S().Infof("pendingAnnotations: 扫描达上限 doc=%s user=%s scanned=%d total=%d，待回复清单可能漏项", docID, ec.UserID, len(all), totalAll)
 	}
 	ids := make([]string, 0, len(all))
 	for _, a := range all {

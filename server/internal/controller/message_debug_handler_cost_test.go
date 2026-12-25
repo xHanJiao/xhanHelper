@@ -1,10 +1,8 @@
 package controller
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"log"
 	"net/http"
 	"strings"
 	"testing"
@@ -13,6 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	"xhan-helper/internal/logging/logtest"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 )
@@ -159,10 +158,7 @@ func TestMessageDebugHandler_CostQueryFailure500Once(t *testing.T) {
 			if err := db.Migrator().DropTable(tc.drop); err != nil {
 				t.Fatalf("drop table: %v", err)
 			}
-			var buf bytes.Buffer
-			old := log.Writer()
-			log.SetOutput(&buf)
-			defer log.SetOutput(old)
+			buf := logtest.Capture(t)
 
 			c, w := newCtrlContext(http.MethodGet, "/api/admin/messages/u1/debug", "", gin.Params{{Key: "id", Value: "u1"}})
 			h.GetMessageDebug(c)

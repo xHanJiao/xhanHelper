@@ -2,7 +2,8 @@ package tool
 
 import (
 	"encoding/json"
-	"log"
+	"go.uber.org/zap"
+	"xhan-helper/internal/logging"
 )
 
 // html.get 的稳定投影常量（历史回放 UI 侧也复用同一份措辞与阈值）。
@@ -60,7 +61,7 @@ func HTMLGetProjectionRule() ProjectionRule {
 			var doc map[string]any
 			if err := json.Unmarshal(data, &doc); err != nil {
 				// Data 不是对象（理论上不会发生）：保留原文，避免把坏数据变成残片。
-				log.Printf("[tool] html.get projection: decode data failed: %v", err)
+				logging.L().Error("[tool] html.get projection: decode data failed", zap.Error(err))
 				return data, nil
 			}
 			stub, changed := HTMLGetStubData(doc)

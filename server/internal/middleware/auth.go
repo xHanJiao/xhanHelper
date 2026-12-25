@@ -4,21 +4,14 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
-	"log"
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/service"
 	"xhan-helper/internal/view"
 )
-
-// truncateToken 日志里只留前缀片段，别把整串 token 写进日志。
-func truncateToken(t string) string {
-	if len(t) <= 12 {
-		return t
-	}
-	return t[:12] + "…"
-}
 
 // LocalAuth — 本地单用户模式的免密直通配置（Enabled 为 false 时完全不生效）
 type LocalAuth struct {
@@ -54,7 +47,9 @@ func Auth(userRepo *service.UserRepo, local LocalAuth, releaseMode bool) gin.Han
 		}
 		if local.Enabled && local.Env != "" && !strings.HasPrefix(token, local.Env+":") {
 			// 环境不匹配 = 拿着别的环境的 token（或云端 user token）来连本地后端。
-			log.Printf("[local] env mismatch: want prefix %q, got %q (path=%s)", local.Env+":", truncateToken(token), c.Request.URL.Path)
+			logging.L().Warn("[local] env mismatch",
+				zap.String("want_prefix", local.Env+":"),
+				zap.String("path", c.Request.URL.Path))
 			view.JSONError(c, 403, fmt.Sprintf("环境不匹配：本地服务为 %s", local.Env))
 			return
 		}
@@ -93,7 +88,7 @@ func Auth(userRepo *service.UserRepo, local LocalAuth, releaseMode bool) gin.Han
 				return
 			}
 			// DB 故障不能折叠成 401：客户端收到 401 会主动清 token 登出，一次抖动就全踢下线。
-			log.Printf("[auth] find token error: path=%s err=%v", c.Request.URL.Path, err)
+			logging.L().Error("[auth] find token error", zap.String("path", c.Request.URL.Path), zap.Error(err))
 			view.JSONError(c, 500, "authentication failed")
 			return
 		}

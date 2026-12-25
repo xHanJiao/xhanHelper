@@ -3,13 +3,15 @@ package ctxflow
 import (
 	"bytes"
 	"encoding/xml"
-	"log"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"fmt"
+	"go.uber.org/zap"
 	"xhan-helper/internal/agent/retrieval"
 	"xhan-helper/internal/config"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 )
 
@@ -66,7 +68,7 @@ func ParseResourceZone(xmlText string) []retrieval.ContextPacket {
 	var c zoneContainer
 	// encoding/xml 对多顶层元素只解析第一个（其余静默忽略），需包一层假根。
 	if err := xml.Unmarshal([]byte("<zone>"+xmlText+"</zone>"), &c); err != nil {
-		log.Printf("[resource_zone] parse previous XMLContext error: %v", err)
+		logging.L().Error("[resource_zone] parse previous XMLContext", zap.Error(err))
 		return nil
 	}
 
@@ -355,7 +357,7 @@ func FormatResourceZone(pkts []retrieval.ContextPacket) string {
 		}
 		if blk := buildBlock(typ, group); blk != nil {
 			if err := enc.Encode(blk); err != nil {
-				log.Printf("[resource_zone] encode %s error: %v", typ, err)
+				logging.L().Error(fmt.Sprintf("[resource_zone] encode %s", typ), zap.Error(err))
 			}
 		}
 	}
@@ -648,6 +650,5 @@ func zoneTrimLog(phase string, before, after []retrieval.ContextPacket) {
 			dropped = append(dropped, zoneShortKey(p))
 		}
 	}
-	log.Printf("[resource_zone] %s trim: total %d→%d chars; per-zone %v→%v; selected=%v; dropped=%v",
-		phase, bTotal, aTotal, bStats, aStats, selected, dropped)
+	logging.S().Warnf("[resource_zone] %s trim: total %d→%d chars; per-zone %v→%v; selected=%v; dropped=%v", phase, bTotal, aTotal, bStats, aStats, selected, dropped)
 }

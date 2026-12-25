@@ -2,11 +2,11 @@ package agent
 
 import (
 	"encoding/json"
-	"log"
 	"slices"
 	"strings"
 	"testing"
 
+	"xhan-helper/internal/logging/logtest"
 	"xhan-helper/internal/tool"
 )
 
@@ -325,10 +325,7 @@ func TestCollectWorkerWrites_PushQuotaPools(t *testing.T) {
 		}
 		logs = append(logs, writeLog("document", "update_document", `{}`,
 			`{"id":"real","title":"真写","tags":"","preview":"y"}`))
-		var buf strings.Builder
-		old := log.Writer()
-		log.SetOutput(&buf)
-		defer log.SetOutput(old)
+		buf := logtest.Capture(t)
 
 		writes := collectWorkerWrites(logs)
 		if len(writes) != workerPushMax+1 {
@@ -373,10 +370,7 @@ func TestCollectWorkerWrites_PushQuotaPools(t *testing.T) {
 			logs = append(logs, writeLog("html", "push_card", `{}`,
 				`{"artifact_id":"`+id+`","title":"页","summary":"s"}`))
 		}
-		var buf strings.Builder
-		old := log.Writer()
-		log.SetOutput(&buf)
-		defer log.SetOutput(old)
+		buf := logtest.Capture(t)
 		writes := collectWorkerWrites(logs)
 		if len(writes) != workerPushMax {
 			t.Fatalf("25 pushes should cap at %d, got %d", workerPushMax, len(writes))

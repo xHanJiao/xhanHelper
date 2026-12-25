@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"log"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -18,6 +17,7 @@ import (
 
 	"xhan-helper/internal/agent"
 	"xhan-helper/internal/llm"
+	"xhan-helper/internal/logging/logtest"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 	"xhan-helper/internal/tool"
@@ -227,10 +227,7 @@ func TestCompactConversationHandler_Compacting409AndFailure500(t *testing.T) {
 	}}
 	orch2, convRepo2, _, runtime2, _ := setupCompactCtrl(t, failMock, "c-fail", msgs...)
 	h2 := compactConversation(orch2, convRepo2, nil, runtime2)
-	var buf bytes.Buffer
-	old := log.Writer()
-	log.SetOutput(&buf)
-	defer log.SetOutput(old)
+	buf := logtest.Capture(t)
 	c, w = newCompactRequest(t, http.MethodPost, "/api/conversations/c-fail/compact", "c-fail", "u1", "")
 	h2(c)
 	if w.Code != http.StatusInternalServerError {

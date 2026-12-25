@@ -359,3 +359,7 @@
    - O-08 `certbot renew --dry-run` 与证书备份/回滚路径已记录。
 4. 临时测试文档/灵阅/分享/导入记录已清理；备份保留、权限 600；无遗留临时文件/进程。
 5. `verification.md` 回填上线记录；`design.md`/`test-cases.md` 尾部「后续变更」同步（含 D1 若推翻旧门禁、旧探针状态更新）；release 收口 `check-agents-md.py` 通过；应提交改动经你同意后提交。
+
+## 10. 后续变更
+
+- 2026-12-25：Go `RequestLogger` 增补 `/s/<token>`、`/s/messages/<token>` 路径打码并清空 query，`/api/admin/users` 请求体脱敏；`server/nginx-helper.conf.example` 补 `/s/...` 规则（线上 `nginx-helper.conf` 需手工同步安装并 reload）；服务端日志迁 `uber-go/zap`（详见 `docs/design/server-logging/design.md`）。

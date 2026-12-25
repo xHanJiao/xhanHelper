@@ -2,7 +2,6 @@ package config
 
 import (
 	"fmt"
-	"log"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -10,7 +9,9 @@ import (
 	"strings"
 	"time"
 
+	"go.uber.org/zap"
 	"gopkg.in/yaml.v3"
+	"xhan-helper/internal/logging"
 )
 
 // BJ 北京时间（Asia/Shanghai），格式化时间前先 .In(BJ) 统一时区
@@ -970,7 +971,7 @@ func applyTestInstanceEnvOverrides(cfg *Config) {
 	if v := os.Getenv("XHAN_SERVER_PORT"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil || n <= 0 || n > 65535 {
-			log.Printf("[config] XHAN_SERVER_PORT 非法（%q），沿用默认端口 %d", v, cfg.Server.Port)
+			logging.S().Infof("[config] XHAN_SERVER_PORT 非法（%q），沿用默认端口 %d", v, cfg.Server.Port)
 		} else {
 			cfg.Server.Port = n
 		}
@@ -978,7 +979,7 @@ func applyTestInstanceEnvOverrides(cfg *Config) {
 	if v := os.Getenv("XHAN_DISABLE_BACKGROUND_TASKS"); v != "" {
 		b, err := strconv.ParseBool(v)
 		if err != nil {
-			log.Printf("[config] XHAN_DISABLE_BACKGROUND_TASKS 解析失败（%q），沿用默认：%v", v, cfg.Server.BackgroundTasksDisabled())
+			logging.S().Errorf("[config] XHAN_DISABLE_BACKGROUND_TASKS 解析失败（%q），沿用默认：%v", v, cfg.Server.BackgroundTasksDisabled())
 		} else {
 			cfg.Server.DisableBackgroundTasks = &b
 		}
@@ -986,7 +987,7 @@ func applyTestInstanceEnvOverrides(cfg *Config) {
 	if v := os.Getenv("XHAN_IMAGE_GEN_ENABLED"); v != "" {
 		b, err := strconv.ParseBool(v)
 		if err != nil {
-			log.Printf("[config] XHAN_IMAGE_GEN_ENABLED 解析失败（%q），沿用默认：%v", v, cfg.ImageGen.IsEnabled())
+			logging.S().Errorf("[config] XHAN_IMAGE_GEN_ENABLED 解析失败（%q），沿用默认：%v", v, cfg.ImageGen.IsEnabled())
 		} else {
 			cfg.ImageGen.Enabled = &b
 		}
@@ -1014,7 +1015,7 @@ func applyLocalInstanceOverrides(cfg *Config) {
 	if v := os.Getenv("XHAN_LOCAL_PORT"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil || n <= 0 || n > 65535 {
-			log.Printf("[config] XHAN_LOCAL_PORT 非法（%q），沿用默认端口 %d", v, cfg.Server.Port)
+			logging.S().Infof("[config] XHAN_LOCAL_PORT 非法（%q），沿用默认端口 %d", v, cfg.Server.Port)
 			return
 		}
 		cfg.Server.Port = n
@@ -1029,7 +1030,7 @@ func applyBackupEnvOverrides(cfg *Config) {
 		if b, err := strconv.ParseBool(v); err == nil {
 			cfg.Backup.Enabled = b
 		} else {
-			log.Printf("[config] XHAN_BACKUP_ENABLED 解析失败（%q），沿用默认：%v", v, err)
+			logging.L().Error(fmt.Sprintf("[config] XHAN_BACKUP_ENABLED 解析失败（%q），沿用默认", v), zap.Error(err))
 		}
 	}
 	if v := os.Getenv("XHAN_BACKUP_DEST"); v != "" {
@@ -1042,7 +1043,7 @@ func applyBackupEnvOverrides(cfg *Config) {
 		}
 		n, err := strconv.Atoi(v)
 		if err != nil {
-			log.Printf("[config] %s 解析失败（%q），沿用默认：%v", key, v, err)
+			logging.L().Error(fmt.Sprintf("[config] %s 解析失败（%q），沿用默认", key, v), zap.Error(err))
 			return
 		}
 		*dst = n
@@ -1223,8 +1224,7 @@ func validate(cfg *Config) error {
 	if cfg.Chat.IdlePostprocessMinutes <= 0 {
 		if cfg.Chat.SessionGapMinutes > 0 {
 			cfg.Chat.IdlePostprocessMinutes = cfg.Chat.SessionGapMinutes
-			log.Printf("[config] chat.session_gap_minutes is deprecated; falling back to %d minutes, please configure chat.idle_postprocess_minutes",
-				cfg.Chat.SessionGapMinutes)
+			logging.S().Infof("[config] chat.session_gap_minutes is deprecated; falling back to %d minutes, please configure chat.idle_postprocess_minutes", cfg.Chat.SessionGapMinutes)
 		} else {
 			cfg.Chat.IdlePostprocessMinutes = ChatDefaultIdlePostprocessMinutes
 		}

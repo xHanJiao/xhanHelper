@@ -3,10 +3,12 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"log"
 	"sync"
 
+	"fmt"
+	"go.uber.org/zap"
 	"xhan-helper/internal/llm"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 )
@@ -18,7 +20,7 @@ func SetImageIDs(m *model.Message, ids []string) {
 	}
 	b, err := json.Marshal(ids)
 	if err != nil {
-		log.Printf("[image] marshal image ids for msg %s failed: %v", m.ID[:8], err)
+		logging.L().Error(fmt.Sprintf("[image] marshal image ids for msg %s failed", m.ID[:8]), zap.Error(err))
 		return
 	}
 	s := string(b)
@@ -32,7 +34,7 @@ func GetImageIDs(m *model.Message) []string {
 	}
 	var ids []string
 	if err := json.Unmarshal([]byte(*m.ImageIDs), &ids); err != nil {
-		log.Printf("[image] unmarshal image ids for msg %s failed: %v", m.ID[:8], err)
+		logging.L().Error(fmt.Sprintf("[image] unmarshal image ids for msg %s failed", m.ID[:8]), zap.Error(err))
 		return nil
 	}
 	return ids
@@ -73,7 +75,7 @@ func AttachReplayImages(ctx context.Context, store *service.ImageStore, msgs []l
 	}
 	assets, err := store.Repo().GetByIDsAndUser(ctx, ids, userID)
 	if err != nil {
-		log.Printf("[image] replay: load assets failed: %v", err)
+		logging.L().Error("[image] replay: load assets failed", zap.Error(err))
 		return
 	}
 	byID := make(map[string]*model.ImageAsset, len(assets))
@@ -98,7 +100,7 @@ func AttachReplayImages(ctx context.Context, store *service.ImageStore, msgs []l
 			defer func() { <-sem }()
 			fileID, err := store.EnsureFileID(ctx, a)
 			if err != nil {
-				log.Printf("[image] replay: ensure file_id for %s failed: %v", shortID(id), err)
+				logging.L().Error(fmt.Sprintf("[image] replay: ensure file_id for %s failed", shortID(id)), zap.Error(err))
 				return
 			}
 			mu.Lock()
@@ -121,6 +123,6 @@ func AttachReplayImages(ctx context.Context, store *service.ImageStore, msgs []l
 		attached += len(refs)
 	}
 	if attached > 0 {
-		log.Printf("[image] replay: attached %d image(s) across %d message(s)", attached, len(targets))
+		logging.S().Infof("[image] replay: attached %d image(s) across %d message(s)", attached, len(targets))
 	}
 }

@@ -4,12 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"strings"
 	"unicode/utf8"
 
 	"gorm.io/gorm"
 
+	"go.uber.org/zap"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/util/htmlpatch"
 )
@@ -43,7 +44,7 @@ func (t *HTMLArtifactTool) get(ec *ExecuteContext, args json.RawMessage) *Result
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return &Result{Success: false, Error: fmt.Sprintf("读不到页面 %s（可能已被删除）；先用 html.list 看看还有哪些", id)}
 		}
-		log.Printf("[html] get id=%s user=%s: %v", id, ec.UserID, err)
+		logging.L().Error(fmt.Sprintf("[html] get id=%s user=%s", id, ec.UserID), zap.Error(err))
 		return &Result{Success: false, Error: fmt.Sprintf("读页面失败: %v", err)}
 	}
 	src := a.SourceHTML
@@ -54,7 +55,7 @@ func (t *HTMLArtifactTool) get(ec *ExecuteContext, args json.RawMessage) *Result
 		}
 		full, err := t.repo.GetByID(ec.Ctx, ec.UserID, id)
 		if err != nil {
-			log.Printf("[html] get html fallback id=%s user=%s: %v", id, ec.UserID, err)
+			logging.L().Warn(fmt.Sprintf("[html] get html fallback id=%s user=%s", id, ec.UserID), zap.Error(err))
 			return &Result{Success: false, Error: fmt.Sprintf("读页面失败: %v", err)}
 		}
 		src = full.HTML
@@ -89,7 +90,7 @@ func (t *HTMLArtifactTool) get(ec *ExecuteContext, args json.RawMessage) *Result
 func (t *HTMLArtifactTool) getOutline(src string, a *model.Artifact) *Result {
 	blocks, err := htmlpatch.Scan(src)
 	if err != nil {
-		log.Printf("[html] get outline id=%s: %v", a.ID, err)
+		logging.L().Error(fmt.Sprintf("[html] get outline id=%s", a.ID), zap.Error(err))
 		return &Result{Success: false, Error: fmt.Sprintf("解析页面失败: %v", err)}
 	}
 	items := make([]map[string]any, 0, len(blocks))
@@ -100,7 +101,7 @@ func (t *HTMLArtifactTool) getOutline(src string, a *model.Artifact) *Result {
 	if css, _, err := htmlpatch.Style(src); err == nil {
 		styleBytes = len(css)
 	} else {
-		log.Printf("[html] get outline style id=%s: %v", a.ID, err)
+		logging.L().Warn(fmt.Sprintf("[html] get outline style id=%s", a.ID), zap.Error(err))
 	}
 	return resultJSON(map[string]any{
 		"artifact_id": a.ID,
@@ -118,7 +119,7 @@ func (t *HTMLArtifactTool) getOutline(src string, a *model.Artifact) *Result {
 func (t *HTMLArtifactTool) getTree(src string, a *model.Artifact) *Result {
 	nodes, err := htmlpatch.ScanTree(src)
 	if err != nil {
-		log.Printf("[html] get tree id=%s: %v", a.ID, err)
+		logging.L().Error(fmt.Sprintf("[html] get tree id=%s", a.ID), zap.Error(err))
 		return &Result{Success: false, Error: fmt.Sprintf("解析页面失败: %v", err)}
 	}
 	items := make([]map[string]any, 0, len(nodes))
@@ -159,7 +160,7 @@ func (t *HTMLArtifactTool) getBlock(src, nid string) *Result {
 		if errors.Is(err, htmlpatch.ErrNoSuchBlock) {
 			return &Result{Success: false, Error: fmt.Sprintf("没有这个块 %s；先用 html.get(view=\"outline\") 或 view=\"tree\" 看现有块", nid)}
 		}
-		log.Printf("[html] get block parse: %v", err)
+		logging.L().Error("[html] get block parse", zap.Error(err))
 		return &Result{Success: false, Error: fmt.Sprintf("解析页面失败: %v", err)}
 	}
 	out := blockJSON(d.Block, 0)
@@ -224,7 +225,7 @@ func blockJSON(b htmlpatch.Block, textLimit int) map[string]any {
 func (t *HTMLArtifactTool) getStyle(src string) *Result {
 	css, hash, err := htmlpatch.Style(src)
 	if err != nil {
-		log.Printf("[html] get style: %v", err)
+		logging.L().Error("[html] get style", zap.Error(err))
 		return &Result{Success: false, Error: fmt.Sprintf("读取样式失败: %v", err)}
 	}
 	out := map[string]any{"style": css, "style_hash": hash, "bytes": len(css)}

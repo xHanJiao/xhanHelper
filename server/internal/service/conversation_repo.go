@@ -5,12 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"strings"
 	"time"
 
 	"gorm.io/gorm"
 
+	"go.uber.org/zap"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 )
 
@@ -562,7 +563,7 @@ func conversationExtraIsEphemeral(extraJSON string) bool {
 	}
 	var extra model.ConversationExtra
 	if err := json.Unmarshal([]byte(extraJSON), &extra); err != nil {
-		log.Printf("[conversation] parse extra failed, treat as non-ephemeral: %v", err)
+		logging.L().Error("[conversation] parse extra failed, treat as non-ephemeral", zap.Error(err))
 		return false
 	}
 	return extra.Ephemeral

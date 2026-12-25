@@ -4,12 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"time"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"go.uber.org/zap"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 )
 
@@ -164,7 +165,7 @@ func saveRewindProfileStateTxBoundary(tx *gorm.DB, convID, targetCursor string, 
 	coord, decErr := DecodeMessageCursor(st.Cursor)
 	switch {
 	case decErr != nil:
-		log.Printf("[fork_rewind] repair corrupt profile_extract cursor conv=%s: %v", convID, decErr)
+		logging.L().Warn(fmt.Sprintf("[fork_rewind] repair corrupt profile_extract cursor conv=%s", convID), zap.Error(decErr))
 		newCursor = targetCursor
 	case coord.Time.IsZero() && coord.ID == "":
 		// 空游标：保持在起点（≤ 目标）

@@ -4,13 +4,13 @@ import (
 	"bytes"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"xhan-helper/internal/logging/logtest"
 )
 
 // runLogger 跑一次中间件，返回日志内容 + handler 实际读到的请求体
@@ -27,7 +27,7 @@ func runLoggerAt(t *testing.T, path, contentType string, body string) (string, s
 	var handlerBody string
 
 	r := gin.New()
-	r.Use(RequestMetaMiddleware(), RequestLogger(log.New(&buf, "", 0)))
+	r.Use(RequestMetaMiddleware(), RequestLogger(logtest.New(t, &buf)))
 	r.POST(path, func(c *gin.Context) {
 		b, _ := io.ReadAll(c.Request.Body)
 		handlerBody = string(b)
@@ -46,7 +46,7 @@ func runLoggerAt(t *testing.T, path, contentType string, body string) (string, s
 // 凭据类请求体（登录/注册/改密）不能进日志；同时不能吞掉 body（handler 仍需完整内容）
 func TestRequestLoggerRedactsAuthBodies(t *testing.T) {
 	const payload = `{"username":"u","password":"s3cret-value"}`
-	for _, path := range []string{"/api/auth/login", "/api/auth/register", "/api/auth/change-password"} {
+	for _, path := range []string{"/api/auth/login", "/api/auth/register", "/api/auth/change-password", "/api/admin/users"} {
 		got, handlerBody := runLoggerAt(t, path, "application/json", payload)
 		if strings.Contains(got, "s3cret-value") {
 			t.Fatalf("%s 密码泄漏进日志: %q", path, got)
@@ -65,7 +65,7 @@ func TestRequestLoggerKeepsTextBody(t *testing.T) {
 	const payload = `{"message":"你好"}`
 	got, handlerBody := runLogger(t, "application/json; charset=utf-8", payload)
 
-	if !strings.Contains(got, payload) {
+	if !strings.Contains(got, `"body": "{\"message\":\"你好\"}"`) {
 		t.Fatalf("日志未包含请求体: %q", got)
 	}
 	if handlerBody != payload {
@@ -96,7 +96,7 @@ func TestRequestLoggerSetsRequestID(t *testing.T) {
 
 	var buf bytes.Buffer
 	r := gin.New()
-	r.Use(RequestMetaMiddleware(), RequestLogger(log.New(&buf, "", 0)))
+	r.Use(RequestMetaMiddleware(), RequestLogger(logtest.New(t, &buf)))
 	r.GET("/ok", func(c *gin.Context) { c.Status(http.StatusOK) })
 
 	w := httptest.NewRecorder()
@@ -106,7 +106,7 @@ func TestRequestLoggerSetsRequestID(t *testing.T) {
 	if rid == "" {
 		t.Fatal("响应缺少 X-Request-ID")
 	}
-	if !strings.Contains(buf.String(), "rid="+rid) {
+	if !strings.Contains(buf.String(), `"rid": "`+rid+`"`) {
 		t.Fatalf("日志缺少 X-Request-ID: %q", buf.String())
 	}
 }
@@ -116,7 +116,7 @@ func TestRequestLoggerIncludesClientMeta(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	var buf bytes.Buffer
 	r := gin.New()
-	r.Use(RequestMetaMiddleware(), RequestLogger(log.New(&buf, "", 0)))
+	r.Use(RequestMetaMiddleware(), RequestLogger(logtest.New(t, &buf)))
 	r.GET("/api/x", func(c *gin.Context) { c.Status(http.StatusOK) })
 
 	req := httptest.NewRequest(http.MethodGet, "/api/x", nil)
@@ -124,13 +124,13 @@ func TestRequestLoggerIncludesClientMeta(t *testing.T) {
 	req.Header.Set(HeaderClientPlatform, "macos")
 	req.Header.Set(HeaderClientVersion, "1.0(1)")
 	r.ServeHTTP(httptest.NewRecorder(), req)
-	if got := buf.String(); !strings.Contains(got, "api=1") || !strings.Contains(got, "client=macos/1.0(1)") {
+	if got := buf.String(); !strings.Contains(got, `"api": "1"`) || !strings.Contains(got, `"client": "macos/1.0(1)"`) {
 		t.Fatalf("日志缺通参: %q", got)
 	}
 
 	buf.Reset()
 	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/x", nil))
-	if got := buf.String(); !strings.Contains(got, "api=?") || !strings.Contains(got, "client=-") {
+	if got := buf.String(); !strings.Contains(got, `"api": "?"`) || !strings.Contains(got, `"client": "-"`) {
 		t.Fatalf("缺头日志标记错误: %q", got)
 	}
 }
@@ -141,7 +141,7 @@ func TestRequestLoggerSkipsBinaryBody(t *testing.T) {
 	body := "\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR binary garbage"
 	got, handlerBody := runLogger(t, "multipart/form-data; boundary=xhanBoundary", body)
 
-	if !strings.Contains(got, "body=<multipart/form-data; boundary=xhanBoundary>") {
+	if !strings.Contains(got, `"body": "<multipart/form-data; boundary=xhanBoundary>"`) {
 		t.Fatalf("二进制请求体未被跳过: %q", got)
 	}
 	if strings.Contains(got, "IHDR") {

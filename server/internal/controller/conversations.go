@@ -3,14 +3,16 @@ package controller
 import (
 	"encoding/json"
 	"errors"
-	"log"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
+	"fmt"
+	"go.uber.org/zap"
 	"xhan-helper/internal/agent"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 	"xhan-helper/internal/view"
@@ -23,7 +25,7 @@ func getDefaultConversation(convRepo *service.ConversationRepo, agentRepo *servi
 
 		conv, err := convRepo.FindDefaultByUser(c.Request.Context(), userID)
 		if err != nil {
-			log.Printf("[conv] FindDefaultByUser error: %v", err)
+			logging.L().Error("[conv] FindDefaultByUser", zap.Error(err))
 		}
 		if conv == nil {
 			conv = &model.Conversation{
@@ -32,7 +34,7 @@ func getDefaultConversation(convRepo *service.ConversationRepo, agentRepo *servi
 				IsDefault: true,
 			}
 			if err := convRepo.Create(c.Request.Context(), conv); err != nil {
-				log.Printf("[conv] CreateDefault error: %v", err)
+				logging.L().Error("[conv] CreateDefault", zap.Error(err))
 				view.JSONError(c, 500, "create default conversation failed")
 				return
 			}
@@ -50,7 +52,7 @@ func getDefaultConversation(convRepo *service.ConversationRepo, agentRepo *servi
 		if conv.AgentID != nil && *conv.AgentID != "" && agentRepo != nil {
 			a, err := agentRepo.FindByID(c.Request.Context(), *conv.AgentID, userID)
 			if err != nil {
-				log.Printf("[conv] default conv agent lookup error: %v", err)
+				logging.L().Error("[conv] default conv agent lookup", zap.Error(err))
 			} else if a != nil {
 				resp["agent_name"] = a.Name
 			}
@@ -87,7 +89,7 @@ func createConversation(convRepo *service.ConversationRepo, agentRepo *service.A
 			if agentRepo != nil {
 				a, err := agentRepo.FindByID(c.Request.Context(), req.AgentID, userID)
 				if err != nil || a == nil {
-					log.Printf("[conv] createConversation agent not found: id=%s err=%v", req.AgentID, err)
+					logging.L().Warn(fmt.Sprintf("[conv] createConversation agent not found: id=%s", req.AgentID), zap.Error(err))
 					view.JSONError(c, 400, "agent not found")
 					return
 				}
@@ -96,7 +98,7 @@ func createConversation(convRepo *service.ConversationRepo, agentRepo *service.A
 		}
 
 		if err := convRepo.Create(c.Request.Context(), conv); err != nil {
-			log.Printf("[conv] CreateConversation error: %v", err)
+			logging.L().Error("[conv] CreateConversation", zap.Error(err))
 			view.JSONError(c, 500, "create conversation failed")
 			return
 		}
@@ -115,7 +117,7 @@ func createConversation(convRepo *service.ConversationRepo, agentRepo *service.A
 		if conv.AgentID != nil && *conv.AgentID != "" && agentRepo != nil {
 			a, err := agentRepo.FindByID(c.Request.Context(), *conv.AgentID, userID)
 			if err != nil {
-				log.Printf("[conv] agent lookup error: %v", err)
+				logging.L().Error("[conv] agent lookup", zap.Error(err))
 			} else if a != nil {
 				resp["agent_name"] = a.Name
 			}
@@ -138,7 +140,7 @@ func listConversations(convRepo *service.ConversationRepo, agentRepo *service.Ag
 			list, total, err = convRepo.ListByUser(c.Request.Context(), userID, limit, offset)
 		}
 		if err != nil {
-			log.Printf("[conv] List error: %v", err)
+			logging.L().Error("[conv] List", zap.Error(err))
 			view.JSONError(c, 500, "query conversations failed")
 			return
 		}
@@ -155,7 +157,7 @@ func listConversations(convRepo *service.ConversationRepo, agentRepo *service.Ag
 			if len(ids) > 0 {
 				agents, err := agentRepo.FindByIDs(c.Request.Context(), ids)
 				if err != nil {
-					log.Printf("[conv] FindByIDs error: %v", err)
+					logging.L().Error("[conv] FindByIDs", zap.Error(err))
 				}
 				for _, a := range agents {
 					agentNames[a.ID] = a.Name
@@ -205,7 +207,7 @@ func requireConversationOwner(c *gin.Context, convRepo *service.ConversationRepo
 	if err != nil {
 		// FindByID 查不到返回 (nil, nil)，所以 err != nil 一定是真故障——
 		// 不能折叠成 404，否则用户看到"会话不存在"、日志里什么都没有。
-		log.Printf("[conv] FindByID error: conv=%s err=%v", convID, err)
+		logging.L().Error(fmt.Sprintf("[conv] FindByID conv=%s", convID), zap.Error(err))
 		view.JSONError(c, 500, "query conversation failed")
 		return nil, false
 	}
@@ -243,7 +245,7 @@ func renameConversation(convRepo *service.ConversationRepo, agentRepo *service.A
 		// 处理 pinned
 		if req.Pinned != nil {
 			if err := convRepo.SetPinned(c.Request.Context(), convID, *req.Pinned); err != nil {
-				log.Printf("[conv] SetPinned error: %v", err)
+				logging.L().Error("[conv] SetPinned", zap.Error(err))
 				view.JSONError(c, 500, "update pinned failed")
 				return
 			}
@@ -256,7 +258,7 @@ func renameConversation(convRepo *service.ConversationRepo, agentRepo *service.A
 			agentIDStr := string(req.AgentID)
 			if agentIDStr == "null" {
 				if err := convRepo.UpdateAgentID(c.Request.Context(), convID, nil); err != nil {
-					log.Printf("[conv] UpdateAgentID (unbind) error: %v", err)
+					logging.L().Error("[conv] UpdateAgentID (unbind)", zap.Error(err))
 					view.JSONError(c, 500, "update agent_id failed")
 					return
 				}
@@ -272,7 +274,7 @@ func renameConversation(convRepo *service.ConversationRepo, agentRepo *service.A
 				if agentRepo != nil {
 					agents, err := agentRepo.FindByIDs(c.Request.Context(), []string{agentID})
 					if err != nil || len(agents) == 0 {
-						log.Printf("[conv] agent not found: id=%s err=%v", agentID, err)
+						logging.L().Warn(fmt.Sprintf("[conv] agent not found: id=%s", agentID), zap.Error(err))
 						view.JSONError(c, 400, "agent not found")
 						return
 					}
@@ -283,7 +285,7 @@ func renameConversation(convRepo *service.ConversationRepo, agentRepo *service.A
 					resp["agent_name"] = agents[0].Name
 				}
 				if err := convRepo.UpdateAgentID(c.Request.Context(), convID, &agentID); err != nil {
-					log.Printf("[conv] UpdateAgentID error: %v", err)
+					logging.L().Error("[conv] UpdateAgentID", zap.Error(err))
 					view.JSONError(c, 500, "update agent_id failed")
 					return
 				}
@@ -295,7 +297,7 @@ func renameConversation(convRepo *service.ConversationRepo, agentRepo *service.A
 		// 处理 title
 		if req.Title != "" {
 			if err := convRepo.Rename(c.Request.Context(), convID, req.Title); err != nil {
-				log.Printf("[conv] Rename error: %v", err)
+				logging.L().Error("[conv] Rename", zap.Error(err))
 				view.JSONError(c, 500, "rename failed")
 				return
 			}
@@ -320,7 +322,7 @@ func stopChat(convRepo *service.ConversationRepo, runtime *service.ConversationR
 			ConversationID string `json:"conversation_id"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil || req.ConversationID == "" {
-			log.Printf("[chat] stop invalid request: %v", err)
+			logging.L().Warn("[chat] stop invalid request", zap.Error(err))
 			view.JSONError(c, 400, "conversation_id is required")
 			return
 		}
@@ -328,7 +330,7 @@ func stopChat(convRepo *service.ConversationRepo, runtime *service.ConversationR
 			return
 		}
 		if runtime.Stop(req.ConversationID) {
-			log.Printf("[chat] stop signal sent: conv=%s", req.ConversationID)
+			logging.S().Infof("[chat] stop signal sent: conv=%s", req.ConversationID)
 			view.JSONOK(c, gin.H{"stopped": true})
 			return
 		}
@@ -346,23 +348,23 @@ func deleteConversation(convRepo *service.ConversationRepo, destroyer *agent.Eph
 		// 无痕会话：硬销毁（Stage A 同步隐藏 + 入队 Stage B 物理删除），不做软删
 		ephemeral, err := destroyer.IsEphemeral(c.Request.Context(), convID)
 		if err != nil {
-			log.Printf("[conv] IsEphemeral error: id=%s err=%v", convID, err)
+			logging.L().Error(fmt.Sprintf("[conv] IsEphemeral id=%s", convID), zap.Error(err))
 			view.JSONError(c, 500, "query conversation failed")
 			return
 		}
 		if ephemeral {
 			if err := destroyer.BeginDestroy(c.Request.Context(), convID, c.GetString("user_id")); err != nil {
-				log.Printf("[conv] ephemeral destroy error: id=%s err=%v", convID, err)
+				logging.L().Error(fmt.Sprintf("[conv] ephemeral destroy id=%s", convID), zap.Error(err))
 				view.JSONError(c, 500, "destroy failed")
 				return
 			}
-			log.Printf("[conv] ephemeral conversation destroyed: id=%s", convID)
+			logging.S().Infof("[conv] ephemeral conversation destroyed: id=%s", convID)
 			view.JSONOK(c, gin.H{"status": "purge_scheduled"})
 			return
 		}
 
 		if err := convRepo.SoftDelete(c.Request.Context(), convID); err != nil {
-			log.Printf("[conv] Delete error: %v", err)
+			logging.L().Error("[conv] Delete", zap.Error(err))
 			view.JSONError(c, 500, "delete failed")
 			return
 		}
@@ -378,7 +380,7 @@ func restoreConversation(convRepo *service.ConversationRepo) gin.HandlerFunc {
 			return
 		}
 		if err := convRepo.Restore(c.Request.Context(), convID); err != nil {
-			log.Printf("[conv] Restore error: id=%s err=%v", convID, err)
+			logging.L().Error(fmt.Sprintf("[conv] Restore id=%s", convID), zap.Error(err))
 			view.JSONError(c, 500, "restore failed")
 			return
 		}
@@ -406,11 +408,11 @@ func updateConversationMode(convRepo *service.ConversationRepo) gin.HandlerFunc 
 			return
 		}
 		if err := convRepo.SetMode(c.Request.Context(), convID, req.Mode); err != nil {
-			log.Printf("[conv] SetMode error: %v", err)
+			logging.L().Error("[conv] SetMode", zap.Error(err))
 			view.JSONError(c, 500, "update mode failed")
 			return
 		}
-		log.Printf("[conv] mode switched: conv=%s mode=%s (user=%s)", convID[:8], req.Mode, c.GetString("user_id"))
+		logging.S().Infof("[conv] mode switched: conv=%s mode=%s (user=%s)", convID[:8], req.Mode, c.GetString("user_id"))
 		view.JSONOK(c, gin.H{"id": convID, "mode": req.Mode})
 	}
 }
@@ -441,7 +443,7 @@ func updateConversationEphemeral(convRepo *service.ConversationRepo,
 			return
 		}
 		if err := convRepo.UpdateEphemeral(c.Request.Context(), convID, req.Ephemeral); err != nil {
-			log.Printf("[conv] UpdateEphemeral error: id=%s err=%v", convID, err)
+			logging.L().Error(fmt.Sprintf("[conv] UpdateEphemeral id=%s", convID), zap.Error(err))
 			if errors.Is(err, service.ErrHasForkChildren) {
 				view.JSONError(c, 409, "该会话已有分叉，不能切换为无痕")
 				return
@@ -456,7 +458,7 @@ func updateConversationEphemeral(convRepo *service.ConversationRepo,
 		if req.Ephemeral && notifyIdle != nil {
 			notifyIdle(userID, convID)
 		}
-		log.Printf("[conv] ephemeral switched: conv=%s ephemeral=%v (user=%s)", convID, req.Ephemeral, userID)
+		logging.S().Infof("[conv] ephemeral switched: conv=%s ephemeral=%v (user=%s)", convID, req.Ephemeral, userID)
 		view.JSONOK(c, gin.H{"id": convID, "ephemeral": req.Ephemeral})
 	}
 }
@@ -471,7 +473,7 @@ func getConversationPlan(convRepo *service.ConversationRepo, planRepo *service.C
 		userID := c.GetString("user_id")
 		plan, err := planRepo.Get(c.Request.Context(), convID, userID)
 		if err != nil {
-			log.Printf("[plan] get error: %v", err)
+			logging.L().Error("[plan] get", zap.Error(err))
 			view.JSONError(c, 500, "读取计划失败")
 			return
 		}

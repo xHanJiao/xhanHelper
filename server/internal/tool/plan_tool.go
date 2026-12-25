@@ -2,8 +2,9 @@ package tool
 
 import (
 	"encoding/json"
-	"log"
 
+	"go.uber.org/zap"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 )
@@ -134,7 +135,7 @@ func (t *PlanTool) save(ec *ExecuteContext, args json.RawMessage) *Result {
 	}
 
 	if err := t.planRepo.Upsert(ec.Ctx, ec.UserID, ec.ConvID, req.Goal, steps); err != nil {
-		log.Printf("[plan] save error: %v", err)
+		logging.L().Error("[plan] save", zap.Error(err))
 		return &Result{Success: false, Error: "保存计划失败"}
 	}
 
@@ -152,7 +153,7 @@ func (t *PlanTool) get(ec *ExecuteContext) *Result {
 	}
 	p, err := t.planRepo.Get(ec.Ctx, ec.ConvID, ec.UserID)
 	if err != nil {
-		log.Printf("[plan] get error: %v", err)
+		logging.L().Error("[plan] get", zap.Error(err))
 		return &Result{Success: false, Error: "读取计划失败"}
 	}
 	if p == nil {

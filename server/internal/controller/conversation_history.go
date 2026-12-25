@@ -2,10 +2,12 @@ package controller
 
 import (
 	"encoding/json"
-	"log"
 	"strings"
 
+	"fmt"
+	"go.uber.org/zap"
 	"xhan-helper/internal/agent"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 )
 
@@ -54,7 +56,7 @@ func cleanMessages(msgs []model.Message) []model.Message {
 func injectToolResult(msg *model.Message, resultJSON string) {
 	var tcs []map[string]interface{}
 	if err := json.Unmarshal([]byte(*msg.ToolCallsJSON), &tcs); err != nil {
-		log.Printf("[conv] parse tool_calls_json for downlink failed: msg=%s err=%v", msg.ID, err)
+		logging.L().Error(fmt.Sprintf("[conv] parse tool_calls_json for downlink failed: msg=%s", msg.ID), zap.Error(err))
 		return
 	}
 	// 下标与 tcs 对齐：只有 html.get(full) 的整页会被换 stub，其余原样下发（下发不按大小截断）。

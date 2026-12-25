@@ -4,13 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"net/url"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"go.uber.org/zap"
 	"xhan-helper/internal/config"
+	"xhan-helper/internal/logging"
 )
 
 // ---------- search ----------
@@ -93,7 +94,7 @@ func (t *WebTool) search(ctx context.Context, args json.RawMessage) *Result {
 		Results []webSearchRaw `json:"results"`
 	}
 	if err := json.Unmarshal(raw, &resp); err != nil {
-		log.Printf("[web] search 响应解析失败: %v", err)
+		logging.L().Error("[web] search 响应解析失败", zap.Error(err))
 		return &Result{Success: false, Error: "搜索服务返回了无法解析的内容"}
 	}
 
@@ -110,7 +111,7 @@ func (t *WebTool) search(ctx context.Context, args json.RawMessage) *Result {
 
 	data, err := json.Marshal(out)
 	if err != nil {
-		log.Printf("[web] search 结果序列化失败: %v", err)
+		logging.L().Error("[web] search 结果序列化失败", zap.Error(err))
 		return &Result{Success: false, Error: "搜索结果序列化失败"}
 	}
 	return &Result{Success: true, Data: data}

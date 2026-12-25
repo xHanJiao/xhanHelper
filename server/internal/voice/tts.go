@@ -122,7 +122,7 @@ func (c *TTSClient) Synthesize(ctx context.Context, text, speaker string) ([]byt
 		if readErr != nil {
 			return nil, 0, fmt.Errorf("tts: http %d (read error body: %w)", resp.StatusCode, readErr)
 		}
-		return nil, 0, fmt.Errorf("tts: http %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return nil, 0, fmt.Errorf("tts: http %d (body_len=%d)", resp.StatusCode, len(body))
 	}
 
 	audio := make([]byte, 0, 32<<10)

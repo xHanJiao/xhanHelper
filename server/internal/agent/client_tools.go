@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"slices"
 	"sort"
 	"strings"
@@ -13,7 +12,9 @@ import (
 
 	"github.com/google/uuid"
 
+	"go.uber.org/zap"
 	"xhan-helper/internal/llm"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/tool"
 )
 
@@ -70,7 +71,7 @@ func buildClientToolDefs(clientTools []ClientTool, registry *tool.Registry) []ll
 		return nil
 	}
 	if len(clientTools) > maxClientTools {
-		log.Printf("[orch] client_tools truncated: %d > %d", len(clientTools), maxClientTools)
+		logging.S().Infof("[orch] client_tools truncated: %d > %d", len(clientTools), maxClientTools)
 		clientTools = clientTools[:maxClientTools]
 	}
 
@@ -80,20 +81,20 @@ func buildClientToolDefs(clientTools []ClientTool, registry *tool.Registry) []ll
 	var order []string
 	for _, ct := range clientTools {
 		if ct.ServerName == "" || ct.Name == "" {
-			log.Printf("[orch] client tool skipped: empty server_name or name (%q.%q)", ct.ServerName, ct.Name)
+			logging.S().Warnf("[orch] client tool skipped: empty server_name or name (%q.%q)", ct.ServerName, ct.Name)
 			continue
 		}
 		if strings.Contains(ct.ServerName, "__") || strings.Contains(ct.Name, "__") {
-			log.Printf("[orch] client tool skipped: name contains reserved separator __ (%s.%s)", ct.ServerName, ct.Name)
+			logging.S().Warnf("[orch] client tool skipped: name contains reserved separator __ (%s.%s)", ct.ServerName, ct.Name)
 			continue
 		}
 		if registry.Has(ct.ServerName) {
-			log.Printf("[orch] client tool skipped: server_name conflicts with server tool (%s)", ct.ServerName)
+			logging.S().Warnf("[orch] client tool skipped: server_name conflicts with server tool (%s)", ct.ServerName)
 			continue
 		}
 		flatName := ct.ServerName + "__" + ct.Name
 		if seen[flatName] {
-			log.Printf("[orch] client tool skipped: duplicate name (%s.%s)", ct.ServerName, ct.Name)
+			logging.S().Warnf("[orch] client tool skipped: duplicate name (%s.%s)", ct.ServerName, ct.Name)
 			continue
 		}
 		seen[flatName] = true
@@ -135,7 +136,7 @@ func buildClientToolDefs(clientTools []ClientTool, registry *tool.Registry) []ll
 func sanitizeGroupDescription(s string) string {
 	s = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ").Replace(s)
 	if r := []rune(s); len(r) > maxClientToolGroupDescRunes {
-		log.Printf("[orch] client tool group description truncated: %d > %d runes", len(r), maxClientToolGroupDescRunes)
+		logging.S().Infof("[orch] client tool group description truncated: %d > %d runes", len(r), maxClientToolGroupDescRunes)
 		s = string(r[:maxClientToolGroupDescRunes])
 	}
 	return s
@@ -297,7 +298,7 @@ func normalizeClientToolData(data json.RawMessage) json.RawMessage {
 	// json.Valid 不校验 UTF-8，坏字节能混过下面的 JSON 判断直达消息内容（MySQL 1366）。
 	// 不再做任何字节截断：超阈值的结果交由默认投影（projectToolResult）存 raw 并返回指针。
 	if !utf8.Valid(data) {
-		log.Printf("[orch] client tool result contained invalid UTF-8 (%d bytes) — replaced bad bytes with U+FFFD", len(data))
+		logging.S().Infof("[orch] client tool result contained invalid UTF-8 (%d bytes) — replaced bad bytes with U+FFFD", len(data))
 		data = json.RawMessage(strings.ToValidUTF8(string(data), "\uFFFD"))
 	}
 	if !json.Valid(data) {
@@ -361,7 +362,7 @@ func (cc *clientToolCaller) Call(
 	}
 	payload, err := json.Marshal(payloadMap)
 	if err != nil {
-		log.Printf("[clientToolCaller] client tool payload marshal error: %v", err)
+		logging.L().Error("[clientToolCaller] client tool payload marshal", zap.Error(err))
 		return &tool.Result{Success: false, Error: "客户端工具调用序列化失败"}, false
 	}
 
@@ -370,12 +371,12 @@ func (cc *clientToolCaller) Call(
 		if ctx.Err() != nil {
 			return &tool.Result{Success: false, Error: "请求已取消"}, false
 		}
-		log.Printf("[clientToolCaller] client_tool_call send timeout: %s (client disconnected?)", display)
+		logging.S().Infof("[clientToolCaller] client_tool_call send timeout: %s (client disconnected?)", display)
 		// 送达失败 = 真断连（客户端收不到事件）：置位 unavailable（后续快速失败）
 		return &tool.Result{Success: false, Error: "客户端未连接，无法执行本地工具 " + display + "。请不要再调用客户端本地工具，直接告知用户即可。"}, true
 	}
 
-	log.Printf("[clientToolCaller] dispatched call_id=%s tool=%s owner=%s turn=%s", callID, display, owner, turnID)
+	logging.S().Infof("[clientToolCaller] dispatched call_id=%s tool=%s owner=%s turn=%s", callID, display, owner, turnID)
 
 	// 等待客户端回传：期间定期发心跳，防止 SSE 长时间静默被代理/客户端掐断
 	timeout := time.NewTimer(cc.timeout)
@@ -390,10 +391,12 @@ func (cc *clientToolCaller) Call(
 				if len(errMsg) > maxClientToolErrorChars {
 					errMsg = truncateToolResult(errMsg, maxClientToolErrorChars)
 				}
-				log.Printf("[clientToolCaller] client tool exec: %s error=%s", display, errMsg)
+				logging.L().Error("[clientToolCaller] client tool exec failed",
+					zap.String("tool", display),
+					zap.Int("error_chars", len(errMsg)))
 				return &tool.Result{Success: false, Error: errMsg}, false
 			}
-			log.Printf("[clientToolCaller] client tool exec: %s success, result=%d bytes", display, len(r.Result))
+			logging.S().Infof("[clientToolCaller] client tool exec: %s success, result=%d bytes", display, len(r.Result))
 			res := &tool.Result{Success: true, Data: normalizeClientToolData(r.Result)}
 			if cc.projector != nil {
 				// 客户端工具保守按「可能有副作用」处理写 raw 失败语义（不把成功变失败诱发重试）。
@@ -403,7 +406,7 @@ func (cc *clientToolCaller) Call(
 		case <-heartbeat.C:
 			bestEffort(&llm.StreamEvent{Type: "status", Content: "正在等待客户端执行 " + display + "…"})
 		case <-timeout.C:
-			log.Printf("[clientToolCaller] client tool timeout after %v: %s", cc.timeout, display)
+			logging.S().Infof("[clientToolCaller] client tool timeout after %v: %s", cc.timeout, display)
 			// 执行超时 ≠ 客户端断连（事件已送达、客户端可能只是慢/排队）：不置位 unavailable，
 			// 仅本次调用失败，LLM 可重试或换方案——避免一次慢调用锁死整个子任务。
 			return &tool.Result{Success: false, Error: fmt.Sprintf("客户端工具执行超时（%v）：%s。可稍后重试或换方案。", cc.timeout, display)}, false

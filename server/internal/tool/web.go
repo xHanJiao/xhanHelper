@@ -5,12 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"net/http"
 	"strings"
 	"time"
 
+	"go.uber.org/zap"
 	"xhan-helper/internal/config"
+	"xhan-helper/internal/logging"
 )
 
 const (
@@ -174,7 +175,7 @@ func (t *WebTool) useQuota(ctx context.Context) string {
 			return fmt.Sprintf("今日联网额度已用完（%d/%d，明日 00:00 重置）。不要再重试；需要继续联网请派 task 子任务（tools 指定 browser 组，需 Mac 客户端在线）。", used, t.dailyLimit)
 		}
 		// 不把 DB 内部细节（表名/索引名/SQL）喂给模型，技术细节只进日志
-		log.Printf("[web] 额度校验失败: %v", err)
+		logging.L().Error("[web] 额度校验失败", zap.Error(err))
 		return "额度校验失败，本次联网未执行（服务端错误，已记录日志）"
 	}
 	return ""
@@ -188,7 +189,7 @@ func (t *WebTool) fail(err error) *Result {
 	if errors.As(err, &ue) {
 		return t.failResult(ue.Stage, ue.Status, ue.TargetStatus, ue.Reason, ue.Message, ue.RequestID)
 	}
-	log.Printf("[web] 未分类失败: %v", err)
+	logging.L().Error("[web] 未分类失败", zap.Error(err))
 	return &Result{Success: false, Error: "请求失败，稍后重试"}
 }
 
@@ -217,7 +218,7 @@ func (t *WebTool) failResult(stage string, apiStatus, targetStatus int, reason, 
 		RequestID    string `json:"request_id,omitempty"`
 	}{Stage: stage, APIStatus: apiStatus, TargetStatus: targetStatus, Reason: reason, Detail: detail, RequestID: requestID})
 	if err != nil {
-		log.Printf("[web] 失败结果序列化失败: %v", err)
+		logging.L().Error("[web] 失败结果序列化失败", zap.Error(err))
 		return &Result{Success: false, Error: webFailMessage(apiStatus, reason, detail, requestID)}
 	}
 	return &Result{Success: false, Error: webFailMessage(apiStatus, reason, detail, requestID), Data: data}

@@ -2,9 +2,9 @@ package pipeline
 
 import (
 	"context"
-	"log"
 	"strings"
 	"unicode/utf8"
+	"xhan-helper/internal/logging"
 )
 
 // 意图关键词 — 短消息包含这些词时不跳过记忆检索
@@ -39,9 +39,9 @@ func (s *ShortInputCheckStep) Run(ctx context.Context) (context.Context, error) 
 	skipRetrieval := false
 	if isShort && !isQuestion && !hasIntent {
 		skipRetrieval = true
-		log.Printf("[pipeline] shortInputCheck: skip_retrieval=true (chars=%d, bytes=%d, question=%v, intent=%v)", charLen, byteLen, isQuestion, hasIntent)
+		logging.S().Warnf("[pipeline] shortInputCheck: skip_retrieval=true (chars=%d, bytes=%d, question=%v, intent=%v)", charLen, byteLen, isQuestion, hasIntent)
 	} else {
-		log.Printf("[pipeline] shortInputCheck: skip_retrieval=false (chars=%d, bytes=%d, question=%v, intent=%v)", charLen, byteLen, isQuestion, hasIntent)
+		logging.S().Warnf("[pipeline] shortInputCheck: skip_retrieval=false (chars=%d, bytes=%d, question=%v, intent=%v)", charLen, byteLen, isQuestion, hasIntent)
 	}
 
 	pc.SkipRetrieval = skipRetrieval

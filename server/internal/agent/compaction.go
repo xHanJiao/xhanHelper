@@ -5,14 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"go.uber.org/zap"
 	"xhan-helper/internal/agent/ctxresource"
 	"xhan-helper/internal/llm"
 	"xhan-helper/internal/llmcost"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 )
@@ -168,7 +169,7 @@ func (o *Orchestrator) triggerAutoCompactionWithThreshold(userID, convID string,
 		return
 	}
 	if o.autoCompactionCoolingDown(convID) {
-		log.Printf("[compaction] auto skip: conv=%s cooldown", convID)
+		logging.S().Warnf("[compaction] auto skip: conv=%s cooldown", convID)
 		return
 	}
 	o.startAutoCompaction(userID, convID, measured, snap, final, throughMsgID, threshold)
@@ -192,7 +193,7 @@ func estimateWorkerPromptTokens(msgs []llm.Message, systemPrompt string, tools [
 	if len(tools) > 0 {
 		b, err := json.Marshal(tools)
 		if err != nil {
-			log.Printf("[compaction] worker resume: marshal tools for estimate failed: %v", err)
+			logging.L().Error("[compaction] worker resume: marshal tools for estimate failed", zap.Error(err))
 		} else {
 			total += estimateTokens(string(b))
 		}
@@ -212,7 +213,7 @@ func (o *Orchestrator) maybeCompactWorkerResumeHistory(ctx context.Context, user
 		return loaded
 	}
 	if o.autoCompactionCoolingDown(convID) {
-		log.Printf("[compaction] worker resume skip: conv=%s cooldown", convID)
+		logging.S().Warnf("[compaction] worker resume skip: conv=%s cooldown", convID)
 		return loaded
 	}
 	o.initCompactionRuntime()
@@ -220,13 +221,13 @@ func (o *Orchestrator) maybeCompactWorkerResumeHistory(ctx context.Context, user
 	acquired := o.compactionLocks.acquireBlocking(lockCtx, convID)
 	cancelLock()
 	if !acquired {
-		log.Printf("[compaction] worker resume skip: conv=%s compaction lock busy", convID)
+		logging.S().Warnf("[compaction] worker resume skip: conv=%s compaction lock busy", convID)
 		return loaded
 	}
 	defer o.compactionLocks.release(convID)
 	// 等锁期间别的压缩可能刚失败并写入冷却，拿到锁后必须复查。
 	if o.autoCompactionCoolingDown(convID) {
-		log.Printf("[compaction] worker resume skip: conv=%s cooldown (after lock)", convID)
+		logging.S().Warnf("[compaction] worker resume skip: conv=%s cooldown (after lock)", convID)
 		return loaded
 	}
 	runCtx := llmcost.DetachTurnAnchor(ctx)
@@ -240,7 +241,7 @@ func (o *Orchestrator) maybeCompactWorkerResumeHistory(ctx context.Context, user
 	select {
 	case o.compactionSem <- struct{}{}:
 	case <-runCtx.Done():
-		log.Printf("[compaction] worker resume skip: conv=%s wait semaphore: %v", convID, runCtx.Err())
+		logging.L().Warn(fmt.Sprintf("[compaction] worker resume skip: conv=%s wait semaphore", convID), zap.Error(runCtx.Err()))
 		return loaded
 	}
 	defer func() { <-o.compactionSem }()
@@ -260,27 +261,26 @@ func (o *Orchestrator) maybeCompactWorkerResumeHistory(ctx context.Context, user
 	comp, err := o.executeCompaction(runCtx, job)
 	if err != nil {
 		if errors.Is(err, service.ErrCompactionBoundaryStale) || errors.Is(err, ErrConversationInactive) {
-			log.Printf("[compaction] worker resume skip: conv=%s reason=%v", convID, err)
+			logging.L().Warn(fmt.Sprintf("[compaction] worker resume skip: conv=%s reason", convID), zap.Error(err))
 			return loaded
 		}
 		if errors.Is(err, ErrNothingToCompact) || errors.Is(err, ErrAutoCompactionSkip) {
-			log.Printf("[compaction] worker resume skip: conv=%s reason=%v", convID, err)
+			logging.L().Warn(fmt.Sprintf("[compaction] worker resume skip: conv=%s reason", convID), zap.Error(err))
 			return o.reloadWorkerHistory(ctx, convID, loaded)
 		}
 		o.markAutoCompactionFailed(convID)
-		log.Printf("[compaction] worker resume failed: conv=%s elapsed=%v err=%v", convID, time.Since(start), err)
+		logging.L().Error(fmt.Sprintf("[compaction] worker resume failed: conv=%s elapsed=%v", convID, time.Since(start)), zap.Error(err))
 		return loaded
 	}
 	o.clearAutoCompactionFailure(convID)
-	log.Printf("[compaction] worker resume ok: conv=%s id=%s tokens_before=%d tokens_after=%d model=%s elapsed=%v",
-		convID, comp.ID, comp.TokensBefore, comp.TokensAfter, comp.Model, time.Since(start))
+	logging.S().Infof("[compaction] worker resume ok: conv=%s id=%s tokens_before=%d tokens_after=%d model=%s elapsed=%v", convID, comp.ID, comp.TokensBefore, comp.TokensAfter, comp.Model, time.Since(start))
 	return o.reloadWorkerHistory(ctx, convID, loaded)
 }
 
 func (o *Orchestrator) reloadWorkerHistory(ctx context.Context, convID string, fallback HistoryLoadResult) HistoryLoadResult {
 	res, err := o.LoadHistory(ctx, HistoryLoadInput{ConvID: convID})
 	if err != nil {
-		log.Printf("[compaction] worker resume reload history failed: conv=%s err=%v", convID, err)
+		logging.L().Error(fmt.Sprintf("[compaction] worker resume reload history failed: conv=%s", convID), zap.Error(err))
 		return fallback
 	}
 	return res
@@ -329,20 +329,20 @@ func (o *Orchestrator) startAutoCompaction(userID, convID string, measuredTokens
 	}
 	o.initCompactionRuntime()
 	if !o.compactionLocks.tryAcquire(convID) {
-		log.Printf("[compaction] auto skip: conv=%s already compacting", convID)
+		logging.S().Warnf("[compaction] auto skip: conv=%s already compacting", convID)
 		return
 	}
 	// 抢锁与冷却检查之间可能刚有一次失败写入冷却，拿到锁后复查。
 	if o.autoCompactionCoolingDown(convID) {
 		o.compactionLocks.release(convID)
-		log.Printf("[compaction] auto skip: conv=%s cooldown", convID)
+		logging.S().Warnf("[compaction] auto skip: conv=%s cooldown", convID)
 		return
 	}
 	select {
 	case o.compactionSem <- struct{}{}:
 	default:
 		o.compactionLocks.release(convID)
-		log.Printf("[compaction] auto skip: global concurrency limit reached (conv=%s)", convID)
+		logging.S().Warnf("[compaction] auto skip: global concurrency limit reached (conv=%s)", convID)
 		return
 	}
 	o.compactionWG.Add(1)
@@ -373,14 +373,13 @@ func (o *Orchestrator) startAutoCompaction(userID, convID string, measuredTokens
 		switch {
 		case errors.Is(err, ErrNothingToCompact), errors.Is(err, ErrAutoCompactionSkip),
 			errors.Is(err, service.ErrCompactionBoundaryStale), errors.Is(err, ErrConversationInactive):
-			log.Printf("[compaction] auto skip: conv=%s reason=%v", convID, err)
+			logging.L().Warn(fmt.Sprintf("[compaction] auto skip: conv=%s reason", convID), zap.Error(err))
 		case err != nil:
 			o.markAutoCompactionFailed(convID)
-			log.Printf("[compaction] auto failed: conv=%s elapsed=%v err=%v", convID, time.Since(start), err)
+			logging.L().Error(fmt.Sprintf("[compaction] auto failed: conv=%s elapsed=%v", convID, time.Since(start)), zap.Error(err))
 		default:
 			o.clearAutoCompactionFailure(convID)
-			log.Printf("[compaction] auto ok: conv=%s id=%s tokens_before=%d tokens_after=%d model=%s elapsed=%v",
-				convID, comp.ID, comp.TokensBefore, comp.TokensAfter, comp.Model, time.Since(start))
+			logging.S().Infof("[compaction] auto ok: conv=%s id=%s tokens_before=%d tokens_after=%d model=%s elapsed=%v", convID, comp.ID, comp.TokensBefore, comp.TokensAfter, comp.Model, time.Since(start))
 		}
 	}()
 }
@@ -477,7 +476,7 @@ func (o *Orchestrator) executeCompaction(ctx context.Context, job compactionJob)
 		comp := &recent[i]
 		row := recentThroughByID[comp.ThroughMsgID]
 		if row == nil {
-			log.Printf("[compaction] prev compaction %s through %s missing, skip", comp.ID, comp.ThroughMsgID)
+			logging.S().Warnf("[compaction] prev compaction %s through %s missing, skip", comp.ID, comp.ThroughMsgID)
 			continue
 		}
 		prev = comp
@@ -519,7 +518,7 @@ func (o *Orchestrator) executeCompaction(ctx context.Context, job compactionJob)
 			}
 		}
 		if pinnedIdx < 0 {
-			log.Printf("[compaction] pinned through %s not in renderable snapshot (conv=%s), skip", job.throughMsgID, job.conversationID)
+			logging.S().Warnf("[compaction] pinned through %s not in renderable snapshot (conv=%s), skip", job.throughMsgID, job.conversationID)
 			return nil, ErrNothingToCompact
 		}
 		limit = pinnedIdx + 1
@@ -562,12 +561,10 @@ func (o *Orchestrator) executeCompaction(ctx context.Context, job compactionJob)
 		}
 		addedTokens := estimateTokens(renderLLMMessagesForEstimate(BuildMessagesForSummary(added)))
 		if addedTokens < growthThreshold {
-			log.Printf("[compaction] auto skip: latest tokens_after=%d >= threshold=%d, new_tokens=%d < growth_threshold=%d (conv=%s)",
-				prev.TokensAfter, autoThreshold, addedTokens, growthThreshold, job.conversationID)
+			logging.S().Warnf("[compaction] auto skip: latest tokens_after=%d >= threshold=%d, new_tokens=%d < growth_threshold=%d (conv=%s)", prev.TokensAfter, autoThreshold, addedTokens, growthThreshold, job.conversationID)
 			return nil, ErrAutoCompactionSkip
 		}
-		log.Printf("[compaction] auto proceed: latest tokens_after=%d >= threshold=%d, new_tokens=%d >= growth_threshold=%d (conv=%s)",
-			prev.TokensAfter, autoThreshold, addedTokens, growthThreshold, job.conversationID)
+		logging.S().Infof("[compaction] auto proceed: latest tokens_after=%d >= threshold=%d, new_tokens=%d >= growth_threshold=%d (conv=%s)", prev.TokensAfter, autoThreshold, addedTokens, growthThreshold, job.conversationID)
 	}
 
 	// 手动无需压缩判定：有效历史估算 <= keep_tokens。
@@ -628,7 +625,7 @@ func (o *Orchestrator) executeCompaction(ctx context.Context, job compactionJob)
 		return nil, fmt.Errorf("compaction: summary missing headings: %v", missing)
 	}
 	if utf8.RuneCountInString(summary) > compactionSummaryMaxRunes {
-		log.Printf("[compaction] summary exceeds %d runes, truncating (conv=%s)", compactionSummaryMaxRunes, job.conversationID)
+		logging.S().Infof("[compaction] summary exceeds %d runes, truncating (conv=%s)", compactionSummaryMaxRunes, job.conversationID)
 		summary = truncateRunes(summary, compactionSummaryMaxRunes)
 	}
 
@@ -715,7 +712,7 @@ func renderLLMMessagesForEstimate(msgs []llm.Message) string {
 func (o *Orchestrator) estimateEffectiveHistoryTokens(ctx context.Context, in HistoryLoadInput) int {
 	res, err := o.LoadHistory(ctx, in)
 	if err != nil {
-		log.Printf("[compaction] estimate history tokens failed: %v", err)
+		logging.L().Error("[compaction] estimate history tokens failed", zap.Error(err))
 		return 0
 	}
 	return estimateTokens(renderLLMMessagesForEstimate(res.Messages))
@@ -748,7 +745,8 @@ func (o *Orchestrator) generateCompactionSummary(ctx context.Context, job compac
 	for attempt := 0; attempt < 2; attempt++ {
 		resp, callErr := call(req)
 		if callErr != nil && llm.IsContextOverflowError(callErr) {
-			log.Printf("[compaction] summary request overflow (%v), degrading history (conv=%s)", callErr, job.conversationID)
+			logging.L().Warn("[compaction] summary request overflow, degrading history",
+				zap.String("conv", job.conversationID), zap.Error(callErr))
 			var lastErr error = callErr
 			for _, ratio := range ratios {
 				degraded := degradeSummaryRequest(baseReq, ratio)
@@ -775,7 +773,8 @@ func (o *Orchestrator) generateCompactionSummary(ctx context.Context, job compac
 				return "", "", fmt.Errorf("compaction summary invalid: %w", vErr)
 			}
 			if attempt == 0 {
-				log.Printf("[compaction] summary invalid (%v), nudging once (conv=%s)", vErr, job.conversationID)
+				logging.L().Warn("[compaction] summary invalid, nudging once",
+					zap.String("conv", job.conversationID), zap.Error(vErr))
 				nudged := cloneChatRequestForSummary(req)
 				if strings.TrimSpace(resp.Content) != "" {
 					nudged.Messages = append(nudged.Messages, llm.Message{Role: "assistant", Content: resp.Content})
@@ -884,7 +883,7 @@ func extractFinishReason(responseJSON *string) string {
 		} `json:"choices"`
 	}
 	if err := json.Unmarshal([]byte(*responseJSON), &parsed); err != nil {
-		log.Printf("[compaction] parse response_json finish_reason failed: %v", err)
+		logging.L().Error("[compaction] parse response_json finish_reason failed", zap.Error(err))
 		return ""
 	}
 	if len(parsed.Choices) == 0 {

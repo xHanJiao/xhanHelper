@@ -4,10 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"sort"
 	"strings"
 
+	"go.uber.org/zap"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 )
@@ -182,7 +183,7 @@ func parseEventFacts(raw *string) []string {
 	}
 	var facts []string
 	if err := json.Unmarshal([]byte(*raw), &facts); err != nil {
-		log.Printf("[event] parse facts error: %v", err)
+		logging.L().Error("[event] parse facts", zap.Error(err))
 		return nil
 	}
 	return facts

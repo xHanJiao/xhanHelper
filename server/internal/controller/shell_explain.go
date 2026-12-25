@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log"
 	"net/http"
 	"regexp"
 	"strings"
@@ -14,8 +13,11 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"fmt"
+	"go.uber.org/zap"
 	"xhan-helper/internal/llm"
 	"xhan-helper/internal/llmcost"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/view"
 )
 
@@ -83,12 +85,12 @@ func NewShellExplainHandler(flash llm.LLMClient) *ShellExplainHandler {
 func (h *ShellExplainHandler) Explain(c *gin.Context) {
 	userID := c.GetString("user_id")
 	if userID == "" {
-		log.Printf("[shell_explain] missing user_id")
+		logging.S().Infof("[shell_explain] missing user_id")
 		view.JSONError(c, http.StatusUnauthorized, "未登录")
 		return
 	}
 	if !h.limiter.allow(userID) {
-		log.Printf("[shell_explain] rate limited user=%s", userID)
+		logging.S().Infof("[shell_explain] rate limited user=%s", userID)
 		view.JSONError(c, http.StatusTooManyRequests, "请求过于频繁，请稍后再试")
 		return
 	}
@@ -97,16 +99,16 @@ func (h *ShellExplainHandler) Explain(c *gin.Context) {
 	if err := c.ShouldBindJSON(&req); err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
-			log.Printf("[shell_explain] request body too large user=%s", userID)
+			logging.S().Infof("[shell_explain] request body too large user=%s", userID)
 			view.JSONError(c, http.StatusRequestEntityTooLarge, "请求体过大")
 			return
 		}
-		log.Printf("[shell_explain] invalid request user=%s: %v", userID, err)
+		logging.L().Warn(fmt.Sprintf("[shell_explain] invalid request user=%s", userID), zap.Error(err))
 		view.JSONError(c, http.StatusBadRequest, "invalid request")
 		return
 	}
 	if reason := validateShellExplainRequest(&req); reason != "" {
-		log.Printf("[shell_explain] bad request user=%s: %s", userID, reason)
+		logging.S().Infof("[shell_explain] bad request user=%s: %s", userID, reason)
 		view.JSONError(c, http.StatusBadRequest, reason)
 		return
 	}
@@ -122,7 +124,7 @@ func (h *ShellExplainHandler) Explain(c *gin.Context) {
 		UninspectedScripts: req.UninspectedScripts,
 	})
 	if err != nil {
-		log.Printf("[shell_explain] marshal input failed: %v", err)
+		logging.L().Error("[shell_explain] marshal input failed", zap.Error(err))
 		view.JSONError(c, http.StatusInternalServerError, "请求处理失败")
 		return
 	}
@@ -149,17 +151,17 @@ func (h *ShellExplainHandler) Explain(c *gin.Context) {
 	})
 	if err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
-			log.Printf("[shell_explain] timeout user=%s after %s", userID, timeout)
+			logging.S().Infof("[shell_explain] timeout user=%s after %s", userID, timeout)
 			view.JSONError(c, http.StatusGatewayTimeout, "分析超时")
 			return
 		}
-		log.Printf("[shell_explain] llm error user=%s: %v", userID, err)
+		logging.L().Error(fmt.Sprintf("[shell_explain] llm error user=%s", userID), zap.Error(err))
 		view.JSONError(c, http.StatusBadGateway, "分析服务不可用")
 		return
 	}
 	resp, perr := parseShellExplainResponse(msg.Content)
 	if perr != nil {
-		log.Printf("[shell_explain] invalid model output user=%s: %v", userID, perr)
+		logging.L().Error(fmt.Sprintf("[shell_explain] invalid model output user=%s", userID), zap.Error(perr))
 		view.JSONError(c, http.StatusBadGateway, "分析结果无效")
 		return
 	}

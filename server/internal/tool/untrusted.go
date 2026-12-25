@@ -2,7 +2,9 @@ package tool
 
 import (
 	"encoding/json"
-	"log"
+	"fmt"
+	"go.uber.org/zap"
+	"xhan-helper/internal/logging"
 )
 
 // untrustedBrowserContentFuncs — 浏览器工具里会返回页面正文/标题/URL 的函数。
@@ -33,7 +35,7 @@ func UntrustedContentSource(tc ToolCall) bool {
 		}
 		if err := json.Unmarshal(tc.Args, &args); err != nil {
 			// 参数不合法时工具本身会报错；这里不把一次坏 args 当作网页来源（留日志不静默）。
-			log.Printf("[tool] task args parse failed, treat as trusted: %v", err)
+			logging.L().Error("[tool] task args parse failed, treat as trusted", zap.Error(err))
 			return false
 		}
 		if args.SubagentType == "web_explore" {
@@ -69,7 +71,7 @@ func ResultBoolFlag(res *Result, key string) bool {
 	}
 	var v map[string]json.RawMessage
 	if err := json.Unmarshal(res.Data, &v); err != nil {
-		log.Printf("[tool] ResultBoolFlag(%s): decode result data failed: %v", key, err)
+		logging.L().Error(fmt.Sprintf("[tool] ResultBoolFlag(%s): decode result data failed", key), zap.Error(err))
 		return false
 	}
 	raw, ok := v[key]
@@ -78,7 +80,7 @@ func ResultBoolFlag(res *Result, key string) bool {
 	}
 	var b bool
 	if err := json.Unmarshal(raw, &b); err != nil {
-		log.Printf("[tool] ResultBoolFlag(%s): field is not bool: %v", key, err)
+		logging.L().Warn(fmt.Sprintf("[tool] ResultBoolFlag(%s): field is not bool", key), zap.Error(err))
 		return false
 	}
 	return b

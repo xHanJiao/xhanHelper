@@ -4,9 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"strings"
 
+	"go.uber.org/zap"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/service"
 )
 
@@ -112,11 +113,11 @@ func (t *RecordMemoryTool) checkEphemeral(ec *ExecuteContext, denyMsg, logTag st
 	if err != nil {
 		// 查询报错就拒绝：隐私侧宁可不出，也不能读出一个可能是无痕的会话的记忆。
 		// （会话行不存在时 IsEphemeral 返回 (false,nil)，按非无痕放行——不存在的会话也没有 chat 入口。）
-		log.Printf("[record_memory] %s ephemeral check failed: conv=%s err=%v", logTag, ec.ConvID, err)
+		logging.L().Error(fmt.Sprintf("[record_memory] %s ephemeral check failed: conv=%s", logTag, ec.ConvID), zap.Error(err))
 		return &Result{Success: false, Error: "无法确认会话类型，已跳过"}
 	}
 	if eph {
-		log.Printf("[record_memory] %s blocked: ephemeral conv=%s", logTag, ec.ConvID)
+		logging.S().Infof("[record_memory] %s blocked: ephemeral conv=%s", logTag, ec.ConvID)
 		return &Result{Success: false, Error: denyMsg}
 	}
 	return nil
@@ -171,7 +172,7 @@ func (t *RecordMemoryTool) pushMemoryCard(ec *ExecuteContext, args json.RawMessa
 	}
 	m, err := t.memRepo.FindByID(ec.Ctx, ec.UserID, req.ID)
 	if err != nil {
-		log.Printf("[record_memory] push_card user=%s id=%s: %v", ec.UserID, req.ID, err)
+		logging.L().Error(fmt.Sprintf("[record_memory] push_card user=%s id=%s", ec.UserID, req.ID), zap.Error(err))
 		return &Result{Success: false, Error: "读取记忆失败"}
 	}
 	if m == nil {

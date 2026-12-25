@@ -4,20 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
+	"xhan-helper/internal/logging/logtest"
 )
 
-func captureWebLog(t *testing.T) *strings.Builder {
+func captureWebLog(t *testing.T) *logtest.Buffer {
 	t.Helper()
-	var buf strings.Builder
-	old := log.Writer()
-	log.SetOutput(&buf)
-	t.Cleanup(func() { log.SetOutput(old) })
-	return &buf
+	return logtest.Capture(t)
 }
 
 // TestWebCoverage_FailMessages 覆盖所有 reason 的文案映射与 detail/request_id 拼接。

@@ -2,9 +2,11 @@ package controller
 
 import (
 	"errors"
-	"log"
 
+	"fmt"
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/middleware"
 	"xhan-helper/internal/service"
 	"xhan-helper/internal/view"
@@ -67,7 +69,7 @@ func registerUser(userRepo *service.UserRepo, enabled *bool, allowed []string, a
 				view.JSONError(c, 409, "username already exists")
 				return
 			}
-			log.Printf("[auth] register error: user=%s err=%v", req.Username, err)
+			logging.L().Error(fmt.Sprintf("[auth] register user=%s", req.Username), zap.Error(err))
 			view.JSONError(c, 500, "registration failed")
 			return
 		}
@@ -103,7 +105,7 @@ func loginUser(userRepo *service.UserRepo, adminUsers []string, limiter *authFai
 				view.JSONError(c, 401, "invalid credentials")
 				return
 			}
-			log.Printf("[auth] login error: user=%s err=%v", req.Username, err)
+			logging.L().Error(fmt.Sprintf("[auth] login user=%s", req.Username), zap.Error(err))
 			view.JSONError(c, 500, "login failed")
 			return
 		}
@@ -135,11 +137,11 @@ func changePassword(userRepo *service.UserRepo) gin.HandlerFunc {
 				view.JSONError(c, 401, "invalid old password")
 				return
 			}
-			log.Printf("[auth] change password error: user=%s err=%v", userID, err)
+			logging.L().Error(fmt.Sprintf("[auth] change password user=%s", userID), zap.Error(err))
 			view.JSONError(c, 500, "change password failed")
 			return
 		}
-		log.Printf("[auth] password changed: user=%s revoked_tokens=%d", userID, revoked)
+		logging.S().Infof("[auth] password changed: user=%s revoked_tokens=%d", userID, revoked)
 		view.JSONOK(c, gin.H{"ok": true, "revoked": revoked})
 	}
 }
@@ -171,7 +173,7 @@ func refreshToken(userRepo *service.UserRepo, adminUsers []string, cookieCfg aut
 				return
 			}
 			// 心跳遇到 DB 故障也不能回 401，否则所有客户端会同时登出。
-			log.Printf("[auth] refresh token error: %v", err)
+			logging.L().Error("[auth] refresh token", zap.Error(err))
 			view.JSONError(c, 500, "refresh failed")
 			return
 		}
@@ -186,7 +188,7 @@ func logoutUser(userRepo *service.UserRepo, cookieCfg authCookieConfig) gin.Hand
 	return func(c *gin.Context) {
 		token := c.GetString("bearer_token")
 		if err := userRepo.Logout(c.Request.Context(), token); err != nil {
-			log.Printf("[auth] logout error: %v", err)
+			logging.L().Error("[auth] logout", zap.Error(err))
 		}
 		// 登出无论服务端撤销是否报错都清 Cookie，避免浏览器残留死会话。
 		middleware.ClearSessionCookie(c, cookieCfg.secure(c))

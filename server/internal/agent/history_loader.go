@@ -3,10 +3,10 @@ package agent
 import (
 	"context"
 	"fmt"
-	"log"
 	"time"
 
 	"xhan-helper/internal/llm"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 )
 
@@ -80,11 +80,11 @@ func (o *Orchestrator) loadCompactionTail(ctx context.Context, comp *model.Conve
 		return nil, fmt.Errorf("load compaction keep_from message: %w", err)
 	}
 	if keepRow == nil {
-		log.Printf("[compaction] loader: keep_from message %s missing, tail empty (compaction=%s)", *comp.KeepFromMsgID, comp.ID)
+		logging.S().Warnf("[compaction] loader: keep_from message %s missing, tail empty (compaction=%s)", *comp.KeepFromMsgID, comp.ID)
 		return nil, nil
 	}
 	if msgCoordAfter(keepRow.CreatedAt, keepRow.ID, throughRow.CreatedAt, throughRow.ID) {
-		log.Printf("[compaction] loader: keep_from after through, tail empty (compaction=%s)", comp.ID)
+		logging.S().Warnf("[compaction] loader: keep_from after through, tail empty (compaction=%s)", comp.ID)
 		return nil, nil
 	}
 	rows, err := o.subMsgRepo.ListRenderableMessagesBetweenCoords(ctx, comp.ConversationID, keepRow.CreatedAt, keepRow.ID, throughRow.CreatedAt, throughRow.ID)

@@ -4,11 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"strings"
 
 	"gorm.io/gorm"
 
+	"go.uber.org/zap"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 )
@@ -70,7 +71,7 @@ func toBillSummaries(bills []model.Bill) []billSummary {
 func (t *BookkeepingTool) queryBills(ec *ExecuteContext, args json.RawMessage) *Result {
 	var a queryBillsArgs
 	if err := json.Unmarshal(args, &a); err != nil {
-		log.Printf("[bookkeeping] parse args error: %v", err)
+		logging.L().Error("[bookkeeping] parse args", zap.Error(err))
 	}
 
 	limit := a.Limit
@@ -127,7 +128,7 @@ func (t *BookkeepingTool) pushBillCard(ec *ExecuteContext, args json.RawMessage)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return &Result{Success: false, Error: "账单不存在"}
 		}
-		log.Printf("[bookkeeping] push_card user=%s id=%s: %v", ec.UserID, req.ID, err)
+		logging.L().Error(fmt.Sprintf("[bookkeeping] push_card user=%s id=%s", ec.UserID, req.ID), zap.Error(err))
 		return &Result{Success: false, Error: "读取账单失败"}
 	}
 	return resultJSON(map[string]any{

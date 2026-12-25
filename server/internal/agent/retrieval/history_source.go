@@ -3,12 +3,13 @@ package retrieval
 import (
 	"context"
 	"fmt"
-	"log"
 	"sort"
 	"strings"
 	"time"
 
+	"go.uber.org/zap"
 	"xhan-helper/internal/llm"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 )
@@ -32,7 +33,7 @@ func (s *HistorySource) Warmup(ctx context.Context, embedder *llm.Embedder) {
 	if s.vectorStore == nil || s.embeddingRepo == nil {
 		panic("[vector] history warmup: skipped (no config)")
 	}
-	log.Printf("[vector] history warmup: loading persisted message embeddings (retention_days=%d)...", s.retentionDays)
+	logging.S().Infof("[vector] history warmup: loading persisted message embeddings (retention_days=%d)...", s.retentionDays)
 
 	const pageSize = 100
 	loaded := 0
@@ -51,7 +52,7 @@ func (s *HistorySource) Warmup(ctx context.Context, embedder *llm.Embedder) {
 		}
 		if err != nil {
 			// 历史向量是增强项，不是启动依赖；查询失败只降级为空，不能拖垮整个服务。
-			log.Printf("[vector] history warmup: list embeddings error (skip history vectors): %v", err)
+			logging.L().Warn("[vector] history warmup: list embeddings error (skip history vectors)", zap.Error(err))
 			break
 		}
 		if len(embeddings) == 0 {
@@ -64,7 +65,7 @@ func (s *HistorySource) Warmup(ctx context.Context, embedder *llm.Embedder) {
 		convByMsgID, cerr := s.msgRepo.ConversationIDsByMessageIDs(ctx, msgIDs)
 		if cerr != nil {
 			// 历史向量是增强项：查不到归属只跳过本页，不拖垮整个 warmup。
-			log.Printf("[vector] history warmup: load message conversation ids error (skip page): %v", cerr)
+			logging.L().Warn("[vector] history warmup: load message conversation ids error (skip page)", zap.Error(cerr))
 			if len(embeddings) < pageSize {
 				break
 			}
@@ -76,12 +77,12 @@ func (s *HistorySource) Warmup(ctx context.Context, embedder *llm.Embedder) {
 			}
 			convID := convByMsgID[emb.EntityID]
 			if convID == "" {
-				log.Printf("[vector] history warmup: message %s not found, skip vector", emb.EntityID)
+				logging.S().Warnf("[vector] history warmup: message %s not found, skip vector", emb.EntityID)
 				continue
 			}
 			vec, err := llm.StringToEmbedding(*emb.Embedding)
 			if err != nil || len(vec) == 0 {
-				log.Printf("[vector] history warmup: parse embedding %s failed: %v", emb.EntityID, err)
+				logging.L().Error(fmt.Sprintf("[vector] history warmup: parse embedding %s failed", emb.EntityID), zap.Error(err))
 				continue
 			}
 			s.vectorStore.Upsert(model.VectorPrefixMessage+emb.EntityID, vec, map[string]string{
@@ -96,7 +97,7 @@ func (s *HistorySource) Warmup(ctx context.Context, embedder *llm.Embedder) {
 		}
 	}
 
-	log.Printf("[vector] history warmup: loaded=%d, total=%d in store", loaded, s.vectorStore.Size())
+	logging.S().Infof("[vector] history warmup: loaded=%d, total=%d in store", loaded, s.vectorStore.Size())
 }
 
 type historyHit struct {
@@ -212,7 +213,7 @@ func (s *HistorySource) fetchPreviousUserMsgs(ctx context.Context, hits []histor
 	for _, h := range hits {
 		prevMsgs, err := s.msgRepo.ListUserMessagesBefore(ctx, h.msg.ConversationID, h.msg.CreatedAt, 1)
 		if err != nil {
-			log.Printf("[history] fetch previous user msg for %s: %v", h.msg.ID, err)
+			logging.L().Warn(fmt.Sprintf("[history] fetch previous user msg for %s", h.msg.ID), zap.Error(err))
 			continue
 		}
 		if len(prevMsgs) > 0 {

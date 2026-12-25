@@ -4,9 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log"
 	"strings"
 	"testing"
+	"xhan-helper/internal/logging/logtest"
 )
 
 func TestProjectionWrapper_DelegatesMetadataAndPanicsOnNil(t *testing.T) {
@@ -164,10 +164,7 @@ func TestProjectionWrapper_BadJSONAndRuleErrorsKeepOriginal(t *testing.T) {
 		t.Fatalf("invalid JSON data should be preserved untouched: %+v", res)
 	}
 
-	var buf strings.Builder
-	old := log.Writer()
-	log.SetOutput(&buf)
-	t.Cleanup(func() { log.SetOutput(old) })
+	buf := logtest.Capture(t)
 	errRule := NewProjectionWrapper(inner, map[string]ProjectionRule{
 		"get": {
 			ThresholdChars: 1,

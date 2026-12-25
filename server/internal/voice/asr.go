@@ -285,7 +285,7 @@ func (c *ASRClient) Read(ctx context.Context, onResult func(ASRResult)) error {
 				mt, len(data), headHex(data, 32), err)
 		}
 		if f.Type == msgErrorResponse {
-			return fmt.Errorf("doubao asr error %d: %s", f.ErrorCode, f.ErrorMessage)
+			return fmt.Errorf("doubao asr error %d", f.ErrorCode)
 		}
 		if f.Type != msgFullServerResponse {
 			continue

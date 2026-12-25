@@ -2,11 +2,13 @@ package tool
 
 import (
 	"context"
-	"log"
 	"sort"
 	"sync"
 
+	"fmt"
+	"go.uber.org/zap"
 	"xhan-helper/internal/agent/retrieval"
+	"xhan-helper/internal/logging"
 )
 
 // ==================== 并发 Fetch ====================
@@ -29,7 +31,7 @@ func (t *UnifiedSearchTool) fetchAll(ctx context.Context, types []string, opts r
 			defer wg.Done()
 			pkts, _, err := src.Fetch(ctx, opts)
 			if err != nil {
-				log.Printf("[unified_search] %s semantic: %v", typ, err)
+				logging.L().Warn(fmt.Sprintf("[unified_search] %s semantic", typ), zap.Error(err))
 				return
 			}
 			if len(pkts) > 0 {

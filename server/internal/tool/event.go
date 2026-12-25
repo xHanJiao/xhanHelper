@@ -4,15 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"slices"
 	"sort"
 	"strings"
 	"time"
 
+	"go.uber.org/zap"
 	"xhan-helper/internal/agent/ctxresource"
 	"xhan-helper/internal/agent/retrieval"
 	"xhan-helper/internal/app"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 )
@@ -292,7 +293,7 @@ func (t *EventTool) list(ec *ExecuteContext, args json.RawMessage) *Result {
 	}
 	events, err := listAllEvents(ec.Ctx, t.eventRepo, ec.UserID, a.IncludeDeleted)
 	if err != nil {
-		log.Printf("[event] list error: %v", err)
+		logging.L().Error("[event] list", zap.Error(err))
 		return &Result{Success: false, Error: fmt.Sprintf("列出事件失败: %v", err)}
 	}
 	if a.Limit <= 0 {
@@ -306,7 +307,7 @@ func (t *EventTool) list(ec *ExecuteContext, args json.RawMessage) *Result {
 	}
 	hits, err := eventHitsFromModels(ec.Ctx, t.memRepo, ec.UserID, events)
 	if err != nil {
-		log.Printf("[event] list memory counts error: %v", err)
+		logging.L().Error("[event] list memory counts", zap.Error(err))
 		return &Result{Success: false, Error: fmt.Sprintf("统计事件记忆失败: %v", err)}
 	}
 	data, _ := json.Marshal(map[string]interface{}{"events": hits})
@@ -324,7 +325,7 @@ func (t *EventTool) get(ec *ExecuteContext, args json.RawMessage) *Result {
 	}
 	mems, err := t.loadEventMemories(ec.Ctx, ec.UserID, e)
 	if err != nil {
-		log.Printf("[event] get detail error: %v", err)
+		logging.L().Error("[event] get detail", zap.Error(err))
 		return &Result{Success: false, Error: fmt.Sprintf("读取事件失败: %v", err)}
 	}
 	data, _ := json.Marshal(buildEventDetail(e, mems))
@@ -358,7 +359,7 @@ func (t *EventTool) search(ec *ExecuteContext, args json.RawMessage) *Result {
 		}
 		hits, err := searchEventsByKeyword(ec.Ctx, t.eventRepo, t.memRepo, ec.UserID, keywords, a.TopK)
 		if err != nil {
-			log.Printf("[event] keyword search error: %v", err)
+			logging.L().Error("[event] keyword search", zap.Error(err))
 			return &Result{Success: false, Error: fmt.Sprintf("搜索事件失败: %v", err)}
 		}
 		data, _ := json.Marshal(map[string]interface{}{"events": hits})
@@ -373,7 +374,7 @@ func (t *EventTool) search(ec *ExecuteContext, args json.RawMessage) *Result {
 	}
 	emb, err := t.embedder.Embed(ec.Ctx, a.Query)
 	if err != nil {
-		log.Printf("[event] embed query error: %v", err)
+		logging.L().Error("[event] embed query", zap.Error(err))
 		return &Result{Success: false, Error: "生成查询向量失败"}
 	}
 	pkts, _, err := t.source.Fetch(ec.Ctx, retrieval.SearchOptions{
@@ -383,7 +384,7 @@ func (t *EventTool) search(ec *ExecuteContext, args json.RawMessage) *Result {
 		Event:     retrieval.SourceConfig{Threshold: 0.5, Limit: 20},
 	})
 	if err != nil {
-		log.Printf("[event] semantic search error: %v", err)
+		logging.L().Error("[event] semantic search", zap.Error(err))
 		return &Result{Success: false, Error: fmt.Sprintf("搜索事件失败: %v", err)}
 	}
 	hits := make([]eventHit, 0, len(pkts))
@@ -427,7 +428,7 @@ func (t *EventTool) enable(ec *ExecuteContext, args json.RawMessage) *Result {
 	// 关注列表里的旧 ID（事件已删/已合并）会白占名额：写入前顺手剔除。
 	activeEvents, err := listAllEvents(ec.Ctx, t.eventRepo, ec.UserID, false)
 	if err != nil {
-		log.Printf("[event] enable list active error: %v", err)
+		logging.L().Error("[event] enable list active", zap.Error(err))
 		return &Result{Success: false, Error: fmt.Sprintf("查询事件失败: %v", err)}
 	}
 	activeSet := make(map[string]struct{}, len(activeEvents))
@@ -457,7 +458,7 @@ func (t *EventTool) enable(ec *ExecuteContext, args json.RawMessage) *Result {
 		extra.EventFocus.Enabled = append(ids, e.ID)
 	})
 	if err != nil {
-		log.Printf("[event] enable update extra error: %v", err)
+		logging.L().Error("[event] enable update extra", zap.Error(err))
 		return &Result{Success: false, Error: fmt.Sprintf("保存关注状态失败: %v", err)}
 	}
 	if capErr != nil {
@@ -466,7 +467,7 @@ func (t *EventTool) enable(ec *ExecuteContext, args json.RawMessage) *Result {
 
 	mems, err := t.loadEventMemories(ec.Ctx, ec.UserID, e)
 	if err != nil {
-		log.Printf("[event] enable detail error: %v", err)
+		logging.L().Error("[event] enable detail", zap.Error(err))
 		return &Result{Success: false, Error: fmt.Sprintf("关注成功但读取事件失败: %v", err)}
 	}
 	data, _ := json.Marshal(map[string]interface{}{"status": "enabled", "event": buildEventDetail(e, mems)})
@@ -625,7 +626,7 @@ func (t *EventTool) disable(ec *ExecuteContext, args json.RawMessage) *Result {
 		})
 	})
 	if err != nil {
-		log.Printf("[event] disable update extra error: %v", err)
+		logging.L().Error("[event] disable update extra", zap.Error(err))
 		return &Result{Success: false, Error: fmt.Sprintf("保存关注状态失败: %v", err)}
 	}
 	data, _ := json.Marshal(map[string]interface{}{"status": "disabled", "event_id": e.ID})
@@ -655,23 +656,23 @@ func (t *EventTool) update(ec *ExecuteContext, args json.RawMessage) *Result {
 		return &Result{Success: false, Error: "事件已删除，无法修改"}
 	}
 	if err := t.eventRepo.UpdateSummary(ec.Ctx, ec.UserID, e.ID, a.NewName, a.Summary); err != nil {
-		log.Printf("[event] update error: %v", err)
+		logging.L().Error("[event] update", zap.Error(err))
 		return &Result{Success: false, Error: fmt.Sprintf("修改事件失败: %v", err)}
 	}
 	if len(a.MemoryIDs) > 0 {
 		if err := t.eventRepo.AssignMemories(ec.Ctx, ec.UserID, e.ID, a.MemoryIDs); err != nil {
-			log.Printf("[event] update assign memories error: %v", err)
+			logging.L().Error("[event] update assign memories", zap.Error(err))
 			return &Result{Success: false, Error: fmt.Sprintf("追加记忆失败: %v", err)}
 		}
 	}
 	updated, err := t.eventRepo.GetByID(ec.Ctx, ec.UserID, e.ID)
 	if err != nil {
-		log.Printf("[event] update reload error: %v", err)
+		logging.L().Error("[event] update reload", zap.Error(err))
 		return &Result{Success: false, Error: fmt.Sprintf("修改成功但重新读取失败: %v", err)}
 	}
 	detail, err := t.eventDetail(ec.Ctx, ec.UserID, updated)
 	if err != nil {
-		log.Printf("[event] update detail error: %v", err)
+		logging.L().Error("[event] update detail", zap.Error(err))
 		return &Result{Success: false, Error: fmt.Sprintf("修改成功但读取事件失败: %v", err)}
 	}
 	data, _ := json.Marshal(map[string]interface{}{"status": "updated", "event": detail})
@@ -688,7 +689,7 @@ func (t *EventTool) delete(ec *ExecuteContext, args json.RawMessage) *Result {
 		return &Result{Success: false, Error: err.Error()}
 	}
 	if err := t.eventRepo.Delete(ec.Ctx, ec.UserID, e.ID); err != nil {
-		log.Printf("[event] delete error: %v", err)
+		logging.L().Error("[event] delete", zap.Error(err))
 		return &Result{Success: false, Error: fmt.Sprintf("删除事件失败: %v", err)}
 	}
 	data, _ := json.Marshal(map[string]interface{}{"status": "deleted", "event_id": e.ID})
@@ -707,7 +708,7 @@ func (t *EventTool) merge(ec *ExecuteContext, args json.RawMessage) *Result {
 		return &Result{Success: false, Error: "from_id 与 to_id 都不能为空"}
 	}
 	if err := t.eventRepo.Merge(ec.Ctx, ec.UserID, a.FromID, a.ToID); err != nil {
-		log.Printf("[event] merge error: %v", err)
+		logging.L().Error("[event] merge", zap.Error(err))
 		return &Result{Success: false, Error: fmt.Sprintf("合并事件失败: %v", err)}
 	}
 	data, _ := json.Marshal(map[string]interface{}{"status": "merged", "from": a.FromID, "into": a.ToID})

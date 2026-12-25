@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/xml"
 	"fmt"
-	"log"
 	"sort"
 	"strings"
+	"unicode/utf8"
+
+	"go.uber.org/zap"
 
 	"xhan-helper/internal/llm"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/util"
 )
 
@@ -72,7 +75,10 @@ func (d *RecordDecisionLoop) nameTopic(ctx context.Context, userID, topic, summa
 			UserID:       userID,
 		})
 		if err != nil {
-			log.Printf("[topic_namer] chat error (attempt %d/%d): %v", attempt+1, topicNameMaxAttempts, err)
+			logging.L().Warn("[topic_namer] chat error",
+				zap.Int("attempt", attempt+1),
+				zap.Int("max_attempts", topicNameMaxAttempts),
+				zap.Error(err))
 			continue
 		}
 		// 合规 = trim 后非空且 ≤5 字；不合规重试。
@@ -80,7 +86,10 @@ func (d *RecordDecisionLoop) nameTopic(ctx context.Context, userID, topic, summa
 			named = t
 			break
 		}
-		log.Printf("[topic_namer] attempt %d/%d invalid topic %q", attempt+1, topicNameMaxAttempts, clipTopic(msg.Content))
+		logging.L().Warn("[topic_namer] invalid topic",
+			zap.Int("attempt", attempt+1),
+			zap.Int("max_attempts", topicNameMaxAttempts),
+			zap.Int("topic_chars", utf8.RuneCountInString(msg.Content)))
 	}
 	if named == "" {
 		// 三次都不合规：截断兜底。clipTopic 后仍可能为空（summary 全英文/数字），
@@ -115,7 +124,7 @@ func (d *RecordDecisionLoop) recallTopics(ctx context.Context, userID string, su
 	}
 	refs, err := d.deps.distinctTopicsWithCount(ctx, userID)
 	if err != nil {
-		log.Printf("[topic_namer] distinct topics with count error: %v (no neighbors)", err)
+		logging.L().Warn("[topic_namer] distinct topics with count error (no neighbors)", zap.Error(err))
 		return nil
 	}
 	// 两阶段启发式：先按引用次数取前 N（refs 已按 count 降序）再算相似度。
@@ -171,11 +180,11 @@ func buildTopicNamerInput(summary string, neighbors []topicNeighbor) string {
 	if err != nil {
 		// 防御性兜底：encoding/xml 对控制字节通常替换成 U+FFFD 而非报错（见 record_loop_render_test.go），
 		// 所以这条分支现实中基本不可达；真报错就只给记忆内容，不让整轮失败。
-		log.Printf("[topic_namer] marshal input error: %v (drop neighbors)", err)
+		logging.L().Warn("[topic_namer] marshal input error (drop neighbors)", zap.Error(err))
 		fallback := topicNamerInputXML{Memory: strings.TrimSpace(summary)}
 		b, err = xml.MarshalIndent(fallback, "", "  ")
 		if err != nil {
-			log.Printf("[topic_namer] marshal fallback error: %v", err)
+			logging.L().Warn("[topic_namer] marshal fallback error", zap.Error(err))
 			return ""
 		}
 	}

@@ -6,9 +6,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"time"
+	"unicode/utf8"
+
+	"go.uber.org/zap"
+
+	"xhan-helper/internal/logging"
 )
 
 // Embedder — embedding API 调用器
@@ -55,10 +59,11 @@ func (e *Embedder) Embed(ctx context.Context, text string) ([]float64, error) {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+e.apiKey)
-	log.Printf("[embed] request: url=%s model=%s key=%s... text=%s",
-		e.baseURL+"/api/v3/embeddings/multimodal", e.model,
-		e.apiKey[:min(8, len(e.apiKey))],
-		text[:min(80, len(text))])
+	textChars := utf8.RuneCountInString(text)
+	logging.L().Info("[embed] request",
+		zap.String("url", e.baseURL+"/api/v3/embeddings/multimodal"),
+		zap.String("model", e.model),
+		zap.Int("text_chars", textChars))
 
 	resp, err := e.httpClient.Do(req)
 	if err != nil {
@@ -71,7 +76,7 @@ func (e *Embedder) Embed(ctx context.Context, text string) ([]float64, error) {
 		return nil, fmt.Errorf("read embedding response: %w", err)
 	}
 	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("embedding status %d: %s", resp.StatusCode, string(respBody[:min(1000, len(respBody))]))
+		return nil, fmt.Errorf("embedding status %d (body_len=%d)", resp.StatusCode, len(respBody))
 	}
 
 	var result struct {
@@ -83,8 +88,10 @@ func (e *Embedder) Embed(ctx context.Context, text string) ([]float64, error) {
 		return nil, fmt.Errorf("parse embedding response: %w", err)
 	}
 
-	log.Printf("[embed] dim=%d model=%s text=%s", len(result.Data.Embedding), e.model,
-		text[:min(80, len(text))])
+	logging.L().Info("[embed] response",
+		zap.Int("dim", len(result.Data.Embedding)),
+		zap.String("model", e.model),
+		zap.Int("text_chars", textChars))
 	return result.Data.Embedding, nil
 }
 

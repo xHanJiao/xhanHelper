@@ -6,15 +6,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go.uber.org/zap"
 	"image"
 	_ "image/jpeg" // 注册 JPEG 解码器（DecodeConfig 需要）
 	_ "image/png"  // 方舟偶尔会回 png；注册后也能读宽高
 	"io"
-	"log"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
+	"xhan-helper/internal/logging"
 )
 
 // arkSize — ratio × resolution → 方舟显式像素尺寸（均为官方推荐档位）。
@@ -128,7 +129,7 @@ func (p *ArkProvider) Generate(ctx context.Context, req Request) (Output, error)
 		return Output{}, fmt.Errorf("ark image: decode response: %w", err)
 	}
 	if len(parsed.Data) == 0 || parsed.Data[0].URL == "" {
-		return Output{}, fmt.Errorf("ark image: 响应里没有图片 URL: %s", snippet(respBody))
+		return Output{}, fmt.Errorf("ark image: 响应里没有图片 URL (body_len=%d)", len(respBody))
 	}
 	return p.download(ctx, parsed.Data[0].URL)
 }
@@ -174,7 +175,7 @@ func (p *ArkProvider) download(ctx context.Context, rawURL string) (Output, erro
 func decodeDims(data []byte) (int, int) {
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
-		log.Printf("[image_gen] decode dimensions failed: %v", err)
+		logging.L().Error("[image_gen] decode dimensions failed", zap.Error(err))
 		return 0, 0
 	}
 	return cfg.Width, cfg.Height
@@ -196,21 +197,20 @@ func mapArkTransportError(err error) error {
 }
 
 func mapArkStatus(status int, body []byte, hasImages bool) error {
-	detail := snippet(body)
 	switch {
 	// 内容审核有时回 403，先按 body 判拦截，避免把「被拦截」说成「未开通」。
 	case (status == http.StatusBadRequest || status == http.StatusForbidden) && looksBlocked(body):
-		return fmt.Errorf("%w: status %d: %s", ErrBlocked, status, detail)
+		return fmt.Errorf("%w: status %d", ErrBlocked, status)
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
-		return fmt.Errorf("%w: status %d: %s", ErrAuth, status, detail)
+		return fmt.Errorf("%w: status %d", ErrAuth, status)
 	case status == http.StatusNotFound && looksModelNotOpen(body):
-		return fmt.Errorf("%w: status %d: %s", ErrAuth, status, detail)
+		return fmt.Errorf("%w: status %d", ErrAuth, status)
 	case status == http.StatusTooManyRequests:
-		return fmt.Errorf("%w: status %d: %s", ErrRateLimit, status, detail)
+		return fmt.Errorf("%w: status %d", ErrRateLimit, status)
 	case status == http.StatusBadRequest && hasImages && looksBadImage(body):
-		return fmt.Errorf("%w: status %d: %s", ErrBadImage, status, detail)
+		return fmt.Errorf("%w: status %d", ErrBadImage, status)
 	default:
-		return fmt.Errorf("ark image: status %d: %s", status, detail)
+		return fmt.Errorf("ark image: status %d (body_len=%d)", status, len(body))
 	}
 }
 

@@ -5,11 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"go.uber.org/zap"
 	"net/http"
 	"net/url"
 	"strings"
 	"unicode/utf8"
+	"xhan-helper/internal/logging"
 )
 
 // ---------- fetch ----------
@@ -54,7 +55,7 @@ func (t *WebTool) fetch(ctx context.Context, args json.RawMessage) *Result {
 		Content string `json:"content"`
 	}
 	if err := json.Unmarshal(raw, &resp); err != nil {
-		log.Printf("[web] fetch 响应解析失败: %v", err)
+		logging.L().Error("[web] fetch 响应解析失败", zap.Error(err))
 		return &Result{Success: false, Error: "抓取服务返回了无法解析的内容"}
 	}
 
@@ -82,7 +83,7 @@ func (t *WebTool) fetch(ctx context.Context, args json.RawMessage) *Result {
 		Note    string `json:"note,omitempty"`
 	}{URL: target, Title: title, Content: content, Note: note})
 	if err != nil {
-		log.Printf("[web] fetch 结果序列化失败: %v", err)
+		logging.L().Error("[web] fetch 结果序列化失败", zap.Error(err))
 		return &Result{Success: false, Error: "抓取结果序列化失败"}
 	}
 	return &Result{Success: true, Data: data}

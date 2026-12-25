@@ -2,9 +2,11 @@ package ctxflow
 
 import (
 	"bytes"
-	"log"
 
+	"fmt"
+	"go.uber.org/zap"
 	"xhan-helper/internal/agent/retrieval"
+	"xhan-helper/internal/logging"
 )
 
 // ContextFormatter 将检索结果格式化为 user 消息内容。
@@ -62,7 +64,7 @@ func (f *formatter) formatPackets(packets map[string][]retrieval.ContextPacket) 
 	// 3. 统一编码
 	for _, blk := range blocks {
 		if err := enc.Encode(blk); err != nil {
-			log.Printf("[formatter] encode %s: %v", blk.TypeKey(), err)
+			logging.L().Warn(fmt.Sprintf("[formatter] encode %s", blk.TypeKey()), zap.Error(err))
 		}
 	}
 

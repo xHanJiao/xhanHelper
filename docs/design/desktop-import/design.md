@@ -288,3 +288,7 @@ form-action 'none'
 - 工具表：`html` 工具说明更新为 v1（允许内联 `<script>`/on*/表单控件，禁 iframe/object/外链资源；`form` 解包、`input[type=file]` 移除；v0 老页 patch 仍按旧规则拒片段）。
 - 运维/客户端验收：新增 `server/nginx-content.conf`；helper nginx 模板访问日志脱敏；iOS App 端 JS 默认保持关闭，需完成 iOS DEBUG 探针设施且三端探针全绿后才可开启 `artifact.allow_scripts`（当前 S0 探针与 iOS 探针设施未验）。
 - 已知未验/残余：Web/分享 D13 残余（iframe 自导航/自身内容外发）；WK scheme 响应头 CSP 是否被 WebKit 执行未实测（以 meta CSP + 导航守卫为准）；iOS 真机/模拟器探针与原生 UI 导入交互需用户 Xcode 构建验证。
+
+## 后续变更
+
+- 2026-12-25（`docs/design/server-logging/design.md`）：Go `RequestLogger` 对 `/s/<token>`、`/s/messages/<token>` 路径打码并清空 query（除既有 `/a`、`/s` 清 query、`/api/share/*` token 段打码外），`/api/admin/users` 请求体记 `<redacted:auth>`；`server/nginx-helper.conf.example` map 补 `/s/...` 规则（线上 `nginx-helper.conf` 手工安装/reload）；服务端日志全量迁移到 `uber-go/zap`（`LOG_LEVEL` 控级，无色 ConsoleEncoder，保留 `[模块]` 前缀），历史日志/凭据轮换仍按原口径由用户决定。

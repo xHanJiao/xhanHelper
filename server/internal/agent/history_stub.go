@@ -2,9 +2,10 @@ package agent
 
 import (
 	"encoding/json"
-	"log"
 	"unicode/utf8"
 
+	"go.uber.org/zap"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/tool"
 )
 
@@ -46,7 +47,7 @@ func htmlOmittedStub(content string) (string, bool) {
 	b, err := json.Marshal(stub)
 	if err != nil {
 		// 退回原文（不是退回截断）：stub 生成失败不该把整条消息变成残片
-		log.Printf("[agent] marshal html stub failed: %v", err)
+		logging.L().Error("[agent] marshal html stub failed", zap.Error(err))
 		return content, true
 	}
 	return string(b), true
@@ -66,7 +67,7 @@ func omittedStub(content, toolName string) string {
 	stub["hint"] = hint
 	b, err := json.Marshal(stub)
 	if err != nil {
-		log.Printf("[agent] marshal omitted stub failed: %v", err)
+		logging.L().Error("[agent] marshal omitted stub failed", zap.Error(err))
 		return content
 	}
 	return string(b)

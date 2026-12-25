@@ -2,8 +2,9 @@ package agent
 
 import (
 	"encoding/json"
-	"log"
 
+	"go.uber.org/zap"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/tool"
 )
 
@@ -48,7 +49,7 @@ func wrapUntrustedToolResult(tc tool.ToolCall, res *tool.Result, resJSON []byte)
 		Content:   resJSON,
 	})
 	if err != nil {
-		log.Printf("[provenance] wrap untrusted tool result failed: %v", err)
+		logging.L().Error("[provenance] wrap untrusted tool result failed", zap.Error(err))
 		return resJSON
 	}
 	return wrapped

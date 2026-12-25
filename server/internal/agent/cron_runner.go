@@ -3,14 +3,16 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"log"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
+	"fmt"
+	"go.uber.org/zap"
 	"xhan-helper/internal/config"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 )
@@ -244,7 +246,7 @@ func (cr *CronRunner) enqueueConversationIdleTask(userID, convID string) {
 	pending, err := cr.delayedTaskRepo.FindPendingByUserAndType(context.Background(), userID, model.DelayedTaskTypeConversationIdle)
 	if err != nil {
 		// 查重是优化——出错时不 return，直接走 insert 分支；cron 侧 seen map 兜底去重。
-		log.Printf("[cron] FindPendingByUserAndType conversation_idle error: %v, fallback to insert", err)
+		logging.L().Warn("[cron] FindPendingByUserAndType conversation_idle , fallback to insert", zap.Error(err))
 	} else {
 		for _, t := range pending {
 			meta, perr := t.ParseMeta()
@@ -263,15 +265,14 @@ func (cr *CronRunner) debounceConversationIdleTask(t *model.DelayedTask, convID 
 	newTime := time.Now().In(config.BJ).Add(d)
 	newMeta, err := json.Marshal(model.DelayedTaskMeta{ConvID: convID})
 	if err != nil {
-		log.Printf("[cron] debounceConversationIdleTask marshal error: %v", err)
+		logging.L().Error("[cron] debounceConversationIdleTask marshal", zap.Error(err))
 		return
 	}
 	if err := cr.delayedTaskRepo.UpdateProcessAtAndMeta(context.Background(), t.ID, newTime, string(newMeta)); err != nil {
-		log.Printf("[cron] debounceConversationIdleTask error: %v", err)
+		logging.L().Error("[cron] debounceConversationIdleTask", zap.Error(err))
 		return
 	}
-	log.Printf("[cron] conversation_idle task debounced: id=%s new_process_at=%s conv=%s",
-		shortID(t.ID), newTime.In(config.BJ).Format("15:04:05"), shortID(convID))
+	logging.S().Infof("[cron] conversation_idle task debounced: id=%s new_process_at=%s conv=%s", shortID(t.ID), newTime.In(config.BJ).Format("15:04:05"), shortID(convID))
 }
 
 // createConversationIdleTask 新建一条 conversation_idle 延迟任务。
@@ -286,20 +287,19 @@ func (cr *CronRunner) createConversationIdleTask(userID, convID string) {
 		ProcessAt: processAt,
 	}
 	if err := job.SetMeta(model.DelayedTaskMeta{ConvID: convID}); err != nil {
-		log.Printf("[cron] createConversationIdleTask SetMeta error: %v", err)
+		logging.L().Error("[cron] createConversationIdleTask SetMeta", zap.Error(err))
 		return
 	}
 	if err := cr.delayedTaskRepo.Create(context.Background(), job); err != nil {
-		log.Printf("[cron] createConversationIdleTask error: %v", err)
+		logging.L().Error("[cron] createConversationIdleTask", zap.Error(err))
 		return
 	}
-	log.Printf("[cron] conversation_idle task created: id=%s conv=%s process_at=%s",
-		shortID(job.ID), shortID(convID), job.ProcessAt.In(config.BJ).Format("15:04:05"))
+	logging.S().Infof("[cron] conversation_idle task created: id=%s conv=%s process_at=%s", shortID(job.ID), shortID(convID), job.ProcessAt.In(config.BJ).Format("15:04:05"))
 }
 
 // Start 启动调度循环（阻塞，用 goroutine 调用）
 func (cr *CronRunner) Start(ctx context.Context) {
-	log.Printf("[cron] started")
+	logging.S().Infof("[cron] started")
 
 	sessionEndTicker := time.NewTicker(30 * time.Second)
 	defer sessionEndTicker.Stop()
@@ -368,7 +368,7 @@ func (cr *CronRunner) Start(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
-			log.Printf("[cron] stopped")
+			logging.S().Infof("[cron] stopped")
 			return
 
 		case <-sessionEndTicker.C:
@@ -388,7 +388,7 @@ func (cr *CronRunner) Start(ctx context.Context) {
 			}()
 
 		case <-archiveChan:
-			log.Printf("[cron] archive trigger")
+			logging.S().Infof("[cron] archive trigger")
 			cr.archiveStale(ctx)
 			cr.setArchiveNext(time.Now().Add(cr.archiveInterval))
 
@@ -410,12 +410,12 @@ func (cr *CronRunner) Start(ctx context.Context) {
 			cr.setImageCleanupNext(time.Now().Add(cr.imageCleanupEvery))
 
 		case <-evictChan:
-			log.Printf("[cron] vector evict trigger")
+			logging.S().Infof("[cron] vector evict trigger")
 			cr.evictStaleVectors(ctx)
 			cr.setEvictNext(time.Now().Add(cr.evictInterval))
 
 		case <-docChan:
-			log.Printf("[cron] document trash cleanup trigger")
+			logging.S().Infof("[cron] document trash cleanup trigger")
 			cr.cleanupDeletedDocuments(ctx)
 			cr.setDocCleanupNext(time.Now().Add(documentCleanupEvery))
 
@@ -454,18 +454,17 @@ func (cr *CronRunner) cleanupImages(ctx context.Context) {
 	if cr.imageRefRepo != nil {
 		st, err := cr.imageRefRepo.Prune(ctx)
 		if err != nil {
-			log.Printf("[cron] cleanupImages prune refs error: %v", err)
+			logging.L().Error("[cron] cleanupImages prune refs", zap.Error(err))
 		} else if st.MissingImages > 0 || st.MissingOwners > 0 {
-			log.Printf("[cron] cleanupImages pruned refs: missing_images=%d missing_owners=%d", st.MissingImages, st.MissingOwners)
+			logging.S().Infof("[cron] cleanupImages pruned refs: missing_images=%d missing_owners=%d", st.MissingImages, st.MissingOwners)
 		}
 	}
 	stats, err := cr.imageStore.Cleanup(ctx, cr.imageTTLDays, cr.imageOrphanDays)
 	if err != nil {
-		log.Printf("[cron] cleanupImages error: %v", err)
+		logging.L().Error("[cron] cleanupImages", zap.Error(err))
 	}
 	if stats.Referenced > 0 || stats.Orphans > 0 || stats.Missing > 0 {
-		log.Printf("[cron] cleanupImages: removed %d referenced (ttl=%dd) + %d orphan (ttl=%dd) + %d broken (file missing)",
-			stats.Referenced, cr.imageTTLDays, stats.Orphans, cr.imageOrphanDays, stats.Missing)
+		logging.S().Infof("[cron] cleanupImages: removed %d referenced (ttl=%dd) + %d orphan (ttl=%dd) + %d broken (file missing)", stats.Referenced, cr.imageTTLDays, stats.Orphans, cr.imageOrphanDays, stats.Missing)
 	}
 }
 
@@ -481,11 +480,11 @@ func (cr *CronRunner) archiveStale(ctx context.Context) {
 	cutoff := time.Now().AddDate(0, 0, -cr.archiveAfterDays)
 	n, err := cr.convRepo.ArchiveStale(ctx, cutoff)
 	if err != nil {
-		log.Printf("[cron] archiveStale error: %v", err)
+		logging.L().Error("[cron] archiveStale", zap.Error(err))
 		return
 	}
 	if n > 0 {
-		log.Printf("[cron] archiveStale: archived=%d (after_days=%d)", n, cr.archiveAfterDays)
+		logging.S().Infof("[cron] archiveStale: archived=%d (after_days=%d)", n, cr.archiveAfterDays)
 	}
 }
 
@@ -498,11 +497,11 @@ func (cr *CronRunner) cleanupDeletedDocuments(ctx context.Context) {
 	cutoff := time.Now().AddDate(0, 0, -documentTrashRetentionDays)
 	n, err := cr.docRepo.PurgeExpired(ctx, cutoff)
 	if err != nil {
-		log.Printf("[cron] cleanupDeletedDocuments error: %v", err)
+		logging.L().Error("[cron] cleanupDeletedDocuments", zap.Error(err))
 		return
 	}
 	if n > 0 {
-		log.Printf("[cron] cleanupDeletedDocuments: purged=%d (retention_days=%d)", n, documentTrashRetentionDays)
+		logging.S().Infof("[cron] cleanupDeletedDocuments: purged=%d (retention_days=%d)", n, documentTrashRetentionDays)
 	}
 }
 
@@ -530,7 +529,7 @@ func (cr *CronRunner) evictType(ctx context.Context, entityType, keyPrefix strin
 	cutoff := time.Now().AddDate(0, 0, -retentionDays)
 	ids, err := cr.embeddingRepo.ListEntityIDsByTypeBefore(ctx, entityType, cutoff)
 	if err != nil {
-		log.Printf("[cron] evict vectors list %s error: %v", entityType, err)
+		logging.L().Error(fmt.Sprintf("[cron] evict vectors list %s", entityType), zap.Error(err))
 		return 0
 	}
 	if len(ids) > 0 {
@@ -543,10 +542,10 @@ func (cr *CronRunner) evictType(ctx context.Context, entityType, keyPrefix strin
 	// 内存与 DB 同窗滚动：DB 行删除失败只降级记日志，下次节拍按同一 cutoff 重试（幂等）。
 	deleted, err := cr.embeddingRepo.DeleteByTypeBefore(ctx, entityType, cutoff)
 	if err != nil {
-		log.Printf("[cron] evict vectors: %s delete db rows error: %v", entityType, err)
+		logging.L().Error(fmt.Sprintf("[cron] evict vectors: %s delete db rows", entityType), zap.Error(err))
 		return 0
 	}
-	log.Printf("[cron] evict vectors: %s removed %d from memory, deleted %d db rows (retention_days=%d)", entityType, len(ids), deleted, retentionDays)
+	logging.S().Infof("[cron] evict vectors: %s removed %d from memory, deleted %d db rows (retention_days=%d)", entityType, len(ids), deleted, retentionDays)
 	return deleted
 }
 
@@ -558,11 +557,11 @@ func (cr *CronRunner) vacuumIfNeeded(reason string) {
 	}
 	done, err := service.VacuumIfFreeBytesAbove(cr.db, cr.vacuumThreshold)
 	if err != nil {
-		log.Printf("[cron] vacuum (%s) error: %v", reason, err)
+		logging.L().Error(fmt.Sprintf("[cron] vacuum (%s)", reason), zap.Error(err))
 		return
 	}
 	if done {
-		log.Printf("[cron] vacuum (%s) done: reclaimed free pages above %d MB", reason, cr.vacuumThreshold/(1<<20))
+		logging.S().Infof("[cron] vacuum (%s) done: reclaimed free pages above %d MB", reason, cr.vacuumThreshold/(1<<20))
 	}
 }
 
@@ -576,57 +575,57 @@ func (cr *CronRunner) processConversationIdleTasks(ctx context.Context) {
 	}
 	tasks, err := cr.delayedTaskRepo.ListDue(ctx, model.DelayedTaskTypeConversationIdle, 20)
 	if err != nil {
-		log.Printf("[cron] ListDue conversation_idle error: %v", err)
+		logging.L().Error("[cron] ListDue conversation_idle", zap.Error(err))
 		return
 	}
 	seen := map[string]bool{}
 	for _, t := range tasks {
 		meta, err := t.ParseMeta()
 		if err != nil || meta.ConvID == "" {
-			log.Printf("[cron] bad conversation_idle task meta for %s, marking done", shortID(t.ID))
+			logging.S().Infof("[cron] bad conversation_idle task meta for %s, marking done", shortID(t.ID))
 			if merr := cr.delayedTaskRepo.MarkDone(ctx, t.ID); merr != nil {
-				log.Printf("[cron] MarkDone conversation_idle error: %v", merr)
+				logging.L().Error("[cron] MarkDone conversation_idle", zap.Error(merr))
 			}
 			continue
 		}
 		key := t.UserID + "|" + meta.ConvID
 		if seen[key] {
-			log.Printf("[cron] conversation_idle duplicate skipped: user=%s conv=%s task=%s", shortID(t.UserID), shortID(meta.ConvID), shortID(t.ID))
+			logging.S().Warnf("[cron] conversation_idle duplicate skipped: user=%s conv=%s task=%s", shortID(t.UserID), shortID(meta.ConvID), shortID(t.ID))
 			if merr := cr.delayedTaskRepo.MarkDone(ctx, t.ID); merr != nil {
-				log.Printf("[cron] MarkDone conversation_idle error: %v", merr)
+				logging.L().Error("[cron] MarkDone conversation_idle", zap.Error(merr))
 			}
 			continue
 		}
 		seen[key] = true
-		log.Printf("[cron] conversation_idle task: user=%s conv=%s", shortID(t.UserID), shortID(meta.ConvID))
+		logging.S().Infof("[cron] conversation_idle task: user=%s conv=%s", shortID(t.UserID), shortID(meta.ConvID))
 
 		if err := cr.idleProcessor.ProcessConversationIdle(ctx, meta.ConvID, t.UserID); err != nil {
-			log.Printf("[cron] conversation_idle process error: conv=%s err=%v", shortID(meta.ConvID), err)
+			logging.L().Error(fmt.Sprintf("[cron] conversation_idle process conv=%s", shortID(meta.ConvID)), zap.Error(err))
 			if t.RetryCount < 3 {
 				affected, rerr := cr.delayedTaskRepo.ScheduleRetryIfUnchanged(ctx, t.ID, t.RetryCount, t.ProcessAt, 2*time.Minute)
 				if rerr != nil {
-					log.Printf("[cron] ScheduleRetry task %s error: %v", shortID(t.ID), rerr)
+					logging.L().Warn(fmt.Sprintf("[cron] ScheduleRetry task %s", shortID(t.ID)), zap.Error(rerr))
 				} else if affected == 0 {
-					log.Printf("[cron] conversation_idle task %s debounced while processing, skipping retry", shortID(t.ID))
+					logging.S().Warnf("[cron] conversation_idle task %s debounced while processing, skipping retry", shortID(t.ID))
 				}
 				continue
 			}
 			affected, ferr := cr.delayedTaskRepo.MarkFailedIfUnchanged(ctx, t.ID, t.RetryCount, t.ProcessAt)
 			if ferr != nil {
-				log.Printf("[cron] MarkFailed task %s error: %v", shortID(t.ID), ferr)
+				logging.L().Error(fmt.Sprintf("[cron] MarkFailed task %s", shortID(t.ID)), zap.Error(ferr))
 				continue
 			}
 			if affected == 0 {
-				log.Printf("[cron] conversation_idle task %s debounced while processing, skipping MarkFailed", shortID(t.ID))
+				logging.S().Warnf("[cron] conversation_idle task %s debounced while processing, skipping MarkFailed", shortID(t.ID))
 				continue
 			}
 			if cr.ephemeralPurger != nil {
 				ephemeral, ierr := cr.ephemeralPurger.IsEphemeral(ctx, meta.ConvID)
 				if ierr != nil {
-					log.Printf("[cron] conversation_idle failed-final check ephemeral error: conv=%s err=%v", shortID(meta.ConvID), ierr)
+					logging.L().Error(fmt.Sprintf("[cron] conversation_idle failed-final check ephemeral conv=%s", shortID(meta.ConvID)), zap.Error(ierr))
 				} else if ephemeral {
 					if serr := cr.ephemeralPurger.SchedulePurge(ctx, t.UserID, meta.ConvID); serr != nil {
-						log.Printf("[cron] conversation_idle failed-final schedule purge error: conv=%s err=%v", shortID(meta.ConvID), serr)
+						logging.L().Error(fmt.Sprintf("[cron] conversation_idle failed-final schedule purge conv=%s", shortID(meta.ConvID)), zap.Error(serr))
 					}
 				}
 			}
@@ -635,9 +634,9 @@ func (cr *CronRunner) processConversationIdleTasks(ctx context.Context) {
 
 		affected, merr := cr.delayedTaskRepo.MarkDoneIfUnchanged(ctx, t.ID, t.ProcessAt)
 		if merr != nil {
-			log.Printf("[cron] MarkDoneIfUnchanged conversation_idle error: %v", merr)
+			logging.L().Error("[cron] MarkDoneIfUnchanged conversation_idle", zap.Error(merr))
 		} else if affected == 0 {
-			log.Printf("[cron] conversation_idle task %s debounced while processing, skipping MarkDone", shortID(t.ID))
+			logging.S().Warnf("[cron] conversation_idle task %s debounced while processing, skipping MarkDone", shortID(t.ID))
 		}
 	}
 }
@@ -650,24 +649,24 @@ func (cr *CronRunner) processPurgeTasks(ctx context.Context) {
 	}
 	tasks, err := cr.delayedTaskRepo.ListDue(ctx, TaskTypeEphemeralPurge, 20)
 	if err != nil {
-		log.Printf("[cron] ListDue ephemeral_purge error: %v", err)
+		logging.L().Error("[cron] ListDue ephemeral_purge", zap.Error(err))
 		return
 	}
 	seen := map[string]bool{}
 	for _, t := range tasks {
 		meta, err := t.ParseMeta()
 		if err != nil || meta.ConvID == "" {
-			log.Printf("[cron] bad ephemeral_purge task meta for %s, marking done", t.ID[:8])
+			logging.S().Infof("[cron] bad ephemeral_purge task meta for %s, marking done", t.ID[:8])
 			if err := cr.delayedTaskRepo.MarkDone(ctx, t.ID); err != nil {
-				log.Printf("[cron] MarkDone ephemeral_purge error: %v", err)
+				logging.L().Error("[cron] MarkDone ephemeral_purge", zap.Error(err))
 			}
 			continue
 		}
 		key := t.UserID + "|" + meta.ConvID
 		if seen[key] {
-			log.Printf("[cron] ephemeral_purge duplicate skipped: conv=%s task=%s", meta.ConvID[:8], t.ID[:8])
+			logging.S().Warnf("[cron] ephemeral_purge duplicate skipped: conv=%s task=%s", meta.ConvID[:8], t.ID[:8])
 			if err := cr.delayedTaskRepo.MarkDone(ctx, t.ID); err != nil {
-				log.Printf("[cron] MarkDone ephemeral_purge error: %v", err)
+				logging.L().Error("[cron] MarkDone ephemeral_purge", zap.Error(err))
 			}
 			continue
 		}
@@ -677,18 +676,18 @@ func (cr *CronRunner) processPurgeTasks(ctx context.Context) {
 		err = cr.ephemeralPurger.RunPurge(pctx, meta.ConvID)
 		cancel()
 		if err != nil {
-			log.Printf("[cron] ephemeral_purge error: conv=%s err=%v", meta.ConvID[:8], err)
+			logging.L().Error(fmt.Sprintf("[cron] ephemeral_purge conv=%s", meta.ConvID[:8]), zap.Error(err))
 			if t.RetryCount < 3 {
 				if err := cr.delayedTaskRepo.ScheduleRetry(ctx, t.ID, t.RetryCount, 2*time.Minute); err != nil {
-					log.Printf("[cron] ScheduleRetry task %s error: %v", t.ID[:8], err)
+					logging.L().Warn(fmt.Sprintf("[cron] ScheduleRetry task %s", t.ID[:8]), zap.Error(err))
 				}
 			} else if err := cr.delayedTaskRepo.MarkFailed(ctx, t.ID, t.RetryCount); err != nil {
-				log.Printf("[cron] MarkFailed task %s error: %v", t.ID[:8], err)
+				logging.L().Error(fmt.Sprintf("[cron] MarkFailed task %s", t.ID[:8]), zap.Error(err))
 			}
 			continue
 		}
 		if err := cr.delayedTaskRepo.MarkDone(ctx, t.ID); err != nil {
-			log.Printf("[cron] MarkDone ephemeral_purge error: %v", err)
+			logging.L().Error("[cron] MarkDone ephemeral_purge", zap.Error(err))
 		}
 	}
 }

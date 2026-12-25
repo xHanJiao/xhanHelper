@@ -3,12 +3,13 @@ package service
 import (
 	"context"
 	"errors"
-	"log"
 	"time"
 
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 )
 
@@ -91,6 +92,6 @@ func (r *DocumentShareRepo) GetByDocumentID(ctx context.Context, docID, userID s
 // IncrementVisitCount 递增分享链接的访问次数
 func (r *DocumentShareRepo) IncrementVisitCount(ctx context.Context, token string) {
 	if err := r.db.WithContext(ctx).Model(&model.DocumentShare{}).Where("token = ?", token).UpdateColumn("visit_count", gorm.Expr("visit_count + 1")).Error; err != nil {
-		log.Printf("[share] increment visit count failed: token=%s err=%v", token, err)
+		logging.L().Warn("[share] increment visit count failed", zap.Error(err))
 	}
 }

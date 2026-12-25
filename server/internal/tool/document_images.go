@@ -2,9 +2,11 @@ package tool
 
 import (
 	"context"
-	"log"
 	"regexp"
 
+	"fmt"
+	"go.uber.org/zap"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 )
 
@@ -42,12 +44,12 @@ func (t *DocumentTool) syncDocumentImages(ctx context.Context, userID, docID, co
 	if t.imageRepo != nil && len(ids) > 0 {
 		owned, err := t.imageRepo.PromoteToDoc(ctx, ids, userID)
 		if err != nil {
-			log.Printf("[document] promote images failed: user=%s count=%d err=%v", userID, len(ids), err)
+			logging.L().Error(fmt.Sprintf("[document] promote images failed: user=%s count=%d", userID, len(ids)), zap.Error(err))
 			return
 		}
 		ids = owned
 	}
 	if err := t.refs.Sync(ctx, model.ImageOwnerDocument, docID, ids); err != nil {
-		log.Printf("[document] sync image refs failed: doc=%s err=%v", docID, err)
+		logging.L().Error(fmt.Sprintf("[document] sync image refs failed: doc=%s", docID), zap.Error(err))
 	}
 }

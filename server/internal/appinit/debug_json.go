@@ -2,12 +2,14 @@ package appinit
 
 import (
 	"context"
-	"log"
 	"time"
 
+	"fmt"
+	"go.uber.org/zap"
 	"xhan-helper/internal/agent"
 	"xhan-helper/internal/async"
 	"xhan-helper/internal/config"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/monitor"
 	"xhan-helper/internal/service"
 )
@@ -55,7 +57,7 @@ func NewDebugJSON(cfg *config.Config, msgRepo *service.MessageRepo) (agent.Debug
 			updates = append(updates, service.DebugJSONUpdate{MessageID: j.Key, RequestJSON: j.Payload})
 		}
 		if err := msgRepo.BatchUpdateDebugJSON(ctx, updates); err != nil {
-			log.Printf("[debug_json] flush batch error (%d msgs): %v", len(batch), err)
+			logging.L().Error(fmt.Sprintf("[debug_json] flush batch error (%d msgs)", len(batch)), zap.Error(err))
 			return err
 		}
 		return nil
@@ -81,7 +83,7 @@ func NewDebugJSON(cfg *config.Config, msgRepo *service.MessageRepo) (agent.Debug
 				for {
 					n, err := msgRepo.ClearDebugJSONRange(ctx, after, cutoff, d.CleanupBatchRows)
 					if err != nil {
-						log.Printf("[debug_json] retention cleanup error: %v", err)
+						logging.L().Error("[debug_json] retention cleanup", zap.Error(err))
 						return
 					}
 					cleared += n
@@ -89,8 +91,7 @@ func NewDebugJSON(cfg *config.Config, msgRepo *service.MessageRepo) (agent.Debug
 						if ctx.Err() == nil {
 							lastCutoff = cutoff
 						}
-						log.Printf("[debug_json] retention cleanup done: cleared %d rows older than %d days (window %s)",
-							cleared, d.RetentionDays, retentionWindowLabel(after, cutoff))
+						logging.S().Infof("[debug_json] retention cleanup done: cleared %d rows older than %d days (window %s)", cleared, d.RetentionDays, retentionWindowLabel(after, cutoff))
 						return
 					}
 					select {
@@ -103,7 +104,7 @@ func NewDebugJSON(cfg *config.Config, msgRepo *service.MessageRepo) (agent.Debug
 			go async.NewIntervalRunner("debug_json_retention",
 				time.Duration(d.CleanupIntervalHours)*time.Hour, cleanup).Start(bgCtx)
 		} else {
-			log.Printf("[debug_json] background tasks disabled, retention cleanup skipped")
+			logging.S().Warnf("[debug_json] background tasks disabled, retention cleanup skipped")
 		}
 	}
 	return &debugJSONQueueSink{q: queue}, start
@@ -116,11 +117,11 @@ func NewDebugJSON(cfg *config.Config, msgRepo *service.MessageRepo) (agent.Debug
 func InitExtraTraceCleanup(cfg *config.Config, msgRepo *service.MessageRepo, bgCtx context.Context) {
 	days := cfg.LLM.DebugJSON.ExtraTraceRetentionDays
 	if days <= 0 {
-		log.Printf("[extra_retention] disabled (extra_trace_retention_days=%d)", days)
+		logging.S().Warnf("[extra_retention] disabled (extra_trace_retention_days=%d)", days)
 		return
 	}
 	if cfg.Server.BackgroundTasksDisabled() {
-		log.Printf("[extra_retention] background tasks disabled, cleanup skipped")
+		logging.S().Warnf("[extra_retention] background tasks disabled, cleanup skipped")
 		return
 	}
 	batch := cfg.LLM.DebugJSON.CleanupBatchRows
@@ -138,7 +139,7 @@ func InitExtraTraceCleanup(cfg *config.Config, msgRepo *service.MessageRepo, bgC
 		for {
 			n, err := msgRepo.ClearExtraDebugRange(ctx, after, cutoff, batch)
 			if err != nil {
-				log.Printf("[extra_retention] cleanup error: %v", err)
+				logging.L().Error("[extra_retention] cleanup", zap.Error(err))
 				return
 			}
 			cleared += n
@@ -146,8 +147,7 @@ func InitExtraTraceCleanup(cfg *config.Config, msgRepo *service.MessageRepo, bgC
 				if ctx.Err() == nil {
 					lastCutoff = cutoff
 				}
-				log.Printf("[extra_retention] cleanup done: cleared %d rows older than %d days (window %s)",
-					cleared, days, retentionWindowLabel(after, cutoff))
+				logging.S().Infof("[extra_retention] cleanup done: cleared %d rows older than %d days (window %s)", cleared, days, retentionWindowLabel(after, cutoff))
 				return
 			}
 			select {

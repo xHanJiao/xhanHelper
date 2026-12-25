@@ -1,10 +1,8 @@
 package controller
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -14,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	"xhan-helper/internal/logging/logtest"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 )
@@ -151,10 +150,7 @@ func TestMessageCosts_QueryFailures500Once(t *testing.T) {
 			if err := db.Migrator().DropTable(tc.drop); err != nil {
 				t.Fatal(err)
 			}
-			var buf bytes.Buffer
-			old := log.Writer()
-			log.SetOutput(&buf)
-			defer log.SetOutput(old)
+			buf := logtest.Capture(t)
 			c, w := newCtrlContext(http.MethodGet, "/api/conversations/c1/message-costs?ids=u1", "", gin.Params{{Key: "id", Value: "c1"}})
 			h(c)
 			if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "查询消息消耗失败") {

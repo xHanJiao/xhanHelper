@@ -3,10 +3,11 @@ package pipeline
 import (
 	"context"
 	"fmt"
-	"log"
 	"strings"
 	"time"
 
+	"go.uber.org/zap"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/monitor"
 )
 
@@ -74,10 +75,10 @@ func (p *Pipeline) Run(ctx context.Context) (context.Context, error) {
 
 	for _, s := range p.steps {
 		stepStart := time.Now()
-		log.Printf("[pipeline] Step %q START", s.Name())
+		logging.S().Infof("[pipeline] Step %q START", s.Name())
 
 		if !s.ShouldRun(ctx) {
-			log.Printf("[pipeline] Step %q SKIP (%dms)", s.Name(), time.Since(stepStart).Milliseconds())
+			logging.S().Warnf("[pipeline] Step %q SKIP (%dms)", s.Name(), time.Since(stepStart).Milliseconds())
 			stepNames = append(stepNames, s.Name()+"(skip)")
 			continue
 		}
@@ -86,16 +87,16 @@ func (p *Pipeline) Run(ctx context.Context) (context.Context, error) {
 		ctx, err = s.Run(ctx)
 		elapsed := time.Since(stepStart).Milliseconds()
 		if err != nil {
-			log.Printf("[pipeline] Step %q ERROR (%dms): %v", s.Name(), elapsed, err)
+			logging.L().Error(fmt.Sprintf("[pipeline] Step %q ERROR (%dms)", s.Name(), elapsed), zap.Error(err))
 			return ctx, fmt.Errorf("step %q: %w", s.Name(), err)
 		}
 
-		log.Printf("[pipeline] Step %q DONE (%dms)", s.Name(), elapsed)
+		logging.S().Infof("[pipeline] Step %q DONE (%dms)", s.Name(), elapsed)
 		monitor.RecordPipelineStep(s.Name(), elapsed)
 		stepNames = append(stepNames, s.Name())
 	}
 
-	log.Printf("[pipeline] 链路: %s (%dms)", strings.Join(stepNames, " → "), time.Since(startAll).Milliseconds())
+	logging.S().Infof("[pipeline] 链路: %s (%dms)", strings.Join(stepNames, " → "), time.Since(startAll).Milliseconds())
 	return ctx, nil
 }
 

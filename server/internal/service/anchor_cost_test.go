@@ -1,14 +1,13 @@
 package service
 
 import (
-	"bytes"
 	"context"
-	"log"
 	"strings"
 	"testing"
 	"time"
 
 	"xhan-helper/internal/config"
+	"xhan-helper/internal/logging/logtest"
 	"xhan-helper/internal/model"
 )
 
@@ -163,10 +162,7 @@ func TestAnchorCost_AllUnpricedAndMetaDegrade(t *testing.T) {
 	}
 	prices := []model.LlmModelPrice{{Model: "flash", EffectiveDate: "2026-08-01", PeakSegments: "", PriceHit: 1, PriceHitOff: 1}}
 
-	var buf bytes.Buffer
-	old := log.Writer()
-	log.SetOutput(&buf)
-	defer log.SetOutput(old)
+	buf := logtest.Capture(t)
 
 	res, err = repo.AnchorCost(context.Background(), "m-badmeta", prices)
 	if err != nil {

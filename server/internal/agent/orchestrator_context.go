@@ -2,14 +2,16 @@ package agent
 
 import (
 	"context"
-	"log"
 	"time"
 	"unicode/utf8"
 
+	"fmt"
+	"go.uber.org/zap"
 	"xhan-helper/internal/agent/ctxflow"
 	"xhan-helper/internal/agent/ctxresource"
 	"xhan-helper/internal/agent/retrieval"
 	"xhan-helper/internal/idgen"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/monitor"
 )
@@ -64,12 +66,12 @@ func (o *Orchestrator) eventZonePackets(
 		}
 	}
 	if o.eventLister == nil {
-		log.Printf("[orch] event lister not configured, event zone skipped")
+		logging.S().Warnf("[orch] event lister not configured, event zone skipped")
 		return nil
 	}
 	pkts, err := o.eventLister.ListForInjection(ctx, req.UserID, req.RawUserMessage, req.PinnedEventIDs)
 	if err != nil {
-		log.Printf("[orch] event list fallback error: %v", err)
+		logging.L().Warn("[orch] event list fallback", zap.Error(err))
 		return nil
 	}
 	return pkts
@@ -80,7 +82,7 @@ func (o *Orchestrator) tryEmbedContent(ctx context.Context, userMsgContent strin
 	vec, err := o.embedder.Embed(ctx, userMsgContent)
 	monitor.RecordEmbedding(time.Since(embStart).Milliseconds())
 	if err != nil {
-		log.Printf("[vector] embed user msg error: %v", err)
+		logging.L().Error("[vector] embed user msg", zap.Error(err))
 	} else {
 		return vec
 	}
@@ -131,7 +133,7 @@ func applyResourceInject(userMsg *model.Message, inj *ctxresource.Inject, convID
 		return nil, ""
 	}
 	if err := ctxresource.ValidateInject(inj); err != nil {
-		log.Printf("[orch] resource_inject invalid, skip conv=%s: %v", convID, err)
+		logging.L().Warn(fmt.Sprintf("[orch] resource_inject invalid, skip conv=%s", convID), zap.Error(err))
 		return nil, ""
 	}
 	injXML := ctxresource.RenderInject(inj)
@@ -139,7 +141,7 @@ func applyResourceInject(userMsg *model.Message, inj *ctxresource.Inject, convID
 		return nil, ""
 	}
 	SetResourceInject(userMsg, inj)
-	log.Printf("[orch] resource_inject: conv=%s entries=%d runes=%d bytes=%d", convID, len(inj.Entries), utf8.RuneCountInString(injXML), len(injXML))
+	logging.S().Infof("[orch] resource_inject: conv=%s entries=%d runes=%d bytes=%d", convID, len(inj.Entries), utf8.RuneCountInString(injXML), len(injXML))
 	return inj, injXML
 }
 
@@ -167,7 +169,7 @@ func (o *Orchestrator) recordInjectedMemories(
 	}
 	go func() {
 		if err := o.memRepo.BatchUpdateConfirm(context.Background(), ids); err != nil {
-			log.Printf("[orch] record injected memories error: %v", err)
+			logging.L().Error("[orch] record injected memories", zap.Error(err))
 		}
 	}()
 }

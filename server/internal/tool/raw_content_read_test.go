@@ -4,11 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
+	"xhan-helper/internal/logging/logtest"
 	"xhan-helper/internal/model"
 )
 
@@ -191,10 +191,7 @@ func TestRawContentTool_RepoErrorLoggedAndGenericMessage(t *testing.T) {
 	store := newFakeRawStore()
 	tool, id := mustRawContentTool(t, store, "abc", false)
 	store.failGet = errors.New("connection refused")
-	var buf strings.Builder
-	old := log.Writer()
-	log.SetOutput(&buf)
-	t.Cleanup(func() { log.SetOutput(old) })
+	buf := logtest.Capture(t)
 
 	res := tool.Execute(&ExecuteContext{Ctx: context.Background(), UserID: "u1"}, "read", json.RawMessage(`{"raw_id":"`+id+`"}`))
 	if res.Success || !strings.Contains(res.Error, "读取原文失败") {

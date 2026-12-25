@@ -1,11 +1,10 @@
 package appinit
 
 import (
-	"log"
-
 	"xhan-helper/internal/agent"
 	"xhan-helper/internal/app"
 	"xhan-helper/internal/config"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/tool"
 )
 
@@ -25,9 +24,9 @@ func BuildEventAssembler(
 	reg := tool.NewRegistry()
 	// 默认投影 + raw_content.read：event.get / unified_search 超阈值时返回 raw_id，拼装循环可续读。
 	reg.SetProjector(tool.NewProjector(repos.RawContent, cfg.ToolProjection.DefaultMaxChars))
-	reg.Register(tool.NewLoggingWrapper(unifiedSearch, log.Default()))
-	reg.Register(tool.NewLoggingWrapper(eventTool.ReadOnly(), log.Default()))
-	reg.Register(tool.NewLoggingWrapper(tool.NewRawContentTool(repos.RawContent), log.Default()))
+	reg.Register(tool.NewLoggingWrapper(unifiedSearch, logging.L()))
+	reg.Register(tool.NewLoggingWrapper(eventTool.ReadOnly(), logging.L()))
+	reg.Register(tool.NewLoggingWrapper(tool.NewRawContentTool(repos.RawContent), logging.L()))
 	reg.ValidateNativeFC()
 	reg.ValidateReadOnlyFuncs()
 	reg.ValidateCatalog()

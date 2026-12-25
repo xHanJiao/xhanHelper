@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"path"
 	"strconv"
@@ -13,6 +12,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	"go.uber.org/zap"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 	"xhan-helper/internal/view"
@@ -61,7 +62,7 @@ func (h *ImageHandler) Upload(c *gin.Context) {
 
 	data, err := readUpload(c)
 	if err != nil {
-		log.Printf("[image] upload read error (user=%s): %v", userID, err)
+		logging.L().Error(fmt.Sprintf("[image] upload read error (user=%s)", userID), zap.Error(err))
 		view.JSONError(c, 400, err.Error())
 		return
 	}
@@ -69,11 +70,11 @@ func (h *ImageHandler) Upload(c *gin.Context) {
 	asset, err := h.store.Upload(c.Request.Context(), userID, model.ImageSourceChat, model.ImageVisibilityPrivate, data)
 	if err != nil {
 		if errors.Is(err, service.ErrImageTooLarge) || errors.Is(err, service.ErrImageUnsupported) {
-			log.Printf("[image] upload rejected (user=%s): %v", userID, err)
+			logging.L().Warn(fmt.Sprintf("[image] upload rejected (user=%s)", userID), zap.Error(err))
 			view.JSONError(c, 400, err.Error())
 			return
 		}
-		log.Printf("[image] upload failed (user=%s, %d bytes): %v", userID, len(data), err)
+		logging.L().Error(fmt.Sprintf("[image] upload failed (user=%s, %d bytes)", userID, len(data)), zap.Error(err))
 		view.JSONError(c, 500, "图片保存失败")
 		return
 	}
@@ -96,7 +97,7 @@ func (h *ImageHandler) ServePrivate(c *gin.Context) {
 	if c.Query("thumb") == "1" {
 		data, mime, err := h.store.ThumbBytes(c.Request.Context(), userID, id)
 		if err != nil {
-			log.Printf("[image] thumb %s failed (user=%s): %v", id, userID, err)
+			logging.L().Error(fmt.Sprintf("[image] thumb %s failed (user=%s)", id, userID), zap.Error(err))
 			view.JSONError(c, 404, "图片不存在")
 			return
 		}
@@ -109,7 +110,7 @@ func (h *ImageHandler) ServePrivate(c *gin.Context) {
 	if c.Query("fit") == "1" {
 		data, mime, err := h.store.FitBytes(c.Request.Context(), userID, id)
 		if err != nil {
-			log.Printf("[image] fit %s failed (user=%s): %v", id, userID, err)
+			logging.L().Error(fmt.Sprintf("[image] fit %s failed (user=%s)", id, userID), zap.Error(err))
 			view.JSONError(c, 404, "图片不存在")
 			return
 		}
@@ -149,7 +150,7 @@ func (h *ImageHandler) ServePublic(c *gin.Context) {
 func (h *ImageHandler) serve(c *gin.Context, asset *model.ImageAsset, cacheControl string) {
 	f, err := h.store.Open(asset)
 	if err != nil {
-		log.Printf("[image] open %s failed: %v", asset.ID[:8], err)
+		logging.L().Error(fmt.Sprintf("[image] open %s failed", asset.ID[:8]), zap.Error(err))
 		c.Status(http.StatusNotFound)
 		return
 	}
@@ -177,7 +178,7 @@ func (h *ImageHandler) List(c *gin.Context) {
 
 	items, total, err := h.store.Repo().ListByUser(c.Request.Context(), userID, source, limit, offset)
 	if err != nil {
-		log.Printf("[image] list error (user=%s): %v", userID, err)
+		logging.L().Error(fmt.Sprintf("[image] list error (user=%s)", userID), zap.Error(err))
 		view.JSONError(c, 500, "查询图片列表失败")
 		return
 	}
@@ -214,7 +215,7 @@ func (h *ImageHandler) Delete(c *gin.Context) {
 	// 被灵阅页面/文档引用的图不能直接删：删了页面就是裂图。先删页面/文档（或换图）再回来。
 	has, err := h.refs.HasRef(c.Request.Context(), id)
 	if err != nil {
-		log.Printf("[image] delete ref check %s failed: %v", id, err)
+		logging.L().Error(fmt.Sprintf("[image] delete ref check %s failed", id), zap.Error(err))
 		view.JSONError(c, 500, "检查图片引用失败")
 		return
 	}
@@ -223,7 +224,7 @@ func (h *ImageHandler) Delete(c *gin.Context) {
 		return
 	}
 	if err := h.store.Delete(c.Request.Context(), asset); err != nil {
-		log.Printf("[image] delete %s failed: %v", id, err)
+		logging.L().Error(fmt.Sprintf("[image] delete %s failed", id), zap.Error(err))
 		view.JSONError(c, 500, "删除图片失败")
 		return
 	}

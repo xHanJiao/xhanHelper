@@ -1,7 +1,7 @@
 # 服务端日志统一迁移到 zap（含分享 token 脱敏）
 
 - 日期：2026-12-25
-- 状态：方案已按首轮 review 收敛，待复审
+- 状态：实现完成，待实现评审
 - 分支：`feat/server-logging`（待开）
 - 相关：`server/internal/controller/document_share.go`、`server/internal/service/document_share_repo.go`、`server/internal/middleware/logging.go`、`server/internal/tool/logging.go`、`server/internal/service/db.go`
 
@@ -238,3 +238,35 @@
 | P2 | 「正文只记长度」与 `RequestLogger` 对非认证文本端点记 `body` 矛盾 | §1/§4/风险明确例外：`RequestLogger` 保留既有 body 策略，仅补 `/api/admin/users` 与 `/s/...`；全局正文规则约束本次新增/迁移日志，不扩大旧 body 脱敏范围 |
 | P2 | 正文清理清单不完整（record_loop / record_loop_persist / topic_namer / reminder / mini_react 等） | §3 扩充为具体文件清单与字段替换规则；静态守卫扫描禁止已知正文变量/格式入日志，并给清单路径加 sentinel 断言 |
 | P3 | `LoggingWrapper` 对大 args 做 `json.Unmarshal` 复制载荷 | §4 限定仅 `len(args) <= 4096` 时解析顶层字段名；超限不解析/不复制，只记 `args_bytes` + `args_parse_skipped=true`，补大 payload 测试 |
+
+## 实现记录（2026-12-25）
+
+- 依赖：`go.uber.org/zap v1.27.0`（`go.mod` 直接依赖，`go mod tidy` 已收口）。
+- 新增：
+  - `server/internal/logging/{logging.go,gorm.go,logging_test.go,gorm_test.go,log_guard_test.go}`：`L()/S()` 默认 logger + 原子 `Replace`、`Init()` 校验 `LOG_LEVEL`、无色 ConsoleEncoder（ISO8601 + ShortCaller + AddStacktrace(Error)）、`GormLogger(logger, slowThreshold)`（`ParamsFilter` 只留 `?`，跳过 `ErrRecordNotFound`，`LogMode` 返回副本）、静态守卫测试（AST 扫 `internal`+`cmd` 全 `.go` 禁 `"log"` import/`log.*`，并禁凭据/正文模式与敏感字段直传）。
+  - `server/internal/logging/logtest/{logtest.go,logtest_test.go}`：并发安全 `Buffer`、`Capture(t)`、`New(t,...)`、`NewWithBuffer`。
+- 迁移与修复：
+  - `internal`/`cmd` 全部 `.go`（含测试）已移除标准库 `log` import 与 `log.*` 调用；`cmd/xhan-helper`、`cmd/profile-rebuild`、`cmd/entity-gc` 入口调用 `logging.Init()`。
+  - 分享 token：`controller/document_share.go`、`service/document_share_repo.go` 失败日志不再带 token；`middleware/logging.go` 对 `/s/<token>`、`/s/messages/<token>` 路径打码并清 query，`/api/admin/users` 请求体脱敏（handler 仍读到完整 body）；`middleware/auth.go` 环境不匹配日志去 token 片段并删 `truncateToken`。
+  - 凭据/正文：`app/init_db.go`、`llm/{embedding,retry,doubao,deepseek,ark}.go`、`agent/{orchestrator_verify,profile_worker,profile_consolidate,event_assembler,record_loop,record_loop_persist,record_loop_tools,topic_namer,mini_react,msg_extra,worker_writes}.go`、`tool/{reminder,unified_search_semantic,unified_search_sources,unified_search_fetch}.go`、`imagegen/ark.go`、`voice/{tts,asr}.go` 等日志/错误值改为长度/计数/状态；`ParseFlashJSON` 错误不再携带正文 excerpt；`StatusError.Error()` 只返回 `status <code>`（`Body` 保留给 overflow 判定）。
+  - `tool.LoggingWrapper` INPUT 只记顶层字段名列表 + `args_bytes`/`args_chars`，>4096 字节仅记 `args_bytes` + `args_parse_skipped=true`；OUTPUT 摘要字段保留。
+  - `RequestLogger` / `NewLoggingWrapper` / `GormLogger` 接线改为 `*zap.Logger`；`appinit/router.go`、`service/db.go` 等调用方同步。
+  - 批量迁移级别/字段人工复核：DB/IO/LLM 意外失败 → `Error`；降级/跳过/重试/客户端输入拒绝/可达上限 → `Warn`；预期 404/Not Found 与正常生命周期 → `Info`；错误对象统一 `zap.Error(err)`。
+  - `server/nginx-helper.conf.example` map `$uri` 补 `/s/messages/<any>`、`/s/<any>` 打码规则；主工作区未入库副本 `server/nginx-helper.conf` 已同步（线上安装/reload 由用户执行）。
+- 测试：
+  - 新增回归：分享 token（controller 过期/不存在/DB 错 + service `IncrementVisitCount`）、请求日志（`/s/<token>`、`/s/messages/<token>`、`/api/admin/users`）、auth 环境不匹配、Embedder/Doubao/StatusError 凭据与正文、`LoggingWrapper` INPUT/大 payload、正文 sentinel（reminder / mini_react / topic_namer / record_loop / profile_worker / event_assembler / orchestrator_verify / unified_search）。
+  - 30 个测试文件迁移到 `logtest.Capture`/`logtest.New`/`NewWithBuffer`；原 `log.SetOutput(&buf)` 捕获语义保留。
+- 本地验证（2026-12-25）：
+  - `make ci` 全绿；总覆盖率 **87.34%**（≥80%，阈值 `COVER_MIN`）；`internal/logging` **96.4%**、`internal/logging/logtest` **100%**。
+  - `go test -race ./internal/logging/...` 通过。
+  - `make ci-frontend` 通过（本 worktree 无 `front-end/node_modules`，临时软链主工作区 `node_modules` 后跑通，测试后已移除软链；无前端源码改动）。
+  - `swift test` 通过（0 failures）；`uitest` `pytest --collect-only` 收集 323 条通过。
+  - 未跑 UI 套件（本 worktree 仅后端改动，UI 用例留待 release `--regress` 集中运行）。
+
+## AGENTS.md 影响（release 收口用，功能分支不直接改 AGENTS.md）
+
+- 目录树：新增 `server/internal/logging/`（含 `logtest/` 测试辅助子包）。
+- 技术栈 / 依赖：后端日志使用 `uber-go/zap v1.27.0`；新增环境变量 `LOG_LEVEL`（`debug|info|warn|error`，默认 `info`，大小写不敏感；非法值启动即失败）。
+- 错误处理约定：`log.Printf` 说明替换为 `logging.L().Error/Warn/Info`（错误参数用 `zap.Error(err)`）或 `logging.S().Infof/Warnf/Errorf`；测试捕获走 `logging/logtest`（`Capture`/`New`/`NewWithBuffer`）；`internal`/`cmd` 全部 `.go`（含测试）禁止 import 标准库 `log`（静态守卫 `internal/logging/log_guard_test.go`）。
+- 行为契约：`RequestLogger` 对 `/s/<token>`、`/s/messages/<token>` 路径打码、query 清空，`/api/admin/users` 请求体记为 `<redacted:auth>`；公开分享 token 不再进错误日志；`tool.LoggingWrapper` INPUT 只记字段名与长度（>4096 字节不解析）；GORM 日志走 `logging.GormLogger` 且 SQL 只保留 `?` 占位符；`LOG_LEVEL` 控制全局级别；`server/nginx-helper.conf.example` 补 `/s/...` 打码规则（线上 `nginx-helper.conf` 需手工安装/reload）。
+- 日志格式：Console 无色 encoder（`时间\t级别\tcaller\t[模块] message\t{fields}`），Error 及以上带栈；依赖旧纯文本格式的仓库外采集/脚本需另行适配。

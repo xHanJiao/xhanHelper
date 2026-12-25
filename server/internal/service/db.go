@@ -3,14 +3,15 @@ package service
 import (
 	"context"
 	"fmt"
-	"log"
 	"strings"
 	"time"
 
+	"go.uber.org/zap"
 	"gorm.io/driver/mysql"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 	"xhan-helper/internal/config"
+	"xhan-helper/internal/logging"
 )
 
 // NewDB 根据配置创建 GORM 连接池
@@ -24,16 +25,18 @@ func NewDB(cfg config.DBConfig) *gorm.DB {
 		dialector = mysql.Open(cfg.DSN())
 	}
 
-	db, err := gorm.Open(dialector, &gorm.Config{})
+	db, err := gorm.Open(dialector, &gorm.Config{
+		Logger: logging.GormLogger(logging.L(), 200*time.Millisecond),
+	})
 	if err != nil {
-		log.Fatal("failed to connect database:", err)
+		logging.L().Fatal("failed to connect database", zap.Error(err))
 	}
 	// 单实例 + 后台 worker：限制连接数，避免占满 MySQL 的 max_connections。
 	// SQLite 是本地单文件，不设池上限。
 	if cfg.Driver != "sqlite" {
 		sqlDB, err := db.DB()
 		if err != nil {
-			log.Fatal("failed to get sql db:", err)
+			logging.L().Fatal("failed to get sql db", zap.Error(err))
 		}
 		sqlDB.SetMaxOpenConns(20)
 		sqlDB.SetMaxIdleConns(10)
@@ -51,11 +54,11 @@ func FreePageBytes(db *gorm.DB) (int64, bool) {
 	}
 	var freelist, pageSize int64
 	if err := db.Raw("PRAGMA freelist_count").Scan(&freelist).Error; err != nil {
-		log.Printf("[db] read freelist_count error: %v", err)
+		logging.L().Warn("[db] read freelist_count error", zap.Error(err))
 		return 0, true
 	}
 	if err := db.Raw("PRAGMA page_size").Scan(&pageSize).Error; err != nil {
-		log.Printf("[db] read page_size error: %v", err)
+		logging.L().Warn("[db] read page_size error", zap.Error(err))
 		return 0, true
 	}
 	return freelist * pageSize, true

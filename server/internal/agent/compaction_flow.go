@@ -4,14 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"go.uber.org/zap"
 	"xhan-helper/internal/agent/promptbuilder"
 	"xhan-helper/internal/llm"
 	"xhan-helper/internal/llmcost"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 )
@@ -70,8 +71,7 @@ func (o *Orchestrator) CompactConversationNow(userID, convID string, opts Manual
 		return nil, err
 	}
 	o.clearAutoCompactionFailure(convID)
-	log.Printf("[compaction] manual ok: conv=%s id=%s tokens_before=%d tokens_after=%d model=%s elapsed=%v",
-		convID, comp.ID, comp.TokensBefore, comp.TokensAfter, comp.Model, time.Since(start))
+	logging.S().Infof("[compaction] manual ok: conv=%s id=%s tokens_before=%d tokens_after=%d model=%s elapsed=%v", convID, comp.ID, comp.TokensBefore, comp.TokensAfter, comp.Model, time.Since(start))
 	return comp, nil
 }
 
@@ -110,7 +110,7 @@ func (o *Orchestrator) recoverMainOverflow(ctx context.Context, req *RunRequest,
 	lockCtx, cancelLock := context.WithTimeout(ctx, 30*time.Second)
 	defer cancelLock()
 	if !o.compactionLocks.acquireBlocking(lockCtx, req.ConversationID) {
-		log.Printf("[compaction] overflow skip: conv=%s compaction lock busy", req.ConversationID)
+		logging.S().Warnf("[compaction] overflow skip: conv=%s compaction lock busy", req.ConversationID)
 		return false, nil
 	}
 	defer o.compactionLocks.release(req.ConversationID)
@@ -145,7 +145,7 @@ func (o *Orchestrator) recoverMainOverflow(ctx context.Context, req *RunRequest,
 	start := time.Now()
 	comp, err := o.executeCompaction(runCtx, job)
 	if err != nil && !errors.Is(err, ErrNothingToCompact) {
-		log.Printf("[compaction] overflow failed: conv=%s elapsed=%v err=%v", req.ConversationID, time.Since(start), err)
+		logging.L().Error(fmt.Sprintf("[compaction] overflow failed: conv=%s elapsed=%v", req.ConversationID, time.Since(start)), zap.Error(err))
 		if errors.Is(err, service.ErrCompactionBoundaryStale) || errors.Is(err, ErrConversationInactive) {
 			return false, err
 		}
@@ -153,7 +153,7 @@ func (o *Orchestrator) recoverMainOverflow(ctx context.Context, req *RunRequest,
 	}
 	if err == nil && comp != nil {
 		o.clearAutoCompactionFailure(req.ConversationID)
-		log.Printf("[compaction] overflow ok: conv=%s id=%s tokens_after=%d elapsed=%v", req.ConversationID, comp.ID, comp.TokensAfter, time.Since(start))
+		logging.S().Infof("[compaction] overflow ok: conv=%s id=%s tokens_after=%d elapsed=%v", req.ConversationID, comp.ID, comp.TokensAfter, time.Since(start))
 	}
 	if state.turnStartIdx < 0 || state.turnStartIdx > len(state.msgs) {
 		return false, nil
@@ -163,7 +163,7 @@ func (o *Orchestrator) recoverMainOverflow(ctx context.Context, req *RunRequest,
 	// 若本次没有产生新 compaction（如首轮/当前轮自身过大），保留原 state.msgs 仅对本次重试做降级。
 	loaded, lerr := o.LoadHistory(ctx, HistoryLoadInput{ConvID: req.ConversationID})
 	if lerr != nil {
-		log.Printf("[compaction] overflow reload failed: conv=%s err=%v", req.ConversationID, lerr)
+		logging.L().Error(fmt.Sprintf("[compaction] overflow reload failed: conv=%s", req.ConversationID), zap.Error(lerr))
 	}
 	if lerr == nil && loaded.Compaction != nil {
 		if loaded.Compaction.ResourceExtra != nil {
@@ -186,7 +186,7 @@ func (o *Orchestrator) recoverMainOverflow(ctx context.Context, req *RunRequest,
 		req.CompactionCheckpoint = true
 	} else if comp == nil && len(loaded.Messages) > 0 {
 		// fallback 无 checkpoint 时不应替换历史，仅走降级
-		log.Printf("[compaction] overflow: no checkpoint available (conv=%s), degrading current turn for retry only", req.ConversationID)
+		logging.S().Warnf("[compaction] overflow: no checkpoint available (conv=%s), degrading current turn for retry only", req.ConversationID)
 	}
 	// 当前轮自身过大（或没有可压历史）：对本次重试的内存消息做 transcript 降级（不写第二行行；下次请求从 DB 原样加载）。
 	state.msgs = degradeMainRetryMessages(state.msgs)

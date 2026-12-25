@@ -4,13 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"strings"
+	"unicode/utf8"
+
+	"go.uber.org/zap"
 
 	"xhan-helper/internal/agent/ctxflow"
 	"xhan-helper/internal/idgen"
 	"xhan-helper/internal/llm"
 	"xhan-helper/internal/llmcost"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 )
 
@@ -40,14 +43,18 @@ func (o *Orchestrator) verifyAndMaybeRetry(
 	state *reactState,
 ) bool {
 	if state.verifyRetries >= o.verifyMaxRetries {
-		log.Printf("[verify] max retries reached (%d/%d), accepting draft", state.verifyRetries, o.verifyMaxRetries)
+		logging.L().Warn("[verify] max retries reached, accepting draft",
+			zap.Int("retries", state.verifyRetries),
+			zap.Int("max_retries", o.verifyMaxRetries))
 		state.lastAssistantMsgID = o.saveAssistantMsg(ctx, req.ConversationID, req.UserID, msg, traceFromResult(retrieveResult))
 		o.markTurnFinal(state, &msg)
 		return true
 	}
 
 	state.verifyRetries++
-	log.Printf("[verify] round %d/%d", state.verifyRetries, o.verifyMaxRetries)
+	logging.L().Info("[verify] round start",
+		zap.Int("retries", state.verifyRetries),
+		zap.Int("max_retries", o.verifyMaxRetries))
 
 	// 发 verify:checking 事件
 	o.sendVerifyEvent(events, "checking", state.verifyRetries, "")
@@ -86,7 +93,7 @@ func (o *Orchestrator) verifyAndMaybeRetry(
 		Messages:     verifyMsgs,
 	})
 	if err != nil {
-		log.Printf("[verify] LLM call error: %v", err)
+		logging.L().Warn("[verify] LLM call error", zap.Error(err))
 		o.sendVerifyEvent(events, "done", state.verifyRetries, "")
 		state.lastAssistantMsgID = o.saveAssistantMsg(ctx, req.ConversationID, req.UserID, msg, traceFromResult(retrieveResult))
 		o.markTurnFinal(state, &msg)
@@ -95,19 +102,24 @@ func (o *Orchestrator) verifyAndMaybeRetry(
 
 	var vr verifyResult
 	if err := json.Unmarshal([]byte(verifyMsg.Content), &vr); err != nil {
-		log.Printf("[verify] parse result error: %v, raw=%s", err, verifyMsg.Content)
+		logging.L().Warn("[verify] parse result error",
+			zap.Int("content_chars", utf8.RuneCountInString(verifyMsg.Content)),
+			zap.Error(err))
 		o.sendVerifyEvent(events, "done", state.verifyRetries, "")
 		state.lastAssistantMsgID = o.saveAssistantMsg(ctx, req.ConversationID, req.UserID, msg, traceFromResult(retrieveResult))
 		o.markTurnFinal(state, &msg)
 		return true
 	}
 
-	log.Printf("[verify] complete=%v hallucinations=%d missing=%d", vr.Complete, len(vr.Hallucinations), len(vr.MissingAspects))
+	logging.L().Info("[verify] result",
+		zap.Bool("complete", vr.Complete),
+		zap.Int("hallucinations", len(vr.Hallucinations)),
+		zap.Int("missing", len(vr.MissingAspects)))
 
 	// 通过：无幻觉且完成
 	if vr.Complete && len(vr.Hallucinations) == 0 {
 		o.saveVerifyFeedback(ctx, req.ConversationID, req.UserID, "检验通过：无幻觉，回复完整", systemPrompt, verifyInstructions+"\n\n"+verifyPrompt)
-		log.Printf("[verify] round %d passed", state.verifyRetries)
+		logging.L().Info("[verify] round passed", zap.Int("retries", state.verifyRetries))
 		o.sendVerifyEvent(events, "done", state.verifyRetries, "")
 		state.lastAssistantMsgID = o.saveAssistantMsg(ctx, req.ConversationID, req.UserID, msg, traceFromResult(retrieveResult))
 		o.markTurnFinal(state, &msg)
@@ -115,7 +127,11 @@ func (o *Orchestrator) verifyAndMaybeRetry(
 	}
 
 	// 不通过：存档草稿（IsInternal），注入反馈，继续
-	log.Printf("[verify] round %d failed: complete=%v hallucinations=%d missing=%d", state.verifyRetries, vr.Complete, len(vr.Hallucinations), len(vr.MissingAspects))
+	logging.L().Warn("[verify] round failed",
+		zap.Int("retries", state.verifyRetries),
+		zap.Bool("complete", vr.Complete),
+		zap.Int("hallucinations", len(vr.Hallucinations)),
+		zap.Int("missing", len(vr.MissingAspects)))
 	o.sendVerifyEvent(events, "retry", state.verifyRetries, vr.Suggestion)
 	o.saveAssistantMsgInternal(ctx, req.ConversationID, req.UserID, msg, traceFromResult(retrieveResult))
 
@@ -175,7 +191,7 @@ func (o *Orchestrator) saveVerifyFeedback(ctx context.Context, convID, userID, f
 		},
 	})
 	if err != nil {
-		log.Printf("[verify] marshal request error: %v", err)
+		logging.L().Error("[verify] marshal request error", zap.Error(err))
 		return
 	}
 	reqStr := string(reqJSON)
@@ -189,7 +205,7 @@ func (o *Orchestrator) saveVerifyFeedback(ctx context.Context, convID, userID, f
 		Status:         model.MsgStatusNormal,
 	}
 	if err := o.msgRepo.Create(ctx, msg); err != nil {
-		log.Printf("[verify] save feedback error: %v", err)
+		logging.L().Error("[verify] save feedback error", zap.Error(err))
 		return
 	}
 	// 消息落库成功后才异步刷 request_json（避免对不存在的行做无效 UPDATE）

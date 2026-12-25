@@ -6,14 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"go.uber.org/zap"
 	"xhan-helper/internal/config"
 	"xhan-helper/internal/imagegen"
 	"xhan-helper/internal/llm"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 )
@@ -256,7 +257,7 @@ func (t *ImageGenTool) loadReferences(ec *ExecuteContext, ids []string) ([]strin
 		if errors.Is(err, context.Canceled) {
 			return nil, "已停止生成"
 		}
-		log.Printf("[image_gen] load references failed (user=%s, ids=%d): %v", ec.UserID, len(ids), err)
+		logging.L().Error(fmt.Sprintf("[image_gen] load references failed (user=%s, ids=%d)", ec.UserID, len(ids)), zap.Error(err))
 		return nil, "读取参考图失败，请稍后重试"
 	}
 	byID := make(map[string]model.ImageAsset, len(assets))
@@ -275,7 +276,7 @@ func (t *ImageGenTool) loadReferences(ec *ExecuteContext, ids []string) ([]strin
 			if errors.Is(err, context.Canceled) {
 				return nil, "已停止生成"
 			}
-			log.Printf("[image_gen] fit reference %s failed (user=%s): %v", id, ec.UserID, err)
+			logging.L().Error(fmt.Sprintf("[image_gen] fit reference %s failed (user=%s)", id, ec.UserID), zap.Error(err))
 			return nil, "参考图读取失败（可能已清理），请重新发送图片"
 		}
 		total += len(data)
@@ -311,12 +312,12 @@ func (t *ImageGenTool) run(ec *ExecuteContext, req imagegen.Request) *Result {
 	}
 	asset, err := t.store.UploadGenerated(ec.Ctx, ec.UserID, model.ImageVisibilityPrivate, out.Data, req.Prompt)
 	if err != nil {
-		log.Printf("[image_gen] upload failed (user=%s, %d bytes): %v", ec.UserID, len(out.Data), err)
+		logging.L().Error(fmt.Sprintf("[image_gen] upload failed (user=%s, %d bytes)", ec.UserID, len(out.Data)), zap.Error(err))
 		return &Result{Success: false, Error: "图片保存失败，请稍后重试"}
 	}
 	// 生成图挂到消息上，走「被引用」的 15 天保留期；失败只降级（图仍在，可能被孤儿清理提前回收）。
 	if err := t.store.Repo().MarkReferenced(ec.Ctx, []string{asset.ID}, ec.UserID); err != nil {
-		log.Printf("[image_gen] mark referenced %s failed: %v", asset.ID, err)
+		logging.L().Error(fmt.Sprintf("[image_gen] mark referenced %s failed", asset.ID), zap.Error(err))
 	}
 	card := model.ImageCard{
 		ID:         asset.ID,
@@ -336,7 +337,7 @@ func (t *ImageGenTool) run(ec *ExecuteContext, req imagegen.Request) *Result {
 		ImageCards []model.ImageCard `json:"image_cards"`
 	}{ImageCards: []model.ImageCard{card}})
 	if err != nil {
-		log.Printf("[image_gen] marshal result: %v", err)
+		logging.L().Error("[image_gen] marshal result", zap.Error(err))
 		return &Result{Success: false, Error: "图片已生成，但结果组装失败"}
 	}
 	return &Result{Success: true, Data: data}
@@ -352,7 +353,7 @@ func (t *ImageGenTool) emitCard(ec *ExecuteContext, card model.ImageCard) {
 		ImageCard  model.ImageCard `json:"image_card"`
 	}{ToolCallID: ec.ToolCallID, ImageCard: card})
 	if err != nil {
-		log.Printf("[image_gen] marshal image_card event: %v", err)
+		logging.L().Warn("[image_gen] marshal image_card event", zap.Error(err))
 		return
 	}
 	select {
@@ -373,7 +374,7 @@ func (t *ImageGenTool) useQuota(ctx context.Context) string {
 		if used >= t.dailyLimit {
 			return fmt.Sprintf("今日生图额度已用完（%d/%d，明日 00:00 重置）。不要再重试。", used, t.dailyLimit)
 		}
-		log.Printf("[image_gen] 额度校验失败: %v", err)
+		logging.L().Error("[image_gen] 额度校验失败", zap.Error(err))
 		return "额度校验失败，本次未生成（服务端错误，已记录日志）"
 	}
 	return ""
@@ -385,25 +386,25 @@ func (t *ImageGenTool) fail(err error) *Result {
 	case errors.Is(err, context.Canceled):
 		return &Result{Success: false, Error: "已停止生成"}
 	case errors.Is(err, imagegen.ErrAuth):
-		log.Printf("[image_gen] %v", err)
+		logging.L().Error("[image_gen]", zap.Error(err))
 		return &Result{Success: false, Error: "生图服务鉴权失败或模型未开通，请检查方舟配置"}
 	case errors.Is(err, imagegen.ErrRateLimit):
-		log.Printf("[image_gen] %v", err)
+		logging.L().Warn("[image_gen]", zap.Error(err))
 		return &Result{Success: false, Error: "生图请求太频繁，稍后再试"}
 	case errors.Is(err, imagegen.ErrBlocked):
-		log.Printf("[image_gen] %v", err)
+		logging.L().Warn("[image_gen]", zap.Error(err))
 		return &Result{Success: false, Error: "可能被平台拦截，换个描述再试"}
 	case errors.Is(err, imagegen.ErrBadImage):
-		log.Printf("[image_gen] %v", err)
+		logging.L().Warn("[image_gen]", zap.Error(err))
 		return &Result{Success: false, Error: "参考图不符合要求（格式/尺寸/大小），换一张再试"}
 	case errors.Is(err, imagegen.ErrTimeout):
-		log.Printf("[image_gen] %v", err)
+		logging.L().Error("[image_gen]", zap.Error(err))
 		return &Result{Success: false, Error: "生成超时，稍后再试"}
 	case errors.Is(err, imagegen.ErrDownload):
-		log.Printf("[image_gen] %v", err)
+		logging.L().Error("[image_gen]", zap.Error(err))
 		return &Result{Success: false, Error: "结果下载失败，请重试"}
 	default:
-		log.Printf("[image_gen] generate failed: %v", err)
+		logging.L().Error("[image_gen] generate failed", zap.Error(err))
 		return &Result{Success: false, Error: "生成失败，请稍后重试"}
 	}
 }

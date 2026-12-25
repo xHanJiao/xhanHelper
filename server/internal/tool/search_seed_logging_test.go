@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"log"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +11,7 @@ import (
 
 	"xhan-helper/internal/app"
 	"xhan-helper/internal/llm"
+	"xhan-helper/internal/logging/logtest"
 	"xhan-helper/internal/model"
 )
 
@@ -101,7 +101,7 @@ func TestSearchChunksAndHelpers(t *testing.T) {
 func TestLoggingWrapper(t *testing.T) {
 	inner := NewDatetimeTool()
 	var buf bytes.Buffer
-	w := NewLoggingWrapper(inner, log.New(&buf, "", 0))
+	w := NewLoggingWrapper(inner, logtest.New(t, &buf))
 	if w.Name() != inner.Name() || w.Description() != inner.Description() ||
 		len(w.Functions()) != len(inner.Functions()) || len(w.ReadOnlyFuncs()) != len(inner.ReadOnlyFuncs()) {
 		t.Fatal("wrapper metadata not delegated")
@@ -120,7 +120,7 @@ func TestLoggingWrapper(t *testing.T) {
 
 	// inner 不实现 CatalogProvider 时返回 false。
 	plain := &plainTool{}
-	if _, ok := NewLoggingWrapper(plain, log.New(&buf, "", 0)).Catalog(); ok {
+	if _, ok := NewLoggingWrapper(plain, logtest.New(t, &buf)).Catalog(); ok {
 		t.Fatal("plain tool should not expose catalog")
 	}
 }

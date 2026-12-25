@@ -4,12 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"strings"
 	"unicode/utf8"
 
 	"golang.org/x/net/html"
 
+	"go.uber.org/zap"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 	"xhan-helper/internal/util/htmlpolicy"
@@ -168,11 +169,11 @@ func artifactBodyEmpty(canonical string) bool {
 // 失败只降级记日志：页面已可用，图片还有 MarkReferenced 的 15 天 TTL 兜底。
 func (t *HTMLArtifactTool) syncImageRefs(ec *ExecuteContext, artifactID string, ids []string) {
 	if err := t.refs.Sync(ec.Ctx, model.ImageOwnerArtifact, artifactID, ids); err != nil {
-		log.Printf("[html] sync image refs id=%s: %v", artifactID, err)
+		logging.L().Warn(fmt.Sprintf("[html] sync image refs id=%s", artifactID), zap.Error(err))
 	}
 	if len(ids) > 0 {
 		if err := t.images.Repo().MarkReferenced(ec.Ctx, ids, ec.UserID); err != nil {
-			log.Printf("[html] mark referenced id=%s: %v", artifactID, err)
+			logging.L().Warn(fmt.Sprintf("[html] mark referenced id=%s", artifactID), zap.Error(err))
 		}
 	}
 }

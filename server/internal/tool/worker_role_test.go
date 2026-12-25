@@ -400,7 +400,7 @@ func TestWorkerRoleTool_InspectSummaryAndFilters(t *testing.T) {
 	for i, g := range all.Groups {
 		gotGroups[i] = g.ID
 	}
-	if strings.Join(gotGroups, ",") != "content,retrieval,files,browser,bookkeeping" {
+	if strings.Join(gotGroups, ",") != "content,retrieval,files,browser,bookkeeping,mcp" {
 		t.Fatalf("groups 顺序 = %v", gotGroups)
 	}
 	if len(all.Groups[4].Tools) != 1 || all.Groups[4].Tools[0].Name != "bookkeeping" {

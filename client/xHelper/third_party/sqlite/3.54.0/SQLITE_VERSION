@@ -1,0 +1,4 @@
+3.54.0
+source: https://www.sqlite.org/2026/sqlite-amalgamation-3540000.zip
+sqlite3.c SHA3-256: 8efd453d08a7cfc4c79de5923153036cdc4dcaa254d4f1e617be6a2a98828f9e
+sqlite3.h https://www.sqlite.org/2026/sqlite-amalgamation-3540000.zip

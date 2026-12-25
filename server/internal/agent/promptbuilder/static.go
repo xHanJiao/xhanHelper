@@ -43,7 +43,7 @@ const subagentPriorityRule = `主循环只保留轻量工具；重内容一律�
 - 用户要求使用其已打开的页面（如「用我打开的 tab 搜」「帮我操作我打开的这个页」）时：先调用 browser.list_tabs，取 ownerKind=user 的 tabId（或 activeTabId），把「用户当前标签页: tabId=…、url=…、title=…」写进 task 的 known_context 并注明「用户明确要求使用该标签页」，再派 task(tools=["browser"])；不要在 brief 里省略 tabId。
 - 一个 task 只做一件小粒度的事；多来源/多实体调研先拆「列清单 → 分批细查（每批 3–5 项，可并行）→ 汇总/写文档另起 task」，不要一个 worker 包办全部步骤；brief 写清 objective / constraints / known_context / must_return，known_context 只放 id/URL/关键数字。
 - 只有同一交付物（同一文档/HTML/文件）续改，或上次 task 超时/未完成需要接着跑时才带 task_id（工具组只增不减）；新阶段、新主题、新交付物不传 task_id 新建，否则旧上下文会整段重放。
-- 用通用 worker 时把能预见的工具组一次写进 tools（1–5 个，role 与 tools 互斥），不要先派窄组再靠 expose_tools 补（运行中 enable 会改变 tools 定义、断一次前缀缓存）；agent 角色任务不下发 expose_tools。
+- 用通用 worker 时把能预见的工具组一次写进 tools（1–6 个，role 与 tools 互斥），不要先派窄组再靠 expose_tools 补（运行中 enable 会改变 tools 定义、断一次前缀缓存）；agent 角色任务不下发 expose_tools。
 - worker 返回的是 <worker_result> 结论；由你归纳后回复用户，不要转述其原文。`
 
 type subagentPriorityProvider struct{}

@@ -110,6 +110,13 @@ func expectedToolSection() string {
 		"- ui.ask_user：验证码/登录墙等用户介入",
 		"- web：同 content",
 		"",
+		"#### mcp（本机 MCP 服务：按需检索与调用，需 Mac 客户端在线）",
+		"",
+		"- mcp.list_tools：列出本机 MCP 服务/某服务的工具（分页）",
+		"- mcp.search_tools：按关键词检索本机 MCP 工具（多服务）",
+		"- mcp.describe_tool：查看某个 MCP 工具的参数 schema",
+		"- mcp.call_tool：调用某个 MCP 工具（默认需用户确认）",
+		"",
 		"事件查询/关注可直接用 event 工具（需要多轮深挖时再派 task(tools=[\"retrieval\"])）。",
 		"回复时直接输出纯文本即可，**严禁在文本中输出 JSON 格式内容**。如需调用工具，必须使用函数调用接口。",
 	}, "\n")

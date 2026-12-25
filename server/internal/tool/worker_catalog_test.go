@@ -163,6 +163,13 @@ func expectedWorkerCatalogGolden() string {
 		"- browser：网页交互/标签页",
 		"- ui.ask_user：验证码/登录墙等用户介入",
 		"- web：同 content",
+		"",
+		"#### mcp（本机 MCP 服务：按需检索与调用，需 Mac 客户端在线）",
+		"",
+		"- mcp.list_tools：列出本机 MCP 服务/某服务的工具（分页）",
+		"- mcp.search_tools：按关键词检索本机 MCP 工具（多服务）",
+		"- mcp.describe_tool：查看某个 MCP 工具的参数 schema",
+		"- mcp.call_tool：调用某个 MCP 工具（默认需用户确认）",
 	}, "\n")
 }
 
@@ -218,10 +225,10 @@ func TestRealToolCatalogWorkerGroups(t *testing.T) {
 }
 
 func TestWorkerGroupMetasContract(t *testing.T) {
-	if !slices.Equal(WorkerGroupOrder, []string{"content", "retrieval", "files", "browser", "bookkeeping"}) {
+	if !slices.Equal(WorkerGroupOrder, []string{"content", "retrieval", "files", "browser", "bookkeeping", "mcp"}) {
 		t.Fatalf("WorkerGroupOrder = %v", WorkerGroupOrder)
 	}
-	if len(WorkerGroupMetas) != 5 {
+	if len(WorkerGroupMetas) != 6 {
 		t.Fatalf("len(WorkerGroupMetas) = %d", len(WorkerGroupMetas))
 	}
 	if err := validateWorkerGroupMetas(WorkerGroupOrder, WorkerGroupMetas); err != nil {
@@ -233,6 +240,7 @@ func TestWorkerGroupMetasContract(t *testing.T) {
 		WorkerGroupFiles:       "files（本地文件与命令，需 Mac 客户端在线）",
 		WorkerGroupBrowser:     "browser（网页交互与用户介入，需 Mac 客户端在线）",
 		WorkerGroupBookkeeping: "bookkeeping（只读账单查询与统计）",
+		WorkerGroupMCP:         "mcp（本机 MCP 服务：按需检索与调用，需 Mac 客户端在线）",
 	}
 	for g, label := range wantLabels {
 		meta, ok := WorkerGroupMetas[g]

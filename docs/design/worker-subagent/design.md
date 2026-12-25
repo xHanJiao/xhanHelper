@@ -411,3 +411,9 @@ worker 协议影响 SSE `subagent` 事件与 task 卡片。用户在场 → 手�
 - 预算配置默认 `explore_max_iterations=20` / `explore_timeout_seconds=600`，新增硬上限 `max_iterations_limit=40` / `timeout_seconds_limit=1800`（`config.yaml` 与 `config.dev.yaml` 同步）；优先级 task 显式 > 角色默认 > 全局默认，超限报错不截断。
 - 主循环 system prompt「工具使用」段新增用户启用角色清单（`BuildOptions.WorkerRoles`，按 name 排序、单行描述、plan/work 字节一致）；`Orchestrator` 新增必需依赖 `WorkerRoleRepo`（每轮 Run 查询一次，失败 log 降级无角色节）。
 - `workerExposeDef` 描述/enum 由 `WorkerGroupOrder` 生成；`ValidateWorkerGroupSpecs` 断言各组 playbook 非空。
+
+## 21. 后续变更（2026-12-25）：worker 工具组新增 `mcp`（客户端 MCP）
+
+- `model.WorkerRoleGroupMCP` 末尾加入 `WorkerRoleGroupOrder`，`WorkerRoleGroupsMax` 4→...→6；`tool.WorkerGroupMetas[mcp]` 声明 `RequiresClient=true`、`ClientWhitelist={"mcp": nil}`、`ClientTools` 仅 4 个元工具（`list_tools/search_tools/describe_tool/call_tool`，`result_read_more` 为通用只读函数）；`task.tools` / 角色 `groups` 上限与 schema 文案更新为 **1–6**。
+- `agent.workerGroupSpecs[mcp]` 新增 `mcpPlaybook`；Worker 工具目录/执行层白名单对 `mcp` 按客户端组处理（主循环不直连、plan 拒绝、worker 首次调用走固定元工具）；主循环能力目录与 `inspect_tools` 同步出现 `mcp` 段。
+- 详见 `docs/design/mac-apps/client-mcp/design.md`。

@@ -21,6 +21,7 @@ const (
 	workerGroupFiles       = tool.WorkerGroupFiles
 	workerGroupBrowser     = tool.WorkerGroupBrowser
 	workerGroupBookkeeping = tool.WorkerGroupBookkeeping
+	workerGroupMCP         = tool.WorkerGroupMCP
 )
 
 // workerGroupOrder — 规范化组顺序（system prompt / 工具定义字节稳定）。
@@ -41,6 +42,7 @@ var workerGroupSpecs = map[string]workerGroupSpec{
 	workerGroupFiles:       {playbook: filesPlaybook},
 	workerGroupBrowser:     {playbook: browserPlaybook},
 	workerGroupBookkeeping: {playbook: bookkeepingPlaybook},
+	workerGroupMCP:         {playbook: mcpPlaybook},
 }
 
 // ValidateWorkerGroupSpecs 断言每个 WorkerGroupOrder 组都有非空 playbook（漏配启动即 panic）。
@@ -107,6 +109,15 @@ const bookkeepingPlaybook = `## bookkeeping（只读）
 - 先确认口径（时间范围/分类/归属人），输出数字必须带口径。
 - 口径不清或数据异常写入 open_questions，不擅自推断或修改。`
 
+const mcpPlaybook = `## mcp
+可用：mcp 元工具（list_tools / search_tools / describe_tool / call_tool，及结果分页 result_read_more）。
+- 先看目录：mcp.list_tools() 看启用服务摘要；mcp.list_tools(server) 看某服务工具页（分页 cursor）。
+- 工具多时用 mcp.search_tools(query) 按英文工具名/描述关键词搜（中文≥3 字也可）；搜不到换个更宽的词。
+- 调用前用 mcp.describe_tool(server, tool) 看参数 schema；按 schema 传参数对象。
+- 执行用 mcp.call_tool(server, tool, arguments)；第三方工具默认需用户确认（信任的服务除外），用户拒绝就换方案或停止。
+- 结果被分页（truncated=true）时用 result_read_more(cursor, page_token) 续读。
+- 失败按错误提示换服务/工具/关键词；服务未启用或不可用就报告原因，不要编造结果。`
+
 const browserPlaybook = `## browser
 可用：browser / ui.ask_user / web（search / fetch）。
 - 默认只操作本任务自己的标签（list_tabs 的 ownerKind=mine），默认 background 打开，读完 close_tab；同一时刻活跃标签不超过 3 个。
@@ -120,7 +131,7 @@ const browserPlaybook = `## browser
 // retiredWorkerGroups — 已下线的工具组；旧会话持久化的组名在读取/合并时静默丢弃。
 var retiredWorkerGroups = map[string]bool{"logs": true}
 
-// normalizeWorkerGroups 校验并规范化组名：去重、按固定顺序排序、限制 1–5 个。
+// normalizeWorkerGroups 校验并规范化组名：去重、按固定顺序排序、限制 1–6 个。
 // 已下线组（logs）先过滤掉；调用方传入的新组仍是必须存在的组名。
 func normalizeWorkerGroups(names []string) ([]string, error) {
 	filtered := make([]string, 0, len(names))

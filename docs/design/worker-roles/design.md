@@ -494,3 +494,8 @@ type ConversationExtra struct {
 - 数据模型：新增 `WorkerRole`（`worker_roles` 表）；`ConversationExtra` 增加角色快照/预算字段。
 - 配置：`subagent` 新增 `max_iterations_limit` / `timeout_seconds_limit`，默认 `explore_max_iterations=20` / `explore_timeout_seconds=600`。
 - promptbuilder：`BuildOptions.WorkerRoles`、主循环「工具使用」段角色清单；`worker_role` 工具注册。
+
+## 后续变更（2026-12-25）：worker 工具组新增 `mcp`
+
+- 角色 `groups` 可选项新增 `mcp`（`WorkerRoleGroupMCP`，`WorkerRoleGroupsMax=6`），角色白名单仍按 `{"mcp": [...]}` 客户端函数过滤；`task.tools` 上限同步为 1–6；`worker_role` 工具 schema/描述与 `inspect_tools` 摘要同步 6 组。
+- `mcp` 组元数据 `RequiresClient=true`、`ClientWhitelist={"mcp": nil}`（需 Mac 客户端在线并上报 5 个 mcp 函数）。详见 `docs/design/mac-apps/client-mcp/design.md`。

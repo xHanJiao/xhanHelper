@@ -797,11 +797,17 @@ struct xhanHelperMacApp: App {
                 }
                 await LocalToolRegistry.shared.register(BrowserToolProvider.shared)
                 ContentBlocker.load()
-                await MCPManager.shared.refreshToolCache()
-                for ns in await MCPManager.shared.configuredNamespaces() {
-                    let wrapper = MCPProviderWrapper(namespace: ns, manager: MCPManager.shared)
-                    await LocalToolRegistry.shared.register(wrapper)
+                MCPLog.setSink { message, isError in
+                    Task { @MainActor in
+                        if isError {
+                            LogBuffer.shared.error(message)
+                        } else {
+                            LogBuffer.shared.info(message)
+                        }
+                    }
                 }
+                await MCPManager.shared.configure(store: MCPConfigStore.appStore)
+                LocalToolRegistry.shared.register(MCPMetaToolProvider(manager: MCPManager.shared))
                 LocalToolRegistry.shared.register(ChartTool())
                 LocalToolRegistry.shared.register(CalendarToolProvider())
                 LocalToolRegistry.shared.register(FileSystemToolProvider())

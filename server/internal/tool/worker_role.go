@@ -62,7 +62,7 @@ func (t *WorkerRoleTool) ReadOnlyFuncs() map[string]bool {
 }
 
 func (t *WorkerRoleTool) Functions() []FuncSchema {
-	whitelistDesc := "可选。工具/客户端白名单 JSON 对象：key 为所选组内的工具名或客户端 server_name（fs/shell/browser/ui），值为函数名数组；空数组 [] = 显式拒绝该工具/客户端；省略 key = 继承组默认。不支持通配符 *。"
+	whitelistDesc := "可选。工具/客户端白名单 JSON 对象：key 为所选组内的工具名或客户端 server_name（fs/shell/browser/ui/mcp），值为函数名数组；空数组 [] = 显式拒绝该工具/客户端；省略 key = 继承组默认。不支持通配符 *。"
 	return []FuncSchema{
 		{
 			Name:        "list_roles",
@@ -95,7 +95,7 @@ func (t *WorkerRoleTool) Functions() []FuncSchema {
 					"name":             map[string]interface{}{"type": "string", "description": "角色名（≤50 字符，无空白/控制字符，用户内唯一；创建后不可改名）"},
 					"description":      map[string]interface{}{"type": "string", "description": "单行简介（≤200 字符），展示在主循环角色清单里"},
 					"playbook":         map[string]interface{}{"type": "string", "description": "角色专属操作指引（≤4000 字符，非空）"},
-					"groups":           map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}, "description": "允许的工具组，1–5 个：content / retrieval / files / browser / bookkeeping（bookkeeping 只读）"},
+					"groups":           map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}, "description": "允许的工具组，1–6 个：content / retrieval / files / browser / bookkeeping（只读）/ mcp（本机 MCP，需 Mac 在线）"},
 					"whitelist":        map[string]interface{}{"type": "object", "description": whitelistDesc},
 					"reasoning_effort": map[string]interface{}{"type": "string", "enum": []string{"none", "low", "high", "max"}, "description": "思考档位，默认 low"},
 					"max_iterations":   map[string]interface{}{"type": "integer", "description": "默认最大轮次（含强制收敛轮）；省略/0 = 用全局默认，否则 2..上限"},
@@ -115,7 +115,7 @@ func (t *WorkerRoleTool) Functions() []FuncSchema {
 					"name":             map[string]interface{}{"type": "string", "description": "角色名（定位用，不可改）"},
 					"description":      map[string]interface{}{"type": "string", "description": "新的单行简介"},
 					"playbook":         map[string]interface{}{"type": "string", "description": "新的 playbook"},
-					"groups":           map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}, "description": "新的工具组列表（1–5 个）"},
+					"groups":           map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}, "description": "新的工具组列表（1–6 个：content / retrieval / files / browser / bookkeeping / mcp）"},
 					"whitelist":        map[string]interface{}{"type": "object", "description": "新的白名单对象（{} 清空）；" + whitelistDesc},
 					"reasoning_effort": map[string]interface{}{"type": "string", "enum": []string{"none", "low", "high", "max"}, "description": "新的思考档位"},
 					"max_iterations":   map[string]interface{}{"type": "integer", "description": "新的默认最大轮次；显式 0 = 清回全局默认"},
@@ -144,7 +144,7 @@ func (t *WorkerRoleTool) Functions() []FuncSchema {
 			Parameters: map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
-					"groups": map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}, "description": "只查这些组（content/retrieval/files/browser/bookkeeping）；省略=全部"},
+					"groups": map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}, "description": "只查这些组（content / retrieval / files / browser / bookkeeping / mcp，可选 1–6 个）；省略=全部"},
 					"tools":  map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}, "description": "只查这些工具名或客户端 server_name；省略=全部"},
 					"detail": map[string]interface{}{"type": "string", "enum": []string{"summary", "full"}, "description": "summary（默认，简短）或 full（含参数 schema）"},
 				},
@@ -500,8 +500,8 @@ func (t *WorkerRoleTool) roleNotFoundError(ec *ExecuteContext, name string) stri
 // ---- inspect_tools ----
 
 const (
-	inspectSummaryFuncDescMax = 24
-	inspectSummaryToolDescMax = 40
+	inspectSummaryFuncDescMax = 20
+	inspectSummaryToolDescMax = 20
 )
 
 type inspectFunc struct {
@@ -604,7 +604,7 @@ func (t *WorkerRoleTool) inspectTools(ec *ExecuteContext, args json.RawMessage) 
 					ReadOnly:    true,
 				}}
 			} else {
-				entry.Note = "客户端函数名以运行期上报为准；建议整组放行（省略 whitelist key）或运行期验证"
+				entry.Note = "整组放行或运行期验证"
 			}
 			grp.Tools = append(grp.Tools, entry)
 		}

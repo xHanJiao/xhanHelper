@@ -17,6 +17,7 @@ const (
 	WorkerRoleGroupFiles       = "files"
 	WorkerRoleGroupBrowser     = "browser"
 	WorkerRoleGroupBookkeeping = "bookkeeping"
+	WorkerRoleGroupMCP         = "mcp"
 )
 
 // WorkerRoleGroupOrder — 固定组顺序（目录输出 + 角色 groups 规范化共用，字节稳定）。
@@ -26,6 +27,7 @@ var WorkerRoleGroupOrder = []string{
 	WorkerRoleGroupFiles,
 	WorkerRoleGroupBrowser,
 	WorkerRoleGroupBookkeeping,
+	WorkerRoleGroupMCP,
 }
 
 // 角色字段长度上限（rune）。
@@ -33,7 +35,7 @@ const (
 	WorkerRoleNameMax        = 50
 	WorkerRoleDescriptionMax = 200
 	WorkerRolePlaybookMax    = 4000
-	WorkerRoleGroupsMax      = 5
+	WorkerRoleGroupsMax      = 6
 )
 
 // WorkerRoleEffortDefault — 角色 reasoning_effort 默认值（角色不继承全局 subagent.reasoning_effort）。
@@ -107,7 +109,7 @@ func NormalizeWorkerRolePlaybook(raw string) (string, error) {
 	return pb, nil
 }
 
-// NormalizeWorkerRoleGroups 去重、校验成员（content/retrieval/files/browser/bookkeeping）、1–5 个，
+// NormalizeWorkerRoleGroups 去重、校验成员（content/retrieval/files/browser/bookkeeping/mcp）、1–6 个，
 // 按 WorkerRoleGroupOrder 规范化顺序（字节稳定）。
 func NormalizeWorkerRoleGroups(groups []string) ([]string, error) {
 	if len(groups) == 0 {

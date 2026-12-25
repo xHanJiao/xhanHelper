@@ -13,6 +13,12 @@ final class LocalToolRegistry {
     #if os(macOS)
     /// shell / shell_peek 动态定级（只读 L2 免确认、写 L4）；fs 的写/读未授权路径归 3。
     func riskLevel(for flatName: String, arguments: [String: Any]) -> Int {
+        if flatName == "mcp__call_tool" {
+            // 第三方 MCP 工具默认 L4 必确认；服务「信任」开关打开 → L2 免确认。
+            // server 解析不出 → nil → 按 L4 + mandatory（保守）。
+            let trusted: Bool? = (arguments["server"] as? String).flatMap { MCPTrustMirror.snapshot[$0] }
+            return MCPRiskPolicy.level(trusted: trusted)
+        }
         if let scope = ShellToolProvider.scope(forFlatName: flatName) {
             // 只读（full 的 allow / peek 全部）→ L2（免确认）。写/执行 → L4。
             // 未命中白名单已由 shellBlockedReason 前置拒绝。
@@ -95,6 +101,8 @@ final class LocalToolRegistry {
         "calendar__create_event": "创建日程",
         "calendar__update_event": "修改日程",
         "calendar__delete_event": "删除日程",
+        // MCP 元工具
+        "mcp__call_tool": "调用 MCP 工具",
     ]
 
     /// 用户可读的工具展示名：优先用简短名，其次 schema 的中文 description（截断），未命中兜底 flatName

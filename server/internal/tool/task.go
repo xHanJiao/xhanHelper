@@ -64,8 +64,8 @@ func (t *TaskTool) Description() string {
 
 角色与工具组（role 与 tools 互斥，只能选其一）：
 - 角色：传 role（系统提示「可用子代理角色」里的 name）；角色 worker 不下发 expose_tools。
-- 通用 worker：tools 参数 1–5 个组：content / retrieval / files / browser / bookkeeping（只读账单查询与统计）。各组能力见系统提示「工具使用」目录。
-files / browser 需要 macOS 客户端在线；其余纯服务端。
+- 通用 worker：tools 参数 1–6 个组：content / retrieval / files / browser / bookkeeping（只读账单查询与统计）/ mcp（本机 MCP 服务）。各组能力见系统提示「工具使用」目录。
+files / browser / mcp 需要 macOS 客户端在线；其余纯服务端。
 
 worker 预算：全局默认最多执行 %d 轮工具调用（第 %d 轮为强制收敛轮）、总时长约 %d 秒；可用 max_iterations / timeout_seconds 覆盖（角色也可配默认，优先级 task > 角色 > 全局；超限直接报错）。预计接近或超过预算的任务必须拆成多个 task。
 
@@ -91,7 +91,7 @@ brief 写法：
 
 func (t *TaskTool) Catalog() (CatalogEntry, bool) {
 	return CatalogEntry{
-		ShortDesc: "子任务。优先按角色（role）派 worker；无合适角色再用 tools 派通用 worker（content / retrieval / files / browser / bookkeeping 只读）。",
+		ShortDesc: "子任务。优先按角色（role）派 worker；无合适角色再用 tools 派通用 worker（content / retrieval / files / browser / bookkeeping 只读 / mcp）。",
 		Funcs:     []string{"run"},
 	}, true
 }
@@ -133,10 +133,10 @@ func (t *TaskTool) Functions() []FuncSchema {
 				},
 				"tools": map[string]interface{}{
 					"type":        "array",
-					"description": "通用 worker 工具组（1–5 个，未传 role 时必填；与 role 互斥）；能预见的组一次声明完整（如 [\"content\",\"files\",\"retrieval\"]），减少运行中 expose_tools",
+					"description": "通用 worker 工具组（1–6 个，未传 role 时必填；与 role 互斥）；能预见的组一次声明完整（如 [\"content\",\"files\",\"retrieval\"]），减少运行中 expose_tools",
 					"items": map[string]interface{}{
 						"type": "string",
-						"enum": []string{"content", "retrieval", "files", "browser", "bookkeeping"},
+						"enum": []string{"content", "retrieval", "files", "browser", "bookkeeping", "mcp"},
 					},
 				},
 				"max_iterations": map[string]interface{}{
@@ -164,7 +164,7 @@ const (
 	taskConstraintMax  = 200
 	taskContextMax     = 500
 	taskMustReturnMax  = 200
-	taskToolsMax       = 5
+	taskToolsMax       = 6
 )
 
 var taskWorkerGroups = map[string]bool{
@@ -173,6 +173,7 @@ var taskWorkerGroups = map[string]bool{
 	model.WorkerRoleGroupFiles:       true,
 	model.WorkerRoleGroupBrowser:     true,
 	model.WorkerRoleGroupBookkeeping: true,
+	model.WorkerRoleGroupMCP:         true,
 }
 
 type taskRunParams struct {
@@ -240,7 +241,7 @@ func (p *taskRunParams) validate(maxIterationsLimit, timeoutSecondsLimit int) er
 		return fmt.Errorf("subagent_type（旧类型）只能走通用 worker，不能与 role 同时使用")
 	}
 	if p.TaskID == "" && p.Role == "" && len(p.Tools) == 0 && p.SubAgentType == "" {
-		return fmt.Errorf("tools 必填（未传 role 时；role 与 tools 互斥）：通用 worker 选 1–5 个组：%s", strings.Join(model.WorkerRoleGroupOrder, " / "))
+		return fmt.Errorf("tools 必填（未传 role 时；role 与 tools 互斥）：通用 worker 选 1–6 个组：%s", strings.Join(model.WorkerRoleGroupOrder, " / "))
 	}
 	if len(p.Tools) > taskToolsMax {
 		return fmt.Errorf("tools 最多 %d 个组，当前 %d 个", taskToolsMax, len(p.Tools))

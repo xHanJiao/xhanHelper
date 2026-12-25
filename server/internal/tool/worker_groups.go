@@ -17,6 +17,7 @@ const (
 	WorkerGroupFiles       = model.WorkerRoleGroupFiles
 	WorkerGroupBrowser     = model.WorkerRoleGroupBrowser
 	WorkerGroupBookkeeping = model.WorkerRoleGroupBookkeeping
+	WorkerGroupMCP         = model.WorkerRoleGroupMCP
 )
 
 // WorkerGroupOrder — 固定组顺序（目录输出 + worker 规范化共用，字节稳定）。
@@ -73,6 +74,20 @@ var WorkerGroupMetas = map[string]WorkerGroupMeta{
 		ClientTools: []WorkerClientToolMeta{
 			{ServerName: "browser", Name: "browser", ShortDesc: "网页交互/标签页"},
 			{ServerName: "ui", Name: "ui.ask_user", ShortDesc: "验证码/登录墙等用户介入"},
+		},
+	},
+	WorkerGroupMCP: {
+		ID:             WorkerGroupMCP,
+		Label:          "mcp（本机 MCP 服务：按需检索与调用，需 Mac 客户端在线）",
+		RequiresClient: true,
+		ClientWhitelist: map[string][]string{
+			"mcp": nil,
+		},
+		ClientTools: []WorkerClientToolMeta{
+			{ServerName: "mcp", Name: "mcp.list_tools", ShortDesc: "列出本机 MCP 服务/某服务的工具（分页）"},
+			{ServerName: "mcp", Name: "mcp.search_tools", ShortDesc: "按关键词检索本机 MCP 工具（多服务）"},
+			{ServerName: "mcp", Name: "mcp.describe_tool", ShortDesc: "查看某个 MCP 工具的参数 schema"},
+			{ServerName: "mcp", Name: "mcp.call_tool", ShortDesc: "调用某个 MCP 工具（默认需用户确认）"},
 		},
 	},
 	WorkerGroupBookkeeping: {

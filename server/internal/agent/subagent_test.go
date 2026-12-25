@@ -552,10 +552,10 @@ func TestBuildWorkerSystemPrompt(t *testing.T) {
 }
 
 func TestWorkerGroupSpecs(t *testing.T) {
-	if len(workerGroupSpecs) != 5 {
-		t.Fatalf("应有 5 个工具组: %+v", workerGroupSpecs)
+	if len(workerGroupSpecs) != 6 {
+		t.Fatalf("应有 6 个工具组: %+v", workerGroupSpecs)
 	}
-	if !slices.Equal(tool.WorkerGroupOrder, []string{"content", "retrieval", "files", "browser", "bookkeeping"}) {
+	if !slices.Equal(tool.WorkerGroupOrder, []string{"content", "retrieval", "files", "browser", "bookkeeping", "mcp"}) {
 		t.Fatalf("组顺序固定: %v", tool.WorkerGroupOrder)
 	}
 	reg := tool.NewRegistry()

@@ -57,6 +57,7 @@ server/data/markdownserver/data/
 client/xHelper/scripts/uitest/uitest.local.json
 
 # Xcode build artifacts
+*.profraw
 build/
 DerivedData/
 

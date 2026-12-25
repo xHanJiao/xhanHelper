@@ -1,0 +1,725 @@
+{
+  "tools": [
+    {
+      "server": "knowledge-compiler",
+      "name": "kc_query_vault",
+      "description": "查询本地 OKF 知识库：按关键词检索匹配的笔记与概念"
+    },
+    {
+      "server": "knowledge-compiler",
+      "name": "kc_get_graph_summary",
+      "description": "Get a summary of the knowledge graph: node counts, central concepts and clusters"
+    },
+    {
+      "server": "knowledge-compiler",
+      "name": "kc_list_notes",
+      "description": "列出知识库里的笔记，支持标签过滤"
+    },
+    {
+      "server": "knowledge-compiler",
+      "name": "kc_read_note",
+      "description": "Read the full content of a knowledge note by path"
+    },
+    {
+      "server": "knowledge-compiler",
+      "name": "kc_backlinks",
+      "description": "List backlinks and incoming references for a note"
+    },
+    {
+      "server": "github",
+      "name": "create_issue",
+      "description": "Create a new issue in a GitHub repository"
+    },
+    {
+      "server": "github",
+      "name": "list_issues",
+      "description": "List issues in a repository with state and label filters"
+    },
+    {
+      "server": "github",
+      "name": "get_issue",
+      "description": "Get details of a specific issue including comments"
+    },
+    {
+      "server": "github",
+      "name": "update_issue",
+      "description": "Update an existing issue title, body, state or labels"
+    },
+    {
+      "server": "github",
+      "name": "add_issue_comment",
+      "description": "Add a comment to an issue or pull request"
+    },
+    {
+      "server": "github",
+      "name": "search_repositories",
+      "description": "Search GitHub repositories by name, description, or topics"
+    },
+    {
+      "server": "github",
+      "name": "list_repositories",
+      "description": "List repositories for the authenticated user"
+    },
+    {
+      "server": "github",
+      "name": "get_repository",
+      "description": "Get details of a repository"
+    },
+    {
+      "server": "github",
+      "name": "create_repository",
+      "description": "Create a new repository in your account or organization"
+    },
+    {
+      "server": "github",
+      "name": "fork_repository",
+      "description": "Fork a repository to your account"
+    },
+    {
+      "server": "github",
+      "name": "create_pull_request",
+      "description": "Create a new pull request from a head branch to a base branch"
+    },
+    {
+      "server": "github",
+      "name": "list_pull_requests",
+      "description": "List pull requests in a repository"
+    },
+    {
+      "server": "github",
+      "name": "get_pull_request",
+      "description": "Get details of a specific pull request including diff and reviews"
+    },
+    {
+      "server": "github",
+      "name": "merge_pull_request",
+      "description": "Merge a pull request using merge, squash or rebase"
+    },
+    {
+      "server": "github",
+      "name": "update_pull_request",
+      "description": "Update a pull request title, body, base branch or state"
+    },
+    {
+      "server": "github",
+      "name": "create_pull_request_review",
+      "description": "Submit a review on a pull request with approve or request changes"
+    },
+    {
+      "server": "github",
+      "name": "list_pull_request_files",
+      "description": "List files changed in a pull request"
+    },
+    {
+      "server": "github",
+      "name": "update_pull_request_branch",
+      "description": "Update the head branch of a pull request with the latest base changes"
+    },
+    {
+      "server": "github",
+      "name": "create_branch",
+      "description": "Create a new branch in a repository from a commit or branch"
+    },
+    {
+      "server": "github",
+      "name": "list_branches",
+      "description": "List branches in a repository"
+    },
+    {
+      "server": "github",
+      "name": "get_branch",
+      "description": "Get details of a branch"
+    },
+    {
+      "server": "github",
+      "name": "delete_branch",
+      "description": "Delete a branch from a repository"
+    },
+    {
+      "server": "github",
+      "name": "list_commits",
+      "description": "List commits in a repository branch with pagination"
+    },
+    {
+      "server": "github",
+      "name": "get_commit",
+      "description": "Get details of a specific commit including files and stats"
+    },
+    {
+      "server": "github",
+      "name": "search_code",
+      "description": "Search code across GitHub repositories using query syntax"
+    },
+    {
+      "server": "github",
+      "name": "search_users",
+      "description": "Search GitHub users by name or username"
+    },
+    {
+      "server": "github",
+      "name": "search_issues",
+      "description": "Search issues and pull requests across repositories"
+    },
+    {
+      "server": "github",
+      "name": "get_file_contents",
+      "description": "Get the contents of a file or directory in a repository"
+    },
+    {
+      "server": "github",
+      "name": "create_or_update_file",
+      "description": "Create or update a single file in a repository"
+    },
+    {
+      "server": "github",
+      "name": "delete_file",
+      "description": "Delete a file from a repository"
+    },
+    {
+      "server": "github",
+      "name": "push_files",
+      "description": "Push multiple files to a repository in a single commit"
+    },
+    {
+      "server": "github",
+      "name": "create_release",
+      "description": "Create a new release for a repository tag"
+    },
+    {
+      "server": "github",
+      "name": "list_releases",
+      "description": "List releases for a repository"
+    },
+    {
+      "server": "github",
+      "name": "get_release",
+      "description": "Get a release by tag name"
+    },
+    {
+      "server": "github",
+      "name": "delete_release",
+      "description": "Delete a release by release id"
+    },
+    {
+      "server": "github",
+      "name": "get_latest_release",
+      "description": "Get the latest release for a repository"
+    },
+    {
+      "server": "github",
+      "name": "list_tags",
+      "description": "List tags in a repository"
+    },
+    {
+      "server": "github",
+      "name": "get_tag",
+      "description": "Get a tag by name"
+    },
+    {
+      "server": "github",
+      "name": "list_teams",
+      "description": "List teams in an organization"
+    },
+    {
+      "server": "github",
+      "name": "get_team_members",
+      "description": "List members of a team"
+    },
+    {
+      "server": "github",
+      "name": "list_organizations",
+      "description": "List organizations for the authenticated user"
+    },
+    {
+      "server": "github",
+      "name": "get_organization",
+      "description": "Get details of an organization"
+    },
+    {
+      "server": "github",
+      "name": "list_milestones",
+      "description": "List milestones for a repository"
+    },
+    {
+      "server": "github",
+      "name": "create_milestone",
+      "description": "Create a milestone for a repository"
+    },
+    {
+      "server": "github",
+      "name": "update_milestone",
+      "description": "Update a milestone"
+    },
+    {
+      "server": "github",
+      "name": "delete_milestone",
+      "description": "Delete a milestone"
+    },
+    {
+      "server": "github",
+      "name": "list_labels",
+      "description": "List labels for a repository"
+    },
+    {
+      "server": "github",
+      "name": "get_label",
+      "description": "Get a label by name"
+    },
+    {
+      "server": "github",
+      "name": "create_label",
+      "description": "Create a label in a repository"
+    },
+    {
+      "server": "github",
+      "name": "delete_label",
+      "description": "Delete a label from a repository"
+    },
+    {
+      "server": "github",
+      "name": "add_labels_to_issue",
+      "description": "Add labels to an issue"
+    },
+    {
+      "server": "github",
+      "name": "remove_label_from_issue",
+      "description": "Remove a label from an issue"
+    },
+    {
+      "server": "github",
+      "name": "list_assignees",
+      "description": "List assignable users for a repository"
+    },
+    {
+      "server": "github",
+      "name": "add_assignees_to_issue",
+      "description": "Assign users to an issue"
+    },
+    {
+      "server": "github",
+      "name": "lock_issue",
+      "description": "Lock an issue conversation"
+    },
+    {
+      "server": "github",
+      "name": "unlock_issue",
+      "description": "Unlock an issue conversation"
+    },
+    {
+      "server": "github",
+      "name": "list_notifications",
+      "description": "List notifications for the authenticated user"
+    },
+    {
+      "server": "github",
+      "name": "mark_notification_read",
+      "description": "Mark a notification thread as read"
+    },
+    {
+      "server": "github",
+      "name": "get_me",
+      "description": "Get the authenticated GitHub user profile"
+    },
+    {
+      "server": "github",
+      "name": "list_followers",
+      "description": "List followers of a user"
+    },
+    {
+      "server": "github",
+      "name": "list_starred_repositories",
+      "description": "List repositories starred by the authenticated user"
+    },
+    {
+      "server": "github",
+      "name": "star_repository",
+      "description": "Star a repository"
+    },
+    {
+      "server": "github",
+      "name": "unstar_repository",
+      "description": "Unstar a repository"
+    },
+    {
+      "server": "github",
+      "name": "list_watchers",
+      "description": "List watchers for a repository"
+    },
+    {
+      "server": "github",
+      "name": "list_workflows",
+      "description": "List workflows in a repository"
+    },
+    {
+      "server": "github",
+      "name": "list_workflow_runs",
+      "description": "List workflow runs for a repository"
+    },
+    {
+      "server": "github",
+      "name": "get_workflow_run",
+      "description": "Get details of a workflow run"
+    },
+    {
+      "server": "github",
+      "name": "run_workflow",
+      "description": "Trigger a workflow dispatch run"
+    },
+    {
+      "server": "github",
+      "name": "cancel_workflow_run",
+      "description": "Cancel a workflow run"
+    },
+    {
+      "server": "github",
+      "name": "rerun_workflow_run",
+      "description": "Re-run a workflow run"
+    },
+    {
+      "server": "github",
+      "name": "list_artifacts",
+      "description": "List artifacts for a repository"
+    },
+    {
+      "server": "github",
+      "name": "download_artifact",
+      "description": "Download a workflow artifact"
+    },
+    {
+      "server": "github",
+      "name": "list_codespaces",
+      "description": "List codespaces for the authenticated user"
+    },
+    {
+      "server": "github",
+      "name": "create_codespace",
+      "description": "Create a codespace for a repository branch"
+    },
+    {
+      "server": "github",
+      "name": "list_secrets",
+      "description": "List repository secrets"
+    },
+    {
+      "server": "github",
+      "name": "create_or_update_secret",
+      "description": "Create or update a repository secret"
+    },
+    {
+      "server": "github",
+      "name": "list_deploy_keys",
+      "description": "List deploy keys for a repository"
+    },
+    {
+      "server": "github",
+      "name": "list_environments",
+      "description": "List environments for a repository"
+    },
+    {
+      "server": "github",
+      "name": "list_deployments",
+      "description": "List deployments for a repository"
+    },
+    {
+      "server": "github",
+      "name": "create_deployment",
+      "description": "Create a deployment for a ref"
+    },
+    {
+      "server": "github",
+      "name": "list_packages",
+      "description": "List packages for an organization"
+    },
+    {
+      "server": "github",
+      "name": "get_package",
+      "description": "Get details of a package"
+    },
+    {
+      "server": "github",
+      "name": "list_projects",
+      "description": "List projects in an organization"
+    },
+    {
+      "server": "github",
+      "name": "create_project",
+      "description": "Create a project board"
+    },
+    {
+      "server": "github",
+      "name": "list_project_columns",
+      "description": "List columns in a project"
+    },
+    {
+      "server": "github",
+      "name": "list_discussions",
+      "description": "List discussions in a repository"
+    },
+    {
+      "server": "github",
+      "name": "create_discussion",
+      "description": "Create a discussion in a repository"
+    },
+    {
+      "server": "github",
+      "name": "list_check_runs",
+      "description": "List check runs for a commit ref"
+    },
+    {
+      "server": "github",
+      "name": "list_statuses",
+      "description": "List combined statuses for a commit ref"
+    },
+    {
+      "server": "github",
+      "name": "list_gists",
+      "description": "List gists for the authenticated user"
+    },
+    {
+      "server": "local-tools",
+      "name": "kc_search_notes",
+      "description": "搜索知识笔记全文，按关键词返回相关段落"
+    },
+    {
+      "server": "local-tools",
+      "name": "kc_create_note",
+      "description": "新建一条知识笔记"
+    },
+    {
+      "server": "local-tools",
+      "name": "kc_update_note",
+      "description": "更新知识笔记内容"
+    },
+    {
+      "server": "local-tools",
+      "name": "kc_delete_note",
+      "description": "删除指定的知识笔记"
+    },
+    {
+      "server": "local-tools",
+      "name": "kc_query_graph",
+      "description": "查询知识图谱里的关联关系"
+    },
+    {
+      "server": "local-tools",
+      "name": "kc_summarize",
+      "description": "为知识库笔记生成摘要"
+    },
+    {
+      "server": "local-tools",
+      "name": "weather_forecast",
+      "description": "查询未来几天的天气预报"
+    },
+    {
+      "server": "local-tools",
+      "name": "calendar_events",
+      "description": "列出日程安排"
+    }
+  ],
+  "queries": [
+    {
+      "query": "create_issue",
+      "expect_top3": [
+        "github/create_issue"
+      ]
+    },
+    {
+      "query": "search_repositories",
+      "expect_top3": [
+        "github/search_repositories"
+      ]
+    },
+    {
+      "query": "pull request",
+      "expect_top3": [
+        "github/create_pull_request",
+        "github/list_pull_requests",
+        "github/get_pull_request"
+      ]
+    },
+    {
+      "query": "issue",
+      "expect_top3": [
+        "add_assignees_to_issue",
+        "add_issue_comment",
+        "add_labels_to_issue",
+        "create_issue",
+        "get_issue",
+        "list_issues",
+        "lock_issue",
+        "remove_label_from_issue",
+        "search_issues",
+        "unlock_issue",
+        "update_issue"
+      ]
+    },
+    {
+      "query": "repositories",
+      "expect_top3": [
+        "github/search_repositories",
+        "github/list_repositories",
+        "github/get_repository"
+      ]
+    },
+    {
+      "query": "notification",
+      "expect_top3": [
+        "github/list_notifications",
+        "github/mark_notification_read"
+      ]
+    },
+    {
+      "query": "workflow",
+      "expect_top3": [
+        "github/list_workflows",
+        "github/list_workflow_runs",
+        "github/run_workflow"
+      ]
+    },
+    {
+      "query": "codespace",
+      "expect_top3": [
+        "github/list_codespaces",
+        "github/create_codespace"
+      ]
+    },
+    {
+      "query": "release",
+      "expect_top3": [
+        "github/create_release",
+        "github/list_releases",
+        "github/get_release"
+      ]
+    },
+    {
+      "query": "milestone",
+      "expect_top3": [
+        "github/list_milestones",
+        "github/create_milestone"
+      ]
+    },
+    {
+      "query": "label",
+      "expect_top3": [
+        "github/list_labels",
+        "github/create_label",
+        "github/add_labels_to_issue"
+      ]
+    },
+    {
+      "query": "discussion",
+      "expect_top3": [
+        "github/list_discussions",
+        "github/create_discussion"
+      ]
+    },
+    {
+      "query": "gist",
+      "expect_top3": [
+        "github/list_gists"
+      ]
+    },
+    {
+      "query": "知识库",
+      "expect_top3": [
+        "knowledge-compiler/kc_query_vault",
+        "local-tools/kc_search_notes"
+      ]
+    },
+    {
+      "query": "知识",
+      "expect_top3": [
+        "knowledge-compiler/kc_query_vault",
+        "local-tools/kc_search_notes"
+      ]
+    },
+    {
+      "query": "图谱",
+      "expect_top3": [
+        "local-tools/kc_query_graph",
+        "knowledge-compiler/kc_get_graph_summary"
+      ]
+    },
+    {
+      "query": "天气",
+      "expect_top3": [
+        "local-tools/weather_forecast"
+      ]
+    },
+    {
+      "query": "知识图谱",
+      "expect_top3": [
+        "local-tools/kc_query_graph",
+        "knowledge-compiler/kc_get_graph_summary"
+      ]
+    },
+    {
+      "query": "knowledge graph",
+      "expect_top3": [
+        "knowledge-compiler/kc_get_graph_summary"
+      ]
+    },
+    {
+      "query": "backlinks",
+      "expect_top3": [
+        "knowledge-compiler/kc_backlinks"
+      ]
+    },
+    {
+      "query": "summary",
+      "expect_top3": [
+        "knowledge-compiler/kc_get_graph_summary"
+      ]
+    },
+    {
+      "query": "quantum entanglement",
+      "expect_top3": []
+    },
+    {
+      "query": "xyzzy plugh",
+      "expect_top3": [],
+      "zero": true
+    },
+    {
+      "query": "issue",
+      "server": "knowledge-compiler",
+      "expect_top3": []
+    },
+    {
+      "query": "search",
+      "server": "github",
+      "expect_top3": [
+        "github/search_code",
+        "github/search_repositories",
+        "github/search_issues",
+        "github/search_users"
+      ]
+    },
+    {
+      "query": "\"",
+      "expect_top3": [],
+      "meta": true
+    },
+    {
+      "query": "OR",
+      "expect_top3": [],
+      "meta": true
+    },
+    {
+      "query": "*",
+      "expect_top3": [],
+      "meta": true
+    },
+    {
+      "query": "NEAR",
+      "expect_top3": [],
+      "meta": true
+    },
+    {
+      "query": "",
+      "expect_top3": [],
+      "empty_semantics": true,
+      "meta": true
+    }
+  ]
+}

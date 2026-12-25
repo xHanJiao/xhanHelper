@@ -25,7 +25,7 @@ nonisolated final class MCPServer: @unchecked Sendable {
     private let now: @Sendable () -> Date
 
     private let lock = NSLock()
-    private let writeLock = NSLock()
+    private let writeQueue = DispatchQueue(label: "xhanHelper.MCPServer.write")
     private nonisolated(unsafe) var _state: MCPServerState = .stopped
     private nonisolated(unsafe) var _toolsCache: [MCPToolDef] = []
     private nonisolated(unsafe) var _lastUsedAt: Date
@@ -139,6 +139,8 @@ nonisolated final class MCPServer: @unchecked Sendable {
         let errPipe = Pipe()
         let inRead = inPipe.fileHandleForReading.fileDescriptor
         let inWrite = inPipe.fileHandleForWriting.fileDescriptor
+        // 子进程被 kill 后写端可能继续写入：抑制 SIGPIPE，让 write 以错误返回而不是终止宿主进程。
+        _ = fcntl(inWrite, F_SETNOSIGPIPE, 1)
         let outRead = outPipe.fileHandleForReading.fileDescriptor
         let outWrite = outPipe.fileHandleForWriting.fileDescriptor
         let errRead = errPipe.fileHandleForReading.fileDescriptor
@@ -261,7 +263,7 @@ nonisolated final class MCPServer: @unchecked Sendable {
             if initResp.isError {
                 throw MCPError(message: "initialize 失败: \(initResp.errorMessage ?? "unknown")")
             }
-            try send(JSONRPC.notificationData(method: "notifications/initialized"))
+            try await send(JSONRPC.notificationData(method: "notifications/initialized"))
 
             let listResp = try await call(method: "tools/list", timeoutSecs: startTimeout)
             if listResp.isError {
@@ -307,7 +309,10 @@ nonisolated final class MCPServer: @unchecked Sendable {
         let (pid, wasExited, outPipe, errPipe, inPipe) = captured
         outPipe?.fileHandleForReading.readabilityHandler = nil
         errPipe?.fileHandleForReading.readabilityHandler = nil
-        writeLock.withLock { try? inPipe?.fileHandleForWriting.close() }
+        // 不等待 writeQueue：阻塞中的 stdin 写入必须允许 stop 立即发信号/回失败（子进程死亡后写入会自行返回）。
+        writeQueue.async { [pipe = inPipe] in
+            try? pipe?.fileHandleForWriting.close()
+        }
         try? outPipe?.fileHandleForReading.close()
         try? errPipe?.fileHandleForReading.close()
         failAllPending(error)
@@ -446,19 +451,28 @@ nonisolated final class MCPServer: @unchecked Sendable {
                 return
             }
 
+            // 超时兜底先于写入注册：stdin 写入可能被不读输入的子进程阻塞。
+            DispatchQueue.global().asyncAfter(deadline: .now() + timeoutSecs) { [weak self] in
+                guard let self else { return }
+                let c = self.lock.withLock { self.pending.removeValue(forKey: id) }
+                c?.resume(throwing: MCPError(message: "\(method) 超时（\(Self.formatSeconds(timeoutSecs))）", kind: .timeout))
+            }
+            let payload: Data
             do {
-                try send(JSONRPC.requestData(id: id, method: method, params: params))
+                payload = try JSONRPC.requestData(id: id, method: method, params: params)
             } catch {
                 let c = lock.withLock { pending.removeValue(forKey: id) }
                 c?.resume(throwing: error)
                 return
             }
-
-            // 超时兜底
-            DispatchQueue.global().asyncAfter(deadline: .now() + timeoutSecs) { [weak self] in
-                guard let self else { return }
+            enqueueWrite(payload) { [weak self] err in
+                guard let err, let self else { return }
                 let c = self.lock.withLock { self.pending.removeValue(forKey: id) }
-                c?.resume(throwing: MCPError(message: "\(method) 超时（\(Self.formatSeconds(timeoutSecs))）", kind: .timeout))
+                if let c {
+                    c.resume(throwing: err)
+                } else {
+                    MCPLog.error("[MCP] \(self.config.name) 请求写入失败（请求已超时或被停止）：\(err.message)")
+                }
             }
         }
     }
@@ -470,15 +484,32 @@ nonisolated final class MCPServer: @unchecked Sendable {
         return String(format: "%.1fs", secs)
     }
 
-    nonisolated private func send(_ data: Data) throws {
-        try writeLock.withLock {
-            guard let fh = lock.withLock({ stdinPipe?.fileHandleForWriting }) else {
-                throw MCPError(message: "MCP 进程未运行", kind: .notRunning)
+    nonisolated private func send(_ data: Data) async throws {
+        let error: MCPError? = await withCheckedContinuation { cont in
+            enqueueWrite(data) { err in
+                cont.resume(returning: err)
+            }
+        }
+        if let error { throw error }
+    }
+
+    /// 串行写入队列：同一连接的 NDJSON 行不会交错，且写入阻塞不占用 Swift 并发/actor 线程。
+    nonisolated private func enqueueWrite(_ data: Data, completion: @escaping @Sendable (MCPError?) -> Void) {
+        writeQueue.async { [weak self] in
+            guard let self else {
+                completion(MCPError(message: "MCPServer 已释放", kind: .notRunning))
+                return
+            }
+            let fh = self.lock.withLock { self.stdinPipe?.fileHandleForWriting }
+            guard let fh else {
+                completion(MCPError(message: "MCP 进程未运行", kind: .notRunning))
+                return
             }
             do {
                 try fh.write(contentsOf: data)
+                completion(nil)
             } catch {
-                throw MCPError(message: "写入 MCP 进程失败: \(error.localizedDescription)", kind: .exited)
+                completion(MCPError(message: "写入 MCP 进程失败: \(error.localizedDescription)", kind: .exited))
             }
         }
     }

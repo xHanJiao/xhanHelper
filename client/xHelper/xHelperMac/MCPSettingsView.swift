@@ -1395,6 +1395,7 @@ final class MCPSettingsModel: ObservableObject {
     private var entries: [MCPServerEntry] = []
     private var snapshots: [MCPServiceSnapshot] = []
     private var status: MCPLoadStatus = .empty
+    private var transientBanner: MCPBannerData?
 
     init(store: MCPConfigStore = .appStore, manager: MCPManager = .shared) {
         self.store = store
@@ -1413,7 +1414,7 @@ final class MCPSettingsModel: ObservableObject {
         entries = await store.currentEntries()
         readOnly = status.readOnly
         services = makeRows()
-        banner = makeBanner()
+        banner = transientBanner ?? makeBanner()
     }
 
     private func makeRows() -> [MCPServiceRowData] {
@@ -1473,11 +1474,12 @@ final class MCPSettingsModel: ObservableObject {
         do {
             let updated = try await store.setEnabled(name, enabled)
             _ = await manager.reload(entries: updated)
+            transientBanner = nil
             await refresh()
         } catch {
             MCPLog.error("[MCPSettingsModel] 切换启用失败 \(name): \(error.localizedDescription)")
+            transientBanner = MCPBannerData(kind: .error, title: "保存失败", detail: MCPConfigStore.describe(error), actionTitle: nil)
             await refresh()
-            banner = MCPBannerData(kind: .error, title: "保存失败", detail: MCPConfigStore.describe(error), actionTitle: nil)
         }
     }
 
@@ -1496,11 +1498,12 @@ final class MCPSettingsModel: ObservableObject {
         do {
             let updated = try await store.remove(name)
             _ = await manager.reload(entries: updated)
+            transientBanner = nil
             await refresh()
         } catch {
             MCPLog.error("[MCPSettingsModel] 移除失败 \(name): \(error.localizedDescription)")
+            transientBanner = MCPBannerData(kind: .error, title: "移除失败", detail: MCPConfigStore.describe(error), actionTitle: nil)
             await refresh()
-            banner = MCPBannerData(kind: .error, title: "移除失败", detail: MCPConfigStore.describe(error), actionTitle: nil)
         }
     }
 
@@ -1508,12 +1511,13 @@ final class MCPSettingsModel: ObservableObject {
         do {
             let updated = try await store.recoverFromBackup()
             _ = await manager.reload(entries: updated)
+            transientBanner = nil
             await refresh()
         } catch {
             MCPLog.error("[MCPSettingsModel] .bak 恢复失败: \(error.localizedDescription)")
+            transientBanner = MCPBannerData(kind: .error, title: "恢复失败", detail: MCPConfigStore.describe(error),
+                                            actionTitle: status.hasBackup ? "用 .bak 恢复" : nil)
             await refresh()
-            banner = MCPBannerData(kind: .error, title: "恢复失败", detail: MCPConfigStore.describe(error),
-                                   actionTitle: status.hasBackup ? "用 .bak 恢复" : nil)
         }
     }
 
@@ -1601,6 +1605,7 @@ final class MCPSettingsModel: ObservableObject {
             }
             let outcomes = await manager.reload(entries: updated)
             let outcome = outcomes[name]
+            transientBanner = nil
             await refresh()
             let result: MCPProbeResult
             switch outcome {
@@ -1657,12 +1662,13 @@ final class MCPSettingsModel: ObservableObject {
             guard !added.isEmpty else { return 0 }
             let updated = await store.currentEntries()
             _ = await manager.reload(entries: updated)
+            transientBanner = nil
             await refresh()
             return added.count
         } catch {
             MCPLog.error("[MCPSettingsModel] 导入失败: \(error.localizedDescription)")
+            transientBanner = MCPBannerData(kind: .error, title: "导入失败", detail: MCPConfigStore.describe(error), actionTitle: nil)
             await refresh()
-            banner = MCPBannerData(kind: .error, title: "导入失败", detail: MCPConfigStore.describe(error), actionTitle: nil)
             return 0
         }
     }

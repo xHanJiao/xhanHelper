@@ -1,6 +1,28 @@
 #if os(macOS)
 import Foundation
 
+/// 进程内配置代次（线程安全）：供 store 在落盘前同步校验缓存是否仍属于当前配置。
+nonisolated final class MCPRevisionTracker: @unchecked Sendable {
+    private let lock = NSLock()
+    private var counter: UInt64 = 0
+    private var revisions: [String: UInt64] = [:]
+
+    func bump(_ name: String) {
+        lock.withLock {
+            counter &+= 1
+            revisions[name] = counter
+        }
+    }
+
+    func current(_ name: String) -> UInt64 {
+        lock.withLock { revisions[name] ?? 0 }
+    }
+
+    func isCurrent(_ name: String, _ revision: UInt64) -> Bool {
+        current(name) == revision
+    }
+}
+
 nonisolated enum MCPProbeOutcome: Sendable, Equatable {
     case success(toolCount: Int)
     case failure(String)
@@ -75,8 +97,7 @@ actor MCPManager {
     private var index = MCPToolIndex()
     private var reaperTask: Task<Void, Never>?
     private var paged: PagedResult?
-    private var revisionCounter: UInt64 = 0
-    private var entryRevisions: [String: UInt64] = [:]
+    private let revisions = MCPRevisionTracker()
 
     private struct StartAttempt {
         let token: UUID
@@ -155,16 +176,15 @@ actor MCPManager {
     }
 
     private func bumpRevision(_ name: String) {
-        revisionCounter &+= 1
-        entryRevisions[name] = revisionCounter
+        revisions.bump(name)
     }
 
     private func currentRevision(_ name: String) -> UInt64 {
-        entryRevisions[name] ?? 0
+        revisions.current(name)
     }
 
     private func isCurrentRevision(_ name: String, _ revision: UInt64) -> Bool {
-        currentRevision(name) == revision
+        revisions.isCurrent(name, revision)
     }
 
     private func updateTrustMirror() async {
@@ -463,7 +483,7 @@ actor MCPManager {
         guard isCurrentRevision(name, revision), let current = entriesByName[name], current.enabled else {
             return .failure("配置在探测期间已变更，结果已丢弃")
         }
-        let cache = await persistCatalog(name: name, tools: tools)
+        let cache = await persistCatalog(name: name, tools: tools, revision: revision)
         guard isCurrentRevision(name, revision), let current = entriesByName[name], current.enabled else {
             return .failure("配置在探测期间已变更，结果已丢弃")
         }
@@ -476,12 +496,14 @@ actor MCPManager {
         return .success(toolCount: visibleCount)
     }
 
-    private func persistCatalog(name: String, tools: [MCPToolDef]) async -> MCPCatalogCache {
+    private func persistCatalog(name: String, tools: [MCPToolDef], revision: UInt64) async -> MCPCatalogCache {
         guard let store else {
             return MCPCatalogCache(name: name, tools: tools, schemasOmitted: false)
         }
+        let tracker = revisions
+        let isCurrent: @Sendable () -> Bool = { tracker.isCurrent(name, revision) }
         do {
-            return try await store.saveCache(name: name, tools: tools)
+            return try await store.saveCache(name: name, tools: tools, isCurrent: isCurrent)
         } catch {
             MCPLog.error("[MCP] 写 schema 缓存失败 \(name): \(error.localizedDescription)")
             return MCPCatalogCache(name: name, tools: tools, schemasOmitted: false)
@@ -569,7 +591,7 @@ actor MCPManager {
             stopReaperIfIdle()
             return
         }
-        let cache = await persistCatalog(name: name, tools: server.toolsCache)
+        let cache = await persistCatalog(name: name, tools: server.toolsCache, revision: revision)
         guard isCurrentRevision(name, revision), entriesByName[name] != nil, servers[name] === server else {
             if entriesByName[name] == nil, let store {
                 await store.deleteCache(name: name)
@@ -704,7 +726,7 @@ actor MCPManager {
             guard isCurrentRevision(server, revision), entriesByName[server]?.enabled == true else {
                 return (nil, staleCatalogError(server: server))
             }
-            let cache = await persistCatalog(name: server, tools: tools)
+            let cache = await persistCatalog(name: server, tools: tools, revision: revision)
             guard isCurrentRevision(server, revision), entriesByName[server]?.enabled == true else {
                 return (nil, staleCatalogError(server: server))
             }

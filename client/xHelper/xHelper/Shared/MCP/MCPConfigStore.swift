@@ -534,8 +534,9 @@ actor MCPConfigStore {
     }
 
     /// 写入单服务 schema 缓存；紧凑 JSON > 1MB 时降级为仅 `name + description`（`schemas_omitted: true`）。
+    /// `isCurrent` 在真正落盘前求值：配置已变更（过期探测结果）时跳过写盘，避免旧 schema 覆盖新缓存。
     @discardableResult
-    func saveCache(name: String, tools: [MCPToolDef]) throws -> MCPCatalogCache {
+    func saveCache(name: String, tools: [MCPToolDef], isCurrent: (@Sendable () -> Bool)? = nil) throws -> MCPCatalogCache {
         try createDirectories()
         let cacheDir = cacheDirectoryURL
         var isDir: ObjCBool = false
@@ -581,12 +582,17 @@ actor MCPConfigStore {
                 throw MCPConfigStoreError.io("编码降级缓存失败：\(error.localizedDescription)")
             }
         }
-        let url = cacheDir.appendingPathComponent(Self.cacheFileName(name))
-        try atomicWrite(payload, to: url, permissions: 0o600)
         let cacheTools = omitted
             ? tools.map { MCPToolDef(name: $0.name, description: $0.description, inputSchema: nil) }
             : tools
-        return MCPCatalogCache(name: name, tools: cacheTools, schemasOmitted: omitted)
+        let cache = MCPCatalogCache(name: name, tools: cacheTools, schemasOmitted: omitted)
+        if let isCurrent, !isCurrent() {
+            MCPLog.info("[MCPConfigStore] 跳过过期缓存写入 \(name)")
+            return cache
+        }
+        let url = cacheDir.appendingPathComponent(Self.cacheFileName(name))
+        try atomicWrite(payload, to: url, permissions: 0o600)
+        return cache
     }
 
     func deleteCache(name: String) {

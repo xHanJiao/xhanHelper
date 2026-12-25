@@ -540,5 +540,17 @@ final class MCPConfigStoreTests: XCTestCase {
         XCTAssertTrue(caches.isEmpty)
     }
 
+    func testSaveCacheSkipsWriteWhenRevisionNoLongerCurrent() async throws {
+        let (store, _) = MCPTestSupport.makeStore()
+        let tools = [MCPToolDef(name: "t", description: "d", inputSchema: ["type": "object"])]
+        let cache = try await store.saveCache(name: "stale", tools: tools, isCurrent: { false })
+        XCTAssertEqual(cache.tools.map(\.name), ["t"])
+        let loaded = await store.loadCaches()
+        XCTAssertNil(loaded["stale"], "过期缓存不应落盘")
+        _ = try await store.saveCache(name: "fresh", tools: tools, isCurrent: { true })
+        let loadedFresh = await store.loadCaches()
+        XCTAssertEqual(loadedFresh["fresh"]?.tools.map(\.name), ["t"])
+    }
+
 }
 #endif

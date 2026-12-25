@@ -1126,5 +1126,35 @@ final class MCPLifecycleTests: XCTestCase {
         await mgr.shutdown()
     }
 
+    func testBlockedStdinWriteTimeoutAndStopReturnBoundedAndKillProcess() async throws {
+        let rec = MCPTestSupport.tempPath("blocked-write")
+        let gate = MCPTestSupport.tempPath("blocked-gate")
+        let entry = try MCPTestSupport.makeEntry("blocked", mode: "gate-call",
+                                                 extraArgs: ["--gate", gate], record: rec)
+        let (_, _, mgr, _) = await MCPTestSupport.makeManager()
+        _ = await mgr.reload(entries: [entry])
+
+        let first = Task {
+            await mgr.callTool(server: "blocked", tool: "echo", arguments: ["gate": gate], deadlineSecs: 10)
+        }
+        let entered = await MCPTestSupport.waitUntil(timeout: 3) { !MCPTestSupport.callRecords(rec).isEmpty }
+        XCTAssertTrue(entered, "第一个调用应进入 gate 阻塞态（子进程不再读 stdin）")
+        let pid = try XCTUnwrap(MCPTestSupport.spawnPids(rec).last)
+
+        // 大参数超过管道容量，子进程不读 stdin → 写入阻塞；超时/停止必须有界返回并杀掉进程。
+        let big = String(repeating: "X", count: 200_000)
+        let started = Date()
+        let second = await mgr.callTool(server: "blocked", tool: "echo", arguments: ["text": big], deadlineSecs: 0.4)
+        let elapsed = Date().timeIntervalSince(started)
+        XCTAssertLessThan(elapsed, 3.0, "阻塞写不能让 callTool/stop 挂死：\(second.prefix(200))")
+        XCTAssertTrue(second.contains("call_timeout") || second.contains("超时") || second.contains("error"),
+                      "\(second.prefix(200))")
+        let dead = await MCPTestSupport.waitUntil(timeout: 3) { !MCPTestSupport.isAlive(pid) }
+        XCTAssertTrue(dead, "超时后应杀掉阻塞的 MCP 进程")
+        let firstResult = await first.value
+        XCTAssertFalse(firstResult.isEmpty)
+        await mgr.shutdown()
+    }
+
 }
 #endif

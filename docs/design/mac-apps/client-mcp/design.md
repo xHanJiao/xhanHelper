@@ -437,7 +437,9 @@ Button { present(.mcp) } label: { Label("MCP 服务", systemImage: "puzzlepiece.
 ## 8. 探针（实现前先验证的两条缝）
 
 - **P1 进程组/孤儿进程**：MCP 子进程可能再拉子进程（python 起 node 等）。`Process.terminate()` 只杀直接子进程。先用假服务（FakeMCP 的 `child-spawner` 模式）验证：纯 SIGTERM 是否残留孙进程；决定是否在 spawn 时 `setpgid`/`kill(-pid, SIGTERM)` 或依赖应用的清理命令。探针结果写入实现 PR 描述与 `docs/bugs/`（若踩坑）。
+  - **结论（2026-12-25，L1/真机探针）**：Foundation `Process` 派生的孙进程会另起进程组（PGID=自身 PID），只 `kill(-pid)` 不够；改为 `posix_spawn` + `POSIX_SPAWN_SETPGROUP`（子进程为组长）+ 重置信号处置/掩码，stopping 时用 libproc（`proc_listallpids` / `proc_pidinfo(PROC_PIDTBSDINFO)` 的 ppid + start time 校验）收集全部后代，SIGTERM→`killGrace` 后 SIGKILL；SIGKILL 闭包不捕获 `MCPServer` 实例，避免实例释放后兜底失效。stdout 由串行 `writeQueue` 写入并设置 `F_SETNOSIGPIPE`，超时定时器先于写入注册，`stop()` 不等待阻塞写。见 §后续变更。
 - **P2 Xcode + SwiftPM 双端链接固定 SQLite**：验证 macOS target 编译 `sqlite3.c`（含 `SQLITE_ENABLE_FTS5`）与 SwiftPM `SQLiteFTS` 都能 `PRAGMA compile_options` 看到 `ENABLE_FTS5`；确认产物**没有**额外链接系统 `libsqlite3`（`otool -L`）、无符号重复；记录 iOS target 不受影响。
+  - **结论（2026-12-25）**：SwiftPM `SQLiteFTS` 验 `sqlite3_libversion()=="3.54.0"` 且 `compile_options` 含 `ENABLE_FTS5`、`otool -L MCPCoreTests` 无系统 libsqlite3；Xcode `xcodebuild` macOS（Debug arm64）与 iOS Simulator 均通过，macOS App 产物 `otool -L` 无系统 libsqlite3、`strings` 含 `3.54.0`；iOS target 不编译 `sqlite3.c` / MCP 文件（`#if os(macOS)`）。
 
 ## 9. 改动文件清单
 
@@ -515,4 +517,23 @@ Button { present(.mcp) } label: { Label("MCP 服务", systemImage: "puzzlepiece.
 
 ## 后续变更
 
-（实现与评审后在此追加日期 + 变更 + 影响文件。）
+### 2026-12-25 实现落地 + 评审修复
+
+- **实现范围**：按本设计落地客户端 MCP 管理（配置/缓存/生命周期/固定元工具/风险确认/UI/备份恢复保留）与服务端 `mcp` worker 组（6 组、`task.tools` 1–6、角色 groups 上限 6），无 DB 模型/接口版本变化。
+- **新增客户端文件**：`client/xHelper/xHelper/Shared/MCP/{MCPConfigStore,MCPToolIndex,MCPMetaTools,MCPMetaToolProvider}.swift`、`client/xHelper/xHelper/Shared/Tools/MCPRiskPolicy.swift`、`client/xHelper/xHelperMac/MCPSettingsView.swift`、`client/xHelper/third_party/sqlite/3.54.0/{sqlite3.c,sqlite3.h,SQLITE_VERSION}`、`client/xHelper/Tests/FakeMCP/main.swift`、`client/xHelper/Tests/MCPCoreTests/*`（含 golden fixture `tool_search_queries.json`）；删除 `Shared/Tools/MCPProviderWrapper.swift`。
+- **修改客户端文件**：`Shared/MCP/{JSONRPC,MCPConfig,MCPServer,MCPManager}.swift`、`Shared/Tools/LocalToolRegistry.swift`、`Shared/ViewModels/{ChatViewModel,ChatViewModel+ClientTools}.swift`、`Shared/Services/{DeviceManager,LocalBackup}.swift`、`Shared/Views/SidebarHomeView.swift`、`xHelperMac/App.swift`、`xHelperMac/xHelperMac-Bridging-Header.h`、`client/xHelper/Package.swift`、`client/xHelper/xHelper.xcodeproj/project.pbxproj`。
+- **修改服务端文件**：`server/internal/model/worker_role.go`、`server/internal/tool/{worker_groups,task,worker_role,subagent}.go`、`server/internal/agent/{worker.go,promptbuilder/static.go}`、`server/internal/backup/backup.go` 及对应测试；新增 `worker_mcp_group_test.go` / `agent/worker_mcp_group_test.go` / `model/worker_role_mcp_test.go` / `backup/backup_mcp_test.go` / `agent/client_tools_mcp_test.go`。
+- **评审修复要点（第 1–3 轮）**：
+  - SIGTERM 忽略进程的 SIGKILL 兜底不再弱引用实例；`FakeMCP` 加 `ignore-term` 模式。
+  - stdin 写入改为串行 `writeQueue` + 超时先注册；`stop()` 不等待阻塞写，`F_SETNOSIGPIPE` 防止子进程退出时 SIGPIPE 终止宿主。
+  - 子进程环境改为宿主最小白名单（HOME/PATH/LANG/LC_*/TMPDIR 等）+ `config.env`，避免泄露宿主密钥；新增 `env-probe` 测试。
+  - `MCPManager` 增加线程安全配置代次（`MCPRevisionTracker`）：`probe`/`didStartServer`/`ensureCatalog`/`callTool` 跨 await 校验代次；`MCPConfigStore.saveCache` 落盘前同步校验 `isCurrent`，过期 schema 不落盘/不覆盖新缓存。
+  - `atomicWrite`：临时文件 open 失败抛错、rename 后 fsync 父目录（失败记日志）、权限设置失败记日志；`createDirectories` 失败上抛，`loadCaches`/`cleanOrphanCaches` 读目录失败记录原因。
+  - `MCPTrustMirror` 快照带单调序号防乱序覆盖；`MCPSettingsView` 停用服务保存返回「已停用，保存未检测」、面板 2s 轮询自动刷新且错误横幅用 `transientBanner` 保留；`searchTools` 空 query 先校验 `limit`；分页 `contentBudget=max(4,…)` 且至少推进一个完整字符。
+- **测试与覆盖率（2026-12-25 实测）**：
+  - Swift：`swift test --enable-code-coverage` 全绿；MCP 相关文件合计行覆盖 **2773/3031 = 91.49%**（JSONRPC/Config/MCPRiskPolicy 100%，MetaTools 98.9%，Provider 98.9%，ConfigStore 94.1%，MCPServer 90.7%，Manager 88.3%，LocalToolProvider 85.7%，ToolIndex 79.6% 主要为 SQLite 编译必可用导致的不可达/降级防御分支）。
+  - 性能：`swift test -c release -Xswiftc -DDEBUG --filter MCPPerformanceTests` 通过（rebuild < 100ms / search < 20ms 断言）。
+  - Go：`go test ./...` 全绿、`go vet ./...` 通过、`cover-diff.py data/coverage.out main` 改动块 **100.00%（9/9）**。
+  - Xcode：macOS Debug 与 iOS Simulator `xcodebuild` 全绿；`otool -L` 确认 App 未链接系统 `libsqlite3`，`strings` 含 `3.54.0`。
+  - 未验：L3 真机手工清单（§7）与 L4 模型在环（§8）需用户在真机/真实服务执行，见 `test-plan.md` 后续变更。
+- **其它**：新增 `.gitleaksignore`（仅屏蔽 vendored `sqlite3.c` 4 条 generic-api-key 误报）与 `.gitignore` `*.profraw`。

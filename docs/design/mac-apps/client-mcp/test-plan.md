@@ -250,4 +250,13 @@ swift test -c release --filter MCPPerformanceTests
 
 ## 后续变更
 
-（实现/评审后追加日期 + 变更 + 影响用例。）
+### 2026-12-25 执行与回填
+
+- **L1**：`swift test --enable-code-coverage` 全绿（覆盖 MCPCoreTests + 既有全部包）。MCPCore 相关文件行覆盖 **2773/3031 = 91.49%**（≥90% 门槛）：JSONRPC 100%、MCPConfig 100%、MCPRiskPolicy 100%、MCPMetaTools 98.9%、MCPMetaToolProvider 98.9%、MCPConfigStore 94.1%、MCPServer 90.7%、MCPManager 88.3%、LocalToolProvider 85.7%、MCPToolIndex 79.6%。豁免说明：MCPToolIndex 未覆盖多为 SQLite 编译期必可用导致的降级/FTS 错误分支；MCPManager/MCPServer 未覆盖为并发写失败、进程启动/读取极限错误等防御分支；UI 文件由 L3 手工清单覆盖。
+- **性能**：`swift test -c release -Xswiftc -DDEBUG --filter MCPPerformanceTests` 通过（rebuild < 100ms / search < 20ms ；注：`-Xswiftc -DDEBUG` 用于绕开既有 OnboardingTests 的 DEBUG-only 成员）。
+- **评审补充用例**：UC-02/08/13/16/18/24/25/27 对应新增/补强用例随第 1–3 轮评审落地（`ignore-term` SIGKILL、env 白名单 `env-probe`、阻塞写超时+stop 有界、过期探测/缓存代次、日志脱敏 UC-25、缓存 `isCurrent` 跳过落盘等）。
+- **L2**：`go test ./... -count=1 -coverprofile=data/coverage.out` 全绿；`cover-diff.py data/coverage.out main` 改动块 **100.00% (9/9 语句)**；`go vet ./...` 通过；`gofmt` 干净。
+- **编译**：`xcodebuild` macOS Debug arm64 与 iOS Simulator 均 `BUILD SUCCEEDED`；App 产物 `otool -L` 无系统 libsqlite3，`strings` 含 `3.54.0`。
+- **L3 真机清单（§7）**：**未验**——需用户启动 App 手工操作（面板/表单/真机聊天/进程 pgrep/真实 knowledge-compiler/iPhone）。原因：agent 无 GUI/真机交互与真实 key 环境。执行后请按条回填本节。
+- **L4 模型在环（§8）**：**未验**——需 dev 后端 + 真实 LLM key 跑真机聊天；agent 未执行。真实 key 不可用/未执行时按 §10 记未验。
+- **提交前**：`gitleaks protect --staged` 通过（含 vendored `sqlite3.c` 误报白名单 `.gitleaksignore`）；无密钥入仓。

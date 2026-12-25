@@ -60,7 +60,8 @@ xhanHelper/
 │   ├── xHelperMac/{App.swift,SettingsStyle.swift,ShortcutGuideView.swift,CEF/} # macOS @main + 风格
 │   ├── CEF/                            # CEF helper 模板/入口
 │   ├── CEF_VERSION / CEF_VARIANT / CEF_CODECS_SHA256  # 版本三件套
-│   ├── Package.swift + Tests/          # 纯逻辑文件的 SwiftPM 单测入口（swift test）
+│   ├── third_party/sqlite/3.54.0/      # vendored SQLite amalgamation（macOS target 编入，含 FTS5）
+│   ├── Package.swift + Tests/          # 纯逻辑文件的 SwiftPM 单测入口（swift test）；Tests/{FakeMCP,MCPCoreTests}/ 为 MCP 夹具与单测
 │   └── ../packages/                    # vendored ELK / Mermaid 包（勿改）
 ├── docs/                               # design/ agents/ bugs/ code-review/ front-end/ learning/ research/ security/ stats/ todo/
 └── .opencode/ .claude/                 # 本地 agent 工作区（已 gitignore，非项目代码）
@@ -139,10 +140,10 @@ type Tool interface {
 }
 ```
 
-所有注册工具（含 hidden）必须实现 `CatalogProvider`（工具短描述 + 高频函数 + `Groups` 声明 worker 五组归属）；worker 组 server 成员由 registry 自动推导（组元数据 `workerGroupMeta` 持有 Label/RequiresClient/ClientWhitelist/ClientTools/ServerFuncWhitelist，不再维护第二份 `serverTools` 表）；组级 `ServerFuncWhitelist` 为 fail-closed 白名单（`bookkeeping` 组只放 7 个只读函数，写账单仅主循环）。
+所有注册工具（含 hidden）必须实现 `CatalogProvider`（工具短描述 + 高频函数 + `Groups` 声明 worker 工具组归属）；worker 组 server 成员由 registry 自动推导（组元数据 `workerGroupMeta` 持有 Label/RequiresClient/ClientWhitelist/ClientTools/ServerFuncWhitelist，不再维护第二份 `serverTools` 表）；组级 `ServerFuncWhitelist` 为 fail-closed 白名单（`bookkeeping` 组只放 7 个只读函数，写账单仅主循环）。
 `Registry` 在启动时强制校验：`ValidateNativeFC`（函数名禁 `__`）、`ValidateReadOnlyFuncs`（声明必须与 `Functions()` 一致）、`ValidateCatalog`（实现 CatalogProvider）与组/Groups 校验，统一走 `ValidateAll`（`InitTools` 末尾与 `InitAgents` 注册完晚注册的 `task` 后、启动后台 goroutine 前各调一次）——违规直接 panic。
 
-**主循环固定工具集 + worker 工具组**：主循环请求体只下发固定小工具集（`task`、`datetime`/`calculator`、`bookkeeping`、`reminder`、`record_memory`、`plan`、`image_gen`、`agent`、`worker_role`、`raw_content`，加上客户端 `fs` 只读三函数、`shell.run`、`browser.list_tabs`）；plan/work 共用同一份定义字节（plan 只读限制在执行层）。重上下文工具收进 `task` 的 5 个工具组（content / retrieval / files / browser / bookkeeping（只读）；旧会话持久化的 `logs` 组会被过滤），通用 worker 运行中用组级 `expose_tools` 按需启用，已启用组持久化在 `ConversationExtra.WorkerTools`（同一 `task_id` 只增不减）；角色 worker 工具面/白名单由角色快照固定、不下发 `expose_tools`。主循环 system prompt 的能力目录由 registry 生成（组 + 工具名 + `ShortDesc`，组内 client 先于 server、按字典序，`web` 跨组去重），工具能力变更只改工具自己的 `Catalog()`，不在 prompt/task 描述里维护第二份清单。主循环执行层还有白名单，拒绝 document/html/web/检索/fs 写/browser 的越权调用。
+**主循环固定工具集 + worker 工具组**：主循环请求体只下发固定小工具集（`task`、`datetime`/`calculator`、`bookkeeping`、`reminder`、`record_memory`、`plan`、`image_gen`、`agent`、`worker_role`、`raw_content`，加上客户端 `fs` 只读三函数、`shell.run`、`browser.list_tabs`）；plan/work 共用同一份定义字节（plan 只读限制在执行层）。重上下文工具收进 `task` 的 6 个工具组（content / retrieval / files / browser / bookkeeping（只读）/ mcp（Mac 客户端 MCP 元工具）；旧会话持久化的 `logs` 组会被过滤），通用 worker 运行中用组级 `expose_tools` 按需启用，已启用组持久化在 `ConversationExtra.WorkerTools`（同一 `task_id` 只增不减）；角色 worker 工具面/白名单由角色快照固定、不下发 `expose_tools`。主循环 system prompt 的能力目录由 registry 生成（组 + 工具名 + `ShortDesc`，组内 client 先于 server、按字典序，`web` 跨组去重），工具能力变更只改工具自己的 `Catalog()`，不在 prompt/task 描述里维护第二份清单。主循环执行层还有白名单，拒绝 document/html/web/检索/fs 写/browser 的越权调用。
 
 | 工具 | 说明 |
 |------|------|
@@ -161,7 +162,7 @@ type Tool interface {
 | `get_summary` | 对话摘要按时间 / ID 查 |
 | `reminder` | 待办提醒创建/查询/取消/提及标记 |
 | `plan` | 会话执行计划（todo）管理 |
-| `task` | 通用 / 角色 worker 子任务：5 个工具组（content/retrieval/files/browser/bookkeeping 只读）+ 结构化 brief（objective/constraints/known_context/must_return/tools/task_id）+ 可选 `role`（与 `tools` 互斥）/`max_iterations`/`timeout_seconds`；角色与预算解析后写入子会话快照（续跑只读快照）；多来源调研要求拆小 task，`task_id` 仅同一交付物续改 / 上次超时未完成时复用；结果固定 `<worker_result>` envelope（≤4k，完整内容留在子会话）；旧类型别名 `web_explore`/`file_explore`/`file_edit`/`user_context` 保留 |
+| `task` | 通用 / 角色 worker 子任务：6 个工具组（content/retrieval/files/browser/bookkeeping 只读/mcp 客户端 MCP 元工具）+ 结构化 brief（objective/constraints/known_context/must_return/tools/task_id）+ 可选 `role`（与 `tools` 互斥）/`max_iterations`/`timeout_seconds`；角色与预算解析后写入子会话快照（续跑只读快照）；多来源调研要求拆小 task，`task_id` 仅同一交付物续改 / 上次超时未完成时复用；结果固定 `<worker_result>` envelope（≤4k，完整内容留在子会话）；旧类型别名 `web_explore`/`file_explore`/`file_edit`/`user_context` 保留 |
 | `raw_content` | 按 `raw_id` 分页读取 `raw_contents` 完整原文快照（`read`，默认 4000 / 上限 8000 字符）；主循环只读可用 + worker 基础工具 |
 | `web` | 联网：`search`（搜索网页，支持 site:/after:/lang: 等语法）+ `fetch`（抓取网页正文，Markdown）。worker content 组；`web_tools.enabled` 控制，每日额度 `web_tools.daily_limit`；正文/结果按 `max_content_chars`/`search_max_chars` 投影，超出存 `raw_contents` |
 | `profile` | 画像稳定层只读查询。**HideTool，仅 worker retrieval 组可见**（画像已每轮注入主循环） |
@@ -192,6 +193,7 @@ post_chat 记忆抽取已于 2026-12-05 删除；记忆只由主循环 inline `r
   - `~/Library/Application Support/xhanHelper-dev/xhan_helper.db` = **dev 沙盒库**（`APP_ENV=local.dev`，端口 18924）。**local.dev 沙盒已于 2026-11-27 停维护**；测试统一走 `make dev` 的 dev MySQL。
   - 判据：**路径里带 `-dev` 的才是 dev**。不确定时先 `sqlite3 -readonly <db> "SELECT count(*) FROM user_memories"` 只读确认，绝不写 prod。
 - 敏感变量：`LLM_API_KEY`、`EMBEDDING_API_KEY`、`IMAGE_GEN_API_KEY`、`XHAN_HELPER_DB_PASSWORD`、`ALLOWED_USER`、`XHAN_HELPER_ADMIN`、`DOUBAO_VOICE_API_KEY`、`LLM_BG_API_KEY`、`XHAN_LOCAL_TOKEN`。本地放 `server/.env`（已 gitignore，`make dev` 会加载）
+- Mac 客户端 MCP：本机配置/缓存位于 `~/Library/Application Support/<ToolsDataRoot>/mcp/`（`servers.json` 0600、目录 0700、含用户 env 明文；不进日志）；本地备份归档跳过数据根下 `mcp/`，恢复时保留当前 `mcp/`。MCP 子进程只继承最小宿主环境白名单 + 用户显式 env；登出/401/App 退出调 `MCPManager.shared.shutdown()` 停全部进程（SIGTERM→SIGKILL 进程组/后代）。
 - 顶层 key：`server`（端口/注册开关/后台任务总开关/admin_users/本地单用户 `local_*`）、`db`、`llm`（含 `verification`/`debug_json`）、`llm_bg`、`embedding`、`image_gen`（生图开关/额度）、`snowflake`、`chat`（窗口/摘要/tool_excludes/image_replay）、`archive`、`tool_projection`（工具结果投影阈值）、`raw_contents`（原文快照清理）、`compaction`（会话压缩阈值/保留尾段/输出上限）、`vector`、`storage`、`backup`、`web_tools`、`subagent`（含 worker 轮次/超时/上限/压缩阈值/思考档位）、`retrieval`（含 `resource_zone` 预算与配额）、`event_assembly`、`voice`、`artifact`（灵阅 Profile v1 内联 JS 全局开关 `allow_scripts`）、`global_default_role`
 - 后台任务总开关 `server.disable_background_tasks`，关闭后不启 `CronRunner`、不跑 profile 迁移、`onChatEnd` 短路
 
@@ -444,7 +446,7 @@ AGENTS.md 是 agent 的稳定事实源。**功能 worktree 不直接改**（多�
 ## 已知过时/废弃（不要照着做）
 
 - 历史文档里的 `make entity-gc` / `make profile-rebuild` 已无对应目标，要跑这两个一次性工具请在 `server/` 下先 `set -a; . ./.env; set +a`，再 `go run ./cmd/entity-gc/`（或 `./cmd/profile-rebuild/`）；默认 `APP_ENV=dev`。`docs/agents/*.md` 等历史脚手架已过时
-- `tool.DynamicToolLoader` 已于 2026-12-05 随动态工具系统删除；"每 30s 从 DB 加载动态工具 + sidecar 转发"不成立。**服务端 MCP 已于 2026-11-15 整体移除**（`server/internal/mcp/`、`config.mcp`、`MCPServerRecord`、`ToolData`）；MCP 只存在于 Mac 客户端（`client/xHelper/xHelper/Shared/MCP/`，见 `docs/design/mac-apps/client-side-mcp.md`）。`server.sidecar_url` 是残留配置，无消费者。
+- `tool.DynamicToolLoader` 已于 2026-12-05 随动态工具系统删除；"每 30s 从 DB 加载动态工具 + sidecar 转发"不成立。**服务端 MCP 已于 2026-11-15 整体移除**（`server/internal/mcp/`、`config.mcp`、`MCPServerRecord`、`ToolData`）；MCP 只存在于 Mac 客户端（`client/xHelper/xHelper/Shared/MCP/`，见 `docs/design/mac-apps/client-mcp/design.md`；旧 `client-side-mcp.md` 已被取代）。`server.sidecar_url` 是残留配置，无消费者。
 - `docs/agents/*.md`、`docs/backend-reference.md` 是历史脚手架（引用的 `CONTEXT-MAP.md`、`docs/adr/`、`/api/devices/register` 都不存在）
 - **主题/状态子系统已于 2026-11-05 整体删除**（`agent/theme_*.go`、`agent/state_*.go`、`service/theme_state_repo.go`、`model/theme_state.go`、`reflection` 配置段）。历史设计文档（`docs/design/phase-6/`、`phase-13/`、`phase-15/`）只作考古，别再照着接线。存量库的 `theme_states` / theme 向量可用 `cmd/entity-gc --purge-legacy-themes --write` 清理
 - **信箱 / Mission / 死投递管道已于 2026-09-22 下线**（`agent/mission_*.go`、`agent/secretary.go`、`tool/mailbox`、`MailboxItem` / `Mission` / `PendingFinding` 模型与 `missions` 路由）；历史设计文档只作考古。

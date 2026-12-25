@@ -386,3 +386,7 @@ shell 的结果要进上下文，进程又跑在用户 Mac 上，边界处理是
 - 判定 `ShellCommandParser.isScopedToAgentWorkspace`：workdir ∈ workspace **且**所有**实际存在**的显式路径参数 ∈ workspace。只统计存在的路径，避免 `grep '/api/v1' .` 这类正则被误判为越界。
 - 该降档**后来被 `readonly-free-and-peek.md` 取代**：shell 只读恒 2、写/执行恒 4，不再按工作区内/外分档（`isScopedToAgentWorkspace` 因此无调用方）。确认与否由 `ToolConfirmPolicy` 按等级判定（`need == .hardened` 出红色条），本小节只作历史记录。
 - 让步：`tool_output` 仍只对 fs 开只读例外、shell 不可读；`fs__write/edit` 为必弹确认，不再存在"一键跳过"。
+
+## 后续变更
+
+- **2026-12-25**：新增[本地命令授权 + 高危命令确认 + Flash 风险提示](./command-authorization.md)。本文 §2「解释器 / 构建链、网络 / 进程 / 系统一律拒绝」与 §11「未命中直接拒绝」的边界据此更新：解释器/构建链/网络/系统工具等进入高危表（每次 `mandatory` 确认，全局完全信任不能跳过），但无 shell 语法边界不变；用户可在设置页「本地命令授权」添加具体可执行文件，命中并在 SHA-256 校验通过后免确认执行；内置 allow / l4 / `shell_peek` 语义不变（仅 trustedPathDirs 内命中）；灾难目录守卫改为无条件生效（不再要求 fullTrust）；shell 授权表存 `Application Support/<ToolsDataRoot>/shell/commands.json`，不入本地备份。

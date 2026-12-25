@@ -43,44 +43,27 @@ final class ShellToolProvider: @unchecked Sendable {
         return ShellCommandParser.isScopedToAgentWorkspace(command: command, workdir: workdir)
     }
 
-    /// 风险等级（供 `LocalToolRegistry`）：
-    /// - `.full`：`.l4`（写/执行）→ 4；`.allow`（只读）→ 2（免确认，不再分工作区内外）。
+    /// 风险等级（薄包装，供 `LocalToolRegistry.riskLevel` 旧调用面；shell 主路径改用 `ShellCallPlan`）。
+    /// - `.full`：`.l4`（内置写/确认 / 高危）→ 4；免确认档（内置只读 / 授权自动档）→ 2。
     /// - `.peek`：只会是 `.allow` → 2；`.deny` 已在 `blockedReason` 前置拒绝。
     static func shellLevel(arguments: [String: Any], scope: ShellScope) -> Int {
-        guard let command = (arguments["command"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !command.isEmpty else { return 4 }
-        let workdir = resolveWorkdir(arguments["workdir"] as? String)
-        switch ShellCommandParser.evaluate(command: command, workdir: workdir, scope: scope).risk {
-        case .l4: return 4
-        case .allow: return 2
-        case .deny: return 4 // 正常已被 blockedReason 前置拒绝，兜底
-        }
+        let plan = makeLegacyPlan(arguments: arguments, scope: scope)
+        return plan.blockedReason == nil ? plan.riskLevel : 4
     }
 
-    /// 硬阻断原因：命令缺失 / workdir 不存在或未授权 / 语法不支持 / 未命中白名单。
-    /// 返回 nil 表示可以继续（allow 或 l4）。
+    /// 硬阻断原因的薄包装（保留给旧调用面；shell 主路径直接读 `ShellCallPlan.blockedReason`）。
     static func blockedReason(arguments: [String: Any], scope: ShellScope) -> String? {
-        guard let command = (arguments["command"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !command.isEmpty else {
-            return "缺少 command 参数"
-        }
-        let workdir = resolveWorkdir(arguments["workdir"] as? String)
-        var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: workdir, isDirectory: &isDir), isDir.boolValue else {
-            return "工作目录不存在或不是目录：\(workdir)"
-        }
-        // 完全信任下 isAuthorized 恒 true；workdir 本身落在硬拦路径（如 ~/.ssh）时仍要拒。
-        if let blocked = ShellCommandParser.sensitiveWorkdirReason(workdir) {
-            return blocked
-        }
-        guard DirectoryAuthorizationManager.shared.isAuthorized(workdir) else {
-            let dirs = DirectoryAuthorizationManager.shared.permanentDirs
-            let hint = dirs.isEmpty
-                ? "当前没有已授权目录，请先在「设置 → 文件访问授权」添加。"
-                : "当前已授权目录：\(dirs.joined(separator: "、"))。请用其中之一作为 workdir。"
-            return "工作目录未授权：\(workdir)。\(hint)"
-        }
-        return ShellCommandParser.evaluate(command: command, workdir: workdir, scope: scope).denyReason
+        makeLegacyPlan(arguments: arguments, scope: scope).blockedReason
+    }
+
+    static func makeLegacyPlan(arguments: [String: Any], scope: ShellScope) -> ShellCallPlan {
+        ShellCommandPolicy.makePlan(
+            command: (arguments["command"] as? String) ?? "",
+            workdir: arguments["workdir"] as? String,
+            fullTrust: ToolTrustFlags.isFullTrust,
+            authorizationSnapshot: CommandAuthorizationStore.shared.snapshot(),
+            scope: scope
+        )
     }
 
     static func resolveWorkdir(_ raw: String?) -> String {
@@ -96,17 +79,18 @@ final class ShellToolProvider: @unchecked Sendable {
     // MARK: - 执行入口
 
     private func perform(arguments: [String: Any], context: ExecuteContext) async -> LocalToolResult {
-        guard let command = (arguments["command"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !command.isEmpty else {
-            return Self.failure("缺少 command 参数")
+        guard let plan = context.shellPlan as? ShellCallPlan else {
+            return Self.failure("缺少执行计划")
         }
-        if let reason = Self.blockedReason(arguments: arguments, scope: scope) {
+        guard plan.scope == scope else {
+            return Self.failure("执行计划作用域不匹配")
+        }
+        if let reason = plan.blockedReason {
             return Self.failure(reason)
         }
-        let workdir = Self.resolveWorkdir(arguments["workdir"] as? String)
-        let evaluation = ShellCommandParser.evaluate(command: command, workdir: workdir, scope: scope)
-        guard !evaluation.stages.isEmpty else {
-            return Self.failure(evaluation.denyReason ?? "命令解析失败")
+        // 全 stage 最终复验（存在/属主/权限；授权档重算 hash 并复查 shebang 解释器）；任一失败不启动任何一段。
+        if let failure = Self.preflightFailure(plan) {
+            return Self.failure(failure)
         }
 
         var timeout = Self.clampTimeout((arguments["timeout_secs"] as? NSNumber)?.doubleValue)
@@ -115,10 +99,15 @@ final class ShellToolProvider: @unchecked Sendable {
         }
         let budget = Self.budgetCap(context.budgetBytes)
 
-        return await run(stages: evaluation.stages, workdir: workdir, timeout: timeout, budget: budget)
+        return await run(stages: plan.stages, workdir: plan.workdir, timeout: timeout, budget: budget)
     }
 
-    private func run(stages: [ShellStage], workdir: String, timeout: TimeInterval, budget: Int) async -> LocalToolResult {
+    /// 执行前一次性复验全部 stage（任一失败 → 整条拒，不启动任何子进程）。
+    nonisolated static func preflightFailure(_ plan: ShellCallPlan) -> String? {
+        ShellPreflight.failure(stages: plan.stages)
+    }
+
+    private func run(stages: [ShellStagePlan], workdir: String, timeout: TimeInterval, budget: Int) async -> LocalToolResult {
         let jobID = UUID()
         await ShellConcurrencyGate.shared.acquire()
         // 阻塞执行放 detached，且只调用 nonisolated static（主线程不参与读写，避免彩球）。
@@ -129,12 +118,12 @@ final class ShellToolProvider: @unchecked Sendable {
         return result
     }
 
-    nonisolated private static func executeStages(jobID: UUID, stages: [ShellStage], workdir: String, timeout: TimeInterval, budget: Int) -> LocalToolResult {
+    nonisolated private static func executeStages(jobID: UUID, stages: [ShellStagePlan], workdir: String, timeout: TimeInterval, budget: Int) -> LocalToolResult {
         defer { ShellProcessRegistry.shared.finish(jobID) }
 
         // 分组：pipe 相连的相邻 stage 构成一个 concurrent pipeline；&& / || / ; 分段串行。
-        var pipelines: [[ShellStage]] = []
-        var current: [ShellStage] = []
+        var pipelines: [[ShellStagePlan]] = []
+        var current: [ShellStagePlan] = []
         for stage in stages {
             if stage.connector == .pipe, !current.isEmpty {
                 current.append(stage)
@@ -200,18 +189,11 @@ final class ShellToolProvider: @unchecked Sendable {
         var startError: String?
     }
 
-    nonisolated private static func runPipeline(jobID: UUID, pipeline: [ShellStage], workdir: String, timeout: TimeInterval) -> PipelineOutcome {
+    nonisolated private static func runPipeline(jobID: UUID, pipeline: [ShellStagePlan], workdir: String, timeout: TimeInterval) -> PipelineOutcome {
         var outcome = PipelineOutcome()
         let n = pipeline.count
-
-        var execPaths: [String] = []
-        for stage in pipeline {
-            guard let path = ShellCommandParser.resolveExecutable(stage.argv[0], workdir: workdir) else {
-                outcome.startError = "命令不可执行：\(stage.argv[0])"
-                return outcome
-            }
-            execPaths.append(path)
-        }
+        // 使用确认阶段已固定的绝对路径（不再按名解析/重建分类）
+        let execPaths = pipeline.map(\.executablePath)
 
         var pipes: [[Int32]] = []
         for _ in 0..<max(0, n - 1) {
@@ -528,37 +510,13 @@ extension ShellToolProvider: LocalToolProvider {
     }
 
     private func fullSchemas() -> [LocalToolSchema] {
-        let workdirRule = ToolTrustFlags.isFullTrust
-            ? "- 工作目录（workdir）默认是 Agent 工作区；完全信任已开启：任意目录可读写（敏感文件 / 灾难目录硬拦仍在）。"
-            : "- 工作目录（workdir）默认是 Agent 工作区；命令里引用的文件路径同样必须在可访问目录内，否则会被拒绝。"
         return [
             LocalToolSchema(
                 name: "run",
-                description: """
-                在用户 Mac 上执行一条终端命令，用于了解项目/环境现状（git status、ls、grep），
-                以及做只读文本处理（sort/uniq/cut/jq）、文件增删改（rm/mv/cp/mkdir/touch）、git 写操作（add/commit/checkout）。
-
-                用法：
-                - **按风险分级执行**：只读命令免确认；写/删/移动、git 写操作等为红色强制确认（工作区内也需确认）。用户拒绝则不执行。
-                - 只读命令：ls/rg/grep/head/sort/uniq/cut/tr/nl/column/jq 等，以及 git 只读（status/log/show/diff/branch -l/…）。
-                - 受限命令：find（禁 -exec/-delete 等）、sed（禁 -i/-f 与 e/w/r）、awk（禁 -f 与 system/getline/输出重定向）。
-                - git 只做只读与明确写（add/commit/checkout/switch/restore/reset/clean/merge/rebase/cherry-pick/revert/stash/tag/branch/remote）。
-                - **不支持**：解释器/构建链（node/python3/go/npm/make…）、perl/xargs、网络（curl/wget/ssh/scp、git push/fetch/pull）、
-                  系统类（sudo/open/osascript/kill…）。读/写文件优先用 fs__read / fs__write / fs__edit；联网用浏览器。
-                - 支持管道与串联：|  &&  ||  ;
-                - 不支持：变量展开（$VAR）、通配符（* ? ~）、重定向（> <）、cd、后台（&）。
-                  需要切换目录用 workdir 参数；需要找文件可以用 fs__glob。
-                \(workdirRule)
-
-                \(DirectoryAuthorizationManager.accessDescriptionBlock())
-                - 输出**硬上限 2MB**：命令产生超过 2MB 输出时，超出的字节会被**丢弃且无法恢复**。
-                  输出可能很大时务必在源头收窄：| head -50、| tail -100、git log --max-count=20 --oneline、按范围分页。
-                - 注入上下文约 20KB：超过的部分自动落盘并返回 output_path（output 字段只是尾部预览）。
-                  output_path 只能由 fs__ 工具读取（shell 无权限）：用 fs__grep 定位或 fs__read(output_path, ...) 续读落盘内容。
-                - 返回 JSON：output（合并 stdout+stderr；截断时为尾部预览）、exit_code、timed_out；
-                  截断时含 truncated / stored_bytes / output_path。**若 capture_truncated=true，说明命中 2MB 采集上限、
-                  超出部分已丢失，output_path 里也不是完整输出**，此时必须改用更小的命令重新获取。
-                """,
+                description: ShellToolSchemaCore.runDescription(
+                    authorizations: CommandAuthorizationStore.shared.snapshot(),
+                    fullTrust: ToolTrustFlags.isFullTrust,
+                    directoryBlock: DirectoryAuthorizationManager.accessDescriptionBlock()),
                 inputSchema: [
                     "type": "object",
                     "properties": [

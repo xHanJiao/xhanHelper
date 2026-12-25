@@ -39,6 +39,10 @@ struct ToolConfirmation: Identifiable {
     let hardened: Bool
     /// 安全说明（用户标签写入）：解释为什么全信任下仍弹确认。nil = 无
     let securityNote: String?
+    /// shell 确认条：解析后的可执行文件真实路径 / 工作目录 / Flash 风险上下文（共享值类型，iOS 编译安全）
+    let executablePath: String?
+    let workdir: String?
+    let shellRiskContext: ShellRiskContext?
     let continuation: CheckedContinuation<Bool, Never>
 }
 
@@ -481,8 +485,12 @@ class ChatViewModel: ObservableObject {
     /// L3 工具执行确认队列：并发子任务的 client_tool_call 会同时到达，
     /// 单槽会被后到者覆盖（被顶掉的 continuation 永不 resume）。改数组排队，只显示队首。
     @Published var pendingToolConfirmations: [ToolConfirmation] = []
+    /// shell 确认条 Flash 摘要/风险提示状态（按确认 id 键控；仅队首发起，失败隐藏 AI 区块）。
+    @Published var shellConfirmHints: [UUID: ShellRiskHintState] = [:]
     /// 队首确认的超时任务（只给队首计时：排队条目在被看到前不计时，杜绝静默失效）。
     private var confirmationTimeoutTask: Task<Void, Never>?
+    /// 在途的 shellExplain 请求（按确认 id；用户决定/超时/队首切换时取消并清状态）。
+    private var shellExplainTasks: [UUID: Task<Void, Never>] = [:]
 
     /// 子任务用户介入请求（ask_user）：数组支持多 task 并发排队。
     /// 独立于 toolQueue——不被文本流清理（ToolActivityToast 在文本流开始时退场）。
@@ -636,7 +644,10 @@ class ChatViewModel: ObservableObject {
         deletions: Int? = nil,
         filePath: String? = nil,
         explanation: String? = nil,
-        securityNote: String? = nil
+        securityNote: String? = nil,
+        executablePath: String? = nil,
+        workdir: String? = nil,
+        shellRiskContext: ShellRiskContext? = nil
     ) async -> Bool {
         // 浏览器工具走人话摘要（ref→元素文本、密码脱敏、来源等），其余保留原始参数
         // MCP 元工具：标题 `MCP · server · tool` + 递归打码的键值摘要（委托 MCPConfirmSummary）
@@ -696,6 +707,9 @@ class ChatViewModel: ObservableObject {
                 filePath: filePath,
                 hardened: hardened,
                 securityNote: securityNote,
+                executablePath: executablePath,
+                workdir: workdir,
+                shellRiskContext: shellRiskContext,
                 continuation: cont
             ))
             // 只有新条目成为队首时才起计时；排在后面的不重臂，避免重置队首已跑的计时。
@@ -709,6 +723,8 @@ class ChatViewModel: ObservableObject {
         confirmationTimeoutTask?.cancel()
         guard let head = pendingToolConfirmations.first else { confirmationTimeoutTask = nil; return }
         playConfirmationAlert()
+        // Flash 摘要只在确认成为队首/上屏后发起（避免队列堆积时并发请求）。
+        startShellExplainIfNeeded(for: head)
         confirmationTimeoutTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(ToolConfirmation.timeoutSeconds))
             guard !Task.isCancelled, let self else { return }
@@ -720,9 +736,52 @@ class ChatViewModel: ObservableObject {
     func resolveToolConfirmation(id: UUID, allow: Bool) {
         guard let idx = pendingToolConfirmations.firstIndex(where: { $0.id == id }) else { return }
         let conf = pendingToolConfirmations.remove(at: idx)
+        cancelShellExplain(id: id)
         conf.continuation.resume(returning: allow)
         // 只有移除队首才轮到下一条、才需重臂计时；移除队中其它项不动队首计时与提示音。
         if idx == 0 { armHeadConfirmationTimer() }
+    }
+
+    private func cancelShellExplain(id: UUID) {
+        shellExplainTasks.removeValue(forKey: id)?.cancel()
+        shellConfirmHints.removeValue(forKey: id)
+    }
+
+    /// 队首 shell 确认：发起 Flash 摘要（5s 客户端超时；失败/超时隐藏 AI 区块，不影响允许/拒绝）。
+    private func startShellExplainIfNeeded(for conf: ToolConfirmation) {
+        guard shellConfirmHints[conf.id] == nil,
+              let context = conf.shellRiskContext,
+              let request = context.request else { return }
+        let api = apiClient
+        shellConfirmHints[conf.id] = .loading
+        let task = Task { @MainActor [weak self] in
+            do {
+                let result = try await Self.fetchShellExplain(api: api, request: request)
+                guard !Task.isCancelled, let self, self.shellConfirmHints[conf.id] != nil else { return }
+                self.shellConfirmHints[conf.id] = .ready(result)
+            } catch {
+                guard !Task.isCancelled, let self, self.shellConfirmHints[conf.id] != nil else { return }
+                // 不记录命令/脚本正文；只记错误类型。
+                LogBuffer.shared.warning("ChatViewModel.shellExplain failed: \(error.localizedDescription)")
+                self.shellConfirmHints[conf.id] = .failed
+            }
+        }
+        shellExplainTasks[conf.id] = task
+    }
+
+    private nonisolated static func fetchShellExplain(
+        api: APIClient, request: ShellExplainRequest
+    ) async throws -> ShellExplainResult {
+        try await withThrowingTaskGroup(of: ShellExplainResult.self) { group in
+            group.addTask { try await api.shellExplain(request) }
+            group.addTask {
+                try await Task.sleep(for: .seconds(5))
+                throw URLError(.timedOut)
+            }
+            guard let first = try await group.next() else { throw URLError(.timedOut) }
+            group.cancelAll()
+            return first
+        }
     }
 
     /// 键盘 Tab / Esc：作用于当前队首确认。
@@ -2019,7 +2078,8 @@ class ChatViewModel: ObservableObject {
         // 空串也是「空 tab」：会话要新建，init_mode 必须带上
         let turnMode = snapshot?.mode ?? mode
         let initMode: String? = (targetConversationID ?? "").isEmpty ? turnMode : nil
-        sseClient.connect(baseURL: baseURL, token: token, message: text, conversationId: targetConversationID, deepMode: snapshot?.deepMode ?? deepMode, agentId: agentId, thinking: snapshot?.thinkingMode ?? thinkingMode, temperature: temperature, maxTokens: maxTokens, clientTools: clientTools, initMode: initMode, verifyEnabled: snapshot?.verifyEnabled ?? verifyEnabled, briefAnswer: snapshot?.briefAnswer ?? briefAnswer, voiceMode: voiceMode ?? speakReplyForCurrentTurn, attachments: attachmentIds, ephemeral: snapshot?.ephemeralIntent ?? ephemeralIntent)
+        let shellAuthorizations = Self.collectShellAuthorizations()
+        sseClient.connect(baseURL: baseURL, token: token, message: text, conversationId: targetConversationID, deepMode: snapshot?.deepMode ?? deepMode, agentId: agentId, thinking: snapshot?.thinkingMode ?? thinkingMode, temperature: temperature, maxTokens: maxTokens, clientTools: clientTools, initMode: initMode, verifyEnabled: snapshot?.verifyEnabled ?? verifyEnabled, briefAnswer: snapshot?.briefAnswer ?? briefAnswer, voiceMode: voiceMode ?? speakReplyForCurrentTurn, attachments: attachmentIds, ephemeral: snapshot?.ephemeralIntent ?? ephemeralIntent, shellAuthorizations: shellAuthorizations)
     }
 
     /// `notifyServer=false` 用于「同一会话立刻发下一句」：服务端 Register 本来就会取消旧 loop，

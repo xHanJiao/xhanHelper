@@ -161,6 +161,7 @@ func InitRouter(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 	billHandler := controller.NewBillHandler(repos.Bill)
 	memHandler := controller.NewMemoryHandler(repos.Mem, tools.EntityPurger)
 	agentHandler := controller.NewAgentHandler(repos.Agent, llmClients.BgFlash)
+	shellExplainHandler := controller.NewShellExplainHandler(llmClients.Flash)
 	promptHandler := controller.NewPromptHandler(repos.Prompt)
 	docHandler := controller.NewDocumentHandler(repos.Document)
 	annotationReplier := agent.NewAnnotationReplier(&agent.AnnotationReplierConfig{
@@ -196,6 +197,7 @@ func InitRouter(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 		BillHandler:          billHandler,
 		MemHandler:           memHandler,
 		AgentHandler:         agentHandler,
+		ShellExplainHandler:  shellExplainHandler,
 		PromptHandler:        promptHandler,
 		DocumentHandler:      docHandler,
 		AnnotationHandler:    annotationHandler,

@@ -1446,7 +1446,9 @@ struct ChatView: View {
 
     @ViewBuilder
     private func toolConfirmationBar(_ conf: ToolConfirmation) -> some View {
-        if let diff = conf.diffText {
+        if conf.shellRiskContext != nil || conf.executablePath != nil {
+            shellConfirmationBar(conf)
+        } else if let diff = conf.diffText {
             // fs 写工具：diff 预览卡片 + 操作按钮
             VStack(alignment: .leading, spacing: 8) {
                 if let note = conf.securityNote {
@@ -1540,6 +1542,178 @@ struct ChatView: View {
                     .tint(accent)
             }
             .padding(.vertical, 4)
+        }
+    }
+
+    // MARK: - Shell 确认条（高危命令 / 内置 l4 + Flash 摘要）
+
+    @ViewBuilder
+    private func shellConfirmationBar(_ conf: ToolConfirmation) -> some View {
+        let accent: Color = .red
+        let hint = viewModel.shellConfirmHints[conf.id]
+        let context = conf.shellRiskContext
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: conf.hardened ? "exclamationmark.shield.fill" : "shield.lefthalf.filled")
+                    .font(.caption)
+                    .foregroundColor(accent)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(conf.hardened
+                         ? "请求执行高危操作：「\(conf.displayName)」"
+                         : "请求执行工具：「\(conf.displayName)」")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    if let note = conf.securityNote {
+                        Text(note)
+                            .font(.caption2)
+                            .foregroundColor(accent)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            // Flash 摘要/风险区块：仅当请求存在时显示；loading 占位，失败/超时整体隐藏。
+            if let context, context.request != nil {
+                switch hint {
+                case .loading?:
+                    HStack(spacing: 4) {
+                        ProgressView()
+                            .controlSize(.mini)
+                        Text("AI 正在分析命令…")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                    }
+                    .accessibilityElement(children: .combine)
+                case .ready(let result)?:
+                    shellRiskBlock(result: result, floor: context.riskFloor)
+                default:
+                    EmptyView()
+                }
+            }
+            if let context, context.uninspectedScripts > 0 {
+                Text("另有 \(context.uninspectedScripts) 个脚本未纳入分析")
+                    .font(.caption2)
+                    .foregroundColor(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let explain = conf.explain {
+                Text(explain)
+                    .font(.callout)
+                    .foregroundColor(conf.hardened ? .red : .primary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            // 完整原始命令：等宽、纯文本（Text(verbatim:)）；高度贴合内容，超过 140pt 才内部滚动
+            ShellCommandBox(text: conf.argsSummary, color: conf.hardened ? .red : .primary)
+                .padding(6)
+                .background(Color.primary.opacity(0.04))
+                .cornerRadius(6)
+            if let exe = conf.executablePath, !exe.isEmpty {
+                Text(verbatim: "可执行文件：\(exe)")
+                    .font(.system(.caption2, design: .monospaced))
+                    .foregroundColor(.secondary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let wd = conf.workdir, !wd.isEmpty {
+                Text(verbatim: "工作目录：\(wd)")
+                    .font(.system(.caption2, design: .monospaced))
+                    .foregroundColor(.secondary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 8) {
+                Image(systemName: "shield.lefthalf.filled")
+                    .font(.caption)
+                    .foregroundColor(.orange)
+                Text("\(Int(ToolConfirmation.timeoutSeconds))s 未处理自动拒绝")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+                Spacer()
+                Button("允许") { viewModel.resolveToolConfirmation(id: conf.id, allow: true) }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .tint(accent)
+                    .accessibilityLabel("允许执行命令")
+                    .accessibilityIdentifier("shellConfirm.allow")
+                Button("拒绝") { viewModel.resolveToolConfirmation(id: conf.id, allow: false) }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .tint(accent)
+                    .accessibilityLabel("拒绝执行命令")
+                    .accessibilityIdentifier("shellConfirm.reject")
+            }
+        }
+        .padding(.horizontal, Layout.chatHorizontalPadding)
+        .padding(.vertical, 6)
+        .frame(maxWidth: 720, alignment: .center)
+    }
+
+    /// 确认条原始命令块：按内容定高（短命令不占空），超过 140pt 才滚动。
+    private struct ShellCommandBox: View {
+        let text: String
+        let color: Color
+        @State private var contentHeight: CGFloat = 0
+        private static let maxHeight: CGFloat = 140
+
+        var body: some View {
+            ScrollView(.vertical) {
+                Text(verbatim: text)
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundColor(color)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+            }
+            .frame(height: min(max(contentHeight, 14), Self.maxHeight))
+            .scrollDisabled(contentHeight <= Self.maxHeight)
+        }
+    }
+
+    @ViewBuilder
+    private func shellRiskBlock(result: ShellExplainResult, floor: ShellRiskLevel) -> some View {
+        let effective = max(result.risk, floor)
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Text("AI 摘要")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+                Text("风险：\(effective.displayName)")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundColor(shellRiskColor(effective))
+                    .accessibilityLabel("风险评级：\(effective.displayName)")
+                Text("AI 生成，仅供参考")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
+            Text(verbatim: result.summary)
+                .font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+            let reasons = result.reasons.prefix(3).filter { !$0.isEmpty }
+            if !reasons.isEmpty {
+                VStack(alignment: .leading, spacing: 1) {
+                    ForEach(Array(reasons.enumerated()), id: \.offset) { _, reason in
+                        Text(verbatim: "· \(reason)")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+        }
+        .padding(6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.primary.opacity(0.04))
+        .cornerRadius(6)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func shellRiskColor(_ risk: ShellRiskLevel) -> Color {
+        switch risk {
+        case .low: return .green
+        case .medium: return .orange
+        case .high: return .red
         }
     }
 

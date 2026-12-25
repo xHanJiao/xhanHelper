@@ -285,7 +285,7 @@
 
 | 用例 | 验证什么 | 标记 | 侵入理由（safe 为什么测不了） |
 |---|---|---|---|
-| `test_fork_rewind_message_menu` | 用户消息 hover 操作栏有复制/分叉/回退/调试按钮；非 user 无分叉/回退；回退确认取消不变、确认后隐藏目标 user 消息本身及其后消息（保留更早历史）；fork 到 user 消息后新 tab 打开、历史不含目标 user 消息、输入框预填目标文字。 | `intrusive` | hover 操作栏 + 确认框 |
+| `test_fork_rewind_message_menu` | 用户消息 hover 操作栏有复制/分叉/回退/调试按钮；非 user 无分叉/回退； | `intrusive` | hover 操作栏 + 确认框 |
 
 ## test_home（`test_home.py`）
 
@@ -470,6 +470,13 @@
 |---|---|---|---|
 | `test_settings_appearance_persists` | 后台打开设置窗（加载/关闭不抢前台）→ 深色持久化；顶栏深浅色按钮切换往返；恢复跟随系统。 | — | — |
 | `test_font_scale_shortcuts` | Cmd+= / Cmd+-：桥 font_scale 变、输入栏高度跟着变，回到原字号后高度复原。 | `intrusive` | ⌘=/⌘- 全局快捷键调字号 |
+
+## test_shell_authorization（`test_shell_authorization.py`）
+
+| 用例 | 验证什么 | 标记 | 侵入理由（safe 为什么测不了） |
+|---|---|---|---|
+| `test_command_authorization_sheet` | 「更多」→ 本地命令授权：空态 → 添加（真实键入路径/说明）→ 改文件失效 → 更新授权 → 移除 → 关闭。 | `intrusive` | 首页「更多」NSMenu + 系统文件输入（物理键入） |
+| `test_shell_confirmation_bar` | 高危命令确认条：完整命令、可执行路径、workdir、未分析脚本提示、超时提示、允许/拒绝可用。 | `intrusive` | 物理点击确认条按钮；测试桥注入 client_tool_call 驱动确认条 |
 
 ## 状态基线（`test_state.py`）
 

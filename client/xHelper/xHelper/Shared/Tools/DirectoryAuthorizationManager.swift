@@ -27,7 +27,7 @@ nonisolated final class DirectoryAuthorizationManager: @unchecked Sendable {
         let resolved = resolvePath(path).lowercased()
         for dir in AgentWorkspace.implicitReadWriteRoots {
             let root = resolvePath(dir).lowercased()
-            if resolved == root || resolved.hasPrefix(root + "/") {
+            if Self.isWithin(resolved, root: root) {
                 return true
             }
         }
@@ -62,28 +62,36 @@ nonisolated final class DirectoryAuthorizationManager: @unchecked Sendable {
     }
 
     func isAuthorized(_ path: String) -> Bool {
-        // 完全信任：任意目录都算已授权；敏感文件/灾难目录仍由执行层硬拦。
-        if ToolTrustFlags.isFullTrust {
-            return true
-        }
-        let resolved = resolvePath(path)
+        if ToolTrustFlags.isFullTrust { return true }
+        return isAuthorizedIgnoringFullTrust(path)
+    }
+
+    /// 忽略全局完全信任的目录授权判定（由调用方用自己的 `fullTrust` 快照决定，供一次性计划使用）。
+    func isAuthorizedIgnoringFullTrust(_ path: String) -> Bool {
+        let resolved = resolvePath(path).lowercased()
         // 隐式读写根（Agent 默认工作区）：App 自有，无需手动授权。
         if isWithinAgentWorkspace(resolved) {
             return true
         }
         for dir in permanentDirs {
-            if resolved.lowercased().hasPrefix(resolvePath(dir).lowercased()) {
+            if Self.isWithin(resolved, root: resolvePath(dir).lowercased()) {
                 return true
             }
         }
         cleanExpired()
         for (dir, expires) in temporaryDirs {
             if Date() >= expires { continue }
-            if resolved.lowercased().hasPrefix(resolvePath(dir).lowercased()) {
+            if Self.isWithin(resolved, root: resolvePath(dir).lowercased()) {
                 return true
             }
         }
         return false
+    }
+
+    /// 路径组件级前缀匹配：`/a/Documents` 不能放行 `/a/Documents-evil`；根目录特判。
+    private static func isWithin(_ path: String, root: String) -> Bool {
+        if root == "/" { return path.hasPrefix("/") }
+        return path == root || path.hasPrefix(root + "/")
     }
 
     /// 只读授权：常规授权目录之外，额外隐式放行 App 自有目录（如工具结果溢出目录
@@ -95,7 +103,7 @@ nonisolated final class DirectoryAuthorizationManager: @unchecked Sendable {
         let resolved = resolvePath(path).lowercased()
         for dir in ToolOutputStore.implicitReadOnlyRoots {
             let root = resolvePath(dir).lowercased()
-            if resolved == root || resolved.hasPrefix(root + "/") {
+            if Self.isWithin(resolved, root: root) {
                 return true
             }
         }
@@ -136,6 +144,6 @@ nonisolated final class DirectoryAuthorizationManager: @unchecked Sendable {
     }
 
     private func resolvePath(_ path: String) -> String {
-        (path as NSString).standardizingPath
+        FsPath.resolve(path)
     }
 }

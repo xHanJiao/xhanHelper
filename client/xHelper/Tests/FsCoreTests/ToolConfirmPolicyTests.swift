@@ -159,4 +159,27 @@ final class ToolConfirmPolicyTests: XCTestCase {
             ToolConfirmPolicy.requirement(level: 2, isFileSystemTool: false, fullTrust: false, mandatory: false),
             .none)
     }
+
+    // MARK: - Shell 高危（mandatory）vs 内置 l4（保持既有全信任语义）
+
+    func testShellHighRiskMandatoryConfirmsEvenUnderFullTrust() {
+        XCTAssertEqual(
+            ToolConfirmPolicy.requirement(level: 4, isFileSystemTool: false, forcedL3: false,
+                                          fullTrust: false, mandatory: true),
+            .hardened)
+        XCTAssertEqual(
+            ToolConfirmPolicy.requirement(level: 4, isFileSystemTool: false, forcedL3: false,
+                                          fullTrust: true, mandatory: true),
+            .hardened)
+    }
+
+    func testShellBuiltinL4KeepsFullTrustSkipSemantics() {
+        // 内置 l4 不是 mandatory：非全信任必弹；全信任沿用现状跳过（硬拦仍在执行层）
+        XCTAssertEqual(
+            ToolConfirmPolicy.requirement(level: 4, isFileSystemTool: false, fullTrust: false, mandatory: false),
+            .hardened)
+        XCTAssertEqual(
+            ToolConfirmPolicy.requirement(level: 4, isFileSystemTool: false, fullTrust: true, mandatory: false),
+            .none)
+    }
 }

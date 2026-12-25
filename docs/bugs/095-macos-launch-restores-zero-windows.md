@@ -33,3 +33,7 @@
 - 关主窗（红 X，App 驻留）→ 退出 → 重新启动：应直接出现主窗口。
 - 启动后 `CGWindowList` 里该进程应有 onscreen 主窗（约 1180×800 或上次尺寸），不是只有 4 个 1440×30 的菜单栏辅助窗。
 - 在已出现主窗时点 Dock：不出现第二份主窗（守 docs/bugs/038）。
+
+## 后续变更
+
+- 2026-12-25：`.restorationBehavior(.disabled)` 仍可能读到旧的零窗口恢复状态（Debug 启动复现无主窗，`-ApplePersistenceIgnoreState YES` 可出窗，删除 `T/xhanx.cn.xHelperMac.dev.savedState` 后正常）。补双保险：`AppDelegate` 实现 `application(_:shouldRestoreApplicationState:)` / `shouldSaveApplicationState` 均返回 `false`，并在 `xhanHelperLauncher.main()` 启动前设 `NSQuitAlwaysKeepsWindows = false`（影响文件：`client/xHelper/xHelperMac/App.swift`）。

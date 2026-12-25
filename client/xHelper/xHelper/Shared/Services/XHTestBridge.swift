@@ -41,7 +41,7 @@ final class PanelStateRegistry {
 /// 命令：state / browser_data / open_url / open_file / clear_data / set_engine / select_tab /
 ///       browser_tool / close_all_tabs / refresh_active_panel / refresh_home / resize_window / set_sidebar_open /
 ///       set_sidebar_width / set_pip / set_draft_attachments / set_composer_overlays /
-///       set_panel_search / set_font_scale / set_draft_text / logs / quit。
+///       simulate_client_tool_call / set_panel_search / set_font_scale / set_draft_text / logs / quit。
 @MainActor
 final class XHTestBridge {
     static let shared = XHTestBridge()
@@ -253,7 +253,7 @@ final class XHTestBridge {
         "set_pip", "set_draft_attachments", "set_composer_overlays", "show_launch_tip",
         "simulate_launch",
         "set_panel_search", "set_font_scale", "set_draft_text",
-        "logs", "quit",
+        "simulate_client_tool_call", "logs", "quit",
     ]
 
     private func execute(_ command: String, args: [String: Any]) async -> (Int, [String: Any]) {
@@ -607,6 +607,33 @@ final class XHTestBridge {
             }
             FontSizeManager.shared.scale = scale
             return (200, ["ok": true, "result": state()])
+
+        case "simulate_client_tool_call":
+            // 测试用：直接喂一条 client_tool_call 给当前聊天 VM（确定性驱动确认条，不依赖真实 LLM）。
+            guard let manager = ChatTabManager.current, let vm = manager.currentTab?.viewModel else {
+                return (409, ["ok": false, "error": "没有当前聊天 tab"])
+            }
+            guard let toolName = args["tool_name"] as? String, !toolName.isEmpty else {
+                return (400, ["ok": false, "error": "缺 tool_name"])
+            }
+            let callID = (args["call_id"] as? String) ?? UUID().uuidString
+            var payload: [String: Any] = [
+                "call_id": callID,
+                "tool_name": toolName,
+                "arguments": args["arguments"] as? [String: Any] ?? [:],
+            ]
+            if let budget = args["result_budget_bytes"] { payload["result_budget_bytes"] = budget }
+            if let timeout = args["timeout_secs"] { payload["timeout_secs"] = timeout }
+            do {
+                let data = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
+                guard let text = String(data: data, encoding: .utf8) else {
+                    return (500, ["ok": false, "error": "client_tool_call 编码失败"])
+                }
+                vm.handleClientToolCall(text)
+                return (200, ["ok": true, "result": ["call_id": callID, "tool_name": toolName]])
+            } catch {
+                return (500, ["ok": false, "error": "client_tool_call 编码失败：\(error.localizedDescription)"])
+            }
 
         case "set_draft_text":
             guard let text = args["text"] as? String else {

@@ -3,7 +3,7 @@
 // Usage:
 //   node scripts/design-tokens.mjs --write   regenerate all checked-in outputs
 //   node scripts/design-tokens.mjs --check   verify outputs and Swift raw color usage
-import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, statSync } from 'node:fs'
+import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -74,13 +74,43 @@ function rgbaHex8(hex) {
   return { r: c.r, g: c.g, b: c.b }
 }
 
+function requireStringPair(name, v) {
+  if (!v || typeof v.light !== 'string' || !v.light || typeof v.dark !== 'string' || !v.dark) {
+    throw new Error(`${name} missing light/dark`)
+  }
+}
+
 function loadTokens() {
   const tokens = JSON.parse(readFileSync(TOKENS_PATH, 'utf8'))
   if (!tokens.colors) throw new Error('tokens.json missing colors')
   for (const [key, v] of Object.entries(tokens.colors)) {
-    if (!v.light || !v.dark) throw new Error(`color token ${key} missing light/dark`)
+    requireStringPair(`color token ${key}`, v)
     parseHex(v.light)
     parseHex(v.dark)
+    if (v.consumer !== undefined && v.consumer !== 'web' && v.consumer !== 'both') {
+      throw new Error(`color token ${key} has invalid consumer: ${v.consumer}`)
+    }
+  }
+  for (const [key, v] of Object.entries(tokens.shadows || {})) requireStringPair(`shadow ${key}`, v)
+  for (const [key, v] of Object.entries(tokens.webOnly || {})) {
+    if (key === 'boot') {
+      requireStringPair('webOnly.boot.text', v?.text)
+      requireStringPair('webOnly.boot.shadow', v?.shadow)
+      continue
+    }
+    requireStringPair(`webOnly.${key}`, v)
+    parseHex(v.light)
+    parseHex(v.dark)
+  }
+  for (const [key, hex] of Object.entries(tokens.print || {})) {
+    if (typeof hex !== 'string') throw new Error(`print.${key} must be a hex color`)
+    parseHex(hex)
+  }
+  for (const [name, palette] of Object.entries(tokens.palettes || {})) {
+    for (const [key, hex] of Object.entries(palette)) {
+      if (typeof hex !== 'string') throw new Error(`palette ${name}.${key} must be a hex color`)
+      parseHex(hex)
+    }
   }
   return tokens
 }
@@ -121,7 +151,6 @@ function renderCss(tokens) {
   }
 
   for (const [key, pair] of Object.entries(tokens.webOnly || {})) {
-    if (!pair.light || !pair.dark) continue
     if (key === 'boot') continue
     const v = `--${kebab(key)}`
     if (key === 'pwaTopColor') light.push(`  --pwa-top-color: ${pair.light};`), dark.push(`  --pwa-top-color: ${pair.dark};`)
@@ -374,6 +403,20 @@ function findRawSwiftColors() {
   return [...new Set(hits)].sort()
 }
 
+function staleColorsets(tokens) {
+  const keep = new Set(assetTokens(tokens).map(x => `${x.key}.colorset`))
+  const extra = []
+  for (const dir of ASSET_DIRS) {
+    if (!existsSync(dir)) continue
+    for (const name of readdirSync(dir)) {
+      if (!name.endsWith('.colorset') || keep.has(name)) continue
+      const full = join(dir, name)
+      if (statSync(full).isDirectory()) extra.push(full)
+    }
+  }
+  return extra
+}
+
 function writeFileIfChanged(file, content) {
   mkdirSync(dirname(file), { recursive: true })
   const prev = existsSync(file) ? readFileSync(file, 'utf8') : null
@@ -400,8 +443,11 @@ function main() {
     }
   }
 
+  const stale = staleColorsets(tokens)
+
   if (mode === 'write') {
     for (const [file, content] of expected) writeFileIfChanged(file, content)
+    for (const dir of stale) rmSync(dir, { recursive: true, force: true })
     console.log(`design tokens written (${expected.size} files)`)
     return
   }
@@ -413,6 +459,10 @@ function main() {
       console.error(`stale generated file: ${file.replace(ROOT + '/', '')} (run node scripts/design-tokens.mjs --write)`)
       failed = true
     }
+  }
+  for (const dir of stale) {
+    console.error(`unexpected colorset not in tokens.json: ${dir.replace(ROOT + '/', '')} (run node scripts/design-tokens.mjs --write)`)
+    failed = true
   }
   const rawColors = findRawSwiftColors()
   if (rawColors.length) {

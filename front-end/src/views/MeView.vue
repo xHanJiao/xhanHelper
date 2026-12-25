@@ -157,5 +157,6 @@ function go(path) {
   text-align: left;
 }
 .row:hover { background: var(--color-primary-soft); }
+.row .chev { margin-left: auto; }
 .chev { color: var(--color-text-muted); }
 </style>

@@ -59,6 +59,11 @@ button {
   box-sizing: border-box;
 }
 
+/* 原生 button 不继承 color，默认 buttontext 在深色页会变黑；统一跟主题文字色 */
+button {
+  color: inherit;
+}
+
 html, body, #app {
   margin: 0;
   padding: 0;

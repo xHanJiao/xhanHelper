@@ -116,8 +116,8 @@ function loadTokens() {
 }
 
 function renderCss(tokens) {
-  const light = []
-  const dark = []
+  const light = ['  color-scheme: light;']
+  const dark = ['  color-scheme: dark;']
   const aliases = []
 
   for (const [key, v] of Object.entries(tokens.colors)) {

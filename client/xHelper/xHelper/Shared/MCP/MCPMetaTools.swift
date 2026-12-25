@@ -301,11 +301,11 @@ nonisolated enum MCPMetaTools {
 
     nonisolated static func searchTools(index: MCPToolIndex, services: [MCPServiceView], query: String, server: String?, limit: Int) -> String {
         let trimmed = normalizeText(query)
-        if trimmed.isEmpty {
-            return listTools(services: services, server: server, cursor: nil)
-        }
         if !(1...searchLimitMax).contains(limit) {
             return errorJSON(code: MCPErrorCode.invalidArguments, message: "limit 需为 1–\(searchLimitMax) 的整数")
+        }
+        if trimmed.isEmpty {
+            return listTools(services: services, server: server, cursor: nil)
         }
         let sortedServices = services.sorted { $0.name < $1.name }
         if let server, !sortedServices.contains(where: { $0.name == server }) {

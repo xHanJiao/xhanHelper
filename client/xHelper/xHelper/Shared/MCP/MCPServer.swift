@@ -25,6 +25,7 @@ nonisolated final class MCPServer: @unchecked Sendable {
     private let now: @Sendable () -> Date
 
     private let lock = NSLock()
+    private let writeLock = NSLock()
     private nonisolated(unsafe) var _state: MCPServerState = .stopped
     private nonisolated(unsafe) var _toolsCache: [MCPToolDef] = []
     private nonisolated(unsafe) var _lastUsedAt: Date
@@ -117,7 +118,16 @@ nonisolated final class MCPServer: @unchecked Sendable {
             stderrDiscardUntilNewline = false
         }
 
-        var env = ProcessInfo.processInfo.environment
+        // 只透传运行第三方可执行所需的最小宿主环境，避免把宿主 Keys（LLM_* / XHAN_* 等）泄给 MCP 进程。
+        let allowedEnvKeys: Set<String> = [
+            "HOME", "USER", "LOGNAME", "TMPDIR", "PATH", "LANG", "LC_ALL", "LC_CTYPE",
+            "TERM", "SHELL", "__CF_USER_TEXT_ENCODING", "XDG_CONFIG_HOME", "XDG_CACHE_HOME",
+        ]
+        var env: [String: String] = [:]
+        for (key, value) in ProcessInfo.processInfo.environment
+        where allowedEnvKeys.contains(key) || key.hasPrefix("LC_") {
+            env[key] = value
+        }
         let extraPath = "/opt/homebrew/bin:/usr/local/bin"
         env["PATH"] = extraPath + ":" + (env["PATH"] ?? "/usr/bin:/bin")
         if let custom = config.env {
@@ -297,7 +307,7 @@ nonisolated final class MCPServer: @unchecked Sendable {
         let (pid, wasExited, outPipe, errPipe, inPipe) = captured
         outPipe?.fileHandleForReading.readabilityHandler = nil
         errPipe?.fileHandleForReading.readabilityHandler = nil
-        try? inPipe?.fileHandleForWriting.close()
+        writeLock.withLock { try? inPipe?.fileHandleForWriting.close() }
         try? outPipe?.fileHandleForReading.close()
         try? errPipe?.fileHandleForReading.close()
         failAllPending(error)
@@ -309,13 +319,11 @@ nonisolated final class MCPServer: @unchecked Sendable {
         _ = kill(-pid, SIGTERM)
         for d in descendants where Self.isSameProcess(d) { _ = kill(d.pid, SIGTERM) }
         let grace = killGrace
-        DispatchQueue.global().asyncAfter(deadline: .now() + grace) { [weak self] in
-            guard let self else { return }
-            if let pidInfo, Self.isSameProcess(ProcKey(pid: pid, startSec: pidInfo.startSec, startUsec: pidInfo.startUsec)) {
-                let stillRunning = self.lock.withLock { !self.processExited && self._pid == pid }
-                if stillRunning {
-                    _ = kill(-pid, SIGKILL)
-                }
+        // 不捕获 self：stop() 后实例很快被释放，弱引用会提前 return 导致忽略 SIGTERM 的进程残留。
+        let groupKey = pidInfo.map { ProcKey(pid: pid, startSec: $0.startSec, startUsec: $0.startUsec) }
+        DispatchQueue.global().asyncAfter(deadline: .now() + grace) {
+            if let groupKey, Self.isSameProcess(groupKey) {
+                _ = kill(-pid, SIGKILL)
             }
             for d in descendants where Self.isSameProcess(d) {
                 _ = kill(d.pid, SIGKILL)
@@ -463,14 +471,15 @@ nonisolated final class MCPServer: @unchecked Sendable {
     }
 
     nonisolated private func send(_ data: Data) throws {
-        let fh = lock.withLock { stdinPipe?.fileHandleForWriting }
-        guard let fh else {
-            throw MCPError(message: "MCP 进程未运行", kind: .notRunning)
-        }
-        do {
-            try fh.write(contentsOf: data)
-        } catch {
-            throw MCPError(message: "写入 MCP 进程失败: \(error.localizedDescription)", kind: .exited)
+        try writeLock.withLock {
+            guard let fh = lock.withLock({ stdinPipe?.fileHandleForWriting }) else {
+                throw MCPError(message: "MCP 进程未运行", kind: .notRunning)
+            }
+            do {
+                try fh.write(contentsOf: data)
+            } catch {
+                throw MCPError(message: "写入 MCP 进程失败: \(error.localizedDescription)", kind: .exited)
+            }
         }
     }
 

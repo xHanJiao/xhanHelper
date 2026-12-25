@@ -520,5 +520,25 @@ final class MCPConfigStoreTests: XCTestCase {
             XCTAssertTrue(err.errorDescription?.contains("缓存目录") == true)
         }
     }
+    func testRootPathIsFileReportsLoadErrorAndSaveFails() async throws {
+        let tmp = URL(fileURLWithPath: MCPTestSupport.tempPath("root-file"))
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        let rootFile = tmp.appendingPathComponent("not-a-directory")
+        try Data("x".utf8).write(to: rootFile)
+        let store = MCPConfigStore(rootDirectory: rootFile)
+        let loaded = await store.load()
+        XCTAssertTrue(loaded.isEmpty)
+        let status = await store.loadStatus()
+        XCTAssertTrue(status.loadError?.contains("不是目录") == true, "\(status.loadError ?? "nil")")
+        do {
+            try await store.save(entries: [try MCPTestSupport.makeEntry("a")])
+            XCTFail("根路径是文件应保存失败")
+        } catch let err as MCPConfigStoreError {
+            XCTAssertTrue(err.errorDescription?.contains("创建配置目录失败") == true, "\(err)")
+        }
+        let caches = await store.loadCaches()
+        XCTAssertTrue(caches.isEmpty)
+    }
+
 }
 #endif

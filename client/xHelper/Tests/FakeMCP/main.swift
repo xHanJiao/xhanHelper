@@ -32,6 +32,9 @@ func parseOptions() -> Options {
 }
 
 let options = parseOptions()
+if options.mode == "ignore-term" {
+    signal(SIGTERM, SIG_IGN)
+}
 let myPid = Int(getpid())
 
 func nowTS() -> Double { Date().timeIntervalSince1970 }
@@ -232,8 +235,20 @@ func makeTools() -> [[String: Any]] {
     switch options.mode {
     case "tools-v2":
         return toolsV2()
+    case "env-probe":
+        var tools = normalTools()
+        tools.append([
+            "name": "getenv",
+            "description": "Read one environment variable",
+            "inputSchema": [
+                "type": "object",
+                "properties": ["key": ["type": "string", "description": "env key"]],
+                "required": ["key"],
+            ],
+        ])
+        return tools
     case "normal", "hang-handshake", "crash-on-start", "exit-on-call", "big-result", "slow-call",
-         "gate-call", "malformed-stdout", "huge-line", "child-spawner":
+         "gate-call", "malformed-stdout", "huge-line", "child-spawner", "ignore-term":
         return normalTools()
     case "empty":
         return []
@@ -344,7 +359,9 @@ func handleToolsCall(id: Int64, params: [String: Any]) {
     }
 
     let text: String
-    if options.mode == "big-result" {
+    if options.mode == "env-probe", name == "getenv", let key = args["key"] as? String {
+        text = ProcessInfo.processInfo.environment[key] ?? "<nil>"
+    } else if options.mode == "big-result" {
         text = String(repeating: "A", count: 250 * 1024)
     } else if options.mode == "huge-line" {
         text = String(repeating: "H", count: 1_200_000)

@@ -75,6 +75,8 @@ actor MCPManager {
     private var index = MCPToolIndex()
     private var reaperTask: Task<Void, Never>?
     private var paged: PagedResult?
+    private var revisionCounter: UInt64 = 0
+    private var entryRevisions: [String: UInt64] = [:]
 
     private struct StartAttempt {
         let token: UUID
@@ -140,6 +142,7 @@ actor MCPManager {
     }
 
     private func applyEntries(_ newEntries: [MCPServerEntry]) {
+        let oldNames = Set(entries.map(\.name))
         var seen = Set<String>()
         var list: [MCPServerEntry] = []
         for e in newEntries where !seen.contains(e.name) {
@@ -148,16 +151,32 @@ actor MCPManager {
         }
         entries = list
         entriesByName = Dictionary(uniqueKeysWithValues: list.map { ($0.name, $0) })
+        for name in oldNames.union(seen) { bumpRevision(name) }
+    }
+
+    private func bumpRevision(_ name: String) {
+        revisionCounter &+= 1
+        entryRevisions[name] = revisionCounter
+    }
+
+    private func currentRevision(_ name: String) -> UInt64 {
+        entryRevisions[name] ?? 0
+    }
+
+    private func isCurrentRevision(_ name: String, _ revision: UInt64) -> Bool {
+        currentRevision(name) == revision
     }
 
     private func updateTrustMirror() async {
         let snap = Dictionary(uniqueKeysWithValues: entries.map { ($0.name, $0.trusted) })
-        await MainActor.run { MCPTrustMirror.snapshot = snap }
+        let sequence = MCPTrustMirrorSequencer.next()
+        await MainActor.run { MCPTrustMirror.apply(snap, sequence: sequence) }
     }
 
     private func updateTrustMirrorDetached() {
         let snap = Dictionary(uniqueKeysWithValues: entries.map { ($0.name, $0.trusted) })
-        Task { @MainActor in MCPTrustMirror.snapshot = snap }
+        let sequence = MCPTrustMirrorSequencer.next()
+        Task { @MainActor in MCPTrustMirror.apply(snap, sequence: sequence) }
     }
 
     // MARK: - 查询快照
@@ -267,6 +286,7 @@ actor MCPManager {
 
         // 1) 移除的服务
         for old in oldEntries where newByName[old.name] == nil {
+            bumpRevision(old.name)
             stopInstance(named: old.name, error: MCPError(message: "MCP 服务 \(old.name) 已被移除", kind: .removed))
             lastErrors.removeValue(forKey: old.name)
             consecutiveFailures.removeValue(forKey: old.name)
@@ -284,10 +304,14 @@ actor MCPManager {
         for entry in deduped {
             guard let old = oldByName[entry.name] else {
                 // 新增
+                bumpRevision(entry.name)
                 if entry.enabled { toProbe.append(entry.name) }
                 continue
             }
             let runtimeChanged = !old.sameRuntimeConfig(as: entry)
+            if runtimeChanged || old.enabled != entry.enabled {
+                bumpRevision(entry.name)
+            }
             if old.enabled && !entry.enabled {
                 // 停用：停进程、清冷却/失败、保留缓存（配置改了则缓存作废）
                 stopInstance(named: entry.name, error: MCPError(message: "MCP 服务 \(entry.name) 已停用", kind: .disabled))
@@ -353,6 +377,7 @@ actor MCPManager {
             entries[idx] = updated
         }
         entriesByName[name] = updated
+        bumpRevision(name)
         if !enabled {
             stopInstance(named: name, error: MCPError(message: "MCP 服务 \(name) 已停用", kind: .disabled))
         }
@@ -382,6 +407,7 @@ actor MCPManager {
         guard entry.enabled else {
             return .failure("服务已停用")
         }
+        bumpRevision(name)
         stopInstance(named: name, error: MCPError(message: "MCP 服务 \(name) 正在重新检测", kind: .generic))
         lastErrors.removeValue(forKey: name)
         consecutiveFailures.removeValue(forKey: name)
@@ -418,6 +444,7 @@ actor MCPManager {
         guard entry.enabled else {
             return .failure("服务已停用")
         }
+        let revision = currentRevision(name)
         let runtime = entry.toRuntimeConfig(idleTimeoutSecs: idleTimeoutSecs)
         let temp = MCPServer(config: runtime, startTimeout: startTimeout, killGrace: killGrace, now: now)
         do {
@@ -425,20 +452,20 @@ actor MCPManager {
         } catch {
             let reason = (error as? MCPError)?.message ?? error.localizedDescription
             temp.stop(error: MCPError(message: reason, kind: .generic))
-            if entriesByName[name]?.enabled == true {
-                lastErrors[name] = reason
+            guard isCurrentRevision(name, revision), entriesByName[name]?.enabled == true else {
+                return .failure("配置在探测期间已变更，结果已丢弃")
             }
+            lastErrors[name] = reason
             return .failure(reason)
         }
         let tools = temp.toolsCache
         temp.stop()
+        guard isCurrentRevision(name, revision), let current = entriesByName[name], current.enabled else {
+            return .failure("配置在探测期间已变更，结果已丢弃")
+        }
         let cache = await persistCatalog(name: name, tools: tools)
-        guard let current = entriesByName[name], current.enabled else {
-            // 探测期间被删除/停用：不留缓存与索引
-            if entriesByName[name] == nil {
-                if let store { await store.deleteCache(name: name) }
-            }
-            return .success(toolCount: 0)
+        guard isCurrentRevision(name, revision), let current = entriesByName[name], current.enabled else {
+            return .failure("配置在探测期间已变更，结果已丢弃")
         }
         catalogs[name] = cache
         lastErrors.removeValue(forKey: name)
@@ -503,6 +530,7 @@ actor MCPManager {
         }
 
         let runtime = entry.toRuntimeConfig(idleTimeoutSecs: idleTimeoutSecs)
+        let revision = currentRevision(name)
         let server = MCPServer(config: runtime, startTimeout: startTimeout, killGrace: killGrace, now: now)
         server.onUnexpectedExit = { [weak self, weak server] reason in
             guard let self, let server else { return }
@@ -516,7 +544,7 @@ actor MCPManager {
             }
             do {
                 try await server.start()
-                await self.didStartServer(name: name, server: server, token: token)
+                await self.didStartServer(name: name, server: server, token: token, revision: revision)
                 return server
             } catch {
                 await self.didFailStartServer(name: name, server: server, token: token, error: error)
@@ -527,12 +555,12 @@ actor MCPManager {
         return try await task.value
     }
 
-    private func didStartServer(name: String, server: MCPServer, token: UUID) async {
+    private func didStartServer(name: String, server: MCPServer, token: UUID, revision: UInt64) async {
         let current = startingAttempts[name]?.token == token
         if current {
             startingAttempts.removeValue(forKey: name)
         }
-        guard current, servers[name] === server, entriesByName[name]?.enabled == true else {
+        guard current, isCurrentRevision(name, revision), servers[name] === server, entriesByName[name]?.enabled == true else {
             // 已过期/被移除/被停用：清掉这个实例
             if servers[name] === server {
                 servers.removeValue(forKey: name)
@@ -542,7 +570,7 @@ actor MCPManager {
             return
         }
         let cache = await persistCatalog(name: name, tools: server.toolsCache)
-        guard entriesByName[name] != nil, servers[name] === server else {
+        guard isCurrentRevision(name, revision), entriesByName[name] != nil, servers[name] === server else {
             if entriesByName[name] == nil, let store {
                 await store.deleteCache(name: name)
             }
@@ -664,6 +692,7 @@ actor MCPManager {
         guard entry.enabled else {
             return (nil, MCPMetaTools.errorJSON(code: MCPErrorCode.serverDisabled, message: "MCP 服务 \(server) 已停用"))
         }
+        let revision = currentRevision(server)
         if let until = cooldownUntil[server], now() < until {
             let reason = lastErrors[server] ?? "未知原因"
             return (nil, MCPMetaTools.errorJSON(code: MCPErrorCode.serverCooldown,
@@ -672,9 +701,12 @@ actor MCPManager {
         do {
             let running = try await ensureRunning(server)
             let tools = running.toolsCache
+            guard isCurrentRevision(server, revision), entriesByName[server]?.enabled == true else {
+                return (nil, staleCatalogError(server: server))
+            }
             let cache = await persistCatalog(name: server, tools: tools)
-            guard entriesByName[server] != nil, entriesByName[server]?.enabled == true else {
-                return (nil, MCPMetaTools.errorJSON(code: MCPErrorCode.serverDisabled, message: "MCP 服务 \(server) 已停用"))
+            guard isCurrentRevision(server, revision), entriesByName[server]?.enabled == true else {
+                return (nil, staleCatalogError(server: server))
             }
             catalogs[server] = cache
             rebuildIndex()
@@ -695,6 +727,20 @@ actor MCPManager {
         }
     }
 
+    private func staleCatalogError(server: String) -> String {
+        guard let entry = entriesByName[server] else {
+            return MCPMetaTools.errorJSON(code: MCPErrorCode.unknownServer,
+                                          message: "未知的 MCP 服务：\(server)",
+                                          availableServers: enabledServerNames())
+        }
+        if !entry.enabled {
+            return MCPMetaTools.errorJSON(code: MCPErrorCode.serverDisabled,
+                                          message: "MCP 服务 \(server) 已停用")
+        }
+        return MCPMetaTools.errorJSON(code: MCPErrorCode.configurationChanged,
+                                      message: "MCP 服务 \(server) 配置已变更，请重试")
+    }
+
     /// call_tool：校验 enabled/allowlist → 无缓存先 ensureCatalog → ensureRunning → tools/call
     /// → slim + 分页（>200KB 触发/20KB 页）。所有错误以正常 JSON 文本返回（不抛到 transport）。
     func callTool(
@@ -704,7 +750,7 @@ actor MCPManager {
         budgetBytes: Int = MCPManager.fallbackResultBudgetBytes,
         deadlineSecs: TimeInterval = MCPDefaults.defaultDeadlineSecs
     ) async -> String {
-        let budget = budgetBytes > 0 ? budgetBytes : Self.fallbackResultBudgetBytes
+        let budget = max(4, budgetBytes > 0 ? budgetBytes : Self.fallbackResultBudgetBytes)
         guard let entry = entriesByName[server] else {
             return MCPMetaTools.errorJSON(code: MCPErrorCode.unknownServer,
                                           message: "未知的 MCP 服务：\(server)",
@@ -730,9 +776,13 @@ actor MCPManager {
                                           message: "服务 \(server) 没有工具 \(tool)；\(MCPMetaTools.unknownToolHint)")
         }
 
+        let revision = currentRevision(server)
         let running: MCPServer
         do {
             running = try await ensureRunning(server)
+            guard isCurrentRevision(server, revision), servers[server] === running else {
+                return staleCatalogError(server: server)
+            }
         } catch let err as MCPError {
             return mapStartError(server: server, err: err)
         } catch {
@@ -871,7 +921,7 @@ actor MCPManager {
     }
 
     private static func chunkPages(text: String, budgetBytes: Int) -> [String] {
-        let contentBudget = max(1, budgetBytes * 80 / 100)
+        let contentBudget = max(4, budgetBytes * 80 / 100)
         var pages: [String] = []
         var remaining = text[...]
         var pageNum = 0
@@ -902,7 +952,8 @@ actor MCPManager {
             byteCount = next
             endIdx = s.index(after: endIdx)
         }
-        return endIdx == s.startIndex ? s.prefix(0) : s[..<endIdx]
+        // 保证至少前进一个完整字符，避免空页死循环。
+        return endIdx == s.startIndex ? s.prefix(1) : s[..<endIdx]
     }
 
     private static func randomPageToken() -> String {

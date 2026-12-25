@@ -65,6 +65,7 @@ struct MCPBannerData: Equatable {
 enum MCPProbeResult: Equatable {
     case success(toolCount: Int)
     case failure(String)
+    case skipped(String)
 }
 
 // MARK: - MCP 服务面板（sheet 620×640）
@@ -1109,6 +1110,10 @@ struct MCPServerFormView: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .help(reason)
+            case .skipped(let note):
+                Label(note, systemImage: "minus.circle")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
             }
         } else if busy {
             HStack(spacing: 6) {
@@ -1607,6 +1612,8 @@ final class MCPSettingsModel: ObservableObject {
                 let snap = snapshots.first(where: { $0.name == name })
                 if let lastError = snap?.lastError, snap?.state == .error {
                     result = .failure(lastError)
+                } else if snap?.enabled == false {
+                    result = .skipped("已停用，保存未检测")
                 } else {
                     result = .success(toolCount: snap?.toolCount ?? 0)
                 }
@@ -1695,6 +1702,15 @@ struct MCPSettingsSheet: View {
         )
         .task {
             await model.load()
+            while !Task.isCancelled {
+                do {
+                    try await Task.sleep(nanoseconds: 2_000_000_000)
+                } catch {
+                    break
+                }
+                if Task.isCancelled { break }
+                await model.refresh()
+            }
         }
         .sheet(item: $formRoute) { route in
             switch route {

@@ -57,10 +57,30 @@ nonisolated enum MCPConfigStoreError: LocalizedError, Equatable {
     }
 }
 
+nonisolated enum MCPTrustMirrorSequencer {
+    private static let lock = NSLock()
+    private static var value: UInt64 = 0
+
+    static func next() -> UInt64 {
+        lock.withLock {
+            value &+= 1
+            return value
+        }
+    }
+}
+
 /// 同步信任快照镜像（@MainActor；LocalToolRegistry / ChatViewModel 同步读取，不需要 await actor）。
+/// 异步写入带递增序号，乱序完成时旧快照不会覆盖新快照。
 @MainActor
 enum MCPTrustMirror {
     static var snapshot: [String: Bool] = [:]
+    private static var appliedSequence: UInt64 = 0
+
+    static func apply(_ newSnapshot: [String: Bool], sequence: UInt64) {
+        guard sequence >= appliedSequence else { return }
+        appliedSequence = sequence
+        snapshot = newSnapshot
+    }
 }
 
 // MARK: - 配置校验（表单与导入共用）
@@ -150,13 +170,21 @@ actor MCPConfigStore {
 
     @discardableResult
     func load() -> [MCPServerEntry] {
-        createDirectories()
         rawRoot = [:]
         rawByServer = [:]
         entries = []
         trustSnapshot = [:]
-
         let backupExists = fm.fileExists(atPath: backupURL.path)
+        do {
+            try createDirectories()
+        } catch {
+            let reason = (error as? MCPConfigStoreError)?.errorDescription ?? error.localizedDescription
+            MCPLog.error("[MCPConfigStore] \(reason)")
+            status = MCPLoadStatus(loadError: reason, readOnly: false, version: Self.supportedVersion,
+                                   invalidEntries: [], hasBackup: backupExists)
+            updateMirrorSync()
+            return []
+        }
         guard fm.fileExists(atPath: serversURL.path) else {
             status = MCPLoadStatus(loadError: nil, readOnly: false, version: Self.supportedVersion,
                                    invalidEntries: [], hasBackup: backupExists)
@@ -261,7 +289,7 @@ actor MCPConfigStore {
             normalized.append(raw)
         }
 
-        createDirectories()
+        try createDirectories()
         try backupCurrentFileForSave()
 
         var root = rawRoot
@@ -378,7 +406,7 @@ actor MCPConfigStore {
         if parsed.version > Self.supportedVersion {
             throw MCPConfigStoreError.backupUnavailable("备份由更高版本写入（version \(parsed.version)）")
         }
-        createDirectories()
+        try createDirectories()
         try atomicWrite(data, to: serversURL, permissions: 0o600)
         rawRoot = parsed.rawRoot
         rawByServer = parsed.rawByServer
@@ -484,7 +512,14 @@ actor MCPConfigStore {
     /// 读取 `cache/*.json`；单服务损坏只跳过该服务（记录日志）。孤儿缓存也返回，由调用方按配置过滤。
     func loadCaches() -> [String: MCPCatalogCache] {
         var out: [String: MCPCatalogCache] = [:]
-        guard let names = try? fm.contentsOfDirectory(atPath: cacheDirectoryURL.path) else { return out }
+        guard fm.fileExists(atPath: cacheDirectoryURL.path) else { return out }
+        let names: [String]
+        do {
+            names = try fm.contentsOfDirectory(atPath: cacheDirectoryURL.path)
+        } catch {
+            MCPLog.error("[MCPConfigStore] 读取缓存目录失败：\(error.localizedDescription)")
+            return out
+        }
         for file in names where file.hasSuffix(".json") {
             let url = cacheDirectoryURL.appendingPathComponent(file)
             do {
@@ -501,7 +536,7 @@ actor MCPConfigStore {
     /// 写入单服务 schema 缓存；紧凑 JSON > 1MB 时降级为仅 `name + description`（`schemas_omitted: true`）。
     @discardableResult
     func saveCache(name: String, tools: [MCPToolDef]) throws -> MCPCatalogCache {
-        createDirectories()
+        try createDirectories()
         let cacheDir = cacheDirectoryURL
         var isDir: ObjCBool = false
         if !fm.fileExists(atPath: cacheDir.path, isDirectory: &isDir) || !isDir.boolValue {
@@ -741,16 +776,25 @@ actor MCPConfigStore {
         return MCPCatalogCache(name: name, tools: tools, schemasOmitted: omitted)
     }
 
-    private func createDirectories() {
-        if !fm.fileExists(atPath: rootDirectory.path) {
+    private func createDirectories() throws {
+        var isDir: ObjCBool = false
+        if fm.fileExists(atPath: rootDirectory.path, isDirectory: &isDir) {
+            guard isDir.boolValue else {
+                throw MCPConfigStoreError.io("创建配置目录失败：路径不是目录")
+            }
+        } else {
             do {
                 try fm.createDirectory(at: rootDirectory, withIntermediateDirectories: true,
                                        attributes: [.posixPermissions: 0o700])
             } catch {
-                MCPLog.error("[MCPConfigStore] 创建配置目录失败：\(error.localizedDescription)")
+                throw MCPConfigStoreError.io("创建配置目录失败：\(error.localizedDescription)")
             }
         }
-        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: rootDirectory.path)
+        do {
+            try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: rootDirectory.path)
+        } catch {
+            throw MCPConfigStoreError.io("设置配置目录权限失败：\(error.localizedDescription)")
+        }
     }
 
     private func backupCurrentFileForSave() throws {
@@ -800,21 +844,37 @@ actor MCPConfigStore {
             try data.write(to: tmp, options: [])
             try fm.setAttributes([.posixPermissions: permissions], ofItemAtPath: tmp.path)
             let fd = open(tmp.path, O_RDONLY)
-            if fd >= 0 {
-                if fsync(fd) != 0 {
-                    let err = String(cString: strerror(errno))
-                    close(fd)
-                    try? fm.removeItem(at: tmp)
-                    throw MCPConfigStoreError.io("fsync 失败：\(err)")
-                }
-                close(fd)
+            guard fd >= 0 else {
+                let err = String(cString: strerror(errno))
+                try? fm.removeItem(at: tmp)
+                throw MCPConfigStoreError.io("打开临时文件失败：\(err)")
             }
+            if fsync(fd) != 0 {
+                let err = String(cString: strerror(errno))
+                close(fd)
+                try? fm.removeItem(at: tmp)
+                throw MCPConfigStoreError.io("fsync 失败：\(err)")
+            }
+            close(fd)
             if rename(tmp.path, dest.path) != 0 {
                 let err = String(cString: strerror(errno))
                 try? fm.removeItem(at: tmp)
                 throw MCPConfigStoreError.io("rename 失败：\(err)")
             }
-            try? fm.setAttributes([.posixPermissions: permissions], ofItemAtPath: dest.path)
+            do {
+                try fm.setAttributes([.posixPermissions: permissions], ofItemAtPath: dest.path)
+            } catch {
+                MCPLog.error("[MCPConfigStore] 设置权限失败 \(dest.lastPathComponent): \(error.localizedDescription)")
+            }
+            let dirFD = open(dir.path, O_RDONLY)
+            if dirFD >= 0 {
+                if fsync(dirFD) != 0 {
+                    MCPLog.error("[MCPConfigStore] 目录 fsync 失败：\(String(cString: strerror(errno)))")
+                }
+                close(dirFD)
+            } else {
+                MCPLog.error("[MCPConfigStore] 打开目录失败：\(String(cString: strerror(errno)))")
+            }
         } catch {
             if let storeError = error as? MCPConfigStoreError { throw storeError }
             try? fm.removeItem(at: tmp)
@@ -823,7 +883,14 @@ actor MCPConfigStore {
     }
 
     private func cleanOrphanCaches(keeping names: Set<String>) {
-        guard let files = try? fm.contentsOfDirectory(atPath: cacheDirectoryURL.path) else { return }
+        guard fm.fileExists(atPath: cacheDirectoryURL.path) else { return }
+        let files: [String]
+        do {
+            files = try fm.contentsOfDirectory(atPath: cacheDirectoryURL.path)
+        } catch {
+            MCPLog.error("[MCPConfigStore] 读取缓存目录失败（跳过孤儿清理）：\(error.localizedDescription)")
+            return
+        }
         for file in files where file.hasSuffix(".json") {
             let stem = String(file.dropLast(5))
             if names.contains(stem) { continue }
@@ -846,8 +913,9 @@ actor MCPConfigStore {
     /// 更新 @MainActor 信任镜像（同步版仅可在无挂起点时调用；actor 内部调用安全）。
     private func updateMirrorSync() {
         let snapshot = trustSnapshot
+        let sequence = MCPTrustMirrorSequencer.next()
         Task { @MainActor in
-            MCPTrustMirror.snapshot = snapshot
+            MCPTrustMirror.apply(snapshot, sequence: sequence)
         }
     }
 }

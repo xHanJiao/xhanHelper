@@ -1009,5 +1009,122 @@ final class MCPLifecycleTests: XCTestCase {
         let dead = await MCPTestSupport.waitUntil { !MCPTestSupport.isAlive(pid) }
         XCTAssertTrue(dead)
     }
+    // MARK: 评审修复（P1 SIGKILL 兜底 / P2 env 白名单 / P2 过期探测 / UC-25 日志脱敏）
+
+    func testIgnoreSigtermProcessIsForceKilledAfterGrace() async throws {
+        let rec = MCPTestSupport.tempPath("ignore-term")
+        let entry = try MCPTestSupport.makeEntry("stubborn", mode: "ignore-term", record: rec)
+        let (_, _, mgr, _) = await MCPTestSupport.makeManager(killGrace: 0.3)
+        let outcomes = await mgr.reload(entries: [entry])
+        guard case .success? = outcomes["stubborn"] else {
+            return XCTFail("ignore-term 探测应成功：\(String(describing: outcomes["stubborn"]))")
+        }
+        let pid = try XCTUnwrap(MCPTestSupport.spawnPids(rec).last)
+        let dead = await MCPTestSupport.waitUntil(timeout: 3) { !MCPTestSupport.isAlive(pid) }
+        XCTAssertTrue(dead, "忽略 SIGTERM 的进程应在 killGrace 后被 SIGKILL 清理")
+        await mgr.shutdown()
+    }
+
+    func testEnvironmentWhitelistHidesHostSecretsAndKeepsCustomEnv() async throws {
+        setenv("XHAN_MCP_SECRET_SENTINEL", "top-secret-host-value", 1)
+        defer { unsetenv("XHAN_MCP_SECRET_SENTINEL") }
+        let rec = MCPTestSupport.tempPath("env-probe")
+        let base = try MCPTestSupport.makeEntry("envprobe", mode: "env-probe", record: rec)
+        let entry = MCPServerEntry(name: base.name, command: base.command, args: base.args,
+                                   env: ["CUSTOM_VAR": "custom-value"])
+        let (_, _, mgr, _) = await MCPTestSupport.makeManager()
+        _ = await mgr.reload(entries: [entry])
+
+        let hidden = await mgr.callTool(server: "envprobe", tool: "getenv",
+                                        arguments: ["key": "XHAN_MCP_SECRET_SENTINEL"], deadlineSecs: 3)
+        XCTAssertTrue(hidden.contains("<nil>"), "宿主密钥环境变量不应泄露给子进程：\(hidden)")
+        let visible = await mgr.callTool(server: "envprobe", tool: "getenv",
+                                         arguments: ["key": "CUSTOM_VAR"], deadlineSecs: 3)
+        XCTAssertTrue(visible.contains("custom-value"), "显式配置的 env 应传入子进程：\(visible)")
+        await mgr.shutdown()
+    }
+
+    func testLogsAndErrorsNeverContainEnvValuesOrToolArgs() async throws {
+        var captured: [String] = []
+        let captureLock = NSLock()
+        MCPLog.setSink { msg, _ in captureLock.withLock { captured.append(msg) } }
+        defer { MCPLog.setSink(nil) }
+
+        let secret = "sk-mcp-secret-\(UUID().uuidString)"
+        let argSecret = "arg-secret-\(UUID().uuidString)"
+        let rec = MCPTestSupport.tempPath("log-redact")
+        let base = try MCPTestSupport.makeEntry("leaky", mode: "normal", record: rec)
+        let entry = MCPServerEntry(name: base.name, command: base.command, args: base.args, env: ["API_KEY": secret])
+        let (_, _, mgr, _) = await MCPTestSupport.makeManager()
+        _ = await mgr.reload(entries: [entry])
+        _ = await mgr.callTool(server: "leaky", tool: "echo", arguments: ["text": argSecret], deadlineSecs: 3)
+        let bad = MCPServerEntry(name: "bad", command: "/nonexistent/definitely-missing-cmd-xyz",
+                                 env: ["API_KEY": secret])
+        _ = await mgr.reload(entries: [entry, bad])
+        let snaps = await mgr.snapshots()
+        let errors = snaps.compactMap(\.lastError).joined(separator: "\n")
+        let blob = captureLock.withLock { captured.joined(separator: "\n") } + "\n" + errors
+        XCTAssertFalse(blob.contains(secret), "日志/错误消息不能出现 env 值")
+        XCTAssertFalse(blob.contains(argSecret), "日志/错误消息不能出现工具参数敏感值")
+        await mgr.shutdown()
+    }
+
+    func testStaleProbeResultDoesNotOverwriteNewerConfig() async throws {
+        let recOld = MCPTestSupport.tempPath("stale-old")
+        let recNew = MCPTestSupport.tempPath("stale-new")
+        let (_, _, mgr, _) = await MCPTestSupport.makeManager(startTimeout: 2.0, killGrace: 0.2)
+        let old = try MCPTestSupport.makeEntry("alpha", extraArgs: ["--init-delay-ms", "300"], record: recOld)
+        let new = try MCPTestSupport.makeEntry("alpha", mode: "big-tools", record: recNew)
+        let oldTask = Task { await mgr.reload(entries: [old]) }
+        let spawned = await MCPTestSupport.waitUntil(timeout: 2) { !MCPTestSupport.spawnPids(recOld).isEmpty }
+        XCTAssertTrue(spawned)
+
+        let newOutcomes = await mgr.reload(entries: [new])
+        guard case .success(let count)? = newOutcomes["alpha"] else {
+            return XCTFail("新配置探测应成功")
+        }
+        XCTAssertEqual(count, 120)
+        let oldOutcome = await oldTask.value["alpha"]
+        if case .failure? = oldOutcome {
+            // 过期探测结果被丢弃
+        } else {
+            XCTFail("旧探测应被判定过期：\(String(describing: oldOutcome))")
+        }
+        let snap = await snapshot(mgr, "alpha")
+        XCTAssertEqual(snap?.toolCount, 120, "旧探测结果不能覆盖新配置的工具数")
+        XCTAssertTrue(snap?.tools.map(\.name).contains("tool_000") == true)
+        await mgr.shutdown()
+    }
+
+    func testConcurrentLargeToolCallsDoNotInterleaveJsonLines() async throws {
+        let (_, _, mgr, _) = await MCPTestSupport.makeManager()
+        let entry = try MCPTestSupport.makeEntry("bigcall")
+        _ = await mgr.reload(entries: [entry])
+        let aText = String(repeating: "A", count: 90_000)
+        let bText = String(repeating: "B", count: 90_000)
+        async let ra = mgr.callTool(server: "bigcall", tool: "echo", arguments: ["text": aText], deadlineSecs: 5)
+        async let rb = mgr.callTool(server: "bigcall", tool: "echo", arguments: ["text": bText], deadlineSecs: 5)
+        let results = await [ra, rb]
+        XCTAssertFalse(results[0].contains("\"error\""), "\(results[0].prefix(200))")
+        XCTAssertFalse(results[1].contains("\"error\""), "\(results[1].prefix(200))")
+        XCTAssertTrue(results[0].contains(aText), "A 的响应不应被并发写撕裂")
+        XCTAssertTrue(results[1].contains(bText), "B 的响应不应被并发写撕裂")
+        await mgr.shutdown()
+    }
+
+    func testPaginationTinyBudgetMakesProgressWithMultibyteText() async throws {
+        let (_, _, mgr, _) = await MCPTestSupport.makeManager()
+        let entry = try MCPTestSupport.makeEntry("tiny")
+        _ = await mgr.reload(entries: [entry])
+        let emoji = String(repeating: "😀", count: 70_000) // > 200KB, 4 字节/字符
+        let out = await mgr.callTool(server: "tiny", tool: "echo", arguments: ["text": emoji],
+                                     budgetBytes: 1, deadlineSecs: 5)
+        let obj = MCPTestSupport.jsonObject(out)
+        XCTAssertNil(obj["error"], "\(out.prefix(200))")
+        XCTAssertEqual(obj["truncated"] as? Bool, true)
+        XCTAssertTrue((obj["content"] as? String)?.isEmpty == false, "极小预算应至少推进一个完整字符")
+        await mgr.shutdown()
+    }
+
 }
 #endif

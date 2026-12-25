@@ -319,5 +319,14 @@ final class MCPMetaToolsTests: XCTestCase {
         let over = MCPTestSupport.jsonObject(MCPMetaTools.listTools(services: services, server: "s", cursor: "v1:99"))
         XCTAssertEqual(over["error"] as? String, "invalid_cursor")
     }
+    func testEmptyQueryStillValidatesLimit() {
+        let services = [service("s", tools: [tool("a")])]
+        let index = MCPToolIndex()
+        let bad = MCPTestSupport.jsonObject(MCPMetaTools.searchTools(index: index, services: services, query: "  ", server: nil, limit: 99))
+        XCTAssertEqual(bad["error"] as? String, "invalid_arguments")
+        let zero = MCPTestSupport.jsonObject(MCPMetaTools.searchTools(index: index, services: services, query: "", server: nil, limit: 0))
+        XCTAssertEqual(zero["error"] as? String, "invalid_arguments")
+    }
+
 }
 #endif

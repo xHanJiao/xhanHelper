@@ -76,7 +76,7 @@ onBeforeUnmount(() => document.removeEventListener('click', onDocClick))
           </button>
         </div>
       </div>
-      <div class="fn-foot"><span>管理后台仅桌面端显示</span><span>⌘ K 搜索</span></div>
+      <div class="fn-foot"><span>⌘ K 搜索</span></div>
     </div>
   </div>
 </template>
@@ -91,14 +91,13 @@ onBeforeUnmount(() => document.removeEventListener('click', onDocClick))
   max-width: calc(100vw - 32px);
   padding: 13px;
   border-radius: 14px;
-  background: rgba(252, 248, 240, 0.96);
+  background: var(--color-panel);
   border: 0.5px solid var(--color-border-strong);
   box-shadow: var(--shadow-lg);
   backdrop-filter: blur(18px) saturate(1.1);
   -webkit-backdrop-filter: blur(18px) saturate(1.1);
   z-index: 800;
 }
-[data-theme="dark"] .function-panel { background: rgba(38, 38, 40, 0.96); }
 .fn-group + .fn-group { margin-top: 11px; padding-top: 10px; border-top: 0.5px solid var(--color-border); }
 .fn-group-title {
   font-size: 10px;
@@ -139,7 +138,7 @@ onBeforeUnmount(() => document.removeEventListener('click', onDocClick))
 .fn-foot {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 8px;
   margin-top: 11px;
   padding: 8px 4px 0;

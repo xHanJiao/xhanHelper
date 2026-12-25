@@ -215,7 +215,7 @@ onMounted(() => {
           </span>
         </template>
         <template #filters>
-          <div class="filter-label">按标签筛选<span class="filter-hint">单选</span></div>
+          <div class="filter-label">按标签筛选</div>
           <div class="filter-wrap">
             <button
               v-for="t in docTags"
@@ -269,7 +269,7 @@ onMounted(() => {
           <NButton @click="copyShareUrl" type="primary" size="small">复制</NButton>
         </div>
       </div>
-      <div style="color: var(--color-text-tertiary); font-size: 0.8rem;">
+      <div style="color: var(--color-text-muted); font-size: 0.8rem;">
         链接 30 天内有效，过期后可重新分享
       </div>
     </NModal>

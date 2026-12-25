@@ -89,7 +89,7 @@ struct MemoryListView: View {
                 .font(.system(size: 12, weight: .medium))
                 .padding(.horizontal, 7)
                 .padding(.vertical, 1)
-                .background(Capsule().fill(Color("appAccent").opacity(0.16)))
+                .background(Capsule().fill(XHColor.appAccent.opacity(0.16)))
             Spacer()
             Button {
                 viewModel.clearTopic()
@@ -100,10 +100,10 @@ struct MemoryListView: View {
             .buttonStyle(.plain)
             .help("清除主题筛选")
         }
-        .foregroundColor(Color("appAccent"))
+        .foregroundColor(XHColor.appAccent)
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
-        .background(Color("appAccent").opacity(0.1))
+        .background(XHColor.appAccent.opacity(0.1))
     }
 
     #if os(macOS)
@@ -154,13 +154,13 @@ struct MemoryListView: View {
     }
 
     private func sourceBadge(_ source: String) -> TagBadge {
-        TagBadge(text: source, color: Color("appAccent"))
+        TagBadge(text: source, color: XHColor.appAccent)
     }
 
     private func parseTags(_ tags: String?) -> [TagBadge] {
         guard let tags, !tags.isEmpty else { return [] }
         return tags.split(separator: ",").map {
-            TagBadge(text: String($0).trimmingCharacters(in: .whitespaces), color: Color("appAccent"))
+            TagBadge(text: String($0).trimmingCharacters(in: .whitespaces), color: XHColor.appAccent)
         }
     }
 }

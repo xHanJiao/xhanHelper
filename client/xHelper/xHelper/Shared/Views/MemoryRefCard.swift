@@ -24,5 +24,5 @@ struct MemoryRefCard: View {
 #Preview("单张") {
     MemoryRefCard(ref: MemoryRef(id: "1", topic: "旅行", content: "计划十月去杭州，住西湖附近，行程四天。"), onOpen: {})
         .padding(24)
-        .background(Color("chatBackground"))
+        .background(XHColor.chatBackground)
 }

@@ -234,13 +234,13 @@ struct LoadMoreLabel {
     static let loading = LoadMoreLabel(
         text: "正在加载...",
         font: .caption,
-        color: Color("accentSecondary")
+        color: XHColor.accentSecondary
     )
 
     static let more = LoadMoreLabel(
         text: "加载更多内容",
         font: .caption,
-        color: Color("accentSecondary")
+        color: XHColor.accentSecondary
     )
 
     static let noMore = LoadMoreLabel(

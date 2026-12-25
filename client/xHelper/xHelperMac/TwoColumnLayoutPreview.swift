@@ -32,12 +32,12 @@ struct TwoColumnLayoutPreview: View {
     private let currentTitle = "关于特斯拉的笔记"
 
     // 真 token
-    private var accent: Color { Color("appAccent") }
-    private var ink: Color { Color("assistantText") }
-    private func ink(_ o: Double) -> Color { Color("assistantText").opacity(o) }
-    private var userTint: Color { Color("userText") }
-    private var surfaceInput: Color { Color("surfaceInput") }
-    private var bubbleTool: Color { Color("bubbleTool") }
+    private var accent: Color { XHColor.appAccent }
+    private var ink: Color { XHColor.assistantText }
+    private func ink(_ o: Double) -> Color { XHColor.assistantText.opacity(o) }
+    private var userTint: Color { XHColor.userText }
+    private var surfaceInput: Color { XHColor.surfaceInput }
+    private var bubbleTool: Color { XHColor.bubbleTool }
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -363,13 +363,13 @@ struct TwoColumnLayoutPreview: View {
         let icon: String
         var body: some View {
             VStack(spacing: 6) {
-                Image(systemName: icon).font(.system(size: 16)).foregroundStyle(Color("appAccent"))
-                Text(title).font(.system(size: 11)).foregroundStyle(Color("assistantText").opacity(0.75))
+                Image(systemName: icon).font(.system(size: 16)).foregroundStyle(XHColor.appAccent)
+                Text(title).font(.system(size: 11)).foregroundStyle(XHColor.assistantText.opacity(0.75))
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 14)
             .background(RoundedRectangle(cornerRadius: 10).fill(.regularMaterial))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color("assistantText").opacity(0.06), lineWidth: 0.5))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(XHColor.assistantText.opacity(0.06), lineWidth: 0.5))
         }
     }
 }

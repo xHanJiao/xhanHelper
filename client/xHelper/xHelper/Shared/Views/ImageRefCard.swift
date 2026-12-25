@@ -116,7 +116,7 @@ private struct ImageCardShareSheet: UIViewControllerRepresentable {
         baseURL: "", token: "", onOpen: {}, onStop: {}
     )
     .padding(24)
-    .background(Color("chatBackground"))
+    .background(XHColor.chatBackground)
 }
 
 #Preview("成功") {
@@ -126,7 +126,7 @@ private struct ImageCardShareSheet: UIViewControllerRepresentable {
         baseURL: "", token: "", onOpen: {}
     )
     .padding(24)
-    .background(Color("chatBackground"))
+    .background(XHColor.chatBackground)
 }
 
 #Preview("失败") {
@@ -135,6 +135,6 @@ private struct ImageCardShareSheet: UIViewControllerRepresentable {
         baseURL: "", token: "", onOpen: {}
     )
     .padding(24)
-    .background(Color("chatBackground"))
+    .background(XHColor.chatBackground)
 }
 #endif

@@ -6,23 +6,23 @@ import BeautifulMermaid
 func mermaidTheme(for colorScheme: ColorScheme) -> DiagramTheme {
     if colorScheme == .dark {
         DiagramTheme(
-            background: BMColor(hex: "#2C2E2D"),
-            foreground: BMColor(hex: "#E8DECB"),
-            line: BMColor(hex: "#4A4A4C"),
-            accent: BMColor(hex: "#92C8B4"),
-            muted: BMColor(hex: "#3A3A3C"),
-            surface: BMColor(hex: "#242426"),
-            border: BMColor(hex: "#5A5A5C")
+            background: BMColor(hex: XHPalette.DiagramDark.background),
+            foreground: BMColor(hex: XHPalette.DiagramDark.foreground),
+            line: BMColor(hex: XHPalette.DiagramDark.line),
+            accent: BMColor(hex: XHPalette.DiagramDark.accent),
+            muted: BMColor(hex: XHPalette.DiagramDark.muted),
+            surface: BMColor(hex: XHPalette.DiagramDark.surface),
+            border: BMColor(hex: XHPalette.DiagramDark.border)
         )
     } else {
         DiagramTheme(
-            background: BMColor(hex: "#F2F7F3"),
-            foreground: BMColor(hex: "#3B2E1F"),
-            line: BMColor(hex: "#C4B99A"),
-            accent: BMColor(hex: "#7DB5A0"),
-            muted: BMColor(hex: "#E0D8C0"),
-            surface: BMColor(hex: "#FFFFFF"),
-            border: BMColor(hex: "#D0C8B0")
+            background: BMColor(hex: XHPalette.DiagramLight.background),
+            foreground: BMColor(hex: XHPalette.DiagramLight.foreground),
+            line: BMColor(hex: XHPalette.DiagramLight.line),
+            accent: BMColor(hex: XHPalette.DiagramLight.accent),
+            muted: BMColor(hex: XHPalette.DiagramLight.muted),
+            surface: BMColor(hex: XHPalette.DiagramLight.surface),
+            border: BMColor(hex: XHPalette.DiagramLight.border)
         )
     }
 }

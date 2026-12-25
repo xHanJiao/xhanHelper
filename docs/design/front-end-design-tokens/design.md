@@ -1,7 +1,7 @@
 # 前端设计 token 化 + 双端颜色对齐（macOS「云影」为基准）+ 小字清理
 
 - 日期：2026-12-25
-- 状态：方案已按 reviewer 意见修订，待用户确认后实施
+- 状态：已实施（2026-12-25），待代码评审与真机外观确认
 - 分支：`feat/front-end-design-tokens`
 - 估算（开工）：改动面 ~40 个前端文件 / 3 个待拍决定 · ~4–8h
 - 估算（定稿）：10 面 / 3 缝（0 条需先建探针）/ 1 次 macOS 真机确认 / 0 个待拍决定 · ~10–16h
@@ -182,3 +182,17 @@
 - 静态启动壳/manifest 由生成器同步，但 22 张 splash 是静态二进制，改色后忘重生成会与启动壳有轻微色差（不入门禁，列验证清单）。
 - macOS 外观 agent 验不了（需用户 ⌘B）；若真机发现新增 colorset 未被 actool 收录（表现为透明），重开 Xcode 工程/确认 xcassets 收录即可。
 - 生成器是仓库级脚本：只做文本/JSON 读写与比对，不执行用户代码；`--check` 在 CI 与 pre-push 都接入后漏生成会红。
+
+## 后续变更
+
+- 2026-12-25（实现落地）：
+  - 共享源新增 `modelDeep`（`#6B5CF2/#A194FF`）替换 `InputBarButtons` 原字面量；Mermaid/PDF 独立色板以 `palettes.diagramLight|diagramDark`、`print.*` 入源。
+  - `XHPalette` 生成十六进制字符串，Swift 侧经 `BMColor(hex:)` 构造（`BMColor` 是 `NSColor`/`UIColor` 别名，不直接接收 SwiftUI `Color`）。
+  - 启动色按 headless 实测回填 `webOnly.pwaTopColor = #9EBED5/#2C3D4A`、`bottomChrome = #F6F0E2/#232325`，22 张 splash 同步重生成（静态二进制，不入门禁）。
+  - `DocumentsView` 修复原有缺失变量 `--color-text-tertiary` → `--color-text-muted`；设置页近场行允许换行（`.nearfield-row`），`FunctionMenu` 页脚仅留快捷键提示；删除无引用的 `.filter-hint` 规则。
+  - UI 用例：未新增。macOS 可见变化仅为颜色渲染（`targets/xhan_helper/baseline/coverage.md` 明确截图/像素不在 harness 覆盖），小字清理仅 Web（harness 不覆盖 Web）；由 `designTokens.test.js`、`--check`、headless 截图与用户 ⌘B 覆盖。
+- 影响文件：`design-tokens/tokens.json`、`scripts/design-tokens.mjs`、`front-end/src/**`、`front-end/public/splash/*`、`client/xHelper/**/Assets.xcassets`、`DesignTokens.swift`、`AppBackdrop.swift`、`server/Makefile`、`.github/workflows/ci.yml`。
+
+## AGENTS.md 影响
+
+- 本分支未改根 `AGENTS.md`；release 收口需补：`design-tokens/` 与 `scripts/design-tokens.mjs` 的共享源/生成器说明、`front-end/src/styles/` 生成物、`make ci-frontend` / GitHub Actions frontend job 的 `--check` 门禁、Web 禁裸色字面量与组件暗色覆写、Swift 统一用 `XHColor/XHBackdrop/XHPalette`（禁裸 `Color("...")`）。

@@ -57,7 +57,7 @@ struct ArtifactListView: View {
                 ForEach(viewModel.activeTags, id: \.self) { tag in
                     TagChip(
                         text: tag,
-                        color: Color("appAccent"),
+                        color: XHColor.appAccent,
                         font: .system(size: 12, weight: .medium),
                         hPad: 7,
                         vPad: 1,
@@ -72,7 +72,7 @@ struct ArtifactListView: View {
                     .font(.system(size: 12, weight: .medium))
                     .padding(.horizontal, 7)
                     .padding(.vertical, 1)
-                    .background(Capsule().fill(Color("appAccent").opacity(0.16)))
+                    .background(Capsule().fill(XHColor.appAccent.opacity(0.16)))
             }
             Spacer()
             #endif
@@ -85,10 +85,10 @@ struct ArtifactListView: View {
             .buttonStyle(.plain)
             .help("清除标签筛选")
         }
-        .foregroundColor(Color("appAccent"))
+        .foregroundColor(XHColor.appAccent)
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
-        .background(Color("appAccent").opacity(0.1))
+        .background(XHColor.appAccent.opacity(0.1))
     }
 
     private var listPage: some View {
@@ -159,7 +159,7 @@ struct ArtifactListView: View {
                     ForEach(viewModel.selectedTags.sorted(), id: \.self) { tag in
                         TagChip(
                             text: tag,
-                            color: Color("appAccent"),
+                            color: XHColor.appAccent,
                             font: .system(size: 11),
                             hPad: 7,
                             vPad: 2,
@@ -176,7 +176,7 @@ struct ArtifactListView: View {
                     .padding(.horizontal, 4)
             }
             .buttonStyle(.borderedProminent)
-            .tint(Color("appAccent"))
+            .tint(XHColor.appAccent)
             .controlSize(.small)
             .fixedSize()
         }

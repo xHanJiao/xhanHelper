@@ -33,7 +33,7 @@ struct HTMLArtifactView: View {
                     Text("页面渲染失败")
                         .font(.system(size: 13, weight: .medium))
                 }
-                .foregroundColor(Color("assistantText").opacity(0.5))
+                .foregroundColor(XHColor.assistantText.opacity(0.5))
                 .allowsHitTesting(false)
             }
         }

@@ -2,7 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   categoryLabel, scenarioLabel, scenarioCategory, isHistoricalSub,
-  fmtTokens, fmtCount, fmtMoney, fmtMoneyPrecise, fmtMs, fmtPercent, mergeScenarioRows
+  fmtTokens, fmtCount, fmtMoney, fmtMoneyPrecise, fmtMs, fmtPercent, mergeScenarioRows,
+  chartPalette
 } from './costLabels.js'
 
 test('label maps known and historical scenarios', () => {
@@ -58,6 +59,30 @@ test('mergeScenarioRows matches by key and keeps missing costs at 0', () => {
   assert.equal(extra.length, 1)
   assert.equal(extra[0].call_count, 1)
   assert.equal(mergeScenarioRows([], null).length, 0)
+})
+
+test('chartPalette follows shared design tokens in light and dark themes', () => {
+  const oldDocument = globalThis.document
+  try {
+    globalThis.document = { documentElement: { getAttribute: () => 'light' } }
+    const light = chartPalette()
+    assert.equal(light.hit, '#2F7D63')
+    assert.equal(light.miss, '#B7791F')
+    assert.equal(light.output, '#41C9E2')
+    assert.equal(light.other, '#8A7A63')
+    assert.equal(light.muted, '#3B2E1F38')
+    assert.equal(light.text, '#3B2E1FA3')
+
+    globalThis.document = { documentElement: { getAttribute: () => 'dark' } }
+    const dark = chartPalette()
+    assert.equal(dark.hit, '#92C8B4')
+    assert.equal(dark.miss, '#E0B25C')
+    assert.equal(dark.other, '#A99A85')
+    assert.equal(dark.muted, '#FFFFFF47')
+    assert.equal(dark.text, '#FFFFFFA8')
+  } finally {
+    globalThis.document = oldDocument
+  }
 })
 
 test('fmtMoneyPrecise handles tiny and rounding boundaries', () => {

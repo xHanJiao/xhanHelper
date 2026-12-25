@@ -65,12 +65,12 @@ struct ImageListView: View {
         } label: {
             Text(filter.title)
                 .font(.system(size: 12, weight: selected ? .semibold : .regular))
-                .foregroundStyle(selected ? Color("chatBackground") : Color.secondary)
+                .foregroundStyle(selected ? XHColor.chatBackground : Color.secondary)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 3)
                 .background {
                     if selected {
-                        Capsule().fill(Color("appAccent"))
+                        Capsule().fill(XHColor.appAccent)
                     } else {
                         Capsule().strokeBorder(Color.secondary.opacity(0.3))
                     }

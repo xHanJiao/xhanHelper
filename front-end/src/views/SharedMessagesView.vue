@@ -95,13 +95,10 @@
   padding: 0 18px;
   border-radius: 999px;
   background: var(--color-primary);
-  color: #fff;
+  color: var(--color-on-accent);
   font-size: 13px;
   font-weight: 600;
   text-decoration: none;
 }
 
-[data-theme="dark"] .offline-btn {
-  color: #10221B;
-}
 </style>

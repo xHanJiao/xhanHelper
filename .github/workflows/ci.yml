@@ -40,5 +40,6 @@ jobs:
           cache: npm
           cache-dependency-path: front-end/package-lock.json
       - run: npm ci
+      - run: node ../scripts/design-tokens.mjs --check
       - run: npm test
       - run: npm run build

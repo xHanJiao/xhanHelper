@@ -51,7 +51,7 @@ struct AgentPickerButton: View {
             visibility: .always,
             context: context,
             symbol: "cpu",
-            tint: Color("appAccent"),
+            tint: XHColor.appAccent,
             tooltip: activeAgentName.map { "智能体：\($0)" } ?? "选择智能体",
             action: { isPresented = true }
         )
@@ -133,7 +133,7 @@ private struct AgentRow: View {
                 if isActive {
                     Image(systemName: "checkmark")
                         .font(.system(size: 10, weight: .semibold))
-                        .foregroundColor(Color("appAccent"))
+                        .foregroundColor(XHColor.appAccent)
                 }
             }
             .padding(.horizontal, 10)
@@ -146,7 +146,7 @@ private struct AgentRow: View {
     }
 
     private var rowBackground: Color {
-        if isActive { return Color("appAccent").opacity(0.12) }
+        if isActive { return XHColor.appAccent.opacity(0.12) }
         if hovering { return Color.primary.opacity(0.06) }
         return Color.clear
     }

@@ -30,7 +30,7 @@ struct TagCloudView: View {
                         .opacity(style.opacity)
                         .padding(.horizontal, style.highlighted ? 4 : 0)
                         .background(
-                            Capsule().fill(style.highlighted ? Color("appAccent").opacity(0.14) : .clear)
+                            Capsule().fill(style.highlighted ? XHColor.appAccent.opacity(0.14) : .clear)
                         )
                         .fixedSize()
                         .contentShape(Rectangle())
@@ -71,16 +71,16 @@ struct TagCloudView: View {
         let name = item.tag.name
         let q = matchState(name)
         if selected.isEmpty {
-            let color = q == true ? Color("appAccent") : Color.primary
+            let color = q == true ? XHColor.appAccent : Color.primary
             var opacity = item.opacity
             if q == false { opacity = min(opacity, 0.2) }
             return Emphasis(color: color, opacity: opacity, highlighted: false)
         }
         if selected.contains(name) {
-            return Emphasis(color: Color("appAccent"), opacity: q == false ? 0.4 : 1, highlighted: true)
+            return Emphasis(color: XHColor.appAccent, opacity: q == false ? 0.4 : 1, highlighted: true)
         }
         if neighbors.contains(name) {
-            return Emphasis(color: Color("accentSecondary"), opacity: q == false ? 0.4 : 1, highlighted: false)
+            return Emphasis(color: XHColor.accentSecondary, opacity: q == false ? 0.4 : 1, highlighted: false)
         }
         return Emphasis(color: .primary, opacity: 0.18, highlighted: false)
     }

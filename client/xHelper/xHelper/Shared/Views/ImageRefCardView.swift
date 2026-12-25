@@ -50,7 +50,7 @@ struct ImageRefCardView: View {
                     .foregroundColor(.red.opacity(0.75))
             )
         case .unavailable:
-            return AnyView(Color("surfaceInput").opacity(0.55))
+            return AnyView(XHColor.surfaceInput.opacity(0.55))
         case .ready:
             return nil
         }
@@ -69,13 +69,13 @@ struct ImageRefCardView: View {
         HStack(spacing: 6) {
             Text(footText)
                 .font(.system(size: 10))
-                .foregroundColor(Color("assistantText").opacity(0.45))
+                .foregroundColor(XHColor.assistantText.opacity(0.45))
             Spacer(minLength: 0)
             if status == .generating, let onStop {
                 Button("停止", action: onStop)
                     .buttonStyle(.plain)
                     .font(.system(size: 10))
-                    .foregroundColor(Color("appAccent"))
+                    .foregroundColor(XHColor.appAccent)
             } else if status == .ready, let onDownload {
                 Button(action: onDownload) {
                     Image(systemName: downloading ? "hourglass" : "arrow.down")
@@ -83,11 +83,11 @@ struct ImageRefCardView: View {
                         .frame(width: 20, height: 20)
                         .background(
                             RoundedRectangle(cornerRadius: 6)
-                                .strokeBorder(Color("assistantText").opacity(0.16), lineWidth: 0.5)
+                                .strokeBorder(XHColor.assistantText.opacity(0.16), lineWidth: 0.5)
                         )
                 }
                 .buttonStyle(.plain)
-                .foregroundColor(Color("assistantText").opacity(0.55))
+                .foregroundColor(XHColor.assistantText.opacity(0.55))
                 .help("下载原图")
                 .disabled(downloading)
                 .accessibilityIdentifier("chat.image-card.download")
@@ -121,7 +121,7 @@ struct ImageRefCardView: View {
         onOpen: {}, onStop: {}
     )
     .padding(24)
-    .background(Color("chatBackground"))
+    .background(XHColor.chatBackground)
 }
 
 #Preview("成功") {
@@ -131,7 +131,7 @@ struct ImageRefCardView: View {
         onOpen: {}, onDownload: {}
     )
     .padding(24)
-    .background(Color("chatBackground"))
+    .background(XHColor.chatBackground)
 }
 
 #Preview("失败") {
@@ -140,6 +140,6 @@ struct ImageRefCardView: View {
         onOpen: {}
     )
     .padding(24)
-    .background(Color("chatBackground"))
+    .background(XHColor.chatBackground)
 }
 #endif

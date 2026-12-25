@@ -61,9 +61,9 @@ struct FreshnessPill: View {
             }
             .padding(.horizontal, 12)
             .frame(height: 28)
-            .foregroundStyle(Color("appAccent"))
+            .foregroundStyle(XHColor.appAccent)
             .background(.regularMaterial, in: Capsule())
-            .overlay(Capsule().stroke(Color("appAccent").opacity(0.30), lineWidth: 0.5))
+            .overlay(Capsule().stroke(XHColor.appAccent.opacity(0.30), lineWidth: 0.5))
             .shadow(
                 color: colorScheme == .dark ? .white.opacity(0.10) : .black.opacity(0.16),
                 radius: 10,
@@ -83,5 +83,5 @@ struct FreshnessPill: View {
         FreshnessPill(kind: .stalePanel) {}
     }
     .padding(40)
-    .background(Color("chatBackground"))
+    .background(XHColor.chatBackground)
 }

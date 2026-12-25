@@ -598,7 +598,7 @@ struct ChatView: View {
     private var inputBarTint: Color {
         switch viewModel.chatMode {
         case .normal: return .orange
-        case .off: return Color("appAccent")
+        case .off: return XHColor.appAccent
         }
     }
 
@@ -895,13 +895,13 @@ struct ChatView: View {
                     visibility: .always,
                     context: ctx,
                     symbol: voice.isHoldRecording ? "arrow.up" : "mic",
-                    tint: Color("appAccent"),
+                    tint: XHColor.appAccent,
                     isEnabled: !voice.isHoldTranscribing,
                     tooltip: voice.isHoldRecording
                         ? "点击发送（Esc 取消）"
                         : "点击开始录音（再点发送，Esc 取消）",
                     pulsing: voice.isHoldRecording,
-                    hoverBackground: Color("appAccent").opacity(0.12)
+                    hoverBackground: XHColor.appAccent.opacity(0.12)
                 ) {
                     if voice.isHoldRecording {
                         Task { await voice.finishHoldTalk(cancelled: false) }
@@ -1094,7 +1094,7 @@ struct ChatView: View {
                 visibility: .always,
                 context: ctx,
                 symbol: "photo.badge.plus",
-                tint: Color("appAccent"),
+                tint: XHColor.appAccent,
                 isEnabled: !viewModel.isPreparingTurn,
                 tooltip: "添加图片",
                 action: { showFileImporter = true }
@@ -1260,7 +1260,7 @@ struct ChatView: View {
             visibility: .always,
             context: ctx,
             symbol: inVoice ? "phone.down.fill" : "waveform.circle",
-            tint: inVoice ? .red : Color("appAccent"),
+            tint: inVoice ? .red : XHColor.appAccent,
             // 切档过渡期（state 已到 .requestingPermission）也要能退出；其余沿用原来的忙禁
             isEnabled: voice.isSwitchingMode || !voice.isBusy,
             tooltip: inVoice ? "退出语音对话" : (voice.mode == .hold ? "点击说话" : "连续对话"),
@@ -1482,7 +1482,7 @@ struct ChatView: View {
                     Button("允许") { viewModel.resolveToolConfirmation(id: conf.id, allow: true) }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
-                        .tint(Color("appAccent"))
+                        .tint(XHColor.appAccent)
                     Button("拒绝") { viewModel.resolveToolConfirmation(id: conf.id, allow: false) }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
@@ -1631,7 +1631,7 @@ private struct ComposerTopRowPreview: View {
 
     var body: some View {
         ZStack {
-            Color("chatBackground").ignoresSafeArea()
+            XHColor.chatBackground.ignoresSafeArea()
             VStack {
                 Spacer()
                 ComposerTopRow {
@@ -1669,7 +1669,7 @@ private struct ComposerTopRowPreview: View {
                 Text("filePath=/Users/you").font(.system(.caption, design: .monospaced))
             }
             Button("允许") {}.buttonStyle(.bordered).controlSize(.small)
-                .tint(Color("appAccent")).padding(.leading, 12)
+                .tint(XHColor.appAccent).padding(.leading, 12)
             Button("拒绝") {}.buttonStyle(.bordered).controlSize(.small).tint(.secondary)
         }
         .padding(.vertical, 4)

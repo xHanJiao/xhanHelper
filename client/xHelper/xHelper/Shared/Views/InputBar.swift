@@ -64,7 +64,7 @@ struct InputBar<StatusRow: View, StatusRowExtras: View, TrailingActions: View, B
         isStreaming: Bool,
         dismissKeyboardToken: UUID? = nil,
         focusToken: UUID? = nil,
-        containerTint: Color = Color("appAccent"),
+        containerTint: Color = XHColor.appAccent,
         onSend: @escaping () -> Void,
         onStop: @escaping () -> Void,
         onToggleMode: @escaping () -> Void = {},
@@ -96,7 +96,7 @@ struct InputBar<StatusRow: View, StatusRowExtras: View, TrailingActions: View, B
         isStreaming: Bool,
         dismissKeyboardToken: UUID? = nil,
         focusToken: UUID? = nil,
-        containerTint: Color = Color("appAccent"),
+        containerTint: Color = XHColor.appAccent,
         hasAttachments: Bool = false,
         isCompacting: Bool = false,
         isMessageActionBusy: Bool = false,
@@ -198,7 +198,7 @@ struct InputBar<StatusRow: View, StatusRowExtras: View, TrailingActions: View, B
                     // 重新采样背景、整块偶发变亮 200ms（docs/bugs/086）。固定霜色虽没有实时模糊，
                     // 但不会闪；颜色用输入面 token，浅/深色自动解析。
                     RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .fill(Color("surfaceInput"))
+                        .fill(XHColor.surfaceInput)
                 }
             }
             // 整颗胶囊（含 14/6 留白）都可点聚焦：留白区点击走此手势把焦点移入编辑器，
@@ -431,7 +431,7 @@ struct InputBar<StatusRow: View, StatusRowExtras: View, TrailingActions: View, B
                         .padding(.leading, 12)
                         .padding(.trailing, 12)
                         .padding(.vertical, 8)
-                        .background(Color("surfaceInput"))
+                        .background(XHColor.surfaceInput)
                         .cornerRadius(16)
                         .accessibilityIdentifier("chat.compactingPlaceholder")
                 } else {
@@ -450,7 +450,7 @@ struct InputBar<StatusRow: View, StatusRowExtras: View, TrailingActions: View, B
                     .padding(.leading, 12)
                     .padding(.trailing, 12)
                     .padding(.vertical, 8)
-                    .background(Color("surfaceInput"))
+                    .background(XHColor.surfaceInput)
                     .cornerRadius(16)
                 }
 
@@ -566,7 +566,7 @@ struct InputBarScrollHider: NSViewRepresentable {
             text: $text,
             isEditing: $isEditing,
             isStreaming: false,
-            containerTint: Color("appAccent"),
+            containerTint: XHColor.appAccent,
             hasAttachments: false,
             isCompacting: true,
             onSend: {},
@@ -593,7 +593,7 @@ struct InputBarScrollHider: NSViewRepresentable {
         )
     }
     .frame(height: 260)
-    .background(Color("chatBackground"))
+    .background(XHColor.chatBackground)
     .environmentObject(FontSizeManager.shared)
 }
 

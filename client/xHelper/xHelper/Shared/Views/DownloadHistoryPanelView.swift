@@ -155,7 +155,7 @@ struct DownloadHistoryPanelView: View {
                 Text("打开").font(.system(size: 12))
             }
             .buttonStyle(.plain)
-            .foregroundColor(Color("appAccent"))
+            .foregroundColor(XHColor.appAccent)
             Button { revealFile(record) } label: {
                 Image(systemName: "folder")
                     .font(.system(size: 12))

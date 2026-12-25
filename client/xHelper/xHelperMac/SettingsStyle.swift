@@ -20,7 +20,7 @@ struct SettingsCard<Content: View>: View {
             HStack(spacing: 8) {
                 Image(systemName: icon)
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(Color("appAccent"))
+                    .foregroundStyle(XHColor.appAccent)
                     .frame(width: 18)
                 Text(title)
                     .font(.system(size: 13, weight: .semibold))

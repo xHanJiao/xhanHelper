@@ -276,7 +276,7 @@ struct HomeEntryCard: View {
     private var primaryText: some View {
         Text(primary)
             .font(.system(size: 12.5, weight: .medium))
-            .foregroundColor(Color("appAccent"))
+            .foregroundColor(XHColor.appAccent)
             .monospacedDigit()
             .lineLimit(1)
     }
@@ -355,7 +355,7 @@ private struct HomeInfoRowView: View {
     let row: HomeEntryCard.InfoRow
 
     /// 信息行统一用主题绿（方案 §4），不跟卡片的插画色调走——账单是褐底卡，绿行反而更清楚。
-    private let accent = Color("appAccent")
+    private let accent = XHColor.appAccent
 
     @ObservedObject private var faviconStore = FaviconStore.shared
     @Environment(\.colorScheme) private var colorScheme

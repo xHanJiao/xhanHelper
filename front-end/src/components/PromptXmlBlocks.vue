@@ -239,18 +239,24 @@ function isBlockCollapsed(key) {
   return collapsedBlocks.value.has(key)
 }
 
+const BLOCK_TINTS = {
+  memory: 'var(--color-xml-memory-tint)', note: 'var(--color-xml-note-tint)',
+  theme: 'var(--color-xml-theme-tint)', history: 'var(--color-xml-memory-tint)',
+  summary: 'var(--color-xml-summary-tint)', event: 'var(--color-xml-event-tint)',
+  reminder: 'var(--color-xml-reminder-tint)', profile: 'var(--color-xml-profile-tint)',
+  notice: 'var(--color-xml-notice-tint)', recent: 'var(--color-xml-recent-tint)',
+}
+
 function blockHeaderBg(type) {
-  const base = { memory: '59,130,246', note: '34,197,94', theme: '245,158,11', history: '59,130,246', summary: '20,184,166', event: '236,72,153', reminder: '99,102,241', profile: '139,92,246', notice: '120,113,108', recent: '249,115,22' }
-  const rgb = base[type] || '100,100,100'
-  return themeStore.isDark ? `rgba(${rgb},0.12)` : `rgba(${rgb},0.06)`
+  return BLOCK_TINTS[type] || 'var(--color-xml-default-tint)'
 }
 
 // 事件注入形态（full=全貌 / hit=本轮命中 / summary=窗口内 / index=只有标题）
 const EVENT_MODE_META = {
-  full: { label: '全貌 full', color: '#7c3aed' },
-  hit: { label: '命中 hit', color: '#d97706' },
-  summary: { label: '摘要 summary', color: '#0d9488' },
-  index: { label: '索引 index', color: '#64748b' },
+  full: { label: '全貌 full', color: 'var(--color-xml-event-full)' },
+  hit: { label: '命中 hit', color: 'var(--color-xml-event-hit)' },
+  summary: { label: '摘要 summary', color: 'var(--color-xml-event-summary)' },
+  index: { label: '索引 index', color: 'var(--color-xml-event-index)' },
 }
 
 function eventModeLabel(mode) {
@@ -258,10 +264,10 @@ function eventModeLabel(mode) {
 }
 
 function eventModeStyle(mode) {
-  const color = EVENT_MODE_META[mode]?.color || '#64748b'
+  const color = EVENT_MODE_META[mode]?.color || 'var(--color-xml-event-index)'
   return {
     fontSize: '11px', padding: '1px 6px', borderRadius: '4px', fontWeight: 500,
-    color, background: themeStore.isDark ? `${color}33` : `${color}1a`,
+    color, background: `color-mix(in srgb, ${color} ${themeStore.isDark ? 20 : 10}%, transparent)`,
   }
 }
 
@@ -276,9 +282,9 @@ function scorePercent(score) {
 }
 
 function scoreBarColor(score) {
-  if (score >= 0.85) return '#34c759'
-  if (score >= 0.7) return '#ff9f0a'
-  return '#ff3b30'
+  if (score >= 0.85) return 'var(--color-xml-score-good)'
+  if (score >= 0.7) return 'var(--color-xml-score-mid)'
+  return 'var(--color-xml-score-bad)'
 }
 </script>
 
@@ -321,7 +327,7 @@ function scoreBarColor(score) {
             marginLeft: row.depth * 14 + 'px',
             padding: '6px 10px', marginBottom: '4px',
             borderRadius: 'var(--radius-sm)',
-            background: themeStore.isDark ? 'rgba(255,255,255,0.04)' : '#f8fafc',
+            background: 'var(--color-xml-surface)',
             border: '1px solid var(--color-border)',
           }">
             <div style="font-family: monospace; font-size: 12px; color: var(--color-primary);">
@@ -337,13 +343,13 @@ function scoreBarColor(score) {
           <div v-for="(item, i) in block.items" :key="i" :style="{
             padding: '10px 12px', marginBottom: i < block.items.length - 1 ? '8px' : '0',
             borderRadius: 'var(--radius-sm)',
-            background: themeStore.isDark ? 'rgba(255,255,255,0.04)' : '#f8fafc',
+            background: 'var(--color-xml-surface)',
             border: '1px solid var(--color-border)',
           }">
             <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px;">
-              <span v-if="item.topic" style="font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--color-primary); color: #fff; font-weight: 500;">{{ item.topic }}</span>
-              <span v-if="item.state" style="font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--color-warning); color: #fff; font-weight: 500;">{{ item.state }}</span>
-              <span v-if="item.topics" style="font-size: 11px; padding: 1px 6px; border-radius: 4px; background: rgba(20,184,166,0.15); color: #14b8a6; font-weight: 500;">{{ item.topics }}</span>
+              <span v-if="item.topic" style="font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--color-primary); color: var(--color-on-accent); font-weight: 500;">{{ item.topic }}</span>
+              <span v-if="item.state" style="font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--color-warning); color: var(--color-on-warning); font-weight: 500;">{{ item.state }}</span>
+              <span v-if="item.topics" style="font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--color-xml-teal-soft); color: var(--color-xml-teal); font-weight: 500;">{{ item.topics }}</span>
               <span v-if="item.date" style="font-size: 11px; color: var(--color-text-muted);">{{ item.date }}</span>
               <span v-if="item.score" style="font-size: 11px; color: var(--color-text-muted); margin-left: auto;">{{ scorePercent(item.score) }}%</span>
             </div>
@@ -360,13 +366,13 @@ function scoreBarColor(score) {
           <div v-for="(item, i) in block.items" :key="i" :style="{
             padding: '10px 12px', marginBottom: i < block.items.length - 1 ? '8px' : '0',
             borderRadius: 'var(--radius-sm)',
-            background: themeStore.isDark ? 'rgba(255,255,255,0.04)' : '#f8fafc',
+            background: 'var(--color-xml-surface)',
             border: '1px solid var(--color-border)',
           }">
             <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px;">
               <span style="font-size: 13px; font-weight: 600; color: var(--color-text);">{{ item.title || item.id }}</span>
               <span v-if="item.mode" :style="eventModeStyle(item.mode)">{{ eventModeLabel(item.mode) }}</span>
-              <span v-if="item.pinned" style="font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--color-primary); color: #fff; font-weight: 500;">关注</span>
+              <span v-if="item.pinned" style="font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--color-primary); color: var(--color-on-accent); font-weight: 500;">关注</span>
               <span v-if="item.updated" style="font-size: 11px; color: var(--color-text-muted);">{{ item.updated }}</span>
               <span v-if="item.memoryCount" style="font-size: 11px; color: var(--color-text-muted);">记忆 {{ item.memoryCount }}</span>
               <span v-if="item.score" style="font-size: 11px; color: var(--color-text-muted); margin-left: auto;">{{ scorePercent(item.score) }}%</span>
@@ -378,7 +384,7 @@ function scoreBarColor(score) {
                 fontSize: '12px', lineHeight: 1.6, color: 'var(--color-text)',
                 padding: '4px 8px', marginBottom: mi < item.memories.length - 1 ? '4px' : '0',
                 borderRadius: 'var(--radius-sm)',
-                background: themeStore.isDark ? 'rgba(255,255,255,0.03)' : 'var(--color-bg-page)',
+                background: themeStore.isDark ? 'var(--color-overlay-soft)' : 'var(--color-bg-page)',
                 whiteSpace: 'pre-wrap', wordBreak: 'break-all',
               }">
                 <span v-if="m.date" style="font-size: 10px; color: var(--color-text-muted); margin-right: 6px;">{{ m.date }}</span>
@@ -394,15 +400,15 @@ function scoreBarColor(score) {
           <div v-for="(item, i) in block.items" :key="i" :style="{
             padding: '10px 12px', marginBottom: i < block.items.length - 1 ? '8px' : '0',
             borderRadius: 'var(--radius-sm)',
-            background: themeStore.isDark ? 'rgba(255,255,255,0.04)' : '#f8fafc',
+            background: 'var(--color-xml-surface)',
             border: '1px solid var(--color-border)',
           }">
             <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px;">
-              <span style="font-size: 11px; padding: 1px 8px; border-radius: 4px; background: var(--color-primary); color: #fff; font-weight: 500;">{{ item.key }}</span>
+              <span style="font-size: 11px; padding: 1px 8px; border-radius: 4px; background: var(--color-primary); color: var(--color-on-accent); font-weight: 500;">{{ item.key }}</span>
               <span v-if="item.source" :style="{
                 fontSize: '11px', padding: '1px 6px', borderRadius: 4,
-                background: item.source === 'explicit' ? 'rgba(34,197,94,0.15)' : 'rgba(100,116,139,0.15)',
-                color: item.source === 'explicit' ? '#16a34a' : 'var(--color-text-secondary)',
+                background: item.source === 'explicit' ? 'var(--color-xml-green-soft)' : 'var(--color-xml-slate-soft)',
+                color: item.source === 'explicit' ? 'var(--color-xml-green)' : 'var(--color-text-secondary)',
                 fontWeight: 500,
               }">{{ item.source === 'explicit' ? '显式' : 'LLM补充' }}</span>
               <span v-if="item.updatedAt" style="font-size: 11px; color: var(--color-text-muted);">{{ item.updatedAt }}</span>
@@ -417,7 +423,7 @@ function scoreBarColor(score) {
           <div v-for="(round, ri) in block.rounds" :key="ri" :style="{
             padding: '10px 12px', marginBottom: ri < block.rounds.length - 1 ? '10px' : '0',
             borderRadius: 'var(--radius-sm)',
-            background: themeStore.isDark ? 'rgba(255,255,255,0.04)' : '#f8fafc',
+            background: 'var(--color-xml-surface)',
             border: '1px solid var(--color-border)',
           }">
             <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 8px;">
@@ -431,7 +437,7 @@ function scoreBarColor(score) {
               padding: '8px 12px', marginBottom: mi < round.messages.length - 1 ? '4px' : '0',
               borderRadius: 'var(--radius-sm)',
               borderLeft: `4px solid ${m.role === 'user' ? 'var(--color-primary)' : 'var(--color-success)'}`,
-              background: themeStore.isDark ? (m.role === 'user' ? 'rgba(59,130,246,0.08)' : 'rgba(34,197,94,0.06)') : (m.role === 'user' ? '#eff6ff' : '#f0fdf4'),
+              background: m.role === 'user' ? 'var(--color-xml-user-bg)' : 'var(--color-xml-assistant-bg)',
             }">
               <span style="font-size: 10px; color: var(--color-text-muted); display: block; margin-bottom: 2px;">{{ m.role === 'user' ? '😀 用户' : m.role === 'assistant' ? '🤖 助手' : m.role }}</span>
               <div style="font-size: 12px; color: var(--color-text); line-height: 1.5; white-space: pre-wrap; word-break: break-all;">{{ m.content || '(空)' }}</div>
@@ -444,7 +450,7 @@ function scoreBarColor(score) {
           <div :style="{
             padding: '10px 14px', borderRadius: 'var(--radius-md)',
             background: block.type === 'user_query' ? 'var(--color-primary)' : 'var(--color-bg-page)',
-            color: block.type === 'user_query' ? '#fff' : 'var(--color-text)',
+            color: block.type === 'user_query' ? 'var(--color-on-accent)' : 'var(--color-text)',
             fontSize: '14px', lineHeight: 1.6, whiteSpace: 'pre-wrap', wordBreak: 'break-all',
           }">
             <span v-if="block.type === 'current_datetime'" style="font-size: 11px; display: block; margin-bottom: 2px; opacity: 0.6;">🕐 当前时间</span>

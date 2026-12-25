@@ -42,7 +42,7 @@ struct OnboardingTourOverlay: View {
                         .overlay {
                             RoundedRectangle(cornerRadius: 18, style: .continuous)
                                 .strokeBorder(
-                                    Color("assistantText").opacity(isDark ? 0.16 : 0.07),
+                                    XHColor.assistantText.opacity(isDark ? 0.16 : 0.07),
                                     lineWidth: 0.5
                                 )
                         }
@@ -93,8 +93,8 @@ struct QuickTourView: View {
     private var step: QuickTourStep { OnboardingCoach.step(at: safePage) }
     private var isLast: Bool { safePage == OnboardingCoach.pageCount }
 
-    private var accent: Color { Color("appAccent") }
-    private var text: Color { Color("assistantText") }
+    private var accent: Color { XHColor.appAccent }
+    private var text: Color { XHColor.assistantText }
     private var tertiary: Color { text.opacity(0.45) }
     private var hairline: Color { text.opacity(0.10) }
     private var isDark: Bool { colorScheme == .dark }
@@ -261,7 +261,7 @@ struct QuickTourView: View {
     QuickTourView(mode: .help, page: .constant(1), shotHeight: 330)
         .padding(22)
         .frame(width: 650, height: 560)
-        .background(Color("chatBackground"))
+        .background(XHColor.chatBackground)
 }
 #endif
 #endif

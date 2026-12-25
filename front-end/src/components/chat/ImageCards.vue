@@ -127,7 +127,7 @@ async function download(card) {
   border-radius: 11px;
   background: var(--color-input);
   text-align: left;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.04);
+  box-shadow: var(--shadow-card-sm);
 }
 .gen-card.clickable { cursor: zoom-in; }
 .gen-card.clickable:hover {
@@ -150,7 +150,7 @@ async function download(card) {
   display: grid;
   place-items: center;
   background:
-    linear-gradient(110deg, transparent 20%, rgba(255, 255, 255, 0.4) 42%, transparent 64%),
+    linear-gradient(110deg, transparent 20%, var(--color-shimmer) 42%, transparent 64%),
     var(--color-tool);
   background-size: 220% 100%, 100% 100%;
   animation: shimmer 1.4s linear infinite;
@@ -170,10 +170,10 @@ async function download(card) {
   inset: 0;
   display: grid;
   place-items: center;
-  color: var(--color-danger, #b34a3c);
+  color: var(--color-danger);
   font-size: 20px;
   font-weight: 800;
-  background: rgba(179, 74, 60, 0.1);
+  background: var(--color-danger-soft);
 }
 .cleared {
   position: absolute;

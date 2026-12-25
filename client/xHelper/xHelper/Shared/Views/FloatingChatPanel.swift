@@ -261,7 +261,7 @@ struct FloatingChatPanel: View {
 
     private func ghostRect(width: CGFloat, height: CGFloat) -> some View {
         RoundedRectangle(cornerRadius: 14, style: .continuous)
-            .stroke(Color("appAccent").opacity(0.7), style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+            .stroke(XHColor.appAccent.opacity(0.7), style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
             .frame(width: width, height: height)
             .allowsHitTesting(false)
     }
@@ -287,7 +287,7 @@ struct FloatingChatPanel: View {
         HStack(spacing: 6) {
             Image(systemName: "bubble.left.and.bubble.right")
                 .font(.system(size: 11))
-                .foregroundColor(Color("appAccent"))
+                .foregroundColor(XHColor.appAccent)
             Text(viewModel.conversationTitle ?? "对话")
                 .font(.system(size: 12, weight: .semibold))
                 .lineLimit(1)
@@ -339,7 +339,7 @@ struct FloatingChatPanel: View {
         ZStack {
             if ping {
                 Circle()
-                    .stroke(Color("appAccent").opacity(0.6), lineWidth: 2)
+                    .stroke(XHColor.appAccent.opacity(0.6), lineWidth: 2)
                     .frame(width: Layout.floatingPanelCollapsedDotSize, height: Layout.floatingPanelCollapsedDotSize)
                     .scaleEffect(ping ? 2.2 : 0.9)
                     .opacity(ping ? 0 : 0.6)
@@ -350,11 +350,11 @@ struct FloatingChatPanel: View {
                 .overlay(Circle().stroke(.white.opacity(0.15), lineWidth: 0.5))
             if viewModel.isStreaming {
                 Circle()
-                    .fill(Color("appAccent").opacity(0.3))
+                    .fill(XHColor.appAccent.opacity(0.3))
             }
             Image(systemName: "bubble.left.and.bubble.right")
                 .font(.system(size: 16, weight: .medium))
-                .foregroundColor(Color("appAccent"))
+                .foregroundColor(XHColor.appAccent)
         }
         .opacity(viewModel.isStreaming ? streamingOpacity : 1)
         .onChange(of: viewModel.isStreaming) { _, streaming in

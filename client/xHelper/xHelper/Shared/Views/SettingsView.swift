@@ -113,7 +113,7 @@ struct SettingsView: View {
         }
         .scrollContentBackground(.hidden)
         }
-        .tint(Color("appAccent"))
+        .tint(XHColor.appAccent)
         .navigationTitle("设置")
     }
 }

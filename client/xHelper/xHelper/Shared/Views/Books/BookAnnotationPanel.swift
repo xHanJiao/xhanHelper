@@ -130,7 +130,7 @@ struct BookAnnotationPanel: View {
                     .frame(minHeight: 56, maxHeight: 110)
                     .scrollContentBackground(.hidden)
                     .padding(6)
-                    .background(Color("surfaceInput"), in: RoundedRectangle(cornerRadius: 7))
+                    .background(XHColor.surfaceInput, in: RoundedRectangle(cornerRadius: 7))
                 HStack(spacing: 8) {
                     Spacer()
                     Button("取消") { editingID = nil }

@@ -101,6 +101,7 @@ cover:
 	@python3 scripts/cover-report.py data/coverage.out --min $(COVER_MIN)
 
 ci-frontend:
+	node ../scripts/design-tokens.mjs --check
 	cd $(FRONTEND_DIR) && npm test
 	cd $(FRONTEND_DIR) && npm run build
 

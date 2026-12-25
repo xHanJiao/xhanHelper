@@ -156,7 +156,7 @@ struct ConfigPanelView: View {
                         .frame(width: 26, height: 22)
                 }
                 .buttonStyle(.plain)
-                .foregroundColor(Color("appAccent"))
+                .foregroundColor(XHColor.appAccent)
                 .disabled(input.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
@@ -168,7 +168,7 @@ struct ConfigPanelView: View {
         HStack(spacing: 4) {
             Text(value)
                 .font(.system(size: 11))
-                .foregroundColor(deletable ? Color("appAccent") : .secondary)
+                .foregroundColor(deletable ? XHColor.appAccent : .secondary)
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
             if deletable {
@@ -187,7 +187,7 @@ struct ConfigPanelView: View {
         .padding(.vertical, 5)
         .background(
             Capsule()
-                .fill(Color("appAccent").opacity(0.12))
+                .fill(XHColor.appAccent.opacity(0.12))
         )
     }
 

@@ -231,15 +231,15 @@ enum DocumentPDFExporter {
         return data
     }
 
-    /// 浅色打印主题（与 MermaidDiagramInlineView 浅色分支一致）
+    /// 浅色打印主题（与 MermaidDiagramInlineView 浅色分支同源：`XHPalette.DiagramLight`）
     private static let lightTheme = DiagramTheme(
-        background: BMColor(hex: "#F2F7F3"),
-        foreground: BMColor(hex: "#3B2E1F"),
-        line: BMColor(hex: "#C4B99A"),
-        accent: BMColor(hex: "#7DB5A0"),
-        muted: BMColor(hex: "#E0D8C0"),
-        surface: BMColor(hex: "#FFFFFF"),
-        border: BMColor(hex: "#D0C8B0")
+        background: BMColor(hex: XHPalette.DiagramLight.background),
+        foreground: BMColor(hex: XHPalette.DiagramLight.foreground),
+        line: BMColor(hex: XHPalette.DiagramLight.line),
+        accent: BMColor(hex: XHPalette.DiagramLight.accent),
+        muted: BMColor(hex: XHPalette.DiagramLight.muted),
+        surface: BMColor(hex: XHPalette.DiagramLight.surface),
+        border: BMColor(hex: XHPalette.DiagramLight.border)
     )
 }
 

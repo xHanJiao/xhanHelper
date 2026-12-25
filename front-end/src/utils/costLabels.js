@@ -78,15 +78,18 @@ export function scenarioCategory(key) {
   return SUB_CATEGORY[k] || ''
 }
 
+import { tokenColor } from '../styles/tokens.js'
+
 export function chartPalette() {
   const dark = typeof document !== 'undefined' && document.documentElement.getAttribute('data-theme') === 'dark'
+  const t = (name) => tokenColor(name, dark)
   return {
-    hit: dark ? '#92C8B4' : '#2F7D63',
-    miss: dark ? '#E0B25C' : '#B7791F',
-    output: dark ? '#41C9E2' : '#41C9E2',
-    other: dark ? '#A99A85' : '#8A7A63',
-    muted: dark ? 'rgba(255,255,255,0.28)' : 'rgba(59,46,31,0.22)',
-    text: dark ? 'rgba(255,255,255,0.66)' : 'rgba(59,46,31,0.64)'
+    hit: t('appAccent'),
+    miss: t('warning'),
+    output: t('accentSecondary'),
+    other: t('chartOther'),
+    muted: t('chartMuted'),
+    text: t('textSecondary')
   }
 }
 

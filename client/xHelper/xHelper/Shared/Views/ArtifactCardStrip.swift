@@ -153,7 +153,7 @@ struct ArtifactCardStrip<Item: Identifiable, Card: View>: View {
                                 stops: [
                                     .init(color: .clear, location: 0),
                                     .init(color: .clear, location: 0.85),
-                                    .init(color: Color("assistantText").opacity(0.14), location: 1),
+                                    .init(color: XHColor.assistantText.opacity(0.14), location: 1),
                                 ],
                                 startPoint: .leading,
                                 endPoint: .trailing
@@ -171,15 +171,15 @@ struct ArtifactCardStrip<Item: Identifiable, Card: View>: View {
     /// 纯提示「后面还有」，不承载内容。描边用上亮下暗的渐变 + 层间投影，才有厚度。
     private func ghostLayer(offset: CGFloat, yInset: CGFloat) -> some View {
         RoundedRectangle(cornerRadius: cardCornerRadius)
-            .fill(Color("surfaceInput"))
+            .fill(XHColor.surfaceInput)
             .overlay {
                 RoundedRectangle(cornerRadius: cardCornerRadius)
-                    .fill(Color("assistantText").opacity(0.04))
+                    .fill(XHColor.assistantText.opacity(0.04))
             }
             .overlay {
                 if deckHovered {
                     RoundedRectangle(cornerRadius: cardCornerRadius)
-                        .fill(Color("appAccent").opacity(0.18))
+                        .fill(XHColor.appAccent.opacity(0.18))
                 }
             }
             .overlay {
@@ -187,8 +187,8 @@ struct ArtifactCardStrip<Item: Identifiable, Card: View>: View {
                     .strokeBorder(
                         LinearGradient(
                             colors: [
-                                Color("assistantText").opacity(0.22),
-                                Color("assistantText").opacity(0.08),
+                                XHColor.assistantText.opacity(0.22),
+                                XHColor.assistantText.opacity(0.08),
                             ],
                             startPoint: .top,
                             endPoint: .bottom
@@ -253,7 +253,7 @@ private struct ArtifactCardStripPreview: View {
         .padding(.horizontal, 24)
         .padding(.vertical, 20)
         .frame(width: width)
-        .background(Color("chatBackground"))
+        .background(XHColor.chatBackground)
     }
 }
 

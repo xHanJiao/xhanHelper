@@ -110,10 +110,9 @@ const keyboardOpen = computed(() => keyboardInset.value > 0)
   border: 0;
   border-radius: 999px;
   background: var(--color-primary);
-  color: #fff;
+  color: var(--color-on-accent);
   padding: 8px 16px;
   font-size: 12.5px;
   cursor: pointer;
 }
-[data-theme="dark"] .admin-card button { color: #10221B; }
 </style>

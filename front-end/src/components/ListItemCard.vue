@@ -324,8 +324,8 @@ function handleContentClick() {
    渐隐长度取 min(88px, 40%)：200px 高的文档卡仍是 88px，
    120px（智能体列表）/160px 的卡不会被吃掉大半个内容区。 */
 .card-content-wrapper.fading {
-  -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - min(88px, 40%)), transparent 100%);
-  mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - min(88px, 40%)), transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, var(--color-mask-solid) 0, var(--color-mask-solid) calc(100% - min(88px, 40%)), transparent 100%);
+  mask-image: linear-gradient(to bottom, var(--color-mask-solid) 0, var(--color-mask-solid) calc(100% - min(88px, 40%)), transparent 100%);
 }
 
 .card-tags {

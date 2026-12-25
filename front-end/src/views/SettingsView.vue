@@ -258,7 +258,7 @@ onMounted(() => {
             </div>
           </div>
           <div class="row">
-            <span class="label">字号</span>
+            <span class="label">聊天气泡字号</span>
             <div class="seg">
               <button
                 v-for="opt in CHAT_FONT_OPTIONS"
@@ -271,7 +271,6 @@ onMounted(() => {
             </div>
           </div>
         </div>
-        <div class="note">字号只作用于聊天气泡；文档阅读器的字号在阅读页单独调。</div>
       </div>
 
       <div v-if="voiceReady" class="group">
@@ -295,8 +294,8 @@ onMounted(() => {
               <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13l11-6.5z"/></svg>播放
             </span>
           </button>
-          <div class="row">
-            <span class="label">只响应近处的声音</span>
+          <div class="row nearfield-row">
+            <span class="label">近处声音过滤</span>
             <div class="seg">
               <button
                 v-for="opt in NEAR_FIELD_LEVELS"
@@ -310,8 +309,6 @@ onMounted(() => {
           </div>
         </div>
         <div v-if="voiceNotice" class="note warn">{{ voiceNotice }}</div>
-        <div class="note">只影响语音回复的朗读；切换后下一句生效。</div>
-        <div class="note">「只响应近处的声音」关闭＝和以前一样。标准档会忽略隔壁房间/远处的说话声（被忽略时会有提示）；离麦克风远一点说话被吞，就切「宽松」。</div>
       </div>
 
       <div class="group">
@@ -355,8 +352,6 @@ onMounted(() => {
           <div class="row"><span class="label">前端构建</span><span class="value">{{ envMode }}</span></div>
           <div v-if="isAdmin && isDesktop" class="row row-btn" @click="router.push('/admin')"><span class="label">管理后台</span><span class="chev">›</span></div>
         </div>
-        <div v-if="isMobile" class="note">安装到桌面：iPhone 用 Safari 分享 → 添加到主屏幕；Android 用浏览器菜单 → 安装应用。</div>
-        <div class="note">管理后台只在桌面端提供；手机上不显示入口。</div>
       </div>
     </div>
 
@@ -399,11 +394,11 @@ onMounted(() => {
 .chev { color: var(--color-text-muted); }
 .seg { display: flex; gap: 2px; background: var(--color-tool); border-radius: 9px; padding: 2px; }
 .seg button { border: 0; background: transparent; border-radius: 7px; padding: 5px 9px; font-size: 11px; color: var(--color-text-secondary); cursor: pointer; }
-.seg button.on { background: var(--color-primary); color: #fff; }
-[data-theme="dark"] .seg button.on { color: #10221B; }
+.seg button.on { background: var(--color-primary); color: var(--color-on-accent); }
 .seg button:disabled { opacity: 0.45; cursor: default; }
-.note { font-size: 10.5px; color: var(--color-text-muted); padding: 8px 4px 0; line-height: 1.5; }
-.note.warn { color: var(--color-warning); }
+.note.warn { font-size: 10.5px; color: var(--color-warning); padding: 8px 4px 0; line-height: 1.5; }
+.nearfield-row { flex-wrap: wrap; }
+.nearfield-row .seg { margin-left: auto; flex-wrap: wrap; }
 .voice-select {
   max-width: 58%;
   min-width: 118px;

@@ -38,7 +38,6 @@ function go(path) {
         <div class="avatar">{{ name.slice(0, 1).toUpperCase() }}</div>
         <div class="profile-text">
           <div class="name">{{ name }}</div>
-          <div class="sub">已连接 · 本机</div>
         </div>
         <span v-if="isAdmin" class="badge">管理员</span>
       </div>
@@ -53,14 +52,14 @@ function go(path) {
       <div class="section">
         <div class="section-title">会话</div>
         <button class="row card" type="button" @click="go('/settings')">
-          <span>已归档会话</span><span class="row-meta">在设置中查看</span><span class="chev">›</span>
+          <span>已归档会话</span><span class="chev">›</span>
         </button>
       </div>
 
       <div v-if="isAdmin && isDesktop" class="section">
         <div class="section-title">帮助</div>
         <button class="row card" type="button" @click="go('/admin')">
-          <span>管理后台</span><span class="row-meta">仅桌面端</span><span class="chev">›</span>
+          <span>管理后台</span><span class="chev">›</span>
         </button>
       </div>
     </div>
@@ -102,14 +101,12 @@ function go(path) {
   display: grid;
   place-items: center;
   background: var(--color-primary);
-  color: #fff;
+  color: var(--color-on-accent);
   font-size: 19px;
   font-weight: 700;
 }
-[data-theme="dark"] .avatar { color: #10221B; }
 .profile-text { flex: 1; min-width: 0; }
 .name { font-size: 15.5px; font-weight: 650; }
-.sub { font-size: 11.5px; color: var(--color-text-secondary); margin-top: 2px; }
 .badge {
   font-size: 10px;
   padding: 3px 7px;
@@ -160,6 +157,5 @@ function go(path) {
   text-align: left;
 }
 .row:hover { background: var(--color-primary-soft); }
-.row-meta { margin-left: auto; color: var(--color-text-muted); font-size: 11px; }
 .chev { color: var(--color-text-muted); }
 </style>

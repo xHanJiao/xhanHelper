@@ -142,10 +142,9 @@ onBeforeUnmount(() => {
   width: 100%;
   border: 0.5px solid var(--color-border);
   border-radius: 12px;
-  background: #fff;
+  background: var(--color-art-frame);
   box-shadow: var(--shadow-md);
 }
-[data-theme="dark"] .frame { background: #FBF6EC; }
 .artifact-state { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .artifact-state :deep(.state-center) { flex: 1; justify-content: center; }
 .frame-reset {

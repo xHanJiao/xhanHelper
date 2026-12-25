@@ -46,7 +46,7 @@ struct ResizeGhostLine: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Rectangle()
-                .fill(Color("appAccent").opacity(0.7))
+                .fill(XHColor.appAccent.opacity(0.7))
                 .frame(width: 2)
             Spacer(minLength: 16) // 底部留白，线不到底
         }

@@ -35,7 +35,7 @@ struct BookshelfView: View {
         .overlay {
             if isDropTargeted {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(Color("appAccent").opacity(0.5),
+                    .strokeBorder(XHColor.appAccent.opacity(0.5),
                                   style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
                     .padding(10)
                     .allowsHitTesting(false)
@@ -221,16 +221,16 @@ private struct BookCoverImage: View {
 
     private var placeholder: some View {
         ZStack(alignment: .leading) {
-            Color("assistantText").opacity(0.07)
+            XHColor.assistantText.opacity(0.07)
             HStack(spacing: 0) {
                 Rectangle()
-                    .fill(Color("appAccent").opacity(0.35))
+                    .fill(XHColor.appAccent.opacity(0.35))
                     .frame(width: 3)
                 Spacer()
             }
             Text(title)
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundColor(Color("assistantText").opacity(0.85))
+                .foregroundColor(XHColor.assistantText.opacity(0.85))
                 .lineLimit(3)
                 .minimumScaleFactor(0.8)
                 .multilineTextAlignment(.leading)
@@ -282,7 +282,7 @@ private struct BookShelfCard: View {
                     } label: {
                         Image(systemName: "ellipsis")
                             .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(Color("assistantText"))
+                            .foregroundColor(XHColor.assistantText)
                             .frame(width: 22, height: 22)
                             .background(.thinMaterial, in: Circle())
                     }
@@ -310,7 +310,7 @@ private struct BookShelfCard: View {
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {
                         Capsule().fill(Color.primary.opacity(0.10))
-                        Capsule().fill(Color("appAccent").opacity(0.75))
+                        Capsule().fill(XHColor.appAccent.opacity(0.75))
                             .frame(width: max(2, geo.size.width * book.progressFraction))
                     }
                 }
@@ -369,10 +369,10 @@ private struct ImportFailedCard: View {
                 .overlay(alignment: .topLeading) {
                     Text(failure.error.badge)
                         .font(.system(size: 10, weight: .semibold))
-                        .foregroundColor(Color("chatBackground"))
+                        .foregroundColor(XHColor.chatBackground)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
-                        .background(Color("assistantText").opacity(0.82), in: Capsule())
+                        .background(XHColor.assistantText.opacity(0.82), in: Capsule())
                         .padding(7)
                 }
             Text(failure.title)

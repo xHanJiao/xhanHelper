@@ -251,7 +251,7 @@ struct TopBarView: View {
             if currentIsEphemeral {
                 Image(systemName: "theatermasks.fill")
                     .font(.system(size: 12))
-                    .foregroundStyle(Color("appAccent"))
+                    .foregroundStyle(XHColor.appAccent)
             }
             Text(currentConversationTitle)
                 .font(.system(size: 14, weight: .medium))
@@ -342,7 +342,7 @@ struct TopBarView: View {
                     if isCurrent {
                         Image(systemName: "checkmark")
                             .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(Color("appAccent"))
+                            .foregroundStyle(XHColor.appAccent)
                     }
                 }
                 .contentShape(Rectangle())
@@ -373,7 +373,7 @@ struct TopBarView: View {
                 } label: {
                     Image(systemName: isPinned ? "pin.fill" : "pin")
                         .font(.system(size: 12))
-                        .foregroundStyle(isPinned ? Color("appAccent") : .secondary)
+                        .foregroundStyle(isPinned ? XHColor.appAccent : .secondary)
                         .frame(width: 20, height: 20)
                 }
                 .buttonStyle(.plain)
@@ -391,7 +391,7 @@ struct TopBarView: View {
         .padding(.horizontal, 10).padding(.vertical, 7)
         .background(
             isCurrent
-                ? Color("appAccent").opacity(0.10)
+                ? XHColor.appAccent.opacity(0.10)
                 : (isHovered ? Color.primary.opacity(0.06) : .clear),
             in: RoundedRectangle(cornerRadius: 6)
         )

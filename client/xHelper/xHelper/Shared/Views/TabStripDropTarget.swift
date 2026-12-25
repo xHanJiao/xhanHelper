@@ -24,7 +24,7 @@ struct TabStripDropModifier: ViewModifier {
             .overlay(alignment: .leading) {
                 if let x = indicatorX {
                     Capsule()
-                        .fill(Color("appAccent"))
+                        .fill(XHColor.appAccent)
                         .frame(width: 2, height: 20)
                         .offset(x: x - 1)
                         .allowsHitTesting(false)

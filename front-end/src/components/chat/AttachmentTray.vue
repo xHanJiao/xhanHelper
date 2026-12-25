@@ -56,9 +56,8 @@ const emit = defineEmits(['add', 'remove', 'retry', 'clear'])
   place-items: center;
   color: var(--color-text-secondary);
   font-size: 14px;
-  background: rgba(255, 255, 255, 0.35);
+  background: var(--color-tray-scrim);
 }
-[data-theme="dark"] .mask { background: rgba(0, 0, 0, 0.35); }
 .x {
   position: absolute;
   top: 2px;
@@ -68,8 +67,8 @@ const emit = defineEmits(['add', 'remove', 'retry', 'clear'])
   padding: 0;
   border: 0;
   border-radius: 50%;
-  background: rgba(0, 0, 0, 0.55);
-  color: #fff;
+  background: var(--color-image-control-bg);
+  color: var(--color-on-solid);
   font-size: 12px;
   line-height: 1;
   cursor: pointer;
@@ -78,8 +77,8 @@ const emit = defineEmits(['add', 'remove', 'retry', 'clear'])
   position: absolute;
   inset: 0;
   border: 0;
-  background: rgba(0, 0, 0, 0.42);
-  color: #fff;
+  background: var(--color-image-control-bg-soft);
+  color: var(--color-on-solid);
   font-size: 18px;
   cursor: pointer;
 }

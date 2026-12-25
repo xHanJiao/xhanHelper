@@ -241,35 +241,35 @@ const bubbleRoleLabel = (role) => ({ user: '用户', assistant: '助手', tool: 
 function bubbleHeaderBg(role) {
   if (role === 'user') return 'var(--color-primary)'
   if (role === 'assistant') return 'var(--color-surface)'
-  if (role === 'system') return themeStore.isDark ? 'rgba(168,85,247,0.12)' : '#f3e8ff'
-  if (role === 'tool') return themeStore.isDark ? 'rgba(245,158,11,0.1)' : '#fef3c7'
+  if (role === 'system') return 'var(--color-debug-system-bg)'
+  if (role === 'tool') return 'var(--color-debug-tool-bg)'
   return 'var(--color-surface)'
 }
 
 function bubbleBodyBg(role) {
   if (role === 'user') return 'var(--color-primary)'
   if (role === 'assistant') return 'var(--color-surface)'
-  if (role === 'system') return themeStore.isDark ? 'rgba(168,85,247,0.06)' : '#faf5ff'
-  if (role === 'tool') return themeStore.isDark ? 'rgba(245,158,11,0.05)' : '#fffbeb'
+  if (role === 'system') return 'var(--color-debug-system-bg-soft)'
+  if (role === 'tool') return 'var(--color-debug-tool-bg-soft)'
   return 'var(--color-surface)'
 }
 
 function bubbleBorderColor(role) {
-  if (role === 'system') return themeStore.isDark ? 'rgba(168,85,247,0.5)' : '#a855f7'
+  if (role === 'system') return 'var(--color-debug-system-solid)'
   if (role === 'assistant') return 'var(--color-success)'
-  if (role === 'tool') return themeStore.isDark ? 'rgba(245,158,11,0.5)' : '#f59e0b'
+  if (role === 'tool') return 'var(--color-debug-tool-solid)'
   return 'none'
 }
 
 function bubbleBadgeBg(role) {
-  if (role === 'user') return 'rgba(255,255,255,0.25)'
-  if (role === 'system') return themeStore.isDark ? 'rgba(168,85,247,0.5)' : '#a855f7'
-  if (role === 'tool') return themeStore.isDark ? 'rgba(245,158,11,0.5)' : '#d97706'
+  if (role === 'user') return 'var(--color-on-accent-soft)'
+  if (role === 'system') return 'var(--color-debug-system-solid)'
+  if (role === 'tool') return 'var(--color-debug-tool-badge)'
   return 'var(--color-success)'
 }
 
 function bubbleHeaderTextColor(role) {
-  return role === 'user' ? 'rgba(255,255,255,0.7)' : 'var(--color-text-muted)'
+  return role === 'user' ? 'var(--color-on-accent-muted)' : 'var(--color-text-muted)'
 }
 
 function toggleBubble(idx) {
@@ -466,7 +466,7 @@ onMounted(loadRound)
         <!-- 锚点消息 -->
         <div v-if="anchorMsg" style="margin-bottom: var(--space-xl);">
           <div style="font-size: 13px; color: var(--color-text-muted); margin-bottom: var(--space-sm);">锚点消息</div>
-          <div style="background: var(--color-primary); color: #fff; border-radius: var(--radius-lg); padding: 12px 18px; font-size: 15px; line-height: 1.6;">
+          <div style="background: var(--color-primary); color: var(--color-on-accent); border-radius: var(--radius-lg); padding: 12px 18px; font-size: 15px; line-height: 1.6;">
             {{ anchorMsg.content }}
           </div>
           <!-- 本条 user 消息直接引起的 LLM 消耗 -->
@@ -527,7 +527,7 @@ onMounted(loadRound)
               padding: '1px 6px',
               borderRadius: '4px',
               background: msg.role === 'user' ? 'var(--color-primary)' : msg.role === 'assistant' ? 'var(--color-success)' : msg.role === 'system' ? 'var(--color-warning)' : 'var(--color-border)',
-              color: '#fff',
+              color: 'var(--color-on-accent)',
             }">{{ roleLabel(msg.role) }}</span>
             <span style="font-size: 11px; color: var(--color-text-muted);">{{ new Date(msg.created_at).toLocaleString() }}</span>
             <span v-if="(msg.role === 'assistant' || msg.role === 'system') && expandedId === msg.id" style="font-size: 11px; color: var(--color-primary);">▼ 已展开</span>
@@ -672,14 +672,14 @@ onMounted(loadRound)
                           padding: '1px 6px',
                           borderRadius: '4px',
                           background: bubbleBadgeBg(msg.role),
-                          color: '#fff',
+                          color: 'var(--color-on-accent)',
                         }">{{ bubbleRoleLabel(msg.role) }}</span>
                         <span v-if="isCheckpointMsg(msg)" :style="{
                           fontSize: '11px', padding: '1px 6px', borderRadius: '4px',
                           background: 'var(--color-border)', color: 'var(--color-text)',
                         }">压缩检查点</span>
                         <span :style="{ fontSize: '11px', color: bubbleHeaderTextColor(msg.role) }">#{{ idx + 1 }}</span>
-                        <span v-if="msg.role === 'tool' && msg.tool_call_id" :style="{ fontSize: '11px', color: themeStore.isDark ? 'rgba(245,158,11,0.7)' : '#d97706', fontFamily: 'monospace' }">{{ msg.tool_call_id.slice(0, 20) }}...</span>
+                        <span v-if="msg.role === 'tool' && msg.tool_call_id" :style="{ fontSize: '11px', color: 'var(--color-debug-tool-text)', fontFamily: 'monospace' }">{{ msg.tool_call_id.slice(0, 20) }}...</span>
                       </div>
                       <span @click.stop="copyBubbleContent(idx, msg)" style="cursor: pointer; font-size: 14px; opacity: 0.7; line-height: 1;" :title="copiedBubbleIdx === idx ? '已复制' : '复制'">{{ copiedBubbleIdx === idx ? '✓' : '📋' }}</span>
                     </div>
@@ -703,7 +703,7 @@ onMounted(loadRound)
                       <div v-if="!isBubbleExpanded(idx)" :style="{
                         fontSize: '12px',
                         lineHeight: '1.5',
-                        color: msg.role === 'user' ? 'rgba(255,255,255,0.9)' : 'var(--color-text)',
+                        color: msg.role === 'user' ? 'var(--color-on-accent)' : 'var(--color-text)',
                         overflow: 'hidden',
                         display: '-webkit-box',
                         WebkitLineClamp: '3',
@@ -714,7 +714,7 @@ onMounted(loadRound)
                       <pre v-else :style="{
                         fontSize: '12px',
                         lineHeight: '1.5',
-                        color: msg.role === 'user' ? 'rgba(255,255,255,0.95)' : 'var(--color-text)',
+                        color: msg.role === 'user' ? 'var(--color-on-accent)' : 'var(--color-text)',
                         whiteSpace: 'pre-wrap',
                         wordBreak: 'break-all',
                         margin: 0,

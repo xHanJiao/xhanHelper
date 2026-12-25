@@ -105,7 +105,7 @@ struct BillListView: View {
                                 } label: {
                                     Image(systemName: "line.3.horizontal.decrease.circle")
                                         .font(.system(size: 10).weight(.medium))
-                                        .foregroundColor(viewModel.filterStartDate.isEmpty ? .secondary : Color("appAccent"))
+                                        .foregroundColor(viewModel.filterStartDate.isEmpty ? .secondary : XHColor.appAccent)
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityIdentifier("bill.filter.date")
@@ -124,7 +124,7 @@ struct BillListView: View {
                                 } label: {
                                     Image(systemName: "line.3.horizontal.decrease.circle")
                                         .font(.system(size: 10).weight(.medium))
-                                        .foregroundColor(viewModel.filterCategoryList.isEmpty ? .secondary : Color("appAccent"))
+                                        .foregroundColor(viewModel.filterCategoryList.isEmpty ? .secondary : XHColor.appAccent)
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityIdentifier("bill.filter.category")
@@ -141,7 +141,7 @@ struct BillListView: View {
                                 } label: {
                                     Image(systemName: "line.3.horizontal.decrease.circle")
                                         .font(.system(size: 10).weight(.medium))
-                                        .foregroundColor(viewModel.filterOwner.isEmpty ? .secondary : Color("appAccent"))
+                                        .foregroundColor(viewModel.filterOwner.isEmpty ? .secondary : XHColor.appAccent)
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityIdentifier("bill.filter.owner")
@@ -165,7 +165,7 @@ struct BillListView: View {
                                 } label: {
                                     Image(systemName: "sum")
                                         .font(.system(size: 10).weight(.medium))
-                                        .foregroundColor(activeFilter == .stats ? Color("appAccent") : .secondary)
+                                        .foregroundColor(activeFilter == .stats ? XHColor.appAccent : .secondary)
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityIdentifier("bill.filter.stats")
@@ -233,7 +233,7 @@ struct BillListView: View {
                     activeFilter = nil
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(Color("appAccent"))
+                .tint(XHColor.appAccent)
                 .accessibilityIdentifier("bill.filter.apply")
             }
             .frame(maxWidth: .infinity, alignment: .center)
@@ -285,7 +285,7 @@ struct BillListView: View {
                     activeFilter = nil
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(Color("appAccent"))
+                .tint(XHColor.appAccent)
                 .accessibilityIdentifier("bill.filter.apply")
             }
             .frame(maxWidth: .infinity, alignment: .center)
@@ -334,7 +334,7 @@ struct BillListView: View {
                     activeFilter = nil
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(Color("appAccent"))
+                .tint(XHColor.appAccent)
                 .accessibilityIdentifier("bill.filter.apply")
             }
             .frame(maxWidth: .infinity, alignment: .center)
@@ -351,7 +351,7 @@ struct BillListView: View {
             HStack(spacing: 4) {
                 Image(systemName: isChecked ? "checkmark.square.fill" : "square")
                     .font(.system(size: 11).weight(.medium))
-                    .foregroundColor(isChecked ? Color("appAccent") : .secondary)
+                    .foregroundColor(isChecked ? XHColor.appAccent : .secondary)
                 Text(label)
                     .font(.caption)
                     .lineLimit(1)
@@ -367,7 +367,7 @@ struct BillListView: View {
             HStack(spacing: 4) {
                 Image(systemName: isSelected ? "circle.fill" : "circle")
                     .font(.system(size: 9).weight(.medium))
-                    .foregroundColor(isSelected ? Color("appAccent") : .secondary)
+                    .foregroundColor(isSelected ? XHColor.appAccent : .secondary)
                 Text(label)
                     .font(.caption)
                     .lineLimit(1)
@@ -396,7 +396,7 @@ struct BillListView: View {
                         .foregroundColor(.secondary)
                     Text(String(format: "¥%.2f", viewModel.billStats?.sum ?? 0))
                         .font(.system(size: 18, weight: .semibold))
-                        .foregroundColor(Color("appAccent"))
+                        .foregroundColor(XHColor.appAccent)
                         .monospacedDigit()
                         .accessibilityIdentifier("bill.stats.total")
                 }

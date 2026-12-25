@@ -249,7 +249,7 @@ struct BookReaderView: View {
         .foregroundColor(.secondary)
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
-        .background(Color("surfaceInput").opacity(0.5))
+        .background(XHColor.surfaceInput.opacity(0.5))
     }
 
     private var matchLabel: String {
@@ -393,7 +393,7 @@ struct BookReaderView: View {
         .padding(.trailing, 10)
         .padding(.vertical, 5)
         .background(
-            line.isCurrent ? Color("appAccent").opacity(0.10) : Color.clear,
+            line.isCurrent ? XHColor.appAccent.opacity(0.10) : Color.clear,
             in: RoundedRectangle(cornerRadius: 5)
         )
         .padding(.horizontal, 6)

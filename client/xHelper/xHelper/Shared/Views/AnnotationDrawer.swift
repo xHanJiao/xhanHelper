@@ -37,9 +37,7 @@ private func applyAnnotationFocus(
 /// 连线、预览波浪线都用它 —— 别改色，要和真机划线一致。
 enum AnnotationHighlightColor {
     static func value(_ scheme: ColorScheme) -> Color {
-        scheme == .dark
-            ? Color(red: 146 / 255, green: 200 / 255, blue: 180 / 255)   // --hl dark（≈ rgba(146,200,180,.9)）
-            : Color(red: 47 / 255, green: 125 / 255, blue: 99 / 255)     // --hl light #2F7D63
+        XHColor.appAccent
     }
 }
 
@@ -258,10 +256,10 @@ struct AnnotationThreadCard: View {
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(focused ? Color("appAccent").opacity(0.16) : Color.secondary.opacity(0.06))
+        .background(focused ? XHColor.appAccent.opacity(0.16) : Color.secondary.opacity(0.06))
         .overlay {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(Color("appAccent").opacity(focused ? 0.9 : 0), lineWidth: 1.5)
+                .strokeBorder(XHColor.appAccent.opacity(focused ? 0.9 : 0), lineWidth: 1.5)
         }
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         // 整卡可点：点卡片任意处（除卡片内按钮/输入框，它们优先消费点击）跳回正文对应划线
@@ -297,7 +295,7 @@ struct AnnotationThreadCard: View {
             .padding(.leading, 7)
             .overlay(alignment: .leading) {
                 Rectangle()
-                    .fill(annotation.orphaned ? Color.secondary.opacity(0.3) : Color("appAccent"))
+                    .fill(annotation.orphaned ? Color.secondary.opacity(0.3) : XHColor.appAccent)
                     .frame(width: 2)
             }
     }
@@ -340,7 +338,7 @@ struct AnnotationThreadCard: View {
                         Text("让 AI 回复")
                     }
                     .font(.system(size: fontManager.scaledSize * 0.76))
-                    .foregroundColor(Color("appAccent"))
+                    .foregroundColor(XHColor.appAccent)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -406,13 +404,13 @@ struct AnnotationThreadCard: View {
     private func replyRow(_ reply: AnnotationReply) -> some View {
         HStack(alignment: .top, spacing: 6) {
             Rectangle()
-                .fill(reply.isAssistant ? Color("appAccent").opacity(0.5) : Color.secondary.opacity(0.3))
+                .fill(reply.isAssistant ? XHColor.appAccent.opacity(0.5) : Color.secondary.opacity(0.3))
                 .frame(width: 2)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(reply.isAssistant ? "AI" : "你")
                         .font(.system(size: fontManager.scaledSize * 0.68, weight: .medium))
-                        .foregroundColor(reply.isAssistant ? Color("appAccent") : .secondary)
+                        .foregroundColor(reply.isAssistant ? XHColor.appAccent : .secondary)
                     Spacer()
                     Text(AnnotationTime.label(reply.createdAt))
                         .font(.system(size: fontManager.scaledSize * 0.68))
@@ -455,7 +453,7 @@ struct AnnotationThreadCard: View {
                     Image(systemName: draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                           ? "sparkles" : "paperplane.fill")
                         .font(.system(size: fontManager.scaledSize * 0.72, weight: .medium))
-                        .foregroundColor(Color("appAccent"))
+                        .foregroundColor(XHColor.appAccent)
                         .frame(width: 24, height: 24)
                         .contentShape(Rectangle())
                 }
@@ -612,7 +610,7 @@ private struct DocPreviewShell<Panel: View>: View {
             panel
         }
         .frame(width: 1200, height: 720)
-        .background(Color("chatBackground"))
+        .background(XHColor.chatBackground)
     }
 }
 
@@ -713,7 +711,7 @@ private struct ConnectorPreviewDemo: View {
             )
         }
         .frame(width: 1200, height: 720)
-        .background(Color("chatBackground"))
+        .background(XHColor.chatBackground)
     }
 }
 

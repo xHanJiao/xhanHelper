@@ -9,6 +9,7 @@ import CostCenterTab from '@/components/CostCenterTab.vue'
 import LLMIOAuditTab from '@/components/LLMIOAuditTab.vue'
 import SubAgentTab from '@/components/SubAgentTab.vue'
 import { isMacEmbedded } from '@/utils/embed'
+import { tokenColor } from '@/styles/tokens'
 import {
   categoryLabel, scenarioLabel, scenarioCategory, mergeScenarioRows,
   fmtTokens, fmtCount, fmtMoney, fmtMs, fmtPercent
@@ -198,9 +199,11 @@ function renderCharts() {
   const h = health.value
   if (!h) return
   const dark = document.documentElement.getAttribute('data-theme') === 'dark'
-  const colors = dark
-    ? { req: '#92C8B4', emb: '#41C9E2', text: 'rgba(255,255,255,0.66)' }
-    : { req: '#2F7D63', emb: '#41C9E2', text: 'rgba(59,46,31,0.64)' }
+  const colors = {
+    req: tokenColor('appAccent', dark),
+    emb: tokenColor('accentSecondary', dark),
+    text: tokenColor('textSecondary', dark)
+  }
 
   const makeLine = (id, label, samples, color) => {
     const canvas = document.getElementById(id)
@@ -522,9 +525,9 @@ onUnmounted(() => {
 .kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--space-lg); }
 .kpi-label { font-size: 11px; color: var(--color-text-muted); display: flex; align-items: center; gap: 6px; }
 .kpi-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--color-primary); }
-.kpi-dot.accent-2 { background: #41C9E2; }
-.kpi-dot.warn-dot { background: #B7791F; }
-.kpi-dot.neutral-dot { background: #8A7A63; }
+.kpi-dot.accent-2 { background: var(--color-accent-secondary); }
+.kpi-dot.warn-dot { background: var(--color-warning); }
+.kpi-dot.neutral-dot { background: var(--color-chart-other); }
 .kpi-value { font-size: 26px; font-weight: 650; margin-top: 6px; font-variant-numeric: tabular-nums; }
 .kpi-sub { font-size: 11px; color: var(--color-text-muted); margin-top: 3px; }
 .delta-down { color: var(--color-primary); }

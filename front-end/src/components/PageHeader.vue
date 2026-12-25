@@ -232,7 +232,7 @@ watch(() => props.filterable, (v) => {
     z-index: 5;
     padding-top: 12px;
     /* 复刻 body 的固定底 + 白纱：只铺纯色会跟四周渐变差一块，静止时能看出色块 */
-    background-image: linear-gradient(var(--app-veil), var(--app-veil)), var(--app-bg-image);
+    background-image: linear-gradient(var(--app-frost), var(--app-frost)), linear-gradient(var(--app-veil), var(--app-veil)), var(--app-bg-image);
     background-attachment: fixed;
   }
 }
@@ -294,13 +294,12 @@ watch(() => props.filterable, (v) => {
   padding: 0 4px;
   border-radius: 999px;
   background: var(--color-primary);
-  color: #fff;
+  color: var(--color-on-accent);
   font-size: 9px;
   font-weight: 700;
   display: grid;
   place-items: center;
 }
-[data-theme="dark"] .ph-badge { color: #10221B; }
 .ph-search-row { display: flex; align-items: center; gap: 8px; padding-top: 12px; }
 .ph-search {
   flex: 1;
@@ -349,7 +348,7 @@ watch(() => props.filterable, (v) => {
   position: fixed;
   inset: 0;
   z-index: 998;
-  background: rgba(24, 20, 14, 0.3);
+  background: var(--color-header-scrim);
 }
 .ph-sheet {
   position: fixed;
@@ -362,7 +361,7 @@ watch(() => props.filterable, (v) => {
   padding: 8px 18px calc(18px + var(--safe-bottom, 0px));
   border-radius: 22px 22px 0 0;
   background: var(--color-surface-strong);
-  box-shadow: 0 -18px 50px rgba(0, 0, 0, 0.2);
+  box-shadow: var(--shadow-sheet);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
 }
@@ -395,12 +394,11 @@ watch(() => props.filterable, (v) => {
   border: 0;
   border-radius: 12px;
   background: var(--color-primary);
-  color: #fff;
+  color: var(--color-on-accent);
   font-size: 14px;
   font-weight: 650;
   cursor: pointer;
 }
-[data-theme="dark"] .ph-apply { color: #10221B; }
 .ph-pop { width: 300px; }
 .ph-pop .ph-apply { height: 40px; font-size: 13px; }
 

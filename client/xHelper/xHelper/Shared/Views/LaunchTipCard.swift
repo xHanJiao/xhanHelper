@@ -12,8 +12,8 @@ struct LaunchTipCard: View {
     @Environment(\.colorScheme) private var colorScheme
 
     private var isDark: Bool { colorScheme == .dark }
-    private var accent: Color { Color("appAccent") }
-    private var text: Color { Color("assistantText") }
+    private var accent: Color { XHColor.appAccent }
+    private var text: Color { XHColor.assistantText }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {

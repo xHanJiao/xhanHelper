@@ -23,7 +23,7 @@ struct EventListView: View {
                 CardConfig(
                     title: event.name,
                     subtitle: event.summary,
-                    tags: [TagBadge(text: "\(event.memoryCount) 条记忆", color: Color("appAccent"))],
+                    tags: [TagBadge(text: "\(event.memoryCount) 条记忆", color: XHColor.appAccent)],
                     footerText: event.lastMemoryAt.map { "最近记忆 \(formatConversationDate($0))" },
                     style: .event,
                     onTap: { selectedEvent = event }

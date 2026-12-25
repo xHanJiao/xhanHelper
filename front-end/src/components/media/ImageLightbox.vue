@@ -177,7 +177,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKey))
   display: grid;
   place-items: center;
   padding: 24px;
-  background: rgba(0, 0, 0, 0.72);
+  background: var(--color-lightbox-backdrop);
   backdrop-filter: blur(6px);
   -webkit-backdrop-filter: blur(6px);
   /* 滑动切图时别带着背景一起滚/缩 */
@@ -194,7 +194,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKey))
   height: auto;
   object-fit: contain;
   border-radius: 12px;
-  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.42);
+  box-shadow: var(--shadow-lightbox);
 }
 .frame :deep(.ph) { width: 240px; height: 160px; border-radius: 12px; }
 /* 关闭键固定在屏幕右上（不被图片尺寸带着走，也不被刘海/状态栏压住） */
@@ -205,9 +205,9 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKey))
   width: 40px;
   height: 40px;
   border-radius: 50%;
-  border: 0.5px solid rgba(255, 255, 255, 0.3);
-  background: rgba(30, 30, 32, 0.86);
-  color: #fff;
+  border: 0.5px solid var(--color-lightbox-border);
+  background: var(--color-lightbox-control-bg);
+  color: var(--color-on-solid);
   font-size: 18px;
   line-height: 1;
   cursor: pointer;
@@ -219,9 +219,9 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKey))
   width: 44px;
   height: 44px;
   border-radius: 50%;
-  border: 0.5px solid rgba(255, 255, 255, 0.3);
-  background: rgba(30, 30, 32, 0.86);
-  color: #fff;
+  border: 0.5px solid var(--color-lightbox-border);
+  background: var(--color-lightbox-control-bg);
+  color: var(--color-on-solid);
   font-size: 24px;
   line-height: 1;
   cursor: pointer;
@@ -236,8 +236,8 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKey))
   transform: translateX(-50%);
   padding: 3px 9px;
   border-radius: 999px;
-  background: rgba(30, 30, 32, 0.86);
-  color: #fff;
+  background: var(--color-lightbox-control-bg);
+  color: var(--color-on-solid);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }

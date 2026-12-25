@@ -10,7 +10,7 @@ extension String {
     /// 逗号分隔的标签串 → 卡片标签胶囊（服务端已归一化，这里只切分去空格）。
     var tagBadges: [TagBadge] {
         split(separator: ",")
-            .map { TagBadge(text: $0.trimmingCharacters(in: .whitespaces), color: Color("appAccent")) }
+            .map { TagBadge(text: $0.trimmingCharacters(in: .whitespaces), color: XHColor.appAccent) }
             .filter { !$0.text.isEmpty }
     }
 }
@@ -114,8 +114,8 @@ struct CardStyle {
     let subtitleLineLimit: Int?
 
     static let agent = CardStyle(
-        accentColor: Color("appAccent"),
-        backgroundColor: Color("appAccent").opacity(0.08),
+        accentColor: XHColor.appAccent,
+        backgroundColor: XHColor.appAccent.opacity(0.08),
         titleColor: .primary,
         subtitleColor: .secondary,
         cornerRadius: 12,
@@ -124,8 +124,8 @@ struct CardStyle {
     )
 
     static let memory = CardStyle(
-        accentColor: Color("appAccent"),
-        backgroundColor: Color("appAccent").opacity(0.08),
+        accentColor: XHColor.appAccent,
+        backgroundColor: XHColor.appAccent.opacity(0.08),
         titleColor: .primary,
         subtitleColor: .secondary,
         cornerRadius: 12,
@@ -135,8 +135,8 @@ struct CardStyle {
     )
 
     static let note = CardStyle(
-        accentColor: Color("appAccent"),
-        backgroundColor: Color("appAccent").opacity(0.08),
+        accentColor: XHColor.appAccent,
+        backgroundColor: XHColor.appAccent.opacity(0.08),
         titleColor: .primary,
         subtitleColor: .secondary,
         cornerRadius: 12,
@@ -145,8 +145,8 @@ struct CardStyle {
     )
 
     static let document = CardStyle(
-        accentColor: Color("appAccent"),
-        backgroundColor: Color("appAccent").opacity(0.08),
+        accentColor: XHColor.appAccent,
+        backgroundColor: XHColor.appAccent.opacity(0.08),
         titleColor: .primary,
         subtitleColor: .secondary,
         cornerRadius: 12,
@@ -155,8 +155,8 @@ struct CardStyle {
     )
 
     static let event = CardStyle(
-        accentColor: Color("appAccent"),
-        backgroundColor: Color("appAccent").opacity(0.08),
+        accentColor: XHColor.appAccent,
+        backgroundColor: XHColor.appAccent.opacity(0.08),
         titleColor: .primary,
         subtitleColor: .secondary,
         cornerRadius: 12,
@@ -166,8 +166,8 @@ struct CardStyle {
 
     /// 备忘：内容通常只有一行，卡矮一档；是否过期由调用方加标签区分（不占样式位）。
     static let reminder = CardStyle(
-        accentColor: Color("appAccent"),
-        backgroundColor: Color("appAccent").opacity(0.08),
+        accentColor: XHColor.appAccent,
+        backgroundColor: XHColor.appAccent.opacity(0.08),
         titleColor: .primary,
         subtitleColor: .secondary,
         cornerRadius: 12,

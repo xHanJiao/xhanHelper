@@ -25,5 +25,5 @@ struct DocumentRefCard: View {
 #Preview("单张") {
     DocumentRefCard(ref: DocumentRef(id: "1", title: "リオグランデ西新宿 · 入住与落地指南", preview: "**10/17 入住（15:00 后）— 10/21 退房，房间 102。** 现场照着做就行。"), onOpen: {})
         .padding(24)
-        .background(Color("chatBackground"))
+        .background(XHColor.chatBackground)
 }

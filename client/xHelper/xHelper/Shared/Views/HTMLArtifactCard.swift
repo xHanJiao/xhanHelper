@@ -29,5 +29,5 @@ struct HTMLArtifactCard: View {
 #Preview("单张") {
     HTMLArtifactCard(id: "1", title: "三方案对比", summary: "按成本、维护性、迁移难度横向对比，结论偏 B。", onOpen: {})
         .padding(24)
-        .background(Color("chatBackground"))
+        .background(XHColor.chatBackground)
 }

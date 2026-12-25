@@ -8,13 +8,13 @@ extension Theme {
     static func chatBubble(fontSize: CGFloat) -> Theme {
         Theme.gitHub
             .text {
-                ForegroundColor(Color("assistantText"))
+                ForegroundColor(XHColor.assistantText)
                 BackgroundColor(.clear)
                 FontSize(fontSize)
             }
             .link {
                 // 覆盖 gitHub 内置蓝，对齐文档正文链接色（--accent / appAccent）
-                ForegroundColor(Color("appAccent"))
+                ForegroundColor(XHColor.appAccent)
             }
             .code {
                 FontFamilyVariant(.monospaced)
@@ -40,7 +40,7 @@ extension Theme {
                         .fill(Color.secondary.opacity(0.4))
                         .frame(width: 3)
                     configuration.label
-                        .markdownTextStyle { ForegroundColor(Color("assistantText")) }
+                        .markdownTextStyle { ForegroundColor(XHColor.assistantText) }
                         .padding(.leading, 12)
                 }
                 .fixedSize(horizontal: false, vertical: true)
@@ -152,7 +152,7 @@ struct ChatBubble: View {
                         .font(chatFont)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.horizontal, 14).padding(.vertical, 10)
-                        .foregroundColor(Color("userText"))
+                        .foregroundColor(XHColor.userText)
                 } else if isStreamingPlaceholder {
                     HStack(spacing: 5) {
                         ForEach(0..<3) { i in
@@ -224,7 +224,7 @@ struct ChatBubble: View {
     }
 
     private func speechText(_ progress: SpeechProgress) -> Text {
-        let base = Color("assistantText")
+        let base = XHColor.assistantText
         return progress.sentences.enumerated().reduce(Text("")) { acc, item in
             var run = Text(item.element)
             if item.offset < progress.index {

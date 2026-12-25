@@ -1,5 +1,6 @@
 <script setup>
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { tokenColor } from '@/styles/tokens'
 
 // 输入框里的语音波形带：以中线镜像填充的一根刺状波形，原地呼吸（只变振幅）。
 // 与 macOS 的 VoiceWaveLine 同一套数学与参数，见 docs/design/voice-chat/mockup.html。
@@ -24,8 +25,8 @@ let raf = 0
 let ctx = null
 let cssW = 0
 let cssH = 0
-let accent = '#2F7D63'
-let secondary = '#41C9E2'
+let accent = tokenColor('appAccent')
+let secondary = tokenColor('accentSecondary')
 let reduce = false
 let amp = 2
 let lastT = 0
@@ -149,7 +150,7 @@ function draw(t, flowT) {
   ctx.save()
   if (props.phase === 'speaking' && !reduce) {
     ctx.shadowBlur = 6
-    ctx.shadowColor = 'rgba(65,201,226,0.4)'
+    ctx.shadowColor = tokenColor('accentSecondaryShadow')
   }
   ctx.globalAlpha = props.phase === 'thinking' ? 0.55 : 1
   ctx.fillStyle = props.phase === 'speaking' ? secondary : accent

@@ -2416,11 +2416,8 @@ function handleContainerClick(e) {
   overflow: hidden;
   border-radius: 14px;
   border: 0.5px solid var(--color-border);
-  background: linear-gradient(180deg, var(--color-surface), rgba(255, 255, 255, 0.26));
+  background: linear-gradient(180deg, var(--color-surface), var(--color-chat-card-end));
   box-shadow: var(--shadow-card);
-}
-[data-theme="dark"] .chat-card {
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.06), rgba(255, 255, 255, 0.03));
 }
 .chat-messages {
   flex: 1;
@@ -2545,7 +2542,7 @@ function handleContainerClick(e) {
 .ptt-btn.recording {
   background: var(--color-primary);
   border-color: var(--color-primary);
-  color: #fff;
+  color: var(--color-on-accent);
   animation: hold-pulse 1.6s ease-in-out infinite;
 }
 .ptt-btn.recording::before {
@@ -2559,14 +2556,10 @@ function handleContainerClick(e) {
 .ptt-btn.cancel:hover:not(:disabled) {
   background: var(--color-danger);
   border-color: var(--color-danger);
-  color: #fff;
+  color: var(--color-on-danger);
   animation: none;
 }
-.ptt-btn.cancel::before { border-color: rgba(255, 255, 255, 0.5); }
-[data-theme="dark"] .ptt-btn.recording,
-[data-theme="dark"] .ptt-btn.cancel,
-[data-theme="dark"] .reopen-btn.reopen-mic.recording,
-[data-theme="dark"] .reopen-btn.reopen-mic.cancel { color: #10221B; }
+.ptt-btn.cancel::before { border-color: var(--color-ring-on-solid); }
 .ptt-spin {
   width: 16px;
   height: 16px;
@@ -2741,14 +2734,14 @@ function handleContainerClick(e) {
 .reopen-btn.reopen-mic.recording {
   background: var(--color-primary);
   border-color: var(--color-primary);
-  color: #fff;
+  color: var(--color-on-accent);
   animation: hold-pulse 1.6s ease-in-out infinite;
 }
 .reopen-btn.reopen-mic.cancel,
 .reopen-btn.reopen-mic.cancel:hover {
   background: var(--color-danger);
   border-color: var(--color-danger);
-  color: #fff;
+  color: var(--color-on-danger);
   animation: none;
 }
 /* 收起态录音胶囊：浮在「麦克风 + 发消息」上方，不展开输入卡 */
@@ -2774,7 +2767,7 @@ function handleContainerClick(e) {
 .ptt-capsule.armed {
   background: var(--color-danger);
   border-color: var(--color-danger);
-  color: #fff;
+  color: var(--color-on-danger);
 }
 .composer-row.voice-row { justify-content: center; }
 /* 语音条是纯控件（长按=录音手势）：不禁选中，iOS 会把隔壁胶囊的「连续对话」当选中锚点，
@@ -2823,11 +2816,10 @@ function handleContainerClick(e) {
 .seg:hover { color: var(--color-primary); }
 .seg-ico { display: block; width: 15px; height: 15px; }
 .seg.on {
-  background: var(--color-surface-strong);
+  background: var(--color-segment-active-bg);
   color: var(--color-primary);
   box-shadow: var(--shadow-sm);
 }
-[data-theme="dark"] .seg.on { background: rgba(255, 255, 255, 0.12); }
 /* SF Symbol hand.tap 的位图蒙版，跟随 currentColor（与 mockup 同源） */
 .hold-icon,
 .seg-ico-mask {
@@ -2840,7 +2832,7 @@ function handleContainerClick(e) {
 .seg-ico-mask { width: 15px; height: 15px; }
 .icon-pill.hold-btn.holding {
   background: var(--color-primary);
-  color: #fff;
+  color: var(--color-on-accent);
   animation: hold-pulse 1.6s ease-in-out infinite;
 }
 .icon-pill.hold-btn.holding::before {
@@ -2855,7 +2847,7 @@ function handleContainerClick(e) {
   background: var(--color-primary);
   border-color: var(--color-primary);
 }
-.icon-pill.hold-btn.holding .hold-icon { background: #fff; }
+.icon-pill.hold-btn.holding .hold-icon { background: var(--color-on-accent); }
 @keyframes hold-pulse {
   0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-primary) 42%, transparent); }
   50% { box-shadow: 0 0 0 7px color-mix(in srgb, var(--color-primary) 0%, transparent); }
@@ -2866,10 +2858,10 @@ function handleContainerClick(e) {
 .icon-pill.hold-btn.cancel:hover:not(:disabled) {
   background: var(--color-danger);
   border-color: var(--color-danger);
-  color: #fff;
+  color: var(--color-on-danger);
   animation: none;
 }
-.icon-pill.hold-btn.cancel::before { border-color: rgba(255, 255, 255, 0.5); }
+.icon-pill.hold-btn.cancel::before { border-color: var(--color-ring-on-solid); }
 .icon-pill.hold-btn .hold-mic { width: 20px; height: 20px; display: block; }
 .icon-pill.hold-btn .hold-send { width: 20px; height: 20px; display: block; }
 /* 桌面端：录音中的「取消本次」占一个常驻槽位（绝对定位会飘到胶囊外，窄窗直接越界） */
@@ -2894,7 +2886,7 @@ function handleContainerClick(e) {
 .icon-pill.hold-cancel:hover:not(:disabled) {
   background: var(--color-danger);
   border-color: var(--color-danger);
-  color: #fff;
+  color: var(--color-on-danger);
 }
 .icon-pill.hold-cancel svg { width: 17px; height: 17px; }
 /* 移动端：上滑取消提示（浮在输入卡上方，不占布局） */
@@ -2919,14 +2911,14 @@ function handleContainerClick(e) {
 .hold-hint.armed {
   background: var(--color-danger);
   border-color: var(--color-danger);
-  color: #fff;
+  color: var(--color-on-danger);
 }
 /* 麦克风没出帧：就地变红，比顶部 toast 更容易被看见（见 docs/bugs/076） */
 .ptt-capsule.stalled,
 .hold-hint.stalled {
   background: var(--color-danger);
   border-color: var(--color-danger);
-  color: #fff;
+  color: var(--color-on-danger);
 }
 .icon-pill.voice-continuous { color: var(--color-danger); }
 .icon-pill.voice-continuous:hover:not(:disabled) {

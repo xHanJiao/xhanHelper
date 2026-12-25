@@ -98,7 +98,7 @@ struct LocalUnlockView: View {
 
             Image(systemName: "touchid")
                 .font(.system(size: 60))
-                .foregroundColor(Color("appAccent"))
+                .foregroundColor(XHColor.appAccent)
                 .padding(.bottom, 2)
 
             Text("xhanHelper")
@@ -186,7 +186,7 @@ struct LocalOnboardingView: View {
             HStack(spacing: 10) {
                 Image(systemName: "bubble.left.and.bubble.right.fill")
                     .font(.system(size: 26))
-                    .foregroundColor(Color("appAccent"))
+                    .foregroundColor(XHColor.appAccent)
                 Text("欢迎使用 xhanHelper")
                     .font(.system(size: 22, weight: .bold))
             }
@@ -362,7 +362,7 @@ struct LocalConnectionTestStatus: View {
         switch state {
         case .ok:
             Image(systemName: "checkmark.circle.fill")
-                .foregroundColor(Color("appAccent"))
+                .foregroundColor(XHColor.appAccent)
                 .help("连接正常")
         case .failed(let failure):
             Image(systemName: "xmark.octagon.fill")
@@ -627,7 +627,7 @@ private struct ResidentHintContent: View {
         HStack(spacing: 12) {
             Image(systemName: "moon.zzz.fill")
                 .font(.system(size: 22))
-                .foregroundColor(Color("appAccent"))
+                .foregroundColor(XHColor.appAccent)
             VStack(alignment: .leading, spacing: 2) {
                 Text("仍在后台运行")
                     .font(.system(size: 13, weight: .semibold))

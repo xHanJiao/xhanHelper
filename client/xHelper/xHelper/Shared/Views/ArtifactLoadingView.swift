@@ -14,7 +14,7 @@ struct ArtifactLoadingView: View {
                 ProgressView()
                 Text(title.isEmpty ? "正在打开…" : title)
                     .font(.system(size: 12))
-                    .foregroundColor(Color("assistantText").opacity(0.6))
+                    .foregroundColor(XHColor.assistantText.opacity(0.6))
                     .lineLimit(1)
             }
             .padding(24)

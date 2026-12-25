@@ -122,7 +122,7 @@ struct SidebarHomeView: View {
             identifier: "home.card.浏览器",
             primary: count == 0 ? "未打开" : "\(count) 个标签",
             secondary: nil,
-            tint: Color("accentSecondary"),
+            tint: XHColor.accentSecondary,
             layout: metrics.layout,
             width: metrics.cardWidth,
             height: metrics.cardHeight,
@@ -323,12 +323,12 @@ struct SidebarHomeView: View {
 
     private func tint(for panel: BrowsePanel) -> Color {
         switch panel {
-        case .bills:     return Color("assistantText")
+        case .bills:     return XHColor.assistantText
         #if os(macOS)
-        case .books:     return Color("appAccent")
+        case .books:     return XHColor.appAccent
         #endif
         case .reminders, .memories, .artifacts, .documents, .events, .images, .agents, .dashboard:
-            return Color("appAccent")
+            return XHColor.appAccent
         }
     }
 }
@@ -495,7 +495,7 @@ private struct HomeMoreButtonLabel: View {
             HStack(spacing: 4.5) {
                 ForEach(0..<3, id: \.self) { _ in
                     Circle()
-                        .fill(Color("appAccent"))
+                        .fill(XHColor.appAccent)
                         .frame(width: 6.5, height: 6.5)
                 }
             }

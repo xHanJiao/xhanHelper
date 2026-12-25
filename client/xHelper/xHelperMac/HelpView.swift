@@ -46,7 +46,7 @@ struct HelpView: View {
         HStack(spacing: 10) {
             Text("帮助")
                 .font(.system(size: 20, weight: .semibold))
-                .foregroundStyle(Color("assistantText"))
+                .foregroundStyle(XHColor.assistantText)
 
             Spacer(minLength: 16)
 
@@ -55,7 +55,7 @@ struct HelpView: View {
             } label: {
                 Image(systemName: "xmark.circle.fill")
                     .font(.system(size: 17))
-                    .foregroundStyle(Color("assistantText").opacity(0.28))
+                    .foregroundStyle(XHColor.assistantText.opacity(0.28))
             }
             .buttonStyle(.plain)
             .help("关闭帮助")
@@ -93,7 +93,7 @@ struct HelpView: View {
         .padding(.horizontal, 8)
         .frame(width: 166)
         .frame(maxHeight: .infinity, alignment: .top)
-        .background(Color("assistantText").opacity(0.025))
+        .background(XHColor.assistantText.opacity(0.025))
     }
 
     private func railItem(_ item: HelpTopic) -> some View {
@@ -106,12 +106,12 @@ struct HelpView: View {
                 .font(.system(size: 12.5, weight: selected ? .semibold : .regular))
             Spacer(minLength: 0)
         }
-        .foregroundStyle(selected ? Color("appAccent") : Color("assistantText").opacity(0.74))
+        .foregroundStyle(selected ? XHColor.appAccent : XHColor.assistantText.opacity(0.74))
         .padding(.horizontal, 10)
         .frame(height: 34)
         .background {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(selected ? Color("appAccent").opacity(0.11) : .clear)
+                .fill(selected ? XHColor.appAccent.opacity(0.11) : .clear)
         }
         .contentShape(Rectangle())
     }
@@ -156,7 +156,7 @@ struct HelpView: View {
                     Text("重看新手引导")
                         .font(.system(size: 11.5, weight: .medium))
                 }
-                .foregroundStyle(Color("appAccent"))
+                .foregroundStyle(XHColor.appAccent)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -176,7 +176,7 @@ struct HelpView: View {
             Text("小贴士")
                 .font(.system(size: 22, weight: .semibold))
                 .tracking(-0.3)
-                .foregroundStyle(Color("assistantText"))
+                .foregroundStyle(XHColor.assistantText)
 
             tipsSwitchCard
                 .padding(.top, 18)
@@ -194,17 +194,17 @@ struct HelpView: View {
     private var tipsSwitchCard: some View {
         HStack(spacing: 12) {
             RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(Color("appAccent").opacity(0.12))
+                .fill(XHColor.appAccent.opacity(0.12))
                 .frame(width: 30, height: 30)
                 .overlay {
                     Image(systemName: "lightbulb")
                         .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(Color("appAccent"))
+                        .foregroundStyle(XHColor.appAccent)
                 }
 
             Text("启动时显示小贴士")
                 .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(Color("assistantText"))
+                .foregroundStyle(XHColor.assistantText)
 
             Spacer(minLength: 12)
 
@@ -212,7 +212,7 @@ struct HelpView: View {
                 .labelsHidden()
                 .toggleStyle(.switch)
                 .controlSize(.small)
-                .tint(Color("appAccent"))
+                .tint(XHColor.appAccent)
                 .accessibilityIdentifier("help.tips.toggle")
         }
         .padding(14)
@@ -229,15 +229,15 @@ struct HelpView: View {
                 Text(number)
                     .font(.system(size: 10, weight: .semibold))
                     .tracking(0.8)
-                    .foregroundStyle(Color("appAccent"))
+                    .foregroundStyle(XHColor.appAccent)
                 Text(group.title)
                     .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(Color("assistantText"))
+                    .foregroundStyle(XHColor.assistantText)
                 Spacer(minLength: 0)
             }
 
             Rectangle()
-                .fill(Color("assistantText").opacity(0.10))
+                .fill(XHColor.assistantText.opacity(0.10))
                 .frame(height: 0.5)
                 .padding(.top, 10)
 
@@ -256,7 +256,7 @@ struct HelpView: View {
                     tipsRow(tip)
                     if index < items.count - 1 {
                         Rectangle()
-                            .fill(Color("assistantText").opacity(0.10))
+                            .fill(XHColor.assistantText.opacity(0.10))
                             .frame(height: 0.5)
                             .padding(.leading, 29)
                     }
@@ -275,16 +275,16 @@ struct HelpView: View {
         HStack(spacing: 11) {
             Image(systemName: tip.resolvedIcon)
                 .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(Color("appAccent"))
+                .foregroundStyle(XHColor.appAccent)
                 .frame(width: 18)
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(tip.title)
                     .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(Color("assistantText"))
+                    .foregroundStyle(XHColor.assistantText)
                 Text(tip.detail)
                     .font(.system(size: 10.5))
-                    .foregroundStyle(Color("assistantText").opacity(0.60))
+                    .foregroundStyle(XHColor.assistantText.opacity(0.60))
                     .lineSpacing(1.5)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -306,16 +306,16 @@ struct HelpView: View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: tip.resolvedIcon)
                 .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(Color("appAccent"))
+                .foregroundStyle(XHColor.appAccent)
                 .frame(width: 18)
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(tip.title)
                     .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(Color("assistantText"))
+                    .foregroundStyle(XHColor.assistantText)
                 Text(tip.detail)
                     .font(.system(size: 10.5))
-                    .foregroundStyle(Color("assistantText").opacity(0.60))
+                    .foregroundStyle(XHColor.assistantText.opacity(0.60))
                     .lineSpacing(1.5)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -335,7 +335,7 @@ struct HelpView: View {
             Text("更多")
                 .font(.system(size: 22, weight: .semibold))
                 .tracking(-0.3)
-                .foregroundStyle(Color("assistantText"))
+                .foregroundStyle(XHColor.assistantText)
 
             VStack(spacing: 12) {
                 // 01 内容：全宽，3 项横排。
@@ -379,7 +379,7 @@ struct HelpView: View {
                 moreRow(item)
                 if index < section.items.count - 1 {
                     Rectangle()
-                        .fill(Color("assistantText").opacity(0.10))
+                        .fill(XHColor.assistantText.opacity(0.10))
                         .frame(height: 0.5)
                 }
             }
@@ -396,15 +396,15 @@ struct HelpView: View {
                 Text(section.number)
                     .font(.system(size: 10, weight: .semibold))
                     .tracking(0.8)
-                    .foregroundStyle(Color("appAccent"))
+                    .foregroundStyle(XHColor.appAccent)
                 Text(section.title)
                     .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(Color("assistantText"))
+                    .foregroundStyle(XHColor.assistantText)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
             Rectangle()
-                .fill(Color("assistantText").opacity(0.10))
+                .fill(XHColor.assistantText.opacity(0.10))
                 .frame(height: 0.5)
                 .padding(.top, 10)
         }
@@ -416,15 +416,15 @@ struct HelpView: View {
             HStack(spacing: 7) {
                 Image(systemName: item.icon)
                     .font(.system(size: 11))
-                    .foregroundStyle(Color("appAccent"))
+                    .foregroundStyle(XHColor.appAccent)
                     .frame(width: 16)
                 Text(item.name)
                     .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(Color("assistantText"))
+                    .foregroundStyle(XHColor.assistantText)
             }
             Text(item.detail)
                 .font(.system(size: 10.5))
-                .foregroundStyle(Color("assistantText").opacity(0.60))
+                .foregroundStyle(XHColor.assistantText.opacity(0.60))
                 .lineSpacing(2)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -436,11 +436,11 @@ struct HelpView: View {
         HStack(spacing: 10) {
             Image(systemName: "ellipsis.circle")
                 .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(Color("appAccent"))
+                .foregroundStyle(XHColor.appAccent)
 
             Text("这些入口都收在右栏首页右下角的「⋯」菜单里。")
                 .font(.system(size: 11.5))
-                .foregroundStyle(Color("assistantText").opacity(0.64))
+                .foregroundStyle(XHColor.assistantText.opacity(0.64))
 
             Spacer(minLength: 0)
         }
@@ -457,23 +457,23 @@ struct HelpView: View {
 
     private var moreCardStroke: some View {
         RoundedRectangle(cornerRadius: 12, style: .continuous)
-            .strokeBorder(Color("assistantText").opacity(0.08), lineWidth: 0.5)
+            .strokeBorder(XHColor.assistantText.opacity(0.08), lineWidth: 0.5)
     }
 
     private func moreRow(_ item: MoreItem) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 7) {
             Image(systemName: item.icon)
                 .font(.system(size: 11))
-                .foregroundStyle(Color("appAccent"))
+                .foregroundStyle(XHColor.appAccent)
                 .frame(width: 16)
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(item.name)
                     .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(Color("assistantText"))
+                    .foregroundStyle(XHColor.assistantText)
                 Text(item.detail)
                     .font(.system(size: 10.5))
-                    .foregroundStyle(Color("assistantText").opacity(0.60))
+                    .foregroundStyle(XHColor.assistantText.opacity(0.60))
                     .lineSpacing(2)
                     .fixedSize(horizontal: false, vertical: true)
             }

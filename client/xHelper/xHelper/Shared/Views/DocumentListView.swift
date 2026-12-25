@@ -213,7 +213,7 @@ struct DocumentListView: View {
                 ForEach(viewModel.activeTags, id: \.self) { tag in
                     TagChip(
                         text: tag,
-                        color: Color("appAccent"),
+                        color: XHColor.appAccent,
                         font: .system(size: 12, weight: .medium),
                         hPad: 7,
                         vPad: 1,
@@ -228,7 +228,7 @@ struct DocumentListView: View {
                     .font(.system(size: 12, weight: .medium))
                     .padding(.horizontal, 7)
                     .padding(.vertical, 1)
-                    .background(Capsule().fill(Color("appAccent").opacity(0.16)))
+                    .background(Capsule().fill(XHColor.appAccent.opacity(0.16)))
             }
             Spacer()
             #endif
@@ -241,10 +241,10 @@ struct DocumentListView: View {
             .buttonStyle(.plain)
             .help("清除标签筛选")
         }
-        .foregroundColor(Color("appAccent"))
+        .foregroundColor(XHColor.appAccent)
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
-        .background(Color("appAccent").opacity(0.1))
+        .background(XHColor.appAccent.opacity(0.1))
     }
 
     #if os(macOS)
@@ -293,7 +293,7 @@ struct DocumentListView: View {
                     ForEach(viewModel.selectedTags.sorted(), id: \.self) { tag in
                         TagChip(
                             text: tag,
-                            color: Color("appAccent"),
+                            color: XHColor.appAccent,
                             font: .system(size: 11),
                             hPad: 7,
                             vPad: 2,
@@ -310,7 +310,7 @@ struct DocumentListView: View {
                     .padding(.horizontal, 4)
             }
             .buttonStyle(.borderedProminent)
-            .tint(Color("appAccent"))
+            .tint(XHColor.appAccent)
             .controlSize(.small)
             .fixedSize()
         }
@@ -474,7 +474,7 @@ struct DocumentFullView: View {
                         Text("返回文档列表")
                             .font(.body)
                     }
-                    .foregroundColor(Color("appAccent"))
+                    .foregroundColor(XHColor.appAccent)
                 }
                 .buttonStyle(.plain)
 
@@ -483,7 +483,7 @@ struct DocumentFullView: View {
                 Button { toggleFind() } label: {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 12))
-                        .foregroundColor(showFindBar ? Color("appAccent") : .secondary)
+                        .foregroundColor(showFindBar ? XHColor.appAccent : .secondary)
                 }
                 .buttonStyle(.plain)
                 .help("在文档中查找（⌘F）")
@@ -1049,7 +1049,7 @@ struct DocumentFullView: View {
         .foregroundColor(.secondary)
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
-        .background(Color("surfaceInput").opacity(0.5))
+        .background(XHColor.surfaceInput.opacity(0.5))
     }
 
     @ViewBuilder

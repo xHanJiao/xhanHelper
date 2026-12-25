@@ -144,7 +144,7 @@ struct ExpandedComposer: View {
         .background(
             // 与普通输入胶囊同一套底：不用 .regularMaterial（光标重绘时材质会按节奏变亮，docs/bugs/086）。
             RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(Color("surfaceInput"))
+                .fill(XHColor.surfaceInput)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 20, style: .continuous)
@@ -244,7 +244,7 @@ private struct ExpandedComposerShortcutKeys: ViewModifier {
         onFocusChange: { _ in }
     )
     .frame(width: 720, height: 420)
-    .background(Color("chatBackground"))
+    .background(XHColor.chatBackground)
     .environmentObject(FontSizeManager.shared)
 }
 #endif

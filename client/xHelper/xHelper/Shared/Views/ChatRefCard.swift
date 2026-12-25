@@ -35,7 +35,7 @@ struct ChatRefCard<Content: View>: View {
             if showsChevron { chevron }
         }
         .frame(width: ArtifactCardMetrics.width, height: ArtifactCardMetrics.height)
-        .background(Color("surfaceInput"))
+        .background(XHColor.surfaceInput)
         .clipShape(RoundedRectangle(cornerRadius: ArtifactCardMetrics.cornerRadius))
         .contentShape(RoundedRectangle(cornerRadius: ArtifactCardMetrics.cornerRadius))
     }
@@ -48,9 +48,9 @@ struct ChatRefCard<Content: View>: View {
         ZStack {
             LinearGradient(
                 stops: [
-                    .init(color: Color("appAccent").opacity(colorScheme == .dark ? 0.20 : 0.14), location: 0),
-                    .init(color: Color("appAccent").opacity(colorScheme == .dark ? 0.06 : 0.04), location: 0.7),
-                    .init(color: Color("surfaceInput"), location: 1),
+                    .init(color: XHColor.appAccent.opacity(colorScheme == .dark ? 0.20 : 0.14), location: 0),
+                    .init(color: XHColor.appAccent.opacity(colorScheme == .dark ? 0.06 : 0.04), location: 0.7),
+                    .init(color: XHColor.surfaceInput, location: 1),
                 ],
                 startPoint: .leading,
                 endPoint: .trailing
@@ -73,7 +73,7 @@ struct ChatRefCard<Content: View>: View {
     private var chevron: some View {
         Image(systemName: "chevron.right")
             .font(.system(size: 8, weight: .semibold))
-            .foregroundColor(Color("assistantText").opacity(0.32))
+            .foregroundColor(XHColor.assistantText.opacity(0.32))
             .padding(.trailing, 8)
             .accessibilityHidden(true)
     }
@@ -90,14 +90,14 @@ struct ChatCardText: View {
         VStack(alignment: .leading, spacing: 4) {
             titleText
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundColor(Color("assistantText"))
+                .foregroundColor(XHColor.assistantText)
                 .lineLimit(2)
                 .truncationMode(.tail)
 
             if !subtitle.isEmpty {
                 Text(subtitle)
                     .font(.system(size: 11))
-                    .foregroundColor(Color("assistantText").opacity(0.6))
+                    .foregroundColor(XHColor.assistantText.opacity(0.6))
                     .lineLimit(subtitleLineLimit ?? 2)
                     .truncationMode(.tail)
             }

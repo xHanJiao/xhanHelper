@@ -282,19 +282,19 @@ function setNodeRef(id, el) {
   to { stroke-dashoffset: -24; }
 }
 @keyframes node-pulse {
-  0%, 100% { box-shadow: 0 0 0 0 rgba(91, 106, 191, 0.3); }
-  50% { box-shadow: 0 0 0 8px rgba(91, 106, 191, 0.1); }
+  0%, 100% { box-shadow: 0 0 0 0 var(--color-plan-pulse); }
+  50% { box-shadow: 0 0 0 8px var(--color-plan-pulse-soft); }
 }
 .edge-running {
-  stroke: #2080f0;
+  stroke: var(--color-plan-running);
   stroke-dasharray: 8 4;
   animation: dash-move 0.6s linear infinite;
 }
 .edge-done {
-  stroke: #18a058;
+  stroke: var(--color-plan-done);
 }
 .edge-failed {
-  stroke: #d03050;
+  stroke: var(--color-plan-failed);
 }
 
 .plan-node {
@@ -306,17 +306,17 @@ function setNodeRef(id, el) {
   transition: border-color 0.3s, box-shadow 0.3s;
 }
 .node-pending {
-  border-color: #d9d9d9;
+  border-color: var(--color-plan-pending-border);
 }
 .node-running {
-  border-color: #2080f0;
+  border-color: var(--color-plan-running);
   animation: node-pulse 1.5s ease-in-out infinite;
 }
 .node-done {
-  border-color: #18a058;
+  border-color: var(--color-plan-done);
 }
 .node-failed {
-  border-color: #d03050;
+  border-color: var(--color-plan-failed);
 }
 .node-label {
   font-size: 13px;
@@ -337,23 +337,23 @@ function setNodeRef(id, el) {
   background: var(--color-bg);
 }
 .status-badge.running {
-  color: #2080f0;
-  background: #e8f0fe;
+  color: var(--color-plan-running);
+  background: var(--color-plan-running-soft);
 }
 .status-badge.done {
-  color: #18a058;
-  background: #e8f5e9;
+  color: var(--color-plan-done);
+  background: var(--color-plan-done-soft);
 }
 .status-badge.failed {
-  color: #d03050;
-  background: #fff0f0;
+  color: var(--color-plan-failed);
+  background: var(--color-plan-failed-soft);
 }
 
 @keyframes dash-move {
   to { stroke-dashoffset: -24; }
 }
 @keyframes node-pulse {
-  0%, 100% { box-shadow: 0 0 0 0 rgba(32, 128, 240, 0.3); }
-  50% { box-shadow: 0 0 0 8px rgba(32, 128, 240, 0.1); }
+  0%, 100% { box-shadow: 0 0 0 0 var(--color-plan-node-pulse); }
+  50% { box-shadow: 0 0 0 8px var(--color-plan-node-pulse-soft); }
 }
 </style>

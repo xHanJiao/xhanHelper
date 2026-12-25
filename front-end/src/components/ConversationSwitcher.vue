@@ -193,7 +193,7 @@ watch(() => route.fullPath, () => { open.value = false })
   padding: 2px 2px 2px 3px;
   border-radius: 999px;
   border: 0.5px solid var(--color-border);
-  background: rgba(255, 255, 255, 0.36);
+  background: var(--color-pill-bg);
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -201,9 +201,6 @@ watch(() => route.fullPath, () => { open.value = false })
   font-weight: 550;
   color: var(--color-text);
   transition: background var(--transition-fast), border-color var(--transition-fast);
-}
-[data-theme="dark"] .conv-pill {
-  background: rgba(255, 255, 255, 0.05);
 }
 .conv-pill:hover {
   /* 用中性白霜而不是 primary-soft：否则和「＋」圆圈的淡绿底同色，悬停时圆圈会消失 */
@@ -269,15 +266,12 @@ watch(() => route.fullPath, () => { open.value = false })
   max-width: calc(100vw - 32px);
   padding: 10px;
   border-radius: 14px;
-  background: rgba(252, 248, 240, 0.96);
+  background: var(--color-panel);
   border: 0.5px solid var(--color-border-strong);
   box-shadow: var(--shadow-lg);
   backdrop-filter: blur(18px) saturate(1.1);
   -webkit-backdrop-filter: blur(18px) saturate(1.1);
   z-index: 800;
-}
-[data-theme="dark"] .conv-panel {
-  background: rgba(38, 38, 40, 0.96);
 }
 .conv-panel.mobile {
   position: fixed;
@@ -356,10 +350,9 @@ watch(() => route.fullPath, () => { open.value = false })
   font-size: 12px;
 }
 .conv-actions button:hover {
-  background: rgba(0, 0, 0, 0.06);
+  background: var(--color-panel-hover);
   color: var(--color-primary);
 }
-[data-theme="dark"] .conv-actions button:hover { background: rgba(255, 255, 255, 0.08); }
 .conv-empty {
   text-align: center;
   padding: 26px 0;

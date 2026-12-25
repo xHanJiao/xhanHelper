@@ -90,16 +90,16 @@ private struct BookCoverPlaceholder: View {
     var body: some View {
         ZStack(alignment: .leading) {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color("assistantText").opacity(0.07))
+                .fill(XHColor.assistantText.opacity(0.07))
             HStack(spacing: 0) {
                 Rectangle()
-                    .fill(Color("appAccent").opacity(0.35))
+                    .fill(XHColor.appAccent.opacity(0.35))
                     .frame(width: compact ? 2 : 3)
                 Spacer()
             }
             Text(title)
                 .font(.system(size: compact ? 11 : 13, weight: .semibold))
-                .foregroundColor(Color("assistantText").opacity(0.85))
+                .foregroundColor(XHColor.assistantText.opacity(0.85))
                 .lineLimit(compact ? 2 : 3)
                 .minimumScaleFactor(0.8)
                 .multilineTextAlignment(.leading)
@@ -133,7 +133,7 @@ private struct BookShelfCard: View {
                     Button { } label: {
                         Image(systemName: "ellipsis")
                             .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(Color("assistantText"))
+                            .foregroundColor(XHColor.assistantText)
                             .frame(width: 22, height: 22)
                             .background(.thinMaterial, in: Circle())
                     }
@@ -158,7 +158,7 @@ private struct BookShelfCard: View {
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {
                         Capsule().fill(Color.primary.opacity(0.10))
-                        Capsule().fill(Color("appAccent").opacity(0.75))
+                        Capsule().fill(XHColor.appAccent.opacity(0.75))
                             .frame(width: max(2, geo.size.width * progress))
                     }
                 }
@@ -216,10 +216,10 @@ private struct BookImportFailedCard: View {
                 .overlay(alignment: .topLeading) {
                     Text(badge)
                         .font(.system(size: 10, weight: .semibold))
-                        .foregroundColor(Color("chatBackground"))
+                        .foregroundColor(XHColor.chatBackground)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
-                        .background(Color("assistantText").opacity(0.82), in: Capsule())
+                        .background(XHColor.assistantText.opacity(0.82), in: Capsule())
                         .padding(7)
                 }
             Text(title)
@@ -256,7 +256,7 @@ private struct BookshelfPreviewView: View {
             content
         }
         .frame(width: 840)
-        .background(Color("chatBackground").opacity(0.35))
+        .background(XHColor.chatBackground.opacity(0.35))
     }
 
     private var header: some View {
@@ -338,7 +338,7 @@ private struct BookshelfPreviewView: View {
                 // 拖拽态示意：真实现只在拖入时出现
                 if state == .importing {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(Color("appAccent").opacity(0.5),
+                        .strokeBorder(XHColor.appAccent.opacity(0.5),
                                       style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
                         .padding(10)
                         .allowsHitTesting(false)
@@ -400,7 +400,7 @@ private struct BookReaderPreviewView: View {
             }
         }
         .frame(width: 840, height: 680)
-        .background(Color("chatBackground").opacity(0.35))
+        .background(XHColor.chatBackground.opacity(0.35))
     }
 
     private var header: some View {
@@ -433,7 +433,7 @@ private struct BookReaderPreviewView: View {
                 Button { } label: {
                     Image(systemName: "list.bullet")
                         .font(.system(size: 12))
-                        .foregroundColor(tocExpanded ? Color("appAccent") : .secondary)
+                        .foregroundColor(tocExpanded ? XHColor.appAccent : .secondary)
                 }
                 .buttonStyle(.plain).help("目录")
             }
@@ -444,7 +444,7 @@ private struct BookReaderPreviewView: View {
             Button { } label: {
                 Image(systemName: "list.bullet.rectangle")
                     .font(.system(size: 12))
-                    .foregroundColor(annotExpanded ? Color("appAccent") : .secondary)
+                    .foregroundColor(annotExpanded ? XHColor.appAccent : .secondary)
             }
             .buttonStyle(.plain).help("划线与批注（⌘⇧A）")
         }
@@ -500,7 +500,7 @@ private struct BookReaderPreviewView: View {
                         .padding(.trailing, 10)
                         .padding(.vertical, 5)
                         .background(
-                            row.isCurrent ? Color("appAccent").opacity(0.10) : .clear,
+                            row.isCurrent ? XHColor.appAccent.opacity(0.10) : .clear,
                             in: RoundedRectangle(cornerRadius: 5)
                         )
                         .padding(.horizontal, 6)
@@ -549,7 +549,7 @@ private struct BookReaderPreviewView: View {
                         Button("下一章 ›") { }
                             .buttonStyle(.plain)
                             .font(.system(size: 13))
-                            .foregroundColor(Color("appAccent"))
+                            .foregroundColor(XHColor.appAccent)
                     }
                     .padding(.top, 8)
                 }
@@ -612,7 +612,7 @@ private struct BookReaderPreviewView: View {
         Button(action: action) {
             Image(systemName: systemName)
                 .font(.system(size: 12))
-                .foregroundColor(active ? Color("appAccent") : .secondary)
+                .foregroundColor(active ? XHColor.appAccent : .secondary)
                 .frame(width: 24, height: 24)
                 .contentShape(Rectangle())
         }
@@ -809,13 +809,13 @@ private struct BookProgressRail: View {
                     .fill(Color.primary.opacity(0.12))
                     .frame(height: 3)
                 Capsule()
-                    .fill(Color("appAccent").opacity(0.72))
+                    .fill(XHColor.appAccent.opacity(0.72))
                     .frame(width: max(0, width * progress), height: 3)
                 Circle()
-                    .fill(Color("appAccent"))
+                    .fill(XHColor.appAccent)
                     .frame(width: 9, height: 9)
                     .overlay {
-                        Circle().strokeBorder(Color("appAccent").opacity(0.18), lineWidth: 3)
+                        Circle().strokeBorder(XHColor.appAccent.opacity(0.18), lineWidth: 3)
                     }
                     .offset(x: min(max(0, width * progress - 4.5), max(0, width - 9)))
             }
@@ -854,7 +854,7 @@ private struct BookAnnotationCardPreview: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.leading, 7)
                     .overlay(alignment: .leading) {
-                        Rectangle().fill(Color("appAccent")).frame(width: 2)
+                        Rectangle().fill(XHColor.appAccent).frame(width: 2)
                     }
             }
 

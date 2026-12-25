@@ -38,15 +38,15 @@ struct DiffPreviewView: View {
                 footer
             }
         }
-        .background(Color("surfaceInput"), in: RoundedRectangle(cornerRadius: 12))
+        .background(XHColor.surfaceInput, in: RoundedRectangle(cornerRadius: 12))
         .clipShape(RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color("assistantText").opacity(0.12)))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(XHColor.assistantText.opacity(0.12)))
         .frame(maxWidth: .infinity, maxHeight: expanded ? .infinity : nil, alignment: .topLeading)
     }
 
     private var hairline: some View {
         Rectangle()
-            .fill(Color("assistantText").opacity(0.1))
+            .fill(XHColor.assistantText.opacity(0.1))
             .frame(height: 1)
     }
 
@@ -64,7 +64,7 @@ struct DiffPreviewView: View {
                 .truncationMode(.middle)
             Spacer(minLength: 8)
             if let a = additions, let d = deletions {
-                statPill("+\(a)", color: Color("appAccent"))
+                statPill("+\(a)", color: XHColor.appAccent)
                 statPill("-\(d)", color: .red)
             }
             if !expanded {
@@ -137,7 +137,7 @@ struct ExpandedDiffPreviewView: View {
             Spacer(minLength: 8)
             Button("允许") { resolve(allow: true) }
                 .buttonStyle(.bordered)
-                .tint(Color("appAccent"))
+                .tint(XHColor.appAccent)
             Button("拒绝") { resolve(allow: false) }
                 .buttonStyle(.bordered)
                 .tint(.secondary)
@@ -159,7 +159,7 @@ private struct DiffLineView: View {
 
     private var accent: Color? {
         switch line.kind {
-        case .added: return Color("appAccent")
+        case .added: return XHColor.appAccent
         case .removed: return .red
         case .meta, .context: return nil
         }
@@ -190,7 +190,7 @@ private struct DiffLineView: View {
                     .frame(width: fontSize * 2.4, alignment: .trailing)
                 Text(line.text)
                     .font(.system(size: fontSize, design: .monospaced))
-                    .foregroundColor(line.kind == .meta ? .secondary : Color("assistantText"))
+                    .foregroundColor(line.kind == .meta ? .secondary : XHColor.assistantText)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(.horizontal, 8)

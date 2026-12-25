@@ -47,7 +47,7 @@ struct MemoryDetailOverlay: View {
                     TagScrollRow {
                         TagChip(
                             text: memory.source,
-                            color: Color("appAccent"),
+                            color: XHColor.appAccent,
                             font: .system(size: FontSizeManager.shared.scaledSize * 0.76),
                             hPad: 8,
                             vPad: 3
@@ -69,10 +69,10 @@ struct MemoryDetailOverlay: View {
                     HStack(spacing: 6) {
                         Text(memory.source)
                             .font(.system(size: FontSizeManager.shared.scaledSize * 0.76))
-                            .foregroundColor(Color("appAccent"))
+                            .foregroundColor(XHColor.appAccent)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3)
-                            .background(Color("appAccent").opacity(0.12))
+                            .background(XHColor.appAccent.opacity(0.12))
                             .clipShape(Capsule())
 
                         if let tags = memory.tags, !tags.isEmpty {
@@ -100,7 +100,7 @@ struct MemoryDetailOverlay: View {
 
     private func parseTags(_ tags: String) -> [TagBadge] {
         tags.split(separator: ",").map {
-            TagBadge(text: String($0).trimmingCharacters(in: .whitespaces), color: Color("appAccent"))
+            TagBadge(text: String($0).trimmingCharacters(in: .whitespaces), color: XHColor.appAccent)
         }
     }
 }

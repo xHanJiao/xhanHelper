@@ -59,7 +59,7 @@ struct HomeGreetingView: View {
             Text(label)
             Text(value ?? "—")
                 .fontWeight(.semibold)
-                .foregroundColor(Color("assistantText"))
+                .foregroundColor(XHColor.assistantText)
                 .monospacedDigit()
         }
     }

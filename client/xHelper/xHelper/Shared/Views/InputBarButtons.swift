@@ -8,7 +8,7 @@ struct ModePill: View {
     let action: () -> Void
 
     private var tint: Color {
-        mode == .normal ? .orange : Color("appAccent")
+        mode == .normal ? .orange : XHColor.appAccent
     }
 
     private var tooltip: String {
@@ -60,20 +60,14 @@ struct ModelPill: View {
 
     @Environment(\.colorScheme) private var colorScheme
 
-    /// 深度模式蓝紫：明暗自适应（不用 asset 命名色，避免新增 colorset 在增量构建时
-    /// 未被 actool 编译导致 Color("name") 解析失败变透明）。
-    private var deepColor: Color {
-        colorScheme == .dark
-            ? Color(red: 0.63, green: 0.58, blue: 1.0)
-            : Color(red: 0.42, green: 0.36, blue: 0.95)
-    }
+    var deepColor: Color { XHColor.modelDeep }
 
     var body: some View {
         IconButton(
             visibility: .hidden, // 2026-10：已从输入栏下架（入口隐藏，功能未删）
             context: context,
             symbol: isDeep ? "brain.head.profile.fill" : "bolt",
-            tint: isDeep ? deepColor : Color("appAccent"),
+            tint: isDeep ? deepColor : XHColor.appAccent,
             tooltip: isDeep
                 ? "深度模型 · pro+思考，点击切换快速"
                 : "快速模型，点击切换深度",
@@ -95,7 +89,7 @@ struct BriefPill: View {
             visibility: .hidden, // 2026-10：已从输入栏下架（入口隐藏，功能未删）
             context: context,
             symbol: isBrief ? "text.badge.minus" : "text.alignleft",
-            tint: isBrief ? .orange : Color("appAccent"),
+            tint: isBrief ? .orange : XHColor.appAccent,
             tooltip: isBrief
                 ? "精炼回答 · ≤500 字，点击关闭"
                 : "常规长度，点击切换精炼回答（≤500 字）",
@@ -119,7 +113,7 @@ struct EphemeralPill: View {
             visibility: .always,
             context: context,
             symbol: isOn ? "theatermasks.fill" : "theatermasks",
-            tint: isOn ? Color("appAccent") : .secondary,
+            tint: isOn ? XHColor.appAccent : .secondary,
             isEnabled: isEnabled,
             tooltip: tooltip,
             action: action
@@ -148,7 +142,7 @@ struct CompactPill: View {
             visibility: .always,
             context: context,
             symbol: isCompacting ? "hourglass" : "rectangle.compress.vertical",
-            tint: Color("appAccent"),
+            tint: XHColor.appAccent,
             isEnabled: isEnabled && !isCompacting,
             tooltip: isCompacting ? "正在压缩上下文…" : "压缩上下文（生成摘要检查点，下一条消息生效）",
             pulsing: isCompacting,
@@ -202,11 +196,11 @@ struct VoiceModeCapsule: View {
         } label: {
             Image(systemName: symbol)
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundColor(mode == value ? Color("appAccent") : .secondary)
+                .foregroundColor(mode == value ? XHColor.appAccent : .secondary)
                 .padding(.horizontal, 8)
                 .frame(height: 26)
                 .background(
-                    Capsule().fill(mode == value ? Color("appAccent").opacity(0.16) : .clear)
+                    Capsule().fill(mode == value ? XHColor.appAccent.opacity(0.16) : .clear)
                 )
         }
         .buttonStyle(.plain)
@@ -250,7 +244,7 @@ struct SendStopButton: View {
                         visibility: .always,
                         context: context,
                         symbol: "arrow.up",
-                        tint: Color("appAccent"),
+                        tint: XHColor.appAccent,
                         tooltip: queueTooltip,
                         action: onSend
                     )
@@ -262,7 +256,7 @@ struct SendStopButton: View {
                 visibility: .always,
                 context: context,
                 symbol: "arrow.up",
-                tint: canSend && !isCompacting ? Color("appAccent") : .gray,
+                tint: canSend && !isCompacting ? XHColor.appAccent : .gray,
                 isEnabled: canSend && !isCompacting,
                 tooltip: isCompacting ? "正在压缩上下文…" : sendTooltip,
                 action: onSend

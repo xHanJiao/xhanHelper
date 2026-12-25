@@ -154,7 +154,7 @@ onMounted(fetchList)
               <div v-else-if="expandedMsgs[row.conv_id]?.messages?.length" style="display: flex; flex-direction: column; gap: 6px; max-height: 60vh; overflow-y: auto;">
                 <div v-for="m in expandedMsgs[row.conv_id].messages" :key="m.id" style="flex-shrink: 0; border: 1px solid var(--color-border); border-radius: var(--radius-md); overflow: hidden;">
                   <div style="display: flex; align-items: center; gap: 8px; padding: 4px 10px; background: var(--color-bg-page); border-bottom: 1px solid var(--color-border);">
-                    <span style="font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--color-primary); color: #fff;">{{ roleLabel[m.role] || m.role }}</span>
+                    <span style="font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--color-primary); color: var(--color-on-accent);">{{ roleLabel[m.role] || m.role }}</span>
                     <span v-if="m.tool_calls_json" style="font-size: 11px; color: var(--color-text-muted);">调用: {{ parseToolCalls(m.tool_calls_json).join(', ') }}</span>
                     <span v-if="m.role === 'tool' && m.tool_call_id" style="font-size: 11px; color: var(--color-text-muted); font-family: monospace;">{{ m.tool_call_id.slice(0, 12) }}...</span>
                     <span style="font-size: 11px; color: var(--color-text-muted); margin-left: auto;">{{ fmtTime(m.created_at) }}</span>

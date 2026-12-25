@@ -632,7 +632,7 @@ struct ContentView: View {
                     NavigationStack {
                         ConversationListContentView(deviceManager: deviceManager, isInChat: $isInChat, chatViewModel: chatViewModel, loadError: conversationLoadError)
                     }
-                    .toolbarBackground(Color("chatBackground"), for: .tabBar)
+                    .toolbarBackground(XHColor.chatBackground, for: .tabBar)
                     .toolbarBackground(.visible, for: .tabBar)
                     .tabItem {
                         Label("聊天", systemImage: "bubble.left.and.bubble.right")
@@ -642,7 +642,7 @@ struct ContentView: View {
                     NavigationStack {
                         SettingsView(deviceManager: deviceManager)
                     }
-                    .toolbarBackground(Color("chatBackground"), for: .tabBar)
+                    .toolbarBackground(XHColor.chatBackground, for: .tabBar)
                     .toolbarBackground(.visible, for: .tabBar)
                     .tabItem {
                         Label("设置", systemImage: "gear")
@@ -1086,7 +1086,7 @@ struct ContentView: View {
         .modifier(CardElevationShadow(topExtension: Layout.cardTopRise))
         .overlay(
             RoundedRectangle(cornerRadius: 12)
-                .strokeBorder(Color("assistantText").opacity(0.12), lineWidth: 0.5)
+                .strokeBorder(XHColor.assistantText.opacity(0.12), lineWidth: 0.5)
                 .padding(.top, -Layout.cardTopRise)
                 // 非可命中：溢出到顶栏那一截不许截走顶栏的手势/空白双击缩放
                 .allowsHitTesting(false))

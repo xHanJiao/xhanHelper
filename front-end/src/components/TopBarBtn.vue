@@ -54,7 +54,7 @@ const hasTooltip = computed(() => !!props.tooltip)
   transition: all 0.15s;
 }
 .topbar-btn:hover {
-  color: #fff;
+  color: var(--color-on-accent);
   background: var(--color-primary);
   border-color: var(--color-primary);
 }

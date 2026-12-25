@@ -33,7 +33,6 @@ import PageTopBar from '@/components/PageTopBar.vue'
 .empty-card p { font-size: 12.5px; line-height: 1.6; color: var(--color-text-secondary); margin: 0 0 16px; }
 .btn {
   display: inline-block; border-radius: 999px; background: var(--color-primary);
-  color: #fff; padding: 8px 16px; font-size: 12.5px; text-decoration: none;
+  color: var(--color-on-accent); padding: 8px 16px; font-size: 12.5px; text-decoration: none;
 }
-[data-theme="dark"] .btn { color: #10221B; }
 </style>

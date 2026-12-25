@@ -309,7 +309,7 @@ function costTitle() {
   max-width: 100%;
   background: var(--color-user-bubble);
   color: var(--color-user-text);
-  border: 0.5px solid rgba(42, 127, 88, 0.12);
+  border: 0.5px solid var(--color-user-bubble-border);
 }
 .user-bubble :deep(p) { margin: 0; }
 .user-images {
@@ -333,11 +333,6 @@ function costTitle() {
 .user-image-btn:hover { opacity: 0.92; }
 .user-bubble .message-content:last-child { margin-bottom: 0; }
 .assistant-content :deep(p) { margin: 0; }
-[data-theme="dark"] .user-bubble {
-  background: var(--color-user-bubble);
-  color: var(--color-user-text);
-  border-color: rgba(144, 212, 168, 0.16);
-}
 .status-badge { margin-top: var(--space-sm); }
 .msg-time {
   font-size: 11px;

@@ -55,7 +55,7 @@ const { needRefresh, offline, applyUpdate, dismissUpdate } = usePWA()
   bottom: 0;
   z-index: 3000;
   padding-bottom: calc(var(--safe-bottom, 0px) + 8px);
-  box-shadow: 0 -6px 18px rgba(59, 46, 31, 0.07);
+  box-shadow: var(--shadow-notice);
 }
 .pwa-notice-text {
   overflow: hidden;
@@ -73,10 +73,7 @@ const { needRefresh, offline, applyUpdate, dismissUpdate } = usePWA()
 }
 .pwa-notice-primary {
   background: var(--color-primary);
-  color: #fff;
-}
-[data-theme="dark"] .pwa-notice-primary {
-  color: #10221B;
+  color: var(--color-on-accent);
 }
 .pwa-notice-ghost {
   background: transparent;

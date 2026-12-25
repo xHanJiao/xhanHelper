@@ -61,7 +61,7 @@ struct BrowserTabView: View {
             if isLoading && progress > 0 && progress < 1 {
                 ProgressView(value: progress)
                     .progressViewStyle(.linear)
-                    .tint(Color("appAccent"))
+                    .tint(XHColor.appAccent)
                     .frame(height: 2)
                     .padding(.horizontal, 8)
             }
@@ -289,7 +289,7 @@ struct BrowserTabView: View {
                 Button(actionTitle, action: action)
                     .buttonStyle(.plain)
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundColor(Color("appAccent"))
+                    .foregroundColor(XHColor.appAccent)
             }
             if let onClose {
                 Button(action: onClose) {
@@ -432,7 +432,7 @@ struct BrowserTabView: View {
         } label: {
             Image(systemName: isBookmarked ? "star.fill" : "star")
                 .font(.system(size: 12))
-                .foregroundColor(isBookmarked ? Color("appAccent") : .secondary)
+                .foregroundColor(isBookmarked ? XHColor.appAccent : .secondary)
                 .frame(width: 22, height: 22)
                 .contentShape(Rectangle())
         }

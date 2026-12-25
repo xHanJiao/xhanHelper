@@ -24,5 +24,5 @@ struct BillRefCard: View {
 #Preview("单张") {
     BillRefCard(ref: BillRef(id: "1", category: "餐饮/堂食", item: "午饭", amount: 28.5), onOpen: {})
         .padding(24)
-        .background(Color("chatBackground"))
+        .background(XHColor.chatBackground)
 }

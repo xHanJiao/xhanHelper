@@ -270,7 +270,7 @@ onMounted(() => {
         </template>
 
         <template #filters>
-          <div class="filter-label">按标签筛选<span class="filter-hint">可多选，取交集</span></div>
+          <div class="filter-label">按标签筛选</div>
           <div class="filter-wrap">
             <button
               v-for="t in tags"
@@ -345,9 +345,8 @@ onMounted(() => {
 .empty p { font-size: 12.5px; line-height: 1.6; margin: 0 0 14px; }
 .btn {
   display: inline-block; border: 0; border-radius: 999px; background: var(--color-primary);
-  color: #fff; padding: 7px 16px; font-size: 12.5px; text-decoration: none; cursor: pointer;
+  color: var(--color-on-accent); padding: 7px 16px; font-size: 12.5px; text-decoration: none; cursor: pointer;
 }
-[data-theme="dark"] .btn { color: #10221B; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 10px; }
 .card {
   position: relative;
@@ -377,11 +376,10 @@ onMounted(() => {
   place-items: center;
   font-size: 12px;
   line-height: 1;
-  color: #fff;
+  color: var(--color-on-solid);
   background: var(--color-surface);
 }
-.check.on { background: var(--color-primary); border-color: var(--color-primary); }
-[data-theme="dark"] .check.on { color: #10221B; }
+.check.on { background: var(--color-primary); border-color: var(--color-primary); color: var(--color-on-accent); }
 .card.selecting .title { padding-right: 24px; }
 .title { font-size: 15px; font-weight: 600; }
 .summary {

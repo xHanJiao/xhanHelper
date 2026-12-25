@@ -22,7 +22,7 @@ struct SidebarNavRow: View {
                     if isCurrent {
                         Image(systemName: "checkmark")
                             .font(.system(size: 10, weight: .bold))
-                            .foregroundColor(Color("appAccent"))
+                            .foregroundColor(XHColor.appAccent)
                     }
                     Spacer(minLength: 0)
                 }
@@ -39,7 +39,7 @@ struct SidebarNavRow: View {
         .padding(.vertical, 6)
         .background(
             isCurrent
-                ? Color("appAccent").opacity(0.10)
+                ? XHColor.appAccent.opacity(0.10)
                 : (isHovered ? Color.primary.opacity(0.06) : .clear),
             in: RoundedRectangle(cornerRadius: 6)
         )

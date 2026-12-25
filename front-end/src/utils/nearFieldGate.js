@@ -15,8 +15,8 @@ const NOISE_CAP = 0.04
 export const NEAR_FIELD_LEVELS = [
   { value: 'off', label: '关闭', threshold: null },
   { value: 'loose', label: '宽松', threshold: 0.02 },
-  { value: 'standard', label: '标准', threshold: 0.05 },
-  { value: 'near', label: '近场', threshold: 0.1 }
+  { value: 'standard', label: '标准·忽略远处', threshold: 0.05 },
+  { value: 'near', label: '近场·只听近处', threshold: 0.1 }
 ]
 
 /** 阈值；null = 闸门关闭（与加闸之前的行为完全一致）。 */

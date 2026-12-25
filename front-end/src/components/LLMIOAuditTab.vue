@@ -189,8 +189,8 @@ onMounted(fetchList)
 .io-pre {
   max-height: 320px;
   overflow: auto;
-  background: var(--color-bg-code, #0f1419);
-  color: var(--color-text-secondary, #d0d7de);
+  background: var(--color-bg-code);
+  color: var(--color-text-secondary);
   padding: 10px;
   border-radius: 6px;
   font-size: 12px;

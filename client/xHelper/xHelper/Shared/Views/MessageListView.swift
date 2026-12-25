@@ -176,7 +176,7 @@ struct MessageListView: View {
                         Button("继续发送") { onResumePending() }
                             .buttonStyle(.plain)
                             .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundColor(Color("appAccent"))
+                            .foregroundColor(XHColor.appAccent)
                     }
                     Rectangle()
                         .fill(Color.secondary.opacity(0.18))
@@ -203,7 +203,7 @@ struct MessageListView: View {
                 if !item.text.isEmpty {
                     Text(item.text)
                         .font(.system(size: fontSizeManager.scaledSize))
-                        .foregroundColor(Color("assistantText").opacity(0.66))
+                        .foregroundColor(XHColor.assistantText.opacity(0.66))
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if !item.attachments.isEmpty {
@@ -223,7 +223,7 @@ struct MessageListView: View {
             .padding(.vertical, 9)
             .background(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(Color("assistantText").opacity(0.22),
+                    .strokeBorder(XHColor.assistantText.opacity(0.22),
                                   style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
             )
             .frame(maxWidth: 560, alignment: .trailing)

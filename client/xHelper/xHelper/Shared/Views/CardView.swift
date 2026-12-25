@@ -66,7 +66,7 @@ struct CardView: View {
     private var cardStroke: Color {
         #if os(macOS)
         if colorScheme == .dark { return style.accentColor.opacity(0.15) }
-        return Color("assistantText").opacity(0.08)
+        return XHColor.assistantText.opacity(0.08)
         #else
         return style.accentColor.opacity(0.15)
         #endif
@@ -208,10 +208,10 @@ private struct CardMoreMenu: View {
             Image(systemName: "ellipsis")
                 .font(.system(size: 12, weight: .semibold))
                 // 0.55：非文本控件要 3:1，0.4 落在 2.4:1（数值放在这里，别再凭观感往下调）
-                .foregroundColor(Color("assistantText").opacity(isHovered ? 0.75 : 0.55))
+                .foregroundColor(XHColor.assistantText.opacity(isHovered ? 0.75 : 0.55))
                 .frame(width: 22, height: 18)
                 .background(
-                    Color("assistantText").opacity(isHovered ? 0.08 : 0),
+                    XHColor.assistantText.opacity(isHovered ? 0.08 : 0),
                     in: RoundedRectangle(cornerRadius: 5)
                 )
                 .contentShape(Rectangle())
@@ -237,7 +237,7 @@ struct CardSelectionBadge: View {
     var body: some View {
         Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
             .font(.system(size: 18))
-            .foregroundColor(isSelected ? Color("appAccent") : .secondary)
+            .foregroundColor(isSelected ? XHColor.appAccent : .secondary)
             .padding(10)
             // 整张卡已经是切换命中区；圈只是指示器，别让它截走角落的点击
             .allowsHitTesting(false)

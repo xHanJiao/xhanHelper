@@ -74,7 +74,7 @@ struct RightSidebarTabStrip: View {
         } label: {
             Image(systemName: "house")
                 .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(active ? Color("appAccent") : .secondary)
+                .foregroundStyle(active ? XHColor.appAccent : .secondary)
                 .frame(width: 26, height: 26)
                 .background(chipBackground(active: active), in: Capsule())
                 .overlay(Capsule().stroke(chipStroke(active: active), lineWidth: 0.5))
@@ -266,6 +266,6 @@ private struct TabChipView: View {
     private var symbolIcon: some View {
         Image(systemName: tab.icon)
             .font(.system(size: 10.5, weight: .medium))
-            .foregroundStyle(active ? Color("appAccent") : Color.secondary)
+            .foregroundStyle(active ? XHColor.appAccent : Color.secondary)
     }
 }

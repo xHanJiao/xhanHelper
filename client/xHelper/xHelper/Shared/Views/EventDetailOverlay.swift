@@ -73,10 +73,10 @@ struct EventDetailOverlay: View {
                 if !memory.topic.isEmpty {
                     Text(memory.topic)
                         .font(.system(size: FontSizeManager.shared.scaledSize * 0.76))
-                        .foregroundColor(Color("appAccent"))
+                        .foregroundColor(XHColor.appAccent)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 2)
-                        .background(Color("appAccent").opacity(0.10))
+                        .background(XHColor.appAccent.opacity(0.10))
                         .clipShape(Capsule())
                 }
                 Spacer()

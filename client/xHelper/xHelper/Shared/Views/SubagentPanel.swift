@@ -263,7 +263,7 @@ private extension Theme {
                 configuration.label
                     .markdownMargin(top: 0, bottom: 6)
                     .markdownTextStyle {
-                        ForegroundColor(Color("appAccent"))
+                        ForegroundColor(XHColor.appAccent)
                         FontWeight(.semibold)
                         FontSize(fontSize * 0.8)
                     }
@@ -299,7 +299,7 @@ private struct SubagentInlineStackPreview: View {
 
     var body: some View {
         ZStack {
-            Color("chatBackground").ignoresSafeArea()
+            XHColor.chatBackground.ignoresSafeArea()
             VStack(spacing: 0) {
                 Spacer()
                 PlanNoteView(goal: "回归测试计划", steps: steps, expanded: true,
@@ -323,7 +323,7 @@ private struct SubagentInlineStackPreview: View {
         HStack {
             Text("输入消息…").font(.system(size: 15)).foregroundColor(.secondary)
             Spacer()
-            Image(systemName: "paperplane.fill").foregroundColor(Color("appAccent"))
+            Image(systemName: "paperplane.fill").foregroundColor(XHColor.appAccent)
         }
         .padding(.horizontal, 14).padding(.vertical, 16)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))

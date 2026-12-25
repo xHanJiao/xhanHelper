@@ -105,10 +105,10 @@ struct VoiceWaveLine: View {
         path.closeSubpath()
 
         let base = stalled ? Color.red
-            : (phase == .speaking ? Color("accentSecondary") : Color("appAccent"))
+            : (phase == .speaking ? XHColor.accentSecondary : XHColor.appAccent)
         var layer = ctx
         if phase == .speaking, !stalled {
-            layer.addFilter(.shadow(color: Color("accentSecondary").opacity(0.4), radius: 5))
+            layer.addFilter(.shadow(color: XHColor.accentSecondary.opacity(0.4), radius: 5))
         }
         layer.fill(path, with: .color(phase == .thinking && !stalled ? base.opacity(0.55) : base))
     }
@@ -230,24 +230,24 @@ struct VoiceWaveLine: View {
 #Preview("听 · 静") {
     VoiceWaveLine(phase: .listening, level: { 0 })
         .padding()
-        .background(Color("chatBackground"))
+        .background(XHColor.chatBackground)
 }
 
 #Preview("听 · 说话") {
     VoiceWaveLine(phase: .listening, level: { 0.18 })
         .padding()
-        .background(Color("chatBackground"))
+        .background(XHColor.chatBackground)
 }
 
 #Preview("想") {
     VoiceWaveLine(phase: .thinking, level: { 0 })
         .padding()
-        .background(Color("chatBackground"))
+        .background(XHColor.chatBackground)
 }
 
 #Preview("说") {
     VoiceWaveLine(phase: .speaking, level: { 0 })
         .padding()
-        .background(Color("chatBackground"))
+        .background(XHColor.chatBackground)
 }
 #endif

@@ -14,23 +14,23 @@ struct GlassBackground: View {
     private var warmGradient: some View {
         ZStack {
             LinearGradient(
-                colors: [Color("chatBackground"), Color("chatBackgroundDeep")],
+                colors: [XHColor.chatBackground, XHColor.chatBackgroundDeep],
                 startPoint: .top,
                 endPoint: .bottom
             )
 
             Circle()
-                .fill(Color("appAccent").opacity(0.28))
+                .fill(XHColor.appAccent.opacity(0.28))
                 .frame(width: 320, height: 320)
                 .blur(radius: 70)
                 .offset(x: -110, y: -220)
             Circle()
-                .fill(Color("accentSecondary").opacity(0.30))
+                .fill(XHColor.accentSecondary.opacity(0.30))
                 .frame(width: 300, height: 300)
                 .blur(radius: 70)
                 .offset(x: 130, y: 40)
             Circle()
-                .fill(Color("appAccent").opacity(0.18))
+                .fill(XHColor.appAccent.opacity(0.18))
                 .frame(width: 260, height: 260)
                 .blur(radius: 70)
                 .offset(x: 40, y: 360)

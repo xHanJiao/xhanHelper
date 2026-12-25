@@ -57,7 +57,7 @@ function toggleMode() {
 <template>
   <div style="height: 100dvh; display: flex; align-items: center; justify-content: center; background: transparent;">
     <NCard title="xhanHelper" style="width: 400px; text-align: center;">
-      <div v-if="auth.sessionExpired" style="margin-bottom: 12px; padding: 8px 10px; border-radius: 8px; background: rgba(240, 160, 80, 0.12); color: #b8742b; font-size: 13px;">
+      <div v-if="auth.sessionExpired" style="margin-bottom: 12px; padding: 8px 10px; border-radius: 8px; background: var(--color-warning-soft); color: var(--color-warning); font-size: 13px;">
         登录已失效，请重新登录
       </div>
       <NForm>

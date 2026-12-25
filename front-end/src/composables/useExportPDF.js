@@ -1,4 +1,5 @@
 import MarkdownIt from 'markdown-it'
+import { PRINT } from '../styles/tokens.js'
 
 const md = new MarkdownIt({
   html: false,
@@ -28,11 +29,11 @@ function buildPrintHTML(title, bodyHTML) {
     font-family: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "SimSun", Georgia, "Times New Roman", serif;
     font-size: 12pt;
     line-height: 1.8;
-    color: #1a1a1a;
+    color: ${PRINT.bodyText};
     max-width: 720px;
     margin: 0 auto;
     padding: 48px 40px;
-    background: #fff;
+    background: ${PRINT.background};
   }
 
   /* ── Title ── */
@@ -41,23 +42,23 @@ function buildPrintHTML(title, bodyHTML) {
     font-weight: 700;
     letter-spacing: 0.02em;
     margin-bottom: 8px;
-    color: #111;
+    color: ${PRINT.heading};
     line-height: 1.35;
   }
 
   .print-meta {
     font-size: 9pt;
-    color: #888;
+    color: ${PRINT.meta};
     margin-bottom: 32px;
     padding-bottom: 16px;
-    border-bottom: 1px solid #e0e0e0;
+    border-bottom: 1px solid ${PRINT.metaBorder};
   }
 
   /* ── Headings ── */
-  h1 { font-size: 1.5em; margin: 1.2em 0 0.5em; font-weight: 700; color: #111; }
-  h2 { font-size: 1.25em; margin: 1em 0 0.4em; font-weight: 700; color: #222; }
-  h3 { font-size: 1.1em; margin: 0.8em 0 0.35em; font-weight: 600; color: #333; }
-  h4, h5, h6 { font-size: 1em; margin: 0.7em 0 0.3em; font-weight: 600; color: #444; }
+  h1 { font-size: 1.5em; margin: 1.2em 0 0.5em; font-weight: 700; color: ${PRINT.heading}; }
+  h2 { font-size: 1.25em; margin: 1em 0 0.4em; font-weight: 700; color: ${PRINT.h2}; }
+  h3 { font-size: 1.1em; margin: 0.8em 0 0.35em; font-weight: 600; color: ${PRINT.h3}; }
+  h4, h5, h6 { font-size: 1em; margin: 0.7em 0 0.3em; font-weight: 600; color: ${PRINT.h4}; }
 
   /* ── Paragraph ── */
   p { margin: 0.45em 0; }
@@ -70,16 +71,16 @@ function buildPrintHTML(title, bodyHTML) {
   code {
     font-family: "SF Mono", "Cascadia Code", "Menlo", "Monaco", "Courier New", monospace;
     font-size: 0.88em;
-    background: #f5f5f5;
+    background: ${PRINT.codeBg};
     padding: 1px 5px;
     border-radius: 3px;
-    border: 1px solid #e8e8e8;
+    border: 1px solid ${PRINT.codeBorder};
   }
 
   /* ── Code Blocks ── */
   pre {
-    background: #f8f8f8;
-    border: 1px solid #e2e2e2;
+    background: ${PRINT.preBg};
+    border: 1px solid ${PRINT.preBorder};
     border-radius: 6px;
     padding: 14px 16px;
     margin: 0.6em 0;
@@ -98,8 +99,8 @@ function buildPrintHTML(title, bodyHTML) {
   blockquote {
     margin: 0.6em 0;
     padding: 6px 0 6px 14px;
-    border-left: 3px solid #6366f1;
-    color: #555;
+    border-left: 3px solid ${PRINT.quoteAccent};
+    color: ${PRINT.quoteText};
     font-style: italic;
   }
 
@@ -111,24 +112,24 @@ function buildPrintHTML(title, bodyHTML) {
     font-size: 10pt;
   }
   th, td {
-    border: 1px solid #d0d0d0;
+    border: 1px solid ${PRINT.tableBorder};
     padding: 6px 10px;
     text-align: left;
   }
   th {
-    background: #f2f2f2;
+    background: ${PRINT.thBg};
     font-weight: 600;
   }
 
   /* ── Horizontal Rule ── */
   hr {
     border: none;
-    border-top: 1px solid #e0e0e0;
+    border-top: 1px solid ${PRINT.metaBorder};
     margin: 1.2em 0;
   }
 
   /* ── Links ── */
-  a { color: #4f46e5; text-decoration: underline; }
+  a { color: ${PRINT.link}; text-decoration: underline; }
 
   /* ── Images ── */
   img { max-width: 100%; height: auto; }
@@ -151,7 +152,7 @@ function buildPrintHTML(title, bodyHTML) {
       page-break-after: avoid;
     }
     .print-meta {
-      border-bottom-color: #ccc;
+      border-bottom-color: ${PRINT.metaBorderPrint};
     }
   }
 </style>

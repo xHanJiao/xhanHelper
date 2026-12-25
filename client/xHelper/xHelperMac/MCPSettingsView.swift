@@ -143,7 +143,7 @@ struct MCPSettingsView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .navigationTitle("MCP 服务")
-        .tint(Color("appAccent"))
+        .tint(XHColor.appAccent)
         .alert(
             "移除 MCP 服务 `\(pendingRemoval?.name ?? "")`？",
             isPresented: Binding(
@@ -237,7 +237,7 @@ struct MCPSettingsView: View {
                     Label("添加 MCP", systemImage: "plus")
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(Color("appAccent"))
+                .tint(XHColor.appAccent)
                 .disabled(readOnly)
 
                 Button("粘贴 JSON 配置") { onImportJSON() }
@@ -423,7 +423,7 @@ struct MCPSettingsView: View {
             tint = .orange
         case .info:
             icon = "arrow.counterclockwise.circle.fill"
-            tint = Color("appAccent")
+            tint = XHColor.appAccent
         }
         return HStack(alignment: .top, spacing: 10) {
             Image(systemName: icon)
@@ -512,7 +512,7 @@ private struct MCPExpandedDetails: View {
                             HStack(spacing: 5) {
                                 Image(systemName: allowed ? "checkmark.circle.fill" : "minus.circle")
                                     .font(.system(size: 10))
-                                    .foregroundStyle(allowed ? Color("appAccent") : Color.secondary)
+                                    .foregroundStyle(allowed ? XHColor.appAccent : Color.secondary)
                                 Text(tool.name)
                                     .font(.system(size: 11, design: .monospaced))
                                     .foregroundStyle(allowed ? Color.primary : Color.secondary)
@@ -772,7 +772,7 @@ struct MCPServerFormView: View {
             footer
         }
         .navigationTitle(mode.title)
-        .tint(Color("appAccent"))
+        .tint(XHColor.appAccent)
         .onChange(of: toolNamesKey) { _, _ in
             // 新增服务首次检测成功后才拿到工具列表：默认全选
             let all = Set(tools.map(\.name))
@@ -1068,7 +1068,7 @@ struct MCPServerFormView: View {
                 }
             }
             .buttonStyle(.borderedProminent)
-            .tint(Color("appAccent"))
+            .tint(XHColor.appAccent)
             .disabled(busy)
             .keyboardShortcut(.defaultAction)
         }
@@ -1221,7 +1221,7 @@ struct MCPImportView: View {
             footer
         }
         .navigationTitle("粘贴 JSON 配置")
-        .tint(Color("appAccent"))
+        .tint(XHColor.appAccent)
     }
 
     private var importableCount: Int {
@@ -1316,7 +1316,7 @@ struct MCPImportView: View {
         case .importable:
             Text("可导入")
                 .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(Color("appAccent"))
+                .foregroundStyle(XHColor.appAccent)
         case .exists:
             Text("已存在")
                 .font(.system(size: 10.5))
@@ -1352,7 +1352,7 @@ struct MCPImportView: View {
                 onImport(selected)
             }
             .buttonStyle(.borderedProminent)
-            .tint(Color("appAccent"))
+            .tint(XHColor.appAccent)
             .disabled(selected.isEmpty)
             .keyboardShortcut(.defaultAction)
         }

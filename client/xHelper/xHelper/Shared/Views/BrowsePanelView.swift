@@ -892,7 +892,7 @@ struct PanelTabView: View {
                 }
             }
             .buttonStyle(.borderedProminent)
-            .tint(Color("appAccent"))
+            .tint(XHColor.appAccent)
             .controlSize(.small)
             .disabled(documentVM.selectedDocumentIDs.isEmpty)
             .help("下载所选文档为 .md")
@@ -1007,7 +1007,7 @@ struct PanelTabView: View {
         Button(action: action) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 12))
-                .foregroundColor(active ? Color("appAccent") : .secondary)
+                .foregroundColor(active ? XHColor.appAccent : .secondary)
         }
         .buttonStyle(.plain)
         .help(help)
@@ -1377,7 +1377,7 @@ private struct TransientSearchPanel: View {
                             .font(.system(size: 11))
                     }
                     .buttonStyle(.borderedProminent)
-                    .tint(Color("appAccent"))
+                    .tint(XHColor.appAccent)
                     .controlSize(.small)
                     .disabled(trimmed.isEmpty)
                     .accessibilityIdentifier("panel.search.submit")
@@ -1409,8 +1409,8 @@ private struct TransientSearchPanel: View {
                         .font(.system(size: 9, weight: .medium))
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1)
-                        .background(Capsule().fill(on ? Color("appAccent").opacity(0.20) : Color.secondary.opacity(0.10)))
-                        .foregroundColor(on ? Color("appAccent") : Color.secondary)
+                        .background(Capsule().fill(on ? XHColor.appAccent.opacity(0.20) : Color.secondary.opacity(0.10)))
+                        .foregroundColor(on ? XHColor.appAccent : Color.secondary)
                 }
                 .buttonStyle(.plain)
                 .help("检索字段：\(field.label)（可多选，至少保留一个）")

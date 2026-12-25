@@ -1,41 +1,5 @@
+/* Color / shadow / backdrop tokens live in styles/tokens.css (generated from design-tokens/tokens.json). */
 :root {
-  /* macOS 设计 token（对齐 client/xHelper/xHelperMac/Assets.xcassets） */
-  --app-accent: #2F7D63;
-  --accent-secondary: #41C9E2;
-
-  --color-primary: #2F7D63;
-  --color-primary-hover: #245F4B;
-  --color-primary-soft: rgba(47, 125, 99, 0.10);
-
-  --color-success: #2F7D63;
-  --color-success-hover: #245F4B;
-  --color-success-soft: rgba(47, 125, 99, 0.10);
-
-  --color-danger: #C0504D;
-  --color-danger-hover: #A33F3C;
-  --color-danger-soft: rgba(192, 80, 77, 0.10);
-
-  --color-warning: #B7791F;
-  --color-warning-hover: #975F14;
-  --color-warning-soft: rgba(183, 121, 31, 0.10);
-
-  --color-bg: #F7EEDD;
-  --color-bg-page: #F7EEDD;
-  --color-surface: rgba(255, 255, 255, 0.50);
-  --color-surface-strong: #FBF6EC;
-  --color-surface-hover: rgba(47, 125, 99, 0.08);
-  --color-input: #F2F7F3;
-  --color-tool: #E8E4EF;
-
-  --color-text: #3B2E1F;
-  --color-text-secondary: rgba(59, 46, 31, 0.64);
-  --color-text-muted: rgba(59, 46, 31, 0.42);
-  --color-user-text: #2A7F58;
-  --color-user-bubble: rgba(42, 127, 88, 0.10);
-
-  --color-border: rgba(59, 46, 31, 0.12);
-  --color-border-strong: rgba(59, 46, 31, 0.18);
-
   --radius-sm: 8px;
   --radius-md: 12px;
   --radius-lg: 14px;
@@ -54,80 +18,12 @@
   /* 聊天气泡正文；设置页「字号」改它 */
   --chat-font-size: 15px;
 
-  --shadow-sm: 0 1px 3px rgba(59, 46, 31, 0.05);
-  --shadow-md: 0 6px 18px rgba(59, 46, 31, 0.07);
-  --shadow-lg: 0 18px 50px rgba(59, 46, 31, 0.10);
-  --shadow-card: 0 18px 50px rgba(59, 46, 31, 0.10);
-
   --transition-fast: 0.18s cubic-bezier(0.4, 0, 0.2, 1);
   --transition-normal: 0.25s cubic-bezier(0.4, 0, 0.2, 1);
 
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --bottom-tabs-height: 56px;
-
-  /* 页面固定底：body 与吸顶页头共用同一套，页头才能跟四周严丝合缝 */
-  --app-bg-image:
-    radial-gradient(900px 620px at 8% 4%, rgba(146, 200, 180, 0.30), transparent 62%),
-    radial-gradient(820px 620px at 92% 10%, rgba(255, 213, 166, 0.34), transparent 62%),
-    radial-gradient(900px 720px at 50% 112%, rgba(47, 125, 99, 0.18), transparent 60%),
-    linear-gradient(158deg, var(--color-bg) 0%, var(--color-bg-page) 100%);
-  --app-veil: rgba(255, 255, 255, 0.18);
-  /* 主屏 PWA 的状态栏带色：取页面顶部中央（上端 4px）的实测像素值 —— iOS 拿它涂状态栏，
-     和页面顶部同色才看不出"一条带"。改背景渐变（色斑/透明度）必须重新采一次。 */
-  --pwa-top-color: #E7E6D4;
-  /* 页面最底部（底栏脚下）的实测复合色。iOS 橡皮筋回弹露出的画布只会用实底，
-     渐变图片铺不进去；底栏和这层用同一个值，回弹时才不会有"白缝"。改页面底部渐变必须重采。 */
-  --bottom-chrome: #F9F5EC;
-}
-
-[data-theme="dark"] {
-  --app-accent: #92C8B4;
-  --accent-secondary: #41C9E2;
-
-  --color-primary: #92C8B4;
-  --color-primary-hover: #B4E0CF;
-  --color-primary-soft: rgba(146, 200, 180, 0.14);
-
-  --color-success: #92C8B4;
-  --color-success-hover: #B4E0CF;
-  --color-success-soft: rgba(146, 200, 180, 0.14);
-
-  --color-danger: #E07A76;
-  --color-danger-hover: #F09A96;
-  --color-danger-soft: rgba(224, 122, 118, 0.12);
-
-  --color-warning: #E0B25C;
-  --color-warning-hover: #F0C979;
-  --color-warning-soft: rgba(224, 178, 92, 0.12);
-
-  --color-bg: #1C1C1E;
-  --color-bg-page: #141416;
-  --color-surface: rgba(255, 255, 255, 0.06);
-  --color-surface-strong: #242426;
-  --color-surface-hover: rgba(255, 255, 255, 0.08);
-  --color-input: #2C2E2D;
-  --color-tool: #2E2B36;
-
-  --color-text: #FFFFFF;
-  --color-text-secondary: rgba(255, 255, 255, 0.66);
-  --color-text-muted: rgba(255, 255, 255, 0.40);
-  --color-user-text: #90D4A8;
-  --color-user-bubble: rgba(144, 212, 168, 0.12);
-
-  --color-border: rgba(255, 255, 255, 0.12);
-  --color-border-strong: rgba(255, 255, 255, 0.18);
-
-  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.24);
-  --shadow-md: 0 6px 18px rgba(0, 0, 0, 0.28);
-  --shadow-lg: 0 18px 50px rgba(0, 0, 0, 0.34);
-  --shadow-card: 0 18px 50px rgba(0, 0, 0, 0.34);
-
-  --app-veil: rgba(0, 0, 0, 0.18);
-  /* 深色下页面顶部中央的实测像素值（同 :root 的说明） */
-  --pwa-top-color: #494C43;
-  /* 深色下页面最底部的实测复合色（同 :root 的说明） */
-  --bottom-chrome: #1E1F21;
 }
 
 /* 全局过渡 */
@@ -200,7 +96,8 @@ body::before {
   content: "";
   position: fixed;
   inset: 0;
-  background: var(--app-veil);
+  background: linear-gradient(var(--app-frost), var(--app-frost)),
+              linear-gradient(var(--app-veil), var(--app-veil));
   pointer-events: none;
   z-index: 0;
 }
@@ -353,7 +250,7 @@ img {
   height: 32px;
   border-radius: 999px;
   border: 0.5px solid var(--color-border);
-  background: rgba(255, 255, 255, 0.24);
+  background: var(--color-overlay-soft);
   color: var(--color-text-secondary);
   display: grid;
   place-items: center;
@@ -362,7 +259,6 @@ img {
   flex: 0 0 auto;
   transition: background var(--transition-fast), color var(--transition-fast);
 }
-[data-theme="dark"] .icon-btn { background: rgba(255, 255, 255, 0.04); }
 .icon-btn:hover { background: var(--color-primary-soft); color: var(--color-primary); }
 .icon-btn svg { width: 16px; height: 16px; }
 .icon-btn.danger { color: var(--color-danger); }
@@ -393,7 +289,6 @@ img {
   color: var(--color-text-secondary);
   padding: 0 2px 9px;
 }
-.filter-hint { color: var(--color-text-muted); font-size: 10.5px; margin-left: 4px; }
 .filter-wrap {
   display: flex;
   flex-wrap: wrap;
@@ -407,7 +302,7 @@ img {
   padding: 0 14px;
   border-radius: 999px;
   border: 0.5px solid var(--color-border);
-  background: rgba(255, 255, 255, 0.24);
+  background: var(--color-overlay-soft);
   color: var(--color-text-secondary);
   font-size: 12.5px;
   cursor: pointer;
@@ -415,7 +310,6 @@ img {
   align-items: center;
   gap: 6px;
 }
-[data-theme="dark"] .filter-chip { background: rgba(255, 255, 255, 0.04); }
 .filter-chip .n { font-size: 10px; color: var(--color-text-muted); }
 .filter-chip.on {
   background: var(--color-primary-soft);

@@ -622,7 +622,7 @@ function onMenu(key) {
 
 .icon-text {
   border: 0.5px solid var(--color-border);
-  background: rgba(255, 255, 255, 0.24);
+  background: var(--color-overlay-soft);
   color: var(--color-text-secondary);
   border-radius: 999px;
   height: 28px;
@@ -631,7 +631,6 @@ function onMenu(key) {
   font-size: 12.5px;
   cursor: pointer;
 }
-[data-theme="dark"] .icon-text { background: rgba(255, 255, 255, 0.04); }
 .icon-text:hover { background: var(--color-primary-soft); color: var(--color-primary); }
 .icon-text.more { font-size: 15px; line-height: 1; }
 .font-panel { display: flex; gap: 6px; }
@@ -644,8 +643,7 @@ function onMenu(key) {
   font-size: 12px;
   cursor: pointer;
 }
-.font-option.active { background: var(--color-primary); border-color: var(--color-primary); color: #fff; }
-[data-theme="dark"] .font-option.active { color: #10221B; }
+.font-option.active { background: var(--color-primary); border-color: var(--color-primary); color: var(--color-on-accent); }
 
 .mobile-bar {
   position: absolute;
@@ -690,10 +688,4 @@ function onMenu(key) {
     font-size: calc(16px * var(--doc-scale, 1));
   }
 }
-</style>
-
-<style>
-/* ::highlight 里 var() 解析不出来，颜色写死为 token 实值（primary-soft 的实色近似） */
-article.doc-body::highlight(doc-anno-flash) { background-color: #CFE8DA; }
-[data-theme="dark"] article.doc-body::highlight(doc-anno-flash) { background-color: #2E5749; }
 </style>

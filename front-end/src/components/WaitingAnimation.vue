@@ -14,149 +14,149 @@ const animal = ref(props.kind || animals[Math.floor(Math.random() * animals.leng
   <div :class="['waiting-animal', `animal-${animal}`]">
 
     <svg v-if="animal === 'cat'" width="84" height="60" viewBox="0 -1 14 10" xmlns="http://www.w3.org/2000/svg">
-      <rect x="2" y="3" width="5" height="1" fill="#d4a574"/>
-      <rect x="2" y="4" width="5" height="1" fill="#d4a574"/>
-      <rect x="2" y="5" width="5" height="1" fill="#d4a574"/>
+      <rect x="2" y="3" width="5" height="1" style="fill: var(--color-waiting-sand)"/>
+      <rect x="2" y="4" width="5" height="1" style="fill: var(--color-waiting-sand)"/>
+      <rect x="2" y="5" width="5" height="1" style="fill: var(--color-waiting-sand)"/>
       <g class="legs-cat-a">
-        <rect x="3" y="6" width="1" height="1" fill="#c4946a"/>
-        <rect x="4" y="6" width="1" height="1" fill="#c4946a"/>
+        <rect x="3" y="6" width="1" height="1" style="fill: var(--color-waiting-sand-dark)"/>
+        <rect x="4" y="6" width="1" height="1" style="fill: var(--color-waiting-sand-dark)"/>
       </g>
       <g class="legs-cat-b">
-        <rect x="6" y="6" width="1" height="1" fill="#c4946a"/>
-        <rect x="7" y="6" width="1" height="1" fill="#c4946a"/>
+        <rect x="6" y="6" width="1" height="1" style="fill: var(--color-waiting-sand-dark)"/>
+        <rect x="7" y="6" width="1" height="1" style="fill: var(--color-waiting-sand-dark)"/>
       </g>
-      <rect x="5" y="0" width="2" height="1" fill="#d4a574"/>
-      <rect x="4" y="1" width="4" height="1" fill="#d4a574"/>
-      <rect x="3" y="2" width="6" height="1" fill="#d4a574"/>
-      <rect x="4" y="3" width="5" height="1" fill="#d4a574"/>
-      <rect x="5" y="-1" width="1" height="1" fill="#d4875e"/>
-      <rect x="7" y="-1" width="1" height="1" fill="#d4875e"/>
-      <rect x="4" y="0"  width="1" height="1" fill="#d4875e"/>
-      <rect x="8" y="0"  width="1" height="1" fill="#d4875e"/>
-      <rect x="5" y="0"  width="1" height="1" fill="#e8b090"/>
-      <rect x="7" y="0"  width="1" height="1" fill="#e8b090"/>
+      <rect x="5" y="0" width="2" height="1" style="fill: var(--color-waiting-sand)"/>
+      <rect x="4" y="1" width="4" height="1" style="fill: var(--color-waiting-sand)"/>
+      <rect x="3" y="2" width="6" height="1" style="fill: var(--color-waiting-sand)"/>
+      <rect x="4" y="3" width="5" height="1" style="fill: var(--color-waiting-sand)"/>
+      <rect x="5" y="-1" width="1" height="1" style="fill: var(--color-waiting-mouth)"/>
+      <rect x="7" y="-1" width="1" height="1" style="fill: var(--color-waiting-mouth)"/>
+      <rect x="4" y="0"  width="1" height="1" style="fill: var(--color-waiting-mouth)"/>
+      <rect x="8" y="0"  width="1" height="1" style="fill: var(--color-waiting-mouth)"/>
+      <rect x="5" y="0"  width="1" height="1" style="fill: var(--color-waiting-sand-light)"/>
+      <rect x="7" y="0"  width="1" height="1" style="fill: var(--color-waiting-sand-light)"/>
       <g class="blink">
-        <rect x="5" y="2" width="1" height="1" fill="#333"/>
-        <rect x="7" y="2" width="1" height="1" fill="#333"/>
+        <rect x="5" y="2" width="1" height="1" style="fill: var(--color-waiting-eye)"/>
+        <rect x="7" y="2" width="1" height="1" style="fill: var(--color-waiting-eye)"/>
       </g>
-      <rect x="6" y="3" width="1" height="1" fill="#e8917e"/>
+      <rect x="6" y="3" width="1" height="1" style="fill: var(--color-waiting-nose)"/>
     </svg>
 
     <svg v-else-if="animal === 'crab'" width="72" height="54" viewBox="0 -2 12 9" xmlns="http://www.w3.org/2000/svg">
       <g class="legs-crab">
-        <rect x="1" y="6" width="1" height="1" fill="#d06040"/>
-        <rect x="1" y="7" width="1" height="1" fill="#d06040"/>
-        <rect x="3" y="6" width="1" height="1" fill="#d06040"/>
-        <rect x="3" y="7" width="1" height="1" fill="#d06040"/>
-        <rect x="5" y="6" width="1" height="1" fill="#d06040"/>
-        <rect x="5" y="7" width="1" height="1" fill="#d06040"/>
+        <rect x="1" y="6" width="1" height="1" style="fill: var(--color-waiting-crab-dark)"/>
+        <rect x="1" y="7" width="1" height="1" style="fill: var(--color-waiting-crab-dark)"/>
+        <rect x="3" y="6" width="1" height="1" style="fill: var(--color-waiting-crab-dark)"/>
+        <rect x="3" y="7" width="1" height="1" style="fill: var(--color-waiting-crab-dark)"/>
+        <rect x="5" y="6" width="1" height="1" style="fill: var(--color-waiting-crab-dark)"/>
+        <rect x="5" y="7" width="1" height="1" style="fill: var(--color-waiting-crab-dark)"/>
       </g>
-      <rect x="1" y="2" width="10" height="1" fill="#e88060"/>
-      <rect x="1" y="3" width="10" height="1" fill="#e88060"/>
-      <rect x="1" y="4" width="10" height="1" fill="#e88060"/>
-      <rect x="2" y="5" width="8"  height="1" fill="#e88060"/>
-      <rect x="5" y="3" width="2" height="1" fill="#f0a080"/>
-      <rect x="3" y="1" width="1" height="1" fill="#d06040"/>
-      <rect x="7" y="1" width="1" height="1" fill="#d06040"/>
-      <rect x="3" y="0" width="1" height="1" fill="#d06040"/>
-      <rect x="7" y="0" width="1" height="1" fill="#d06040"/>
+      <rect x="1" y="2" width="10" height="1" style="fill: var(--color-waiting-crab)"/>
+      <rect x="1" y="3" width="10" height="1" style="fill: var(--color-waiting-crab)"/>
+      <rect x="1" y="4" width="10" height="1" style="fill: var(--color-waiting-crab)"/>
+      <rect x="2" y="5" width="8"  height="1" style="fill: var(--color-waiting-crab)"/>
+      <rect x="5" y="3" width="2" height="1" style="fill: var(--color-waiting-crab-light)"/>
+      <rect x="3" y="1" width="1" height="1" style="fill: var(--color-waiting-crab-dark)"/>
+      <rect x="7" y="1" width="1" height="1" style="fill: var(--color-waiting-crab-dark)"/>
+      <rect x="3" y="0" width="1" height="1" style="fill: var(--color-waiting-crab-dark)"/>
+      <rect x="7" y="0" width="1" height="1" style="fill: var(--color-waiting-crab-dark)"/>
       <g class="blink">
-        <rect x="3" y="-1" width="1" height="1" fill="#222"/>
-        <rect x="7" y="-1" width="1" height="1" fill="#222"/>
+        <rect x="3" y="-1" width="1" height="1" style="fill: var(--color-waiting-eye-dark)"/>
+        <rect x="7" y="-1" width="1" height="1" style="fill: var(--color-waiting-eye-dark)"/>
       </g>
       <g class="legs-crab">
-        <rect x="6"  y="6" width="1" height="1" fill="#d06040"/>
-        <rect x="6"  y="7" width="1" height="1" fill="#d06040"/>
-        <rect x="8"  y="6" width="1" height="1" fill="#d06040"/>
-        <rect x="8"  y="7" width="1" height="1" fill="#d06040"/>
-        <rect x="10" y="6" width="1" height="1" fill="#d06040"/>
-        <rect x="10" y="7" width="1" height="1" fill="#d06040"/>
+        <rect x="6"  y="6" width="1" height="1" style="fill: var(--color-waiting-crab-dark)"/>
+        <rect x="6"  y="7" width="1" height="1" style="fill: var(--color-waiting-crab-dark)"/>
+        <rect x="8"  y="6" width="1" height="1" style="fill: var(--color-waiting-crab-dark)"/>
+        <rect x="8"  y="7" width="1" height="1" style="fill: var(--color-waiting-crab-dark)"/>
+        <rect x="10" y="6" width="1" height="1" style="fill: var(--color-waiting-crab-dark)"/>
+        <rect x="10" y="7" width="1" height="1" style="fill: var(--color-waiting-crab-dark)"/>
       </g>
       <g class="claw-l">
-        <rect x="0" y="1" width="1" height="1" fill="#e07050"/>
-        <rect x="0" y="2" width="2" height="1" fill="#e07050"/>
-        <rect x="0" y="3" width="3" height="1" fill="#e07050"/>
-        <rect x="0" y="4" width="1" height="1" fill="#e07050"/>
+        <rect x="0" y="1" width="1" height="1" style="fill: var(--color-waiting-crab-claw)"/>
+        <rect x="0" y="2" width="2" height="1" style="fill: var(--color-waiting-crab-claw)"/>
+        <rect x="0" y="3" width="3" height="1" style="fill: var(--color-waiting-crab-claw)"/>
+        <rect x="0" y="4" width="1" height="1" style="fill: var(--color-waiting-crab-claw)"/>
       </g>
       <g class="claw-r">
-        <rect x="11" y="1" width="1" height="1" fill="#e07050"/>
-        <rect x="10" y="2" width="2" height="1" fill="#e07050"/>
-        <rect x="9"  y="3" width="3" height="1" fill="#e07050"/>
-        <rect x="11" y="4" width="1" height="1" fill="#e07050"/>
+        <rect x="11" y="1" width="1" height="1" style="fill: var(--color-waiting-crab-claw)"/>
+        <rect x="10" y="2" width="2" height="1" style="fill: var(--color-waiting-crab-claw)"/>
+        <rect x="9"  y="3" width="3" height="1" style="fill: var(--color-waiting-crab-claw)"/>
+        <rect x="11" y="4" width="1" height="1" style="fill: var(--color-waiting-crab-claw)"/>
       </g>
     </svg>
 
     <svg v-else width="84" height="72" viewBox="0 5 14 9" xmlns="http://www.w3.org/2000/svg">
-      <rect x="0" y="8" width="14" height="1" fill="#5b9bd5"/>
-      <rect x="0" y="9" width="14" height="5" fill="#3a7dbf"/>
+      <rect x="0" y="8" width="14" height="1" style="fill: var(--color-waiting-sea-top)"/>
+      <rect x="0" y="9" width="14" height="5" style="fill: var(--color-waiting-sea-deep)"/>
       <g class="dolphin">
         <g class="body-b">
-          <rect x="6" y="6" width="1" height="1" fill="#5b8cb8"/>
-          <rect x="7" y="5" width="1" height="1" fill="#5b8cb8"/>
-          <rect x="10" y="7" width="1" height="1" fill="#80c0d8"/>
-          <rect x="11" y="7" width="1" height="1" fill="#80c0d8"/>
-          <rect x="11" y="8" width="2" height="1" fill="#80c0d8"/>
-          <rect x="13" y="8" width="1" height="1" fill="#90d0e8"/>
-          <rect x="11" y="7" width="1" height="1" fill="#222"/>
-          <rect x="7" y="7"  width="3" height="1" fill="#80c0d8"/>
-          <rect x="7" y="8"  width="4" height="1" fill="#80c0d8"/>
-          <rect x="8" y="9"  width="3" height="1" fill="#d8eef5"/>
-          <rect x="9" y="10" width="2" height="1" fill="#d8eef5"/>
-          <rect x="3" y="8"  width="4" height="1" fill="#5b8cb8"/>
-          <rect x="4" y="9"  width="3" height="1" fill="#5b8cb8"/>
+          <rect x="6" y="6" width="1" height="1" style="fill: var(--color-waiting-sea-mid)"/>
+          <rect x="7" y="5" width="1" height="1" style="fill: var(--color-waiting-sea-mid)"/>
+          <rect x="10" y="7" width="1" height="1" style="fill: var(--color-waiting-sea-foam)"/>
+          <rect x="11" y="7" width="1" height="1" style="fill: var(--color-waiting-sea-foam)"/>
+          <rect x="11" y="8" width="2" height="1" style="fill: var(--color-waiting-sea-foam)"/>
+          <rect x="13" y="8" width="1" height="1" style="fill: var(--color-waiting-sea-highlight)"/>
+          <rect x="11" y="7" width="1" height="1" style="fill: var(--color-waiting-eye-dark)"/>
+          <rect x="7" y="7"  width="3" height="1" style="fill: var(--color-waiting-sea-foam)"/>
+          <rect x="7" y="8"  width="4" height="1" style="fill: var(--color-waiting-sea-foam)"/>
+          <rect x="8" y="9"  width="3" height="1" style="fill: var(--color-waiting-sea-light)"/>
+          <rect x="9" y="10" width="2" height="1" style="fill: var(--color-waiting-sea-light)"/>
+          <rect x="3" y="8"  width="4" height="1" style="fill: var(--color-waiting-sea-mid)"/>
+          <rect x="4" y="9"  width="3" height="1" style="fill: var(--color-waiting-sea-mid)"/>
         </g>
         <g class="body-a">
-          <rect x="10" y="6" width="2" height="1" fill="#80c0d8"/>
-          <rect x="10" y="7" width="3" height="1" fill="#80c0d8"/>
-          <rect x="13" y="7" width="1" height="1" fill="#90d0e8"/>
-          <rect x="10" y="6" width="1" height="1" fill="#222"/>
-          <rect x="6" y="5" width="1" height="1" fill="#5b8cb8"/>
-          <rect x="7" y="4" width="1" height="1" fill="#5b8cb8"/>
-          <rect x="7" y="7"  width="3" height="1" fill="#80c0d8"/>
-          <rect x="7" y="8"  width="4" height="1" fill="#80c0d8"/>
-          <rect x="8" y="9"  width="3" height="1" fill="#d8eef5"/>
-          <rect x="9" y="10" width="2" height="1" fill="#d8eef5"/>
-          <rect x="3" y="7"  width="4" height="1" fill="#5b8cb8"/>
-          <rect x="4" y="8"  width="3" height="1" fill="#5b8cb8"/>
+          <rect x="10" y="6" width="2" height="1" style="fill: var(--color-waiting-sea-foam)"/>
+          <rect x="10" y="7" width="3" height="1" style="fill: var(--color-waiting-sea-foam)"/>
+          <rect x="13" y="7" width="1" height="1" style="fill: var(--color-waiting-sea-highlight)"/>
+          <rect x="10" y="6" width="1" height="1" style="fill: var(--color-waiting-eye-dark)"/>
+          <rect x="6" y="5" width="1" height="1" style="fill: var(--color-waiting-sea-mid)"/>
+          <rect x="7" y="4" width="1" height="1" style="fill: var(--color-waiting-sea-mid)"/>
+          <rect x="7" y="7"  width="3" height="1" style="fill: var(--color-waiting-sea-foam)"/>
+          <rect x="7" y="8"  width="4" height="1" style="fill: var(--color-waiting-sea-foam)"/>
+          <rect x="8" y="9"  width="3" height="1" style="fill: var(--color-waiting-sea-light)"/>
+          <rect x="9" y="10" width="2" height="1" style="fill: var(--color-waiting-sea-light)"/>
+          <rect x="3" y="7"  width="4" height="1" style="fill: var(--color-waiting-sea-mid)"/>
+          <rect x="4" y="8"  width="3" height="1" style="fill: var(--color-waiting-sea-mid)"/>
         </g>
         <g class="body-am">
-          <rect x="10" y="5" width="2" height="1" fill="#80c0d8"/>
-          <rect x="10" y="6" width="3" height="1" fill="#80c0d8"/>
-          <rect x="13" y="6" width="1" height="1" fill="#90d0e8"/>
-          <rect x="10" y="5" width="1" height="1" fill="#222"/>
-          <rect x="6" y="4" width="1" height="1" fill="#5b8cb8"/>
-          <rect x="7" y="3" width="1" height="1" fill="#5b8cb8"/>
-          <rect x="6" y="8"  width="1" height="1" fill="#80c0d8"/>
-          <rect x="7" y="7"  width="3" height="1" fill="#80c0d8"/>
-          <rect x="7" y="8"  width="4" height="1" fill="#80c0d8"/>
-          <rect x="8" y="9"  width="3" height="1" fill="#d8eef5"/>
-          <rect x="9" y="10" width="2" height="1" fill="#d8eef5"/>
-          <rect x="3" y="6"  width="4" height="1" fill="#5b8cb8"/>
-          <rect x="4" y="7"  width="3" height="1" fill="#5b8cb8"/>
+          <rect x="10" y="5" width="2" height="1" style="fill: var(--color-waiting-sea-foam)"/>
+          <rect x="10" y="6" width="3" height="1" style="fill: var(--color-waiting-sea-foam)"/>
+          <rect x="13" y="6" width="1" height="1" style="fill: var(--color-waiting-sea-highlight)"/>
+          <rect x="10" y="5" width="1" height="1" style="fill: var(--color-waiting-eye-dark)"/>
+          <rect x="6" y="4" width="1" height="1" style="fill: var(--color-waiting-sea-mid)"/>
+          <rect x="7" y="3" width="1" height="1" style="fill: var(--color-waiting-sea-mid)"/>
+          <rect x="6" y="8"  width="1" height="1" style="fill: var(--color-waiting-sea-foam)"/>
+          <rect x="7" y="7"  width="3" height="1" style="fill: var(--color-waiting-sea-foam)"/>
+          <rect x="7" y="8"  width="4" height="1" style="fill: var(--color-waiting-sea-foam)"/>
+          <rect x="8" y="9"  width="3" height="1" style="fill: var(--color-waiting-sea-light)"/>
+          <rect x="9" y="10" width="2" height="1" style="fill: var(--color-waiting-sea-light)"/>
+          <rect x="3" y="6"  width="4" height="1" style="fill: var(--color-waiting-sea-mid)"/>
+          <rect x="4" y="7"  width="3" height="1" style="fill: var(--color-waiting-sea-mid)"/>
         </g>
         <g class="tail-b">
-          <rect x="2" y="8" width="1" height="1" fill="#5b8cb8"/>
-          <rect x="1" y="9" width="3" height="1" fill="#5b8cb8"/>
+          <rect x="2" y="8" width="1" height="1" style="fill: var(--color-waiting-sea-mid)"/>
+          <rect x="1" y="9" width="3" height="1" style="fill: var(--color-waiting-sea-mid)"/>
         </g>
         <g class="tail-a">
-          <rect x="0" y="6" width="1" height="1" fill="#5b8cb8"/>
-          <rect x="0" y="7" width="2" height="1" fill="#5b8cb8"/>
-          <rect x="2" y="8" width="1" height="1" fill="#5b8cb8"/>
-          <rect x="2" y="9" width="1" height="1" fill="#5b8cb8"/>
+          <rect x="0" y="6" width="1" height="1" style="fill: var(--color-waiting-sea-mid)"/>
+          <rect x="0" y="7" width="2" height="1" style="fill: var(--color-waiting-sea-mid)"/>
+          <rect x="2" y="8" width="1" height="1" style="fill: var(--color-waiting-sea-mid)"/>
+          <rect x="2" y="9" width="1" height="1" style="fill: var(--color-waiting-sea-mid)"/>
         </g>
         <g class="tail-am">
-          <rect x="2" y="6" width="1" height="1" fill="#5b8cb8"/>
-          <rect x="2" y="7" width="1" height="1" fill="#5b8cb8"/>
-          <rect x="0" y="8" width="2" height="1" fill="#5b8cb8"/>
-          <rect x="0" y="9" width="1" height="1" fill="#5b8cb8"/>
+          <rect x="2" y="6" width="1" height="1" style="fill: var(--color-waiting-sea-mid)"/>
+          <rect x="2" y="7" width="1" height="1" style="fill: var(--color-waiting-sea-mid)"/>
+          <rect x="0" y="8" width="2" height="1" style="fill: var(--color-waiting-sea-mid)"/>
+          <rect x="0" y="9" width="1" height="1" style="fill: var(--color-waiting-sea-mid)"/>
         </g>
       </g>
-      <rect x="0" y="9" width="14" height="5" fill="#3a7dbf" opacity="0.85"/>
+      <rect x="0" y="9" width="14" height="5" style="fill: var(--color-waiting-sea-deep)" opacity="0.85"/>
       <g class="splash-d">
-        <rect x="10" y="8" width="1" height="1" fill="#a8ddf0"/>
-        <rect x="13" y="8" width="1" height="1" fill="#a8ddf0"/>
-        <rect x="11" y="7" width="1" height="1" fill="#a8ddf0"/>
-        <rect x="12" y="7" width="1" height="1" fill="#a8ddf0"/>
+        <rect x="10" y="8" width="1" height="1" style="fill: var(--color-waiting-sea-bright)"/>
+        <rect x="13" y="8" width="1" height="1" style="fill: var(--color-waiting-sea-bright)"/>
+        <rect x="11" y="7" width="1" height="1" style="fill: var(--color-waiting-sea-bright)"/>
+        <rect x="12" y="7" width="1" height="1" style="fill: var(--color-waiting-sea-bright)"/>
       </g>
     </svg>
 

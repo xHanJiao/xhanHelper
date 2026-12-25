@@ -289,13 +289,13 @@ private struct MediaRow: View {
             Spacer(minLength: 0)
             Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                 .font(.system(size: 15))
-                .foregroundColor(isSelected ? Color("appAccent") : .secondary.opacity(0.5))
+                .foregroundColor(isSelected ? XHColor.appAccent : .secondary.opacity(0.5))
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
         .background(
             RoundedRectangle(cornerRadius: 6)
-                .fill(isSelected ? Color("appAccent").opacity(0.08) : Color.clear)
+                .fill(isSelected ? XHColor.appAccent.opacity(0.08) : Color.clear)
         )
         .contentShape(Rectangle())
         .onTapGesture {
@@ -351,7 +351,7 @@ private struct MediaRow: View {
             HStack(spacing: 6) {
                 ProgressView(value: record?.progress ?? 0)
                     .progressViewStyle(.linear)
-                    .tint(Color("appAccent"))
+                    .tint(XHColor.appAccent)
                     .frame(width: 90)
                 Text("\(Int((record?.progress ?? 0) * 100))%")
                     .font(.system(size: 10))

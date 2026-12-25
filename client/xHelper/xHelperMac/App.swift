@@ -889,7 +889,7 @@ struct xhanHelperMacApp: App {
                         .frame(width: 56, height: 56)
                     Circle()
                         .trim(from: 0, to: holdProgress)
-                        .stroke(Color("appAccent"), style: StrokeStyle(lineWidth: 5, lineCap: .round))
+                        .stroke(XHColor.appAccent, style: StrokeStyle(lineWidth: 5, lineCap: .round))
                         .frame(width: 56, height: 56)
                         .rotationEffect(.degrees(-90))
                         .animation(.linear(duration: 0.05), value: holdProgress)
@@ -1514,7 +1514,7 @@ struct MacSettingsView: View {
         .onDisappear { stopVoicePreview() }
         // 让窗口底图（AppBackdrop）透出内容区；设置窗标题栏仍为系统原生（D9）。
         .scrollContentBackground(.hidden)
-        .tint(Color("appAccent"))
+        .tint(XHColor.appAccent)
         .fixedSize(horizontal: true, vertical: false)
         .padding(.horizontal, 16)
         .frame(minWidth: 380)
@@ -1598,7 +1598,7 @@ struct LoginMacView: View {
 
             Image(systemName: "bubble.left.and.bubble.right.fill")
                 .font(.system(size: 56))
-                .foregroundColor(Color("appAccent"))
+                .foregroundColor(XHColor.appAccent)
                 .padding(.bottom, 4)
 
             Text("xhanHelper")

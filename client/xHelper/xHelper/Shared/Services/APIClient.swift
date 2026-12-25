@@ -680,6 +680,11 @@ class APIClient {
         }
     }
 
+    /// Flash 确认条分析：POST /api/shell/explain（超时 5s；失败/超时由调用方隐藏 AI 区块）。
+    func shellExplain(_ request: ShellExplainRequest) async throws -> ShellExplainResult {
+        try await post("/api/shell/explain", body: request.jsonObject, timeout: 5)
+    }
+
     // MARK: Local Backup（本地模式）
 
     /// 立即触发一次本地数据备份。服务端同步执行（当前体积约 20s）。

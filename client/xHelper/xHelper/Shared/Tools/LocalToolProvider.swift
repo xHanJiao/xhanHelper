@@ -22,7 +22,20 @@ struct ExecuteContext: Sendable {
     let owner: String?
     /// 会话 id（client_tool_call payload 下发）：用户标签写入授权等按对话隔离用。
     let conversationId: String?
+    #if os(macOS)
+    /// 确认阶段生成的单次评估计划（实际类型 `ShellCallPlan`；`any Sendable` 让 MCPCore 等纯逻辑 target
+    /// 不依赖 shell 规划器，App target 里由 ShellToolProvider 校验转型）。
+    let shellPlan: (any Sendable)?
 
+    init(budgetBytes: Int?, deadlineSecs: TimeInterval?, owner: String?,
+         conversationId: String? = nil, shellPlan: (any Sendable)? = nil) {
+        self.budgetBytes = budgetBytes
+        self.deadlineSecs = deadlineSecs
+        self.owner = owner
+        self.conversationId = conversationId
+        self.shellPlan = shellPlan
+    }
+    #else
     init(budgetBytes: Int?, deadlineSecs: TimeInterval?, owner: String?,
          conversationId: String? = nil) {
         self.budgetBytes = budgetBytes
@@ -30,6 +43,7 @@ struct ExecuteContext: Sendable {
         self.owner = owner
         self.conversationId = conversationId
     }
+    #endif
 }
 
 // MARK: - ClientAction

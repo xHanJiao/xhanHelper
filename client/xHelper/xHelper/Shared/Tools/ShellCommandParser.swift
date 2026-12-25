@@ -111,47 +111,72 @@ nonisolated enum ShellCommandParser {
     /// peek 里 `git log` 的条数上限（超过即拒，避免完整历史灌进主上下文）。
     static let peekGitLogMaxCount = 20
 
+    // MARK: - 高危命令（每次确认，不可加入授权表）
+
+    /// 高危命令表（按 resolved basename，大小写不敏感）：解释器/运行时、包管理/构建、
+    /// 元执行器、网络、系统/磁盘/启动项、可执行子命令/逃逸工具。
+    /// 维护原则：能执行其它程序/解释脚本、修改系统/启动项/磁盘/权限、或能从远程下载并执行的工具一律入表。
+    /// 注意：这不是安全边界（复制改名可绕过）；只按 basename 分类，未知普通程序走「未授权拒绝」。
+    static let highRiskBasenames: Set<String> = [
+        // shell
+        "sh", "bash", "zsh", "dash", "ksh", "csh", "tcsh", "fish",
+        // 解释器/运行时
+        "python", "python3", "pypy", "pypy3", "node", "nodejs", "deno", "bun",
+        "perl", "ruby", "php", "lua", "luajit", "rscript", "jshell", "tclsh", "wish",
+        // 包管理/下载执行/构建
+        "npx", "npm", "pnpm", "yarn", "bunx", "uv", "uvx", "pip", "pip3", "pipx", "pipenv", "poetry",
+        "brew", "gem", "cargo", "rustup", "go", "make", "cmake", "ninja", "xcrun", "xcodebuild",
+        "swift", "swiftc", "gradle", "mvn",
+        // 元执行器
+        "env", "xargs", "watch", "timeout", "nohup", "script", "sudo", "su", "doas",
+        // 网络
+        "curl", "wget", "ssh", "scp", "sftp", "rsync", "nc", "ncat", "netcat", "socat",
+        "telnet", "ftp", "lftp", "aria2c",
+        // 系统/磁盘/启动项
+        "osascript", "open", "kill", "pkill", "killall", "launchctl", "defaults", "dd", "mkfs",
+        "diskutil", "mount", "umount", "csrutil", "nvram", "spctl", "tccutil", "softwareupdate",
+        "chflags", "shutdown", "reboot", "halt", "pmset", "security", "installer", "pkgutil",
+        "hdiutil", "dscl", "networksetup", "scutil", "sysadminctl", "tmutil", "fdesetup",
+        "bless", "kextload", "kmutil", "mdutil",
+        // 可执行子命令/逃逸工具
+        "docker", "podman", "kubectl", "gh", "sqlite3", "tar", "zip", "unzip", "vim", "nvim", "vi",
+        "less", "more", "man", "crontab", "at", "shortcuts", "lldb", "gdb",
+    ]
+
+    /// 按 resolved basename 判高危（大小写不敏感；`python*` / `mkfs.*` 前缀族）。
+    static func isHighRiskBasename(_ name: String) -> Bool {
+        let base = name.lowercased()
+        if highRiskBasenames.contains(base) { return true }
+        if base.hasPrefix("python") { return true }   // python2.7 / python3 / python3.12 …
+        if base.hasPrefix("mkfs.") { return true }
+        return false
+    }
+
     // MARK: - 入口
 
-    /// 解析 + 分级一条命令。`workdir` 用于解析相对路径参数（敏感文件拦截）与相对 argv[0]。
+    /// 解析 + 分级一条命令（兼容旧调用面；完整计划由 `ShellCommandPolicy.makePlan` 生成）。
+    /// `workdir` 用于解析相对路径参数（敏感文件拦截）与相对 argv[0]。
     /// `scope` 决定白名单：`.full` 完整 shell，`.peek` 只读探查（主对话）。
-    static func evaluate(command: String, workdir: String, scope: ShellScope = .full) -> ShellEvaluation {
-        let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            return ShellEvaluation(stages: [], risk: .deny("空命令"))
-        }
-        let stages: [ShellStage]
-        do {
-            stages = try split(trimmed)
-        } catch let failure as ShellParseFailure {
-            return ShellEvaluation(stages: [], risk: .deny(failure.message))
-        } catch {
-            return ShellEvaluation(stages: [], risk: .deny("命令解析失败"))
-        }
-
-        var risk: ShellRisk = .allow
-        var hasGitWrite = false
-        for stage in stages {
-            switch classify(stage.argv, workdir: workdir, scope: scope) {
-            case .deny(let reason):
-                return ShellEvaluation(stages: stages, risk: .deny(reason))
-            case .l4:
-                risk = .l4
-                if ((stage.argv.first ?? "") as NSString).lastPathComponent == "git" {
-                    hasGitWrite = true
-                }
-            case .allow:
-                break
-            }
-        }
-        // git 写命令只按 workdir 操作，不经过逐参数路径检查；全信任下灾难目录里的
-        // `git clean -fdx` 会绕过敏感文件硬拦（删掉未跟踪的 .env 等），直接拒。
-        // 只按「该 stage 自己是 git 写」判，避免 `git status && mkdir x` 被聚合 risk 误杀。
-        if hasGitWrite, ToolTrustFlags.isFullTrust,
-           let reason = catastrophicGitWorkdirReason(workdir) {
+    static func evaluate(
+        command: String,
+        workdir: String,
+        scope: ShellScope = .full,
+        fullTrust: Bool? = nil,
+        authorizationSnapshot: [CommandAuthorizationEntry] = []
+    ) -> ShellEvaluation {
+        let trust = fullTrust ?? ToolTrustFlags.isFullTrust
+        let plan = ShellCommandPolicy.makePlan(
+            command: command,
+            workdir: workdir,
+            fullTrust: trust,
+            authorizationSnapshot: authorizationSnapshot,
+            scope: scope
+        )
+        let stages = plan.rawStages
+        if let reason = plan.blockedReason {
             return ShellEvaluation(stages: stages, risk: .deny(reason))
         }
-        return ShellEvaluation(stages: stages, risk: risk)
+        return ShellEvaluation(stages: stages, risk: plan.riskLevel >= 4 ? .l4 : .allow)
     }
 
     /// 命令是否**完全落在 Agent 工作区内**（workdir + 所有实际存在的显式路径参数都在 workspace 内）。
@@ -302,58 +327,71 @@ nonisolated enum ShellCommandParser {
         return stages
     }
 
-    // MARK: - 分级
+    // MARK: - 路径解析
 
-    static func classify(_ argv: [String], workdir: String, scope: ShellScope = .full) -> ShellRisk {
-        guard let raw = argv.first, !raw.isEmpty else {
-            return .deny("空命令")
+    /// 解析 argv[0] 的可执行文件真实路径（不判分类）：
+    /// - 裸名：只从固定 `trustedPathDirs` 查找（不搜 PATH/cwd）。
+    /// - 绝对路径：stdpath + realpath，存在且可执行即返回；`inTrustedDir` 按调用路径所在目录判定
+    ///   （`/opt/homebrew/bin/rg` → Cellar 的 symlink 仍算 trusted；`/tmp/ls` 不算）。
+    /// - 含 `/` 的相对路径（如 `./tool`）：解析到固定 trusted 目录内才返回（不扩展 workdir 相对执行）。
+    static func resolveExecutableForPlan(
+        _ name: String,
+        workdir: String,
+        environment: ShellPlanEnvironment = .live
+    ) -> (path: String, inTrustedDir: Bool)? {
+        guard !name.isEmpty else { return nil }
+        if name.contains("/") {
+            if name.hasPrefix("/") {
+                let lexical = (name as NSString).standardizingPath
+                let resolved = environment.resolve(lexical)
+                guard environment.isExecutableFile(resolved) else { return nil }
+                return (resolved, isTrustedLexicalParent(lexical))
+            }
+            let lexical = ((workdir as NSString).appendingPathComponent(name) as NSString).standardizingPath
+            let resolved = environment.resolve(lexical)
+            guard environment.isExecutableFile(resolved), isTrustedLexicalParent(lexical) else {
+                return nil
+            }
+            return (resolved, true)
         }
-        guard let resolved = resolveExecutable(raw, workdir: workdir) else {
-            return scope == .peek
-                ? .deny(peekUnavailableReason(raw))
-                : .deny("命令未在白名单内或不可执行：\(raw)")
+        for dir in trustedPathDirs {
+            let candidate = (dir as NSString).appendingPathComponent(name)
+            guard environment.isExecutableFile(candidate) else { continue }
+            let resolved = environment.resolve(candidate)
+            guard environment.isExecutableFile(resolved) else { continue }
+            return (resolved, true)
         }
-        let base = (resolved as NSString).lastPathComponent
+        return nil
+    }
 
-        if scope == .peek {
-            return classifyPeek(base: base, argv: argv, workdir: workdir)
-        }
+    /// 调用路径所在目录是否在固定可信 PATH 目录内（字面目录判定；symlink 目标用于执行/授权匹配）。
+    static func isTrustedLexicalParent(_ path: String) -> Bool {
+        let parent = ((path as NSString).deletingLastPathComponent as NSString).standardizingPath
+        return trustedPathDirs.contains { ($0 as NSString).standardizingPath == parent }
+    }
 
-        // 版本查询：命令本身在白名单内，且参数仅 --version / -V → allow（不做 `* --version` 通配）
-        if argv.count == 2, argv[1] == "--version" || argv[1] == "-V", isWhitelistedName(base) {
-            return .allow
-        }
+    /// 给定路径的父目录是否位于固定可信 PATH 目录内（按字面路径，不跟随末尾文件 symlink）。
+    static func isInTrustedPathDir(_ path: String, environment: ShellPlanEnvironment = .live) -> Bool {
+        isTrustedLexicalParent(path)
+    }
 
-        if base == "git" {
-            return classifyGit(Array(argv.dropFirst()))
-        }
-        if allowCommands.contains(base) {
-            if let reason = allowFormBlockedReason(base: base, argv: argv) {
-                return .deny(reason)
-            }
-            if let reason = pathBlockedReason(argv: argv, workdir: workdir) {
-                return .deny(reason)
-            }
-            return .allow
-        }
-        if l4Commands.contains(base) {
-            if let reason = l4FormBlockedReason(base: base, argv: argv) {
-                return .deny(reason)
-            }
-            let forWrite = !l4ReadOnly.contains(base)
-            if let reason = pathBlockedReason(argv: argv, workdir: workdir, forWrite: forWrite) {
-                return .deny(reason)
-            }
-            return .l4
-        }
-        return .deny("命令未在白名单内：\(base)")
+    /// 兼容旧调用：按规划器同款规则解析（不做分类）。
+    static func resolveExecutable(_ name: String, workdir: String) -> String? {
+        resolveExecutableForPlan(name, workdir: workdir)?.path
     }
 
     // MARK: - peek 分级（只读探查，主对话可见）
 
     /// peek 只读探查分级：命中 peek 白名单（含小心的形式守卫）→ allow（免确认）；其余 → 拒绝，
     /// 并在错误信息里引导模型派 file_explore 子任务执行重命令。
-    static func classifyPeek(base: String, argv: [String], workdir: String) -> ShellRisk {
+    /// 调用方必须先校验 resolved 路径位于 `trustedPathDirs`（高危/授权/外部同名程序不可走 peek）。
+    static func classifyPeek(
+        base: String,
+        argv: [String],
+        workdir: String,
+        fullTrust: Bool = ToolTrustFlags.isFullTrust,
+        environment: ShellPlanEnvironment = .live
+    ) -> ShellRisk {
         if base == "git" {
             return classifyGitPeek(Array(argv.dropFirst()))
         }
@@ -366,7 +404,8 @@ nonisolated enum ShellCommandParser {
         if let reason = peekFormBlockedReason(base: base, argv: argv) {
             return .deny(reason)
         }
-        if let reason = pathBlockedReason(argv: argv, workdir: workdir) {
+        if let reason = pathBlockedReason(
+            argv: argv, workdir: workdir, forWrite: false, fullTrust: fullTrust, environment: environment) {
             return .deny(reason)
         }
         return .allow
@@ -441,8 +480,8 @@ nonisolated enum ShellCommandParser {
         return last
     }
 
-    /// peek 未命中白名单时的拒绝信息（顺带引导模型派子任务）。
-    private static func peekUnavailableReason(_ command: String) -> String {
+    /// peek 未命中白名单时的拒绝信息（顺带引导模型派子任务；内部供规划器复用）。
+    static func peekUnavailableReason(_ command: String) -> String {
         "「\(command)」不在主对话开放（可能扫盘/读取大量内容）。如需执行请派 task 子任务（tools 指定 files 组）；"
             + "主对话只支持探查类只读命令（ls/stat/file/wc/du -sh/git status 等）。"
     }
@@ -451,32 +490,10 @@ nonisolated enum ShellCommandParser {
         name == "git" || allowCommands.contains(name) || l4Commands.contains(name)
     }
 
-    static func resolveExecutable(_ name: String, workdir: String) -> String? {
-        let fm = FileManager.default
-        if name.contains("/") {
-            let abs: String
-            if name.hasPrefix("/") {
-                abs = (name as NSString).standardizingPath
-            } else {
-                abs = ((workdir as NSString).appendingPathComponent(name) as NSString).standardizingPath
-            }
-            let dir = (abs as NSString).deletingLastPathComponent
-            guard trustedPathDirs.contains(dir), fm.isExecutableFile(atPath: abs) else { return nil }
-            return abs
-        }
-        for dir in trustedPathDirs {
-            let candidate = (dir as NSString).appendingPathComponent(name)
-            if fm.isExecutableFile(atPath: candidate) {
-                return candidate
-            }
-        }
-        return nil
-    }
-
     // MARK: - 参数形式守卫
 
     /// allow 命令的写口拦截。当前只有 `sort -o/--output` 能写文件。
-    private static func allowFormBlockedReason(base: String, argv: [String]) -> String? {
+    static func allowFormBlockedReason(base: String, argv: [String]) -> String? {
         if base == "sort" {
             for a in argv.dropFirst() {
                 if a == "--output" || a.hasPrefix("--output=") { return "sort -o/--output 会写文件，已拒绝" }
@@ -489,7 +506,7 @@ nonisolated enum ShellCommandParser {
     }
 
     /// l4 命令的形式守卫：硬拒参数在禁止表里，或 sed/awk 脚本含执行/写口。
-    private static func l4FormBlockedReason(base: String, argv: [String]) -> String? {
+    static func l4FormBlockedReason(base: String, argv: [String]) -> String? {
         let args = Array(argv.dropFirst())
         if let denied = l4DeniedFlags[base], let hit = args.first(where: { denied.contains($0) }) {
             return "命令参数被拒绝（\(base) \(hit)）"
@@ -588,7 +605,7 @@ nonisolated enum ShellCommandParser {
 
     // MARK: - git
 
-    private static func classifyGit(_ args: [String]) -> ShellRisk {
+    static func classifyGit(_ args: [String], fullTrust: Bool, workdir: String) -> ShellRisk {
         guard let sub = args.first, !sub.isEmpty else {
             return .deny("git 需要子命令")
         }
@@ -598,13 +615,17 @@ nonisolated enum ShellCommandParser {
             return .deny("git diff --no-index 可读取任意文件，已拒绝")
         }
         // 全信任下 git clean 不再确认；-x/-X 会删掉被忽略的 .env / 凭证，绕过敏感文件硬拦。
-        if sub == "clean", ToolTrustFlags.isFullTrust, gitCleanRemovesIgnored(rest) {
+        if sub == "clean", fullTrust, gitCleanRemovesIgnored(rest) {
             return .deny("git clean -x/-X 会删除被忽略的敏感文件（.env / 凭证等），已拒绝")
         }
         if gitReadOnly.contains(sub) {
             return .allow
         }
         if gitWrite.contains(sub) {
+            // git 写命令不走逐参数路径检查：灾难 workdir 始终拒绝（不再只在全信任下检查）。
+            if let reason = catastrophicGitWorkdirReason(workdir) {
+                return .deny(reason)
+            }
             return .l4
         }
         if gitArgLevel.contains(sub) {
@@ -756,7 +777,13 @@ nonisolated enum ShellCommandParser {
     ///    `mkdir` / `touch` / `cp`/`mv` 目标等尚未存在的路径）。
     /// 4) `forWrite=true` 还要过灾难目标守卫：高危路径祖先、系统保护目录、用户灾难目录。
     /// 只对"存在"的路径做授权目录校验，避免把含 `/` 的正则（如 `grep '/api/v1' .`）当路径误杀。
-    static func pathBlockedReason(argv: [String], workdir: String, forWrite: Bool = false) -> String? {
+    static func pathBlockedReason(
+        argv: [String],
+        workdir: String,
+        forWrite: Bool = false,
+        fullTrust: Bool = ToolTrustFlags.isFullTrust,
+        environment: ShellPlanEnvironment = .live
+    ) -> String? {
         let recursive = !forWrite && isRecursiveInvocation(argv)
         let base = ((argv.first ?? "") as NSString).lastPathComponent.lowercased()
         let lastPathIndex = forWrite ? destinationPathIndex(base: base, argv: argv) : nil
@@ -764,34 +791,34 @@ nonisolated enum ShellCommandParser {
         for idx in argv.indices.dropFirst() {
             guard let path = pathCandidate(argv[idx], workdir: workdir) else { continue }
             sawPathArg = true
-            let resolved = FsPath.resolve(path)
-            if let reason = SensitiveFileBlocker.check(resolved) {
+            let resolved = environment.resolve(path)
+            if let reason = environment.sensitiveCheck(resolved) {
                 return reason
             }
             // 递归命令的根目录若是高危路径的祖先（如 `grep -r x ~`），逐参数 check 拦不住被递归读到的子文件
             if recursive, SensitiveFileBlocker.isAncestorOfHardPath(resolved) {
                 return "递归命令的根目录包含高危路径，已拒绝：\(resolved)"
             }
-            // 完全信任下目录授权放开：写/删类命令仍要防整目录操作绕过敏感文件/灾难目录硬拦。
-            if forWrite, ToolTrustFlags.isFullTrust,
+            // 走/删类命令的灾难目标守卫始终生效（不再只在全信任下检查）。
+            if forWrite,
                let reason = catastrophicWriteReason(
                    base: base, resolved: resolved, isDestination: idx == lastPathIndex) {
                 return reason
             }
-            if FileManager.default.fileExists(atPath: resolved) {
-                if !DirectoryAuthorizationManager.shared.isAuthorized(resolved) {
+            if environment.fileExists(resolved) {
+                if !(fullTrust || environment.isAuthorized(resolved)) {
                     return "路径不在已授权目录内：\(resolved)（如需访问请先在「设置 → 文件访问授权」添加该目录）"
                 }
             } else if forWrite {
                 let parent = (resolved as NSString).deletingLastPathComponent
-                if !DirectoryAuthorizationManager.shared.isAuthorized(parent) {
+                if !(fullTrust || environment.isAuthorized(parent)) {
                     return "写入目标所在目录未授权：\(parent)（目标：\(resolved)）"
                 }
             }
         }
         // 递归命令且无显式路径参数 → 根为 workdir
         if recursive, !sawPathArg {
-            let root = FsPath.resolve(workdir)
+            let root = environment.resolve(workdir)
             if SensitiveFileBlocker.isAncestorOfHardPath(root) {
                 return "递归命令的根目录包含高危路径，已拒绝：\(root)"
             }
@@ -832,8 +859,8 @@ nonisolated enum ShellCommandParser {
         return nil
     }
 
-    /// git 写命令在灾难 workdir 里的兜底（全信任下目录授权恒 true，git 不走逐参数路径检查）。
-    private static func catastrophicGitWorkdirReason(_ workdir: String) -> String? {
+    /// git 写命令在灾难 workdir 里的兜底（不走逐参数路径检查；无条件生效）。
+    static func catastrophicGitWorkdirReason(_ workdir: String) -> String? {
         let resolved = FsPath.resolve(workdir)
         if SensitiveFileBlocker.isCatastrophicUserPath(resolved)
             || SensitiveFileBlocker.isCatastrophicSystemPath(resolved)

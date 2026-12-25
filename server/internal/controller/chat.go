@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"log"
 	"net/http"
 	"strings"
@@ -138,6 +139,99 @@ const (
 // maxChatBodyBytes — /api/chat 请求体上限。正常消息 + 客户端工具定义远小于此，只挡超大 body。
 const maxChatBodyBytes = 4 << 20
 
+const maxShellAuthorizationEntries = 50
+
+type shellAuthorizationEntry struct {
+	Name  string `json:"name"`
+	Path  string `json:"path"`
+	Usage string `json:"usage"`
+}
+
+// sanitizeShellAuthField 剥 ANSI/控制字符、换行转空格、trim 并按 rune 截断（保留路径中的普通空格）。
+func sanitizeShellAuthField(s string, maxRunes int) string {
+	s = ansiEscapeRe.ReplaceAllString(s, "")
+	s = strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\r' || r == '\t' {
+			return ' '
+		}
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, s)
+	s = strings.TrimSpace(s)
+	if runes := []rune(s); maxRunes > 0 && len(runes) > maxRunes {
+		s = string(runes[:maxRunes])
+	}
+	return s
+}
+
+// buildChatModeNotice 组装 ModeNotice：plan 模式只注入 plan 提示（不注入授权清单）；
+// work 模式可按需带「退出计划」提示，后接客户端上报的已授权命令清单。
+func buildChatModeNotice(convMode string, hasPlanNotice bool, raw json.RawMessage) string {
+	if convMode == model.ConvModePlan {
+		return planModeNotice
+	}
+	notice := ""
+	if hasPlanNotice {
+		notice = planExitNotice
+	}
+	if authNotice := buildShellAuthorizationsNotice(raw); authNotice != "" {
+		if notice != "" {
+			notice += "\n\n"
+		}
+		notice += authNotice
+	}
+	return notice
+}
+
+// buildShellAuthorizationsNotice 解析客户端上报的已授权命令清单，转成注入当前 user 消息的 notice。
+// 字段非法/越界逐条丢弃并日志，不让整个聊天请求失败；所有值转义后再拼 XML。
+func buildShellAuthorizationsNotice(raw json.RawMessage) string {
+	if len(raw) == 0 || string(raw) == "null" {
+		return ""
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(raw, &items); err != nil {
+		log.Printf("[chat] shell_authorizations ignored: invalid list (%v)", err)
+		return ""
+	}
+	var lines []string
+	invalid := 0
+	overLimit := 0
+	for i, item := range items {
+		if i >= maxShellAuthorizationEntries {
+			overLimit++
+			continue
+		}
+		var e shellAuthorizationEntry
+		if err := json.Unmarshal(item, &e); err != nil {
+			invalid++
+			continue
+		}
+		name := sanitizeShellAuthField(e.Name, 50)
+		path := sanitizeShellAuthField(e.Path, 1024)
+		usage := sanitizeShellAuthField(e.Usage, 500)
+		if name == "" || path == "" || !strings.HasPrefix(path, "/") {
+			invalid++
+			continue
+		}
+		line := "- " + html.EscapeString(name) + " (`" + html.EscapeString(path) + "`)"
+		if usage != "" {
+			line += "：" + html.EscapeString(usage)
+		}
+		lines = append(lines, line)
+	}
+	if invalid > 0 || overLimit > 0 {
+		log.Printf("[chat] shell_authorizations skipped: invalid=%d over_limit=%d", invalid, overLimit)
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	return "<shell_authorized_commands>\n以下命令行工具已由用户授权，可免确认通过 shell.run 执行（请用绝对路径调用）：\n" +
+		strings.Join(lines, "\n") + "\n</shell_authorized_commands>"
+}
+
 func chat(orch *agent.Orchestrator, cfg *config.Config, convRepo *service.ConversationRepo,
 	msgRepo *service.MessageRepo, agentRepo *service.AgentRepo, imageStore *service.ImageStore,
 	runtime *service.ConversationRuntime) gin.HandlerFunc {
@@ -160,6 +254,8 @@ func chat(orch *agent.Orchestrator, cfg *config.Config, convRepo *service.Conver
 			MaxTokens   *int               `json:"max_tokens"`
 			Thinking    *bool              `json:"thinking"`
 			ClientTools []agent.ClientTool `json:"client_tools"`
+			// 客户端已授权免确认的本地命令（名称/绝对路径/用法说明）；可选，非法条目逐条丢弃。
+			ShellAuthorizations json.RawMessage `json:"shell_authorizations"`
 			// 响应检验（verify）开关：nil=跟随服务端全局配置，true/false=强制覆盖
 			VerifyEnabled *bool `json:"verify_enabled"`
 			// 精简回答：本轮往 system prompt 注入输出长度约束（≤500 字），
@@ -292,13 +388,13 @@ func chat(orch *agent.Orchestrator, cfg *config.Config, convRepo *service.Conver
 		stopCh := runtime.Register(conv.ID)
 		defer runtime.Unregister(conv.ID, stopCh)
 
-		// 模式提示（注入当前 user 消息 XMLContext，仅 LLM 可见）：
-		//   plan 模式 → 每轮注入提示；work 模式且上一条 user 消息是计划提示 → 注入退出提示（一次）
+		// 模式提示（注入当前 user 消息 XMLContext，仅 LLM 可见；plan 模式不注入授权清单）：
+		//   plan 模式 → 每轮注入提示；work 模式 → 可选退出计划提示 + 已授权命令清单。
 		modeNotice := ""
 		if convMode == model.ConvModePlan {
-			modeNotice = planModeNotice
-		} else if containsPlanNotice(c.Request.Context(), msgRepo, conv.ID) {
-			modeNotice = planExitNotice
+			modeNotice = buildChatModeNotice(convMode, false, nil)
+		} else {
+			modeNotice = buildChatModeNotice(convMode, containsPlanNotice(c.Request.Context(), msgRepo, conv.ID), req.ShellAuthorizations)
 		}
 
 		// 共享历史 loader：有合法 compaction → checkpoint + through 之后新消息；否则全部正常可渲染消息。

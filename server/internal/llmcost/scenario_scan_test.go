@@ -70,7 +70,7 @@ var subConsts = map[string]string{
 	"SubSummary": SubSummary, "SubImageDescribe": SubImageDescribe,
 	"SubThemeDiscoverConv": SubThemeDiscoverConv, "SubThemeDiscoverStats": SubThemeDiscoverStats,
 	"SubThemeAnalyze": SubThemeAnalyze, "SubStateVerify": SubStateVerify, "SubStateUpdate": SubStateUpdate,
-	"SubReminderGen": SubReminderGen, "SubRecordMemory": SubRecordMemory,
+	"SubReminderGen": SubReminderGen, "SubRecordMemory": SubRecordMemory, "SubShellExplain": SubShellExplain,
 	"SubAgentSummary": SubAgentSummary, "SubEvalPreLabel": SubEvalPreLabel,
 }
 
@@ -110,6 +110,7 @@ var llmCallGold = []llmCallSite{
 	{"internal/agent/image_describer.go", "Describe", "ChatSync", "background"},
 	{"internal/agent/profile_consolidate.go", "callLLM", "ChatSync", "background"},
 	{"internal/controller/agent.go", "generateSummary", "ChatSync", "background"},
+	{"internal/controller/shell_explain.go", "Explain", "ChatSync", "background"},
 	// 明确排除本轮归属（excluded）
 	{"internal/agent/orchestrator.go", "GenerateTitle", "ChatSync", "excluded"},
 	{"internal/agent/compaction.go", "generateCompactionSummary", "ChatSync", "excluded"},

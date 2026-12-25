@@ -40,6 +40,7 @@ type RouterConfig struct {
 	BillHandler          *BillHandler
 	MemHandler           *MemoryHandler
 	AgentHandler         *AgentHandler
+	ShellExplainHandler  *ShellExplainHandler
 	PromptHandler        *PromptHandler
 	DocumentHandler      *DocumentHandler
 	AnnotationHandler    *AnnotationHandler
@@ -138,6 +139,9 @@ func NewRouter(rc *RouterConfig) *gin.Engine {
 		auth.GET("/chat/stream", chatStream(rc.ConvRepo))
 		auth.POST("/chat/tool-result", chatToolResult(rc.ClientBridge))
 		auth.POST("/chat/stop", stopChat(rc.ConvRepo, rc.Runtime))
+		if rc.ShellExplainHandler != nil {
+			auth.POST("/shell/explain", rc.ShellExplainHandler.Explain)
+		}
 		auth.GET("/llm-config", llmConfig(rc.Cfg, rc.AgentRepo))
 		// 小贴士目录：随二进制内嵌，客户端整份缓存（docs/design/tips-remote/design.md）
 		auth.GET("/tips", func(c *gin.Context) { view.JSONOK(c, tips.Bundled()) })

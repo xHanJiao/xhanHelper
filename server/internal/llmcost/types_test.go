@@ -31,7 +31,8 @@ func TestScenarioRegistry_CompleteAndConsistent(t *testing.T) {
 	// TurnScoped 显式声明（本轮归属场景 true，排除/后台场景 false）：覆盖全部登记场景
 	turnScoped := map[string]bool{
 		SubReActLoop: true, SubVerify: true, SubSubAgentRun: true, SubReminderGen: true, SubRecordMemory: true,
-		SubTitle: false, SubAnnotationReply: false, SubCompaction: false, SubEventAssemble: false,
+		SubShellExplain: false,
+		SubTitle:        false, SubAnnotationReply: false, SubCompaction: false, SubEventAssemble: false,
 		SubProfileExtract: false, SubProfileColdStart: false, SubProfileRewrite: false,
 		SubSummary: false, SubImageDescribe: false,
 		SubThemeDiscoverConv: false, SubThemeDiscoverStats: false, SubThemeAnalyze: false,

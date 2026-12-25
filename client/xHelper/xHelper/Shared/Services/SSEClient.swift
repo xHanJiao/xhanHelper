@@ -46,7 +46,7 @@ final class SSEClient: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
     }
 
-    func connect(baseURL: String, token: String, message: String, conversationId: String?, deepMode: Bool, agentId: String? = nil, thinking: Bool? = nil, temperature: Double? = nil, maxTokens: Int? = nil, clientTools: [[String: Any]]? = nil, initMode: String? = nil, verifyEnabled: Bool? = nil, briefAnswer: Bool = false, voiceMode: Bool = false, attachments: [String] = [], ephemeral: Bool = false) {
+    func connect(baseURL: String, token: String, message: String, conversationId: String?, deepMode: Bool, agentId: String? = nil, thinking: Bool? = nil, temperature: Double? = nil, maxTokens: Int? = nil, clientTools: [[String: Any]]? = nil, initMode: String? = nil, verifyEnabled: Bool? = nil, briefAnswer: Bool = false, voiceMode: Bool = false, attachments: [String] = [], ephemeral: Bool = false, shellAuthorizations: [[String: Any]]? = nil) {
         // 上一轮未断开时先取消；cancel() 只是尽力而为，已入队的回调仍会执行，
         // 由下面三个 delegate 里的 task 身份守卫拦掉
         disconnect()
@@ -58,6 +58,8 @@ final class SSEClient: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         if let temp = temperature { body["temperature"] = temp }
         if let mt = maxTokens { body["max_tokens"] = mt }
         if let ct = clientTools, !ct.isEmpty { body["client_tools"] = ct }
+        // 已授权免确认的本地命令（名称/绝对路径/用法说明）：主循环模型发现通道（服务端转 notice 注入）
+        if let sa = shellAuthorizations, !sa.isEmpty { body["shell_authorizations"] = sa }
         // 空 tab（无会话）场景：客户端已切换的模式经 init_mode 传给服务端，新建会话时落库
         if let im = initMode { body["init_mode"] = im }
         if let ve = verifyEnabled { body["verify_enabled"] = ve }

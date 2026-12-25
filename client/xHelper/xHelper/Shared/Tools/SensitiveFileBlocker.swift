@@ -21,6 +21,15 @@ nonisolated enum SensitiveFileBlocker {
 
     // MARK: - 硬性拦截层（不可豁免：任何豁免 / 授权都不放行）
 
+    /// 本机数据根下的敏感目录（shell 授权表 / mcp 配置）：硬拦读写，但不在工具描述的「高危路径」里展示路径。
+    private static let hardBlockedDataRootDirs: [String] = {
+        let home = NSHomeDirectory()
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.path
+            ?? (home as NSString).appendingPathComponent("Library/Application Support")
+        let dataRoot = (appSupport as NSString).appendingPathComponent(ToolsDataRoot.name)
+        return ["\(dataRoot)/shell", "\(dataRoot)/mcp"]
+    }()
+
     /// 高危目录：按路径组件前缀匹配（$HOME 锚定 + 系统）。
     private static let hardBlockedDirs: [String] = {
         let home = NSHomeDirectory()
@@ -31,6 +40,10 @@ nonisolated enum SensitiveFileBlocker {
             "\(home)/.kube",
             "\(home)/.docker",
             "\(home)/Library/Keychains",
+            "\(home)/Library/LaunchAgents",
+            "\(home)/Library/LaunchDaemons",
+            "/Library/LaunchAgents",
+            "/Library/LaunchDaemons",
             "/etc/sudoers.d",
         ]
     }()
@@ -52,6 +65,7 @@ nonisolated enum SensitiveFileBlocker {
     }()
 
     /// 硬性拦截路径的展示名（目录 + 文件，HOME 缩写为 `~`）。供提示文案用。
+    /// 不包含本机数据根的 shell/mcp 目录（避免把配置路径写进给模型看的工具描述）。
     static var hardBlockedDisplayPaths: [String] {
         (hardBlockedDirs + hardBlockedFiles).map(abbreviateHome)
     }
@@ -77,7 +91,7 @@ nonisolated enum SensitiveFileBlocker {
     /// 是否命中硬性拦截（目录按组件前缀、文件精确）。不受豁免影响。
     static func isHardBlocked(_ path: String) -> Bool {
         let resolved = normalized(path)
-        for dir in hardBlockedDirs where isWithin(resolved, normalized(dir)) {
+        for dir in hardBlockedDirs + hardBlockedDataRootDirs where isWithin(resolved, normalized(dir)) {
             return true
         }
         return hardBlockedFiles.contains { resolved == normalized($0) }
@@ -86,7 +100,7 @@ nonisolated enum SensitiveFileBlocker {
     /// 路径是否为任一硬性拦截路径的祖先目录（含自身）——递归命令的根目录判定用。
     static func isAncestorOfHardPath(_ path: String) -> Bool {
         let resolved = normalized(path)
-        for hp in hardBlockedDirs + hardBlockedFiles where isWithin(normalized(hp), resolved) {
+        for hp in hardBlockedDirs + hardBlockedDataRootDirs + hardBlockedFiles where isWithin(normalized(hp), resolved) {
             return true
         }
         return false
@@ -163,7 +177,7 @@ nonisolated enum SensitiveFileBlocker {
     /// 全信任下 `isAuthorized` 恒 true，若不拦，`fs__write` 可往 `/usr/local/bin`、
     /// `/opt/homebrew/bin` 写同名可执行文件，后续 shell 的固定 PATH 会优先执行它。
     static func isProtectedWriteTarget(_ path: String) -> Bool {
-        isCatastrophicSystemPath(path) || isCatastrophicExactPath(path)
+        isCatastrophicSystemPath(path) || isCatastrophicExactPath(path) || isHardBlocked(path)
     }
 
     // MARK: - 豁免列表（独立于授权目录：只解除敏感锁，不动授权锁）

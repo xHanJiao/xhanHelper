@@ -432,3 +432,14 @@
 ## 13. 后续变更
 
 （评审与实现后追加）
+
+## AGENTS.md 影响
+
+- API：新增 `POST /api/shell/explain`（Flash 摘要/风险提示，per-user 30/min 限流）；`/api/chat` 新增可选请求字段 `shell_authorizations`（work 模式注入 `<shell_authorized_commands>` notice，plan 不注入）。
+- 配置：无新增顶层 key / 环境变量（`shell_explain` 的 4s 超时、128KB body、限流为代码常量；`subagent` / `tool_projection` 等既有 key 未改）。
+- 数据模型 / 存储：无新增 DB 表或迁移；授权表为客户端本地 `Application Support/<ToolsDataRoot>/shell/commands.json`（0600/目录 0700，原子写 + `.bak`，损坏 fail closed），服务器不持久化。
+- Tool 系统：`shell__run` 新增授权自动档（精确 realpath + SHA-256 锁定，变更/缺失拒绝并提示重新授权）、高危命令表（每次 `mandatory` 确认，全信任不可跳过）、单次评估 `ShellCallPlan`（确认条/执行共用）、无条件灾难目录守卫、灾难脚本扫描（内联代码 + 授权目录内脚本收集 ≤3 个/单 16KB/总 32KB）；`canonical_client_tools.go` 中 `shell.run` 静态描述更新为高危规则。
+- 客户端 / UI：右栏首页「更多」→ 工具新增「本地命令授权」sheet（增删改/更新授权/失效状态）；shell 确认条显示 Flash 摘要/风险（`AI 生成，仅供参考`）与完整可滚动命令、可执行路径/workdir，超时/失败隐藏 AI 区块；风险下限内置 l4=medium、高危=high、未分析脚本>0=high。
+- 安全 / 备份：`SensitiveFileBlocker` 硬拦 `<ToolsDataRoot>/shell`、`<ToolsDataRoot>/mcp`、`~/Library/LaunchAgents|LaunchDaemons`、`/Library/LaunchAgents|LaunchDaemons`；Go 本地备份排除 `shell/`，Swift 恢复时对 `mcp/`、`shell/` 都保留当前目录。
+- 成本 / 场景：新增 `SubShellExplain="shell_explain"`（category=tool，非 turn-scoped，不进 IO audit）；`DirectoryAuthorizationManager` 路径组件级边界修复（兄弟前缀/symlink）。
+- 已知过时/废弃：`docs/design/shell-tool/design.md`、`command-expansion.md`、`readonly-free-and-peek.md` 已追加 2026-12-25 后续变更；`AGENTS.md` 本体按 release 收口更新，本轮不改。

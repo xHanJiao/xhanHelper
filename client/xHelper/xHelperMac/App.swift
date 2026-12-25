@@ -807,6 +807,7 @@ struct xhanHelperMacApp: App {
                     }
                 }
                 await MCPManager.shared.configure(store: MCPConfigStore.appStore)
+                CommandAuthorizationStore.shared.load()
                 LocalToolRegistry.shared.register(MCPMetaToolProvider(manager: MCPManager.shared))
                 LocalToolRegistry.shared.register(ChartTool())
                 LocalToolRegistry.shared.register(CalendarToolProvider())

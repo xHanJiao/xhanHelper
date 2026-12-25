@@ -181,6 +181,12 @@ func TestIOAuditWrapper_RecordsError(t *testing.T) {
 	}
 }
 
+func TestShouldAudit_ShellExplainExcluded(t *testing.T) {
+	if shouldAudit(CategoryTool, SubShellExplain) {
+		t.Fatal("shell_explain must not be IO-audited (contains command/script text)")
+	}
+}
+
 func TestIOAuditWrapper_UncategorizedFallback(t *testing.T) {
 	repo := setupAuditRepo(t)
 	runAuditedChatSync(t, repo, "", ScenarioSpec{}, false) // 无 scenario

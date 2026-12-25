@@ -443,7 +443,7 @@ func factInputsFromValues(values []string, def *profilefield.ProfileFieldDef) []
 			continue
 		}
 		if utf8.RuneCountInString(v) > def.MaxLen {
-			logging.S().Infof("[profile-rewrite] fact too long (field=%s, %d>%d), truncate: %s", def.Field, utf8.RuneCountInString(v), def.MaxLen, truncateRunes(v, 60))
+			logging.S().Infof("[profile-rewrite] fact too long (field=%s, %d>%d), truncate", def.Field, utf8.RuneCountInString(v), def.MaxLen)
 			v = truncateRunes(v, def.MaxLen)
 		}
 		inputs = append(inputs, service.FactInput{Value: v, UserStated: true})

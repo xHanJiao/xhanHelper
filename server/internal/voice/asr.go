@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strings"
 	"sync"
 	"time"
 
@@ -157,7 +156,7 @@ func DialASR(ctx context.Context, cfg config.VoiceASRConfig, apiKey, uid string)
 			if readErr != nil {
 				return nil, fmt.Errorf("dial doubao asr: %w (http %d, read body: %v)", err, resp.StatusCode, readErr)
 			}
-			return nil, fmt.Errorf("dial doubao asr: %w (http %d: %s)", err, resp.StatusCode, strings.TrimSpace(string(body)))
+			return nil, fmt.Errorf("dial doubao asr: %w (http %d, body_len=%d)", err, resp.StatusCode, len(body))
 		}
 		return nil, fmt.Errorf("dial doubao asr: %w", err)
 	}

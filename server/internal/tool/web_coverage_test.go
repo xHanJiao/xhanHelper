@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -234,5 +235,26 @@ func TestWebCoverage_QuotaSuccess(t *testing.T) {
 	}
 	if *hits != 1 {
 		t.Fatalf("应只请求上游一次, got %d", *hits)
+	}
+}
+
+// 上游非 200 的日志只记状态和响应长度，不含响应正文。
+func TestWebCoverage_Non200LogsNoBody(t *testing.T) {
+	tool, _ := newWebTestTool(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		io.WriteString(w, "SECRET_WEB_UPSTREAM_BODY")
+	}, nil, nil)
+	tool.retryDelay = time.Millisecond
+	logs := captureWebLog(t)
+	_, err := tool.post(context.Background(), "/v1/tools/search", map[string]string{"query": "x"})
+	if err == nil {
+		t.Fatal("502 应返回错误")
+	}
+	out := logs.String()
+	if strings.Contains(out, "SECRET_WEB_UPSTREAM_BODY") {
+		t.Fatalf("非 200 日志泄漏响应正文: %s", out)
+	}
+	if !strings.Contains(out, "body_len") || !strings.Contains(out, "502") {
+		t.Fatalf("非 200 日志应记状态与 body_len: %s", out)
 	}
 }

@@ -286,11 +286,13 @@ func TestFilesClient(t *testing.T) {
 
 	fail := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
-		io.WriteString(w, `{"error":{"message":"bad file"}}`)
+		io.WriteString(w, `{"error":{"message":"SECRET_FILES_BODY"}}`)
 	}))
 	defer fail.Close()
-	if _, err := NewFilesClient("k", fail.URL).Upload(context.Background(), "a", nil); err == nil || !strings.Contains(err.Error(), "bad file") {
-		t.Fatalf("upload fail = %v", err)
+	if _, err := NewFilesClient("k", fail.URL).Upload(context.Background(), "a", nil); err == nil ||
+		!strings.Contains(err.Error(), "status 400") || !strings.Contains(err.Error(), "body_len=") ||
+		strings.Contains(err.Error(), "SECRET_FILES_BODY") {
+		t.Fatalf("upload fail 应只记状态与长度: %v", err)
 	}
 
 	empty := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

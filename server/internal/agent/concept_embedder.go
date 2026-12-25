@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"unicode/utf8"
 
 	"go.uber.org/zap"
 	"xhan-helper/internal/app"
@@ -61,14 +62,14 @@ func (s *ConceptEmbedService) GetOrEmbed(ctx context.Context, conceptType, value
 			vec, err := llm.StringToEmbedding(*emb.Embedding)
 			switch {
 			case err != nil:
-				logging.L().Error(fmt.Sprintf("[concept] %s/%s 存量向量解析失败，重新嵌入", conceptType, value), zap.Error(err))
+				logging.L().Error("[concept] 存量向量解析失败，重新嵌入", zap.String("concept_type", conceptType), zap.Int("value_chars", utf8.RuneCountInString(value)), zap.Error(err))
 			case len(vec) > 0:
 				return vec, nil
 			default:
-				logging.S().Infof("[concept] %s/%s 存量向量为空，重新嵌入", conceptType, value)
+				logging.L().Info("[concept] 存量向量为空，重新嵌入", zap.String("concept_type", conceptType), zap.Int("value_chars", utf8.RuneCountInString(value)))
 			}
 		} else {
-			logging.S().Infof("[concept] %s/%s 有概念行但无向量行，补嵌入", conceptType, value)
+			logging.L().Info("[concept] 有概念行但无向量行，补嵌入", zap.String("concept_type", conceptType), zap.Int("value_chars", utf8.RuneCountInString(value)))
 		}
 		return s.embedAndSave(ctx, concept, userID)
 	}
@@ -83,7 +84,7 @@ func (s *ConceptEmbedService) GetOrEmbed(ctx context.Context, conceptType, value
 	if err := s.conceptRepo.Create(ctx, concept); err != nil {
 		return nil, fmt.Errorf("create concept: %w", err)
 	}
-	logging.S().Infof("[concept] get-or-embed %s/%s", conceptType, value)
+	logging.L().Info("[concept] get-or-embed", zap.String("concept_type", conceptType), zap.Int("value_chars", utf8.RuneCountInString(value)))
 	return s.embedAndSave(ctx, concept, userID)
 }
 
@@ -100,7 +101,7 @@ func (s *ConceptEmbedService) embedAndSave(ctx context.Context, concept *model.C
 		return nil, fmt.Errorf("embed: %w", err)
 	}
 	if len(vec) == 0 {
-		return nil, fmt.Errorf("embedder 返回空向量（dim=0）: %s/%s", concept.Type, concept.Value)
+		return nil, fmt.Errorf("embedder 返回空向量（dim=0）: %s", concept.Type)
 	}
 	embStr := llm.EmbeddingToString(vec)
 	if err := s.embeddingRepo.Upsert(ctx, &model.Embedding{
@@ -111,7 +112,7 @@ func (s *ConceptEmbedService) embedAndSave(ctx context.Context, concept *model.C
 		Model:      s.embedder.ModelName(),
 		Embedding:  &embStr,
 	}); err != nil {
-		logging.L().Error(fmt.Sprintf("[concept] save embedding %s/%s", concept.Type, concept.Value), zap.Error(err))
+		logging.L().Error("[concept] save embedding", zap.String("concept_type", concept.Type), zap.Int("value_chars", utf8.RuneCountInString(concept.Value)), zap.Error(err))
 	}
 	return vec, nil
 }
@@ -144,13 +145,13 @@ func (s *ConceptEmbedService) ensureEmbedded(ctx context.Context, conceptType, v
 
 	vec, err := s.embedder.Embed(ctx, value)
 	if err != nil {
-		logging.L().Error(fmt.Sprintf("[concept] embed %s/%s", conceptType, value), zap.Error(err))
+		logging.L().Error("[concept] embed failed", zap.String("concept_type", conceptType), zap.Int("value_chars", utf8.RuneCountInString(value)), zap.Error(err))
 		return
 	}
 	if len(vec) == 0 {
 		// 空向量不写回（别往库里灌 "[]"）。这里会留下一条无向量的概念行，
 		// 但读侧 GetOrEmbed 会补嵌修好——见 docs/bugs/037。
-		logging.S().Warnf("[concept] embed %s/%s 返回空向量，跳过写回", conceptType, value)
+		logging.L().Warn("[concept] embed 返回空向量，跳过写回", zap.String("concept_type", conceptType), zap.Int("value_chars", utf8.RuneCountInString(value)))
 		return
 	}
 
@@ -163,9 +164,9 @@ func (s *ConceptEmbedService) ensureEmbedded(ctx context.Context, conceptType, v
 		Model:      s.embedder.ModelName(),
 		Embedding:  &embStr,
 	}); err != nil {
-		logging.L().Error(fmt.Sprintf("[concept] save embedding %s/%s", conceptType, value), zap.Error(err))
+		logging.L().Error("[concept] save embedding", zap.String("concept_type", conceptType), zap.Int("value_chars", utf8.RuneCountInString(value)), zap.Error(err))
 		return
 	}
 
-	logging.S().Infof("[concept] embedded %s/%s (%s)", conceptType, value, concept.ID[:8])
+	logging.L().Info("[concept] embedded", zap.String("concept_type", conceptType), zap.Int("value_chars", utf8.RuneCountInString(value)), zap.String("concept_id", concept.ID[:8]))
 }

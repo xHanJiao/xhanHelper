@@ -118,7 +118,7 @@ func (o *Orchestrator) buildCompactionResourceSnapshot(
 	if stats.Trimmed {
 		logging.S().Warnf("[compaction] resource_extra trimmed conv=%s events_dropped=%d event_memories_dropped=%d free_memories_dropped=%d summaries_cleared=%d profile_dropped=%d runes_before=%d runes_after=%d", job.conversationID, stats.EventsDropped, stats.EventMemoriesDropped, stats.FreeMemoriesDropped, stats.EventSummariesCleared, stats.ProfileDropped, stats.RunesBefore, stats.RunesAfter)
 	} else {
-		logging.S().Warnf("[compaction] resource_extra conv=%s runes=%d events=%d memories=%d skipped_corrupt=%d", job.conversationID, stats.RunesAfter, len(capped.Events), len(capped.Memories), skippedCorrupt)
+		logging.S().Infof("[compaction] resource_extra conv=%s runes=%d events=%d memories=%d skipped_corrupt=%d", job.conversationID, stats.RunesAfter, len(capped.Events), len(capped.Memories), skippedCorrupt)
 	}
 	return capped, rendered, nil
 }

@@ -223,7 +223,7 @@ func (s *Service) Create(ctx context.Context, opts Options) (Archive, error) {
 
 	// 5) 剪枝：留最新 dailyKeep + 1 份 ≥7 天前的；失败不影响本次备份结果
 	if err := prune(opts.Dest, opts.Env, opts.DailyKeep, opts.WeeklyKeep, time.Now()); err != nil {
-		logging.L().Error("[backup] 剪枝失败（本次备份已成功）", zap.Error(err))
+		logging.L().Warn("[backup] 剪枝失败（本次备份已成功）", zap.Error(err))
 	}
 
 	s.record(nil)

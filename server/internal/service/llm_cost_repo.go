@@ -874,7 +874,7 @@ func (r *LlmCostRepo) AnchorCost(ctx context.Context, anchorMsgID string, prices
 		}
 	}
 	if badMeta > 0 {
-		logging.L().Error(fmt.Sprintf("[cost] anchor %s: %d rows meta_json parse failed (e.g. ); description degraded", anchorMsgID, badMeta), zap.Error(metaErrSample))
+		logging.L().Error(fmt.Sprintf("[cost] anchor %s: %d rows meta_json parse failed; description degraded", anchorMsgID, badMeta), zap.Error(metaErrSample))
 	}
 
 	for m := range unpriced {

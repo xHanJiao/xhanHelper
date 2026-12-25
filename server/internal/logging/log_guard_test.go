@@ -18,6 +18,8 @@ var (
 		regexp.MustCompile(`\b(last_msg|args|cand|raw|trigger|text|body|content|prompt|topic)\s*=\s*%[qs]`),
 		regexp.MustCompile(`\btopic\s+%q\b`),
 		regexp.MustCompile(`\b(msg\.Content|resp\.Content|tc\.Args)\b`),
+		regexp.MustCompile(`(?i)\btruncate\s*:\s*%[sq]`),
+		regexp.MustCompile(`(?i)\[concept\].*%[sq]`),
 	}
 	forbiddenSelectorNames = map[string]bool{
 		"Content": true, "Args": true, "Text": true, "MemoryValue": true,

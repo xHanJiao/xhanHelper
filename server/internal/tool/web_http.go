@@ -46,7 +46,7 @@ func (t *WebTool) post(ctx context.Context, path string, payload interface{}) ([
 		return data, nil
 	}
 
-	logging.S().Infof("[web] %s HTTP %d: %s", path, status, strings.TrimSpace(string(data)))
+	logging.L().Warn("[web] 上游返回非 200", zap.String("path", path), zap.Int("status", status), zap.Int("body_len", len(data)))
 	ue := &webUpstreamError{Stage: "api", Status: status, Reason: webReasonForStatus(status)}
 	var e struct {
 		Error struct {

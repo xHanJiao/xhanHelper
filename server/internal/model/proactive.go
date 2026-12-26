@@ -185,27 +185,27 @@ func (t *ProactiveTask) ParseRequiredOutputs() (*ProactiveRequiredOutputs, error
 }
 
 // ParseArtifacts 解析 run artifacts。
-func (r *ProactiveRun) ParseArtifacts() []ProactiveArtifact {
+func (r *ProactiveRun) ParseArtifacts() ([]ProactiveArtifact, error) {
 	if r.ArtifactsJSON == "" {
-		return nil
+		return nil, nil
 	}
 	var out []ProactiveArtifact
 	if err := json.Unmarshal([]byte(r.ArtifactsJSON), &out); err != nil {
-		return nil
+		return nil, err
 	}
-	return out
+	return out, nil
 }
 
 // ParseRefusals 解析 run 权限拒绝记录。
-func (r *ProactiveRun) ParseRefusals() []ProactiveRefusal {
+func (r *ProactiveRun) ParseRefusals() ([]ProactiveRefusal, error) {
 	if r.RefusalsJSON == "" {
-		return nil
+		return nil, nil
 	}
 	var out []ProactiveRefusal
 	if err := json.Unmarshal([]byte(r.RefusalsJSON), &out); err != nil {
-		return nil
+		return nil, err
 	}
-	return out
+	return out, nil
 }
 
 // ProactiveRefusal — 一次被拒绝的越权调用记录；Grantable 标记是否可进入权限申请清单。

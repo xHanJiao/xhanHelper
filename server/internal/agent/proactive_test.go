@@ -914,7 +914,10 @@ func TestProactiveRunner_PermissionNeedUserAndRefusals(t *testing.T) {
 	if env.doc.callCount() != 0 {
 		t.Errorf("denied tool must not execute, doc calls=%d", env.doc.callCount())
 	}
-	refs := got.ParseRefusals()
+	refs, perr := got.ParseRefusals()
+	if perr != nil {
+		t.Fatalf("parse refusals: %v", perr)
+	}
 	if len(refs) != 2 {
 		t.Errorf("refusals should include both grantable & hard refusals: %+v", refs)
 	}

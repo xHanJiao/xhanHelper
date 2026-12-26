@@ -174,10 +174,14 @@ func (o *Orchestrator) RunProactiveWorker(ctx context.Context, run *model.Proact
 		}
 	}
 	if convID == "" {
-		extraJSON, _ := json.Marshal(&model.ConversationExtra{
+		extraJSON, xerr := json.Marshal(&model.ConversationExtra{
 			SubAgentType: "proactive_worker",
 			WorkerTools:  []string{},
 		})
+		if xerr != nil {
+			logging.L().Error("[proactive] marshal hidden conv extra failed", zap.String("run_id", shortRunID(run.ID)), zap.Error(xerr))
+			extraJSON = []byte("{}")
+		}
 		title := snap.TaskName
 		if utf8.RuneCountInString(title) > 40 {
 			title = string([]rune(title)[:40])
@@ -302,6 +306,7 @@ func (o *Orchestrator) RunProactiveWorker(ctx context.Context, run *model.Proact
 			AllowedTools:  ts.allowed,
 			MsgSink:       msgSink,
 			OwnerOverride: "proactive:" + run.ID,
+			TurnConvID:    convID,
 		},
 		OnEvent: emit,
 	})
@@ -669,15 +674,22 @@ func (o *Orchestrator) cleanupProactiveTabs(opts ProactiveAttemptOptions, run *m
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	args, _ := json.Marshal(map[string]string{})
+	args, err := json.Marshal(map[string]string{})
+	if err != nil {
+		logging.L().Error("[proactive] marshal close-tab args failed", zap.String("run_id", shortRunID(run.ID)), zap.Error(err))
+		return
+	}
 	cc := &clientToolCaller{bridge: o.clientBridge, timeout: timeout, projector: o.registry.Projector()}
-	_, _ = cc.Call(ctx,
+	res, unavailable := cc.Call(ctx,
 		func(evt *llm.StreamEvent) bool { return opts.Emit(evt) },
 		func(evt *llm.StreamEvent) { _ = opts.Emit(evt) },
 		run.UserID,
 		tool.ToolCall{Tool: "browser", Function: "agent_browser_close", Args: args},
 		model.ConvModeWork,
 		"proactive:"+run.ID, convID, "")
+	if unavailable || res == nil || !res.Success {
+		logging.L().Warn("[proactive] cleanup browser tabs failed", zap.String("run_id", shortRunID(run.ID)), zap.Bool("unavailable", unavailable))
+	}
 }
 
 func shortRunID(id string) string {

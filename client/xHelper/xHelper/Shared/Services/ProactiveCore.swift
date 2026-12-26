@@ -261,6 +261,12 @@ struct ProactivePendingTapQueue {
     }
 }
 
+// MARK: - Error policy (纯逻辑：401 停服务，其余瞬时错误下一轮重试)
+
+enum ProactiveErrorPolicy {
+    static func shouldStop(statusCode: Int) -> Bool { statusCode == 401 }
+}
+
 // MARK: - Tap coordinator (App 用单例；纯逻辑在 queue 里)
 
 @MainActor

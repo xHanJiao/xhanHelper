@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/proactive"
 	"xhan-helper/internal/service"
@@ -472,7 +474,8 @@ func upcomingOccurrences(tk *model.ProactiveTask, now time.Time, n int) []time.T
 		return []time.Time{}
 	}
 	loc, err := proactive.LoadProactiveLocation(tk.Timezone)
-	if err != nil {
+	if err != nil || loc == nil {
+		logging.L().Warn("[proactive] invalid task timezone, fallback UTC", zap.String("task_id", tk.ID), zap.String("timezone", tk.Timezone), zap.Error(err))
 		loc = time.UTC
 	}
 	cursor := now
@@ -480,9 +483,8 @@ func upcomingOccurrences(tk *model.ProactiveTask, now time.Time, n int) []time.T
 		// 已物化的下一次是权威：未来 3 次从它起算
 		out := []time.Time{tk.NextScheduledFor.UTC()}
 		cursor = tk.NextScheduledFor.UTC()
-		loc2, _ := proactive.LoadProactiveLocation(tk.Timezone)
 		for len(out) < n {
-			next := sched.Next(cursor.In(loc2))
+			next := sched.Next(cursor.In(loc))
 			if next.IsZero() {
 				break
 			}
@@ -591,8 +593,15 @@ func (t *ProactiveTool) execGetRun(ec *ExecuteContext, args json.RawMessage) *Re
 	}
 	resp := runBrief(run, nil)
 	resp["summary"] = run.Summary
-	resp["artifacts"] = run.ParseArtifacts()
-	refusals := run.ParseRefusals()
+	artifacts, err := run.ParseArtifacts()
+	if err != nil {
+		logging.L().Warn("[proactive] parse run artifacts failed", zap.String("run_id", run.ID), zap.Error(err))
+	}
+	refusals, err := run.ParseRefusals()
+	if err != nil {
+		logging.L().Warn("[proactive] parse run refusals failed", zap.String("run_id", run.ID), zap.Error(err))
+	}
+	resp["artifacts"] = artifacts
 	resp["refusals"] = refusals
 	resp["timeline"] = map[string]any{
 		"created_at":      run.CreatedAt,
@@ -824,7 +833,10 @@ func (t *ProactiveTool) execCreateTask(ec *ExecuteContext, args json.RawMessage)
 	if err != nil {
 		return toolErr("权限清单序列化失败")
 	}
-	outsJSON, _ := json.Marshal(outs)
+	outsJSON, err := json.Marshal(outs)
+	if err != nil {
+		return toolErr("产出要求序列化失败")
+	}
 	req := &ConfirmRequest{
 		Tool: "proactive", Function: "create_task",
 		Title: fmt.Sprintf("创建主动任务「%s」", name),
@@ -910,7 +922,6 @@ func (t *ProactiveTool) execUpdateTask(ec *ExecuteContext, args json.RawMessage)
 	newNext := tk.NextScheduledFor
 	var newPreview []time.Time
 	var newSummary string
-	var scheduleVS *validatedSchedule
 	var sections []ConfirmSection
 	changed := false
 
@@ -947,7 +958,6 @@ func (t *ProactiveTool) execUpdateTask(ec *ExecuteContext, args json.RawMessage)
 		if err != nil {
 			return toolErr(err.Error())
 		}
-		scheduleVS = vs
 		newKind, newRunAt, newExpr, newTZ = vs.Kind, vs.RunAt, vs.Expr, vs.Timezone
 		newNext = vs.Next
 		newPreview = vs.Preview
@@ -1006,14 +1016,14 @@ func (t *ProactiveTool) execUpdateTask(ec *ExecuteContext, args json.RawMessage)
 	if !changed {
 		return toolErr("没有实际变化（新值与当前一致）")
 	}
-	_ = scheduleVS
 	// 若未改调度但改其他字段，确认条仍展示当前调度概览（便于用户核对）
 	if a.Schedule == nil {
 		newSummary = proactive.DescribeProactiveSchedule(newKind, newExpr, newTZ, newRunAt)
 		var upcoming []string
 		if newNext != nil {
-			loc, _ := proactive.LoadProactiveLocation(newTZ)
-			if loc == nil {
+			loc, lerr := proactive.LoadProactiveLocation(newTZ)
+			if lerr != nil || loc == nil {
+				logging.L().Warn("[proactive] invalid task timezone in update, fallback UTC", zap.String("task_id", tk.ID), zap.String("timezone", newTZ), zap.Error(lerr))
 				loc = time.UTC
 			}
 			upcoming = append(upcoming, fmt.Sprintf("%s（UTC %s）", newNext.In(loc).Format("2006-01-02 15:04"), newNext.UTC().Format(time.RFC3339)))
@@ -1032,7 +1042,10 @@ func (t *ProactiveTool) execUpdateTask(ec *ExecuteContext, args json.RawMessage)
 	if err != nil {
 		return toolErr("权限清单序列化失败")
 	}
-	newOutsJSON, _ := json.Marshal(newOuts)
+	newOutsJSON, err := json.Marshal(newOuts)
+	if err != nil {
+		return toolErr("产出要求序列化失败")
+	}
 	tk.Name = newName
 	tk.Instruction = newInstruction
 	tk.ScheduleKind = newKind
@@ -1043,8 +1056,17 @@ func (t *ProactiveTool) execUpdateTask(ec *ExecuteContext, args json.RawMessage)
 	tk.GrantJSON = newGrantJSON
 	tk.RequiredOutputsJSON = string(newOutsJSON)
 	tk.ConfirmedAt = &now
-	if err := t.repo.UpdateTask(ec.Ctx, tk, now); err != nil {
+	updated, err := t.repo.UpdateTask(ec.Ctx, tk, now)
+	if err != nil {
 		return toolErr("更新任务失败：服务内部错误")
+	}
+	if !updated {
+		return toolErr("任务状态已变化（已删除或已完成），未更新")
+	}
+	if latest, lerr := t.repo.FindTaskByID(ec.Ctx, ec.UserID, tk.ID); lerr != nil {
+		logging.L().Warn("[proactive] reload task after update failed", zap.String("task_id", tk.ID), zap.Error(lerr))
+	} else if latest != nil {
+		tk = latest
 	}
 	return jsonResult(map[string]any{
 		"task_id":              tk.ID,

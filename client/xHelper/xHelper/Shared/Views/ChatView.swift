@@ -1190,10 +1190,12 @@ struct ChatView: View {
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                         .tint(.secondary)
+                        .accessibilityIdentifier("proactiveConfirm.reject")
                     Button("同意") { viewModel.resolveServerToolConfirm(id: conf.confirmID, approve: true) }
                         .buttonStyle(.borderedProminent)
                         .controlSize(.small)
                         .tint(XHColor.appAccent)
+                        .accessibilityIdentifier("proactiveConfirm.accept")
                 }
             }
             .padding(10)

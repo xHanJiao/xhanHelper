@@ -244,6 +244,7 @@
   "tests/xhan_helper/test_panel_states.py::test_panel_loading",
   "tests/xhan_helper/test_panels.py::test_panel_document_row_opens_reader",
   "tests/xhan_helper/test_panels.py::test_panel_artifact_row_opens_reader",
+  "tests/xhan_helper/test_proactive.py::test_server_tool_confirm_bar_renders_and_rejects",
   "tests/xhan_helper/test_protocol.py::test_health_accepts_current_version",
   "tests/xhan_helper/test_protocol.py::test_health_rejects_other_version",
   "tests/xhan_helper/test_protocol.py::test_capabilities_requires_commands",

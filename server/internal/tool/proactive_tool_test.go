@@ -679,3 +679,47 @@ func TestProactiveTool_ManualRunNowSnapshot(t *testing.T) {
 		t.Errorf("manual occurrence key: %s", run.OccurrenceKey)
 	}
 }
+
+func TestProactiveTool_UpdateTaskRaceDoesNotResurrect(t *testing.T) {
+	env := setupProactiveTool(t)
+	ctx := context.Background()
+	create := func(name string) string {
+		res := env.tool.Execute(&ExecuteContext{Ctx: ctx, UserID: "u1", Confirm: (&confirmRecorder{}).fn(), ConfirmSupported: true}, "create_task", mkArg(t, createTaskArgs(name)))
+		if !res.Success {
+			t.Fatalf("create %s: %s", name, res.Error)
+		}
+		return decodeData(t, res)["task_id"].(string)
+	}
+	// 等待确认期间被 delete：确认后不得复活
+	delID := create("删除竞态")
+	recDel := &confirmRecorder{resp: func(*ConfirmRequest) *ConfirmDecision {
+		if err := env.repo.DeleteTask(ctx, "u1", delID, env.now); err != nil {
+			t.Errorf("delete during confirm: %v", err)
+		}
+		return &ConfirmDecision{Approved: true}
+	}}
+	res := env.tool.Execute(&ExecuteContext{Ctx: ctx, UserID: "u1", Confirm: recDel.fn(), ConfirmSupported: true}, "update_task", mkArg(t, map[string]any{"task_id": delID, "name": "复活?"}))
+	if res.Success {
+		t.Fatalf("update on deleted task should fail")
+	}
+	tk, _ := env.repo.FindTaskByIDAny(ctx, delID)
+	if tk.Status != model.ProactiveTaskDeleted || tk.Name == "复活?" {
+		t.Errorf("deleted task resurrected/mutated: %+v", tk)
+	}
+	// 等待确认期间被 pause：更新成功但状态保持 paused
+	pauseID := create("暂停竞态")
+	recPause := &confirmRecorder{resp: func(*ConfirmRequest) *ConfirmDecision {
+		if _, err := env.repo.SetTaskStatus(ctx, "u1", pauseID, model.ProactiveTaskActive, model.ProactiveTaskPaused, env.now); err != nil {
+			t.Errorf("pause during confirm: %v", err)
+		}
+		return &ConfirmDecision{Approved: true}
+	}}
+	res = env.tool.Execute(&ExecuteContext{Ctx: ctx, UserID: "u1", Confirm: recPause.fn(), ConfirmSupported: true}, "update_task", mkArg(t, map[string]any{"task_id": pauseID, "name": "暂停后改名"}))
+	if !res.Success {
+		t.Fatalf("update paused task: %s", res.Error)
+	}
+	tk, _ = env.repo.FindTaskByIDAny(ctx, pauseID)
+	if tk.Status != model.ProactiveTaskPaused || tk.Name != "暂停后改名" {
+		t.Errorf("paused task status/name wrong: %+v", tk)
+	}
+}

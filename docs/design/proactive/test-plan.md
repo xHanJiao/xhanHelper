@@ -134,7 +134,7 @@
 | ID | 内容 |
 |---|---|
 | SW-10 | Mac 目标 `xcrun swiftc -typecheck` 通过（含新 `ProactiveClientService` / `ClientToolExecutor` / 通知/确认分支） |
-| SW-11 | `UITESTD` 选例：确认条/通知/会话跳转如有 UI 测试面，按 diff 选 `--only` 或 `--fast`；不默认全量 |
+| SW-11 | `UITESTD` 选例：确认条/通知/会话跳转如有 UI 测试面，按 diff 选 `--only` 或 `--fast`；不默认全量（已新增 `tests/xhan_helper/test_proactive.py::test_server_tool_confirm_bar_renders_and_rejects`，本轮只做 collect-only，未实跑） |
 | SW-12 | 真机手测清单见 §4 与 §9 |
 
 ## 4. 真机 / 端到端手测清单（必须真人）
@@ -321,7 +321,7 @@
 - **J once 完成**：计划 occurrence 终态（含 missed）→ `completed`（即使 paused；deleted 保持 deleted）；manual run 终态不置 completed。
 - **K 确认能力协商**：`/api/chat` 可选 `supports_tool_confirm` 默认 false；false 时 create/update/delete **立即**可读 denied（不等 120s、不发帧、不落库），`capabilities.can_confirm=false`；新版 Mac 在 `SSEClient.swift` 请求体固定发 true；首版仅新版 Mac 可管理主动任务，Web 前端不改 UI。
 - **L 时区日期**：`timezone` 缺省用 `proactive.default_timezone`（默认 `Asia/Shanghai`）；`local_date` 取 `scheduled_for` 任务时区日历日（manual 取 claim 时刻）；retry 不随 claim 日期漂移；合并会话分节日期用各 run 快照时区。
-- **边界比较器**：`next_attempt_at<=now`、`deadline_at>now`（过期判定 `deadline_at<=now`）、`attempt_count<max_attempts`、`attempt_count>0 || scheduled_for>now-24h`（恰 24h 仍补）、`now+delay>=deadline_at` → exhausted、`expires_at<=now` 过期、`run_timeout` 到点 → `failed(run_timeout)`。
+- **边界比较器**：`next_attempt_at<=now`、`deadline_at>now`（过期判定 `deadline_at<=now`）、`attempt_count<max_attempts`、`attempt_count>0 || scheduled_for>=now-24h`（恰 24h 仍补）、`now+delay>=deadline_at` → exhausted、`expires_at<=now` 过期、`run_timeout` 到点 → `failed(run_timeout)`。
 
 ## 9. 真机手测补充（在 §4 七项之外）
 

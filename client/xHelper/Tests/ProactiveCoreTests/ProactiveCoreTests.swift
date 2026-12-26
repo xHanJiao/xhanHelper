@@ -121,6 +121,14 @@ final class ProactiveCoreTests: XCTestCase {
         XCTAssertEqual(q.next(isLoggedIn: true, now: now), ["g2"])
     }
 
+    func testErrorPolicyStopsOnlyOn401() {
+        XCTAssertTrue(ProactiveErrorPolicy.shouldStop(statusCode: 401))
+        XCTAssertFalse(ProactiveErrorPolicy.shouldStop(statusCode: 403))
+        XCTAssertFalse(ProactiveErrorPolicy.shouldStop(statusCode: 404))
+        XCTAssertFalse(ProactiveErrorPolicy.shouldStop(statusCode: 500))
+        XCTAssertFalse(ProactiveErrorPolicy.shouldStop(statusCode: 0))
+    }
+
     func testPollStateMachine() {
         var st = ProactivePollState(pollInterval: 30)
         let t0 = Date(timeIntervalSince1970: 1000)

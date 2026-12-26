@@ -73,7 +73,7 @@ final class ProactiveClientService: ObservableObject {
     @discardableResult
     private func handleAPIError(_ error: Error, context: String) -> Bool {
         let ns = error as NSError
-        if ns.code == 401 {
+        if ProactiveErrorPolicy.shouldStop(statusCode: ns.code) {
             LogBuffer.shared.error("[Proactive] \(context): unauthorized (401), stopping")
             state.onUnauthorized()
             stop()
@@ -110,7 +110,7 @@ final class ProactiveClientService: ObservableObject {
                 LogBuffer.shared.warning("[Proactive] execute: missing HTTP response run=\(runID)")
                 return
             }
-            if http.statusCode == 401 {
+            if ProactiveErrorPolicy.shouldStop(statusCode: http.statusCode) {
                 state.onUnauthorized()
                 NotificationCenter.default.post(name: .authUnauthorized, object: nil, userInfo: ["token": token])
                 stop()
@@ -186,7 +186,7 @@ final class ProactiveClientService: ObservableObject {
             LogBuffer.shared.info("[Proactive] client tool result submitted: \(toolName) call_id=\(callID)")
         } catch {
             let ns = error as NSError
-            if ns.code == 401 {
+            if ProactiveErrorPolicy.shouldStop(statusCode: ns.code) {
                 state.onUnauthorized()
                 stop()
             } else {

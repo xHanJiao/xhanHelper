@@ -10,6 +10,7 @@ class NotificationManager: ObservableObject {
     @Published var isAuthorized = false
     /// 本 App 运行内已提示过的投递 id（重启后清空 → 仍 pending 的再提示一次）。
     private var notifiedProactiveDeliveryIDs = Set<String>()
+    private var logProactivePermissionDenied = true
 
     func requestAuthorization() async -> Bool {
         let center = UNUserNotificationCenter.current()
@@ -113,10 +114,14 @@ class NotificationManager: ObservableObject {
     func syncProactiveDeliveries(items: [ProactiveDeliveryItem]) async {
         guard let plan = ProactiveNotificationPlanner.plan(newItems: items, alreadyNotified: notifiedProactiveDeliveryIDs) else { return }
         let granted = await requestAuthorization()
-        notifiedProactiveDeliveryIDs.formUnion(plan.deliveryIDs)
-        if !granted {
-            LogBuffer.shared.info("[Proactive] notification permission denied; \(plan.deliveryIDs.count) pending kept for overview")
+        guard granted else {
+            if logProactivePermissionDenied {
+                logProactivePermissionDenied = false
+                LogBuffer.shared.info("[Proactive] notification permission denied; pending kept for overview")
+            }
+            return
         }
+        logProactivePermissionDenied = true
         let content = UNMutableNotificationContent()
         content.title = plan.title
         content.body = plan.body
@@ -125,6 +130,7 @@ class NotificationManager: ObservableObject {
         let request = UNNotificationRequest(identifier: plan.identifier, content: content, trigger: nil)
         do {
             try await UNUserNotificationCenter.current().add(request)
+            notifiedProactiveDeliveryIDs.formUnion(plan.deliveryIDs)
         } catch {
             LogBuffer.shared.error("[Proactive] schedule notification failed: \(error)")
         }

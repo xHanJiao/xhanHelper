@@ -100,6 +100,11 @@ func (s *ProactiveScheduler) runTimeout() time.Duration {
 // Start 启动调度 goroutine（先回收上次进程遗留的 running → failed(scheduler_restarted)），阻塞到 ctx 结束。
 func (s *ProactiveScheduler) Start(ctx context.Context) {
 	s.RecoverOnStartup(ctx)
+	s.StartAfterRecovery(ctx)
+}
+
+// StartAfterRecovery 启动调度循环（调用方已完成 RecoverOnStartup，避免重复回收），阻塞到 ctx 结束。
+func (s *ProactiveScheduler) StartAfterRecovery(ctx context.Context) {
 	interval := time.Duration(s.tickSeconds()) * time.Second
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()

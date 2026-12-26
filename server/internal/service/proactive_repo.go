@@ -101,12 +101,14 @@ func (r *ProactiveRepo) ListTasks(ctx context.Context, userID, status string, li
 	return list, total, err
 }
 
-func (r *ProactiveRepo) UpdateTask(ctx context.Context, t *model.ProactiveTask, now time.Time) error {
-	return r.db.WithContext(ctx).Model(&model.ProactiveTask{}).Where("id = ? AND user_id = ?", t.ID, t.UserID).
+// UpdateTask 更新任务配置（不写 status：状态迁移只走 SetTaskStatus/DeleteTask）。
+// 以 CAS 拒绝更新已删除/已完成任务；返回是否更新成功。
+func (r *ProactiveRepo) UpdateTask(ctx context.Context, t *model.ProactiveTask, now time.Time) (bool, error) {
+	res := r.db.WithContext(ctx).Model(&model.ProactiveTask{}).
+		Where("id = ? AND user_id = ? AND status NOT IN ?", t.ID, t.UserID, []string{model.ProactiveTaskDeleted, model.ProactiveTaskCompleted}).
 		Updates(map[string]any{
 			"name":                  t.Name,
 			"instruction":           t.Instruction,
-			"status":                t.Status,
 			"schedule_kind":         t.ScheduleKind,
 			"run_at":                t.RunAt,
 			"cron_expr":             t.CronExpr,
@@ -117,7 +119,8 @@ func (r *ProactiveRepo) UpdateTask(ctx context.Context, t *model.ProactiveTask, 
 			"required_outputs_json": t.RequiredOutputsJSON,
 			"confirmed_at":          t.ConfirmedAt,
 			"updated_at":            now.UTC(),
-		}).Error
+		})
+	return res.RowsAffected == 1, res.Error
 }
 
 // SetTaskStatus 状态迁移（CAS：必须从 fromStatus 迁到 toStatus）。
@@ -414,9 +417,12 @@ func (r *ProactiveRepo) PromoteClientRuns(ctx context.Context, now time.Time, wi
 	now = now.UTC()
 	cutoff := now.Add(-window)
 	var candidates []model.ProactiveRun
+	activeRunStates := []string{model.ProactiveRunRunning, model.ProactiveRunPendingClient}
 	err := r.db.WithContext(ctx).
-		Where("state = ? AND requires_client = ? AND next_attempt_at <= ? AND attempt_count = 0 AND scheduled_for > ?",
+		Where("state = ? AND requires_client = ? AND next_attempt_at <= ? AND attempt_count = 0 AND scheduled_for >= ?",
 			model.ProactiveRunPending, true, now, cutoff).
+		Where("EXISTS (SELECT 1 FROM proactive_tasks t WHERE t.id = proactive_runs.task_id AND t.status = ?)", model.ProactiveTaskActive).
+		Where("NOT EXISTS (SELECT 1 FROM proactive_runs r2 WHERE r2.task_id = proactive_runs.task_id AND r2.id <> proactive_runs.id AND r2.state IN ?)", activeRunStates).
 		Order("scheduled_for ASC, id ASC").Limit(batch * 2).Find(&candidates).Error
 	if err != nil {
 		return 0, err
@@ -459,7 +465,7 @@ func (r *ProactiveRepo) PromoteClientRuns(ctx context.Context, now time.Time, wi
 					return err
 				}
 				if run.State != model.ProactiveRunPending || !run.RequiresClient || run.AttemptCount != 0 ||
-					run.NextAttemptAt.After(now) || !run.ScheduledFor.After(cutoff) {
+					run.NextAttemptAt.After(now) || run.ScheduledFor.Before(cutoff) {
 					return nil
 				}
 				res := tx.Model(&model.ProactiveRun{}).
@@ -487,9 +493,12 @@ func (r *ProactiveRepo) ClaimNextServerRun(ctx context.Context, now time.Time, w
 	now = now.UTC()
 	cutoff := now.Add(-window)
 	var candidates []model.ProactiveRun
+	activeRunStates := []string{model.ProactiveRunRunning, model.ProactiveRunPendingClient}
 	err := r.db.WithContext(ctx).
-		Where("state = ? AND requires_client = ? AND next_attempt_at <= ? AND attempt_count < max_attempts AND (deadline_at IS NULL OR deadline_at > ?) AND (attempt_count > 0 OR scheduled_for > ?)",
+		Where("state = ? AND requires_client = ? AND next_attempt_at <= ? AND attempt_count < max_attempts AND (deadline_at IS NULL OR deadline_at > ?) AND (attempt_count > 0 OR scheduled_for >= ?)",
 			model.ProactiveRunPending, false, now, now, cutoff).
+		Where("EXISTS (SELECT 1 FROM proactive_tasks t WHERE t.id = proactive_runs.task_id AND t.status = ?)", model.ProactiveTaskActive).
+		Where("NOT EXISTS (SELECT 1 FROM proactive_runs r2 WHERE r2.task_id = proactive_runs.task_id AND r2.id <> proactive_runs.id AND r2.state IN ?)", activeRunStates).
 		Order("scheduled_for ASC, id ASC").Limit(50).Find(&candidates).Error
 	if err != nil {
 		return nil, err
@@ -525,7 +534,7 @@ func (r *ProactiveRepo) ClaimNextServerRun(ctx context.Context, now time.Time, w
 				}
 				if run.State != model.ProactiveRunPending || run.RequiresClient || run.NextAttemptAt.After(now) ||
 					run.AttemptCount >= run.MaxAttempts || (run.DeadlineAt != nil && !run.DeadlineAt.After(now)) ||
-					(run.AttemptCount == 0 && !run.ScheduledFor.After(cutoff)) {
+					(run.AttemptCount == 0 && run.ScheduledFor.Before(cutoff)) {
 					return nil
 				}
 				updates := map[string]any{
@@ -602,7 +611,7 @@ func (r *ProactiveRepo) ClaimClientRun(ctx context.Context, userID, runID string
 			if run.DeadlineAt != nil && !run.DeadlineAt.After(now) {
 				return ErrProactiveGone
 			}
-			if run.AttemptCount == 0 && !run.ScheduledFor.After(cutoff) {
+			if run.AttemptCount == 0 && run.ScheduledFor.Before(cutoff) {
 				return ErrProactiveGone
 			}
 			updates := map[string]any{
@@ -640,7 +649,7 @@ func (r *ProactiveRepo) FindPendingClientRun(ctx context.Context, userID string,
 	cutoff := now.Add(-window)
 	var runs []model.ProactiveRun
 	err := r.db.WithContext(ctx).
-		Where("user_id = ? AND state = ? AND next_attempt_at <= ? AND attempt_count < max_attempts AND (deadline_at IS NULL OR deadline_at > ?) AND (attempt_count > 0 OR scheduled_for > ?)",
+		Where("user_id = ? AND state = ? AND next_attempt_at <= ? AND attempt_count < max_attempts AND (deadline_at IS NULL OR deadline_at > ?) AND (attempt_count > 0 OR scheduled_for >= ?)",
 			userID, model.ProactiveRunPendingClient, now, now, cutoff).
 		Where("EXISTS (SELECT 1 FROM proactive_tasks t WHERE t.id = proactive_runs.task_id AND t.status = ?)", model.ProactiveTaskActive).
 		Order("scheduled_for ASC, id ASC").Limit(1).Find(&runs).Error
@@ -724,7 +733,9 @@ func (r *ProactiveRepo) FinalizeRun(ctx context.Context, runID string, now time.
 					return fmt.Errorf("finalize run %s: missing delivery kind for state %s", runID, opts.State)
 				}
 				taskName := ""
-				if snap, err := run.ParseSnapshot(); err == nil && snap != nil {
+				if snap, err := run.ParseSnapshot(); err != nil || snap == nil {
+					logging.L().Warn("[proactive] parse run snapshot failed", zap.String("run_id", run.ID), zap.Error(err))
+				} else {
 					taskName = snap.TaskName
 				}
 				expires := now.Add(opts.DeliveryTTL)
@@ -986,7 +997,9 @@ func (r *ProactiveRepo) OpenDeliveries(ctx context.Context, userID string, ids [
 				title = deliveryTitle(d)
 				body = d.Body
 				if run := runByID[d.RunID]; run != nil {
-					if snap, err := run.ParseSnapshot(); err == nil && snap != nil {
+					if snap, err := run.ParseSnapshot(); err != nil || snap == nil {
+						logging.L().Warn("[proactive] parse run snapshot failed", zap.String("run_id", run.ID), zap.Error(err))
+					} else {
 						loc := snapshotLocation(snap.Timezone)
 						date := run.ScheduledFor.In(loc).Format("2006-01-02")
 						title = d.TaskName + " · " + date
@@ -1001,7 +1014,9 @@ func (r *ProactiveRepo) OpenDeliveries(ctx context.Context, userID string, ids [
 					}
 					loc := time.UTC
 					if run := runByID[d.RunID]; run != nil {
-						if snap, err := run.ParseSnapshot(); err == nil && snap != nil {
+						if snap, err := run.ParseSnapshot(); err != nil || snap == nil {
+							logging.L().Warn("[proactive] parse run snapshot failed", zap.String("run_id", run.ID), zap.Error(err))
+						} else {
 							loc = snapshotLocation(snap.Timezone)
 						}
 					}
@@ -1025,13 +1040,19 @@ func (r *ProactiveRepo) OpenDeliveries(ctx context.Context, userID string, ids [
 				}
 				if run := runByID[d.RunID]; run != nil {
 					item.Summary = run.Summary
-					for _, ref := range run.ParseRefusals() {
+					refs, rerr := run.ParseRefusals()
+					if rerr != nil {
+						logging.L().Warn("[proactive] parse run refusals failed", zap.String("run_id", run.ID), zap.Error(rerr))
+					}
+					for _, ref := range refs {
 						if ref.Grantable {
 							item.PermissionDenied = append(item.PermissionDenied, ref.Display())
 						}
 					}
 				} else if d.PermissionDeniedJSON != "" {
-					_ = json.Unmarshal([]byte(d.PermissionDeniedJSON), &item.PermissionDenied)
+					if err := json.Unmarshal([]byte(d.PermissionDeniedJSON), &item.PermissionDenied); err != nil {
+						logging.L().Warn("[proactive] parse delivery permission denied failed", zap.String("delivery_id", d.ID), zap.Error(err))
+					}
 				}
 				pctx.Items = append(pctx.Items, item)
 			}
@@ -1093,10 +1114,12 @@ func deliveryTitle(d *model.ProactiveDelivery) string {
 }
 
 func snapshotLocation(tz string) *time.Location {
-	if loc, err := time.LoadLocation(tz); err == nil && loc != nil {
-		return loc
+	loc, err := time.LoadLocation(tz)
+	if err != nil || loc == nil {
+		logging.L().Warn("[proactive] invalid snapshot timezone, fallback UTC", zap.String("timezone", tz), zap.Error(err))
+		return time.UTC
 	}
-	return time.UTC
+	return loc
 }
 
 func truncateRunesProactive(s string, max int) string {

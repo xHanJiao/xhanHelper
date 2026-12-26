@@ -122,23 +122,23 @@ func (o *Orchestrator) makeConfirmFunc(ctx context.Context, req *RunRequest, tur
 			return &tool.ConfirmDecision{Approved: false, Message: "确认请求序列化失败"}
 		}
 		evt := &llm.StreamEvent{Type: "tool_confirm", Content: string(payload)}
-		// 发送阻塞上限 5s；SSE 通道关闭/满时直接 denied。
+		var ctxDone <-chan struct{}
+		if ctx != nil {
+			ctxDone = ctx.Done()
+		}
+		// 发送阻塞上限 5s；SSE 通道关闭/满或 turn 取消时 denied。
 		sendTimer := time.NewTimer(5 * time.Second)
 		select {
 		case events <- evt:
 			sendTimer.Stop()
 		case <-sendTimer.C:
 			return &tool.ConfirmDecision{Approved: false, Message: "确认请求发送超时"}
-		default:
+		case <-ctxDone:
 			sendTimer.Stop()
-			return &tool.ConfirmDecision{Approved: false, Message: "确认请求发送失败"}
+			return &tool.ConfirmDecision{Approved: false, Message: "请求已取消"}
 		}
 		timer := time.NewTimer(time.Until(deadline))
 		defer timer.Stop()
-		var ctxDone <-chan struct{}
-		if ctx != nil {
-			ctxDone = ctx.Done()
-		}
 		select {
 		case approved := <-ch:
 			if approved {

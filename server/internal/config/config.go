@@ -1569,9 +1569,6 @@ func validate(cfg *Config) error {
 	return nil
 }
 
-// validateOrigins — content_origin / web_origin 校验与默认值（设计 §4.5 / §8.3）。
-// 非 release：留空给开发默认值（content.localhost ≠ localhost，Cookie 不分端口所以必须 host 不同）；
-// release：必须显式配置、https、无路径/查询/用户信息，且两者 host 不同。
 // mergeProactiveConfig 非零值覆盖（与 SubAgentConfig 同款）。
 func mergeProactiveConfig(dst, src *ProactiveConfig) {
 	if src.TickSeconds != 0 {
@@ -1624,6 +1621,9 @@ func mergeProactiveConfig(dst, src *ProactiveConfig) {
 	}
 }
 
+// validateOrigins — content_origin / web_origin 校验与默认值（设计 §4.5 / §8.3）。
+// 非 release：留空给开发默认值（content.localhost ≠ localhost，Cookie 不分端口所以必须 host 不同）；
+// release：必须显式配置、https、无路径/查询/用户信息，且两者 host 不同。
 func validateOrigins(cfg *Config) error {
 	if cfg.Server.ContentOrigin == "" {
 		if cfg.Server.Mode == "release" {

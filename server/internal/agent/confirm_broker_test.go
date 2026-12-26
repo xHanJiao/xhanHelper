@@ -132,13 +132,27 @@ func TestMakeConfirmFunc_EventsAndUnsupported(t *testing.T) {
 	if broker.PendingCount() != 0 {
 		t.Errorf("pending leak after timeout: %d", broker.PendingCount())
 	}
-	// 事件通道 nil / 无法送达 → denied（不阻塞 120s）
+	// 事件通道满且 turn 取消 → denied（不阻塞 120s；不立刻 default 丢弃）
 	events = make(chan *llm.StreamEvent, 1)
-	fn = o.makeConfirmFunc(context.Background(), req, "turn-4", events)
 	events <- &llm.StreamEvent{Type: "occupied"}
-	dec = fn(&tool.ConfirmRequest{Tool: "proactive", Function: "create_task", Title: "x"})
-	if dec == nil || dec.Approved {
-		t.Errorf("send failure should deny: %+v", dec)
+	sctx, scancel := context.WithCancel(context.Background())
+	fn = o.makeConfirmFunc(sctx, req, "turn-4", events)
+	sdone := make(chan *tool.ConfirmDecision, 1)
+	go func() {
+		sdone <- fn(&tool.ConfirmRequest{Tool: "proactive", Function: "create_task", Title: "x"})
+	}()
+	time.Sleep(20 * time.Millisecond)
+	scancel()
+	select {
+	case dec = <-sdone:
+		if dec == nil || dec.Approved || dec.TimedOut {
+			t.Errorf("send cancel should deny: %+v", dec)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("send full channel did not return on ctx cancel")
+	}
+	if broker.PendingCount() != 0 {
+		t.Errorf("pending leak after send cancel: %d", broker.PendingCount())
 	}
 	fnNil := o.makeConfirmFunc(context.Background(), req, "turn-5", nil)
 	if dec := fnNil(&tool.ConfirmRequest{}); dec == nil || dec.Approved {

@@ -796,7 +796,7 @@ class ChatViewModel: ObservableObject {
 
     // MARK: - 服务端工具确认条（tool_confirm，主动任务写操作）
 
-    private func handleServerToolConfirm(_ data: String) {
+    func handleServerToolConfirm(_ data: String) {
         guard let d = data.data(using: .utf8),
               let conf = try? JSONDecoder().decode(ServerToolConfirm.self, from: d),
               !conf.confirmID.isEmpty else {
@@ -809,6 +809,10 @@ class ChatViewModel: ObservableObject {
             return
         }
         pendingServerConfirmations.append(conf)
+        armServerConfirmTimeout(for: conf)
+    }
+
+    private func armServerConfirmTimeout(for conf: ServerToolConfirm) {
         // 超时兜底：服务端也会超时返回 denied；到点只移除 UI，不补发拒绝（避免与服务端超时竞态）
         let deadline: Date = {
             if let s = conf.deadlineAt {
@@ -833,25 +837,38 @@ class ChatViewModel: ObservableObject {
         }
     }
 
-    /// 用户点击服务端确认条：同意/拒绝回执 POST /api/chat/tool-confirm。
-    func resolveServerToolConfirm(id: String, approve: Bool) {
-        guard let idx = pendingServerConfirmations.firstIndex(where: { $0.confirmID == id }) else { return }
-        pendingServerConfirmations.remove(at: idx)
+    private func removePendingServerConfirm(id: String) {
+        if let idx = pendingServerConfirmations.firstIndex(where: { $0.confirmID == id }) {
+            pendingServerConfirmations.remove(at: idx)
+        }
         serverConfirmTimeoutTasks.removeValue(forKey: id)?.cancel()
-        guard !handledServerConfirmIDs.contains(id) else { return }
+    }
+
+    /// 用户点击服务端确认条：同意/拒绝回执 POST /api/chat/tool-confirm。
+    /// 失败（非 404）保留确认条并允许重试；成功或 404 才移除。
+    func resolveServerToolConfirm(id: String, approve: Bool) {
+        guard pendingServerConfirmations.contains(where: { $0.confirmID == id }),
+              !handledServerConfirmIDs.contains(id) else { return }
         handledServerConfirmIDs.insert(id)
+        serverConfirmTimeoutTasks.removeValue(forKey: id)?.cancel()
         let api = apiClient
         Task { @MainActor [weak self] in
             do {
                 try await api.submitToolConfirm(confirmID: id, approved: approve)
+                self?.removePendingServerConfirm(id: id)
                 LogBuffer.shared.info("[Proactive] tool_confirm resolved id=\(id) approved=\(approve)")
             } catch let error as NSError {
                 if error.code == 404 {
                     // 服务端已超时/已消费：幂等忽略
+                    self?.removePendingServerConfirm(id: id)
                     LogBuffer.shared.info("[Proactive] tool_confirm already resolved id=\(id)")
                 } else {
                     LogBuffer.shared.warning("[Proactive] tool_confirm submit failed id=\(id): \(error.localizedDescription)")
                     self?.errorMessage = "确认失败：\(error.localizedDescription)"
+                    self?.handledServerConfirmIDs.remove(id)
+                    if let conf = self?.pendingServerConfirmations.first(where: { $0.confirmID == id }) {
+                        self?.armServerConfirmTimeout(for: conf)
+                    }
                 }
             }
         }
@@ -1995,6 +2012,9 @@ class ChatViewModel: ObservableObject {
         currentTurnID = ""
         pendingConversationID = ""
         handledClientToolCallIDs.removeAll()
+        serverConfirmTimeoutTasks.values.forEach { $0.cancel() }
+        serverConfirmTimeoutTasks.removeAll()
+        pendingServerConfirmations.removeAll()
         handledServerConfirmIDs.removeAll()
         isResumeInFlight = false // 上一轮续传若以「200 直接关闭」收尾，标志不许漏到新一轮
         thoughtMessage = nil

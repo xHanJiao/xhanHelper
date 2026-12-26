@@ -1310,3 +1310,69 @@ func TestProactiveHiddenConversationFilters(t *testing.T) {
 		t.Errorf("ListSubConversations should not include hidden: %+v err=%v", rows, err)
 	}
 }
+
+func TestProactiveBoundary_ExactCatchupWindowClaimable(t *testing.T) {
+	repo, _, _, cleanup := setupProactiveRepo(t)
+	defer cleanup()
+	ctx := context.Background()
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	cutoff := now.Add(-24 * time.Hour)
+	seedTask(t, repo, "t-edge-srv", "u1", model.ProactiveScheduleCron, nil, model.ProactiveGrant{})
+	seedRun(t, repo, model.ProactiveRun{ID: "edge-srv", TaskID: "t-edge-srv", OccurrenceKey: "sched:1", State: model.ProactiveRunPending, AttemptCount: 0, ScheduledFor: cutoff, NextAttemptAt: now})
+	seedTask(t, repo, "t-edge-cli", "u1", model.ProactiveScheduleCron, nil, model.ProactiveGrant{})
+	seedRun(t, repo, model.ProactiveRun{ID: "edge-cli", TaskID: "t-edge-cli", OccurrenceKey: "sched:1", State: model.ProactiveRunPending, RequiresClient: true, AttemptCount: 0, ScheduledFor: cutoff, NextAttemptAt: now})
+	// 恰 24h 不判 missed
+	if n, err := repo.ExpireRuns(ctx, now, 24*time.Hour, 200); err != nil || n != 0 {
+		t.Fatalf("exact cutoff should not expire: n=%d err=%v", n, err)
+	}
+	// 恰 24h 可晋升 + pending-run 可见 + claim 成功
+	if n, err := repo.PromoteClientRuns(ctx, now, 24*time.Hour, 200); err != nil || n != 1 {
+		t.Fatalf("exact cutoff promote n=%d err=%v", n, err)
+	}
+	pend, err := repo.FindPendingClientRun(ctx, "u1", now, 24*time.Hour)
+	if err != nil || pend == nil || pend.ID != "edge-cli" {
+		t.Fatalf("exact cutoff pending-run=%+v err=%v", pend, err)
+	}
+	cl, err := repo.ClaimClientRun(ctx, "u1", "edge-cli", now, 24*time.Hour, 6*time.Hour)
+	if err != nil || cl == nil || cl.ID != "edge-cli" {
+		t.Fatalf("exact cutoff client claim=%+v err=%v", cl, err)
+	}
+	srv, err := repo.ClaimNextServerRun(ctx, now, 24*time.Hour, 6*time.Hour)
+	if err != nil || srv == nil || srv.ID != "edge-srv" {
+		t.Fatalf("exact cutoff server claim=%+v err=%v", srv, err)
+	}
+}
+
+func TestProactiveClaimSkipBlockedCandidateWindow(t *testing.T) {
+	repo, _, _, cleanup := setupProactiveRepo(t)
+	defer cleanup()
+	ctx := context.Background()
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	seedTask(t, repo, "t-paused", "u1", model.ProactiveScheduleCron, nil, model.ProactiveGrant{})
+	if ok, err := repo.SetTaskStatus(ctx, "u1", "t-paused", model.ProactiveTaskActive, model.ProactiveTaskPaused, now); err != nil || !ok {
+		t.Fatalf("pause task: %v", err)
+	}
+	// 60 条更早的暂停任务 pending run 占满旧候选窗（LIMIT 50）
+	for i := 0; i < 60; i++ {
+		seedRun(t, repo, model.ProactiveRun{ID: fmt.Sprintf("paused-%02d", i), TaskID: "t-paused", OccurrenceKey: fmt.Sprintf("sched:%d", i), State: model.ProactiveRunPending, ScheduledFor: now.Add(-time.Duration(2+i) * time.Hour), NextAttemptAt: now})
+	}
+	seedTask(t, repo, "t-valid", "u1", model.ProactiveScheduleCron, nil, model.ProactiveGrant{})
+	seedRun(t, repo, model.ProactiveRun{ID: "valid-srv", TaskID: "t-valid", OccurrenceKey: "sched:1", State: model.ProactiveRunPending, ScheduledFor: now.Add(-time.Minute), NextAttemptAt: now})
+	got, err := repo.ClaimNextServerRun(ctx, now, 24*time.Hour, 6*time.Hour)
+	if err != nil || got == nil || got.ID != "valid-srv" {
+		t.Fatalf("blocked candidates must not starve valid claim: got=%+v err=%v", got, err)
+	}
+	// Promote 同款：batch=1 候选窗 2 条，两条暂停任务 run 更早排在前，仍应晋升有效 run
+	seedRun(t, repo, model.ProactiveRun{ID: "paused-c1", TaskID: "t-paused", OccurrenceKey: "sched:c1", State: model.ProactiveRunPending, RequiresClient: true, ScheduledFor: now.Add(-30 * time.Hour), NextAttemptAt: now})
+	seedRun(t, repo, model.ProactiveRun{ID: "paused-c2", TaskID: "t-paused", OccurrenceKey: "sched:c2", State: model.ProactiveRunPending, RequiresClient: true, ScheduledFor: now.Add(-29 * time.Hour), NextAttemptAt: now})
+	seedTask(t, repo, "t-valid-cli", "u1", model.ProactiveScheduleCron, nil, model.ProactiveGrant{})
+	seedRun(t, repo, model.ProactiveRun{ID: "valid-cli", TaskID: "t-valid-cli", OccurrenceKey: "sched:1", State: model.ProactiveRunPending, RequiresClient: true, ScheduledFor: now.Add(-time.Hour), NextAttemptAt: now})
+	n, err := repo.PromoteClientRuns(ctx, now, 48*time.Hour, 1)
+	if err != nil || n != 1 {
+		t.Fatalf("blocked candidates must not starve promote: n=%d err=%v", n, err)
+	}
+	cl, _ := repo.FindPendingClientRun(ctx, "u1", now, 48*time.Hour)
+	if cl == nil || cl.ID != "valid-cli" {
+		t.Errorf("promoted run should be valid-cli: %+v", cl)
+	}
+}

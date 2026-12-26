@@ -614,3 +614,15 @@ proactive:
 10. **once + pause/run_now（J）**：计划 occurrence 终态（含 missed）→ `completed`（即使 paused；deleted 保持 deleted）；manual run 终态不置 completed。
 11. **Web/旧客户端确认条（K）**：`/api/chat` 可选 `supports_tool_confirm`（默认 false）协商；false 时写操作**立即**可读 denied（不阻塞 120s、不落库、不发帧），`capabilities.can_confirm=false`；首版仅新版 Mac 可管理主动任务，Web 前端不改 UI；详见 4a.4 / 5.3 / 5.7。
 12. **时区日期（L）**：`timezone` 缺省取 `proactive.default_timezone`（默认 `Asia/Shanghai`，见 §5.5）；`local_date` 取 `scheduled_for` 的任务时区日历日（manual 取 claim 时刻）；retry 不随 claim 日期漂移；合并会话分节日期用各 run 快照时区；`<proactive_context>` 有界并转义。
+
+## 后续变更
+
+### 2026-12-26 代码评审修复
+
+- **update_task 并发安全**：`ProactiveRepo.UpdateTask` 不再写 `status`，改为 CAS（`status NOT IN (deleted, completed)` 才更新）；确认等待期间任务被 delete 不会复活，被 pause 状态保持 paused，CAS 失败返回可读错误。
+- **隐藏 worker 消息隔离**：`MessageRepo.GetByIDs` / `ListUserMessagesBetween` / `GetByIDCols` 统一排除 `is_sub_agent=1`；新增 `GetByIDColsForUser` 供 `message_search.search_by_range` 按 user 校验锚点；显式传隐藏会话 `conversation_id` 时 `message_search` 直接拒绝。
+- **调度候选窗与 24h 边界**：`ClaimNextServerRun` / `PromoteClientRuns` 候选查询下推 active task + 同 task 无 running/pending_client 条件，避免被暂停任务积压占满窗口；`scheduled_for` 可执行边界统一 `>= cutoff`（恰 24h 仍可补），过期判定保持严格 `<`。
+- **确认条与启动回收**：`makeConfirmFunc` 发送帧阻塞 ≤5s 且支持 turn ctx 取消（去掉立即 default 失败）；`appinit` 在 HTTP 可用前同步执行 `RecoverOnStartup`（新增 `StartAfterRecovery`）；主动 worker 下发 `client_tool_calls` 带 `TurnConvID=隐藏 worker conv`。
+- **客户端稳健性**：`ChatViewModel.resolveServerToolConfirm` 仅在成功/404 后移除确认条，失败保留可重试；新轮次清理 pending 确认条与 timeout task；`NotificationManager.syncProactiveDeliveries` 仅在授权且 add 成功后记为已通知；新增 `ProactiveErrorPolicy`（401 停服务）单测；新增 `XHTestBridge` `simulate_tool_confirm` 与 uitest `test_proactive.py`。
+- **静默错误收口**：`ParseArtifacts`/`ParseRefusals` 返回 error；`OpenDeliveries` / `UpdateTask` / 上下文渲染 / snapshot 解析失败记录日志或返回可读错误；`POST /api/proactive/deliveries/open` 增加 1MB body + 100 条 ids 上限。
+- **未修 P2（涉公共接口变更，留后续）**：`tool_confirm` payload / `/api/chat/tool-confirm` 目前仅实际校验 user（conv/turn 可选）；补 turn/conv 强绑定需要同时改 SSE payload 与客户端请求体，按本轮「P2 不改公共接口」口径暂不修改，已在交付记录。

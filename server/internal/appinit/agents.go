@@ -342,8 +342,10 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 	proactiveScheduler := agent.NewProactiveScheduler(orch, cfg.Proactive)
 
 	if !cfg.Server.BackgroundTasksDisabled() {
+		// 启动孤儿回收必须先于 HTTP 可用（避免刚 claim 的 pending_client 被回收）
+		proactiveScheduler.RecoverOnStartup(bgCtx)
 		go cronRunner.Start(bgCtx)
-		go proactiveScheduler.Start(bgCtx)
+		go proactiveScheduler.StartAfterRecovery(bgCtx)
 	} else {
 		logging.S().Warnf("[appinit] background tasks disabled, skip cronRunner and proactive scheduler")
 	}

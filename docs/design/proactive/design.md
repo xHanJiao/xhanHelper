@@ -253,3 +253,16 @@
 4. **MySQL/SQLite 双驱动**：唯一索引 `(task_id, occurrence_key)`、`OnConflict DoNothing`、条件 UPDATE claim、delivery open 事务幂等
 5. **隐私与隔离**：通知正文摘要级、不落健康数值/凭据日志；隐藏 worker 会话对用户侧不可见不可达（404）
 6. **后续项（本版不做）**：右侧栏只读列表 UI（T7，仅留 overview API）、固定任务线程、命令白名单 shell、iOS APNs
+
+## AGENTS.md 影响
+
+> 功能 worktree 不直接改根 AGENTS.md，留给 release 对账；以下为本功能需要回填的条目（`python3 scripts/check-agents-md.py` 检查项）。
+
+- **目录结构**：新增 `server/internal/proactive/`（Cron 解析 + 下一次触发计算）。
+- **配置**：顶层新增 `proactive` 配置段（`server/conf/config.yaml`；`server/internal/config/config.go` `ProactiveConfig`，默认值/校验/merge 覆盖）。
+- **数据模型**：新增 `ProactiveTask` / `ProactiveRun` / `ProactiveDelivery` 三表（`proactive_tasks` / `proactive_runs` / `proactive_deliveries`）；`Conversation.Hidden bool`；`ConversationExtra.ProactiveContext`。
+- **Tool 表**：新增 `proactive`（主循环管理工具，11 函数：capabilities/list_tasks/get_task/list_runs/get_run/create_task/update_task/delete_task/pause_task/resume_task/run_now）与隐藏工具 `proactive_finish`（仅主动 worker 注入）。
+- **路由 / SSE**：新增 `/api/proactive/overview`、`/api/proactive/pending-run`、`/api/proactive/pending-deliveries`、`/api/proactive/runs/:id/execute`（POST SSE）、`/api/proactive/deliveries/open`、`/api/chat/tool-confirm`；`/api/chat` 可选 `mcp_catalog` / `supports_tool_confirm`；SSE 新增转发 `tool_confirm`。不升 `APIVersion`。
+- **客户端**：新增 `Shared/Services/ProactiveCore.swift`、`ProactiveChatBody.swift`、`ProactiveClientService.swift`、`ClientToolExecutor.swift`；`Package.swift` 新增 `ProactiveCore` / `ProactiveCoreTests`（`ProactiveChatBody.swift` 加入 `ChatWireCore`）；`ChatViewModel` / `ChatView` / `ContentView` / `AppDelegates` / `NotificationManager` / `SSEClient` / `MCPManager` / `APIClient` 接线服务端确认条、通知点击懒会话与客户端轮询；`XHTestBridge` 新增 `simulate_tool_confirm`；uitest 新增 `test_proactive.py`（intrusive）。
+- **依赖**：`server/go.mod` 新增 `github.com/robfig/cron/v3`（仅 parser/Next 调度计算）。`server/conf/config.yaml`、`docs/design/proactive/` 新增设计文档。
+- **行为变化**：隐藏 worker 会话对用户侧统一 404，`message_search` 排除子会话/隐藏消息；`/api/chat` 新增可选协商字段；后台调度器受 `server.disable_background_tasks` 门控。

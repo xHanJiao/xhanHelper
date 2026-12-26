@@ -137,6 +137,21 @@ func (t *MessageSearchTool) Functions() []FuncSchema {
 
 func (t *MessageSearchTool) ReadOnlyFuncs() map[string]bool { return AllReadOnly(t) }
 
+// rejectHiddenConversation 显式指定 conversation_id 时拒绝隐藏 worker 会话，避免探测/读取。
+func (t *MessageSearchTool) rejectHiddenConversation(ec *ExecuteContext, convID string) error {
+	if convID == "" {
+		return nil
+	}
+	conv, err := t.convRepo.FindByID(ec.Ctx, convID)
+	if err != nil {
+		return fmt.Errorf("查询会话失败: %w", err)
+	}
+	if conv != nil && conv.Hidden {
+		return fmt.Errorf("会话不存在")
+	}
+	return nil
+}
+
 // Execute — 统一入口
 func (t *MessageSearchTool) Execute(ec *ExecuteContext, funcName string, args json.RawMessage) *Result {
 	switch funcName {
@@ -192,6 +207,9 @@ func (t *MessageSearchTool) searchByTime(ec *ExecuteContext, args json.RawMessag
 	}
 	if after == nil && before == nil {
 		return &Result{Success: false, Error: "请提供时间范围（start_time/end_time 或 last_n_days/last_n_hours）"}
+	}
+	if err := t.rejectHiddenConversation(ec, a.ConversationID); err != nil {
+		return &Result{Success: false, Error: err.Error()}
 	}
 
 	var cursorTime *time.Time
@@ -267,6 +285,9 @@ func (t *MessageSearchTool) countMessages(ec *ExecuteContext, args json.RawMessa
 	if err != nil {
 		return &Result{Success: false, Error: err.Error()}
 	}
+	if err := t.rejectHiddenConversation(ec, a.ConversationID); err != nil {
+		return &Result{Success: false, Error: err.Error()}
+	}
 
 	var keywords []string
 	if a.Query != "" {
@@ -332,13 +353,24 @@ func (t *MessageSearchTool) searchByRange(ec *ExecuteContext, args json.RawMessa
 		return &Result{Success: false, Error: "msg_id_start 和 msg_id_end 不能为空"}
 	}
 
-	startMsg, err := t.msgRepo.GetByIDCols(ec.Ctx, a.MsgIDStart, "id", "conversation_id", "created_at")
-	if err != nil || startMsg == nil {
+	startMsg, err := t.msgRepo.GetByIDColsForUser(ec.Ctx, ec.UserID, a.MsgIDStart, "id", "conversation_id", "created_at")
+	if err != nil {
+		logging.L().Error("[message_search] get start anchor failed", zap.Error(err))
 		return &Result{Success: false, Error: fmt.Sprintf("消息 %s 不存在", a.MsgIDStart)}
 	}
-	endMsg, err := t.msgRepo.GetByIDCols(ec.Ctx, a.MsgIDEnd, "id", "created_at")
-	if err != nil || endMsg == nil {
+	if startMsg == nil {
+		return &Result{Success: false, Error: fmt.Sprintf("消息 %s 不存在", a.MsgIDStart)}
+	}
+	endMsg, err := t.msgRepo.GetByIDColsForUser(ec.Ctx, ec.UserID, a.MsgIDEnd, "id", "created_at")
+	if err != nil {
+		logging.L().Error("[message_search] get end anchor failed", zap.Error(err))
 		return &Result{Success: false, Error: fmt.Sprintf("消息 %s 不存在", a.MsgIDEnd)}
+	}
+	if endMsg == nil {
+		return &Result{Success: false, Error: fmt.Sprintf("消息 %s 不存在", a.MsgIDEnd)}
+	}
+	if err := t.rejectHiddenConversation(ec, startMsg.ConversationID); err != nil {
+		return &Result{Success: false, Error: err.Error()}
 	}
 
 	after := startMsg.CreatedAt

@@ -417,6 +417,12 @@
 | `test_panel_document_row_opens_reader` | 文档面板：点一行真的进阅读器（正文 AX 文本 + active tab）。 | `regress` | — |
 | `test_panel_artifact_row_opens_reader` | 灵阅面板：点一条真的打开产物 tab（不是只渲染卡片）。 | `regress` | — |
 
+## test_proactive（`test_proactive.py`）
+
+| 用例 | 验证什么 | 标记 | 侵入理由（safe 为什么测不了） |
+|---|---|---|---|
+| `test_server_tool_confirm_bar_renders_and_rejects` | 服务端 tool_confirm 确认条：展示标题与权限段，点拒绝后消失。 | `intrusive` | 物理点击服务端确认条；测试桥注入 tool_confirm |
+
 ## 桥协议（`test_protocol.py`）
 
 | 用例 | 验证什么 | 标记 | 侵入理由（safe 为什么测不了） |

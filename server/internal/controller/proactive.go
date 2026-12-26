@@ -139,11 +139,25 @@ func (h *ProactiveHandler) PendingDeliveries(c *gin.Context) {
 
 // OpenDeliveries POST /api/proactive/deliveries/open
 func (h *ProactiveHandler) OpenDeliveries(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
 	var req struct {
 		DeliveryIDs []string `json:"delivery_ids"`
 	}
-	if err := c.ShouldBindJSON(&req); err != nil || len(req.DeliveryIDs) == 0 {
+	if err := c.ShouldBindJSON(&req); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			view.JSONError(c, http.StatusRequestEntityTooLarge, "请求体过大")
+			return
+		}
 		view.JSONError(c, http.StatusBadRequest, "delivery_ids 不能为空")
+		return
+	}
+	if len(req.DeliveryIDs) == 0 {
+		view.JSONError(c, http.StatusBadRequest, "delivery_ids 不能为空")
+		return
+	}
+	if len(req.DeliveryIDs) > 100 {
+		view.JSONError(c, http.StatusBadRequest, "delivery_ids 过多（最多 100 条）")
 		return
 	}
 	userID := c.GetString("user_id")
@@ -239,19 +253,23 @@ func (h *ProactiveHandler) ExecuteRun(c *gin.Context) {
 		zap.String("run_id", shortRunID(claimed.ID)),
 		zap.Int("attempt", claimed.AttemptCount))
 
-	w := c.Writer
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	setDeadline := newDeadlineSetter(w, claimed.ID)
-
-	hello, _ := json.Marshal(map[string]any{
+	hello, herr := json.Marshal(map[string]any{
 		"run_id":      claimed.ID,
 		"task_name":   snap.TaskName,
 		"attempt":     claimed.AttemptCount,
 		"deadline_at": claimed.DeadlineAt,
 		"grant":       snap.Grant,
 	})
+	if herr != nil {
+		logging.L().Error("[proactive] marshal execute hello failed", zap.String("run_id", shortRunID(claimed.ID)), zap.Error(herr))
+		view.JSONError(c, http.StatusInternalServerError, "启动任务失败")
+		return
+	}
+	w := c.Writer
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	setDeadline := newDeadlineSetter(w, claimed.ID)
 	var disconnected atomic.Bool
 	setDeadline()
 	if werr := view.WriteSSE(w, flusher, "hello", string(hello)); werr != nil {

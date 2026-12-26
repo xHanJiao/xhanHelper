@@ -301,7 +301,7 @@ func TestReflectionRunIfEligiblePolicyAndConcurrency(t *testing.T) {
 		t.Fatalf("tz next day should accept: %+v %s %v", r, reason, err)
 	}
 	db.Model(&model.ProactiveRun{}).Where("user_id = ? AND state = ?", "u4", model.ProactiveRunPendingClient).Updates(map[string]any{"state": model.ProactiveRunFailed})
-	if _, nextAt, reason, err := repo.CreateReflectionRunIfEligible(ctx, "u4", time.Date(2026, 12, 26, 15, 0, 0, 0, time.UTC), tzCfg); err != nil || reason != "daily_limit" || nextAt == nil || !nextAt.Equal(time.Date(2026, 12, 25, 16, 0, 0, 0, time.UTC).Add(0)) && !nextAt.Equal(time.Date(2026, 12, 26, 16, 0, 0, 0, time.UTC)) {
+	if _, nextAt, reason, err := repo.CreateReflectionRunIfEligible(ctx, "u4", time.Date(2026, 12, 26, 15, 0, 0, 0, time.UTC), tzCfg); err != nil || reason != "daily_limit" || nextAt == nil || !nextAt.Equal(time.Date(2026, 12, 26, 16, 0, 0, 0, time.UTC)) {
 		t.Errorf("tz daily next boundary wrong: next=%v reason=%s err=%v", nextAt, reason, err)
 	}
 	if task == nil {

@@ -4,7 +4,55 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
+
+func TestProactiveReflectionConfig_YAMLExplicitZero(t *testing.T) {
+	parse := func(t *testing.T, y string) ProactiveConfig {
+		t.Helper()
+		var pc struct {
+			Proactive ProactiveConfig `yaml:"proactive"`
+		}
+		if err := yaml.Unmarshal([]byte(y), &pc); err != nil {
+			t.Fatal(err)
+		}
+		return pc.Proactive
+	}
+	// 缺省字段用默认；显式 0 保留 0
+	var base ProactiveConfig
+	if err := applyProactiveDefaults(&base); err != nil {
+		t.Fatal(err)
+	}
+	zero := parse(t, "proactive:\n  reflection:\n    min_interval_minutes: 0\n    max_research_subagents: 0\n")
+	mergeProactiveConfig(&base, &zero)
+	if err := applyProactiveDefaults(&base); err != nil {
+		t.Fatal(err)
+	}
+	if base.Reflection.MinIntervalMinutes != 0 || base.Reflection.MaxResearchSubagents != 0 {
+		t.Fatalf("explicit zero lost: %+v", base.Reflection)
+	}
+	if base.Reflection.ClientActiveMinutes != 30 || base.Reflection.MaxEvaluationsPerDay != 2 {
+		t.Fatalf("omitted fields should keep defaults: %+v", base.Reflection)
+	}
+	// 仅写 min_interval 不影响 max_research_subagents 默认
+	partial := parse(t, "proactive:\n  reflection:\n    min_interval_minutes: 0\n")
+	if err := applyProactiveDefaults(&partial); err != nil {
+		t.Fatal(err)
+	}
+	if partial.Reflection.MinIntervalMinutes != 0 || partial.Reflection.MaxResearchSubagents != 2 {
+		t.Fatalf("partial explicit zero wrong: %+v", partial.Reflection)
+	}
+	// 非零覆盖
+	nz := parse(t, "proactive:\n  reflection:\n    min_interval_minutes: 480\n")
+	mergeProactiveConfig(&base, &nz)
+	if err := applyProactiveDefaults(&base); err != nil {
+		t.Fatal(err)
+	}
+	if base.Reflection.MinIntervalMinutes != 480 {
+		t.Fatalf("non-zero override lost: %+v", base.Reflection)
+	}
+}
 
 func TestProactiveReflectionConfig_DefaultsAndMerge(t *testing.T) {
 	var c ProactiveConfig

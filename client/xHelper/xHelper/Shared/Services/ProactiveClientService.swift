@@ -25,6 +25,7 @@ final class ProactiveClientService: ObservableObject {
     private var reflectionTracker = ProactiveReflectionTracker()
     private var reflectionConfigLoaded = false
     private var reflectionConfigLoading = false
+    private var reflectionConfigReloadPending = false
     private var lastReflectionConfigAttempt: Date?
     private var reflectionDistributedObservers: [NSObjectProtocol] = []
     private var reflectionWorkspaceObservers: [NSObjectProtocol] = []
@@ -83,6 +84,7 @@ final class ProactiveClientService: ObservableObject {
         reflectionTracker = ProactiveReflectionTracker(config: reflectionConfig)
         reflectionConfigLoaded = false
         reflectionConfigLoading = false
+        reflectionConfigReloadPending = false
         lastReflectionConfigAttempt = nil
         reflectionLocked = false
         reflectionSleeping = false
@@ -108,6 +110,7 @@ final class ProactiveClientService: ObservableObject {
         reflectionTracker = ProactiveReflectionTracker(config: reflectionConfig)
         reflectionConfigLoaded = false
         reflectionConfigLoading = false
+        reflectionConfigReloadPending = false
         lastReflectionConfigAttempt = nil
         reflectionLocked = false
         reflectionSleeping = false
@@ -149,12 +152,22 @@ final class ProactiveClientService: ObservableObject {
     }
 
     private func loadReflectionConfig(force: Bool) async {
-        guard isRunning, !reflectionConfigLoading else { return }
+        guard isRunning else { return }
+        if reflectionConfigLoading {
+            if force { reflectionConfigReloadPending = true }
+            return
+        }
         let now = Date()
         if !force, let last = lastReflectionConfigAttempt, now.timeIntervalSince(last) < 60 { return }
         lastReflectionConfigAttempt = now
         reflectionConfigLoading = true
-        defer { reflectionConfigLoading = false }
+        defer {
+            reflectionConfigLoading = false
+            if reflectionConfigReloadPending && isRunning {
+                reflectionConfigReloadPending = false
+                Task { [weak self] in await self?.loadReflectionConfig(force: true) }
+            }
+        }
         let url = baseURL
         let tok = token
         let api = APIClient(baseURL: url, token: tok)

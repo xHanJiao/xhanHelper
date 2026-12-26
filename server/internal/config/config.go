@@ -323,6 +323,29 @@ type ProactiveReflectionConfig struct {
 	ResearchTimeoutSeconds int `yaml:"research_timeout_seconds"`
 	FollowUpSoftDays       int `yaml:"follow_up_soft_days"`
 	FollowUpHardDays       int `yaml:"follow_up_hard_days"`
+
+	// 0 是合法取值（不限制 / 禁用 research），需区分「未配置」与显式 0。
+	minIntervalSet          bool
+	maxResearchSubagentsSet bool
+}
+
+// UnmarshalYAML — 记录可为 0 的字段是否显式出现，供默认值与 merge 判断。
+func (c *ProactiveReflectionConfig) UnmarshalYAML(value *yaml.Node) error {
+	type raw ProactiveReflectionConfig
+	var r raw
+	if err := value.Decode(&r); err != nil {
+		return err
+	}
+	*c = ProactiveReflectionConfig(r)
+	for i := 0; i+1 < len(value.Content); i += 2 {
+		switch value.Content[i].Value {
+		case "min_interval_minutes":
+			c.minIntervalSet = true
+		case "max_research_subagents":
+			c.maxResearchSubagentsSet = true
+		}
+	}
+	return nil
 }
 
 const (
@@ -1609,33 +1632,38 @@ func applyProactiveReflectionDefaults(c *ProactiveReflectionConfig) error {
 		val      *int
 		def, min int
 		max      int
+		zeroFlag *bool
 	}
 	checks := []check{
-		{"proactive.reflection.client_active_minutes", &c.ClientActiveMinutes, ProactiveReflectionDefaultClientActiveMinutes, 1, 240},
-		{"proactive.reflection.idle_reset_seconds", &c.IdleResetSeconds, ProactiveReflectionDefaultIdleResetSeconds, 30, 1800},
-		{"proactive.reflection.min_interval_minutes", &c.MinIntervalMinutes, ProactiveReflectionDefaultMinIntervalMinutes, 0, 1440},
-		{"proactive.reflection.max_evaluations_per_day", &c.MaxEvaluationsPerDay, ProactiveReflectionDefaultMaxEvaluationsPerDay, 1, 24},
-		{"proactive.reflection.max_deliveries_per_day", &c.MaxDeliveriesPerDay, ProactiveReflectionDefaultMaxDeliveriesPerDay, 1, 24},
-		{"proactive.reflection.run_timeout_seconds", &c.RunTimeoutSeconds, ProactiveReflectionDefaultRunTimeoutSeconds, 60, 1800},
-		{"proactive.reflection.max_iterations", &c.MaxIterations, ProactiveReflectionDefaultMaxIterations, 10, 200},
-		{"proactive.reflection.max_research_subagents", &c.MaxResearchSubagents, ProactiveReflectionDefaultMaxResearchSubagents, 0, 4},
-		{"proactive.reflection.research_max_iterations", &c.ResearchMaxIterations, ProactiveReflectionDefaultResearchMaxIterations, 2, 20},
-		{"proactive.reflection.research_timeout_seconds", &c.ResearchTimeoutSeconds, ProactiveReflectionDefaultResearchTimeoutSeconds, 30, 900},
-		{"proactive.reflection.follow_up_soft_days", &c.FollowUpSoftDays, ProactiveReflectionDefaultFollowUpSoftDays, 1, 30},
-		{"proactive.reflection.follow_up_hard_days", &c.FollowUpHardDays, ProactiveReflectionDefaultFollowUpHardDays, 1, 90},
+		{"proactive.reflection.client_active_minutes", &c.ClientActiveMinutes, ProactiveReflectionDefaultClientActiveMinutes, 1, 240, nil},
+		{"proactive.reflection.idle_reset_seconds", &c.IdleResetSeconds, ProactiveReflectionDefaultIdleResetSeconds, 30, 1800, nil},
+		{"proactive.reflection.min_interval_minutes", &c.MinIntervalMinutes, ProactiveReflectionDefaultMinIntervalMinutes, 0, 1440, &c.minIntervalSet},
+		{"proactive.reflection.max_evaluations_per_day", &c.MaxEvaluationsPerDay, ProactiveReflectionDefaultMaxEvaluationsPerDay, 1, 24, nil},
+		{"proactive.reflection.max_deliveries_per_day", &c.MaxDeliveriesPerDay, ProactiveReflectionDefaultMaxDeliveriesPerDay, 1, 24, nil},
+		{"proactive.reflection.run_timeout_seconds", &c.RunTimeoutSeconds, ProactiveReflectionDefaultRunTimeoutSeconds, 60, 1800, nil},
+		{"proactive.reflection.max_iterations", &c.MaxIterations, ProactiveReflectionDefaultMaxIterations, 10, 200, nil},
+		{"proactive.reflection.max_research_subagents", &c.MaxResearchSubagents, ProactiveReflectionDefaultMaxResearchSubagents, 0, 4, &c.maxResearchSubagentsSet},
+		{"proactive.reflection.research_max_iterations", &c.ResearchMaxIterations, ProactiveReflectionDefaultResearchMaxIterations, 2, 20, nil},
+		{"proactive.reflection.research_timeout_seconds", &c.ResearchTimeoutSeconds, ProactiveReflectionDefaultResearchTimeoutSeconds, 30, 900, nil},
+		{"proactive.reflection.follow_up_soft_days", &c.FollowUpSoftDays, ProactiveReflectionDefaultFollowUpSoftDays, 1, 30, nil},
+		{"proactive.reflection.follow_up_hard_days", &c.FollowUpHardDays, ProactiveReflectionDefaultFollowUpHardDays, 1, 90, nil},
 	}
 	for _, ck := range checks {
 		v := *ck.val
 		if v < 0 {
 			return fmt.Errorf("%s 非法: %d（必须 >= 0；0 用默认 %d）", ck.key, v, ck.def)
 		}
-		if v == 0 {
+		explicitZero := ck.zeroFlag != nil && *ck.zeroFlag
+		if v == 0 && !explicitZero {
 			v = ck.def
 		}
 		if v < ck.min || v > ck.max {
 			return fmt.Errorf("%s=%d 超出范围 [%d, %d]", ck.key, v, ck.min, ck.max)
 		}
 		*ck.val = v
+		if ck.zeroFlag != nil {
+			*ck.zeroFlag = false
+		}
 	}
 	if c.MaxDeliveriesPerDay > c.MaxEvaluationsPerDay {
 		return fmt.Errorf("proactive.reflection.max_deliveries_per_day=%d 不能大于 max_evaluations_per_day=%d", c.MaxDeliveriesPerDay, c.MaxEvaluationsPerDay)
@@ -1699,7 +1727,8 @@ func mergeProactiveConfig(dst, src *ProactiveConfig) {
 	mergeProactiveReflectionConfig(&dst.Reflection, &src.Reflection)
 }
 
-// mergeProactiveReflectionConfig 非零值覆盖（0 保留 dst 值，便于 base 默认被 dev 覆盖）。
+// mergeProactiveReflectionConfig 非零值覆盖（0 默认保留 dst 值，便于 base 默认被 dev 覆盖）；
+// 两个可显式 0 的字段按 YAML 是否出现决定覆盖。
 func mergeProactiveReflectionConfig(dst, src *ProactiveReflectionConfig) {
 	mergeInt := func(d *int, s int) {
 		if s != 0 {
@@ -1708,12 +1737,18 @@ func mergeProactiveReflectionConfig(dst, src *ProactiveReflectionConfig) {
 	}
 	mergeInt(&dst.ClientActiveMinutes, src.ClientActiveMinutes)
 	mergeInt(&dst.IdleResetSeconds, src.IdleResetSeconds)
-	mergeInt(&dst.MinIntervalMinutes, src.MinIntervalMinutes)
+	if src.minIntervalSet || src.MinIntervalMinutes != 0 {
+		dst.MinIntervalMinutes = src.MinIntervalMinutes
+		dst.minIntervalSet = true
+	}
 	mergeInt(&dst.MaxEvaluationsPerDay, src.MaxEvaluationsPerDay)
 	mergeInt(&dst.MaxDeliveriesPerDay, src.MaxDeliveriesPerDay)
 	mergeInt(&dst.RunTimeoutSeconds, src.RunTimeoutSeconds)
 	mergeInt(&dst.MaxIterations, src.MaxIterations)
-	mergeInt(&dst.MaxResearchSubagents, src.MaxResearchSubagents)
+	if src.maxResearchSubagentsSet || src.MaxResearchSubagents != 0 {
+		dst.MaxResearchSubagents = src.MaxResearchSubagents
+		dst.maxResearchSubagentsSet = true
+	}
 	mergeInt(&dst.ResearchMaxIterations, src.ResearchMaxIterations)
 	mergeInt(&dst.ResearchTimeoutSeconds, src.ResearchTimeoutSeconds)
 	mergeInt(&dst.FollowUpSoftDays, src.FollowUpSoftDays)

@@ -57,7 +57,7 @@ func (t *ProactiveHistoryTool) Functions() []FuncSchema {
 					"to":      map[string]interface{}{"type": "string", "description": "可选 RFC3339，默认 now"},
 					"state":   map[string]interface{}{"type": "string", "enum": []string{"pending", "opened", "dismissed", "expired"}, "description": "可选状态过滤"},
 					"keyword": map[string]interface{}{"type": "string", "description": "可选关键词（≤100 字，仅匹配标题/正文）"},
-					"limit":   map[string]interface{}{"type": "integer", "description": "每页条数，默认 20，1..50"},
+					"limit":   map[string]interface{}{"type": "integer", "description": "每页条数，默认 20，1..50（传 0 用默认）"},
 					"offset":  map[string]interface{}{"type": "integer", "description": "偏移量，默认 0，不能为负"},
 				},
 			},
@@ -127,7 +127,7 @@ func (t *ProactiveHistoryTool) execList(ec *ExecuteContext, args json.RawMessage
 		return toolErr("keyword 不能超过 100 字")
 	}
 	if a.Limit < 0 || a.Limit > 50 {
-		return toolErr("limit 必须在 1..50")
+		return toolErr("limit 必须在 0..50（0=默认 20）")
 	}
 	if a.Limit == 0 {
 		a.Limit = 20

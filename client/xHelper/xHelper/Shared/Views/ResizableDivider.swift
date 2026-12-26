@@ -15,6 +15,20 @@ final class ResizeGhostState: ObservableObject {
     @Published var widths: [String: Double] = [:]
     /// 缝在容器坐标系里的 x（SeamMarker 上报）。
     @Published var seams: [String: CGFloat] = [:]
+    /// 中缝坐标上报闸门（不发布）：异步落地时只有最新上报才能写 seams。
+    private var seamGate = SeamReportGate()
+
+    /// 记录一次中缝坐标上报，下一拍再发布。
+    /// 不能拿已发布的 `seams` 做派发前去重：发布晚一拍，过渡布局的旧坐标可能已排队、
+    /// 把最终坐标的更新挡掉后又落地（docs/bugs/103）。
+    func reportSeam(id: String, x: CGFloat) {
+        seamGate.record(id: id, x: x)
+        DispatchQueue.main.async { [weak self] in
+            guard let self,
+                  self.seamGate.shouldPublish(id: id, x: x, published: self.seams[id]) else { return }
+            self.seams[id] = x
+        }
+    }
 }
 
 /// 1pt 透明分隔线标记：维持面板间缝隙，并把自身 x 坐标（content 坐标系）上报，
@@ -34,8 +48,7 @@ struct SeamMarker: View {
                     .onGeometryChange(for: CGFloat.self) { proxy in
                         proxy.frame(in: .named(ResizeDividerSpace.name)).minX
                     } action: { new in
-                        guard abs((ghost.seams[id] ?? -1) - new) > 0.5 else { return }
-                        DispatchQueue.main.async { ghost.seams[id] = new }
+                        ghost.reportSeam(id: id, x: new)
                     }
             )
     }

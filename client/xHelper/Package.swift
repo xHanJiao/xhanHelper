@@ -28,6 +28,17 @@ let package = Package(
             dependencies: ["ThumbRowLayout"],
             path: "Tests/ThumbRowLayoutTests"
         ),
+        // SeamReportGate — 中缝坐标上报闸门（最新上报才允许落地，防过渡坐标反超，docs/bugs/103）。
+        .target(
+            name: "SeamReportGate",
+            path: "xHelper/Shared/Views",
+            sources: ["SeamReportGate.swift"]
+        ),
+        .testTarget(
+            name: "SeamReportGateTests",
+            dependencies: ["SeamReportGate"],
+            path: "Tests/SeamReportGateTests"
+        ),
         // DocumentStaleGate — 「正文疑似过旧 → 自动拉一次新正文」的闸门（纯状态，无视图）。
         // 它是防死循环的那道闸，抽出来让 swift test 能覆盖（见 Tests/DocumentStaleGateTests）。
         .target(

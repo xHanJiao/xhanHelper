@@ -224,6 +224,8 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 
 	// 客户端工具桥（Mac 本地 MCP 工具的 pending 路由）
 	clientBridge := agent.NewClientToolBridge()
+	// 服务端工具调用前确认桥（proactive 写操作走确认条；重放复用 TurnStream）
+	confirmBroker := agent.NewToolConfirmBroker()
 
 	// 调试 JSON 异步持久化（限频队列 + 保留清理）：先只创建 sink，后台 goroutine 等工具校验通过后再启动。
 	debugJSONSink, startDebugJSON := NewDebugJSON(cfg, repos.Message)
@@ -296,6 +298,11 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 		BackgroundTasksDisabled: cfg.Server.BackgroundTasksDisabled(),
 		ProfileFactRepo:         repos.UserProfileFact,
 		ImageStore:              infra.ImageStore,
+		ProactiveRepo:           repos.Proactive,
+		EventRepo:               repos.Event,
+		ProactiveConfig:         cfg.Proactive,
+		ConfirmBroker:           confirmBroker,
+		ConfirmTimeoutSeconds:   cfg.Proactive.ConfirmationTimeoutSeconds,
 	})
 
 	// 二次注册 task 工具（依赖 Orchestrator 实现 SubAgentRunner，避免 tool → agent 循环依赖）
@@ -305,6 +312,9 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 	tools.Registry.Register(tool.NewLoggingWrapper(
 		tool.NewTaskTool(orch, cfg.SubAgent.ExploreMaxIterations, cfg.SubAgent.ExploreTimeoutSeconds,
 			cfg.SubAgent.MaxIterationsLimit, cfg.SubAgent.TimeoutSecondsLimit), logging.L()))
+	// reflection 研究派发工具（依赖 Orchestrator 作为单层只读研究子 agent runner；隐藏注册）
+	tools.Registry.Register(tool.NewLoggingWrapper(tool.NewResearchTool(orch), logging.L()))
+	tools.Registry.HideTool("research")
 	tools.Registry.ValidateAll()
 
 	// 向量预热放后台：HTTP 先就绪（窗口秒开），预热完成后再置 ready。
@@ -332,10 +342,16 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 	// raw_contents 两段清理（TTL 软删 → 宽限后硬删）
 	InitRawContentCleanup(cfg, repos.RawContent, bgCtx)
 
+	// 主动任务独立调度器（与 CronRunner 同一后台开关门控）
+	proactiveScheduler := agent.NewProactiveScheduler(orch, cfg.Proactive)
+
 	if !cfg.Server.BackgroundTasksDisabled() {
+		// 启动孤儿回收必须先于 HTTP 可用（避免刚 claim 的 pending_client 被回收）
+		proactiveScheduler.RecoverOnStartup(bgCtx)
 		go cronRunner.Start(bgCtx)
+		go proactiveScheduler.StartAfterRecovery(bgCtx)
 	} else {
-		logging.S().Warnf("[appinit] background tasks disabled, skip cronRunner")
+		logging.S().Warnf("[appinit] background tasks disabled, skip cronRunner and proactive scheduler")
 	}
 
 	// 续传 buffer 的 TTL 回收（只清已结束的轮，活轮永不回收）
@@ -349,13 +365,14 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 	}
 
 	return &AgentBundle{
-		Orch:         orch,
-		CronRunner:   cronRunner,
-		ClientBridge: clientBridge,
-		Destroyer:    ephemeralDestroyer,
-		BGCtx:        bgCtx,
-		BGCancel:     bgCancel,
-		Ready:        ready,
+		Orch:               orch,
+		CronRunner:         cronRunner,
+		ProactiveScheduler: proactiveScheduler,
+		ClientBridge:       clientBridge,
+		Destroyer:          ephemeralDestroyer,
+		BGCtx:              bgCtx,
+		BGCancel:           bgCancel,
+		Ready:              ready,
 	}
 }
 

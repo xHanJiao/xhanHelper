@@ -182,3 +182,59 @@ def test_font_scale_shortcuts(native, bridge):
                 _set_scale(native, bridge, 1.0)
             except Exception as exc:  # noqa: BLE001 — 收尾失败不掩盖原断言
                 print(f"warning: 收尾恢复字号失败：{exc}")
+
+
+def test_reflection_setting_toggle_persists(native, bridge, api):
+    """设置页「主动发现」开关：可见、可切换并即时持久化到服务端，关闭恢复默认。"""
+    native.resize(1180, 800)
+    api.put("/api/proactive/reflection", {"enabled": False})
+    try:
+        settings = _settings_window(native)
+        wait_for(
+            lambda: native.agent(
+                "find", "--window-id", settings["id"],
+                "--role", "statictext", "--name", "主动发现",
+            )["ok"],
+            timeout=15,
+            message="设置窗没有加载出主动发现分区",
+        )
+
+        def find_toggle() -> dict:
+            for args in (
+                ["find", "--window-id", settings["id"], "--native-id", "settings.reflection.toggle", "--limit", "0"],
+                ["find", "--window-id", settings["id"], "--role", "checkbox", "--name", "主动发现", "--exact", "--limit", "0"],
+                ["find", "--window-id", settings["id"], "--role", "switch", "--name", "主动发现", "--exact", "--limit", "0"],
+            ):
+                payload = native.agent(*args)
+                matches = (payload.get("data") or {}).get("matches") or []
+                for match in matches:
+                    if match.get("ref_id"):
+                        return match
+            raise NativeError("设置窗里找不到「主动发现」开关")
+
+        wait_for(
+            lambda: api.get("/api/proactive/reflection")["enabled"] is False,
+            timeout=10,
+            message="主动发现默认状态不是关闭",
+        )
+        toggle = find_toggle()
+        assert native.agent("click", toggle["ref_id"]).get("ok"), "点击「主动发现」开关失败"
+        wait_for(
+            lambda: api.get("/api/proactive/reflection")["enabled"] is True,
+            timeout=10,
+            message="打开主动发现后服务端未持久化为开启",
+        )
+        time.sleep(0.4)
+        toggle = find_toggle()
+        assert native.agent("click", toggle["ref_id"]).get("ok"), "再次点击「主动发现」开关失败"
+        wait_for(
+            lambda: api.get("/api/proactive/reflection")["enabled"] is False,
+            timeout=10,
+            message="关闭主动发现后服务端未持久化为关闭",
+        )
+        _close_settings(native, settings["id"])
+    finally:
+        try:
+            api.put("/api/proactive/reflection", {"enabled": False})
+        except Exception as exc:  # noqa: BLE001 — 收尾失败不掩盖原失败
+            print(f"warning: 收尾关闭主动发现失败：{exc}")

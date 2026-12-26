@@ -100,6 +100,7 @@ var llmCallGold = []llmCallSite{
 	{"internal/llmcost/io_audit.go", "ChatSync", "ChatSync", "shared"},
 	// 共享执行器（被多类场景复用，场景由调用方 ctx 决定）
 	{"internal/agent/mini_react.go", "Run", "ChatSync", "shared"},
+	{"internal/agent/mini_react.go", "runForcedFinishRound", "ChatSync", "shared"},
 	// 本轮归属（turn）
 	{"internal/agent/orchestrator_react.go", "runOneRound", "Chat", "turn"},
 	{"internal/agent/orchestrator_verify.go", "verifyAndMaybeRetry", "ChatSync", "turn"},

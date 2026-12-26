@@ -54,7 +54,7 @@ func (r *ConversationRepo) FindByID(ctx context.Context, id string) (*model.Conv
 func (r *ConversationRepo) FindDefaultByUser(ctx context.Context, userID string) (*model.Conversation, error) {
 	var c model.Conversation
 	err := r.db.WithContext(ctx).
-		Where("user_id = ? AND is_default = ? AND is_deleted = ?", userID, true, false).
+		Where("user_id = ? AND is_default = ? AND is_deleted = ? AND hidden = ?", userID, true, false, false).
 		First(&c).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil
@@ -78,7 +78,7 @@ func (r *ConversationRepo) listByUser(ctx context.Context, userID string, limit,
 	if limit <= 0 {
 		limit = 50
 	}
-	q := r.db.WithContext(ctx).Where("user_id = ? AND is_deleted = ? AND parent_id IS NULL", userID, archived)
+	q := r.db.WithContext(ctx).Where("user_id = ? AND is_deleted = ? AND parent_id IS NULL AND hidden = ?", userID, archived, false)
 	var total int64
 	if err := q.Model(&model.Conversation{}).Count(&total).Error; err != nil {
 		return nil, 0, err
@@ -128,7 +128,7 @@ func (r *ConversationRepo) CountActive(ctx context.Context, since time.Duration)
 	var count int64
 	cutoff := time.Now().Add(-since)
 	if err := r.db.WithContext(ctx).Model(&model.Conversation{}).
-		Where("updated_at >= ? AND is_deleted = ?", cutoff, false).
+		Where("updated_at >= ? AND is_deleted = ? AND hidden = ?", cutoff, false, false).
 		Count(&count).Error; err != nil {
 		return 0, fmt.Errorf("count active conversations: %w", err)
 	}
@@ -139,7 +139,7 @@ func (r *ConversationRepo) CountActive(ctx context.Context, since time.Duration)
 func (r *ConversationRepo) CountTouchedSince(ctx context.Context, userID string, since time.Time) (int64, error) {
 	var count int64
 	err := r.db.WithContext(ctx).Model(&model.Conversation{}).
-		Where("user_id = ? AND updated_at >= ? AND is_deleted = ?", userID, since, false).
+		Where("user_id = ? AND updated_at >= ? AND is_deleted = ? AND hidden = ?", userID, since, false, false).
 		Count(&count).Error
 	return count, err
 }
@@ -166,7 +166,7 @@ func (r *ConversationRepo) Restore(ctx context.Context, id string) error {
 // 单条 UPDATE，无逐行循环。返回受影响行数。
 func (r *ConversationRepo) ArchiveStale(ctx context.Context, cutoff time.Time) (int64, error) {
 	res := r.db.WithContext(ctx).Model(&model.Conversation{}).
-		Where("is_deleted = ? AND is_default = ? AND pinned_at IS NULL AND updated_at < ?", false, false, cutoff).
+		Where("is_deleted = ? AND is_default = ? AND pinned_at IS NULL AND updated_at < ? AND hidden = ?", false, false, cutoff, false).
 		Update("is_deleted", true)
 	return res.RowsAffected, res.Error
 }
@@ -529,7 +529,7 @@ func (r *ConversationRepo) ListScopeRefsAfter(ctx context.Context, afterID strin
 		var rows []ConversationRef
 		q := r.db.WithContext(ctx).Table("conversations").
 			Select("id, user_id, extra").
-			Where("parent_id IS NULL")
+			Where("parent_id IS NULL AND hidden = ?", false)
 		if cursor != "" {
 			q = q.Where("id > ?", cursor)
 		}

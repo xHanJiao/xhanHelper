@@ -260,3 +260,35 @@ global_default_role:
     - 不用修辞手法包装观点（比喻、排比、夸张等），陈述事实即可
     - 不替用户脑补其未提供的信息
     - 不过度结构化（不列清单分要点，除非需要用于拆解逻辑）
+
+# 主动任务（proactive）：定时/一次性任务 → 隐藏 worker 执行 → 独立投递。见 docs/design/proactive/tech-design.md
+proactive:
+  tick_seconds: 30
+  catch_up_window_hours: 24
+  max_occurrences_per_day: 96 # cron 校验护栏：任意 24h 内触发次数上限
+  scan_batch: 200 # 每轮每 task 物化上限 / 扫描批量
+  max_concurrent_runs: 2
+  confirmation_timeout_seconds: 120 # 确认条等待
+  delivery_ttl_days: 7
+  default_timezone: Asia/Shanghai # 省略 schedule.timezone 时的默认时区（IANA）
+  default_max_attempts: 6
+  default_deadline_hours: 6 # 首次 claim 起算
+  run_timeout_seconds: 1800
+  run_timeout_seconds_limit: 3600
+  max_iterations: 100
+  max_iterations_limit: 200
+  client_poll_seconds: 30
+  client_retry_delay_seconds: 30
+  reflection:
+    client_active_minutes: 30 # 客户端连续活跃阈值（下发给客户端 active_seconds）
+    idle_reset_seconds: 180 # 客户端 idle 超阈即清零连续活跃
+    min_interval_minutes: 240 # 两次 reflection run 最小间隔；0=不限制（运行时）
+    max_evaluations_per_day: 2 # 每自然日 reflection run 上限（含 silent/failed）
+    max_deliveries_per_day: 2 # 每自然日 reflection 投递上限（须 <= max_evaluations_per_day）
+    run_timeout_seconds: 600 # reflection worker 总超时
+    max_iterations: 60 # reflection worker 轮数上限（含强制收尾轮）
+    max_research_subagents: 2 # 每次 run 最多研究子 agent 调用数（0=禁用 research）
+    research_max_iterations: 8 # 研究子 agent 轮数
+    research_timeout_seconds: 180 # 研究子 agent 超时
+    follow_up_soft_days: 7 # 未闭环追问常规窗口（事件最后活跃）
+    follow_up_hard_days: 30 # 重要追问硬上限

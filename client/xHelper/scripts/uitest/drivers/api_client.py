@@ -57,6 +57,9 @@ class APIClient:
     def post(self, path: str, body: dict | None = None, timeout: float = 30):
         return self._request("POST", path, body, timeout=timeout)
 
+    def put(self, path: str, body: dict, timeout: float = 30):
+        return self._request("PUT", path, body, timeout=timeout)
+
     def patch(self, path: str, body: dict, timeout: float = 30):
         return self._request("PATCH", path, body, timeout=timeout)
 

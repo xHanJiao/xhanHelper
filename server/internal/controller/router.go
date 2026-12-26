@@ -63,6 +63,8 @@ type RouterConfig struct {
 	// NotifySessionEnd 重置会话空闲后处理任务（PATCH 转无痕时用，令空闲任务到期后接管销毁）。
 	// 由装配层注入，含后台任务开关守卫（关闭后台任务时短路）。
 	NotifySessionEnd func(userID, convID string)
+	// ProactiveRepo 主动任务仓储（nil = 未启用，不注册 proactive 路由）。
+	ProactiveRepo *service.ProactiveRepo
 }
 
 // NewRouter 注册所有路由
@@ -139,6 +141,18 @@ func NewRouter(rc *RouterConfig) *gin.Engine {
 		auth.GET("/chat/stream", chatStream(rc.ConvRepo))
 		auth.POST("/chat/tool-result", chatToolResult(rc.ClientBridge))
 		auth.POST("/chat/stop", stopChat(rc.ConvRepo, rc.Runtime))
+		if rc.ProactiveRepo != nil && rc.Orch != nil {
+			ph := NewProactiveHandler(rc.ProactiveRepo, rc.ConvRepo, rc.Orch, rc.Cfg)
+			auth.POST("/chat/tool-confirm", ph.ToolConfirm)
+			auth.GET("/proactive/overview", ph.Overview)
+			auth.GET("/proactive/reflection", ph.GetReflection)
+			auth.PUT("/proactive/reflection", ph.PutReflection)
+			auth.POST("/proactive/reflection/eligible", ph.ReflectionEligible)
+			auth.GET("/proactive/pending-run", ph.PendingRun)
+			auth.GET("/proactive/pending-deliveries", ph.PendingDeliveries)
+			auth.POST("/proactive/runs/:id/execute", ph.ExecuteRun)
+			auth.POST("/proactive/deliveries/open", ph.OpenDeliveries)
+		}
 		if rc.ShellExplainHandler != nil {
 			auth.POST("/shell/explain", rc.ShellExplainHandler.Explain)
 		}

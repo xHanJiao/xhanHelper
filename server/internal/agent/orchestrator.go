@@ -90,6 +90,11 @@ type RunRequest struct {
 
 	// TurnID 本轮 turn 的 id（agent 层 StartTurn 生成后回填），供客户端工具 payload 归组。
 	TurnID string
+
+	// SupportsToolConfirm — 客户端声明支持服务端 tool_confirm 确认条（缺省 false：写操作立即 denied）。
+	SupportsToolConfirm bool
+	// MCPCatalog — 客户端上报的紧凑 MCP 目录（仅用于 proactive 能力发现/授权校验，不进 prompt）。
+	MCPCatalog []tool.MCPCatalogEntry
 }
 
 // reactState — runReActLoop 循环过程中的可变状态
@@ -111,6 +116,10 @@ type reactState struct {
 	// extraExcludes — 本轮追加隐藏的工具（无痕会话隐藏 record_memory）。
 	// 与全局 chat.tool_excludes 合并后生效，不写回 Orchestrator，避免污染其他会话。
 	extraExcludes []string
+	// 主动任务确认上下文（本轮有效）
+	confirm          tool.ConfirmFunc
+	confirmSupported bool
+	mcpCatalog       []tool.MCPCatalogEntry
 
 	// compaction 快照/末尾状态：lastMainSnapshot 每轮主请求前更新；finalAssistant/finalUsage 仅在
 	// 最终 assistant 落库时写入；turnStartIdx = 本轮 user 消息在 msgs 中的下标（overflow 恢复用）；
@@ -224,6 +233,13 @@ type Orchestrator struct {
 	resourceZoneBudget  int                 // 总预算帽（chars）
 	resourceZoneBudgets ctxflow.ZoneBudgets // 每类型预算（chars）
 	resourceZoneQuotas  ctxflow.ZoneQuotas
+
+	// 主动任务（proactive）执行体/确认依赖（可选；未装配时相关方法报错/禁用）。
+	proactiveRepo  *service.ProactiveRepo
+	eventRepo      *service.EventRepo
+	proactiveCfg   config.ProactiveConfig
+	confirmBroker  *ToolConfirmBroker
+	confirmTimeout time.Duration
 }
 
 // OrchestratorConfig — Orchestrator 依赖配置
@@ -277,7 +293,12 @@ type OrchestratorConfig struct {
 	CompactionResourceExtraMaxChars   int  // resource_extra 渲染上限（0=默认 50000；<0=不裁剪）
 	BackgroundTasksDisabled           bool // server.disable_background_tasks=true：不自动发起压缩
 	ProfileFactRepo                   *service.UserProfileFactRepo
-	ImageStore                        *service.ImageStore // 图床（图片输入：懒补 file_id、标记引用）
+	ImageStore                        *service.ImageStore    // 图床（图片输入：懒补 file_id、标记引用）
+	ProactiveRepo                     *service.ProactiveRepo // 主动任务仓储（可选：仅装配后启用主动任务能力）
+	EventRepo                         *service.EventRepo     // 事件仓储（reflection brief 用；可选）
+	ProactiveConfig                   config.ProactiveConfig // 主动任务配置
+	ConfirmBroker                     *ToolConfirmBroker     // 服务端工具确认桥（可选）
+	ConfirmTimeoutSeconds             int                    // 确认超时秒数（默认 120）
 }
 
 // New 创建 Orchestrator
@@ -391,7 +412,19 @@ func New(cfg *OrchestratorConfig) *Orchestrator {
 		compactionTimeout:           120 * time.Second,
 		compactionLocks:             newCompactionLockSet(),
 		compactionSem:               make(chan struct{}, 2),
+		proactiveRepo:               cfg.ProactiveRepo,
+		eventRepo:                   cfg.EventRepo,
+		proactiveCfg:                cfg.ProactiveConfig,
+		confirmBroker:               cfg.ConfirmBroker,
+		confirmTimeout:              confirmTimeoutDuration(cfg.ConfirmTimeoutSeconds),
 	}
+}
+
+func confirmTimeoutDuration(secs int) time.Duration {
+	if secs <= 0 {
+		secs = config.ProactiveDefaultConfirmationTimeoutSeconds
+	}
+	return time.Duration(secs) * time.Second
 }
 
 // FlashClient 返回 Flash 模型客户端（供预处理管线使用）

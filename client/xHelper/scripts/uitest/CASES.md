@@ -417,6 +417,12 @@
 | `test_panel_document_row_opens_reader` | 文档面板：点一行真的进阅读器（正文 AX 文本 + active tab）。 | `regress` | — |
 | `test_panel_artifact_row_opens_reader` | 灵阅面板：点一条真的打开产物 tab（不是只渲染卡片）。 | `regress` | — |
 
+## test_proactive（`test_proactive.py`）
+
+| 用例 | 验证什么 | 标记 | 侵入理由（safe 为什么测不了） |
+|---|---|---|---|
+| `test_server_tool_confirm_bar_renders_and_rejects` | 服务端 tool_confirm 确认条：展示标题与权限段，点拒绝后消失。 | `intrusive` | 物理点击服务端确认条；测试桥注入 tool_confirm |
+
 ## 桥协议（`test_protocol.py`）
 
 | 用例 | 验证什么 | 标记 | 侵入理由（safe 为什么测不了） |
@@ -470,6 +476,7 @@
 |---|---|---|---|
 | `test_settings_appearance_persists` | 后台打开设置窗（加载/关闭不抢前台）→ 深色持久化；顶栏深浅色按钮切换往返；恢复跟随系统。 | — | — |
 | `test_font_scale_shortcuts` | Cmd+= / Cmd+-：桥 font_scale 变、输入栏高度跟着变，回到原字号后高度复原。 | `intrusive` | ⌘=/⌘- 全局快捷键调字号 |
+| `test_reflection_setting_toggle_persists` | 设置页「主动发现」开关：可见、可切换并即时持久化到服务端，关闭恢复默认。 | — | — |
 
 ## test_shell_authorization（`test_shell_authorization.py`）
 

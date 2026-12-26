@@ -37,6 +37,7 @@ type Config struct {
 	WebTools          WebToolsConfig          `yaml:"web_tools"`
 	ImageGen          ImageGenConfig          `yaml:"image_gen"`
 	SubAgent          SubAgentConfig          `yaml:"subagent"`
+	Proactive         ProactiveConfig         `yaml:"proactive"`
 	Chat              ChatConfig              `yaml:"chat"`
 	Archive           ArchiveConfig           `yaml:"archive"`
 	ToolProjection    ToolProjectionConfig    `yaml:"tool_projection"`
@@ -285,6 +286,202 @@ func (s *ServerConfig) BackgroundTasksDisabled() bool {
 // PromptUserContext 是否注入 retrieval worker 触发规则（nil=未显式配置 → false）。
 func (s *SubAgentConfig) PromptUserContext() bool {
 	return s.UserContextEnabled != nil && *s.UserContextEnabled
+}
+
+// ProactiveConfig — 主动任务（proactive）配置，见 docs/design/proactive/tech-design.md §5.5。
+type ProactiveConfig struct {
+	TickSeconds                int                       `yaml:"tick_seconds"`
+	CatchUpWindowHours         int                       `yaml:"catch_up_window_hours"`
+	MaxOccurrencesPerDay       int                       `yaml:"max_occurrences_per_day"`
+	ScanBatch                  int                       `yaml:"scan_batch"`
+	MaxConcurrentRuns          int                       `yaml:"max_concurrent_runs"`
+	ConfirmationTimeoutSeconds int                       `yaml:"confirmation_timeout_seconds"`
+	DeliveryTTLDays            int                       `yaml:"delivery_ttl_days"`
+	DefaultTimezone            string                    `yaml:"default_timezone"`
+	DefaultMaxAttempts         int                       `yaml:"default_max_attempts"`
+	DefaultDeadlineHours       int                       `yaml:"default_deadline_hours"`
+	RunTimeoutSeconds          int                       `yaml:"run_timeout_seconds"`
+	RunTimeoutSecondsLimit     int                       `yaml:"run_timeout_seconds_limit"`
+	MaxIterations              int                       `yaml:"max_iterations"`
+	MaxIterationsLimit         int                       `yaml:"max_iterations_limit"`
+	ClientPollSeconds          int                       `yaml:"client_poll_seconds"`
+	ClientRetryDelaySeconds    int                       `yaml:"client_retry_delay_seconds"`
+	Reflection                 ProactiveReflectionConfig `yaml:"reflection"`
+}
+
+// ProactiveReflectionConfig — 主动发现（reflection）配置，见 docs/design/proactive-reflection/tech-design.md §3。
+type ProactiveReflectionConfig struct {
+	ClientActiveMinutes    int `yaml:"client_active_minutes"`
+	IdleResetSeconds       int `yaml:"idle_reset_seconds"`
+	MinIntervalMinutes     int `yaml:"min_interval_minutes"`
+	MaxEvaluationsPerDay   int `yaml:"max_evaluations_per_day"`
+	MaxDeliveriesPerDay    int `yaml:"max_deliveries_per_day"`
+	RunTimeoutSeconds      int `yaml:"run_timeout_seconds"`
+	MaxIterations          int `yaml:"max_iterations"`
+	MaxResearchSubagents   int `yaml:"max_research_subagents"`
+	ResearchMaxIterations  int `yaml:"research_max_iterations"`
+	ResearchTimeoutSeconds int `yaml:"research_timeout_seconds"`
+	FollowUpSoftDays       int `yaml:"follow_up_soft_days"`
+	FollowUpHardDays       int `yaml:"follow_up_hard_days"`
+
+	// 0 是合法取值（不限制 / 禁用 research），需区分「未配置」与显式 0。
+	minIntervalSet          bool
+	maxResearchSubagentsSet bool
+}
+
+// UnmarshalYAML — 记录可为 0 的字段是否显式出现，供默认值与 merge 判断。
+func (c *ProactiveReflectionConfig) UnmarshalYAML(value *yaml.Node) error {
+	type raw ProactiveReflectionConfig
+	var r raw
+	if err := value.Decode(&r); err != nil {
+		return err
+	}
+	*c = ProactiveReflectionConfig(r)
+	for i := 0; i+1 < len(value.Content); i += 2 {
+		switch value.Content[i].Value {
+		case "min_interval_minutes":
+			c.minIntervalSet = true
+		case "max_research_subagents":
+			c.maxResearchSubagentsSet = true
+		}
+	}
+	return nil
+}
+
+const (
+	ProactiveDefaultTickSeconds                = 30
+	ProactiveDefaultCatchUpWindowHours         = 24
+	ProactiveDefaultMaxOccurrencesPerDay       = 96
+	ProactiveDefaultScanBatch                  = 200
+	ProactiveDefaultMaxConcurrentRuns          = 2
+	ProactiveDefaultConfirmationTimeoutSeconds = 120
+	ProactiveDefaultDeliveryTTLDays            = 7
+	ProactiveDefaultTimezone                   = "Asia/Shanghai"
+	ProactiveDefaultMaxAttempts                = 6
+	ProactiveDefaultDeadlineHours              = 6
+	ProactiveDefaultRunTimeoutSeconds          = 1800
+	ProactiveDefaultRunTimeoutSecondsLimit     = 3600
+	ProactiveDefaultMaxIterations              = 100
+	ProactiveDefaultMaxIterationsLimit         = 200
+	ProactiveDefaultClientPollSeconds          = 30
+	ProactiveDefaultClientRetryDelaySeconds    = 30
+
+	ProactiveReflectionDefaultClientActiveMinutes    = 30
+	ProactiveReflectionDefaultIdleResetSeconds       = 180
+	ProactiveReflectionDefaultMinIntervalMinutes     = 240
+	ProactiveReflectionDefaultMaxEvaluationsPerDay   = 2
+	ProactiveReflectionDefaultMaxDeliveriesPerDay    = 2
+	ProactiveReflectionDefaultRunTimeoutSeconds      = 600
+	ProactiveReflectionDefaultMaxIterations          = 60
+	ProactiveReflectionDefaultMaxResearchSubagents   = 2
+	ProactiveReflectionDefaultResearchMaxIterations  = 8
+	ProactiveReflectionDefaultResearchTimeoutSeconds = 180
+	ProactiveReflectionDefaultFollowUpSoftDays       = 7
+	ProactiveReflectionDefaultFollowUpHardDays       = 30
+)
+
+// applyProactiveDefaults 填充默认值并校验主动任务配置；非法值让启动失败。
+func applyProactiveDefaults(c *ProactiveConfig) error {
+	type check struct {
+		name, key string
+		val, def  int
+		min, max  int
+	}
+	checks := []check{
+		{"tick_seconds", "proactive.tick_seconds", c.TickSeconds, ProactiveDefaultTickSeconds, 1, 3600},
+		{"catch_up_window_hours", "proactive.catch_up_window_hours", c.CatchUpWindowHours, ProactiveDefaultCatchUpWindowHours, 1, 168},
+		{"max_occurrences_per_day", "proactive.max_occurrences_per_day", c.MaxOccurrencesPerDay, ProactiveDefaultMaxOccurrencesPerDay, 1, 1440},
+		{"scan_batch", "proactive.scan_batch", c.ScanBatch, ProactiveDefaultScanBatch, 1, 1000},
+		{"max_concurrent_runs", "proactive.max_concurrent_runs", c.MaxConcurrentRuns, ProactiveDefaultMaxConcurrentRuns, 1, 8},
+		{"confirmation_timeout_seconds", "proactive.confirmation_timeout_seconds", c.ConfirmationTimeoutSeconds, ProactiveDefaultConfirmationTimeoutSeconds, 1, 600},
+		{"delivery_ttl_days", "proactive.delivery_ttl_days", c.DeliveryTTLDays, ProactiveDefaultDeliveryTTLDays, 1, 365},
+		{"default_max_attempts", "proactive.default_max_attempts", c.DefaultMaxAttempts, ProactiveDefaultMaxAttempts, 1, 20},
+		{"default_deadline_hours", "proactive.default_deadline_hours", c.DefaultDeadlineHours, ProactiveDefaultDeadlineHours, 1, 72},
+		{"client_poll_seconds", "proactive.client_poll_seconds", c.ClientPollSeconds, ProactiveDefaultClientPollSeconds, 1, 300},
+		{"client_retry_delay_seconds", "proactive.client_retry_delay_seconds", c.ClientRetryDelaySeconds, ProactiveDefaultClientRetryDelaySeconds, 1, 300},
+	}
+	for i, ck := range checks {
+		v := ck.val
+		if v < 0 {
+			return fmt.Errorf("%s 非法: %d（必须 >= 0；0 用默认 %d）", ck.key, v, ck.def)
+		}
+		if v == 0 {
+			v = ck.def
+		}
+		if v < ck.min || v > ck.max {
+			return fmt.Errorf("%s=%d 超出范围 [%d, %d]", ck.key, v, ck.min, ck.max)
+		}
+		switch i {
+		case 0:
+			c.TickSeconds = v
+		case 1:
+			c.CatchUpWindowHours = v
+		case 2:
+			c.MaxOccurrencesPerDay = v
+		case 3:
+			c.ScanBatch = v
+		case 4:
+			c.MaxConcurrentRuns = v
+		case 5:
+			c.ConfirmationTimeoutSeconds = v
+		case 6:
+			c.DeliveryTTLDays = v
+		case 7:
+			c.DefaultMaxAttempts = v
+		case 8:
+			c.DefaultDeadlineHours = v
+		case 9:
+			c.ClientPollSeconds = v
+		case 10:
+			c.ClientRetryDelaySeconds = v
+		}
+	}
+	if err := applyProactiveReflectionDefaults(&c.Reflection); err != nil {
+		return err
+	}
+	if c.DefaultTimezone == "" {
+		c.DefaultTimezone = ProactiveDefaultTimezone
+	}
+	if _, err := time.LoadLocation(c.DefaultTimezone); err != nil {
+		return fmt.Errorf("proactive.default_timezone=%q 非法: %v", c.DefaultTimezone, err)
+	}
+	if c.RunTimeoutSecondsLimit < 0 {
+		return fmt.Errorf("proactive.run_timeout_seconds_limit 非法: %d", c.RunTimeoutSecondsLimit)
+	}
+	if c.RunTimeoutSecondsLimit == 0 {
+		c.RunTimeoutSecondsLimit = ProactiveDefaultRunTimeoutSecondsLimit
+	}
+	if c.RunTimeoutSecondsLimit > 7200 {
+		return fmt.Errorf("proactive.run_timeout_seconds_limit=%d 超出上限 7200", c.RunTimeoutSecondsLimit)
+	}
+	if c.RunTimeoutSeconds < 0 {
+		return fmt.Errorf("proactive.run_timeout_seconds 非法: %d", c.RunTimeoutSeconds)
+	}
+	if c.RunTimeoutSeconds == 0 {
+		c.RunTimeoutSeconds = ProactiveDefaultRunTimeoutSeconds
+	}
+	if c.RunTimeoutSeconds > c.RunTimeoutSecondsLimit {
+		return fmt.Errorf("proactive.run_timeout_seconds=%d 不能大于 run_timeout_seconds_limit=%d", c.RunTimeoutSeconds, c.RunTimeoutSecondsLimit)
+	}
+	if c.MaxIterationsLimit < 0 {
+		return fmt.Errorf("proactive.max_iterations_limit 非法: %d", c.MaxIterationsLimit)
+	}
+	if c.MaxIterationsLimit == 0 {
+		c.MaxIterationsLimit = ProactiveDefaultMaxIterationsLimit
+	}
+	if c.MaxIterationsLimit > 500 {
+		return fmt.Errorf("proactive.max_iterations_limit=%d 超出上限 500", c.MaxIterationsLimit)
+	}
+	if c.MaxIterations < 0 {
+		return fmt.Errorf("proactive.max_iterations 非法: %d", c.MaxIterations)
+	}
+	if c.MaxIterations == 0 {
+		c.MaxIterations = ProactiveDefaultMaxIterations
+	}
+	if c.MaxIterations > c.MaxIterationsLimit {
+		return fmt.Errorf("proactive.max_iterations=%d 不能大于 max_iterations_limit=%d", c.MaxIterations, c.MaxIterationsLimit)
+	}
+	return nil
 }
 
 // GlobalDefaultRoleConfig — 全局默认角色（无 agent_id 时生效）
@@ -775,6 +972,7 @@ func merge(dst, src *Config) {
 	if src.SubAgent.UserContextEnabled != nil {
 		dst.SubAgent.UserContextEnabled = src.SubAgent.UserContextEnabled
 	}
+	mergeProactiveConfig(&dst.Proactive, &src.Proactive)
 	if src.Archive.AfterDays != 0 {
 		dst.Archive.AfterDays = src.Archive.AfterDays
 	}
@@ -1305,6 +1503,9 @@ func validate(cfg *Config) error {
 	if cfg.SubAgent.ExploreMaxIterations < 0 {
 		return fmt.Errorf("subagent.explore_max_iterations 非法: %d（必须 >= 0；0 回退默认 %d）", cfg.SubAgent.ExploreMaxIterations, SubAgentDefaultMaxIterations)
 	}
+	if err := applyProactiveDefaults(&cfg.Proactive); err != nil {
+		return err
+	}
 	if cfg.SubAgent.ExploreMaxIterations == 0 {
 		cfg.SubAgent.ExploreMaxIterations = SubAgentDefaultMaxIterations
 	}
@@ -1422,6 +1623,136 @@ func validate(cfg *Config) error {
 		d.ExtraTraceRetentionDays = 14
 	}
 	return nil
+}
+
+// applyProactiveReflectionDefaults 填充 reflection 默认值并校验；非法值让启动失败。
+func applyProactiveReflectionDefaults(c *ProactiveReflectionConfig) error {
+	type check struct {
+		key      string
+		val      *int
+		def, min int
+		max      int
+		zeroFlag *bool
+	}
+	checks := []check{
+		{"proactive.reflection.client_active_minutes", &c.ClientActiveMinutes, ProactiveReflectionDefaultClientActiveMinutes, 1, 240, nil},
+		{"proactive.reflection.idle_reset_seconds", &c.IdleResetSeconds, ProactiveReflectionDefaultIdleResetSeconds, 30, 1800, nil},
+		{"proactive.reflection.min_interval_minutes", &c.MinIntervalMinutes, ProactiveReflectionDefaultMinIntervalMinutes, 0, 1440, &c.minIntervalSet},
+		{"proactive.reflection.max_evaluations_per_day", &c.MaxEvaluationsPerDay, ProactiveReflectionDefaultMaxEvaluationsPerDay, 1, 24, nil},
+		{"proactive.reflection.max_deliveries_per_day", &c.MaxDeliveriesPerDay, ProactiveReflectionDefaultMaxDeliveriesPerDay, 1, 24, nil},
+		{"proactive.reflection.run_timeout_seconds", &c.RunTimeoutSeconds, ProactiveReflectionDefaultRunTimeoutSeconds, 60, 1800, nil},
+		{"proactive.reflection.max_iterations", &c.MaxIterations, ProactiveReflectionDefaultMaxIterations, 10, 200, nil},
+		{"proactive.reflection.max_research_subagents", &c.MaxResearchSubagents, ProactiveReflectionDefaultMaxResearchSubagents, 0, 4, &c.maxResearchSubagentsSet},
+		{"proactive.reflection.research_max_iterations", &c.ResearchMaxIterations, ProactiveReflectionDefaultResearchMaxIterations, 2, 20, nil},
+		{"proactive.reflection.research_timeout_seconds", &c.ResearchTimeoutSeconds, ProactiveReflectionDefaultResearchTimeoutSeconds, 30, 900, nil},
+		{"proactive.reflection.follow_up_soft_days", &c.FollowUpSoftDays, ProactiveReflectionDefaultFollowUpSoftDays, 1, 30, nil},
+		{"proactive.reflection.follow_up_hard_days", &c.FollowUpHardDays, ProactiveReflectionDefaultFollowUpHardDays, 1, 90, nil},
+	}
+	for _, ck := range checks {
+		v := *ck.val
+		if v < 0 {
+			return fmt.Errorf("%s 非法: %d（必须 >= 0；0 用默认 %d）", ck.key, v, ck.def)
+		}
+		explicitZero := ck.zeroFlag != nil && *ck.zeroFlag
+		if v == 0 && !explicitZero {
+			v = ck.def
+		}
+		if v < ck.min || v > ck.max {
+			return fmt.Errorf("%s=%d 超出范围 [%d, %d]", ck.key, v, ck.min, ck.max)
+		}
+		*ck.val = v
+		if ck.zeroFlag != nil {
+			*ck.zeroFlag = false
+		}
+	}
+	if c.MaxDeliveriesPerDay > c.MaxEvaluationsPerDay {
+		return fmt.Errorf("proactive.reflection.max_deliveries_per_day=%d 不能大于 max_evaluations_per_day=%d", c.MaxDeliveriesPerDay, c.MaxEvaluationsPerDay)
+	}
+	if c.FollowUpSoftDays > c.FollowUpHardDays {
+		return fmt.Errorf("proactive.reflection.follow_up_soft_days=%d 不能大于 follow_up_hard_days=%d", c.FollowUpSoftDays, c.FollowUpHardDays)
+	}
+	return nil
+}
+
+// mergeProactiveConfig 非零值覆盖（与 SubAgentConfig 同款）。
+func mergeProactiveConfig(dst, src *ProactiveConfig) {
+	if src.TickSeconds != 0 {
+		dst.TickSeconds = src.TickSeconds
+	}
+	if src.CatchUpWindowHours != 0 {
+		dst.CatchUpWindowHours = src.CatchUpWindowHours
+	}
+	if src.MaxOccurrencesPerDay != 0 {
+		dst.MaxOccurrencesPerDay = src.MaxOccurrencesPerDay
+	}
+	if src.ScanBatch != 0 {
+		dst.ScanBatch = src.ScanBatch
+	}
+	if src.MaxConcurrentRuns != 0 {
+		dst.MaxConcurrentRuns = src.MaxConcurrentRuns
+	}
+	if src.ConfirmationTimeoutSeconds != 0 {
+		dst.ConfirmationTimeoutSeconds = src.ConfirmationTimeoutSeconds
+	}
+	if src.DeliveryTTLDays != 0 {
+		dst.DeliveryTTLDays = src.DeliveryTTLDays
+	}
+	if src.DefaultTimezone != "" {
+		dst.DefaultTimezone = src.DefaultTimezone
+	}
+	if src.DefaultMaxAttempts != 0 {
+		dst.DefaultMaxAttempts = src.DefaultMaxAttempts
+	}
+	if src.DefaultDeadlineHours != 0 {
+		dst.DefaultDeadlineHours = src.DefaultDeadlineHours
+	}
+	if src.RunTimeoutSeconds != 0 {
+		dst.RunTimeoutSeconds = src.RunTimeoutSeconds
+	}
+	if src.RunTimeoutSecondsLimit != 0 {
+		dst.RunTimeoutSecondsLimit = src.RunTimeoutSecondsLimit
+	}
+	if src.MaxIterations != 0 {
+		dst.MaxIterations = src.MaxIterations
+	}
+	if src.MaxIterationsLimit != 0 {
+		dst.MaxIterationsLimit = src.MaxIterationsLimit
+	}
+	if src.ClientPollSeconds != 0 {
+		dst.ClientPollSeconds = src.ClientPollSeconds
+	}
+	if src.ClientRetryDelaySeconds != 0 {
+		dst.ClientRetryDelaySeconds = src.ClientRetryDelaySeconds
+	}
+	mergeProactiveReflectionConfig(&dst.Reflection, &src.Reflection)
+}
+
+// mergeProactiveReflectionConfig 非零值覆盖（0 默认保留 dst 值，便于 base 默认被 dev 覆盖）；
+// 两个可显式 0 的字段按 YAML 是否出现决定覆盖。
+func mergeProactiveReflectionConfig(dst, src *ProactiveReflectionConfig) {
+	mergeInt := func(d *int, s int) {
+		if s != 0 {
+			*d = s
+		}
+	}
+	mergeInt(&dst.ClientActiveMinutes, src.ClientActiveMinutes)
+	mergeInt(&dst.IdleResetSeconds, src.IdleResetSeconds)
+	if src.minIntervalSet || src.MinIntervalMinutes != 0 {
+		dst.MinIntervalMinutes = src.MinIntervalMinutes
+		dst.minIntervalSet = true
+	}
+	mergeInt(&dst.MaxEvaluationsPerDay, src.MaxEvaluationsPerDay)
+	mergeInt(&dst.MaxDeliveriesPerDay, src.MaxDeliveriesPerDay)
+	mergeInt(&dst.RunTimeoutSeconds, src.RunTimeoutSeconds)
+	mergeInt(&dst.MaxIterations, src.MaxIterations)
+	if src.maxResearchSubagentsSet || src.MaxResearchSubagents != 0 {
+		dst.MaxResearchSubagents = src.MaxResearchSubagents
+		dst.maxResearchSubagentsSet = true
+	}
+	mergeInt(&dst.ResearchMaxIterations, src.ResearchMaxIterations)
+	mergeInt(&dst.ResearchTimeoutSeconds, src.ResearchTimeoutSeconds)
+	mergeInt(&dst.FollowUpSoftDays, src.FollowUpSoftDays)
+	mergeInt(&dst.FollowUpHardDays, src.FollowUpHardDays)
 }
 
 // validateOrigins — content_origin / web_origin 校验与默认值（设计 §4.5 / §8.3）。

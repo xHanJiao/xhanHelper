@@ -253,7 +253,7 @@ final class XHTestBridge {
         "set_pip", "set_draft_attachments", "set_composer_overlays", "show_launch_tip",
         "simulate_launch",
         "set_panel_search", "set_font_scale", "set_draft_text",
-        "simulate_client_tool_call", "logs", "quit",
+        "simulate_client_tool_call", "simulate_tool_confirm", "logs", "quit",
     ]
 
     private func execute(_ command: String, args: [String: Any]) async -> (Int, [String: Any]) {
@@ -633,6 +633,36 @@ final class XHTestBridge {
                 return (200, ["ok": true, "result": ["call_id": callID, "tool_name": toolName]])
             } catch {
                 return (500, ["ok": false, "error": "client_tool_call 编码失败：\(error.localizedDescription)"])
+            }
+
+        case "simulate_tool_confirm":
+            // 测试用：直接喂一条 tool_confirm 给当前聊天 VM（确定性驱动服务端确认条）。
+            guard let manager = ChatTabManager.current, let vm = manager.currentTab?.viewModel else {
+                return (409, ["ok": false, "error": "没有当前聊天 tab"])
+            }
+            guard let confirmID = args["confirm_id"] as? String, !confirmID.isEmpty else {
+                return (400, ["ok": false, "error": "缺 confirm_id"])
+            }
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            var payload: [String: Any] = [
+                "confirm_id": confirmID,
+                "tool": args["tool"] as? String ?? "proactive",
+                "function": args["function"] as? String ?? "create_task",
+                "title": args["title"] as? String ?? "创建主动任务「测试」",
+                "sections": args["sections"] ?? [["heading": "何时运行", "lines": ["每天 09:00（Asia/Shanghai）"]]],
+                "deadline_at": args["deadline_at"] as? String ?? formatter.string(from: Date().addingTimeInterval(120)),
+            ]
+            if let raw = args["sections"] { payload["sections"] = raw }
+            do {
+                let data = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
+                guard let text = String(data: data, encoding: .utf8) else {
+                    return (500, ["ok": false, "error": "tool_confirm 编码失败"])
+                }
+                vm.handleServerToolConfirm(text)
+                return (200, ["ok": true, "result": ["confirm_id": confirmID]])
+            } catch {
+                return (500, ["ok": false, "error": "tool_confirm 编码失败：\(error.localizedDescription)"])
             }
 
         case "set_draft_text":

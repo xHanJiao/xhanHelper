@@ -95,6 +95,67 @@ type ExecuteContext struct {
 	// ClientTools — 客户端上报的本地工具定义（task 工具用此字段传给子循环）。
 	// 普通工具无需关注，仅 task 工具使用。replay/测试场景下为 nil 或空。
 	ClientTools []ClientToolInfo
+
+	// Confirm — 服务端工具调用前确认回调（主循环仅在客户端声明 supports_tool_confirm 时注入）。
+	// nil 或 ConfirmSupported=false 时，需要确认的工具必须立即返回可读 denied（不阻塞、不落库）。
+	Confirm          ConfirmFunc
+	ConfirmSupported bool
+
+	// MCPCatalog — 客户端在 /api/chat 上报的紧凑 MCP 目录（仅用于 proactive 能力发现/授权校验，不进 prompt）。
+	MCPCatalog []MCPCatalogEntry
+}
+
+// ConfirmSection — 确认条的一段（标题 + 行）。
+type ConfirmSection struct {
+	Heading string   `json:"heading"`
+	Lines   []string `json:"lines"`
+}
+
+// ConfirmRequest — 工具发起调用前确认的结构化内容（由服务端生成，模型不可篡改）。
+type ConfirmRequest struct {
+	Tool     string           `json:"tool"`
+	Function string           `json:"function"`
+	Title    string           `json:"title"`
+	Sections []ConfirmSection `json:"sections"`
+}
+
+// ConfirmDecision — 确认回调结果。
+type ConfirmDecision struct {
+	Approved bool
+	TimedOut bool
+	Message  string
+}
+
+// ConfirmFunc — 服务端确认回调：发布 tool_confirm 事件并阻塞等待用户回执/超时。
+type ConfirmFunc func(req *ConfirmRequest) *ConfirmDecision
+
+// MCPCatalogTool — 客户端上报的 MCP 工具条目（不含 env/密钥）。
+type MCPCatalogTool struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+}
+
+// MCPCatalogEntry — 客户端上报的单个已就绪 MCP 服务目录。
+type MCPCatalogEntry struct {
+	Server string           `json:"server"`
+	Tools  []MCPCatalogTool `json:"tools"`
+}
+
+// MCPCatalogMap 将目录压成 server→tool→bool（授权校验用）。
+func MCPCatalogMap(entries []MCPCatalogEntry) map[string]map[string]bool {
+	if len(entries) == 0 {
+		return nil
+	}
+	out := make(map[string]map[string]bool, len(entries))
+	for _, e := range entries {
+		if out[e.Server] == nil {
+			out[e.Server] = make(map[string]bool)
+		}
+		for _, t := range e.Tools {
+			out[e.Server][t.Name] = true
+		}
+	}
+	return out
 }
 
 // Tool — 所有工具必须实现的接口

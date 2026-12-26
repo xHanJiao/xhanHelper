@@ -635,3 +635,72 @@ func TestOtherUserIsolation(t *testing.T) {
 		}
 	}
 }
+
+// 隐藏 worker 会话消息（is_sub_agent=1）不进入 message_search 任何函数；显式指定隐藏会话直接拒绝。
+func TestMessageSearch_HiddenWorkerMessagesExcluded(t *testing.T) {
+	ms, cleanup := setupMessageSearchTool(t)
+	defer cleanup()
+	ctx := context.Background()
+	user := "u1"
+	if err := ms.convRepo.Create(ctx, &model.Conversation{ID: "conv-hidden", UserID: user, Hidden: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ms.convRepo.Create(ctx, &model.Conversation{ID: "conv-visible", UserID: user}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	rows := []model.Message{
+		{ID: "m-h1", ConversationID: "conv-hidden", UserID: user, Role: "user", Content: "隐藏内容", Status: model.MsgStatusNormal, IsSubAgent: true, CreatedAt: now.Add(-2 * time.Minute)},
+		{ID: "m-h2", ConversationID: "conv-hidden", UserID: user, Role: "assistant", Content: "隐藏回复", Status: model.MsgStatusNormal, IsSubAgent: true, CreatedAt: now.Add(-time.Minute)},
+		{ID: "m-v1", ConversationID: "conv-visible", UserID: user, Role: "user", Content: "可见内容", Status: model.MsgStatusNormal, CreatedAt: now.Add(-3 * time.Minute)},
+	}
+	for i := range rows {
+		if err := ms.msgRepo.Create(ctx, &rows[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ec := &ExecuteContext{Ctx: ctx, UserID: user}
+	// get_by_ids：隐藏消息被排除
+	res := ms.Execute(ec, "get_by_ids", mustMarshal(t, map[string]any{"ids": []string{"m-h1", "m-v1"}}))
+	if !res.Success {
+		t.Fatalf("get_by_ids: %s", res.Error)
+	}
+	var out struct {
+		Messages []map[string]any `json:"messages"`
+	}
+	if err := json.Unmarshal(res.Data, &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Messages) != 1 || out.Messages[0]["id"] != "m-v1" {
+		t.Errorf("hidden message leaked in get_by_ids: %+v", out.Messages)
+	}
+	// search_by_range：隐藏消息 ID 不能作为锚点
+	res = ms.Execute(ec, "search_by_range", mustMarshal(t, map[string]any{"msg_id_start": "m-h1", "msg_id_end": "m-h2"}))
+	if res.Success {
+		t.Errorf("hidden conversation anchor should be rejected: %s", string(res.Data))
+	}
+	// search_by_time / count_messages：显式隐藏 conversation_id 拒绝
+	res = ms.Execute(ec, "search_by_time", mustMarshal(t, map[string]any{"last_n_days": 1, "conversation_id": "conv-hidden"}))
+	if res.Success {
+		t.Errorf("hidden conversation search_by_time should fail: %s", string(res.Data))
+	}
+	res = ms.Execute(ec, "count_messages", mustMarshal(t, map[string]any{"last_n_days": 1, "conversation_id": "conv-hidden"}))
+	if res.Success {
+		t.Errorf("hidden conversation count_messages should fail: %s", string(res.Data))
+	}
+	// 不限会话：只看到可见消息
+	res = ms.Execute(ec, "search_by_time", mustMarshal(t, map[string]any{"last_n_days": 1}))
+	if !res.Success {
+		t.Fatalf("search_by_time: %s", res.Error)
+	}
+	var listOut struct {
+		Total    int              `json:"total"`
+		Messages []map[string]any `json:"messages"`
+	}
+	if err := json.Unmarshal(res.Data, &listOut); err != nil {
+		t.Fatal(err)
+	}
+	if listOut.Total != 1 || len(listOut.Messages) != 1 || listOut.Messages[0]["id"] != "m-v1" {
+		t.Errorf("hidden message leaked in search_by_time: %+v", listOut)
+	}
+}

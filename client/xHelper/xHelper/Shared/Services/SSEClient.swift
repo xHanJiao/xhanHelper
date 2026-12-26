@@ -46,7 +46,7 @@ final class SSEClient: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
     }
 
-    func connect(baseURL: String, token: String, message: String, conversationId: String?, deepMode: Bool, agentId: String? = nil, thinking: Bool? = nil, temperature: Double? = nil, maxTokens: Int? = nil, clientTools: [[String: Any]]? = nil, initMode: String? = nil, verifyEnabled: Bool? = nil, briefAnswer: Bool = false, voiceMode: Bool = false, attachments: [String] = [], ephemeral: Bool = false, shellAuthorizations: [[String: Any]]? = nil) {
+    func connect(baseURL: String, token: String, message: String, conversationId: String?, deepMode: Bool, agentId: String? = nil, thinking: Bool? = nil, temperature: Double? = nil, maxTokens: Int? = nil, clientTools: [[String: Any]]? = nil, initMode: String? = nil, verifyEnabled: Bool? = nil, briefAnswer: Bool = false, voiceMode: Bool = false, attachments: [String] = [], ephemeral: Bool = false, shellAuthorizations: [[String: Any]]? = nil, mcpCatalog: [[String: Any]]? = nil) {
         // 上一轮未断开时先取消；cancel() 只是尽力而为，已入队的回调仍会执行，
         // 由下面三个 delegate 里的 task 身份守卫拦掉
         disconnect()
@@ -72,6 +72,8 @@ final class SSEClient: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         if !attachments.isEmpty { body["attachments"] = attachments }
         // 无痕：仅新建会话时生效（客户端空白 tab 开了无痕意图时随首条消息发）
         if ephemeral { body["ephemeral"] = true }
+        // 服务端确认条能力协商 + 紧凑 MCP 目录（主动任务能力发现/授权校验；不进 prompt、不含 env）
+        ProactiveChatBody.apply(to: &body, mcpCatalog: mcpCatalog)
         let bodyData: Data?
         do {
             bodyData = try JSONSerialization.data(withJSONObject: body)

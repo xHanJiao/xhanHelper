@@ -485,6 +485,10 @@ class ChatViewModel: ObservableObject {
     /// L3 工具执行确认队列：并发子任务的 client_tool_call 会同时到达，
     /// 单槽会被后到者覆盖（被顶掉的 continuation 永不 resume）。改数组排队，只显示队首。
     @Published var pendingToolConfirmations: [ToolConfirmation] = []
+    /// 服务端工具调用前确认条（tool_confirm：主动任务 create/update/delete 写操作）。
+    @Published var pendingServerConfirmations: [ServerToolConfirm] = []
+    private var handledServerConfirmIDs: Set<String> = []
+    private var serverConfirmTimeoutTasks: [String: Task<Void, Never>] = [:]
     /// shell 确认条 Flash 摘要/风险提示状态（按确认 id 键控；仅队首发起，失败隐藏 AI 区块）。
     @Published var shellConfirmHints: [UUID: ShellRiskHintState] = [:]
     /// 队首确认的超时任务（只给队首计时：排队条目在被看到前不计时，杜绝静默失效）。
@@ -788,6 +792,91 @@ class ChatViewModel: ObservableObject {
     func resolveTopToolConfirmation(allow: Bool) {
         guard let head = pendingToolConfirmations.first else { return }
         resolveToolConfirmation(id: head.id, allow: allow)
+    }
+
+    // MARK: - 服务端工具确认条（tool_confirm，主动任务写操作）
+
+    func handleServerToolConfirm(_ data: String) {
+        guard let d = data.data(using: .utf8),
+              let conf = try? JSONDecoder().decode(ServerToolConfirm.self, from: d),
+              !conf.confirmID.isEmpty else {
+            LogBuffer.shared.error("[Proactive] tool_confirm: bad payload: \(data.prefix(200))")
+            return
+        }
+        guard !handledServerConfirmIDs.contains(conf.confirmID),
+              !pendingServerConfirmations.contains(where: { $0.confirmID == conf.confirmID }) else {
+            LogBuffer.shared.info("[Proactive] tool_confirm replay ignored id=\(conf.confirmID)")
+            return
+        }
+        pendingServerConfirmations.append(conf)
+        armServerConfirmTimeout(for: conf)
+    }
+
+    private func armServerConfirmTimeout(for conf: ServerToolConfirm) {
+        // 超时兜底：服务端也会超时返回 denied；到点只移除 UI，不补发拒绝（避免与服务端超时竞态）
+        let deadline: Date = {
+            if let s = conf.deadlineAt {
+                let f = ISO8601DateFormatter()
+                f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+                if let d = f.date(from: s) { return d }
+                let f2 = ISO8601DateFormatter()
+                if let d = f2.date(from: s) { return d }
+            }
+            return Date().addingTimeInterval(ToolConfirmation.timeoutSeconds)
+        }()
+        let cid = conf.confirmID
+        serverConfirmTimeoutTasks[cid] = Task { @MainActor [weak self] in
+            let wait = max(0, deadline.timeIntervalSinceNow)
+            try? await Task.sleep(for: .seconds(wait))
+            guard !Task.isCancelled, let self else { return }
+            guard let idx = self.pendingServerConfirmations.firstIndex(where: { $0.confirmID == cid }) else { return }
+            self.pendingServerConfirmations.remove(at: idx)
+            self.handledServerConfirmIDs.insert(cid)
+            self.serverConfirmTimeoutTasks.removeValue(forKey: cid)
+            LogBuffer.shared.info("[Proactive] tool_confirm timeout id=\(cid)")
+        }
+    }
+
+    private func removePendingServerConfirm(id: String) {
+        if let idx = pendingServerConfirmations.firstIndex(where: { $0.confirmID == id }) {
+            pendingServerConfirmations.remove(at: idx)
+        }
+        serverConfirmTimeoutTasks.removeValue(forKey: id)?.cancel()
+    }
+
+    /// 用户点击服务端确认条：同意/拒绝回执 POST /api/chat/tool-confirm。
+    /// 失败（非 404）保留确认条并允许重试；成功或 404 才移除。
+    func resolveServerToolConfirm(id: String, approve: Bool) {
+        guard pendingServerConfirmations.contains(where: { $0.confirmID == id }),
+              !handledServerConfirmIDs.contains(id) else { return }
+        handledServerConfirmIDs.insert(id)
+        serverConfirmTimeoutTasks.removeValue(forKey: id)?.cancel()
+        let api = apiClient
+        Task { @MainActor [weak self] in
+            do {
+                try await api.submitToolConfirm(confirmID: id, approved: approve)
+                self?.removePendingServerConfirm(id: id)
+                LogBuffer.shared.info("[Proactive] tool_confirm resolved id=\(id) approved=\(approve)")
+            } catch let error as NSError {
+                if error.code == 404 {
+                    // 服务端已超时/已消费：幂等忽略
+                    self?.removePendingServerConfirm(id: id)
+                    LogBuffer.shared.info("[Proactive] tool_confirm already resolved id=\(id)")
+                } else {
+                    LogBuffer.shared.warning("[Proactive] tool_confirm submit failed id=\(id): \(error.localizedDescription)")
+                    self?.errorMessage = "确认失败：\(error.localizedDescription)"
+                    self?.handledServerConfirmIDs.remove(id)
+                    if let conf = self?.pendingServerConfirmations.first(where: { $0.confirmID == id }) {
+                        self?.armServerConfirmTimeout(for: conf)
+                    }
+                }
+            }
+        }
+    }
+
+    func resolveTopServerToolConfirm(approve: Bool) {
+        guard let head = pendingServerConfirmations.first else { return }
+        resolveServerToolConfirm(id: head.confirmID, approve: approve)
     }
 
     /// 子任务请求用户介入（ask_user）：弹 AskUserBar + 系统通知（仅队列首个发，避免轰炸）。
@@ -1923,6 +2012,10 @@ class ChatViewModel: ObservableObject {
         currentTurnID = ""
         pendingConversationID = ""
         handledClientToolCallIDs.removeAll()
+        serverConfirmTimeoutTasks.values.forEach { $0.cancel() }
+        serverConfirmTimeoutTasks.removeAll()
+        pendingServerConfirmations.removeAll()
+        handledServerConfirmIDs.removeAll()
         isResumeInFlight = false // 上一轮续传若以「200 直接关闭」收尾，标志不许漏到新一轮
         thoughtMessage = nil
         thoughtDone = false
@@ -1945,10 +2038,11 @@ class ChatViewModel: ObservableObject {
 
         Task { @MainActor in
             let clientTools = await Self.collectClientTools()
+            let mcpCatalog = await Self.collectMCPCatalog()
             setupSSE(baseURL: baseURL, token: token, text: text, agentId: agentId, clientTools: clientTools,
                      attachmentIds: attachmentIds,
                      conversationOverride: turnConversationID, voiceMode: voiceMode,
-                     snapshot: snapshot)
+                     snapshot: snapshot, mcpCatalog: mcpCatalog)
         }
         #if os(iOS)
         beginBackgroundTask()
@@ -1992,7 +2086,7 @@ class ChatViewModel: ObservableObject {
         }
     }
 
-    private func setupSSE(baseURL: String, token: String, text: String, agentId: String? = nil, clientTools: [[String: Any]]? = nil, attachmentIds: [String] = [], conversationOverride: String? = nil, voiceMode: Bool? = nil, snapshot: TurnSnapshot? = nil) {
+    private func setupSSE(baseURL: String, token: String, text: String, agentId: String? = nil, clientTools: [[String: Any]]? = nil, attachmentIds: [String] = [], conversationOverride: String? = nil, voiceMode: Bool? = nil, snapshot: TurnSnapshot? = nil, mcpCatalog: [[String: Any]]? = nil) {
         sseClient.disconnect()
         sseClient.onEvent = { [weak self] event in
             Task { @MainActor in
@@ -2079,7 +2173,7 @@ class ChatViewModel: ObservableObject {
         let turnMode = snapshot?.mode ?? mode
         let initMode: String? = (targetConversationID ?? "").isEmpty ? turnMode : nil
         let shellAuthorizations = Self.collectShellAuthorizations()
-        sseClient.connect(baseURL: baseURL, token: token, message: text, conversationId: targetConversationID, deepMode: snapshot?.deepMode ?? deepMode, agentId: agentId, thinking: snapshot?.thinkingMode ?? thinkingMode, temperature: temperature, maxTokens: maxTokens, clientTools: clientTools, initMode: initMode, verifyEnabled: snapshot?.verifyEnabled ?? verifyEnabled, briefAnswer: snapshot?.briefAnswer ?? briefAnswer, voiceMode: voiceMode ?? speakReplyForCurrentTurn, attachments: attachmentIds, ephemeral: snapshot?.ephemeralIntent ?? ephemeralIntent, shellAuthorizations: shellAuthorizations)
+        sseClient.connect(baseURL: baseURL, token: token, message: text, conversationId: targetConversationID, deepMode: snapshot?.deepMode ?? deepMode, agentId: agentId, thinking: snapshot?.thinkingMode ?? thinkingMode, temperature: temperature, maxTokens: maxTokens, clientTools: clientTools, initMode: initMode, verifyEnabled: snapshot?.verifyEnabled ?? verifyEnabled, briefAnswer: snapshot?.briefAnswer ?? briefAnswer, voiceMode: voiceMode ?? speakReplyForCurrentTurn, attachments: attachmentIds, ephemeral: snapshot?.ephemeralIntent ?? ephemeralIntent, shellAuthorizations: shellAuthorizations, mcpCatalog: mcpCatalog)
     }
 
     /// `notifyServer=false` 用于「同一会话立刻发下一句」：服务端 Register 本来就会取消旧 loop，
@@ -2382,6 +2476,9 @@ class ChatViewModel: ObservableObject {
 
         case .clientToolCall:
             handleClientToolCall(event.data)
+
+        case .toolConfirm:
+            handleServerToolConfirm(event.data)
 
         case .subagent:
             handleSubagentEvent(event.data)

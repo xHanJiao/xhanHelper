@@ -254,7 +254,7 @@ final class APIRequestTests: XCTestCase {
         XCTAssertFalse(deviceManager.contains("parseAuthError"), "DeviceManager 旧 parseAuthError 应已移除")
         XCTAssertFalse(sseClient.contains("err_msg"), "SSEClient 旧 err_msg 键解析应已移除")
 
-        XCTAssertEqual(count("APIRequest.makeRequest(", in: apiClient), 15, "APIClient 请求构造点数")
+        XCTAssertEqual(count("APIRequest.makeRequest(", in: apiClient), 18, "APIClient 请求构造点数")
         XCTAssertEqual(count("APIRequest.makeRequest(", in: deviceManager), 4, "DeviceManager 请求构造点数")
         XCTAssertEqual(count("APIRequest.makeRequest(", in: sseClient), 2, "SSEClient 请求构造点数")
         XCTAssertEqual(count("APIRequest.send(", in: apiClient), 7, "APIClient 响应收口点数")

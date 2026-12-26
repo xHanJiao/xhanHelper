@@ -16,6 +16,16 @@ extension ChatViewModel {
         #endif
     }
 
+    // 收集紧凑 MCP 目录（仅 enabled + ready + 已缓存 tools 的服务；不含 env/密钥），供 /api/chat 请求体 mcp_catalog 字段
+    static func collectMCPCatalog() async -> [[String: Any]]? {
+        #if os(macOS)
+        let catalog = await MCPManager.shared.proactiveCatalogPayload()
+        return catalog.isEmpty ? nil : catalog
+        #else
+        return nil
+        #endif
+    }
+
     // 收集已授权免确认命令清单，供 /api/chat 请求体 shell_authorizations 字段（主循环模型发现通道）
     static func collectShellAuthorizations() -> [[String: Any]]? {
         #if os(macOS)

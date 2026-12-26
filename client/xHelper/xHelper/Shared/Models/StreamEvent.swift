@@ -16,6 +16,7 @@ enum StreamEventType: String {
     case toolResult  // tool_result
     case imageCard   // image_card — 生图逐张进度
     case clientToolCall // client_tool_call — 服务端要求客户端执行本地工具
+    case toolConfirm  // tool_confirm — 服务端工具调用前确认条（主动任务写操作）
     case subagent    // 子任务活动面板事件（start/end/status/tool_call/tool_result，JSON 含 conv_id）
     case remindersChanged // reminders_changed — 服务端通知有新提醒需同步
     case idle        // 续传：服务端没有正在跑的本轮
@@ -57,6 +58,7 @@ extension StreamEventType {
         case "tool_result":       return .toolResult
         case "image_card":        return .imageCard
         case "client_tool_call":  return .clientToolCall
+        case "tool_confirm":      return .toolConfirm
         case "subagent":          return .subagent
         case "reminders_changed": return .remindersChanged
         case "idle":              return .idle

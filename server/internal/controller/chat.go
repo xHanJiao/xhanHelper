@@ -24,6 +24,7 @@ import (
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/monitor"
 	"xhan-helper/internal/service"
+	"xhan-helper/internal/tool"
 	"xhan-helper/internal/view"
 )
 
@@ -264,6 +265,10 @@ func chat(orch *agent.Orchestrator, cfg *config.Config, convRepo *service.Conver
 			BriefAnswer bool `json:"brief_answer"`
 			// 语音对话：本轮往 system prompt 注入口语化/短回答约束（回答会被朗读）。
 			VoiceMode bool `json:"voice_mode"`
+			// 服务端工具确认条能力协商（默认 false：需要确认的写操作立即 denied，不阻塞不等超时）。
+			SupportsToolConfirm bool `json:"supports_tool_confirm"`
+			// 客户端上报的紧凑 MCP 目录（仅用于 proactive 能力发现/授权校验，不进 prompt）。
+			MCPCatalog []tool.MCPCatalogEntry `json:"mcp_catalog"`
 		}
 		// 允许只发图不写字：文字与附件至少要有一个
 		if err := c.ShouldBindJSON(&req); err != nil {
@@ -397,6 +402,13 @@ func chat(orch *agent.Orchestrator, cfg *config.Config, convRepo *service.Conver
 		} else {
 			modeNotice = buildChatModeNotice(convMode, containsPlanNotice(c.Request.Context(), msgRepo, conv.ID), req.ShellAuthorizations)
 		}
+		// 主动任务投递会话：注入有界转义的 <proactive_context>（与 ModeNotice 同位，每会话稳定）。
+		if pctx := proactiveContextNotice(conv.Extra); pctx != "" {
+			if modeNotice != "" {
+				modeNotice += "\n\n"
+			}
+			modeNotice += pctx
+		}
 
 		// 共享历史 loader：有合法 compaction → checkpoint + through 之后新消息；否则全部正常可渲染消息。
 		loaded, lerr := orch.LoadHistory(c.Request.Context(), agent.HistoryLoadInput{ConvID: conv.ID})
@@ -490,6 +502,8 @@ func chat(orch *agent.Orchestrator, cfg *config.Config, convRepo *service.Conver
 			UserImages:              userImages,
 			UserImageIDs:            userImageIDs,
 			PinnedEventIDs:          pinnedEventIDs,
+			SupportsToolConfirm:     req.SupportsToolConfirm,
+			MCPCatalog:              sanitizeMCPCatalog(req.MCPCatalog),
 		})
 		if err != nil {
 			logging.L().Error("[chat] orch run", zap.Error(err))
@@ -547,7 +561,7 @@ func chat(orch *agent.Orchestrator, cfg *config.Config, convRepo *service.Conver
 			case "plan", "plan_node_start", "plan_node_done", "plan_done",
 				"thought", "thought_delta", "thought_done", "status",
 				"reminders_changed", "tool_call", "image_card", "subagent", "client_tool_call",
-				"tool_result", "verify":
+				"tool_result", "verify", "tool_confirm":
 				// 原样转发
 			case "done":
 				// 用事实判断而不是 clientGone：events 与 requestDone 同时就绪时 select 随机，

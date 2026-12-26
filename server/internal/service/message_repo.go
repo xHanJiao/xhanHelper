@@ -204,14 +204,29 @@ func (r *MessageRepo) GetByID(ctx context.Context, id string) (*model.Message, e
 // GetByIDCols 按 ID 查单条消息，可指定查询列（跳过 RequestJSON 等大字段）。
 // 不传 cols 时默认只查常用字段：id, conversation_id, user_id, role, content, created_at
 func (r *MessageRepo) GetByIDCols(ctx context.Context, id string, cols ...string) (*model.Message, error) {
+	return r.getByIDCols(ctx, "", id, cols...)
+}
+
+// GetByIDColsForUser 按 ID + 归属用户查单条非子会话消息（message_search 锚点用）。
+func (r *MessageRepo) GetByIDColsForUser(ctx context.Context, userID, id string, cols ...string) (*model.Message, error) {
+	if userID == "" {
+		return nil, nil
+	}
+	return r.getByIDCols(ctx, userID, id, cols...)
+}
+
+func (r *MessageRepo) getByIDCols(ctx context.Context, userID, id string, cols ...string) (*model.Message, error) {
 	if len(cols) == 0 {
 		cols = []string{"id", "conversation_id", "user_id", "role", "content", "created_at"}
 	}
-	var m model.Message
-	err := r.db.WithContext(ctx).
+	q := r.db.WithContext(ctx).
 		Select(cols).
-		Where("id = ? AND status = ?", id, 1).
-		First(&m).Error
+		Where("id = ? AND status = ? AND is_sub_agent = 0", id, 1)
+	if userID != "" {
+		q = q.Where("user_id = ?", userID)
+	}
+	var m model.Message
+	err := q.First(&m).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil
 	}
@@ -621,7 +636,7 @@ func (r *MessageRepo) ListUserMessagesBefore(ctx context.Context, convID string,
 func (r *MessageRepo) ListUserMessagesBetween(ctx context.Context, convID string, after, before time.Time, limit int) ([]model.Message, error) {
 	var list []model.Message
 	q := r.db.WithContext(ctx).
-		Where("conversation_id = ? AND role = 'user' AND created_at >= ? AND created_at <= ? AND status = ?",
+		Where("conversation_id = ? AND role = 'user' AND created_at >= ? AND created_at <= ? AND status = ? AND is_sub_agent = 0",
 			convID, after, before, model.MsgStatusNormal).
 		Order("created_at ASC, id ASC")
 	if limit > 0 {
@@ -766,7 +781,7 @@ func (r *MessageRepo) GetByIDs(ctx context.Context, ids []string, userID string)
 	}
 	var list []model.Message
 	if err := r.db.WithContext(ctx).
-		Where("id IN ? AND user_id = ? AND status = ?", ids, userID, model.MsgStatusNormal).
+		Where("id IN ? AND user_id = ? AND status = ? AND is_sub_agent = 0", ids, userID, model.MsgStatusNormal).
 		Order("created_at ASC, id ASC").
 		Find(&list).Error; err != nil {
 		return nil, err

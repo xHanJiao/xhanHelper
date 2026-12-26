@@ -599,6 +599,60 @@ class APIClient {
 		let _: [String: String] = try await post("/api/chat/tool-result", body: body)
 	}
 
+    // MARK: Proactive（主动任务）
+
+    /// 待查看投递（服务端只返回 pending 且未过期；App 重启后仍 pending 的会再次提示）。
+    func proactivePendingDeliveries() async throws -> [ProactiveDeliveryItem] {
+        let res: ProactivePendingDeliveriesResponse = try await get("/api/proactive/pending-deliveries")
+        return res.items
+    }
+
+    /// 客户端能力声明（与旧客户端隔离 reflection run）。
+    static let proactiveClientCapabilitiesHeader = "X-Client-Capabilities"
+    static let proactiveReflectionCapability = "reflection_v1"
+
+    /// 客户端轮询待执行的客户能力 run（无则 nil；携带 reflection capability）。
+    func proactivePendingRun() async throws -> ProactivePendingRunInfo? {
+        let req = try APIRequest.makeRequest(
+            baseURL: baseURL, token: token, path: "/api/proactive/pending-run",
+            headers: [APIClient.proactiveClientCapabilitiesHeader: APIClient.proactiveReflectionCapability])
+        let res: ProactivePendingRunResponse = try await doRequest(req)
+        return res.run
+    }
+
+    /// 主动发现设置与阈值（GET /api/proactive/reflection）。
+    func proactiveGetReflection() async throws -> ProactiveReflectionConfig {
+        try await get("/api/proactive/reflection")
+    }
+
+    /// 主动发现开关（PUT /api/proactive/reflection）。
+    func proactiveSetReflection(enabled: Bool) async throws -> ProactiveReflectionConfig {
+        let req = try APIRequest.makeRequest(
+            baseURL: baseURL, token: token, path: "/api/proactive/reflection", method: "PUT",
+            body: try JSONSerialization.data(withJSONObject: ["enabled": enabled]),
+            headers: ["Content-Type": "application/json"])
+        return try await doRequest(req)
+    }
+
+    /// 上报本地连续活跃达到阈值（POST /api/proactive/reflection/eligible，body 空对象）。
+    func proactiveReflectionEligible() async throws -> ProactiveReflectionEligibleResponse {
+        let req = try APIRequest.makeRequest(
+            baseURL: baseURL, token: token, path: "/api/proactive/reflection/eligible", method: "POST",
+            body: Data("{}".utf8), headers: ["Content-Type": "application/json"])
+        return try await doRequest(req)
+    }
+
+    /// 打开投递（懒创建会话；幂等，同一批返回同一 conversation_id）。
+    func openProactiveDeliveries(ids: [String]) async throws -> String {
+        let res: ProactiveOpenResponse = try await post("/api/proactive/deliveries/open", body: ["delivery_ids": ids])
+        return res.conversationID
+    }
+
+    /// 回执服务端工具调用前确认条（同意/拒绝）。
+    func submitToolConfirm(confirmID: String, approved: Bool) async throws {
+        try await post("/api/chat/tool-confirm", body: ["confirm_id": confirmID, "approved": approved])
+    }
+
     // MARK: Auth
 
     /// 续期并返回服务端下发的 is_admin（旧服务端无该字段时返回 nil）。

@@ -92,6 +92,21 @@ func InitTools(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClient
 	reg.Register(tool.NewLoggingWrapper(
 		tool.NewPlanTool(repos.ConversationPlan), logging.L()))
 
+	// 主动任务管理工具（主循环；写操作走服务端确认条）+ 隐藏的收尾工具（仅主动 worker 注入）。
+	reg.Register(tool.NewLoggingWrapper(tool.NewProactiveTool(repos.Proactive, reg, tool.ProactiveDefaults{
+		DefaultTimezone:            cfg.Proactive.DefaultTimezone,
+		MaxOccurrencesPerDay:       cfg.Proactive.MaxOccurrencesPerDay,
+		DefaultMaxAttempts:         cfg.Proactive.DefaultMaxAttempts,
+		DefaultDeadlineHours:       cfg.Proactive.DefaultDeadlineHours,
+		ConfirmationTimeoutSeconds: cfg.Proactive.ConfirmationTimeoutSeconds,
+		DeliveryTTLDays:            cfg.Proactive.DeliveryTTLDays,
+		CatchUpWindowHours:         cfg.Proactive.CatchUpWindowHours,
+	}), logging.L()))
+	reg.Register(tool.NewLoggingWrapper(tool.NewProactiveFinishTool(), logging.L()))
+	// reflection 历史投递只读工具（仅 reflection 工具集注入；HideTool 从所有可见目录排除）
+	reg.Register(tool.NewLoggingWrapper(tool.NewProactiveHistoryTool(repos.Proactive, nil), logging.L()))
+	reg.HideTool("proactive_history")
+
 	// 启动校验：NativeFC / ReadOnlyFuncs / Catalog（含 worker 组归属与组元数据），违规直接 panic。
 	// 晚注册的 unified_search / event / task 在 InitAgents 注册完 task 后再次 ValidateAll。
 	reg.ValidateAll()

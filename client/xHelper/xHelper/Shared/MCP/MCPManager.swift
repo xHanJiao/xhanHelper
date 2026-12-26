@@ -249,6 +249,22 @@ actor MCPManager {
         entries.contains { $0.enabled }
     }
 
+    /// 主动任务紧凑 MCP 目录：仅 enabled && state==ready && 有缓存 tools 的服务；
+    /// 只发服务名 + 工具名/一行描述（不含 env/密钥/命令）。
+    func proactiveCatalogPayload() -> [[String: Any]] {
+        let snaps = snapshots().filter { $0.enabled && $0.state == .ready && !$0.tools.isEmpty && $0.hasCache }
+        return snaps.prefix(20).map { snap in
+            let tools: [[String: Any]] = snap.tools.prefix(100).map { t in
+                var item: [String: Any] = ["name": t.name]
+                if !t.description.isEmpty {
+                    item["description"] = String(t.description.prefix(200))
+                }
+                return item
+            }
+            return ["server": snap.name, "tools": tools]
+        }
+    }
+
     func currentEntries() -> [MCPServerEntry] { entries }
 
     private func visibleTools(_ tools: [MCPToolDef], allowlist: Set<String>?) -> [MCPToolDef] {

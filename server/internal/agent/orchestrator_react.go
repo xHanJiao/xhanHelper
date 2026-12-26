@@ -66,6 +66,9 @@ func (o *Orchestrator) runReActLoop(
 	}
 
 	state = newReActState(req, userMsg)
+	state.confirm = o.makeConfirmFunc(ctx, req, req.TurnID, events)
+	state.confirmSupported = req.SupportsToolConfirm && state.confirm != nil
+	state.mcpCatalog = req.MCPCatalog
 	// 完整一轮结束后判断自动 compaction（每 Run 一次；失败/停止/无最终回复不触发）
 	defer o.maybeTriggerAutoCompactionForTurn(ctx, req, state)
 	// HTML 产物引用挂到本轮最后一条 assistant 消息上（正文在 artifacts 表，消息只存 id）。

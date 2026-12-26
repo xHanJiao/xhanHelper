@@ -170,7 +170,7 @@ func (o *Orchestrator) executeConcurrently(ctx context.Context, events chan<- *l
 						r = &tool.Result{Success: false, Error: fmt.Sprintf("工具执行异常: %v", p)}
 					}
 				}()
-				ec := &tool.ExecuteContext{Ctx: ctx, UserID: userID, ConvID: convID, TurnID: turnID, ToolCallID: call.ID, Mode: mode, Events: events, ClientTools: clientTools, UserImageIDs: state.userImageIDs}
+				ec := &tool.ExecuteContext{Ctx: ctx, UserID: userID, ConvID: convID, TurnID: turnID, ToolCallID: call.ID, Mode: mode, Events: events, ClientTools: clientTools, UserImageIDs: state.userImageIDs, Confirm: state.confirm, ConfirmSupported: state.confirmSupported, MCPCatalog: state.mcpCatalog}
 				r = registry.ExecuteByName(ec, call.Tool, call.Function, call.Args)
 			}()
 

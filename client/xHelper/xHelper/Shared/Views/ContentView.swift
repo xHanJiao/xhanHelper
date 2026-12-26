@@ -36,7 +36,7 @@ struct ContentView: View {
     @State private var restoredConversationOverride: String?
     @State private var restoredConversationTitle: String?
 
-    @StateObject private var notificationManager = NotificationManager()
+    @StateObject private var notificationManager = NotificationManager.shared
     @State private var showAckLoading = false
     @State private var ackErrorMessage: String?
     @State private var showAckError = false
@@ -956,6 +956,23 @@ struct ContentView: View {
                     }
                 }
             }
+            .onReceive(NotificationCenter.default.publisher(for: .proactiveDeliveryTapped)) { notification in
+                guard let ids = notification.userInfo?["proactive_delivery_ids"] as? [String], !ids.isEmpty else { return }
+                ProactiveTapCoordinator.shared.enqueue(ids)
+                Task { await drainProactiveDeliveryTaps() }
+            }
+            .task(id: deviceManager.token) {
+                #if os(macOS)
+                if let token = deviceManager.token, !token.isEmpty {
+                    ProactiveClientService.shared.start(baseURL: deviceManager.baseURL, token: token)
+                    await drainProactiveDeliveryTaps()
+                } else {
+                    ProactiveClientService.shared.stop()
+                }
+                #else
+                await drainProactiveDeliveryTaps()
+                #endif
+            }
 
             if showAckLoading {
                 Color.black.opacity(0.4).ignoresSafeArea()
@@ -1102,6 +1119,39 @@ struct ContentView: View {
         .onDisappear { LayoutProbe.shared.clear(.middleCard) }
     }
 #endif
+
+    // MARK: - Proactive delivery taps
+
+    /// 消费 pending-tap 队列：未登录先留在队列；仅 404/410 丢弃，网络/5xx 保留退避重试（open 幂等）。
+    private func drainProactiveDeliveryTaps() async {
+        guard let token = deviceManager.token, !token.isEmpty else { return }
+        let api = APIClient(baseURL: deviceManager.baseURL, token: token)
+        let coord = ProactiveTapCoordinator.shared
+        while let ids = coord.nextIDs(isLoggedIn: true, now: Date()) {
+            do {
+                let convID = try await api.openProactiveDeliveries(ids: ids)
+                coord.succeed()
+                LogBuffer.shared.info("[Proactive] open deliveries success conv=\(convID)")
+                await openProactiveConversation(convID)
+            } catch {
+                let ns = error as NSError
+                let status: Int? = ns.domain == "APIClient" ? ns.code : nil
+                LogBuffer.shared.warning("[Proactive] open deliveries failed status=\(status ?? -1): \(ns.localizedDescription)")
+                coord.fail(statusCode: status, now: Date())
+                if status == 404 || status == 410 { continue }
+                break
+            }
+        }
+    }
+
+    private func openProactiveConversation(_ convID: String) async {
+        #if os(macOS)
+        await chatTabManager.openConversation(id: convID, title: "主动任务")
+        #else
+        selectedTab = "chat"
+        await chatViewModel.loadConversation(id: convID, title: "主动任务", mode: nil)
+        #endif
+    }
 
     // MARK: - Reminder sync
 

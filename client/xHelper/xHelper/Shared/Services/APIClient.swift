@@ -599,6 +599,31 @@ class APIClient {
 		let _: [String: String] = try await post("/api/chat/tool-result", body: body)
 	}
 
+    // MARK: Proactive（主动任务）
+
+    /// 待查看投递（服务端只返回 pending 且未过期；App 重启后仍 pending 的会再次提示）。
+    func proactivePendingDeliveries() async throws -> [ProactiveDeliveryItem] {
+        let res: ProactivePendingDeliveriesResponse = try await get("/api/proactive/pending-deliveries")
+        return res.items
+    }
+
+    /// 客户端轮询待执行的客户能力 run（无则 nil）。
+    func proactivePendingRun() async throws -> ProactivePendingRunInfo? {
+        let res: ProactivePendingRunResponse = try await get("/api/proactive/pending-run")
+        return res.run
+    }
+
+    /// 打开投递（懒创建会话；幂等，同一批返回同一 conversation_id）。
+    func openProactiveDeliveries(ids: [String]) async throws -> String {
+        let res: ProactiveOpenResponse = try await post("/api/proactive/deliveries/open", body: ["delivery_ids": ids])
+        return res.conversationID
+    }
+
+    /// 回执服务端工具调用前确认条（同意/拒绝）。
+    func submitToolConfirm(confirmID: String, approved: Bool) async throws {
+        try await post("/api/chat/tool-confirm", body: ["confirm_id": confirmID, "approved": approved])
+    }
+
     // MARK: Auth
 
     /// 续期并返回服务端下发的 is_admin（旧服务端无该字段时返回 nil）。

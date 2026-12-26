@@ -21,6 +21,7 @@ var mainLoopServerTools = []string{
 	"worker_role",
 	"raw_content",
 	"event",
+	"proactive",
 }
 
 // mainLoopClientWhitelist — 主循环可见的客户端函数：只读 fs + shell + 浏览器标签列表。

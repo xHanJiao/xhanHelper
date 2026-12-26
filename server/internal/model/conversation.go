@@ -46,10 +46,11 @@ type Conversation struct {
 	// Deprecated: 同 LastExtractedMsgID，不再维护。
 	LastExtractedAt *time.Time `json:"last_extracted_at,omitempty"`
 	AgentID         *string    `gorm:"size:36;index" json:"agent_id,omitempty"`
-	ParentID        *string    `gorm:"size:36" json:"parent_id,omitempty"` // 子会话（subAgent）的父会话 ID，nil=普通会话
-	Mode            string     `gorm:"size:10;default:work" json:"mode"`   // 会话模式：work（默认）| plan（只读）
-	Extra           string     `gorm:"type:text;not null" json:"extra"`    // JSON: {"used_tool_ids": ["..."]}
-	PinnedAt        *time.Time `json:"pinned_at,omitempty"`                // 置顶时间，非空=已 pin；列表排序用（pin 时间倒排）
+	ParentID        *string    `gorm:"size:36" json:"parent_id,omitempty"`    // 子会话（subAgent）的父会话 ID，nil=普通会话
+	Hidden          bool       `gorm:"not null;default:false;index" json:"-"` // 主动任务隐藏 worker 会话：用户侧接口一律 404，不进任何列表/统计
+	Mode            string     `gorm:"size:10;default:work" json:"mode"`      // 会话模式：work（默认）| plan（只读）
+	Extra           string     `gorm:"type:text;not null" json:"extra"`       // JSON: {"used_tool_ids": ["..."]}
+	PinnedAt        *time.Time `json:"pinned_at,omitempty"`                   // 置顶时间，非空=已 pin；列表排序用（pin 时间倒排）
 	// Fork 来源（仅审计/展示与无痕守卫）：源会话 ID 与边界消息 ID。
 	ForkedFromConvID *string   `gorm:"size:36;index" json:"forked_from_conversation_id,omitempty"`
 	ForkedFromMsgID  *string   `gorm:"size:36" json:"forked_from_message_id,omitempty"`
@@ -72,6 +73,8 @@ type ConversationExtra struct {
 	WorkerRole         string              `json:"worker_role,omitempty"`
 	WorkerRoleSnapshot *WorkerRoleSnapshot `json:"worker_role_snapshot,omitempty"`
 	WorkerBudget       *WorkerBudget       `json:"worker_budget,omitempty"`
+	// ProactiveContext — 主动任务投递打开的会话上下文（普通聊天按轮注入 <proactive_context>）。
+	ProactiveContext *ProactiveContext `json:"proactive_context,omitempty"`
 }
 
 // WorkerRoleSnapshot — 子会话解析后的角色配置快照（角色之后修改/删除/禁用不影响旧 task_id 续跑）。

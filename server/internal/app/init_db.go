@@ -59,6 +59,9 @@ func AllModels() []any {
 		&model.RawContent{},
 		&model.ConversationCompaction{},
 		&model.PostProcessState{},
+		&model.ProactiveTask{},
+		&model.ProactiveRun{},
+		&model.ProactiveDelivery{},
 	}
 }
 

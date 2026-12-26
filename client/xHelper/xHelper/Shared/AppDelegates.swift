@@ -4,6 +4,8 @@ import UserNotifications
 extension Notification.Name {
     static let reminderTapped = Notification.Name("ReminderTapped")
     static let remindersSyncTriggered = Notification.Name("RemindersSyncTriggered")
+    /// 主动任务投递通知点击：userInfo["proactive_delivery_ids"] = [String]。
+    static let proactiveDeliveryTapped = Notification.Name("ProactiveDeliveryTapped")
     /// 图片库上传/删除成功：首页图片卡据此失效 60s 缓存，别让已删的行还留在首页。
     static let imagesChanged = Notification.Name("ImagesChanged")
 }
@@ -24,7 +26,22 @@ final class NotificationDelegateRegistrar: NSObject, UNUserNotificationCenterDel
     func userNotificationCenter(_ center: UNUserNotificationCenter,
                                  didReceive response: UNNotificationResponse,
                                  withCompletionHandler completionHandler: @escaping () -> Void) {
-        let reminderId = response.notification.request.content.userInfo["reminder_id"] as? String
+        let userInfo = response.notification.request.content.userInfo
+        if let ids = userInfo["proactive_delivery_ids"] as? [String], !ids.isEmpty {
+            LogBuffer.shared.info("[Proactive] tap: received \(ids.count) delivery id(s)")
+            // 冷启动/未登录也先入内存队列（ContentView 尚未挂载时不会丢点击）
+            Task { @MainActor in
+                ProactiveTapCoordinator.shared.enqueue(ids)
+                NotificationCenter.default.post(
+                    name: .proactiveDeliveryTapped,
+                    object: nil,
+                    userInfo: ["proactive_delivery_ids": ids]
+                )
+            }
+            completionHandler()
+            return
+        }
+        let reminderId = userInfo["reminder_id"] as? String
         LogBuffer.shared.info("[Reminder] tap: received reminder_id=\(reminderId ?? "nil")")
         NotificationCenter.default.post(
             name: .reminderTapped,

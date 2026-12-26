@@ -154,6 +154,7 @@ let package = Package(
                 // SSE 连接层：正常关闭但没终帧时要回调 onComplete（断线兜底的判定在这里）。
                 "Services/SSEClient.swift",
                 "Services/APIRequest.swift",
+                "Services/ProactiveChatBody.swift",
             ]
         ),
         .testTarget(
@@ -399,6 +400,18 @@ let package = Package(
             dependencies: ["MCPCore", "FakeMCP", "SQLiteFTS"],
             path: "Tests/MCPCoreTests",
             resources: [.copy("Fixtures")]
+        ),
+
+        // ProactiveCore — 主动任务客户端纯逻辑：grant-only 判定 / 通知分组脱敏 / pending-tap 队列 / 轮询状态机。
+        .target(
+            name: "ProactiveCore",
+            path: "xHelper/Shared",
+            sources: ["Services/ProactiveCore.swift"]
+        ),
+        .testTarget(
+            name: "ProactiveCoreTests",
+            dependencies: ["ProactiveCore"],
+            path: "Tests/ProactiveCoreTests"
         ),
     ]
 )

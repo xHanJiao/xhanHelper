@@ -5,7 +5,11 @@ import Combine
 @MainActor
 class NotificationManager: ObservableObject {
 
+    static let shared = NotificationManager()
+
     @Published var isAuthorized = false
+    /// 本 App 运行内已提示过的投递 id（重启后清空 → 仍 pending 的再提示一次）。
+    private var notifiedProactiveDeliveryIDs = Set<String>()
 
     func requestAuthorization() async -> Bool {
         let center = UNUserNotificationCenter.current()
@@ -102,6 +106,27 @@ class NotificationManager: ObservableObject {
                     LogBuffer.shared.error("[Reminder] schedule failed: id=\(reminder.id) \(error)")
                 }
             }
+        }
+    }
+
+    /// 主动任务投递通知：仅新出现 pending 提示；单条单发、多条合并一条；正文摘要级脱敏截断。
+    func syncProactiveDeliveries(items: [ProactiveDeliveryItem]) async {
+        guard let plan = ProactiveNotificationPlanner.plan(newItems: items, alreadyNotified: notifiedProactiveDeliveryIDs) else { return }
+        let granted = await requestAuthorization()
+        notifiedProactiveDeliveryIDs.formUnion(plan.deliveryIDs)
+        if !granted {
+            LogBuffer.shared.info("[Proactive] notification permission denied; \(plan.deliveryIDs.count) pending kept for overview")
+        }
+        let content = UNMutableNotificationContent()
+        content.title = plan.title
+        content.body = plan.body
+        content.sound = .default
+        content.userInfo = ["proactive_delivery_ids": plan.deliveryIDs]
+        let request = UNNotificationRequest(identifier: plan.identifier, content: content, trigger: nil)
+        do {
+            try await UNUserNotificationCenter.current().add(request)
+        } catch {
+            LogBuffer.shared.error("[Proactive] schedule notification failed: \(error)")
         }
     }
 

@@ -131,7 +131,7 @@ func ackTargetConversation(ctx context.Context, h *ReminderHandler, userID, conv
 	}
 	// 子会话（subAgent）不在用户的会话列表里（列表按 parent_id IS NULL 过滤），
 	// 往那儿写消息等于写进用户看不见的地方。
-	if conv == nil || conv.UserID != userID || conv.IsDeleted || conv.ParentID != nil {
+	if conv == nil || conv.UserID != userID || conv.IsDeleted || conv.ParentID != nil || conv.Hidden {
 		return nil
 	}
 	return conv

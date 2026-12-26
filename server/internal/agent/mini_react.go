@@ -44,6 +44,11 @@ type MiniReAct struct {
 	thinking         *bool                           // 思考模式（deep mode 用 Pro 时开启），nil 用 LLM 默认
 	effort           string                          // reasoning_effort（Thinking=true 时生效），空用 API 默认
 
+	// 主动任务（proactive）扩展：TerminalTool 非空即进入 proactive 模式。
+	terminalTool    string
+	terminalHandler func(tc tool.ToolCall, logs []ToolCallLog) *tool.Result
+	toolGate        func(tc tool.ToolCall) *tool.Result
+
 	// subAgent 场景扩展（零值 = 不启用，profile_worker 等既有调用方零变化）
 	subAgent               SubAgentExt
 	clientIdx              map[string]bool // 运行时构建：server_name → 客户端工具分发索引（Run 内初始化）
@@ -71,6 +76,8 @@ type SubAgentExt struct {
 	// EnableWorkerTools — worker 内部 expose_tools.enable 回调（nil=不启用动态工具组）。
 	// 返回新增工具定义、客户端工具与运行时白名单；MiniReAct 负责合并到下一轮请求。
 	EnableWorkerTools func(groups []string) (*workerToolEnable, error)
+	// OwnerOverride — 客户端工具调用的 owner（空 = 原 "subagent:"+convID）；主动任务传 "proactive:<run_id>"。
+	OwnerOverride string
 }
 
 // MsgSink — MiniReAct 的可选持久化回调。nil = 纯内存运行（profile_worker 现状）。
@@ -99,6 +106,12 @@ type MiniReActConfig struct {
 
 	// subAgent 场景扩展（零值 = 不启用，既有调用方零变化）：
 	SubAgent SubAgentExt
+
+	// 主动任务（proactive）模式：TerminalTool 非空时启用。
+	// 强制收尾轮替换工具集为仅 TerminalTool，且不追加第二次补救调用；单次 finish 必须独占一轮。
+	TerminalTool    string
+	TerminalHandler func(tc tool.ToolCall, logs []ToolCallLog) *tool.Result
+	ToolGate        func(tc tool.ToolCall) *tool.Result
 }
 
 // genericFinalRoundPrompt — 默认强制收敛轮指令。
@@ -153,6 +166,9 @@ func NewMiniReAct(cfg *MiniReActConfig) *MiniReAct {
 		thinking:         cfg.Thinking,
 		effort:           cfg.Effort,
 		subAgent:         subAgent,
+		terminalTool:     cfg.TerminalTool,
+		terminalHandler:  cfg.TerminalHandler,
+		toolGate:         cfg.ToolGate,
 	}
 }
 
@@ -172,6 +188,7 @@ type MiniReActResult struct {
 	Iterations      int
 	ToolCalls       int           // 本轮执行的工具调用总数
 	TerminatedEarly bool          // 达到 maxIterations 提前结束（未产出最终内容）
+	TerminalCalled  bool          // proactive 模式：TerminalTool 被作为唯一工具调用并执行（参数合法性由 handler 裁决）
 	ToolCallLog     []ToolCallLog // 完整工具调用历史（done 事件同款）
 	Err             error
 }
@@ -191,6 +208,8 @@ func (m *MiniReAct) Run(ctx context.Context, userMessage string) (*MiniReActResu
 	m.clientIdx = clientToolIndex(m.subAgent.ClientTools, m.toolRegistry)
 	m.clientToolsUnavailable = false
 	m.clientUnavailableAt = time.Time{}
+	proactive := m.terminalTool != ""
+	llmCalls := 0
 
 	if m.subAgent.MsgSink != nil {
 		m.subAgent.MsgSink.SaveUserMsg(userMessage)
@@ -201,7 +220,7 @@ func (m *MiniReAct) Run(ctx context.Context, userMessage string) (*MiniReActResu
 		Content: fmt.Sprintf("开始执行（最多 %d 轮）", m.maxIterations),
 	})
 
-	// 主循环最多跑 maxIterations-1 轮，预留最后一轮给强制收敛
+	// 主循环最多跑 maxIterations-1 轮，预留最后一轮给强制收敛（主动模式为强制收尾轮）
 	for iter := 0; iter < m.maxIterations-1; iter++ {
 		if ctx.Err() != nil {
 			result.Err = ctx.Err()
@@ -233,8 +252,8 @@ func (m *MiniReAct) Run(ctx context.Context, userMessage string) (*MiniReActResu
 			m.emit(&llm.StreamEvent{Type: MiniReactEventError, Error: err.Error()})
 			return result, fmt.Errorf("mini_react[%s] chat iter=%d: %w", m.caller, iter, err)
 		}
-
-		result.Iterations = iter + 1
+		llmCalls++
+		result.Iterations = llmCalls
 
 		if resp.ReasoningContent != "" {
 			m.emit(&llm.StreamEvent{Type: MiniReactEventThought, Content: resp.ReasoningContent})
@@ -251,12 +270,29 @@ func (m *MiniReAct) Run(ctx context.Context, userMessage string) (*MiniReActResu
 				zap.Int("max_iter", m.maxIterations),
 				zap.Int("tool_calls", len(resp.ToolCalls)))
 			result.ToolCalls += len(resp.ToolCalls)
-			msgs = append(msgs, llm.Message{Role: "assistant", Content: resp.Content, ReasoningContent: resp.ReasoningContent, EncryptedContent: resp.EncryptedContent, ToolCalls: resp.ToolCalls})
+			assistantMsg := llm.Message{Role: "assistant", Content: resp.Content, ReasoningContent: resp.ReasoningContent, EncryptedContent: resp.EncryptedContent, ToolCalls: resp.ToolCalls}
+			internal := nativeToolCallsToInternal(resp.ToolCalls)
+			if proactive && containsTerminalCall(internal, m.terminalTool) {
+				if len(internal) == 1 && isTerminalCall(internal[0], m.terminalTool) {
+					msgs = append(msgs, assistantMsg)
+					msgs = m.executeTerminalCall(ctx, msgs, resp.ToolCalls[0], internal[0])
+					result.TerminalCalled = true
+					result.FinalContent = resp.Content
+					result.ToolCallLog = m.toolCallLog
+					m.emitDone(result)
+					return result, nil
+				}
+				// 混用/两个 finish：本轮任何工具都不执行，各回错误，循环继续（包括最后一个普通轮）
+				msgs = append(msgs, assistantMsg)
+				msgs = m.appendTerminalMixedErrors(msgs, resp.ToolCalls, internal)
+				continue
+			}
+			msgs = append(msgs, assistantMsg)
 			msgs = m.executeToolCalls(ctx, msgs, resp.ToolCalls)
 			continue
 		}
 
-		// 无工具调用 → 视为完成
+		// 无工具调用
 		logging.L().Info("mini_react iteration",
 			zap.String("caller", m.caller),
 			zap.Int("iter", iter+1),
@@ -264,12 +300,21 @@ func (m *MiniReAct) Run(ctx context.Context, userMessage string) (*MiniReActResu
 			zap.Int("tool_calls", 0),
 			zap.Int("content_bytes", len(resp.Content)))
 		result.FinalContent = resp.Content
+		if proactive {
+			// 主动模式：纯文本不算完成，立即进入强制收尾轮（不消耗剩余普通轮）
+			break
+		}
 		result.ToolCallLog = m.toolCallLog
 		m.emitDone(result)
 		return result, nil
 	}
 
-	// 主循环耗尽 → 强制收敛轮（计入 maxIterations）
+	// —— 最后一轮（强制收敛 / 主动模式强制收尾轮）——
+	if proactive {
+		return m.runForcedFinishRound(ctx, msgs, result)
+	}
+
+	// 普通模式：主循环耗尽 → 强制收敛轮（计入 maxIterations）
 	logging.L().Info("mini_react max iterations reached, forcing final round",
 		zap.String("caller", m.caller),
 		zap.Int("max_iter", m.maxIterations))
@@ -341,6 +386,156 @@ func (m *MiniReAct) Run(ctx context.Context, userMessage string) (*MiniReActResu
 	return result, nil
 }
 
+// runForcedFinishRound — 主动模式强制收尾轮（替换普通轮，不计追加）：只挂 TerminalTool schema，
+// 只发 1 次 LLM 调用；唯一调用 finish → 交 handler 裁决；其余（纯文本/别的工具/混用）→ TerminalCalled=false（finish_not_called）。
+func (m *MiniReAct) runForcedFinishRound(ctx context.Context, msgs []llm.Message, result *MiniReActResult) (*MiniReActResult, error) {
+	if ctx.Err() != nil {
+		result.Err = ctx.Err()
+		result.TerminatedEarly = true
+		result.ToolCallLog = m.toolCallLog
+		m.emit(&llm.StreamEvent{Type: MiniReactEventError, Error: "上下文已取消"})
+		return result, ctx.Err()
+	}
+	logging.L().Info("mini_react proactive forced finish round",
+		zap.String("caller", m.caller),
+		zap.Int("max_iter", m.maxIterations))
+	m.emit(&llm.StreamEvent{
+		Type:    MiniReactEventStatus,
+		Content: fmt.Sprintf("第 %d/%d 轮（强制收尾）", m.maxIterations, m.maxIterations),
+	})
+	msgs = append(msgs, llm.Message{Role: "user", Content: m.finalRoundPrompt})
+	finalReq := &llm.ChatRequest{
+		SystemPrompt: m.systemPrompt,
+		Messages:     cloneMessages(msgs),
+		Tools:        m.terminalToolDefs(),
+		Thinking:     m.thinking,
+		Effort:       m.effort,
+		UserID:       m.userID,
+	}
+	resp, err := m.client.ChatSync(ctx, finalReq)
+	if result.Iterations < m.maxIterations {
+		result.Iterations++
+	}
+	if err != nil {
+		result.Err = err
+		result.TerminatedEarly = true
+		result.ToolCallLog = m.toolCallLog
+		m.logToolCallLog(result.ToolCallLog)
+		m.emit(&llm.StreamEvent{Type: MiniReactEventError, Error: err.Error()})
+		return result, fmt.Errorf("mini_react[%s] forced finish round: %w", m.caller, err)
+	}
+	if m.subAgent.MsgSink != nil {
+		m.subAgent.MsgSink.SaveAssistantMsg(llm.Message{Role: "assistant", Content: resp.Content, ReasoningContent: resp.ReasoningContent, EncryptedContent: resp.EncryptedContent, ToolCalls: resp.ToolCalls, Usage: resp.Usage, RequestJSON: resp.RequestJSON})
+	}
+	if len(resp.ToolCalls) > 0 {
+		result.ToolCalls += len(resp.ToolCalls)
+	}
+	internal := nativeToolCallsToInternal(resp.ToolCalls)
+	if len(internal) == 1 && isTerminalCall(internal[0], m.terminalTool) {
+		assistantMsg := llm.Message{Role: "assistant", Content: resp.Content, ReasoningContent: resp.ReasoningContent, EncryptedContent: resp.EncryptedContent, ToolCalls: resp.ToolCalls}
+		msgs = append(msgs, assistantMsg)
+		msgs = m.executeTerminalCall(ctx, msgs, resp.ToolCalls[0], internal[0])
+		result.TerminalCalled = true
+		result.FinalContent = resp.Content
+		result.ToolCallLog = m.toolCallLog
+		m.emitDone(result)
+		return result, nil
+	}
+	result.TerminalCalled = false
+	result.FinalContent = resp.Content
+	result.ToolCallLog = m.toolCallLog
+	logging.L().Warn("mini_react proactive forced finish not called",
+		zap.String("caller", m.caller),
+		zap.Int("tool_calls", len(resp.ToolCalls)),
+		zap.Int("content_bytes", len(resp.Content)))
+	m.emitDone(result)
+	return result, nil
+}
+
+func (m *MiniReAct) terminalToolDefs() []llm.ToolDefinition {
+	for _, d := range m.tools {
+		if d.Name == m.terminalTool {
+			return []llm.ToolDefinition{d}
+		}
+	}
+	return m.toolRegistry.GetLLMToolsFiltered([]string{m.terminalTool})
+}
+
+func containsTerminalCall(tcs []tool.ToolCall, terminal string) bool {
+	for _, tc := range tcs {
+		if isTerminalCall(tc, terminal) {
+			return true
+		}
+	}
+	return false
+}
+
+func isTerminalCall(tc tool.ToolCall, terminal string) bool {
+	return terminal != "" && tc.Tool == terminal && tc.Function == "finish"
+}
+
+// executeTerminalCall 执行 TerminalTool 调用（独占一轮），记录 tool 日志/消息并返回追加后的 msgs。
+func (m *MiniReAct) executeTerminalCall(ctx context.Context, msgs []llm.Message, nativeTC llm.ToolCall, tc tool.ToolCall) []llm.Message {
+	m.toolRegistry.FillDisplay(&tc)
+	if tcJSON, err := json.Marshal(tc); err == nil {
+		m.emit(&llm.StreamEvent{Type: MiniReactEventToolCall, Content: string(tcJSON)})
+	}
+	var result *tool.Result
+	if m.terminalHandler != nil {
+		logs := append([]ToolCallLog(nil), m.toolCallLog...)
+		result = m.terminalHandler(tc, logs)
+	}
+	if result == nil {
+		result = &tool.Result{Success: false, Error: m.terminalTool + " 未被处理（接线错误）"}
+	}
+	m.toolCallLog = append(m.toolCallLog, ToolCallLog{Tool: tc.Tool, Function: tc.Function, Args: tc.Args, Result: result})
+	resJSON, err := json.Marshal(result)
+	if err != nil {
+		logging.L().Error("mini_react terminal result marshal error",
+			zap.String("caller", m.caller), zap.String("tool", tc.Tool), zap.Error(err))
+		resJSON = marshalFailedResultJSON(result.Error)
+	}
+	llmJSON := wrapUntrustedToolResult(tc, result, resJSON)
+	if m.subAgent.MsgSink != nil {
+		m.subAgent.MsgSink.SaveToolMsg(nativeTC.ID, string(llmJSON))
+	}
+	logging.L().Info("mini_react terminal tool executed",
+		zap.String("caller", m.caller),
+		zap.String("tool", tc.Tool),
+		zap.Bool("success", result.Success))
+	m.emit(&llm.StreamEvent{Type: MiniReactEventToolResult, Content: string(resJSON)})
+	return append(msgs, llm.Message{Role: "tool", Content: string(llmJSON), ToolCallID: nativeTC.ID})
+}
+
+// appendTerminalMixedErrors 同一响应混有 TerminalTool 与其他调用（或两个 finish）：
+// 本轮任何工具都不执行，每个调用各回 role=tool 错误，循环继续。
+func (m *MiniReAct) appendTerminalMixedErrors(msgs []llm.Message, nativeTCs []llm.ToolCall, internal []tool.ToolCall) []llm.Message {
+	for i, tc := range internal {
+		m.toolRegistry.FillDisplay(&tc)
+		if tcJSON, err := json.Marshal(tc); err == nil {
+			m.emit(&llm.StreamEvent{Type: MiniReactEventToolCall, Content: string(tcJSON)})
+		}
+		msg := m.terminalTool + " 必须单独调用：本轮包含其它工具调用或重复调用，所有工具均未执行。请下一轮只调用一次 " + m.terminalTool + "（outcome=...），不要再附带其它工具。"
+		result := &tool.Result{Success: false, Error: msg}
+		m.toolCallLog = append(m.toolCallLog, ToolCallLog{Tool: tc.Tool, Function: tc.Function, Args: tc.Args, Result: result})
+		resJSON, err := json.Marshal(result)
+		if err != nil {
+			resJSON = marshalFailedResultJSON(result.Error)
+		}
+		llmJSON := wrapUntrustedToolResult(tc, result, resJSON)
+		if m.subAgent.MsgSink != nil {
+			m.subAgent.MsgSink.SaveToolMsg(nativeTCs[i].ID, string(llmJSON))
+		}
+		logging.L().Warn("mini_react terminal mixed call rejected",
+			zap.String("caller", m.caller),
+			zap.String("tool", tc.Tool),
+			zap.String("function", tc.Function))
+		m.emit(&llm.StreamEvent{Type: MiniReactEventToolResult, Content: string(resJSON)})
+		msgs = append(msgs, llm.Message{Role: "tool", Content: string(llmJSON), ToolCallID: nativeTCs[i].ID})
+	}
+	return msgs
+}
+
 // logToolCallLog 打印工具调用历史摘要（出错/提前结束时调用，便于诊断）。
 func (m *MiniReAct) logToolCallLog(logs []ToolCallLog) {
 	if len(logs) == 0 {
@@ -395,7 +590,12 @@ func (m *MiniReAct) executeToolCalls(ctx context.Context, msgs []llm.Message, na
 		}
 
 		var result *tool.Result
-		if tc.Tool == "expose_tools" && m.subAgent.EnableWorkerTools != nil {
+		if m.toolGate != nil {
+			result = m.toolGate(tc)
+		}
+		if result != nil {
+			// gate 已拒绝（主动任务 grant/硬禁/未知 permit），跳过执行
+		} else if tc.Tool == "expose_tools" && m.subAgent.EnableWorkerTools != nil {
 			result = m.enableWorkerTools(tc)
 		} else if m.subAgent.AllowedTools != nil {
 			// 白名单 guard：LLM 幻觉出未授权工具/函数（原生 FC 下本不应发生，防御性拦截）。
@@ -635,6 +835,10 @@ func (m *MiniReAct) execClientTool(ctx context.Context, tc tool.ToolCall) (*tool
 			Error: "客户端本地工具不可用（本轮已发生断连或超时），已跳过 " + tc.Tool + "." + tc.Function + "。"}, false
 	}
 	cc := &clientToolCaller{bridge: m.subAgent.ClientBridge, timeout: m.clientToolBudgetFor(ctx, tc.Tool), projector: m.toolRegistry.Projector()}
+	owner := m.subAgent.OwnerOverride
+	if owner == "" {
+		owner = "subagent:" + m.convID
+	}
 	r, unavailable := cc.Call(ctx,
 		// MiniReAct 无内部 channel：事件经 onEvent 回调转发（RunSubAgent 的 forwarder 提供阻塞送达语义）。
 		// emit 返回送达结果：client_tool_call 未送达（如转发 5s 超时）→ mustSend false →
@@ -643,7 +847,7 @@ func (m *MiniReAct) execClientTool(ctx context.Context, tc tool.ToolCall) (*tool
 			return m.emit(evt)
 		},
 		func(evt *llm.StreamEvent) { m.emit(evt) },
-		m.userID, tc, model.ConvModeWork, "subagent:"+m.convID, m.subAgent.TurnConvID, m.subAgent.TurnID)
+		m.userID, tc, model.ConvModeWork, owner, m.subAgent.TurnConvID, m.subAgent.TurnID)
 	if unavailable {
 		m.clientToolsUnavailable = true
 		m.clientUnavailableAt = time.Now()

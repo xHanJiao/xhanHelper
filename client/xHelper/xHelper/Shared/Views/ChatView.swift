@@ -1145,10 +1145,67 @@ struct ChatView: View {
     @ViewBuilder
     private var composerTopRow: some View {
         let hasPlan = viewModel.planState == .active && !viewModel.planDismissed
-        if let conf = viewModel.pendingToolConfirmations.first {
+        if let serverConf = viewModel.pendingServerConfirmations.first {
+            ComposerTopRow(leading: { serverToolConfirmationBlock(serverConf) }, trailing: { planNote })
+        } else if let conf = viewModel.pendingToolConfirmations.first {
             ComposerTopRow(leading: { pendingConfirmationBlock(conf) }, trailing: { planNote })
         } else if hasPlan {
             ComposerTopRow(leading: { EmptyView() }, trailing: { planNote })
+        }
+    }
+
+    /// 服务端工具确认条（tool_confirm：主动任务 create/update/delete 写操作）。
+    @ViewBuilder
+    private func serverToolConfirmationBlock(_ conf: ServerToolConfirm) -> some View {
+        VStack(spacing: 4) {
+            if viewModel.pendingServerConfirmations.count > 1 {
+                Text("另有 \(viewModel.pendingServerConfirmations.count - 1) 条待确认")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Image(systemName: "checklist")
+                        .font(.caption)
+                        .foregroundColor(XHColor.appAccent)
+                    Text(conf.title)
+                        .font(.callout.weight(.semibold))
+                        .lineLimit(2)
+                }
+                ForEach(Array(conf.sections.enumerated()), id: \.offset) { _, section in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(section.heading)
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                        ForEach(Array(section.lines.enumerated()), id: \.offset) { _, line in
+                            Text(line)
+                                .font(.caption)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+                HStack(spacing: 8) {
+                    Spacer()
+                    Button("拒绝") { viewModel.resolveServerToolConfirm(id: conf.confirmID, approve: false) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .tint(.secondary)
+                    Button("同意") { viewModel.resolveServerToolConfirm(id: conf.confirmID, approve: true) }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .tint(XHColor.appAccent)
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: 460, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(XHColor.assistantText.opacity(0.06))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10)
+                    .strokeBorder(XHColor.assistantText.opacity(0.12), lineWidth: 0.5)
+            )
         }
     }
 

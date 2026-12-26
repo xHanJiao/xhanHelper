@@ -95,12 +95,12 @@ func (h *SubAgentAdminHandler) List(c *gin.Context) {
 	view.JSONOK(c, gin.H{"items": items, "has_more": hasMore})
 }
 
-// Messages GET /api/admin/subagents/:id/messages — 子会话全部消息（时间正序，含 tool）。
-// 仅允许查询子会话（parent_id IS NOT NULL）。
+// Messages GET /api/admin/subagents/:id/messages — 子会话/主动任务隐藏 worker 全部消息（时间正序，含 tool）。
+// 允许子会话（parent_id 非空）或主动任务隐藏会话（hidden=true，按 run.worker_conv_id 排障）。
 func (h *SubAgentAdminHandler) Messages(c *gin.Context) {
 	convID := c.Param("id")
 	conv, err := h.convRepo.FindByID(c.Request.Context(), convID)
-	if err != nil || conv == nil || conv.ParentID == nil {
+	if err != nil || conv == nil || (conv.ParentID == nil && !conv.Hidden) {
 		logging.L().Info(fmt.Sprintf("[subagent_admin] messages: conv %s not found or not a sub-conversation", convID), zap.Error(err))
 		view.JSONError(c, http.StatusNotFound, "子会话不存在")
 		return

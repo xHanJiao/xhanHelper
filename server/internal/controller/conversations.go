@@ -201,6 +201,7 @@ func listConversations(convRepo *service.ConversationRepo, agentRepo *service.Ag
 }
 
 // requireConversationOwner 校验会话归属：DB 故障 500（记日志），未找到 404，非 owner 403。
+// 隐藏会话（主动任务 worker）对任何请求者一律 404（Hidden 判定先于归属检查，避免用 403/404 区分存在性）。
 // 返回会话对象供调用方复用（避免同一请求二次查询）。
 func requireConversationOwner(c *gin.Context, convRepo *service.ConversationRepo, convID string) (*model.Conversation, bool) {
 	conv, err := convRepo.FindByID(c.Request.Context(), convID)
@@ -211,7 +212,7 @@ func requireConversationOwner(c *gin.Context, convRepo *service.ConversationRepo
 		view.JSONError(c, 500, "query conversation failed")
 		return nil, false
 	}
-	if conv == nil {
+	if conv == nil || conv.Hidden {
 		view.JSONError(c, 404, "conversation not found")
 		return nil, false
 	}

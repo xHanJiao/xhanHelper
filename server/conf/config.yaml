@@ -279,3 +279,16 @@ proactive:
   max_iterations_limit: 200
   client_poll_seconds: 30
   client_retry_delay_seconds: 30
+  reflection:
+    client_active_minutes: 30 # 客户端连续活跃阈值（下发给客户端 active_seconds）
+    idle_reset_seconds: 180 # 客户端 idle 超阈即清零连续活跃
+    min_interval_minutes: 240 # 两次 reflection run 最小间隔；0=不限制（运行时）
+    max_evaluations_per_day: 2 # 每自然日 reflection run 上限（含 silent/failed）
+    max_deliveries_per_day: 2 # 每自然日 reflection 投递上限（须 <= max_evaluations_per_day）
+    run_timeout_seconds: 600 # reflection worker 总超时
+    max_iterations: 60 # reflection worker 轮数上限（含强制收尾轮）
+    max_research_subagents: 2 # 每次 run 最多研究子 agent 调用数（0=禁用 research）
+    research_max_iterations: 8 # 研究子 agent 轮数
+    research_timeout_seconds: 180 # 研究子 agent 超时
+    follow_up_soft_days: 7 # 未闭环追问常规窗口（事件最后活跃）
+    follow_up_hard_days: 30 # 重要追问硬上限

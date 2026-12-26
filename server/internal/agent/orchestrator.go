@@ -236,6 +236,7 @@ type Orchestrator struct {
 
 	// 主动任务（proactive）执行体/确认依赖（可选；未装配时相关方法报错/禁用）。
 	proactiveRepo  *service.ProactiveRepo
+	eventRepo      *service.EventRepo
 	proactiveCfg   config.ProactiveConfig
 	confirmBroker  *ToolConfirmBroker
 	confirmTimeout time.Duration
@@ -294,6 +295,7 @@ type OrchestratorConfig struct {
 	ProfileFactRepo                   *service.UserProfileFactRepo
 	ImageStore                        *service.ImageStore    // 图床（图片输入：懒补 file_id、标记引用）
 	ProactiveRepo                     *service.ProactiveRepo // 主动任务仓储（可选：仅装配后启用主动任务能力）
+	EventRepo                         *service.EventRepo     // 事件仓储（reflection brief 用；可选）
 	ProactiveConfig                   config.ProactiveConfig // 主动任务配置
 	ConfirmBroker                     *ToolConfirmBroker     // 服务端工具确认桥（可选）
 	ConfirmTimeoutSeconds             int                    // 确认超时秒数（默认 120）
@@ -411,6 +413,7 @@ func New(cfg *OrchestratorConfig) *Orchestrator {
 		compactionLocks:             newCompactionLockSet(),
 		compactionSem:               make(chan struct{}, 2),
 		proactiveRepo:               cfg.ProactiveRepo,
+		eventRepo:                   cfg.EventRepo,
 		proactiveCfg:                cfg.ProactiveConfig,
 		confirmBroker:               cfg.ConfirmBroker,
 		confirmTimeout:              confirmTimeoutDuration(cfg.ConfirmTimeoutSeconds),

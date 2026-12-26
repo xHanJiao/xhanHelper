@@ -103,6 +103,9 @@ func InitTools(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClient
 		CatchUpWindowHours:         cfg.Proactive.CatchUpWindowHours,
 	}), logging.L()))
 	reg.Register(tool.NewLoggingWrapper(tool.NewProactiveFinishTool(), logging.L()))
+	// reflection 历史投递只读工具（仅 reflection 工具集注入；HideTool 从所有可见目录排除）
+	reg.Register(tool.NewLoggingWrapper(tool.NewProactiveHistoryTool(repos.Proactive, nil), logging.L()))
+	reg.HideTool("proactive_history")
 
 	// 启动校验：NativeFC / ReadOnlyFuncs / Catalog（含 worker 组归属与组元数据），违规直接 panic。
 	// 晚注册的 unified_search / event / task 在 InitAgents 注册完 task 后再次 ValidateAll。

@@ -309,6 +309,11 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
     }
 
     private func runExecute(tool: String, arguments: [String: Any], context: ExecuteContext) async -> LocalToolResult {
+        if ProactiveOwnerPolicy.isReflection(context.owner) {
+            guard Self.reflectionAllowedAgentBrowserTools.contains(tool) else {
+                return .init(serverResult: nil, serverError: "permission_denied: 主动发现不能使用浏览器工具 \(tool)", clientAction: nil)
+            }
+        }
         switch tool {
         case "agent_browser_open":
             return await handleOpen(arguments, owner: context.owner)
@@ -330,6 +335,12 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
             // 写/交互工具必须显式 tabId（防并发子任务共享 activeSession 互踩）。
             let session: TabSession?
             if let owner = context.owner {
+                if ProactiveOwnerPolicy.isReflection(owner),
+                   let tabId = arguments["tabId"] as? String, !tabId.isEmpty {
+                    guard let target = tabs[tabId], target.owner == owner else {
+                        return .init(serverResult: nil, serverError: "permission_denied: 主动发现只能读取本次 run 自己打开的后台标签", clientAction: nil)
+                    }
+                }
                 if Self.readToolsWithTabId.contains(tool) {
                     session = sessionForAgent(arguments, owner: owner)
                 } else {
@@ -344,6 +355,9 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
             guard let session = session else {
                 let hadTabId = (arguments["tabId"] as? String).map { !$0.isEmpty } ?? false
                 return .init(serverResult: nil, serverError: hadTabId ? "指定的 tabId 不存在，请先 list_tabs 获取有效 tabId" : "没有打开的页面", clientAction: nil)
+            }
+            if let owner = context.owner, ProactiveOwnerPolicy.isReflection(owner), session.owner != owner {
+                return .init(serverResult: nil, serverError: "permission_denied: 主动发现只能读取本次 run 自己打开的后台标签", clientAction: nil)
             }
             // 用户标签写入授权（双保险：ChatViewModel 确认条是 UX 入口，此处是执行兜底）
             if let owner = context.owner,
@@ -1795,12 +1809,15 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
     /// agent 调用解析目标 session：tabId → 任意标签（用户/agent 标签都可读）；无 tabId → 该 owner 最近标签。
     /// 绝不落到用户激活页。命中任意目标都刷新 lastAccessedAt（GC 保护）并更新隐式目标指针。
     private func sessionForAgent(_ args: [String: Any], owner: String) -> TabSession? {
+        let reflection = ProactiveOwnerPolicy.isReflection(owner)
         if let tabId = args["tabId"] as? String, !tabId.isEmpty {
             guard let session = tabs[tabId] else { return nil }
+            if reflection && session.owner != owner { return nil }
             touchAgentTab(owner: owner, tabId: tabId)
             return session
         }
         guard let tabId = lastAgentTabByOwner[owner], let session = tabs[tabId] else { return nil }
+        if reflection && session.owner != owner { return nil }
         return session
     }
 
@@ -1814,6 +1831,14 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
     private static let readToolsWithTabId: Set<String> = [
         "agent_browser_snapshot", "agent_browser_read", "agent_browser_get_text",
         "agent_browser_get_value", "agent_browser_get_url", "agent_browser_get_title",
+    ]
+
+    /// 主动发现（reflection）顶层只读白名单：无 list_tabs/get_value/click/fill/type/download/switch_tab 等。
+    static let reflectionAllowedAgentBrowserTools: Set<String> = [
+        "agent_browser_open", "agent_browser_close_tab", "agent_browser_close",
+        "agent_browser_read", "agent_browser_snapshot", "agent_browser_get_text",
+        "agent_browser_get_url", "agent_browser_get_title", "agent_browser_scroll",
+        "agent_browser_wait_for_load", "agent_browser_wait_for_selector",
     ]
 
     /// 写/交互工具（agent 操作用户标签需授权；agent 调用必须显式 tabId）。scroll 无害，不入列。
@@ -1960,7 +1985,11 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
 
     private func handleOpen(_ args: [String: Any], owner: String?) async -> LocalToolResult {
         let urlStr = args["url"] as? String ?? ""
-        let background = args["background"] as? Bool ?? true
+        let isReflectionOwner = ProactiveOwnerPolicy.isReflection(owner)
+        if isReflectionOwner, let explicitBackground = args["background"] as? Bool, !explicitBackground {
+            return .init(serverResult: nil, serverError: "permission_denied: 主动发现只能后台打开标签（background=true）", clientAction: nil)
+        }
+        let background = isReflectionOwner ? true : (args["background"] as? Bool ?? true)
         guard let url = URL(string: urlStr) else {
             return .init(serverResult: nil, serverError: "无效的URL: \(urlStr)", clientAction: nil)
         }
@@ -2025,12 +2054,14 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
             }
         }
         if let msg = errorMsg {
-            rightSidebar?.openTab(id: tabId, title: url.host ?? urlStr, icon: "globe",
-                content: AnyView(BrowserErrorPageView(url: urlStr, error: msg, onRetry: { [weak self] in
-                    Task { @MainActor in
-                        await self?.retryOpen(session: session, tabId: tabId, url: url)
-                    }
-                })), activate: activate, isAgentTab: isAgent, agentOwner: owner, engine: session.engine)
+            if !isReflectionOwner {
+                rightSidebar?.openTab(id: tabId, title: url.host ?? urlStr, icon: "globe",
+                    content: AnyView(BrowserErrorPageView(url: urlStr, error: msg, onRetry: { [weak self] in
+                        Task { @MainActor in
+                            await self?.retryOpen(session: session, tabId: tabId, url: url)
+                        }
+                    })), activate: activate, isAgentTab: isAgent, agentOwner: owner, engine: session.engine)
+            }
             // P0-1 失败传播：加载失败/超时必须是硬失败（serverError），
             // 否则 LLM 看到 success=true 会误判成功并无效重试。
             return .init(serverResult: nil, serverError: "打开失败: \(msg)（tabId: \(tabId)）。页面未加载成功，请换源或先 close_tab 关闭该页", clientAction: nil)
@@ -2062,6 +2093,18 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
             // agent 标签默认进工作区（不抢视图）；检测到人可解墙 → 自动手递手升主栏；
             // background:false（用户明确要求查看）→ 升主栏并激活。
             let reason = await wallReason(session: session)
+            if isReflectionOwner, let reason {
+                // 主动发现：登录墙/验证码不升栏、不通知、不等待用户，直接关闭并让模型换源
+                session.cancelLoadWait()
+                session.forceCancelDownloads()
+                tearDownWebView(session)
+                rightSidebar?.closeTab(tabId)
+                tabs.removeValue(forKey: tabId)
+                pendingHandoff = pendingHandoff.filter { $0.value.tabId != tabId }
+                lastAgentTabByOwner = lastAgentTabByOwner.filter { $0.value != tabId }
+                refreshBrowserGroup()
+                return .init(serverResult: nil, serverError: "页面需要登录或验证码（\(reason)），主动发现不能请求人工处理，请放弃该来源并换源", clientAction: nil)
+            }
             rightSidebar?.openTab(id: tabId, title: title, icon: "globe", content: content, activate: false, isAgentTab: true, agentOwner: agentOwner, engine: session.engine)
             if let reason {
                 pendingHandoff[agentOwner] = (tabId: tabId, at: Date())
@@ -2076,7 +2119,7 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
                     "needsUserIntervention": true, "reason": reason,
                     "message": "该页需要人工处理（\(reason)），已切到前台并标注、并发出了系统通知。请立即请求用户处理：子任务调用 ui__ask_user，主会话直接在回复里告诉用户去处理该页。用户处理后继续，跳过则换源"]), serverError: nil, clientAction: nil)
             }
-            if !background {
+            if !background && !isReflectionOwner {
                 promoteAgentTab(tabId, activate: true)
             }
         } else {
@@ -2155,6 +2198,11 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
             ? Array(tabs.filter { $0.value.owner == owner }.keys)
             : Array(tabs.keys)
         let count = ids.count
+        if ProactiveOwnerPolicy.isReflection(owner), owner != nil {
+            for id in ids { tabs[id]?.forceCancelDownloads() }
+            performCloseScoped(ids)
+            return .init(serverResult: Self.jsonDict(["closed": true, "count": count]), serverError: nil, clientAction: nil)
+        }
         #if os(macOS)
         let downloading = ids.filter { tabs[$0]?.hasActiveDownloads == true }.count
         if downloading > 0 {
@@ -2263,6 +2311,13 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
         let tabId = args["tabId"] as? String ?? ""
         guard !tabId.isEmpty, let session = tabs[tabId] else {
             return .init(serverResult: nil, serverError: "tabId 不存在: \(tabId)，请先 list_tabs 获取有效 tabId", clientAction: nil)
+        }
+        if let owner, ProactiveOwnerPolicy.isReflection(owner) {
+            guard session.owner == owner else {
+                return .init(serverResult: nil, serverError: "permission_denied: 主动发现只能关闭本次 run 自己打开的后台标签", clientAction: nil)
+            }
+            if session.hasActiveDownloads { session.forceCancelDownloads() }
+            return performCloseTab(session: session, tabId: tabId)
         }
         // 标签归属保护：并发子任务共享同一浏览器实例，close 会互相踩踏（实测：并行任务
         // 关掉了其他任务的标签导致数据丢失）。只允许关闭自己的标签（owner 相同）。

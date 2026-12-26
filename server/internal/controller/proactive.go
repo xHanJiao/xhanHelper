@@ -1,10 +1,12 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -73,6 +75,167 @@ func (h *ProactiveHandler) runTimeout() time.Duration {
 	return time.Duration(secs) * time.Second
 }
 
+func (h *ProactiveHandler) reflectionConfig() config.ProactiveReflectionConfig {
+	var rc config.ProactiveReflectionConfig
+	if h.cfg != nil {
+		rc = h.cfg.Proactive.Reflection
+	}
+	if rc.ClientActiveMinutes <= 0 {
+		rc.ClientActiveMinutes = config.ProactiveReflectionDefaultClientActiveMinutes
+	}
+	if rc.IdleResetSeconds <= 0 {
+		rc.IdleResetSeconds = config.ProactiveReflectionDefaultIdleResetSeconds
+	}
+	return rc
+}
+
+func (h *ProactiveHandler) reflectionTimeout() time.Duration {
+	secs := config.ProactiveReflectionDefaultRunTimeoutSeconds
+	if h.cfg != nil && h.cfg.Proactive.Reflection.RunTimeoutSeconds > 0 {
+		secs = h.cfg.Proactive.Reflection.RunTimeoutSeconds
+	}
+	return time.Duration(secs) * time.Second
+}
+
+func (h *ProactiveHandler) reflectionResponse(task *model.ProactiveTask) gin.H {
+	rc := h.reflectionConfig()
+	enabled := task != nil && task.Status == model.ProactiveTaskActive
+	return gin.H{
+		"enabled":            enabled,
+		"active_seconds":     rc.ClientActiveMinutes * 60,
+		"idle_reset_seconds": rc.IdleResetSeconds,
+	}
+}
+
+func hasClientCapability(header, want string) bool {
+	for _, tok := range strings.FieldsFunc(header, func(r rune) bool { return r == ',' || r == ' ' || r == ';' }) {
+		if strings.EqualFold(strings.TrimSpace(tok), want) {
+			return true
+		}
+	}
+	return false
+}
+
+// strictJSONBool PUT reflection body.
+func decodeStrictBoolBody(r io.Reader, maxBytes int64, dst *bool) (tooLarge bool, err error) {
+	data, rerr := io.ReadAll(io.LimitReader(r, maxBytes+1))
+	if rerr != nil {
+		return false, rerr
+	}
+	if int64(len(data)) > maxBytes {
+		return true, errors.New("body too large")
+	}
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
+		return false, errors.New("empty body")
+	}
+	var req struct {
+		Enabled *bool `json:"enabled"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		return false, err
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return false, errors.New("trailing data")
+	}
+	if req.Enabled == nil {
+		return false, errors.New("enabled required")
+	}
+	*dst = *req.Enabled
+	return false, nil
+}
+
+// GetReflection GET /api/proactive/reflection
+func (h *ProactiveHandler) GetReflection(c *gin.Context) {
+	userID := c.GetString("user_id")
+	task, err := h.repo.FindReflectionTask(c.Request.Context(), userID)
+	if err != nil {
+		logging.L().Error("[proactive] get reflection failed", zap.Error(err))
+		view.JSONError(c, http.StatusInternalServerError, "查询主动发现设置失败")
+		return
+	}
+	view.JSONOK(c, h.reflectionResponse(task))
+}
+
+// PutReflection PUT /api/proactive/reflection {enabled: bool}
+func (h *ProactiveHandler) PutReflection(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
+	var enabled bool
+	tooLarge, err := decodeStrictBoolBody(c.Request.Body, 1<<20, &enabled)
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if tooLarge || errors.As(err, &maxErr) {
+			view.JSONError(c, http.StatusRequestEntityTooLarge, "请求体过大")
+			return
+		}
+		view.JSONError(c, http.StatusBadRequest, "请求体非法（需要 {\"enabled\": true/false}）")
+		return
+	}
+	grantJSON, gerr := tool.ReflectionPresetGrantJSON()
+	if gerr != nil {
+		logging.L().Error("[proactive] build reflection grant failed", zap.Error(gerr))
+		view.JSONError(c, http.StatusInternalServerError, "保存主动发现设置失败")
+		return
+	}
+	tz := config.ProactiveDefaultTimezone
+	if h.cfg != nil && strings.TrimSpace(h.cfg.Proactive.DefaultTimezone) != "" {
+		tz = h.cfg.Proactive.DefaultTimezone
+	}
+	userID := c.GetString("user_id")
+	task, serr := h.repo.SetReflectionEnabled(c.Request.Context(), userID, enabled, h.now(), tz, service.ReflectionInstruction, grantJSON)
+	if serr != nil {
+		logging.L().Error("[proactive] set reflection enabled failed", zap.Bool("enabled", enabled), zap.Error(serr))
+		view.JSONError(c, http.StatusInternalServerError, "保存主动发现设置失败")
+		return
+	}
+	view.JSONOK(c, h.reflectionResponse(task))
+}
+
+// ReflectionEligible POST /api/proactive/reflection/eligible（body 空或 {}）
+func (h *ProactiveHandler) ReflectionEligible(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
+	data, rerr := io.ReadAll(io.LimitReader(c.Request.Body, (1<<20)+1))
+	if rerr != nil || len(data) > 1<<20 {
+		logging.L().Warn("[proactive] reflection eligible invalid body", zap.Bool("too_large", len(data) > 1<<20))
+		view.JSONError(c, http.StatusBadRequest, "请求体非法")
+		return
+	}
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) > 0 {
+		if trimmed[0] != '{' {
+			logging.L().Warn("[proactive] reflection eligible invalid body shape")
+			view.JSONError(c, http.StatusBadRequest, "请求体只允许空或 {}")
+			return
+		}
+		var obj map[string]json.RawMessage
+		dec := json.NewDecoder(bytes.NewReader(trimmed))
+		if err := dec.Decode(&obj); err != nil {
+			logging.L().Warn("[proactive] reflection eligible invalid json")
+			view.JSONError(c, http.StatusBadRequest, "请求体非法")
+			return
+		}
+		if err := dec.Decode(&struct{}{}); err != io.EOF || len(obj) > 0 {
+			logging.L().Warn("[proactive] reflection eligible unexpected fields")
+			view.JSONError(c, http.StatusBadRequest, "请求体只允许空或 {}")
+			return
+		}
+	}
+	userID := c.GetString("user_id")
+	run, nextAt, reason, err := h.repo.CreateReflectionRunIfEligible(c.Request.Context(), userID, h.now(), h.reflectionConfig())
+	if err != nil {
+		logging.L().Error("[proactive] reflection eligible failed", zap.Error(err))
+		view.JSONError(c, http.StatusInternalServerError, "处理主动发现触发失败")
+		return
+	}
+	resp := gin.H{"accepted": reason == "accepted" && run != nil, "reason": reason}
+	if nextAt != nil {
+		resp["next_eligible_at"] = nextAt.UTC().Format(time.RFC3339)
+	}
+	view.JSONOK(c, resp)
+}
+
 // Overview GET /api/proactive/overview
 func (h *ProactiveHandler) Overview(c *gin.Context) {
 	userID := c.GetString("user_id")
@@ -89,7 +252,8 @@ func (h *ProactiveHandler) Overview(c *gin.Context) {
 func (h *ProactiveHandler) PendingRun(c *gin.Context) {
 	userID := c.GetString("user_id")
 	now := h.now()
-	run, err := h.repo.FindPendingClientRun(c.Request.Context(), userID, now, h.window())
+	includeReflection := hasClientCapability(c.GetHeader("X-Client-Capabilities"), "reflection_v1")
+	run, err := h.repo.FindPendingClientRunForClient(c.Request.Context(), userID, now, h.window(), includeReflection)
 	if err != nil {
 		logging.L().Error("[proactive] pending-run query failed", zap.Error(err))
 		view.JSONError(c, http.StatusInternalServerError, "查询待执行任务失败")
@@ -196,7 +360,7 @@ func (h *ProactiveHandler) ExecuteRun(c *gin.Context) {
 	ctx := c.Request.Context()
 	now := h.now()
 
-	run, err := h.repo.FindRunByID(ctx, userID, runID)
+	run, err := h.repo.FindRunByIDAnyForUser(ctx, userID, runID)
 	if err != nil {
 		logging.L().Error("[proactive] execute find run failed", zap.Error(err))
 		view.JSONError(c, http.StatusInternalServerError, "查询任务运行失败")
@@ -210,6 +374,11 @@ func (h *ProactiveHandler) ExecuteRun(c *gin.Context) {
 	if serr != nil || snap == nil {
 		logging.L().Error("[proactive] execute parse snapshot failed", zap.String("run_id", shortRunID(runID)), zap.Error(serr))
 		view.JSONError(c, http.StatusInternalServerError, "任务运行配置损坏")
+		return
+	}
+	isReflection := snap.Origin == model.ProactiveOriginReflection || run.Trigger == model.ProactiveTriggerReflection
+	if isReflection && !hasClientCapability(c.GetHeader("X-Client-Capabilities"), "reflection_v1") {
+		view.JSONError(c, http.StatusConflict, "当前客户端版本不支持主动发现，请更新 Mac 客户端")
 		return
 	}
 	// claim 前预校验：body 的 client_tools 必须覆盖 grant 所需客户端函数 / mcp.call_tool（缺失 400，不 claim 不耗 attempt）
@@ -253,12 +422,17 @@ func (h *ProactiveHandler) ExecuteRun(c *gin.Context) {
 		zap.String("run_id", shortRunID(claimed.ID)),
 		zap.Int("attempt", claimed.AttemptCount))
 
+	origin := model.ProactiveOriginUser
+	if isReflection {
+		origin = model.ProactiveOriginReflection
+	}
 	hello, herr := json.Marshal(map[string]any{
 		"run_id":      claimed.ID,
 		"task_name":   snap.TaskName,
 		"attempt":     claimed.AttemptCount,
 		"deadline_at": claimed.DeadlineAt,
 		"grant":       snap.Grant,
+		"origin":      origin,
 	})
 	if herr != nil {
 		logging.L().Error("[proactive] marshal execute hello failed", zap.String("run_id", shortRunID(claimed.ID)), zap.Error(herr))
@@ -278,7 +452,11 @@ func (h *ProactiveHandler) ExecuteRun(c *gin.Context) {
 		// 已 claim 但客户端立刻断了：走断流保险退回/失败，不干等
 	}
 
-	attemptCtx, timeoutCancel := context.WithTimeout(context.Background(), h.runTimeout())
+	attemptTimeout := h.runTimeout()
+	if isReflection {
+		attemptTimeout = h.reflectionTimeout()
+	}
+	attemptCtx, timeoutCancel := context.WithTimeout(context.Background(), attemptTimeout)
 	defer timeoutCancel()
 	workerCtx, workerCancel := context.WithCancel(attemptCtx)
 	defer workerCancel()

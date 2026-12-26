@@ -1,5 +1,9 @@
 import Foundation
 import Combine
+#if os(macOS)
+import AppKit
+import CoreGraphics
+#endif
 
 #if os(macOS)
 /// 主动任务客户端通道（仅 macOS）：30s 轮询投递/待执行 run；单条 execute 流串行执行；
@@ -14,6 +18,22 @@ final class ProactiveClientService: ObservableObject {
     private var pollTask: Task<Void, Never>?
     private var state = ProactivePollState(pollInterval: 30)
     private let pollInterval: TimeInterval = 30
+
+    // —— 主动发现（reflection）：独立于 tick/executeRun 的 30s 活跃采样 ——
+    private var reflectionTask: Task<Void, Never>?
+    private var reflectionConfig = ProactiveReflectionConfig()
+    private var reflectionTracker = ProactiveReflectionTracker()
+    private var reflectionConfigLoaded = false
+    private var reflectionConfigLoading = false
+    private var lastReflectionConfigAttempt: Date?
+    private var reflectionDistributedObservers: [NSObjectProtocol] = []
+    private var reflectionWorkspaceObservers: [NSObjectProtocol] = []
+    private var reflectionLocked = false
+    private var reflectionSleeping = false
+    private var reflectionPendingReport = false
+    private var reflectionReportInFlight = false
+    private var reflectionRetryAt: Date?
+    private let reflectionSampleInterval: TimeInterval = 30
 
     private init() {}
 
@@ -34,11 +54,13 @@ final class ProactiveClientService: ObservableObject {
                 try? await Task.sleep(for: .seconds(self?.pollInterval ?? 30))
             }
         }
+        startReflectionSampling()
     }
 
     func stop() {
         pollTask?.cancel()
         pollTask = nil
+        stopReflectionSampling()
         if isRunning {
             LogBuffer.shared.info("[Proactive] client service stopped")
         }
@@ -46,6 +68,197 @@ final class ProactiveClientService: ObservableObject {
         state.setLoggedIn(false)
         baseURL = ""
         token = ""
+    }
+
+    // MARK: - Reflection config / activity sampling
+
+    /// 设置页 PUT 成功后调用：立即拉取新配置并更新/清零 tracker（无需重启）。
+    func refreshReflectionConfig() {
+        guard isRunning else { return }
+        Task { [weak self] in await self?.loadReflectionConfig(force: true) }
+    }
+
+    private func startReflectionSampling() {
+        reflectionConfig = ProactiveReflectionConfig()
+        reflectionTracker = ProactiveReflectionTracker(config: reflectionConfig)
+        reflectionConfigLoaded = false
+        reflectionConfigLoading = false
+        lastReflectionConfigAttempt = nil
+        reflectionLocked = false
+        reflectionSleeping = false
+        reflectionPendingReport = false
+        reflectionReportInFlight = false
+        reflectionRetryAt = nil
+        registerReflectionObservers()
+        reflectionTask = Task { [weak self] in await self?.reflectionLoop() }
+    }
+
+    private func stopReflectionSampling() {
+        reflectionTask?.cancel()
+        reflectionTask = nil
+        for token in reflectionDistributedObservers {
+            DistributedNotificationCenter.default().removeObserver(token)
+        }
+        for token in reflectionWorkspaceObservers {
+            NSWorkspace.shared.notificationCenter.removeObserver(token)
+        }
+        reflectionDistributedObservers.removeAll()
+        reflectionWorkspaceObservers.removeAll()
+        reflectionConfig = ProactiveReflectionConfig()
+        reflectionTracker = ProactiveReflectionTracker(config: reflectionConfig)
+        reflectionConfigLoaded = false
+        reflectionConfigLoading = false
+        lastReflectionConfigAttempt = nil
+        reflectionLocked = false
+        reflectionSleeping = false
+        reflectionPendingReport = false
+        reflectionReportInFlight = false
+        reflectionRetryAt = nil
+    }
+
+    private func registerReflectionObservers() {
+        let dc = DistributedNotificationCenter.default()
+        for (name, locked) in [("com.apple.screenIsLocked", true), ("com.apple.screenIsUnlocked", false)] {
+            let token = dc.addObserver(forName: Notification.Name(name), object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.handleReflectionLockState(locked: locked) }
+            }
+            reflectionDistributedObservers.append(token)
+        }
+        let wc = NSWorkspace.shared.notificationCenter
+        let sleepToken = wc.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.handleReflectionSleepState(sleeping: true) }
+        }
+        let wakeToken = wc.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.handleReflectionSleepState(sleeping: false) }
+        }
+        reflectionWorkspaceObservers.append(contentsOf: [sleepToken, wakeToken])
+    }
+
+    private func handleReflectionLockState(locked: Bool) {
+        reflectionLocked = locked
+        if locked { resetReflectionActivity() }
+    }
+
+    private func handleReflectionSleepState(sleeping: Bool) {
+        reflectionSleeping = sleeping
+        if sleeping { resetReflectionActivity() }
+    }
+
+    private func resetReflectionActivity() {
+        _ = reflectionTracker.observe(now: Date(), isSystemActive: false, idleSeconds: .infinity, deltaSeconds: 0)
+    }
+
+    private func loadReflectionConfig(force: Bool) async {
+        guard isRunning, !reflectionConfigLoading else { return }
+        let now = Date()
+        if !force, let last = lastReflectionConfigAttempt, now.timeIntervalSince(last) < 60 { return }
+        lastReflectionConfigAttempt = now
+        reflectionConfigLoading = true
+        defer { reflectionConfigLoading = false }
+        let url = baseURL
+        let tok = token
+        let api = APIClient(baseURL: url, token: tok)
+        do {
+            let cfg = try await api.proactiveGetReflection()
+            guard isRunning, baseURL == url else { return }
+            reflectionConfig = cfg
+            reflectionConfigLoaded = true
+            reflectionTracker.updateConfig(cfg)
+            if !cfg.enabled {
+                reflectionPendingReport = false
+                reflectionRetryAt = nil
+            }
+            LogBuffer.shared.info("[Proactive] reflection config loaded enabled=\(cfg.enabled)")
+        } catch {
+            guard isRunning, baseURL == url else { return }
+            let ns = error as NSError
+            if ns.code == 404 {
+                reflectionConfig = ProactiveReflectionConfig(enabled: false, activeSeconds: reflectionConfig.activeSeconds, idleResetSeconds: reflectionConfig.idleResetSeconds)
+                reflectionConfigLoaded = true
+                reflectionTracker.updateConfig(reflectionConfig)
+                LogBuffer.shared.warning("[Proactive] reflection unsupported by server (404), disabled")
+            } else if ProactiveErrorPolicy.shouldStop(statusCode: ns.code) {
+                LogBuffer.shared.error("[Proactive] reflection config unauthorized (401), stopping")
+                state.onUnauthorized()
+                stop()
+            } else {
+                LogBuffer.shared.warning("[Proactive] reflection config load failed: \(ns.localizedDescription)")
+            }
+        }
+    }
+
+    private func reflectionLoop() async {
+        var lastSampleAt: Date?
+        while !Task.isCancelled {
+            let now = Date()
+            if !reflectionConfigLoaded && !reflectionConfigLoading { await loadReflectionConfig(force: false) }
+            if reflectionConfigLoaded && reflectionConfig.enabled {
+                let systemActive = !reflectionLocked && !reflectionSleeping
+                let idle: Double
+                if !systemActive {
+                    idle = .infinity
+                } else if let anyInput = CGEventType(rawValue: UInt32.max) {
+                    let v = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: anyInput)
+                    idle = (v.isFinite && v >= 0) ? v : .infinity
+                } else {
+                    idle = .infinity
+                }
+                let delta: Int
+                if let last = lastSampleAt {
+                    delta = Int(min(max(now.timeIntervalSince(last), 0), 60))
+                } else {
+                    delta = 0
+                }
+                lastSampleAt = now
+                let shouldReport = reflectionTracker.observe(now: now, isSystemActive: systemActive, idleSeconds: idle, deltaSeconds: delta)
+                if shouldReport {
+                    reflectionPendingReport = true
+                    reflectionRetryAt = nil
+                }
+                if reflectionPendingReport && !reflectionReportInFlight {
+                    let retryOK = reflectionRetryAt.map { now >= $0 } ?? true
+                    if retryOK {
+                        reflectionReportInFlight = true
+                        let api = APIClient(baseURL: baseURL, token: token)
+                        Task { [weak self] in
+                            var response: ProactiveReflectionEligibleResponse?
+                            var reportError: Error?
+                            do { response = try await api.proactiveReflectionEligible() } catch { reportError = error }
+                            self?.finishReflectionEligible(response: response, error: reportError)
+                        }
+                    }
+                }
+            } else {
+                lastSampleAt = now
+            }
+            if Task.isCancelled { break }
+            try? await Task.sleep(for: .seconds(reflectionSampleInterval))
+        }
+    }
+
+    private func finishReflectionEligible(response: ProactiveReflectionEligibleResponse?, error: Error?) {
+        reflectionReportInFlight = false
+        guard isRunning else { return }
+        if let response {
+            reflectionTracker.markReported(now: Date(), response: response)
+            reflectionConfig = reflectionTracker.config
+            reflectionPendingReport = false
+            reflectionRetryAt = nil
+            LogBuffer.shared.info("[Proactive] reflection eligible accepted=\(response.accepted) reason=\(response.reason ?? "-")")
+            return
+        }
+        if let error {
+            let ns = error as NSError
+            if ProactiveErrorPolicy.shouldStop(statusCode: ns.code) {
+                LogBuffer.shared.error("[Proactive] reflection eligible unauthorized (401), stopping")
+                reflectionPendingReport = false
+                state.onUnauthorized()
+                stop()
+            } else {
+                LogBuffer.shared.warning("[Proactive] reflection eligible transient error: \(ns.localizedDescription)")
+                reflectionRetryAt = Date().addingTimeInterval(60)
+            }
+        }
     }
 
     /// 单轮：先 pending-deliveries（通知），再 pending-run（最多一条 execute）。轮询与执行不重叠。
@@ -91,7 +304,11 @@ final class ProactiveClientService: ObservableObject {
               let req = try? APIRequest.makeRequest(
                 baseURL: baseURL, token: token,
                 path: "/api/proactive/runs/\(runID)/execute", method: "POST",
-                body: bodyData, headers: ["Content-Type": "application/json", "Accept": "text/event-stream"]) else {
+                body: bodyData, headers: [
+                    "Content-Type": "application/json",
+                    "Accept": "text/event-stream",
+                    APIClient.proactiveClientCapabilitiesHeader: APIClient.proactiveReflectionCapability,
+                ]) else {
             LogBuffer.shared.error("[Proactive] execute: failed to build request run=\(runID)")
             return
         }
@@ -100,7 +317,7 @@ final class ProactiveClientService: ObservableObject {
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel() }
         let api = APIClient(baseURL: baseURL, token: token)
-        let owner = "proactive:\(runID)"
+        var owner = ProactiveOwnerPolicy.owner(runID: runID, origin: nil)
         var grant: ProactiveGrant?
         var conversationID: String?
         var sawHello = false
@@ -134,7 +351,8 @@ final class ProactiveClientService: ObservableObject {
                        let hello = try? JSONDecoder().decode(ProactiveHello.self, from: d) {
                         sawHello = true
                         grant = hello.grant
-                        LogBuffer.shared.info("[Proactive] execute hello run=\(hello.runID) attempt=\(hello.attempt ?? 0)")
+                        owner = ProactiveOwnerPolicy.owner(runID: hello.runID, origin: hello.origin)
+                        LogBuffer.shared.info("[Proactive] execute hello run=\(hello.runID) attempt=\(hello.attempt ?? 0) origin=\(hello.origin ?? "user")")
                     }
                 case "client_tool_call":
                     if let d = evt.data.data(using: .utf8),

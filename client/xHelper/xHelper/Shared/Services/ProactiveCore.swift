@@ -420,6 +420,7 @@ struct ProactiveHello: Codable, Equatable {
     let attempt: Int?
     let deadlineAt: String?
     let grant: ProactiveGrant?
+    let origin: String?
 
     enum CodingKeys: String, CodingKey {
         case runID = "run_id"
@@ -427,5 +428,148 @@ struct ProactiveHello: Codable, Equatable {
         case attempt
         case deadlineAt = "deadline_at"
         case grant
+        case origin
+    }
+}
+
+// MARK: - Reflection（主动发现）
+
+struct ProactiveReflectionConfig: Codable, Equatable {
+    var enabled: Bool = false
+    var activeSeconds: Int = 1800
+    var idleResetSeconds: Int = 180
+
+    enum CodingKeys: String, CodingKey {
+        case enabled
+        case activeSeconds = "active_seconds"
+        case idleResetSeconds = "idle_reset_seconds"
+    }
+
+    init(enabled: Bool = false, activeSeconds: Int = 1800, idleResetSeconds: Int = 180) {
+        self.enabled = enabled
+        self.activeSeconds = activeSeconds
+        self.idleResetSeconds = idleResetSeconds
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = (try? c.decode(Bool.self, forKey: .enabled)) ?? false
+        activeSeconds = (try? c.decode(Int.self, forKey: .activeSeconds)) ?? 1800
+        idleResetSeconds = (try? c.decode(Int.self, forKey: .idleResetSeconds)) ?? 180
+    }
+}
+
+struct ProactiveReflectionEligibleResponse: Codable, Equatable {
+    let accepted: Bool
+    let reason: String?
+    let nextEligibleAtRaw: String?
+
+    enum CodingKeys: String, CodingKey {
+        case accepted
+        case reason
+        case nextEligibleAtRaw = "next_eligible_at"
+    }
+
+    init(accepted: Bool, reason: String? = nil, nextEligibleAt: String? = nil) {
+        self.accepted = accepted
+        self.reason = reason
+        self.nextEligibleAtRaw = nextEligibleAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        accepted = (try? c.decode(Bool.self, forKey: .accepted)) ?? false
+        reason = try? c.decodeIfPresent(String.self, forKey: .reason)
+        nextEligibleAtRaw = try? c.decodeIfPresent(String.self, forKey: .nextEligibleAtRaw)
+    }
+}
+
+enum ProactiveReflectionDateParser {
+    static func parse(_ raw: String?) -> Date? {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        let frac = ISO8601DateFormatter()
+        frac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = frac.date(from: raw) { return d }
+        let plain = ISO8601DateFormatter()
+        plain.formatOptions = [.withInternetDateTime]
+        return plain.date(from: raw)
+    }
+}
+
+/// 客户端纯逻辑：连续活跃计时（delta 由采样循环传入，内部封顶 60s）。
+final class ProactiveReflectionTracker {
+    private(set) var config: ProactiveReflectionConfig
+    private(set) var accumulatedSeconds: Int = 0
+    private(set) var nextEligibleAt: Date?
+
+    static let maxDeltaSeconds = 60
+
+    init(config: ProactiveReflectionConfig = ProactiveReflectionConfig()) {
+        self.config = config
+    }
+
+    func updateConfig(_ newConfig: ProactiveReflectionConfig) {
+        let wasEnabled = config.enabled
+        config = newConfig
+        if !newConfig.enabled {
+            accumulatedSeconds = 0
+            nextEligibleAt = nil
+        } else if !wasEnabled {
+            accumulatedSeconds = 0
+        }
+    }
+
+    /// 返回 true 表示达到上报条件（内部已清零累计）；调用方随后应以 markReported 处理响应。
+    @discardableResult
+    func observe(now: Date, isSystemActive: Bool, idleSeconds: Double, deltaSeconds: Int) -> Bool {
+        guard config.enabled else {
+            accumulatedSeconds = 0
+            return false
+        }
+        guard isSystemActive, idleSeconds.isFinite, idleSeconds >= 0,
+              idleSeconds <= Double(config.idleResetSeconds) else {
+            accumulatedSeconds = 0
+            return false
+        }
+        let delta = max(0, min(deltaSeconds, Self.maxDeltaSeconds))
+        if let next = nextEligibleAt, now < next {
+            accumulatedSeconds = min(accumulatedSeconds + delta, max(config.activeSeconds, 1))
+            return false
+        }
+        accumulatedSeconds += delta
+        if accumulatedSeconds >= config.activeSeconds {
+            accumulatedSeconds = 0
+            return true
+        }
+        return false
+    }
+
+    func markReported(now: Date, response: ProactiveReflectionEligibleResponse) {
+        accumulatedSeconds = 0
+        if !response.accepted && response.reason == "disabled" {
+            config.enabled = false
+            nextEligibleAt = nil
+            return
+        }
+        if let date = ProactiveReflectionDateParser.parse(response.nextEligibleAtRaw) {
+            nextEligibleAt = date
+        } else if response.accepted {
+            nextEligibleAt = nil
+        }
+    }
+}
+
+enum ProactiveOwnerPolicy {
+    static let reflectionPrefix = "reflection:"
+    static let proactivePrefix = "proactive:"
+
+    static func owner(runID: String, origin: String?) -> String {
+        let prefix = origin == "reflection" ? reflectionPrefix : proactivePrefix
+        return prefix + runID
+    }
+
+    static func isReflection(_ owner: String?) -> Bool {
+        guard let owner else { return false }
+        return owner.hasPrefix(reflectionPrefix)
     }
 }

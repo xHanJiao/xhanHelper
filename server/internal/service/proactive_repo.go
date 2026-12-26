@@ -52,7 +52,7 @@ func (r *ProactiveRepo) CreateTask(ctx context.Context, t *model.ProactiveTask) 
 
 func (r *ProactiveRepo) FindTaskByID(ctx context.Context, userID, id string) (*model.ProactiveTask, error) {
 	var t model.ProactiveTask
-	q := r.db.WithContext(ctx).Where("id = ? AND user_id = ?", id, userID)
+	q := r.db.WithContext(ctx).Where("id = ? AND user_id = ? AND origin = ?", id, userID, model.ProactiveOriginUser)
 	err := q.First(&t).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil
@@ -86,7 +86,7 @@ func (r *ProactiveRepo) ListTasks(ctx context.Context, userID, status string, li
 	if offset < 0 {
 		offset = 0
 	}
-	q := r.db.WithContext(ctx).Model(&model.ProactiveTask{}).Where("user_id = ?", userID)
+	q := r.db.WithContext(ctx).Model(&model.ProactiveTask{}).Where("user_id = ? AND origin = ?", userID, model.ProactiveOriginUser)
 	if status == "" {
 		q = q.Where("status <> ?", model.ProactiveTaskDeleted)
 	} else {
@@ -105,7 +105,7 @@ func (r *ProactiveRepo) ListTasks(ctx context.Context, userID, status string, li
 // 以 CAS 拒绝更新已删除/已完成任务；返回是否更新成功。
 func (r *ProactiveRepo) UpdateTask(ctx context.Context, t *model.ProactiveTask, now time.Time) (bool, error) {
 	res := r.db.WithContext(ctx).Model(&model.ProactiveTask{}).
-		Where("id = ? AND user_id = ? AND status NOT IN ?", t.ID, t.UserID, []string{model.ProactiveTaskDeleted, model.ProactiveTaskCompleted}).
+		Where("id = ? AND user_id = ? AND origin = ? AND status NOT IN ?", t.ID, t.UserID, model.ProactiveOriginUser, []string{model.ProactiveTaskDeleted, model.ProactiveTaskCompleted}).
 		Updates(map[string]any{
 			"name":                  t.Name,
 			"instruction":           t.Instruction,
@@ -126,7 +126,7 @@ func (r *ProactiveRepo) UpdateTask(ctx context.Context, t *model.ProactiveTask, 
 // SetTaskStatus 状态迁移（CAS：必须从 fromStatus 迁到 toStatus）。
 func (r *ProactiveRepo) SetTaskStatus(ctx context.Context, userID, id, fromStatus, toStatus string, now time.Time) (bool, error) {
 	res := r.db.WithContext(ctx).Model(&model.ProactiveTask{}).
-		Where("id = ? AND user_id = ? AND status = ?", id, userID, fromStatus).
+		Where("id = ? AND user_id = ? AND origin = ? AND status = ?", id, userID, model.ProactiveOriginUser, fromStatus).
 		Updates(map[string]any{"status": toStatus, "updated_at": now.UTC()})
 	return res.RowsAffected == 1, res.Error
 }
@@ -137,7 +137,7 @@ func (r *ProactiveRepo) DeleteTask(ctx context.Context, userID, id string, now t
 	return retryOnSQLiteBusy(ctx, func() error {
 		return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 			var t model.ProactiveTask
-			if err := lockRows(tx).Where("id = ? AND user_id = ?", id, userID).First(&t).Error; err != nil {
+			if err := lockRows(tx).Where("id = ? AND user_id = ? AND origin = ?", id, userID, model.ProactiveOriginUser).First(&t).Error; err != nil {
 				if errors.Is(err, gorm.ErrRecordNotFound) {
 					return ErrProactiveNotFound
 				}
@@ -172,7 +172,8 @@ func (r *ProactiveRepo) DueTasks(ctx context.Context, now time.Time, limit int) 
 	}
 	var list []model.ProactiveTask
 	err := r.db.WithContext(ctx).
-		Where("status = ? AND next_scheduled_for IS NOT NULL AND next_scheduled_for <= ?", model.ProactiveTaskActive, now.UTC()).
+		Where("status = ? AND origin = ? AND trigger_kind = ? AND next_scheduled_for IS NOT NULL AND next_scheduled_for <= ?",
+			model.ProactiveTaskActive, model.ProactiveOriginUser, model.ProactiveTriggerKindSchedule, now.UTC()).
 		Order("next_scheduled_for ASC, id ASC").Limit(limit).Find(&list).Error
 	return list, err
 }
@@ -388,6 +389,15 @@ func (r *ProactiveRepo) ExpireRuns(ctx context.Context, now time.Time, window ti
 		}
 		err := retryOnSQLiteBusy(ctx, func() error {
 			return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+				// 统一锁序：先锁相关任务行（升序），再更新 run/task，避免与 task→run 路径 AB-BA 死锁。
+				if len(taskIDs) > 0 {
+					lockedIDs := dedupeStrings(taskIDs)
+					sort.Strings(lockedIDs)
+					var lockedTasks []model.ProactiveTask
+					if lerr := lockRows(tx).Where("id IN ?", lockedIDs).Order("id ASC").Find(&lockedTasks).Error; lerr != nil {
+						return lerr
+					}
+				}
 				res := tx.Model(&model.ProactiveRun{}).Where("id IN ?", ids).
 					Updates(map[string]any{
 						"state":       rl.state,
@@ -571,14 +581,29 @@ func (r *ProactiveRepo) ClaimNextServerRun(ctx context.Context, now time.Time, w
 	return nil, nil
 }
 
-// ClaimClientRun 客户端 execute 原子 claim（pending_client → running）。
+// ClaimClientRun 客户端 execute 原子 claim（pending_client → running）。锁顺序：task → run。
 func (r *ProactiveRepo) ClaimClientRun(ctx context.Context, userID, runID string, now time.Time, window time.Duration, deadline time.Duration) (*model.ProactiveRun, error) {
 	now = now.UTC()
 	cutoff := now.Add(-window)
+	var pre model.ProactiveRun
+	if err := r.db.WithContext(ctx).Select("id", "task_id").Where("id = ? AND user_id = ?", runID, userID).First(&pre).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrProactiveNotFound
+		}
+		return nil, err
+	}
 	var claimed *model.ProactiveRun
 	err := retryOnSQLiteBusy(ctx, func() error {
 		claimed = nil
 		return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			var t model.ProactiveTask
+			terr := lockRows(tx).Where("id = ?", pre.TaskID).First(&t).Error
+			if errors.Is(terr, gorm.ErrRecordNotFound) {
+				terr = nil
+			}
+			if terr != nil {
+				return terr
+			}
 			var run model.ProactiveRun
 			if err := lockRows(tx).Where("id = ? AND user_id = ?", runID, userID).First(&run).Error; err != nil {
 				if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -592,14 +617,7 @@ func (r *ProactiveRepo) ClaimClientRun(ctx context.Context, userID, runID string
 				}
 				return ErrProactiveGone
 			}
-			var t model.ProactiveTask
-			if err := lockRows(tx).Where("id = ?", run.TaskID).First(&t).Error; err != nil {
-				if errors.Is(err, gorm.ErrRecordNotFound) {
-					return ErrProactiveGone
-				}
-				return err
-			}
-			if t.Status != model.ProactiveTaskActive {
+			if t.ID == "" || t.Status != model.ProactiveTaskActive {
 				return ErrProactiveGone
 			}
 			if run.NextAttemptAt.After(now) {
@@ -643,16 +661,24 @@ func (r *ProactiveRepo) ClaimClientRun(ctx context.Context, userID, runID string
 	return claimed, nil
 }
 
-// FindPendingClientRun 客户端轮询：最早一条可认领的 pending_client run（当前用户）。
+// FindPendingClientRun 客户端轮询：最早一条可认领的 pending_client run（旧客户端仅 origin=user）。
 func (r *ProactiveRepo) FindPendingClientRun(ctx context.Context, userID string, now time.Time, window time.Duration) (*model.ProactiveRun, error) {
+	return r.FindPendingClientRunForClient(ctx, userID, now, window, false)
+}
+
+// FindPendingClientRunForClient 客户端轮询；includeReflection=false 时隔离 reflection run（旧客户端 capability 门）。
+func (r *ProactiveRepo) FindPendingClientRunForClient(ctx context.Context, userID string, now time.Time, window time.Duration, includeReflection bool) (*model.ProactiveRun, error) {
 	now = now.UTC()
 	cutoff := now.Add(-window)
 	var runs []model.ProactiveRun
-	err := r.db.WithContext(ctx).
+	q := r.db.WithContext(ctx).
 		Where("user_id = ? AND state = ? AND next_attempt_at <= ? AND attempt_count < max_attempts AND (deadline_at IS NULL OR deadline_at > ?) AND (attempt_count > 0 OR scheduled_for >= ?)",
 			userID, model.ProactiveRunPendingClient, now, now, cutoff).
-		Where("EXISTS (SELECT 1 FROM proactive_tasks t WHERE t.id = proactive_runs.task_id AND t.status = ?)", model.ProactiveTaskActive).
-		Order("scheduled_for ASC, id ASC").Limit(1).Find(&runs).Error
+		Where("EXISTS (SELECT 1 FROM proactive_tasks t WHERE t.id = proactive_runs.task_id AND t.status = ?)", model.ProactiveTaskActive)
+	if !includeReflection {
+		q = q.Where("EXISTS (SELECT 1 FROM proactive_tasks t WHERE t.id = proactive_runs.task_id AND t.status = ? AND t.origin = ?)", model.ProactiveTaskActive, model.ProactiveOriginUser)
+	}
+	err := q.Order("scheduled_for ASC, id ASC").Limit(1).Find(&runs).Error
 	if err != nil {
 		return nil, err
 	}
@@ -683,7 +709,7 @@ func (r *ProactiveRepo) ReclaimStaleRunning(ctx context.Context, now, cutoff tim
 
 // FinalizeOpts — run 终态落库（done/need_user 与 delivery 同事务）。
 type FinalizeOpts struct {
-	State              string // done | need_user | failed
+	State              string // done | need_user | failed | silent(reflection only)
 	Summary            string
 	ArtifactsJSON      string
 	Error              string
@@ -694,14 +720,29 @@ type FinalizeOpts struct {
 	DeliveryQuestion   string
 	DeliveryDeniedJSON string
 	DeliveryTTL        time.Duration
+	RefKey             *string // 追问唯一键（reflection）
+	ReflectionGate     *ReflectionFinalizeGate
 }
 
 // FinalizeRun 原子写 run 终态；done/need_user 同事务写 delivery（run_id 唯一兜底）。
+// 锁顺序：task → run（与禁用/claim 等统一，避免 AB-BA 死锁）。
 // 返回 ErrProactiveFinalized 表示已被其它路径终结（幂等保护）。
 func (r *ProactiveRepo) FinalizeRun(ctx context.Context, runID string, now time.Time, opts FinalizeOpts) error {
 	now = now.UTC()
+	var pre model.ProactiveRun
+	if err := r.db.WithContext(ctx).Select("id", "task_id").Where("id = ?", runID).First(&pre).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrProactiveNotFound
+		}
+		return err
+	}
 	return retryOnSQLiteBusy(ctx, func() error {
 		return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			var t model.ProactiveTask
+			terr := lockRows(tx).Where("id = ?", pre.TaskID).First(&t).Error
+			if terr != nil && !errors.Is(terr, gorm.ErrRecordNotFound) {
+				return terr
+			}
 			var run model.ProactiveRun
 			if err := lockRows(tx).Where("id = ?", runID).First(&run).Error; err != nil {
 				if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -712,11 +753,82 @@ func (r *ProactiveRepo) FinalizeRun(ctx context.Context, runID string, now time.
 			if run.State != model.ProactiveRunRunning {
 				return ErrProactiveFinalized
 			}
+			snap, serr := run.ParseSnapshot()
+			if serr != nil {
+				logging.L().Warn("[proactive] parse run snapshot failed", zap.String("run_id", run.ID), zap.Error(serr))
+				snap = nil
+			}
+			isReflection := snap != nil && snap.Origin == model.ProactiveOriginReflection
+			if opts.State == model.ProactiveRunSilent && !isReflection {
+				return fmt.Errorf("finalize run %s: silent state only allowed for reflection runs", runID)
+			}
+			state := opts.State
+			summary := opts.Summary
+			errorText := opts.Error
+			if isReflection {
+				if state != model.ProactiveRunDone && state != model.ProactiveRunNeedUser && state != model.ProactiveRunSilent && state != model.ProactiveRunFailed {
+					return fmt.Errorf("finalize reflection run %s: invalid state %q", runID, state)
+				}
+				if t.ID == "" || t.Status != model.ProactiveTaskActive {
+					if state != model.ProactiveRunSilent {
+						logReflectionDowngrade(&run, "reflection_disabled")
+					}
+					state = model.ProactiveRunSilent
+					summary = "reflection_disabled"
+					errorText = ""
+				}
+			}
+			deliver := state == model.ProactiveRunDone || state == model.ProactiveRunNeedUser
+			if isReflection && deliver {
+				gate := opts.ReflectionGate
+				day := now
+				loc := snapshotLocation(snap.Timezone)
+				maxDeliveries := 0
+				if gate != nil {
+					if !gate.Now.IsZero() {
+						day = gate.Now.UTC()
+					}
+					if gate.Location != nil {
+						loc = gate.Location
+					}
+					maxDeliveries = gate.MaxDeliveriesPerDay
+				}
+				if maxDeliveries > 0 {
+					localDay := day.In(loc)
+					dayStart := time.Date(localDay.Year(), localDay.Month(), localDay.Day(), 0, 0, 0, 0, loc).UTC()
+					dayEnd := time.Date(localDay.Year(), localDay.Month(), localDay.Day(), 0, 0, 0, 0, loc).AddDate(0, 0, 1).UTC()
+					used, cerr := countReflectionDeliveriesInRange(tx, run.UserID, dayStart, dayEnd)
+					if cerr != nil {
+						return cerr
+					}
+					if int(used) >= maxDeliveries {
+						logReflectionDowngrade(&run, "reflection_daily_delivery_limit")
+						state = model.ProactiveRunSilent
+						summary = "reflection_daily_delivery_limit"
+						errorText = ""
+						deliver = false
+					}
+				}
+				if deliver && opts.RefKey != nil {
+					var existing int64
+					if err := tx.Model(&model.ProactiveDelivery{}).
+						Where("user_id = ? AND ref_key = ?", run.UserID, *opts.RefKey).Count(&existing).Error; err != nil {
+						return err
+					}
+					if existing > 0 {
+						logReflectionDowngrade(&run, "follow_up_already_asked")
+						state = model.ProactiveRunSilent
+						summary = "follow_up_already_asked"
+						errorText = ""
+						deliver = false
+					}
+				}
+			}
 			updates := map[string]any{
-				"state":          opts.State,
-				"summary":        opts.Summary,
+				"state":          state,
+				"summary":        summary,
 				"artifacts_json": opts.ArtifactsJSON,
-				"error":          opts.Error,
+				"error":          errorText,
 				"refusals_json":  opts.RefusalsJSON,
 				"finished_at":    now,
 				"updated_at":     now,
@@ -728,20 +840,21 @@ func (r *ProactiveRepo) FinalizeRun(ctx context.Context, runID string, now time.
 			if res.RowsAffected != 1 {
 				return ErrProactiveFinalized
 			}
-			if opts.State == model.ProactiveRunDone || opts.State == model.ProactiveRunNeedUser {
+			if deliver {
 				if opts.DeliveryKind == "" {
-					return fmt.Errorf("finalize run %s: missing delivery kind for state %s", runID, opts.State)
+					return fmt.Errorf("finalize run %s: missing delivery kind for state %s", runID, state)
 				}
 				taskName := ""
-				if snap, err := run.ParseSnapshot(); err != nil || snap == nil {
-					logging.L().Warn("[proactive] parse run snapshot failed", zap.String("run_id", run.ID), zap.Error(err))
-				} else {
+				if snap != nil {
 					taskName = snap.TaskName
 				}
 				expires := now.Add(opts.DeliveryTTL)
-				ttl := opts.DeliveryTTL
-				if ttl <= 0 {
+				if opts.DeliveryTTL <= 0 {
 					expires = now.Add(7 * 24 * time.Hour)
+				}
+				title := opts.DeliveryTitle
+				if isReflection && strings.TrimSpace(title) == "" {
+					title = "主动发现"
 				}
 				d := model.ProactiveDelivery{
 					ID:                   uuid.NewString(),
@@ -749,8 +862,9 @@ func (r *ProactiveRepo) FinalizeRun(ctx context.Context, runID string, now time.
 					TaskID:               run.TaskID,
 					TaskName:             taskName,
 					RunID:                run.ID,
+					RefKey:               opts.RefKey,
 					Kind:                 opts.DeliveryKind,
-					Title:                opts.DeliveryTitle,
+					Title:                title,
 					Body:                 opts.DeliveryBody,
 					Question:             opts.DeliveryQuestion,
 					PermissionDeniedJSON: opts.DeliveryDeniedJSON,
@@ -758,8 +872,26 @@ func (r *ProactiveRepo) FinalizeRun(ctx context.Context, runID string, now time.
 					CreatedAt:            now,
 					ExpiresAt:            expires,
 				}
-				if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "run_id"}}, DoNothing: true}).Create(&d).Error; err != nil {
-					return err
+				if isReflection {
+					if cerr := tx.Create(&d).Error; cerr != nil {
+						if isUniqueViolationErr(cerr) {
+							reason := "delivery_conflict"
+							if opts.RefKey != nil {
+								reason = "follow_up_already_asked"
+							}
+							logReflectionDowngrade(&run, reason)
+							if uerr := tx.Model(&model.ProactiveRun{}).Where("id = ?", runID).
+								Updates(map[string]any{"state": model.ProactiveRunSilent, "summary": reason, "error": "", "updated_at": now}).Error; uerr != nil {
+								return uerr
+							}
+						} else {
+							return cerr
+						}
+					}
+				} else {
+					if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "run_id"}}, DoNothing: true}).Create(&d).Error; err != nil {
+						return err
+					}
 				}
 			}
 			if run.Trigger == model.ProactiveTriggerScheduled {
@@ -777,15 +909,27 @@ func (r *ProactiveRepo) SetRunWorkerConv(ctx context.Context, runID, convID stri
 }
 
 // ScheduleRunRetry 处理 finish(retry)：重读 task 状态；deleted → cancelled(task_deleted)；
-// 否则回 pending/pending_client 冻结（不判断 paused）。返回 (新 state, 是否 cancelled, err)。
+// 否则回 pending/pending_client 冻结（不判断 paused）。返回 (新 state, 是否 cancelled, err)。锁顺序 task → run。
 func (r *ProactiveRepo) ScheduleRunRetry(ctx context.Context, runID string, now, nextAttempt time.Time, reason string) (string, bool, error) {
 	now = now.UTC()
 	nextAttempt = nextAttempt.UTC()
+	var pre model.ProactiveRun
+	if err := r.db.WithContext(ctx).Select("id", "task_id").Where("id = ?", runID).First(&pre).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return "", false, ErrProactiveNotFound
+		}
+		return "", false, err
+	}
 	var state string
 	cancelled := false
 	err := retryOnSQLiteBusy(ctx, func() error {
 		state, cancelled = "", false
 		return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			var t model.ProactiveTask
+			terr := lockRows(tx).Where("id = ?", pre.TaskID).First(&t).Error
+			if terr != nil && !errors.Is(terr, gorm.ErrRecordNotFound) {
+				return terr
+			}
 			var run model.ProactiveRun
 			if err := lockRows(tx).Where("id = ?", runID).First(&run).Error; err != nil {
 				if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -795,12 +939,6 @@ func (r *ProactiveRepo) ScheduleRunRetry(ctx context.Context, runID string, now,
 			}
 			if run.State != model.ProactiveRunRunning {
 				return ErrProactiveFinalized
-			}
-			var t model.ProactiveTask
-			if err := lockRows(tx).Where("id = ?", run.TaskID).First(&t).Error; err != nil {
-				if !errors.Is(err, gorm.ErrRecordNotFound) {
-					return err
-				}
 			}
 			if t.ID != "" && t.Status == model.ProactiveTaskDeleted {
 				res := tx.Model(&model.ProactiveRun{}).Where("id = ? AND state = ?", runID, model.ProactiveRunRunning).
@@ -836,13 +974,25 @@ func (r *ProactiveRepo) ScheduleRunRetry(ctx context.Context, runID string, now,
 
 // RequeueClientDisconnected 断流保险：无 durable write 且次数/deadline 允许 → 退回 pending_client
 // （清空 worker_conv_id，下次 attempt 用新会话）；task deleted → cancelled；否则 failed(client_disconnected)。
-// 返回 (requeued, cancelled, err)。
+// 锁顺序 task → run。返回 (requeued, cancelled, err)。
 func (r *ProactiveRepo) RequeueClientDisconnected(ctx context.Context, runID string, now time.Time, retryDelay time.Duration) (bool, bool, error) {
 	now = now.UTC()
+	var pre model.ProactiveRun
+	if err := r.db.WithContext(ctx).Select("id", "task_id").Where("id = ?", runID).First(&pre).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, false, ErrProactiveNotFound
+		}
+		return false, false, err
+	}
 	requeued, cancelled := false, false
 	err := retryOnSQLiteBusy(ctx, func() error {
 		requeued, cancelled = false, false
 		return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			var t model.ProactiveTask
+			terr := lockRows(tx).Where("id = ?", pre.TaskID).First(&t).Error
+			if terr != nil && !errors.Is(terr, gorm.ErrRecordNotFound) {
+				return terr
+			}
 			var run model.ProactiveRun
 			if err := lockRows(tx).Where("id = ?", runID).First(&run).Error; err != nil {
 				if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -852,12 +1002,6 @@ func (r *ProactiveRepo) RequeueClientDisconnected(ctx context.Context, runID str
 			}
 			if run.State != model.ProactiveRunRunning {
 				return ErrProactiveFinalized
-			}
-			var t model.ProactiveTask
-			if err := lockRows(tx).Where("id = ?", run.TaskID).First(&t).Error; err != nil {
-				if !errors.Is(err, gorm.ErrRecordNotFound) {
-					return err
-				}
 			}
 			if t.ID != "" && t.Status == model.ProactiveTaskDeleted {
 				res := tx.Model(&model.ProactiveRun{}).Where("id = ? AND state = ?", runID, model.ProactiveRunRunning).
@@ -990,6 +1134,18 @@ func (r *ProactiveRepo) OpenDeliveries(ctx context.Context, userID string, ids [
 				}
 				return pending[i].CreatedAt.Before(pending[j].CreatedAt)
 			})
+			isReflectionRun := func(runID string) bool {
+				run := runByID[runID]
+				if run == nil {
+					return false
+				}
+				snap, err := run.ParseSnapshot()
+				if err != nil || snap == nil {
+					logging.L().Warn("[proactive] parse run snapshot failed", zap.String("run_id", run.ID), zap.Error(err))
+					return false
+				}
+				return snap.Origin == model.ProactiveOriginReflection
+			}
 			title := ""
 			body := ""
 			if len(pending) == 1 {
@@ -1002,7 +1158,15 @@ func (r *ProactiveRepo) OpenDeliveries(ctx context.Context, userID string, ids [
 					} else {
 						loc := snapshotLocation(snap.Timezone)
 						date := run.ScheduledFor.In(loc).Format("2006-01-02")
-						title = d.TaskName + " · " + date
+						if snap.Origin == model.ProactiveOriginReflection {
+							if strings.TrimSpace(d.Title) != "" {
+								title = d.Title
+							} else {
+								title = d.TaskName + " · " + date
+							}
+						} else {
+							title = d.TaskName + " · " + date
+						}
 					}
 				}
 			} else {
@@ -1024,7 +1188,11 @@ func (r *ProactiveRepo) OpenDeliveries(ctx context.Context, userID string, ids [
 					if run := runByID[d.RunID]; run != nil {
 						date = run.ScheduledFor.In(loc).Format("2006-01-02")
 					}
-					fmt.Fprintf(&b, "### %s · %s\n%s", d.TaskName, date, d.Body)
+					heading := d.TaskName
+					if isReflectionRun(d.RunID) && strings.TrimSpace(d.Title) != "" {
+						heading = d.Title
+					}
+					fmt.Fprintf(&b, "### %s · %s\n%s", heading, date, d.Body)
 				}
 				body = b.String()
 			}
@@ -1142,23 +1310,42 @@ func (r *ProactiveRepo) ListRuns(ctx context.Context, userID, taskID, status str
 	if offset < 0 {
 		offset = 0
 	}
-	q := r.db.WithContext(ctx).Model(&model.ProactiveRun{}).Where("user_id = ?", userID)
+	q := r.db.WithContext(ctx).Model(&model.ProactiveRun{}).
+		Joins("JOIN proactive_tasks pt ON pt.id = proactive_runs.task_id AND pt.origin = ?", model.ProactiveOriginUser).
+		Where("proactive_runs.user_id = ?", userID)
 	if taskID != "" {
-		q = q.Where("task_id = ?", taskID)
+		q = q.Where("proactive_runs.task_id = ?", taskID)
 	}
 	if status != "" {
-		q = q.Where("state = ?", status)
+		q = q.Where("proactive_runs.state = ?", status)
 	}
 	var total int64
 	if err := q.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
 	var list []model.ProactiveRun
-	err := q.Order("created_at DESC, id DESC").Limit(limit).Offset(offset).Find(&list).Error
+	err := q.Select("proactive_runs.*").Order("proactive_runs.created_at DESC, proactive_runs.id DESC").Limit(limit).Offset(offset).Find(&list).Error
 	return list, total, err
 }
 
+// FindRunByID 用户工具侧查询：仅返回 origin=user 任务对应的 run（隐藏 reflection run 等同不存在）。
 func (r *ProactiveRepo) FindRunByID(ctx context.Context, userID, runID string) (*model.ProactiveRun, error) {
+	var run model.ProactiveRun
+	err := r.db.WithContext(ctx).Model(&model.ProactiveRun{}).
+		Joins("JOIN proactive_tasks pt ON pt.id = proactive_runs.task_id AND pt.origin = ?", model.ProactiveOriginUser).
+		Where("proactive_runs.id = ? AND proactive_runs.user_id = ?", runID, userID).
+		Select("proactive_runs.*").First(&run).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &run, nil
+}
+
+// FindRunByIDAnyForUser 内部/客户端执行路径：按 user 校验但任意 origin（reflection run 需配合 capability）。
+func (r *ProactiveRepo) FindRunByIDAnyForUser(ctx context.Context, userID, runID string) (*model.ProactiveRun, error) {
 	var run model.ProactiveRun
 	err := r.db.WithContext(ctx).Where("id = ? AND user_id = ?", runID, userID).First(&run).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -1284,7 +1471,7 @@ type ProactiveOverview struct {
 // Overview 任务总览（默认排除 deleted；pending 计数仅 pending 且未过期；last_run 含 missed/cancelled/manual）。
 func (r *ProactiveRepo) Overview(ctx context.Context, userID string, now time.Time) (*ProactiveOverview, error) {
 	var tasks []model.ProactiveTask
-	if err := r.db.WithContext(ctx).Where("user_id = ? AND status <> ?", userID, model.ProactiveTaskDeleted).
+	if err := r.db.WithContext(ctx).Where("user_id = ? AND origin = ? AND status <> ?", userID, model.ProactiveOriginUser, model.ProactiveTaskDeleted).
 		Order("created_at DESC, id DESC").Find(&tasks).Error; err != nil {
 		return nil, err
 	}

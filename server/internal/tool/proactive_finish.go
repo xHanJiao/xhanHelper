@@ -2,6 +2,8 @@ package tool
 
 import (
 	"encoding/json"
+
+	"xhan-helper/internal/llm"
 )
 
 // ProactiveFinishTool — 主动任务 worker 的结构化收尾工具（隐藏注册；只由主动 worker 工具集显式注入）。
@@ -69,6 +71,51 @@ func (t *ProactiveFinishTool) Functions() []FuncSchema {
 			"required": []string{"outcome"},
 		},
 	}}
+}
+
+// ProactiveFinishReflectionDefinition 返回 reflection 专用 proactive_finish 定义（与普通任务 schema 隔离，字节稳定）。
+func ProactiveFinishReflectionDefinition() llm.ToolDefinition {
+	params := map[string]interface{}{
+		"type": "object",
+		"properties": map[string]interface{}{
+			"outcome": map[string]interface{}{"type": "string", "enum": []string{"done", "need_user", "silent", "failed"}, "description": "done=有外部新事实与来源才投递；need_user=对近期未闭环事件做一次 info 追问；silent=没有值得打扰用户的新增价值（默认）；failed=执行失败不投递"},
+			"title":   map[string]interface{}{"type": "string", "description": "可选：通知/待查看标题（≤100 字，默认「主动发现」）"},
+			"summary": map[string]interface{}{"type": "string", "description": "done/need_user 必填（≤2000 字）；silent 可写简短原因"},
+			"sources": map[string]interface{}{
+				"type":        "array",
+				"description": "done 必填：1..5 条可追溯来源 URL（http/https，≤2000 字符）",
+				"items":       map[string]interface{}{"type": "string"},
+			},
+			"need": map[string]interface{}{
+				"type": "object",
+				"properties": map[string]interface{}{
+					"kind":     map[string]interface{}{"type": "string", "enum": []string{"info"}, "description": "仅 info（不支持 permission）"},
+					"question": map[string]interface{}{"type": "string", "description": "要问用户的问题（≤1000 字，引用事件名/事件内容）"},
+				},
+				"required": []string{"kind", "question"},
+			},
+			"follow_up": map[string]interface{}{
+				"type": "object",
+				"properties": map[string]interface{}{
+					"event_id":          map[string]interface{}{"type": "string", "description": "具体未闭环事件 id（≤64 字符）"},
+					"importance":        map[string]interface{}{"type": "string", "enum": []string{"normal", "high"}, "description": "默认 normal；活跃 7 天以上必须 high"},
+					"importance_reason": map[string]interface{}{"type": "string", "description": "importance=high 时必填：引用用户事件/记忆里的明确依据（≤200 字）"},
+				},
+				"required": []string{"event_id"},
+			},
+			"error": map[string]interface{}{"type": "string", "description": "failed 时必填：失败原因"},
+		},
+		"required": []string{"outcome"},
+	}
+	return llm.ToolDefinition{
+		Name:        "proactive_finish",
+		Description: "主动发现 worker 的收尾工具（内部）：每次评估结束必须且只能单独调用一次，用来上报 done / need_user / silent / failed。",
+		Functions: []llm.FuncDef{{
+			Name:        "finish",
+			Description: "上报本次主动发现的最终结果（必须单独调用一次，不能和其它工具调用混在一轮）。",
+			Parameters:  params,
+		}},
+	}
 }
 
 // Execute 仅占位：主动 runner 在 MiniReAct TerminalHandler 拦截并裁决，不会走到这里。

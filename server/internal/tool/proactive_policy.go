@@ -86,6 +86,7 @@ const (
 	ProactivePolicyUnknown ProactivePolicyClass = iota
 	ProactivePolicyAllowed
 	ProactivePolicyForbidden
+	ProactivePolicyReflectionOnly
 )
 
 // ClassifyProactiveServerFunc 将服务端工具函数归类为默认允许 / 硬禁 / 未知（fail-closed）。
@@ -98,6 +99,9 @@ func ClassifyProactiveServerFunc(toolName, funcName string) ProactivePolicyClass
 	if proactiveForbiddenTools[toolName] {
 		return ProactivePolicyForbidden
 	}
+	if proactiveReflectionOnlyFuncs[toolName][funcName] {
+		return ProactivePolicyReflectionOnly
+	}
 	if proactiveForbiddenServerFuncs[toolName][funcName] {
 		return ProactivePolicyForbidden
 	}
@@ -107,6 +111,95 @@ func ClassifyProactiveServerFunc(toolName, funcName string) ProactivePolicyClass
 		}
 	}
 	return ProactivePolicyUnknown
+}
+
+// ProactiveReflectionBrowserFuncs — reflection 顶层 worker 的浏览器只读白名单（含 open/close；不含 list_tabs/get_value/交互写）。
+var ProactiveReflectionBrowserFuncs = []string{
+	"agent_browser_open", "agent_browser_close_tab", "agent_browser_close", "agent_browser_read",
+	"agent_browser_snapshot", "agent_browser_get_text", "agent_browser_get_url", "agent_browser_get_title",
+	"agent_browser_scroll", "agent_browser_wait_for_load", "agent_browser_wait_for_selector",
+}
+
+// ProactiveReflectionServerFuncs — reflection 顶层 worker 的额外服务端工具白名单（固定只读 + research）。
+var ProactiveReflectionServerFuncs = map[string][]string{
+	"web":               {"search", "fetch"},
+	"unified_search":    {"semantic_search", "keyword_search"},
+	"proactive_history": {"list_deliveries", "get_delivery"},
+	"research":          {"run"},
+}
+
+// proactiveReflectionOnlyFuncs — 仅 reflection 工具面可见、普通任务 grant 不可授权的函数。
+var proactiveReflectionOnlyFuncs = map[string]map[string]bool{
+	"proactive_history": {"list_deliveries": true, "get_delivery": true},
+	"research":          {"run": true},
+}
+
+// ReflectionPresetGrant 返回隐藏 reflection 任务的固定只读 grant。
+func ReflectionPresetGrant() *model.ProactiveGrant {
+	return &model.ProactiveGrant{
+		Version: model.ProactiveGrantVersion,
+		Server: map[string][]string{
+			"web":            {"fetch", "search"},
+			"unified_search": {"keyword_search", "semantic_search"},
+		},
+		MCP: []model.ProactiveMCPGrant{},
+		Client: map[string][]string{
+			"browser": append([]string(nil), ProactiveReflectionBrowserFuncs...),
+		},
+	}
+}
+
+// ReflectionPresetGrantJSON 返回规范化后的固定 grant JSON。
+func ReflectionPresetGrantJSON() (string, error) {
+	g := ReflectionPresetGrant()
+	sort.Strings(g.Client["browser"])
+	return NormalizeGrantJSON(g)
+}
+
+// ReflectionAllowsCall reflection 顶层执行层硬门（独立于普通任务 ProactiveGrantAllowsCall）。
+func ReflectionAllowsCall(toolName, funcName string, args json.RawMessage) (bool, model.ProactiveRefusal) {
+	for _, b := range ProactiveBaseServerTools {
+		if toolName == b {
+			return true, model.ProactiveRefusal{}
+		}
+	}
+	if funcs, ok := ProactiveReflectionServerFuncs[toolName]; ok {
+		for _, fn := range funcs {
+			if fn == funcName {
+				return true, model.ProactiveRefusal{}
+			}
+		}
+		return false, model.ProactiveRefusal{Tool: toolName, Function: funcName, Grantable: false}
+	}
+	if toolName == "browser" {
+		allowedFunc := false
+		for _, fn := range ProactiveReflectionBrowserFuncs {
+			if fn == funcName {
+				allowedFunc = true
+				break
+			}
+		}
+		if !allowedFunc {
+			return false, model.ProactiveRefusal{Tool: toolName, Function: funcName, Grantable: false}
+		}
+		if funcName == "agent_browser_open" {
+			trimmed := bytes.TrimSpace(args)
+			if len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+				var a map[string]any
+				if err := json.Unmarshal(trimmed, &a); err != nil {
+					return false, model.ProactiveRefusal{Tool: toolName, Function: funcName, Grantable: false}
+				}
+				if v, ok := a["background"]; ok {
+					b, ok := v.(bool)
+					if !ok || !b {
+						return false, model.ProactiveRefusal{Tool: toolName, Function: funcName, Grantable: false}
+					}
+				}
+			}
+		}
+		return true, model.ProactiveRefusal{}
+	}
+	return false, model.ProactiveRefusal{Tool: toolName, Function: funcName, Grantable: false}
 }
 
 // ProactiveDefaultAllowedCopy 返回默认允许函数表的深拷贝（capabilities 输出用，避免调用方改到全局表）。

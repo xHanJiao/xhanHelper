@@ -114,6 +114,19 @@ func (r *UserMemoryRepo) GetByIDsAndUser(ctx context.Context, ids []string, user
 	return list, err
 }
 
+// ListRecentByUser 按 updated_at 倒序取最近记忆（reflection brief 用）。
+func (r *UserMemoryRepo) ListRecentByUser(ctx context.Context, userID string, limit int) ([]model.UserMemory, error) {
+	if limit <= 0 {
+		limit = 15
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	var rows []model.UserMemory
+	err := r.db.WithContext(ctx).Where("user_id = ?", userID).Order("updated_at DESC, id DESC").Limit(limit).Find(&rows).Error
+	return rows, err
+}
+
 // ListAllUsersMemoriesPaginated 分页获取所有用户的记忆（仅用于 warmup 加载向量库），limit<=0 时默认 100
 func (r *UserMemoryRepo) ListAllUsersMemoriesPaginated(ctx context.Context, limit, offset int) ([]model.UserMemory, error) {
 	if limit <= 0 {

@@ -50,10 +50,37 @@ func TestProactiveWiring_ToolsAndRoutes(t *testing.T) {
 	tools := InitTools(cfg, repos, infra, clients)
 	reg := tools.Registry
 	// 1) proactive 工具 + 隐藏 proactive_finish 已注册且 ValidateAll 通过（InitTools 内部已调）
-	for _, name := range []string{"proactive", "proactive_finish"} {
+	for _, name := range []string{"proactive", "proactive_finish", "proactive_history"} {
 		if !reg.Has(name) {
 			t.Fatalf("工具 %s 未注册", name)
 		}
+	}
+	if reg.IsHidden("proactive_history") != true {
+		t.Error("proactive_history 必须 HideTool（仅 reflection 工具集注入）")
+	}
+	for _, n := range reg.VisibleToolNames() {
+		if n == "proactive_history" {
+			t.Error("proactive_history 泄漏到 VisibleToolNames")
+		}
+	}
+	for _, d := range reg.ReadOnlyToolDefinitions() {
+		if d.Name == "proactive_history" {
+			t.Error("proactive_history 泄漏到 ReadOnlyToolDefinitions")
+		}
+	}
+	for _, fn := range []string{"list_deliveries", "get_delivery"} {
+		if got := tool.ClassifyProactiveServerFunc("proactive_history", fn); got != tool.ProactivePolicyReflectionOnly {
+			t.Errorf("proactive_history.%s policy=%v want ReflectionOnly", fn, got)
+		}
+	}
+	if got := tool.ClassifyProactiveServerFunc("research", "run"); got != tool.ProactivePolicyReflectionOnly {
+		t.Errorf("research.run policy=%v want ReflectionOnly", got)
+	}
+	if _, ok := tool.ProactiveDefaultAllowedCopy()["research"]; ok {
+		t.Error("research 不能进入普通 grant 默认允许表")
+	}
+	if _, ok := tool.ProactiveDefaultAllowedCopy()["proactive_history"]; ok {
+		t.Error("proactive_history 不能进入普通 grant 默认允许表")
 	}
 	pt := reg.Get("proactive")
 	if _, ok := pt.(tool.CatalogProvider); !ok {
@@ -98,6 +125,9 @@ func TestProactiveWiring_ToolsAndRoutes(t *testing.T) {
 	}
 	for _, want := range []string{
 		"GET /api/proactive/overview",
+		"GET /api/proactive/reflection",
+		"PUT /api/proactive/reflection",
+		"POST /api/proactive/reflection/eligible",
 		"GET /api/proactive/pending-run",
 		"GET /api/proactive/pending-deliveries",
 		"POST /api/proactive/runs/:id/execute",

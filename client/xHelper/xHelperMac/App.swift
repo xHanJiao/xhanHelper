@@ -1095,6 +1095,11 @@ struct MacSettingsView: View {
     @State private var exemptPaths: [String] = SensitiveFileBlocker.exemptPaths
     @State private var showHardBlockedAlert = false
     @State private var hardBlockedPath = ""
+    // 主动发现（opt-in reflection）：服务端持久化开关 + 阈值
+    @State private var reflectionConfig: ProactiveReflectionConfig?
+    @State private var reflectionLoading = false
+    @State private var reflectionSaving = false
+    @State private var reflectionError: String?
 
     // 语音音色：服务端下发白名单，选择存本地（空 = 默认）。
     @AppStorage(VoicePreference.speakerKey) private var storedSpeaker = ""
@@ -1148,6 +1153,48 @@ struct MacSettingsView: View {
             // 未启用 / 网络失败：整组不渲染，记一条日志即可。
             LogBuffer.shared.diag("voice config unavailable: \(error.localizedDescription)")
             voiceConfig = nil
+        }
+    }
+
+    private func loadReflectionConfig() async {
+        let token = deviceManager.token ?? ""
+        guard !deviceManager.baseURL.isEmpty, !token.isEmpty else {
+            reflectionConfig = nil
+            reflectionError = nil
+            return
+        }
+        reflectionLoading = true
+        reflectionError = nil
+        defer { reflectionLoading = false }
+        do {
+            reflectionConfig = try await apiClient.proactiveGetReflection()
+        } catch {
+            LogBuffer.shared.warning("[Proactive] load reflection settings failed: \(error.localizedDescription)")
+            if reflectionConfig == nil { reflectionConfig = ProactiveReflectionConfig() }
+            reflectionError = "加载主动发现设置失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func setReflectionEnabled(_ enabled: Bool) {
+        guard !reflectionSaving else { return }
+        let previous = reflectionConfig
+        reflectionSaving = true
+        reflectionError = nil
+        if var current = reflectionConfig {
+            current.enabled = enabled
+            reflectionConfig = current
+        }
+        Task {
+            defer { reflectionSaving = false }
+            do {
+                let updated = try await apiClient.proactiveSetReflection(enabled: enabled)
+                reflectionConfig = updated
+                ProactiveClientService.shared.refreshReflectionConfig()
+            } catch {
+                reflectionConfig = previous
+                reflectionError = "保存主动发现设置失败：\(error.localizedDescription)"
+                LogBuffer.shared.warning("[Proactive] save reflection settings failed: \(error.localizedDescription)")
+            }
         }
     }
 
@@ -1229,6 +1276,30 @@ struct MacSettingsView: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
+            }
+
+            Section("主动发现") {
+                if reflectionLoading && reflectionConfig == nil {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("加载中…").foregroundStyle(.secondary)
+                    }
+                } else if let cfg = reflectionConfig {
+                    Toggle("主动发现", isOn: Binding(
+                        get: { cfg.enabled },
+                        set: { newValue in setReflectionEnabled(newValue) }
+                    ))
+                    .disabled(reflectionSaving)
+                    .accessibilityIdentifier("settings.reflection.toggle")
+                    Text("开启后，Mac 连续活跃使用约 30 分钟时，助手会联网找可能对你有用的新信息，或对近期未闭环的事问一次；每天最多评估 2 次，没有值得说的不通知。只读记忆/事件/投递历史，可联网搜索并后台只读打开网页（不写文件、不点击、不操作你的页面），可随时关闭。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                if let reflectionError {
+                    Text(reflectionError)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
             }
 
             if voiceReady {
@@ -1518,7 +1589,10 @@ struct MacSettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .task { await loadVoiceConfig() }
+        .task {
+            await loadVoiceConfig()
+            await loadReflectionConfig()
+        }
         .onDisappear { stopVoicePreview() }
         // 让窗口底图（AppBackdrop）透出内容区；设置窗标题栏仍为系统原生（D9）。
         .scrollContentBackground(.hidden)

@@ -46,6 +46,7 @@ type MiniReAct struct {
 
 	// 主动任务（proactive）扩展：TerminalTool 非空即进入 proactive 模式。
 	terminalTool    string
+	terminalDefs    []llm.ToolDefinition
 	terminalHandler func(tc tool.ToolCall, logs []ToolCallLog) *tool.Result
 	toolGate        func(tc tool.ToolCall) *tool.Result
 
@@ -109,9 +110,10 @@ type MiniReActConfig struct {
 
 	// 主动任务（proactive）模式：TerminalTool 非空时启用。
 	// 强制收尾轮替换工具集为仅 TerminalTool，且不追加第二次补救调用；单次 finish 必须独占一轮。
-	TerminalTool    string
-	TerminalHandler func(tc tool.ToolCall, logs []ToolCallLog) *tool.Result
-	ToolGate        func(tc tool.ToolCall) *tool.Result
+	TerminalTool     string
+	TerminalToolDefs []llm.ToolDefinition // 非空时替代 registry 里的同名工具定义（如 reflection 变体 schema）
+	TerminalHandler  func(tc tool.ToolCall, logs []ToolCallLog) *tool.Result
+	ToolGate         func(tc tool.ToolCall) *tool.Result
 }
 
 // genericFinalRoundPrompt — 默认强制收敛轮指令。
@@ -167,6 +169,7 @@ func NewMiniReAct(cfg *MiniReActConfig) *MiniReAct {
 		effort:           cfg.Effort,
 		subAgent:         subAgent,
 		terminalTool:     cfg.TerminalTool,
+		terminalDefs:     cfg.TerminalToolDefs,
 		terminalHandler:  cfg.TerminalHandler,
 		toolGate:         cfg.ToolGate,
 	}
@@ -453,6 +456,9 @@ func (m *MiniReAct) runForcedFinishRound(ctx context.Context, msgs []llm.Message
 }
 
 func (m *MiniReAct) terminalToolDefs() []llm.ToolDefinition {
+	if len(m.terminalDefs) > 0 {
+		return append([]llm.ToolDefinition(nil), m.terminalDefs...)
+	}
 	for _, d := range m.tools {
 		if d.Name == m.terminalTool {
 			return []llm.ToolDefinition{d}

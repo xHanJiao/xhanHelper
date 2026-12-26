@@ -299,6 +299,7 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 		ProfileFactRepo:         repos.UserProfileFact,
 		ImageStore:              infra.ImageStore,
 		ProactiveRepo:           repos.Proactive,
+		EventRepo:               repos.Event,
 		ProactiveConfig:         cfg.Proactive,
 		ConfirmBroker:           confirmBroker,
 		ConfirmTimeoutSeconds:   cfg.Proactive.ConfirmationTimeoutSeconds,
@@ -311,6 +312,9 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 	tools.Registry.Register(tool.NewLoggingWrapper(
 		tool.NewTaskTool(orch, cfg.SubAgent.ExploreMaxIterations, cfg.SubAgent.ExploreTimeoutSeconds,
 			cfg.SubAgent.MaxIterationsLimit, cfg.SubAgent.TimeoutSecondsLimit), logging.L()))
+	// reflection 研究派发工具（依赖 Orchestrator 作为单层只读研究子 agent runner；隐藏注册）
+	tools.Registry.Register(tool.NewLoggingWrapper(tool.NewResearchTool(orch), logging.L()))
+	tools.Registry.HideTool("research")
 	tools.Registry.ValidateAll()
 
 	// 向量预热放后台：HTTP 先就绪（窗口秒开），预热完成后再置 ready。

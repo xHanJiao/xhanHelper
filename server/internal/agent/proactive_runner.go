@@ -14,10 +14,12 @@ import (
 	"github.com/google/uuid"
 	"go.uber.org/zap"
 
+	"xhan-helper/internal/config"
 	"xhan-helper/internal/llm"
 	"xhan-helper/internal/llmcost"
 	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
+	"xhan-helper/internal/proactive"
 	"xhan-helper/internal/service"
 	"xhan-helper/internal/tool"
 )
@@ -46,6 +48,7 @@ type proactiveDecision struct {
 	deliveryTitle string
 	deliveryBody  string
 	question      string
+	refKey        *string
 	grantableDeny []string
 }
 
@@ -134,6 +137,10 @@ func (o *Orchestrator) RunProactiveWorker(ctx context.Context, run *model.Proact
 	if err != nil || snap == nil {
 		return o.finalizeProactiveSimple(run, model.ProactiveRunFailed, "invalid_snapshot", nil)
 	}
+	if opts.Now == nil && run.StartedAt != nil {
+		startedAt := *run.StartedAt
+		opts.Now = func() time.Time { return startedAt }
+	}
 	nowFn := func() time.Time { return o.proactiveNow(opts) }
 
 	defer func() {
@@ -148,13 +155,28 @@ func (o *Orchestrator) RunProactiveWorker(ctx context.Context, run *model.Proact
 		}
 	}()
 
+	isReflection := run.Trigger == model.ProactiveTriggerReflection && snap.Origin == model.ProactiveOriginReflection
+	reflectionCfg := o.reflectionConfig()
 	maxIter := o.proactiveMaxIterations()
 	timeout := o.proactiveAttemptTimeout()
 	timeoutSecs := int(timeout.Seconds())
-	systemPrompt := buildProactiveWorkerSystemPrompt(maxIter, timeoutSecs)
-	finishPrompt := proactiveForcedFinishPrompt
+	var systemPrompt, finishPrompt string
+	if isReflection {
+		maxIter = reflectionCfg.MaxIterations
+		timeoutSecs = reflectionCfg.RunTimeoutSeconds
+		systemPrompt = buildReflectionWorkerSystemPrompt(maxIter, timeoutSecs, reflectionCfg.FollowUpSoftDays, reflectionCfg.FollowUpHardDays)
+		finishPrompt = proactiveReflectionForcedFinishPrompt
+	} else {
+		systemPrompt = buildProactiveWorkerSystemPrompt(maxIter, timeoutSecs)
+		finishPrompt = proactiveForcedFinishPrompt
+	}
 
-	ts, err := buildProactiveToolset(&snap.Grant, opts.ClientTools, o.registry)
+	var ts *proactiveToolset
+	if isReflection {
+		ts, err = buildReflectionToolset(&snap.Grant, opts.ClientTools, o.registry, reflectionCfg.MaxResearchSubagents)
+	} else {
+		ts, err = buildProactiveToolset(&snap.Grant, opts.ClientTools, o.registry)
+	}
 	if err != nil {
 		logging.L().Warn("[proactive] build toolset failed", zap.String("run_id", shortRunID(run.ID)), zap.Error(err))
 		if ferr := o.finalizeProactiveSimple(run, model.ProactiveRunFailed, "client_tools_missing", nil); ferr != nil {
@@ -231,7 +253,20 @@ func (o *Orchestrator) RunProactiveWorker(ctx context.Context, run *model.Proact
 		initialMsgs = loaded.Messages
 	}
 
-	brief := buildProactiveBrief(run, snap, nowFn())
+	var brief string
+	if isReflection {
+		bref, berr := o.buildReflectionBrief(ctx, run.UserID, nowFn(), reflectionCfg)
+		if berr != nil {
+			logging.L().Error("[proactive] build reflection brief failed", zap.String("run_id", shortRunID(run.ID)), zap.Error(berr))
+			if ferr := o.finalizeProactiveSimple(run, model.ProactiveRunFailed, "reflection_context_failed", nil); ferr != nil {
+				return ferr
+			}
+			return nil
+		}
+		brief = bref
+	} else {
+		brief = buildProactiveBrief(run, snap, nowFn())
+	}
 	msgSink := &subAgentMsgSink{msgRepo: o.subMsgRepo, convID: convID, userID: run.UserID, debugPersistJSON: o.debugPersistJSON, debugSink: o.debugJSONSink}
 
 	subCtx := llmcost.WithScenario(ctx, llmcost.SubSubAgentRun, llmcost.ScenarioSpec{
@@ -242,12 +277,37 @@ func (o *Orchestrator) RunProactiveWorker(ctx context.Context, run *model.Proact
 			"task_id":       run.TaskID,
 		},
 	})
+	if isReflection {
+		subCtx = tool.WithReflectionRunState(subCtx, tool.NewReflectionRunState(reflectionCfg.MaxResearchSubagents))
+	}
+	ownerPrefix := "proactive:"
+	if isReflection {
+		ownerPrefix = "reflection:"
+	}
+	owner := ownerPrefix + run.ID
 
 	st := &proactiveAttemptState{}
 	nowForDecision := nowFn
 	gate := func(tc tool.ToolCall) *tool.Result {
 		if tc.Tool == "proactive_finish" {
 			return nil
+		}
+		if isReflection {
+			if tc.Tool == "research" && reflectionCfg.MaxResearchSubagents <= 0 {
+				refusal := model.ProactiveRefusal{Tool: tc.Tool, Function: tc.Function, Grantable: false}
+				st.recordRefusal(refusal)
+				return &tool.Result{Success: false, Error: "permission_denied: research 未启用"}
+			}
+			allowed, refusal := tool.ReflectionAllowsCall(tc.Tool, tc.Function, tc.Args)
+			if allowed {
+				return nil
+			}
+			st.recordRefusal(refusal)
+			logging.L().Info("[proactive] reflection tool denied",
+				zap.String("run_id", shortRunID(run.ID)),
+				zap.String("tool", tc.Tool),
+				zap.String("function", tc.Function))
+			return &tool.Result{Success: false, Error: fmt.Sprintf("permission_denied: 工具 %s 未在本次主动发现的只读授权清单内或参数被拒绝。", tc.Tool+"."+tc.Function)}
 		}
 		allowed, refusal := tool.ProactiveGrantAllowsCall(&snap.Grant, tc.Tool, tc.Function, tc.Args)
 		if allowed {
@@ -268,7 +328,15 @@ func (o *Orchestrator) RunProactiveWorker(ctx context.Context, run *model.Proact
 		return &tool.Result{Success: false, Error: fmt.Sprintf("permission_denied: 工具 %s 被禁止或未分类，不能用于主动任务。", tc.Tool+"."+tc.Function)}
 	}
 	terminalHandler := func(tc tool.ToolCall, logs []ToolCallLog) *tool.Result {
-		dec, res := decideProactiveFinish(tc.Args, run, snap, logs, nowForDecision(), st)
+		var dec *proactiveDecision
+		var res *tool.Result
+		if isReflection {
+			vctx, vcancel := context.WithTimeout(context.Background(), 15*time.Second)
+			dec, res = decideProactiveReflectionFinish(vctx, tc.Args, run, snap, nowForDecision(), o.proactiveRepo, reflectionCfg)
+			vcancel()
+		} else {
+			dec, res = decideProactiveFinish(tc.Args, run, snap, logs, nowForDecision(), st)
+		}
 		st.decision = dec
 		return res
 	}
@@ -298,6 +366,7 @@ func (o *Orchestrator) RunProactiveWorker(ctx context.Context, run *model.Proact
 		FinalRoundPrompt: finishPrompt,
 		InitialMessages:  initialMsgs,
 		TerminalTool:     "proactive_finish",
+		TerminalToolDefs: reflectionTerminalDefs(isReflection),
 		TerminalHandler:  terminalHandler,
 		ToolGate:         gate,
 		SubAgent: SubAgentExt{
@@ -305,7 +374,7 @@ func (o *Orchestrator) RunProactiveWorker(ctx context.Context, run *model.Proact
 			ClientBridge:  o.clientBridge,
 			AllowedTools:  ts.allowed,
 			MsgSink:       msgSink,
-			OwnerOverride: "proactive:" + run.ID,
+			OwnerOverride: owner,
 			TurnConvID:    convID,
 		},
 		OnEvent: emit,
@@ -317,22 +386,22 @@ func (o *Orchestrator) RunProactiveWorker(ctx context.Context, run *model.Proact
 	if result != nil {
 		logs = result.ToolCallLog
 	}
-	o.cleanupProactiveTabs(opts, run, convID, logs)
+	o.cleanupProactiveTabs(opts, run, convID, logs, owner)
 
 	if st.decision != nil {
-		return o.applyProactiveDecision(run, snap, st, st.decision)
+		return o.applyProactiveDecision(run, snap, st, st.decision, nowFn())
 	}
 	if runErr == nil {
 		dec := &proactiveDecision{state: model.ProactiveRunFailed, errCode: "finish_not_called", errorText: "finish_not_called"}
 		st.decision = dec
-		return o.applyProactiveDecision(run, snap, st, dec)
+		return o.applyProactiveDecision(run, snap, st, dec, nowFn())
 	}
 
 	timeoutHit := errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(runErr, context.DeadlineExceeded)
 	if timeoutHit {
 		dec := &proactiveDecision{state: model.ProactiveRunFailed, errCode: "run_timeout", errorText: "run_timeout"}
 		st.decision = dec
-		return o.applyProactiveDecision(run, snap, st, dec)
+		return o.applyProactiveDecision(run, snap, st, dec, nowFn())
 	}
 	disconnected := opts.ClientDisconnected != nil && opts.ClientDisconnected()
 	if disconnected {
@@ -340,7 +409,7 @@ func (o *Orchestrator) RunProactiveWorker(ctx context.Context, run *model.Proact
 		if durable {
 			dec := &proactiveDecision{state: model.ProactiveRunFailed, errCode: "client_disconnected", errorText: "client_disconnected"}
 			st.decision = dec
-			return o.applyProactiveDecision(run, snap, st, dec)
+			return o.applyProactiveDecision(run, snap, st, dec, nowFn())
 		}
 		fctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
@@ -365,7 +434,7 @@ func (o *Orchestrator) RunProactiveWorker(ctx context.Context, run *model.Proact
 	errMsg := truncateRunesStr(runErr.Error(), 500)
 	dec := &proactiveDecision{state: model.ProactiveRunFailed, errCode: "worker_error", errorText: errMsg}
 	st.decision = dec
-	return o.applyProactiveDecision(run, snap, st, dec)
+	return o.applyProactiveDecision(run, snap, st, dec, nowFn())
 }
 
 // decideProactiveFinish 裁决 proactive_finish 参数并生成决策（不写库；由 runner 落库）。
@@ -550,13 +619,59 @@ func marshalRefusals(refusals []model.ProactiveRefusal) string {
 	return string(b)
 }
 
-func (o *Orchestrator) applyProactiveDecision(run *model.ProactiveRun, snap *model.ProactiveConfigSnapshot, st *proactiveAttemptState, dec *proactiveDecision) error {
+func reflectionTerminalDefs(isReflection bool) []llm.ToolDefinition {
+	if !isReflection {
+		return nil
+	}
+	return []llm.ToolDefinition{tool.ProactiveFinishReflectionDefinition()}
+}
+
+func (o *Orchestrator) reflectionConfig() config.ProactiveReflectionConfig {
+	cfg := o.proactiveCfg.Reflection
+	if cfg.MaxIterations <= 0 {
+		cfg.MaxIterations = config.ProactiveReflectionDefaultMaxIterations
+	}
+	if cfg.RunTimeoutSeconds <= 0 {
+		cfg.RunTimeoutSeconds = config.ProactiveReflectionDefaultRunTimeoutSeconds
+	}
+	if cfg.FollowUpSoftDays <= 0 {
+		cfg.FollowUpSoftDays = config.ProactiveReflectionDefaultFollowUpSoftDays
+	}
+	if cfg.FollowUpHardDays <= 0 {
+		cfg.FollowUpHardDays = config.ProactiveReflectionDefaultFollowUpHardDays
+	}
+	if cfg.ResearchMaxIterations <= 0 {
+		cfg.ResearchMaxIterations = config.ProactiveReflectionDefaultResearchMaxIterations
+	}
+	if cfg.ResearchTimeoutSeconds <= 0 {
+		cfg.ResearchTimeoutSeconds = config.ProactiveReflectionDefaultResearchTimeoutSeconds
+	}
+	return cfg
+}
+
+func (o *Orchestrator) applyProactiveDecision(run *model.ProactiveRun, snap *model.ProactiveConfigSnapshot, st *proactiveAttemptState, dec *proactiveDecision, now time.Time) error {
 	fctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
+	now = now.UTC()
 	refJSON := marshalRefusals(st.refusals)
+	isReflection := run.Trigger == model.ProactiveTriggerReflection && snap.Origin == model.ProactiveOriginReflection
+	var gate *service.ReflectionFinalizeGate
+	if isReflection {
+		cfg := o.reflectionConfig()
+		maxDeliveries := o.proactiveCfg.Reflection.MaxDeliveriesPerDay
+		if maxDeliveries <= 0 {
+			maxDeliveries = config.ProactiveReflectionDefaultMaxDeliveriesPerDay
+		}
+		loc, lerr := proactive.LoadProactiveLocation(snap.Timezone)
+		if lerr != nil || loc == nil {
+			loc = time.UTC
+		}
+		gate = &service.ReflectionFinalizeGate{MaxDeliveriesPerDay: maxDeliveries, Location: loc, Now: now}
+		_ = cfg
+	}
 	switch dec.state {
 	case "retry":
-		state, cancelled, err := o.proactiveRepo.ScheduleRunRetry(fctx, run.ID, o.proactiveNow(ProactiveAttemptOptions{}), dec.retryNext, dec.retryReason)
+		state, cancelled, err := o.proactiveRepo.ScheduleRunRetry(fctx, run.ID, now, dec.retryNext, dec.retryReason)
 		if err != nil {
 			if errors.Is(err, service.ErrProactiveFinalized) {
 				logging.L().Info("[proactive] retry skipped: already finalized", zap.String("run_id", shortRunID(run.ID)))
@@ -572,6 +687,31 @@ func (o *Orchestrator) applyProactiveDecision(run *model.ProactiveRun, snap *mod
 		logging.L().Info("[proactive] finish retry",
 			zap.String("run_id", shortRunID(run.ID)),
 			zap.String("next_state", state),
+			zap.Int("attempt", run.AttemptCount),
+			zap.String("error_code", code))
+		return nil
+	case model.ProactiveRunSilent:
+		opts := service.FinalizeOpts{
+			State:          model.ProactiveRunSilent,
+			Summary:        dec.summary,
+			RefusalsJSON:   refJSON,
+			ReflectionGate: gate,
+		}
+		if err := o.proactiveRepo.FinalizeRun(fctx, run.ID, now, opts); err != nil {
+			if errors.Is(err, service.ErrProactiveFinalized) {
+				logging.L().Info("[proactive] finalize skipped: already finalized", zap.String("run_id", shortRunID(run.ID)))
+				return nil
+			}
+			logging.L().Error("[proactive] finalize silent run failed", zap.String("run_id", shortRunID(run.ID)), zap.Error(err))
+			return err
+		}
+		code := dec.errCode
+		if code == "" {
+			code = "silent"
+		}
+		logging.L().Info("[proactive] finish",
+			zap.String("run_id", shortRunID(run.ID)),
+			zap.String("state", model.ProactiveRunSilent),
 			zap.Int("attempt", run.AttemptCount),
 			zap.String("error_code", code))
 		return nil
@@ -603,8 +743,10 @@ func (o *Orchestrator) applyProactiveDecision(run *model.ProactiveRun, snap *mod
 			DeliveryQuestion:   dec.question,
 			DeliveryDeniedJSON: deniedJSON,
 			DeliveryTTL:        o.proactiveDeliveryTTL(),
+			RefKey:             dec.refKey,
+			ReflectionGate:     gate,
 		}
-		if err := o.proactiveRepo.FinalizeRun(fctx, run.ID, o.proactiveNow(ProactiveAttemptOptions{}), opts); err != nil {
+		if err := o.proactiveRepo.FinalizeRun(fctx, run.ID, now, opts); err != nil {
 			if errors.Is(err, service.ErrProactiveFinalized) {
 				logging.L().Info("[proactive] finalize skipped: already finalized", zap.String("run_id", shortRunID(run.ID)))
 				return nil
@@ -619,12 +761,13 @@ func (o *Orchestrator) applyProactiveDecision(run *model.ProactiveRun, snap *mod
 		return nil
 	default:
 		opts := service.FinalizeOpts{
-			State:        model.ProactiveRunFailed,
-			Summary:      dec.summary,
-			Error:        dec.errorText,
-			RefusalsJSON: refJSON,
+			State:          model.ProactiveRunFailed,
+			Summary:        dec.summary,
+			Error:          dec.errorText,
+			RefusalsJSON:   refJSON,
+			ReflectionGate: gate,
 		}
-		if err := o.proactiveRepo.FinalizeRun(fctx, run.ID, o.proactiveNow(ProactiveAttemptOptions{}), opts); err != nil {
+		if err := o.proactiveRepo.FinalizeRun(fctx, run.ID, now, opts); err != nil {
 			if errors.Is(err, service.ErrProactiveFinalized) {
 				logging.L().Info("[proactive] finalize skipped: already finalized", zap.String("run_id", shortRunID(run.ID)))
 				return nil
@@ -664,7 +807,7 @@ func (o *Orchestrator) finalizeProactiveSimple(run *model.ProactiveRun, state, e
 }
 
 // cleanupProactiveTabs 主动 worker 结束时关闭该 run owner 打开的后台标签（尽力而为）。
-func (o *Orchestrator) cleanupProactiveTabs(opts ProactiveAttemptOptions, run *model.ProactiveRun, convID string, logs []ToolCallLog) {
+func (o *Orchestrator) cleanupProactiveTabs(opts ProactiveAttemptOptions, run *model.ProactiveRun, convID string, logs []ToolCallLog, owner string) {
 	if !subAgentOpenedBrowserTabs(logs) || o.clientBridge == nil || opts.Emit == nil {
 		return
 	}
@@ -686,7 +829,7 @@ func (o *Orchestrator) cleanupProactiveTabs(opts ProactiveAttemptOptions, run *m
 		run.UserID,
 		tool.ToolCall{Tool: "browser", Function: "agent_browser_close", Args: args},
 		model.ConvModeWork,
-		"proactive:"+run.ID, convID, "")
+		owner, convID, "")
 	if unavailable || res == nil || !res.Success {
 		logging.L().Warn("[proactive] cleanup browser tabs failed", zap.String("run_id", shortRunID(run.ID)), zap.Bool("unavailable", unavailable))
 	}

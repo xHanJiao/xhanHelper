@@ -290,22 +290,39 @@ func (s *SubAgentConfig) PromptUserContext() bool {
 
 // ProactiveConfig — 主动任务（proactive）配置，见 docs/design/proactive/tech-design.md §5.5。
 type ProactiveConfig struct {
-	TickSeconds                int    `yaml:"tick_seconds"`
-	CatchUpWindowHours         int    `yaml:"catch_up_window_hours"`
-	MaxOccurrencesPerDay       int    `yaml:"max_occurrences_per_day"`
-	ScanBatch                  int    `yaml:"scan_batch"`
-	MaxConcurrentRuns          int    `yaml:"max_concurrent_runs"`
-	ConfirmationTimeoutSeconds int    `yaml:"confirmation_timeout_seconds"`
-	DeliveryTTLDays            int    `yaml:"delivery_ttl_days"`
-	DefaultTimezone            string `yaml:"default_timezone"`
-	DefaultMaxAttempts         int    `yaml:"default_max_attempts"`
-	DefaultDeadlineHours       int    `yaml:"default_deadline_hours"`
-	RunTimeoutSeconds          int    `yaml:"run_timeout_seconds"`
-	RunTimeoutSecondsLimit     int    `yaml:"run_timeout_seconds_limit"`
-	MaxIterations              int    `yaml:"max_iterations"`
-	MaxIterationsLimit         int    `yaml:"max_iterations_limit"`
-	ClientPollSeconds          int    `yaml:"client_poll_seconds"`
-	ClientRetryDelaySeconds    int    `yaml:"client_retry_delay_seconds"`
+	TickSeconds                int                       `yaml:"tick_seconds"`
+	CatchUpWindowHours         int                       `yaml:"catch_up_window_hours"`
+	MaxOccurrencesPerDay       int                       `yaml:"max_occurrences_per_day"`
+	ScanBatch                  int                       `yaml:"scan_batch"`
+	MaxConcurrentRuns          int                       `yaml:"max_concurrent_runs"`
+	ConfirmationTimeoutSeconds int                       `yaml:"confirmation_timeout_seconds"`
+	DeliveryTTLDays            int                       `yaml:"delivery_ttl_days"`
+	DefaultTimezone            string                    `yaml:"default_timezone"`
+	DefaultMaxAttempts         int                       `yaml:"default_max_attempts"`
+	DefaultDeadlineHours       int                       `yaml:"default_deadline_hours"`
+	RunTimeoutSeconds          int                       `yaml:"run_timeout_seconds"`
+	RunTimeoutSecondsLimit     int                       `yaml:"run_timeout_seconds_limit"`
+	MaxIterations              int                       `yaml:"max_iterations"`
+	MaxIterationsLimit         int                       `yaml:"max_iterations_limit"`
+	ClientPollSeconds          int                       `yaml:"client_poll_seconds"`
+	ClientRetryDelaySeconds    int                       `yaml:"client_retry_delay_seconds"`
+	Reflection                 ProactiveReflectionConfig `yaml:"reflection"`
+}
+
+// ProactiveReflectionConfig — 主动发现（reflection）配置，见 docs/design/proactive-reflection/tech-design.md §3。
+type ProactiveReflectionConfig struct {
+	ClientActiveMinutes    int `yaml:"client_active_minutes"`
+	IdleResetSeconds       int `yaml:"idle_reset_seconds"`
+	MinIntervalMinutes     int `yaml:"min_interval_minutes"`
+	MaxEvaluationsPerDay   int `yaml:"max_evaluations_per_day"`
+	MaxDeliveriesPerDay    int `yaml:"max_deliveries_per_day"`
+	RunTimeoutSeconds      int `yaml:"run_timeout_seconds"`
+	MaxIterations          int `yaml:"max_iterations"`
+	MaxResearchSubagents   int `yaml:"max_research_subagents"`
+	ResearchMaxIterations  int `yaml:"research_max_iterations"`
+	ResearchTimeoutSeconds int `yaml:"research_timeout_seconds"`
+	FollowUpSoftDays       int `yaml:"follow_up_soft_days"`
+	FollowUpHardDays       int `yaml:"follow_up_hard_days"`
 }
 
 const (
@@ -325,6 +342,19 @@ const (
 	ProactiveDefaultMaxIterationsLimit         = 200
 	ProactiveDefaultClientPollSeconds          = 30
 	ProactiveDefaultClientRetryDelaySeconds    = 30
+
+	ProactiveReflectionDefaultClientActiveMinutes    = 30
+	ProactiveReflectionDefaultIdleResetSeconds       = 180
+	ProactiveReflectionDefaultMinIntervalMinutes     = 240
+	ProactiveReflectionDefaultMaxEvaluationsPerDay   = 2
+	ProactiveReflectionDefaultMaxDeliveriesPerDay    = 2
+	ProactiveReflectionDefaultRunTimeoutSeconds      = 600
+	ProactiveReflectionDefaultMaxIterations          = 60
+	ProactiveReflectionDefaultMaxResearchSubagents   = 2
+	ProactiveReflectionDefaultResearchMaxIterations  = 8
+	ProactiveReflectionDefaultResearchTimeoutSeconds = 180
+	ProactiveReflectionDefaultFollowUpSoftDays       = 7
+	ProactiveReflectionDefaultFollowUpHardDays       = 30
 )
 
 // applyProactiveDefaults 填充默认值并校验主动任务配置；非法值让启动失败。
@@ -382,6 +412,9 @@ func applyProactiveDefaults(c *ProactiveConfig) error {
 		case 10:
 			c.ClientRetryDelaySeconds = v
 		}
+	}
+	if err := applyProactiveReflectionDefaults(&c.Reflection); err != nil {
+		return err
 	}
 	if c.DefaultTimezone == "" {
 		c.DefaultTimezone = ProactiveDefaultTimezone
@@ -1569,6 +1602,50 @@ func validate(cfg *Config) error {
 	return nil
 }
 
+// applyProactiveReflectionDefaults 填充 reflection 默认值并校验；非法值让启动失败。
+func applyProactiveReflectionDefaults(c *ProactiveReflectionConfig) error {
+	type check struct {
+		key      string
+		val      *int
+		def, min int
+		max      int
+	}
+	checks := []check{
+		{"proactive.reflection.client_active_minutes", &c.ClientActiveMinutes, ProactiveReflectionDefaultClientActiveMinutes, 1, 240},
+		{"proactive.reflection.idle_reset_seconds", &c.IdleResetSeconds, ProactiveReflectionDefaultIdleResetSeconds, 30, 1800},
+		{"proactive.reflection.min_interval_minutes", &c.MinIntervalMinutes, ProactiveReflectionDefaultMinIntervalMinutes, 0, 1440},
+		{"proactive.reflection.max_evaluations_per_day", &c.MaxEvaluationsPerDay, ProactiveReflectionDefaultMaxEvaluationsPerDay, 1, 24},
+		{"proactive.reflection.max_deliveries_per_day", &c.MaxDeliveriesPerDay, ProactiveReflectionDefaultMaxDeliveriesPerDay, 1, 24},
+		{"proactive.reflection.run_timeout_seconds", &c.RunTimeoutSeconds, ProactiveReflectionDefaultRunTimeoutSeconds, 60, 1800},
+		{"proactive.reflection.max_iterations", &c.MaxIterations, ProactiveReflectionDefaultMaxIterations, 10, 200},
+		{"proactive.reflection.max_research_subagents", &c.MaxResearchSubagents, ProactiveReflectionDefaultMaxResearchSubagents, 0, 4},
+		{"proactive.reflection.research_max_iterations", &c.ResearchMaxIterations, ProactiveReflectionDefaultResearchMaxIterations, 2, 20},
+		{"proactive.reflection.research_timeout_seconds", &c.ResearchTimeoutSeconds, ProactiveReflectionDefaultResearchTimeoutSeconds, 30, 900},
+		{"proactive.reflection.follow_up_soft_days", &c.FollowUpSoftDays, ProactiveReflectionDefaultFollowUpSoftDays, 1, 30},
+		{"proactive.reflection.follow_up_hard_days", &c.FollowUpHardDays, ProactiveReflectionDefaultFollowUpHardDays, 1, 90},
+	}
+	for _, ck := range checks {
+		v := *ck.val
+		if v < 0 {
+			return fmt.Errorf("%s 非法: %d（必须 >= 0；0 用默认 %d）", ck.key, v, ck.def)
+		}
+		if v == 0 {
+			v = ck.def
+		}
+		if v < ck.min || v > ck.max {
+			return fmt.Errorf("%s=%d 超出范围 [%d, %d]", ck.key, v, ck.min, ck.max)
+		}
+		*ck.val = v
+	}
+	if c.MaxDeliveriesPerDay > c.MaxEvaluationsPerDay {
+		return fmt.Errorf("proactive.reflection.max_deliveries_per_day=%d 不能大于 max_evaluations_per_day=%d", c.MaxDeliveriesPerDay, c.MaxEvaluationsPerDay)
+	}
+	if c.FollowUpSoftDays > c.FollowUpHardDays {
+		return fmt.Errorf("proactive.reflection.follow_up_soft_days=%d 不能大于 follow_up_hard_days=%d", c.FollowUpSoftDays, c.FollowUpHardDays)
+	}
+	return nil
+}
+
 // mergeProactiveConfig 非零值覆盖（与 SubAgentConfig 同款）。
 func mergeProactiveConfig(dst, src *ProactiveConfig) {
 	if src.TickSeconds != 0 {
@@ -1619,6 +1696,28 @@ func mergeProactiveConfig(dst, src *ProactiveConfig) {
 	if src.ClientRetryDelaySeconds != 0 {
 		dst.ClientRetryDelaySeconds = src.ClientRetryDelaySeconds
 	}
+	mergeProactiveReflectionConfig(&dst.Reflection, &src.Reflection)
+}
+
+// mergeProactiveReflectionConfig 非零值覆盖（0 保留 dst 值，便于 base 默认被 dev 覆盖）。
+func mergeProactiveReflectionConfig(dst, src *ProactiveReflectionConfig) {
+	mergeInt := func(d *int, s int) {
+		if s != 0 {
+			*d = s
+		}
+	}
+	mergeInt(&dst.ClientActiveMinutes, src.ClientActiveMinutes)
+	mergeInt(&dst.IdleResetSeconds, src.IdleResetSeconds)
+	mergeInt(&dst.MinIntervalMinutes, src.MinIntervalMinutes)
+	mergeInt(&dst.MaxEvaluationsPerDay, src.MaxEvaluationsPerDay)
+	mergeInt(&dst.MaxDeliveriesPerDay, src.MaxDeliveriesPerDay)
+	mergeInt(&dst.RunTimeoutSeconds, src.RunTimeoutSeconds)
+	mergeInt(&dst.MaxIterations, src.MaxIterations)
+	mergeInt(&dst.MaxResearchSubagents, src.MaxResearchSubagents)
+	mergeInt(&dst.ResearchMaxIterations, src.ResearchMaxIterations)
+	mergeInt(&dst.ResearchTimeoutSeconds, src.ResearchTimeoutSeconds)
+	mergeInt(&dst.FollowUpSoftDays, src.FollowUpSoftDays)
+	mergeInt(&dst.FollowUpHardDays, src.FollowUpHardDays)
 }
 
 // validateOrigins — content_origin / web_origin 校验与默认值（设计 §4.5 / §8.3）。

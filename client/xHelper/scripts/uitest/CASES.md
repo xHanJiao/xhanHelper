@@ -476,6 +476,7 @@
 |---|---|---|---|
 | `test_settings_appearance_persists` | 后台打开设置窗（加载/关闭不抢前台）→ 深色持久化；顶栏深浅色按钮切换往返；恢复跟随系统。 | — | — |
 | `test_font_scale_shortcuts` | Cmd+= / Cmd+-：桥 font_scale 变、输入栏高度跟着变，回到原字号后高度复原。 | `intrusive` | ⌘=/⌘- 全局快捷键调字号 |
+| `test_reflection_setting_toggle_persists` | 设置页「主动发现」开关：可见、可切换并即时持久化到服务端，关闭恢复默认。 | — | — |
 
 ## test_shell_authorization（`test_shell_authorization.py`）
 

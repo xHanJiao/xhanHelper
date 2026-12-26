@@ -162,6 +162,116 @@ func buildProactiveToolset(grant *model.ProactiveGrant, clientTools []ClientTool
 	return ts, nil
 }
 
+// buildReflectionToolset reflection 顶层 worker 固定只读工具面（不按任意 grant 展开；顺序/字节稳定）。
+func buildReflectionToolset(grant *model.ProactiveGrant, clientTools []ClientTool, registry *tool.Registry, maxResearchSubagents int) (*proactiveToolset, error) {
+	if registry == nil {
+		return nil, fmt.Errorf("reflection toolset: registry is nil (wiring bug)")
+	}
+	if grant == nil {
+		grant = tool.ReflectionPresetGrant()
+	}
+	ts := &proactiveToolset{allowed: make(map[string][]string)}
+	serverSet := make(map[string]bool)
+	for _, b := range tool.ProactiveBaseServerTools {
+		if registry.Get(b) != nil {
+			serverSet[b] = true
+			ts.allowed[b] = nil
+		}
+	}
+	for _, name := range []string{"web", "unified_search"} {
+		if registry.Get(name) == nil {
+			continue
+		}
+		funcs := append([]string(nil), tool.ProactiveReflectionServerFuncs[name]...)
+		sort.Strings(funcs)
+		serverSet[name] = true
+		ts.allowed[name] = funcs
+	}
+	historyFuncs := append([]string(nil), tool.ProactiveReflectionServerFuncs["proactive_history"]...)
+	if registry.Get("proactive_history") == nil {
+		return nil, fmt.Errorf("reflection toolset: proactive_history not registered")
+	}
+	sort.Strings(historyFuncs)
+	serverSet["proactive_history"] = true
+	ts.allowed["proactive_history"] = historyFuncs
+	if maxResearchSubagents > 0 {
+		if registry.Get("research") == nil {
+			return nil, fmt.Errorf("reflection toolset: research not registered")
+		}
+		serverSet["research"] = true
+		ts.allowed["research"] = []string{"run"}
+	}
+	serverNames := make([]string, 0, len(serverSet))
+	for n := range serverSet {
+		serverNames = append(serverNames, n)
+	}
+	sort.Strings(serverNames)
+	for _, name := range serverNames {
+		allowed := ts.allowed[name]
+		for _, d := range registry.GetLLMToolsFiltered([]string{name}) {
+			if allowed != nil {
+				want := make(map[string]bool, len(allowed))
+				for _, fn := range allowed {
+					want[fn] = true
+				}
+				funcs := make([]llm.FuncDef, 0, len(d.Functions))
+				for _, f := range d.Functions {
+					if want[f.Name] {
+						funcs = append(funcs, f)
+					}
+				}
+				d.Functions = funcs
+			}
+			if len(d.Functions) > 0 {
+				ts.defs = append(ts.defs, d)
+			}
+		}
+	}
+	// 客户端浏览器只读子集：只取固定白名单 ∩ grant；所需函数必须由当前客户端提供。
+	allowedBrowser := make(map[string]bool, len(tool.ProactiveReflectionBrowserFuncs))
+	for _, fn := range tool.ProactiveReflectionBrowserFuncs {
+		allowedBrowser[fn] = true
+	}
+	var wanted []string
+	seenWanted := make(map[string]bool)
+	for _, fn := range grant.Client["browser"] {
+		if allowedBrowser[fn] && !seenWanted[fn] {
+			seenWanted[fn] = true
+			wanted = append(wanted, fn)
+		}
+	}
+	if len(wanted) > 0 {
+		if len(clientTools) == 0 {
+			return nil, fmt.Errorf("任务需要 macOS 客户端能力，但当前未提供客户端工具")
+		}
+		have := make(map[string]bool)
+		filtered := make([]ClientTool, 0)
+		for _, ct := range clientTools {
+			if ct.ServerName == "browser" && seenWanted[ct.Name] {
+				filtered = append(filtered, ct)
+				have[ct.Name] = true
+			}
+		}
+		wantedSorted := append([]string(nil), wanted...)
+		sort.Strings(wantedSorted)
+		var missing []string
+		for _, fn := range wantedSorted {
+			if !have[fn] {
+				missing = append(missing, "browser."+fn)
+			}
+		}
+		if len(missing) > 0 {
+			return nil, fmt.Errorf("当前客户端缺少任务所需能力：%s", strings.Join(missing, "、"))
+		}
+		ts.allowed["browser"] = wantedSorted
+		sort.Slice(filtered, func(i, j int) bool { return filtered[i].Name < filtered[j].Name })
+		ts.clientTools = filtered
+		ts.defs = append(ts.defs, buildClientToolDefs(filtered, registry)...)
+	}
+	ts.defs = append(ts.defs, tool.ProactiveFinishReflectionDefinition())
+	return ts, nil
+}
+
 // collectProactiveArtifacts 从本次 attempt 的成功工具日志提取真实写出的产出引用
 // （document create/update、html create/patch；去重稳定排序；模型自报 id 不采信）。
 func collectProactiveArtifacts(logs []ToolCallLog) []model.ProactiveArtifact {

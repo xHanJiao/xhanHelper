@@ -15,8 +15,15 @@ const (
 	ProactiveScheduleOnce = "once"
 	ProactiveScheduleCron = "cron"
 
-	ProactiveTriggerScheduled = "scheduled"
-	ProactiveTriggerManual    = "manual"
+	ProactiveTriggerScheduled  = "scheduled"
+	ProactiveTriggerManual     = "manual"
+	ProactiveTriggerReflection = "reflection"
+
+	ProactiveOriginUser       = "user"
+	ProactiveOriginReflection = "reflection"
+
+	ProactiveTriggerKindSchedule     = "schedule"
+	ProactiveTriggerKindClientActive = "client_active"
 
 	ProactiveRunPendingClient = "pending_client"
 	ProactiveRunPending       = "pending"
@@ -26,6 +33,7 @@ const (
 	ProactiveRunFailed        = "failed"
 	ProactiveRunMissed        = "missed"
 	ProactiveRunCancelled     = "cancelled"
+	ProactiveRunSilent        = "silent"
 
 	ProactiveDeliveryResult     = "result"
 	ProactiveDeliveryQuestion   = "question"
@@ -49,6 +57,9 @@ type ProactiveTask struct {
 	Name                string     `gorm:"size:200;not null" json:"name"`
 	Instruction         string     `gorm:"type:text;not null" json:"instruction"`
 	Status              string     `gorm:"size:20;not null;index:idx_proactive_tasks_user_status,priority:2;index:idx_proactive_tasks_status_next,priority:1" json:"status"`
+	Origin              string     `gorm:"size:16;not null;default:'user'" json:"origin"`
+	TriggerKind         string     `gorm:"size:20;not null;default:'schedule'" json:"trigger_kind"`
+	SystemKey           *string    `gorm:"size:64;uniqueIndex" json:"system_key,omitempty"`
 	ScheduleKind        string     `gorm:"size:10;not null" json:"schedule_kind"`
 	RunAt               *time.Time `json:"run_at,omitempty"`
 	CronExpr            string     `gorm:"size:100" json:"cron_expr,omitempty"`
@@ -92,10 +103,11 @@ type ProactiveRun struct {
 // ProactiveDelivery — 独立投递记录（一个 run 至多一条）。
 type ProactiveDelivery struct {
 	ID                   string     `gorm:"primaryKey;size:36" json:"id"`
-	UserID               string     `gorm:"size:36;not null;index:idx_proactive_deliveries_user_state,priority:1" json:"user_id"`
+	UserID               string     `gorm:"size:36;not null;index:idx_proactive_deliveries_user_state,priority:1;uniqueIndex:idx_proactive_deliveries_user_ref,priority:1;index:idx_proactive_deliveries_user_created,priority:1" json:"user_id"`
 	TaskID               string     `gorm:"size:36;not null" json:"task_id"`
 	TaskName             string     `gorm:"size:200;not null" json:"task_name"`
 	RunID                string     `gorm:"size:36;not null;uniqueIndex" json:"run_id"`
+	RefKey               *string    `gorm:"size:80;uniqueIndex:idx_proactive_deliveries_user_ref,priority:2" json:"ref_key,omitempty"`
 	Kind                 string     `gorm:"size:20;not null" json:"kind"`
 	Title                string     `gorm:"size:200;not null" json:"title"`
 	Body                 string     `gorm:"type:text;not null" json:"body"`
@@ -103,7 +115,7 @@ type ProactiveDelivery struct {
 	PermissionDeniedJSON string     `gorm:"type:text" json:"-"`
 	State                string     `gorm:"size:20;not null;index:idx_proactive_deliveries_user_state,priority:2;index:idx_proactive_deliveries_expires_state,priority:2" json:"state"`
 	ConversationID       string     `gorm:"size:36" json:"conversation_id,omitempty"`
-	CreatedAt            time.Time  `gorm:"autoCreateTime" json:"created_at"`
+	CreatedAt            time.Time  `gorm:"autoCreateTime;index:idx_proactive_deliveries_user_created,priority:2" json:"created_at"`
 	OpenedAt             *time.Time `json:"opened_at,omitempty"`
 	ExpiresAt            time.Time  `gorm:"not null;index:idx_proactive_deliveries_expires_state,priority:1" json:"expires_at"`
 }
@@ -149,6 +161,7 @@ type ProactiveConfigSnapshot struct {
 	Grant           ProactiveGrant           `json:"grant"`
 	RequiredOutputs ProactiveRequiredOutputs `json:"required_outputs"`
 	MaxAttempts     int                      `json:"max_attempts,omitempty"`
+	Origin          string                   `json:"origin,omitempty"`
 }
 
 // ParseSnapshot 解析 run 配置快照。

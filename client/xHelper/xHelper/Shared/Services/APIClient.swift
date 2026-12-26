@@ -607,10 +607,39 @@ class APIClient {
         return res.items
     }
 
-    /// 客户端轮询待执行的客户能力 run（无则 nil）。
+    /// 客户端能力声明（与旧客户端隔离 reflection run）。
+    static let proactiveClientCapabilitiesHeader = "X-Client-Capabilities"
+    static let proactiveReflectionCapability = "reflection_v1"
+
+    /// 客户端轮询待执行的客户能力 run（无则 nil；携带 reflection capability）。
     func proactivePendingRun() async throws -> ProactivePendingRunInfo? {
-        let res: ProactivePendingRunResponse = try await get("/api/proactive/pending-run")
+        let req = try APIRequest.makeRequest(
+            baseURL: baseURL, token: token, path: "/api/proactive/pending-run",
+            headers: [APIClient.proactiveClientCapabilitiesHeader: APIClient.proactiveReflectionCapability])
+        let res: ProactivePendingRunResponse = try await doRequest(req)
         return res.run
+    }
+
+    /// 主动发现设置与阈值（GET /api/proactive/reflection）。
+    func proactiveGetReflection() async throws -> ProactiveReflectionConfig {
+        try await get("/api/proactive/reflection")
+    }
+
+    /// 主动发现开关（PUT /api/proactive/reflection）。
+    func proactiveSetReflection(enabled: Bool) async throws -> ProactiveReflectionConfig {
+        let req = try APIRequest.makeRequest(
+            baseURL: baseURL, token: token, path: "/api/proactive/reflection", method: "PUT",
+            body: try JSONSerialization.data(withJSONObject: ["enabled": enabled]),
+            headers: ["Content-Type": "application/json"])
+        return try await doRequest(req)
+    }
+
+    /// 上报本地连续活跃达到阈值（POST /api/proactive/reflection/eligible，body 空对象）。
+    func proactiveReflectionEligible() async throws -> ProactiveReflectionEligibleResponse {
+        let req = try APIRequest.makeRequest(
+            baseURL: baseURL, token: token, path: "/api/proactive/reflection/eligible", method: "POST",
+            body: Data("{}".utf8), headers: ["Content-Type": "application/json"])
+        return try await doRequest(req)
     }
 
     /// 打开投递（懒创建会话；幂等，同一批返回同一 conversation_id）。

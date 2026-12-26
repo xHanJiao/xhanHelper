@@ -60,7 +60,7 @@ func (t *TaskTool) Description() string {
 拆分范式（多来源/多实体调研默认拆，不要一个 worker 从头包办）：
 1. 列清单：先派 task 列项目/来源清单（产出项目名、链接、id、关键标识）；
 2. 分批细查：每个 task 只查 3–5 项或一个子问题，可并行，产出数字与来源；
-3. 汇总/写文档或 HTML：新开 task，known_context 只带前两步的 id / URL / 关键数字，不贴原文。
+3. 汇总：新开 task 归纳前两步的结论供主循环回复用户（写文档/生成 HTML 仅当用户明确要求时才做），known_context 只带前两步的 id / URL / 关键数字，不贴原文。
 
 角色与工具组（role 与 tools 互斥，只能选其一）：
 - 角色：传 role（系统提示「可用子代理角色」里的 name）；角色 worker 不下发 expose_tools。

@@ -80,12 +80,13 @@ const workerOutputContract = `最终输出必须严格使用以下 XML（不要�
 
 const contentPlaybook = `## content
 可用：document / html / web / image（找图）。
+- 纯联网/检索调研只读：只在最终结果里返回结论，不要把查到的内容写成文档或 HTML/灵阅页；只有 brief 明确要求创建或修改文档/页面时才调用 document.create_document / html.create。
 - 改文档先看 outline 或窗口（char_offset/char_limit，大文档别整篇读）；修改用局部替换，不要整篇重写。
 - 改 HTML 页面按改动大小选 patch：文字/图片用 text/image，整行/整块用 html/inner/outer，插入/删除用 insert/remove；不要为改一句读回整页再整页重传。
 - 联网先用 web.search，再 web.fetch；JS 渲染页或需要点击交互时，如果本组没有 browser，enable browser 组。
 - 配图先用 image.list_images / search_images 拿 image id。
 - 展示已有文档/灵阅页面卡片用 document.push_card / html.push_card，不要为了出卡去修改内容或新建页面。
-- 返回 doc_id / artifact_id + changes；不要抄大段正文。`
+- 建/改了文档或页面才返回 doc_id / artifact_id + changes；调研返回 key_facts，不要抄大段正文。`
 
 const retrievalPlaybook = `## retrieval
 可用：profile / unified_search / message_search / get_summary / event。

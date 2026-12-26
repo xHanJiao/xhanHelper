@@ -118,14 +118,14 @@ def _wait_layout_stable(bridge, keys, timeout=10, interval=0.2, samples=3):
 
 
 def _handle_screen_x(native):
-    """AX 手柄中心的屏幕 x；读不到返回 None。只用于落空时的诊断（094）。"""
+    """AX 手柄中心的屏幕 x；读不到返回 None。用于拖拽落空诊断（094）与错位断言（103）。"""
     try:
         elements = (native.peek_see_app().get("data") or {}).get("ui_elements") or []
     except Exception as exc:  # 诊断路径：读不到不影响拖拽本身
         print(f"warning: 读 AX 手柄失败：{exc}")
         return None
     for element in elements:
-        if element.get("label") != "调整右侧栏宽度":
+        if element.get("identifier") != "layout.seam.right" and element.get("label") != "调整右侧栏宽度":
             continue
         bounds = element.get("bounds") or {}
         try:
@@ -133,6 +133,17 @@ def _handle_screen_x(native):
         except (KeyError, TypeError, ValueError):
             return None
     return None
+
+
+def _assert_right_handle_on_seam(native, bridge, context):
+    """右栏手柄中心必须贴在视觉缝上（±8pt）；停错位时中缝看似消失且拖不动（docs/bugs/103）。"""
+    st = _wait_layout_stable(bridge, ["right_seam", "middle_card", "right_sidebar"])
+    seam_x, _ = _screen_point(st, _layout(st, "right_seam"))
+    handle_x = _handle_screen_x(native)
+    assert handle_x is not None, f"{context}：读不到右栏分隔线 AX 手柄"
+    assert abs(handle_x - seam_x) <= 8, (
+        f"{context}：手柄中心屏幕 x={handle_x:.1f} 偏离视觉缝 x={seam_x:.1f}"
+    )
 
 
 def _drag_seam(bridge, native, delta):
@@ -577,39 +588,46 @@ def test_bug_resize_seam_drag_limits(native, bridge):
     assert _layout(st, "middle_card")["width"] >= 300, "上限时中栏塌了"
 
 
-def test_layout_pip_roundtrip(bridge):
-    """PiP 进出：进 PiP 右栏占满、中栏让位；退出后宽度恢复且中栏回来。"""
+def test_layout_pip_roundtrip(native, bridge):
+    """PiP 进出：进 PiP 右栏占满、中栏让位；退出后宽度/中栏/拖拽手柄都回来。"""
     _ensure_sidebar_open(bridge)
     bridge.resize_window(1379, 870)
     bridge.set_sidebar_width(500)
     wait_for(lambda: abs(float(_sidebar(bridge).get("width") or 0) - 500) <= EPS,
              timeout=10, message="右栏宽度没设到 500")
 
-    bridge.set_pip(True)
-    st = wait_for(
-        lambda: (_state(bridge)
-                 if _sidebar(bridge).get("pip") and (_state(bridge).get("layout") or {}).get("right_sidebar")
-                 else None),
-        timeout=10,
-        message="进入 PiP / 右栏探针超时",
-    )
-    sidebar = _layout(st, "right_sidebar")
-    window = st["window"]
-    assert _max_x(sidebar) <= window["content_width"] + 2, "PiP 右栏出窗"
+    # 连开关多轮：覆盖「同宽恢复」与「PiP 期间改窗宽」——两种都会让退出时手柄重建/移动，
+    # 锁住 docs/bugs/103 的异步坐标竞态（手柄停在过渡位置）。
+    for width in (1379, 1379, 1000, 1379):
+        bridge.resize_window(width, 870)
+        _wait_layout_stable(bridge, ["middle_card", "right_sidebar"])
 
-    bridge.set_pip(False)
-    # 退出 PiP 的宽度恢复延后一拍（避免布局回调里同步改状态，docs/bugs/093），
-    # 所以等到宽度也回来再断言，不能拿探针出现当「恢复完成」。
-    st = wait_for(
-        lambda: (_state(bridge)
-                 if not _sidebar(bridge).get("pip")
-                 and all(key in (_state(bridge).get("layout") or {})
-                         for key in ("middle_card", "right_sidebar"))
-                 and abs(float(_state(bridge)["sidebar"].get("width") or 0) - 500) <= 2
-                 else None),
-        timeout=10,
-        message="退出 PiP 后中栏/右栏探针或右栏宽度没回来",
-    )
-    assert abs(float(st["sidebar"]["width"]) - 500) <= 2, "退出 PiP 后右栏宽度没有恢复"
-    card = _layout(st, "middle_card")
-    assert _max_x(card) <= _layout(st, "right_sidebar")["x"] + EPS, "退出 PiP 后中栏压到右栏"
+        bridge.set_pip(True)
+        st = wait_for(
+            lambda: (_state(bridge)
+                     if _sidebar(bridge).get("pip") and (_state(bridge).get("layout") or {}).get("right_sidebar")
+                     else None),
+            timeout=10,
+            message="进入 PiP / 右栏探针超时",
+        )
+        sidebar = _layout(st, "right_sidebar")
+        window = st["window"]
+        assert _max_x(sidebar) <= window["content_width"] + 2, "PiP 右栏出窗"
+
+        bridge.set_pip(False)
+        # 退出 PiP 的宽度恢复延后一拍（避免布局回调里同步改状态，docs/bugs/093），
+        # 所以等到宽度也回来再断言，不能拿探针出现当「恢复完成」。
+        st = wait_for(
+            lambda: (_state(bridge)
+                     if not _sidebar(bridge).get("pip")
+                     and all(key in (_state(bridge).get("layout") or {})
+                             for key in ("middle_card", "right_sidebar", "right_seam"))
+                     and abs(float(_state(bridge)["sidebar"].get("width") or 0) - 500) <= 2
+                     else None),
+            timeout=10,
+            message="退出 PiP 后中栏/右栏/中缝探针或右栏宽度没回来",
+        )
+        assert abs(float(st["sidebar"]["width"]) - 500) <= 2, "退出 PiP 后右栏宽度没有恢复"
+        card = _layout(st, "middle_card")
+        assert _max_x(card) <= _layout(st, "right_sidebar")["x"] + EPS, "退出 PiP 后中栏压到右栏"
+        _assert_right_handle_on_seam(native, bridge, f"窗口 {width} 退出 PiP 后")

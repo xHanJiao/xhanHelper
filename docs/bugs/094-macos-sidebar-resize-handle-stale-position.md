@@ -70,6 +70,10 @@
   其中 `test_bug_resize_seam_drag` 已包含「关/开右栏让 SeamMarker 重建、位置不变」的
   094 回归步骤。中途真实触发一次「用户操作 → 暂停 → 重跑」并通过。
 
+## 后续变更
+
+- 2026-12-26（`docs/bugs/103`）：`SeamMarker` 的异步写入改走 `ResizeGhostState.reportSeam` + `SeamReportGate`（最新上报才允许落地），修掉「最终坐标因与已发布旧值相等被跳过、先前排队的过渡坐标随后覆盖」的竞态；094 的 `onGeometryChange` + 延后写结论不变。
+
 ## 下一步
 
 - 完整门回归时确认两条拖拽仍在 `--deep` / `--regress` 首跑绿；

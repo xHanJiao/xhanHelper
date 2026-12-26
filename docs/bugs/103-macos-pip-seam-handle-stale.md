@@ -1,6 +1,6 @@
 # 103 切换 PiP 后中缝拖拽手柄偶现停在过渡位置
 
-- 状态：**定位中（待实现与验证）**
+- 状态：**已修**（2026-12-26）；待真机复验与 release `--regress` 跑 UI 用例
 - 发现：2026-12-26，macOS 客户端偶现（多次）
 - 关联：`docs/bugs/094-macos-sidebar-resize-handle-stale-position.md`（同一组件，094 修复引入的竞态）
 
@@ -30,8 +30,12 @@ DispatchQueue.main.async { ghost.seams[id] = new }
 
 ## 最终方案
 
-（待实现）`ResizeGhostState` 同步记录每个 id 的最新上报坐标（不发布），下一拍只落地仍是最新的值；`SeamMarker` 改走上报方法，过渡坐标不会再覆盖更新位置。
+- 新增纯逻辑 `SeamReportGate`（`Shared/Views/SeamReportGate.swift`）：`record(id:x:)` 只记最新上报，`shouldPublish(id:x:published:)` 在异步落地时复查「仍是最新」且「与已发布位置确有变化」。
+- `ResizeGhostState.reportSeam(id:x:)` 改走该闸门：`SeamMarker` 的 `onGeometryChange` 只调 `record`，`DispatchQueue.main.async` 落地前过 `shouldPublish`。被更新上报取代的过渡坐标必被丢弃，不可能反超最终坐标；也不再把已发布的旧值当派发前去重基线。
+- `ResizableDivider` 读取的 `ghost.seams` 与 `ContentView` 布局均不变，不触碰 093 的约束更新纪律。
+- SwiftPM 单测 `Tests/SeamReportGateTests` 钉住三条：过渡坐标 400 后到最终坐标 867 → 400 不得落地；顺序上报只落最新；亚像素抖动不重复发布、不同 id 隔离。
 
 ## 回归
 
-- 扩展 `client/xHelper/scripts/uitest/tests/xhan_helper/test_layout.py::test_layout_pip_roundtrip`：多轮开关 PiP（含同宽恢复与改窗宽），退出后校验 AX 手柄中心与 `right_seam` 探针的屏幕 x 偏差。
+- 扩展 `client/xHelper/scripts/uitest/tests/xhan_helper/test_layout.py::test_layout_pip_roundtrip`：连续 4 轮开关 PiP（含同宽恢复、PiP 期间改窗宽到 1000 再回 1379），退出后校验 AX 手柄中心（`layout.seam.right`）与 `right_seam` 探针的屏幕 x 偏差 ≤ 8pt。
+- 验证口径：本地 `swift test --filter SeamReportGateTests` 通过；UI 用例按约定留到 release `--regress` 集中跑，本 worktree 只做 collect 自检。

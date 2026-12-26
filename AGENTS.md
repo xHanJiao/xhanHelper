@@ -29,6 +29,7 @@ xhanHelper/
 │       ├── config/      # YAML 加载 + APP_ENV 覆盖合并 + ${VAR} 展开 + 校验
 │       ├── model/       # GORM 结构体 + 常量（只放结构体，不写 DB 操作）
 │       ├── service/     # DB Repo 层（每个模型一个 *_repo.go）
+│       ├── proactive/   # 主动任务调度纯逻辑（cron/occurrence 时间计算）
 │       ├── controller/  # Gin handler + 路由（router.go 为主，另有 admin_extra/cost/llm_io/subagent 分组注册器）
 │       ├── middleware/   # Bearer + HttpOnly Cookie 认证 + 请求日志
 │       ├── logging/     # zap 默认 logger（L()/S()/Init，LOG_LEVEL）+ GORM logger 适配 + logtest 捕获助手
@@ -99,7 +100,14 @@ POST /api/chat
 - **会话压缩 compaction**：`ConversationCompaction`（`conversation_compactions`，只存成功行，原 messages 不删不改）。每轮结束按 `compaction.threshold_tokens`（默认 150000）后台自动压缩，尾段保留 `keep_tokens`（默认 15000），摘要输出上限 `max_output_tokens`（默认 32000）；自动失败写入 per-conv 10 分钟冷却（手动/overflow 不受限）。自动/手动/overflow 的 `prev` 取最近 5 条内最新 `through_msg_id` 物理存在的合法行；首次压缩 `resource_extra` 从会话起点扫描；高 `TokensAfter` 时按 `(prev.through, through]` 新增可渲染消息估算 tokens，达到 `max(keep_tokens, autoThreshold/4)` 才继续自动压缩。主请求遇上下文超限时同步压缩当前轮之前的历史并重试一次（已加载 checkpoint 时 `SkipHistory` 路径也允许恢复）；`POST /api/conversations/:id/compact` 手动同步压缩。历史由共享 `history_loader` 加载：会话级存在最新合法 compaction（`through_msg_id` 物理存在，最近 5 条内跳过损坏行）→ `<conversation-checkpoint>`（摘要 + 尾段保留消息）+ through 之后新消息，不受 `session_start_msg_id` / `SkipHistory` / 30 分钟断档约束；否则完整回落旧窗口逻辑（`computeWindowSize` + `window_size` 扩张 + `SkipHistory`，worker 全量正常消息）。摘要输入只总结实际对话（当前 user 归一化 `[时间] 原文`，不抄注入资料），自动/手动/overflow 口径一致。
 - **存量摘要兜底 / 资源区**：`ConversationSummary` 已停写（`SummaryWorker` 不注册），只在无 compaction 断档新 session 首条消息的当前 user 顶层 XML 注入存量最新 1 条 active `<summaries>`（不限时间、只读，有 checkpoint 或连续会话不查询不注入；空白跳过、查询失败日志降级）；同场景注入 `<recent>`（最近 3 轮原文，单条默认 2000 字截断，`chat.recent_max_chars` 可配、`<0` 不裁剪）。两者随 `envelope_v=1` 冻结重放，不写 `resource_inject`，不按 `resource_zone.enabled` 门控。profile/events 资源快照由 PromptBuilder 资源前缀注入；`budget_profile` / `budget_summary` / `quota_summary` 已删除。
 - **plan/work 缓存一致**：plan 与 work 共用同一份 system prompt 与请求体 `tools` 定义字节，模式提示由 `ModeNotice` 注入当前 user 消息；plan 只读限制全部收在执行层（执行级白名单 + Registry 只读校验 + 客户端 `planAllowsClientTool`），plan 不可直连重内容工具（只在 worker 中）。
-- **worker 成本控制**：`subagent.explore_max_iterations=20` / `explore_timeout_seconds=600`（硬上限 `max_iterations_limit=40` / `timeout_seconds_limit=1800`；`task.run` 可选 `max_iterations`/`timeout_seconds` 覆盖，优先级 task 显式 > 角色默认 > 全局默认，超限报错）/ `compaction_threshold_tokens=50000`（仅 worker 带 `task_id` 续跑前同步压缩阈值）/ `reasoning_effort=low`（`none|low|high|max`，`none` 关闭思考；通用 worker 请求带映射后的 `thinking`/`reasoning_effort`，角色 worker 用角色配置、空则 low 且不继承全局；主循环不读取该配置、保持不传）；worker 完成后不再自动压缩，仅续跑前同步压缩（`maybeCompactWorkerResumeHistory`）；续跑等锁 + 同步压缩计入 worker 总预算，同步压缩与后台自动压缩抢锁后复查失败冷却。`task` 描述要求多来源调研拆小 task，`task_id` 仅同一交付物续改 / 上次超时未完成时复用；续跑沿用子会话预算快照（不能在续跑时改预算）。
+- **worker 成本控制**：`subagent.explore_max_iterations=20` / `explore_timeout_seconds=600`（硬上限 `max_iterations_limit=40` / `timeout_seconds_limit=1800`；`task.run` 可选 `max_iterations`/`timeout_seconds` 覆盖，优先级 task 显式 > 角色默认 > 全局默认，超限报错）/ `compaction_threshold_tokens=50000`（仅 worker 带 `task_id` 续跑前同步压缩阈值）/ `reasoning_effort=low`（`none|low|high|max`，`none` 关闭思考；通用 worker 请求带映射后的 `thinking`/`reasoning_effort`，角色 worker 用角色配置、空则 low 且不继承全局；主循环不读取该配置、保持不传）；worker 完成后不再自动压缩，仅续跑前同步压缩（`maybeCompactWorkerResumeHistory`）；续跑等锁 + 同步压缩计入 worker 总预算，同步压缩与后台自动压缩抢锁后复查失败冷却。`task` 描述要求多来源调研拆小 task，`task_id` 仅同一交付物续改 / 上次超时未完成时复用；续跑沿用子会话预算快照（不能在续跑时改预算）。worker `content` 组纯联网/检索调研只读：不主动建文档/HTML/灵阅页，只有 brief 明确要求才创建（`docs/bugs/103-worker-research-auto-document.md`）；`task` 描述与静态提示词同口径。
+
+## 主动任务（proactive）与主动发现（reflection）
+
+- 主动任务（`docs/design/proactive/`）：主循环 `proactive` 工具管理任务（写操作走确认条；未声明 `supports_tool_confirm` 的客户端直接 denied）；隐藏 worker 按任务 grant 冻结工具面执行，投递落 `proactive_deliveries`，通知点击才懒创建会话；权限拒绝/重试/失败均有 run 记录，不静默。
+- 主动发现（`docs/design/proactive-reflection/`）：Mac 设置页 opt-in 开关（默认关，仅 macOS）；客户端 `ProactiveClientService` 统计连续活跃 ≥30 分钟（`ProactiveCore` 纯逻辑，锁屏/睡眠/idle 重置）→ `POST /api/proactive/reflection/eligible` → 服务端策略门（无并发、距上次 ≥4h、每日 ≤2 次评估/≤2 条投递）建隐藏 reflection run（`SystemKey=reflection:<userID>`、`trigger=reflection`）；固定只读工具面（base + web + unified_search + 隐藏 `proactive_history` + 浏览器只读 11 函数 + 隐藏 `research` + `proactive_finish` reflection 变体），无新增表。
+- 内容门槛：`proactive_finish(done)` 必须有非空 summary + ≥1 条 http/https 来源；`need_user(kind=info)` 必须带 `follow_up.event_id`（本人未删事件；活跃 ≤7 天普通可问，7–30 天需 `importance=high` + 非空 `importance_reason`，>30 天不问；同一事件仅一次 `RefKey=follow_up:<event_id>`，唯一索引冲突降级 silent）；无新增价值必须 silent（不投递不通知）。禁用时暂停隐藏任务、取消 pending run、dismiss 未打开 reflection 投递，运行中收尾转 silent。
+- 并发/兼容：锁序统一 task→run（Claim/Requeue/ScheduleRetry/Finalize/ExpireRuns）；旧客户端未带 `X-Client-Capabilities: reflection_v1` 看不到/不认领 reflection run，新客户端按 `hello.origin` 派生 owner 前缀并清理后台标签；`OpenDeliveries` 按 run 快照 origin 判 reflection 标题；不升 `APIVersion`。
 
 ## 数据模型（`server/internal/model/`，按域分组）
 
@@ -108,6 +116,7 @@ POST /api/chat
 - 内容：`Bill`、`Note`（写路径已退役）、`Document`、`DocumentAnnotation` + `DocumentAnnotationReply`、`ImageRef`（图片被作品引用，免 TTL）、`Reminder`、`Agent`
 - 用户层：`UserMemory`、`UserProfile`、`UserProfileFact`、`ProfileRewriteState`、`UserPrompt`、`ImageAsset`、`WorkerRole`（`worker_roles` 表，按用户隔离；新用户事务/启动 seed 内置 `researcher` / `ledger_keeper` / `doc_builder` / `bookkeeping_review`；LLM 通过 `worker_role` 工具维护）
 - 事件：`Event`（event-threads）
+- 主动任务：`ProactiveTask`（`Origin`/`TriggerKind`/`SystemKey`；隐藏 reflection 任务 `origin=reflection` / `trigger_kind=client_active`）、`ProactiveRun`（状态含 `silent`，`trigger=reflection`）、`ProactiveDelivery`（`RefKey` nullable + `(user_id, ref_key)` 唯一索引、`(user_id, created_at)` 索引）
 - 向量：`Embedding`、`EmbeddingChunk`、`ConceptEmbedding`
 - 基建：`SearchUsage`、`LlmCostDetail`、`LlmModelPrice`、`LLMCallIO`、`DelayedTask`、`RawContent`（`raw_contents` 工具结果完整原文快照，含 untrusted / 泛型 ref / 软删）
 
@@ -144,7 +153,7 @@ type Tool interface {
 所有注册工具（含 hidden）必须实现 `CatalogProvider`（工具短描述 + 高频函数 + `Groups` 声明 worker 工具组归属）；worker 组 server 成员由 registry 自动推导（组元数据 `workerGroupMeta` 持有 Label/RequiresClient/ClientWhitelist/ClientTools/ServerFuncWhitelist，不再维护第二份 `serverTools` 表）；组级 `ServerFuncWhitelist` 为 fail-closed 白名单（`bookkeeping` 组只放 7 个只读函数，写账单仅主循环）。
 `Registry` 在启动时强制校验：`ValidateNativeFC`（函数名禁 `__`）、`ValidateReadOnlyFuncs`（声明必须与 `Functions()` 一致）、`ValidateCatalog`（实现 CatalogProvider）与组/Groups 校验，统一走 `ValidateAll`（`InitTools` 末尾与 `InitAgents` 注册完晚注册的 `task` 后、启动后台 goroutine 前各调一次）——违规直接 panic。
 
-**主循环固定工具集 + worker 工具组**：主循环请求体只下发固定小工具集（`task`、`datetime`/`calculator`、`bookkeeping`、`reminder`、`record_memory`、`plan`、`image_gen`、`agent`、`worker_role`、`raw_content`，加上客户端 `fs` 只读三函数、`shell.run`、`browser.list_tabs`）；plan/work 共用同一份定义字节（plan 只读限制在执行层）。重上下文工具收进 `task` 的 6 个工具组（content / retrieval / files / browser / bookkeeping（只读）/ mcp（Mac 客户端 MCP 元工具）；旧会话持久化的 `logs` 组会被过滤），通用 worker 运行中用组级 `expose_tools` 按需启用，已启用组持久化在 `ConversationExtra.WorkerTools`（同一 `task_id` 只增不减）；角色 worker 工具面/白名单由角色快照固定、不下发 `expose_tools`。主循环 system prompt 的能力目录由 registry 生成（组 + 工具名 + `ShortDesc`，组内 client 先于 server、按字典序，`web` 跨组去重），工具能力变更只改工具自己的 `Catalog()`，不在 prompt/task 描述里维护第二份清单。主循环执行层还有白名单，拒绝 document/html/web/检索/fs 写/browser 的越权调用。
+**主循环固定工具集 + worker 工具组**：主循环请求体只下发固定小工具集（`task`、`datetime`/`calculator`、`bookkeeping`、`reminder`、`record_memory`、`plan`、`image_gen`、`agent`、`proactive`、`worker_role`、`raw_content`，加上客户端 `fs` 只读三函数、`shell.run`、`browser.list_tabs`）；plan/work 共用同一份定义字节（plan 只读限制在执行层）。重上下文工具收进 `task` 的 6 个工具组（content / retrieval / files / browser / bookkeeping（只读）/ mcp（Mac 客户端 MCP 元工具）；旧会话持久化的 `logs` 组会被过滤），通用 worker 运行中用组级 `expose_tools` 按需启用，已启用组持久化在 `ConversationExtra.WorkerTools`（同一 `task_id` 只增不减）；角色 worker 工具面/白名单由角色快照固定、不下发 `expose_tools`。主循环 system prompt 的能力目录由 registry 生成（组 + 工具名 + `ShortDesc`，组内 client 先于 server、按字典序，`web` 跨组去重），工具能力变更只改工具自己的 `Catalog()`，不在 prompt/task 描述里维护第二份清单。主循环执行层还有白名单，拒绝 document/html/web/检索/fs 写/browser 的越权调用。
 
 | 工具 | 说明 |
 |------|------|
@@ -167,6 +176,10 @@ type Tool interface {
 | `raw_content` | 按 `raw_id` 分页读取 `raw_contents` 完整原文快照（`read`，默认 4000 / 上限 8000 字符）；主循环只读可用 + worker 基础工具 |
 | `web` | 联网：`search`（搜索网页，支持 site:/after:/lang: 等语法）+ `fetch`（抓取网页正文，Markdown）。worker content 组；`web_tools.enabled` 控制，每日额度 `web_tools.daily_limit`；正文/结果按 `max_content_chars`/`search_max_chars` 投影，超出存 `raw_contents` |
 | `profile` | 画像稳定层只读查询。**HideTool，仅 worker retrieval 组可见**（画像已每轮注入主循环） |
+| `proactive` | 主动任务管理（仅主循环）：`capabilities`/`list_tasks`/`get_task`/`create_task`/`update_task` + 删除/暂停/恢复/立即运行/运行历史；创建/修改/删除走调用前确认条（未声明确认能力直接拒绝）；隐藏 reflection 任务对管理工具/overview 不可见 |
+| `proactive_finish` | 主动 worker 收尾（内部，仅主动/reflection worker 注入）：`done`/`retry`/`need_user`/`failed`；reflection 变体含 `silent`/`title`/`sources`/`follow_up`（无 `retry`） |
+| `proactive_history` | 主动发现历史投递只读（**HideTool，仅 reflection 注入**）：`list_deliveries`/`get_delivery`，本人 30 天窗口分页 + state/keyword 过滤 |
+| `research` | 主动发现研究子任务（**HideTool，仅 reflection 顶层注入**）：`run` 单层只读研究子 agent（纯服务端 web/unified_search + 基础工具，最多 2 次/run，不能递归/碰客户端/写） |
 
 ## 后台处理流水线
 
@@ -195,7 +208,7 @@ post_chat 记忆抽取已于 2026-12-05 删除；记忆只由主循环 inline `r
   - 判据：**路径里带 `-dev` 的才是 dev**。不确定时先 `sqlite3 -readonly <db> "SELECT count(*) FROM user_memories"` 只读确认，绝不写 prod。
 - 敏感变量：`LLM_API_KEY`、`EMBEDDING_API_KEY`、`IMAGE_GEN_API_KEY`、`XHAN_HELPER_DB_PASSWORD`、`ALLOWED_USER`、`XHAN_HELPER_ADMIN`、`DOUBAO_VOICE_API_KEY`、`LLM_BG_API_KEY`、`XHAN_LOCAL_TOKEN`。本地放 `server/.env`（已 gitignore，`make dev` 会加载）；`LOG_LEVEL`（`debug|info|warn|error`，默认 `info`，非敏感）控制服务端日志级别，非法值启动失败
 - Mac 客户端 MCP：本机配置/缓存位于 `~/Library/Application Support/<ToolsDataRoot>/mcp/`（`servers.json` 0600、目录 0700、含用户 env 明文；不进日志）；本地备份归档跳过数据根下 `mcp/`，恢复时保留当前 `mcp/`。MCP 子进程只继承最小宿主环境白名单 + 用户显式 env；登出/401/App 退出调 `MCPManager.shared.shutdown()` 停全部进程（SIGTERM→SIGKILL 进程组/后代）。
-- 顶层 key：`server`（端口/注册开关/后台任务总开关/admin_users/本地单用户 `local_*`）、`db`、`llm`（含 `verification`/`debug_json`）、`llm_bg`、`embedding`、`image_gen`（生图开关/额度）、`snowflake`、`chat`（窗口/摘要/tool_excludes/image_replay）、`archive`、`tool_projection`（工具结果投影阈值）、`raw_contents`（原文快照清理）、`compaction`（会话压缩阈值/保留尾段/输出上限）、`vector`、`storage`、`backup`、`web_tools`、`subagent`（含 worker 轮次/超时/上限/压缩阈值/思考档位）、`retrieval`（含 `resource_zone` 预算与配额）、`event_assembly`、`voice`、`artifact`（灵阅 Profile v1 内联 JS 全局开关 `allow_scripts`）、`global_default_role`
+- 顶层 key：`server`（端口/注册开关/后台任务总开关/admin_users/本地单用户 `local_*`）、`db`、`llm`（含 `verification`/`debug_json`）、`llm_bg`、`embedding`、`image_gen`（生图开关/额度）、`snowflake`、`chat`（窗口/摘要/tool_excludes/image_replay）、`archive`、`tool_projection`（工具结果投影阈值）、`raw_contents`（原文快照清理）、`compaction`（会话压缩阈值/保留尾段/输出上限）、`vector`、`storage`、`backup`、`web_tools`、`subagent`（含 worker 轮次/超时/上限/压缩阈值/思考档位）、`retrieval`（含 `resource_zone` 预算与配额）、`event_assembly`、`voice`、`artifact`（灵阅 Profile v1 内联 JS 全局开关 `allow_scripts`）、`global_default_role`、`proactive`（含 `reflection` 主动发现阈值/限额/研究子 agent；`min_interval_minutes=0` 与 `max_research_subagents=0` 可显式关闭）
 - 后台任务总开关 `server.disable_background_tasks`，关闭后不启 `CronRunner`、不跑 profile 迁移、`onChatEnd` 短路
 
 ## 常用命令
@@ -239,6 +252,7 @@ python3 scripts/dev-stats.py --selftest                      # 解析器自检
 | 文档 / 批注 / 图片 / 提醒 | `document.go` `annotation.go` `image.go` `reminders.go` | 文档 CRUD/tags/trash/share；划线批注/回复/重定位；图片上传/读取；提醒 ack/cancel |
 | 产物 / 语音 / 本地备份 | `artifact.go` `voice.go` `local_backup.go` | HTML 产物（灵阅）列表/读取/分享；语音 config/asr/tts；`/api/local/backup`（仅 local） |
 | 小贴士 | `router.go`（`internal/tips/`） | `GET /api/tips`：客户端小贴士目录（内嵌 `tips.json`，客户端缓存 + 内置兜底） |
+| 主动任务 / 主动发现 | `proactive.go` | `GET /api/proactive/overview`（仅用户任务；reflection 隐藏）、`GET/PUT /api/proactive/reflection`（opt-in 开关，默认关）、`POST /api/proactive/reflection/eligible`（策略门）、`GET /api/proactive/pending-run`（按 `X-Client-Capabilities` 过滤）、`GET /api/proactive/pending-deliveries`、`POST /api/proactive/runs/:id/execute`（SSE：`hello`/`client_tool_call`/`done`；reflection 超时 600s）、`POST /api/proactive/deliveries/open` |
 | 公开（无认证） | `router.go` | `/api/share/:token`、`/api/share/messages/:token`、`/api/share/artifacts/:token`、`/images/:file`（仅 public） |
 | Admin | `admin_extra_routes.go` `cost.go` `llm_io_admin.go` `subagent_admin.go` `compact.go` | health、users、message debug、resource-lookup、`cost/*`、`llm-io`、`subagents`、`/api/admin/conversations/:id/compactions`（compaction 只读分页） |
 
@@ -392,6 +406,7 @@ python3 scripts/dev-stats.py --selftest                      # 解析器自检
 - **声明 `ObservableObject` / `@Published` 的文件必须显式 `import Combine`**（只 `import SwiftUI` 在 Xcode 里不够，且会让引用它的其它文件连带报 `Cannot find 'X' in scope`，极易误判成 target 成员问题）。`swiftc -typecheck` **复现不了这条**，必须真机重编才算验过
 - `Message` / `Conversation` 等模型：可变字段用 `var`（`let` 带默认值不会被合成的 `Codable` 解码）；**不要用 memberwise init 重建已有消息**（静默丢新字段）
 - **macOS 设置页子页面风格统一**：卡片分组用 `SettingsCard` + `KeycapView`（`client/xHelper/xHelperMac/SettingsStyle.swift`），规范见 `docs/design/mac-apps/settings-sheet-style.md`
+- macOS 中缝拖拽手柄坐标上报走 `SeamReportGate`（每个 id 仅最新上报落地），PiP 切换后不会停在过渡位置（`docs/bugs/104-macos-pip-seam-handle-stale.md`）
 - 纯逻辑文件在 `client/xHelper/Package.swift` 里镜像成 SwiftPM target，可用 `swift test` 跑（不碰 Xcode）
 - **阅读器（文档正文 WKWebView）有两个自查脚本**，模板都从 Swift 源码现抠（`client/xHelper/scripts/reader-template.py`，不会漂移），改了模板必须两个都跑：
   - `client/xHelper/scripts/check-reader-html.sh` —— headless Chrome 里跑模板/JS（渲染、查找、目录跳转、`::selection` 规则），快。**测不了选区的绘制**：Blink 与 WebKit 差别很大（WebKit 会把跨段整块选中画成横跨视图的大矩形，Chrome 不画），拿它判选区长短会得出错误结论。

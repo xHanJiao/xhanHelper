@@ -21,7 +21,7 @@ compaction 修复后，「worker 完成后的自动压缩」已生效，但仍�
 - `server/internal/tool/task.go` 工具描述补「多来源/多实体调研默认拆」范式：
   1. 列清单（项目/来源名、链接、id、关键标识）；
   2. 分批细查（每 task 3–5 项或一个子问题，可并行，产出数字+来源）；
-  3. 汇总/写文档或 HTML 新开 task，`known_context` 只带前两步的 id/URL/关键数字。
+  3. 汇总新开 task，`known_context` 只带前两步的 id/URL/关键数字；写文档/HTML 仅当用户明确要求时才做（2026-12-26 修正，见 `docs/bugs/103-worker-research-auto-document.md`）。
 - `task_id` schema 与描述收紧：**只有同一交付物（文档/HTML/文件）续改，或上次超时/未完成续跑才传**；新阶段、新主题、新交付物一律不传（新建 task）。
 - `server/internal/agent/promptbuilder/static.go` 的 `subagentPriorityRule` 同步以上规则。
 

@@ -66,7 +66,7 @@ worker 的中间过程（网页原文、文档全文、工具参数）留在子�
 
 | 组 | 包含 | playbook 要点 |
 |---|---|---|
-| `content` | `document`、`html`、`web`、`image`（找图） | 先 outline/窗口，再局部改；返回 doc_id / artifact_id + changes |
+| `content` | `document`、`html`、`web`、`image`（找图） | 纯调研只读（不把结果写成文档/页面）；先 outline/窗口再局部改；建/改了才返回 doc_id / artifact_id + changes，调研返回 key_facts |
 | `retrieval` | `profile`、`unified_search`、`message_search`、`get_summary`、`event` | 先定域，多轮深挖；返回 key_facts + 来源 |
 | `files` | `fs` 全量、`shell` | 先 glob/grep 定位，再 read；写操作会弹客户端确认；返回路径 + changes |
 | `browser` | `browser`、`ui.ask_user`、`web`（search/fetch） | 默认只操作自己的 tab（ownerKind=mine）；用户明确要求/brief 指定 tabId 可用用户标签（读免费、首次写确认、不关闭）；先 web.search/fetch 再 browser.open；验证码/登录墙用 ask_user；返回 sources |
@@ -417,3 +417,9 @@ worker 协议影响 SSE `subagent` 事件与 task 卡片。用户在场 → 手�
 - `model.WorkerRoleGroupMCP` 末尾加入 `WorkerRoleGroupOrder`，`WorkerRoleGroupsMax` 4→...→6；`tool.WorkerGroupMetas[mcp]` 声明 `RequiresClient=true`、`ClientWhitelist={"mcp": nil}`、`ClientTools` 仅 4 个元工具（`list_tools/search_tools/describe_tool/call_tool`，`result_read_more` 为通用只读函数）；`task.tools` / 角色 `groups` 上限与 schema 文案更新为 **1–6**。
 - `agent.workerGroupSpecs[mcp]` 新增 `mcpPlaybook`；Worker 工具目录/执行层白名单对 `mcp` 按客户端组处理（主循环不直连、plan 拒绝、worker 首次调用走固定元工具）；主循环能力目录与 `inspect_tools` 同步出现 `mcp` 段。
 - 详见 `docs/design/mac-apps/client-mcp/design.md`。
+
+## 22. 后续变更（2026-12-26）：worker 纯调研不再顺手落文档
+
+- `content` 组 playbook 加「纯联网/检索调研只读」：不把查到的内容写成文档或 HTML/灵阅页，只有 brief 明确要求时才 create；返回契约改为「建/改了才返回 doc_id/artifact_id + changes，调研返回 key_facts」。
+- `task` 描述拆分范式第 3 步、`subagentPriorityRule` 同步改为「汇总（回复用户）」，写明写文档/生成 HTML 仅在用户明确要求时做。
+- 详见 `docs/bugs/103-worker-research-auto-document.md`。

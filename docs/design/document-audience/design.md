@@ -132,3 +132,7 @@ make backfill-audience-local APP_ENV=local CONFIRM_PROD=yes ARGS="--write"   # 2
 1. dev MySQL AutoMigrate 补列后旧行确为 `internal`（需真库跑一次确认）。
 2. 存量回标在 dev 库跑一遍，核对两张清单（internal 应只含底稿类；finished 即"要放开谁"），确认后连同 `--write` 与发布顺序走一遍。
 3. Swift 列表开关手感 + 「内部」标记观感（真机验收）。
+
+## 后续变更（2026-12-26）：不再主动建调研底稿
+
+上线后发现 worker 联网调研会顺手建 `internal` 底稿、甚至 `finished` 成品（见 `docs/bugs/103-worker-research-auto-document.md`）。`audience` 示例去掉「调研底稿」，并在 worker `content` playbook 与 `task` 描述明确「纯调研只读，不主动建文档/页面」。

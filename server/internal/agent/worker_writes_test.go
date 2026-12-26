@@ -438,6 +438,9 @@ func TestWorkerPushCardGuidanceAndToolSurface(t *testing.T) {
 		"document.push_card",
 		"html.push_card",
 		"不要为了出卡去修改内容或新建页面",
+		"纯联网/检索调研只读",
+		"不要把查到的内容写成文档或 HTML",
+		"建/改了文档或页面才返回 doc_id / artifact_id + changes",
 	} {
 		if !strings.Contains(contentPlaybook, sub) {
 			t.Errorf("contentPlaybook missing %q", sub)

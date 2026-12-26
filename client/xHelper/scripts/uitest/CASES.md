@@ -341,7 +341,7 @@
 | `test_bug_085_tray_cells` | 085：上传态角标不能把格子撑宽，角标必须落在缩略图里。 | — | — |
 | `test_bug_resize_seam_drag` | 右栏分隔线：拖 120pt，卡片宽反向变化 ≈120，且两张卡片不重叠。 | `intrusive`、`regress` | SwiftUI DragGesture 分隔线命中区 |
 | `test_bug_resize_seam_drag_limits` | 右栏分隔线拖到极限：右拖停在 424，左拖停在上限且继续拖不再增长。 | `intrusive`、`regress` | SwiftUI DragGesture 分隔线命中区 |
-| `test_layout_pip_roundtrip` | PiP 进出：进 PiP 右栏占满、中栏让位；退出后宽度恢复且中栏回来。 | — | — |
+| `test_layout_pip_roundtrip` | PiP 进出：进 PiP 右栏占满、中栏让位；退出后宽度/中栏/拖拽手柄都回来。 | — | — |
 
 ## 布局样例清单（`test_layout_manifest.py`）
 

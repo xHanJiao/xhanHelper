@@ -38,4 +38,4 @@ DispatchQueue.main.async { ghost.seams[id] = new }
 ## 回归
 
 - 扩展 `client/xHelper/scripts/uitest/tests/xhan_helper/test_layout.py::test_layout_pip_roundtrip`：连续 4 轮开关 PiP（含同宽恢复、PiP 期间改窗宽到 1000 再回 1379），退出后校验 AX 手柄中心（`layout.seam.right`）与 `right_seam` 探针的屏幕 x 偏差 ≤ 8pt。
-- 验证口径：本地 `swift test --filter SeamReportGateTests` 通过；UI 用例按约定留到 release `--regress` 集中跑，本 worktree 只做 collect 自检。
+- 验证口径：本地 `swift test --filter SeamReportGateTests` 通过；UI 用例未打 `regress`/`intrusive` 标记，会随 safe/fast/ship/regress 执行；本 worktree 只做 collect 自检，待用 `uitestd submit --worktree . --only tests/xhan_helper/test_layout.py::test_layout_pip_roundtrip` 真机补跑回填证据。

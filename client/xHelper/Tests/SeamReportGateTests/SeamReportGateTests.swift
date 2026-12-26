@@ -28,9 +28,13 @@ final class SeamReportGateTests: XCTestCase {
     func testNoRepublishForSubpixelJitterAndIsolatedIDs() {
         var gate = SeamReportGate()
         gate.record(id: "right", x: 867)
-        XCTAssertFalse(gate.shouldPublish(id: "right", x: 867.3, published: 867))
         gate.record(id: "split", x: 200)
-        XCTAssertFalse(gate.shouldPublish(id: "split", x: 867, published: 867))
+        // 不同 id 各自记录最新值：right 的 867 可发，split 的旧 867 被丢弃
+        XCTAssertTrue(gate.shouldPublish(id: "right", x: 867, published: nil))
+        XCTAssertFalse(gate.shouldPublish(id: "split", x: 867, published: nil))
+        // 亚像素抖动：最新值与已发布位置差 ≤0.5，不重复发布
+        gate.record(id: "right", x: 867.3)
+        XCTAssertFalse(gate.shouldPublish(id: "right", x: 867.3, published: 867))
         XCTAssertTrue(gate.shouldPublish(id: "split", x: 200, published: nil))
     }
 }

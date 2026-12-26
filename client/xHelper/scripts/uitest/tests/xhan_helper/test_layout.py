@@ -124,8 +124,17 @@ def _handle_screen_x(native):
     except Exception as exc:  # 诊断路径：读不到不影响拖拽本身
         print(f"warning: 读 AX 手柄失败：{exc}")
         return None
+    # 先按 identifier 精确匹配，找不到再按 label 兜底（分屏手柄共用同一 label）
     for element in elements:
-        if element.get("identifier") != "layout.seam.right" and element.get("label") != "调整右侧栏宽度":
+        if element.get("identifier") != "layout.seam.right":
+            continue
+        bounds = element.get("bounds") or {}
+        try:
+            return float(bounds["x"]) + float(bounds["width"]) / 2
+        except (KeyError, TypeError, ValueError):
+            return None
+    for element in elements:
+        if element.get("label") != "调整右侧栏宽度":
             continue
         bounds = element.get("bounds") or {}
         try:

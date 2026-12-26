@@ -134,7 +134,7 @@
 | ID | 内容 |
 |---|---|
 | SW-10 | Mac 目标 `xcrun swiftc -typecheck` 通过（含新 `ProactiveClientService` / `ClientToolExecutor` / 通知/确认分支） |
-| SW-11 | `UITESTD` 选例：确认条/通知/会话跳转如有 UI 测试面，按 diff 选 `--only` 或 `--fast`；不默认全量（已新增 `tests/xhan_helper/test_proactive.py::test_server_tool_confirm_bar_renders_and_rejects`，本轮只做 collect-only，未实跑） |
+| SW-11 | `UITESTD` 选例：确认条/通知/会话跳转如有 UI 测试面，按 diff 选 `--only` 或 `--fast`；不默认全量（已新增 `tests/xhan_helper/test_proactive.py::test_server_tool_confirm_bar_renders_and_rejects`，已通过 `uitestd --only` 实跑：用例先退出 PiP，确认条在聊天输入栏上方） |
 | SW-12 | 真机手测清单见 §4 与 §9 |
 
 ## 4. 真机 / 端到端手测清单（必须真人）

@@ -23,10 +23,12 @@ def _wait_gone(native, identifier: str, timeout: float = 10) -> None:
     raise AssertionError(f"确认条 {identifier} 点击后没有消失")
 
 
-def test_server_tool_confirm_bar_renders_and_rejects(native, bridge, open_home):
+def test_server_tool_confirm_bar_renders_and_rejects(native, bridge):
     """服务端 tool_confirm 确认条：展示标题与权限段，点拒绝后消失。"""
     native.resize(1379, 870)
-    open_home()
+    # 确认条在聊天输入栏上方：必须退出 PiP（否则右栏首页铺满窗口，聊天列不可见）
+    bridge.set_pip(False)
+    native.wait_native("chat.input", timeout=15)
     cid = f"uitest-confirm-{uuid.uuid4().hex}"
     bridge.call(
         "simulate_tool_confirm",
@@ -49,3 +51,7 @@ def test_server_tool_confirm_bar_renders_and_rejects(native, bridge, open_home):
                 native.click_button_retry("proactiveConfirm.reject")
             except Exception:
                 pass
+        try:
+            bridge.set_pip(False)
+        except Exception:
+            pass

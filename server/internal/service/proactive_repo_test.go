@@ -1171,7 +1171,7 @@ func TestProactiveDeliveries_ExpireListAndOverview(t *testing.T) {
 	// 过期：expires_at<=now 的 pending 才 expired；opened 不动；幂等
 	seedDelivery(t, repo, model.ProactiveDelivery{ID: "p-now", ExpiresAt: now})
 	seedDelivery(t, repo, model.ProactiveDelivery{ID: "p-past", ExpiresAt: now.Add(-time.Second)})
-	seedDelivery(t, repo, model.ProactiveDelivery{ID: "p-future", ExpiresAt: now.Add(time.Second)})
+	seedDelivery(t, repo, model.ProactiveDelivery{ID: "p-future", ExpiresAt: now.Add(time.Second), CreatedAt: now})
 	seedDelivery(t, repo, model.ProactiveDelivery{ID: "o-past", State: model.ProactiveDeliveryOpened, ExpiresAt: now.Add(-time.Hour)})
 	n, err := repo.ExpireDeliveries(ctx, now)
 	if err != nil || n != 2 {

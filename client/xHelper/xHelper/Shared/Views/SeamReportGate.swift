@@ -1,6 +1,6 @@
 import CoreGraphics
 
-/// 中缝坐标上报闸门：只允许每个 id 的最新上报落地（docs/bugs/103）。
+/// 中缝坐标上报闸门：只允许每个 id 的最新上报落地（docs/bugs/104）。
 /// SwiftUI 的 geometry 回调里不能同步发布（094），写入要延后一拍；
 /// 延后期间可能又来了新上报，落地时必须复查，否则过渡坐标会反超最终坐标。
 struct SeamReportGate {

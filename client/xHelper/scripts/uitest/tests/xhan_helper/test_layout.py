@@ -118,7 +118,7 @@ def _wait_layout_stable(bridge, keys, timeout=10, interval=0.2, samples=3):
 
 
 def _handle_screen_x(native):
-    """AX 手柄中心的屏幕 x；读不到返回 None。用于拖拽落空诊断（094）与错位断言（103）。"""
+    """AX 手柄中心的屏幕 x；读不到返回 None。用于拖拽落空诊断（094）与错位断言（104）。"""
     try:
         elements = (native.peek_see_app().get("data") or {}).get("ui_elements") or []
     except Exception as exc:  # 诊断路径：读不到不影响拖拽本身
@@ -145,7 +145,7 @@ def _handle_screen_x(native):
 
 
 def _assert_right_handle_on_seam(native, bridge, context):
-    """右栏手柄中心必须贴在视觉缝上（±8pt）；停错位时中缝看似消失且拖不动（docs/bugs/103）。"""
+    """右栏手柄中心必须贴在视觉缝上（±8pt）；停错位时中缝看似消失且拖不动（docs/bugs/104）。"""
     st = _wait_layout_stable(bridge, ["right_seam", "middle_card", "right_sidebar"])
     seam_x, _ = _screen_point(st, _layout(st, "right_seam"))
     handle_x = _handle_screen_x(native)
@@ -606,7 +606,7 @@ def test_layout_pip_roundtrip(native, bridge):
              timeout=10, message="右栏宽度没设到 500")
 
     # 连开关多轮：覆盖「同宽恢复」与「PiP 期间改窗宽」——两种都会让退出时手柄重建/移动，
-    # 锁住 docs/bugs/103 的异步坐标竞态（手柄停在过渡位置）。
+    # 锁住 docs/bugs/104 的异步坐标竞态（手柄停在过渡位置）。
     for width in (1379, 1379, 1000, 1379):
         bridge.resize_window(width, 870)
         _wait_layout_stable(bridge, ["middle_card", "right_sidebar"])

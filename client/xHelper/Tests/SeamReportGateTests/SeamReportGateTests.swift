@@ -1,7 +1,7 @@
 import XCTest
 @testable import SeamReportGate
 
-/// 中缝坐标上报：只有最新上报允许落地，先排队但已被新上报取代的过渡值必须丢弃（docs/bugs/103）。
+/// 中缝坐标上报：只有最新上报允许落地，先排队但已被新上报取代的过渡值必须丢弃（docs/bugs/104）。
 final class SeamReportGateTests: XCTestCase {
 
     /// PiP 退出竞态：过渡坐标 400 先排队，最终坐标 867 后到且与已发布旧值相同。

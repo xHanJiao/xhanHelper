@@ -72,7 +72,7 @@
 
 ## 后续变更
 
-- 2026-12-26（`docs/bugs/103`）：`SeamMarker` 的异步写入改走 `ResizeGhostState.reportSeam` + `SeamReportGate`（最新上报才允许落地），修掉「最终坐标因与已发布旧值相等被跳过、先前排队的过渡坐标随后覆盖」的竞态；094 的 `onGeometryChange` + 延后写结论不变。
+- 2026-12-26（`docs/bugs/104`）：`SeamMarker` 的异步写入改走 `ResizeGhostState.reportSeam` + `SeamReportGate`（最新上报才允许落地），修掉「最终坐标因与已发布旧值相等被跳过、先前排队的过渡坐标随后覆盖」的竞态；094 的 `onGeometryChange` + 延后写结论不变。
 
 ## 下一步
 

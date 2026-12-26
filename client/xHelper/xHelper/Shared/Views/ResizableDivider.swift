@@ -20,7 +20,7 @@ final class ResizeGhostState: ObservableObject {
 
     /// 记录一次中缝坐标上报，下一拍再发布。
     /// 不能拿已发布的 `seams` 做派发前去重：发布晚一拍，过渡布局的旧坐标可能已排队、
-    /// 把最终坐标的更新挡掉后又落地（docs/bugs/103）。
+    /// 把最终坐标的更新挡掉后又落地（docs/bugs/104）。
     func reportSeam(id: String, x: CGFloat) {
         seamGate.record(id: id, x: x)
         DispatchQueue.main.async { [weak self] in

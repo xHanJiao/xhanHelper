@@ -541,7 +541,7 @@ struct TopBarView: View {
     /// 中心槽：按 `plan.centerVisible` 每组只渲染前 k 个；`k == 0` 的组整组跳过
     /// （连它前后那根 Divider 一起跳过，否则会留一根孤立的线）。
     /// 有组"留了一部分"时，`⋯` 长在**最后一组**的末尾（`OverflowCapsuleGroup`），不再单开胶囊。
-    /// 多中心组今天不会同时出现（浏览器 7 键 / 文档详情 3 键互斥），空间按注册顺序先到先得。
+    /// 多中心组今天不会同时出现（浏览器 9 键（macOS）/ 文档详情 3 键互斥），空间按注册顺序先到先得。
     @ViewBuilder
     private func renderCenterSlot(plan: TopBarPlan, interactive: Bool) -> some View {
         // ViewBuilder 里不能裸写 `assert`（Void 表达式），用 `let _ =` 过一遍
@@ -693,7 +693,7 @@ struct TopBarView: View {
         if !interactive {
             // 探针副本：与 CapsuleButton/CapsuleRefreshButton 同尺寸（CapsuleIcon 26pt），
             // 但不挂 Button/快捷键/悬浮，避免重复注册快捷键与共享状态。
-            CapsuleIcon(systemName: button.icon(), showBackground: false)
+            CapsuleIcon(systemName: button.icon(), showBackground: false, isActive: button.isActive())
         } else if button.isRefresh {
             CapsuleRefreshButton(
                 disabled: !button.enabled(),
@@ -708,7 +708,8 @@ struct TopBarView: View {
                 systemName: button.icon(),
                 enabled: button.enabled(),
                 tooltip: button.help(),
-                identifier: "topbar.\(button.id)"
+                identifier: "topbar.\(button.id)",
+                isActive: button.isActive()
             ) {
                 button.action()
             }
@@ -744,11 +745,13 @@ private struct CapsuleIcon: View {
     let systemName: String
     let showBackground: Bool
     var identifier: String? = nil
+    /// 激活态（无痕按钮）：只换图标颜色，不加底
+    var isActive: Bool = false
 
     var body: some View {
         Image(systemName: systemName)
             .font(.system(size: 16, weight: .medium))
-            .foregroundColor(.primary.opacity(0.7))
+            .foregroundColor(isActive ? XHColor.appAccent : .primary.opacity(0.7))
             .frame(width: Layout.topBarIconSize, height: Layout.topBarIconSize)
             .modifier(CapsuleButtonBackground(show: showBackground))
             .accessibilityIdentifier(identifier ?? systemName)
@@ -777,12 +780,14 @@ private struct CapsuleButton: View {
     let enabled: Bool
     let tooltip: String
     let identifier: String
+    var isActive: Bool = false
     let action: () -> Void
     @State private var isHovered = false
 
     var body: some View {
         Button(action: action) {
-            CapsuleIcon(systemName: systemName, showBackground: isHovered && enabled, identifier: identifier)
+            CapsuleIcon(systemName: systemName, showBackground: isHovered && enabled,
+                        identifier: identifier, isActive: isActive)
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier(identifier)

@@ -63,7 +63,7 @@ def normalize(raw: dict) -> dict:
             "pip": bool(sidebar.get("pip")),
             "width": _num(sidebar.get("width")),
             "active_tab_id": _str(sidebar.get("active_tab_id")),
-            "tabs": _tab_map(sidebar.get("tabs"), ("kind", "engine", "agent")),
+            "tabs": _tab_map(sidebar.get("tabs"), ("kind", "engine", "agent", "incognito")),
             "split": {
                 "ids": sorted(_str(x) for x in split.get("ids") or []),
                 "left_active": _str(split.get("left_active")),
@@ -96,7 +96,7 @@ def normalize(raw: dict) -> dict:
             "active_tab_id": _str(browser.get("active_tab_id")),
             "default_engine": _str(raw.get("default_engine")),
             "tabs": _tab_map(
-                browser.get("tabs"), ("engine", "agent", "owner", "url", "title", "loading")
+                browser.get("tabs"), ("engine", "agent", "owner", "url", "title", "loading", "incognito")
             ),
         },
         "appearance": _str(raw.get("appearance")),

@@ -55,6 +55,7 @@ TARGET_DIR = Path(__file__).resolve().parent
 QUEUE_HELPER_SOURCE = TARGET_DIR / "uitestd_helper.swift"
 CEF_FULLSCREEN_SCRIPT = TARGET_DIR / "cef_fullscreen.cjs"
 CEF_START_PAGE_SCRIPT = TARGET_DIR / "cef_start_page.cjs"
+CEF_INCOGNITO_SCRIPT = TARGET_DIR / "cef_incognito.cjs"
 STATE_POLICY_PATH = TARGET_DIR / "state_policy.json"
 
 

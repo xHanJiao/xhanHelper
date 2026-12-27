@@ -123,7 +123,11 @@ struct RightSidebarView: View {
     @ViewBuilder
     private func faviconView(_ tab: RightSidebarTab) -> some View {
         #if os(macOS)
-        if let host = tab.host, let img = faviconStore.image(forHost: host) {
+        if tab.isIncognito {
+            Image(systemName: "eyeglasses")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(XHColor.appAccent)
+        } else if let host = tab.host, let img = faviconStore.image(forHost: host) {
             Image(nsImage: img)
                 .resizable()
                 .interpolation(.medium)
@@ -202,7 +206,11 @@ struct RightSidebarView: View {
 
             if side == .right {
                 Button {
-                    BrowserToolProvider.shared.openBlankTab(intoRight: true)
+                    // 右窗格 + 跟随该窗格激活 tab 的无痕态（不是左侧 activeTab）
+                    let rightActive = manager.rightDisplayTabId.flatMap { manager.tab(id: $0) }
+                    BrowserToolProvider.shared.openBlankTab(
+                        intoRight: true,
+                        incognito: rightActive?.isIncognito ?? BrowserToolProvider.shared.preferredNewTabIncognito)
                 } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 11, weight: .semibold))
@@ -213,6 +221,7 @@ struct RightSidebarView: View {
                 .buttonStyle(.plain)
                 .foregroundColor(.secondary)
                 .help("右窗格新标签页")
+                .accessibilityIdentifier("browser.split.addRight")
             }
 
             ScrollView(.horizontal, showsIndicators: false) {
@@ -248,12 +257,14 @@ struct RightSidebarView: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .frame(maxWidth: 120)
+                .accessibilityIdentifier("browser.split.tab.\(tab.id)")
             Button { BrowserToolProvider.shared.closeTab(tab.id) } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 8, weight: .bold))
             }
             .buttonStyle(.plain)
             .help("关闭")
+            .accessibilityIdentifier("browser.split.close.\(tab.id)")
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)

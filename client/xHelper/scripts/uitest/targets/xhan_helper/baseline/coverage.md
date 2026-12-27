@@ -7,6 +7,7 @@
 |---|---|---|
 | 浏览器机制 / 引擎 / tab / 焦点 | `test_browser_bridge.py`（8）、`test_native_ui.py`（7，含 3 条 regress：文件面板 + 2 条全屏） | 桥协议/状态字段/logs/拒绝/401/clear_data、HTML+PDF open_file、CEF/WK、tab 全关/后台关闭/切换、溢出菜单+确认框、文件面板、全屏进/退、发送历史召回、红/黄/绿窗控（关窗/最小化/原生全屏后 Dock 唤回） |
 | 浏览器真实界面 | `test_browser_surfaces.py`（4，1 条 intrusive） | 无 tab 起始页标题 + ≥4 快捷站；访问过的 host 出现在起始页、点 tile 发起到该 host 的导航（两者同条）；地址栏输历史 host 出现建议、↓ 选中 + Enter 打开历史 URL（真实键盘）；星标收藏 → 收藏栏与收藏夹面板行出现、面板删除后行与 store 都消失；历史面板清空 → 空态且 store 为空 + 下载面板空态/记录行 |
+| 浏览器无痕模式 | `test_browser_incognito.py`（8，3 条 intrusive：清数据确认框 / tab 右键菜单） | 顶栏无痕按钮建无痕 tab（地址栏眼镜、说明页文案、面板 tab 隐藏）、`+`/收藏面板继承无痕且关完归普通；普通/无痕 cookie+localStorage 双向隔离、多张无痕共享、清数据只清无痕、关完最后一个重开即清；无痕不写历史/不进恢复栈；agent 看不见/读不了/切不了/关不了/不能借用无痕下载，agent close 不清无痕；用户退出浏览器/分屏右窗格 `+` 会话收尾；CEF 探针（`cef-regression.sh`）覆盖 window.open 继承与 `cookiesForURLString` |
 | 窗口 chrome / 全局快捷键 | `test_window_chrome.py`（1，`--regress` + `intrusive`） | ⌘⇧B 开合右栏往返 + ⌘W 关当前 tab（同条）；双击标题栏缩放未自动化（`hiddenTitleBar` 下 topbar 覆盖标题区，2026-12-10 实测不触发系统缩放） |
 | 浏览器历史 / 帮助与引导 | `test_deep_probe.py`（2） | 桥/CDP 点链接导航（`browser_tool` + `select_tab`）→ 顶栏后退/前进/刷新（sessionStorage 计数证明重载，safe）、帮助四区（含小贴士卡静态/居中/Esc 关闭、模拟启动互斥与目录条目耗尽）与重看引导；卡片几何不压输入栏 |
 | 主窗 AX / 桥字段契约 | `test_ui_contracts.py::test_ax_inventory`（桥状态字段并入 `test_browser_bridge.py::test_01`） | `targets/xhan_helper/baseline/ax.json` 里的 identifier（含 chat.mode/chat.fullscreen）一个都不少、无 engineSwitch；桥状态基线字段 `panels/chat.draft_text/plan/sidebar.split` 齐全（需 App，留 UI 分片） |

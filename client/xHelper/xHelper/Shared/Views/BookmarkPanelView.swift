@@ -242,6 +242,10 @@ struct BookmarkPanelView: View {
                     .foregroundColor(.secondary)
                     .lineLimit(1)
             }
+            // 挂在内层 VStack：挂到含删除按钮的外层 HStack 会盖掉子按钮的 identifier
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { openBookmark(b) }
             .accessibilityIdentifier("bookmark.row.\(b.id)")
             Spacer(minLength: 8)
             Button { store.remove(id: b.id) } label: {
@@ -255,11 +259,8 @@ struct BookmarkPanelView: View {
             .help("删除收藏")
             .accessibilityIdentifier("bookmark.delete.\(b.id)")
         }
-        .onTapGesture {
-            if let url = URL(string: b.url) {
-                BrowserToolProvider.shared.openURL(url)
-            }
-        }
+        .contentShape(Rectangle())
+        .onTapGesture { openBookmark(b) }
         .contextMenu {
             Button("重命名") {
                 renaming = b
@@ -269,6 +270,12 @@ struct BookmarkPanelView: View {
                 Button("移出文件夹") { store.moveToFolder(id: b.id, folderID: nil) }
             }
             Button("删除收藏", role: .destructive) { store.remove(id: b.id) }
+        }
+    }
+
+    private func openBookmark(_ b: BookmarkStore.Bookmark) {
+        if let url = URL(string: b.url) {
+            BrowserToolProvider.shared.openURL(url, incognito: BrowserToolProvider.shared.preferredNewTabIncognito)
         }
     }
 

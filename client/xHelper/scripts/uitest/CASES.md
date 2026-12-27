@@ -84,6 +84,19 @@
 | `test_07b_resize_across_topbar_threshold` | 跨顶栏降级阈值反复缩放：锁住 AppKit 约束更新重入崩溃（docs/bugs/093）。 | `regress` | — |
 | `test_12_token_file_is_private` | test-bridge.json 权限 0600，且带 pid/token。 | — | — |
 
+## test_browser_incognito（`test_browser_incognito.py`）
+
+| 用例 | 验证什么 | 标记 | 侵入理由（safe 为什么测不了） |
+|---|---|---|---|
+| `test_01_button_opens_incognito_new_tab` | T1/T2：浏览器 tab 显示无痕按钮；点击新建无痕 tab、地址栏眼镜、说明页文案；面板 tab 隐藏按钮。 | — | — |
+| `test_02_plus_and_bookmark_panel_inherit_incognito` | T8/T9/T20：无痕上下文里点 + / 收藏面板条目 → 无痕；普通上下文 → 普通；关完无痕后默认归普通。 | — | — |
+| `test_03_isolation_shared_clear_and_teardown` | T4/T5/T11/T16：普通/无痕双向隔离；两张无痕共享；清数据只清无痕；关完最后一个重开即清。 | — | — |
+| `test_04_history_and_restore_stack` | T12/T14：无痕浏览不写历史、不进 Cmd+Shift+T 恢复栈；普通 tab 记录照常。 | — | — |
+| `test_05_agent_isolation` | T17：agent list_tabs 看不到无痕、activeTabId 为空；读/切换/关闭/下载无痕均被拒；agent close 不清无痕。 | — | — |
+| `test_06_clear_data_alert_copy` | T16：无痕 tab 下清数据确认框换成无痕文案；普通 tab 下仍是原文案；取消不改数据。 | `intrusive` | 清数据确认框（NSAlert） |
+| `test_07_user_exit_browser_closes_incognito` | T22：用户「退出浏览器」关掉含无痕的全部 tab 并结束无痕会话。 | `intrusive` | tab 右键菜单 |
+| `test_08_split_pane_inherits_incognito_and_last_close_resets` | T23/T20：无痕 tab 移到分屏右窗格后显示可关；右窗格 + 继承无痕；关闭最后一个无痕会话结束。 | `intrusive` | tab 右键菜单 + 分屏 |
+
 ## test_browser_surfaces（`test_browser_surfaces.py`）
 
 | 用例 | 验证什么 | 标记 | 侵入理由（safe 为什么测不了） |

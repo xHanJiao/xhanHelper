@@ -40,6 +40,9 @@
 
 static bool g_cef_ready = false;
 static bool g_pumping = false;
+/// 无痕会话的共享 off-the-record context（nullptr = 当前没有无痕会话）。
+/// 只在主线程（CEF UI 线程）读写：beginIncognitoSession / endIncognitoSession 都从主线程调。
+static CefRefPtr<CefRequestContext> g_incognito_context;
 // 立即补拍的合并标志：同一个待执行 block 只排一次，避免高负载下主队列堆满重复泵。
 static std::atomic<bool> g_pump_pending{false};
 static NSTimer *g_heartbeat = nil;
@@ -246,6 +249,7 @@ class XHCefApp : public CefApp {
 
 @interface XHCefBrowserView () <NSMenuDelegate>
 - (void)cefBrowserCreated:(CefRefPtr<CefBrowser>)browser;
+- (void)cefSetIncognito:(BOOL)incognito;
 /// 弹窗：CEF 建 popup browser 时用的父视图（先停在隐藏窗口，created 后把渲染视图搬进本视图）
 - (NSView *)cefPopupParentView;
 /// 弹窗：本视图的 client（要在 `OnBeforePopup` 里交给 CEF，早于浏览器创建）
@@ -603,6 +607,9 @@ class XHCefClient : public CefClient,
       // 没接弹窗回调（裸窗口 / --cef-smoke）：还是拦掉，别开一个没人管的原生窗
       if (!view.popupPageRequested) return;
       popupView = [[XHCefBrowserView alloc] initAsPopupHostWithURLString:url];
+      // 弹窗由 CEF 从 opener 继承 RequestContext：按 opener 的 context 判定无痕，别只信 Swift 侧反查
+      CefRefPtr<CefRequestContext> openerContext = browser->GetHost()->GetRequestContext();
+      [popupView cefSetIncognito:(openerContext && g_incognito_context && openerContext->IsSame(g_incognito_context)) ? YES : NO];
       // 宿主同步开 tab：视图从这一刻起有人持有
       view.popupPageRequested(popupView, url);
     });
@@ -817,6 +824,56 @@ class XHCefCacheClearBridge : public CefCompletionCallback {
 
 // MARK: - XHCefRuntime
 
+/// 清指定 CookieManager 的 cookie + RequestContext 的 HTTP 缓存；任一回调丢失都 5s 兜底放行。
+/// 全局 profile 与无痕 context 共用这一份逻辑。
+static void XHCefClearData(CefRefPtr<CefCookieManager> manager,
+                           CefRefPtr<CefRequestContext> context,
+                           void (^completion)(void)) {
+  dispatch_group_t group = dispatch_group_create();
+
+  // 只回调一次：CEF 的 DeleteCookies / ClearHttpCache 任一回调丢失都不能让宿主永远等
+  __block bool finished = false;
+  void (^finish)(void) = ^{
+    if (finished) return;
+    finished = true;
+    if (completion) completion();
+  };
+
+  dispatch_group_enter(group);
+  if (manager) {
+    // url 传空 = 删全部 cookie（含 HttpOnly）；删完站点需要重新登录
+    bool started = manager->DeleteCookies("", "", new XHCefDeleteCookiesBridge(^{
+      dispatch_group_leave(group);
+    }));
+    if (!started) {
+      NSLog(@"[cef] 清 cookie 启动失败（DeleteCookies 返回 false），继续清缓存");
+      dispatch_group_leave(group);
+    }
+  } else {
+    NSLog(@"[cef] 清 cookie 跳过：cookie manager 不可用");
+    dispatch_group_leave(group);
+  }
+
+  dispatch_group_enter(group);
+  if (context) {
+    context->ClearHttpCache(new XHCefCacheClearBridge(^{
+      dispatch_group_leave(group);
+    }));
+  } else {
+    NSLog(@"[cef] 清缓存跳过：request context 不可用");
+    dispatch_group_leave(group);
+  }
+
+  dispatch_group_notify(group, dispatch_get_main_queue(), finish);
+  // shortcut: 回调缺失时 5s 兜底放行；只是提示早到，清理仍在后台继续。
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC)),
+                 dispatch_get_main_queue(), ^{
+                   if (finished) return;
+                   NSLog(@"[cef] 清数据等待超时（5s），先回调宿主");
+                   finish();
+                 });
+}
+
 @implementation XHCefRuntime
 
 static bool EnsureLibraryLoaded() {
@@ -937,51 +994,40 @@ static bool EnsureLibraryLoaded() {
     if (completion) completion();
     return;
   }
-  dispatch_group_t group = dispatch_group_create();
+  XHCefClearData(CefCookieManager::GetGlobalManager(nullptr),
+                 CefRequestContext::GetGlobalContext(), completion);
+}
 
-  // 只回调一次：CEF 的 DeleteCookies / ClearHttpCache 任一回调丢失都不能让宿主永远等
-  __block bool finished = false;
-  void (^finish)(void) = ^{
-    if (finished) return;
-    finished = true;
++ (void)clearIncognitoDataWithCompletion:(void (^)(void))completion {
+  if (!g_cef_ready || !g_incognito_context) {
     if (completion) completion();
-  };
-
-  dispatch_group_enter(group);
-  CefRefPtr<CefCookieManager> manager = CefCookieManager::GetGlobalManager(nullptr);
-  if (manager) {
-    // url 传空 = 删全部 cookie（含 HttpOnly）；删完站点需要重新登录
-    bool started = manager->DeleteCookies("", "", new XHCefDeleteCookiesBridge(^{
-      dispatch_group_leave(group);
-    }));
-    if (!started) {
-      NSLog(@"[cef] 清 cookie 启动失败（DeleteCookies 返回 false），继续清缓存");
-      dispatch_group_leave(group);
-    }
-  } else {
-    NSLog(@"[cef] 清 cookie 跳过：cookie manager 不可用");
-    dispatch_group_leave(group);
+    return;
   }
+  CefRefPtr<CefCookieManager> manager = g_incognito_context->GetCookieManager(nullptr);
+  XHCefClearData(manager, g_incognito_context, completion);
+}
 
-  dispatch_group_enter(group);
-  CefRefPtr<CefRequestContext> context = CefRequestContext::GetGlobalContext();
-  if (context) {
-    context->ClearHttpCache(new XHCefCacheClearBridge(^{
-      dispatch_group_leave(group);
-    }));
-  } else {
-    NSLog(@"[cef] 清缓存跳过：request context 不可用");
-    dispatch_group_leave(group);
++ (BOOL)beginIncognitoSession {
+  if (g_incognito_context) return YES;
+  if (!g_cef_ready) {
+    NSLog(@"[cef] beginIncognitoSession 在 CEF 未就绪时调用");
+    return NO;
   }
+  CefRequestContextSettings settings;
+  // cache_path 留空 = off-the-record（cookie/localStorage/IndexedDB/HTTP 缓存全在内存）
+  CefString(&settings.cache_path) = "";
+  g_incognito_context = CefRequestContext::CreateContext(settings, nullptr);
+  if (!g_incognito_context) {
+    NSLog(@"[cef] 无痕 RequestContext 创建失败");
+    return NO;
+  }
+  return YES;
+}
 
-  dispatch_group_notify(group, dispatch_get_main_queue(), finish);
-  // shortcut: 回调缺失时 5s 兜底放行；只是提示早到，清理仍在后台继续。
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC)),
-                 dispatch_get_main_queue(), ^{
-                   if (finished) return;
-                   NSLog(@"[cef] 清数据等待超时（5s），先回调宿主");
-                   finish();
-                 });
++ (void)endIncognitoSession {
+  if (!g_incognito_context) return;
+  // 释放最后一个引用即销毁 context 与内存数据；仍存活的无痕 browser 持有自己的引用，不会被打断
+  g_incognito_context = nullptr;
 }
 
 + (void)pumpOnce {
@@ -1161,6 +1207,8 @@ static NSMutableSet<XHCefPendingSpaceExit *> *gPendingSpaceExits = nil;
   CefRefPtr<CefBrowser> _browser;
   CefRefPtr<XHCefClient> _client;
   NSString *_startURL;
+  /// 无痕 tab：创建 browser 时用共享的 off-the-record context（弹窗由 CEF 从 opener 继承）
+  BOOL _incognito;
   NSString *_pendingURL;      // browser 还没 OnAfterCreated 时来的导航，等 created 再补
   /// UA-CH 原生覆盖引导：先以 about:blank 建 browser，等初始 blank 加载结束/override 完成后
   /// 再 LoadURL 目标页，保证首次导航提交前 override 已生效；期间吞掉 blank 的 load 回调。
@@ -1210,12 +1258,25 @@ static NSMutableSet<XHCefPendingSpaceExit *> *gPendingSpaceExits = nil;
 }
 
 - (instancetype)initWithFrame:(NSRect)frame URLString:(NSString *)urlString {
+  return [self initWithFrame:frame URLString:urlString incognito:NO];
+}
+
+- (instancetype)initWithFrame:(NSRect)frame URLString:(NSString *)urlString incognito:(BOOL)incognito {
   self = [super initWithFrame:frame];
   if (self) {
     _startURL = [urlString copy] ?: @"about:blank";
+    _incognito = incognito;
     _devtoolsCompletions = [NSMutableDictionary dictionary];
   }
   return self;
+}
+
+- (BOOL)isIncognito {
+  return _incognito;
+}
+
+- (void)cefSetIncognito:(BOOL)incognito {
+  _incognito = incognito;
 }
 
 /// 弹窗宿主：浏览器由 CEF 创建（见 `OnBeforePopup`），本视图只提供 client 和落脚视图。
@@ -1285,8 +1346,22 @@ static NSMutableSet<XHCefPendingSpaceExit *> *gPendingSpaceExits = nil;
   _uaOverrideRequested = NO;
   _deferredInitialURL = [_startURL copy] ?: @"about:blank";
 
+  // 无痕 tab 必须拿到共享的内存 context；拿不到就放弃创建，绝不静默落到普通 profile
+  CefRefPtr<CefRequestContext> context = nullptr;
+  if (_incognito) {
+    if (!g_incognito_context) {
+      NSLog(@"[cef] 无痕 tab 创建失败：无痕会话未建立，拒绝退回普通 profile");
+      _browserRequested = NO;
+      _client = nullptr;
+      _bootstrapping = NO;
+      _deferredInitialURL = nil;
+      return;
+    }
+    context = g_incognito_context;
+  }
+
   if (!CefBrowserHost::CreateBrowser(windowInfo, _client, "about:blank",
-                                     browserSettings, nullptr, nullptr)) {
+                                     browserSettings, nullptr, context)) {
     NSLog(@"[cef] CreateBrowser 失败（父视图或浏览器设置有问题），允许下次重试");
     _browserRequested = NO;
     _client = nullptr;
@@ -2005,7 +2080,9 @@ static NSMutableSet<XHCefPendingSpaceExit *> *gPendingSpaceExits = nil;
     completion(@[]);
     return;
   }
-  CefRefPtr<CefCookieManager> manager = CefCookieManager::GetGlobalManager(nullptr);
+  // 按 browser 自己的 request context 取 cookie：无痕 tab 用无痕会话的 cookie
+  CefRefPtr<CefRequestContext> context = _browser->GetHost()->GetRequestContext();
+  CefRefPtr<CefCookieManager> manager = context ? context->GetCookieManager(nullptr) : nullptr;
   if (!manager) {
     NSLog(@"[cef] cookie manager 不可用，下载将不带 Cookie");
     completion(@[]);

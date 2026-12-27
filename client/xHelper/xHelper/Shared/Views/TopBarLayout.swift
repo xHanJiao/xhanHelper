@@ -8,7 +8,7 @@ import Foundation
 enum TopBarLevel: Int, CaseIterable, Comparable {
     /// 全量。
     case full = 0
-    /// 中心槽组（浏览器 7 键 / 文档详情 3 键）收进 `⋯`。
+    /// 中心槽组（浏览器 9 键（macOS）/ 文档详情 3 键）收进 `⋯`。
     case foldCenter = 1
     /// 下拉标签收窄（240 → 160）。
     ///
@@ -23,7 +23,7 @@ enum TopBarLevel: Int, CaseIterable, Comparable {
 /// 顶栏宽度模型：渲染时「有哪些东西、各几个」。全部能在渲染时从 registry/状态直接取到，
 /// 所以降级判定是纯函数（可 `swift test`，见 `Tests/TopBarLayoutCoreTests`）。
 struct TopBarWidthModel: Equatable {
-    /// 中心槽各可见组（通常 0 或 1 组：浏览器 7 / 文档详情 3）。
+    /// 中心槽各可见组（通常 0 或 1 组：浏览器 9（macOS）/ 文档详情 3）。
     var centerGroups: [TopBarCenterGroup] = []
     /// 右槽导航组（`default-right`）可见按钮数；该组整体不可见时传 0。
     var navGroupButtons: Int = 0

@@ -19,11 +19,14 @@ struct TopBarButton: Identifiable {
     let isRefresh: Bool
     /// 键盘快捷键（挂到渲染的按钮上；未渲染时自动注销）
     let keyEquivalent: (key: KeyEquivalent, modifiers: EventModifiers)?
+    /// 高亮态（如：无痕按钮在无痕 tab 激活时）：只把图标换成主题色
+    let isActive: () -> Bool
 
     init(id: String, icon: @escaping () -> String, enabled: @escaping () -> Bool,
          action: @escaping () -> Void, help: @escaping () -> String, isRefresh: Bool = false,
          visible: @escaping () -> Bool = { true },
-         keyEquivalent: (key: KeyEquivalent, modifiers: EventModifiers)? = nil) {
+         keyEquivalent: (key: KeyEquivalent, modifiers: EventModifiers)? = nil,
+         isActive: @escaping () -> Bool = { false }) {
         self.id = id
         self.icon = icon
         self.enabled = enabled
@@ -32,6 +35,7 @@ struct TopBarButton: Identifiable {
         self.help = help
         self.isRefresh = isRefresh
         self.keyEquivalent = keyEquivalent
+        self.isActive = isActive
     }
 }
 

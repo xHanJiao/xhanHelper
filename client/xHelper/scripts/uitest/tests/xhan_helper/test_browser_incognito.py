@@ -33,7 +33,7 @@ def _layout(native, bridge):
     bridge.set_sidebar_open(True)
     time.sleep(0.2)
     bridge.set_pip(False)
-    bridge.set_sidebar_width(750)
+    bridge.set_sidebar_width(840)
     time.sleep(0.6)
 
 
@@ -84,6 +84,23 @@ def _close_tab(native, bridge, tab_id: str, split: bool = False) -> None:
         timeout=15,
         message=f"tab {tab_id} 没有关掉",
     )
+
+
+def _peek_click(native, identifier: str) -> None:
+    """按 identifier 用 Peekaboo 点非交互行（如 bookmark.row 内层 VStack 无 ref_id）。"""
+    data = native.peek_see_window().get("data") or {}
+    match = next(
+        (e for e in data.get("ui_elements") or [] if e.get("identifier") == identifier),
+        None,
+    )
+    if not match:
+        raise NativeError(f"Peekaboo 找不到 identifier={identifier}")
+    native.peek_click(data.get("snapshot_id", ""), match["id"], native.peek_window_id())
+
+
+def _choose_menu_item(native, label: str) -> None:
+    match, snapshot = native.wait_menu_item(label)
+    native.peek_click(snapshot, match["id"])
 
 
 def _wait_gone(native, native_id: str, timeout: float = 8) -> None:
@@ -203,7 +220,7 @@ def test_02_plus_and_bookmark_panel_inherit_incognito(native, bridge, web):
     native.click_button_retry("topbar.bookmark-panel")
     wait_for(lambda: _active_id(bridge) == "bookmarks", timeout=15, message="收藏面板没有打开")
     native.wait_native(f"bookmark.row.{bookmark['id']}", timeout=15)
-    native.click_native(f"bookmark.row.{bookmark['id']}")
+    _peek_click(native, f"bookmark.row.{bookmark['id']}")
     opened = wait_for(
         lambda: next(
             (t for t in _tabs(bridge)
@@ -353,7 +370,7 @@ def test_05_agent_isolation(native, bridge, web):
         ("agent_browser_snapshot", {}),
         ("agent_browser_switch_tab", {}),
         ("agent_browser_close_tab", {}),
-        ("agent_browser_download", {"url": normal_url}),
+        ("agent_browser_download", {"url": "https://example.com/video.mp4"}),
     ]:
         res = _call(bridge, tool, tabId=incog["id"], **extra)
         assert res.get("serverError"), f"{tool} 居然允许操作无痕 tab：{res}"
@@ -449,9 +466,7 @@ def test_07_user_exit_browser_closes_incognito(native, bridge, web):
     with native.focus():
         try:
             native.right_click_native(f"browser.tab.{incog['id']}")
-            native.wait_menu_item("退出浏览器（关闭全部标签）")
-            labels = native.menu_label_list()
-            native.activate_menu_item(labels.index("退出浏览器（关闭全部标签）") + 1)
+            _choose_menu_item(native, "退出浏览器（关闭全部标签）")
         finally:
             native.close_panels()
 
@@ -475,9 +490,7 @@ def test_08_split_pane_inherits_incognito_and_last_close_resets(native, bridge, 
     with native.focus():
         try:
             native.right_click_native(f"browser.tab.{incog['id']}")
-            native.wait_menu_item("移到右窗格")
-            labels = native.menu_label_list()
-            native.activate_menu_item(labels.index("移到右窗格") + 1)
+            _choose_menu_item(native, "移到右窗格")
         finally:
             native.close_panels()
     wait_for(

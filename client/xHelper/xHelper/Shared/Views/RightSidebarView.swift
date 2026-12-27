@@ -206,8 +206,11 @@ struct RightSidebarView: View {
 
             if side == .right {
                 Button {
-                    BrowserToolProvider.shared.openBlankTab(intoRight: true,
-                                                             incognito: BrowserToolProvider.shared.preferredNewTabIncognito)
+                    // 右窗格 + 跟随该窗格激活 tab 的无痕态（不是左侧 activeTab）
+                    let rightActive = manager.rightDisplayTabId.flatMap { manager.tab(id: $0) }
+                    BrowserToolProvider.shared.openBlankTab(
+                        intoRight: true,
+                        incognito: rightActive?.isIncognito ?? BrowserToolProvider.shared.preferredNewTabIncognito)
                 } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 11, weight: .semibold))

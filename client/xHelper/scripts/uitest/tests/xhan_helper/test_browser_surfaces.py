@@ -33,13 +33,14 @@ def _layout(native, bridge):
     """固定窗口与右栏宽度。
 
     右栏太窄时顶栏降级会把浏览器组「部分收」进 ⋯（实测 707 只剩前 6 颗、
-    424 整组收起），面板入口就找不到了；750 能稳定放下全部 8 颗。
+    424 整组收起），面板入口就找不到了；840（App 默认）能稳定放下浏览器组 9 颗（750 会把最后的
+    历史/无痕收进 ⋯）。
     """
     native.resize(1379, 870)
     bridge.set_sidebar_open(True)
     time.sleep(0.2)
     bridge.set_pip(False)
-    bridge.set_sidebar_width(750)
+    bridge.set_sidebar_width(840)
     time.sleep(0.6)
 
 

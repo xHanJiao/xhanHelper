@@ -106,7 +106,7 @@
 | 入口 | 传法 |
 |---|---|
 | 顶栏无痕按钮 | `openBlankTab(incognito: true)` |
-| 顶栏 `+`（`registerBrowserGroups`，2587）/ 分屏右窗格 `+`（`RightSidebarView.swift:205`）/ 浏览面板首页「浏览器」卡（`SidebarHomeView.swift:137`） | `openBlankTab(incognito: preferredNewTabIncognito)`（分屏传 `intoRight: true`） |
+| 顶栏 `+`（`registerBrowserGroups`，2587）/ 分屏右窗格 `+`（`RightSidebarView.swift:205`）/ 浏览面板首页「浏览器」卡（`SidebarHomeView.swift:137`） | `openBlankTab(incognito: preferredNewTabIncognito)`（分屏传 `intoRight: true`；右窗格 `+` 优先按右窗格激活 tab 的无痕态） |
 | `enterBrowser()`（无 tab 时兜底开页） | `openBlankTab()`（无 tab ⇒ `preferredNewTabIncognito == false`，普通） |
 | WK `onNewWindowRequest`（三处） | `openPopupTab(..., incognito: session.isIncognito)`；弹窗直通 JS 确认回调捕获同一值 |
 | CEF `adoptCefPopupPage` | `CefPage(popupView:url:incognito: opener?.isIncognito ?? false)` |
@@ -255,6 +255,12 @@ reviewer 子代理只读评审后已并入本文的修订：
 第 2 轮复审修订：
 - P1：`bookmark.row.<id>` 标识回到内层 VStack（挂到含删除按钮的外层 HStack 会像 tab chip 一样盖掉子按钮 `bookmark.delete.<id>`，既有 UITest 点删除会挂）；外层保留 `.contentShape(Rectangle())` + `.onTapGesture`。
 - P3：`adoptCefPopupPage` 无痕态统一取 `page.isIncognito`，不再重复读 `view.isIncognito`。
+
+UITest 真机验证修订（`$UITESTD submit --only ...` 13 条全绿）：
+- 测试 fixture 右栏宽 750 → 840（App 默认）：750 下浏览器组 9 颗按钮会把 `history`/`incognito` 收进 `⋯`（T19 预期），840 下全显。
+- 分屏右窗格 `+` 改为优先按右窗格激活 tab 的无痕态继承（`manager.rightDisplayTabId` 对应 tab 的 `isIncognito`，回退 `preferredNewTabIncognito`），修掉「左窗格是普通页时右窗格 `+` 开出普通 tab」。
+- 收藏面板 `bookmark.row.<id>` 内层 VStack 补 `.accessibilityElement(children: .combine)` + `.isButton` + 默认 `accessibilityAction`（抽 `openBookmark`），保持删除按钮 identifier 不被盖、可被 AX 激活。
+- 起始页 CDP 探针 `cef_start_page.cjs` 改为跨所有 CEF context 按标题「新标签页」+ `newtab.title` 节点认页（无痕起始页同为 `data:text/html`，不再误选）。
 - 未覆盖（交付列风险/手工）：T10 空白 tab 换内核的地址栏路径、T9 其余入口、T15 实际下载、T6 UITest 侧、有下载确认的回调分支。
 
 

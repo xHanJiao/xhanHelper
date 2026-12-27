@@ -59,17 +59,19 @@ function bridgeCall(info, command, args = {}) {
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-async function findStartPage(context, timeoutMs = 20000) {
+async function findStartPage(browser, timeoutMs = 20000) {
   const deadline = Date.now() + timeoutMs;
   let seen = [];
   while (Date.now() < deadline) {
-    seen = context.pages().map(p => p.url());
-    for (const p of context.pages()) {
+    const pages = browser.contexts().flatMap(context => context.pages());
+    seen = pages.map(p => p.url());
+    for (const p of pages) {
       try {
-        if (p.url().startsWith('data:text/html') || (await p.title()) === '新标签页') {
-          return p;
-        }
-      } catch (e) { /* 页面正在导航/关闭，下一轮再看 */ }
+        // 无痕起始页也是 data:text/html，只按标题 + 新版起始页标题节点认，避免误选别的 data 页
+        if ((await p.title()) !== '新标签页') continue;
+        await p.waitForSelector('[data-testid="newtab.title"]', { timeout: 1500 });
+        return p;
+      } catch (e) { /* 页面正在导航/关闭/未就绪，下一轮再看 */ }
     }
     await sleep(200);
   }
@@ -87,9 +89,7 @@ async function main() {
 
   const browser = await chromium.connectOverCDP(`http://127.0.0.1:${state.cdp_port}`);
   try {
-    const contexts = browser.contexts();
-    if (contexts.length < 1) fail('CDP 没有 default context');
-    const page = await findStartPage(contexts[0]);
+    const page = await findStartPage(browser);
 
     if (action === 'inspect') {
       // 标题在 <head> 里，可能比 body 的 tile 先就绪；等 DOM 到齐再读，避免半棵树。

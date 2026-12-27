@@ -16,12 +16,17 @@ import (
 // tool call 参数——第二次独立采样。没有这道收口，「facts 一定是用户原话」这个契约在最末端就是空的
 // （见 docs/design/memory-facts-verbatim §3.6）。
 func (s *recordLoopState) filterWrittenFacts(facts []string) []string {
+	return filterWrittenFactsAgainst(facts, s.candFacts, s.source)
+}
+
+// filterWrittenFactsAgainst — 共享写入侧二次收口（记忆决策循环与人物决策循环共用）。
+func filterWrittenFactsAgainst(facts, candFacts []string, source string) []string {
 	if len(facts) == 0 {
 		return nil
 	}
-	kept, dropped := verifyVerbatimFacts(facts, s.candFacts)
+	kept, dropped := verifyVerbatimFacts(facts, candFacts)
 	if dropped > 0 {
-		logging.S().Warnf("[record_loop] %s facts 写入校验：丢弃 %d 条非候选原话片段", s.source, dropped)
+		logging.S().Warnf("[record_loop] %s facts 写入校验：丢弃 %d 条非候选原话片段", source, dropped)
 	}
 	return kept
 }

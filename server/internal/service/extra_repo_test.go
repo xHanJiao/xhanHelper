@@ -291,7 +291,7 @@ func TestConversationRepo_CountActiveError(t *testing.T) {
 }
 
 func TestUserMemoryRepo_Extra(t *testing.T) {
-	db := newSvcTestDB(t, &model.UserMemory{})
+	db := newSvcTestDB(t, &model.UserMemory{}, &model.Conversation{})
 	repo := NewUserMemoryRepo(db)
 	ctx := context.Background()
 	base := time.Date(2026, 12, 6, 8, 0, 0, 0, time.UTC)

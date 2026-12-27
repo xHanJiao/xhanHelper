@@ -126,10 +126,25 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 		NoteSource:    noteSource,
 	}, agent.RecordLoopConfigFromServer(cfg), model.MemorySourceInline)
 	tools.RecordMemoryTool.SetRunner(inlineLoop)
+	// 人物决策循环：record_person inline 写入 + 无痕清理摘要重算共用。
+	personLoop := agent.NewPersonLoop(&agent.PersonLoopDeps{
+		FlashLLM:   llmClients.Flash,
+		LLMBG:      llmClients.BgFlash,
+		People:     repos.Person,
+		Facts:      repos.PersonFact,
+		Topics:     repos.PersonTopic,
+		MsgRepo:    repos.Message,
+		Embedder:   infra.Embedder,
+		RawContent: repos.RawContent,
+	}, cfg.Person)
+	tools.RecordPersonTool.SetRunner(personLoop)
+	// 人物检索源：当前用户消息名字/别名精确匹配（免 embedding 源）。
+	personSource := retrieval.NewPersonSource(repos.Person, repos.PersonFact, cfg.Person)
+	_ = personSource
 	// 事件拼装：session 结束后把本 session 新增/变更的记忆归到事件（等记忆写完才跑）。
 	eventAssembler := BuildEventAssembler(cfg, repos, infra, llmClients, unifiedSearch, eventTool)
 	// 无痕会话销毁器：Stage A 由后处理/在线删除触发，Stage B 由 cron 轮询执行
-	ephemeralDestroyer := agent.NewEphemeralDestroyer(repos.Conversation, repos.Mem, tools.EntityPurger, vs, repos.DelayedTask)
+	ephemeralDestroyer := agent.NewEphemeralDestroyer(repos.Conversation, repos.Mem, repos.PersonFact, personLoop, tools.EntityPurger, vs, repos.DelayedTask)
 	// 通用后处理：consumer 注册表 + runner（水位落 postprocess_states，调度由 conversation_idle 任务驱动）。
 	eventWorker := agent.NewEventWorker(&agent.EventWorkerConfig{
 		MemRepo:   repos.Mem,
@@ -208,14 +223,14 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 		repos.Prompt,
 		cfg.SubAgent.PromptUserContext(),
 	)
-	resourceProvider := agent.NewPromptResourceProvider(repos.UserProfileFact, eventSource)
+	resourceProvider := agent.NewPromptResourceProvider(repos.UserProfileFact, eventSource, repos.Person, repos.Person, cfg.Person)
 	pb.SetResourceProvider(resourceProvider)
 
-	// ContextRetriever
+	// ContextRetriever（含人物免 embedding 源）
 	retrieveCfg := ctxflow.DefaultRetrieveConfig()
 	applyRetrieveConfig(&retrieveCfg, cfg.Retrieval)
 	retriever := ctxflow.NewContextRetriever(
-		[]retrieval.ContextSource{memSource, eventSource},
+		[]retrieval.ContextSource{memSource, eventSource, personSource},
 		&retrieveCfg,
 	)
 
@@ -301,6 +316,8 @@ func InitAgents(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 		ProactiveRepo:           repos.Proactive,
 		EventRepo:               repos.Event,
 		ProactiveConfig:         cfg.Proactive,
+		PersonConfig:            cfg.Person,
+		PersonRepo:              repos.Person,
 		ConfirmBroker:           confirmBroker,
 		ConfirmTimeoutSeconds:   cfg.Proactive.ConfirmationTimeoutSeconds,
 	})

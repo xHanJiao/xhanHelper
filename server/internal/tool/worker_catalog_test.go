@@ -78,7 +78,7 @@ func expectedProductionEntries() map[string]CatalogEntry {
 			Groups:    []string{WorkerGroupContent, WorkerGroupBrowser},
 		},
 		"profile": {
-			ShortDesc: "用户画像。只读查询稳定层事实：称呼/出生日期/籍贯/职业/重要关系等。",
+			ShortDesc: "用户画像。只读查询稳定层事实：称呼/出生日期/籍贯/职业/家庭结构等（不具名骨架）。",
 			Funcs:     []string{"get"},
 			Groups:    []string{WorkerGroupRetrieval},
 		},
@@ -150,7 +150,7 @@ func expectedWorkerCatalogGolden() string {
 		"- event：事件管理。查事件全文、关注、改名、删除、合并重复事件。",
 		"- get_summary：对话摘要。按时间/ID 查过去聊了什么。",
 		"- message_search：历史消息。按时间/ID 精确查。语义/关键词检索走 unified_search。",
-		"- profile：用户画像。只读查询稳定层事实：称呼/出生日期/籍贯/职业/重要关系等。",
+		"- profile：用户画像。只读查询稳定层事实：称呼/出生日期/籍贯/职业/家庭结构等（不具名骨架）。",
 		"- unified_search：统一检索。语义/关键词搜记忆、笔记、摘要、事件、历史消息；history 关键词默认最近 90 天。",
 		"",
 		"#### files（本地文件与命令，需 Mac 客户端在线）",

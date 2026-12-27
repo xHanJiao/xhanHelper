@@ -10,7 +10,7 @@ import (
 )
 
 func TestMessageRepo_Extra(t *testing.T) {
-	db := newSvcTestDB(t, &model.Message{})
+	db := newSvcTestDB(t, &model.Message{}, &model.Conversation{})
 	repo := NewMessageRepo(db, NewConversationRuntime())
 	ctx := context.Background()
 	base := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)

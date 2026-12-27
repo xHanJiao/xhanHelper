@@ -218,7 +218,7 @@ func TestPostProcessRunner_EphemeralBranchAndRaceSeam(t *testing.T) {
 
 	// 无痕会话：只销毁，不跑 consumer、不写水位
 	db, convRepo, stateRepo, _ := setupRunnerDB(t)
-	if err := db.Create(&model.Conversation{ID: "c-eph", UserID: "u1", Extra: `{"ephemeral":true}`}).Error; err != nil {
+	if err := db.Create(&model.Conversation{ID: "c-eph", UserID: "u1", Extra: `{"ephemeral":true}`, IsEphemeral: true}).Error; err != nil {
 		t.Fatal(err)
 	}
 	called := false
@@ -255,7 +255,7 @@ func TestPostProcessRunner_EphemeralBranchAndRaceSeam(t *testing.T) {
 
 	// T-RUN-05②：runner 已读到 IsEphemeral=true 后、BeginDestroy 前被 PATCH false → BeginDestroy no-op
 	db2, convRepo2, stateRepo2, taskRepo2 := setupRunnerDB(t)
-	if err := db2.Create(&model.Conversation{ID: "c-race", UserID: "u1", Extra: `{"ephemeral":true}`}).Error; err != nil {
+	if err := db2.Create(&model.Conversation{ID: "c-race", UserID: "u1", Extra: `{"ephemeral":true}`, IsEphemeral: true}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := db2.Create(&model.Message{ID: "m-race", ConversationID: "c-race", UserID: "u1", Role: "user", Content: "x", Status: 1}).Error; err != nil {
@@ -263,7 +263,7 @@ func TestPostProcessRunner_EphemeralBranchAndRaceSeam(t *testing.T) {
 	}
 	purger := service.NewEntityPurger(service.NewEmbeddingRepo(db2), service.NewEmbeddingChunkRepo(db2),
 		service.NewVersionRepo(db2), NewVectorStore())
-	destroyer := NewEphemeralDestroyer(convRepo2, service.NewUserMemoryRepo(db2), purger, NewVectorStore(), taskRepo2)
+	destroyer := NewEphemeralDestroyer(convRepo2, service.NewUserMemoryRepo(db2), service.NewPersonFactRepo(db2), nopSummaryRecomputer{}, purger, NewVectorStore(), taskRepo2)
 	racePurger := &flipOnIsEphemeralPurger{inner: destroyer, convRepo: convRepo2}
 	raceCalled := false
 	raceRunner := NewPostProcessRunner(&PostProcessRunnerConfig{

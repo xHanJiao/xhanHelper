@@ -339,7 +339,7 @@ func ephemeralToolExcludes(req *RunRequest) []string {
 	if req == nil || !req.Ephemeral {
 		return nil
 	}
-	return []string{"record_memory"}
+	return []string{"record_memory", "record_person"}
 }
 
 // newReActState 构造本轮循环状态。单独提出来是为了让「req.Ephemeral → extraExcludes」

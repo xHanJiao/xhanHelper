@@ -10,6 +10,7 @@ import { api } from '@/api/client'
 import { errorMessage } from '@/api/response'
 import { useThemeStore } from '@/stores/theme'
 import { fmtMoneyPrecise, scenarioLabel } from '@/utils/costLabels'
+import { collectBatchLookupItems, highlightDebugXmlTags } from '@/utils/messageDebug'
 // 统一用 html:false 的实例：这里渲染的是 LLM 原文和 system prompt（含用户笔记/网页内容），
 // 默认 MarkdownIt 会把其中的 HTML 当标签执行。
 import md from '@/utils/markdown'
@@ -132,8 +133,7 @@ const userMsgBodyHtml = computed(() => {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/\n/g, '<br>')
-  html = html.replace(/&lt;(\/?)(memories|notes|topics|history|summaries|events|current_datetime|profile|notice|user_query|reminders|recent|conversation-checkpoint|summary|recent-context)&gt;/g,
-    '<span style="color:var(--color-primary);font-weight:600">&lt;$1$2&gt;</span>')
+  html = highlightDebugXmlTags(html)
   return html
 })
 
@@ -352,14 +352,7 @@ const lookupLoading = ref(false)
 
 async function batchLookup(providers) {
   // 收集所有 near-miss 项的 (type, id)
-  const items = []
-  for (const prov of providers) {
-    for (const item of (prov.items || [])) {
-      if (item.discard_reason && !lookupCache.value[`${prov.name}:${item.id}`]) {
-        items.push({ type: prov.name, id: item.id })
-      }
-    }
-  }
+  const items = collectBatchLookupItems(providers, msgId, lookupCache.value)
   if (items.length === 0) return
 
   lookupLoading.value = true

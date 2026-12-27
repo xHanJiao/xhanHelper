@@ -15,6 +15,7 @@ type ToolsBundle struct {
 	ConceptEmbedService *agent.ConceptEmbedService
 	EntityPurger        *service.EntityPurger
 	RecordMemoryTool    *tool.RecordMemoryTool
+	RecordPersonTool    *tool.RecordPersonTool
 }
 
 // AgentBundle Agent 层初始化的产物

@@ -7,9 +7,11 @@ import (
 	"strings"
 	"time"
 
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 
 	"xhan-helper/internal/idgen"
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/profilefield"
 )
@@ -433,6 +435,14 @@ var legacyFieldRenames = map[string]string{
 // 只搬格子、不改写内容（截断会让旧文本不可恢复）；配额收敛交给下一次 session_end。
 // 返回 (改名行数, 置过时行数)。
 func (r *UserProfileFactRepo) MigrateLegacyFields(ctx context.Context) (renamed, retired int64, err error) {
+	// 已回滚 build 的用户：最近一条 run 为 rolled_back 时跳过「重要关系」重退（恢复的源行保持 before 状态）；
+	// person_build_runs 表缺失/查询失败按无 rolled_back 继续常规迁移 + Warn（不阻断启动）。
+	var rolledBackUsers map[string]bool
+	if rb, rbErr := LatestRolledBackUserIDs(ctx, r.db); rbErr != nil {
+		logging.L().Warn("[profile] migrate legacy fields: load person_build_runs failed, proceed without rollback exemption", zap.Error(rbErr))
+	} else {
+		rolledBackUsers = rb
+	}
 	err = r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		for oldField, newField := range legacyFieldRenames {
 			res := tx.Model(&model.UserProfileFact{}).
@@ -457,14 +467,42 @@ func (r *UserProfileFactRepo) MigrateLegacyFields(ctx context.Context) (renamed,
 				unknown = append(unknown, f)
 			}
 		}
+		const retiredImportantRelations = "重要关系"
 		if len(unknown) > 0 {
-			res := tx.Model(&model.UserProfileFact{}).
-				Where("field IN ? AND status = ?", unknown, model.FactStatusActive).
-				Updates(map[string]any{"status": model.FactStatusOutdated})
-			if res.Error != nil {
-				return res.Error
+			var ordinary []string
+			hasImportant := false
+			for _, f := range unknown {
+				if f == retiredImportantRelations {
+					hasImportant = true
+				} else {
+					ordinary = append(ordinary, f)
+				}
 			}
-			retired += res.RowsAffected
+			if len(ordinary) > 0 {
+				res := tx.Model(&model.UserProfileFact{}).
+					Where("field IN ? AND status = ?", ordinary, model.FactStatusActive).
+					Updates(map[string]any{"status": model.FactStatusOutdated})
+				if res.Error != nil {
+					return res.Error
+				}
+				retired += res.RowsAffected
+			}
+			if hasImportant {
+				q := tx.Model(&model.UserProfileFact{}).
+					Where("field = ? AND status = ?", retiredImportantRelations, model.FactStatusActive)
+				if len(rolledBackUsers) > 0 {
+					skip := make([]string, 0, len(rolledBackUsers))
+					for uid := range rolledBackUsers {
+						skip = append(skip, uid)
+					}
+					q = q.Where("user_id NOT IN ?", skip)
+				}
+				res := q.Updates(map[string]any{"status": model.FactStatusOutdated})
+				if res.Error != nil {
+					return res.Error
+				}
+				retired += res.RowsAffected
+			}
 		}
 
 		// 有意不改写内容：截断/裁条会让旧文本不可恢复。超配额的旧条目留给下一次
@@ -472,6 +510,45 @@ func (r *UserProfileFactRepo) MigrateLegacyFields(ctx context.Context) (renamed,
 		return nil
 	})
 	return renamed, retired, err
+}
+
+// InsertFactSnapshotTx 事务内按完整行快照直插画像事实（build 新增无名骨架重写用，不走 reconcile）。
+func (r *UserProfileFactRepo) InsertFactSnapshotTx(tx *gorm.DB, row model.UserProfileFact) error {
+	return tx.Create(&row).Error
+}
+
+// RestoreFactSnapshotTx 事务内按完整 before 行快照恢复画像事实（回滚用；全字段）。
+func (r *UserProfileFactRepo) RestoreFactSnapshotTx(tx *gorm.DB, row model.UserProfileFact) error {
+	vals := map[string]any{
+		"user_id":        row.UserID,
+		"field":          row.Field,
+		"value":          row.Value,
+		"status":         row.Status,
+		"batch_id":       row.BatchID,
+		"observed_at":    row.ObservedAt,
+		"last_seen_at":   row.LastSeenAt,
+		"evidence_count": row.EvidenceCount,
+		"source_msg_id":  row.SourceMsgID,
+		"source":         row.Source,
+		"invalidated_at": row.InvalidatedAt,
+		"created_at":     row.CreatedAt,
+	}
+	return tx.Model(&model.UserProfileFact{}).Where("id = ?", row.ID).Updates(vals).Error
+}
+
+// DeleteFactSnapshotTx 事务内按 id 删除画像事实（回滚 created_profile_facts）。
+func (r *UserProfileFactRepo) DeleteFactSnapshotTx(tx *gorm.DB, id string) error {
+	return tx.Where("id = ?", id).Delete(&model.UserProfileFact{}).Error
+}
+
+// InsertFactSnapshot 直插完整行快照（非事务包装）。
+func (r *UserProfileFactRepo) InsertFactSnapshot(ctx context.Context, row model.UserProfileFact) error {
+	return r.db.WithContext(ctx).Create(&row).Error
+}
+
+// RestoreFactSnapshot 按完整 before 行快照恢复（非事务包装）。
+func (r *UserProfileFactRepo) RestoreFactSnapshot(ctx context.Context, row model.UserProfileFact) error {
+	return r.RestoreFactSnapshotTx(r.db.WithContext(ctx), row)
 }
 
 // BackfillFactTimestamps 回填 v2 时间列（幂等，启动时跑一次）：

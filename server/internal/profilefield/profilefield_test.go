@@ -47,7 +47,7 @@ func TestProfileFields_IncludesAllDocumentedFields(t *testing.T) {
 		"协作偏好", "硬约束",
 		"职业阶段", "家庭结构", "财务轮廓",
 		"饮食偏好",
-		"重要关系", "长期目标",
+		"长期目标",
 	}
 	got := ProfileFieldNames()
 	if len(got) != len(want) {
@@ -59,7 +59,7 @@ func TestProfileFields_IncludesAllDocumentedFields(t *testing.T) {
 		}
 	}
 	// 已删字段不得复活（补充说明是"没类型"的垃圾桶）
-	for _, removed := range []string{"补充说明", "职业领域", "财务概况", "饮食习惯"} {
+	for _, removed := range []string{"补充说明", "职业领域", "财务概况", "饮食习惯", "重要关系"} {
 		if InProfileWhitelist(removed) {
 			t.Errorf("field %q should have been removed/renamed", removed)
 		}
@@ -81,8 +81,11 @@ func TestProfileFields_SortedByLayer(t *testing.T) {
 	if layer, _ := SortKey("称呼"); layer != LayerIdentity {
 		t.Errorf("称呼 layer = %d, want %d", layer, LayerIdentity)
 	}
-	if layer, _ := SortKey("重要关系"); layer != LayerSkeleton {
-		t.Errorf("重要关系 layer = %d, want %d", layer, LayerSkeleton)
+	if layer, _ := SortKey("家庭结构"); layer != LayerBasics {
+		t.Errorf("家庭结构 layer = %d, want %d", layer, LayerBasics)
+	}
+	if layer, _ := SortKey("重要关系"); layer != layerUnknown {
+		t.Errorf("重要关系 layer = %d, want %d (retired)", layer, layerUnknown)
 	}
 }
 

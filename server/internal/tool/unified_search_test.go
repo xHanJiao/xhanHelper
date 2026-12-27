@@ -531,6 +531,7 @@ func setupUnifiedSearchDB(t *testing.T) (*UnifiedSearchTool, *appReposForTest, f
 		&model.ConversationSummary{},
 		&model.Event{},
 		&model.Message{},
+		&model.Conversation{},
 	); err != nil {
 		t.Fatalf("auto-migrate: %v", err)
 	}

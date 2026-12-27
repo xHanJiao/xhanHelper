@@ -328,8 +328,8 @@ func TestFactRepo_MigrateLegacyFields(t *testing.T) {
 	if err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	if renamed != 1 || retired != 1 {
-		t.Errorf("renamed=%d retired=%d, want 1/1", renamed, retired)
+	if renamed != 1 || retired != 2 {
+		t.Errorf("renamed=%d retired=%d, want 1/2", renamed, retired)
 	}
 	active, err := repo.GetActiveByUser(ctx, "u1")
 	if err != nil {
@@ -345,8 +345,8 @@ func TestFactRepo_MigrateLegacyFields(t *testing.T) {
 	if _, ok := got["补充说明"]; ok {
 		t.Error("补充说明 should be retired (outdated), not active")
 	}
-	if got["重要关系"] != "CJ: 伴侣" {
-		t.Error("重要关系 must stay untouched")
+	if _, ok := got["重要关系"]; ok {
+		t.Error("重要关系 must be retired to outdated")
 	}
 }
 

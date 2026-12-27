@@ -50,7 +50,9 @@ type Conversation struct {
 	Hidden          bool       `gorm:"not null;default:false;index" json:"-"` // 主动任务隐藏 worker 会话：用户侧接口一律 404，不进任何列表/统计
 	Mode            string     `gorm:"size:10;default:work" json:"mode"`      // 会话模式：work（默认）| plan（只读）
 	Extra           string     `gorm:"type:text;not null" json:"extra"`       // JSON: {"used_tool_ids": ["..."]}
-	PinnedAt        *time.Time `json:"pinned_at,omitempty"`                   // 置顶时间，非空=已 pin；列表排序用（pin 时间倒排）
+	// IsEphemeral 由 Extra.Ephemeral 派生（单一写 helper 维护，供跨表子查询/检索过滤用）。
+	IsEphemeral bool       `gorm:"not null;default:false;index" json:"-"`
+	PinnedAt    *time.Time `json:"pinned_at,omitempty"` // 置顶时间，非空=已 pin；列表排序用（pin 时间倒排）
 	// Fork 来源（仅审计/展示与无痕守卫）：源会话 ID 与边界消息 ID。
 	ForkedFromConvID *string   `gorm:"size:36;index" json:"forked_from_conversation_id,omitempty"`
 	ForkedFromMsgID  *string   `gorm:"size:36" json:"forked_from_message_id,omitempty"`

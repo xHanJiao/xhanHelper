@@ -172,7 +172,7 @@ func TestProfile_FieldListInDescription(t *testing.T) {
 		t.Fatalf("fields 参数缺失: %+v", props)
 	}
 	desc, _ := fieldProp["description"].(string)
-	for _, f := range []string{"称呼", "出生日期", "籍贯", "职业阶段", "重要关系", "饮食偏好"} {
+	for _, f := range []string{"称呼", "出生日期", "籍贯", "职业阶段", "家庭结构", "饮食偏好"} {
 		if !strings.Contains(desc, f) {
 			t.Errorf("fields 描述应含字段 %s: %s", f, desc)
 		}

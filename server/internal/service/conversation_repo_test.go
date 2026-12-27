@@ -387,7 +387,7 @@ func TestIsEphemeral(t *testing.T) {
 	ctx := context.Background()
 
 	extra, _ := json.Marshal(&model.ConversationExtra{Ephemeral: true})
-	db.Create(&model.Conversation{ID: "c-eph", UserID: "u1", Extra: string(extra)})
+	db.Create(&model.Conversation{ID: "c-eph", UserID: "u1", Extra: string(extra), IsEphemeral: true})
 	db.Create(&model.Conversation{ID: "c-normal", UserID: "u1"})
 
 	if got, err := repo.IsEphemeral(ctx, "c-eph"); err != nil || !got {

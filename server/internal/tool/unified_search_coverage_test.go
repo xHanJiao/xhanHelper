@@ -240,7 +240,7 @@ func TestUnifiedSearchCoverage_HistoryFallbackError(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	if err := db.AutoMigrate(&model.Message{}); err != nil {
+	if err := db.AutoMigrate(&model.Message{}, &model.Conversation{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	sqlDB, err := db.DB()

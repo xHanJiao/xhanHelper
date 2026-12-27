@@ -115,7 +115,11 @@ func (o *Orchestrator) buildUserMessage(
 	}
 	userContent := formatter.FormatUserMessage(packets, req.UserMessageContent)
 	inj := o.buildResourceInject(ctx, req, retrieveResult)
-	accepted, injXML := applyResourceInject(userMsg, inj, req.ConversationID)
+	limits := ctxresource.RenderLimits{
+		SummaryMaxRunes:   o.personCfg.SummaryMaxRunes,
+		FactQuoteMaxChars: o.personCfg.FactQuoteMaxChars,
+	}
+	accepted, injXML := applyResourceInjectWithLimits(userMsg, inj, req.ConversationID, limits)
 	if injXML != "" {
 		userContent = injXML + "\n" + userContent
 	}
@@ -129,6 +133,10 @@ func (o *Orchestrator) buildUserMessage(
 // applyResourceInject 校验 → 渲染 → 写入 message.extra（单事实源），返回（被接受的 inject, XML 资源区文本）。
 // 非法 inject 整包拒绝：既不放 xml_context，也不写 extra，返回值 accepted=nil（调用方不得对其做 confirm/投递等副作用）。
 func applyResourceInject(userMsg *model.Message, inj *ctxresource.Inject, convID string) (*ctxresource.Inject, string) {
+	return applyResourceInjectWithLimits(userMsg, inj, convID, ctxresource.DefaultRenderLimits())
+}
+
+func applyResourceInjectWithLimits(userMsg *model.Message, inj *ctxresource.Inject, convID string, limits ctxresource.RenderLimits) (*ctxresource.Inject, string) {
 	if inj == nil {
 		return nil, ""
 	}
@@ -136,7 +144,7 @@ func applyResourceInject(userMsg *model.Message, inj *ctxresource.Inject, convID
 		logging.L().Warn(fmt.Sprintf("[orch] resource_inject invalid, skip conv=%s", convID), zap.Error(err))
 		return nil, ""
 	}
-	injXML := ctxresource.RenderInject(inj)
+	injXML := ctxresource.RenderInject(inj, limits)
 	if injXML == "" {
 		return nil, ""
 	}

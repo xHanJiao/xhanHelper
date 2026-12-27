@@ -74,6 +74,11 @@ func InitTools(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClient
 	recordMemoryTool := tool.NewRecordMemoryTool(nil, repos.Mem, repos.Conversation.IsEphemeral)
 	reg.Register(tool.NewLoggingWrapper(recordMemoryTool, logging.L()))
 
+	// 人物实体：只读 person 工具 + 写入口 record_person（runner 在 InitAgents 建好后回填）。
+	reg.Register(tool.NewLoggingWrapper(tool.NewPersonTool(repos.Person, repos.PersonFact, cfg.Person.FactsPageSize), logging.L()))
+	recordPersonTool := tool.NewRecordPersonTool(nil, repos.Message, repos.Conversation.IsEphemeral)
+	reg.Register(tool.NewLoggingWrapper(recordPersonTool, logging.L()))
+
 	// --- 搜索工具注册到主 Registry ---
 	reg.Register(tool.NewLoggingWrapper(
 		tool.NewMessageSearchTool(repos.Message, repos.Conversation, infra.Embedder, infra.VectorStore), logging.L()))
@@ -116,5 +121,6 @@ func InitTools(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClient
 		ConceptEmbedService: conceptEmbedService,
 		EntityPurger:        entityPurger,
 		RecordMemoryTool:    recordMemoryTool,
+		RecordPersonTool:    recordPersonTool,
 	}
 }

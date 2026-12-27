@@ -22,15 +22,34 @@ type EventResourceLoader interface {
 	PinnedMemories(ctx context.Context, userID string, eventIDs []string, limit int) ([]retrieval.ContextPacket, error)
 }
 
-// PromptResourceProvider — system prompt 资源段（profile + 无条件 events）与首次 compaction 默认基线。
-type PromptResourceProvider struct {
-	profileRepo profileFactGetter
-	events      EventResourceLoader
-	now         func() time.Time
+// CoreRelationLoader — 核心关系读取能力（*service.PersonRepo 满足）。
+type CoreRelationLoader interface {
+	ListCoreActive(ctx context.Context, userID string, limit int) ([]model.Person, error)
 }
 
-func NewPromptResourceProvider(profileRepo profileFactGetter, events EventResourceLoader) *PromptResourceProvider {
-	return &PromptResourceProvider{profileRepo: profileRepo, events: events, now: time.Now}
+// PersonActiveLoader — active 人物 id 加载能力（*service.PersonRepo 满足）。
+type PersonActiveLoader interface {
+	ListActivePersonIDs(ctx context.Context, userID string) ([]string, error)
+}
+
+// PromptResourceProvider — system prompt 资源段（profile + core_relations + 无条件 events）与首次 compaction 默认基线。
+type PromptResourceProvider struct {
+	profileRepo  profileFactGetter
+	events       EventResourceLoader
+	coreLoader   CoreRelationLoader
+	activeLoader PersonActiveLoader
+	personCfg    config.PersonConfig
+	now          func() time.Time
+}
+
+func NewPromptResourceProvider(profileRepo profileFactGetter, events EventResourceLoader, coreLoader CoreRelationLoader, activeLoader PersonActiveLoader, personCfg config.PersonConfig) *PromptResourceProvider {
+	if coreLoader == nil || activeLoader == nil {
+		panic("resource_provider: person loaders are required (wiring bug)")
+	}
+	return &PromptResourceProvider{
+		profileRepo: profileRepo, events: events, coreLoader: coreLoader, activeLoader: activeLoader,
+		personCfg: personCfg.Effective(), now: time.Now,
+	}
 }
 
 func formatResourceTime(t time.Time) string {
@@ -85,6 +104,32 @@ func (p *PromptResourceProvider) BuildDefault(ctx context.Context, opts promptbu
 			return nil, fmt.Errorf("resource provider: load profile facts: %w", err)
 		}
 		snap.Profile = buildProfileSnapshot(facts)
+	}
+	// 核心关系常驻（people.is_core=1 AND active），每轮 fresh 派生；不进 checkpoint。
+	if p.coreLoader != nil {
+		limit := p.personCfg.CoreRelationsMax
+		if limit <= 0 {
+			limit = config.PersonDefaultCoreRelationsMax
+		}
+		cores, err := p.coreLoader.ListCoreActive(ctx, opts.UserID, limit)
+		if err != nil {
+			return nil, fmt.Errorf("resource provider: load core relations: %w", err)
+		}
+		for i := range cores {
+			c := cores[i]
+			snap.CoreRelations = append(snap.CoreRelations, ctxresource.CoreRelation{
+				ID: c.ID, Name: c.Name, Circle: c.Circle, Relation: c.Relation,
+			})
+		}
+	}
+	// 当前用户 active person id 集合（仅内存字段，公式过滤 checkpoint 旧 People 用）。
+	if p.activeLoader != nil {
+		ids, err := p.activeLoader.ListActivePersonIDs(ctx, opts.UserID)
+		if err != nil {
+			return nil, fmt.Errorf("resource provider: load active person ids: %w", err)
+		}
+		snap.ActivePersonIDs = ids
+		snap.ActivePersonIDsLoaded = true
 	}
 	if p.events != nil {
 		pkts, err := p.events.ListDefaultResources(ctx, opts.UserID, opts.PinnedEventIDs, now)

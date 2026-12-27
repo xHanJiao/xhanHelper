@@ -358,6 +358,11 @@ func (r *ConversationRepo) ForkConversation(ctx context.Context, in ForkInput) (
 				ForkedFromConvID: stringPtr(src.ID),
 				ForkedFromMsgID:  stringPtr(target.ID),
 			}
+			if eph, eerr := ephemeralFromExtraJSON(convExtra); eerr != nil {
+				return fmt.Errorf("derive fork is_ephemeral: %w", eerr)
+			} else {
+				newConv.IsEphemeral = eph
+			}
 			if err := tx.Create(newConv).Error; err != nil {
 				return fmt.Errorf("create fork conversation: %w", err)
 			}

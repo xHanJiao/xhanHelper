@@ -1,6 +1,7 @@
 <script setup>
 import { computed, ref } from 'vue'
 import { useThemeStore } from '@/stores/theme'
+import { parsePeopleLines, parseResourceZoneLines } from '@/utils/promptPerson'
 
 // 检索上下文 XML（memories/notes/events/profile/summaries…）的美化渲染。
 // 解析失败时原样回落 <pre>：宁可难看，也不要静默丢内容。
@@ -183,6 +184,13 @@ function parseKnownBlock(el) {
       }
       return { type: 'event', description: attrs.description || '', items }
     }
+    case 'people':
+    case 'core_relations': {
+      const items = parsePeopleLines(el.textContent)
+      return { type: tag === 'people' ? 'people' : 'core_relations', items }
+    }
+    case 'resource_zone':
+      return { type: 'resource_zone', items: parseResourceZoneLines(el.textContent) }
     case 'current_datetime':
       return { type: 'current_datetime', content: el.textContent?.trim() || '' }
     case 'notice':
@@ -210,12 +218,12 @@ function parseKnownBlock(el) {
 const parsedBlocks = computed(() => parseXMLToBlocks(props.xml || ''))
 
 function blockTypeLabel(type) {
-  const map = { memory: '记忆 (memories)', note: '笔记 (notes)', theme: '主题 (themes)', history: '聊天记录 (history)', summary: '摘要 (summaries)', event: '事件 (events)', reminder: '提醒 (reminders)', current_datetime: '当前时间', profile: '用户画像 (profile)', notice: '系统提示 (notice)', user_query: '用户查询', recent: '最近用户消息 (recent)' }
+  const map = { memory: '记忆 (memories)', note: '笔记 (notes)', theme: '主题 (themes)', history: '聊天记录 (history)', summary: '摘要 (summaries)', event: '事件 (events)', reminder: '提醒 (reminders)', current_datetime: '当前时间', profile: '用户画像 (profile)', notice: '系统提示 (notice)', user_query: '用户查询', recent: '最近用户消息 (recent)', people: '人物快照 (people)', core_relations: '核心关系 (core_relations)', resource_zone: '本轮资源区 (resource_zone)' }
   return map[type] || type
 }
 
 function blockTypeIcon(type) {
-  const map = { memory: '📋', note: '📝', theme: '🔗', history: '💬', summary: '📄', event: '📌', reminder: '⏰', current_datetime: '🕐', profile: '👤', notice: '📢', user_query: '💭', recent: '🕘' }
+  const map = { memory: '📋', note: '📝', theme: '🔗', history: '💬', summary: '📄', event: '📌', reminder: '⏰', current_datetime: '🕐', profile: '👤', notice: '📢', user_query: '💭', recent: '🕘', people: '👥', core_relations: '💞', resource_zone: '🧩' }
   return map[type] || '📦'
 }
 
@@ -245,6 +253,8 @@ const BLOCK_TINTS = {
   summary: 'var(--color-xml-summary-tint)', event: 'var(--color-xml-event-tint)',
   reminder: 'var(--color-xml-reminder-tint)', profile: 'var(--color-xml-profile-tint)',
   notice: 'var(--color-xml-notice-tint)', recent: 'var(--color-xml-recent-tint)',
+  people: 'var(--color-xml-profile-tint)', core_relations: 'var(--color-xml-profile-tint)',
+  resource_zone: 'var(--color-xml-default-tint)',
 }
 
 function blockHeaderBg(type) {
@@ -392,6 +402,62 @@ function scoreBarColor(score) {
                 {{ m.content }}
               </div>
             </div>
+          </div>
+        </template>
+
+        <!-- people / core_relations 人物卡纯行格式 -->
+        <template v-if="['people', 'core_relations'].includes(block.type)">
+          <div v-for="(item, i) in block.items" :key="i" :style="{
+            padding: '8px 12px', marginBottom: i < block.items.length - 1 ? '6px' : '0',
+            borderRadius: 'var(--radius-sm)', background: 'var(--color-xml-surface)',
+            border: '1px solid var(--color-border)',
+          }">
+            <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 4px;">
+              <span style="font-family: monospace; font-size: 11px; color: var(--color-text-muted);">{{ item.id }}</span>
+              <span style="font-size: 13px; font-weight: 600; color: var(--color-text);">{{ item.name }}</span>
+              <span v-if="item.circle" style="font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--color-primary); color: var(--color-on-accent);">{{ item.circle }}</span>
+              <span v-if="item.relation" style="font-size: 12px; color: var(--color-text);">{{ item.relation }}</span>
+            </div>
+            <div v-if="item.summary" style="font-size: 12px; color: var(--color-text); line-height: 1.6; white-space: pre-wrap; word-break: break-all;">{{ item.summary }}</div>
+          </div>
+        </template>
+
+        <!-- resource_zone 本轮小资源区 -->
+        <template v-if="block.type === 'resource_zone'">
+          <div v-for="(item, i) in block.items" :key="i" :style="{
+            padding: '8px 12px', marginBottom: i < block.items.length - 1 ? '6px' : '0',
+            borderRadius: 'var(--radius-sm)', background: 'var(--color-xml-surface)',
+            border: '1px solid var(--color-border)',
+          }">
+            <template v-if="item.kind === 'event'">
+              <div style="display: flex; gap: 6px; align-items: center; margin-bottom: 4px;">
+                <span style="font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--color-xml-event-tint); color: var(--color-text);">事件</span>
+                <span style="font-family: monospace; font-size: 11px; color: var(--color-text-muted);">#{{ item.id }}</span>
+                <span style="font-size: 13px; font-weight: 600; color: var(--color-text);">{{ item.title }}</span>
+              </div>
+              <div v-if="item.summary" style="font-size: 12px; color: var(--color-text); line-height: 1.6; white-space: pre-wrap;">{{ item.summary }}</div>
+            </template>
+            <template v-else-if="item.kind === 'memory'">
+              <span style="font-family: monospace; font-size: 11px; color: var(--color-text-muted); margin-right: 6px;">- m:{{ item.id }}</span>
+              <span style="font-size: 12px; color: var(--color-text); white-space: pre-wrap;">{{ item.content }}</span>
+            </template>
+            <template v-else-if="item.kind === 'person'">
+              <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 4px;">
+                <span style="font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--color-xml-profile-tint); color: var(--color-text);">人物</span>
+                <span style="font-family: monospace; font-size: 11px; color: var(--color-text-muted);">p:{{ item.id }}</span>
+                <span style="font-size: 13px; font-weight: 600; color: var(--color-text);">{{ item.name }}</span>
+                <span v-if="item.circle" style="font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--color-primary); color: var(--color-on-accent);">{{ item.circle }}</span>
+                <span v-if="item.relation" style="font-size: 12px; color: var(--color-text);">{{ item.relation }}</span>
+                <span v-if="item.ambiguousVia" style="font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--color-warning); color: var(--color-on-warning);">歧义 via {{ item.ambiguousVia }}</span>
+              </div>
+              <div v-if="item.summary" style="font-size: 12px; color: var(--color-text); line-height: 1.6; white-space: pre-wrap; word-break: break-all;">{{ item.summary }}</div>
+              <div v-if="item.facts?.length" style="margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--color-border);">
+                <div v-for="(f, fi) in item.facts" :key="fi" style="font-size: 12px; color: var(--color-text-muted); line-height: 1.6;">{{ f }}</div>
+              </div>
+            </template>
+            <template v-else>
+              <pre style="font-size: 12px; margin: 0; white-space: pre-wrap; color: var(--color-text);">{{ item.text }}</pre>
+            </template>
           </div>
         </template>
 

@@ -28,18 +28,25 @@ const (
 type EphemeralDestroyer struct {
 	convRepo        *service.ConversationRepo
 	memRepo         *service.UserMemoryRepo
+	personFacts     *service.PersonFactRepo
+	summaryRecalc   PersonSummaryRecomputer
 	purger          *service.EntityPurger
 	vectorStore     *VectorStore
 	delayedTaskRepo *service.DelayedTaskRepo
 }
 
+// purgeSummaryTimeout — 隐私清理摘要重算显式超时（best-effort，不重试）。
+const purgeSummaryTimeout = 30 * time.Second
+
 // NewEphemeralDestroyer 创建销毁器。依赖为 nil 时 panic（接线 bug 炸在明处）。
 func NewEphemeralDestroyer(convRepo *service.ConversationRepo, memRepo *service.UserMemoryRepo,
+	personFacts *service.PersonFactRepo, summaryRecalc PersonSummaryRecomputer,
 	purger *service.EntityPurger, vs *VectorStore, delayedTaskRepo *service.DelayedTaskRepo) *EphemeralDestroyer {
-	if convRepo == nil || memRepo == nil || purger == nil || vs == nil || delayedTaskRepo == nil {
+	if convRepo == nil || memRepo == nil || personFacts == nil || summaryRecalc == nil || purger == nil || vs == nil || delayedTaskRepo == nil {
 		panic("ephemeral_destroyer: nil dependency (wiring bug)")
 	}
-	return &EphemeralDestroyer{convRepo: convRepo, memRepo: memRepo, purger: purger, vectorStore: vs, delayedTaskRepo: delayedTaskRepo}
+	return &EphemeralDestroyer{convRepo: convRepo, memRepo: memRepo, personFacts: personFacts,
+		summaryRecalc: summaryRecalc, purger: purger, vectorStore: vs, delayedTaskRepo: delayedTaskRepo}
 }
 
 // IsEphemeral 判断会话是否为无痕会话。
@@ -67,7 +74,66 @@ func (d *EphemeralDestroyer) BeginDestroy(ctx context.Context, convID, userID st
 	if err := d.purgeMemories(ctx, scope); err != nil {
 		logging.L().Warn(fmt.Sprintf("[ephemeral] purge memories failed (scope=%v, Stage B 会重试)", scope), zap.Error(err))
 	}
-	return d.SchedulePurge(ctx, userID, convID)
+	// 普通转无痕销毁：按 source_conv_id 硬删本会话产生的人物事实（失败 Warn，Stage B 重试）。
+	purgedPeople, personErr := d.purgePersonFacts(ctx, userID, scope)
+	if personErr != nil {
+		logging.L().Warn(fmt.Sprintf("[ephemeral] purge person facts failed (scope=%v, Stage B 会重试)", scope), zap.Error(personErr))
+	}
+	// 先入队 Stage B 兜底，再做摘要 best-effort 重算（硬删失败未完成前不触发）。
+	schedErr := d.SchedulePurge(ctx, userID, convID)
+	if personErr == nil && len(purgedPeople) > 0 {
+		d.recomputeSummariesBestEffort(ctx, userID, purgedPeople)
+	}
+	return schedErr
+}
+
+// purgePersonFacts 按 scope 硬删 source_conv_id 命中的 person_facts（不标 removed；无痕承诺物理销毁），
+// 返回受影响 distinct person_id。失败返回错误由调用方告警/Stage B 重试。必需依赖缺失属接线 bug。
+func (d *EphemeralDestroyer) purgePersonFacts(ctx context.Context, userID string, scope []string) ([]string, error) {
+	if len(scope) == 0 {
+		return nil, nil
+	}
+	if d.personFacts == nil || d.convRepo == nil {
+		return nil, fmt.Errorf("person fact purge: nil repo (wiring bug)")
+	}
+	// 锁内重读/删除，避免与在线写入竞争；GET_LOCK 超时返回错误（Stage B 重试）。
+	var ids []string
+	var deleted int64
+	err := service.WithPersonUserLock(ctx, d.convRepo.DB(), userID, func() error {
+		var err error
+		ids, deleted, err = d.personFacts.DeleteBySourceConvs(ctx, userID, scope)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	if deleted > 0 {
+		logging.S().Infof("[ephemeral] purged %d person facts across %d cards (scope=%v)", deleted, len(ids), scope)
+	}
+	return ids, nil
+}
+
+func (d *EphemeralDestroyer) recomputeSummariesBestEffort(ctx context.Context, userID string, personIDs []string) {
+	if d.summaryRecalc == nil || len(personIDs) == 0 {
+		return
+	}
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), purgeSummaryTimeout)
+	defer cancel()
+	d.summaryRecalc.RecomputeAfterPurge(rctx, userID, personIDs)
+}
+
+// purgeUserIDForScope 阶段 B 只有 convID：从会话引用行取 user_id（含已软删/隐藏行）。
+func (d *EphemeralDestroyer) purgeUserIDForScope(ctx context.Context, scope []string) (string, error) {
+	refs, err := d.convRepo.ListRefsByIDs(ctx, scope)
+	if err != nil {
+		return "", err
+	}
+	for _, r := range refs {
+		if r.UserID != "" {
+			return r.UserID, nil
+		}
+	}
+	return "", nil
 }
 
 // SchedulePurge 入队一条 ephemeral_purge 延迟任务（同 user+conv 已有 pending 则去重）。
@@ -123,7 +189,7 @@ func (d *EphemeralDestroyer) enqueuePurge(ctx context.Context, userID, convID st
 	if err := d.delayedTaskRepo.Create(ctx, job); err != nil {
 		return err
 	}
-	logging.S().Infof("[ephemeral] purge scheduled: conv=%s task=%s", convID[:8], job.ID[:8])
+	logging.S().Infof("[ephemeral] purge scheduled: conv=%s task=%s", shortID(convID), shortID(job.ID))
 	return nil
 }
 
@@ -158,9 +224,23 @@ func (d *EphemeralDestroyer) RunPurge(ctx context.Context, convID string) error 
 	if err := d.purgeMemories(ctx, scope); err != nil {
 		return fmt.Errorf("purge memories: %w", err)
 	}
+	// 人物事实硬删在 Stage B 重试一次（Stage A 失败过）；失败返回错误让 cron 重试。
+	userID, err := d.purgeUserIDForScope(ctx, scope)
+	if err != nil {
+		return fmt.Errorf("purge person facts: resolve user: %w", err)
+	}
+	if userID != "" {
+		purgedPeople, perr := d.purgePersonFacts(ctx, userID, scope)
+		if perr != nil {
+			return fmt.Errorf("purge person facts: %w", perr)
+		}
+		if len(purgedPeople) > 0 {
+			d.recomputeSummariesBestEffort(ctx, userID, purgedPeople)
+		}
+	}
 	if err := d.convRepo.FinishPurge(ctx, scope); err != nil {
 		return fmt.Errorf("finish purge: %w", err)
 	}
-	logging.S().Infof("[ephemeral] purged conv=%s scope=%d msgs=%d", convID[:8], len(scope), total)
+	logging.S().Infof("[ephemeral] purged conv=%s scope=%d msgs=%d", shortID(convID), len(scope), total)
 	return nil
 }

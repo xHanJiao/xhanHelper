@@ -15,6 +15,8 @@ var mainLoopServerTools = []string{
 	"bookkeeping",
 	"reminder",
 	"record_memory",
+	"record_person",
+	"person",
 	"plan",
 	"image_gen",
 	"agent",

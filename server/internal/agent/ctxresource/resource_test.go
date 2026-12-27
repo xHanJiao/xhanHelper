@@ -187,14 +187,14 @@ func TestRenderInjectGoldenAndEmpty(t *testing.T) {
 - m:m1 考试: 挂了两次
 - m:m2 饮食: 不吃辣
 </resource_zone>`
-	if got := RenderInject(inj); got != want {
+	if got := RenderInject(inj, DefaultRenderLimits()); got != want {
 		t.Fatalf("render inject mismatch:\n%s\nwant:\n%s", got, want)
 	}
-	if RenderInject(nil) != "" || RenderInject(&Inject{V: 1}) != "" {
+	if RenderInject(nil, DefaultRenderLimits()) != "" || RenderInject(&Inject{V: 1}, DefaultRenderLimits()) != "" {
 		t.Fatal("empty inject should render empty")
 	}
 	// 只有 event_id 没有 title/summary/memory 保留 #id 行
-	out := RenderInject(&Inject{V: 1, Entries: []InjectEntry{{Kind: KindEvent, Reason: ReasonPinDelta, EventID: "e9"}}})
+	out := RenderInject(&Inject{V: 1, Entries: []InjectEntry{{Kind: KindEvent, Reason: ReasonPinDelta, EventID: "e9"}}}, DefaultRenderLimits())
 	if !strings.Contains(out, "#e9") {
 		t.Fatalf("event id line missing: %s", out)
 	}

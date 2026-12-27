@@ -35,6 +35,8 @@ var ProactiveDefaultAllowedServerFuncs = map[string][]string{
 // proactiveForbiddenTools — 整个工具所有函数硬禁。
 var proactiveForbiddenTools = map[string]bool{
 	"record_memory":    true,
+	"record_person":    true,
+	"person":           true,
 	"ui":               true,
 	"shell":            true,
 	"task":             true,

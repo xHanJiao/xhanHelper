@@ -72,6 +72,7 @@ var subConsts = map[string]string{
 	"SubThemeAnalyze": SubThemeAnalyze, "SubStateVerify": SubStateVerify, "SubStateUpdate": SubStateUpdate,
 	"SubReminderGen": SubReminderGen, "SubRecordMemory": SubRecordMemory, "SubShellExplain": SubShellExplain,
 	"SubAgentSummary": SubAgentSummary, "SubEvalPreLabel": SubEvalPreLabel,
+	"SubRecordPerson": SubRecordPerson, "SubPersonBuild": SubPersonBuild,
 }
 
 // llmCallSite — 生产代码里的一次 LLM 调用点（file + 外层函数 + selector + 次数）。
@@ -106,12 +107,17 @@ var llmCallGold = []llmCallSite{
 	{"internal/agent/orchestrator_verify.go", "verifyAndMaybeRetry", "ChatSync", "turn"},
 	{"internal/agent/topic_namer.go", "nameTopic", "ChatSync", "turn"}, // 经 record_memory 继承
 	{"internal/tool/reminder.go", "generateContent", "ChatSync", "turn"},
+	{"internal/agent/person_loop_summary.go", "callPersonSummaryLLM", "ChatSync", "turn"},
 	// 后台 / 管理（background）
 	{"internal/agent/profile_worker.go", "chatExtractWithQuotaRetry", "ChatSync", "background"},
 	{"internal/agent/image_describer.go", "Describe", "ChatSync", "background"},
 	{"internal/agent/profile_consolidate.go", "callLLM", "ChatSync", "background"},
 	{"internal/controller/agent.go", "generateSummary", "ChatSync", "background"},
 	{"internal/controller/shell_explain.go", "Explain", "ChatSync", "background"},
+	{"internal/agent/person_build.go", "callSeedLLM", "ChatSync", "background"},
+	{"cmd/person-build/main.go", "Chat", "Chat", "shared"},
+	{"cmd/person-build/main.go", "ChatSync", "ChatSync", "shared"},
+	{"cmd/person-build/main.go", "ChatWithRawJSON", "ChatWithRawJSON", "shared"},
 	// 明确排除本轮归属（excluded）
 	{"internal/agent/orchestrator.go", "GenerateTitle", "ChatSync", "excluded"},
 	{"internal/agent/compaction.go", "generateCompactionSummary", "ChatSync", "excluded"},

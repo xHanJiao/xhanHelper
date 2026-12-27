@@ -27,7 +27,7 @@ func setupEventSource(t *testing.T, cfg EventSourceConfig) *eventFixture {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	if err := db.AutoMigrate(&model.Event{}, &model.UserMemory{}); err != nil {
+	if err := db.AutoMigrate(&model.Event{}, &model.UserMemory{}, &model.Conversation{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	memRepo := service.NewUserMemoryRepo(db)

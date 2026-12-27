@@ -31,6 +31,7 @@ func setupDestroyer(t *testing.T) (*EphemeralDestroyer, *service.DelayedTaskRepo
 		&model.DelayedTask{}, &model.Artifact{},
 		&model.UserMemory{}, &model.EmbeddingChunk{}, &model.ContentVersion{},
 		&model.RawContent{}, &model.ConversationCompaction{}, &model.PostProcessState{},
+		&model.PersonFact{},
 	); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -39,7 +40,7 @@ func setupDestroyer(t *testing.T) (*EphemeralDestroyer, *service.DelayedTaskRepo
 	taskRepo := service.NewDelayedTaskRepo(db)
 	vs := NewVectorStore()
 	purger := service.NewEntityPurger(service.NewEmbeddingRepo(db), service.NewEmbeddingChunkRepo(db), service.NewVersionRepo(db), vs)
-	d := NewEphemeralDestroyer(convRepo, memRepo, purger, vs, taskRepo)
+	d := NewEphemeralDestroyer(convRepo, memRepo, service.NewPersonFactRepo(db), nopSummaryRecomputer{}, purger, vs, taskRepo)
 	cleanup := func() {
 		sqlDB, _ := db.DB()
 		if sqlDB != nil {
@@ -255,7 +256,7 @@ func TestNewEphemeralDestroyer_PanicsOnNilDependency(t *testing.T) {
 			t.Fatal("nil dependency must panic")
 		}
 	}()
-	NewEphemeralDestroyer(nil, nil, nil, nil, nil)
+	NewEphemeralDestroyer(nil, nil, nil, nil, nil, nil, nil)
 }
 
 func TestEphemeralDestroyer_ErrorBranches(t *testing.T) {

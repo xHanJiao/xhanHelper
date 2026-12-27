@@ -1,6 +1,7 @@
 package appinit
 
 import (
+	"context"
 	"testing"
 
 	"gorm.io/driver/sqlite"
@@ -58,7 +59,7 @@ func TestInitRouter_WiresForkRewindRoutes(t *testing.T) {
 	}, agent.NewVectorSearchAdapter(vs))
 	tools := InitTools(cfg, repos, infra, clients)
 	destroyer := agent.NewEphemeralDestroyer(
-		repos.Conversation, repos.Mem, tools.EntityPurger, vs, repos.DelayedTask)
+		repos.Conversation, repos.Mem, repos.PersonFact, noopPersonSummaryRecalc{}, tools.EntityPurger, vs, repos.DelayedTask)
 	cron := agent.NewCronRunner(&agent.CronRunnerConfig{
 		DelayedTaskRepo: repos.DelayedTask,
 		ConvRepo:        repos.Conversation,
@@ -81,3 +82,7 @@ func TestInitRouter_WiresForkRewindRoutes(t *testing.T) {
 		}
 	}
 }
+
+type noopPersonSummaryRecalc struct{}
+
+func (noopPersonSummaryRecalc) RecomputeAfterPurge(_ context.Context, _ string, _ []string) {}

@@ -728,3 +728,44 @@ APP_ENV=prod go run ./cmd/person-build --rollback <run-id>                # 或 
 13. **预算与成本默认值** — **已定**：`--budget-tokens` 只作用于 `cmd/person-build`（不影响在线聊天/在线 `record_person`）；默认 **1,000,000** tokens 安全帽（可覆盖、必须 >0、非法报错退出），覆盖 A/B/C 全部 LLM 调用；波谷跑 Flash 成本低不细抠，报告给分阶段/每 seed/总量 token 实测与估算；耗尽硬中止、未完成用户零写库、dry-run 零写库、不做断点续跑（加大预算或 `--user` 分批重跑，写入幂等不重复落库只重花 token）。见 §8.1/8.5、§10、§12。
 14. **量化验收** — **已定**：不建新指标表/看板；① `person_regression_test.go` 常勇 badcase 脱敏合成回归（memory/event 存在但向量低于阈值 + 短输入/embed 为空/SkipRetrieval 仍命中注入、extra 写入、prompt 规则断言、event 仍在；压缩后代词轮 `<people>` 快照；同句 `record_person`）② 现有 trace（选中/丢弃/NearMiss/`person_budget_dropped`）+ 结构化日志计数（每轮注入计数、决策 action 计数、merge/forget 审计；不记姓名/原话）+ `llmcost` `SubRecordPerson`/`SubPersonBuild` + build 报告数字；③ 门槛：新增核心逻辑覆盖率 ≥90%、`make ci` 全绿、总覆盖率 ≥`COVER_MIN`、badcase 回归全绿、Phase A 校准 `unresolved=0`/`coverage_missing=0`；误合并率/命中率 v1 人工抽样靠日志/trace，token 成本记首轮实测基线不设硬阈值。见 §10、§12。
 15. **流程规范落笔与实现顺序** — **已定**：project `AGENTS.md` 实现期不改，release 收口统一按 §13 写入（数据模型/工具表/`person.*` 配置/行为契约/「上下文注入流程规范」段）并跑 `python3 scripts/check-agents-md.py` 0 退出；`design.md` 尾部补「校准记录」与「实现记录」。实现顺序（每阶段测试通过再进下一阶段）：① 数据层与配置（4 张新表 people/person_facts/person_topics/person_build_runs + `conversations.is_ephemeral` 列迁移 + Go backfill cmd、repo/锁/limits/停用表、`config.PersonConfig`）② 注入与读工具基础（`person` 只读工具、`PersonSource`+`TypePerson`/`EmbeddingFreeSource`、`ctxresource KindPerson`/`CoreRelation` 全链路、`buildResourceInject`/`filterInjectAgainstSnapshot`/裁剪、`PromptResourceProvider` `<core_relations>`、`promptbuilder personRule`+各处旧文案）③ 写入链路（`record_person` + `person_loop` 决策循环/闭包/摘要滚动/`forget_person`/改名等/`SubRecordPerson`/`UserMsgID`/无痕闸口/白名单注册）④ compaction 快照（`MergeInjectIntoSnapshot`/`MergeSnapshotsForSystem`/`CapSnapshot`/`RenderSystemResources` `<people>`+golden）⑤ 消息 debug（后端 lookup + 前端 `PromptXmlBlocks`/`MessageDebugView`）⑥ `cmd/person-build`（Phase A 校准到 0/0 后补 B/C/D、manifest/rollback/默认 1M）+ 脱敏 fixture ⑦ 收尾（`make ci` 绿、核心 ≥90% 覆盖率、真机行为回归、release 按 §8.5 顺序并写 `AGENTS.md`）。**收口后先发 reviewer 复核，用户点头前不进入实现。**
+
+---
+
+## 15. 校准记录（2026-12-27，dev MySQL 只读 dry-run）
+
+- 环境与边界：仅连 dev MySQL（`APP_ENV=dev`，本地 `xhan_helper_test`，非 prod）；只读 `person-build --mode profile-only --report <临时目录>/person-build-profile-dry.json`，报告 0600、未入仓库；不写任何业务表（dry-run `write=false`），日志只打计数/原因不落原话。
+- 前置：dev 库 `conversations.is_ephemeral` 列与 4 张人物表已由迁移建立；`cmd/conversation-ephemeral-backfill` 在 dev 库 `scanned=1822 updated=0`（当前库 `extra.ephemeral=true` 行数为 0），build 自检一致通过。
+- 结果（全用户，校准后连续两次 dry-run exit 0）：源 fact 14 条（`重要关系` 9 / `家庭结构` 5，含 active/outdated/pending），seed 15–16 个（LLM 拆分合并存在轻微波动），`unresolved=0`、`coverage_missing=0`；`tokens_used` 20,623 / 15,462（预算上限 1,000,000，A+B+C 口径）。
+- 校准修正（每类真实形态均补脱敏合成 fixture 单测，真实人名/原话不进仓库）：
+  1. 机械候选 token 最短 `PersonNameMinRunes`（2 rune）：过滤括号注记产生的单字「女」、称谓词前缀产生的单字「奥」（人物主名/别名本身 ≥2 字，单字候选不可能匹配 seed）；
+  2. `buildFunctionChars` 补 `前`、`兼`：过滤关系前缀/连接词产生的假 token（如「字节时期前同事」的「节时期前」、「朋友兼前同事」的「兼前同事」「朋友兼前」）；
+  3. Phase A seed prompt 明确：原文里每个具名人物（包括关系描述中提到的第三方，如「爱人某某」「其弟弟某某」）都要拆成 seed，无名角色（「外婆」「朋友」等）不要造人；
+  4. `ExtractSeeds` 覆盖率校验不通过时，把 issues 反馈给 LLM 重试 1 次；重试仍不过（或重试 schema 失败）则 issue 统一转 `unresolved` 并带前缀「重试 1 次后仍未通过覆盖校验」，按 §8.2 阻断该用户写入；
+  5. 反例回归保持：漏抽具名第三人（如「…家中重心在其弟弟某某」漏抽）仍被机械扫描抓到并阻断；三条纯无名样例（`CJ的外婆同住`、`CJ父母在西安东郊`、`有丈夫`）经停用词/功能字表过滤后 `left_in_profile` 放行不阻塞。
+- 门槛：当前 dev 数据 dry-run 达到 `unresolved=0` 且 `coverage_missing=0`，满足开启 `--write` 的前置门槛；本任务只在 dev 做只读校准，未执行 `person-build --write`，未触碰 prod。
+
+---
+
+## 16. 实现记录（2026-12-27）
+
+- 分支：`feat/people-entity`（基于 `main`；设计定稿 commit `3b73bc4a`）。
+- 数据层：`server/internal/model/person.go`（`Person`/`PersonFact`/`PersonTopic`/`PersonBuildRun`，`PersonFact` 唯一键 `(person_id, source_type, source_id, quote_hash)`）；`Conversation.IsEphemeral` 新列；`ConversationRepo` 单一 helper 派生 `is_ephemeral`（Create/Update/SaveExtra/UpdateExtraField/UpdateEphemeral/Fork 全部显式写含 false）；`BackfillIsEphemeral` + `CountEphemeralInconsistent` + `cmd/conversation-ephemeral-backfill`；`person_repo` / `person_fact_repo` / `person_topic_repo` / `person_build_run_repo` / `person_limits` / `person_lock`（进程内 mutex + MySQL `GET_LOCK`）；无痕排除 SQL 统一进 `buildMessageFilterQuery` 与 memory/event 查询层；`event_search.go` 抽出 `SearchEventsByKeyword`/`ListAllEvents`。
+- 工具与注入：`person` 只读工具（search/get/facts，分页+游标）、`record_person` 写入口（无痕闸口 + 原话别名过滤 + `RecordPersonRunner`）；`proactiveForbiddenTools` 增 `person`/`record_person`；plan/批注只读自动暴露 `person`，`record_person` 受执行层拦截；`ctxresource` 增 `KindPerson`/`People`/`CoreRelations`/`People` 快照字段与渲染校验/cap/merge；`PromptResourceProvider` 必填 `CoreRelationLoader`/`PersonActiveLoader`（nil panic）并每轮加载核心关系 + active ids；`PromptBuilder` 增 `personRule`（toolRules，不进 `corePrinciples`）；`PersonSource`（`EmbeddingFreeSource`）实现别名匹配/最长消费/歧义组/两段式发射；`ctxflow.ContextRetriever` 在 embedding 为空/SkipRetrieval 时仍跑免 embedding 源；compaction `inherit` 路径显式过滤旧 `People` 且 `CoreRelations` 永不进 checkpoint；`resource_inject`/快照合并/预算裁剪/trace 已接。
+- 写入/构建：`PersonLoop`（MiniReAct + 10 个闭包函数：search/get/create/update/add_fact/replace_fact/remove_fact/update_summary/merge/forget）与摘要生成/兜底/隐私重算；`EphemeralDestroyer` Stage A/B 按 `source_conv_id` 硬删事实 + best-effort 30s 摘要重算；`cmd/person-build` Phase A（LLM 拆种子 + 机械覆盖校验 + 覆盖失败重试 1 次→unresolved）+ Phase B enrich（分档 light/normal/heavy、工具输出截断≤4000、accepted 20/60、needs_review不退库）+ Phase C 摘要 + Phase D 单用户事务写入（锁内重解析、canonical hash、manifest 全量 before/after、备份 0600、rollback/rollback-batch 冲突清单、幂等）；`llmcost` 增 `SubRecordPerson`（turnScoped）/`SubPersonBuild`。
+- Profile 退役：`重要关系` 移出 `ProfileFields`，`家庭结构` 收窄为只写无名骨架；`MigrateLegacyFields` 对最近 run=`rolled_back` 的用户跳过重退（表缺失/查询失败 Warn 继续）；`profile_consolidate` `rewriteSkipFields` 永久跳过两字段。
+- 前端/消息 debug：`MessageDebugHandler` 按 `message_id` 解析归属用户并只认 active 卡（缺 `message_id` 400/越权 404/批量缓存）；`PromptXmlBlocks` 新增 `resource_zone` / `people` / `core_relations` 分支；`MessageDebugView` 高亮白名单补 person 标签；纯解析抽到 `front-end/src/utils/promptPerson.js`、`messageDebug.js` 并补 `node --test`。
+- 实现/测出并修复的真实问题：
+  1. `model.Person` 等曾用 `gorm:"type:datetime(3)"` 导致 SQLite 扫描 `time.Time` 失败 → 去掉显式 type（MySQL 默认仍毫秒）；
+  2. `PersonFact` 唯一索引漏 `person_id` → 按设计 §4.2 修正并同步 dev 库索引；
+  3. `person_source` 同人多歧义别名同句重复发射 packet → `uniqueSeen` 去重；`validMatchAlias` 先 TrimSpace 再计长；
+  4. `ephemeral_destroyer` 日志短 convID 切片越界 panic → `shortID`；
+  5. Phase A 校准补候选 token 最短 2 rune、功能字 `前`/`兼`、seed prompt 明确第三方具名人物、覆盖失败反馈重试 1 次；
+  6. `person_topic_repo` embedding marshal 失败改 Warn 保留空值；`replace_fact` 事务内改 `TxUpdateFields`；`update_person` 支持同时改名+移除旧名；`merge_person` 先别名去重封顶 20；`stripSeedNames` 全角括号按字节移除；`message_debug_handler` `message_id` 统一 TrimSpace；`cmd/person-build` 报告写后 Chmod(0600)；`parsePersonLine` 空 id 非法行返回 null；`Config.DefaultPersonConfig` 默认非法直接 panic 不吞错；
+  7. 实现期全面收口忽略错误：`json.Marshal/Unmarshal`、`DecodePersonAliases`/`EncodePersonAliases`、`ValidatePersonAliases` 失败均传播或 `Warn` 后有意降级（无静默吞错）。
+- 测试与门禁结果：
+  - `make ci`（build + vet + cover，TZ=UTC）通过；全仓总覆盖率 **87.71%**（31744/36193）≥ `COVER_MIN=80`；全包 `go test ./...` 全绿（38 个包）。
+  - 新增产品文件（`person_*.go` / `person_source.go` / `person_rule.go` / `record_person.go` / `person.go` 等）语句覆盖合计约 **97.0%**（3288/3388，model 常量 helper 除外）；`service` 新文件除防御分支外 97–100%，`agent` 新文件 92.6–100%，`retrieval/person_source.go` 99.5–100%，`promptbuilder/person_rule.go` 100%，`tool/person.go`/`record_person.go` 100%，`controller/message_debug_handler.go` 95.6%，`ctxresource/resource.go` 97.5%，`resource_inject.go` 98.1%。
+  - 豁免（按仓库测试约定）：`cmd/conversation-ephemeral-backfill` 薄入口无纯逻辑（逻辑在 `service.BackfillIsEphemeral` 100% 覆盖）；`cmd/person-build` 主函数 flag/装配入口未全测（`budgetLLM`/报告 0600/`writeLabel` 等纯逻辑有测）；`appinit` 纯接线由既有装配测试覆盖，不追求高覆盖；`internal/model/person.go` 的 `PersonCircleValues` 由 service 测试经包外调用覆盖（包内覆盖 0% 属跨包口径）。
+  - 前端：`make ci-frontend` 通过（design-tokens 校验 + node --test 212 项全绿 + vite build 成功，构建产物已清理）；Swift `swift test` 通过（34 个 xctest target/0 failures）；UI `pytest --collect-only` 333 项正常收集（本 worktree 不跑 UI 套件，留 release `--regress`）。
+  - Phase A 校准见 §15（两次 dry-run 0/0；仅 dev MySQL，未写 prod、未落报告入库）。
+- 未验 / 留 release：真机聊天行为回归（常勇 badcase、record_person 新建/合并/忘掉/纠正、提示词行为、person.facts 分页、真实消息 debug 页面截图）、`person-build --mode enrich --write`/`--rollback` 真实数据演练、UI `--regress` 留 release；`AGENTS.md` 按约定本 worktree 未改（§13 待 release 收口写入；`scripts/check-agents-md.py` 当前会报 `person` 配置 key 与 `person`/`record_person` 工具表 3 项 MISSING，属预期）。

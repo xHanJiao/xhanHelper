@@ -44,7 +44,9 @@ func closedCtrlDB(t *testing.T) *gorm.DB {
 
 func seedCtrlConversation(t *testing.T, db *gorm.DB, id, userID, extra string) {
 	t.Helper()
-	if err := db.Create(&model.Conversation{ID: id, UserID: userID, Extra: extra}).Error; err != nil {
+	var ce model.ConversationExtra
+	_ = json.Unmarshal([]byte(extra), &ce)
+	if err := db.Create(&model.Conversation{ID: id, UserID: userID, Extra: extra, IsEphemeral: ce.Ephemeral}).Error; err != nil {
 		t.Fatalf("seed conversation: %v", err)
 	}
 }
@@ -474,13 +476,14 @@ var ephemeralModels = []any{
 	&model.ConversationPlan{}, &model.MessageShare{}, &model.Artifact{},
 	&model.DelayedTask{}, &model.UserMemory{}, &model.Embedding{},
 	&model.EmbeddingChunk{}, &model.ContentVersion{}, &model.RawContent{}, &model.ConversationCompaction{}, &model.PostProcessState{},
+	&model.PersonFact{},
 }
 
 func newCtrlDestroyer(db *gorm.DB) *agent.EphemeralDestroyer {
 	purger := service.NewEntityPurger(service.NewEmbeddingRepo(db), service.NewEmbeddingChunkRepo(db),
 		service.NewVersionRepo(db), noopVectorDeleter{})
 	return agent.NewEphemeralDestroyer(service.NewConversationRepo(db, service.NewConversationRuntime()), service.NewUserMemoryRepo(db),
-		purger, &agent.VectorStore{}, service.NewDelayedTaskRepo(db))
+		service.NewPersonFactRepo(db), noopSummaryRecomputer{}, purger, &agent.VectorStore{}, service.NewDelayedTaskRepo(db))
 }
 
 func TestConversationMessages_DegradeBranches(t *testing.T) {

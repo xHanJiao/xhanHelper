@@ -29,15 +29,34 @@ func NewContextRetriever(sources []retrieval.ContextSource, cfg *RetrieveConfig)
 	}
 }
 
+// EmbeddingFreeSource — 可选接口：不依赖 query embedding 的检索源（如人物名字精确匹配）。
+// embedding 为空时 ContextRetriever 只跑这类源。
+type EmbeddingFreeSource interface {
+	EmbeddingFree() bool
+}
+
 // Retrieve 并发运行所有 source，返回按 type 分组的结果。
-// opts.Embedding 为空时直接返回空结果（不报错）。
+// opts.Embedding 为空时只跑 EmbeddingFree 源（其余跳过）；空集时返回空结果（不报错）。
 // 单个 source panic 或出错不影响其他 source。
 func (r *ContextRetriever) Retrieve(ctx context.Context, opts retrieval.SearchOptions) (*RetrieveResult, error) {
-	if len(opts.Embedding) == 0 {
-		return &RetrieveResult{}, nil
+	fillDefaultsOpts := func() {
+		r.fillDefaults(&opts)
 	}
-
-	r.fillDefaults(&opts)
+	var activeSources []retrieval.ContextSource
+	if len(opts.Embedding) == 0 {
+		for _, src := range r.sources {
+			if efs, ok := src.(EmbeddingFreeSource); ok && efs.EmbeddingFree() {
+				activeSources = append(activeSources, src)
+			}
+		}
+		if len(activeSources) == 0 {
+			return &RetrieveResult{}, nil
+		}
+		fillDefaultsOpts()
+	} else {
+		activeSources = r.sources
+		fillDefaultsOpts()
+	}
 
 	// 并发检索，每个 goroutine 有 recover 保护
 	type slot struct {
@@ -46,9 +65,9 @@ func (r *ContextRetriever) Retrieve(ctx context.Context, opts retrieval.SearchOp
 		nearMiss []retrieval.NearMissItem
 		err      error
 	}
-	slots := make([]slot, len(r.sources))
+	slots := make([]slot, len(activeSources))
 	var wg sync.WaitGroup
-	for i, src := range r.sources {
+	for i, src := range activeSources {
 		wg.Add(1)
 		go func(i int, src retrieval.ContextSource) {
 			defer wg.Done()
@@ -110,7 +129,7 @@ func (r *ContextRetriever) Retrieve(ctx context.Context, opts retrieval.SearchOp
 	// 组内按 Score 降序统一排序（event 除外：EventSource 已按 pinned/形态/分数排好，
 	// 再按裸 score 重排会让 score=0 的 sticky/carried 事件排到最后，被预算优先砍掉）
 	for typ, packets := range packetsByType {
-		if typ == TypeEvent {
+		if typ == TypeEvent || typ == TypePerson {
 			continue
 		}
 		sort.Slice(packets, func(i, j int) bool {

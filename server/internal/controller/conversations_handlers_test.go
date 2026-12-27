@@ -211,7 +211,7 @@ func TestConversationHandlers_ModePlanAndLifecycle(t *testing.T) {
 	msgRepo := service.NewMessageRepo(db, service.NewConversationRuntime())
 	planRepo := service.NewConversationPlanRepo(db)
 	purger := service.NewEntityPurger(service.NewEmbeddingRepo(db), service.NewEmbeddingChunkRepo(db), service.NewVersionRepo(db), noopVectorDeleter{})
-	destroyer := agent.NewEphemeralDestroyer(convRepo, service.NewUserMemoryRepo(db), purger, &agent.VectorStore{}, service.NewDelayedTaskRepo(db))
+	destroyer := agent.NewEphemeralDestroyer(convRepo, service.NewUserMemoryRepo(db), service.NewPersonFactRepo(db), noopSummaryRecomputer{}, purger, &agent.VectorStore{}, service.NewDelayedTaskRepo(db))
 	ctx := context.Background()
 	conv := &model.Conversation{ID: "c1", UserID: "u1", Mode: model.ConvModeWork}
 	if err := convRepo.Create(ctx, conv); err != nil {

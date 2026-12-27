@@ -7,7 +7,6 @@ enum InAppNoticeMetrics {
     static let cornerRadius: CGFloat = 16
     static let stackPeek: CGFloat = 10
     static let cardSpacing: CGFloat = 8
-    static let expandedMaxHeight: CGFloat = 560
 }
 
 struct InAppNoticeFooter {
@@ -159,7 +158,7 @@ private struct NoticeSurfaceBackground: View {
 
 /// 通用通知卡栈（挂在窗口级 overlay，整窗顶部水平居中）：
 /// - 1 条：单张卡；2 条：前卡 + 1 层卡背；≥3 条：前卡 + 2 层卡背（最多 3 层，其余藏后）。
-/// - 点前卡按 `onOpen`；点底部露出的卡背条展开全部（最多 4 条直接纵排，更多时内部滚动）。
+/// - 点前卡按 `onOpen`；点底部露出的卡背条展开全部（纯 VStack 纵排，不用 ScrollView/NSScrollView）。
 struct InAppNoticeDeck: View {
     @ObservedObject var center: InAppNoticeCenter
     var footer: InAppNoticeFooter? = nil
@@ -171,7 +170,7 @@ struct InAppNoticeDeck: View {
         if !center.notices.isEmpty {
             Group {
                 if center.isExpanded {
-                    expandedList
+                    expandedCards
                 } else {
                     collapsedStack
                 }
@@ -179,21 +178,6 @@ struct InAppNoticeDeck: View {
             .animation(.easeInOut(duration: 0.2), value: center.notices.map(\.id))
             .animation(.easeInOut(duration: 0.2), value: center.isExpanded)
             .transition(.move(edge: .top).combined(with: .opacity))
-        }
-    }
-
-    private var expandedList: some View {
-        Group {
-            if center.notices.count > InAppNoticeCenter.maxExpandedBeforeScroll {
-                ScrollView(.vertical, showsIndicators: true) {
-                    expandedCards
-                }
-                .frame(height: InAppNoticeMetrics.expandedMaxHeight)
-                // macOS 26 SwiftUI ScrollView 默认会画一层系统滚动背景，半透明卡片会透出灰色底板
-                .scrollContentBackground(.hidden)
-            } else {
-                expandedCards
-            }
         }
     }
 

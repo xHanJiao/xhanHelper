@@ -21,7 +21,6 @@ final class InAppNoticeCenter: ObservableObject {
     static let autoDismissSeconds: TimeInterval = 15
     static let expandedAutoCollapseSeconds: TimeInterval = 8
     static let maxStackLayers = 3
-    static let maxExpandedBeforeScroll = 4
 
     @Published private(set) var notices: [InAppNotice] = []
     @Published private(set) var isExpanded = false

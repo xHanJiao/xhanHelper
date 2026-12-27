@@ -763,9 +763,26 @@ APP_ENV=prod go run ./cmd/person-build --rollback <run-id>                # 或 
   6. `person_topic_repo` embedding marshal 失败改 Warn 保留空值；`replace_fact` 事务内改 `TxUpdateFields`；`update_person` 支持同时改名+移除旧名；`merge_person` 先别名去重封顶 20；`stripSeedNames` 全角括号按字节移除；`message_debug_handler` `message_id` 统一 TrimSpace；`cmd/person-build` 报告写后 Chmod(0600)；`parsePersonLine` 空 id 非法行返回 null；`Config.DefaultPersonConfig` 默认非法直接 panic 不吞错；
   7. 实现期全面收口忽略错误：`json.Marshal/Unmarshal`、`DecodePersonAliases`/`EncodePersonAliases`、`ValidatePersonAliases` 失败均传播或 `Warn` 后有意降级（无静默吞错）。
 - 测试与门禁结果：
-  - `make ci`（build + vet + cover，TZ=UTC）通过；全仓总覆盖率 **87.71%**（31744/36193）≥ `COVER_MIN=80`；全包 `go test ./...` 全绿（38 个包）。
-  - 新增产品文件（`person_*.go` / `person_source.go` / `person_rule.go` / `record_person.go` / `person.go` 等）语句覆盖合计约 **97.0%**（3288/3388，model 常量 helper 除外）；`service` 新文件除防御分支外 97–100%，`agent` 新文件 92.6–100%，`retrieval/person_source.go` 99.5–100%，`promptbuilder/person_rule.go` 100%，`tool/person.go`/`record_person.go` 100%，`controller/message_debug_handler.go` 95.6%，`ctxresource/resource.go` 97.5%，`resource_inject.go` 98.1%。
+  - `make ci`（build + vet + cover，TZ=UTC）通过；全仓总覆盖率 **87.68%**（31869/36345）≥ `COVER_MIN=80`；全包 `go test ./...` 全绿（38 个包）。
+  - 新增产品文件（`person_*.go` / `person_source.go` / `person_rule.go` / `record_person.go` / `person.go` 等）语句覆盖合计约 **96.5%**（3383/3504，model 常量 helper 除外）；`service` 新文件 95.9–100%，`agent` 新文件 92.5–100%，`retrieval/person_source.go` 99.5%，`promptbuilder/person_rule.go` 100%，`tool/person.go`/`record_person.go` 100%，`controller/message_debug_handler.go` 95.2%，`conversation_repo.go` 94.9%，`ephemeral_destroyer.go` 96.0%，`ctxresource/resource.go` 97.5%，`resource_inject.go` 98.1%。
   - 豁免（按仓库测试约定）：`cmd/conversation-ephemeral-backfill` 薄入口无纯逻辑（逻辑在 `service.BackfillIsEphemeral` 100% 覆盖）；`cmd/person-build` 主函数 flag/装配入口未全测（`budgetLLM`/报告 0600/`writeLabel` 等纯逻辑有测）；`appinit` 纯接线由既有装配测试覆盖，不追求高覆盖；`internal/model/person.go` 的 `PersonCircleValues` 由 service 测试经包外调用覆盖（包内覆盖 0% 属跨包口径）。
   - 前端：`make ci-frontend` 通过（design-tokens 校验 + node --test 212 项全绿 + vite build 成功，构建产物已清理）；Swift `swift test` 通过（34 个 xctest target/0 failures）；UI `pytest --collect-only` 333 项正常收集（本 worktree 不跑 UI 套件，留 release `--regress`）。
   - Phase A 校准见 §15（两次 dry-run 0/0；仅 dev MySQL，未写 prod、未落报告入库）。
 - 未验 / 留 release：真机聊天行为回归（常勇 badcase、record_person 新建/合并/忘掉/纠正、提示词行为、person.facts 分页、真实消息 debug 页面截图）、`person-build --mode enrich --write`/`--rollback` 真实数据演练、UI `--regress` 留 release；`AGENTS.md` 按约定本 worktree 未改（§13 待 release 收口写入；`scripts/check-agents-md.py` 当前会报 `person` 配置 key 与 `person`/`record_person` 工具表 3 项 MISSING，属预期）。
+
+---
+
+## 17. 评审修复记录（2026-12-28）
+
+reviewer 复核 `3b73bc4a..e32c1a9e` 后修复的缺陷（全部带回归单测；`make ci` 总覆盖率 87.68%）：
+
+- **写路径一致性**：`WriteUser` 在锁内事务按 `PlanUser` 快照的 `BeforeHash`（canonical row hash）复验目标卡，不一致/缺失即 `needs_review` 跳过且不覆盖在线修改；`SourceRows` 中关联计划被跳过时保留来源行；`重要关系` 源行快照查询区分 not-found 与 DB 错误（后者中止事务）。
+- **预算硬中止**：新增共享 sentinel `agent.ErrBudgetExhausted`（cmd `budgetLLM` 复用）；`ExtractSeeds` 首试/重试/覆盖重试与 `PlanUser` 两条摘要失败路径遇到预算耗尽直接传播，不再吞成 `SkipReason`/`unresolved`，`main` 立即置 `BudgetExhausted` 且零写库。
+- **无痕与列一致性**：`ConversationRepo.Update` 仅当本次显式带 `Extra` 时派生 `is_ephemeral`（部分更新保留原值）；`conversationExtraIsEphemeral` 损坏 JSON 改为返回错误，backfill/审计直接失败、`ListScopeRefsAfter` 记 Error 并跳过该行；backfill 更新改逐行 CAS（`WHERE id=? AND extra=?`）；`cmd/conversation-ephemeral-backfill` 写前调 `config.GuardProdWrite`。
+- **Stage B 人物事实清理**：`RunPurge` 合并「会话引用行 + `person_facts.source_conv_id` 自身」解析归属用户（含空 `user_id` 历史异常行直接按 scope 硬删），会话行已缺失时不再静默跳过残留事实。
+- **topic 写入**：`ResolveTopicForWrite` 在锁外完成 embedding/余弦归并预计算（无网络持锁），需新建的 pending topic 在写事务内 `CreateResolvedTopicTx` 落库并记入 manifest；损坏 embedding JSON 记 Warn 跳过；`EnsureSeeds` 仅惰性建静态种子词（不进 manifest/回滚）。
+- **家庭结构迁移判定**：具名判定不再按「seed 主名子串」误伤纯无名行（`CJ的外婆同住` 不动），改为冒号/括号或 seed `source_fact_ids` 显式认领；计划被跳过时不弃用其来源行。
+- **工具/查询语义**：`replace_fact` 支持只传 `new_topic`（原地更新 topic，不新增行/不触发唯一键冲突），`new_quote` 变可选；`add_candidate_alias` 非法别名也记入 `NeedsReview`；`person.search` 说明与 `personRule` 统一；`profile`/`unified_search` 描述说明 worker 工具组不含 `person`；`record_person` 失败不再把内部错误文本回传模型；`person_source`/`person_repo`/`person_topic_repo` 解析失败统一 Warn；`ListByEventIDs` 明确按 `created_at DESC, id DESC`；`ListAllActive` 分页遍历替代 500 条静默截断（查重/冲突/搜索/debug）；`message_debug_handler` 批量 person 缺 `message_id` 返回 400、nil 依赖记 Error；日志不记人物主名/别名。
+- **CLI/报告**：`compare` 已实现 profile-only 基线 vs enrich 的差异输出（摘要/facts/别名计数）；`WriteUser` 遇 `ErrPersonLockBusy` 记 `skipped_locked` 且退出码非 0；报告写入失败计入非零退出码，报告改 0600 临时文件 + 原子替换。
+- **未修 P3（记录）**：`getEvent` 输出总预算未把事件头计入 4000 rune；前端 `promptPerson.js` 仍按首个 `:` 切 relation/summary（relation 含冒号会错位）；`RenderSystemResources` 的 `<people>` 未传 limits 截断；等长别名并列排序未加 person id tie-break；`RestoreFactSnapshotTx`/`DeleteFactSnapshotTx` 仅按 `id` 未带 `user_id`；`PromptXmlBlocks` 非法行直接丢弃无 raw 回落。
+- **新增回归测试**：`TestPersonBuildWrite_ReviewRegressionGuards`（纯无名行/跳过计划保留来源行/hash 不一致跳过）、`TestPersonBuild_BudgetErrorsPropagate`、`TestPersonRepo_ListAllActivePaginatesBeyond500`、`TestPersonTopicRepo_CreateResolvedTopicAndCorruptEmbedding`、Stage B 孤儿/空用户事实清理、`ConversationRepo.Update` 部分更新保留无痕、backfill 损坏 extra 报错、`replace_fact` topic-only、批量 debug 400 等。P3 未修项不扩范围。

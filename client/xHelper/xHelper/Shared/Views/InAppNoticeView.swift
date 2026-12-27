@@ -189,6 +189,8 @@ struct InAppNoticeDeck: View {
                     expandedCards
                 }
                 .frame(height: InAppNoticeMetrics.expandedMaxHeight)
+                // macOS 26 SwiftUI ScrollView 默认会画一层系统滚动背景，半透明卡片会透出灰色底板
+                .scrollContentBackground(.hidden)
             } else {
                 expandedCards
             }

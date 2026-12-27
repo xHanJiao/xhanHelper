@@ -152,7 +152,7 @@ struct GreetingSheet: View {
             // 跟 home 同构：垂直 18 + 问候区 + 上间距 16 + 两列卡
             VStack(alignment: .leading, spacing: 0) {
                 HomeGreetingView(now: Date(timeIntervalSince1970: 1_763_000_000),
-                                 pendingReminders: 14, images: 42, monthSpend: 3619,
+                                 pendingReminders: 14, monthSpend: 3619,
                                  titleSize: titleSize, statsSize: statsSize, spacing: spacing)
                     .padding(.horizontal, 4)
                 LazyVGrid(columns: [GridItem(.fixed(cardWidth), spacing: gap),

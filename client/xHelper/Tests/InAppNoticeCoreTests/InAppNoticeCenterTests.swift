@@ -40,6 +40,29 @@ final class InAppNoticeCenterTests: XCTestCase {
         XCTAssertTrue(center.notices.isEmpty)
     }
 
+    func testManualDismissFiresCallbackButAutoResetAndRemoveDoNot() async throws {
+        var dismissed: [String] = []
+        let center = InAppNoticeCenter(dismissDelay: 0.15, collapseDelay: 5)
+        center.enqueue([
+            InAppNotice(id: "a", title: "a", body: "body", onOpen: {}, onManualDismiss: { dismissed.append("a") }),
+            InAppNotice(id: "b", title: "b", body: "body", onOpen: {}, onManualDismiss: { dismissed.append("b") }),
+        ])
+        center.dismiss(id: "a")
+        XCTAssertEqual(dismissed, ["a"], "点 X 应触发手动 dismiss 回调")
+
+        center.remove(ids: ["b"])
+        XCTAssertEqual(dismissed, ["a"], "remove（已打开/失效）不应算手动 dismiss")
+
+        center.enqueue([InAppNotice(id: "c", title: "c", body: "body", onOpen: {}, onManualDismiss: { dismissed.append("c") })])
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertTrue(center.notices.isEmpty, "到点自动收起")
+        XCTAssertEqual(dismissed, ["a"], "自动收起不应算手动 dismiss")
+
+        center.enqueue([InAppNotice(id: "d", title: "d", body: "body", onOpen: {}, onManualDismiss: { dismissed.append("d") })])
+        center.reset()
+        XCTAssertEqual(dismissed, ["a"], "reset 不应触发手动 dismiss")
+    }
+
     func testEnqueueDedupeAndSingleNeverExpands() {
         let center = InAppNoticeCenter(dismissDelay: 5, collapseDelay: 5)
         center.enqueue([notice("a"), notice("a"), notice(""), notice("b")])

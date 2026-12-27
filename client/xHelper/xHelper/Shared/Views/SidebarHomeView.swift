@@ -86,20 +86,14 @@ struct SidebarHomeView: View {
             HomeGreetingView(
                 now: context.date,
                 pendingReminders: homeVM.stats.pendingReminders,
-                images: homeVM.stats.images,
                 monthSpend: homeVM.stats.monthSpend,
                 proactivePendingCount: proactivePending.pendingItems.count
             ) {
-                let ids = proactivePending.pendingItems.map(\.id)
-                if ids.isEmpty {
+                if proactivePending.pendingItems.isEmpty {
                     manager.openPanel(.reminders)
                 } else {
-                    // 与系统通知/应用内卡片共用点击链路：入队 → open → 切会话
-                    NotificationCenter.default.post(
-                        name: .proactiveDeliveryTapped,
-                        object: nil,
-                        userInfo: ["proactive_delivery_ids": ids]
-                    )
+                    // 只重新弹出卡片列表，不跳会话；点卡片正文才走 open 链路
+                    proactivePending.showPendingCards()
                 }
             }
         }

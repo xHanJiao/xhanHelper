@@ -33,7 +33,7 @@
 
 ```
 下午好
-备忘 3 · 图片 42 · 本月支出 ¥1,284
+备忘 3 · 本月支出 ¥1,284
 ┌───────────────┬───────────────┐
 │ [插画] 浏览器     │ [插画] 账单      │
 │        3 个标签  │        本月 ¥1,284│
@@ -52,7 +52,7 @@
 
 | 段 | 内容 | 布局 |
 |---|---|---|
-| 问候行 | 时段问候；第二行三个数字（备忘 / 图片 / 本月支出），整行可点进备忘（右上日期已删，2026-11-13） | 贴顶 |
+| 问候行 | 时段问候；第二行两个数字（待查看或备忘 / 本月支出；图片计数已于 2026-12-27 去掉），整行可点：有待查看时重新弹出卡片列表，否则进备忘 | 贴顶 |
 | 六张卡 | 插画 + 标题 + 主数字 + 副文案（四档见 `design-cards-v2.md`；信息区有行时副文案不渲染） | 2 列 × 3 行，**顶对齐** |
 | ~~最近页脚~~ | 已删除（2026-11-12）：宽卡信息行已给出最近对象 | — |
 
@@ -340,3 +340,9 @@
 - **影响文件**：`xHelperMac/App.swift`、`Shared/Views/SidebarHomeView.swift`（`HomeMoreMenu`）、
   `Shared/Services/LocalBackendManager.swift`、`Shared/Services/DeviceManager.swift`、
   `Shared/Services/LocalPaths.swift`；设计正本见 `../settings-cloud-only/design.md`。
+
+### 2026-12-27 · 首页问候行去掉图片计数，待查看点击改为重出卡片
+
+- 决定：问候行第二行只保留「待查看或备忘 + 本月支出」，去掉「图片 N」（图片入口卡仍保留）。
+- 有待查看投递时，点击「待查看 N」不再打开会话，而是重新弹出并展开应用内卡片列表；点卡片正文才打开会话；手动点卡片 X 持久 dismiss（见 `../proactive/tech-design.md`）。
+- 影响文件：`Shared/Views/HomeGreetingView.swift`、`Shared/Views/SidebarHomeView.swift`、`scripts/snapshot-homecards.swift`。

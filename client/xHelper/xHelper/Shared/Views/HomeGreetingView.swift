@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 首页问候区：「中午好」+ 下面一行「备忘 / 图片 / 本月支出」。
+/// 首页问候区：「中午好」+ 下面一行「待查看或备忘 / 本月支出」。
 /// 右上日期已删（2026-11-13 用户拍板）——卡里的每行都自带相对时间，右上再压一个绝对日期只是噪音。
 ///
 /// 独立成视图是为了能离屏出图对比字号与间距（`scripts/snapshot-homecards.sh`），
@@ -8,7 +8,6 @@ import SwiftUI
 struct HomeGreetingView: View {
     let now: Date
     var pendingReminders: Int?
-    var images: Int?
     var monthSpend: Double?
     /// 主动任务待查看条数 > 0 时，首页统计行首位由「备忘」替换为可点击的「待查看 N」。
     var proactivePendingCount: Int = 0
@@ -34,13 +33,13 @@ struct HomeGreetingView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help(proactivePendingCount > 0 ? "查看待查看的主动任务结果" : "查看备忘")
+            .help(proactivePendingCount > 0 ? "重新显示待查看卡片" : "查看备忘")
             .accessibilityIdentifier("home.stats")
         }
     }
 
-    /// 今日行：待查看（有主动任务 pending 时替代备忘）/ 备忘 / 图片 / 本月支出。任一路取不到就显示 `—`。
-    /// 整行可点进对应面板（有 pending → 打开待查看会话；否则进备忘面板）——避免「有数字无入口」。
+    /// 今日行：待查看（有主动任务 pending 时替代备忘）/ 备忘 / 本月支出。任一路取不到就显示 `—`。
+    /// 整行可点（有 pending → 重新弹出待查看卡片列表；否则进备忘面板）——避免「有数字无入口」。
     /// 用 HStack 而不是 `Text + Text`（macOS 26 已废弃 `+`）。
     private var todayLine: some View {
         HStack(spacing: 7) {
@@ -49,8 +48,6 @@ struct HomeGreetingView: View {
             } else {
                 todayItem("备忘", pendingReminders.map(String.init))
             }
-            separatorDot
-            todayItem("图片", images.map(String.init))
             separatorDot
             todayItem("本月支出", monthSpend.map(SidebarHomeFormat.money))
         }

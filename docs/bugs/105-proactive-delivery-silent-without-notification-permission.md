@@ -19,7 +19,9 @@
 
 - 新增 `ProactivePendingCenter`：`ProactiveClientService.tick()` 每轮把 `pending-deliveries` 发布为客户端状态；`NotificationManager` 暴露 `proactiveAuthState`（重试/刷新）。
 - 应用内通知：主窗口整窗顶部水平居中的通用通知卡（`InAppNoticeCenter` / `InAppNoticeDeck`）；一个投递/任务一张淡蓝霜面卡（标题用 `delivery.title`，为空则隐藏；正文摘要脱敏最多 3 行）；多条纵向叠卡（1 条单卡、2 条前卡+1 层卡背、≥3 条最多 3 层，点底部卡背条展开全部），15 秒自动收起（每进程每个投递只弹一次，重启可再弹），自动收起/关闭不标记 `opened`；展开后暂停自动消失、8 秒无操作自动收回叠卡并重新计时。通知权限被拒时卡底右对齐显示「系统通知未开启，去系统设置」（白底胶囊按钮，点击记录日志并深链系统设置，失败逐级兜底）。
-- 右栏首页问候行首位：有 pending 时把原本的「备忘 N」替换为「待查看 N」（同排同字号，不新增悬浮胶囊），点击把全部 pending 一次性 open 进同一会话；无 pending 自动回退「备忘」入口；与系统通知点击共用同一 `ProactiveTapCoordinator` → `POST /api/proactive/deliveries/open` 链路（卡片点单条，首页「待查看」点全部）。
+- 右栏首页问候行首位：有 pending 时把原本的「备忘 N」替换为「待查看 N」（同排同字号，不新增悬浮胶囊）；点击不跳会话，而是用当前 pending 重新弹出并展开卡片列表；无 pending 自动回退「备忘」入口。点卡片正文才走 `ProactiveTapCoordinator` → `POST /api/proactive/deliveries/open` 链路（与系统通知点击共用）。
+- 手动关闭卡片 X = 持久 dismiss：`InAppNotice.dismiss(id:)` 触发 `onManualDismiss` → 本地立刻从待查看计数/卡片移除并调 `POST /api/proactive/deliveries/dismiss`（服务端 `pending` → `dismissed`，幂等、仅本人、不动 opened/expired）；自动收起/自动回收不触发。失败记日志，下一轮 poll 对齐。
+- 2026-12-27 首页统计行去掉「图片 N」，仅保留待查看/备忘 + 本月支出。
 - 打开待查看会话前若右栏处于 PiP 最大化（中栏隐藏），先 `autoExitPip` 退出，避免点击后只见卡片消失、看不到会话。
 - 系统通知在前台且有可见窗口时抑制 banner，避免与 App 内通知卡双重提醒；后台仍走系统通知。
 - 设置页「主动发现」增加「系统通知」状态行：`已开启` / `未开启（去系统设置）` / 未决定（`开启通知`）；拒绝时开启开关下常驻橙色说明，仍允许开启（策略 A）。请求权限时机：打开主动发现开关、确认创建/修改主动任务、首次有结果需要通知时；UI 测试实例跳过系统权限框。

@@ -130,6 +130,7 @@ func ctrlEngine(env *ctrlProactiveEnv, user string) *gin.Engine {
 	g.GET("/proactive/pending-run", env.h.PendingRun)
 	g.GET("/proactive/pending-deliveries", env.h.PendingDeliveries)
 	g.POST("/proactive/deliveries/open", env.h.OpenDeliveries)
+	g.POST("/proactive/deliveries/dismiss", env.h.DismissDeliveries)
 	g.POST("/chat/tool-confirm", env.h.ToolConfirm)
 	return r
 }
@@ -314,6 +315,49 @@ func TestProactiveReadEndpointsAndOpen(t *testing.T) {
 	}
 	if strings.Contains(w.Body.String(), "task_name\":\"旧") || strings.Contains(w.Body.String(), "d2") {
 		// overview 不含已过期投递计数（task 仍含但 pending_delivery_count 应为 0）
+	}
+}
+
+func TestProactiveDismissEndpoint(t *testing.T) {
+	env := setupCtrlProactive(t)
+	now := env.now
+	env.db.Create(&model.ProactiveDelivery{ID: "dd-pend", UserID: "u1", TaskID: "task-dismiss", TaskName: "任务", RunID: "run-dd-pend", Kind: model.ProactiveDeliveryResult, Title: "任务", Body: "摘要", State: model.ProactiveDeliveryPending, CreatedAt: now, ExpiresAt: now.Add(time.Hour)})
+	env.db.Create(&model.ProactiveDelivery{ID: "dd-other", UserID: "u2", TaskID: "task-dismiss", TaskName: "任务", RunID: "run-dd-other", Kind: model.ProactiveDeliveryResult, Title: "任务", Body: "摘要", State: model.ProactiveDeliveryPending, CreatedAt: now, ExpiresAt: now.Add(time.Hour)})
+	r := ctrlEngine(env, "u1")
+	if w := ctrlDo(t, r, "POST", "/api/proactive/deliveries/dismiss", map[string]any{"delivery_ids": []string{}}); w.Code != http.StatusBadRequest {
+		t.Errorf("empty dismiss should 400, got %d", w.Code)
+	}
+	if w := ctrlDo(t, r, "POST", "/api/proactive/deliveries/dismiss", map[string]any{"delivery_ids": make([]string, 101)}); w.Code != http.StatusBadRequest {
+		t.Errorf("too many dismiss should 400, got %d", w.Code)
+	}
+	if w := ctrlDo(t, r, "POST", "/api/proactive/deliveries/dismiss", "not json"); w.Code != http.StatusBadRequest {
+		t.Errorf("bad body dismiss should 400, got %d", w.Code)
+	}
+	// 他人 id 不生效但返回 0；本人 pending 被置 dismissed
+	w := ctrlDo(t, ctrlEngine(env, "u2"), "POST", "/api/proactive/deliveries/dismiss", map[string]any{"delivery_ids": []string{"dd-pend"}})
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"dismissed":0`) {
+		t.Errorf("other user dismiss: %d %s", w.Code, w.Body.String())
+	}
+	var d model.ProactiveDelivery
+	env.db.Where("id = ?", "dd-pend").First(&d)
+	if d.State != model.ProactiveDeliveryPending {
+		t.Errorf("other user dismiss changed state: %s", d.State)
+	}
+	w = ctrlDo(t, r, "POST", "/api/proactive/deliveries/dismiss", map[string]any{"delivery_ids": []string{"dd-pend"}})
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"dismissed":1`) {
+		t.Errorf("dismiss dd-pend: %d %s", w.Code, w.Body.String())
+	}
+	env.db.Where("id = ?", "dd-pend").First(&d)
+	if d.State != model.ProactiveDeliveryDismissed {
+		t.Errorf("dd-pend state=%s want dismissed", d.State)
+	}
+	w = ctrlDo(t, r, "GET", "/api/proactive/pending-deliveries", nil)
+	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), "dd-pend") {
+		t.Errorf("dismissed delivery must not be listed: %d %s", w.Code, w.Body.String())
+	}
+	w = ctrlDo(t, r, "POST", "/api/proactive/deliveries/dismiss", map[string]any{"delivery_ids": []string{"dd-pend"}})
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"dismissed":0`) {
+		t.Errorf("second dismiss should be idempotent: %d %s", w.Code, w.Body.String())
 	}
 }
 

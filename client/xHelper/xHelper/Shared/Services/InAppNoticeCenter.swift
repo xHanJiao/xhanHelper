@@ -8,6 +8,8 @@ struct InAppNotice: Identifiable {
     let title: String
     let body: String
     let onOpen: () -> Void
+    /// 仅用户手动点 X 时触发（自动收起 / reset / remove 不触发）。
+    var onManualDismiss: (() -> Void)? = nil
 }
 
 /// 应用内通知展示中心：纵向叠卡（折叠最多 3 层，点击展开全部）；15s 自动收起不触发 open；
@@ -50,10 +52,12 @@ final class InAppNoticeCenter: ObservableObject {
         }
     }
 
-    /// 关闭某张卡：只从当前展示移除，不标记 opened。
+    /// 用户手动点某张卡的 X：从当前展示移除并触发 onManualDismiss（业务侧决定是否持久 dismiss）。
     func dismiss(id: String) {
-        notices.removeAll { $0.id == id }
+        guard let index = notices.firstIndex(where: { $0.id == id }) else { return }
+        let notice = notices.remove(at: index)
         settleAfterRemoval()
+        notice.onManualDismiss?()
     }
 
     /// 通知已打开/已失效：从展示移除。

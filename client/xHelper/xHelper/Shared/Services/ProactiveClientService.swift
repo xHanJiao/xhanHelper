@@ -47,6 +47,12 @@ final class ProactiveClientService: ObservableObject {
         self.token = token
         state.setLoggedIn(true)
         isRunning = true
+        let dismissBaseURL = baseURL
+        let dismissToken = token
+        ProactivePendingCenter.shared.configureDismiss { ids in
+            let api = APIClient(baseURL: dismissBaseURL, token: dismissToken)
+            try await api.proactiveDismissDeliveries(ids: ids)
+        }
         LogBuffer.shared.info("[Proactive] client service started")
         pollTask = Task { [weak self] in
             while !Task.isCancelled {

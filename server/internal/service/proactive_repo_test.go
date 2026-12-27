@@ -1252,6 +1252,69 @@ func TestProactiveDeliveries_ExpireListAndOverview(t *testing.T) {
 	}
 }
 
+func TestProactiveDeliveries_DismissForUserOnly(t *testing.T) {
+	repo, _, _, cleanup := setupProactiveRepo(t)
+	defer cleanup()
+	ctx := context.Background()
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	seedTask(t, repo, "t-dismiss", "u1", model.ProactiveScheduleCron, nil, model.ProactiveGrant{})
+	seedDelivery(t, repo, model.ProactiveDelivery{ID: "d-pend", TaskID: "t-dismiss", ExpiresAt: now.Add(time.Hour)})
+	seedDelivery(t, repo, model.ProactiveDelivery{ID: "d-live", TaskID: "t-dismiss", ExpiresAt: now.Add(2 * time.Hour)})
+	seedDelivery(t, repo, model.ProactiveDelivery{ID: "d-expired", TaskID: "t-dismiss", State: model.ProactiveDeliveryExpired, ExpiresAt: now.Add(time.Hour)})
+	seedDelivery(t, repo, model.ProactiveDelivery{ID: "d-opened", TaskID: "t-dismiss", State: model.ProactiveDeliveryOpened, ExpiresAt: now.Add(time.Hour)})
+	seedDelivery(t, repo, model.ProactiveDelivery{ID: "d-old", TaskID: "t-dismiss", ExpiresAt: now})
+	seedDelivery(t, repo, model.ProactiveDelivery{ID: "d-other", UserID: "u2", TaskID: "t-dismiss", ExpiresAt: now.Add(time.Hour)})
+
+	if _, err := repo.DismissDeliveries(ctx, "u1", nil, now); err != ErrProactiveBadRequest {
+		t.Fatalf("empty ids should bad request, got %v", err)
+	}
+	n, err := repo.DismissDeliveries(ctx, "u1", []string{"d-pend", "d-pend", "d-expired", "d-opened", "d-old", "d-other", "missing"}, now)
+	if err != nil || n != 1 {
+		t.Fatalf("dismiss n=%d err=%v, want 1", n, err)
+	}
+	stateOf := func(id string) string {
+		var d model.ProactiveDelivery
+		repo.DB().Where("id = ?", id).First(&d)
+		return d.State
+	}
+	if stateOf("d-pend") != model.ProactiveDeliveryDismissed {
+		t.Error("pending delivery should be dismissed")
+	}
+	for id, want := range map[string]string{
+		"d-expired": model.ProactiveDeliveryExpired,
+		"d-opened":  model.ProactiveDeliveryOpened,
+		"d-old":     model.ProactiveDeliveryPending,
+		"d-other":   model.ProactiveDeliveryPending,
+	} {
+		if got := stateOf(id); got != want {
+			t.Errorf("%s state=%s want %s", id, got, want)
+		}
+	}
+	// 幂等：再次 dismiss 不改行数、不报错
+	if n2, err := repo.DismissDeliveries(ctx, "u1", []string{"d-pend"}, now); err != nil || n2 != 0 {
+		t.Errorf("second dismiss n=%d err=%v", n2, err)
+	}
+	// pending 列表与 overview 待查看计数都不再包含已 dismiss 的投递
+	list, err := repo.ListPendingDeliveries(ctx, "u1", now, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range list {
+		if d.ID == "d-pend" {
+			t.Error("dismissed delivery must not appear in pending list")
+		}
+	}
+	ov, err := repo.Overview(ctx, "u1", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, task := range ov.Tasks {
+		if task.ID == "t-dismiss" && task.PendingDeliveryCount != 1 {
+			t.Errorf("overview pending count=%d want 1 (d-live remains; d-pend dismissed; d-old expires_at<=now)", task.PendingDeliveryCount)
+		}
+	}
+}
+
 func TestProactiveHiddenConversationFilters(t *testing.T) {
 	_, convRepo, db, cleanup := setupProactiveRepo(t)
 	defer cleanup()

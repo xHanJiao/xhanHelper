@@ -648,6 +648,11 @@ class APIClient {
         return res.conversationID
     }
 
+    /// 手动关闭待查看卡片：服务端把本人 pending 投递置 dismissed（幂等）。
+    func proactiveDismissDeliveries(ids: [String]) async throws {
+        try await post("/api/proactive/deliveries/dismiss", body: ["delivery_ids": ids])
+    }
+
     /// 回执服务端工具调用前确认条（同意/拒绝）。
     func submitToolConfirm(confirmID: String, approved: Bool) async throws {
         try await post("/api/chat/tool-confirm", body: ["confirm_id": confirmID, "approved": approved])

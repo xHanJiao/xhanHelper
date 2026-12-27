@@ -152,6 +152,7 @@ func NewRouter(rc *RouterConfig) *gin.Engine {
 			auth.GET("/proactive/pending-deliveries", ph.PendingDeliveries)
 			auth.POST("/proactive/runs/:id/execute", ph.ExecuteRun)
 			auth.POST("/proactive/deliveries/open", ph.OpenDeliveries)
+			auth.POST("/proactive/deliveries/dismiss", ph.DismissDeliveries)
 		}
 		if rc.ShellExplainHandler != nil {
 			auth.POST("/shell/explain", rc.ShellExplainHandler.Explain)

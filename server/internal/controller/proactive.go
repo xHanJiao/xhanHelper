@@ -345,6 +345,43 @@ func (h *ProactiveHandler) OpenDeliveries(c *gin.Context) {
 	view.JSONOK(c, gin.H{"conversation_id": convID})
 }
 
+// DismissDeliveries POST /api/proactive/deliveries/dismiss
+func (h *ProactiveHandler) DismissDeliveries(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
+	var req struct {
+		DeliveryIDs []string `json:"delivery_ids"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			view.JSONError(c, http.StatusRequestEntityTooLarge, "请求体过大")
+			return
+		}
+		view.JSONError(c, http.StatusBadRequest, "delivery_ids 不能为空")
+		return
+	}
+	if len(req.DeliveryIDs) == 0 {
+		view.JSONError(c, http.StatusBadRequest, "delivery_ids 不能为空")
+		return
+	}
+	if len(req.DeliveryIDs) > 100 {
+		view.JSONError(c, http.StatusBadRequest, "delivery_ids 过多（最多 100 条）")
+		return
+	}
+	userID := c.GetString("user_id")
+	n, err := h.repo.DismissDeliveries(c.Request.Context(), userID, req.DeliveryIDs, h.now())
+	if err != nil {
+		if errors.Is(err, service.ErrProactiveBadRequest) {
+			view.JSONError(c, http.StatusBadRequest, "delivery_ids 不能为空")
+			return
+		}
+		logging.L().Error("[proactive] dismiss deliveries failed", zap.Error(err))
+		view.JSONError(c, http.StatusInternalServerError, "关闭投递失败")
+		return
+	}
+	view.JSONOK(c, gin.H{"dismissed": n})
+}
+
 // ExecuteRun POST /api/proactive/runs/:id/execute （SSE：hello / client_tool_call / 注释心跳 / done）
 func (h *ProactiveHandler) ExecuteRun(c *gin.Context) {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4<<20)

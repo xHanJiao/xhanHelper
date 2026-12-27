@@ -1065,6 +1065,19 @@ func (r *ProactiveRepo) ListPendingDeliveries(ctx context.Context, userID string
 	return list, err
 }
 
+// DismissDeliveries 手动关闭一组待查看投递：仅本人仍 pending 且未过期的行置 dismissed。
+// 幂等：已 opened/expired/dismissed 或不属于本人的行不匹配、不报错。
+func (r *ProactiveRepo) DismissDeliveries(ctx context.Context, userID string, ids []string, now time.Time) (int, error) {
+	uniq := dedupeStrings(ids)
+	if len(uniq) == 0 {
+		return 0, ErrProactiveBadRequest
+	}
+	res := r.db.WithContext(ctx).Model(&model.ProactiveDelivery{}).
+		Where("user_id = ? AND id IN ? AND state = ? AND expires_at > ?", userID, uniq, model.ProactiveDeliveryPending, now.UTC()).
+		Updates(map[string]any{"state": model.ProactiveDeliveryDismissed})
+	return int(res.RowsAffected), res.Error
+}
+
 // OpenDeliveries 打开一组投递：事务内建会话 + 首条 assistant 消息 + 回填 delivery（并发幂等）。
 func (r *ProactiveRepo) OpenDeliveries(ctx context.Context, userID string, ids []string, now time.Time) (string, error) {
 	now = now.UTC()

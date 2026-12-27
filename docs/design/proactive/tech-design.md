@@ -626,3 +626,12 @@ proactive:
 - **客户端稳健性**：`ChatViewModel.resolveServerToolConfirm` 仅在成功/404 后移除确认条，失败保留可重试；新轮次清理 pending 确认条与 timeout task；`NotificationManager.syncProactiveDeliveries` 仅在授权且 add 成功后记为已通知；新增 `ProactiveErrorPolicy`（401 停服务）单测；新增 `XHTestBridge` `simulate_tool_confirm` 与 uitest `test_proactive.py`。
 - **静默错误收口**：`ParseArtifacts`/`ParseRefusals` 返回 error；`OpenDeliveries` / `UpdateTask` / 上下文渲染 / snapshot 解析失败记录日志或返回可读错误；`POST /api/proactive/deliveries/open` 增加 1MB body + 100 条 ids 上限。
 - **未修 P2（涉公共接口变更，留后续）**：`tool_confirm` payload / `/api/chat/tool-confirm` 目前仅实际校验 user（conv/turn 可选）；补 turn/conv 强绑定需要同时改 SSE payload 与客户端请求体，按本轮「P2 不改公共接口」口径暂不修改，已在交付记录。
+
+### 2026-12-26 应用内待查看与通知权限出口（UX 修复，见 `docs/bugs/105-proactive-delivery-silent-without-notification-permission.md`）
+
+- 通知权限被拒时不能再静默丢弃投递：新增 `ProactivePendingCenter`（`ProactiveClientService.tick()` 每轮发布 pending 列表）驱动两层入口——整窗顶部水平居中的通用 `InAppNoticeDeck`（淡蓝霜面；**一张卡一个投递/任务**，标题取投递自身 `title`，为空不显示；正文摘要脱敏 ≤3 行；多条纵向叠卡最多 3 层、点卡背展开全部、15s 自动收起不标记 opened、展开暂停消失且 8s 自动收回）与右栏首页问候行首位（有 pending 时替代「备忘」显示「待查看 N」，无 pending 回退「备忘」；点击打开全部 pending）。
+- 系统通知与 App 内通知点击共用同一条 `ProactiveTapCoordinator` → `POST /api/proactive/deliveries/open` → 懒创建会话链路；卡片点单条、首页「待查看」/合并系统通知点整批；前台且有可见窗口时抑制 proactive 系统通知 banner（其余通知不变），避免双重提醒；打开会话前自动退出右栏 PiP，避免中栏隐藏看起来没反应。
+- 通知权限被拒时卡片底部右对齐提示「系统通知未开启，去系统设置」；设置页「主动发现」区增加「系统通知」状态行（已开启 / 未开启 + 去系统设置 / 未决定 + 开启通知），拒绝时开关下常驻橙色说明但允许开启（策略 A）。请求权限时机：打开主动发现开关、确认创建/修改主动任务、首次有结果需通知时；UI 测试实例跳过系统权限框。
+- 服务端/接口/表无改动；仍不提供完整任务/投递列表管理 UI（本入口只是 pending 兜底与打开会话）。
+- 2026-12-26 补充（`docs/bugs/106-proactive-delivery-conversation-empty.md`）：修复 `messages-v2` 轮级分页对无 user 消息/assistant 开场会话返回空的问题（主动任务投递会话不再显示空会话）。
+- 说明：本轮将右上角常驻胶囊改为右栏首页问候行首位（有 pending 时替代「备忘」显示「待查看 N」，无 pending 回退备忘），并修复右栏 PiP 最大化时打开会话看不到中栏（open 前 `autoExitPip`）。

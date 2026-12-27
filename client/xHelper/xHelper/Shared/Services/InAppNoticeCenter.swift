@@ -1,0 +1,148 @@
+import Foundation
+import Combine
+
+/// 应用内通用通知条目：卡面只管展示；点击行为由生产者通过 `onOpen` 注入，
+/// 未来提醒/后台任务等通知直接往 `InAppNoticeCenter` 推，不用改卡片视图。
+struct InAppNotice: Identifiable {
+    let id: String
+    let title: String
+    let body: String
+    let onOpen: () -> Void
+}
+
+/// 应用内通知展示中心：纵向叠卡（折叠最多 3 层，点击展开全部）；15s 自动收起不触发 open；
+/// 展开后暂停自动消失，8s 无操作自动收回折叠态并重新计时。
+@MainActor
+final class InAppNoticeCenter: ObservableObject {
+    static let shared = InAppNoticeCenter()
+
+    static let autoDismissSeconds: TimeInterval = 15
+    static let expandedAutoCollapseSeconds: TimeInterval = 8
+    static let maxStackLayers = 3
+    static let maxExpandedBeforeScroll = 4
+
+    @Published private(set) var notices: [InAppNotice] = []
+    @Published private(set) var isExpanded = false
+
+    private let dismissDelay: TimeInterval
+    private let collapseDelay: TimeInterval
+    private var dismissTask: Task<Void, Never>?
+    private var collapseTask: Task<Void, Never>?
+
+    init(
+        dismissDelay: TimeInterval = InAppNoticeCenter.autoDismissSeconds,
+        collapseDelay: TimeInterval = InAppNoticeCenter.expandedAutoCollapseSeconds
+    ) {
+        self.dismissDelay = dismissDelay
+        self.collapseDelay = collapseDelay
+    }
+
+    func enqueue(_ items: [InAppNotice]) {
+        var seen = Set(notices.map(\.id))
+        let fresh = items.filter { !$0.id.isEmpty && seen.insert($0.id).inserted }
+        guard !fresh.isEmpty else { return }
+        if notices.isEmpty { isExpanded = false }
+        notices.append(contentsOf: fresh)
+        if isExpanded {
+            scheduleCollapse()
+        } else {
+            scheduleDismiss()
+        }
+    }
+
+    /// 关闭某张卡：只从当前展示移除，不标记 opened。
+    func dismiss(id: String) {
+        notices.removeAll { $0.id == id }
+        settleAfterRemoval()
+    }
+
+    /// 通知已打开/已失效：从展示移除。
+    func remove(ids: [String]) {
+        let set = Set(ids)
+        guard !set.isEmpty else { return }
+        notices.removeAll { set.contains($0.id) }
+        settleAfterRemoval()
+    }
+
+    private func settleAfterRemoval() {
+        if notices.isEmpty {
+            finish()
+        } else if notices.count <= 1, isExpanded {
+            isExpanded = false
+            cancelCollapse()
+            scheduleDismiss()
+        } else if isExpanded {
+            scheduleCollapse()
+        } else {
+            scheduleDismiss()
+        }
+    }
+
+    func expand() {
+        guard notices.count > 1, !isExpanded else { return }
+        cancelDismiss()
+        isExpanded = true
+        scheduleCollapse()
+    }
+
+    func collapse() {
+        guard isExpanded else { return }
+        isExpanded = false
+        cancelCollapse()
+        scheduleDismiss()
+    }
+
+    func reset() {
+        cancelTimers()
+        notices = []
+        isExpanded = false
+    }
+
+    private func finish() {
+        cancelTimers()
+        isExpanded = false
+    }
+
+    private func cancelDismiss() {
+        dismissTask?.cancel()
+        dismissTask = nil
+    }
+
+    private func cancelCollapse() {
+        collapseTask?.cancel()
+        collapseTask = nil
+    }
+
+    private func cancelTimers() {
+        cancelDismiss()
+        cancelCollapse()
+    }
+
+    private func scheduleDismiss() {
+        cancelDismiss()
+        let delay = dismissDelay
+        dismissTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: .seconds(delay))
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            self?.reset()
+        }
+    }
+
+    private func scheduleCollapse() {
+        cancelCollapse()
+        let delay = collapseDelay
+        collapseTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: .seconds(delay))
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            self?.collapse()
+        }
+    }
+}

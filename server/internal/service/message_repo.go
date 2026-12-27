@@ -383,50 +383,41 @@ func (r *MessageRepo) ListByConversationCursorByRounds(ctx context.Context, conv
 
 // listRoundsNoCursor 无 cursor：拉取最新 N 轮消息。
 // 查最新 N 条 user 消息 → 取最旧 user 的时间 → 一次范围查询拉该时间至今的全部消息。
+// 没有 user 消息的会话（如主动任务投递的首条就是 assistant）以及最早已选轮为首轮时，
+// 从头拉起（包含首条 user 之前的 assistant 开场消息），避免返回空会话/丢开场消息。
 func (r *MessageRepo) listRoundsNoCursor(ctx context.Context, convID string, rounds int) (*CursorResult, error) {
 	userMsgs, err := r.loadUserMessagesBefore(ctx, convID, nil, rounds)
 	if err != nil {
 		return nil, err
 	}
 	if len(userMsgs) == 0 {
-		return &CursorResult{}, nil
+		messages, err := r.loadLatestMessagesBefore(ctx, convID, nil, rounds*30, true)
+		if err != nil {
+			return nil, err
+		}
+		result := &CursorResult{Messages: messages}
+		if len(messages) > 0 {
+			result.OldestCursor = messages[0].ID
+			result.NewestCursor = messages[len(messages)-1].ID
+			hasMoreBefore, err := r.existsMessageBefore(ctx, convID, messages[0].CreatedAt)
+			if err != nil {
+				return nil, err
+			}
+			result.HasMoreBefore = hasMoreBefore
+		}
+		return result, nil
 	}
 
 	oldestTime := userMsgs[0].CreatedAt
-	messages, err := r.loadMessagesInRange(ctx, convID, &oldestTime, nil, rounds*30, true) // 前端分页排除 tool 消息
+	hasMoreBefore, err := r.existsUserBefore(ctx, convID, oldestTime)
 	if err != nil {
 		return nil, err
 	}
-
-	result := &CursorResult{Messages: messages}
-	if len(messages) > 0 {
-		result.OldestCursor = messages[0].ID
-		result.NewestCursor = messages[len(messages)-1].ID
-		result.HasMoreBefore = r.existsUserBefore(ctx, convID, oldestTime)
-		result.HasMoreAfter = r.existsUserAfter(ctx, convID, userMsgs[len(userMsgs)-1].CreatedAt)
+	var from *time.Time
+	if hasMoreBefore {
+		from = &oldestTime
 	}
-	return result, nil
-}
-
-// listRoundsWithCursor 有 cursor：拉取 cursor 之前 N 轮消息。
-// 查 cursor 之前 N+1 条 user 消息（+1 判 HasMoreBefore）→ 一次范围查询拉 [最旧user时间, cursor时间) 的全部消息。
-func (r *MessageRepo) listRoundsWithCursor(ctx context.Context, convID string, cursorTime *time.Time, rounds int) (*CursorResult, error) {
-	userMsgs, err := r.loadUserMessagesBefore(ctx, convID, cursorTime, rounds+1)
-	if err != nil {
-		return nil, err
-	}
-	if len(userMsgs) == 0 {
-		return &CursorResult{}, nil
-	}
-
-	hasMoreBefore := false
-	if len(userMsgs) > rounds {
-		hasMoreBefore = true
-		userMsgs = userMsgs[:rounds]
-	}
-
-	oldestTime := userMsgs[0].CreatedAt
-	messages, err := r.loadMessagesInRange(ctx, convID, &oldestTime, cursorTime, rounds*30, true) // 前端分页排除 tool 消息
+	messages, err := r.loadMessagesInRange(ctx, convID, from, nil, rounds*30, true) // 前端分页排除 tool 消息
 	if err != nil {
 		return nil, err
 	}
@@ -436,9 +427,118 @@ func (r *MessageRepo) listRoundsWithCursor(ctx context.Context, convID string, c
 		result.OldestCursor = messages[0].ID
 		result.NewestCursor = messages[len(messages)-1].ID
 		result.HasMoreBefore = hasMoreBefore
-		result.HasMoreAfter = r.existsUserAfter(ctx, convID, userMsgs[len(userMsgs)-1].CreatedAt)
+		hasMoreAfter, err := r.existsUserAfter(ctx, convID, userMsgs[len(userMsgs)-1].CreatedAt)
+		if err != nil {
+			return nil, err
+		}
+		result.HasMoreAfter = hasMoreAfter
 	}
 	return result, nil
+}
+
+// listRoundsWithCursor 有 cursor：拉取 cursor 之前 N 轮消息。
+// 查 cursor 之前 N+1 条 user 消息（+1 判 HasMoreBefore）→ 一次范围查询拉 [最旧user时间, cursor时间) 的全部消息；
+// 没有 user 消息（或已无更早 user）时直接按消息时间向前翻，保住只有 assistant 的会话。
+func (r *MessageRepo) listRoundsWithCursor(ctx context.Context, convID string, cursorTime *time.Time, rounds int) (*CursorResult, error) {
+	userMsgs, err := r.loadUserMessagesBefore(ctx, convID, cursorTime, rounds+1)
+	if err != nil {
+		return nil, err
+	}
+	if len(userMsgs) == 0 {
+		messages, err := r.loadLatestMessagesBefore(ctx, convID, cursorTime, rounds*30, true)
+		if err != nil {
+			return nil, err
+		}
+		result := &CursorResult{Messages: messages}
+		if len(messages) > 0 {
+			result.OldestCursor = messages[0].ID
+			result.NewestCursor = messages[len(messages)-1].ID
+			hasMoreBefore, err := r.existsMessageBefore(ctx, convID, messages[0].CreatedAt)
+			if err != nil {
+				return nil, err
+			}
+			hasMoreAfter, err := r.existsMessageAfter(ctx, convID, messages[len(messages)-1].CreatedAt)
+			if err != nil {
+				return nil, err
+			}
+			result.HasMoreBefore = hasMoreBefore
+			result.HasMoreAfter = hasMoreAfter
+		}
+		return result, nil
+	}
+
+	hasMoreBefore := false
+	if len(userMsgs) > rounds {
+		hasMoreBefore = true
+		userMsgs = userMsgs[:rounds]
+	}
+
+	oldestTime := userMsgs[0].CreatedAt
+	var from *time.Time
+	if hasMoreBefore {
+		from = &oldestTime
+	} else {
+		earlierUser, err := r.existsUserBefore(ctx, convID, oldestTime)
+		if err != nil {
+			return nil, err
+		}
+		if earlierUser {
+			from = &oldestTime
+		}
+	}
+	messages, err := r.loadMessagesInRange(ctx, convID, from, cursorTime, rounds*30, true) // 前端分页排除 tool 消息
+	if err != nil {
+		return nil, err
+	}
+
+	result := &CursorResult{Messages: messages}
+	if len(messages) > 0 {
+		result.OldestCursor = messages[0].ID
+		result.NewestCursor = messages[len(messages)-1].ID
+		result.HasMoreBefore = hasMoreBefore
+		hasMoreAfter, err := r.existsUserAfter(ctx, convID, userMsgs[len(userMsgs)-1].CreatedAt)
+		if err != nil {
+			return nil, err
+		}
+		result.HasMoreAfter = hasMoreAfter
+	}
+	return result, nil
+}
+
+// loadLatestMessagesBefore 取 before 之前最新的 limit 条正常消息（排除 tool，按时间正序返回）。
+func (r *MessageRepo) loadLatestMessagesBefore(ctx context.Context, convID string, before *time.Time, limit int, excludeTool bool) ([]model.Message, error) {
+	q := r.db.WithContext(ctx).
+		Where("conversation_id = ? AND status = ?", convID, model.MsgStatusNormal)
+	if excludeTool {
+		q = q.Where("role != ?", "tool")
+	}
+	if before != nil {
+		q = q.Where("created_at < ?", *before)
+	}
+	var temp []model.Message
+	if err := q.Order("created_at DESC, id DESC").Limit(limit).Find(&temp).Error; err != nil {
+		return nil, err
+	}
+	for i, j := 0, len(temp)-1; i < j; i, j = i+1, j-1 {
+		temp[i], temp[j] = temp[j], temp[i]
+	}
+	return temp, nil
+}
+
+func (r *MessageRepo) existsMessageBefore(ctx context.Context, convID string, t time.Time) (bool, error) {
+	var count int64
+	err := r.db.WithContext(ctx).Model(&model.Message{}).
+		Where("conversation_id = ? AND role != ? AND created_at < ? AND status = ?", convID, "tool", t, model.MsgStatusNormal).
+		Count(&count).Error
+	return count > 0, err
+}
+
+func (r *MessageRepo) existsMessageAfter(ctx context.Context, convID string, t time.Time) (bool, error) {
+	var count int64
+	err := r.db.WithContext(ctx).Model(&model.Message{}).
+		Where("conversation_id = ? AND role != ? AND created_at > ? AND status = ?", convID, "tool", t, model.MsgStatusNormal).
+		Count(&count).Error
+	return count > 0, err
 }
 
 // loadMessagesInRange 拉取指定时间范围内的全部正常消息。
@@ -481,21 +581,21 @@ func (r *MessageRepo) loadUserMessagesBefore(ctx context.Context, convID string,
 }
 
 // existsUserBefore 检查是否存在更早的 user 消息。
-func (r *MessageRepo) existsUserBefore(ctx context.Context, convID string, t time.Time) bool {
+func (r *MessageRepo) existsUserBefore(ctx context.Context, convID string, t time.Time) (bool, error) {
 	var count int64
-	r.db.WithContext(ctx).Model(&model.Message{}).
+	err := r.db.WithContext(ctx).Model(&model.Message{}).
 		Where("conversation_id = ? AND role = 'user' AND created_at < ? AND status = ?", convID, t, model.MsgStatusNormal).
-		Count(&count)
-	return count > 0
+		Count(&count).Error
+	return count > 0, err
 }
 
 // existsUserAfter 检查是否存在更新的 user 消息。
-func (r *MessageRepo) existsUserAfter(ctx context.Context, convID string, t time.Time) bool {
+func (r *MessageRepo) existsUserAfter(ctx context.Context, convID string, t time.Time) (bool, error) {
 	var count int64
-	r.db.WithContext(ctx).Model(&model.Message{}).
+	err := r.db.WithContext(ctx).Model(&model.Message{}).
 		Where("conversation_id = ? AND role = 'user' AND created_at > ? AND status = ?", convID, t, model.MsgStatusNormal).
-		Count(&count)
-	return count > 0
+		Count(&count).Error
+	return count > 0, err
 }
 
 // ListRecentRounds 取最近 N 轮，每轮是一个 user 消息及其后所有消息（直到下一个 user）

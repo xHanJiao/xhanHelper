@@ -1,6 +1,9 @@
 import Foundation
 import UserNotifications
 import Combine
+#if os(macOS)
+import AppKit
+#endif
 
 @MainActor
 class NotificationManager: ObservableObject {
@@ -8,24 +11,60 @@ class NotificationManager: ObservableObject {
     static let shared = NotificationManager()
 
     @Published var isAuthorized = false
+    /// 主动任务/主动发现用的系统通知授权状态（设置页与通知卡底部提示读取）。
+    @Published private(set) var proactiveAuthState: ProactiveNotifyAuthState = .notDetermined
     /// 本 App 运行内已提示过的投递 id（重启后清空 → 仍 pending 的再提示一次）。
     private var notifiedProactiveDeliveryIDs = Set<String>()
     private var logProactivePermissionDenied = true
 
+    private static func mapAuthState(_ status: UNAuthorizationStatus) -> ProactiveNotifyAuthState {
+        switch status {
+        case .authorized, .provisional:
+            return .authorized
+        case .denied:
+            return .denied
+        case .notDetermined:
+            return .notDetermined
+        @unknown default:
+            return .denied
+        }
+    }
+
+    func refreshProactiveAuthState() async {
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        let state = Self.mapAuthState(settings.authorizationStatus)
+        proactiveAuthState = state
+        isAuthorized = state == .authorized
+    }
+
+    /// 仅在尚未决定时弹系统权限框；已拒绝直接返回 false（不能再弹，只能引导去系统设置）。
+    func requestProactiveAuthorizationIfNeeded() async -> Bool {
+        // UI 测试实例不弹系统权限框，避免卡住既有用例。
+        if LocalPaths.instanceSlug != nil { return false }
+        await refreshProactiveAuthState()
+        guard proactiveAuthState == .notDetermined else {
+            return proactiveAuthState == .authorized
+        }
+        return await requestAuthorization()
+    }
+
     func requestAuthorization() async -> Bool {
         let center = UNUserNotificationCenter.current()
         let settings = await center.notificationSettings()
+        proactiveAuthState = Self.mapAuthState(settings.authorizationStatus)
         guard settings.authorizationStatus == .notDetermined else {
-            isAuthorized = settings.authorizationStatus == .authorized
+            isAuthorized = proactiveAuthState == .authorized
             return isAuthorized
         }
         do {
             let granted = try await center.requestAuthorization(options: [.alert, .sound, .badge])
             isAuthorized = granted
+            proactiveAuthState = granted ? .authorized : .denied
             LogBuffer.shared.info("[Reminder] notification permission: \(granted ? "granted" : "denied")")
             return granted
         } catch {
             LogBuffer.shared.error("[Reminder] requestAuthorization error: \(error)")
+            await refreshProactiveAuthState()
             return false
         }
     }
@@ -111,13 +150,15 @@ class NotificationManager: ObservableObject {
     }
 
     /// 主动任务投递通知：仅新出现 pending 提示；单条单发、多条合并一条；正文摘要级脱敏截断。
+    /// 通知权限被拒/未开启时只记日志，pending 仍会由 `ProactivePendingCenter` 走应用内通知卡与待查看入口。
     func syncProactiveDeliveries(items: [ProactiveDeliveryItem]) async {
+        await refreshProactiveAuthState()
         guard let plan = ProactiveNotificationPlanner.plan(newItems: items, alreadyNotified: notifiedProactiveDeliveryIDs) else { return }
-        let granted = await requestAuthorization()
+        let granted = await requestProactiveAuthorizationIfNeeded()
         guard granted else {
             if logProactivePermissionDenied {
                 logProactivePermissionDenied = false
-                LogBuffer.shared.info("[Proactive] notification permission denied; pending kept for overview")
+                LogBuffer.shared.info("[Proactive] notification permission denied; pending kept for in-app cards")
             }
             return
         }
@@ -149,3 +190,35 @@ class NotificationManager: ObservableObject {
         #endif
     }
 }
+
+#if os(macOS)
+/// 通知权限已拒绝时无法再次弹系统框，只能深链到系统通知设置。
+enum ProactiveSystemSettings {
+    private static let urls = [
+        "x-apple.systempreferences:com.apple.Notifications-Settings.extension",
+        "x-apple.systempreferences:com.apple.preference.notifications",
+    ]
+
+    @MainActor
+    static func openNotificationSettings() {
+        LogBuffer.shared.info("[Proactive] open notification settings tapped")
+        for raw in urls {
+            guard let url = URL(string: raw) else {
+                LogBuffer.shared.warning("[Proactive] notification settings URL invalid: \(raw)")
+                continue
+            }
+            if NSWorkspace.shared.open(url) {
+                LogBuffer.shared.info("[Proactive] opened notification settings via \(raw)")
+                return
+            }
+            LogBuffer.shared.warning("[Proactive] open notification settings failed: \(raw)")
+        }
+        if let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.systempreferences"),
+           NSWorkspace.shared.open(appURL) {
+            LogBuffer.shared.info("[Proactive] opened System Settings fallback")
+            return
+        }
+        LogBuffer.shared.error("[Proactive] unable to open notification settings")
+    }
+}
+#endif

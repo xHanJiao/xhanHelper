@@ -10,6 +10,8 @@ struct HomeGreetingView: View {
     var pendingReminders: Int?
     var images: Int?
     var monthSpend: Double?
+    /// 主动任务待查看条数 > 0 时，首页统计行首位由「备忘」替换为可点击的「待查看 N」。
+    var proactivePendingCount: Int = 0
     var titleSize: CGFloat = HomeGreetingView.titleSize
     var statsSize: CGFloat = HomeGreetingView.statsSize
     var spacing: CGFloat = HomeGreetingView.spacing
@@ -32,17 +34,21 @@ struct HomeGreetingView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("查看备忘")
+            .help(proactivePendingCount > 0 ? "查看待查看的主动任务结果" : "查看备忘")
             .accessibilityIdentifier("home.stats")
         }
     }
 
-    /// 今日行：备忘 / 图片 / 本月支出。任一路取不到就显示 `—`（不隐藏，免得布局跳动）。
-    /// 整行可点进备忘面板——否则「上面有数字、下面没入口」会显得断头。
+    /// 今日行：待查看（有主动任务 pending 时替代备忘）/ 备忘 / 图片 / 本月支出。任一路取不到就显示 `—`。
+    /// 整行可点进对应面板（有 pending → 打开待查看会话；否则进备忘面板）——避免「有数字无入口」。
     /// 用 HStack 而不是 `Text + Text`（macOS 26 已废弃 `+`）。
     private var todayLine: some View {
         HStack(spacing: 7) {
-            todayItem("备忘", pendingReminders.map(String.init))
+            if proactivePendingCount > 0 {
+                todayItem("待查看", "\(proactivePendingCount)")
+            } else {
+                todayItem("备忘", pendingReminders.map(String.init))
+            }
             separatorDot
             todayItem("图片", images.map(String.init))
             separatorDot

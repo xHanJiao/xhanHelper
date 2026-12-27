@@ -23,6 +23,7 @@ struct SidebarHomeView: View {
     @ObservedObject private var bookVM = BookViewModel.shared
     #endif
     @ObservedObject private var historyStore = HistoryStore.shared
+    @ObservedObject private var proactivePending = ProactivePendingCenter.shared
 
     // MARK: - 首页（问候行 + 入口卡）
 
@@ -86,9 +87,20 @@ struct SidebarHomeView: View {
                 now: context.date,
                 pendingReminders: homeVM.stats.pendingReminders,
                 images: homeVM.stats.images,
-                monthSpend: homeVM.stats.monthSpend
+                monthSpend: homeVM.stats.monthSpend,
+                proactivePendingCount: proactivePending.pendingItems.count
             ) {
-                manager.openPanel(.reminders)
+                let ids = proactivePending.pendingItems.map(\.id)
+                if ids.isEmpty {
+                    manager.openPanel(.reminders)
+                } else {
+                    // 与系统通知/应用内卡片共用点击链路：入队 → open → 切会话
+                    NotificationCenter.default.post(
+                        name: .proactiveDeliveryTapped,
+                        object: nil,
+                        userInfo: ["proactive_delivery_ids": ids]
+                    )
+                }
             }
         }
     }

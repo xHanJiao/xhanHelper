@@ -122,6 +122,38 @@ struct ProactiveDeliveryItem: Codable, Equatable, Identifiable {
         case createdAt = "created_at"
         case expiresAt = "expires_at"
     }
+
+    /// 应用内通知卡标题：投递自带 title 才显示，不造聚合标题。
+    var inAppDisplayTitle: String {
+        title.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// 应用内通知卡正文：摘要级脱敏 + 折叠空白，最多 180 字。
+    var inAppPreviewBody: String {
+        ProactiveNotificationPlanner.sanitize(body, maxRunes: 180)
+    }
+}
+
+/// 主动任务通知授权状态（NotificationManager 从 UNUserNotificationCenter 映射，纯逻辑可测）。
+enum ProactiveNotifyAuthState: Equatable {
+    case notDetermined
+    case authorized
+    case denied
+}
+
+/// 应用内通知卡选择器：每张卡一个投递（一个任务），跳过本次进程已展示过的 id。
+/// 折叠态最多叠 3 层由展示层负责；这里一次最多收 50 条，展开时可看到本批全部。
+enum ProactiveInAppCardPlanner {
+    static let maxBatchCards = 50
+    static let maxBodyRunes = 180
+
+    static func newCards(items: [ProactiveDeliveryItem], shownIDs: Set<String>, limit: Int = maxBatchCards) -> [ProactiveDeliveryItem] {
+        guard limit > 0 else { return [] }
+        return Array(items.filter { item in
+            let id = item.id.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !id.isEmpty && !shownIDs.contains(item.id)
+        }.prefix(limit))
+    }
 }
 
 struct ProactiveNotificationPlan: Equatable {

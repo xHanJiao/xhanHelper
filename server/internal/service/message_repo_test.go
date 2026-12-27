@@ -263,6 +263,179 @@ func TestCursorByRounds_EmptyConv(t *testing.T) {
 	}
 }
 
+func TestCursorByRounds_AssistantOnlyConversation(t *testing.T) {
+	// 主动任务投递会话：首条（且暂时唯一）消息是 assistant，没有 user 消息。
+	repo, cleanup := setupMessageRepo(t)
+	defer cleanup()
+
+	base := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	msg := model.Message{
+		ID:             "a-open",
+		ConversationID: "conv-proactive",
+		UserID:         "user1",
+		Role:           "assistant",
+		Content:        "### 回归测试-once-轻任务\n结果摘要",
+		CreatedAt:      base,
+	}
+	if err := repo.Create(context.Background(), &msg); err != nil {
+		t.Fatalf("seed assistant: %v", err)
+	}
+
+	result, err := repo.ListByConversationCursorByRounds(context.Background(), "conv-proactive", "", "before", 7)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(result.Messages) != 1 || result.Messages[0].ID != "a-open" {
+		t.Fatalf("expected the assistant delivery message, got %+v", result.Messages)
+	}
+	if result.OldestCursor != "a-open" || result.NewestCursor != "a-open" {
+		t.Errorf("unexpected cursors: oldest=%q newest=%q", result.OldestCursor, result.NewestCursor)
+	}
+	if result.HasMoreBefore || result.HasMoreAfter {
+		t.Errorf("expected no more pages, got before=%v after=%v", result.HasMoreBefore, result.HasMoreAfter)
+	}
+}
+
+func TestCursorByRounds_OpeningAssistantIncludedWithFirstRound(t *testing.T) {
+	// 会话首条是 assistant 开场（主动任务投递），用户随后回复：最新页应把开场消息一起带上。
+	repo, cleanup := setupMessageRepo(t)
+	defer cleanup()
+
+	ctx := context.Background()
+	base := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	msgs := []model.Message{
+		{ID: "a-open", ConversationID: "conv1", UserID: "user1", Role: "assistant", Content: "主动任务结果", CreatedAt: base},
+		{ID: "u1", ConversationID: "conv1", UserID: "user1", Role: "user", Content: "谢谢", CreatedAt: base.Add(time.Second)},
+		{ID: "a1", ConversationID: "conv1", UserID: "user1", Role: "assistant", Content: "不客气", CreatedAt: base.Add(2 * time.Second)},
+	}
+	for i := range msgs {
+		if err := repo.Create(ctx, &msgs[i]); err != nil {
+			t.Fatalf("seed %s: %v", msgs[i].ID, err)
+		}
+	}
+
+	result, err := repo.ListByConversationCursorByRounds(ctx, "conv1", "", "before", 7)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	var got []string
+	for _, m := range result.Messages {
+		got = append(got, m.ID)
+	}
+	want := []string{"a-open", "u1", "a1"}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+	}
+	if result.OldestCursor != "a-open" || result.HasMoreBefore {
+		t.Errorf("expected oldest=a-open with no more before, got oldest=%q moreBefore=%v", result.OldestCursor, result.HasMoreBefore)
+	}
+}
+
+func TestCursorByRounds_OpeningAssistantIncludedAcrossPages(t *testing.T) {
+	// 首条为 assistant 开场 + 多轮对话；向前翻页时最后一页仍包含开场消息，且页间不重复。
+	repo, cleanup := setupMessageRepo(t)
+	defer cleanup()
+
+	ctx := context.Background()
+	base := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	seed := []model.Message{
+		{ID: "a-open", ConversationID: "conv1", UserID: "user1", Role: "assistant", Content: "开场", CreatedAt: base},
+		{ID: "u1", ConversationID: "conv1", UserID: "user1", Role: "user", Content: "q1", CreatedAt: base.Add(time.Second)},
+		{ID: "a1", ConversationID: "conv1", UserID: "user1", Role: "assistant", Content: "r1", CreatedAt: base.Add(2 * time.Second)},
+		{ID: "u2", ConversationID: "conv1", UserID: "user1", Role: "user", Content: "q2", CreatedAt: base.Add(3 * time.Second)},
+		{ID: "a2", ConversationID: "conv1", UserID: "user1", Role: "assistant", Content: "r2", CreatedAt: base.Add(4 * time.Second)},
+	}
+	for i := range seed {
+		if err := repo.Create(ctx, &seed[i]); err != nil {
+			t.Fatalf("seed %s: %v", seed[i].ID, err)
+		}
+	}
+
+	page1, err := repo.ListByConversationCursorByRounds(ctx, "conv1", "", "before", 1)
+	if err != nil {
+		t.Fatalf("page1: %v", err)
+	}
+	got1 := make([]string, 0, len(page1.Messages))
+	for _, m := range page1.Messages {
+		got1 = append(got1, m.ID)
+	}
+	if fmt.Sprint(got1) != fmt.Sprint([]string{"u2", "a2"}) {
+		t.Fatalf("page1=%v, want [u2 a2]", got1)
+	}
+	if !page1.HasMoreBefore {
+		t.Fatal("page1 should report more before")
+	}
+	page2, err := repo.ListByConversationCursorByRounds(ctx, "conv1", page1.OldestCursor, "before", 1)
+	if err != nil {
+		t.Fatalf("page2: %v", err)
+	}
+	got2 := make([]string, 0, len(page2.Messages))
+	for _, m := range page2.Messages {
+		got2 = append(got2, m.ID)
+	}
+	if fmt.Sprint(got2) != fmt.Sprint([]string{"a-open", "u1", "a1"}) {
+		t.Fatalf("page2=%v, want [a-open u1 a1]", got2)
+	}
+	if page2.HasMoreBefore {
+		t.Error("page2 should be the beginning")
+	}
+}
+
+func TestCursorByRounds_AssistantOnlyCursorPages(t *testing.T) {
+	// 纯 assistant 会话（无 user 锚点）带 cursor 向前翻页：走消息时间回退分支，has_more_before/after 正确。
+	repo, cleanup := setupMessageRepo(t)
+	defer cleanup()
+
+	ctx := context.Background()
+	base := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	for i := 0; i < 35; i++ {
+		msg := model.Message{
+			ID:             fmt.Sprintf("a-%02d", i),
+			ConversationID: "conv-assistant",
+			UserID:         "user1",
+			Role:           "assistant",
+			Content:        fmt.Sprintf("assistant %d", i),
+			CreatedAt:      base.Add(time.Duration(i) * time.Second),
+		}
+		if err := repo.Create(ctx, &msg); err != nil {
+			t.Fatalf("seed %d: %v", i, err)
+		}
+	}
+
+	page1, err := repo.ListByConversationCursorByRounds(ctx, "conv-assistant", "", "before", 1)
+	if err != nil {
+		t.Fatalf("page1: %v", err)
+	}
+	if len(page1.Messages) != 30 {
+		t.Fatalf("page1 len=%d, want 30", len(page1.Messages))
+	}
+	if page1.OldestCursor != "a-05" || page1.NewestCursor != "a-34" {
+		t.Fatalf("page1 cursors oldest=%q newest=%q", page1.OldestCursor, page1.NewestCursor)
+	}
+	if !page1.HasMoreBefore || page1.HasMoreAfter {
+		t.Errorf("page1 more before=%v after=%v, want true/false", page1.HasMoreBefore, page1.HasMoreAfter)
+	}
+
+	page2, err := repo.ListByConversationCursorByRounds(ctx, "conv-assistant", page1.OldestCursor, "before", 1)
+	if err != nil {
+		t.Fatalf("page2: %v", err)
+	}
+	if len(page2.Messages) != 5 {
+		t.Fatalf("page2 len=%d, want 5", len(page2.Messages))
+	}
+	if page2.OldestCursor != "a-00" || page2.NewestCursor != "a-04" {
+		t.Fatalf("page2 cursors oldest=%q newest=%q", page2.OldestCursor, page2.NewestCursor)
+	}
+	if page2.HasMoreBefore || !page2.HasMoreAfter {
+		t.Errorf("page2 more before=%v after=%v, want false/true", page2.HasMoreBefore, page2.HasMoreAfter)
+	}
+}
+
 func TestCursorByRounds_OnlyUserMessages(t *testing.T) {
 	repo, cleanup := setupMessageRepo(t)
 	defer cleanup()

@@ -108,6 +108,7 @@ POST /api/chat
 - 主动发现（`docs/design/proactive-reflection/`）：Mac 设置页 opt-in 开关（默认关，仅 macOS）；客户端 `ProactiveClientService` 统计连续活跃 ≥30 分钟（`ProactiveCore` 纯逻辑，锁屏/睡眠/idle 重置）→ `POST /api/proactive/reflection/eligible` → 服务端策略门（无并发、距上次 ≥4h、每日 ≤2 次评估/≤2 条投递）建隐藏 reflection run（`SystemKey=reflection:<userID>`、`trigger=reflection`）；固定只读工具面（base + web + unified_search + 隐藏 `proactive_history` + 浏览器只读 11 函数 + 隐藏 `research` + `proactive_finish` reflection 变体），无新增表。
 - 内容门槛：`proactive_finish(done)` 必须有非空 summary + ≥1 条 http/https 来源；`need_user(kind=info)` 必须带 `follow_up.event_id`（本人未删事件；活跃 ≤7 天普通可问，7–30 天需 `importance=high` + 非空 `importance_reason`，>30 天不问；同一事件仅一次 `RefKey=follow_up:<event_id>`，唯一索引冲突降级 silent）；无新增价值必须 silent（不投递不通知）。禁用时暂停隐藏任务、取消 pending run、dismiss 未打开 reflection 投递，运行中收尾转 silent。
 - 并发/兼容：锁序统一 task→run（Claim/Requeue/ScheduleRetry/Finalize/ExpireRuns）；旧客户端未带 `X-Client-Capabilities: reflection_v1` 看不到/不认领 reflection run，新客户端按 `hello.origin` 派生 owner 前缀并清理后台标签；`OpenDeliveries` 按 run 快照 origin 判 reflection 标题；不升 `APIVersion`。
+- 待查看出口：客户端 `ProactivePendingCenter` 把每轮 `pending-deliveries` 映射为通用 `InAppNotice`，由 `InAppNoticeCenter` / `InAppNoticeDeck` 在整窗顶部水平居中展示（淡蓝霜面；一投递一卡、纵向叠卡最多 3 层、点卡背展开全部、15s 自动收起、展开暂停消失且 8s 自动收回）；常驻入口在右栏首页问候行首位（有 pending 时替代「备忘」显示「待查看 N」），与系统通知点击共用 open 链路，打开前退出右栏 PiP；通知权限被拒不会静默丢投递，设置页显示「系统通知」状态并提供去系统设置入口（`docs/bugs/105-proactive-delivery-silent-without-notification-permission.md`）。
 
 ## 数据模型（`server/internal/model/`，按域分组）
 

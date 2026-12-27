@@ -424,5 +424,16 @@ let package = Package(
             dependencies: ["ProactiveCore"],
             path: "Tests/ProactiveCoreTests"
         ),
+        // InAppNoticeCore — 通用应用内通知中心：叠卡/展开/自动收起状态机（可注入秒数做单测）。
+        .target(
+            name: "InAppNoticeCore",
+            path: "xHelper/Shared",
+            sources: ["Services/InAppNoticeCenter.swift"]
+        ),
+        .testTarget(
+            name: "InAppNoticeCoreTests",
+            dependencies: ["InAppNoticeCore"],
+            path: "Tests/InAppNoticeCoreTests"
+        ),
     ]
 )

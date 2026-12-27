@@ -1100,6 +1100,7 @@ struct MacSettingsView: View {
     @State private var reflectionLoading = false
     @State private var reflectionSaving = false
     @State private var reflectionError: String?
+    @ObservedObject private var notificationManager = NotificationManager.shared
 
     // 语音音色：服务端下发白名单，选择存本地（空 = 默认）。
     @AppStorage(VoicePreference.speakerKey) private var storedSpeaker = ""
@@ -1183,6 +1184,13 @@ struct MacSettingsView: View {
         if var current = reflectionConfig {
             current.enabled = enabled
             reflectionConfig = current
+        }
+        if enabled {
+            // 在用户明确开启的语境下请求通知权限；已拒绝则保持开关可用并展示去系统设置入口。
+            // UI 测试实例跳过系统权限框，避免模态弹窗卡住既有用例。
+            Task {
+                _ = await notificationManager.requestProactiveAuthorizationIfNeeded()
+            }
         }
         Task {
             defer { reflectionSaving = false }
@@ -1294,6 +1302,53 @@ struct MacSettingsView: View {
                     Text("开启后，Mac 连续活跃使用约 30 分钟时，助手会联网找可能对你有用的新信息，或对近期未闭环的事问一次；每天最多评估 2 次，没有值得说的不通知。只读记忆/事件/投递历史，可联网搜索并后台只读打开网页（不写文件、不点击、不操作你的页面），可随时关闭。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+
+                    HStack(spacing: 7) {
+                        Image(systemName: "bell")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        Text("系统通知")
+                        Spacer()
+                        switch notificationManager.proactiveAuthState {
+                        case .authorized:
+                            HStack(spacing: 4) {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundStyle(XHColor.appAccent.opacity(0.85))
+                                Text("已开启")
+                                    .foregroundStyle(.secondary)
+                            }
+                        case .denied:
+                            HStack(spacing: 8) {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "exclamationmark.circle.fill")
+                                    Text("未开启")
+                                }
+                                .foregroundStyle(.orange)
+                                Button("去系统设置") {
+                                    ProactiveSystemSettings.openNotificationSettings()
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                        case .notDetermined:
+                            HStack(spacing: 8) {
+                                Text("未开启")
+                                    .foregroundStyle(.secondary)
+                                Button("开启通知") {
+                                    Task { _ = await notificationManager.requestAuthorization() }
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                        }
+                    }
+                    .font(.system(size: 12.5, weight: .medium))
+
+                    if cfg.enabled && notificationManager.proactiveAuthState == .denied {
+                        Text("通知未开启：主动发现结果会留在应用内「待查看」，不会发系统通知。")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
                 }
                 if let reflectionError {
                     Text(reflectionError)
@@ -1592,8 +1647,12 @@ struct MacSettingsView: View {
         .task {
             await loadVoiceConfig()
             await loadReflectionConfig()
+            await notificationManager.refreshProactiveAuthState()
         }
         .onDisappear { stopVoicePreview() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await notificationManager.refreshProactiveAuthState() }
+        }
         // 让窗口底图（AppBackdrop）透出内容区；设置窗标题栏仍为系统原生（D9）。
         .scrollContentBackground(.hidden)
         .tint(XHColor.appAccent)

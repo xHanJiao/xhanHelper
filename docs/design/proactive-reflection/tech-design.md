@@ -408,3 +408,8 @@ func (r *ProactiveRepo) ValidateReflectionFollowUp(ctx, userID string, now time.
 - P2 锁顺序：`ClaimClientRun`/`RequeueClientDisconnected`/`ScheduleRunRetry`/`FinalizeRun` 与禁用/新建统一 task→run（§4.2/§4.4；OPT-09 扩为禁用 vs finalize/claim/断流并发）。
 - P2 会话标题归属：`OpenDeliveries` 按 run 快照 `origin=reflection` 识别（不按 TaskName），同名普通任务保持旧逻辑（§4.4 第 5 点；DLV-R02）。
 - P3 Swift CodingKeys/`observe` 签名、grant 不列 `get_value` 与 TOL-R11 对齐、TOL-R07 用真实工具名、TOL-R12/R13 排序、§4.1/AGENTS 影响补 `X-Client-Capabilities` 契约。
+
+## 后续变更（2026-12-26）
+
+- **应用内待查看与通知权限状态**（`docs/bugs/105-proactive-delivery-silent-without-notification-permission.md`）：客户端新增 `ProactivePendingCenter`，reflection 投递与其他主动任务共用通用 `InAppNoticeCenter` / `InAppNoticeDeck` 的整窗顶部通知卡（一投递一卡、纵向叠卡最多 3 层、点卡背展开、15s 自动收起）；待查看常驻入口放在右栏首页问候行首位（有 pending 时替代「备忘」显示「待查看 N」，无 pending 回退「备忘」）；通知权限被拒不再静默丢投递，卡片底部右对齐「系统通知未开启，去系统设置」；打开会话前若右栏 PiP 最大化先退出 PiP。
+- 设置页「主动发现」区新增「系统通知」状态行：`已开启` / `未开启 + 去系统设置` / 未决定 + `开启通知`；开启主动发现开关时若未决定先请求权限（UI 测试实例跳过），失败不阻止开启并常驻橙色说明；开启后结果仍进入应用内「待查看」。

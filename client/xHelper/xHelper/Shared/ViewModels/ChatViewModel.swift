@@ -851,12 +851,21 @@ class ChatViewModel: ObservableObject {
               !handledServerConfirmIDs.contains(id) else { return }
         handledServerConfirmIDs.insert(id)
         serverConfirmTimeoutTasks.removeValue(forKey: id)?.cancel()
+        let confirm = pendingServerConfirmations.first(where: { $0.confirmID == id })
+        let requestNotifyPermission = approve
+            && confirm?.tool == "proactive"
+            && ["create_task", "update_task"].contains(confirm?.function ?? "")
         let api = apiClient
         Task { @MainActor [weak self] in
             do {
                 try await api.submitToolConfirm(confirmID: id, approved: approve)
                 self?.removePendingServerConfirm(id: id)
                 LogBuffer.shared.info("[Proactive] tool_confirm resolved id=\(id) approved=\(approve)")
+                #if os(macOS)
+                if requestNotifyPermission {
+                    _ = await NotificationManager.shared.requestProactiveAuthorizationIfNeeded()
+                }
+                #endif
             } catch let error as NSError {
                 if error.code == 404 {
                     // 服务端已超时/已消费：幂等忽略

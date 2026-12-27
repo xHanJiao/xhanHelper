@@ -82,6 +82,33 @@ final class ProactiveCoreTests: XCTestCase {
         XCTAssertEqual(plan2?.title, "主动任务有 3 条更新")
     }
 
+    func testInAppCardPlannerOneCardPerDeliveryAndDisplayFields() {
+        let items = [
+            ProactiveDeliveryItem(id: "d0", kind: "result", title: "  任务 A  ", body: "  摘要 A token=abc123  ", taskName: "任务 A", runID: "r0", createdAt: nil, expiresAt: nil),
+            ProactiveDeliveryItem(id: "", kind: "result", title: "空 id", body: "b", taskName: "t", runID: nil, createdAt: nil, expiresAt: nil),
+            ProactiveDeliveryItem(id: "d1", kind: "result", title: "", body: String(repeating: "长", count: 400), taskName: "任务 B", runID: "r1", createdAt: nil, expiresAt: nil),
+            ProactiveDeliveryItem(id: "d2", kind: "question", title: "任务 C", body: "摘要 C", taskName: "任务 C", runID: "r2", createdAt: nil, expiresAt: nil),
+            ProactiveDeliveryItem(id: "d3", kind: "result", title: "任务 D", body: "摘要 D", taskName: "任务 D", runID: "r3", createdAt: nil, expiresAt: nil),
+        ]
+        // 一个投递一张卡；空 id 跳过；默认收本批全部；已展示过的跳过；保持原顺序
+        let cards = ProactiveInAppCardPlanner.newCards(items: items, shownIDs: [])
+        XCTAssertEqual(cards.map(\.id), ["d0", "d1", "d2", "d3"])
+        let limited = ProactiveInAppCardPlanner.newCards(items: items, shownIDs: [], limit: 3)
+        XCTAssertEqual(limited.map(\.id), ["d0", "d1", "d2"])
+        let afterShown = ProactiveInAppCardPlanner.newCards(items: items, shownIDs: ["d0", "d2"])
+        XCTAssertEqual(afterShown.map(\.id), ["d1", "d3"])
+        XCTAssertTrue(ProactiveInAppCardPlanner.newCards(items: items, shownIDs: [], limit: 0).isEmpty)
+        XCTAssertEqual(ProactiveInAppCardPlanner.maxBatchCards, 50)
+
+        // 标题来自投递自身 title（trim），为空就没有标题；正文脱敏且有界
+        XCTAssertEqual(items[0].inAppDisplayTitle, "任务 A")
+        XCTAssertEqual(items[2].inAppDisplayTitle, "")
+        let body = items[0].inAppPreviewBody
+        XCTAssertFalse(body.contains("abc123"))
+        XCTAssertTrue(body.hasPrefix("摘要 A"))
+        XCTAssertLessThanOrEqual(items[2].inAppPreviewBody.count, ProactiveInAppCardPlanner.maxBodyRunes + 1)
+    }
+
     func testPendingTapQueueDedupeRetryAndTerminal() {
         var q = ProactivePendingTapQueue()
         // 未登录也入队；同 id 连点去重

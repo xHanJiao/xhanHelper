@@ -62,6 +62,7 @@ final class ProactiveClientService: ObservableObject {
         pollTask?.cancel()
         pollTask = nil
         stopReflectionSampling()
+        ProactivePendingCenter.shared.reset()
         if isRunning {
             LogBuffer.shared.info("[Proactive] client service stopped")
         }
@@ -277,15 +278,21 @@ final class ProactiveClientService: ObservableObject {
     /// 单轮：先 pending-deliveries（通知），再 pending-run（最多一条 execute）。轮询与执行不重叠。
     private func tick() async {
         guard state.beginPoll(now: Date()) else { return }
-        let api = APIClient(baseURL: baseURL, token: token)
+        let polledToken = token
+        let api = APIClient(baseURL: baseURL, token: polledToken)
         do {
             let items = try await api.proactivePendingDeliveries()
+            guard isRunning, !Task.isCancelled, token == polledToken else { return }
+            ProactivePendingCenter.shared.updatePending(items)
             await NotificationManager.shared.syncProactiveDeliveries(items: items)
+            guard isRunning, !Task.isCancelled, token == polledToken else { return }
         } catch {
             if handleAPIError(error, context: "pending-deliveries") { return }
         }
         do {
-            if let run = try await api.proactivePendingRun(),
+            let run = try await api.proactivePendingRun()
+            guard isRunning, !Task.isCancelled, token == polledToken else { return }
+            if let run = run,
                state.beginExecute(runID: run.runID) {
                 await executeRun(runID: run.runID)
                 state.finishExecute(now: Date())

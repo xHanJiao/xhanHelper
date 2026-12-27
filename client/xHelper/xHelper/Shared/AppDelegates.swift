@@ -1,5 +1,8 @@
 import Foundation
 import UserNotifications
+#if os(macOS)
+import AppKit
+#endif
 
 extension Notification.Name {
     static let reminderTapped = Notification.Name("ReminderTapped")
@@ -54,6 +57,18 @@ final class NotificationDelegateRegistrar: NSObject, UNUserNotificationCenterDel
     func userNotificationCenter(_ center: UNUserNotificationCenter,
                                  willPresent notification: UNNotification,
                                  withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        #if os(macOS)
+        // 主动任务投递：App 在前台且有可见窗口时由应用内通知卡展示，避免与系统 banner 双重提醒；
+        // 其余通知（提醒等）保持原行为。
+        if notification.request.content.userInfo["proactive_delivery_ids"] != nil,
+           NSApp.isActive,
+           let window = AppDelegate.primaryWindow,
+           window.isVisible,
+           !window.isMiniaturized {
+            completionHandler([])
+            return
+        }
+        #endif
         completionHandler([.banner, .sound])
     }
 }

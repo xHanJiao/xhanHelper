@@ -1034,6 +1034,17 @@ struct ContentView: View {
         }
         .coordinateSpace(name: LayoutProbeSpace.name)
         #if os(macOS)
+        .overlay(alignment: .top) {
+            let footer: InAppNoticeFooter? = notificationManager.proactiveAuthState == .denied
+                ? InAppNoticeFooter(
+                    warning: "系统通知未开启",
+                    actionTitle: "去系统设置",
+                    action: { ProactiveSystemSettings.openNotificationSettings() }
+                )
+                : nil
+            InAppNoticeDeck(center: InAppNoticeCenter.shared, footer: footer)
+                .padding(.top, 62)
+        }
         .environment(\.onboardingCoachVisible, coachPage != nil)
         .sheet(isPresented: $showHelp, onDismiss: {
             if pendingCoachReplay {
@@ -1131,6 +1142,7 @@ struct ContentView: View {
             do {
                 let convID = try await api.openProactiveDeliveries(ids: ids)
                 coord.succeed()
+                ProactivePendingCenter.shared.markOpened(ids: ids)
                 LogBuffer.shared.info("[Proactive] open deliveries success conv=\(convID)")
                 await openProactiveConversation(convID)
             } catch {
@@ -1138,7 +1150,10 @@ struct ContentView: View {
                 let status: Int? = ns.domain == "APIClient" ? ns.code : nil
                 LogBuffer.shared.warning("[Proactive] open deliveries failed status=\(status ?? -1): \(ns.localizedDescription)")
                 coord.fail(statusCode: status, now: Date())
-                if status == 404 || status == 410 { continue }
+                if status == 404 || status == 410 {
+                    // 整批可能只有一条过期/失效；不要连带抹掉同批仍有效的待查看，等下一轮 poll 对齐。
+                    continue
+                }
                 break
             }
         }
@@ -1146,6 +1161,8 @@ struct ContentView: View {
 
     private func openProactiveConversation(_ convID: String) async {
         #if os(macOS)
+        // 右栏 PiP 最大化时中栏聊天被隐藏；先退出 PiP，否则看起来像点了没反应。
+        autoExitPip(reason: "proactiveOpen")
         await chatTabManager.openConversation(id: convID, title: "主动任务")
         #else
         selectedTab = "chat"

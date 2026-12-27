@@ -63,6 +63,43 @@ final class InAppNoticeCenterTests: XCTestCase {
         XCTAssertEqual(dismissed, ["a"], "reset 不应触发手动 dismiss")
     }
 
+    func testOutsideClickCollapsesExpandedThenHidesCollapsedWithoutManualDismiss() {
+        var dismissed: [String] = []
+        let center = InAppNoticeCenter(dismissDelay: 5, collapseDelay: 5)
+        center.enqueue([
+            InAppNotice(id: "a", title: "a", body: "body", onOpen: {}, onManualDismiss: { dismissed.append("a") }),
+            InAppNotice(id: "b", title: "b", body: "body", onOpen: {}, onManualDismiss: { dismissed.append("b") }),
+        ])
+        center.expand()
+        XCTAssertEqual(center.outsideClickAction(insideDeck: true), .none)
+        center.handleOutsideClick(insideDeck: true)
+        XCTAssertTrue(center.isExpanded, "点卡片内部不收起")
+
+        XCTAssertEqual(center.outsideClickAction(insideDeck: false), .collapse)
+        center.handleOutsideClick(insideDeck: false)
+        XCTAssertFalse(center.isExpanded, "展开态点外部应收起")
+        XCTAssertEqual(center.notices.count, 2, "收起不应清掉卡片")
+
+        XCTAssertEqual(center.outsideClickAction(insideDeck: false), .hide)
+        center.handleOutsideClick(insideDeck: false)
+        XCTAssertTrue(center.notices.isEmpty, "收起态再点外对应隐藏卡片")
+        XCTAssertEqual(center.outsideClickAction(insideDeck: false), .none)
+        XCTAssertEqual(dismissed, [], "点外部不算手动 dismiss")
+    }
+
+    func testNoteUserInteractionResetsCollapseTimer() async throws {
+        let center = InAppNoticeCenter(dismissDelay: 5, collapseDelay: 0.3)
+        center.enqueue([notice("a"), notice("b")])
+        center.expand()
+        try await Task.sleep(for: .milliseconds(150))
+        center.noteUserInteraction()
+        try await Task.sleep(for: .milliseconds(220))
+        XCTAssertTrue(center.isExpanded, "滚动等互动应重置 8s 自动收起计时")
+        try await Task.sleep(for: .milliseconds(180))
+        XCTAssertFalse(center.isExpanded)
+        center.reset()
+    }
+
     func testScrollBoundsClamp() {
         XCTAssertEqual(InAppNoticeScroll.maxOffset(contentHeight: 400, viewportHeight: 560), 0)
         XCTAssertEqual(InAppNoticeScroll.maxOffset(contentHeight: 900, viewportHeight: 560), 340)

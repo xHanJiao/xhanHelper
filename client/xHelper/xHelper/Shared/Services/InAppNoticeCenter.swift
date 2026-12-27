@@ -12,6 +12,13 @@ struct InAppNotice: Identifiable {
     var onManualDismiss: (() -> Void)? = nil
 }
 
+/// 点击卡片外部的处理：展开态收回叠卡，叠卡态隐藏卡片（只清本地展示，不算手动 dismiss）。
+enum InAppNoticeOutsideClick: Equatable {
+    case none
+    case collapse
+    case hide
+}
+
 /// 展开卡片列表的自定义滚动边界计算（视口固定高度，内容纯 VStack）。
 enum InAppNoticeScroll {
     static func maxOffset(contentHeight: CGFloat, viewportHeight: CGFloat) -> CGFloat {
@@ -104,6 +111,33 @@ final class InAppNoticeCenter: ObservableObject {
         isExpanded = false
         cancelCollapse()
         scheduleDismiss()
+    }
+
+    /// 点击卡片区域外：展开时收回叠卡，收起时隐藏卡片；均不触发 onManualDismiss。
+    func outsideClickAction(insideDeck: Bool) -> InAppNoticeOutsideClick {
+        guard !insideDeck, !notices.isEmpty else { return .none }
+        return isExpanded ? .collapse : .hide
+    }
+
+    func handleOutsideClick(insideDeck: Bool) {
+        switch outsideClickAction(insideDeck: insideDeck) {
+        case .none:
+            break
+        case .collapse:
+            collapse()
+        case .hide:
+            reset()
+        }
+    }
+
+    /// 用户与卡片互动（如滚动列表）时重置当前自动收起/消失计时。
+    func noteUserInteraction() {
+        guard !notices.isEmpty else { return }
+        if isExpanded {
+            scheduleCollapse()
+        } else {
+            scheduleDismiss()
+        }
     }
 
     func reset() {

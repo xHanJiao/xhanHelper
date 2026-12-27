@@ -178,6 +178,9 @@ struct InAppNoticeDeck: View {
                     collapsedStack
                 }
             }
+            .background(NoticeOutsideClickMonitor { inside in
+                center.handleOutsideClick(insideDeck: inside)
+            })
             .animation(.easeInOut(duration: 0.2), value: center.notices.map(\.id))
             .animation(.easeInOut(duration: 0.2), value: center.isExpanded)
             .transition(.move(edge: .top).combined(with: .opacity))
@@ -209,6 +212,7 @@ struct InAppNoticeDeck: View {
                         contentHeight: expandedContentHeight,
                         viewportHeight: maxHeight
                     )
+                    center.noteUserInteraction()
                 })
         } else {
             measured
@@ -304,6 +308,55 @@ struct InAppNoticeDeck: View {
         .shadow(color: .black.opacity(0.06), radius: 4, y: 2)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+}
+
+/// 窗口级点击监听：把点击是否落在卡片区域内交给回调；事件继续穿透到底下控件。
+private struct NoticeOutsideClickMonitor: NSViewRepresentable {
+    var onClick: (Bool) -> Void
+
+    func makeNSView(context: Context) -> ClickView {
+        let view = ClickView()
+        view.onClick = onClick
+        return view
+    }
+
+    func updateNSView(_ nsView: ClickView, context: Context) {
+        nsView.onClick = onClick
+    }
+
+    final class ClickView: NSView {
+        var onClick: ((Bool) -> Void)?
+        private var monitor: Any?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            if newWindow == nil { removeMonitor() }
+            super.viewWillMove(toWindow: newWindow)
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            installMonitorIfNeeded()
+        }
+
+        private func installMonitorIfNeeded() {
+            guard window != nil, monitor == nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+                guard let self, let window = self.window, event.window === window else { return event }
+                let point = self.convert(event.locationInWindow, from: nil)
+                self.onClick?(self.bounds.contains(point))
+                return event
+            }
+        }
+
+        private func removeMonitor() {
+            if let monitor {
+                NSEvent.removeMonitor(monitor)
+                self.monitor = nil
+            }
+        }
     }
 }
 

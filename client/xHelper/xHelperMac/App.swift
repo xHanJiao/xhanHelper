@@ -16,11 +16,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var quitTimer: Timer?
     private var isQuittingByHold = false
 
-    /// 禁用 AppKit 窗口场景恢复：上次退出时若主窗处于关闭态（驻留后退出），零窗口状态会在下次启动被照搬，
-    /// 即使场景有 .restorationBehavior(.disabled) 也可能复现（docs/bugs/095）。
-    func application(_ application: NSApplication, shouldRestoreApplicationState coder: NSCoder) -> Bool { false }
-    func application(_ application: NSApplication, shouldSaveApplicationState coder: NSCoder) -> Bool { false }
-
     func applicationDidFinishLaunching(_ notification: Notification) {
         // dev 视觉标识（UI-7）：Dock 图标右下角打一个 dev 角标（两个 .app 图标否则一模一样）。
         applyDevIconBadgeIfNeeded()
@@ -731,8 +726,10 @@ enum xhanHelperLauncher {
     static func main() {
         TestInstance.bootstrapIfNeeded()
         _ = XHCefRuntime.executeSubprocessIfNeeded()
-        // 双保险（docs/bugs/095）：任何启动方式都不保存/恢复窗口状态，避免零窗口被持久化。
+        // 双保险（docs/bugs/095）：不保存/恢复窗口状态，避免零窗口持久化状态在下次启动被照搬。
+        // ApplePersistenceIgnoreState 让 AppKit 直接忽略历史持久化状态（.restorationBehavior(.disabled) 不会清掉旧记录）。
         UserDefaults.standard.set(false, forKey: "NSQuitAlwaysKeepsWindows")
+        UserDefaults.standard.set(true, forKey: "ApplePersistenceIgnoreState")
         xhanHelperMacApp.main()
     }
 }

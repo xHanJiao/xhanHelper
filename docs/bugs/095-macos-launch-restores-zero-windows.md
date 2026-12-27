@@ -37,3 +37,4 @@
 ## 后续变更
 
 - 2026-12-25：`.restorationBehavior(.disabled)` 仍可能读到旧的零窗口恢复状态（Debug 启动复现无主窗，`-ApplePersistenceIgnoreState YES` 可出窗，删除 `T/xhanx.cn.xHelperMac.dev.savedState` 后正常）。补双保险：`AppDelegate` 实现 `application(_:shouldRestoreApplicationState:)` / `shouldSaveApplicationState` 均返回 `false`，并在 `xhanHelperLauncher.main()` 启动前设 `NSQuitAlwaysKeepsWindows = false`（影响文件：`client/xHelper/xHelperMac/App.swift`）。
+- 2026-12-27：12-25 的两个 delegate 方法在 macOS 27 SDK 的 `NSApplicationDelegate` 里并不存在，编译器没有暴露成 ObjC selector，从未被 AppKit 调用（死代码）——旧持久化状态仍在，Xcode 以 `dontMakeFrontmost=1`（后台、不激活）启动时 SwiftUI 照搬零窗口状态，主窗永久不出现，点 Dock 也唤不回（该 bundle 域 `hasPersistentStateToRestore=1`；换新 bundle id 或 `open -n -g` 新域正常）。根治：`xhanHelperLauncher.main()` 里设 `UserDefaults.standard.set(true, forKey: "ApplePersistenceIgnoreState")`，让 AppKit 在启动时直接忽略历史持久化状态（实测同 bundle 后台启动 `hasPersistentStateToRestore=0` 且主窗出现）；删除两个无效的 delegate 方法（影响文件：`client/xHelper/xHelperMac/App.swift`）。

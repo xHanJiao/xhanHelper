@@ -717,6 +717,8 @@ type FinalizeOpts struct {
 	DeliveryKind       string // result | question | permission（state 非 done/need_user 时为空）
 	DeliveryTitle      string
 	DeliveryBody       string
+	DeliveryCardTitle  string
+	DeliveryCardBody   string
 	DeliveryQuestion   string
 	DeliveryDeniedJSON string
 	DeliveryTTL        time.Duration
@@ -866,6 +868,8 @@ func (r *ProactiveRepo) FinalizeRun(ctx context.Context, runID string, now time.
 					Kind:                 opts.DeliveryKind,
 					Title:                title,
 					Body:                 opts.DeliveryBody,
+					CardTitle:            opts.DeliveryCardTitle,
+					CardBody:             opts.DeliveryCardBody,
 					Question:             opts.DeliveryQuestion,
 					PermissionDeniedJSON: opts.DeliveryDeniedJSON,
 					State:                model.ProactiveDeliveryPending,

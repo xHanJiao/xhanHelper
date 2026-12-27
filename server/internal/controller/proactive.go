@@ -287,11 +287,19 @@ func (h *ProactiveHandler) PendingDeliveries(c *gin.Context) {
 	items := make([]gin.H, 0, len(rows))
 	for i := range rows {
 		d := &rows[i]
+		title := strings.TrimSpace(d.CardTitle)
+		if title == "" {
+			title = d.Title
+		}
+		body := strings.TrimSpace(d.CardBody)
+		if body == "" {
+			body = d.Body
+		}
 		items = append(items, gin.H{
 			"id":         d.ID,
 			"kind":       d.Kind,
-			"title":      d.Title,
-			"body":       d.Body,
+			"title":      title,
+			"body":       body,
 			"task_name":  d.TaskName,
 			"run_id":     d.RunID,
 			"created_at": d.CreatedAt,

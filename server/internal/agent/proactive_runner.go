@@ -37,19 +37,21 @@ type ProactiveAttemptOptions struct {
 }
 
 type proactiveDecision struct {
-	state         string // done | need_user | failed | retry
-	errCode       string
-	errorText     string
-	summary       string
-	artifacts     []model.ProactiveArtifact
-	retryNext     time.Time
-	retryReason   string
-	deliveryKind  string
-	deliveryTitle string
-	deliveryBody  string
-	question      string
-	refKey        *string
-	grantableDeny []string
+	state             string // done | need_user | failed | retry
+	errCode           string
+	errorText         string
+	summary           string
+	artifacts         []model.ProactiveArtifact
+	retryNext         time.Time
+	retryReason       string
+	deliveryKind      string
+	deliveryTitle     string
+	deliveryBody      string
+	deliveryCardTitle string
+	deliveryCardBody  string
+	question          string
+	refKey            *string
+	grantableDeny     []string
 }
 
 type proactiveAttemptState struct {
@@ -446,6 +448,8 @@ func decideProactiveFinish(rawArgs json.RawMessage, run *model.ProactiveRun, sna
 	var a struct {
 		Outcome   string                    `json:"outcome"`
 		Summary   string                    `json:"summary"`
+		CardTitle string                    `json:"card_title"`
+		CardBody  string                    `json:"card_body"`
 		Artifacts []model.ProactiveArtifact `json:"artifacts"`
 		Retry     *struct {
 			Reason       string `json:"reason"`
@@ -467,6 +471,8 @@ func decideProactiveFinish(rawArgs json.RawMessage, run *model.ProactiveRun, sna
 	}
 	outcome := strings.TrimSpace(a.Outcome)
 	summary := truncateRunesStr(strings.TrimSpace(a.Summary), 2000)
+	cardTitle := cleanCardCopy(a.CardTitle, 24)
+	cardBody := cleanCardCopy(a.CardBody, 80)
 	switch outcome {
 	case "done":
 		if summary == "" {
@@ -497,12 +503,14 @@ func decideProactiveFinish(rawArgs json.RawMessage, run *model.ProactiveRun, sna
 			body = b.String()
 		}
 		dec := &proactiveDecision{
-			state:         model.ProactiveRunDone,
-			summary:       summary,
-			artifacts:     artifacts,
-			deliveryKind:  model.ProactiveDeliveryResult,
-			deliveryTitle: deliveryTitleFor(snap.TaskName),
-			deliveryBody:  body,
+			state:             model.ProactiveRunDone,
+			summary:           summary,
+			artifacts:         artifacts,
+			deliveryKind:      model.ProactiveDeliveryResult,
+			deliveryTitle:     deliveryTitleFor(snap.TaskName),
+			deliveryBody:      body,
+			deliveryCardTitle: cardTitle,
+			deliveryCardBody:  cardBody,
 		}
 		return dec, &tool.Result{Success: true, Data: json.RawMessage(`{"accepted":true}`)}
 	case "retry":
@@ -564,13 +572,15 @@ func decideProactiveFinish(rawArgs json.RawMessage, run *model.ProactiveRun, sna
 			}
 		}
 		dec := &proactiveDecision{
-			state:         model.ProactiveRunNeedUser,
-			summary:       summary,
-			deliveryKind:  deliveryKind,
-			deliveryTitle: deliveryTitleFor(snap.TaskName),
-			deliveryBody:  body,
-			question:      question,
-			grantableDeny: denied,
+			state:             model.ProactiveRunNeedUser,
+			summary:           summary,
+			deliveryKind:      deliveryKind,
+			deliveryTitle:     deliveryTitleFor(snap.TaskName),
+			deliveryBody:      body,
+			deliveryCardTitle: cardTitle,
+			deliveryCardBody:  cardBody,
+			question:          question,
+			grantableDeny:     denied,
 		}
 		return dec, &tool.Result{Success: true, Data: json.RawMessage(`{"accepted":true}`)}
 	case "failed":
@@ -605,6 +615,11 @@ func truncateRunesStr(s string, max int) string {
 		return s
 	}
 	return string(rs[:max])
+}
+
+// cleanCardCopy 清洗通知卡片文案：折叠空白为单空格并截断；空串保持空，由展示层回退旧文案。
+func cleanCardCopy(s string, max int) string {
+	return truncateRunesStr(strings.Join(strings.Fields(s), " "), max)
 }
 
 func marshalRefusals(refusals []model.ProactiveRefusal) string {
@@ -740,6 +755,8 @@ func (o *Orchestrator) applyProactiveDecision(run *model.ProactiveRun, snap *mod
 			DeliveryKind:       dec.deliveryKind,
 			DeliveryTitle:      dec.deliveryTitle,
 			DeliveryBody:       dec.deliveryBody,
+			DeliveryCardTitle:  dec.deliveryCardTitle,
+			DeliveryCardBody:   dec.deliveryCardBody,
 			DeliveryQuestion:   dec.question,
 			DeliveryDeniedJSON: deniedJSON,
 			DeliveryTTL:        o.proactiveDeliveryTTL(),

@@ -318,6 +318,65 @@ func TestProactiveReadEndpointsAndOpen(t *testing.T) {
 	}
 }
 
+func TestProactivePendingDeliveries_CardCopyMapping(t *testing.T) {
+	env := setupCtrlProactive(t)
+	now := env.now
+	r := ctrlEngine(env, "u1")
+	expires := now.Add(time.Hour)
+	base := func(id, runID string, created time.Time) model.ProactiveDelivery {
+		return model.ProactiveDelivery{ID: id, UserID: "u1", TaskID: "t-" + id, TaskName: "任务", RunID: runID,
+			Kind: model.ProactiveDeliveryResult, State: model.ProactiveDeliveryPending, CreatedAt: created, ExpiresAt: expires}
+	}
+	d1 := base("card-full", "run-card-full", now)
+	d1.Title, d1.Body, d1.CardTitle, d1.CardBody = "旧标题", "旧正文", "卡片标题", "卡片正文"
+	d2 := base("card-title-only", "run-card-title-only", now.Add(time.Second))
+	d2.Title, d2.Body, d2.CardTitle = "回退标题", "回退正文", "只换标题"
+	d3 := base("card-none", "run-card-none", now.Add(2*time.Second))
+	d3.Title, d3.Body = "纯旧标题", "纯旧正文"
+	d4 := base("card-body-only", "run-card-body-only", now.Add(3*time.Second))
+	d4.Title, d4.Body, d4.CardBody = "标题回退", "旧正文", "只换正文"
+	for _, d := range []model.ProactiveDelivery{d1, d2, d3, d4} {
+		if err := env.db.Create(&d).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := ctrlDo(t, r, "GET", "/api/proactive/pending-deliveries", nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), "card_title") || strings.Contains(w.Body.String(), "card_body") {
+		t.Errorf("response must not expose card_* keys: %s", w.Body.String())
+	}
+	var payload struct {
+		Data struct {
+			Items []map[string]any `json:"items"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][2]string{
+		"card-full":       {"卡片标题", "卡片正文"},
+		"card-title-only": {"只换标题", "回退正文"},
+		"card-none":       {"纯旧标题", "纯旧正文"},
+		"card-body-only":  {"标题回退", "只换正文"},
+	}
+	if len(payload.Data.Items) != len(want) {
+		t.Fatalf("items=%d want %d: %s", len(payload.Data.Items), len(want), w.Body.String())
+	}
+	for _, item := range payload.Data.Items {
+		id, _ := item["id"].(string)
+		exp, ok := want[id]
+		if !ok {
+			t.Errorf("unexpected item %s", id)
+			continue
+		}
+		if item["title"] != exp[0] || item["body"] != exp[1] {
+			t.Errorf("%s: title=%v body=%v want %q/%q", id, item["title"], item["body"], exp[0], exp[1])
+		}
+	}
+}
+
 func TestProactiveDismissEndpoint(t *testing.T) {
 	env := setupCtrlProactive(t)
 	now := env.now

@@ -445,7 +445,7 @@ func TestReflectionE2E_EnableEligibleExecuteDeliveryOpen(t *testing.T) {
 	toolCall := llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{{
 		ID: "s1", Function: llm.ToolCallFunction{Name: "web__search", Arguments: `{"query":"new fact"}`},
 	}}}
-	finishArgs := `{"outcome":"done","title":"一个新的发现","summary":"找到外部新事实","sources":["https://example.com/news"]}`
+	finishArgs := `{"outcome":"done","title":"一个新的发现","card_body":"新发现来了，点开看详情","summary":"找到外部新事实","sources":["https://example.com/news"]}`
 	finish := llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{{
 		ID: "f1", Function: llm.ToolCallFunction{Name: "proactive_finish__finish", Arguments: finishArgs},
 	}}}
@@ -494,8 +494,8 @@ func TestReflectionE2E_EnableEligibleExecuteDeliveryOpen(t *testing.T) {
 	}
 	item, _ := items[0].(map[string]any)
 	deliveryID, _ := item["id"].(string)
-	if item["title"] != "一个新的发现" || item["task_name"] != "主动发现" || !strings.Contains(item["body"].(string), "https://example.com/news") {
-		t.Errorf("delivery item wrong: %+v", item)
+	if item["title"] != "一个新的发现" || item["task_name"] != "主动发现" || item["body"] != "新发现来了，点开看详情" || strings.Contains(item["body"].(string), "https://example.com/news") {
+		t.Errorf("delivery item wrong (card copy without sources): %+v", item)
 	}
 	// open -> lazy conversation with delivery title, first message includes source
 	w = ctrlDoReq(t, r, "POST", "/api/proactive/deliveries/open", "application/json", []byte(fmt.Sprintf(`{"delivery_ids":[%q]}`, deliveryID)), nil)

@@ -102,15 +102,19 @@ type ProactiveRun struct {
 
 // ProactiveDelivery — 独立投递记录（一个 run 至多一条）。
 type ProactiveDelivery struct {
-	ID                   string     `gorm:"primaryKey;size:36" json:"id"`
-	UserID               string     `gorm:"size:36;not null;index:idx_proactive_deliveries_user_state,priority:1;uniqueIndex:idx_proactive_deliveries_user_ref,priority:1;index:idx_proactive_deliveries_user_created,priority:1" json:"user_id"`
-	TaskID               string     `gorm:"size:36;not null" json:"task_id"`
-	TaskName             string     `gorm:"size:200;not null" json:"task_name"`
-	RunID                string     `gorm:"size:36;not null;uniqueIndex" json:"run_id"`
-	RefKey               *string    `gorm:"size:80;uniqueIndex:idx_proactive_deliveries_user_ref,priority:2" json:"ref_key,omitempty"`
-	Kind                 string     `gorm:"size:20;not null" json:"kind"`
-	Title                string     `gorm:"size:200;not null" json:"title"`
-	Body                 string     `gorm:"type:text;not null" json:"body"`
+	ID       string  `gorm:"primaryKey;size:36" json:"id"`
+	UserID   string  `gorm:"size:36;not null;index:idx_proactive_deliveries_user_state,priority:1;uniqueIndex:idx_proactive_deliveries_user_ref,priority:1;index:idx_proactive_deliveries_user_created,priority:1" json:"user_id"`
+	TaskID   string  `gorm:"size:36;not null" json:"task_id"`
+	TaskName string  `gorm:"size:200;not null" json:"task_name"`
+	RunID    string  `gorm:"size:36;not null;uniqueIndex" json:"run_id"`
+	RefKey   *string `gorm:"size:80;uniqueIndex:idx_proactive_deliveries_user_ref,priority:2" json:"ref_key,omitempty"`
+	Kind     string  `gorm:"size:20;not null" json:"kind"`
+	Title    string  `gorm:"size:200;not null" json:"title"`
+	Body     string  `gorm:"type:text;not null" json:"body"`
+	// CardTitle / CardBody — 通知卡片展示文案（空=展示层回退 Title/Body）。不加 not null：
+	// SQLite 老库 ALTER TABLE ADD COLUMN 不接受无默认值 NOT NULL（同 artifact.SourceHTML）。
+	CardTitle            string     `gorm:"size:200" json:"-"`
+	CardBody             string     `gorm:"type:text" json:"-"`
 	Question             string     `gorm:"type:text" json:"-"`
 	PermissionDeniedJSON string     `gorm:"type:text" json:"-"`
 	State                string     `gorm:"size:20;not null;index:idx_proactive_deliveries_user_state,priority:2;index:idx_proactive_deliveries_expires_state,priority:2" json:"state"`

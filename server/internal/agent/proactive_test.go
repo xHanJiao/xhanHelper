@@ -391,6 +391,95 @@ func TestDecideProactiveFinish_NeedUserPermissionAndFailed(t *testing.T) {
 	}
 }
 
+func TestDecideProactiveFinish_CardCopy(t *testing.T) {
+	now := time.Date(2026, 12, 26, 1, 0, 0, 0, time.UTC)
+	run := testRunForDecision(now, 1, 6, nil)
+	snap := testProactiveSnapshot("")
+	st := &proactiveAttemptState{}
+	// done 带卡片字段：空白折叠、与完整 deliveryBody 互不污染、不触发 DisallowUnknownFields
+	logs := []ToolCallLog{{Tool: "document", Function: "create_document", Result: &tool.Result{Success: true, Data: json.RawMessage(`{"id":"doc-1"}`)}}}
+	dec, res := decideProactiveFinish(json.RawMessage(`{"outcome":"done","summary":"完整总结","card_title":"  昨晚睡了\n7h20m  ","card_body":"深睡\t1h50m，\n已写入睡眠台账","artifacts":[{"type":"document","id":"doc-1"}]}`), run, snap, logs, now, st)
+	if dec.state != model.ProactiveRunDone || !res.Success {
+		t.Fatalf("done with card copy failed: dec=%+v res=%+v", dec, res)
+	}
+	if dec.deliveryCardTitle != "昨晚睡了 7h20m" || dec.deliveryCardBody != "深睡 1h50m， 已写入睡眠台账" {
+		t.Errorf("card copy wrong: title=%q body=%q", dec.deliveryCardTitle, dec.deliveryCardBody)
+	}
+	if dec.deliveryBody != "完整总结\n\n产出：\n- document: doc-1" {
+		t.Errorf("delivery body should stay full summary+artifacts: %q", dec.deliveryBody)
+	}
+	// 缺省 / null / 空白 / 只填一个字段
+	for _, tc := range []struct {
+		raw         string
+		wantTitle   string
+		wantBody    string
+		wantState   string
+		wantErrCode string
+	}{
+		{`{"outcome":"done","summary":"s"}`, "", "", model.ProactiveRunDone, ""},
+		{`{"outcome":"done","summary":"s","card_title":null,"card_body":null}`, "", "", model.ProactiveRunDone, ""},
+		{`{"outcome":"done","summary":"s","card_title":" ","card_body":" \n\t "}`, "", "", model.ProactiveRunDone, ""},
+		{`{"outcome":"done","summary":"s","card_title":"只有标题"}`, "只有标题", "", model.ProactiveRunDone, ""},
+		{`{"outcome":"done","summary":"s","card_body":"只有正文"}`, "", "只有正文", model.ProactiveRunDone, ""},
+		{`{"outcome":"done","summary":"s","card_title":123}`, "", "", model.ProactiveRunFailed, "finish_invalid"},
+		{`{"outcome":"done","summary":"s","card_body":["x"]}`, "", "", model.ProactiveRunFailed, "finish_invalid"},
+	} {
+		dec, _ := decideProactiveFinish(json.RawMessage(tc.raw), run, snap, nil, now, st)
+		if dec.state != tc.wantState || dec.errCode != tc.wantErrCode {
+			t.Errorf("%s: state=%s errCode=%s want %s/%s", tc.raw, dec.state, dec.errCode, tc.wantState, tc.wantErrCode)
+			continue
+		}
+		if dec.deliveryCardTitle != tc.wantTitle || dec.deliveryCardBody != tc.wantBody {
+			t.Errorf("%s: card title=%q body=%q want %q/%q", tc.raw, dec.deliveryCardTitle, dec.deliveryCardBody, tc.wantTitle, tc.wantBody)
+		}
+	}
+	// 超长截断：标题 24 rune / 正文 80 rune
+	longArgs, _ := json.Marshal(map[string]any{"outcome": "done", "summary": "s", "card_title": strings.Repeat("标", 30), "card_body": strings.Repeat("文", 100)})
+	dec, res = decideProactiveFinish(longArgs, run, snap, nil, now, st)
+	if dec.state != model.ProactiveRunDone || !res.Success || dec.deliveryCardTitle != strings.Repeat("标", 24) || dec.deliveryCardBody != strings.Repeat("文", 80) {
+		t.Errorf("overlong card copy not truncated: state=%s titleLen=%d bodyLen=%d", dec.state, len([]rune(dec.deliveryCardTitle)), len([]rune(dec.deliveryCardBody)))
+	}
+	// need_user(info/permission) 带/不带卡片字段
+	dec, res = decideProactiveFinish(json.RawMessage(`{"outcome":"need_user","summary":"已记录部分","card_title":"需要你确认","card_body":"请确认是否继续记录","need":{"kind":"info","question":"本周喝咖啡了吗？"}}`), run, snap, nil, now, st)
+	if dec.state != model.ProactiveRunNeedUser || !res.Success || dec.deliveryCardTitle != "需要你确认" || dec.deliveryCardBody != "请确认是否继续记录" {
+		t.Errorf("need_user with card copy wrong: %+v res=%+v", dec, res)
+	}
+	st.recordRefusal(model.ProactiveRefusal{Server: "mi-fitness", MCPTool: "write_health", Grantable: true})
+	dec, _ = decideProactiveFinish(json.RawMessage(`{"outcome":"need_user","summary":"已记录部分","need":{"kind":"permission","question":"能授权写入吗？"}}`), run, snap, nil, now, st)
+	if dec.state != model.ProactiveRunNeedUser || dec.deliveryCardTitle != "" || dec.deliveryCardBody != "" {
+		t.Errorf("permission without card copy should fall back: %+v", dec)
+	}
+	if !strings.Contains(dec.deliveryBody, "还需要授权") || !strings.Contains(dec.deliveryBody, "mcp: mi-fitness / write_health") {
+		t.Errorf("permission fallback body missing denied list: %s", dec.deliveryBody)
+	}
+	dec, _ = decideProactiveFinish(json.RawMessage(`{"outcome":"need_user","summary":"已记录部分","card_title":"需要授权","card_body":"请授权写入健康数据","need":{"kind":"permission","question":"能授权写入吗？"}}`), run, snap, nil, now, st)
+	if dec.state != model.ProactiveRunNeedUser || dec.deliveryCardTitle != "需要授权" || dec.deliveryCardBody != "请授权写入健康数据" {
+		t.Errorf("permission with card copy wrong: %+v", dec)
+	}
+	// retry / failed：合法字符串卡片字段被忽略；非字符串仍严格失败
+	for _, raw := range []string{
+		`{"outcome":"retry","retry":{"reason":"x","delay_minutes":30},"card_title":"ignored","card_body":"ignored"}`,
+	} {
+		dec, res := decideProactiveFinish(json.RawMessage(raw), run, snap, nil, now, st)
+		if dec.state != "retry" || !res.Success || dec.deliveryCardTitle != "" || dec.deliveryCardBody != "" {
+			t.Errorf("retry with card copy should ignore: %+v res=%+v", dec, res)
+		}
+	}
+	dec, res = decideProactiveFinish(json.RawMessage(`{"outcome":"failed","error":"接口 500","card_title":"x","card_body":"y"}`), run, snap, nil, now, st)
+	if dec.state != model.ProactiveRunFailed || dec.errCode != "failed" || !res.Success || dec.deliveryCardTitle != "" || dec.deliveryCardBody != "" {
+		t.Errorf("failed with card copy should ignore: %+v res=%+v", dec, res)
+	}
+	for _, raw := range []string{
+		`{"outcome":"retry","retry":{"reason":"x","delay_minutes":30},"card_title":123}`,
+		`{"outcome":"failed","error":"x","card_body":true}`,
+	} {
+		dec, _ := decideProactiveFinish(json.RawMessage(raw), run, snap, nil, now, st)
+		if dec.state != model.ProactiveRunFailed || dec.errCode != "finish_invalid" {
+			t.Errorf("non-string card copy should fail strict decode: %s → %+v", raw, dec)
+		}
+	}
+}
+
 func TestMiniReAct_ProactiveFinishSingleAndMixedAndForced(t *testing.T) {
 	reg := newProactiveTestRegistry(newDocFakeTool("doc-1"), nil)
 	finishTools := reg.GetLLMToolsFiltered([]string{"proactive_finish"})
@@ -1313,10 +1402,13 @@ func TestProactiveScheduler_FailuresNoDeliveryAndDeliveredOnceOnRetry(t *testing
 
 func TestProactivePrompt_SystemAndBrief(t *testing.T) {
 	sys := buildProactiveWorkerSystemPrompt(100, 1800)
-	for _, sub := range []string{"proactive_finish", "need_user", "不要写记忆", "强制收尾轮", "100", "1800"} {
+	for _, sub := range []string{"proactive_finish", "need_user", "不要写记忆", "强制收尾轮", "100", "1800", "card_title", "card_body"} {
 		if !strings.Contains(sys, sub) {
 			t.Errorf("system prompt missing %q", sub)
 		}
+	}
+	if !strings.Contains(proactiveForcedFinishPrompt, "card_title") || !strings.Contains(proactiveForcedFinishPrompt, "card_body") {
+		t.Errorf("forced finish prompt missing card copy requirement: %s", proactiveForcedFinishPrompt)
 	}
 	snap := testProactiveSnapshot("document")
 	scheduled := time.Date(2026, 12, 25, 15, 50, 0, 0, time.UTC) // 上海 23:50

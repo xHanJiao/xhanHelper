@@ -67,6 +67,34 @@ func TestReflectionFinishSchemaAndPolicy(t *testing.T) {
 			t.Errorf("reflection finish schema must not contain %s: %s", no, rb)
 		}
 	}
+	// 卡片文案字段：普通 card_title + card_body；reflection 只有 card_body（title 兼作卡片标题）；顶层 required 仍只有 outcome
+	normalProps, _ := normal[0].Parameters["properties"].(map[string]interface{})
+	for _, key := range []string{"card_title", "card_body"} {
+		p, ok := normalProps[key].(map[string]interface{})
+		if !ok || p["type"] != "string" || strings.TrimSpace(p["description"].(string)) == "" {
+			t.Errorf("normal finish schema missing string field %s: %v", key, normalProps[key])
+		}
+	}
+	refParams := ref.Functions[0].Parameters
+	refProps, _ := refParams["properties"].(map[string]interface{})
+	if p, ok := refProps["card_body"].(map[string]interface{}); !ok || p["type"] != "string" || strings.TrimSpace(p["description"].(string)) == "" {
+		t.Errorf("reflection finish schema missing string card_body: %v", refProps["card_body"])
+	}
+	if _, ok := refProps["card_title"]; ok {
+		t.Error("reflection finish schema should not define card_title (title doubles as card title)")
+	}
+	if tp, ok := refProps["title"].(map[string]interface{}); !ok || !strings.Contains(tp["description"].(string), "24") {
+		t.Errorf("reflection title description should mention 24-char card display: %v", refProps["title"])
+	}
+	for _, pc := range []struct {
+		name   string
+		params map[string]interface{}
+	}{{"normal", normal[0].Parameters}, {"reflection", refParams}} {
+		req, ok := pc.params["required"].([]string)
+		if !ok || len(req) != 1 || req[0] != "outcome" {
+			t.Errorf("%s finish required=%v want [outcome]", pc.name, pc.params["required"])
+		}
+	}
 	// 字节稳定
 	rb2, _ := json.Marshal(ProactiveFinishReflectionDefinition().Functions[0].Parameters)
 	if string(rb) != string(rb2) {

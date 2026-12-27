@@ -972,6 +972,65 @@ func TestProactiveOpenDeliveries_SingleMultiIdempotent(t *testing.T) {
 	}
 }
 
+func TestProactiveFinalizeAndOpen_DeliveryCardCopy(t *testing.T) {
+	repo, convRepo, _, cleanup := setupProactiveRepo(t)
+	defer cleanup()
+	ctx := context.Background()
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	snap := func(name string) string {
+		return fmt.Sprintf(`{"task_name":%q,"instruction":"x","schedule_kind":"cron","timezone":"Asia/Shanghai","grant":{"version":1},"required_outputs":{}}`, name)
+	}
+	finalize := func(runID, taskName, body, cardTitle, cardBody string) model.ProactiveDelivery {
+		t.Helper()
+		seedRun(t, repo, model.ProactiveRun{ID: runID, TaskID: "t-" + runID, UserID: "u1", State: model.ProactiveRunRunning,
+			OccurrenceKey: "sched:" + runID, ScheduledFor: time.Date(2026, 12, 25, 16, 0, 0, 0, time.UTC),
+			ConfigSnapshotJSON: snap(taskName)})
+		if err := repo.FinalizeRun(ctx, runID, now, FinalizeOpts{
+			State: model.ProactiveRunDone, Summary: "ok",
+			DeliveryKind: model.ProactiveDeliveryResult, DeliveryTitle: taskName, DeliveryBody: body,
+			DeliveryCardTitle: cardTitle, DeliveryCardBody: cardBody, DeliveryTTL: 7 * 24 * time.Hour,
+		}); err != nil {
+			t.Fatalf("finalize %s: %v", runID, err)
+		}
+		var d model.ProactiveDelivery
+		if err := repo.DB().Where("run_id = ?", runID).First(&d).Error; err != nil {
+			t.Fatalf("find delivery %s: %v", runID, err)
+		}
+		return d
+	}
+	d1 := finalize("run-card1", "睡眠任务", "完整正文", "昨晚睡了 7h20m", "深睡 1h50m，已写入睡眠台账")
+	if d1.CardTitle != "昨晚睡了 7h20m" || d1.CardBody != "深睡 1h50m，已写入睡眠台账" || d1.Title != "睡眠任务" || d1.Body != "完整正文" {
+		t.Errorf("delivery card copy not stored: %+v", d1)
+	}
+	// 单条 open：首条助手消息仍是完整 Body，不是 CardBody；会话标题仍是任务名
+	convID, err := repo.OpenDeliveries(ctx, "u1", []string{d1.ID}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var msgs []model.Message
+	repo.DB().Where("conversation_id = ?", convID).Find(&msgs)
+	if len(msgs) != 1 || msgs[0].Content != "完整正文" {
+		t.Errorf("open should use full body not card body: %+v", msgs)
+	}
+	conv, _ := convRepo.FindByID(ctx, convID)
+	if conv == nil || conv.Title != "睡眠任务 · 2026-12-26" {
+		t.Errorf("conversation title should stay task title: %+v", conv)
+	}
+	// 多卡片合并 open：拼接各条 Body，不用 CardBody
+	d2 := finalize("run-card2", "周报", "周报完整正文", "周报已生成", "本周要点三条，点击查看")
+	d3 := finalize("run-card3", "记账", "记账完整正文", "昨晚消费已汇总", "共 3 笔，点击查看明细")
+	groupConv, err := repo.OpenDeliveries(ctx, "u1", []string{d2.ID, d3.ID}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var groupMsgs []model.Message
+	repo.DB().Where("conversation_id = ?", groupConv).Find(&groupMsgs)
+	if len(groupMsgs) != 1 || !containsAll(groupMsgs[0].Content, "周报完整正文", "记账完整正文") ||
+		containsStr(groupMsgs[0].Content, "本周要点三条") || containsStr(groupMsgs[0].Content, "共 3 笔") {
+		t.Errorf("multi open should concat full bodies: %+v", groupMsgs)
+	}
+}
+
 func containsAll(s string, subs ...string) bool {
 	for _, sub := range subs {
 		if !containsStr(s, sub) {

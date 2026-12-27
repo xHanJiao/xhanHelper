@@ -36,8 +36,10 @@ func (t *ProactiveFinishTool) Functions() []FuncSchema {
 		Parameters: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
-				"outcome": map[string]interface{}{"type": "string", "enum": []string{"done", "retry", "need_user", "failed"}, "description": "done=完成并投递；retry=数据未就绪稍后重试；need_user=需要用户补充信息或授权；failed=失败不投递"},
-				"summary": map[string]interface{}{"type": "string", "description": "done/need_user 必填（≤2000 字）：已完成的工作与结论；need_user 时写已有进展"},
+				"outcome":    map[string]interface{}{"type": "string", "enum": []string{"done", "retry", "need_user", "failed"}, "description": "done=完成并投递；retry=数据未就绪稍后重试；need_user=需要用户补充信息或授权；failed=失败不投递"},
+				"summary":    map[string]interface{}{"type": "string", "description": "done/need_user 必填（≤2000 字）：已完成的工作与结论；need_user 时写已有进展"},
+				"card_title": map[string]interface{}{"type": "string", "description": "done/need_user 使用的通知卡片标题（≤24 字）：一句话结果标题或行动提示（如「昨晚睡了 7h20m」「需要你确认授权」）；不要照抄任务名或 summary 开头，不带 Markdown/换行"},
+				"card_body":  map[string]interface{}{"type": "string", "description": "done/need_user 使用的通知卡片摘要（≤60 字）：用你自己的话写一句结果要点 + 入口（如「深睡 1h50m，已写入睡眠台账」）；不要截取或复述 summary；need_user 写清用户要做什么；不要 URL/Markdown/换行；不要编造 summary 以外的事实"},
 				"artifacts": map[string]interface{}{
 					"type":        "array",
 					"description": "可选：本次真实写出的产出引用（document/html 的 id）；系统以本次真实写入为准",
@@ -78,9 +80,10 @@ func ProactiveFinishReflectionDefinition() llm.ToolDefinition {
 	params := map[string]interface{}{
 		"type": "object",
 		"properties": map[string]interface{}{
-			"outcome": map[string]interface{}{"type": "string", "enum": []string{"done", "need_user", "silent", "failed"}, "description": "done=有外部新事实与来源才投递；need_user=对近期未闭环事件做一次 info 追问；silent=没有值得打扰用户的新增价值（默认）；failed=执行失败不投递"},
-			"title":   map[string]interface{}{"type": "string", "description": "可选：通知/待查看标题（≤100 字，默认「主动发现」）"},
-			"summary": map[string]interface{}{"type": "string", "description": "done/need_user 必填（≤2000 字）；silent 可写简短原因"},
+			"outcome":   map[string]interface{}{"type": "string", "enum": []string{"done", "need_user", "silent", "failed"}, "description": "done=有外部新事实与来源才投递；need_user=对近期未闭环事件做一次 info 追问；silent=没有值得打扰用户的新增价值（默认）；failed=执行失败不投递"},
+			"title":     map[string]interface{}{"type": "string", "description": "可选：通知/待查看标题（≤100 字，默认「主动发现」）；卡片显示最多 24 字，建议 ≤24 字"},
+			"card_body": map[string]interface{}{"type": "string", "description": "done/need_user 使用的通知卡片摘要（≤60 字）：用你自己的话写一句要点 + 入口（如「新研究显示…，点击查看详情」）；不要截取或复述 summary，不要把 sources URL 写进来；need_user 写清要追问/确认什么；不要 Markdown/换行；不要编造 summary 以外的事实"},
+			"summary":   map[string]interface{}{"type": "string", "description": "done/need_user 必填（≤2000 字）；silent 可写简短原因"},
 			"sources": map[string]interface{}{
 				"type":        "array",
 				"description": "done 必填：1..5 条可追溯来源 URL（http/https，≤2000 字符）",

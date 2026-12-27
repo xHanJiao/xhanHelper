@@ -32,11 +32,13 @@ func decideProactiveReflectionFinish(ctx context.Context, rawArgs json.RawMessag
 		return dec, &tool.Result{Success: true, Data: json.RawMessage(`{"accepted":true,"state":"silent"}`)}
 	}
 	var a struct {
-		Outcome string   `json:"outcome"`
-		Title   string   `json:"title"`
-		Summary string   `json:"summary"`
-		Sources []string `json:"sources"`
-		Need    *struct {
+		Outcome   string   `json:"outcome"`
+		Title     string   `json:"title"`
+		CardTitle string   `json:"card_title"` // 忽略：reflection 卡片标题取 title，避免模型误带被判 failed
+		CardBody  string   `json:"card_body"`
+		Summary   string   `json:"summary"`
+		Sources   []string `json:"sources"`
+		Need      *struct {
 			Kind     string `json:"kind"`
 			Question string `json:"question"`
 		} `json:"need"`
@@ -62,6 +64,8 @@ func decideProactiveReflectionFinish(ctx context.Context, rawArgs json.RawMessag
 	if title == "" {
 		title = reflectionDefaultTitle
 	}
+	cardTitle := cleanCardCopy(title, 24)
+	cardBody := cleanCardCopy(a.CardBody, 80)
 	switch outcome {
 	case "done":
 		if summary == "" {
@@ -97,11 +101,13 @@ func decideProactiveReflectionFinish(ctx context.Context, rawArgs json.RawMessag
 		}
 		body := summary + "\n\n来源：\n- " + strings.Join(sources, "\n- ")
 		dec := &proactiveDecision{
-			state:         model.ProactiveRunDone,
-			summary:       summary,
-			deliveryKind:  model.ProactiveDeliveryResult,
-			deliveryTitle: title,
-			deliveryBody:  body,
+			state:             model.ProactiveRunDone,
+			summary:           summary,
+			deliveryKind:      model.ProactiveDeliveryResult,
+			deliveryTitle:     title,
+			deliveryBody:      body,
+			deliveryCardTitle: cardTitle,
+			deliveryCardBody:  cardBody,
 		}
 		return dec, &tool.Result{Success: true, Data: json.RawMessage(`{"accepted":true}`)}
 	case "need_user":
@@ -157,13 +163,15 @@ func decideProactiveReflectionFinish(ctx context.Context, rawArgs json.RawMessag
 		}
 		refKey := service.FollowUpRefKey(eventID)
 		dec := &proactiveDecision{
-			state:         model.ProactiveRunNeedUser,
-			summary:       summary,
-			deliveryKind:  model.ProactiveDeliveryQuestion,
-			deliveryTitle: title,
-			deliveryBody:  summary + "\n\n" + question,
-			question:      question,
-			refKey:        &refKey,
+			state:             model.ProactiveRunNeedUser,
+			summary:           summary,
+			deliveryKind:      model.ProactiveDeliveryQuestion,
+			deliveryTitle:     title,
+			deliveryBody:      summary + "\n\n" + question,
+			deliveryCardTitle: cardTitle,
+			deliveryCardBody:  cardBody,
+			question:          question,
+			refKey:            &refKey,
 		}
 		return dec, &tool.Result{Success: true, Data: json.RawMessage(`{"accepted":true}`)}
 	case "silent":

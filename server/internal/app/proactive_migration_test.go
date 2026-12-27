@@ -3,6 +3,7 @@ package app
 import (
 	"path/filepath"
 	"testing"
+	"time"
 
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
@@ -10,6 +11,59 @@ import (
 
 	"xhan-helper/internal/model"
 )
+
+// legacyProactiveDelivery — 迁移前旧表结构（无 card_title/card_body 列）。
+type legacyProactiveDelivery struct {
+	ID                   string    `gorm:"primaryKey;size:36"`
+	UserID               string    `gorm:"size:36;not null;index:idx_proactive_deliveries_user_state,priority:1;uniqueIndex:idx_proactive_deliveries_user_ref,priority:1;index:idx_proactive_deliveries_user_created,priority:1"`
+	TaskID               string    `gorm:"size:36;not null"`
+	TaskName             string    `gorm:"size:200;not null"`
+	RunID                string    `gorm:"size:36;not null;uniqueIndex"`
+	RefKey               *string   `gorm:"size:80;uniqueIndex:idx_proactive_deliveries_user_ref,priority:2"`
+	Kind                 string    `gorm:"size:20;not null"`
+	Title                string    `gorm:"size:200;not null"`
+	Body                 string    `gorm:"type:text;not null"`
+	Question             string    `gorm:"type:text"`
+	PermissionDeniedJSON string    `gorm:"type:text"`
+	State                string    `gorm:"size:20;not null;index:idx_proactive_deliveries_user_state,priority:2;index:idx_proactive_deliveries_expires_state,priority:2"`
+	ConversationID       string    `gorm:"size:36"`
+	CreatedAt            time.Time `gorm:"autoCreateTime;index:idx_proactive_deliveries_user_created,priority:2"`
+	OpenedAt             *time.Time
+	ExpiresAt            time.Time `gorm:"not null;index:idx_proactive_deliveries_expires_state,priority:1"`
+}
+
+func (legacyProactiveDelivery) TableName() string { return "proactive_deliveries" }
+
+func TestAutoMigrate_AddsProactiveDeliveryCardColumns(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "proactive-mig.db")), &gorm.Config{Logger: logger.Discard})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&legacyProactiveDelivery{}); err != nil {
+		t.Fatalf("migrate legacy: %v", err)
+	}
+	if db.Migrator().HasColumn(&legacyProactiveDelivery{}, "card_title") || db.Migrator().HasColumn(&legacyProactiveDelivery{}, "card_body") {
+		t.Fatal("legacy table should not have card columns before migrate")
+	}
+	now := time.Now().UTC()
+	old := legacyProactiveDelivery{ID: "old-card-1", UserID: "u1", TaskID: "t1", TaskName: "旧任务", RunID: "r-old-1", Kind: model.ProactiveDeliveryResult, Title: "旧标题", Body: "旧正文", State: model.ProactiveDeliveryPending, CreatedAt: now, ExpiresAt: now.Add(time.Hour)}
+	if err := db.Create(&old).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(AllModels()...); err != nil {
+		t.Fatalf("migrate all over legacy proactive_deliveries: %v", err)
+	}
+	if !db.Migrator().HasColumn(&model.ProactiveDelivery{}, "card_title") || !db.Migrator().HasColumn(&model.ProactiveDelivery{}, "card_body") {
+		t.Fatal("card_title/card_body columns missing after AutoMigrate")
+	}
+	var got model.ProactiveDelivery
+	if err := db.Where("id = ?", "old-card-1").First(&got).Error; err != nil {
+		t.Fatal(err)
+	}
+	if got.Title != "旧标题" || got.Body != "旧正文" || got.CardTitle != "" || got.CardBody != "" {
+		t.Errorf("legacy row wrong after migrate: %+v", got)
+	}
+}
 
 func TestAllModels_ProactiveMigrationAndIndexes(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "mig.db")

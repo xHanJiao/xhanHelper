@@ -341,12 +341,79 @@ func TestReflectionRunner_DoneSourcesSilentRetryFailed(t *testing.T) {
 	}
 }
 
+func TestDecideProactiveReflectionFinish_CardCopy(t *testing.T) {
+	now := time.Date(2026, 12, 26, 1, 0, 0, 0, time.UTC)
+	run := testRunForDecision(now, 1, 6, nil)
+	run.Trigger = model.ProactiveTriggerReflection
+	snap := testProactiveSnapshot("")
+	snap.Origin = model.ProactiveOriginReflection
+	// done 带 card_body：Title 保持 ≤100 原值、CardTitle 截 24；来源只进完整 Body
+	longTitle := strings.Repeat("标", 100)
+	args, _ := json.Marshal(map[string]any{
+		"outcome": "done", "title": longTitle, "card_body": "  新研究说\n每天走路 30 分钟更好  ",
+		"summary": "完整总结 " + strings.Repeat("长", 300), "sources": []string{"https://example.com/news"},
+	})
+	dec, res := decideProactiveReflectionFinish(context.Background(), args, run, snap, now, nil, config.ProactiveReflectionConfig{})
+	if dec.state != model.ProactiveRunDone || !res.Success {
+		t.Fatalf("reflection done with card_body failed: dec=%+v res=%+v", dec, res)
+	}
+	if dec.deliveryTitle != longTitle || dec.deliveryCardTitle != strings.Repeat("标", 24) {
+		t.Errorf("title split wrong: titleLen=%d cardTitle=%q", len([]rune(dec.deliveryTitle)), dec.deliveryCardTitle)
+	}
+	if dec.deliveryCardBody != "新研究说 每天走路 30 分钟更好" {
+		t.Errorf("card body wrong: %q", dec.deliveryCardBody)
+	}
+	if !strings.Contains(dec.deliveryBody, "https://example.com/news") || strings.Contains(dec.deliveryCardBody, "https://") {
+		t.Errorf("sources should only be in full body: cardBody=%q", dec.deliveryCardBody)
+	}
+	// 缺省 / null / 带 card_title 忽略 / card_body 超长截断
+	shortTitleArgs, _ := json.Marshal(map[string]any{"outcome": "done", "title": "睡眠新研究", "summary": "s", "sources": []string{"https://example.com/a"}})
+	dec, res = decideProactiveReflectionFinish(context.Background(), shortTitleArgs, run, snap, now, nil, config.ProactiveReflectionConfig{})
+	if dec.state != model.ProactiveRunDone || !res.Success || dec.deliveryCardTitle != "睡眠新研究" || dec.deliveryCardBody != "" {
+		t.Errorf("missing card_body should not silent: %+v res=%+v", dec, res)
+	}
+	ignoreTitleArgs, _ := json.Marshal(map[string]any{"outcome": "done", "card_title": "误带的普通标题", "card_body": strings.Repeat("文", 100), "summary": "s", "sources": []string{"https://example.com/a"}})
+	dec, res = decideProactiveReflectionFinish(context.Background(), ignoreTitleArgs, run, snap, now, nil, config.ProactiveReflectionConfig{})
+	if dec.state != model.ProactiveRunDone || !res.Success || dec.deliveryTitle != "主动发现" || dec.deliveryCardTitle != "主动发现" || dec.deliveryCardBody != strings.Repeat("文", 80) {
+		t.Errorf("reflection card_title should be ignored and card_body truncated: %+v res=%+v", dec, res)
+	}
+	nullArgs, _ := json.Marshal(map[string]any{"outcome": "done", "summary": "s", "sources": []string{"https://example.com/a"}, "card_body": nil})
+	dec, res = decideProactiveReflectionFinish(context.Background(), nullArgs, run, snap, now, nil, config.ProactiveReflectionConfig{})
+	if dec.state != model.ProactiveRunDone || !res.Success || dec.deliveryCardBody != "" {
+		t.Errorf("null card_body should be empty: %+v res=%+v", dec, res)
+	}
+	// 非字符串类型严格失败
+	for _, raw := range []string{
+		`{"outcome":"done","summary":"s","sources":["https://example.com/a"],"card_body":123}`,
+		`{"outcome":"done","summary":"s","sources":["https://example.com/a"],"card_title":["x"]}`,
+	} {
+		dec, _ := decideProactiveReflectionFinish(context.Background(), json.RawMessage(raw), run, snap, now, nil, config.ProactiveReflectionConfig{})
+		if dec.state != model.ProactiveRunFailed || dec.errCode != "finish_invalid" {
+			t.Errorf("non-string %s should fail strict decode: %+v", raw, dec)
+		}
+	}
+	// silent / failed 带合法字符串卡片字段：忽略不判 invalid
+	for _, raw := range []string{
+		`{"outcome":"silent","summary":"没新东西","card_title":"x","card_body":"y"}`,
+		`{"outcome":"failed","error":"boom","card_title":"x","card_body":"y"}`,
+	} {
+		dec, _ := decideProactiveReflectionFinish(context.Background(), json.RawMessage(raw), run, snap, now, nil, config.ProactiveReflectionConfig{})
+		want := model.ProactiveRunSilent
+		if strings.Contains(raw, `"failed"`) {
+			want = model.ProactiveRunFailed
+		}
+		if dec.state != want || dec.errCode == "finish_invalid" || dec.deliveryCardTitle != "" || dec.deliveryCardBody != "" {
+			t.Errorf("reflection %s should ignore card fields: %+v", raw, dec)
+		}
+	}
+}
+
 func TestReflectionRunner_NeedUserFollowUpWindowAndHistory(t *testing.T) {
 	// 近 7 天事件：先查历史（无记录）→ need_user info → 投递 question + ref_key
 	client := &proactiveScriptLLM{responses: []llm.Message{
 		fakeToolCall("h1", "proactive_history__list_deliveries", `{}`),
 		fakeFinishCall("f1", map[string]any{
-			"outcome": "need_user", "title": "上次那个事怎样了", "summary": "看到你之前提到这件事",
+			"outcome": "need_user", "title": "上次那个事怎样了", "card_body": "上次的事后来如何？", "summary": "看到你之前提到这件事",
 			"need":      map[string]any{"kind": "info", "question": "事件 e-recent：后来结果如何？"},
 			"follow_up": map[string]any{"event_id": "e-recent"},
 		}),
@@ -361,6 +428,7 @@ func TestReflectionRunner_NeedUserFollowUpWindowAndHistory(t *testing.T) {
 	}
 	ds := env.deliveries(t, run.ID)
 	if len(ds) != 1 || ds[0].Kind != model.ProactiveDeliveryQuestion || ds[0].Title != "上次那个事怎样了" ||
+		ds[0].CardTitle != "上次那个事怎样了" || ds[0].CardBody != "上次的事后来如何？" ||
 		ds[0].Question != "事件 e-recent：后来结果如何？" || ds[0].RefKey == nil || *ds[0].RefKey != "follow_up:e-recent" {
 		t.Fatalf("question delivery wrong: %+v", ds)
 	}
@@ -799,12 +867,12 @@ func TestReflectionToolsetBuildErrorsAndPolicies(t *testing.T) {
 
 func TestReflectionBriefAndPromptContainAcceptedRiskWording(t *testing.T) {
 	prompt := buildReflectionWorkerSystemPrompt(10, 600, 7, 30)
-	for _, want := range []string{"问题须引用事件名/事件内容", "importance_reason 须引用用户事实", "sources", "silent", "不要调用 ui.ask_user", "最多 2 次"} {
+	for _, want := range []string{"问题须引用事件名/事件内容", "importance_reason 须引用用户事实", "sources", "silent", "不要调用 ui.ask_user", "最多 2 次", "card_body"} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("reflection system prompt missing %q", want)
 		}
 	}
-	if !strings.Contains(proactiveReflectionForcedFinishPrompt, "proactive_finish") || !strings.Contains(proactiveReflectionForcedFinishPrompt, "silent") {
+	if !strings.Contains(proactiveReflectionForcedFinishPrompt, "proactive_finish") || !strings.Contains(proactiveReflectionForcedFinishPrompt, "silent") || !strings.Contains(proactiveReflectionForcedFinishPrompt, "card_body") {
 		t.Errorf("forced prompt missing rules: %s", proactiveReflectionForcedFinishPrompt)
 	}
 	briefRules := proactiveReflectionBriefRules

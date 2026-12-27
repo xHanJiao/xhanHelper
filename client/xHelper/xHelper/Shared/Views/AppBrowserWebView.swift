@@ -26,7 +26,8 @@ final class AppBrowserWebView: WKWebView {
             let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !query.isEmpty,
                   let url = Self.searchURL(for: query, engine: engine) else { return }
-            BrowserToolProvider.shared.openURL(url)
+            // 按打开菜单的这页自身隔离态（无痕 tab 里的右键搜索留在无痕会话）
+            BrowserToolProvider.shared.openURL(url, incognito: !configuration.websiteDataStore.isPersistent)
         }
     }
 

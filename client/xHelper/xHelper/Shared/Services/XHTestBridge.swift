@@ -726,6 +726,8 @@ final class XHTestBridge {
             "browser": [
                 "active_tab_id": provider.testBridgeActiveTabId ?? "",
                 "tabs": provider.testBridgeTabs(),
+                "can_restore_tab": provider.hasRestorableTab,
+                "incognito_wk_store": provider.incognitoWKStore != nil,
             ],
             // 布局探针：子视图的 frame（根视图坐标，左上原点）。按键名见 LayoutProbe.Key。
             "layout": LayoutProbe.shared.snapshot(),
@@ -780,6 +782,7 @@ final class XHTestBridge {
                         "host": tab.host ?? "",
                         "engine": tab.engine.rawValue,
                         "agent": tab.isAgentTab,
+                        "incognito": tab.isIncognito,
                     ]
                 },
                 "split": [

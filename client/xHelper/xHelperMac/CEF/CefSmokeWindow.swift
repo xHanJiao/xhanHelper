@@ -214,13 +214,14 @@ final class CefSmokeWindowController: NSObject, NSWindowDelegate {
     }
 
     private func cdpEval(_ view: XHCefBrowserView, _ expression: String,
-                         contextID: Int? = nil) async -> [String: Any] {
+                         contextID: Int? = nil, userGesture: Bool = false) async -> [String: Any] {
         var params: [String: Any] = [
             "expression": expression,
             "returnByValue": true,
             "awaitPromise": true,
         ]
         if let contextID { params["contextId"] = contextID }
+        if userGesture { params["userGesture"] = true }
         return await devTools(view, "Runtime.evaluate", params)
     }
 
@@ -667,6 +668,248 @@ final class CefSmokeWindowController: NSObject, NSWindowDelegate {
       });
     })()
     """#
+
+    // MARK: - 无痕会话隔离探针（--cef-incognito-probe=<本地 fixture URL>）
+
+    private var popupContinuation: CheckedContinuation<(view: XHCefBrowserView, loaded: Bool)?, Never>?
+    private var popupDidResume = false
+
+    /// `--cef-incognito-probe=<url>`：验证普通/无痕 context 双向隔离、多张无痕共享会话、
+    /// window.open 继承同会话与 opener、cookie 按 browser context 取、关完重开即清。
+    /// fixture 由 scripts/cef-regression.sh 起（能发 Set-Cookie 的本地 HTTP server）。
+    func runIncognitoProbe(urlString: String) {
+        let fileName = "cef-incognito-probe.json"
+        guard let pageURL = URL(string: urlString), let scheme = pageURL.scheme,
+              let host = pageURL.host else {
+            finishProbe(#"{"error":"bad probe url"}"#, fileName: fileName)
+            return
+        }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("xh-cef-incognito-probe")
+        try? FileManager.default.removeItem(at: root)
+        guard XHCefRuntime.initialize(in: root.path) else {
+            finishProbe(#"{"error":"cef init failed"}"#, fileName: fileName)
+            return
+        }
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 960, height: 640))
+        let win = NSWindow(contentRect: content.frame,
+                           styleMask: [.titled, .closable, .resizable],
+                           backing: .buffered, defer: false)
+        win.title = "CEF 无痕探针"
+        win.contentView = content
+        win.center()
+        win.makeKeyAndOrderFront(nil)
+        self.window = win
+
+        let port = pageURL.port.map { ":\($0)" } ?? ""
+        let origin = "\(scheme)://\(host)\(port)"
+        Task { @MainActor in
+            let report = await self.collectIncognitoProbe(content: content, pageURL: urlString, origin: origin)
+            self.writeProbeReport(report, fileName: fileName)
+        }
+        // 无人值守：90s 没跑完就自己收摊
+        DispatchQueue.main.asyncAfter(deadline: .now() + 90) { [weak self] in
+            self?.finishProbe(#"{"error":"timeout"}"#, fileName: fileName)
+        }
+    }
+
+    private func startProbeView(_ view: XHCefBrowserView, in container: NSView,
+                                frame: NSRect, timeout: Double = 20) async -> Bool {
+        await withCheckedContinuation { continuation in
+            view.frame = frame
+            view.loadDidFinish = { ok in
+                DispatchQueue.main.async {
+                    guard view.loadDidFinish != nil else { return }
+                    view.loadDidFinish = nil
+                    continuation.resume(returning: ok)
+                }
+            }
+            container.addSubview(view)
+            DispatchQueue.main.asyncAfter(deadline: .now() + timeout) {
+                guard view.loadDidFinish != nil else { return }
+                view.loadDidFinish = nil
+                continuation.resume(returning: false)
+            }
+        }
+    }
+
+    private func navigateProbeView(_ view: XHCefBrowserView, to url: String,
+                                   timeout: Double = 20) async -> Bool {
+        await withCheckedContinuation { continuation in
+            view.loadDidFinish = { ok in
+                DispatchQueue.main.async {
+                    guard view.loadDidFinish != nil else { return }
+                    view.loadDidFinish = nil
+                    continuation.resume(returning: ok)
+                }
+            }
+            view.loadURLString(url)
+            DispatchQueue.main.asyncAfter(deadline: .now() + timeout) {
+                guard view.loadDidFinish != nil else { return }
+                view.loadDidFinish = nil
+                continuation.resume(returning: false)
+            }
+        }
+    }
+
+    private func evalProbeObject(_ view: XHCefBrowserView, _ body: String) async -> [String: Any] {
+        let res = await cdpEval(view, "(async function(){" + body + "})()")
+        return parsedJSONResult(res)
+    }
+
+    private func cookieNames(_ view: XHCefBrowserView, url: String) async -> [String] {
+        await withCheckedContinuation { (continuation: CheckedContinuation<[String], Never>) in
+            view.cookies(forURLString: url) { cookies in
+                let names = cookies.compactMap { $0["name"] as? String }
+                DispatchQueue.main.async { continuation.resume(returning: names) }
+            }
+        }
+    }
+
+    private func resumePopup(view: XHCefBrowserView?, loaded: Bool) {
+        guard !popupDidResume, let continuation = popupContinuation else { return }
+        popupDidResume = true
+        popupContinuation = nil
+        continuation.resume(returning: view.map { ($0, loaded) })
+    }
+
+    /// 从 opener 触发 window.open；等 popup 宿主视图创建并加载完成（超时返回 nil / loaded=false）。
+    private func openProbePopup(from opener: XHCefBrowserView, in container: NSView,
+                                frame: NSRect, url: String) async -> (view: XHCefBrowserView, loaded: Bool)? {
+        guard !url.contains("'") else { return nil }
+        let result: (view: XHCefBrowserView, loaded: Bool)? = await withCheckedContinuation { (continuation: CheckedContinuation<(view: XHCefBrowserView, loaded: Bool)?, Never>) in
+            popupContinuation = continuation
+            popupDidResume = false
+            opener.popupPageRequested = { [weak self, weak container] popupView, _ in
+                popupView.frame = frame
+                popupView.loadDidFinish = { [weak self, weak popupView] ok in
+                    Task { @MainActor in
+                        guard let self, let popupView else { return }
+                        popupView.loadDidFinish = nil
+                        self.resumePopup(view: popupView, loaded: ok)
+                    }
+                }
+                container?.addSubview(popupView)
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .seconds(20))
+                    self?.resumePopup(view: nil, loaded: false)
+                }
+            }
+            Task { @MainActor [weak self, weak opener] in
+                guard let self, let opener else { return }
+                _ = await self.cdpEval(opener, "window.open('\(url)', 'xh_probe_popup'); 'opened'",
+                                       userGesture: true)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
+                self?.resumePopup(view: nil, loaded: false)
+            }
+        }
+        opener.popupPageRequested = nil
+        return result
+    }
+
+    private func collectIncognitoProbe(content: NSView, pageURL: String, origin: String) async -> [String: Any] {
+        var report: [String: Any] = [
+            "timestamp": ISO8601DateFormatter().string(from: Date()),
+            "url": pageURL,
+        ]
+        let normal = XHCefBrowserView(frame: .zero, urlString: pageURL)
+        guard await startProbeView(normal, in: content,
+                                   frame: NSRect(x: 0, y: 0, width: 300, height: 300)) else {
+            report["error"] = "normal load failed"
+            return report
+        }
+        report["normalSet"] = await evalProbeObject(normal, """
+            document.cookie = 'xh_norm=normval; path=/';
+            localStorage.setItem('xh_norm', 'normval');
+            return JSON.stringify({cookie: document.cookie, ls: localStorage.getItem('xh_norm')});
+            """)
+
+        let began = XHCefRuntime.beginIncognitoSession()
+        report["beginIncognito"] = began
+        guard began else {
+            report["error"] = "beginIncognitoSession failed"
+            return report
+        }
+        let incogA = XHCefBrowserView(frame: .zero, urlString: pageURL, incognito: true)
+        guard await startProbeView(incogA, in: content,
+                                   frame: NSRect(x: 310, y: 0, width: 300, height: 300)) else {
+            report["error"] = "incognito A load failed"
+            return report
+        }
+        report["incognitoAInitial"] = await evalProbeObject(incogA, """
+            return JSON.stringify({cookie: document.cookie, ls: localStorage.getItem('xh_norm')});
+            """)
+        report["incognitoASet"] = await evalProbeObject(incogA, """
+            document.cookie = 'xh_inc=incval; path=/';
+            localStorage.setItem('xh_inc', 'incval');
+            return JSON.stringify({cookie: document.cookie, ls: localStorage.getItem('xh_inc')});
+            """)
+        try? await Task.sleep(for: .milliseconds(200))
+
+        let incogB = XHCefBrowserView(frame: .zero, urlString: pageURL, incognito: true)
+        guard await startProbeView(incogB, in: content,
+                                   frame: NSRect(x: 620, y: 0, width: 300, height: 300)) else {
+            report["error"] = "incognito B load failed"
+            return report
+        }
+        report["incognitoB"] = await evalProbeObject(incogB, """
+            return JSON.stringify({cookie: document.cookie, ls: localStorage.getItem('xh_inc')});
+            """)
+        report["normalAfterIncognito"] = await evalProbeObject(normal, """
+            return JSON.stringify({cookie: document.cookie, ls: localStorage.getItem('xh_inc')});
+            """)
+
+        let popupURL = origin + "/popup"
+        let popup = await openProbePopup(from: incogA, in: content,
+                                         frame: NSRect(x: 0, y: 320, width: 300, height: 300), url: popupURL)
+        report["popupOpened"] = popup != nil
+        report["popupLoaded"] = popup?.loaded ?? false
+        var popupView: XHCefBrowserView?
+        if let popup {
+            popupView = popup.view
+            report["popup"] = await evalProbeObject(popup.view, """
+                return JSON.stringify({
+                  opener: !!window.opener,
+                  cookie: document.cookie,
+                  ls: localStorage.getItem('xh_inc')
+                });
+                """)
+        }
+
+        // 服务端 Set-Cookie（HttpOnly）+ cookiesForURLString 按 browser 的 RequestContext 取
+        let normalCookieURL = origin + "/set-cookie?name=xh_norm_http&value=normhttp&http=1"
+        let incogCookieURL = origin + "/set-cookie?name=xh_inc_http&value=inchttp&http=1"
+        report["normalNavigatedSetCookie"] = await navigateProbeView(normal, to: normalCookieURL)
+        report["incogNavigatedSetCookie"] = await navigateProbeView(incogA, to: incogCookieURL)
+        try? await Task.sleep(for: .milliseconds(200))
+        report["cookiesForNormal"] = await cookieNames(normal, url: pageURL)
+        report["cookiesForIncognito"] = await cookieNames(incogA, url: pageURL)
+
+        // 关完无痕（end）再开（begin）：旧 cookie/localStorage 读不到；普通会话不受影响
+        incogA.popupPageRequested = nil
+        incogA.closeBrowser()
+        incogB.closeBrowser()
+        popupView?.closeBrowser()
+        try? await Task.sleep(for: .milliseconds(500))
+        XHCefRuntime.endIncognitoSession()
+        report["reBeginIncognito"] = XHCefRuntime.beginIncognitoSession()
+        let incogC = XHCefBrowserView(frame: .zero, urlString: pageURL, incognito: true)
+        guard await startProbeView(incogC, in: content,
+                                   frame: NSRect(x: 310, y: 320, width: 300, height: 300)) else {
+            report["error"] = "incognito C load failed"
+            return report
+        }
+        report["afterResetIncognito"] = await evalProbeObject(incogC, """
+            return JSON.stringify({cookie: document.cookie, ls: localStorage.getItem('xh_inc')});
+            """)
+        report["afterResetCookiesIncognito"] = await cookieNames(incogC, url: pageURL)
+        report["afterResetNormal"] = await evalProbeObject(normal, """
+            return JSON.stringify({cookie: document.cookie, ls: localStorage.getItem('xh_norm')});
+            """)
+        report["afterResetCookiesNormal"] = await cookieNames(normal, url: pageURL)
+        incogC.closeBrowser()
+        return report
+    }
 
     private func writeProbeReport(_ report: [String: Any], fileName: String) {
         guard let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]),

@@ -339,6 +339,156 @@ then :; else
   exit 1
 fi
 
+# ── 无痕会话隔离探针（本地 fixture HTTP server，能发 Set-Cookie；open -n 不继承 shell env，端口走参数）
+INCOG_REPORT="${XH_CEF_INCOGNITO_REPORT:-$(dirname "$REPORT")/cef-incognito-probe.json}"
+FIXTURE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/xh-incognito-fixture.XXXXXX")"
+FIXTURE_PORT_FILE="$FIXTURE_DIR/port"
+FIXTURE_PID=""
+cleanup_fixture() {
+  if [ -n "$FIXTURE_PID" ]; then
+    kill "$FIXTURE_PID" 2>/dev/null || true
+    FIXTURE_PID=""
+  fi
+  rm -rf "$FIXTURE_DIR"
+}
+trap cleanup_fixture EXIT
+python3 - "$FIXTURE_PORT_FILE" <<'PY' &
+import http.server
+import sys
+import urllib.parse
+
+port_file = sys.argv[1]
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        return
+
+    def do_HEAD(self):
+        self.send_response(200)
+        self.end_headers()
+
+    def do_GET(self):
+        url = urllib.parse.urlparse(self.path)
+        query = urllib.parse.parse_qs(url.query)
+        cookies = []
+        if url.path == "/set-cookie":
+            http_only = query.get("http", ["0"])[0] == "1"
+            values = query.get("value", ["1"])
+            for idx, name in enumerate(query.get("name", [])):
+                value = values[min(idx, len(values) - 1)]
+                cookies.append("%s=%s; Path=/%s" % (name, value, "; HttpOnly" if http_only else ""))
+        title = "Popup" if url.path == "/popup" else "Fixture"
+        body = ("<!doctype html><meta charset='utf-8'><title>%s</title><h1>%s</h1>" % (title, title)).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        for cookie in cookies:
+            self.send_header("Set-Cookie", cookie)
+        self.end_headers()
+        self.wfile.write(body)
+
+
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+with open(port_file, "w", encoding="utf-8") as fh:
+    fh.write(str(server.server_address[1]))
+server.serve_forever()
+PY
+FIXTURE_PID=$!
+for _ in $(seq 1 40); do
+  [ -s "$FIXTURE_PORT_FILE" ] && break
+  sleep 0.1
+done
+if [ ! -s "$FIXTURE_PORT_FILE" ]; then
+  echo "FAIL 本地无痕 fixture server 没有起来" >&2
+  exit 1
+fi
+FIXTURE_URL="http://127.0.0.1:$(cat "$FIXTURE_PORT_FILE")/page"
+rm -f "$INCOG_REPORT"
+echo "无痕探针启动：$FIXTURE_URL"
+open -n "$APP" --args "--cef-incognito-probe=$FIXTURE_URL"
+for _ in $(seq 1 90); do
+  [ -s "$INCOG_REPORT" ] && break
+  sleep 0.5
+done
+if [ ! -s "$INCOG_REPORT" ]; then
+  echo "FAIL 45s 内没等到无痕探针报告：$INCOG_REPORT" >&2
+  exit 1
+fi
+cleanup_fixture
+if ! python3 - "$INCOG_REPORT" <<'PY'
+import json
+import sys
+
+report = json.load(open(sys.argv[1]))
+fails = []
+
+
+def check(name, ok, detail=""):
+    print(("PASS " if ok else "FAIL ") + name + ("" if ok or not detail else "\n     实际：" + str(detail)[:300]))
+    if not ok:
+        fails.append(name)
+
+
+def obj(key):
+    value = report.get(key)
+    return value if isinstance(value, dict) else {}
+
+
+def cookie(key):
+    return str(obj(key).get("cookie") or "")
+
+
+def ls(key):
+    return str(obj(key).get("ls") or "")
+
+
+def names(key):
+    value = report.get(key)
+    return [str(x) for x in value] if isinstance(value, list) else []
+
+
+if "error" in report:
+    check("无痕探针拿到结果", False, report["error"])
+    print("\n%d 项未过" % len(fails))
+    sys.exit(1)
+
+check("无痕会话已建立", report.get("beginIncognito") is True, report.get("beginIncognito"))
+check("普通页写入 cookie/localStorage", "xh_norm=normval" in cookie("normalSet") and ls("normalSet") == "normval", obj("normalSet"))
+check("无痕页读不到普通 cookie", "xh_norm" not in cookie("incognitoAInitial"), obj("incognitoAInitial"))
+check("无痕页读不到普通 localStorage", ls("incognitoAInitial") == "", obj("incognitoAInitial"))
+check("无痕页写入自己的 cookie", "xh_inc=incval" in cookie("incognitoASet"), obj("incognitoASet"))
+check("另一张无痕页共享 cookie", "xh_inc=incval" in cookie("incognitoB"), obj("incognitoB"))
+check("另一张无痕页共享 localStorage", ls("incognitoB") == "incval", obj("incognitoB"))
+check("普通页读不到无痕 cookie", "xh_inc" not in cookie("normalAfterIncognito"), obj("normalAfterIncognito"))
+check("普通页读不到无痕 localStorage", ls("normalAfterIncognito") == "", obj("normalAfterIncognito"))
+check("无痕页 window.open 弹出 popup", report.get("popupOpened") is True and report.get("popupLoaded") is True, report.get("popupOpened"))
+popup = obj("popup")
+check("popup 保留 window.opener", popup.get("opener") is True, popup)
+check("popup 共享无痕会话 cookie", "xh_inc=incval" in cookie("popup"), popup)
+check("popup 共享无痕 localStorage", ls("popup") == "incval", popup)
+check("普通页 cookiesForURLString 只含普通 cookie",
+      "xh_norm_http" in names("cookiesForNormal") and "xh_inc_http" not in names("cookiesForNormal"),
+      names("cookiesForNormal"))
+check("无痕页 cookiesForURLString 只含无痕 cookie",
+      "xh_inc_http" in names("cookiesForIncognito") and "xh_norm_http" not in names("cookiesForIncognito"),
+      names("cookiesForIncognito"))
+check("关完无痕重开后 cookie 已清", "xh_inc" not in cookie("afterResetIncognito"), obj("afterResetIncognito"))
+check("关完无痕重开后 localStorage 已清", ls("afterResetIncognito") == "", obj("afterResetIncognito"))
+check("关完无痕重开后 HttpOnly cookie 已清", "xh_inc_http" not in names("afterResetCookiesIncognito"), names("afterResetCookiesIncognito"))
+check("重开无痕不影响普通 cookie", "xh_norm=normval" in cookie("afterResetNormal"), obj("afterResetNormal"))
+check("重开无痕不影响普通 localStorage", ls("afterResetNormal") == "normval", obj("afterResetNormal"))
+check("重开无痕不影响普通 HttpOnly cookie", "xh_norm_http" in names("afterResetCookiesNormal"), names("afterResetCookiesNormal"))
+if fails:
+    print("\n%d 项未过：%s" % (len(fails), "、".join(fails)))
+    sys.exit(1)
+print("\n无痕隔离探针通过。")
+PY
+then
+  echo "无痕探针未过，不写戳" >&2
+  exit 1
+fi
+
 # 通过才写戳：check-cef-version.sh 用它判断"装进 app 的这个版本已做过伪装回归"。
 # 版本与变体都取 app 里 framework 的实际值（权威来源），读不到就退回 pin / unknown —— 但要说清，别假装验过。
 STAMP="${XH_CEF_REGRESSION_STAMP:-${CEF_CACHE_DIR:-$HOME/Library/Caches/xhanHelper-cef}/regression-stamp.json}"

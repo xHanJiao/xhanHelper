@@ -37,6 +37,8 @@ struct RightSidebarTab: Identifiable {
     var needsUserAttention: Bool = false
     /// 该标签用的浏览器内核（cef = Chromium / compat = WKWebView）。**创建后不变**（D15 tab 粘性）。
     var engine: BrowserEngine = .compat
+    /// 无痕标签：tab 条显示眼镜图标（方案 A），关完最后一个无痕会话即销毁
+    var isIncognito: Bool = false
     /// 关 tab 的收尾（书进度/文档选中/多选/搜索态）。网页 tab 走 provider 的 session teardown。
     var onClose: (() -> Void)? = nil
 }
@@ -361,7 +363,7 @@ final class RightSidebarManager: ObservableObject {
 
     /// - Parameter after: 产生这个 tab 的源 tab id（网页里点击/弹窗）。给了就插在它右边，
     ///   没给或源 tab 已不在条上就追加末尾（与 Chrome 一致：新开页紧跟源页）。
-    func openTab(id: String, title: String, icon: String, content: AnyView, activate: Bool = true, isAgentTab: Bool = false, agentOwner: String? = nil, intoRightPane: Bool = false, engine: BrowserEngine = .compat, kind: RightSidebarTabKind = .web, after: String? = nil, onClose: (() -> Void)? = nil) {
+    func openTab(id: String, title: String, icon: String, content: AnyView, activate: Bool = true, isAgentTab: Bool = false, agentOwner: String? = nil, intoRightPane: Bool = false, engine: BrowserEngine = .compat, kind: RightSidebarTabKind = .web, after: String? = nil, onClose: (() -> Void)? = nil, isIncognito: Bool = false) {
         if isAgentTab {
             if !agentTabs.contains(where: { $0.id == id }) {
                 agentTabs.append(RightSidebarTab(id: id, kind: .web, title: title, icon: icon,
@@ -374,7 +376,7 @@ final class RightSidebarManager: ObservableObject {
         } else {
             let tab = RightSidebarTab(id: id, kind: kind, title: title, icon: icon, content: content,
                                       isAgentTab: isAgentTab, agentOwner: agentOwner, engine: engine,
-                                      onClose: onClose)
+                                      isIncognito: isIncognito, onClose: onClose)
             if let after, let i = tabs.firstIndex(where: { $0.id == after }) {
                 tabs.insert(tab, at: i + 1)
             } else {

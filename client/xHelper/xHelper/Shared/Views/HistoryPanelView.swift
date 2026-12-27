@@ -56,13 +56,24 @@ struct HistoryPanelView: View {
     }
 
     /// 清除 WKWebView HTTP 缓存（磁盘 + 内存 + 离线缓存）。历史≠缓存，清历史不动缓存。
+    /// 无痕上下文只清无痕 WK store（没有则 no-op，绝不碰默认 store）。
     private func clearCache() {
         let types: Set<String> = [
             WKWebsiteDataTypeDiskCache,
             WKWebsiteDataTypeMemoryCache,
             WKWebsiteDataTypeOfflineWebApplicationCache,
         ]
-        WKWebsiteDataStore.default().removeData(ofTypes: types, modifiedSince: .distantPast) {
+        let incognitoStore = BrowserToolProvider.shared.incognitoWKStore
+        let target = BrowserIncognitoPolicy.cacheClearTarget(
+            isIncognito: BrowserToolProvider.shared.preferredNewTabIncognito,
+            hasIncognitoWKStore: incognitoStore != nil)
+        let store: WKWebsiteDataStore?
+        switch target {
+        case .default: store = WKWebsiteDataStore.default()
+        case .incognito: store = incognitoStore
+        case .none: store = nil
+        }
+        store?.removeData(ofTypes: types, modifiedSince: .distantPast) {
             // 已加载的 webview 保持内存态，下次打开/刷新即生效
         }
     }
@@ -101,7 +112,7 @@ struct HistoryPanelView: View {
                     ToastCenter.shared.show("链接无效，无法打开")
                     return
                 }
-                BrowserToolProvider.shared.openURL(url)
+                BrowserToolProvider.shared.openURL(url, incognito: BrowserToolProvider.shared.preferredNewTabIncognito)
             } label: {
                 Text("打开").font(.system(size: 11))
             }

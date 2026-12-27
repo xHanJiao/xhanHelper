@@ -125,7 +125,8 @@ struct RightSidebarTabStrip: View {
 
     private func favicon(for tab: RightSidebarTab) -> SidebarFavicon? {
         #if os(macOS)
-        guard let host = tab.host else { return nil }
+        // 无痕 tab 固定显示眼镜图标（方案 A），不显示站点 favicon
+        guard !tab.isIncognito, let host = tab.host else { return nil }
         return faviconStore.image(forHost: host)
         #else
         return nil
@@ -249,18 +250,24 @@ private struct TabChipView: View {
 
     @ViewBuilder
     private var icon: some View {
-        #if os(macOS)
-        if let favicon {
-            Image(nsImage: favicon)
-                .resizable()
-                .interpolation(.medium)
-                .frame(width: 12, height: 12)
+        if tab.isIncognito {
+            Image(systemName: "eyeglasses")
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(XHColor.appAccent)
         } else {
+            #if os(macOS)
+            if let favicon {
+                Image(nsImage: favicon)
+                    .resizable()
+                    .interpolation(.medium)
+                    .frame(width: 12, height: 12)
+            } else {
+                symbolIcon
+            }
+            #else
             symbolIcon
+            #endif
         }
-        #else
-        symbolIcon
-        #endif
     }
 
     private var symbolIcon: some View {

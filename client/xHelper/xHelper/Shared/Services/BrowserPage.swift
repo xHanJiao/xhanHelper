@@ -17,6 +17,8 @@ typealias XHPageView = UIView
 @MainActor
 protocol BrowserPage: AnyObject {
     var engine: BrowserEngine { get }
+    /// 无痕会话页：cookie/存储只在内存、不写历史、地址栏不提示历史
+    var isIncognito: Bool { get }
     var url: URL? { get }
     var title: String? { get }
     var isLoading: Bool { get }
@@ -122,6 +124,8 @@ final class WKPage: NSObject, BrowserPage {
 
     var hostingView: XHPageView { webView }
     var wkWebView: WKWebView? { webView }
+    /// 无痕 tab 用非持久 data store（弹窗继承 opener 的 configuration，自动一致）
+    var isIncognito: Bool { !webView.configuration.websiteDataStore.isPersistent }
     var url: URL? { webView.url }
     var title: String? { webView.title }
     var isLoading: Bool { webView.isLoading }
@@ -207,6 +211,7 @@ final class WKPage: NSObject, BrowserPage {
 @MainActor
 final class CefPage: NSObject, BrowserPage {
     let engine: BrowserEngine = .cef
+    let isIncognito: Bool
     private let browserView: XHCefBrowserView
     private var currentURL: URL?
     private var currentTitle: String?
@@ -239,17 +244,22 @@ final class CefPage: NSObject, BrowserPage {
     let stateObservers = BrowserPageState()
 
     /// `url == nil` 表示从空白页起（新标签页随后用 loadHTMLString 填）。
-    init(url: URL?) {
+    /// 无痕调用方必须先 `XHCefRuntime.beginIncognitoSession()`（见 `TabSession.makePage`）。
+    init(url: URL?, incognito: Bool = false) {
         currentURL = url
-        browserView = XHCefBrowserView(frame: .zero, urlString: url?.absoluteString ?? "about:blank")
+        isIncognito = incognito
+        browserView = XHCefBrowserView(frame: .zero,
+                                       urlString: url?.absoluteString ?? "about:blank",
+                                       incognito: incognito)
         super.init()
         wireCallbacks()
     }
 
     /// 弹窗页：浏览器由 CEF 自己创建（只有那样才有真 `window.opener`），这里只接管回调。
     /// **不再调用 `load`**：CEF 建浏览器时已经按 `target_url` 开始加载了。
-    init(popupView: XHCefBrowserView, url: URL?) {
+    init(popupView: XHCefBrowserView, url: URL?, incognito: Bool = false) {
         currentURL = url
+        isIncognito = incognito
         browserView = popupView
         super.init()
         wireCallbacks()

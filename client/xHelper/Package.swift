@@ -244,6 +244,17 @@ let package = Package(
             dependencies: ["BrowserUserTabGrantCore"],
             path: "Tests/BrowserUserTabGrantCoreTests"
         ),
+        // BrowserIncognitoPolicyCore — 无痕纯判定（不写历史 / 不提示历史建议 / 清缓存清哪个 store）。
+        .target(
+            name: "BrowserIncognitoPolicyCore",
+            path: "xHelper/Shared",
+            sources: ["Tools/BrowserIncognitoPolicy.swift"]
+        ),
+        .testTarget(
+            name: "BrowserIncognitoPolicyCoreTests",
+            dependencies: ["BrowserIncognitoPolicyCore"],
+            path: "Tests/BrowserIncognitoPolicyCoreTests"
+        ),
         // EpubCore — EPUB 导入内核：路径归一 + 系统 unzip 封装 + container/OPF/NCX/nav 解析
         // + `Books/` 的原子读写。纯本地、无网络，用 swift test 覆盖解析边界（DRM/固定版式/越界路径/无章节）。
         .target(

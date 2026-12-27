@@ -213,6 +213,14 @@ struct BrowserTabView: View {
 
             mediaPanelButton
             bookmarkButton
+            if page.isIncognito {
+                Image(systemName: "eyeglasses")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(XHColor.appAccent)
+                    .frame(width: 22, height: 22)
+                    .help("无痕模式")
+                    .accessibilityIdentifier("browser.incognitoIndicator")
+            }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
@@ -254,7 +262,7 @@ struct BrowserTabView: View {
                 action: {
                     guard let url = page.url else { return }
                     // 一次性兜底：只在这次打开兼容引擎，不写站点偏好（设置/地址栏的常规划换入口已删）。
-                    BrowserToolProvider.shared.openURL(url, engine: .compat)
+                    BrowserToolProvider.shared.openURL(url, engine: .compat, incognito: page.isIncognito)
                 },
                 onClose: {
                     videoHintHost = nil
@@ -414,7 +422,10 @@ struct BrowserTabView: View {
             merged.append(URLSuggestion(id: b.id, title: b.title, url: b.url, host: b.host,
                                         isBookmark: true, historyID: nil, bookmarkID: b.id))
         }
-        for e in historyStore.suggest(query: text) { appendHistory(e) }
+        // 无痕 tab 地址栏不提示历史（对标 Chrome），只提示收藏
+        if BrowserIncognitoPolicy.includesHistorySuggestions(isIncognito: page.isIncognito) {
+            for e in historyStore.suggest(query: text) { appendHistory(e) }
+        }
         for b in bookmarkStore.suggest(query: text, maxResults: 6) { appendBookmark(b) }
         suggestions = merged
         showSuggestions = !merged.isEmpty
@@ -477,7 +488,7 @@ struct BrowserTabView: View {
         }
         if target.isFileURL, page.engine != .compat {
             // file: 不交给 CEF（PDF 能力未验）；开一个新 compat tab，别把本地文件塞进当前 CEF 页
-            BrowserToolProvider.shared.openURL(target)
+            BrowserToolProvider.shared.openURL(target, incognito: page.isIncognito)
             // 当前页没变，地址栏别留着刚输入的文件路径（状态订阅不会触发）
             urlText = Self.isLocalPlaceholder(page.url) ? "" : (page.url?.absoluteString ?? "")
         } else {

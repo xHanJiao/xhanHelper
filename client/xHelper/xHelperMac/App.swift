@@ -52,6 +52,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             return
         }
 
+        // 无痕会话隔离探针：`open <app> --args --cef-incognito-probe=<fixture URL>`。
+        // 落盘 `cef-incognito-probe.json` 后自己退出（由 scripts/cef-regression.sh 判读）；不需要后端。
+        if let arg = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("--cef-incognito-probe") }) {
+            let parts = arg.split(separator: "=", maxSplits: 1)
+            let url = parts.count == 2 ? String(parts[1]) : ""
+            DispatchQueue.main.async { CefSmokeWindowController.shared.runIncognitoProbe(urlString: url) }
+            return
+        }
+
         // 第一问题探针：CEF 进程内 CDP（Runtime.evaluate / DOM / AX / Input / isolated world）。
         // `--cef-devtools-probe=<url>` 跑完写 cef-devtools-probe.json 后退出，不需要后端。
         if let arg = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("--cef-devtools-probe") }) {

@@ -257,7 +257,7 @@ struct BookmarkPanelView: View {
         }
         .onTapGesture {
             if let url = URL(string: b.url) {
-                BrowserToolProvider.shared.openURL(url)
+                BrowserToolProvider.shared.openURL(url, incognito: BrowserToolProvider.shared.preferredNewTabIncognito)
             }
         }
         .contextMenu {

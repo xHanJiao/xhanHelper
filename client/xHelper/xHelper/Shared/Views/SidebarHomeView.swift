@@ -134,7 +134,7 @@ struct SidebarHomeView: View {
             height: metrics.cardHeight,
             infoRows: rows
         ) {
-            BrowserToolProvider.shared.openBlankTab()
+            BrowserToolProvider.shared.openBlankTab(incognito: BrowserToolProvider.shared.preferredNewTabIncognito)
         }
     }
 
@@ -157,7 +157,7 @@ struct SidebarHomeView: View {
                     ToastCenter.shared.show("链接无效，无法打开")
                     return
                 }
-                BrowserToolProvider.shared.openURL(url)
+                BrowserToolProvider.shared.openURL(url, incognito: BrowserToolProvider.shared.preferredNewTabIncognito)
             }
         }
         #else

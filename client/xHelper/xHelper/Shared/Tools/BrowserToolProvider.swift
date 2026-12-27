@@ -72,9 +72,45 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
     let namespace = "browser"
     weak var rightSidebar: RightSidebarManager?
 
-    private var tabs: [String: TabSession] = [:]
+    private var tabs: [String: TabSession] = [:] {
+        didSet { syncIncognitoSession() }
+    }
     private var activeTabId: String?
     private var tabCounter = 0
+    /// 无痕 tab 共享的 WK 非持久 data store；最后一个无痕 tab 关掉时置 nil（数据作废）
+    private(set) var incognitoWKStore: WKWebsiteDataStore?
+    /// 最近一个激活的网页 tab 是否无痕：切到工具页（history/bookmarks）时 activeSession 为 nil，
+    /// 从面板点条目开新 tab 仍按它继承
+    private var lastActiveWebTabIncognito = false
+    /// 用户 UI 入口开新 tab 时默认跟当前无痕上下文（面板/地址栏/书签/历史等）
+    var preferredNewTabIncognito: Bool { activeSession?.isIncognito ?? lastActiveWebTabIncognito }
+
+    /// 无痕页用同一份内存 data store（多张无痕 tab 共享会话）
+    func incognitoWKDataStore() -> WKWebsiteDataStore {
+        if let store = incognitoWKStore { return store }
+        let store = WKWebsiteDataStore.nonPersistent()
+        incognitoWKStore = store
+        return store
+    }
+
+    /// 无痕会话生命周期：还有无痕 tab 就保持 CEF context / WK store，关掉最后一个就释放
+    private func syncIncognitoSession() {
+        let hasIncognito = tabs.values.contains { $0.isIncognito }
+        #if os(macOS)
+        if hasIncognito {
+            _ = XHCefRuntime.beginIncognitoSession()  // 幂等；正常已在建页前 begin
+        } else {
+            XHCefRuntime.endIncognitoSession()
+            incognitoWKStore = nil
+            lastActiveWebTabIncognito = false
+        }
+        #else
+        if !hasIncognito {
+            incognitoWKStore = nil
+            lastActiveWebTabIncognito = false
+        }
+        #endif
+    }
     #if DEBUG
     /// 测试桥：最近一次 openURL 建出的 tab id（openURL 本身不返回 id）。
     private(set) var lastTestOpenedTabId: String?
@@ -355,6 +391,10 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
             guard let session = session else {
                 let hadTabId = (arguments["tabId"] as? String).map { !$0.isEmpty } ?? false
                 return .init(serverResult: nil, serverError: hadTabId ? "指定的 tabId 不存在，请先 list_tabs 获取有效 tabId" : "没有打开的页面", clientAction: nil)
+            }
+            // 无痕标签页对 agent 完全不可见/不可操作（含 owner == nil 回落到 activeSession 的路径）
+            if session.isIncognito {
+                return .init(serverResult: nil, serverError: "无痕标签页不开放给 agent，无法读取或操作", clientAction: nil)
             }
             if let owner = context.owner, ProactiveOwnerPolicy.isReflection(owner), session.owner != owner {
                 return .init(serverResult: nil, serverError: "permission_denied: 主动发现只能读取本次 run 自己打开的后台标签", clientAction: nil)
@@ -1386,7 +1426,13 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
         }
         // 来源页：显式 tabId > 该 owner 最近操作的 agent 标签 > 当前激活页。
         // 不能只用 activeSession：agent 标签恒后台，UA/Referer/Cookie 会取错页（需登录的媒体直接 403）。
+        if let tabId = arguments["tabId"] as? String, !tabId.isEmpty, tabs[tabId]?.isIncognito == true {
+            return .init(serverResult: nil, serverError: "无痕标签页不开放给 agent，不能借用无痕会话下载", clientAction: nil)
+        }
         let srcSession = owner.flatMap { sessionForAgent(arguments, owner: $0) } ?? activeSession
+        if srcSession?.isIncognito == true {
+            return .init(serverResult: nil, serverError: "无痕标签页不开放给 agent，不能借用无痕会话下载", clientAction: nil)
+        }
         return await runDownload(url: url, preferredName: customName, delay: true,
                                  enforceMedia: true, session: srcSession)
     }
@@ -1811,12 +1857,13 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
     private func sessionForAgent(_ args: [String: Any], owner: String) -> TabSession? {
         let reflection = ProactiveOwnerPolicy.isReflection(owner)
         if let tabId = args["tabId"] as? String, !tabId.isEmpty {
-            guard let session = tabs[tabId] else { return nil }
+            guard let session = tabs[tabId], !session.isIncognito else { return nil }
             if reflection && session.owner != owner { return nil }
             touchAgentTab(owner: owner, tabId: tabId)
             return session
         }
-        guard let tabId = lastAgentTabByOwner[owner], let session = tabs[tabId] else { return nil }
+        guard let tabId = lastAgentTabByOwner[owner], let session = tabs[tabId],
+              !session.isIncognito else { return nil }
         if reflection && session.owner != owner { return nil }
         return session
     }
@@ -1865,7 +1912,7 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
     }
 
     func tabIsUserOwned(_ tabId: String?) -> Bool {
-        guard let tabId, let session = tabs[tabId] else { return false }
+        guard let tabId, let session = tabs[tabId], !session.isIncognito else { return false }
         return session.owner == nil
     }
 
@@ -1938,6 +1985,12 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
         let tool = flatName.components(separatedBy: "__").last ?? flatName
         guard Self.interactionTools.contains(tool) else {
             pipLog("elevate: \(tool) not interaction, skip")
+            return false
+        }
+        // 无痕页不开放给 agent：别为它弹无意义的交互确认条（执行层会直接拒绝）
+        if let tabId = arguments["tabId"] as? String, !tabId.isEmpty {
+            if tabs[tabId]?.isIncognito == true { return false }
+        } else if activeSession?.isIncognito == true {
             return false
         }
         let targetURL: URL?
@@ -2193,48 +2246,47 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
     }
 
     /// 关闭标签页（agent 上下文只关自己的标签——原实现无归属过滤会清光用户标签，补洞）。
+    /// agent 永远关不到无痕 tab（无痕 tab owner 恒 nil 且这里显式排除）；用户「退出浏览器」走 exitBrowser。
     private func handleClose(owner: String?) -> LocalToolResult {
-        let ids = owner != nil
-            ? Array(tabs.filter { $0.value.owner == owner }.keys)
-            : Array(tabs.keys)
+        let ids: [String]
+        if owner != nil {
+            ids = Array(tabs.filter { $0.value.owner == owner }.keys)
+        } else {
+            ids = Array(tabs.filter { !$0.value.isIncognito }.map(\.key))
+        }
         let count = ids.count
+        let keepsIncognito = owner == nil && tabs.values.contains { $0.isIncognito }
+        let closeNow: () -> Void = { [weak self] in
+            guard let self else { return }
+            if owner != nil {
+                self.performCloseScoped(ids)
+            } else if keepsIncognito {
+                self.performCloseAll(skipIncognito: true)
+            } else {
+                self.performCloseAll()
+            }
+        }
         if ProactiveOwnerPolicy.isReflection(owner), owner != nil {
             for id in ids { tabs[id]?.forceCancelDownloads() }
             performCloseScoped(ids)
             return .init(serverResult: Self.jsonDict(["closed": true, "count": count]), serverError: nil, clientAction: nil)
         }
-        #if os(macOS)
-        let downloading = ids.filter { tabs[$0]?.hasActiveDownloads == true }.count
-        if downloading > 0 {
-            presentCloseConfirmation(
-                title: "关闭标签页",
-                message: "有 \(downloading) 个下载进行中，关闭页面将取消这些下载。确认关闭？"
-            ) { [weak self] allow in
-                guard allow else { return }
-                // 用户「退出」= 连灵阅/工具页一起关；走 performCloseAll 才覆盖它们
-                if owner == nil {
-                    self?.performCloseAll()
-                } else {
-                    self?.performCloseScoped(ids)
-                }
-            }
+        // 下载确认回调走 performCloseAll(skipIncognito: true)（有残留无痕 tab 时不关它们）
+        if presentCloseAllConfirmation(tabIDs: ids, closeNow: closeNow) {
             return .init(serverResult: Self.jsonDict(["closed": false, "count": count, "pendingConfirmation": true]),
                          serverError: nil, clientAction: nil)
         }
-        #endif
-        if owner != nil {
-            performCloseScoped(ids)
-        } else {
-            performCloseAll()
-        }
+        closeNow()
         return .init(serverResult: Self.jsonDict(["closed": true, "count": count]), serverError: nil, clientAction: nil)
     }
 
     /// 关闭全部标签页：取消下载 + teardown + 移除。
     /// `skipAgentTabs`：右栏「全部关闭」用 —— Agent 工作区标签是别人正在跑任务的页面，不跟着关。
-    private func performCloseAll(skipAgentTabs: Bool = false) {
+    /// `skipIncognito`：agent close 用 —— 保留用户的无痕 tab（会话不结束）。
+    private func performCloseAll(skipAgentTabs: Bool = false, skipIncognito: Bool = false) {
         for (id, session) in tabs {
             if skipAgentTabs && session.isAgentTab { continue }
+            if skipIncognito && session.isIncognito { continue }
             session.cancelLoadWait()
             session.forceCancelDownloads()
             tearDownWebView(session) // 停止加载与媒体播放（如 bilibili 视频声音）
@@ -2246,12 +2298,19 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
             let keep = Set(tabs.keys)
             pendingHandoff = pendingHandoff.filter { keep.contains($0.value.tabId) }
             lastAgentTabByOwner = lastAgentTabByOwner.filter { keep.contains($0.value) }
+        } else if skipIncognito {
+            tabs = tabs.filter { $0.value.isIncognito }
+            let keep = Set(tabs.keys)
+            pendingHandoff = pendingHandoff.filter { keep.contains($0.value.tabId) }
+            lastAgentTabByOwner = lastAgentTabByOwner.filter { keep.contains($0.value) }
         } else {
             tabs.removeAll()
             pendingHandoff.removeAll()
             lastAgentTabByOwner.removeAll()
         }
-        closedStack.removeAll()
+        if !skipIncognito {
+            closedStack.removeAll()
+        }
         activeTabId = nil
         // 灵阅与工具页（下载/收藏/历史/配置/本页资源）只在侧栏 tabs 里、没有浏览器 session，
         // 上面那轮关不到；不补这一轮，只剩灵阅时「退出」就是个 no-op（退不出去）。
@@ -2262,6 +2321,15 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
                 rightSidebar?.closeTab(tab.id)
             case .home, .panel, .document, .book, .web:
                 break
+            }
+        }
+        // 侧栏关激活普通页时会自动选中剩余 tab 并 selectTab（可能命中保留的无痕 tab），
+        // 收尾按它调和 provider 的 activeTabId，避免 browser 组显形但 activeSession 为 nil
+        if skipIncognito {
+            if let rsActive = rightSidebar?.activeTabId, tabs[rsActive]?.isIncognito == true {
+                switchActiveTab(to: rsActive)
+            } else {
+                switchActiveTab(to: nil)
             }
         }
         refreshBrowserGroup()
@@ -2307,10 +2375,15 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
 
     /// 关闭单个标签页：cancelLoadWait + 侧栏关闭 + 移除 + 若关的是激活页则置空。
     /// 有活跃下载时先弹确认（WKDownload delegate 绑定在 session 上，直接释放会中断下载），确认后才关闭。
-    private func handleCloseTab(_ args: [String: Any], owner: String?, conversationId: String? = nil) -> LocalToolResult {
+    private func handleCloseTab(_ args: [String: Any], owner: String?, conversationId: String? = nil,
+                                allowIncognito: Bool = false) -> LocalToolResult {
         let tabId = args["tabId"] as? String ?? ""
         guard !tabId.isEmpty, let session = tabs[tabId] else {
             return .init(serverResult: nil, serverError: "tabId 不存在: \(tabId)，请先 list_tabs 获取有效 tabId", clientAction: nil)
+        }
+        // 无痕判定放在归属/reflection 分支之前：agent 一律拒，UI 关闭路径显式 allowIncognito: true
+        if session.isIncognito && !allowIncognito {
+            return .init(serverResult: nil, serverError: "无痕标签页不开放给 agent，不可由 agent 关闭", clientAction: nil)
         }
         if let owner, ProactiveOwnerPolicy.isReflection(owner) {
             guard session.owner == owner else {
@@ -2354,8 +2427,8 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
     private func performCloseTab(session: TabSession, tabId: String) -> LocalToolResult {
         let wasActive = activeTabId == tabId
         let hadDownloads = session.hasActiveDownloads
-        // 无下载的 tab 才进恢复栈；取消了下载的 tab 恢复无意义（重开会再次触发下载/确认）
-        if !hadDownloads {
+        // 无下载的普通 tab 才进恢复栈；无痕 tab 不进（恢复后就没有无痕语义了）
+        if !hadDownloads && !session.isIncognito {
             closedStack.append((url: session.page.url, title: session.page.title ?? session.page.url?.host ?? "", artifactID: nil))
         }
         session.cancelLoadWait()
@@ -2433,13 +2506,18 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
     }
 
     private func handleListTabs(owner: String?) -> LocalToolResult {
-        return .init(serverResult: Self.jsonDict(["tabs": tabInfoList(callerOwner: owner), "activeTabId": activeTabId ?? ""]), serverError: nil, clientAction: nil)
+        // 无痕 tab 对 agent 不可见（activeTabId 指向无痕时也不回报）
+        let visibleActive = activeSession?.isIncognito == true ? "" : (activeTabId ?? "")
+        return .init(serverResult: Self.jsonDict(["tabs": tabInfoList(callerOwner: owner), "activeTabId": visibleActive]), serverError: nil, clientAction: nil)
     }
 
     private func handleSwitchTab(_ args: [String: Any], owner: String?) -> LocalToolResult {
         let tabId = args["tabId"] as? String ?? ""
-        guard !tabId.isEmpty, tabs[tabId] != nil else {
+        guard !tabId.isEmpty, let target = tabs[tabId] else {
             return .init(serverResult: nil, serverError: "tabId 不存在: \(tabId)", clientAction: nil)
+        }
+        if target.isIncognito {
+            return .init(serverResult: nil, serverError: "无痕标签页不开放给 agent", clientAction: nil)
         }
         if let owner {
             // agent：只更新该 owner 的隐式目标指针，不改用户视图（用户不闪不切）
@@ -2526,20 +2604,23 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
     }
 
 
-    func openBlankTab(intoRight: Bool = false) {
+    func openBlankTab(intoRight: Bool = false, incognito: Bool = false) {
         let tabId = "browser-\(tabCounter)"
         tabCounter += 1
-        let session = TabSession(engine: BrowserEngineRouter.resolveEngine(url: nil, cefAvailable: Self.cefAvailable))
+        let session = TabSession(engine: BrowserEngineRouter.resolveEngine(url: nil, cefAvailable: Self.cefAvailable),
+                                 incognito: incognito)
         // 空白页还没有 URL，引擎只能按默认取；首次真实导航时再按站点规则复算一次（见 handleNavigation）
         session.adoptsFirstSiteNavigation = true
         tabs[tabId] = session
         switchActiveTab(to: tabId)
         refreshBrowserGroup()
-        // 新标签页默认页（本地 HTML，替代 about:blank 白页）
-        session.page.loadHTMLString(Self.newTabPageHTML(), baseURL: nil)
+        // 新标签页默认页（本地 HTML，替代 about:blank 白页）；无痕用无痕说明页，不读历史推荐
+        session.page.loadHTMLString(incognito ? Self.incognitoNewTabPageHTML() : Self.newTabPageHTML(),
+                                    baseURL: nil)
         rightSidebar?.openTab(id: tabId, title: "新标签页", icon: "globe",
                               content: tabContentView(for: session),
-                              intoRightPane: intoRight, engine: session.engine)
+                              intoRightPane: intoRight, engine: session.engine,
+                              isIncognito: incognito)
         bindSessionTitle(session: session, tabId: tabId)
         bindSessionUI(session: session)
     }
@@ -2584,7 +2665,10 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
                          help: { "清除浏览数据" }),
             TopBarButton(id: "new-tab", icon: { "plus" },
                          enabled: { true },
-                         action: { [weak self] in self?.openBlankTab() },
+                         action: { [weak self] in
+                             guard let self else { return }
+                             self.openBlankTab(incognito: self.preferredNewTabIncognito)
+                         },
                          help: { "新空白页" }),
             TopBarButton(id: "downloads", icon: { "arrow.down.circle" },
                          enabled: { true },
@@ -2609,6 +2693,15 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
                          help: { "浏览历史" }),
         ]
         #if os(macOS)
+        // 无痕模式（仅 macOS）：新开一个无痕 tab；当前激活页是无痕时按钮图标变主题色
+        buttons.append(TopBarButton(
+            id: "incognito",
+            icon: { "eyeglasses" },
+            enabled: { true },
+            action: { [weak self] in self?.openBlankTab(incognito: true) },
+            help: { [weak self] in (self?.activeSession?.isIncognito ?? false) ? "无痕模式（当前）" : "无痕模式" },
+            isActive: { [weak self] in self?.activeSession?.isIncognito ?? false }
+        ))
         buttons.insert(TopBarButton(id: "open-file", icon: { "folder" },
                                     enabled: { true },
                                     action: { BrowserToolProvider.openLocalFilePanel() },
@@ -2631,10 +2724,34 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
         ))
     }
 
-    /// 退出浏览器：关闭全部标签、释放 WebView（等价 agent_browser_close 工具），回到浏览面板。
+    /// 关闭全部标签前的下载确认（macOS）：有下载先弹确认，无下载/确认后执行 closeNow。
+    /// 返回 true 表示已弹出确认条（调用方别立即执行 closeNow）。
+    private func presentCloseAllConfirmation(tabIDs: [String], closeNow: @escaping () -> Void) -> Bool {
+        #if os(macOS)
+        let downloading = tabIDs.filter { tabs[$0]?.hasActiveDownloads == true }.count
+        if downloading > 0 {
+            presentCloseConfirmation(
+                title: "关闭标签页",
+                message: "有 \(downloading) 个下载进行中，关闭页面将取消这些下载。确认关闭？"
+            ) { allow in
+                guard allow else { return }
+                closeNow()
+            }
+            return true
+        }
+        #endif
+        return false
+    }
+
+    /// 退出浏览器：关闭全部标签、释放 WebView（含无痕 tab、结束无痕会话），回到浏览面板。
     /// 顶栏「退出」按钮调用；区别于「返回」（仅切浏览面板、保留标签与页面状态）。
     func exitBrowser() {
-        _ = handleClose(owner: nil)
+        // 用户 UI「退出浏览器」：含无痕 tab 一并关闭（区别于 agent 的 handleClose：不关无痕）
+        let ids = Array(tabs.keys)
+        if presentCloseAllConfirmation(tabIDs: ids, closeNow: { [weak self] in self?.performCloseAll() }) {
+            return
+        }
+        performCloseAll()
     }
 
     /// 右栏「全部关闭」：只关用户自己的标签（网页 / 灵阅 / 工具页），跳过 Agent 工作区标签。
@@ -2681,7 +2798,7 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
             }
         }
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        shared.openURL(url)
+        shared.openURL(url, incognito: shared.preferredNewTabIncognito)
     }
     #endif
 
@@ -2690,7 +2807,9 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
         #if os(macOS)
         let alert = NSAlert()
         alert.messageText = "清除浏览数据"
-        alert.informativeText = "将删除两个内核中所有网站的 Cookie 与网页缓存，退出登录态。此操作不可撤销。"
+        alert.informativeText = shared.preferredNewTabIncognito
+            ? "将清除无痕会话中的 Cookie 与网页缓存，不影响普通标签页。关闭所有无痕标签页也会自动清除。"
+            : "将删除两个内核中所有网站的 Cookie 与网页缓存，退出登录态。此操作不可撤销。"
         alert.addButton(withTitle: "清除")
         alert.addButton(withTitle: "取消")
         let clearData: () -> Void = {
@@ -2716,13 +2835,24 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
     static func clearBrowsingDataNow(completion: @escaping () -> Void) {
         #if os(macOS)
         let group = DispatchGroup()
-        group.enter()
-        WKWebsiteDataStore.default().removeData(
-            ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
-            modifiedSince: .distantPast
-        ) { group.leave() }
-        group.enter()
-        XHCefRuntime.clearBrowsingData { group.leave() }
+        if shared.preferredNewTabIncognito {
+            // 无痕上下文：只清无痕会话（WK 非持久 store 可能不存在 = 当前只有 CEF 无痕 tab）
+            if let store = shared.incognitoWKStore {
+                group.enter()
+                store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
+                                 modifiedSince: .distantPast) { group.leave() }
+            }
+            group.enter()
+            XHCefRuntime.clearIncognitoData { group.leave() }
+        } else {
+            group.enter()
+            WKWebsiteDataStore.default().removeData(
+                ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
+                modifiedSince: .distantPast
+            ) { group.leave() }
+            group.enter()
+            XHCefRuntime.clearBrowsingData { group.leave() }
+        }
         group.notify(queue: .main) { completion() }
         #else
         completion()
@@ -2735,18 +2865,21 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
     /// - Parameter engine: 用户/agent **显式指定**引擎（视频提示条、`open_url` 的
     ///   `engine`）。优先级最高（§9.2.2 第 2 条）。
     /// - Parameter after: 产生这次跳转的源 tab id（网页里点击/`noopener` 导航）——新 tab 插在它右边。
-    func openURL(_ url: URL, openerEngine: BrowserEngine? = nil, engine: BrowserEngine? = nil, after: String? = nil) {
+    func openURL(_ url: URL, openerEngine: BrowserEngine? = nil, engine: BrowserEngine? = nil,
+                 after: String? = nil, incognito: Bool = false) {
         let tabId = "browser-\(tabCounter)"
         tabCounter += 1
         let session = TabSession(engine: BrowserEngineRouter.resolveEngine(
-            url: url, override: engine, openerEngine: openerEngine, cefAvailable: Self.cefAvailable))
+            url: url, override: engine, openerEngine: openerEngine, cefAvailable: Self.cefAvailable),
+                                 incognito: incognito)
         tabs[tabId] = session
         switchActiveTab(to: tabId)
         refreshBrowserGroup()
         bindSessionTitle(session: session, tabId: tabId)
         bindSessionUI(session: session)
         presentTab(tabId: tabId, session: session,
-                   title: url.host ?? (url.isFileURL ? url.lastPathComponent : "新标签页"), after: after)
+                   title: url.host ?? (url.isFileURL ? url.lastPathComponent : "新标签页"),
+                   incognito: incognito, after: after)
         session.page.load(url)
         #if DEBUG
         lastTestOpenedTabId = tabId
@@ -2759,24 +2892,27 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
     /// 已经有内容的页面仍按惯例开新 tab。
     /// - Parameter page: 发出点击的那个页面（分屏下别用 `activeTabId` 猜，它可能指着另一窗格）。
     func openBookmark(_ url: URL, from page: BrowserPage?) {
+        let session = page.flatMap { sessionOwning(page: $0) }
+        let incognito = session?.isIncognito ?? preferredNewTabIncognito
         // 非 http(s)（file:/data: 等）跟着 resolveEngine 的规则走（→ compat），别塞进当前空白页
         guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
-            openURL(url)
+            openURL(url, incognito: incognito)
             return
         }
-        if let page, let session = sessionOwning(page: page), session.adoptsFirstSiteNavigation {
+        if let page, let session, session.adoptsFirstSiteNavigation {
             page.load(url)
             return
         }
-        openURL(url)
+        openURL(url, incognito: incognito)
     }
 
     /// 把 session 挂进右侧栏的 tab 条（openURL 与 CEF 弹窗共用）
     private func presentTab(tabId: String, session: TabSession, title: String,
-                            isAgentTab: Bool = false, agentOwner: String? = nil, after: String? = nil) {
+                            isAgentTab: Bool = false, agentOwner: String? = nil,
+                            incognito: Bool = false, after: String? = nil) {
         rightSidebar?.openTab(id: tabId, title: title, icon: "globe",
                               content: tabContentView(for: session), isAgentTab: isAgentTab, agentOwner: agentOwner,
-                              engine: session.engine, after: after)
+                              engine: session.engine, after: after, isIncognito: incognito)
     }
 
     /// tab 内容视图（新建 tab 与「空白页换引擎」共用）。
@@ -2811,7 +2947,8 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
     private func adoptCefPopupPage(_ view: XHCefBrowserView, urlString: String, opener: TabSession?) {
         let tabId = "browser-\(tabCounter)"
         tabCounter += 1
-        let page = CefPage(popupView: view, url: URL(string: urlString))
+        let incognito = opener?.isIncognito ?? false
+        let page = CefPage(popupView: view, url: URL(string: urlString), incognito: incognito)
         let session = TabSession(page: page)
         // 归属跟 opener（与 WK 弹窗同一口径）：agent 的弹窗不许变成"用户标签"，
         // 否则它不计入 agent 配额、close_all 收不掉、agent 自己也写不进去（要用户授权）
@@ -2827,7 +2964,7 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
         bindSessionUI(session: session)
         presentTab(tabId: tabId, session: session, title: page.url?.host ?? "新标签页",
                    isAgentTab: session.isAgentTab, agentOwner: session.owner,
-                   after: opener.flatMap { tabIdOwning($0) })
+                   incognito: incognito, after: opener.flatMap { tabIdOwning($0) })
     }
     #endif
 
@@ -2835,7 +2972,7 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
     /// 用户主动操作：传 tab 自身 owner（self-close，绕过并发任务归属保护）。
     func closeActiveTab() {
         guard let id = activeTabId, let session = tabs[id] else { return }
-        _ = handleCloseTab(["tabId": id], owner: session.owner)
+        _ = handleCloseTab(["tabId": id], owner: session.owner, allowIncognito: true)
     }
 
     /// 还有可恢的 tab（浏览器 URL 或灵阅）。App 用它放宽 Cmd+T / Cmd+Shift+T 的触发条件：
@@ -2859,7 +2996,7 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
             rightSidebar?.closeTab(id)
             return
         }
-        _ = handleCloseTab(["tabId": id], owner: session.owner)
+        _ = handleCloseTab(["tabId": id], owner: session.owner, allowIncognito: true)
     }
 
     /// UI（Agent 工作区「全部关闭」）一键关闭所有 agent 标签，不触碰用户主栏标签。
@@ -2924,11 +3061,14 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
                 }
             }
         }
-        if let id, id != activeTabId, let session = tabs[id] {
-            session.lastAccessedAt = Date()
-            rightSidebar?.keptAliveTabIds.remove(id)
-            if !session.isAgentTab {
-                scheduleScrollRestore(session)
+        if let id, let session = tabs[id] {
+            lastActiveWebTabIncognito = session.isIncognito
+            if id != activeTabId {
+                session.lastAccessedAt = Date()
+                rightSidebar?.keptAliveTabIds.remove(id)
+                if !session.isAgentTab {
+                    scheduleScrollRestore(session)
+                }
             }
         }
         activeTabId = id
@@ -3096,15 +3236,18 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
         if !host.isEmpty {
             rightSidebar?.updateTabHost(id: tabId, host: host)
         }
-        if phase == .finished {
-            refreshFavicon(for: tabId)
+        // 无痕 tab 不写浏览历史、不缓存 favicon（CHROME 口径 + 不污染全局 favicon 缓存）
+        if BrowserIncognitoPolicy.recordsHistory(isIncognito: session.isIncognito) {
+            if phase == .finished {
+                refreshFavicon(for: tabId)
+            }
+            // 浏览历史：仅 http/https（about:blank 等被 HistoryStore scheme 过滤）
+            HistoryStore.shared.record(
+                title: session.page.title ?? host,
+                url: url.absoluteString,
+                host: host
+            )
         }
-        // 浏览历史：仅 http/https（about:blank 等被 HistoryStore scheme 过滤）
-        HistoryStore.shared.record(
-            title: session.page.title ?? host,
-            url: url.absoluteString,
-            host: host
-        )
     }
 
     /// 空白 tab 落到真实站点、但站点规则要求换内核：在**同一个 tab 里**把页面换成对的引擎。
@@ -3115,7 +3258,7 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
         old.cancelLoadWait()
         // 就地导航已经把请求打到目标站了，先停掉（CEF 走 CloseBrowser(force_close)）
         tearDownWebView(old)
-        let session = TabSession(engine: engine)
+        let session = TabSession(engine: engine, incognito: old.isIncognito)
         tabs[tabId] = session
         bindSessionTitle(session: session, tabId: tabId)
         bindSessionUI(session: session)
@@ -3166,13 +3309,13 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
 
             // 用户点击 <a target=_blank> → 直接放行（百度搜索结果等场景）
             if navigationAction.navigationType == .linkActivated {
-                return self.openPopupTab(configuration: configuration, targetURL: targetURL, isAgentTab: session.isAgentTab, owner: session.owner, after: self.tabIdOwning(session))
+                return self.openPopupTab(configuration: configuration, targetURL: targetURL, isAgentTab: session.isAgentTab, owner: session.owner, after: self.tabIdOwning(session), incognito: session.isIncognito)
             }
 
             // window.open / form target=_blank：http/https 直接放行开新 tab（对齐 Chrome，不再弹窗）；
             // 非 http 协议（javascript:/data:/file: 等）仍弹确认，防止被诱导执行本地/危险操作
             if let url = targetURL, url.scheme == "http" || url.scheme == "https" {
-                return self.openPopupTab(configuration: configuration, targetURL: targetURL, isAgentTab: session.isAgentTab, owner: session.owner, after: self.tabIdOwning(session))
+                return self.openPopupTab(configuration: configuration, targetURL: targetURL, isAgentTab: session.isAgentTab, owner: session.owner, after: self.tabIdOwning(session), incognito: session.isIncognito)
             }
 
             // window.open / form target=_blank → 弹确认
@@ -3191,8 +3334,9 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
                     guard let self, confirmed else { return }
                     let agentTab = session?.isAgentTab ?? false
                     let agentOwner = session?.owner
+                    let incognito = session?.isIncognito ?? false
                     Task { @MainActor in
-                        _ = self.openPopupTab(configuration: configuration, targetURL: targetURL, isAgentTab: agentTab, owner: agentOwner, after: openerTabId)
+                        _ = self.openPopupTab(configuration: configuration, targetURL: targetURL, isAgentTab: agentTab, owner: agentOwner, after: openerTabId, incognito: incognito)
                     }
                 }
             )
@@ -3209,7 +3353,8 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
                 }
             } else {
                 self.openURL(url, openerEngine: session?.page.engine,
-                             after: session.flatMap { self.tabIdOwning($0) })
+                             after: session.flatMap { self.tabIdOwning($0) },
+                             incognito: session?.isIncognito ?? false)
             }
         }
         // JS 弹窗：用 beginSheetModal（非阻塞 sheet）而非 runModal——runModal 会在主线程开嵌套
@@ -3276,11 +3421,15 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
     #endif
 
     @MainActor
-    private func openPopupTab(configuration: WKWebViewConfiguration, targetURL: URL?, isAgentTab: Bool = false, owner: String? = nil, after: String? = nil) -> WKWebView? {
+    private func openPopupTab(configuration: WKWebViewConfiguration, targetURL: URL?, isAgentTab: Bool = false, owner: String? = nil, after: String? = nil, incognito: Bool = false) -> WKWebView? {
         let tabId = "browser-\(tabCounter)"
         tabCounter += 1
+        // 无痕弹窗必须沿用非持久 store；继承来的 configuration 若仍是持久 store 就显式换掉
+        if incognito, configuration.websiteDataStore.isPersistent {
+            configuration.websiteDataStore = incognitoWKDataStore()
+        }
         // CEF 的 popup 走 CefLifeSpanHandler::OnBeforePopup（B4 接），这里只会从 WK 弹窗回调进来
-        let newSession = TabSession(engine: .compat, configuration: configuration)
+        let newSession = TabSession(engine: .compat, configuration: configuration, incognito: incognito)
         newSession.isAgentTab = isAgentTab
         newSession.owner = owner
         tabs[tabId] = newSession
@@ -3295,7 +3444,7 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
         bindSessionUI(session: newSession)
         rightSidebar?.openTab(id: tabId, title: "新标签页", icon: "globe",
                               content: tabContentView(for: newSession), isAgentTab: isAgentTab, agentOwner: owner,
-                              engine: newSession.engine, after: after)
+                              engine: newSession.engine, after: after, isIncognito: incognito)
         if let targetURL {
             newSession.page.load(targetURL)
         }
@@ -3399,8 +3548,45 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
         """
     }
 
+    /// 无痕新标签页（Chrome 风格深灰底；不读历史推荐，静态 HTML）
+    static func incognitoNewTabPageHTML() -> String {
+        """
+        <!DOCTYPE html>
+        <html lang="zh-CN"><head><meta charset="utf-8"><title>无痕模式</title>
+        <meta name="viewport" content="width=device-width,initial-scale=1">
+        <style>
+        html,body{height:100%}
+        body{margin:0;background:#202124;color:#e8eaed;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif;display:flex;align-items:center;justify-content:center}
+        .wrap{width:min(520px,80vw);padding-bottom:40px}
+        .hero{display:flex;align-items:center;gap:14px;margin-bottom:24px}
+        .hero svg{width:44px;height:44px;flex:none}
+        h1{font-size:22px;font-weight:500;margin:0;letter-spacing:.2px}
+        ul{margin:0;padding-left:20px;color:#9aa0a6;font-size:13px;line-height:1.55}
+        li{margin:0 0 8px}
+        .foot{margin-top:20px;font-size:12px;color:#9aa0a6;padding-top:14px;border-top:1px solid #3c4043}
+        </style></head><body>
+        <div class="wrap">
+          <div class="hero">
+            <svg viewBox="0 0 48 48" fill="none" stroke="#e8eaed" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="15" cy="27" r="7.5"/><circle cx="33" cy="27" r="7.5"/>
+              <path d="M22.5 26c1-1.4 2-1.4 3 0"/>
+              <path d="M7.6 25.5L4 20"/><path d="M40.4 25.5L44 20"/>
+            </svg>
+            <h1>您已进入无痕模式</h1>
+          </div>
+          <ul>
+            <li>不会保存您的浏览记录、Cookie 和网站数据</li>
+            <li>网站、您的雇主或学校以及您的互联网服务提供商仍可能看到您的活动</li>
+            <li>下载的文件和收藏会保留在此设备上</li>
+          </ul>
+          <div class="foot">关闭所有无痕标签页后，此会话的 Cookie 与网站数据会被清除。</div>
+        </div>
+        </body></html>
+        """
+    }
+
     private func tabInfoList(callerOwner: String?) -> [[String: Any]] {
-        tabs.map { id, session in
+        tabs.filter { !$0.value.isIncognito }.map { id, session in
             // 相对归属：user=用户自己的标签；mine=本任务自己的 agent 标签；other=其他并发任务的标签
             let ownerKind: String
             if session.owner == nil {
@@ -3432,6 +3618,8 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
     private final class TabSession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
         let engine: BrowserEngine
         let page: BrowserPage
+        /// 无痕标签：全域内存会话、不写历史、不进恢复栈
+        let isIncognito: Bool
         /// 过渡口（见 `BrowserPage.wkWebView`）：CEF 标签为 nil，只剩 WK 专属能力
         /// （媒体嗅探 / 真实按键 / `pauseAllMediaPlayback`）的调用方需要它，必须显式处理 nil。
         var webView: WKWebView? { page.wkWebView }
@@ -3525,14 +3713,20 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
         }
 
         /// 建一个指定引擎的标签。`cef` 走 Chromium 主引擎（B2 起 dev 默认），`compat` 走 WKWebView。
-        convenience init(engine: BrowserEngine) {
-            self.init(engine: engine, configuration: WKWebViewConfiguration())
+        /// 无痕标签的 WK 配置用共享的非持久 data store（同一份内存会话）；CEF 用共享 off-the-record context。
+        convenience init(engine: BrowserEngine, incognito: Bool = false) {
+            let config = WKWebViewConfiguration()
+            if incognito {
+                config.websiteDataStore = BrowserToolProvider.shared.incognitoWKDataStore()
+            }
+            self.init(engine: engine, configuration: config, incognito: incognito)
         }
 
         /// 新窗口（target=_blank / window.open）：外部传入 configuration（保留 opener 关系）。
         /// 引擎跟 opener 一致（D17）——跨引擎会断 window.opener + cookie 域，登录弹窗必挂。
-        convenience init(engine: BrowserEngine, configuration: WKWebViewConfiguration) {
-            self.init(page: TabSession.makePage(engine: engine, configuration: configuration))
+        convenience init(engine: BrowserEngine, configuration: WKWebViewConfiguration, incognito: Bool = false) {
+            self.init(page: TabSession.makePage(engine: engine, configuration: configuration,
+                                                incognito: incognito))
         }
 
         /// 页面已经是现成的（CEF 弹窗：browser 由 CEF 创建，`CefPage` 只是后包一层）。
@@ -3540,17 +3734,24 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
             self.page = page
             // 以实际造出来的页面为准：CEF 起不来会降级成 WKPage，engine 不能继续报 cef
             self.engine = page.engine
+            self.isIncognito = page.isIncognito
             super.init()
             setupDelegates()
         }
 
         /// 造页面：CEF 起不来（缺 framework / CefInitialize 失败）就地降级兼容引擎，
-        /// 不让"引擎选择"变成"浏览器打不开"。
-        private static func makePage(engine: BrowserEngine, configuration: WKWebViewConfiguration) -> BrowserPage {
+        /// 不让"引擎选择"变成"浏览器打不开"。无痕 CEF 起不来时降级 WK 也仍是非持久 store（配置已带）。
+        private static func makePage(engine: BrowserEngine, configuration: WKWebViewConfiguration,
+                                     incognito: Bool) -> BrowserPage {
             #if os(macOS)
             if engine == .cef, !cefInitFailed {
                 if XHCefRuntime.initialize(in: LocalPaths.dataRoot.path) {
-                    return CefPage(url: nil)
+                    if !incognito || XHCefRuntime.beginIncognitoSession() {
+                        return CefPage(url: nil, incognito: incognito)
+                    }
+                    // 绝不静默退回普通 CEF：无痕会话起不来就用 WK 非持久 store
+                    LogBuffer.shared.error("[Browser] 无痕会话创建失败，无痕标签降级为兼容引擎")
+                    return WKPage(webView: TabSession.makeWebView(configuration: configuration))
                 }
                 cefInitFailed = true
                 // 降级要说出来，不能"静默变回 WK 让人以为 CEF 生效了"（原因在 Console 的 [cef] 日志）
@@ -3788,11 +3989,11 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
                         }
                     }
                     // 右键「用百度搜索选中文字」：App 内开新 tab（默认引擎会跳系统浏览器，与 WK 侧同因）
-                    cefPage.onContextSearch = { text in
+                    cefPage.onContextSearch = { [weak cefPage] text in
                         let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !query.isEmpty,
                               let url = AppBrowserWebView.searchURL(for: query, engine: "百度") else { return }
-                        BrowserToolProvider.shared.openURL(url)
+                        BrowserToolProvider.shared.openURL(url, incognito: cefPage?.isIncognito ?? false)
                     }
                 }
                 #endif
@@ -5116,6 +5317,7 @@ extension BrowserToolProvider {
                 "canGoForward": session.page.canGoForward,
                 "agent": session.isAgentTab,
                 "owner": session.owner ?? "",
+                "incognito": session.isIncognito,
             ]
         }
     }

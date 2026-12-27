@@ -2955,8 +2955,8 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
         let tabId = "browser-\(tabCounter)"
         tabCounter += 1
         // 以 CEF 实际继承的 RequestContext 为准（opener 反查失败时也不能把无痕弹窗当普通页）
-        let incognito = view.isIncognito
         let page = CefPage(popupView: view, url: URL(string: urlString))
+        let incognito = page.isIncognito
         let session = TabSession(page: page)
         // 归属跟 opener（与 WK 弹窗同一口径）：agent 的弹窗不许变成"用户标签"，
         // 否则它不计入 agent 配额、close_all 收不掉、agent 自己也写不进去（要用户授权）

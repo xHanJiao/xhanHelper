@@ -242,6 +242,8 @@ struct BookmarkPanelView: View {
                     .foregroundColor(.secondary)
                     .lineLimit(1)
             }
+            // 挂在内层 VStack：挂到含删除按钮的外层 HStack 会盖掉子按钮的 identifier
+            .accessibilityIdentifier("bookmark.row.\(b.id)")
             Spacer(minLength: 8)
             Button { store.remove(id: b.id) } label: {
                 Image(systemName: "trash")
@@ -255,7 +257,6 @@ struct BookmarkPanelView: View {
             .accessibilityIdentifier("bookmark.delete.\(b.id)")
         }
         .contentShape(Rectangle())
-        .accessibilityIdentifier("bookmark.row.\(b.id)")
         .onTapGesture {
             if let url = URL(string: b.url) {
                 BrowserToolProvider.shared.openURL(url, incognito: BrowserToolProvider.shared.preferredNewTabIncognito)

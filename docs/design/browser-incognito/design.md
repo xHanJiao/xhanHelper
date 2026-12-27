@@ -250,7 +250,11 @@ reviewer 子代理只读评审后已并入本文的修订：
 实现后评审（2026-12-27，commit 2 之后）修订：
 - P1：agent 只读工具带无痕 `tabId` 走 `sessionForAgent` 返回 nil 时改报统一「无痕标签页不开放给 agent」拒绝原因（原先误报 tabId 不存在，UITest `test_05` 必挂）。
 - P2：`adoptCefPopupPage` 改按 CEF 弹窗实际继承的 `RequestContext` 判无痕（`XHCefBrowserView.isIncognito`，`OnBeforePopup` 用 `IsSame(g_incognito_context)` 设置；opener 反查失败不再把无痕弹窗当普通页）；Cmd+T 改为继承 `preferredNewTabIncognito`；DEBUG test bridge `browser_tool` 支持显式 `owner: null` 并在 `test_05` 补 owner==nil close 用例。
-- 已修（P3 顺手）：`XHCefRuntime.beginIncognitoSession()` 返回值不再丢弃（失败打日志，CEF 侧未就绪也记 NSLog）；`applicationWillTerminate` 调 `endIncognitoSession()`；收藏面板 `bookmark.row.<id>` 标识移到含 `.onTapGesture` 的行容器；清数据文档措辞按实际 store 生命周期修正。
+- 已修（P3 顺手）：`XHCefRuntime.beginIncognitoSession()` 返回值不再丢弃（失败打日志，CEF 侧未就绪也记 NSLog）；`applicationWillTerminate` 调 `endIncognitoSession()`；清数据文档措辞按实际 store 生命周期修正。
+
+第 2 轮复审修订：
+- P1：`bookmark.row.<id>` 标识回到内层 VStack（挂到含删除按钮的外层 HStack 会像 tab chip 一样盖掉子按钮 `bookmark.delete.<id>`，既有 UITest 点删除会挂）；外层保留 `.contentShape(Rectangle())` + `.onTapGesture`。
+- P3：`adoptCefPopupPage` 无痕态统一取 `page.isIncognito`，不再重复读 `view.isIncognito`。
 - 未覆盖（交付列风险/手工）：T10 空白 tab 换内核的地址栏路径、T9 其余入口、T15 实际下载、T6 UITest 侧、有下载确认的回调分支。
 
 

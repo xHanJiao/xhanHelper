@@ -99,11 +99,18 @@ func (d *EphemeralDestroyer) purgePersonFacts(ctx context.Context, userID string
 	// 锁内重读/删除，避免与在线写入竞争；GET_LOCK 超时返回错误（Stage B 重试）。
 	var ids []string
 	var deleted int64
-	err := service.WithPersonUserLock(ctx, d.convRepo.DB(), userID, func() error {
-		var err error
-		ids, deleted, err = d.personFacts.DeleteBySourceConvs(ctx, userID, scope)
-		return err
-	})
+	var err error
+	if userID == "" {
+		// 历史异常行（空 user_id）：没有持锁写入口，直接按 scope 硬删，不能静默跳过。
+		logging.L().Warn("[ephemeral] purge person facts with empty user_id (scope data anomaly)")
+		ids, deleted, err = d.personFacts.DeleteBySourceConvs(ctx, "", scope)
+	} else {
+		err = service.WithPersonUserLock(ctx, d.convRepo.DB(), userID, func() error {
+			var e error
+			ids, deleted, e = d.personFacts.DeleteBySourceConvs(ctx, userID, scope)
+			return e
+		})
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -134,6 +141,37 @@ func (d *EphemeralDestroyer) purgeUserIDForScope(ctx context.Context, scope []st
 		}
 	}
 	return "", nil
+}
+
+// purgeUserIDsForScope 合并「会话引用行」与「person_facts 自身」里的 user_id，
+// 会话行先被清理/缺失时仍能按 scope 定位并硬删事实；空 user_id 也保留以便按 scope 删除。
+func (d *EphemeralDestroyer) purgeUserIDsForScope(ctx context.Context, scope []string) ([]string, error) {
+	if len(scope) == 0 {
+		return nil, nil
+	}
+	refs, err := d.convRepo.ListRefsByIDs(ctx, scope)
+	if err != nil {
+		return nil, err
+	}
+	factUsers, err := d.personFacts.ListUserIDsBySourceConvs(ctx, scope)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool)
+	var out []string
+	for _, r := range refs {
+		if !seen[r.UserID] {
+			seen[r.UserID] = true
+			out = append(out, r.UserID)
+		}
+	}
+	for _, u := range factUsers {
+		if !seen[u] {
+			seen[u] = true
+			out = append(out, u)
+		}
+	}
+	return out, nil
 }
 
 // SchedulePurge 入队一条 ephemeral_purge 延迟任务（同 user+conv 已有 pending 则去重）。
@@ -225,16 +263,17 @@ func (d *EphemeralDestroyer) RunPurge(ctx context.Context, convID string) error 
 		return fmt.Errorf("purge memories: %w", err)
 	}
 	// 人物事实硬删在 Stage B 重试一次（Stage A 失败过）；失败返回错误让 cron 重试。
-	userID, err := d.purgeUserIDForScope(ctx, scope)
+	// 归属用户同时从会话行与 person_facts 自身解析，避免会话行已缺失时静默跳过残留事实。
+	userIDs, err := d.purgeUserIDsForScope(ctx, scope)
 	if err != nil {
 		return fmt.Errorf("purge person facts: resolve user: %w", err)
 	}
-	if userID != "" {
+	for _, userID := range userIDs {
 		purgedPeople, perr := d.purgePersonFacts(ctx, userID, scope)
 		if perr != nil {
 			return fmt.Errorf("purge person facts: %w", perr)
 		}
-		if len(purgedPeople) > 0 {
+		if len(purgedPeople) > 0 && userID != "" {
 			d.recomputeSummariesBestEffort(ctx, userID, purgedPeople)
 		}
 	}

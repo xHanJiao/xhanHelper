@@ -61,7 +61,7 @@ func TestPersonLoopToolDefs(t *testing.T) {
 		"create_person":  {"name"},
 		"update_person":  {"person_id"},
 		"add_fact":       {"person_id", "quote"},
-		"replace_fact":   {"fact_id", "new_quote"},
+		"replace_fact":   {"fact_id"},
 		"remove_fact":    {"fact_id"},
 		"update_summary": {"person_id", "summary"},
 		"merge_person":   {"keep_id", "merge_id"},

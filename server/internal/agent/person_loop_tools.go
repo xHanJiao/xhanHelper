@@ -314,7 +314,7 @@ func (s *personLoopState) toolCreatePerson(ctx context.Context, args json.RawMes
 	var newID string
 	now := time.Now()
 	err = s.withLock(ctx, func() error {
-		all, err := s.deps.People.ListActive(ctx, s.userID, 500, 0)
+		all, err := s.deps.People.ListAllActive(ctx, s.userID)
 		if err != nil {
 			return err
 		}
@@ -477,7 +477,7 @@ func (s *personLoopState) toolUpdatePerson(ctx context.Context, args json.RawMes
 		if p == nil {
 			return errors.New("人物卡不存在或已忘掉/合并")
 		}
-		all, err := s.deps.People.ListActive(ctx, s.userID, 500, 0)
+		all, err := s.deps.People.ListAllActive(ctx, s.userID)
 		if err != nil {
 			return err
 		}
@@ -691,17 +691,25 @@ func (s *personLoopState) toolReplaceFact(ctx context.Context, args json.RawMess
 	if factID == "" {
 		return personErr("fact_id 不能为空（来自 get_person 或候选摘要）")
 	}
-	newQuote, err := s.resolveFactQuote(a.NewQuote)
-	if err != nil {
-		return personErr(err.Error())
-	}
+	rawNewQuote := strings.TrimSpace(a.NewQuote)
 	newTopic := strings.TrimSpace(a.NewTopic)
+	if rawNewQuote == "" && newTopic == "" {
+		return personErr("new_quote 与 new_topic 至少提供一个")
+	}
+	var newQuote string
+	if rawNewQuote != "" {
+		q, err := s.resolveFactQuote(rawNewQuote)
+		if err != nil {
+			return personErr(err.Error())
+		}
+		newQuote = q
+	}
 	var normalizedNewTopic string
 	if newTopic != "" {
 		normalizedNewTopic = s.normalizeTopic(ctx, newTopic)
 	}
-	var personID, personName string
-	err = s.withLock(ctx, func() error {
+	var personID, personName, noteText string
+	err := s.withLock(ctx, func() error {
 		old, err := s.deps.Facts.FindFactByID(ctx, s.userID, factID)
 		if err != nil {
 			return err
@@ -721,6 +729,23 @@ func (s *personLoopState) toolReplaceFact(ctx context.Context, args json.RawMess
 		if normalizedNewTopic != "" {
 			topic = normalizedNewTopic
 		}
+		now := time.Now()
+		if newQuote == "" {
+			// 仅改 topic：不新增 fact 行（避免同消息同原文触发唯一键冲突），原地更新所属行。
+			return s.deps.People.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+				res := tx.Model(&model.PersonFact{}).
+					Where("user_id = ? AND id = ? AND status = ?", s.userID, factID, model.PersonFactStatusActive).
+					Update("topic", topic)
+				if res.Error != nil {
+					return res.Error
+				}
+				if res.RowsAffected == 0 {
+					return errors.New("事实状态已变化，请重新 get_person 后重试")
+				}
+				return s.deps.People.TxUpdateFields(tx, s.userID, p.ID, map[string]any{"last_mentioned_at": now, "updated_at": now})
+			})
+		}
+		noteText = "替换事实为: " + truncateRunesForNote(newQuote)
 		saidAt := s.saidAt
 		if saidAt.IsZero() {
 			saidAt = time.Now()
@@ -746,7 +771,6 @@ func (s *personLoopState) toolReplaceFact(ctx context.Context, args json.RawMess
 			if !ins {
 				return errDuplicatePersonFact
 			}
-			now := time.Now()
 			return s.deps.People.TxUpdateFields(tx, s.userID, p.ID, map[string]any{"last_mentioned_at": now, "updated_at": now})
 		})
 	})
@@ -756,7 +780,10 @@ func (s *personLoopState) toolReplaceFact(ctx context.Context, args json.RawMess
 		}
 		return personErr(err.Error())
 	}
-	s.noteCorrection(personID, "替换事实为: "+truncateRunesForNote(newQuote))
+	if noteText == "" {
+		noteText = "更新事实主题: " + normalizedNewTopic
+	}
+	s.noteCorrection(personID, noteText)
 	s.markAction("updated", personID, personName)
 	return personSuccess(map[string]any{"action": "updated", "person_id": personID, "name": personName})
 }
@@ -904,7 +931,7 @@ func (s *personLoopState) toolMergePerson(ctx context.Context, args json.RawMess
 			if merr != nil {
 				return fmt.Errorf("解析被合并卡别名失败: %w", merr)
 			}
-			all, err := s.deps.People.ListActive(ctx, s.userID, 500, 0)
+			all, err := s.deps.People.ListAllActive(ctx, s.userID)
 			if err != nil {
 				return err
 			}
@@ -929,7 +956,7 @@ func (s *personLoopState) toolMergePerson(ctx context.Context, args json.RawMess
 					continue
 				}
 				if len(personAliasConflictWithOthers(others, keepID, "", []string{al})) > 0 {
-					logging.S().Warn("[person_loop] merge drops conflicting alias", zap.String("alias", al))
+					logging.S().Warn("[person_loop] merge drops conflicting alias", zap.String("person_id", keepID))
 					continue
 				}
 				if len(finalAliases) >= service.PersonMaxAliases {

@@ -26,6 +26,7 @@ type PersonBuildPlan struct {
 	Seed       service.BuildSeed    `json:"seed"`
 	Create     bool                 `json:"create"`
 	TargetID   string               `json:"target_id,omitempty"`
+	BeforeHash string               `json:"before_hash,omitempty"`
 	Name       string               `json:"name"`
 	Aliases    []string             `json:"aliases,omitempty"`
 	Relation   string               `json:"relation,omitempty"`
@@ -74,7 +75,7 @@ func buildCandidateFactsFromRows(rows []model.UserProfileFact, seed service.Buil
 }
 
 func buildMatchExistingCards(ctx context.Context, people *service.PersonRepo, userID string, seed service.BuildSeed, extraAliases []string) ([]model.Person, error) {
-	all, err := people.ListActive(ctx, userID, 500, 0)
+	all, err := people.ListAllActive(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -149,6 +150,11 @@ func (b *PersonBuilder) PlanUser(ctx context.Context, userID, mode string, seeds
 			existing := matches[0]
 			plan.Create = false
 			plan.TargetID = existing.ID
+			beforeHash, herr := service.CanonicalRowHash("people", existing)
+			if herr != nil {
+				return nil, nil, fmt.Errorf("hash existing person: %w", herr)
+			}
+			plan.BeforeHash = beforeHash
 			plan.Name = existing.Name
 			plan.Relation = existing.Relation
 			plan.Circle = existing.Circle
@@ -187,6 +193,9 @@ func (b *PersonBuilder) PlanUser(ctx context.Context, userID, mode string, seeds
 				IsCore: plan.IsCore, CurrentSummary: existing.Summary, Facts: summaryFacts, ChangedNotes: notes,
 			})
 			if serr != nil {
+				if errors.Is(serr, ErrBudgetExhausted) {
+					return nil, nil, serr
+				}
 				reason := "摘要生成失败/空/超限，跳过该人: " + serr.Error()
 				plan.SkipReason = reason
 				needs = append(needs, BuildNeedsItem{Kind: "person", Text: seed.Name, Reason: reason})
@@ -222,6 +231,9 @@ func (b *PersonBuilder) PlanUser(ctx context.Context, userID, mode string, seeds
 				IsCore: seed.IsCore, CurrentSummary: "", Facts: summaryFacts, ChangedNotes: []string{"person-build " + mode + " 新建人物卡"},
 			})
 			if serr != nil {
+				if errors.Is(serr, ErrBudgetExhausted) {
+					return nil, nil, serr
+				}
 				reason := "摘要生成失败/空/超限，跳过该人: " + serr.Error()
 				plan.SkipReason = reason
 				needs = append(needs, BuildNeedsItem{Kind: "person", Text: seed.Name, Reason: reason})
@@ -306,6 +318,20 @@ func (b *PersonBuilder) WriteUser(ctx context.Context, opts PersonBuildWriteOpti
 	runID := idgen.Next()
 	res := &PersonBuildWriteResult{RunID: runID, BatchID: opts.BatchID}
 
+	// 0) 锁外预计算 fact topic 归并（embedding 网络调用不占用户锁；需新建的 pending topic 留事务内落库）。
+	pendingTopics := map[string]*model.PersonTopic{}
+	for pi := range opts.Plans {
+		for fi := range opts.Plans[pi].Facts {
+			f := &opts.Plans[pi].Facts[fi]
+			name, pending := b.ResolveBuildTopic(ctx, opts.UserID, f.Topic)
+			f.Topic = name
+			if pending != nil {
+				if _, exists := pendingTopics[name]; !exists {
+					pendingTopics[name] = pending
+				}
+			}
+		}
+	}
 	err := service.WithPersonUserLock(ctx, db, opts.UserID, func() error {
 		// 1) 备份受影响表快照（写文件失败整用户中止）。
 		bakSnap, berr := loadBuildBackupSnapshot(ctx, db, opts.UserID)
@@ -315,35 +341,10 @@ func (b *PersonBuilder) WriteUser(ctx context.Context, opts PersonBuildWriteOpti
 		if _, werr := writeBuildBackupFile(opts.BackupDir, runID, bakSnap); werr != nil {
 			return werr
 		}
-		// 2) 事实 topic 归并在锁内事务外做（种子/新 topic 记录进 manifest 非种子清单）。
-		topicsBefore, terr := b.deps.Topics.ListByUser(ctx, opts.UserID)
-		if terr != nil {
-			return fmt.Errorf("list topics before write: %w", terr)
-		}
-		beforeTopicIDs := make(map[string]bool, len(topicsBefore))
-		for _, t := range topicsBefore {
-			beforeTopicIDs[t.ID] = true
-		}
-		for pi := range opts.Plans {
-			for fi := range opts.Plans[pi].Facts {
-				f := &opts.Plans[pi].Facts[fi]
-				f.Topic = b.NormalizeBuildTopic(ctx, opts.UserID, f.Topic)
-			}
-		}
-		topicsAfter, terr := b.deps.Topics.ListByUser(ctx, opts.UserID)
-		if terr != nil {
-			return fmt.Errorf("list topics after write: %w", terr)
-		}
-		var createdTopics []model.PersonTopic
-		for _, t := range topicsAfter {
-			if !t.IsSeed && !beforeTopicIDs[t.ID] {
-				createdTopics = append(createdTopics, t)
-			}
-		}
-		// 3) 单用户单事务。
+		// 2) 单用户单事务。
 		var manifest service.PersonBuildManifest
-		manifest.CreatedPersonTopics = createdTopics
 		manifest.AfterHashes = map[string]string{}
+		skippedRows := map[string]bool{}
 		return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 			// 先插 run 占位行（同事务失败整体回滚）。
 			run := &model.PersonBuildRun{ID: runID, BatchID: opts.BatchID, UserID: opts.UserID, Mode: opts.Mode,
@@ -360,10 +361,17 @@ func (b *PersonBuilder) WriteUser(ctx context.Context, opts PersonBuildWriteOpti
 			for i := range active {
 				activeByID[active[i].ID] = &active[i]
 			}
+			markSkippedRows := func(plan PersonBuildPlan) {
+				for _, id := range plan.Seed.SourceFactIDs {
+					skippedRows[id] = true
+				}
+			}
+			resolvedTopics := map[string]string{}
 			for _, plan := range opts.Plans {
 				if plan.SkipReason != "" {
 					if !plan.Noop {
 						res.Skipped = append(res.Skipped, BuildNeedsItem{Kind: "person", Text: plan.Seed.Name, Reason: plan.SkipReason})
+						markSkippedRows(plan)
 					} else {
 						res.Noop++
 					}
@@ -387,12 +395,24 @@ func (b *PersonBuilder) WriteUser(ctx context.Context, opts PersonBuildWriteOpti
 				}
 				if plan.Create && len(matches) > 0 {
 					res.Skipped = append(res.Skipped, BuildNeedsItem{Kind: "person", Text: plan.Seed.Name, Reason: "锁内重解析：目标卡已存在（在线新建/并发写入），跳过不写旧计划"})
+					markSkippedRows(plan)
 					continue
 				}
 				if !plan.Create {
 					target := activeByID[plan.TargetID]
 					if target == nil || len(matches) != 1 || matches[0] != plan.TargetID {
 						res.Skipped = append(res.Skipped, BuildNeedsItem{Kind: "person", Text: plan.Seed.Name, Reason: "锁内重解析：目标卡状态/匹配已变化，跳过不写旧计划"})
+						markSkippedRows(plan)
+						continue
+					}
+					// 事务内重读当前行与锁外规划快照比对 canonical hash：不一致不覆盖在线修改。
+					curHash, herr := service.CanonicalRowHash("people", *target)
+					if herr != nil {
+						return herr
+					}
+					if plan.BeforeHash == "" || curHash != plan.BeforeHash {
+						res.Skipped = append(res.Skipped, BuildNeedsItem{Kind: "person", Text: plan.Seed.Name, Reason: "锁内重解析：目标卡内容已变化（与规划快照不一致），跳过不写旧计划"})
+						markSkippedRows(plan)
 						continue
 					}
 				}
@@ -415,6 +435,7 @@ func (b *PersonBuilder) WriteUser(ctx context.Context, opts PersonBuildWriteOpti
 					}
 					if conflict {
 						res.Skipped = append(res.Skipped, BuildNeedsItem{Kind: "person", Text: plan.Seed.Name, Reason: "锁内重解析：别名与其他卡冲突，跳过该人"})
+						markSkippedRows(plan)
 						continue
 					}
 				}
@@ -435,6 +456,9 @@ func (b *PersonBuilder) WriteUser(ctx context.Context, opts PersonBuildWriteOpti
 					manifest.CreatedPeople = append(manifest.CreatedPeople, p)
 					activeByID[p.ID] = &p
 					res.Created++
+					if err := b.ensurePlanTopicsTx(tx, plan.Facts, pendingTopics, resolvedTopics, &manifest); err != nil {
+						return err
+					}
 					if err := b.insertPlanFactsTx(tx, opts.UserID, p.ID, plan.Facts, &manifest); err != nil {
 						return err
 					}
@@ -459,6 +483,9 @@ func (b *PersonBuilder) WriteUser(ctx context.Context, opts PersonBuildWriteOpti
 					after.UpdatedAt = now
 					manifest.UpdatedPeople = append(manifest.UpdatedPeople, service.PersonRowDiff{Before: before, After: after})
 					res.Updated++
+					if err := b.ensurePlanTopicsTx(tx, plan.Facts, pendingTopics, resolvedTopics, &manifest); err != nil {
+						return err
+					}
 					if err := b.insertPlanFactsTx(tx, opts.UserID, target.ID, plan.Facts, &manifest); err != nil {
 						return err
 					}
@@ -470,10 +497,16 @@ func (b *PersonBuilder) WriteUser(ctx context.Context, opts PersonBuildWriteOpti
 					var cur model.UserProfileFact
 					if err := tx.Where("id = ? AND user_id = ?", row.ID, opts.UserID).First(&cur).Error; err == nil {
 						manifest.SourceImportantRelations = append(manifest.SourceImportantRelations, cur)
+					} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+						return fmt.Errorf("load important relation snapshot: %w", err)
 					}
 					continue
 				}
 				if row.Field != "家庭结构" || (row.Status != model.FactStatusActive && row.Status != model.FactStatusPending) {
+					continue
+				}
+				// 关联 seed 计划被跳过时保留来源行（不因跳过写入而丢掉 active 画像信息）。
+				if skippedRows[row.ID] {
 					continue
 				}
 				named := strings.ContainsAny(row.Value, ":：") || strings.ContainsAny(row.Value, "()（）")
@@ -482,8 +515,13 @@ func (b *PersonBuilder) WriteUser(ctx context.Context, opts PersonBuildWriteOpti
 						if seed.FieldOrigin != "家庭结构" {
 							continue
 						}
-						if seedContainsSeedText(&seed, row.Value) {
-							named = true
+						for _, id := range seed.SourceFactIDs {
+							if id == row.ID {
+								named = true
+								break
+							}
+						}
+						if named {
 							break
 						}
 					}
@@ -543,6 +581,31 @@ func (b *PersonBuilder) WriteUser(ctx context.Context, opts PersonBuildWriteOpti
 		return nil, err
 	}
 	return res, nil
+}
+
+// ensurePlanTopicsTx 在写事务内落库该计划事实需要的 pending topic，并回填最终 topic 名到 facts。
+func (b *PersonBuilder) ensurePlanTopicsTx(tx *gorm.DB, facts []BuildCandidateFact, pending map[string]*model.PersonTopic, resolved map[string]string, manifest *service.PersonBuildManifest) error {
+	for i := range facts {
+		name := facts[i].Topic
+		p, ok := pending[name]
+		if !ok {
+			continue
+		}
+		if final, seen := resolved[name]; seen {
+			facts[i].Topic = final
+			continue
+		}
+		final, created, err := b.deps.Topics.CreateResolvedTopicTx(tx, p)
+		if err != nil {
+			return fmt.Errorf("ensure plan topic: %w", err)
+		}
+		if created {
+			manifest.CreatedPersonTopics = append(manifest.CreatedPersonTopics, *p)
+		}
+		resolved[name] = final
+		facts[i].Topic = final
+	}
+	return nil
 }
 
 func seedContainsSeedText(seed *service.BuildSeed, text string) bool {

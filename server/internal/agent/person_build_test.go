@@ -825,10 +825,14 @@ func TestPersonBuild_AddCandidateAlias(t *testing.T) {
 	if res := personTestExecBuild(st, "add_candidate_alias", map[string]any{"alias": "勇哥", "source_type": "memory", "source_id": "msg1"}); res.Success || !strings.Contains(res.Error, "只允许来自用户消息原文") {
 		t.Fatalf("non-message alias must fail: %+v", res)
 	}
-	// invalid alias -> needs_review (success result with status).
+	// invalid alias -> needs_review (success result with status + recorded in report).
 	out := personTestResultMap(t, personTestExecBuild(st, "add_candidate_alias", map[string]any{"alias": "哥哥", "source_type": "message", "source_id": "msg1"}))
 	if out["status"] != "needs_review" || out["accepted"] != false {
 		t.Fatalf("invalid alias should be needs_review: %+v", out)
+	}
+	if len(st.res.NeedsReview) == 0 || st.res.NeedsReview[len(st.res.NeedsReview)-1].Kind != "alias" ||
+		st.res.NeedsReview[len(st.res.NeedsReview)-1].Text != "哥哥" {
+		t.Fatalf("invalid alias must be recorded in NeedsReview: %+v", st.res.NeedsReview)
 	}
 	if res := personTestExecBuild(st, "add_candidate_alias", map[string]any{"alias": "勇哥", "source_type": "message", "source_id": "msg-eph"}); res.Success || !strings.Contains(res.Error, "无痕") {
 		t.Fatalf("ephemeral alias source must fail: %+v", res)
@@ -1177,5 +1181,61 @@ func TestPersonBuild_SeedIssuesRetryHintAndCoverageRetry(t *testing.T) {
 	}
 	if fakeBad.calls != 2 || !strings.Contains(fakeBad.reqs[1].Messages[0].Content, "上次输出未通过覆盖校验") {
 		t.Errorf("schema-invalid retry request wrong: calls=%d", fakeBad.calls)
+	}
+}
+
+func TestPersonBuild_BudgetErrorsPropagate(t *testing.T) {
+	ctx := context.Background()
+	seedRow := model.UserProfileFact{ID: "bf1", Field: "重要关系", Value: "常勇（阿勇）: 弟弟", Status: model.FactStatusActive}
+
+	// ExtractSeeds: first attempt budget exhaustion propagates immediately (no retry).
+	env1 := newPersonTestEnv(t)
+	env1.seedProfileFact(seedRow)
+	fake1 := &personTestFakeLLM{errs: map[int]error{0: ErrBudgetExhausted}}
+	if _, _, _, err := env1.newBuilder(config.DefaultPersonConfig(), fake1).ExtractSeeds(ctx, "u1"); !errors.Is(err, ErrBudgetExhausted) || fake1.calls != 1 {
+		t.Fatalf("first attempt budget: err=%v calls=%d", err, fake1.calls)
+	}
+
+	// ExtractSeeds: retry attempt budget exhaustion propagates.
+	env2 := newPersonTestEnv(t)
+	env2.seedProfileFact(seedRow)
+	fake2 := &personTestFakeLLM{errs: map[int]error{0: errors.New("first failed"), 1: ErrBudgetExhausted}}
+	if _, _, _, err := env2.newBuilder(config.DefaultPersonConfig(), fake2).ExtractSeeds(ctx, "u1"); !errors.Is(err, ErrBudgetExhausted) || fake2.calls != 2 {
+		t.Fatalf("retry attempt budget: err=%v calls=%d", err, fake2.calls)
+	}
+
+	// ExtractSeeds: coverage retry budget exhaustion propagates.
+	env3 := newPersonTestEnv(t)
+	env3.seedProfileFact(seedRow)
+	fake3 := &personTestFakeLLM{script: []llm.Message{{Content: `{"seeds":[]}`}}, errs: map[int]error{1: ErrBudgetExhausted}}
+	if _, _, _, err := env3.newBuilder(config.DefaultPersonConfig(), fake3).ExtractSeeds(ctx, "u1"); !errors.Is(err, ErrBudgetExhausted) || fake3.calls != 2 {
+		t.Fatalf("coverage retry budget: err=%v calls=%d", err, fake3.calls)
+	}
+
+	// PlanUser create path: summary budget exhaustion propagates.
+	env4 := newPersonTestEnv(t)
+	fake4 := &personTestFakeLLM{errs: map[int]error{0: ErrBudgetExhausted}}
+	seedNew := service.BuildSeed{Name: "常勇", Relation: "弟弟"}
+	if _, _, err := env4.newBuilder(config.DefaultPersonConfig(), fake4).PlanUser(ctx, "u1", "profile-only", []service.BuildSeed{seedNew}, nil, nil); !errors.Is(err, ErrBudgetExhausted) {
+		t.Fatalf("PlanUser create budget: err=%v", err)
+	}
+
+	// PlanUser existing card update path: summary budget exhaustion propagates.
+	env5 := newPersonTestEnv(t)
+	env5.seedPerson(model.Person{ID: "p-b", Name: "常勇", Aliases: "[]", Summary: "旧"})
+	fake5 := &personTestFakeLLM{errs: map[int]error{0: ErrBudgetExhausted}}
+	seedExisting := service.BuildSeed{Name: "常勇", Aliases: []string{"阿勇"}}
+	if _, _, err := env5.newBuilder(config.DefaultPersonConfig(), fake5).PlanUser(ctx, "u1", "profile-only", []service.BuildSeed{seedExisting}, nil, nil); !errors.Is(err, ErrBudgetExhausted) {
+		t.Fatalf("PlanUser existing budget: err=%v", err)
+	}
+
+	// ResolveBuildTopic DB error falls back to normalized raw word without pending.
+	env6 := newPersonTestEnv(t)
+	if err := env6.db.Migrator().DropTable(&model.PersonTopic{}); err != nil {
+		t.Fatalf("drop person_topics: %v", err)
+	}
+	name, pending := env6.newBuilder(config.DefaultPersonConfig(), &personTestFakeLLM{}).ResolveBuildTopic(ctx, "u1", "  自定义  ")
+	if name != "自定义" || pending != nil {
+		t.Fatalf("ResolveBuildTopic fallback = %q pending=%v", name, pending)
 	}
 }

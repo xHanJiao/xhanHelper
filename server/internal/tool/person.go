@@ -53,7 +53,7 @@ func (t *PersonTool) Functions() []FuncSchema {
 		{
 			Name:        "search",
 			Display:     "搜索人物",
-			Description: "按关键词在当前用户 active 人物卡中搜主名/别名/关系子串匹配的候选；返回 id/name/aliases/circle/relation/summary。查不到换关键词或说明没有记录。",
+			Description: "按关键词在当前用户 active 人物卡中搜主名/别名/关系子串匹配的候选；返回 id/name/aliases/circle/relation/summary。查不到时不要断言没记过：可换关键词再查，仍无则如实说不知道。",
 			Parameters: map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{

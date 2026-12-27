@@ -7,8 +7,10 @@ import (
 	"strings"
 	"time"
 
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 
+	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
 )
 
@@ -86,6 +88,22 @@ func (r *PersonRepo) ListActive(ctx context.Context, userID string, limit, offse
 	return out, nil
 }
 
+// ListAllActive 分页遍历用户全部 active 卡（查重/冲突/搜索等需要完整集合的路径，避免 500 条静默截断）。
+func (r *PersonRepo) ListAllActive(ctx context.Context, userID string) ([]model.Person, error) {
+	const pageSize = 500
+	var out []model.Person
+	for offset := 0; ; offset += pageSize {
+		page, err := r.ListActive(ctx, userID, pageSize, offset)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, page...)
+		if len(page) < pageSize {
+			return out, nil
+		}
+	}
+}
+
 // ListActivePersonIDs 返回用户 active 人物 id 集合（快照过滤用）。
 func (r *PersonRepo) ListActivePersonIDs(ctx context.Context, userID string) ([]string, error) {
 	var ids []string
@@ -119,7 +137,7 @@ func (r *PersonRepo) SearchActive(ctx context.Context, userID, keyword string, l
 	if limit <= 0 {
 		limit = 20
 	}
-	all, err := r.ListActive(ctx, userID, 0, 0)
+	all, err := r.ListAllActive(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -149,7 +167,7 @@ func personMatchesKeyword(p *model.Person, normalizedKeyword string) bool {
 	}
 	aliases, err := DecodePersonAliases(p.Aliases)
 	if err != nil {
-		return false
+		logging.L().Warn("[person_repo] decode aliases failed, treat as empty", zap.String("person_id", p.ID), zap.Error(err))
 	}
 	for _, a := range aliases {
 		if strings.Contains(NormalizePersonText(a), normalizedKeyword) {
@@ -161,7 +179,7 @@ func personMatchesKeyword(p *model.Person, normalizedKeyword string) bool {
 
 // FindActiveByNameOrAlias 找规范化主名/别名完全相等的 active 卡（写入口查重用）。
 func (r *PersonRepo) FindActiveByNameOrAlias(ctx context.Context, userID, token string) ([]model.Person, error) {
-	all, err := r.ListActive(ctx, userID, 0, 0)
+	all, err := r.ListAllActive(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -185,7 +203,7 @@ func PersonHasNameOrAlias(p *model.Person, nrm string) bool {
 	}
 	aliases, err := DecodePersonAliases(p.Aliases)
 	if err != nil {
-		return false
+		logging.L().Warn("[person_repo] decode aliases failed, treat as empty", zap.String("person_id", p.ID), zap.Error(err))
 	}
 	for _, a := range aliases {
 		if NormalizePersonText(a) == nrm {

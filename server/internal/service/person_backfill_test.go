@@ -9,7 +9,6 @@ import (
 
 	"gorm.io/gorm"
 
-	"xhan-helper/internal/logging/logtest"
 	"xhan-helper/internal/model"
 )
 
@@ -30,27 +29,31 @@ func peColumnIsEphemeral(t *testing.T, db *gorm.DB, id string) bool {
 
 func TestConversationExtraIsEphemeral(t *testing.T) {
 	cases := []struct {
-		name string
-		in   string
-		want bool
+		name    string
+		in      string
+		want    bool
+		wantErr bool
 	}{
-		{"空串", "", false},
-		{"空白", "   ", false},
-		{"空对象", "{}", false},
-		{"空对象带空白", " { } ", false},
-		{"true", `{"ephemeral":true}`, true},
-		{"false", `{"ephemeral":false}`, false},
-		{"带其它字段", `{"used_tool_ids":["x"],"ephemeral":true}`, true},
-		{"损坏 JSON 保守 false", `{bad`, false},
+		{"空串", "", false, false},
+		{"空白", "   ", false, false},
+		{"空对象", "{}", false, false},
+		{"空对象带空白", " { } ", false, false},
+		{"true", `{"ephemeral":true}`, true, false},
+		{"false", `{"ephemeral":false}`, false, false},
+		{"带其它字段", `{"used_tool_ids":["x"],"ephemeral":true}`, true, false},
+		{"损坏 JSON", `{bad`, false, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			buf := logtest.Capture(t)
-			if got := conversationExtraIsEphemeral(tc.in); got != tc.want {
-				t.Fatalf("conversationExtraIsEphemeral(%q) = %v, want %v", tc.in, got, tc.want)
+			got, err := conversationExtraIsEphemeral(tc.in)
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "parse conversation extra") {
+					t.Fatalf("conversationExtraIsEphemeral(%q) err = %v, want parse error", tc.in, err)
+				}
+				return
 			}
-			if tc.name == "损坏 JSON 保守 false" && !strings.Contains(buf.String(), "parse extra failed") {
-				t.Fatalf("损坏 JSON 应记日志: %s", buf.String())
+			if err != nil || got != tc.want {
+				t.Fatalf("conversationExtraIsEphemeral(%q) = %v, %v; want %v", tc.in, got, err, tc.want)
 			}
 		})
 	}
@@ -101,8 +104,8 @@ func TestBackfillIsEphemeral_AndAudit(t *testing.T) {
 		{ID: "c1", UserID: "u1", Title: "t", Extra: `{"ephemeral":true}`, IsEphemeral: false},  // → true
 		{ID: "c2", UserID: "u1", Title: "t", Extra: `{"used_tool_ids":[]}`, IsEphemeral: true}, // → false
 		{ID: "c3", UserID: "u1", Title: "t", Extra: "{}", IsEphemeral: true},                   // → false
-		{ID: "c4", UserID: "u1", Title: "t", Extra: `{bad`, IsEphemeral: true},                 // → false（保守）
-		{ID: "c5", UserID: "u1", Title: "t", Extra: `{bad`, IsEphemeral: false},                // 一致
+		{ID: "c4", UserID: "u1", Title: "t", Extra: `{"ephemeral":false}`, IsEphemeral: true},  // → false
+		{ID: "c5", UserID: "u1", Title: "t", Extra: `{"ephemeral":false}`, IsEphemeral: false}, // 一致
 		{ID: "c6", UserID: "u1", Title: "t", Extra: `{"ephemeral":false}`, IsEphemeral: false}, // 一致
 		{ID: "c7", UserID: "u2", Title: "t", Extra: `{"ephemeral":true}`, IsEphemeral: true},   // 一致
 		{ID: "c8", UserID: "u2", Title: "t", Extra: "", IsEphemeral: false},                    // 一致
@@ -204,6 +207,21 @@ func TestBackfillIsEphemeral_Errors(t *testing.T) {
 	}
 	if _, _, err := BackfillIsEphemeral(ctx, emptyDB); err == nil {
 		t.Fatal("表缺失应报错")
+	}
+
+	// 损坏 extra：backfill 与只读审计都必须报错，不能默认为非无痕。
+	badDB := newSvcTestDB(t, &model.Conversation{})
+	if err := badDB.Create(&model.Conversation{ID: "c-bad", UserID: "u1", Title: "t", Extra: `{bad`, IsEphemeral: false}).Error; err != nil {
+		t.Fatalf("seed bad extra: %v", err)
+	}
+	if _, _, err := BackfillIsEphemeral(ctx, badDB); err == nil || !strings.Contains(err.Error(), "parse extra") {
+		t.Fatalf("损坏 extra Backfill 应报错: %v", err)
+	}
+	if _, _, err := BackfillIsEphemeralDry(ctx, badDB); err == nil || !strings.Contains(err.Error(), "parse extra") {
+		t.Fatalf("损坏 extra Dry 应报错: %v", err)
+	}
+	if _, err := CountEphemeralInconsistent(ctx, badDB); err == nil || !strings.Contains(err.Error(), "parse extra") {
+		t.Fatalf("损坏 extra Count 应报错: %v", err)
 	}
 
 	// set true 更新失败

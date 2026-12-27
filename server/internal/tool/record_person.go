@@ -170,7 +170,7 @@ func (t *RecordPersonTool) recordPerson(ec *ExecuteContext, args json.RawMessage
 	})
 	if err != nil {
 		logging.L().Error("[record_person] record inline failed", zap.Error(err))
-		return &Result{Success: false, Error: err.Error()}
+		return &Result{Success: false, Error: "记录人物失败，请稍后重试"}
 	}
 	return &Result{Success: true, Data: data}
 }

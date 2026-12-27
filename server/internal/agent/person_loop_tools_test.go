@@ -712,6 +712,36 @@ func TestPersonLoopTool_ReplaceAndRemoveFact(t *testing.T) {
 		t.Fatalf("new_topic should be applied, got %q (%+v)", foundTopic, active2)
 	}
 
+	// topic-only correction: no new quote required, row updated in place (no duplicate unique key).
+	if res := personTestExecState(st, "replace_fact", map[string]any{"fact_id": old2.ID}); res.Success || !strings.Contains(res.Error, "至少提供一个") {
+		t.Fatalf("replace without quote/topic must fail: %+v", res)
+	}
+	if err := env.db.Create(&model.PersonTopic{ID: "t-diet", UserID: "u1", Name: "咖啡话题"}).Error; err != nil {
+		t.Fatalf("seed topic: %v", err)
+	}
+	old3 := env.seedFact(model.PersonFact{PersonID: p.ID, Quote: "常勇爱喝咖啡", Topic: "习惯", SaidAt: env.now.Add(-3 * time.Hour)})
+	st3 := personTestState(env, tool.PersonCandidate{Name: "常勇"}, "常勇爱喝咖啡")
+	out3 := personTestResultMap(t, personTestExecState(st3, "replace_fact", map[string]any{
+		"fact_id": old3.ID, "new_topic": "咖啡话题",
+	}))
+	if out3["action"] != "updated" {
+		t.Fatalf("topic-only replace result wrong: %+v", out3)
+	}
+	old3After, _ := env.facts.FindFactByID(context.Background(), "u1", old3.ID)
+	if old3After.Quote != "常勇爱喝咖啡" || old3After.Topic != "咖啡话题" || old3After.Status != model.PersonFactStatusActive {
+		t.Fatalf("topic-only replace should update row in place: %+v", old3After)
+	}
+	active3, _, _ := env.facts.ListActiveByCursor(context.Background(), "u1", p.ID, "", 10)
+	countCoffee := 0
+	for _, f := range active3 {
+		if f.Quote == "常勇爱喝咖啡" {
+			countCoffee++
+		}
+	}
+	if countCoffee != 1 {
+		t.Fatalf("topic-only replace must not create duplicate row: %d (%+v)", countCoffee, active3)
+	}
+
 	// duplicate replacement rolls back old status.
 	envDup := newPersonTestEnv(t)
 	envDup.seedPerson(model.Person{ID: "p1", Name: "常勇"})

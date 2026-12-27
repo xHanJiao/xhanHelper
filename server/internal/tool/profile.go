@@ -29,7 +29,7 @@ func NewProfileTool(factRepo *service.UserProfileFactRepo) *ProfileTool {
 func (t *ProfileTool) Name() string { return "profile" }
 
 func (t *ProfileTool) Description() string {
-	return "查询用户画像稳定层（长期记忆的用户基本事实：称呼/出生日期/籍贯/职业/家庭结构骨架等），只读。家庭结构只记录不具名亲戚骨架；关于他人的人物信息请用 person 工具"
+	return "查询用户画像稳定层（长期记忆的用户基本事实：称呼/出生日期/籍贯/职业/家庭结构骨架等），只读。家庭结构只记录不具名亲戚骨架；关于他人的人物信息在主对话里用 person 工具（worker 工具组不含 person）"
 }
 
 func (t *ProfileTool) Functions() []FuncSchema {

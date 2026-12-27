@@ -128,7 +128,7 @@ func (p *PersonLoop) RecordInline(ctx context.Context, userID, convID, userMsgID
 
 // precandidates 确定性预查：规范化主名/别名精确匹配 + 对 name/note 关键词子串匹配。
 func (p *PersonLoop) precandidates(ctx context.Context, userID string, cand tool.PersonCandidate) ([]model.Person, error) {
-	all, err := p.deps.People.ListActive(ctx, userID, 500, 0)
+	all, err := p.deps.People.ListAllActive(ctx, userID)
 	if err != nil {
 		return nil, err
 	}

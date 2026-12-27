@@ -416,8 +416,16 @@ func TestPersonBuildWrite_WriteUserEndToEnd(t *testing.T) {
 	}
 	up := env.seedPerson(model.Person{ID: "p-up", Name: "旧人", Aliases: `["旧别名"]`, Relation: "朋友", Summary: "旧摘要", IsCore: false})
 	env.seedFact(model.PersonFact{PersonID: up.ID, Quote: "旧事实"})
+	var upRow model.Person
+	if err := env.db.Where("id = ?", up.ID).First(&upRow).Error; err != nil {
+		t.Fatalf("load up row: %v", err)
+	}
+	upHash, herr := service.CanonicalRowHash("people", upRow)
+	if herr != nil {
+		t.Fatalf("hash up row: %v", herr)
+	}
 
-	seed1 := service.BuildSeed{Name: "常勇", Aliases: []string{"阿勇"}, Relation: "弟弟", Circle: "家人", IsCore: true, FieldOrigin: "家庭结构", SourceFactIDs: []string{"imp1"}}
+	seed1 := service.BuildSeed{Name: "常勇", Aliases: []string{"阿勇"}, Relation: "弟弟", Circle: "家人", IsCore: true, FieldOrigin: "家庭结构", SourceFactIDs: []string{"imp1", "fam3"}}
 	updateSeed := service.BuildSeed{Name: "旧人", Aliases: []string{"旧别名"}, Relation: "朋友"}
 	skipSeed := service.BuildSeed{Name: "跳过人"}
 	noopSeed := service.BuildSeed{Name: "无操作"}
@@ -432,7 +440,7 @@ func TestPersonBuildWrite_WriteUserEndToEnd(t *testing.T) {
 			},
 		},
 		{
-			Seed: updateSeed, Create: false, TargetID: up.ID, Name: "旧人", Aliases: []string{"新别名"}, Relation: "朋友", Circle: "", IsCore: true, Summary: "更新后摘要",
+			Seed: updateSeed, Create: false, TargetID: up.ID, BeforeHash: upHash, Name: "旧人", Aliases: []string{"新别名"}, Relation: "朋友", Circle: "", IsCore: true, Summary: "更新后摘要",
 			Facts: []BuildCandidateFact{{Quote: "更新事实", SourceType: model.PersonSourceMemory, SourceID: "mem1", MemoryID: personTestStrPtr("mem1"), Topic: ""}},
 		},
 		{Seed: skipSeed, SkipReason: "测试跳过"},
@@ -677,7 +685,7 @@ func TestPersonBuildWrite_WriteUserLockReparseAndErrors(t *testing.T) {
 		t.Fatalf("snapshot error wrong: %v", err)
 	}
 
-	// topics list before error: snapshot query succeeds (1st), ListByUser fails (2nd).
+	// topic 归并预计算失败（锁外）时降级保留规范化原词，不阻断写入。
 	env8 := newPersonTestEnv(t)
 	topicCalls := 0
 	cbName := "person_test_fail_topics_list"
@@ -689,13 +697,19 @@ func TestPersonBuildWrite_WriteUserLockReparseAndErrors(t *testing.T) {
 			}
 		}
 	})
-	defer env8.db.Callback().Query().Remove(cbName)
-	seed8 := service.BuildSeed{Name: "常勇"}
-	if _, err := env8.newBuilder(config.DefaultPersonConfig(), &personTestFakeLLM{}).WriteUser(context.Background(), PersonBuildWriteOptions{
-		UserID: "u1", BatchID: "b-topics", Mode: "enrich", Seeds: []service.BuildSeed{seed8},
-		Plans: []PersonBuildPlan{{Seed: seed8, Create: true, Name: "常勇"}}, BackupDir: filepath.Join(t.TempDir(), "bk"),
-	}); err == nil || !strings.Contains(err.Error(), "list topics before write") {
-		t.Fatalf("topics error wrong: %v", err)
+	res8, err := env8.newBuilder(config.DefaultPersonConfig(), &personTestFakeLLM{}).WriteUser(context.Background(), PersonBuildWriteOptions{
+		UserID: "u1", BatchID: "b-topics", Mode: "enrich", Seeds: []service.BuildSeed{service.BuildSeed{Name: "常勇"}},
+		Plans: []PersonBuildPlan{{Seed: service.BuildSeed{Name: "常勇"}, Create: true, Name: "常勇", Summary: "s",
+			Facts: []BuildCandidateFact{{Quote: "常勇事实", SourceType: model.PersonSourceMessage, SourceID: "m1", Topic: "自定义主题"}}}},
+		BackupDir: filepath.Join(t.TempDir(), "bk"),
+	})
+	env8.db.Callback().Query().Remove(cbName)
+	if err != nil || res8 == nil || res8.Created != 1 {
+		t.Fatalf("topic resolve failure should fall back and write: res=%+v err=%v", res8, err)
+	}
+	var topicFallbackFact model.PersonFact
+	if err := env8.db.Where("user_id = ? AND quote = ?", "u1", "常勇事实").First(&topicFallbackFact).Error; err != nil || topicFallbackFact.Topic != "自定义主题" {
+		t.Fatalf("fallback fact topic wrong: %+v err=%v", topicFallbackFact, err)
 	}
 
 	// transaction failure rolls back run row and earlier writes atomically.
@@ -1267,26 +1281,36 @@ func TestPersonBuildWrite_WriteUserErrorAndSourceBranches(t *testing.T) {
 		}
 	})
 
-	t.Run("list_topics_after_error", func(t *testing.T) {
+	t.Run("topic_create_in_tx_error_rolls_back", func(t *testing.T) {
 		env := newPersonTestEnv(t)
-		calls := 0
-		cb := "pb_topics_after_fail"
-		env.db.Callback().Query().Before("gorm:query").Register(cb, func(tx *gorm.DB) {
-			if tx.Statement != nil && tx.Statement.Table == "person_topics" {
-				calls++
-				if calls == 3 {
-					tx.AddError(errors.New("topics after down"))
-				}
-			}
-		})
+		// 预置空 embedding 的种子 topic，避免默认测试 embedder 的 [1,0] 把新词并入种子 topic。
+		var seedTopics []model.PersonTopic
+		for i, name := range service.PersonTopicSeeds() {
+			seedTopics = append(seedTopics, model.PersonTopic{ID: "seed-" + string(rune('a'+i)), UserID: "u1", Name: name, IsSeed: true})
+		}
+		if err := env.db.Create(&seedTopics).Error; err != nil {
+			t.Fatalf("seed topics: %v", err)
+		}
+		if err := env.db.Exec(`CREATE TRIGGER pb_topic_ins_fail BEFORE INSERT ON person_topics WHEN NEW.name = '新主题' BEGIN SELECT RAISE(ABORT, 'topic boom'); END`).Error; err != nil {
+			t.Fatalf("create trigger: %v", err)
+		}
 		seed := service.BuildSeed{Name: "常勇"}
 		_, err := env.newBuilder(config.DefaultPersonConfig(), &personTestFakeLLM{}).WriteUser(context.Background(), PersonBuildWriteOptions{
 			UserID: "u1", BatchID: "b-after", Mode: "enrich", Seeds: []service.BuildSeed{seed},
-			Plans: []PersonBuildPlan{{Seed: seed, Create: true, Name: "常勇"}}, BackupDir: filepath.Join(t.TempDir(), "bk"),
+			Plans: []PersonBuildPlan{{Seed: seed, Create: true, Name: "常勇", Summary: "s",
+				Facts: []BuildCandidateFact{{Quote: "常勇事实", SourceType: model.PersonSourceMessage, SourceID: "m1", Topic: "新主题"}}}},
+			BackupDir: filepath.Join(t.TempDir(), "bk"),
 		})
-		env.db.Callback().Query().Remove(cb)
-		if err == nil || !strings.Contains(err.Error(), "list topics after write") {
-			t.Fatalf("topics after error wrong: %v", err)
+		if err == nil || !strings.Contains(err.Error(), "ensure plan topic") {
+			t.Fatalf("topic create error wrong: %v", err)
+		}
+		var peopleN, runN, factN, topicN int64
+		env.db.Model(&model.Person{}).Where("user_id = ?", "u1").Count(&peopleN)
+		env.db.Model(&model.PersonBuildRun{}).Where("user_id = ?", "u1").Count(&runN)
+		env.db.Model(&model.PersonFact{}).Where("user_id = ?", "u1").Count(&factN)
+		env.db.Model(&model.PersonTopic{}).Where("user_id = ? AND name = ?", "u1", "新主题").Count(&topicN)
+		if peopleN != 0 || runN != 0 || factN != 0 || topicN != 0 {
+			t.Fatalf("topic create failure must roll back tx: people=%d run=%d fact=%d topic=%d", peopleN, runN, factN, topicN)
 		}
 	})
 
@@ -1355,11 +1379,19 @@ func TestPersonBuildWrite_WriteUserErrorAndSourceBranches(t *testing.T) {
 		// update path fact insert error rolls back person update.
 		env2 := newPersonTestEnv(t)
 		p := env2.seedPerson(model.Person{ID: "p-upd", Name: "常勇", Aliases: "[]", Summary: "旧摘要"})
+		var pRow model.Person
+		if err := env2.db.Where("id = ?", p.ID).First(&pRow).Error; err != nil {
+			t.Fatalf("load p row: %v", err)
+		}
+		pHash, herr := service.CanonicalRowHash("people", pRow)
+		if herr != nil {
+			t.Fatalf("hash p row: %v", herr)
+		}
 		seedU := service.BuildSeed{Name: "常勇"}
 		failDestroyerGorm(env2.db, "pb_uf_fail", "create", "person_facts")
 		_, err = env2.newBuilder(config.DefaultPersonConfig(), &personTestFakeLLM{}).WriteUser(context.Background(), PersonBuildWriteOptions{
 			UserID: "u1", BatchID: "b-uf", Mode: "enrich", Seeds: []service.BuildSeed{seedU},
-			Plans: []PersonBuildPlan{{Seed: seedU, Create: false, TargetID: p.ID, Name: "常勇", Summary: "新摘要",
+			Plans: []PersonBuildPlan{{Seed: seedU, Create: false, TargetID: p.ID, BeforeHash: pHash, Name: "常勇", Summary: "新摘要",
 				Facts: []BuildCandidateFact{{Quote: "更新事实", SourceType: model.PersonSourceMessage, SourceID: "m1"}}}},
 			BackupDir: filepath.Join(t.TempDir(), "bk"),
 		})
@@ -1376,13 +1408,21 @@ func TestPersonBuildWrite_WriteUserErrorAndSourceBranches(t *testing.T) {
 	t.Run("update_person_error", func(t *testing.T) {
 		env := newPersonTestEnv(t)
 		p := env.seedPerson(model.Person{ID: "p-upd", Name: "常勇", Aliases: "[]", Summary: "旧摘要"})
+		var pRow model.Person
+		if err := env.db.Where("id = ?", p.ID).First(&pRow).Error; err != nil {
+			t.Fatalf("load p row: %v", err)
+		}
+		pHash, herr := service.CanonicalRowHash("people", pRow)
+		if herr != nil {
+			t.Fatalf("hash p row: %v", herr)
+		}
 		if err := env.db.Exec(`CREATE TRIGGER pb_upd_person BEFORE UPDATE ON people WHEN OLD.id = 'p-upd' BEGIN SELECT RAISE(ABORT, 'upd boom'); END`).Error; err != nil {
 			t.Fatal(err)
 		}
 		seed := service.BuildSeed{Name: "常勇"}
 		_, err := env.newBuilder(config.DefaultPersonConfig(), &personTestFakeLLM{}).WriteUser(context.Background(), PersonBuildWriteOptions{
 			UserID: "u1", BatchID: "b-upd", Mode: "enrich", Seeds: []service.BuildSeed{seed},
-			Plans:     []PersonBuildPlan{{Seed: seed, Create: false, TargetID: p.ID, Name: "常勇", Summary: "新摘要"}},
+			Plans:     []PersonBuildPlan{{Seed: seed, Create: false, TargetID: p.ID, BeforeHash: pHash, Name: "常勇", Summary: "新摘要"}},
 			BackupDir: filepath.Join(t.TempDir(), "bk"),
 		})
 		if err == nil || !strings.Contains(err.Error(), "upd boom") {
@@ -1681,5 +1721,92 @@ func TestPersonBuildWrite_RollbackRunErrorBranches(t *testing.T) {
 		if cnt != 1 {
 			t.Fatalf("seed topic must remain: count=%d", cnt)
 		}
+	})
+}
+
+func TestPersonBuildWrite_ReviewRegressionGuards(t *testing.T) {
+	t.Run("pure_unnamed_family_row_not_migrated_even_with_user_seed", func(t *testing.T) {
+		env := newPersonTestEnv(t)
+		row := env.seedProfileFact(model.UserProfileFact{ID: "fam-cj", Field: "家庭结构", Value: "CJ的外婆同住", Status: model.FactStatusActive})
+		seed := service.BuildSeed{Name: "CJ", FieldOrigin: "重要关系", SourceFactIDs: []string{"imp-other"}}
+		plan := PersonBuildPlan{Seed: seed, Create: true, Name: "CJ", Summary: ""}
+		res, err := env.newBuilder(config.DefaultPersonConfig(), &personTestFakeLLM{}).WriteUser(context.Background(), PersonBuildWriteOptions{
+			UserID: "u1", BatchID: "b-cj", Mode: "profile-only", Seeds: []service.BuildSeed{seed},
+			SourceRows: []model.UserProfileFact{row}, Plans: []PersonBuildPlan{plan},
+			BackupDir: filepath.Join(t.TempDir(), "bk"),
+		})
+		if err != nil || res.Created != 1 {
+			t.Fatalf("WriteUser: res=%+v err=%v", res, err)
+		}
+		var after model.UserProfileFact
+		if err := env.db.Where("id = ?", row.ID).First(&after).Error; err != nil {
+			t.Fatalf("load row: %v", err)
+		}
+		if after.Status != model.FactStatusActive {
+			t.Fatalf("pure unnamed row must stay active, got %s", after.Status)
+		}
+		m := personTestLoadManifest(t, env, res.RunID)
+		if len(m.UpdatedProfileFacts) != 0 || len(m.CreatedProfileFacts) != 0 {
+			t.Fatalf("pure unnamed row must not produce profile diffs: %+v", m)
+		}
+	})
+
+	t.Run("skipped_plan_preserves_family_source_row", func(t *testing.T) {
+		env := newPersonTestEnv(t)
+		row := env.seedProfileFact(model.UserProfileFact{ID: "fam-skip", Field: "家庭结构", Value: "常勇：弟弟", Status: model.FactStatusActive})
+		seed := service.BuildSeed{Name: "常勇", FieldOrigin: "家庭结构", SourceFactIDs: []string{row.ID}}
+		plan := PersonBuildPlan{Seed: seed, Create: true, Name: "常勇", SkipReason: "摘要生成失败/空/超限，跳过该人: boom"}
+		res, err := env.newBuilder(config.DefaultPersonConfig(), &personTestFakeLLM{}).WriteUser(context.Background(), PersonBuildWriteOptions{
+			UserID: "u1", BatchID: "b-skip-src", Mode: "enrich", Seeds: []service.BuildSeed{seed},
+			SourceRows: []model.UserProfileFact{row}, Plans: []PersonBuildPlan{plan},
+			BackupDir: filepath.Join(t.TempDir(), "bk"),
+		})
+		if err != nil || res.Created != 0 || len(res.Skipped) != 1 {
+			t.Fatalf("WriteUser: res=%+v err=%v", res, err)
+		}
+		var after model.UserProfileFact
+		if err := env.db.Where("id = ?", row.ID).First(&after).Error; err != nil {
+			t.Fatalf("load row: %v", err)
+		}
+		if after.Status != model.FactStatusActive {
+			t.Fatalf("skipped plan must keep source row active, got %s", after.Status)
+		}
+		m := personTestLoadManifest(t, env, res.RunID)
+		if len(m.UpdatedProfileFacts) != 0 || len(m.CreatedProfileFacts) != 0 {
+			t.Fatalf("skipped plan must not migrate profile rows: %+v", m)
+		}
+	})
+
+	t.Run("update_hash_mismatch_skips_and_keeps_card", func(t *testing.T) {
+		env := newPersonTestEnv(t)
+		p := env.seedPerson(model.Person{ID: "p-hash", Name: "常勇", Aliases: "[]", Summary: "旧摘要"})
+		row := env.seedProfileFact(model.UserProfileFact{ID: "fam-hash", Field: "家庭结构", Value: "常勇：弟弟", Status: model.FactStatusActive})
+		seed := service.BuildSeed{Name: "常勇", FieldOrigin: "家庭结构", SourceFactIDs: []string{row.ID}}
+		for _, beforeHash := range []string{"bogus-hash", ""} {
+			env2 := newPersonTestEnv(t)
+			p2 := env2.seedPerson(model.Person{ID: "p-hash", Name: "常勇", Aliases: "[]", Summary: "旧摘要"})
+			row2 := env2.seedProfileFact(model.UserProfileFact{ID: "fam-hash", Field: "家庭结构", Value: "常勇：弟弟", Status: model.FactStatusActive})
+			seed2 := service.BuildSeed{Name: "常勇", FieldOrigin: "家庭结构", SourceFactIDs: []string{row2.ID}}
+			plan := PersonBuildPlan{Seed: seed2, Create: false, TargetID: p2.ID, BeforeHash: beforeHash, Name: "常勇", Summary: "新摘要"}
+			res, err := env2.newBuilder(config.DefaultPersonConfig(), &personTestFakeLLM{}).WriteUser(context.Background(), PersonBuildWriteOptions{
+				UserID: "u1", BatchID: "b-hash", Mode: "enrich", Seeds: []service.BuildSeed{seed2},
+				SourceRows: []model.UserProfileFact{row2}, Plans: []PersonBuildPlan{plan},
+				BackupDir: filepath.Join(t.TempDir(), "bk"),
+			})
+			if err != nil || res.Updated != 0 || len(res.Skipped) != 1 || !strings.Contains(res.Skipped[0].Reason, "目标卡内容已变化") {
+				t.Fatalf("hash %q: res=%+v err=%v", beforeHash, res, err)
+			}
+			got, _ := env2.people.FindByID(context.Background(), "u1", p2.ID)
+			if got == nil || got.Summary != "旧摘要" {
+				t.Fatalf("hash %q: old card must not be overwritten: %+v", beforeHash, got)
+			}
+			var rowAfter model.UserProfileFact
+			env2.db.Where("id = ?", row2.ID).First(&rowAfter)
+			if rowAfter.Status != model.FactStatusActive {
+				t.Fatalf("hash %q: skipped plan must keep source row active: %+v", beforeHash, rowAfter)
+			}
+		}
+		_ = p
+		_ = seed
 	})
 }

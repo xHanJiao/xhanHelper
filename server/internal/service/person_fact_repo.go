@@ -202,6 +202,20 @@ func (r *PersonFactRepo) ListActiveByCursor(ctx context.Context, userID, personI
 	return rows, next, nil
 }
 
+// ListUserIDsBySourceConvs 返回 scope 内 person_facts 的 distinct user_id（会话行已缺失时仍能定位事实归属）。
+func (r *PersonFactRepo) ListUserIDsBySourceConvs(ctx context.Context, scope []string) ([]string, error) {
+	if len(scope) == 0 {
+		return nil, nil
+	}
+	var ids []string
+	if err := r.db.WithContext(ctx).Model(&model.PersonFact{}).
+		Where("source_conv_id IN ?", scope).
+		Distinct("user_id").Pluck("user_id", &ids).Error; err != nil {
+		return nil, fmt.Errorf("list person fact user ids by source convs: %w", err)
+	}
+	return ids, nil
+}
+
 // DeleteBySourceConvs 无痕销毁：按 scope 硬删 source_conv_id 命中事实，返回受影响 distinct person_id 与删除行数。
 func (r *PersonFactRepo) DeleteBySourceConvs(ctx context.Context, userID string, scope []string) ([]string, int64, error) {
 	if len(scope) == 0 {

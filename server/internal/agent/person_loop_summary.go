@@ -58,7 +58,7 @@ func BuildPersonSummaryInput(in PersonSummaryInput) string {
 	}
 	aliases, aerr := service.DecodePersonAliases(in.Person.Aliases)
 	if aerr != nil {
-		logging.L().Warn("[person_loop] decode summary input aliases failed", zap.String("name", in.Person.Name), zap.Error(aerr))
+		logging.L().Warn("[person_loop] decode summary input aliases failed", zap.String("person_id", in.Person.ID), zap.Error(aerr))
 	}
 	var b strings.Builder
 	b.WriteString("<current_summary>")

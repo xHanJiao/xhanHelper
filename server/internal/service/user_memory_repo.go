@@ -162,6 +162,7 @@ func (r *UserMemoryRepo) ListByEventIDs(ctx context.Context, userID string, even
 	err := r.db.WithContext(ctx).
 		Where("user_id = ? AND event_id IN ?", userID, eventIDs).
 		Where(ephemeralMemoryExclusion).
+		Order("created_at DESC, id DESC").
 		Find(&list).Error
 	return list, err
 }

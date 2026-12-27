@@ -412,7 +412,7 @@ func TestRecordPersonTool_RunnerNilErrorAndSuccess(t *testing.T) {
 	env.tool.SetRunner(errRunner)
 	buf := logtest.Capture(t)
 	res = execRecordPerson(env, "u1", "c1", "m1", `{"name":"常勇"}`)
-	if res.Success || res.Error != "decision loop failed" {
+	if res.Success || res.Error != "记录人物失败，请稍后重试" {
 		t.Fatalf("runner error: %+v", res)
 	}
 	if !strings.Contains(buf.String(), "[record_person] record inline failed") {

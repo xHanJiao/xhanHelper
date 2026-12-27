@@ -425,7 +425,6 @@ func TestMessageDebugHandler_PersonLookupBatch(t *testing.T) {
 		{"type":"person","id":"p1","message_id":"msg1"},
 		{"type":"person","id":"静静","message_id":" msg1 "},
 		{"type":"person","id":"p2","message_id":"missing"},
-		{"type":"person","id":"p2"},
 		{"type":"person","id":"p5","message_id":"msgU2"},
 		{"type":"person","id":"p3","message_id":"msg1"},
 		{"type":"memory","id":"m1"},
@@ -437,7 +436,7 @@ func TestMessageDebugHandler_PersonLookupBatch(t *testing.T) {
 		t.Fatalf("batch status=%d body=%s", w.Code, w.Body.String())
 	}
 	results := decodeBatchResults(t, w.Body.Bytes())
-	if len(results) != 8 {
+	if len(results) != 7 {
 		t.Fatalf("results len=%d %s", len(results), w.Body.String())
 	}
 	const p1Summary = "常勇（别名: 小勇） [家人] 弟弟 · 核心关系\n摘要正文"
@@ -447,12 +446,11 @@ func TestMessageDebugHandler_PersonLookupBatch(t *testing.T) {
 		"(未找到)",
 		"(未找到)",
 		"(未找到)",
-		"(未找到)",
 		"记忆正文",
 		"(未找到)",
 	}
-	wantType := []string{"person", "person", "person", "person", "person", "person", "memory", "memory"}
-	wantID := []string{"p1", "静静", "p2", "p2", "p5", "p3", "m1", "nope"}
+	wantType := []string{"person", "person", "person", "person", "person", "memory", "memory"}
+	wantID := []string{"p1", "静静", "p2", "p5", "p3", "m1", "nope"}
 	for i, r := range results {
 		if r["type"] != wantType[i] || r["id"] != wantID[i] || r["content"] != wantContent[i] {
 			t.Errorf("result[%d] = %v, want type=%s id=%s content=%q", i, r, wantType[i], wantID[i], wantContent[i])
@@ -460,6 +458,13 @@ func TestMessageDebugHandler_PersonLookupBatch(t *testing.T) {
 		if len(r) != 3 {
 			t.Errorf("result[%d] should only contain type/id/content, got %v", i, r)
 		}
+	}
+
+	// batch 中 person 缺 message_id → 400（与单条一致）。
+	c, w = newCtrlContext(http.MethodPost, "/api/admin/resource-lookup/batch", `[{"type":"person","id":"p1"}]`, nil)
+	env.h.LookupResourcesBatch(c)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "person 查询必须带 message_id") {
+		t.Fatalf("batch missing message_id should be 400: %d %s", w.Code, w.Body.String())
 	}
 
 	// 空数组：返回 results: []（非 null）。

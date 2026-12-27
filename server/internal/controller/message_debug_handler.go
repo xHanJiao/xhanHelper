@@ -202,6 +202,12 @@ func (h *MessageDebugHandler) LookupResourcesBatch(c *gin.Context) {
 		ownerByMsg[msgID] = owner
 		return owner, nil
 	}
+	for _, item := range reqItems {
+		if item.Type == "person" && strings.TrimSpace(item.MessageID) == "" {
+			view.JSONError(c, 400, "person 查询必须带 message_id")
+			return
+		}
+	}
 	results := make([]gin.H, 0, len(reqItems))
 	for _, item := range reqItems {
 		ownerID := userID
@@ -226,6 +232,7 @@ func (h *MessageDebugHandler) LookupResourcesBatch(c *gin.Context) {
 func (h *MessageDebugHandler) personLookupOwner(ctx context.Context, sessionUserID, msgID string) (string, error) {
 	msgID = strings.TrimSpace(msgID)
 	if h.msgRepo == nil {
+		logging.L().Error("[debug] person lookup: msgRepo is nil (wiring bug)")
 		return "", fmt.Errorf("消息不存在")
 	}
 	msg, err := h.msgRepo.GetByIDColsForUser(ctx, sessionUserID, msgID, "id", "user_id")
@@ -269,6 +276,7 @@ func (h *MessageDebugHandler) lookupContent(ctx context.Context, userID, typ, id
 // lookupPersonContent 人物卡摘要查询（只认 active；先按 id，未命中按规范化主名/别名返候选摘要）。
 func (h *MessageDebugHandler) lookupPersonContent(ctx context.Context, userID, id string) (string, error) {
 	if h.personRepo == nil {
+		logging.L().Error("[debug] person lookup: personRepo is nil (wiring bug)")
 		return "", fmt.Errorf("人物不存在")
 	}
 	id = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(id), "p:"))
@@ -284,7 +292,7 @@ func (h *MessageDebugHandler) lookupPersonContent(ctx context.Context, userID, i
 		return personDebugSummary(p), nil
 	}
 	// 别名/名字候选：规范化相等。
-	all, err := h.personRepo.ListActive(ctx, userID, 500, 0)
+	all, err := h.personRepo.ListAllActive(ctx, userID)
 	if err != nil {
 		logging.L().Warn("[debug] person lookup candidates failed", zap.Error(err))
 		return "", fmt.Errorf("人物不存在")

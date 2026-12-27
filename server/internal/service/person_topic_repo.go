@@ -76,25 +76,26 @@ func (r *PersonTopicRepo) EnsureSeeds(ctx context.Context, userID string, embedF
 	return nil
 }
 
-// NormalizeAndStore 归一 topic：精确相等复用 → 余弦 ≥ sim 复用 → 新建。
+// ResolveTopicForWrite 预计算 topic 归并（精确相等复用 → 余弦 ≥ sim 复用 → 新建），不写新建行：
+// 需要新建时返回 pending（由调用方在写事务内调 CreateResolvedTopicTx 落库，避免锁内网络耗时/事务外孤儿）。
 // embed 失败保留截断原词 + Warn（不阻断 fact 写入）；空 topic 落「其它」。
-func (r *PersonTopicRepo) NormalizeAndStore(ctx context.Context, userID, raw string, sim float64, embedFn PersonTopicEmbedder) (string, error) {
+func (r *PersonTopicRepo) ResolveTopicForWrite(ctx context.Context, userID, raw string, sim float64, embedFn PersonTopicEmbedder) (string, *model.PersonTopic, error) {
 	if err := r.EnsureSeeds(ctx, userID, embedFn); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	topics, err := r.ListByUser(ctx, userID)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return "其它", nil
+		return "其它", nil, nil
 	}
 	normRaw := NormalizePersonTopic(raw)
 	low := strings.ToLower(normRaw)
 	for _, t := range topics {
 		if strings.ToLower(t.Name) == low {
-			return t.Name, nil
+			return t.Name, nil, nil
 		}
 	}
 	var vec []float64
@@ -102,7 +103,7 @@ func (r *PersonTopicRepo) NormalizeAndStore(ctx context.Context, userID, raw str
 		v, eerr := embedFn(ctx, normRaw)
 		if eerr != nil {
 			logging.L().Warn("[person_topic] embed topic failed, keep raw word", zap.String("topic", normRaw), zap.Error(eerr))
-			return normRaw, nil
+			return normRaw, nil, nil
 		}
 		vec = v
 	}
@@ -115,6 +116,7 @@ func (r *PersonTopicRepo) NormalizeAndStore(ctx context.Context, userID, raw str
 			}
 			var tv []float64
 			if err := json.Unmarshal([]byte(t.Embedding), &tv); err != nil {
+				logging.L().Warn("[person_topic] decode topic embedding failed, skip", zap.String("topic_id", t.ID), zap.Error(err))
 				continue
 			}
 			simVal, ok := cosineSimilarity(vec, tv)
@@ -127,7 +129,7 @@ func (r *PersonTopicRepo) NormalizeAndStore(ctx context.Context, userID, raw str
 			}
 		}
 		if bestName != "" && bestSim >= sim {
-			return bestName, nil
+			return bestName, nil, nil
 		}
 	}
 	emb := ""
@@ -138,11 +140,46 @@ func (r *PersonTopicRepo) NormalizeAndStore(ctx context.Context, userID, raw str
 			emb = string(b)
 		}
 	}
-	t := model.PersonTopic{ID: idgen.Next(), UserID: userID, Name: normRaw, Embedding: emb, IsSeed: false}
-	if err := r.db.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&t).Error; err != nil {
-		return "", fmt.Errorf("create person topic: %w", err)
+	pending := &model.PersonTopic{ID: idgen.Next(), UserID: userID, Name: normRaw, Embedding: emb, IsSeed: false}
+	return normRaw, pending, nil
+}
+
+// CreateResolvedTopicTx 在写事务内落库 pending 非种子 topic；并发/已存在同名（忽略大小写）时复用已有行名。
+func (r *PersonTopicRepo) CreateResolvedTopicTx(tx *gorm.DB, t *model.PersonTopic) (finalName string, created bool, err error) {
+	if t == nil {
+		return "", false, nil
 	}
-	return normRaw, nil
+	res := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(t)
+	if res.Error != nil {
+		return "", false, fmt.Errorf("create person topic: %w", res.Error)
+	}
+	if res.RowsAffected > 0 {
+		return t.Name, true, nil
+	}
+	var existing model.PersonTopic
+	if err := tx.Where("user_id = ? AND LOWER(name) = ?", t.UserID, strings.ToLower(t.Name)).First(&existing).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return t.Name, false, nil
+		}
+		return "", false, fmt.Errorf("resolve existing person topic: %w", err)
+	}
+	return existing.Name, false, nil
+}
+
+// NormalizeAndStore 归一 topic 并立即落库（在线写路径用）。
+func (r *PersonTopicRepo) NormalizeAndStore(ctx context.Context, userID, raw string, sim float64, embedFn PersonTopicEmbedder) (string, error) {
+	name, pending, err := r.ResolveTopicForWrite(ctx, userID, raw, sim, embedFn)
+	if err != nil {
+		return "", err
+	}
+	if pending == nil {
+		return name, nil
+	}
+	finalName, _, err := r.CreateResolvedTopicTx(r.db.WithContext(ctx), pending)
+	if err != nil {
+		return "", err
+	}
+	return finalName, nil
 }
 
 func cosineSimilarity(a, b []float64) (float64, bool) {

@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -445,5 +446,37 @@ func TestPersonRepo_ErrorBranches(t *testing.T) {
 	// TxUpdateFields 错误分支（用独立未关闭但关闭前已关闭? 用 db 事务不可行，直接传关闭后的 db 作为 tx）
 	if err := repo.TxUpdateFields(db, "u1", "p1", map[string]any{"name": "x"}); err == nil {
 		t.Fatal("关闭连接后 TxUpdateFields 应报错")
+	}
+}
+
+func TestPersonRepo_ListAllActivePaginatesBeyond500(t *testing.T) {
+	repo, db := peSetupPersonRepo(t)
+	rows := make([]model.Person, 0, 501)
+	for i := 0; i < 501; i++ {
+		rows = append(rows, model.Person{
+			ID: fmt.Sprintf("pa-%04d", i), UserID: "u1", Name: fmt.Sprintf("人%04d", i),
+			Aliases: "[]", Status: model.PersonStatusActive,
+		})
+	}
+	if err := db.CreateInBatches(&rows, 100).Error; err != nil {
+		t.Fatalf("seed people: %v", err)
+	}
+	if err := db.Create(&model.Person{ID: "pa-other-user", UserID: "u2", Name: "人0999", Aliases: "[]", Status: model.PersonStatusActive}).Error; err != nil {
+		t.Fatalf("seed other user: %v", err)
+	}
+	all, err := repo.ListAllActive(context.Background(), "u1")
+	if err != nil || len(all) != 501 {
+		t.Fatalf("ListAllActive len=%d err=%v", len(all), err)
+	}
+	if all[0].ID != "pa-0000" || all[len(all)-1].ID != "pa-0500" {
+		t.Fatalf("ListAllActive order wrong: first=%s last=%s", all[0].ID, all[len(all)-1].ID)
+	}
+	found, err := repo.SearchActive(context.Background(), "u1", "人0500", 5)
+	if err != nil || len(found) != 1 || found[0].ID != "pa-0500" {
+		t.Fatalf("SearchActive beyond 500 = %+v err=%v", found, err)
+	}
+	exact, err := repo.FindActiveByNameOrAlias(context.Background(), "u1", "人0500")
+	if err != nil || len(exact) != 1 || exact[0].ID != "pa-0500" {
+		t.Fatalf("FindActiveByNameOrAlias beyond 500 = %+v err=%v", exact, err)
 	}
 }

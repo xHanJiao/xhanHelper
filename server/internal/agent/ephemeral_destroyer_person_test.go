@@ -169,8 +169,8 @@ func TestPurgePersonFacts_EdgeAndLockErrors(t *testing.T) {
 	if _, err := (&EphemeralDestroyer{personFacts: d.personFacts}).purgePersonFacts(ctx, "u1", []string{"c1"}); err == nil || !strings.Contains(err.Error(), "nil repo") {
 		t.Fatalf("nil conv repo must error: %v", err)
 	}
-	if _, err := d.purgePersonFacts(ctx, "", []string{"c1"}); err == nil || !strings.Contains(err.Error(), "user id is empty") {
-		t.Fatalf("lock user-id error must surface: %v", err)
+	if ids, err := d.purgePersonFacts(ctx, "", []string{"c1"}); err != nil || len(ids) != 0 {
+		t.Fatalf("empty user id should delete by scope (no rows => empty): ids=%v err=%v", ids, err)
 	}
 	// no matching rows -> empty ids, nil error.
 	if ids, err := d.purgePersonFacts(ctx, "u1", []string{"no-such-conv"}); err != nil || len(ids) != 0 {
@@ -217,7 +217,27 @@ func TestRunPurge_PersonFactsAndErrors(t *testing.T) {
 		}
 	})
 
-	t.Run("stage_b_empty_user_skips_person_purge", func(t *testing.T) {
+	t.Run("stage_b_missing_conversation_still_purges_facts_by_scope", func(t *testing.T) {
+		d, _, db, cleanup := setupDestroyer(t)
+		defer cleanup()
+		rec := &ephRecordingRecomputer{}
+		d.summaryRecalc = rec
+		// 会话行已缺失，但 person_facts 仍有 scope 来源事实：必须按 scope 归属删掉，不能静默跳过。
+		ephSeedPersonFact(t, db, "pf-orphan", "u-orphan", "p-orphan", "孤儿事实", "c-gone")
+		if err := d.RunPurge(ctx, "c-gone"); err != nil {
+			t.Fatalf("RunPurge orphan conv: %v", err)
+		}
+		var n int64
+		db.Model(&model.PersonFact{}).Where("id = ?", "pf-orphan").Count(&n)
+		if n != 0 {
+			t.Error("orphan scope person fact must be purged even when conversation row is missing")
+		}
+		if rec.calls != 1 || rec.userID != "u-orphan" || len(rec.ids) != 1 || rec.ids[0] != "p-orphan" {
+			t.Fatalf("orphan Stage B recompute wrong: %+v", rec)
+		}
+	})
+
+	t.Run("stage_b_empty_user_purges_facts_by_scope", func(t *testing.T) {
 		d, _, db, cleanup := setupDestroyer(t)
 		defer cleanup()
 		db.Create(&model.Conversation{ID: "c-nouser", UserID: "", IsDeleted: true})
@@ -227,8 +247,8 @@ func TestRunPurge_PersonFactsAndErrors(t *testing.T) {
 		}
 		var n int64
 		db.Model(&model.PersonFact{}).Where("id = ?", "pf-nouser").Count(&n)
-		if n != 1 {
-			t.Error("empty user must skip person purge")
+		if n != 0 {
+			t.Error("empty user scope person fact must still be purged")
 		}
 	})
 

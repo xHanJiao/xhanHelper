@@ -18,6 +18,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -34,7 +35,7 @@ import (
 
 const defaultBudgetTokens = 1_000_000
 
-var errBudgetExhausted = errors.New("person-build token budget exhausted")
+var errBudgetExhausted = agent.ErrBudgetExhausted
 
 // budgetLLM — 覆盖整次调用全部 LLM 调用（ChatSync）的 token 预算硬帽。
 type budgetLLM struct {
@@ -105,8 +106,21 @@ type userBuildReport struct {
 	Created              int                      `json:"created"`
 	Updated              int                      `json:"updated"`
 	Skipped              []agent.BuildNeedsItem   `json:"skipped,omitempty"`
+	SkippedLocked        bool                     `json:"skipped_locked,omitempty"`
+	Compare              []compareBuildItem       `json:"compare,omitempty"`
 	Error                string                   `json:"error,omitempty"`
 	BudgetExhausted      bool                     `json:"budget_exhausted,omitempty"`
+}
+
+type compareBuildItem struct {
+	Name               string `json:"name"`
+	ProfileOnlySummary int    `json:"profile_only_summary_runes"`
+	EnrichSummary      int    `json:"enrich_summary_runes"`
+	ProfileOnlyFacts   int    `json:"profile_only_facts"`
+	EnrichFacts        int    `json:"enrich_facts"`
+	ProfileOnlyAliases int    `json:"profile_only_aliases"`
+	EnrichAliases      int    `json:"enrich_aliases"`
+	SummaryChanged     bool   `json:"summary_changed"`
 }
 
 type seedBuildReport struct {
@@ -206,15 +220,17 @@ func run() int {
 	repos := app.InitRepos(cfg, db)
 
 	report := &buildReport{Mode: modeVal, Write: *write, BudgetTokens: *budgetFlag}
-	writeReport := func() {
+	writeReport := func() bool {
 		if strings.TrimSpace(*reportPath) == "" {
-			return
+			return true
 		}
 		if err := writeJSONReport(*reportPath, report); err != nil {
 			logging.L().Error("write report failed", zap.Error(err))
-		} else {
-			fmt.Printf("report: %s\n", *reportPath)
+			fmt.Fprintf(os.Stderr, "write report failed: %v\n", err)
+			return false
 		}
+		fmt.Printf("report: %s\n", *reportPath)
+		return true
 	}
 
 	// 只读模式：--list-runs / --rollback* 不需要 LLM
@@ -232,7 +248,9 @@ func run() int {
 			fmt.Printf("%s\tbatch=%s\tuser=%s\tmode=%s\tstatus=%s\tcreated=%s\n",
 				r.ID, r.BatchID, r.UserID, r.Mode, r.Status, r.CreatedAt.UTC().Format("2006-01-02T15:04:05Z"))
 		}
-		writeReport()
+		if !writeReport() {
+			return 1
+		}
 		return 0
 	}
 
@@ -273,10 +291,12 @@ func run() int {
 						rr.RunID, rr.DeletedPeople, rr.DeletedFacts, rr.RestoredPeople, rr.RestoredFacts, rr.RestoredProfile, rr.DeletedTopics)
 				}
 			}
-			writeReport()
 			if rerr != nil {
 				report.Error = rerr.Error()
 				writeReport()
+				return 1
+			}
+			if !writeReport() {
 				return 1
 			}
 			return 0
@@ -293,10 +313,12 @@ func run() int {
 			}
 			fmt.Printf("batch=%s runs=%d conflicts=%d errors=%d\n", br.BatchID, len(br.Results), len(br.Conflicts), len(br.Errors))
 		}
-		writeReport()
 		if berr != nil {
 			report.Error = berr.Error()
 			writeReport()
+			return 1
+		}
+		if !writeReport() {
 			return 1
 		}
 		return 0
@@ -376,6 +398,13 @@ func run() int {
 		}
 		seeds, _, issues, eerr := builder.ExtractSeeds(ctx, userID)
 		if eerr != nil {
+			if errors.Is(eerr, errBudgetExhausted) {
+				ur.BudgetExhausted = true
+				ur.Error = "token 预算耗尽，硬中止（该用户零写库）"
+				report.Users = append(report.Users, ur)
+				budgetExhausted = true
+				break
+			}
 			ur.Error = eerr.Error()
 			report.Users = append(report.Users, ur)
 			exitCode = 1
@@ -489,6 +518,38 @@ func run() int {
 			continue
 		}
 		ur.NeedsReview = append(ur.NeedsReview, planNeeds...)
+		if modeVal == "compare" {
+			basePlans, _, berr2 := builder.PlanUser(ctx, userID, "profile-only", seeds, rows, nil)
+			if berr2 != nil {
+				if errors.Is(berr2, errBudgetExhausted) {
+					ur.BudgetExhausted = true
+					ur.Error = "token 预算耗尽，硬中止（该用户零写库）"
+					report.Users = append(report.Users, ur)
+					budgetExhausted = true
+					break
+				}
+				ur.Error = "profile-only 基线规划失败: " + berr2.Error()
+				report.Users = append(report.Users, ur)
+				exitCode = 1
+				continue
+			}
+			baseByName := make(map[string]agent.PersonBuildPlan, len(basePlans))
+			for _, bp := range basePlans {
+				baseByName[service.NormalizePersonText(bp.Seed.Name)] = bp
+			}
+			for _, pl := range plans {
+				bp, ok := baseByName[service.NormalizePersonText(pl.Seed.Name)]
+				if !ok {
+					continue
+				}
+				ur.Compare = append(ur.Compare, compareBuildItem{
+					Name: pl.Seed.Name, ProfileOnlySummary: len([]rune(bp.Summary)), EnrichSummary: len([]rune(pl.Summary)),
+					ProfileOnlyFacts: len(bp.Facts), EnrichFacts: len(pl.Facts),
+					ProfileOnlyAliases: len(bp.Aliases), EnrichAliases: len(pl.Aliases),
+					SummaryChanged: bp.Summary != pl.Summary,
+				})
+			}
+		}
 		// 把计划状态回填到 seedReports（摘要长度/动作）。
 		planByName := map[string]agent.PersonBuildPlan{}
 		for _, pl := range plans {
@@ -514,7 +575,13 @@ func run() int {
 				UserID: userID, BatchID: batchID, Mode: planMode, Seeds: seeds, SourceRows: rows, Plans: plans, BackupDir: backupDir,
 			})
 			if werr != nil {
-				ur.Error = werr.Error()
+				if errors.Is(werr, service.ErrPersonLockBusy) {
+					ur.SkippedLocked = true
+					ur.Error = "skipped_locked: 用户人物写入锁被占用（另一写入持有），未写库，可重试"
+					fmt.Printf("user=%s skipped_locked\n", userID)
+				} else {
+					ur.Error = werr.Error()
+				}
 				report.Users = append(report.Users, ur)
 				exitCode = 1
 				continue
@@ -534,6 +601,10 @@ func run() int {
 			for _, nr := range ur.NeedsReview {
 				fmt.Printf("  needs_review [%s] %s: %s\n", nr.Kind, nr.Text, nr.Reason)
 			}
+			for _, c := range ur.Compare {
+				fmt.Printf("  compare seed=%s profile_only(summary=%d facts=%d alias=%d) enrich(summary=%d facts=%d alias=%d) summary_changed=%v\n",
+					c.Name, c.ProfileOnlySummary, c.ProfileOnlyFacts, c.ProfileOnlyAliases, c.EnrichSummary, c.EnrichFacts, c.EnrichAliases, c.SummaryChanged)
+			}
 		}
 		report.Users = append(report.Users, ur)
 	}
@@ -541,7 +612,9 @@ func run() int {
 	if budgetExhausted {
 		exitCode = 1
 	}
-	writeReport()
+	if !writeReport() {
+		exitCode = 1
+	}
 	return exitCode
 }
 
@@ -564,9 +637,28 @@ func writeJSONReport(path string, v any) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(path, b, 0o600); err != nil {
+	// 0600 临时文件写入后原子替换：覆盖宽权限旧文件时也不会在写入窗口暴露个人数据。
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".person-build-report-*")
+	if err != nil {
 		return err
 	}
-	// WriteFile 只在新文件上应用 0600；覆盖已有宽权限文件时显式收紧（报告含个人数据）。
-	return os.Chmod(path, 0o600)
+	tmpPath := tmp.Name()
+	defer func() {
+		if rerr := os.Remove(tmpPath); rerr != nil && !os.IsNotExist(rerr) {
+			logging.L().Warn("remove report temp file failed", zap.Error(rerr))
+		}
+	}()
+	if _, err := tmp.Write(b); err != nil {
+		if cerr := tmp.Close(); cerr != nil {
+			logging.L().Warn("close report temp file failed", zap.Error(cerr))
+		}
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmpPath, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmpPath, path)
 }

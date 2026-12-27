@@ -28,6 +28,7 @@ func main() {
 	if err != nil {
 		logging.L().Fatal("load config", zap.Error(err))
 	}
+	config.GuardProdWrite(cfg.DB.Database)
 	db := app.InitDB(cfg)
 	ctx := context.Background()
 	scanned, updated, err := service.BackfillIsEphemeral(ctx, db)

@@ -246,6 +246,20 @@ func TestConversationRepo_Extra(t *testing.T) {
 	if n, err := repo.CountTouchedSince(ctx, "u1", time.Now().Add(-time.Hour)); err != nil || n != 3 {
 		t.Fatalf("CountTouchedSince = %d, %v", n, err)
 	}
+	// 部分字段更新（未带 Extra）不得把无痕会话的 is_ephemeral 重置为 false。
+	ephConv := model.Conversation{ID: "c-eph-upd", UserID: "u1", Title: "无痕", Mode: model.ConvModeWork, Extra: `{"ephemeral":true}`}
+	if err := repo.Create(ctx, &ephConv); err != nil {
+		t.Fatal(err)
+	}
+	if !ephConv.IsEphemeral {
+		t.Fatal("Create should derive is_ephemeral=true")
+	}
+	if err := repo.Update(ctx, &model.Conversation{ID: "c-eph-upd", Title: "无痕改名"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := repo.FindByID(ctx, "c-eph-upd"); got.Title != "无痕改名" || !got.IsEphemeral {
+		t.Fatalf("partial Update must keep is_ephemeral: %+v", got)
+	}
 	if err := repo.Touch(ctx, "c2"); err != nil {
 		t.Fatal(err)
 	}

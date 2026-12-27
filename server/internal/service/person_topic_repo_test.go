@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"strings"
 	"testing"
@@ -454,5 +455,46 @@ func TestPersonTopicRepo_CreateTopicTxAndFindByName(t *testing.T) {
 	}
 	if _, err := closedRepo.CreateTopicTx(closedDB, &model.PersonTopic{ID: "tx", UserID: "u1", Name: "y"}); err == nil {
 		t.Fatal("关闭连接后 CreateTopicTx 应报错")
+	}
+}
+
+func TestPersonTopicRepo_CreateResolvedTopicAndCorruptEmbedding(t *testing.T) {
+	repo, db := peSetupTopicRepo(t)
+	ctx := context.Background()
+	peInitIDGen(t)
+	// 已存在同名 topic：CreateResolvedTopicTx 返回已有名且 created=false。
+	if err := db.Create(&model.PersonTopic{ID: "t-existing", UserID: "u1", Name: "宠物"}).Error; err != nil {
+		t.Fatalf("seed existing topic: %v", err)
+	}
+	var finalName string
+	var created bool
+	err := db.Transaction(func(tx *gorm.DB) error {
+		var err error
+		finalName, created, err = repo.CreateResolvedTopicTx(tx, &model.PersonTopic{ID: "t-dup", UserID: "u1", Name: "宠物"})
+		return err
+	})
+	if err != nil || finalName != "宠物" || created {
+		t.Fatalf("CreateResolvedTopicTx duplicate = %q created=%v err=%v", finalName, created, err)
+	}
+	// nil topic is a no-op.
+	if n, c, err := repo.CreateResolvedTopicTx(db, nil); err != nil || n != "" || c {
+		t.Fatalf("nil topic should no-op: %q %v %v", n, c, err)
+	}
+	// 损坏 embedding 的已有 topic 被跳过并 Warn；新词返回 pending 而非误并。
+	var seedTopics []model.PersonTopic
+	for i, seedName := range PersonTopicSeeds() {
+		seedTopics = append(seedTopics, model.PersonTopic{ID: fmt.Sprintf("seed-%02d", i), UserID: "u1", Name: seedName, IsSeed: true})
+	}
+	if err := db.Create(&seedTopics).Error; err != nil {
+		t.Fatalf("seed topics: %v", err)
+	}
+	if err := db.Model(&model.PersonTopic{}).Where("id = ?", "t-existing").Update("embedding", "{bad").Error; err != nil {
+		t.Fatalf("corrupt embedding: %v", err)
+	}
+	name, pending, err := repo.ResolveTopicForWrite(ctx, "u1", "新词", 1.0, func(context.Context, string) ([]float64, error) {
+		return []float64{1, 0}, nil
+	})
+	if err != nil || name != "新词" || pending == nil || pending.Name != "新词" {
+		t.Fatalf("corrupt embedding resolve = %q pending=%+v err=%v", name, pending, err)
 	}
 }

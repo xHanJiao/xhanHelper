@@ -170,7 +170,7 @@ const personLoopInstruction = `你是人物卡的写入决策助手。你根据�
 - get_person(person_id, cursor?, limit?)：读整卡 + 第一页 facts。
 - create_person(name, circle?, relation?, aliases?, is_core?, facts?)：新建卡（可选带首条/首批原话事实）。
 - update_person(person_id, relation?, circle?, new_name?, add_aliases?, remove_aliases?, is_core?)：更新字段/改名/增删别名。
-- add_fact(person_id, quote, topic?)：追加原话事实；replace_fact(fact_id, new_quote, new_topic?)；remove_fact(fact_id)。
+- add_fact(person_id, quote, topic?)：追加原话事实；replace_fact(fact_id, new_quote?, new_topic?)（只改主题时可不传 new_quote）；remove_fact(fact_id)。
 - update_summary(person_id, summary)：覆盖摘要。
 - merge_person(keep_id, merge_id)；forget_person(person_id)。
 - 什么都不调 = 本轮不写（none）。`
@@ -220,10 +220,10 @@ func personLoopToolDefs(maxIterations int) []llm.ToolDefinition {
 				"person_id": str("人物卡 id（只能取自 <candidates>）"), "quote": str("用户原话逐字摘录"),
 				"topic": str("可选：主题词（≤32 字）"),
 			}, "person_id", "quote")},
-			{Name: "replace_fact", Description: "替换一条事实：旧事实标 replaced 保留历史，新事实写入", Parameters: obj(map[string]interface{}{
-				"fact_id": str("被替换的 fact id（来自 get_person / 候选摘要）"), "new_quote": str("新原话（必须来自候选 facts）"),
+			{Name: "replace_fact", Description: "替换一条事实：旧事实标 replaced 保留历史，新事实写入；只改 topic 时可不传 new_quote（原地更新 topic）", Parameters: obj(map[string]interface{}{
+				"fact_id": str("被替换的 fact id（来自 get_person / 候选摘要）"), "new_quote": str("可选新原话（必须来自候选 facts）"),
 				"new_topic": str("可选新 topic"),
-			}, "fact_id", "new_quote")},
+			}, "fact_id")},
 			{Name: "remove_fact", Description: "移除一条事实（标 removed，不物理删）", Parameters: obj(map[string]interface{}{
 				"fact_id": str("要移除的 fact id"),
 			}, "fact_id")},

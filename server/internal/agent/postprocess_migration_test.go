@@ -757,8 +757,8 @@ func TestMigratePostProcessingV1_BadMetaAndCorruptAnchors(t *testing.T) {
 			t.Fatalf("task %s should convert to conversation_idle: %+v", id, task)
 		}
 	}
-	// 三个会话的 profile 均走 Phase B 默认：最后一条 user 坐标
-	for conv, wantID := range map[string]string{"corrupt-extra": "cm-u1", "corrupt-last": "cl-u2", "missing-start": "ms-u2"} {
+	// 可解析 extra 的会话 profile 走 Phase B 默认：最后一条 user 坐标；损坏 extra 的会话跳过迁移。
+	for conv, wantID := range map[string]string{"corrupt-last": "cl-u2", "missing-start": "ms-u2"} {
 		p := env.state(t, profileConsumerName, scopeTypeConversation, conv)
 		if p == nil {
 			t.Fatalf("%s profile state missing", conv)
@@ -767,6 +767,9 @@ func TestMigratePostProcessingV1_BadMetaAndCorruptAnchors(t *testing.T) {
 		if err != nil || coord.ID != wantID {
 			t.Fatalf("%s profile cursor = %+v err=%v want id %s", conv, coord, err, wantID)
 		}
+	}
+	if p := env.state(t, profileConsumerName, scopeTypeConversation, "corrupt-extra"); p != nil {
+		t.Fatalf("corrupt-extra conversation should be skipped by Phase B migration: %+v", p)
 	}
 }
 

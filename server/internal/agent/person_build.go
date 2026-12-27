@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -19,6 +20,9 @@ import (
 	"xhan-helper/internal/service"
 	"xhan-helper/internal/tool"
 )
+
+// ErrBudgetExhausted — person-build 全局 token 预算耗尽（cmd 的 budgetLLM 复用同一 sentinel）。
+var ErrBudgetExhausted = errors.New("person-build token budget exhausted")
 
 // PersonBuilderDeps — person-build 依赖。
 type PersonBuilderDeps struct {
@@ -160,9 +164,15 @@ func (b *PersonBuilder) ExtractSeeds(ctx context.Context, userID string) (seeds 
 	}
 	raw, err := b.callSeedLLM(ctx, userID, rows, "")
 	if err != nil {
+		if errors.Is(err, ErrBudgetExhausted) {
+			return nil, rows, nil, err
+		}
 		logging.L().Warn("[person_build] phase A first attempt failed, retry once", zap.Error(err))
 		raw, err = b.callSeedLLM(ctx, userID, rows, err.Error())
 		if err != nil {
+			if errors.Is(err, ErrBudgetExhausted) {
+				return nil, rows, nil, err
+			}
 			return nil, rows, []service.BuildSeedIssue{{Kind: "unresolved", Reason: "seed LLM schema 失败: " + err.Error()}}, nil
 		}
 	}
@@ -172,6 +182,9 @@ func (b *PersonBuilder) ExtractSeeds(ctx context.Context, userID string) (seeds 
 		logging.L().Warn("[person_build] phase A coverage check failed, retry once", zap.Int("issues", len(issues)))
 		retryRaw, retryErr := b.callSeedLLM(ctx, userID, rows, seedIssuesRetryHint(issues))
 		if retryErr != nil {
+			if errors.Is(retryErr, ErrBudgetExhausted) {
+				return nil, rows, nil, retryErr
+			}
 			logging.L().Warn("[person_build] phase A coverage retry failed", zap.Error(retryErr))
 		} else {
 			retrySeeds, retryIssues := service.ValidateAndNormalizeBuildSeeds(rows, retryRaw)
@@ -658,6 +671,10 @@ func (s *buildLoopState) loadSource(ctx context.Context, sourceType, sourceID st
 			err = fmt.Errorf("读取画像事实失败: %w", e)
 			break
 		}
+		if f == nil {
+			err = fmt.Errorf("画像事实不存在: %s", sourceID)
+			break
+		}
 		text = f.Value
 		meta = map[string]any{"said_at": f.CreatedAt}
 	default:
@@ -775,7 +792,10 @@ func (s *buildLoopState) addCandidateAlias(ctx context.Context, args json.RawMes
 		return buildToolErr("别名只允许来自用户消息原文（source_type=message）")
 	}
 	if err := service.ValidatePersonAlias(a.Alias); err != nil {
-		return buildToolOK(map[string]any{"status": "needs_review", "accepted": false, "reason": err.Error()})
+		if s.addNeeds("alias", a.Alias, err.Error()) {
+			return buildToolOK(map[string]any{"status": "needs_review", "accepted": false, "reason": err.Error()})
+		}
+		return buildToolOK(map[string]any{"status": "rejected", "accepted": false, "reason": "needs_review 已达上限"})
 	}
 	text, _, err := s.loadSource(ctx, a.SourceType, a.SourceID)
 	if err != nil {
@@ -808,7 +828,7 @@ func (s *buildLoopState) addCandidateAlias(ctx context.Context, args json.RawMes
 		return buildToolOK(map[string]any{"status": "rejected", "accepted": false, "reason": "needs_review 已达上限"})
 	}
 	// 与其他 active 卡别名/主名冲突 → needs_review
-	all, lerr := s.deps.People.ListActive(ctx, s.seedUserID(), 500, 0)
+	all, lerr := s.deps.People.ListAllActive(ctx, s.seedUserID())
 	if lerr != nil {
 		return buildToolErr("检查已有卡别名冲突失败")
 	}
@@ -982,4 +1002,18 @@ func (b *PersonBuilder) NormalizeBuildTopic(ctx context.Context, userID, raw str
 		return service.NormalizePersonTopic(raw)
 	}
 	return t
+}
+
+// ResolveBuildTopic 锁外预计算 topic 归并（不落新 topic；pending 交给写事务内 CreateResolvedTopicTx）。
+func (b *PersonBuilder) ResolveBuildTopic(ctx context.Context, userID, raw string) (string, *model.PersonTopic) {
+	embedFn := service.PersonTopicEmbedder(nil)
+	if b.deps.Embedder != nil {
+		embedFn = func(ctx context.Context, text string) ([]float64, error) { return b.deps.Embedder.Embed(ctx, text) }
+	}
+	name, pending, err := b.deps.Topics.ResolveTopicForWrite(ctx, userID, raw, b.cfg.TopicDedupeSim, embedFn)
+	if err != nil {
+		logging.L().Warn("[person_build] resolve topic failed", zap.Error(err))
+		return service.NormalizePersonTopic(raw), nil
+	}
+	return name, pending
 }

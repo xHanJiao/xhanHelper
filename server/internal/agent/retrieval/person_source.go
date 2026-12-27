@@ -199,7 +199,7 @@ func (s *PersonSource) Fetch(ctx context.Context, opts SearchOptions) ([]Context
 		p := people[i]
 		aliases, err := service.DecodePersonAliases(p.Aliases)
 		if err != nil {
-			// 损坏 aliases 只影响本卡别名，主名仍可用；跳过别名的同时记录为空。
+			logging.L().Warn("[person_source] decode aliases failed, treat as empty", zap.String("person_id", p.ID), zap.Error(err))
 			aliases = nil
 		}
 		tokens := append([]string{p.Name}, aliases...)

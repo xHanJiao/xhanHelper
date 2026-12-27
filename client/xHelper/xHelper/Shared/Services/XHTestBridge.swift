@@ -321,7 +321,19 @@ final class XHTestBridge {
                 return (400, ["ok": false, "error": "缺 tool"])
             }
             let toolArgs = args["arguments"] as? [String: Any] ?? [:]
-            let owner = args["owner"] as? String ?? "main:uitest-browser-tool"
+            // owner 传 null 走 owner == nil 路径（如 agent close 跳过无痕）；不传沿用测试 owner
+            let owner: String?
+            if args.keys.contains("owner") {
+                if args["owner"] is NSNull {
+                    owner = nil
+                } else if let text = args["owner"] as? String, !text.isEmpty {
+                    owner = text
+                } else {
+                    return (400, ["ok": false, "error": "owner 必须是字符串或 null"])
+                }
+            } else {
+                owner = "main:uitest-browser-tool"
+            }
             let conversationId = args["conversationId"] as? String ?? "uitest-browser-tool"
             let ctx = ExecuteContext(budgetBytes: nil, deadlineSecs: nil, owner: owner,
                                      conversationId: conversationId)

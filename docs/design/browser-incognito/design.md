@@ -45,7 +45,7 @@
 - `noopener` 跳转（`onNoTargetNavigation`）
 - 点击收藏夹栏、收藏面板、历史面板、浏览面板历史快捷条目
 - 地址栏输入（页内导航）、地址栏 file: 兜底新 tab、视频提示条「用兼容引擎打开」
-- 当前无痕上下文里点「+」：顶栏 `+`、分屏右窗格 `+`、浏览面板首页「浏览器」卡的空白页入口
+- 当前无痕上下文里点「+」：顶栏 `+`、分屏右窗格 `+`、浏览面板首页「浏览器」卡的空白页入口、Cmd+T（`App.swift` 走 `openBlankTab(incognito: preferredNewTabIncognito)`）
 - 空白 tab 首次导航触发换内核（`swapBlankTabEngine`）：同一 tab 重建页面后仍是无痕
 - CEF 右键「用百度搜索选中文字」
 - 工具页（历史/收藏面板）激活时原网页 tab 被 `deselectTab()` 清空 `activeTabId`，用「最近一个激活网页 tab 的无痕态」作为默认（`preferredNewTabIncognito`）。**所有无具体来源页的用户入口统一用它**：顶栏 `+`、分屏 `+`、历史/收藏面板、浏览面板首页历史快捷与「浏览器」卡、本地文件面板。没有无痕 tab 残留时 `preferredNewTabIncognito` 必须归 `false`（`syncIncognitoSession` 在无痕 tab 数归零时重置 `lastActiveWebTabIncognito`）。
@@ -125,7 +125,7 @@
 - `BrowserTabView.updateSuggestions`：`!page.isIncognito` 才合并历史建议（收藏照旧）。
 - `incognitoNewTabPageHTML()` 静态 HTML（文案见上）；`openBlankTab` 按 `incognito` 选它或 `newTabPageHTML()`。
 - `performCloseTab`：`!session.isIncognito` 才 `closedStack.append`；`handleCloseTab` 增 `allowIncognito: Bool = false`。**必须逐个调用点确认**：UI 路径 `closeActiveTab()`（2838）、`closeTab(_:)`（2862，覆盖侧栏 × / 右键菜单 / `pageClosedExternally`）显式传 `allowIncognito: true`；agent `runExecute` 用默认 false。漏一处会导致 Cmd+W / 页面自关关不掉无痕 tab。
-- 清数据：`clearBrowsingData()` / `clearBrowsingDataNow()` 用 `preferredNewTabIncognito` 判无痕（覆盖面板激活 `activeTabId=nil` 的测试桥路径）；无痕时只清无痕——WK 用 `incognitoWKStore`（为 nil 时说明只有 CEF 无痕 tab，WK 部分 no-op）+ CEF `clearIncognitoDataWithCompletion:`（`g_incognito_context == nil` 直接回调），普通保持全局。`HistoryPanelView.clearCache()` 在 `preferredNewTabIncognito` 时：`incognitoWKStore` 非 nil 清它，nil 则 no-op（别清默认 store）；否则仍清 `.default()`。
+- 清数据：`clearBrowsingData()` / `clearBrowsingDataNow()` 用 `preferredNewTabIncognito` 判无痕（覆盖面板激活 `activeTabId=nil` 的测试桥路径）；无痕时只清无痕——WK 用 `incognitoWKStore`（无痕会话期间随首个无痕 tab 建立，关完最后一个置 nil；若为 nil 则 WK 部分 no-op，绝不回落默认 store）+ CEF `clearIncognitoDataWithCompletion:`（`g_incognito_context == nil` 直接回调），普通保持全局。`HistoryPanelView.clearCache()` 在 `preferredNewTabIncognito` 时：`incognitoWKStore` 非 nil 清它，nil 则 no-op（别清默认 store）；否则仍清 `.default()`。
 
 ### 5. UI
 
@@ -163,8 +163,11 @@
 | `Shared/Services/TopBarRegistry.swift`、`Shared/Views/TopBarView.swift` | `TopBarButton.isActive`、Capsule 高亮色、探针副本 |
 | `Shared/Views/HistoryPanelView.swift`、`BookmarkPanelView.swift`、`SidebarHomeView.swift` | 面板/首页开新 tab 用 `preferredNewTabIncognito`；历史面板 `clearCache` 无痕态清无痕 store |
 | `Shared/Views/RightSidebarView.swift` | 分屏右窗格 `+` 继承无痕；`faviconView` 无痕显示眼镜 |
-| `scripts/snapshot-incognito.{sh,swift}` | UI 候选离屏渲染（当前在 `stash@{0}` 的 untracked 提交里，pop 后随功能保留） |
-| `xHelperMac/CEF/CefSmokeWindow.swift` + `scripts/cef-regression.sh` | 新增无痕隔离探针（本地 HTTP fixture，见测试计划） |
+| `Shared/Tools/BrowserIncognitoPolicy.swift`、`Package.swift`、`Tests/BrowserIncognitoPolicyCoreTests/` | 纯逻辑策略（历史记录/建议过滤/清缓存目标 store）+ SwiftPM 单测 |
+| `Shared/Services/XHTestBridge.swift`、`scripts/uitest/targets/xhan_helper/state_adapter.py` | DEBUG 快照补 `browser.can_restore_tab` / `browser.incognito_wk_store` / tab `incognito` |
+| `scripts/snapshot-incognito.{sh,swift}` | UI 候选离屏渲染 |
+| `xHelperMac/CEF/CefSmokeWindow.swift` + `xHelperMac/App.swift` + `scripts/cef-regression.sh` | 新增无痕隔离探针（`--cef-incognito-probe=<url>`，本地 HTTP fixture，见测试计划） |
+| `scripts/uitest/tests/xhan_helper/test_browser_incognito.py`、`targets/xhan_helper/cef_incognito.cjs`、`config.py`、`baseline/{suite.json,coverage.md}`、`CASES.md` | UITest 8 条 + CDP 探针 + 目录/基线更新 |
 
 ## 风险与取舍
 
@@ -214,12 +217,12 @@
 - **CEF 探针**（`CefSmokeWindow.swift` 新增 `--cef-incognito-probe=<url>`，`scripts/cef-regression.sh` 调起并判 JSON）：
   - `cef-regression.sh` 在脚本内起本地 fixture server（内嵌 `python3` 的 `http.server` 子类，**能发 `Set-Cookie` 响应头**；`python3 -m http.server` 不能发，不采用；trap 退出时 kill），端口通过 `--cef-incognito-probe=http://127.0.0.1:<port>/...` 传进探针（`open -n` 不继承 shell env）。fixture 提供页面：写/读 cookie（脚本与 `document.cookie` 两种）、写/读 localStorage、按钮触发 `window.open`、需登录的下载路径。
   - `CefSmokeWindow` 探针模式需**新接 `popupPageRequested` 宿主**（现有裸窗口没接，CEF 弹窗会被 drop 见 `CefBridge.mm:598-612`），把 popup view 装进探针窗口并等其加载完成。
-  - 探针用真实 `XHCefBrowserView(incognito:)` 开普通 + 无痕两页，断言：普通写→无痕读不到；无痕写→普通读不到；两个无痕页共享；`window.open` 弹窗与 opener 同会话且 `window.opener` 存在；调用 `endIncognitoSession` 再 `beginIncognitoSession`（模拟关完最后一个再开）后旧 cookie/localStorage 读不到。结果与 `cef-regression.sh` 的 python check 对接口径一致。
-  - 用 fixture 的需登录 URL 验证无痕页 `cookiesForURLString` 返回无痕 cookie（不混普通 cookie）。
-  - WK 侧补 API/单测断言：同一轮无痕会话的多张 WK 页共享 `incognitoWKStore`、`WKPage.isIncognito` 派生为 true、关闭后 `incognitoWKStore` 置 nil 下次是新 store。
-- **UITest**（`client/xHelper/scripts/uitest/tests/xhan_helper/` 新增 `browser_incognito.py`，并登记 `CASES.md`）：覆盖 T1/T2/T8/T9/T10/T12/T14/T16/T19/T20 的界面路径（按钮、tab 图标、地址栏眼镜、新标签页标题/文案、历史无记录、恢复栈、清数据文案、分屏 `+`/首页卡继承）。
-- **DEBUG test bridge**：给 UITest/集成用例一个不走 LLM 的入口，直接断言 agent 侧隔离（`list_tabs` 过滤、对无痕 tabId 调 `execute` 被拒、`close_tab`/`switch_tab`/`download` 被拒）；实现放在既有 `XHTestBridge.swift` / `BrowserToolProvider` 的 DEBUG 扩展里。
-- **SwiftPM 单测**：为 T13（建议过滤）与 T19（按钮计数/溢出）若抽纯逻辑到可镜像类型则各补一条断言测试；T21 的 store 选择分支同理。否则交付里写明豁免原因（纯 UI 接线/依赖 App target）。
+  - 探针用真实 `XHCefBrowserView(incognito:)` 开普通 + 无痕两页，断言：普通写→无痕读不到；无痕写→普通读不到；两个无痕页共享；`window.open` 弹窗与 opener 同会话且 `window.opener` 存在；调用 `endIncognitoSession` 再 `beginIncognitoSession`（模拟关完最后一个再开）后旧 cookie/localStorage 读不到。结果与 `cef-regression.sh` 的 python check 对接口径一致。已按此实现：`App.swift` 接 `--cef-incognito-probe=<url>` → `CefSmokeWindow.runIncognitoProbe`（新增 popup 宿主 + `cdpEval` 带 `userGesture`），`cef-regression.sh` 起内嵌 python fixture server（`/set-cookie` 发 `Set-Cookie`/HttpOnly，`/popup`），失败不写回归戳。
+  - 用 fixture 的需登录 URL 验证无痕页 `cookiesForURLString` 返回无痕 cookie（不混普通 cookie）。已覆盖（探针 `cookiesForURLString` 检查）。
+  - WK 侧无独立 SwiftPM 单测（`WKPage` 依赖 App target，豁免）；`incognito_wk_store` 经 DEBUG 快照由 UITest 断言（无痕时为 true、关完最后一个为 false）。
+- **UITest**（`client/xHelper/scripts/uitest/tests/xhan_helper/test_browser_incognito.py`，`CASES.md` 与 `baseline/suite.json` 已重生成）：8 条，覆盖 T1/T2/T7/T8/T9（收藏面板）/T11/T12/T14/T16/T17/T20/T22/T23 的界面路径（按钮显隐、tab 图标、地址栏眼镜、新标签页标题/文案、`+`/收藏面板继承、隔离/共享/清数据/关完重开、历史无记录、恢复栈、agent 隔离、清数据文案、退出浏览器、分屏 `+` 继承、owner=nil close 保留无痕并调和激活态）。页内读写走 CDP 探针 `cef_incognito.cjs`（只认现存页面，不 `new_page()`）。**未自动化**（交付列为手工/风险）：T10 空白 tab 换内核的地址栏路径、T9 其余入口（收藏夹栏/历史面板/历史快捷/地址栏）、T6 `target=_blank` 的 UITest 侧（CEF 探针已覆盖弹窗继承）、T15 实际下载、T12 favicon 断言。
+- **DEBUG test bridge**：`XHTestBridge` 快照补 `can_restore_tab` / `incognito_wk_store` / tab `incognito`；UITest 经 `browser_tool` 直接断言 agent 侧隔离（`list_tabs` 过滤、对无痕 tabId 调 read/snapshot/switch/close/download 被拒、`agent_browser_close` 不清无痕）。
+- **SwiftPM 单测**：`BrowserIncognitoPolicyCore` 已抽 `recordsHistory` / `includesHistorySuggestions` / `cacheClearTarget`，`swift test --filter BrowserIncognitoPolicyTests` 3 条断言（T12/T13/T21）。T19 顶栏宽度按既有 `TopBarLayoutCoreTests` 传入 count 断言，多一颗按钮不破单测，未新增断言。
 - **真机手动**（用户 ⌘B + 实际网站）：Google/银行类真实登录在无痕与普通 tab 各登录不同账号；视频/扫码登录弹窗；清数据文案；历史面板/下载；agent 对话让 `list_tabs` 确认无痕不可见。
 - **验收命令**：`$UITESTD submit --worktree . --only <新用例 nodeid> --wait --json`；`client/xHelper/scripts/cef-regression.sh`；改到的 Swift 纯逻辑 `cd client/xHelper && swift test`；CEF 宿主/ObjC++ 只能用户 ⌘B 真机验。
 - CEF 宿主/`.mm` 改动无法 `swiftc -typecheck` 覆盖（按 AGENTS.md：只能真机 ⌘B）；Shared 改动用 AGENTS.md 的 `xcrun swiftc -typecheck` 双端自检（macOS + iOS，iOS 不注册无痕按钮但共享代码需编过）。
@@ -238,13 +241,21 @@ reviewer 子代理只读评审后已并入本文的修订：
 - `cookiesForURLString` 早退顺序；CEF 头文件已确认弹窗继承 context、`GetGlobalManager` ≡ global context cookie manager。
 - 顶栏宽度账/单测不受多一颗按钮影响，仅同步注释；`RightSidebarView`/`HistoryPanelView.clearCache` 纳入改动。
 - 测试计划：CEF 本地 HTTP fixture server、DEBUG test bridge 断言 agent 隔离、新增 T20–T22、双端 typecheck 说明。
-- `snapshot-incognito.{sh,swift}` 当前在 `stash@{0}` 的 untracked 提交里（已核实）。
+- `snapshot-incognito.{sh,swift}` 已随实现纳入版本库。
 
 第二轮复审（VERDICT: 可开工）P1/P2 已并入：
 - P1：`handleClose(owner: nil)` 的 `ids`/`downloading`/`count` 三处及下载确认回调全部排除无痕、确认回调走 `performCloseAll(skipIncognito: true)`；`performCloseAll(skipIncognito: true)` 收尾按 `rightSidebar?.activeTabId` 调和 provider `activeTabId`（选中保留无痕 tab 就 `switchActiveTab(to:)`，否则置 nil）。
 - P2：`AppBrowserWebView` 右键搜索按自身非持久 store 派生；`needsUserTabGrant` / `tabIsUserOwned` 对无痕返回 false；`handleDownload` 显式 tabId 命中无痕直接拒；探针补 popup 宿主 + 带 `Set-Cookie` 的内嵌 python server + URL 参数传端口；`incognitoWKStore == nil` 时清缓存 no-op；`handleCloseTab` 无痕判定前置、返回计数只计实际关闭；清数据判无痕改用 `preferredNewTabIncognito`；新增 T23 分屏无痕 tab 用例与 WK store 断言。
 
+实现后评审（2026-12-27，commit 2 之后）修订：
+- P1：agent 只读工具带无痕 `tabId` 走 `sessionForAgent` 返回 nil 时改报统一「无痕标签页不开放给 agent」拒绝原因（原先误报 tabId 不存在，UITest `test_05` 必挂）。
+- P2：`adoptCefPopupPage` 改按 CEF 弹窗实际继承的 `RequestContext` 判无痕（`XHCefBrowserView.isIncognito`，`OnBeforePopup` 用 `IsSame(g_incognito_context)` 设置；opener 反查失败不再把无痕弹窗当普通页）；Cmd+T 改为继承 `preferredNewTabIncognito`；DEBUG test bridge `browser_tool` 支持显式 `owner: null` 并在 `test_05` 补 owner==nil close 用例。
+- 已修（P3 顺手）：`XHCefRuntime.beginIncognitoSession()` 返回值不再丢弃（失败打日志，CEF 侧未就绪也记 NSLog）；`applicationWillTerminate` 调 `endIncognitoSession()`；收藏面板 `bookmark.row.<id>` 标识移到含 `.onTapGesture` 的行容器；清数据文档措辞按实际 store 生命周期修正。
+- 未覆盖（交付列风险/手工）：T10 空白 tab 换内核的地址栏路径、T9 其余入口、T15 实际下载、T6 UITest 侧、有下载确认的回调分支。
+
 
 ## AGENTS.md 影响
 
-功能实现完在本文尾部落笔：release 收口时在 `AGENTS.md`「macOS 浏览器（CEF）」补一条：无痕模式（顶栏眼镜按钮、off-the-record `CefRequestContext` 共享会话、WK 非持久 store 兜底、关完最后一个无痕 tab 即清、agent 不可见/不可操作）。
+release 收口时在 `AGENTS.md`「macOS 浏览器（CEF）」补一条：
+
+- 无痕模式（`docs/design/browser-incognito/design.md`）：顶栏眼镜按钮 `topbar.incognito` 新建无痕 tab；无痕 tab 共享 CEF 进程内 off-the-record `CefRequestContext`（`cache_path=""`）与共享 `WKWebsiteDataStore.nonPersistent()`；关完最后一个无痕 tab 即 `endIncognitoSession()` 并置空 store；新 tab 跟随 opener 继承无痕（agent 开 tab/恢复栈永远普通）；无痕不写历史/favicon/建议、不进恢复栈、下载不借无痕 cookie；agent 不可见/不可操作无痕 tab，`agent close` 不清无痕，用户「退出浏览器」关全部；清数据在无痕 tab 下只清无痕、确认框换无痕文案。

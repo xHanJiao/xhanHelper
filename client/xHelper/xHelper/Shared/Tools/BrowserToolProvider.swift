@@ -98,7 +98,10 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
         let hasIncognito = tabs.values.contains { $0.isIncognito }
         #if os(macOS)
         if hasIncognito {
-            _ = XHCefRuntime.beginIncognitoSession()  // 幂等；正常已在建页前 begin
+            // 幂等；正常已在建页前 begin，失败只会在 CEF 未就绪时命中（建页会降级 WK）
+            if !XHCefRuntime.beginIncognitoSession() {
+                LogBuffer.shared.warning("[Browser] 无痕 CEF 会话启动失败，保持 WK 非持久 store 兜底")
+            }
         } else {
             XHCefRuntime.endIncognitoSession()
             incognitoWKStore = nil
@@ -390,6 +393,10 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
             }
             guard let session = session else {
                 let hadTabId = (arguments["tabId"] as? String).map { !$0.isEmpty } ?? false
+                // sessionForAgent 对无痕 tab 返回 nil：别报成「tabId 不存在」，保持统一的无痕拒绝原因
+                if let tabId = arguments["tabId"] as? String, tabs[tabId]?.isIncognito == true {
+                    return .init(serverResult: nil, serverError: "无痕标签页不开放给 agent，无法读取或操作", clientAction: nil)
+                }
                 return .init(serverResult: nil, serverError: hadTabId ? "指定的 tabId 不存在，请先 list_tabs 获取有效 tabId" : "没有打开的页面", clientAction: nil)
             }
             // 无痕标签页对 agent 完全不可见/不可操作（含 owner == nil 回落到 activeSession 的路径）
@@ -2947,8 +2954,9 @@ final class BrowserToolProvider: NSObject, LocalToolProvider {
     private func adoptCefPopupPage(_ view: XHCefBrowserView, urlString: String, opener: TabSession?) {
         let tabId = "browser-\(tabCounter)"
         tabCounter += 1
-        let incognito = opener?.isIncognito ?? false
-        let page = CefPage(popupView: view, url: URL(string: urlString), incognito: incognito)
+        // 以 CEF 实际继承的 RequestContext 为准（opener 反查失败时也不能把无痕弹窗当普通页）
+        let incognito = view.isIncognito
+        let page = CefPage(popupView: view, url: URL(string: urlString))
         let session = TabSession(page: page)
         // 归属跟 opener（与 WK 弹窗同一口径）：agent 的弹窗不许变成"用户标签"，
         // 否则它不计入 agent 配额、close_all 收不掉、agent 自己也写不进去（要用户授权）

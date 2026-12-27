@@ -337,7 +337,7 @@ def test_04_history_and_restore_stack(native, bridge, web):
 
 
 def test_05_agent_isolation(native, bridge, web):
-    """T17：agent list_tabs 看不到无痕、activeTabId 为空；读/切换/关闭/下载无痕均被拒；agent close 不清无痕。"""
+    """T17/T22：agent list_tabs 看不到无痕、activeTabId 为空；读/切换/关闭/下载无痕均被拒；agent close 不清无痕；owner=nil 的 close 只关普通 tab 并保持无痕激活态一致。"""
     normal_url = web["url"]("index.html?case=incog-agent-normal")
     bridge.open_url(normal_url)
     normal = wait_tab_loaded(bridge, normal_url)
@@ -371,6 +371,27 @@ def test_05_agent_isolation(native, bridge, web):
     listed_again = _ok(bridge, "agent_browser_list_tabs")
     assert listed_again.get("activeTabId") == normal["id"], listed_again
     assert incog["id"] not in {t.get("id") for t in listed_again.get("tabs", [])}, listed_again
+
+    # owner == nil 的 close：关掉普通 tab，保留无痕 tab 并把 provider/侧栏激活态调回无痕页
+    bridge.select_tab(incog["id"])
+    wait_for(lambda: _active_id(bridge) == incog["id"], timeout=10, message="没有切到无痕 tab")
+    ownerless = bridge.call("browser_tool", tool="agent_browser_close", arguments={}, owner=None)
+    assert ownerless.get("serverError") in (None, ""), ownerless
+    result = ownerless.get("serverResult") or {}
+    assert result.get("closed") is True and int(result.get("count") or 0) == 1, ownerless
+    wait_for(
+        lambda: not any(t["id"] == normal["id"] for t in _tabs(bridge)),
+        timeout=15,
+        message="owner=nil close 没有关掉普通 tab",
+    )
+    assert any(t["id"] == incog["id"] for t in _tabs(bridge)), "owner=nil close 误关了无痕 tab"
+    assert bridge.state()["browser"]["incognito_wk_store"] is True
+    wait_for(
+        lambda: _sidebar(bridge).get("active_tab_id") == incog["id"]
+        and bridge.state()["browser"].get("active_tab_id") == incog["id"],
+        timeout=10,
+        message="owner=nil close 后侧栏与 provider 的激活态不一致",
+    )
 
 
 @pytest.mark.intrusive("清数据确认框（NSAlert）")

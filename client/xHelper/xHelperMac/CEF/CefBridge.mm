@@ -249,6 +249,7 @@ class XHCefApp : public CefApp {
 
 @interface XHCefBrowserView () <NSMenuDelegate>
 - (void)cefBrowserCreated:(CefRefPtr<CefBrowser>)browser;
+- (void)cefSetIncognito:(BOOL)incognito;
 /// 弹窗：CEF 建 popup browser 时用的父视图（先停在隐藏窗口，created 后把渲染视图搬进本视图）
 - (NSView *)cefPopupParentView;
 /// 弹窗：本视图的 client（要在 `OnBeforePopup` 里交给 CEF，早于浏览器创建）
@@ -606,6 +607,9 @@ class XHCefClient : public CefClient,
       // 没接弹窗回调（裸窗口 / --cef-smoke）：还是拦掉，别开一个没人管的原生窗
       if (!view.popupPageRequested) return;
       popupView = [[XHCefBrowserView alloc] initAsPopupHostWithURLString:url];
+      // 弹窗由 CEF 从 opener 继承 RequestContext：按 opener 的 context 判定无痕，别只信 Swift 侧反查
+      CefRefPtr<CefRequestContext> openerContext = browser->GetHost()->GetRequestContext();
+      [popupView cefSetIncognito:(openerContext && g_incognito_context && openerContext->IsSame(g_incognito_context)) ? YES : NO];
       // 宿主同步开 tab：视图从这一刻起有人持有
       view.popupPageRequested(popupView, url);
     });
@@ -1005,7 +1009,10 @@ static bool EnsureLibraryLoaded() {
 
 + (BOOL)beginIncognitoSession {
   if (g_incognito_context) return YES;
-  if (!g_cef_ready) return NO;
+  if (!g_cef_ready) {
+    NSLog(@"[cef] beginIncognitoSession 在 CEF 未就绪时调用");
+    return NO;
+  }
   CefRequestContextSettings settings;
   // cache_path 留空 = off-the-record（cookie/localStorage/IndexedDB/HTTP 缓存全在内存）
   CefString(&settings.cache_path) = "";
@@ -1262,6 +1269,14 @@ static NSMutableSet<XHCefPendingSpaceExit *> *gPendingSpaceExits = nil;
     _devtoolsCompletions = [NSMutableDictionary dictionary];
   }
   return self;
+}
+
+- (BOOL)isIncognito {
+  return _incognito;
+}
+
+- (void)cefSetIncognito:(BOOL)incognito {
+  _incognito = incognito;
 }
 
 /// 弹窗宿主：浏览器由 CEF 创建（见 `OnBeforePopup`），本视图只提供 client 和落脚视图。

@@ -257,9 +257,10 @@ final class CefPage: NSObject, BrowserPage {
 
     /// 弹窗页：浏览器由 CEF 自己创建（只有那样才有真 `window.opener`），这里只接管回调。
     /// **不再调用 `load`**：CEF 建浏览器时已经按 `target_url` 开始加载了。
-    init(popupView: XHCefBrowserView, url: URL?, incognito: Bool = false) {
+    init(popupView: XHCefBrowserView, url: URL?) {
         currentURL = url
-        isIncognito = incognito
+        // 弹窗的隔离态以 CEF 实际继承的 RequestContext 为准
+        isIncognito = popupView.isIncognito
         browserView = popupView
         super.init()
         wireCallbacks()

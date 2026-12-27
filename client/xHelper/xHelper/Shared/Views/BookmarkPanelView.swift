@@ -242,7 +242,6 @@ struct BookmarkPanelView: View {
                     .foregroundColor(.secondary)
                     .lineLimit(1)
             }
-            .accessibilityIdentifier("bookmark.row.\(b.id)")
             Spacer(minLength: 8)
             Button { store.remove(id: b.id) } label: {
                 Image(systemName: "trash")
@@ -255,6 +254,8 @@ struct BookmarkPanelView: View {
             .help("删除收藏")
             .accessibilityIdentifier("bookmark.delete.\(b.id)")
         }
+        .contentShape(Rectangle())
+        .accessibilityIdentifier("bookmark.row.\(b.id)")
         .onTapGesture {
             if let url = URL(string: b.url) {
                 BrowserToolProvider.shared.openURL(url, incognito: BrowserToolProvider.shared.preferredNewTabIncognito)

@@ -49,6 +49,9 @@ FOUNDATION_EXPORT NSString *XHCefUserAgentOverrideParamsJSON(void);
 /// 本视图只准备落脚视图和 client，等浏览器创建完再把 CEF 的渲染视图搬进来。
 - (instancetype)initAsPopupHostWithURLString:(NSString *)urlString;
 
+/// 是否属于无痕会话（弹窗按 CEF 实际继承的 RequestContext 判定，由 OnBeforePopup 设置）
+@property (nonatomic, readonly) BOOL isIncognito;
+
 @property (nonatomic, copy, nullable) void (^titleDidChange)(NSString *title);
 @property (nonatomic, copy, nullable) void (^urlDidChange)(NSString *url);
 @property (nonatomic, copy, nullable) void (^loadDidFinish)(BOOL ok);

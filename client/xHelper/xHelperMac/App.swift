@@ -214,7 +214,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 if event.modifierFlags.contains(.shift) {
                     BrowserToolProvider.shared.restoreLastClosedTab()
                 } else {
-                    BrowserToolProvider.shared.openBlankTab()
+                    BrowserToolProvider.shared.openBlankTab(incognito: BrowserToolProvider.shared.preferredNewTabIncognito)
                 }
                 return nil
             }
@@ -559,6 +559,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        XHCefRuntime.endIncognitoSession()
         #if DEBUG
         XHTestBridge.shared.shutdown()
         #endif

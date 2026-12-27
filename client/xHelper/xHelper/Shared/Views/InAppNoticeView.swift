@@ -7,6 +7,7 @@ enum InAppNoticeMetrics {
     static let cornerRadius: CGFloat = 16
     static let stackPeek: CGFloat = 10
     static let cardSpacing: CGFloat = 8
+    static let expandedMaxHeight: CGFloat = 560
 }
 
 struct InAppNoticeFooter {
@@ -158,19 +159,21 @@ private struct NoticeSurfaceBackground: View {
 
 /// 通用通知卡栈（挂在窗口级 overlay，整窗顶部水平居中）：
 /// - 1 条：单张卡；2 条：前卡 + 1 层卡背；≥3 条：前卡 + 2 层卡背（最多 3 层，其余藏后）。
-/// - 点前卡按 `onOpen`；点底部露出的卡背条展开全部（纯 VStack 纵排，不用 ScrollView/NSScrollView）。
+/// - 点前卡按 `onOpen`；点底部露出的卡背条展开全部（纯 VStack + 自定义滚轮滚动，不用 ScrollView/NSScrollView）。
 struct InAppNoticeDeck: View {
     @ObservedObject var center: InAppNoticeCenter
     var footer: InAppNoticeFooter? = nil
 
     @State private var deckHovered = false
     @State private var frontHeight: CGFloat = 0
+    @State private var expandedContentHeight: CGFloat = 0
+    @State private var expandedScrollOffset: CGFloat = 0
 
     var body: some View {
         if !center.notices.isEmpty {
             Group {
                 if center.isExpanded {
-                    expandedCards
+                    expandedList
                 } else {
                     collapsedStack
                 }
@@ -179,6 +182,50 @@ struct InAppNoticeDeck: View {
             .animation(.easeInOut(duration: 0.2), value: center.isExpanded)
             .transition(.move(edge: .top).combined(with: .opacity))
         }
+    }
+
+    /// 展开列表不用 ScrollView/NSScrollView：macOS 26 下 NSScrollView 会在半透明卡片后透出灰底板；
+    /// 这里用纯 VStack + 裁剪视口 + 滚轮监听实现滚动；内容不超出时保持原样（不裁剪阴影）。
+    @ViewBuilder
+    private var expandedList: some View {
+        let maxHeight = InAppNoticeMetrics.expandedMaxHeight
+        let measured = expandedCards
+            .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                expandedContentHeight = height
+                expandedScrollOffset = InAppNoticeScroll.clamp(expandedScrollOffset, contentHeight: height, viewportHeight: maxHeight)
+            }
+        if expandedContentHeight > maxHeight {
+            measured
+                .offset(y: -expandedScrollOffset)
+                .frame(height: maxHeight, alignment: .top)
+                .clipped()
+                .overlay(alignment: .trailing) {
+                    expandedScrollIndicator(maxOffset: expandedContentHeight - maxHeight, viewportHeight: maxHeight)
+                }
+                .background(NoticeScrollWheelMonitor { delta in
+                    expandedScrollOffset = InAppNoticeScroll.clamp(
+                        expandedScrollOffset + delta,
+                        contentHeight: expandedContentHeight,
+                        viewportHeight: maxHeight
+                    )
+                })
+        } else {
+            measured
+        }
+    }
+
+    private func expandedScrollIndicator(maxOffset: CGFloat, viewportHeight: CGFloat) -> some View {
+        let thumbHeight = max(28, viewportHeight * viewportHeight / max(expandedContentHeight, viewportHeight))
+        let progress = maxOffset > 0 ? expandedScrollOffset / maxOffset : 0
+        return Capsule()
+            .fill(XHColor.assistantText.opacity(0.25))
+            .frame(width: 3, height: thumbHeight)
+            .padding(.vertical, 8)
+            .padding(.trailing, 2)
+            .offset(y: (viewportHeight - 16 - thumbHeight) * progress)
+            .frame(maxHeight: .infinity, alignment: .top)
+            .allowsHitTesting(false)
     }
 
     private var expandedCards: some View {
@@ -257,6 +304,57 @@ struct InAppNoticeDeck: View {
         .shadow(color: .black.opacity(0.06), radius: 4, y: 2)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+}
+
+/// 仅监听鼠标/触控板滚轮并转成偏移量；不绘制、不拦截点击（不引入 NSScrollView）。
+private struct NoticeScrollWheelMonitor: NSViewRepresentable {
+    var onScroll: (CGFloat) -> Void
+
+    func makeNSView(context: Context) -> WheelView {
+        let view = WheelView()
+        view.onScroll = onScroll
+        return view
+    }
+
+    func updateNSView(_ nsView: WheelView, context: Context) {
+        nsView.onScroll = onScroll
+    }
+
+    final class WheelView: NSView {
+        var onScroll: ((CGFloat) -> Void)?
+        private var monitor: Any?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            if newWindow == nil { removeMonitor() }
+            super.viewWillMove(toWindow: newWindow)
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            installMonitorIfNeeded()
+        }
+
+        private func installMonitorIfNeeded() {
+            guard window != nil, monitor == nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+                guard let self, let window = self.window, event.window === window else { return event }
+                let point = self.convert(event.locationInWindow, from: nil)
+                guard self.bounds.contains(point) else { return event }
+                let dy = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.scrollingDeltaY * 12
+                self.onScroll?(-dy)
+                return nil
+            }
+        }
+
+        private func removeMonitor() {
+            if let monitor {
+                NSEvent.removeMonitor(monitor)
+                self.monitor = nil
+            }
+        }
     }
 }
 #endif

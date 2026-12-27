@@ -63,6 +63,15 @@ final class InAppNoticeCenterTests: XCTestCase {
         XCTAssertEqual(dismissed, ["a"], "reset 不应触发手动 dismiss")
     }
 
+    func testScrollBoundsClamp() {
+        XCTAssertEqual(InAppNoticeScroll.maxOffset(contentHeight: 400, viewportHeight: 560), 0)
+        XCTAssertEqual(InAppNoticeScroll.maxOffset(contentHeight: 900, viewportHeight: 560), 340)
+        XCTAssertEqual(InAppNoticeScroll.clamp(-20, contentHeight: 900, viewportHeight: 560), 0)
+        XCTAssertEqual(InAppNoticeScroll.clamp(120, contentHeight: 900, viewportHeight: 560), 120)
+        XCTAssertEqual(InAppNoticeScroll.clamp(999, contentHeight: 900, viewportHeight: 560), 340)
+        XCTAssertEqual(InAppNoticeScroll.clamp(50, contentHeight: 400, viewportHeight: 560), 0, "内容未超出视口时应回到顶部")
+    }
+
     func testEnqueueDedupeAndSingleNeverExpands() {
         let center = InAppNoticeCenter(dismissDelay: 5, collapseDelay: 5)
         center.enqueue([notice("a"), notice("a"), notice(""), notice("b")])

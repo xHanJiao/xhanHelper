@@ -12,6 +12,17 @@ struct InAppNotice: Identifiable {
     var onManualDismiss: (() -> Void)? = nil
 }
 
+/// 展开卡片列表的自定义滚动边界计算（视口固定高度，内容纯 VStack）。
+enum InAppNoticeScroll {
+    static func maxOffset(contentHeight: CGFloat, viewportHeight: CGFloat) -> CGFloat {
+        max(0, contentHeight - viewportHeight)
+    }
+
+    static func clamp(_ offset: CGFloat, contentHeight: CGFloat, viewportHeight: CGFloat) -> CGFloat {
+        min(max(0, offset), maxOffset(contentHeight: contentHeight, viewportHeight: viewportHeight))
+    }
+}
+
 /// 应用内通知展示中心：纵向叠卡（折叠最多 3 层，点击展开全部）；15s 自动收起不触发 open；
 /// 展开后暂停自动消失，8s 无操作自动收回折叠态并重新计时。
 @MainActor

@@ -148,17 +148,20 @@ func TestPersonLoopState_BasicsAndArgs(t *testing.T) {
 		{ID: "other", Name: "常勇", Aliases: `["阿勇"]`, Status: model.PersonStatusActive},
 		{ID: "forgotten", Name: "旧人", Aliases: `["旧名"]`, Status: model.PersonStatusForgotten},
 	}
-	conf := personAliasConflictWithOthers(cards, "self", "常勇", []string{"阿勇"})
+	conf, cerr := personAliasConflictWithOthers(cards, "self", "常勇", []string{"阿勇"})
+	if cerr != nil {
+		t.Fatalf("alias conflict err: %v", cerr)
+	}
 	if len(conf) < 2 {
 		t.Fatalf("expected name+alias conflicts, got %v", conf)
 	}
-	if c := personAliasConflictWithOthers(cards, "other", "", []string{"阿勇"}); len(c) != 0 {
+	if c, cerr := personAliasConflictWithOthers(cards, "other", "", []string{"阿勇"}); cerr != nil || len(c) != 0 {
 		t.Fatalf("self card must not conflict: %v", c)
 	}
-	if c := personAliasConflictWithOthers(cards, "", "旧人", []string{"旧名"}); len(c) != 0 {
+	if c, cerr := personAliasConflictWithOthers(cards, "", "旧人", []string{"旧名"}); cerr != nil || len(c) != 0 {
 		t.Fatalf("non-active card must not conflict: %v", c)
 	}
-	if c := personAliasConflictWithOthers(cards, "", "同名", nil); len(c) != 1 {
+	if c, cerr := personAliasConflictWithOthers(cards, "", "同名", nil); cerr != nil || len(c) != 1 {
 		t.Fatalf("card alias matching new name must conflict: %v", c)
 	}
 
@@ -934,7 +937,7 @@ func TestPersonLoopTool_UpdateSummaryMergeForget(t *testing.T) {
 	}
 	rawA, _ := service.EncodePersonAliases(maxAliases)
 	envM3.seedPerson(model.Person{ID: "keep3", Name: "甲哥", Aliases: rawA})
-	envM3.seedPerson(model.Person{ID: "merge3", Name: "甲弟", Aliases: `["新别名甲"]`})
+	envM3.seedPerson(model.Person{ID: "merge3", Name: "乙二", Aliases: `["新别名甲"]`})
 	stM3 := personTestState(envM3, tool.PersonCandidate{Name: "甲哥"})
 	personTestResultMap(t, personTestExecState(stM3, "merge_person", map[string]any{"keep_id": "keep3", "merge_id": "merge3"}))
 	gotKeep3, _ := envM3.people.FindByID(context.Background(), "u1", "keep3")
@@ -985,4 +988,261 @@ func personTestContainsString(list []string, target string) bool {
 		}
 	}
 	return false
+}
+
+func TestPersonLoopTool_CreatePersonIdentityGuards(t *testing.T) {
+	// 模糊撞卡：无 relation / 同 relation 拒绝，不同非空 relation 允许（命中卡 relation 为空也拒绝）。
+	env := newPersonTestEnv(t)
+	env.seedPerson(model.Person{ID: "pYong", Name: "常勇", Relation: "弟弟", Aliases: `["阿勇","常勇哥"]`})
+	env.seedPerson(model.Person{ID: "pYuan", Name: "任恒远", Relation: "同学"})
+	env.seedPerson(model.Person{ID: "pEmpty", Name: "长征", Relation: ""})
+	stLong := personTestState(env, tool.PersonCandidate{Name: "常龙"})
+	if res := personTestExecState(stLong, "create_person", map[string]any{"name": "常龙"}); res.Success || !strings.Contains(res.Error, "与已有卡名字相近") ||
+		!strings.Contains(res.Error, "pYong") || !strings.Contains(res.Error, "edit_same_len") {
+		t.Fatalf("fuzzy collision without relation must reject with candidates/signals: %+v", res)
+	}
+	if !stLong.idSet["pYong"] {
+		t.Errorf("guard rejection must add matched card id to idSet: %v", stLong.idSet)
+	}
+
+	envAllow := newPersonTestEnv(t)
+	envAllow.seedPerson(model.Person{ID: "pYong", Name: "常勇", Relation: "弟弟"})
+	stAllow := personTestState(envAllow, tool.PersonCandidate{Name: "常龙"})
+	out := personTestResultMap(t, personTestExecState(stAllow, "create_person", map[string]any{"name": "常龙", "relation": "哥哥"}))
+	if out["action"] != "created" {
+		t.Fatalf("distinguishing non-empty relation should allow create: %+v", out)
+	}
+
+	envYuan := newPersonTestEnv(t)
+	envYuan.seedPerson(model.Person{ID: "pYuan", Name: "任恒远", Relation: "同学"})
+	for _, tc := range []struct {
+		relation string
+		ok       bool
+	}{
+		{"", false},
+		{"同学", false},
+		{"同事", true},
+	} {
+		st := personTestState(envYuan, tool.PersonCandidate{Name: "任恒飞"})
+		res := personTestExecState(st, "create_person", map[string]any{"name": "任恒飞", "relation": tc.relation})
+		if res.Success != tc.ok {
+			t.Errorf("任恒飞 relation=%q success=%v want %v: %+v", tc.relation, res.Success, tc.ok, res)
+		}
+	}
+
+	envEmpty := newPersonTestEnv(t)
+	envEmpty.seedPerson(model.Person{ID: "pEmpty", Name: "长征", Relation: ""})
+	stEmpty := personTestState(envEmpty, tool.PersonCandidate{Name: "常珍"})
+	if res := personTestExecState(stEmpty, "create_person", map[string]any{"name": "常珍", "relation": "姐姐"}); res.Success || !strings.Contains(res.Error, "与已有卡名字相近") {
+		t.Fatalf("matched card with empty relation must reject: %+v", res)
+	}
+
+	// initials-only 不硬拦截（张伟明/张婉敏）。
+	envIni := newPersonTestEnv(t)
+	envIni.seedPerson(model.Person{ID: "pIni", Name: "张伟明", Relation: "朋友"})
+	stIni := personTestState(envIni, tool.PersonCandidate{Name: "张婉敏"})
+	if out := personTestResultMap(t, personTestExecState(stIni, "create_person", map[string]any{"name": "张婉敏"})); out["action"] != "created" {
+		t.Fatalf("initials-only must not hard block create: %+v", out)
+	}
+
+	// 别名 self ASR 拒绝；短昵称/前缀昵称豁免。
+	envAlias := newPersonTestEnv(t)
+	envAlias.seedPerson(model.Person{ID: "pRen", Name: "任幸", Aliases: `["小任幸"]`})
+	stBad := personTestState(envAlias, tool.PersonCandidate{Name: "常勇", Aliases: []string{"常龙"}})
+	if res := personTestExecState(stBad, "create_person", map[string]any{"name": "常勇", "aliases": []string{"常龙"}}); res.Success || !strings.Contains(res.Error, "疑似语音识别错字") {
+		t.Fatalf("ASR variant alias must reject: %+v", res)
+	}
+	stNick := personTestState(envAlias, tool.PersonCandidate{Name: "王伟", Aliases: []string{"小伟"}})
+	if out := personTestResultMap(t, personTestExecState(stNick, "create_person", map[string]any{"name": "王伟", "aliases": []string{"小伟"}})); out["action"] != "created" {
+		t.Fatalf("short nickname alias should pass: %+v", out)
+	}
+	envNick := newPersonTestEnv(t)
+	stNick2 := personTestState(envNick, tool.PersonCandidate{Name: "常勇", Aliases: []string{"阿勇", "常勇哥"}})
+	if out := personTestResultMap(t, personTestExecState(stNick2, "create_person", map[string]any{"name": "常勇", "aliases": []string{"阿勇", "常勇哥"}})); out["action"] != "created" {
+		t.Fatalf("short/prefix nickname aliases should pass: %+v", out)
+	}
+	// 别名与其它卡 (Name+Aliases) 近似拒绝。
+	envOther := newPersonTestEnv(t)
+	envOther.seedPerson(model.Person{ID: "pOther", Name: "常勇", Aliases: `["阿勇"]`})
+	stOther := personTestState(envOther, tool.PersonCandidate{Name: "李雷", Aliases: []string{"小勇"}})
+	if res := personTestExecState(stOther, "create_person", map[string]any{"name": "李雷", "aliases": []string{"小勇"}}); res.Success || !strings.Contains(res.Error, "别名") || !strings.Contains(res.Error, "与已有卡名字相近") {
+		t.Fatalf("alias near other card must reject: %+v", res)
+	}
+
+	// 其它卡别名损坏 fail closed。
+	envCorrupt := newPersonTestEnv(t)
+	envCorrupt.seedPerson(model.Person{ID: "pCorrupt", Name: "常勇", Aliases: "{bad"})
+	stCorrupt := personTestState(envCorrupt, tool.PersonCandidate{Name: "李雷"})
+	if res := personTestExecState(stCorrupt, "create_person", map[string]any{"name": "李雷"}); res.Success || !strings.Contains(res.Error, "别名失败") {
+		t.Fatalf("corrupt other aliases must fail closed: %+v", res)
+	}
+}
+
+func TestPersonLoopTool_UpdatePersonIdentityGuards(t *testing.T) {
+	env := newPersonTestEnv(t)
+	env.seedPerson(model.Person{ID: "pA", Name: "张伟", Relation: "同事"})
+	env.seedPerson(model.Person{ID: "pD", Name: "王强", Relation: "朋友"})
+	env.seedPerson(model.Person{ID: "pE", Name: "王明", Relation: "同事"})
+	env.seedPerson(model.Person{ID: "pF", Name: "王亮", Relation: ""})
+
+	// 改名同时传 relation：用本次生效后 relation 判定，不能靠同时改 relation 绕过。
+	stD := personTestState(env, tool.PersonCandidate{Name: "王强"})
+	if res := personTestExecState(stD, "update_person", map[string]any{"person_id": "pD", "new_name": "张玮", "relation": "同事"}); res.Success || !strings.Contains(res.Error, "新主名与已有卡名字相近") {
+		t.Fatalf("rename+relation bypass must reject: %+v", res)
+	}
+	if !stD.idSet["pA"] {
+		t.Errorf("rename guard must add matched card to idSet: %v", stD.idSet)
+	}
+	stE := personTestState(env, tool.PersonCandidate{Name: "王明"})
+	if res := personTestExecState(stE, "update_person", map[string]any{"person_id": "pE", "new_name": "张玮"}); res.Success || !strings.Contains(res.Error, "新主名与已有卡名字相近") {
+		t.Fatalf("rename with same effective relation must reject: %+v", res)
+	}
+	stF := personTestState(env, tool.PersonCandidate{Name: "王亮"})
+	if res := personTestExecState(stF, "update_person", map[string]any{"person_id": "pF", "new_name": "张玮"}); res.Success || !strings.Contains(res.Error, "新主名与已有卡名字相近") {
+		t.Fatalf("rename with empty effective relation must reject: %+v", res)
+	}
+
+	// 生效 relation 不同则允许改名；旧非 ASR 主名并入别名。
+	out := personTestResultMap(t, personTestExecState(stD, "update_person", map[string]any{"person_id": "pD", "new_name": "张玮"}))
+	if out["name"] != "张玮" {
+		t.Fatalf("allowed rename result wrong: %+v", out)
+	}
+	gotD, _ := env.people.FindByID(context.Background(), "u1", "pD")
+	if got := personTestAliases(t, gotD.Aliases); !personTestContainsString(got, "王强") {
+		t.Fatalf("old non-ASR name should stay as alias: %v", got)
+	}
+
+	// 旧 ASR 主名改名不留别名；旧昵称保留。
+	env2 := newPersonTestEnv(t)
+	env2.seedPerson(model.Person{ID: "pLong", Name: "常龙", Relation: "哥哥"})
+	st2 := personTestState(env2, tool.PersonCandidate{Name: "常龙"})
+	personTestResultMap(t, personTestExecState(st2, "update_person", map[string]any{"person_id": "pLong", "new_name": "常勇"}))
+	got2, _ := env2.people.FindByID(context.Background(), "u1", "pLong")
+	if got := personTestAliases(t, got2.Aliases); personTestContainsString(got, "常龙") {
+		t.Fatalf("old ASR name must not become alias: %v", got)
+	}
+
+	env3 := newPersonTestEnv(t)
+	env3.seedPerson(model.Person{ID: "pRen", Name: "任幸", Relation: "外甥女"})
+	st3 := personTestState(env3, tool.PersonCandidate{Name: "任幸"})
+	personTestResultMap(t, personTestExecState(st3, "update_person", map[string]any{"person_id": "pRen", "new_name": "小任幸"}))
+	got3, _ := env3.people.FindByID(context.Background(), "u1", "pRen")
+	if got := personTestAliases(t, got3.Aliases); !personTestContainsString(got, "任幸") {
+		t.Fatalf("old nickname name should stay as alias: %v", got)
+	}
+
+	// 普通更新也会清掉现有 ASR 别名、保留昵称。
+	env4 := newPersonTestEnv(t)
+	env4.seedPerson(model.Person{ID: "pRen4", Name: "任幸", Aliases: `["小任幸","任星"]`, Relation: "外甥女"})
+	st4 := personTestState(env4, tool.PersonCandidate{Name: "任幸"})
+	personTestResultMap(t, personTestExecState(st4, "update_person", map[string]any{"person_id": "pRen4", "relation": "侄女"}))
+	got4, _ := env4.people.FindByID(context.Background(), "u1", "pRen4")
+	al4 := personTestAliases(t, got4.Aliases)
+	if !personTestContainsString(al4, "小任幸") || personTestContainsString(al4, "任星") {
+		t.Fatalf("update aliases filter wrong: %v", al4)
+	}
+
+	// add_aliases：相对本卡完整 tokens（主名+现有别名）的 ASR 拒绝。
+	env5 := newPersonTestEnv(t)
+	env5.seedPerson(model.Person{ID: "pRen5", Name: "任幸", Aliases: `["小任幸"]`})
+	st5 := personTestState(env5, tool.PersonCandidate{Name: "任幸", Aliases: []string{"小任星"}})
+	if res := personTestExecState(st5, "update_person", map[string]any{"person_id": "pRen5", "add_aliases": []string{"小任星"}}); res.Success || !strings.Contains(res.Error, "疑似语音识别错字") {
+		t.Fatalf("add alias ASR against existing alias must reject: %+v", res)
+	}
+
+	// 昵称豁免：阿勇/常勇哥 允许；常龙 拒绝。
+	env6 := newPersonTestEnv(t)
+	env6.seedPerson(model.Person{ID: "pYong6", Name: "常勇", Aliases: `["阿勇"]`})
+	st6 := personTestState(env6, tool.PersonCandidate{Name: "常勇", Aliases: []string{"常龙", "阿勇", "常勇哥"}})
+	if res := personTestExecState(st6, "update_person", map[string]any{"person_id": "pYong6", "add_aliases": []string{"常龙"}}); res.Success || !strings.Contains(res.Error, "疑似语音识别错字") {
+		t.Fatalf("常龙 as alias of 常勇 must reject: %+v", res)
+	}
+	personTestResultMap(t, personTestExecState(st6, "update_person", map[string]any{"person_id": "pYong6", "add_aliases": []string{"阿勇", "常勇哥"}}))
+	got6, _ := env6.people.FindByID(context.Background(), "u1", "pYong6")
+	if al := personTestAliases(t, got6.Aliases); !personTestContainsString(al, "阿勇") || !personTestContainsString(al, "常勇哥") {
+		t.Fatalf("nickname aliases should be allowed: %v", al)
+	}
+
+	// 别名撞其它卡 (Name+Aliases) 近似拒绝。
+	env7 := newPersonTestEnv(t)
+	env7.seedPerson(model.Person{ID: "pOther7", Name: "常勇", Aliases: `["阿勇"]`})
+	env7.seedPerson(model.Person{ID: "pSelf7", Name: "李雷", Aliases: `["李雷哥"]`})
+	st7 := personTestState(env7, tool.PersonCandidate{Name: "李雷", Aliases: []string{"小勇"}})
+	if res := personTestExecState(st7, "update_person", map[string]any{"person_id": "pSelf7", "add_aliases": []string{"小勇"}}); res.Success || !strings.Contains(res.Error, "别名") || !strings.Contains(res.Error, "与已有卡名字相近") {
+		t.Fatalf("update alias near other card must reject: %+v", res)
+	}
+
+	// 其它卡别名损坏 fail closed（exact conflict helper 同步返回 error）。
+	env8 := newPersonTestEnv(t)
+	env8.seedPerson(model.Person{ID: "pSelf8", Name: "李雷", Relation: "朋友"})
+	env8.seedPerson(model.Person{ID: "pCorrupt8", Name: "张三", Aliases: "{bad"})
+	st8 := personTestState(env8, tool.PersonCandidate{Name: "李雷"})
+	if res := personTestExecState(st8, "update_person", map[string]any{"person_id": "pSelf8", "relation": "同事"}); res.Success || !strings.Contains(res.Error, "别名失败") {
+		t.Fatalf("corrupt other aliases must fail closed on update: %+v", res)
+	}
+}
+
+func TestPersonLoopTool_MergePersonIdentityGuards(t *testing.T) {
+	env := newPersonTestEnv(t)
+	k := env.seedPerson(model.Person{ID: "keep", Name: "常勇", Aliases: `["阿勇"]`, Relation: "弟弟"})
+	m := env.seedPerson(model.Person{ID: "merge", Name: "常龙", Aliases: `["常龙老弟","小常"]`, Relation: "弟弟"})
+	fact := env.seedFact(model.PersonFact{PersonID: m.ID, Quote: "常龙是弟弟"})
+	st := personTestState(env, tool.PersonCandidate{Name: "常龙"})
+	if res := personTestExecState(st, "merge_person", map[string]any{"keep_id": "keep", "merge_id": "merge"}); res.Success || !strings.Contains(res.Error, "主名疑似同音/错字变体") {
+		t.Fatalf("merge keep=常勇 merge=常龙 must reject: %+v", res)
+	}
+	if res := personTestExecState(st, "merge_person", map[string]any{"keep_id": "merge", "merge_id": "keep"}); res.Success || !strings.Contains(res.Error, "主名疑似同音/错字变体") {
+		t.Fatalf("merge keep=常龙 merge=常勇 must reject: %+v", res)
+	}
+	gotFact, _ := env.facts.FindFactByID(context.Background(), "u1", fact.ID)
+	if gotFact.PersonID != m.ID || gotFact.Status != model.PersonFactStatusActive {
+		t.Fatalf("rejected merge must not move facts: %+v", gotFact)
+	}
+	gotK, _ := env.people.FindActiveByID(context.Background(), "u1", k.ID)
+	if gotK == nil || gotK.Name != "常勇" {
+		t.Fatalf("rejected merge must keep cards unchanged: %+v", gotK)
+	}
+
+	// 允许：常勇 + 常勇哥（称呼后缀昵称），merge 侧 ASR 别名 常龙 被过滤，昵称保留。
+	env2 := newPersonTestEnv(t)
+	env2.seedPerson(model.Person{ID: "keep2", Name: "常勇", Aliases: `["阿勇"]`, Relation: "弟弟"})
+	m2 := env2.seedPerson(model.Person{ID: "merge2", Name: "常勇哥", Aliases: `["常龙","小常"]`, Relation: "表哥"})
+	env2.seedFact(model.PersonFact{PersonID: m2.ID, Quote: "常勇哥是表哥"})
+	st2 := personTestState(env2, tool.PersonCandidate{Name: "常勇"})
+	out := personTestResultMap(t, personTestExecState(st2, "merge_person", map[string]any{"keep_id": "keep2", "merge_id": "merge2"}))
+	if out["action"] != "merged" {
+		t.Fatalf("allowed merge result wrong: %+v", out)
+	}
+	got2, _ := env2.people.FindByID(context.Background(), "u1", "keep2")
+	al2 := personTestAliases(t, got2.Aliases)
+	for _, want := range []string{"阿勇", "常勇哥", "小常"} {
+		if !personTestContainsString(al2, want) {
+			t.Errorf("merged aliases missing %q: %v", want, al2)
+		}
+	}
+	if personTestContainsString(al2, "常龙") || personTestContainsString(al2, "常勇") {
+		t.Errorf("merged aliases must drop ASR variant/own name: %v", al2)
+	}
+
+	// keep 既有 ASR 别名在合并时清掉、昵称保留。
+	env3 := newPersonTestEnv(t)
+	env3.seedPerson(model.Person{ID: "keep3", Name: "常勇", Aliases: `["常龙","阿勇"]`, Relation: "弟弟"})
+	env3.seedPerson(model.Person{ID: "merge3", Name: "常勇哥", Aliases: `["小常"]`})
+	st3 := personTestState(env3, tool.PersonCandidate{Name: "常勇"})
+	personTestResultMap(t, personTestExecState(st3, "merge_person", map[string]any{"keep_id": "keep3", "merge_id": "merge3"}))
+	got3, _ := env3.people.FindByID(context.Background(), "u1", "keep3")
+	al3 := personTestAliases(t, got3.Aliases)
+	if !personTestContainsString(al3, "阿勇") || personTestContainsString(al3, "常龙") {
+		t.Fatalf("keep existing ASR alias filter wrong: %v", al3)
+	}
+
+	// 其它卡别名损坏 fail closed。
+	env4 := newPersonTestEnv(t)
+	env4.seedPerson(model.Person{ID: "keep4", Name: "常勇", Aliases: `["阿勇"]`})
+	env4.seedPerson(model.Person{ID: "merge4", Name: "常勇哥", Aliases: `["小常"]`})
+	env4.seedPerson(model.Person{ID: "corrupt4", Name: "张三", Aliases: "{bad"})
+	st4 := personTestState(env4, tool.PersonCandidate{Name: "常勇"})
+	if res := personTestExecState(st4, "merge_person", map[string]any{"keep_id": "keep4", "merge_id": "merge4"}); res.Success || !strings.Contains(res.Error, "别名失败") {
+		t.Fatalf("merge corrupt other aliases must fail closed: %+v", res)
+	}
 }

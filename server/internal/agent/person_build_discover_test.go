@@ -90,6 +90,8 @@ func TestPersonBuildDiscover_EndToEnd(t *testing.T) {
 	]}`
 	fake := &personTestFakeLLM{script: []llm.Message{
 		{Content: "```json\n" + script + "\n```"},
+		{Content: `{"same":false,"canonical":"","reason":"常珍与常姣是不同人"}`},
+		{Content: `{"same":false,"canonical":"","reason":"常珍与常勇是不同人"}`},
 		{Content: `{"same":true,"canonical":"任幸","reason":"同一人错字"}`},
 	}}
 	res, err := env.newBuilder(config.DefaultPersonConfig(), fake).Discover(context.Background(), "u1")
@@ -102,8 +104,8 @@ func TestPersonBuildDiscover_EndToEnd(t *testing.T) {
 	if res.ExistingSkipped != 1 || res.Rejected != 3 || res.InvalidQuotes != 1 {
 		t.Errorf("counts wrong: existing_skipped=%d rejected=%d invalid_quotes=%d", res.ExistingSkipped, res.Rejected, res.InvalidQuotes)
 	}
-	if fake.calls != 2 {
-		t.Fatalf("LLM calls = %d, want 2 (discover + adjudicate)", fake.calls)
+	if fake.calls != 4 {
+		t.Fatalf("LLM calls = %d, want 4 (discover + 2 existing not-same + candidate same)", fake.calls)
 	}
 	if !strings.Contains(fake.reqs[0].SystemPrompt, "只报原文中逐字出现的具体人名") ||
 		!strings.Contains(fake.reqs[0].Messages[0].Content, "<existing>CJ、常姣、常勇、阿勇</existing>") ||
@@ -113,6 +115,11 @@ func TestPersonBuildDiscover_EndToEnd(t *testing.T) {
 	if !strings.Contains(fake.reqs[1].SystemPrompt, "同一个真实人物") ||
 		(!strings.Contains(fake.reqs[1].Messages[0].Content, "candidate_a") || !strings.Contains(fake.reqs[1].Messages[0].Content, "candidate_b")) {
 		t.Errorf("adjudicate prompt/input wrong: %s / %s", fake.reqs[1].SystemPrompt, fake.reqs[1].Messages[0].Content)
+	}
+	if !strings.Contains(fake.reqs[1].SystemPrompt, "不是唯一证据") ||
+		!strings.Contains(fake.reqs[3].Messages[0].Content, "identity_signals:") ||
+		!strings.Contains(fake.reqs[1].Messages[0].Content, "identity_signals: edit_same_len") {
+		t.Errorf("adjudicate signals/evidence guard missing: sys=%s req1=%s req3=%s", fake.reqs[1].SystemPrompt, fake.reqs[1].Messages[0].Content, fake.reqs[3].Messages[0].Content)
 	}
 	if sc, ok := llmcost.ScenarioFromContext(fake.ctxs[0]); !ok || sc.SubCategory != llmcost.SubPersonBuild || sc.RefID != "discover" {
 		t.Errorf("discover scenario wrong: %+v ok=%v", sc, ok)
@@ -157,7 +164,8 @@ func TestPersonBuildDiscover_EndToEnd(t *testing.T) {
 		}
 	}
 	if len(res.FoldedCandidates) != 1 || res.FoldedCandidates[0].From != "任星" || res.FoldedCandidates[0].To != "任幸" ||
-		res.FoldedCandidates[0].Rule != "llm_same" || res.FoldedCandidates[0].MentionRows != 1 {
+		res.FoldedCandidates[0].Rule != "identity_llm" || res.FoldedCandidates[0].MentionRows != 1 ||
+		!hasIdentitySignal(res.FoldedCandidates[0].Signals, service.PersonIdentityPinyinSame) || len(res.FoldedCandidates[0].Evidence) == 0 {
 		t.Errorf("folded candidates wrong: %+v", res.FoldedCandidates)
 	}
 	if len(res.FoldedExisting) != 1 || res.FoldedExisting[0].From != "常勇" || res.FoldedExisting[0].To != "常勇" || res.FoldedExisting[0].Rule != "exact" {
@@ -378,23 +386,14 @@ func TestDiscoverValidationAndConflictHelpers(t *testing.T) {
 		t.Errorf("per-memory evidence dedupe wrong: ok=%v ev=%d", ok, len(parsed.evidence))
 	}
 
-	// 相似名 / 特征关系 helper。
-	if kind, ok := discoverSimilarNames("任幸", "任星"); !ok || kind != "相似" {
-		t.Errorf("one-char variant = %q %v", kind, ok)
+	// 共享身份层信号 + 已有卡索引（确定性仅唯一卡 ID；其余走 similar）。
+	if sig := service.PersonIdentitySignals([]string{"任幸"}, []string{"任星"}); !hasIdentitySignal(sig, service.PersonIdentityEditSameLen) || !hasIdentitySignal(sig, service.PersonIdentityPinyinSame) {
+		t.Errorf("任幸/任星 signals wrong: %v", sig)
 	}
-	if _, ok := discoverSimilarNames("常珍", "吴艳梅"); ok {
-		t.Error("different names must not be similar")
+	if sig := service.PersonIdentitySignals([]string{"常珍"}, []string{"长征"}); !hasIdentitySignal(sig, service.PersonIdentityPinyinSame) {
+		t.Errorf("常珍/长征 pinyin_same missing: %v", sig)
 	}
-	if base, ok := stripDiscoverNicknamePrefix("小任幸"); !ok || base != "任幸" {
-		t.Errorf("strip prefix = %q %v", base, ok)
-	}
-	if _, ok := stripDiscoverNicknamePrefix("老cjx"); !ok {
-		t.Error("strip prefix should keep remaining >=2 runes")
-	}
-	if _, ok := stripDiscoverNicknamePrefix("小a"); ok {
-		t.Error("strip prefix must require base >=2 runes")
-	}
-	// 已有卡近似匹配：老cj -> CJ（前缀昵称）；常龙 (alias 常龙老弟) -> 常勇 (alias 常勇老弟，同长≥3 单字差)；常珍不误中常勇。
+	// 已有卡匹配：老cj -> CJ（确定性前缀）；常勇哥 -> 常勇（确定性称呼后缀）；常龙/常珍/任恒飞走 LLM 疑似入口。
 	ix := newDiscoverExistingIndex(map[string][]discoverExistingCard{
 		"cj": {{id: "pCJ", name: "CJ"}}, "常姣": {{id: "pCJ", name: "CJ"}},
 		"常勇": {{id: "pCY", name: "常勇"}}, "常勇老弟": {{id: "pCY", name: "常勇"}},
@@ -402,36 +401,49 @@ func TestDiscoverValidationAndConflictHelpers(t *testing.T) {
 		"小明":  {{id: "pA", name: "小明"}, {id: "pB", name: "小明"}},
 	})
 	ega := &discoverGroup{name: "老cj", nrm: "老cj", aliasNrm: map[string]bool{}}
-	if card, rule, ok := ix.match(ega); !ok || card != "CJ" || rule != "prefix_nickname" {
-		t.Errorf("老cj existing match = %q %q %v", card, rule, ok)
+	if m := ix.deterministicMatch(ega); m.ambiguous || len(m.cards) != 1 || m.cards[0].name != "CJ" || m.rule != service.PersonIdentityPrefixNickname {
+		t.Errorf("老cj deterministic match = %+v", m)
+	}
+	egNick := &discoverGroup{name: "常勇哥", nrm: "常勇哥", aliasNrm: map[string]bool{}}
+	if m := ix.deterministicMatch(egNick); m.ambiguous || len(m.cards) != 1 || m.cards[0].id != "pCY" || m.rule != service.PersonIdentityPrefixNickname {
+		t.Errorf("常勇哥 deterministic match = %+v", m)
 	}
 	egb := &discoverGroup{name: "常龙", nrm: "常龙", aliases: []string{"常龙老弟"}, aliasNrm: map[string]bool{"常龙老弟": true}}
-	if card, rule, ok := ix.match(egb); ok {
-		t.Errorf("常龙 similar token must not hard-fold: %q %q", card, rule)
+	if m := ix.deterministicMatch(egb); len(m.cards) != 0 || m.ambiguous {
+		t.Errorf("常龙 must not deterministic fold: %+v", m)
 	}
-	if card, ok := ix.matchSimilarCard(egb); !ok || card != "pCY" {
-		t.Errorf("常龙 similar card match = %q %v, want pCY", card, ok)
+	simB := ix.similarMatches(egb)
+	foundChangYong := false
+	for _, sm := range simB {
+		if sm.card.id == "pCY" && hasIdentitySignal(sm.signals, service.PersonIdentityEditSameLen) {
+			foundChangYong = true
+		}
+	}
+	if !foundChangYong {
+		t.Errorf("常龙 similar matches = %+v, want pCY(常勇)", simB)
 	}
 	egc := &discoverGroup{name: "常珍", nrm: "常珍", aliases: []string{"珍姐"}, aliasNrm: map[string]bool{"珍姐": true}}
-	if card, rule, ok := ix.match(egc); ok {
-		t.Errorf("常珍 must not match existing 常勇: %q %q", card, rule)
+	// 2 字名单字差现在也进入 LLM 疑似卡（常珍 vs 常勇），不再被机械排除。
+	if simC := ix.similarMatches(egc); len(simC) != 2 || simC[0].card.id != "pCJ" || simC[1].card.id != "pCY" {
+		t.Errorf("常珍 similar matches = %+v, want pCJ(常姣) + pCY(常勇)", simC)
 	}
-	// 任恒飞/任恒远 同长单字差走 LLM 裁决入口（不是直接折叠、也不漏掉）。
 	egd := &discoverGroup{name: "任恒飞", nrm: "任恒飞", aliasNrm: map[string]bool{}}
-	if card, ok := ix.matchSimilarCard(egd); !ok || card != "pRH" {
-		t.Errorf("任恒飞 similar card match = %q %v, want pRH", card, ok)
+	if simD := ix.similarMatches(egd); len(simD) == 0 || simD[0].card.id != "pRH" || !hasIdentitySignal(simD[0].signals, service.PersonIdentityEditSameLen) {
+		t.Errorf("任恒飞 similar matches = %+v", simD)
 	}
-	if card, rule, ok := ix.match(egd); ok {
-		t.Errorf("任恒飞 must not hard-fold to 任恒远: %q %q", card, rule)
-	}
-	// 多张卡共享同一 token 时保守不折叠。
+	// 多张卡共享同一 token 时歧义，不自动折叠。
 	egAmb := &discoverGroup{name: "小明", nrm: "小明", aliasNrm: map[string]bool{}}
-	if card, rule, ok := ix.match(egAmb); ok {
-		t.Errorf("ambiguous existing token must not fold: %q %q", card, rule)
+	if m := ix.deterministicMatch(egAmb); !m.ambiguous || len(m.cards) != 2 {
+		t.Errorf("ambiguous existing token must mark ambiguous: %+v", m)
 	}
-	// 前缀剥离前规范化（老 cj -> cj；老 cj 规范化后仍有空格也要能剥掉前缀再 normalize）。
-	if base, ok := stripDiscoverNicknamePrefix("老 cj"); !ok || base != "cj" {
-		t.Errorf("strip normalized prefix = %q %v", base, ok)
+	// 小伟/王伟 是 short_nickname：非确定性（不自动折），走 LLM 疑似。
+	ixNick := newDiscoverExistingIndex(map[string][]discoverExistingCard{"王伟": {{id: "pWW", name: "王伟"}}})
+	egShort := &discoverGroup{name: "小伟", nrm: "小伟", aliasNrm: map[string]bool{}}
+	if m := ixNick.deterministicMatch(egShort); len(m.cards) != 0 || m.ambiguous {
+		t.Errorf("小伟 must not deterministic fold to 王伟: %+v", m)
+	}
+	if simShort := ixNick.similarMatches(egShort); len(simShort) != 1 || !hasIdentitySignal(simShort[0].signals, service.PersonIdentityShortNickname) {
+		t.Errorf("小伟 similar matches = %+v", simShort)
 	}
 	// conflicts 清理：自身名字/别名或已折叠名字删掉，保留仍在最终候选中的其他组名。
 	gA := &discoverGroup{name: "任幸", nrm: "任幸", aliases: []string{"任幸宝宝"}, aliasNrm: map[string]bool{"任幸宝宝": true},
@@ -639,12 +651,10 @@ func TestPersonBuildDiscover_EvidenceCapConflictAndExistingAlias(t *testing.T) {
 		t.Errorf("missing cap note: %v", chang.Notes)
 	}
 	xing, star := byName["任幸"], byName["任星"]
-	if xing.Class != "conflict" || star.Class != "conflict" ||
-		len(xing.Conflicts) != 1 || xing.Conflicts[0] != "任星" ||
-		len(star.Conflicts) != 1 || star.Conflicts[0] != "任幸" {
-		t.Errorf("balanced similar names should conflict: %+v / %+v", xing, star)
+	if xing.Class != "weak" || star.Class != "weak" || len(xing.Conflicts) != 0 || len(star.Conflicts) != 0 {
+		t.Errorf("LLM not-same similar names should be retained without conflicts: %+v / %+v", xing, star)
 	}
-	if res.ConflictCount != 2 || res.StrongCount != 1 || res.WeakCount != 0 {
+	if res.ConflictCount != 0 || res.StrongCount != 1 || res.WeakCount != 2 {
 		t.Errorf("counts wrong: strong=%d conflict=%d weak=%d", res.StrongCount, res.ConflictCount, res.WeakCount)
 	}
 }
@@ -715,18 +725,35 @@ func TestPersonBuildDiscover_FoldsExistingAndNickname(t *testing.T) {
 	]}`
 	fake := &personTestFakeLLM{script: []llm.Message{
 		{Content: script},
+		{Content: `{"same":false,"canonical":"","reason":"常珍与常姣不同人"}`},
+		{Content: `{"same":false,"canonical":"","reason":"常珍与常勇不同人"}`},
+		{Content: `{"same":false,"canonical":"","reason":"常龙与常姣不同人"}`},
 		{Content: `{"same":true,"canonical":"常勇","reason":"常勇老弟的同音错字"}`},
 	}}
 	res, err := env.newBuilder(config.DefaultPersonConfig(), fake).Discover(context.Background(), "u1")
 	if err != nil {
 		t.Fatalf("Discover: %v", err)
 	}
-	if fake.calls != 2 {
-		t.Fatalf("expected discover + 常龙/常勇 adjudication: calls=%d", fake.calls)
+	if fake.calls != 5 {
+		t.Fatalf("expected discover + 4 existing adjudications: calls=%d", fake.calls)
 	}
-	adjPrompt := fake.reqs[1].Messages[0].Content
-	if !strings.Contains(adjPrompt, "summary: 常勇是常珍的弟弟") || !strings.Contains(adjPrompt, "常龙老弟") {
-		t.Errorf("existing adjudication input missing summary/evidence: %s", adjPrompt)
+	adjPrompt := fake.reqs[4].Messages[0].Content
+	if !strings.Contains(adjPrompt, "summary: 常勇是常珍的弟弟") || !strings.Contains(adjPrompt, "常龙老弟") ||
+		!strings.Contains(adjPrompt, "identity_signals:") {
+		t.Errorf("existing adjudication input missing summary/evidence/signals: %s", adjPrompt)
+	}
+	foundChangzhenNote := false
+	for _, c := range res.Candidates {
+		if c.Name == "常珍" {
+			for _, n := range c.Notes {
+				if strings.Contains(n, "LLM 判定不同人") {
+					foundChangzhenNote = true
+				}
+			}
+		}
+	}
+	if !foundChangzhenNote {
+		t.Errorf("常珍 should keep not-same notes for similar existing cards: %+v", res.Candidates)
 	}
 	if res.ExistingSkipped != 2 || len(res.FoldedExisting) != 2 {
 		t.Fatalf("folded existing wrong: skipped=%d folded=%+v", res.ExistingSkipped, res.FoldedExisting)
@@ -735,10 +762,11 @@ func TestPersonBuildDiscover_FoldsExistingAndNickname(t *testing.T) {
 	for _, f := range res.FoldedExisting {
 		foldByFrom[f.From] = f
 	}
-	if f := foldByFrom["老cj"]; f.To != "CJ" || f.Rule != "prefix_nickname" || len(f.Evidence) == 0 {
+	if f := foldByFrom["老cj"]; f.To != "CJ" || f.Rule != "prefix_nickname" || len(f.Signals) != 1 || f.Signals[0] != service.PersonIdentityPrefixNickname || len(f.Evidence) == 0 {
 		t.Errorf("老cj fold wrong: %+v", f)
 	}
-	if f := foldByFrom["常龙"]; f.To != "常勇" || f.Rule != "similar_token_llm" || f.Reason == "" || len(f.Evidence) == 0 {
+	if f := foldByFrom["常龙"]; f.To != "常勇" || f.Rule != "identity_llm" || f.Reason == "" || len(f.Evidence) == 0 ||
+		!hasIdentitySignal(f.Signals, service.PersonIdentityEditSameLen) {
 		t.Errorf("常龙 fold wrong: %+v", f)
 	}
 	if len(res.FoldedCandidates) != 1 || res.FoldedCandidates[0].From != "小任幸" || res.FoldedCandidates[0].To != "任幸" ||
@@ -834,5 +862,236 @@ func TestPersonBuildDiscover_SimilarExistingNotSameRetainsCandidate(t *testing.T
 	}
 	if !foundNote {
 		t.Errorf("missing not-same note: %v", res.Candidates[0].Notes)
+	}
+}
+
+func TestPersonBuildDiscover_PinyinExistingFoldAndSameSoundDifferent(t *testing.T) {
+	t.Run("pinyin same folds existing", func(t *testing.T) {
+		env := newPersonTestEnv(t)
+		env.seedPerson(model.Person{ID: "pCZ", Name: "长征", Relation: "同事"})
+		m := env.seedMemory(model.UserMemory{MemoryKey: "k1", ContentHash: "h1", MemoryValue: "常珍今天来家里吃饭。", CreatedAt: env.now})
+		script := `{"candidates":[{"name":"常珍","relation":"同事","quotes":[{"memory_id":"` + m.ID + `","quote":"常珍今天来家里吃饭"}]}]}`
+		fake := &personTestFakeLLM{script: []llm.Message{
+			{Content: script},
+			{Content: `{"same":true,"canonical":"长征","reason":"常珍是长征的同音错字"}`},
+		}}
+		res, err := env.newBuilder(config.DefaultPersonConfig(), fake).Discover(context.Background(), "u1")
+		if err != nil {
+			t.Fatalf("Discover: %v", err)
+		}
+		if fake.calls != 2 || len(res.Candidates) != 0 || res.ExistingSkipped != 1 || len(res.FoldedExisting) != 1 {
+			t.Fatalf("pinyin existing fold wrong: calls=%d res=%+v", fake.calls, res)
+		}
+		f := res.FoldedExisting[0]
+		if f.From != "常珍" || f.To != "长征" || f.Rule != "identity_llm" ||
+			!hasIdentitySignal(f.Signals, service.PersonIdentityPinyinSame) || len(f.Evidence) == 0 || f.Reason == "" {
+			t.Errorf("folded existing wrong: %+v", f)
+		}
+		if !strings.Contains(fake.reqs[1].Messages[0].Content, "identity_signals: pinyin_same") {
+			t.Errorf("adjudication input missing pinyin_same: %s", fake.reqs[1].Messages[0].Content)
+		}
+	})
+
+	t.Run("same pinyin different person retained with note", func(t *testing.T) {
+		env := newPersonTestEnv(t)
+		env.seedPerson(model.Person{ID: "pZW2", Name: "张玮", Relation: "同事"})
+		m := env.seedMemory(model.UserMemory{MemoryKey: "k1", ContentHash: "h1", MemoryValue: "张伟今天来家里吃饭。", CreatedAt: env.now})
+		script := `{"candidates":[{"name":"张伟","relation":"同学","quotes":[{"memory_id":"` + m.ID + `","quote":"张伟今天来家里吃饭"}]}]}`
+		fake := &personTestFakeLLM{script: []llm.Message{
+			{Content: script},
+			{Content: `{"same":false,"canonical":"","reason":"张伟是同学，张玮是同事，不是同一人"}`},
+		}}
+		res, err := env.newBuilder(config.DefaultPersonConfig(), fake).Discover(context.Background(), "u1")
+		if err != nil {
+			t.Fatalf("Discover: %v", err)
+		}
+		if fake.calls != 2 || len(res.FoldedExisting) != 0 || res.ExistingSkipped != 0 || len(res.Candidates) != 1 {
+			t.Fatalf("same pinyin different must retain candidate: calls=%d res=%+v", fake.calls, res)
+		}
+		notes := strings.Join(res.Candidates[0].Notes, "|")
+		if !strings.Contains(notes, "与已有卡「张玮」名字相近，LLM 判定不同人") {
+			t.Errorf("missing not-same note: %v", res.Candidates[0].Notes)
+		}
+		if !strings.Contains(fake.reqs[1].Messages[0].Content, "pinyin_same") {
+			t.Errorf("adjudication input missing pinyin signals: %s", fake.reqs[1].Messages[0].Content)
+		}
+	})
+}
+
+func TestPersonBuildDiscover_MultiCardAmbiguousNoFold(t *testing.T) {
+	env := newPersonTestEnv(t)
+	env.seedPerson(model.Person{ID: "pRenA", Name: "任幸", Relation: "同事"})
+	env.seedPerson(model.Person{ID: "pRenB", Name: "任幸", Relation: "同学"})
+	m := env.seedMemory(model.UserMemory{MemoryKey: "k1", ContentHash: "h1", MemoryValue: "小任幸今天来家里吃饭。", CreatedAt: env.now})
+	script := `{"candidates":[{"name":"小任幸","relation":"外甥女","quotes":[{"memory_id":"` + m.ID + `","quote":"小任幸今天来家里吃饭"}]}]}`
+	fake := &personTestFakeLLM{script: []llm.Message{{Content: script}}}
+	res, err := env.newBuilder(config.DefaultPersonConfig(), fake).Discover(context.Background(), "u1")
+	if err != nil {
+		t.Fatalf("Discover: %v", err)
+	}
+	if fake.calls != 1 {
+		t.Fatalf("ambiguous multi-card must not call adjudication LLM: calls=%d", fake.calls)
+	}
+	if len(res.FoldedExisting) != 0 || res.ExistingSkipped != 0 || len(res.Candidates) != 1 || res.Candidates[0].Name != "小任幸" {
+		t.Fatalf("ambiguous multi-card must keep candidate unfurled: %+v", res)
+	}
+	if notes := strings.Join(res.Candidates[0].Notes, "|"); !strings.Contains(notes, "与多张已有卡名字相同或昵称相近，未自动折叠") {
+		t.Errorf("missing ambiguous note: %v", res.Candidates[0].Notes)
+	}
+}
+
+func TestPersonBuildDiscover_FoldedAliasesDropASR(t *testing.T) {
+	env := newPersonTestEnv(t)
+	d := env.now.Add(-time.Hour)
+	m1 := env.seedMemory(model.UserMemory{MemoryKey: "k1", ContentHash: "h1", CreatedAt: d, MemoryValue: "任幸是外甥女。"})
+	m2 := env.seedMemory(model.UserMemory{MemoryKey: "k2", ContentHash: "h2", CreatedAt: d.Add(time.Hour), MemoryValue: "任星也是外甥女。"})
+	m3 := env.seedMemory(model.UserMemory{MemoryKey: "k3", ContentHash: "h3", CreatedAt: d.Add(2 * time.Hour), MemoryValue: "小任星是任星的昵称。"})
+	script := `{"candidates":[
+		{"name":"任幸","relation":"外甥女","quotes":[{"memory_id":"` + m1.ID + `","quote":"任幸是外甥女"}]},
+		{"name":"任星","aliases":["小任星"],"relation":"外甥女","quotes":[
+			{"memory_id":"` + m2.ID + `","quote":"任星也是外甥女"},
+			{"memory_id":"` + m3.ID + `","quote":"小任星是任星的昵称"}
+		]}
+	]}`
+	fake := &personTestFakeLLM{script: []llm.Message{
+		{Content: script},
+		{Content: `{"same":true,"canonical":"任幸","reason":"同一人错字"}`},
+	}}
+	res, err := env.newBuilder(config.DefaultPersonConfig(), fake).Discover(context.Background(), "u1")
+	if err != nil {
+		t.Fatalf("Discover: %v", err)
+	}
+	if len(res.Candidates) != 1 || res.Candidates[0].Name != "任幸" {
+		t.Fatalf("folded candidate missing: %+v", res.Candidates)
+	}
+	aliases := res.Candidates[0].Aliases
+	for _, al := range aliases {
+		if al == "任星" || al == "小任星" {
+			t.Errorf("ASR variant/derived alias leaked into merged aliases: %v", aliases)
+		}
+	}
+	if len(res.FoldedCandidates) != 1 || res.FoldedCandidates[0].From != "任星" || res.FoldedCandidates[0].To != "任幸" ||
+		res.FoldedCandidates[0].Rule != "identity_llm" || len(res.FoldedCandidates[0].Signals) == 0 || res.FoldedCandidates[0].Evidence == nil {
+		t.Errorf("folded candidate wrong: %+v", res.FoldedCandidates)
+	}
+}
+
+func TestPersonBuildDiscover_ShortNicknameNotDeterministic(t *testing.T) {
+	env := newPersonTestEnv(t)
+	d := env.now.Add(-time.Hour)
+	m1 := env.seedMemory(model.UserMemory{MemoryKey: "k1", ContentHash: "h1", CreatedAt: d, MemoryValue: "小伟今天来玩。"})
+	m2 := env.seedMemory(model.UserMemory{MemoryKey: "k2", ContentHash: "h2", CreatedAt: d.Add(time.Hour), MemoryValue: "王伟今天来玩。"})
+	script := `{"candidates":[
+		{"name":"小伟","quotes":[{"memory_id":"` + m1.ID + `","quote":"小伟今天来玩"}]},
+		{"name":"王伟","quotes":[{"memory_id":"` + m2.ID + `","quote":"王伟今天来玩"}]}
+	]}`
+	fake := &personTestFakeLLM{script: []llm.Message{
+		{Content: script},
+		{Content: `{"same":false,"canonical":"","reason":"小伟和王伟是不同人"}`},
+	}}
+	res, err := env.newBuilder(config.DefaultPersonConfig(), fake).Discover(context.Background(), "u1")
+	if err != nil {
+		t.Fatalf("Discover: %v", err)
+	}
+	if fake.calls != 2 {
+		t.Fatalf("short nickname must go LLM adjudication (not deterministic): calls=%d", fake.calls)
+	}
+	if len(res.Candidates) != 2 || res.FoldedCandidates != nil {
+		t.Fatalf("short nickname different must keep both: %+v", res)
+	}
+	if !strings.Contains(fake.reqs[1].Messages[0].Content, "short_nickname") {
+		t.Errorf("adjudication input missing short_nickname: %s", fake.reqs[1].Messages[0].Content)
+	}
+	if res.ConflictCount != 0 {
+		t.Errorf("not-same pair should not mark conflicts: %+v", res)
+	}
+}
+
+func TestPersonBuildDiscover_AdjudicationCapPrioritizesStrongSignals(t *testing.T) {
+	env := newPersonTestEnv(t)
+	wChars := []string{"伟", "文", "婉", "武", "旺", "维", "微", "卫", "蔚", "雯"}
+	mChars := []string{"明", "敏", "民", "梅", "梦", "苗", "美", "满", "曼", "蒙", "墨"}
+	seeded := 0
+	for _, w := range wChars {
+		for _, m := range mChars {
+			name := "张" + w + m
+			if name == "张伟明" || name == "张薇敏" {
+				continue
+			}
+			env.seedPerson(model.Person{Name: name})
+			seeded++
+		}
+	}
+	// 额外保证至少一个强 pinyin_same 既有卡（张薇敏 vs 张伟明）。
+	env.seedPerson(model.Person{ID: "pStrong", Name: "张薇敏", Relation: "同学"})
+	seeded++
+	if seeded <= discoverIdentityMaxPairs {
+		t.Fatalf("test setup needs > cap pairs, got %d", seeded)
+	}
+	m := env.seedMemory(model.UserMemory{MemoryKey: "k1", ContentHash: "h1", MemoryValue: "张伟明今天来家里吃饭。", CreatedAt: env.now})
+	script := `{"candidates":[{"name":"张伟明","relation":"同事","quotes":[{"memory_id":"` + m.ID + `","quote":"张伟明今天来家里吃饭"}]}]}`
+	resp := make([]llm.Message, 0, discoverIdentityMaxPairs+1)
+	resp = append(resp, llm.Message{Content: script})
+	for i := 0; i < discoverIdentityMaxPairs; i++ {
+		resp = append(resp, llm.Message{Content: `{"same":false,"canonical":"","reason":"不同人"}`})
+	}
+	fake := &personTestFakeLLM{script: resp}
+	res, err := env.newBuilder(config.DefaultPersonConfig(), fake).Discover(context.Background(), "u1")
+	if err != nil {
+		t.Fatalf("Discover: %v", err)
+	}
+	if fake.calls != discoverIdentityMaxPairs+1 {
+		t.Fatalf("cap calls = %d, want %d", fake.calls, discoverIdentityMaxPairs+1)
+	}
+	if res.AdjudicationSkipped != seeded-discoverIdentityMaxPairs {
+		t.Errorf("AdjudicationSkipped = %d, want %d", res.AdjudicationSkipped, seeded-discoverIdentityMaxPairs)
+	}
+	if len(res.Candidates) != 1 {
+		t.Fatalf("candidate missing: %+v", res.Candidates)
+	}
+	if notes := strings.Join(res.Candidates[0].Notes, "|"); !strings.Contains(notes, "疑似同人裁决达到上限，仍有近似名字未比较") {
+		t.Errorf("missing cap note: %v", res.Candidates[0].Notes)
+	}
+	strongSeen := false
+	for _, req := range fake.reqs[1:] {
+		if strings.Contains(req.Messages[0].Content, "张薇敏") {
+			strongSeen = true
+			if !strings.Contains(req.Messages[0].Content, "pinyin_same") {
+				t.Errorf("strong pair request missing pinyin_same: %s", req.Messages[0].Content)
+			}
+		}
+	}
+	if !strongSeen {
+		t.Fatal("strong pinyin_same pair was squeezed out by cap (weak signals must not precede strong)")
+	}
+}
+
+func TestPersonBuildDiscover_ChainFoldRewritesFoldedCandidateTo(t *testing.T) {
+	env := newPersonTestEnv(t)
+	env.seedPerson(model.Person{ID: "pC", Name: "张威民", Relation: "同学"})
+	d := env.now.Add(-time.Hour)
+	m1 := env.seedMemory(model.UserMemory{MemoryKey: "k1", ContentHash: "h1", CreatedAt: d, MemoryValue: "张伟明今天来吃饭。"})
+	m2 := env.seedMemory(model.UserMemory{MemoryKey: "k2", ContentHash: "h2", CreatedAt: d.Add(time.Hour), MemoryValue: "张伟敏也是同学。"})
+	script := `{"candidates":[
+		{"name":"张伟明","relation":"同学","quotes":[{"memory_id":"` + m1.ID + `","quote":"张伟明今天来吃饭"}]},
+		{"name":"张伟敏","relation":"同学","quotes":[{"memory_id":"` + m2.ID + `","quote":"张伟敏也是同学"}]}
+	]}`
+	fake := &personTestFakeLLM{script: []llm.Message{
+		{Content: script},
+		{Content: `{"same":true,"canonical":"张伟明","reason":"同一人误记"}`},
+		{Content: `{"same":true,"canonical":"张威民","reason":"同一人误记"}`},
+	}}
+	res, err := env.newBuilder(config.DefaultPersonConfig(), fake).Discover(context.Background(), "u1")
+	if err != nil {
+		t.Fatalf("Discover: %v", err)
+	}
+	if len(res.FoldedCandidates) != 1 || res.FoldedCandidates[0].From != "张伟敏" || res.FoldedCandidates[0].To != "张威民" {
+		t.Fatalf("chain folded candidate To must rewrite to existing card name: %+v", res.FoldedCandidates)
+	}
+	if len(res.FoldedExisting) != 1 || res.FoldedExisting[0].From != "张伟明" || res.FoldedExisting[0].To != "张威民" {
+		t.Fatalf("folded existing wrong: %+v", res.FoldedExisting)
+	}
+	if len(res.Candidates) != 0 {
+		t.Fatalf("chain fully folded should leave no candidates: %+v", res.Candidates)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"testing"
@@ -33,6 +34,11 @@ func TestPersonLoopConfigAndPrompts(t *testing.T) {
 	}
 	if !strings.Contains(personLoopFinalRoundPrompt, "不要再调用任何工具") {
 		t.Error("final round prompt wrong")
+	}
+	for _, want := range []string{"名字近似不等于同人", "identity_hint", "不要把 ASR 错字/同音变体写进 aliases", "或护栏错误返回的候选卡 id"} {
+		if !strings.Contains(personLoopInstruction, want) {
+			t.Errorf("person loop instruction missing %q", want)
+		}
 	}
 	// 人物摘要口径：人物词条体；不再使用旧事件式小传口径。
 	for _, want := range []string{"人物词条体", "首句定位", "中段主题化", "尾段近况", "目标 200–400 字", "语音识别错字", "又称…"} {
@@ -101,7 +107,7 @@ func TestPersonLoopPrecandidates(t *testing.T) {
 	env.seedPerson(model.Person{ID: "p5", Name: "常勇旧", Status: model.PersonStatusForgotten})
 	env.seedPerson(model.Person{ID: "p6", Name: "常勇别", UserID: "u2"})
 	loop := env.newPersonLoop(config.DefaultPersonConfig(), &personTestFakeLLM{}, nil)
-	got, err := loop.precandidates(context.Background(), "u1", tool.PersonCandidate{
+	got, _, err := loop.precandidates(context.Background(), "u1", tool.PersonCandidate{
 		Name: "常勇", Aliases: []string{"小勇"}, Note: "常勇、乐乐",
 	})
 	if err != nil {
@@ -125,7 +131,7 @@ func TestPersonLoopPrecandidates(t *testing.T) {
 	env2 := newPersonTestEnv(t)
 	env2.seedPerson(model.Person{ID: "alias-card", Name: "小李", Aliases: `["阿勇"]`})
 	loop2 := env2.newPersonLoop(config.DefaultPersonConfig(), &personTestFakeLLM{}, nil)
-	got, err = loop2.precandidates(context.Background(), "u1", tool.PersonCandidate{Name: "张全蛋", Aliases: []string{"阿勇"}})
+	got, _, err = loop2.precandidates(context.Background(), "u1", tool.PersonCandidate{Name: "张全蛋", Aliases: []string{"阿勇"}})
 	if err != nil || len(got) != 1 || got[0].ID != "alias-card" {
 		t.Fatalf("exact alias match wrong: %+v err=%v", got, err)
 	}
@@ -139,7 +145,7 @@ func TestPersonLoopPrecandidates(t *testing.T) {
 		envCap.seedPerson(model.Person{ID: "cap-" + kw, Name: kw + "卡"})
 	}
 	loopCap := envCap.newPersonLoop(config.DefaultPersonConfig(), &personTestFakeLLM{}, nil)
-	got, err = loopCap.precandidates(context.Background(), "u1", tool.PersonCandidate{Name: "无此人", Aliases: aliases})
+	got, _, err = loopCap.precandidates(context.Background(), "u1", tool.PersonCandidate{Name: "无此人", Aliases: aliases})
 	if err != nil || len(got) != 20 {
 		t.Fatalf("precandidates cap should be 20, got %d err=%v", len(got), err)
 	}
@@ -148,7 +154,7 @@ func TestPersonLoopPrecandidates(t *testing.T) {
 	envErr := newPersonTestEnv(t)
 	envErr.db.Migrator().DropTable(&model.Person{})
 	loopErr := envErr.newPersonLoop(config.DefaultPersonConfig(), &personTestFakeLLM{}, nil)
-	if _, err := loopErr.precandidates(context.Background(), "u1", tool.PersonCandidate{Name: "常勇"}); err == nil {
+	if _, _, err := loopErr.precandidates(context.Background(), "u1", tool.PersonCandidate{Name: "常勇"}); err == nil {
 		t.Fatal("precandidates must surface db error")
 	}
 }
@@ -448,5 +454,123 @@ func TestPersonLoopRecordInline_UserMsgTimeLookup(t *testing.T) {
 	}
 	if time.Since(facts[0].SaidAt) > time.Minute {
 		t.Errorf("missing userMsgID should fallback said_at to now: %v", facts[0].SaidAt)
+	}
+}
+
+func TestPersonLoopPrecandidatesIdentityOrderingAndHints(t *testing.T) {
+	env := newPersonTestEnv(t)
+	env.seedPerson(model.Person{ID: "p0exact", Name: "常珍", Relation: "姐姐"})
+	env.seedPerson(model.Person{ID: "p1prefix", Name: "任幸", Relation: "外甥女"})
+	env.seedPerson(model.Person{ID: "p2edit", Name: "任恒远", Relation: "同学"})
+	env.seedPerson(model.Person{ID: "p3pinyin", Name: "长征", Relation: "同事"})
+	env.seedPerson(model.Person{ID: "p4keyword", Name: "关键词测试卡", Relation: "朋友"})
+	cand := tool.PersonCandidate{Name: "常珍", Aliases: []string{"任恒飞", "小任幸"}, Note: "关键词测试"}
+	loop := env.newPersonLoop(config.DefaultPersonConfig(), &personTestFakeLLM{}, nil)
+	got, hints, err := loop.precandidates(context.Background(), "u1", cand)
+	if err != nil {
+		t.Fatalf("precandidates: %v", err)
+	}
+	var ids []string
+	for _, p := range got {
+		ids = append(ids, p.ID)
+	}
+	wantOrder := []string{"p0exact", "p1prefix", "p2edit", "p3pinyin", "p4keyword"}
+	if strings.Join(ids, ",") != strings.Join(wantOrder, ",") {
+		t.Fatalf("order = %v, want %v", ids, wantOrder)
+	}
+	if _, ok := hints["p0exact"]; ok {
+		t.Errorf("exact card must not carry identity hint: %v", hints)
+	}
+	if _, ok := hints["p4keyword"]; ok {
+		t.Errorf("keyword-only card must not carry identity hint: %v", hints)
+	}
+	wantHints := map[string]string{
+		"p1prefix": "prefix_nickname",
+		"p2edit":   "edit_same_len",
+		"p3pinyin": "pinyin_same",
+	}
+	for id, want := range wantHints {
+		if len(hints[id]) == 0 || hints[id][0] != want {
+			t.Errorf("hint[%s] = %v, want first %s", id, hints[id], want)
+		}
+	}
+	// renderPersonInput: hint cards get identity_hint attr; no-hint cards keep old byte shape.
+	st := personTestState(env, cand)
+	st.candidateHints = hints
+	input, err := loop.renderPersonInput(context.Background(), st, got)
+	if err != nil {
+		t.Fatalf("renderPersonInput: %v", err)
+	}
+	if !strings.Contains(input, `id="p1prefix" name="任幸" aliases="" circle="" relation="外甥女" is_core="false" identity_hint="prefix_nickname`) {
+		t.Errorf("prefix hint attr missing/format wrong:\n%s", input)
+	}
+	if !strings.Contains(input, `id="p3pinyin" name="长征" aliases="" circle="" relation="同事" is_core="false" identity_hint="pinyin_same`) {
+		t.Errorf("pinyin hint attr missing/format wrong:\n%s", input)
+	}
+	if !strings.Contains(input, `<card id="p0exact" name="常珍" aliases="" circle="" relation="姐姐" is_core="false">`) {
+		t.Errorf("no-hint card format changed:\n%s", input)
+	}
+}
+
+func TestPersonLoopPrecandidatesStrongSubcap(t *testing.T) {
+	env := newPersonTestEnv(t)
+	env.seedPerson(model.Person{ID: "pA0", Name: "任幸"})
+	editNames := []string{"常勇", "常龙", "常军", "常明", "常亮", "常伟", "常强", "常刚", "常磊", "常涛"}
+	for i, name := range editNames {
+		env.seedPerson(model.Person{ID: fmt.Sprintf("pB%02d", i), Name: name})
+	}
+	env.seedPerson(model.Person{ID: "pC0", Name: "长征"})
+	cand := tool.PersonCandidate{Name: "常珍", Aliases: []string{"小任幸"}}
+	loop := env.newPersonLoop(config.DefaultPersonConfig(), &personTestFakeLLM{}, nil)
+	got, hints, err := loop.precandidates(context.Background(), "u1", cand)
+	if err != nil {
+		t.Fatalf("precandidates: %v", err)
+	}
+	if len(got) != 8 {
+		t.Fatalf("strong subcap should be 8, got %d: %+v", len(got), got)
+	}
+	ids := map[string]bool{}
+	for _, p := range got {
+		ids[p.ID] = true
+	}
+	if !ids["pA0"] || !ids["pB00"] || ids["pB07"] || ids["pC0"] {
+		t.Errorf("strong ordering/subcap wrong: ids=%v", ids)
+	}
+	if hints["pA0"][0] != "prefix_nickname" || hints["pB00"][0] != "edit_same_len" {
+		t.Errorf("hints wrong: %v", hints)
+	}
+}
+
+func TestPersonLoopPrecandidatesInitialsOnlySubcap(t *testing.T) {
+	env := newPersonTestEnv(t)
+	initialsNames := []string{"张婉敏", "张婉梅", "张婉苗", "张婉梦", "张婉曼"}
+	for i, name := range initialsNames {
+		env.seedPerson(model.Person{ID: fmt.Sprintf("pI%d", i), Name: name})
+	}
+	cand := tool.PersonCandidate{Name: "张伟明"}
+	loop := env.newPersonLoop(config.DefaultPersonConfig(), &personTestFakeLLM{}, nil)
+	got, hints, err := loop.precandidates(context.Background(), "u1", cand)
+	if err != nil {
+		t.Fatalf("precandidates: %v", err)
+	}
+	if len(got) != 3 {
+		t.Fatalf("initials-only subcap should be 3, got %d: %+v", len(got), got)
+	}
+	for i, p := range got {
+		if p.ID != fmt.Sprintf("pI%d", i) {
+			t.Errorf("initials order wrong at %d: %s", i, p.ID)
+		}
+		if len(hints[p.ID]) != 1 || hints[p.ID][0] != "pinyin_initials" {
+			t.Errorf("initials hint wrong for %s: %v", p.ID, hints[p.ID])
+		}
+	}
+}
+
+func TestPersonLoopPrecandidatesAliasDecodeError(t *testing.T) {
+	env := newPersonTestEnv(t)
+	env.seedPerson(model.Person{ID: "p1", Name: "常勇", Aliases: "{bad"})
+	loop := env.newPersonLoop(config.DefaultPersonConfig(), &personTestFakeLLM{}, nil)
+	if _, _, err := loop.precandidates(context.Background(), "u1", tool.PersonCandidate{Name: "常勇"}); err == nil || !strings.Contains(err.Error(), "aliases") {
+		t.Fatalf("corrupt aliases must propagate error, got %v", err)
 	}
 }

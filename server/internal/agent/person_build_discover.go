@@ -27,6 +27,7 @@ const (
 	discoverEvidenceMax      = 12
 	discoverAliasMax         = 8
 	discoverExistingMaxRunes = 2000
+	discoverIdentityMaxPairs = 100 // 每用户 discover 不同疑似对 LLM 裁决上限（按强信号排序后使用）
 )
 
 // discoverGenericNames 常见泛称/角色（发现阶段机械过滤，防 LLM 把路人角色当人物候选）。
@@ -95,25 +96,27 @@ type DiscoverFolded struct {
 	From        string             `json:"from"`
 	To          string             `json:"to"`
 	Kind        string             `json:"kind"` // existing | candidate
-	Rule        string             `json:"rule"` // prefix_nickname | similar_token_llm | llm_same
+	Rule        string             `json:"rule"` // exact | prefix_nickname | identity_llm
+	Signals     []string           `json:"signals,omitempty"`
 	Reason      string             `json:"reason,omitempty"`
 	MentionRows int                `json:"mention_rows,omitempty"`
 	Evidence    []DiscoverEvidence `json:"evidence,omitempty"`
 }
 
 type DiscoverResult struct {
-	MemoriesScanned  int                 `json:"memories_scanned"`
-	ExistingCards    int                 `json:"existing_cards"`
-	ExistingSkipped  int                 `json:"existing_skipped"`
-	SelfSkipped      int                 `json:"self_skipped"`
-	Rejected         int                 `json:"rejected"`
-	InvalidQuotes    int                 `json:"invalid_quotes"`
-	StrongCount      int                 `json:"strong"`
-	ConflictCount    int                 `json:"conflict"`
-	WeakCount        int                 `json:"weak"`
-	Candidates       []DiscoverCandidate `json:"candidates,omitempty"`
-	FoldedExisting   []DiscoverFolded    `json:"folded_existing,omitempty"`
-	FoldedCandidates []DiscoverFolded    `json:"folded_candidates,omitempty"`
+	MemoriesScanned     int                 `json:"memories_scanned"`
+	ExistingCards       int                 `json:"existing_cards"`
+	ExistingSkipped     int                 `json:"existing_skipped"`
+	SelfSkipped         int                 `json:"self_skipped"`
+	Rejected            int                 `json:"rejected"`
+	InvalidQuotes       int                 `json:"invalid_quotes"`
+	StrongCount         int                 `json:"strong"`
+	ConflictCount       int                 `json:"conflict"`
+	WeakCount           int                 `json:"weak"`
+	AdjudicationSkipped int                 `json:"adjudication_skipped,omitempty"`
+	Candidates          []DiscoverCandidate `json:"candidates,omitempty"`
+	FoldedExisting      []DiscoverFolded    `json:"folded_existing,omitempty"`
+	FoldedCandidates    []DiscoverFolded    `json:"folded_candidates,omitempty"`
 }
 
 type discoverParsed struct {
@@ -276,47 +279,194 @@ func (b *PersonBuilder) Discover(ctx context.Context, userID string, extraSelfNa
 	groups, foldedNick := mergeDiscoverNicknameGroups(groups)
 	res.FoldedCandidates = append(res.FoldedCandidates, foldedNick...)
 
-	kept := make([]*discoverGroup, 0, len(groups))
+	// 确定性 exact/prefix_nickname 仅在命中卡 ID 唯一时折叠；多卡歧义保留候选+note。
+	owner := make(map[*discoverGroup]*discoverGroup, len(groups))
+	activeGroups := make([]*discoverGroup, 0, len(groups))
+	skipSimilarExisting := map[*discoverGroup]bool{}
 	for _, g := range groups {
-		if card, rule, hit := existingIndex.match(g); hit {
+		m := existingIndex.deterministicMatch(g)
+		if m.ambiguous {
+			g.addNoteOnce("与多张已有卡名字相同或昵称相近，未自动折叠")
+			owner[g] = g
+			activeGroups = append(activeGroups, g)
+			skipSimilarExisting[g] = true
+			continue
+		}
+		if len(m.cards) == 1 {
+			card := m.cards[0]
 			res.ExistingSkipped++
 			res.FoldedExisting = append(res.FoldedExisting, DiscoverFolded{
-				From: g.name, To: card, Kind: "existing", Rule: rule, MentionRows: len(g.evidence),
-				Evidence: discoverGroupEvidenceList(g, 2),
+				From: g.name, To: card.name, Kind: "existing", Rule: m.rule, Signals: []string{m.rule},
+				MentionRows: len(g.evidence), Evidence: discoverGroupEvidenceList(g, 2),
 			})
 			continue
 		}
-		if cardID, hit := existingIndex.matchSimilarCard(g); hit {
-			existingGroup := existingCards[cardID]
-			if existingGroup == nil {
-				return nil, fmt.Errorf("discover existing card %s missing", cardID)
+		owner[g] = g
+		activeGroups = append(activeGroups, g)
+	}
+
+	// 预生成疑似对：既有卡 + 候选间，按信号优先级 → 既有卡优先 → 名称/ID 稳定排序后统一裁决与限流。
+	var pairs []discoverAdjudicationPair
+	for _, g := range activeGroups {
+		if skipSimilarExisting[g] {
+			continue
+		}
+		for _, sim := range existingIndex.similarMatches(g) {
+			pairs = append(pairs, discoverAdjudicationPair{kind: discoverPairExisting, a: g, card: sim.card, signals: sim.signals})
+		}
+	}
+	for i := 0; i < len(activeGroups); i++ {
+		for j := i + 1; j < len(activeGroups); j++ {
+			sig := discoverCandidatePairSignals(activeGroups[i], activeGroups[j])
+			if len(sig) == 0 {
+				continue
 			}
-			card := existingGroup.name
-			dec, derr := b.adjudicateDiscoverPair(ctx, userID, g, existingGroup)
+			pairs = append(pairs, discoverAdjudicationPair{kind: discoverPairCandidate, a: activeGroups[i], b: activeGroups[j], signals: sig})
+		}
+	}
+	sort.SliceStable(pairs, func(i, j int) bool {
+		ri := service.PersonIdentitySignalRank(service.PersonIdentityStrongestSignal(pairs[i].signals))
+		rj := service.PersonIdentitySignalRank(service.PersonIdentityStrongestSignal(pairs[j].signals))
+		if ri != rj {
+			return ri < rj
+		}
+		if pairs[i].kind != pairs[j].kind {
+			return pairs[i].kind == discoverPairExisting
+		}
+		if pairs[i].a.name != pairs[j].a.name {
+			return pairs[i].a.name < pairs[j].a.name
+		}
+		if pairs[i].kind == discoverPairExisting {
+			return pairs[i].card.id < pairs[j].card.id
+		}
+		if pairs[i].b.name != pairs[j].b.name {
+			return pairs[i].b.name < pairs[j].b.name
+		}
+		return pairs[i].b.nrm < pairs[j].b.nrm
+	})
+
+	processed := map[string]bool{}
+	skippedKeys := map[string]bool{}
+	skippedNotes := map[*discoverGroup]bool{}
+	notSameNotes := map[*discoverGroup]int{}
+	adjudicated := 0
+	for _, pr := range pairs {
+		a := resolveDiscoverGroup(owner, pr.a)
+		if a == nil {
+			continue
+		}
+		if pr.kind == discoverPairCandidate {
+			bg := resolveDiscoverGroup(owner, pr.b)
+			if bg == nil || bg == a {
+				continue
+			}
+			key := discoverCandidatePairKey(a, bg)
+			if processed[key] || skippedKeys[key] {
+				continue
+			}
+			sig := discoverCandidatePairSignals(a, bg)
+			if len(sig) == 0 {
+				continue
+			}
+			if adjudicated >= discoverIdentityMaxPairs {
+				skippedKeys[key] = true
+				skippedNotes[a] = true
+				skippedNotes[bg] = true
+				continue
+			}
+			processed[key] = true
+			adjudicated++
+			dec, derr := b.adjudicateDiscoverPair(ctx, userID, a, bg, sig)
 			if derr != nil {
 				return nil, derr
 			}
-			if dec.Same {
-				res.ExistingSkipped++
-				reason := dec.Reason
-				if reason == "" {
-					reason = "LLM 判定与已有卡同一人"
-				}
-				res.FoldedExisting = append(res.FoldedExisting, DiscoverFolded{
-					From: g.name, To: card, Kind: "existing", Rule: "similar_token_llm", Reason: reason,
-					MentionRows: len(g.evidence), Evidence: discoverGroupEvidenceList(g, 2),
-				})
+			if !dec.Same {
+				// LLM 判定不同人：两者都保留，不折叠也不降级为 conflict（高召回疑似对里大量只是名字相近的无关人）。
 				continue
 			}
-			g.addNoteOnce(fmt.Sprintf("与已有卡「%s」名字相近，LLM 判定不同人", card))
+			keepA := discoverAdjudicationKeepA(a, bg, dec.Canonical)
+			dst, src := bg, a
+			if keepA {
+				dst, src = a, bg
+			}
+			from, rows, ev := mergeDiscoverFoldedCandidate(dst, src)
+			reason := dec.Reason
+			if reason == "" {
+				reason = "LLM 判定同一人"
+			}
+			owner[src] = dst
+			res.FoldedCandidates = append(res.FoldedCandidates, DiscoverFolded{
+				From: from, To: dst.name, Kind: "candidate", Rule: "identity_llm",
+				Signals: sig, Reason: reason, MentionRows: rows, Evidence: ev,
+			})
+			continue
 		}
-		kept = append(kept, g)
+
+		key := discoverExistingPairKey(a, pr.card.id)
+		if processed[key] || skippedKeys[key] {
+			continue
+		}
+		existingGroup := existingCards[pr.card.id]
+		if existingGroup == nil {
+			return nil, fmt.Errorf("discover existing card %s missing", pr.card.id)
+		}
+		sig := discoverExistingPairSignals(a, existingGroup)
+		if len(sig) == 0 {
+			continue
+		}
+		if adjudicated >= discoverIdentityMaxPairs {
+			skippedKeys[key] = true
+			skippedNotes[a] = true
+			continue
+		}
+		processed[key] = true
+		adjudicated++
+		dec, derr := b.adjudicateDiscoverPair(ctx, userID, a, existingGroup, sig)
+		if derr != nil {
+			return nil, derr
+		}
+		if dec.Same {
+			res.ExistingSkipped++
+			reason := dec.Reason
+			if reason == "" {
+				reason = "LLM 判定与已有卡同一人"
+			}
+			res.FoldedExisting = append(res.FoldedExisting, DiscoverFolded{
+				From: a.name, To: existingGroup.name, Kind: "existing", Rule: "identity_llm",
+				Signals: sig, Reason: reason, MentionRows: len(a.evidence), Evidence: discoverGroupEvidenceList(a, 2),
+			})
+			// 链式折叠：先前合并到 a 的候选记录 To 回填为已有卡名，避免指向已消失候选。
+			for i := range res.FoldedCandidates {
+				if service.NormalizePersonText(res.FoldedCandidates[i].To) == a.nrm {
+					res.FoldedCandidates[i].To = existingGroup.name
+				}
+			}
+			owner[a] = nil
+			continue
+		}
+		n := notSameNotes[a]
+		switch {
+		case n < 3:
+			a.addNoteOnce(fmt.Sprintf("与已有卡「%s」名字相近，LLM 判定不同人", existingGroup.name))
+		case n == 3:
+			a.addNoteOnce("与更多已有卡名字相近，LLM 判定不同人")
+		}
+		notSameNotes[a] = n + 1
 	}
-	groups, foldedAdj, aerr := b.adjudicateSimilarGroups(ctx, userID, kept)
-	if aerr != nil {
-		return nil, aerr
+	for g := range skippedNotes {
+		if owner[g] == g {
+			g.addNoteOnce("疑似同人裁决达到上限，仍有近似名字未比较")
+		}
 	}
-	res.FoldedCandidates = append(res.FoldedCandidates, foldedAdj...)
+	res.AdjudicationSkipped = len(skippedKeys)
+
+	finalGroups := make([]*discoverGroup, 0, len(groups))
+	for _, g := range groups {
+		if owner[g] == g {
+			finalGroups = append(finalGroups, g)
+		}
+	}
+	groups = finalGroups
 	cleanupDiscoverConflicts(groups)
 
 	candidates := make([]DiscoverCandidate, 0, len(groups))
@@ -625,53 +775,6 @@ func (g *discoverGroup) merge(p discoverParsed) {
 	}
 }
 
-func discoverRunesOneDiff(a, b string) bool {
-	ra, rb := []rune(a), []rune(b)
-	if len(ra) == 0 || len(ra) != len(rb) {
-		return false
-	}
-	diff := 0
-	for i := range ra {
-		if ra[i] != rb[i] {
-			diff++
-			if diff > 1 {
-				return false
-			}
-		}
-	}
-	return diff == 1
-}
-
-// discoverSimilarNames 返回同长单字差异的类型（当前只用于单字差近似名）。
-func discoverSimilarNames(a, b string) (string, bool) {
-	if len([]rune(a)) >= 2 && discoverRunesOneDiff(a, b) {
-		return "相似", true
-	}
-	return "", false
-}
-
-// stripDiscoverNicknamePrefix 去掉小/老/阿/大前缀，返回剩余部分（至少 2 rune）。
-func stripDiscoverNicknamePrefix(tok string) (string, bool) {
-	r := []rune(service.NormalizePersonText(tok))
-	if len(r) < 3 {
-		return "", false
-	}
-	switch r[0] {
-	case '小', '老', '阿', '大':
-		base := service.NormalizePersonText(string(r[1:]))
-		if len([]rune(base)) >= 2 {
-			return base, true
-		}
-	}
-	return "", false
-}
-
-// discoverSimilarExistingToken 已有卡同长单字差候选（≥3 字，如 任恒远/任恒飞、常龙老弟/常勇老弟）；是否同一人交 LLM 裁决。
-func discoverSimilarExistingToken(a, b string) bool {
-	ra, rb := []rune(a), []rune(b)
-	return len(ra) >= 3 && len(ra) == len(rb) && discoverRunesOneDiff(a, b)
-}
-
 type discoverExistingCard struct {
 	id   string
 	name string
@@ -684,70 +787,255 @@ type discoverExistingToken struct {
 }
 
 type discoverExistingIndex struct {
-	tokens  map[string]discoverExistingToken
-	ordered []discoverExistingToken
+	byToken map[string][]discoverExistingCard
+	tokens  []discoverExistingToken
 }
 
 func newDiscoverExistingIndex(tokens map[string][]discoverExistingCard) discoverExistingIndex {
-	ix := discoverExistingIndex{tokens: map[string]discoverExistingToken{}}
+	ix := discoverExistingIndex{byToken: map[string][]discoverExistingCard{}}
 	for tok, cards := range tokens {
-		// 多张 active 卡同名/同别名时不自动折叠（避免折叠到错卡）。
-		if len(cards) != 1 {
-			continue
+		dedup := make([]discoverExistingCard, 0, len(cards))
+		seen := map[string]bool{}
+		for _, c := range cards {
+			if c.id == "" || seen[c.id] {
+				continue
+			}
+			seen[c.id] = true
+			dedup = append(dedup, c)
+			ix.tokens = append(ix.tokens, discoverExistingToken{token: tok, cardID: c.id, card: c.name})
 		}
-		ix.tokens[tok] = discoverExistingToken{token: tok, cardID: cards[0].id, card: cards[0].name}
-		ix.ordered = append(ix.ordered, ix.tokens[tok])
+		if len(dedup) > 0 {
+			ix.byToken[tok] = dedup
+		}
 	}
-	sort.Slice(ix.ordered, func(i, j int) bool { return ix.ordered[i].token < ix.ordered[j].token })
+	sort.Slice(ix.tokens, func(i, j int) bool {
+		if ix.tokens[i].token != ix.tokens[j].token {
+			return ix.tokens[i].token < ix.tokens[j].token
+		}
+		return ix.tokens[i].cardID < ix.tokens[j].cardID
+	})
 	return ix
 }
 
-func discoverGroupTokens(g *discoverGroup) []string {
-	seen := map[string]bool{}
-	out := make([]string, 0, 1+len(g.aliases))
-	for _, t := range append([]string{g.name}, g.aliases...) {
-		n := service.NormalizePersonText(t)
-		if n == "" || seen[n] {
+// discoverExistingMatch 确定性匹配结果（exact/prefix_nickname）：仅唯一卡 ID 可自动折叠，多卡 ambiguous。
+type discoverExistingMatch struct {
+	cards     []discoverExistingCard
+	rule      string
+	ambiguous bool
+}
+
+func (ix discoverExistingIndex) deterministicMatch(g *discoverGroup) discoverExistingMatch {
+	tokens := service.PersonIdentityTokens(g.name, g.aliases)
+	exact := map[string]discoverExistingCard{}
+	for _, tok := range tokens {
+		for _, c := range ix.byToken[tok] {
+			exact[c.id] = c
+		}
+	}
+	if len(exact) > 0 {
+		return discoverExistingMatch{cards: sortedDiscoverExistingCards(exact), rule: "exact", ambiguous: len(exact) > 1}
+	}
+	prefix := map[string]discoverExistingCard{}
+	for _, tok := range tokens {
+		for _, et := range ix.tokens {
+			if hasIdentitySignal(service.PersonIdentitySignals([]string{tok}, []string{et.token}), service.PersonIdentityPrefixNickname) {
+				prefix[et.cardID] = discoverExistingCard{id: et.cardID, name: et.card}
+			}
+		}
+	}
+	if len(prefix) > 0 {
+		return discoverExistingMatch{cards: sortedDiscoverExistingCards(prefix), rule: service.PersonIdentityPrefixNickname, ambiguous: len(prefix) > 1}
+	}
+	return discoverExistingMatch{}
+}
+
+func sortedDiscoverExistingCards(m map[string]discoverExistingCard) []discoverExistingCard {
+	out := make([]discoverExistingCard, 0, len(m))
+	for _, c := range m {
+		out = append(out, c)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].id < out[j].id })
+	return out
+}
+
+type discoverExistingSimilar struct {
+	card    discoverExistingCard
+	signals []string
+}
+
+// similarMatches 返回非确定性信号（ASR/short_nickname/initials）命中的已有卡，按最强信号→卡 ID 排序。
+func (ix discoverExistingIndex) similarMatches(g *discoverGroup) []discoverExistingSimilar {
+	gt := service.PersonIdentityTokens(g.name, g.aliases)
+	byCard := map[string]*discoverExistingSimilar{}
+	for _, et := range ix.tokens {
+		sig := filterNonDeterministicIdentitySignals(service.PersonIdentitySignals(gt, []string{et.token}))
+		if len(sig) == 0 {
 			continue
 		}
-		seen[n] = true
-		out = append(out, n)
+		s := byCard[et.cardID]
+		if s == nil {
+			s = &discoverExistingSimilar{card: discoverExistingCard{id: et.cardID, name: et.card}}
+			byCard[et.cardID] = s
+		}
+		s.signals = mergeIdentitySignals(s.signals, sig)
+	}
+	out := make([]discoverExistingSimilar, 0, len(byCard))
+	for _, s := range byCard {
+		out = append(out, *s)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		ri := service.PersonIdentitySignalRank(service.PersonIdentityStrongestSignal(out[i].signals))
+		rj := service.PersonIdentitySignalRank(service.PersonIdentityStrongestSignal(out[j].signals))
+		if ri != rj {
+			return ri < rj
+		}
+		return out[i].card.id < out[j].card.id
+	})
+	return out
+}
+
+func hasIdentitySignal(signals []string, want string) bool {
+	for _, sig := range signals {
+		if sig == want {
+			return true
+		}
+	}
+	return false
+}
+
+func filterNonDeterministicIdentitySignals(signals []string) []string {
+	out := make([]string, 0, len(signals))
+	for _, sig := range signals {
+		if sig == service.PersonIdentityExact || sig == service.PersonIdentityPrefixNickname {
+			continue
+		}
+		out = append(out, sig)
 	}
 	return out
 }
 
-// match 已有卡确定性匹配：精确 -> 小/老/阿/大 前缀昵称。
-func (ix discoverExistingIndex) match(g *discoverGroup) (card, rule string, ok bool) {
-	tokens := discoverGroupTokens(g)
-	for _, n := range tokens {
-		if c, hit := ix.tokens[n]; hit {
-			return c.card, "exact", true
-		}
-	}
-	for _, n := range tokens {
-		if base, okp := stripDiscoverNicknamePrefix(n); okp {
-			if c, hit := ix.tokens[base]; hit {
-				return c.card, "prefix_nickname", true
+func mergeIdentitySignals(a, b []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(a)+len(b))
+	for _, list := range [][]string{a, b} {
+		for _, sig := range list {
+			if seen[sig] {
+				continue
 			}
+			seen[sig] = true
+			out = append(out, sig)
 		}
 	}
-	return "", "", false
+	sort.Slice(out, func(i, j int) bool {
+		ri, rj := service.PersonIdentitySignalRank(out[i]), service.PersonIdentitySignalRank(out[j])
+		if ri != rj {
+			return ri < rj
+		}
+		return out[i] < out[j]
+	})
+	return out
 }
 
-// matchSimilarCard 返回同长单字差（≥3 字）已有卡 ID；不直接折叠，由调用方走 LLM 裁决。
-func (ix discoverExistingIndex) matchSimilarCard(g *discoverGroup) (string, bool) {
-	tokens := discoverGroupTokens(g)
-	for _, n := range tokens {
-		if len([]rune(n)) < 3 {
+func discoverCandidatePairSignals(a, b *discoverGroup) []string {
+	return filterNonDeterministicIdentitySignals(service.PersonIdentitySignals(
+		service.PersonIdentityTokens(a.name, a.aliases),
+		service.PersonIdentityTokens(b.name, b.aliases),
+	))
+}
+
+func discoverExistingPairSignals(g, card *discoverGroup) []string {
+	return filterNonDeterministicIdentitySignals(service.PersonIdentitySignals(
+		service.PersonIdentityTokens(g.name, g.aliases),
+		service.PersonIdentityTokens(card.name, card.aliases),
+	))
+}
+
+type discoverPairKind int
+
+const (
+	discoverPairExisting discoverPairKind = iota
+	discoverPairCandidate
+)
+
+type discoverAdjudicationPair struct {
+	kind    discoverPairKind
+	a, b    *discoverGroup
+	card    discoverExistingCard
+	signals []string
+}
+
+func resolveDiscoverGroup(owner map[*discoverGroup]*discoverGroup, g *discoverGroup) *discoverGroup {
+	for i := 0; i < 1000; i++ {
+		nxt, ok := owner[g]
+		if !ok || nxt == g {
+			return g
+		}
+		if nxt == nil {
+			return nil
+		}
+		g = nxt
+	}
+	return nil
+}
+
+func discoverCandidatePairKey(a, b *discoverGroup) string {
+	sa, sb := fmt.Sprintf("%p", a), fmt.Sprintf("%p", b)
+	if sa > sb {
+		sa, sb = sb, sa
+	}
+	return "c:" + sa + ":" + sb
+}
+
+func discoverExistingPairKey(g *discoverGroup, cardID string) string {
+	return "e:" + fmt.Sprintf("%p", g) + ":" + cardID
+}
+
+func discoverAdjudicationKeepA(a, b *discoverGroup, canonical string) bool {
+	canon := service.NormalizePersonText(canonical)
+	switch {
+	case canon == b.nrm:
+		return false
+	case canon == a.nrm:
+		return true
+	default:
+		return len(a.evidence) >= len(b.evidence)
+	}
+}
+
+// mergeDiscoverFoldedCandidate 把 src 并入 dst（同人裁决/昵称合并）：src.name 只进 folded 不进别名，
+// 新并入的 ASR 变体别名按共享过滤丢弃（保留昵称），src 主名本身是 ASR 变体时其派生别名一并丢弃。
+func mergeDiscoverFoldedCandidate(dst, src *discoverGroup) (from string, rows int, ev []DiscoverEvidence) {
+	trusted := service.PersonIdentityTokens(dst.name, dst.aliases)
+	trustedSet := map[string]bool{}
+	for _, t := range trusted {
+		trustedSet[t] = true
+	}
+	srcNameNrm := service.NormalizePersonText(src.name)
+	srcNameASR := service.IsPersonIdentityASRVariant(service.PersonIdentitySignals([]string{srcNameNrm}, trusted))
+	from, rows, ev = src.name, len(src.evidence), discoverGroupEvidenceList(src, 2)
+	mergeDiscoverGroup(dst, src)
+	removeDiscoverAlias(dst, from)
+	kept := make([]string, 0, len(dst.aliases))
+	for _, al := range dst.aliases {
+		an := service.NormalizePersonText(al)
+		if trustedSet[an] {
+			kept = append(kept, al)
 			continue
 		}
-		for _, e := range ix.ordered {
-			if discoverSimilarExistingToken(n, e.token) {
-				return e.cardID, true
-			}
+		if service.IsPersonIdentityASRVariant(service.PersonIdentitySignals([]string{an}, trusted)) {
+			continue
 		}
+		if srcNameASR && len(service.PersonIdentitySignals([]string{an}, []string{srcNameNrm})) > 0 {
+			continue
+		}
+		kept = append(kept, al)
 	}
-	return "", false
+	dst.aliases = kept
+	dst.aliasNrm = map[string]bool{}
+	for _, al := range kept {
+		dst.aliasNrm[service.NormalizePersonText(al)] = true
+	}
+	return from, rows, ev
 }
 
 func appendUniqueString(list []string, v string) []string {
@@ -770,11 +1058,10 @@ func mergeDiscoverNicknameGroups(groups []*discoverGroup) ([]*discoverGroup, []D
 		merged := false
 		for i := 0; i < len(out) && !merged; i++ {
 			for j := 0; j < len(out); j++ {
-				if i == j || len([]rune(out[i].nrm)) < 3 {
+				if i == j {
 					continue
 				}
-				base, ok := stripDiscoverNicknamePrefix(out[i].nrm)
-				if !ok || base != out[j].nrm {
+				if !service.IsPersonIdentityNicknameOf(out[i].nrm, out[j].nrm) {
 					continue
 				}
 				rows := len(out[i].evidence)
@@ -782,7 +1069,7 @@ func mergeDiscoverNicknameGroups(groups []*discoverGroup) ([]*discoverGroup, []D
 				to := out[j].name
 				ev := discoverGroupEvidenceList(out[i], 2)
 				mergeDiscoverGroup(out[j], out[i])
-				folded = append(folded, DiscoverFolded{From: from, To: to, Kind: "candidate", Rule: "prefix_nickname", MentionRows: rows, Evidence: ev})
+				folded = append(folded, DiscoverFolded{From: from, To: to, Kind: "candidate", Rule: "prefix_nickname", Signals: []string{service.PersonIdentityPrefixNickname}, MentionRows: rows, Evidence: ev})
 				out = append(out[:i], out[i+1:]...)
 				merged = true
 				break
@@ -910,12 +1197,20 @@ func selectDiscoverEvidence(evs []DiscoverEvidence, name string) []DiscoverEvide
 
 // 同长单字差候选对（如 任幸 vs 任星）由一次轻量 LLM 裁决是否同人（用户拍板 B 方案）。
 const discoverAdjudicateSystemPrompt = `你判断两个人物候选是否指同一个真实人物。
-可能情况：同一个人的不同写法（语音识别错字/同音误记/简称昵称），或恰好名字相近的两个不同人（兄弟姐妹、同学等）。
-输入包含两个候选的姓名、别名、与用户的关系及原文证据片段。
+可能情况：同一个人的不同写法（语音识别错字/同音近音误记、混同发音、漏字多字、简称昵称），或恰好名字相近的两个不同人（兄弟姐妹、同学等）。
+输入包含两个候选的姓名、别名、与用户的关系、已有卡摘要（如有）、原文证据片段，以及 identity_signals（名字为何被拿来比较：exact/prefix_nickname/edit_same_len/pinyin_same/short_nickname/edit_near/pinyin_near/pinyin_initials）。
 规则：
-- 证据显示是同一人（同一关系角色/同一家庭位置/同一事件里只出现一个对应人）→ same=true，canonical 选更可靠/更完整的 name（必须与 A 或 B 的 name 原文完全一致）；
-- 有明确不同身份线索或是两个独立人物 → same=false；
-- 不确定 → same=false（宁可不合并，交给人看）。
+- identity_signals 只说明名字为何被拿来比较，不是唯一证据；但如果名字是同字后缀昵称/同音误记，且证据/关系/家庭位置指向同一角色、没有冲突，可以判 same=true；
+- 证据显示是同一人（同一关系角色/同一家庭位置/同一事件里只出现一个对应人、事实不冲突）→ same=true，canonical 选更可靠/更完整的 name（必须与 A 或 B 的 name 原文完全一致）；
+- 有明确不同身份线索或是两个独立人物 → same=false（同音但明确是两个人，如张伟/张玮两个不同关系的人）；
+- 证据不足、不确定 → same=false（宁可不合并，交给人看）。
+示例：
+- same=true：A 常龙（别名 常龙老弟，证据提到和常珍/任星同场）vs B 常勇（别名 常勇老弟，CJ 的弟弟、常珍的弟弟）→ 同字后缀“老弟”+单字音近且同属一家人，判同一人，canonical=常勇。
+- same=true：A 长征 vs B 常珍（别名珍姐，证据说明常珍语音误记作长征）→ 同一人，canonical=常珍。
+- same=true：A 任恒远（用户大学同学，今天来吃饭）vs B 任恒飞（用户大学同学，常一起吃饭）→ 姓名单字音近、同一关系角色且无冲突，视为语音误记的同一人，canonical 取证据更可靠/更完整者。
+- same=false：A 常珍（CJ 的姐姐）vs B 常勇（CJ 的弟弟）→ 姐弟是不同人。
+- same=false：A 张伟（同学）vs B 张玮（同事）→ 两个独立人物。
+- same=false：只有名字相似、关系/证据不一致或无法对应 → 不合并。
 只输出 JSON，不要解释：
 {"same":true,"canonical":"A 或 B 的 name 原文","reason":"≤30字中文理由"}`
 
@@ -966,8 +1261,11 @@ func discoverGroupXML(g *discoverGroup, tag string) string {
 	return b.String()
 }
 
-func (b *PersonBuilder) callDiscoverAdjudicateLLM(ctx context.Context, userID string, a, bGroup *discoverGroup, retryHint string) (discoverAdjudication, error) {
+func (b *PersonBuilder) callDiscoverAdjudicateLLM(ctx context.Context, userID string, a, bGroup *discoverGroup, signals []string, retryHint string) (discoverAdjudication, error) {
 	input := discoverGroupXML(a, "candidate_a") + discoverGroupXML(bGroup, "candidate_b")
+	if len(signals) > 0 {
+		input += "identity_signals: " + strings.Join(signals, ", ") + "\n"
+	}
 	if retryHint != "" {
 		input += "\n上次输出无法解析：" + retryHint + "\n请重新输出严格 JSON。"
 	}
@@ -988,8 +1286,8 @@ func (b *PersonBuilder) callDiscoverAdjudicateLLM(ctx context.Context, userID st
 	return dec, nil
 }
 
-func (b *PersonBuilder) adjudicateDiscoverPair(ctx context.Context, userID string, a, bGroup *discoverGroup) (discoverAdjudication, error) {
-	dec, err := b.callDiscoverAdjudicateLLM(ctx, userID, a, bGroup, "")
+func (b *PersonBuilder) adjudicateDiscoverPair(ctx context.Context, userID string, a, bGroup *discoverGroup, signals []string) (discoverAdjudication, error) {
+	dec, err := b.callDiscoverAdjudicateLLM(ctx, userID, a, bGroup, signals, "")
 	if err == nil {
 		return dec, nil
 	}
@@ -997,7 +1295,7 @@ func (b *PersonBuilder) adjudicateDiscoverPair(ctx context.Context, userID strin
 		return discoverAdjudication{}, err
 	}
 	logging.L().Warn("[person_build] discover adjudicate first attempt failed, retry once", zap.Error(err))
-	dec, retryErr := b.callDiscoverAdjudicateLLM(ctx, userID, a, bGroup, err.Error())
+	dec, retryErr := b.callDiscoverAdjudicateLLM(ctx, userID, a, bGroup, signals, err.Error())
 	if retryErr != nil {
 		if errors.Is(retryErr, ErrBudgetExhausted) {
 			return discoverAdjudication{}, retryErr
@@ -1005,64 +1303,6 @@ func (b *PersonBuilder) adjudicateDiscoverPair(ctx context.Context, userID strin
 		return discoverAdjudication{}, fmt.Errorf("discover adjudicate: %w", retryErr)
 	}
 	return dec, nil
-}
-
-// adjudicateSimilarGroups 对候选组中「同长且只差一个字」的名字对做 LLM 裁决：
-// same=true 合并为同组（canonical 主名优先，证据/别名合并，记录 folded）；same=false 双方标 conflict 保留。
-func (b *PersonBuilder) adjudicateSimilarGroups(ctx context.Context, userID string, groups []*discoverGroup) ([]*discoverGroup, []DiscoverFolded, error) {
-	out := append([]*discoverGroup(nil), groups...)
-	var folded []DiscoverFolded
-	for i := 0; i < len(out); i++ {
-		for j := i + 1; j < len(out); j++ {
-			if _, similar := discoverSimilarNames(out[i].nrm, out[j].nrm); !similar {
-				continue
-			}
-			dec, err := b.adjudicateDiscoverPair(ctx, userID, out[i], out[j])
-			if err != nil {
-				return nil, nil, err
-			}
-			if !dec.Same {
-				out[i].conflicts = appendUniqueString(out[i].conflicts, out[j].name)
-				out[j].conflicts = appendUniqueString(out[j].conflicts, out[i].name)
-				continue
-			}
-			canon := service.NormalizePersonText(dec.Canonical)
-			keepI := true
-			switch {
-			case canon == out[j].nrm:
-				keepI = false
-			case canon == out[i].nrm:
-				keepI = true
-			default:
-				keepI = len(out[i].evidence) >= len(out[j].evidence)
-			}
-			reason := dec.Reason
-			if reason == "" {
-				reason = "LLM 判定同一人"
-			}
-			if keepI {
-				rows := len(out[j].evidence)
-				from := out[j].name
-				ev := discoverGroupEvidenceList(out[j], 2)
-				mergeDiscoverGroup(out[i], out[j])
-				removeDiscoverAlias(out[i], from) // 错字变体只进 folded，不进别名
-				folded = append(folded, DiscoverFolded{From: from, To: out[i].name, Kind: "candidate", Rule: "llm_same", Reason: reason, MentionRows: rows, Evidence: ev})
-				out = append(out[:j], out[j+1:]...)
-				j--
-			} else {
-				rows := len(out[i].evidence)
-				from := out[i].name
-				ev := discoverGroupEvidenceList(out[i], 2)
-				mergeDiscoverGroup(out[j], out[i])
-				removeDiscoverAlias(out[j], from)
-				folded = append(folded, DiscoverFolded{From: from, To: out[j].name, Kind: "candidate", Rule: "llm_same", Reason: reason, MentionRows: rows, Evidence: ev})
-				out = append(out[:i], out[i+1:]...)
-				i--
-				break
-			}
-		}
-	}
-	return out, folded, nil
 }
 
 func removeDiscoverAlias(g *discoverGroup, alias string) {

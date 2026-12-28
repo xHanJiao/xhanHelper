@@ -210,7 +210,7 @@ func (s *personLoopState) candidateAliasAllowed(alias string) error {
 	return fmt.Errorf("别名 %q 不在本轮候选 aliases 中（只能是近期用户消息原话里出现过的叫法）", alias)
 }
 
-func personAliasConflictWithOthers(cards []model.Person, selfID string, name string, aliases []string) (conflicts []string) {
+func personAliasConflictWithOthers(cards []model.Person, selfID string, name string, aliases []string) (conflicts []string, err error) {
 	nrmName := service.NormalizePersonText(name)
 	normAliases := make(map[string]bool, len(aliases))
 	for _, a := range aliases {
@@ -231,7 +231,7 @@ func personAliasConflictWithOthers(cards []model.Person, selfID string, name str
 		}
 		cAliases, cerr := service.DecodePersonAliases(c.Aliases)
 		if cerr != nil {
-			logging.L().Warn("[person_loop] decode conflict card aliases failed", zap.String("person_id", c.ID), zap.Error(cerr))
+			return nil, fmt.Errorf("解析卡 %s 别名失败: %w", c.ID, cerr)
 		}
 		for _, ca := range cAliases {
 			cn := service.NormalizePersonText(ca)
@@ -246,7 +246,111 @@ func personAliasConflictWithOthers(cards []model.Person, selfID string, name str
 			}
 		}
 	}
-	return conflicts
+	return conflicts, nil
+}
+
+type personIdentityCardMatch struct {
+	person  model.Person
+	signals []string
+}
+
+// personCardIdentityTokens 读卡主名+别名规范 tokens；别名损坏返回错误（fail closed，不静默按空别名处理）。
+func personCardIdentityTokens(c *model.Person) ([]string, error) {
+	aliases, err := service.DecodePersonAliases(c.Aliases)
+	if err != nil {
+		return nil, fmt.Errorf("解析卡 %s 别名失败: %w", c.ID, err)
+	}
+	return service.PersonIdentityTokens(c.Name, aliases), nil
+}
+
+// personIdentityHardMatches 名字 vs 其它 active 卡 tokens 的硬护栏命中（exclude 中的卡跳过；exact 由调用方单独处理）。
+func personIdentityHardMatches(name string, cards []model.Person, excludeID string, excludeIDs map[string]bool) ([]personIdentityCardMatch, error) {
+	tokens := service.PersonIdentityTokens(name, nil)
+	var out []personIdentityCardMatch
+	for i := range cards {
+		c := &cards[i]
+		if c.ID == excludeID || c.Status != model.PersonStatusActive || excludeIDs[c.ID] {
+			continue
+		}
+		cTokens, err := personCardIdentityTokens(c)
+		if err != nil {
+			return nil, err
+		}
+		sig := service.PersonIdentitySignals(tokens, cTokens)
+		var hard []string
+		for _, one := range sig {
+			if one != service.PersonIdentityExact && service.IsPersonIdentityHardSignal(one) {
+				hard = append(hard, one)
+			}
+		}
+		if len(hard) > 0 {
+			out = append(out, personIdentityCardMatch{person: *c, signals: hard})
+		}
+	}
+	return out, nil
+}
+
+func personIdentityMatchBriefs(matches []personIdentityCardMatch) string {
+	parts := make([]string, 0, len(matches))
+	for _, m := range matches {
+		parts = append(parts, fmt.Sprintf("卡 %s 名字=%q relation=%q signals=%s",
+			m.person.ID, m.person.Name, m.person.Relation, strings.Join(m.signals, ",")))
+	}
+	return strings.Join(parts, "；")
+}
+
+// personIdentityDistinguishingRelationOK 命中卡的区分线索检查：新 relation 非空，且每张命中卡 relation 非空并与之不同。
+func personIdentityDistinguishingRelationOK(relation string, matches []personIdentityCardMatch) bool {
+	nrm := service.NormalizePersonText(relation)
+	if nrm == "" {
+		return false
+	}
+	for _, m := range matches {
+		cr := service.NormalizePersonText(m.person.Relation)
+		if cr == "" || cr == nrm {
+			return false
+		}
+	}
+	return true
+}
+
+func personIdentityAliasesOtherCardConflict(alias string, cards []model.Person, selfID string) (string, error) {
+	for i := range cards {
+		c := &cards[i]
+		if c.ID == selfID || c.Status != model.PersonStatusActive {
+			continue
+		}
+		cTokens, err := personCardIdentityTokens(c)
+		if err != nil {
+			return "", err
+		}
+		sig := service.PersonIdentitySignals([]string{alias}, cTokens)
+		var hard []string
+		for _, one := range sig {
+			if one != service.PersonIdentityExact && service.IsPersonIdentityHardSignal(one) {
+				hard = append(hard, one)
+			}
+		}
+		if len(hard) > 0 {
+			return fmt.Sprintf("卡 %s(%q) signals=%s", c.ID, c.Name, strings.Join(hard, ",")), nil
+		}
+	}
+	return "", nil
+}
+
+func personIdentityAliasSelfASR(alias, name string, allAliases []string) []string {
+	aliasNrm := service.NormalizePersonText(alias)
+	others := make([]string, 0, len(allAliases))
+	for _, al := range allAliases {
+		if service.NormalizePersonText(al) != aliasNrm {
+			others = append(others, al)
+		}
+	}
+	sig := service.PersonIdentitySignals([]string{alias}, service.PersonIdentityTokens(name, others))
+	if service.IsPersonIdentityASRVariant(sig) {
+		return sig
+	}
+	return nil
 }
 
 func (s *personLoopState) normalizeTopic(ctx context.Context, raw string) string {
@@ -320,8 +424,22 @@ func (s *personLoopState) toolCreatePerson(ctx context.Context, args json.RawMes
 		}
 		// 别名全局唯一（与任何其它 active 卡主名/别名冲突即拒绝）。
 		if len(aliases) > 0 {
-			if conflicts := personAliasConflictWithOthers(all, "", "", aliases); len(conflicts) > 0 {
+			conflicts, cerr := personAliasConflictWithOthers(all, "", "", aliases)
+			if cerr != nil {
+				return cerr
+			}
+			if len(conflicts) > 0 {
 				return fmt.Errorf("别名冲突：%s；请改名或去掉冲突别名", strings.Join(conflicts, "；"))
+			}
+			for _, al := range aliases {
+				if sig := personIdentityAliasSelfASR(al, a.Name, aliases); len(sig) > 0 {
+					return fmt.Errorf("别名 %q 疑似语音识别错字/同音变体（%s），不写入别名；请改用 update_person 或去掉该别名", al, strings.Join(sig, ","))
+				}
+				if brief, cerr := personIdentityAliasesOtherCardConflict(al, all, ""); cerr != nil {
+					return cerr
+				} else if brief != "" {
+					return fmt.Errorf("别名 %q 与已有卡名字相近（%s），请确认是否同一人（同一人请 update_person，不同人请去掉该别名）", al, brief)
+				}
 			}
 		}
 		nrmName := service.NormalizePersonText(a.Name)
@@ -362,6 +480,24 @@ func (s *personLoopState) toolCreatePerson(ctx context.Context, args json.RawMes
 			if !allowed {
 				return fmt.Errorf("已存在同名/同别名卡（%s）；如需建第二张同名卡，请带区分性的 relation 或 aliases（用户原话），否则请 update_person 更新已有卡",
 					joinPersonBriefs(sameName))
+			}
+		}
+		// 名字近似撞卡护栏（exact 命中卡已由上面同名规则处理；initials/short_nickname 不硬拦）。
+		exactIDs := make(map[string]bool, len(sameName))
+		for i := range sameName {
+			exactIDs[sameName[i].ID] = true
+		}
+		fuzzyMatches, ferr := personIdentityHardMatches(a.Name, all, "", exactIDs)
+		if ferr != nil {
+			return ferr
+		}
+		if len(fuzzyMatches) > 0 {
+			for _, m := range fuzzyMatches {
+				s.idSet[m.person.ID] = true
+			}
+			if !personIdentityDistinguishingRelationOK(a.Relation, fuzzyMatches) {
+				return fmt.Errorf("与已有卡名字相近（疑似同一人，%s）；如为同一人请 update_person 更新已有卡（不要把错字写进 aliases），如确认是不同人需提供与已有卡不同的非空 relation",
+					personIdentityMatchBriefs(fuzzyMatches))
 			}
 		}
 		newID = idgen.Next()
@@ -512,20 +648,66 @@ func (s *personLoopState) toolUpdatePerson(ctx context.Context, args json.RawMes
 				newAliases = append(newAliases, strings.TrimSpace(al))
 			}
 		}
+		effectiveRelation := p.Relation
+		if a.Relation != nil {
+			effectiveRelation = *a.Relation
+		}
 		name := p.Name
 		if a.NewName != nil && service.NormalizePersonText(*a.NewName) != service.NormalizePersonText(p.Name) {
-			if conflicts := personAliasConflictWithOthers(all, p.ID, *a.NewName, nil); len(conflicts) > 0 {
+			conflicts, cerr := personAliasConflictWithOthers(all, p.ID, *a.NewName, nil)
+			if cerr != nil {
+				return cerr
+			}
+			if len(conflicts) > 0 {
 				return fmt.Errorf("新主名 %q 与其他卡冲突（%s），请改主名或先处理冲突卡", *a.NewName, strings.Join(conflicts, "；"))
 			}
-			// 旧主名自动并入 aliases（若用户同时要求移除旧名则不加）。
-			if !removeNrm[service.NormalizePersonText(p.Name)] && service.ValidatePersonAlias(p.Name) == nil {
+			fuzzyMatches, ferr := personIdentityHardMatches(*a.NewName, all, p.ID, nil)
+			if ferr != nil {
+				return ferr
+			}
+			if len(fuzzyMatches) > 0 {
+				for _, m := range fuzzyMatches {
+					s.idSet[m.person.ID] = true
+				}
+				if !personIdentityDistinguishingRelationOK(effectiveRelation, fuzzyMatches) {
+					return fmt.Errorf("新主名与已有卡名字相近（疑似同一人，%s）；如为同一人请 update_person 更新已有卡，如确认是不同人需在本次提供与已有卡不同的非空 relation",
+						personIdentityMatchBriefs(fuzzyMatches))
+				}
+			}
+			// 旧主名自动并入 aliases（若用户同时要求移除旧名、无效或为 ASR 变体则不加）。
+			if !removeNrm[service.NormalizePersonText(p.Name)] && service.ValidatePersonAlias(p.Name) == nil &&
+				!service.IsPersonIdentityASRVariant(service.PersonIdentitySignals([]string{p.Name}, []string{*a.NewName})) {
 				newAliases = append(newAliases, p.Name)
 			}
 			name = *a.NewName
 		}
 		// 新别名撞别人（不含自己）检查。
-		if conflicts := personAliasConflictWithOthers(all, p.ID, name, a.AddAliases); len(conflicts) > 0 {
+		conflicts, cerr := personAliasConflictWithOthers(all, p.ID, name, a.AddAliases)
+		if cerr != nil {
+			return cerr
+		}
+		if len(conflicts) > 0 {
 			return fmt.Errorf("别名冲突：%s；请改名或去掉冲突别名", strings.Join(conflicts, "；"))
+		}
+		// 新增别名：相对本卡完整 tokens 的 ASR 变体拒绝（昵称豁免）；相对其它卡 Name+Aliases 硬信号拒绝。
+		for _, al := range a.AddAliases {
+			al = strings.TrimSpace(al)
+			if al == "" {
+				continue
+			}
+			if sig := personIdentityAliasSelfASR(al, name, newAliases); len(sig) > 0 {
+				return fmt.Errorf("别名 %q 疑似语音识别错字/同音变体（%s），不写入别名", al, strings.Join(sig, ","))
+			}
+			if brief, cerr := personIdentityAliasesOtherCardConflict(al, all, p.ID); cerr != nil {
+				return cerr
+			} else if brief != "" {
+				return fmt.Errorf("别名 %q 与已有卡名字相近（%s），请确认是否同一人（同一人请更新已有卡，不同人请去掉该别名）", al, brief)
+			}
+		}
+		// 最终别名相对新主名过滤掉 ASR 变体（保留昵称）；更正值不留旧 ASR 主名/别名。
+		if kept, dropped := service.FilterPersonASRVariantAliases([]string{name}, newAliases); len(dropped) > 0 {
+			logging.L().Info("[person_loop] update drops ASR variant aliases", zap.String("person_id", p.ID), zap.Int("dropped", len(dropped)))
+			newAliases = kept
 		}
 		newAliases, err = service.ValidatePersonAliases(newAliases)
 		if err != nil {
@@ -914,15 +1096,6 @@ func (s *personLoopState) toolMergePerson(ctx context.Context, args json.RawMess
 				return err
 			}
 			keepName = keep.Name
-			m, c, err := s.deps.Facts.MoveFactsToKeepTx(tx, s.userID, keepID, mergeID)
-			if err != nil {
-				return err
-			}
-			moved, conflicts = m, c
-			if conflicts > 0 {
-				logging.S().Infof("[person_loop] merge facts dedupe: %d moved, %d conflicts marked removed", moved, conflicts)
-			}
-			// aliases 取并集；与其它卡冲突的别名保留原名并在摘要说明（丢弃冲突别名）。
 			keepAliases, kerr := service.DecodePersonAliases(keep.Aliases)
 			if kerr != nil {
 				return fmt.Errorf("解析保留卡别名失败: %w", kerr)
@@ -931,6 +1104,18 @@ func (s *personLoopState) toolMergePerson(ctx context.Context, args json.RawMess
 			if merr != nil {
 				return fmt.Errorf("解析被合并卡别名失败: %w", merr)
 			}
+			if service.IsPersonIdentityASRVariant(service.PersonIdentitySignals([]string{keep.Name}, []string{merge.Name})) {
+				return errors.New("两卡主名疑似同音/错字变体，保留卡主名可能为错字；请先核对并在保留卡 update_person 改正主名（或交换 keep_id/merge_id 指向正确主名卡）后再合并")
+			}
+			m, c, err := s.deps.Facts.MoveFactsToKeepTx(tx, s.userID, keepID, mergeID)
+			if err != nil {
+				return err
+			}
+			moved, conflicts = m, c
+			if conflicts > 0 {
+				logging.S().Infof("[person_loop] merge facts dedupe: %d moved, %d conflicts marked removed", moved, conflicts)
+			}
+			// aliases 取并集；与其它卡冲突/相对保留卡为 ASR 变体的别名丢弃（保留昵称）；冲突别名保留原名并在摘要说明。
 			all, err := s.deps.People.ListAllActive(ctx, s.userID)
 			if err != nil {
 				return err
@@ -941,12 +1126,15 @@ func (s *personLoopState) toolMergePerson(ctx context.Context, args json.RawMess
 					others = append(others, all[i])
 				}
 			}
+			keepTokens := service.PersonIdentityTokens(keep.Name, keepAliases)
+			keepNameTokens := service.PersonIdentityTokens(keep.Name, nil)
 			union := append([]string{}, keepAliases...)
 			union = append(union, merge.Name)
 			union = append(union, mergeAliases...)
 			var finalAliases []string
 			seenAliases := map[string]bool{}
-			for _, al := range union {
+			droppedASR := 0
+			for idx, al := range union {
 				al = strings.TrimSpace(al)
 				nrmAl := service.NormalizePersonText(al)
 				if al == "" || nrmAl == service.NormalizePersonText(keep.Name) || seenAliases[nrmAl] {
@@ -955,7 +1143,20 @@ func (s *personLoopState) toolMergePerson(ctx context.Context, args json.RawMess
 				if service.ValidatePersonAlias(al) != nil {
 					continue
 				}
-				if len(personAliasConflictWithOthers(others, keepID, "", []string{al})) > 0 {
+				targetTokens := keepTokens
+				if idx < len(keepAliases) {
+					// keep 既有别名只相对 keep 主名过滤；merge 侧名字/别名相对 keep 完整 tokens 过滤。
+					targetTokens = keepNameTokens
+				}
+				if service.IsPersonIdentityASRVariant(service.PersonIdentitySignals([]string{al}, targetTokens)) {
+					droppedASR++
+					continue
+				}
+				aliasConflicts, aerr := personAliasConflictWithOthers(others, keepID, "", []string{al})
+				if aerr != nil {
+					return aerr
+				}
+				if len(aliasConflicts) > 0 {
 					logging.S().Warn("[person_loop] merge drops conflicting alias", zap.String("person_id", keepID))
 					continue
 				}
@@ -964,6 +1165,9 @@ func (s *personLoopState) toolMergePerson(ctx context.Context, args json.RawMess
 				}
 				seenAliases[nrmAl] = true
 				finalAliases = append(finalAliases, al)
+			}
+			if droppedASR > 0 {
+				logging.L().Info("[person_loop] merge drops ASR variant aliases", zap.String("person_id", keepID), zap.Int("dropped", droppedASR))
 			}
 			finalAliases, err = service.ValidatePersonAliases(finalAliases)
 			if err != nil {

@@ -46,10 +46,10 @@ func TestDiscoverOutcome(t *testing.T) {
 	// 成功：字段全部透传（含 folded）。
 	res := &agent.DiscoverResult{
 		MemoriesScanned: 10, ExistingCards: 2, ExistingSkipped: 1, SelfSkipped: 3, Rejected: 4, InvalidQuotes: 5,
-		StrongCount: 6, ConflictCount: 7, WeakCount: 8,
+		StrongCount: 6, ConflictCount: 7, WeakCount: 8, AdjudicationSkipped: 9,
 		Candidates:       []agent.DiscoverCandidate{{Name: "常珍"}},
-		FoldedExisting:   []agent.DiscoverFolded{{From: "老cj", To: "CJ"}},
-		FoldedCandidates: []agent.DiscoverFolded{{From: "任星", To: "任幸"}},
+		FoldedExisting:   []agent.DiscoverFolded{{From: "老cj", To: "CJ", Signals: []string{"prefix_nickname"}}},
+		FoldedCandidates: []agent.DiscoverFolded{{From: "任星", To: "任幸", Signals: []string{"pinyin_same"}}},
 	}
 	ur, failed, stop := discoverOutcome("u1", res, nil)
 	if failed || stop {
@@ -57,7 +57,8 @@ func TestDiscoverOutcome(t *testing.T) {
 	}
 	if ur.UserID != "u1" || ur.MemoriesScanned != 10 || ur.ExistingCards != 2 || ur.ExistingSkipped != 1 ||
 		ur.SelfSkipped != 3 || ur.Rejected != 4 || ur.InvalidQuotes != 5 || ur.Strong != 6 || ur.Conflict != 7 || ur.Weak != 8 ||
-		len(ur.Candidates) != 1 || len(ur.FoldedExisting) != 1 || len(ur.FoldedCandidates) != 1 {
+		ur.AdjudicationSkipped != 9 || len(ur.Candidates) != 1 || len(ur.FoldedExisting) != 1 || len(ur.FoldedCandidates) != 1 ||
+		len(ur.FoldedExisting[0].Signals) != 1 || len(ur.FoldedCandidates[0].Signals) != 1 {
 		t.Fatalf("outcome field copy wrong: %+v", ur)
 	}
 

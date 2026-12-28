@@ -131,6 +131,9 @@ func TestRecordPersonTool_MetadataAndSchema(t *testing.T) {
 		t.Fatalf("Functions len = %d", len(funcs))
 	}
 	fn := funcs[0]
+	if !strings.Contains(tr.Description(), "语音识别错字") {
+		t.Error("record_person description should warn ASR variants are not aliases")
+	}
 	if fn.Name != "record_person" || fn.Display == "" || fn.Description == "" {
 		t.Errorf("function schema = %+v", fn)
 	}
@@ -142,6 +145,10 @@ func TestRecordPersonTool_MetadataAndSchema(t *testing.T) {
 		if _, exists := props[k]; !exists {
 			t.Errorf("missing parameter %q", k)
 		}
+	}
+	aliasesProp, _ := props["aliases"].(map[string]interface{})
+	if desc, _ := aliasesProp["description"].(string); !strings.Contains(desc, "语音识别错字") {
+		t.Errorf("aliases param description should warn ASR variants: %q", desc)
 	}
 	req, _ := fn.Parameters["required"].([]string)
 	if len(req) != 1 || req[0] != "name" {

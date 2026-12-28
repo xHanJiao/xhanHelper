@@ -52,7 +52,7 @@ func (t *RecordPersonTool) SetRunner(r RecordPersonRunner) { t.runner = r }
 func (t *RecordPersonTool) Name() string { return "record_person" }
 
 func (t *RecordPersonTool) Description() string {
-	return "记录/纠正人物卡信息（关于他人的稳定信息：关系/别名/称谓/稳定属性/原话事实）。用户提到第三人的稳定人物信息、纠正关系（如「不是弟弟是表弟」）、改名（「以后叫大名常勇」）、要求别这么叫（「别再叫 X」）、删掉记错的事实、或明确要求忘掉某人时调用。一次调用自动写入（新建/更新/合并/忘掉由系统判定），写后不要向用户反问确认。用户自己的长期信息走 record_memory；用户说「这个别记/别写进记忆/忘掉某人」时不要调用本工具（仅当已有卡需要忘掉时以 note=\"用户要求忘掉\" 调用）。"
+	return "记录/纠正人物卡信息（关于他人的稳定信息：关系/别名/称谓/稳定属性/原话事实）。用户提到第三人的稳定人物信息、纠正关系（如「不是弟弟是表弟」）、改名（「以后叫大名常勇」）、要求别这么叫（「别再叫 X」）、删掉记错的事实、或明确要求忘掉某人时调用。一次调用自动写入（新建/更新/合并/忘掉由系统判定），写后不要向用户反问确认。用户自己的长期信息走 record_memory；用户说「这个别记/别写进记忆/忘掉某人」时不要调用本工具（仅当已有卡需要忘掉时以 note=\"用户要求忘掉\" 调用）。别名只收真实昵称/正式叫法，明显语音识别错字或同音变体不要作为别名传入。"
 }
 
 func (t *RecordPersonTool) Catalog() (CatalogEntry, bool) {
@@ -74,7 +74,7 @@ func (t *RecordPersonTool) Functions() []FuncSchema {
 				"aliases": map[string]interface{}{
 					"type":        "array",
 					"items":       map[string]interface{}{"type": "string"},
-					"description": "其他叫法（全名/小名/称谓/英文名），必须在近期用户消息原话里出现过；不合法/非原话的会被丢弃",
+					"description": "其他叫法（全名/小名/称谓/英文名），必须在近期用户消息原话里出现过；不合法/非原话的会被丢弃；明显语音识别错字/同音变体不要作为别名",
 				},
 				"relation": map[string]interface{}{"type": "string", "description": "与用户的关系（一句话，用户原话优先，≤128 字）"},
 				"circle": map[string]interface{}{

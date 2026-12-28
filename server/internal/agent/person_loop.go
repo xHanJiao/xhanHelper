@@ -49,10 +49,11 @@ func (p *PersonLoop) RecordInline(ctx context.Context, userID, convID, userMsgID
 	}
 
 	state := newPersonLoopState(p.deps, p.cfg, userID, convID, userMsgID, cand, keptFacts, saidAt)
-	candidates, err := p.precandidates(ctx, userID, cand)
+	candidates, hints, err := p.precandidates(ctx, userID, cand)
 	if err != nil {
 		return nil, fmt.Errorf("person loop precandidates: %w", err)
 	}
+	state.candidateHints = hints
 	for i := range candidates {
 		state.idSet[candidates[i].ID] = true
 	}
@@ -126,36 +127,83 @@ func (p *PersonLoop) RecordInline(ctx context.Context, userID, convID, userMsgID
 	return json.Marshal(out)
 }
 
-// precandidates 确定性预查：规范化主名/别名精确匹配 + 对 name/note 关键词子串匹配。
-func (p *PersonLoop) precandidates(ctx context.Context, userID string, cand tool.PersonCandidate) ([]model.Person, error) {
+// precandidates 确定性预查：exact 命中 → 强模糊（prefix/ASR/short_nickname，子上限 8）→ 关键词子串 → initials 弱候选（子上限 3），总数 20。
+// 返回候选卡与 personID→identity 信号 hint（exact 卡无 hint）。
+func (p *PersonLoop) precandidates(ctx context.Context, userID string, cand tool.PersonCandidate) ([]model.Person, map[string][]string, error) {
 	all, err := p.deps.People.ListAllActive(ctx, userID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	seen := make(map[string]bool)
-	var out []model.Person
-	add := func(c model.Person) {
-		if c.ID == "" || seen[c.ID] {
-			return
-		}
-		seen[c.ID] = true
-		out = append(out, c)
-	}
-	// 精确匹配主名/别名
-	nrmName := service.NormalizePersonText(cand.Name)
+	candTokens := service.PersonIdentityTokens(cand.Name, cand.Aliases)
+	exactIDs := map[string]bool{}
+	signalsByID := map[string][]string{}
+	var exactCards, strongCards, initialsCards []model.Person
 	for i := range all {
-		if service.PersonHasNameOrAlias(&all[i], nrmName) {
-			add(all[i])
+		p := all[i]
+		aliases, aerr := service.DecodePersonAliases(p.Aliases)
+		if aerr != nil {
+			return nil, nil, fmt.Errorf("decode person %s aliases: %w", p.ID, aerr)
+		}
+		cardTokens := service.PersonIdentityTokens(p.Name, aliases)
+		if personTokenSetsExact(candTokens, cardTokens) {
+			exactIDs[p.ID] = true
+			exactCards = append(exactCards, p)
 			continue
 		}
-		for _, al := range cand.Aliases {
-			if service.PersonHasNameOrAlias(&all[i], service.NormalizePersonText(al)) {
-				add(all[i])
+		sig := service.PersonIdentitySignals(candTokens, cardTokens)
+		if len(sig) == 0 {
+			continue
+		}
+		signalsByID[p.ID] = sig
+		hasStrong := false
+		for _, one := range sig {
+			if one != service.PersonIdentityPinyinInitials {
+				hasStrong = true
 				break
 			}
 		}
+		if hasStrong {
+			strongCards = append(strongCards, p)
+		} else {
+			initialsCards = append(initialsCards, p)
+		}
 	}
-	// 关键词子串匹配（name + note 分词）
+	sort.SliceStable(strongCards, func(i, j int) bool {
+		ri := service.PersonIdentitySignalRank(service.PersonIdentityStrongestSignal(signalsByID[strongCards[i].ID]))
+		rj := service.PersonIdentitySignalRank(service.PersonIdentityStrongestSignal(signalsByID[strongCards[j].ID]))
+		if ri != rj {
+			return ri < rj
+		}
+		return strongCards[i].ID < strongCards[j].ID
+	})
+	sort.SliceStable(initialsCards, func(i, j int) bool { return initialsCards[i].ID < initialsCards[j].ID })
+
+	seen := map[string]bool{}
+	out := make([]model.Person, 0, 20)
+	add := func(c model.Person) bool {
+		if c.ID == "" || seen[c.ID] || len(out) >= 20 {
+			return false
+		}
+		seen[c.ID] = true
+		out = append(out, c)
+		return true
+	}
+	hints := map[string][]string{}
+	for _, c := range exactCards {
+		add(c)
+	}
+	strongAdded := 0
+	for _, c := range strongCards {
+		if strongAdded >= 8 {
+			break
+		}
+		if add(c) {
+			strongAdded++
+			hints[c.ID] = append([]string(nil), signalsByID[c.ID]...)
+		}
+	}
+
+	// 关键词子串匹配（name + note 分词）。
 	keywords := []string{cand.Name}
 	keywords = append(keywords, cand.Aliases...)
 	for _, tok := range strings.FieldsFunc(cand.Note, func(r rune) bool {
@@ -166,7 +214,7 @@ func (p *PersonLoop) precandidates(ctx context.Context, userID string, cand tool
 		}
 	}
 	for _, kw := range keywords {
-		if strings.TrimSpace(kw) == "" {
+		if strings.TrimSpace(kw) == "" || len(out) >= 20 {
 			continue
 		}
 		rows, err := p.deps.People.SearchActive(ctx, userID, kw, 10)
@@ -175,13 +223,38 @@ func (p *PersonLoop) precandidates(ctx context.Context, userID string, cand tool
 			continue
 		}
 		for i := range rows {
-			add(rows[i])
+			if exactIDs[rows[i].ID] {
+				continue
+			}
+			if add(rows[i]) {
+				if sig := signalsByID[rows[i].ID]; len(sig) > 0 {
+					hints[rows[i].ID] = append([]string(nil), sig...)
+				}
+			}
 		}
 	}
-	if len(out) > 20 {
-		out = out[:20]
+	initialsAdded := 0
+	for _, c := range initialsCards {
+		if initialsAdded >= 3 || len(out) >= 20 {
+			break
+		}
+		if add(c) {
+			initialsAdded++
+			hints[c.ID] = append([]string(nil), signalsByID[c.ID]...)
+		}
 	}
-	return out, nil
+	return out, hints, nil
+}
+
+func personTokenSetsExact(a, b []string) bool {
+	for _, x := range a {
+		for _, y := range b {
+			if x == y {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func xmlEscape(s string) string {
@@ -233,9 +306,13 @@ func (p *PersonLoop) renderPersonInput(ctx context.Context, state *personLoopSta
 			if aerr != nil {
 				logging.L().Warn("[person_loop] decode candidate aliases failed", zap.String("person_id", c.ID), zap.Error(aerr))
 			}
-			b.WriteString(fmt.Sprintf(`<card id="%s" name="%s" aliases="%s" circle="%s" relation="%s" is_core="%v">`+"\n",
+			hintAttr := ""
+			if len(state.candidateHints[c.ID]) > 0 {
+				hintAttr = fmt.Sprintf(` identity_hint="%s"`, xmlEscape(strings.Join(state.candidateHints[c.ID], ",")))
+			}
+			b.WriteString(fmt.Sprintf(`<card id="%s" name="%s" aliases="%s" circle="%s" relation="%s" is_core="%v"%s>`+"\n",
 				xmlEscape(c.ID), xmlEscape(c.Name), xmlEscape(strings.Join(aliases, " / ")),
-				xmlEscape(c.Circle), xmlEscape(c.Relation), c.IsCore))
+				xmlEscape(c.Circle), xmlEscape(c.Relation), c.IsCore, hintAttr))
 			if c.Summary != "" {
 				b.WriteString("<summary>" + xmlEscape(c.Summary) + "</summary>\n")
 			}

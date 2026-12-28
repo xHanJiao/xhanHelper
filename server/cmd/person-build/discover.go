@@ -17,21 +17,22 @@ import (
 
 // discoverUserReport --discover 单用户报告（只读；候选/证据供人工看，不写库）。
 type discoverUserReport struct {
-	UserID           string                    `json:"user_id"`
-	MemoriesScanned  int                       `json:"memories_scanned"`
-	ExistingCards    int                       `json:"existing_cards"`
-	ExistingSkipped  int                       `json:"existing_skipped"`
-	SelfSkipped      int                       `json:"self_skipped"`
-	Rejected         int                       `json:"rejected"`
-	InvalidQuotes    int                       `json:"invalid_quotes"`
-	Strong           int                       `json:"strong"`
-	Conflict         int                       `json:"conflict"`
-	Weak             int                       `json:"weak"`
-	Candidates       []agent.DiscoverCandidate `json:"candidates,omitempty"`
-	FoldedExisting   []agent.DiscoverFolded    `json:"folded_existing,omitempty"`
-	FoldedCandidates []agent.DiscoverFolded    `json:"folded_candidates,omitempty"`
-	Error            string                    `json:"error,omitempty"`
-	BudgetExhausted  bool                      `json:"budget_exhausted,omitempty"`
+	UserID              string                    `json:"user_id"`
+	MemoriesScanned     int                       `json:"memories_scanned"`
+	ExistingCards       int                       `json:"existing_cards"`
+	ExistingSkipped     int                       `json:"existing_skipped"`
+	SelfSkipped         int                       `json:"self_skipped"`
+	Rejected            int                       `json:"rejected"`
+	InvalidQuotes       int                       `json:"invalid_quotes"`
+	Strong              int                       `json:"strong"`
+	Conflict            int                       `json:"conflict"`
+	Weak                int                       `json:"weak"`
+	AdjudicationSkipped int                       `json:"adjudication_skipped,omitempty"`
+	Candidates          []agent.DiscoverCandidate `json:"candidates,omitempty"`
+	FoldedExisting      []agent.DiscoverFolded    `json:"folded_existing,omitempty"`
+	FoldedCandidates    []agent.DiscoverFolded    `json:"folded_candidates,omitempty"`
+	Error               string                    `json:"error,omitempty"`
+	BudgetExhausted     bool                      `json:"budget_exhausted,omitempty"`
 }
 
 func runDiscover(ctx context.Context, builder *agent.PersonBuilder, repos *app.Repos, budget *budgetLLM, userFlag string, report *buildReport) int {
@@ -82,8 +83,12 @@ func runDiscover(ctx context.Context, builder *agent.PersonBuilder, repos *app.R
 			}
 			continue
 		}
-		fmt.Printf("user=%s scanned=%d existing=%d skipped_existing=%d skipped_self=%d candidates=%d strong=%d conflict=%d weak=%d rejected=%d invalid_quotes=%d\n",
-			userID, ur.MemoriesScanned, ur.ExistingCards, ur.ExistingSkipped, ur.SelfSkipped, len(ur.Candidates), ur.Strong, ur.Conflict, ur.Weak, ur.Rejected, ur.InvalidQuotes)
+		skippedPart := ""
+		if ur.AdjudicationSkipped > 0 {
+			skippedPart = fmt.Sprintf(" adjudication_skipped=%d", ur.AdjudicationSkipped)
+		}
+		fmt.Printf("user=%s scanned=%d existing=%d skipped_existing=%d skipped_self=%d candidates=%d strong=%d conflict=%d weak=%d rejected=%d invalid_quotes=%d%s\n",
+			userID, ur.MemoriesScanned, ur.ExistingCards, ur.ExistingSkipped, ur.SelfSkipped, len(ur.Candidates), ur.Strong, ur.Conflict, ur.Weak, ur.Rejected, ur.InvalidQuotes, skippedPart)
 		for _, c := range ur.Candidates {
 			aliasStr := ""
 			if len(c.Aliases) > 0 {
@@ -100,10 +105,10 @@ func runDiscover(ctx context.Context, builder *agent.PersonBuilder, repos *app.R
 			}
 		}
 		for _, f := range ur.FoldedExisting {
-			fmt.Printf("  [folded-existing] %s -> %s (%s, rows=%d)\n", f.From, f.To, f.Rule, f.MentionRows)
+			fmt.Printf("  [folded-existing] %s -> %s (%s signals=%s, rows=%d) %s\n", f.From, f.To, f.Rule, strings.Join(f.Signals, ","), f.MentionRows, f.Reason)
 		}
 		for _, f := range ur.FoldedCandidates {
-			fmt.Printf("  [folded-candidate] %s -> %s (%s, rows=%d) %s\n", f.From, f.To, f.Rule, f.MentionRows, f.Reason)
+			fmt.Printf("  [folded-candidate] %s -> %s (%s signals=%s, rows=%d) %s\n", f.From, f.To, f.Rule, strings.Join(f.Signals, ","), f.MentionRows, f.Reason)
 		}
 	}
 	return exitCode
@@ -158,6 +163,7 @@ func discoverOutcome(userID string, res *agent.DiscoverResult, err error) (ur di
 	ur.Strong = res.StrongCount
 	ur.Conflict = res.ConflictCount
 	ur.Weak = res.WeakCount
+	ur.AdjudicationSkipped = res.AdjudicationSkipped
 	ur.Candidates = res.Candidates
 	ur.FoldedExisting = res.FoldedExisting
 	ur.FoldedCandidates = res.FoldedCandidates

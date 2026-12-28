@@ -71,6 +71,7 @@ type personLoopState struct {
 	summaryWritten  map[string]bool
 	changedNotes    map[string][]string
 	createdThisCall map[string]bool
+	candidateHints  map[string][]string
 }
 
 func newPersonLoopState(deps *PersonLoopDeps, cfg config.PersonConfig, userID, convID, userMsgID string, cand tool.PersonCandidate, facts []string, saidAt time.Time) *personLoopState {
@@ -156,11 +157,14 @@ const personLoopInstruction = `你是人物卡的写入决策助手。你根据�
 
 ## 输入
 <candidate>：本轮 record_person 带来的候选字段与 note（一句话上下文，含用户纠正/改名/否认同一人/要求忘掉等说明）。
-<candidates>：系统按主名/别名确定性匹配到的现有 active 人物卡（含 id/name/aliases/circle/relation/summary/facts 摘要）。
-合法 target_id / person_id 只能取自 <candidates> 或你本轮 create_person 返回的 id，不许自造。
+<candidates>：系统按主名/别名精确匹配 + 名字近似（同音/近音/错字/漏字/昵称，带 identity_hint 属性）预查到的现有 active 人物卡（含 id/name/aliases/circle/relation/summary/facts 摘要）。
+合法 target_id / person_id 只能取自 <candidates>、你本轮 create_person 返回的 id、或护栏错误返回的候选卡 id，不许自造。
 
 ## 规则
-- 新建：没有命中，或用户明确说是另一个人 / 有区分线索（不同 relation 或 aliases）→ create_person。create_person 撞名被拒时读返回的候选，本轮内纠错（带区分性的 relation/aliases 建第二张同名卡，别名仍须全局唯一）。
+- 名字近似不等于同人，但也不是自动不同人：identity_hint 只说明名字为何被拿来比较（pinyin_same/edit_*/short_nickname 等），必须结合 relation/facts/summary 判断。名字同音/单字差且 relation/facts 指向同一人（同一学校/同学、同一工作、同一家庭角色，或只是换了一种叫法/读音）、无矛盾 → 判为同一人。
+- 名字近似候选核对：疑似同一人 → 用 update_person/add_fact 更新已有卡（即使候选主名与已有卡差一个字，也不能因为叫法不同返回 none，更不能编造「另一位同学/不是某人」之类区分线索去新建重复卡）；**不要把 ASR 错字/同音变体写进 aliases**。明确不同人 → 只有用户原话/已有事实明确支持不同身份（不同 relation/身份线索冲突，如同名音但一个是同学一个是同事）才 create_person 并带区分性 relation；证据不足且无区分线索 → 本轮不写（none），不新建重复卡。
+- 区分性 relation 只能来自用户原话/已给事实，不得自行编造、扩写或用括号否定来制造区别；与已有卡 relation 相同/仅扩写改写不算区分线索。
+- 新建：没有命中，或用户明确说是另一个人 / 有区分线索（不同 relation 或 aliases）→ create_person。create_person 撞名或名字近似被拒时读返回的候选卡（id/name/relation/信号），本轮内改为更新已有卡或带区分性 relation 新建，不反复尝试同音/近似名字；别名仍须全局唯一。
 - 更新：命中同一人且字段变化（关系纠正/改名/增删别名/改分组/重判核心关系）→ update_person。旧主名改名会自动进 aliases；用户说别再叫某称呼 → remove_aliases。
 - 别名只能来自候选 <candidate> 的 aliases（已经过原话校验）；新别名过校验与撞名检查，撞别人会被拒绝。
 - 事实：用户原话逐字摘录才可写入 add_fact/replace_fact；一个 fact 只能归到有依据的人；不确定归属不写。用户纠正/否认某条事实时 replace_fact（旧行保留历史）或 remove_fact；记错/忘掉 → remove_fact。

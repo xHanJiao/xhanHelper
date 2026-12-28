@@ -52,7 +52,7 @@
 
 | ID | 测试 | 断言 |
 |---|---|---|
-| T-FMT-01 | XML 顶层分块 + 紧凑行格式 golden | 输出固定字节；无 score/mode/memory_count/updated/date 冗余属性；event id/title/summary/memory 行格式正确 |
+| T-FMT-01 | XML 顶层分块 + 紧凑行格式 golden | 输出固定字节；无 score/mode/memory_count/updated/date 冗余属性；events 近期(index 前)分组、`- 标题 [event:id]`、`摘要：`、缩进记忆行格式正确且不输出 memory id |
 | T-FMT-02 | 标签开销对比基准（可选 benchmark） | 记录字符数，紧凑格式明显低于旧 XML |
 | T-FMT-03 | 特殊字符转义/换行/空字段/多行 summary | 渲染稳定、可解析、不破坏外界 tag |
 | T-FMT-04 | 排序确定性：events 固定顺序、memories 按 `(created_at,id)` | 同输入不同顺序结果字节一致 |
@@ -257,7 +257,7 @@
 - **E2E-03** pinned 闭环：`event.enable` 工具消息 extra 记录 `reason=pin` 首包；`EventFocus` 持久化；后续普通轮不重复 pin；新增记忆后当轮 user extra 出现 `reason=pin_delta`（仅新记忆）且 `xml_context` 含资源区；再下一轮不重复。
 - **E2E-04** `event.get`：工具结果可见、tool 消息 extra 记录 `reason=event_get` 快照；当前 user 小资源区不出现 tool 结果；system prompt 中旧事件为 index（只有标题，无摘要）；未触发字面命中。
 - **E2E-05** plan 模式：主循环 tools 仍含 `event__get/event__enable`；调用 `event.enable` 被服务端拦截并返回含「计划模式」的 tool 错误，`EventFocus` 未落库。
-- **E2E-06（手动压缩 + 后继渲染）**：`POST /api/conversations/:id/compact` 200；compaction 行 `resource_extra` 含 `old-event-1` 及 m-pin-1/m-pin-2；压缩前后旧消息行数与内容完全一致；压缩后下一轮 history 含 `<conversation-checkpoint>`，system prompt 合并出 `- m:m-pin-1` / `- m:m-pin-2`。
+- **E2E-06（手动压缩 + 后继渲染）**：`POST /api/conversations/:id/compact` 200；compaction 行 `resource_extra` 含 `old-event-1` 及 m-pin-1/m-pin-2；压缩前后旧消息行数与内容完全一致；压缩后下一轮 history 含 `<conversation-checkpoint>`，system prompt 合并出对应记忆正文行（不渲染 memory id）。
 - **E2E-08（tools 固定）**：同一会话中不带 `client_tools` / 乱序完整列表 / 改描述 / 空列表 4 次请求，tools JSON SHA-256 完全一致；canonical 客户端函数恰为 `fs__glob/fs__grep/fs__read/shell__run/browser__agent_browser_list_tabs`；tools 含 `event__get/event__enable`。
 - **E2E-09（损坏 prev 快照）**：把最新 compaction 行 `resource_extra` 改为坏 JSON 后再手动压缩 → HTTP 500、无新 compaction 行、不覆盖旧行。
 - L1 已直接覆盖的同计划条目（未重复起 HTTP 实例）：E2E-06 自动/overflow 触发与失败冷却（`TestAutoCompactionDebounceAndSkip` / `TestExecuteCompaction_OverflowBeforeCurrentTurn` / `TestCompactionSummary_OverflowDegradeLadder`）、E2E-07 worker 强制收敛轮 tools 字节不变与工具调用拒绝（`TestMiniReAct_FinalRoundKeepsToolsAndRepromptsOnToolCalls` 等）、E2E-08 离线/缺函数明确错误（`TestClientToolsOfflineCallReturnsExplicitError`）、E2E-10 ConversationSummary 不注入（`TestResourceLayout_ProfileInSystemPromptSummaryRetired`）与 post_chat 不再注册 SummaryWorker（appinit 接线）。

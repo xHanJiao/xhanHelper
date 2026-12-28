@@ -745,11 +745,21 @@ func compactLine(s string) string {
 }
 
 func memoryLine(m Memory) string {
-	line := "- m:" + compactLine(m.ID)
-	if m.Topic != "" {
-		line += " " + compactLine(m.Topic) + ":"
+	line := "- "
+	if topic := compactLine(m.Topic); topic != "" {
+		line += topic + "："
 	}
-	line += " " + compactLine(m.Text)
+	line += compactLine(m.Text)
+	return line
+}
+
+// eventLine 渲染 system <events> 的事件行：标题 + 完整 event id（event.get 要用）。
+func eventLine(e Event) string {
+	line := "- "
+	if title := compactLine(e.Title); title != "" {
+		line += title + " "
+	}
+	line += "[event:" + compactLine(e.EventID) + "]"
 	return line
 }
 
@@ -799,28 +809,36 @@ func RenderSystemResources(snap *Snapshot) string {
 			b.WriteByte('\n')
 		}
 		b.WriteString("<events>\n")
+		var recent, index []Event
 		for _, e := range cp.Events {
 			if e.Mode == "index" {
-				b.WriteString("#" + compactLine(e.EventID))
-				if e.Title != "" {
-					b.WriteString(" " + compactLine(e.Title))
-				}
-				b.WriteByte('\n')
-				for _, m := range e.Memories {
-					b.WriteString(memoryLine(m) + "\n")
-				}
-				continue
+				index = append(index, e)
+			} else {
+				recent = append(recent, e)
 			}
-			b.WriteString("#" + compactLine(e.EventID))
-			if e.Title != "" {
-				b.WriteString(" " + compactLine(e.Title))
-			}
-			b.WriteByte('\n')
-			if strings.TrimSpace(e.Summary) != "" {
-				b.WriteString(compactLine(e.Summary) + "\n")
+		}
+		writeEvent := func(e Event, withSummary bool) {
+			b.WriteString(eventLine(e) + "\n")
+			if withSummary && strings.TrimSpace(e.Summary) != "" {
+				b.WriteString("  摘要：" + compactLine(e.Summary) + "\n")
 			}
 			for _, m := range e.Memories {
-				b.WriteString(memoryLine(m) + "\n")
+				b.WriteString("  " + memoryLine(m) + "\n")
+			}
+		}
+		if len(recent) > 0 {
+			b.WriteString("近期事件（含摘要）：\n")
+			for _, e := range recent {
+				writeEvent(e, true)
+			}
+		}
+		if len(index) > 0 {
+			if len(recent) > 0 {
+				b.WriteByte('\n')
+			}
+			b.WriteString("更早事件（仅标题，问及细节先调 event.get）：\n")
+			for _, e := range index {
+				writeEvent(e, false)
 			}
 		}
 		b.WriteString("</events>")

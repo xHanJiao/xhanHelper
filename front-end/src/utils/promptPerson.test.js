@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { parsePersonLine, parsePeopleLines, parseResourceZoneLines } from './promptPerson.js'
+import { parsePersonLine, parsePeopleLines, parseResourceZoneLines, parseEventBlockLines, parseProfileLines, parseMemoryBlockLines } from './promptPerson.js'
 
 test('parsePersonLine 解析完整人物行（id/名字/分组/关系/摘要）', () => {
   const p = parsePersonLine('p:p1 常勇 [家人] CJ 的弟弟: 摘要正文', true, false)
@@ -157,12 +157,13 @@ test('parseResourceZoneLines fact 只挂到最近人物，其他条目会重置'
     '- p:p2 常静',
     '  - 事实3',
   ].join('\n'))
-  assert.equal(items.length, 4)
+  assert.equal(items.length, 5)
   assert.deepEqual(items[0].facts, ['事实1', '事实2'])
   assert.deepEqual(items[1], { kind: 'memory', id: 'm1', content: '记忆' })
   assert.deepEqual(items[2], { kind: 'raw', text: '- 不属于任何人' })
-  assert.equal(items[3].id, 'p2')
-  assert.deepEqual(items[3].facts, ['事实3'])
+  assert.deepEqual(items[3], { kind: 'memory', id: '', content: 'p:bad' })
+  assert.equal(items[4].id, 'p2')
+  assert.deepEqual(items[4].facts, ['事实3'])
 })
 
 test('parseResourceZoneLines 事件摘要只取紧跟事件后的第一条普通行', () => {
@@ -192,4 +193,87 @@ test('解析结果可 JSON 序列化并含组件渲染所需字段', () => {
   assert.equal(person.summary, '摘要')
   assert.equal(person.ambiguousVia, '')
   assert.deepEqual(person.facts, ['事实'])
+})
+
+test('parseResourceZoneLines 兼容新记忆行（无 id，主题：正文）', () => {
+  const items = parseResourceZoneLines([
+    '#e1 事件',
+    '摘要',
+    '- 习惯：早睡',
+    '- 没有主题的正文',
+    '- p:p1 常勇',
+    '  - 事实',
+  ].join('\n'))
+  assert.deepEqual(items, [
+    { kind: 'event', id: 'e1', title: '事件', summary: '摘要', memories: [] },
+    { kind: 'memory', id: '', content: '习惯：早睡' },
+    { kind: 'memory', id: '', content: '没有主题的正文' },
+    { id: 'p1', name: '常勇', circle: '', relation: '', summary: '', ambiguousVia: '', kind: 'person', facts: ['事实'] },
+  ])
+})
+
+test('parseEventBlockLines 解析近期摘要分组与更早索引分组', () => {
+  const text = [
+    '近期事件（含摘要）：',
+    '- 生活 [event:e1]',
+    '  摘要：第一行 第二行',
+    '  - 习惯：早睡',
+    '- 老事件 [event:e2]',
+    '  摘要：只有摘要',
+    '',
+    '更早事件（仅标题，问及细节先调 event.get）：',
+    '- 旧事 [event:e3]',
+    '- 无标题 [event:e4]',
+  ].join('\n')
+  const items = parseEventBlockLines(text)
+  assert.equal(items.length, 4)
+  assert.deepEqual(items[0], {
+    id: 'e1', title: '生活', mode: 'summary', summary: '第一行 第二行',
+    memories: [{ id: '', topic: '', date: '', content: '习惯：早睡' }],
+    group: 'summary', groupLabel: '近期事件（含摘要）',
+  })
+  assert.equal(items[1].id, 'e2')
+  assert.equal(items[1].summary, '只有摘要')
+  assert.equal(items[2].id, 'e3')
+  assert.equal(items[2].mode, 'index')
+  assert.equal(items[2].groupLabel, '更早事件（仅标题，问及细节先调 event.get）')
+  assert.equal(items[3].title, '无标题')
+})
+
+test('parseEventBlockLines 支持空标题事件行', () => {
+  const items = parseEventBlockLines('- [event:e1]')
+  assert.equal(items.length, 1)
+  assert.equal(items[0].id, 'e1')
+  assert.equal(items[0].title, '')
+  assert.equal(items[0].mode, 'index')
+})
+
+test('parseEventBlockLines 兼容旧紧凑格式：有摘要算 summary，空摘要按 index', () => {
+  const withSummary = parseEventBlockLines([
+    '#e1 生活',
+    '旧摘要',
+    '- m:m1 习惯: 早睡',
+  ].join('\n'))
+  assert.deepEqual(withSummary, [{
+    id: 'e1', title: '生活', mode: 'summary', summary: '旧摘要',
+    memories: [{ id: 'm1', topic: '', date: '', content: '习惯: 早睡' }],
+    group: '', groupLabel: '',
+  }])
+  const empty = parseEventBlockLines('#e2 老事件\n#e3 另一个')
+  assert.deepEqual(empty.map(i => [i.id, i.mode, i.summary]), [['e2', 'index', ''], ['e3', 'index', '']])
+})
+
+test('parseProfileLines 解析紧凑画像行（值含冒号只切第一个）', () => {
+  const items = parseProfileLines('称呼: 小明\n喜好: 跑步: 每周三次\n无冒号行\n')
+  assert.deepEqual(items, [
+    { key: '称呼', updatedAt: '', source: '', value: '小明', extraAttrs: {} },
+    { key: '喜好', updatedAt: '', source: '', value: '跑步: 每周三次', extraAttrs: {} },
+    { key: '', updatedAt: '', source: '', value: '无冒号行', extraAttrs: {} },
+  ])
+})
+
+test('parseMemoryBlockLines 解析紧凑记忆行', () => {
+  const items = parseMemoryBlockLines('- 习惯：早睡\n- 自由正文\n')
+  assert.deepEqual(items.map(i => i.content), ['习惯：早睡', '自由正文'])
+  assert.deepEqual(parseMemoryBlockLines(''), [])
 })

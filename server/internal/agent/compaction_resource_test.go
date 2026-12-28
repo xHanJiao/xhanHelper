@@ -505,7 +505,7 @@ func TestCompactionResource_CapsRuneLimitAndChain(t *testing.T) {
 	if err != nil {
 		t.Fatalf("prompt build with checkpoint: %v", err)
 	}
-	for _, want := range []string{"#e1", "- m:m1", "- m:m2", "<memories>", "- m:f1"} {
+	for _, want := range []string{"[event:e1]", "  - 一", "  - 二", "<memories>", "- 自由"} {
 		if !strings.Contains(res.Prompt, want) {
 			t.Errorf("system prompt after compaction missing %q:\n%s", want, res.Prompt)
 		}

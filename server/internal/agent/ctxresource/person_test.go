@@ -760,10 +760,11 @@ p:p_cj CJ[伴侣] 用户的&lt;妻子&gt;
 p:p_x X
 </core_relations>
 <events>
-#e1 生活
+近期事件（含摘要）：
+- 生活 [event:e1]
 </events>
 <memories>
-- m:f1 自由
+- 自由
 </memories>
 <people>
 p:p_2 常勇[家人] CJ的弟弟: 第一行 &lt;a&amp;b&gt;
@@ -791,7 +792,7 @@ p:p_3 无总结 同事
 		t.Fatalf("core-only render = %q, want %q", got, wantCore)
 	}
 	// 空 People/CoreRelations 不输出块（老输出字节不变）。
-	if got := RenderSystemResources(&Snapshot{V: SchemaVersion, Memories: []Memory{mem("m1", "", "x", "")}}); got != "<memories>\n- m:m1 x\n</memories>" {
+	if got := RenderSystemResources(&Snapshot{V: SchemaVersion, Memories: []Memory{mem("m1", "", "x", "")}}); got != "<memories>\n- x\n</memories>" {
 		t.Fatalf("empty person blocks should be omitted: %q", got)
 	}
 	if RenderSystemResources(nil) != "" || RenderSystemResources(&Snapshot{V: SchemaVersion}) != "" {

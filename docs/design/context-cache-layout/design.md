@@ -187,12 +187,18 @@ type ResourceProvider interface {
 - 典型行格式（示意，实现以 golden test 固定）：
   ```text
   <events>
-  #2118132021090848768 生活手账
-  睡眠台账以用户自述为准……
-  - m:47ebacd9 饮酒管理: 用户2026-11-01决定彻底戒酒……
+  近期事件（含摘要）：
+  - 生活手账 [event:2118132021090848768]
+    摘要：睡眠台账以用户自述为准……
+    - 饮酒管理：用户2026-11-01决定彻底戒酒……
+
+  更早事件（仅标题，问及细节先调 event.get）：
+  - 旧事件 [event:...]
   </events>
   ```
-  event id 保留完整（雪花 id 19 位，工具可引用）；memory id 可按需保留完整或前缀（内部去重/合并仍用完整 id；若不入 prompt 可省略）；summary 仅在需要的 mode 渲染；
+  - 近期（有 summary）在前、更早 index 在后分组，组内按 event_id 升序（`SortSnapshot` 确定性排序）；`摘要：` 与缩进 `- 主题：正文` 标明字段；无 topic 的记忆只输出 `- 正文`。
+  - event id 保留完整并以 `[event:<id>]` 标出（`event.get` 要用）；**memory id 不进渲染 prompt**（模型无按 memory id 的消费工具，完整 id 仍保留在 snapshot / `resource_inject` JSON 中用于合并去重与排查）；`<resource_zone>` / `<memories>` 共用无 id 的 `- 主题：正文` 记忆行。
+  - summary 仅在非 index 事件渲染；index 事件的额外 memories 仍缩进输出。
 - 目标：去掉目前约 50% 的标签/属性开销；历史实测旧 events 块改紧凑行可省约 43% 字符（保留内容前提）；
 - 保持确定性模板与转义规则（文本中的 `<` `&` 等统一处理）。
 
@@ -511,3 +517,10 @@ JSON schema（v1，完整快照）：
 
 - 主循环 system prompt「工具使用」段新增紧凑生成式能力目录：仅组 + 工具名 + `ShortDesc`（来自工具 `Catalog()`），不列函数名/参数 schema、不把 worker 工具 schema 放回请求体；目录静态字节稳定（DeepSeek 前缀缓存不变），plan/work 一致。
 - 组归属收进 `CatalogEntry.Groups`，worker 工具集由 registry 自动推导；`event` 仍在 retrieval 组且主循环可直接调用（目录导语/尾句明确）；`profile` hidden 仍列目录并被 retrieval worker 使用。详见 `docs/design/tool-capability-catalog/design.md`。
+
+### 2026-12-28 · system 资源区事件渲染分组与去 memory id
+
+- `RenderSystemResources` 的 `<events>`：近期（非 index）事件在前、更早 index 在后（空组不输出标题，组间空行），事件行 `- 标题 [event:<id>]`，摘要行 `  摘要：…`，记忆行 `  - 主题：正文`；memory id 不再渲染进 prompt（snapshot / `resource_inject` JSON 仍保留完整 id）。
+- `<resource_zone>` / `<memories>` 的 `memoryLine` 同步去 memory id，输出 `- 主题：正文`（无 topic `- 正文`）。
+- 消息 debug：`PromptViewer` 把规则正文后的资源 XML 拆出交 `PromptXmlBlocks` 渲染；`PromptXmlBlocks` 兼容新 `<events>` 行格式（旧 XML 子元素与旧紧凑格式均兼容）以及 `<profile>`（`parseProfileLines` 解析 `字段: 值`）/<memories>（`parseMemoryBlockLines` 解析 `- 正文`）紧凑行；`parseResourceZoneLines` 同时兼容旧 `- m:` 与新 `- 主题：正文` 记忆行（无前缀行与旧前缀撞头的歧义已注释）。
+- 影响文件：`server/internal/agent/ctxresource/resource.go`、`front-end/src/utils/promptPerson.js`、`front-end/src/utils/promptSections.js`、`front-end/src/components/PromptViewer.vue`、`front-end/src/components/PromptXmlBlocks.vue` 及对应测试；无 schema / 配置变更，前缀缓存仅上线后失效一次。

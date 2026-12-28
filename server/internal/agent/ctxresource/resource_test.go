@@ -145,13 +145,16 @@ func TestRenderSystemResourcesGoldenEscapingAndDeterminism(t *testing.T) {
 饮食: 不吃辣 &lt;a&amp;b&gt;
 </profile>
 <events>
-#e1 生活
-第一行 第二行 &lt;tag&gt;
-- m:m1 习惯: 早睡
-#e2 老事件
+近期事件（含摘要）：
+- 生活 [event:e1]
+  摘要：第一行 第二行 &lt;tag&gt;
+  - 习惯：早睡
+
+更早事件（仅标题，问及细节先调 event.get）：
+- 老事件 [event:e2]
 </events>
 <memories>
-- m:f1 自由记忆
+- 自由记忆
 </memories>`
 	if got != want {
 		t.Fatalf("render mismatch:\n--- got ---\n%s\n--- want ---\n%s", got, want)
@@ -171,8 +174,14 @@ func TestRenderSystemResourcesGoldenEscapingAndDeterminism(t *testing.T) {
 	// index 事件带额外 memories 时仍只显示标题+记忆（不显示 summary）
 	s3 := &Snapshot{V: 1, Events: []Event{{EventID: "e3", Title: "老", Summary: "隐藏", Mode: "index", Memories: []Memory{mem("m3", "", "额外", "")}}}}
 	out := RenderSystemResources(s3)
-	if strings.Contains(out, "隐藏") || !strings.Contains(out, "- m:m3 额外") {
+	if strings.Contains(out, "隐藏") || !strings.Contains(out, "  - 额外") {
 		t.Fatalf("index render wrong: %s", out)
+	}
+	// index-only 无近期组、无前导空行；空标题事件行精确 golden。
+	s4 := &Snapshot{V: 1, Events: []Event{{EventID: "e9", Mode: "index"}}}
+	wantIndexOnly := "<events>\n更早事件（仅标题，问及细节先调 event.get）：\n- [event:e9]\n</events>"
+	if got := RenderSystemResources(s4); got != wantIndexOnly {
+		t.Fatalf("index-only render mismatch:\n--- got ---\n%s\n--- want ---\n%s", got, wantIndexOnly)
 	}
 }
 
@@ -184,8 +193,8 @@ func TestRenderInjectGoldenAndEmpty(t *testing.T) {
 	want := `<resource_zone>
 #e1 驾照
 科三待补考
-- m:m1 考试: 挂了两次
-- m:m2 饮食: 不吃辣
+- 考试：挂了两次
+- 饮食：不吃辣
 </resource_zone>`
 	if got := RenderInject(inj, DefaultRenderLimits()); got != want {
 		t.Fatalf("render inject mismatch:\n%s\nwant:\n%s", got, want)

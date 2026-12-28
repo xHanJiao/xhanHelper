@@ -83,7 +83,7 @@ func TestBuildWithResourcesAppendsAndPlanWorkBytesEqual(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"<profile>", "称呼: 小明", "<events>", "#e1 生活", "现状", "- m:m1 早睡"} {
+	for _, want := range []string{"<profile>", "称呼: 小明", "<events>", "近期事件（含摘要）：", "- 生活 [event:e1]", "  摘要：现状", "  - 早睡"} {
 		if !strings.Contains(work.Prompt, want) {
 			t.Errorf("system prompt missing resource %q:\n%s", want, work.Prompt)
 		}
@@ -130,7 +130,7 @@ func TestBuildResourcesCheckpointMergeAndErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"称呼: 小明", "#e1 生活", "现状", "- m:m1 早睡", "- m:m2 饮食: 不吃辣", "#pin-only 钉住事件", "钉住摘要", "- m:pm", "<memories>", "- m:f1 自由记忆"} {
+	for _, want := range []string{"称呼: 小明", "- 生活 [event:e1]", "  摘要：现状", "  - 早睡", "  - 饮食：不吃辣", "- 钉住事件 [event:pin-only]", "  摘要：钉住摘要", "  - 钉住记忆", "<memories>", "- 自由记忆"} {
 		if !strings.Contains(res.Prompt, want) {
 			t.Errorf("merged prompt missing %q:\n%s", want, res.Prompt)
 		}

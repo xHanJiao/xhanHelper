@@ -877,3 +877,8 @@ reviewer 复核 `3b73bc4a..e32c1a9e` 后修复的缺陷（全部带回归单测�
 - 测试：`agent/person_build_discover_accept_test.go`（计划/ASR 别名过滤/证据重验/无痕来源过滤与查询错误传播/quote 超限/relation 截断/批内冲突不误伤/is_core 缺省 false/写卡+回滚/错误与空候选/摘要失败）、`agent/person_build_discover_test.go`（is_core 解析、prompt 规则、合并 OR）、`agent/person_build_discover_accept_test.go` 的 `TestPersonBuildWrite_PlanUserDiscoverSkipsExistingWithoutLLM`（`PlanUser(discover)` 命中已有卡不调摘要）、`agent/person_build_test.go`（enrich memory 来源透传 `SourceConvID` 与无来源保持 nil）；`cmd/person-build/accept_test.go`（报告读取/选人/validateCLIFlags/dry-run+write 集成/旧报告缺 is_core/plan/write 错误与锁忙/全部跳过不产生空 run/accept 报告 JSON 回读）；`make ci` 全绿，总覆盖率 87.83%（评审修复后重跑；accept 逻辑覆盖率 PlanDiscoverAccept 94.3% / runAccept 97.1% / select 100%）。
 - 真实干跑（只读）：v9 报告 `--accept 任幸` dry-run（dev MySQL `xhan_helper_test`，真实 FlashLLM 摘要 1,495 tokens）：planned，aliases=任幸宝宝/小任幸，facts=3，summary_runes=86；未写库。
 - 未做/边界：弱候选/conflict 不写；不扫 messages/events；不自动重跑 discover；旧报告无 `is_core` 写 false；`--accept` 不更新已有卡（撞名/确定性昵称跳过）。
+
+## 24. 后续变更（2026-12-28）：资源区渲染可读化（去 memory id / events 分组）
+
+- 决定：system `<events>` 近期（含摘要）在前、更早 index 在后分组；事件行 `- 标题 [event:<id>]`、`摘要：…`、缩进 `- 主题：正文`。memory id 不再渲染进 prompt（无模型消费方；snapshot / `resource_inject` JSON 仍保留完整 id）。`<resource_zone>` / `<memories>` 同步统一为无 id 记忆行，兼容旧 `- m:` 解析。详见 `docs/design/context-cache-layout/design.md` §4.3 / 后续变更。
+- 影响文件：`server/internal/agent/ctxresource/resource.go`、`front-end/src/utils/promptPerson.js`、`front-end/src/utils/promptSections.js`、`front-end/src/components/PromptViewer.vue`、`front-end/src/components/PromptXmlBlocks.vue` 及对应测试；本文 §17 消息 debug 里的 `- m:` 描述按“旧格式兼容，新渲染为 `- 主题：正文`”理解。

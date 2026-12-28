@@ -101,7 +101,7 @@ func TestPromptResourceProviderBuildDefaultAndErrors(t *testing.T) {
 		t.Fatalf("events snapshot wrong: %+v", snap.Events)
 	}
 	rendered, err := provider.Render(context.Background(), snap)
-	if err != nil || !strings.Contains(rendered, "称呼: 小明 明明") || !strings.Contains(rendered, "#e1 事件1") {
+	if err != nil || !strings.Contains(rendered, "称呼: 小明 明明") || !strings.Contains(rendered, "- 事件1 [event:e1]") {
 		t.Fatalf("render wrong: %q err=%v", rendered, err)
 	}
 
@@ -219,7 +219,7 @@ func readCorruptGetter(m *model.Message) (int, error) {
 // 历史重放：新消息冻结信封原字节重放；旧消息 legacy 简化；损坏标记降级 legacy。
 func TestBuildMessagesForFlash_FrozenEnvelopeReplay(t *testing.T) {
 	at := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
-	envelope := "<resource_zone>\n#e1 事件\n- m:m1 记忆\n</resource_zone>\n<current_datetime>2026年12月19日</current_datetime>\n<user_query>问题</user_query>"
+	envelope := "<resource_zone>\n#e1 事件\n- 记忆\n</resource_zone>\n<current_datetime>2026年12月19日</current_datetime>\n<user_query>问题</user_query>"
 	msg := &model.Message{ID: "u-new", Role: "user", Content: "问题", CreatedAt: at, XMLContext: &envelope}
 	SetEnvelopeV(msg, 1)
 	SetResourceInject(msg, &ctxresource.Inject{V: 1, Entries: []ctxresource.InjectEntry{{Kind: ctxresource.KindEvent, Reason: ctxresource.ReasonHit, EventID: "e1", Title: "事件", Memories: []ctxresource.Memory{{ID: "m1", Text: "记忆"}}}}})
@@ -870,7 +870,7 @@ func TestBuildUserMessage_FiltersEmptyMemoriesAndKeepsExtraConsistent(t *testing
 		t.Fatalf("expected event+free entries, got %+v", inj.Entries)
 	}
 	xml := derefXML(msg.XMLContext)
-	if !strings.Contains(xml, "有效记忆") || !strings.Contains(xml, "- m:m1") {
+	if !strings.Contains(xml, "有效记忆") || !strings.Contains(xml, "- 有效记忆") || strings.Contains(xml, "m1") {
 		t.Fatalf("valid memory missing from xml: %s", xml)
 	}
 	if strings.Contains(xml, "m-empty") || strings.Contains(xml, "f-empty") {

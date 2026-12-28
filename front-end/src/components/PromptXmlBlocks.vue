@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref } from 'vue'
 import { useThemeStore } from '@/stores/theme'
-import { parsePeopleLines, parseResourceZoneLines } from '@/utils/promptPerson'
+import { parsePeopleLines, parseResourceZoneLines, parseEventBlockLines, parseProfileLines, parseMemoryBlockLines } from '@/utils/promptPerson'
 
 // 检索上下文 XML（memories/notes/events/profile/summaries…）的美化渲染。
 // 解析失败时原样回落 <pre>：宁可难看，也不要静默丢内容。
@@ -80,6 +80,9 @@ function parseKnownBlock(el) {
   switch (tag) {
     case 'memories':
     case 'notes': {
+      if (tag === 'memories' && el.children.length === 0) {
+        return { type: 'memory', description: attrs.description || '', items: parseMemoryBlockLines(el.textContent) }
+      }
       const items = []
       for (const child of el.children) {
         items.push({
@@ -154,6 +157,9 @@ function parseKnownBlock(el) {
       return { type: 'recent', description: attrs.description || '', items }
     }
     case 'events': {
+      if (el.children.length === 0) {
+        return { type: 'event', description: attrs.description || '', items: parseEventBlockLines(el.textContent) }
+      }
       const items = []
       for (const child of el.children) {
         // summary / memories 是子元素：textContent 会连记忆正文一起带出来，必须按直接子节点取
@@ -196,6 +202,9 @@ function parseKnownBlock(el) {
     case 'notice':
       return { type: 'notice', content: el.textContent?.trim() || '' }
     case 'profile': {
+      if (el.children.length === 0) {
+        return { type: 'profile', description: attrs.description || '', items: parseProfileLines(el.textContent) }
+      }
       const items = []
       for (const child of el.children) {
         items.push({
@@ -373,7 +382,12 @@ function scoreBarColor(score) {
 
         <!-- event items：标题 + 形态 + summary + 内嵌记忆 -->
         <template v-if="block.type === 'event'">
-          <div v-for="(item, i) in block.items" :key="i" :style="{
+          <template v-for="(item, i) in block.items" :key="i">
+          <div v-if="item.groupLabel && (i === 0 || block.items[i-1].groupLabel !== item.groupLabel)"
+            style="font-size: 12px; font-weight: 600; color: var(--color-text-muted); margin: 2px 0 6px;">
+            {{ item.groupLabel }}
+          </div>
+          <div :style="{
             padding: '10px 12px', marginBottom: i < block.items.length - 1 ? '8px' : '0',
             borderRadius: 'var(--radius-sm)',
             background: 'var(--color-xml-surface)',
@@ -403,6 +417,7 @@ function scoreBarColor(score) {
               </div>
             </div>
           </div>
+          </template>
         </template>
 
         <!-- people / core_relations 人物卡纯行格式 -->
@@ -438,8 +453,7 @@ function scoreBarColor(score) {
               <div v-if="item.summary" style="font-size: 12px; color: var(--color-text); line-height: 1.6; white-space: pre-wrap;">{{ item.summary }}</div>
             </template>
             <template v-else-if="item.kind === 'memory'">
-              <span style="font-family: monospace; font-size: 11px; color: var(--color-text-muted); margin-right: 6px;">- m:{{ item.id }}</span>
-              <span style="font-size: 12px; color: var(--color-text); white-space: pre-wrap;">{{ item.content }}</span>
+              <span style="font-size: 12px; color: var(--color-text); white-space: pre-wrap;">{{ item.id ? `- m:${item.id} ${item.content}` : `- ${item.content}` }}</span>
             </template>
             <template v-else-if="item.kind === 'person'">
               <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 4px;">

@@ -249,3 +249,50 @@ func TestWriteLabelAndTimePtrText(t *testing.T) {
 		t.Errorf("timePtrText = %q", got)
 	}
 }
+
+func TestValidateCLIFlags(t *testing.T) {
+	base := cliFlags{budget: 1000}
+	cases := []struct {
+		name    string
+		modify  func(*cliFlags)
+		wantErr string
+		want    string
+	}{
+		{"default compare", func(f *cliFlags) {}, "", "compare"},
+		{"profile-only dry-run", func(f *cliFlags) { f.mode = "profile-only"; f.modeSet = true }, "", "profile-only"},
+		{"enrich write", func(f *cliFlags) { f.mode = "enrich"; f.modeSet = true; f.write = true }, "", "enrich"},
+		{"profile-only write", func(f *cliFlags) { f.mode = "profile-only"; f.modeSet = true; f.write = true }, "", "profile-only"},
+		{"discover alone", func(f *cliFlags) { f.discover = true }, "", "compare"},
+		{"discover with user/report/budget", func(f *cliFlags) { f.discover = true; f.userFlag = "u1"; f.budget = 500 }, "", "compare"},
+		{"discover write", func(f *cliFlags) { f.discover = true; f.write = true }, "--discover 是只读报告模式", ""},
+		{"discover explicit mode", func(f *cliFlags) { f.discover = true; f.mode = "enrich"; f.modeSet = true }, "--discover 不能与 --mode", ""},
+		{"discover rollback", func(f *cliFlags) { f.discover = true; f.rollback = "r1" }, "--rollback/--rollback-batch", ""},
+		{"discover rollback-batch", func(f *cliFlags) { f.discover = true; f.rollbackBatch = "b1" }, "--rollback/--rollback-batch", ""},
+		{"discover list-runs", func(f *cliFlags) { f.discover = true; f.listRuns = true }, "--list-runs", ""},
+		{"list-runs discover", func(f *cliFlags) { f.listRuns = true; f.discover = true }, "--list-runs", ""},
+		{"list-runs user", func(f *cliFlags) { f.listRuns = true; f.userFlag = "u1" }, "--list-runs", ""},
+		{"rollback and rollback-batch", func(f *cliFlags) { f.rollback = "r1"; f.rollbackBatch = "b1" }, "--rollback 与 --rollback-batch 互斥", ""},
+		{"rollback with write", func(f *cliFlags) { f.rollback = "r1"; f.write = true }, "--rollback/--rollback-batch", ""},
+		{"rollback with budget", func(f *cliFlags) { f.rollback = "r1"; f.budgetSet = true }, "--rollback/--rollback-batch", ""},
+		{"write without mode", func(f *cliFlags) { f.write = true }, "--write 必须显式指定", ""},
+		{"write compare", func(f *cliFlags) { f.write = true; f.mode = "compare"; f.modeSet = true }, "--write 必须显式指定", ""},
+		{"bad mode", func(f *cliFlags) { f.mode = "yolo"; f.modeSet = true }, "--mode 非法", ""},
+		{"zero budget", func(f *cliFlags) { f.budget = 0 }, "--budget-tokens 必须 > 0", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := base
+			tc.modify(&f)
+			got, err := validateCLIFlags(f)
+			if tc.wantErr == "" {
+				if err != nil || got != tc.want {
+					t.Fatalf("validateCLIFlags = %q, %v; want %q, nil", got, err, tc.want)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("err = %v, want contains %q", err, tc.wantErr)
+			}
+		})
+	}
+}

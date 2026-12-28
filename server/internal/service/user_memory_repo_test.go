@@ -212,3 +212,61 @@ func TestListUpdatedSince(t *testing.T) {
 		t.Fatalf("cross-user leak: %v %v", other, err)
 	}
 }
+
+func TestListByUserForDiscoverStablePaginationAndEphemeralExclusion(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	if err := db.AutoMigrate(&model.UserMemory{}, &model.Conversation{}); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	repo := NewUserMemoryRepo(db)
+	ctx := context.Background()
+	same := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	for _, id := range []string{"m1", "m2", "m3", "m4", "m5"} {
+		if err := repo.Create(ctx, &model.UserMemory{
+			ID: id, UserID: "u1", MemoryKey: "k", ContentHash: id, MemoryValue: id, CreatedAt: same,
+		}); err != nil {
+			t.Fatalf("create %s: %v", id, err)
+		}
+	}
+	eph := "cEph"
+	if err := db.Create(&model.Conversation{ID: eph, UserID: "u1", Title: "e", IsEphemeral: true}).Error; err != nil {
+		t.Fatalf("create ephemeral conversation: %v", err)
+	}
+	if err := repo.Create(ctx, &model.UserMemory{
+		ID: "mEph", UserID: "u1", MemoryKey: "k", ContentHash: "mEph", MemoryValue: "secret", SourceConvID: &eph, CreatedAt: same,
+	}); err != nil {
+		t.Fatalf("create ephemeral memory: %v", err)
+	}
+
+	var got []string
+	for offset := 0; ; offset += 2 {
+		page, total, err := repo.ListByUserForDiscover(ctx, "u1", 2, offset)
+		if err != nil {
+			t.Fatalf("page offset=%d: %v", offset, err)
+		}
+		if total != 5 {
+			t.Fatalf("total=%d, want 5 (ephemeral excluded)", total)
+		}
+		if len(page) == 0 {
+			break
+		}
+		for _, m := range page {
+			if m.ID == "mEph" {
+				t.Fatal("ephemeral memory leaked")
+			}
+			got = append(got, m.ID)
+		}
+	}
+	want := []string{"m5", "m4", "m3", "m2", "m1"}
+	if len(got) != len(want) {
+		t.Fatalf("paged ids = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("paged ids = %v, want %v", got, want)
+		}
+	}
+}

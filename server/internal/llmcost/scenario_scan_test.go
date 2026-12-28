@@ -115,6 +115,8 @@ var llmCallGold = []llmCallSite{
 	{"internal/controller/agent.go", "generateSummary", "ChatSync", "background"},
 	{"internal/controller/shell_explain.go", "Explain", "ChatSync", "background"},
 	{"internal/agent/person_build.go", "callSeedLLM", "ChatSync", "background"},
+	{"internal/agent/person_build_discover.go", "callDiscoverLLM", "ChatSync", "background"},
+	{"internal/agent/person_build_discover.go", "callDiscoverAdjudicateLLM", "ChatSync", "background"},
 	{"cmd/person-build/main.go", "Chat", "Chat", "shared"},
 	{"cmd/person-build/main.go", "ChatSync", "ChatSync", "shared"},
 	{"cmd/person-build/main.go", "ChatWithRawJSON", "ChatWithRawJSON", "shared"},

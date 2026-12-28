@@ -51,7 +51,22 @@ func (r *UserMemoryRepo) ListByUser(ctx context.Context, userID, keyword, source
 	}
 
 	var list []model.UserMemory
-	err := q.Order("created_at DESC").Limit(limit).Offset(offset).Find(&list).Error
+	err := q.Order("created_at DESC, id DESC").Limit(limit).Offset(offset).Find(&list).Error
+	return list, total, err
+}
+
+// ListByUserForDiscover 分页取某用户非无痕来源的记忆（person-build --discover 用；稳定排序 created_at DESC, id DESC）。
+func (r *UserMemoryRepo) ListByUserForDiscover(ctx context.Context, userID string, limit, offset int) ([]model.UserMemory, int64, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	q := r.db.WithContext(ctx).Model(&model.UserMemory{}).Where("user_id = ?", userID).Where(ephemeralMemoryExclusion)
+	var total int64
+	if err := q.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	var list []model.UserMemory
+	err := q.Order("created_at DESC, id DESC").Limit(limit).Offset(offset).Find(&list).Error
 	return list, total, err
 }
 

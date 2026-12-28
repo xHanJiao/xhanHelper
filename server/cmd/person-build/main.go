@@ -87,6 +87,7 @@ type buildReport struct {
 	BudgetTokens  int64                      `json:"budget_tokens"`
 	TokensUsed    int64                      `json:"tokens_used"`
 	Users         []userBuildReport          `json:"users,omitempty"`
+	Discover      []discoverUserReport       `json:"discover,omitempty"`
 	Runs          []runSummary               `json:"runs,omitempty"`
 	Rollback      *agent.RollbackResult      `json:"rollback,omitempty"`
 	RollbackBatch *agent.RollbackBatchResult `json:"rollback_batch,omitempty"`
@@ -150,6 +151,58 @@ type runSummary struct {
 	RolledBackAt string `json:"rolled_back_at,omitempty"`
 }
 
+type cliFlags struct {
+	mode          string
+	modeSet       bool
+	write         bool
+	userFlag      string
+	budget        int64
+	budgetSet     bool
+	listRuns      bool
+	rollback      string
+	rollbackBatch string
+	discover      bool
+}
+
+// validateCLIFlags 参数互斥矩阵（纯函数，单测覆盖）；返回生效 modeVal。
+func validateCLIFlags(f cliFlags) (string, error) {
+	if f.listRuns && (f.rollback != "" || f.rollbackBatch != "" || f.mode != "" || f.write || f.userFlag != "" || f.budgetSet || f.discover) {
+		return "", errors.New("--list-runs 不能与 --mode/--write/--budget-tokens/--user/--rollback*/--discover 同用")
+	}
+	if f.rollback != "" && f.rollbackBatch != "" {
+		return "", errors.New("--rollback 与 --rollback-batch 互斥")
+	}
+	if f.rollback != "" || f.rollbackBatch != "" {
+		if f.mode != "" || f.write || f.userFlag != "" || f.budgetSet || f.discover {
+			return "", errors.New("--rollback/--rollback-batch 不能与 --mode/--write/--budget-tokens/--user/--discover 同用")
+		}
+	}
+	if f.discover {
+		if f.write {
+			return "", errors.New("--discover 是只读报告模式，不能与 --write 同用")
+		}
+		if f.modeSet {
+			return "", errors.New("--discover 不能与 --mode 同用")
+		}
+	}
+	if f.budget <= 0 {
+		return "", fmt.Errorf("--budget-tokens 必须 > 0（当前 %d）", f.budget)
+	}
+	modeVal := f.mode
+	if modeVal == "" {
+		modeVal = "compare"
+	}
+	switch modeVal {
+	case "compare", "profile-only", "enrich":
+	default:
+		return "", fmt.Errorf("--mode 非法：%q（可选 profile-only|enrich|compare）", f.mode)
+	}
+	if f.write && modeVal != "profile-only" && modeVal != "enrich" {
+		return "", fmt.Errorf("--write 必须显式指定 --mode profile-only 或 --mode enrich（当前 %q）", modeVal)
+	}
+	return modeVal, nil
+}
+
 func main() {
 	os.Exit(run())
 }
@@ -168,44 +221,29 @@ func run() int {
 		listRuns      = flag.Bool("list-runs", false, "列出 person_build_runs")
 		rollback      = flag.String("rollback", "", "回滚指定 run-id")
 		rollbackBatch = flag.String("rollback-batch", "", "回滚指定 batch-id")
+		discover      = flag.Bool("discover", false, "v2 人物发现报告（只读只报告，不写库；不能与 --mode/--write/--rollback* 同用）")
 	)
 	flag.Parse()
-	budgetSet := false
+	budgetSet, modeSet := false, false
 	flag.Visit(func(f *flag.Flag) {
-		if f.Name == "budget-tokens" {
+		switch f.Name {
+		case "budget-tokens":
 			budgetSet = true
+		case "mode":
+			modeSet = true
 		}
 	})
 	fail := func(format string, args ...any) int {
 		fmt.Fprintf(os.Stderr, format+"\n", args...)
 		return 1
 	}
-	// 参数互斥矩阵
-	if *listRuns && (*rollback != "" || *rollbackBatch != "" || *mode != "" || *write || *userFlag != "" || budgetSet) {
-		return fail("--list-runs 不能与 --mode/--write/--budget-tokens/--user/--rollback* 同用")
-	}
-	if *rollback != "" && *rollbackBatch != "" {
-		return fail("--rollback 与 --rollback-batch 互斥")
-	}
-	if *rollback != "" || *rollbackBatch != "" {
-		if *mode != "" || *write || *userFlag != "" || budgetSet {
-			return fail("--rollback/--rollback-batch 不能与 --mode/--write/--budget-tokens/--user 同用")
-		}
-	}
-	if *budgetFlag <= 0 {
-		return fail("--budget-tokens 必须 > 0（当前 %d）", *budgetFlag)
-	}
-	modeVal := *mode
-	if modeVal == "" {
-		modeVal = "compare"
-	}
-	switch modeVal {
-	case "compare", "profile-only", "enrich":
-	default:
-		return fail("--mode 非法：%q（可选 profile-only|enrich|compare）", *mode)
-	}
-	if *write && modeVal != "profile-only" && modeVal != "enrich" {
-		return fail("--write 必须显式指定 --mode profile-only 或 --mode enrich（当前 %q）", modeVal)
+	modeVal, verr := validateCLIFlags(cliFlags{
+		mode: *mode, modeSet: modeSet, write: *write, userFlag: *userFlag,
+		budget: *budgetFlag, budgetSet: budgetSet, listRuns: *listRuns,
+		rollback: *rollback, rollbackBatch: *rollbackBatch, discover: *discover,
+	})
+	if verr != nil {
+		return fail("%s", verr.Error())
 	}
 
 	cfg, err := config.Load()
@@ -220,6 +258,10 @@ func run() int {
 	repos := app.InitRepos(cfg, db)
 
 	report := &buildReport{Mode: modeVal, Write: *write, BudgetTokens: *budgetFlag}
+	if *discover {
+		report.Mode = ""
+		report.Action = "discover"
+	}
 	writeReport := func() bool {
 		if strings.TrimSpace(*reportPath) == "" {
 			return true
@@ -322,6 +364,15 @@ func run() int {
 			return 1
 		}
 		return 0
+	}
+
+	if *discover {
+		exitCode := runDiscover(ctx, builder, repos, budgetClient, *userFlag, report)
+		report.TokensUsed = budgetClient.used
+		if !writeReport() {
+			return 1
+		}
+		return exitCode
 	}
 
 	// 构建前自检：is_ephemeral 列存在且与 extra 一致（不一致直接报错退出，不静默按非无痕放行）。

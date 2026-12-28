@@ -77,6 +77,7 @@
 | D15 | 未来（事件改按需注入后）再打通人↔事；v1 只在 `person_facts.event_id` / `memory_id` 留关联口子。 |
 | D16 | 所有人物写入口（在线决策循环与 `person-build` 共用 service）按用户串行：进程内 per-user mutex + MySQL 连接级 `GET_LOCK('person:<user_id>', 5)` 兜底（固定单条 `*sql.Conn` 执行加锁/解锁，见 §4.5）；所有 repo 查询/更新强制 `user_id` 作用域。 |
 | D17 | 人物卡接入 compaction 的集中资源快照：当轮命中的卡同时写入 `message.extra.resource_inject` 的 `kind=person` 条目；compaction 扫描合并进 `checkpoint.resource_extra` 的 `People`（按 `person_id` 去重、last-seen 覆盖）；压缩后随 system 资源前缀渲染回后续轮，代词「他/她」仍能看到此前聊过的人（见 §6.6）。 |
+| D19 | v2 `--discover`（v1 只读只报告）：从 `user_memories` 全历史分块调 LLM 抽未建卡人物候选；代码机械校验 quote 原文子串 + 含名、名字/别名合法性、过滤用户本人、泛称角色与公众人物/作者、跳过已有 active 卡主名/别名；按主名/别名归一合并（别名重叠兜底再并）；已有卡近似匹配（候选聚合/昵称合并后、候选间裁决前；exact / `小老阿大` 前缀昵称确定性折叠；同长 ≥3 单字差 token 走 LLM 裁决，same 折叠、不同人保留并加 note；`existing_skipped` 按折叠后的组计）；候选间前缀昵称确定性合并；剩余同长单字差候选对由轻量 LLM 裁决同人（同人合并、不同人标 `conflict`）；折叠记录（`folded_existing`/`folded_candidates`）随报告输出；分 `strong`（≥2 条独立记忆）/`conflict`/`weak`（1 条）；**只写 JSON/stdout 报告（0600），不写任何业务表、无 `--write`/`--accept`**；`--mode/--write/--rollback*/--list-runs` 互斥；成功标准是人工看报告（0 误建），后续再决定接受哪些建卡。见 §8.6。 |
 | D18 | 核心关系常驻注入：`people.is_core`（bool，默认 false；决策循环 `create_person`/`update_person` 按「配偶/恋人/父母/子女/兄弟姐妹及配偶直系近亲」标注，build 两类 seed 统一按关系语义标注，`merge_person` 取 OR，`forget_person`/改关系同步）；每次请求 `PromptResourceProvider.BuildDefault` 查当前用户 `is_core=1 AND status=active`（上限取 `person.core_relations_max`（默认 12），按 `COALESCE(last_mentioned_at, updated_at) DESC, id DESC`）写入 `Snapshot.CoreRelations`，`RenderSystemResources` 在 `</profile>` 后渲染 `<core_relations>` 极简行 `p:<id> <name>[<circle>] <relation>`（无 summary/facts；细节用 `person.get(id)`）；不进 checkpoint `resource_extra`，每轮 fresh 派生、`MergeSnapshotsForSystem` fresh 优先；空时输出字节不变；**不新增按关系词 search 的 prompt 规则**；`家庭结构` 只写无名骨架（见 §6.7）。 |
 
 ---
@@ -459,6 +460,7 @@ APP_ENV=prod go run ./cmd/person-build --mode enrich --write              # 写�
     [--user <user_id>] [--budget-tokens N] [--report <path>]   # --budget-tokens 默认 1,000,000，必须 >0
 APP_ENV=prod go run ./cmd/person-build --list-runs
 APP_ENV=prod go run ./cmd/person-build --rollback <run-id>                # 或 --rollback-batch <batch-id>
+APP_ENV=prod go run ./cmd/person-build --discover [--user <id>] [--budget-tokens N] [--report <path>]  # v2 发现报告（只读只报告）
 ```
 
 | 参数组合 | 行为 |
@@ -470,7 +472,8 @@ APP_ENV=prod go run ./cmd/person-build --rollback <run-id>                # 或 
 | `--mode enrich --write` | 写 enrich（只写 `accepted` facts，`needs_review` 不写） |
 | `--write` 无合法 `--mode` / `--mode compare --write` / 与 `--rollback*` 混用 | 报错退出（非 0），不做任何写 |
 | `--rollback <run-id>` / `--rollback-batch <batch-id>` | 仅回滚；与 `--mode/--write/--budget-tokens/--user/--list-runs` 互斥；可带 `--report` |
-| `--list-runs` | 只列 run；与 `--mode/--write/--budget-tokens/--user/--rollback*` 互斥；可带 `--report` |
+| `--list-runs` | 只列 run；与 `--mode/--write/--budget-tokens/--user/--rollback*/--discover` 互斥；可带 `--report` |
+| `--discover` | v2 发现报告（只读）；可与 `--user/--budget-tokens/--report` 搭配；与 `--mode/--write`、`--rollback*`、`--list-runs` 互斥；prod 不做写保护（无写入，只调用 LLM + 读库）；报告 0600 |
 | `--report <path>` | 可与上述任一单模式搭配（0600 写 JSON）；`--report` 自身不改变行为 |
 
 - **发布默认走 `--mode enrich --write`**：profile-only 只有姓名/关系/别名骨架（每人一两句），仅作 dry-run 对比基线、演练或极端预算受限时的显式选择；enrich 才去 memory/events/消息里补原话事实、摘要才够用（见 §8.3/§8.5）。
@@ -606,6 +609,23 @@ APP_ENV=prod go run ./cmd/person-build --rollback <run-id>                # 或 
 - **并发与锁**：MySQL `withPersonUserLock` 的 `GET_LOCK('person:<user_id>', 5)` 跨进程有效；第二个 CLI 拿锁超时 → 该用户标 `skipped_locked` 进报告、不写库，整次调用退出码非 0（其余用户照常跑完）；SQLite（test/local）只有进程内互斥，v1 仅单进程测试用，不支持两个 CLI 同时写本地库；
 - **rollback 冲突手工指引（v1 不自动修）**：冲突用户拒绝覆盖并列出冲突清单（类型/表/行 id/期望 after hash/当前 hash/来源），其余用户照滚、退出码非 0；处理：① 先消除冲突来源——新 fact 引用 created person 的走聊天纠正/`remove_fact`；别的卡 `merged_into` 指向 created person 的先解决合并（v1 无 split，走运维/备份）；字段被改/行缺失用 DB 备份核对；② 处理完重跑同一 `--rollback <run-id>`（幂等）；③ 或放弃该用户回滚，用备份文件恢复；错误信息附文档路径。
 
+### 8.6 v2 `--discover`（人物发现报告；v1 只读、只报告）
+
+- **目标**：rollout 前历史补齐——找出反复出现、关系明确但从没进过规范 profile 种子的人（如常珍、任恒飞）；不追求全面召回，不建长期后台发现。后续长期入口仍是聊天 `record_person`。
+- **源与分块**：只读 `user_memories`（按货真价实全历史分页，40 条/块）；events 由 memories 拼装，不作为独立证据重复计数；messages 噪声大 v1 不扫。用户选择：`--user` 显式；否则遍历至少 1 条记忆的用户。
+- **LLM 抽取 + 机械校验**：prompt 输入 `<self>`（用户本人称呼/账号）、`<existing>`（active 卡姓名/别名）、若干 `<m id date topic>` 记忆原文；要求输出候选 `name/aliases/relation/quotes[{memory_id,quote}]`。代码校验：
+  - quote 必须是对应本块记忆的逐字子串（≤`discoverQuoteMaxRunes` 截断后再校验）且含 name 或某 alias；每条候选至少 1 条 quote 含 name；同 memory 只留一条证据；
+  - name 过 `ValidatePersonName` + 非 `IsPersonAliasStopWord` + 非 discover 泛称/角色表（医生/房东/班长/师兄/用户本人等）；alias 过 `ValidatePersonAlias`，主名/别名去重封顶；
+  - 用户本人：profile `称呼/姓名/昵称` + CLI 传 username 进 `<self>` 并机械跳过（`self_skipped`）；已有 active 卡主名/别名机械跳过（`existing_skipped`）；
+  - 跨块合并：主名/别名归一相等（或别名集有交集）合并同组，证据按 memory_id 去重，relation 取首个非空；聚合后 `coalesceDiscoverGroups` 兜底再并别名/主名重叠的组（证据多者为主名，别名并入）；
+  - JSON 解析/调用失败重试 1 次，仍失败返回错误不静默；token 预算沿用 `budgetLLM`，耗尽保留 `ErrBudgetExhausted` 传播并退出非 0。
+- **归并与裁决**（只读，不写业务表；无 `--write`/`--accept`）：
+  - 已有卡近似匹配（候选聚合合并后、候选间昵称合并之后、候选间裁决之前；`existing_skipped` 按折叠后的组计）：exact（主名/别名归一相等）与 `小/老/阿/大` 前缀昵称（如 老cj→CJ）确定性折叠；同长 ≥3 单字差 token（如 常龙老弟/常勇老弟、任恒远/任恒飞）**走一次 LLM 裁决**（same → 折叠，rule=`similar_token_llm`；false → 保留候选并加 note；不再要求相同后缀）；命中折叠不再进候选，记 `folded_existing`（from/to/rule/mention_rows/evidence 摘要）；**不用 2 字名单字差匹配已有卡**（防 常珍 误中 常勇）；多张 active 卡（按卡 ID 去重）共享 token 时不自动折叠；
+  - 候选间：主名/别名重叠先并（含 `merge` 补 `p.name`、`coalesceDiscoverGroups` 循环并尽）；前缀昵称确定性合并（小任幸→任幸，记 `folded_candidates` rule=`prefix_nickname`，别名/证据并入）；
+  - 剩余同长单字差候选对（如 任星/任幸）由一次轻量 LLM 裁决（输入双方 name/aliases/relation/证据片段，输出 `{same,canonical,reason}`；解析失败重试 1 次、预算 sentinel 传播）：同人按 canonical/证据多者合并、错字变体不写进 aliases（记 `folded_candidates` rule=`llm_same` + reason）；不同人双方标 `conflict` 保留（不用 relation 文案相同判冲突）；
+  - 报告 JSON（stdout 摘要 + `--report` 0600）含每候选 `mentions/convs/days/aliases/relation/evidence/notes/conflicts`、`folded_existing`/`folded_candidates` 与过滤计数；排序 strong → conflict → weak，同类按证据数降序。
+- **成功标准**：在当前 dump 上人工看报告——应覆盖已知缺口人物（常珍、任恒飞、任幸、刘思嘉、蔡明玉、赵培栋、乐乐、小安泽等），不出现用户本人/泛称角色/已有卡重复；强候选误报 0；token 成本明显低于 enrich 预算（实测见 §20）。是否把候选写入建卡另开一轮决定（v1 不接收写入）。
+
 ---
 
 ## 9. 改动面清单
@@ -664,7 +684,7 @@ APP_ENV=prod go run ./cmd/person-build --rollback <run-id>                # 或 
 - **人 ↔ 事打通**：事件改按需注入后再做——人命中时用 `person_facts.event_id` 反查/带出该人相关事件摘要，事件命中时带出涉及的人物卡；
 - 人物关系边（人物↔人物）、跨语言别名匹配、人物卡设置页 UI、worker 只读人物检索、生日/提醒等衍生能力；
 - **写后自查 UI**：人物卡设置页 UI（含写后推卡片/确认卡、展示 `people/person_facts/status/merged_into` 供用户自查与批量纠错）；未来可再把确认前置为「推确认卡」（当前不阻塞写入）；
-- **离线新人物发现（v2）**：`person-build --discover`（或类似只报告不写模式）从历史对话/记忆扫描候选新人物，走同套校准/确认后再建卡；v1 不做（build 只从 profile 种子出发，不扫描/不报告）；
+- **离线新人物发现（v2）**：`person-build --discover` 已实现**只读只报告版**（§8.6 / D19），从 `user_memories` 抽候选并分类/给证据；写入建卡与 `--accept` 尚未做（需人工看报告后决定）；
 - 构建报告人工确认队列（若后续误合并较多再补 UI/确认流）；`--accept` 批量导入 `needs_review` 候选（v1 只报告不写）。
 
 ---
@@ -802,3 +822,32 @@ reviewer 复核 `3b73bc4a..e32c1a9e` 后修复的缺陷（全部带回归单测�
 - 覆盖校验：括号别名 token 未命中任何 seed 时，仅当同一行已有姓名/别名 token 命中 seed 才忽略（别名可选，ASR 错字别名可不收录，不报 `coverage_missing`）；整行无任何匹配（名字只在括号里）仍报 `coverage_missing`；seed 漏收别名不再触发重试逼回错字别名。摘要隐私变体引用的「保留旧摘要稳定信息」改成前文条目原名，避免引用悬空。决策循环 `is_core` schema 与 D18/§5.1/§5.2/§6.7 统一到完整核心关系口径。
 - 已知 P3（记录未修）：豁免按行判定，同行多个括号名且其中一个有效 seed 时（如 `阿明（明哥）、（常勇）: 兄弟` 仅有阿明 seed），其余仅括号名会被一并豁免；属极低概率非规范格式。
 - 不做：v1 自动发现常珍/任恒飞等未在 profile 种子里的新人物（留 v2 `--discover`）；拼音同音匹配注入（留 v2/v3）。
+
+## 20. 后续变更（2026-12-28）：v2 `--discover` 只读报告版实现与校准
+
+- 决定：用户拍板走 B 方案，第一版只出报告看候选，不写人物表、不提供 `--write`/`--accept`；实现见 §8.6 / D19。
+- 实现落点：
+  - `server/internal/agent/person_build_discover.go`：`Discover(ctx, userID, extraSelfNames...)` —— 全历史分页（`ListByUserForDiscover`，排除无痕来源、稳定 `created_at DESC, id DESC`）、40 条/块、LLM 抽取候选、机械校验（quote 原文子串 + `ContainsAliasToken` 含名/别名、统一大小写/ASCII 词界、每 memory 只留一条且优先含名引文、证据截断优先保留含名证据）、主名/别名合法性 + 泛称/角色/self 过滤、已有卡跳过（主名/别名）、跨块合并（主名/别名 + `p.name` 补别名 + `coalesceDiscoverGroups` 循环并重叠组）、相似名按证据量判 note/conflict（不再用 relation 文案判冲突）、`strong/weak/conflict` 分类与排序、JSON 解析失败重试 1 次、预算 sentinel 传播。
+  - `server/cmd/person-build/main.go` / `discover.go`：`--discover` flag；互斥校验抽为纯函数 `validateCLIFlags`（表驱动测试）；只读流程不触发 `--write`/`GuardProdWrite`/ephemeral 构建自检；用户选择 `--user` 或至少 1 条非无痕记忆的用户；用户计数失败按顺序写报告条目并继续其余用户；stdout 摘要 + `--report` 0600 JSON（含每候选证据与过滤计数）。
+  - `server/internal/service/user_memory_repo.go`：`ListByUser` 排序补 `id DESC` tie-breaker；新增 `ListByUserForDiscover`（同一排序 + `ephemeralMemoryExclusion`）。
+  - `server/internal/llmcost/scenario_scan_test.go`：登记 `callDiscoverLLM ChatSync background`。
+- 本地 dump 校准（`xhan_helper_test`，非 prod；只读；报告在临时目录 0600 不入库）：多轮调 prompt/机械规则（去用户本人 `hx`、泛称角色/公众人物/作者排除、rm 关系文案冲突、相似名按证据量给弱方 note）后，最终跑 v5：xhan 1,393 条记忆 → **26 候选（strong 13 / conflict 0 / weak 13）**、tokens **163,781**（预算 1,000,000）；xchang 15 条记忆 → 0 候选。强候选含 志菲、赵培栋（`大哥` 合并为别名）、常珍、杨勇（`嫂子`）、任恒飞（`恒飞哥`）、小安泽、蔡明玉、CJ妈妈、任幸、刘思嘉、泽楷、王兰、老cj；弱候选含 乐乐（本轮仅 1 条）、任星/小任幸/常龙（带与强候选近似名 note）、严启钊、余忠伟、冰块、小平菇、小胡、开心、惠茜、潘晨曦、笑姐；已有卡/用户本人/作者名人未进候选。LLM 输出有波动（同名候选强/弱行数每轮略变），报告只读不落库，用户按报告人工挑选。
+- 评审：reviewer 首轮 1 P1（merge 丢 `p.name` 别名）+ 5 P2（用户计数失败阻断其他用户、分页不稳定、无痕记忆未排除、引文大小写/ASCII 边界、聚合测试缺口）+ 4 P3；P1/P2 全部修复并补单测，P3 也全部处理（note 去重、报告顺序与用户顺序一致、repo 分页/无痕单测、self 测试断言可读性、CLI 校验纯函数测试）；复核无 P0/P1。最终 `make ci` 通过、覆盖率 ≥ `COVER_MIN`。
+- 产出阅读页（不进 git，`.opencode` ignore）：`.opencode/html/people-entity-discover/report.html`（由临时 JSON 生成，含边界/强/弱候选证据表与主题/字号控制条）。
+- 未做 / 留后续：`--accept`/写卡与人工确认、扫 messages/events、拼音/同音注入、候选写后复核；规范说明：报告含个人姓名/记忆片段，只放 0600 临时目录或 `.opencode`，不入仓库。
+
+
+## 21. 后续变更（2026-12-28）：discover 已有卡近似折叠与同人裁决
+
+- 反馈：v5 报告里 `老cj`（实为已有卡 CJ/常姣）、`常龙`（实为已有卡 常勇，别名「常勇老弟」）、`任星`/`小任幸`（实为 任幸）被错列为新候选/弱候选。
+- 改动（用户拍板 B：同长单字差走轻量 LLM 裁决）：
+  - `person_build_discover.go`：新增 `discoverExistingIndex.match`（exact → 前缀昵称 → 同长 ≥3 单字差 token；2 字名不猜）折叠已有卡并记 `FoldedExisting`；`mergeDiscoverNicknameGroups` 确定性合并候选间前缀昵称（小任幸→任幸）记 `FoldedCandidates` rule=`prefix_nickname`；`adjudicateSimilarGroups` + `callDiscoverAdjudicateLLM` 对剩余同长单字差候选对 LLM 裁决（`{same,canonical,reason}`；same=true 合并、错字变体不进别名、记 rule=`llm_same`；same=false 双方标 conflict；解析失败重试 1 次，预算耗尽传播）；删除旧「证据量不等只加 note」后处理；`scenario_scan_test` 登记 `callDiscoverAdjudicateLLM`。
+  - `cmd/person-build/discover.go`：报告/ stdout 增加 folded_existing/folded_candidates。
+  - 测试：`TestPersonBuildDiscover_FoldsExistingAndNickname`、`TestDiscoverAdjudicationRetryAndBudget`、helper/index/nickname 断言；EndToEnd/EvidenceCap 按裁决同人/不同人分支更新。
+  - 本地 dump v6：1,393 条记忆 → 25 候选（strong 13 / conflict 0 / weak 12），tokens 162,732；`folded_existing`：常龙→常勇（similar_token）、老cj→CJ（prefix_nickname）；`folded_candidates`：小任幸→任幸（prefix_nickname）、任星→任幸（llm_same，reason「均为常珍与任恒飞之女，姓名同音误记，同一家庭位置」）。强候选 任幸 4 条证据、别名「任幸宝宝、小任幸」；`大哥`/`赵培栋` 本轮 LLM 未给 大哥 别名仍分列（留后续可加括号别名机械合并，未做）。
+- 用户确认（2026-12-28）：**弱候选（只命中 1 条记忆）不处理**，后续靠在线聊天 `record_person` 自然生长；本报告只关注强候选与折叠记录，后续 `--accept`/写卡也只考虑强候选。
+- 未做：`--accept`/写卡、括号别名机械合并、messages/events 扫描。
+
+- 复核修复（2026-12-28）：`FoldedExisting/FoldedCandidates` 带 evidence 摘要；同 token 多张 active 卡（按卡 ID 去重）时不自动折叠；裁决后 `cleanupDiscoverConflicts` 清掉指向自身/已折叠名字的 conflict；`stripDiscoverNicknamePrefix` 结果再 normalize（老 cj）；相似名比较统一用 nrm；`runDiscover` 用户筛选/结果组装抽纯函数 `selectDiscoverUsers`/`discoverOutcome` 并补表驱动测试（count 失败继续、预算中止 stop、report 字段透传）。
+- 用户更正（2026-12-28）：`任恒飞/任恒远` 确实是同一个人（ASR/输入变体），不能用「≥2 字相同后缀」把同长单字差排除；已改为 **同长 ≥3 单字差 token 也走 LLM 裁决**（同人折叠 rule=`similar_token_llm`，不同人保留候选并加 note），不再要求后缀；2 字名仍不猜（防 常珍 误中 常勇）。下一步把拼音/模糊候选生成抽为 discover 与 record_person 共用的身份消解层（见新设计文档）。
+- 复核 P3（2026-12-28）：已有卡索引按卡 ID 存/返回（`existingCards[id]`，同名多卡时裁决不会取错卡）；补已有卡 `same=false` 保留候选+note、`Folded.Evidence`、已有卡 summary 进入裁决 prompt 的断言。

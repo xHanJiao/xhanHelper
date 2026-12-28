@@ -72,6 +72,12 @@ func TestPersonSummaryPromptAndCallLLM(t *testing.T) {
 	if !strings.Contains(personSummarySystemPrompt(true), personSummaryPrivacySuffix) {
 		t.Error("privacy prompt must include suffix")
 	}
+	if !strings.Contains(personSummarySystemPrompt(true), "本段优先覆盖前文「保留旧摘要稳定信息」") {
+		t.Error("privacy prompt must override stable-info retention")
+	}
+	if !strings.Contains(personSummarySystemPrompt(false), "已被 replaced/removed 的旧事实") {
+		t.Error("normal prompt must exclude replaced/removed facts from stable retention")
+	}
 	if strings.Contains(personSummarySystemPrompt(false), personSummaryPrivacySuffix) {
 		t.Error("normal prompt must not include privacy suffix")
 	}

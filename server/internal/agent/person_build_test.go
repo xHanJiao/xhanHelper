@@ -111,8 +111,8 @@ func TestPersonBuild_SourceRowsAndExtractSeeds(t *testing.T) {
 	if err != nil || len(issues) != 0 || len(srcRows) != 3 || len(seeds) != 1 {
 		t.Fatalf("ExtractSeeds retry wrong: seeds=%+v rows=%d issues=%+v err=%v", seeds, len(srcRows), issues, err)
 	}
-	if !seeds[0].IsCore || seeds[0].FieldOrigin != "重要关系" {
-		t.Fatalf("important-relation seed must be core + field origin: %+v", seeds[0])
+	if seeds[0].IsCore || seeds[0].FieldOrigin != "重要关系" {
+		t.Fatalf("important-relation seed must keep semantic is_core=false + field origin: %+v", seeds[0])
 	}
 	if !strings.Contains(fakeRetry.reqs[1].Messages[0].Content, "上次输出无法解析") {
 		t.Errorf("retry request missing hint: %s", fakeRetry.reqs[1].Messages[0].Content)
@@ -1090,6 +1090,31 @@ func TestPersonBuild_SeedIssuesRetryHintAndCoverageRetry(t *testing.T) {
 		t.Error("seed prompt missing named-person coverage rule")
 	}
 
+	if !strings.Contains(personBuildSeedPrompt, "两类 seed 统一按关系语义判断 is_core") ||
+		!strings.Contains(personBuildSeedPrompt, "语音识别错字") {
+		t.Error("seed prompt missing core/alias rules")
+	}
+	if strings.Contains(personBuildSeedPrompt, "重要关系的 seed 固定 is_core=true") {
+		t.Error("seed prompt still forces 重要关系 is_core=true")
+	}
+	if !strings.Contains(personBuildEnrichSystemPrompt, "语音识别错字") {
+		t.Error("enrich prompt missing ASR alias rejection rule")
+	}
+	foundAliasTool := false
+	for _, td := range buildToolDefs() {
+		for _, fn := range td.Functions {
+			if fn.Name == "add_candidate_alias" {
+				foundAliasTool = true
+				if !strings.Contains(fn.Description, "语音识别错字") {
+					t.Errorf("add_candidate_alias description missing ASR rule: %s", fn.Description)
+				}
+			}
+		}
+	}
+	if !foundAliasTool {
+		t.Error("buildToolDefs missing add_candidate_alias")
+	}
+
 	// seedIssuesRetryHint includes fact ids and truncates after 12 issues.
 	hint := seedIssuesRetryHint([]service.BuildSeedIssue{
 		{Kind: "coverage_missing", FactID: "f1", Reason: `token "阿勇" 未匹配任何 seed`},
@@ -1120,18 +1145,18 @@ func TestPersonBuild_SeedIssuesRetryHintAndCoverageRetry(t *testing.T) {
 
 	newEnv := func() *personTestEnv {
 		env := newPersonTestEnv(t)
-		env.seedProfileFact(model.UserProfileFact{ID: "f1", Field: "重要关系", Value: "常勇（阿勇）: 弟弟"})
+		env.seedProfileFact(model.UserProfileFact{ID: "f1", Field: "重要关系", Value: "常勇（阿勇）、林兰: 弟弟"})
 		return env
 	}
 
-	// first coverage failure -> retry succeeds -> seeds/issues nil.
+	// first coverage failure (missing 林兰) -> retry succeeds -> seeds/issues nil.
 	envOK := newEnv()
 	fakeOK := &personTestFakeLLM{script: []llm.Message{
 		{Content: `{"seeds":[{"name":"常勇","source_fact_ids":["f1"]}]}`},
-		{Content: `{"seeds":[{"name":"常勇","aliases":["阿勇"],"source_fact_ids":["f1"]}]}`},
+		{Content: `{"seeds":[{"name":"常勇","aliases":["阿勇"],"is_core":true,"source_fact_ids":["f1"]},{"name":"林兰","source_fact_ids":["f1"]}]}`},
 	}}
 	seeds, rows, issues, err := envOK.newBuilder(config.DefaultPersonConfig(), fakeOK).ExtractSeeds(context.Background(), "u1")
-	if err != nil || len(issues) != 0 || len(rows) != 1 || len(seeds) != 1 || len(seeds[0].Aliases) != 1 || seeds[0].Aliases[0] != "阿勇" || !seeds[0].IsCore {
+	if err != nil || len(issues) != 0 || len(rows) != 1 || len(seeds) != 2 || len(seeds[0].Aliases) != 1 || seeds[0].Aliases[0] != "阿勇" || !seeds[0].IsCore {
 		t.Fatalf("coverage retry success wrong: seeds=%+v issues=%+v err=%v", seeds, issues, err)
 	}
 	if fakeOK.calls != 2 {

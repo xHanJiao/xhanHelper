@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -32,6 +33,15 @@ func TestPersonLoopConfigAndPrompts(t *testing.T) {
 	}
 	if !strings.Contains(personLoopFinalRoundPrompt, "不要再调用任何工具") {
 		t.Error("final round prompt wrong")
+	}
+	// 人物摘要口径：人物词条体；不再使用旧事件式小传口径。
+	for _, want := range []string{"人物词条体", "首句定位", "中段主题化", "尾段近况", "目标 200–400 字", "语音识别错字", "又称…"} {
+		if !strings.Contains(personSummaryTemplate, want) {
+			t.Errorf("summary template missing %q", want)
+		}
+	}
+	if regexp.MustCompile(`事件式|小传|300\s*[-–—]\s*600|按时间顺序|按时间/重要度`).MatchString(personSummaryTemplate) {
+		t.Error("summary template still contains old wording")
 	}
 
 	// nil 依赖必须 panic 炸在明处。

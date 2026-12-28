@@ -234,6 +234,28 @@ func TestBuildHelpers_NoFalseTokensRegression(t *testing.T) {
 		}
 	}
 
+	// 括号别名未收录（例如按 ASR 错字规则被丢弃）不阻断覆盖校验；主名缺失仍报。
+	aliasDropRows := []model.UserProfileFact{{ID: "r1", Field: "重要关系", Value: "阿明（明哥）: 朋友"}}
+	aliasDropSeeds, aliasDropIssues := ValidateAndNormalizeBuildSeeds(aliasDropRows, []BuildSeed{{Name: "阿明", SourceFactIDs: []string{"r1"}}})
+	if len(aliasDropSeeds) != 1 || len(aliasDropIssues) != 0 {
+		t.Fatalf("unmatched bracket alias should be ignored: seeds=%d issues=%v", len(aliasDropSeeds), peIssueReasons(aliasDropIssues))
+	}
+	// 名字只在括号里且未抽 seed（整行无任何匹配 token）仍必须报 coverage_missing。
+	for _, tc := range []struct {
+		name  string
+		field string
+		value string
+	}{
+		{"important_only_paren", "重要关系", "（常勇）: 弟弟"},
+		{"family_only_paren", "家庭结构", "有个弟弟（常勇）同住"},
+	} {
+		rowsParen := []model.UserProfileFact{{ID: "rp", Field: tc.field, Value: tc.value}}
+		_, issuesParen := ValidateAndNormalizeBuildSeeds(rowsParen, []BuildSeed{})
+		if !peHasIssue(issuesParen, "coverage_missing", "常勇") {
+			t.Fatalf("%s: 名字只在括号内且无 seed 应报 coverage_missing: %v", tc.name, peIssueReasons(issuesParen))
+		}
+	}
+
 	// 5. 三条纯无名骨架样例放行
 	rows4 := []model.UserProfileFact{
 		{ID: "s1", Field: "家庭结构", Value: "有妻子"},
@@ -340,14 +362,14 @@ func TestValidateAndNormalizeBuildSeeds_Issues(t *testing.T) {
 	if len(seeds) != 10 {
 		t.Fatalf("seeds 数 = %d, want 10", len(seeds))
 	}
-	if !byName["李"].IsCore {
-		t.Fatal("李 来自重要关系，is_core 应强制 true")
+	if byName["李"].IsCore {
+		t.Fatal("李 来自重要关系且未标 is_core，不应被强制 true")
 	}
 	if byName["吴十"].Circle != "" {
 		t.Fatalf("非法 circle 应清空: %+v", byName["吴十"])
 	}
-	if byName["吴十"].FieldOrigin != "重要关系" || !byName["吴十"].IsCore {
-		t.Fatalf("吴十 重要关系来源应 is_core/FieldOrigin: %+v", byName["吴十"])
+	if byName["吴十"].FieldOrigin != "重要关系" || byName["吴十"].IsCore {
+		t.Fatalf("吴十 重要关系来源应仅保留 FieldOrigin、不强制 is_core: %+v", byName["吴十"])
 	}
 	if byName["周九"].Aliases == nil || len(byName["周九"].Aliases) != 1 || byName["周九"].Aliases[0] != "小九" {
 		t.Fatalf("周九 别名应只保留小九: %+v", byName["周九"].Aliases)

@@ -84,10 +84,10 @@ const personBuildSeedPrompt = `你从用户的「重要关系」「家庭结构�
 - 正常格式「人名: 关系, 简介」用冒号前前缀里的姓名（多个用、/，分隔）；括号里的内容是别名。
 - 家庭结构只拆具名人物（如「弟常勇」→ 常勇）；无名骨架（如「有妻子」「父母在西安」「外婆同住」）不要造人。
 - 每个 seed 必须有 source_fact_ids（来自输入的 fact id），且至少一个 source_fact_id 的原文包含该主名/别名。
-- 重要关系的 seed 固定 is_core=true；家庭结构 seed 按关系语义判断 is_core（配偶/恋人/父母/子女等最亲密关系为 true，一般亲戚朋友同事 false）。
+- 两类 seed 统一按关系语义判断 is_core（不再按字段固定）：配偶/恋人/父母/子女/兄弟姐妹及配偶的直系近亲为 true；朋友/同事/前同事/一般熟人/朋友配偶等为 false。
 - 同一人的多条合并成一个 seed。
 - 原文里每个有名字的人物都要拆成 seed，包括关系描述里提到的第三方（如「爱人雪桐」「其弟弟常勇」）；不得漏人。无名角色（「外婆」「朋友」「同事」等没有具体名字）不要造人。
-- 别名只能取原文出现过的叫法（2–32 字，非泛称/亲属称谓/停用词）。
+- 别名只能取原文出现过的叫法（2–32 字，非泛称/亲属称谓/停用词）；不把语音识别错字、同音误记、单次错别字当别名。
 只输出 JSON，不要解释：
 {"seeds":[{"name":"主名","aliases":["别名"],"relation":"与用户关系","circle":"家人|伴侣|朋友|同事|邻居|其他|","is_core":false,"source_fact_ids":["id"]}]}`
 
@@ -882,7 +882,7 @@ func buildToolDefs() []llm.ToolDefinition {
 				"source_id": str("来源 id（message/memory/profile fact id）"), "topic": str("可选主题词（≤32 字）"),
 				"said_at": str("可选 RFC3339 时间"), "event_id": str("可选关联事件 id"),
 			}, "quote", "source_type", "source_id")},
-			{Name: "add_candidate_alias", Description: "收集一条候选别名（只允许来自用户消息原文，须与该消息里 seed 主名/已知别名同时出现）", Parameters: obj(map[string]interface{}{
+			{Name: "add_candidate_alias", Description: "收集一条候选别名（只允许来自用户消息原文，须与该消息里 seed 主名/已知别名同时出现；不收语音识别错字/同音误记/单次错别字）", Parameters: obj(map[string]interface{}{
 				"alias": str("别名（2-32 字，非泛称/停用词）"), "source_type": str("固定 message"),
 				"source_id": str("来源用户消息 id"),
 			}, "alias", "source_type", "source_id")},
@@ -894,7 +894,7 @@ const personBuildEnrichSystemPrompt = `你是人物卡资料补全助手：针�
 规则：
 - 只用确定性关键词（seed 主名/别名）检索，不做语义推测/代词指代；全历史无时间窗，结果新→旧；需要更旧时用 search_messages 的 before 翻页。
 - 只收集有原文依据的内容：每条候选事实必须用 add_candidate_fact 并给出 source_type/source_id，quote 必须逐字连续摘录原文（不得改写/拼接）；event summary 不能当 quote（要引用事件正文请引用其归属 memory/用户消息）。
-- 别名只允许来自用户消息原文且同消息出现 seed 主名/已知别名；不确定的别名/归属请仍可用 add_candidate_alias 交由系统判 needs_review。
+- 别名只允许来自用户消息原文且同消息出现 seed 主名/已知别名；只收稳定真实昵称/另一种正式叫法，不收语音识别错字、同音误记、单次错别字；不确定的别名/归属请仍可用 add_candidate_alias 交由系统判 needs_review。
 - 与 seed 关系冲突、不含 seed 名字的信息不采纳为 accepted（系统会标 needs_review）。
 - 命中归属不明确或不确定时不要硬写；无更多证据就停止调用工具、直接结束。
 - 你不知道的事不要编造；不要向用户提问。`

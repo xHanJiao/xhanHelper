@@ -133,17 +133,23 @@ func (s *personLoopState) noteCorrection(personID, note string) {
 	}
 }
 
-// personSummaryTemplate — 事件式人物摘要生成口径（唯一模板常量；决策循环 update_summary / 兜底重写 /
+// personSummaryTemplate — 人物词条体摘要生成口径（唯一模板常量；决策循环 update_summary / 兜底重写 /
 // person-build / 隐私清理变体共用，参数切换）。
-const personSummaryTemplate = `你在为一个人物卡撰写「事件式摘要」。
-输出：第三人称事件式小传，2–3 段自然语言；不是字段清单、不是 facts 复述、不是流水账——不用 bullet、不加标题、不写「别名：X；关系：Y」式复述。首句交代身份关系与称呼，其后按时间/重要度写关键经历和近况。目标 300–600 字，硬上限取配置的 summary_max_runes；信息少就写短（1–2 句），只有名字无关系无事实的新卡保持空串。
+const personSummaryTemplate = `你在为一个人物卡撰写「人物词条」。
+输出：第三人称人物词条体，像百科词条导语加主题化短句；不是字段清单、不是 facts 复述、不是按时间铺开的流水账——不用 bullet、不加标题、不写「别名：X；关系：Y」式字段行。
+结构：
+- 首句定位：主名 + 与用户的关系/身份 + 最基本的稳定属性（出生/籍贯/职业/核心特征），让人一眼知道这是谁；别名只用于识别，不要罗列别名清单或写「又称…」，明显的语音识别错字/同音误记（如名字被识别成同音错字）不写进摘要，只在确为真实常用昵称/正式称呼时可自然带出。
+- 中段主题化：把稳定信息按主题归并（家庭与关系网、习惯/偏好/性格、长期状态），同类信息放一起，不按日期顺序铺；用短句和分号，能省则省，电报式压缩。
+- 尾段近况：只保留仍在持续、以后还会被问到的事（长期状态、进行中的计划、关系变化、重要经历）；一次性消费、单顿饭局、临时动作（如装东西/取快递）、家具布置等日常琐事、某天行程、金额结算、聊天/文档操作过程细节一律不写。
+取舍：优先保留稳定、可复用、能帮助识别与回答的身份/关系/偏好/长期状态；判断标准是「以后还可能被问到、能帮助认出这个人或接上话」，只是发生过、很快失效的琐事和重复信息删掉；近况只写影响关系/计划/状态的变化，不记流水账。例如不要写「某次聚餐吃了什么/送了什么东西/某天去了哪里/代垫了多少钱」。目标 200–400 字；信息少就写 1–2 句；只有名字无关系无事实的新卡保持空串；硬上限取配置的 summary_max_runes。
 约束：
 - 只写输入里出现的事实，不编造动机、评价或细节；不写「据记录」「暂时」等元话术或时间戳。
 - replaced/removed 的旧事实不得继续出现；与旧摘要冲突时以最新 active facts 为准（旧摘要只作为未冲突信息的压缩记忆）。
+- 保留旧摘要稳定信息：已有摘要中的稳定信息继续保留，除非被新事实覆盖或属于已被 replaced/removed 的旧事实；不要因为最近 facts 少就把旧的核心身份/关系丢掉（隐私清理变体除外）。
 - 输出只包含摘要正文，不要任何解释或前后缀；无实质变化不重写，失败保留旧值。`
 
 // personSummaryPrivacySuffix — 隐私清理摘要变体追加口径（普通转无痕销毁硬删事实后重算）。
-const personSummaryPrivacySuffix = `本次是隐私清理后的保守重算：只保留现有 facts 能支持的内容，旧摘要中无法由现有 facts 支撑的细节一律删掉；没有 facts 且没有关系时输出空串。`
+const personSummaryPrivacySuffix = `本次是隐私清理后的保守重算：只保留现有 facts 能支持的内容，旧摘要中无法由现有 facts 支撑的细节一律删掉；没有 facts 且没有关系时输出空串。本段优先覆盖前文「保留旧摘要稳定信息」：看似稳定的身份、关系、偏好细节若无法由现有 facts 支撑，或属于已被 replaced/removed 的旧事实，一律不得保留。`
 
 // personLoopInstruction — 人物决策循环操作指令（不包含摘要模板正文，摘要口径拼 personSummaryTemplate）。
 const personLoopInstruction = `你是人物卡的写入决策助手。你根据本轮候选（name/aliases/relation/circle/facts/note）和现有候选卡决定：新建、更新、追加/替换/移除事实、改摘要、合并或忘掉；也可以什么都不做（不调用写入函数）。
@@ -160,7 +166,7 @@ const personLoopInstruction = `你是人物卡的写入决策助手。你根据�
 - 事实：用户原话逐字摘录才可写入 add_fact/replace_fact；一个 fact 只能归到有依据的人；不确定归属不写。用户纠正/否认某条事实时 replace_fact（旧行保留历史）或 remove_fact；记错/忘掉 → remove_fact。
 - 合并 merge_person(keep_id, merge_id)：仅证据明确时使用（同名/别名完全相等，或用户原话明确说就是同一个人）。证据不足且没有区分线索时本轮不写任何东西（返回 none），不要猜、不合并、不追问用户。证据不足但有区分线索（用户明确否认同一人/不同 relation 或 aliases）→ 建第二张同名卡。
 - 忘掉 forget_person(person_id)：仅当用户明确要求「忘掉某人/别再记这个人」时调用（note 含要求忘掉）。
-- 核心关系：is_core 按关系语义标注（配偶/恋人/父母/子女等最亲密关系为 true，一般亲戚朋友同事 false）；改 relation 时重判并传 is_core。merge_person 取 OR。
+- 核心关系：is_core 按关系语义标注（配偶/恋人/父母/子女/兄弟姐妹及配偶直系近亲为 true；朋友/同事/一般熟人/朋友配偶等为 false）；改 relation 时重判并传 is_core。merge_person 取 OR。
 - 敏感信息：v1 不自动拦截；用户明确说「这个别记/忘掉」时本轮不写（已有卡要求忘掉则 forget_person）。
 - 摘要 update_summary(person_id, summary)：有实质变化（facts/aliases/relation/circle/name 变化）时按摘要口径重写；用户纠正（replace_fact/remove_fact/改 relation）必须重写；同轮多次调用最后一次生效；summary 超长/非法会返回可纠错文案。只有名字无关系无事实的新卡不生成摘要（保持空串）。
 - 不向用户发问确认、不返回 needs_confirm；系统自动落库。
@@ -206,7 +212,7 @@ func personLoopToolDefs(maxIterations int) []llm.ToolDefinition {
 			{Name: "create_person", Description: "新建人物卡（撞名会拒绝并返回候选；带区分性 relation/aliases 可建第二张同名卡）", Parameters: obj(map[string]interface{}{
 				"name": str("主名（2–64 字）"), "circle": str("可选：家人/伴侣/朋友/同事/邻居/其他"),
 				"relation": str("与用户关系（≤128 字）"), "aliases": arrStr("其他叫法（只能来自本次候选 aliases）"),
-				"is_core": boolSchema("是否核心关系（配偶/恋人/父母/子女等）"),
+				"is_core": boolSchema("是否核心关系（配偶/恋人/父母/子女/兄弟姐妹及配偶直系近亲为 true）"),
 				"facts":   arrStr("可选：要作为首条事实写入的原话摘录（必须来自候选 facts，已逐字校验）"),
 			}, "name")},
 			{Name: "update_person", Description: "更新人物卡字段/改名/增删别名/改核心标记", Parameters: obj(map[string]interface{}{
@@ -214,7 +220,7 @@ func personLoopToolDefs(maxIterations int) []llm.ToolDefinition {
 				"circle": str("可选：新分组"), "new_name": str("可选：新主名（旧主名自动并入 aliases）"),
 				"add_aliases":    arrStr("可选：新增别名（须来自本次候选 aliases 且不撞别人）"),
 				"remove_aliases": arrStr("可选：移除别名（须当前在卡上）"),
-				"is_core":        boolSchema("可选：是否核心关系"),
+				"is_core":        boolSchema("可选：是否核心关系（配偶/恋人/父母/子女/兄弟姐妹及配偶直系近亲为 true）"),
 			}, "person_id")},
 			{Name: "add_fact", Description: "追加一条原话事实（quote 必须来自候选 facts，否则拒绝）", Parameters: obj(map[string]interface{}{
 				"person_id": str("人物卡 id（只能取自 <candidates>）"), "quote": str("用户原话逐字摘录"),

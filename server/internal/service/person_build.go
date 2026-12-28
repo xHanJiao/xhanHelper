@@ -389,12 +389,11 @@ func ValidateAndNormalizeBuildSeeds(rows []model.UserProfileFact, raw []BuildSee
 				issues = append(issues, BuildSeedIssue{Kind: "unresolved", Reason: fmt.Sprintf("seed %q 主名/别名不在来源原文中", s.Name)})
 			}
 		}
-		// is_core：重要关系固定 true；家庭结构按 seed 语义判定（LLM 输出）。
-		if seedFieldOrigin(s, rowByID) == "重要关系" {
-			s.IsCore = true
-			s.FieldOrigin = "重要关系"
+		// is_core：两类来源统一按关系语义判定（seed LLM 输出；不再按字段强制）；FieldOrigin 仍按来源推导，预设非空且无法推导时保留。
+		if origin := seedFieldOrigin(s, rowByID); origin == "重要关系" {
+			s.FieldOrigin = origin
 		} else if s.FieldOrigin == "" {
-			s.FieldOrigin = seedFieldOrigin(s, rowByID)
+			s.FieldOrigin = origin
 		}
 	}
 	matchers := seedMatchers(seeds)
@@ -421,9 +420,21 @@ func ValidateAndNormalizeBuildSeeds(rows []model.UserProfileFact, raw []BuildSee
 			tokens = append(tokens, st...)
 		}
 		tokens = append(tokens, scanKinTokens(row.Value)...)
+		rowHasMatchedToken := false
+		for _, tok := range tokens {
+			if idxs, _ := matchUnique(tok.Text); len(idxs) > 0 {
+				rowHasMatchedToken = true
+				break
+			}
+		}
 		for _, tok := range tokens {
 			idxs, unique := matchUnique(tok.Text)
 			if len(idxs) == 0 {
+				// 括号别名只是可选补充（可能是 ASR 错字）：仅当同一行已有姓名/别名命中 seed 时忽略；
+				// 整行无任何匹配（名字只写在括号里）仍按漏人报 coverage_missing。
+				if rowHasMatchedToken && (tok.Source == "structured_alias" || tok.Source == "paren") {
+					continue
+				}
 				issues = append(issues, BuildSeedIssue{Kind: "coverage_missing", FactID: row.ID, Field: row.Field,
 					Reason: fmt.Sprintf("token %q（%s）未匹配任何 seed", tok.Text, tok.Source)})
 				continue

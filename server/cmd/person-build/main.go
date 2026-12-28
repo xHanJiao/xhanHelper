@@ -9,6 +9,7 @@
 //	APP_ENV=prod go run ./cmd/person-build --list-runs
 //	APP_ENV=prod go run ./cmd/person-build --rollback <run-id>
 //	APP_ENV=prod go run ./cmd/person-build --rollback-batch <batch-id>
+//	APP_ENV=prod go run ./cmd/person-build --accept-from <report.json> --accept 名字1,名字2 [--write]
 package main
 
 import (
@@ -88,6 +89,7 @@ type buildReport struct {
 	TokensUsed    int64                      `json:"tokens_used"`
 	Users         []userBuildReport          `json:"users,omitempty"`
 	Discover      []discoverUserReport       `json:"discover,omitempty"`
+	Accept        []acceptUserReport         `json:"accept,omitempty"`
 	Runs          []runSummary               `json:"runs,omitempty"`
 	Rollback      *agent.RollbackResult      `json:"rollback,omitempty"`
 	RollbackBatch *agent.RollbackBatchResult `json:"rollback_batch,omitempty"`
@@ -162,6 +164,8 @@ type cliFlags struct {
 	rollback      string
 	rollbackBatch string
 	discover      bool
+	acceptFrom    string
+	acceptNames   string
 }
 
 // validateCLIFlags 参数互斥矩阵（纯函数，单测覆盖）；返回生效 modeVal。
@@ -185,8 +189,20 @@ func validateCLIFlags(f cliFlags) (string, error) {
 			return "", errors.New("--discover 不能与 --mode 同用")
 		}
 	}
+	acceptMode := f.acceptFrom != "" || strings.TrimSpace(f.acceptNames) != ""
+	if acceptMode {
+		if strings.TrimSpace(f.acceptFrom) == "" || strings.TrimSpace(f.acceptNames) == "" {
+			return "", errors.New("--accept-from 与 --accept 必须同时提供")
+		}
+		if f.discover || f.modeSet || f.listRuns || f.rollback != "" || f.rollbackBatch != "" {
+			return "", errors.New("--accept-from/--accept 不能与 --mode/--discover/--rollback*/--list-runs 同用")
+		}
+	}
 	if f.budget <= 0 {
 		return "", fmt.Errorf("--budget-tokens 必须 > 0（当前 %d）", f.budget)
+	}
+	if acceptMode {
+		return "discover-accept", nil
 	}
 	modeVal := f.mode
 	if modeVal == "" {
@@ -214,7 +230,7 @@ func run() int {
 	}
 	var (
 		mode          = flag.String("mode", "", "profile-only | enrich | compare (默认 compare dry-run)")
-		write         = flag.Bool("write", false, "真正写入（需显式 --mode profile-only|enrich；prod 需 CONFIRM_PROD=yes）")
+		write         = flag.Bool("write", false, "真正写入（需显式 --mode profile-only|enrich，或与 --accept-from/--accept 同用；prod 需 CONFIRM_PROD=yes）")
 		userFlag      = flag.String("user", "", "只处理指定 user_id")
 		budgetFlag    = flag.Int64("budget-tokens", defaultBudgetTokens, "--budget-tokens 默认 1,000,000（>0，覆盖 A/B/C 全部 LLM 调用）")
 		reportPath    = flag.String("report", "", "写 JSON 报告路径（0600；个人数据不得入仓库）")
@@ -222,6 +238,8 @@ func run() int {
 		rollback      = flag.String("rollback", "", "回滚指定 run-id")
 		rollbackBatch = flag.String("rollback-batch", "", "回滚指定 batch-id")
 		discover      = flag.Bool("discover", false, "v2 人物发现报告（只读只报告，不写库；不能与 --mode/--write/--rollback* 同用）")
+		acceptFrom    = flag.String("accept-from", "", "从 --discover 报告 JSON 读取候选（与 --accept 同用）")
+		acceptNames   = flag.String("accept", "", "要接受的 strong 候选主名，逗号分隔（与 --accept-from 同用；默认 dry-run，--write 才写）")
 	)
 	flag.Parse()
 	budgetSet, modeSet := false, false
@@ -241,6 +259,7 @@ func run() int {
 		mode: *mode, modeSet: modeSet, write: *write, userFlag: *userFlag,
 		budget: *budgetFlag, budgetSet: budgetSet, listRuns: *listRuns,
 		rollback: *rollback, rollbackBatch: *rollbackBatch, discover: *discover,
+		acceptFrom: *acceptFrom, acceptNames: *acceptNames,
 	})
 	if verr != nil {
 		return fail("%s", verr.Error())
@@ -313,6 +332,17 @@ func run() int {
 		Runs:          repos.PersonBuildRun,
 		Embedder:      embedder,
 	}, cfg.Person)
+
+	if *acceptFrom != "" || strings.TrimSpace(*acceptNames) != "" {
+		report.Action = "accept"
+		report.Mode = "discover-accept"
+		exitCode := runAccept(ctx, builder, cfg, budgetClient, *userFlag, *acceptFrom, *acceptNames, *write, report)
+		report.TokensUsed = budgetClient.used
+		if !writeReport() {
+			return 1
+		}
+		return exitCode
+	}
 
 	if *rollback != "" || *rollbackBatch != "" {
 		config.GuardProdWrite(cfg.DB.Database)

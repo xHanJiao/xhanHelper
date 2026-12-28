@@ -736,6 +736,9 @@ func TestPersonBuild_AddCandidateFact(t *testing.T) {
 	if mf.MemoryID == nil || *mf.MemoryID != mem.ID || mf.EventID == nil || *mf.EventID != "explicit-ev" {
 		t.Errorf("memory fact ids wrong: %+v", mf)
 	}
+	if mf.SourceConvID != nil {
+		t.Errorf("memory without source_conv_id should keep nil: %+v", mf.SourceConvID)
+	}
 	if !mf.SaidAt.Equal(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)) {
 		t.Errorf("explicit said_at should override: %v", mf.SaidAt)
 	}
@@ -750,6 +753,20 @@ func TestPersonBuild_AddCandidateFact(t *testing.T) {
 	if !mf2.SaidAt.Equal(env.now.Add(-time.Hour)) || mf2.EventID == nil || *mf2.EventID != evID {
 		t.Errorf("memory meta fallback wrong: %+v", mf2)
 	}
+	// memory with source conversation carries source_conv_id into the fact.
+	convID := "c1"
+	memConv := env.seedMemory(model.UserMemory{ID: "mem2", MemoryValue: "常勇在西安工作", SourceConvID: &convID, CreatedAt: env.now.Add(-30 * time.Minute)})
+	stConv := env.newBuildState(seed, buildTierNormal, 20, nil)
+	res = personTestExecBuild(stConv, "add_candidate_fact", map[string]any{
+		"quote": "常勇在西安工作", "source_type": "memory", "source_id": memConv.ID,
+	})
+	if out = personTestResultMap(t, res); out["status"] != "accepted" {
+		t.Fatalf("memory conv fact rejected: %+v", out)
+	}
+	mfConv := stConv.res.AcceptedFacts[0]
+	if mfConv.SourceConvID == nil || *mfConv.SourceConvID != convID || mfConv.MemoryID == nil || *mfConv.MemoryID != memConv.ID {
+		t.Errorf("memory fact should carry source_conv_id: %+v", mfConv)
+	}
 	// profile source.
 	res = personTestExecBuild(st, "add_candidate_fact", map[string]any{
 		"quote": "弟弟：常勇（阿勇）", "source_type": "profile", "source_id": pf.ID,
@@ -759,7 +776,7 @@ func TestPersonBuild_AddCandidateFact(t *testing.T) {
 		t.Fatalf("profile fact rejected: %+v", out)
 	}
 	profFact := st.res.AcceptedFacts[2]
-	if profFact.SourceType != model.PersonSourceProfile || profFact.MemoryID != nil || profFact.EventID != nil {
+	if profFact.SourceType != model.PersonSourceProfile || profFact.MemoryID != nil || profFact.EventID != nil || profFact.SourceConvID != nil {
 		t.Errorf("profile fact fields wrong: %+v", profFact)
 	}
 

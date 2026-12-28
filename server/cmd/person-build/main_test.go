@@ -269,6 +269,27 @@ func TestValidateCLIFlags(t *testing.T) {
 		{"discover rollback", func(f *cliFlags) { f.discover = true; f.rollback = "r1" }, "--rollback/--rollback-batch", ""},
 		{"discover rollback-batch", func(f *cliFlags) { f.discover = true; f.rollbackBatch = "b1" }, "--rollback/--rollback-batch", ""},
 		{"discover list-runs", func(f *cliFlags) { f.discover = true; f.listRuns = true }, "--list-runs", ""},
+		{"accept dry-run", func(f *cliFlags) { f.acceptFrom = "r.json"; f.acceptNames = "任幸,志菲" }, "", "discover-accept"},
+		{"accept write", func(f *cliFlags) { f.acceptFrom = "r.json"; f.acceptNames = "任幸"; f.write = true }, "", "discover-accept"},
+		{"accept with user/budget", func(f *cliFlags) {
+			f.acceptFrom = "r.json"
+			f.acceptNames = "任幸"
+			f.userFlag = "u1"
+			f.budget = 500
+		}, "", "discover-accept"},
+		{"accept missing from", func(f *cliFlags) { f.acceptNames = "任幸" }, "--accept-from 与 --accept 必须同时提供", ""},
+		{"accept missing names", func(f *cliFlags) { f.acceptFrom = "r.json" }, "--accept-from 与 --accept 必须同时提供", ""},
+		{"accept blank names", func(f *cliFlags) { f.acceptFrom = "r.json"; f.acceptNames = "  " }, "--accept-from 与 --accept 必须同时提供", ""},
+		{"accept with discover", func(f *cliFlags) { f.acceptFrom = "r.json"; f.acceptNames = "任幸"; f.discover = true }, "--accept-from/--accept 不能与", ""},
+		{"accept with mode", func(f *cliFlags) {
+			f.acceptFrom = "r.json"
+			f.acceptNames = "任幸"
+			f.mode = "enrich"
+			f.modeSet = true
+		}, "--accept-from/--accept 不能与", ""},
+		{"accept with list-runs", func(f *cliFlags) { f.acceptFrom = "r.json"; f.acceptNames = "任幸"; f.listRuns = true }, "--accept-from/--accept 不能与", ""},
+		{"accept with rollback", func(f *cliFlags) { f.acceptFrom = "r.json"; f.acceptNames = "任幸"; f.rollback = "r1" }, "--accept-from/--accept 不能与", ""},
+		{"accept zero budget", func(f *cliFlags) { f.acceptFrom = "r.json"; f.acceptNames = "任幸"; f.budget = 0 }, "--budget-tokens 必须 > 0", ""},
 		{"list-runs discover", func(f *cliFlags) { f.listRuns = true; f.discover = true }, "--list-runs", ""},
 		{"list-runs user", func(f *cliFlags) { f.listRuns = true; f.userFlag = "u1" }, "--list-runs", ""},
 		{"rollback and rollback-batch", func(f *cliFlags) { f.rollback = "r1"; f.rollbackBatch = "b1" }, "--rollback 与 --rollback-batch 互斥", ""},

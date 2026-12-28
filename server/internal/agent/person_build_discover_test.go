@@ -1095,3 +1095,36 @@ func TestPersonBuildDiscover_ChainFoldRewritesFoldedCandidateTo(t *testing.T) {
 		t.Fatalf("chain fully folded should leave no candidates: %+v", res.Candidates)
 	}
 }
+
+func TestPersonBuildDiscover_IsCoreParsedAndMerged(t *testing.T) {
+	env := newPersonTestEnv(t)
+	m1 := env.seedMemory(model.UserMemory{
+		MemoryKey: "k1", ContentHash: "h1", CreatedAt: env.now,
+		MemoryValue: "常珍是CJ的姐姐，和用户是一家人。",
+	})
+	script := `{"candidates":[{"name":"常珍","aliases":["珍姐"],"relation":"CJ的姐姐","is_core":true,"quotes":[{"memory_id":"` + m1.ID + `","quote":"常珍是CJ的姐姐"}]}]}`
+	fake := &personTestFakeLLM{script: []llm.Message{{Content: script}}}
+	res, err := env.newBuilder(config.DefaultPersonConfig(), fake).Discover(context.Background(), "u1")
+	if err != nil {
+		t.Fatalf("Discover: %v", err)
+	}
+	if len(res.Candidates) != 1 || !res.Candidates[0].IsCore {
+		t.Fatalf("is_core not parsed into candidate: %+v", res.Candidates)
+	}
+	if !strings.Contains(fake.reqs[0].SystemPrompt, "is_core") || !strings.Contains(fake.reqs[0].SystemPrompt, "配偶/恋人/父母/子女/兄弟姐妹") {
+		t.Errorf("discover prompt missing is_core rule: %s", fake.reqs[0].SystemPrompt)
+	}
+
+	// 合并时 is_core 取 OR。
+	dst := &discoverGroup{name: "甲", nrm: "甲", aliasNrm: map[string]bool{}, evidence: map[string]DiscoverEvidence{}, isCore: false}
+	src := &discoverGroup{name: "甲", nrm: "甲", aliasNrm: map[string]bool{}, evidence: map[string]DiscoverEvidence{}, isCore: true}
+	mergeDiscoverGroup(dst, src)
+	if !dst.isCore {
+		t.Error("mergeDiscoverGroup must OR is_core")
+	}
+	dst2 := &discoverGroup{name: "乙", nrm: "乙", aliasNrm: map[string]bool{}, evidence: map[string]DiscoverEvidence{}}
+	dst2.merge(discoverParsed{name: "乙", nrm: "乙", isCore: true})
+	if !dst2.isCore {
+		t.Error("discoverGroup.merge must OR is_core")
+	}
+}

@@ -98,8 +98,12 @@ func runDiscover(ctx context.Context, builder *agent.PersonBuilder, repos *app.R
 			if len(c.Conflicts) > 0 {
 				conflictStr = " conflicts=" + strings.Join(c.Conflicts, "/")
 			}
-			fmt.Printf("  [%s] %s%s relation=%s rows=%d convs=%d days=%d%s\n",
-				c.Class, c.Name, aliasStr, c.Relation, c.MentionRows, c.DistinctConv, c.DistinctDays, conflictStr)
+			coreStr := ""
+			if c.IsCore {
+				coreStr = " core=true"
+			}
+			fmt.Printf("  [%s] %s%s%s relation=%s rows=%d convs=%d days=%d%s\n",
+				c.Class, c.Name, aliasStr, coreStr, c.Relation, c.MentionRows, c.DistinctConv, c.DistinctDays, conflictStr)
 			for _, ev := range c.Evidence {
 				fmt.Printf("    - %s [%s] %s\n", ev.Date, ev.Topic, ev.Quote)
 			}

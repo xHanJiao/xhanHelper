@@ -225,4 +225,5 @@
 - 新增/修改：`server/go.mod`/`go.sum`（go-pinyin v0.21.0）；`server/internal/service/person_identity.go` + `_test.go`；`server/internal/agent/person_build_discover.go` + `_test.go`、`person_loop.go`、`person_loop_types.go`、`person_loop_tools.go` + 测试；`server/cmd/person-build/discover.go` + `_test.go`；`server/internal/tool/record_person.go` + `_test.go`；`docs/design/people-entity/design.md`、本文件。
 - 最终口径：拼音默认首读音 + 小补充多音字表（不用全量异读）；`short_nickname` 仅 hint/LLM/别名豁免，不触发硬护栏与确定性折叠；`same=false` 候选对保留不折叠、不标 conflict；discover 预生成疑似对按信号优先级排序、每用户上限 100 对、`adjudication_skipped` 计数与 note；record_person 预查 exact→强模糊(≤8)→关键词→initials(≤3)、总数 20；create/update/merge/alias 护栏按 §4.3 落地，`personAliasConflictWithOthers` 改为返回 error（解码失败 fail closed）。
 - 验收：`make ci` 全绿，总覆盖率 87.81%（≥80）；核心新增逻辑单测覆盖（service/agent/tool/cmd 全部通过，agent 90.9%、tool 91.8%、service 87.6%）；本地真实 LLM 校准见 §6.3。
-- 未做/留后续：discover `--accept`/写卡、读 messages/events、多音字全量词典、relation/事件文案 blocking、客户端/部署；新改动工作区未提交（等用户确认后提交）。
+- 未做/留后续：读 messages/events、多音字全量词典、relation/事件文案 blocking、客户端/部署；`--accept` 写卡已在后续实现（见 `docs/design/people-entity/design.md` §23）。
+- 后续（2026-12-28）：discover 新增 `is_core` 抽取字段，并落地 `--accept-from <report.json> --accept <名字,...>` 报告驱动写卡（只 strong、证据重验、复用 build 写路径可回滚），详见 `docs/design/people-entity/design.md` §23。

@@ -78,16 +78,16 @@ func TestPersonBuildWrite_FactRowAndMatchHelpers(t *testing.T) {
 		t.Errorf("long fact should truncate to max runes: len=%d src=%s", len([]rune(facts[1].Quote)), facts[1].SourceID)
 	}
 
-	// buildMatchExistingCards
+	// matchExistingCardsWithSnapshot（active 快照匹配）
 	env.seedPerson(model.Person{ID: "p1", Name: "常勇", Aliases: `["阿勇"]`})
 	env.seedPerson(model.Person{ID: "p2", Name: "乐乐"})
 	env.seedPerson(model.Person{ID: "p3", Name: "常勇", Status: model.PersonStatusForgotten})
 	env.seedPerson(model.Person{ID: "p4", Name: "常勇", UserID: "u2"})
-	matches, err := buildMatchExistingCards(context.Background(), env.people, "u1",
-		service.BuildSeed{Name: "常勇", Aliases: []string{"阿勇"}}, []string{"乐乐"})
-	if err != nil {
-		t.Fatalf("buildMatchExistingCards: %v", err)
+	active, aerr := env.people.ListAllActive(context.Background(), "u1")
+	if aerr != nil {
+		t.Fatalf("list active: %v", aerr)
 	}
+	matches := matchExistingCardsWithSnapshot(active, service.BuildSeed{Name: "常勇", Aliases: []string{"阿勇"}}, []string{"乐乐"})
 	ids := map[string]bool{}
 	for _, m := range matches {
 		ids[m.ID] = true
@@ -96,15 +96,8 @@ func TestPersonBuildWrite_FactRowAndMatchHelpers(t *testing.T) {
 		t.Fatalf("matches wrong: %+v", matches)
 	}
 	// no tokens -> no matches.
-	none, err := buildMatchExistingCards(context.Background(), env.people, "u1", service.BuildSeed{}, nil)
-	if err != nil || len(none) != 0 {
-		t.Fatalf("empty seed should match none: %+v err=%v", none, err)
-	}
-	// error path.
-	envErr := newPersonTestEnv(t)
-	envErr.db.Migrator().DropTable(&model.Person{})
-	if _, err := buildMatchExistingCards(context.Background(), envErr.people, "u1", service.BuildSeed{Name: "常勇"}, nil); err == nil {
-		t.Fatal("match error must surface")
+	if none := matchExistingCardsWithSnapshot(active, service.BuildSeed{}, nil); len(none) != 0 {
+		t.Fatalf("empty seed should match none: %+v", none)
 	}
 
 	// seedContainsSeedText / stripSeedNames

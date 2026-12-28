@@ -220,13 +220,14 @@ const (
 )
 
 type BuildCandidateFact struct {
-	Quote      string    `json:"quote"`
-	Topic      string    `json:"topic,omitempty"`
-	SourceType string    `json:"source_type"`
-	SourceID   string    `json:"source_id"`
-	SaidAt     time.Time `json:"said_at"`
-	EventID    *string   `json:"event_id,omitempty"`
-	MemoryID   *string   `json:"memory_id,omitempty"`
+	Quote        string    `json:"quote"`
+	Topic        string    `json:"topic,omitempty"`
+	SourceType   string    `json:"source_type"`
+	SourceID     string    `json:"source_id"`
+	SaidAt       time.Time `json:"said_at"`
+	SourceConvID *string   `json:"source_conv_id,omitempty"`
+	EventID      *string   `json:"event_id,omitempty"`
+	MemoryID     *string   `json:"memory_id,omitempty"`
 }
 
 type BuildCandidateAlias struct {
@@ -664,7 +665,7 @@ func (s *buildLoopState) loadSource(ctx context.Context, sourceType, sourceID st
 			}
 		}
 		text = m.MemoryValue
-		meta = map[string]any{"said_at": m.CreatedAt, "memory_id": m.ID, "event_id": m.EventID}
+		meta = map[string]any{"said_at": m.CreatedAt, "memory_id": m.ID, "event_id": m.EventID, "source_conv_id": m.SourceConvID}
 	case model.PersonSourceProfile:
 		f, e := s.deps.Profile.GetByID(ctx, s.seedUserID(), sourceID)
 		if e != nil {
@@ -759,6 +760,9 @@ func (s *buildLoopState) addCandidateFact(ctx context.Context, args json.RawMess
 	f := BuildCandidateFact{Quote: a.Quote, Topic: strings.TrimSpace(a.Topic), SourceType: a.SourceType, SourceID: a.SourceID, SaidAt: saidAt}
 	if mid, ok := meta["memory_id"].(string); ok && mid != "" {
 		f.MemoryID = &mid
+	}
+	if cid, ok := meta["source_conv_id"].(*string); ok && cid != nil && *cid != "" {
+		f.SourceConvID = cid
 	}
 	if eid, ok := meta["event_id"].(*string); ok && eid != nil && *eid != "" {
 		f.EventID = eid

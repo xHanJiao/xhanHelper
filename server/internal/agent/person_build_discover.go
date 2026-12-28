@@ -53,8 +53,9 @@ const personBuildDiscoverPrompt = `你从用户的长期记忆条目里发现「
 - 同一个人合并为一条；aliases 只收原文里出现过的其他叫法；语音识别错字、同音误记不要当作别名。
 - quotes 给 1–3 条：从对应记忆里逐字复制的连续片段（≤80 字），必须包含 name 或某个 alias；memory_id 必须是该记忆行的 id。
 - relation 写与用户的具体关系或身份（≤20 字，如「CJ 的姐姐」「朋友静雯的丈夫」；避免把不同的人写成同一种泛称「同席者/朋友」；不知道可留空）。
+- is_core：是否为用户的核心关系（配偶/恋人/父母/子女/兄弟姐妹及配偶的直系近亲为 true；朋友/同事/一般熟人/朋友配偶等为 false；不确定填 false）。
 只输出 JSON，不要解释：
-{"candidates":[{"name":"主名","aliases":["别名"],"relation":"与用户关系","quotes":[{"memory_id":"id","quote":"原文片段"}]}]}`
+{"candidates":[{"name":"主名","aliases":["别名"],"relation":"与用户关系","is_core":false,"quotes":[{"memory_id":"id","quote":"原文片段"}]}]}`
 
 type discoverRawQuote struct {
 	MemoryID string `json:"memory_id"`
@@ -65,6 +66,7 @@ type discoverRawCandidate struct {
 	Name     string             `json:"name"`
 	Aliases  []string           `json:"aliases"`
 	Relation string             `json:"relation"`
+	IsCore   bool               `json:"is_core"`
 	Quotes   []discoverRawQuote `json:"quotes"`
 }
 
@@ -82,6 +84,7 @@ type DiscoverCandidate struct {
 	Name         string             `json:"name"`
 	Aliases      []string           `json:"aliases,omitempty"`
 	Relation     string             `json:"relation,omitempty"`
+	IsCore       bool               `json:"is_core,omitempty"`
 	Class        string             `json:"class"`
 	MentionRows  int                `json:"mention_rows"`
 	DistinctConv int                `json:"distinct_convs"`
@@ -125,6 +128,7 @@ type discoverParsed struct {
 	aliases  []string
 	aliasNrm map[string]bool
 	relation string
+	isCore   bool
 	evidence map[string]DiscoverEvidence
 }
 
@@ -134,6 +138,7 @@ type discoverGroup struct {
 	aliases   []string
 	aliasNrm  map[string]bool
 	relation  string
+	isCore    bool
 	summary   string
 	evidence  map[string]DiscoverEvidence
 	notes     []string
@@ -262,6 +267,7 @@ func (b *PersonBuilder) Discover(ctx context.Context, userID string, extraSelfNa
 					aliases:  append([]string(nil), parsed.aliases...),
 					aliasNrm: map[string]bool{},
 					relation: parsed.relation,
+					isCore:   parsed.isCore,
 					evidence: map[string]DiscoverEvidence{},
 				}
 				for k, v := range parsed.aliasNrm {
@@ -499,6 +505,7 @@ func (b *PersonBuilder) Discover(ctx context.Context, userID string, extraSelfNa
 			Name:         g.name,
 			Aliases:      append([]string(nil), g.aliases...),
 			Relation:     g.relation,
+			IsCore:       g.isCore,
 			MentionRows:  len(g.evidence),
 			DistinctConv: len(convs),
 			DistinctDays: len(days),
@@ -639,7 +646,7 @@ func validateDiscoverRaw(raw discoverRawCandidate, chunkByID map[string]model.Us
 		res.SelfSkipped++
 		return discoverParsed{}, false
 	}
-	parsed := discoverParsed{name: name, nrm: nrm, aliasNrm: map[string]bool{}, evidence: map[string]DiscoverEvidence{}}
+	parsed := discoverParsed{name: name, nrm: nrm, aliasNrm: map[string]bool{}, isCore: raw.IsCore, evidence: map[string]DiscoverEvidence{}}
 	seenAlias := map[string]bool{}
 	for _, a := range raw.Aliases {
 		a = strings.TrimSpace(a)
@@ -768,6 +775,7 @@ func (g *discoverGroup) merge(p discoverParsed) {
 	if g.relation == "" {
 		g.relation = p.relation
 	}
+	g.isCore = g.isCore || p.isCore
 	for id, ev := range p.evidence {
 		if _, exists := g.evidence[id]; !exists {
 			g.evidence[id] = ev
@@ -1123,6 +1131,7 @@ func mergeDiscoverGroup(dst, src *discoverGroup) {
 	if dst.relation == "" {
 		dst.relation = src.relation
 	}
+	dst.isCore = dst.isCore || src.isCore
 	for id, ev := range src.evidence {
 		if _, exists := dst.evidence[id]; !exists {
 			dst.evidence[id] = ev

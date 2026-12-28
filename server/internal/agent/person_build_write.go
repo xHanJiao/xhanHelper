@@ -42,7 +42,7 @@ func buildCandidateFactToModel(f BuildCandidateFact) model.PersonFact {
 	return model.PersonFact{
 		Quote: f.Quote, QuoteHash: service.PersonQuoteHash(f.Quote), Topic: f.Topic,
 		SaidAt: f.SaidAt, SourceType: f.SourceType, SourceID: f.SourceID,
-		EventID: f.EventID, MemoryID: f.MemoryID, Status: model.PersonFactStatusActive,
+		SourceConvID: f.SourceConvID, EventID: f.EventID, MemoryID: f.MemoryID, Status: model.PersonFactStatusActive,
 	}
 }
 
@@ -74,11 +74,7 @@ func buildCandidateFactsFromRows(rows []model.UserProfileFact, seed service.Buil
 	return out
 }
 
-func buildMatchExistingCards(ctx context.Context, people *service.PersonRepo, userID string, seed service.BuildSeed, extraAliases []string) ([]model.Person, error) {
-	all, err := people.ListAllActive(ctx, userID)
-	if err != nil {
-		return nil, err
-	}
+func matchExistingCardsWithSnapshot(all []model.Person, seed service.BuildSeed, extraAliases []string) []model.Person {
 	tokens := map[string]bool{}
 	for _, t := range append(append([]string{seed.Name}, seed.Aliases...), extraAliases...) {
 		if n := service.NormalizePersonText(t); n != "" {
@@ -98,18 +94,30 @@ func buildMatchExistingCards(ctx context.Context, people *service.PersonRepo, us
 			out = append(out, all[i])
 		}
 	}
-	return out, nil
+	return out
 }
 
 // PlanUser Phase C（锁外）：匹配现有卡、生成摘要、组装每 seed 的落库计划（零写库）。
 func (b *PersonBuilder) PlanUser(ctx context.Context, userID, mode string, seeds []service.BuildSeed, rows []model.UserProfileFact, enrich map[string]*BuildEnrichResult) ([]PersonBuildPlan, []BuildNeedsItem, error) {
+	if len(seeds) == 0 {
+		return []PersonBuildPlan{}, nil, nil
+	}
+	active, err := b.deps.People.ListAllActive(ctx, userID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("match existing cards: %w", err)
+	}
+	return b.planUserWithActive(ctx, userID, mode, seeds, rows, enrich, active)
+}
+
+// planUserWithActive 使用预加载 active 快照规划，避免逐 seed 重复查库（N+1）。
+func (b *PersonBuilder) planUserWithActive(ctx context.Context, userID, mode string, seeds []service.BuildSeed, rows []model.UserProfileFact, enrich map[string]*BuildEnrichResult, active []model.Person) ([]PersonBuildPlan, []BuildNeedsItem, error) {
 	plans := make([]PersonBuildPlan, 0, len(seeds))
 	var needs []BuildNeedsItem
 	for _, seed := range seeds {
 		plan := PersonBuildPlan{Seed: seed, Name: seed.Name, Relation: seed.Relation, Circle: seed.Circle, IsCore: seed.IsCore}
 		var extraFacts []BuildCandidateFact
 		var extraAliases []string
-		if mode == "enrich" {
+		if mode == "enrich" || mode == "discover" {
 			if er := enrich[service.NormalizePersonText(seed.Name)]; er != nil {
 				extraFacts = er.AcceptedFacts
 				for _, a := range er.AcceptedAliases {
@@ -134,10 +142,7 @@ func (b *PersonBuilder) PlanUser(ctx context.Context, userID, mode string, seeds
 		}
 		aliases := append([]string{}, seed.Aliases...)
 		aliases = append(aliases, extraAliases...)
-		matches, err := buildMatchExistingCards(ctx, b.deps.People, userID, seed, extraAliases)
-		if err != nil {
-			return nil, nil, fmt.Errorf("match existing cards: %w", err)
-		}
+		matches := matchExistingCardsWithSnapshot(active, seed, extraAliases)
 		if len(matches) > 1 {
 			reason := fmt.Sprintf("种子别名命中多张卡（%d），跳过该人写入", len(matches))
 			plan.SkipReason = reason
@@ -148,6 +153,14 @@ func (b *PersonBuilder) PlanUser(ctx context.Context, userID, mode string, seeds
 		}
 		if len(matches) == 1 {
 			existing := matches[0]
+			if mode == "discover" {
+				// accept 模式只建新卡，命中已有卡直接跳过（不更新、不调用摘要 LLM）。
+				reason := fmt.Sprintf("已存在同名/别名人物卡「%s」，不自动更新", existing.Name)
+				plan.SkipReason = reason
+				needs = append(needs, BuildNeedsItem{Kind: "person", Text: seed.Name, Reason: reason})
+				plans = append(plans, plan)
+				continue
+			}
 			plan.Create = false
 			plan.TargetID = existing.ID
 			beforeHash, herr := service.CanonicalRowHash("people", existing)
@@ -656,7 +669,7 @@ func (b *PersonBuilder) insertPlanFactsTx(tx *gorm.DB, userID, personID string, 
 		fact := &model.PersonFact{
 			ID: idgen.Next(), UserID: userID, PersonID: personID,
 			Quote: f.Quote, QuoteHash: service.PersonQuoteHash(f.Quote), Topic: f.Topic,
-			SaidAt: saidAt, SourceType: f.SourceType, SourceID: f.SourceID,
+			SaidAt: saidAt, SourceType: f.SourceType, SourceID: f.SourceID, SourceConvID: f.SourceConvID,
 			EventID: f.EventID, MemoryID: f.MemoryID, Status: model.PersonFactStatusActive,
 		}
 		ins, err := b.deps.Facts.CreateFactTx(tx, fact)

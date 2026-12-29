@@ -33,17 +33,17 @@
 | `exact` | 规范化完全相等 | 是 |
 | `prefix_nickname` | 昵称（确定性）：① `小/老/阿/大` 前缀 token（len≥2），去前缀后的 base（**≥2 字**）等于另一方完整 token（老cj/CJ、小任幸/任幸）；② 称呼后缀：token = 另一方 + `哥/姐/弟/妹` 单字（常勇哥/常勇） | 是 |
 | `short_nickname` | 昵称（弱）：① `小/老/阿/大` 前缀 token，base 仅 **1 字**且等于另一方后缀（小伟/张伟、阿勇/常勇、小丽/李丽；`大哥/大姐/小弟/阿姨` 等泛称 base 不算）；② 含称呼字的后缀昵称（勇哥/常勇哥） | 否 → LLM 裁决（仅 hint + 别名豁免） |
-| `edit_same_len` | 等长（≥2）且仅 1 个 rune 不同（任恒飞↔任恒远、任幸↔任星、张伟↔张玮） | 否 → LLM |
+| `edit_same_len` | 仅纯汉字：等长（≥2）且仅 1 个 rune 不同（任恒飞↔任恒远、任幸↔任星、张伟↔张玮） | 否 → LLM |
 | `pinyin_same` | 模糊全拼键相等（常珍↔长征、任幸↔任星、张伟↔张玮） | 否 → LLM |
-| `edit_near` | 长度差 1（漏字/多字）且编辑距离 1，较短方 ≥2 字（常勇↔常勇明） | 否 → LLM |
+| `edit_near` | 仅纯汉字：长度差 1（漏字/多字）且编辑距离 1，较短方 ≥2 字（常勇↔常勇明） | 否 → LLM |
 | `pinyin_near` | 模糊全拼键编辑距离 ≤1（键长 ≥5；常龙↔常勇 changlong/chanyong） | 否 → LLM |
 | `pinyin_initials` | 首字母串相等 + 等长（≥2）+ 首音节（姓氏）模糊全拼相等（弱提示） | 否 → 仅候选 hint / discover LLM 疑似对，不参与硬拦截 |
 
 - 组级匹配：`PersonIdentitySignals(aTokens, bTokens) []string` 取两组 token 命中的并集（按上表优先级排序去重）；`PersonIdentityTokens(name string, aliases []string) []string` 规范化/去空去重（discover group 与 record_person 共用）。
-- **拼音信号前提**：`pinyin_same` / `pinyin_near` / `pinyin_initials` 要求双方 token **全部由汉字组成**（纯汉字 rune、len≥2、无 ASCII/空格/标点）；ASCII 名（CJ）或混合名（CJ妈妈）不产生任何 pinyin 信号，只走 exact/edit/prefix_nickname，避免定义歧义与和 edit 重复。
+- **纯汉字前提**：`edit_same_len` / `edit_near` 与 `pinyin_same` / `pinyin_near` / `pinyin_initials` 均要求双方 token **全部由汉字组成**（纯汉字 rune、len≥2、无 ASCII/空格/标点）；ASCII 名（CJ）或混合名（CJ妈妈）不产生 edit/pinyin 信号，只走 exact/prefix_nickname/short_nickname，避免定义歧义、2 字母缩写互撞（CJ/CQ）或更长缩写（CJ/CJX）被 ASR 硬拦。
 - **信号集合与用途**：
   - 确定性折叠：仅 `{exact, prefix_nickname}`；`short_nickname` 不自动折叠，只作候选 hint / LLM 疑似对 / 别名昵称豁免（`小伟/王伟`、`小丽/李丽` 这类重名风险必须由 LLM 判）。
-  - `nickname` 豁免集：`{prefix_nickname, short_nickname}`；**命中 nickname 时不算 ASR 变体**（老cj/CJ 同时命中 edit_near 按昵称放行；阿勇/常勇、小伟/张伟按 short_nickname 豁免别名；常勇哥/常勇按 prefix_nickname 放行）。
+  - `nickname` 豁免集：`{prefix_nickname, short_nickname}`；**命中 nickname 时不算 ASR 变体**（小任幸/任幸按 prefix_nickname 放行；阿勇/常勇、小伟/张伟按 short_nickname 豁免别名；常勇哥/常勇按 prefix_nickname 放行；ASCII 名不再产生 edit 信号）。
   - `ASR 信号`：`{edit_same_len, edit_near, pinyin_same, pinyin_near}`；**`pinyin_initials` 与 `short_nickname` 不参与任何硬拦截/拒绝**（张伟/张婉只是 hint，不挡建卡；`short_nickname` 仅进入 discover 疑似对/record_person 候选 hint/别名豁免）。
   - 硬护栏信号 = `prefix_nickname + ASR 信号`。
   - helper `IsPersonIdentityASRVariant(signals []string) bool` = 含任一 ASR 信号且不含 `prefix_nickname`；`FilterPersonASRVariantAliases(targetTokens, aliases) (kept, dropped []string)` 逐个别名按此过滤（供 discover merge / update rename / merge_person 共用）。
@@ -170,7 +170,7 @@
 | 张伟 / 王伟 | `edit_same_len` | 疑似对，LLM 判 different |
 | 张伟明 / 张婉敏 | 仅 `pinyin_initials` | 只作 hint，不触发硬护栏 |
 | 李娜 / 李纳 | `pinyin_same` | 疑似对，按证据裁决 |
-| CJ / AJ | `edit_same_len`（ASCII，无 pinyin） | 仅 edit；混合名 CJ妈妈 无 pinyin 信号 |
+| CJ / CQ、CJ / CJX | 无 edit/pinyin（ASCII 不参与） | 不硬拦，可分别建卡；混合名 CJ妈妈 也无 edit/pinyin 信号 |
 
 ### 6.2 单测清单
 
@@ -227,3 +227,4 @@
 - 验收：`make ci` 全绿，总覆盖率 87.81%（≥80）；核心新增逻辑单测覆盖（service/agent/tool/cmd 全部通过，agent 90.9%、tool 91.8%、service 87.6%）；本地真实 LLM 校准见 §6.3。
 - 未做/留后续：读 messages/events、多音字全量词典、relation/事件文案 blocking、客户端/部署；`--accept` 写卡已在后续实现（见 `docs/design/people-entity/design.md` §23）。
 - 后续（2026-12-28）：discover 新增 `is_core` 抽取字段，并落地 `--accept-from <report.json> --accept <名字,...>` 报告驱动写卡（只 strong、证据重验、复用 build 写路径可回滚），详见 `docs/design/people-entity/design.md` §23。
+- 后续变更（2026-12-29）：ASCII 别名最短放开到 2 字母（`CJ` 等可写可匹配；2 字母常见英文词如 is/he/an 进停用表）；`edit_same_len`/`edit_near` 改为仅纯汉字 token 启用，避免 2 字母缩写 `CJ`/`CQ`、`CJ`/`CJX` 被 ASR 硬拦；详见 `docs/design/people-entity/design.md` §26。

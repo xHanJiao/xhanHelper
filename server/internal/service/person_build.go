@@ -79,6 +79,30 @@ type buildToken struct {
 	Source string // structured / paren / kin
 }
 
+// buildPredicatePrefixes — 称谓前后机械扫描的否定/谓语片段开头（如「完全不认识」「没联系」「关系好」），不是人名。
+// 只用于 kin token，避免把「不」放进全局功能字误伤「阿不都」等音译名。
+var buildPredicatePrefixes = []string{
+	"不", "没", "未", "完", "关系", "相处", "感情", "性格", "脾气", "工作", "生活", "身体", "双方", "互相",
+	"基本", "几乎", "平时", "偶尔", "通常", "一般", "大多", "多半", "总是",
+}
+
+// 常见谓语词出现在 token 内部（如「常联系」「常见面」）也不是人名。
+var buildPredicateContains = []string{"联系", "认识", "见面"}
+
+func isBuildPredicateToken(tok string) bool {
+	for _, p := range buildPredicatePrefixes {
+		if strings.HasPrefix(tok, p) {
+			return true
+		}
+	}
+	for _, w := range buildPredicateContains {
+		if strings.Contains(tok, w) {
+			return true
+		}
+	}
+	return false
+}
+
 func splitParenthesized(s string) (base string, aliases []string) {
 	var b strings.Builder
 	runes := []rune(s)
@@ -194,6 +218,9 @@ func scanKinTokens(value string) []buildToken {
 	seen := map[string]bool{}
 	add := func(tok, src string) {
 		tok = strings.TrimSpace(tok)
+		if (src == "kin_before" || src == "kin_after") && isBuildPredicateToken(tok) {
+			return
+		}
 		if !validBuildNameToken(tok) {
 			return
 		}

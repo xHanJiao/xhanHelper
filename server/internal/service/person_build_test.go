@@ -128,6 +128,16 @@ func TestBuildHelpers_ScanKinAndValidToken(t *testing.T) {
 	if len(fwDe) != 1 || fwDe[0].Text != "林兰" || fwDe[0].Source != "kin_after" {
 		t.Fatalf("forward 跳过的: %+v", fwDe)
 	}
+	// 称谓后的否定/谓语片段不应被截成伪人名 token；真实音译名保留
+	for _, s := range []string{"和丈夫完全不认识", "和丈夫没联系", "和丈夫关系好", "和丈夫相处不错",
+		"和丈夫基本不认识", "和丈夫几乎不认识", "和丈夫常联系", "和丈夫平时不联系"} {
+		if toks := scanKinTokens(s); len(toks) != 0 {
+			t.Fatalf("%q 谓语片段不应产 token: %+v", s, toks)
+		}
+	}
+	if toks := scanKinTokens("姐姐阿不汗"); len(toks) != 1 || toks[0].Text != "阿不汗" {
+		t.Fatalf("音译名不应被误过滤: %+v", toks)
+	}
 
 	validCases := []struct {
 		in   string
@@ -145,6 +155,7 @@ func TestBuildHelpers_ScanKinAndValidToken(t *testing.T) {
 		{"李在", false},
 		{"李前", false},
 		{"李兼", false},
+		{"阿不汗", true}, // 含「不」的真实音译名不能被全局功能字误伤
 		{"Al", true},
 	}
 	for _, tc := range validCases {
@@ -344,10 +355,10 @@ func TestValidateAndNormalizeBuildSeeds_Issues(t *testing.T) {
 		{Name: "张三", Aliases: []string{"小三"}, SourceFactIDs: []string{"r_valid"}},
 		{Name: "李", SourceFactIDs: []string{"r_no_colon"}}, // 主名非法
 		{Name: "赵六"}, // 缺 source_fact_ids + 不在原文
-		{Name: "钱七", SourceFactIDs: []string{"nope"}},                                                         // source_fact_id 不存在
-		{Name: "孙八", SourceFactIDs: []string{"r_unmatched"}},                                                  // 不在来源原文
-		{Name: "周九", SourceFactIDs: []string{"r_valid"}, Aliases: []string{"王", "爸爸", "Al", " ", "周九", "小九"}}, // 别名非法 + 不在原文
-		{Name: "吴十", Relation: strings.Repeat("关", 129), Circle: "非法圈", SourceFactIDs: []string{"r_valid"}},   // 关系超长 + circle 清空
+		{Name: "钱七", SourceFactIDs: []string{"nope"}},                                                        // source_fact_id 不存在
+		{Name: "孙八", SourceFactIDs: []string{"r_unmatched"}},                                                 // 不在来源原文
+		{Name: "周九", SourceFactIDs: []string{"r_valid"}, Aliases: []string{"王", "爸爸", "A", " ", "周九", "小九"}}, // 别名非法 + 不在原文
+		{Name: "吴十", Relation: strings.Repeat("关", 129), Circle: "非法圈", SourceFactIDs: []string{"r_valid"}},  // 关系超长 + circle 清空
 		{Name: "陈芳", SourceFactIDs: []string{"r_fam_seed"}},
 		{Name: "李雷", Aliases: []string{"小李"}, SourceFactIDs: []string{"r_multi"}},
 		{Name: "韩梅", Aliases: []string{"小李"}, SourceFactIDs: []string{"r_multi"}}, // 别名与李雷冲突 → 匹配多个
@@ -401,9 +412,9 @@ func TestValidateAndNormalizeBuildSeeds_Issues(t *testing.T) {
 	if !peHasIssue(issues, "unresolved", "无冒号/异常前缀") {
 		t.Fatal("重要关系 无冒号 应报警")
 	}
-	// 很长的别名非法问题应有 4 条（"王","爸爸","Al" + 其它？）
+	// 别名非法问题至少 3 条（王/爸爸/A + 其它）
 	if n := peCountIssue(issues, "unresolved", "别名非法"); n < 3 {
-		t.Fatalf("非法别名 issue 数 = %d, 期望 ≥3（王/爸爸/Al）", n)
+		t.Fatalf("非法别名 issue 数 = %d，期望 ≥3（王/爸爸/A）", n)
 	}
 	// 纯无名骨架 / 只含重要关系来源 seed 的家庭结构行不应报 issue
 	for _, is := range issues {
@@ -777,5 +788,31 @@ func TestCanonicalRowHash_OtherTables(t *testing.T) {
 	}
 	if _, err := CanonicalRowHash("user_profile_facts", (*model.UserProfileFact)(nil)); err == nil {
 		t.Fatal("user_profile_facts nil 指针应报错")
+	}
+}
+
+func TestValidateAndNormalizeBuildSeeds_CJTwoLetterAliasAndNegationPredicate(t *testing.T) {
+	rows := []model.UserProfileFact{
+		{ID: "r_wife", Field: "家庭结构", Value: "妻子CJ（常姣），西安本地人"},
+		{ID: "r_grandma", Field: "家庭结构", Value: "CJ的外婆同住"},
+		{ID: "r_parents", Field: "家庭结构", Value: "CJ父母在西安东郊，家中重心在其弟弟常勇"},
+		{ID: "r_friend", Field: "重要关系", Value: "于若洋：CJ的朋友；与CJ工作交集很多，和CJ丈夫完全不认识"},
+	}
+	raw := []BuildSeed{
+		{Name: "常姣", Aliases: []string{"CJ"}, SourceFactIDs: []string{"r_wife"}},
+		{Name: "常勇", SourceFactIDs: []string{"r_parents"}},
+		{Name: "于若洋", SourceFactIDs: []string{"r_friend"}},
+	}
+	seeds, issues := ValidateAndNormalizeBuildSeeds(rows, raw)
+	if len(issues) != 0 {
+		t.Fatalf("2 字母 ASCII 别名 + 否定谓语不应阻断: %v", peIssueReasons(issues))
+	}
+	if len(seeds) != 3 {
+		t.Fatalf("seeds = %d, want 3: %+v", len(seeds), seeds)
+	}
+	for _, s := range seeds {
+		if s.Name == "常姣" && (len(s.Aliases) != 1 || s.Aliases[0] != "CJ") {
+			t.Fatalf("常姣 别名为 %v，want [CJ]", s.Aliases)
+		}
 	}
 }

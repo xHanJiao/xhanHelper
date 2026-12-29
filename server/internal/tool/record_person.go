@@ -66,7 +66,7 @@ func (t *RecordPersonTool) Functions() []FuncSchema {
 	return []FuncSchema{{
 		Name:        "record_person",
 		Display:     "记录人物",
-		Description: "新建/更新人物卡：name 必填（主名 2–64 字）；aliases 必须是近期用户消息原话里说过的叫法（2–32 字，非泛称/停用词/英文至少 3 字母）；relation 是一句话关系（用户原话优先，≤128 字）；circle 可选 家人/伴侣/朋友/同事/邻居/其他；facts 只抄用户消息原话的连续片段（改写/拼接会被丢弃），一条一个事实；note 写一句话上下文（含用户纠正/改名/否认同一人/要求忘掉等说明，系统按它决定纠正或忘掉）。不需要 merge_into_id/create_new 等确认参数，写后也不要求向用户反问确认。",
+		Description: "新建/更新人物卡：name 必填（主名 2–64 字）；aliases 必须是近期用户消息原话里说过的叫法（2–32 字，非泛称/停用词/英文至少 2 字母）；relation 是一句话关系（用户原话优先，≤128 字）；circle 可选 家人/伴侣/朋友/同事/邻居/其他；facts 只抄用户消息原话的连续片段（改写/拼接会被丢弃），一条一个事实；note 写一句话上下文（含用户纠正/改名/否认同一人/要求忘掉等说明，系统按它决定纠正或忘掉）。不需要 merge_into_id/create_new 等确认参数，写后也不要求向用户反问确认。",
 		Parameters: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{

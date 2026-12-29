@@ -106,6 +106,8 @@ func init() {
 		"when", "where", "why", "how", "yes", "no", "ok", "hello", "hi", "hey", "thanks", "thank",
 		"mom", "dad", "mother", "father", "brother", "sister", "son", "daughter", "wife", "husband",
 		"friend", "boss", "teacher", "colleague", "family", "people", "person", "man", "woman", "girl", "boy",
+		"is", "to", "it", "in", "on", "at", "of", "or", "as", "by", "be", "do", "go", "me", "my", "we",
+		"he", "us", "so", "am", "an", "if", "up",
 	} {
 		personAliasASCIIStopWords[w] = true
 	}
@@ -163,7 +165,7 @@ func isASCIILatinAlias(nrm string) bool {
 	return hasLetter
 }
 
-// ValidatePersonAlias 校验单条别名：2–32 rune、规范化后 ≥2、非泛称/停用词、纯 ASCII 拉丁别名最短 3 字母。
+// ValidatePersonAlias 校验单条别名：2–32 rune、规范化后 ≥2、非泛称/停用词、纯 ASCII 拉丁别名最短 2 字母。
 func ValidatePersonAlias(alias string) error {
 	trimmed := strings.TrimSpace(alias)
 	if trimmed == "" {
@@ -187,8 +189,8 @@ func ValidatePersonAlias(alias string) error {
 				letters++
 			}
 		}
-		if letters < 3 {
-			return fmt.Errorf("英文别名最短 3 个字母：%q", trimmed)
+		if letters < 2 {
+			return fmt.Errorf("英文别名最短 2 个字母：%q", trimmed)
 		}
 	}
 	return nil

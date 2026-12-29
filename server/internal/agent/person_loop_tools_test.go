@@ -1045,6 +1045,29 @@ func TestPersonLoopTool_CreatePersonIdentityGuards(t *testing.T) {
 		t.Fatalf("initials-only must not hard block create: %+v", out)
 	}
 
+	// ASCII 缩写不做编辑距离硬拦截：CJ vs CQ、CJ vs CJX 允许分别建卡，别名也不被其它卡硬拦。
+	envASCII := newPersonTestEnv(t)
+	envASCII.seedPerson(model.Person{ID: "pCJ", Name: "CJ", Relation: "朋友"})
+	for _, name := range []string{"CQ", "CJX"} {
+		st := personTestState(envASCII, tool.PersonCandidate{Name: name})
+		if out := personTestResultMap(t, personTestExecState(st, "create_person", map[string]any{"name": name})); out["action"] != "created" {
+			t.Fatalf("ASCII %s must not be blocked by CJ edit distance: %+v", name, out)
+		}
+	}
+	envASCIIAlias := newPersonTestEnv(t)
+	envASCIIAlias.seedPerson(model.Person{ID: "pCJ", Name: "CJ", Relation: "朋友"})
+	stAlias := personTestState(envASCIIAlias, tool.PersonCandidate{Name: "李雷", Aliases: []string{"CQ", "CJX"}})
+	if out := personTestResultMap(t, personTestExecState(stAlias, "create_person", map[string]any{"name": "李雷", "aliases": []string{"CQ", "CJX"}})); out["action"] != "created" {
+		t.Fatalf("ASCII aliases CQ/CJX must not be blocked by CJ: %+v", out)
+	}
+	envASCIIUpdate := newPersonTestEnv(t)
+	envASCIIUpdate.seedPerson(model.Person{ID: "pCJ", Name: "CJ", Relation: "朋友"})
+	envASCIIUpdate.seedPerson(model.Person{ID: "pLi", Name: "李雷", Relation: "同事"})
+	stUpdateAlias := personTestState(envASCIIUpdate, tool.PersonCandidate{Name: "李雷", Aliases: []string{"CQ", "CJX"}})
+	if res := personTestExecState(stUpdateAlias, "update_person", map[string]any{"person_id": "pLi", "add_aliases": []string{"CQ", "CJX"}}); !res.Success {
+		t.Fatalf("ASCII aliases CQ/CJX must not be blocked on update: %+v", res)
+	}
+
 	// 别名 self ASR 拒绝；短昵称/前缀昵称豁免。
 	envAlias := newPersonTestEnv(t)
 	envAlias.seedPerson(model.Person{ID: "pRen", Name: "任幸", Aliases: `["小任幸"]`})

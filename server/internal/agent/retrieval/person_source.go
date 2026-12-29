@@ -108,7 +108,7 @@ func isASCIICandidateAlias(nrm string) (bool, int) {
 	return true, letters
 }
 
-// validMatchAlias 匹配侧别名门槛：规范化后 ≥2 rune；纯 ASCII 拉丁别名最短 3 字母；跳过停用词。
+// validMatchAlias 匹配侧别名门槛：规范化后 ≥2 rune；纯 ASCII 拉丁别名最短 2 字母；跳过停用词。
 func validMatchAlias(nrm string) bool {
 	if utf8.RuneCountInString(strings.TrimSpace(nrm)) < 2 {
 		return false
@@ -116,7 +116,7 @@ func validMatchAlias(nrm string) bool {
 	if service.IsPersonAliasStopWord(nrm) {
 		return false
 	}
-	if ascii, letters := isASCIICandidateAlias(nrm); ascii && letters < 3 {
+	if ascii, letters := isASCIICandidateAlias(nrm); ascii && letters < 2 {
 		return false
 	}
 	return true

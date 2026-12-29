@@ -271,8 +271,11 @@ func TestPersonSource_AliasHelpers(t *testing.T) {
 		{"常勇", true},
 		{"a", false},
 		{"an", false},
+		{"he", false},
+		{"is", false},
 		{"abc", true},
-		{"a1b", false},
+		{"a1", false},
+		{"a1b", true},
 		{"a12", false},
 		{"a b c", true},
 		{"1234", true},
@@ -575,10 +578,10 @@ func TestPersonSource_Fetch_ASCIIAndMixedBoundaries(t *testing.T) {
 	hit("sam2")          // 右侧数字挡住
 	hit("sam ", "p_sam") // trim 后命中
 	hit("abc安好", "p_mix")
-	hit("xabc安") // 混合别名左侧仍受 ASCII 边界限制
-	hit("乔")     // 单字主名不参与匹配（v1 门槛 ≥2 rune）
-	hit("jo")    // 2 字母 ASCII 别名不参与匹配
-	hit("x安娜")   // 未知中文名不命中
+	hit("xabc安")         // 混合别名左侧仍受 ASCII 边界限制
+	hit("乔")             // 单字主名不参与匹配（v1 门槛 ≥2 rune）
+	hit("jo", "p_short") // 2 字母 ASCII 别名/主名参与匹配
+	hit("x安娜")           // 未知中文名不命中
 }
 
 func TestPersonSource_Fetch_AmbiguitySortingAndSlots(t *testing.T) {

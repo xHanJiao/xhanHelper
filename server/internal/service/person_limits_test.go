@@ -140,9 +140,13 @@ func TestPersonLimits_ValidatePersonAlias(t *testing.T) {
 		{"33 字超限", strings.Repeat("名", 33), true},
 		{"泛称爸爸", "爸爸", true},
 		{"英文停用词", "the", true},
-		{"两字母英文", "Al", true},
+		{"两字母英文停用词", "is", true},
+		{"两字母姓氏拼音停用", "He", true},
+		{"两字母冠词停用", "an", true},
+		{"两字母英文", "Al", false},
+		{"两字母大写英文", "CJ", false},
 		{"单字母数字", "a1", true},
-		{"纯数字两字", "12", false}, // 无字母不触发英文最短 3 字母规则
+		{"纯数字两字", "12", false}, // 无字母不触发英文最短 2 字母规则
 		{"三字母英文", "Bob", false},
 		{"带空格英文", "ab cd", false},
 		{"带标点英文不按纯 ASCII 处理", "Bo.", false},

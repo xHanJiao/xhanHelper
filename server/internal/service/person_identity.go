@@ -187,11 +187,13 @@ func personTokenSignals(a, b string) []string {
 		add(PersonIdentityShortNickname)
 	}
 
-	// 编辑距离：等长单字差；长度差 1 的漏/多字。
-	if len(ra) == len(rb) && len(ra) >= 2 && personRunesOneSubstitution(ra, rb) {
-		add(PersonIdentityEditSameLen)
-	} else if absInt(len(ra)-len(rb)) == 1 && minInt(len(ra), len(rb)) >= 2 && personRunesOneInsertDelete(ra, rb) {
-		add(PersonIdentityEditNear)
+	// 编辑距离：仅纯汉字 token（ASCII/混合缩写如 CJ/CQ、CJ/CJX 不做 ASR 硬拦截，避免误挡不同人或更长缩写）。
+	if isPersonPureHan(a) && isPersonPureHan(b) {
+		if len(ra) == len(rb) && len(ra) >= 2 && personRunesOneSubstitution(ra, rb) {
+			add(PersonIdentityEditSameLen)
+		} else if absInt(len(ra)-len(rb)) == 1 && minInt(len(ra), len(rb)) >= 2 && personRunesOneInsertDelete(ra, rb) {
+			add(PersonIdentityEditNear)
+		}
 	}
 
 	// 拼音信号：仅双方均为纯汉字 token（len>=2）；多音字按所有读音组合比较（高召回，最终 LLM 裁决）。

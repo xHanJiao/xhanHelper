@@ -204,6 +204,9 @@ struct SidebarHomeView: View {
             case .events:
                 // 首页不再展示事件（2026-12-05）；保留兜底，避免以后误加回 homePanels 时静默空白
                 return ("sidebar_events", "—", nil)
+            case .people:
+                // 人物也不在首页网格；显式兜底避免以后误加回 homePanels 时静默空白
+                return ("sidebar_person", "—", nil)
             case .memories, .agents, .dashboard:
                 return ("sidebar_document", "", nil)
             }
@@ -305,7 +308,7 @@ struct SidebarHomeView: View {
                     action: { previewImage(item) }
                 )
             }
-        case .events, .memories, .agents, .dashboard:
+        case .events, .memories, .people, .agents, .dashboard:
             return []
         }
     }
@@ -333,7 +336,7 @@ struct SidebarHomeView: View {
         #if os(macOS)
         case .books:     return XHColor.appAccent
         #endif
-        case .reminders, .memories, .artifacts, .documents, .events, .images, .agents, .dashboard:
+        case .reminders, .memories, .artifacts, .documents, .events, .people, .images, .agents, .dashboard:
             return XHColor.appAccent
         }
     }
@@ -383,6 +386,9 @@ struct HomeMoreMenu: View {
                     }
                     Button { manager.openPanel(.events) } label: {
                         Label("事件", systemImage: BrowsePanel.events.icon)
+                    }
+                    Button { manager.openPanel(.people) } label: {
+                        Label("人物", systemImage: BrowsePanel.people.icon)
                     }
                     Button { manager.openPanel(.agents) } label: {
                         Label("智能体", systemImage: BrowsePanel.agents.icon)

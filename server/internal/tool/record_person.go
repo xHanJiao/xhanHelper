@@ -25,7 +25,7 @@ type PersonCandidate struct {
 
 // RecordPersonRunner — 人物决策循环的执行接口，由 agent 层实现（窄接口，tool 不反向依赖 agent）。
 type RecordPersonRunner interface {
-	// RecordInline 对一条候选跑人物决策循环，返回 `{action, person_id, name}` JSON（不含 summary）。
+	// RecordInline 对一条候选跑人物决策循环，返回 `{action, person_id, name, relation?, circle?, is_core?}` JSON（不含 summary）。
 	RecordInline(ctx context.Context, userID, convID, userMsgID string, cand PersonCandidate) ([]byte, error)
 }
 

@@ -52,6 +52,7 @@ struct ContentView: View {
     @StateObject private var artifactVM: ArtifactViewModel
     @StateObject private var documentVM: DocumentViewModel
     @StateObject private var eventVM: EventViewModel
+    @StateObject private var personVM: PersonViewModel
     @StateObject private var imageVM: ImageViewModel
     @StateObject private var homeVM: SidebarHomeViewModel
     @StateObject private var chatTabManager: ChatTabManager
@@ -577,6 +578,7 @@ struct ContentView: View {
         _artifactVM = StateObject(wrappedValue: ArtifactViewModel(apiClient: api))
         _documentVM = StateObject(wrappedValue: DocumentViewModel(apiClient: api))
         _eventVM = StateObject(wrappedValue: EventViewModel(apiClient: api))
+        _personVM = StateObject(wrappedValue: PersonViewModel(apiClient: api))
         _imageVM = StateObject(wrappedValue: ImageViewModel(apiClient: api))
         _homeVM = StateObject(wrappedValue: SidebarHomeViewModel())
         _chatTabManager = StateObject(wrappedValue: ChatTabManager {
@@ -805,6 +807,7 @@ struct ContentView: View {
                     DocumentSelectionCoordinator.shared.ensureRegisteredGroup()
                     SidebarEntryCoordinator.shared.rightSidebar = rightSidebar
                     SidebarEntryCoordinator.shared.memoryVM = memoryVM
+                    SidebarEntryCoordinator.shared.personVM = personVM
                     SidebarEntryCoordinator.shared.configure(baseURL: deviceManager.baseURL, token: deviceManager.token ?? "")
                     ArtifactOpenCoordinator.shared.rightSidebar = rightSidebar
                     ArtifactOpenCoordinator.shared.artifactVM = artifactVM
@@ -822,7 +825,7 @@ struct ContentView: View {
                             AnyView(PanelTabView(
                                 panel: panel,
                                 billVM: billVM, memoryVM: memoryVM, artifactVM: artifactVM,
-                                documentVM: documentVM, eventVM: eventVM, agentVM: agentVM,
+                                documentVM: documentVM, eventVM: eventVM, personVM: personVM, agentVM: agentVM,
                                 imageVM: imageVM, homeVM: homeVM, deviceManager: deviceManager,
                                 onOpenDocument: { rightSidebar.openDocumentTab($0) },
                                 onOpenBook: { rightSidebar.openBookTab($0) }

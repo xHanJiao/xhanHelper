@@ -180,6 +180,7 @@ func InitRouter(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 	profileHandler := controller.NewProfileHandler(repos.UserProfileFact)
 	reminderHandler := controller.NewReminderHandler(repos.Reminder, repos.Conversation, repos.Message)
 	eventHandler := controller.NewEventHandler(repos.Event, repos.Mem)
+	personHandler := controller.NewPersonHandler(repos.Person, repos.PersonFact)
 	messageDebugHandler := controller.NewMessageDebugHandler(repos.Message, repos.Mem, repos.Note, repos.LlmCost, repos.LlmPrice, repos.Person)
 	imageHandler := controller.NewImageHandler(infra.ImageStore, repos.ImageRef)
 	artifactHandler := controller.NewArtifactHandler(cfg, repos.Artifact, infra.ImageStore, repos.ImageRef)
@@ -206,6 +207,7 @@ func InitRouter(cfg *config.Config, repos *app.Repos, infra *app.Infra, llmClien
 		ProfileHandler:       profileHandler,
 		ReminderHandler:      reminderHandler,
 		EventHandler:         eventHandler,
+		PersonHandler:        personHandler,
 		ImageHandler:         imageHandler,
 		ArtifactHandler:      artifactHandler,
 		VoiceHandler:         voiceHandler,

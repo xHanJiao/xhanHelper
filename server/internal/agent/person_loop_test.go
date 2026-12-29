@@ -225,14 +225,20 @@ func TestPersonLoopRecordInline_CreateWithFallbackSummary(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RecordInline: %v", err)
 	}
-	var out map[string]string
+	var out map[string]any
 	if err := json.Unmarshal(data, &out); err != nil {
 		t.Fatalf("decode result: %v", err)
 	}
-	if len(out) != 3 || out["action"] != "created" || out["name"] != "常勇" || out["person_id"] == "" {
+	if out["action"] != "created" || out["name"] != "常勇" || out["person_id"] == "" {
 		t.Fatalf("result shape wrong (must not include summary): %+v", out)
 	}
-	pid := out["person_id"]
+	if _, ok := out["summary"]; ok {
+		t.Fatalf("result must not include summary: %+v", out)
+	}
+	if out["relation"] != "弟弟" || out["circle"] != "家人" || out["is_core"] != true {
+		t.Fatalf("result missing card display fields: %+v", out)
+	}
+	pid, _ := out["person_id"].(string)
 	person, _ := env.people.FindByID(context.Background(), "u1", pid)
 	if person == nil || person.Summary != "常勇是用户的弟弟。" || !person.IsCore || person.Relation != "弟弟" {
 		t.Fatalf("person after fallback summary wrong: %+v", person)
@@ -293,10 +299,16 @@ func TestPersonLoopRecordInline_ExistingCardAndUpdateSummarySkipsFallback(t *tes
 	if err != nil {
 		t.Fatalf("RecordInline: %v", err)
 	}
-	var out map[string]string
+	var out map[string]any
 	_ = json.Unmarshal(data, &out)
 	if out["action"] != "facts_added" || out["person_id"] != "p1" {
 		t.Fatalf("result wrong: %+v", out)
+	}
+	if _, ok := out["summary"]; ok {
+		t.Fatalf("result must not include summary: %+v", out)
+	}
+	if _, ok := out["is_core"]; !ok {
+		t.Fatalf("facts_added should carry card display fields: %+v", out)
 	}
 	if flash.calls != 0 {
 		t.Errorf("fallback summary must not call LLM when loop already wrote summary: calls=%d", flash.calls)
@@ -323,7 +335,7 @@ func TestPersonLoopRecordInline_NoneAndErrors(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RecordInline none: %v", err)
 	}
-	var out map[string]string
+	var out map[string]any
 	_ = json.Unmarshal(data, &out)
 	if len(out) != 3 || out["action"] != "none" || out["person_id"] != "" || out["name"] != "" {
 		t.Fatalf("none result wrong: %+v", out)
@@ -375,9 +387,10 @@ func TestPersonLoopRecordInline_FactsCapsAndEmptyConv(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RecordInline: %v", err)
 	}
-	var out map[string]string
+	var out map[string]any
 	_ = json.Unmarshal(data, &out)
-	persisted, _, _ := env.facts.ListActiveByCursor(context.Background(), "u1", out["person_id"], "", 50)
+	pid, _ := out["person_id"].(string)
+	persisted, _, _ := env.facts.ListActiveByCursor(context.Background(), "u1", pid, "", 50)
 	if len(persisted) != personLoopMaxFactsPerCall {
 		t.Fatalf("facts should cap at %d, got %d", personLoopMaxFactsPerCall, len(persisted))
 	}
@@ -400,14 +413,15 @@ func TestPersonLoopRecordInline_FactsCapsAndEmptyConv(t *testing.T) {
 	if out["action"] != "created" {
 		t.Fatalf("empty conv create result wrong: %+v", out)
 	}
-	persisted, _, _ = envEmpty.facts.ListActiveByCursor(context.Background(), "u1", out["person_id"], "", 50)
+	pidE, _ := out["person_id"].(string)
+	persisted, _, _ = envEmpty.facts.ListActiveByCursor(context.Background(), "u1", pidE, "", 50)
 	if len(persisted) != 0 {
 		t.Fatalf("empty conv must drop all facts, got %+v", persisted)
 	}
 	if flashE.calls != 0 {
 		t.Fatalf("bare new card must skip summary LLM, calls=%d", flashE.calls)
 	}
-	gotE, _ := envEmpty.people.FindByID(context.Background(), "u1", out["person_id"])
+	gotE, _ := envEmpty.people.FindByID(context.Background(), "u1", pidE)
 	if gotE.Summary != "" {
 		t.Fatalf("bare card summary should stay empty: %q", gotE.Summary)
 	}
@@ -572,5 +586,166 @@ func TestPersonLoopPrecandidatesAliasDecodeError(t *testing.T) {
 	loop := env.newPersonLoop(config.DefaultPersonConfig(), &personTestFakeLLM{}, nil)
 	if _, _, err := loop.precandidates(context.Background(), "u1", tool.PersonCandidate{Name: "常勇"}); err == nil || !strings.Contains(err.Error(), "aliases") {
 		t.Fatalf("corrupt aliases must propagate error, got %v", err)
+	}
+}
+
+func TestPersonLoopRecordInline_MergedAndForgottenResultFields(t *testing.T) {
+	// merged：结果带保留卡的展示字段，含 is_core；不含 summary。
+	env := newPersonTestEnv(t)
+	keep := env.seedPerson(model.Person{ID: "keep", Name: "常勇", Relation: "弟弟", Circle: "家人", IsCore: true, Summary: "旧摘要"})
+	env.seedPerson(model.Person{ID: "merge", Name: "小勇", Relation: "弟弟", Circle: "家人"})
+	bg := &personTestFakeLLM{script: []llm.Message{
+		{ToolCalls: []llm.ToolCall{personTestToolCall("m1", "person__merge_person", `{"keep_id":"keep","merge_id":"merge"}`)}},
+		{Content: "完成"},
+	}}
+	flash := &personTestFakeLLM{script: []llm.Message{{Content: "合并后的摘要"}}}
+	loop := env.newPersonLoop(config.DefaultPersonConfig(), flash, bg)
+	data, err := loop.RecordInline(context.Background(), "u1", "c1", "", tool.PersonCandidate{Name: "常勇"})
+	if err != nil {
+		t.Fatalf("RecordInline merge: %v", err)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(data, &out); err != nil {
+		t.Fatalf("decode merge result: %v", err)
+	}
+	if out["action"] != "merged" || out["person_id"] != keep.ID || out["name"] != "常勇" {
+		t.Fatalf("merged result wrong: %+v", out)
+	}
+	if out["relation"] != "弟弟" || out["circle"] != "家人" || out["is_core"] != true {
+		t.Fatalf("merged result missing display fields: %+v", out)
+	}
+	if _, ok := out["summary"]; ok {
+		t.Fatalf("merged result must not include summary: %+v", out)
+	}
+
+	// forgotten：不查库也不带展示字段。
+	envF := newPersonTestEnv(t)
+	pf := envF.seedPerson(model.Person{ID: "pf", Name: "常勇", Relation: "弟弟", Circle: "家人", IsCore: true})
+	bgF := &personTestFakeLLM{script: []llm.Message{
+		{ToolCalls: []llm.ToolCall{personTestToolCall("f1", "person__forget_person", `{"person_id":"pf"}`)}},
+		{Content: "完成"},
+	}}
+	flashF := &personTestFakeLLM{}
+	loopF := envF.newPersonLoop(config.DefaultPersonConfig(), flashF, bgF)
+	data, err = loopF.RecordInline(context.Background(), "u1", "c1", "", tool.PersonCandidate{Name: "常勇"})
+	if err != nil {
+		t.Fatalf("RecordInline forget: %v", err)
+	}
+	var outF map[string]any
+	if err := json.Unmarshal(data, &outF); err != nil {
+		t.Fatalf("decode forget result: %v", err)
+	}
+	if len(outF) != 3 || outF["action"] != "forgotten" || outF["person_id"] != pf.ID || outF["name"] != "常勇" {
+		t.Fatalf("forgotten result should carry only basic fields: %+v", outF)
+	}
+	if flashF.calls != 0 {
+		t.Fatalf("forgotten must skip fallback summary, calls=%d", flashF.calls)
+	}
+}
+
+func TestPersonLoopAppendPersonResultFields_DegradeAndWhitelist(t *testing.T) {
+	env := newPersonTestEnv(t)
+	p := env.seedPerson(model.Person{ID: "p1", Name: "常勇", Relation: "弟弟", Circle: "家人", IsCore: true})
+	loop := env.newPersonLoop(config.DefaultPersonConfig(), &personTestFakeLLM{}, &personTestFakeLLM{})
+
+	// 白名单内动作都补字段。
+	for _, action := range []string{"created", "updated", "facts_added", "summary_updated", "merged"} {
+		out := map[string]any{"action": action, "person_id": p.ID}
+		loop.appendPersonResultFields(context.Background(), "u1", action, p.ID, out)
+		if out["relation"] != "弟弟" || out["circle"] != "家人" || out["is_core"] != true {
+			t.Fatalf("action %q should append fields: %+v", action, out)
+		}
+	}
+	// none / forgotten / 空 person_id 不查库不带字段。
+	for _, tc := range []struct{ action, id string }{
+		{"none", p.ID}, {"forgotten", p.ID}, {"created", ""}, {"unknown", p.ID},
+	} {
+		out := map[string]any{"action": tc.action, "person_id": tc.id}
+		loop.appendPersonResultFields(context.Background(), "u1", tc.action, tc.id, out)
+		if _, ok := out["relation"]; ok {
+			t.Fatalf("action %q should not append fields: %+v", tc.action, out)
+		}
+		if _, ok := out["is_core"]; ok {
+			t.Fatalf("action %q should not append is_core: %+v", tc.action, out)
+		}
+	}
+
+	// 查库失败降级：不报错、不补字段。
+	env.db.Migrator().DropTable(&model.Person{})
+	outErr := map[string]any{"action": "updated", "person_id": p.ID}
+	loop.appendPersonResultFields(context.Background(), "u1", "updated", p.ID, outErr)
+	if _, ok := outErr["relation"]; ok {
+		t.Fatalf("db error should degrade to basic fields: %+v", outErr)
+	}
+
+	// 查无此人（nil）也降级为不补字段。
+	envNil := newPersonTestEnv(t)
+	loopNil := envNil.newPersonLoop(config.DefaultPersonConfig(), &personTestFakeLLM{}, &personTestFakeLLM{})
+	outNil := map[string]any{"action": "created", "person_id": "missing"}
+	loopNil.appendPersonResultFields(context.Background(), "u1", "created", "missing", outNil)
+	if _, ok := outNil["relation"]; ok {
+		t.Fatalf("missing card should degrade to basic fields: %+v", outNil)
+	}
+	if _, ok := outNil["is_core"]; ok {
+		t.Fatalf("missing card should not append is_core: %+v", outNil)
+	}
+}
+
+func TestPersonLoopRecordInline_UpdatedAndSummaryUpdatedFields(t *testing.T) {
+	// updated：update_person 后补最终卡展示字段。
+	env := newPersonTestEnv(t)
+	env.seedPerson(model.Person{ID: "p1", Name: "常勇", Relation: "弟弟", Circle: "家人", IsCore: true, Summary: "旧摘要"})
+	bg := &personTestFakeLLM{script: []llm.Message{
+		{ToolCalls: []llm.ToolCall{personTestToolCall("u1", "person__update_person", `{"person_id":"p1","relation":"表弟"}`)}},
+		{ToolCalls: []llm.ToolCall{personTestToolCall("u2", "person__update_summary", `{"person_id":"p1","summary":"常勇是表弟"}`)}},
+		{Content: "完成"},
+	}}
+	flash := &personTestFakeLLM{}
+	loop := env.newPersonLoop(config.DefaultPersonConfig(), flash, bg)
+	data, err := loop.RecordInline(context.Background(), "u1", "", "", tool.PersonCandidate{Name: "常勇"})
+	if err != nil {
+		t.Fatalf("RecordInline update: %v", err)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(data, &out); err != nil {
+		t.Fatalf("decode update result: %v", err)
+	}
+	if out["action"] != "updated" || out["person_id"] != "p1" {
+		t.Fatalf("updated result wrong: %+v", out)
+	}
+	if out["relation"] != "表弟" || out["circle"] != "家人" || out["is_core"] != true {
+		t.Fatalf("updated result missing display fields: %+v", out)
+	}
+	if _, ok := out["summary"]; ok {
+		t.Fatalf("updated result must not include summary: %+v", out)
+	}
+	if flash.calls != 0 {
+		t.Fatalf("loop-written summary should skip fallback, calls=%d", flash.calls)
+	}
+
+	// summary_updated：只改摘要也带展示字段。
+	envS := newPersonTestEnv(t)
+	envS.seedPerson(model.Person{ID: "p2", Name: "林兰", Relation: "同事", Circle: "同事", IsCore: false, Summary: "旧摘要"})
+	bgS := &personTestFakeLLM{script: []llm.Message{
+		{ToolCalls: []llm.ToolCall{personTestToolCall("s1", "person__update_summary", `{"person_id":"p2","summary":"林兰是同事"}`)}},
+		{Content: "完成"},
+	}}
+	loopS := envS.newPersonLoop(config.DefaultPersonConfig(), &personTestFakeLLM{}, bgS)
+	data, err = loopS.RecordInline(context.Background(), "u1", "", "", tool.PersonCandidate{Name: "林兰"})
+	if err != nil {
+		t.Fatalf("RecordInline summary: %v", err)
+	}
+	var outS map[string]any
+	if err := json.Unmarshal(data, &outS); err != nil {
+		t.Fatalf("decode summary result: %v", err)
+	}
+	if outS["action"] != "summary_updated" || outS["person_id"] != "p2" {
+		t.Fatalf("summary_updated result wrong: %+v", outS)
+	}
+	if outS["relation"] != "同事" || outS["circle"] != "同事" || outS["is_core"] != false {
+		t.Fatalf("summary_updated result missing display fields: %+v", outS)
+	}
+	if _, ok := outS["summary"]; ok {
+		t.Fatalf("summary_updated result must not include summary: %+v", outS)
 	}
 }

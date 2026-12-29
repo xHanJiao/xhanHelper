@@ -110,6 +110,24 @@ actor LocalToolResultStore {
         return removed
     }
 
+    /// 删掉会话里某人物的全部聊天卡片（跨轮 forgotten 用；只认 .person 且 id 匹配）。
+    @discardableResult
+    func removePersonCards(personID: String, conversationId: String) throws -> Int {
+        var entries = try loadAll(for: conversationId)
+        let before = entries.count
+        entries.removeAll { entry in
+            guard entry.type == .person,
+                  case .person(let ref)? = LocalArtifact(type: entry.type, payload: entry.payload)
+            else { return false }
+            return ref.id == personID
+        }
+        let removed = before - entries.count
+        guard removed > 0 else { return 0 }
+        cache[conversationId] = entries
+        try persist(convID: conversationId, entries: entries)
+        return removed
+    }
+
     func removeConversation(_ convID: String) throws {
         cache[convID] = nil
         let url = fileURL(for: convID)

@@ -480,3 +480,69 @@ func TestPersonRepo_ListAllActivePaginatesBeyond500(t *testing.T) {
 		t.Fatalf("FindActiveByNameOrAlias beyond 500 = %+v err=%v", exact, err)
 	}
 }
+
+func TestPersonRepo_ListActiveForPanelAndCount(t *testing.T) {
+	repo, db := peSetupPersonRepo(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+	t1 := now.Add(-1 * time.Hour)
+	t2 := now.Add(-2 * time.Hour)
+	t5 := now.Add(-5 * time.Hour)
+
+	rows := []model.Person{
+		{ID: "p1", UserID: "u1", Name: "核心旧", IsCore: true},
+		{ID: "p2", UserID: "u1", Name: "核心新", IsCore: true, LastMentionedAt: &t1},
+		{ID: "p3", UserID: "u1", Name: "普通最近", LastMentionedAt: &now},
+		{ID: "p4", UserID: "u1", Name: "普通同时间"},
+		{ID: "p5", UserID: "u1", Name: "普通同时间2"},
+		{ID: "p6", UserID: "u1", Name: "已合并", Status: model.PersonStatusMerged},
+		{ID: "p7", UserID: "u1", Name: "已忘掉", Status: model.PersonStatusForgotten},
+		{ID: "p8", UserID: "u2", Name: "别人的"},
+	}
+	for _, p := range rows {
+		peCreatePerson(t, db, p)
+	}
+	mustSet := func(id string, cols map[string]any) {
+		t.Helper()
+		if err := db.Model(&model.Person{}).Where("id = ?", id).UpdateColumns(cols).Error; err != nil {
+			t.Fatalf("update %s: %v", id, err)
+		}
+	}
+	mustSet("p1", map[string]any{"updated_at": t5, "last_mentioned_at": nil})
+	mustSet("p2", map[string]any{"updated_at": t5, "last_mentioned_at": t1})
+	mustSet("p3", map[string]any{"updated_at": t2, "last_mentioned_at": now})
+	mustSet("p4", map[string]any{"updated_at": t2, "last_mentioned_at": nil})
+	mustSet("p5", map[string]any{"updated_at": t2, "last_mentioned_at": nil})
+
+	got, err := repo.ListActiveForPanel(ctx, "u1", 50, 0)
+	if err != nil {
+		t.Fatalf("ListActiveForPanel: %v", err)
+	}
+	want := []string{"p2", "p1", "p3", "p5", "p4"}
+	if len(got) != len(want) {
+		t.Fatalf("len=%d want %d: %+v", len(got), len(want), got)
+	}
+	for i := range want {
+		if got[i].ID != want[i] {
+			t.Fatalf("order[%d]=%s want %s (all=%v)", i, got[i].ID, want[i], got)
+		}
+	}
+
+	page, err := repo.ListActiveForPanel(ctx, "u1", 2, 1)
+	if err != nil || len(page) != 2 || page[0].ID != "p1" || page[1].ID != "p3" {
+		t.Fatalf("paged=%+v err=%v", page, err)
+	}
+	other, err := repo.ListActiveForPanel(ctx, "u2", 50, 0)
+	if err != nil || len(other) != 1 || other[0].ID != "p8" {
+		t.Fatalf("other user=%+v err=%v", other, err)
+	}
+
+	n, err := repo.CountActive(ctx, "u1")
+	if err != nil || n != 5 {
+		t.Fatalf("CountActive u1=%d err=%v want 5", n, err)
+	}
+	n2, err := repo.CountActive(ctx, "u2")
+	if err != nil || n2 != 1 {
+		t.Fatalf("CountActive u2=%d err=%v want 1", n2, err)
+	}
+}

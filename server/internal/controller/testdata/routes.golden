@@ -49,6 +49,8 @@ GET /api/images/:id/file
 GET /api/llm-config
 GET /api/memories
 GET /api/memories/topics
+GET /api/persons
+GET /api/persons/:id
 GET /api/profile
 GET /api/prompts
 GET /api/reminders

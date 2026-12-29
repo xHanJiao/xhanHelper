@@ -88,6 +88,34 @@ func (r *PersonRepo) ListActive(ctx context.Context, userID string, limit, offse
 	return out, nil
 }
 
+// ListActiveForPanel 人物面板列表：active 卡按核心优先、最近提及/更新倒序。
+func (r *PersonRepo) ListActiveForPanel(ctx context.Context, userID string, limit, offset int) ([]model.Person, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	var out []model.Person
+	err := r.db.WithContext(ctx).
+		Where("user_id = ? AND status = ?", userID, model.PersonStatusActive).
+		Order("is_core DESC, COALESCE(last_mentioned_at, updated_at) DESC, id DESC").
+		Limit(limit).Offset(offset).Find(&out).Error
+	if err != nil {
+		return nil, fmt.Errorf("list active people for panel: %w", err)
+	}
+	return out, nil
+}
+
+// CountActive 用户 active 人物卡数。
+func (r *PersonRepo) CountActive(ctx context.Context, userID string) (int64, error) {
+	var n int64
+	err := r.db.WithContext(ctx).Model(&model.Person{}).
+		Where("user_id = ? AND status = ?", userID, model.PersonStatusActive).
+		Count(&n).Error
+	if err != nil {
+		return 0, fmt.Errorf("count active people: %w", err)
+	}
+	return n, nil
+}
+
 // ListAllActive 分页遍历用户全部 active 卡（查重/冲突/搜索等需要完整集合的路径，避免 500 条静默截断）。
 func (r *PersonRepo) ListAllActive(ctx context.Context, userID string) ([]model.Person, error) {
 	const pageSize = 500

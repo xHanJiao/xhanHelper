@@ -284,6 +284,8 @@ class ChatViewModel: ObservableObject {
     var onOpenBills: (() -> Void)?
     /// 点记忆卡片：打开右栏记忆面板并弹出该条详情。
     var onOpenMemory: ((String) -> Void)?
+    /// 点人物卡片：打开右栏人物面板并弹出该人详情。
+    var onOpenPerson: ((String) -> Void)?
     /// 待展示工具调用：tool_call 暂存，tool_result 到后按 `tool_call_id` 取出构造完结 pill（不展示 running）
     private struct PendingToolCall {
         /// LLM 原生 FC 的调用 id（服务端 tool_result 回传同一 id；旧服务端可能没有）
@@ -299,6 +301,8 @@ class ChatViewModel: ObservableObject {
     private var roundDocRefs: [String: DocumentRef] = [:]
     /// 本轮各文档已落成的本地消息 id（docID → local message id），用于同轮就地更新而非新增卡片。
     private var roundDocRefMessageID: [String: String] = [:]
+    /// 本轮各人物卡已落成的本地消息 id（personID → local message id），同轮同人只保留最新一张。
+    private var roundPersonCardMessageID: [String: String] = [:]
     /// 响应检验事件状态（verify:checking|done|retry）
     @Published var verifyStatus: VerifyStatus?
 
@@ -1305,6 +1309,7 @@ class ChatViewModel: ObservableObject {
         pendingToolCalls = []
         roundDocRefs = [:]
         roundDocRefMessageID = [:]
+        roundPersonCardMessageID = [:]
         verifyStatus = nil
         if !preserveTransientState {
             // 思考内容会话级：仅切会话时清空（同会话刷新/scene 激活保留折叠态）
@@ -2041,6 +2046,7 @@ class ChatViewModel: ObservableObject {
         pendingToolCalls = []
         roundDocRefs = [:]
         roundDocRefMessageID = [:]
+        roundPersonCardMessageID = [:]
         verifyStatus = nil
 
         messages.append(.streamingAssistant(conversationId: turnConversationID ?? ""))
@@ -2454,6 +2460,15 @@ class ChatViewModel: ObservableObject {
                 if pending.tool == "record_memory", tr.success,
                    let ref = MemoryArtifactProducer.ref(function: pending.function, args: pending.args, data: tr.data) {
                     insertLocalArtifact(.memory(ref))
+                }
+                // 人物卡：record_person 只认写成功白名单动作；data 优先、缺失回退 args。
+                if pending.tool == "record_person", tr.success {
+                    if let ref = PersonArtifactProducer.ref(function: pending.function, args: pending.args, data: tr.data) {
+                        upsertRoundPersonCard(ref)
+                    } else if tr.data?["action"] as? String == "forgotten",
+                              let pid = tr.data?["person_id"] as? String, !pid.isEmpty {
+                        removePersonCards(personID: pid)
+                    }
                 }
                 let summary = tr.success ? "✅ \(display) 已完成" : "❌ \(display): \(tr.error ?? "失败")"
                 let tc = ToolCallDisplay(display: display, status: tr.success ? .done : .failed, summary: summary)
@@ -3096,6 +3111,58 @@ class ChatViewModel: ObservableObject {
             }
         } else if let newID = insertLocalArtifact(artifact) {
             roundDocRefMessageID[patch.id] = newID
+        }
+    }
+
+    /// 同轮人物卡片：同一个人本轮只保留最新一张（就地更新，位置不变），否则新落一条本地消息。
+    private func upsertRoundPersonCard(_ ref: PersonRef) {
+        let artifact = LocalArtifact.person(ref)
+        let payload: Data
+        do {
+            payload = try artifact.payload()
+        } catch {
+            LogBuffer.shared.error("upsertRoundPersonCard: encode failed person=\(ref.id): \(error)")
+            return
+        }
+        if let localID = roundPersonCardMessageID[ref.id],
+           let idx = messages.firstIndex(where: { $0.id == localID }) {
+            messages[idx].localArtifact = artifact
+            messages[idx].localToolResult = LocalToolResultData(type: .person, payload: payload)
+            let createdAt = messages[idx].createdAt
+            let convID = messages[idx].conversationId
+            let anchor = currentRoundUserID
+            guard !convID.isEmpty else { return }
+            Task {
+                do {
+                    try await LocalToolResultStore.shared.upsert(
+                        type: .person, payload: payload, id: localID, createdAt: createdAt,
+                        conversationId: convID, anchorUserID: anchor)
+                } catch {
+                    LogBuffer.shared.error("upsertRoundPersonCard: persist failed person=\(ref.id): \(error)")
+                }
+            }
+        } else if let newID = insertLocalArtifact(artifact) {
+            roundPersonCardMessageID[ref.id] = newID
+        }
+    }
+
+    /// forgotten：撤掉该人已推送的全部人物卡（含同轮与历史轮；内存 + 本地落盘），避免留下点击 404 的旧卡。
+    private func removePersonCards(personID: String) {
+        roundPersonCardMessageID.removeValue(forKey: personID)
+        messages.removeAll { msg in
+            guard msg.role == "local_tool_result",
+                  case .person(let ref)? = msg.localArtifact
+            else { return false }
+            return ref.id == personID
+        }
+        guard let convID = conversationId, !convID.isEmpty else { return }
+        Task {
+            do {
+                try await LocalToolResultStore.shared.removePersonCards(
+                    personID: personID, conversationId: convID)
+            } catch {
+                LogBuffer.shared.error("removePersonCards: persist failed person=\(personID): \(error)")
+            }
         }
     }
 

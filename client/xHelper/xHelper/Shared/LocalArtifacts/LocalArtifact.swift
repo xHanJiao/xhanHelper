@@ -14,6 +14,8 @@ enum LocalArtifact: Equatable {
     case bill(BillRef)
     /// 一条记忆（record_memory add/update 的出卡入口）。
     case memory(MemoryRef)
+    /// 一张人物卡（record_person 写成功的出卡入口）。
+    case person(PersonRef)
 
     /// 从持久化的 (type, payload) 解码；载荷损坏返回 nil（调用方跳过该条）。
     init?(type: LocalToolResultType, payload: Data) {
@@ -30,6 +32,9 @@ enum LocalArtifact: Equatable {
         case .memory:
             guard let v = try? JSONDecoder().decode(MemoryRef.self, from: payload) else { return nil }
             self = .memory(v)
+        case .person:
+            guard let v = try? JSONDecoder().decode(PersonRef.self, from: payload) else { return nil }
+            self = .person(v)
         }
     }
 
@@ -39,6 +44,7 @@ enum LocalArtifact: Equatable {
         case .docRefs: return .docRefs
         case .bill: return .bill
         case .memory: return .memory
+        case .person: return .person
         }
     }
 
@@ -47,7 +53,7 @@ enum LocalArtifact: Equatable {
     /// 渲染侧对应 `MessageListView.stripCard` 的穷尽 switch。
     var isCardArtifact: Bool {
         switch self {
-        case .docRefs, .bill, .memory: return true
+        case .docRefs, .bill, .memory, .person: return true
         case .chart: return false
         }
     }
@@ -58,6 +64,7 @@ enum LocalArtifact: Equatable {
         case .docRefs(let v): return try JSONEncoder().encode(v)
         case .bill(let v): return try JSONEncoder().encode(v)
         case .memory(let v): return try JSONEncoder().encode(v)
+        case .person(let v): return try JSONEncoder().encode(v)
         }
     }
 }

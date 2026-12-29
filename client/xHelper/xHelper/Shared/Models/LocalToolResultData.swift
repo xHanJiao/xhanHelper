@@ -5,6 +5,7 @@ enum LocalToolResultType: String, Codable {
     case docRefs
     case bill
     case memory
+    case person
 }
 
 struct LocalToolResultData: Codable {

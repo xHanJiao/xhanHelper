@@ -51,7 +51,7 @@
 - **v1 不记录、不注入人与事件的关系**；只保留 `person_facts.event_id` 口子（见 §11）；
 - 不做人物向量检索：人物预查与 `PersonSource` 都用**确定性名字/别名/子串匹配**，`people` 不存 embedding、不进 VectorStore；
 - 不改检索阈值（`retrieval.memory/event.threshold` 不动），不动事件注入结构；
-- 不做人物卡设置页 UI；不改客户端（Swift）；前端只动消息 debug 的 system `<people>` 与 `<resource_zone>` 展示（§9），其他页面不动；
+- 不做人物卡设置页 UI；不改客户端（Swift）；前端只动消息 debug 的 system `<people>` 与 `<resource_zone>` 展示（§9），其他页面不动；（2026-12-28 后续变更：macOS 只读人物面板 + 聊天人物卡已补上，见 `docs/design/people-panel/design.md` 与 §25）
 - 不给 worker 开放人物工具（v1）；`person` 只读工具因 `ReadOnlyToolDefinitions()` 自动暴露给批注回复与 plan 请求体，属预期行为（见 §6.5）。
 
 ---
@@ -185,7 +185,7 @@
 
 | 工具 | 函数 | 说明 |
 |---|---|---|
-| `record_person`（写入口，同 `record_memory`） | `record_person` | 参数：`name`（必填）、`aliases`（可选，须在近期用户消息原话中出现）、`relation`（可选）、`circle`（可选枚举）、`facts`（可选原话数组）、`note`（可选一句话上下文，含用户纠正/改名/否认同一人/要求忘掉的说明）。**无 `merge_into_id`/`create_new` 参数，不等用户确认**；一次调用直接自动落库。返回 `{action: created / updated / merged / forgotten / facts_added / summary_updated / none, person_id?, name?}`（不含 summary，避免把大段摘要重复塞回工具结果）。 |
+| `record_person`（写入口，同 `record_memory`） | `record_person` | 参数：`name`（必填）、`aliases`（可选，须在近期用户消息原话中出现）、`relation`（可选）、`circle`（可选枚举）、`facts`（可选原话数组）、`note`（可选一句话上下文，含用户纠正/改名/否认同一人/要求忘掉的说明）。**无 `merge_into_id`/`create_new` 参数，不等用户确认**；一次调用直接自动落库。返回 `{action: created / updated / merged / forgotten / facts_added / summary_updated / none, person_id?, name?, relation?, circle?, is_core?}`（不含 summary，避免把大段摘要重复塞回工具结果；展示字段仅写成功动作附带，见 §25）。 |
 | `person`（只读查询） | `search` / `get` / `facts` | `search(keyword, limit?)`：名字/别名/关系/quote 精确或子串匹配；`get(person_id, cursor?, limit?)`：整卡 + facts **第一页**（默认 `facts_page_size` 条，带 `next_cursor`）；`facts(person_id, cursor?, limit?)`：游标分页读全部 active facts。`get_person`（决策循环）与 `person.get` 共用同一实现与返回口径。`ReadOnlyFuncs` 全为 true。 |
 
 - `facts` 游标为 `(said_at, id)` 的 base64 编码，排序 `said_at DESC, id DESC`，同一 `said_at` 用 `id` 做 tie-breaker；默认每页 20（`person.facts_page_size`），返回 `next_cursor`（空=末页）。实现/测试需覆盖同 `said_at` 多条稳定翻页。
@@ -882,3 +882,13 @@ reviewer 复核 `3b73bc4a..e32c1a9e` 后修复的缺陷（全部带回归单测�
 
 - 决定：system `<events>` 近期（含摘要）在前、更早 index 在后分组；事件行 `- 标题 [event:<id>]`、`摘要：…`、缩进 `- 主题：正文`。memory id 不再渲染进 prompt（无模型消费方；snapshot / `resource_inject` JSON 仍保留完整 id）。`<resource_zone>` / `<memories>` 同步统一为无 id 记忆行，兼容旧 `- m:` 解析。详见 `docs/design/context-cache-layout/design.md` §4.3 / 后续变更。
 - 影响文件：`server/internal/agent/ctxresource/resource.go`、`front-end/src/utils/promptPerson.js`、`front-end/src/utils/promptSections.js`、`front-end/src/components/PromptViewer.vue`、`front-end/src/components/PromptXmlBlocks.vue` 及对应测试；本文 §17 消息 debug 里的 `- m:` 描述按“旧格式兼容，新渲染为 `- 主题：正文`”理解。
+
+## 25. 后续变更（2026-12-28）：macOS 只读人物面板 + 聊天人物卡 + 专属插画
+
+- 详见 [`docs/design/people-panel/design.md`](../people-panel/design.md)。取代 §2 非目标里的「不改客户端（Swift）」和 §5.1 的结果形状：`record_person` 写成功动作（`created/updated/facts_added/summary_updated/merged`）结果补 `relation/circle/is_core` 展示字段（`none/forgotten` 不查库也不带；仍不含 summary；查库失败 `Warn` 后降级为基础三字段）。
+- 后端新增只读接口：`GET /api/persons`（active 列表，核心优先 + 最近提及/更新倒序，含 `fact_count`/`total`）与 `GET /api/persons/:id`（详情 + facts 分页 `facts_limit/facts_offset`，空 aliases/facts 归一 `[]`，非 active/他人的卡一律 404）。`PersonRepo` 增 `ListActiveForPanel/CountActive`。
+- macOS：`BrowsePanel` 新增 `人物`（「更多 → 内容」入口）；`PersonViewModel` + `PersonListView`（简卡网格）+ `PersonDetailOverlay`（详情弹层，facts 分页加载）；新模型 `Models/PersonModels.swift`。
+- 聊天卡片：`LocalArtifact.person(PersonRef)`（`PersonArtifactProducer` 白名单动作 + data key 存在性回退 args），`record_person` 写成功推卡；同轮同一人只保留最新一张；点击走 `SidebarEntryCoordinator.openPerson` 打开右栏人物面板并弹详情。`LocalToolResultType` 新增 `person`（单向兼容：旧客户端读含该类型会话文件可能整条解码失败）。
+- 插画：新增 `sidebar_person`（viewBox 140×120，两张错叠人物卡 + 人像轮廓），不复用记忆/事件图。
+- 真视图预览：`client/xHelper/scripts/snapshot-persons.sh` 只编无网络叶子视图（`PersonCardView` / `PersonDetailContent` / `PersonRefCard`），NSHostingView 出浅/深色 PNG。
+- 写路径仍只走聊天 `record_person`，面板只读；事件卡推送不在本次范围。

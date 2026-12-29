@@ -48,6 +48,7 @@ type RouterConfig struct {
 	ProfileHandler       *ProfileHandler
 	ReminderHandler      *ReminderHandler
 	EventHandler         *EventHandler
+	PersonHandler        *PersonHandler
 	ImageHandler         *ImageHandler
 	ArtifactHandler      *ArtifactHandler
 	VoiceHandler         *VoiceHandler
@@ -195,6 +196,8 @@ func NewRouter(rc *RouterConfig) *gin.Engine {
 		auth.PATCH("/memories/:id/rating", rc.MemHandler.SetMemoryRating)
 		auth.GET("/event-threads", rc.EventHandler.ListEvents)
 		auth.GET("/event-threads/:id", rc.EventHandler.GetEvent)
+		auth.GET("/persons", rc.PersonHandler.ListPersons)
+		auth.GET("/persons/:id", rc.PersonHandler.GetPerson)
 		auth.POST("/agents", rc.AgentHandler.CreateAgent)
 		auth.GET("/agents", rc.AgentHandler.ListAgents)
 		auth.GET("/agents/:id", rc.AgentHandler.GetAgent)

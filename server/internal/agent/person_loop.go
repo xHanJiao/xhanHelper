@@ -19,8 +19,13 @@ import (
 	"xhan-helper/internal/tool"
 )
 
+// personResultActions — record_person 结果附带卡片展示字段的动作白名单。
+var personResultActions = map[string]bool{
+	"created": true, "updated": true, "facts_added": true, "summary_updated": true, "merged": true,
+}
+
 // RecordInline — record_person 工具入口：验证原话 → 确定性预查候选 → MiniReAct 决策 → 摘要兜底。
-// 整条链路不向用户发确认、不暂停主对话；返回 `{action, person_id, name}` JSON（不含 summary）。
+// 整条链路不向用户发确认、不暂停主对话；返回 `{action, person_id, name, relation?, circle?, is_core?}` JSON（不含 summary）。
 func (p *PersonLoop) RecordInline(ctx context.Context, userID, convID, userMsgID string, cand tool.PersonCandidate) ([]byte, error) {
 	sc, _ := llmcost.ScenarioFromContext(ctx)
 	spec := llmcost.ScenarioSpec{
@@ -119,12 +124,33 @@ func (p *PersonLoop) RecordInline(ctx context.Context, userID, convID, userMsgID
 			zap.Int("tool_calls", len(res.ToolCallLog)),
 			zap.Int("changed_cards", len(state.changed)))
 	}
-	out := map[string]string{
+	out := map[string]any{
 		"action":    action,
 		"person_id": state.resultPersonID,
 		"name":      state.resultName,
 	}
+	// 仅写成功动作补卡片展示字段（none/forgotten 不查库也不带）；查库失败降级为基础三字段。仍不含 summary。
+	p.appendPersonResultFields(ctx, userID, action, state.resultPersonID, out)
 	return json.Marshal(out)
+}
+
+// appendPersonResultFields 给 record_person 结果补卡片展示字段（relation/circle/is_core）；不含 summary。
+func (p *PersonLoop) appendPersonResultFields(ctx context.Context, userID, action, personID string, out map[string]any) {
+	if !personResultActions[action] || personID == "" {
+		return
+	}
+	person, err := p.deps.People.FindByID(ctx, userID, personID)
+	if err != nil {
+		logging.L().Warn("[person_loop] load final card for result failed, degrade to basic fields", zap.Error(err))
+		return
+	}
+	if person == nil {
+		logging.L().Warn("[person_loop] final card missing for result, degrade to basic fields", zap.String("person_id", personID))
+		return
+	}
+	out["relation"] = person.Relation
+	out["circle"] = person.Circle
+	out["is_core"] = person.IsCore
 }
 
 // precandidates 确定性预查：exact 命中 → 强模糊（prefix/ASR/short_nickname，子上限 8）→ 关键词子串 → initials 弱候选（子上限 3），总数 20。

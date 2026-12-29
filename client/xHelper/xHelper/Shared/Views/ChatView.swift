@@ -199,6 +199,7 @@ struct ChatView: View {
                 onOpenArtifact: { id, title in viewModel.onOpenArtifact?(id, title) },
                 onOpenBills: { viewModel.onOpenBills?() },
                 onOpenMemory: { viewModel.onOpenMemory?($0) },
+                onOpenPerson: { viewModel.onOpenPerson?($0) },
                 onStopImageGeneration: { viewModel.stopStreaming() },
                 hasMoreBefore: viewModel.hasMoreBefore,
                 isLoadingMore: viewModel.isLoadingMore,

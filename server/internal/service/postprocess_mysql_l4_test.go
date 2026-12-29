@@ -561,7 +561,9 @@ func TestL4MySQL_PaginationQueryCountAndBatchUpsert(t *testing.T) {
 		t.Fatalf("ListScopeRefsAfter len=%d, want 5", len(refs))
 	}
 	for i := range refs {
-		if conversationExtraIsEphemeral(refs[i].Extra) {
+		if eph, perr := conversationExtraIsEphemeral(refs[i].Extra); perr != nil {
+			t.Fatalf("ListScopeRefsAfter extra parse failed: %v", perr)
+		} else if eph {
 			t.Fatalf("ListScopeRefsAfter leaked ephemeral ref: %+v", refs[i])
 		}
 		if i > 0 && refs[i].ID <= refs[i-1].ID {

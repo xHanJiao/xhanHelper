@@ -58,10 +58,11 @@ func TestConversationRepo_ListScopeRefsAfterAndListRefsByIDs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(page2) != 2 || page2[0].ID != "e" || page2[1].ID != "g" {
+	// 损坏 extra（e）保守跳过不迁移；无痕会话（f）同样排除。
+	if len(page2) != 1 || page2[0].ID != "g" {
 		t.Fatalf("page2 wrong: %+v", page2)
 	}
-	if rest, err := repo.ListScopeRefsAfter(ctx, page2[1].ID, 2); err != nil || len(rest) != 0 {
+	if rest, err := repo.ListScopeRefsAfter(ctx, page2[0].ID, 2); err != nil || len(rest) != 0 {
 		t.Fatalf("rest wrong: %+v err=%v", rest, err)
 	}
 

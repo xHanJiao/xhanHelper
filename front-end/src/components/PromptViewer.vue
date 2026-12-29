@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 import PromptXmlBlocks from './PromptXmlBlocks.vue'
 import md from '@/utils/markdown'
-import { splitPromptSections, isXmlSection } from '@/utils/promptSections'
+import { splitPromptSections, splitPromptBody } from '@/utils/promptSections'
 
 // system prompt 只读预览：按 `## ` 切段渲染成卡片，正文是检索上下文 XML 的段
 // 交给 PromptXmlBlocks 美化（否则 markdown 会把 <profile> 折成一段墙）。
@@ -14,8 +14,8 @@ const collapsed = ref(new Set())
 
 const sections = computed(() => splitPromptSections(props.text))
 
-// 只认「整段就是 XML」：解析失败时 PromptXmlBlocks 自己回落原文，不会吞块。
-const isXml = isXmlSection
+// 段落正文可能先是规则 markdown、尾部跟资源 XML；拆分后分别渲染，避免 Markdown 折叠资源换行。
+const bodySegments = splitPromptBody
 
 function toggle(i) {
   if (collapsed.value.has(i)) collapsed.value.delete(i)
@@ -52,8 +52,10 @@ function toggle(i) {
           <span style="font-size: 11px; color: var(--color-text-muted);">{{ collapsed.has(i) ? '▶' : '▼' }}</span>
         </div>
         <div v-if="!collapsed.has(i)" style="padding: 10px 14px 14px; background: var(--color-surface);">
-          <PromptXmlBlocks v-if="isXml(sec.body)" :xml="sec.body" />
-          <div v-else class="markdown-body" style="font-size: 14px; line-height: 1.7;" v-html="md.render(sec.body)"></div>
+          <div v-for="(seg, si) in bodySegments(sec.body)" :key="si" :style="si > 0 ? 'margin-top: 12px;' : ''">
+            <PromptXmlBlocks v-if="seg.kind === 'xml'" :xml="seg.text" />
+            <div v-else class="markdown-body" style="font-size: 14px; line-height: 1.7;" v-html="md.render(seg.text)"></div>
+          </div>
         </div>
       </div>
     </template>

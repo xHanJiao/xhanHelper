@@ -11,6 +11,7 @@ import (
 
 	"xhan-helper/internal/agent/ctxflow"
 	"xhan-helper/internal/agent/promptbuilder"
+	"xhan-helper/internal/config"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
 	"xhan-helper/internal/tool"
@@ -40,7 +41,7 @@ func setupStickyTestOrchestrator(t *testing.T) (*Orchestrator, *gorm.DB) {
 	}
 	profileRepo := service.NewUserProfileFactRepo(db)
 	pb := promptbuilder.NewPromptBuilder("base", tool.NewRegistry(), nil, false)
-	provider := NewPromptResourceProvider(profileRepo, nil)
+	provider := NewPromptResourceProvider(profileRepo, nil, emptyPersonCoreLoader{}, emptyPersonActiveLoader{}, config.DefaultPersonConfig())
 	pb.SetResourceProvider(provider)
 	o := &Orchestrator{
 		systemPromptBuilder: pb,

@@ -52,6 +52,8 @@ const (
 	// tool
 	SubReminderGen  = "reminder_gen"
 	SubRecordMemory = "record_memory" // 主聊天 record_memory 工具内含的记忆决策循环
+	SubRecordPerson = "record_person" // 主聊天 record_person 工具内含的人物决策循环
+	SubPersonBuild  = "person_build"  // cmd/person-build 的 A/B/C LLM 调用
 	SubShellExplain = "shell_explain" // 客户端 shell 确认条 Flash 摘要/风险提示
 
 	// admin
@@ -64,7 +66,7 @@ var AllSubCategories = []string{
 	SubReActLoop, SubVerify, SubTitle, SubSubAgentRun, SubAnnotationReply, SubCompaction,
 	SubEventAssemble, SubProfileExtract, SubProfileColdStart, SubProfileRewrite, SubSummary, SubImageDescribe,
 	SubThemeDiscoverConv, SubThemeDiscoverStats, SubThemeAnalyze, SubStateVerify, SubStateUpdate,
-	SubReminderGen, SubRecordMemory, SubShellExplain,
+	SubReminderGen, SubRecordMemory, SubRecordPerson, SubPersonBuild, SubShellExplain,
 	SubAgentSummary, SubEvalPreLabel,
 }
 
@@ -98,6 +100,8 @@ var scenarioRegistry = map[string]scenarioMeta{
 
 	SubReminderGen:  {Category: CategoryTool, TurnScoped: true},
 	SubRecordMemory: {Category: CategoryTool, TurnScoped: true},
+	SubRecordPerson: {Category: CategoryTool, TurnScoped: true},
+	SubPersonBuild:  {Category: CategoryTool, TurnScoped: false},
 	SubShellExplain: {Category: CategoryTool, TurnScoped: false},
 
 	SubAgentSummary: {Category: CategoryAdmin, TurnScoped: false},

@@ -50,6 +50,196 @@ type Config struct {
 	Voice             VoiceConfig             `yaml:"voice"`
 	Artifact          ArtifactConfig          `yaml:"artifact"`
 	GlobalDefaultRole GlobalDefaultRoleConfig `yaml:"global_default_role"`
+	Person            PersonConfig            `yaml:"person"`
+}
+
+// PersonConfig — 人物实体注入/构建配置（UX 旋钮；默认值只是起点）。
+type PersonConfig struct {
+	LoopMaxIterations    int     `yaml:"loop_max_iterations"`
+	TopicDedupeSim       float64 `yaml:"topic_dedupe_sim"`
+	MaxCards             int     `yaml:"max_cards"`
+	MaxCandidates        int     `yaml:"max_candidates"`
+	InjectFacts          int     `yaml:"inject_facts"`
+	InjectBudgetChars    int     `yaml:"inject_budget_chars"`
+	FactQuoteMaxChars    int     `yaml:"fact_quote_max_chars"`
+	SummaryMaxRunes      int     `yaml:"summary_max_runes"`
+	SummaryMinChars      int     `yaml:"summary_min_chars"`
+	SummaryInputFacts    int     `yaml:"summary_input_facts"`
+	SummaryInputMaxRunes int     `yaml:"summary_input_max_runes"`
+	CoreRelationsMax     int     `yaml:"core_relations_max"`
+	FactsPageSize        int     `yaml:"facts_page_size"`
+	MaxSnapshotPeople    int     `yaml:"max_snapshot_people"`
+}
+
+// Person schema 硬上限常量（固定，不随运行配置变化；与 ctxresource 校验常量同值，单测钉住）。
+const (
+	PersonSchemaSummaryMaxRunes   = 4000
+	PersonSchemaFactQuoteMaxRunes = 2000
+	PersonSchemaFactsPageSizeMax  = 50
+)
+
+// Person 默认值（与 conf/config.yaml 对齐）。
+const (
+	PersonDefaultLoopMaxIterations    = 8
+	PersonDefaultTopicDedupeSim       = 0.85
+	PersonDefaultMaxCards             = 5
+	PersonDefaultMaxCandidates        = 3
+	PersonDefaultInjectFacts          = 3
+	PersonDefaultInjectBudgetChars    = 6000
+	PersonDefaultFactQuoteMaxChars    = 200
+	PersonDefaultSummaryMaxRunes      = 1200
+	PersonDefaultSummaryMinChars      = 200
+	PersonDefaultSummaryInputFacts    = 30
+	PersonDefaultSummaryInputMaxRunes = 8000
+	PersonDefaultCoreRelationsMax     = 12
+	PersonDefaultFactsPageSize        = 20
+	PersonDefaultMaxSnapshotPeople    = 8
+)
+
+// applyPersonDefaults 填充默认值并校验；非法值让启动失败。
+func applyPersonDefaults(c *PersonConfig) error {
+	if c.LoopMaxIterations == 0 {
+		c.LoopMaxIterations = PersonDefaultLoopMaxIterations
+	}
+	if c.TopicDedupeSim == 0 {
+		c.TopicDedupeSim = PersonDefaultTopicDedupeSim
+	}
+	if c.MaxCards == 0 {
+		c.MaxCards = PersonDefaultMaxCards
+	}
+	if c.MaxCandidates == 0 {
+		c.MaxCandidates = PersonDefaultMaxCandidates
+	}
+	if c.InjectFacts == 0 {
+		c.InjectFacts = PersonDefaultInjectFacts
+	}
+	if c.InjectBudgetChars == 0 {
+		c.InjectBudgetChars = PersonDefaultInjectBudgetChars
+	}
+	if c.FactQuoteMaxChars == 0 {
+		c.FactQuoteMaxChars = PersonDefaultFactQuoteMaxChars
+	}
+	if c.SummaryMaxRunes == 0 {
+		c.SummaryMaxRunes = PersonDefaultSummaryMaxRunes
+	}
+	if c.SummaryMinChars == 0 {
+		c.SummaryMinChars = PersonDefaultSummaryMinChars
+	}
+	if c.SummaryInputFacts == 0 {
+		c.SummaryInputFacts = PersonDefaultSummaryInputFacts
+	}
+	if c.SummaryInputMaxRunes == 0 {
+		c.SummaryInputMaxRunes = PersonDefaultSummaryInputMaxRunes
+	}
+	if c.CoreRelationsMax == 0 {
+		c.CoreRelationsMax = PersonDefaultCoreRelationsMax
+	}
+	if c.FactsPageSize == 0 {
+		c.FactsPageSize = PersonDefaultFactsPageSize
+	}
+	if c.MaxSnapshotPeople == 0 {
+		c.MaxSnapshotPeople = PersonDefaultMaxSnapshotPeople
+	}
+	for _, f := range []struct {
+		key string
+		val int
+	}{
+		{"loop_max_iterations", c.LoopMaxIterations},
+		{"max_cards", c.MaxCards},
+		{"max_candidates", c.MaxCandidates},
+		{"inject_facts", c.InjectFacts},
+		{"inject_budget_chars", c.InjectBudgetChars},
+		{"fact_quote_max_chars", c.FactQuoteMaxChars},
+		{"summary_max_runes", c.SummaryMaxRunes},
+		{"summary_min_chars", c.SummaryMinChars},
+		{"summary_input_facts", c.SummaryInputFacts},
+		{"summary_input_max_runes", c.SummaryInputMaxRunes},
+		{"core_relations_max", c.CoreRelationsMax},
+		{"facts_page_size", c.FactsPageSize},
+		{"max_snapshot_people", c.MaxSnapshotPeople},
+	} {
+		if f.val <= 0 {
+			return fmt.Errorf("person.%s must be > 0 (got %d)", f.key, f.val)
+		}
+	}
+	if c.TopicDedupeSim <= 0 || c.TopicDedupeSim > 1 {
+		return fmt.Errorf("person.topic_dedupe_sim must be in (0,1] (got %v)", c.TopicDedupeSim)
+	}
+	if c.SummaryMinChars > c.SummaryMaxRunes {
+		return fmt.Errorf("person.summary_min_chars (%d) must be <= summary_max_runes (%d)", c.SummaryMinChars, c.SummaryMaxRunes)
+	}
+	if c.SummaryMaxRunes > PersonSchemaSummaryMaxRunes {
+		return fmt.Errorf("person.summary_max_runes (%d) must be <= %d", c.SummaryMaxRunes, PersonSchemaSummaryMaxRunes)
+	}
+	if c.FactQuoteMaxChars > PersonSchemaFactQuoteMaxRunes {
+		return fmt.Errorf("person.fact_quote_max_chars (%d) must be <= %d", c.FactQuoteMaxChars, PersonSchemaFactQuoteMaxRunes)
+	}
+	if c.FactsPageSize > PersonSchemaFactsPageSizeMax {
+		return fmt.Errorf("person.facts_page_size (%d) must be <= %d", c.FactsPageSize, PersonSchemaFactsPageSizeMax)
+	}
+	return nil
+}
+
+// DefaultPersonConfig 返回 person.* 默认值配置。
+func DefaultPersonConfig() PersonConfig {
+	c := PersonConfig{}
+	if err := applyPersonDefaults(&c); err != nil {
+		panic(fmt.Sprintf("config: default person config invalid: %v", err))
+	}
+	return c
+}
+
+// Effective 用默认值补全零值字段（测试/直构 Orchestrator 兜底）。
+func (c PersonConfig) Effective() PersonConfig {
+	d := DefaultPersonConfig()
+	mergePersonConfig(&d, &c)
+	return d
+}
+
+// mergePersonConfig 非零值覆盖。
+func mergePersonConfig(dst, src *PersonConfig) {
+	if src.LoopMaxIterations != 0 {
+		dst.LoopMaxIterations = src.LoopMaxIterations
+	}
+	if src.TopicDedupeSim != 0 {
+		dst.TopicDedupeSim = src.TopicDedupeSim
+	}
+	if src.MaxCards != 0 {
+		dst.MaxCards = src.MaxCards
+	}
+	if src.MaxCandidates != 0 {
+		dst.MaxCandidates = src.MaxCandidates
+	}
+	if src.InjectFacts != 0 {
+		dst.InjectFacts = src.InjectFacts
+	}
+	if src.InjectBudgetChars != 0 {
+		dst.InjectBudgetChars = src.InjectBudgetChars
+	}
+	if src.FactQuoteMaxChars != 0 {
+		dst.FactQuoteMaxChars = src.FactQuoteMaxChars
+	}
+	if src.SummaryMaxRunes != 0 {
+		dst.SummaryMaxRunes = src.SummaryMaxRunes
+	}
+	if src.SummaryMinChars != 0 {
+		dst.SummaryMinChars = src.SummaryMinChars
+	}
+	if src.SummaryInputFacts != 0 {
+		dst.SummaryInputFacts = src.SummaryInputFacts
+	}
+	if src.SummaryInputMaxRunes != 0 {
+		dst.SummaryInputMaxRunes = src.SummaryInputMaxRunes
+	}
+	if src.CoreRelationsMax != 0 {
+		dst.CoreRelationsMax = src.CoreRelationsMax
+	}
+	if src.FactsPageSize != 0 {
+		dst.FactsPageSize = src.FactsPageSize
+	}
+	if src.MaxSnapshotPeople != 0 {
+		dst.MaxSnapshotPeople = src.MaxSnapshotPeople
+	}
 }
 
 // VectorConfig — 向量内存治理配置
@@ -973,6 +1163,7 @@ func merge(dst, src *Config) {
 		dst.SubAgent.UserContextEnabled = src.SubAgent.UserContextEnabled
 	}
 	mergeProactiveConfig(&dst.Proactive, &src.Proactive)
+	mergePersonConfig(&dst.Person, &src.Person)
 	if src.Archive.AfterDays != 0 {
 		dst.Archive.AfterDays = src.Archive.AfterDays
 	}
@@ -1504,6 +1695,9 @@ func validate(cfg *Config) error {
 		return fmt.Errorf("subagent.explore_max_iterations 非法: %d（必须 >= 0；0 回退默认 %d）", cfg.SubAgent.ExploreMaxIterations, SubAgentDefaultMaxIterations)
 	}
 	if err := applyProactiveDefaults(&cfg.Proactive); err != nil {
+		return err
+	}
+	if err := applyPersonDefaults(&cfg.Person); err != nil {
 		return err
 	}
 	if cfg.SubAgent.ExploreMaxIterations == 0 {

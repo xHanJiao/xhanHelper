@@ -34,7 +34,7 @@ func setupMessageDebugCostEnv(t *testing.T) (*MessageDebugHandler, *gorm.DB) {
 	noteRepo := service.NewNoteRepo(db)
 	costRepo := service.NewLlmCostRepo(db)
 	priceRepo := service.NewLlmPriceRepo(db)
-	h := NewMessageDebugHandler(msgRepo, memRepo, noteRepo, costRepo, priceRepo)
+	h := NewMessageDebugHandler(msgRepo, memRepo, noteRepo, costRepo, priceRepo, nil)
 
 	base := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
 	for _, id := range []string{"u1", "u2", "u3"} {

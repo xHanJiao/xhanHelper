@@ -41,7 +41,7 @@ func NewPromptBuilder(
 
 	// 工具规则：跟着工具目录走，不再混进行为准则（人格 ≠ 工具操作）。
 	// plan/work 共用同一份 system prompt（字节稳定）；plan 限制在执行层。
-	toolRules := []StaticProvider{&subagentPriorityProvider{}, &eventOverviewProvider{}}
+	toolRules := []StaticProvider{&subagentPriorityProvider{}, &eventOverviewProvider{}, &personRuleProvider{}}
 	if enableUserContextTrigger {
 		toolRules = append(toolRules, &userContextTriggerProvider{})
 	}

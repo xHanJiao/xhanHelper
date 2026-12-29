@@ -1330,6 +1330,16 @@ extension APIClient {
 	func getEventThread(id: String) async throws -> AppEventThreadDetail {
 		return try await get("/api/event-threads/\(id)")
 	}
+
+	// MARK: Persons
+
+	func listPersons(limit: Int = 50, offset: Int = 0) async throws -> AppPersonListResponse {
+		return try await get("/api/persons?limit=\(limit)&offset=\(offset)")
+	}
+
+	func getPerson(id: String, factsLimit: Int = 50, factsOffset: Int = 0) async throws -> AppPersonDetail {
+		return try await get("/api/persons/\(id)?facts_limit=\(factsLimit)&facts_offset=\(factsOffset)")
+	}
 }
 
 // MARK: Event Thread models

@@ -238,6 +238,8 @@ type Orchestrator struct {
 	proactiveRepo  *service.ProactiveRepo
 	eventRepo      *service.EventRepo
 	proactiveCfg   config.ProactiveConfig
+	personCfg      config.PersonConfig
+	personRepo     *service.PersonRepo
 	confirmBroker  *ToolConfirmBroker
 	confirmTimeout time.Duration
 }
@@ -297,6 +299,8 @@ type OrchestratorConfig struct {
 	ProactiveRepo                     *service.ProactiveRepo // 主动任务仓储（可选：仅装配后启用主动任务能力）
 	EventRepo                         *service.EventRepo     // 事件仓储（reflection brief 用；可选）
 	ProactiveConfig                   config.ProactiveConfig // 主动任务配置
+	PersonConfig                      config.PersonConfig    // 人物实体配置（零值自动补默认）
+	PersonRepo                        *service.PersonRepo    // 人物卡仓储（compaction active ids / 人物循环）
 	ConfirmBroker                     *ToolConfirmBroker     // 服务端工具确认桥（可选）
 	ConfirmTimeoutSeconds             int                    // 确认超时秒数（默认 120）
 }
@@ -415,6 +419,8 @@ func New(cfg *OrchestratorConfig) *Orchestrator {
 		proactiveRepo:               cfg.ProactiveRepo,
 		eventRepo:                   cfg.EventRepo,
 		proactiveCfg:                cfg.ProactiveConfig,
+		personCfg:                   cfg.PersonConfig.Effective(),
+		personRepo:                  cfg.PersonRepo,
 		confirmBroker:               cfg.ConfirmBroker,
 		confirmTimeout:              confirmTimeoutDuration(cfg.ConfirmTimeoutSeconds),
 	}
@@ -496,10 +502,14 @@ func (o *Orchestrator) Run(ctx context.Context, req *RunRequest) (<-chan *llm.St
 		req.DefaultResourceSnapshot = result.ResourceSnapshot
 	}
 
-	// 2. 上下文检索
+	// 2. 上下文检索（SkipRetrieval/embed 失败仍跑免 embedding 源：人物按名字精确命中注入）
 	var retrieveResult *ctxflow.RetrieveResult
-	if !req.SkipRetrieval && len(queryVec) > 0 {
-		retrieveResult, err = o.contextRetriever.Retrieve(ctx, mkSearchOptions(req, queryVec))
+	if o.contextRetriever != nil {
+		vec := queryVec
+		if req.SkipRetrieval {
+			vec = nil
+		}
+		retrieveResult, err = o.contextRetriever.Retrieve(ctx, mkSearchOptions(req, vec))
 		if err != nil {
 			logging.L().Error("[orch] retrieve", zap.Error(err))
 		}

@@ -155,7 +155,7 @@ func TestBuildUserMessage_ListsEventsWithoutRetrieval(t *testing.T) {
 		t.Fatal("XMLContext 未生成")
 	}
 	xml := *msg.XMLContext
-	for _, want := range []string{"<resource_zone>", "#e1 回西安", "11-25 退租", "- m:m1"} {
+	for _, want := range []string{"<resource_zone>", "#e1 回西安", "11-25 退租", "- 内容"} {
 		if !strings.Contains(xml, want) {
 			t.Errorf("短输入字面命中事件额外资源缺少 %q:\n%s", want, xml)
 		}

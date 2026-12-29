@@ -1,0 +1,17 @@
+<svg viewBox="0 0 140 120" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <clipPath id="personCardClip">
+      <rect x="44" y="28" width="50" height="64" rx="9"/>
+    </clipPath>
+  </defs>
+  <circle cx="70" cy="60" r="44" fill="#2F7D63" opacity=".12"/>
+  <rect x="52" y="32" width="50" height="64" rx="9" fill="#FFFFFF" opacity=".55" transform="rotate(8 77 64)"/>
+  <rect x="44" y="28" width="50" height="64" rx="9" fill="#FFFFFF" opacity=".98"/>
+  <g clip-path="url(#personCardClip)">
+    <circle cx="69" cy="50" r="10.5" fill="#2F7D63" opacity=".85"/>
+    <path d="M51 79c0-10 8-17 18-17s18 7 18 17v2H51z" fill="#2F7D63" opacity=".75"/>
+  </g>
+  <rect x="61" y="80" width="16" height="3.2" rx="1.6" fill="#41C9E2" opacity=".8"/>
+  <circle cx="104" cy="26" r="9" fill="#2F7D63" opacity=".14"/>
+  <path d="M104 21.5v9M99.5 26h9" stroke="#2F7D63" stroke-width="1.8" stroke-linecap="round" opacity=".7"/>
+</svg>

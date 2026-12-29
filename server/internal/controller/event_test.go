@@ -23,7 +23,7 @@ func TestEventHandler_ListAndGet(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	if err := db.AutoMigrate(&model.Event{}, &model.UserMemory{}); err != nil {
+	if err := db.AutoMigrate(&model.Event{}, &model.UserMemory{}, &model.Conversation{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	eventRepo := service.NewEventRepo(db)

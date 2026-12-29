@@ -127,6 +127,9 @@ final class ChatTabManager: ObservableObject {
         vm.onOpenMemory = { id in
             SidebarEntryCoordinator.shared.openMemory(id: id)
         }
+        vm.onOpenPerson = { id in
+            SidebarEntryCoordinator.shared.openPerson(id: id)
+        }
         tabs.append(tab)
         activate(tab)
         resetBlank(tab)
@@ -169,6 +172,9 @@ final class ChatTabManager: ObservableObject {
         }
         vm.onOpenMemory = { id in
             SidebarEntryCoordinator.shared.openMemory(id: id)
+        }
+        vm.onOpenPerson = { id in
+            SidebarEntryCoordinator.shared.openPerson(id: id)
         }
         vm.onEphemeralChanged = { [weak tab] in tab?.isEphemeral = $0 }
         tabs.append(tab)

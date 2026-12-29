@@ -36,9 +36,10 @@ const (
 	rewriteSystemPrompt = "你是用户画像重建助手。只输出 JSON。"
 )
 
-// rewriteSkipFields — 整字段跳过（LLM 输出被丢弃）：重要关系留给未来的事件/实体机制，
-// 在那之前一个字节都不动。
-var rewriteSkipFields = map[string]bool{"重要关系": true}
+// rewriteSkipFields — 整字段跳过（LLM 输出被丢弃，永久）：
+// 人物关系已迁人物实体（people/record_person），周整合不再改写「重要关系」与「家庭结构」，
+// 避免覆盖 build 写入的无名骨架/复活具名条目（有意取舍，见 docs/design/people-entity §8.5）。
+var rewriteSkipFields = map[string]bool{"重要关系": true, "家庭结构": true}
 
 // RewriteOptions — 单次重写的行为开关。
 type RewriteOptions struct {

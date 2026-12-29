@@ -38,6 +38,7 @@ func TestScenarioRegistry_CompleteAndConsistent(t *testing.T) {
 		SubThemeDiscoverConv: false, SubThemeDiscoverStats: false, SubThemeAnalyze: false,
 		SubStateVerify: false, SubStateUpdate: false,
 		SubAgentSummary: false, SubEvalPreLabel: false,
+		SubRecordPerson: true, SubPersonBuild: false,
 	}
 	if len(turnScoped) != len(AllSubCategories) {
 		t.Fatalf("turnScoped has %d entries, AllSubCategories has %d", len(turnScoped), len(AllSubCategories))

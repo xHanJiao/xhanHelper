@@ -18,6 +18,7 @@ enum BrowsePanel: String, Identifiable, CaseIterable {
     case documents = "文档"
     case images = "图片"
     case events = "事件"
+    case people = "人物"
     case dashboard = "监控看版"
     case agents = "智能体"
 
@@ -35,6 +36,7 @@ enum BrowsePanel: String, Identifiable, CaseIterable {
         case .documents: return "doc.text"
         case .images:    return "photo.on.rectangle.angled"
         case .events:    return "square.stack.3d.up"
+        case .people:    return "person.2"
         case .dashboard: return "chart.bar.xaxis"
         case .agents:    return "cpu"
         }
@@ -52,6 +54,7 @@ enum BrowsePanel: String, Identifiable, CaseIterable {
         case .documents: return "Markdown 文档与版本"
         case .images:    return "图片库：预览、上传与清理（含生成图）"
         case .events:    return "记忆聚合出的事件"
+        case .people:    return "人物卡与关系记忆"
         case .dashboard: return "前端监控看板（成本统计等）"
         case .agents:    return "自定义智能体管理"
         }
@@ -164,6 +167,7 @@ struct PanelTabView: View {
     @ObservedObject var artifactVM: ArtifactViewModel
     @ObservedObject var documentVM: DocumentViewModel
     @ObservedObject var eventVM: EventViewModel
+    @ObservedObject var personVM: PersonViewModel
     @ObservedObject var agentVM: AgentViewModel
     @ObservedObject var imageVM: ImageViewModel
     @ObservedObject var homeVM: SidebarHomeViewModel
@@ -265,7 +269,7 @@ struct PanelTabView: View {
         case .bills: return billVM.isFresh
         case .artifacts: return artifactVM.isFresh
         case .documents: return documentVM.isFresh
-        case .reminders, .memories, .images, .events, .dashboard, .agents: return false
+        case .reminders, .memories, .images, .events, .people, .dashboard, .agents: return false
         #if os(macOS)
         case .books: return false
         #endif
@@ -287,7 +291,7 @@ struct PanelTabView: View {
     private var chatFreshnessPolicy: ChatFreshnessPolicy {
         switch panel {
         case .images: return .mergeNewest
-        case .bills, .memories, .artifacts, .documents, .events, .agents: return .stalePill
+        case .bills, .memories, .artifacts, .documents, .events, .people, .agents: return .stalePill
         case .reminders: return .managedElsewhere
         case .dashboard: return .ignore
         #if os(macOS)
@@ -309,7 +313,7 @@ struct PanelTabView: View {
             return memoryVM.isEditMode
         case .agents:
             return agentVM.showCreateSheet || agentVM.editingAgent != nil
-        case .bills, .events, .reminders, .dashboard:
+        case .bills, .events, .people, .reminders, .dashboard:
             return false
         #if os(macOS)
         case .books:
@@ -1068,6 +1072,8 @@ struct PanelTabView: View {
                 }
         case .events:
             EventPage(viewModel: eventVM)
+        case .people:
+            PersonPage(viewModel: personVM)
         case .agents:
             AgentPage(viewModel: agentVM)
         case .dashboard:
@@ -1154,6 +1160,7 @@ struct PanelTabView: View {
         case .documents: Task { await documentVM.loadCurrentMode(force: true) }
         case .images: Task { await imageVM.load() }
         case .events: Task { await eventVM.load() }
+        case .people: Task { await personVM.load() }
         case .agents: Task { await agentVM.load() }
         case .dashboard: dashboardBust = Int(Date().timeIntervalSince1970)
         }

@@ -16,6 +16,7 @@ import (
 	"xhan-helper/internal/agent/ctxresource"
 	"xhan-helper/internal/agent/promptbuilder"
 	"xhan-helper/internal/agent/retrieval"
+	"xhan-helper/internal/config"
 	"xhan-helper/internal/llm"
 	"xhan-helper/internal/model"
 	"xhan-helper/internal/service"
@@ -79,7 +80,7 @@ func TestPromptResourceProviderBuildDefaultAndErrors(t *testing.T) {
 		layoutEventPacket("e1", "事件1", "摘要1", layoutMemory("m1", "记忆1", created)),
 		{ID: "bad", Type: retrieval.EventSourceName}, // 非 EventMeta 跳过
 	}}
-	provider := NewPromptResourceProvider(profileRepo, loader)
+	provider := NewPromptResourceProvider(profileRepo, loader, emptyPersonCoreLoader{}, emptyPersonActiveLoader{}, config.DefaultPersonConfig())
 	nowFixed := time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC)
 	snap, err := provider.BuildDefault(context.Background(), promptbuilder.ResourceBuildOptions{
 		UserID: "u1", PinnedEventIDs: []string{"e1"}, Now: nowFixed,
@@ -100,12 +101,12 @@ func TestPromptResourceProviderBuildDefaultAndErrors(t *testing.T) {
 		t.Fatalf("events snapshot wrong: %+v", snap.Events)
 	}
 	rendered, err := provider.Render(context.Background(), snap)
-	if err != nil || !strings.Contains(rendered, "称呼: 小明 明明") || !strings.Contains(rendered, "#e1 事件1") {
+	if err != nil || !strings.Contains(rendered, "称呼: 小明 明明") || !strings.Contains(rendered, "- 事件1 [event:e1]") {
 		t.Fatalf("render wrong: %q err=%v", rendered, err)
 	}
 
 	// 空 provider：无 profile / events 不报错。
-	empty := NewPromptResourceProvider(nil, nil)
+	empty := NewPromptResourceProvider(nil, nil, emptyPersonCoreLoader{}, emptyPersonActiveLoader{}, config.DefaultPersonConfig())
 	emptySnap, err := empty.BuildDefault(context.Background(), promptbuilder.ResourceBuildOptions{UserID: "u1"})
 	if err != nil || emptySnap == nil || len(emptySnap.Profile) != 0 || len(emptySnap.Events) != 0 {
 		t.Fatalf("empty provider wrong: %+v err=%v", emptySnap, err)
@@ -218,7 +219,7 @@ func readCorruptGetter(m *model.Message) (int, error) {
 // 历史重放：新消息冻结信封原字节重放；旧消息 legacy 简化；损坏标记降级 legacy。
 func TestBuildMessagesForFlash_FrozenEnvelopeReplay(t *testing.T) {
 	at := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
-	envelope := "<resource_zone>\n#e1 事件\n- m:m1 记忆\n</resource_zone>\n<current_datetime>2026年12月19日</current_datetime>\n<user_query>问题</user_query>"
+	envelope := "<resource_zone>\n#e1 事件\n- 记忆\n</resource_zone>\n<current_datetime>2026年12月19日</current_datetime>\n<user_query>问题</user_query>"
 	msg := &model.Message{ID: "u-new", Role: "user", Content: "问题", CreatedAt: at, XMLContext: &envelope}
 	SetEnvelopeV(msg, 1)
 	SetResourceInject(msg, &ctxresource.Inject{V: 1, Entries: []ctxresource.InjectEntry{{Kind: ctxresource.KindEvent, Reason: ctxresource.ReasonHit, EventID: "e1", Title: "事件", Memories: []ctxresource.Memory{{ID: "m1", Text: "记忆"}}}}})
@@ -259,7 +260,7 @@ func TestBuildMessagesForFlash_FrozenEnvelopeReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(envelope, ctxresource.RenderInject(parsedInj)+"\n") {
+	if !strings.HasPrefix(envelope, ctxresource.RenderInject(parsedInj, ctxresource.DefaultRenderLimits())+"\n") {
 		t.Fatal("xml_context must start with same rendered resource_zone as extra")
 	}
 	// compaction 摘要输入统一简化（不把资源信封带进摘要请求）。
@@ -305,7 +306,7 @@ func TestResourceLayout_EndToEndBuildPersistReload(t *testing.T) {
 	if err != nil || inj == nil || len(inj.Entries) != 2 {
 		t.Fatalf("extra inject wrong: %+v err=%v", inj, err)
 	}
-	if got := ctxresource.RenderInject(inj); !strings.HasPrefix(*msg.XMLContext, got+"\n") {
+	if got := ctxresource.RenderInject(inj, ctxresource.DefaultRenderLimits()); !strings.HasPrefix(*msg.XMLContext, got+"\n") {
 		t.Fatalf("xml_context not rendered from extra:\n%s\nrender:\n%s", *msg.XMLContext, got)
 	}
 	// 冻结发送后，即使 DB 中的事件/记忆文本变化，重新加载历史仍重放原字节。
@@ -869,13 +870,13 @@ func TestBuildUserMessage_FiltersEmptyMemoriesAndKeepsExtraConsistent(t *testing
 		t.Fatalf("expected event+free entries, got %+v", inj.Entries)
 	}
 	xml := derefXML(msg.XMLContext)
-	if !strings.Contains(xml, "有效记忆") || !strings.Contains(xml, "- m:m1") {
+	if !strings.Contains(xml, "有效记忆") || !strings.Contains(xml, "- 有效记忆") || strings.Contains(xml, "m1") {
 		t.Fatalf("valid memory missing from xml: %s", xml)
 	}
 	if strings.Contains(xml, "m-empty") || strings.Contains(xml, "f-empty") {
 		t.Fatalf("empty memory rendered into xml: %s", xml)
 	}
-	if !strings.HasPrefix(xml, ctxresource.RenderInject(inj)+"\n") {
+	if !strings.HasPrefix(xml, ctxresource.RenderInject(inj, ctxresource.DefaultRenderLimits())+"\n") {
 		t.Fatalf("xml_context and extra render diverged:\n%s", xml)
 	}
 }
@@ -927,8 +928,8 @@ func TestApplyResourceInjectValidatesBeforeRenderAndWrite(t *testing.T) {
 	if err != nil || inj == nil || inj.Entries[0].Memory.ID != "m1" {
 		t.Fatalf("valid inject extra not written: %+v err=%v", inj, err)
 	}
-	if out != ctxresource.RenderInject(inj) {
-		t.Fatalf("render differs from extra: %q vs %q", out, ctxresource.RenderInject(inj))
+	if out != ctxresource.RenderInject(inj, ctxresource.DefaultRenderLimits()) {
+		t.Fatalf("render differs from extra: %q vs %q", out, ctxresource.RenderInject(inj, ctxresource.DefaultRenderLimits()))
 	}
 	// nil inject no-op
 	if accepted, out := applyResourceInject(&model.Message{}, nil, "c1"); accepted != nil || out != "" {

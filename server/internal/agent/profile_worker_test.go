@@ -681,8 +681,9 @@ func TestProfileWorker_RunStartupMigration_MigratesLegacy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetActiveByUser: %v", err)
 	}
-	if len(facts) != 3 {
-		t.Fatalf("expected 3 facts, got %+v", facts)
+	// 重要关系已退役（不在白名单）：仅职业阶段拆出 2 条，旧字段被丢弃
+	if len(facts) != 2 {
+		t.Fatalf("expected 2 facts, got %+v", facts)
 	}
 }
 

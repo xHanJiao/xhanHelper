@@ -12,6 +12,7 @@ final class SidebarEntryCoordinator: ObservableObject {
 
     weak var rightSidebar: RightSidebarManager?
     weak var memoryVM: MemoryViewModel?
+    weak var personVM: PersonViewModel?
 
     private var baseURL = ""
     private var token = ""
@@ -32,6 +33,18 @@ final class SidebarEntryCoordinator: ObservableObject {
         }
         rightSidebar.isOpen = true
         rightSidebar.openPanel(panel)
+    }
+
+    func openPerson(id: String) {
+        guard let rightSidebar, let personVM else {
+            let msg = "SidebarEntryCoordinator 未注入 rightSidebar/personVM（ContentView.onAppear 接线 bug）"
+            LogBuffer.shared.error(msg)
+            assertionFailure(msg)
+            return
+        }
+        personVM.pendingOpenPerson = id
+        rightSidebar.isOpen = true
+        rightSidebar.openPanel(.people)
     }
 
     func openMemory(id: String) {

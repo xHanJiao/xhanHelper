@@ -24,7 +24,7 @@ func TestMessageDebugHandler(t *testing.T) {
 	noteRepo := service.NewNoteRepo(db)
 	costRepo := service.NewLlmCostRepo(db)
 	priceRepo := service.NewLlmPriceRepo(db)
-	h := NewMessageDebugHandler(msgRepo, memRepo, noteRepo, costRepo, priceRepo)
+	h := NewMessageDebugHandler(msgRepo, memRepo, noteRepo, costRepo, priceRepo, nil)
 	ctx := context.Background()
 	base := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
 	reqJSON := `{"model":"x"}`
@@ -130,6 +130,13 @@ func TestSubAgentAdminHandler(t *testing.T) {
 		{ID: "c2", UserID: "u1", Title: "坏子", ParentID: &parent, Extra: badExtra},
 	}
 	for i := range convs {
+		if i == 2 {
+			// 坏 extra 行直接落库（Create 会校验 extra），用于覆盖 admin 列表的容错
+			if err := db.Create(&convs[i]).Error; err != nil {
+				t.Fatalf("seed bad conv %d: %v", i, err)
+			}
+			continue
+		}
 		if err := convRepo.Create(ctx, &convs[i]); err != nil {
 			t.Fatalf("seed conv %d: %v", i, err)
 		}

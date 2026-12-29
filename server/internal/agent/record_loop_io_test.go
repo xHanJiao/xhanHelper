@@ -50,7 +50,7 @@ func setupRecordLoopIO(t *testing.T) *recordLoopIOFixture {
 		t.Fatalf("open db: %v", err)
 	}
 	if err := db.AutoMigrate(&model.UserMemory{}, &model.Note{}, &model.Message{}, &model.Embedding{},
-		&model.EmbeddingChunk{}, &model.ConceptEmbedding{}, &model.ContentVersion{}, &model.RawContent{}); err != nil {
+		&model.EmbeddingChunk{}, &model.ConceptEmbedding{}, &model.ContentVersion{}, &model.RawContent{}, &model.Conversation{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	memRepo := service.NewUserMemoryRepo(db)

@@ -90,6 +90,26 @@ func (o *Orchestrator) buildCompactionResourceSnapshot(
 	if base.V == 0 {
 		base.V = ctxresource.SchemaVersion
 	}
+	// inherit=true 路径基线来自 ParseSnapshot(prev)（json:"-" 无 active 集合）：显式加载 active ids 过滤旧 People。
+	if inherit {
+		if o.personRepo != nil {
+			activeIDs, aerr := o.personRepo.ListActivePersonIDs(ctx, job.userID)
+			if aerr != nil {
+				return nil, "", fmt.Errorf("compaction: list active person ids for inherit snapshot: %w", aerr)
+			}
+			base.ActivePersonIDs = activeIDs
+			base.ActivePersonIDsLoaded = true
+			filtered, dropped := ctxresource.FilterActivePeople(base.People, activeIDs, true)
+			base.People = filtered
+			if dropped > 0 {
+				logging.L().Info("[compaction] people_hidden_dropped", zap.String("conv", job.conversationID), zap.Int("dropped", dropped))
+			}
+		} else {
+			logging.L().Warn("[compaction] person repo not configured; inherit snapshot keeps checkpoint people unfiltered")
+		}
+	}
+	// CoreRelations 只属 system 前缀实时渲染，绝不进 checkpoint。
+	base.CoreRelations = nil
 	extraMemories := make(map[string]bool)
 	skippedCorrupt := 0
 	for i := range snapMsgs {
@@ -114,11 +134,15 @@ func (o *Orchestrator) buildCompactionResourceSnapshot(
 	if maxRunes == 0 {
 		maxRunes = ctxresource.MaxResourceExtraRune
 	}
-	capped, rendered, stats := ctxresource.CapSnapshot(base, pinnedIDs, extraMemories, ctxresource.CapConfig{MaxRunes: maxRunes})
+	capped, rendered, stats := ctxresource.CapSnapshot(base, pinnedIDs, extraMemories, ctxresource.CapConfig{
+		MaxRunes:          maxRunes,
+		MaxSnapshotPeople: o.personCfg.MaxSnapshotPeople,
+	})
+	capped.CoreRelations = nil
 	if stats.Trimmed {
-		logging.S().Warnf("[compaction] resource_extra trimmed conv=%s events_dropped=%d event_memories_dropped=%d free_memories_dropped=%d summaries_cleared=%d profile_dropped=%d runes_before=%d runes_after=%d", job.conversationID, stats.EventsDropped, stats.EventMemoriesDropped, stats.FreeMemoriesDropped, stats.EventSummariesCleared, stats.ProfileDropped, stats.RunesBefore, stats.RunesAfter)
+		logging.S().Warnf("[compaction] resource_extra trimmed conv=%s events_dropped=%d event_memories_dropped=%d free_memories_dropped=%d summaries_cleared=%d profile_dropped=%d people_dropped=%d runes_before=%d runes_after=%d", job.conversationID, stats.EventsDropped, stats.EventMemoriesDropped, stats.FreeMemoriesDropped, stats.EventSummariesCleared, stats.ProfileDropped, stats.PeopleDropped, stats.RunesBefore, stats.RunesAfter)
 	} else {
-		logging.S().Infof("[compaction] resource_extra conv=%s runes=%d events=%d memories=%d skipped_corrupt=%d", job.conversationID, stats.RunesAfter, len(capped.Events), len(capped.Memories), skippedCorrupt)
+		logging.S().Infof("[compaction] resource_extra conv=%s runes=%d events=%d memories=%d people=%d skipped_corrupt=%d", job.conversationID, stats.RunesAfter, len(capped.Events), len(capped.Memories), len(capped.People), skippedCorrupt)
 	}
 	return capped, rendered, nil
 }

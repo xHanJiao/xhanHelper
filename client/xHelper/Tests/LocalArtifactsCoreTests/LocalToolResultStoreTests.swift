@@ -148,6 +148,33 @@ final class LocalToolResultStoreTests: XCTestCase {
         let reloaded = try await reader.allEntries(for: "")
         XCTAssertEqual(reloaded.count, 0, "磁盘也应清空")
     }
+
+    func testRemovePersonCardsDropsAllRoundsOfOnePersonOnly() async throws {
+        let store = LocalToolResultStore(baseURL: dir)
+        let p1a = try JSONEncoder().encode(PersonRef(id: "p1", name: "周明远", relation: "哥哥", circle: "家人", action: "created"))
+        let p1b = try JSONEncoder().encode(PersonRef(id: "p1", name: "周明远", relation: "", circle: "", action: "facts_added"))
+        let p2 = try JSONEncoder().encode(PersonRef(id: "p2", name: "林晚晴", relation: "同事", circle: "", action: "created"))
+        try await store.upsert(type: .person, payload: p1a, id: "card-1",
+                               createdAt: "2026-12-28T10:00:00Z", conversationId: "c1", anchorUserID: "u1")
+        try await store.upsert(type: .person, payload: p1b, id: "card-2",
+                               createdAt: "2026-12-28T10:01:00Z", conversationId: "c1", anchorUserID: "u2")
+        try await store.upsert(type: .person, payload: p2, id: "card-3",
+                               createdAt: "2026-12-28T10:02:00Z", conversationId: "c1")
+        try await store.upsert(type: .chart, payload: data("C"), id: "m1",
+                               createdAt: "2026-12-28T10:03:00Z", conversationId: "c1")
+
+        let removed = try await store.removePersonCards(personID: "p1", conversationId: "c1")
+        XCTAssertEqual(removed, 2)
+        let entries = try await store.allEntries(for: "c1")
+        XCTAssertEqual(Set(entries.map(\.id)), ["card-3", "m1"])
+        // 新实例回读磁盘，确认删除已落盘（不只清内存缓存）。
+        let reader = LocalToolResultStore(baseURL: dir)
+        let reloaded = try await reader.allEntries(for: "c1")
+        XCTAssertEqual(Set(reloaded.map(\.id)), ["card-3", "m1"])
+        // 没有匹配卡片时返回 0（no-op）。
+        let none = try await store.removePersonCards(personID: "missing", conversationId: "c1")
+        XCTAssertEqual(none, 0)
+    }
 }
 
 final class LocalArtifactTimeTests: XCTestCase {
@@ -161,4 +188,5 @@ final class LocalArtifactTimeTests: XCTestCase {
     func testNoUpperBound() {
         XCTAssertTrue(LocalArtifactTime.isOnOrAfter("2026-10-28T11:59:33Z", from: "2026-10-28T11:00:00Z"))
     }
+
 }

@@ -39,6 +39,8 @@ struct MessageListView: View {
     let onOpenBills: () -> Void
     /// 记忆卡：打开右栏记忆面板并定位该条
     let onOpenMemory: (String) -> Void
+    /// 人物卡：打开右栏人物面板并弹出该人详情
+    let onOpenPerson: (String) -> Void
     /// 生图占位卡上的「停止」：走现有 stopStreaming 流程。
     let onStopImageGeneration: () -> Void
     let hasMoreBefore: Bool
@@ -318,6 +320,7 @@ struct MessageListView: View {
         case image(ImageCard)
         case bill(BillRef)
         case memory(MemoryRef)
+        case person(PersonRef)
 
         var id: String {
             switch self {
@@ -326,6 +329,7 @@ struct MessageListView: View {
             case .image(let card): return Self.imageKey(card.id)
             case .bill(let ref): return "bill:\(ref.id)"
             case .memory(let ref): return "mem:\(ref.id)"
+            case .person(let ref): return "person:\(ref.id)"
             }
         }
 
@@ -338,6 +342,7 @@ struct MessageListView: View {
             case .docRefs(let refs): return refs.map { .document($0) }
             case .bill(let ref): return [.bill(ref)]
             case .memory(let ref): return [.memory(ref)]
+            case .person(let ref): return [.person(ref)]
             case .chart: return []
             }
         }
@@ -508,6 +513,12 @@ struct MessageListView: View {
             #if os(macOS)
             MemoryRefCard(ref: ref) {
                 onOpenMemory(ref.id)
+            }
+            #endif
+        case .person(let ref):
+            #if os(macOS)
+            PersonRefCard(ref: ref) {
+                onOpenPerson(ref.id)
             }
             #endif
         }
@@ -715,6 +726,12 @@ struct MessageListView: View {
         case .memory(let ref):
             #if os(macOS)
             MemoryRefCard(ref: ref) { onOpenMemory(ref.id) }
+                .padding(.horizontal, Layout.chatHorizontalPadding + 14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            #endif
+        case .person(let ref):
+            #if os(macOS)
+            PersonRefCard(ref: ref) { onOpenPerson(ref.id) }
                 .padding(.horizontal, Layout.chatHorizontalPadding + 14)
                 .frame(maxWidth: .infinity, alignment: .leading)
             #endif

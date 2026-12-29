@@ -243,6 +243,23 @@ voice:
     end_window_size: 800 # 静音判停阈值 ms（范围 300-5000）
     timeout_seconds: 30
 
+# 人物实体（people）：注入与决策循环的 UX 旋钮（默认只是起点，改配置重启生效）
+person:
+  loop_max_iterations: 8 # 人物决策循环最大轮数
+  topic_dedupe_sim: 0.85 # 自造 topic 与已有 topic 余弦 >= 此值归并
+  max_cards: 5 # 单条消息最多注入人物卡（含歧义候选）
+  max_candidates: 3 # 单个别名歧义时最多候选数
+  inject_facts: 3 # 注入的最近 facts 条数
+  inject_budget_chars: 6000 # 小资源区 person 块总预算（rune）
+  fact_quote_max_chars: 200 # 注入/extra 里 fact quote 截断长度（rune）
+  summary_max_runes: 1200 # summary 硬上限（写入校验 + 注入渲染同源）
+  summary_min_chars: 200 # 超预算裁剪 summary 时头部最小保留
+  summary_input_facts: 30 # 摘要重写输入最多带最近 N 条 active facts
+  summary_input_max_runes: 8000 # 摘要重写输入总长上限（rune）
+  core_relations_max: 12 # system 前缀 <core_relations> 最多行数
+  facts_page_size: 20 # person.facts 默认分页大小（上限 50）
+  max_snapshot_people: 8 # checkpoint resource_extra 最多保留多少人
+
 global_default_role:
   system_prompt: |
     你是闲谈伙伴，一个直接真诚、注重事实的聊天对象。

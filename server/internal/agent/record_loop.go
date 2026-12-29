@@ -13,6 +13,7 @@ import (
 	"xhan-helper/internal/llmcost"
 	"xhan-helper/internal/logging"
 	"xhan-helper/internal/model"
+	"xhan-helper/internal/service"
 	"xhan-helper/internal/tool"
 )
 
@@ -70,6 +71,11 @@ func (d *RecordDecisionLoop) addCardFields(ctx context.Context, userID string, r
 // 取不到消息（DB 报错 / convID 为空）时**丢弃全部 facts** 并记日志：facts 是可选字段，
 // 但「存下来的 facts 一定是用户原话」是这条链路的契约，查不了就不能放行。
 func (d *RecordDecisionLoop) verifyInlineFacts(ctx context.Context, userID, convID string, facts []string) ([]string, int) {
+	return verifyInlineFactsWithRepo(ctx, d.deps.MsgRepo, userID, convID, facts)
+}
+
+// verifyInlineFactsWithRepo — 共享原话逐字校验（record_loop 与人物决策循环共用同一口径）。
+func verifyInlineFactsWithRepo(ctx context.Context, msgRepo *service.MessageRepo, userID, convID string, facts []string) ([]string, int) {
 	if len(facts) == 0 {
 		return nil, 0
 	}
@@ -79,7 +85,7 @@ func (d *RecordDecisionLoop) verifyInlineFacts(ctx context.Context, userID, conv
 			zap.String("user", shortID(userID)))
 		return nil, len(facts)
 	}
-	contents, err := d.deps.MsgRepo.ListRecentUserMessageContents(ctx, convID, inlineFactVerifyMsgLimit)
+	contents, err := msgRepo.ListRecentUserMessageContents(ctx, convID, inlineFactVerifyMsgLimit)
 	if err != nil {
 		logging.L().Warn("[record_loop] inline facts 校验取消息失败",
 			zap.Int("facts", len(facts)),

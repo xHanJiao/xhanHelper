@@ -62,6 +62,10 @@ func AllModels() []any {
 		&model.ProactiveTask{},
 		&model.ProactiveRun{},
 		&model.ProactiveDelivery{},
+		&model.Person{},
+		&model.PersonFact{},
+		&model.PersonTopic{},
+		&model.PersonBuildRun{},
 	}
 }
 
@@ -124,6 +128,13 @@ func InitDB(cfg *config.Config) *gorm.DB {
 	} else if renamed+retired > 0 {
 		logging.L().Info("[db] profile fields migrated", zap.Int64("renamed", renamed), zap.Int64("retired", retired))
 	}
+	// conversations.is_ephemeral 与 extra 不一致告警（不静默；backfill 命令收敛）。
+	if mismatched, aerr := service.CountEphemeralInconsistent(context.Background(), db); aerr != nil {
+		logging.L().Error("[db] audit is_ephemeral consistency failed", zap.Error(aerr))
+	} else if mismatched > 0 {
+		logging.L().Error("[db] conversations.is_ephemeral inconsistent with extra, run cmd/conversation-ephemeral-backfill", zap.Int64("rows", mismatched))
+	}
+
 	// v2 时间列回填（幂等）：老行没有 observed_at/last_seen_at，用 created_at 近似。
 	if n, err := profileRepo.BackfillFactTimestamps(context.Background()); err != nil {
 		logging.L().Fatal("[db] backfill profile fact timestamps failed (refusing to start)", zap.Error(err))

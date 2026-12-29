@@ -46,3 +46,23 @@ export function splitPromptSections(text) {
 export function isXmlSection(body) {
   return (body || '').startsWith('<')
 }
+
+const RESOURCE_START_RE = /^<(profile|core_relations|events|memories|people)>$/
+
+// splitPromptBody 把段落正文拆成 markdown 文本与尾部资源 XML 块（资源前缀接在规则段之后）。
+export function splitPromptBody(body) {
+  const text = body || ''
+  const lines = text.split('\n')
+  const idx = lines.findIndex(l => RESOURCE_START_RE.test(l.trim()))
+  if (idx < 0) {
+    const t = text.trim()
+    if (!t) return []
+    return [{ kind: isXmlSection(t) ? 'xml' : 'markdown', text: t }]
+  }
+  const before = lines.slice(0, idx).join('\n').trim()
+  const xml = lines.slice(idx).join('\n').trim()
+  const out = []
+  if (before) out.push({ kind: 'markdown', text: before })
+  if (xml) out.push({ kind: 'xml', text: xml })
+  return out
+}

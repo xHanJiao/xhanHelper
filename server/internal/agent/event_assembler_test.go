@@ -43,7 +43,7 @@ func setupEventAssembler(t *testing.T, emb *fakeEmbedder, dedupeSim float64) (*E
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	if err := db.AutoMigrate(&model.Event{}, &model.UserMemory{}, &model.Embedding{}); err != nil {
+	if err := db.AutoMigrate(&model.Event{}, &model.UserMemory{}, &model.Embedding{}, &model.Conversation{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	if dedupeSim == 0 {

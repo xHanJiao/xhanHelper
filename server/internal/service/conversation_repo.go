@@ -35,8 +35,13 @@ func (r *ConversationRepo) DB() *gorm.DB {
 	return r.db
 }
 
-// Create 创建新会话
+// Create 创建新会话（is_ephemeral 列由 extra 派生，单一写 helper）。
 func (r *ConversationRepo) Create(ctx context.Context, c *model.Conversation) error {
+	eph, err := ephemeralFromExtraJSON(c.Extra)
+	if err != nil {
+		return fmt.Errorf("create conversation: derive is_ephemeral: %w", err)
+	}
+	c.IsEphemeral = eph
 	return r.db.WithContext(ctx).Create(c).Error
 }
 
@@ -106,9 +111,27 @@ func (r *ConversationRepo) SetPinned(ctx context.Context, id string, pinned bool
 		Where("id = ?", id).UpdateColumn("pinned_at", pinnedAt).Error
 }
 
-// Update 更新会话字段（仅写非零值字段，避免 Save 归零 IsDeleted 等）
+// Update 更新会话字段（仅写非零值字段，避免 Save 归零 IsDeleted 等）。
+// 仅当本次显式带 Extra 时派生并写 is_ephemeral（部分字段更新保留原值，避免把无痕会话重置为普通）。
 func (r *ConversationRepo) Update(ctx context.Context, c *model.Conversation) error {
-	return r.db.WithContext(ctx).Model(&model.Conversation{}).Where("id = ?", c.ID).Updates(c).Error
+	updateEph := c.Extra != ""
+	var eph bool
+	if updateEph {
+		var err error
+		eph, err = ephemeralFromExtraJSON(c.Extra)
+		if err != nil {
+			return fmt.Errorf("update conversation: derive is_ephemeral: %w", err)
+		}
+	}
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&model.Conversation{}).Where("id = ?", c.ID).Updates(c).Error; err != nil {
+			return err
+		}
+		if !updateEph {
+			return nil
+		}
+		return tx.Model(&model.Conversation{}).Where("id = ?", c.ID).UpdateColumn("is_ephemeral", eph).Error
+	})
 }
 
 // UpdateAgentID 更新或清空会话的 agent_id（支持切换和解绑）
@@ -171,13 +194,16 @@ func (r *ConversationRepo) ArchiveStale(ctx context.Context, cutoff time.Time) (
 	return res.RowsAffected, res.Error
 }
 
-// IsEphemeral 读取会话的无痕标记。会话不存在时返回 (false, nil)。
+// IsEphemeral 读取会话的无痕标记（is_ephemeral 列）。会话不存在时返回 (false, nil)。
 func (r *ConversationRepo) IsEphemeral(ctx context.Context, convID string) (bool, error) {
-	extra, err := r.GetExtra(ctx, convID)
-	if err != nil || extra == nil {
+	var c model.Conversation
+	if err := r.db.WithContext(ctx).Select("is_ephemeral").Where("id = ?", convID).First(&c).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, nil
+		}
 		return false, err
 	}
-	return extra.Ephemeral, nil
+	return c.IsEphemeral, nil
 }
 
 // ListScopeIDs 返回会话及其 parent_id 子会话的 ID（不过滤 is_deleted：
@@ -366,7 +392,7 @@ func (r *ConversationRepo) GetExtra(ctx context.Context, convID string) (*model.
 	return &extra, nil
 }
 
-// SaveExtra — 保存会话的 extra 数据
+// SaveExtra — 保存会话的 extra 数据（同步派生 is_ephemeral 列，false 也显式写入）。
 func (r *ConversationRepo) SaveExtra(ctx context.Context, convID string, extra *model.ConversationExtra) error {
 	var extraJSON string
 	if extra != nil {
@@ -378,9 +404,12 @@ func (r *ConversationRepo) SaveExtra(ctx context.Context, convID string, extra *
 	} else {
 		extraJSON = "{}"
 	}
-
+	eph, err := ephemeralFromExtra(extra)
+	if err != nil {
+		return err
+	}
 	return r.db.WithContext(ctx).Model(&model.Conversation{}).
-		Where("id = ?", convID).Update("extra", extraJSON).Error
+		Where("id = ?", convID).Updates(map[string]any{"extra": extraJSON, "is_ephemeral": eph}).Error
 }
 
 // UpdateExtraField — 事务内读取最新 extra，调用 fn 修改后写回。
@@ -410,7 +439,8 @@ func (r *ConversationRepo) UpdateExtraField(ctx context.Context, convID string, 
 		if err != nil {
 			return err
 		}
-		return tx.Model(&model.Conversation{}).Where("id = ?", convID).Update("extra", string(b)).Error
+		return tx.Model(&model.Conversation{}).Where("id = ?", convID).
+			Updates(map[string]any{"extra": string(b), "is_ephemeral": extra.Ephemeral}).Error
 	})
 }
 
@@ -495,7 +525,7 @@ func (r *ConversationRepo) UpdateEphemeral(ctx context.Context, convID string, e
 		}
 		res := tx.Model(&model.Conversation{}).
 			Where("id = ? AND is_deleted = ?", convID, false).
-			Update("extra", string(b))
+			Updates(map[string]any{"extra": string(b), "is_ephemeral": ephemeral})
 		if res.Error != nil {
 			return res.Error
 		}
@@ -514,7 +544,7 @@ type ConversationRef struct {
 }
 
 // ListScopeRefsAfter 按 id ASC 游标分页扫描顶层会话（parent_id IS NULL，包含 is_deleted=true 归档可恢复会话）。
-// Go 侧解析 extra 过滤无痕（解析失败记日志并按非无痕保守保留）；过滤后不足 limit 继续翻页凑满批。
+// Go 侧解析 extra 过滤无痕（解析失败记 Error 并跳过该行，不按普通会话迁移）；过滤后不足 limit 继续翻页凑满批。
 func (r *ConversationRepo) ListScopeRefsAfter(ctx context.Context, afterID string, limit int) ([]ConversationRef, error) {
 	if limit <= 0 {
 		limit = 200
@@ -541,7 +571,12 @@ func (r *ConversationRepo) ListScopeRefsAfter(ctx context.Context, afterID strin
 		}
 		cursor = rows[len(rows)-1].ID
 		for _, row := range rows {
-			if conversationExtraIsEphemeral(row.Extra) {
+			eph, eerr := conversationExtraIsEphemeral(row.Extra)
+			if eerr != nil {
+				logging.L().Error("[conversation] parse extra failed, skip scope ref", zap.String("conv_id", row.ID), zap.Error(eerr))
+				continue
+			}
+			if eph {
 				continue
 			}
 			out = append(out, row)
@@ -556,17 +591,130 @@ func (r *ConversationRepo) ListScopeRefsAfter(ctx context.Context, afterID strin
 	return out, nil
 }
 
-// conversationExtraIsEphemeral 解析 extra 判断无痕；空/损坏按非无痕保守保留。
-func conversationExtraIsEphemeral(extraJSON string) bool {
+// ephemeralFromExtraJSON 从 extra JSON 派生 is_ephemeral（写路径用；损坏返回错误，不静默）。
+func ephemeralFromExtraJSON(extraJSON string) (bool, error) {
 	if strings.TrimSpace(extraJSON) == "" || strings.TrimSpace(extraJSON) == "{}" {
-		return false
+		return false, nil
 	}
 	var extra model.ConversationExtra
 	if err := json.Unmarshal([]byte(extraJSON), &extra); err != nil {
-		logging.L().Error("[conversation] parse extra failed, treat as non-ephemeral", zap.Error(err))
-		return false
+		return false, fmt.Errorf("parse conversation extra: %w", err)
 	}
-	return extra.Ephemeral
+	return extra.Ephemeral, nil
+}
+
+func ephemeralFromExtra(extra *model.ConversationExtra) (bool, error) {
+	if extra == nil {
+		return false, nil
+	}
+	b, err := json.Marshal(extra)
+	if err != nil {
+		return false, fmt.Errorf("marshal conversation extra: %w", err)
+	}
+	return ephemeralFromExtraJSON(string(b))
+}
+
+// BackfillIsEphemeral 按 Go 逐行解析 extra 回填 conversations.is_ephemeral（幂等；MySQL/SQLite 同逻辑）。
+// 返回扫描行数与实际更新行数。
+func BackfillIsEphemeral(ctx context.Context, db *gorm.DB) (scanned, updated int64, err error) {
+	type row struct {
+		ID    string
+		Extra string
+		IsEph bool
+	}
+	const page = 500
+	var lastID string
+	for {
+		var rows []row
+		q := db.WithContext(ctx).Table("conversations").Select("id, extra, is_ephemeral AS is_eph")
+		if lastID != "" {
+			q = q.Where("id > ?", lastID)
+		}
+		if err := q.Order("id ASC").Limit(page).Scan(&rows).Error; err != nil {
+			return scanned, updated, fmt.Errorf("backfill is_ephemeral scan: %w", err)
+		}
+		if len(rows) == 0 {
+			break
+		}
+		lastID = rows[len(rows)-1].ID
+		scanned += int64(len(rows))
+		for _, r := range rows {
+			eph, perr := conversationExtraIsEphemeral(r.Extra)
+			if perr != nil {
+				return scanned, updated, fmt.Errorf("backfill is_ephemeral parse extra id=%s: %w", r.ID, perr)
+			}
+			if eph == r.IsEph {
+				continue
+			}
+			op := "false"
+			if eph {
+				op = "true"
+			}
+			// CAS：仅当 extra 仍是扫描时的值才更新，避免覆盖扫描与更新之间并发的 PATCH。
+			res := db.WithContext(ctx).Model(&model.Conversation{}).
+				Where("id = ? AND extra = ?", r.ID, r.Extra).
+				UpdateColumn("is_ephemeral", eph)
+			if res.Error != nil {
+				return scanned, updated, fmt.Errorf("backfill is_ephemeral set %s: %w", op, res.Error)
+			}
+			updated += res.RowsAffected
+		}
+	}
+	return scanned, updated, nil
+}
+
+// CountEphemeralInconsistent 启动自检：统计 is_ephemeral 列与 extra 不一致的会话数（只读）。
+func CountEphemeralInconsistent(ctx context.Context, db *gorm.DB) (int64, error) {
+	_, mismatched, err := BackfillIsEphemeralDry(ctx, db)
+	return mismatched, err
+}
+
+// BackfillIsEphemeralDry 只读统计不一致行数（启动自检用，不写库）。
+func BackfillIsEphemeralDry(ctx context.Context, db *gorm.DB) (scanned, mismatched int64, err error) {
+	type row struct {
+		ID    string
+		Extra string
+		IsEph bool
+	}
+	const page = 500
+	var lastID string
+	for {
+		var rows []row
+		q := db.WithContext(ctx).Table("conversations").Select("id, extra, is_ephemeral AS is_eph")
+		if lastID != "" {
+			q = q.Where("id > ?", lastID)
+		}
+		if err := q.Order("id ASC").Limit(page).Scan(&rows).Error; err != nil {
+			return scanned, mismatched, fmt.Errorf("audit is_ephemeral scan: %w", err)
+		}
+		if len(rows) == 0 {
+			break
+		}
+		lastID = rows[len(rows)-1].ID
+		scanned += int64(len(rows))
+		for _, r := range rows {
+			eph, perr := conversationExtraIsEphemeral(r.Extra)
+			if perr != nil {
+				return scanned, mismatched, fmt.Errorf("audit is_ephemeral parse extra id=%s: %w", r.ID, perr)
+			}
+			if eph != r.IsEph {
+				mismatched++
+			}
+		}
+	}
+	return scanned, mismatched, nil
+}
+
+// conversationExtraIsEphemeral 解析 extra 判断无痕；空/{} 为非无痕，损坏 JSON 返回错误（不静默当普通会话）。
+func conversationExtraIsEphemeral(extraJSON string) (bool, error) {
+	if strings.TrimSpace(extraJSON) == "" || strings.TrimSpace(extraJSON) == "{}" {
+		return false, nil
+	}
+	var extra model.ConversationExtra
+	if err := json.Unmarshal([]byte(extraJSON), &extra); err != nil {
+		return false, fmt.Errorf("parse conversation extra: %w", err)
+	}
+	return extra.Ephemeral, nil
 }
 
 // ListRefsByIDs 批量取会话引用（Phase A 一次性取任务对应会话的 user/extra）。

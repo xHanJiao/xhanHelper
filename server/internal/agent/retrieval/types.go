@@ -2,6 +2,7 @@ package retrieval
 
 import (
 	"context"
+	"time"
 
 	"xhan-helper/internal/llm"
 )
@@ -11,8 +12,8 @@ const (
 	DescMemory = "大模型从对话记录里异步提取出的具有长期价值的信息，包括：用户的事实/偏好/习惯/计划、用户反复讨论的话题、" +
 		"用户表达的观点和判断、用户分享的外部信息、用户的反思/自我剖析/复盘、用户做的重大决定及理由、用户从经历中总结的经验教训、" +
 		"用户偏好或价值观的变化。本条通过双路向量检索（分块级+全文级）按实体去重后拼接，并经过时间衰减过滤。"
-	DescNotes = "大模型在对话过程中记录的值得长期追踪的信息——事实、数据、观点、事件、个人状态、人物关系等。" +
-		"本条通过双路向量检索（分块级+全文级）按实体去重后拼接。"
+	DescNotes = "大模型在对话过程中记录的值得长期追踪的信息——事实、数据、观点、事件、个人状态等。" +
+		"本条通过双路向量检索（分块级+全文级）按实体去重后拼接。关于他人的人物信息在主对话里走 person 工具（人物实体；worker 工具组不含 person）。"
 	DescEvents = "用户现实里持续在跟进的全部事件（未删除）。最近有活动的带当前状态 summary 和少量最近记忆；" +
 		"更早的只有标题（mode=index），需要细节用 event.get 查，正在深入谈这件事就 event.enable 关注。" +
 		"mode=hit 是本次对话命中的事件，附带命中的记忆；" +
@@ -34,6 +35,28 @@ const (
 type PacketMeta interface {
 	isPacketMeta()
 }
+
+// PersonFactBrief — 人物事实检索视图。
+type PersonFactBrief struct {
+	SaidAt time.Time
+	Topic  string
+	Quote  string
+}
+
+// PersonMeta — 人物卡检索元数据（PersonSource 返回；无 Order，不进 formatter）。
+type PersonMeta struct {
+	PersonID     string
+	Name         string
+	Aliases      []string
+	Circle       string
+	Relation     string
+	Summary      string
+	Facts        []PersonFactBrief
+	AmbiguousVia string
+	UpdatedAt    time.Time
+}
+
+func (PersonMeta) isPacketMeta() {}
 
 // ContextPacket — 上下文片段，来自任意数据源（也是 SearchProvider 的返回类型）。
 type ContextPacket struct {

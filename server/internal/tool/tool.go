@@ -79,6 +79,8 @@ type ExecuteContext struct {
 	UserID string
 	ConvID string // 当前会话 ID，绑定/解绑 agent 用
 	TurnID string // 本轮 turn ID（活动埋点归组用）；后台任务为空
+	// UserMsgID — 当前用户消息 id（record_person 写事实来源 source_id/said_at 用；后台/回放为空）。
+	UserMsgID string
 	// ToolCallID — 本次工具调用的 id（活动埋点 `tool.call.*` 的业务键）；无（文本解析的旧路径）为空。
 	ToolCallID string
 	Mode       string // 会话模式：model.ConvModeWork / ConvModePlan（只拦写）

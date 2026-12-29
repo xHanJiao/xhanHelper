@@ -775,10 +775,14 @@ func (r *MessageRepo) ListChatMessagesBetween(ctx context.Context, convID string
 // message_search 等），避免污染用户活动数据。
 const subConversationExclusion = "is_sub_agent = 0"
 
+// ephemeralConversationExclusion — 排除无痕会话的消息（conversations.is_ephemeral 单一来源列）。
+const ephemeralConversationExclusion = "NOT EXISTS (SELECT 1 FROM conversations c WHERE c.id = messages.conversation_id AND c.is_ephemeral = 1)"
+
 func (r *MessageRepo) buildMessageFilterQuery(ctx context.Context, userID string, keywords []string, role, convID string, after, before *time.Time) *gorm.DB {
 	q := r.db.WithContext(ctx).Model(&model.Message{}).
 		Where("user_id = ? AND status = ?", userID, model.MsgStatusNormal).
-		Where(subConversationExclusion)
+		Where(subConversationExclusion).
+		Where(ephemeralConversationExclusion)
 
 	if role != "" {
 		q = q.Where("role IN ?", util.SplitAndTrim(role))
@@ -791,8 +795,8 @@ func (r *MessageRepo) buildMessageFilterQuery(ctx context.Context, userID string
 			if kw == "" {
 				continue
 			}
-			ors = append(ors, "content LIKE ?")
-			args = append(args, "%"+kw+"%")
+			ors = append(ors, "(content LIKE ? OR original_content LIKE ?)")
+			args = append(args, "%"+kw+"%", "%"+kw+"%")
 		}
 		if len(ors) > 0 {
 			q = q.Where("("+strings.Join(ors, " OR ")+")", args...)

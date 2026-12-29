@@ -51,7 +51,22 @@ func (r *UserMemoryRepo) ListByUser(ctx context.Context, userID, keyword, source
 	}
 
 	var list []model.UserMemory
-	err := q.Order("created_at DESC").Limit(limit).Offset(offset).Find(&list).Error
+	err := q.Order("created_at DESC, id DESC").Limit(limit).Offset(offset).Find(&list).Error
+	return list, total, err
+}
+
+// ListByUserForDiscover 分页取某用户非无痕来源的记忆（person-build --discover 用；稳定排序 created_at DESC, id DESC）。
+func (r *UserMemoryRepo) ListByUserForDiscover(ctx context.Context, userID string, limit, offset int) ([]model.UserMemory, int64, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	q := r.db.WithContext(ctx).Model(&model.UserMemory{}).Where("user_id = ?", userID).Where(ephemeralMemoryExclusion)
+	var total int64
+	if err := q.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	var list []model.UserMemory
+	err := q.Order("created_at DESC, id DESC").Limit(limit).Offset(offset).Find(&list).Error
 	return list, total, err
 }
 
@@ -149,6 +164,10 @@ func (r *UserMemoryRepo) ListUpdatedSince(ctx context.Context, userID string, si
 	return list, err
 }
 
+// ephemeralMemoryExclusion — 排除 source_conv_id 指向无痕会话（conversations.is_ephemeral=1）的记忆。
+// MySQL/SQLite 同 SQL；source_conv_id 为空的历史/构建记忆保留。
+const ephemeralMemoryExclusion = "NOT EXISTS (SELECT 1 FROM conversations c WHERE c.id = user_memories.source_conv_id AND c.is_ephemeral = 1)"
+
 // ListByEventIDs 返回挂在指定事件下的记忆（拼装候选打分用，按事件分组由调用方做）。
 func (r *UserMemoryRepo) ListByEventIDs(ctx context.Context, userID string, eventIDs []string) ([]model.UserMemory, error) {
 	if len(eventIDs) == 0 {
@@ -157,11 +176,13 @@ func (r *UserMemoryRepo) ListByEventIDs(ctx context.Context, userID string, even
 	var list []model.UserMemory
 	err := r.db.WithContext(ctx).
 		Where("user_id = ? AND event_id IN ?", userID, eventIDs).
+		Where(ephemeralMemoryExclusion).
+		Order("created_at DESC, id DESC").
 		Find(&list).Error
 	return list, err
 }
 
-// CountByEventIDs 按事件聚合记忆数（只查 event_id + COUNT，不拉正文大字段）。
+// CountByEventIDs 按事件聚合记忆数（只查 event_id + COUNT，不拉正文大字段；排除无痕来源记忆）。
 func (r *UserMemoryRepo) CountByEventIDs(ctx context.Context, userID string, eventIDs []string) (map[string]int, error) {
 	if len(eventIDs) == 0 {
 		return map[string]int{}, nil
@@ -173,6 +194,7 @@ func (r *UserMemoryRepo) CountByEventIDs(ctx context.Context, userID string, eve
 	err := r.db.WithContext(ctx).Model(&model.UserMemory{}).
 		Select("event_id, COUNT(*) AS count").
 		Where("user_id = ? AND event_id IN ?", userID, eventIDs).
+		Where(ephemeralMemoryExclusion).
 		Group("event_id").
 		Scan(&rows).Error
 	if err != nil {
@@ -316,7 +338,8 @@ func (r *UserMemoryRepo) SearchMemoriesByCursor(ctx context.Context, userID stri
 		limit = 50
 	}
 
-	q := r.db.WithContext(ctx).Model(&model.UserMemory{}).Where("user_id = ?", userID)
+	q := r.db.WithContext(ctx).Model(&model.UserMemory{}).Where("user_id = ?", userID).
+		Where(ephemeralMemoryExclusion)
 
 	if topic != "" {
 		q = q.Where("topic = ?", topic)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
@@ -16,15 +17,16 @@ import (
 
 // MessageDebugHandler — 消息调试查询（管理端）
 type MessageDebugHandler struct {
-	msgRepo   *service.MessageRepo
-	memRepo   *service.UserMemoryRepo
-	noteRepo  *service.NoteRepo
-	costRepo  *service.LlmCostRepo
-	priceRepo *service.LlmPriceRepo
+	msgRepo    *service.MessageRepo
+	memRepo    *service.UserMemoryRepo
+	noteRepo   *service.NoteRepo
+	costRepo   *service.LlmCostRepo
+	priceRepo  *service.LlmPriceRepo
+	personRepo *service.PersonRepo
 }
 
-func NewMessageDebugHandler(msgRepo *service.MessageRepo, memRepo *service.UserMemoryRepo, noteRepo *service.NoteRepo, costRepo *service.LlmCostRepo, priceRepo *service.LlmPriceRepo) *MessageDebugHandler {
-	return &MessageDebugHandler{msgRepo: msgRepo, memRepo: memRepo, noteRepo: noteRepo, costRepo: costRepo, priceRepo: priceRepo}
+func NewMessageDebugHandler(msgRepo *service.MessageRepo, memRepo *service.UserMemoryRepo, noteRepo *service.NoteRepo, costRepo *service.LlmCostRepo, priceRepo *service.LlmPriceRepo, personRepo *service.PersonRepo) *MessageDebugHandler {
+	return &MessageDebugHandler{msgRepo: msgRepo, memRepo: memRepo, noteRepo: noteRepo, costRepo: costRepo, priceRepo: priceRepo, personRepo: personRepo}
 }
 
 // GetMessageDebug 返回以指定用户消息为锚点的一轮完整消息（不含重量级字段）。
@@ -148,8 +150,23 @@ func (h *MessageDebugHandler) LookupResource(c *gin.Context) {
 	userID := c.GetString("user_id")
 	typ := c.Query("type")
 	id := c.Query("id")
+	msgID := c.Query("message_id")
 
-	content, err := h.lookupContent(c.Request.Context(), userID, typ, id)
+	ownerID := userID
+	if typ == "person" {
+		if strings.TrimSpace(msgID) == "" {
+			view.JSONError(c, 400, "person 查询必须带 message_id")
+			return
+		}
+		var err error
+		ownerID, err = h.personLookupOwner(c.Request.Context(), userID, msgID)
+		if err != nil {
+			view.JSONError(c, 404, err.Error())
+			return
+		}
+	}
+
+	content, err := h.lookupContent(c.Request.Context(), ownerID, typ, id)
 	if err != nil {
 		view.JSONError(c, 404, err.Error())
 		return
@@ -158,27 +175,75 @@ func (h *MessageDebugHandler) LookupResource(c *gin.Context) {
 	view.JSONOK(c, gin.H{"type": typ, "id": id, "content": content})
 }
 
-// LookupResourcesBatch 批量查询资源内容。
+// LookupResourcesBatch 批量查询资源内容（person 项必带 message_id，按消息所属用户查、只认 active）。
 func (h *MessageDebugHandler) LookupResourcesBatch(c *gin.Context) {
 	userID := c.GetString("user_id")
 	var reqItems []struct {
-		Type string `json:"type"`
-		ID   string `json:"id"`
+		Type      string `json:"type"`
+		ID        string `json:"id"`
+		MessageID string `json:"message_id"`
 	}
 	if err := c.ShouldBindJSON(&reqItems); err != nil {
 		view.JSONError(c, 400, "请求格式错误")
 		return
 	}
-
+	ownerByMsg := make(map[string]string)
+	resolveOwner := func(msgID string) (string, error) {
+		if msgID == "" {
+			return "", fmt.Errorf("person 查询必须带 message_id")
+		}
+		if owner, ok := ownerByMsg[msgID]; ok {
+			return owner, nil
+		}
+		owner, err := h.personLookupOwner(c.Request.Context(), userID, msgID)
+		if err != nil {
+			return "", err
+		}
+		ownerByMsg[msgID] = owner
+		return owner, nil
+	}
+	for _, item := range reqItems {
+		if item.Type == "person" && strings.TrimSpace(item.MessageID) == "" {
+			view.JSONError(c, 400, "person 查询必须带 message_id")
+			return
+		}
+	}
 	results := make([]gin.H, 0, len(reqItems))
 	for _, item := range reqItems {
-		content, err := h.lookupContent(c.Request.Context(), userID, item.Type, item.ID)
+		ownerID := userID
+		if item.Type == "person" {
+			owner, err := resolveOwner(strings.TrimSpace(item.MessageID))
+			if err != nil {
+				results = append(results, gin.H{"type": item.Type, "id": item.ID, "content": "(未找到)"})
+				continue
+			}
+			ownerID = owner
+		}
+		content, err := h.lookupContent(c.Request.Context(), ownerID, item.Type, item.ID)
 		if err != nil {
 			content = "(未找到)"
 		}
 		results = append(results, gin.H{"type": item.Type, "id": item.ID, "content": content})
 	}
 	view.JSONOK(c, gin.H{"results": results})
+}
+
+// personLookupOwner 按 message_id 查消息所属 user_id（必须属于当前登录用户，admin 跨账号不可见）。
+func (h *MessageDebugHandler) personLookupOwner(ctx context.Context, sessionUserID, msgID string) (string, error) {
+	msgID = strings.TrimSpace(msgID)
+	if h.msgRepo == nil {
+		logging.L().Error("[debug] person lookup: msgRepo is nil (wiring bug)")
+		return "", fmt.Errorf("消息不存在")
+	}
+	msg, err := h.msgRepo.GetByIDColsForUser(ctx, sessionUserID, msgID, "id", "user_id")
+	if err != nil {
+		logging.L().Warn(fmt.Sprintf("[debug] person lookup message owner msg=%s", msgID), zap.Error(err))
+		return "", fmt.Errorf("消息不存在")
+	}
+	if msg == nil || msg.UserID == "" {
+		return "", fmt.Errorf("消息不存在")
+	}
+	return msg.UserID, nil
 }
 
 func (h *MessageDebugHandler) lookupContent(ctx context.Context, userID, typ, id string) (string, error) {
@@ -201,9 +266,73 @@ func (h *MessageDebugHandler) lookupContent(ctx context.Context, userID, typ, id
 			return "", fmt.Errorf("消息不存在")
 		}
 		return msg.Content, nil
+	case "person":
+		return h.lookupPersonContent(ctx, userID, id)
 	default:
 		return "", fmt.Errorf("不支持的类型: %s", typ)
 	}
+}
+
+// lookupPersonContent 人物卡摘要查询（只认 active；先按 id，未命中按规范化主名/别名返候选摘要）。
+func (h *MessageDebugHandler) lookupPersonContent(ctx context.Context, userID, id string) (string, error) {
+	if h.personRepo == nil {
+		logging.L().Error("[debug] person lookup: personRepo is nil (wiring bug)")
+		return "", fmt.Errorf("人物不存在")
+	}
+	id = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(id), "p:"))
+	if id == "" {
+		return "", fmt.Errorf("人物不存在")
+	}
+	p, err := h.personRepo.FindActiveByID(ctx, userID, id)
+	if err != nil {
+		logging.L().Warn("[debug] person lookup by id failed", zap.Error(err))
+		return "", fmt.Errorf("人物不存在")
+	}
+	if p != nil {
+		return personDebugSummary(p), nil
+	}
+	// 别名/名字候选：规范化相等。
+	all, err := h.personRepo.ListAllActive(ctx, userID)
+	if err != nil {
+		logging.L().Warn("[debug] person lookup candidates failed", zap.Error(err))
+		return "", fmt.Errorf("人物不存在")
+	}
+	nrm := service.NormalizePersonText(id)
+	var candidates []string
+	for i := range all {
+		if service.PersonHasNameOrAlias(&all[i], nrm) {
+			candidates = append(candidates, personDebugSummary(&all[i]))
+		}
+	}
+	if len(candidates) == 0 {
+		return "", fmt.Errorf("人物不存在")
+	}
+	return "候选:\n" + strings.Join(candidates, "\n---\n"), nil
+}
+
+func personDebugSummary(p *model.Person) string {
+	aliases, err := service.DecodePersonAliases(p.Aliases)
+	if err != nil {
+		logging.L().Warn("[debug] decode person aliases failed", zap.String("person_id", p.ID), zap.Error(err))
+	}
+	var b strings.Builder
+	b.WriteString(p.Name)
+	if len(aliases) > 0 {
+		b.WriteString("（别名: " + strings.Join(aliases, " / ") + "）")
+	}
+	if p.Circle != "" {
+		b.WriteString(" [" + p.Circle + "]")
+	}
+	if p.Relation != "" {
+		b.WriteString(" " + p.Relation)
+	}
+	if p.IsCore {
+		b.WriteString(" · 核心关系")
+	}
+	if strings.TrimSpace(p.Summary) != "" {
+		b.WriteString("\n" + p.Summary)
+	}
+	return b.String()
 }
 
 func cleanForDebugList(msgs []model.Message) []model.Message {

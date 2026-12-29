@@ -14,16 +14,7 @@ import (
 )
 
 // eventHit — 事件查询结果的公共形状（event 工具与 unified_search 的 event 域共用）。
-type eventHit struct {
-	ID           string  `json:"id"`
-	Name         string  `json:"name"`
-	Summary      string  `json:"summary,omitempty"`
-	Mode         string  `json:"mode,omitempty"`
-	LastMemoryAt string  `json:"last_memory_at,omitempty"`
-	MemoryCount  int     `json:"memory_count"`
-	IsDeleted    bool    `json:"is_deleted,omitempty"`
-	Score        float64 `json:"score,omitempty"`
-}
+type eventHit = service.EventHit
 
 // eventMemoryItem — 事件正文里的一条记忆。
 type eventMemoryItem struct {
@@ -95,78 +86,7 @@ func searchEventsByKeyword(
 	keywords []string,
 	limit int,
 ) ([]eventHit, error) {
-	if len(keywords) == 0 {
-		return nil, nil
-	}
-	if limit <= 0 {
-		limit = 5
-	}
-	memLimit := limit * 4
-	if memLimit > 100 {
-		memLimit = 100
-	}
-	active, err := listAllEvents(ctx, eventRepo, userID, false)
-	if err != nil {
-		return nil, err
-	}
-	byID := make(map[string]*model.Event, len(active))
-	for i := range active {
-		byID[active[i].ID] = &active[i]
-	}
-
-	rank := make(map[string]int, len(active))
-	lower := make([]string, len(keywords))
-	for i, kw := range keywords {
-		lower[i] = strings.ToLower(kw)
-	}
-	containsAny := func(s string) bool {
-		s = strings.ToLower(s)
-		for _, kw := range lower {
-			if strings.Contains(s, kw) {
-				return true
-			}
-		}
-		return false
-	}
-	for i := range active {
-		e := &active[i]
-		switch {
-		case containsAny(e.Name):
-			rank[e.ID] = 3
-		case containsAny(e.Summary):
-			rank[e.ID] = 2
-		}
-	}
-
-	// 记忆文本命中：把命中的记忆映射回事件。
-	mems, _, err := memRepo.SearchMemoriesByCursor(ctx, userID, keywords, "", nil, nil, nil, memLimit)
-	if err != nil {
-		return nil, fmt.Errorf("search memories by keyword: %w", err)
-	}
-	for _, m := range mems {
-		if m.EventID == nil {
-			continue
-		}
-		if byID[*m.EventID] == nil {
-			continue // 已删事件：不返回
-		}
-		if rank[*m.EventID] < 1 {
-			rank[*m.EventID] = 1
-		}
-	}
-
-	var matched []model.Event
-	for i := range active {
-		if rank[active[i].ID] > 0 {
-			matched = append(matched, active[i])
-		}
-	}
-	// 稳定排序：命中优先级降序；同优先级保持 repo 的 last_memory_at 倒序。
-	sortEventHitsByRank(matched, rank)
-	if limit > 0 && len(matched) > limit {
-		matched = matched[:limit]
-	}
-	return eventHitsFromModels(ctx, memRepo, userID, matched)
+	return service.SearchEventsByKeyword(ctx, eventRepo, memRepo, userID, keywords, limit)
 }
 
 // sortEventHitsByRank 按命中优先级稳定排序（同优先级不动，保持 repo 的时间序）。

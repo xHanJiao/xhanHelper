@@ -86,6 +86,14 @@ struct EventPage: View {
     }
 }
 
+struct PersonPage: View {
+    @ObservedObject var viewModel: PersonViewModel
+
+    var body: some View {
+        PersonListView(viewModel: viewModel)
+    }
+}
+
 struct ImagePage: View {
     @ObservedObject var viewModel: ImageViewModel
     let baseURL: String

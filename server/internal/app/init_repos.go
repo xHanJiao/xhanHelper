@@ -46,6 +46,10 @@ type Repos struct {
 	Compaction              *service.ConversationCompactionRepo
 	PostProcessState        *service.PostProcessStateRepo
 	Proactive               *service.ProactiveRepo
+	Person                  *service.PersonRepo
+	PersonFact              *service.PersonFactRepo
+	PersonTopic             *service.PersonTopicRepo
+	PersonBuildRun          *service.PersonBuildRunRepo
 }
 
 // InitRepos 创建所有 repo 实例
@@ -91,5 +95,9 @@ func InitRepos(cfg *config.Config, db *gorm.DB) *Repos {
 		Compaction:              service.NewConversationCompactionRepo(db, runtime),
 		PostProcessState:        service.NewPostProcessStateRepo(db),
 		Proactive:               service.NewProactiveRepo(db),
+		Person:                  service.NewPersonRepo(db),
+		PersonFact:              service.NewPersonFactRepo(db),
+		PersonTopic:             service.NewPersonTopicRepo(db),
+		PersonBuildRun:          service.NewPersonBuildRunRepo(db),
 	}
 }

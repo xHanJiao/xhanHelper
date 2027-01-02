@@ -61,6 +61,7 @@ def test_01_health_capabilities_state(bridge, web):
         "set_draft_attachments", "set_composer_overlays", "show_launch_tip", "simulate_launch",
         "set_panel_search", "set_font_scale", "set_draft_text",
         "simulate_client_tool_call", "simulate_tool_confirm", "logs", "quit",
+        "artifact_identity",
     }
     state = bridge.state()
     assert state["ui_ready"] is True

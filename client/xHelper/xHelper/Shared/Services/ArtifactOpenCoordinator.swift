@@ -37,6 +37,9 @@ final class ArtifactOpenCoordinator: ObservableObject {
     private var sharingIDs: Set<String> = []
     private var revokingIDs: Set<String> = []
     private var groupRegistered = false
+    private var coalescer = ReloadCoalescer<String>()
+    private var titles = ReloadTitleStore<String>()
+    private var lastSpecIdentityByID: [String: String] = [:]
 
     func configure(baseURL: String, token: String) {
         self.baseURL = baseURL
@@ -48,6 +51,11 @@ final class ArtifactOpenCoordinator: ObservableObject {
 
     private func tabID(_ id: String) -> String {
         "\(RightSidebarManager.artifactTabPrefix)\(id)"
+    }
+
+    /// 测试桥只读探针：最近一次 `show()` 成功时的 `spec.viewIdentity`（tab 不存在 / 无记录返回 nil）。
+    func identity(for id: String) -> String? {
+        lastSpecIdentityByID[id]
     }
 
     // MARK: - 顶栏胶囊组（与文档详情同口径）
@@ -119,16 +127,19 @@ final class ArtifactOpenCoordinator: ObservableObject {
             title: title,
             icon: "doc.richtext",
             content: tabContent(id: id, title: title, spec: cachedSpec),
-            kind: .artifact
+            kind: .artifact,
+            onClose: { [weak self] in self?.cancelReload(id: id) }
         )
+        // 同步登记初始 load：首次挂载的激活回源看到「已在飞」被吸收，不双拉
+        startReload(id: id, entry: .open, rerunIfBusy: true, title: title)
         #else
         // iOS：有缓存就先弹 sheet（无骨架），离线一律禁 JS；在线以最新 API 为准
         let cached = ArtifactHTMLCache.shared.load(id: id)
         if let cached {
             presented = OpenedArtifactPage(id: id, title: title, spec: Self.offlineSpec(from: cached))
         }
+        Task { await loadIOS(id: id, title: title, cached: cached) }
         #endif
-        Task { await load(id: id, title: title, tabID: tabID, cached: cached) }
     }
 
     private static func meta(from entry: ArtifactHTMLCache.Entry) -> ArtifactHTMLMeta {
@@ -141,24 +152,20 @@ final class ArtifactOpenCoordinator: ObservableObject {
         ArtifactHTMLPolicy.displaySpec(html: entry.html, meta: meta(from: entry), online: false)
     }
 
-    private func load(id: String, title: String, tabID: String, cached: ArtifactHTMLCache.Entry?) async {
+    private enum FetchResult {
+        case notModified(cached: ArtifactHTMLCache.Entry, meta: ArtifactHTMLMeta)
+        case success(html: String, meta: ArtifactHTMLMeta)
+        case deleted
+        case failed(Error)
+    }
+
+    /// 只做网络 + 只读缓存与错误分类：不写缓存、不 show、不关 tab、不 toast。
+    private func fetch(id: String, cached: ArtifactHTMLCache.Entry?, mode: ArtifactReloadMode) async -> FetchResult {
         do {
             let cachedMeta = cached.map { Self.meta(from: $0) }
             let resp = try await api.fetchArtifactHTML(id: id, etag: cached?.etag, cachedMeta: cachedMeta)
             if resp.notModified, let cached {
-                let meta = resp.meta
-                do {
-                    try ArtifactHTMLCache.shared.store(id: id, html: cached.html, etag: meta.etag ?? cached.etag,
-                                                       policyVersion: meta.policyVersion, effectiveJS: meta.effectiveJS,
-                                                       imageIDs: meta.imageIDs)
-                } catch {
-                    LogBuffer.shared.error("ArtifactOpenCoordinator.cache(304) id=\(id): \(error)")
-                }
-                ArtifactHTMLCache.shared.touch(id: id)
-                let spec = ArtifactHTMLPolicy.displaySpec(html: cached.html, meta: meta, online: true)
-                show(id: id, title: title, tabID: tabID, spec: spec)
-                LogBuffer.shared.diag("[artifact] id=\(id) cache=hit etag=304")
-                return
+                return .notModified(cached: cached, meta: resp.meta)
             }
             var fresh: String
             var meta = resp.meta
@@ -170,55 +177,82 @@ final class ArtifactOpenCoordinator: ObservableObject {
                 // 304 但缓存刚好被系统清掉：退回一次完整拉取
                 let full = try await api.fetchArtifactHTML(id: id, etag: nil)
                 guard let html = full.html else {
-                    throw NSError(domain: "ArtifactOpenCoordinator", code: 500,
-                        userInfo: [NSLocalizedDescriptionKey: "正文为空"])
+                    return .failed(NSError(domain: "ArtifactOpenCoordinator", code: 500,
+                        userInfo: [NSLocalizedDescriptionKey: "正文为空"]))
                 }
                 fresh = html
                 meta = full.meta
                 LogBuffer.shared.diag("[artifact] id=\(id) cache=refetch bytes=\(html.utf8.count)")
             }
-            do {
-                try ArtifactHTMLCache.shared.store(id: id, html: fresh, etag: meta.etag,
-                                                   policyVersion: meta.policyVersion, effectiveJS: meta.effectiveJS,
-                                                   imageIDs: meta.imageIDs)
-            } catch {
-                // 缓存失败不影响本次展示，下次退回完整下载
-                LogBuffer.shared.error("ArtifactOpenCoordinator.cache id=\(id): \(error)")
-            }
-            let spec = ArtifactHTMLPolicy.displaySpec(html: fresh, meta: meta, online: true)
-            show(id: id, title: title, tabID: tabID, spec: spec)
+            return .success(html: fresh, meta: meta)
         } catch {
-            let ns = error as NSError
-            if ns.code == 404 {
-                // 产物已删：缓存也要清，别让聊天里的旧卡片还能翻出来
-                ArtifactHTMLCache.shared.remove(ids: [id])
-                LogBuffer.shared.error("ArtifactOpenCoordinator.open id=\(id): \(error)")
-                #if os(macOS)
-                rightSidebar?.closeTab(tabID)
-                #else
-                if presented?.id == id { presented = nil }
-                #endif
-                ToastCenter.shared.show("该页面已被删除")
-                return
-            }
-            // 网络失败：有缓存就继续看缓存（打开时已经画上去了），记日志、不打扰
+            if (error as NSError).code == 404 { return .deleted }
+            return .failed(error)
+        }
+    }
+
+    private func storeCache(id: String, html: String, meta: ArtifactHTMLMeta) {
+        do {
+            try ArtifactHTMLCache.shared.store(id: id, html: html, etag: meta.etag,
+                                               policyVersion: meta.policyVersion, effectiveJS: meta.effectiveJS,
+                                               imageIDs: meta.imageIDs)
+        } catch {
+            // 缓存失败不影响本次展示，下次退回完整下载
+            LogBuffer.shared.error("ArtifactOpenCoordinator.cache id=\(id): \(error)")
+        }
+    }
+
+    private func storeOrTouchCache(id: String, cached: ArtifactHTMLCache.Entry, meta: ArtifactHTMLMeta) {
+        do {
+            try ArtifactHTMLCache.shared.store(id: id, html: cached.html, etag: meta.etag ?? cached.etag,
+                                               policyVersion: meta.policyVersion, effectiveJS: meta.effectiveJS,
+                                               imageIDs: meta.imageIDs)
+        } catch {
+            LogBuffer.shared.error("ArtifactOpenCoordinator.cache(304) id=\(id): \(error)")
+        }
+        ArtifactHTMLCache.shared.touch(id: id)
+        LogBuffer.shared.diag("[artifact] id=\(id) cache=hit etag=304")
+    }
+
+    #if !os(macOS)
+    /// iOS sheet 路径：不进 macOS 的 per-id 循环与 coalescer。
+    private func loadIOS(id: String, title: String, cached: ArtifactHTMLCache.Entry?) async {
+        switch await fetch(id: id, cached: cached, mode: .initial) {
+        case .notModified(let entry, let meta):
+            storeOrTouchCache(id: id, cached: entry, meta: meta)
+            show(id: id, title: title, tabID: tabID(id),
+                 spec: ArtifactHTMLPolicy.displaySpec(html: entry.html, meta: meta, online: true),
+                 updateTitle: true)
+        case .success(let html, let meta):
+            storeCache(id: id, html: html, meta: meta)
+            show(id: id, title: title, tabID: tabID(id),
+                 spec: ArtifactHTMLPolicy.displaySpec(html: html, meta: meta, online: true),
+                 updateTitle: true)
+        case .deleted:
+            // 产物已删：缓存也要清，别让聊天里的旧卡片还能翻出来
+            ArtifactHTMLCache.shared.remove(ids: [id])
+            LogBuffer.shared.error("ArtifactOpenCoordinator.open id=\(id): 页面不存在(404)")
+            if presented?.id == id { presented = nil }
+            ToastCenter.shared.show("该页面已被删除")
+        case .failed(let error):
+            // 网络失败：有缓存就继续看缓存（打开时已经挂上去了），记日志、不打扰
             if cached != nil {
                 LogBuffer.shared.error("ArtifactOpenCoordinator.open id=\(id) 网络失败，显示缓存: \(error)")
                 return
             }
             LogBuffer.shared.error("ArtifactOpenCoordinator.open id=\(id): \(error)")
-            #if os(macOS)
-            // 骨架是临时占位：拉失败就关掉，别留一个永远白屏的 tab（原因由 toast 说清）
-            rightSidebar?.closeTab(tabID)
-            #endif
             ToastCenter.shared.show("无法打开页面：\(error.localizedDescription)")
         }
     }
+    #endif
 
     /// tab 内容（macOS）：必带左栏换篇（骨架态也一样，见 `ArtifactDetailView(spec: nil)`）。
     #if os(macOS)
     private func tabContent(id: String, title: String, spec: ArtifactRenderSpec?) -> AnyView {
-        AnyView(ArtifactDetailView(id: id, title: title, spec: spec, viewModel: requiredArtifactVM))
+        AnyView(ArtifactDetailView(
+            id: id, title: title, spec: spec,
+            viewModel: requiredArtifactVM, manager: requiredRightSidebar
+        ))
     }
 
     /// 必需依赖：`artifactVM` 与 `rightSidebar` 在同一处（`ContentView.onAppear`）注入，
@@ -229,19 +263,32 @@ final class ArtifactOpenCoordinator: ObservableObject {
         }
         return artifactVM
     }
+
+    private var requiredRightSidebar: RightSidebarManager {
+        guard let rightSidebar else {
+            fatalError("ArtifactOpenCoordinator: rightSidebar 未注入（应在 ContentView.onAppear 接线）")
+        }
+        return rightSidebar
+    }
     #endif
 
     /// spec 已经按策略填好基线占位 / 裁决好 effectiveJS，视图拿到的就是最终要渲染的内容。
-    private func show(id: String, title: String, tabID: String, spec: ArtifactRenderSpec) {
+    /// `updateTitle == false`（激活回源）不调用 `updateTabTitle`，沿用当前 tab 标题。
+    private func show(id: String, title: String, tabID: String, spec: ArtifactRenderSpec, updateTitle: Bool) {
         #if os(macOS)
-        rightSidebar?.updateTabTitle(id: tabID, title: title)
+        if updateTitle {
+            rightSidebar?.updateTabTitle(id: tabID, title: title)
+        }
         rightSidebar?.updateTabContent(
             id: tabID,
             content: tabContent(id: id, title: title, spec: spec)
         )
         #else
+        _ = tabID
+        _ = updateTitle
         presented = OpenedArtifactPage(id: id, title: title, spec: spec)
         #endif
+        lastSpecIdentityByID[id] = spec.viewIdentity
     }
 
     /// 改版之后：页面若正开在右栏（macOS tab / iOS sheet），重新拉一遍正文。
@@ -252,14 +299,103 @@ final class ArtifactOpenCoordinator: ObservableObject {
         #if os(macOS)
         let tab = tabID(id)
         guard let rs = rightSidebar, rs.tabs.contains(where: { $0.id == tab }) else { return }
-        let cached = ArtifactHTMLCache.shared.load(id: id)
-        Task { await load(id: id, title: title, tabID: tab, cached: cached) }
+        startReload(id: id, entry: .event, rerunIfBusy: true, title: title)
         #else
         guard presented?.id == id else { return }
         let cached = ArtifactHTMLCache.shared.load(id: id)
-        Task { await load(id: id, title: title, tabID: tabID(id), cached: cached) }
+        Task { await loadIOS(id: id, title: title, cached: cached) }
         #endif
     }
+
+    #if os(macOS)
+    /// 激活回源（`ArtifactDetailView.onTabActivated`）：在飞就吸收，不排队重跑、不改标题。
+    func revalidateIfOpen(id: String) {
+        let tab = tabID(id)
+        guard let rs = rightSidebar, rs.tabs.contains(where: { $0.id == tab }) else { return }
+        startReload(id: id, entry: .activation, rerunIfBusy: false, title: nil)
+    }
+
+    /// 登记一次 per-id 重载：首轮 mode 由入口决定，续跑恒 `.reload`。
+    private func startReload(id: String, entry: ArtifactReloadEntry, rerunIfBusy: Bool, title: String?) {
+        if let title { titles.set(id, title: title) }
+        guard let token = coalescer.request(id, rerunIfBusy: rerunIfBusy) else { return }
+        Task { [weak self] in
+            await self?.runReloadLoop(id: id, token: token, entry: entry)
+        }
+    }
+
+    /// 关 tab（`onClose`）：使旧 token 失效 + 清待用标题 + 清 identity，旧 loop 返回后不会碰新 run。
+    private func cancelReload(id: String) {
+        coalescer.cancel(id)
+        titles.clear(id)
+        lastSpecIdentityByID.removeValue(forKey: id)
+    }
+
+    /// 每 id 的重载循环：`fetch` 只读网络/缓存，所有副作用在 post-await 双守卫之后。
+    /// 出口只有 `finish(token)`（成功/失败非终止）或 `cancel(token)`（deleted / 首次无缓存失败 / tab 消失）。
+    private func runReloadLoop(id: String, token: ReloadCoalescer<String>.Token, entry: ArtifactReloadEntry) async {
+        let tabID = tabID(id)
+        var round = 0
+        while true {
+            guard coalescer.isActive(token) else { return }
+            guard let tab = rightSidebar?.tabs.first(where: { $0.id == tabID }) else {
+                coalescer.cancel(token)
+                titles.clear(id)
+                return
+            }
+            let mode = ArtifactReloadModeRule.mode(entry: entry, round: round)
+            let explicitTitle = titles.take(id)
+            let titleForContent = displayTitle(explicit: explicitTitle, tabTitle: tab.title)
+            let cached = ArtifactHTMLCache.shared.load(id: id)
+            let raw = await fetch(id: id, cached: cached, mode: mode)
+            guard coalescer.isActive(token) else { return }
+            guard rightSidebar?.tabs.contains(where: { $0.id == tabID }) == true else {
+                coalescer.cancel(token)
+                titles.clear(id)
+                return
+            }
+            var terminal = false
+            switch raw {
+            case .notModified(let cachedEntry, let meta):
+                storeOrTouchCache(id: id, cached: cachedEntry, meta: meta)
+                show(id: id, title: titleForContent, tabID: tabID,
+                     spec: ArtifactHTMLPolicy.displaySpec(html: cachedEntry.html, meta: meta, online: true),
+                     updateTitle: explicitTitle != nil)
+            case .success(let html, let meta):
+                storeCache(id: id, html: html, meta: meta)
+                show(id: id, title: titleForContent, tabID: tabID,
+                     spec: ArtifactHTMLPolicy.displaySpec(html: html, meta: meta, online: true),
+                     updateTitle: explicitTitle != nil)
+            case .deleted:
+                coalescer.cancel(token)
+                titles.clear(id)
+                ArtifactHTMLCache.shared.remove(ids: [id])
+                LogBuffer.shared.error("ArtifactOpenCoordinator.open id=\(id): 页面不存在(404)")
+                rightSidebar?.closeTab(tabID)
+                ToastCenter.shared.show("该页面已被删除")
+                terminal = true
+            case .failed(let error):
+                if mode == .initial && cached == nil {
+                    coalescer.cancel(token)
+                    titles.clear(id)
+                    LogBuffer.shared.error("ArtifactOpenCoordinator.open id=\(id): \(error)")
+                    rightSidebar?.closeTab(tabID)
+                    ToastCenter.shared.show("无法打开页面：\(error.localizedDescription)")
+                    terminal = true
+                } else {
+                    // 失败非终止：保留当前 spec / 缓存页面，继续走 finish 释放 run / 消费 pending
+                    LogBuffer.shared.error("ArtifactOpenCoordinator.reload id=\(id): \(error)")
+                }
+            }
+            if terminal { return }
+            if coalescer.finish(token) {
+                round += 1
+                continue
+            }
+            return
+        }
+    }
+    #endif
 
     /// 删除产物时关掉它可能开着的 tab（`ArtifactViewModel.delete` 调）。
     func closeTabIfOpen(id: String) {

@@ -82,7 +82,6 @@ class DocumentViewModel: ObservableObject {
     /// 当前多选交集命中的文档数（服务端 limit=0 只出 total）。
     @Published var resultCount: Int?
     @Published var openDocument: Document?
-    @Published var isDetailLoading = false
     /// 列表模式多选下载：进入选择态 + 已勾选文档 id（纯 UI 状态）。
     @Published var isSelectingDocuments = false
     @Published var selectedDocumentIDs: Set<String> = []
@@ -100,6 +99,8 @@ class DocumentViewModel: ObservableObject {
     private var loadedAt: Date?
     private static let cacheTTL: TimeInterval = 30
     private var countTask: Task<Void, Never>?
+    private var refreshGate = DocumentRefreshGate()
+    private var noticeGate = DocumentNoticeGate()
 
     init(apiClient: APIClient) {
         self.apiClient = apiClient
@@ -342,25 +343,75 @@ class DocumentViewModel: ObservableObject {
         if errorMessage == nil, !Task.isCancelled { loadedAt = Date() }
     }
 
-    /// 刷新当前打开的详情文档（仅当详情页在前台时调用，见 BrowsePanelView）。
-    /// 三个触发点可能同刻打过来（回到前台 + 一轮对话结束 + 划线发现正文旧了），
-    /// 用 isDetailLoading 兼作在飞闸门：合并成一次 GET，也免得加载指示抖两下。
+    /// 详情正文刷新结果：只做请求与 token 判定，不直接 toast、不改 `openDocument`。
+    enum DocumentRefreshOutcome {
+        case updated(Document)
+        case deleted
+        case failed(message: String)
+        case superseded
+    }
+
+    /// 按 id 拉一次最新正文；同 id 后发起者胜出，旧响应一律 `.superseded`。
+    /// 提示与写回由调用方在守卫/可见性检查后处理（`presentRefreshNotice` / `DocumentReloadGuard`）。
+    func refreshDocument(id: String) async -> DocumentRefreshOutcome {
+        let token = refreshGate.begin(id: id)
+        do {
+            let doc = try await apiClient.getDocument(id: id)
+            guard refreshGate.resolve(token: token, rawOutcome: .success) == .updated else {
+                return .superseded
+            }
+            return .updated(doc)
+        } catch {
+            let raw: DocumentRefreshRawOutcome = (error as NSError).code == 404 ? .notFound : .failure
+            switch refreshGate.resolve(token: token, rawOutcome: raw) {
+            case .deleted:
+                LogBuffer.shared.error("DocumentViewModel.refreshDocument(\(id)): \(error)")
+                return .deleted
+            case .failed:
+                LogBuffer.shared.error("DocumentViewModel.refreshDocument(\(id)): \(error)")
+                return .failed(message: error.localizedDescription)
+            case .updated, .superseded:
+                return .superseded
+            }
+        }
+    }
+
+    /// 同一 id 同一 kind 只提示一次（`.deleted` / `.failed`）；调用方负责只在通过守卫/可见时调用。
+    func presentRefreshNotice(id: String, kind: DocumentRefreshNoticeKind, message: String) {
+        guard noticeGate.shouldNotify(id: id, kind: kind) else { return }
+        switch kind {
+        case .deleted:
+            ToastCenter.shared.show("文档不存在或已删除")
+        case .failed:
+            ToastCenter.shared.show("刷新失败：\(message)")
+        }
+    }
+
+    /// `.updated` 成功后重置该 id 的提示记录。
+    func clearRefreshNotice(id: String) {
+        noticeGate.clear(id: id)
+    }
+
+    /// 刷新当前打开的详情文档（轮末 / 回前台 / 划线发现过旧）。
+    /// 取消全局单飞：多条通知同刻到达时靠 token「后发起者胜出」，不吞别的文档的刷新。
     func reloadOpenDocument() async {
         guard let id = openDocument?.id else { return }
-        guard !isDetailLoading else { return }
-        isDetailLoading = true
-        defer { isDetailLoading = false }
-        do {
-            openDocument = try await apiClient.getDocument(id: id)
-        } catch {
-            LogBuffer.shared.error("DocumentViewModel.reloadOpenDocument: \(error)")
-            guard (error as NSError).code == 404 else {
-                ToastCenter.shared.show("刷新失败：\(error.localizedDescription)")
-                return
-            }
-            ToastCenter.shared.show("文档不存在或已删除")
+        let outcome = await refreshDocument(id: id)
+        guard DocumentReloadGuard.shouldApply(requestedID: id, currentID: openDocument?.id) else { return }
+        switch outcome {
+        case .updated(let fresh):
+            openDocument = fresh
+            clearRefreshNotice(id: id)
+        case .deleted:
+            presentRefreshNotice(id: id, kind: .deleted, message: "")
             openDocument = nil
-            await load()
+            if DocumentSelectionCoordinator.shared.selectedDocument?.id == id {
+                DocumentSelectionCoordinator.shared.deselect()
+            }
+        case .failed(let message):
+            presentRefreshNotice(id: id, kind: .failed, message: message)
+        case .superseded:
+            break
         }
     }
 

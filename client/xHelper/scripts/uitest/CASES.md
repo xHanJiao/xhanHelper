@@ -92,7 +92,7 @@
 | `test_02_plus_and_bookmark_panel_inherit_incognito` | T8/T9/T20：无痕上下文里点 + / 收藏面板条目 → 无痕；普通上下文 → 普通；关完无痕后默认归普通。 | — | — |
 | `test_03_isolation_shared_clear_and_teardown` | T4/T5/T11/T16：普通/无痕双向隔离；两张无痕共享；清数据只清无痕；关完最后一个重开即清。 | — | — |
 | `test_04_history_and_restore_stack` | T12/T14：无痕浏览不写历史、不进 Cmd+Shift+T 恢复栈；普通 tab 记录照常。 | — | — |
-| `test_05_agent_isolation` | T17：agent list_tabs 看不到无痕、activeTabId 为空；读/切换/关闭/下载无痕均被拒；agent close 不清无痕。 | — | — |
+| `test_05_agent_isolation` | T17/T22：agent list_tabs 看不到无痕、activeTabId 为空；读/切换/关闭/下载无痕均被拒；agent close 不清无痕；owner=nil 的 close 只关普通 tab 并保持无痕激活态一致。 | — | — |
 | `test_06_clear_data_alert_copy` | T16：无痕 tab 下清数据确认框换成无痕文案；普通 tab 下仍是原文案；取消不改数据。 | `intrusive` | 清数据确认框（NSAlert） |
 | `test_07_user_exit_browser_closes_incognito` | T22：用户「退出浏览器」关掉含无痕的全部 tab 并结束无痕会话。 | `intrusive` | tab 右键菜单 |
 | `test_08_split_pane_inherits_incognito_and_last_close_resets` | T23/T20：无痕 tab 移到分屏右窗格后显示可关；右窗格 + 继承无痕；关闭最后一个无痕会话结束。 | `intrusive` | tab 右键菜单 + 分屏 |
@@ -524,6 +524,14 @@
 | 用例 | 验证什么 | 标记 | 侵入理由（safe 为什么测不了） |
 |---|---|---|---|
 | `test_surface_books` | 书架面板打开：有书断卡片，无书断空态（不依赖用例执行顺序）。 | — | — |
+
+## test_tab_refresh（`test_tab_refresh.py`）
+
+| 用例 | 验证什么 | 标记 | 侵入理由（safe 为什么测不了） |
+|---|---|---|---|
+| `test_document_tab_refreshes_after_inactive_edit` | 文档 tab 切走期间改库，切回原地刷新出新正文；轮末刷新不退化。 | `regress` | — |
+| `test_document_tab_refreshes_after_remount` | 详情视图被最近 tab 淘汰后重挂（initial: true），激活回源仍刷新正文。 | `regress` | — |
+| `test_artifact_tab_refreshes_after_inactive_edit` | 灵阅 tab 切走期间改库，切回原地刷新（spec identity 变化）；未改再切回走 304 不重建。 | `regress` | — |
 
 ## UI 契约（`test_ui_contracts.py`）
 

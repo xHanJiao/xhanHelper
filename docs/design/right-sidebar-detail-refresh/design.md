@@ -2,7 +2,7 @@
 
 - 日期：2027-01-02
 - 范围：macOS 右栏详情 tab（`DocumentTabView` / `ArtifactDetailView`）；服务端 / API 零改动
-- 状态：方案设计（评审修订后），待实现
+- 状态：已实现（2027-01-02）
 
 ## 1. 问题与根因
 
@@ -351,3 +351,8 @@ client/xHelper/scripts/uitest/uitestd submit --worktree . --only <新nodeid> --o
 - 分屏下左窗格文档可见但焦点在右窗格时，`openDocument` / `selectedDocument` 继续刷新，但顶栏文档按钮组不显示（沿用焦点口径，本次不改）。
 - 文档与灵阅的 tab 条标题在激活回源时不更新（需重新打开或事件带 title 才更新）——统一列为已知残留，不在本次范围。
 - 新增详情 tab 不接 `onTabActivated` 仍会重蹈覆辙——靠设计文档约定约束，无编译期强制。
+
+## AGENTS.md 影响
+
+- 客户端（`client/` 约定）：右栏文档 / 灵阅详情 tab 可见或激活（含重挂载）时按 id 回源一次（`onTabActivated` + `RightSidebarManager.isTabDisplayed`）；新增服务端详情 tab 必须接入，书 / 网页 / 列表不接。
+- 测试桥（测试 / UI 门）：`XHTestBridge` 新增只读探针 `artifact_identity`（入 `commandNames` 与 `test_browser_bridge.py` 精确集合）。

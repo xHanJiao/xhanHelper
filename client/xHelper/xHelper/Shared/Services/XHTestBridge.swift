@@ -38,10 +38,7 @@ final class PanelStateRegistry {
 /// 空闲 30 分钟自动停止并删文件。不做任意 JS eval、不写 prod 库、不碰用户 Keychain。
 ///
 /// 协议：`GET /health`、`GET /capabilities`、`POST /command`（Bearer token）。
-/// 命令：state / browser_data / open_url / open_file / clear_data / set_engine / select_tab /
-///       browser_tool / close_all_tabs / refresh_active_panel / refresh_home / resize_window / set_sidebar_open /
-///       set_sidebar_width / set_pip / set_draft_attachments / set_composer_overlays /
-///       simulate_client_tool_call / set_panel_search / set_font_scale / set_draft_text / logs / quit。
+/// 命令清单以 `commandNames` 为准（含只读探针 `artifact_identity` 等）。
 @MainActor
 final class XHTestBridge {
     static let shared = XHTestBridge()
@@ -254,6 +251,7 @@ final class XHTestBridge {
         "simulate_launch",
         "set_panel_search", "set_font_scale", "set_draft_text",
         "simulate_client_tool_call", "simulate_tool_confirm", "logs", "quit",
+        "artifact_identity",
     ]
 
     private func execute(_ command: String, args: [String: Any]) async -> (Int, [String: Any]) {
@@ -295,6 +293,16 @@ final class XHTestBridge {
             // 测试用：等价一轮对话结束，让首页六路数据与面板缓存回源。
             NotificationCenter.default.post(name: .chatTurnEnded, object: nil)
             return (200, ["ok": true, "result": ["refreshed": true]])
+
+        case "artifact_identity":
+            // 只读探针：最近一次灵阅 show() 的 spec.viewIdentity（tab 不存在/无记录返回 404）。
+            guard let id = args["artifact_id"] as? String, !id.isEmpty else {
+                return (400, ["ok": false, "error": "缺 artifact_id"])
+            }
+            guard let identity = ArtifactOpenCoordinator.shared.identity(for: id) else {
+                return (404, ["ok": false, "error": "没有灵阅 identity：\(id)"])
+            }
+            return (200, ["ok": true, "result": ["artifact_id": id, "identity": identity]])
 
         case "refresh_conversations":
             // 测试用：数据工厂直写测试库 / API 改名后，让顶栏下拉重载列表。

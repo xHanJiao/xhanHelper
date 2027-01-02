@@ -442,19 +442,28 @@ struct DocumentFullView: View {
     /// 侧栏「列表」模式的数据源：同一份筛选条件下的文档列表（见 docs/design/document-sidebar-modes）。
     @ObservedObject var viewModel: DocumentViewModel
     let onBack: () -> Void
+    /// 左侧换篇列表点行：统一 tab 下走 `openDocumentTab`；nil（旧单栏内嵌）保持写 `openDocument`。
+    let onSelectDocument: ((Document) -> Void)?
 
     init(document: Document,
          apiClient: APIClient,
          viewModel: DocumentViewModel,
-         onBack: @escaping () -> Void) {
+         onBack: @escaping () -> Void,
+         onSelectDocument: ((Document) -> Void)? = nil) {
         self.document = document
         self.apiClient = apiClient
         self.viewModel = viewModel
         self.onBack = onBack
+        self.onSelectDocument = onSelectDocument
         #if os(macOS)
         // 阅读器把手跟着文档走（外层 `.id(doc.id)` 保证换篇就重建）
         _reader = StateObject(wrappedValue: DocumentReaderController(documentID: document.id, api: apiClient))
         #endif
+    }
+
+    /// 保活的其它文档视图不响应轮末/回前台/划线通知（只由当前权威文档那一个视图发）。
+    private var isCurrentOpenDocument: Bool {
+        viewModel.openDocument?.id == document.id
     }
 
     private var tocItems: [TOCItem] {
@@ -531,14 +540,17 @@ struct DocumentFullView: View {
                 // 正文疑似过旧（划线画不出来 / 服务端夹逼改写了 quote）→ 拉一次新正文；
                 // 重画由上面那条 content 变化接住。文档是 agent 改的，这一步是常态而非异常。
                 .onChange(of: reader.staleContentTick) { _, _ in
+                    guard isCurrentOpenDocument else { return }
                     Task { await viewModel.reloadOpenDocument() }
                 }
                 // 回到前台校一次：别让读者一直看 agent 改之前的旧正文
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                    guard isCurrentOpenDocument else { return }
                     Task { await viewModel.reloadOpenDocument() }
                 }
                 // 一轮对话结束（agent 可能刚改过这篇）→ 校一次
                 .onReceive(NotificationCenter.default.publisher(for: .chatTurnEnded)) { _ in
+                    guard isCurrentOpenDocument else { return }
                     Task { await viewModel.reloadOpenDocument() }
                 }
 
@@ -939,7 +951,13 @@ struct DocumentFullView: View {
             subtitle: documentNavSubtitle(doc),
             isCurrent: isCurrent,
             isHovered: hoveredDocID == doc.id,
-            action: { viewModel.openDocument = doc },
+            action: {
+                if let onSelectDocument {
+                    onSelectDocument(doc)
+                } else {
+                    viewModel.openDocument = doc
+                }
+            },
             onHover: { hoveredDocID = $0 ? doc.id : nil }
         )
     }

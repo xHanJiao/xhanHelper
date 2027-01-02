@@ -1,6 +1,6 @@
 # 107 右栏文档 / 灵阅详情 tab 切走再切回正文不刷新
 
-- 状态：**已修**（2027-01-02）；待真机跑 `--regress` 补齐 UI 证据
+- 状态：**已修**（2027-01-02）；3 条新增 UI 用例已真机通过（job `job-20270102-215234-2356`）
 - 发现：2027-01-02（统一 tab 重构后）
 - 关联：`docs/design/right-sidebar-detail-refresh/design.md`；`docs/design/right-sidebar-unified-tabs/design.md`、`docs/design/document-highlight-annotation/design.md`、`docs/design/html-artifact/design.md`
 
@@ -36,4 +36,4 @@ macOS 右栏打开一篇文档（tab A）→ 切到别的 tab → 期间聊天�
   - `test_document_tab_refreshes_after_remount`
   - `test_artifact_tab_refreshes_after_inactive_edit`
 - 测试桥新增只读探针 `artifact_identity`（`XHTestBridge.commandNames` + `test_browser_bridge.py` 精确集合同步）；`suite.json` / `CASES.md` 已同步。
-- 验证口径：本地 `swift test`、macOS / iOS `swiftc -typecheck`、`make ci`、`make ci-frontend`、uitest collect 自检均通过；3 条 UI 用例本次未真机执行，待 `uitestd submit --worktree . --regress --wait` 补跑回填证据。
+- 验证口径：本地 `swift test`、macOS / iOS `swiftc -typecheck`、`make ci`、`make ci-frontend`、uitest collect 自检均通过；3 条 UI 用例 2027-01-02 经 `uitestd submit --worktree . --only ... --wait --json` 真机执行，3 passed / 0 failed（job `job-20270102-215234-2356`，targeted 147s）。未跑 `--regress` 全量。

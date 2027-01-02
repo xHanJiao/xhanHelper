@@ -338,6 +338,8 @@ client/xHelper/scripts/uitest/uitestd submit --worktree . --only <新nodeid> --o
 
 前置：worktree 含 `QUEUE_CONTRACT.json` 与 `server/.env`（自起后端所需 `LLM_API_KEY` / `EMBEDDING_API_KEY`）；用例依赖自起测试 SQLite（`regress` 档环境）。
 
+**验收结果**（2027-01-02）：3 条新用例经 `uitestd` 真机执行 3 passed / 0 failed（job `job-20270102-215234-2356`，targeted 147s + 构建 706s）；`--regress` 全量未跑。
+
 ### L4 评审与未覆盖面
 
 - 改动交付前发 `reviewer` 子代理评审，P0/P1 清零。

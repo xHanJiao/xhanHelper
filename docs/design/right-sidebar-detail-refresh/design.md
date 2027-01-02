@@ -3,6 +3,7 @@
 - 日期：2027-01-02
 - 范围：macOS 右栏详情 tab（`DocumentTabView` / `ArtifactDetailView`）；服务端 / API 零改动
 - 状态：已实现（2027-01-02）
+- 关联 bug：`docs/bugs/107-macos-detail-tab-stale-after-switch.md`
 
 ## 1. 问题与根因
 

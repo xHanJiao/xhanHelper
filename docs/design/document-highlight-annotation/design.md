@@ -1139,3 +1139,9 @@ DocumentAIBridge.shared.reader                  // 文档页 onAppear 注册、o
 
 - **决定**：顶栏 `document-actions` 的导出 PDF 胶囊与文档卡片 `⋯` 里的 dev 专项一并撤掉；`DocumentSelectionCoordinator.exportPDF(_:)` 与 `DocumentPDFExporter` 实现保留，恢复只需加回入口。D20 已同步。
 - **影响文件**：`Shared/Services/DocumentSelectionCoordinator.swift`、`Shared/Views/DocumentListView.swift`；背景见 `docs/design/artifact-topbar-actions/design.md`。
+
+### 2027-01-02 · 详情 tab 激活回源兜底（`docs/design/right-sidebar-detail-refresh/design.md`）
+
+- D19 的三条触发（`chatTurnEnded` / `didBecomeActive` / `staleContentTick`）保持不变；新增 `DocumentTabView.onTabActivated` 激活回源：切回 / 重挂载文档详情 tab 时按自己的 id 拉最新正文（取消 `isDetailLoading` 全局单飞，改用 `DocumentRefreshGate` 同 id 后发起者胜出）。404 / 非 404 失败对同一 id 只提示一次（`DocumentNoticeGate`），404 保留快照 + 清 `openDocument` + 不自动关 tab、不再 `load()` 列表。
+- 保活视图重复触发收窄：`DocumentFullView` 三条 macOS 触发前加 `openDocument?.id == document.id` 守卫；左侧换篇列表点行改走 `openDocumentTab`（`DocumentFullView.onSelectDocument`）。
+- 影响文件：`Shared/ViewModels/DocumentViewModel.swift`、`Shared/Views/{DocumentTabView,DocumentListView,RightSidebarManager,RightSidebarTabActivation}.swift`、`Shared/Views/RightSidebarRefreshCore.swift`、`Package.swift` + `Tests/RightSidebarRefreshCoreTests`。

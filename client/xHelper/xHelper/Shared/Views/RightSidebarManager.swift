@@ -154,6 +154,17 @@ final class RightSidebarManager: ObservableObject {
         tabs.first { $0.id == id }
     }
 
+    /// 统一「这个 tab 现在是否显示」：单栏看激活项，分屏看左右窗格的显示项。
+    func isTabDisplayed(_ id: String) -> Bool {
+        RightSidebarDisplay.isDisplayed(
+            tabID: id,
+            isSplit: isSplit,
+            activeTabID: activeTabId,
+            leftDisplayID: leftDisplayTabId,
+            rightDisplayID: rightDisplayTabId
+        )
+    }
+
     var isSplit: Bool { !splitTabIds.isEmpty }
 
     var leftGroupTabs: [RightSidebarTab] {

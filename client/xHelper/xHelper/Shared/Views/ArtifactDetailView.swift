@@ -15,6 +15,8 @@ struct ArtifactDetailView: View {
     let spec: ArtifactRenderSpec?
     /// 与浏览面板共用的灵阅列表（`ContentView` 注入 coordinator 的那份）
     @ObservedObject var viewModel: ArtifactViewModel
+    /// 统一 tab 可见性判定（激活回源用）
+    @ObservedObject var manager: RightSidebarManager
 
     @AppStorage("xhan_artifact_nav_collapsed") private var navCollapsed = false
     /// 详情视图自身宽（`onGeometryChange` 写入），窄过硬地板自动收侧栏
@@ -34,6 +36,9 @@ struct ArtifactDetailView: View {
             page
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .onTabActivated(manager: manager, tabID: RightSidebarManager.artifactTabPrefix + id) {
+            ArtifactOpenCoordinator.shared.revalidateIfOpen(id: id)
+        }
         .task {
             // 从聊天卡片直接打开时面板可能从没进过：列表得自己拉一次。
             // 已有数据不重拉 —— 别把面板翻到的页重置回第一页。

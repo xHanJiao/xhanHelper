@@ -267,6 +267,18 @@ let package = Package(
             dependencies: ["EpubCore"],
             path: "Tests/EpubParserTests"
         ),
+        // RightSidebarRefreshCore — 右栏详情 tab 激活回源的纯逻辑（可见性 / 刷新 token / coalescer / 标题）。
+        // 视图与 coordinator 只做 IO 与装配；判定边界用 swift test 钉住。
+        .target(
+            name: "RightSidebarRefreshCore",
+            path: "xHelper/Shared",
+            sources: ["Views/RightSidebarRefreshCore.swift"]
+        ),
+        .testTarget(
+            name: "RightSidebarRefreshCoreTests",
+            dependencies: ["RightSidebarRefreshCore"],
+            path: "Tests/RightSidebarRefreshCoreTests"
+        ),
         // RightSidebarTabReorderCore — 右栏 tab 拖拽的落点→插槽换算（指针中线判定 + 移除后偏移）。
         // 全条可投靠它，拖前/拖后差一位这类边界用 swift test 钉住。
         .target(

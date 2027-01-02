@@ -158,3 +158,5 @@ macOS 右栏有两套壳并存：
 
 - 2026-12-06：设置页「内容与工具」删除，功能入口改为右栏首页右下角「更多」菜单；
   `HomeMoreMenu` 统一处理面板（记忆/事件/智能体/看板/备忘）与 sheet（归档/诊断/快捷键/画像）。
+
+- 2027-01-02：服务端详情 tab 激活回源约定（见 `docs/design/right-sidebar-detail-refresh/design.md`）——文档 / 灵阅详情 tab 在可见 / 激活（含重挂载）时按自己的 id 回源一次（共享 `onTabActivated` + `RightSidebarManager.isTabDisplayed`）；书阅读 / 网页 / 列表面板不接（书是本地文件无聊天写路径、网页状态归浏览器会话、列表沿用 30s TTL + stale pill）。**新增服务端详情 tab 必须接入激活回源**，防止统一 tab 重构后非激活清 `openDocument` 导致切回永不刷新。影响：`Shared/Views/{RightSidebarTabActivation,RightSidebarRefreshCore,RightSidebarManager,DocumentTabView,DocumentListView,ArtifactDetailView}.swift`、`Shared/ViewModels/DocumentViewModel.swift`、`Shared/Services/ArtifactOpenCoordinator.swift`。
